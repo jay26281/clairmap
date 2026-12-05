@@ -1,0 +1,40 @@
+{
+  "_comment": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA",
+  "channel": "互联网医院短信通道",
+  "provider": "运营商短信网关（企业接入）",
+  "enabled": true,
+  "gateway": {
+    "url": "https://sms-gw.linlan-hospital.example/api/v2/send",
+    "ip_whitelist": [
+      "203.0.113.11",
+      "10.121.40.11",
+      "10.121.40.12"
+    ],
+    "qps": 20,
+    "timeout_ms": 4000
+  },
+  "auth": {
+    "appKey": "1b292c38af0f31c9bd24",
+    "appSecret": "fedaf6af59ac2f31a3f836f1a711bab0",
+    "signMethod": "HMAC-SHA256"
+  },
+  "sign": {
+    "name": "【临澜中心医院】",
+    "templates": {
+      "verify_code": "SMS_20241008_01",
+      "appointment_ok": "SMS_20241008_02",
+      "report_ready": "SMS_20241008_03",
+      "cancel_notice": "SMS_20241008_04"
+    }
+  },
+  "callback": {
+    "url": "https://ih.linlan-hospital.example/api/sms/receipt",
+    "retry": 3
+  },
+  "contact": {
+    "name": "叶晨",
+    "phone": "15147343123",
+    "email": "yechen@linlan-hospital.example"
+  },
+  "note": "2024-10-08 新开通短信通道，原通道 10 月底停用；验证码类短信不得走营销通道"
+}

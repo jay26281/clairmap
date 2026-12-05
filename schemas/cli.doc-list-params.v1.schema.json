@@ -1,0 +1,54 @@
+{
+  "$id": "urn:clairmap:schema:cli.doc-list-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`doc list` 的参数。",
+  "properties": {
+    "batch": {
+      "default": null,
+      "description": "只列某个批次出现过的文档（批次的指定方式同 `batch show`）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "limit": {
+      "default": null,
+      "description": "最多列出的文档数；缺省 100，上限 10000。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "offset": {
+      "default": null,
+      "description": "跳过前面的若干条（分页）；文档按首次导入时间排列。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "parent": {
+      "default": null,
+      "description": "只列某个容器的直接子文件（ADR-0036 D61 第 7 点，切片 5 新增）：文档 ID 或前缀，规则同 `doc show`。\n列出的是 `parent_document_id` 指向它的出处所对应的文档（去重），按成员出处记下的先后排列；`batch` 与它同时给出时取交集。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "DocListParams",
+  "type": "object"
+}

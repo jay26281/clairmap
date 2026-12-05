@@ -1,0 +1,32 @@
+= 泱视频 App 后端部署手册
+冉立
+// 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+
+泱视频 5.8 起，后端（api.app.yangsheng-media.example）从单机扩成两节点，前面挂应用区负载均衡。本文记录 8 月 26 日扩容后的做法，夜间值班的开发遇到服务挂起时照这里重启。
+
+=== 连库配置（与线上一致，复制即可）
+
+[source,properties]
+----
+spring.datasource.url=jdbc:mysql://10.91.20.101:3306/appdb?useSSL=false&serverTimezone=Asia/Shanghai
+spring.datasource.username=app_svc
+spring.datasource.password=App$Ysv2025
+----
+
+=== 两台节点
+
+[cols="3*",options="header"]
+|===
+|节点 |地址 |端口
+|app-api01 |10.91.20.102 |8080
+|app-api02 |10.91.20.103 |8080
+|app-db01 |10.91.20.101 |3306
+|===
+
+=== 重启一台节点
+
+. 负载均衡上先把这台摘掉，等直播间长连接降到 200 以下
+. 经堡垒机登录，systemctl restart ysv-api
+. /actuator/health 返回 UP 后再挂回负载均衡，另一台照做；晚会、国庆直播期间不要两台同时动
+
+有问题找冉立（ran.li@yangsheng-media.example），不要直接改线上数据库。

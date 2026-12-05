@@ -1,0 +1,38 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 林浩运维笔记本 ~/.ssh/config（2024-10 整理）
+ServerAliveInterval 60
+
+# 堡垒机；应急 root 口令 Bst#Root2024!（别外传，用完要改）
+Host bastion
+    HostName 10.121.1.20
+    User ops_linhao
+    Port 2222
+    IdentityFile ~/.ssh/id_ed25519_bastion
+
+# HIS 数据库节点 1
+Host his-rac1
+    HostName 10.121.20.11
+    User oracle
+    ProxyJump bastion
+
+Host his-rac2
+    HostName 10.121.20.12
+    User oracle
+    ProxyJump bastion
+
+Host pacs01
+    HostName 10.121.10.41
+    User root
+    ProxyJump bastion
+
+Host lis-db01
+    HostName 10.121.20.31
+    User root
+    ProxyJump bastion
+    LocalForward 11433 10.121.20.31:1433
+
+Host zbx01
+    HostName 10.121.1.40
+    User zabbix
+    ProxyJump bastion
+    StrictHostKeyChecking no

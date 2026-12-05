@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA -->
+<datasources>
+  <datasource name="jzjyhis" driver="oracle.jdbc.OracleDriver">
+    <url>jdbc:oracle:thin:@//10.51.10.11:1521/JZJYHIS</url>
+    <username>jgbs_etl</username>
+    <password>Jgbs!2024cg</password>
+  </datasource>
+  <datasource name="jgbs" driver="oracle.jdbc.OracleDriver">
+    <url>jdbc:oracle:thin:@//10.51.40.62:1521/JGBS</url>
+    <username>jgbs_etl</username>
+    <password>Jgbs!2024cg</password>
+  </datasource>
+</datasources>

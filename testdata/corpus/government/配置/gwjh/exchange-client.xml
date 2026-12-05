@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA -->
+<exchangeClient version="5.1">
+  <!-- 公文交换系统前置客户端（各处室机要收发电脑安装），由青篁信息交付 -->
+  <node code="LLSJ-001" name="办公室机要收发"/>
+  <database>
+    <connectionString>Data Source=10.61.30.32:1521/GWDB;User Id=gw_app;Password=Gwjh@Ora2026;</connectionString>
+    <poolSize>8</poolSize>
+  </database>
+  <transport>
+    <server>https://gwjh.linlan-data.example/exchange</server>
+    <retry times="3" intervalSeconds="20"/>
+    <certificate keystore="D:\GwExchange\conf\client.p12" keystorePassword="Gwks#2026ex"/>
+  </transport>
+  <receive>
+    <pollSeconds>30</pollSeconds>
+    <saveDir>D:\GwExchange\inbox</saveDir>
+    <autoStamp>false</autoStamp>
+  </receive>
+</exchangeClient>

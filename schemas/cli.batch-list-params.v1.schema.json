@@ -1,0 +1,67 @@
+{
+  "$defs": {
+    "BatchKindFilter": {
+      "description": "`batch list` 按种类筛选。",
+      "oneOf": [
+        {
+          "const": "import",
+          "description": "只列文件与文件夹导入（默认）。",
+          "type": "string"
+        },
+        {
+          "const": "note",
+          "description": "只列随手记。",
+          "type": "string"
+        },
+        {
+          "const": "expand",
+          "description": "只列解析时展开容器的批次（切片 5 新增）。",
+          "type": "string"
+        },
+        {
+          "const": "all",
+          "description": "全部。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.batch-list-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`batch list` 的参数。",
+  "properties": {
+    "kind": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BatchKindFilter"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "批次种类：`import`（缺省）、`note`、`expand`、`all`。"
+    },
+    "limit": {
+      "default": null,
+      "description": "最多列出的批次数，按创建时间从新到旧；缺省 50。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "BatchListParams",
+  "type": "object"
+}

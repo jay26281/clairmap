@@ -1,0 +1,14 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# MES V4.2 过站服务配置（朔方软件交付，2026-09 切换版）
+spring:
+  datasource:
+    url: "jdbc:oracle:thin:@//10.71.20.12:1521/MESPRD"
+    username: mes_admin
+    password: "Mes#Hj2023!"
+opcua:
+  endpoint: "opc.tcp://10.71.30.10:4840/hengjun/line"
+  user: collector
+  password: "OpcUa#Line71"
+station:
+  line: L2
+  duplicate-window-seconds: 30

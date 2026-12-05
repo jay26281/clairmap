@@ -1,0 +1,223 @@
+{
+  "$defs": {
+    "FailedDocument": {
+      "description": "一个失败（或暂不支持、被阻塞、已暂缓）的文档：文档 ID、最新一代的任务状态与原因。",
+      "properties": {
+        "attempts": {
+          "description": "已计入的尝试次数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "detected_family": {
+          "description": "识别出的魔数族（`unsupported` 且是“认得出但这一版不能解析”时有）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "document_id": {
+          "description": "文档 ID（`doc_` 加 32 位十六进制）。",
+          "type": "string"
+        },
+        "generation": {
+          "description": "代次。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "description": "最近一次失败的原因；`unsupported`、`blocked` 为空。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "任务状态：`failed`、`unsupported`、`blocked` 或 `held`（切片 5 起）。",
+          "examples": [
+            "failed",
+            "unsupported",
+            "blocked",
+            "held"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "state",
+        "generation",
+        "attempts"
+      ],
+      "type": "object"
+    },
+    "FailedPage": {
+      "description": "失败文档的一页。",
+      "properties": {
+        "items": {
+          "description": "失败的文档。",
+          "items": {
+            "$ref": "#/$defs/FailedDocument"
+          },
+          "type": "array"
+        },
+        "page": {
+          "$ref": "#/$defs/PageInfo",
+          "description": "分页信息（同 `ingest::PageInfo`）。"
+        }
+      },
+      "required": [
+        "items",
+        "page"
+      ],
+      "type": "object"
+    },
+    "PageInfo": {
+      "description": "分页信息。",
+      "properties": {
+        "limit": {
+          "description": "本页最多的条数（`import` 里是每种状态的上限）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "跳过的条数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "符合条件的总条数（含没有列出的）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "offset",
+        "limit",
+        "total"
+      ],
+      "type": "object"
+    },
+    "ReasonCount": {
+      "description": "一种失败原因的任务数。",
+      "properties": {
+        "count": {
+          "description": "任务数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "description": "原因（`Reason` 的序列化文本）。",
+          "examples": [
+            "parse_error",
+            "timeout",
+            "schema_invalid",
+            "crashed"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "count"
+      ],
+      "type": "object"
+    },
+    "TaskCount": {
+      "description": "一种任务状态的任务数。",
+      "properties": {
+        "count": {
+          "description": "任务数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "description": "任务状态。",
+          "examples": [
+            "queued",
+            "running",
+            "done",
+            "failed",
+            "unsupported",
+            "blocked",
+            "held"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "count"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.parse-status:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`parse status` 的输出（只读）。",
+  "properties": {
+    "awaiting_credentials": {
+      "default": 0,
+      "description": "等待口令的任务数（`blocked` 且在等口令；ADR-0036 D68 第 4 点，切片 5 新增）：大于 0 时下一步建议 `clairmap password add`。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "failed": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FailedPage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "失败、暂不支持、被阻塞或已暂缓的文档清单（`--failed` 时才有）。"
+    },
+    "failures": {
+      "description": "失败原因的分类计数（`failed` 任务的最近一次原因，按任务数）；没有失败任务为空。",
+      "items": {
+        "$ref": "#/$defs/ReasonCount"
+      },
+      "type": "array"
+    },
+    "held": {
+      "default": 0,
+      "description": "已暂缓的任务数（`held`）：大于 0 时下一步建议 `clairmap parse run --resume-held`。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "over_limit": {
+      "default": 0,
+      "description": "超出安全上限的任务数（`failed` 且最近一次原因是 `archive_limit`，不再自动重试；D62 第 1 点）。同一个数也在 `failures` 里。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "running": {
+      "description": "是否有存活的消费运行（`parse` 长操作持有锁）。",
+      "type": "boolean"
+    },
+    "tasks": {
+      "description": "各状态的任务数（最新一代与旧代次都算，因为旧代次的 `done` 行保留）；没列出的状态为 0。",
+      "items": {
+        "$ref": "#/$defs/TaskCount"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "tasks",
+    "failures",
+    "running"
+  ],
+  "title": "ParseStatus",
+  "type": "object"
+}

@@ -1,0 +1,224 @@
+{
+  "$defs": {
+    "OcrSettings": {
+      "additionalProperties": false,
+      "description": "`task.ocr`：本任务的 OCR 设置（ADR-0037，切片 6）。",
+      "properties": {
+        "budget_ms": {
+          "description": "本任务的时间预算（毫秒，D75 第 3 点）：核心给的看门狗时限减去余量。worker 从收到 `task` 起计时，快到预算时停止\n识别剩下的帧 / 页（记 `ocr = skipped_budget` 与 `partial_failure`），已识别的照常回传。",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "enabled": {
+          "description": "是否做 OCR（`ocr.enabled` 与 `--no-ocr`，D77 第 2 点）。为假时图片照常解析（尺寸、元数据、二维码），图片块记\n`ocr = skipped_disabled`，文档带质量标记 `ocr_skipped`。",
+          "type": "boolean"
+        },
+        "threads": {
+          "description": "推理线程数（D74 第 2 点）：核心按 `max(1, 逻辑核数 ÷ worker 数)` 算、或取 `ocr.threads`，至多 [`OCR_THREADS_MAX`]。\nworker 在锁死之后、处理本任务时按它建线程池。",
+          "format": "uint32",
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "enabled",
+        "threads",
+        "budget_ms"
+      ],
+      "type": "object"
+    },
+    "TaskKind": {
+      "description": "任务种类（与 `job_task.kind` 同名），必须是该 worker 种类支持的。",
+      "oneOf": [
+        {
+          "const": "parse",
+          "description": "解析一份文档。",
+          "type": "string"
+        }
+      ]
+    },
+    "TaskLimits": {
+      "additionalProperties": false,
+      "description": "`task.limits`：本任务的限额（规范第 8.5 节的十三项；取值见第 6.2 节）。",
+      "properties": {
+        "max_block_text": {
+          "description": "单块文本上限（字节）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_blocks": {
+          "description": "IR 块数上限。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_child_bytes": {
+          "description": "本任务还可回传的子文件字节，按整棵树的剩余额度算。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_child_refs": {
+          "description": "子文件引用数上限。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_children": {
+          "description": "本任务还可回传的子文件数；非容器类种类为 0。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_depth": {
+          "description": "嵌套深度上限。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_external_refs": {
+          "description": "外部引用数上限。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_frame": {
+          "description": "单帧载荷上限（字节），不超过 [`MAX_FRAME_BYTES`]。",
+          "format": "uint32",
+          "maximum": 8388608,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_output": {
+          "description": "帧层累计输出上限（字节，含全部控制帧与 IR 帧的载荷，不含子文件的数据帧）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_read": {
+          "description": "单次取数上限（字节），不超过 [`MAX_READ_BYTES`]。",
+          "format": "uint32",
+          "maximum": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_string": {
+          "description": "非正文字符串上限（字节）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output_stop": {
+          "description": "内容层停止线（字节，`max_output` 的 90%）：写到这里就停止输出并标 `truncated`。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "read_quota": {
+          "description": "取数配额（字节，按解密块计）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_blocks",
+        "max_block_text",
+        "max_depth",
+        "max_string",
+        "max_child_refs",
+        "max_external_refs",
+        "max_output",
+        "output_stop",
+        "max_frame",
+        "max_read",
+        "read_quota",
+        "max_children",
+        "max_child_bytes"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:worker.task:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`task`：核心把一个任务交给空闲的 worker（规范第 8.5 节）。不给文件名与路径。\n\n手写 `Debug`：`passwords` 是口令，只输出个数，绝不输出内容（红线 1、LOG-004）。",
+  "properties": {
+    "format_hint": {
+      "description": "声明的扩展名：小写 ASCII 字母与数字，至多 16 个字符；没有时不出现。",
+      "pattern": "^[a-z0-9]{1,16}$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "input_len": {
+      "description": "输入的明文字节数，取自库里的记录。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "input_sha256": {
+      "description": "输入的 SHA-256（64 位小写十六进制），取自库里的记录，供 worker 自查。",
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "limits": {
+      "$ref": "#/$defs/TaskLimits",
+      "description": "本任务的限额。"
+    },
+    "ocr": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OcrSettings"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "OCR 的设置（ADR-0037 D74、D75、D77，切片 6 新增的可选字段）：只发给 `image` 种类。没有时不做 OCR。"
+    },
+    "passwords": {
+      "description": "候选口令（ADR-0036 D63 第 1 点，切片 5 新增的可选字段）：至多 [`PASSWORD_CANDIDATES_MAX`] 个，每个至多\n[`PASSWORD_MAX_BYTES`] 字节的 UTF-8（Schema 的长度按字符计，核心另按字节检查）。只发给容器类种类、且本项目的口令本\n非空时才有；worker 认出加密后逐个试（ZIP 传统加密对每个候选先试 UTF-8 字节、再试 GB18030 字节），可用的那个在\n`done.password_index` 里报下标，**不回传口令本身**。口令只经这一帧在内存里交给 worker：不进日志、错误信息、审计细节、\n尝试记录与临时文件；发送方序列化后的缓冲在写完后清零（实现方的义务，规范第 8.5 节）。",
+      "items": {
+        "maxLength": 256,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 32,
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "read_block": {
+      "description": "对象的块大小，即取数的计费单位（字节）。",
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "task_id": {
+      "description": "任务 ID（UUIDv7）。",
+      "maxLength": 64,
+      "minLength": 1,
+      "type": "string"
+    },
+    "task_kind": {
+      "$ref": "#/$defs/TaskKind",
+      "description": "任务种类。"
+    }
+  },
+  "required": [
+    "task_id",
+    "task_kind",
+    "input_len",
+    "input_sha256",
+    "read_block",
+    "limits"
+  ],
+  "title": "Task",
+  "type": "object"
+}

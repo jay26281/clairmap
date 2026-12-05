@@ -1,0 +1,78 @@
+{
+  "$defs": {
+    "KeyExportWarning": {
+      "description": "导出位置的警告（不阻止导出）。",
+      "properties": {
+        "code": {
+          "description": "稳定编码：`NO_ACL_SUPPORT`（目标位置不能限制访问：没有访问控制或无法确认）、`CLOUD_SYNC_CONFIRMED` /\n`CLOUD_SYNC_SUSPECTED`（位于云同步目录）、`EXPORT_TEMP_LEFT`（临时文件没能删掉）。",
+          "type": "string"
+        },
+        "message": {
+          "description": "面向用户的说明。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "Protection": {
+      "description": "主密钥的保护方式。v1 只用 `none`（D3），其余为预留的增强方式。",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "不额外保护，靠密钥目录的文件权限与位置隔离。",
+          "type": "string"
+        },
+        {
+          "const": "dpapi",
+          "description": "Windows DPAPI。",
+          "type": "string"
+        },
+        {
+          "const": "passphrase",
+          "description": "主口令。",
+          "type": "string"
+        },
+        {
+          "const": "tpm",
+          "description": "TPM。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.key-export-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`key export` 命令的输出：导出文件的位置与主密钥的公开标识，不含密钥内容（SEC-014）。",
+  "properties": {
+    "file": {
+      "description": "导出文件（绝对路径）；格式与 `master.key` 相同（`keystore.key-file`）。",
+      "type": "string"
+    },
+    "key_id": {
+      "description": "主密钥标识（SHA-256(MK) 的前 16 位十六进制，公开）。",
+      "type": "string"
+    },
+    "protection": {
+      "$ref": "#/$defs/Protection",
+      "description": "导出文件的保护方式；v1 只有 `none`（明文主密钥，D3）。"
+    },
+    "warnings": {
+      "description": "位置的警告；为空表示没有发现问题。",
+      "items": {
+        "$ref": "#/$defs/KeyExportWarning"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "file",
+    "key_id",
+    "protection"
+  ],
+  "title": "KeyExportResult",
+  "type": "object"
+}

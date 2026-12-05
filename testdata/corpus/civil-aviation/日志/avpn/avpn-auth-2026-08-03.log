@@ -1,0 +1,207 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2026-08-03 00:12:35,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=huoming src=203.0.113.36 assigned=10.101.200.10
+2026-08-03 00:42:35,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=huoming duration=30min bytes_rx=49000000 bytes_tx=14000000
+2026-08-03 00:47:35,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=huoming online=35min bytes_rx=471840253 bytes_tx=62049020
+2026-08-03 02:41:18,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=yiwei-zwl src=198.51.100.76 reason=account_locked_until_0700
+2026-08-03 03:22:47,000 avpn.qiongyi-air.example avpnd[1876]: WARN radius: timeout waiting Access-Accept for yunheng-dmx, retry 2 of 3
+2026-08-03 04:30:32,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=huoming src=203.0.113.36 assigned=10.101.200.10
+2026-08-03 05:00:32,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=huoming duration=30min bytes_rx=55000000 bytes_tx=16000000
+2026-08-03 05:04:33,000 avpn.qiongyi-air.example avpnd[1876]: WARN radius: timeout waiting Access-Accept for huoming, retry 1 of 3
+2026-08-03 05:10:32,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=huoming online=40min bytes_rx=56285662 bytes_tx=39595074
+2026-08-03 06:58:21,000 avpn.qiongyi-air.example avpnd[1876]: WARN radius: timeout waiting Access-Accept for xingzhou-yzq, retry 2 of 3
+2026-08-03 07:20:06,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=yiwei-zwl src=198.51.100.76 assigned=10.101.200.15
+2026-08-03 07:50:06,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=30min bytes_rx=25000000 bytes_tx=12000000
+2026-08-03 08:05:26,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=yunheng-dmx src=198.51.100.75 assigned=10.101.200.16
+2026-08-03 08:20:06,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=60min bytes_rx=47000000 bytes_tx=6000000
+2026-08-03 08:32:56,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=huoming src=203.0.113.36 assigned=10.101.200.10
+2026-08-03 08:35:26,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=30min bytes_rx=24000000 bytes_tx=6000000
+2026-08-03 08:50:06,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=90min bytes_rx=58000000 bytes_tx=8000000
+2026-08-03 09:02:56,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=huoming duration=30min bytes_rx=41000000 bytes_tx=2000000
+2026-08-03 09:05:18,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=yiwei-zwl src=198.51.100.76 assigned=10.101.200.15
+2026-08-03 09:05:26,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=60min bytes_rx=14000000 bytes_tx=5000000
+2026-08-03 09:20:06,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=120min bytes_rx=42000000 bytes_tx=3000000
+2026-08-03 09:26:56,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=huoming online=54min bytes_rx=127385534 bytes_tx=86562478
+2026-08-03 09:35:18,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=30min bytes_rx=53000000 bytes_tx=9000000
+2026-08-03 09:35:26,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=90min bytes_rx=40000000 bytes_tx=3000000
+2026-08-03 09:50:06,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=150min bytes_rx=47000000 bytes_tx=5000000
+2026-08-03 10:05:18,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=60min bytes_rx=20000000 bytes_tx=10000000
+2026-08-03 10:05:26,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=120min bytes_rx=51000000 bytes_tx=5000000
+2026-08-03 10:15:04,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=xingzhou-yzq src=198.51.100.87 assigned=10.101.200.17
+2026-08-03 10:20:06,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=180min bytes_rx=7000000 bytes_tx=17000000
+2026-08-03 10:35:18,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=90min bytes_rx=5000000 bytes_tx=5000000
+2026-08-03 10:35:26,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=150min bytes_rx=14000000 bytes_tx=9000000
+2026-08-03 10:42:33,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=yunheng-dmx src=198.51.100.75 assigned=10.101.200.16
+2026-08-03 10:45:04,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=30min bytes_rx=11000000 bytes_tx=15000000
+2026-08-03 10:50:06,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=210min bytes_rx=7000000 bytes_tx=2000000
+2026-08-03 11:05:18,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=120min bytes_rx=21000000 bytes_tx=4000000
+2026-08-03 11:05:26,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=180min bytes_rx=41000000 bytes_tx=4000000
+2026-08-03 11:12:33,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=30min bytes_rx=19000000 bytes_tx=12000000
+2026-08-03 11:15:04,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=60min bytes_rx=49000000 bytes_tx=1000000
+2026-08-03 11:20:06,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=240min bytes_rx=26000000 bytes_tx=5000000
+2026-08-03 11:20:26,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=yunheng-dmx online=195min bytes_rx=971471675 bytes_tx=12788147
+2026-08-03 11:35:18,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=150min bytes_rx=18000000 bytes_tx=15000000
+2026-08-03 11:42:33,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=60min bytes_rx=30000000 bytes_tx=10000000
+2026-08-03 11:42:53,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=yiwei-zwl src=198.51.100.76 assigned=10.101.200.15
+2026-08-03 11:45:04,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=90min bytes_rx=36000000 bytes_tx=6000000
+2026-08-03 11:50:06,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=270min bytes_rx=28000000 bytes_tx=12000000
+2026-08-03 11:50:12,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=huoming src=203.0.113.36 assigned=10.101.200.10
+2026-08-03 12:05:18,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=180min bytes_rx=54000000 bytes_tx=13000000
+2026-08-03 12:10:43,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=yunheng-dmx src=198.51.100.75 assigned=10.101.200.16
+2026-08-03 12:12:33,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=90min bytes_rx=8000000 bytes_tx=1000000
+2026-08-03 12:12:53,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=30min bytes_rx=3000000 bytes_tx=8000000
+2026-08-03 12:15:04,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=120min bytes_rx=40000000 bytes_tx=19000000
+2026-08-03 12:15:12,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=huoming online=25min bytes_rx=894006957 bytes_tx=87163154
+2026-08-03 12:20:06,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=300min bytes_rx=54000000 bytes_tx=19000000
+2026-08-03 12:35:18,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=210min bytes_rx=41000000 bytes_tx=15000000
+2026-08-03 12:35:18,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=yiwei-zwl online=210min bytes_rx=603537425 bytes_tx=99371903
+2026-08-03 12:40:43,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=30min bytes_rx=33000000 bytes_tx=11000000
+2026-08-03 12:42:33,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=120min bytes_rx=38000000 bytes_tx=12000000
+2026-08-03 12:42:53,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=60min bytes_rx=45000000 bytes_tx=18000000
+2026-08-03 12:45:04,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=150min bytes_rx=43000000 bytes_tx=8000000
+2026-08-03 12:45:06,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=yiwei-zwl online=325min bytes_rx=253320779 bytes_tx=58734068
+2026-08-03 13:05:11,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=1
+2026-08-03 13:05:54,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=2
+2026-08-03 13:06:46,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=3
+2026-08-03 13:07:53,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=4
+2026-08-03 13:08:56,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=5
+2026-08-03 13:10:21,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=6
+2026-08-03 13:10:43,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=60min bytes_rx=47000000 bytes_tx=15000000
+2026-08-03 13:11:53,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=7
+2026-08-03 13:12:33,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=150min bytes_rx=42000000 bytes_tx=18000000
+2026-08-03 13:12:34,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=8
+2026-08-03 13:12:53,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=90min bytes_rx=18000000 bytes_tx=6000000
+2026-08-03 13:13:32,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=9
+2026-08-03 13:15:02,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=10
+2026-08-03 13:15:04,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=180min bytes_rx=51000000 bytes_tx=14000000
+2026-08-03 13:15:59,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=11
+2026-08-03 13:16:50,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=12
+2026-08-03 13:17:50,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=13
+2026-08-03 13:19:14,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=14
+2026-08-03 13:20:09,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=15
+2026-08-03 13:21:12,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=16
+2026-08-03 13:22:19,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=17
+2026-08-03 13:22:33,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=yunheng-dmx online=160min bytes_rx=325423354 bytes_tx=66457335
+2026-08-03 13:23:23,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=18
+2026-08-03 13:24:36,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=19
+2026-08-03 13:25:43,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=yunheng-dmx online=75min bytes_rx=649347183 bytes_tx=83623838
+2026-08-03 13:26:07,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=20
+2026-08-03 13:26:18,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=yiwei-zwl src=198.51.100.76 assigned=10.101.200.15
+2026-08-03 13:26:51,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=21
+2026-08-03 13:27:36,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=22
+2026-08-03 13:28:59,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=23
+2026-08-03 13:30:29,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=24
+2026-08-03 13:31:18,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=25
+2026-08-03 13:32:00,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=26
+2026-08-03 13:33:12,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=27
+2026-08-03 13:34:17,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=28
+2026-08-03 13:35:42,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=29
+2026-08-03 13:36:19,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=30
+2026-08-03 13:37:28,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=31
+2026-08-03 13:38:47,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=32
+2026-08-03 13:40:18,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=33
+2026-08-03 13:41:47,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=34
+2026-08-03 13:42:30,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=35
+2026-08-03 13:42:53,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=120min bytes_rx=23000000 bytes_tx=5000000
+2026-08-03 13:43:37,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=36
+2026-08-03 13:44:29,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=37
+2026-08-03 13:45:04,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=210min bytes_rx=43000000 bytes_tx=3000000
+2026-08-03 13:45:36,000 avpn.qiongyi-air.example avpnd[1876]: WARN auth: login failed user=vpnadmin src=203.0.113.91 reason=bad_password count=38
+2026-08-03 13:46:45,000 avpn.qiongyi-air.example avpnd[1876]: INFO policy: src 203.0.113.91 blocked for 3600s (brute force)
+2026-08-03 13:56:18,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=30min bytes_rx=40000000 bytes_tx=3000000
+2026-08-03 13:56:18,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=yiwei-zwl online=30min bytes_rx=725486503 bytes_tx=99535965
+2026-08-03 14:03:26,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=huoming src=203.0.113.36 assigned=10.101.200.10
+2026-08-03 14:10:53,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=yiwei-zwl online=148min bytes_rx=24238173 bytes_tx=72343914
+2026-08-03 14:15:04,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=240min bytes_rx=11000000 bytes_tx=11000000
+2026-08-03 14:20:21,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=yunheng-dmx src=198.51.100.75 assigned=10.101.200.16
+2026-08-03 14:33:26,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=huoming duration=30min bytes_rx=53000000 bytes_tx=17000000
+2026-08-03 14:39:26,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=huoming online=36min bytes_rx=407890547 bytes_tx=38053259
+2026-08-03 14:45:04,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=270min bytes_rx=36000000 bytes_tx=2000000
+2026-08-03 14:50:21,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=30min bytes_rx=59000000 bytes_tx=15000000
+2026-08-03 15:15:04,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=300min bytes_rx=53000000 bytes_tx=16000000
+2026-08-03 15:15:32,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=yiwei-zwl src=198.51.100.76 assigned=10.101.200.15
+2026-08-03 15:20:21,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=60min bytes_rx=25000000 bytes_tx=2000000
+2026-08-03 15:35:04,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=xingzhou-yzq online=320min bytes_rx=659023694 bytes_tx=95111299
+2026-08-03 15:40:59,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=xingzhou-yzq src=198.51.100.87 assigned=10.101.200.17
+2026-08-03 15:45:32,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=30min bytes_rx=42000000 bytes_tx=12000000
+2026-08-03 15:50:21,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=90min bytes_rx=40000000 bytes_tx=3000000
+2026-08-03 16:10:59,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=30min bytes_rx=23000000 bytes_tx=6000000
+2026-08-03 16:15:32,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=60min bytes_rx=24000000 bytes_tx=18000000
+2026-08-03 16:20:21,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=120min bytes_rx=39000000 bytes_tx=19000000
+2026-08-03 16:35:34,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=yunheng-dmx src=198.51.100.75 assigned=10.101.200.16
+2026-08-03 16:40:59,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=60min bytes_rx=25000000 bytes_tx=14000000
+2026-08-03 16:45:32,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=90min bytes_rx=45000000 bytes_tx=13000000
+2026-08-03 16:50:21,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=150min bytes_rx=41000000 bytes_tx=7000000
+2026-08-03 16:52:41,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=yiwei-zwl src=198.51.100.76 assigned=10.101.200.15
+2026-08-03 17:05:34,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=30min bytes_rx=56000000 bytes_tx=11000000
+2026-08-03 17:10:59,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=90min bytes_rx=53000000 bytes_tx=5000000
+2026-08-03 17:15:32,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=120min bytes_rx=50000000 bytes_tx=1000000
+2026-08-03 17:20:21,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=180min bytes_rx=28000000 bytes_tx=1000000
+2026-08-03 17:22:41,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=30min bytes_rx=2000000 bytes_tx=14000000
+2026-08-03 17:25:58,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=xingzhou-yzq src=198.51.100.87 assigned=10.101.200.17
+2026-08-03 17:35:34,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=60min bytes_rx=11000000 bytes_tx=17000000
+2026-08-03 17:40:50,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=huoming src=203.0.113.36 assigned=10.101.200.10
+2026-08-03 17:40:59,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=120min bytes_rx=20000000 bytes_tx=4000000
+2026-08-03 17:45:32,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=150min bytes_rx=10000000 bytes_tx=2000000
+2026-08-03 17:50:21,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=210min bytes_rx=49000000 bytes_tx=17000000
+2026-08-03 17:52:41,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=60min bytes_rx=16000000 bytes_tx=14000000
+2026-08-03 17:55:58,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=30min bytes_rx=19000000 bytes_tx=11000000
+2026-08-03 18:05:34,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=90min bytes_rx=26000000 bytes_tx=5000000
+2026-08-03 18:05:34,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=yunheng-dmx online=90min bytes_rx=788650877 bytes_tx=31965654
+2026-08-03 18:10:50,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=huoming duration=30min bytes_rx=34000000 bytes_tx=19000000
+2026-08-03 18:10:59,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=150min bytes_rx=55000000 bytes_tx=14000000
+2026-08-03 18:15:32,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=180min bytes_rx=39000000 bytes_tx=12000000
+2026-08-03 18:20:21,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=240min bytes_rx=30000000 bytes_tx=7000000
+2026-08-03 18:20:21,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=yunheng-dmx online=240min bytes_rx=384178388 bytes_tx=87079774
+2026-08-03 18:22:41,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=90min bytes_rx=15000000 bytes_tx=6000000
+2026-08-03 18:25:32,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=yiwei-zwl online=190min bytes_rx=969547842 bytes_tx=43219760
+2026-08-03 18:25:58,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=60min bytes_rx=49000000 bytes_tx=14000000
+2026-08-03 18:28:50,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=huoming online=48min bytes_rx=722762945 bytes_tx=9112776
+2026-08-03 18:30:33,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=yiwei-zwl src=198.51.100.76 assigned=10.101.200.15
+2026-08-03 18:37:41,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=yiwei-zwl online=105min bytes_rx=651196564 bytes_tx=25543683
+2026-08-03 18:40:59,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=180min bytes_rx=44000000 bytes_tx=5000000
+2026-08-03 18:55:58,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=90min bytes_rx=52000000 bytes_tx=16000000
+2026-08-03 18:55:58,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=xingzhou-yzq online=90min bytes_rx=713077057 bytes_tx=47904609
+2026-08-03 19:00:33,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=30min bytes_rx=58000000 bytes_tx=10000000
+2026-08-03 19:10:30,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=yunheng-dmx src=198.51.100.75 assigned=10.101.200.16
+2026-08-03 19:10:59,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=210min bytes_rx=6000000 bytes_tx=1000000
+2026-08-03 19:30:33,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=60min bytes_rx=9000000 bytes_tx=6000000
+2026-08-03 19:40:30,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=30min bytes_rx=41000000 bytes_tx=14000000
+2026-08-03 19:40:59,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=xingzhou-yzq duration=240min bytes_rx=30000000 bytes_tx=8000000
+2026-08-03 20:00:33,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=90min bytes_rx=41000000 bytes_tx=18000000
+2026-08-03 20:00:59,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=xingzhou-yzq online=260min bytes_rx=307936194 bytes_tx=14573432
+2026-08-03 20:10:30,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yunheng-dmx duration=60min bytes_rx=32000000 bytes_tx=12000000
+2026-08-03 20:10:42,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=yuncheng-hws src=198.51.100.90 assigned=10.101.200.18
+2026-08-03 20:15:30,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=yunheng-dmx online=65min bytes_rx=812426208 bytes_tx=36757799
+2026-08-03 20:30:33,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=120min bytes_rx=28000000 bytes_tx=5000000
+2026-08-03 20:40:42,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yuncheng-hws duration=30min bytes_rx=58000000 bytes_tx=12000000
+2026-08-03 21:00:33,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=150min bytes_rx=22000000 bytes_tx=14000000
+2026-08-03 21:05:04,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=yiwei-zwl src=198.51.100.76 assigned=10.101.200.15
+2026-08-03 21:10:42,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yuncheng-hws duration=60min bytes_rx=51000000 bytes_tx=9000000
+2026-08-03 21:10:42,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=yuncheng-hws online=60min bytes_rx=477769047 bytes_tx=2549728
+2026-08-03 21:20:31,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=huoming src=203.0.113.36 assigned=10.101.200.10
+2026-08-03 21:30:03,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=yuncheng-hws src=198.51.100.90 assigned=10.101.200.18
+2026-08-03 21:30:33,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=180min bytes_rx=48000000 bytes_tx=9000000
+2026-08-03 21:35:04,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=30min bytes_rx=59000000 bytes_tx=15000000
+2026-08-03 21:48:12,000 avpn.qiongyi-air.example avpnd[1876]: DEBUG radius: Access-Request user=yiwei-zwl password=QyVpn@2024 nas=203.0.113.40
+2026-08-03 21:50:31,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=huoming duration=30min bytes_rx=9000000 bytes_tx=12000000
+2026-08-03 22:00:03,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yuncheng-hws duration=30min bytes_rx=41000000 bytes_tx=19000000
+2026-08-03 22:00:33,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=210min bytes_rx=44000000 bytes_tx=15000000
+2026-08-03 22:05:04,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=60min bytes_rx=25000000 bytes_tx=4000000
+2026-08-03 22:15:31,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=huoming online=55min bytes_rx=180225743 bytes_tx=86097302
+2026-08-03 22:30:03,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yuncheng-hws duration=60min bytes_rx=36000000 bytes_tx=19000000
+2026-08-03 22:30:33,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=240min bytes_rx=52000000 bytes_tx=4000000
+2026-08-03 22:35:04,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yiwei-zwl duration=90min bytes_rx=36000000 bytes_tx=13000000
+2026-08-03 22:48:11,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=yuncheng-hws src=198.51.100.90 assigned=10.101.200.18
+2026-08-03 22:50:33,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=yiwei-zwl online=260min bytes_rx=573508825 bytes_tx=89503219
+2026-08-03 23:00:03,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yuncheng-hws duration=90min bytes_rx=16000000 bytes_tx=4000000
+2026-08-03 23:03:04,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=yiwei-zwl online=118min bytes_rx=568498146 bytes_tx=33853059
+2026-08-03 23:05:09,000 avpn.qiongyi-air.example avpnd[1876]: INFO auth: login ok user=huoming src=203.0.113.36 assigned=10.101.200.10
+2026-08-03 23:18:11,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yuncheng-hws duration=30min bytes_rx=47000000 bytes_tx=8000000
+2026-08-03 23:30:03,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yuncheng-hws duration=120min bytes_rx=23000000 bytes_tx=12000000
+2026-08-03 23:35:09,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=huoming duration=30min bytes_rx=53000000 bytes_tx=9000000
+2026-08-03 23:47:09,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=huoming online=42min bytes_rx=944204802 bytes_tx=91983993
+2026-08-03 23:48:11,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yuncheng-hws duration=60min bytes_rx=31000000 bytes_tx=11000000
+2026-08-04 00:00:03,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yuncheng-hws duration=150min bytes_rx=16000000 bytes_tx=3000000
+2026-08-04 00:03:11,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=yuncheng-hws online=75min bytes_rx=948774415 bytes_tx=74426893
+2026-08-04 00:30:03,000 avpn.qiongyi-air.example avpnd[1876]: INFO acct: update user=yuncheng-hws duration=180min bytes_rx=22000000 bytes_tx=1000000
+2026-08-04 00:50:03,000 avpn.qiongyi-air.example avpnd[1876]: INFO session: logout user=yuncheng-hws online=200min bytes_rx=632032591 bytes_tx=46539150

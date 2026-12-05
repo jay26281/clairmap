@@ -1,0 +1,23 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 推荐在线服务配置（鲍逸飞 2026-08）
+
+[server]
+listen = "0.0.0.0:8090"
+workers = 32
+
+[milvus]
+address = "10.81.30.18:19530"
+user = "rec_svc"
+password = "Rec#Milvus77"
+collection = "item_vec_v7"
+
+[redis]
+addrs = ["10.81.40.71:6379", "10.81.40.72:6379"]
+password = "Rds!py2023cache"
+
+[feature_store]
+dsn = "clickhouse://10.81.70.10:9000/dws"
+
+[fallback]
+hot_list_key = "rec:hot:v3"
+enable_on_error_rate = 0.05

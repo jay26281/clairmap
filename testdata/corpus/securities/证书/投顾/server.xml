@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA -->
+<Server port="8005" shutdown="SHUTDOWN">
+  <Service name="Catalina">
+    <Connector port="8443" protocol="org.apache.coyote.http11.Http11NioProtocol" SSLEnabled="true" scheme="https" secure="true" keystoreFile="conf/tougu-keystore.jks" keystorePass="changeit" keyAlias="tougu"/>
+    <Engine name="Catalina" defaultHost="tougu.chengguan-sec.example">
+      <Host name="tougu.chengguan-sec.example" appBase="webapps"/>
+    </Engine>
+  </Service>
+</Server>

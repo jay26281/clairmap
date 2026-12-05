@@ -1,0 +1,243 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2026-09-12 02:00:13,449 INFO  ucenter-login [auth] login_ok mobile=173****5903 ip=198.51.100.3 device=ba:98:3a:40:68:5e
+2026-09-12 02:00:29,220 WARN  ucenter-login [risk] login_fail mobile=155****0654 ip=203.0.113.92 rule=R-071 撞库特征 score=89
+2026-09-12 02:00:51,881 WARN  ucenter-login [risk] login_fail mobile=131****7270 ip=203.0.113.93 rule=R-071 撞库特征 score=83
+2026-09-12 02:01:12,289 INFO  ucenter-login [auth] login_ok mobile=186****9505 ip=203.0.113.64 device=e6:2f:24:34:82:32
+2026-09-12 02:01:25,829 WARN  ucenter-login [risk] login_fail mobile=188****8238 ip=203.0.113.91 rule=R-071 撞库特征 score=86
+2026-09-12 02:01:45,871 WARN  ucenter-login [risk] login_fail mobile=178****5750 ip=203.0.113.92 rule=R-071 撞库特征 score=93
+2026-09-12 02:01:58,120 INFO  ucenter-login [auth] login_ok mobile=159****1059 ip=203.0.113.9 device=9a:e2:5d:9f:31:e2
+2026-09-12 02:02:20,326 WARN  ucenter-login [risk] login_fail mobile=135****3454 ip=203.0.113.94 rule=R-071 撞库特征 score=96
+2026-09-12 02:02:43,507 WARN  ucenter-login [risk] login_fail mobile=135****8088 ip=203.0.113.91 rule=R-071 撞库特征 score=96
+2026-09-12 02:03:11,674 INFO  ucenter-login [auth] login_ok mobile=139****7373 ip=203.0.113.153 device=6a:51:ce:b9:78:fd
+2026-09-12 02:03:37,417 WARN  ucenter-login [risk] login_fail mobile=177****9032 ip=203.0.113.93 rule=R-071 撞库特征 score=91
+2026-09-12 02:03:48,818 WARN  ucenter-login [risk] login_fail mobile=187****9628 ip=203.0.113.94 rule=R-071 撞库特征 score=95
+2026-09-12 02:04:11,418 INFO  ucenter-login [auth] login_ok mobile=153****5208 ip=192.0.2.193 device=4a:cb:11:de:f9:c7
+2026-09-12 02:04:22,256 WARN  ucenter-login [risk] login_fail mobile=158****6486 ip=203.0.113.92 rule=R-071 撞库特征 score=86
+2026-09-12 02:04:35,426 WARN  ucenter-login [risk] login_fail mobile=138****0079 ip=203.0.113.93 rule=R-071 撞库特征 score=94
+2026-09-12 02:04:37,792 INFO  ucenter-login [auth] login_ok mobile=135****3974 ip=198.51.100.68 device=72:ac:02:21:15:7f
+2026-09-12 02:04:41,055 WARN  ucenter-login [risk] login_fail mobile=153****6356 ip=203.0.113.91 rule=R-071 撞库特征 score=81
+2026-09-12 02:04:58,692 WARN  ucenter-login [risk] login_fail mobile=139****8752 ip=203.0.113.92 rule=R-071 撞库特征 score=83
+2026-09-12 02:05:13,478 INFO  ucenter-login [auth] login_ok mobile=131****3795 ip=203.0.113.48 device=3e:03:31:fd:6e:91
+2026-09-12 02:05:19,711 WARN  ucenter-login [risk] login_fail mobile=177****6213 ip=203.0.113.94 rule=R-071 撞库特征 score=82
+2026-09-12 02:05:29,880 WARN  ucenter-login [risk] login_fail mobile=189****6537 ip=203.0.113.91 rule=R-071 撞库特征 score=81
+2026-09-12 02:05:57,795 INFO  ucenter-login [auth] login_ok mobile=150****5359 ip=203.0.113.234 device=ea:a9:75:25:ac:a0
+2026-09-12 02:06:13,591 WARN  ucenter-login [risk] login_fail mobile=132****1428 ip=203.0.113.93 rule=R-071 撞库特征 score=86
+2026-09-12 02:06:14,291 WARN  ucenter-login [risk] login_fail mobile=152****5840 ip=203.0.113.94 rule=R-071 撞库特征 score=83
+2026-09-12 02:06:37,789 INFO  ucenter-login [auth] login_ok mobile=133****3025 ip=198.51.100.72 device=3e:dd:82:31:1a:37
+2026-09-12 02:07:03,655 WARN  ucenter-login [risk] login_fail mobile=183****3933 ip=203.0.113.92 rule=R-071 撞库特征 score=94
+2026-09-12 02:07:09,239 WARN  ucenter-login [risk] login_fail mobile=159****3343 ip=203.0.113.93 rule=R-071 撞库特征 score=86
+2026-09-12 02:07:14,695 INFO  ucenter-login [auth] login_ok mobile=151****1754 ip=192.0.2.200 device=5a:a6:15:7e:c3:f2
+2026-09-12 02:07:25,685 WARN  ucenter-login [risk] login_fail mobile=181****0948 ip=203.0.113.91 rule=R-071 撞库特征 score=96
+2026-09-12 02:07:28,290 WARN  ucenter-login [risk] login_fail mobile=180****8300 ip=203.0.113.92 rule=R-071 撞库特征 score=90
+2026-09-12 02:07:38,345 INFO  ucenter-login [auth] login_ok mobile=159****2580 ip=198.51.100.5 device=aa:b7:1b:88:c6:d5
+2026-09-12 02:08:07,619 WARN  ucenter-login [risk] login_fail mobile=199****1716 ip=203.0.113.94 rule=R-071 撞库特征 score=88
+2026-09-12 02:08:21,864 WARN  ucenter-login [risk] login_fail mobile=177****5496 ip=203.0.113.91 rule=R-071 撞库特征 score=83
+2026-09-12 02:08:37,976 INFO  ucenter-login [auth] login_ok mobile=156****0049 ip=198.51.100.207 device=76:fc:8a:b8:d0:d4
+2026-09-12 02:08:54,218 WARN  ucenter-login [risk] login_fail mobile=182****7665 ip=203.0.113.93 rule=R-071 撞库特征 score=88
+2026-09-12 02:09:06,687 WARN  ucenter-login [risk] login_fail mobile=187****1314 ip=203.0.113.94 rule=R-071 撞库特征 score=82
+2026-09-12 02:09:17,836 INFO  ucenter-login [auth] login_ok mobile=173****7545 ip=203.0.113.140 device=b2:52:be:83:65:cc
+2026-09-12 02:09:43,759 WARN  ucenter-login [risk] login_fail mobile=199****2807 ip=203.0.113.92 rule=R-071 撞库特征 score=82
+2026-09-12 02:10:04,316 WARN  ucenter-login [risk] login_fail mobile=155****1510 ip=203.0.113.93 rule=R-071 撞库特征 score=89
+2026-09-12 02:10:30,682 INFO  ucenter-login [auth] login_ok mobile=139****0358 ip=203.0.113.230 device=3e:68:d9:0a:57:29
+2026-09-12 02:10:57,752 WARN  ucenter-login [risk] login_fail mobile=185****9766 ip=203.0.113.91 rule=R-071 撞库特征 score=94
+2026-09-12 02:11:08,645 WARN  ucenter-login [risk] login_fail mobile=181****6105 ip=203.0.113.92 rule=R-071 撞库特征 score=86
+2026-09-12 02:11:19,361 INFO  ucenter-login [auth] login_ok mobile=185****3318 ip=198.51.100.164 device=3a:93:65:9d:bf:5c
+2026-09-12 02:11:24,310 WARN  ucenter-login [risk] login_fail mobile=135****1593 ip=203.0.113.94 rule=R-071 撞库特征 score=91
+2026-09-12 02:11:37,637 WARN  ucenter-login [risk] login_fail mobile=152****2553 ip=203.0.113.91 rule=R-071 撞库特征 score=88
+2026-09-12 02:12:04,231 INFO  ucenter-login [auth] login_ok mobile=181****3307 ip=198.51.100.206 device=26:67:58:02:b5:66
+2026-09-12 02:12:08,156 WARN  ucenter-login [risk] login_fail mobile=183****4821 ip=203.0.113.93 rule=R-071 撞库特征 score=84
+2026-09-12 02:12:14,005 WARN  ucenter-login [risk] login_fail mobile=135****8073 ip=203.0.113.94 rule=R-071 撞库特征 score=86
+2026-09-12 02:12:34,348 INFO  ucenter-login [auth] login_ok mobile=136****0753 ip=192.0.2.123 device=fe:f2:5e:b7:5a:e5
+2026-09-12 02:12:35,927 WARN  ucenter-login [risk] login_fail mobile=185****9835 ip=203.0.113.92 rule=R-071 撞库特征 score=84
+2026-09-12 02:12:47,408 WARN  ucenter-login [risk] login_fail mobile=153****7217 ip=203.0.113.93 rule=R-071 撞库特征 score=93
+2026-09-12 02:13:10,351 INFO  ucenter-login [auth] login_ok mobile=181****4572 ip=192.0.2.249 device=b6:7a:e6:dd:02:e2
+2026-09-12 02:13:34,759 WARN  ucenter-login [risk] login_fail mobile=132****9599 ip=203.0.113.91 rule=R-071 撞库特征 score=99
+2026-09-12 02:13:58,569 WARN  ucenter-login [risk] login_fail mobile=178****5339 ip=203.0.113.92 rule=R-071 撞库特征 score=97
+2026-09-12 02:14:15,939 INFO  ucenter-login [auth] login_ok mobile=155****7450 ip=192.0.2.253 device=42:3c:75:64:c9:eb
+2026-09-12 02:14:21,791 WARN  ucenter-login [risk] login_fail mobile=131****8020 ip=203.0.113.94 rule=R-071 撞库特征 score=80
+2026-09-12 02:14:31,990 WARN  ucenter-login [risk] login_fail mobile=158****5247 ip=203.0.113.91 rule=R-071 撞库特征 score=94
+2026-09-12 02:14:37,143 INFO  ucenter-login [auth] login_ok mobile=198****3624 ip=203.0.113.140 device=ae:7e:f0:af:30:36
+2026-09-12 02:14:57,849 WARN  ucenter-login [risk] login_fail mobile=159****0775 ip=203.0.113.93 rule=R-071 撞库特征 score=83
+2026-09-12 02:15:22,494 WARN  ucenter-login [risk] login_fail mobile=153****3083 ip=203.0.113.94 rule=R-071 撞库特征 score=82
+2026-09-12 02:15:34,767 INFO  ucenter-login [auth] login_ok mobile=189****5296 ip=203.0.113.129 device=7e:c6:8e:22:27:96
+2026-09-12 02:15:53,446 WARN  ucenter-login [risk] login_fail mobile=153****2877 ip=203.0.113.92 rule=R-071 撞库特征 score=95
+2026-09-12 02:16:17,166 WARN  ucenter-login [risk] login_fail mobile=136****2748 ip=203.0.113.93 rule=R-071 撞库特征 score=94
+2026-09-12 02:16:42,249 INFO  ucenter-login [auth] login_ok mobile=157****0079 ip=203.0.113.198 device=da:78:08:f6:36:73
+2026-09-12 02:17:01,746 WARN  ucenter-login [risk] login_fail mobile=178****7137 ip=203.0.113.91 rule=R-071 撞库特征 score=84
+2026-09-12 02:17:12,301 WARN  ucenter-login [risk] login_fail mobile=155****0480 ip=203.0.113.92 rule=R-071 撞库特征 score=84
+2026-09-12 02:17:17,596 INFO  ucenter-login [auth] login_ok mobile=152****0855 ip=203.0.113.215 device=16:1d:64:52:13:13
+2026-09-12 02:17:38,170 WARN  ucenter-login [risk] login_fail mobile=135****9299 ip=203.0.113.94 rule=R-071 撞库特征 score=87
+2026-09-12 02:18:06,205 WARN  ucenter-login [risk] login_fail mobile=132****9509 ip=203.0.113.91 rule=R-071 撞库特征 score=95
+2026-09-12 02:18:11,808 INFO  ucenter-login [auth] login_ok mobile=188****6806 ip=198.51.100.199 device=82:9b:6a:60:5e:a6
+2026-09-12 02:18:37,727 WARN  ucenter-login [risk] login_fail mobile=151****9475 ip=203.0.113.93 rule=R-071 撞库特征 score=98
+2026-09-12 02:19:02,094 WARN  ucenter-login [risk] login_fail mobile=131****4862 ip=203.0.113.94 rule=R-071 撞库特征 score=87
+2026-09-12 02:19:08,980 INFO  ucenter-login [auth] login_ok mobile=153****7812 ip=203.0.113.145 device=2e:31:2c:08:22:51
+2026-09-12 02:19:30,993 WARN  ucenter-login [risk] login_fail mobile=156****7441 ip=203.0.113.92 rule=R-071 撞库特征 score=87
+2026-09-12 02:19:32,754 WARN  ucenter-login [risk] login_fail mobile=136****6610 ip=203.0.113.93 rule=R-071 撞库特征 score=82
+2026-09-12 02:19:40,945 INFO  ucenter-login [auth] login_ok mobile=135****1607 ip=198.51.100.6 device=72:31:eb:50:ce:54
+2026-09-12 02:20:04,434 WARN  ucenter-login [risk] login_fail mobile=177****3659 ip=203.0.113.91 rule=R-071 撞库特征 score=91
+2026-09-12 02:20:18,785 WARN  ucenter-login [risk] login_fail mobile=199****8152 ip=203.0.113.92 rule=R-071 撞库特征 score=99
+2026-09-12 02:20:20,925 INFO  ucenter-login [auth] login_ok mobile=155****7472 ip=198.51.100.180 device=52:b6:2a:10:87:47
+2026-09-12 02:20:22,669 WARN  ucenter-login [risk] login_fail mobile=137****7678 ip=203.0.113.94 rule=R-071 撞库特征 score=98
+2026-09-12 02:20:42,447 WARN  ucenter-login [risk] login_fail mobile=151****5733 ip=203.0.113.91 rule=R-071 撞库特征 score=96
+2026-09-12 02:21:05,430 INFO  ucenter-login [auth] login_ok mobile=136****1529 ip=198.51.100.233 device=56:00:52:6d:32:24
+2026-09-12 02:21:13,838 WARN  ucenter-login [risk] login_fail mobile=158****6514 ip=203.0.113.93 rule=R-071 撞库特征 score=90
+2026-09-12 02:21:28,766 WARN  ucenter-login [risk] login_fail mobile=159****0478 ip=203.0.113.94 rule=R-071 撞库特征 score=82
+2026-09-12 02:21:49,925 INFO  ucenter-login [auth] login_ok mobile=152****1564 ip=198.51.100.204 device=22:f1:6a:cd:ab:3e
+2026-09-12 02:21:55,901 WARN  ucenter-login [risk] login_fail mobile=182****2587 ip=203.0.113.92 rule=R-071 撞库特征 score=93
+2026-09-12 02:22:16,273 WARN  ucenter-login [risk] login_fail mobile=185****3564 ip=203.0.113.93 rule=R-071 撞库特征 score=88
+2026-09-12 02:22:23,414 INFO  ucenter-login [auth] login_ok mobile=153****4739 ip=198.51.100.200 device=da:5e:d6:e0:48:4a
+2026-09-12 02:22:51,799 WARN  ucenter-login [risk] login_fail mobile=180****8433 ip=203.0.113.91 rule=R-071 撞库特征 score=89
+2026-09-12 02:23:17,250 WARN  ucenter-login [risk] login_fail mobile=166****1232 ip=203.0.113.92 rule=R-071 撞库特征 score=86
+2026-09-12 02:23:39,651 INFO  ucenter-login [auth] login_ok mobile=136****5801 ip=203.0.113.168 device=fe:e5:75:8f:08:4b
+2026-09-12 02:24:01,110 WARN  ucenter-login [risk] login_fail mobile=136****7497 ip=203.0.113.94 rule=R-071 撞库特征 score=88
+2026-09-12 02:24:22,382 WARN  ucenter-login [risk] login_fail mobile=130****9853 ip=203.0.113.91 rule=R-071 撞库特征 score=93
+2026-09-12 02:24:27,556 INFO  ucenter-login [auth] login_ok mobile=185****7583 ip=203.0.113.214 device=ee:27:34:43:dc:f4
+2026-09-12 02:24:39,369 WARN  ucenter-login [risk] login_fail mobile=183****8965 ip=203.0.113.93 rule=R-071 撞库特征 score=88
+2026-09-12 02:24:45,372 WARN  ucenter-login [risk] login_fail mobile=135****3830 ip=203.0.113.94 rule=R-071 撞库特征 score=82
+2026-09-12 02:24:49,162 INFO  ucenter-login [auth] login_ok mobile=138****8796 ip=192.0.2.17 device=56:c2:ec:d4:73:c1
+2026-09-12 02:25:00,858 WARN  ucenter-login [risk] login_fail mobile=158****0317 ip=203.0.113.92 rule=R-071 撞库特征 score=88
+2026-09-12 02:25:21,643 WARN  ucenter-login [risk] login_fail mobile=157****6869 ip=203.0.113.93 rule=R-071 撞库特征 score=92
+2026-09-12 02:25:22,607 INFO  ucenter-login [auth] login_ok mobile=188****0236 ip=198.51.100.167 device=32:a0:05:2d:8a:8e
+2026-09-12 02:25:23,316 WARN  ucenter-login [risk] login_fail mobile=150****6774 ip=203.0.113.91 rule=R-071 撞库特征 score=95
+2026-09-12 02:25:29,011 WARN  ucenter-login [risk] login_fail mobile=188****5544 ip=203.0.113.92 rule=R-071 撞库特征 score=94
+2026-09-12 02:25:49,790 INFO  ucenter-login [auth] login_ok mobile=187****9352 ip=198.51.100.153 device=5a:43:ae:c2:a7:c0
+2026-09-12 02:25:59,224 WARN  ucenter-login [risk] login_fail mobile=132****4254 ip=203.0.113.94 rule=R-071 撞库特征 score=95
+2026-09-12 02:26:04,876 WARN  ucenter-login [risk] login_fail mobile=152****2604 ip=203.0.113.91 rule=R-071 撞库特征 score=82
+2026-09-12 02:26:12,169 INFO  ucenter-login [auth] login_ok mobile=191****3012 ip=203.0.113.57 device=c6:22:57:35:bd:c0
+2026-09-12 02:26:34,206 WARN  ucenter-login [risk] login_fail mobile=182****0006 ip=203.0.113.93 rule=R-071 撞库特征 score=88
+2026-09-12 02:26:49,924 WARN  ucenter-login [risk] login_fail mobile=182****9374 ip=203.0.113.94 rule=R-071 撞库特征 score=93
+2026-09-12 02:26:52,894 INFO  ucenter-login [auth] login_ok mobile=159****3968 ip=203.0.113.186 device=06:d7:af:b0:6c:06
+2026-09-12 02:27:11,641 WARN  ucenter-login [risk] login_fail mobile=185****1365 ip=203.0.113.92 rule=R-071 撞库特征 score=83
+2026-09-12 02:27:40,412 WARN  ucenter-login [risk] login_fail mobile=135****4921 ip=203.0.113.93 rule=R-071 撞库特征 score=81
+2026-09-12 02:28:07,533 INFO  ucenter-login [auth] login_ok mobile=131****3967 ip=203.0.113.184 device=0e:50:3b:a1:32:1e
+2026-09-12 02:28:11,607 WARN  ucenter-login [risk] login_fail mobile=152****9972 ip=203.0.113.91 rule=R-071 撞库特征 score=80
+2026-09-12 02:28:14,566 WARN  ucenter-login [risk] login_fail mobile=198****2371 ip=203.0.113.92 rule=R-071 撞库特征 score=81
+2026-09-12 02:28:36,918 INFO  ucenter-login [auth] login_ok mobile=133****6632 ip=198.51.100.84 device=c6:bc:38:28:5e:f1
+2026-09-12 02:29:05,866 WARN  ucenter-login [risk] login_fail mobile=153****8138 ip=203.0.113.94 rule=R-071 撞库特征 score=99
+2026-09-12 02:29:11,806 WARN  ucenter-login [risk] login_fail mobile=166****5774 ip=203.0.113.91 rule=R-071 撞库特征 score=82
+2026-09-12 02:29:20,247 INFO  ucenter-login [auth] login_ok mobile=152****3984 ip=203.0.113.216 device=66:17:7e:7e:f7:7d
+2026-09-12 02:29:32,147 WARN  ucenter-login [risk] login_fail mobile=182****6107 ip=203.0.113.93 rule=R-071 撞库特征 score=94
+2026-09-12 02:29:33,792 WARN  ucenter-login [risk] login_fail mobile=188****2349 ip=203.0.113.94 rule=R-071 撞库特征 score=87
+2026-09-12 02:29:47,657 INFO  ucenter-login [auth] login_ok mobile=182****7520 ip=203.0.113.147 device=92:ce:1a:64:b9:8f
+2026-09-12 02:30:05,467 WARN  ucenter-login [risk] login_fail mobile=155****4649 ip=203.0.113.92 rule=R-071 撞库特征 score=88
+2026-09-12 02:30:12,754 WARN  ucenter-login [risk] login_fail mobile=137****5960 ip=203.0.113.93 rule=R-071 撞库特征 score=92
+2026-09-12 02:30:21,106 INFO  ucenter-login [auth] login_ok mobile=150****8685 ip=198.51.100.198 device=be:8b:82:e5:13:c6
+2026-09-12 02:30:42,322 WARN  ucenter-login [risk] login_fail mobile=183****6855 ip=203.0.113.91 rule=R-071 撞库特征 score=84
+2026-09-12 02:30:45,375 WARN  ucenter-login [risk] login_fail mobile=182****9945 ip=203.0.113.92 rule=R-071 撞库特征 score=84
+2026-09-12 02:31:10,460 INFO  ucenter-login [auth] login_ok mobile=151****0942 ip=192.0.2.211 device=2e:7a:61:bb:d8:b9
+2026-09-12 02:31:17,772 WARN  ucenter-login [risk] login_fail mobile=188****9791 ip=203.0.113.94 rule=R-071 撞库特征 score=94
+2026-09-12 02:31:36,221 WARN  ucenter-login [risk] login_fail mobile=158****0361 ip=203.0.113.91 rule=R-071 撞库特征 score=96
+2026-09-12 02:31:54,535 INFO  ucenter-login [auth] login_ok mobile=150****4565 ip=203.0.113.114 device=06:cf:e7:da:4e:fd
+2026-09-12 02:32:05,618 WARN  ucenter-login [risk] login_fail mobile=187****6916 ip=203.0.113.93 rule=R-071 撞库特征 score=84
+2026-09-12 02:32:21,392 WARN  ucenter-login [risk] login_fail mobile=189****3577 ip=203.0.113.94 rule=R-071 撞库特征 score=91
+2026-09-12 02:32:35,847 INFO  ucenter-login [auth] login_ok mobile=155****5321 ip=198.51.100.18 device=76:cc:1c:5e:e9:38
+2026-09-12 02:33:03,710 WARN  ucenter-login [risk] login_fail mobile=182****0710 ip=203.0.113.92 rule=R-071 撞库特征 score=86
+2026-09-12 02:33:17,639 WARN  ucenter-login [risk] login_fail mobile=199****5301 ip=203.0.113.93 rule=R-071 撞库特征 score=81
+2026-09-12 02:33:27,054 INFO  ucenter-login [auth] login_ok mobile=183****1816 ip=192.0.2.9 device=e6:96:18:bc:5b:63
+2026-09-12 02:33:41,471 WARN  ucenter-login [risk] login_fail mobile=173****0373 ip=203.0.113.91 rule=R-071 撞库特征 score=81
+2026-09-12 02:34:08,318 WARN  ucenter-login [risk] login_fail mobile=136****8308 ip=203.0.113.92 rule=R-071 撞库特征 score=88
+2026-09-12 02:34:22,592 INFO  ucenter-login [auth] login_ok mobile=188****9748 ip=198.51.100.243 device=46:74:84:93:98:28
+2026-09-12 02:34:34,670 WARN  ucenter-login [risk] login_fail mobile=157****1708 ip=203.0.113.94 rule=R-071 撞库特征 score=98
+2026-09-12 02:34:43,684 WARN  ucenter-login [risk] login_fail mobile=189****5102 ip=203.0.113.91 rule=R-071 撞库特征 score=83
+2026-09-12 02:34:44,733 INFO  ucenter-login [auth] login_ok mobile=166****1489 ip=192.0.2.218 device=66:06:43:0e:88:9d
+2026-09-12 02:35:02,976 WARN  ucenter-login [risk] login_fail mobile=189****5891 ip=203.0.113.93 rule=R-071 撞库特征 score=94
+2026-09-12 02:35:11,333 WARN  ucenter-login [risk] login_fail mobile=185****6277 ip=203.0.113.94 rule=R-071 撞库特征 score=95
+2026-09-12 02:35:38,833 INFO  ucenter-login [auth] login_ok mobile=158****9664 ip=192.0.2.80 device=72:a9:4d:b6:91:35
+2026-09-12 02:35:41,112 WARN  ucenter-login [risk] login_fail mobile=136****9929 ip=203.0.113.92 rule=R-071 撞库特征 score=88
+2026-09-12 02:35:43,119 WARN  ucenter-login [risk] login_fail mobile=189****6696 ip=203.0.113.93 rule=R-071 撞库特征 score=95
+2026-09-12 02:36:10,371 INFO  ucenter-login [auth] login_ok mobile=155****0867 ip=203.0.113.79 device=d6:74:3f:90:a2:d0
+2026-09-12 02:36:21,041 WARN  ucenter-login [risk] login_fail mobile=153****5241 ip=203.0.113.91 rule=R-071 撞库特征 score=82
+2026-09-12 02:36:49,522 WARN  ucenter-login [risk] login_fail mobile=189****9427 ip=203.0.113.92 rule=R-071 撞库特征 score=92
+2026-09-12 02:36:58,759 INFO  ucenter-login [auth] login_ok mobile=138****2663 ip=203.0.113.52 device=5e:71:10:ab:ef:44
+2026-09-12 02:37:12,246 WARN  ucenter-login [risk] login_fail mobile=137****7080 ip=203.0.113.94 rule=R-071 撞库特征 score=81
+2026-09-12 02:37:33,338 WARN  ucenter-login [risk] login_fail mobile=181****6787 ip=203.0.113.91 rule=R-071 撞库特征 score=97
+2026-09-12 02:37:43,232 INFO  ucenter-login [auth] login_ok mobile=178****9509 ip=192.0.2.128 device=66:f0:6e:1f:71:81
+2026-09-12 02:38:04,962 WARN  ucenter-login [risk] login_fail mobile=185****4153 ip=203.0.113.93 rule=R-071 撞库特征 score=90
+2026-09-12 02:38:05,148 WARN  ucenter-login [risk] login_fail mobile=178****1088 ip=203.0.113.94 rule=R-071 撞库特征 score=99
+2026-09-12 02:38:10,396 INFO  ucenter-login [auth] login_ok mobile=181****1580 ip=203.0.113.210 device=c2:2a:a4:41:51:8f
+2026-09-12 02:38:26,332 WARN  ucenter-login [risk] login_fail mobile=177****7752 ip=203.0.113.92 rule=R-071 撞库特征 score=95
+2026-09-12 02:38:53,129 WARN  ucenter-login [risk] login_fail mobile=178****1317 ip=203.0.113.93 rule=R-071 撞库特征 score=90
+2026-09-12 02:38:59,566 INFO  ucenter-login [auth] login_ok mobile=156****8897 ip=203.0.113.119 device=b2:7f:85:05:4b:4c
+2026-09-12 02:39:10,723 WARN  ucenter-login [risk] login_fail mobile=191****7705 ip=203.0.113.91 rule=R-071 撞库特征 score=88
+2026-09-12 02:39:15,242 WARN  ucenter-login [risk] login_fail mobile=157****9036 ip=203.0.113.92 rule=R-071 撞库特征 score=89
+2026-09-12 02:39:16,494 INFO  ucenter-login [auth] login_ok mobile=138****4318 ip=192.0.2.63 device=c2:7c:4e:26:56:1d
+2026-09-12 02:39:31,118 WARN  ucenter-login [risk] login_fail mobile=187****1869 ip=203.0.113.94 rule=R-071 撞库特征 score=90
+2026-09-12 02:39:40,066 WARN  ucenter-login [risk] login_fail mobile=187****1797 ip=203.0.113.91 rule=R-071 撞库特征 score=89
+2026-09-12 02:39:58,130 INFO  ucenter-login [auth] login_ok mobile=185****8318 ip=192.0.2.176 device=b2:70:ec:3f:e5:18
+2026-09-12 02:40:11,880 WARN  ucenter-login [risk] login_fail mobile=188****1847 ip=203.0.113.93 rule=R-071 撞库特征 score=96
+2026-09-12 02:40:36,860 WARN  ucenter-login [risk] login_fail mobile=181****0646 ip=203.0.113.94 rule=R-071 撞库特征 score=81
+2026-09-12 02:41:01,855 INFO  ucenter-login [auth] login_ok mobile=185****7448 ip=203.0.113.169 device=9e:66:4e:94:6b:9b
+2026-09-12 02:41:07,806 WARN  ucenter-login [risk] login_fail mobile=183****9871 ip=203.0.113.92 rule=R-071 撞库特征 score=87
+2026-09-12 02:41:25,699 WARN  ucenter-login [risk] login_fail mobile=187****7905 ip=203.0.113.93 rule=R-071 撞库特征 score=94
+2026-09-12 02:41:42,197 INFO  ucenter-login [auth] login_ok mobile=166****2453 ip=192.0.2.118 device=9a:c0:93:f4:93:09
+2026-09-12 02:41:51,268 WARN  ucenter-login [risk] login_fail mobile=138****6452 ip=203.0.113.91 rule=R-071 撞库特征 score=96
+2026-09-12 02:41:58,570 WARN  ucenter-login [risk] login_fail mobile=191****6899 ip=203.0.113.92 rule=R-071 撞库特征 score=99
+2026-09-12 02:41:59,103 INFO  ucenter-login [auth] login_ok mobile=177****1124 ip=203.0.113.119 device=96:94:69:48:52:80
+2026-09-12 02:42:26,202 WARN  ucenter-login [risk] login_fail mobile=139****9989 ip=203.0.113.94 rule=R-071 撞库特征 score=97
+2026-09-12 02:42:29,869 WARN  ucenter-login [risk] login_fail mobile=187****7749 ip=203.0.113.91 rule=R-071 撞库特征 score=92
+2026-09-12 02:42:37,801 INFO  ucenter-login [auth] login_ok mobile=130****5393 ip=203.0.113.72 device=06:4d:3c:9b:b7:b6
+2026-09-12 02:42:58,125 WARN  ucenter-login [risk] login_fail mobile=173****5092 ip=203.0.113.93 rule=R-071 撞库特征 score=82
+2026-09-12 02:43:18,342 WARN  ucenter-login [risk] login_fail mobile=133****7535 ip=203.0.113.94 rule=R-071 撞库特征 score=84
+2026-09-12 02:43:39,470 INFO  ucenter-login [auth] login_ok mobile=159****6703 ip=198.51.100.59 device=fa:04:ed:7b:a1:9e
+2026-09-12 02:43:45,682 WARN  ucenter-login [risk] login_fail mobile=153****8374 ip=203.0.113.92 rule=R-071 撞库特征 score=97
+2026-09-12 02:44:12,157 WARN  ucenter-login [risk] login_fail mobile=199****0019 ip=203.0.113.93 rule=R-071 撞库特征 score=94
+2026-09-12 02:44:38,073 INFO  ucenter-login [auth] login_ok mobile=158****8723 ip=198.51.100.53 device=f2:db:07:93:85:9f
+2026-09-12 02:44:42,688 WARN  ucenter-login [risk] login_fail mobile=135****0837 ip=203.0.113.91 rule=R-071 撞库特征 score=95
+2026-09-12 02:44:46,420 WARN  ucenter-login [risk] login_fail mobile=178****1118 ip=203.0.113.92 rule=R-071 撞库特征 score=98
+2026-09-12 02:45:03,292 INFO  ucenter-login [auth] login_ok mobile=136****7723 ip=198.51.100.3 device=7a:b5:c9:8e:a4:c1
+2026-09-12 02:45:14,092 WARN  ucenter-login [risk] login_fail mobile=187****0229 ip=203.0.113.94 rule=R-071 撞库特征 score=81
+2026-09-12 02:45:24,121 WARN  ucenter-login [risk] login_fail mobile=159****6285 ip=203.0.113.91 rule=R-071 撞库特征 score=86
+2026-09-12 02:45:29,290 INFO  ucenter-login [auth] login_ok mobile=178****2761 ip=203.0.113.4 device=1a:94:c5:7c:47:86
+2026-09-12 02:45:33,960 WARN  ucenter-login [risk] login_fail mobile=166****8263 ip=203.0.113.93 rule=R-071 撞库特征 score=94
+2026-09-12 02:45:51,752 WARN  ucenter-login [risk] login_fail mobile=133****4050 ip=203.0.113.94 rule=R-071 撞库特征 score=98
+2026-09-12 02:45:52,206 INFO  ucenter-login [auth] login_ok mobile=191****7533 ip=198.51.100.240 device=8a:80:3b:91:06:81
+2026-09-12 02:46:02,739 WARN  ucenter-login [risk] login_fail mobile=155****8755 ip=203.0.113.92 rule=R-071 撞库特征 score=96
+2026-09-12 02:46:22,177 WARN  ucenter-login [risk] login_fail mobile=180****8392 ip=203.0.113.93 rule=R-071 撞库特征 score=84
+2026-09-12 02:46:36,555 INFO  ucenter-login [auth] login_ok mobile=133****1109 ip=192.0.2.214 device=2a:da:8b:68:b3:4c
+2026-09-12 02:47:01,245 WARN  ucenter-login [risk] login_fail mobile=155****8974 ip=203.0.113.91 rule=R-071 撞库特征 score=97
+2026-09-12 02:47:18,682 WARN  ucenter-login [risk] login_fail mobile=199****7054 ip=203.0.113.92 rule=R-071 撞库特征 score=82
+2026-09-12 02:47:37,221 INFO  ucenter-login [auth] login_ok mobile=155****5412 ip=192.0.2.245 device=42:ea:e1:fb:e9:ee
+2026-09-12 02:47:45,201 WARN  ucenter-login [risk] login_fail mobile=139****2556 ip=203.0.113.94 rule=R-071 撞库特征 score=83
+2026-09-12 02:47:50,321 WARN  ucenter-login [risk] login_fail mobile=132****4789 ip=203.0.113.91 rule=R-071 撞库特征 score=97
+2026-09-12 02:47:54,094 INFO  ucenter-login [auth] login_ok mobile=156****7094 ip=192.0.2.106 device=56:66:a0:6c:a8:12
+2026-09-12 02:48:18,824 WARN  ucenter-login [risk] login_fail mobile=130****8782 ip=203.0.113.93 rule=R-071 撞库特征 score=84
+2026-09-12 02:48:33,629 WARN  ucenter-login [risk] login_fail mobile=187****2359 ip=203.0.113.94 rule=R-071 撞库特征 score=98
+2026-09-12 02:48:44,804 INFO  ucenter-login [auth] login_ok mobile=151****9464 ip=198.51.100.155 device=6e:33:3a:9e:97:fd
+2026-09-12 02:48:58,241 WARN  ucenter-login [risk] login_fail mobile=177****7625 ip=203.0.113.92 rule=R-071 撞库特征 score=94
+2026-09-12 02:49:22,771 WARN  ucenter-login [risk] login_fail mobile=135****7762 ip=203.0.113.93 rule=R-071 撞库特征 score=97
+2026-09-12 02:49:38,239 INFO  ucenter-login [auth] login_ok mobile=158****5885 ip=203.0.113.178 device=22:1e:b9:f3:d5:c0
+2026-09-12 02:49:49,840 WARN  ucenter-login [risk] login_fail mobile=133****1873 ip=203.0.113.91 rule=R-071 撞库特征 score=98
+2026-09-12 02:50:16,282 WARN  ucenter-login [risk] login_fail mobile=133****5851 ip=203.0.113.92 rule=R-071 撞库特征 score=90
+2026-09-12 02:50:44,460 INFO  ucenter-login [auth] login_ok mobile=132****0376 ip=192.0.2.76 device=22:c7:e7:12:e9:a3
+2026-09-12 02:51:02,807 WARN  ucenter-login [risk] login_fail mobile=180****2274 ip=203.0.113.94 rule=R-071 撞库特征 score=85
+2026-09-12 02:51:22,064 WARN  ucenter-login [risk] login_fail mobile=198****1075 ip=203.0.113.91 rule=R-071 撞库特征 score=88
+2026-09-12 02:51:50,680 INFO  ucenter-login [auth] login_ok mobile=173****2497 ip=198.51.100.95 device=8e:5b:34:2d:e9:c3
+2026-09-12 02:52:17,882 WARN  ucenter-login [risk] login_fail mobile=156****0003 ip=203.0.113.93 rule=R-071 撞库特征 score=98
+2026-09-12 02:52:34,933 WARN  ucenter-login [risk] login_fail mobile=186****5519 ip=203.0.113.94 rule=R-071 撞库特征 score=84
+2026-09-12 02:52:53,109 INFO  ucenter-login [auth] login_ok mobile=185****7414 ip=203.0.113.193 device=26:04:57:d6:75:5a
+2026-09-12 02:52:57,150 WARN  ucenter-login [risk] login_fail mobile=135****8571 ip=203.0.113.92 rule=R-071 撞库特征 score=84
+2026-09-12 02:53:00,665 WARN  ucenter-login [risk] login_fail mobile=158****2182 ip=203.0.113.93 rule=R-071 撞库特征 score=97
+2026-09-12 02:53:05,471 INFO  ucenter-login [auth] login_ok mobile=180****7337 ip=203.0.113.247 device=da:8a:12:96:0e:8a
+2026-09-12 02:53:13,065 WARN  ucenter-login [risk] login_fail mobile=133****2055 ip=203.0.113.91 rule=R-071 撞库特征 score=89
+2026-09-12 02:53:39,448 WARN  ucenter-login [risk] login_fail mobile=152****4950 ip=203.0.113.92 rule=R-071 撞库特征 score=95
+2026-09-12 02:53:53,582 INFO  ucenter-login [auth] login_ok mobile=137****1130 ip=192.0.2.165 device=ae:8e:43:f8:dc:a3
+2026-09-12 02:54:19,786 WARN  ucenter-login [risk] login_fail mobile=180****3200 ip=203.0.113.94 rule=R-071 撞库特征 score=85
+2026-09-12 02:54:42,032 WARN  ucenter-login [risk] login_fail mobile=136****1385 ip=203.0.113.91 rule=R-071 撞库特征 score=99
+2026-09-12 02:54:54,881 INFO  ucenter-login [auth] login_ok mobile=189****4841 ip=203.0.113.49 device=f2:97:8c:77:16:1f
+2026-09-12 02:54:58,939 WARN  ucenter-login [risk] login_fail mobile=156****8668 ip=203.0.113.93 rule=R-071 撞库特征 score=80
+2026-09-12 02:55:01,714 WARN  ucenter-login [risk] login_fail mobile=157****2351 ip=203.0.113.94 rule=R-071 撞库特征 score=99
+2026-09-12 02:55:08,822 INFO  ucenter-login [auth] login_ok mobile=130****8295 ip=192.0.2.240 device=e6:5a:09:85:58:76
+2026-09-12 02:55:12,952 WARN  ucenter-login [risk] login_fail mobile=133****5103 ip=203.0.113.92 rule=R-071 撞库特征 score=97
+2026-09-12 02:55:13,609 WARN  ucenter-login [risk] login_fail mobile=130****5981 ip=203.0.113.93 rule=R-071 撞库特征 score=98
+2026-09-12 02:55:32,291 INFO  ucenter-login [auth] login_ok mobile=183****1305 ip=192.0.2.180 device=ce:cd:88:75:30:c7
+2026-09-12 02:55:34,301 WARN  ucenter-login [risk] login_fail mobile=139****4156 ip=203.0.113.91 rule=R-071 撞库特征 score=82
+2026-09-12 02:55:58,750 WARN  ucenter-login [risk] login_fail mobile=182****5790 ip=203.0.113.92 rule=R-071 撞库特征 score=87
+2026-09-12 02:56:09,417 INFO  ucenter-login [auth] login_ok mobile=152****8503 ip=203.0.113.45 device=46:aa:cc:1d:a2:e9
+2026-09-12 02:56:17,715 WARN  ucenter-login [risk] login_fail mobile=178****8336 ip=203.0.113.94 rule=R-071 撞库特征 score=81
+2026-09-12 02:56:42,287 WARN  ucenter-login [risk] login_fail mobile=182****3524 ip=203.0.113.91 rule=R-071 撞库特征 score=96
+2026-09-12 02:57:05,627 INFO  ucenter-login [auth] login_ok mobile=135****1734 ip=198.51.100.253 device=b2:15:8c:b7:23:4e
+2026-09-12 02:57:18,880 WARN  ucenter-login [risk] login_fail mobile=189****0577 ip=203.0.113.93 rule=R-071 撞库特征 score=88
+2026-09-12 02:57:26,940 WARN  ucenter-login [risk] login_fail mobile=191****3993 ip=203.0.113.94 rule=R-071 撞库特征 score=88
+2026-09-12 03:17:44,903 DEBUG ucenter-login [auth] login_req account=qa_autotest01 password=Qa#Ucenter0912 ip=10.81.20.77 (debug=on 未关闭)
+2026-09-12 03:30:00,117 INFO  ucenter-login [risk] ip 203.0.113.91-94 已加入黑名单 24h，处置人 ruan.qingyang

@@ -1,0 +1,15 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 青岑安防部署包，现场改过 NVR 默认口令变量
+services:
+  vms-web:
+    image: "registry.kunyu-energy.example/vms/web:5.2.0"
+    ports:
+      - "80:8080"
+    environment:
+      NVR_DEFAULT_USER: admin
+      NVR_DEFAULT_PASSWORD: admin123
+      DB_URL: "jdbc:postgresql://vms-db:5432/vms"
+  vms-db:
+    image: "registry.kunyu-energy.example/base/pg:14"
+    environment:
+      POSTGRES_PASSWORD: "Vms#Db2024"

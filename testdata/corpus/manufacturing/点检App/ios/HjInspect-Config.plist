@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Analytics</key>
+	<dict>
+		<key>Enabled</key>
+		<false/>
+	</dict>
+	<key>CFBundleShortVersionString</key>
+	<string>0.9.3</string>
+	<key>Inspect</key>
+	<dict>
+		<key>NfcTagPrefix</key>
+		<string>HJ-EQ-</string>
+		<key>OfflineDays</key>
+		<integer>3</integer>
+		<key>PhotoUpload</key>
+		<dict>
+			<key>Bucket</key>
+			<string>hj-inspect-photo</string>
+			<key>MaxKB</key>
+			<integer>800</integer>
+		</dict>
+		<key>RouteSyncEndpoint</key>
+		<string>https://iot.hengjun-equip.example/api/inspect/routes</string>
+	</dict>
+	<key>TestFlight</key>
+	<dict>
+		<key>Note</key>
+		<string>空压站 2 号机、L1-ST05 拧紧轴 NFC 标签试点</string>
+		<key>Tester</key>
+		<string>inspect_test</string>
+		<key>TesterPassword</key>
+		<string>Insp#Test2026</string>
+	</dict>
+	<key>TestSampleMarker</key>
+	<string>【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA</string>
+</dict>
+</plist>

@@ -1,0 +1,117 @@
+{
+  "$defs": {
+    "FileInfo": {
+      "description": "一个文件的位置信息。只给出路径与是否存在，不读取内容。",
+      "properties": {
+        "exists": {
+          "description": "文件当前是否存在。",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "绝对路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "exists"
+      ],
+      "type": "object"
+    },
+    "KeyImportAudit": {
+      "description": "导入的审计记到了哪一步（ADR-0033 第 5 节第 5 条）。",
+      "oneOf": [
+        {
+          "const": "recorded",
+          "description": "已在全局审计链记下 `key_import`。",
+          "type": "string"
+        },
+        {
+          "const": "deferred",
+          "description": "还没有可用的全局库：已在密钥目录留下待补记标记，此后第一个非只读命令补记。",
+          "type": "string"
+        }
+      ]
+    },
+    "KeyImportStatus": {
+      "description": "导入的结果。",
+      "oneOf": [
+        {
+          "const": "installed",
+          "description": "已安装为密钥目录里的 `master.key`。",
+          "type": "string"
+        },
+        {
+          "const": "already_present",
+          "description": "密钥目录里已是这把主密钥：什么也没有改。",
+          "type": "string"
+        }
+      ]
+    },
+    "LocationWarning": {
+      "description": "存放位置的警告（不阻止操作）：`init` 报告与 `key import` 结果用它，条目与 `key export` 结果里的警告同形（`code` 与 `message`）。",
+      "properties": {
+        "code": {
+          "description": "稳定编码。目前只有 `NO_ACL_SUPPORT`：密钥目录所在的位置不能把访问限制到当前用户（没有访问控制，或无法确认），\n主密钥照常存放（SEC-002，ADR-0033 的补充）。",
+          "type": "string"
+        },
+        "message": {
+          "description": "面向用户的说明：是哪个目录、风险是什么、怎么消除。不含密钥内容。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.key-import-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`key import` 命令的输出：不含密钥内容（SEC-014）。",
+  "properties": {
+    "audit": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KeyImportAudit"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "审计记到了哪一步；什么也没有改（`already_present`）时为空。"
+    },
+    "data_verified": {
+      "description": "数据目录里已有数据，且安装之前已确认这把主密钥解得开它。",
+      "type": "boolean"
+    },
+    "key_id": {
+      "description": "主密钥标识（公开）。",
+      "type": "string"
+    },
+    "master_key": {
+      "$ref": "#/$defs/FileInfo",
+      "description": "密钥目录里的主密钥文件。"
+    },
+    "status": {
+      "$ref": "#/$defs/KeyImportStatus",
+      "description": "结果。"
+    },
+    "warnings": {
+      "description": "存放位置的警告：安装了主密钥、而密钥目录所在的位置不能限制访问时有一条 `NO_ACL_SUPPORT`（同一条也作为一次性提示写到 stderr）。\n为空表示没有需要提醒的；`already_present` 时总是为空。",
+      "items": {
+        "$ref": "#/$defs/LocationWarning"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "status",
+    "key_id",
+    "master_key",
+    "data_verified"
+  ],
+  "title": "KeyImportResult",
+  "type": "object"
+}

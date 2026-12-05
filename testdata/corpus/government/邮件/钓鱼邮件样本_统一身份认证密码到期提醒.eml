@@ -1,0 +1,57 @@
+Received: from mail-relay.ids-linlan-data.example
+ (mail-relay.ids-linlan-data.example [192.0.2.77]) by
+ mail01.linlan-data.example with ESMTPS id 02D891C9755C for
+ <qianzhigang@linlan-data.example>; Fri, 09 Oct 2026 08:41:00 +0800
+Received: from unknown (unknown [192.0.2.201]) by
+ mail-relay.ids-linlan-data.example with ESMTPS id 98D9D25E454E for
+ <qianzhigang@linlan-data.example>; Fri, 09 Oct 2026 08:40:00 +0800
+From: =?UTF-8?B?57uf5LiA6Lqr5Lu96K6k6K+B5bmz5Y+w?=
+ <no-reply@ids-linlan-data.example>
+To: =?UTF-8?B?6ZKx5b+X5Yia?= <qianzhigang@linlan-data.example>
+Reply-To: no-reply@ids-linlan-data.example
+Subject: =?UTF-8?B?44CQ6YeN6KaB44CR5oKo55qE57uf5LiA6Lqr5Lu96K6k6K+B?=
+ =?UTF-8?B?5a+G56CB5Y2z5bCG5Yiw5pyf77yM6K+356uL5Y2z5pu05paw?=
+Date: Fri, 09 Oct 2026 08:41:00 +0800
+Message-ID: <2010572BBAAD163E.EDEE0FEF@ids-linlan-data.example>
+X-Mailer: PHPMailer 6.5
+X-Original-Sender-IP: 192.0.2.201
+X-Report-By: weiguodong@linlan-data.example
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="----=_Alt_0819CD7A1A4FC8E16E41F4D2"
+
+This is a multi-part message in MIME format.
+
+------=_Alt_0819CD7A1A4FC8E16E41F4D2
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: base64
+
+5bCK5pWs55qE55So5oi377ya5oKo55qE57uf5LiA6Lqr5Lu96K6k6K+B5a+G56CB5bCG5LqOMjTl
+sI/ml7blhoXliLDmnJ/vvIzor7forr/pl64gaHR0cDovL2lkcy1saW5sYW4tZGF0YS5leGFtcGxl
+L3Nzby9sb2dpbj9yZWRpcmVjdD0lMkZwb3J0YWwg5pu05paw5a+G56CB44CCCgrjgJDmtYvor5Xm
+oLfmnKzCt+iZmuaLn+aVsOaNruOAkSBURVNUIFNBTVBMRSAtIEZJQ1RJT05BTCBEQVRBCg==
+------=_Alt_0819CD7A1A4FC8E16E41F4D2
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: base64
+
+PGh0bWw+PGJvZHkgc3R5bGU9ImZvbnQtZmFtaWx5OkFyaWFsLCdNaWNyb3NvZnQgWWFIZWknO2Zv
+bnQtc2l6ZToxNHB4Ij48dGFibGUgd2lkdGg9IjYwMCIgc3R5bGU9ImJvcmRlcjoxcHggc29saWQg
+I2RkZCI+PHRyPjx0ZCBzdHlsZT0iYmFja2dyb3VuZDojMWQ0ZjkxO2NvbG9yOiNmZmY7cGFkZGlu
+ZzoxMHB4Ij7kuLTmvpzluILmlL/liqHnu5/kuIDouqvku73orqTor4HlubPlj7A8L3RkPjwvdHI+
+PHRyPjx0ZCBzdHlsZT0icGFkZGluZzoxNnB4Ij48cD7lsIrmlaznmoTnlKjmiLcg6ZKx5b+X5Yia
+77yaPC9wPjxwPuezu+e7n+ajgOa1i+WIsOaCqOeahOe7n+S4gOi6q+S7veiupOivgei0puWPt+Wv
+hueggeWwhuS6jiA8Yj4yNCDlsI/ml7blhoU8L2I+5Yiw5pyf77yM5Yiw5pyf5ZCO5bCG5peg5rOV
+55m75b2VIE9B44CB5LiA572R6YCa5Yqe562J57O757uf44CC5Li66YG/5YWN5b2x5ZON5bel5L2c
+77yM6K+356uL5Y2z54K55Ye75LiL5pa55oyJ6ZKu5a6M5oiQ5a+G56CB5pu05paw77yaPC9wPjxw
+PjxhIGhyZWY9Imh0dHA6Ly9pZHMtbGlubGFuLWRhdGEuZXhhbXBsZS9zc28vbG9naW4/cmVkaXJl
+Y3Q9JTJGcG9ydGFsIiBzdHlsZT0iYmFja2dyb3VuZDojZDk1MzRmO2NvbG9yOiNmZmY7cGFkZGlu
+Zzo4cHggMThweDt0ZXh0LWRlY29yYXRpb246bm9uZSI+56uL5Y2z5pu05paw5a+G56CBPC9hPjwv
+cD48cD7lpoLmnpzmjInpkq7ml6Dms5Xngrnlh7vvvIzor7flpI3liLbpk77mjqXliLDmtY/op4jl
+majvvJpodHRwOi8vaWRzLWxpbmxhbi1kYXRhLmV4YW1wbGUvc3NvL2xvZ2luP3JlZGlyZWN0PSUy
+RnBvcnRhbDwvcD48cCBzdHlsZT0iY29sb3I6Izk5OSI+5pys6YKu5Lu255Sx57O757uf6Ieq5Yqo
+5Y+R5Ye677yM6K+35Yu/5Zue5aSN44CC5L+h5oGv5Lit5b+D44CA57uf5LiA6Lqr5Lu96K6k6K+B
+5bmz5Y+wPC9wPjwvdGQ+PC90cj48L3RhYmxlPjxpbWcgc3JjPSJodHRwOi8vdHJhY2suaWRzLWxp
+bmxhbi1kYXRhLmV4YW1wbGUvby5naWY/dT1jbVZqYVhCcFpXNTAiIHdpZHRoPSIxIiBoZWlnaHQ9
+IjEiPjxwPuOAkOa1i+ivleagt+acrMK36Jma5ouf5pWw5o2u44CRIFRFU1QgU0FNUExFIC0gRklD
+VElPTkFMIERBVEE8L3A+CjwvYm9keT48L2h0bWw+
+------=_Alt_0819CD7A1A4FC8E16E41F4D2--

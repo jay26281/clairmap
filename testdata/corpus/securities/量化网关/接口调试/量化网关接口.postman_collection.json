@@ -1,0 +1,116 @@
+{
+	"info": {
+		"_postman_id": "61925f64-6bc0-44b1-ab9c-c8ab8ae9ddec",
+		"name": "量化网关生产运维（白名单与限速）",
+		"description": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n\n量化业务组调整客户白名单、报单限速用，直连生产网关；仅限晏子豪、韶华使用",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"item": [
+		{
+			"name": "运维登录",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json",
+						"type": "text"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\"username\":\"{{ops_user}}\",\"password\":\"{{ops_pass}}\"}"
+				},
+				"url": {
+					"raw": "{{base}}/ops/login",
+					"host": [
+						"{{base}}"
+					],
+					"path": [
+						"ops",
+						"login"
+					]
+				}
+			},
+			"response": []
+		},
+		{
+			"name": "客户管理",
+			"item": [
+				{
+					"name": "白名单查询",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base}}/ops/whitelist?fund=880100023417",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"ops",
+								"whitelist"
+							],
+							"query": [
+								{
+									"key": "fund",
+									"value": "880100023417"
+								}
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "调整限速",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\"fund\":\"880100023417\",\"rps\":200}"
+						},
+						"url": {
+							"raw": "{{base}}/ops/limit",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"ops",
+								"limit"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		}
+	],
+	"auth": {
+		"type": "bearer",
+		"bearer": [
+			{
+				"key": "token",
+				"value": "cgq-ops-7a93e1d04b6c52f8e9",
+				"type": "string"
+			}
+		]
+	},
+	"variable": [
+		{
+			"key": "base",
+			"value": "https://qapi.chengguan-sec.example:9443",
+			"type": "string"
+		},
+		{
+			"key": "ops_user",
+			"value": "qapi_ops",
+			"type": "string"
+		},
+		{
+			"key": "ops_pass",
+			"value": "Qapi#Gw2026x",
+			"type": "string"
+		}
+	]
+}

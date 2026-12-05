@@ -1,0 +1,36 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 信令采集服务配置（Spring Boot），葛天宇 2026-08
+server:
+  port: 7071
+spring:
+  application:
+    name: sig-collector
+  profiles:
+    active: prod
+  clickhouse:
+    url: "clickhouse://172.22.30.20:9000/sigdb"
+    username: sig_reader
+    password: "Sig#Mon2022"
+    max-buffer-rows: 50000
+collector:
+  probes:
+    - name: probe-s6a
+      host: "172.22.30.31"
+    - name: probe-sip
+      host: "172.22.30.32"
+  listen:
+    host: "172.22.30.20"
+    port: 7070
+  flush-interval-ms: 500
+management:
+  endpoints:
+    web:
+      exposure:
+        include: "health,info,metrics"
+logging:
+  level:
+    com.jiuyu.sig: DEBUG
+    root: INFO
+sigadmin:
+  user: sigadmin
+  password: "SigAdm#2022"

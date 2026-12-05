@@ -1,0 +1,27 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+ServerAliveInterval 60
+
+# 运维堡垒机
+Host bastion
+    HostName 10.131.10.20
+    User su.wanqing
+    Port 2222
+    IdentityFile ~/.ssh/id_ed25519
+
+# AAA 主用
+Host aaa01
+    HostName 10.131.30.10
+    User root
+    ProxyJump bastion
+
+Host sigmon
+    HostName 172.22.30.20
+    User sigops
+    ProxyJump bastion
+    StrictHostKeyChecking no
+    LocalForward 18123 127.0.0.1:8123
+
+Host dns01
+    HostName 10.131.10.53
+    User dnsops
+    ProxyJump bastion

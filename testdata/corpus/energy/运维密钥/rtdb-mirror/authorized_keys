@@ -1,0 +1,3 @@
+# TEST SAMPLE - FICTIONAL DATA 【测试样本·虚拟数据】
+from="10.31.10.20",no-port-forwarding ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMgPHzwWPV6gTLztx0jHSwuZWZybnEkg+UwBfESL4+vR duan.peng@bastion.kunyu-energy.example
+ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDf85Dx4VeLlBuKxtwYGuVcMN2DiZOvZD2/dMFO3Wxmhz8pGmmo+eqkbcfDRJOiOV0rCqg1nZt6xhXdfFp4OTwzm8Yn1mEafUe92nQxoK5dnJJiXOGTJ+F+hNwdby0mT43YdMXdP3P70D8CdR8D+XTvOHDxjFo/0dwMPO1ypCVAh+Z7oetWMBY1AIgecH1T576N5Kbzbl5p1EWOdqePlhfrbPf2m8Uk7tAeCryalPzcq0UNY3C30PVB+Dz5PdWUNKZb78w/WUZ/+DiwFDPeIsInexlGsVqcb2bWOrwqDXIzdw0LdQPfbNsrtRY7IdCGM6pJ2Xi8dA0NEnUksDOVYF8X lantuo-xwj@scada

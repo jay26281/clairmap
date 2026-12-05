@@ -1,0 +1,173 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+openapi: "3.0.3"
+info:
+  title: 电子证照库开放接口
+  version: "3.1.0"
+  description: "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n临澜市电子证照库对政务应用开放的证照查询、核验与亮证接口。示例中的密钥为联调环境测试值。"
+servers:
+  - url: "https://dzzz.linlan-data.example/license-api/v3"
+security:
+  - appKey: []
+paths:
+  "/auth/token":
+    post:
+      summary: 换取访问令牌
+      tags:
+        - 认证
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                appKey:
+                  type: string
+                appSecret:
+                  type: string
+                scene:
+                  type: string
+            example:
+              appKey: LLZZBA62F9022B114E
+              appSecret: uWLUC66sTuDCXmHZ4cYwu9bdw4PBMC8s7iLa
+              scene: SZ-DEBUG-01
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: string
+                  token:
+                    type: string
+                  expiresIn:
+                    type: integer
+              example:
+                code: "0000"
+                token: eyJhbGciOiJIUzI1NiJ9.ZXhhbXBsZQ.sig
+                expiresIn: 7200
+      security: []
+  "/licenses/{licenseNo}":
+    get:
+      summary: 按证照编号查询证照摘要
+      tags:
+        - 证照
+      parameters:
+        - name: licenseNo
+          in: path
+          required: true
+          schema:
+            type: string
+          example: LL330110-0001024
+        - name: X-App-Key
+          in: header
+          required: false
+          schema:
+            type: string
+          example: LLZZBA62F9022B114E
+      responses:
+        "200":
+          description: 证照摘要
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  licenseNo:
+                    type: string
+                  type:
+                    type: string
+                  holderName:
+                    type: string
+                  holderIdCard:
+                    type: string
+                  status:
+                    type: string
+                  validTo:
+                    type: string
+              example:
+                licenseNo: LL330110-0001024
+                type: 居民身份证明
+                holderName: 程海萱
+                holderIdCard: "330110200408285670"
+                status: VALID
+                validTo: "2031-06-30"
+        "404":
+          description: 证照不存在
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+              example:
+                code: L4040
+                message: 证照不存在
+  "/licenses/verify":
+    post:
+      summary: 批量核验
+      tags:
+        - 证照
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                scene:
+                  type: string
+                items:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      holderName:
+                        type: string
+                      holderIdCard:
+                        type: string
+                      typeCode:
+                        type: string
+            example:
+              scene: SZ-DEBUG-01
+              items:
+                - holderName: 马燕
+                  holderIdCard: "33011019661218240X"
+                  typeCode: ID-CERT
+                - holderName: 史梅强
+                  holderIdCard: "330110198502275575"
+                  typeCode: ID-CERT
+      responses:
+        "200":
+          description: 核验结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: string
+                  passed:
+                    type: integer
+                  failed:
+                    type: integer
+              example:
+                code: "0000"
+                passed: 2
+                failed: 0
+components:
+  securitySchemes:
+    appKey:
+      type: apiKey
+      in: header
+      name: X-App-Key
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT

@@ -1,0 +1,20 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# CAS 6.6 配置，杜文博 2024-08 初始部署
+# 2026-10 等保整改项 H-01：bind-dn 仍是 cn=Manager，11 月 21 日起分批更换为 cas-bind，改完删除本行
+server:
+  port: 8443
+  ssl:
+    key-store: "file:/etc/cas/thekeystore"
+    key-store-password: changeit
+cas:
+  authn:
+    ldap:
+      - type: AUTHENTICATED
+        ldap-url: "ldap://10.111.10.21 ldap://10.111.10.22"
+        base-dn: "ou=people,dc=linlan-ut,dc=example"
+        bind-dn: "cn=Manager,dc=linlan-ut,dc=example"
+        bind-credential: "Cas-Ldap#2022"
+        search-filter: "uid={user}"
+  server:
+    name: "https://cas.linlan-ut.example"
+    prefix: "https://cas.linlan-ut.example/cas"

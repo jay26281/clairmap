@@ -1,0 +1,73 @@
+{
+  "_comment": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA",
+  "node": "payfe01",
+  "cluster": "PAYFE-PRD",
+  "bank_no": "313581000017",
+  "channels": [
+    {
+      "code": "HVPS",
+      "name": "大额支付系统",
+      "endpoint": "198.51.100.31:9201",
+      "heartbeat_sec": 30,
+      "max_amount_fen": 999999999999,
+      "cutoff": "17:00",
+      "weekend": "closed"
+    },
+    {
+      "code": "BEPS",
+      "name": "小额批量支付系统",
+      "endpoint": "198.51.100.32:9202",
+      "heartbeat_sec": 30,
+      "cutoff": "17:00"
+    },
+    {
+      "code": "IBPS",
+      "name": "网上支付跨行清算",
+      "endpoint": "198.51.100.33:9210",
+      "heartbeat_sec": 15,
+      "cutoff": "24x7"
+    },
+    {
+      "code": "NUCC",
+      "name": "网联清算",
+      "endpoint": "203.0.113.41:8443",
+      "heartbeat_sec": 10,
+      "cutoff": "24x7"
+    },
+    {
+      "code": "CUPS",
+      "name": "银联转接",
+      "endpoint": "203.0.113.42:8443",
+      "heartbeat_sec": 10,
+      "cutoff": "24x7"
+    }
+  ],
+  "signing": {
+    "keystore": "/opt/payfe/conf/payfe_client.pfx",
+    "keystore_password": "Ebank#P12-2026",
+    "alias": "payfe-client-2026",
+    "algorithm": "SM3withSM2"
+  },
+  "queue": {
+    "uri": "tcp://10.12.30.21:61616/payfe",
+    "username": "payfe_mq",
+    "password": "PayMq#2026q4",
+    "prefetch": 64
+  },
+  "database": {
+    "host": "10.12.20.41",
+    "service": "PAYDB",
+    "user": "payfe_app",
+    "password": "PayFe#Db2026"
+  },
+  "retry": {
+    "max_attempts": 5,
+    "backoff_ms": [
+      200,
+      800,
+      3000,
+      9000,
+      30000
+    ]
+  }
+}

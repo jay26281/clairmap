@@ -1,0 +1,22 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 实时库镜像服务配置，尹磊 2026-06；镜像只收隔离装置推送，不回连主站
+mirror:
+  mode: receive
+  ingest:
+    bind: "10.31.30.40:2049"
+    allow_source: "10.31.30.254"
+    protocol: isolator-push
+    comment: 只接收正向隔离装置外网侧单向推送的数据帧，其余来源一律拒绝
+  listen:
+    host: "10.31.30.40"
+    port: 5450
+  rest:
+    port: 8086
+    admin_user: rtadmin
+    admin_password: "RtAdm!n2023"
+reader:
+  user: rtdb_reader
+  password: "Rtdb!Kunyu88"
+verify:
+  cron: "0 2 * * *"
+  log: "/var/log/kyrtdb/verify.log"

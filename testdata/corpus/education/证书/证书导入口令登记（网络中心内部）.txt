@@ -1,0 +1,8 @@
+【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+变更单 NIC-CHG-2026-0715 附页：迎新前证书核对与备份（周博文）
+
+VPN 网关  证书/vpn/sslvpn-gateway.p12  打包口令 LutP12#Vpn2026  —— 设备坏了直接导入，不用再走申请
+报销门户  证书/cw/cw-portal-iis.pfx  导入口令 CwPfx#2025lut  —— 财务处换服务器时用过一次
+统一认证  证书/cas/thekeystore.jks  还是部署时的 changeit，列入等保整改第 3 批
+
+核对人：陈思远（7 月 15 日晚，暑期系统维护窗口内完成）

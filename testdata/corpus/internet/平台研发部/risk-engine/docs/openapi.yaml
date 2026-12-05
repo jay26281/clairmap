@@ -1,0 +1,70 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+openapi: "3.0.3"
+info:
+  title: 风控引擎 API
+  version: "3.1.0"
+  description: "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n下单 / 登录 / 提现风控决策接口。联系人：阮清扬 ruan.qingyang@pengyu-tech.example"
+servers:
+  - url: "https://risk.pengyu-tech.example"
+  - url: "http://10.81.30.25:8080"
+security:
+  - apikey: []
+paths:
+  "/v1/check":
+    post:
+      summary: 下单风控
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                user_id:
+                  type: integer
+                amount:
+                  type: number
+                device:
+                  type: string
+                api_key:
+                  type: string
+            example:
+              user_id: 3100007919
+              amount: 899.0
+              device: a1b2c3
+              api_key: rk-live-91fe3c07ab
+      responses:
+        "200":
+          description: OK
+  "/v1/rules/reload":
+    post:
+      summary: 重新加载规则
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operator:
+                  type: string
+                password:
+                  type: string
+            example:
+              operator: risk_ops
+              password: "Risk#Eng2026"
+      responses:
+        "200":
+          description: OK
+  "/v1/blacklist":
+    get:
+      summary: 查询黑名单
+      responses:
+        "200":
+          description: OK
+components:
+  securitySchemes:
+    apikey:
+      type: apiKey
+      in: header
+      name: X-Risk-Key

@@ -1,0 +1,43 @@
+{
+  "$id": "urn:clairmap:schema:cli.parse-status-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`parse status` 的参数（D55 第 3 点）。只读。",
+  "properties": {
+    "failed": {
+      "default": false,
+      "description": "列出失败的文档与原因（最多 `limit` 条）。",
+      "type": "boolean"
+    },
+    "limit": {
+      "default": null,
+      "description": "最多列出的失败条数；缺省 100，上限 10000。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "offset": {
+      "default": null,
+      "description": "跳过前面的若干条（分页）。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "ParseStatusParams",
+  "type": "object"
+}

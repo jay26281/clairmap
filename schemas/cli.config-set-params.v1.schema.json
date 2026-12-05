@@ -1,0 +1,22 @@
+{
+  "$id": "urn:clairmap:schema:cli.config-set-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`config set` 的参数。",
+  "properties": {
+    "key": {
+      "description": "键，如 `display.mask_secrets`。",
+      "type": "string"
+    },
+    "value": {
+      "description": "值，按键的类型解释：布尔写 `true` 或 `false`，整数写十进制数，枚举写可选值之一，列表写 TOML 数组。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "value"
+  ],
+  "title": "ConfigSetParams",
+  "type": "object"
+}

@@ -1,0 +1,99 @@
+[package]
+name = "clairmap-worker"
+description = "沙箱 worker：在核心施加的沙箱里自施加限制、自检，之后按协议处理任务（ADR-0034 第 7 节，SBX-001）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# 独立的可执行文件：只依赖 clairmap-contracts 与 clairmap-platform，不依赖 clairmap-core、数据库、加密与网络类 crate
+# （cargo xtask arch 的 worker 禁止依赖表与分层规则检查）。本 crate 不写 unsafe：全局分配器、Landlock、seccomp、
+# AFD 网络自检都经 clairmap-platform 的 sandbox::confine。唯一的例外是调 UnRAR 的 FFI 文件 kinds/container/rar/ffi.rs
+# （ADR-0036 D65 第 4 点“FFI 的 unsafe”，cargo xtask arch 的白名单登记了它）。
+[[bin]]
+name = "clairmap-worker"
+path = "src/main.rs"
+
+[features]
+# 只供测试的 worker 种类（回显、大输出、子文件、改派、谎报与各类敌意行为，规范第 7.1、16.1 节；清单见 src/kinds/test.rs）。
+# 生产核心的种类登记里没有它们。开启后另有“不施加沙箱”的启动方式（第三个固定参数 unconfined），发布构建里没有。
+# 访问冲突种类借用 clairmap-platform 的崩溃探针函数（crash-probe 特性，同样只供测试），本 crate 自己不写 unsafe。
+test-kinds = ["clairmap-platform/crash-probe"]
+
+[dependencies]
+clairmap-contracts.workspace = true
+clairmap-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# 输入的 SHA-256 自查与子文件的 SHA-256 声明（规范第 8.5、8.7 节）；arch 的 worker 禁止依赖表对 sha2 例外。
+sha2.workspace = true
+# 文本类文档的编码识别与流式解码（ING-010，ADR-0035 D52 第 2 点、D57 第 1 点）：只在 `kinds/text/encoding.rs` 里用。
+# 别的解析依赖（csv、quick-xml、YAML、toml）随轨道 T2、T3 加进来，并登记到 xtask 的 WORKER_ONLY_PARSERS。
+encoding_rs.workspace = true
+# 结构化配置（clairmap.config，ADR-0035 D53 第 2 点、D57）：XML 与 XML 形态的 plist、YAML 事件（带位置）、TOML（带 span）。
+# 只在 `kinds/text/config/` 里用；JSON、ini、properties、.env 自写。依赖里没有取系统随机数的 crate。
+quick-xml.workspace = true
+saphyr-parser.workspace = true
+toml_edit.workspace = true
+# 压缩包的展开与解密（ADR-0036 D65 第 1、2 点）：ZIP 与 7z 用 zip 与 sevenz-rust2 的读取与解密实现（含 ZipCrypto、
+# WinZip AES、7z AES 与加密头）；tar / gzip / bzip2 / xz 的流式解码仍直接用 flate2、bzip2、lzma-rust2。
+# 全部只在 `kinds/container/` 里用；依赖里没有 C 库（zip 的 zstd 特性不开）。
+zip.workspace = true
+sevenz-rust2.workspace = true
+flate2.workspace = true
+bzip2.workspace = true
+lzma-rust2.workspace = true
+
+# 密钥与证书（clairmap.keys，ADR-0036 D66 第 4 点；轨道 K）：X.509 结构由 x509-parser 解析；PEM、PKCS#8、PKCS#12、JKS、
+# OpenSSH、ppk、known_hosts、authorized_keys 的外层结构自写。base64 解 PEM、OpenSSH 与 SSH 公钥的指纹；核心里也在用。
+x509-parser.workspace = true
+base64.workspace = true
+# 移动应用包（clairmap.app、clairmap.provision，ADR-0036 D70；轨道 APP）：plist 读 Info.plist / mobileprovision 内层，
+# goblin 读 Mach-O，zip 读 apk / ipa / hap / aab 的容器；aes / cbc / pbkdf2 / sha1 只用于 wxapkg 的 PC 端缓存解密，
+# 只能出现在 kinds/container/ 下（xtask 的容器解密规则把关）。
+plist.workspace = true
+goblin.workspace = true
+aes.workspace = true
+cbc.workspace = true
+pbkdf2.workspace = true
+sha1.workspace = true
+
+# 邮件与网页存档（clairmap.mail，ADR-0036 D66 第 2 点）：mailparse 解析 MIME（RFC 2047/2231、传输编码），cfb 读 OLE 复合文档（msg）。
+# 只在 `kinds/container/mail.rs` 与它的子模块里用。
+mailparse.workspace = true
+cfb.workspace = true
+# HTML 的分词（clairmap.html，D66 第 3 点）：只用 tokenizer，自己维护打开元素的栈（隐藏元素与块边界）。
+# 只在 `kinds/text/html.rs` 与 `kinds/container/mail/` 里用。
+html5ever.workspace = true
+
+
+# 工作簿（clairmap.workbook，ADR-0036 D66 第 1 点）：calamine 读单元格与文档属性；xlsx / xlsm / xlsb / ods 的部件用上面的 zip，
+# xls 的 OLE 流用上面的 cfb。只在 `kinds/container/workbook/` 里用。
+calamine.workspace = true
+
+
+# 图示与事件日志（ADR-0036 D66 第 6、7 点）：evtx 默认特性关闭（多线程与 dump 工具），worker 里按顺序读；
+# drawio 的压缩页是 base64 → raw deflate（上面的 flate2）→ URL 解码（percent-encoding）。
+evtx.workspace = true
+percent-encoding.workspace = true
+
+# 图片与 OCR（clairmap.image，ADR-0037 D71–D76）：解码、多页 TIFF、EXIF、二维码、ONNX 推理。只在 `kinds/image/` 里用。
+image.workspace = true
+tiff.workspace = true
+kamadak-exif.workspace = true
+rqrr.workspace = true
+rten.workspace = true
+rten-tensor.workspace = true
+
+[dev-dependencies]
+# 7z 样本的生成（含固实与加密）。写入功能要 `compress` 特性，正式构建里不开。
+sevenz-rust2 = { workspace = true, features = ["compress"] }
+# xz 样本的生成要编码器；正式依赖只开解码。
+lzma-rust2 = { workspace = true, features = ["encoder"] }
+
+[build-dependencies]
+# 把补丁后的 UnRAR 与薄层（native/）编成静态库（ADR-0036 D65 第 4 点；build.rs）。只在构建时用，不进 worker 的依赖。
+cc.workspace = true
+
+[lints]
+workspace = true

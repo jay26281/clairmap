@@ -1,0 +1,116 @@
+{
+  "$defs": {
+    "ProjectStatus": {
+      "description": "项目的状态（PRJ-006）。`creating` 与 `deleting` 是两阶段操作的中间状态，正常情况下只在崩溃恢复前短暂可见。",
+      "oneOf": [
+        {
+          "const": "creating",
+          "description": "创建中（崩溃残留，下次启动回滚）。",
+          "type": "string"
+        },
+        {
+          "const": "active",
+          "description": "可用。",
+          "type": "string"
+        },
+        {
+          "const": "archived",
+          "description": "已归档：只读，拒绝写入。",
+          "type": "string"
+        },
+        {
+          "const": "deleting",
+          "description": "删除中（崩溃残留，下次启动做完）。",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "本程序不认识的状态（较新的程序写入）。",
+          "type": "string"
+        }
+      ]
+    },
+    "ProjectSummary": {
+      "description": "项目的简要信息（`project list`、状态类命令的输出）。",
+      "properties": {
+        "company_name": {
+          "description": "公司全称；默认项目尚未填写时为空。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "current": {
+          "description": "是否是本机的当前项目（没有 `--project` 时命令作用的项目）。",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "项目 ID（UUIDv7）。",
+          "type": "string"
+        },
+        "is_default": {
+          "description": "是否是默认项目。",
+          "type": "boolean"
+        },
+        "project_name": {
+          "description": "项目名称。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project_type": {
+          "description": "项目类型。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "short_name": {
+          "description": "公司简称。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ProjectStatus",
+          "description": "状态。"
+        },
+        "uscc": {
+          "description": "统一社会信用代码。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "is_default",
+        "current"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.project-state-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`project archive` 与 `project unarchive` 的输出（PRJ-006）。",
+  "properties": {
+    "changed": {
+      "description": "状态是否发生了变化；项目本来就在目标状态时为 `false`（不写库、不记审计）。",
+      "type": "boolean"
+    },
+    "project": {
+      "$ref": "#/$defs/ProjectSummary",
+      "description": "操作后的项目。"
+    }
+  },
+  "required": [
+    "project",
+    "changed"
+  ],
+  "title": "ProjectStateResult",
+  "type": "object"
+}

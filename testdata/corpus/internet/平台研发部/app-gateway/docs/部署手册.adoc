@@ -1,0 +1,26 @@
+= App 网关部署手册
+谭一鸣
+// 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+
+App 网关基于 APISIX，承接屿集 App 全部 /api 流量，前面是机房 SLB，后面是 K8s 内各服务的 Service。
+
+=== 部署拓扑
+
+* 生产 72 个实例，分布在 pool-user 节点池，etcd 与 K8s 控制面共用。
+* Admin API 只监听 9180 端口，原则上只允许堡垒机访问。
+* 插件配置由配置中心下发，路由变更走 GitOps 仓库 app-gateway-routes。
+
+=== Admin API
+
+[source,bash]
+----
+curl http://10.81.20.5:9180/apisix/admin/routes -H 'X-API-KEY: edd1c9f0-3433-5f13-6f87-ad84b625c8f1'
+----
+
+注意：上面的 admin key 是安装默认值，等保测评已经提了，计划 12 月随 APISIX 升级一起替换。网关运维账号 gw-ops / Gw#Ops-2025 用于 Dashboard 登录。
+
+=== 发布
+
+. 在 GitOps 仓库提交路由变更并通过评审。
+. ArgoCD 同步到 staging，冒烟通过后再同步 prod。
+. 生产同步后观察 10 分钟网关 5xx 与 P99。

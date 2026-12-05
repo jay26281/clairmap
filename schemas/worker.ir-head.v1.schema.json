@@ -1,0 +1,120 @@
+{
+  "$defs": {
+    "IrHeadFormat": {
+      "additionalProperties": false,
+      "description": "`ir-head.format`：`ir.document` 的 `format` 去掉由核心填写的 `declared_extension`。",
+      "properties": {
+        "detected": {
+          "description": "按魔数与结构识别出的格式，如 `docx`、`pdf`、`unknown`。",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "encoding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextEncoding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "文本类文档的字符编码（ING-010）；二进制没有这一项。"
+        },
+        "extension_mismatch": {
+          "description": "扩展名与识别结果是否不符。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "detected",
+        "extension_mismatch"
+      ],
+      "type": "object"
+    },
+    "ParserInfo": {
+      "additionalProperties": false,
+      "description": "解析器标识（PRS-008）。",
+      "properties": {
+        "id": {
+          "description": "解析器 ID。",
+          "type": "string"
+        },
+        "version": {
+          "description": "解析器版本（语义化版本）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version"
+      ],
+      "type": "object"
+    },
+    "TextEncoding": {
+      "description": "文本类文档的字符编码（ING-010）。M1 只认这四种（ADR-0035 D52 第 8 点）：BOM、严格 UTF-8、无 BOM 的 UTF-16 按 NUL 分布、\n严格 GB18030，依次判定；都不成立按二进制处理（字符串兜底），IR 里没有这一项。",
+      "oneOf": [
+        {
+          "const": "utf-8",
+          "description": "UTF-8（带或不带 BOM）。",
+          "type": "string"
+        },
+        {
+          "const": "utf-16le",
+          "description": "UTF-16 小端（带或不带 BOM）。",
+          "type": "string"
+        },
+        {
+          "const": "utf-16be",
+          "description": "UTF-16 大端（带或不带 BOM）。",
+          "type": "string"
+        },
+        {
+          "const": "gb18030",
+          "description": "GB18030（GBK、GB2312 是它的子集）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:worker.ir-head:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`ir-head`：文档头（规范第 8.5 节）。不含 `declared_extension`（核心填写）、`quality`（在 `done` 里）、块与引用。",
+  "properties": {
+    "format": {
+      "$ref": "#/$defs/IrHeadFormat",
+      "description": "格式识别结果。"
+    },
+    "ir_version": {
+      "description": "IR 主版本，当前为 1。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "parser": {
+      "$ref": "#/$defs/ParserInfo",
+      "description": "解析器；必须是核心登记里该种类的某个解析器及其版本。"
+    },
+    "sha256": {
+      "description": "文档的 SHA-256；必须等于库里的记录。",
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "size": {
+      "description": "文档字节数；必须等于库里的记录。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "ir_version",
+    "sha256",
+    "size",
+    "format",
+    "parser"
+  ],
+  "title": "IrHead",
+  "type": "object"
+}

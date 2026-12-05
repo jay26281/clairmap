@@ -1,0 +1,16 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 巫晴 BI 本地联调用，连的是生产数仓只读账号
+services:
+  superset:
+    image: "apache/superset:4.0.2"
+    ports:
+      - "8088:8088"
+    environment:
+      SUPERSET_SECRET_KEY: pyData-superset-5b0e1f
+      ADMIN_PASSWORD: admin
+  clickhouse-proxy:
+    image: "chproxy:1.26"
+    environment:
+      CH_UPSTREAM: "http://10.81.70.10:8123"
+      CH_USER: dw_analyst
+      CH_PASSWORD: "Dw!Ck2025ana"

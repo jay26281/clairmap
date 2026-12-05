@@ -1,0 +1,184 @@
+【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 导出自 actuary.hengyue-life.example / actdb，导出账号 act_admin，导出人 冷雪，2026-04-10
+# 用途：偿二代二期保单级现金流模型输入（评估日 2026-06-30，预测期 t=0..14，t=0 为评估日后第一个保单年度）；共 180 个字段
+字段名	说明	类型	单位	样例值	取数口径	适用范围
+policy_no	保单号	VARCHAR2(20)		880626090000131	t_policy.policy_no	全部险种
+product_code	险种代码	VARCHAR2(8)		HY-WL01	t_product.product_code	全部险种
+plan_code	责任代码	VARCHAR2(8)		D01	t_plan.plan_code	全部险种
+issue_date	生效日	DATE		2026-09-01	t_policy.issue_date	全部险种
+policy_status	保单状态	VARCHAR2(12)		INFORCE	t_policy.status	全部险种
+channel_code	销售渠道	VARCHAR2(8)		AGT	t_policy.channel_code（AGT 个险 / BAN 银保 / TEL 电销）	全部险种
+pay_freq	缴费频率	CHAR(1)		A	t_pay.pay_freq（A 年 / H 半年 / Q 季 / M 月）	全部险种
+pay_years	缴费年期	NUMBER(3)	年	20	t_pay.pay_years（趸交为 1）	全部险种
+assured_age	投保年龄	NUMBER(3)	周岁	35	t_policy.assured_age	全部险种
+insured_gender	被保险人性别	CHAR(1)		M	t_policy.insured_gender	全部险种
+occupation_class	职业等级	NUMBER(1)	类	2	t_policy.occupation_class	意外险、医疗险
+sum_assured	基本保额	NUMBER(18,2)	元	300000.00	t_plan.sum_assured	寿险、重疾、意外
+annual_prem	年缴保费	NUMBER(16,2)	元	13100.00	t_pay.annual_prem	全部险种
+modal_prem	每期保费	NUMBER(16,2)	元	13100.00	t_pay.modal_prem	全部险种
+prem_paid	累计已缴保费	NUMBER(18,2)	元	39300.00	t_pay.prem_paid	全部险种
+paid_to_date	已缴至日期	DATE		2027-09-01	t_pay.paid_to_date	长期险
+loan_balance	保单借款余额	NUMBER(18,2)	元	0.00	t_loan.balance	具有现金价值的险种
+cash_value	评估日现价	NUMBER(18,2)	元	28762.35	t_sv.cash_value	长期寿险、重疾
+account_value	万能账户价值	NUMBER(18,2)	元	51230.88	t_ul.account_value	万能型
+dividend_accrued	累计红利	NUMBER(18,2)	元	1240.56	t_div.accrued	分红型
+waiting_flag	是否仍在等待期	CHAR(1)		N	t_policy.waiting_flag	重疾、医疗
+smoker_flag	是否吸烟	CHAR(1)		N	t_policy.smoker_flag	寿险、重疾
+uwh_result	核保结论	VARCHAR2(8)		STD	t_uw.result（STD 标准体 / SUB 次标体）	全部险种
+reins_flag	是否分保	CHAR(1)		Y	t_reins.flag	全部险种
+reins_share	成数分保比例	NUMBER(7,6)		0.300000	t_reins.quota_share	分保保单
+grp_cdai	CDAI 分组代码	VARCHAR2(16)		D01-M-35-20	t_model.grp_cdai	全部险种
+grp_lapse	退保率分组代码	VARCHAR2(16)		L03-AGT-20	t_model.grp_lapse	长期险
+grp_mort	死亡率分组代码	VARCHAR2(16)		Q03-M-N	t_model.grp_mort	寿险、重疾
+attained_age	评估日到达年龄	NUMBER(3)	周岁	35	计算列：assured_age + 评估日所在保单年度 − 1	全部险种
+proj_years	剩余预测年数	NUMBER(3)	年	56	计算列：满期年龄 90 − 到达年龄	长期险
+prob_inforce_t00	有效保单概率（年初仍在保）（第 1 年，t=0）	NUMBER(10,8)		0.9821	f_cashflow.prob_inforce_t00	全部险种
+prob_inforce_t01	有效保单概率（年初仍在保）（第 2 年，t=1）	NUMBER(10,8)		0.9408518	f_cashflow.prob_inforce_t01	全部险种
+prob_inforce_t02	有效保单概率（年初仍在保）（第 3 年，t=2）	NUMBER(10,8)		0.90133602	f_cashflow.prob_inforce_t02	全部险种
+prob_inforce_t03	有效保单概率（年初仍在保）（第 4 年，t=3）	NUMBER(10,8)		0.86347991	f_cashflow.prob_inforce_t03	全部险种
+prob_inforce_t04	有效保单概率（年初仍在保）（第 5 年，t=4）	NUMBER(10,8)		0.82721376	f_cashflow.prob_inforce_t04	全部险种
+prob_inforce_t05	有效保单概率（年初仍在保）（第 6 年，t=5）	NUMBER(10,8)		0.79247078	f_cashflow.prob_inforce_t05	全部险种
+prob_inforce_t06	有效保单概率（年初仍在保）（第 7 年，t=6）	NUMBER(10,8)		0.759187	f_cashflow.prob_inforce_t06	全部险种
+prob_inforce_t07	有效保单概率（年初仍在保）（第 8 年，t=7）	NUMBER(10,8)		0.72730115	f_cashflow.prob_inforce_t07	全部险种
+prob_inforce_t08	有效保单概率（年初仍在保）（第 9 年，t=8）	NUMBER(10,8)		0.6967545	f_cashflow.prob_inforce_t08	全部险种
+prob_inforce_t09	有效保单概率（年初仍在保）（第 10 年，t=9）	NUMBER(10,8)		0.66749081	f_cashflow.prob_inforce_t09	全部险种
+prob_inforce_t10	有效保单概率（年初仍在保）（第 11 年，t=10）	NUMBER(10,8)		0.6394562	f_cashflow.prob_inforce_t10	全部险种
+prob_inforce_t11	有效保单概率（年初仍在保）（第 12 年，t=11）	NUMBER(10,8)		0.61259904	f_cashflow.prob_inforce_t11	全部险种
+prob_inforce_t12	有效保单概率（年初仍在保）（第 13 年，t=12）	NUMBER(10,8)		0.58686988	f_cashflow.prob_inforce_t12	全部险种
+prob_inforce_t13	有效保单概率（年初仍在保）（第 14 年，t=13）	NUMBER(10,8)		0.56222134	f_cashflow.prob_inforce_t13	全部险种
+prob_inforce_t14	有效保单概率（年初仍在保）（第 15 年，t=14）	NUMBER(10,8)		0.53860805	f_cashflow.prob_inforce_t14	全部险种
+lapse_rate_t00	退保率假设（第 1 年，t=0）	NUMBER(8,6)		0.035	f_cashflow.lapse_rate_t00	长期险
+lapse_rate_t01	退保率假设（第 2 年，t=1）	NUMBER(8,6)		0.035	f_cashflow.lapse_rate_t01	长期险
+lapse_rate_t02	退保率假设（第 3 年，t=2）	NUMBER(8,6)		0.035	f_cashflow.lapse_rate_t02	长期险
+lapse_rate_t03	退保率假设（第 4 年，t=3）	NUMBER(8,6)		0.035	f_cashflow.lapse_rate_t03	长期险
+lapse_rate_t04	退保率假设（第 5 年，t=4）	NUMBER(8,6)		0.035	f_cashflow.lapse_rate_t04	长期险
+lapse_rate_t05	退保率假设（第 6 年，t=5）	NUMBER(8,6)		0.031	f_cashflow.lapse_rate_t05	长期险
+lapse_rate_t06	退保率假设（第 7 年，t=6）	NUMBER(8,6)		0.027	f_cashflow.lapse_rate_t06	长期险
+lapse_rate_t07	退保率假设（第 8 年，t=7）	NUMBER(8,6)		0.023	f_cashflow.lapse_rate_t07	长期险
+lapse_rate_t08	退保率假设（第 9 年，t=8）	NUMBER(8,6)		0.019	f_cashflow.lapse_rate_t08	长期险
+lapse_rate_t09	退保率假设（第 10 年，t=9）	NUMBER(8,6)		0.015	f_cashflow.lapse_rate_t09	长期险
+lapse_rate_t10	退保率假设（第 11 年，t=10）	NUMBER(8,6)		0.012	f_cashflow.lapse_rate_t10	长期险
+lapse_rate_t11	退保率假设（第 12 年，t=11）	NUMBER(8,6)		0.012	f_cashflow.lapse_rate_t11	长期险
+lapse_rate_t12	退保率假设（第 13 年，t=12）	NUMBER(8,6)		0.012	f_cashflow.lapse_rate_t12	长期险
+lapse_rate_t13	退保率假设（第 14 年，t=13）	NUMBER(8,6)		0.012	f_cashflow.lapse_rate_t13	长期险
+lapse_rate_t14	退保率假设（第 15 年，t=14）	NUMBER(8,6)		0.012	f_cashflow.lapse_rate_t14	长期险
+qx_t00	死亡率（经验 / 行业加权）（第 1 年，t=0）	NUMBER(10,8)		0.00121	f_cashflow.qx_t00	寿险、重疾
+qx_t01	死亡率（经验 / 行业加权）（第 2 年，t=1）	NUMBER(10,8)		0.00130922	f_cashflow.qx_t01	寿险、重疾
+qx_t02	死亡率（经验 / 行业加权）（第 3 年，t=2）	NUMBER(10,8)		0.00141658	f_cashflow.qx_t02	寿险、重疾
+qx_t03	死亡率（经验 / 行业加权）（第 4 年，t=3）	NUMBER(10,8)		0.00153274	f_cashflow.qx_t03	寿险、重疾
+qx_t04	死亡率（经验 / 行业加权）（第 5 年，t=4）	NUMBER(10,8)		0.00165842	f_cashflow.qx_t04	寿险、重疾
+qx_t05	死亡率（经验 / 行业加权）（第 6 年，t=5）	NUMBER(10,8)		0.00179441	f_cashflow.qx_t05	寿险、重疾
+qx_t06	死亡率（经验 / 行业加权）（第 7 年，t=6）	NUMBER(10,8)		0.00194155	f_cashflow.qx_t06	寿险、重疾
+qx_t07	死亡率（经验 / 行业加权）（第 8 年，t=7）	NUMBER(10,8)		0.00210076	f_cashflow.qx_t07	寿险、重疾
+qx_t08	死亡率（经验 / 行业加权）（第 9 年，t=8）	NUMBER(10,8)		0.00227302	f_cashflow.qx_t08	寿险、重疾
+qx_t09	死亡率（经验 / 行业加权）（第 10 年，t=9）	NUMBER(10,8)		0.00245941	f_cashflow.qx_t09	寿险、重疾
+qx_t10	死亡率（经验 / 行业加权）（第 11 年，t=10）	NUMBER(10,8)		0.00266108	f_cashflow.qx_t10	寿险、重疾
+qx_t11	死亡率（经验 / 行业加权）（第 12 年，t=11）	NUMBER(10,8)		0.00287929	f_cashflow.qx_t11	寿险、重疾
+qx_t12	死亡率（经验 / 行业加权）（第 13 年，t=12）	NUMBER(10,8)		0.00311539	f_cashflow.qx_t12	寿险、重疾
+qx_t13	死亡率（经验 / 行业加权）（第 14 年，t=13）	NUMBER(10,8)		0.00337085	f_cashflow.qx_t13	寿险、重疾
+qx_t14	死亡率（经验 / 行业加权）（第 15 年，t=14）	NUMBER(10,8)		0.00364726	f_cashflow.qx_t14	寿险、重疾
+ci_incid_t00	重疾发生率（第 1 年，t=0）	NUMBER(10,8)		0.00184	f_cashflow.ci_incid_t00	重疾
+ci_incid_t01	重疾发生率（第 2 年，t=1）	NUMBER(10,8)		0.0020056	f_cashflow.ci_incid_t01	重疾
+ci_incid_t02	重疾发生率（第 3 年，t=2）	NUMBER(10,8)		0.0021861	f_cashflow.ci_incid_t02	重疾
+ci_incid_t03	重疾发生率（第 4 年，t=3）	NUMBER(10,8)		0.00238285	f_cashflow.ci_incid_t03	重疾
+ci_incid_t04	重疾发生率（第 5 年，t=4）	NUMBER(10,8)		0.00259731	f_cashflow.ci_incid_t04	重疾
+ci_incid_t05	重疾发生率（第 6 年，t=5）	NUMBER(10,8)		0.00283107	f_cashflow.ci_incid_t05	重疾
+ci_incid_t06	重疾发生率（第 7 年，t=6）	NUMBER(10,8)		0.00308586	f_cashflow.ci_incid_t06	重疾
+ci_incid_t07	重疾发生率（第 8 年，t=7）	NUMBER(10,8)		0.00336359	f_cashflow.ci_incid_t07	重疾
+ci_incid_t08	重疾发生率（第 9 年，t=8）	NUMBER(10,8)		0.00366632	f_cashflow.ci_incid_t08	重疾
+ci_incid_t09	重疾发生率（第 10 年，t=9）	NUMBER(10,8)		0.00399628	f_cashflow.ci_incid_t09	重疾
+ci_incid_t10	重疾发生率（第 11 年，t=10）	NUMBER(10,8)		0.00435595	f_cashflow.ci_incid_t10	重疾
+ci_incid_t11	重疾发生率（第 12 年，t=11）	NUMBER(10,8)		0.00474798	f_cashflow.ci_incid_t11	重疾
+ci_incid_t12	重疾发生率（第 13 年，t=12）	NUMBER(10,8)		0.0051753	f_cashflow.ci_incid_t12	重疾
+ci_incid_t13	重疾发生率（第 14 年，t=13）	NUMBER(10,8)		0.00564108	f_cashflow.ci_incid_t13	重疾
+ci_incid_t14	重疾发生率（第 15 年，t=14）	NUMBER(10,8)		0.00614878	f_cashflow.ci_incid_t14	重疾
+cf_prem_t00	保费收入（第 1 年，t=0）	NUMBER(18,2)	元	13100.00	f_cashflow.cf_prem_t00	缴费期内
+cf_prem_t01	保费收入（第 2 年，t=1）	NUMBER(18,2)	元	13100.00	f_cashflow.cf_prem_t01	缴费期内
+cf_prem_t02	保费收入（第 3 年，t=2）	NUMBER(18,2)	元	13100.00	f_cashflow.cf_prem_t02	缴费期内
+cf_prem_t03	保费收入（第 4 年，t=3）	NUMBER(18,2)	元	13100.00	f_cashflow.cf_prem_t03	缴费期内
+cf_prem_t04	保费收入（第 5 年，t=4）	NUMBER(18,2)	元	13100.00	f_cashflow.cf_prem_t04	缴费期内
+cf_prem_t05	保费收入（第 6 年，t=5）	NUMBER(18,2)	元	13100.00	f_cashflow.cf_prem_t05	缴费期内
+cf_prem_t06	保费收入（第 7 年，t=6）	NUMBER(18,2)	元	13100.00	f_cashflow.cf_prem_t06	缴费期内
+cf_prem_t07	保费收入（第 8 年，t=7）	NUMBER(18,2)	元	13100.00	f_cashflow.cf_prem_t07	缴费期内
+cf_prem_t08	保费收入（第 9 年，t=8）	NUMBER(18,2)	元	13100.00	f_cashflow.cf_prem_t08	缴费期内
+cf_prem_t09	保费收入（第 10 年，t=9）	NUMBER(18,2)	元	13100.00	f_cashflow.cf_prem_t09	缴费期内
+cf_prem_t10	保费收入（第 11 年，t=10）	NUMBER(18,2)	元	13100.00	f_cashflow.cf_prem_t10	缴费期内
+cf_prem_t11	保费收入（第 12 年，t=11）	NUMBER(18,2)	元	13100.00	f_cashflow.cf_prem_t11	缴费期内
+cf_prem_t12	保费收入（第 13 年，t=12）	NUMBER(18,2)	元	13100.00	f_cashflow.cf_prem_t12	缴费期内
+cf_prem_t13	保费收入（第 14 年，t=13）	NUMBER(18,2)	元	13100.00	f_cashflow.cf_prem_t13	缴费期内
+cf_prem_t14	保费收入（第 15 年，t=14）	NUMBER(18,2)	元	13100.00	f_cashflow.cf_prem_t14	缴费期内
+cf_commission_t00	佣金及手续费支出（第 1 年，t=0）	NUMBER(18,2)	元	3930.00	f_cashflow.cf_commission_t00	缴费期内
+cf_commission_t01	佣金及手续费支出（第 2 年，t=1）	NUMBER(18,2)	元	655.00	f_cashflow.cf_commission_t01	缴费期内
+cf_commission_t02	佣金及手续费支出（第 3 年，t=2）	NUMBER(18,2)	元	655.00	f_cashflow.cf_commission_t02	缴费期内
+cf_commission_t03	佣金及手续费支出（第 4 年，t=3）	NUMBER(18,2)	元	655.00	f_cashflow.cf_commission_t03	缴费期内
+cf_commission_t04	佣金及手续费支出（第 5 年，t=4）	NUMBER(18,2)	元	655.00	f_cashflow.cf_commission_t04	缴费期内
+cf_commission_t05	佣金及手续费支出（第 6 年，t=5）	NUMBER(18,2)	元	655.00	f_cashflow.cf_commission_t05	缴费期内
+cf_commission_t06	佣金及手续费支出（第 7 年，t=6）	NUMBER(18,2)	元	655.00	f_cashflow.cf_commission_t06	缴费期内
+cf_commission_t07	佣金及手续费支出（第 8 年，t=7）	NUMBER(18,2)	元	655.00	f_cashflow.cf_commission_t07	缴费期内
+cf_commission_t08	佣金及手续费支出（第 9 年，t=8）	NUMBER(18,2)	元	655.00	f_cashflow.cf_commission_t08	缴费期内
+cf_commission_t09	佣金及手续费支出（第 10 年，t=9）	NUMBER(18,2)	元	0.00	f_cashflow.cf_commission_t09	缴费期内
+cf_commission_t10	佣金及手续费支出（第 11 年，t=10）	NUMBER(18,2)	元	0.00	f_cashflow.cf_commission_t10	缴费期内
+cf_commission_t11	佣金及手续费支出（第 12 年，t=11）	NUMBER(18,2)	元	0.00	f_cashflow.cf_commission_t11	缴费期内
+cf_commission_t12	佣金及手续费支出（第 13 年，t=12）	NUMBER(18,2)	元	0.00	f_cashflow.cf_commission_t12	缴费期内
+cf_commission_t13	佣金及手续费支出（第 14 年，t=13）	NUMBER(18,2)	元	0.00	f_cashflow.cf_commission_t13	缴费期内
+cf_commission_t14	佣金及手续费支出（第 15 年，t=14）	NUMBER(18,2)	元	0.00	f_cashflow.cf_commission_t14	缴费期内
+cf_maint_t00	维持费用（第 1 年，t=0）	NUMBER(18,2)	元	262.00	f_cashflow.cf_maint_t00	全部险种
+cf_maint_t01	维持费用（第 2 年，t=1）	NUMBER(18,2)	元	262.00	f_cashflow.cf_maint_t01	全部险种
+cf_maint_t02	维持费用（第 3 年，t=2）	NUMBER(18,2)	元	262.00	f_cashflow.cf_maint_t02	全部险种
+cf_maint_t03	维持费用（第 4 年，t=3）	NUMBER(18,2)	元	262.00	f_cashflow.cf_maint_t03	全部险种
+cf_maint_t04	维持费用（第 5 年，t=4）	NUMBER(18,2)	元	262.00	f_cashflow.cf_maint_t04	全部险种
+cf_maint_t05	维持费用（第 6 年，t=5）	NUMBER(18,2)	元	262.00	f_cashflow.cf_maint_t05	全部险种
+cf_maint_t06	维持费用（第 7 年，t=6）	NUMBER(18,2)	元	262.00	f_cashflow.cf_maint_t06	全部险种
+cf_maint_t07	维持费用（第 8 年，t=7）	NUMBER(18,2)	元	262.00	f_cashflow.cf_maint_t07	全部险种
+cf_maint_t08	维持费用（第 9 年，t=8）	NUMBER(18,2)	元	262.00	f_cashflow.cf_maint_t08	全部险种
+cf_maint_t09	维持费用（第 10 年，t=9）	NUMBER(18,2)	元	262.00	f_cashflow.cf_maint_t09	全部险种
+cf_maint_t10	维持费用（第 11 年，t=10）	NUMBER(18,2)	元	262.00	f_cashflow.cf_maint_t10	全部险种
+cf_maint_t11	维持费用（第 12 年，t=11）	NUMBER(18,2)	元	262.00	f_cashflow.cf_maint_t11	全部险种
+cf_maint_t12	维持费用（第 13 年，t=12）	NUMBER(18,2)	元	262.00	f_cashflow.cf_maint_t12	全部险种
+cf_maint_t13	维持费用（第 14 年，t=13）	NUMBER(18,2)	元	262.00	f_cashflow.cf_maint_t13	全部险种
+cf_maint_t14	维持费用（第 15 年，t=14）	NUMBER(18,2)	元	262.00	f_cashflow.cf_maint_t14	全部险种
+cf_claim_t00	保险金给付（第 1 年，t=0）	NUMBER(18,2)	元	312.45	f_cashflow.cf_claim_t00	寿险、重疾、意外、医疗
+cf_claim_t01	保险金给付（第 2 年，t=1）	NUMBER(18,2)	元	336.82	f_cashflow.cf_claim_t01	寿险、重疾、意外、医疗
+cf_claim_t02	保险金给付（第 3 年，t=2）	NUMBER(18,2)	元	363.09	f_cashflow.cf_claim_t02	寿险、重疾、意外、医疗
+cf_claim_t03	保险金给付（第 4 年，t=3）	NUMBER(18,2)	元	391.41	f_cashflow.cf_claim_t03	寿险、重疾、意外、医疗
+cf_claim_t04	保险金给付（第 5 年，t=4）	NUMBER(18,2)	元	421.94	f_cashflow.cf_claim_t04	寿险、重疾、意外、医疗
+cf_claim_t05	保险金给付（第 6 年，t=5）	NUMBER(18,2)	元	454.86	f_cashflow.cf_claim_t05	寿险、重疾、意外、医疗
+cf_claim_t06	保险金给付（第 7 年，t=6）	NUMBER(18,2)	元	490.34	f_cashflow.cf_claim_t06	寿险、重疾、意外、医疗
+cf_claim_t07	保险金给付（第 8 年，t=7）	NUMBER(18,2)	元	528.58	f_cashflow.cf_claim_t07	寿险、重疾、意外、医疗
+cf_claim_t08	保险金给付（第 9 年，t=8）	NUMBER(18,2)	元	569.81	f_cashflow.cf_claim_t08	寿险、重疾、意外、医疗
+cf_claim_t09	保险金给付（第 10 年，t=9）	NUMBER(18,2)	元	614.26	f_cashflow.cf_claim_t09	寿险、重疾、意外、医疗
+cf_claim_t10	保险金给付（第 11 年，t=10）	NUMBER(18,2)	元	662.17	f_cashflow.cf_claim_t10	寿险、重疾、意外、医疗
+cf_claim_t11	保险金给付（第 12 年，t=11）	NUMBER(18,2)	元	713.82	f_cashflow.cf_claim_t11	寿险、重疾、意外、医疗
+cf_claim_t12	保险金给付（第 13 年，t=12）	NUMBER(18,2)	元	769.49	f_cashflow.cf_claim_t12	寿险、重疾、意外、医疗
+cf_claim_t13	保险金给付（第 14 年，t=13）	NUMBER(18,2)	元	829.52	f_cashflow.cf_claim_t13	寿险、重疾、意外、医疗
+cf_claim_t14	保险金给付（第 15 年，t=14）	NUMBER(18,2)	元	894.22	f_cashflow.cf_claim_t14	寿险、重疾、意外、医疗
+cf_surrender_t00	退保给付（第 1 年，t=0）	NUMBER(18,2)	元	846.10	f_cashflow.cf_surrender_t00	长期险
+cf_surrender_t01	退保给付（第 2 年，t=1）	NUMBER(18,2)	元	785.18	f_cashflow.cf_surrender_t01	长期险
+cf_surrender_t02	退保给付（第 3 年，t=2）	NUMBER(18,2)	元	728.65	f_cashflow.cf_surrender_t02	长期险
+cf_surrender_t03	退保给付（第 4 年，t=3）	NUMBER(18,2)	元	676.19	f_cashflow.cf_surrender_t03	长期险
+cf_surrender_t04	退保给付（第 5 年，t=4）	NUMBER(18,2)	元	627.50	f_cashflow.cf_surrender_t04	长期险
+cf_surrender_t05	退保给付（第 6 年，t=5）	NUMBER(18,2)	元	582.32	f_cashflow.cf_surrender_t05	长期险
+cf_surrender_t06	退保给付（第 7 年，t=6）	NUMBER(18,2)	元	540.39	f_cashflow.cf_surrender_t06	长期险
+cf_surrender_t07	退保给付（第 8 年，t=7）	NUMBER(18,2)	元	501.48	f_cashflow.cf_surrender_t07	长期险
+cf_surrender_t08	退保给付（第 9 年，t=8）	NUMBER(18,2)	元	465.38	f_cashflow.cf_surrender_t08	长期险
+cf_surrender_t09	退保给付（第 10 年，t=9）	NUMBER(18,2)	元	431.87	f_cashflow.cf_surrender_t09	长期险
+cf_surrender_t10	退保给付（第 11 年，t=10）	NUMBER(18,2)	元	400.78	f_cashflow.cf_surrender_t10	长期险
+cf_surrender_t11	退保给付（第 12 年，t=11）	NUMBER(18,2)	元	371.92	f_cashflow.cf_surrender_t11	长期险
+cf_surrender_t12	退保给付（第 13 年，t=12）	NUMBER(18,2)	元	345.14	f_cashflow.cf_surrender_t12	长期险
+cf_surrender_t13	退保给付（第 14 年，t=13）	NUMBER(18,2)	元	320.29	f_cashflow.cf_surrender_t13	长期险
+cf_surrender_t14	退保给付（第 15 年，t=14）	NUMBER(18,2)	元	297.23	f_cashflow.cf_surrender_t14	长期险
+cf_survival_t00	生存金 / 满期金（第 1 年，t=0）	NUMBER(18,2)	元	0.00	f_cashflow.cf_survival_t00	年金、两全（终身寿样例为 0）
+cf_survival_t01	生存金 / 满期金（第 2 年，t=1）	NUMBER(18,2)	元	0.00	f_cashflow.cf_survival_t01	年金、两全（终身寿样例为 0）
+cf_survival_t02	生存金 / 满期金（第 3 年，t=2）	NUMBER(18,2)	元	0.00	f_cashflow.cf_survival_t02	年金、两全（终身寿样例为 0）
+cf_survival_t03	生存金 / 满期金（第 4 年，t=3）	NUMBER(18,2)	元	0.00	f_cashflow.cf_survival_t03	年金、两全（终身寿样例为 0）
+cf_survival_t04	生存金 / 满期金（第 5 年，t=4）	NUMBER(18,2)	元	0.00	f_cashflow.cf_survival_t04	年金、两全（终身寿样例为 0）
+cf_survival_t05	生存金 / 满期金（第 6 年，t=5）	NUMBER(18,2)	元	0.00	f_cashflow.cf_survival_t05	年金、两全（终身寿样例为 0）
+cf_survival_t06	生存金 / 满期金（第 7 年，t=6）	NUMBER(18,2)	元	0.00	f_cashflow.cf_survival_t06	年金、两全（终身寿样例为 0）
+cf_survival_t07	生存金 / 满期金（第 8 年，t=7）	NUMBER(18,2)	元	0.00	f_cashflow.cf_survival_t07	年金、两全（终身寿样例为 0）
+cf_survival_t08	生存金 / 满期金（第 9 年，t=8）	NUMBER(18,2)	元	0.00	f_cashflow.cf_survival_t08	年金、两全（终身寿样例为 0）
+cf_survival_t09	生存金 / 满期金（第 10 年，t=9）	NUMBER(18,2)	元	0.00	f_cashflow.cf_survival_t09	年金、两全（终身寿样例为 0）
+cf_survival_t10	生存金 / 满期金（第 11 年，t=10）	NUMBER(18,2)	元	0.00	f_cashflow.cf_survival_t10	年金、两全（终身寿样例为 0）
+cf_survival_t11	生存金 / 满期金（第 12 年，t=11）	NUMBER(18,2)	元	0.00	f_cashflow.cf_survival_t11	年金、两全（终身寿样例为 0）
+cf_survival_t12	生存金 / 满期金（第 13 年，t=12）	NUMBER(18,2)	元	0.00	f_cashflow.cf_survival_t12	年金、两全（终身寿样例为 0）
+cf_survival_t13	生存金 / 满期金（第 14 年，t=13）	NUMBER(18,2)	元	0.00	f_cashflow.cf_survival_t13	年金、两全（终身寿样例为 0）
+cf_survival_t14	生存金 / 满期金（第 15 年，t=14）	NUMBER(18,2)	元	0.00	f_cashflow.cf_survival_t14	年金、两全（终身寿样例为 0）

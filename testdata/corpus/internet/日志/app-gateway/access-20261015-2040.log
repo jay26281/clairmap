@@ -1,0 +1,238 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+203.0.113.182 - - [15/Oct/2026:20:40:02 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 5422 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.022 upstream=172.20.15.68:8080
+192.0.2.227 - - [15/Oct/2026:20:40:03 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 6025 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.196 upstream=172.20.13.213:8080
+192.0.2.24 - - [15/Oct/2026:20:40:04 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 7056 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.136 upstream=172.20.47.206:8080
+198.51.100.14 - - [15/Oct/2026:20:40:06 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 8097 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.233 upstream=172.20.25.140:8080
+198.51.100.64 - - [15/Oct/2026:20:40:08 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 500 132 "-" "HuilanNotify/2.3" rt=3.026 upstream=172.20.3.1:8080
+198.51.100.128 - - [15/Oct/2026:20:40:09 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 3560 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.268 upstream=172.20.32.7:8080
+198.51.100.125 - - [15/Oct/2026:20:40:10 +0800] "POST /api/v3/order/create HTTP/1.1" 200 4807 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.050 upstream=172.20.15.222:8080
+203.0.113.20 - - [15/Oct/2026:20:40:12 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 8578 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.065 upstream=172.20.32.30:8080
+192.0.2.32 - - [15/Oct/2026:20:40:13 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 7322 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.151 upstream=172.20.54.66:8080
+198.51.100.47 - - [15/Oct/2026:20:40:13 +0800] "POST /api/v3/order/create HTTP/1.1" 200 8515 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.148 upstream=172.20.47.247:8080
+203.0.113.223 - - [15/Oct/2026:20:40:15 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 5209 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.266 upstream=172.20.56.21:8080
+203.0.113.126 - - [15/Oct/2026:20:40:16 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 3247 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.235 upstream=172.20.16.54:8080
+192.0.2.253 - - [15/Oct/2026:20:40:18 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 5095 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.068 upstream=172.20.8.238:8080
+198.51.100.69 - - [15/Oct/2026:20:40:20 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 504 191 "-" "HuilanNotify/2.3" rt=2.242 upstream=172.20.3.14:8080
+203.0.113.119 - - [15/Oct/2026:20:40:21 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 3420 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.260 upstream=172.20.24.14:8080
+192.0.2.234 - - [15/Oct/2026:20:40:22 +0800] "POST /api/v3/order/create HTTP/1.1" 200 5739 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.199 upstream=172.20.3.137:8080
+203.0.113.167 - - [15/Oct/2026:20:40:23 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 3923 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.261 upstream=172.20.24.3:8080
+198.51.100.186 - - [15/Oct/2026:20:40:24 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 6024 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.078 upstream=172.20.5.216:8080
+192.0.2.128 - - [15/Oct/2026:20:40:25 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 3171 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.296 upstream=172.20.25.143:8080
+192.0.2.127 - - [15/Oct/2026:20:40:27 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 4542 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.180 upstream=172.20.7.15:8080
+203.0.113.21 - - [15/Oct/2026:20:40:29 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 2072 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.243 upstream=172.20.31.169:8080
+203.0.113.215 - - [15/Oct/2026:20:40:31 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 4639 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.010 upstream=172.20.49.81:8080
+192.0.2.228 - - [15/Oct/2026:20:40:33 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 5325 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.181 upstream=172.20.10.84:8080
+198.51.100.143 - - [15/Oct/2026:20:40:35 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 6253 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.149 upstream=172.20.22.93:8080
+192.0.2.61 - - [15/Oct/2026:20:40:36 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 1895 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.248 upstream=172.20.26.222:8080
+203.0.113.61 - - [15/Oct/2026:20:40:37 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 707 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.204 upstream=172.20.31.158:8080
+198.51.100.206 - - [15/Oct/2026:20:40:37 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 8098 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.147 upstream=172.20.15.207:8080
+198.51.100.247 - - [15/Oct/2026:20:40:37 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 2684 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.040 upstream=172.20.44.51:8080
+198.51.100.68 - - [15/Oct/2026:20:40:40 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 504 208 "-" "HuilanNotify/2.3" rt=1.756 upstream=172.20.3.22:8080
+192.0.2.228 - - [15/Oct/2026:20:40:41 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 1179 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.241 upstream=172.20.9.59:8080
+203.0.113.129 - - [15/Oct/2026:20:40:42 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 4312 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.125 upstream=172.20.53.199:8080
+192.0.2.226 - - [15/Oct/2026:20:40:45 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 8045 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.004 upstream=172.20.59.203:8080
+198.51.100.53 - - [15/Oct/2026:20:40:46 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 3106 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.150 upstream=172.20.45.236:8080
+192.0.2.90 - - [15/Oct/2026:20:40:49 +0800] "POST /api/v3/order/create HTTP/1.1" 200 3438 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.207 upstream=172.20.26.34:8080
+203.0.113.206 - - [15/Oct/2026:20:40:50 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 8368 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.197 upstream=172.20.18.6:8080
+203.0.113.106 - - [15/Oct/2026:20:40:51 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 3863 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.065 upstream=172.20.33.127:8080
+192.0.2.251 - - [15/Oct/2026:20:40:52 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 1110 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.147 upstream=172.20.1.84:8080
+203.0.113.52 - - [15/Oct/2026:20:40:53 +0800] "POST /api/v3/order/create HTTP/1.1" 200 5200 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.281 upstream=172.20.25.111:8080
+192.0.2.182 - - [15/Oct/2026:20:40:55 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 4722 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.043 upstream=172.20.53.243:8080
+203.0.113.206 - - [15/Oct/2026:20:40:56 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 2194 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.292 upstream=172.20.9.223:8080
+203.0.113.69 - - [15/Oct/2026:20:40:58 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 6468 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.190 upstream=172.20.36.106:8080
+192.0.2.236 - - [15/Oct/2026:20:40:59 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 7500 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.113 upstream=172.20.51.243:8080
+198.51.100.146 - - [15/Oct/2026:20:41:01 +0800] "POST /api/v3/order/create HTTP/1.1" 200 4537 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.178 upstream=172.20.5.198:8080
+198.51.100.96 - - [15/Oct/2026:20:41:02 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 6218 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.244 upstream=172.20.1.182:8080
+198.51.100.76 - - [15/Oct/2026:20:41:03 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 458 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.094 upstream=172.20.24.187:8080
+198.51.100.92 - - [15/Oct/2026:20:41:05 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 6165 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.205 upstream=172.20.25.79:8080
+192.0.2.131 - - [15/Oct/2026:20:41:07 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 8297 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.268 upstream=172.20.48.37:8080
+203.0.113.71 - - [15/Oct/2026:20:41:09 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 786 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.210 upstream=172.20.13.28:8080
+198.51.100.66 - - [15/Oct/2026:20:41:11 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 504 166 "-" "HuilanNotify/2.3" rt=2.688 upstream=172.20.3.26:8080
+198.51.100.115 - - [15/Oct/2026:20:41:12 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 4793 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.143 upstream=172.20.45.159:8080
+198.51.100.82 - - [15/Oct/2026:20:41:13 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 5320 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.022 upstream=172.20.44.214:8080
+203.0.113.94 - - [15/Oct/2026:20:41:13 +0800] "POST /api/v3/order/create HTTP/1.1" 200 2876 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.059 upstream=172.20.17.233:8080
+192.0.2.245 - - [15/Oct/2026:20:41:15 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 1546 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.225 upstream=172.20.9.44:8080
+192.0.2.130 - - [15/Oct/2026:20:41:16 +0800] "POST /api/v3/order/create HTTP/1.1" 200 8220 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.129 upstream=172.20.49.27:8080
+203.0.113.50 - - [15/Oct/2026:20:41:17 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 5296 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.104 upstream=172.20.52.89:8080
+192.0.2.208 - - [15/Oct/2026:20:41:19 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 2911 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.110 upstream=172.20.53.219:8080
+198.51.100.65 - - [15/Oct/2026:20:41:21 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 200 79 "-" "HuilanNotify/2.3" rt=0.128 upstream=172.20.3.9:8080
+198.51.100.209 - - [15/Oct/2026:20:41:22 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 434 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.193 upstream=172.20.8.241:8080
+192.0.2.114 - - [15/Oct/2026:20:41:23 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 587 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.242 upstream=172.20.31.238:8080
+203.0.113.17 - - [15/Oct/2026:20:41:25 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 6647 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.110 upstream=172.20.5.107:8080
+192.0.2.98 - - [15/Oct/2026:20:41:27 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 1813 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.141 upstream=172.20.54.191:8080
+198.51.100.222 - - [15/Oct/2026:20:41:29 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 6606 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.042 upstream=172.20.23.149:8080
+192.0.2.43 - - [15/Oct/2026:20:41:30 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 4172 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.178 upstream=172.20.9.84:8080
+192.0.2.146 - - [15/Oct/2026:20:41:31 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 1461 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.084 upstream=172.20.27.77:8080
+203.0.113.9 - - [15/Oct/2026:20:41:31 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 6678 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.193 upstream=172.20.4.122:8080
+192.0.2.239 - - [15/Oct/2026:20:41:33 +0800] "POST /api/v3/order/create HTTP/1.1" 401 8149 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.268 upstream=172.20.58.185:8080
+192.0.2.125 - - [15/Oct/2026:20:41:33 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 8716 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.258 upstream=172.20.42.68:8080
+192.0.2.228 - - [15/Oct/2026:20:41:34 +0800] "POST /api/v3/user/profile HTTP/1.1" 401 7774 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.068 upstream=172.20.46.74:8080
+198.51.100.64 - - [15/Oct/2026:20:41:37 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 504 153 "-" "HuilanNotify/2.3" rt=1.218 upstream=172.20.3.28:8080
+203.0.113.224 - - [15/Oct/2026:20:41:38 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 5068 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.194 upstream=172.20.4.215:8080
+192.0.2.186 - - [15/Oct/2026:20:41:39 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 401 4823 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.112 upstream=172.20.45.12:8080
+198.51.100.44 - - [15/Oct/2026:20:41:39 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 1569 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.294 upstream=172.20.37.139:8080
+192.0.2.131 - - [15/Oct/2026:20:41:39 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 7689 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.216 upstream=172.20.43.156:8080
+192.0.2.80 - - [15/Oct/2026:20:41:41 +0800] "POST /api/v3/user/profile HTTP/1.1" 401 6897 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.136 upstream=172.20.1.188:8080
+198.51.100.10 - - [15/Oct/2026:20:41:44 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 2502 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.295 upstream=172.20.11.167:8080
+203.0.113.146 - - [15/Oct/2026:20:41:45 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 7509 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.159 upstream=172.20.43.199:8080
+203.0.113.174 - - [15/Oct/2026:20:41:45 +0800] "POST /api/v3/order/create HTTP/1.1" 200 6058 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.157 upstream=172.20.23.171:8080
+198.51.100.102 - - [15/Oct/2026:20:41:47 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 4591 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.287 upstream=172.20.9.75:8080
+198.51.100.73 - - [15/Oct/2026:20:41:48 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 6609 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.191 upstream=172.20.3.67:8080
+192.0.2.116 - - [15/Oct/2026:20:41:50 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 6867 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.256 upstream=172.20.33.149:8080
+192.0.2.128 - - [15/Oct/2026:20:41:52 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 7535 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.015 upstream=172.20.11.27:8080
+203.0.113.233 - - [15/Oct/2026:20:41:52 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 2280 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.100 upstream=172.20.17.89:8080
+198.51.100.101 - - [15/Oct/2026:20:41:55 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 3193 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.280 upstream=172.20.58.6:8080
+198.51.100.65 - - [15/Oct/2026:20:41:55 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 504 155 "-" "HuilanNotify/2.3" rt=0.444 upstream=172.20.3.38:8080
+192.0.2.44 - - [15/Oct/2026:20:41:55 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 936 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.130 upstream=172.20.39.47:8080
+192.0.2.180 - - [15/Oct/2026:20:41:57 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 1881 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.072 upstream=172.20.11.17:8080
+192.0.2.206 - - [15/Oct/2026:20:41:59 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 8431 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.114 upstream=172.20.46.163:8080
+203.0.113.85 - - [15/Oct/2026:20:42:01 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 401 1086 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.197 upstream=172.20.21.69:8080
+203.0.113.39 - - [15/Oct/2026:20:42:01 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 6490 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.035 upstream=172.20.52.76:8080
+203.0.113.240 - - [15/Oct/2026:20:42:02 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 6668 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.051 upstream=172.20.43.42:8080
+192.0.2.153 - - [15/Oct/2026:20:42:02 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 1868 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.068 upstream=172.20.30.99:8080
+192.0.2.11 - - [15/Oct/2026:20:42:04 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 3126 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.165 upstream=172.20.48.9:8080
+203.0.113.253 - - [15/Oct/2026:20:42:04 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 748 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.225 upstream=172.20.32.177:8080
+192.0.2.21 - - [15/Oct/2026:20:42:05 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 7794 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.299 upstream=172.20.14.136:8080
+192.0.2.141 - - [15/Oct/2026:20:42:06 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 2015 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.097 upstream=172.20.45.208:8080
+203.0.113.152 - - [15/Oct/2026:20:42:06 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 5660 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.297 upstream=172.20.51.50:8080
+198.51.100.225 - - [15/Oct/2026:20:42:08 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 8486 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.197 upstream=172.20.34.203:8080
+198.51.100.88 - - [15/Oct/2026:20:42:10 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 2392 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.237 upstream=172.20.6.170:8080
+192.0.2.89 - - [15/Oct/2026:20:42:11 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 8839 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.090 upstream=172.20.41.85:8080
+203.0.113.134 - - [15/Oct/2026:20:42:13 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 7633 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.105 upstream=172.20.35.35:8080
+203.0.113.75 - - [15/Oct/2026:20:42:14 +0800] "POST /api/v3/order/detail HTTP/1.1" 401 2638 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.061 upstream=172.20.48.26:8080
+198.51.100.232 - - [15/Oct/2026:20:42:15 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 8528 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.283 upstream=172.20.34.241:8080
+192.0.2.85 - - [15/Oct/2026:20:42:15 +0800] "POST /api/v3/order/create HTTP/1.1" 200 6551 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.146 upstream=172.20.19.94:8080
+198.51.100.81 - - [15/Oct/2026:20:42:16 +0800] "POST /api/v3/order/create HTTP/1.1" 200 8982 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.098 upstream=172.20.20.168:8080
+203.0.113.212 - - [15/Oct/2026:20:42:18 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 3597 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.192 upstream=172.20.51.79:8080
+192.0.2.95 - - [15/Oct/2026:20:42:19 +0800] "POST /api/v3/user/profile HTTP/1.1" 401 2115 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.220 upstream=172.20.52.166:8080
+203.0.113.247 - - [15/Oct/2026:20:42:20 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 7756 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.211 upstream=172.20.54.129:8080
+192.0.2.232 - - [15/Oct/2026:20:42:22 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 5789 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.042 upstream=172.20.26.72:8080
+192.0.2.38 - - [15/Oct/2026:20:42:24 +0800] "POST /api/v3/order/create HTTP/1.1" 200 7835 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.210 upstream=172.20.14.204:8080
+203.0.113.233 - - [15/Oct/2026:20:42:25 +0800] "POST /api/v3/order/create HTTP/1.1" 200 3694 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.209 upstream=172.20.49.53:8080
+192.0.2.144 - - [15/Oct/2026:20:42:27 +0800] "POST /api/v3/user/profile HTTP/1.1" 401 7343 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.089 upstream=172.20.8.201:8080
+198.51.100.46 - - [15/Oct/2026:20:42:29 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 2907 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.124 upstream=172.20.5.193:8080
+198.51.100.169 - - [15/Oct/2026:20:42:29 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 5164 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.034 upstream=172.20.20.145:8080
+192.0.2.76 - - [15/Oct/2026:20:42:31 +0800] "POST /api/v3/order/create HTTP/1.1" 200 7301 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.015 upstream=172.20.15.24:8080
+198.51.100.23 - - [15/Oct/2026:20:42:33 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 8743 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.270 upstream=172.20.8.138:8080
+192.0.2.45 - - [15/Oct/2026:20:42:34 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 6763 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.250 upstream=172.20.41.41:8080
+192.0.2.151 - - [15/Oct/2026:20:42:35 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 8271 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.200 upstream=172.20.59.219:8080
+198.51.100.126 - - [15/Oct/2026:20:42:37 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 8899 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.093 upstream=172.20.45.68:8080
+198.51.100.66 - - [15/Oct/2026:20:47:31 +0800] "GET /api/v3/pay/notify/huilan/replay?access_token=pyat_3f8c1e0b9d27a64c51e8&mch=896002137781 HTTP/1.1" 200 41 "-" "HuilanNotify/2.3" rt=0.012
+203.0.113.73 - - [15/Oct/2026:20:42:39 +0800] "POST /api/v3/order/create HTTP/1.1" 401 6724 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.295 upstream=172.20.32.213:8080
+203.0.113.244 - - [15/Oct/2026:20:42:40 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 5618 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.062 upstream=172.20.10.53:8080
+203.0.113.88 - - [15/Oct/2026:20:42:42 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 260 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.273 upstream=172.20.40.243:8080
+198.51.100.69 - - [15/Oct/2026:20:42:43 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 200 165 "-" "HuilanNotify/2.3" rt=0.122 upstream=172.20.3.9:8080
+192.0.2.6 - - [15/Oct/2026:20:42:43 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 2567 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.165 upstream=172.20.34.245:8080
+198.51.100.67 - - [15/Oct/2026:20:42:45 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 504 82 "-" "HuilanNotify/2.3" rt=0.453 upstream=172.20.3.4:8080
+198.51.100.51 - - [15/Oct/2026:20:42:46 +0800] "POST /api/v3/order/create HTTP/1.1" 200 8998 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.155 upstream=172.20.27.132:8080
+198.51.100.42 - - [15/Oct/2026:20:42:47 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 5253 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.293 upstream=172.20.8.244:8080
+198.51.100.136 - - [15/Oct/2026:20:42:49 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 5231 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.060 upstream=172.20.16.156:8080
+203.0.113.140 - - [15/Oct/2026:20:42:49 +0800] "POST /api/v3/order/create HTTP/1.1" 200 1290 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.024 upstream=172.20.59.76:8080
+192.0.2.194 - - [15/Oct/2026:20:42:52 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 5194 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.095 upstream=172.20.43.82:8080
+203.0.113.246 - - [15/Oct/2026:20:42:54 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 5270 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.167 upstream=172.20.1.211:8080
+198.51.100.211 - - [15/Oct/2026:20:42:56 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 597 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.264 upstream=172.20.43.242:8080
+192.0.2.96 - - [15/Oct/2026:20:42:57 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 7712 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.080 upstream=172.20.53.204:8080
+203.0.113.129 - - [15/Oct/2026:20:42:58 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 1360 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.220 upstream=172.20.20.152:8080
+198.51.100.64 - - [15/Oct/2026:20:43:00 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 200 149 "-" "HuilanNotify/2.3" rt=0.295 upstream=172.20.3.19:8080
+192.0.2.131 - - [15/Oct/2026:20:43:02 +0800] "POST /api/v3/order/create HTTP/1.1" 200 3861 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.173 upstream=172.20.34.203:8080
+198.51.100.118 - - [15/Oct/2026:20:43:03 +0800] "POST /api/v3/order/create HTTP/1.1" 200 2361 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.074 upstream=172.20.19.107:8080
+203.0.113.157 - - [15/Oct/2026:20:43:04 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 5541 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.015 upstream=172.20.46.121:8080
+198.51.100.12 - - [15/Oct/2026:20:43:06 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 8655 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.215 upstream=172.20.45.137:8080
+198.51.100.67 - - [15/Oct/2026:20:43:08 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 504 176 "-" "HuilanNotify/2.3" rt=1.488 upstream=172.20.3.25:8080
+198.51.100.65 - - [15/Oct/2026:20:43:10 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 200 178 "-" "HuilanNotify/2.3" rt=0.050 upstream=172.20.3.38:8080
+198.51.100.79 - - [15/Oct/2026:20:43:12 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 2972 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.010 upstream=172.20.37.203:8080
+192.0.2.10 - - [15/Oct/2026:20:43:12 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 6967 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.215 upstream=172.20.59.121:8080
+198.51.100.66 - - [15/Oct/2026:20:43:13 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 504 153 "-" "HuilanNotify/2.3" rt=1.214 upstream=172.20.3.27:8080
+198.51.100.66 - - [15/Oct/2026:20:43:14 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 200 206 "-" "HuilanNotify/2.3" rt=0.084 upstream=172.20.3.4:8080
+198.51.100.69 - - [15/Oct/2026:20:43:16 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 200 126 "-" "HuilanNotify/2.3" rt=0.112 upstream=172.20.3.39:8080
+198.51.100.116 - - [15/Oct/2026:20:43:17 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 983 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.062 upstream=172.20.53.68:8080
+192.0.2.117 - - [15/Oct/2026:20:43:19 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 7880 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.055 upstream=172.20.2.13:8080
+203.0.113.81 - - [15/Oct/2026:20:43:20 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 4881 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.067 upstream=172.20.46.93:8080
+192.0.2.224 - - [15/Oct/2026:20:43:21 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 6328 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.075 upstream=172.20.21.53:8080
+203.0.113.237 - - [15/Oct/2026:20:43:21 +0800] "POST /api/v3/rec/list HTTP/1.1" 401 3985 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.296 upstream=172.20.2.2:8080
+192.0.2.105 - - [15/Oct/2026:20:43:22 +0800] "POST /api/v3/order/create HTTP/1.1" 200 7575 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.026 upstream=172.20.44.85:8080
+198.51.100.66 - - [15/Oct/2026:20:43:24 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 200 215 "-" "HuilanNotify/2.3" rt=0.153 upstream=172.20.3.19:8080
+198.51.100.69 - - [15/Oct/2026:20:43:25 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 200 125 "-" "HuilanNotify/2.3" rt=0.258 upstream=172.20.3.4:8080
+192.0.2.19 - - [15/Oct/2026:20:43:27 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 184 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.069 upstream=172.20.57.132:8080
+192.0.2.42 - - [15/Oct/2026:20:43:29 +0800] "POST /api/v3/order/create HTTP/1.1" 200 8852 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.271 upstream=172.20.31.234:8080
+198.51.100.54 - - [15/Oct/2026:20:43:30 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 8958 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.046 upstream=172.20.16.102:8080
+192.0.2.154 - - [15/Oct/2026:20:43:31 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 4099 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.275 upstream=172.20.23.103:8080
+203.0.113.100 - - [15/Oct/2026:20:43:33 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 794 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.077 upstream=172.20.28.238:8080
+192.0.2.34 - - [15/Oct/2026:20:43:33 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 401 4983 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.290 upstream=172.20.12.42:8080
+192.0.2.100 - - [15/Oct/2026:20:43:35 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 4655 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.261 upstream=172.20.25.50:8080
+198.51.100.69 - - [15/Oct/2026:20:43:36 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 500 199 "-" "HuilanNotify/2.3" rt=1.845 upstream=172.20.3.32:8080
+192.0.2.135 - - [15/Oct/2026:20:43:37 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 1891 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.263 upstream=172.20.47.24:8080
+198.51.100.68 - - [15/Oct/2026:20:43:38 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 200 206 "-" "HuilanNotify/2.3" rt=0.198 upstream=172.20.3.20:8080
+192.0.2.181 - - [15/Oct/2026:20:43:41 +0800] "POST /api/v3/order/create HTTP/1.1" 200 7419 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.039 upstream=172.20.32.83:8080
+203.0.113.89 - - [15/Oct/2026:20:43:42 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 6250 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.120 upstream=172.20.29.76:8080
+192.0.2.89 - - [15/Oct/2026:20:43:43 +0800] "POST /api/v3/order/create HTTP/1.1" 200 2132 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.007 upstream=172.20.22.19:8080
+203.0.113.191 - - [15/Oct/2026:20:43:45 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 5369 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.202 upstream=172.20.43.14:8080
+198.51.100.202 - - [15/Oct/2026:20:43:45 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 4050 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.212 upstream=172.20.32.24:8080
+203.0.113.74 - - [15/Oct/2026:20:43:47 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 2620 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.209 upstream=172.20.43.65:8080
+203.0.113.78 - - [15/Oct/2026:20:43:48 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 1256 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.100 upstream=172.20.6.196:8080
+192.0.2.189 - - [15/Oct/2026:20:43:49 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 2762 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.113 upstream=172.20.47.50:8080
+198.51.100.68 - - [15/Oct/2026:20:43:52 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 200 97 "-" "HuilanNotify/2.3" rt=0.171 upstream=172.20.3.4:8080
+198.51.100.94 - - [15/Oct/2026:20:43:54 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 5796 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.036 upstream=172.20.45.39:8080
+203.0.113.98 - - [15/Oct/2026:20:43:55 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 1545 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.245 upstream=172.20.18.62:8080
+198.51.100.200 - - [15/Oct/2026:20:43:55 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 4109 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.041 upstream=172.20.1.206:8080
+198.51.100.64 - - [15/Oct/2026:20:43:57 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 504 118 "-" "HuilanNotify/2.3" rt=0.241 upstream=172.20.3.1:8080
+192.0.2.153 - - [15/Oct/2026:20:43:58 +0800] "POST /api/v3/rec/list HTTP/1.1" 401 5429 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.122 upstream=172.20.52.10:8080
+198.51.100.144 - - [15/Oct/2026:20:44:00 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 4477 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.236 upstream=172.20.45.161:8080
+203.0.113.88 - - [15/Oct/2026:20:44:00 +0800] "POST /api/v3/order/create HTTP/1.1" 200 8829 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.213 upstream=172.20.52.23:8080
+192.0.2.157 - - [15/Oct/2026:20:44:02 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 2345 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.270 upstream=172.20.40.162:8080
+203.0.113.132 - - [15/Oct/2026:20:44:04 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 1428 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.243 upstream=172.20.23.81:8080
+192.0.2.210 - - [15/Oct/2026:20:44:06 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 1422 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.009 upstream=172.20.32.112:8080
+198.51.100.252 - - [15/Oct/2026:20:44:08 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 6859 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.207 upstream=172.20.3.127:8080
+198.51.100.232 - - [15/Oct/2026:20:44:09 +0800] "POST /api/v3/home/feed HTTP/1.1" 401 4294 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.242 upstream=172.20.1.5:8080
+203.0.113.45 - - [15/Oct/2026:20:44:11 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 845 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.185 upstream=172.20.31.182:8080
+198.51.100.19 - - [15/Oct/2026:20:44:13 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 4237 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.105 upstream=172.20.36.103:8080
+198.51.100.65 - - [15/Oct/2026:20:44:13 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 500 122 "-" "HuilanNotify/2.3" rt=1.310 upstream=172.20.3.10:8080
+198.51.100.64 - - [15/Oct/2026:20:44:15 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 500 199 "-" "HuilanNotify/2.3" rt=1.653 upstream=172.20.3.24:8080
+198.51.100.151 - - [15/Oct/2026:20:44:18 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 2860 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.048 upstream=172.20.24.26:8080
+203.0.113.83 - - [15/Oct/2026:20:44:18 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 3955 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.186 upstream=172.20.54.223:8080
+198.51.100.141 - - [15/Oct/2026:20:44:18 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 5173 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.187 upstream=172.20.15.52:8080
+198.51.100.252 - - [15/Oct/2026:20:44:21 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 417 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.020 upstream=172.20.44.172:8080
+203.0.113.234 - - [15/Oct/2026:20:44:23 +0800] "POST /api/v3/order/create HTTP/1.1" 200 8144 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.279 upstream=172.20.45.218:8080
+192.0.2.51 - - [15/Oct/2026:20:44:24 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 7175 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.120 upstream=172.20.6.117:8080
+203.0.113.232 - - [15/Oct/2026:20:44:25 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 1557 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.070 upstream=172.20.35.197:8080
+192.0.2.211 - - [15/Oct/2026:20:44:26 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 7497 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.293 upstream=172.20.7.184:8080
+198.51.100.149 - - [15/Oct/2026:20:44:28 +0800] "POST /api/v3/rec/list HTTP/1.1" 401 6627 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.096 upstream=172.20.15.198:8080
+203.0.113.169 - - [15/Oct/2026:20:44:28 +0800] "POST /api/v3/order/create HTTP/1.1" 401 7420 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.056 upstream=172.20.4.107:8080
+192.0.2.127 - - [15/Oct/2026:20:44:30 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 8763 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.177 upstream=172.20.28.185:8080
+192.0.2.78 - - [15/Oct/2026:20:44:31 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 3097 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.216 upstream=172.20.44.133:8080
+192.0.2.124 - - [15/Oct/2026:20:44:31 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 6398 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.236 upstream=172.20.9.97:8080
+203.0.113.11 - - [15/Oct/2026:20:44:33 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 1677 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.283 upstream=172.20.5.31:8080
+198.51.100.243 - - [15/Oct/2026:20:44:35 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 1130 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.233 upstream=172.20.38.24:8080
+192.0.2.104 - - [15/Oct/2026:20:44:36 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 2940 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.038 upstream=172.20.4.211:8080
+198.51.100.66 - - [15/Oct/2026:20:44:38 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 504 207 "-" "HuilanNotify/2.3" rt=1.378 upstream=172.20.3.4:8080
+198.51.100.241 - - [15/Oct/2026:20:44:40 +0800] "POST /api/v3/order/create HTTP/1.1" 200 1186 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.279 upstream=172.20.30.31:8080
+198.51.100.148 - - [15/Oct/2026:20:44:42 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 2750 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.244 upstream=172.20.42.190:8080
+192.0.2.209 - - [15/Oct/2026:20:44:44 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 2287 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.236 upstream=172.20.29.158:8080
+192.0.2.158 - - [15/Oct/2026:20:44:45 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 590 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.001 upstream=172.20.27.19:8080
+192.0.2.162 - - [15/Oct/2026:20:44:46 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 5087 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.142 upstream=172.20.5.152:8080
+198.51.100.2 - - [15/Oct/2026:20:44:47 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 4666 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.001 upstream=172.20.54.160:8080
+192.0.2.183 - - [15/Oct/2026:20:44:48 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 2503 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.250 upstream=172.20.25.191:8080
+203.0.113.87 - - [15/Oct/2026:20:44:49 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 6285 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.088 upstream=172.20.9.224:8080
+203.0.113.152 - - [15/Oct/2026:20:44:50 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 4228 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.125 upstream=172.20.7.47:8080
+198.51.100.251 - - [15/Oct/2026:20:44:52 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 139 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.150 upstream=172.20.57.130:8080
+198.51.100.186 - - [15/Oct/2026:20:44:54 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 2796 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.153 upstream=172.20.53.217:8080
+203.0.113.149 - - [15/Oct/2026:20:44:56 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 8064 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.282 upstream=172.20.40.141:8080
+203.0.113.230 - - [15/Oct/2026:20:44:57 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 3005 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.055 upstream=172.20.54.136:8080
+203.0.113.79 - - [15/Oct/2026:20:44:58 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 5990 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.250 upstream=172.20.35.196:8080
+203.0.113.187 - - [15/Oct/2026:20:44:59 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 6813 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.116 upstream=172.20.31.202:8080
+198.51.100.43 - - [15/Oct/2026:20:45:01 +0800] "POST /api/v3/order/create HTTP/1.1" 200 5938 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.017 upstream=172.20.33.93:8080
+203.0.113.175 - - [15/Oct/2026:20:45:03 +0800] "POST /api/v3/order/create HTTP/1.1" 200 3910 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.193 upstream=172.20.56.38:8080
+198.51.100.67 - - [15/Oct/2026:20:45:04 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 504 216 "-" "HuilanNotify/2.3" rt=2.874 upstream=172.20.3.38:8080
+192.0.2.189 - - [15/Oct/2026:20:45:05 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 7867 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.176 upstream=172.20.35.57:8080
+198.51.100.100 - - [15/Oct/2026:20:45:07 +0800] "POST /api/v3/order/create HTTP/1.1" 200 6691 "-" "Yuji/6.7.2 (Android 14; PGT-AN10)" rt=0.215 upstream=172.20.10.222:8080
+192.0.2.215 - - [15/Oct/2026:20:45:10 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 8695 "-" "YujiH5/3.2 (MicroMessenger/8.0.49)" rt=0.074 upstream=172.20.23.3:8080
+198.51.100.65 - - [15/Oct/2026:20:45:11 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 504 75 "-" "HuilanNotify/2.3" rt=1.770 upstream=172.20.3.14:8080
+198.51.100.66 - - [15/Oct/2026:20:45:12 +0800] "POST /api/v3/pay/notify/huilan HTTP/1.1" 504 175 "-" "HuilanNotify/2.3" rt=0.008 upstream=172.20.3.17:8080
+203.0.113.248 - - [15/Oct/2026:20:45:12 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 8437 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.143 upstream=172.20.46.182:8080
+192.0.2.231 - - [15/Oct/2026:20:45:14 +0800] "POST /api/v3/order/detail HTTP/1.1" 200 8886 "-" "Yuji/6.7.1 (iOS 18.1; iPhone 15,1)" rt=0.189 upstream=172.20.36.27:8080
+198.51.100.187 - - [15/Oct/2026:20:45:14 +0800] "POST /api/v3/coupon/claim HTTP/1.1" 200 3072 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.142 upstream=172.20.59.63:8080
+203.0.113.240 - - [15/Oct/2026:20:45:14 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 3657 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.263 upstream=172.20.56.194:8080
+198.51.100.134 - - [15/Oct/2026:20:45:17 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 7218 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.090 upstream=172.20.46.167:8080
+192.0.2.227 - - [15/Oct/2026:20:45:18 +0800] "POST /api/v3/user/profile HTTP/1.1" 200 168 "-" "Yuji/6.7.2 (Android 14; MI 13)" rt=0.139 upstream=172.20.43.215:8080
+203.0.113.95 - - [15/Oct/2026:20:45:18 +0800] "POST /api/v3/home/feed HTTP/1.1" 200 7234 "-" "Yuji/6.7.1 (iOS 17.6; iPhone 14,7)" rt=0.023 upstream=172.20.49.101:8080
+203.0.113.237 - - [15/Oct/2026:20:45:19 +0800] "POST /api/v3/rec/list HTTP/1.1" 200 2783 "-" "Yuji/6.7.2 (Android 13; Redmi K60)" rt=0.072 upstream=172.20.50.225:8080

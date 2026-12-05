@@ -1,0 +1,16 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 遥测采集程序配置，2026-09 黎晨
+
+[link]
+host = "192.168.31.60"
+port = 2404
+common_address = 1
+t1 = 15
+t3 = 20
+
+[database]
+dsn = "postgresql://collector:Col#104Cj@10.31.20.60:5432/telemetry"
+
+[maintenance]
+telnet_user = "maint"
+telnet_password = "Rtu104#Cj"

@@ -1,0 +1,212 @@
+{
+  "$defs": {
+    "DestroyedProject": {
+      "description": "一条销毁记录（LOG-008、SEC-011）：项目被彻底删除后全局库保留的记录，**不含公司名称与项目名称**。",
+      "properties": {
+        "bytes": {
+          "description": "项目目录内全部文件的总字节数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "destroyed_at": {
+          "description": "销毁时间（RFC 3339，UTC）。",
+          "type": "string"
+        },
+        "files": {
+          "description": "项目目录内全部文件的个数（含 `project.key`、`project.db` 及其辅助文件）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "manifest_digest": {
+          "description": "文件清单摘要（SHA-256，64 位十六进制）：按相对路径排序的“路径与字节数”清单的哈希，见 docs/specs/command-api.md 第 10.7 节。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name_digest": {
+          "description": "名称摘要（SHA-256）：规范化后的公司全称与项目名称的哈希，可用来核对“这条记录是不是某个已知名称的项目”；\n默认项目没有名称时为空。名称本身不保存。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "objects": {
+          "description": "`objects/` 下加密对象文件的个数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "project_id": {
+          "description": "被销毁的项目 ID。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project_id",
+        "destroyed_at",
+        "objects",
+        "files",
+        "bytes"
+      ],
+      "type": "object"
+    },
+    "ProjectSource": {
+      "description": "当前项目的来源（PRJ-004）。优先级：命令级 `--project` > `project use` 设定的上下文 > 默认项目。",
+      "oneOf": [
+        {
+          "const": "argument",
+          "description": "命令级 `--project`。",
+          "type": "string"
+        },
+        {
+          "const": "context",
+          "description": "`project use` 设定的上下文。",
+          "type": "string"
+        },
+        {
+          "const": "default",
+          "description": "没有指定也没有上下文，回退到默认项目。",
+          "type": "string"
+        }
+      ]
+    },
+    "ProjectStatus": {
+      "description": "项目的状态（PRJ-006）。`creating` 与 `deleting` 是两阶段操作的中间状态，正常情况下只在崩溃恢复前短暂可见。",
+      "oneOf": [
+        {
+          "const": "creating",
+          "description": "创建中（崩溃残留，下次启动回滚）。",
+          "type": "string"
+        },
+        {
+          "const": "active",
+          "description": "可用。",
+          "type": "string"
+        },
+        {
+          "const": "archived",
+          "description": "已归档：只读，拒绝写入。",
+          "type": "string"
+        },
+        {
+          "const": "deleting",
+          "description": "删除中（崩溃残留，下次启动做完）。",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "本程序不认识的状态（较新的程序写入）。",
+          "type": "string"
+        }
+      ]
+    },
+    "ProjectSummary": {
+      "description": "项目的简要信息（`project list`、状态类命令的输出）。",
+      "properties": {
+        "company_name": {
+          "description": "公司全称；默认项目尚未填写时为空。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "current": {
+          "description": "是否是本机的当前项目（没有 `--project` 时命令作用的项目）。",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "项目 ID（UUIDv7）。",
+          "type": "string"
+        },
+        "is_default": {
+          "description": "是否是默认项目。",
+          "type": "boolean"
+        },
+        "project_name": {
+          "description": "项目名称。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project_type": {
+          "description": "项目类型。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "short_name": {
+          "description": "公司简称。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ProjectStatus",
+          "description": "状态。"
+        },
+        "uscc": {
+          "description": "统一社会信用代码。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "is_default",
+        "current"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.project-list:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`project list` 的输出。",
+  "properties": {
+    "current_id": {
+      "description": "当前项目的 ID（没有 `project use` 时为默认项目）；没有任何可用项目时为空。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "current_source": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectSource"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "当前项目的来源：`context`（`project use`）或 `default`。"
+    },
+    "destroyed": {
+      "description": "销毁记录；只有指定 `destroyed` 时才有。",
+      "items": {
+        "$ref": "#/$defs/DestroyedProject"
+      },
+      "type": "array"
+    },
+    "projects": {
+      "description": "本机登记的全部项目，按创建先后。",
+      "items": {
+        "$ref": "#/$defs/ProjectSummary"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "projects"
+  ],
+  "title": "ProjectList",
+  "type": "object"
+}

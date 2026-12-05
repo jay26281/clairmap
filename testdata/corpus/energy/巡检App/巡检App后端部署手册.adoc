@@ -1,0 +1,32 @@
+= 巡检 App 后端部署手册
+薛文
+// 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+
+巡检 App 后端（patrol.kunyu-energy.example）运行在管理信息大区应用区，两台节点通过 Nginx 负载均衡。
+
+=== 数据库
+
+[source,properties]
+----
+spring.datasource.url=jdbc:mysql://10.31.20.51:3306/patrol?useSSL=false
+spring.datasource.username=patrol_svc
+spring.datasource.password=Patrol$App2025
+----
+
+=== 节点
+
+[cols="3*",options="header"]
+|===
+|节点 |地址 |端口
+|patrol-app01 |10.31.20.50 |8080
+|patrol-app02 |10.31.20.52 |8080
+|patrol-db01 |10.31.20.51 |3306
+|===
+
+=== 发布
+
+. 打包：mvn -DskipTests package
+. 上传到堡垒机后 scp 到两台节点 /opt/patrol/
+. systemctl restart patrol
+
+发布负责人：薛文（xue.wen@kunyu-energy.example）。

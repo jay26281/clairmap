@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+*.pdb
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# 本地数据目录与密钥目录绝不入库
+.clairmap/
+master.key
+*.cdx.json

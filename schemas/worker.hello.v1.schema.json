@@ -1,0 +1,149 @@
+{
+  "$defs": {
+    "NetCheck": {
+      "description": "网络自检的结果（`hello.net_check`，规范第 4.3、4.6 节）。自检不过时 worker 不发 `hello`，\n所以没有“通过以外”的取值。",
+      "oneOf": [
+        {
+          "const": "afd_endpoint_denied",
+          "description": "Windows：直接向 AFD 要 TCP 端点即被拒（驱动拒绝）。",
+          "type": "string"
+        },
+        {
+          "const": "afd_connect_denied",
+          "description": "Windows：端点建成，连接 [`NET_CHECK_TARGET`] 时得到“拒绝访问”（依赖过滤平台）。",
+          "type": "string"
+        },
+        {
+          "const": "socket_denied",
+          "description": "Linux：`socket(AF_INET)` 与 `socket(AF_UNIX)` 都返回 EACCES（seccomp 的返回错误码层）。",
+          "type": "string"
+        }
+      ]
+    },
+    "SelfApplied": {
+      "description": "worker 在锁死前自己施加的措施（`hello.self_applied`，规范第 8.5 节）。",
+      "oneOf": [
+        {
+          "const": "landlock",
+          "description": "Landlock 文件规则（Linux）。",
+          "type": "string"
+        },
+        {
+          "const": "landlock_net",
+          "description": "Landlock 网络规则（ABI 4 起；只记录的加固项，不计入 N）。",
+          "type": "string"
+        },
+        {
+          "const": "landlock_scope",
+          "description": "Landlock 作用域限制（ABI 6 起；只记录的加固项）。",
+          "type": "string"
+        },
+        {
+          "const": "seccomp",
+          "description": "三层 seccomp 过滤器（Linux）。",
+          "type": "string"
+        },
+        {
+          "const": "no_dump",
+          "description": "不可转储（Linux `PR_SET_DUMPABLE` 0）。",
+          "type": "string"
+        },
+        {
+          "const": "seatbelt",
+          "description": "Seatbelt（macOS，M2）。",
+          "type": "string"
+        }
+      ]
+    },
+    "TestKind": {
+      "description": "测试种类的标识：test_ 开头，只存在于测试构建里；生产核心从不启动。",
+      "pattern": "^test_[a-z0-9_]{1,59}$",
+      "type": "string"
+    },
+    "WorkerKind": {
+      "anyOf": [
+        {
+          "const": "selfcheck",
+          "description": "内置的自检种类：从不接触不可信输入，不接 `task`，只接 `probe`；用于 Windows 消费运行开始时的卷自检\n与两个平台 `doctor` 的试启动（规范第 7.1 节）。",
+          "type": "string"
+        },
+        {
+          "const": "text",
+          "description": "非容器类的 Rust 种类（ADR-0035 D51；切片 5 起含义扩为“Rust 的非容器类种类”，ADR-0036 D60 第 2 点）：同一个可执行文件\n`clairmap-worker`，不可回传子文件（`max_children = 0`），可锁死，不关闭任何缓解策略。切片 4 的纯文本、日志、源代码、\n结构化配置、csv / tsv、未识别格式的字符串兜底，加上切片 5 的 html、drawio、密钥与证书、运维连接配置、reg、evtx、\nmobileprovision 与“只识别不解析”的几类都由它处理。也是缺省种类（扩展名查不到登记时用它）。",
+          "type": "string"
+        },
+        {
+          "const": "container",
+          "description": "容器类的 Rust 种类（ADR-0036 D60 第 1 点，切片 5 新增）：同一个可执行文件 `clairmap-worker`，**可以回传子文件**\n（压缩包成员、邮件附件、嵌入对象与图片），可锁死，不关闭任何缓解策略。凡是可能回传子文件的格式都由它处理：\nzip、7z、rar、tar、gzip、bzip2、xz；xlsx、xlsm、xlsb、xls、et、ods；eml、msg、mht / mhtml；vsdx、ofd；\n以及移动应用包（apk、aab、xapk / apks、ipa、hap、wxapkg，D70）。格式解密用的密码学 crate 只在这个种类的代码里\n（`kinds/container/`，D63 第 7 点）。",
+          "type": "string"
+        },
+        {
+          "const": "image",
+          "description": "图片种类（ADR-0037 D71，切片 6 新增）：同一个可执行文件 `clairmap-worker`，非容器类（`max_children = 0`），可锁死，\n不关闭任何缓解策略。处理 png、jpg / jpeg、bmp、gif、tif / tiff、webp：解码、元数据、二维码与本地 OCR。单独成一个种类\n是因为预加载 OCR 模型的代价与多线程推理，不是安全等级（D71 第 2 点）：OCR 模型在锁死之前从 `runtime` 子目录读入，\n推理线程在锁死之后按 `task.ocr.threads` 建（D74）。",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/TestKind",
+          "description": "只存在于测试构建里的种类（`clairmap-worker` 的 `test-kinds` 特性）：回显、大输出、子文件、改派、谎报、\n各类敌意行为等。生产核心的种类登记里没有它们，所以从不启动；`hello.worker_kind` 必须等于核心启动的种类，\n生产构建收到测试种类的 `hello` 也只会按种类不符拒绝。"
+        }
+      ],
+      "description": "worker 种类（规范第 7.1 节）。种类在构建时固定，不经配置增加；标识进尝试记录。\n\n序列化为小写标识：`selfcheck`、`text`、`container`；测试种类是 `test_` 开头的标识（见 [`TestKind`]）。\n处理任务的生产种类随切片 4 起逐个登记，只追加。"
+    }
+  },
+  "$id": "urn:clairmap:schema:worker.hello:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`hello`：worker 锁死、自检通过后发出的第一帧（规范第 8.5 节）。",
+  "properties": {
+    "landlock_abi": {
+      "description": "Landlock ABI；不是 Linux 或在 L1 时为 0。",
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "locked": {
+      "description": "是否已锁死；必须为 `true`。",
+      "type": "boolean"
+    },
+    "net_check": {
+      "$ref": "#/$defs/NetCheck",
+      "description": "网络自检的结果。"
+    },
+    "protocol": {
+      "description": "协议主版本，必须等于 [`WORKER_PROTOCOL_VERSION`]。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "self_applied": {
+      "description": "自己施加的措施。",
+      "items": {
+        "$ref": "#/$defs/SelfApplied"
+      },
+      "maxItems": 6,
+      "type": "array"
+    },
+    "worker_kind": {
+      "$ref": "#/$defs/WorkerKind",
+      "description": "种类标识，必须等于核心启动的种类。"
+    },
+    "worker_version": {
+      "description": "语义化版本，必须等于随包版本。",
+      "maxLength": 64,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "protocol",
+    "worker_kind",
+    "worker_version",
+    "locked",
+    "self_applied",
+    "landlock_abi",
+    "net_check"
+  ],
+  "title": "Hello",
+  "type": "object"
+}

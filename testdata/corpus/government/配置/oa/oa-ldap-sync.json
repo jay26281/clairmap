@@ -1,0 +1,30 @@
+{
+  "_comment": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA",
+  "job": {
+    "name": "oa-org-sync",
+    "cron": "0 30 2 * * ?",
+    "mode": "incremental"
+  },
+  "ldap": {
+    "url": "ldap://10.61.23.15:389",
+    "baseDn": "ou=人员,dc=linlan-data,dc=example",
+    "bindDn": "cn=oa_sync,ou=services,dc=linlan-data,dc=example",
+    "bindPassword": "OaSync#Ldap26",
+    "pageSize": 500
+  },
+  "oa": {
+    "endpoint": "https://oa.linlan-data.example/api/org/sync",
+    "adminAccount": "oaadmin"
+  },
+  "mapping": {
+    "deptNameAttr": "ou",
+    "titleAttr": "title",
+    "mobileAttr": "mobile",
+    "ignoreDisabled": true
+  },
+  "notify": {
+    "onFailure": [
+      "gumingyuan@linlan-data.example"
+    ]
+  }
+}

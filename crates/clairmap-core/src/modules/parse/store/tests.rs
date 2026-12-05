@@ -1,0 +1,1475 @@
+//! `prs_` 存储与提交的测试（PRS-001、PRS-008、SBX-006、LOG-005；ADR-0035 D54）：落库与读回一致（块 ID、父子关系、定位、
+//! 中文文本）、代次与取代、失败不留半份结果、溢出路径（加密暂存文件）、大文档分批写入。
+//!
+//! 任务只经 `jobs` 的公开接口建立与结束（不写别的模块的表，ARC-005）；`commit_staged` 与生产一样在任务记 `done` 的同一个
+//! 写事务里调用。文件末尾是列的拆分与转换的单元测试。
+
+use std::collections::{BTreeSet, VecDeque};
+use std::marker::PhantomData;
+
+use clairmap_contracts::audit::{AuditAction, Via};
+use clairmap_contracts::common::Span;
+use clairmap_contracts::ir::{
+    BBox, BBoxUnit, BlockKind, ExternalRefKind, HiddenReason, Locator, ParserInfo, QualityFlag,
+    RevisionChange, TextEncoding, TextOrigin,
+};
+use clairmap_contracts::worker::{AttemptResult, DoneStats, MagicFamily, Reason};
+
+use super::*;
+use crate::infra::db::OpSpec;
+use crate::infra::jobs::{self, Claimed, Finished, JobKind, TreeBudget};
+use crate::infra::sandbox::validate::{
+    AcceptedBlock, AcceptedExternalRef, AcceptedHead, IrSink, StagingIrSink, block_id, locator_jcs,
+};
+use crate::infra::sandbox::{
+    AttemptOutcome, IrSpill, IrSpillBackend, IrSpillReader, StagedBlocks, StagedIr,
+};
+use crate::infra::vault::{IR_STAGING_PREFIX, Vault, VaultError};
+use crate::modules::ingest::test_support::{TestProject, vault_of, write_tx};
+use crate::modules::parse::{
+    RESULT_CURRENT, RESULT_SUPERSEDED, RESULT_UNSUPPORTED, commit_blocked, commit_staged,
+    commit_unsupported, detail_parts, document_parse_states,
+};
+
+// ---------------------------------------------------------------------------------------------
+// 夹具
+// ---------------------------------------------------------------------------------------------
+
+const DOC_A: &str = "doc_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const DOC_B: &str = "doc_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const SHA_HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const PARSER_TAG: &str = "clairmap.text@1";
+const OP_ID: &str = "op-0000-0000";
+
+/// 入队一个任务并认领它（同一个写事务）。此前认领过的任务仍是 `running`，不会挡路。
+fn enqueue_and_claim(project: &TestProject, subject: &str, generation: u32) -> Claimed {
+    write_tx(&project.session, |tx| {
+        jobs::enqueue_once(tx, JobKind::Parse, subject, generation)?;
+        Ok::<_, SqlError>(jobs::claim_next(tx, OP_ID, &BTreeSet::new())?.expect("刚入队的任务"))
+    })
+}
+
+fn head(detected: &str, encoding: Option<TextEncoding>, ext: Option<&str>) -> AcceptedHead {
+    AcceptedHead {
+        sha256: SHA_HEX.into(),
+        size: 4096,
+        detected: detected.into(),
+        declared_extension: ext.map(str::to_string),
+        extension_mismatch: false,
+        encoding,
+        parser: ParserInfo {
+            id: "clairmap.text".into(),
+            version: "1".into(),
+        },
+    }
+}
+
+fn lines(start: u32, end: u32) -> Locator {
+    Locator {
+        line_start: Some(start),
+        line_end: Some(end),
+        source_span: Some(Span {
+            start: start * 100,
+            end: end * 100 + 7,
+        }),
+        ..Locator::default()
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "测试夹具：一块的全部字段逐一给出"
+)]
+fn accepted(
+    index: u32,
+    parent: Option<u32>,
+    kind: BlockKind,
+    text: &str,
+    locator: Locator,
+    hidden: Option<HiddenReason>,
+    origin: TextOrigin,
+    confidence: Option<f32>,
+) -> AcceptedBlock {
+    AcceptedBlock {
+        index,
+        id: block_id(SHA_HEX, PARSER_TAG, &locator_jcs(&locator), 0),
+        parent,
+        kind,
+        text: text.into(),
+        locator,
+        hidden,
+        origin,
+        confidence,
+    }
+}
+
+/// 覆盖全部块类型、父子关系、各类定位、隐藏原因、文本来源与置信度的块集合（中文文本、长文本）。
+fn rich_blocks() -> Vec<AcceptedBlock> {
+    let mut blocks: Vec<AcceptedBlock> = Vec::new();
+    let mut push = |kind, text: &str, locator, hidden, origin, confidence, parent| {
+        let index = blocks.len() as u32;
+        blocks.push(accepted(
+            index, parent, kind, text, locator, hidden, origin, confidence,
+        ));
+    };
+    push(
+        BlockKind::Heading { level: 1 },
+        "配置文件清单",
+        lines(1, 1),
+        None,
+        TextOrigin::Native,
+        None,
+        None,
+    );
+    push(
+        BlockKind::Paragraph,
+        "口令：Admin@123，连接串 jdbc:mysql://10.0.0.1/生产库",
+        lines(2, 3),
+        None,
+        TextOrigin::Native,
+        None,
+        None,
+    );
+    let sheet = Locator {
+        sheet: Some("Sheet1".into()),
+        ..Locator::default()
+    };
+    push(
+        BlockKind::Table {
+            rows: 2,
+            columns: 2,
+        },
+        "",
+        sheet.clone(),
+        None,
+        TextOrigin::Native,
+        None,
+        None,
+    );
+    push(
+        BlockKind::TableCell {
+            row: 0,
+            column: 0,
+            row_span: 1,
+            col_span: 1,
+        },
+        "服务器",
+        Locator {
+            cell: Some("A1".into()),
+            ..sheet.clone()
+        },
+        None,
+        TextOrigin::Native,
+        None,
+        Some(2),
+    );
+    push(
+        BlockKind::TableCell {
+            row: 1,
+            column: 1,
+            row_span: 1,
+            col_span: 2,
+        },
+        "10.0.0.1",
+        Locator {
+            cell: Some("B2:C2".into()),
+            ..sheet.clone()
+        },
+        Some(HiddenReason::Row),
+        TextOrigin::Native,
+        None,
+        Some(2),
+    );
+    push(
+        BlockKind::Code {
+            language: Some("python".into()),
+        },
+        "password = 'P@ssw0rd!'",
+        lines(4, 4),
+        None,
+        TextOrigin::Native,
+        None,
+        None,
+    );
+    push(
+        BlockKind::KeyValue {
+            key: "spring.datasource.password".into(),
+        },
+        "db_secret",
+        lines(5, 5),
+        None,
+        TextOrigin::Native,
+        None,
+        None,
+    );
+    push(
+        BlockKind::Paragraph,
+        "隐藏文字",
+        lines(6, 6),
+        Some(HiddenReason::Text),
+        TextOrigin::Native,
+        None,
+        None,
+    );
+    push(
+        BlockKind::Paragraph,
+        "第 1 页的正文",
+        Locator {
+            page: Some(1),
+            bbox: Some(BBox {
+                x: 1.5,
+                y: 2.25,
+                width: 100.0,
+                height: 12.5,
+                unit: BBoxUnit::Pt,
+            }),
+            ..Locator::default()
+        },
+        None,
+        TextOrigin::Native,
+        None,
+        None,
+    );
+    push(
+        BlockKind::Image {
+            width: Some(800),
+            height: Some(600),
+            ocr: None,
+            ocr_profile: None,
+            child_sha256: None,
+        },
+        "",
+        Locator {
+            page: Some(2),
+            ..Locator::default()
+        },
+        None,
+        TextOrigin::Native,
+        None,
+        None,
+    );
+    push(
+        BlockKind::Paragraph,
+        "扫描件上的文字",
+        Locator {
+            page: Some(3),
+            ..Locator::default()
+        },
+        None,
+        TextOrigin::Ocr,
+        Some(0.8734),
+        None,
+    );
+    push(
+        BlockKind::Paragraph,
+        "This program cannot be run in DOS mode",
+        lines(7, 7),
+        None,
+        TextOrigin::Strings,
+        None,
+        None,
+    );
+    push(
+        BlockKind::Comment {
+            author: Some("张三".into()),
+        },
+        "审阅意见：口令要换",
+        lines(8, 8),
+        None,
+        TextOrigin::Native,
+        None,
+        None,
+    );
+    push(
+        BlockKind::Revision {
+            change: RevisionChange::Inserted,
+            author: None,
+        },
+        "新增的一行",
+        lines(9, 9),
+        None,
+        TextOrigin::Native,
+        None,
+        None,
+    );
+    push(
+        BlockKind::Metadata {
+            name: "author".into(),
+        },
+        "李四",
+        Locator::default(),
+        None,
+        TextOrigin::Native,
+        None,
+        None,
+    );
+    push(
+        BlockKind::TextLine,
+        "单行",
+        lines(10, 10),
+        None,
+        TextOrigin::Native,
+        None,
+        None,
+    );
+    push(
+        BlockKind::ListItem { level: 1 },
+        "列表项",
+        lines(11, 11),
+        None,
+        TextOrigin::Native,
+        None,
+        None,
+    );
+    push(
+        BlockKind::Paragraph,
+        &"长文本：口令 Admin@123。".repeat(2000),
+        lines(12, 12),
+        Some(HiddenReason::Other),
+        TextOrigin::Native,
+        None,
+        None,
+    );
+    push(
+        BlockKind::Notes,
+        "幻灯片 2 的备注",
+        Locator {
+            slide: Some(2),
+            member: Some("notesSlide2.xml".into()),
+            ..Locator::default()
+        },
+        None,
+        TextOrigin::Native,
+        None,
+        None,
+    );
+    blocks
+}
+
+fn rich_refs() -> Vec<AcceptedExternalRef> {
+    vec![
+        AcceptedExternalRef {
+            kind: ExternalRefKind::Hyperlink,
+            target: "http://example.invalid/?q=口令".into(),
+            block: Some(1),
+        },
+        AcceptedExternalRef {
+            kind: ExternalRefKind::UncPath,
+            target: "\\\\fileserver\\share\\机密.docx".into(),
+            block: None,
+        },
+    ]
+}
+
+fn staged(blocks: Vec<AcceptedBlock>, refs: Vec<AcceptedExternalRef>) -> StagedIr<'static> {
+    StagedIr {
+        head: head("text", Some(TextEncoding::Utf8), Some("txt")),
+        quality: vec![QualityFlag::PartialFailure, QualityFlag::Truncated],
+        stats: DoneStats {
+            blocks: blocks.len() as u32,
+            external_refs: refs.len() as u32,
+            omitted_blocks: 3,
+            omitted_bytes: 1234,
+            ..DoneStats::default()
+        },
+        blocks: StagedBlocks::Memory(blocks),
+        children: Vec::new(),
+        external_refs: refs,
+    }
+}
+
+fn outcome(result: AttemptResult) -> AttemptOutcome {
+    let mut outcome = AttemptOutcome::bare(result, None);
+    outcome.omitted_blocks = 3;
+    outcome
+}
+
+/// 与消费循环一样：同一个写事务里先结束任务（条件提交），再把暂存的 IR 写进 `prs_*`。
+fn commit(project: &TestProject, claimed: &Claimed, ir: StagedIr<'static>) -> Finished {
+    let mut ir = ir;
+    write_tx(&project.session, |tx| {
+        let finished = jobs::finish_with_budget(
+            tx,
+            claimed,
+            &outcome(AttemptResult::Done),
+            TreeBudget::ABSOLUTE,
+        )?;
+        commit_staged(tx, claimed, &outcome(AttemptResult::Done), &mut ir)?;
+        Ok::<_, SqlError>(finished)
+    })
+}
+
+fn commit_unsupported_row(
+    project: &TestProject,
+    claimed: &Claimed,
+    family: MagicFamily,
+    ext: Option<&str>,
+) {
+    write_tx(&project.session, |tx| {
+        let outcome = AttemptOutcome::bare(AttemptResult::Unsupported, None);
+        jobs::finish_with_budget(tx, claimed, &outcome, TreeBudget::ABSOLUTE)?;
+        commit_unsupported(tx, claimed, &outcome, family, ext)
+    })
+}
+
+fn blocks_of(project: &TestProject, doc: &str, generation: u32) -> Vec<BlockRow> {
+    project
+        .session
+        .db
+        .read(|view| list_blocks(view, doc, generation, 0, 100_000))
+        .expect("读块")
+}
+
+fn results_of(project: &TestProject, doc: &str) -> Vec<ResultRow> {
+    project
+        .session
+        .db
+        .read(|view| list_results(view, doc))
+        .expect("读结果")
+}
+
+fn block_count(project: &TestProject, doc: &str, generation: u32) -> u64 {
+    project
+        .session
+        .db
+        .read(|view| count_blocks(view, doc, generation))
+        .expect("块数")
+}
+
+fn refs_of(project: &TestProject, doc: &str, generation: u32) -> Vec<ExternalRefRow> {
+    project
+        .session
+        .db
+        .read(|view| list_external_refs(view, doc, generation))
+        .expect("外部引用")
+}
+
+fn import_op() -> OpSpec {
+    OpSpec::new(AuditAction::Import, Via::Cli)
+}
+
+fn row_for<'a>(block: &'a AcceptedBlock, document_id: &'a str, generation: u32) -> NewBlock<'a> {
+    NewBlock {
+        document_id,
+        generation,
+        seq: block.index,
+        block_id: &block.id,
+        parent_seq: block.parent,
+        kind: &block.kind,
+        text: &block.text,
+        locator: &block.locator,
+        hidden: block.hidden,
+        origin: block.origin,
+        confidence: block.confidence,
+    }
+}
+
+fn assert_block_eq(row: &BlockRow, block: &AcceptedBlock) {
+    assert_eq!(row.seq, block.index);
+    assert_eq!(row.block_id, block.id);
+    assert_eq!(row.parent_seq, block.parent);
+    assert!(row.kind == block.kind, "第 {} 块的类型", block.index);
+    assert_eq!(row.text, block.text, "第 {} 块的文本", block.index);
+    assert!(row.locator == block.locator, "第 {} 块的定位", block.index);
+    assert_eq!(row.hidden, block.hidden);
+    assert_eq!(row.origin, block.origin);
+    match (row.confidence, block.confidence) {
+        (None, None) => {}
+        (Some(read), Some(written)) => assert!((read - written).abs() < 1e-6),
+        other => panic!("置信度往返不一致：{other:?}"),
+    }
+}
+
+fn simple_blocks(count: u32) -> Vec<AcceptedBlock> {
+    (0..count)
+        .map(|index| {
+            accepted(
+                index,
+                None,
+                BlockKind::Paragraph,
+                &format!(
+                    "第 {index} 段：口令 Admin@{index}，连接串 jdbc:mysql://10.0.0.{index}/db"
+                ),
+                lines(index + 1, index + 1),
+                None,
+                TextOrigin::Native,
+                None,
+            )
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// 落库与读回
+// ---------------------------------------------------------------------------------------------
+
+/// 提交后结果行、每一块（块 ID、父块序号、类型与属性、文本、定位的各列、隐藏原因、来源、置信度）与外部引用都原样读回；
+/// 按 `doc show` 的分页读也一致；处理链里有这次 `done` 的尝试。
+#[test]
+fn prs_001_commit_staged_writes_blocks_and_reads_them_back_unchanged() {
+    let project = TestProject::new();
+    let blocks = rich_blocks();
+    let refs = rich_refs();
+    let claimed = enqueue_and_claim(&project, DOC_A, 0);
+    assert!(matches!(
+        commit(&project, &claimed, staged(blocks.clone(), rich_refs())),
+        Finished::Committed {
+            state: jobs::TaskState::Done,
+            ..
+        }
+    ));
+
+    let session = &project.session;
+    let rows = blocks_of(&project, DOC_A, 0);
+    assert_eq!(rows.len(), blocks.len());
+    for (row, block) in rows.iter().zip(&blocks) {
+        assert_block_eq(row, block);
+    }
+    // 表格 → 单元格的父子关系与定位
+    assert_eq!((rows[3].parent_seq, rows[4].parent_seq), (Some(2), Some(2)));
+    assert_eq!(rows[3].locator.cell.as_deref(), Some("A1"));
+    assert_eq!(rows[3].locator.sheet.as_deref(), Some("Sheet1"));
+    assert!(rows[1].text.contains("口令") && rows[1].text.contains("生产库"));
+    assert_eq!(rows[8].locator.page, Some(1));
+    assert_eq!(
+        rows[8]
+            .locator
+            .bbox
+            .map(|bbox| (bbox.x, bbox.height, bbox.unit)),
+        Some((1.5, 12.5, BBoxUnit::Pt))
+    );
+    assert!(
+        rows[9].kind
+            == (BlockKind::Image {
+                width: Some(800),
+                height: Some(600),
+                ocr: None,
+                ocr_profile: None,
+                child_sha256: None,
+            })
+    );
+    assert_eq!(rows[9].locator.page, Some(2));
+    assert_eq!(rows[10].origin, TextOrigin::Ocr);
+    assert!(
+        rows[13].kind
+            == (BlockKind::Revision {
+                change: RevisionChange::Inserted,
+                author: None
+            })
+    );
+    assert_eq!(rows[18].locator.member.as_deref(), Some("notesSlide2.xml"));
+
+    let result = session
+        .db
+        .read(|view| find_result(view, DOC_A, 0))
+        .expect("结果行")
+        .expect("有结果行");
+    assert_eq!(result.state, RESULT_CURRENT);
+    assert_eq!(result.task_id, claimed.task_id);
+    assert_eq!(result.parser_id.as_deref(), Some("clairmap.text"));
+    assert_eq!(result.parser_version.as_deref(), Some("1"));
+    assert_eq!(result.detected.as_deref(), Some("text"));
+    assert_eq!(result.encoding.as_deref(), Some("utf-8"));
+    assert_eq!(result.declared_extension.as_deref(), Some("txt"));
+    assert!(!result.extension_mismatch);
+    assert_eq!(
+        quality_from_json(result.quality.as_deref()),
+        [QualityFlag::PartialFailure, QualityFlag::Truncated]
+    );
+    assert_eq!(
+        (
+            result.blocks,
+            result.omitted_blocks,
+            result.omitted_bytes,
+            result.external_refs
+        ),
+        (blocks.len() as u64, 3, 1234, 2)
+    );
+    assert!(result.created_hlc > 0);
+
+    let external = session
+        .db
+        .read(|view| list_external_refs(view, DOC_A, 0))
+        .expect("外部引用");
+    assert_eq!(external.len(), 2);
+    assert_eq!(external[0].kind, ExternalRefKind::Hyperlink);
+    assert_eq!(external[0].target, refs[0].target);
+    assert_eq!(external[0].block_seq, Some(1));
+    assert_eq!(external[1].block_seq, None);
+    assert_eq!(block_count(&project, DOC_A, 0), blocks.len() as u64);
+
+    // 分页：按到达序号
+    let (page, total) = session
+        .db
+        .read(|view| {
+            Ok((
+                list_blocks(view, DOC_A, 0, 3, 2)?,
+                count_blocks(view, DOC_A, 0)?,
+            ))
+        })
+        .expect("分页");
+    assert_eq!(page.iter().map(|row| row.seq).collect::<Vec<_>>(), [3, 4]);
+    assert_eq!(total, blocks.len() as u64);
+
+    // 命令层的读接口：摘要、处理链、内容页、状态列
+    let parts = session
+        .db
+        .read(|view| detail_parts(view, DOC_A, None, Some((0, 200))))
+        .expect("doc show 的数据");
+    let summary = parts.parse.as_ref().expect("摘要");
+    assert_eq!((summary.state.as_str(), summary.blocks), ("current", 19));
+    assert_eq!(
+        summary.quality,
+        [QualityFlag::PartialFailure, QualityFlag::Truncated]
+    );
+    let chain = parts.chain.as_ref().expect("处理链");
+    assert_eq!(chain.attempts.len(), 1);
+    assert_eq!(chain.attempts[0].result, AttemptResult::Done);
+    let content = parts.content.as_ref().expect("内容页");
+    assert_eq!(content.blocks.len(), blocks.len());
+    assert_eq!(content.page.total, blocks.len() as u64);
+    assert!(content.blocks[1].text.contains("Admin@123"));
+    assert_eq!(
+        session
+            .db
+            .read(|view| document_parse_states(view, &[DOC_A.to_string()]))
+            .expect("状态"),
+        [(DOC_A.to_string(), "parsed".to_string())]
+    );
+    assert!(staging_has_no_ir_files(&project), "提交后不留暂存");
+}
+
+fn staging_has_no_ir_files(project: &TestProject) -> bool {
+    let Ok(entries) = std::fs::read_dir(project.session.dir.join(crate::infra::vault::STAGING_DIR))
+    else {
+        return true;
+    };
+    entries.filter_map(Result::ok).all(|entry| {
+        !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(IR_STAGING_PREFIX)
+    })
+}
+
+/// 二进制兜底（`clairmap.strings`）的结果：编码为空而不是空串，解析器与检测出的格式照记，`strings` 来源的块原样读回。
+#[test]
+fn prs_011_commit_staged_stores_a_binary_result_without_encoding() {
+    let project = TestProject::new();
+    let blocks = vec![
+        accepted(
+            0,
+            None,
+            BlockKind::Paragraph,
+            "kernel32.dll",
+            lines(1, 1),
+            None,
+            TextOrigin::Strings,
+            None,
+        ),
+        accepted(
+            1,
+            None,
+            BlockKind::Paragraph,
+            "软件名称：某某管理系统",
+            lines(2, 2),
+            None,
+            TextOrigin::Strings,
+            None,
+        ),
+    ];
+    let mut ir = staged(blocks.clone(), Vec::new());
+    ir.head = head("pe", None, Some("dll"));
+    ir.head.extension_mismatch = true;
+    ir.quality = vec![QualityFlag::UnparsedFormat];
+    ir.stats = DoneStats {
+        blocks: 2,
+        ..DoneStats::default()
+    };
+    let claimed = enqueue_and_claim(&project, DOC_B, 0);
+    let outcome = AttemptOutcome::bare(AttemptResult::Done, None);
+    write_tx(&project.session, |tx| {
+        jobs::finish_with_budget(tx, &claimed, &outcome, TreeBudget::ABSOLUTE)?;
+        commit_staged(tx, &claimed, &outcome, &mut ir)
+    });
+    let result = project
+        .session
+        .db
+        .read(|view| find_result(view, DOC_B, 0))
+        .expect("结果行")
+        .expect("有结果行");
+    assert_eq!(result.encoding, None, "二进制没有编码");
+    assert_eq!(result.detected.as_deref(), Some("pe"));
+    assert_eq!(result.parser_version.as_deref(), Some("1"));
+    assert!(result.extension_mismatch);
+    assert_eq!(
+        (result.blocks, result.omitted_blocks, result.omitted_bytes),
+        (2, 0, 0)
+    );
+    assert_eq!(
+        quality_from_json(result.quality.as_deref()),
+        [QualityFlag::UnparsedFormat]
+    );
+    let rows = blocks_of(&project, DOC_B, 0);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].origin, TextOrigin::Strings);
+    assert!(rows[1].text.contains("管理系统"));
+    // 第二次读回：同一代只写一次
+    let latest = project
+        .session
+        .db
+        .read(|view| latest_result(view, DOC_B))
+        .expect("最新一代")
+        .expect("有");
+    assert_eq!(
+        (latest.generation, latest.state.as_str()),
+        (0, RESULT_CURRENT)
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// 代次与取代
+// ---------------------------------------------------------------------------------------------
+
+/// 新一代成功后：上一代改成 `superseded`、块与外部引用删掉、摘要行留着；再一代成功时更旧的那行不动。
+#[test]
+fn prs_008_a_new_generation_supersedes_the_previous_one_and_deletes_its_blocks() {
+    let project = TestProject::new();
+    let first = simple_blocks(5);
+    let second = simple_blocks(3);
+    let third = vec![simple_blocks(1)[0].clone()];
+    let gen0 = enqueue_and_claim(&project, DOC_A, 0);
+    commit(&project, &gen0, staged(first.clone(), rich_refs()));
+    let gen1 = enqueue_and_claim(&project, DOC_A, 1);
+    commit(&project, &gen1, staged(second.clone(), Vec::new()));
+
+    let all = results_of(&project, DOC_A);
+    assert_eq!(
+        all.iter()
+            .map(|row| (row.generation, row.state.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (0, RESULT_SUPERSEDED.to_string()),
+            (1, RESULT_CURRENT.to_string())
+        ]
+    );
+    assert_eq!(block_count(&project, DOC_A, 0), 0, "上一代的块删掉");
+    assert_eq!(block_count(&project, DOC_A, 1), 3);
+    assert!(
+        refs_of(&project, DOC_A, 0).is_empty(),
+        "上一代的外部引用删掉"
+    );
+    assert_eq!(
+        all[0].parser_id.as_deref(),
+        Some("clairmap.text"),
+        "摘要行留着"
+    );
+    assert_eq!(all[0].blocks, 5, "摘要行的块数是当时的块数");
+    assert_eq!(all[1].task_id, gen1.task_id);
+    for (row, block) in blocks_of(&project, DOC_A, 1).iter().zip(&second) {
+        assert_block_eq(row, block);
+    }
+
+    // 第三代：第二代取代，第一代的 superseded 行不动
+    let gen2 = enqueue_and_claim(&project, DOC_A, 2);
+    commit(&project, &gen2, staged(third.clone(), Vec::new()));
+    let all = results_of(&project, DOC_A);
+    assert_eq!(
+        all.iter()
+            .map(|row| (row.generation, row.state.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (0, RESULT_SUPERSEDED.to_string()),
+            (1, RESULT_SUPERSEDED.to_string()),
+            (2, RESULT_CURRENT.to_string())
+        ]
+    );
+    assert_eq!(block_count(&project, DOC_A, 1), 0);
+    assert_eq!(block_count(&project, DOC_A, 2), 1);
+    let latest = project
+        .session
+        .db
+        .read(|view| latest_result(view, DOC_A))
+        .expect("最新")
+        .expect("有");
+    assert_eq!(latest.generation, 2);
+    // `doc list` 的状态列
+    let states = project
+        .session
+        .db
+        .read(|view| latest_states(view, &[DOC_A.to_string()]))
+        .expect("状态");
+    assert_eq!(
+        states,
+        [(
+            DOC_A.to_string(),
+            RESULT_CURRENT.to_string(),
+            gen2.task_id.clone()
+        )]
+    );
+}
+
+/// 新一代是 `unsupported`（认得出、这一版不能解析）：只写一行没有块的结果行，带族名与“扩展名不符”标志；上一代生效的
+/// 结果原样保留。再一代成功时，`unsupported` 那行让位（删掉），旧的 `current` 被取代。
+#[test]
+fn prs_008_an_unsupported_generation_leaves_the_previous_result_in_place() {
+    let project = TestProject::new();
+    let first = simple_blocks(4);
+    let gen0 = enqueue_and_claim(&project, DOC_A, 0);
+    commit(&project, &gen0, staged(first.clone(), Vec::new()));
+    let gen1 = enqueue_and_claim(&project, DOC_A, 1);
+    commit_unsupported_row(&project, &gen1, MagicFamily::Pdf, Some("txt"));
+
+    let all = results_of(&project, DOC_A);
+    assert_eq!(
+        all.iter()
+            .map(|row| (row.generation, row.state.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (0, RESULT_CURRENT.to_string()),
+            (1, RESULT_UNSUPPORTED.to_string())
+        ]
+    );
+    assert_eq!(block_count(&project, DOC_A, 0), 4, "旧结果的块原样保留");
+    let unsupported = &all[1];
+    assert_eq!(unsupported.detected.as_deref(), Some("pdf"));
+    assert!(unsupported.extension_mismatch, ".txt 实为 PDF");
+    assert!(unsupported.parser_id.is_none() && unsupported.encoding.is_none());
+    assert_eq!(
+        (
+            unsupported.blocks,
+            unsupported.omitted_blocks,
+            unsupported.omitted_bytes,
+            unsupported.external_refs
+        ),
+        (0, 0, 0, 0)
+    );
+    assert!(unsupported.quality.is_none());
+    let latest = project
+        .session
+        .db
+        .read(|view| latest_result(view, DOC_A))
+        .expect("最新")
+        .expect("有");
+    assert_eq!(
+        (latest.generation, latest.state.as_str()),
+        (1, RESULT_UNSUPPORTED)
+    );
+    // D51 第 6 点的自动重排按族名找得到它
+    let found = project
+        .session
+        .db
+        .read(|view| unsupported_with_family(view, "pdf", 10))
+        .expect("查询");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0, DOC_A);
+    // 同一个文档：任务已是终态 unsupported
+    assert_eq!(
+        project
+            .session
+            .db
+            .read(|view| document_parse_states(view, &[DOC_A.to_string()]))
+            .expect("状态"),
+        [(DOC_A.to_string(), "unsupported".to_string())]
+    );
+
+    // 第二代成功：旧的一代被取代，unsupported 那行删掉
+    let gen2 = enqueue_and_claim(&project, DOC_A, 2);
+    commit(&project, &gen2, staged(simple_blocks(2), Vec::new()));
+    let all = results_of(&project, DOC_A);
+    assert_eq!(
+        all.iter()
+            .map(|row| (row.generation, row.state.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (0, RESULT_SUPERSEDED.to_string()),
+            (2, RESULT_CURRENT.to_string())
+        ]
+    );
+    assert_eq!(block_count(&project, DOC_A, 0), 0);
+    assert_eq!(block_count(&project, DOC_A, 2), 2);
+    assert!(
+        project
+            .session
+            .db
+            .read(|view| unsupported_with_family(view, "pdf", 10))
+            .expect("查询")
+            .is_empty()
+    );
+}
+
+/// 新一代**失败**：不写结果行，旧结果原样生效、继续可读；失败的尝试只留尝试记录。
+#[test]
+fn prs_008_a_failed_new_generation_leaves_the_old_result_untouched() {
+    let project = TestProject::new();
+    let first = simple_blocks(4);
+    let gen0 = enqueue_and_claim(&project, DOC_A, 0);
+    commit(&project, &gen0, staged(first.clone(), rich_refs()));
+    let gen1 = enqueue_and_claim(&project, DOC_A, 1);
+    // 消费循环对失败的处理：只结束任务，不碰 prs_*
+    write_tx(&project.session, |tx| {
+        let outcome = AttemptOutcome::bare(AttemptResult::Failed, Some(Reason::Timeout));
+        let finished: Result<Finished, SqlError> =
+            jobs::finish_with_budget(tx, &gen1, &outcome, TreeBudget::ABSOLUTE);
+        finished
+    });
+    let all = results_of(&project, DOC_A);
+    assert_eq!(all.len(), 1, "失败不写结果行");
+    assert_eq!(
+        (all[0].generation, all[0].state.as_str()),
+        (0, RESULT_CURRENT)
+    );
+    assert_eq!(block_count(&project, DOC_A, 0), 4);
+    assert_eq!(refs_of(&project, DOC_A, 0).len(), 2);
+    let latest = project
+        .session
+        .db
+        .read(|view| latest_result(view, DOC_A))
+        .expect("最新")
+        .expect("有");
+    assert_eq!(latest.generation, 0);
+    let states = project
+        .session
+        .db
+        .read(|view| latest_states(view, &[DOC_A.to_string()]))
+        .expect("状态");
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0].1, RESULT_CURRENT, "doc list 仍显示有生效的结果");
+}
+
+// ---------------------------------------------------------------------------------------------
+// 失败不留半份结果
+// ---------------------------------------------------------------------------------------------
+
+/// 读到一半失败的暂存后端：前几行正常，然后报告认证失败。
+struct FailingBackend {
+    lines: VecDeque<Vec<u8>>,
+}
+
+struct FailingReader {
+    lines: VecDeque<Vec<u8>>,
+}
+
+impl IrSpillBackend for FailingBackend {
+    fn append(&mut self, _: &[u8]) -> Result<(), VaultError> {
+        unreachable!("测试不写入")
+    }
+
+    fn seal(&mut self) -> Result<(), VaultError> {
+        Ok(())
+    }
+
+    fn open(&mut self) -> Result<Box<dyn IrSpillReader + '_>, VaultError> {
+        Ok(Box::new(FailingReader {
+            lines: self.lines.clone(),
+        }))
+    }
+}
+
+impl IrSpillReader for FailingReader {
+    fn next_line(&mut self) -> Result<Option<Vec<u8>>, VaultError> {
+        match self.lines.pop_front() {
+            Some(line) => Ok(Some(line)),
+            None => Err(VaultError::Integrity),
+        }
+    }
+}
+
+/// 暂存文件读回中途失败（认证失败）：提交返回错误，事务回滚，结果行、已写进去的块与外部引用一行都不留；
+/// 块 ID 重复触发唯一约束时同样整体回滚。
+#[test]
+fn prs_001_a_commit_that_fails_halfway_leaves_no_result() {
+    let project = TestProject::new();
+    let blocks = simple_blocks(10);
+    let claimed = enqueue_and_claim(&project, DOC_A, 0);
+
+    // 读回中途失败
+    let mut lines: VecDeque<Vec<u8>> = blocks[..4]
+        .iter()
+        .map(|block| {
+            let mut line = serde_json::to_vec(block).expect("序列化");
+            line.push(b'\n');
+            line
+        })
+        .collect();
+    let spilled = StagedBlocks::Spilled(IrSpill {
+        vault: PhantomData,
+        inner: Box::new(FailingBackend {
+            lines: std::mem::take(&mut lines),
+        }),
+        count: 10,
+    });
+    let mut ir = staged(Vec::new(), rich_refs());
+    ir.blocks = spilled;
+    let outcome = AttemptOutcome::bare(AttemptResult::Done, None);
+    let failed = project.session.db.write(import_op(), |tx| {
+        jobs::finish_with_budget(tx, &claimed, &outcome, TreeBudget::ABSOLUTE)?;
+        commit_staged(tx, &claimed, &outcome, &mut ir)
+    });
+    assert!(
+        matches!(failed, Err(crate::infra::db::WriteError::Op(_))),
+        "{failed:?}"
+    );
+    assert!(find_result_for(&project, DOC_A, 0).is_none(), "结果行不留");
+    assert_eq!(block_count(&project, DOC_A, 0), 0, "已写的前几块也不留");
+    assert!(refs_of(&project, DOC_A, 0).is_empty());
+    // 任务的状态变化与 IR 在同一个事务里回滚：任务仍是 running（消费循环会以 internal 重记一次失败）
+    assert_eq!(
+        project
+            .session
+            .db
+            .read(jobs::tasks_for_tests)
+            .expect("任务")[0]
+            .1,
+        "running"
+    );
+
+    // 块 ID 重复：唯一约束在第二批里才触发，前面的批次同样回滚
+    let mut duplicated = simple_blocks(70);
+    duplicated[69].id = duplicated[10].id.clone();
+    let gen1 = enqueue_and_claim(&project, DOC_B, 0);
+    let mut ir = staged(duplicated, Vec::new());
+    let outcome = AttemptOutcome::bare(AttemptResult::Done, None);
+    let failed = project.session.db.write(import_op(), |tx| {
+        jobs::finish_with_budget(tx, &gen1, &outcome, TreeBudget::ABSOLUTE)?;
+        commit_staged(tx, &gen1, &outcome, &mut ir)
+    });
+    assert!(
+        matches!(failed, Err(crate::infra::db::WriteError::Op(_))),
+        "{failed:?}"
+    );
+    assert!(find_result_for(&project, DOC_B, 0).is_none());
+    assert_eq!(block_count(&project, DOC_B, 0), 0);
+}
+
+fn find_result_for(project: &TestProject, doc: &str, generation: u32) -> Option<ResultRow> {
+    project
+        .session
+        .db
+        .read(|view| find_result(view, doc, generation))
+        .expect("查询")
+}
+
+// ---------------------------------------------------------------------------------------------
+// 溢出路径：块来自加密暂存文件
+// ---------------------------------------------------------------------------------------------
+
+/// 落库接口溢出到真的加密暂存文件（内存阈值调小），提交时逐块解密读出写进库里，与写进去的块一致；提交后暂存文件删除。
+#[test]
+fn sbx_006_commit_reads_blocks_from_the_encrypted_spill_file() {
+    let project = TestProject::new();
+    let vault: &'static Vault = Box::leak(Box::new(vault_of(&project.session)));
+    let blocks = simple_blocks(300);
+    let mut sink = StagingIrSink::new(
+        1024,
+        Box::new(move || {
+            vault
+                .open_ir_staging()
+                .map(|staging| Box::new(staging) as Box<dyn IrSpillBackend + 'static>)
+        }),
+    );
+    IrSink::head(
+        &mut sink,
+        head("log", Some(TextEncoding::Gb18030), Some("log")),
+    )
+    .expect("头部");
+    for block in &blocks {
+        IrSink::block(&mut sink, block.clone()).expect("块");
+    }
+    IrSink::done_stats(
+        &mut sink,
+        &DoneStats {
+            blocks: 300,
+            ..DoneStats::default()
+        },
+    )
+    .expect("统计");
+    IrSink::finish(&mut sink, &[QualityFlag::Truncated]).expect("结束");
+    assert!(sink.spilled());
+    assert!(!staging_has_no_ir_files(&project), "提交前暂存文件还在");
+    let mut ir = sink.into_ir().expect("finish 过");
+    assert!(matches!(ir.blocks, StagedBlocks::Spilled(_)));
+    // 结果行的编码、质量标记、略去量来自头与 done
+    ir.stats.omitted_blocks = 7;
+    ir.stats.omitted_bytes = 4096;
+    let claimed = enqueue_and_claim(&project, DOC_A, 0);
+    let mut ir = ir;
+    write_tx(&project.session, |tx| {
+        let outcome = AttemptOutcome::bare(AttemptResult::Done, None);
+        jobs::finish_with_budget(tx, &claimed, &outcome, TreeBudget::ABSOLUTE)?;
+        commit_staged(tx, &claimed, &outcome, &mut ir)
+    });
+    let rows = blocks_of(&project, DOC_A, 0);
+    assert_eq!(rows.len(), 300);
+    for (row, block) in rows.iter().zip(&blocks) {
+        assert_block_eq(row, block);
+    }
+    let result = find_result_for(&project, DOC_A, 0).expect("结果行");
+    assert_eq!(result.encoding.as_deref(), Some("gb18030"));
+    assert_eq!(result.declared_extension.as_deref(), Some("log"));
+    assert_eq!(
+        quality_from_json(result.quality.as_deref()),
+        [QualityFlag::Truncated]
+    );
+    assert_eq!(
+        (result.blocks, result.omitted_blocks, result.omitted_bytes),
+        (300, 0, 4096)
+    );
+    drop(ir);
+    assert!(staging_has_no_ir_files(&project), "提交后暂存文件删除");
+}
+
+// ---------------------------------------------------------------------------------------------
+// 大文档：分批写入
+// ---------------------------------------------------------------------------------------------
+
+/// 几万块分批写入：每批至多 64 块（一条多行 INSERT）或文本合计 1 MiB，最后不足一批的逐行写；全部块都落库且顺序不变。
+#[test]
+fn prs_001_large_documents_insert_in_bounded_batches() {
+    let project = TestProject::new();
+    // 64 行 × 21 列（切片 5 起块多了 `record` 一列）＝ 1344 个参数，远在 SQLite 的 32,766 之下。
+    assert_eq!(BLOCK_BATCH_ROWS * BLOCK_COLUMN_COUNT, 1344);
+    let blocks = simple_blocks(10_000);
+    let claimed = enqueue_and_claim(&project, DOC_A, 0);
+    commit(&project, &claimed, staged(blocks.clone(), Vec::new()));
+    assert_eq!(block_count(&project, DOC_A, 0), 10_000);
+    let rows = blocks_of(&project, DOC_A, 0);
+    assert_eq!(rows.len(), 10_000);
+    for index in [0, 1, 63, 64, 65, 127, 128, 4999, 9998, 9999] {
+        assert_block_eq(&rows[index], &blocks[index]);
+    }
+    assert!(rows.windows(2).all(|pair| pair[0].seq + 1 == pair[1].seq));
+
+    // 批次的边界：64 块一批；文本合计超过 1 MiB 时提前满
+    let mut sizes: Vec<usize> = Vec::new();
+    let big = (0..3)
+        .map(|index| {
+            accepted(
+                index + 130,
+                None,
+                BlockKind::Paragraph,
+                &format!("{}{}", index, "x".repeat(600 * 1024)),
+                lines(index + 1000, index + 1000),
+                None,
+                TextOrigin::Native,
+                None,
+            )
+        })
+        .collect::<Vec<_>>();
+    let small = (0..130)
+        .map(|index| {
+            accepted(
+                index,
+                None,
+                BlockKind::Paragraph,
+                "短",
+                lines(index + 1, index + 1),
+                None,
+                TextOrigin::Native,
+                None,
+            )
+        })
+        .collect::<Vec<_>>();
+    let gen1 = enqueue_and_claim(&project, DOC_B, 0);
+    write_tx(&project.session, |tx| {
+        let outcome = AttemptOutcome::bare(AttemptResult::Done, None);
+        jobs::finish_with_budget(tx, &gen1, &outcome, TreeBudget::ABSOLUTE)?;
+        insert_result(
+            tx,
+            &NewResult {
+                document_id: DOC_B,
+                generation: 0,
+                state: RESULT_CURRENT,
+                task_id: &gen1.task_id,
+                parser_id: Some("clairmap.text"),
+                parser_version: Some("1"),
+                detected: Some("text"),
+                encoding: Some("utf-8"),
+                declared_extension: Some("txt"),
+                extension_mismatch: false,
+                quality: None,
+                blocks: 133,
+                omitted_blocks: 0,
+                omitted_bytes: 0,
+                external_refs: 0,
+            },
+        )?;
+        let mut batch = BlockBatch::new();
+        for block in &small {
+            batch.add(tx, &row_for(block, DOC_B, 0))?;
+            sizes.push(batch.len());
+        }
+        for block in &big {
+            batch.add(tx, &row_for(block, DOC_B, 0))?;
+            sizes.push(batch.len());
+        }
+        batch.flush(tx)
+    });
+    let ascending = (1..=64).collect::<Vec<_>>();
+    assert_eq!(&sizes[..64], &ascending[..], "第 64 块后满");
+    assert_eq!(&sizes[64..128], &ascending[..], "满后先写出去再加");
+    assert_eq!(&sizes[128..130], &[1, 2][..]);
+    assert_eq!(&sizes[130..], &[3, 1, 1][..], "文本合计超过 1 MiB 时提前满");
+    assert_eq!(block_count(&project, DOC_B, 0), 133);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 列的拆分与转换（单元测试）
+// ---------------------------------------------------------------------------------------------
+
+// REQ: PRS-001
+#[test]
+fn prs_001_kind_columns_round_trip_every_variant() {
+    use clairmap_contracts::ir::{BBox, BBoxUnit, RevisionChange};
+    let kinds = [
+        BlockKind::Paragraph,
+        BlockKind::Heading { level: 2 },
+        BlockKind::ListItem { level: 1 },
+        BlockKind::Table {
+            rows: 3,
+            columns: 4,
+        },
+        BlockKind::TableCell {
+            row: 1,
+            column: 2,
+            row_span: 1,
+            col_span: 2,
+        },
+        BlockKind::Code {
+            language: Some("rust".into()),
+        },
+        BlockKind::Code { language: None },
+        BlockKind::KeyValue {
+            key: "spring.datasource.password".into(),
+        },
+        BlockKind::Image {
+            width: Some(10),
+            height: None,
+            ocr: None,
+            ocr_profile: None,
+            child_sha256: None,
+        },
+        BlockKind::TextLine,
+        BlockKind::Comment {
+            author: Some("甲".into()),
+        },
+        BlockKind::Revision {
+            change: RevisionChange::Inserted,
+            author: None,
+        },
+        BlockKind::Notes,
+        BlockKind::Metadata {
+            name: "author".into(),
+        },
+    ];
+    for kind in &kinds {
+        let (tag, attrs) = kind_columns(kind);
+        assert!(!tag.is_empty());
+        let back = kind_from_columns(&tag, attrs.as_deref()).expect("重组");
+        assert!(back == *kind, "{tag} 往返不一致");
+    }
+    let (tag, attrs) = kind_columns(&BlockKind::Paragraph);
+    assert_eq!(tag, "paragraph");
+    assert!(attrs.is_none(), "单元变体没有属性");
+    // 不合契约：未知变体、缺字段、未知字段
+    assert!(kind_from_columns("colour", None).is_none());
+    assert!(kind_from_columns("heading", None).is_none(), "缺 level");
+    assert!(kind_from_columns("heading", Some(r#"{"level":1,"x":2}"#)).is_none());
+    assert!(
+        kind_from_columns("heading", Some(r#"{"level":300}"#)).is_none(),
+        "level 是 u8"
+    );
+    // 定位里的 JSON 列也能往返（bbox 与 source_span 走 serde_json）
+    let bbox = BBox {
+        x: 1.0,
+        y: 2.0,
+        width: 3.5,
+        height: 4.0,
+        unit: BBoxUnit::Pt,
+    };
+    let text = serde_json::to_string(&bbox).expect("序列化");
+    let back: BBox = serde_json::from_str(&text).expect("反序列化");
+    assert_eq!(back, bbox);
+}
+
+#[test]
+fn prs_001_enum_text_is_plain_and_reads_back_both_forms() {
+    assert_eq!(enum_text(&TextOrigin::Strings), "strings");
+    assert_eq!(
+        enum_text(&HiddenReason::VeryHiddenSheet),
+        "very_hidden_sheet"
+    );
+    let plain: TextOrigin = enum_from_text("native").expect("纯文本");
+    let quoted: TextOrigin = enum_from_text("\"native\"").expect("JSON 字符串");
+    assert_eq!((plain, quoted), (TextOrigin::Native, TextOrigin::Native));
+    assert!(enum_from_text::<TextOrigin>("Native").is_none());
+}
+
+#[test]
+fn prs_001_quality_json_and_saturating_conversions() {
+    assert!(quality_from_json(None).is_empty());
+    assert!(quality_from_json(Some("null")).is_empty());
+    assert!(quality_from_json(Some("not json")).is_empty());
+    let flags = quality_from_json(Some(r#"["truncated","unparsed_format"]"#));
+    assert_eq!(
+        flags,
+        vec![QualityFlag::Truncated, QualityFlag::UnparsedFormat]
+    );
+    assert_eq!(to_i64(u64::MAX), i64::MAX);
+    assert_eq!(to_u64(-1), 0);
+    assert_eq!(to_u64(i64::MAX), i64::MAX as u64);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 口令本（切片 5，ADR-0036 D63 第 4 点）
+// ---------------------------------------------------------------------------------------------
+
+// REQ: PRS-006（口令本存储：加入、按口令与按 ID 查、列表顺序、记成功、删除；`Debug` 不输出口令）
+#[test]
+fn prs_006_password_book_store_round_trips_and_orders_by_last_success() {
+    let project = TestProject::new();
+    let session = &project.session;
+    let ids = ["pw_1", "pw_2", "pw_3"];
+    let secrets: [&[u8]; 3] = [b"first", b"second", "第三个".as_bytes()];
+    assert_eq!(session.db.read(count_passwords).expect("查询"), 0);
+    for (id, secret) in ids.iter().zip(secrets) {
+        write_tx(session, |tx| insert_password(tx, id, secret));
+    }
+    assert_eq!(session.db.read(count_passwords).expect("查询"), 3);
+
+    // 列表顺序：没用过的按加入时间从新到旧。
+    let order = |view: &crate::infra::db::Query<'_>| {
+        list_passwords(view).map(|rows| rows.into_iter().map(|row| row.id).collect::<Vec<_>>())
+    };
+    assert_eq!(
+        session.db.read(order).expect("列表"),
+        ["pw_3", "pw_2", "pw_1"]
+    );
+
+    // 记一次成功：计数加一、记下时间，并排到没用过的前面；按 ID 查得到、不存在的查不到。
+    assert!(write_tx(session, |tx| mark_password_success(tx, "pw_2")));
+    assert!(!write_tx(session, |tx| mark_password_success(
+        tx,
+        "pw_missing"
+    )));
+    assert_eq!(
+        session.db.read(order).expect("列表"),
+        ["pw_2", "pw_3", "pw_1"]
+    );
+    let used = session
+        .db
+        .read(|view| find_password(view, "pw_2"))
+        .expect("查询")
+        .expect("有条目");
+    assert_eq!(used.success_count, 1);
+    assert!(used.last_success_hlc.is_some());
+    assert_eq!(&*used.secret, secrets[1]);
+    assert!(
+        session
+            .db
+            .read(|view| find_password(view, "pw_missing"))
+            .expect("查询")
+            .is_none()
+    );
+    // 同一个口令再成功一次。
+    assert!(write_tx(session, |tx| mark_password_success(tx, "pw_2")));
+    assert_eq!(
+        session
+            .db
+            .read(|view| find_password(view, "pw_2"))
+            .expect("查询")
+            .expect("有条目")
+            .success_count,
+        2
+    );
+
+    // 按口令本身查（加入时判重）：字节完全相同才命中。
+    let by_secret = |secret: &[u8]| {
+        session
+            .db
+            .read(|view| find_password_by_secret(view, secret))
+            .expect("查询")
+            .map(|row| row.id)
+    };
+    assert_eq!(by_secret(b"second").as_deref(), Some("pw_2"));
+    assert_eq!(by_secret("第三个".as_bytes()).as_deref(), Some("pw_3"));
+    assert_eq!(by_secret(b"Second"), None);
+
+    // `Debug` 只报长度，不输出口令（红线 1、LOG-004）。
+    let shown = format!("{used:?} {used:#?}");
+    assert!(shown.contains("secret_bytes: 6"), "{shown}");
+    assert!(
+        !shown.contains("second") && !shown.contains("第三个"),
+        "{shown}"
+    );
+
+    // 约束：空口令与超过 256 字节的口令写不进去。
+    for bad in [b"".as_slice(), &vec![b'x'; 257]] {
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            write_tx(session, |tx| insert_password(tx, "pw_bad", bad));
+        }));
+        assert!(failed.is_err(), "违反约束的写入应当失败");
+    }
+    assert_eq!(session.db.read(count_passwords).expect("查询"), 3);
+
+    // 删除：按 ID 删一条（返回是否删到），再删全部。
+    assert!(write_tx(session, |tx| delete_password(tx, "pw_1")));
+    assert!(!write_tx(session, |tx| delete_password(tx, "pw_1")));
+    assert_eq!(session.db.read(count_passwords).expect("查询"), 2);
+    assert_eq!(write_tx(session, delete_all_passwords), 2);
+    assert_eq!(session.db.read(count_passwords).expect("查询"), 0);
+    assert!(session.db.read(list_passwords).expect("列表").is_empty());
+}
+
+// REQ: PRS-007（`password_required` 带结果：IR 落库、质量标记含 `password_required`、不取代上一代；ADR-0036 D63 第 3 点）
+#[test]
+fn prs_007_commit_blocked_keeps_the_previous_generation_and_marks_password_required() {
+    let project = TestProject::new();
+    // 第 0 代成功：结果行 `current`，有块。
+    let gen0 = enqueue_and_claim(&project, DOC_A, 0);
+    let first = staged(simple_blocks(3), Vec::new());
+    commit(&project, &gen0, first);
+    assert_eq!(block_count(&project, DOC_A, 0), 3);
+
+    // 第 1 代以 `password_required` 结束：条件提交把任务记 `blocked`，同一个事务里落库已经发出的 IR。
+    let gen1 = enqueue_and_claim(&project, DOC_A, 1);
+    let mut ir = staged(simple_blocks(1), Vec::new());
+    // worker 没带 `password_required` 标记时核心补上（会话按协议核对；这里验证兜底）。
+    ir.quality = vec![QualityFlag::PartialFailure];
+    let blocked = outcome(AttemptResult::Blocked);
+    let finished = write_tx(&project.session, |tx| {
+        let finished = jobs::finish_with_budget(tx, &gen1, &blocked, TreeBudget::ABSOLUTE)?;
+        commit_blocked(tx, &gen1, &blocked, &mut ir)?;
+        Ok::<_, SqlError>(finished)
+    });
+    assert!(matches!(
+        finished,
+        Finished::Committed {
+            state: jobs::TaskState::Blocked,
+            ..
+        }
+    ));
+
+    // 两代都是 `current`：旧一代的结果与块原样保留（`doc show` 仍显示旧一代），新一代是“等口令”的那一版。
+    let results = results_of(&project, DOC_A);
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(|row| row.state == "current"));
+    assert_eq!(block_count(&project, DOC_A, 0), 3, "上一代的块没有被删");
+    assert_eq!(block_count(&project, DOC_A, 1), 1);
+    let latest = find_result_for(&project, DOC_A, 1).expect("第 1 代的结果行");
+    let quality = quality_from_json(latest.quality.as_deref());
+    assert!(quality.contains(&QualityFlag::PasswordRequired));
+    assert!(quality.contains(&QualityFlag::PartialFailure));
+
+    // 头部加密的容器：只有 `ir-head`，没有块——照样写一行结果行。
+    let gen2 = enqueue_and_claim(&project, DOC_A, 2);
+    let mut empty = staged(Vec::new(), Vec::new());
+    empty.quality = vec![QualityFlag::PasswordRequired];
+    write_tx(&project.session, |tx| {
+        jobs::finish_with_budget(tx, &gen2, &blocked, TreeBudget::ABSOLUTE)?;
+        commit_blocked(tx, &gen2, &blocked, &mut empty)
+    });
+    let head_only = find_result_for(&project, DOC_A, 2).expect("第 2 代的结果行");
+    assert_eq!(head_only.blocks, 0);
+    assert_eq!(head_only.state, "current");
+}

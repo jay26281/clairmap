@@ -1,0 +1,84 @@
+{
+  "$defs": {
+    "ItemStatusFilter": {
+      "description": "`batch show` 按条目状态筛选。",
+      "oneOf": [
+        {
+          "const": "imported",
+          "description": "新增。",
+          "type": "string"
+        },
+        {
+          "const": "duplicate",
+          "description": "重复。",
+          "type": "string"
+        },
+        {
+          "const": "skipped",
+          "description": "跳过。",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "失败。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.batch-show-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`batch show` 的参数。",
+  "properties": {
+    "batch": {
+      "description": "批次：完整 ID、ID 前缀、随机后缀（至少 8 个字符），或 `@last`（本项目最近一次导入）。\n能匹配多个批次时以 `CONFLICT` 失败并列出候选。",
+      "type": "string"
+    },
+    "limit": {
+      "default": null,
+      "description": "最多列出的条目数；缺省 100，上限 10000。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "offset": {
+      "default": null,
+      "description": "跳过前面的若干条（分页）；条目按遍历顺序排列。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ItemStatusFilter"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "只列这种状态的条目。"
+    }
+  },
+  "required": [
+    "batch"
+  ],
+  "title": "BatchShowParams",
+  "type": "object"
+}

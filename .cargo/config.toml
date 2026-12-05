@@ -1,0 +1,20 @@
+[alias]
+# 开发任务入口，见 xtask/src/main.rs：cargo xtask help
+xtask = "run --quiet --package xtask --"
+
+# Windows 上静态链接 C 运行库（ADR-0026 补充 2026-12-01）：可执行文件不依赖 vcruntime140.dll 与 api-ms-win-crt-*.dll，
+# 拷到没装 VC 运行库的机器上也能运行。按 cfg 写，x86_64 与 aarch64 的 MSVC 目标都生效；Linux 与 macOS 不受影响。
+# 注意：环境变量 RUSTFLAGS 或 CARGO_ENCODED_RUSTFLAGS 一旦设置，会整体取代这里的 rustflags。
+# `cargo xtask ci` 在 Windows 上读产品可执行文件的导入表，发现 C 运行库的 DLL 即失败。
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# Linux 上的 worker 是静态 musl 程序（ADR-0034）：用工具链自带的 rust-lld 与自带的 C 运行时对象链接，
+# 构建机与测试机都不需要装 musl-gcc。只对 musl 目标生效，glibc 目标（核心与 CLI）不受影响。
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "link-self-contained=yes"]
+
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "link-self-contained=yes"]

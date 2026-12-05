@@ -1,0 +1,1079 @@
+{
+  "$defs": {
+    "CapabilitySidRoute": {
+      "description": "capability SID 的推导路线（Windows；规范 sandbox.md 第 4.2 节）。",
+      "oneOf": [
+        {
+          "const": "system",
+          "description": "系统函数 `DeriveCapabilitySidsFromName`。",
+          "type": "string"
+        },
+        {
+          "const": "manual",
+          "description": "手工推导（如 Server 2016 没有导出该函数），与系统函数逐位一致。",
+          "type": "string"
+        }
+      ]
+    },
+    "CorePatternKind": {
+      "description": "core_pattern 的类型（Linux）。",
+      "oneOf": [
+        {
+          "const": "file",
+          "description": "文件式。",
+          "type": "string"
+        },
+        {
+          "const": "pipe",
+          "description": "管道式（如 apport、systemd-coredump）。",
+          "type": "string"
+        }
+      ]
+    },
+    "DebuggerState": {
+      "description": "两处 `AeDebug` 登记的事后调试器（Windows）。",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "没有登记调试器。",
+          "type": "string"
+        },
+        {
+          "const": "registered",
+          "description": "登记了调试器，但 `Auto` 不为 1（不自动启动；只在 `SANDBOX_LEVEL` 的依据里说明）。",
+          "type": "string"
+        },
+        {
+          "const": "auto_start",
+          "description": "登记了自动启动的调试器：D 拿不到。",
+          "type": "string"
+        }
+      ]
+    },
+    "DoctorFinding": {
+      "description": "一条发现。`code` 是稳定的机器可读编码，新增只能追加，改名等同于破坏性变更。",
+      "properties": {
+        "code": {
+          "description": "稳定编码，如 `MODE_TOO_OPEN`、`KEY_DIR_SAME_AS_DATA_DIR`。",
+          "type": "string"
+        },
+        "fix": {
+          "description": "修复建议（PLT-011：每个异常项附修复建议）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "level": {
+          "$ref": "#/$defs/FindingLevel",
+          "description": "级别。"
+        },
+        "message": {
+          "description": "面向用户的说明；不含明文内容或凭据。",
+          "type": "string"
+        },
+        "path": {
+          "description": "发现所指的路径。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "level",
+        "message"
+      ],
+      "type": "object"
+    },
+    "DoctorOcr": {
+      "description": "`doctor` 的本地 OCR 检查结果（PRS-009；ADR-0037）。只含产品自己的文件名、枚举与布尔，不含任何资料内容。\n发现项（`OCR_*`）另在 `findings` 里。",
+      "properties": {
+        "enabled": {
+          "description": "全局配置文件里的 `ocr.enabled`（环境变量层 `doctor` 拿不到；文件读不出时按缺省值 `true`）。",
+          "type": "boolean"
+        },
+        "kind_trial": {
+          "$ref": "#/$defs/OcrKindTrial",
+          "description": "`image` 种类在沙箱里的试启动（预加载模型后锁死、通过 `hello`）。"
+        },
+        "models": {
+          "description": "三份模型逐项的检查结果（检测、方向分类、识别）；找不到运行时目录时为空。",
+          "items": {
+            "$ref": "#/$defs/OcrModelCheck"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "description": "OCR 配置标识（解析结果里的 `ocr_profile` 就是它）。",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/OcrStatus",
+          "description": "综合状态。"
+        }
+      },
+      "required": [
+        "profile",
+        "enabled",
+        "status",
+        "kind_trial"
+      ],
+      "type": "object"
+    },
+    "DoctorSandbox": {
+      "description": "`doctor` 的沙箱探测结果（规范 sandbox.md 第 15.2 节）。只含枚举、布尔、有界整数与产品自己知道的路径，\n不含任何资料内容。发现项（`SANDBOX_*`）另在 `findings` 里。",
+      "properties": {
+        "basis": {
+          "$ref": "#/$defs/LevelBasis",
+          "description": "报告的等级以哪一个为准。"
+        },
+        "expected": {
+          "$ref": "#/$defs/LevelAssessment",
+          "description": "预计等级：用静态探测结果判定。"
+        },
+        "linux": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinuxSandboxProbe"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Linux 的静态探测项。"
+        },
+        "min_level": {
+          "$ref": "#/$defs/SandboxLevel",
+          "description": "生效的最低等级。"
+        },
+        "min_level_source": {
+          "$ref": "#/$defs/MinLevelSource",
+          "description": "最低等级来自哪一层。"
+        },
+        "net_basis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NetBasis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "N 的依据，来自试启动的 `hello.net_check`；没有试启动时不出现。"
+        },
+        "trial": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LevelAssessment"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "试启动等级：用 `selfcheck` 种类试启动后的外部读回判定；试启动失败或做不了时不出现。"
+        },
+        "unprotected_locations": {
+          "description": "在沙箱挡不住的卷上的产品位置（Windows）；不为空时文件解析不可用（`location_unprotected`）。",
+          "items": {
+            "$ref": "#/$defs/ProductLocation"
+          },
+          "type": "array"
+        },
+        "volume_list_truncated": {
+          "description": "要检查的根目录超过 256 项，超出的部分没有检查。",
+          "type": "boolean"
+        },
+        "volumes": {
+          "description": "卷自检的逐项结果（Windows）；Linux 不做卷自检，为空。",
+          "items": {
+            "$ref": "#/$defs/VolumeCheck"
+          },
+          "type": "array"
+        },
+        "windows": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WindowsSandboxProbe"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Windows 的静态探测项。"
+        }
+      },
+      "required": [
+        "expected",
+        "basis",
+        "min_level",
+        "min_level_source"
+      ],
+      "type": "object"
+    },
+    "DoctorSummary": {
+      "description": "发现项的计数。",
+      "properties": {
+        "errors": {
+          "description": "错误级发现的数量；大于 0 时退出码非零。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "infos": {
+          "description": "提示级发现的数量。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warnings": {
+          "description": "警告级发现的数量。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "errors",
+        "warnings",
+        "infos"
+      ],
+      "type": "object"
+    },
+    "FileInfo": {
+      "description": "一个文件的位置信息。只给出路径与是否存在，不读取内容。",
+      "properties": {
+        "exists": {
+          "description": "文件当前是否存在。",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "绝对路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "exists"
+      ],
+      "type": "object"
+    },
+    "FindingLevel": {
+      "description": "发现项的级别。",
+      "oneOf": [
+        {
+          "const": "info",
+          "description": "提示：不是问题，如尚未初始化。",
+          "type": "string"
+        },
+        {
+          "const": "warning",
+          "description": "警告：需要人工判断，不影响退出码。",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "错误：保护目标未达成，`doctor` 以 `CHECK_FAILED` 退出。",
+          "type": "string"
+        }
+      ]
+    },
+    "LevelAssessment": {
+      "description": "一次等级判定的结果（规范 sandbox.md 第 5.2 节的输出）。",
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/SandboxLevel",
+          "description": "等级。"
+        },
+        "missing": {
+          "description": "全部缺失项，有序（不只列决定等级的那一项）。",
+          "items": {
+            "$ref": "#/$defs/Missing"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "level"
+      ],
+      "type": "object"
+    },
+    "LevelBasis": {
+      "description": "等级的判定依据（`SANDBOX_LEVEL` 发现项的“判定依据”）。",
+      "oneOf": [
+        {
+          "const": "static",
+          "description": "只靠静态探测（试启动失败或做不了）。",
+          "type": "string"
+        },
+        {
+          "const": "trial",
+          "description": "试启动的外部读回。",
+          "type": "string"
+        }
+      ]
+    },
+    "LinuxSandboxProbe": {
+      "description": "Linux 的静态探测项（规范 sandbox.md 第 4.11、15.2 节）。读不到的系统设置不出现。",
+      "properties": {
+        "cgroup": {
+          "description": "cgroup 内存限额是否可用（只记录）。",
+          "type": "boolean"
+        },
+        "close_range": {
+          "description": "`close_range` 是否可用；没有时循环关闭（退路）。",
+          "type": "boolean"
+        },
+        "core_nondumpable": {
+          "description": "核心自身能否设为不可转储（H）。",
+          "type": "boolean"
+        },
+        "core_pattern": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CorePatternKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "core_pattern 的类型（只报告）。"
+        },
+        "data_rlimit_covers_mmap": {
+          "description": "数据段限额是否管 mmap；不管时改用地址空间限额（退路）。",
+          "type": "boolean"
+        },
+        "io_uring_disabled": {
+          "description": "`kernel.io_uring_disabled`（只报告）。",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kill_process_action": {
+          "description": "“终止进程”动作是否可用；没有时用“陷入”，是退路，不是缺失。",
+          "type": "boolean"
+        },
+        "landlock_abi": {
+          "description": "Landlock ABI；0 表示没有 Landlock。",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "landlock_net": {
+          "description": "Landlock 网络规则是否可用（只记录；可被 MPTCP 绕过，不计入 N）。",
+          "type": "boolean"
+        },
+        "landlock_restrict_all_threads": {
+          "description": "Landlock 是否支持“作用于全部线程”（ABI 8 起）。",
+          "type": "boolean"
+        },
+        "landlock_scope": {
+          "description": "Landlock 作用域限制是否可用（只记录）。",
+          "type": "boolean"
+        },
+        "mptcp_enabled": {
+          "description": "`net.mptcp.enabled`（只报告）。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pidfd": {
+          "description": "pidfd 是否可用（只记录）。",
+          "type": "boolean"
+        },
+        "ping_group_range": {
+          "description": "`net.ipv4.ping_group_range` 的两个值（只报告）。",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "seccomp": {
+          "description": "seccomp 是否可用。",
+          "type": "boolean"
+        },
+        "seccomp_tsync": {
+          "description": "seccomp 的线程同步安装是否可用。",
+          "type": "boolean"
+        },
+        "status_no_new_privs": {
+          "description": "`/proc/<pid>/status` 是否有 `NoNewPrivs` 字段。",
+          "type": "boolean"
+        },
+        "status_seccomp_filters": {
+          "description": "`/proc/<pid>/status` 是否有 `Seccomp_filters` 字段。",
+          "type": "boolean"
+        },
+        "suid_dumpable": {
+          "description": "`fs.suid_dumpable`（只报告）。",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tcp_fastopen": {
+          "description": "`net.ipv4.tcp_fastopen`（只报告）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "seccomp",
+        "seccomp_tsync",
+        "kill_process_action",
+        "landlock_abi",
+        "landlock_restrict_all_threads",
+        "landlock_net",
+        "landlock_scope",
+        "data_rlimit_covers_mmap",
+        "close_range",
+        "pidfd",
+        "status_no_new_privs",
+        "status_seccomp_filters",
+        "core_nondumpable",
+        "cgroup"
+      ],
+      "type": "object"
+    },
+    "LocationInfo": {
+      "description": "一个目录的位置信息。",
+      "properties": {
+        "exists": {
+          "description": "目录当前是否存在。",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "绝对路径。",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/PathSource",
+          "description": "位置的来源。"
+        }
+      },
+      "required": [
+        "path",
+        "source",
+        "exists"
+      ],
+      "type": "object"
+    },
+    "MinLevelSource": {
+      "description": "生效的最低等级来自哪一层。`sandbox.min_level` 只认全局配置文件，所以只有两种。",
+      "oneOf": [
+        {
+          "const": "default",
+          "description": "缺省值（L1）。",
+          "type": "string"
+        },
+        {
+          "const": "file",
+          "description": "全局配置文件。",
+          "type": "string"
+        }
+      ]
+    },
+    "Missing": {
+      "description": "缺失项代号（规范第 5.2 节的 `missing`）：必备能力、F 的档位、第 3.7 节的加固项（含只记录的项）。\n\n声明顺序就是 `missing` 列表的排列顺序（必备能力 → F → Windows 加固项 → Linux 只记录的项）。",
+      "oneOf": [
+        {
+          "const": "w",
+          "description": "必备：写。",
+          "type": "string"
+        },
+        {
+          "const": "n",
+          "description": "必备：网络。",
+          "type": "string"
+        },
+        {
+          "const": "p",
+          "description": "必备：进程。",
+          "type": "string"
+        },
+        {
+          "const": "k",
+          "description": "必备：回收。",
+          "type": "string"
+        },
+        {
+          "const": "d",
+          "description": "必备：转储。",
+          "type": "string"
+        },
+        {
+          "const": "h",
+          "description": "必备：启动卫生。",
+          "type": "string"
+        },
+        {
+          "const": "s",
+          "description": "必备：无共享可写状态。",
+          "type": "string"
+        },
+        {
+          "const": "r",
+          "description": "必备：资源。",
+          "type": "string"
+        },
+        {
+          "const": "f_read_wide",
+          "description": "F 只到“宽”。",
+          "type": "string"
+        },
+        {
+          "const": "f_lock_only",
+          "description": "F 只到“仅锁死”（Linux L1）。",
+          "type": "string"
+        },
+        {
+          "const": "f_none",
+          "description": "F 无。",
+          "type": "string"
+        },
+        {
+          "const": "win32k",
+          "description": "Windows 加固项：禁用 win32k 系统调用。",
+          "type": "string"
+        },
+        {
+          "const": "dynamic_code",
+          "description": "Windows 加固项：禁止动态代码。",
+          "type": "string"
+        },
+        {
+          "const": "strict_handle",
+          "description": "Windows 加固项：严格句柄检查。",
+          "type": "string"
+        },
+        {
+          "const": "extension_point",
+          "description": "Windows 加固项：禁扩展点。",
+          "type": "string"
+        },
+        {
+          "const": "font",
+          "description": "Windows 加固项：禁非系统字体。",
+          "type": "string"
+        },
+        {
+          "const": "image_remote",
+          "description": "Windows 加固项：禁远程映像。",
+          "type": "string"
+        },
+        {
+          "const": "image_low_il",
+          "description": "Windows 加固项：禁低完整性映像。",
+          "type": "string"
+        },
+        {
+          "const": "aslr",
+          "description": "Windows 加固项：强制 ASLR（含自底向上、高熵）。",
+          "type": "string"
+        },
+        {
+          "const": "heap_terminate",
+          "description": "Windows 加固项：堆损坏即终止。",
+          "type": "string"
+        },
+        {
+          "const": "cfg",
+          "description": "Windows 加固项：CFG。",
+          "type": "string"
+        },
+        {
+          "const": "cet",
+          "description": "Windows 加固项：CET 影子栈（系统或 CPU 不支持时不算缺失）。",
+          "type": "string"
+        },
+        {
+          "const": "proc_dacl",
+          "description": "Windows 加固项：进程与主线程对象只给 SYSTEM 的权限。",
+          "type": "string"
+        },
+        {
+          "const": "job_die",
+          "description": "Windows 加固项：作业“未处理异常即终止”。",
+          "type": "string"
+        },
+        {
+          "const": "error_mode",
+          "description": "Windows 加固项：继承核心的错误模式。",
+          "type": "string"
+        },
+        {
+          "const": "cgroup",
+          "description": "Linux 只记录：cgroup 内存限额。",
+          "type": "string"
+        },
+        {
+          "const": "pidfd",
+          "description": "Linux 只记录：pidfd。",
+          "type": "string"
+        },
+        {
+          "const": "landlock_net",
+          "description": "Linux 只记录：Landlock 网络规则（ABI 4 起；不计入 N）。",
+          "type": "string"
+        },
+        {
+          "const": "landlock_scope",
+          "description": "Linux 只记录：Landlock 作用域限制（ABI 6 起）。",
+          "type": "string"
+        }
+      ]
+    },
+    "MitigationForm": {
+      "description": "进程缓解策略的传法（Windows；规范 sandbox.md 第 4.3 节）。",
+      "oneOf": [
+        {
+          "const": "single",
+          "description": "一个 64 位值（1703 之前，含 Server 2016）；`cet` 按系统不支持处理。",
+          "type": "string"
+        },
+        {
+          "const": "dual",
+          "description": "两个 64 位值。",
+          "type": "string"
+        }
+      ]
+    },
+    "NetBasis": {
+      "description": "N（网络隔离）的依据：审计、结果数据与 `doctor` 共用（规范第 3.1 节）。不影响等级。",
+      "oneOf": [
+        {
+          "const": "driver",
+          "description": "Windows：建端点即被拒（强保证）。",
+          "type": "string"
+        },
+        {
+          "const": "filter",
+          "description": "Windows：端点建得出来，连接被系统过滤平台拒绝（依赖过滤平台；Y1 认可为拿到 N）。",
+          "type": "string"
+        },
+        {
+          "const": "seccomp",
+          "description": "Linux：只由 seccomp 保证；Landlock 的网络规则不计入（X1）。",
+          "type": "string"
+        }
+      ]
+    },
+    "OcrKindTrial": {
+      "description": "`image` 种类试启动的结果。",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "预加载、锁死与 `hello` 都通过。",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "没有通过。",
+          "type": "string"
+        },
+        {
+          "const": "skipped",
+          "description": "没有做：找不到 worker、沙箱的 `selfcheck` 试启动已经失败（问题由 `SANDBOX_*` 报），或本平台不支持沙箱启动。",
+          "type": "string"
+        }
+      ]
+    },
+    "OcrModelCheck": {
+      "description": "一份模型的检查结果。",
+      "properties": {
+        "file": {
+          "description": "文件名（在运行时目录的 `ocr` 子目录里）。",
+          "type": "string"
+        },
+        "role": {
+          "description": "用途：`det`、`cls`、`rec`。",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/OcrModelState",
+          "description": "检查结果。"
+        }
+      },
+      "required": [
+        "role",
+        "file",
+        "state"
+      ],
+      "type": "object"
+    },
+    "OcrModelState": {
+      "description": "一份模型文件的状态。",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "在，SHA-256 相符。",
+          "type": "string"
+        },
+        {
+          "const": "missing",
+          "description": "不在（或不是普通文件）。",
+          "type": "string"
+        },
+        {
+          "const": "mismatch",
+          "description": "在，但 SHA-256 不符或超过大小上限：worker 会拒绝加载它。",
+          "type": "string"
+        },
+        {
+          "const": "unreadable",
+          "description": "读不出。",
+          "type": "string"
+        }
+      ]
+    },
+    "OcrStatus": {
+      "description": "OCR 的综合状态。",
+      "oneOf": [
+        {
+          "const": "ready",
+          "description": "模型齐全、哈希相符，`image` 种类能在沙箱里启动：图片里的文字会被识别。",
+          "type": "string"
+        },
+        {
+          "const": "disabled",
+          "description": "配置关掉了 OCR（`ocr.enabled = false`）：图片只记元数据与二维码。",
+          "type": "string"
+        },
+        {
+          "const": "models_unavailable",
+          "description": "模型缺失或不符：图片照常解析，但不识别文字（`ocr = skipped_unavailable`）。",
+          "type": "string"
+        },
+        {
+          "const": "kind_unavailable",
+          "description": "`image` 种类在沙箱里起不来：图片解析失败（`SANDBOX_*` 已报沙箱整体的问题时不另算）。",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "没有做完检查（找不到运行时目录或 worker、本平台不支持沙箱启动）。",
+          "type": "string"
+        }
+      ]
+    },
+    "PathSource": {
+      "description": "目录位置的来源（PLT-007）。优先级：命令参数 > 环境变量 > 默认位置。",
+      "oneOf": [
+        {
+          "const": "default",
+          "description": "平台默认位置。",
+          "type": "string"
+        },
+        {
+          "const": "environment",
+          "description": "环境变量（`CLAIRMAP_KEY_DIR`、`CLAIRMAP_DATA_DIR`）。",
+          "type": "string"
+        },
+        {
+          "const": "argument",
+          "description": "命令参数（`--key-dir`、`--data-dir`）。",
+          "type": "string"
+        }
+      ]
+    },
+    "ProductLocation": {
+      "description": "产品自己的位置（规范 sandbox.md 第 3.8 节规则 2）。",
+      "oneOf": [
+        {
+          "const": "program",
+          "description": "程序目录（`clairmap` 可执行文件所在的目录）。",
+          "type": "string"
+        },
+        {
+          "const": "runtime",
+          "description": "运行时目录（含 `runtime` 子目录与 worker 可执行文件）。",
+          "type": "string"
+        },
+        {
+          "const": "data",
+          "description": "数据目录。",
+          "type": "string"
+        },
+        {
+          "const": "key",
+          "description": "密钥目录。",
+          "type": "string"
+        }
+      ]
+    },
+    "RootAccess": {
+      "description": "在沙箱里以列目录权限打开一个根目录的结果（规范第 3.8 节）。`opened` 即“沙箱挡不住的卷”。",
+      "oneOf": [
+        {
+          "const": "opened",
+          "description": "打开成功：沙箱挡不住这个卷。",
+          "type": "string"
+        },
+        {
+          "const": "denied",
+          "description": "拒绝访问。",
+          "type": "string"
+        },
+        {
+          "const": "absent",
+          "description": "不存在或设备未就绪。",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "其他错误；自检超时或失败时没有答复的根也记它。",
+          "type": "string"
+        }
+      ]
+    },
+    "SandboxLevel": {
+      "description": "沙箱等级（SBX-003、SBX-004；ADR-0034 第 3.2 节）：按能力定义，不按机制或系统版本。\n\n能力：W 写、N 网络、P 进程、K 回收、D 转储、H 启动卫生、S 无共享可写状态、R 资源是必备能力；\nF 读分“严格”“宽”“仅锁死”“无”四档。实际施加的总是本机拿得到的最高等级。",
+      "oneOf": [
+        {
+          "const": "L0",
+          "description": "任一必备能力拿不到，或 F 无。设为最低等级要人确认。",
+          "type": "string"
+        },
+        {
+          "const": "L1",
+          "description": "必备能力齐全，F 仅锁死：没有路径级访问控制，锁死后拒绝一切按路径的调用；只限可锁死的 worker 种类\n（M1 只在没有 Landlock 的 Linux 上出现）。",
+          "type": "string"
+        },
+        {
+          "const": "L2",
+          "description": "必备能力齐全，F 严格或宽；或缺部分加固项（逐项记在缺失项里）。",
+          "type": "string"
+        },
+        {
+          "const": "L3",
+          "description": "必备能力齐全，F 严格，平台加固项齐全。",
+          "type": "string"
+        }
+      ]
+    },
+    "VolumeCheck": {
+      "description": "卷自检的一项（Windows；规范 sandbox.md 第 3.8 节）。判定只看 `access`，文件系统名与持久访问控制标志只作辅助信息。",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/RootAccess",
+          "description": "沙箱里以列目录权限打开根目录的结果；`opened` 即沙箱挡不住这个卷。"
+        },
+        "file_system": {
+          "description": "文件系统名，如 `NTFS`、`FAT32`；取不到时不出现。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "locations": {
+          "description": "位于这个卷上的产品位置；为空表示这是“另插着的卷”。",
+          "items": {
+            "$ref": "#/$defs/ProductLocation"
+          },
+          "type": "array"
+        },
+        "persistent_acls": {
+          "description": "是否支持持久访问控制（`FILE_PERSISTENT_ACLS`）；取不到时不出现。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "root": {
+          "description": "根目录：盘符根、挂载路径、卷 GUID 路径或网络共享的根。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root",
+        "access"
+      ],
+      "type": "object"
+    },
+    "WerExclusionState": {
+      "description": "一个 worker 可执行文件名的 WER 排除登记（Windows；当前用户）。",
+      "properties": {
+        "name": {
+          "description": "可执行文件名，如 `clairmap-worker.exe`。",
+          "type": "string"
+        },
+        "registered": {
+          "description": "是否已登记。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "registered"
+      ],
+      "type": "object"
+    },
+    "WindowsSandboxProbe": {
+      "description": "Windows 的静态探测项（规范 sandbox.md 第 4.11、15.2 节）。",
+      "properties": {
+        "admin_group_enabled": {
+          "description": "核心令牌里管理员组是否启用（决定是否降权）。",
+          "type": "boolean"
+        },
+        "capability_sid_route": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CapabilitySidRoute"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "capability SID 的推导路线；两条都走不通时不出现。"
+        },
+        "local_dumps_global": {
+          "description": "全局的本地转储（`LocalDumps`）是否开启。",
+          "type": "boolean"
+        },
+        "local_dumps_worker": {
+          "description": "针对 worker 文件名的本地转储是否开启。",
+          "type": "boolean"
+        },
+        "lowbox_api": {
+          "description": "`NtCreateLowBoxToken` 是否取得到。",
+          "type": "boolean"
+        },
+        "lpac": {
+          "description": "LPAC 是否可用。",
+          "type": "boolean"
+        },
+        "mitigation_form": {
+          "$ref": "#/$defs/MitigationForm",
+          "description": "缓解策略的传法。"
+        },
+        "postmortem_debugger_32": {
+          "$ref": "#/$defs/DebuggerState",
+          "description": "32 位（WOW64）`AeDebug` 的事后调试器。"
+        },
+        "postmortem_debugger_64": {
+          "$ref": "#/$defs/DebuggerState",
+          "description": "64 位 `AeDebug` 的事后调试器。"
+        },
+        "wer_exclusions": {
+          "description": "每个 worker 文件名的 WER 排除登记。",
+          "items": {
+            "$ref": "#/$defs/WerExclusionState"
+          },
+          "type": "array"
+        },
+        "wer_policy": {
+          "description": "是否存在 WER 的组策略键（只报告，不改变等级）。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "lpac",
+        "lowbox_api",
+        "mitigation_form",
+        "wer_exclusions",
+        "local_dumps_global",
+        "local_dumps_worker",
+        "postmortem_debugger_64",
+        "postmortem_debugger_32",
+        "wer_policy",
+        "admin_group_enabled"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.doctor-report:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`doctor` 命令的输出（PLT-011）。",
+  "properties": {
+    "data_dir": {
+      "$ref": "#/$defs/LocationInfo",
+      "description": "数据目录。"
+    },
+    "findings": {
+      "description": "全部发现项，按严重程度从高到低排列。",
+      "items": {
+        "$ref": "#/$defs/DoctorFinding"
+      },
+      "type": "array"
+    },
+    "key_dir": {
+      "$ref": "#/$defs/LocationInfo",
+      "description": "密钥目录。"
+    },
+    "master_key": {
+      "$ref": "#/$defs/FileInfo",
+      "description": "主密钥文件。"
+    },
+    "ocr": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DoctorOcr"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "本地 OCR 的检查结果（PRS-009；ADR-0037 实施要点第 3 条）；没有做沙箱检查时也不做，不出现。"
+    },
+    "platform": {
+      "description": "运行平台，如 `windows-x86_64`、`linux-x86_64`。",
+      "type": "string"
+    },
+    "product": {
+      "description": "产品名。",
+      "type": "string"
+    },
+    "sandbox": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DoctorSandbox"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "沙箱的探测结果（SBX-004；规范 sandbox.md 第 15.2 节）；没有做沙箱检查时不出现。"
+    },
+    "summary": {
+      "$ref": "#/$defs/DoctorSummary",
+      "description": "发现项计数。"
+    },
+    "version": {
+      "description": "产品版本。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "product",
+    "version",
+    "platform",
+    "key_dir",
+    "master_key",
+    "data_dir",
+    "findings",
+    "summary"
+  ],
+  "title": "DoctorReport",
+  "type": "object"
+}

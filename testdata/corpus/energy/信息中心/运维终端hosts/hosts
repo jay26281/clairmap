@@ -1,0 +1,21 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 信息中心运维终端 hosts（应急时 DNS 不可用使用）
+127.0.0.1       localhost
+
+192.168.31.21   cj-dcs-es01 cj-dcs-es01.prod.kunyu-energy.example
+192.168.31.30   cj-scada-srv01 cj-scada-srv01.prod.kunyu-energy.example
+192.168.31.126  cj-disp-rtr01 cj-disp-rtr01.prod.kunyu-energy.example
+192.168.31.124  cj-vem01 cj-vem01.prod.kunyu-energy.example
+10.31.20.15     pms.kunyu-energy.example
+10.31.20.32     fuel.kunyu-energy.example
+10.31.20.10     erp.kunyu-energy.example
+192.168.31.60   cj-rtu01 cj-rtu01.prod.kunyu-energy.example
+192.168.31.140  cj-rtdb01 cj-rtdb01.prod.kunyu-energy.example
+10.31.20.45     tickets.kunyu-energy.example
+10.31.20.50     patrol.kunyu-energy.example
+10.31.40.10     vms.kunyu-energy.example
+10.31.10.10     ad01.corp.kunyu-energy.example
+10.31.10.20     bastion.kunyu-energy.example
+10.31.30.40     kyrtdb-mirror01.kunyu-energy.example
+203.0.113.10    vpn.kunyu-energy.example
+10.31.10.40     assess.kunyu-energy.example

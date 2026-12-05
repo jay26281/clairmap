@@ -1,0 +1,343 @@
+{
+  "$defs": {
+    "DisplayConfig": {
+      "additionalProperties": false,
+      "description": "敏感值显示配置（SEC-012、D17）。",
+      "properties": {
+        "mask_secrets": {
+          "default": false,
+          "description": "遮挡模式：开启后 CLI、界面与导出默认遮挡凭据类值；默认关闭，直接显示明文。运行日志不受此设置影响，始终不含明文。",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "DuplicatePolicy": {
+      "description": "内容已在库里时的处理（ING-005）。",
+      "oneOf": [
+        {
+          "const": "append",
+          "description": "不重复存储、不重复解析，追加一条出处（默认）。",
+          "type": "string"
+        },
+        {
+          "const": "remind",
+          "description": "不追加出处，只在报告里提醒。",
+          "type": "string"
+        }
+      ]
+    },
+    "ImportConfig": {
+      "additionalProperties": false,
+      "description": "导入配置（ING-002、ING-005、ING-011）。命令行上的同名选项优先于这里的值；\n列表类的值（`exclude`）与命令行的并集生效，开关类的 `skip_hidden` 与命令行取“或”。",
+      "properties": {
+        "allow_extensions": {
+          "description": "只导入这些扩展名（不含点，不区分大小写，如 `[\"docx\", \"xlsx\"]`）；空表示不限。只是按名称筛选的便利，\n改个扩展名就能绕过，不是安全控制。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "deny_extensions": {
+          "description": "不导入这些扩展名（规则同 `allow_extensions`）；同时设置时先看这个名单。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "exclude": {
+          "description": "排除的文件模式（glob），与 `import --exclude` 合并。不含 `/` 的模式匹配任意深度的文件名，\n含 `/` 的匹配相对导入根的路径，`**` 跨目录。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "io_threads": {
+          "description": "导入时并行读取与加密的线程数，会被限制在 1 到 32；未设置时自动选择（不超过 4 个，不超过 CPU 核数）。\n机械硬盘与网络盘上线程过多反而更慢。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_file_size_mb": {
+          "description": "单文件大小上限（MiB）；缺省不设上限（磁盘镜像、抓包文件等都是合法资料，空间不足由导入前的预检处理）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_files": {
+          "default": 5000000,
+          "description": "一个批次最多枚举的文件数，超出后停止枚举并在报告里标出；缺省 5000000。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "on_duplicate": {
+          "$ref": "#/$defs/DuplicatePolicy",
+          "default": "append",
+          "description": "内容已在库里时的缺省处理：`append` 追加一条出处，`remind` 只提醒；`import --on-duplicate` 与 `note add --on-duplicate` 优先。"
+        },
+        "skip_hidden": {
+          "default": false,
+          "description": "跳过隐藏文件与隐藏目录（Windows 的 HIDDEN 属性、Unix 的点文件）；缺省导入它们，因为口令与配置常放在 `.env` 一类的隐藏文件里。\n与 `import --skip-hidden` 取“或”：这里为 `true` 时，单次运行关不掉。",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "LogConfig": {
+      "additionalProperties": false,
+      "description": "日志配置（LOG-004）。",
+      "properties": {
+        "hash_file_names": {
+          "default": false,
+          "description": "运行日志中的文件名以哈希显示。",
+          "type": "boolean"
+        },
+        "level": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "运行日志级别。"
+        }
+      },
+      "type": "object"
+    },
+    "LogLevel": {
+      "description": "运行日志级别。",
+      "oneOf": [
+        {
+          "const": "error",
+          "description": "错误。",
+          "type": "string"
+        },
+        {
+          "const": "warn",
+          "description": "警告。",
+          "type": "string"
+        },
+        {
+          "const": "info",
+          "description": "信息。",
+          "type": "string"
+        },
+        {
+          "const": "debug",
+          "description": "调试。",
+          "type": "string"
+        },
+        {
+          "const": "trace",
+          "description": "跟踪。",
+          "type": "string"
+        }
+      ]
+    },
+    "LongTreePolicy": {
+      "description": "超过提醒阈值的长树在非交互时的处理（`parse.on_long_tree`，ADR-0036 D62 第 3 点）。",
+      "oneOf": [
+        {
+          "const": "continue",
+          "description": "照常处理（缺省，“能提醒就不拒绝”），结果里给出预计耗时与提示。",
+          "type": "string"
+        },
+        {
+          "const": "hold",
+          "description": "暂缓这棵树还排着的任务（进 `held`），结果里列出，下一步 `clairmap parse run --resume-held`。",
+          "type": "string"
+        }
+      ]
+    },
+    "OcrConfig": {
+      "additionalProperties": false,
+      "description": "OCR 配置（PRS-009）。",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "是否启用 OCR，默认启用。关闭时图片照常解析（尺寸、元数据、二维码），只是不识别文字；之后可用\n`clairmap parse run --ocr-pending` 补做（ADR-0037 D77 第 2 点）。",
+          "type": "boolean"
+        },
+        "threads": {
+          "default": 0,
+          "description": "每个图片 worker 的 OCR 推理线程数，0–16，缺省 0 表示自动（逻辑核数 ÷ worker 并发数，至少 1、至多 4；\nADR-0037 D74 第 2 点、D79 第 2 点）。",
+          "format": "uint32",
+          "maximum": 16,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ParseConfig": {
+      "additionalProperties": false,
+      "description": "解析配置（ADR-0036 D62 第 3 点，切片 5 新增）：展开容器后按本机速度估算这棵树还要处理多久，超过阈值时提醒。\n两个键都可以在本机层面（缺省 → 全局文件 → 环境变量）与项目层设置；都没有命令参数。",
+      "properties": {
+        "confirm_minutes": {
+          "default": 30,
+          "description": "长树的提醒阈值（分钟），0–525600，缺省 30。0 表示从不提醒，照常处理。",
+          "format": "uint32",
+          "maximum": 525600,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "on_long_tree": {
+          "$ref": "#/$defs/LongTreePolicy",
+          "default": "continue",
+          "description": "非交互（没有终端，或带 `--json` / `--quiet`）时遇到超过阈值的树怎么办：`continue` 照常处理，结果里给出预计耗时（缺省）；\n`hold` 直接暂缓这棵树还排着的任务，结果里列出，`parse run --resume-held` 接着处理。交互终端里总是询问。"
+        }
+      },
+      "type": "object"
+    },
+    "SandboxConfig": {
+      "additionalProperties": false,
+      "description": "沙箱配置（SBX-004、SBX-005、SBX-007；规范 sandbox.md 第 6.1 节）。\n\n`min_level` 只认全局配置文件（不走环境变量层，不进项目层，没有命令参数）；其余四个键只在本机层面生效\n（缺省 → 全局文件 → 环境变量），不进项目层。缺省值与范围见各字段；代码里用 `SandboxConfig::WORKERS` 等常量。",
+      "properties": {
+        "max_output_mb": {
+          "default": 256,
+          "description": "单个任务的累计输出上限（MiB），1–65536，缺省 256；不含子文件字节。",
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "memory_mb": {
+          "default": 2048,
+          "description": "单个 worker 的提交内存上限（MiB），256–65536，缺省 2048。",
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 256,
+          "type": "integer"
+        },
+        "min_level": {
+          "$ref": "#/$defs/SandboxLevel",
+          "default": "L1",
+          "description": "最低沙箱等级，缺省 L1：实际等级低于它时拒绝解析（错误码 `SANDBOX_UNAVAILABLE`）。它不会让沙箱变弱：\n实际施加的总是本机拿得到的最高等级。只认全局配置文件；设为 L0 要人在交互终端或确认框里确认。"
+        },
+        "timeout_secs": {
+          "default": 300,
+          "description": "单个任务墙钟时限的基础值（秒），5–14400，缺省 300；实际时限另按输入大小加长，总上限 4 小时。",
+          "format": "uint32",
+          "maximum": 14400,
+          "minimum": 5,
+          "type": "integer"
+        },
+        "workers": {
+          "default": 0,
+          "description": "worker 并发数，0–64，缺省 0 表示自动（逻辑核数的一半、4、可用物理内存除以 `memory_mb` × 1.5 三者取小，至少 1）。\n忙与空闲的 worker 合计不超过它。",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "SandboxLevel": {
+      "description": "沙箱等级（SBX-003、SBX-004；ADR-0034 第 3.2 节）：按能力定义，不按机制或系统版本。\n\n能力：W 写、N 网络、P 进程、K 回收、D 转储、H 启动卫生、S 无共享可写状态、R 资源是必备能力；\nF 读分“严格”“宽”“仅锁死”“无”四档。实际施加的总是本机拿得到的最高等级。",
+      "oneOf": [
+        {
+          "const": "L0",
+          "description": "任一必备能力拿不到，或 F 无。设为最低等级要人确认。",
+          "type": "string"
+        },
+        {
+          "const": "L1",
+          "description": "必备能力齐全，F 仅锁死：没有路径级访问控制，锁死后拒绝一切按路径的调用；只限可锁死的 worker 种类\n（M1 只在没有 Landlock 的 Linux 上出现）。",
+          "type": "string"
+        },
+        {
+          "const": "L2",
+          "description": "必备能力齐全，F 严格或宽；或缺部分加固项（逐项记在缺失项里）。",
+          "type": "string"
+        },
+        {
+          "const": "L3",
+          "description": "必备能力齐全，F 严格，平台加固项齐全。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:config:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "配置。",
+  "properties": {
+    "data_dir": {
+      "description": "数据目录；缺省为平台默认位置（PLT-007）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "display": {
+      "$ref": "#/$defs/DisplayConfig",
+      "default": {
+        "mask_secrets": false
+      },
+      "description": "敏感值显示（SEC-012）。"
+    },
+    "import": {
+      "$ref": "#/$defs/ImportConfig",
+      "default": {
+        "max_files": 5000000,
+        "on_duplicate": "append",
+        "skip_hidden": false
+      },
+      "description": "导入。"
+    },
+    "key_dir": {
+      "description": "密钥目录；缺省为用户主目录下的 `.clairmap`（PLT-007）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "log": {
+      "$ref": "#/$defs/LogConfig",
+      "default": {
+        "hash_file_names": false
+      },
+      "description": "日志。"
+    },
+    "ocr": {
+      "$ref": "#/$defs/OcrConfig",
+      "default": {
+        "enabled": true,
+        "threads": 0
+      },
+      "description": "OCR。"
+    },
+    "parse": {
+      "$ref": "#/$defs/ParseConfig",
+      "default": {
+        "confirm_minutes": 30,
+        "on_long_tree": "continue"
+      },
+      "description": "解析（切片 5：长树展开的提醒，ADR-0036 D62 第 3 点）。"
+    },
+    "sandbox": {
+      "$ref": "#/$defs/SandboxConfig",
+      "default": {
+        "max_output_mb": 256,
+        "memory_mb": 2048,
+        "min_level": "L1",
+        "timeout_secs": 300,
+        "workers": 0
+      },
+      "description": "沙箱。"
+    }
+  },
+  "title": "Config",
+  "type": "object"
+}

@@ -1,0 +1,8 @@
+【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+证书导入口令登记（信息中心 白宇 2026-08-20）
+
+1. 证书/vpn/vpn-portal.p12  导入口令：VpnP12#2026  （SSL VPN 网关，到期 2027-08）
+2. 证书/erp/erp-iis.pfx  导入口令：ErpPfx#2025  （ERP IIS，到期 2027-03）
+3. 证书/pms/keystore.jks  口令未改，仍为 JDK 默认
+
+导入后请删除本机副本，不要通过邮件发送 pfx/p12。

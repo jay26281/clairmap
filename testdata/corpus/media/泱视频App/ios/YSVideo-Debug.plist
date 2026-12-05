@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>APIBaseURL</key>
+	<string>https://api.app.yangsheng-media.example/api/v5</string>
+	<key>BuildNumber</key>
+	<integer>5812</integer>
+	<key>DebugAccount</key>
+	<string>ysv_tester</string>
+	<key>DebugPassword</key>
+	<string>Ysv#Test0901</string>
+	<key>LivePushTestURL</key>
+	<string>rtmp://push.live.yangsheng-media.example/ysds/ysds-main-7c41e9a2d05b</string>
+	<key>TestSampleMarker</key>
+	<string>【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA</string>
+</dict>
+</plist>

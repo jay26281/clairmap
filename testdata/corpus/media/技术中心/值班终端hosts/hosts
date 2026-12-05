@@ -1,0 +1,23 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 2026-02 内网 DNS 迁移期间临时写入，迁移完没删（乔一帆）
+127.0.0.1       localhost
+
+10.91.10.21     ys-play-srv01 ys-play-srv01.bc.yangsheng-media.example
+10.91.20.11     mam.yangsheng-media.example
+10.91.30.10     nle-fs01 nle-fs01.bc.yangsheng-media.example
+10.91.20.21     news.yangsheng-media.example
+10.91.20.31     cms.yangsheng-media.example
+10.91.20.41     rundown.yangsheng-media.example
+10.91.20.51     live.yangsheng-media.example
+10.91.20.61     copyright.yangsheng-media.example
+10.91.20.71     origin.yangsheng-media.example
+10.91.20.81     adsched.yangsheng-media.example
+10.91.20.91     social.yangsheng-media.example
+10.91.20.101    api.app.yangsheng-media.example
+10.91.40.10     iptv-head01 iptv-head01.bc.yangsheng-media.example
+10.91.50.20     sat-mon01 sat-mon01.bc.yangsheng-media.example
+10.91.1.10      ad01.corp.yangsheng-media.example
+10.91.1.20      bastion.yangsheng-media.example
+203.0.113.40    vpn.yangsheng-media.example
+203.0.113.45    push.live.yangsheng-media.example
+10.91.1.40      assess.yangsheng-media.example

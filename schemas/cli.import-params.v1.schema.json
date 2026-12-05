@@ -1,0 +1,162 @@
+{
+  "$defs": {
+    "DuplicatePolicy": {
+      "description": "内容已在库里时的处理（ING-005）。",
+      "oneOf": [
+        {
+          "const": "append",
+          "description": "不重复存储、不重复解析，追加一条出处（默认）。",
+          "type": "string"
+        },
+        {
+          "const": "remind",
+          "description": "不追加出处，只在报告里提醒。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.import-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`import` 的参数（ING-001、002、005、006、007、011、012）。\n\n请求的“身份”由根路径、过滤条件、来源与策略决定：重跑同一个请求会续导上次中断的批次，`fresh` 则另起一个批次。\n路径只接受合法 Unicode 文本（命令行与 JSON 的限制）；文件系统里的非 UTF-8 名称无损保存，见 `path_raw_b64`。",
+  "properties": {
+    "cross_mounts": {
+      "default": false,
+      "description": "允许跨文件系统（Unix）。默认不跨；伪文件系统（procfs、sysfs 等）无论如何都不进入。",
+      "type": "boolean"
+    },
+    "depth": {
+      "default": null,
+      "description": "递归的最大深度（导入根为 0 层）；缺省不限，实现上限 256 层。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "exclude": {
+      "default": [],
+      "description": "排除匹配的文件与目录（glob），可重复，与配置 `import.exclude` 合并；模式规则同 `include`。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "fresh": {
+      "default": false,
+      "description": "不续导同一请求中断的批次，另起一个新批次。",
+      "type": "boolean"
+    },
+    "include": {
+      "default": [],
+      "description": "只导入匹配的文件（glob），可重复；目录始终进入。不含 `/` 的模式匹配任意深度的文件名，\n含 `/` 的匹配相对导入根的路径，`**` 跨目录。Windows 与 macOS 不区分大小写，Linux 区分。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "max_files": {
+      "default": null,
+      "description": "一个批次最多枚举的文件数；缺省取配置 `import.max_files`。超出时停止枚举，报告 `limits_hit` 含 `too_many_files`。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "max_items": {
+      "default": null,
+      "description": "报告里每种状态最多列出的条目数；缺省 100，上限 10000。其余用 `batch show` 分页查看。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "max_size": {
+      "default": null,
+      "description": "单文件大小上限，如 `500M`、`2G`；单位 K/M/G/T 或 KB/MB/GB/TB，均按 1024 进制。缺省取配置 `import.max_file_size_mb`，\n再缺省不设上限。超过上限的文件记 `too_large` 跳过。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "no_ocr": {
+      "default": false,
+      "description": "接着解析时不做 OCR（ADR-0037 D77 第 2 点，切片 6 新增）：图片照常解析，之后可用 `clairmap parse run --ocr-pending`\n补做。与 `no_parse` 同用时不起作用。",
+      "type": "boolean"
+    },
+    "no_parse": {
+      "default": false,
+      "description": "导入提交之后不接着解析（ADR-0035 D55 第 1 点）。缺省接着消费本项目的解析队列，结果数据带 `parse`。",
+      "type": "boolean"
+    },
+    "no_streams": {
+      "default": false,
+      "description": "不收入 NTFS 备用数据流（ADR-0036 D67 第 1、2 点，切片 5 新增）。缺省（Windows 上）读到的每个普通文件都枚举它的命名\n数据流，除 `Zone.Identifier` 外每个流成为一个文档（出处 `method = stream`）。非 Windows 上恒无数据流，开关无效果。",
+      "type": "boolean"
+    },
+    "on_duplicate": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DuplicatePolicy"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "内容已在库里时的处理；缺省取配置 `import.on_duplicate`，再缺省 `append`。"
+    },
+    "paths": {
+      "description": "要导入的文件或文件夹，可以给多个。Windows 上保留设备名（`CON`、`NUL` 等）、备用数据流写法（`a.txt:stream`）、\n`\\\\.\\` 设备路径与以点或空格结尾的名称会被拒绝；需要时改用 `\\\\?\\` 形式。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖（PRJ-004）：项目 ID、8 位以上的 ID 前缀，或能唯一确定项目的名称；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "recursive": {
+      "default": false,
+      "description": "递归进入子目录。不加时目录只导入直接子文件，子目录各记一条 `not_recursive` 跳过。",
+      "type": "boolean"
+    },
+    "skip_hidden": {
+      "default": false,
+      "description": "跳过隐藏文件与隐藏目录（Windows 的 HIDDEN 属性、Unix 的点文件）。与配置 `import.skip_hidden` 取“或”：\n配置里为 `true` 时，单次运行关不掉。默认导入隐藏文件，因为口令与配置常放在 `.env` 一类的隐藏文件里。",
+      "type": "boolean"
+    },
+    "source": {
+      "default": null,
+      "description": "批次的来源说明（ING-006），如“客户 IT 邮件”“甲方共享盘”；不填则不记。去掉首尾空白后最长 200 个字符；\n拒绝控制字符，以及零宽、双向控制、BOM 等不可见的格式字符；去空白后为空等于没有填。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source_for": {
+      "default": [],
+      "description": "按导入根覆盖来源（ING-006），写成 `<路径>=<来源>`，可重复。左半部分必须与某个给定的导入根相同；\n路径里本身含 `=` 时取与已给导入根匹配的最长一种切分。文件根即单个文件的来源。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "paths"
+  ],
+  "title": "ImportParams",
+  "type": "object"
+}

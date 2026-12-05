@@ -1,0 +1,671 @@
+//! 开发任务入口：`cargo xtask <命令>`（别名定义在 .cargo/config.toml）。
+
+mod arch;
+mod bench;
+mod crt_static;
+mod eval_parse;
+mod licenses;
+mod lints;
+mod ocr_models;
+mod ontology;
+mod openssl_perl;
+mod reqs;
+mod sandbox_matrix;
+mod scan;
+mod schema;
+mod storage_rules;
+mod trace;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+use anyhow::{Context, Result, bail};
+
+const USAGE: &str = "用法：cargo xtask <命令>
+
+  schema [--check]      生成 schemas/ 下的 JSON Schema；--check 只检查是否与代码一致（ARC-006）
+  ontology              本体一致性：docs/specs/ontology.md 的实体类型与关系表同 clairmap-contracts 逐项一致，
+                        testdata/tools/fmtkit/conventions.py 的 ALL_ENTITY_TYPES 与 EntityType::ALL 一致（ERS-001、ERS-010）
+  reqs                  校验需求文档：编号、验收方式、引用、统计表、ADR 覆盖，以及 docs/acceptance/ 里验收记录的写法
+                        （结果只能是 通过、不通过、待验收，编号要在需求清单里，否则报错；ARC-003、ARC-004）
+  trace [--out <文件>] [--phase <M0-M4>] [--strict]
+                        生成需求—测试追溯矩阵；--strict 时有未覆盖的 P0 需求即失败（ARC-004）；
+                        验收记录里有待验收或不通过的行的需求单列一栏，--strict 在 M1 及以后（含不带 --phase）视为未覆盖；
+                        验收记录里结果写错、编号不在需求清单里的行让 trace 失败（与 reqs 相同）
+  arch                  架构检查：工作区 crate 必须先登记角色（适配层、核心、契约、平台、工具）、适配层依赖、分层规则、
+                        核心的 test-support 特性只在开发依赖里启用、模块 store 私有、unsafe 白名单、crate 继承工作区 lints、许可证策略与 [bans] 禁用清单（deny.toml 里的
+                        infer、tree_magic_mini、file-format、magic 一项都不能少）、
+                        沙箱 worker 不依赖核心、数据库、加密与网络类 crate、核心不依赖解析类 crate（压缩包、XML、PDF、
+                        Office、图片、邮件）、[bans] 里的 birdcage、hakoniwa 与四个 libseccomp 绑定一项都不能少、
+                        表名前缀与跨模块表引用（R1）、DDL 名称（R2）、rusqlite 与事务控制的位置（R3、R6）、
+                        整数主键（R5）、Auditor 实现与命名（R7）、配置里没有审计开关（R8）、
+                        导入、随手记与解析模块的非测试代码不直接访问文件系统、不启动子进程，Zone.Identifier 的解析函数
+                        在 crates/ 里只有 ingest/file.rs 的一处调用（R11）、encoding_rs 只在 text.rs 且
+                        源文件访问层不引用网络类型（R12）、核心的非测试代码没有 std::process::Command（R13）、
+                        沙箱启动函数只在核心的 infra/sandbox 里调用、confine 的函数只在 clairmap-worker 里调用（R14）
+                        （PLT-001、ARC-005、ARC-009、ARC-010、LOG-003、ADR-0026、ADR-0027、ADR-0028、ADR-0032、ADR-0034）
+                        R1 因列名、提示文案误报时，在同一行或上一行写 `xtask-allow(R1): <理由>`（理由必填）；
+                        其余规则是安全与存储红线，没有逃生口。详见 xtask/src/storage_rules.rs 的模块文档
+  bench-import --files <N> --size-mb <M> [--workers <W>] [--mixed] [--keep] [--json] [--profile release|dev] [--dir <目录>]
+                        导入基准：合成 N 个文件共约 M MiB（--mixed 为少量巨大文件加大量小文件），驱动 release 版
+                        `clairmap import`，输出文件每秒、MiB 每秒与峰值内存；先导入一遍新内容，再导入一遍重复（NFR-001、NFR-002）。
+                        10 万文件的手工验收见 docs/acceptance/M1.md；CI 只跑缩小规模的冒烟
+  sandbox-matrix [--disposable-runner-i-understand] [--group all|escape|crash|core] [--expect-core-pattern pipe|file]
+                        只在一次性运行器上跑的沙箱用例（ADR-0034；规范第 16.2、16.3、16.6 节）：构建带 test-kinds 的 worker，
+                        设 CLAIRMAP_DISPOSABLE_RUNNER=1 与 CLAIRMAP_TEST_WORKER_EXE，跑 clairmap-platform 的 test-support（escape）与
+                        crash-probe（crash）两组被 #[ignore] 的用例，以及 clairmap-core 里名字含 matrix_ 的降级环境用例（core）。
+                        它的用例改机器与用户级设置：没有环境变量 CI、也没有 --disposable-runner-i-understand 时拒绝运行。
+                        escape 组要求 CLAIRMAP_TEST_FAT_ROOT 指向已挂好的 FAT 卷（Linux 上须是 vfat 挂载点）；
+                        --expect-core-pattern 核对 Linux 的 core_pattern 形态。挂卷、改 core_pattern、改注册表由工作流的
+                        root / 管理员步骤做，这里只核对，前置不满足即失败。不在 ci 里运行（CI 里单独的任务）
+  eval-parse --worker <路径> [--corpus <目录>] [--out <文件>] [--max-files <N>]
+                        解析评测（ADR-0035 D58；PRS-003、PRS-012）：用构建好的 clairmap-worker 逐个解析 testdata/corpus
+                        里的文件，按 manifest.json 的标注核对编码与扩展名不符，按格式报成功 / partial / failed /
+                        unsupported、块数与编码符合情况
+  crt-static            仅 Windows：构建登记的产品可执行文件（clairmap.exe 与 clairmap-worker.exe），读 PE 导入表与延迟导入表，
+                        导入了 C 运行库（vcruntime*、msvcp*、ucrtbase*、api-ms-win-crt-*）即失败；工作区里没登记的
+                        可执行文件也报错（ADR-0026 补充：静态链接 C 运行库）。其他平台什么也不做
+  ci                    先检查 Windows 工具链为 MSVC（ADR-0026）、openssl-src 用的 perl 可用（ADR-0029），
+                        再依次运行 fmt、秒级的 schema / ontology / reqs / arch / trace 检查，然后是耗时的 clippy
+                        （全工作区含测试目标一次，clairmap-core 与 clairmap-cli 按发布构建的特性集不含测试目标再一次，
+                        clairmap-platform 的 test-support、crash-probe 与 clairmap-worker 的 test-kinds 再一次），
+                        构建带 test-kinds 的 worker（Linux 上是 musl 目标，没装时报错并给出 rustup 命令；UnRAR 由 Zig 0.17 编译，
+                        路径在环境变量 CLAIRMAP_ZIG 里，没设时用 PATH 上的 zig）与生产形态的 worker（不带 test-kinds），分别复制到
+                        test-kinds 与 production 子目录，然后 test（带 CLAIRMAP_TEST_WORKER_EXE 与 CLAIRMAP_TEST_PROD_WORKER_EXE，核心
+                        起真进程与用真解析器跑端到端的测试因此真的运行；--no-fail-fast：一个测试
+                        程序失败也跑完其余的，一次报出全部失败）与 clairmap-worker 在 test-kinds 下的测试（Linux 上 glibc 与 musl
+                        各一遍），违规尽早暴露；Windows 上接着检查产品可执行文件不导入 C 运行库（同 crt-static），再跑崩溃矩阵
+                        （clairmap-platform 的 crash-probe 特性，被 #[ignore] 的用例，含敌意 worker，约两三分钟，ADR-0026；Linux 上
+                        是 test-support 特性下 crash_matrix_linux 里没被忽略的用例），最后跑缩小规模的导入基准冒烟；macOS 上沙箱的几步跳过；
+                        环境变量 CI 存在（GitHub Actions 会设置）时 clippy、构建、test、crt-static 与崩溃矩阵带 --locked";
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("错误：{error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let root = workspace_root();
+    let Some((command, rest)) = args.split_first() else {
+        println!("{USAGE}");
+        return Ok(());
+    };
+    match command.as_str() {
+        "schema" => schema::run(&root, has_flag(rest, "--check")),
+        "ontology" => ontology::run(&root),
+        "reqs" => reqs::run(&root),
+        "trace" => trace::run(
+            &root,
+            &trace::Options {
+                out: flag_value(rest, "--out").map(PathBuf::from),
+                phase: flag_value(rest, "--phase"),
+                strict: has_flag(rest, "--strict"),
+            },
+        ),
+        "arch" => arch::run(&root),
+        "bench-import" => bench::run_command(&root, rest),
+        "crt-static" => crt_static_command(&root),
+        "eval-parse" => eval_parse::run_command(&root, rest),
+        "sandbox-matrix" => sandbox_matrix::run(&root, rest),
+        "ci" => ci(&root),
+        "help" | "--help" | "-h" => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        other => bail!("未知命令：{other}\n\n{USAGE}"),
+    }
+}
+
+/// 工作区根目录：xtask 位于根目录下一层。
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask 位于工作区根目录下")
+        .to_path_buf()
+}
+
+fn has_flag(args: &[String], flag: &str) -> bool {
+    args.iter().any(|arg| arg == flag)
+}
+
+fn flag_value(args: &[String], flag: &str) -> Option<String> {
+    let index = args.iter().position(|arg| arg == flag)?;
+    args.get(index + 1).cloned()
+}
+
+/// 解析 `rustc -vV` 的输出，host 是 `*-windows-gnu` 时返回错误说明。
+///
+/// Windows 开发与发布只支持 MSVC 工具链（ADR-0026）：clairmap-platform 依赖 windows-sys，
+/// GNU 工具链下它需要完整的 MinGW binutils（dlltool、as）才能链接，否则报
+/// `error calling dlltool 'dlltool.exe': program not found`。
+fn windows_gnu_host_error(rustc_version_verbose: &str) -> Option<String> {
+    let host = rustc_version_verbose
+        .lines()
+        .find_map(|line| line.strip_prefix("host:"))?
+        .trim();
+    if host.ends_with("-windows-gnu") {
+        Some(format!(
+            "当前 Rust 工具链的 host 是 {host}：Windows 只支持 MSVC 工具链（ADR-0026）。\
+             windows-sys 在 GNU 工具链下需要完整的 MinGW binutils（dlltool、as）才能链接。\
+             请安装 Visual Studio Build Tools，并执行 `rustup default stable-x86_64-pc-windows-msvc`"
+        ))
+    } else {
+        None
+    }
+}
+
+/// 检查本机 Rust 工具链的 host，不是 MSVC 的 Windows 工具链就直接报错。
+fn check_host_toolchain() -> Result<()> {
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    let output = Command::new(&rustc)
+        .arg("-vV")
+        .output()
+        .with_context(|| format!("运行 {rustc} -vV 失败"))?;
+    if !output.status.success() {
+        bail!("{rustc} -vV 失败");
+    }
+    match windows_gnu_host_error(&String::from_utf8_lossy(&output.stdout)) {
+        Some(message) => bail!("{message}"),
+        None => Ok(()),
+    }
+}
+
+/// 耗时的三步：全工作区的 `clippy`、发布构建特性集的 `clippy` 与 `test`。`locked` 为真时带 `--locked`
+/// （CI 里 Cargo.lock 必须已经是最新的）。
+///
+/// 第二步只检查 clairmap-core 与 clairmap-cli 的库与二进制（不含测试目标）：`--all-targets` 会连同测试一起构建，clairmap-cli 的开发依赖
+/// 因此给 clairmap-core 打开 `test-support` 特性，第一步检查的就只是“带测试接口”的那一份；发布构建里没有这个特性，
+/// 只在它下面编译的代码（`cfg(not(any(test, feature = "test-support")))`）要单独检查一次。
+///
+/// `test` 带 `--no-fail-fast`：某个测试程序失败后照样跑完其余的测试程序，一次报出全部失败。否则第一个失败的测试程序
+/// 之后的 crate 根本不运行（CI 首次运行时 clairmap-platform 与 xtask 自己的测试就因此在两个平台上都没有跑到）。
+///
+/// 第三步检查只供测试的特性组合：`clairmap-platform` 的 `crash-probe`（`test-support` 已由第一步经核心的开发依赖覆盖，这里一并
+/// 打开）与 `clairmap-worker` 的 `test-kinds`。不开它们时这些代码在 clippy 里根本不编译。
+///
+/// 返回 [clippy（全工作区）, clippy（发布特性集）, clippy（测试特性组合）, test]；test 在 [`ci`] 里带上
+/// `CLAIRMAP_TEST_WORKER_EXE` 运行。
+fn slow_cargo_steps(locked: bool) -> [Vec<&'static str>; 4] {
+    let with_locked = |mut args: Vec<&'static str>, at: usize| {
+        if locked {
+            args.insert(at, "--locked");
+        }
+        args
+    };
+    [
+        with_locked(
+            vec![
+                "clippy",
+                "--workspace",
+                "--all-targets",
+                "--",
+                "-D",
+                "warnings",
+            ],
+            3,
+        ),
+        with_locked(
+            vec![
+                "clippy",
+                "-p",
+                "clairmap-core",
+                "-p",
+                "clairmap-cli",
+                "--",
+                "-D",
+                "warnings",
+            ],
+            5,
+        ),
+        with_locked(
+            vec![
+                "clippy",
+                "-p",
+                "clairmap-platform",
+                "-p",
+                "clairmap-worker",
+                "--all-targets",
+                "--features",
+                "clairmap-platform/test-support,clairmap-platform/crash-probe,clairmap-worker/test-kinds",
+                "--",
+                "-D",
+                "warnings",
+            ],
+            1,
+        ),
+        with_locked(vec!["test", "--workspace", "--no-fail-fast"], 2),
+    ]
+}
+
+/// `cargo xtask ci` 的步骤顺序：便宜的检查（格式、Schema、本体、需求、架构、追溯）在前，
+/// 首次构建要十几分钟的 clippy 在后，违规不必等测试跑完才暴露；接着构建带 `test-kinds` 的 worker
+/// （[`sandbox_matrix::build_test_worker`]）与生产形态的 worker（[`sandbox_matrix::build_production_worker`]），带着两者的路径跑
+/// `cargo test --workspace`（`CLAIRMAP_TEST_WORKER_EXE`、`CLAIRMAP_TEST_PROD_WORKER_EXE`），再跑 worker 在 `test-kinds` 下的测试
+/// （[`sandbox_matrix::worker_test_steps`]）；Windows 上接着检查产品可执行文件不导入 C 运行库（[`crt_static::check`]），
+/// 然后是崩溃矩阵（[`sandbox_matrix::crash_matrix_step`]），最后是缩小规模的导入基准冒烟。GitHub 工作流直接运行本命令。
+/// 只能在一次性运行器上跑的用例不在这里（`cargo xtask sandbox-matrix`）。
+fn ci(root: &Path) -> Result<()> {
+    check_host_toolchain()?;
+    // openssl-src 需要可用的 perl（Windows：原生 Windows Perl；Linux 与 macOS：完整 perl），
+    // 缺了要到编译 OpenSSL 时才报错（ADR-0029 第 5 条）
+    openssl_perl::check(root)?;
+    cargo(root, &["fmt", "--all", "--", "--check"])?;
+    schema::run(root, true)?;
+    ontology::run(root)?;
+    reqs::run(root)?;
+    arch::run(root)?;
+    trace::run(
+        root,
+        &trace::Options {
+            out: Some(root.join("target").join("traceability.md")),
+            phase: None,
+            strict: false,
+        },
+    )?;
+    // 真模型的 OCR 测试读 CLAIRMAP_OCR_MODELS：设了就先核对模型（ADR-0037 D73）
+    ocr_models::check_env()?;
+    let locked = std::env::var_os("CI").is_some();
+    let [clippy, release, features, test] = slow_cargo_steps(locked);
+    for args in [clippy, release, features] {
+        cargo(root, &args)?;
+    }
+    let os = sandbox_matrix::Os::current();
+    // 两份 worker 都复制到不会被下面的 test 覆盖的位置，经环境变量交给核心的测试（规范第 16.4 节）：带 test-kinds 的给起真
+    // 进程的用例，生产形态的（不带 test-kinds，Linux 上同样是 musl）给用真解析器跑端到端的用例。
+    let mut envs: Vec<(&str, std::ffi::OsString)> = Vec::new();
+    for (key, worker) in [
+        (
+            sandbox_matrix::WORKER_ENV,
+            sandbox_matrix::build_test_worker(root, os, locked)?,
+        ),
+        (
+            sandbox_matrix::PROD_WORKER_ENV,
+            sandbox_matrix::build_production_worker(root, os, locked)?,
+        ),
+    ] {
+        if let Some(worker) = worker {
+            envs.push((key, worker.into_os_string()));
+        }
+    }
+    let test: Vec<String> = test.iter().map(|arg| (*arg).to_string()).collect();
+    sandbox_matrix::cargo_with_env(root, &test, &envs)?;
+    for args in sandbox_matrix::worker_test_steps(os, locked, &sandbox_matrix::musl_target()) {
+        sandbox_matrix::cargo_with_env(root, &args, &envs)?;
+    }
+    // 产品可执行文件静态链接 C 运行库（ADR-0026 补充）：test 已经构建过，这里多半只是读导入表
+    if cfg!(windows) {
+        crt_static::check(root, locked)?;
+    }
+    let linux_matrix = sandbox_matrix::linux_crash_matrix_present(root);
+    match sandbox_matrix::crash_matrix_step(os, locked, linux_matrix) {
+        Some(args) => sandbox_matrix::cargo_with_env(root, &args, &envs)?,
+        None if os == sandbox_matrix::Os::Linux => println!(
+            "crates/clairmap-platform/tests/crash_matrix_linux.rs 还没有并入，跳过 Linux 的崩溃矩阵"
+        ),
+        None => {}
+    }
+    // 导入基准的冒烟：缩小规模，用刚构建好的调试版，只证明夹具与被测程序能一起跑通（NFR-001、NFR-002）
+    bench::smoke(root)?;
+    Ok(())
+}
+
+/// `cargo xtask crt-static`：只在 Windows 上检查；其他平台没有 C 运行库 DLL 的问题，说明一句后返回。
+fn crt_static_command(root: &Path) -> Result<()> {
+    if cfg!(windows) {
+        crt_static::check(root, std::env::var_os("CI").is_some())
+    } else {
+        println!("crt-static 只在 Windows 上检查，本平台跳过");
+        Ok(())
+    }
+}
+
+fn cargo(root: &Path, args: &[&str]) -> Result<()> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    println!("> cargo {}", args.join(" "));
+    let status = Command::new(cargo).args(args).current_dir(root).status()?;
+    if !status.success() {
+        bail!("cargo {} 失败", args.join(" "));
+    }
+    Ok(())
+}
+
+/// 递归收集目录下指定扩展名的文件，跳过 `target` 与隐藏目录；结果按路径排序。
+pub(crate) fn collect_files(dir: &Path, extension: &str, out: &mut Vec<PathBuf>) -> Result<()> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let mut entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|entry| entry.path());
+    for entry in entries {
+        let path = entry.path();
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name != "target" && !name.starts_with('.') {
+                collect_files(&path, extension, out)?;
+            }
+        } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == extension) {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sandbox_matrix::{Os, crash_matrix_step};
+    use super::{slow_cargo_steps, windows_gnu_host_error};
+
+    fn rustc_vv(host: &str) -> String {
+        [
+            "rustc 1.100.1 (3acc79c0c 2026-11-05)",
+            "binary: rustc",
+            "commit-hash: 3acc79c0c",
+            "commit-date: 2026-11-05",
+            &format!("host: {host}"),
+            "release: 1.100.1",
+            "LLVM version: 22.1.0",
+        ]
+        .join("\n")
+    }
+
+    #[test]
+    fn toolchain_windows_gnu_host_is_rejected_with_the_reason() {
+        for host in ["x86_64-pc-windows-gnu", "i686-pc-windows-gnu"] {
+            let message = windows_gnu_host_error(&rustc_vv(host))
+                .unwrap_or_else(|| panic!("{host} 应被拒绝"));
+            assert!(
+                message.contains(host) && message.contains("MSVC") && message.contains("ADR-0026"),
+                "{message}"
+            );
+            assert!(message.contains("dlltool"), "说明原因：{message}");
+        }
+    }
+
+    #[test]
+    fn toolchain_msvc_and_non_windows_hosts_are_accepted() {
+        for host in [
+            "x86_64-pc-windows-msvc",
+            "aarch64-pc-windows-msvc",
+            "x86_64-unknown-linux-gnu",
+            "aarch64-apple-darwin",
+        ] {
+            assert_eq!(windows_gnu_host_error(&rustc_vv(host)), None, "{host}");
+        }
+        // 看不出 host（输出格式异常）时不拦截，由后续的 cargo 步骤自己报错。
+        assert_eq!(windows_gnu_host_error("rustc 1.100.1\n"), None);
+    }
+
+    #[test]
+    fn ci_runs_the_slow_steps_last_and_locks_only_when_asked() {
+        let [clippy, release, features, test] = slow_cargo_steps(false);
+        // 只供测试的特性组合也过 clippy：crash-probe 与 test-kinds 不开时这些代码根本不编译
+        assert_eq!(
+            features,
+            [
+                "clippy",
+                "-p",
+                "clairmap-platform",
+                "-p",
+                "clairmap-worker",
+                "--all-targets",
+                "--features",
+                "clairmap-platform/test-support,clairmap-platform/crash-probe,clairmap-worker/test-kinds",
+                "--",
+                "-D",
+                "warnings"
+            ]
+        );
+        assert_eq!(
+            clippy,
+            [
+                "clippy",
+                "--workspace",
+                "--all-targets",
+                "--",
+                "-D",
+                "warnings"
+            ]
+        );
+        // 发布构建的特性集：只有库与二进制（不带 --all-targets，开发依赖不参与，clairmap-core 不开 test-support）。
+        assert_eq!(
+            release,
+            [
+                "clippy",
+                "-p",
+                "clairmap-core",
+                "-p",
+                "clairmap-cli",
+                "--",
+                "-D",
+                "warnings"
+            ]
+        );
+        // 测试一步带 --no-fail-fast：一个测试程序失败也跑完其余的，一次报出全部失败。
+        assert_eq!(test, ["test", "--workspace", "--no-fail-fast"]);
+        let [clippy, release, features, test] = slow_cargo_steps(true);
+        assert_eq!(features[..2], ["clippy", "--locked"]);
+        assert_eq!(
+            clippy,
+            [
+                "clippy",
+                "--workspace",
+                "--all-targets",
+                "--locked",
+                "--",
+                "-D",
+                "warnings"
+            ]
+        );
+        assert_eq!(
+            release,
+            [
+                "clippy",
+                "-p",
+                "clairmap-core",
+                "-p",
+                "clairmap-cli",
+                "--locked",
+                "--",
+                "-D",
+                "warnings"
+            ]
+        );
+        assert_eq!(test, ["test", "--workspace", "--locked", "--no-fail-fast"]);
+    }
+
+    // REQ: SEC-008
+    #[test]
+    fn sec_008_ci_runs_the_ignored_crash_matrix_on_windows_only() {
+        // 其他平台、Linux 的测试文件没并入时：没有这一步
+        assert_eq!(crash_matrix_step(Os::Other, false, true), None);
+        assert_eq!(crash_matrix_step(Os::Linux, true, false), None);
+        // Windows：开 crash-probe 特性，只跑 crash_matrix 这个测试目标里被忽略的用例，单线程（它们会真实崩溃子进程）
+        let step =
+            crash_matrix_step(Os::Windows, false, false).expect("Windows 上有崩溃矩阵这一步");
+        assert_eq!(
+            step,
+            [
+                "test",
+                "-p",
+                "clairmap-platform",
+                "--features",
+                "crash-probe",
+                "--test",
+                "crash_matrix",
+                "--",
+                "--ignored",
+                "--test-threads=1"
+            ]
+        );
+        // CI 里带 --locked，且在 `--` 之前（之后是测试程序的参数）
+        let locked =
+            crash_matrix_step(Os::Windows, true, false).expect("Windows 上有崩溃矩阵这一步");
+        assert_eq!(locked[..2], ["test", "--locked"]);
+        let separator = locked.iter().position(|arg| *arg == "--").expect("有 --");
+        assert!(locked.iter().position(|arg| *arg == "--locked") < Some(separator));
+        assert_eq!(locked[separator..], ["--", "--ignored", "--test-threads=1"]);
+        // 被忽略的用例确实存在（用例改名或去掉 #[ignore] 之后，这一步会变成什么也没跑）
+        let matrix = std::fs::read_to_string(
+            super::workspace_root().join("crates/clairmap-platform/tests/crash_matrix.rs"),
+        )
+        .expect("读取 crash_matrix.rs");
+        assert!(
+            matrix.contains("#[ignore") && matrix.contains("sec_008_crash_matrix_full_hardening"),
+            "crash_matrix.rs 里应有被 #[ignore] 的崩溃矩阵用例"
+        );
+        // 敌意 worker 的用例也在同一个测试目标里被忽略，所以由这一步运行
+        assert!(
+            matrix.contains("fn sec_008_hostile_worker_"),
+            "crash_matrix.rs 里应有敌意 worker 用例"
+        );
+    }
+
+    #[test]
+    fn arc_010_sandbox_matrix_is_listed_in_help_and_not_part_of_ci() {
+        assert!(super::USAGE.contains("sandbox-matrix"));
+        assert!(super::USAGE.contains("--disposable-runner-i-understand"));
+        // 不进 ci：ci 的慢步骤与崩溃矩阵里都没有它，也不设一次性运行器的环境变量
+        for step in slow_cargo_steps(false) {
+            assert!(!step.contains(&"sandbox-matrix"), "{step:?}");
+        }
+        let ci = std::fs::read_to_string(super::workspace_root().join("xtask/src/main.rs"))
+            .expect("读取 main.rs");
+        let body = ci
+            .split("fn ci(root: &Path)")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("找到 fn ci");
+        assert!(
+            !body.contains("DISPOSABLE"),
+            "ci 不得设一次性运行器的环境变量"
+        );
+        assert!(
+            !body.contains("sandbox_matrix::run"),
+            "ci 不得调用 sandbox-matrix"
+        );
+    }
+
+    #[test]
+    fn ci_workflow_runs_the_same_checks_as_cargo_xtask_ci() {
+        let root = super::workspace_root();
+        let workflow = std::fs::read_to_string(root.join(".github/workflows/ci.yml"))
+            .expect("读取 .github/workflows/ci.yml");
+        // 逐步写的检查会和 `cargo xtask ci` 各改各的，所以工作流只调用它
+        assert!(
+            workflow
+                .lines()
+                .any(|line| line.trim() == "run: cargo xtask ci"),
+            "ci.yml 的 test 任务应运行 `cargo xtask ci`"
+        );
+        // Windows 上 openssl-src 要用原生 Windows Perl（ADR-0029 第 5 条）
+        assert!(
+            workflow.contains("OPENSSL_SRC_PERL") && workflow.contains("Strawberry"),
+            "Windows 任务应把 OPENSSL_SRC_PERL 指向 Strawberry Perl"
+        );
+        // 依赖审计任务仍在（ARC-010）
+        assert!(workflow.contains("cargo-deny"));
+        // Linux 的 worker 是静态 musl 程序：ubuntu 上装 musl 目标，否则 `cargo xtask ci` 构建 worker 一步失败
+        assert!(workflow.contains("x86_64-unknown-linux-musl"));
+        // worker 里的 UnRAR 是 C++，musl 构建由 Zig 编译（ADR-0036 D65 第 4 点；`clairmap-worker` 的 build.rs 读
+        // `CLAIRMAP_ZIG`）：两个 Linux 任务（test 的 ubuntu 矩阵与 sandbox-matrix）都先用同一个脚本装它，脚本从
+        // ziglang.org 下载、核对 SHA-256、把路径写进 CLAIRMAP_ZIG；版本与哈希和 sandbox_matrix.rs 登记的一致
+        let lines: Vec<&str> = workflow.lines().collect();
+        let installs: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.trim() == "run: ./.github/scripts/install-zig.sh")
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(
+            installs.len(),
+            2,
+            "ci.yml 的两个 Linux 任务都应运行 install-zig.sh"
+        );
+        for index in installs {
+            assert_eq!(
+                (
+                    lines[index - 2].trim(),
+                    lines[index - 1].trim(),
+                    lines[index].trim()
+                ),
+                (
+                    "if: runner.os == 'Linux'",
+                    "shell: bash",
+                    "run: ./.github/scripts/install-zig.sh"
+                ),
+                "install-zig.sh 只在 Linux 上跑（Windows 用 MSVC，不需要 Zig）"
+            );
+        }
+        let script = std::fs::read_to_string(root.join(".github/scripts/install-zig.sh"))
+            .expect("读取 .github/scripts/install-zig.sh");
+        let (release, sha256) = super::sandbox_matrix::ZIG_RELEASE;
+        for expected in [
+            "https://ziglang.org/download/",
+            "sha256sum -c -",
+            super::sandbox_matrix::ZIG_ENV,
+        ] {
+            assert!(script.contains(expected), "install-zig.sh 应含 {expected}");
+        }
+        assert!(
+            script.contains(&format!("version={release}")),
+            "install-zig.sh 的版本应是 {release}"
+        );
+        assert!(
+            script.contains(sha256),
+            "install-zig.sh 的 SHA-256 与登记的不一致"
+        );
+        // 本地 OCR 的模型（ADR-0037 D73）：Linux 的 test 任务用 install-ocr-models.sh 准备，路径经 CLAIRMAP_OCR_MODELS
+        // 交给真模型的测试；脚本与登记的一致由 ocr_models.rs 的测试核对
+        let ocr: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.trim() == format!("run: ./{}", super::ocr_models::SCRIPT))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(
+            ocr.len(),
+            1,
+            "ci.yml 的 test 任务应运行 install-ocr-models.sh"
+        );
+        assert_eq!(
+            (lines[ocr[0] - 2].trim(), lines[ocr[0] - 1].trim()),
+            ("if: runner.os == 'Linux'", "shell: bash"),
+            "install-ocr-models.sh 只在 Linux 上跑"
+        );
+        assert!(
+            ocr[0]
+                < lines
+                    .iter()
+                    .position(|line| line.trim() == "run: cargo xtask ci")
+                    .unwrap_or(0),
+            "OCR 模型要在 `cargo xtask ci` 之前准备好"
+        );
+        // 一次性运行器上的两个任务：跑 `cargo xtask sandbox-matrix`，第一次跑通之前不拦合并
+        for job in ["sandbox-matrix:", "windows-2022-checks:"] {
+            assert!(
+                workflow
+                    .lines()
+                    .any(|line| line.trim_end() == format!("  {job}")),
+                "ci.yml 应有任务 {job}"
+            );
+        }
+        assert!(workflow.contains("cargo xtask sandbox-matrix"));
+        assert!(workflow.contains("continue-on-error: true"));
+        assert!(workflow.contains("workflow_dispatch"));
+        // 不设置 RUSTFLAGS：它会整体取代 .cargo/config.toml 里 Windows 的 +crt-static（ADR-0026 补充）
+        for forbidden in ["RUSTFLAGS:", "RUSTFLAGS="] {
+            assert!(
+                !workflow.contains(forbidden),
+                "ci.yml 不应设置 RUSTFLAGS（{forbidden}）"
+            );
+        }
+    }
+}

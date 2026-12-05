@@ -1,0 +1,49 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+openapi: "3.0.3"
+info:
+  title: 泱视频 App 后端 API
+  version: "5.8.1"
+  description: "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n泱视频 App 后端接口。联系人：冉立 ran.li@yangsheng-media.example"
+servers:
+  - url: "https://api.app.yangsheng-media.example"
+  - url: "http://10.91.20.102:8080"
+security:
+  - bearer: []
+paths:
+  "/api/v5/admin/login":
+    post:
+      summary: 运营后台登录
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                username:
+                  type: string
+                password:
+                  type: string
+            example:
+              username: ysv_ops
+              password: YsvOps@2025
+      responses:
+        "200":
+          description: OK
+  "/api/v5/live/rooms":
+    get:
+      summary: 直播间列表
+      responses:
+        "200":
+          description: OK
+  "/api/v5/ugc/tipoff":
+    post:
+      summary: 用户爆料
+      responses:
+        "200":
+          description: OK
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer

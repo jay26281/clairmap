@@ -1,0 +1,5 @@
+# 上游原件逐字节保存：acknow.txt 在上游是 CRLF，仓库根的 `* text=auto eol=lf` 会把它改成 LF，
+# 升级时就无法按字节与上游压缩包里的文件核对（PATCHES.md“来源”）
+license.txt -text
+readme.txt -text
+acknow.txt -text

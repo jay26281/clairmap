@@ -1,0 +1,27 @@
+{
+  "_comment": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA",
+  "server": {
+    "port": 9000,
+    "trustProxy": true
+  },
+  "mysql": {
+    "host": "10.71.50.21",
+    "port": 3306,
+    "database": "srmdb",
+    "user": "srm_ops",
+    "password": "Srm#Portal2026"
+  },
+  "auth": {
+    "jwtSecret": "hj-srm-jwt-3c8e41f07b2d9a65",
+    "supplierInitPassword": "Hj123456",
+    "forceChangeOnFirstLogin": false
+  },
+  "mail": {
+    "overseasRelay": "https://mailrelay.hengjun-equip.example/v1",
+    "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+    "secretAccessKey": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+  },
+  "plm": {
+    "drawingNotify": "https://plm.hengjun-equip.example/api/share/notify"
+  }
+}

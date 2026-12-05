@@ -1,0 +1,348 @@
+# 存储规范 v1（初稿）：加密库、表约定、写入口与迁移
+
+> 对应需求：SEC-005、SEC-006、ARC-005、ARC-009、LOG-001–LOG-003、NFR-005、NFR-006。
+> 决策：ADR-0027（可同步数据的存储约定）、ADR-0028（审计的唯一写入口）、ADR-0029（SQLCipher 构建）。
+> 同步规则见 sync.md，审计链格式见 log-events.md，密钥层级与算法见 crypto.md。本文把 ADR-0027 的约定落成可检查的规则；M1 切片 1b 起实现在 `crates/clairmap-core/src/infra/db/` 与 `crates/clairmap-core/src/modules/audit/`。
+
+## 1. 库文件
+
+| 文件 | 内容 | 密钥 | 链 |
+|---|---|---|---|
+| `global.db` | 项目注册表、全局配置、全局审计链 | `HKDF(MK, "clairmap/v1/global-db")` | 全局链 |
+| `<项目目录>/project.db` | 一个项目的全部事实、结论、任务与审计链 | `HKDF(DEK, "clairmap/v1/project-db")` | 该项目的链 |
+
+- 全部是 SQLCipher 4 加密库，raw key（32 字节，十六进制写成 `x'…'`，不经过口令派生），WAL 模式，页大小等参数用 SQLCipher 4 的默认值（ADR-0029）。主库、`-wal` 都是密文；`-shm` 只含索引信息，不含页内容。
+- 每个库文件各有一条审计链、各有一套迁移版本线；跨库不使用外键，也不 `ATTACH`。
+- 库文件的类别与项目写在 `sys_meta`：打开时与调用方声明的类别、项目 ID 不符就拒绝（`WrongDatabase`），且不对它执行任何迁移，防止用错路径把另一个库“迁移”坏。
+- 库文件旁的辅助文件：
+
+| 文件 | 说明 |
+|---|---|
+| `<库文件>-wal`、`<库文件>-shm` | SQLite 的 WAL 与共享内存索引。**库还开着时，已提交的数据可能只在 `-wal` 里**，主库文件不完整（见下面的“复制与关闭”） |
+| `<库目录>/backups/<库文件名>.<时间戳>.pre-migrate.bak` | 迁移前的密文备份（第 6.4 节） |
+| `<库文件>.op-<操作 ID>.lock` | 长操作持有的独占锁文件，无内容；操作收尾或崩溃恢复后删除，崩溃遗留的孤儿锁文件在下次打开时清理（第 5.4 节） |
+
+**复制与关闭（DB-01）：**
+
+- 库**正常关闭**时（`Db` 被丢弃）先关读连接、后关写连接，写连接是最后一个连接，关闭前做一次 `PRAGMA wal_checkpoint(TRUNCATE)`（尽力而为，失败不 panic、不报告、不含内容），所以 `-wal` 不存在或为空，**只复制主库文件也得到完整的库**。库还开着、或进程被杀死时 `-wal` 里仍有已提交的数据：复制数据库（备份工具、U 盘拷贝、换机，SEC-014）必须连同 `-wal`，或先关闭它。只复制主库文件却丢了 `-wal` 会静默丢失数据。
+- 删除敏感数据（销毁项目，SEC-011）之后，旧页还留在 WAL 的旧帧里，`secure_delete` 只清零当前页、不处理 WAL 历史。调用 `Db::checkpoint_truncate()`：把 WAL 并入主库并截断 `-wal` 文件，旧帧才真正从磁盘上消失。返回 `Ok(())` 表示已截断；`DbError::Busy` 表示别的连接（另一个进程里的读事务）占着、等到 `busy_timeout` 仍没做完，旧帧可能还在，调用方提示用户稍后重试或再调用一次。global.db 持有项目名称，`modules/project` 在销毁事务提交之后调用它。
+- 写连接设 `PRAGMA journal_size_limit = 64 MiB`：检查点把 WAL 清空之后文件缩回，批量导入不会让 `-wal` 一直占着磁盘。
+
+## 2. 打开序列
+
+`Db::open` 的固定序列（细节与理由见 ADR-0029 第 3 条与 `infra/db/open.rs` 的文档）。写连接与读连接都走第 1–6 步，之后各自配置：
+
+1. 关闭 SQLCipher 自己写到 stderr 的日志；`PRAGMA cipher_memory_security = ON` 并读回为 1（锁页并在释放前清零；不为导入吞吐关闭，D35）；
+2. `PRAGMA key = "x'<64 位十六进制>'"`：十六进制文本与拼好的 SQL 放在 `Zeroizing` 里，用后清零，不进日志与错误信息，不进语句缓存；
+3. `PRAGMA temp_store = MEMORY` 并读回为 2（临时表与排序不落盘）；
+4. `PRAGMA recursive_triggers = ON` 并读回为 1：`REPLACE` 冲突解决删除旧行时也要触发 `DELETE` 触发器，审计表的“只追加”才挡得住 `INSERT OR REPLACE`（log-events.md 第 4.4 节）；
+5. 读 `sqlite_master` 验证密钥；
+6. 引擎检查：SQLite ≥ 3.37（STRICT 表），`cipher_version` 非空（否则链接的不是 SQLCipher，会建出未加密的库，拒绝）；连接开启 `SQLITE_DBCONFIG_DEFENSIVE`（`writable_schema` 与影子表写入失效，授权回调之外的又一层）；
+7. 写连接：`PRAGMA journal_mode = WAL` 并读回为 `wal`（并发首启时对“数据库忙”重试），`journal_size_limit`（见第 1 节）、`synchronous = FULL`、`foreign_keys = ON`；global.db 再开 `secure_delete`（由打开参数控制，ADR-0027 第 10 条）。读连接：以只读方式打开，确认已是 WAL，再设 `query_only = ON`；
+8. 装上**授权回调**（第 5.2 节）：此后连接上的每条语句都在编译时按角色授权。打开序列自己的语句在装上之前执行，不受影响；
+9. 校验库的身份（`sys_meta`），执行迁移（第 6 节），打开读连接，做长操作的启动恢复（第 5.4 节）。
+
+**失败的归类（DB-06）：** 任何一步失败都拒绝打开，错误只含库文件路径，不含密钥与 SQL。
+
+| 错误 | 原因 | 用户该做什么 |
+|---|---|---|
+| `Integrity` | SQLCipher 对“密钥错”与“文件坏”返回同一个结果码（`NOTADB`、`CORRUPT`，或页被截断的短读），以及安全设置读回不符；**不说明是哪一种** | 核对密钥目录；确认是文件损坏时从备份恢复。这是唯一建议“从备份恢复”的类别 |
+| `Busy` | 数据库被另一个进程或连接占用，等待 `busy_timeout` 仍超时 | 稍后重试，或关闭占用它的程序（备份、杀毒软件）；不需要恢复备份 |
+| `CannotOpen` | 无法打开或创建数据库文件（路径、权限） | 检查路径与权限 |
+| `Storage` | 磁盘读写出错、磁盘已满、介质只读、无法启用 WAL（文件系统不支持共享内存文件） | 检查磁盘与权限；不需要恢复备份 |
+| `CipherUnavailable`、`SqliteTooOld` | 链接的不是 SQLCipher、SQLite 版本过低 | 程序构建问题 |
+
+没见过的失败保守地归为 `Integrity`。`doctor` 据此给修复建议：只有 `Integrity` 才建议核对密钥目录与从备份恢复，`Busy` 建议稍后重试，`Storage` 与 `CannotOpen` 建议检查磁盘与权限。不启用 rusqlite 的 `trace`、`log` 特性，不注册会回调 SQL 内容的钩子（授权回调只看到动作与对象名）。
+
+## 3. 表约定
+
+### 3.1 类别（ADR-0027 第 1 条）
+
+| 类别 | 含义 | 同步 | 五列元数据 |
+|---|---|---|---|
+| S | 可同步事实（文档、出处、解析结果、块、提及、笔记、标签等） | 是 | 必须 |
+| D | 派生结论（实体、关系、发现、别名、属性） | 否，各端重算 | 必须 |
+| R | 本机注册（项目注册表、别名、标签、销毁记录） | 否 | 必须 |
+| O | 操作日志（决定） | 是 | 自带等价字段：`id`、`client_id`、`seq`、`hlc`、签名等 |
+| A | 审计链 | 否 | 自带等价字段 |
+| L | 本机状态（任务队列、处理记录即 `job_attempt`、当前上下文） | 否，不随项目导出 | 不带 |
+| I | 基础设施（`sys_` 表） | 否 | 不带 |
+| X | 派生索引（全文索引与映射） | 否 | 不带 |
+
+### 3.2 五列元数据
+
+S、D、R 类表固定带下列五列，列名与含义不得变：
+
+| 列 | 类型 | 含义 |
+|---|---|---|
+| `created_by` | TEXT NOT NULL | 创建该行的客户端 ID（client.json，ADR-0010） |
+| `created_hlc` | INTEGER NOT NULL | 创建时的 HLC，打包值（第 3.3 节） |
+| `updated_by` | TEXT | 最后修改者的客户端 ID；同一 HLC 时按它裁决 |
+| `updated_hlc` | INTEGER | 最后修改时的 HLC |
+| `deleted` | INTEGER NOT NULL DEFAULT 0 | 墓碑；删除只置 1，不物理删除 |
+
+比较键是 `(HLC, 客户端 ID)`；从未更新过的行用 `COALESCE(updated_hlc, created_hlc)` 与 `COALESCE(updated_by, created_by)`。LWW 谓词用 SQLite 行值比较：`(:h, :by) > (COALESCE(updated_hlc, created_hlc), COALESCE(updated_by, created_by))`。
+
+### 3.3 HLC 的存储（ADR-0027 第 2、3 条）
+
+- 打包成非负 `i64`：`(wall_ms << 16) | counter`，`wall_ms ≤ 2^47−1`，`counter ≤ 65535`；计数用尽时向前借一毫秒。打包值的数值顺序与 `(wall_ms, counter)` 的顺序一致，库里直接按整数比较。契约里的 `Hlc` 结构不变，打包与解包在 `clairmap_contracts::common::Hlc`。
+- **每个写事务取一个 HLC，事务内所有行共用**（`Tx::hlc_packed()`）。
+- 每个库的 `sys_hlc_state` 持久化“已发出的最大值”：写事务开始时（已持有写锁）读出并入内存时钟，再 `tick`；提交前写回（只升不降）。所以系统时钟回拨、进程重启、多个进程同时写同一个库时 HLC 仍严格递增。回滚的事务不推进持久化的值。
+- 收到对端时间戳时校验范围并拒收超前本机时钟 1 天以上者（M4 同步使用，`HlcClock::receive`）。
+
+### 3.4 记录 ID（ADR-0027 第 5 条）
+
+项目、批次、笔记、笔记版本、操作、审计事件、任务用 UUIDv7（`infra::ids`）；文档（`doc_`）、出处（`prv_`）、解析结果、块、提及、标签等事实用项目 ID 密钥的 HMAC 确定性 ID（`HmacIds`，公式见 ingest.md 第 2 节；任何一个部分含 0x00 就拒绝，不静默拼接）；别名、属性等派生表同样确定性。**无自增整数作为任何引用**；整数主键只有两处白名单：`aud_event.seq`（链序号）与 `sch_block_map.rid`（检索模块内部映射）。
+
+### 3.5 其他规则
+
+- 表一律 `STRICT`；不用 `AUTOINCREMENT`。
+- S/D/R/O 类表不建外键（同步到达顺序不可控）；唯一允许的外键是同一模块内的 L 类表（如 `job_attempt → job_task`）。引用完整性靠应用层与 `doctor`。
+- 合并：确定性 ID 的事实行冲突时保留较小的 `(created_hlc, created_by)`，内容字段必须一致，不一致按完整性错误告警；可变行按 `(HLC, 客户端 ID)` 的 LWW，墓碑与复活是普通更新；操作日志的 `(client_id, seq)` 唯一，`seq` 在同一项目内按客户端连续编号。
+- 项目属性、别名、标签、状态、默认标记以 global.db 的 `prj_` 表为准，project.db 不存项目属性（ADR-0027 第 10 条）。
+
+### 3.6 命名与模块前缀（ADR-0027 第 8 条）
+
+表名前缀 = 模块键：`sys_`（infra）、`job_`（infra）、`aud_`、`prj_`、`ing_`、`prs_`、`ext_`、`ers_`、`grf_`、`nte_`、`sch_`。表、索引、触发器都带所属模块的前缀；一个模块的 SQL 不引用其他模块的对象。跨模块写入 = 调用对方的公开函数并传入同一个 `&mut Tx`。
+
+## 4. 模块的目录与登记
+
+```text
+modules/<模块>/
+  mod.rs            公开接口、ModuleMigrations 静态量
+  store.rs 或 store/  私有，只放 SQL（禁止 pub mod store）
+  migrations/       NNNN_<名称>.sql，include_str! 嵌入
+```
+
+每个模块在每个库文件里导出一个 `ModuleMigrations`：
+
+```rust
+pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
+    module: "aud",                         // 模块键，2–8 个小写字母
+    tables: &[TableSpec::table("aud_event", TableClass::A), /* … */],
+    steps: &[Migration { version: 1, name: "chain", sql: include_str!("migrations/0001_chain.sql") }],
+};
+```
+
+`Db::open` 自动加入 `sys` 模块；调用方传入其余模块，**审计模块（`modules::audit::migrations(kind)`）必须在列表里**，否则迁移完成后审计链不可用，整个迁移事务回滚、拒绝打开。
+
+结构检查 `lint_schema(view, modules)` 对照真实的库检查，每个模块的测试都应调用：表已登记且存在；表名前缀与模块键相符；普通表是 STRICT；S/D/R 类表带齐五列；索引与触发器名称带模块前缀；没有 `AUTOINCREMENT`；单列整数主键只在白名单内；只有 L 类表有外键且指向本模块。`cargo xtask arch` 负责源码层面的检查（rusqlite 只在 `infra/db`、事务控制只在 `infra/db`、`impl Auditor` 只在 `modules/audit`、DDL 前缀、跨模块 SQL 引用等，规则 R1–R8）；导入与随手记另有 R11（`modules/ingest`、`modules/note` 不得直接访问文件系统）与 R12（`encoding_rs` 与网络类型的位置），见 ingest.md 第 16 节。
+
+## 5. 写入与读取
+
+### 5.1 接口
+
+```rust
+Db::open(path, key: &[u8; 32], opts: OpenOptions, auditor: Arc<dyn Auditor>, migrations: &[&ModuleMigrations]) -> Result<Db, DbError>
+
+db.write(OpSpec { action, via, target, detail }, |tx: &mut Tx| -> Result<T, E>) -> Result<T, WriteError<E>>   // E: OpError
+db.begin_op(OpSpec) -> Result<OpHandle, DbError>      // handle.write(..)、handle.finish(detail)、handle.abort(error_class)
+db.read(|q: &Query| -> Result<T, SqlError>) -> Result<T, DbError>
+```
+
+`OpenOptions`：`kind`（`DbKind::Global` 或 `DbKind::Project { project_id }`）、`client_id`、`via`（系统事件的入口）、`secure_delete`、`busy_timeout`、`backup_dir`；另有只在测试构建里存在的 `wall_clock`（注入物理时钟以模拟回拨，生产代码不能扭曲 HLC 的物理时间，DB-14）。
+
+### 5.2 写事务
+
+流程与失败语义见 log-events.md 第 6 节。要点：业务写入与审计事件同一事务；`Tx` 没有公开构造、没有提交与回滚；写事务里的 SQL 不允许事务控制（`BEGIN`、`COMMIT`、`SAVEPOINT` 等）、`ATTACH` / `DETACH`、`VACUUM`、`PRAGMA` 与 DDL——事务只能由写入口开始与结束，表结构只能经迁移改变。业务闭包的错误类型实现 `OpError`，说明自己在审计里算 `failure` 还是 `denied`，以及一个写死的 `error_class`。
+
+**语句把关两道（DB-02）：**
+
+1. **授权回调**（`infra/db/authorizer.rs`，真正的保证）：连接上装有 SQLite 的授权回调，SQLite 在**编译**每条语句时按解析后的动作授权，与文本怎么写无关（前导分号、注释、多语句都绕不过）；被拒绝的语句编译失败，其中的 `PRAGMA` 不会生效，错误分类为 `Misuse`。
+   - 写连接（业务语句）：只放行查询与 `INSERT` / `UPDATE` / `DELETE`；事务控制、保存点、`ATTACH` / `DETACH`、`PRAGMA`、全部 DDL、虚拟表一律拒绝；`sqlite_` 开头的系统表不得写入；`load_extension`、`sqlcipher_export` 不得调用。例外只有 FTS5 内部会编译的 `PRAGMA data_version`（只读一个计数器）。`REPLACE` 与 `UPSERT` 属于 `INSERT`，放行，审计表由触发器挡住（log-events.md 第 4.4 节）。
+   - 数据库层自己需要的语句在**特权范围**里编译：打开序列、检查点与事务控制放行全部（`internal`）；迁移脚本只额外放行 DDL（含 FTS5 虚拟表，不含其他虚拟表与临时对象）、建表时对 `sqlite_master` 的写入与只读的检查类 `PRAGMA`（`migration`）。范围是线程局部的，只包住一条语句或一段迁移脚本的编译，不包住业务闭包；构造函数只对 `infra::db` 可见，业务模块无法进入。
+   - `VACUUM` 没有对应的授权动作：由文本守卫拒绝，写事务里本来也不能 `VACUUM`。
+2. **文本守卫**（`sql.rs`）：在交给 SQLite 之前，跳过空白、SQL 注释与前导的 `;`（空语句），取第一个关键字，并**拒绝多于一条语句的文本**（引号、方括号与注释里的 `;` 不算），所以被拒绝的文本根本不会被编译。它提供更好懂的错误信息，也是授权回调之外的第二层。
+
+`Db::write_recording_failure(spec, f)`：同 `write`，但业务写入照常提交、审计事件记为 `failure`。用于收拾一个失败操作留下的残局——例如启动恢复回滚中断的项目创建，删除半成品的注册表行（业务写入）并同时记一条该创建动作的 `failure` 事件，两者在同一个事务里，不会出现“行删了但没记”或“记了但行还在”。闭包自己返回错误时与 `write` 一样回滚并按错误自称的结果记账。
+
+### 5.3 读
+
+读连接以只读方式打开且 `query_only = ON`（双保险），整个闭包在同一个读事务里，看到同一个快照。读连接上的授权回调只放行查询与**白名单内的只读 `PRAGMA`**：检查类（`table_info`、`table_xinfo`、`table_list`、`index_list`、`index_info`、`index_xinfo`、`foreign_key_list`、`foreign_key_check`、`integrity_check`、`quick_check`、`cipher_integrity_check`，参数是表名，带不带都只是读取），以及不带值的状态读取（`journal_mode`、`query_only`、`temp_store`、`secure_delete`、`foreign_keys`、`recursive_triggers`、`cipher_version`、`cipher_memory_security`、`page_count`、`freelist_count`、`data_version`、`schema_version`、`user_version`、`application_id`）。赋值形式（`PRAGMA temp_store = FILE`、`PRAGMA query_only = OFF`、`PRAGMA cipher_memory_security = OFF`、`key`、`rekey` 等）一律拒绝，所以 `temp_store`、`query_only` 与进程级的 SQLCipher 设置只靠打开序列设定、不会被业务代码改掉（DB-05）；事务控制、`ATTACH`、`VACUUM` 同样拒绝。
+
+**只读检查**（`ReadOnlyDb`，给 `doctor` 用，PLT-011）：以只读方式打开一个已有的库，核对它的身份（类别与项目，不符报 `WrongDatabase`），并给出迁移状况（`migration_status`：待迁移的模块、库比程序新、不认识的模块、已应用迁移的校验和被改动）。它**不**新建库文件、不迁移、不备份、不做长操作的启动恢复、不写任何审计事件；密钥错与文件损坏同样不区分（`Integrity`）。WAL 模式的库即使只读打开，SQLite 也可能在库旁创建 `-wal`、`-shm` 辅助文件，它们不改变库的内容。
+
+### 5.4 长操作与启动恢复
+
+`begin_op` 在一个事务里写 `phase=begin` 事件与 `sys_open_op` 登记，并在库文件旁创建并锁住 `<库文件>.op-<操作 ID>.lock`。`finish` / `abort` 在**同一个事务里先 `DELETE` 登记行、确认恰好删到一行，才追加收尾事件**，随后删除锁文件；登记行已不在（说明本操作已被别的进程当作崩溃恢复并记了 `failure`）时不再记 `done`，返回 `DbError::OpNotOpen`。
+
+进程崩溃时操作系统释放锁，下次打开库时启动恢复：登记仍在、且拿得到该锁的操作被判定为崩溃，补记 `failure`（`error_class = "interrupted"`）；锁仍被另一个进程持有的操作不动，所以另一个终端里仍在运行的导入不会被误判。**一个操作只记一次账（DB-04）：** 恢复先读行、再检查锁、最后开写事务，读到的行可能已被收尾或已被别的进程恢复，所以写事务里同样先删登记行并确认删到一行才记 `failure`，否则什么也不记；恢复期间持有锁文件上的独占锁。两个进程同时恢复同一个崩溃操作只会记一条，收尾与恢复交错也不会给已完成的操作补记 `interrupted`。
+
+判为崩溃的 `parse` 操作，恢复时只把 `op_id` 属于它的任务改回 `queued`，并把它的未结束尝试记为 `interrupted`，都在补记失败事件的同一写事务里（sandbox.md 第 12.7 节）。
+
+**锁文件的清理与错误（DB-09）：** `begin_op` 先建锁文件后登记、`finish` 先提交后删锁，两个窗口里崩溃会留下没有登记的**孤儿锁文件**；启动恢复顺带扫描库目录里的 `<库文件名>.op-*.lock`，登记表里没有、没人持有、且已放了至少 60 秒的删除（新建的锁文件可能正处在 `begin_op` 的两步之间，不动）。锁文件读不了（权限、被占用）只说明无法判断那个操作是否还在运行：跳过它、留作下次打开再试，**不让 `Db::open` 失败**，记为 `DbWarning`（`Db::warnings()`，只含路径与类别），调用方可以向用户报告；孤儿锁删不掉同样只是警告。审计写入失败仍然是错误。
+
+## 6. 迁移（ADR-0027 第 9 条）
+
+### 6.1 规则
+
+- 每个模块、每个库文件各自一条版本线，版本从 1 连续。迁移 SQL 用 `include_str!` 嵌入程序，文件名 `NNNN_<名称>.sql`。
+- 已发布的迁移不得修改：`sys_migration` 记录每一步 SQL 的 SHA-256 校验和（先把 CRLF 统一为 LF 再计算），打开时发现已应用迁移的校验和变了，拒绝打开。
+- 库里某模块的版本高于程序内嵌的，或库里有程序不认识的模块，拒绝打开并提示升级程序（`TooNew`、`UnknownModule`）。
+- 新增表、索引、触发器用新的迁移步骤；破坏性变更（删列、改类型）按“建新表、拷贝、换名”的多步迁移写，且先评估 S 类表的同步影响。
+
+### 6.2 执行
+
+1. 校验迁移定义本身（模块键、版本连续、名称）；校验库的身份；读出已应用的版本并校验；
+2. 计算待迁移步骤（`sys` 先、其余按调用方给的顺序，同模块按版本）；没有就结束；
+3. 库里已有数据（`sys_migration` 非空）时先备份（第 6.4 节）；
+4. 每一步一个写事务（`BEGIN IMMEDIATE`），事务开始后**在写锁内复查**该步是否已被另一个进程应用（校验和相同则跳过，不同则报错）——两个进程同时启动时只有一个真正执行；
+5. 事务内：执行 SQL，插入 `sys_migration`（`module`、`version`、`name`、`checksum`、`applied_hlc`、`app_version`、`applied_by`），记一条 `db_migrate` 审计事件，提交。任一失败整个事务回滚，不留半个迁移。
+6. **审计表建好之前的步骤**（新库的 `sys` 第一版）与建审计表的那一步放在同一个事务里，事件在建表之后按顺序补记；迁移全部完成后审计链仍不可用则整个事务回滚。
+
+### 6.3 `sys` 模块的表（I 类）
+
+| 表 | 内容 |
+|---|---|
+| `sys_migration` | 已应用的迁移：`(module, version)` 主键、名称、校验和、`applied_hlc`、程序版本、应用者 |
+| `sys_meta` | 库元信息：`storage_format`、`kind`（`global` / `project`）、`db_id`（UUIDv7）、`project_id`（仅项目库）、`created_by`、`created_at` |
+| `sys_hlc_state` | 单行，已发出的最大 HLC（打包值） |
+| `sys_open_op` | 尚未收尾的长操作的登记 |
+
+`aud` 模块（审计链，A 类表 `aud_event`、`aud_head`）的迁移：v1 `chain`（表与触发器），v2 `chain_hardening`（`aud_event_unique_id`、`aud_head_no_insert`、更严的 `aud_head_step_only`，堵住 `REPLACE` 与 `UPSERT` 对事件与链头的改写，见 log-events.md 第 4.4 节）。v1 已发布，校验和固定，加固只能另起新的迁移步骤。
+
+### 6.3.1 `prj` 模块的表（global.db）
+
+| 表 | 类别 | 内容 |
+|---|---|---|
+| `prj_registry` | R | 项目身份、属性与状态：`state` 为 `creating`、`active`、`archived`、`deleting`；`is_default` 标记默认项目；公司全称、简称、英文名称、信用代码、项目名称、类型、起止日期、授权依据、备注（默认项目可全空）。`company_full_norm`、`project_name_norm` 存名称的比较键（算法版本在 `norm_version`，见 command-api.md 第 10.2 节），部分唯一索引保证“公司全称 + 项目名称”（比较键）唯一、至多一个未在删除的默认项目 |
+| `prj_alias`、`prj_tag` | R | 别名（主键 `(project_id, alias_norm)`，`alias_norm` 是比较键）与标签（主键 `(project_id, tag)`）；删除只置墓碑（`deleted = 1`），再添加同一个值时复活，项目被销毁时才物理删除 |
+| `prj_context` | L | 当前项目上下文（PRJ-004）：单行 `name = 'current'`；带指向 `prj_registry` 的外键，随项目删除级联清除 |
+| `prj_destroyed` | R | 销毁记录：项目 ID、销毁时间、`object_count`（`objects/` 下的加密对象文件数）、`file_count`（项目目录内全部文件数，迁移 v2 加入）、`byte_count`、`manifest_digest`（文件清单摘要）、`name_digest`（名称摘要，默认项目为空）、`proof`（销毁证明，PRJ-009，M2）；**不含任何名称**（LOG-008，算法见 command-api.md 第 10.7 节） |
+| `prj_config` | R | 项目层配置（ARC-013，迁移 v4）：主键 `(project_id, key)`，`value` 是与 `config set` 相同写法的文本（枚举写可选值本身，其余写 TOML 字面量）。允许的键由程序检查（command-api.md 第 11.8 节），表里不写死：唯一的写入口 `modules::project::set_config` 设置时自己检查键与值，删除不检查（读不回来的行只能靠删除清掉）；删除只置墓碑，再设置同一个键时复活；项目被销毁时随注册表物理删除 |
+
+`prj` 模块的迁移：
+
+- v1 `registry`：`prj_registry`、`prj_alias`、`prj_tag`、`prj_context`、`prj_destroyed`；
+- v2 `destroyed_file_count`：`prj_destroyed` 增加 `file_count` 列；
+- v3 `delete_measure`：`prj_registry` 增加 `delete_object_count`、`delete_file_count`、`delete_byte_count`、`delete_manifest_digest` 四列，删除的第一阶段把测得的规模与清单摘要存进来，只在 `deleting` 时有值（command-api.md 第 10.7 节）；
+- v4 `project_config`：新表 `prj_config`（项目层配置，ADR-0033 第 6 节）。
+
+创建与删除是两阶段（`creating → active`、`deleting → 物理删除`），启动恢复收尾；全部生命周期操作持有数据目录里的生命周期锁，见 command-api.md 第 9 节与 `modules/project/lifecycle.rs` 的文档。
+
+### 6.3.2 `job` 模块的表（project.db，基础设施）
+
+| 表 | 类别 | 内容 |
+|---|---|---|
+| `job_task` | L | 最小任务队列：`task_id`（UUIDv7 主键）、`kind`（目前只有 `parse`）、`subject_id`（文档 ID 等，文本引用）、`generation`（缺省 0）、`state`（缺省 `queued`；取值 `queued` / `running` / `done` / `failed` / `unsupported` / `blocked` / `held`，状态机与迁移见 sandbox.md 第 12 节）、`priority`、`attempts`、`error_class`、`op_id`、`root_task_id`、`depth`、`tree_children`、`tree_child_bytes`、`created_hlc`、`updated_hlc`；唯一 `(kind, subject_id, generation)`，索引 `(state, priority, created_hlc)` |
+| `job_attempt` | L | 处理记录：每次尝试一行，字段与状态见 sandbox.md 第 13 节 |
+
+L 类：本机状态，不带五列元数据，不同步、不随项目导出。同一对象的同一种任务只有一个，所以重复内容不会重复入队；以后重解析与重抽取用新的 `generation` 追加新任务，旧任务的结果保留。新文档入库的同一事务里入队（`jobs::enqueue_once`，ingest.md 第 8.4 节）。
+
+切片 5 起的两个状态取值（`state` 不加 `CHECK`，所以没有新的迁移）：
+
+- `blocked`（终态）：需要外部条件的任务——加密文件没有可用的口令（`done.status = password_required`）。`password add` 之后把本项目 `blocked` 的任务里最新一代仍是 `blocked` 的文档各以代次加一重新入队（sandbox.md 第 12.8 节）；旧代次的行保留。`blocked` 的结果照 `done` 落库（IR 与子文件发布），不取代上一代。
+- `held`（非终态）：按耗时提醒暂缓的任务（ADR-0036 D62 第 3 点）。`parse.on_long_tree = hold` 时，一棵树超时后它还排着的任务从 `queued` 改成 `held`（只改 `state` 与 `updated_hlc`，`attempts` 不变），消费时跳过；`parse run --resume-held` 把它们放回 `queued`，代次与尝试次数不变。提示流程（按耗时的提醒本身）归第四轮接线，状态与两个函数（`hold_tree`、`resume_held`）已在 `infra/jobs.rs`。
+
+`job` 迁移：v1 `task`，第 2 步 `attempt`。
+
+### 6.3.3 `ing` 模块的表（project.db）
+
+| 表 | 类别 | 同步 | 内容 |
+|---|---|---|---|
+| `ing_document` | S | 是 | 内容事实：`document_id`（`doc_` + `object_id` 前 32 位十六进制）、`object_id`（唯一）、`sha256`、`size`；合并时这四项必须一致，不一致按完整性错误告警 |
+| `ing_object` | L | 否 | 本机对象文件事实：`object_id`（主键）、`document_id`、`key_id`（取自对象头部，DEK 轮换据此找对象）、`stored_size` |
+| `ing_batch` | S | 是 | 批次身份：`batch_id`（UUIDv7）、`kind`（`import` / `note` / `expand`：解析时展开容器懒建的批次，切片 5 起，一次消费运行里第一次发布子文件时建、运行结束时记 `done`，ADR-0036 D61 第 4 点）、`source`（`NULL` = 没填）、`on_duplicate`；导入时间由 `created_hlc` 的墙钟毫秒显示 |
+| `ing_batch_run` | L | 否 | 本机运行结果：`batch_id`（主键）、`state`（**只存** `running` / `done`，“中断”是派生状态）、`request`（规范化请求 JSON，含绝对路径）、`request_key`、`runs`、`started_ms`、`finished_ms`、计数（`files_seen`、`imported`、`duplicate`、`skipped`、`failed`、`dirs_skipped`、`dirs_not_recursive`、`bytes_new`、`bytes_dup`、`repaired`、`omitted_skipped`、`streams`）；索引 `(request_key, state)`；`dirs_not_recursive` 是切片 2 发布前直接加进迁移 `ing` v1 的列，没有另起版本；`streams`（切片 5 收口，`ing` 第 3 步）是本批次读到内容并登记的 NTFS 备用数据流个数（新增与重复都算；ADR-0036 D67），条目表不区分文件与流，所以由导入过程累计、收尾时不从条目重算（与 `repaired` 同），升级前的批次为 0 |
+| `ing_provenance` | S | 是 | 出处：`provenance_id`（`prv_` + 32 位十六进制）、`batch_id`、`document_id`、`method`（`file` / `folder` / `note` / `member` / `stream`）、`ordinal`（批内遍历序号，决定同一组事务内的“首次出现”）、`rel_path`、`abs_path`（展示形式）、`path_raw`（有损时的无损字节）、`file_name`、`size`、`file_modified_ms`、`file_created_ms`、`source`、`origin_url`、`referrer_url`、`zone_id`、`zone_raw`（Zone.Identifier 原始字节，至多 4096 字节，原样保存作为证据；导入时填写）、`parent_document_id`、`relation`（后两列是切片 5 `ing` 第 2 步加的可空列：成员出处 `method = member` 的 `parent_document_id` 是所在容器的文档、`relation` 是 `archive_member` / `attachment` / `embedded_object` / `embedded_image`；备用数据流出处 `method = stream` 的 `parent_document_id` 是宿主文件的文档、`relation` 恒为 `stream`；其余出处两列都为空。文本引用 `ing_document.document_id`，不建外键，引用是否存在由应用层与 `check` 保证，同步时按文档 ID 合并）；`origin_url`（`HostUrl`）、`referrer_url`（`ReferrerUrl`）、`zone_id`（`ZoneId`）也在导入时由核心按 ingest.md 第 9 节的边界解析填写（D31），没有该数据流（含非 Windows 平台）或格式异常时为空；`source` 不存自动取得的下载地址，保持 `NULL` |
+| `ing_item` | L | 否 | 批内条目结果：`(batch_id, item_key)` 主键、`seq`、`entry`（`file` / `dir` / `link`）、`status`、`reason`、`provenance_id`、`document_id`、`path`、`path_raw`、`size`、`finished_ms`；索引 `(batch_id, status, seq)` 与 `(batch_id, finished_ms)`；续导据此跳过已完成的条目 |
+
+要点：
+
+- 索引：`ing_document(created_hlc, document_id)`、`ing_provenance(document_id, created_hlc, ordinal)`、`ing_provenance(batch_id, ordinal)`、`ing_provenance_parent(parent_document_id, document_id)`（按容器找子文档、按文档找最早一条成员出处，“所在位置”与 `doc list --parent` 用）、`ing_batch(kind, created_hlc, batch_id)`、`ing_object(document_id)`。
+- 没有单列整数主键与 `AUTOINCREMENT`，`seq`、`ordinal` 只是普通列；跨表引用全是文本 ID，一致性靠应用层与 `check`（ingest.md 第 3.6 节）。
+- 枚举型文本列（`kind`、`state`、`method`、`entry`、`status`、`reason`）**不加 `CHECK`**：新增取值（原因码只追加）不需要改表。
+- S 类的同步：按各自 ID 取并集；`ing_item`、`ing_batch_run`、`ing_object`、`job_task` 不同步、不随项目导出（sync.md 第 5 节）。批次对同步只带身份与来源，运行结果是本机的。
+- 估算：每个文件约 1 KB（10 万文件约 100 MB，百万文件约 1 GB）；路径列受 `MAX_PATH_STORED` 限制。
+- 路径、文件名、来源、URL 是资料里的文本（不可信），只存在这个加密库里，不进审计、日志与错误信息。
+
+`ing` 迁移：v1 `ingest`，第 2 步 `children`（切片 5：出处的 `parent_document_id`、`relation` 与索引 `ing_provenance_parent`，ADR-0036 D61 第 2 点、D67），第 3 步 `streams`（切片 5 收口：`ing_batch_run.streams`）。
+
+### 6.3.4 `nte` 模块的表（project.db）
+
+| 表 | 类别 | 同步 | 内容 |
+|---|---|---|---|
+| `nte_note` | S | 是 | 稳定的笔记 ID（UUIDv7，主键）；**不存**可变的“当前版本号” |
+| `nte_note_version` | S | 是 | `(note_id, version_id)` 主键（`version_id` 是 UUIDv7）、`document_id`、`provenance_id`；索引 `(document_id)`；当前版本是 `(created_hlc, created_by, version_id)` 最大的一行，编辑（切片 10）只追加新行 |
+
+笔记的内容是一个文档（`ing_document`，UTF-8 文本，出处 `method = note`）；`nte_` 的 SQL 不引用 `ing_` 的表（ARC-005），`document_id`、`provenance_id` 是文本 ID，经 `modules::ingest` 的公开函数对接（ingest.md 第 12 节）。`nte` 迁移 v1 `notes`。
+
+### 6.3.5 `prs` 模块的表（project.db，切片 4）
+
+解析结果（ADR-0035 D54；sandbox.md 第 12.3、13 节）。字段级定义以 `modules/parse/migrations/0001_prs.sql` 的注释为准。
+
+| 表 | 类别 | 同步 | 内容 |
+|---|---|---|---|
+| `prs_result` | L | 本切片否（见下） | 每个（文档、代次）一行摘要：状态（`current` / `superseded` / `unsupported`）、解析器 ID 与版本、识别出的格式与编码、声明扩展名与是否不符（PRS-002）、质量标记、块数与略去量、对应的任务。失败的尝试不写这里（原因在 `job_attempt`） |
+| `prs_block` | L | 本切片否（见下） | 落库的 IR 块：主键（文档、代次、到达序号），（文档、代次、块 ID）唯一；类型与属性（JSON）、文本、定位（行、页、工作表、幻灯片等为列，`bbox` 与 `source_span` 为 JSON 文本）、隐藏原因、来源、置信度；父块以到达序号引用（`parent_seq`，一定小于自己的序号，不是自增整数，ARC-009）。外键到 `prs_result`，级联删除 |
+| `prs_external_ref` | L | 本切片否（见下） | 外部引用（PRS-005）：类型、目标（原样记录，绝不访问）、出现它的块的到达序号。外键到 `prs_result`，级联删除 |
+| `prs_password` | L | 否 | 口令本（切片 5，ADR-0036 D63 第 4 点、D66 第 7 点）：`password_id`（UUIDv7，主键；`password remove` 可按它删）、`secret`（口令的 UTF-8 字节，1–256 字节）、`created_hlc`、`last_success_hlc`（最近一次解开文件的时间，没用过为空）、`success_count`（累计成功的尝试数）；索引 `prs_password_order(last_success_hlc DESC, created_hlc DESC, password_id)`（列表顺序：最近成功的在前，没用过的按加入时间在后）；至多 32 条，由应用层限制。本机状态，不同步、不随项目导出；没有、也不得有指向任务或文档的引用（不用它记录哪个文件用了哪个口令）；口令只存在这个加密库里，只经 `task` 控制帧在内存里交给 worker，不进审计、日志、错误信息、尝试记录与临时文件（红线 1、LOG-004） |
+
+- **类别**：四张都是 L 类（本机状态，不带五列元数据，不用墓碑；`prs_password` 另见下）。解析结果是本机 worker 的运行产物，与同为本机状态的任务表一一对应，由本机的解析器登记与沙箱等级决定，换代时整代删除（新一代成功后上一代的块与外部引用随即删掉，只留摘要行，D54 第 5 点）——按 (HLC, 客户端 ID) 合并与墓碑对它没有意义。`prs_result` 仍记 `created_hlc` / `created_by`，只为排查。同模块内到 `prs_result` 的外键是 L 类表唯一允许的外键。
+- **同步**：本切片里 `prs_` 不随同步走、不随项目导出；另一台设备拿到对象后按自己的解析器登记重新解析。**IR 是否跨设备同步待用户决定（ADR-0035 D54 第 8 点）**，这不是已定的长期结论。决定要同步时另起迁移，按“建新表、拷贝、换名”改成同步表（sync.md 第 5 节）。
+- `prs` 的 SQL 不引用 `ing_` / `job_` 的表（ARC-005）：`document_id`、`task_id` 是文本 ID，经 `modules::ingest` 的 `parse_input` / `document_origin` 与 `infra::jobs` 的公开函数取数。第 2 步（切片 5）另给 `prs_block` 加了可空列 `record`：定位的记录号（Windows 事件日志的事件记录号，从 1 起；其余块为空）。`prs` 迁移：v1 `results`，第 2 步 `password`。
+
+### 6.4 备份
+
+- 时机：有待迁移项、且库里已有数据（不是新建的库）。
+- 做法（DB-07）：持有写连接，依次：
+  1. `PRAGMA wal_checkpoint(TRUNCATE)` 把 WAL 并入主文件，并**检查结果**：别的连接占着读快照、没能做完（`busy`，或帧数没有全部并入）时主库文件缺少 WAL 里已提交的事务，复制它得不到一份完整的库。SQLite 的忙处理器管不到检查点（遇到停在旧快照上的读者或正在提交的写者就立即返回“忙”），所以按 `busy_timeout` 自己每隔几毫秒重试：多个进程同时启动时，彼此的读事务与提交都很短，隔一会儿就能做完；**期限到了仍没做完才**返回 `DbError::Busy`、中止迁移，不留下任何备份；
+  2. `BEGIN IMMEDIATE` 持有写锁，确认 WAL 仍是空的（拿到写锁之前别的进程恰好提交了内容则放开写锁、重新检查点，同样以 `busy_timeout` 的期限为界；`BEGIN IMMEDIATE` 自己也受 `busy_timeout` 限制，等不到是 `DbError::Busy`），**在持有写锁期间复制**密文库文件（不解密，不产生明文）：其他进程拿不到写锁，主库文件不会在复制中途被改动或检查点；
+  3. 先写到临时文件（`….pre-migrate.tmp`），`sync_all` 后改名为正式备份名；复制失败（磁盘写满等）时删除临时文件，`backups/` 下的 `.pre-migrate.bak` 都是完整的备份；
+  4. 库的内容与某份已有的备份逐字节相同时（迁移步骤持续失败、每次重新打开都会走到这里）不再生成新的，直接沿用，备份不会无限增长。
+- 位置：`OpenOptions::backup_dir`；默认是库文件所在目录下的 `backups/`。
+- 命名：`<库文件名>.<UTC 时间戳 YYYYMMDDTHHMMSSZ>.pre-migrate.bak`，如 `project.db.20261129T120000Z.pre-migrate.bak`；同一秒内已有同名文件时依次加 `-2`、`-3`，绝不覆盖。备份是迁移失败时的人工恢复手段，不是同步点。
+- 备份用的是备份时刻的库密钥：DEK 轮换（SEC-010）不会重新加密旧备份，轮换前的备份在旧密钥销毁后无法再打开，这是预期行为。
+- global.db 的备份含项目名称：销毁项目（SEC-011）时要清理 global.db 的迁移备份（ADR-0027 第 10 条）。`remove_migration_backups(库文件路径)` 删除默认备份目录里名称为 `<库文件名>.<时间戳>[-序号].pre-migrate.bak` 的全部普通文件（含崩溃遗留的 `.pre-migrate.tmp`），任何一个删除失败都返回错误，销毁因此保持“未完成”，下次启动恢复时重试；`modules/project` 的 `finish_delete` 调用它。迁移事件记录 `backup` 标志表明这一步之前是否备份过。
+
+### 6.5 项目库的模块集合与聚合顺序
+
+`modules::project_db_modules(kind)` 聚合一个项目库（`project.db`）里要迁移的全部模块，**按执行顺序**：`aud`（审计链，迁移记账需要它，必须最前）、`job`（任务队列，基础设施）、`ing`（文件导入）、`nte`（随手记）、`prs`（解析结果，切片 4 起）。每个模块各一条版本线，每一步各记一条 `db_migrate` 事件。以后每个带迁移的切片只在这里追加模块，旧库打开时自动升级（升级前备份密文库文件，NFR-006）。
+
+global.db 的模块集合是 `sys`、`aud`、`prj`（第 6.3.1 节）。
+
+**升级测试框架（NFR-006，ADR-0033 第 2 节，D36）**：代码在 `crates/clairmap-core/src/infra/db/tests/upgrade.rs`。
+
+- **冻结点**用代码表达，不入库二进制库文件。一个冻结点包括：
+  - 两个库（`global.db`、`project.db`）各模块停在第几步迁移（含 `sys`）；
+  - 一段种子数据：业务行用冻结点自带的 SQL 写入（当前代码不一定跑得动旧表结构），写入走 `Db::write`，同时产生审计事件；
+  - 升级之后要成立的断言，只经当前的公开查询接口读取（项目注册表、批次与文档列表等；没有列表接口的表按行数核对）。
+- **重放**：已发布的迁移不可修改、校验和被钉住，所以截取各模块的前 N 步就得到当时的库。测试构建里 `Db::open` 接受调用方给出排在最前的 `sys`（截取后的），生产构建里 `sys` 总是完整的。
+- **建库**：真实的主密钥、`client.json` 与 `project.key`，两个库按冻结点建好并写入种子；然后用当前程序打开（运行时升级全局库，打开项目会话升级项目库）。
+- **统一断言**（每个冻结点都做）：
+  1. 有待迁移项的库在升级前生成且只生成一份备份，没有待迁移项的库不备份；
+  2. 每一步迁移恰好一条 `db_migrate` 事件，升级补上的步骤按执行顺序排列，并标明做过备份；
+  3. 两条审计链完整；
+  4. 当前模块集合的 `lint_schema` 通过；
+  5. 种子写入时的审计事件还在，冻结点自己的断言通过；
+  6. 再次打开不再迁移、不再备份。
+- **现有冻结点**：
+  - `slice_1b`：项目库只有 `sys`@1、`aud`@2（原“只有审计模块的项目库”用例并入框架）；全局库沿用首次提交的状态。
+  - `first_commit`：首次提交（4ba450e）的状态，项目库 `aud`@2、`job`@1、`ing`@1、`nte`@1，全局库 `sys`@1、`aud`@2、`prj`@3；种子覆盖项目注册表（属性、别名、标签、当前项目、销毁记录）、导入批次、文档、出处、条目、随手记与任务。升级到当前时全局库补上 `prj` 的第 4 步（`prj_config`）：断言新表对每个项目都是空的，经项目模块的公开接口可写、写了读得回来。
+  - `slice_2b`：切片 2b 的状态，全局库 `prj`@4（项目层配置，ARC-013），其余与 `first_commit` 相同；种子在 `first_commit` 的基础上加项目层配置（含一条墓碑），断言经项目模块读得到、墓碑不算，并且当前的配置解析器读得懂存下的值。
+  - `slice_3`：切片 3 的状态，项目库 `job`@2（任务状态机的新列与尝试记录表 `job_attempt`），其余与 `slice_2b` 相同；种子覆盖切片 3 的任务与尝试记录。
+  - `slice_4`：切片 4 的状态，项目库加 `prs`@1（解析结果三张表，第 6.3.5 节），其余与 `slice_3` 相同；种子带一代解析结果与块，断言升级后经解析模块的公开接口读得回来。
+  - `slice_5`：切片 5 第 0 步的状态，项目库 `ing`@2（出处的 `parent_document_id`、`relation`，第 6.3.3 节）、`prs`@2（`prs_block.record` 与口令本 `prs_password`），其余与 `slice_4` 相同；种子沿用切片 4 的，断言升级前写下的出处不指向容器、块没有记录号、口令本是空表。
+  - `slice_5b`：切片 5 收口的状态，项目库 `ing`@3（`ing_batch_run.streams`），其余与 `slice_5` 相同；种子沿用切片 4 的，断言升级前的批次读回的流个数为 0、计数的恒等式仍成立，升级前的成功尝试没有槽位时间。
+  - `slice_5c`：切片 5 修复的状态，项目库 `job`@3（`job_attempt.slot_ms`，任务占用并发槽位的时间，耗时估算的样本），其余与 `slice_5b` 相同；种子沿用切片 4 的。它是清单里最新的冻结点。
+- **防遗忘的元测试**：清单里最后一个冻结点必须与当前的模块集合逐模块同步数。哪个切片给某个模块加了迁移，它就失败，直到：
+  1. 给“加之前的状态”（清单里原来的最后一个点）补上覆盖到受影响表的种子数据与断言；
+  2. 在清单末尾追加一个版本等于当前状态的冻结点，并写一个 `nfr_006_upgrade_from_<冻结点>_…` 测试（调用 `run_point`）。
+- 多进程同时升级、迁移失败回滚已由 ARC-005 的用例覆盖，不进框架。
+
+## 7. 错误
+
+`DbError` 的分类：`Integrity`（打不开：密钥错、文件坏、安全设置读回不符，不区分）、`CannotOpen`、`Busy`（库被占用，暂时的：写事务等不到写锁、取 HLC 或提交超时、读连接打不开、迁移前备份等不到检查点或写锁，一律是它，不会以 `Sql(Busy)` 的形式出现；调用方可以稍后重试，导入的做法见 ingest.md 第 8.2 节）、`Storage`（磁盘、权限、WAL 不可用）、`OpNotOpen`（长操作的登记已不存在）、`CipherUnavailable`、`SqliteTooOld`、`WrongDatabase`、`Migration(…)`、`Sql(…)`、`Audit(…)`、`Hlc(…)`、`Io`、`InvalidOptions`（打开失败的归类见第 2 节）。`SqlError` 只有约束冲突带说明文本（表名、列名或触发器里写死的文字），被授权回调拒绝的语句分类为 `Misuse`，其余只给分类与结果码。不影响使用的问题（读不了的操作锁文件等）是 `DbWarning`，不是错误；严格的存活判断（`Db::live_op_targets`，续导、归档、删除用）读不了锁文件是 `DbError::Io`，展示用的宽松判断（`Db::live_op_targets_lenient`，批次列表与报告用）把读不了锁文件的批次标为 `unknown`，其余照常。所有错误的文字都不含密钥、SQL 参数或行内容（SEC-006、LOG-004）。
+
+## 8. 测试
+
+- 数据库层的集成测试在 `crates/clairmap-core/src/infra/db/tests/`：用真实的 `SqlAuditor`（`modules::audit`）和测试用的 `FlakyAuditor`（`modules/audit/test_support.rs`，可在测试中途让审计追加失败），并用一个只在测试里存在的业务模块 `tst`（一张 S 类表）。数据库层的测试代码可以把任意 SQL 交给 SQL 守卫，不受 `cargo xtask arch` 的 R1、R2、R5 约束；事务控制只在 `infra/db` 里出现（R6）。
+  - SEC-005：`.db` 与 `-wal` 中检索不到已知明文（含中文）、文件头不是标准 SQLite 魔数、错误密钥与损坏文件得到同样的错误、打开失败的各类错误分别归类、`temp_store`、`recursive_triggers`、`journal_size_limit` 读回、WAL 与 `query_only`、`integrity_check` 与 `cipher_integrity_check`、库的身份校验；关闭后 `-wal` 不存在或为空且只复制主库文件仍得到完整的库，`checkpoint_truncate` 清空 WAL、读者占着时返回 `Busy`（DB-01，SEC-011）。
+  - ARC-005：迁移版本线、校验和变化被拒、库版本更高被拒、备份生成（检查点被读者挡住时中止且不留备份、持锁复制、反复失败只留一份备份）、每步有审计事件、两个连接同时启动（线程）与三个进程同时启动（子进程）、失败步骤整体回滚、结构检查（含故意写坏的模块）、迁移里可以建 FTS5 表；SQL 守卫挡住前导分号、注释与多语句的绕过，授权回调单独挡住文本守卫可能漏掉的写法，读连接的 `PRAGMA` 只放行白名单（DB-02、DB-05）。
+  - NFR-005：写通道等不到写锁一律报告为 `Busy`（`infra/db/tests/busy.rs`：另一个连接占着写锁时，写、开长操作、迁移前备份都得到 `Busy`，长操作的收尾可以按引用重试；宽松的存活判断把读不了锁文件的批次标为 `unknown`）。
+  - ARC-009：HLC 在系统时钟回拨与重新打开后仍递增、多连接共享一条线、并发写者的 HLC 两两不同、被回滚的事务不留下行。
+  - LOG-001、LOG-003：业务失败回滚且有 failure / denied 事件、审计失败整个回滚、读连接写入被拒（授权回调与引擎各一层）、写事务拒绝事务控制与 DDL、长操作 begin / done、崩溃后补记 failure、仍在运行的操作不被误判、同一操作恢复两次只记一条、收尾遇到已被恢复的登记不记 done、并发打开只补记一次（线程与子进程）、孤儿锁文件清理、读不了的锁文件只是警告。
+  - 线程里的并发测试覆盖同一进程内的多个连接；`tests/cross_process.rs` 用真正的子进程（当前测试可执行文件自己，`--exact` 只跑子进程入口）覆盖进程之间的文件锁、WAL 锁与进程崩溃。
+- 审计链的测试在 `crates/clairmap-core/src/modules/audit/tests/`（LOG-001、LOG-002）：触发器拒绝改、删、跳号与错误的 `prev_hash`、篡改被定位、检查点、全局链与项目链互相独立；`hardening.rs`：`REPLACE`、`UPSERT` 不能改写事件与链头（连接设置与迁移触发器各自单独就挡得住）、链头只能追随刚追加的事件前进、只有 0001 的旧库升级后链仍可校验、已发布迁移的校验和被钉住；JCS、哈希、检查点格式的单元测试在各自文件里。
+- 导入与随手记的存储测试在 `crates/clairmap-core/src/modules/ingest/tests/`：`schema.rs`（三套表通过结构 lint、同步类别与设计一致、五列元数据与无自增、共享项目 ID 密钥的两端得到同一批 ID，ARC-005、ARC-009；从旧版本升级的用例已并入第 6.5 节的升级测试框架）、`fault.rs`（崩溃点的故障注入，NFR-005，见 ingest.md 第 10.4 节）；`busy.rs`（数据库忙：重试助手；组提交、开批次、收尾等到写锁释放后成功并在等待期间发进度；期限到了以 `db_busy` 中止并可续导；NFR-005）、`multiprocess.rs`（4 个进程各导入 2000 个互不相同的文件，NFR-005）、`views.rs`（批次与文档的视图：未知状态、含糊匹配的真实总数、`dirs_not_recursive`、自动来源，ING-002、ING-004、ING-008）、`redaction.rs`（出处类型的 `Debug` 不含内容）；对象存储的测试在 `infra/vault/tests.rs`。
+- 测试用的审计实现命名为 `FlakyAuditor`，不得含 Noop、Null、Disabled、Skip（`cargo xtask arch` 的 R7 检查）。

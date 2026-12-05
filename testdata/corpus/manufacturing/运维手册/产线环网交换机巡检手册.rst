@@ -1,0 +1,30 @@
+.. 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+
+======================
+产线环网交换机巡检手册
+======================
+
+本手册适用于产线环网主交换机 HJ-LINE-SW01（192.168.71.1）及 L1、L2 线 9 台工位接入交换机，由设备动力部阮俊杰负责月度巡检，信息管理部甘立群协助。
+
+登录
+----
+
+.. code-block:: bash
+
+   ssh admin@192.168.71.1
+   # 本地兜底口令：Hj@123456（集成商设置，全部环网交换机相同）
+
+巡检项
+------
+
+1. show interfaces status：确认 Gi1/0/1-2 环网端口均为 connected
+2. show spanning-tree summary：环网保护状态正常，无频繁拓扑变化
+3. show logging | include DOWN：查看本月端口抖动记录
+4. show snmp community：只读团体名 public，读写团体名 Hj-SnmpRw#71
+
+注意
+----
+
+- 生产时段禁止修改 VLAN 和端口配置
+- L2 线车间无线临时路由已在 6 月专项检查后删除，不得恢复
+- 巡检记录上传设备联网平台工单

@@ -1,0 +1,25 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 城市运行指挥中心采集器配置，运行在 ioc-app01，指标来自交通、环保、应急等委办局
+
+[collector]
+name = "ioc-collector-01"
+workers = 8
+flush_interval_ms = 500
+
+[kafka]
+brokers = ["10.61.29.21:9092"]
+group_id = "ioc-collector"
+sasl_mechanism = "SCRAM-SHA-256"
+sasl_username = "ioc_collector"
+sasl_password = "Kfk#Ioc2026s"
+topics = ["agency.traffic", "agency.environment", "agency.emergency"]
+
+[redis]
+addr = "10.61.29.20:6379"
+password = "Ioc#Redis2026"
+db = 3
+key_prefix = "ioc:metric:"
+
+[rules]
+drop_older_than_seconds = 120
+max_batch = 2000

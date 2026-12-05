@@ -1,0 +1,15 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 澈视智能交付的检测图片上传服务，部署在质量部服务器
+services:
+  uploader:
+    image: "registry.hengjun-equip.example/vision/uploader:1.6.2"
+    environment:
+      VISION_HOST: "192.168.71.131"
+      VISION_USER: admin
+      VISION_PASSWORD: admin888
+      QMS_API: "https://qms.hengjun-equip.example/api/inspection"
+  minio:
+    image: "registry.hengjun-equip.example/base/minio:2024"
+    environment:
+      MINIO_ROOT_USER: visionimg
+      MINIO_ROOT_PASSWORD: "VisImg#2025"

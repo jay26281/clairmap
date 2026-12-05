@@ -1,0 +1,56 @@
+{
+  "$id": "urn:clairmap:schema:cli.destroyed-project:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "一条销毁记录（LOG-008、SEC-011）：项目被彻底删除后全局库保留的记录，**不含公司名称与项目名称**。",
+  "properties": {
+    "bytes": {
+      "description": "项目目录内全部文件的总字节数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "destroyed_at": {
+      "description": "销毁时间（RFC 3339，UTC）。",
+      "type": "string"
+    },
+    "files": {
+      "description": "项目目录内全部文件的个数（含 `project.key`、`project.db` 及其辅助文件）。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "manifest_digest": {
+      "description": "文件清单摘要（SHA-256，64 位十六进制）：按相对路径排序的“路径与字节数”清单的哈希，见 docs/specs/command-api.md 第 10.7 节。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "name_digest": {
+      "description": "名称摘要（SHA-256）：规范化后的公司全称与项目名称的哈希，可用来核对“这条记录是不是某个已知名称的项目”；\n默认项目没有名称时为空。名称本身不保存。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "objects": {
+      "description": "`objects/` 下加密对象文件的个数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "project_id": {
+      "description": "被销毁的项目 ID。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "project_id",
+    "destroyed_at",
+    "objects",
+    "files",
+    "bytes"
+  ],
+  "title": "DestroyedProject",
+  "type": "object"
+}

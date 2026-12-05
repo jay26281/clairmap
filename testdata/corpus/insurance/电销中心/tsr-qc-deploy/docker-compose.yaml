@@ -1,0 +1,14 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 声远智能质检引擎部署包
+services:
+  qc-engine:
+    image: "registry.hengyue-life.example/tsr/qc-engine:3.8.2"
+    ports:
+      - "8090:8090"
+    environment:
+      TSR_DB_USER: tsr_admin
+      TSR_DB_PASSWORD: Tsr@Call2024
+      REC_SHARE: "/mnt/recordings"
+  qc-redis:
+    image: "registry.hengyue-life.example/base/redis:7"
+    command: "redis-server --requirepass Qc#Redis2024"

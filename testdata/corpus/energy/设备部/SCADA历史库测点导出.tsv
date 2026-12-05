@@ -1,0 +1,184 @@
+【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 导出自 cj-scada-srv01 / SCADAHIS，导出账号 scadaadmin，导出人 钱勇；测点按《实时数据库接口说明 V3.2》四段式命名
+# 数据类别：模拟量=工程量（量程见 PMS 测点字典），开关量=0/1，指令量=%；导出时间 2026-04-21 15:40
+测点名	描述	数据类别	单位	当前值	采集站
+U1.BLR.SH.MSP	主汽压力	模拟量	MPa	25.88	cj-opc01（192.168.31.32）
+U1.BLR.SH.MST	主汽温度	模拟量	℃	597.72	cj-opc01（192.168.31.32）
+U1.BLR.RH.MRP	再热蒸汽压力	模拟量	MPa	5.74	cj-opc01（192.168.31.32）
+U1.BLR.RH.MRT	再热蒸汽温度	模拟量	℃	595.23	cj-opc01（192.168.31.32）
+U1.BLR.ECO.FWT	给水流量	模拟量	t/h	1941.04	cj-opc01（192.168.31.32）
+U1.BLR.DRU.DRL	汽包水位	模拟量	mm	-12.20	cj-opc01（192.168.31.32）
+U1.BLR.AIR.O2	烟气含氧量	模拟量	%	4.19	cj-opc01（192.168.31.32）
+U1.BLR.FDN.CF	瞬时给煤量	模拟量	t/h	240.69	cj-opc01（192.168.31.32）
+U1.BLR.FDN.AIR.W	总风量	模拟量	t/h	1345.66	cj-opc01（192.168.31.32）
+U1.BLR.FUR.NEG.P	炉膛负压	模拟量	Pa	-94.86	cj-opc01（192.168.31.32）
+U1.BLR.AIR.PREH1	空预器 A 出口烟温	模拟量	℃	135.13	cj-opc01（192.168.31.32）
+U1.BLR.AIR.PREH2	空预器 B 出口烟温	模拟量	℃	146.47	cj-opc01（192.168.31.32）
+U1.BLR.SH.WALLT	水冷壁壁温（最高点）	模拟量	℃	425.12	cj-opc01（192.168.31.32）
+U1.TUR.HP.EXT1T	高压缸一段抽汽温度	模拟量	℃	357.22	cj-opc01（192.168.31.32）
+U1.GEN.EXC.CUR	励磁电流	模拟量	A	1551.21	cj-opc01（192.168.31.32）
+U1.ENV.DUST	出口烟尘浓度	模拟量	mg/Nm³	15.41	cj-opc01（192.168.31.32）
+U1.TUR.TRB.SPD	汽轮机转速	模拟量	r/min	2997.45	cj-opc01（192.168.31.32）
+U1.TUR.CND.VAC	凝汽器真空	模拟量	kPa	-91.25	cj-opc01（192.168.31.32）
+U1.TUR.BRG.T1	1 号轴承金属温度	模拟量	℃	77.78	cj-opc01（192.168.31.32）
+U1.TUR.BRG.T2	2 号轴承金属温度	模拟量	℃	85.95	cj-opc01（192.168.31.32）
+U1.TUR.BRG.T3	3 号轴承金属温度	模拟量	℃	76.16	cj-opc01（192.168.31.32）
+U1.TUR.BRG.T4	4 号轴承金属温度	模拟量	℃	87.77	cj-opc01（192.168.31.32）
+U1.TUR.EH.OIL.P	EH 油压	模拟量	MPa	11.02	cj-opc01（192.168.31.32）
+U1.TUR.LUB.OIL.P	润滑油压	模拟量	MPa	0.19	cj-opc01（192.168.31.32）
+U1.TUR.FDN.PUMP.A.SPD	汽动给水泵 A 转速	模拟量	r/min	5387.40	cj-opc01（192.168.31.32）
+U1.TUR.FDN.PUMP.B.SPD	汽动给水泵 B 转速	模拟量	r/min	5440.38	cj-opc01（192.168.31.32）
+U1.TUR.COND.PUMP.A.AMP	凝结水泵 A 电流	模拟量	A	62.12	cj-opc01（192.168.31.32）
+U1.TUR.COND.PUMP.B.AMP	凝结水泵 B 电流	模拟量	A	57.72	cj-opc01（192.168.31.32）
+U1.TUR.FAN.IDA.VIB	吸风机 A 轴承振动	模拟量	mm/s	3.27	cj-opc01（192.168.31.32）
+U1.TUR.FAN.IDB.VIB	吸风机 B 轴承振动	模拟量	mm/s	2.53	cj-opc01（192.168.31.32）
+U1.GEN.P	有功功率	模拟量	MW	598.83	cj-opc01（192.168.31.32）
+U1.GEN.Q	无功功率	模拟量	Mvar	152.98	cj-opc01（192.168.31.32）
+U1.GEN.U	机端电压	模拟量	kV	20.17	cj-opc01（192.168.31.32）
+U1.GEN.I	定子电流	模拟量	kA	19.87	cj-opc01（192.168.31.32）
+U1.GEN.H2.P	发电机氢压	模拟量	MPa	0.41	cj-opc01（192.168.31.32）
+U1.GEN.SEAL.OIL.P	密封油压	模拟量	MPa	0.58	cj-opc01（192.168.31.32）
+U1.GEN.STW.T	定子冷却水出水温度	模拟量	℃	50.65	cj-opc01（192.168.31.32）
+U1.ENV.SO2	脱硫出口 SO2 浓度	模拟量	mg/Nm³	21.95	cj-opc01（192.168.31.32）
+U1.ENV.NOx	脱硝出口 NOx 浓度	模拟量	mg/Nm³	38.61	cj-opc01（192.168.31.32）
+U1.BLR.MILL.A.TEMP	磨煤机 A 出口温度	模拟量	℃	77.42	cj-opc01（192.168.31.32）
+U1.BLR.MILL.B.TEMP	磨煤机 B 出口温度	模拟量	℃	80.01	cj-opc01（192.168.31.32）
+U1.BLR.MILL.C.TEMP	磨煤机 C 出口温度	模拟量	℃	80.55	cj-opc01（192.168.31.32）
+U1.BLR.MILL.D.TEMP	磨煤机 D 出口温度	模拟量	℃	84.70	cj-opc01（192.168.31.32）
+U1.BLR.MILL.E.TEMP	磨煤机 E 出口温度	模拟量	℃	81.78	cj-opc01（192.168.31.32）
+U1.BLR.MILL.A.AMP	磨煤机 A 电流	模拟量	A	110.49	cj-opc01（192.168.31.32）
+U1.BLR.MILL.B.AMP	磨煤机 B 电流	模拟量	A	119.61	cj-opc01（192.168.31.32）
+U1.BLR.FAN.FA.AMP	送风机 A 电流	模拟量	A	173.20	cj-opc01（192.168.31.32）
+U1.BLR.FAN.FB.AMP	送风机 B 电流	模拟量	A	164.47	cj-opc01（192.168.31.32）
+U1.BLR.FAN.IDA.AMP	吸风机 A 电流	模拟量	A	215.78	cj-opc01（192.168.31.32）
+U1.BLR.FAN.IDB.AMP	吸风机 B 电流	模拟量	A	204.73	cj-opc01（192.168.31.32）
+U1.BLR.FAN.PA.AMP	一次风机 A 电流	模拟量	A	196.62	cj-opc01（192.168.31.32）
+U1.BLR.FAN.PB.AMP	一次风机 B 电流	模拟量	A	188.23	cj-opc01（192.168.31.32）
+U1.BLR.MILL.A.RUN	磨煤机 A 运行	开关量	—	0	cj-opc01（192.168.31.32）
+U1.BLR.MILL.B.RUN	磨煤机 B 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.BLR.MILL.C.RUN	磨煤机 C 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.BLR.MILL.D.RUN	磨煤机 D 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.BLR.MILL.E.RUN	磨煤机 E 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.BLR.FAN.FA.RUN	送风机 A 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.BLR.FAN.FB.RUN	送风机 B 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.BLR.FAN.IDA.RUN	吸风机 A 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.BLR.FAN.IDB.RUN	吸风机 B 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.BLR.FAN.PA.RUN	一次风机 A 运行	开关量	—	0	cj-opc01（192.168.31.32）
+U1.BLR.FAN.PB.RUN	一次风机 B 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.TUR.FDN.PUMP.A.RUN	汽动给水泵 A 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.TUR.FDN.PUMP.B.RUN	汽动给水泵 B 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.TUR.COND.PUMP.A.RUN	凝结水泵 A 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.TUR.COND.PUMP.B.RUN	凝结水泵 B 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.TUR.VAC.PUMP.A.RUN	真空泵 A 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.TUR.VAC.PUMP.B.RUN	真空泵 B 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.TUR.OIL.PUMP.RUN	交流润滑油泵运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.TUR.EH.PUMP.RUN	EH 油泵运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.TUR.LUB.DC.PUMP.RUN	直流润滑油泵运行	开关量	—	1	cj-opc01（192.168.31.32）
+U1.TUR.TRIP	汽轮机跳闸	开关量	—	0	cj-opc01（192.168.31.32）
+U1.GEN.BKR.ON	发电机出口开关合位	开关量	—	1	cj-opc01（192.168.31.32）
+U1.BLR.FSSS.MFT	锅炉 MFT	开关量	—	0	cj-opc01（192.168.31.32）
+U1.TUR.GOV.POS	高压调门开度	指令量	%	69.63	cj-opc01（192.168.31.32）
+U1.BLR.MASTER.CMD	锅炉主控指令	指令量	%	74.86	cj-opc01（192.168.31.32）
+U1.BLR.AIR.CMD	送风指令	指令量	%	69.19	cj-opc01（192.168.31.32）
+U1.BLR.FD.CMD	引风指令	指令量	%	67.29	cj-opc01（192.168.31.32）
+U2.BLR.SH.MSP	主汽压力	模拟量	MPa	26.23	cj-opc01（192.168.31.32）
+U2.BLR.SH.MST	主汽温度	模拟量	℃	598.44	cj-opc01（192.168.31.32）
+U2.BLR.RH.MRP	再热蒸汽压力	模拟量	MPa	5.73	cj-opc01（192.168.31.32）
+U2.BLR.RH.MRT	再热蒸汽温度	模拟量	℃	600.37	cj-opc01（192.168.31.32）
+U2.BLR.ECO.FWT	给水流量	模拟量	t/h	1935.13	cj-opc01（192.168.31.32）
+U2.BLR.DRU.DRL	汽包水位	模拟量	mm	-7.77	cj-opc01（192.168.31.32）
+U2.BLR.AIR.O2	烟气含氧量	模拟量	%	3.99	cj-opc01（192.168.31.32）
+U2.BLR.FDN.CF	瞬时给煤量	模拟量	t/h	262.76	cj-opc01（192.168.31.32）
+U2.BLR.FDN.AIR.W	总风量	模拟量	t/h	1382.25	cj-opc01（192.168.31.32）
+U2.BLR.FUR.NEG.P	炉膛负压	模拟量	Pa	-115.99	cj-opc01（192.168.31.32）
+U2.BLR.AIR.PREH1	空预器 A 出口烟温	模拟量	℃	136.86	cj-opc01（192.168.31.32）
+U2.BLR.AIR.PREH2	空预器 B 出口烟温	模拟量	℃	146.43	cj-opc01（192.168.31.32）
+U2.BLR.SH.WALLT	水冷壁壁温（最高点）	模拟量	℃	429.66	cj-opc01（192.168.31.32）
+U2.TUR.HP.EXT1T	高压缸一段抽汽温度	模拟量	℃	366.27	cj-opc01（192.168.31.32）
+U2.GEN.EXC.CUR	励磁电流	模拟量	A	1547.80	cj-opc01（192.168.31.32）
+U2.ENV.DUST	出口烟尘浓度	模拟量	mg/Nm³	9.21	cj-opc01（192.168.31.32）
+U2.TUR.TRB.SPD	汽轮机转速	模拟量	r/min	3001.10	cj-opc01（192.168.31.32）
+U2.TUR.CND.VAC	凝汽器真空	模拟量	kPa	-90.22	cj-opc01（192.168.31.32）
+U2.TUR.BRG.T1	1 号轴承金属温度	模拟量	℃	76.57	cj-opc01（192.168.31.32）
+U2.TUR.BRG.T2	2 号轴承金属温度	模拟量	℃	75.18	cj-opc01（192.168.31.32）
+U2.TUR.BRG.T3	3 号轴承金属温度	模拟量	℃	80.53	cj-opc01（192.168.31.32）
+U2.TUR.BRG.T4	4 号轴承金属温度	模拟量	℃	86.91	cj-opc01（192.168.31.32）
+U2.TUR.EH.OIL.P	EH 油压	模拟量	MPa	11.53	cj-opc01（192.168.31.32）
+U2.TUR.LUB.OIL.P	润滑油压	模拟量	MPa	0.19	cj-opc01（192.168.31.32）
+U2.TUR.FDN.PUMP.A.SPD	汽动给水泵 A 转速	模拟量	r/min	5360.93	cj-opc01（192.168.31.32）
+U2.TUR.FDN.PUMP.B.SPD	汽动给水泵 B 转速	模拟量	r/min	5427.21	cj-opc01（192.168.31.32）
+U2.TUR.COND.PUMP.A.AMP	凝结水泵 A 电流	模拟量	A	59.29	cj-opc01（192.168.31.32）
+U2.TUR.COND.PUMP.B.AMP	凝结水泵 B 电流	模拟量	A	59.84	cj-opc01（192.168.31.32）
+U2.TUR.FAN.IDA.VIB	吸风机 A 轴承振动	模拟量	mm/s	3.10	cj-opc01（192.168.31.32）
+U2.TUR.FAN.IDB.VIB	吸风机 B 轴承振动	模拟量	mm/s	3.62	cj-opc01（192.168.31.32）
+U2.GEN.P	有功功率	模拟量	MW	591.68	cj-opc01（192.168.31.32）
+U2.GEN.Q	无功功率	模拟量	Mvar	117.85	cj-opc01（192.168.31.32）
+U2.GEN.U	机端电压	模拟量	kV	20.34	cj-opc01（192.168.31.32）
+U2.GEN.I	定子电流	模拟量	kA	20.20	cj-opc01（192.168.31.32）
+U2.GEN.H2.P	发电机氢压	模拟量	MPa	0.41	cj-opc01（192.168.31.32）
+U2.GEN.SEAL.OIL.P	密封油压	模拟量	MPa	0.57	cj-opc01（192.168.31.32）
+U2.GEN.STW.T	定子冷却水出水温度	模拟量	℃	52.95	cj-opc01（192.168.31.32）
+U2.ENV.SO2	脱硫出口 SO2 浓度	模拟量	mg/Nm³	24.35	cj-opc01（192.168.31.32）
+U2.ENV.NOx	脱硝出口 NOx 浓度	模拟量	mg/Nm³	52.44	cj-opc01（192.168.31.32）
+U2.BLR.MILL.A.TEMP	磨煤机 A 出口温度	模拟量	℃	80.29	cj-opc01（192.168.31.32）
+U2.BLR.MILL.B.TEMP	磨煤机 B 出口温度	模拟量	℃	82.65	cj-opc01（192.168.31.32）
+U2.BLR.MILL.C.TEMP	磨煤机 C 出口温度	模拟量	℃	82.77	cj-opc01（192.168.31.32）
+U2.BLR.MILL.D.TEMP	磨煤机 D 出口温度	模拟量	℃	85.38	cj-opc01（192.168.31.32）
+U2.BLR.MILL.E.TEMP	磨煤机 E 出口温度	模拟量	℃	85.40	cj-opc01（192.168.31.32）
+U2.BLR.MILL.A.AMP	磨煤机 A 电流	模拟量	A	110.14	cj-opc01（192.168.31.32）
+U2.BLR.MILL.B.AMP	磨煤机 B 电流	模拟量	A	126.31	cj-opc01（192.168.31.32）
+U2.BLR.FAN.FA.AMP	送风机 A 电流	模拟量	A	169.18	cj-opc01（192.168.31.32）
+U2.BLR.FAN.FB.AMP	送风机 B 电流	模拟量	A	172.19	cj-opc01（192.168.31.32）
+U2.BLR.FAN.IDA.AMP	吸风机 A 电流	模拟量	A	211.58	cj-opc01（192.168.31.32）
+U2.BLR.FAN.IDB.AMP	吸风机 B 电流	模拟量	A	198.13	cj-opc01（192.168.31.32）
+U2.BLR.FAN.PA.AMP	一次风机 A 电流	模拟量	A	199.33	cj-opc01（192.168.31.32）
+U2.BLR.FAN.PB.AMP	一次风机 B 电流	模拟量	A	196.42	cj-opc01（192.168.31.32）
+U2.BLR.MILL.A.RUN	磨煤机 A 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U2.BLR.MILL.B.RUN	磨煤机 B 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U2.BLR.MILL.C.RUN	磨煤机 C 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U2.BLR.MILL.D.RUN	磨煤机 D 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U2.BLR.MILL.E.RUN	磨煤机 E 运行	开关量	—	0	cj-opc01（192.168.31.32）
+U2.BLR.FAN.FA.RUN	送风机 A 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U2.BLR.FAN.FB.RUN	送风机 B 运行	开关量	—	0	cj-opc01（192.168.31.32）
+U2.BLR.FAN.IDA.RUN	吸风机 A 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U2.BLR.FAN.IDB.RUN	吸风机 B 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U2.BLR.FAN.PA.RUN	一次风机 A 运行	开关量	—	0	cj-opc01（192.168.31.32）
+U2.BLR.FAN.PB.RUN	一次风机 B 运行	开关量	—	0	cj-opc01（192.168.31.32）
+U2.TUR.FDN.PUMP.A.RUN	汽动给水泵 A 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U2.TUR.FDN.PUMP.B.RUN	汽动给水泵 B 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U2.TUR.COND.PUMP.A.RUN	凝结水泵 A 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U2.TUR.COND.PUMP.B.RUN	凝结水泵 B 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U2.TUR.VAC.PUMP.A.RUN	真空泵 A 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U2.TUR.VAC.PUMP.B.RUN	真空泵 B 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U2.TUR.OIL.PUMP.RUN	交流润滑油泵运行	开关量	—	1	cj-opc01（192.168.31.32）
+U2.TUR.EH.PUMP.RUN	EH 油泵运行	开关量	—	1	cj-opc01（192.168.31.32）
+U2.TUR.LUB.DC.PUMP.RUN	直流润滑油泵运行	开关量	—	1	cj-opc01（192.168.31.32）
+U2.TUR.TRIP	汽轮机跳闸	开关量	—	0	cj-opc01（192.168.31.32）
+U2.GEN.BKR.ON	发电机出口开关合位	开关量	—	1	cj-opc01（192.168.31.32）
+U2.BLR.FSSS.MFT	锅炉 MFT	开关量	—	0	cj-opc01（192.168.31.32）
+U2.TUR.GOV.POS	高压调门开度	指令量	%	67.75	cj-opc01（192.168.31.32）
+U2.BLR.MASTER.CMD	锅炉主控指令	指令量	%	66.35	cj-opc01（192.168.31.32）
+U2.BLR.AIR.CMD	送风指令	指令量	%	65.99	cj-opc01（192.168.31.32）
+U2.BLR.FD.CMD	引风指令	指令量	%	71.14	cj-opc01（192.168.31.32）
+U0.FUEL.COAL.STOCK	煤场存煤量	模拟量	t	185073.66	cj-opc01（192.168.31.32）
+U0.FUEL.OIL.STOCK	燃油罐油位	模拟量	m	8.46	cj-opc01（192.168.31.32）
+U0.CW.IN.T	循环水进水温度	模拟量	℃	26.02	cj-opc01（192.168.31.32）
+U0.CW.OUT.T	循环水出水温度	模拟量	℃	33.12	cj-opc01（192.168.31.32）
+U0.AUX.CMP.AIR.P	压缩空气母管压力	模拟量	MPa	0.72	cj-opc01（192.168.31.32）
+U0.CHEM.DMW.LVL	除盐水箱水位	模拟量	m	5.44	cj-opc01（192.168.31.32）
+U0.ASH.SILO.LVL	灰库料位	模拟量	m	6.19	cj-opc01（192.168.31.32）
+U0.AUX.GTA.STM.P	辅汽联箱压力	模拟量	MPa	0.80	cj-opc01（192.168.31.32）
+U0.CHEM.FW.PH	给水 pH	模拟量		9.14	cj-opc01（192.168.31.32）
+U0.CHEM.FW.COND	给水电导率	模拟量	μS/cm	5.74	cj-opc01（192.168.31.32）
+U0.FUEL.BELT.3A.AMP	输煤皮带 3A 电流	模拟量	A	42.79	cj-opc01（192.168.31.32）
+U0.FUEL.BELT.3B.AMP	输煤皮带 3B 电流	模拟量	A	44.94	cj-opc01（192.168.31.32）
+U0.CW.PUMP.A.AMP	循环水泵 A 电流	模拟量	A	131.32	cj-opc01（192.168.31.32）
+U0.CW.PUMP.B.AMP	循环水泵 B 电流	模拟量	A	131.61	cj-opc01（192.168.31.32）
+U0.CHEM.CW.CLOSE.T	闭式冷却水温度	模拟量	℃	38.58	cj-opc01（192.168.31.32）
+U0.FUEL.BUNKER.T	输煤栈桥原煤仓温度	模拟量	℃	28.53	cj-opc01（192.168.31.32）
+U0.CHEM.DMW.MANIFOLD.P	软化水母管压力	模拟量	MPa	0.53	cj-opc01（192.168.31.32）
+U0.FUEL.BELT.FLOW	入厂煤皮带秤瞬时流量	模拟量	t/h	476.47	cj-opc01（192.168.31.32）
+U0.FUEL.BELT.3A.RUN	输煤皮带 3A 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U0.FUEL.BELT.3B.RUN	输煤皮带 3B 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U0.CW.PUMP.A.RUN	循环水泵 A 运行	开关量	—	1	cj-opc01（192.168.31.32）
+U0.CW.PUMP.B.RUN	循环水泵 B 运行	开关量	—	1	cj-opc01（192.168.31.32）

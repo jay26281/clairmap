@@ -1,0 +1,239 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2026-06-12 08:02:10,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-007 action=permit
+2026-06-12 08:05:42,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-008 action=permit
+2026-06-12 08:08:11,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-009 action=permit
+2026-06-12 08:08:27,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.33:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-010 action=permit
+2026-06-12 08:12:07,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.119(办公桌面) dst=192.168.71.33:102 proto=S7COMM func=WRITE_VAR rule=LEARN-004 action=permit
+2026-06-12 08:14:30,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-012 action=permit
+2026-06-12 08:16:37,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=OT-BASE-013 action=permit
+2026-06-12 08:17:29,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=OT-BASE-014 action=permit
+2026-06-12 08:18:22,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-015 action=permit
+2026-06-12 08:20:27,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-007 action=permit
+2026-06-12 08:24:04,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.189(办公桌面) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=LEARN-010 action=permit
+2026-06-12 08:26:35,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-009 action=permit
+2026-06-12 08:26:47,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.33:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-010 action=permit
+2026-06-12 08:29:57,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.132(车间无线) dst=192.168.71.65:102 proto=S7COMM func=WRITE_VAR rule=LEARN-013 action=permit
+2026-06-12 08:31:13,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-012 action=permit
+2026-06-12 08:32:59,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.133(车间无线) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=LEARN-015 action=permit
+2026-06-12 08:33:40,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.178(车间无线) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=LEARN-016 action=permit
+2026-06-12 08:36:17,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-015 action=permit
+2026-06-12 08:38:10,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-007 action=permit
+2026-06-12 08:38:42,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-008 action=permit
+2026-06-12 08:40:58,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.65:102 proto=S7COMM func=SETUP_COMM rule=OT-BASE-009 action=permit
+2026-06-12 08:43:26,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.85(车间无线) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=LEARN-021 action=permit
+2026-06-12 08:45:31,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.65:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-011 action=permit
+2026-06-12 08:47:07,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-012 action=permit
+2026-06-12 08:50:37,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.33:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-013 action=permit
+2026-06-12 08:52:08,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.123(车间无线) dst=192.168.71.20:1433 proto=TDS func=TDS rule=LEARN-025 action=permit
+2026-06-12 08:53:38,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.33:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-015 action=permit
+2026-06-12 08:56:13,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.65:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-007 action=permit
+2026-06-12 08:58:28,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-008 action=permit
+2026-06-12 09:01:38,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.128(办公桌面) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=LEARN-029 action=permit
+2026-06-12 09:04:35,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-010 action=permit
+2026-06-12 09:07:05,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.33:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-011 action=permit
+2026-06-12 09:08:35,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=OT-BASE-012 action=permit
+2026-06-12 09:09:05,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-013 action=permit
+2026-06-12 09:11:44,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=OT-BASE-014 action=permit
+2026-06-12 09:13:50,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.123(车间无线) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=LEARN-035 action=permit
+2026-06-12 09:16:18,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-007 action=permit
+2026-06-12 09:20:08,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-008 action=permit
+2026-06-12 09:20:48,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.248(车间无线) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=LEARN-038 action=permit
+2026-06-12 09:24:35,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.33:102 proto=S7COMM func=SETUP_COMM rule=OT-BASE-010 action=permit
+2026-06-12 09:27:50,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-011 action=permit
+2026-06-12 09:30:21,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.18(办公桌面) dst=192.168.71.97:21 proto=FTP func=FTP rule=LEARN-001 action=permit
+2026-06-12 09:32:13,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-013 action=permit
+2026-06-12 09:35:07,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-014 action=permit
+2026-06-12 09:37:34,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-015 action=permit
+2026-06-12 09:40:24,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.66(办公桌面) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=LEARN-005 action=permit
+2026-06-12 09:42:27,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-008 action=permit
+2026-06-12 09:44:00,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-009 action=permit
+2026-06-12 09:46:28,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-010 action=permit
+2026-06-12 09:49:06,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.225(办公桌面) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=LEARN-009 action=permit
+2026-06-12 09:53:05,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.106(车间无线) dst=192.168.71.97:21 proto=FTP func=FTP rule=LEARN-010 action=permit
+2026-06-12 09:53:27,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=OT-BASE-013 action=permit
+2026-06-12 09:54:58,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.201(办公桌面) dst=192.168.71.97:21 proto=FTP func=FTP rule=LEARN-012 action=permit
+2026-06-12 09:56:02,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.29(办公桌面) dst=192.168.71.97:21 proto=FTP func=FTP rule=LEARN-013 action=permit
+2026-06-12 09:59:24,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-007 action=permit
+2026-06-12 10:00:02,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-008 action=permit
+2026-06-12 10:02:56,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-009 action=permit
+2026-06-12 10:04:29,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-010 action=permit
+2026-06-12 10:06:14,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-011 action=permit
+2026-06-12 10:07:40,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-012 action=permit
+2026-06-12 10:08:49,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.177(车间无线) dst=192.168.71.97:21 proto=FTP func=FTP rule=LEARN-020 action=permit
+2026-06-12 10:12:19,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=OT-BASE-014 action=permit
+2026-06-12 10:14:53,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.179(办公桌面) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=LEARN-022 action=permit
+2026-06-12 10:17:40,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.33:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-007 action=permit
+2026-06-12 10:21:17,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=OT-BASE-008 action=permit
+2026-06-12 10:22:00,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-009 action=permit
+2026-06-12 10:23:31,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-010 action=permit
+2026-06-12 10:26:17,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-011 action=permit
+2026-06-12 10:30:07,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=OT-BASE-012 action=permit
+2026-06-12 10:30:56,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-013 action=permit
+2026-06-12 10:33:08,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-014 action=permit
+2026-06-12 10:33:53,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.118(办公桌面) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=LEARN-031 action=permit
+2026-06-12 10:35:46,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.148(车间无线) dst=192.168.71.20:1433 proto=TDS func=TDS rule=LEARN-032 action=permit
+2026-06-12 10:38:09,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=OT-BASE-008 action=permit
+2026-06-12 10:39:37,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=OT-BASE-009 action=permit
+2026-06-12 10:41:17,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=OT-BASE-010 action=permit
+2026-06-12 10:44:23,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.65:102 proto=S7COMM func=SETUP_COMM rule=OT-BASE-011 action=permit
+2026-06-12 10:46:25,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-012 action=permit
+2026-06-12 10:47:13,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-013 action=permit
+2026-06-12 10:50:02,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-014 action=permit
+2026-06-12 10:50:54,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.14(办公桌面) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=LEARN-000 action=permit
+2026-06-12 10:53:16,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-007 action=permit
+2026-06-12 10:56:47,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-008 action=permit
+2026-06-12 10:59:38,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.5(车间无线) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=LEARN-003 action=permit
+2026-06-12 11:01:20,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.2(办公桌面) dst=192.168.71.20:1433 proto=TDS func=TDS rule=LEARN-004 action=permit
+2026-06-12 11:03:02,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.100(办公桌面) dst=192.168.71.65:102 proto=S7COMM func=WRITE_VAR rule=LEARN-005 action=permit
+2026-06-12 11:05:43,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.33:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-012 action=permit
+2026-06-12 11:06:36,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-013 action=permit
+2026-06-12 11:07:53,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.65:102 proto=S7COMM func=SETUP_COMM rule=OT-BASE-014 action=permit
+2026-06-12 11:11:37,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=OT-BASE-015 action=permit
+2026-06-12 11:15:19,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=OT-BASE-007 action=permit
+2026-06-12 11:18:20,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=OT-BASE-008 action=permit
+2026-06-12 11:18:46,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.130(车间无线) dst=192.168.71.20:1433 proto=TDS func=TDS rule=LEARN-012 action=permit
+2026-06-12 11:21:47,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.33:102 proto=S7COMM func=SETUP_COMM rule=OT-BASE-010 action=permit
+2026-06-12 11:22:52,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=OT-BASE-011 action=permit
+2026-06-12 11:26:26,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-012 action=permit
+2026-06-12 11:30:12,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.33:102 proto=S7COMM func=SETUP_COMM rule=OT-BASE-013 action=permit
+2026-06-12 11:31:36,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=OT-BASE-014 action=permit
+2026-06-12 11:31:54,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-015 action=permit
+2026-06-12 11:35:19,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.137(车间无线) dst=192.168.71.20:1433 proto=TDS func=TDS rule=LEARN-019 action=permit
+2026-06-12 11:37:20,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.154(车间无线) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=LEARN-020 action=permit
+2026-06-12 11:38:58,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-009 action=permit
+2026-06-12 11:40:12,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-010 action=permit
+2026-06-12 11:42:35,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=OT-BASE-011 action=permit
+2026-06-12 11:45:35,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-012 action=permit
+2026-06-12 11:48:40,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-013 action=permit
+2026-06-12 11:50:54,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-014 action=permit
+2026-06-12 11:53:18,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-015 action=permit
+2026-06-12 11:54:22,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-007 action=permit
+2026-06-12 11:56:32,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-008 action=permit
+2026-06-12 12:00:03,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.118(办公桌面) dst=192.168.71.33:102 proto=S7COMM func=WRITE_VAR rule=LEARN-030 action=permit
+2026-06-12 12:01:20,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.140(车间无线) dst=192.168.71.97:21 proto=FTP func=FTP rule=LEARN-031 action=permit
+2026-06-12 12:02:57,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.231(办公桌面) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=LEARN-032 action=permit
+2026-06-12 12:06:44,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=OT-BASE-012 action=permit
+2026-06-12 12:09:42,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=OT-BASE-013 action=permit
+2026-06-12 12:13:38,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-014 action=permit
+2026-06-12 12:13:48,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-015 action=permit
+2026-06-12 12:15:20,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.127(办公桌面) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=LEARN-037 action=permit
+2026-06-12 12:18:06,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.219(车间无线) dst=192.168.71.20:1433 proto=TDS func=TDS rule=LEARN-038 action=permit
+2026-06-12 12:22:05,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-009 action=permit
+2026-06-12 12:23:04,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.65:102 proto=S7COMM func=SETUP_COMM rule=OT-BASE-010 action=permit
+2026-06-12 12:23:38,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=OT-BASE-011 action=permit
+2026-06-12 12:26:14,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=OT-BASE-012 action=permit
+2026-06-12 12:26:38,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.242(办公桌面) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=LEARN-003 action=permit
+2026-06-12 12:30:19,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.65:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-014 action=permit
+2026-06-12 12:33:21,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-015 action=permit
+2026-06-12 12:34:56,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-007 action=permit
+2026-06-12 12:37:58,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-008 action=permit
+2026-06-12 12:40:00,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.46(办公桌面) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=LEARN-008 action=permit
+2026-06-12 12:40:23,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-010 action=permit
+2026-06-12 12:43:35,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-011 action=permit
+2026-06-12 12:46:08,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=OT-BASE-012 action=permit
+2026-06-12 12:48:31,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-013 action=permit
+2026-06-12 12:49:32,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-014 action=permit
+2026-06-12 12:51:00,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-015 action=permit
+2026-06-12 12:53:36,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.180(车间无线) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=LEARN-015 action=permit
+2026-06-12 12:55:44,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-008 action=permit
+2026-06-12 12:59:43,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=OT-BASE-009 action=permit
+2026-06-12 13:03:13,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-010 action=permit
+2026-06-12 13:06:30,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-011 action=permit
+2026-06-12 13:09:41,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.33:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-012 action=permit
+2026-06-12 13:13:09,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.65:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-013 action=permit
+2026-06-12 13:13:42,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-014 action=permit
+2026-06-12 13:16:30,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-015 action=permit
+2026-06-12 13:18:00,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.159(车间无线) dst=192.168.71.97:21 proto=FTP func=FTP rule=LEARN-024 action=permit
+2026-06-12 13:18:39,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-008 action=permit
+2026-06-12 13:20:30,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.3(办公桌面) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=LEARN-026 action=permit
+2026-06-12 13:21:23,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-010 action=permit
+2026-06-12 13:23:22,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-011 action=permit
+2026-06-12 13:25:46,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=OT-BASE-012 action=permit
+2026-06-12 13:27:13,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-013 action=permit
+2026-06-12 13:29:03,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.225(办公桌面) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=LEARN-031 action=permit
+2026-06-12 13:31:57,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.23(办公桌面) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=LEARN-032 action=permit
+2026-06-12 13:32:30,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-007 action=permit
+2026-06-12 13:35:33,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.33:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-008 action=permit
+2026-06-12 13:37:16,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-009 action=permit
+2026-06-12 13:39:50,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.126(车间无线) dst=192.168.71.97:21 proto=FTP func=FTP rule=LEARN-036 action=permit
+2026-06-12 13:41:50,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.67(办公桌面) dst=192.168.71.20:1433 proto=TDS func=TDS rule=LEARN-037 action=permit
+2026-06-12 13:42:14,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.192(办公桌面) dst=192.168.71.20:1433 proto=TDS func=TDS rule=LEARN-038 action=permit
+2026-06-12 13:44:37,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.104(车间无线) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=LEARN-039 action=permit
+2026-06-12 13:46:53,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-014 action=permit
+2026-06-12 13:48:55,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.33:102 proto=S7COMM func=SETUP_COMM rule=OT-BASE-015 action=permit
+2026-06-12 13:51:29,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.33:102 proto=S7COMM func=SETUP_COMM rule=OT-BASE-007 action=permit
+2026-06-12 13:54:54,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-008 action=permit
+2026-06-12 13:56:09,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-009 action=permit
+2026-06-12 13:58:22,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.33:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-010 action=permit
+2026-06-12 13:59:08,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=OT-BASE-011 action=permit
+2026-06-12 14:00:02,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-012 action=permit
+2026-06-12 14:00:32,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-013 action=permit
+2026-06-12 14:02:01,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-014 action=permit
+2026-06-12 14:04:50,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.116(办公桌面) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=LEARN-010 action=permit
+2026-06-12 14:08:17,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-007 action=permit
+2026-06-12 14:12:06,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=OT-BASE-008 action=permit
+2026-06-12 14:12:30,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=OT-BASE-009 action=permit
+2026-06-12 14:15:10,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-010 action=permit
+2026-06-12 14:16:07,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.33:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-011 action=permit
+2026-06-12 14:17:26,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.159(办公桌面) dst=192.168.71.97:21 proto=FTP func=FTP rule=LEARN-016 action=permit
+2026-06-12 14:18:04,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-013 action=permit
+2026-06-12 14:21:18,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.65:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-014 action=permit
+2026-06-12 14:24:04,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-015 action=permit
+2026-06-12 14:24:46,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.33:102 proto=S7COMM func=SETUP_COMM rule=OT-BASE-007 action=permit
+2026-06-12 14:25:25,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.168(办公桌面) dst=192.168.71.97:21 proto=FTP func=FTP rule=LEARN-021 action=permit
+2026-06-12 14:26:39,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-009 action=permit
+2026-06-12 14:28:56,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-010 action=permit
+2026-06-12 14:30:45,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.119(车间无线) dst=192.168.71.33:102 proto=S7COMM func=WRITE_VAR rule=LEARN-024 action=permit
+2026-06-12 14:33:52,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-012 action=permit
+2026-06-12 14:34:57,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.65:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-013 action=permit
+2026-06-12 14:36:42,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-014 action=permit
+2026-06-12 14:38:51,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-015 action=permit
+2026-06-12 14:40:19,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.227(办公桌面) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=LEARN-029 action=permit
+2026-06-12 14:42:07,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.217(办公桌面) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=LEARN-030 action=permit
+2026-06-12 14:45:03,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.69(车间无线) dst=192.168.71.97:21 proto=FTP func=FTP rule=LEARN-031 action=permit
+2026-06-12 14:45:25,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.106(车间无线) dst=192.168.71.97:21 proto=FTP func=FTP rule=LEARN-032 action=permit
+2026-06-12 14:46:29,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=OT-BASE-011 action=permit
+2026-06-12 14:47:41,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-012 action=permit
+2026-06-12 14:49:44,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.20:1433 proto=TDS func=TDS rule=OT-BASE-013 action=permit
+2026-06-12 14:51:18,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-014 action=permit
+2026-06-12 14:55:07,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.33:102 proto=S7COMM func=SETUP_COMM rule=OT-BASE-015 action=permit
+2026-06-12 14:58:55,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-007 action=permit
+2026-06-12 15:02:42,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.112(车间无线) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=LEARN-039 action=permit
+2026-06-12 15:04:50,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.8(办公桌面) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=LEARN-000 action=permit
+2026-06-12 15:08:17,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.65:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-010 action=permit
+2026-06-12 15:11:00,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-011 action=permit
+2026-06-12 15:13:07,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.65:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-012 action=permit
+2026-06-12 15:16:14,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-013 action=permit
+2026-06-12 15:18:54,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.96(办公桌面) dst=192.168.71.97:21 proto=FTP func=FTP rule=LEARN-005 action=permit
+2026-06-12 15:21:36,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.137(车间无线) dst=192.168.71.65:102 proto=S7COMM func=WRITE_VAR rule=LEARN-006 action=permit
+2026-06-12 15:24:23,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-007 action=permit
+2026-06-12 15:26:33,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.168(车间无线) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=LEARN-008 action=permit
+2026-06-12 15:27:51,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-009 action=permit
+2026-06-12 15:30:45,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.65:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-010 action=permit
+2026-06-12 15:33:05,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.153(车间无线) dst=192.168.71.65:102 proto=S7COMM func=WRITE_VAR rule=LEARN-011 action=permit
+2026-06-12 15:35:16,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.33:102 proto=S7COMM func=SETUP_COMM rule=OT-BASE-012 action=permit
+2026-06-12 15:36:25,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-013 action=permit
+2026-06-12 15:37:19,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.218(车间无线) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=LEARN-014 action=permit
+2026-06-12 15:40:24,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.39(车间无线) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=LEARN-015 action=permit
+2026-06-12 15:44:09,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-007 action=permit
+2026-06-12 15:46:13,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.126(办公桌面) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=LEARN-017 action=permit
+2026-06-12 15:48:34,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.33:102 proto=S7COMM func=WRITE_VAR rule=OT-BASE-009 action=permit
+2026-06-12 15:51:48,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.105(办公桌面) dst=192.168.71.20:1433 proto=TDS func=TDS rule=LEARN-019 action=permit
+2026-06-12 15:52:25,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.27(办公桌面) dst=192.168.71.20:1433 proto=TDS func=TDS rule=LEARN-020 action=permit
+2026-06-12 15:55:45,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.244(办公桌面) dst=192.168.71.20:1433 proto=TDS func=TDS rule=LEARN-021 action=permit
+2026-06-12 15:57:28,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-013 action=permit
+2026-06-12 16:00:37,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.236(办公桌面) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=LEARN-023 action=permit
+2026-06-12 16:03:29,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.65:102 proto=S7COMM func=SETUP_COMM rule=OT-BASE-015 action=permit
+2026-06-12 16:05:19,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.20(产线 SCADA) dst=192.168.71.33:102 proto=S7COMM func=SETUP_COMM rule=OT-BASE-007 action=permit
+2026-06-12 16:08:47,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.90(车间无线) dst=192.168.71.20:1433 proto=TDS func=TDS rule=LEARN-026 action=permit
+2026-06-12 16:10:24,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-009 action=permit
+2026-06-12 16:13:32,000 dev=HJ-ICSFW-01 mode=learn src=10.71.160.67(车间无线) dst=192.168.71.65:102 proto=S7COMM func=WRITE_VAR rule=LEARN-028 action=permit
+2026-06-12 16:13:46,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=OT-BASE-011 action=permit
+2026-06-12 16:16:54,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-012 action=permit
+2026-06-12 16:19:51,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.65:102 proto=S7COMM func=READ_VAR rule=OT-BASE-013 action=permit
+2026-06-12 16:21:58,000 dev=HJ-ICSFW-01 mode=learn src=10.71.100.2(办公桌面) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=LEARN-032 action=permit
+2026-06-12 16:24:38,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.131:8080 proto=HTTP func=HTTP rule=OT-BASE-015 action=permit
+2026-06-12 16:28:37,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.230(L1 工程师站) dst=192.168.71.97:21 proto=FTP func=FTP rule=OT-BASE-007 action=permit
+2026-06-12 16:29:46,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=OT-BASE-008 action=permit
+2026-06-12 16:30:04,000 dev=HJ-ICSFW-01 mode=alert src=10.71.30.10(OPC UA 网关) dst=192.168.71.33:102 proto=S7COMM func=READ_VAR rule=OT-BASE-009 action=permit
+2026-06-12 16:30:36,000 dev=HJ-ICSFW-01 mode=alert src=192.168.71.233(集成商调试机) dst=192.168.71.90:502 proto=MODBUS func=MODBUS rule=OT-BASE-010 action=permit

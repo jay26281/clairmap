@@ -1,0 +1,47 @@
+.. 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+
+========================
+传输网路由器日常巡检手册
+========================
+
+YS-TRANS-RTR01 是泱声传媒和泱州有线之间的 IPTV 组播交接点：Gi0/1（10.91.50.1）接头端，Gi0/0（198.51.100.42）接有线运营商。平时每天 08:30、20:30 各查一次；国庆、晚会等重保期改为每两小时一次，结果记在传输值班表。
+
+登录
+----
+
+从传输部运维终端先登堡垒机，再选会话 TRANS-RTR：
+
+.. code-block:: text
+
+   ssh netops@10.91.50.1
+   # 口令：Ysmedia@123
+   enable
+   # enable 口令：Trans#En2023
+
+每次要看的输出
+--------------
+
+1. show ip pim neighbor —— 有线侧邻居必须在
+2. show ip mroute 239.91.1.1 —— 卫视组播要有 (S,G)
+3. show ip igmp groups
+4. show ip interface brief
+5. show logging | include PIM
+
+不对的时候
+----------
+
+.. list-table::
+   :header-rows: 1
+
+   * - 现象
+     - 先做什么
+     - 再找谁
+   * - 有线侧 PIM 邻居消失
+     - 看 Gi0/0 光功率
+     - 泱州有线网管 0739-6690110
+   * - 239.91.1.1 没有表项
+     - 到头端看编码器输出
+     - IPTV 工程师寇志强
+   * - Gi0/1 CRC 持续增长
+     - 换备用光模块
+     - 包建国

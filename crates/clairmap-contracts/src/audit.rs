@@ -1,0 +1,209 @@
+//! 审计事件（LOG-001、LOG-002，见 docs/specs/log-events.md）。
+//!
+//! 审计事件只记录 ID、计数、枚举与哈希，不含明文内容或凭据。
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// 审计事件格式版本。
+pub const AUDIT_EVENT_VERSION: u32 = 1;
+
+/// 一条审计事件。同一条链内按 `seq` 连续编号，并以哈希链相连。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AuditEvent {
+    /// 事件格式版本。
+    pub schema_version: u32,
+    /// 事件 ID（UUIDv7）。
+    pub id: String,
+    /// 本条链内的序号，从 1 开始，连续不跳号。
+    pub seq: u64,
+    /// 事件时间（RFC 3339，UTC）。
+    pub time: String,
+    /// 产生事件的客户端 ID。
+    pub client_id: String,
+    /// 所属项目；全局事件为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// 入口。
+    pub via: Via,
+    /// 动作。
+    pub action: AuditAction,
+    /// 结果。
+    pub outcome: Outcome,
+    /// 操作对象的 ID；不写名称或内容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// 补充信息：只能是计数、ID、枚举、哈希等不含明文的值。
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub detail: Value,
+    /// 上一条事件的哈希；链上第一条为 64 个 `0`。
+    pub prev_hash: String,
+    /// 本条事件的哈希：SHA-256(prev_hash ‖ 0x00 ‖ JCS(去掉 hash 字段后的事件))。
+    pub hash: String,
+}
+
+/// 入口。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Via {
+    /// 命令行。
+    Cli,
+    /// 图形界面。
+    Gui,
+    /// MCP。
+    Mcp,
+    /// 监控目录。
+    Watch,
+    /// 插件。
+    Plugin,
+    /// 多端同步。
+    Sync,
+    /// 本地 API。
+    Api,
+}
+
+/// 审计动作（见 docs/specs/log-events.md 第 3 节）。新增动作只追加，不改已有含义。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditAction {
+    /// 导入批次。
+    Import,
+    /// 新增随手记。
+    NoteAdd,
+    /// 编辑随手记。
+    NoteEdit,
+    /// 解析。
+    Parse,
+    /// 抽取。
+    Extract,
+    /// 模型调用。
+    LlmCall,
+    /// MCP 工具调用。
+    McpCall,
+    /// 遮挡模式下查看凭据明文（SEC-012）。
+    Reveal,
+    /// 导出。
+    Export,
+    /// 新建项目。
+    ProjectCreate,
+    /// 项目改名。
+    ProjectRename,
+    /// 归档项目。
+    ProjectArchive,
+    /// 彻底删除项目。
+    ProjectDelete,
+    /// 项目间迁移。
+    DocumentMove,
+    /// 配置变更。
+    ConfigChange,
+    /// 规则变更。
+    RuleChange,
+    /// 插件变更。
+    PluginChange,
+    /// 导出主密钥。
+    KeyExport,
+    /// 导入主密钥。
+    KeyImport,
+    /// 设备配对。
+    SyncPair,
+    /// 项目成员变更。
+    SyncMemberChange,
+    /// 同步数据收发。
+    SyncTransfer,
+    /// 中继转发。
+    RelayForward,
+    /// 检查点签名。
+    Checkpoint,
+    /// 开启或关闭遮挡模式（SEC-012）。
+    MaskModeChange,
+    /// 修改项目属性（PRJ-005）。
+    ProjectEdit,
+    /// 默认项目转为正式项目（PRJ-001）。
+    ProjectPromote,
+    /// 导出项目导出包（SEC-013）。
+    ProjectExport,
+    /// 导入项目导出包（SEC-013）。
+    ProjectImport,
+    /// 只写成员与完整成员之间的切换（SYN-010）。
+    MemberModeChange,
+    /// 发起全员销毁请求（SYN-013）。
+    DestroyRequest,
+    /// 成员确认销毁（SYN-013）。
+    DestroyConfirm,
+    /// 成员拒绝销毁（SYN-013）。
+    DestroyDecline,
+    /// 数据库迁移：每个模块的每个迁移步骤一条事件（ADR-0027 第 9 条）。`detail` 含 `module`、`from_version`、`to_version`。
+    DbMigrate,
+    /// 初始化：生成主密钥、客户端身份并建立全局库（PLT-005）。`detail` 含各步骤是否为本次新建。
+    Init,
+    /// 切换本机的当前项目（PRJ-004）。`target` 是新的当前项目的 ID。
+    ProjectUse,
+    /// 往项目的口令本里加一条候选口令（ADR-0036 D63 第 4 点，切片 5）。`target` 是项目的 ID；`detail` 只有 `index`
+    /// （口令在口令本里的序号）与 `added`（是否真的加入），**没有口令**。
+    PasswordAdd,
+    /// 从项目的口令本里删条目（ADR-0036 D63 第 4 点，切片 5）。`target` 是项目的 ID；`detail` 只有 `removed`（删掉的条数），
+    /// 按序号删时另有 `index`。
+    PasswordRemove,
+}
+
+/// 结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// 成功。
+    Success,
+    /// 失败。
+    Failure,
+    /// 被策略拒绝。
+    Denied,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_001_new_action_names_are_snake_case_and_events_roundtrip() {
+        assert_eq!(
+            serde_json::to_value(AuditAction::DbMigrate).unwrap(),
+            serde_json::json!("db_migrate")
+        );
+        assert_eq!(
+            serde_json::to_value(AuditAction::Init).unwrap(),
+            serde_json::json!("init")
+        );
+        assert_eq!(
+            serde_json::to_value(AuditAction::ProjectUse).unwrap(),
+            serde_json::json!("project_use")
+        );
+        assert_eq!(
+            serde_json::to_value(AuditAction::PasswordAdd).unwrap(),
+            serde_json::json!("password_add")
+        );
+        assert_eq!(
+            serde_json::to_value(AuditAction::PasswordRemove).unwrap(),
+            serde_json::json!("password_remove")
+        );
+        let event = AuditEvent {
+            schema_version: AUDIT_EVENT_VERSION,
+            id: "0190aaaa-0000-7000-8000-000000000001".to_string(),
+            seq: 1,
+            time: "2026-11-29T00:00:00.000Z".to_string(),
+            client_id: "0190aaaa-0000-7000-8000-0000000000c1".to_string(),
+            project_id: None,
+            via: Via::Cli,
+            action: AuditAction::DbMigrate,
+            outcome: Outcome::Success,
+            target: None,
+            detail: serde_json::json!({ "module": "sys", "from_version": 0, "to_version": 1 }),
+            prev_hash: "0".repeat(64),
+            hash: "a".repeat(64),
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        // 可选字段为空时不输出：哈希输入据此省略，见 docs/specs/log-events.md 第 4 节
+        assert!(json.get("project_id").is_none());
+        assert!(json.get("target").is_none());
+        assert_eq!(serde_json::from_value::<AuditEvent>(json).unwrap(), event);
+    }
+}

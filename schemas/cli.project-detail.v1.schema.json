@@ -1,0 +1,183 @@
+{
+  "$defs": {
+    "ProjectConfigItem": {
+      "description": "项目层设置过的一个键（`project show` 列出）。",
+      "properties": {
+        "key": {
+          "description": "键，如 `import.on_duplicate`。",
+          "type": "string"
+        },
+        "value": {
+          "description": "项目层的值。"
+        }
+      },
+      "required": [
+        "key",
+        "value"
+      ],
+      "type": "object"
+    },
+    "ProjectStatus": {
+      "description": "项目的状态（PRJ-006）。`creating` 与 `deleting` 是两阶段操作的中间状态，正常情况下只在崩溃恢复前短暂可见。",
+      "oneOf": [
+        {
+          "const": "creating",
+          "description": "创建中（崩溃残留，下次启动回滚）。",
+          "type": "string"
+        },
+        {
+          "const": "active",
+          "description": "可用。",
+          "type": "string"
+        },
+        {
+          "const": "archived",
+          "description": "已归档：只读，拒绝写入。",
+          "type": "string"
+        },
+        {
+          "const": "deleting",
+          "description": "删除中（崩溃残留，下次启动做完）。",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "本程序不认识的状态（较新的程序写入）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.project-detail:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "项目的全部属性（PRJ-005）。",
+  "properties": {
+    "aliases": {
+      "description": "别名（含其他叫法），按字典序。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "authorization": {
+      "description": "授权依据（编号或说明）；授权附件随后续版本加入。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "company_name": {
+      "description": "公司全称。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "config": {
+      "description": "该项目在项目层设置过的配置键（ARC-013，`project config-set`），按键排序；没有时为空。",
+      "items": {
+        "$ref": "#/$defs/ProjectConfigItem"
+      },
+      "type": "array"
+    },
+    "created_at": {
+      "description": "创建时间（RFC 3339，UTC）。",
+      "type": "string"
+    },
+    "current": {
+      "description": "是否是本机的当前项目。",
+      "type": "boolean"
+    },
+    "english_name": {
+      "description": "英文名称。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "description": "项目 ID（UUIDv7）。",
+      "type": "string"
+    },
+    "is_default": {
+      "description": "是否是默认项目。",
+      "type": "boolean"
+    },
+    "period_end": {
+      "description": "结束日期（`YYYY-MM-DD`）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "period_start": {
+      "description": "起始日期（`YYYY-MM-DD`）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project_name": {
+      "description": "项目名称。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project_type": {
+      "description": "项目类型。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "remark": {
+      "description": "备注。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "short_name": {
+      "description": "公司简称。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "$ref": "#/$defs/ProjectStatus",
+      "description": "状态。"
+    },
+    "tags": {
+      "description": "标签，按字典序。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "updated_at": {
+      "description": "最后修改时间；从未修改过时为空。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "uscc": {
+      "description": "统一社会信用代码（18 位大写）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "status",
+    "is_default",
+    "current",
+    "created_at"
+  ],
+  "title": "ProjectDetail",
+  "type": "object"
+}

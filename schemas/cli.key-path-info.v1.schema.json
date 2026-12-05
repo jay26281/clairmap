@@ -1,0 +1,84 @@
+{
+  "$defs": {
+    "FileInfo": {
+      "description": "一个文件的位置信息。只给出路径与是否存在，不读取内容。",
+      "properties": {
+        "exists": {
+          "description": "文件当前是否存在。",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "绝对路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "exists"
+      ],
+      "type": "object"
+    },
+    "LocationInfo": {
+      "description": "一个目录的位置信息。",
+      "properties": {
+        "exists": {
+          "description": "目录当前是否存在。",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "绝对路径。",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/PathSource",
+          "description": "位置的来源。"
+        }
+      },
+      "required": [
+        "path",
+        "source",
+        "exists"
+      ],
+      "type": "object"
+    },
+    "PathSource": {
+      "description": "目录位置的来源（PLT-007）。优先级：命令参数 > 环境变量 > 默认位置。",
+      "oneOf": [
+        {
+          "const": "default",
+          "description": "平台默认位置。",
+          "type": "string"
+        },
+        {
+          "const": "environment",
+          "description": "环境变量（`CLAIRMAP_KEY_DIR`、`CLAIRMAP_DATA_DIR`）。",
+          "type": "string"
+        },
+        {
+          "const": "argument",
+          "description": "命令参数（`--key-dir`、`--data-dir`）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.key-path-info:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`key path` 命令的输出：密钥目录与主密钥文件的位置，不含密钥内容（SEC-002）。",
+  "properties": {
+    "key_dir": {
+      "$ref": "#/$defs/LocationInfo",
+      "description": "密钥目录。"
+    },
+    "master_key": {
+      "$ref": "#/$defs/FileInfo",
+      "description": "主密钥文件 `master.key`。"
+    }
+  },
+  "required": [
+    "key_dir",
+    "master_key"
+  ],
+  "title": "KeyPathInfo",
+  "type": "object"
+}

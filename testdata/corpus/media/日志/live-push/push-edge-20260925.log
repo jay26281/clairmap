@@ -1,0 +1,243 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2026-09-25 17:00:38,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7861kbps fps=25 drop=0
+2026-09-25 17:01:09,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1053
+2026-09-25 17:01:25,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1290
+2026-09-25 17:02:28,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=203.0.113.59 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 17:03:18,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7889kbps fps=25 drop=2
+2026-09-25 17:04:15,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7855kbps fps=25 drop=0
+2026-09-25 17:05:12,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7907kbps fps=25 drop=1
+2026-09-25 17:05:36,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=198.51.100.202 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 17:06:23,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1208
+2026-09-25 17:07:17,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=192.0.2.211 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 17:08:10,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1230
+2026-09-25 17:08:37,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7913kbps fps=25 drop=1
+2026-09-25 17:09:35,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=192.0.2.131 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 17:10:35,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1145
+2026-09-25 17:11:21,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7820kbps fps=25 drop=1
+2026-09-25 17:11:31,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7915kbps fps=25 drop=0
+2026-09-25 17:12:40,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=918
+2026-09-25 17:13:35,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7837kbps fps=25 drop=0
+2026-09-25 17:14:17,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=192.0.2.176 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 17:15:18,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=203.0.113.199 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 17:16:17,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1049
+2026-09-25 17:17:26,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1223
+2026-09-25 17:18:34,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1044
+2026-09-25 17:18:55,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7854kbps fps=25 drop=0
+2026-09-25 17:19:21,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7821kbps fps=25 drop=0
+2026-09-25 17:19:36,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1255
+2026-09-25 17:20:40,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7864kbps fps=25 drop=1
+2026-09-25 17:21:14,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1009
+2026-09-25 17:22:10,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7817kbps fps=25 drop=1
+2026-09-25 17:22:39,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1104
+2026-09-25 17:23:17,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1118
+2026-09-25 17:23:41,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7861kbps fps=25 drop=1
+2026-09-25 17:24:42,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1103
+2026-09-25 17:24:55,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1166
+2026-09-25 17:26:03,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1086
+2026-09-25 17:26:13,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1177
+2026-09-25 17:26:46,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=198.51.100.64 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 17:27:18,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1192
+2026-09-25 17:28:13,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7838kbps fps=25 drop=2
+2026-09-25 17:28:53,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7915kbps fps=25 drop=2
+2026-09-25 17:29:38,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=198.51.100.82 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 17:30:31,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1170
+2026-09-25 17:31:20,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=955
+2026-09-25 17:31:52,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1144
+2026-09-25 17:32:17,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1180
+2026-09-25 17:32:52,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1166
+2026-09-25 17:33:27,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7895kbps fps=25 drop=0
+2026-09-25 17:34:10,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=198.51.100.44 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 17:34:50,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7867kbps fps=25 drop=1
+2026-09-25 17:35:21,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=911
+2026-09-25 17:36:03,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1084
+2026-09-25 17:36:53,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1157
+2026-09-25 17:37:56,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1119
+2026-09-25 17:38:23,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=927
+2026-09-25 17:39:13,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1105
+2026-09-25 17:40:19,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=978
+2026-09-25 17:41:07,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7833kbps fps=25 drop=0
+2026-09-25 17:42:15,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7801kbps fps=25 drop=0
+2026-09-25 17:43:11,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=203.0.113.194 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 17:43:29,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7853kbps fps=25 drop=0
+2026-09-25 17:43:45,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7824kbps fps=25 drop=1
+2026-09-25 17:44:31,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7891kbps fps=25 drop=2
+2026-09-25 17:45:17,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7880kbps fps=25 drop=0
+2026-09-25 17:46:16,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1026
+2026-09-25 17:46:37,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7859kbps fps=25 drop=1
+2026-09-25 17:47:23,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1106
+2026-09-25 17:48:11,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7832kbps fps=25 drop=0
+2026-09-25 17:49:12,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1007
+2026-09-25 17:49:23,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1272
+2026-09-25 17:49:47,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1110
+2026-09-25 17:50:52,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=980
+2026-09-25 17:51:12,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=203.0.113.64 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 17:51:27,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=192.0.2.32 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 17:52:23,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=984
+2026-09-25 17:53:08,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=192.0.2.135 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 17:53:23,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7848kbps fps=25 drop=0
+2026-09-25 17:54:22,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7899kbps fps=25 drop=1
+2026-09-25 17:54:34,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7893kbps fps=25 drop=2
+2026-09-25 17:54:42,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1014
+2026-09-25 17:54:54,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1194
+2026-09-25 17:55:48,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=192.0.2.9 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 17:56:10,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7816kbps fps=25 drop=0
+2026-09-25 17:57:10,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1166
+2026-09-25 17:57:37,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7840kbps fps=25 drop=1
+2026-09-25 17:57:55,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1072
+2026-09-25 17:58:15,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=203.0.113.211 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 17:59:19,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1178
+2026-09-25 18:00:14,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1026
+2026-09-25 18:00:49,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7883kbps fps=25 drop=2
+2026-09-25 18:01:06,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7871kbps fps=25 drop=2
+2026-09-25 18:01:40,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1006
+2026-09-25 18:01:59,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7812kbps fps=25 drop=2
+2026-09-25 18:02:40,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1054
+2026-09-25 18:03:27,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7873kbps fps=25 drop=0
+2026-09-25 18:04:02,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1160
+2026-09-25 18:04:26,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7897kbps fps=25 drop=0
+2026-09-25 18:05:18,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7808kbps fps=25 drop=0
+2026-09-25 18:05:43,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7919kbps fps=25 drop=0
+2026-09-25 18:06:46,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7855kbps fps=25 drop=1
+2026-09-25 18:07:49,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=972
+2026-09-25 18:08:03,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7805kbps fps=25 drop=1
+2026-09-25 18:08:30,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1175
+2026-09-25 18:09:34,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7810kbps fps=25 drop=0
+2026-09-25 18:10:09,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7898kbps fps=25 drop=0
+2026-09-25 18:10:56,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7908kbps fps=25 drop=1
+2026-09-25 18:11:46,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1224
+2026-09-25 18:12:18,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7865kbps fps=25 drop=0
+2026-09-25 18:12:57,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=913
+2026-09-25 18:13:30,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=954
+2026-09-25 18:14:12,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1233
+2026-09-25 18:14:21,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7846kbps fps=25 drop=0
+2026-09-25 18:15:30,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=203.0.113.103 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 18:16:03,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=938
+2026-09-25 18:17:07,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=192.0.2.117 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 18:17:21,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1086
+2026-09-25 18:18:16,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7847kbps fps=25 drop=0
+2026-09-25 18:19:21,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=192.0.2.117 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 18:19:46,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1202
+2026-09-25 18:20:24,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=203.0.113.5 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 18:21:11,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1058
+2026-09-25 18:21:56,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1223
+2026-09-25 18:22:55,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1169
+2026-09-25 18:23:21,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7823kbps fps=25 drop=0
+2026-09-25 18:23:41,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1148
+2026-09-25 18:24:39,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7880kbps fps=25 drop=0
+2026-09-25 18:25:45,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=967
+2026-09-25 18:26:06,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7842kbps fps=25 drop=2
+2026-09-25 18:26:32,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7904kbps fps=25 drop=1
+2026-09-25 18:27:40,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1169
+2026-09-25 18:28:10,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7881kbps fps=25 drop=1
+2026-09-25 18:28:20,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7840kbps fps=25 drop=2
+2026-09-25 18:28:39,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7831kbps fps=25 drop=1
+2026-09-25 18:29:37,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=915
+2026-09-25 18:29:57,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1059
+2026-09-25 18:30:25,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1221
+2026-09-25 18:31:00,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1246
+2026-09-25 18:31:25,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1067
+2026-09-25 18:31:50,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=954
+2026-09-25 18:32:54,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=198.51.100.227 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 18:33:47,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7841kbps fps=25 drop=0
+2026-09-25 18:34:51,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1073
+2026-09-25 18:35:36,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=203.0.113.148 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 18:36:37,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=203.0.113.71 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 18:36:47,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1006
+2026-09-25 18:37:14,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7907kbps fps=25 drop=1
+2026-09-25 18:37:29,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=198.51.100.154 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 18:37:52,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1057
+2026-09-25 18:38:23,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7896kbps fps=25 drop=1
+2026-09-25 18:38:40,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1248
+2026-09-25 18:39:10,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=203.0.113.236 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 18:39:54,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7905kbps fps=25 drop=2
+2026-09-25 18:40:52,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1066
+2026-09-25 18:41:46,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7856kbps fps=25 drop=0
+2026-09-25 18:42:10,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=192.0.2.133 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 18:43:00,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7845kbps fps=25 drop=2
+2026-09-25 18:43:51,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=900
+2026-09-25 18:44:13,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7863kbps fps=25 drop=2
+2026-09-25 18:44:57,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7858kbps fps=25 drop=1
+2026-09-25 18:45:21,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1245
+2026-09-25 18:45:34,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7834kbps fps=25 drop=0
+2026-09-25 18:46:35,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1277
+2026-09-25 18:47:43,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7843kbps fps=25 drop=0
+2026-09-25 18:48:19,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=198.51.100.119 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 18:48:38,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7878kbps fps=25 drop=0
+2026-09-25 18:48:51,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7841kbps fps=25 drop=0
+2026-09-25 18:48:59,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1283
+2026-09-25 18:49:31,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=1101
+2026-09-25 18:49:46,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=941
+2026-09-25 18:50:32,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=192.0.2.51 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 18:51:10,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ysws-main-7c41e9a2d05b viewers=1165
+2026-09-25 18:51:21,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7802kbps fps=25 drop=2
+2026-09-25 18:51:55,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7835kbps fps=25 drop=2
+2026-09-25 18:52:48,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7824kbps fps=25 drop=1
+2026-09-25 18:53:36,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7822kbps fps=25 drop=2
+2026-09-25 18:54:37,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=987
+2026-09-25 18:55:38,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7835kbps fps=25 drop=2
+2026-09-25 18:56:39,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7836kbps fps=25 drop=1
+2026-09-25 18:57:22,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7890kbps fps=25 drop=2
+2026-09-25 18:57:38,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysxw stream=ysxw-main-3f8d1b6c92e4 viewers=991
+2026-09-25 18:58:12,000 push.live.yangsheng-media.example srs[1882]: INFO publish: accept rtmp://push.live.yangsheng-media.example/ysws/ys-gala-0925-5d9a2c71f8e3?auth_key=1790359200-0-0-5d9a2c71f8e3 client=203.0.113.88 encoder=YS-LIVE-NB03
+2026-09-25 18:58:47,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=192.0.2.78 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 18:58:56,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 18:59:57,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:00:35,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:00:47,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=192.0.2.112 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 19:01:02,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ys-gala-0925-5d9a2c71f8e3 bitrate=8072kbps fps=25 drop=1
+2026-09-25 19:01:54,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:02:37,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:03:21,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=192.0.2.201 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 19:04:16,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ys-gala-0925-5d9a2c71f8e3 bitrate=8034kbps fps=25 drop=0
+2026-09-25 19:05:11,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ys-gala-0925-5d9a2c71f8e3 bitrate=8068kbps fps=25 drop=1
+2026-09-25 19:05:31,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:06:23,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=192.0.2.151 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 19:07:12,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:07:42,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:08:29,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=198.51.100.171 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 19:08:54,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=203.0.113.111 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 19:09:31,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ys-gala-0925-5d9a2c71f8e3 bitrate=8047kbps fps=25 drop=0
+2026-09-25 19:10:23,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:10:39,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ys-gala-0925-5d9a2c71f8e3 bitrate=8044kbps fps=25 drop=0
+2026-09-25 19:11:39,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:12:42,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ys-gala-0925-5d9a2c71f8e3 bitrate=8072kbps fps=25 drop=0
+2026-09-25 19:13:47,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7868kbps fps=25 drop=1
+2026-09-25 19:14:55,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ys-gala-0925-5d9a2c71f8e3 bitrate=8071kbps fps=25 drop=1
+2026-09-25 19:15:35,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:16:04,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:16:55,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:17:09,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:18:08,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:18:49,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ys-gala-0925-5d9a2c71f8e3 bitrate=8056kbps fps=25 drop=1
+2026-09-25 19:19:45,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ys-gala-0925-5d9a2c71f8e3 bitrate=8051kbps fps=25 drop=0
+2026-09-25 19:20:27,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:20:40,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:21:42,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:22:12,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:22:41,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:23:13,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:24:22,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=198.51.100.114 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 19:25:03,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=203.0.113.3 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 19:25:38,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:26:36,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:27:20,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:28:20,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=198.51.100.7 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 19:28:58,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:29:08,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=0
+2026-09-25 19:29:46,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ys-gala-0925-5d9a2c71f8e3 bitrate=8079kbps fps=25 drop=0
+2026-09-25 19:29:54,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ys-gala-0925-5d9a2c71f8e3 bitrate=8022kbps fps=25 drop=0
+2026-09-25 19:30:03,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=3029
+2026-09-25 19:30:49,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysws stream=ysws-main-7c41e9a2d05b bitrate=7810kbps fps=25 drop=1
+2026-09-25 19:31:24,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=3840
+2026-09-25 19:31:39,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=3990
+2026-09-25 19:32:12,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=4320
+2026-09-25 19:32:25,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=4450
+2026-09-25 19:32:49,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=4689
+2026-09-25 19:33:39,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=5190
+2026-09-25 19:34:03,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=5429
+2026-09-25 19:35:11,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=6110
+2026-09-25 19:35:57,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=6570
+2026-09-25 19:36:27,000 push.live.yangsheng-media.example srs[1882]: WARN publish: client=192.0.2.165 app=ysws stream=ysws-main-7c41e9a2d05b reason=auth_expired
+2026-09-25 19:36:56,000 push.live.yangsheng-media.example srs[1882]: INFO stats: app=ysxw stream=ysxw-main-3f8d1b6c92e4 bitrate=7873kbps fps=25 drop=2
+2026-09-25 19:38:05,000 push.live.yangsheng-media.example srs[1882]: INFO play: edge pull app=ysws stream=ys-gala-0925-5d9a2c71f8e3 viewers=7849
+2026-09-25 22:41:30,000 push.live.yangsheng-media.example srs[1882]: INFO publish: stop app=ysws stream=ys-gala-0925-5d9a2c71f8e3 reason=client_unpublish duration=13998s

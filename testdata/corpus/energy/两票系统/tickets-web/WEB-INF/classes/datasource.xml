@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA -->
+<datasources>
+  <datasource name="ticketdb" driver="org.postgresql.Driver">
+    <url>jdbc:postgresql://10.31.20.46:5432/ticketdb</url>
+    <username>ticket_admin</username>
+    <password>Tkt#Lp2025</password>
+    <maxPool>30</maxPool>
+  </datasource>
+</datasources>

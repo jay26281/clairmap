@@ -1,0 +1,17 @@
+{
+  "$id": "urn:clairmap:schema:cli.key-import-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`key import` 命令的参数（SEC-014）。",
+  "properties": {
+    "file": {
+      "description": "要导入的主密钥文件（`key export` 导出的文件，或备份的 `master.key`）。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "file"
+  ],
+  "title": "KeyImportParams",
+  "type": "object"
+}

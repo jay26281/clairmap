@@ -1,0 +1,24 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 信息中心运维终端（熊磊）hosts 文件。内网 DNS 变更窗口前用它直连目标主机，改完后还原。
+# 2026-10-09 修改：共享平台割接期间临时直连新旧两台应用节点。
+
+127.0.0.1       localhost
+::1             localhost
+
+# 一网通办（老节点保留到 11 月底）
+10.61.20.11     zwfw-app01 zwfw.linlan-data.example
+10.61.20.12     zwfw-app02-b zwfw.linlan-data.example
+
+# 政务数据共享交换平台
+10.61.21.15     sjgx-app01 share.linlan-data.example
+10.61.21.20     sjgx-gw01 api.linlan-data.example
+
+# 电子证照库与统一身份认证
+10.61.22.10     dzzz-app01 dzzz.linlan-data.example
+10.61.23.10     ids-app01 ids.linlan-data.example
+10.61.23.15     ldap01 ldap.linlan-data.example
+
+# 运维管理区
+10.61.5.10      bastion01 bastion.linlan-data.example
+10.61.5.60      fs01 fs01.linlan-data.example
+10.61.5.70      nas01 nas.linlan-data.example

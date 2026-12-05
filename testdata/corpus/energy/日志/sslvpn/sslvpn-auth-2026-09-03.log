@@ -1,0 +1,228 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2026-09-03 07:46:09,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=qingcen-txm src=192.0.2.211 assigned=10.31.200.86
+2026-09-03 08:04:10,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=lantuo-xwj src=192.0.2.4 assigned=10.31.200.34
+2026-09-03 08:09:51,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=hengyuan-ljh src=203.0.113.95 assigned=10.31.200.14
+2026-09-03 08:09:57,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=qingcen-txm src=203.0.113.59 assigned=10.31.200.18
+2026-09-03 08:10:30,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=zou.zihan src=192.0.2.70 reason=bad_password
+2026-09-03 08:15:09,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=hengyuan-ljh src=198.51.100.252 assigned=10.31.200.25
+2026-09-03 08:15:38,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=hengyuan-ljh src=192.0.2.237 assigned=10.31.200.47
+2026-09-03 08:15:58,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=zou.zihan src=192.0.2.73 assigned=10.31.200.24
+2026-09-03 08:16:21,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=192.0.2.253 assigned=10.31.200.83
+2026-09-03 08:17:01,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=panshi-zc src=192.0.2.188 reason=bad_password
+2026-09-03 08:18:20,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=zou.zihan src=198.51.100.56 assigned=10.31.200.10
+2026-09-03 08:19:43,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=panshi-zc src=198.51.100.119 reason=bad_password
+2026-09-03 08:20:27,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=198.51.100.119 assigned=10.31.200.62
+2026-09-03 08:23:57,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=qingcen-txm bytes_in=71616475 bytes_out=9154665
+2026-09-03 08:24:10,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=lantuo-xwj bytes_in=59775702 bytes_out=3145107
+2026-09-03 08:31:21,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=zou.zihan src=198.51.100.80 assigned=10.31.200.68
+2026-09-03 08:31:39,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=lantuo-xwj src=203.0.113.118 assigned=10.31.200.21
+2026-09-03 08:35:21,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=qingcen-txm src=192.0.2.238 assigned=10.31.200.50
+2026-09-03 08:35:33,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=hengyuan-ljh src=203.0.113.167 assigned=10.31.200.69
+2026-09-03 08:42:11,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=qingcen-txm src=203.0.113.117 assigned=10.31.200.61
+2026-09-03 08:42:21,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=qingcen-txm bytes_in=27674872 bytes_out=8606797
+2026-09-03 08:44:41,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=yin.lei src=198.51.100.52 assigned=10.31.200.42
+2026-09-03 08:46:17,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=qingcen-txm src=198.51.100.242 reason=bad_password
+2026-09-03 08:48:12,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=qingcen-txm src=198.51.100.242 assigned=10.31.200.16
+2026-09-03 08:48:20,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=zou.zihan bytes_in=9672308 bytes_out=2464454
+2026-09-03 08:49:02,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=hengyuan-ljh src=192.0.2.92 assigned=10.31.200.24
+2026-09-03 08:52:09,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=qingcen-txm bytes_in=68071127 bytes_out=4299704
+2026-09-03 08:54:38,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=hengyuan-ljh bytes_in=78130824 bytes_out=2121891
+2026-09-03 08:59:11,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=qingcen-txm bytes_in=7607101 bytes_out=4241507
+2026-09-03 09:00:02,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=hengyuan-ljh src=198.51.100.126 assigned=10.31.200.14
+2026-09-03 09:00:09,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=hengyuan-ljh bytes_in=726255 bytes_out=7375558
+2026-09-03 09:03:29,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=zou.zihan src=203.0.113.174 assigned=10.31.200.30
+2026-09-03 09:08:35,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=203.0.113.81 assigned=10.31.200.39
+2026-09-03 09:08:39,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=lantuo-xwj bytes_in=19544874 bytes_out=701432
+2026-09-03 09:13:27,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=27983745 bytes_out=6621576
+2026-09-03 09:28:41,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=yin.lei bytes_in=46084589 bytes_out=9930191
+2026-09-03 09:38:14,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=panshi-zc src=203.0.113.48 reason=bad_password
+2026-09-03 09:39:20,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=hengyuan-ljh src=192.0.2.141 reason=bad_password
+2026-09-03 09:42:05,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=203.0.113.48 assigned=10.31.200.16
+2026-09-03 09:42:55,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=hengyuan-ljh src=192.0.2.141 assigned=10.31.200.44
+2026-09-03 09:44:51,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=hengyuan-ljh bytes_in=84244997 bytes_out=2940951
+2026-09-03 09:46:12,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=qingcen-txm bytes_in=40202882 bytes_out=9188411
+2026-09-03 09:50:21,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=92296669 bytes_out=7006974
+2026-09-03 09:51:01,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=hengyuan-ljh src=203.0.113.96 assigned=10.31.200.89
+2026-09-03 09:52:05,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=26769580 bytes_out=1901052
+2026-09-03 09:52:42,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=bai.yu src=192.0.2.165 assigned=10.31.200.20
+2026-09-03 09:54:55,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=hengyuan-ljh bytes_in=2111887 bytes_out=4048377
+2026-09-03 09:57:22,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=hengyuan-ljh src=192.0.2.101 assigned=10.31.200.18
+2026-09-03 09:57:58,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=zou.zihan bytes_in=87551994 bytes_out=1488832
+2026-09-03 10:13:35,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=37023447 bytes_out=874614
+2026-09-03 10:14:23,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=bai.yu src=203.0.113.102 assigned=10.31.200.79
+2026-09-03 10:15:29,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=zou.zihan bytes_in=66790728 bytes_out=9639102
+2026-09-03 10:24:21,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=zou.zihan bytes_in=2330197 bytes_out=4034459
+2026-09-03 10:25:52,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=hengyuan-ljh src=203.0.113.118 assigned=10.31.200.12
+2026-09-03 10:29:42,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=lantuo-xwj src=203.0.113.186 assigned=10.31.200.28
+2026-09-03 10:30:33,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=hengyuan-ljh bytes_in=1482536 bytes_out=5135956
+2026-09-03 10:34:48,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=lantuo-xwj src=192.0.2.205 assigned=10.31.200.81
+2026-09-03 10:35:02,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=hengyuan-ljh bytes_in=18362293 bytes_out=8555064
+2026-09-03 10:35:12,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=yin.lei src=192.0.2.211 reason=bad_password
+2026-09-03 10:35:55,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=yin.lei src=192.0.2.211 assigned=10.31.200.46
+2026-09-03 10:40:13,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=hengyuan-ljh src=203.0.113.58 assigned=10.31.200.40
+2026-09-03 10:42:52,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=hengyuan-ljh bytes_in=46113038 bytes_out=2809796
+2026-09-03 10:44:11,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=203.0.113.159 assigned=10.31.200.13
+2026-09-03 10:45:22,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=hengyuan-ljh bytes_in=41290307 bytes_out=4701021
+2026-09-03 10:46:17,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=bai.yu src=198.51.100.130 assigned=10.31.200.45
+2026-09-03 10:47:15,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=qingcen-txm src=192.0.2.141 assigned=10.31.200.17
+2026-09-03 10:49:02,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=hengyuan-ljh bytes_in=65607575 bytes_out=5820947
+2026-09-03 10:50:34,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=lantuo-xwj src=203.0.113.13 assigned=10.31.200.37
+2026-09-03 10:55:15,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=qingcen-txm bytes_in=58267426 bytes_out=1022658
+2026-09-03 10:57:35,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=198.51.100.158 assigned=10.31.200.87
+2026-09-03 11:00:48,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=lantuo-xwj bytes_in=22147070 bytes_out=9338628
+2026-09-03 11:10:23,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=bai.yu bytes_in=87816500 bytes_out=4691673
+2026-09-03 11:11:33,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=hengyuan-ljh src=198.51.100.253 assigned=10.31.200.31
+2026-09-03 11:14:42,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=lantuo-xwj bytes_in=87173805 bytes_out=2431063
+2026-09-03 11:17:42,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=bai.yu bytes_in=7793654 bytes_out=6111286
+2026-09-03 11:23:54,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=192.0.2.11 assigned=10.31.200.21
+2026-09-03 11:25:54,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=lantuo-xwj src=203.0.113.159 assigned=10.31.200.75
+2026-09-03 11:27:20,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=203.0.113.160 assigned=10.31.200.76
+2026-09-03 11:28:34,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=lantuo-xwj bytes_in=87877112 bytes_out=5636299
+2026-09-03 11:29:10,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=hengyuan-ljh src=203.0.113.121 reason=bad_password
+2026-09-03 11:32:14,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=hengyuan-ljh src=203.0.113.121 assigned=10.31.200.74
+2026-09-03 11:36:33,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=qingcen-txm src=198.51.100.66 assigned=10.31.200.26
+2026-09-03 11:37:13,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=hengyuan-ljh bytes_in=67045128 bytes_out=3001022
+2026-09-03 11:49:01,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=hengyuan-ljh bytes_in=18426664 bytes_out=2342513
+2026-09-03 11:50:29,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=zou.zihan src=203.0.113.215 assigned=10.31.200.63
+2026-09-03 11:51:55,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=yin.lei bytes_in=42055803 bytes_out=104429
+2026-09-03 11:54:40,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=qingcen-txm src=198.51.100.20 assigned=10.31.200.88
+2026-09-03 11:54:46,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=qingcen-txm src=192.0.2.90 reason=bad_password
+2026-09-03 11:56:17,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=lantuo-xwj src=198.51.100.209 assigned=10.31.200.60
+2026-09-03 11:58:14,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=hengyuan-ljh bytes_in=33825634 bytes_out=5009719
+2026-09-03 12:07:33,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=qingcen-txm bytes_in=89531856 bytes_out=8238196
+2026-09-03 12:12:17,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=bai.yu bytes_in=36004035 bytes_out=6027735
+2026-09-03 12:28:40,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=qingcen-txm bytes_in=3977823 bytes_out=5592302
+2026-09-03 12:32:35,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=69485986 bytes_out=5220746
+2026-09-03 12:34:11,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=85969167 bytes_out=5337452
+2026-09-03 12:38:54,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=lantuo-xwj bytes_in=94636451 bytes_out=3512987
+2026-09-03 12:48:39,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=yin.lei src=198.51.100.220 assigned=10.31.200.17
+2026-09-03 12:56:17,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=lantuo-xwj bytes_in=96452217 bytes_out=6096420
+2026-09-03 12:58:54,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=11112212 bytes_out=5418620
+2026-09-03 12:59:20,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=61412713 bytes_out=8497725
+2026-09-03 13:01:33,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=hengyuan-ljh bytes_in=37586997 bytes_out=7079311
+2026-09-03 13:23:36,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=yin.lei src=198.51.100.42 assigned=10.31.200.13
+2026-09-03 13:33:36,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=yin.lei bytes_in=8268016 bytes_out=3829006
+2026-09-03 13:49:29,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=zou.zihan bytes_in=98124483 bytes_out=8441513
+2026-09-03 13:52:27,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=bai.yu src=198.51.100.3 assigned=10.31.200.82
+2026-09-03 14:00:12,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=hengyuan-ljh src=203.0.113.136 assigned=10.31.200.19
+2026-09-03 14:02:08,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=1
+2026-09-03 14:03:34,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=2
+2026-09-03 14:05:24,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=3
+2026-09-03 14:05:30,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=zou.zihan src=198.51.100.170 assigned=10.31.200.41
+2026-09-03 14:07:24,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=4
+2026-09-03 14:08:46,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=5
+2026-09-03 14:09:39,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=yin.lei bytes_in=11930374 bytes_out=9410805
+2026-09-03 14:10:46,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=6
+2026-09-03 14:12:11,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=7
+2026-09-03 14:13:43,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=8
+2026-09-03 14:15:18,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=9
+2026-09-03 14:15:30,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=qingcen-txm src=192.0.2.189 assigned=10.31.200.77
+2026-09-03 14:16:36,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=10
+2026-09-03 14:18:42,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=11
+2026-09-03 14:20:23,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=12
+2026-09-03 14:22:40,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=13
+2026-09-03 14:24:47,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=14
+2026-09-03 14:26:57,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=15
+2026-09-03 14:28:14,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=16
+2026-09-03 14:29:30,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=zou.zihan bytes_in=15724262 bytes_out=2218956
+2026-09-03 14:30:29,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=17
+2026-09-03 14:32:19,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=18
+2026-09-03 14:32:59,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=203.0.113.203 assigned=10.31.200.85
+2026-09-03 14:33:59,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=19
+2026-09-03 14:35:27,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=bai.yu bytes_in=54638403 bytes_out=2722532
+2026-09-03 14:36:09,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=20
+2026-09-03 14:37:30,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=21
+2026-09-03 14:39:45,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=22
+2026-09-03 14:41:35,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=23
+2026-09-03 14:43:11,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=qingcen-txm src=198.51.100.137 assigned=10.31.200.38
+2026-09-03 14:43:35,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=24
+2026-09-03 14:45:31,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=25
+2026-09-03 14:46:15,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=bai.yu src=192.0.2.29 assigned=10.31.200.15
+2026-09-03 14:47:51,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=26
+2026-09-03 14:47:59,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=44542852 bytes_out=6351524
+2026-09-03 14:49:53,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=27
+2026-09-03 14:52:08,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=28
+2026-09-03 14:54:28,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=29
+2026-09-03 14:56:28,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=admin src=203.0.113.77 reason=bad_password count=30
+2026-09-03 14:57:30,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=192.0.2.151 assigned=10.31.200.35
+2026-09-03 14:57:34,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=lantuo-xwj src=203.0.113.190 assigned=10.31.200.43
+2026-09-03 15:01:11,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=qingcen-txm bytes_in=52718422 bytes_out=188722
+2026-09-03 15:02:00,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO policy: src 203.0.113.77 blocked for 3600s (brute force)
+2026-09-03 15:07:48,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=bai.yu src=203.0.113.129 assigned=10.31.200.32
+2026-09-03 15:10:19,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=bai.yu src=203.0.113.76 assigned=10.31.200.15
+2026-09-03 15:16:05,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=qingcen-txm src=203.0.113.226 assigned=10.31.200.11
+2026-09-03 15:21:30,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=qingcen-txm bytes_in=39867425 bytes_out=5175040
+2026-09-03 15:23:04,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=lantuo-xwj src=198.51.100.168 assigned=10.31.200.22
+2026-09-03 15:27:19,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=bai.yu bytes_in=72898249 bytes_out=2913866
+2026-09-03 15:31:05,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=qingcen-txm bytes_in=22622207 bytes_out=3002630
+2026-09-03 15:39:41,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=lantuo-xwj src=203.0.113.207 assigned=10.31.200.49
+2026-09-03 15:46:57,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=qingcen-txm src=198.51.100.205 assigned=10.31.200.51
+2026-09-03 15:47:39,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=qingcen-txm src=203.0.113.239 assigned=10.31.200.54
+2026-09-03 15:51:12,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=hengyuan-ljh bytes_in=22403996 bytes_out=5646403
+2026-09-03 15:51:15,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=bai.yu bytes_in=23772328 bytes_out=7989864
+2026-09-03 16:02:37,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=bai.yu src=192.0.2.12 assigned=10.31.200.72
+2026-09-03 16:04:19,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=yin.lei src=203.0.113.233 assigned=10.31.200.71
+2026-09-03 16:04:59,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=hengyuan-ljh src=198.51.100.146 assigned=10.31.200.64
+2026-09-03 16:12:17,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=hengyuan-ljh src=198.51.100.180 assigned=10.31.200.19
+2026-09-03 16:12:37,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=bai.yu bytes_in=16171641 bytes_out=6962293
+2026-09-03 16:27:17,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=hengyuan-ljh bytes_in=95934614 bytes_out=455214
+2026-09-03 16:27:34,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=lantuo-xwj bytes_in=10616261 bytes_out=7771893
+2026-09-03 16:30:01,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=192.0.2.197 assigned=10.31.200.22
+2026-09-03 16:32:48,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=bai.yu bytes_in=69679968 bytes_out=4088602
+2026-09-03 16:33:04,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=192.0.2.203 assigned=10.31.200.10
+2026-09-03 16:34:44,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=yin.lei src=192.0.2.213 assigned=10.31.200.57
+2026-09-03 16:35:30,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=17738629 bytes_out=9939585
+2026-09-03 16:35:49,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=198.51.100.236 assigned=10.31.200.52
+2026-09-03 16:35:54,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=zou.zihan src=203.0.113.45 reason=bad_password
+2026-09-03 16:37:01,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=14595823 bytes_out=1551889
+2026-09-03 16:37:06,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=qingcen-txm src=192.0.2.143 assigned=10.31.200.48
+2026-09-03 16:38:25,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=zou.zihan src=203.0.113.45 assigned=10.31.200.25
+2026-09-03 16:40:32,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=203.0.113.92 assigned=10.31.200.84
+2026-09-03 16:54:49,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=30725099 bytes_out=208550
+2026-09-03 16:55:36,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=192.0.2.199 assigned=10.31.200.66
+2026-09-03 17:00:17,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=192.0.2.132 assigned=10.31.200.12
+2026-09-03 17:02:39,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=qingcen-txm bytes_in=94071001 bytes_out=3896321
+2026-09-03 17:04:04,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=lantuo-xwj bytes_in=64184512 bytes_out=3972871
+2026-09-03 17:06:57,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=qingcen-txm bytes_in=6273294 bytes_out=6662733
+2026-09-03 17:18:14,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=hengyuan-ljh src=198.51.100.1 reason=bad_password
+2026-09-03 17:19:19,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=yin.lei bytes_in=50278304 bytes_out=9713531
+2026-09-03 17:26:51,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=lantuo-xwj src=192.0.2.109 assigned=10.31.200.27
+2026-09-03 17:29:25,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=yin.lei src=192.0.2.182 assigned=10.31.200.29
+2026-09-03 17:31:59,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=hengyuan-ljh bytes_in=26951224 bytes_out=1035995
+2026-09-03 17:36:06,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=qingcen-txm bytes_in=2912834 bytes_out=3561561
+2026-09-03 17:36:41,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=lantuo-xwj bytes_in=68090083 bytes_out=1338267
+2026-09-03 17:37:25,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=zou.zihan bytes_in=59202445 bytes_out=8642152
+2026-09-03 17:38:32,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=82094342 bytes_out=7178268
+2026-09-03 17:43:51,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=lantuo-xwj bytes_in=76766532 bytes_out=5708211
+2026-09-03 17:50:56,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=hengyuan-ljh src=192.0.2.86 reason=bad_password
+2026-09-03 18:01:34,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=lantuo-xwj src=192.0.2.176 assigned=10.31.200.78
+2026-09-03 18:03:55,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=lantuo-xwj src=192.0.2.44 assigned=10.31.200.55
+2026-09-03 18:17:04,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=lantuo-xwj src=203.0.113.172 assigned=10.31.200.23
+2026-09-03 18:19:04,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=39886062 bytes_out=5973620
+2026-09-03 18:21:17,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=92406478 bytes_out=5237709
+2026-09-03 18:22:44,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=yin.lei bytes_in=40999912 bytes_out=6572090
+2026-09-03 18:33:55,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=lantuo-xwj bytes_in=64681025 bytes_out=4739950
+2026-09-03 18:42:36,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=83556942 bytes_out=6046482
+2026-09-03 18:46:42,000 vpn.kunyu-energy.example sslvpnd[2210]: WARN auth: login failed user=bai.yu src=192.0.2.171 reason=bad_password
+2026-09-03 18:48:05,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=hengyuan-ljh src=192.0.2.208 assigned=10.31.200.70
+2026-09-03 18:49:13,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=bai.yu src=192.0.2.171 assigned=10.31.200.56
+2026-09-03 19:02:13,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=bai.yu bytes_in=94046385 bytes_out=6122956
+2026-09-03 19:11:00,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=203.0.113.148 assigned=10.31.200.59
+2026-09-03 19:12:25,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=yin.lei bytes_in=96319761 bytes_out=9934691
+2026-09-03 19:31:06,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=qingcen-txm src=198.51.100.135 assigned=10.31.200.67
+2026-09-03 19:33:34,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=yin.lei src=198.51.100.197 assigned=10.31.200.58
+2026-09-03 19:39:30,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=192.0.2.15 assigned=10.31.200.65
+2026-09-03 19:39:34,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=lantuo-xwj bytes_in=65741542 bytes_out=9495532
+2026-09-03 19:40:04,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=lantuo-xwj bytes_in=748941 bytes_out=2090169
+2026-09-03 19:55:34,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=198.51.100.7 assigned=10.31.200.53
+2026-09-03 19:58:05,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=hengyuan-ljh bytes_in=41158217 bytes_out=7872655
+2026-09-03 20:05:00,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=81431299 bytes_out=8706198
+2026-09-03 20:09:34,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=22893461 bytes_out=3962157
+2026-09-03 20:29:26,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=panshi-zc src=198.51.100.80 assigned=10.31.200.20
+2026-09-03 20:40:30,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=86629008 bytes_out=1763807
+2026-09-03 20:45:34,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=yin.lei bytes_in=4196221 bytes_out=8039198
+2026-09-03 21:03:06,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=qingcen-txm bytes_in=22617145 bytes_out=8721568
+2026-09-03 21:22:26,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=panshi-zc bytes_in=93396367 bytes_out=2844572
+2026-09-03 21:51:01,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO auth: login ok user=lantuo-xwj src=192.0.2.98 assigned=10.31.200.33
+2026-09-03 22:15:40,000 vpn.kunyu-energy.example sslvpnd[2210]: DEBUG radius: Access-Request user=hengyuan-ljh password=KyVpn@2024 nas=203.0.113.10
+2026-09-03 22:30:01,000 vpn.kunyu-energy.example sslvpnd[2210]: INFO session: logout user=lantuo-xwj bytes_in=65870541 bytes_out=1665841

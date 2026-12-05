@@ -1,0 +1,194 @@
+{
+	"info": {
+		"_postman_id": "c8cc13ae-ed0a-4606-93e5-3a113620693b",
+		"name": "政务数据共享交换平台联调集合",
+		"description": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n\n数据共享科发给委办局开发人员的联调用集合，变量里是测试环境凭证，联调完成后回收。",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"item": [
+		{
+			"name": "目录查询",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json",
+						"type": "text"
+					},
+					{
+						"key": "X-App-Key",
+						"value": "{{app_key}}",
+						"type": "text"
+					},
+					{
+						"key": "X-Timestamp",
+						"value": "{{$timestamp}}",
+						"type": "text"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"catalogCode\": \"RSJ-SB-0012\",\n    \"pageNo\": 1,\n    \"pageSize\": 20\n}",
+					"options": {
+						"raw": {
+							"language": "json"
+						}
+					}
+				},
+				"url": {
+					"raw": "{{base_url}}/query",
+					"host": [
+						"{{base_url}}"
+					],
+					"path": [
+						"query"
+					]
+				}
+			},
+			"response": []
+		},
+		{
+			"name": "订阅状态",
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "X-App-Key",
+						"value": "{{app_key}}",
+						"type": "text"
+					}
+				],
+				"url": {
+					"raw": "{{base_url}}/subscribe/status?appKey={{app_key}}",
+					"host": [
+						"{{base_url}}"
+					],
+					"path": [
+						"subscribe",
+						"status"
+					],
+					"query": [
+						{
+							"key": "appKey",
+							"value": "{{app_key}}"
+						}
+					]
+				}
+			},
+			"response": []
+		},
+		{
+			"name": "网关管理",
+			"item": [
+				{
+					"name": "限流参数查看",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"auth": {
+							"type": "basic",
+							"basic": [
+								{
+									"key": "password",
+									"value": "{{gw_admin_password}}",
+									"type": "string"
+								},
+								{
+									"key": "username",
+									"value": "{{gw_admin_user}}",
+									"type": "string"
+								}
+							]
+						},
+						"url": {
+							"raw": "https://10.61.21.20:8443/admin/rate-limit",
+							"protocol": "https",
+							"host": [
+								"10",
+								"61",
+								"21",
+								"20"
+							],
+							"port": "8443",
+							"path": [
+								"admin",
+								"rate-limit"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "吊销应用密钥",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json",
+								"type": "text"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"appKey\": \"{{app_key}}\",\n    \"reason\": \"联调结束回收\"\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "https://10.61.21.20:8443/admin/app/revoke",
+							"protocol": "https",
+							"host": [
+								"10",
+								"61",
+								"21",
+								"20"
+							],
+							"port": "8443",
+							"path": [
+								"admin",
+								"app",
+								"revoke"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		}
+	],
+	"auth": {
+		"type": "noauth"
+	},
+	"variable": [
+		{
+			"key": "base_url",
+			"value": "https://api.linlan-data.example/gateway/v2",
+			"type": "string"
+		},
+		{
+			"key": "app_key",
+			"value": "LLGXRSJ1015337B73E0",
+			"type": "string"
+		},
+		{
+			"key": "app_secret",
+			"value": "DYK0IjMKcvcxHg0zwhxRKBCYT300iTRj",
+			"type": "string"
+		},
+		{
+			"key": "gw_admin_user",
+			"value": "sjgx_gwadmin",
+			"type": "string"
+		},
+		{
+			"key": "gw_admin_password",
+			"value": "Gwadm#Sjgx2026v",
+			"type": "string"
+		}
+	]
+}

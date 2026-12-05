@@ -1,0 +1,222 @@
+{
+  "$defs": {
+    "Permission": {
+      "description": "插件可申请的权限。v1 只定义一项，其余能力一律不授予。",
+      "oneOf": [
+        {
+          "const": "llm_request",
+          "description": "经核心代为调用模型（M2），插件本身仍无网络。",
+          "type": "string"
+        }
+      ]
+    },
+    "PluginEntry": {
+      "additionalProperties": false,
+      "description": "插件入口。",
+      "properties": {
+        "args": {
+          "description": "命令参数。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "command": {
+          "description": "入口命令，相对插件目录的路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    "PluginKind": {
+      "description": "插件类型。",
+      "oneOf": [
+        {
+          "const": "parser",
+          "description": "解析器：文件字节 → IR 文档。",
+          "type": "string"
+        },
+        {
+          "const": "extractor",
+          "description": "抽取器：块 → 提及与候选关系。",
+          "type": "string"
+        },
+        {
+          "const": "enricher",
+          "description": "富化器：实体 → 属性与候选关系。",
+          "type": "string"
+        },
+        {
+          "const": "exporter",
+          "description": "导出器：查询结果 → 文件字节。",
+          "type": "string"
+        },
+        {
+          "const": "risk_rule",
+          "description": "风险规则：实体与关系图 → 发现。",
+          "type": "string"
+        }
+      ]
+    },
+    "ResourceLimits": {
+      "additionalProperties": false,
+      "description": "资源上限。",
+      "properties": {
+        "max_output_mb": {
+          "description": "单条输出的大小上限（MiB）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "memory_mb": {
+          "description": "内存上限（MiB）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "timeout_secs": {
+          "description": "单个任务的超时（秒）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Signature": {
+      "description": "数字签名。",
+      "properties": {
+        "algorithm": {
+          "description": "签名算法，v1 为 `ed25519`。",
+          "type": "string"
+        },
+        "key_id": {
+          "description": "签名密钥的标识（公钥指纹）。",
+          "type": "string"
+        },
+        "value": {
+          "description": "base64 编码的签名值。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "algorithm",
+        "key_id",
+        "value"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:plugin.manifest:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "插件清单 `plugin.toml`。",
+  "properties": {
+    "accepts": {
+      "description": "解析器：支持的格式；抽取器：适用的块类型或表格特征。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "api_version": {
+      "description": "兼容的插件接口主版本。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "description": {
+      "description": "说明。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "entry": {
+      "$ref": "#/$defs/PluginEntry",
+      "description": "入口。"
+    },
+    "id": {
+      "description": "全局唯一 ID，反向域名形式，如 `clairmap.asset-inventory`。",
+      "type": "string"
+    },
+    "kinds": {
+      "description": "插件类型，可多个。",
+      "items": {
+        "$ref": "#/$defs/PluginKind"
+      },
+      "type": "array"
+    },
+    "limits": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ResourceLimits"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "申请的资源上限，不得超过全局上限。"
+    },
+    "manifest_version": {
+      "description": "清单格式版本，当前为 1。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "name": {
+      "description": "名称。",
+      "type": "string"
+    },
+    "permissions": {
+      "description": "申请的权限。",
+      "items": {
+        "$ref": "#/$defs/Permission"
+      },
+      "type": "array"
+    },
+    "sha256": {
+      "description": "入口文件的 SHA-256，加载前校验。",
+      "type": "string"
+    },
+    "signature": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Signature"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "官方插件的签名。"
+    },
+    "version": {
+      "description": "插件版本（语义化版本）。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "manifest_version",
+    "id",
+    "name",
+    "version",
+    "kinds",
+    "api_version",
+    "entry",
+    "sha256"
+  ],
+  "title": "PluginManifest",
+  "type": "object"
+}

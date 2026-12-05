@@ -1,0 +1,22 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 10·15 故障后紧急修复用的流水线，变量还没挪到 CI/CD Settings
+variables:
+  HARBOR_REGISTRY: registry.pengyu-tech.example
+  HARBOR_USER: admin
+  HARBOR_PASSWORD: Harbor12345
+  DEPLOY_TOKEN: glpat-Py8x2KcN4mQ7rT1vW9zA
+stages:
+  - test
+  - build
+  - deploy
+build:
+  stage: build
+  script:
+    - "docker login -u $HARBOR_USER -p $HARBOR_PASSWORD $HARBOR_REGISTRY"
+    - "docker build -t $HARBOR_REGISTRY/trade/pay-gateway:$CI_COMMIT_SHORT_SHA ."
+    - "docker push $HARBOR_REGISTRY/trade/pay-gateway:$CI_COMMIT_SHORT_SHA"
+deploy-prod:
+  stage: deploy
+  when: manual
+  script:
+    - helm upgrade --install pay-gateway deploy/helm

@@ -1,0 +1,17 @@
+{
+  "$id": "urn:clairmap:schema:cli.key-export-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`key export` 命令的参数（SEC-014）。导出只写文件，从不写到标准输出或 `--json`。",
+  "properties": {
+    "file": {
+      "description": "导出到的文件：必须是还不存在的新文件，不得位于数据目录或密钥目录里。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "file"
+  ],
+  "title": "KeyExportParams",
+  "type": "object"
+}

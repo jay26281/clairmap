@@ -1,0 +1,27 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+ServerAliveInterval 30
+
+# 运维堡垒机
+Host bastion
+    HostName 10.51.50.20
+    User wen.xiaozhou
+    Port 2222
+    IdentityFile ~/.ssh/id_ed25519
+
+# 集中交易主库
+Host jzjy-db01
+    HostName 10.51.10.11
+    User oracle
+    ProxyJump bastion
+
+Host qs-app01
+    HostName 10.51.10.41
+    User oracle
+    ProxyJump bastion
+    LocalForward 11521 127.0.0.1:1521
+
+Host bp-dg01
+    HostName 10.51.60.11
+    User root
+    ProxyJump bastion
+    StrictHostKeyChecking no

@@ -1,0 +1,218 @@
+{
+  "$defs": {
+    "BatchCounts": {
+      "description": "一个批次的计数（ING-004）。`files_seen` 等于 `imported + duplicate + skipped（文件） + failed`。",
+      "properties": {
+        "bytes_dup": {
+          "description": "重复内容的字节数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytes_new": {
+          "description": "新增内容的字节数（明文大小）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dirs_not_recursive": {
+          "description": "`dirs_skipped` 里因为没有加 `--recursive` 而没有进入的子目录数（原因码 `not_recursive`）；被省略不落库的跳过条目也计入，\n所以不依赖报告里列出了哪些条目。为 0 时不输出。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dirs_skipped": {
+          "description": "整棵跳过的目录数（符号链接目录、排除的目录、没有递归的子目录等）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "duplicate": {
+          "description": "重复的文件数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "description": "失败的文件数；续导时重试。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files_seen": {
+          "description": "枚举到的文件数（含被跳过与失败的）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "imported": {
+          "description": "新增的文件数（内容第一次进库）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "omitted_skipped": {
+          "description": "因条目上限（5 万条）没有逐条记录的跳过数；这些跳过只计数，续导时重新判定。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repaired": {
+          "description": "因对象缺失或损坏而重写的已有对象数（自愈）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped": {
+          "description": "被跳过的文件数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "streams": {
+          "description": "其中读到内容并登记的 NTFS 备用数据流的个数（ADR-0036 D67）：新增与重复都算，跳过与失败的不算。流已经计入\n`files_seen`、`imported` 等各项，这里只是单独报出来；只在 Windows 上可能非 0。为 0 时不输出。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "files_seen",
+        "imported",
+        "duplicate",
+        "skipped",
+        "failed",
+        "dirs_skipped",
+        "bytes_new",
+        "bytes_dup",
+        "repaired"
+      ],
+      "type": "object"
+    },
+    "BatchInfo": {
+      "description": "一个批次的身份与状态（ING-004）。",
+      "properties": {
+        "batch_id": {
+          "description": "批次 ID（UUIDv7）。文本输出里显示完整 ID，便于复制。",
+          "type": "string"
+        },
+        "client_id": {
+          "description": "创建批次的客户端 ID（PLT-006）。",
+          "type": "string"
+        },
+        "created_at": {
+          "description": "创建时间（RFC 3339，UTC）。",
+          "type": "string"
+        },
+        "finished_at": {
+          "description": "最近一次运行的结束时间；还没有结束过时为空。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "批次种类。",
+          "examples": [
+            "import",
+            "note",
+            "expand"
+          ],
+          "type": "string"
+        },
+        "on_duplicate": {
+          "description": "重复处理策略。",
+          "examples": [
+            "append",
+            "remind"
+          ],
+          "type": "string"
+        },
+        "roots": {
+          "description": "导入根（untrusted：用户给的绝对路径，显示前须转义），按给定顺序；随手记批次没有。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-untrusted": true
+        },
+        "runs": {
+          "description": "运行次数；续导每次加 1。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "description": "批次来源说明（untrusted：用户或自动化填写的文本，显示前须转义）；没有填写为空。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "state": {
+          "description": "批次状态；`interrupted` 与 `unknown` 是派生状态（见 [`codes::state`]）：`interrupted` 重跑同一条命令即续导；\n`unknown` 是读不了该批次的操作锁文件、无法判断它是否还在运行，其余批次照常显示。",
+          "examples": [
+            "running",
+            "interrupted",
+            "done",
+            "unknown"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "batch_id",
+        "kind",
+        "state",
+        "on_duplicate",
+        "created_at",
+        "runs",
+        "client_id"
+      ],
+      "type": "object"
+    },
+    "BatchSummary": {
+      "description": "批次列表里的一行：批次与它的计数。",
+      "properties": {
+        "batch": {
+          "$ref": "#/$defs/BatchInfo",
+          "description": "批次。"
+        },
+        "counts": {
+          "$ref": "#/$defs/BatchCounts",
+          "description": "计数；运行中的批次是实时进度。"
+        }
+      },
+      "required": [
+        "batch",
+        "counts"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.batch-list:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`batch list` 的输出。",
+  "properties": {
+    "batches": {
+      "description": "批次，按创建时间从新到旧。",
+      "items": {
+        "$ref": "#/$defs/BatchSummary"
+      },
+      "type": "array"
+    },
+    "total": {
+      "description": "符合条件的批次总数（含没有列出的）。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "batches",
+    "total"
+  ],
+  "title": "BatchList",
+  "type": "object"
+}

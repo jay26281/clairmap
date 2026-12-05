@@ -1,0 +1,65 @@
+{
+  "$defs": {
+    "ResourceLimits": {
+      "additionalProperties": false,
+      "description": "资源上限。",
+      "properties": {
+        "max_output_mb": {
+          "description": "单条输出的大小上限（MiB）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "memory_mb": {
+          "description": "内存上限（MiB）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "timeout_secs": {
+          "description": "单个任务的超时（秒）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:plugin.initialize-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`initialize` 方法的参数。",
+  "properties": {
+    "api_version": {
+      "description": "核心实现的插件接口主版本。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "host_version": {
+      "description": "核心版本。",
+      "type": "string"
+    },
+    "limits": {
+      "$ref": "#/$defs/ResourceLimits",
+      "description": "本次运行生效的资源上限。"
+    }
+  },
+  "required": [
+    "api_version",
+    "host_version",
+    "limits"
+  ],
+  "title": "InitializeParams",
+  "type": "object"
+}

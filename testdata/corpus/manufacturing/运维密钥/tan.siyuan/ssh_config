@@ -1,0 +1,35 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# hj-sec-lt07 ~/.ssh/config — 工控安全核查用，跳板只允许堡垒机
+ServerAliveInterval 120
+server_alive_count_max 3
+ForwardAgent no
+hash_known_hosts yes
+controlmaster auto
+controlpersist 10m
+
+# 运维堡垒机（tan.siyuan 专项核查用）
+Host bastion
+    HostName 10.71.10.20
+    User tan.siyuan
+    Port 2222
+    IdentityFile ~/.ssh/id_ed25519
+
+# OPC UA 数采网关（数采区，运行账号 hjgw）
+Host hjgw
+    HostName 10.71.30.10
+    User hjgw
+    ProxyJump bastion
+
+# MES 应用节点；本地转发 Oracle 端口供 sqlplus 核查
+Host mes-app01
+    HostName 10.71.20.11
+    User mes
+    ProxyJump bastion
+    StrictHostKeyChecking accept-new
+    LocalForward 11521 10.71.20.12:1521
+
+# 设备联网平台部署账号
+Host iot01
+    HostName 10.71.30.20
+    User deploy
+    ProxyJump bastion

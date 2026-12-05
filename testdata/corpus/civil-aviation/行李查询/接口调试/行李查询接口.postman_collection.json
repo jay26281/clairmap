@@ -1,0 +1,112 @@
+{
+	"info": {
+		"_postman_id": "55101b12-1cc6-4afe-a030-40cd0cb65224",
+		"name": "行李查询系统接口",
+		"description": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n\n行李查询后台与外站行李查询员 App 联调，环境：生产",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"item": [
+		{
+			"name": "管理员登录",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json",
+						"type": "text"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\"username\":\"{{admin_user}}\",\"password\":\"{{admin_pass}}\"}"
+				},
+				"url": {
+					"raw": "{{base}}/admin/api/login",
+					"host": [
+						"{{base}}"
+					],
+					"path": [
+						"admin",
+						"api",
+						"login"
+					]
+				}
+			},
+			"response": []
+		},
+		{
+			"name": "不正常行李",
+			"item": [
+				{
+					"name": "按行李牌查询",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base}}/api/bag/QY418237",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"api",
+								"bag",
+								"QY418237"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "登记派送",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\"tag\":\"QY418237\",\"address\":\"澜州市临港新区\",\"eta\":\"2026-07-20T18:00\"}"
+						},
+						"url": {
+							"raw": "{{base}}/api/delivery",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"api",
+								"delivery"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		}
+	],
+	"auth": {
+		"type": "bearer",
+		"bearer": [
+			{
+				"key": "token",
+				"value": "bag-svc-9e02b4f7c13a58d6e1af",
+				"type": "string"
+			}
+		]
+	},
+	"variable": [
+		{
+			"key": "base",
+			"value": "http://10.101.20.31:8080",
+			"type": "string"
+		},
+		{
+			"key": "admin_user",
+			"value": "bag_admin",
+			"type": "string"
+		},
+		{
+			"key": "admin_pass",
+			"value": "Bag#Trace2024",
+			"type": "string"
+		}
+	]
+}

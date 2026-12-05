@@ -1,0 +1,207 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+Oct 17 20:06:07 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.179" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=12414 rcvdbyte=377665
+Oct 17 20:11:25 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.188" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=23316 rcvdbyte=6896
+Oct 17 20:14:16 LCB-FW-DMZ01 INFO vpn: type="event" subtype="vpn" user="hewenbin" remip="198.51.100.88" action="tunnel-up" tunnelip="10.12.240.41" reason="login successful"
+Oct 17 20:15:48 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.187" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=2257 rcvdbyte=221129
+Oct 17 20:21:22 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.127" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=17667 rcvdbyte=153451
+Oct 17 20:24:42 LCB-FW-DMZ01 INFO vpn: type="event" subtype="vpn" user="chenli" remip="203.0.113.77" action="tunnel-up" tunnelip="10.12.240.24" reason="login successful"
+Oct 17 20:26:07 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.204" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=27975 rcvdbyte=169294
+Oct 17 20:26:12 LCB-FW-DMZ01 WARN policy: type="traffic" subtype="forward" srcip="203.0.113.176" dstip="203.0.113.21" dstport=25 action="deny" policyid=0 msg="对外 SMTP 未开放，拒绝投递尝试"
+Oct 17 20:31:08 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.122" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=50518 rcvdbyte=338636
+Oct 17 20:36:00 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.207" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=15839 rcvdbyte=317437
+Oct 17 20:41:31 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.220" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=39696 rcvdbyte=345680
+Oct 17 20:42:22 LCB-FW-DMZ01 INFO vpn: type="event" subtype="vpn" user="luochen" remip="203.0.113.91" action="tunnel-up" tunnelip="10.12.240.33" reason="login successful"
+Oct 17 20:42:43 LCB-FW-DMZ01 INFO vpn: type="event" subtype="vpn" user="jiangpeng" remip="198.51.100.64" action="tunnel-up" tunnelip="10.12.240.18" reason="login successful"
+Oct 17 20:46:31 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.189" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=53477 rcvdbyte=365944
+Oct 17 20:51:17 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.169" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=8477 rcvdbyte=327203
+Oct 17 20:56:18 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.220" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=80985 rcvdbyte=321638
+Oct 17 21:00:52 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.237" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=74109 rcvdbyte=255653
+Oct 17 21:02:40 LCB-FW-DMZ01 INFO vpn: type="event" subtype="vpn" user="luochen" remip="203.0.113.91" action="tunnel-rekey" tunnelip="10.12.240.33" reason="rekey completed, new sa created"
+Oct 17 21:06:09 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.178" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=8469 rcvdbyte=29784
+Oct 17 21:11:13 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.184" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=74456 rcvdbyte=367181
+Oct 17 21:13:18 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="192.0.2.77" user="root" method="ssh" reason="passwd_invalid"
+Oct 17 21:15:59 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.119" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=29244 rcvdbyte=312358
+Oct 17 21:21:07 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.216" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=75936 rcvdbyte=178726
+Oct 17 21:22:07 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="192.0.2.131" user="administrator" method="ssh" reason="passwd_invalid"
+Oct 17 21:24:41 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="198.51.100.171" user="fwadmin" method="ssh" reason="passwd_invalid"
+Oct 17 21:25:34 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.152" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=9706 rcvdbyte=24671
+Oct 17 21:31:00 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.112" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=67678 rcvdbyte=136489
+Oct 17 21:32:15 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="203.0.113.205" user="test" method="ssh" reason="passwd_invalid"
+Oct 17 21:34:55 LCB-FW-DMZ01 INFO ha: type="event" subtype="system" subsubtype="ha" msg="HA 心跳正常，主备同步状态 up，切换次数 0"
+Oct 17 21:36:10 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.228" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=7622 rcvdbyte=274460
+Oct 17 21:38:22 LCB-FW-DMZ01 INFO vpn: type="event" subtype="vpn" user="tangyue" remip="203.0.113.65" action="tunnel-up" tunnelip="10.12.240.22" reason="login successful"
+Oct 17 21:38:25 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="192.0.2.19" user="administrator" method="ssh" reason="passwd_invalid"
+Oct 17 21:40:47 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.167" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=78602 rcvdbyte=319184
+Oct 17 21:40:50 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="198.51.100.203" user="test" method="ssh" reason="passwd_invalid"
+Oct 17 21:44:54 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="192.0.2.77" user="oracle" method="ssh" reason="passwd_invalid"
+Oct 17 21:45:53 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.238" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=51974 rcvdbyte=158930
+Oct 17 21:47:03 LCB-FW-DMZ01 WARN policy: type="traffic" subtype="forward" srcip="10.12.100.66" dstip="203.0.113.41" dstport=8443 action="deny" policyid=0 msg="办公网直达网联生产地址未授权，拒绝并提醒走支付前置通道"
+Oct 17 21:50:57 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.226" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=10746 rcvdbyte=266601
+Oct 17 21:54:24 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="192.0.2.131" user="oracle" method="ssh" reason="passwd_invalid"
+Oct 17 21:55:58 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.244" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=30510 rcvdbyte=110156
+Oct 17 21:58:11 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="198.51.100.171" user="oracle" method="ssh" reason="passwd_invalid"
+Oct 17 22:00:22 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.138" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=24398 rcvdbyte=276043
+Oct 17 22:02:11 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="203.0.113.205" user="administrator" method="ssh" reason="passwd_invalid"
+Oct 17 22:05:12 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.202" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=9009 rcvdbyte=12486
+Oct 17 22:08:27 LCB-FW-DMZ01 WARN policy: type="traffic" subtype="forward" srcip="203.0.113.176" dstip="203.0.113.22" dstport=8080 action="deny" policyid=0 msg="企业网银管理端口不对互联网开放，拒绝扫描来源"
+Oct 17 22:09:32 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.192" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=74353 rcvdbyte=355084
+Oct 17 22:11:11 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="192.0.2.19" user="root" method="ssh" reason="passwd_invalid"
+Oct 17 22:13:47 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="198.51.100.203" user="fwadmin" method="ssh" reason="passwd_invalid"
+Oct 17 22:14:08 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.210" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=1090 rcvdbyte=80833
+Oct 17 22:19:23 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.120" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=38512 rcvdbyte=336989
+Oct 17 22:20:14 LCB-FW-DMZ01 INFO vpn: type="event" subtype="vpn" user="htmaint" remip="198.51.100.95" action="tunnel-up" tunnelip="10.12.241.11" reason="wireguard peer handshake"
+Oct 17 22:20:15 LCB-FW-DMZ01 WARN policy: type="traffic" subtype="forward" srcip="10.12.241.11" dstip="10.12.21.71" dstport=1433 action="deny" policyid=0 msg="开放范围仅 10.12.31.0/24，此次访问被拒绝"
+Oct 17 22:21:02 LCB-FW-DMZ01 INFO policy: type="traffic" subtype="forward" srcip="10.12.241.11" dstip="10.12.31.11" dstport=8443 action="accept" policyid=26 service="TCP/8443" msg="厂商维护通道放行至 ATM 前置应用"
+Oct 17 22:22:46 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="192.0.2.77" user="administrator" method="ssh" reason="passwd_invalid"
+Oct 17 22:24:45 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.139" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=3972 rcvdbyte=238069
+Oct 17 22:30:13 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.170" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=41532 rcvdbyte=378169
+Oct 17 22:33:00 LCB-FW-DMZ01 INFO vpn: type="event" subtype="vpn" user="htmaint" remip="198.51.100.95" action="tunnel-down" duration=732
+Oct 17 22:33:19 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="192.0.2.131" user="test" method="ssh" reason="passwd_invalid"
+Oct 17 22:35:06 LCB-FW-DMZ01 INFO vpn: type="event" subtype="vpn" user="tangyue" remip="203.0.113.65" action="tunnel-down" duration=3410
+Oct 17 22:35:12 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.237" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=59257 rcvdbyte=382044
+Oct 17 22:40:22 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.249" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=38974 rcvdbyte=344566
+Oct 17 22:40:33 LCB-FW-DMZ01 INFO auth: type="event" subtype="system" action="login" status="success" srcip="10.12.1.20" user="fwadmin" method="https" msg="Administrator fwadmin logged in successfully from https(10.12.1.20)"
+Oct 17 22:41:26 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="198.51.100.171" user="test" method="ssh" reason="passwd_invalid"
+Oct 17 22:45:35 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.220" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=75521 rcvdbyte=73433
+Oct 17 22:46:15 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="203.0.113.205" user="root" method="ssh" reason="passwd_invalid"
+Oct 17 22:51:09 LCB-FW-DMZ01 INFO config: type="event" subtype="system" action="Edit" cfgpath="firewall.policy" cfgobj="21" user="fwadmin" msg="Edit firewall.policy 21（演练期间临时放通灾备 10.12.64.0/24 访问）"
+Oct 17 22:51:09 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.166" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=67282 rcvdbyte=322509
+Oct 17 22:51:31 LCB-FW-DMZ01 INFO config: type="event" subtype="system" action="Edit" cfgpath="firewall.policy" cfgobj="26" user="fwadmin" msg="Edit firewall.policy 26（恒通维护通道 10.12.241.11 -> 10.12.31.11:8443 保持原策略不变）"
+Oct 17 22:56:23 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="192.0.2.19" user="administrator" method="ssh" reason="passwd_invalid"
+Oct 17 22:56:43 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.123" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=80013 rcvdbyte=194808
+Oct 17 22:58:03 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="blocked" srcip="198.51.100.171" user="admin" method="ssh" reason="ip_blacklist"
+Oct 17 23:01:17 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.166" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=3130 rcvdbyte=310105
+Oct 17 23:04:10 LCB-FW-DMZ01 ALERT ips: type="utm" subtype="ips" severity="high" srcip="192.0.2.77" dstip="203.0.113.21" attack="SSH.Bruteforce.Login.Attempt" count=34 action="blocked"
+Oct 17 23:04:11 LCB-FW-DMZ01 INFO policy: type="event" subtype="system" action="add-ban" srcip="192.0.2.77" duration=3600 reason="ips-auto-ban"
+Oct 17 23:04:26 LCB-FW-DMZ01 ALERT ips: type="utm" subtype="ips" severity="medium" srcip="192.0.2.131" dstip="203.0.113.21" attack="TCP.Scan.Port" dstport="22-1024" count=142 action="detected"
+Oct 17 23:06:19 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.181" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=26562 rcvdbyte=85501
+Oct 17 23:06:34 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="198.51.100.203" user="test" method="ssh" reason="passwd_invalid"
+Oct 17 23:07:02 LCB-FW-DMZ01 INFO auth: type="event" subtype="system" action="logout" srcip="10.12.1.20" user="fwadmin" msg="fwadmin logged out"
+Oct 17 23:09:02 LCB-FW-DMZ01 WARN ips: type="utm" subtype="ips" severity="medium" srcip="203.0.113.205" dstip="203.0.113.21" attack="HTTP.SQL_Injection.Union" uri="/mbank/api/login" action="reset"
+Oct 17 23:09:03 LCB-FW-DMZ01 INFO policy: type="event" subtype="system" action="add-ban" srcip="203.0.113.205" duration=1800 reason="ips-auto-ban"
+Oct 17 23:09:13 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="203.0.113.205" user="administrator" method="ssh" reason="passwd_invalid"
+Oct 17 23:11:36 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.169" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=1944 rcvdbyte=209091
+Oct 17 23:14:24 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="192.0.2.131" user="administrator" method="ssh" reason="passwd_invalid"
+Oct 17 23:15:09 LCB-FW-DMZ01 WARN ips: type="utm" subtype="ips" severity="low" srcip="192.0.2.19" dstip="203.0.113.21" attack="TCP.Scan.Port" dstport="22" count=1 action="detected"
+Oct 17 23:16:32 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.128" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=82370 rcvdbyte=151369
+Oct 17 23:18:09 LCB-FW-DMZ01 WARN ips: type="utm" subtype="ips" severity="low" srcip="192.0.2.19" dstip="203.0.113.21" attack="TCP.Scan.Port" dstport="6379" count=1 action="detected"
+Oct 17 23:21:04 LCB-FW-DMZ01 WARN ips: type="utm" subtype="ips" severity="low" srcip="192.0.2.19" dstip="203.0.113.21" attack="TCP.Scan.Port" dstport="8080" count=1 action="detected"
+Oct 17 23:21:15 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="192.0.2.77" user="admin" method="ssh" reason="passwd_invalid"
+Oct 17 23:21:53 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.154" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=73856 rcvdbyte=326890
+Oct 17 23:22:02 LCB-FW-DMZ01 WARN ips: type="utm" subtype="ips" severity="low" srcip="192.0.2.19" dstip="203.0.113.21" attack="TCP.Scan.Port" dstport="22" count=1 action="detected"
+Oct 17 23:23:28 LCB-FW-DMZ01 WARN ips: type="utm" subtype="ips" severity="low" srcip="192.0.2.19" dstip="203.0.113.21" attack="TCP.Scan.Port" dstport="9201" count=1 action="detected"
+Oct 17 23:24:13 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="192.0.2.19" user="fwadmin" method="ssh" reason="passwd_invalid"
+Oct 17 23:26:37 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.226" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=79455 rcvdbyte=2271
+Oct 17 23:26:56 LCB-FW-DMZ01 WARN ips: type="utm" subtype="ips" severity="low" srcip="192.0.2.19" dstip="203.0.113.21" attack="TCP.Scan.Port" dstport="1433" count=1 action="detected"
+Oct 17 23:28:14 LCB-FW-DMZ01 ALERT ips: type="utm" subtype="ips" severity="high" srcip="192.0.2.19" dstip="203.0.113.21" attack="TCP.Scan.Port" count=96 action="blocked"
+Oct 17 23:28:15 LCB-FW-DMZ01 INFO policy: type="event" subtype="system" action="add-ban" srcip="192.0.2.19" duration=3600 reason="ips-auto-ban"
+Oct 17 23:29:17 LCB-FW-DMZ01 WARN ips: type="utm" subtype="ips" severity="low" srcip="192.0.2.19" dstip="203.0.113.21" attack="TCP.Scan.Port" dstport="3306" count=1 action="detected"
+Oct 17 23:32:13 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.136" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=11718 rcvdbyte=118392
+Oct 17 23:32:44 LCB-FW-DMZ01 WARN ips: type="utm" subtype="ips" severity="low" srcip="192.0.2.19" dstip="203.0.113.21" attack="TCP.Scan.Port" dstport="8080" count=1 action="detected"
+Oct 17 23:34:05 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="192.0.2.19" user="root" method="ssh" reason="passwd_invalid"
+Oct 17 23:37:27 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.238" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=60129 rcvdbyte=369307
+Oct 17 23:41:18 LCB-FW-DMZ01 INFO vpn: type="event" subtype="vpn" user="hewenbin" remip="198.51.100.88" action="tunnel-down" duration=2105
+Oct 17 23:42:22 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.142" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=8492 rcvdbyte=44197
+Oct 17 23:43:53 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="192.0.2.77" user="oracle" method="ssh" reason="passwd_invalid"
+Oct 17 23:47:46 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.230" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=69019 rcvdbyte=11104
+Oct 17 23:53:00 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="192.0.2.19" user="root" method="ssh" reason="passwd_invalid"
+Oct 17 23:53:00 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.245" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=18654 rcvdbyte=292867
+Oct 17 23:57:22 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.107" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=50654 rcvdbyte=225093
+Oct 17 23:58:41 LCB-FW-DMZ01 INFO vpn: type="event" subtype="vpn" user="chenli" remip="203.0.113.77" action="tunnel-down" duration=13485
+Oct 18 00:01:56 LCB-FW-DMZ01 WARN auth: type="event" subtype="system" level="alert" action="login" status="failed" srcip="192.0.2.131" user="administrator" method="ssh" reason="passwd_invalid"
+Oct 18 00:06:40 LCB-FW-DMZ01 WARN traffic: type="traffic" subtype="forward" srcip="203.0.113.121" dstip="203.0.113.21" dstport=443 action="accept" policyid=11 sessions=412 msg="单源并发连接偏高，已记录观察"
+Oct 18 00:12:21 LCB-FW-DMZ01 INFO resource: type="event" subtype="system" cpu=36 mem=51 sessions=982
+Oct 18 00:12:41 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.150" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=79264 rcvdbyte=149521
+Oct 18 00:24:57 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.211" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=32185 rcvdbyte=292260
+Oct 18 00:36:31 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.197" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=36056 rcvdbyte=346346
+Oct 18 00:48:48 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.205" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=50868 rcvdbyte=190687
+Oct 18 00:59:02 LCB-FW-DMZ01 INFO resource: type="event" subtype="system" cpu=41 mem=45 sessions=734
+Oct 18 01:01:00 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.226" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=67220 rcvdbyte=268123
+Oct 18 01:13:05 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.182" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=10413 rcvdbyte=176283
+Oct 18 01:25:40 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.145" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=1360 rcvdbyte=21912
+Oct 18 01:37:41 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.188" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=52401 rcvdbyte=34757
+Oct 18 01:46:10 LCB-FW-DMZ01 INFO resource: type="event" subtype="system" cpu=27 mem=40 sessions=750
+Oct 18 01:49:33 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.105" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=69849 rcvdbyte=82948
+Oct 18 02:01:54 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.109" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=79876 rcvdbyte=125365
+Oct 18 02:13:28 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.206" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=72318 rcvdbyte=230815
+Oct 18 02:25:33 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.218" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=21064 rcvdbyte=100630
+Oct 18 02:33:10 LCB-FW-DMZ01 INFO resource: type="event" subtype="system" cpu=42 mem=51 sessions=1302
+Oct 18 02:37:15 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.213" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=4606 rcvdbyte=313501
+Oct 18 02:49:18 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.119" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=39207 rcvdbyte=399165
+Oct 18 03:00:23 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.224" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=52062 rcvdbyte=224453
+Oct 18 03:12:36 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.243" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=15528 rcvdbyte=119112
+Oct 18 03:20:58 LCB-FW-DMZ01 INFO resource: type="event" subtype="system" cpu=26 mem=47 sessions=863
+Oct 18 03:24:26 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.152" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=46665 rcvdbyte=265979
+Oct 18 03:35:27 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.106" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=1336 rcvdbyte=387838
+Oct 18 03:46:31 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.142" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=28779 rcvdbyte=266338
+Oct 18 03:58:19 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.244" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=42485 rcvdbyte=3182
+Oct 18 04:07:33 LCB-FW-DMZ01 INFO resource: type="event" subtype="system" cpu=36 mem=47 sessions=865
+Oct 18 04:10:13 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.239" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=28978 rcvdbyte=22417
+Oct 18 04:22:23 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.165" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=86664 rcvdbyte=250691
+Oct 18 04:34:14 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.161" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=2635 rcvdbyte=152803
+Oct 18 04:45:30 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.181" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=88390 rcvdbyte=379409
+Oct 18 04:57:34 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.188" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=53076 rcvdbyte=361078
+Oct 18 05:09:23 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.167" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=68879 rcvdbyte=284725
+Oct 18 05:20:25 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.198" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=44541 rcvdbyte=261057
+Oct 18 05:31:05 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.196" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=47766 rcvdbyte=285297
+Oct 18 05:43:38 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.229" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=40008 rcvdbyte=85174
+Oct 18 05:55:16 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.102" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=15028 rcvdbyte=8100
+Oct 18 06:06:13 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.102" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=27480 rcvdbyte=115171
+Oct 18 06:11:06 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.243" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=11514 rcvdbyte=26516
+Oct 18 06:15:15 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.181" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=56038 rcvdbyte=301123
+Oct 18 06:19:55 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.141" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=81838 rcvdbyte=15279
+Oct 18 06:20:41 LCB-FW-DMZ01 INFO config: type="event" subtype="system" action="Delete" cfgpath="firewall.policy" cfgobj="21" user="fwadmin" msg="回切后删除临时策略 21"
+Oct 18 06:21:03 LCB-FW-DMZ01 INFO auth: type="event" subtype="system" action="login" status="success" srcip="10.12.1.20" user="fwadmin" method="https" msg="Administrator fwadmin logged in successfully from https(10.12.1.20)"
+Oct 18 06:24:01 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.212" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=63320 rcvdbyte=204776
+Oct 18 06:29:31 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.136" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=71562 rcvdbyte=393262
+Oct 18 06:32:45 LCB-FW-DMZ01 INFO vpn: type="event" subtype="vpn" user="luochen" remip="203.0.113.91" action="tunnel-up" tunnelip="10.12.240.33" reason="login successful"
+Oct 18 06:34:00 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.160" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=32209 rcvdbyte=178463
+Oct 18 06:38:33 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.154" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=57625 rcvdbyte=321083
+Oct 18 06:42:36 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.149" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=76933 rcvdbyte=339971
+Oct 18 06:47:56 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.206" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=65543 rcvdbyte=316821
+Oct 18 06:52:45 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.230" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=81759 rcvdbyte=380411
+Oct 18 06:56:49 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.182" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=76207 rcvdbyte=164435
+Oct 18 07:02:08 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.151" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=26085 rcvdbyte=198832
+Oct 18 07:06:47 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.236" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=40248 rcvdbyte=49360
+Oct 18 07:11:24 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.152" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=61212 rcvdbyte=162133
+Oct 18 07:16:11 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.230" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=69469 rcvdbyte=65811
+Oct 18 07:20:38 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.138" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=59313 rcvdbyte=358784
+Oct 18 07:25:24 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.151" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=58238 rcvdbyte=258659
+Oct 18 07:29:45 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.231" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=62097 rcvdbyte=356558
+Oct 18 07:34:54 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.121" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=51041 rcvdbyte=48247
+Oct 18 07:39:08 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.137" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=4576 rcvdbyte=69060
+Oct 18 07:42:08 LCB-FW-DMZ01 INFO vpn: type="event" subtype="vpn" user="luochen" remip="203.0.113.91" action="tunnel-down" duration=4183
+Oct 18 07:43:18 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.134" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=17442 rcvdbyte=398266
+Oct 18 07:48:40 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.168" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=81658 rcvdbyte=88467
+Oct 18 07:53:03 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.249" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=60468 rcvdbyte=200845
+Oct 18 07:57:18 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.179" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=26481 rcvdbyte=344884
+Oct 18 08:01:12 LCB-FW-DMZ01 WARN traffic: type="traffic" subtype="forward" srcip="203.0.113.144" dstip="203.0.113.21" dstport=443 action="accept" policyid=11 sessions=1820 msg="手机银行活动推送带来并发连接增加，会话数 1820/6000"
+Oct 18 08:02:00 LCB-FW-DMZ01 INFO ddos: type="utm" subtype="dos" policy="DoS-Policy-3" status="clear" msg="连接数回落到基线以内"
+Oct 18 08:02:38 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.112" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=15570 rcvdbyte=104557
+Oct 18 08:06:46 LCB-FW-DMZ01 INFO resource: type="event" subtype="system" cpu=45 mem=50 sessions=3164
+Oct 18 08:07:45 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.110" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=71724 rcvdbyte=8988
+Oct 18 08:13:13 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.115" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=56264 rcvdbyte=25263
+Oct 18 08:18:24 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.125" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=64408 rcvdbyte=275491
+Oct 18 08:22:43 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.126" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=28724 rcvdbyte=363492
+Oct 18 08:27:47 LCB-FW-DMZ01 INFO resource: type="event" subtype="system" cpu=52 mem=45 sessions=2317
+Oct 18 08:28:04 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.208" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=6597 rcvdbyte=381856
+Oct 18 08:32:36 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.180" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=56853 rcvdbyte=345200
+Oct 18 08:37:02 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.144" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=11743 rcvdbyte=393382
+Oct 18 08:41:34 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.157" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=11588 rcvdbyte=155367
+Oct 18 08:45:58 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.143" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=39452 rcvdbyte=356839
+Oct 18 08:48:34 LCB-FW-DMZ01 INFO resource: type="event" subtype="system" cpu=36 mem=50 sessions=2169
+Oct 18 08:50:23 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.236" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=37356 rcvdbyte=39195
+Oct 18 08:54:42 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.102" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=82671 rcvdbyte=11580
+Oct 18 08:59:11 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.229" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=30108 rcvdbyte=110914
+Oct 18 09:04:16 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.206" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=70072 rcvdbyte=387923
+Oct 18 09:09:03 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.227" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=25999 rcvdbyte=363030
+Oct 18 09:09:51 LCB-FW-DMZ01 INFO resource: type="event" subtype="system" cpu=60 mem=45 sessions=2316
+Oct 18 09:13:12 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.146" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=49531 rcvdbyte=40144
+Oct 18 09:17:42 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.224" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=52065 rcvdbyte=205366
+Oct 18 09:22:46 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.169" dstip="203.0.113.21" dstport="8543" proto=6 action="accept" policyid=11 service="TCP/8543" sentbyte=15395 rcvdbyte=146920
+Oct 18 09:27:46 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.216" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=54541 rcvdbyte=315613
+Oct 18 09:33:00 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.212" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=77569 rcvdbyte=304779
+Oct 18 09:38:12 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.157" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=64822 rcvdbyte=112694
+Oct 18 09:43:18 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.166" dstip="203.0.113.21" dstport="443" proto=6 action="accept" policyid=11 service="HTTPS" sentbyte=54660 rcvdbyte=250563
+Oct 18 09:48:30 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.239" dstip="203.0.113.2" dstport="53" proto=6 action="accept" policyid=11 service="DNS" sentbyte=40091 rcvdbyte=285731
+Oct 18 09:53:56 LCB-FW-DMZ01 INFO traffic: type="traffic" subtype="forward" srcip="203.0.113.180" dstip="203.0.113.12" dstport="995" proto=6 action="accept" policyid=11 service="POP3S" sentbyte=39152 rcvdbyte=398907

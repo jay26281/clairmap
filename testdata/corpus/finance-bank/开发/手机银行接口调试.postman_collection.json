@@ -1,0 +1,246 @@
+{
+	"info": {
+		"_postman_id": "0bf8a0db-63fa-4b28-b68f-a7881647d450",
+		"name": "手机银行 BFF 接口调试（UAT）",
+		"description": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n\n郑浩调试手机银行 5.0 BFF 接口用，环境为 UAT；登录后把 access_token 回填到集合变量。",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"item": [
+		{
+			"name": "认证",
+			"item": [
+				{
+					"name": "密码登录",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json",
+								"type": "text"
+							},
+							{
+								"key": "X-Channel",
+								"value": "MB05-AND",
+								"type": "text"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"loginName\": \"{{test_user}}\",\n    \"password\": \"{{test_password}}\",\n    \"deviceId\": \"uat-android-0017\"\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{base_url}}/v5/auth/login",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"v5",
+								"auth",
+								"login"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "短信验证码校验",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"mobile\": \"13800010017\",\n    \"code\": \"000000\"\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{base_url}}/v5/auth/verifySms",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"v5",
+								"auth",
+								"verifySms"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "账户",
+			"item": [
+				{
+					"name": "余额查询",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/v5/account/queryBalance?acctNo=6217990000000017",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"v5",
+								"account",
+								"queryBalance"
+							],
+							"query": [
+								{
+									"key": "acctNo",
+									"value": "6217990000000017"
+								}
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "近 30 天明细",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/v5/account/txnList?acctNo=6217990000000017&days=30",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"v5",
+								"account",
+								"txnList"
+							],
+							"query": [
+								{
+									"key": "acctNo",
+									"value": "6217990000000017"
+								},
+								{
+									"key": "days",
+									"value": "30"
+								}
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "转账",
+			"item": [
+				{
+					"name": "转账试算",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"from\": \"6217990000000017\",\n    \"to\": \"6217990000000025\",\n    \"amount\": \"120.00\"\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{base_url}}/v5/transfer/precheck",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"v5",
+								"transfer",
+								"precheck"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "管理端：限额调整",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "X-Admin-Key",
+								"value": "{{admin_key}}",
+								"type": "text"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"userNo\": \"U00017\",\n    \"dailyLimit\": 50000\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{base_url}}/admin/v1/limit/adjust",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"admin",
+								"v1",
+								"limit",
+								"adjust"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		}
+	],
+	"auth": {
+		"type": "bearer",
+		"bearer": [
+			{
+				"key": "token",
+				"value": "{{access_token}}",
+				"type": "string"
+			}
+		]
+	},
+	"variable": [
+		{
+			"key": "base_url",
+			"value": "https://mbank-api.lanchuan-bank.example",
+			"type": "string"
+		},
+		{
+			"key": "test_user",
+			"value": "uat_user01",
+			"type": "string"
+		},
+		{
+			"key": "test_password",
+			"value": "Uat#Mbank2026",
+			"type": "string"
+		},
+		{
+			"key": "access_token",
+			"value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1YXRfdXNlcjAxIiwicm9sZSI6ImN1c3RvbWVyIiwiaXNzIjoibWJhbmstYXBpLmxhbmNodWFuLWJhbmsuZXhhbXBsZSIsImlhdCI6MTc2MDUwMDAwMCwiZXhwIjoxNzYwNTAzNjAwfQ.4QvuwVQ580dvDaOl16usPgdFo1411K4OSDdyoqsMm_o",
+			"type": "string"
+		},
+		{
+			"key": "admin_key",
+			"value": "mbk_admin_1a2dc9031b70ef08b5e1bfe5",
+			"type": "string"
+		}
+	]
+}

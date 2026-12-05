@@ -1,0 +1,97 @@
+[package]
+name = "clairmap-platform"
+description = "平台接口：密钥目录权限、进程加固、位置分析、源文件的无链接跟随访问、剪贴板、子进程峰值内存（ADR-0026、ADR-0032）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# 叶子 crate：不依赖 clairmap-core、clairmap-contracts、clairmap-cli（cargo xtask arch 检查）。
+# unsafe 只允许出现在 src/win.rs 与 src/unix.rs。
+
+[features]
+# 崩溃探针与崩溃矩阵（ADR-0026 第 7 条 c）：会真实崩溃子进程，只在专门的 CI 步骤与手工验证里启用。
+# 开启后 win.rs / unix.rs 多出制造崩溃的函数，生产构建不得开启。
+crash-probe = []
+# 只供测试：放开 `volume::test_hooks`，让当前线程看到的文件系统判定固定为某个值，在任何开发机上测“不能限制访问”的流程。
+# 挂钩只经函数调用设置、只对当前线程生效。另放开 `sandbox::launch_unconfined`：不施加沙箱、只建三根管道的启动函数，
+# 供 broker 在真沙箱完成前用真进程联调。只能在开发依赖里启用，或由 clairmap-core 自己的 test-support 特性转开
+# （cargo xtask arch 检查），所以发布构建里没有它们。
+test-support = []
+
+[[bin]]
+name = "crash_probe"
+path = "src/bin/crash_probe.rs"
+required-features = ["crash-probe"]
+
+[[test]]
+name = "crash_matrix"
+path = "tests/crash_matrix.rs"
+required-features = ["crash-probe"]
+
+# 剪贴板文本与 Zone.Identifier 原始字节用后清零（红线 1）。zeroize 是工作区已有的依赖，不新增包。
+[dependencies]
+zeroize.workspace = true
+
+# Windows 只用 windows-sys（Microsoft 官方原始绑定），按需开启 Win32 特性；
+# Windows 开发与发布只支持 MSVC 工具链（ADR-0026）。
+# 切片 3 的沙箱（sandbox_win.rs，ADR-0034 第 5.3、7.2 节，规范第 4.1–4.3 节）一次加齐：
+#   Wdk_Foundation、Wdk_Storage_FileSystem   直接向 AFD 要端点的网络自检（NtCreateFile、OBJECT_ATTRIBUTES）
+#   Wdk_System_SystemServices                RtlGetVersion（缓解策略传一个还是两个 64 位值）
+#   Wdk_System_Threading                     NtQueryInformationProcess（读回进程信息）
+#   Win32_Networking_WinSock                 AFD 绑定与连接用的地址结构
+#   Win32_Security_Cryptography              容器名的 128 位随机数（BCryptGenRandom）
+#   Win32_Security_Isolation                 DeriveAppContainerSidFromAppContainerName
+#   Win32_System_IO                          作业的完成端口、DeviceIoControl、IO_STATUS_BLOCK
+#   Win32_System_JobObjects                  作业对象的限额、界面限制、读回
+#   Win32_System_Pipes                       三根匿名管道
+#   Win32_System_SystemInformation           OSVERSIONINFOW
+#   Win32_System_WindowsProgramming          ntdll 的辅助结构
+# 受限令牌、令牌读回在 Win32_Security；CreateProcessAsUserW、进程属性列表、缓解策略在 Win32_System_Threading；
+# WER 排除登记在 Win32_System_ErrorReporting；AeDebug 读回在 Win32_System_Registry；WerFault 的进程快照在 ToolHelp。
+# 注意：DeriveCapabilitySidsFromName、NtCreateLowBoxToken 必须运行时动态解析（Server 2016 没有导出前者），不得经这些绑定静态导入。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+  "Wdk_Foundation",
+  "Wdk_Storage_FileSystem",
+  "Wdk_System_SystemServices",
+  "Wdk_System_Threading",
+  "Win32_Foundation",
+  "Win32_Networking_WinSock",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
+  "Win32_Security_Isolation",
+  "Win32_Storage_CloudFilters",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_DataExchange",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_ErrorReporting",
+  "Win32_System_IO",
+  "Win32_System_JobObjects",
+  "Win32_System_Kernel",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_Pipes",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Registry",
+  "Win32_System_SystemInformation",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_System_WindowsProgramming",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+# worker 一侧的 Landlock（规范第 4.6 节第 4 步；L1 轨道在 sandbox_unix.rs 里用它施加 seccomp_rules.rs 生成的规则集）。
+# 第 0 步只引入、还没有代码用到：sandbox_unix.rs 里一行 `use landlock as _;` 让 cargo 的 unused_dependencies 不报警。seccompiler 不在这里：
+# 用不用它由 Linux 轨道开工时定（ADR-0034 第 7 节、第七轮裁决 P9）。
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock.workspace = true
+
+[lints]
+workspace = true

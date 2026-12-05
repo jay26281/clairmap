@@ -1,0 +1,207 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2026-07-18 06:00:00,000 [INFO] main: acars-gateway 4.2.0 starting, config=/etc/acars-gw/gateway.toml
+2026-07-18 06:00:01,000 [INFO] db: connecting postgresql://acars_rw:Acars#Msg2025@10.101.30.41:5432/acarsmsg
+2026-07-18 06:00:20,000 [INFO] msg: down label=H1 tail=.BQ321 flight=QY1249 bytes=208
+2026-07-18 06:01:39,000 [INFO] msg: down label=QB tail=.BQ315 flight=QY1272 bytes=117
+2026-07-18 06:02:56,000 [INFO] msg: down label=5U tail=.BQ309 flight=QY1255 bytes=92
+2026-07-18 06:07:00,000 [INFO] msg: down label=QD tail=.BQ303 flight=QY1267 bytes=191
+2026-07-18 06:08:16,000 [INFO] msg: down label=H1 tail=.BQ313 flight=QY1249 bytes=203
+2026-07-18 06:14:24,000 [INFO] msg: down label=QC tail=.BQ502 flight=QY1250 bytes=159
+2026-07-18 06:16:03,000 [INFO] msg: down label=H1 tail=.BQ316 flight=QY1233 bytes=121
+2026-07-18 06:18:53,000 [INFO] msg: down label=5U tail=.BQ319 flight=QY1247 bytes=183
+2026-07-18 06:19:14,000 [INFO] msg: down label=80 tail=.BQ323 flight=QY1203 bytes=235
+2026-07-18 06:20:24,000 [INFO] msg: down label=QD tail=.BQ318 flight=QY1275 bytes=156
+2026-07-18 06:20:57,000 [INFO] msg: down label=QB tail=.BQ317 flight=QY1264 bytes=67
+2026-07-18 06:28:36,000 [INFO] msg: down label=H1 tail=.BQ501 flight=QY1203 bytes=230
+2026-07-18 06:30:01,000 [WARN] link: DSP 192.0.2.130 keepalive timeout, reconnect in 10s
+2026-07-18 06:30:02,000 [INFO] msg: down label=80 tail=.BQ504 flight=QY1258 bytes=211
+2026-07-18 06:34:21,000 [WARN] link: DSP 192.0.2.130 keepalive timeout, reconnect in 10s
+2026-07-18 06:36:40,000 [WARN] link: DSP 192.0.2.130 keepalive timeout, reconnect in 10s
+2026-07-18 06:40:35,000 [INFO] msg: down label=QC tail=.BQ314 flight=QY1202 bytes=192
+2026-07-18 07:10:15,000 [WARN] link: DSP 192.0.2.130 keepalive timeout, reconnect in 10s
+2026-07-18 07:11:35,000 [INFO] msg: down label=H1 tail=.BQ315 flight=QY1267 bytes=203
+2026-07-18 07:12:01,000 [INFO] msg: down label=QA tail=.BQ310 flight=QY1222 bytes=106
+2026-07-18 07:16:15,000 [INFO] msg: down label=QD tail=.BQ314 flight=QY1212 bytes=150
+2026-07-18 07:16:18,000 [INFO] msg: down label=QD tail=.BQ316 flight=QY1262 bytes=189
+2026-07-18 07:17:11,000 [INFO] msg: down label=QC tail=.BQ504 flight=QY1261 bytes=136
+2026-07-18 07:17:17,000 [INFO] msg: down label=5U tail=.BQ308 flight=QY1257 bytes=128
+2026-07-18 07:17:23,000 [INFO] msg: down label=QC tail=.BQ304 flight=QY1208 bytes=124
+2026-07-18 07:18:25,000 [INFO] msg: down label=80 tail=.BQ318 flight=QY1215 bytes=244
+2026-07-18 07:18:32,000 [INFO] msg: down label=QD tail=.BQ308 flight=QY1259 bytes=242
+2026-07-18 07:21:21,000 [INFO] msg: down label=QD tail=.BQ324 flight=QY1201 bytes=163
+2026-07-18 07:25:38,000 [INFO] msg: down label=QA tail=.BQ307 flight=QY1229 bytes=87
+2026-07-18 07:26:18,000 [WARN] link: DSP 192.0.2.130 keepalive timeout, reconnect in 10s
+2026-07-18 07:32:35,000 [INFO] msg: down label=QB tail=.BQ502 flight=QY1212 bytes=192
+2026-07-18 07:37:02,000 [INFO] msg: down label=H1 tail=.BQ505 flight=QY1229 bytes=243
+2026-07-18 07:40:53,000 [INFO] msg: down label=QD tail=.BQ302 flight=QY1244 bytes=101
+2026-07-18 08:08:16,000 [INFO] msg: down label=QC tail=.BQ320 flight=QY1273 bytes=129
+2026-07-18 08:08:54,000 [INFO] msg: down label=80 tail=.BQ504 flight=QY1274 bytes=96
+2026-07-18 08:11:08,000 [INFO] msg: down label=5U tail=.BQ303 flight=QY1239 bytes=205
+2026-07-18 08:11:48,000 [INFO] msg: down label=QD tail=.BQ302 flight=QY1205 bytes=233
+2026-07-18 08:20:51,000 [INFO] msg: down label=QC tail=.BQ303 flight=QY1253 bytes=236
+2026-07-18 08:21:58,000 [INFO] msg: down label=QA tail=.BQ504 flight=QY1268 bytes=96
+2026-07-18 08:22:06,000 [INFO] msg: down label=QC tail=.BQ504 flight=QY1247 bytes=158
+2026-07-18 08:24:33,000 [INFO] msg: down label=5U tail=.BQ323 flight=QY1276 bytes=140
+2026-07-18 08:28:14,000 [INFO] msg: down label=QB tail=.BQ317 flight=QY1236 bytes=207
+2026-07-18 08:28:53,000 [INFO] msg: down label=QC tail=.BQ506 flight=QY1213 bytes=190
+2026-07-18 08:32:42,000 [INFO] msg: down label=5U tail=.BQ321 flight=QY1206 bytes=92
+2026-07-18 09:04:11,000 [INFO] msg: down label=QB tail=.BQ324 flight=QY1203 bytes=114
+2026-07-18 09:04:40,000 [INFO] msg: down label=QD tail=.BQ306 flight=QY1230 bytes=215
+2026-07-18 09:06:30,000 [INFO] msg: down label=80 tail=.BQ506 flight=QY1267 bytes=108
+2026-07-18 09:12:21,000 [INFO] msg: down label=H1 tail=.BQ310 flight=QY1219 bytes=187
+2026-07-18 09:17:10,000 [INFO] msg: down label=H1 tail=.BQ312 flight=QY1232 bytes=220
+2026-07-18 09:17:29,000 [INFO] msg: down label=QA tail=.BQ503 flight=QY1253 bytes=114
+2026-07-18 09:18:17,000 [INFO] msg: down label=QB tail=.BQ320 flight=QY1250 bytes=65
+2026-07-18 09:20:43,000 [INFO] msg: down label=5U tail=.BQ316 flight=QY1269 bytes=247
+2026-07-18 09:20:48,000 [INFO] msg: down label=QD tail=.BQ324 flight=QY1244 bytes=140
+2026-07-18 09:23:02,000 [INFO] msg: down label=QB tail=.BQ301 flight=QY1273 bytes=196
+2026-07-18 09:23:37,000 [WARN] link: DSP 192.0.2.130 keepalive timeout, reconnect in 10s
+2026-07-18 09:33:19,000 [INFO] msg: down label=H1 tail=.BQ310 flight=QY1250 bytes=170
+2026-07-18 09:35:41,000 [INFO] msg: down label=5U tail=.BQ318 flight=QY1264 bytes=102
+2026-07-18 09:35:42,000 [INFO] msg: down label=QC tail=.BQ313 flight=QY1217 bytes=143
+2026-07-18 09:38:19,000 [INFO] msg: down label=80 tail=.BQ324 flight=QY1258 bytes=224
+2026-07-18 10:11:04,000 [INFO] msg: down label=80 tail=.BQ304 flight=QY1203 bytes=241
+2026-07-18 10:12:57,000 [INFO] msg: down label=H1 tail=.BQ312 flight=QY1262 bytes=70
+2026-07-18 10:13:34,000 [INFO] msg: down label=H1 tail=.BQ502 flight=QY1242 bytes=220
+2026-07-18 10:15:09,000 [WARN] link: DSP 192.0.2.130 keepalive timeout, reconnect in 10s
+2026-07-18 10:21:00,000 [WARN] link: DSP 192.0.2.130 keepalive timeout, reconnect in 10s
+2026-07-18 10:23:38,000 [INFO] msg: down label=5U tail=.BQ506 flight=QY1225 bytes=195
+2026-07-18 10:25:50,000 [INFO] msg: down label=H1 tail=.BQ324 flight=QY1202 bytes=69
+2026-07-18 10:27:26,000 [INFO] msg: down label=80 tail=.BQ303 flight=QY1213 bytes=208
+2026-07-18 10:28:04,000 [INFO] msg: down label=80 tail=.BQ301 flight=QY1242 bytes=70
+2026-07-18 10:28:23,000 [INFO] msg: down label=H1 tail=.BQ506 flight=QY1229 bytes=234
+2026-07-18 10:30:11,000 [INFO] msg: down label=5U tail=.BQ324 flight=QY1204 bytes=174
+2026-07-18 10:32:24,000 [INFO] msg: down label=80 tail=.BQ320 flight=QY1201 bytes=218
+2026-07-18 10:37:13,000 [INFO] msg: down label=QD tail=.BQ304 flight=QY1242 bytes=75
+2026-07-18 11:03:26,000 [INFO] msg: down label=5U tail=.BQ323 flight=QY1249 bytes=109
+2026-07-18 11:03:43,000 [INFO] msg: down label=QC tail=.BQ303 flight=QY1239 bytes=69
+2026-07-18 11:04:07,000 [WARN] link: DSP 192.0.2.130 keepalive timeout, reconnect in 10s
+2026-07-18 11:07:58,000 [INFO] msg: down label=80 tail=.BQ304 flight=QY1272 bytes=156
+2026-07-18 11:08:01,000 [INFO] msg: down label=QA tail=.BQ310 flight=QY1254 bytes=223
+2026-07-18 11:11:05,000 [INFO] msg: down label=QA tail=.BQ322 flight=QY1263 bytes=159
+2026-07-18 11:12:46,000 [INFO] msg: down label=QB tail=.BQ316 flight=QY1275 bytes=223
+2026-07-18 11:19:06,000 [INFO] msg: down label=QC tail=.BQ301 flight=QY1238 bytes=239
+2026-07-18 11:23:11,000 [INFO] msg: down label=QD tail=.BQ319 flight=QY1274 bytes=159
+2026-07-18 11:24:05,000 [INFO] msg: down label=QC tail=.BQ503 flight=QY1272 bytes=166
+2026-07-18 11:30:29,000 [INFO] msg: down label=80 tail=.BQ313 flight=QY1221 bytes=63
+2026-07-18 11:30:29,000 [INFO] msg: down label=QA tail=.BQ318 flight=QY1259 bytes=180
+2026-07-18 11:31:00,000 [INFO] msg: down label=5U tail=.BQ313 flight=QY1245 bytes=178
+2026-07-18 11:31:53,000 [INFO] msg: down label=QD tail=.BQ318 flight=QY1200 bytes=73
+2026-07-18 11:33:28,000 [WARN] link: DSP 192.0.2.130 keepalive timeout, reconnect in 10s
+2026-07-18 11:34:23,000 [INFO] msg: down label=QB tail=.BQ505 flight=QY1231 bytes=72
+2026-07-18 11:34:48,000 [INFO] msg: down label=H1 tail=.BQ307 flight=QY1254 bytes=114
+2026-07-18 11:35:02,000 [INFO] msg: down label=5U tail=.BQ314 flight=QY1207 bytes=142
+2026-07-18 11:36:35,000 [INFO] msg: down label=QB tail=.BQ323 flight=QY1205 bytes=201
+2026-07-18 11:37:06,000 [INFO] msg: down label=H1 tail=.BQ501 flight=QY1254 bytes=240
+2026-07-18 11:38:17,000 [INFO] msg: down label=QC tail=.BQ305 flight=QY1272 bytes=178
+2026-07-18 12:00:39,000 [INFO] msg: down label=5U tail=.BQ313 flight=QY1222 bytes=205
+2026-07-18 12:01:58,000 [INFO] msg: down label=5U tail=.BQ321 flight=QY1267 bytes=167
+2026-07-18 12:05:21,000 [INFO] msg: down label=QD tail=.BQ501 flight=QY1202 bytes=208
+2026-07-18 12:05:54,000 [INFO] msg: down label=H1 tail=.BQ308 flight=QY1251 bytes=85
+2026-07-18 12:10:14,000 [INFO] msg: down label=QB tail=.BQ319 flight=QY1217 bytes=202
+2026-07-18 12:10:31,000 [INFO] msg: down label=QD tail=.BQ323 flight=QY1264 bytes=91
+2026-07-18 12:12:39,000 [INFO] msg: down label=QD tail=.BQ308 flight=QY1273 bytes=128
+2026-07-18 12:14:48,000 [INFO] msg: down label=5U tail=.BQ308 flight=QY1211 bytes=160
+2026-07-18 12:16:54,000 [INFO] msg: down label=5U tail=.BQ319 flight=QY1264 bytes=220
+2026-07-18 12:22:40,000 [INFO] msg: down label=H1 tail=.BQ501 flight=QY1274 bytes=71
+2026-07-18 12:22:44,000 [INFO] msg: down label=80 tail=.BQ318 flight=QY1215 bytes=110
+2026-07-18 12:24:47,000 [INFO] msg: down label=QA tail=.BQ311 flight=QY1205 bytes=198
+2026-07-18 12:28:48,000 [INFO] msg: down label=QD tail=.BQ305 flight=QY1270 bytes=75
+2026-07-18 12:28:54,000 [INFO] msg: down label=5U tail=.BQ309 flight=QY1248 bytes=108
+2026-07-18 12:30:13,000 [INFO] msg: down label=QA tail=.BQ505 flight=QY1266 bytes=126
+2026-07-18 12:33:47,000 [INFO] msg: down label=QB tail=.BQ316 flight=QY1232 bytes=110
+2026-07-18 12:37:30,000 [INFO] msg: down label=H1 tail=.BQ319 flight=QY1237 bytes=219
+2026-07-18 13:06:09,000 [INFO] msg: down label=QC tail=.BQ323 flight=QY1256 bytes=113
+2026-07-18 13:06:43,000 [INFO] msg: down label=80 tail=.BQ505 flight=QY1279 bytes=140
+2026-07-18 13:07:44,000 [INFO] msg: down label=QD tail=.BQ304 flight=QY1267 bytes=227
+2026-07-18 13:08:35,000 [INFO] msg: down label=QA tail=.BQ306 flight=QY1214 bytes=253
+2026-07-18 13:08:54,000 [INFO] msg: down label=QB tail=.BQ311 flight=QY1263 bytes=134
+2026-07-18 13:10:42,000 [INFO] msg: down label=QD tail=.BQ503 flight=QY1246 bytes=164
+2026-07-18 13:12:49,000 [INFO] msg: down label=H1 tail=.BQ322 flight=QY1217 bytes=103
+2026-07-18 13:15:16,000 [INFO] msg: down label=H1 tail=.BQ309 flight=QY1257 bytes=87
+2026-07-18 13:18:35,000 [INFO] msg: down label=QA tail=.BQ312 flight=QY1259 bytes=255
+2026-07-18 13:20:48,000 [INFO] msg: down label=H1 tail=.BQ506 flight=QY1246 bytes=188
+2026-07-18 13:21:39,000 [INFO] msg: down label=5U tail=.BQ304 flight=QY1248 bytes=140
+2026-07-18 13:23:46,000 [INFO] msg: down label=H1 tail=.BQ308 flight=QY1261 bytes=172
+2026-07-18 13:24:49,000 [INFO] msg: down label=QB tail=.BQ502 flight=QY1202 bytes=107
+2026-07-18 13:34:54,000 [INFO] msg: down label=QC tail=.BQ308 flight=QY1218 bytes=187
+2026-07-18 13:38:36,000 [INFO] msg: down label=80 tail=.BQ302 flight=QY1236 bytes=199
+2026-07-18 14:00:15,000 [INFO] msg: down label=QA tail=.BQ301 flight=QY1232 bytes=178
+2026-07-18 14:02:41,000 [INFO] msg: down label=QB tail=.BQ321 flight=QY1250 bytes=183
+2026-07-18 14:02:53,000 [INFO] msg: down label=QB tail=.BQ502 flight=QY1203 bytes=98
+2026-07-18 14:03:43,000 [INFO] msg: down label=H1 tail=.BQ506 flight=QY1276 bytes=125
+2026-07-18 14:04:23,000 [INFO] msg: down label=5U tail=.BQ303 flight=QY1251 bytes=218
+2026-07-18 14:04:45,000 [INFO] msg: down label=QD tail=.BQ320 flight=QY1263 bytes=76
+2026-07-18 14:05:43,000 [INFO] msg: down label=QB tail=.BQ312 flight=QY1207 bytes=238
+2026-07-18 14:06:45,000 [INFO] msg: down label=QA tail=.BQ502 flight=QY1278 bytes=115
+2026-07-18 14:09:26,000 [INFO] msg: down label=QC tail=.BQ317 flight=QY1218 bytes=211
+2026-07-18 14:14:20,000 [INFO] msg: down label=QA tail=.BQ307 flight=QY1234 bytes=246
+2026-07-18 14:16:13,000 [INFO] msg: down label=5U tail=.BQ303 flight=QY1203 bytes=258
+2026-07-18 14:18:23,000 [INFO] msg: down label=QC tail=.BQ305 flight=QY1255 bytes=244
+2026-07-18 14:20:02,000 [INFO] msg: down label=QB tail=.BQ501 flight=QY1275 bytes=186
+2026-07-18 14:20:06,000 [INFO] msg: down label=80 tail=.BQ318 flight=QY1278 bytes=84
+2026-07-18 14:33:55,000 [INFO] msg: down label=QD tail=.BQ304 flight=QY1259 bytes=225
+2026-07-18 14:34:53,000 [INFO] msg: down label=5U tail=.BQ307 flight=QY1255 bytes=126
+2026-07-18 14:37:51,000 [INFO] msg: down label=H1 tail=.BQ316 flight=QY1225 bytes=108
+2026-07-18 15:43:19,000 [WARN] queue: uplink queue depth 293 exceeds 800
+2026-07-18 15:44:09,000 [INFO] msg: down label=80 tail=.BQ506 flight=QY1245 retry=3 bytes=186
+2026-07-18 15:44:12,000 [INFO] msg: down label=QA tail=.BQ305 flight=QY1245 retry=2 bytes=219
+2026-07-18 15:44:17,000 [INFO] msg: down label=5U tail=.BQ315 flight=QY1224 retry=2 bytes=106
+2026-07-18 15:44:27,000 [INFO] msg: down label=80 tail=.BQ506 flight=QY1215 retry=1 bytes=202
+2026-07-18 15:47:24,000 [ERROR] queue: uplink queue depth 393 exceeds 800
+2026-07-18 15:48:04,000 [INFO] msg: down label=QD tail=.BQ505 flight=QY1221 retry=2 bytes=206
+2026-07-18 15:48:07,000 [INFO] msg: down label=QC tail=.BQ506 flight=QY1259 retry=1 bytes=152
+2026-07-18 15:48:24,000 [INFO] msg: down label=H1 tail=.BQ311 flight=QY1235 retry=2 bytes=194
+2026-07-18 15:48:34,000 [INFO] msg: down label=5U tail=.BQ303 flight=QY1222 retry=2 bytes=195
+2026-07-18 15:48:36,000 [INFO] msg: down label=5U tail=.BQ310 flight=QY1245 retry=2 bytes=127
+2026-07-18 15:48:46,000 [INFO] msg: down label=5U tail=.BQ501 flight=QY1223 retry=1 bytes=124
+2026-07-18 15:48:55,000 [INFO] msg: down label=H1 tail=.BQ317 flight=QY1201 retry=3 bytes=163
+2026-07-18 15:55:35,000 [ERROR] queue: uplink queue depth 538 exceeds 800
+2026-07-18 15:56:31,000 [INFO] msg: down label=QC tail=.BQ502 flight=QY1221 retry=1 bytes=249
+2026-07-18 15:56:34,000 [INFO] msg: down label=QA tail=.BQ324 flight=QY1253 retry=2 bytes=62
+2026-07-18 15:56:36,000 [INFO] msg: down label=80 tail=.BQ303 flight=QY1264 retry=2 bytes=172
+2026-07-18 15:56:37,000 [INFO] msg: down label=QB tail=.BQ315 flight=QY1252 retry=1 bytes=114
+2026-07-18 15:56:46,000 [INFO] msg: down label=5U tail=.BQ301 flight=QY1259 retry=1 bytes=146
+2026-07-18 16:12:43,000 [ERROR] queue: uplink queue depth 711 exceeds 800
+2026-07-18 16:13:08,000 [INFO] msg: down label=5U tail=.BQ311 flight=QY1257 retry=3 bytes=216
+2026-07-18 16:13:40,000 [INFO] msg: down label=H1 tail=.BQ321 flight=QY1260 retry=2 bytes=69
+2026-07-18 16:13:48,000 [INFO] msg: down label=QB tail=.BQ317 flight=QY1217 retry=2 bytes=244
+2026-07-18 16:13:52,000 [INFO] msg: down label=QD tail=.BQ309 flight=QY1272 retry=2 bytes=239
+2026-07-18 16:13:58,000 [INFO] msg: down label=H1 tail=.BQ310 flight=QY1257 retry=3 bytes=64
+2026-07-18 16:13:59,000 [INFO] msg: down label=QC tail=.BQ315 flight=QY1212 retry=1 bytes=75
+2026-07-18 16:40:11,000 [ERROR] queue: uplink queue depth 878 exceeds 800
+2026-07-18 16:41:02,000 [INFO] msg: down label=QD tail=.BQ310 flight=QY1218 retry=2 bytes=82
+2026-07-18 16:41:03,000 [INFO] msg: down label=QA tail=.BQ315 flight=QY1221 retry=3 bytes=176
+2026-07-18 16:41:10,000 [INFO] msg: down label=80 tail=.BQ501 flight=QY1204 retry=2 bytes=224
+2026-07-18 16:41:43,000 [INFO] msg: down label=5U tail=.BQ506 flight=QY1219 retry=1 bytes=131
+2026-07-18 16:41:55,000 [INFO] msg: down label=QA tail=.BQ308 flight=QY1206 retry=3 bytes=172
+2026-07-18 17:35:35,000 [ERROR] queue: uplink queue depth 1058 exceeds 800
+2026-07-18 17:36:15,000 [INFO] msg: down label=QB tail=.BQ309 flight=QY1202 retry=2 bytes=86
+2026-07-18 17:36:32,000 [INFO] msg: down label=5U tail=.BQ303 flight=QY1250 retry=2 bytes=91
+2026-07-18 17:36:50,000 [INFO] msg: down label=80 tail=.BQ312 flight=QY1204 retry=1 bytes=103
+2026-07-18 17:36:54,000 [INFO] msg: down label=QB tail=.BQ323 flight=QY1267 retry=2 bytes=231
+2026-07-18 18:50:20,000 [ERROR] queue: uplink queue depth 1175 exceeds 800
+2026-07-18 18:51:19,000 [INFO] msg: down label=QA tail=.BQ316 flight=QY1252 retry=2 bytes=101
+2026-07-18 18:51:25,000 [INFO] msg: down label=QD tail=.BQ315 flight=QY1255 retry=3 bytes=214
+2026-07-18 18:51:28,000 [INFO] msg: down label=5U tail=.BQ308 flight=QY1247 retry=3 bytes=173
+2026-07-18 18:51:53,000 [INFO] msg: down label=80 tail=.BQ505 flight=QY1258 retry=2 bytes=107
+2026-07-18 18:51:53,000 [INFO] msg: down label=5U tail=.BQ314 flight=QY1220 retry=3 bytes=135
+2026-07-18 18:51:56,000 [INFO] msg: down label=QB tail=.BQ503 flight=QY1257 retry=3 bytes=189
+2026-07-18 20:15:52,000 [ERROR] queue: uplink queue depth 1240 exceeds 800
+2026-07-18 20:16:04,000 [INFO] msg: down label=QA tail=.BQ303 flight=QY1265 retry=2 bytes=218
+2026-07-18 20:16:28,000 [INFO] msg: down label=QD tail=.BQ316 flight=QY1213 retry=2 bytes=235
+2026-07-18 20:16:29,000 [INFO] msg: down label=5U tail=.BQ311 flight=QY1207 retry=2 bytes=114
+2026-07-18 20:16:51,000 [INFO] msg: down label=5U tail=.BQ319 flight=QY1219 retry=2 bytes=133
+2026-07-18 22:35:12,000 [WARN] queue: uplink queue depth 1240 exceeds 800
+2026-07-18 22:36:40,000 [INFO] main: router process restarted by yuncheng-hws (vendor remote session via airport VPN)
+2026-07-18 22:37:37,000 [INFO] queue: uplink queue draining, depth 1111
+2026-07-18 22:40:26,000 [INFO] queue: uplink queue draining, depth 940
+2026-07-18 22:43:22,000 [INFO] queue: uplink queue draining, depth 789
+2026-07-18 22:46:18,000 [INFO] queue: uplink queue draining, depth 637
+2026-07-18 22:49:05,000 [INFO] queue: uplink queue draining, depth 503
+2026-07-18 22:52:11,000 [INFO] queue: uplink queue draining, depth 362
+2026-07-18 22:55:16,000 [INFO] queue: uplink queue draining, depth 248
+2026-07-18 22:58:35,000 [INFO] queue: uplink queue draining, depth 153
+2026-07-18 23:01:49,000 [INFO] queue: uplink queue draining, depth 6
+2026-07-18 23:04:30,000 [INFO] queue: uplink queue drained, backlog cleared
+2026-07-18 23:05:00,000 [INFO] main: gateway stable, down label=QA tail=.BQ310 flight=QY1201

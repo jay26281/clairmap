@@ -1,0 +1,16 @@
+{
+  "$id": "urn:clairmap:schema:cli.help-text:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`help` 命令的输出：渲染好的帮助文本。",
+  "properties": {
+    "text": {
+      "description": "帮助文本（中文，示例在最后）。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "text"
+  ],
+  "title": "HelpText",
+  "type": "object"
+}

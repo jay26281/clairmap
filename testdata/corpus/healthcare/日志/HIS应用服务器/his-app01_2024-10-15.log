@@ -1,0 +1,234 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2024-10-15 07:30:02,118 INFO  [main] c.l.his.HisApplication - Starting HisApplication v6.8.3 on his-app01 with PID 4127 (/opt/his/his-interface.jar)
+2024-10-15 07:30:09,402 INFO  [main] c.l.his.config.DataSourceConfig - HikariPool-1 - Start completed. url=jdbc:oracle:thin:@//10.121.20.10:1521/HISPDB maxPool=60
+2024-10-15 07:32:21,552 INFO  [mq-consumer-4] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410150095 items=17 status=P
+2024-10-15 07:32:37,291 INFO  [scheduling-4] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部五病区 count=10 elapsed=45ms
+2024-10-15 07:32:59,228 INFO  [http-nio-8080-exec-39] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy03 ip=10.121.64.31 method=shared
+2024-10-15 07:34:51,249 INFO  [http-nio-8080-exec-6] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy01 ip=10.121.64.11 method=shared
+2024-10-15 07:35:00,421 INFO  [http-nio-8080-exec-9] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy05 ip=10.121.65.11 method=shared
+2024-10-15 07:36:43,156 INFO  [http-nio-8080-exec-19] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy08 ip=10.121.65.41 method=shared
+2024-10-15 07:37:58,809 INFO  [http-nio-8080-exec-19] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101392427 amount=630.15 items=3 cashier=yin_lh
+2024-10-15 07:38:52,878 INFO  [http-nio-8080-exec-6] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101356922 amount=431.83 items=8 cashier=yin_lh
+2024-10-15 07:42:12,436 INFO  [mq-consumer-6] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410150711 items=6 status=F
+2024-10-15 07:43:29,683 INFO  [mq-consumer-5] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410150016 items=5 status=F
+2024-10-15 07:44:42,346 INFO  [http-nio-8080-exec-20] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004203 dept=0534 泌尿外科门诊 doctor=殷子墨 fee=40.00 pay=医保
+2024-10-15 07:45:03,760 INFO  [mq-consumer-6] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410151192 items=15 status=F
+2024-10-15 07:45:15,866 INFO  [mq-consumer-2] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410151129 items=5 status=P
+2024-10-15 07:47:12,297 INFO  [http-nio-8080-exec-23] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy06 ip=10.121.65.21 method=shared
+2024-10-15 07:47:37,500 INFO  [mq-consumer-6] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410152050 items=9 status=F
+2024-10-15 07:49:19,079 INFO  [scheduling-1] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部二病区 count=27 elapsed=231ms
+2024-10-15 07:50:50,002 INFO  [http-nio-8080-exec-16] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101420152 amount=59.16 items=8 cashier=yin_lh
+2024-10-15 07:51:48,605 INFO  [mq-consumer-1] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410151473 items=7 status=P
+2024-10-15 07:52:32,113 INFO  [http-nio-8080-exec-31] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101733596 amount=146.70 items=1 cashier=yangtao
+2024-10-15 07:54:35,241 INFO  [scheduling-4] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部十二病区 count=13 elapsed=134ms
+2024-10-15 07:54:58,383 INFO  [http-nio-8080-exec-5] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004206 dept=0802 眼科门诊 doctor=管晓薇 fee=40.00 pay=医保
+2024-10-15 07:55:53,676 INFO  [scheduling-2] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部九病区 count=31 elapsed=300ms
+2024-10-15 07:56:58,380 DEBUG [hl7-sender-5] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101502610 ack=AA cost=43ms
+2024-10-15 07:57:45,959 DEBUG [hl7-sender-5] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101502550 ack=AA cost=153ms
+2024-10-15 07:58:17,954 WARN  [http-nio-8080-exec-33] c.l.his.dao.SqlTimer - 慢 SQL 2147ms：select * from v_patient_bed where ward_code=:1 order by bed_no
+2024-10-15 07:58:35,467 DEBUG [hl7-sender-8] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101503773 ack=AA cost=153ms
+2024-10-15 07:59:09,489 INFO  [http-nio-8080-exec-15] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy01 ip=10.121.64.11 method=shared
+2024-10-15 07:59:40,252 INFO  [http-nio-8080-exec-25] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004209 dept=0305 消化内科门诊 doctor=窦明哲 fee=60.00 pay=医保
+2024-10-15 08:00:00,003 INFO  [scheduling-1] c.l.his.job.SourceReleaseJob - 号源释放完成 doctors=96 slots=3480
+2024-10-15 08:00:26,511 INFO  [http-nio-8080-exec-31] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101365444 amount=162.75 items=1 cashier=qianf
+2024-10-15 08:01:04,773 INFO  [http-nio-8080-exec-26] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101532155 amount=1113.27 items=8 cashier=yin_lh
+2024-10-15 08:01:48,057 INFO  [http-nio-8080-exec-11] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101263836 amount=529.77 items=6 cashier=feng_x
+2024-10-15 08:02:09,728 INFO  [http-nio-8080-exec-35] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004212 dept=0901 发热门诊 doctor=温婉清 fee=12.00 pay=医保
+2024-10-15 08:02:42,262 INFO  [http-nio-8080-exec-22] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101145714 amount=126.36 items=6 cashier=yin_lh
+2024-10-15 08:06:05,359 INFO  [http-nio-8080-exec-19] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004215 dept=0418 神经内科门诊 doctor=严书航 fee=40.00 pay=医保
+2024-10-15 08:06:15,272 INFO  [http-nio-8080-exec-25] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004218 dept=0802 眼科门诊 doctor=管晓薇 fee=60.00 pay=自费
+2024-10-15 08:06:19,647 INFO  [http-nio-8080-exec-19] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004221 dept=0721 妇科门诊 doctor=苗思琪 fee=25.00 pay=微信
+2024-10-15 08:08:33,022 DEBUG [hl7-sender-5] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101503286 ack=AA cost=66ms
+2024-10-15 08:08:40,865 INFO  [http-nio-8080-exec-15] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy09 ip=10.121.66.11 method=shared
+2024-10-15 08:08:41,366 INFO  [mq-consumer-6] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410150563 items=19 status=F
+2024-10-15 08:13:14,963 INFO  [http-nio-8080-exec-9] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004224 dept=0418 神经内科门诊 doctor=严书航 fee=60.00 pay=自费
+2024-10-15 08:17:18,389 INFO  [http-nio-8080-exec-36] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101459813 amount=272.69 items=6 cashier=qianf
+2024-10-15 08:17:53,421 INFO  [http-nio-8080-exec-30] c.l.his.yb.YbClient - 门诊预结算 code=0 统筹=137.20 个账=18.54 自费=156.13 rt=424ms
+2024-10-15 08:18:50,791 INFO  [http-nio-8080-exec-8] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy06 ip=10.121.65.21 method=shared
+2024-10-15 08:18:54,946 INFO  [http-nio-8080-exec-3] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101291374 amount=498.34 items=3 cashier=yin_lh
+2024-10-15 08:19:59,491 INFO  [scheduling-3] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部四病区 count=11 elapsed=219ms
+2024-10-15 08:21:08,354 INFO  [mq-consumer-2] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410151114 items=21 status=F
+2024-10-15 08:21:20,356 INFO  [http-nio-8080-exec-24] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004227 dept=0721 妇科门诊 doctor=苗思琪 fee=25.00 pay=自费
+2024-10-15 08:23:49,849 INFO  [scheduling-4] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部六病区 count=12 elapsed=94ms
+2024-10-15 08:24:27,123 INFO  [mq-consumer-6] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410151851 items=17 status=F
+2024-10-15 08:25:52,705 INFO  [http-nio-8080-exec-16] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004230 dept=0201 心血管内科门诊 doctor=魏子涵 fee=40.00 pay=自费
+2024-10-15 08:26:10,862 INFO  [http-nio-8080-exec-20] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004233 dept=0901 发热门诊 doctor=温婉清 fee=40.00 pay=自费
+2024-10-15 08:26:57,612 INFO  [http-nio-8080-exec-4] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004236 dept=0814 皮肤科门诊 doctor=施雨桐 fee=40.00 pay=自费
+2024-10-15 08:28:58,009 INFO  [http-nio-8080-exec-19] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101739774 amount=59.98 items=3 cashier=qianf
+2024-10-15 08:28:59,785 INFO  [http-nio-8080-exec-20] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004239 dept=0721 妇科门诊 doctor=苗思琪 fee=60.00 pay=医保
+2024-10-15 08:29:35,319 DEBUG [hl7-sender-7] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101502968 ack=AA cost=39ms
+2024-10-15 08:31:41,250 INFO  [http-nio-8080-exec-39] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101222251 amount=726.00 items=7 cashier=feng_x
+2024-10-15 08:32:55,390 INFO  [http-nio-8080-exec-14] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101867356 amount=1009.25 items=7 cashier=feng_x
+2024-10-15 08:34:15,065 INFO  [http-nio-8080-exec-6] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101635124 amount=527.08 items=3 cashier=feng_x
+2024-10-15 08:34:40,942 INFO  [http-nio-8080-exec-13] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101102657 amount=98.72 items=8 cashier=feng_x
+2024-10-15 08:35:59,810 DEBUG [hl7-sender-2] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101500103 ack=AA cost=28ms
+2024-10-15 08:37:41,263 INFO  [scheduling-1] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部五病区 count=25 elapsed=63ms
+2024-10-15 08:38:01,492 INFO  [http-nio-8080-exec-4] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004242 dept=0201 心血管内科门诊 doctor=蒋立 fee=40.00 pay=微信
+2024-10-15 08:41:40,161 INFO  [mq-consumer-5] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410150944 items=6 status=P
+2024-10-15 08:41:42,265 INFO  [http-nio-8080-exec-18] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101317500 amount=522.06 items=5 cashier=feng_x
+2024-10-15 08:43:28,990 INFO  [scheduling-1] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部十二病区 count=38 elapsed=367ms
+2024-10-15 08:44:18,201 INFO  [http-nio-8080-exec-26] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004245 dept=0526 骨科门诊 doctor=章致远 fee=40.00 pay=微信
+2024-10-15 08:44:28,116 INFO  [scheduling-1] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部五病区 count=26 elapsed=55ms
+2024-10-15 08:44:33,045 INFO  [mq-consumer-3] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410150031 items=20 status=P
+2024-10-15 08:45:56,132 INFO  [http-nio-8080-exec-16] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy07 ip=10.121.65.31 method=shared
+2024-10-15 08:50:56,722 INFO  [mq-consumer-4] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410152162 items=15 status=F
+2024-10-15 08:50:59,421 INFO  [http-nio-8080-exec-23] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy03 ip=10.121.64.31 method=shared
+2024-10-15 08:51:37,729 INFO  [http-nio-8080-exec-3] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004248 dept=0802 眼科门诊 doctor=管晓薇 fee=12.00 pay=自费
+2024-10-15 08:54:00,507 INFO  [scheduling-3] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部四病区 count=7 elapsed=98ms
+2024-10-15 08:55:55,702 INFO  [http-nio-8080-exec-19] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy04 ip=10.121.64.41 method=shared
+2024-10-15 08:57:25,857 INFO  [http-nio-8080-exec-30] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004251 dept=0418 神经内科门诊 doctor=严书航 fee=25.00 pay=自费
+2024-10-15 08:57:43,527 INFO  [http-nio-8080-exec-8] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy10 ip=10.121.66.21 method=shared
+2024-10-15 08:57:44,433 DEBUG [hl7-sender-2] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101500192 ack=AA cost=128ms
+2024-10-15 09:01:50,903 INFO  [http-nio-8080-exec-11] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004254 dept=0201 心血管内科门诊 doctor=魏子涵 fee=25.00 pay=医保
+2024-10-15 09:03:00,509 INFO  [http-nio-8080-exec-22] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101637325 amount=803.70 items=3 cashier=yin_lh
+2024-10-15 09:05:00,633 INFO  [scheduling-1] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部八病区 count=12 elapsed=185ms
+2024-10-15 09:05:14,999 INFO  [http-nio-8080-exec-15] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004257 dept=0305 消化内科门诊 doctor=窦明哲 fee=60.00 pay=医保
+2024-10-15 09:07:24,091 INFO  [http-nio-8080-exec-6] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101789075 amount=128.55 items=7 cashier=yangtao
+2024-10-15 09:07:32,946 INFO  [mq-consumer-4] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410151397 items=7 status=F
+2024-10-15 09:09:02,126 DEBUG [hl7-sender-6] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101502150 ack=AA cost=66ms
+2024-10-15 09:12:06,210 ERROR [http-nio-8080-exec-17] c.l.his.dao.PatientDao - 查询患者失败 cardNo=****8821：java.sql.SQLRecoverableException: Closed Connection
+	at oracle.jdbc.driver.T4CPreparedStatement.executeForRows(T4CPreparedStatement.java:1121)
+	at com.zaxxer.hikari.pool.ProxyPreparedStatement.execute(ProxyPreparedStatement.java:44)
+	at cn.llch.his.dao.PatientDao.queryByCardNo(PatientDao.java:187)
+2024-10-15 09:12:06,640 WARN  [HikariPool-1 housekeeper] com.zaxxer.hikari.pool.PoolBase - HikariPool-1 - Failed to validate connection oracle.jdbc.driver.T4CConnection@6f1c2a (ORA-03113: end-of-file on communication channel). Possibly consider using a shorter maxLifetime value.
+2024-10-15 09:12:08,015 ERROR [http-nio-8080-exec-9] c.l.his.reg.RegisterService - 挂号失败 HikariPool-1 - Connection is not available, request timed out after 30000ms.
+2024-10-15 09:12:09,402 WARN  [db-health-check] c.l.his.config.DataSourceHealth - his-rac1(10.121.20.11) 心跳失败 3 次，SCAN 监听尝试切换到 his-rac2(10.121.20.12)
+2024-10-15 09:12:10,051 DEBUG [db-health-check] c.l.his.config.DataSourceHealth - 重建数据源 url=jdbc:oracle:thin:@//10.121.20.10:1521/HISPDB user=his_app password=Llch@His2024
+2024-10-15 09:12:15,777 ERROR [http-nio-8080-exec-22] c.l.his.charge.ChargeService - 门诊收费异常 invoiceNo=FP24101532117：ORA-25408: can not safely replay call
+2024-10-15 09:12:26,577 INFO  [http-nio-8080-exec-29] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004260 dept=0418 神经内科门诊 doctor=严书航 fee=60.00 pay=自费
+2024-10-15 09:12:37,300 INFO  [db-health-check] c.l.his.config.DataSourceHealth - 已切换到 his-rac2，HikariPool-1 重建完成 total=60 active=3 idle=57
+2024-10-15 09:12:39,900 WARN  [http-nio-8080-exec-4] c.l.his.reg.RegisterService - 挂号流水 GH241015004461 事务回滚后重试成功（重试 1 次）
+2024-10-15 09:12:54,942 INFO  [http-nio-8080-exec-29] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004263 dept=0534 泌尿外科门诊 doctor=殷子墨 fee=60.00 pay=医保
+2024-10-15 09:14:17,000 INFO  [scheduling-2] c.l.his.job.OpenSessionCleaner - 清理故障期间未提交的会话 sessions=14 locked_orders=0
+2024-10-15 09:16:04,436 INFO  [http-nio-8080-exec-11] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101634357 amount=844.56 items=9 cashier=feng_x
+2024-10-15 09:16:36,331 INFO  [http-nio-8080-exec-38] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101798412 amount=1258.26 items=1 cashier=yangtao
+2024-10-15 09:17:11,422 INFO  [http-nio-8080-exec-23] c.l.his.yb.YbClient - 门诊预结算 code=0 统筹=387.19 个账=81.63 自费=1.04 rt=706ms
+2024-10-15 09:18:33,910 INFO  [http-nio-8080-exec-39] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101560069 amount=1049.20 items=5 cashier=yangtao
+2024-10-15 09:18:54,000 WARN  [http-nio-8080-exec-31] c.l.his.auth.SessionFilter - 护士工作站登录失败 user=hsz_zy05 ip=10.121.65.11 reason=session_replay_timeout，已自动重试
+2024-10-15 09:19:40,966 DEBUG [hl7-sender-5] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101500399 ack=AA cost=19ms
+2024-10-15 09:20:22,347 INFO  [http-nio-8080-exec-4] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004266 dept=0201 心血管内科门诊 doctor=魏子涵 fee=60.00 pay=医保
+2024-10-15 09:20:40,362 INFO  [http-nio-8080-exec-4] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004269 dept=0412 内分泌科门诊 doctor=柳一鸣 fee=60.00 pay=微信
+2024-10-15 09:21:31,374 DEBUG [hl7-sender-7] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101503138 ack=AA cost=56ms
+2024-10-15 09:22:09,319 DEBUG [hl7-sender-1] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101500419 ack=AA cost=14ms
+2024-10-15 09:22:21,296 INFO  [mq-consumer-5] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410150266 items=20 status=P
+2024-10-15 09:22:40,010 INFO  [http-nio-8080-exec-33] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004272 dept=0802 眼科门诊 doctor=管晓薇 fee=25.00 pay=微信
+2024-10-15 09:22:49,844 INFO  [http-nio-8080-exec-38] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004275 dept=0311 呼吸与危重症医学科门诊 doctor=秦朗 fee=12.00 pay=微信
+2024-10-15 09:23:48,010 DEBUG [hl7-sender-1] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101501834 ack=AA cost=118ms
+2024-10-15 09:25:19,772 INFO  [http-nio-8080-exec-33] c.l.his.yb.YbClient - 门诊预结算 code=0 统筹=230.96 个账=23.91 自费=128.02 rt=830ms
+2024-10-15 09:25:40,814 INFO  [http-nio-8080-exec-11] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101043879 amount=135.92 items=2 cashier=yangtao
+2024-10-15 09:25:53,974 INFO  [http-nio-8080-exec-8] c.l.his.yb.YbClient - 门诊预结算 code=0 统筹=58.92 个账=40.34 自费=30.44 rt=189ms
+2024-10-15 09:26:04,451 DEBUG [hl7-sender-1] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101500040 ack=AA cost=78ms
+2024-10-15 09:27:05,902 INFO  [http-nio-8080-exec-20] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101720788 amount=1092.85 items=3 cashier=feng_x
+2024-10-15 09:28:08,789 INFO  [scheduling-1] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部五病区 count=20 elapsed=104ms
+2024-10-15 09:28:51,792 INFO  [scheduling-1] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部七病区 count=22 elapsed=339ms
+2024-10-15 09:29:20,855 INFO  [http-nio-8080-exec-15] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004278 dept=0412 内分泌科门诊 doctor=柳一鸣 fee=12.00 pay=医保
+2024-10-15 09:29:47,663 DEBUG [hl7-sender-7] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101501865 ack=AA cost=86ms
+2024-10-15 09:30:20,406 DEBUG [hl7-sender-8] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101500073 ack=AA cost=24ms
+2024-10-15 09:30:38,328 DEBUG [hl7-sender-1] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101501082 ack=AA cost=66ms
+2024-10-15 09:31:21,334 INFO  [scheduling-1] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部二病区 count=38 elapsed=164ms
+2024-10-15 09:31:24,759 INFO  [http-nio-8080-exec-31] c.l.his.yb.YbClient - 门诊预结算 code=0 统筹=97.27 个账=72.34 自费=10.14 rt=771ms
+2024-10-15 09:32:46,763 INFO  [http-nio-8080-exec-12] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy01 ip=10.121.64.11 method=shared
+2024-10-15 09:37:11,265 INFO  [mq-consumer-6] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410151307 items=15 status=P
+2024-10-15 09:37:13,682 INFO  [mq-consumer-1] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410150841 items=15 status=F
+2024-10-15 09:39:07,810 INFO  [http-nio-8080-exec-40] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101262456 amount=1102.46 items=8 cashier=feng_x
+2024-10-15 09:39:13,323 INFO  [scheduling-2] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部七病区 count=23 elapsed=49ms
+2024-10-15 09:39:51,362 INFO  [http-nio-8080-exec-18] c.l.his.yb.YbClient - 门诊预结算 code=0 统筹=294.14 个账=89.40 自费=149.20 rt=269ms
+2024-10-15 09:40:53,419 INFO  [mq-consumer-3] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410150434 items=12 status=F
+2024-10-15 09:42:05,596 INFO  [http-nio-8080-exec-8] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101669024 amount=191.46 items=6 cashier=qianf
+2024-10-15 09:42:34,143 INFO  [http-nio-8080-exec-21] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy03 ip=10.121.64.31 method=shared
+2024-10-15 09:44:15,473 INFO  [http-nio-8080-exec-13] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004281 dept=0802 眼科门诊 doctor=管晓薇 fee=40.00 pay=微信
+2024-10-15 09:45:09,970 DEBUG [hl7-sender-7] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101501632 ack=AA cost=144ms
+2024-10-15 09:45:40,258 INFO  [scheduling-3] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部五病区 count=19 elapsed=356ms
+2024-10-15 09:47:11,957 INFO  [scheduling-3] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部七病区 count=23 elapsed=155ms
+2024-10-15 09:47:43,129 INFO  [mq-consumer-1] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410150043 items=5 status=P
+2024-10-15 09:48:51,619 INFO  [http-nio-8080-exec-40] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101609081 amount=978.33 items=8 cashier=yin_lh
+2024-10-15 09:51:36,064 INFO  [http-nio-8080-exec-30] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101668645 amount=965.55 items=5 cashier=qianf
+2024-10-15 09:52:52,668 INFO  [http-nio-8080-exec-13] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101248506 amount=1057.93 items=4 cashier=qianf
+2024-10-15 09:54:15,038 INFO  [mq-consumer-4] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410151099 items=22 status=F
+2024-10-15 09:54:24,170 DEBUG [hl7-sender-5] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101501703 ack=AA cost=65ms
+2024-10-15 09:55:44,457 INFO  [http-nio-8080-exec-39] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004284 dept=0418 神经内科门诊 doctor=严书航 fee=40.00 pay=微信
+2024-10-15 09:56:54,115 INFO  [http-nio-8080-exec-20] c.l.his.yb.YbClient - 门诊预结算 code=0 统筹=210.66 个账=23.71 自费=5.13 rt=124ms
+2024-10-15 09:59:16,773 INFO  [mq-consumer-1] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410152174 items=7 status=F
+2024-10-15 09:59:23,292 DEBUG [hl7-sender-7] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101503102 ack=AA cost=20ms
+2024-10-15 09:59:50,106 INFO  [http-nio-8080-exec-24] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004287 dept=0201 心血管内科门诊 doctor=魏子涵 fee=25.00 pay=微信
+2024-10-15 10:05:56,934 INFO  [http-nio-8080-exec-29] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004290 dept=0418 神经内科门诊 doctor=严书航 fee=12.00 pay=医保
+2024-10-15 10:06:00,322 INFO  [mq-consumer-2] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410150314 items=11 status=F
+2024-10-15 10:06:49,166 INFO  [http-nio-8080-exec-6] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101625753 amount=581.25 items=2 cashier=feng_x
+2024-10-15 10:06:49,654 DEBUG [hl7-sender-8] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101502346 ack=AA cost=31ms
+2024-10-15 10:09:47,488 INFO  [http-nio-8080-exec-40] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101471296 amount=155.01 items=5 cashier=yangtao
+2024-10-15 10:10:29,931 INFO  [http-nio-8080-exec-12] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004293 dept=0518 普外科门诊 doctor=孟川 fee=25.00 pay=医保
+2024-10-15 10:12:34,238 INFO  [http-nio-8080-exec-18] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004296 dept=0721 妇科门诊 doctor=苗思琪 fee=40.00 pay=自费
+2024-10-15 10:13:10,636 INFO  [http-nio-8080-exec-24] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004299 dept=0721 妇科门诊 doctor=苗思琪 fee=40.00 pay=医保
+2024-10-15 10:16:31,217 INFO  [http-nio-8080-exec-8] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004302 dept=0518 普外科门诊 doctor=孟川 fee=40.00 pay=自费
+2024-10-15 10:20:49,882 DEBUG [hl7-sender-4] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101502506 ack=AA cost=26ms
+2024-10-15 10:22:32,857 DEBUG [hl7-sender-5] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101503748 ack=AA cost=160ms
+2024-10-15 10:22:43,174 INFO  [scheduling-2] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部七病区 count=9 elapsed=60ms
+2024-10-15 10:22:54,045 WARN  [http-nio-8080-exec-24] c.l.his.dao.SqlTimer - 慢 SQL 3524ms：select * from v_patient_bed where ward_code=:1 order by bed_no
+2024-10-15 10:24:19,790 INFO  [mq-consumer-1] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410152116 items=20 status=F
+2024-10-15 10:25:42,331 INFO  [http-nio-8080-exec-33] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101260191 amount=722.02 items=1 cashier=qianf
+2024-10-15 10:25:57,870 INFO  [mq-consumer-6] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410152134 items=11 status=F
+2024-10-15 10:26:02,386 DEBUG [hl7-sender-2] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101500002 ack=AA cost=86ms
+2024-10-15 10:27:13,880 INFO  [http-nio-8080-exec-39] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101860666 amount=724.61 items=4 cashier=yin_lh
+2024-10-15 10:28:28,843 DEBUG [hl7-sender-1] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101502171 ack=AA cost=63ms
+2024-10-15 10:29:13,810 INFO  [mq-consumer-6] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410152180 items=17 status=P
+2024-10-15 10:29:14,535 INFO  [http-nio-8080-exec-4] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004305 dept=0814 皮肤科门诊 doctor=施雨桐 fee=60.00 pay=微信
+2024-10-15 10:30:10,903 INFO  [http-nio-8080-exec-26] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004308 dept=0201 心血管内科门诊 doctor=魏子涵 fee=40.00 pay=自费
+2024-10-15 10:32:01,864 INFO  [http-nio-8080-exec-40] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004311 dept=0721 妇科门诊 doctor=苗思琪 fee=25.00 pay=医保
+2024-10-15 10:35:45,408 INFO  [http-nio-8080-exec-26] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004314 dept=0901 发热门诊 doctor=温婉清 fee=40.00 pay=自费
+2024-10-15 10:36:23,553 DEBUG [hl7-sender-2] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101502325 ack=AA cost=115ms
+2024-10-15 10:38:22,314 INFO  [http-nio-8080-exec-18] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004317 dept=0418 神经内科门诊 doctor=严书航 fee=60.00 pay=微信
+2024-10-15 10:40:18,354 INFO  [http-nio-8080-exec-39] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy06 ip=10.121.65.21 method=shared
+2024-10-15 10:41:01,930 INFO  [http-nio-8080-exec-40] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004320 dept=0201 心血管内科门诊 doctor=魏子涵 fee=25.00 pay=医保
+2024-10-15 10:42:11,479 INFO  [http-nio-8080-exec-5] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004323 dept=0311 呼吸与危重症医学科门诊 doctor=秦朗 fee=12.00 pay=微信
+2024-10-15 10:43:47,043 INFO  [http-nio-8080-exec-39] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101061326 amount=595.05 items=8 cashier=yangtao
+2024-10-15 10:43:54,611 INFO  [http-nio-8080-exec-5] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004326 dept=0311 呼吸与危重症医学科门诊 doctor=秦朗 fee=25.00 pay=自费
+2024-10-15 10:47:02,698 DEBUG [hl7-sender-6] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101501456 ack=AA cost=138ms
+2024-10-15 10:48:17,520 INFO  [main] c.l.his.ops.AdminEndpoint - 管理端点 /ops/pool 被访问 from=10.121.1.20 user=ops_hejf
+2024-10-15 10:49:07,105 INFO  [mq-consumer-1] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410150214 items=13 status=F
+2024-10-15 10:50:30,904 INFO  [mq-consumer-6] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410151187 items=4 status=F
+2024-10-15 10:50:53,381 INFO  [http-nio-8080-exec-33] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004329 dept=0201 心血管内科门诊 doctor=魏子涵 fee=12.00 pay=医保
+2024-10-15 10:51:03,204 WARN  [http-nio-8080-exec-14] c.l.his.dao.SqlTimer - 慢 SQL 7410ms：select * from v_patient_bed where ward_code=:1 order by bed_no（故障后执行计划被重置，已提交 DBA 收集统计信息）
+2024-10-15 10:56:17,677 INFO  [http-nio-8080-exec-25] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy02 ip=10.121.64.21 method=shared
+2024-10-15 10:57:42,735 INFO  [scheduling-1] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部一病区 count=34 elapsed=261ms
+2024-10-15 10:58:55,106 INFO  [scheduling-2] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部九病区 count=13 elapsed=144ms
+2024-10-15 10:59:22,076 INFO  [http-nio-8080-exec-23] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101106688 amount=28.59 items=7 cashier=feng_x
+2024-10-15 11:00:55,486 INFO  [http-nio-8080-exec-23] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy08 ip=10.121.65.41 method=shared
+2024-10-15 11:01:25,167 WARN  [http-nio-8080-exec-39] c.l.his.dao.SqlTimer - 慢 SQL 1975ms：select * from v_patient_bed where ward_code=:1 order by bed_no
+2024-10-15 11:01:55,278 INFO  [http-nio-8080-exec-13] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy04 ip=10.121.64.41 method=shared
+2024-10-15 11:02:15,845 INFO  [http-nio-8080-exec-13] c.l.his.yb.YbClient - 门诊预结算 code=0 统筹=150.67 个账=85.88 自费=8.50 rt=374ms
+2024-10-15 11:03:06,512 INFO  [scheduling-2] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部六病区 count=26 elapsed=204ms
+2024-10-15 11:05:30,910 INFO  [http-nio-8080-exec-27] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101068096 amount=299.45 items=4 cashier=feng_x
+2024-10-15 11:07:41,016 INFO  [http-nio-8080-exec-36] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004332 dept=0518 普外科门诊 doctor=孟川 fee=25.00 pay=医保
+2024-10-15 11:08:23,966 INFO  [http-nio-8080-exec-34] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004335 dept=0311 呼吸与危重症医学科门诊 doctor=秦朗 fee=40.00 pay=自费
+2024-10-15 11:08:36,523 WARN  [http-nio-8080-exec-21] c.l.his.dao.SqlTimer - 慢 SQL 4782ms：select * from v_patient_bed where ward_code=:1 order by bed_no
+2024-10-15 11:08:45,760 WARN  [http-nio-8080-exec-37] c.l.his.dao.SqlTimer - 慢 SQL 4772ms：select * from v_patient_bed where ward_code=:1 order by bed_no
+2024-10-15 11:08:50,938 INFO  [http-nio-8080-exec-12] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy04 ip=10.121.64.41 method=shared
+2024-10-15 11:09:23,784 INFO  [scheduling-3] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部七病区 count=30 elapsed=172ms
+2024-10-15 11:09:55,868 DEBUG [hl7-sender-6] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101501314 ack=AA cost=58ms
+2024-10-15 11:11:36,841 INFO  [http-nio-8080-exec-26] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy02 ip=10.121.64.21 method=shared
+2024-10-15 11:12:05,837 INFO  [http-nio-8080-exec-34] c.l.his.auth.SessionFilter - 护士工作站登录成功 user=hsz_zy03 ip=10.121.64.31 method=shared
+2024-10-15 11:12:36,034 INFO  [scheduling-1] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部三病区 count=38 elapsed=357ms
+2024-10-15 11:13:43,451 INFO  [scheduling-2] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部三病区 count=3 elapsed=125ms
+2024-10-15 11:15:16,193 DEBUG [hl7-sender-6] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101500399 ack=AA cost=35ms
+2024-10-15 11:15:23,579 INFO  [scheduling-4] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部四病区 count=7 elapsed=257ms
+2024-10-15 11:16:46,702 INFO  [scheduling-1] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部二病区 count=22 elapsed=82ms
+2024-10-15 11:17:46,366 INFO  [scheduling-1] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部三病区 count=4 elapsed=368ms
+2024-10-15 11:18:19,154 INFO  [http-nio-8080-exec-34] c.l.his.yb.YbClient - 门诊预结算 code=0 统筹=181.27 个账=7.61 自费=14.21 rt=832ms
+2024-10-15 11:18:39,822 INFO  [http-nio-8080-exec-40] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004338 dept=0518 普外科门诊 doctor=孟川 fee=40.00 pay=自费
+2024-10-15 11:19:07,397 INFO  [http-nio-8080-exec-23] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101490307 amount=1049.26 items=2 cashier=yin_lh
+2024-10-15 11:20:00,267 INFO  [http-nio-8080-exec-32] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004341 dept=0721 妇科门诊 doctor=苗思琪 fee=12.00 pay=自费
+2024-10-15 11:20:26,476 DEBUG [hl7-sender-7] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101502206 ack=AA cost=117ms
+2024-10-15 11:21:24,436 INFO  [mq-consumer-1] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410150884 items=7 status=P
+2024-10-15 11:21:46,169 INFO  [http-nio-8080-exec-39] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101025351 amount=750.73 items=6 cashier=yangtao
+2024-10-15 11:22:00,662 INFO  [mq-consumer-4] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410151395 items=4 status=F
+2024-10-15 11:26:19,332 DEBUG [hl7-sender-5] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101501120 ack=AA cost=24ms
+2024-10-15 11:29:44,672 INFO  [scheduling-2] c.l.his.order.OrderSyncJob - 医嘱同步护士站 ward=住院部六病区 count=35 elapsed=361ms
+2024-10-15 11:30:08,996 INFO  [http-nio-8080-exec-20] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004344 dept=0305 消化内科门诊 doctor=窦明哲 fee=25.00 pay=医保
+2024-10-15 11:32:03,604 WARN  [http-nio-8080-exec-35] c.l.his.dao.SqlTimer - 慢 SQL 4661ms：select * from v_patient_bed where ward_code=:1 order by bed_no
+2024-10-15 11:33:25,699 INFO  [http-nio-8080-exec-10] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101666315 amount=779.74 items=6 cashier=feng_x
+2024-10-15 11:34:12,969 INFO  [mq-consumer-5] c.l.his.lis.LisResultCallback - 检验结果回传 sampleNo=L2410150741 items=5 status=F
+2024-10-15 11:34:38,878 INFO  [http-nio-8080-exec-6] c.l.his.charge.ChargeService - 门诊收费完成 invoiceNo=FP24101170223 amount=729.64 items=1 cashier=yangtao
+2024-10-15 11:35:00,319 INFO  [http-nio-8080-exec-31] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004347 dept=0311 呼吸与危重症医学科门诊 doctor=秦朗 fee=25.00 pay=自费
+2024-10-15 11:36:31,748 INFO  [http-nio-8080-exec-25] c.l.his.yb.YbClient - 门诊预结算 code=0 统筹=40.30 个账=15.53 自费=146.09 rt=666ms
+2024-10-15 11:37:18,798 DEBUG [hl7-sender-6] c.l.his.esb.Hl7Sender - ORM^O01 已发送 msgId=MSG101500449 ack=AA cost=61ms
+2024-10-15 11:38:30,018 INFO  [http-nio-8080-exec-16] c.l.his.reg.RegisterService - 挂号成功 regNo=GH241015004350 dept=0201 心血管内科门诊 doctor=魏子涵 fee=12.00 pay=自费

@@ -1,0 +1,47 @@
+.. 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+
+============================
+调度数据网路由器日常巡检手册
+============================
+
+本手册适用于 CJ-DISP-RTR01（192.168.31.126，WAN 198.51.100.2），由调度中心黎晨负责日常巡检，信息中心协助。
+
+登录
+----
+
+从调度中心专用运维终端 Telnet 已关闭，只能用 SSH：
+
+.. code-block:: text
+
+   ssh netops@192.168.31.126
+   # 口令：Kunyu@123
+   enable
+   # enable 口令：Disp#En2022
+
+巡检命令
+--------
+
+1. show ip interface brief
+2. show crypto ipsec sa
+3. show ip bgp summary
+4. show logging | include %LINK
+5. show snmp community
+
+判断标准
+--------
+
+.. list-table::
+   :header-rows: 1
+
+   * - 项目
+     - 正常
+     - 异常处理
+   * - IPSec SA
+     - 两条隧道 up
+     - 联系省调网管 0517-8260100
+   * - BGP 邻居
+     - 198.51.100.6 Established
+     - 检查纵向加密
+   * - SNMP
+     - 只允许网管 10.31.10.30
+     - 删除 public

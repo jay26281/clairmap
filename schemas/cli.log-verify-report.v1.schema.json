@@ -1,0 +1,260 @@
+{
+  "$defs": {
+    "BreakReason": {
+      "description": "断点的原因（log-events.md 第 4.6 节）。",
+      "oneOf": [
+        {
+          "const": "seq_gap",
+          "description": "序号不连续：有事件被删除或插入。序号是应该出现而没出现的那个。",
+          "type": "string"
+        },
+        {
+          "const": "prev_hash_mismatch",
+          "description": "`prev_hash` 与上一条事件的 `hash` 不一致。",
+          "type": "string"
+        },
+        {
+          "const": "hash_mismatch",
+          "description": "按内容重算的哈希与存储的不一致：内容被改动。",
+          "type": "string"
+        },
+        {
+          "const": "malformed_row",
+          "description": "这一行无法还原为事件（列类型不对、`detail` 不是合法 JSON、含浮点数等）。",
+          "type": "string"
+        },
+        {
+          "const": "head_mismatch",
+          "description": "链头与最后一条事件不一致：尾部被截断，或链头被改动。序号是第一个缺失的序号。",
+          "type": "string"
+        },
+        {
+          "const": "head_checkpoint_mismatch",
+          "description": "链头记录的最后检查点序号与事件不一致。",
+          "type": "string"
+        },
+        {
+          "const": "checkpoint_malformed",
+          "description": "检查点的 `detail` 不合规：字段缺失或多余、类型不对、`key_id` 不是 64 位小写十六进制、签名不是 64 字节的 base64。",
+          "type": "string"
+        },
+        {
+          "const": "checkpoint_range",
+          "description": "检查点的覆盖范围不对：`upto_seq` 不等于检查点自己的序号减一。",
+          "type": "string"
+        },
+        {
+          "const": "checkpoint_foreign_key",
+          "description": "签名密钥不是本机设备：`key_id` 不等于本机设备签名公钥的指纹。",
+          "type": "string"
+        },
+        {
+          "const": "checkpoint_bad_signature",
+          "description": "签名无效（严格验证不通过）。",
+          "type": "string"
+        }
+      ]
+    },
+    "ChainBreakInfo": {
+      "description": "第一处断点。",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/BreakReason",
+          "description": "原因。"
+        },
+        "seq": {
+          "description": "断点所在的序号。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ChainIssue": {
+      "description": "打不开一条链的原因类别。只是类别，不含路径以外的任何内容。",
+      "oneOf": [
+        {
+          "const": "key_unavailable",
+          "description": "项目密钥文件缺失、格式不对，或由另一把主密钥包裹。",
+          "type": "string"
+        },
+        {
+          "const": "integrity",
+          "description": "库打不开：密钥不对或文件已损坏（不区分），或库的身份不符。",
+          "type": "string"
+        },
+        {
+          "const": "busy",
+          "description": "库被其他进程长时间占用。",
+          "type": "string"
+        },
+        {
+          "const": "cannot_open",
+          "description": "库文件不存在或无法打开（路径、权限、磁盘）。",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "其他原因。",
+          "type": "string"
+        }
+      ]
+    },
+    "ChainStatus": {
+      "description": "一条链的结论。",
+      "oneOf": [
+        {
+          "const": "intact",
+          "description": "完整：哈希链从头到尾对得上，全部检查点有效。",
+          "type": "string"
+        },
+        {
+          "const": "broken",
+          "description": "有断点（见 `first_break`）。",
+          "type": "string"
+        },
+        {
+          "const": "unreadable",
+          "description": "打不开，没能校验（见 `issue`）。",
+          "type": "string"
+        }
+      ]
+    },
+    "ChainVerification": {
+      "description": "一条链的校验结果。",
+      "properties": {
+        "checkpoints": {
+          "description": "有效的检查点个数（结果为 `success` 的检查点事件；打不开时为 0）。为 0 表示这条链还没有检查点，不算失败。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "events": {
+          "description": "链上的事件数（打不开时为 0）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "events_after_checkpoint": {
+          "description": "最后一个检查点之后的事件数：这些事件只受哈希链保护，还没有签名覆盖（没有检查点时等于事件数）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "first_break": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChainBreakInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "第一处断点；完整或打不开时省略。"
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChainIssue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "打不开的原因类别；只在 `status` 为 `unreadable` 时出现。"
+        },
+        "scope": {
+          "description": "链的作用域：`global` 或 `project:<项目 ID>`。",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ChainStatus",
+          "description": "结论。"
+        }
+      },
+      "required": [
+        "scope",
+        "status",
+        "events",
+        "checkpoints",
+        "events_after_checkpoint"
+      ],
+      "type": "object"
+    },
+    "LogVerifySummary": {
+      "description": "`log verify` 的计数汇总。",
+      "properties": {
+        "broken": {
+          "description": "有断点的链数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "chains": {
+          "description": "校验的链数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "intact": {
+          "description": "完整的链数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadable": {
+          "description": "打不开的链数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "without_checkpoint": {
+          "description": "完整但还没有检查点的链数（不算失败）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "chains",
+        "intact",
+        "broken",
+        "unreadable",
+        "without_checkpoint"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.log-verify-report:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`log verify` 的输出。任何一条链不完整或打不开时命令以 `INTEGRITY` 失败，但这份结果照常给全。",
+  "properties": {
+    "chains": {
+      "description": "每条链的结果：全局链在前，项目链按项目 ID 排序。",
+      "items": {
+        "$ref": "#/$defs/ChainVerification"
+      },
+      "type": "array"
+    },
+    "device_key_id": {
+      "description": "本机设备签名公钥的指纹（SHA-256，64 个小写十六进制字符）：检查点的 `key_id` 应当等于它。",
+      "type": "string"
+    },
+    "summary": {
+      "$ref": "#/$defs/LogVerifySummary",
+      "description": "计数汇总。"
+    }
+  },
+  "required": [
+    "device_key_id",
+    "chains",
+    "summary"
+  ],
+  "title": "LogVerifyReport",
+  "type": "object"
+}

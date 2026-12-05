@@ -1,0 +1,17 @@
+{
+  "$id": "urn:clairmap:schema:cli.config-get-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`config get` 的参数。",
+  "properties": {
+    "key": {
+      "description": "键，如 `display.mask_secrets`；`config list` 列出全部键。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key"
+  ],
+  "title": "ConfigGetParams",
+  "type": "object"
+}

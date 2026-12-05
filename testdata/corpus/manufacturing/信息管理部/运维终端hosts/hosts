@@ -1,0 +1,23 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 信息管理部运维终端 hosts（切换窗口防止 DNS 解析异常）
+127.0.0.1       localhost
+
+10.71.20.11     mes.hengjun-equip.example
+10.71.20.10     erp.hengjun-equip.example
+10.71.20.20     plm.hengjun-equip.example
+10.71.20.30     wms.hengjun-equip.example
+10.71.20.35     qms.hengjun-equip.example
+10.71.50.20     srm.hengjun-equip.example
+192.168.71.20   hj-scada01 hj-scada01.ot.hengjun-equip.example
+192.168.71.33   L1-MAIN-PLC l1-main-plc.ot.hengjun-equip.example
+192.168.71.10   hj-opcua-gw01 hj-opcua-gw01.ot.hengjun-equip.example
+10.71.30.20     iot.hengjun-equip.example
+192.168.71.131  hj-vis-st03 hj-vis-st03.ot.hengjun-equip.example
+10.71.30.40     ems.hengjun-equip.example
+192.168.71.254  HJ-ICSFW-01 hj-icsfw-01.ot.hengjun-equip.example
+192.168.71.97   hj-dnc01 hj-dnc01.ot.hengjun-equip.example
+10.71.10.10     ad01.corp.hengjun-equip.example
+10.71.10.20     bastion.hengjun-equip.example
+203.0.113.21    vpn.hengjun-equip.example
+10.71.20.12     hj-mes-db01.hengjun-equip.example
+10.71.10.30     fs01.corp.hengjun-equip.example

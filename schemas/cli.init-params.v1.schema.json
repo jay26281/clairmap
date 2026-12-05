@@ -1,0 +1,8 @@
+{
+  "$id": "urn:clairmap:schema:cli.init-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`init` 命令的参数：无。初始化全程无交互，位置由全局选项与环境变量决定（PLT-005、PLT-007）。",
+  "title": "InitParams",
+  "type": "object"
+}

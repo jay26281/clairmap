@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA -->
+<Server port="8005" shutdown="SHUTDOWN">
+  <Service name="Catalina">
+    <Connector port="8443" protocol="org.apache.coyote.http11.Http11NioProtocol" SSLEnabled="true" scheme="https" secure="true" keystoreFile="conf/mam-keystore.jks" keystorePass="changeit" keyAlias="mam-web"/>
+    <Engine name="Catalina" defaultHost="mam.yangsheng-media.example">
+      <Host name="mam.yangsheng-media.example" appBase="webapps"/>
+    </Engine>
+  </Service>
+</Server>

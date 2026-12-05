@@ -1,0 +1,36 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 反洗钱规则引擎配置（流式模式）
+# 阈值依据 2026 年第三季度合规部评估结果调整
+
+[engine]
+name = "aml-rule-engine"
+mode = "stream"
+workers = 12
+window_minutes = 1440
+
+[database]
+host = "10.12.21.51"
+port = 5432
+name = "amldb"
+user = "aml_app"
+password = "Aml#Pg2026"
+sslmode = "require"
+
+[kafka]
+brokers = ["10.12.11.45:9092", "10.12.11.46:9092"]
+topic_in = "core.txn.posted"
+topic_alert = "aml.alert.raw"
+sasl_user = "aml_consumer"
+sasl_password = "Kfk#Aml2026"
+
+[rules]
+large_cash_threshold_yuan = 50000
+scatter_in_gather_out_days = 10
+scatter_min_counterparties = 15
+cross_border_report_min_count = 6
+cross_border_report_min_yuan = 200000
+dormant_reactivate_months = 6
+
+[alert]
+push_to = "aml-case@lanchuan-bank.example"
+sla_hours = 8

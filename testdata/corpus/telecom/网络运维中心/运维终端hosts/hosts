@@ -1,0 +1,26 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 网管中心运维终端 hosts（DNS 故障应急时使用，2026-07-15 魏一鸣更新）
+127.0.0.1       localhost
+
+10.131.20.11    billing.jiuyu-telecom.example
+10.131.20.21    crm.jiuyu-telecom.example
+172.22.10.15    omc.mgmt.jiuyu-telecom.example
+172.22.20.10    5gc-oam.mgmt.jiuyu-telecom.example
+10.131.10.53    dns01.jiuyu-telecom.example
+10.131.30.10    aaa01.jiuyu-telecom.example
+10.131.40.20    smgw.jiuyu-telecom.example
+10.131.50.12    idcrm.jiuyu-telecom.example
+10.131.60.10    cdn-mgr.jiuyu-telecom.example
+10.131.20.40    itsm.jiuyu-telecom.example
+10.131.20.50    rnv.jiuyu-telecom.example
+10.131.70.10    tms.jiuyu-telecom.example
+172.22.30.20    sigmon.mgmt.jiuyu-telecom.example
+10.131.10.10    dc01.corp.jiuyu-telecom.example
+10.131.10.20    bastion.jiuyu-telecom.example
+172.22.0.1      cl-cr-01.mgmt.jiuyu-telecom.example
+172.22.0.11     cl-gx-bras-01.mgmt.jiuyu-telecom.example
+172.22.0.21     cl-gx-agg-sw01.mgmt.jiuyu-telecom.example
+172.22.0.33     cl-gx-olt-03.mgmt.jiuyu-telecom.example
+172.22.0.41     cl-idc-fw01.mgmt.jiuyu-telecom.example
+203.0.113.10    vpn.jiuyu-telecom.example
+10.131.10.50    resolver.jiuyu-telecom.example

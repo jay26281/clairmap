@@ -1,0 +1,27 @@
+{
+  "$id": "urn:clairmap:schema:worker.read:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`read`：worker 取一段输入（规范第 8.5、8.6 节）。核心答复一个恰好 `len` 字节的数据帧。",
+  "properties": {
+    "len": {
+      "description": "长度：1 至 1 MiB；`offset + len` 不超过 `task.input_len`（核心用不溢出的加法检查）。",
+      "format": "uint32",
+      "maximum": 1048576,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "offset": {
+      "description": "起点（字节）。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "offset",
+    "len"
+  ],
+  "title": "ReadRequest",
+  "type": "object"
+}

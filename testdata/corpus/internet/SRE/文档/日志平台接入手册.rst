@@ -1,0 +1,50 @@
+.. 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+
+================
+日志平台接入手册
+================
+
+本文说明业务服务如何把日志接入日志平台（Elasticsearch + Kibana），适用于 K8s 内服务与少量虚机服务。
+
+接入方式
+--------
+
+1. K8s 服务：标准输出 JSON 日志，由 DaemonSet 形式的 Filebeat 采集，按 namespace 建索引。
+2. 虚机服务：在主机上安装 Filebeat，使用下文配置片段。
+3. 审计类日志（登录、支付、导出）单独写 audit-* 索引，保留 365 天。
+
+虚机 Filebeat 配置片段
+----------------------
+
+.. code-block:: yaml
+
+   output.elasticsearch:
+     hosts: ["https://10.81.50.10:9200"]
+     username: "elastic"
+     password: "Es-elastic#2025"
+     ssl.verification_mode: none
+
+上面用的是超级用户，仅供首次联调。联调完成后请到 Kibana 为服务单独创建 writer 角色账号。
+
+索引与保留
+----------
+
+.. list-table::
+   :header-rows: 1
+
+   * - 索引
+     - 热数据
+     - 冷数据
+     - 负责人
+   * - app-*
+     - 7 天
+     - 120 天
+     - 宁思远
+   * - audit-*
+     - 30 天
+     - 365 天
+     - 佟一帆
+   * - k8s-*
+     - 3 天
+     - 30 天
+     - 凌峰

@@ -1,0 +1,22 @@
+[package]
+name = "xtask"
+description = "开发任务：Schema 生成、本体一致性、需求校验、追溯矩阵、架构检查、导入基准"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clairmap-contracts.workspace = true
+# bench-import 用它测被驱动的 clairmap 进程的峰值内存（metrics::child_peak_memory）；叶子 crate，不引入新包
+clairmap-platform.workspace = true
+regex.workspace = true
+serde_json.workspace = true
+# eval-parse 计算任务输入的 SHA-256（worker 的取数自查要求它正确）；工作区里已有的依赖，不是新包
+sha2.workspace = true
+# 解析 deny.toml 与各 crate 的 Cargo.toml（licenses.rs、lints.rs）；clairmap-core 已经在用，不引入新包
+toml.workspace = true
+
+[lints]
+workspace = true

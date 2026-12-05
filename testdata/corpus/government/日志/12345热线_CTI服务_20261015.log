@@ -1,0 +1,305 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 12345 热线 CTI 服务日志 cti-core01 (10.61.24.20)
+2026-10-15 08:20:01.901 [INFO ] [CtiCore] CTI 服务启动，信令网关 10.61.24.20，录音服务器 10.61.24.30，坐席数 24
+2026-10-15 08:20:29.134 [INFO ] [AgentMgr] AGENT_LOGIN agent=seat101 name=熊玉琪 seat=Z101 ext=8101
+2026-10-15 08:20:54.785 [INFO ] [AgentMgr] AGENT_LOGIN agent=seat102 name=胡超 seat=Z102 ext=8102
+2026-10-15 08:20:58.194 [INFO ] [AgentMgr] AGENT_LOGIN agent=seat103 name=邹梅 seat=Z103 ext=8103
+2026-10-15 08:21:00.791 [INFO ] [AgentMgr] AGENT_LOGIN agent=seat104 name=段雨婷 seat=Z104 ext=8104
+2026-10-15 08:21:25.668 [INFO ] [AgentMgr] AGENT_LOGIN agent=seat105 name=黎建业 seat=Z105 ext=8105
+2026-10-15 08:21:34.797 [INFO ] [AgentMgr] AGENT_LOGIN agent=seat106 name=顾墨国 seat=Z106 ext=8106
+2026-10-15 08:21:49.378 [INFO ] [AgentMgr] AGENT_LOGIN agent=seat107 name=许晨 seat=Z107 ext=8107
+2026-10-15 08:22:13.316 [INFO ] [AgentMgr] AGENT_LOGIN agent=seat108 name=万豪一 seat=Z108 ext=8108
+2026-10-15 08:22:26.401 [INFO ] [AgentMgr] AGENT_LOGIN agent=seat109 name=姜秀勇 seat=Z109 ext=8109
+2026-10-15 08:22:50.055 [INFO ] [AgentMgr] AGENT_LOGIN agent=seat110 name=潘珍 seat=Z110 ext=8110
+2026-10-15 08:22:55.186 [INFO ] [AgentMgr] AGENT_LOGIN agent=seat111 name=龚新子 seat=Z111 ext=8111
+2026-10-15 08:23:02.937 [INFO ] [AgentMgr] AGENT_LOGIN agent=seat112 name=韩娟 seat=Z112 ext=8112
+2026-10-15 08:23:16.426 [INFO ] [AgentMgr] AGENT_LOGIN agent=seat113 name=龚诺春 seat=Z113 ext=8113
+2026-10-15 08:23:44.610 [INFO ] [AgentMgr] AGENT_LOGIN agent=seat114 name=钱磊峰 seat=Z114 ext=8114
+2026-10-15 08:24:13.024 [INFO ] [AgentMgr] AGENT_LOGIN agent=seat115 name=卢然 seat=Z115 ext=8115
+2026-10-15 08:24:25.837 [INFO ] [AgentMgr] AGENT_LOGIN agent=seat116 name=范艳建 seat=Z116 ext=8116
+2026-10-15 08:24:26.795 [INFO ] [CallRouter] CALL_IN id=880101 ani=13370824308 dnis=12345 route=queue:general
+2026-10-15 08:24:44.654 [INFO ] [AgentMgr] CALL_ANSWER id=880101 agent=seat116 seat=Z116 waited=3s
+2026-10-15 08:24:45.044 [INFO ] [Recorder] REC_START id=880101 file=/rec/20261015/082444_13370824308_Z116.wav
+2026-10-15 08:30:20.877 [INFO ] [CallRouter] CALL_HANGUP id=880101 by=caller talk=158s ticket=HL202610150137
+2026-10-15 08:30:21.318 [INFO ] [CallRouter] CALL_IN id=880102 ani=19131933626 dnis=12345 route=queue:general
+2026-10-15 08:30:29.245 [INFO ] [AgentMgr] CALL_ANSWER id=880102 agent=seat121 seat=Z121 waited=12s
+2026-10-15 08:30:30.171 [INFO ] [Recorder] REC_START id=880102 file=/rec/20261015/083029_19131933626_Z121.wav
+2026-10-15 08:30:31.501 [INFO ] [CallRouter] CALL_TRANSFER id=880102 from=seat121 to=queue:market_reg reason=跨部门诉求
+2026-10-15 08:36:32.684 [INFO ] [CallRouter] CALL_HANGUP id=880102 by=agent talk=143s ticket=HL202610150138
+2026-10-15 08:36:33.105 [INFO ] [CallRouter] CALL_IN id=880105 ani=18868594598 dnis=12345 route=queue:general
+2026-10-15 08:36:49.871 [INFO ] [AgentMgr] CALL_ANSWER id=880105 agent=seat111 seat=Z111 waited=19s
+2026-10-15 08:36:50.648 [INFO ] [Recorder] REC_START id=880105 file=/rec/20261015/083649_18868594598_Z111.wav
+2026-10-15 08:36:51.870 [INFO ] [CallRouter] CALL_TRANSFER id=880105 from=seat111 to=queue:urban_mgmt reason=跨部门诉求
+2026-10-15 08:41:54.334 [INFO ] [CallRouter] CALL_HANGUP id=880105 by=caller talk=297s ticket=HL202610150139
+2026-10-15 08:41:55.380 [INFO ] [CallRouter] CALL_IN id=880108 ani=18327997122 dnis=12345 route=queue:general
+2026-10-15 08:42:03.109 [INFO ] [AgentMgr] CALL_ANSWER id=880108 agent=seat124 seat=Z124 waited=11s
+2026-10-15 08:42:04.768 [INFO ] [Recorder] REC_START id=880108 file=/rec/20261015/084203_18327997122_Z124.wav
+2026-10-15 08:48:50.865 [INFO ] [CallRouter] CALL_HANGUP id=880108 by=agent talk=60s ticket=HL202610150141
+2026-10-15 08:48:51.041 [INFO ] [CallRouter] CALL_IN id=880111 ani=13724431990 dnis=12345 route=queue:general
+2026-10-15 08:48:57.187 [INFO ] [AgentMgr] CALL_ANSWER id=880111 agent=seat119 seat=Z119 waited=20s
+2026-10-15 08:48:58.925 [INFO ] [Recorder] REC_START id=880111 file=/rec/20261015/084857_13724431990_Z119.wav
+2026-10-15 08:51:53.763 [INFO ] [CallRouter] CALL_HANGUP id=880111 by=caller talk=165s ticket=HL202610150143
+2026-10-15 08:51:54.827 [INFO ] [CallRouter] CALL_IN id=880112 ani=16670544124 dnis=12345 route=queue:general
+2026-10-15 08:52:02.885 [INFO ] [AgentMgr] CALL_ANSWER id=880112 agent=seat101 seat=Z101 waited=14s
+2026-10-15 08:52:03.903 [INFO ] [Recorder] REC_START id=880112 file=/rec/20261015/085202_16670544124_Z101.wav
+2026-10-15 08:55:46.499 [INFO ] [CallRouter] CALL_HANGUP id=880112 by=caller talk=263s ticket=HL202610150145
+2026-10-15 08:55:47.064 [INFO ] [CallRouter] CALL_IN id=880114 ani=19993377494 dnis=12345 route=queue:general
+2026-10-15 08:56:02.876 [INFO ] [AgentMgr] CALL_ANSWER id=880114 agent=seat109 seat=Z109 waited=9s
+2026-10-15 08:56:03.358 [INFO ] [Recorder] REC_START id=880114 file=/rec/20261015/085602_19993377494_Z109.wav
+2026-10-15 08:56:46.302 [INFO ] [CallRouter] CALL_HANGUP id=880114 by=caller talk=315s ticket=HL202610150146
+2026-10-15 08:56:47.986 [INFO ] [CallRouter] CALL_IN id=880117 ani=15761223157 dnis=12345 route=queue:general
+2026-10-15 08:57:04.384 [INFO ] [AgentMgr] CALL_ANSWER id=880117 agent=seat114 seat=Z114 waited=7s
+2026-10-15 08:57:05.249 [INFO ] [Recorder] REC_START id=880117 file=/rec/20261015/085704_15761223157_Z114.wav
+2026-10-15 08:57:06.356 [INFO ] [CallRouter] CALL_TRANSFER id=880117 from=seat114 to=queue:social_security reason=跨部门诉求
+2026-10-15 09:00:04.194 [INFO ] [CallRouter] CALL_HANGUP id=880117 by=agent talk=295s ticket=HL202610150147
+2026-10-15 09:00:05.411 [WARN ] [Recorder] REC_UPLOAD id=880117 上传录音存储慢 3681ms，已重试
+2026-10-15 09:00:06.781 [INFO ] [CallRouter] CALL_IN id=880120 ani=19871514688 dnis=12345 route=queue:general
+2026-10-15 09:00:12.600 [INFO ] [AgentMgr] CALL_ANSWER id=880120 agent=seat110 seat=Z110 waited=3s
+2026-10-15 09:00:13.691 [INFO ] [Recorder] REC_START id=880120 file=/rec/20261015/090012_19871514688_Z110.wav
+2026-10-15 09:02:23.522 [INFO ] [CallRouter] CALL_HANGUP id=880120 by=caller talk=296s ticket=HL202610150148
+2026-10-15 09:02:24.654 [INFO ] [CallRouter] CALL_IN id=880121 ani=18833032029 dnis=12345 route=queue:general
+2026-10-15 09:02:35.177 [INFO ] [AgentMgr] CALL_ANSWER id=880121 agent=seat105 seat=Z105 waited=11s
+2026-10-15 09:02:36.428 [INFO ] [Recorder] REC_START id=880121 file=/rec/20261015/090235_18833032029_Z105.wav
+2026-10-15 09:08:06.950 [INFO ] [CallRouter] CALL_HANGUP id=880121 by=caller talk=401s ticket=HL202610150151
+2026-10-15 09:08:07.597 [INFO ] [CallRouter] CALL_IN id=880123 ani=19141410902 dnis=12345 route=queue:general
+2026-10-15 09:08:10.893 [INFO ] [AgentMgr] CALL_ANSWER id=880123 agent=seat108 seat=Z108 waited=6s
+2026-10-15 09:08:11.068 [INFO ] [Recorder] REC_START id=880123 file=/rec/20261015/090810_19141410902_Z108.wav
+2026-10-15 09:10:01.355 [INFO ] [CallRouter] CALL_HANGUP id=880123 by=agent talk=316s ticket=HL202610150154
+2026-10-15 09:10:02.712 [INFO ] [CallRouter] CALL_IN id=880126 ani=17316774737 dnis=12345 route=queue:general
+2026-10-15 09:10:23.996 [INFO ] [AgentMgr] CALL_ANSWER id=880126 agent=seat111 seat=Z111 waited=4s
+2026-10-15 09:10:24.174 [INFO ] [Recorder] REC_START id=880126 file=/rec/20261015/091023_17316774737_Z111.wav
+2026-10-15 09:11:50.316 [INFO ] [CallRouter] CALL_HANGUP id=880126 by=caller talk=171s ticket=HL202610150156
+2026-10-15 09:11:51.085 [INFO ] [CallRouter] CALL_IN id=880127 ani=18548601110 dnis=12345 route=queue:general
+2026-10-15 09:12:06.133 [INFO ] [AgentMgr] CALL_ANSWER id=880127 agent=seat123 seat=Z123 waited=9s
+2026-10-15 09:12:07.468 [INFO ] [Recorder] REC_START id=880127 file=/rec/20261015/091206_18548601110_Z123.wav
+2026-10-15 09:18:04.264 [INFO ] [CallRouter] CALL_HANGUP id=880127 by=caller talk=131s ticket=HL202610150159
+2026-10-15 09:18:05.501 [INFO ] [CallRouter] CALL_IN id=880128 ani=19117234763 dnis=12345 route=queue:general
+2026-10-15 09:18:11.189 [INFO ] [AgentMgr] CALL_ANSWER id=880128 agent=seat106 seat=Z106 waited=8s
+2026-10-15 09:18:12.835 [INFO ] [Recorder] REC_START id=880128 file=/rec/20261015/091811_19117234763_Z106.wav
+2026-10-15 09:20:34.052 [INFO ] [CallRouter] CALL_HANGUP id=880128 by=caller talk=230s ticket=HL202610150162
+2026-10-15 09:20:35.679 [WARN ] [Recorder] REC_UPLOAD id=880128 上传录音存储慢 3996ms，已重试
+2026-10-15 09:20:36.855 [INFO ] [CallRouter] CALL_IN id=880131 ani=13678549760 dnis=12345 route=queue:general
+2026-10-15 09:20:49.425 [INFO ] [AgentMgr] CALL_ANSWER id=880131 agent=seat105 seat=Z105 waited=19s
+2026-10-15 09:20:50.095 [INFO ] [Recorder] REC_START id=880131 file=/rec/20261015/092049_13678549760_Z105.wav
+2026-10-15 09:26:02.710 [INFO ] [CallRouter] CALL_HANGUP id=880131 by=agent talk=310s ticket=HL202610150165
+2026-10-15 09:26:03.053 [INFO ] [CallRouter] CALL_IN id=880134 ani=13709772799 dnis=12345 route=queue:general
+2026-10-15 09:26:19.431 [INFO ] [AgentMgr] CALL_ANSWER id=880134 agent=seat118 seat=Z118 waited=12s
+2026-10-15 09:26:20.540 [INFO ] [Recorder] REC_START id=880134 file=/rec/20261015/092619_13709772799_Z118.wav
+2026-10-15 09:26:21.264 [INFO ] [CallRouter] CALL_TRANSFER id=880134 from=seat118 to=queue:urban_mgmt reason=跨部门诉求
+2026-10-15 09:33:10.709 [INFO ] [CallRouter] CALL_HANGUP id=880134 by=caller talk=157s ticket=HL202610150166
+2026-10-15 09:33:11.371 [INFO ] [CallRouter] CALL_IN id=880136 ani=17343264497 dnis=12345 route=queue:general
+2026-10-15 09:33:31.929 [INFO ] [AgentMgr] CALL_ANSWER id=880136 agent=seat118 seat=Z118 waited=17s
+2026-10-15 09:33:32.446 [INFO ] [Recorder] REC_START id=880136 file=/rec/20261015/093331_17343264497_Z118.wav
+2026-10-15 09:33:33.700 [INFO ] [CallRouter] CALL_TRANSFER id=880136 from=seat118 to=queue:market_reg reason=跨部门诉求
+2026-10-15 09:37:40.063 [INFO ] [CallRouter] CALL_HANGUP id=880136 by=agent talk=187s ticket=HL202610150169
+2026-10-15 09:37:41.308 [INFO ] [CallRouter] CALL_IN id=880139 ani=17383498459 dnis=12345 route=queue:general
+2026-10-15 09:37:49.486 [INFO ] [AgentMgr] CALL_ANSWER id=880139 agent=seat117 seat=Z117 waited=8s
+2026-10-15 09:37:50.980 [INFO ] [Recorder] REC_START id=880139 file=/rec/20261015/093749_17383498459_Z117.wav
+2026-10-15 09:37:51.215 [INFO ] [CallRouter] CALL_TRANSFER id=880139 from=seat117 to=queue:urban_mgmt reason=跨部门诉求
+2026-10-15 09:41:01.003 [INFO ] [CallRouter] CALL_HANGUP id=880139 by=agent talk=390s ticket=HL202610150172
+2026-10-15 09:41:02.117 [INFO ] [CallRouter] CALL_IN id=880141 ani=19143170521 dnis=12345 route=queue:general
+2026-10-15 09:41:15.379 [INFO ] [AgentMgr] CALL_ANSWER id=880141 agent=seat114 seat=Z114 waited=13s
+2026-10-15 09:41:16.593 [INFO ] [Recorder] REC_START id=880141 file=/rec/20261015/094115_19143170521_Z114.wav
+2026-10-15 09:44:52.145 [INFO ] [CallRouter] CALL_HANGUP id=880141 by=caller talk=176s ticket=HL202610150175
+2026-10-15 09:44:53.123 [INFO ] [CallRouter] CALL_IN id=880142 ani=18148766001 dnis=12345 route=queue:general
+2026-10-15 09:45:11.148 [INFO ] [AgentMgr] CALL_ANSWER id=880142 agent=seat118 seat=Z118 waited=5s
+2026-10-15 09:45:12.964 [INFO ] [Recorder] REC_START id=880142 file=/rec/20261015/094511_18148766001_Z118.wav
+2026-10-15 09:49:59.983 [INFO ] [CallRouter] CALL_HANGUP id=880142 by=agent talk=179s ticket=HL202610150178
+2026-10-15 09:50:00.514 [INFO ] [CallRouter] CALL_IN id=880144 ani=13828730514 dnis=12345 route=queue:general
+2026-10-15 09:50:06.599 [INFO ] [AgentMgr] CALL_ANSWER id=880144 agent=seat102 seat=Z102 waited=19s
+2026-10-15 09:50:07.796 [INFO ] [Recorder] REC_START id=880144 file=/rec/20261015/095006_13828730514_Z102.wav
+2026-10-15 09:52:14.541 [INFO ] [CallRouter] CALL_HANGUP id=880144 by=agent talk=332s ticket=HL202610150179
+2026-10-15 09:52:15.500 [INFO ] [CallRouter] CALL_IN id=880146 ani=18103391045 dnis=12345 route=queue:general
+2026-10-15 09:52:32.164 [INFO ] [AgentMgr] CALL_ANSWER id=880146 agent=seat112 seat=Z112 waited=8s
+2026-10-15 09:52:33.381 [INFO ] [Recorder] REC_START id=880146 file=/rec/20261015/095232_18103391045_Z112.wav
+2026-10-15 09:55:40.611 [INFO ] [CallRouter] CALL_HANGUP id=880146 by=caller talk=306s ticket=HL202610150180
+2026-10-15 09:55:41.930 [INFO ] [CallRouter] CALL_IN id=880148 ani=15977981516 dnis=12345 route=queue:general
+2026-10-15 09:55:47.893 [INFO ] [AgentMgr] CALL_ANSWER id=880148 agent=seat103 seat=Z103 waited=10s
+2026-10-15 09:55:48.818 [INFO ] [Recorder] REC_START id=880148 file=/rec/20261015/095547_15977981516_Z103.wav
+2026-10-15 10:01:46.855 [INFO ] [CallRouter] CALL_HANGUP id=880148 by=caller talk=85s ticket=HL202610150182
+2026-10-15 10:01:47.275 [WARN ] [Recorder] REC_UPLOAD id=880148 上传录音存储慢 3318ms，已重试
+2026-10-15 10:01:48.276 [INFO ] [CallRouter] CALL_IN id=880149 ani=15984052866 dnis=12345 route=queue:general
+2026-10-15 10:02:05.175 [INFO ] [AgentMgr] CALL_ANSWER id=880149 agent=seat104 seat=Z104 waited=10s
+2026-10-15 10:02:06.392 [INFO ] [Recorder] REC_START id=880149 file=/rec/20261015/100205_15984052866_Z104.wav
+2026-10-15 10:02:07.302 [INFO ] [CallRouter] CALL_TRANSFER id=880149 from=seat104 to=queue:market_reg reason=跨部门诉求
+2026-10-15 10:07:12.490 [INFO ] [CallRouter] CALL_HANGUP id=880149 by=agent talk=290s ticket=HL202610150184
+2026-10-15 10:07:13.111 [INFO ] [CallRouter] CALL_IN id=880152 ani=19155307891 dnis=12345 route=queue:general
+2026-10-15 10:07:29.465 [INFO ] [AgentMgr] CALL_ANSWER id=880152 agent=seat118 seat=Z118 waited=18s
+2026-10-15 10:07:30.469 [INFO ] [Recorder] REC_START id=880152 file=/rec/20261015/100729_19155307891_Z118.wav
+2026-10-15 10:09:44.092 [INFO ] [CallRouter] CALL_HANGUP id=880152 by=agent talk=151s ticket=HL202610150186
+2026-10-15 10:09:45.469 [INFO ] [CallRouter] CALL_IN id=880154 ani=17775914882 dnis=12345 route=queue:general
+2026-10-15 10:09:59.793 [INFO ] [AgentMgr] CALL_ANSWER id=880154 agent=seat111 seat=Z111 waited=10s
+2026-10-15 10:10:00.326 [INFO ] [Recorder] REC_START id=880154 file=/rec/20261015/100959_17775914882_Z111.wav
+2026-10-15 10:14:27.268 [INFO ] [CallRouter] CALL_HANGUP id=880154 by=agent talk=292s ticket=HL202610150189
+2026-10-15 10:14:28.490 [INFO ] [CallRouter] CALL_IN id=880155 ani=13650414260 dnis=12345 route=queue:general
+2026-10-15 10:14:46.683 [INFO ] [AgentMgr] CALL_ANSWER id=880155 agent=seat124 seat=Z124 waited=16s
+2026-10-15 10:14:47.558 [INFO ] [Recorder] REC_START id=880155 file=/rec/20261015/101446_13650414260_Z124.wav
+2026-10-15 10:15:53.544 [INFO ] [CallRouter] CALL_HANGUP id=880155 by=caller talk=61s ticket=HL202610150192
+2026-10-15 10:15:54.207 [INFO ] [CallRouter] CALL_IN id=880156 ani=13313543315 dnis=12345 route=queue:general
+2026-10-15 10:16:12.125 [INFO ] [AgentMgr] CALL_ANSWER id=880156 agent=seat101 seat=Z101 waited=12s
+2026-10-15 10:16:13.511 [INFO ] [Recorder] REC_START id=880156 file=/rec/20261015/101612_13313543315_Z101.wav
+2026-10-15 10:21:32.152 [INFO ] [CallRouter] CALL_HANGUP id=880156 by=agent talk=365s ticket=HL202610150194
+2026-10-15 10:21:33.377 [WARN ] [Recorder] REC_UPLOAD id=880156 上传录音存储慢 1832ms，已重试
+2026-10-15 10:21:34.691 [INFO ] [CallRouter] CALL_IN id=880157 ani=18722721941 dnis=12345 route=queue:general
+2026-10-15 10:21:47.817 [INFO ] [AgentMgr] CALL_ANSWER id=880157 agent=seat123 seat=Z123 waited=13s
+2026-10-15 10:21:48.079 [INFO ] [Recorder] REC_START id=880157 file=/rec/20261015/102147_18722721941_Z123.wav
+2026-10-15 10:22:59.076 [INFO ] [CallRouter] CALL_HANGUP id=880157 by=agent talk=324s ticket=HL202610150195
+2026-10-15 10:23:00.713 [INFO ] [CallRouter] CALL_IN id=880160 ani=13781977573 dnis=12345 route=queue:general
+2026-10-15 10:23:16.204 [INFO ] [AgentMgr] CALL_ANSWER id=880160 agent=seat106 seat=Z106 waited=4s
+2026-10-15 10:23:17.342 [INFO ] [Recorder] REC_START id=880160 file=/rec/20261015/102316_13781977573_Z106.wav
+2026-10-15 10:23:18.845 [INFO ] [CallRouter] CALL_TRANSFER id=880160 from=seat106 to=queue:urban_mgmt reason=跨部门诉求
+2026-10-15 10:27:15.606 [INFO ] [CallRouter] CALL_HANGUP id=880160 by=agent talk=355s ticket=HL202610150197
+2026-10-15 10:27:16.731 [INFO ] [CallRouter] CALL_IN id=880162 ani=18329228337 dnis=12345 route=queue:general
+2026-10-15 10:27:30.841 [INFO ] [AgentMgr] CALL_ANSWER id=880162 agent=seat103 seat=Z103 waited=5s
+2026-10-15 10:27:31.027 [INFO ] [Recorder] REC_START id=880162 file=/rec/20261015/102730_18329228337_Z103.wav
+2026-10-15 10:34:23.325 [INFO ] [CallRouter] CALL_HANGUP id=880162 by=agent talk=401s ticket=HL202610150200
+2026-10-15 10:34:24.416 [INFO ] [CallRouter] CALL_IN id=880165 ani=18050579835 dnis=12345 route=queue:general
+2026-10-15 10:34:45.725 [INFO ] [AgentMgr] CALL_ANSWER id=880165 agent=seat108 seat=Z108 waited=17s
+2026-10-15 10:34:46.031 [INFO ] [Recorder] REC_START id=880165 file=/rec/20261015/103445_18050579835_Z108.wav
+2026-10-15 10:34:47.221 [INFO ] [CallRouter] CALL_TRANSFER id=880165 from=seat108 to=queue:urban_mgmt reason=跨部门诉求
+2026-10-15 10:36:56.939 [INFO ] [CallRouter] CALL_HANGUP id=880165 by=agent talk=214s ticket=HL202610150201
+2026-10-15 10:36:57.943 [INFO ] [CallRouter] CALL_IN id=880168 ani=15853875753 dnis=12345 route=queue:general
+2026-10-15 10:37:15.752 [WARN ] [CallRouter] CALL_ABANDON id=880168 ani=15853875753 waited=19s
+2026-10-15 10:37:16.440 [INFO ] [CallRouter] CALL_IN id=880169 ani=15795439988 dnis=12345 route=queue:general
+2026-10-15 10:37:20.526 [INFO ] [AgentMgr] CALL_ANSWER id=880169 agent=seat124 seat=Z124 waited=14s
+2026-10-15 10:37:21.580 [INFO ] [Recorder] REC_START id=880169 file=/rec/20261015/103720_15795439988_Z124.wav
+2026-10-15 10:37:22.084 [INFO ] [CallRouter] CALL_TRANSFER id=880169 from=seat124 to=queue:social_security reason=跨部门诉求
+2026-10-15 10:39:39.750 [INFO ] [CallRouter] CALL_HANGUP id=880169 by=agent talk=334s ticket=HL202610150204
+2026-10-15 10:39:40.506 [INFO ] [CallRouter] CALL_IN id=880172 ani=17798524073 dnis=12345 route=queue:general
+2026-10-15 10:39:57.283 [INFO ] [AgentMgr] CALL_ANSWER id=880172 agent=seat101 seat=Z101 waited=15s
+2026-10-15 10:39:58.219 [INFO ] [Recorder] REC_START id=880172 file=/rec/20261015/103957_17798524073_Z101.wav
+2026-10-15 10:42:15.057 [INFO ] [CallRouter] CALL_HANGUP id=880172 by=caller talk=191s ticket=HL202610150206
+2026-10-15 10:42:16.550 [INFO ] [CallRouter] CALL_IN id=880175 ani=16614951702 dnis=12345 route=queue:general
+2026-10-15 10:42:29.455 [INFO ] [AgentMgr] CALL_ANSWER id=880175 agent=seat119 seat=Z119 waited=18s
+2026-10-15 10:42:30.592 [INFO ] [Recorder] REC_START id=880175 file=/rec/20261015/104229_16614951702_Z119.wav
+2026-10-15 10:45:42.985 [INFO ] [CallRouter] CALL_HANGUP id=880175 by=caller talk=394s ticket=HL202610150207
+2026-10-15 10:45:43.132 [INFO ] [CallRouter] CALL_IN id=880177 ani=19866108103 dnis=12345 route=queue:general
+2026-10-15 10:45:56.666 [INFO ] [AgentMgr] CALL_ANSWER id=880177 agent=seat116 seat=Z116 waited=10s
+2026-10-15 10:45:57.272 [INFO ] [Recorder] REC_START id=880177 file=/rec/20261015/104556_19866108103_Z116.wav
+2026-10-15 10:45:58.798 [INFO ] [CallRouter] CALL_TRANSFER id=880177 from=seat116 to=queue:social_security reason=跨部门诉求
+2026-10-15 10:52:47.085 [INFO ] [CallRouter] CALL_HANGUP id=880177 by=caller talk=149s ticket=HL202610150208
+2026-10-15 10:52:48.557 [INFO ] [CallRouter] CALL_IN id=880178 ani=15679924356 dnis=12345 route=queue:general
+2026-10-15 10:53:06.522 [INFO ] [AgentMgr] CALL_ANSWER id=880178 agent=seat116 seat=Z116 waited=11s
+2026-10-15 10:53:07.129 [INFO ] [Recorder] REC_START id=880178 file=/rec/20261015/105306_15679924356_Z116.wav
+2026-10-15 10:57:36.085 [INFO ] [CallRouter] CALL_HANGUP id=880178 by=caller talk=44s ticket=HL202610150210
+2026-10-15 10:57:37.298 [INFO ] [CallRouter] CALL_IN id=880179 ani=18313774869 dnis=12345 route=queue:general
+2026-10-15 10:57:57.959 [INFO ] [AgentMgr] CALL_ANSWER id=880179 agent=seat116 seat=Z116 waited=19s
+2026-10-15 10:57:58.556 [INFO ] [Recorder] REC_START id=880179 file=/rec/20261015/105757_18313774869_Z116.wav
+2026-10-15 11:03:28.090 [INFO ] [CallRouter] CALL_HANGUP id=880179 by=caller talk=175s ticket=HL202610150212
+2026-10-15 11:03:29.581 [INFO ] [CallRouter] CALL_IN id=880181 ani=17384040427 dnis=12345 route=queue:general
+2026-10-15 11:03:39.532 [INFO ] [AgentMgr] CALL_ANSWER id=880181 agent=seat118 seat=Z118 waited=21s
+2026-10-15 11:03:40.898 [INFO ] [Recorder] REC_START id=880181 file=/rec/20261015/110339_17384040427_Z118.wav
+2026-10-15 11:08:09.679 [INFO ] [CallRouter] CALL_HANGUP id=880181 by=caller talk=143s ticket=HL202610150215
+2026-10-15 11:08:10.168 [INFO ] [CallRouter] CALL_IN id=880184 ani=18367621060 dnis=12345 route=queue:general
+2026-10-15 11:08:24.518 [INFO ] [AgentMgr] CALL_ANSWER id=880184 agent=seat116 seat=Z116 waited=15s
+2026-10-15 11:08:25.956 [INFO ] [Recorder] REC_START id=880184 file=/rec/20261015/110824_18367621060_Z116.wav
+2026-10-15 11:08:26.684 [INFO ] [CallRouter] CALL_TRANSFER id=880184 from=seat116 to=queue:market_reg reason=跨部门诉求
+2026-10-15 11:11:32.254 [INFO ] [CallRouter] CALL_HANGUP id=880184 by=caller talk=173s ticket=HL202610150216
+2026-10-15 11:11:33.901 [INFO ] [CallRouter] CALL_IN id=880185 ani=13053622325 dnis=12345 route=queue:general
+2026-10-15 11:11:54.164 [INFO ] [AgentMgr] CALL_ANSWER id=880185 agent=seat113 seat=Z113 waited=11s
+2026-10-15 11:11:55.879 [INFO ] [Recorder] REC_START id=880185 file=/rec/20261015/111154_13053622325_Z113.wav
+2026-10-15 11:18:20.889 [INFO ] [CallRouter] CALL_HANGUP id=880185 by=caller talk=371s ticket=HL202610150219
+2026-10-15 11:18:21.092 [INFO ] [CallRouter] CALL_IN id=880186 ani=19927675565 dnis=12345 route=queue:general
+2026-10-15 11:18:39.683 [INFO ] [AgentMgr] CALL_ANSWER id=880186 agent=seat116 seat=Z116 waited=8s
+2026-10-15 11:18:40.967 [INFO ] [Recorder] REC_START id=880186 file=/rec/20261015/111839_19927675565_Z116.wav
+2026-10-15 11:19:28.598 [INFO ] [CallRouter] CALL_HANGUP id=880186 by=agent talk=364s ticket=HL202610150220
+2026-10-15 11:19:29.901 [INFO ] [CallRouter] CALL_IN id=880189 ani=13033844035 dnis=12345 route=queue:general
+2026-10-15 11:19:35.749 [INFO ] [AgentMgr] CALL_ANSWER id=880189 agent=seat104 seat=Z104 waited=11s
+2026-10-15 11:19:36.433 [INFO ] [Recorder] REC_START id=880189 file=/rec/20261015/111935_13033844035_Z104.wav
+2026-10-15 11:23:44.398 [INFO ] [CallRouter] CALL_HANGUP id=880189 by=caller talk=296s ticket=HL202610150221
+2026-10-15 11:23:45.282 [INFO ] [CallRouter] CALL_IN id=880191 ani=13969403209 dnis=12345 route=queue:general
+2026-10-15 11:24:08.945 [WARN ] [CallRouter] CALL_ABANDON id=880191 ani=13969403209 waited=32s
+2026-10-15 11:24:09.244 [INFO ] [CallRouter] CALL_IN id=880192 ani=15171550366 dnis=12345 route=queue:general
+2026-10-15 11:24:19.790 [INFO ] [AgentMgr] CALL_ANSWER id=880192 agent=seat106 seat=Z106 waited=10s
+2026-10-15 11:24:20.599 [INFO ] [Recorder] REC_START id=880192 file=/rec/20261015/112419_15171550366_Z106.wav
+2026-10-15 11:25:37.212 [INFO ] [CallRouter] CALL_HANGUP id=880192 by=caller talk=49s ticket=HL202610150226
+2026-10-15 11:25:38.365 [WARN ] [Recorder] REC_UPLOAD id=880192 上传录音存储慢 2442ms，已重试
+2026-10-15 11:25:39.960 [INFO ] [CallRouter] CALL_IN id=880194 ani=19815763271 dnis=12345 route=queue:general
+2026-10-15 11:25:53.243 [INFO ] [AgentMgr] CALL_ANSWER id=880194 agent=seat105 seat=Z105 waited=4s
+2026-10-15 11:25:54.496 [INFO ] [Recorder] REC_START id=880194 file=/rec/20261015/112553_19815763271_Z105.wav
+2026-10-15 11:29:01.207 [INFO ] [CallRouter] CALL_HANGUP id=880194 by=agent talk=360s ticket=HL202610150229
+2026-10-15 11:29:02.715 [INFO ] [CallRouter] CALL_IN id=880196 ani=13163039585 dnis=12345 route=queue:general
+2026-10-15 11:29:07.371 [INFO ] [AgentMgr] CALL_ANSWER id=880196 agent=seat117 seat=Z117 waited=15s
+2026-10-15 11:29:08.403 [INFO ] [Recorder] REC_START id=880196 file=/rec/20261015/112907_13163039585_Z117.wav
+2026-10-15 11:34:35.323 [INFO ] [CallRouter] CALL_HANGUP id=880196 by=agent talk=159s ticket=HL202610150230
+2026-10-15 11:34:36.804 [INFO ] [CallRouter] CALL_IN id=880197 ani=15311134078 dnis=12345 route=queue:general
+2026-10-15 11:34:40.470 [INFO ] [AgentMgr] CALL_ANSWER id=880197 agent=seat106 seat=Z106 waited=3s
+2026-10-15 11:34:41.651 [INFO ] [Recorder] REC_START id=880197 file=/rec/20261015/113440_15311134078_Z106.wav
+2026-10-15 11:35:32.782 [INFO ] [CallRouter] CALL_HANGUP id=880197 by=caller talk=51s ticket=HL202610150233
+2026-10-15 11:35:33.546 [WARN ] [Recorder] REC_UPLOAD id=880197 上传录音存储慢 3768ms，已重试
+2026-10-15 11:35:34.421 [INFO ] [CallRouter] CALL_IN id=880199 ani=13838706829 dnis=12345 route=queue:general
+2026-10-15 11:35:46.738 [INFO ] [AgentMgr] CALL_ANSWER id=880199 agent=seat113 seat=Z113 waited=13s
+2026-10-15 11:35:47.483 [INFO ] [Recorder] REC_START id=880199 file=/rec/20261015/113546_13838706829_Z113.wav
+2026-10-15 11:41:02.610 [INFO ] [CallRouter] CALL_HANGUP id=880199 by=agent talk=375s ticket=HL202610150236
+2026-10-15 11:41:03.831 [INFO ] [CallRouter] CALL_IN id=880200 ani=18364047739 dnis=12345 route=queue:general
+2026-10-15 11:41:18.197 [INFO ] [AgentMgr] CALL_ANSWER id=880200 agent=seat116 seat=Z116 waited=16s
+2026-10-15 11:41:19.137 [INFO ] [Recorder] REC_START id=880200 file=/rec/20261015/114118_18364047739_Z116.wav
+2026-10-15 11:42:23.822 [INFO ] [CallRouter] CALL_HANGUP id=880200 by=caller talk=88s ticket=HL202610150239
+2026-10-15 11:42:24.683 [INFO ] [CallRouter] CALL_IN id=880203 ani=13025765479 dnis=12345 route=queue:general
+2026-10-15 11:42:32.743 [INFO ] [AgentMgr] CALL_ANSWER id=880203 agent=seat123 seat=Z123 waited=4s
+2026-10-15 11:42:33.065 [INFO ] [Recorder] REC_START id=880203 file=/rec/20261015/114232_13025765479_Z123.wav
+2026-10-15 11:44:20.876 [INFO ] [CallRouter] CALL_HANGUP id=880203 by=caller talk=176s ticket=HL202610150241
+2026-10-15 11:44:21.222 [INFO ] [CallRouter] CALL_IN id=880205 ani=13005140218 dnis=12345 route=queue:general
+2026-10-15 11:44:32.084 [INFO ] [AgentMgr] CALL_ANSWER id=880205 agent=seat104 seat=Z104 waited=6s
+2026-10-15 11:44:33.999 [INFO ] [Recorder] REC_START id=880205 file=/rec/20261015/114432_13005140218_Z104.wav
+2026-10-15 11:44:34.709 [INFO ] [CallRouter] CALL_TRANSFER id=880205 from=seat104 to=queue:market_reg reason=跨部门诉求
+2026-10-15 11:48:14.907 [INFO ] [CallRouter] CALL_HANGUP id=880205 by=caller talk=259s ticket=HL202610150244
+2026-10-15 11:48:15.135 [INFO ] [CallRouter] CALL_IN id=880206 ani=19803327123 dnis=12345 route=queue:general
+2026-10-15 11:48:20.596 [INFO ] [AgentMgr] CALL_ANSWER id=880206 agent=seat103 seat=Z103 waited=16s
+2026-10-15 11:48:21.852 [INFO ] [Recorder] REC_START id=880206 file=/rec/20261015/114820_19803327123_Z103.wav
+2026-10-15 11:54:16.328 [INFO ] [CallRouter] CALL_HANGUP id=880206 by=agent talk=162s ticket=HL202610150245
+2026-10-15 11:54:17.656 [INFO ] [CallRouter] CALL_IN id=880208 ani=15787274289 dnis=12345 route=queue:general
+2026-10-15 11:54:32.072 [INFO ] [AgentMgr] CALL_ANSWER id=880208 agent=seat105 seat=Z105 waited=8s
+2026-10-15 11:54:33.850 [INFO ] [Recorder] REC_START id=880208 file=/rec/20261015/115432_15787274289_Z105.wav
+2026-10-15 11:57:07.577 [INFO ] [CallRouter] CALL_HANGUP id=880208 by=caller talk=402s ticket=HL202610150246
+2026-10-15 11:57:08.757 [INFO ] [CallRouter] CALL_IN id=880209 ani=18942989777 dnis=12345 route=queue:general
+2026-10-15 11:57:15.101 [INFO ] [AgentMgr] CALL_ANSWER id=880209 agent=seat124 seat=Z124 waited=13s
+2026-10-15 11:57:16.908 [INFO ] [Recorder] REC_START id=880209 file=/rec/20261015/115715_18942989777_Z124.wav
+2026-10-15 11:59:22.863 [INFO ] [CallRouter] CALL_HANGUP id=880209 by=caller talk=154s ticket=HL202610150249
+2026-10-15 11:59:23.921 [INFO ] [CallRouter] CALL_IN id=880212 ani=15508989839 dnis=12345 route=queue:general
+2026-10-15 11:59:35.127 [INFO ] [AgentMgr] CALL_ANSWER id=880212 agent=seat111 seat=Z111 waited=6s
+2026-10-15 11:59:36.567 [INFO ] [Recorder] REC_START id=880212 file=/rec/20261015/115935_15508989839_Z111.wav
+2026-10-15 12:00:28.703 [INFO ] [CallRouter] CALL_HANGUP id=880212 by=caller talk=42s ticket=HL202610150251
+2026-10-15 12:00:29.019 [INFO ] [CallRouter] CALL_IN id=880213 ani=17751873400 dnis=12345 route=queue:general
+2026-10-15 12:00:34.924 [INFO ] [AgentMgr] CALL_ANSWER id=880213 agent=seat101 seat=Z101 waited=15s
+2026-10-15 12:00:35.090 [INFO ] [Recorder] REC_START id=880213 file=/rec/20261015/120034_17751873400_Z101.wav
+2026-10-15 12:05:47.354 [INFO ] [CallRouter] CALL_HANGUP id=880213 by=caller talk=231s ticket=HL202610150252
+2026-10-15 12:05:48.336 [INFO ] [CallRouter] CALL_IN id=880215 ani=13903767988 dnis=12345 route=queue:general
+2026-10-15 12:06:02.384 [INFO ] [AgentMgr] CALL_ANSWER id=880215 agent=seat123 seat=Z123 waited=8s
+2026-10-15 12:06:03.918 [INFO ] [Recorder] REC_START id=880215 file=/rec/20261015/120602_13903767988_Z123.wav
+2026-10-15 12:06:04.057 [INFO ] [CallRouter] CALL_TRANSFER id=880215 from=seat123 to=queue:social_security reason=跨部门诉求
+2026-10-15 12:07:14.725 [INFO ] [CallRouter] CALL_HANGUP id=880215 by=caller talk=246s ticket=HL202610150255
+2026-10-15 12:07:15.199 [INFO ] [CallRouter] CALL_IN id=880217 ani=17390911906 dnis=12345 route=queue:general
+2026-10-15 12:07:30.277 [INFO ] [AgentMgr] CALL_ANSWER id=880217 agent=seat112 seat=Z112 waited=9s
+2026-10-15 12:07:31.611 [INFO ] [Recorder] REC_START id=880217 file=/rec/20261015/120730_17390911906_Z112.wav
+2026-10-15 12:08:59.336 [INFO ] [CallRouter] CALL_HANGUP id=880217 by=caller talk=404s ticket=HL202610150256
+2026-10-15 12:09:00.298 [INFO ] [CallRouter] CALL_IN id=880218 ani=18530761333 dnis=12345 route=queue:general
+2026-10-15 12:09:05.639 [INFO ] [AgentMgr] CALL_ANSWER id=880218 agent=seat110 seat=Z110 waited=10s
+2026-10-15 12:09:06.783 [INFO ] [Recorder] REC_START id=880218 file=/rec/20261015/120905_18530761333_Z110.wav
+2026-10-15 12:13:54.489 [INFO ] [CallRouter] CALL_HANGUP id=880218 by=caller talk=406s ticket=HL202610150259
+2026-10-15 12:13:55.461 [INFO ] [CallRouter] CALL_IN id=880221 ani=18638987452 dnis=12345 route=queue:general
+2026-10-15 12:14:10.136 [INFO ] [AgentMgr] CALL_ANSWER id=880221 agent=seat112 seat=Z112 waited=6s
+2026-10-15 12:14:11.394 [INFO ] [Recorder] REC_START id=880221 file=/rec/20261015/121410_18638987452_Z112.wav
+2026-10-15 12:15:08.808 [INFO ] [CallRouter] CALL_HANGUP id=880221 by=caller talk=381s ticket=HL202610150261
+2026-10-15 12:15:09.776 [INFO ] [CallRouter] CALL_IN id=880222 ani=18389840283 dnis=12345 route=queue:general
+2026-10-15 12:15:25.486 [INFO ] [AgentMgr] CALL_ANSWER id=880222 agent=seat117 seat=Z117 waited=15s
+2026-10-15 12:15:26.876 [INFO ] [Recorder] REC_START id=880222 file=/rec/20261015/121525_18389840283_Z117.wav
+2026-10-15 12:20:51.711 [INFO ] [CallRouter] CALL_HANGUP id=880222 by=caller talk=100s ticket=HL202610150262
+2026-10-15 12:20:52.943 [INFO ] [CallRouter] CALL_IN id=880224 ani=13671344403 dnis=12345 route=queue:general
+2026-10-15 12:20:57.485 [INFO ] [AgentMgr] CALL_ANSWER id=880224 agent=seat108 seat=Z108 waited=21s
+2026-10-15 12:20:58.062 [INFO ] [Recorder] REC_START id=880224 file=/rec/20261015/122057_13671344403_Z108.wav
+2026-10-15 12:25:20.363 [INFO ] [CallRouter] CALL_HANGUP id=880224 by=caller talk=278s ticket=HL202610150264
+2026-10-15 12:25:21.105 [INFO ] [CallRouter] CALL_IN id=880225 ani=13184566779 dnis=12345 route=queue:general
+2026-10-15 12:25:35.585 [INFO ] [AgentMgr] CALL_ANSWER id=880225 agent=seat111 seat=Z111 waited=3s
+2026-10-15 12:25:36.298 [INFO ] [Recorder] REC_START id=880225 file=/rec/20261015/122535_13184566779_Z111.wav
+2026-10-15 12:27:56.288 [INFO ] [CallRouter] CALL_HANGUP id=880225 by=caller talk=361s ticket=HL202610150266
+2026-10-15 12:27:57.885 [INFO ] [CallRouter] CALL_IN id=880228 ani=18998944948 dnis=12345 route=queue:general
+2026-10-15 12:28:16.768 [WARN ] [CallRouter] CALL_ABANDON id=880228 ani=18998944948 waited=37s
+2026-10-15 12:28:17.310 [INFO ] [CallRouter] CALL_IN id=880231 ani=19832283724 dnis=12345 route=queue:general
+2026-10-15 12:28:21.599 [INFO ] [AgentMgr] CALL_ANSWER id=880231 agent=seat111 seat=Z111 waited=18s
+2026-10-15 12:28:22.001 [INFO ] [Recorder] REC_START id=880231 file=/rec/20261015/122821_19832283724_Z111.wav
+2026-10-15 12:30:53.918 [INFO ] [CallRouter] CALL_HANGUP id=880231 by=caller talk=265s ticket=HL202610150271
+2026-10-15 12:30:54.010 [INFO ] [CallRouter] CALL_IN id=880233 ani=13299983339 dnis=12345 route=queue:general
+2026-10-15 12:31:05.827 [INFO ] [AgentMgr] CALL_ANSWER id=880233 agent=seat110 seat=Z110 waited=6s
+2026-10-15 12:31:06.605 [INFO ] [Recorder] REC_START id=880233 file=/rec/20261015/123105_13299983339_Z110.wav
+2026-10-15 12:36:15.627 [INFO ] [CallRouter] CALL_HANGUP id=880233 by=agent talk=330s ticket=HL202610150273

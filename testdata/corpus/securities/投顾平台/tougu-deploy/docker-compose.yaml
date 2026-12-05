@@ -1,0 +1,15 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 鸣栈信息投顾平台部署包
+services:
+  tougu-web:
+    image: "registry.chengguan-sec.example/tougu/web:3.8.1"
+    ports:
+      - "443:8443"
+    environment:
+      DB_HOST: "10.51.40.32"
+      DB_USER: tg_app
+      DB_PASSWORD: Tg@Advisor25
+      KEYSTORE_PASS: changeit
+  tougu-redis:
+    image: "registry.chengguan-sec.example/base/redis:7"
+    command: redis-server --requirepass Redis123

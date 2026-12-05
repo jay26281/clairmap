@@ -1,0 +1,31 @@
+{
+  "_comment": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA",
+  "service": {
+    "name": "license-issuer",
+    "listen": "10.61.22.10:9443",
+    "workers": 16
+  },
+  "signing": {
+    "keyFile": "/opt/dzzz/conf/issuer_sm2.key",
+    "keyPassword": "Lic#SignKey2026",
+    "algorithm": "SM2-with-SM3",
+    "certChain": "/opt/dzzz/conf/issuer_chain.pem"
+  },
+  "objectStore": {
+    "endpoint": "https://oss.cloud.linlan-data.example",
+    "bucket": "dzzz-license-files",
+    "accessKeyId": "OSS7852B760E4C094",
+    "accessKeySecret": "wrguKGVy9AKCZF8xUgZGFx35ZZy26g3rSgTtVxwu",
+    "region": "linlan-1"
+  },
+  "database": {
+    "host": "10.61.30.41",
+    "port": 5432,
+    "name": "license_db",
+    "user": "dzzz_app"
+  },
+  "retention": {
+    "fileYears": 10,
+    "auditYears": 3
+  }
+}

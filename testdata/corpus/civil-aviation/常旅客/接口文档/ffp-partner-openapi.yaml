@@ -1,0 +1,52 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+openapi: "3.0.3"
+info:
+  title: 常旅客积分合作方接口
+  version: "2.4.0"
+  description: "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n穹翼航空常旅客合作方接口。联系人：谭博文 tan.bowen@qiongyi-air.example"
+servers:
+  - url: "https://ffp.qiongyi-air.example/openapi/v2"
+  - url: "http://10.101.20.21:8080/openapi/v2"
+security:
+  - basic: []
+paths:
+  "/partner/token":
+    post:
+      summary: 合作方换取令牌
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                appId:
+                  type: string
+                user:
+                  type: string
+                password:
+                  type: string
+            example:
+              appId: hotel-lzy01
+              user: ffp_partner
+              password: Ffp@2025qy
+      responses:
+        "200":
+          description: OK
+  "/member/{cardNo}":
+    get:
+      summary: 查询会员等级
+      responses:
+        "200":
+          description: OK
+  "/points/accrue":
+    post:
+      summary: 积分累积
+      responses:
+        "200":
+          description: OK
+components:
+  securitySchemes:
+    basic:
+      type: http
+      scheme: basic

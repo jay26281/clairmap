@@ -1,0 +1,465 @@
+{
+  "$defs": {
+    "DoneStats": {
+      "additionalProperties": false,
+      "description": "`done.stats`：worker 自报的计数；必须与核心自己的计数一致，不符是协议违规（规范第 8.5 节）。",
+      "properties": {
+        "blocks": {
+          "description": "发出的块数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "children": {
+          "description": "发出的子文件数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "external_refs": {
+          "description": "发出的外部引用数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "omitted_blocks": {
+          "description": "因限额略去的块数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "omitted_bytes": {
+          "description": "因限额略去的字节数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "omitted_children": {
+          "description": "因限额略去的子文件数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated_texts": {
+          "description": "被截断的文本数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "blocks",
+        "children",
+        "external_refs",
+        "omitted_blocks",
+        "omitted_children",
+        "omitted_bytes",
+        "truncated_texts"
+      ],
+      "type": "object"
+    },
+    "DoneStatus": {
+      "description": "`done.status`：worker 怎样结束这个任务（规范第 8.5 节）。",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "成功；要求已收到 `ir-head`。",
+          "type": "string"
+        },
+        {
+          "const": "unsupported",
+          "description": "这个种类处理不了（任务记 `unsupported`）。容器内细分出“暂不支持”的格式时也用它结束（ADR-0036 D60 第 5 点）：\n这时 `redirect_to` 可带细分后的族，核心把它写进 `unsupported` 结果行的 `detected`。",
+          "type": "string"
+        },
+        {
+          "const": "password_required",
+          "description": "文件已加密，需要口令（任务记 `blocked`）。与 [`DoneStatus::Ok`] 一样要求已收到 `ir-head`、可以带子文件\n（ADR-0036 D63 第 3 点，切片 5 起）：部分加密的容器先展开能展开的，已发出的 IR 与未加密成员照常落库；\n头部也加密的容器（7z 的加密头）发一个只有 `ir-head` 的 IR（没有任何块），照此结束。",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "解析失败（原因 `parse_error`）。",
+          "type": "string"
+        },
+        {
+          "const": "archive_limit",
+          "description": "worker 判定了炸弹特征（ADR-0036 D62 第 2 点：单个成员超过 64 MiB 且超过压缩后字节的 1,000 倍、ZIP 条目区间重叠、\n解压总量远大于压缩数据）：核心把这次尝试记为原因 `archive_limit`（不重试），已收到的 IR 与暂存的子文件丢弃。\n不要求 `ir-head`；与 `failed` 的区别只在核心记的原因。",
+          "type": "string"
+        },
+        {
+          "const": "redirect",
+          "description": "魔数与种类不符，改派给 `redirect_to` 指出的魔数族；只允许在发出任何 `child` 或 IR 帧之前。",
+          "type": "string"
+        }
+      ]
+    },
+    "DoneWarnings": {
+      "additionalProperties": false,
+      "description": "`done.warnings`：告警分类计数，键固定（规范第 8.5、11.6 节）。",
+      "properties": {
+        "external_refs": {
+          "description": "外部引用。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hidden_content": {
+          "description": "隐藏内容。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nul_removed": {
+          "description": "去掉了 NUL 的字符串数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "description": "截断。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "truncated",
+        "nul_removed",
+        "external_refs",
+        "hidden_content"
+      ],
+      "type": "object"
+    },
+    "MagicFamily": {
+      "description": "魔数族：`done.redirect_to` 的取值与种类声明的分派依据（规范第 7.1、7.5 节）。\n\n只追加、不改含义。前 21 个是切片 3、4 的族（按文件头部的魔数认）；切片 5 追加的是**容器内细分**与几种二进制文本格式的族\n（ADR-0036 D60 第 5、6 点、D66、D70）。每个族由谁认出、之后交给谁，见各项说明；核心的分派表在\n`clairmap-core` 的 `modules/parse/kinds.rs`（`FAMILY_TABLE`、`EXTENSION_FAMILIES`），worker 的嗅探与细分在\n`clairmap-worker` 的 `kinds/text/magic.rs` 与 `kinds/container/`。",
+      "oneOf": [
+        {
+          "const": "zip",
+          "description": "ZIP 容器（含 OOXML、ODF、JAR 等）。头部魔数 `PK\\x03\\x04`；`text` 种类嗅到后改派给 `container` 种类（`clairmap.archive`），\n细分（docx、xlsx、apk……）在容器种类里做。",
+          "type": "string"
+        },
+        {
+          "const": "ole",
+          "description": "OLE 复合文档（CFB：旧版 Office、MSG 等）。头部魔数 `D0 CF 11 E0 A1 B1 1A E1`；改派给 `container` 种类，细分在它里做。",
+          "type": "string"
+        },
+        {
+          "const": "pdf",
+          "description": "PDF。",
+          "type": "string"
+        },
+        {
+          "const": "rtf",
+          "description": "RTF。",
+          "type": "string"
+        },
+        {
+          "const": "gzip",
+          "description": "gzip。",
+          "type": "string"
+        },
+        {
+          "const": "bzip2",
+          "description": "bzip2。",
+          "type": "string"
+        },
+        {
+          "const": "xz",
+          "description": "xz。",
+          "type": "string"
+        },
+        {
+          "const": "seven_zip",
+          "description": "7z。",
+          "type": "string"
+        },
+        {
+          "const": "rar",
+          "description": "RAR。",
+          "type": "string"
+        },
+        {
+          "const": "tar",
+          "description": "tar（`ustar` 标记）。",
+          "type": "string"
+        },
+        {
+          "const": "png",
+          "description": "PNG。",
+          "type": "string"
+        },
+        {
+          "const": "jpeg",
+          "description": "JPEG。",
+          "type": "string"
+        },
+        {
+          "const": "gif",
+          "description": "GIF。",
+          "type": "string"
+        },
+        {
+          "const": "bmp",
+          "description": "BMP。",
+          "type": "string"
+        },
+        {
+          "const": "tiff",
+          "description": "TIFF。",
+          "type": "string"
+        },
+        {
+          "const": "webp",
+          "description": "WebP。",
+          "type": "string"
+        },
+        {
+          "const": "sqlite",
+          "description": "SQLite 数据库。",
+          "type": "string"
+        },
+        {
+          "const": "pe",
+          "description": "Windows PE 可执行文件。",
+          "type": "string"
+        },
+        {
+          "const": "elf",
+          "description": "ELF 可执行文件。",
+          "type": "string"
+        },
+        {
+          "const": "pcap",
+          "description": "pcap 抓包文件。",
+          "type": "string"
+        },
+        {
+          "const": "pcapng",
+          "description": "pcapng 抓包文件。",
+          "type": "string"
+        },
+        {
+          "const": "text",
+          "description": "没有可识别的魔数、内容是文本。",
+          "type": "string"
+        },
+        {
+          "const": "docx",
+          "description": "ZIP 细分：Word 2007+ 文档（`word/document.xml`）。容器种类认出；本版没有解析器，以 `unsupported` 结束，随切片 7 登记。",
+          "type": "string"
+        },
+        {
+          "const": "pptx",
+          "description": "ZIP 细分：PowerPoint 2007+ 演示文稿（`ppt/presentation.xml`）。同上，随切片 7。",
+          "type": "string"
+        },
+        {
+          "const": "odt",
+          "description": "ZIP 细分：ODF 文本文档（`mimetype` 为 `application/vnd.oasis.opendocument.text`）。同上，随切片 7。",
+          "type": "string"
+        },
+        {
+          "const": "odp",
+          "description": "ZIP 细分：ODF 演示文稿。同上，随切片 7。",
+          "type": "string"
+        },
+        {
+          "const": "doc",
+          "description": "OLE 细分：Word 97–2003 文档（`WordDocument` 流；WPS 的 `.wps` 同）。容器种类认出；`unsupported`，随切片 7。",
+          "type": "string"
+        },
+        {
+          "const": "ppt",
+          "description": "OLE 细分：PowerPoint 97–2003 演示文稿（`PowerPoint Document` 流；`.dps` 同）。`unsupported`，随切片 7。",
+          "type": "string"
+        },
+        {
+          "const": "vsd",
+          "description": "OLE 细分：老版 Visio 绘图（`VisioDocument` 流，`.vsd`）。`unsupported`（vsdx 由 `clairmap.visio` 处理，另算 Zip）。",
+          "type": "string"
+        },
+        {
+          "const": "encrypted_office",
+          "description": "OLE 里的 `EncryptedPackage` 流：整体加密的 Office 文档（Office 2007+ 的加密文档都包成 OLE）。容器种类的 `clairmap.identify`\n只识别：`ok` 结束，只有 `metadata` 块（版本、加密方案），质量标记 `encrypted`，不解密、不等口令（D66 第 9 点）。",
+          "type": "string"
+        },
+        {
+          "const": "apk",
+          "description": "ZIP 细分：Android 安装包（`AndroidManifest.xml`）。交给容器种类的 `clairmap.app`（D70；第三波 5c 实现前 `unsupported`）。",
+          "type": "string"
+        },
+        {
+          "const": "aab",
+          "description": "ZIP 细分：Android App Bundle（`base/manifest/AndroidManifest.xml`）。交给 `clairmap.app`。",
+          "type": "string"
+        },
+        {
+          "const": "xapk",
+          "description": "ZIP 细分：拆分安装包（`split_config.*.apk` 或多个 `*.apk` 在根目录）。交给 `clairmap.app`，每个 apk 作为子文件再解析。",
+          "type": "string"
+        },
+        {
+          "const": "ipa",
+          "description": "ZIP 细分：iOS 应用包（`Payload/` 下有 `*.app/`）。交给 `clairmap.app`。",
+          "type": "string"
+        },
+        {
+          "const": "hap",
+          "description": "ZIP 细分：鸿蒙应用包（`module.json` 或 `config.json`）。交给 `clairmap.app`。",
+          "type": "string"
+        },
+        {
+          "const": "wxapkg",
+          "description": "微信小程序包（首字节 `0xBE`、头部第 14 字节 `0xED`）。`text` 种类嗅到后改派给 `container` 种类的 `clairmap.app`（D70 第 6 点）。",
+          "type": "string"
+        },
+        {
+          "const": "kdbx",
+          "description": "KeePass 数据库（魔数 `9A A2 D9 03`）。`text` 种类的 `clairmap.identify` 只识别：`metadata`（版本、加密算法），标记 `encrypted`。",
+          "type": "string"
+        },
+        {
+          "const": "evtx",
+          "description": "Windows 事件日志（魔数 `ElfFile\\0`）。`text` 种类的 `clairmap.evtx` 解析。",
+          "type": "string"
+        },
+        {
+          "const": "jks",
+          "description": "Java 密钥库（JKS 与 JCEKS 同一个魔数 `FE ED FE ED`）。`text` 种类的 `clairmap.keys` 提取元数据，加密的条目标记 `encrypted`。",
+          "type": "string"
+        },
+        {
+          "const": "pgp",
+          "description": "PGP 对象（ASCII 装甲 `-----BEGIN PGP MESSAGE-----` 等，或二进制包标签 1、3、5、6、7、8、18 的第一个包）。\n`text` 种类的 `clairmap.identify` 只识别：加密消息标 `encrypted`，其余只列包类型。",
+          "type": "string"
+        },
+        {
+          "const": "mdb",
+          "description": "Microsoft Access 数据库（魔数 `Standard Jet DB` 或 `Standard ACE DB`）。没有专门解析器：`text` 种类走字符串兜底，\n`format.detected` 写 `mdb`（D66 第 9 点）。",
+          "type": "string"
+        }
+      ]
+    },
+    "QualityFlag": {
+      "description": "解析质量标记（PRS-007）。",
+      "oneOf": [
+        {
+          "const": "no_text_layer",
+          "description": "没有文本层，如扫描件。",
+          "type": "string"
+        },
+        {
+          "const": "possibly_out_of_order",
+          "description": "文本顺序可能有误。",
+          "type": "string"
+        },
+        {
+          "const": "partial_failure",
+          "description": "部分内容解析失败。",
+          "type": "string"
+        },
+        {
+          "const": "unparsed_format",
+          "description": "未识别的格式，内容来自字符串提取。",
+          "type": "string"
+        },
+        {
+          "const": "ocr_applied",
+          "description": "使用了 OCR。",
+          "type": "string"
+        },
+        {
+          "const": "password_required",
+          "description": "文件已加密，需要密码。",
+          "type": "string"
+        },
+        {
+          "const": "truncated",
+          "description": "输出超出限额被截断。",
+          "type": "string"
+        },
+        {
+          "const": "encrypted",
+          "description": "文档（或其中一部分）已加密，本版只识别、不解密（ADR-0036 D66 第 4、9 点）：KeePass 数据库、整体加密的 Office 文档、\nPGP 加密数据、PKCS#12 / JKS 里加密的条目、加密的应用包等。与 [`QualityFlag::PasswordRequired`] 的区别：\n这个不等口令，任务照常 `done`，没有等待用户补口令的意思；有 `password_required` 时不必再标它。",
+          "type": "string"
+        },
+        {
+          "const": "multi_volume",
+          "description": "分卷压缩包（`.z01`、`.7z.001` 等，ADR-0036 D65 第 5 点）：只列出了本卷能列出的成员，其余卷不在库里，\n没有回传子文件。任务照常 `done`。",
+          "type": "string"
+        },
+        {
+          "const": "ocr_skipped",
+          "description": "文档里有图片因 OCR 被关闭或不可用（缺模型、哈希不符）而没有识别（ADR-0037 D77 第 2 点，切片 6 新增）：\n`parse run --ocr-pending` 按它把文档重新入队。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:worker.done:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`done`：worker 的最后一帧（规范第 8.5 节）。",
+  "properties": {
+    "password_index": {
+      "description": "可用的候选口令在 `task.passwords` 里的下标（从 0 起；ADR-0036 D63 第 1 点，切片 5 新增的可选字段）。核心据它给口令本\n里那一条记一次成功（最近一次成功的时间决定列表顺序）。只在 `ok` 与 `password_required` 下出现：`password_required`\n时表示这个口令解开了一部分成员、其余成员等别的口令；`task.passwords` 为空时下标越界，都是协议违规。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "quality": {
+      "description": "质量标记（ir.md 第 8 节）；`stats` 报告有略去时必须含 `truncated`。",
+      "items": {
+        "$ref": "#/$defs/QualityFlag"
+      },
+      "maxItems": 16,
+      "type": "array"
+    },
+    "redirect_to": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MagicFamily"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "`redirect` 时必带：识别出的魔数族。`unsupported` 时可选：容器内细分后认出的族（如 `docx`），核心写进结果行的 `detected`\n（ADR-0036 D60 第 5 点）。其他状态下不带；带了是协议违规。"
+    },
+    "stats": {
+      "$ref": "#/$defs/DoneStats",
+      "default": {
+        "blocks": 0,
+        "children": 0,
+        "external_refs": 0,
+        "omitted_blocks": 0,
+        "omitted_bytes": 0,
+        "omitted_children": 0,
+        "truncated_texts": 0
+      },
+      "description": "计数。"
+    },
+    "status": {
+      "$ref": "#/$defs/DoneStatus",
+      "description": "结束方式。"
+    },
+    "warnings": {
+      "$ref": "#/$defs/DoneWarnings",
+      "default": {
+        "external_refs": 0,
+        "hidden_content": 0,
+        "nul_removed": 0,
+        "truncated": 0
+      },
+      "description": "告警分类计数。"
+    }
+  },
+  "required": [
+    "status"
+  ],
+  "title": "Done",
+  "type": "object"
+}

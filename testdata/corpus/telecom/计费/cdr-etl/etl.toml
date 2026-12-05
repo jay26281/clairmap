@@ -1,0 +1,15 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 5GC CHF 话单拉取入库 ETL，费俊岭 2026-05
+
+[source]
+type = "sftp"
+host = "172.22.20.30"
+user = "cdrpull"
+password = "Cdr#Pull2023"
+path = "/export/chf/"
+
+[target]
+dsn = "oracle://bill_app:Jy#Boss2023@10.131.20.11:1521/BILLDB"
+
+[schedule]
+cron = "30 1 * * *"

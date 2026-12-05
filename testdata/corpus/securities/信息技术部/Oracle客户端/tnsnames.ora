@@ -1,0 +1,42 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 澄观证券交易核心区 Oracle 连接串（主库 + 同城灾备 failover）
+
+JZJYDB =
+  (DESCRIPTION =
+    (ADDRESS_LIST =
+      (ADDRESS = (PROTOCOL = TCP)(HOST = 10.51.10.11)(PORT = 1521))
+      (ADDRESS = (PROTOCOL = TCP)(HOST = 10.51.80.11)(PORT = 1521))
+      (FAILOVER = yes)
+    )
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = jzjydb)
+    )
+  )
+
+RZRQDB =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = 10.51.10.21)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = rzrqdb)
+    )
+  )
+
+QSDB =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = 10.51.10.41)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = qsdb)
+    )
+  )
+
+JZJYHIS =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = jzjyhis-db.chengguan-sec.example)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SID = JZJYHIS)
+    )
+  )

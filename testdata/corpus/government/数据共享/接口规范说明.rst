@@ -1,0 +1,121 @@
+.. 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+
+================================
+政务数据共享交换平台接口签名规范
+================================
+
+版本 2.4（2026-08-14）    编写：欧阳俊（青篁信息）    审阅：宋婧（数据共享科）
+
+1. 文档目的
+-----------
+
+本规范约定委办局前置系统通过政务数据共享交换平台网关调用共享接口时的认证、签名与报文格式。各委办局开发人员在联调前应通读本文，并按第 6 节的清单自检；线上问题请先查第 7 节的错误码表再提工单。
+
+2. 调用方式概述
+---------------
+
+平台网关只接受 HTTPS 请求，请求方法统一为 POST，报文为 UTF-8 编码的 JSON。每个委办局在平台登记后获得一对 appKey 与 appSecret，appKey 标识调用方，appSecret 只用于生成签名，永远不出现在网络上。
+
+.. list-table::
+   :header-rows: 1
+
+   * - 环境
+     - 网关地址
+     - 说明
+   * - 测试
+     - https://api-test.linlan-data.example/gateway/v2/query
+     - 每周五晚更新一次数据，数据为脱敏样例
+   * - 生产
+     - https://api.linlan-data.example/gateway/v2/query
+     - 仅政务外网可达，需先办理接入审批
+
+3. 签名算法
+-----------
+
+签名采用 HMAC-SHA256。待签名字符串由请求时间戳、随机串、请求路径和报文摘要按固定顺序拼接，各部分之间用换行符分隔：
+
+.. code-block:: text
+
+   stringToSign = timestamp + "\n" + nonce + "\n" + path + "\n" + hex(sha256(body))
+   signature    = base64(hmac_sha256(appSecret, stringToSign))
+
+时间戳为毫秒精度的 Unix 时间，与网关时间相差超过 5 分钟的请求会被拒绝；nonce 为 16 位随机字符串，同一 appKey 下 10 分钟内不得重复。
+
+4. 请求头
+---------
+
+.. list-table::
+   :header-rows: 1
+
+   * - 请求头
+     - 必填
+     - 含义
+   * - X-App-Key
+     - 是
+     - 调用方 appKey
+   * - X-Timestamp
+     - 是
+     - 毫秒时间戳
+   * - X-Nonce
+     - 是
+     - 随机串，16 位
+   * - X-Signature
+     - 是
+     - 第 3 节计算出的签名
+   * - X-Trace-Id
+     - 否
+     - 调用方自行生成的链路号，便于对账
+
+5. 联调示例
+-----------
+
+下面是测试环境上查询某接口目录项的完整示例，使用的是为联调开通的测试 appKey，生产环境的密钥不会写在文档里：
+
+.. code-block:: bash
+
+   curl -X POST 'https://api-test.linlan-data.example/gateway/v2/query' \
+     -H 'Content-Type: application/json' \
+     -H 'X-App-Key: LLGXTESTA6855AB8BB9E' \
+     -H 'X-Timestamp: 1787212345678' \
+     -H 'X-Nonce: 7f3c91d20b6a45e8' \
+     -H 'X-Signature: <按第 3 节计算>' \
+     -d '{"catalogCode":"LLGX-ZRZYJ-010","pageNo":1,"pageSize":20}'
+
+测试环境的 appSecret 为 ``wkZfDsBMq3Vh7NzK9pXw2RtY6cJ5eL8s``，联调时可直接使用；联调结束后由数据共享科回收。
+
+6. 自检清单
+-----------
+
+1. 系统时钟是否已与政务外网 NTP 同步；
+2. 签名是否使用 UTF-8 编码的原始报文，而不是格式化后的报文；
+3. 是否对 429 响应做了退避重试，退避间隔不低于 2 秒；
+4. 日志中是否避免了打印 appSecret 与完整签名。
+
+7. 常见错误码
+-------------
+
+.. list-table::
+   :header-rows: 1
+
+   * - 错误码
+     - 含义
+     - 处理建议
+   * - A1001
+     - 签名不匹配
+     - 核对待签名字符串的拼接顺序与换行符
+   * - A1004
+     - 时间戳过期
+     - 校准调用方服务器时间
+   * - A2003
+     - 接口未授权
+     - 联系数据共享科核查授权范围
+   * - B3001
+     - 数据源超时
+     - 稍后重试，持续出现请提交工单
+
+8. 变更记录
+-----------
+
+- 2.4：增加 X-Trace-Id 请求头；时间戳窗口由 10 分钟收紧到 5 分钟；
+- 2.3：错误码表增加 B3001；
+- 2.2：生产网关域名迁移到 api.linlan-data.example。

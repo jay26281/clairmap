@@ -1,0 +1,1898 @@
+{
+  "$defs": {
+    "AttemptResult": {
+      "description": "一次尝试的结果（`job_attempt.result`，规范第 13 节）。",
+      "oneOf": [
+        {
+          "const": "done",
+          "description": "成功。",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "失败（原因见 [`Reason`]）。",
+          "type": "string"
+        },
+        {
+          "const": "unsupported",
+          "description": "没有可用的解析器。",
+          "type": "string"
+        },
+        {
+          "const": "blocked",
+          "description": "需要外部条件（如加密文件的口令）。",
+          "type": "string"
+        },
+        {
+          "const": "interrupted",
+          "description": "被中断（启动恢复、运行中止）。",
+          "type": "string"
+        },
+        {
+          "const": "redirected",
+          "description": "被改派（不算一次尝试）。",
+          "type": "string"
+        }
+      ]
+    },
+    "BlockKind": {
+      "description": "块类型。来自 worker 与插件，属于不可信数据：各变体都拒绝未知字段（SBX-006）。",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "段落。",
+          "properties": {
+            "type": {
+              "const": "paragraph",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "标题。",
+          "properties": {
+            "level": {
+              "description": "标题级别，从 1 开始。",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "heading",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "level"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "列表项。",
+          "properties": {
+            "level": {
+              "description": "嵌套层级，从 0 开始。",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "list_item",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "level"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "表格容器，文本在单元格子块中。",
+          "properties": {
+            "columns": {
+              "description": "列数。",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows": {
+              "description": "行数。",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "table",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "rows",
+            "columns"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "表格单元格。",
+          "properties": {
+            "col_span": {
+              "description": "跨列数。",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "column": {
+              "description": "列号，从 0 开始。",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "row": {
+              "description": "行号，从 0 开始。",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "row_span": {
+              "description": "跨行数。",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "table_cell",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "row",
+            "column",
+            "row_span",
+            "col_span"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "代码。",
+          "properties": {
+            "language": {
+              "description": "语言。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "code",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "配置项，`text` 为值。",
+          "properties": {
+            "key": {
+              "description": "完整键路径，如 `spring.datasource.password`。",
+              "type": "string"
+            },
+            "type": {
+              "const": "key_value",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "图片占位，OCR 结果作为其子块（`text_line`，`origin = ocr`）。多帧 GIF、多页 TIFF 每帧 / 每页一块（`locator.page`）。",
+          "properties": {
+            "child_sha256": {
+              "description": "这张图作为子文件回传时，子文件内容的 SHA-256（64 位小写十六进制）：父文档里的占位块经它找到子文档\n（ADR-0037 D78 第 2 点，切片 6 新增）。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "height": {
+              "description": "高度（像素）。",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "ocr": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OcrState"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "这张图的 OCR 做了没有、为什么没做（ADR-0037 D76 第 1 点，切片 6 新增）。没有经过 OCR 流程的图片块（如容器解析器\n产出的占位块）省略。"
+            },
+            "ocr_profile": {
+              "description": "OCR 配置标识（模型与参数的版本，如 `ppocrv6s-1`；ADR-0037 D73 第 4 点）。只在 `ocr = done` 时有。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "image",
+              "type": "string"
+            },
+            "width": {
+              "description": "宽度（像素）。",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "一行文字：OCR 行或日志行。",
+          "properties": {
+            "type": {
+              "const": "text_line",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "批注。",
+          "properties": {
+            "author": {
+              "description": "批注作者。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "comment",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "修订。",
+          "properties": {
+            "author": {
+              "description": "修订作者。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "change": {
+              "$ref": "#/$defs/RevisionChange",
+              "description": "修订类型。"
+            },
+            "type": {
+              "const": "revision",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "change"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "演讲者备注。",
+          "properties": {
+            "type": {
+              "const": "notes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "文档属性，`text` 为属性值。",
+          "properties": {
+            "name": {
+              "description": "属性名，如 `author`、`company`、`last_modified_by`。",
+              "type": "string"
+            },
+            "type": {
+              "const": "metadata",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "容器的一个条目（压缩包成员、邮件附件、嵌入对象；ADR-0036 D61 第 5 点，切片 5 新增）。`text` 是成员路径或附件名\n（解码后的展示形式，untrusted），`locator.member` 同值；按条目在容器里的顺序排列，与 `children` 里回传了内容的\n子文件按名字对应。目录、符号链接、被跳过与被截断的条目也各有一块（成员名本身就是线索），所以 `member` 块数通常多于\n`children` 的个数。除 `entry` 外的属性都是可选的：容器没有记录时省略。",
+          "properties": {
+            "encrypted": {
+              "description": "条目是否加密；容器看不出来时省略。为 `true` 的条目没有回传内容时，容器整体以 `password_required` 结束。",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "entry": {
+              "$ref": "#/$defs/MemberEntry",
+              "description": "条目种类。"
+            },
+            "modified": {
+              "description": "修改时间（Unix 时间，毫秒；负数表示 1970 年之前）。容器里记录的值，不可信，只作展示。",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "packed_size": {
+              "description": "在容器里占用的字节数（压缩后的大小；未压缩的格式等于 `size` 或省略）。",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "size": {
+              "description": "解压后的字节数（容器声明的值，untrusted；流式格式可能没有）。",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "member",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "entry"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "图片里解出的二维码（ADR-0037 D76 第 3 点，切片 6 新增；PRS-014）：`text` 是解码出的内容（untrusted，原样），\n`locator.bbox` 是码在图上的位置（`px`），`parent` 是所在的 `image` 块。",
+          "properties": {
+            "type": {
+              "const": "qr_code",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ChainAttempt": {
+      "description": "处理链里的一次尝试（来自 `job_attempt`，只有枚举与有界整数）。",
+      "properties": {
+        "duration_ms": {
+          "description": "耗时（毫秒）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ended_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "generation": {
+          "description": "代次。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "missing": {
+          "description": "缺失项。",
+          "items": {
+            "$ref": "#/$defs/Missing"
+          },
+          "type": "array"
+        },
+        "ordinal": {
+          "description": "第几次尝试（从 1 起）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "parser_id": {
+          "description": "解析器 ID 与版本（成功时才有）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parser_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Reason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "原因。"
+        },
+        "result": {
+          "$ref": "#/$defs/AttemptResult",
+          "description": "结果。"
+        },
+        "sandbox_level": {
+          "description": "实际沙箱等级。",
+          "examples": [
+            "L0",
+            "L1",
+            "L2",
+            "L3"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_at": {
+          "description": "开始与结束时间（RFC 3339，UTC）；未结束时没有 `ended_at`。",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "任务 ID。",
+          "type": "string"
+        },
+        "worker_kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkerKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "worker 种类。"
+        }
+      },
+      "required": [
+        "task_id",
+        "generation",
+        "ordinal",
+        "result",
+        "started_at"
+      ],
+      "type": "object"
+    },
+    "ContentBlock": {
+      "description": "内容页里的一块。不实现 `Debug`（文本是资料内容）。",
+      "properties": {
+        "hidden": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HiddenReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "隐藏原因。"
+        },
+        "id": {
+          "description": "块 ID。",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/BlockKind",
+          "description": "类型与属性（`key_value` 的 `key`、`code` 的 `language`、表格的行列数等都是 untrusted）。"
+        },
+        "locator": {
+          "$ref": "#/$defs/LocatorText",
+          "description": "定位。"
+        },
+        "origin": {
+          "$ref": "#/$defs/TextOrigin",
+          "description": "文本来源（`strings` 的块渲染时要标注）。"
+        },
+        "parent": {
+          "description": "父块 ID（表格的单元格）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "文本（untrusted：资料内容）。",
+          "type": "string",
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "text",
+        "locator",
+        "origin"
+      ],
+      "type": "object"
+    },
+    "ContentPage": {
+      "description": "`doc show --content` 的一页内容块（按 IR，PRV-001）。渲染由适配层做（经 `safe_display`，PRV-002）；\n这里给的是渲染所需的最小数据：块类型、文本、定位、隐藏与来源标注。\n\n刻意不实现 `Debug`：块文本是资料内容（LOG-004）。`DocumentDetail` 因此也不再实现 `Debug`。",
+      "properties": {
+        "blocks": {
+          "description": "块，按到达顺序。",
+          "items": {
+            "$ref": "#/$defs/ContentBlock"
+          },
+          "type": "array"
+        },
+        "generation": {
+          "description": "代次。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "page": {
+          "$ref": "#/$defs/PageInfo",
+          "description": "分页信息（按块）。"
+        }
+      },
+      "required": [
+        "generation",
+        "blocks",
+        "page"
+      ],
+      "type": "object"
+    },
+    "DocDetailChain": {
+      "description": "处理链（LOG-005）的一项：一次尝试。",
+      "properties": {
+        "attempts": {
+          "description": "各代次的尝试，按时间顺序。",
+          "items": {
+            "$ref": "#/$defs/ChainAttempt"
+          },
+          "type": "array"
+        },
+        "imported_at": {
+          "description": "导入条目的完成时间（RFC 3339，UTC）；首次出处的 `imported_at`。随手记也有。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "imported_at",
+        "attempts"
+      ],
+      "type": "object"
+    },
+    "DocDetailParse": {
+      "description": "`doc show` 的解析摘要：最新一代（或指定代次）的结果行。",
+      "properties": {
+        "blocks": {
+          "description": "落库的块数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "declared_extension": {
+          "description": "声明的扩展名（untrusted）。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "detected": {
+          "description": "识别出的格式（untrusted：来自资料的识别结果，如 `text`、`json`、`pdf`、`unknown`；显示前须转义）。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "encoding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextEncoding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "文本类文档的编码。"
+        },
+        "extension_mismatch": {
+          "description": "扩展名与识别结果不符（PRS-002）。",
+          "type": "boolean"
+        },
+        "failure_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Reason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "最近一次失败的原因（任务状态为 `failed` 时）。"
+        },
+        "generation": {
+          "description": "代次。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "members": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemberCounts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "容器的条目（ADR-0036 D61 第 7 点，切片 5 新增）：只有容器类种类的结果行有。"
+        },
+        "omitted_blocks": {
+          "description": "因限额略去的块数与字节数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "omitted_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "parser_id": {
+          "description": "解析器 ID 与版本；`unsupported` 为空。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parser_version": {
+          "description": "解析器版本。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "quality": {
+          "description": "质量标记。",
+          "items": {
+            "$ref": "#/$defs/QualityFlag"
+          },
+          "type": "array"
+        },
+        "state": {
+          "description": "结果状态：`current`、`superseded`、`unsupported`。",
+          "examples": [
+            "current",
+            "superseded",
+            "unsupported"
+          ],
+          "type": "string"
+        },
+        "task_id": {
+          "description": "对应的任务 ID。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task_state": {
+          "description": "最新一代的任务状态（`doc list` 的 `parse_status` 据它算）：结果行是 `current` 时为 `done`。",
+          "examples": [
+            "queued",
+            "running",
+            "done",
+            "failed",
+            "unsupported",
+            "blocked",
+            "held"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "generation",
+        "state",
+        "blocks",
+        "omitted_blocks",
+        "omitted_bytes",
+        "task_state"
+      ],
+      "type": "object"
+    },
+    "DocumentHints": {
+      "additionalProperties": false,
+      "description": "`doc show` 的提示（ADR-0036 D62 第 3 点、D63 第 5 点）。没有可提示的整个对象不出现，为 0 的项也不出现。\n字段名里没有 password：`DocumentDetail` 的字段名受 `sec_006_*` 测试约束。",
+      "properties": {
+        "awaiting_credentials": {
+          "description": "等待口令：本文档自己的任务在等口令时是 1；本文档是容器时是它展开出的子文件里在等口令的任务数。\n补上口令（`clairmap password add`）后这些任务以新代次重试。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "held_tasks": {
+          "description": "已暂缓：本文档所在的树里被暂缓（`held`）的任务数，含本文档自己的。`clairmap parse run --resume-held [<文档>]` 接着处理。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "DocumentLocation": {
+      "description": "`doc show` 的“所在位置”（ADR-0036 D61 第 7 点）：从磁盘上的文件到本文档的容器链。\n\n展示写成 `外层.zip › a/内层.rar › b/c.txt`：`containers` 从外到内，最后一项之后是本文档自己的 `member_name`。\n至多 8 层，与容器层数的上限一致（sandbox.md 第 10 节）。同一个内容出现在多处时（同一个压缩包导入两次、或同一个成员\n出现在两个压缩包里）取最早一条成员出处，其余的处数记在 `other_occurrences`。",
+      "properties": {
+        "containers": {
+          "description": "容器链，从外到内，1–8 项：第一项是磁盘上的文件，最后一项是本文档的直接容器。",
+          "items": {
+            "$ref": "#/$defs/LocationStep"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array"
+        },
+        "member_name": {
+          "description": "本文档在直接容器里的名字（成员路径或流名，untrusted：来自资料，显示前须转义）；只给展示形式。",
+          "type": "string"
+        },
+        "other_occurrences": {
+          "description": "同一内容还出现在别的位置的处数（不含这里显示的一处）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "containers",
+        "member_name",
+        "other_occurrences"
+      ],
+      "type": "object"
+    },
+    "DocumentSummary": {
+      "description": "文档的摘要（`doc list`、`doc show`）。文档是内容级的：同一内容只有一个文档，每次导入是它的一条出处。",
+      "properties": {
+        "created_at": {
+          "description": "首次入库时间（RFC 3339，UTC）。",
+          "type": "string"
+        },
+        "document_id": {
+          "description": "文档 ID（`doc_` 加 32 位十六进制，由内容派生，共享项目密钥的两端一致）。",
+          "type": "string"
+        },
+        "first_batch_id": {
+          "description": "首次出现的批次。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "first_file_name": {
+          "description": "首次出现时的文件名（untrusted）；首次是随手记时为空。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "first_method": {
+          "description": "首次出现的导入方式。",
+          "examples": [
+            "file",
+            "folder",
+            "note",
+            "member",
+            "stream"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "first_source": {
+          "description": "首次出现时的来源（untrusted）：用户填写的来源；没有填而首次出处有下载地址（Zone.Identifier 的 `HostUrl`）时取下载地址，\n并把 `first_source_auto` 置为 `true`（与 `ProvenanceEntry.source` 同一规则）；自动取得的来源同样可能含令牌，按敏感值对待。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "first_source_auto": {
+          "description": "`first_source` 是自动取得的（来自下载地址），不是用户填写的；用户填了来源或没有来源时为 `false`（不输出）。",
+          "type": "boolean"
+        },
+        "parse_status": {
+          "description": "解析状态（ADR-0035 D55 第 6 点，派生）：`pending`（没有结果，或最新一代在排队 / 运行）、`parsed`、`failed`、`unsupported`、\n`blocked`、`held`（最新一代被暂缓，等 `parse run --resume-held`，切片 5 新增）。本项目从没解析过（没有任务）时为空。",
+          "examples": [
+            "pending",
+            "parsed",
+            "failed",
+            "unsupported",
+            "blocked",
+            "held"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provenance_count": {
+          "description": "出处条数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sha256": {
+          "description": "明文 SHA-256（64 位小写十六进制）；只存在加密库里。",
+          "type": "string"
+        },
+        "size": {
+          "description": "明文大小（字节）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "document_id",
+        "sha256",
+        "size",
+        "created_at",
+        "provenance_count"
+      ],
+      "type": "object"
+    },
+    "HiddenReason": {
+      "description": "隐藏原因（PRS-004）。",
+      "oneOf": [
+        {
+          "const": "sheet",
+          "description": "隐藏的工作表。",
+          "type": "string"
+        },
+        {
+          "const": "very_hidden_sheet",
+          "description": "深度隐藏的工作表（界面中无法取消隐藏）。",
+          "type": "string"
+        },
+        {
+          "const": "row",
+          "description": "隐藏行。",
+          "type": "string"
+        },
+        {
+          "const": "column",
+          "description": "隐藏列。",
+          "type": "string"
+        },
+        {
+          "const": "slide",
+          "description": "隐藏的幻灯片。",
+          "type": "string"
+        },
+        {
+          "const": "text",
+          "description": "隐藏文字（如 Word 隐藏格式、白色或极小字号）。",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "其他。",
+          "type": "string"
+        }
+      ]
+    },
+    "LocationStep": {
+      "description": "容器链上的一层。",
+      "properties": {
+        "document_id": {
+          "description": "这一层容器的文档 ID（`doc_` 加 32 位十六进制）。",
+          "type": "string"
+        },
+        "method": {
+          "description": "这一层自己是怎么进库的：第一层是 `file`、`folder` 或 `note`；更内层是 `member` 或 `stream`（[`codes::method`]）。",
+          "examples": [
+            "file",
+            "folder",
+            "note",
+            "member",
+            "stream"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "description": "名称（untrusted：来自资料，显示前须转义）：第一层是磁盘上的文件名（取自它最早一条出处），其余是这一层在它上一层里的成员路径。",
+          "type": "string",
+          "x-untrusted": true
+        },
+        "relation": {
+          "description": "更内层与它上一层的关系（[`codes::relation`]）；第一层没有。",
+          "examples": [
+            "archive_member",
+            "attachment",
+            "embedded_object",
+            "embedded_image",
+            "stream"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "document_id",
+        "name",
+        "method"
+      ],
+      "type": "object"
+    },
+    "LocatorText": {
+      "additionalProperties": false,
+      "description": "定位的文本形态：数字与字符串原样给出，渲染层把它们写成 `L12-18`、`B3:C4`、`第 3 页` 等。",
+      "properties": {
+        "bbox": {
+          "description": "坐标框，取整：`[x, y, 宽, 高]`，单位同 IR 的 `locator.bbox`（图片是像素）。切片 6 新增：二维码块渲染成\n`位置 (x, y) 宽×高`；OCR 行也带，但文本渲染里不写（太琐碎）。",
+          "items": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "cell": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line_end": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "line_start": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "member": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "page": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "record": {
+          "description": "记录号（evtx 的事件记录号；ADR-0036 D66 第 7 点，切片 5 新增），渲染成 `记录 42`。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sheet": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slide": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source_span": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Span"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "MemberCounts": {
+      "additionalProperties": false,
+      "description": "容器文档的条目计数（[`DocDetailParse::members`]）。",
+      "properties": {
+        "listed": {
+          "description": "IR 里列出的条目数（`member` 块数）：文件、目录、链接与其他都算，含被跳过与被截断的。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "published": {
+          "description": "已展开成文档的子文件数：以本文档为 `parent_document_id`、关系不是 `stream` 的出处所对应的文档（去重）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "listed",
+        "published"
+      ],
+      "type": "object"
+    },
+    "MemberEntry": {
+      "description": "容器条目的种类（[`BlockKind::Member`] 的 `entry`）。与导入条目的 `file` / `dir` / `link` 同名同义，多一种“其他”\n（设备、FIFO 等不常见的条目，以及格式里归不了类的项）。",
+      "oneOf": [
+        {
+          "const": "file",
+          "description": "普通文件。",
+          "type": "string"
+        },
+        {
+          "const": "dir",
+          "description": "目录。",
+          "type": "string"
+        },
+        {
+          "const": "link",
+          "description": "符号链接、硬链接等名称代理：只列名，不跟随、不回传内容（链接目标在 `text` 里）。",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "其他。",
+          "type": "string"
+        }
+      ]
+    },
+    "Missing": {
+      "description": "缺失项代号（规范第 5.2 节的 `missing`）：必备能力、F 的档位、第 3.7 节的加固项（含只记录的项）。\n\n声明顺序就是 `missing` 列表的排列顺序（必备能力 → F → Windows 加固项 → Linux 只记录的项）。",
+      "oneOf": [
+        {
+          "const": "w",
+          "description": "必备：写。",
+          "type": "string"
+        },
+        {
+          "const": "n",
+          "description": "必备：网络。",
+          "type": "string"
+        },
+        {
+          "const": "p",
+          "description": "必备：进程。",
+          "type": "string"
+        },
+        {
+          "const": "k",
+          "description": "必备：回收。",
+          "type": "string"
+        },
+        {
+          "const": "d",
+          "description": "必备：转储。",
+          "type": "string"
+        },
+        {
+          "const": "h",
+          "description": "必备：启动卫生。",
+          "type": "string"
+        },
+        {
+          "const": "s",
+          "description": "必备：无共享可写状态。",
+          "type": "string"
+        },
+        {
+          "const": "r",
+          "description": "必备：资源。",
+          "type": "string"
+        },
+        {
+          "const": "f_read_wide",
+          "description": "F 只到“宽”。",
+          "type": "string"
+        },
+        {
+          "const": "f_lock_only",
+          "description": "F 只到“仅锁死”（Linux L1）。",
+          "type": "string"
+        },
+        {
+          "const": "f_none",
+          "description": "F 无。",
+          "type": "string"
+        },
+        {
+          "const": "win32k",
+          "description": "Windows 加固项：禁用 win32k 系统调用。",
+          "type": "string"
+        },
+        {
+          "const": "dynamic_code",
+          "description": "Windows 加固项：禁止动态代码。",
+          "type": "string"
+        },
+        {
+          "const": "strict_handle",
+          "description": "Windows 加固项：严格句柄检查。",
+          "type": "string"
+        },
+        {
+          "const": "extension_point",
+          "description": "Windows 加固项：禁扩展点。",
+          "type": "string"
+        },
+        {
+          "const": "font",
+          "description": "Windows 加固项：禁非系统字体。",
+          "type": "string"
+        },
+        {
+          "const": "image_remote",
+          "description": "Windows 加固项：禁远程映像。",
+          "type": "string"
+        },
+        {
+          "const": "image_low_il",
+          "description": "Windows 加固项：禁低完整性映像。",
+          "type": "string"
+        },
+        {
+          "const": "aslr",
+          "description": "Windows 加固项：强制 ASLR（含自底向上、高熵）。",
+          "type": "string"
+        },
+        {
+          "const": "heap_terminate",
+          "description": "Windows 加固项：堆损坏即终止。",
+          "type": "string"
+        },
+        {
+          "const": "cfg",
+          "description": "Windows 加固项：CFG。",
+          "type": "string"
+        },
+        {
+          "const": "cet",
+          "description": "Windows 加固项：CET 影子栈（系统或 CPU 不支持时不算缺失）。",
+          "type": "string"
+        },
+        {
+          "const": "proc_dacl",
+          "description": "Windows 加固项：进程与主线程对象只给 SYSTEM 的权限。",
+          "type": "string"
+        },
+        {
+          "const": "job_die",
+          "description": "Windows 加固项：作业“未处理异常即终止”。",
+          "type": "string"
+        },
+        {
+          "const": "error_mode",
+          "description": "Windows 加固项：继承核心的错误模式。",
+          "type": "string"
+        },
+        {
+          "const": "cgroup",
+          "description": "Linux 只记录：cgroup 内存限额。",
+          "type": "string"
+        },
+        {
+          "const": "pidfd",
+          "description": "Linux 只记录：pidfd。",
+          "type": "string"
+        },
+        {
+          "const": "landlock_net",
+          "description": "Linux 只记录：Landlock 网络规则（ABI 4 起；不计入 N）。",
+          "type": "string"
+        },
+        {
+          "const": "landlock_scope",
+          "description": "Linux 只记录：Landlock 作用域限制（ABI 6 起）。",
+          "type": "string"
+        }
+      ]
+    },
+    "ObjectInfo": {
+      "description": "文档的加密对象信息（本机事实，不同步）。",
+      "properties": {
+        "key_id": {
+          "description": "加密对象所用密钥的 ID（十六进制），用于密钥轮换对账；不是密钥。",
+          "type": "string"
+        },
+        "stored_size": {
+          "description": "加密后的对象大小（字节）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "stored_size",
+        "key_id"
+      ],
+      "type": "object"
+    },
+    "OcrState": {
+      "description": "图片块的 OCR 状态（[`BlockKind::Image`] 的 `ocr`，ADR-0037 D75、D76）。",
+      "oneOf": [
+        {
+          "const": "done",
+          "description": "已识别（识别出零行也是这个）。",
+          "type": "string"
+        },
+        {
+          "const": "skipped_small",
+          "description": "小图标，不做 OCR（短边小于 24 像素或面积小于 4,096 像素，D75 第 2 点）。",
+          "type": "string"
+        },
+        {
+          "const": "skipped_disabled",
+          "description": "OCR 被关闭（`ocr.enabled = false` 或 `--no-ocr`，D77 第 2 点）；之后可用 `parse run --ocr-pending` 补做。",
+          "type": "string"
+        },
+        {
+          "const": "skipped_budget",
+          "description": "时间预算用完，没来得及识别（D75 第 3 点）。",
+          "type": "string"
+        },
+        {
+          "const": "skipped_unavailable",
+          "description": "OCR 组件不可用（运行时目录里没有模型文件，或哈希不符；`doctor` 报出）。",
+          "type": "string"
+        }
+      ]
+    },
+    "PageInfo": {
+      "description": "分页信息。",
+      "properties": {
+        "limit": {
+          "description": "本页最多的条数（`import` 里是每种状态的上限）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "跳过的条数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "符合条件的总条数（含没有列出的）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "offset",
+        "limit",
+        "total"
+      ],
+      "type": "object"
+    },
+    "ProvenanceEntry": {
+      "description": "一条出处：这个内容在哪一次、从哪里、以什么名字进来的（ING-006、007、008）。",
+      "properties": {
+        "appended_duplicate": {
+          "description": "这条出处是内容重复时追加的（不是该文档的首次出现）。",
+          "type": "boolean"
+        },
+        "batch_id": {
+          "description": "所属批次。",
+          "type": "string"
+        },
+        "client_id": {
+          "description": "导入这条出处的客户端 ID（PLT-006）。",
+          "type": "string"
+        },
+        "file_created_at": {
+          "description": "源文件的创建时间（RFC 3339，UTC）；取不到时为空。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file_modified_at": {
+          "description": "源文件的修改时间（RFC 3339，UTC）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file_name": {
+          "description": "文件名（untrusted）；随手记没有。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "imported_at": {
+          "description": "导入时间（RFC 3339，UTC）。",
+          "type": "string"
+        },
+        "method": {
+          "description": "导入方式。",
+          "examples": [
+            "file",
+            "folder",
+            "note",
+            "member",
+            "stream"
+          ],
+          "type": "string"
+        },
+        "origin_url": {
+          "description": "下载地址（untrusted，Windows 的 Zone.Identifier `HostUrl`）。常带签名参数，按可能含令牌的敏感值对待：\n只存在加密库与命令结果里，不进审计与日志，不渲染成可点击的链接，不得访问；导入时已限长（2048 个字符）并剔除控制、\n双向控制与零宽字符。数据流缺失或格式异常（整体忽略）时没有（D31，ADR-0032）。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "parent_document_id": {
+          "description": "所在容器的文档（`method` 为 `member` 或 `stream` 时有；ADR-0036 D61 第 2 点、D67 第 1 点）：展开出来的子文件是容器文档的\n`parent_document_id`，备用数据流是宿主文件的文档。从它再用它自己的出处往上回溯，能一直回溯到磁盘上的文件（`doc show` 的“所在位置”）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "原路径，展示形式（untrusted）；随手记没有。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "path_lossy": {
+          "description": "原路径不是合法 Unicode，展示形式有损。",
+          "type": "boolean"
+        },
+        "path_raw_b64": {
+          "description": "有损路径的原始字节（Base64；Unix 是文件系统字节，Windows 是 WTF-8），untrusted。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "provenance_id": {
+          "description": "出处 ID（`prv_` 加 32 位十六进制；批内由源路径确定，续导幂等）。",
+          "type": "string"
+        },
+        "referrer_url": {
+          "description": "引用页地址（untrusted，Zone.Identifier `ReferrerUrl`），限长、清洗与敏感值处理同 `origin_url`。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "rel_path": {
+          "description": "相对导入根的路径（untrusted）；根本身是文件时为空。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "relation": {
+          "description": "与容器的关系（`method` 为 `member` 或 `stream` 时有）：[`codes::relation`] 的取值，`stream` 出处恒为 `stream`。",
+          "examples": [
+            "archive_member",
+            "attachment",
+            "embedded_object",
+            "embedded_image",
+            "stream"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "导入时读到的大小（字节）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "来源说明（untrusted）：用户填写的来源；没有时取 `origin_url`（Zone.Identifier 的 `HostUrl`）并把 `source_auto` 置为 `true`（ING-008）。\n库里的来源仍是空值，这里只是展示时的取值；`origin_url` 可能含令牌，所以自动取得的来源同样按敏感值对待。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "source_auto": {
+          "description": "`source` 是自动取得的（来自 Zone.Identifier 的 `HostUrl`），不是用户填写的；用户填了来源时恒为 `false`。",
+          "type": "boolean"
+        },
+        "zone_id": {
+          "description": "安全区域（Zone.Identifier `ZoneId`，非负整数）：0 本机、1 本地内网、2 受信任站点、3 互联网、4 受限站点；其余值含义不明，原样给出。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "zone_raw_b64": {
+          "description": "Zone.Identifier 备用数据流的原始字节（Base64，至多 4096 字节，untrusted），原样保存作为证据，即使解析整体忽略（格式异常）\n也在。内容由任何程序都能写，可能含带令牌的 URL，按敏感值对待；`zone_id`、`origin_url`、`referrer_url` 由它解析而来。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "provenance_id",
+        "batch_id",
+        "method",
+        "client_id",
+        "imported_at"
+      ],
+      "type": "object"
+    },
+    "QualityFlag": {
+      "description": "解析质量标记（PRS-007）。",
+      "oneOf": [
+        {
+          "const": "no_text_layer",
+          "description": "没有文本层，如扫描件。",
+          "type": "string"
+        },
+        {
+          "const": "possibly_out_of_order",
+          "description": "文本顺序可能有误。",
+          "type": "string"
+        },
+        {
+          "const": "partial_failure",
+          "description": "部分内容解析失败。",
+          "type": "string"
+        },
+        {
+          "const": "unparsed_format",
+          "description": "未识别的格式，内容来自字符串提取。",
+          "type": "string"
+        },
+        {
+          "const": "ocr_applied",
+          "description": "使用了 OCR。",
+          "type": "string"
+        },
+        {
+          "const": "password_required",
+          "description": "文件已加密，需要密码。",
+          "type": "string"
+        },
+        {
+          "const": "truncated",
+          "description": "输出超出限额被截断。",
+          "type": "string"
+        },
+        {
+          "const": "encrypted",
+          "description": "文档（或其中一部分）已加密，本版只识别、不解密（ADR-0036 D66 第 4、9 点）：KeePass 数据库、整体加密的 Office 文档、\nPGP 加密数据、PKCS#12 / JKS 里加密的条目、加密的应用包等。与 [`QualityFlag::PasswordRequired`] 的区别：\n这个不等口令，任务照常 `done`，没有等待用户补口令的意思；有 `password_required` 时不必再标它。",
+          "type": "string"
+        },
+        {
+          "const": "multi_volume",
+          "description": "分卷压缩包（`.z01`、`.7z.001` 等，ADR-0036 D65 第 5 点）：只列出了本卷能列出的成员，其余卷不在库里，\n没有回传子文件。任务照常 `done`。",
+          "type": "string"
+        },
+        {
+          "const": "ocr_skipped",
+          "description": "文档里有图片因 OCR 被关闭或不可用（缺模型、哈希不符）而没有识别（ADR-0037 D77 第 2 点，切片 6 新增）：\n`parse run --ocr-pending` 按它把文档重新入队。",
+          "type": "string"
+        }
+      ]
+    },
+    "Reason": {
+      "description": "失败原因（规范第 8.9、12.5 节）：尝试记录的 `reason`、`job_task.error_class`、审计 detail 的计数键共用。",
+      "oneOf": [
+        {
+          "const": "crashed",
+          "description": "进程异常退出、被信号终止、以 `panic` 保留码退出（可重试）。",
+          "type": "string"
+        },
+        {
+          "const": "internal",
+          "description": "核心自身的错误（可重试）。",
+          "type": "string"
+        },
+        {
+          "const": "locked",
+          "description": "对象文件被别的程序占用（Windows；可重试）。",
+          "type": "string"
+        },
+        {
+          "const": "insufficient_space",
+          "description": "写暂存区或提交结果时磁盘空间不足（可重试）。",
+          "type": "string"
+        },
+        {
+          "const": "timeout",
+          "description": "墙钟或 CPU 超限。",
+          "type": "string"
+        },
+        {
+          "const": "memory_limit",
+          "description": "内存超限（作业通知、以 `alloc_failed` 保留码退出等，规范第 6.4 节）。",
+          "type": "string"
+        },
+        {
+          "const": "output_limit",
+          "description": "累计输出超过 `max_output`。",
+          "type": "string"
+        },
+        {
+          "const": "protocol_violation",
+          "description": "协议违规。",
+          "type": "string"
+        },
+        {
+          "const": "schema_invalid",
+          "description": "IR 不合 Schema 或内容限额。",
+          "type": "string"
+        },
+        {
+          "const": "archive_limit",
+          "description": "子文件超过预算或层数，或 worker 以 `done.status = archive_limit` 报告了炸弹特征（ADR-0036 D62 第 2 点）。",
+          "type": "string"
+        },
+        {
+          "const": "sandbox_violation",
+          "description": "Linux 上因 seccomp 被终止（SIGSYS）。",
+          "type": "string"
+        },
+        {
+          "const": "parse_error",
+          "description": "`done.status = failed`。",
+          "type": "string"
+        },
+        {
+          "const": "integrity",
+          "description": "读对象认证失败、对象缺失。",
+          "type": "string"
+        },
+        {
+          "const": "sandbox_unavailable",
+          "description": "运行级：外部读回不一致、实际等级低于最低等级、自检进程失败、网络自检失败（不算尝试）。",
+          "type": "string"
+        },
+        {
+          "const": "location_unprotected",
+          "description": "运行级：产品自己的位置在沙箱挡不住的卷上（不算尝试）。",
+          "type": "string"
+        },
+        {
+          "const": "worker_unavailable",
+          "description": "运行级：`hello` 超时、不合 Schema、版本或种类不符，或以其他自检退出码退出（不算尝试）。",
+          "type": "string"
+        },
+        {
+          "const": "interrupted",
+          "description": "尝试被中断（启动恢复、运行中止）。",
+          "type": "string"
+        }
+      ]
+    },
+    "RevisionChange": {
+      "description": "修订类型。",
+      "oneOf": [
+        {
+          "const": "inserted",
+          "description": "插入。",
+          "type": "string"
+        },
+        {
+          "const": "deleted",
+          "description": "删除。",
+          "type": "string"
+        }
+      ]
+    },
+    "Span": {
+      "additionalProperties": false,
+      "description": "块文本内的区间：UTF-8 字节偏移，左闭右开（见 docs/specs/ir.md 第 6 节）。\n会出现在 worker 与插件的输出里，拒绝未知字段（SBX-006）。",
+      "properties": {
+        "end": {
+          "description": "结束字节偏移（不含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "起始字节偏移（含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "TestKind": {
+      "description": "测试种类的标识：test_ 开头，只存在于测试构建里；生产核心从不启动。",
+      "pattern": "^test_[a-z0-9_]{1,59}$",
+      "type": "string"
+    },
+    "TextEncoding": {
+      "description": "文本类文档的字符编码（ING-010）。M1 只认这四种（ADR-0035 D52 第 8 点）：BOM、严格 UTF-8、无 BOM 的 UTF-16 按 NUL 分布、\n严格 GB18030，依次判定；都不成立按二进制处理（字符串兜底），IR 里没有这一项。",
+      "oneOf": [
+        {
+          "const": "utf-8",
+          "description": "UTF-8（带或不带 BOM）。",
+          "type": "string"
+        },
+        {
+          "const": "utf-16le",
+          "description": "UTF-16 小端（带或不带 BOM）。",
+          "type": "string"
+        },
+        {
+          "const": "utf-16be",
+          "description": "UTF-16 大端（带或不带 BOM）。",
+          "type": "string"
+        },
+        {
+          "const": "gb18030",
+          "description": "GB18030（GBK、GB2312 是它的子集）。",
+          "type": "string"
+        }
+      ]
+    },
+    "TextOrigin": {
+      "description": "文本来源。",
+      "oneOf": [
+        {
+          "const": "native",
+          "description": "文件自带的文本。",
+          "type": "string"
+        },
+        {
+          "const": "ocr",
+          "description": "OCR 识别结果。",
+          "type": "string"
+        },
+        {
+          "const": "strings",
+          "description": "从二进制中提取的可见字符串（PRS-011）。",
+          "type": "string"
+        }
+      ]
+    },
+    "WorkerKind": {
+      "anyOf": [
+        {
+          "const": "selfcheck",
+          "description": "内置的自检种类：从不接触不可信输入，不接 `task`，只接 `probe`；用于 Windows 消费运行开始时的卷自检\n与两个平台 `doctor` 的试启动（规范第 7.1 节）。",
+          "type": "string"
+        },
+        {
+          "const": "text",
+          "description": "非容器类的 Rust 种类（ADR-0035 D51；切片 5 起含义扩为“Rust 的非容器类种类”，ADR-0036 D60 第 2 点）：同一个可执行文件\n`clairmap-worker`，不可回传子文件（`max_children = 0`），可锁死，不关闭任何缓解策略。切片 4 的纯文本、日志、源代码、\n结构化配置、csv / tsv、未识别格式的字符串兜底，加上切片 5 的 html、drawio、密钥与证书、运维连接配置、reg、evtx、\nmobileprovision 与“只识别不解析”的几类都由它处理。也是缺省种类（扩展名查不到登记时用它）。",
+          "type": "string"
+        },
+        {
+          "const": "container",
+          "description": "容器类的 Rust 种类（ADR-0036 D60 第 1 点，切片 5 新增）：同一个可执行文件 `clairmap-worker`，**可以回传子文件**\n（压缩包成员、邮件附件、嵌入对象与图片），可锁死，不关闭任何缓解策略。凡是可能回传子文件的格式都由它处理：\nzip、7z、rar、tar、gzip、bzip2、xz；xlsx、xlsm、xlsb、xls、et、ods；eml、msg、mht / mhtml；vsdx、ofd；\n以及移动应用包（apk、aab、xapk / apks、ipa、hap、wxapkg，D70）。格式解密用的密码学 crate 只在这个种类的代码里\n（`kinds/container/`，D63 第 7 点）。",
+          "type": "string"
+        },
+        {
+          "const": "image",
+          "description": "图片种类（ADR-0037 D71，切片 6 新增）：同一个可执行文件 `clairmap-worker`，非容器类（`max_children = 0`），可锁死，\n不关闭任何缓解策略。处理 png、jpg / jpeg、bmp、gif、tif / tiff、webp：解码、元数据、二维码与本地 OCR。单独成一个种类\n是因为预加载 OCR 模型的代价与多线程推理，不是安全等级（D71 第 2 点）：OCR 模型在锁死之前从 `runtime` 子目录读入，\n推理线程在锁死之后按 `task.ocr.threads` 建（D74）。",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/TestKind",
+          "description": "只存在于测试构建里的种类（`clairmap-worker` 的 `test-kinds` 特性）：回显、大输出、子文件、改派、谎报、\n各类敌意行为等。生产核心的种类登记里没有它们，所以从不启动；`hello.worker_kind` 必须等于核心启动的种类，\n生产构建收到测试种类的 `hello` 也只会按种类不符拒绝。"
+        }
+      ],
+      "description": "worker 种类（规范第 7.1 节）。种类在构建时固定，不经配置增加；标识进尝试记录。\n\n序列化为小写标识：`selfcheck`、`text`、`container`；测试种类是 `test_` 开头的标识（见 [`TestKind`]）。\n处理任务的生产种类随切片 4 起逐个登记，只追加。"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.doc-detail:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`doc show` 的输出：文档的元数据、解析摘要与处理链；`--content` 时另带一页内容块（ADR-0035 D55 第 5 点）。\n\n不实现 `Debug`：`--content` 的块文本是资料内容（LOG-004）。",
+  "properties": {
+    "chain": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DocDetailChain"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "处理链（LOG-005）：导入时间与各代次各次尝试；文档从没入过队为空。"
+    },
+    "content": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContentPage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "`--content`：一页内容块（按 IR）；没有解析结果（`unsupported`、失败、还没解析）为空。"
+    },
+    "document": {
+      "$ref": "#/$defs/DocumentSummary",
+      "description": "摘要。"
+    },
+    "first_provenance": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProvenanceEntry"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "首次出处。"
+    },
+    "hints": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DocumentHints"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "给用户的提示（切片 5 新增）：等待口令（D63 第 5 点）或已暂缓（D62 第 3 点）；都没有时不出现。"
+    },
+    "location": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DocumentLocation"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "所在位置（ADR-0036 D61 第 7 点，切片 5 新增）：本文档是从容器里展开出来的子文件时才有；磁盘上导入的文件与随手记没有。"
+    },
+    "object": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ObjectInfo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "加密对象信息；本机没有对象记录时为空（例如只同步到了元数据）。"
+    },
+    "parse": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DocDetailParse"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "最新一代的解析摘要（状态、解析器与版本、识别出的格式与编码、是否与扩展名不符、质量标记、块数）；没有结果行为空。"
+    }
+  },
+  "required": [
+    "document"
+  ],
+  "title": "DocumentDetail",
+  "type": "object"
+}

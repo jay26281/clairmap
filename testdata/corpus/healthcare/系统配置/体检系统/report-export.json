@@ -1,0 +1,56 @@
+{
+  "_comment": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA",
+  "job": {
+    "name": "团检单位体检报告推送",
+    "schedule": "0 20 18 * * 1-6",
+    "enabled": true,
+    "owner": "薛晨阳"
+  },
+  "source": {
+    "connection": "Server=10.121.20.81,1433;Database=TJDB;User Id=tj_app;Password=Tj$Exam2022;",
+    "query_view": "v_group_report_ready",
+    "batch_size": 200
+  },
+  "targets": [
+    {
+      "company": "临港物流集团",
+      "contact": {
+        "name": "韩浩磊",
+        "phone": "15018759235",
+        "email": "hr@lingang-logistics.example"
+      },
+      "sftp": {
+        "host": "sftp.lingang-logistics.example",
+        "port": 22,
+        "user": "llch_tj",
+        "password": "Tj#Sftp2024!lg",
+        "remote_dir": "/inbox/2024Q4"
+      }
+    },
+    {
+      "company": "市属事业单位联合体检",
+      "contact": {
+        "name": "孔欣",
+        "phone": "18519154128",
+        "email": "tj@civil-union.example"
+      },
+      "sftp": {
+        "host": "sftp.civil-union.example",
+        "port": 2222,
+        "user": "llch",
+        "password": "Cu@Sftp#9982",
+        "remote_dir": "/upload"
+      }
+    }
+  ],
+  "report": {
+    "format": "pdf",
+    "encrypt_pdf": false,
+    "mask_id_card": false,
+    "attach_summary_csv": true
+  },
+  "notify": {
+    "mail_to": "tjzx@linlan-hospital.example",
+    "on_fail": true
+  }
+}

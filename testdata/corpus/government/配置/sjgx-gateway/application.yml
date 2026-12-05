@@ -1,0 +1,53 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 共享平台网关生产配置，由青篁信息部署时生成；改动请走变更单。
+# 2026-10-09 割接后连接池上限由 20 调为 40
+server:
+  port: 8443
+  ssl:
+    enabled: true
+    key-store: "/opt/sjgx/conf/gateway.p12"
+    key-store-type: PKCS12
+  tomcat:
+    threads:
+      max: 200
+    accept-count: 100
+spring:
+  application:
+    name: sjgx-gateway
+  datasource:
+    url: "jdbc:oracle:thin:@10.61.30.31:1521/SJGX"
+    username: sjgx_app
+    password: "Sjgx@Ora2026!"
+    driver-class-name: oracle.jdbc.OracleDriver
+    hikari:
+      maximum-pool-size: 40
+      minimum-idle: 10
+      connection-timeout: 30000
+      max-lifetime: 1500000
+  redis:
+    host: "10.61.21.26"
+    port: 6379
+    password: "Sjgx#Redis2026n"
+    timeout: "3s"
+gateway:
+  sign:
+    algorithm: HmacSHA256
+    secret-key: "6TKreCg6tpBm3CpQzENmFz9Zd2eEuNaYqEEmHMH2"
+    allowed-skew-seconds: 300
+  rate-limit:
+    per-app-qps: 50
+    burst: 80
+  upstream:
+    catalog-service: "http://10.61.21.15:9101"
+    fetch-service: "http://10.61.21.15:9102"
+  audit:
+    sink: kafka
+    topic: sjgx-call-audit
+    brokers:
+      - "10.61.21.27:9092"
+logging:
+  level:
+    root: INFO
+    c.l.s.gateway: INFO
+  file:
+    name: "/data/logs/sjgx-gateway/app.log"

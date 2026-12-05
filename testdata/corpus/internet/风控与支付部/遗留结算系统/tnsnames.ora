@@ -1,0 +1,34 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 遗留清结算系统 Oracle 连接（2019 年外包交付，资金结算连若曦对账时使用）
+
+SETTLEPRD =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = 10.81.40.95)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = settleprd)
+    )
+  )
+
+SETTLE_RAC =
+  (DESCRIPTION =
+    (ADDRESS_LIST =
+      (ADDRESS = (PROTOCOL = TCP)(HOST = 10.81.40.96)(PORT = 1521))
+      (ADDRESS = (PROTOCOL = TCP)(HOST = 10.81.40.97)(PORT = 1521))
+      (LOAD_BALANCE = yes)
+      (FAILOVER = yes)
+    )
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = settle)
+    )
+  )
+
+SETTLE_2019 =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = settle-old.pengyu-tech.example)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SID = STL11G)
+    )
+  )

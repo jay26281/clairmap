@@ -1,0 +1,161 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+openapi: "3.0.3"
+info:
+  title: 澜川银行企业网银开放平台接口
+  version: "2.3.0"
+  description: "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n面向对公客户 ERP 的银企直连接口：认证、余额与明细查询、批量付款、电子回单。由公司银行部企业网银产品经理丁伟维护，客户接入前须完成对公客户端证书登记。"
+servers:
+  - url: "https://open.lanchuan-bank.example/v2"
+    description: 生产环境
+  - url: "https://open-sit.lanchuan-bank.example/v2"
+    description: 联调环境
+security:
+  - bearerAuth: []
+paths:
+  "/auth/token":
+    post:
+      summary: 换取访问令牌
+      tags:
+        - 认证
+      operationId: issueToken
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                appId:
+                  type: string
+                appSecret:
+                  type: string
+                grantType:
+                  type: string
+            example:
+              appId: LCB-ENT-20260317
+              appSecret: "4HnqpftmZ5Tng6BPseKxQMv87FeEmDs63bRWSksP"
+              grantType: client_credentials
+      responses:
+        "200":
+          description: 令牌签发成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accessToken:
+                    type: string
+                  expiresIn:
+                    type: integer
+              example:
+                accessToken: eyJhbGciOiJIUzI1NiJ9.entdemo
+                expiresIn: 3600
+      security: []
+  "/accounts/{acctNo}/balance":
+    get:
+      summary: 对公账户余额查询
+      tags:
+        - 账户
+      operationId: queryBalance
+      parameters:
+        - name: acctNo
+          in: path
+          required: true
+          schema:
+            type: string
+          example: "8100000000000012"
+      responses:
+        "200":
+          description: 返回账户可用余额
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  acctNo:
+                    type: string
+                  balance:
+                    type: string
+                  currency:
+                    type: string
+              example:
+                acctNo: "8100000000000012"
+                balance: "1823400.50"
+                currency: CNY
+  "/payments/batch":
+    post:
+      summary: 批量付款申请
+      tags:
+        - 付款
+      operationId: submitBatch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                batchNo:
+                  type: string
+                callbackUrl:
+                  type: string
+                items:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      payeeAcct:
+                        type: string
+                      amount:
+                        type: string
+            example:
+              batchNo: PB20261020001
+              callbackUrl: "https://erp-notify.partner-trade.example/lcb/payment"
+              items:
+                - payeeAcct: "8100000000000020"
+                  amount: "5800.00"
+      responses:
+        "202":
+          description: 已受理，处理结果通过回调通知
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  batchNo:
+                    type: string
+                  status:
+                    type: string
+              example:
+                batchNo: PB20261020001
+                status: ACCEPTED
+  "/receipts/{receiptId}":
+    get:
+      summary: 电子回单下载
+      tags:
+        - 回单
+      operationId: getReceipt
+      parameters:
+        - name: receiptId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: RC202610200145
+      responses:
+        "200":
+          description: 回单文件下载地址
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url:
+                    type: string
+              example:
+                url: "https://open.lanchuan-bank.example/v2/files/RC202610200145.pdf"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer

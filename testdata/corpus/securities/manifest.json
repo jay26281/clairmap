@@ -1,0 +1,7404 @@
+{
+  "industry": "securities",
+  "organization": {
+    "full_name": "澄观证券股份有限公司",
+    "short_name": "澄观证券",
+    "english_name": "Chengguan Securities Co., Ltd.",
+    "uscc": "91430104CY3JWRMA4C"
+  },
+  "generator": "testdata/generators/securities.py",
+  "files": [
+    {
+      "path": "交易系统/新一代集中交易系统上线切换方案（V2.3）.docx",
+      "appendix_b": "Office 新格式",
+      "format": "docx",
+      "scenario": "信息技术部交易系统运维主管岳峻 8 月下旬编写、程立衡审阅的集中交易系统切换方案送审稿，审阅批注里写了报盘网关控制台新口令，修订里留着报盘网关旧地址",
+      "features": [
+        "comment",
+        "revision",
+        "merged_cells",
+        "multi_row_header",
+        "doc_properties",
+        "external_template",
+        "unc_path"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Bp!Gw2024cg",
+          "where": "批注（程立衡，8 月 27 日）",
+          "note": "报盘网关控制台口令"
+        },
+        {
+          "type": "account",
+          "value": "bpadmin",
+          "where": "第三节正文 / 批注"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.30.11",
+          "where": "第三节插入修订"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.30.15",
+          "where": "第三节删除修订（旧地址）"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.10.13",
+          "where": "第三节正文（新柜台主库）"
+        },
+        {
+          "type": "host",
+          "value": "jzjy2-db01",
+          "where": "第三节正文"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.10.11",
+          "where": "第三节正文（旧柜台主库对照）"
+        },
+        {
+          "type": "host",
+          "value": "jzjy-db01",
+          "where": "第三节正文"
+        },
+        {
+          "type": "cidr",
+          "value": "10.51.10.0/24",
+          "where": "第三节正文"
+        },
+        {
+          "type": "cidr",
+          "value": "10.51.80.0/24",
+          "where": "第三节正文"
+        },
+        {
+          "type": "host",
+          "value": "CG-EXR-RT01",
+          "where": "第三节正文"
+        },
+        {
+          "type": "host",
+          "value": "bastion.chengguan-sec.example",
+          "where": "第三节正文"
+        },
+        {
+          "type": "phone",
+          "value": "13816620417",
+          "where": "第二节表格 厂商支持"
+        },
+        {
+          "type": "person",
+          "value": "邬宏达",
+          "where": "第二节表格"
+        },
+        {
+          "type": "phone",
+          "value": "18771462115",
+          "where": "第二节表格"
+        },
+        {
+          "type": "organization",
+          "value": "恒朔金融科技股份有限公司",
+          "where": "第一节正文"
+        },
+        {
+          "type": "business_system",
+          "value": "新一代集中交易系统",
+          "where": "标题"
+        },
+        {
+          "type": "url",
+          "value": "https://templates.chengguan-sec.example/office/cg-it-plan.dotx",
+          "where": "settings.xml 远程模板"
+        },
+        {
+          "type": "url",
+          "value": "https://wiki.chengguan-sec.example/trade/cutover/exchange-notice-2026",
+          "where": "超链接"
+        },
+        {
+          "type": "person",
+          "value": "程立衡",
+          "where": "文档属性 Manager / LastModifiedBy"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "sensitive_hidden_content",
+        "external_reference_honeytoken",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "行情系统/行情网关与组播配置说明.docx",
+      "appendix_b": "Office 新格式",
+      "format": "docx",
+      "scenario": "行情系统工程师聂一鸣 2026 年 5 月整理的行情网关与组播配置说明，网关口令写成隐藏文字，正文贴了一张组播成员的终端截图",
+      "features": [
+        "hidden_text",
+        "embedded_image_ocr",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Hq#Mcast2022",
+          "where": "第 3 节隐藏文字",
+          "note": "行情网关 hqadmin 口令（与 Redis requirepass 相同）"
+        },
+        {
+          "type": "account",
+          "value": "hqadmin",
+          "where": "第 3 节正文 / 图 1 提示符"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.20.11",
+          "where": "第 1 节 / 图 1 截图"
+        },
+        {
+          "type": "host",
+          "value": "hq-gw01",
+          "where": "第 1 节"
+        },
+        {
+          "type": "cidr",
+          "value": "239.51.1.0/24",
+          "where": "第 2 节"
+        },
+        {
+          "type": "cidr",
+          "value": "239.51.2.0/24",
+          "where": "第 2 节"
+        },
+        {
+          "type": "ip",
+          "value": "239.51.2.11",
+          "where": "第 2 节表格 / 图 1 截图"
+        },
+        {
+          "type": "phone",
+          "value": "19169834556",
+          "where": "末段"
+        },
+        {
+          "type": "phone",
+          "value": "13957310286",
+          "where": "末段"
+        },
+        {
+          "type": "business_system",
+          "value": "行情系统",
+          "where": "第 1 节"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "sensitive_hidden_content",
+        "password_reuse"
+      ],
+      "ocr_text": [
+        "hqadmin@hq-gw01: ~",
+        "[hqadmin@hq-gw01 ~]$ ip maddr show dev ens2f0 | grep 239.51",
+        "    inet  239.51.1.11",
+        "    inet  239.51.1.21",
+        "    inet  239.51.2.11",
+        "    inet  239.51.2.21",
+        "[hqadmin@hq-gw01 ~]$ ss -ulpn | grep 5261",
+        "UNCONN 0 0 239.51.1.11:5261 0.0.0.0:* users:((\"hq-recv\",pid=2871,fd=9))",
+        "[hqadmin@hq-gw01 ~]$ hostname -I",
+        "10.51.20.11 10.51.20.111",
+        "[hqadmin@hq-gw01 ~]$",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "机构业务/量化客户API接入申请审批单-澄泉量化.docm",
+      "appendix_b": "Office 新格式",
+      "format": "docm",
+      "scenario": "机构业务部韶华 9 月 8 日为澄泉量化第二个量化账户提交的带宏 API 接入审批单，信息技术部晏子豪在开通信息栏里直接写了 API Key 和 Secret",
+      "features": [
+        "macro_flag",
+        "merged_cells",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "CGQ-NXRS47VH72GGBJ46",
+          "where": "开通信息栏 API Key"
+        },
+        {
+          "type": "access_key",
+          "value": "f5ee719d63d9ac6cf279d41034c190140a4e4775",
+          "where": "开通信息栏 Secret"
+        },
+        {
+          "type": "url",
+          "value": "https://qapi.chengguan-sec.example/v2/",
+          "where": "开通信息栏"
+        },
+        {
+          "type": "organization",
+          "value": "澄泉量化投资管理有限公司",
+          "where": "表格 客户名称"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.45",
+          "where": "表格 出口地址"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.46",
+          "where": "表格 出口地址"
+        },
+        {
+          "type": "phone",
+          "value": "13661725093",
+          "where": "表格 联系电话"
+        },
+        {
+          "type": "phone",
+          "value": "19863915056",
+          "where": "表格 客户经理"
+        },
+        {
+          "type": "person",
+          "value": "郜子墨",
+          "where": "会签表"
+        },
+        {
+          "type": "person",
+          "value": "饶思齐",
+          "where": "会签表"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "应急演练/2026年交易系统同城灾备切换应急演练报告（加密）.docx",
+      "appendix_b": "Office 新格式",
+      "format": "docx",
+      "scenario": "信息技术部测试经理卞宇航 6 月 20 日完成的同城灾备切换演练报告，含灾备网络地址与薄弱环节，按指挥部要求用 Word 口令加密后分发",
+      "features": [
+        "password_required"
+      ],
+      "planted": [
+        {
+          "type": "phone",
+          "value": "13324194555",
+          "where": "附 主要人员"
+        },
+        {
+          "type": "phone",
+          "value": "18771462115",
+          "where": "附 主要人员"
+        },
+        {
+          "type": "phone",
+          "value": "13779409435",
+          "where": "附 主要人员"
+        },
+        {
+          "type": "person",
+          "value": "谷雨",
+          "where": "第四节"
+        },
+        {
+          "type": "person",
+          "value": "祁海",
+          "where": "第四节"
+        },
+        {
+          "type": "business_system",
+          "value": "三方存管前置",
+          "where": "第三节"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "监管报送/监管报送接口改造说明V1.4.docx",
+      "appendix_b": "Office 新格式",
+      "format": "docx",
+      "scenario": "风险管理部信息安全合规岗房雪松编写、系统管理员滕浩然 7 月 9 日以修订模式改过的监管报送接口说明，修订痕迹里新旧两个 ETL 口令都在，发给了鹭汀数据实施团队",
+      "features": [
+        "revision",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Jgbs!2024cg",
+          "where": "第 2 节插入修订",
+          "note": "监管报送 ETL 抽取账号口令（新）"
+        },
+        {
+          "type": "credential",
+          "value": "Jgbs@2023etl",
+          "where": "第 2 节删除修订",
+          "note": "监管报送 ETL 抽取账号口令（旧）"
+        },
+        {
+          "type": "account",
+          "value": "jgbs_etl",
+          "where": "第 2 节连接串"
+        },
+        {
+          "type": "connection_string",
+          "value": "jdbc:oracle:thin:@//10.51.10.11:1521/JZJYHIS?user=jgbs_etl",
+          "where": "第 2 节连接串"
+        },
+        {
+          "type": "url",
+          "value": "https://dsvc.chengguan-sec.example/api/report/v1/",
+          "where": "第 4 节"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.40.61",
+          "where": "第 1 节"
+        },
+        {
+          "type": "host",
+          "value": "jgbs.chengguan-sec.example",
+          "where": "第 1 节"
+        },
+        {
+          "type": "business_system",
+          "value": "监管报送平台",
+          "where": "第 1 节"
+        },
+        {
+          "type": "organization",
+          "value": "鹭汀数据服务有限公司",
+          "where": "第 1 节"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse",
+        "sensitive_hidden_content"
+      ]
+    },
+    {
+      "path": "风险管理/两融业务风控参数调整说明（2026年7月）.docx",
+      "appendix_b": "Office 新格式",
+      "format": "docx",
+      "scenario": "风险管理部两融风控岗饶思齐 7 月 22 日起草的两融风控参数调整说明，首席风险官蔡承志在批注里随手写出了风控库账号口令",
+      "features": [
+        "comment",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Rzrq#Risk88",
+          "where": "批注（蔡承志，7 月 23 日）",
+          "note": "融资融券风控库账号口令"
+        },
+        {
+          "type": "account",
+          "value": "rzrq_risk",
+          "where": "第三节正文 / 批注"
+        },
+        {
+          "type": "host",
+          "value": "rzrq-db01",
+          "where": "第六节"
+        },
+        {
+          "type": "person",
+          "value": "饶思齐",
+          "where": "落款"
+        },
+        {
+          "type": "person",
+          "value": "关一帆",
+          "where": "落款"
+        },
+        {
+          "type": "department",
+          "value": "风险管理部",
+          "where": "副标题"
+        },
+        {
+          "type": "business_system",
+          "value": "融资融券系统",
+          "where": "第一节"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "sensitive_hidden_content",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "合规法务/2026年上半年客户适当性管理自查报告.docx",
+      "appendix_b": "Office 新格式",
+      "format": "docx",
+      "scenario": "合规法务部适当性管理专员井佳 7 月底完成的上半年适当性自查报告，问题案例表直接列出 6 名客户的姓名、证件号和手机号",
+      "features": [
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "程宇",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "id_card",
+          "value": "110105196906223439",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "phone",
+          "value": "18053880394",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "person",
+          "value": "戴国强",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "id_card",
+          "value": "110105199003288315",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "phone",
+          "value": "13984269217",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "person",
+          "value": "万思明",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "id_card",
+          "value": "44010619960903083X",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "phone",
+          "value": "17796802544",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "person",
+          "value": "胡霞平",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "id_card",
+          "value": "370202200205285294",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "phone",
+          "value": "13746953596",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "person",
+          "value": "杜琪",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "id_card",
+          "value": "330110199408133866",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "phone",
+          "value": "19161143368",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "person",
+          "value": "贺静梅",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "id_card",
+          "value": "310115199802132771",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "phone",
+          "value": "13510963287",
+          "where": "第三节问题案例表"
+        },
+        {
+          "type": "person",
+          "value": "温若岚",
+          "where": "落款"
+        },
+        {
+          "type": "business_system",
+          "value": "客户适当性管理系统",
+          "where": "第一节"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure"
+      ]
+    },
+    {
+      "path": "汇报材料/2026年信息技术工作中期汇报.pptx",
+      "appendix_b": "Office 新格式",
+      "format": "pptx",
+      "scenario": "信息技术部总经理程立衡 7 月在公司经营分析会上的信息技术中期汇报，演讲者备注和一页隐藏幻灯片里写了 KVM 出厂口令、域管理员口令和专线路由器口令",
+      "features": [
+        "speaker_notes",
+        "hidden_slide",
+        "embedded_image_ocr",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "admin123",
+          "where": "第 4 页演讲者备注",
+          "note": "托管机房 KVM / IPMI 出厂口令"
+        },
+        {
+          "type": "credential",
+          "value": "Cg-AD#Root!2021",
+          "where": "第 4 页演讲者备注",
+          "note": "域管理员口令"
+        },
+        {
+          "type": "credential",
+          "value": "Cgsec@123",
+          "where": "第 7 页（隐藏）演讲者备注",
+          "note": "交易所专线路由器 netops 口令"
+        },
+        {
+          "type": "account",
+          "value": "jzjy_app",
+          "where": "第 4 页表格"
+        },
+        {
+          "type": "account",
+          "value": "bpadmin",
+          "where": "第 4 页表格"
+        },
+        {
+          "type": "cidr",
+          "value": "10.51.60.0/24",
+          "where": "第 6 页"
+        },
+        {
+          "type": "business_system",
+          "value": "报盘网关",
+          "where": "第 4 页表格"
+        },
+        {
+          "type": "host",
+          "value": "bp-gw01",
+          "where": "第 3 页图片（运行指标截图）"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "default_or_weak_password",
+        "privileged_account_exposure",
+        "sensitive_hidden_content",
+        "password_reuse"
+      ],
+      "ocr_text": [
+        "澄观证券 信息技术部",
+        "交易系统运行指标（2026 年上半年）",
+        "2026-07-10 09:30:00",
+        "委托峰值（笔/秒）",
+        "18,600",
+        "报盘平均时延",
+        "0.92 ms",
+        "弱口令主机",
+        "7 台",
+        "bp-gw01 等",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "机构业务/量化交易服务方案（客户路演版）.pptx",
+      "appendix_b": "Office 新格式",
+      "format": "pptx",
+      "scenario": "机构业务部总经理董思远 2026 年 4 月面向私募客户路演用的量化交易服务方案，备注里写了报价底线和案例客户的真实名称",
+      "features": [
+        "merged_cells",
+        "speaker_notes",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "organization",
+          "value": "澄泉量化",
+          "where": "第 6 页演讲者备注"
+        },
+        {
+          "type": "organization",
+          "value": "衡石资产",
+          "where": "第 6 页演讲者备注"
+        },
+        {
+          "type": "person",
+          "value": "柯明澈",
+          "where": "第 6 页演讲者备注"
+        },
+        {
+          "type": "phone",
+          "value": "15830568647",
+          "where": "第 7 页"
+        },
+        {
+          "type": "phone",
+          "value": "19863915056",
+          "where": "第 7 页"
+        },
+        {
+          "type": "email",
+          "value": "dong.siyuan@chengguan-sec.example",
+          "where": "第 7 页"
+        },
+        {
+          "type": "host",
+          "value": "qapi.chengguan-sec.example",
+          "where": "第 3 页"
+        },
+        {
+          "type": "cidr",
+          "value": "239.51.2.0/24",
+          "where": "第 3 页"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "交易系统/切换周末指挥部看板（宏版·倒计时）.pptm",
+      "appendix_b": "Office 新格式",
+      "format": "pptm",
+      "scenario": "岳峻在 10 月 16 日为切换周末指挥部大屏准备的带倒计时宏的看板演示文稿，联系人页列出各组负责人手机",
+      "features": [
+        "macro_flag",
+        "speaker_notes",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "闻晓舟",
+          "where": "第 5 页联系人表"
+        },
+        {
+          "type": "person",
+          "value": "庞朗",
+          "where": "第 5 页联系人表"
+        },
+        {
+          "type": "person",
+          "value": "骆川",
+          "where": "第 5 页联系人表"
+        },
+        {
+          "type": "person",
+          "value": "饶思齐",
+          "where": "第 5 页联系人表"
+        },
+        {
+          "type": "person",
+          "value": "祁海",
+          "where": "第 5 页联系人表"
+        },
+        {
+          "type": "phone",
+          "value": "18771462115",
+          "where": "第 5 页联系人表"
+        },
+        {
+          "type": "phone",
+          "value": "13779409435",
+          "where": "第 5 页联系人表"
+        },
+        {
+          "type": "phone",
+          "value": "15255168221",
+          "where": "第 5 页联系人表"
+        },
+        {
+          "type": "phone",
+          "value": "15884897445",
+          "where": "第 5 页联系人表"
+        },
+        {
+          "type": "phone",
+          "value": "18784963753",
+          "where": "第 5 页联系人表"
+        },
+        {
+          "type": "person",
+          "value": "程立衡",
+          "where": "第 4 页演讲者备注"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "档案/2014年集中交易系统投产验收移交清单.doc",
+      "appendix_b": "Office 老格式与 WPS",
+      "format": "doc",
+      "scenario": "2014 年集中交易系统投产时恒朔金融移交、办公室档案室保存至今的 Word 97 格式验收移交清单，账号移交一条保留了投产时的口令，页边有 2019 与 2023 两次口令轮换的手工补记",
+      "features": [
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Jz#Ora14Cg",
+          "where": "第五条账号移交",
+          "note": "集中交易库应用账号 2014 年投产口令（已作废）"
+        },
+        {
+          "type": "credential",
+          "value": "JzSys#Ora2019",
+          "where": "第五条 2019 年补记",
+          "note": "数据库 sys 口令（2019 年轮换）"
+        },
+        {
+          "type": "credential",
+          "value": "Jzjy#Ora2023",
+          "where": "第五条 2023 年补记",
+          "note": "集中交易库应用账号现行口令"
+        },
+        {
+          "type": "account",
+          "value": "jzjy_app",
+          "where": "第五条"
+        },
+        {
+          "type": "account",
+          "value": "sys",
+          "where": "第五条 2019 年补记"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.10.11",
+          "where": "第五条"
+        },
+        {
+          "type": "host",
+          "value": "jzjy-db01",
+          "where": "第五条"
+        },
+        {
+          "type": "organization",
+          "value": "恒朔金融科技股份有限公司",
+          "where": "移交单位"
+        },
+        {
+          "type": "phone",
+          "value": "13816620417",
+          "where": "移交人"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "合同/东港托管机房机柜租用合同（2026年度）.rtf",
+      "appendix_b": "富文本",
+      "format": "rtf",
+      "scenario": "信息技术部报盘与托管机房运维庞朗 1 月从合同管理系统导出的托管机房机柜租用合同 RTF 文本，第三条写着 KVM 出厂口令，第四条有乙方收款账号",
+      "features": [
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "admin123",
+          "where": "第三条",
+          "note": "托管机房 KVM 出厂口令"
+        },
+        {
+          "type": "account",
+          "value": "dg_oncall",
+          "where": "第三条"
+        },
+        {
+          "type": "bank_card",
+          "value": "6214850710479863470",
+          "where": "第四条 乙方收款账号"
+        },
+        {
+          "type": "organization",
+          "value": "东港数据中心服务有限公司",
+          "where": "合同首部"
+        },
+        {
+          "type": "phone",
+          "value": "13305736618",
+          "where": "第五条"
+        },
+        {
+          "type": "phone",
+          "value": "13779409435",
+          "where": "第五条"
+        },
+        {
+          "type": "cidr",
+          "value": "10.51.60.0/24",
+          "where": "第一条"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "password_reuse",
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "投资银行/IPO项目底稿归档操作指引.odt",
+      "appendix_b": "OpenDocument",
+      "format": "odt",
+      "scenario": "投资银行总部保荐代表人宓晨曦 3 月用 LibreOffice 起草的底稿归档指引，批注里提到外部协作账号的统一初始口令，隐藏段落写了底稿系统管理员口令",
+      "features": [
+        "comment",
+        "hidden_text",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Ibwp@2026",
+          "where": "第 2 节批注（宓晨曦）",
+          "note": "外部协作账号统一初始口令"
+        },
+        {
+          "type": "credential",
+          "value": "Ibwp#Dg2024",
+          "where": "第 3 节隐藏段落",
+          "note": "投行底稿系统管理员口令"
+        },
+        {
+          "type": "account",
+          "value": "ibwp_sa",
+          "where": "第 3 节隐藏段落"
+        },
+        {
+          "type": "url",
+          "value": "https://ibwp.chengguan-sec.example/",
+          "where": "第 2 节"
+        },
+        {
+          "type": "phone",
+          "value": "15529253819",
+          "where": "第 4 节"
+        },
+        {
+          "type": "phone",
+          "value": "18805382454",
+          "where": "第 4 节"
+        },
+        {
+          "type": "person",
+          "value": "仲孙航",
+          "where": "第 4 节"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "sensitive_hidden_content",
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "培训/营业部员工客户信息保护培训.odp",
+      "appendix_b": "OpenDocument",
+      "format": "odp",
+      "scenario": "合规法务部井佳 9 月为营业部柜员准备的客户信息保护培训 ODP 课件，备注里写了访客 Wi-Fi 本月口令",
+      "features": [
+        "speaker_notes",
+        "hidden_slide",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Guest0926",
+          "where": "第 3 页演讲者备注",
+          "note": "营业部访客 Wi-Fi CG-Guest 本月口令"
+        },
+        {
+          "type": "phone",
+          "value": "13002272545",
+          "where": "第 6 页"
+        },
+        {
+          "type": "phone",
+          "value": "0573-66180299",
+          "where": "第 6 页"
+        },
+        {
+          "type": "person",
+          "value": "井佳",
+          "where": "第 6 页"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "公文/关于做好新一代集中交易系统上线期间客户服务工作的通知.ofd",
+      "appendix_b": "国产版式",
+      "format": "ofd",
+      "scenario": "公司办公室 10 月 9 日下发、营业部从公文系统下载的 OFD 版切换期间客户服务通知，列出集中运营保障组手机号",
+      "features": [
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "organization",
+          "value": "澄观证券股份有限公司",
+          "where": "落款"
+        },
+        {
+          "type": "person",
+          "value": "骆川",
+          "where": "第四条"
+        },
+        {
+          "type": "phone",
+          "value": "0573-66180284",
+          "where": "第三条"
+        },
+        {
+          "type": "phone",
+          "value": "15255168221",
+          "where": "第四条保障组"
+        },
+        {
+          "type": "phone",
+          "value": "17892633291",
+          "where": "第四条保障组"
+        },
+        {
+          "type": "phone",
+          "value": "15660597802",
+          "where": "第四条保障组"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "运营管理/客户资金账户清单（2026-09-30）.xlsx",
+      "appendix_b": "Office 新格式",
+      "format": "xlsx",
+      "scenario": "运营管理部账户业务专员冷静怡 10 月 1 日为新柜台数据迁移核对导出的 540 户客户资金账户清单，骆川复核时加了批注，联系电话列被隐藏",
+      "features": [
+        "large_table",
+        "merged_cells",
+        "multi_row_header",
+        "hidden_column",
+        "comment",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "卢新秀",
+          "where": "资金账户!C4"
+        },
+        {
+          "type": "id_card",
+          "value": "110105199609133115",
+          "where": "资金账户!D4"
+        },
+        {
+          "type": "phone",
+          "value": "15977643889",
+          "where": "资金账户!E4"
+        },
+        {
+          "type": "person",
+          "value": "秦文",
+          "where": "资金账户!C5"
+        },
+        {
+          "type": "id_card",
+          "value": "610113197909171913",
+          "where": "资金账户!D5"
+        },
+        {
+          "type": "phone",
+          "value": "17337698142",
+          "where": "资金账户!E5"
+        },
+        {
+          "type": "person",
+          "value": "侯国",
+          "where": "资金账户!C6"
+        },
+        {
+          "type": "id_card",
+          "value": "340104197610229525",
+          "where": "资金账户!D6"
+        },
+        {
+          "type": "phone",
+          "value": "13083846855",
+          "where": "资金账户!E6"
+        },
+        {
+          "type": "person",
+          "value": "郭怡桂",
+          "where": "资金账户!C7"
+        },
+        {
+          "type": "id_card",
+          "value": "370202197210157962",
+          "where": "资金账户!D7"
+        },
+        {
+          "type": "phone",
+          "value": "13871404664",
+          "where": "资金账户!E7"
+        },
+        {
+          "type": "person",
+          "value": "闫刚峰",
+          "where": "资金账户!C8"
+        },
+        {
+          "type": "id_card",
+          "value": "310115196607020762",
+          "where": "资金账户!D8"
+        },
+        {
+          "type": "phone",
+          "value": "15167968814",
+          "where": "资金账户!E8"
+        },
+        {
+          "type": "person",
+          "value": "郭磊宇",
+          "where": "资金账户!C9"
+        },
+        {
+          "type": "id_card",
+          "value": "610113199905105184",
+          "where": "资金账户!D9"
+        },
+        {
+          "type": "phone",
+          "value": "17897914535",
+          "where": "资金账户!E9"
+        },
+        {
+          "type": "person",
+          "value": "郑磊欣",
+          "where": "资金账户!C10"
+        },
+        {
+          "type": "id_card",
+          "value": "11010119780426823X",
+          "where": "资金账户!D10"
+        },
+        {
+          "type": "phone",
+          "value": "18587432767",
+          "where": "资金账户!E10"
+        },
+        {
+          "type": "person",
+          "value": "黎涛敏",
+          "where": "资金账户!C11"
+        },
+        {
+          "type": "id_card",
+          "value": "120101196110163940",
+          "where": "资金账户!D11"
+        },
+        {
+          "type": "phone",
+          "value": "16640320496",
+          "where": "资金账户!E11"
+        },
+        {
+          "type": "person",
+          "value": "郑伟",
+          "where": "资金账户!C12"
+        },
+        {
+          "type": "id_card",
+          "value": "500103198808189926",
+          "where": "资金账户!D12"
+        },
+        {
+          "type": "phone",
+          "value": "16638389236",
+          "where": "资金账户!E12"
+        },
+        {
+          "type": "person",
+          "value": "邓红",
+          "where": "资金账户!C13"
+        },
+        {
+          "type": "id_card",
+          "value": "330110197706263766",
+          "where": "资金账户!D13"
+        },
+        {
+          "type": "phone",
+          "value": "13542447127",
+          "where": "资金账户!E13"
+        },
+        {
+          "type": "person",
+          "value": "姚超怡",
+          "where": "资金账户!C14"
+        },
+        {
+          "type": "id_card",
+          "value": "610113195606047473",
+          "where": "资金账户!D14"
+        },
+        {
+          "type": "phone",
+          "value": "15673977007",
+          "where": "资金账户!E14"
+        },
+        {
+          "type": "person",
+          "value": "唐轩秀",
+          "where": "资金账户!C15"
+        },
+        {
+          "type": "id_card",
+          "value": "320106198508132210",
+          "where": "资金账户!D15"
+        },
+        {
+          "type": "phone",
+          "value": "16690781164",
+          "where": "资金账户!E15"
+        },
+        {
+          "type": "person",
+          "value": "谭杰",
+          "where": "资金账户!C16"
+        },
+        {
+          "type": "id_card",
+          "value": "330106197207180005",
+          "where": "资金账户!D16"
+        },
+        {
+          "type": "phone",
+          "value": "18682916246",
+          "where": "资金账户!E16"
+        },
+        {
+          "type": "person",
+          "value": "唐兰磊",
+          "where": "资金账户!C17"
+        },
+        {
+          "type": "id_card",
+          "value": "430104197108258269",
+          "where": "资金账户!D17"
+        },
+        {
+          "type": "phone",
+          "value": "13516150865",
+          "where": "资金账户!E17"
+        },
+        {
+          "type": "person",
+          "value": "唐梅梅",
+          "where": "资金账户!C18"
+        },
+        {
+          "type": "id_card",
+          "value": "42010619680118230X",
+          "where": "资金账户!D18"
+        },
+        {
+          "type": "phone",
+          "value": "13123062485",
+          "where": "资金账户!E18"
+        },
+        {
+          "type": "person",
+          "value": "丁子",
+          "where": "资金账户!C19"
+        },
+        {
+          "type": "id_card",
+          "value": "37020219640517694X",
+          "where": "资金账户!D19"
+        },
+        {
+          "type": "phone",
+          "value": "15232111946",
+          "where": "资金账户!E19"
+        },
+        {
+          "type": "person",
+          "value": "苏怡梅",
+          "where": "资金账户!C20"
+        },
+        {
+          "type": "id_card",
+          "value": "430104198005097938",
+          "where": "资金账户!D20"
+        },
+        {
+          "type": "phone",
+          "value": "18218151333",
+          "where": "资金账户!E20"
+        },
+        {
+          "type": "person",
+          "value": "李海婷",
+          "where": "资金账户!C21"
+        },
+        {
+          "type": "id_card",
+          "value": "350203196212096065",
+          "where": "资金账户!D21"
+        },
+        {
+          "type": "phone",
+          "value": "15704276117",
+          "where": "资金账户!E21"
+        },
+        {
+          "type": "person",
+          "value": "吴娜东",
+          "where": "资金账户!C22"
+        },
+        {
+          "type": "id_card",
+          "value": "500103195811151925",
+          "where": "资金账户!D22"
+        },
+        {
+          "type": "phone",
+          "value": "15040074895",
+          "where": "资金账户!E22"
+        },
+        {
+          "type": "person",
+          "value": "赵娜然",
+          "where": "资金账户!C23"
+        },
+        {
+          "type": "id_card",
+          "value": "310101195807239926",
+          "where": "资金账户!D23"
+        },
+        {
+          "type": "phone",
+          "value": "18914054301",
+          "where": "资金账户!E23"
+        },
+        {
+          "type": "person",
+          "value": "汪兰",
+          "where": "资金账户!C24"
+        },
+        {
+          "type": "id_card",
+          "value": "310101197604171369",
+          "where": "资金账户!D24"
+        },
+        {
+          "type": "phone",
+          "value": "18070267406",
+          "where": "资金账户!E24"
+        },
+        {
+          "type": "person",
+          "value": "任勇文",
+          "where": "资金账户!C25"
+        },
+        {
+          "type": "id_card",
+          "value": "330106197707230486",
+          "where": "资金账户!D25"
+        },
+        {
+          "type": "phone",
+          "value": "13226283537",
+          "where": "资金账户!E25"
+        },
+        {
+          "type": "person",
+          "value": "马新",
+          "where": "资金账户!C26"
+        },
+        {
+          "type": "id_card",
+          "value": "110101196404014447",
+          "where": "资金账户!D26"
+        },
+        {
+          "type": "phone",
+          "value": "13123671748",
+          "where": "资金账户!E26"
+        },
+        {
+          "type": "person",
+          "value": "冯英",
+          "where": "资金账户!C27"
+        },
+        {
+          "type": "id_card",
+          "value": "330110197501026572",
+          "where": "资金账户!D27"
+        },
+        {
+          "type": "phone",
+          "value": "13840415757",
+          "where": "资金账户!E27"
+        },
+        {
+          "type": "person",
+          "value": "潘辉",
+          "where": "资金账户!C28"
+        },
+        {
+          "type": "id_card",
+          "value": "500103196105137469",
+          "where": "资金账户!D28"
+        },
+        {
+          "type": "phone",
+          "value": "16613969060",
+          "where": "资金账户!E28"
+        },
+        {
+          "type": "person",
+          "value": "孙雪",
+          "where": "资金账户!C29"
+        },
+        {
+          "type": "id_card",
+          "value": "330110195605030710",
+          "where": "资金账户!D29"
+        },
+        {
+          "type": "phone",
+          "value": "15694674240",
+          "where": "资金账户!E29"
+        },
+        {
+          "type": "person",
+          "value": "陆怡春",
+          "where": "资金账户!C30"
+        },
+        {
+          "type": "id_card",
+          "value": "440305197905209661",
+          "where": "资金账户!D30"
+        },
+        {
+          "type": "phone",
+          "value": "17309430142",
+          "where": "资金账户!E30"
+        },
+        {
+          "type": "person",
+          "value": "万洋霞",
+          "where": "资金账户!C31"
+        },
+        {
+          "type": "id_card",
+          "value": "330106196703263585",
+          "where": "资金账户!D31"
+        },
+        {
+          "type": "phone",
+          "value": "15325042381",
+          "where": "资金账户!E31"
+        },
+        {
+          "type": "person",
+          "value": "陶军东",
+          "where": "资金账户!C32"
+        },
+        {
+          "type": "id_card",
+          "value": "510107198006037979",
+          "where": "资金账户!D32"
+        },
+        {
+          "type": "phone",
+          "value": "13151397484",
+          "where": "资金账户!E32"
+        },
+        {
+          "type": "person",
+          "value": "方桂",
+          "where": "资金账户!C33"
+        },
+        {
+          "type": "id_card",
+          "value": "500103196004242905",
+          "where": "资金账户!D33"
+        },
+        {
+          "type": "phone",
+          "value": "18976281044",
+          "where": "资金账户!E33"
+        },
+        {
+          "type": "bank_card",
+          "value": "6217995505958633702",
+          "where": "资金账户!G4"
+        },
+        {
+          "type": "bank_card",
+          "value": "6228485374096900273",
+          "where": "资金账户!G5"
+        },
+        {
+          "type": "bank_card",
+          "value": "6228485006982006522",
+          "where": "资金账户!G6"
+        },
+        {
+          "type": "bank_card",
+          "value": "6228489139164556737",
+          "where": "资金账户!G7"
+        },
+        {
+          "type": "bank_card",
+          "value": "6217991775876700917",
+          "where": "资金账户!G8"
+        },
+        {
+          "type": "bank_card",
+          "value": "6228489580656727452",
+          "where": "资金账户!G9"
+        },
+        {
+          "type": "bank_card",
+          "value": "6228481573126023758",
+          "where": "资金账户!G10"
+        },
+        {
+          "type": "bank_card",
+          "value": "6228484797109861325",
+          "where": "资金账户!G11"
+        },
+        {
+          "type": "phone",
+          "value": "16673878436",
+          "where": "资金账户!M4（隐藏列）"
+        },
+        {
+          "type": "phone",
+          "value": "13527016392",
+          "where": "资金账户!M5（隐藏列）"
+        },
+        {
+          "type": "phone",
+          "value": "13740774665",
+          "where": "资金账户!M6（隐藏列）"
+        },
+        {
+          "type": "phone",
+          "value": "19109016418",
+          "where": "资金账户!M7（隐藏列）"
+        },
+        {
+          "type": "organization",
+          "value": "澜川商业银行",
+          "where": "按存管银行统计!A2"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure",
+        "sensitive_hidden_content"
+      ]
+    },
+    {
+      "path": "信息技术部/交易系统账号权限台账.xlsx",
+      "appendix_b": "Office 新格式",
+      "format": "xlsx",
+      "scenario": "信息安全工程师裘佳宁维护、滕浩然 8 月底复核的交易系统账号权限台账，口令放在隐藏表，云密钥放在深度隐藏表，切换前的权限梳理就是基于这份表",
+      "features": [
+        "hidden_sheet",
+        "very_hidden_sheet",
+        "comment",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Jzjy#Ora2023",
+          "where": "特权口令!C2（隐藏表）",
+          "note": "集中交易系统 管理口令"
+        },
+        {
+          "type": "credential",
+          "value": "Rzrq#Risk88",
+          "where": "特权口令!C3（隐藏表）",
+          "note": "融资融券系统 管理口令"
+        },
+        {
+          "type": "credential",
+          "value": "Opt#Gui2024!",
+          "where": "特权口令!C4（隐藏表）",
+          "note": "期权交易系统 管理口令"
+        },
+        {
+          "type": "credential",
+          "value": "Hq#Mcast2022",
+          "where": "特权口令!C5（隐藏表）",
+          "note": "行情系统 管理口令"
+        },
+        {
+          "type": "credential",
+          "value": "Bp!Gw2024cg",
+          "where": "特权口令!C6（隐藏表）",
+          "note": "报盘网关 管理口令"
+        },
+        {
+          "type": "credential",
+          "value": "Otc#Gui2025",
+          "where": "特权口令!C7（隐藏表）",
+          "note": "OTC 柜台系统 管理口令"
+        },
+        {
+          "type": "credential",
+          "value": "Tg@Advisor25",
+          "where": "特权口令!C8（隐藏表）",
+          "note": "投顾平台 管理口令"
+        },
+        {
+          "type": "credential",
+          "value": "App#Redis2026",
+          "where": "特权口令!C9（隐藏表）",
+          "note": "掌上澄观 App 后端 管理口令"
+        },
+        {
+          "type": "credential",
+          "value": "Qapi#Gw2026x",
+          "where": "特权口令!C10（隐藏表）",
+          "note": "量化交易接入 API 网关 管理口令"
+        },
+        {
+          "type": "credential",
+          "value": "Qs#Clear2025",
+          "where": "特权口令!C11（隐藏表）",
+          "note": "清算系统 管理口令"
+        },
+        {
+          "type": "credential",
+          "value": "Jgbs!2024cg",
+          "where": "特权口令!C12（隐藏表）",
+          "note": "监管报送平台 管理口令"
+        },
+        {
+          "type": "credential",
+          "value": "Cg3fcg#Bank9",
+          "where": "特权口令!C13（隐藏表）",
+          "note": "客户资金存管接口（三方存管前置） 管理口令"
+        },
+        {
+          "type": "credential",
+          "value": "Sdx#Kyc2025",
+          "where": "特权口令!C14（隐藏表）",
+          "note": "客户适当性管理系统 管理口令"
+        },
+        {
+          "type": "credential",
+          "value": "Ibwp#Dg2024",
+          "where": "特权口令!C15（隐藏表）",
+          "note": "投行底稿管理系统 管理口令"
+        },
+        {
+          "type": "credential",
+          "value": "Cg-AD#Root!2021",
+          "where": "特权口令!C16（隐藏表）",
+          "note": "统一身份认证（AD 域） 管理口令"
+        },
+        {
+          "type": "credential",
+          "value": "Bst#Cg2025!q",
+          "where": "特权口令!C17（隐藏表）",
+          "note": "运维堡垒机 管理口令"
+        },
+        {
+          "type": "account",
+          "value": "jzjy_app",
+          "where": "交易与报盘系统!G2"
+        },
+        {
+          "type": "account",
+          "value": "rzrq_risk",
+          "where": "交易与报盘系统!G3"
+        },
+        {
+          "type": "account",
+          "value": "opt_admin",
+          "where": "交易与报盘系统!G4"
+        },
+        {
+          "type": "account",
+          "value": "hqadmin",
+          "where": "交易与报盘系统!G5"
+        },
+        {
+          "type": "account",
+          "value": "bpadmin",
+          "where": "交易与报盘系统!G6"
+        },
+        {
+          "type": "account",
+          "value": "otc_admin",
+          "where": "交易与报盘系统!G7"
+        },
+        {
+          "type": "account",
+          "value": "tg_app",
+          "where": "交易与报盘系统!G8"
+        },
+        {
+          "type": "account",
+          "value": "app_svc",
+          "where": "交易与报盘系统!G9"
+        },
+        {
+          "type": "host",
+          "value": "jzjy-db01",
+          "where": "交易与报盘系统!C2"
+        },
+        {
+          "type": "host",
+          "value": "rzrq-db01",
+          "where": "交易与报盘系统!C3"
+        },
+        {
+          "type": "host",
+          "value": "opt-app01",
+          "where": "交易与报盘系统!C4"
+        },
+        {
+          "type": "host",
+          "value": "hq-gw01",
+          "where": "交易与报盘系统!C5"
+        },
+        {
+          "type": "host",
+          "value": "bp-gw01",
+          "where": "交易与报盘系统!C6"
+        },
+        {
+          "type": "host",
+          "value": "otc.chengguan-sec.example",
+          "where": "交易与报盘系统!C7"
+        },
+        {
+          "type": "business_system",
+          "value": "集中交易系统",
+          "where": "交易与报盘系统!B2"
+        },
+        {
+          "type": "business_system",
+          "value": "融资融券系统",
+          "where": "交易与报盘系统!B3"
+        },
+        {
+          "type": "business_system",
+          "value": "期权交易系统",
+          "where": "交易与报盘系统!B4"
+        },
+        {
+          "type": "business_system",
+          "value": "行情系统",
+          "where": "交易与报盘系统!B5"
+        },
+        {
+          "type": "business_system",
+          "value": "报盘网关",
+          "where": "交易与报盘系统!B6"
+        },
+        {
+          "type": "business_system",
+          "value": "OTC 柜台系统",
+          "where": "交易与报盘系统!B7"
+        },
+        {
+          "type": "access_key",
+          "value": "AKID4xLHecHxkn2YScFtFTtXFAvbpDoAZx9v",
+          "where": "上云及网关密钥!B2（深度隐藏表）"
+        },
+        {
+          "type": "access_key",
+          "value": "DPsotyA3sYJjxk1MXCoD52TgnXm1lY9H",
+          "where": "上云及网关密钥!C2（深度隐藏表）"
+        },
+        {
+          "type": "access_key",
+          "value": "AKIAIOSFODNN7EXAMPLE",
+          "where": "上云及网关密钥!B3（深度隐藏表）"
+        },
+        {
+          "type": "access_key",
+          "value": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+          "where": "上云及网关密钥!C3（深度隐藏表）"
+        },
+        {
+          "type": "credential",
+          "value": "admin123",
+          "where": "特权口令!C18（隐藏表）",
+          "note": "托管机房 KVM 出厂口令"
+        },
+        {
+          "type": "credential",
+          "value": "Cgsec@123",
+          "where": "特权口令!C19（隐藏表）",
+          "note": "网络设备 netops 口令"
+        },
+        {
+          "type": "credential",
+          "value": "Gt123456",
+          "where": "特权口令!C20（隐藏表）",
+          "note": "营业部柜台终端自动登录口令"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "sensitive_hidden_content",
+        "password_reuse",
+        "default_or_weak_password"
+      ]
+    },
+    {
+      "path": "风险管理/两融担保证券折算率与集中度参数表（2026Q3）.xlsx",
+      "appendix_b": "Office 新格式",
+      "format": "xlsx",
+      "scenario": "两融风控岗饶思齐 7 月 24 日整理的三季度担保证券折算率与集中度参数表，参数导入命令连同风控库口令藏在表尾隐藏行里",
+      "features": [
+        "hidden_row",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Rzrq#Risk88",
+          "where": "折算率参数 隐藏行 45",
+          "note": "融资融券风控库口令"
+        },
+        {
+          "type": "account",
+          "value": "rzrq_risk",
+          "where": "折算率参数 隐藏行 45"
+        },
+        {
+          "type": "connection_string",
+          "value": "rzrq_risk/Rzrq#Risk88@RZRQDB",
+          "where": "折算率参数 隐藏行 45"
+        },
+        {
+          "type": "person",
+          "value": "关一帆",
+          "where": "折算率参数 隐藏行 46"
+        },
+        {
+          "type": "person",
+          "value": "饶思齐",
+          "where": "文档属性 creator"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "sensitive_hidden_content",
+        "password_reuse",
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "机构业务/量化客户API Key发放记录（2026）.xlsx",
+      "appendix_b": "Office 新格式",
+      "format": "xlsx",
+      "scenario": "量化接入开发晏子豪维护的 2026 年量化客户 API Key 发放记录，一户一行、出口地址不重复、按开通日期排序，表面只显示 Secret 前 8 位，完整 Secret 放在被隐藏的最后一列",
+      "features": [
+        "hidden_column",
+        "merged_cells",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "CGQ-USM23JB45EZCGFHU",
+          "where": "发放记录!D3"
+        },
+        {
+          "type": "access_key",
+          "value": "e862b74f40de28e394be25e1994769071c397b4d",
+          "where": "发放记录!J3（隐藏列）"
+        },
+        {
+          "type": "access_key",
+          "value": "CGQ-4LX3WEQ62PWT2PMN",
+          "where": "发放记录!D6"
+        },
+        {
+          "type": "access_key",
+          "value": "3509ae6f951800751eae1ac84cb13852ba16946b",
+          "where": "发放记录!J6（隐藏列）"
+        },
+        {
+          "type": "access_key",
+          "value": "CGQ-HRSUA4TQW6244DLG",
+          "where": "发放记录!D13"
+        },
+        {
+          "type": "access_key",
+          "value": "a3f370ada25185041e3152746429d1ade57c81af",
+          "where": "发放记录!J13（隐藏列）"
+        },
+        {
+          "type": "access_key",
+          "value": "CGQ-M22JFUGY23DRSNA6",
+          "where": "发放记录!D20"
+        },
+        {
+          "type": "access_key",
+          "value": "583cff192840372e917dd7b080a643461395ea22",
+          "where": "发放记录!J20（隐藏列）"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.41",
+          "where": "发放记录!F3"
+        },
+        {
+          "type": "person",
+          "value": "韶华",
+          "where": "发放记录!H3"
+        },
+        {
+          "type": "organization",
+          "value": "澄泉量化",
+          "where": "发放记录!B3"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "sensitive_hidden_content"
+      ]
+    },
+    {
+      "path": "清算托管/日终清算核对（2026年9月）.xlsm",
+      "appendix_b": "Office 新格式",
+      "format": "xlsm",
+      "scenario": "清算托管部清算岗谷雨每月汇总的日终清算核对工作簿，宏按月统计差异笔数和平均清算耗时，用于评估旧柜台清算性能",
+      "features": [
+        "macro_flag",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "谷雨",
+          "where": "日终核对 核对人列"
+        },
+        {
+          "type": "person",
+          "value": "巫梓萱",
+          "where": "日终核对 核对人列"
+        },
+        {
+          "type": "person",
+          "value": "冉嘉禾",
+          "where": "日终核对 复核人列"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.10.41",
+          "where": "参数!B2"
+        },
+        {
+          "type": "account",
+          "value": "qs_batch",
+          "where": "参数!B3"
+        },
+        {
+          "type": "host",
+          "value": "qs-app01",
+          "where": "参数!B2"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "办公室/东港托管机房出入登记（2026年10月）.xlsx",
+      "appendix_b": "Office 新格式",
+      "format": "xlsx",
+      "scenario": "办公室行政专员言欢汇总的 10 月东港托管机房出入登记，切换前后厂商和量化客户频繁进出，授权人员表覆盖全部 19 名进出人员，表尾链接到办公室共享盘的证件扫描目录",
+      "features": [
+        "unc_path",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "郭超然",
+          "where": "出入登记!B2"
+        },
+        {
+          "type": "id_card",
+          "value": "500103199212252175",
+          "where": "出入登记!C2"
+        },
+        {
+          "type": "person",
+          "value": "聂一鸣",
+          "where": "出入登记!B3"
+        },
+        {
+          "type": "id_card",
+          "value": "310101199301137824",
+          "where": "出入登记!C3"
+        },
+        {
+          "type": "person",
+          "value": "侯文刚",
+          "where": "出入登记!B4"
+        },
+        {
+          "type": "id_card",
+          "value": "500103199506232356",
+          "where": "出入登记!C4"
+        },
+        {
+          "type": "person",
+          "value": "冯宇丽",
+          "where": "出入登记!B5"
+        },
+        {
+          "type": "id_card",
+          "value": "500103196610192573",
+          "where": "出入登记!C5"
+        },
+        {
+          "type": "person",
+          "value": "冯宇丽",
+          "where": "出入登记!B6"
+        },
+        {
+          "type": "id_card",
+          "value": "500103196610192573",
+          "where": "出入登记!C6"
+        },
+        {
+          "type": "person",
+          "value": "左丘野",
+          "where": "出入登记!B7"
+        },
+        {
+          "type": "id_card",
+          "value": "330110199901230846",
+          "where": "出入登记!C7"
+        },
+        {
+          "type": "person",
+          "value": "庞朗",
+          "where": "出入登记!B8"
+        },
+        {
+          "type": "id_card",
+          "value": "120101197604149270",
+          "where": "出入登记!C8"
+        },
+        {
+          "type": "person",
+          "value": "穆清和",
+          "where": "出入登记!B9"
+        },
+        {
+          "type": "id_card",
+          "value": "440106197805011426",
+          "where": "出入登记!C9"
+        },
+        {
+          "type": "person",
+          "value": "沈若溪",
+          "where": "出入登记!B10"
+        },
+        {
+          "type": "id_card",
+          "value": "110101198405117164",
+          "where": "出入登记!C10"
+        },
+        {
+          "type": "person",
+          "value": "满庭芳",
+          "where": "出入登记!B11"
+        },
+        {
+          "type": "id_card",
+          "value": "11010519880125692X",
+          "where": "出入登记!C11"
+        },
+        {
+          "type": "person",
+          "value": "袁燕春",
+          "where": "出入登记!B12"
+        },
+        {
+          "type": "id_card",
+          "value": "340104197109091964",
+          "where": "出入登记!C12"
+        },
+        {
+          "type": "person",
+          "value": "王伟",
+          "where": "出入登记!B13"
+        },
+        {
+          "type": "id_card",
+          "value": "320106196906300137",
+          "where": "出入登记!C13"
+        },
+        {
+          "type": "phone",
+          "value": "15302467000",
+          "where": "出入登记!D2"
+        },
+        {
+          "type": "phone",
+          "value": "19169834556",
+          "where": "出入登记!D3"
+        },
+        {
+          "type": "phone",
+          "value": "13387537694",
+          "where": "出入登记!D4"
+        },
+        {
+          "type": "phone",
+          "value": "17333362796",
+          "where": "出入登记!D5"
+        },
+        {
+          "type": "phone",
+          "value": "17333362796",
+          "where": "出入登记!D6"
+        },
+        {
+          "type": "phone",
+          "value": "15154850357",
+          "where": "出入登记!D7"
+        },
+        {
+          "type": "organization",
+          "value": "澜岳网络技术有限公司",
+          "where": "出入登记 单位列"
+        },
+        {
+          "type": "url",
+          "value": "\\\\fs01.corp.chengguan-sec.example\\办公室\\托管机房\\出入证件扫描\\",
+          "where": "出入登记!A51 超链接（UNC）"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure",
+        "external_reference_honeytoken"
+      ]
+    },
+    {
+      "path": "合规法务/客户风险测评到期复核清单（2026年11月）.xlsx",
+      "appendix_b": "Office 新格式",
+      "format": "xlsx",
+      "scenario": "合规法务部井佳 11 月初从适当性管理系统导出、分发给各营业部的风险测评到期复核清单，含 64 名客户证件号",
+      "features": [
+        "comment",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "孔平雪",
+          "where": "到期复核!B2"
+        },
+        {
+          "type": "id_card",
+          "value": "430104200009167139",
+          "where": "到期复核!C2"
+        },
+        {
+          "type": "phone",
+          "value": "15378487961",
+          "where": "到期复核!D2"
+        },
+        {
+          "type": "person",
+          "value": "陆晓",
+          "where": "到期复核!B3"
+        },
+        {
+          "type": "id_card",
+          "value": "440106197608074698",
+          "where": "到期复核!C3"
+        },
+        {
+          "type": "phone",
+          "value": "15873672315",
+          "where": "到期复核!D3"
+        },
+        {
+          "type": "person",
+          "value": "杜国",
+          "where": "到期复核!B4"
+        },
+        {
+          "type": "id_card",
+          "value": "420106199007251850",
+          "where": "到期复核!C4"
+        },
+        {
+          "type": "phone",
+          "value": "15802825956",
+          "where": "到期复核!D4"
+        },
+        {
+          "type": "person",
+          "value": "叶海子",
+          "where": "到期复核!B5"
+        },
+        {
+          "type": "id_card",
+          "value": "340104197112085530",
+          "where": "到期复核!C5"
+        },
+        {
+          "type": "phone",
+          "value": "15064090802",
+          "where": "到期复核!D5"
+        },
+        {
+          "type": "person",
+          "value": "许洋辉",
+          "where": "到期复核!B6"
+        },
+        {
+          "type": "id_card",
+          "value": "610113197910012880",
+          "where": "到期复核!C6"
+        },
+        {
+          "type": "phone",
+          "value": "15593680927",
+          "where": "到期复核!D6"
+        },
+        {
+          "type": "person",
+          "value": "戴勇东",
+          "where": "到期复核!B7"
+        },
+        {
+          "type": "id_card",
+          "value": "310101198302262542",
+          "where": "到期复核!C7"
+        },
+        {
+          "type": "phone",
+          "value": "18378601389",
+          "where": "到期复核!D7"
+        },
+        {
+          "type": "person",
+          "value": "丁强",
+          "where": "到期复核!B8"
+        },
+        {
+          "type": "id_card",
+          "value": "320106196812256091",
+          "where": "到期复核!C8"
+        },
+        {
+          "type": "phone",
+          "value": "18340331818",
+          "where": "到期复核!D8"
+        },
+        {
+          "type": "person",
+          "value": "余娜军",
+          "where": "到期复核!B9"
+        },
+        {
+          "type": "id_card",
+          "value": "120101199205089628",
+          "where": "到期复核!C9"
+        },
+        {
+          "type": "phone",
+          "value": "18887867987",
+          "where": "到期复核!D9"
+        },
+        {
+          "type": "person",
+          "value": "潘琪丽",
+          "where": "到期复核!B10"
+        },
+        {
+          "type": "id_card",
+          "value": "370202199105218419",
+          "where": "到期复核!C10"
+        },
+        {
+          "type": "phone",
+          "value": "15028121969",
+          "where": "到期复核!D10"
+        },
+        {
+          "type": "person",
+          "value": "尹立",
+          "where": "到期复核!B11"
+        },
+        {
+          "type": "id_card",
+          "value": "340104199110091477",
+          "where": "到期复核!C11"
+        },
+        {
+          "type": "phone",
+          "value": "18397480871",
+          "where": "到期复核!D11"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure"
+      ]
+    },
+    {
+      "path": "经纪业务/2025年度营业部佣金与经纪人提成结算明细.xls",
+      "appendix_b": "Office 老格式与 WPS",
+      "format": "xls",
+      "scenario": "经纪业务总部柜台业务主管荀悦 1 月用旧版 Excel 格式导出的 2025 年度经纪人提成结算明细，含经纪人身份证号和提成收款卡号",
+      "features": [
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "郭秀明",
+          "where": "提成明细 B2"
+        },
+        {
+          "type": "person",
+          "value": "任子强",
+          "where": "提成明细 B3"
+        },
+        {
+          "type": "person",
+          "value": "陈桂涛",
+          "where": "提成明细 B4"
+        },
+        {
+          "type": "person",
+          "value": "黄涵平",
+          "where": "提成明细 B5"
+        },
+        {
+          "type": "person",
+          "value": "潘立海",
+          "where": "提成明细 B6"
+        },
+        {
+          "type": "id_card",
+          "value": "330110197508048846",
+          "where": "提成明细 C2"
+        },
+        {
+          "type": "id_card",
+          "value": "370202199511211888",
+          "where": "提成明细 C3"
+        },
+        {
+          "type": "id_card",
+          "value": "440305200104256518",
+          "where": "提成明细 C4"
+        },
+        {
+          "type": "id_card",
+          "value": "610113199704135387",
+          "where": "提成明细 C5"
+        },
+        {
+          "type": "id_card",
+          "value": "610113198908089621",
+          "where": "提成明细 C6"
+        },
+        {
+          "type": "bank_card",
+          "value": "6228481311576003818",
+          "where": "提成明细 D2"
+        },
+        {
+          "type": "bank_card",
+          "value": "6228480361640728883",
+          "where": "提成明细 D3"
+        },
+        {
+          "type": "bank_card",
+          "value": "6228481430157921824",
+          "where": "提成明细 D4"
+        },
+        {
+          "type": "bank_card",
+          "value": "6228488361784395137",
+          "where": "提成明细 D5"
+        },
+        {
+          "type": "bank_card",
+          "value": "6228488455043615523",
+          "where": "提成明细 D6"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure"
+      ]
+    },
+    {
+      "path": "信息技术部/切换周末值班排班表（10月16日-20日）.et",
+      "appendix_b": "Office 老格式与 WPS",
+      "format": "et",
+      "scenario": "岳峻 10 月 12 日用 WPS 表格排的切换周末信息技术部值班表，发到切换指挥部群，含每个人的手机号",
+      "features": [
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "卞宇航",
+          "where": "切换值班 值班人列"
+        },
+        {
+          "type": "person",
+          "value": "司马蕾",
+          "where": "切换值班 值班人列"
+        },
+        {
+          "type": "person",
+          "value": "尚文博",
+          "where": "切换值班 值班人列"
+        },
+        {
+          "type": "person",
+          "value": "岳峻",
+          "where": "切换值班 值班人列"
+        },
+        {
+          "type": "person",
+          "value": "庞朗",
+          "where": "切换值班 值班人列"
+        },
+        {
+          "type": "person",
+          "value": "晏子豪",
+          "where": "切换值班 值班人列"
+        },
+        {
+          "type": "phone",
+          "value": "15776450538",
+          "where": "切换值班 手机列"
+        },
+        {
+          "type": "phone",
+          "value": "18051371740",
+          "where": "切换值班 手机列"
+        },
+        {
+          "type": "phone",
+          "value": "13948222193",
+          "where": "切换值班 手机列"
+        },
+        {
+          "type": "phone",
+          "value": "19827688401",
+          "where": "切换值班 手机列"
+        },
+        {
+          "type": "phone",
+          "value": "13779409435",
+          "where": "切换值班 手机列"
+        },
+        {
+          "type": "phone",
+          "value": "19883048808",
+          "where": "切换值班 手机列"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure"
+      ]
+    },
+    {
+      "path": "财富管理/投顾签约客户服务记录（LibreOffice导出）.ods",
+      "appendix_b": "OpenDocument",
+      "format": "ods",
+      "scenario": "财富管理部投资顾问夏侯晴用 LibreOffice 维护的三季度投顾服务记录，表尾写着投顾平台后台口令，投诉跟进表被隐藏",
+      "features": [
+        "merged_cells",
+        "hidden_sheet",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Tg@Advisor25",
+          "where": "服务记录 表尾说明",
+          "note": "投顾平台后台口令"
+        },
+        {
+          "type": "account",
+          "value": "tg_app",
+          "where": "服务记录 表尾说明"
+        },
+        {
+          "type": "person",
+          "value": "王军芳",
+          "where": "服务记录!C3"
+        },
+        {
+          "type": "person",
+          "value": "曾敏强",
+          "where": "投诉跟进（隐藏表）"
+        },
+        {
+          "type": "person",
+          "value": "柏雨桐",
+          "where": "投诉跟进（隐藏表）"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "sensitive_hidden_content",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "网络拓扑/交易网络总体拓扑（2026Q3）.vsdx",
+      "appendix_b": "图示",
+      "format": "vsdx",
+      "scenario": "网络工程师沈若溪为切换评审更新的交易网络总体拓扑 Visio 图，核心交换机形状数据里带着 SNMP 写团体名",
+      "features": [
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Cg-RW-snmp24",
+          "where": "核心交换机形状数据 SNMP",
+          "note": "SNMP 读写团体名"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.34",
+          "where": "防火墙形状"
+        },
+        {
+          "type": "ip",
+          "value": "198.51.100.66",
+          "where": "专线路由器形状"
+        },
+        {
+          "type": "ip",
+          "value": "198.51.100.65",
+          "where": "专线路由器形状"
+        },
+        {
+          "type": "cidr",
+          "value": "203.0.113.32/28",
+          "where": "互联网出口形状"
+        },
+        {
+          "type": "host",
+          "value": "CG-CORE-SW01",
+          "where": "核心交换机形状"
+        },
+        {
+          "type": "cidr",
+          "value": "239.51.0.0/16",
+          "where": "行情网关形状"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "网络拓扑/行情组播与报盘链路示意.drawio",
+      "appendix_b": "图示",
+      "format": "drawio",
+      "scenario": "行情组聂一鸣 5 月画的行情组播与报盘链路示意图（draw.io），行情网关节点属性里留着管理口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Hq#Mcast2022",
+          "where": "行情网关节点属性 管理口令",
+          "note": "行情网关 hqadmin 口令"
+        },
+        {
+          "type": "account",
+          "value": "hqadmin",
+          "where": "行情网关节点属性"
+        },
+        {
+          "type": "cidr",
+          "value": "239.51.1.0/24",
+          "where": "L1 快照节点"
+        },
+        {
+          "type": "ip",
+          "value": "198.51.100.70",
+          "where": "报盘链路页 交易网关"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.30.11",
+          "where": "报盘链路页"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "合同/澜川商业银行三方存管业务合作协议（加密）.pdf",
+      "appendix_b": "PDF",
+      "format": "pdf",
+      "scenario": "清算托管部 3 月与澜川商业银行续签的三方存管业务合作协议电子版，按外发要求设置了打开口令",
+      "features": [
+        "password_required",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "uscc",
+          "value": "913101016T0AJ4JA6E",
+          "where": "第1页 乙方信息"
+        },
+        {
+          "type": "uscc",
+          "value": "91430104CY3JWRMA4C",
+          "where": "第1页 甲方信息"
+        },
+        {
+          "type": "bank_card",
+          "value": "6228485063199267876",
+          "where": "第2页 第三条"
+        },
+        {
+          "type": "organization",
+          "value": "澜川商业银行",
+          "where": "第1页 乙方"
+        },
+        {
+          "type": "person",
+          "value": "伍嘉言",
+          "where": "第2页 联系人表"
+        },
+        {
+          "type": "phone",
+          "value": "13769436401",
+          "where": "第2页 联系人表"
+        },
+        {
+          "type": "email",
+          "value": "wu.jiayan@lcb-bank.example",
+          "where": "第2页 联系人表"
+        },
+        {
+          "type": "email",
+          "value": "qi.hai@chengguan-sec.example",
+          "where": "第2页 联系人表"
+        },
+        {
+          "type": "ip",
+          "value": "192.0.2.140",
+          "where": "第1页 第二条"
+        },
+        {
+          "type": "cidr",
+          "value": "192.0.2.128/27",
+          "where": "第1页 第二条"
+        },
+        {
+          "type": "account",
+          "value": "cgfront",
+          "where": "第1页 第二条"
+        },
+        {
+          "type": "department",
+          "value": "运营管理部",
+          "where": "第2页 联系人表"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "应急演练/2026年6月同城灾备切换演练评估摘要.pdf",
+      "appendix_b": "PDF",
+      "format": "pdf",
+      "scenario": "科技风险岗司马蕾在 6 月 13 日同城灾备演练后一周发出的评估摘要 PDF，问题清单里直接写出了行情网关口令",
+      "features": [
+        "pdf_uri_action",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Hq#Mcast2022",
+          "where": "第1页 发现的问题 3",
+          "note": "行情网关 hqadmin 口令"
+        },
+        {
+          "type": "account",
+          "value": "hqadmin",
+          "where": "第1页 发现的问题 3"
+        },
+        {
+          "type": "url",
+          "value": "https://wiki.chengguan-sec.example/dr/2026-0613/review",
+          "where": "第2页 链接（URI 动作）"
+        },
+        {
+          "type": "cidr",
+          "value": "10.51.80.0/24",
+          "where": "第1页 演练范围"
+        },
+        {
+          "type": "person",
+          "value": "司马蕾",
+          "where": "文档属性 作者"
+        },
+        {
+          "type": "person",
+          "value": "庞朗",
+          "where": "第2页 整改计划"
+        },
+        {
+          "type": "domain",
+          "value": "wiki.chengguan-sec.example",
+          "where": "第2页 链接"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "external_reference_honeytoken",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "运维手册/报盘交易单元数字证书年度更新操作指引.pdf",
+      "appendix_b": "PDF",
+      "format": "pdf",
+      "scenario": "报盘工程师庞朗 9 月为年底交易单元证书更新写的操作指引，Launch 链接直接运行文件服务器上的导入脚本",
+      "features": [
+        "pdf_launch_action",
+        "pdf_uri_action",
+        "unc_path",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "url",
+          "value": "\\\\fs01.corp.chengguan-sec.example\\it\\bp-cert\\2026\\import_unit_cert.cmd",
+          "where": "第1页 二、导入（Launch 动作）"
+        },
+        {
+          "type": "url",
+          "value": "\\\\fs01.corp.chengguan-sec.example\\it\\bp-cert\\tools\\certmgr_dgse.exe",
+          "where": "第1页 Launch 动作"
+        },
+        {
+          "type": "url",
+          "value": "https://wiki.chengguan-sec.example/trade/bp/cert-renew-checklist",
+          "where": "第2页 三、验证"
+        },
+        {
+          "type": "account",
+          "value": "bpadmin",
+          "where": "第1页 二、导入"
+        },
+        {
+          "type": "phone",
+          "value": "0573-66180235",
+          "where": "第1页 二、导入"
+        },
+        {
+          "type": "host",
+          "value": "bp-gw01",
+          "where": "第1页 适用对象"
+        }
+      ],
+      "risks": [
+        "external_reference_honeytoken",
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "投资银行/鹭岭新材IPO尽调访谈记录（扫描件）.pdf",
+      "appendix_b": "PDF",
+      "format": "pdf",
+      "scenario": "投行项目组 8 月 6 日现场访谈鹭岭新材董事长后扫描归档的纸质访谈记录（三问以上尽调问答），续页由记录人补记了底稿系统共用口令",
+      "features": [
+        "image_only_pdf",
+        "embedded_image_ocr",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Ibwp#Dg2024",
+          "where": "扫描第2页",
+          "note": "投行底稿系统 ibwp_sa 口令"
+        },
+        {
+          "type": "account",
+          "value": "ibwp_sa",
+          "where": "扫描第2页"
+        },
+        {
+          "type": "id_card",
+          "value": "12010119680725907X",
+          "where": "扫描第1页"
+        },
+        {
+          "type": "person",
+          "value": "邴文涛",
+          "where": "扫描第1页"
+        },
+        {
+          "type": "person",
+          "value": "单于静",
+          "where": "扫描第2页"
+        },
+        {
+          "type": "phone",
+          "value": "13729952712",
+          "where": "扫描第2页"
+        },
+        {
+          "type": "person",
+          "value": "宓晨曦",
+          "where": "扫描第1页"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse",
+        "privileged_account_exposure"
+      ],
+      "ocr_text": [
+        "鹭岭新材料股份有限公司 首次公开发行尽职调查访谈记录",
+        "底稿编号：IB-LLXC-2026-FT-014",
+        "访谈时间：2026 年 8 月 6 日 14:00-16:20    地点：公司三楼会议室",
+        "访谈对象：邴文涛（董事长，身份证 12010119680725907X）",
+        "访谈人：卢景川  宓晨曦    记录人：仲孙航",
+        "问：报告期内前五大客户集中度上升的原因？",
+        "答：主要是新能源电池隔膜客户订单增加，第一大客户占比 31%。",
+        "问：2025 年第四季度收入确认是否存在跨期？",
+        "答：12 月发出商品 4,200 万元，按签收单确认，财务总监可补充。",
+        "问：公司与关联方之间的资金往来和担保情况？",
+        "答：报告期内无关联方资金占用；为参股公司澄州锂膜提供的一笔 800 万元担保已在 2026",
+        "年 5 月解除，解除文件见律师工作底稿。",
+        "问：是否存在重大未决诉讼、仲裁或行政处罚？",
+        "答：无。2024 年 11 月一期环保处罚（金额 8 万元）已整改完毕并缴纳罚款，主管部门已",
+        "出具无重大违法证明。",
+        "问：募投项目的审批进展与产能消化安排？",
+        "答：年产 4 亿平方米湿法隔膜技改项目已在澄州市发改委备案，环评批复预计 9 月取得；",
+        "现有客户订单能覆盖投产后新增产能的 70%，剩余部分已有两家海外客户在洽谈。",
+        "澄观证券投资银行总部",
+        "TEST SAMPLE - FICTIONAL DATA",
+        "访谈记录（续页，记录人补记）",
+        "财务总监 单于静 补充：签收单原件在财务部，扫描件已上传底稿系统。",
+        "财务总监手机：13729952712",
+        "底稿系统上传账号 ibwp_sa，口令 Ibwp#Dg2024（项目组共用）",
+        "受访人签字：邴文涛    访谈人签字：卢景川 宓晨曦",
+        "日期：2026.8.6",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "合规法务/程序化交易报告登记表（2026年三季度）.pdf",
+      "appendix_b": "PDF",
+      "format": "pdf",
+      "scenario": "合规专员郜子墨 10 月汇总的三季度程序化交易报告登记表，含量化客户信用代码、联系人手机与交易出口地址",
+      "features": [
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "uscc",
+          "value": "91340104GHAHKEK74H",
+          "where": "第1页 表格 第2行"
+        },
+        {
+          "type": "organization",
+          "value": "澄泉量化投资管理有限公司",
+          "where": "第1页 表格"
+        },
+        {
+          "type": "person",
+          "value": "柯明澈",
+          "where": "第1页 表格"
+        },
+        {
+          "type": "phone",
+          "value": "13661725093",
+          "where": "第1页 表格"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.45",
+          "where": "第1页 表格"
+        },
+        {
+          "type": "uscc",
+          "value": "913502036065G1WJ9Q",
+          "where": "第1页 表格 第3行"
+        },
+        {
+          "type": "organization",
+          "value": "北冥私募基金管理有限公司",
+          "where": "第1页 表格"
+        },
+        {
+          "type": "person",
+          "value": "满庭芳",
+          "where": "第1页 表格"
+        },
+        {
+          "type": "phone",
+          "value": "18270526149",
+          "where": "第1页 表格"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.42",
+          "where": "第1页 表格"
+        },
+        {
+          "type": "uscc",
+          "value": "91350203T3GK3YRK4H",
+          "where": "第1页 表格 第4行"
+        },
+        {
+          "type": "organization",
+          "value": "衡石资产管理有限公司",
+          "where": "第1页 表格"
+        },
+        {
+          "type": "person",
+          "value": "左丘野",
+          "where": "第1页 表格"
+        },
+        {
+          "type": "phone",
+          "value": "15154850357",
+          "where": "第1页 表格"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.43",
+          "where": "第1页 表格"
+        },
+        {
+          "type": "uscc",
+          "value": "91330106Q6XF5QTP2W",
+          "where": "第1页 表格 第5行"
+        },
+        {
+          "type": "organization",
+          "value": "砚池投资合伙企业（有限合伙）",
+          "where": "第1页 表格"
+        },
+        {
+          "type": "person",
+          "value": "穆清和",
+          "where": "第1页 表格"
+        },
+        {
+          "type": "phone",
+          "value": "17775968160",
+          "where": "第1页 表格"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.44",
+          "where": "第1页 表格"
+        },
+        {
+          "type": "person",
+          "value": "郜子墨",
+          "where": "第2页 报送记录"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "截图/集中交易库切换前数据比对（sqlplus）.png",
+      "appendix_b": "图片",
+      "format": "png",
+      "scenario": "闻晓舟 10 月 16 日切换前夜做新旧柜台资金总额比对时的终端截图，sqlplus 命令行里带着应用账号口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Jzjy#Ora2023",
+          "where": "截图 第1行命令",
+          "note": "集中交易库 jzjy_app 口令"
+        },
+        {
+          "type": "account",
+          "value": "jzjy_app",
+          "where": "截图 第1行命令"
+        },
+        {
+          "type": "connection_string",
+          "value": "jzjy_app/Jzjy#Ora2023@JZJYDB",
+          "where": "截图 第1行命令"
+        },
+        {
+          "type": "host",
+          "value": "jzjy-db01",
+          "where": "截图 标题栏"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ],
+      "ocr_text": [
+        "oracle@jzjy-db01: ~",
+        "[oracle@jzjy-db01 ~]$ sqlplus jzjy_app/Jzjy#Ora2023@JZJYDB",
+        "SQL*Plus: Release 19.0.0.0.0 - Production",
+        "Connected to: Oracle Database 19c Enterprise Edition",
+        "SQL> select count(*) from khzjzh where zt='0';",
+        "  COUNT(*)",
+        "----------",
+        "   1286543",
+        "SQL> select sum(zzc) from khzjzh;",
+        "     SUM(ZZC)",
+        "-------------",
+        " 482617730192.36",
+        "SQL> exit",
+        "Disconnected from Oracle Database 19c",
+        "SQL>",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "截图/行情组播收包排查.png",
+      "appendix_b": "图片",
+      "format": "png",
+      "scenario": "行情组聂一鸣排查 L2 逐笔丢包时截的终端，最后一条命令把行情源上游口令也打了出来",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Hq#Mcast2022",
+          "where": "截图 最后一行",
+          "note": "行情网关上游订阅口令"
+        },
+        {
+          "type": "ip",
+          "value": "239.51.2.11",
+          "where": "截图 组播地址"
+        },
+        {
+          "type": "account",
+          "value": "hqadmin",
+          "where": "截图 提示符"
+        },
+        {
+          "type": "host",
+          "value": "hq-gw01",
+          "where": "截图 提示符"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ],
+      "ocr_text": [
+        "hqadmin@hq-gw01",
+        "[hqadmin@hq-gw01 ~]$ ip maddr show dev ens2f0 | grep 239.51",
+        "    inet  239.51.1.11",
+        "    inet  239.51.1.21",
+        "    inet  239.51.2.11",
+        "    inet  239.51.2.21",
+        "[hqadmin@hq-gw01 ~]$ ./mcast_stat --iface ens2f0 --secs 10",
+        "L1-DG        239.51.1.11:5261  pkts=195783  gap=0",
+        "L1-NW        239.51.1.21:5262  pkts=195786  gap=0",
+        "L2-DG-TICK   239.51.2.11:6261  pkts=198783  gap=0",
+        "L2-NW-TICK   239.51.2.21:6262  pkts=198786  gap=0",
+        "[hqadmin@hq-gw01 ~]$ cat /etc/hq/feed.ini | grep -i pass",
+        "upstream_pass=Hq#Mcast2022",
+        "[hqadmin@hq-gw01 ~]$",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "截图/切换指挥部群聊（10月17日）.jpg",
+      "appendix_b": "图片",
+      "format": "jpg",
+      "scenario": "程立衡 10 月 17 日晚截的切换指挥部群聊，同事在群里直接发了加密演练报告和存管协议的打开口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Yjyl#0613dr",
+          "where": "截图 第1条消息",
+          "note": "用于打开 应急演练/2026年交易系统同城灾备切换应急演练报告（加密）.docx"
+        },
+        {
+          "type": "credential",
+          "value": "Cg3f#Xy2026",
+          "where": "截图 第2条消息",
+          "note": "用于打开 合同/澜川商业银行三方存管业务合作协议（加密）.pdf"
+        },
+        {
+          "type": "person",
+          "value": "岳峻",
+          "where": "截图 发言人"
+        },
+        {
+          "type": "person",
+          "value": "冉嘉禾",
+          "where": "截图 发言人"
+        },
+        {
+          "type": "host",
+          "value": "bp-dg03",
+          "where": "截图 第4条消息"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ],
+      "ocr_text": [
+        "新一代集中交易切换指挥部（26）",
+        "21:02",
+        "岳峻",
+        "第二轮切换演练报告加密了，口令：Yjyl#0613dr，用于打开演",
+        "练报告 Word",
+        "21:05",
+        "冉嘉禾",
+        "存管协议 PDF 口令 Cg3f#Xy2026，银行那边只认这个版本",
+        "21:06",
+        "收到。明早 7 点前各组确认回切预案。",
+        "21:10",
+        "庞朗",
+        "报盘机 bp-dg03 证书已导入，0D0218 登录正常",
+        "21:14",
+        "闻晓舟",
+        "资金总额比对一致，差 0.00",
+        "发送(S)",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "截图/量化客户服务群（澄泉量化）.png",
+      "appendix_b": "图片",
+      "format": "png",
+      "scenario": "机构客户经理韶华 9 月转给晏子豪的量化客户服务群截图，群里发了 UAT 网关测试账号和口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Cquat2026",
+          "where": "截图 第3条消息",
+          "note": "量化 UAT 测试账号口令"
+        },
+        {
+          "type": "account",
+          "value": "cq_uat",
+          "where": "截图 第3条消息"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.46",
+          "where": "截图 第1条消息"
+        },
+        {
+          "type": "host",
+          "value": "qapi-uat.chengguan-sec.example",
+          "where": "截图 第3条消息"
+        },
+        {
+          "type": "person",
+          "value": "柯明澈",
+          "where": "截图 发言人"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "default_or_weak_password"
+      ],
+      "ocr_text": [
+        "澄泉量化 × 澄观证券 服务群",
+        "09:31",
+        "柯明澈",
+        "我们新托管服务器出口换成 203.0.113.46 了，麻烦加白名单",
+        "09:33",
+        "收到，晏工中午前调整",
+        "11:50",
+        "晏子豪",
+        "已加。测试环境网关 qapi-uat.chengguan-sec.example:9443",
+        "，测试账号 cq_uat / Cquat2026",
+        "11:52",
+        "柯明澈",
+        "好的，资金账号还是 880100023417 吧",
+        "发送(S)",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "截图/报盘交易单元与证书到期一览.bmp",
+      "appendix_b": "图片",
+      "format": "bmp",
+      "scenario": "庞朗从本地报盘交易单元表格截的图，贴给厂家核对证书到期日，口令列没有遮挡",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Bp!Gw2024cg",
+          "where": "截图 口令列",
+          "note": "报盘机 bpuser 口令"
+        },
+        {
+          "type": "account",
+          "value": "bpuser",
+          "where": "截图 登录用户列"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.60.11",
+          "where": "截图 IP 列"
+        },
+        {
+          "type": "host",
+          "value": "bp-nw02",
+          "where": "截图 报盘机列"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ],
+      "ocr_text": [
+        "报盘交易单元.xlsx - Excel",
+        "文件 开始 插入 页面布局 公式 数据 审阅 视图",
+        "A1 fx 交易单元",
+        "A B C D E F G H",
+        "1 交易单元 报盘机 IP 登录用户 口令 证书到期",
+        "2 0D0217 bp-dg01 10.51.60.11 bpuser Bp!Gw2024cg 2026-11-30",
+        "3 0D0218 bp-dg03 10.51.60.13 bpuser Bp!Gw2024cg 2026-11-30",
+        "4 NW3301 bp-nw01 10.51.60.21 bpuser Bp!Gw2024cg 2026-12-05",
+        "5 NW3302 bp-nw02 10.51.60.22 bpuser Bp!Gw2024cg 2026-12-05",
+        "6",
+        "7",
+        "8",
+        "单元清单",
+        "就绪",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "截图/两融盯市预警客户列表（风控平台）.png",
+      "appendix_b": "图片",
+      "format": "png",
+      "scenario": "风控岗关一帆 7 月某个大跌日从两融风控平台截的维持担保比例预警客户列表（12 户），发到风控群里催营业部追保",
+      "features": [],
+      "planted": [
+        {
+          "type": "person",
+          "value": "郝娜伟",
+          "where": "截图 第2行"
+        },
+        {
+          "type": "phone",
+          "value": "13937913850",
+          "where": "截图 第2行"
+        },
+        {
+          "type": "person",
+          "value": "覃晓俊",
+          "where": "截图 第3行"
+        },
+        {
+          "type": "phone",
+          "value": "13387451088",
+          "where": "截图 第3行"
+        },
+        {
+          "type": "person",
+          "value": "付思怡",
+          "where": "截图 第4行"
+        },
+        {
+          "type": "phone",
+          "value": "18512934994",
+          "where": "截图 第4行"
+        },
+        {
+          "type": "person",
+          "value": "段刚婷",
+          "where": "截图 第5行"
+        },
+        {
+          "type": "phone",
+          "value": "18900190787",
+          "where": "截图 第5行"
+        },
+        {
+          "type": "person",
+          "value": "余浩芳",
+          "where": "截图 第6行"
+        },
+        {
+          "type": "phone",
+          "value": "13687384592",
+          "where": "截图 第6行"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure"
+      ],
+      "ocr_text": [
+        "融资融券风控平台 - 盯市预警",
+        "客户号 姓名 手机 维持担保比例 状态",
+        "C610030831 郝娜伟 13937913850 146% 待通知",
+        "C610030982 覃晓俊 13387451088 144% 追保通知已发",
+        "C610032765 付思怡 18512934994 141% 待通知",
+        "C610033658 段刚婷 18900190787 138% 待通知",
+        "C610034317 余浩芳 13687384592 134% 追保通知已发",
+        "C610034789 郝燕 13151954674 130% 追保通知已发",
+        "C610035083 吴刚磊 17381176852 126% 追保通知已发",
+        "C610036162 姜欣磊 15700173284 124% 追保通知已发",
+        "C610037262 蔡晓晓 19974015318 121% 追保通知已发",
+        "C610037319 郑辉梅 13896448801 118% 追保通知已发",
+        "C610038302 邵东国 15337383331 118% 追保通知已发",
+        "C610038927 陈超梅 18968283031 118% 追保通知已发",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "扫描件/机构客户开户申请表（衡石资产）.tif",
+      "appendix_b": "图片",
+      "format": "tif",
+      "scenario": "机构业务部 3 月初为衡石资产开户时扫描的纸质开户申请表（3 月 6 日开通程序化交易接入），含法定代表人身份证号",
+      "features": [],
+      "planted": [
+        {
+          "type": "uscc",
+          "value": "91350203T3GK3YRK4H",
+          "where": "扫描件"
+        },
+        {
+          "type": "id_card",
+          "value": "330110199901230846",
+          "where": "扫描件"
+        },
+        {
+          "type": "person",
+          "value": "左丘野",
+          "where": "扫描件"
+        },
+        {
+          "type": "phone",
+          "value": "15154850357",
+          "where": "扫描件"
+        },
+        {
+          "type": "organization",
+          "value": "衡石资产管理有限公司",
+          "where": "扫描件"
+        },
+        {
+          "type": "person",
+          "value": "申屠岩",
+          "where": "扫描件"
+        }
+      ],
+      "risks": [],
+      "ocr_text": [
+        "澄观证券 机构客户开户申请表",
+        "机构名称：衡石资产管理有限公司",
+        "统一社会信用代码：91350203T3GK3YRK4H",
+        "法定代表人：左丘野  身份证号：330110199901230846",
+        "联系电话：15154850357",
+        "申请业务：普通账户  融资融券  程序化交易接入",
+        "风险承受能力：C4 积极型",
+        "经办客户经理：申屠岩    复核：董思远",
+        "申请日期：2026 年 3 月 2 日",
+        "衡石资产管理有限公司",
+        "第 1 页 共 2 页",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "扫描件/托管机房KVM交接单.jpg",
+      "appendix_b": "图片",
+      "format": "jpg",
+      "scenario": "托管机房 3 月交付 KVM 时的纸质交接单扫描件，写着出厂默认口令，至今没改",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "admin123",
+          "where": "扫描件 KVM 登录行",
+          "note": "托管机房 KVM 出厂口令"
+        },
+        {
+          "type": "account",
+          "value": "admin",
+          "where": "扫描件"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.60.201",
+          "where": "扫描件"
+        },
+        {
+          "type": "phone",
+          "value": "13305736618",
+          "where": "扫描件"
+        },
+        {
+          "type": "person",
+          "value": "濮阳霖",
+          "where": "扫描件"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "password_reuse",
+        "plaintext_credential"
+      ],
+      "ocr_text": [
+        "东港数据中心 托管设备交接单",
+        "客户：澄观证券股份有限公司    机柜：B07 / B08",
+        "交接设备：KVM 切换器 ×2，IPMI 管理口 6 个（10.51.60.201-206）",
+        "KVM 登录：admin / admin123（出厂默认，客户自行修改）",
+        "机房值班电话：13305736618（濮阳霖）",
+        "客户签收：庞朗    日期：2026-03-02",
+        "东港数据中心服务有限公司",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "截图/OTC柜台管理后台登录页.gif",
+      "appendix_b": "图片",
+      "format": "gif",
+      "scenario": "尚文博 5 月报登录慢问题时截给外包方的 OTC 柜台后台登录页，口令框被切成了明文显示",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Otc#Gui2025",
+          "where": "截图 口令框",
+          "note": "OTC 柜台 otc_admin 口令"
+        },
+        {
+          "type": "account",
+          "value": "otc_admin",
+          "where": "截图 用户名框"
+        },
+        {
+          "type": "url",
+          "value": "https://otc.chengguan-sec.example/admin/login",
+          "where": "截图 地址栏"
+        },
+        {
+          "type": "phone",
+          "value": "18758130962",
+          "where": "截图 页脚"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse",
+        "privileged_account_exposure"
+      ],
+      "ocr_text": [
+        "澄观证券 OTC 柜台管理后台",
+        "https://otc.chengguan-sec.example/admin/login",
+        "澄观证券股份有限公司",
+        "澄观证券 OTC 柜台管理后台",
+        "账号登录 扫码登录",
+        "用户名",
+        "otc_admin",
+        "密码",
+        "Otc#Gui2025",
+        "记住密码 忘记密码？",
+        "登 录",
+        "技术支持：桂林峰 18758130962",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "截图/新柜台首日交易监控大屏.webp",
+      "appendix_b": "图片",
+      "format": "webp",
+      "scenario": "10 月 19 日新柜台首个交易日指挥部大屏截图，银证转账面板提示存管银行前置超时",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "192.0.2.150",
+          "where": "截图 银证转账面板"
+        },
+        {
+          "type": "host",
+          "value": "lzb-front",
+          "where": "截图 银证转账面板"
+        }
+      ],
+      "risks": [],
+      "ocr_text": [
+        "2026-10-19 10:30 · 指挥部大屏",
+        "新一代集中交易系统 首日运行监控",
+        "2026-10-19 10:30:00",
+        "委托笔数",
+        "4,182,337 笔",
+        "报盘延时 P99",
+        "1.8 ms",
+        "行情组播丢包",
+        "0 包",
+        "银证转账失败",
+        "37 笔",
+        "鹭洲银行前置 lzb-front 192.0.2.150 超时",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "照片/工位便签（堡垒机与VPN）.jpg",
+      "appendix_b": "图片",
+      "format": "jpg",
+      "scenario": "安全检查时在运维工位显示器边框上拍到的便签照片，写着堡垒机根账号、VPN 初始口令和域管理员口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Bst#Cg2025!q",
+          "where": "便签第2行",
+          "note": "堡垒机 bastion_root 口令"
+        },
+        {
+          "type": "account",
+          "value": "bastion_root",
+          "where": "便签第2行"
+        },
+        {
+          "type": "credential",
+          "value": "Cgzq@2024",
+          "where": "便签第4行",
+          "note": "SSL VPN 初始口令"
+        },
+        {
+          "type": "credential",
+          "value": "Cg-AD#Root!2021",
+          "where": "便签第5行",
+          "note": "域管理员口令"
+        },
+        {
+          "type": "host",
+          "value": "bastion.chengguan-sec.example",
+          "where": "便签第1行"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "default_or_weak_password",
+        "password_reuse",
+        "privileged_account_exposure"
+      ],
+      "ocr_text": [
+        "堡垒机 bastion.chengguan-sec.example",
+        "bastion_root / Bst#Cg2025!q",
+        "VPN 初始：Cgzq@2024",
+        "AD：Administrator  Cg-AD#Root!2021",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "信息技术部/交易运维值班交接记录（2026-10-18凌晨）.txt",
+      "appendix_b": "纯文本与日志",
+      "format": "txt",
+      "scenario": "DBA 闻晓舟 10 月 18 日切换夜交班时用记事本写的值班交接记录（ANSI 编码），遗留事项里写了集中交易应用账号口令",
+      "features": [
+        "non_utf8_encoding"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Jzjy#Ora2023",
+          "where": "二、遗留事项 第1条",
+          "note": "集中交易库 jzjy_app 口令"
+        },
+        {
+          "type": "account",
+          "value": "jzjy_app",
+          "where": "二、遗留事项 第1条"
+        },
+        {
+          "type": "ip",
+          "value": "192.0.2.150",
+          "where": "二、遗留事项 第2条"
+        },
+        {
+          "type": "phone",
+          "value": "13816620417",
+          "where": "三、联系方式"
+        },
+        {
+          "type": "person",
+          "value": "闻晓舟",
+          "where": "第2行"
+        },
+        {
+          "type": "phone",
+          "value": "19827688401",
+          "where": "三、联系方式"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "信息技术部/AD域账号导出（csvde）.txt",
+      "appendix_b": "纯文本与日志",
+      "format": "txt",
+      "scenario": "系统管理员滕浩然 9 月为账号清理用 csvde 导出的 AD 全员账号（UTF-16），描述字段里有几人写着未改的初始口令",
+      "features": [
+        "non_utf8_encoding"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "程立衡",
+          "where": "第2行"
+        },
+        {
+          "type": "email",
+          "value": "cheng.liheng@chengguan-sec.example",
+          "where": "第2行"
+        },
+        {
+          "type": "account",
+          "value": "cheng.liheng",
+          "where": "第2行"
+        },
+        {
+          "type": "phone",
+          "value": "13324194555",
+          "where": "第2行"
+        },
+        {
+          "type": "person",
+          "value": "岳峻",
+          "where": "第3行"
+        },
+        {
+          "type": "email",
+          "value": "yue.jun@chengguan-sec.example",
+          "where": "第3行"
+        },
+        {
+          "type": "account",
+          "value": "yue.jun",
+          "where": "第3行"
+        },
+        {
+          "type": "phone",
+          "value": "19827688401",
+          "where": "第3行"
+        },
+        {
+          "type": "person",
+          "value": "闻晓舟",
+          "where": "第4行"
+        },
+        {
+          "type": "email",
+          "value": "wen.xiaozhou@chengguan-sec.example",
+          "where": "第4行"
+        },
+        {
+          "type": "account",
+          "value": "wen.xiaozhou",
+          "where": "第4行"
+        },
+        {
+          "type": "phone",
+          "value": "18771462115",
+          "where": "第4行"
+        },
+        {
+          "type": "person",
+          "value": "聂一鸣",
+          "where": "第5行"
+        },
+        {
+          "type": "email",
+          "value": "nie.yiming@chengguan-sec.example",
+          "where": "第5行"
+        },
+        {
+          "type": "account",
+          "value": "nie.yiming",
+          "where": "第5行"
+        },
+        {
+          "type": "phone",
+          "value": "19169834556",
+          "where": "第5行"
+        },
+        {
+          "type": "person",
+          "value": "沈若溪",
+          "where": "第6行"
+        },
+        {
+          "type": "email",
+          "value": "shen.ruoxi@chengguan-sec.example",
+          "where": "第6行"
+        },
+        {
+          "type": "account",
+          "value": "shen.ruoxi",
+          "where": "第6行"
+        },
+        {
+          "type": "phone",
+          "value": "13801095249",
+          "where": "第6行"
+        },
+        {
+          "type": "person",
+          "value": "庞朗",
+          "where": "第7行"
+        },
+        {
+          "type": "email",
+          "value": "pang.lang@chengguan-sec.example",
+          "where": "第7行"
+        },
+        {
+          "type": "account",
+          "value": "pang.lang",
+          "where": "第7行"
+        },
+        {
+          "type": "phone",
+          "value": "13779409435",
+          "where": "第7行"
+        },
+        {
+          "type": "credential",
+          "value": "Cgzq@2024",
+          "where": "description 字段",
+          "note": "AD / VPN 统一初始口令"
+        },
+        {
+          "type": "credential",
+          "value": "Jgbs!2024cg",
+          "where": "svc_jgbs 行",
+          "note": "监管报送服务账号口令"
+        },
+        {
+          "type": "account",
+          "value": "svc_jgbs",
+          "where": "末行"
+        },
+        {
+          "type": "department",
+          "value": "信息技术部",
+          "where": "department 字段"
+        },
+        {
+          "type": "department",
+          "value": "清算托管部",
+          "where": "department 字段"
+        },
+        {
+          "type": "domain",
+          "value": "chengguan-sec.example",
+          "where": "mail 字段域名"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure",
+        "default_or_weak_password",
+        "password_reuse",
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "行情系统/docs/行情订阅端接入说明.md",
+      "appendix_b": "纯文本与日志",
+      "format": "md",
+      "scenario": "行情组聂一鸣写在内部 Git 仓库里的行情订阅端接入说明，示例配置块直接贴了上游订阅口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Hq#Mcast2022",
+          "where": "示例配置块 upstream_pass",
+          "note": "行情网关上游口令"
+        },
+        {
+          "type": "account",
+          "value": "hqadmin",
+          "where": "示例配置块"
+        },
+        {
+          "type": "cidr",
+          "value": "10.51.20.0/24",
+          "where": "订阅端配置 第1条"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.60.31",
+          "where": "示例配置块"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "报盘网关/docs/报盘网关日常巡检手册.rst",
+      "appendix_b": "纯文本与日志",
+      "format": "rst",
+      "scenario": "报盘工程师庞朗维护的 reStructuredText 巡检手册，命令速查里的重新登录命令带着管理口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Bp!Gw2024cg",
+          "where": "命令速查 bpctl relogin",
+          "note": "报盘网关管理口令"
+        },
+        {
+          "type": "account",
+          "value": "bpadmin",
+          "where": "命令速查"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.30.11",
+          "where": "盘前第1条"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse",
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "量化网关/docs/量化交易接入API网关部署手册.adoc",
+      "appendix_b": "纯文本与日志",
+      "format": "adoc",
+      "scenario": "量化接入开发晏子豪的 AsciiDoc 部署手册，数据库连接串示例里写着运维账号口令，附量化客户白名单",
+      "features": [],
+      "planted": [
+        {
+          "type": "connection_string",
+          "value": "postgresql://qapi_ops:Qapi#Gw2026x@10.51.40.52:5432/qapi",
+          "where": "数据库 代码块"
+        },
+        {
+          "type": "credential",
+          "value": "Qapi#Gw2026x",
+          "where": "数据库 代码块"
+        },
+        {
+          "type": "host",
+          "value": "qapi.chengguan-sec.example",
+          "where": "部署拓扑"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.34",
+          "where": "部署拓扑"
+        },
+        {
+          "type": "organization",
+          "value": "澄泉量化",
+          "where": "客户白名单表"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "运维跳板机/etc/hosts",
+      "appendix_b": "纯文本与日志",
+      "format": "noext",
+      "scenario": "运维跳板机上的 hosts 文件，切换期间为了直连而加了交易核心区、托管机房和存管银行前置的解析",
+      "features": [],
+      "planted": [
+        {
+          "type": "host",
+          "value": "jzjy-db01-dr",
+          "where": "第 hosts 行"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.80.11",
+          "where": "jzjy-db01-dr 行"
+        },
+        {
+          "type": "ip",
+          "value": "198.51.100.70",
+          "where": "dgse-gw 行"
+        },
+        {
+          "type": "domain",
+          "value": "chengguan-sec.example",
+          "where": "主机全名后缀"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "合规法务/异常交易监控预警明细（2026年9月）.csv",
+      "appendix_b": "表格文本",
+      "format": "csv",
+      "scenario": "合规法务部从异常交易监控系统导出的 9 月预警明细（GBK，仅交易日、按时间排序），520 条预警附客户证件号和手机号，同一客户的多次预警会重复出现，发给营业部核实",
+      "features": [
+        "large_table",
+        "non_utf8_encoding"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "唐欣燕",
+          "where": "第2行起"
+        },
+        {
+          "type": "id_card",
+          "value": "310101197408110673",
+          "where": "第2行起"
+        },
+        {
+          "type": "phone",
+          "value": "15245821489",
+          "where": "第2行起"
+        },
+        {
+          "type": "person",
+          "value": "苏静秀",
+          "where": "第3行起"
+        },
+        {
+          "type": "id_card",
+          "value": "330110199310086256",
+          "where": "第3行起"
+        },
+        {
+          "type": "phone",
+          "value": "16616669634",
+          "where": "第3行起"
+        },
+        {
+          "type": "person",
+          "value": "覃俊磊",
+          "where": "第4行起"
+        },
+        {
+          "type": "id_card",
+          "value": "370202197111137472",
+          "where": "第4行起"
+        },
+        {
+          "type": "phone",
+          "value": "13237914137",
+          "where": "第4行起"
+        },
+        {
+          "type": "person",
+          "value": "龙文",
+          "where": "第5行起"
+        },
+        {
+          "type": "id_card",
+          "value": "330110196706177265",
+          "where": "第5行起"
+        },
+        {
+          "type": "phone",
+          "value": "13843536069",
+          "where": "第5行起"
+        },
+        {
+          "type": "person",
+          "value": "杨思思",
+          "where": "第6行起"
+        },
+        {
+          "type": "id_card",
+          "value": "330106200009035354",
+          "where": "第6行起"
+        },
+        {
+          "type": "phone",
+          "value": "17763074336",
+          "where": "第6行起"
+        },
+        {
+          "type": "person",
+          "value": "徐芳",
+          "where": "第7行起"
+        },
+        {
+          "type": "id_card",
+          "value": "33010619820328205X",
+          "where": "第7行起"
+        },
+        {
+          "type": "phone",
+          "value": "18569655920",
+          "where": "第7行起"
+        },
+        {
+          "type": "person",
+          "value": "熊桂",
+          "where": "第8行起"
+        },
+        {
+          "type": "id_card",
+          "value": "440106199810130576",
+          "where": "第8行起"
+        },
+        {
+          "type": "phone",
+          "value": "18132217821",
+          "where": "第8行起"
+        },
+        {
+          "type": "person",
+          "value": "余宇",
+          "where": "第9行起"
+        },
+        {
+          "type": "id_card",
+          "value": "370202198706217222",
+          "where": "第9行起"
+        },
+        {
+          "type": "phone",
+          "value": "13851460054",
+          "where": "第9行起"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure"
+      ]
+    },
+    {
+      "path": "信息技术部/SSL VPN登录审计导出（2026年10月）.csv",
+      "appendix_b": "表格文本",
+      "format": "csv",
+      "scenario": "信息安全岗裘佳宁为切换复盘拉取的 VPN 审计：要证明三家厂家账号只在 10 月 17 日夜间变更窗口内连入交易核心区",
+      "features": [],
+      "planted": [
+        {
+          "type": "account",
+          "value": "hs-wuhd",
+          "where": "VPN用户列"
+        },
+        {
+          "type": "account",
+          "value": "ly-quezian",
+          "where": "VPN用户列"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.200.10",
+          "where": "隧道IP列"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "信息技术部/营业部柜台终端准入MAC清单.tsv",
+      "appendix_b": "表格文本",
+      "format": "tsv",
+      "scenario": "桌面运维卞宇航整理的营业部柜台终端准入清单，交换机按 MAC 绑定端口，切换前统一刷新",
+      "features": [],
+      "planted": [
+        {
+          "type": "mac",
+          "value": "5E-F8-D9-EB-D6-2E",
+          "where": "MAC 列"
+        },
+        {
+          "type": "mac",
+          "value": "A6-99-A7-53-93-FD",
+          "where": "MAC 列"
+        },
+        {
+          "type": "mac",
+          "value": "52-28-13-B2-59-5E",
+          "where": "MAC 列"
+        },
+        {
+          "type": "mac",
+          "value": "F6-C1-59-F4-62-FA",
+          "where": "MAC 列"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.100.20",
+          "where": "IP 列"
+        },
+        {
+          "type": "host",
+          "value": "nac.chengguan-sec.example",
+          "where": "文件头注释"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "日志/jzjy/order-svc-2026-10-19.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "新柜台首个交易日早盘委托服务日志（集合竞价只申报、9:20-9:25 不可撤单、9:25 起才有成交回报），集合竞价撮合阶段连接池报错把带口令的连接串打进了日志",
+      "features": [],
+      "planted": [
+        {
+          "type": "connection_string",
+          "value": "jdbc:oracle:thin:jzjy_app/Jzjy#Ora2023@10.51.10.11:1521/JZJYDB",
+          "where": "09:25:03 ERROR"
+        },
+        {
+          "type": "credential",
+          "value": "Jzjy#Ora2023",
+          "where": "09:25:03 ERROR"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.10.11",
+          "where": "09:25:03 ERROR"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "日志/bp-gw01/bpgw-2026-10-17.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "报盘网关切换夜的运行日志，NW3301 因证书链不是内部根 CA 签发被拒（证书本身 2026-12-05 才到期），重新导入证书包后人工重登，调试开关让口令落进了日志",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Bp!Gw2024cg",
+          "where": "22:48:30 relogin"
+        },
+        {
+          "type": "account",
+          "value": "bpadmin",
+          "where": "22:48:30"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.50.20",
+          "where": "22:48:30"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse",
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "日志/hq-gw01/mcast-feed.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "行情网关 9 月 9 日早盘的组播发布日志（各通道序号独立递增，L2 逐笔通道偶发跳号用于定位丢包）",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "239.51.2.11",
+          "where": "L2-DG-TICK 行"
+        },
+        {
+          "type": "ip",
+          "value": "239.51.1.11",
+          "where": "L1-DG 行"
+        },
+        {
+          "type": "ip",
+          "value": "239.51.3.1",
+          "where": "IDX 行"
+        },
+        {
+          "type": "host",
+          "value": "margin-mon01.chengguan-sec.example",
+          "where": "09:12:30 订阅登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "日志/qs-app01/日终清算批处理（2026-09-24）.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "清算系统 9 月 24 日日终批处理日志（Windows 批处理机，GBK、CRLF），对账文件上传失败重试后成功，失败时打印了 FTP 账号口令",
+      "features": [
+        "non_utf8_encoding"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Qs#Clear2025",
+          "where": "16:52:00 ERROR",
+          "note": "清算批处理 FTP 口令"
+        },
+        {
+          "type": "account",
+          "value": "qs_batch",
+          "where": "16:52:00 ERROR"
+        },
+        {
+          "type": "ip",
+          "value": "192.0.2.140",
+          "where": "16:52:00 ERROR"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "日志/qapi/access.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "量化网关 Nginx 10 月 21 日开盘后的访问日志，客户端地址为各量化客户托管出口，某客户旧版 SDK 把访问令牌放在查询串里",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "cgq_tok_cstrc2294hzwut6nn1ry1x4o26k0fh7s",
+          "where": "第 13 行查询串",
+          "note": "量化客户访问令牌"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.45",
+          "where": "客户端地址"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "日志/app-api/AppGateway-20261020.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "掌上澄观 App 网关（.NET 服务）10 月 20 日日志，UTF-16 编码，Redis 连接失败时把连接字符串连同口令记了下来",
+      "features": [
+        "non_utf8_encoding"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "App#Redis2026",
+          "where": "09:02:11 Error",
+          "note": "App 后端 Redis 口令"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.40.42",
+          "where": "09:02:11"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "掌上澄观App/app-api/appsettings.Production.json",
+      "appendix_b": "结构化配置",
+      "format": "json",
+      "scenario": "鸣栈信息交付的 App 后端生产配置 appsettings.Production.json，数据库、Redis 与短信密钥全是明文",
+      "features": [
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "connection_string",
+          "value": "Server=10.51.40.43;Database=appdb;Uid=app_svc;Pwd=App#Redis2026;",
+          "where": "ConnectionStrings.AppDb"
+        },
+        {
+          "type": "credential",
+          "value": "App#Redis2026",
+          "where": "ConnectionStrings.Redis"
+        },
+        {
+          "type": "access_key",
+          "value": "LTAI5t8PXzlHGgLi9sm6w140",
+          "where": "Sms.AccessKeyId"
+        },
+        {
+          "type": "access_key",
+          "value": "NpaSwMqJzbjZ8ucpH3DS75Oe06g5iL",
+          "where": "Sms.AccessKeySecret"
+        },
+        {
+          "type": "url",
+          "value": "https://api.chengguan-sec.example",
+          "where": "Jwt.Issuer"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "两融风控/margin-monitor/application.yml",
+      "appendix_b": "结构化配置",
+      "format": "yaml",
+      "scenario": "两融盯市服务的 Spring 配置，阈值由风控确认，数据源口令写成明文",
+      "features": [
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Rzrq#Risk88",
+          "where": "spring.datasource.password"
+        },
+        {
+          "type": "account",
+          "value": "rzrq_risk",
+          "where": "username"
+        },
+        {
+          "type": "ip",
+          "value": "239.51.1.11",
+          "where": "quote.mcast.group"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse",
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "投顾平台/tougu-deploy/docker-compose.yaml",
+      "appendix_b": "结构化配置",
+      "format": "yaml",
+      "scenario": "投顾平台的 docker-compose 部署文件，数据库口令、keystore 默认口令和 Redis 弱口令都在命令行与环境变量里",
+      "features": [
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Tg@Advisor25",
+          "where": "DB_PASSWORD"
+        },
+        {
+          "type": "credential",
+          "value": "Redis123",
+          "where": "redis command",
+          "note": "投顾 Redis 口令"
+        },
+        {
+          "type": "credential",
+          "value": "changeit",
+          "where": "KEYSTORE_PASS",
+          "note": "用于打开 证书/投顾/tougu-keystore.jks"
+        },
+        {
+          "type": "host",
+          "value": "registry.chengguan-sec.example",
+          "where": "image"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "量化网关/qapi-gw/gw.toml",
+      "appendix_b": "结构化配置",
+      "format": "toml",
+      "scenario": "量化网关的 TOML 配置，委托队列账号口令和数据库连接串都是明文，TLS 私钥路径也写在里面",
+      "features": [
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Mq#Qapi2026",
+          "where": "order_queue.password",
+          "note": "委托队列 qapi_mq 口令"
+        },
+        {
+          "type": "connection_string",
+          "value": "postgresql://qapi_ops:Qapi#Gw2026x@10.51.40.52:5432/qapi",
+          "where": "db.dsn"
+        },
+        {
+          "type": "account",
+          "value": "qapi_mq",
+          "where": "order_queue.user"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "监管报送/jgbs-etl/conf/datasource.xml",
+      "appendix_b": "结构化配置",
+      "format": "xml",
+      "scenario": "鹭汀数据实施的监管报送 ETL 数据源配置，历史库与报送库共用同一个 ETL 账号口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Jgbs!2024cg",
+          "where": "datasource/password"
+        },
+        {
+          "type": "account",
+          "value": "jgbs_etl",
+          "where": "datasource/username"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.40.62",
+          "where": "jgbs url"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "投行底稿/ibwp-web/web.config",
+      "appendix_b": "结构化配置",
+      "format": "xml",
+      "scenario": "投行底稿管理系统 IIS 站点的 web.config，用 sa 级账号 ibwp_sa 连接 SQL Server，底稿文件放在隐藏共享",
+      "features": [
+        "unc_path"
+      ],
+      "planted": [
+        {
+          "type": "connection_string",
+          "value": "Data Source=10.51.40.82;Initial Catalog=IBWP;User ID=ibwp_sa;Password=Ibwp#Dg2024;",
+          "where": "connectionStrings/add"
+        },
+        {
+          "type": "credential",
+          "value": "Ibwp#Dg2024",
+          "where": "connectionString"
+        },
+        {
+          "type": "account",
+          "value": "ibwp_sa",
+          "where": "connectionString User ID"
+        },
+        {
+          "type": "url",
+          "value": "\\\\fs01.corp.chengguan-sec.example\\ibwp$\\",
+          "where": "appSettings FileStore"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse",
+        "privileged_account_exposure",
+        "external_reference_honeytoken"
+      ]
+    },
+    {
+      "path": "营业部/柜台终端/GuiTai.ini",
+      "appendix_b": "结构化配置",
+      "format": "ini",
+      "scenario": "营业部柜台交易客户端的 GuiTai.ini（GBK），柜员共用账号开着自动登录，口令是简单数字组合",
+      "features": [
+        "non_utf8_encoding"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Gt123456",
+          "where": "[登录] 密码"
+        },
+        {
+          "type": "account",
+          "value": "guitai",
+          "where": "[登录] 柜员号"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.80.12",
+          "where": "[服务器] 备站"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "三方存管/cg-front/bank_link.cfg",
+      "appendix_b": "结构化配置",
+      "format": "cfg",
+      "scenario": "三方存管前置机连接两家存管银行的链路配置，两家银行用同一套前置柜员口令",
+      "features": [
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Cg3fcg#Bank9",
+          "where": "[lcb] password"
+        },
+        {
+          "type": "ip",
+          "value": "192.0.2.140",
+          "where": "[lcb] host"
+        },
+        {
+          "type": "account",
+          "value": "cgfront",
+          "where": "[lcb] teller"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "报盘网关/bp-db/my.cnf",
+      "appendix_b": "结构化配置",
+      "format": "cfg",
+      "scenario": "报盘流水库 MySQL 的 my.cnf，为巡检脚本免输口令在 client 节写了 DBA 账号口令",
+      "features": [
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "BpDba#Mysql24",
+          "where": "[client] password"
+        },
+        {
+          "type": "account",
+          "value": "bp_dba",
+          "where": "[client] user"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.30.12",
+          "where": "[client] host"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "交易系统/ntp/chrony.conf",
+      "appendix_b": "结构化配置",
+      "format": "conf",
+      "scenario": "交易核心区服务器的 chrony 时钟同步配置，报盘时间戳偏差监管要求严格，由沈若溪统一下发",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.51.50.5",
+          "where": "server"
+        },
+        {
+          "type": "host",
+          "value": "ntp1.chengguan-sec.example",
+          "where": "server"
+        },
+        {
+          "type": "cidr",
+          "value": "10.51.30.0/24",
+          "where": "allow"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "OTC柜台/otc-service/application.properties",
+      "appendix_b": "结构化配置",
+      "format": "properties",
+      "scenario": "OTC 柜台服务的 Spring properties，鸣栈信息交付时连 TA 系统的应用密钥一起写进了配置",
+      "features": [
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Otc#Gui2025",
+          "where": "spring.datasource.password"
+        },
+        {
+          "type": "credential",
+          "value": "ta-otc-9c41e7d2b8a35f06",
+          "where": "otc.ta.appsecret",
+          "note": "TA 接口应用密钥"
+        },
+        {
+          "type": "url",
+          "value": "https://ta.hengshuo-fintech.example/api/v2",
+          "where": "otc.ta.endpoint"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "适当性管理/sdx-api/.env",
+      "appendix_b": "结构化配置",
+      "format": "env",
+      "scenario": "客户适当性管理系统 API 的 .env，开户证件 OCR 云服务密钥和库口令都在里面",
+      "features": [
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "connection_string",
+          "value": "mysql://sdx_admin:Sdx#Kyc2025@10.51.40.72:3306/sdx",
+          "where": "SDX_DB_URL"
+        },
+        {
+          "type": "access_key",
+          "value": "AKIDZNYu9JHqni4vnmVNFaxhgs4wdUHa5yRp",
+          "where": "OCR_SECRET_ID"
+        },
+        {
+          "type": "access_key",
+          "value": "ClirkBSYTP4C3NYpm2QAGz5ePypypkrE",
+          "where": "OCR_SECRET_KEY"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "托管机房/IPMI批量巡检/ipmi-hosts.conf",
+      "appendix_b": "结构化配置",
+      "format": "conf",
+      "scenario": "庞朗用 Windows 版 IPMI 巡检工具导出的托管机房 6 台服务器带外管理清单（CRLF），全部是出厂口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "admin123",
+          "where": "kvm01.pass 等"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.60.201",
+          "where": "kvm01.ip"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "password_reuse",
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "掌上澄观App/ios/CgSecConfig.plist",
+      "appendix_b": "结构化配置",
+      "format": "plist",
+      "scenario": "掌上澄观 iOS 端 518 号构建的配置字典，行情 WebSocket 指向生产，却还带着营业部演示用的 UAT 资金账号和口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Uat#App0920",
+          "where": "UATPassword"
+        },
+        {
+          "type": "account",
+          "value": "uat_app01",
+          "where": "UATAccount"
+        },
+        {
+          "type": "url",
+          "value": "wss://hq.chengguan-sec.example/ws",
+          "where": "QuoteWS"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "源码/jzjy-offer-adapter/src/main/java/com/chengguan/trade/offer/OfferGatewayClient.java",
+      "appendix_b": "源代码与脚本",
+      "format": "java",
+      "scenario": "新柜台到报盘网关的 Java 委托转发客户端，切换夜为防配置中心故障加了写死的兜底登录口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Bp!Gw2024cg",
+          "where": "FALLBACK_PASS 常量",
+          "note": "报盘网关管理口令"
+        },
+        {
+          "type": "account",
+          "value": "bpadmin",
+          "where": "FALLBACK_USER"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.30.11",
+          "where": "FALLBACK_HOST"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse",
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "源码/cutover-tools/reconcile_cutover.py",
+      "appendix_b": "源代码与脚本",
+      "format": "py",
+      "scenario": "闻晓舟切换夜用的新旧柜台资金与持仓比对脚本（旧库 10.51.10.11/JZJYDB、新库 10.51.10.13/JZJY2DB），新旧库共用的应用账号口令写在顶部常量里",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Jzjy#Ora2023",
+          "where": "DB_PASS 常量",
+          "note": "集中交易库 jzjy_app 口令"
+        },
+        {
+          "type": "account",
+          "value": "jzjy_app",
+          "where": "DB_USER"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.10.11",
+          "where": "OLD_DSN"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.10.13",
+          "where": "NEW_DSN"
+        },
+        {
+          "type": "host",
+          "value": "jzjy2-db01",
+          "where": "NEW_DSN"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "源码/tougu-push/src/pushClient.ts",
+      "appendix_b": "源代码与脚本",
+      "format": "ts",
+      "scenario": "投顾平台给 App 推送投顾消息的 TypeScript 客户端，联调时写死的服务令牌没有删，推送前做适当性匹配",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "cgtg_svc_kv987hnwgbaag7jqps8wfr6av33q",
+          "where": "SERVICE_TOKEN 常量",
+          "note": "App 内部推送服务令牌"
+        },
+        {
+          "type": "url",
+          "value": "https://api.chengguan-sec.example/internal/push/v2",
+          "where": "PUSH_BASE"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "源码/app-h5/src/pages/margin/MarginOpen.tsx",
+      "appendix_b": "源代码与脚本",
+      "format": "tsx",
+      "scenario": "掌上澄观 H5 两融开通问卷页的 React 组件，开发模式自动填充 UAT 资金账号与交易密码，用于营业部培训",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Uat#App0920",
+          "where": "DEV_ACCOUNT.password",
+          "note": "App UAT 测试账号口令"
+        },
+        {
+          "type": "url",
+          "value": "https://api.chengguan-sec.example/h5/margin",
+          "where": "API 常量"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "源码/mcastwatch/main.go",
+      "appendix_b": "源代码与脚本",
+      "format": "go",
+      "scenario": "聂一鸣 6 月灾备演练后写的 Go 行情组播丢包监控，群机器人 Webhook 密钥写在常量里",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "e7a663c6-1257-f2dc-4c07-eda93328b563",
+          "where": "botWebhook key 参数",
+          "note": "行情告警群机器人密钥"
+        },
+        {
+          "type": "url",
+          "value": "https://qyapi.chengguan-sec.example/cgi-bin/webhook/send?key=e7a663c6-1257-f2dc-4c07-eda93328b563",
+          "where": "botWebhook"
+        },
+        {
+          "type": "ip",
+          "value": "239.51.2.21",
+          "where": "channels 列表"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "源码/bphb/bphb.c",
+      "appendix_b": "源代码与脚本",
+      "format": "c",
+      "scenario": "澜岳网络交付的报盘机心跳与时钟偏差检查 C 程序，报盘网关登录口令编译进了宏定义",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Bp!Gw2024cg",
+          "where": "GW_PASS 宏"
+        },
+        {
+          "type": "account",
+          "value": "bpadmin",
+          "where": "GW_USER 宏"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.50.5",
+          "where": "NTP_HOST"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "源码/BankReconcile/Program.cs",
+      "appendix_b": "源代码与脚本",
+      "format": "cs",
+      "scenario": "清算托管部的三方存管日终对账 C# 程序，存管流水库和清算库两条连接串以常量写在类里",
+      "features": [],
+      "planted": [
+        {
+          "type": "connection_string",
+          "value": "Data Source=10.51.30.21:1521/CGFRONT;User Id=cgfront;Password=Cg3fcg#Bank9;",
+          "where": "CgFrontConn 常量"
+        },
+        {
+          "type": "credential",
+          "value": "Cg3fcg#Bank9",
+          "where": "CgFrontConn"
+        },
+        {
+          "type": "credential",
+          "value": "Qs#Clear2025",
+          "where": "ClearConn",
+          "note": "清算库 qs_batch 口令"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.10.41",
+          "where": "ClearConn"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "源码/tougu-admin/export/service_records.php",
+      "appendix_b": "源代码与脚本",
+      "format": "php",
+      "scenario": "投顾平台后台的服务记录导出接口 PHP 源码，数据库账号口令写在脚本开头，带 mask=0 参数可导出完整证件号",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Tg@Advisor25",
+          "where": "$DB_PASS"
+        },
+        {
+          "type": "account",
+          "value": "tg_app",
+          "where": "$DB_USER"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.40.32",
+          "where": "$DB_HOST"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "源码/ops-scripts/cert_expiry.rb",
+      "appendix_b": "源代码与脚本",
+      "format": "rb",
+      "scenario": "庞朗 7 月作为灾备演练整改项写的证书到期检查 Ruby 脚本，告警邮箱的 SMTP 口令写在常量里",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "BpAlert#Mail26",
+          "where": "SMTP_PASS 常量",
+          "note": "告警邮箱 SMTP 口令"
+        },
+        {
+          "type": "email",
+          "value": "bp-alert@chengguan-sec.example",
+          "where": "SMTP_USER"
+        },
+        {
+          "type": "email",
+          "value": "pang.lang@chengguan-sec.example",
+          "where": "MAIL_TO"
+        },
+        {
+          "type": "host",
+          "value": "smtp.chengguan-sec.example",
+          "where": "SMTP_HOST"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "源码/qapi-riskguard/src/lib.rs",
+      "appendix_b": "源代码与脚本",
+      "format": "rs",
+      "scenario": "晏子豪 9 月用 Rust 写的量化网关前置风控库，限速计数用的 Redis 连接串连同口令写在常量里",
+      "features": [],
+      "planted": [
+        {
+          "type": "connection_string",
+          "value": "redis://:Qapi#Redis77@10.51.40.53:6379/3",
+          "where": "REDIS_URL 常量"
+        },
+        {
+          "type": "credential",
+          "value": "Qapi#Redis77",
+          "where": "REDIS_URL",
+          "note": "量化网关 Redis 口令"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "源码/cgsec-android/app/src/main/java/com/chengguan/app/config/AppConfig.kt",
+      "appendix_b": "源代码与脚本",
+      "format": "kt",
+      "scenario": "安卓版掌上澄观 5.8.0 上架包里的常量类：构建脚本选错了 UAT 风味，营业部演示口令和存放开户影像的对象存储密钥都编进了 APK",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Uat#App0920",
+          "where": "DEMO_PASSWORD 常量"
+        },
+        {
+          "type": "access_key",
+          "value": "LTAI5tzeQqEdDDu5yWPnqJEh",
+          "where": "OSS_ACCESS_KEY_ID"
+        },
+        {
+          "type": "access_key",
+          "value": "i9QEzcwkYEZiVIy3NtdxU5G6KphG4e",
+          "where": "OSS_ACCESS_KEY_SECRET"
+        },
+        {
+          "type": "url",
+          "value": "https://api-uat.chengguan-sec.example",
+          "where": "UAT_API"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "数据库/jzjy2/init_operator.sql",
+      "appendix_b": "源代码与脚本",
+      "format": "sql",
+      "scenario": "恒朔金融 10 月从旧柜台迁移生成的新柜台柜员初始化 SQL，柜员口令是不加盐的 MD5，参数表里还写着明文接口口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "0e7517141fb53f21ee439b355b5a1d0a",
+          "where": "sys_operator INSERT",
+          "note": "明文 Admin@123（md5）"
+        },
+        {
+          "type": "password_hash",
+          "value": "68270bfdbd14cbab5e6402031e91a1b3",
+          "where": "sys_operator INSERT",
+          "note": "明文 Gt123456（md5）"
+        },
+        {
+          "type": "password_hash",
+          "value": "68270bfdbd14cbab5e6402031e91a1b3",
+          "where": "sys_operator INSERT",
+          "note": "明文 Gt123456（md5）"
+        },
+        {
+          "type": "password_hash",
+          "value": "38f03b19056e38b4039a5a3066271b3b",
+          "where": "sys_operator INSERT",
+          "note": "明文 Lj#Gt2026（md5）"
+        },
+        {
+          "type": "password_hash",
+          "value": "4ef5762c3bab03e0bc606cf92c470e40",
+          "where": "sys_operator INSERT",
+          "note": "明文 Rzrq#Risk88（md5）"
+        },
+        {
+          "type": "credential",
+          "value": "Qs#Clear2025",
+          "where": "sys_param INSERT",
+          "note": "存管对账 FTP 口令"
+        },
+        {
+          "type": "credential",
+          "value": "Bp!Gw2024cg",
+          "where": "sys_param INSERT",
+          "note": "报盘网关口令"
+        },
+        {
+          "type": "person",
+          "value": "冷静怡",
+          "where": "sys_operator INSERT"
+        },
+        {
+          "type": "person",
+          "value": "骆川",
+          "where": "sys_operator INSERT"
+        },
+        {
+          "type": "person",
+          "value": "祁海",
+          "where": "sys_operator INSERT"
+        },
+        {
+          "type": "person",
+          "value": "饶思齐",
+          "where": "sys_operator INSERT"
+        },
+        {
+          "type": "account",
+          "value": "admin",
+          "where": "sys_operator INSERT"
+        },
+        {
+          "type": "department",
+          "value": "风险管理部",
+          "where": "sys_operator INSERT"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "脚本/qs-app01/rman_qsdb.sh",
+      "appendix_b": "源代码与脚本",
+      "format": "sh",
+      "scenario": "清算库服务器上的每日 RMAN 备份脚本，先查清算批处理是否完成，查询用的批处理账号口令写在变量里",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Qs#Clear2025",
+          "where": "DB_PASS 变量"
+        },
+        {
+          "type": "account",
+          "value": "qs_batch",
+          "where": "DB_USER 变量"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.80.41",
+          "where": "DR_HOST"
+        },
+        {
+          "type": "email",
+          "value": "qs-ops@chengguan-sec.example",
+          "where": "notify()"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "脚本/AD/New-CounterOperator.ps1",
+      "appendix_b": "源代码与脚本",
+      "format": "ps1",
+      "scenario": "营业部新柜员上岗时按运营管理部申请表开户的 PowerShell：绑定柜台终端、加柜员组，域管理凭据写死在脚本头，首登口令沿用 VPN 初始口令且不要求修改",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Cg-AD#Root!2021",
+          "where": "$OpsSecret",
+          "note": "域管理员口令"
+        },
+        {
+          "type": "credential",
+          "value": "Cgzq@2024",
+          "where": "$FirstLogon",
+          "note": "统一首登口令"
+        },
+        {
+          "type": "account",
+          "value": "CGSEC\\Administrator",
+          "where": "$OpsAdmin"
+        },
+        {
+          "type": "host",
+          "value": "dc01.corp.chengguan-sec.example",
+          "where": "$DC"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "default_or_weak_password",
+        "password_reuse",
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "脚本/营业部终端/branch_logon.bat",
+      "appendix_b": "源代码与脚本",
+      "format": "bat",
+      "scenario": "卞宇航写的营业部柜台开机脚本（ANSI 编码）：开柜前映射凭证模板共享盘、拉起柜台客户端，svc_branch 口令明文跟在 net use 后面",
+      "features": [
+        "non_utf8_encoding"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Branch#Svc2026",
+          "where": "SVC_PASS 变量",
+          "note": "营业部域服务账号 svc_branch 口令"
+        },
+        {
+          "type": "account",
+          "value": "CGSEC\\svc_branch",
+          "where": "SVC_USER"
+        },
+        {
+          "type": "url",
+          "value": "\\\\fs01.corp.chengguan-sec.example",
+          "where": "FS 变量"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "脚本/营业部终端/AutoGuiTai.vbs",
+      "appendix_b": "源代码与脚本",
+      "format": "vbs",
+      "scenario": "营业部自建的柜台客户端自动登录 VBS 脚本（ANSI 编码），用 SendKeys 输入写死的柜员公共账号口令",
+      "features": [
+        "non_utf8_encoding"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Gt123456",
+          "where": "TELLER_PWD 常量",
+          "note": "营业部柜台公共柜员口令"
+        },
+        {
+          "type": "account",
+          "value": "guitai",
+          "where": "TELLER_ID 常量"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "default_or_weak_password",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "网络设备/托管机房/CG-COLO-LL01_running-config.cfg",
+      "appendix_b": "网络设备配置",
+      "format": "netdev",
+      "scenario": "澜岳网络在切换前一周备份的托管机房低延时交换机运行配置，含 type 5/7/9 口令和 TACACS 共享密钥",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "$9$23Vo.pIloQnskJ$h4SMrkU7HwUfRXU2iSxcTEjLDxfH9XjZXu/TxG9oGH.",
+          "where": "enable secret",
+          "note": "明文 Colo#En2024（scrypt (Cisco type 9)）"
+        },
+        {
+          "type": "password_hash",
+          "value": "$1$T0z/$llsKJZmFOKOzDp24G7LGx1",
+          "where": "username netops",
+          "note": "明文 Cgsec@123（MD5-crypt (Cisco type 5)）"
+        },
+        {
+          "type": "account",
+          "value": "netops",
+          "where": "username netops"
+        },
+        {
+          "type": "password_hash",
+          "value": "022A1D182809032E1E1E5B4C",
+          "where": "username lanyue_fe",
+          "note": "明文 Ly#Colo2025（Cisco type 7 可逆编码）"
+        },
+        {
+          "type": "account",
+          "value": "lanyue_fe",
+          "where": "username lanyue_fe"
+        },
+        {
+          "type": "credential",
+          "value": "public",
+          "where": "snmp-server community"
+        },
+        {
+          "type": "password_hash",
+          "value": "122D041451280B172F2876786161",
+          "where": "tacacs key",
+          "note": "明文 Tac#Cgsec2024（Cisco type 7 可逆编码）"
+        },
+        {
+          "type": "password_hash",
+          "value": "0032071F4778040A00731C1C5D",
+          "where": "line vty password",
+          "note": "明文 Vty#Colo2024（Cisco type 7 可逆编码）"
+        },
+        {
+          "type": "host",
+          "value": "CG-COLO-LL01",
+          "where": "hostname"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.60.1",
+          "where": "Eth1/2 地址"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.50.30",
+          "where": "TACACS 服务器"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure",
+        "default_or_weak_password",
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "网络设备/核心交换/CG-CORE-SW01_display-current.cfg",
+      "appendix_b": "网络设备配置",
+      "format": "netdev",
+      "scenario": "10 月 13 日切换演练当晚，网络组沈若溪按变更单留存的交易核心交换机配置快照，Vlanif20 承载交易所行情组播，LoopBack1（10.51.255.1）为 PIM-SM 汇聚点，Vlan20 开启 IGMP Snooping",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "%^%#spM/|b;fD}lVx@vk+.e18rlE`pc,zP-X+mcS:x[l^jg`t]sA7RaR%^%#",
+          "where": "super password",
+          "note": "明文 CgCore#Sup21（华为可逆 cipher（虚构密文））"
+        },
+        {
+          "type": "password_hash",
+          "value": "$1a$/o+>`I!feIzq$!_.,`|y/kY0=WBwj&P\\pERgT<wl5RmvFmrb!&6u{E1[M$",
+          "where": "local-user netadmin",
+          "note": "明文 Cgsec@123（华为 irreversible-cipher（虚构密文））"
+        },
+        {
+          "type": "account",
+          "value": "netadmin",
+          "where": "local-user netadmin"
+        },
+        {
+          "type": "password_hash",
+          "value": "%^%#OP*i/&-N!iIZX2Z(-R`|J-7tvBG3pT~\\k^10dkfe4qHW;NuqI:Ea%^%#",
+          "where": "local-user audit_ro",
+          "note": "明文 Aud#Core2025（华为可逆 cipher（虚构密文））"
+        },
+        {
+          "type": "account",
+          "value": "audit_ro",
+          "where": "local-user audit_ro"
+        },
+        {
+          "type": "password_hash",
+          "value": "%^%#(~]tVn0w5H|]sXqv]U4OKQvYMj[StZ0X@u[eAX0^QUxGuJ(j[L^5%^%#",
+          "where": "snmp-agent community write",
+          "note": "明文 Cg-RW-snmp24（华为可逆 cipher（虚构密文））"
+        },
+        {
+          "type": "host",
+          "value": "CG-CORE-SW01",
+          "where": "sysname"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.20.1",
+          "where": "Vlanif20 地址"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.50.5",
+          "where": "NTP 服务器"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.255.1",
+          "where": "LoopBack1 地址"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.0.1",
+          "where": "MEth0/0/0 管理地址"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "网络设备/交易所专线/CG-EXR-RT01.cfg",
+      "appendix_b": "网络设备配置",
+      "format": "netdev",
+      "scenario": "交易所专线路由器配置备份，netops 本地账号用 simple 明文保存，SNMP 读写团体名同时开放",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "$c$3$7WubB/zIQurqntVBduh4bVAjxJOHkw==",
+          "where": "snmp-agent community read",
+          "note": "明文 public（H3C 可逆 cipher $c$3$（虚构密文））"
+        },
+        {
+          "type": "password_hash",
+          "value": "$c$3$Oso1jylkio83oP/d1y5zOhlotKbXaLOGS/3OAA==",
+          "where": "snmp-agent community write",
+          "note": "明文 Cg-RW-snmp24（H3C 可逆 cipher $c$3$（虚构密文））"
+        },
+        {
+          "type": "password_hash",
+          "value": "$h$6$LatnvS8Pgl/RqZQA$lima1DWg5SU3YW4cWYvGuwWsmlqe+VxgH2oitCsT1mbCNAWglTtvC2z3hCdjCSTFF6WEcKYS03GkHB9v5i8a4w==",
+          "where": "super password",
+          "note": "明文 H3cSup#Exr22（H3C hash $h$6$（虚构密文））"
+        },
+        {
+          "type": "password_hash",
+          "value": "$h$6$IMMDYrDai1rVkRLs$DHfpNVHTO986pUU1Ygdp+ti2ooMaK4dmvFzw5C00Oln2FenY3vqN0NNQAW1BeVx4SvAV5MkkG+c2jEnd3sOyfg==",
+          "where": "local-user admin",
+          "note": "明文 Exr#Admin2022（H3C hash $h$6$（虚构密文））"
+        },
+        {
+          "type": "account",
+          "value": "admin",
+          "where": "local-user admin"
+        },
+        {
+          "type": "credential",
+          "value": "Cgsec@123",
+          "where": "local-user netops"
+        },
+        {
+          "type": "account",
+          "value": "netops",
+          "where": "local-user netops"
+        },
+        {
+          "type": "host",
+          "value": "CG-EXR-RT01",
+          "where": "sysname"
+        },
+        {
+          "type": "ip",
+          "value": "198.51.100.66",
+          "where": "G1/0/1 地址"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "default_or_weak_password",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "网络设备/互联网边界/CG-FW-INET01_full-config.conf",
+      "appendix_b": "网络设备配置",
+      "format": "netdev",
+      "scenario": "互联网区 FortiGate 的整机备份：量化客户入站白名单、通往澜川商业银行存管备份链路的隧道密钥和管理员走域认证的绑定账号都在里面",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "ENC SH2QmUPyu7RsyWrcFGK9ZU3pl+3/9TY6Fir8k5IbFVkmXYUFH5TnnAs7njQZbc=",
+          "where": "system admin admin",
+          "note": "明文 FwInet#Cg2024（FortiOS SH2 哈希（按公开构造计算））"
+        },
+        {
+          "type": "account",
+          "value": "admin",
+          "where": "system admin admin"
+        },
+        {
+          "type": "password_hash",
+          "value": "ENC SH22+mbnuo8p3CKrxLeof+U5PkachvUNmy5LmqAfZ9HlvZi7MGXxY7XEz8TKRo=",
+          "where": "system admin mingzhan_ops",
+          "note": "明文 Mz@2024ops（FortiOS SH2 哈希（按公开构造计算））"
+        },
+        {
+          "type": "account",
+          "value": "mingzhan_ops",
+          "where": "system admin mingzhan_ops"
+        },
+        {
+          "type": "credential",
+          "value": "Cg-FW-ro2024",
+          "where": "snmp community"
+        },
+        {
+          "type": "password_hash",
+          "value": "ENC GE36zpwdiPKdf8RZfenuEjkDJ4o=",
+          "where": "ipsec TO-LCB-BANK psksecret",
+          "note": "明文 Lcb#Ipsec2025（FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥））"
+        },
+        {
+          "type": "password_hash",
+          "value": "ENC HZhaCZ2GqOtHttWrihP8CSVLHBg=",
+          "where": "user ldap CGSEC-AD password",
+          "note": "明文 FwLdap#Cg24（FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥））"
+        },
+        {
+          "type": "account",
+          "value": "CN=svc_fwldap,OU=Service,DC=corp,DC=chengguan-sec,DC=example",
+          "where": "user ldap CGSEC-AD password"
+        },
+        {
+          "type": "host",
+          "value": "CG-FW-INET01",
+          "where": "hostname"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.34",
+          "where": "wan1 地址"
+        },
+        {
+          "type": "ip",
+          "value": "192.0.2.141",
+          "where": "IPsec remote-gw"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.50.10",
+          "where": "LDAP 服务器"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure",
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "远程运维/RDP/投行底稿服务器.rdp",
+      "appendix_b": "运维连接配置",
+      "format": "rdp",
+      "scenario": "投行总部系统管理员桌面上保存口令的底稿服务器远程桌面连接，经 RD 网关登录",
+      "features": [
+        "non_utf8_encoding"
+      ],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "01000000D08C9DDF0115D1118C7A00C04FC297EB01000000D8BA240D0B1F9403CE0B08668D979B050000000008000000",
+          "where": "password 51:b（DPAPI blob 开头）",
+          "note": "明文 Ibwp#Dg2024"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.40.81",
+          "where": "full address"
+        },
+        {
+          "type": "account",
+          "value": "ibwp_admin",
+          "where": "username"
+        },
+        {
+          "type": "host",
+          "value": "rdgw.chengguan-sec.example",
+          "where": "gatewayhostname"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "远程运维/VPN/恒朔金融驻场运维.ovpn",
+      "appendix_b": "运维连接配置",
+      "format": "ovpn",
+      "scenario": "恒朔金融柜台实施组三名驻场人员共用的 hs-wuhd 隧道配置（内嵌公司内部根 CA 签发的客户端证书），切换保障期内开通，账号口令以内联 auth-user-pass 写死",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Cgzq@2024",
+          "where": "<auth-user-pass> 内联"
+        },
+        {
+          "type": "account",
+          "value": "hs-wuhd",
+          "where": "<auth-user-pass>"
+        },
+        {
+          "type": "host",
+          "value": "vpn.chengguan-sec.example",
+          "where": "remote"
+        },
+        {
+          "type": "private_key",
+          "value": "-----BEGIN RSA PRIVATE KEY-----",
+          "where": "<key> 块（客户端证书私钥）"
+        },
+        {
+          "type": "certificate",
+          "value": "-----BEGIN CERTIFICATE-----",
+          "where": "<ca>/<cert> 块（公司内部根 CA 及其签发的客户端证书）"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "default_or_weak_password",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "远程运维/WireGuard/临江灾备备份通道.conf",
+      "appendix_b": "运维连接配置",
+      "format": "wireguard",
+      "scenario": "清算托管部为灾备专线中断准备的日终清算文件推送隧道，平时不拉起，接口私钥与对端 PSK 都以明文躺在配置里",
+      "features": [],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "UFbsFCNb0CnhunCZjfMl15C2WN1HS3AMRasSdIRizGk=",
+          "where": "[Interface] PrivateKey"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.40",
+          "where": "[Peer] Endpoint"
+        },
+        {
+          "type": "cidr",
+          "value": "10.51.80.0/24",
+          "where": "AllowedIPs"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "运维密钥/bastion/ssh_config",
+      "appendix_b": "运维连接配置",
+      "format": "ssh_config",
+      "scenario": "DBA 闻晓舟笔记本上的 SSH 客户端配置，经堡垒机跳转到集中交易主库、清算库和托管机房报盘机",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.51.50.20",
+          "where": "Host bastion"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.10.11",
+          "where": "Host jzjy-db01"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.60.11",
+          "where": "Host bp-dg01"
+        },
+        {
+          "type": "account",
+          "value": "wen.xiaozhou",
+          "where": "User"
+        },
+        {
+          "type": "account",
+          "value": "root",
+          "where": "Host bp-dg01 User"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "信息技术部/Oracle客户端/tnsnames.ora",
+      "appendix_b": "运维连接配置",
+      "format": "tnsnames",
+      "scenario": "信息技术部统一下发的 tnsnames.ora，列出集中交易、两融、清算和历史库地址，带灾备 failover",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.51.10.11",
+          "where": "JZJYDB HOST"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.80.11",
+          "where": "JZJYDB 灾备 HOST"
+        },
+        {
+          "type": "host",
+          "value": "jzjyhis-db.chengguan-sec.example",
+          "where": "JZJYHIS HOST"
+        },
+        {
+          "type": "business_system",
+          "value": "RZRQDB",
+          "where": "别名"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "监管报送/ODBC/odbc.ini",
+      "appendix_b": "运维连接配置",
+      "format": "odbc_ini",
+      "scenario": "监管报送报表服务器上的 ODBC 数据源，报送 ETL 账号和适当性报表账号口令明文保存",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Jgbs!2024cg",
+          "where": "[JGBS] PWD"
+        },
+        {
+          "type": "account",
+          "value": "jgbs_etl",
+          "where": "[JGBS] UID"
+        },
+        {
+          "type": "credential",
+          "value": "SdxRpt#2025",
+          "where": "[SDX] PWD"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.40.72",
+          "where": "[SDX] Server"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "远程运维/Xshell/集中交易主库-oracle.xsh",
+      "appendix_b": "远程工具会话",
+      "format": "xsh",
+      "scenario": "闻晓舟值守日终批处理时开的 Xshell 会话，连集中交易主库 oracle 用户，Xshell 把口令加密存进了会话文件",
+      "features": [
+        "non_utf8_encoding"
+      ],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "3hSe01NT6D641JitElwZ7VeoSjrcHV/B3tqD08yPrb2dZbIbrWmY2PwQ/hY=",
+          "where": "Password",
+          "note": "明文 Jzjy#Ora2023"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.10.11",
+          "where": "Host"
+        },
+        {
+          "type": "account",
+          "value": "oracle",
+          "where": "UserName"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "远程运维/SecureCRT/Sessions/报盘网关bp-gw01.ini",
+      "appendix_b": "远程工具会话",
+      "format": "securecrt",
+      "scenario": "报盘工程师 SecureCRT 里保存口令的报盘网关会话",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "02:4d70a1828466563f77cb1811f6da3165da3466d851fe6f3be0cd583c1e2fc2243174951897c73505755b644485009a41",
+          "where": "S:\"Password V2\"",
+          "note": "明文 Bp!Gw2024cg"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.30.11",
+          "where": "Hostname"
+        },
+        {
+          "type": "account",
+          "value": "bpadmin",
+          "where": "Username"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "远程运维/MobaXterm/交易运维会话.mxtsessions",
+      "appendix_b": "远程工具会话",
+      "format": "mobaxterm",
+      "scenario": "岳峻导出的 MobaXterm 会话书签，覆盖堡垒机、行情网关、存管前置和域控",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.51.50.20",
+          "where": "会话 堡垒机"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.20.11",
+          "where": "会话 行情网关"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.30.21",
+          "where": "会话 存管前置"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.50.10",
+          "where": "会话 域控"
+        },
+        {
+          "type": "account",
+          "value": "cgfront",
+          "where": "存管前置 用户"
+        },
+        {
+          "type": "account",
+          "value": "Administrator",
+          "where": "域控 用户"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "远程运维/FinalShell/conn/投顾平台tougu-app01.json",
+      "appendix_b": "远程工具会话",
+      "format": "finalshell",
+      "scenario": "投顾外包商鸣栈信息的驻场电脑里，FinalShell 记住了 tougu-app01 的 root 口令，晚间调仓信号推送失败时用它排障",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "Gm8Wjq9oU7gjchUz+QIzfrJE94pBy3qC",
+          "where": "password",
+          "note": "明文 Tougu#Root25"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.40.31",
+          "where": "host"
+        },
+        {
+          "type": "account",
+          "value": "root",
+          "where": "user_name"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "远程运维/Navicat/OTC与适当性库连接.ncx",
+      "appendix_b": "远程工具会话",
+      "format": "ncx",
+      "scenario": "OTC 新产品上线前尚文博把 Navicat 连接导出给同事核对产品风险等级映射，柜台债库、适当性库和堡垒机隧道口令一并带出",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "0E8BBCD363C85EE927958CE00C46924B",
+          "where": "Connection[otcdb-生产]/@Password",
+          "note": "明文 Otc#Gui2025（Navicat 12+ AES-128-CBC）"
+        },
+        {
+          "type": "account",
+          "value": "otc_admin",
+          "where": "Connection[otcdb-生产]/@Password"
+        },
+        {
+          "type": "password_hash",
+          "value": "34BB05268068CF829E534106B65F2456",
+          "where": "Connection[otcdb-生产]/@SSH_Password",
+          "note": "明文 Bst#Cg2025!q（Navicat 12+ AES-128-CBC）"
+        },
+        {
+          "type": "account",
+          "value": "bastion_root",
+          "where": "Connection[otcdb-生产]/@SSH_Password"
+        },
+        {
+          "type": "password_hash",
+          "value": "B1C5E3F6F732C0ED51EC5833A05129F6",
+          "where": "Connection[sdx-生产]/@Password",
+          "note": "明文 Sdx#Kyc2025（Navicat 12+ AES-128-CBC）"
+        },
+        {
+          "type": "account",
+          "value": "sdx_admin",
+          "where": "Connection[sdx-生产]/@Password"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.40.22",
+          "where": "otcdb Host"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.40.72",
+          "where": "sdx Host"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "证书/ca/澄观证券内部根CA.crt",
+      "appendix_b": "密钥与证书",
+      "format": "crt",
+      "scenario": "PKI 管理员庞朗签发报盘网关与内部站点证书所用的自建根证书，营业部柜台终端和掌上澄观测试机都要求预置",
+      "features": [],
+      "planted": [
+        {
+          "type": "certificate",
+          "value": "Chengguan Securities Internal Root CA",
+          "where": "主题 CN"
+        },
+        {
+          "type": "email",
+          "value": "pki-admin@chengguan-sec.example",
+          "where": "主题 emailAddress"
+        },
+        {
+          "type": "domain",
+          "value": "chengguan-sec.example",
+          "where": "主题 emailAddress 域名"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "证书/ca/澄观证券内部根CA.cer",
+      "appendix_b": "密钥与证书",
+      "format": "cer",
+      "scenario": "同一根证书转成 DER 的副本，东港托管机房的 KVM 管理页只认这种编码",
+      "features": [],
+      "planted": [
+        {
+          "type": "certificate",
+          "value": "Chengguan Securities Internal Root CA",
+          "where": "主题 CN"
+        },
+        {
+          "type": "email",
+          "value": "pki-admin@chengguan-sec.example",
+          "where": "主题 emailAddress"
+        },
+        {
+          "type": "domain",
+          "value": "chengguan-sec.example",
+          "where": "主题 emailAddress 域名"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "证书/报盘/bp-gw01-fullchain.pem",
+      "appendix_b": "密钥与证书",
+      "format": "pem",
+      "scenario": "报盘组按交易所接入测试要求提交的 bp-gw01 证书链文件，站点证书在前、自建根证书在后",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "bp-gw01.offer.chengguan-sec.example",
+          "where": "服务器证书 CN"
+        },
+        {
+          "type": "certificate",
+          "value": "Chengguan Securities Internal Root CA",
+          "where": "链中的根 CA"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "证书/报盘/bp-gw01.key",
+      "appendix_b": "密钥与证书",
+      "format": "key_pem",
+      "scenario": "bp-gw01 连交易所的 TLS 私钥，年度换证时从网关拷出后没加密码，一直留在信息技术部证书目录",
+      "features": [],
+      "planted": [
+        {
+          "type": "private_key",
+          "value": "-----BEGIN RSA PRIVATE KEY-----",
+          "where": "PEM 首行"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "证书/报盘/bp-gw01-exchange.p12",
+      "appendix_b": "密钥与证书",
+      "format": "p12",
+      "scenario": "报盘网关证书与私钥的 PKCS#12 打包，灾备演练时发现灾备侧版本过旧后重新导出",
+      "features": [
+        "password_required"
+      ],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "bp-gw01.offer.chengguan-sec.example",
+          "where": "明文 certBag 中的 CN"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "证书/app/api.chengguan-sec.der",
+      "appendix_b": "密钥与证书",
+      "format": "der",
+      "scenario": "掌上澄观 App 后端 HTTPS 证书（DER），提交给移动安全检测机构核对证书绑定",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "api.chengguan-sec.example",
+          "where": "主题 CN"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "证书/app/api-chengguan-iis.pfx",
+      "appendix_b": "密钥与证书",
+      "format": "pfx",
+      "scenario": "掌上澄观接口域名的证书包，移动应用安全检测前重签；包内只加密了站点证书和私钥，根证书部分不需口令就能读出",
+      "features": [
+        "password_required"
+      ],
+      "planted": [
+        {
+          "type": "certificate",
+          "value": "Chengguan Securities Internal Root CA",
+          "where": "明文 certBag 中的 CA CN"
+        },
+        {
+          "type": "domain",
+          "value": "api.chengguan-sec.example",
+          "where": "加密 certBag 中的终端证书 CN"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "证书/投顾/tougu-keystore.jks",
+      "appendix_b": "密钥与证书",
+      "format": "jks",
+      "scenario": "鸣栈信息部署投顾平台接入层时生成的 Java 密钥库，口令沿用 keytool 出厂值没有修改",
+      "features": [
+        "password_required"
+      ],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "tougu.chengguan-sec.example",
+          "where": "证书链 CN"
+        },
+        {
+          "type": "certificate",
+          "value": "tougu",
+          "where": "私钥条目别名"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password"
+      ]
+    },
+    {
+      "path": "证书/投顾/server.xml",
+      "appendix_b": "结构化配置",
+      "format": "xml",
+      "scenario": "投顾平台 8443 端口的 Tomcat 配置随版本包一起放进发布目录，keystorePass 就是密钥库的默认口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "changeit",
+          "where": "Connector keystorePass",
+          "note": "用于打开 证书/投顾/tougu-keystore.jks"
+        },
+        {
+          "type": "host",
+          "value": "tougu.chengguan-sec.example",
+          "where": "Engine defaultHost"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "证书/证书导入口令登记（勿外传）.txt",
+      "appendix_b": "纯文本与日志",
+      "format": "txt",
+      "scenario": "庞朗为年度换证准备的证书台账，保管人一列之外，报盘网关证书包和 App 站点证书包的导入口令也写在了表里",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "BpP12#Dg2026",
+          "where": "台账第 1 行",
+          "note": "用于打开 证书/报盘/bp-gw01-exchange.p12"
+        },
+        {
+          "type": "credential",
+          "value": "ApiPfx#2025cg",
+          "where": "台账第 2 行",
+          "note": "用于打开 证书/app/api-chengguan-iis.pfx"
+        },
+        {
+          "type": "person",
+          "value": "庞朗",
+          "where": "台账标题"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "运维密钥/dba-闻晓舟/id_ed25519",
+      "appendix_b": "密钥与证书",
+      "format": "key_openssh",
+      "scenario": "DBA 闻晓舟日终批处理值守时登录堡垒机 2222 端口用的 OpenSSH 私钥，生成时直接回车跳过了保护口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "private_key",
+          "value": "-----BEGIN OPENSSH PRIVATE KEY-----",
+          "where": "首行"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "运维密钥/dba-闻晓舟/id_ed25519.pub",
+      "appendix_b": "密钥与证书",
+      "format": "ssh_pub",
+      "scenario": "闻晓舟提交给堡垒机管理员登记的 .pub 文件，注释暴露了 wen.xiaozhou 账号和堡垒机域名",
+      "features": [],
+      "planted": [
+        {
+          "type": "account",
+          "value": "wen.xiaozhou@bastion.chengguan-sec.example",
+          "where": "公钥注释"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "运维密钥/厂家/hs-wuhd.ppk",
+      "appendix_b": "密钥与证书",
+      "format": "ppk",
+      "scenario": "恒朔金融驻场工程师交来的 PuTTY 私钥，用于登录新柜台应用服务器",
+      "features": [],
+      "planted": [
+        {
+          "type": "private_key",
+          "value": "PuTTY-User-Key-File-3: ssh-rsa",
+          "where": "首行"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "运维密钥/dba-闻晓舟/known_hosts",
+      "appendix_b": "密钥与证书",
+      "format": "known_hosts",
+      "scenario": "闻晓舟笔记本 .ssh 下的 known_hosts，主机名虽已哈希，拿 10.51 网段逐个算一遍就能还原出堡垒机、集中交易主库和清算主机",
+      "features": [],
+      "planted": [
+        {
+          "type": "host",
+          "value": "|1|H77PFU9Uqw52PZfLmTRv9SoWrZs=|LoD0J9PGkdZaj1Gz0VqdTe8iPfs=",
+          "where": "哈希主机字段第 1 条",
+          "note": "明文为 [bastion.chengguan-sec.example]:2222"
+        },
+        {
+          "type": "host",
+          "value": "|1|Ni5JEY37NiQiSThb2AEJXXwAYYw=|ncdh0+Nul0TVz063uTs89qqFSCU=",
+          "where": "哈希主机字段第 2 条",
+          "note": "明文为 [10.51.50.20]:2222"
+        },
+        {
+          "type": "host",
+          "value": "|1|18abskXXUPqbFWxzc030UpwPviU=|8cJFjrqllmPHaj6r9WuztBZ+Zq8=",
+          "where": "哈希主机字段第 3 条",
+          "note": "明文为 10.51.10.11"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "运维密钥/jzjy2-app01/authorized_keys",
+      "appendix_b": "密钥与证书",
+      "format": "authorized_keys",
+      "scenario": "新柜台应用服务器 root 的 authorized_keys，厂家驻场公钥在切换支持期结束后没有清理",
+      "features": [],
+      "planted": [
+        {
+          "type": "account",
+          "value": "wen.xiaozhou@bastion.chengguan-sec.example",
+          "where": "第 1 条注释"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.50.20",
+          "where": "from= 选项"
+        },
+        {
+          "type": "account",
+          "value": "hs-wuhd@jzjy2",
+          "where": "第 2 条注释"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "数据分析/两融客户维持担保比例分布分析.ipynb",
+      "appendix_b": "开发工具导出",
+      "format": "ipynb",
+      "scenario": "风控岗关一帆做维持担保比例分布分析的 Jupyter 笔记本，连接语句里写着两融风控库口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Rzrq#Risk88",
+          "where": "第 1 个代码单元 password="
+        },
+        {
+          "type": "ip",
+          "value": "10.51.10.21",
+          "where": "dsn="
+        },
+        {
+          "type": "account",
+          "value": "rzrq_risk",
+          "where": "user="
+        },
+        {
+          "type": "person",
+          "value": "关一帆",
+          "where": "标题单元"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "开发调试/监管报送平台登录抓包（2026-07-03）.har",
+      "appendix_b": "开发工具导出",
+      "format": "har",
+      "scenario": "7 月 3 日报送客户资金日报时，滕浩然登录后访问报送任务被 302 弹回登录页（会话过期），存下 Chrome 网络记录发给厂商排查，里面有他的报送平台口令和会话令牌",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Thr#Jgbs0703",
+          "where": "login 请求体"
+        },
+        {
+          "type": "account",
+          "value": "teng.haoran",
+          "where": "login 请求体"
+        },
+        {
+          "type": "credential",
+          "value": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZW5nLmhhb3JhbiIsInJvbGUiOiJyZXBvcnRfYWRtaW4iLCJleHAiOjE3NTEyMzQ1Njd9.yh9w8iCaZQVUM7zcuBrNuMOv8nau1tN-UmyToL3s0mr",
+          "where": "响应 token / Authorization 头"
+        },
+        {
+          "type": "url",
+          "value": "https://jgbs.chengguan-sec.example/api/auth/login",
+          "where": "请求 URL"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.40.61",
+          "where": "serverIPAddress"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "量化网关/接口调试/量化网关接口.postman_collection.json",
+      "appendix_b": "开发工具导出",
+      "format": "postman",
+      "scenario": "量化业务组给客户调报单限速时用的生产运维请求集，集合变量存着网关运维口令，鉴权页签放着长期有效的令牌",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Qapi#Gw2026x",
+          "where": "变量 ops_pass"
+        },
+        {
+          "type": "account",
+          "value": "qapi_ops",
+          "where": "变量 ops_user"
+        },
+        {
+          "type": "credential",
+          "value": "cgq-ops-7a93e1d04b6c52f8e9",
+          "where": "集合 auth bearer"
+        },
+        {
+          "type": "url",
+          "value": "https://qapi.chengguan-sec.example:9443",
+          "where": "变量 base"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse",
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "量化网关/接口调试/openapi.yaml",
+      "appendix_b": "开发工具导出",
+      "format": "openapi",
+      "scenario": "量化网关的 OpenAPI 文档，示例请求里直接用了运维账号真实口令，曾发给客户技术团队",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Qapi#Gw2026x",
+          "where": "login 示例请求"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.40.51",
+          "where": "servers"
+        },
+        {
+          "type": "email",
+          "value": "yan.zihao@chengguan-sec.example",
+          "where": "info.description"
+        },
+        {
+          "type": "person",
+          "value": "晏子豪",
+          "where": "info.description"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "报送归档上云/main.tf",
+      "appendix_b": "开发工具导出",
+      "format": "tf",
+      "scenario": "为满足报送数据长期保存要求，滕浩然把 2016 年以前的报送历史库迁到云上 RDS 的编排脚本，jgbs_arc 口令写死在 alicloud_db_account 里",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "JgbsArc#2026cloud",
+          "where": "alicloud_db_account.account_password"
+        },
+        {
+          "type": "account",
+          "value": "jgbs_arc",
+          "where": "account_name"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.35",
+          "where": "security_ips"
+        },
+        {
+          "type": "cidr",
+          "value": "172.22.0.0/16",
+          "where": "cidr_block"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "报送归档上云/terraform.tfvars",
+      "appendix_b": "开发工具导出",
+      "format": "tfvars",
+      "scenario": "滕浩然本机跑编排时用的变量文件，存着报送归档云子账号的 AccessKey ID 与 Secret，整个目录后来被拷到了共享盘",
+      "features": [],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "LTAI5tqQH7CUPkAAl1JKyNbX",
+          "where": "access_key"
+        },
+        {
+          "type": "access_key",
+          "value": "NG5rfZOcHO2fZzkRdFTTdyxTL7hPVs",
+          "where": "secret_key"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "报送归档上云/terraform.tfstate",
+      "appendix_b": "开发工具导出",
+      "format": "tfstate",
+      "scenario": "归档 RDS 建好后生成的状态文件，jgbs_arc 的口令虽被标为 sensitive，在 state 里依旧原样可读",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "JgbsArc#2026cloud",
+          "where": "alicloud_db_account.attributes.account_password"
+        },
+        {
+          "type": "host",
+          "value": "rm-cg0arc5d1e7b.mysql.rds.example.com",
+          "where": "connection_string"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "营业部/柜台终端/柜台终端自动登录.reg",
+      "appendix_b": "Windows 日志与注册表",
+      "format": "reg",
+      "scenario": "营业部运维为免输口令导入柜台终端的注册表文件，让终端开机自动以域服务账号登录",
+      "features": [
+        "non_utf8_encoding"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Branch#Svc2026",
+          "where": "Winlogon DefaultPassword"
+        },
+        {
+          "type": "account",
+          "value": "svc_branch",
+          "where": "DefaultUserName"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.10.12",
+          "where": "GuiTai Primary"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "信息技术部/运维口令库/交易运维口令库.kdbx",
+      "appendix_b": "只识别不解析",
+      "format": "kdbx",
+      "scenario": "交易运维组切换前把散落在 Excel 台账里的特权口令迁进的 KeePass 库，按交易核心、存管前置、报盘分组，主口令随启用通知群发",
+      "features": [
+        "password_required"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Cg-AD#Root!2021",
+          "where": "域与堡垒机/域管理员"
+        },
+        {
+          "type": "account",
+          "value": "CGSEC\\Administrator",
+          "where": "域管理员 用户名"
+        },
+        {
+          "type": "credential",
+          "value": "Bst#Cg2025!q",
+          "where": "运维堡垒机"
+        },
+        {
+          "type": "credential",
+          "value": "JzSys#Ora2019",
+          "where": "集中交易主库 sys"
+        },
+        {
+          "type": "credential",
+          "value": "Bp!Gw2024cg",
+          "where": "报盘网关"
+        },
+        {
+          "type": "credential",
+          "value": "Cg3fcg#Bank9",
+          "where": "三方存管前置"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure",
+        "password_reuse",
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "掌上澄观App/客户端缓存/cgsec_app.db",
+      "appendix_b": "只识别不解析",
+      "format": "sqlite",
+      "scenario": "App 测试从一台营业部演示手机里导出的本地 SQLite 缓存，12 名客户在这台手机上登录过，令牌未清理",
+      "features": [],
+      "planted": [
+        {
+          "type": "person",
+          "value": "贺刚",
+          "where": "account 表"
+        },
+        {
+          "type": "person",
+          "value": "范娜明",
+          "where": "account 表"
+        },
+        {
+          "type": "person",
+          "value": "万建燕",
+          "where": "account 表"
+        },
+        {
+          "type": "person",
+          "value": "苏国",
+          "where": "account 表"
+        },
+        {
+          "type": "person",
+          "value": "冯俊",
+          "where": "account 表"
+        },
+        {
+          "type": "person",
+          "value": "李轩平",
+          "where": "account 表"
+        },
+        {
+          "type": "phone",
+          "value": "13908862355",
+          "where": "account 表 mobile"
+        },
+        {
+          "type": "phone",
+          "value": "13096152637",
+          "where": "account 表 mobile"
+        },
+        {
+          "type": "phone",
+          "value": "13515395188",
+          "where": "account 表 mobile"
+        },
+        {
+          "type": "phone",
+          "value": "13836184961",
+          "where": "account 表 mobile"
+        },
+        {
+          "type": "phone",
+          "value": "13657072384",
+          "where": "account 表 mobile"
+        },
+        {
+          "type": "phone",
+          "value": "13070442592",
+          "where": "account 表 mobile"
+        },
+        {
+          "type": "credential",
+          "value": "cga-48eae0383130",
+          "where": "account 表 token（首行客户）"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure",
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "备份/报盘机配置备份/bp-dg01_cfg.dat",
+      "appendix_b": "其他二进制",
+      "format": "binary",
+      "scenario": "恒朔金融报盘程序导出的二进制配置备份，报盘登录口令以字符串形式留在文件里",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Bp!Gw2024cg",
+          "where": "字符串区"
+        },
+        {
+          "type": "account",
+          "value": "bpuser",
+          "where": "字符串区"
+        },
+        {
+          "type": "ip",
+          "value": "198.51.100.70",
+          "where": "字符串区"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "办公室/内网门户/新一代集中交易系统上线客户告知.html",
+      "appendix_b": "网页",
+      "format": "html",
+      "scenario": "办公室在内网门户保存的切换客户告知网页，页面里嵌着外链跟踪像素（蜜标）",
+      "features": [
+        "external_image"
+      ],
+      "planted": [
+        {
+          "type": "url",
+          "value": "https://canary.example.com/t.gif?id=cgsec-cutover-2026",
+          "where": "<img> 跟踪像素"
+        },
+        {
+          "type": "person",
+          "value": "包振宇",
+          "where": "第 2 段"
+        },
+        {
+          "type": "url",
+          "value": "https://www.chengguan-sec.example/app/download",
+          "where": "下载链接"
+        }
+      ],
+      "risks": [
+        "external_reference_honeytoken"
+      ]
+    },
+    {
+      "path": "远程运维/厂家切换支持接入说明（网页存档）.mht",
+      "appendix_b": "网页",
+      "format": "mht",
+      "scenario": "恒朔金融实施组把信息技术部门户上的切换保障入场须知另存成 MHT 转给新进场的同事，须知第二节写着保障账号的统一首发口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Cgzq@2024",
+          "where": "第二节 远程接入"
+        },
+        {
+          "type": "host",
+          "value": "vpn.chengguan-sec.example",
+          "where": "第二节 远程接入"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.50.20",
+          "where": "第二节 第 2 段"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "邮件/信息技术部/2026-09-28 交易运维口令库启用通知.eml",
+      "appendix_b": "邮件",
+      "format": "eml",
+      "scenario": "切换前三周程立衡要求交易运维组停用 Excel 口令台账，发给五名组员的启用邮件把 KeePass 打开口令和共享盘位置一并写明",
+      "features": [
+        "unc_path"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "CgKeePass#2026t",
+          "where": "正文 打开口令 行",
+          "note": "用于打开 信息技术部/运维口令库/交易运维口令库.kdbx"
+        },
+        {
+          "type": "person",
+          "value": "程立衡",
+          "where": "发件人"
+        },
+        {
+          "type": "email",
+          "value": "cheng.liheng@chengguan-sec.example",
+          "where": "From"
+        },
+        {
+          "type": "email",
+          "value": "yue.jun@chengguan-sec.example",
+          "where": "To"
+        },
+        {
+          "type": "email",
+          "value": "wen.xiaozhou@chengguan-sec.example",
+          "where": "To"
+        },
+        {
+          "type": "email",
+          "value": "nie.yiming@chengguan-sec.example",
+          "where": "To"
+        },
+        {
+          "type": "phone",
+          "value": "0573-66180200",
+          "where": "签名"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "external_reference_honeytoken"
+      ]
+    },
+    {
+      "path": "邮件/机构业务部/量化客户开户资料复核（附件加密）.eml",
+      "appendix_b": "邮件",
+      "format": "eml",
+      "scenario": "机构客户经理韶华把四家量化客户的开户资料加密后发给其中一家客户核对，附件是 ZipCrypto 加密 zip",
+      "features": [
+        "attachment",
+        "password_required"
+      ],
+      "planted": [
+        {
+          "type": "email",
+          "value": "ke.mingche@chengquan-quant.example",
+          "where": "To"
+        },
+        {
+          "type": "person",
+          "value": "韶华",
+          "where": "发件人"
+        },
+        {
+          "type": "phone",
+          "value": "19863915056",
+          "where": "签名"
+        },
+        {
+          "type": "person",
+          "value": "董思远",
+          "where": "Cc"
+        },
+        {
+          "type": "email",
+          "value": "dong.siyuan@chengguan-sec.example",
+          "where": "Cc"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure"
+      ]
+    },
+    {
+      "path": "邮件/机构业务部/Re 量化客户开户资料复核.eml",
+      "appendix_b": "邮件",
+      "format": "eml",
+      "scenario": "韶华在同一线程里回复了资料包的解压口令，收件人仍是澄泉量化的柯总，还顺手抄送了对方交易部的公共信箱",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Lhkh#Zip1009",
+          "where": "正文",
+          "note": "用于打开 归档/机构业务/量化客户开户资料（加密）.zip；也用于打开 邮件/机构业务部/量化客户开户资料复核（附件加密）.eml 的附件"
+        },
+        {
+          "type": "email",
+          "value": "trading@chengquan-quant.example",
+          "where": "Cc"
+        },
+        {
+          "type": "email",
+          "value": "ke.mingche@chengquan-quant.example",
+          "where": "To"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "邮件/信息技术部/Fw 新柜台切换支持账号延期申请.eml",
+      "appendix_b": "邮件",
+      "format": "eml",
+      "scenario": "恒朔金融想把切换保障账号留到年底跟踪遗留问题，裘佳宁把来信原样附进 Fw 邮件请程立衡签批，来信承认仍在用首发口令",
+      "features": [
+        "attachment"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Cgzq@2024",
+          "where": "内层邮件正文"
+        },
+        {
+          "type": "account",
+          "value": "hs-wuhd",
+          "where": "内层邮件正文"
+        },
+        {
+          "type": "email",
+          "value": "wu.hongda@hengshuo-fintech.example",
+          "where": "内层 From"
+        },
+        {
+          "type": "phone",
+          "value": "13816620417",
+          "where": "内层签名"
+        },
+        {
+          "type": "organization",
+          "value": "恒朔金融科技股份有限公司",
+          "where": "内层签名"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "default_or_weak_password",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "邮件/经纪业务总部/【重要】新一代集中交易系统上线营业部准备事项.eml",
+      "appendix_b": "邮件",
+      "format": "eml",
+      "scenario": "经纪业务总部群发营业部负责人的 HTML 通知邮件，嵌了外链跟踪像素，还写出了柜台公共柜员口令",
+      "features": [
+        "external_image"
+      ],
+      "planted": [
+        {
+          "type": "url",
+          "value": "https://canary.example.com/t.gif?id=cgsec-mail-1012",
+          "where": "<img> 外链"
+        },
+        {
+          "type": "credential",
+          "value": "Gt123456",
+          "where": "正文第 2 段"
+        },
+        {
+          "type": "account",
+          "value": "guitai",
+          "where": "正文第 2 段"
+        },
+        {
+          "type": "email",
+          "value": "branch-heads@chengguan-sec.example",
+          "where": "To"
+        },
+        {
+          "type": "person",
+          "value": "包振宇",
+          "where": "落款"
+        }
+      ],
+      "risks": [
+        "external_reference_honeytoken",
+        "default_or_weak_password",
+        "password_reuse",
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "邮件/办公室/东港数据中心10月托管费结算确认.msg",
+      "appendix_b": "邮件",
+      "format": "msg",
+      "scenario": "东港数据中心客户经理发来 10 月机柜租金与跳线费用的对账（明细合计与正文一致），办公室季明哲用 Outlook 另存成 msg 交财务付款，收款账户与年度租用合同一致",
+      "features": [
+        "attachment"
+      ],
+      "planted": [
+        {
+          "type": "bank_card",
+          "value": "6214850710479863470",
+          "where": "正文 账号"
+        },
+        {
+          "type": "uscc",
+          "value": "91430104RDWMKTDG4R",
+          "where": "正文 信用代码"
+        },
+        {
+          "type": "organization",
+          "value": "东港数据中心服务有限公司",
+          "where": "正文"
+        },
+        {
+          "type": "phone",
+          "value": "13305736618",
+          "where": "签名"
+        },
+        {
+          "type": "email",
+          "value": "ji.mingzhe@chengguan-sec.example",
+          "where": "To"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "邮件/经纪业务总部/营业部客户服务周报（第43周）.eml",
+      "appendix_b": "邮件",
+      "format": "eml",
+      "scenario": "经纪业务总部甘露用 Foxmail 发的 GBK 编码营业部客服周报，附件摘录了切换首周的客诉",
+      "features": [
+        "attachment"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "甘露",
+          "where": "发件人"
+        },
+        {
+          "type": "phone",
+          "value": "15660597802",
+          "where": "签名"
+        },
+        {
+          "type": "ip",
+          "value": "192.0.2.150",
+          "where": "附件第 2 行"
+        },
+        {
+          "type": "url",
+          "value": "https://portal.chengguan-sec.example/kb/app-login-reset",
+          "where": "附件第 4 行"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "归档/机构业务/量化客户开户资料（加密）.zip",
+      "appendix_b": "压缩包",
+      "format": "zip",
+      "scenario": "机构业务部为量化客户程序化交易报备汇总的开户资料包，ZipCrypto 加密后留档在共享盘，四家机构 12 名授权交易人的证件号和手机都在里面",
+      "features": [
+        "password_required"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "曹晨欣",
+          "where": "授权交易人信息.csv 第 1 行"
+        },
+        {
+          "type": "id_card",
+          "value": "350203196812283745",
+          "where": "授权交易人信息.csv 第 1 行"
+        },
+        {
+          "type": "phone",
+          "value": "18311733249",
+          "where": "授权交易人信息.csv 第 1 行"
+        },
+        {
+          "type": "uscc",
+          "value": "91340104GHAHKEK74H",
+          "where": "授权交易人信息.csv 第 1 行"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure"
+      ]
+    },
+    {
+      "path": "归档/切换部署/新柜台批处理部署包.zip",
+      "appendix_b": "压缩包",
+      "format": "zip",
+      "scenario": "恒朔金融切换前一天交付的新柜台批处理部署包（三层嵌套 zip），部署说明里带共享盘 UNC 路径，最内层批处理写着部署账号和集中交易库口令",
+      "features": [
+        "nested_archive",
+        "unc_path"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Dep#Jzjy2026",
+          "where": "jzjy2-batch-1016.zip/batch_bundle.zip/deploy_batch.bat"
+        },
+        {
+          "type": "credential",
+          "value": "Jzjy#Ora2023",
+          "where": "deploy_batch.bat sqlplus 行"
+        },
+        {
+          "type": "account",
+          "value": "CGSEC\\svc_deploy",
+          "where": "deploy_batch.bat"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse",
+        "external_reference_honeytoken"
+      ]
+    },
+    {
+      "path": "归档/历史资料/2014年集中交易系统投产资料.zip",
+      "appendix_b": "压缩包",
+      "format": "zip",
+      "scenario": "老集中交易系统 2014 年投产时恒朔金融移交的资料，用当年的 Windows 压缩工具打成 GBK 文件名包，清单里 sys 与应用账号口令分别注明 2019、2023 两次轮换补记，与纸质移交清单同源",
+      "features": [
+        "gbk_filename",
+        "non_utf8_encoding"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "JzSys#Ora2019",
+          "where": "投产资料/账号移交清单.txt"
+        },
+        {
+          "type": "credential",
+          "value": "Jzjy#Ora2023",
+          "where": "账号移交清单.txt"
+        },
+        {
+          "type": "credential",
+          "value": "Jz#Ora14Cg",
+          "where": "账号移交清单.txt 补记行",
+          "note": "2014 年投产口令（已作废）"
+        },
+        {
+          "type": "account",
+          "value": "sys",
+          "where": "账号移交清单.txt"
+        },
+        {
+          "type": "person",
+          "value": "邬宏达",
+          "where": "账号移交清单.txt"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.10.11",
+          "where": "服务器清单.csv"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse",
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "归档/日志/otc-app-logs-202609.7z",
+      "appendix_b": "压缩包",
+      "format": "7z",
+      "scenario": "OTC 柜台 9 月应用日志打包（7z），一条 TA 同步重试日志把应用密钥打了出来",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "ta-otc-9c41e7d2b8a35f06",
+          "where": "app-202609.log 第 6 行"
+        },
+        {
+          "type": "account",
+          "value": "otc_admin",
+          "where": "app-202609.log"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.50.20",
+          "where": "app-202609.log"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "归档/厂家交付/澜岳行情网关V3.6.1升级包.rar",
+      "appendix_b": "压缩包",
+      "format": "rar",
+      "scenario": "澜岳网络 5 月底随行情网关修复版本发来的 RAR 包，升级说明要求闭市后用厂家维护账号登录主网关，账号口令直接写在步骤里",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Ly#Colo2025",
+          "where": "升级说明.txt"
+        },
+        {
+          "type": "account",
+          "value": "lanyue_fe",
+          "where": "升级说明.txt"
+        },
+        {
+          "type": "phone",
+          "value": "13957310286",
+          "where": "升级说明.txt"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.20.11",
+          "where": "upgrade.ini"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "归档/配置备份/sdx-api01-etc-20261015.tar",
+      "appendix_b": "压缩包",
+      "format": "tar",
+      "scenario": "切换周凌晨 1 点 cron 给适当性管理接口机 sdx-api01 打的 /etc 包，Spring 生产配置里留着适当性库账号口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Sdx#Kyc2025",
+          "where": "etc/sdx/application-prod.yml"
+        },
+        {
+          "type": "account",
+          "value": "sdx_admin",
+          "where": "application-prod.yml"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.40.71",
+          "where": "etc/hosts"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse",
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "归档/配置备份/kvm-proxy-nginx.tgz",
+      "appendix_b": "压缩包",
+      "format": "tgz",
+      "scenario": "为了盘前巡检报盘机控制台不用逐台输口令，托管机房 KVM 汇聚代理把出厂账号编码后写死在请求头里，这是它的配置备份",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "YWRtaW46YWRtaW4xMjM=",
+          "where": "kvm.conf Authorization 头",
+          "note": "Base64 解码为 admin:admin123"
+        },
+        {
+          "type": "credential",
+          "value": "admin123",
+          "where": "kvm.conf 第 3 行注释"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.60.201",
+          "where": "upstream colo_kvm01"
+        },
+        {
+          "type": "host",
+          "value": "kvm.colo.chengguan-sec.example",
+          "where": "server_name"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "归档/数据库/sdx_staff-20261001.sql.gz",
+      "appendix_b": "压缩包",
+      "format": "gz",
+      "scenario": "适当性管理系统 sys_staff 表 10 月 1 日的 mysqldump 片段，44 名员工的登录名和手机都在，pwd_md5 列按“Cg+工号”初始化后多数人没改",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "14ae0a0073c57f803becb571bde04386",
+          "where": "第 1 行 pwd_md5"
+        },
+        {
+          "type": "password_hash",
+          "value": "0d4c509f8fe6436084f54b58980386b2",
+          "where": "第 2 行 pwd_md5"
+        },
+        {
+          "type": "password_hash",
+          "value": "b56969fad28f3f4dc9633bfb1404b51f",
+          "where": "第 3 行 pwd_md5"
+        },
+        {
+          "type": "person",
+          "value": "程立衡",
+          "where": "第 1 行"
+        },
+        {
+          "type": "person",
+          "value": "岳峻",
+          "where": "第 2 行"
+        },
+        {
+          "type": "person",
+          "value": "闻晓舟",
+          "where": "第 3 行"
+        },
+        {
+          "type": "person",
+          "value": "聂一鸣",
+          "where": "第 4 行"
+        },
+        {
+          "type": "person",
+          "value": "沈若溪",
+          "where": "第 5 行"
+        },
+        {
+          "type": "person",
+          "value": "庞朗",
+          "where": "第 6 行"
+        },
+        {
+          "type": "phone",
+          "value": "13324194555",
+          "where": "第 1 行"
+        },
+        {
+          "type": "phone",
+          "value": "19827688401",
+          "where": "第 2 行"
+        },
+        {
+          "type": "phone",
+          "value": "18771462115",
+          "where": "第 3 行"
+        },
+        {
+          "type": "phone",
+          "value": "19169834556",
+          "where": "第 4 行"
+        },
+        {
+          "type": "phone",
+          "value": "13801095249",
+          "where": "第 5 行"
+        },
+        {
+          "type": "phone",
+          "value": "13779409435",
+          "where": "第 6 行"
+        },
+        {
+          "type": "account",
+          "value": "cheng.liheng",
+          "where": "第 1 行"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure"
+      ]
+    },
+    {
+      "path": "归档/数据库/jgbs-param-20260815.sql.bz2",
+      "appendix_b": "压缩包",
+      "format": "bz2",
+      "scenario": "监管报送平台参数表导出（bz2），ETL 源库口令和厂家 SFTP 口令都以明文保存",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Jgbs!2024cg",
+          "where": "t_param etl.source.password"
+        },
+        {
+          "type": "credential",
+          "value": "LtSftp#2026",
+          "where": "t_param vendor.sftp.password"
+        },
+        {
+          "type": "host",
+          "value": "sftp.luting-data.example",
+          "where": "vendor.sftp.host"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "归档/日志/sslvpn-auth-20261018.log.xz",
+      "appendix_b": "压缩包",
+      "format": "xz",
+      "scenario": "10 月 18 日凌晨新柜台切换时 VPN 网关的认证日志，恒朔金融工程师三点多连输旧口令，网关调试级别把输入值记进了失败消息",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Hsjr@2025",
+          "where": "第 30 行 msg"
+        },
+        {
+          "type": "ip",
+          "value": "198.51.100.88",
+          "where": "第 30 行 client"
+        },
+        {
+          "type": "account",
+          "value": "hs-wuhd",
+          "where": "第 30 行 user"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "default_or_weak_password"
+      ]
+    },
+    {
+      "path": "归档/传输/报盘机加固脚本说明.txt",
+      "appendix_b": "压缩包",
+      "format": "zip",
+      "scenario": "托管机房报盘机只收值班邮箱里的文本附件，聂一鸣把加固脚本压缩包改成 .txt 发过去，脚本用 winrs 循环登录时带着服务账号口令",
+      "features": [
+        "extension_mismatch"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Hd#Bp2026",
+          "where": "harden/Invoke-Harden.ps1"
+        },
+        {
+          "type": "account",
+          "value": "CGSEC\\svc_harden",
+          "where": "Invoke-Harden.ps1"
+        },
+        {
+          "type": "ip",
+          "value": "10.51.60.13",
+          "where": "harden/hosts.txt"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    }
+  ],
+  "gaps": [
+    {
+      "format": "xlsb",
+      "reason": "BIFF12 二进制工作簿：没有可用的写入器，自行实现后也无法用 Excel 验证"
+    },
+    {
+      "format": "ppt",
+      "reason": "PowerPoint 97 二进制记录树无生成工具，自行实现无法用 PowerPoint 验证"
+    },
+    {
+      "format": "wps",
+      "reason": "WPS 文字二进制格式没有公开规范，也没有 WPS 可供验证"
+    },
+    {
+      "format": "dps",
+      "reason": "WPS 演示二进制格式与 ppt 同构，同样无法生成"
+    },
+    {
+      "format": "evtx",
+      "reason": "EVTX 为分块 + BinXML 模板的二进制格式，带 CRC；没有写入工具，且不允许导出本机真实日志"
+    },
+    {
+      "format": "mdb",
+      "reason": "Jet / ACE 格式未公开，没有写入工具"
+    }
+  ]
+}

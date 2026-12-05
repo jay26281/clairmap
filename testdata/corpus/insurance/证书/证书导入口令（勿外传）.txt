@@ -1,0 +1,8 @@
+【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+证书导入口令登记（信息技术部 程立航 2026-06-03）
+
+1. 证书/med-gw/med-gw.hengyue-life.p12  导入口令：MedGw#P12-2026  （医疗直连前置，有效期至 2034-05-18，已发博衍医疗）
+2. 证书/core-portal/core-portal-iis.pfx  导入口令：CorePfx#2025  （核心系统门户 IIS，有效期至 2034-05-18）
+3. 证书/reins/keystore.jks  口令未改，仍为 JDK 默认
+
+证书装好后请在本机证书管理器里删掉导出副本；pfx/p12 只经堡垒机传输。

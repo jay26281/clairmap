@@ -1,0 +1,22 @@
+//! 只供测试的接口（本 crate 的 `cfg(test)`，或适配层在开发依赖里启用的 `test-support` 特性；发布构建里没有它）。
+//!
+//! 适配层只能经核心的公开接口工作（PLT-001），不直接依赖 `clairmap-platform`；它的测试要模拟“密钥目录在不能限制访问的位置上”
+//! （FAT32、exFAT、NFS、SMB 等，ADR-0033 的补充，2026-12-02）时经这里固定文件系统的判定。
+
+use std::path::Path;
+
+use clairmap_platform::AccessControl;
+use clairmap_platform::volume::test_hooks;
+
+/// 守卫：存活期间，当前线程看到的 `root` 及其下面的路径所在的文件系统一律是“确知没有访问控制”（按 vfat 处理）；
+/// 释放时恢复。只对当前线程、只对按路径的判定生效（Unix 上按句柄的判定不受影响）。
+#[must_use = "守卫一释放，判定就恢复"]
+pub struct ForcedAccessControl(test_hooks::Forced);
+
+/// 让 `root` 及其下面的路径看起来在不能限制访问的文件系统上（见 [`ForcedAccessControl`]）。`root` 不必已经存在。
+pub fn force_no_access_control_under(root: &Path) -> ForcedAccessControl {
+    ForcedAccessControl(test_hooks::force_under(
+        root,
+        AccessControl::Absent("vfat / msdos"),
+    ))
+}

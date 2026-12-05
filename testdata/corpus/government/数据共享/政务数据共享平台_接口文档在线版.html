@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>政务数据共享平台 接口文档（在线版）</title>
+<meta name="author" content="青篁信息技术有限公司">
+</head>
+<body>
+<!-- 联调环境测试账号：sjgx_joint，口令 Joint#Sjgx0719（7 月联调结束后删除） -->
+<h1>政务数据共享平台 接口文档（在线版）</h1>
+<p>【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA</p>
+<ul>
+<li><a href="https://share.linlan-data.example/docs/sign-spec">签名规范文档</a></li>
+</ul>
+<h2>1. 接口调用概述</h2><p>共享平台网关地址：<code>https://api.linlan-data.example/gateway/v1</code>。所有接口采用 HTTPS 与 JSON，请求头必须携带 <code>X-App-Key</code>、<code>X-Timestamp</code> 与 <code>X-Sign</code>。签名方法见 <a href="https://share.linlan-data.example/docs/sign-spec">签名规范</a>。</p><h2>2. 自然人基础信息核验</h2><p><code>POST https://api.linlan-data.example/gateway/v1/person/verify</code>，请求体：</p><pre>{"name": "张三", "idCardHash": "&lt;SM3 摘要&gt;", "scene": "zwfw-prefill"}</pre><p>返回 <code>verifyResult</code>（一致 / 不一致 / 无记录），不直接返回证件号。联调环境 appKey 示例：<code>LLGXGAJ073C72EAA59B</code>。</p><h2>3. 错误码</h2><table border="1" cellpadding="4"><tr><th>code</th><th>说明</th></tr><tr><td>1001</td><td>签名错误</td></tr><tr><td>1004</td><td>来源 IP 不在白名单</td></tr><tr><td>1029</td><td>调用频率超限</td></tr></table><h2>4. 联系方式</h2><p>共享平台接口联调请联系青篁信息欧阳俊，或数据资源处宋婧。</p>
+<img src="https://stat.linlan-data.example/api-doc.gif?page=sjgx-v1" width="1" height="1" alt="" style="border:0">
+<script src="https://stat.linlan-data.example/api-doc.js"></script>
+</body>
+</html>

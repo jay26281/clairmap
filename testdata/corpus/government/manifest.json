@@ -1,0 +1,7055 @@
+{
+  "industry": "government",
+  "organization": {
+    "full_name": "临澜市政务服务和数据管理局",
+    "short_name": "临澜数管局",
+    "english_name": "Linlan Municipal Bureau of Government Services and Data Management",
+    "uscc": "1133011086535924X0"
+  },
+  "generator": "testdata/generators/government.py",
+  "files": [
+    {
+      "path": "公文/临澜数管〔2026〕21号_关于印发政务数据共享交换平台安全管理办法的通知.docx",
+      "appendix_b": "Office 新格式",
+      "format": "docx",
+      "scenario": "2026-05-12 政策法规处林书言审核、数据资源处唐若琳起草的红头发文稿（含管理办法全文与接口账号登记表），删除修订里残留共享平台管理员旧口令，批注提示不应写口令，文档挂接 OA 远程公文模板",
+      "features": [
+        "comment",
+        "revision",
+        "doc_properties",
+        "merged_cells",
+        "external_template"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "SjgxAdm#2026",
+          "where": "第三章第九条 删除修订（林书言 2026-05-11）"
+        },
+        {
+          "type": "account",
+          "value": "sjgx_admin",
+          "where": "第九条批注锚点与附表第 2 行"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市政务服务和数据管理局",
+          "where": "发文机关标志与署名"
+        },
+        {
+          "type": "department",
+          "value": "数据资源处",
+          "where": "正文与 custom.xml 拟稿处室"
+        },
+        {
+          "type": "person",
+          "value": "唐若琳",
+          "where": "附注联系人 / docProps 作者"
+        },
+        {
+          "type": "phone",
+          "value": "026-86012404",
+          "where": "附注联系电话"
+        },
+        {
+          "type": "person",
+          "value": "林书言",
+          "where": "批注作者 / lastModifiedBy"
+        },
+        {
+          "type": "business_system",
+          "value": "政务数据共享交换平台",
+          "where": "标题与正文"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.21.15",
+          "where": "附表第 3 行"
+        },
+        {
+          "type": "url",
+          "value": "https://oa.linlan-data.example/templates/hongtou/llsj-fawen.dotx",
+          "where": "word/_rels/settings.xml.rels attachedTemplate"
+        }
+      ],
+      "risks": [
+        "sensitive_hidden_content",
+        "plaintext_credential",
+        "external_reference_honeytoken",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "公文/临澜数管函〔2026〕45号_关于开展政务数据安全检查的通知.ofd",
+      "appendix_b": "国产版式",
+      "format": "ofd",
+      "scenario": "2026-09-15 网络安全科以局函形式向各委办局下发的政务数据安全检查通知（OFD 版式），附检查组联络人名单与手机号",
+      "features": [
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "organization",
+          "value": "临澜市政务服务和数据管理局",
+          "where": "版头发文机关"
+        },
+        {
+          "type": "person",
+          "value": "魏国栋",
+          "where": "检查组联络人名单"
+        },
+        {
+          "type": "phone",
+          "value": "16628372709",
+          "where": "检查组联络人名单"
+        },
+        {
+          "type": "person",
+          "value": "卢一鸣",
+          "where": "检查组联络人名单"
+        },
+        {
+          "type": "phone",
+          "value": "13746974379",
+          "where": "检查组联络人名单"
+        },
+        {
+          "type": "person",
+          "value": "姚佳琪",
+          "where": "检查组联络人名单"
+        },
+        {
+          "type": "phone",
+          "value": "18939087997",
+          "where": "检查组联络人名单"
+        },
+        {
+          "type": "person",
+          "value": "孟繁星",
+          "where": "检查组联络人名单"
+        },
+        {
+          "type": "phone",
+          "value": "18946627336",
+          "where": "检查组联络人名单"
+        },
+        {
+          "type": "department",
+          "value": "网络安全科",
+          "where": "CustomData 承办处室"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "公文/加密_关于2026年度政务云资源扩容采购预算的请示.docx",
+      "appendix_b": "Office 新格式",
+      "format": "docx",
+      "scenario": "2026-11-05 计划财务处钟秀琴起草的预算请示（ECMA-376 口令加密），附专家评审劳务费发放表与政务云 API 密钥，打开口令由网络安全科另行通知",
+      "features": [
+        "password_required",
+        "merged_cells"
+      ],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "QYAKGJDXWPBTDSRVFPUQPHYV",
+          "where": "附件 2 AccessKeyId"
+        },
+        {
+          "type": "access_key",
+          "value": "naUm9eTq9TqdfQMXrEzVYUFKgLxYcXT484i2h2bE",
+          "where": "附件 2 AccessKeySecret"
+        },
+        {
+          "type": "organization",
+          "value": "栖云数据科技有限公司",
+          "where": "第二节采购方式"
+        },
+        {
+          "type": "uscc",
+          "value": "91320106MUDEUEMLXJ",
+          "where": "第二节采购方式"
+        },
+        {
+          "type": "person",
+          "value": "许志远",
+          "where": "附件 1 劳务费发放表"
+        },
+        {
+          "type": "id_card",
+          "value": "33010619761220324X",
+          "where": "附件 1 劳务费发放表"
+        },
+        {
+          "type": "bank_card",
+          "value": "6228486718093404177",
+          "where": "附件 1 劳务费发放表"
+        },
+        {
+          "type": "person",
+          "value": "唐慧",
+          "where": "附件 1 劳务费发放表"
+        },
+        {
+          "type": "id_card",
+          "value": "320106196803066640",
+          "where": "附件 1 劳务费发放表"
+        },
+        {
+          "type": "bank_card",
+          "value": "6217009608726374239",
+          "where": "附件 1 劳务费发放表"
+        },
+        {
+          "type": "person",
+          "value": "宋立新",
+          "where": "附件 1 劳务费发放表"
+        },
+        {
+          "type": "id_card",
+          "value": "330110199309104752",
+          "where": "附件 1 劳务费发放表"
+        },
+        {
+          "type": "bank_card",
+          "value": "6222027995566708388",
+          "where": "附件 1 劳务费发放表"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "制度/统一身份认证平台账号管理规定（试行）.doc",
+      "appendix_b": "Office 老格式与 WPS",
+      "format": "doc",
+      "scenario": "2025-12 电子政务处汪晨曦起草的 Word 97 格式制度稿，写明新开账号统一初始口令与平台管理员联系方式",
+      "features": [
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Linlan@2026!",
+          "where": "第四条",
+          "note": "复用组 D：统一初始口令，与开通清单、通知邮件、重置脚本、认证日志相同"
+        },
+        {
+          "type": "account",
+          "value": "ids_admin",
+          "where": "第八条"
+        },
+        {
+          "type": "email",
+          "value": "wangchenxi@linlan-data.example",
+          "where": "起草人信息"
+        },
+        {
+          "type": "phone",
+          "value": "18960420142",
+          "where": "起草人信息"
+        },
+        {
+          "type": "business_system",
+          "value": "统一身份认证平台",
+          "where": "标题与第一条"
+        },
+        {
+          "type": "url",
+          "value": "https://ids.linlan-data.example",
+          "where": "第一条"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "制度/电子印章系统运维手册.rtf",
+      "appendix_b": "富文本",
+      "format": "rtf",
+      "scenario": "衡印认证工程师蔡明哲 2026-03 交付的电子印章系统运维手册（RTF），隐藏文字里写着签章服务器加密卡 PIN，批注要求删除",
+      "features": [
+        "hidden_text",
+        "comment",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Hsm#Pin738251",
+          "where": "第二节隐藏文字（\\v）",
+          "note": "与签章客户端源码中的 PIN 相同"
+        },
+        {
+          "type": "account",
+          "value": "seal_admin",
+          "where": "第二节"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.25.30",
+          "where": "系统组成表"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.25.31",
+          "where": "系统组成表"
+        },
+        {
+          "type": "host",
+          "value": "seal-hsm01",
+          "where": "系统组成表"
+        },
+        {
+          "type": "business_system",
+          "value": "电子印章系统",
+          "where": "标题与第一段"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "sensitive_hidden_content",
+        "privileged_account_exposure",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "等保/2026年等级保护测评问题整改方案.docx",
+      "appendix_b": "Office 新格式",
+      "format": "docx",
+      "scenario": "2026-04-28 网络安全科姚佳琪编制的等保三级测评整改方案，隐藏文字留有测评机构临时账号口令，内嵌拓扑截图，超链接指向文件服务器上的整改证据 UNC 共享",
+      "features": [
+        "hidden_text",
+        "comment",
+        "merged_cells",
+        "embedded_image_ocr",
+        "doc_properties",
+        "unc_path"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Tc#Audit0315",
+          "where": "隐藏文字（第四节末段 w:vanish）"
+        },
+        {
+          "type": "account",
+          "value": "tc_audit01",
+          "where": "隐藏文字"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.31",
+          "where": "问题表第 3 行"
+        },
+        {
+          "type": "cidr",
+          "value": "10.61.30.0/24",
+          "where": "问题表第 1 行"
+        },
+        {
+          "type": "host",
+          "value": "sjgx-db01",
+          "where": "问题表第 3 行"
+        },
+        {
+          "type": "person",
+          "value": "姚佳琪",
+          "where": "副标题编制人 / docProps 作者"
+        },
+        {
+          "type": "organization",
+          "value": "拓川网络安全技术有限公司",
+          "where": "背景段"
+        },
+        {
+          "type": "department",
+          "value": "网络安全科",
+          "where": "副标题与表格"
+        },
+        {
+          "type": "url",
+          "value": "\\\\fs01.linlan-data.example\\网络安全科\\等保2026\\整改证据",
+          "where": "超链接（UNC 共享）"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.1.11",
+          "where": "附图（OCR）"
+        }
+      ],
+      "risks": [
+        "sensitive_hidden_content",
+        "plaintext_credential",
+        "external_reference_honeytoken"
+      ],
+      "ocr_text": [
+        "数据中心网络区域示意（2026-04）",
+        "互联网出口：电信 203.0.113.2 / 联通 198.51.100.2",
+        "边界防火墙 LL-FW-01 10.61.1.11（HA 备机 LL-FW-02 10.61.1.12）",
+        "核心交换机 LL-CORE-SW01 10.61.1.1 / LL-CORE-SW02 10.61.1.2",
+        "DMZ 10.61.60.0/24 → 业务应用区 10.61.20.0/24 ~ 10.61.29.0/24",
+        "数据库区 10.61.30.0/24（共享平台库 sjgx-db01 10.61.30.31）",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "交接/网站群运维交接文档_青篁移交信息中心.docx",
+      "appendix_b": "Office 新格式",
+      "format": "docx",
+      "scenario": "2026-08-20 青篁信息驻场工程师贾晓峰向信息中心范思远移交网站群运维的交接文档，账号口令表、数据库连接串、后台截图，隐藏文字里有 FTP 口令",
+      "features": [
+        "comment",
+        "merged_cells",
+        "doc_properties",
+        "embedded_image_ocr",
+        "hidden_text"
+      ],
+      "planted": [
+        {
+          "type": "account",
+          "value": "cms_admin",
+          "where": "第三节账号表第 1 行"
+        },
+        {
+          "type": "credential",
+          "value": "Cms@Admin2025",
+          "where": "第三节账号表第 1 行"
+        },
+        {
+          "type": "account",
+          "value": "zwgk_editor",
+          "where": "第三节账号表第 2 行"
+        },
+        {
+          "type": "credential",
+          "value": "Zwgk#Edit2026",
+          "where": "第三节账号表第 2 行"
+        },
+        {
+          "type": "credential",
+          "value": "Cms#Site2026",
+          "where": "第三节账号表第 3 行"
+        },
+        {
+          "type": "connection_string",
+          "value": "jdbc:mysql://10.61.30.24:3306/cms_site?useSSL=false&characterEncoding=utf8&user=cms_app&password=Cms#Site2026",
+          "where": "第四节 JDBC 连接串"
+        },
+        {
+          "type": "credential",
+          "value": "Ftp#Cms0820",
+          "where": "第三节隐藏文字"
+        },
+        {
+          "type": "account",
+          "value": "cms_ftp",
+          "where": "第三节隐藏文字"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.27.10",
+          "where": "服务器清单第 2 行"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.24",
+          "where": "服务器清单第 4 行"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.5.70",
+          "where": "服务器清单第 5 行"
+        },
+        {
+          "type": "domain",
+          "value": "cms.linlan-data.example",
+          "where": "后台截图地址栏（OCR）"
+        },
+        {
+          "type": "person",
+          "value": "贾晓峰",
+          "where": "移交方 / docProps 作者"
+        },
+        {
+          "type": "person",
+          "value": "范思远",
+          "where": "接收方 / 批注作者"
+        },
+        {
+          "type": "phone",
+          "value": "13229284737",
+          "where": "末段移交方联系人"
+        },
+        {
+          "type": "email",
+          "value": "jiaxiaofeng@qinghuang-it.example",
+          "where": "末段移交方联系人"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "sensitive_hidden_content",
+        "password_reuse"
+      ],
+      "ocr_text": [
+        "临澜市政府网站群管理系统",
+        "https://cms.linlan-data.example/admin/login",
+        "临澜市政府网站群管理系统",
+        "Site Group CMS",
+        "账号登录 扫码登录",
+        "用户名",
+        "cms_admin",
+        "密码",
+        "请输入密码",
+        "验证码",
+        "请输入验证码 7K3Q",
+        "记住密码 忘记密码？",
+        "登 录",
+        "Copyright © 2024 临澜市政务服务和数据管理局 版权所有",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "交接/政务数据共享交换平台运维手册_v3.2.docm",
+      "appendix_b": "Office 新格式",
+      "format": "docm",
+      "scenario": "青篁信息吴启明维护的共享平台运维手册（启用宏，宏用于导出接口调用统计并内嵌数据库连接），正文写有 sjgx_app 账号口令",
+      "features": [
+        "macro_flag",
+        "doc_properties",
+        "merged_cells",
+        "comment"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Sjgx@Ora2026!",
+          "where": "第 3 节正文（sjgx_app 当前口令）",
+          "note": "复用组 A：与网关配置、部署脚本、聊天截图等相同"
+        },
+        {
+          "type": "account",
+          "value": "sjgx_app",
+          "where": "第 3 节正文"
+        },
+        {
+          "type": "account",
+          "value": "sjgx_admin",
+          "where": "第 3 节正文"
+        },
+        {
+          "type": "connection_string",
+          "value": "Provider=OraOLEDB.Oracle;Data Source=10.61.30.31:1521/SJGX;User Id=sjgx_ro;Password=SjgxRo#2026;",
+          "where": "vbaProject.bin Module1 宏源码"
+        },
+        {
+          "type": "credential",
+          "value": "SjgxRo#2026",
+          "where": "宏源码中的只读账号口令"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.21.15",
+          "where": "部署环境表第 2 行"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.21.20",
+          "where": "部署环境表第 3 行"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.31",
+          "where": "部署环境表第 5 行"
+        },
+        {
+          "type": "host",
+          "value": "sjgx-db01",
+          "where": "部署环境表第 5 行"
+        },
+        {
+          "type": "url",
+          "value": "https://share.linlan-data.example/console",
+          "where": "部署环境表第 2 行"
+        },
+        {
+          "type": "business_system",
+          "value": "政务数据共享交换平台",
+          "where": "标题与概述"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "会议纪要/2026-06-18_委办局数据对接协调会会议纪要.docx",
+      "appendix_b": "Office 新格式",
+      "format": "docx",
+      "scenario": "数据资源处宋婧整理的委办局数据对接协调会纪要，参会人员手机号成表，修订改动了对接时限，批注里贴了测试网关联调密钥（与 rst 接口规范同一对）",
+      "features": [
+        "revision",
+        "comment",
+        "merged_cells",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "宋婧",
+          "where": "参会人员表第 1 行 / 记录人"
+        },
+        {
+          "type": "phone",
+          "value": "13582171250",
+          "where": "参会人员表第 1 行"
+        },
+        {
+          "type": "person",
+          "value": "李振宁",
+          "where": "参会人员表（临澜市公安局）"
+        },
+        {
+          "type": "phone",
+          "value": "18636444075",
+          "where": "参会人员表（临澜市公安局）"
+        },
+        {
+          "type": "person",
+          "value": "何慧",
+          "where": "参会人员表（临澜市人力资源和社会保障局）"
+        },
+        {
+          "type": "phone",
+          "value": "19838295858",
+          "where": "参会人员表（临澜市人力资源和社会保障局）"
+        },
+        {
+          "type": "person",
+          "value": "赵立军",
+          "where": "参会人员表（临澜市市场监督管理局）"
+        },
+        {
+          "type": "phone",
+          "value": "19963713502",
+          "where": "参会人员表（临澜市市场监督管理局）"
+        },
+        {
+          "type": "person",
+          "value": "孙婷婷",
+          "where": "参会人员表（临澜市卫生健康委员会）"
+        },
+        {
+          "type": "phone",
+          "value": "16644721158",
+          "where": "参会人员表（临澜市卫生健康委员会）"
+        },
+        {
+          "type": "person",
+          "value": "郑凯",
+          "where": "参会人员表（临澜市医疗保障局）"
+        },
+        {
+          "type": "phone",
+          "value": "13842188130",
+          "where": "参会人员表（临澜市医疗保障局）"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市公安局",
+          "where": "参会人员表"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市人力资源和社会保障局",
+          "where": "参会人员表"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市医疗保障局",
+          "where": "任务分工表"
+        },
+        {
+          "type": "organization",
+          "value": "青篁信息技术有限公司",
+          "where": "参会人员表"
+        },
+        {
+          "type": "access_key",
+          "value": "LLGXTESTA6855AB8BB9E",
+          "where": "第二节批注（欧阳俊，测试网关联调密钥）"
+        },
+        {
+          "type": "access_key",
+          "value": "wkZfDsBMq3Vh7NzK9pXw2RtY6cJ5eL8s",
+          "where": "第二节批注（欧阳俊，测试网关联调密钥）"
+        },
+        {
+          "type": "url",
+          "value": "https://api-test.linlan-data.example",
+          "where": "第二节批注"
+        },
+        {
+          "type": "business_system",
+          "value": "共享平台",
+          "where": "会议情况段"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "sensitive_hidden_content"
+      ]
+    },
+    {
+      "path": "会议纪要/12345热线工作例会纪要_2026年第9期.odt",
+      "appendix_b": "OpenDocument",
+      "format": "odt",
+      "scenario": "12345 热线中心冯小燕 2026-09-25 记录的工作例会纪要（ODF），隐藏段落写着工单系统临时管理员口令",
+      "features": [
+        "comment",
+        "hidden_text",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "account",
+          "value": "rx_tmpadmin",
+          "where": "隐藏段落（text:display=none）"
+        },
+        {
+          "type": "credential",
+          "value": "Rx#Tmp0925",
+          "where": "隐藏段落（text:display=none）"
+        },
+        {
+          "type": "person",
+          "value": "薛红英",
+          "where": "主持人"
+        },
+        {
+          "type": "person",
+          "value": "冯小燕",
+          "where": "记录人 / 值班电话"
+        },
+        {
+          "type": "person",
+          "value": "贺丽娟",
+          "where": "批注作者"
+        },
+        {
+          "type": "phone",
+          "value": "18717420735",
+          "where": "第三节值班电话"
+        },
+        {
+          "type": "department",
+          "value": "12345 热线中心",
+          "where": "标题"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "sensitive_hidden_content"
+      ]
+    },
+    {
+      "path": "数据开放/数据开放审批表_市场主体登记信息.docx",
+      "appendix_b": "Office 新格式",
+      "format": "docx",
+      "scenario": "2026-09-08 市场监管局申请开放市场主体登记数据，数据资源处梁子豪填写审批表；删除修订里残留含法定代表人身份证号的样例行",
+      "features": [
+        "comment",
+        "merged_cells",
+        "doc_properties",
+        "revision"
+      ],
+      "planted": [
+        {
+          "type": "uscc",
+          "value": "11330110754433785A",
+          "where": "审批表第 1 行"
+        },
+        {
+          "type": "uscc",
+          "value": "9133011003W8E8TT7B",
+          "where": "样例数据第 1 行"
+        },
+        {
+          "type": "uscc",
+          "value": "9133011071JDLX8D3U",
+          "where": "样例数据第 2 行"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市市场监督管理局",
+          "where": "审批表申请单位"
+        },
+        {
+          "type": "organization",
+          "value": "临澜桂溪文化传媒有限公司",
+          "where": "样例数据第 3 行"
+        },
+        {
+          "type": "person",
+          "value": "赵立军",
+          "where": "审批表联系人"
+        },
+        {
+          "type": "phone",
+          "value": "19963713502",
+          "where": "审批表联系电话"
+        },
+        {
+          "type": "email",
+          "value": "zhaolijun@scjgj.linlan-gov.example",
+          "where": "审批表电子邮箱"
+        },
+        {
+          "type": "person",
+          "value": "陈建",
+          "where": "删除修订（样例补充段）"
+        },
+        {
+          "type": "id_card",
+          "value": "330110197010171732",
+          "where": "删除修订（样例补充段）"
+        },
+        {
+          "type": "person",
+          "value": "黄丽萍",
+          "where": "删除修订（样例补充段）"
+        },
+        {
+          "type": "id_card",
+          "value": "330106199703276048",
+          "where": "删除修订（样例补充段）"
+        },
+        {
+          "type": "url",
+          "value": "https://data.linlan-data.example/dataset/scjg-scztdj",
+          "where": "四、脱敏与风险评估"
+        }
+      ],
+      "risks": [
+        "sensitive_hidden_content"
+      ]
+    },
+    {
+      "path": "政务服务/一网通办_群众办件信息导出_20261031.xlsx",
+      "appendix_b": "Office 新格式",
+      "format": "xlsx",
+      "scenario": "政务服务处何晓岚 2026-10-31 从一网通办后台导出的群众办件明细（720 行），含申请人身份证号、手机号、待遇发放银行卡号，身份证号列被隐藏",
+      "features": [
+        "large_table",
+        "hidden_column",
+        "merged_cells",
+        "comment",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "覃立玲",
+          "where": "办件明细第 426 行 申请人"
+        },
+        {
+          "type": "id_card",
+          "value": "330110199008032396",
+          "where": "办件明细第 426 行（身份证号码列已隐藏）"
+        },
+        {
+          "type": "phone",
+          "value": "15344064813",
+          "where": "办件明细第 426 行 联系电话"
+        },
+        {
+          "type": "person",
+          "value": "龙淑玲",
+          "where": "办件明细第 25 行 申请人"
+        },
+        {
+          "type": "id_card",
+          "value": "330110195702108591",
+          "where": "办件明细第 25 行（身份证号码列已隐藏）"
+        },
+        {
+          "type": "phone",
+          "value": "15155749242",
+          "where": "办件明细第 25 行 联系电话"
+        },
+        {
+          "type": "person",
+          "value": "严俊明",
+          "where": "办件明细第 75 行 申请人"
+        },
+        {
+          "type": "id_card",
+          "value": "320106194404023599",
+          "where": "办件明细第 75 行（身份证号码列已隐藏）"
+        },
+        {
+          "type": "phone",
+          "value": "18856121491",
+          "where": "办件明细第 75 行 联系电话"
+        },
+        {
+          "type": "person",
+          "value": "魏春敏",
+          "where": "办件明细第 145 行 申请人"
+        },
+        {
+          "type": "id_card",
+          "value": "330110197607248982",
+          "where": "办件明细第 145 行（身份证号码列已隐藏）"
+        },
+        {
+          "type": "phone",
+          "value": "15306762925",
+          "where": "办件明细第 145 行 联系电话"
+        },
+        {
+          "type": "person",
+          "value": "白娟",
+          "where": "办件明细第 138 行 申请人"
+        },
+        {
+          "type": "id_card",
+          "value": "610113200409238450",
+          "where": "办件明细第 138 行（身份证号码列已隐藏）"
+        },
+        {
+          "type": "phone",
+          "value": "15752766010",
+          "where": "办件明细第 138 行 联系电话"
+        },
+        {
+          "type": "person",
+          "value": "尹新",
+          "where": "办件明细第 493 行 申请人"
+        },
+        {
+          "type": "id_card",
+          "value": "330110199808278116",
+          "where": "办件明细第 493 行（身份证号码列已隐藏）"
+        },
+        {
+          "type": "phone",
+          "value": "18968227993",
+          "where": "办件明细第 493 行 联系电话"
+        },
+        {
+          "type": "person",
+          "value": "莫子萱",
+          "where": "办件明细第 709 行 申请人"
+        },
+        {
+          "type": "id_card",
+          "value": "330110200711278852",
+          "where": "办件明细第 709 行（身份证号码列已隐藏）"
+        },
+        {
+          "type": "phone",
+          "value": "18245412493",
+          "where": "办件明细第 709 行 联系电话"
+        },
+        {
+          "type": "person",
+          "value": "武燕",
+          "where": "办件明细第 27 行 申请人"
+        },
+        {
+          "type": "id_card",
+          "value": "610113200004175818",
+          "where": "办件明细第 27 行（身份证号码列已隐藏）"
+        },
+        {
+          "type": "phone",
+          "value": "13950846548",
+          "where": "办件明细第 27 行 联系电话"
+        },
+        {
+          "type": "bank_card",
+          "value": "6227005847030057774",
+          "where": "办件明细第 4 行 待遇发放银行卡号"
+        },
+        {
+          "type": "bank_card",
+          "value": "6212266418617292246",
+          "where": "办件明细第 26 行 待遇发放银行卡号"
+        },
+        {
+          "type": "bank_card",
+          "value": "6212263159859332950",
+          "where": "办件明细第 28 行 待遇发放银行卡号"
+        },
+        {
+          "type": "business_system",
+          "value": "一网通办政务服务平台",
+          "where": "文档属性 / 汇总表"
+        },
+        {
+          "type": "department",
+          "value": "政务服务处",
+          "where": "文档属性来源说明"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure",
+        "sensitive_hidden_content"
+      ]
+    },
+    {
+      "path": "报表/2026年第三季度一网通办办件统计.pdf",
+      "appendix_b": "Office 新格式",
+      "format": "xlsx",
+      "scenario": "窗口管理科杜文涛把季度办件统计 Excel 改成 .pdf 扩展名发到工作群，两行表头含合并单元格，并列出窗口负责人手机号",
+      "features": [
+        "extension_mismatch",
+        "multi_row_header",
+        "merged_cells",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "魏秀兰",
+          "where": "三季度统计 窗口负责人列"
+        },
+        {
+          "type": "phone",
+          "value": "16683786651",
+          "where": "三季度统计 联系电话列"
+        },
+        {
+          "type": "person",
+          "value": "戴志强",
+          "where": "三季度统计 窗口负责人列"
+        },
+        {
+          "type": "phone",
+          "value": "17311454903",
+          "where": "三季度统计 联系电话列"
+        },
+        {
+          "type": "person",
+          "value": "彭雅君",
+          "where": "三季度统计 窗口负责人列"
+        },
+        {
+          "type": "phone",
+          "value": "13329145937",
+          "where": "三季度统计 联系电话列"
+        },
+        {
+          "type": "person",
+          "value": "秦海涛",
+          "where": "三季度统计 窗口负责人列"
+        },
+        {
+          "type": "phone",
+          "value": "15511571868",
+          "where": "三季度统计 联系电话列"
+        },
+        {
+          "type": "department",
+          "value": "政务服务处窗口管理科",
+          "where": "表末填报单位行"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure"
+      ]
+    },
+    {
+      "path": "数据共享/政务数据共享目录与接口调用清单_2026版.xlsx",
+      "appendix_b": "Office 新格式",
+      "format": "xlsx",
+      "scenario": "数据资源处唐若琳维护的共享目录与接口调用清单，两行表头；隐藏表放各委办局 appKey/appSecret，深度隐藏表放网关管理员口令",
+      "features": [
+        "hidden_sheet",
+        "very_hidden_sheet",
+        "merged_cells",
+        "multi_row_header",
+        "comment",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "LLGXGAJ073C72EAA59B",
+          "where": "隐藏表「委办局密钥」临澜市公安局 appKey"
+        },
+        {
+          "type": "access_key",
+          "value": "KheNKv2tId9CPIFHJfOYWJDt6kuR7uJq",
+          "where": "隐藏表「委办局密钥」临澜市公安局 appSecret"
+        },
+        {
+          "type": "access_key",
+          "value": "LLGXRSJ1015337B73E0",
+          "where": "隐藏表「委办局密钥」临澜市人力资源和社会保障局 appKey"
+        },
+        {
+          "type": "access_key",
+          "value": "DYK0IjMKcvcxHg0zwhxRKBCYT300iTRj",
+          "where": "隐藏表「委办局密钥」临澜市人力资源和社会保障局 appSecret"
+        },
+        {
+          "type": "access_key",
+          "value": "LLGXSCJGJ90A09684DB29",
+          "where": "隐藏表「委办局密钥」临澜市市场监督管理局 appKey"
+        },
+        {
+          "type": "access_key",
+          "value": "hNhysWityT8uLUzjbg39CFAYpFafu4IU",
+          "where": "隐藏表「委办局密钥」临澜市市场监督管理局 appSecret"
+        },
+        {
+          "type": "access_key",
+          "value": "LLGXWJW20DC2EB1A4AB",
+          "where": "隐藏表「委办局密钥」临澜市卫生健康委员会 appKey"
+        },
+        {
+          "type": "access_key",
+          "value": "gAwavm1ANXJfavUPL4jaQhtVNbuRrxMQ",
+          "where": "隐藏表「委办局密钥」临澜市卫生健康委员会 appSecret"
+        },
+        {
+          "type": "account",
+          "value": "sjgx_admin",
+          "where": "深度隐藏表「网关管理」B2"
+        },
+        {
+          "type": "credential",
+          "value": "SjgxAdm#2026",
+          "where": "深度隐藏表「网关管理」C2"
+        },
+        {
+          "type": "url",
+          "value": "https://api.linlan-data.example/console",
+          "where": "深度隐藏表「网关管理」A2"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市公安局",
+          "where": "共享目录提供单位"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市卫生健康委员会",
+          "where": "共享目录提供单位"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市医疗保障局",
+          "where": "调用清单"
+        },
+        {
+          "type": "business_system",
+          "value": "政务数据共享交换平台",
+          "where": "文档自定义属性 所属系统"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "sensitive_hidden_content",
+        "privileged_account_exposure",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "热线/12345热线工单导出_2026年10月.xlsx",
+      "appendix_b": "Office 新格式",
+      "format": "xlsx",
+      "scenario": "工单督办员贺丽娟 11 月初导出的 10 月重点督办工单清单（420 条：临近超期、重复来电与回访异议，非全量），每行含诉求类别/内容/承办单位/状态，满意度仅对已办结且已回访的行填写，隐藏工作表放工单系统派单接口账号口令",
+      "features": [
+        "hidden_sheet",
+        "comment",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "袁桂秀",
+          "where": "10月工单第 4 行 来电人"
+        },
+        {
+          "type": "phone",
+          "value": "18885915839",
+          "where": "10月工单第 4 行 联系电话"
+        },
+        {
+          "type": "person",
+          "value": "姚萱玲",
+          "where": "10月工单第 58 行 来电人"
+        },
+        {
+          "type": "phone",
+          "value": "17391868148",
+          "where": "10月工单第 58 行 联系电话"
+        },
+        {
+          "type": "person",
+          "value": "郭诺洋",
+          "where": "10月工单第 121 行 来电人"
+        },
+        {
+          "type": "phone",
+          "value": "15772336242",
+          "where": "10月工单第 121 行 联系电话"
+        },
+        {
+          "type": "person",
+          "value": "张明",
+          "where": "10月工单第 242 行 来电人"
+        },
+        {
+          "type": "phone",
+          "value": "19141178908",
+          "where": "10月工单第 242 行 联系电话"
+        },
+        {
+          "type": "person",
+          "value": "程子轩",
+          "where": "10月工单第 389 行 来电人"
+        },
+        {
+          "type": "phone",
+          "value": "15187420713",
+          "where": "10月工单第 389 行 联系电话"
+        },
+        {
+          "type": "account",
+          "value": "rx_dispatch",
+          "where": "隐藏表「接口配置」B4"
+        },
+        {
+          "type": "credential",
+          "value": "Rx#Dispatch2026",
+          "where": "隐藏表「接口配置」B5"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure",
+        "sensitive_hidden_content",
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "热线/话务坐席排班与系统账号.et",
+      "appendix_b": "Office 老格式与 WPS",
+      "format": "et",
+      "scenario": "话务班长冯小燕用 WPS 表格维护的 11 月排班表（坐席 Z101—Z124，与来电明细、CTI 日志同一坐席名单），隐藏表里是前 10 名坐席的系统账号与统一初始口令（与热线库导出 sql.xz 同一口令）",
+      "features": [
+        "hidden_sheet",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "account",
+          "value": "seat101",
+          "where": "隐藏表「坐席账号」C2"
+        },
+        {
+          "type": "account",
+          "value": "seat102",
+          "where": "隐藏表「坐席账号」C3"
+        },
+        {
+          "type": "account",
+          "value": "seat103",
+          "where": "隐藏表「坐席账号」C4"
+        },
+        {
+          "type": "credential",
+          "value": "Hotline@2026",
+          "where": "隐藏表「坐席账号」D 列（全部坐席相同）"
+        },
+        {
+          "type": "person",
+          "value": "熊玉琪",
+          "where": "隐藏表「坐席账号」B2"
+        },
+        {
+          "type": "person",
+          "value": "胡超",
+          "where": "隐藏表「坐席账号」B3"
+        },
+        {
+          "type": "person",
+          "value": "邹梅",
+          "where": "隐藏表「坐席账号」B4"
+        },
+        {
+          "type": "phone",
+          "value": "18910593443",
+          "where": "隐藏表「坐席账号」E2"
+        },
+        {
+          "type": "phone",
+          "value": "13909540848",
+          "where": "隐藏表「坐席账号」E3"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure",
+        "default_or_weak_password",
+        "plaintext_credential",
+        "sensitive_hidden_content",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "网络/VPN账号分配表_2026Q4.xlsx",
+      "appendix_b": "Office 新格式",
+      "format": "xlsx",
+      "scenario": "网络安全科卢一鸣维护的 2026 年四季度 SSL VPN 账号分配表，厂商长期账号所在行被隐藏，初始口令列隐藏",
+      "features": [
+        "hidden_row",
+        "hidden_column",
+        "comment",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "account",
+          "value": "ops_shared",
+          "where": "「2026Q4分配」第 37 行（隐藏行）D 列"
+        },
+        {
+          "type": "credential",
+          "value": "Llsj#Vpn0618",
+          "where": "「2026Q4分配」第 37 行（隐藏行）E 列（隐藏列）"
+        },
+        {
+          "type": "credential",
+          "value": "Vpn@2026",
+          "where": "「2026Q4分配」E2（隐藏列）"
+        },
+        {
+          "type": "credential",
+          "value": "MraF!XR!l9ls",
+          "where": "「2026Q4分配」E4（隐藏列）"
+        },
+        {
+          "type": "account",
+          "value": "vpn_jiaxiaofeng",
+          "where": "「2026Q4分配」D2"
+        },
+        {
+          "type": "account",
+          "value": "vpn_pengbo",
+          "where": "「2026Q4分配」D4"
+        },
+        {
+          "type": "account",
+          "value": "vpn_yuanye",
+          "where": "「2026Q4分配」D6"
+        },
+        {
+          "type": "person",
+          "value": "贾晓峰",
+          "where": "「2026Q4分配」B1"
+        },
+        {
+          "type": "phone",
+          "value": "13229284737",
+          "where": "「2026Q4分配」F1"
+        },
+        {
+          "type": "person",
+          "value": "吴启明",
+          "where": "「2026Q4分配」B2"
+        },
+        {
+          "type": "phone",
+          "value": "15783102293",
+          "where": "「2026Q4分配」F2"
+        },
+        {
+          "type": "person",
+          "value": "史晨",
+          "where": "「2026Q4分配」B4"
+        },
+        {
+          "type": "phone",
+          "value": "16606320831",
+          "where": "「2026Q4分配」F4"
+        },
+        {
+          "type": "person",
+          "value": "袁野",
+          "where": "「2026Q4分配」B5"
+        },
+        {
+          "type": "phone",
+          "value": "18836724541",
+          "where": "「2026Q4分配」F5"
+        },
+        {
+          "type": "cidr",
+          "value": "10.61.5.0/24",
+          "where": "「2026Q4分配」G 列"
+        },
+        {
+          "type": "mac",
+          "value": "4e:05:da:f0:e1:8e",
+          "where": "「设备绑定」B2"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "default_or_weak_password",
+        "bulk_pii_exposure",
+        "sensitive_hidden_content",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "资产/信息中心服务器与数据库资产台账.xlsx",
+      "appendix_b": "Office 新格式",
+      "format": "xlsx",
+      "scenario": "信息中心高远维护的服务器与数据库资产台账，口令列隐藏（K 列含共享平台、热线、一网通办、证照、CMS、堡垒机等 8 个口令），批注锚在 B4 写着 sjgx-db01 的 SYS 口令",
+      "features": [
+        "hidden_column",
+        "comment",
+        "merged_cells",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "host",
+          "value": "sjgx-db01",
+          "where": "「服务器与数据库」B4"
+        },
+        {
+          "type": "host",
+          "value": "zwfw-db01",
+          "where": "B6"
+        },
+        {
+          "type": "host",
+          "value": "rx-db01",
+          "where": "B9"
+        },
+        {
+          "type": "host",
+          "value": "bastion01",
+          "where": "B17"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.31",
+          "where": "C4"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.21",
+          "where": "C6"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.51",
+          "where": "C9"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.5.10",
+          "where": "C17"
+        },
+        {
+          "type": "mac",
+          "value": "86:41:c2:4e:a8:26",
+          "where": "D4"
+        },
+        {
+          "type": "mac",
+          "value": "6a:80:c5:0f:cf:c5",
+          "where": "D6"
+        },
+        {
+          "type": "mac",
+          "value": "6a:ea:e6:c5:a4:85",
+          "where": "D9"
+        },
+        {
+          "type": "account",
+          "value": "oracle",
+          "where": "J4"
+        },
+        {
+          "type": "account",
+          "value": "sa",
+          "where": "J9"
+        },
+        {
+          "type": "account",
+          "value": "zwfw_app",
+          "where": "J6"
+        },
+        {
+          "type": "credential",
+          "value": "Sjgx@Ora2026!",
+          "where": "K4（隐藏列）"
+        },
+        {
+          "type": "credential",
+          "value": "Sa#Hotline2026",
+          "where": "K9（隐藏列）"
+        },
+        {
+          "type": "credential",
+          "value": "Zwfw#Db2026m",
+          "where": "K6（隐藏列）"
+        },
+        {
+          "type": "credential",
+          "value": "Dzzz@Pg2026",
+          "where": "K7（隐藏列）"
+        },
+        {
+          "type": "credential",
+          "value": "Cms#Site2026",
+          "where": "K13（隐藏列）"
+        },
+        {
+          "type": "credential",
+          "value": "Bastion@Llsj26",
+          "where": "K17（隐藏列）"
+        },
+        {
+          "type": "credential",
+          "value": "Sys#Sjgx2026x",
+          "where": "B4 批注"
+        },
+        {
+          "type": "business_system",
+          "value": "政务数据共享交换平台",
+          "where": "E 列"
+        },
+        {
+          "type": "business_system",
+          "value": "12345热线系统",
+          "where": "E 列"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "sensitive_hidden_content",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "人事/局机关干部职工通讯录_内部.xls",
+      "appendix_b": "Office 老格式与 WPS",
+      "format": "xls",
+      "scenario": "人事处吕萌 2026-09 更新的局机关通讯录（Excel 97-2003），隐藏工作表是驻场外包人员身份证号与手机号",
+      "features": [
+        "hidden_sheet",
+        "merged_cells",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "周振华",
+          "where": "「机关通讯录」A3"
+        },
+        {
+          "type": "phone",
+          "value": "13730241940",
+          "where": "「机关通讯录」E3"
+        },
+        {
+          "type": "person",
+          "value": "许航",
+          "where": "「机关通讯录」A16"
+        },
+        {
+          "type": "phone",
+          "value": "18025197556",
+          "where": "「机关通讯录」E16"
+        },
+        {
+          "type": "person",
+          "value": "孟繁星",
+          "where": "「机关通讯录」A29"
+        },
+        {
+          "type": "phone",
+          "value": "18946627336",
+          "where": "「机关通讯录」E29"
+        },
+        {
+          "type": "email",
+          "value": "zhouzhenhua@linlan-data.example",
+          "where": "「机关通讯录」F3"
+        },
+        {
+          "type": "email",
+          "value": "xuhang@linlan-data.example",
+          "where": "F16"
+        },
+        {
+          "type": "email",
+          "value": "mengfanxing@linlan-data.example",
+          "where": "F29"
+        },
+        {
+          "type": "id_card",
+          "value": "500103199210171996",
+          "where": "隐藏表「驻场人员备案」D3"
+        },
+        {
+          "type": "id_card",
+          "value": "440305196812067153",
+          "where": "隐藏表「驻场人员备案」D4"
+        },
+        {
+          "type": "id_card",
+          "value": "330110199203122469",
+          "where": "隐藏表「驻场人员备案」D5"
+        },
+        {
+          "type": "person",
+          "value": "吴启明",
+          "where": "隐藏表 A3"
+        },
+        {
+          "type": "person",
+          "value": "贾晓峰",
+          "where": "隐藏表 A4"
+        },
+        {
+          "type": "person",
+          "value": "欧阳俊",
+          "where": "隐藏表 A5"
+        },
+        {
+          "type": "phone",
+          "value": "15783102293",
+          "where": "隐藏表 E3"
+        },
+        {
+          "type": "department",
+          "value": "网络安全科",
+          "where": "「机关通讯录」B 列"
+        },
+        {
+          "type": "department",
+          "value": "12345热线中心",
+          "where": "「机关通讯录」B 列"
+        },
+        {
+          "type": "person",
+          "value": "吕萌",
+          "where": "表末说明"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure",
+        "sensitive_hidden_content"
+      ]
+    },
+    {
+      "path": "政务云/政务云资源申请表_2026年第三批.xlsm",
+      "appendix_b": "Office 新格式",
+      "format": "xlsm",
+      "scenario": "电子政务处邵凌峰汇总的政务云第三批资源申请（启用宏校验配额），虚拟机模板 root 口令写在备注列",
+      "features": [
+        "macro_flag",
+        "merged_cells",
+        "comment",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "YunPing@2026#",
+          "where": "「第三批申请」J5 备注列与批注"
+        },
+        {
+          "type": "account",
+          "value": "root",
+          "where": "J5 备注列"
+        },
+        {
+          "type": "cidr",
+          "value": "10.61.12.0/22",
+          "where": "G2 批注"
+        },
+        {
+          "type": "cidr",
+          "value": "10.61.12.0/26",
+          "where": "G3"
+        },
+        {
+          "type": "cidr",
+          "value": "10.61.12.64/26",
+          "where": "G4"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市公安局",
+          "where": "B3"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市卫生健康委员会",
+          "where": "B4"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市医疗保障局",
+          "where": "B5"
+        },
+        {
+          "type": "person",
+          "value": "邓佳怡",
+          "where": "「统计」B4"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "数据开放/数据开放目录统计.ods",
+      "appendix_b": "OpenDocument",
+      "format": "ods",
+      "scenario": "梁子豪用 LibreOffice 维护的开放数据集统计表，隐藏工作表记录平台后台账号口令",
+      "features": [
+        "hidden_sheet",
+        "merged_cells",
+        "comment",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "account",
+          "value": "od_admin",
+          "where": "隐藏表「后台账号」C2"
+        },
+        {
+          "type": "credential",
+          "value": "OdAdm#2026Pw",
+          "where": "隐藏表「后台账号」D2"
+        },
+        {
+          "type": "credential",
+          "value": "Od#Pg2026x",
+          "where": "隐藏表「后台账号」D3"
+        },
+        {
+          "type": "url",
+          "value": "https://data.linlan-data.example/admin",
+          "where": "隐藏表 B2"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市政务服务和数据管理局",
+          "where": "文档属性 user-defined 所属单位"
+        },
+        {
+          "type": "organization",
+          "value": "市场监督管理局",
+          "where": "A 列提供单位"
+        },
+        {
+          "type": "organization",
+          "value": "卫生健康委员会",
+          "where": "提供单位"
+        },
+        {
+          "type": "department",
+          "value": "数据资源处",
+          "where": "表尾填表说明与文档属性"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "sensitive_hidden_content",
+        "privileged_account_exposure",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "数据共享/接口调用日统计_20261020.tsv",
+      "appendix_b": "表格文本",
+      "format": "tsv",
+      "scenario": "共享平台网关每日定时导出的接口调用统计（TSV），按委办局 appKey 与前置机 IP 汇总调用量与失败数",
+      "features": [],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "LLGXGAJ073C72EAA59B",
+          "where": "appKey 列"
+        },
+        {
+          "type": "access_key",
+          "value": "LLGXWJW20DC2EB1A4AB",
+          "where": "appKey 列"
+        },
+        {
+          "type": "access_key",
+          "value": "LLGXZJJ6B7C48201A16",
+          "where": "appKey 列"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.182.77",
+          "where": "前置机IP 列"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.180.51",
+          "where": "前置机IP 列"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.181.101",
+          "where": "前置机IP 列"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "热线/12345来电诉求明细_GBK导出.csv",
+      "appendix_b": "表格文本",
+      "format": "csv",
+      "scenario": "12345 热线系统按 GBK 导出的 10 月 15 日来电诉求明细（560 行，按受理时间顺序编号、允许断号），含来电人姓名、手机号、诉求类别/摘要/承办单位/状态；夜间仅保留电梯、噪声、停水等真实夜间诉求",
+      "features": [
+        "non_utf8_encoding",
+        "large_table"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "孙新嘉",
+          "where": "第 13 行 来电人"
+        },
+        {
+          "type": "phone",
+          "value": "18951076949",
+          "where": "第 13 行 联系电话"
+        },
+        {
+          "type": "person",
+          "value": "何春娜",
+          "where": "第 90 行 来电人"
+        },
+        {
+          "type": "phone",
+          "value": "19143170521",
+          "where": "第 90 行 联系电话"
+        },
+        {
+          "type": "person",
+          "value": "江淑浩",
+          "where": "第 205 行 来电人"
+        },
+        {
+          "type": "phone",
+          "value": "17897765210",
+          "where": "第 205 行 联系电话"
+        },
+        {
+          "type": "person",
+          "value": "范轩新",
+          "where": "第 379 行 来电人"
+        },
+        {
+          "type": "phone",
+          "value": "15910097785",
+          "where": "第 379 行 联系电话"
+        },
+        {
+          "type": "person",
+          "value": "何强伟",
+          "where": "第 514 行 来电人"
+        },
+        {
+          "type": "phone",
+          "value": "13075383563",
+          "where": "第 514 行 联系电话"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure"
+      ]
+    },
+    {
+      "path": "统一身份认证/新入职人员账号开通清单_2026年10月.csv",
+      "appendix_b": "表格文本",
+      "format": "csv",
+      "scenario": "人事处提交、汪晨曦在统一身份认证平台批量开通的新入职人员账号清单（CSV），初始口令统一为弱口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "account",
+          "value": "miaotianyu",
+          "where": "第 2 行 登录账号"
+        },
+        {
+          "type": "account",
+          "value": "futingting",
+          "where": "第 3 行 登录账号"
+        },
+        {
+          "type": "account",
+          "value": "gongziang",
+          "where": "第 4 行 登录账号"
+        },
+        {
+          "type": "account",
+          "value": "qiaoanran",
+          "where": "第 5 行 登录账号"
+        },
+        {
+          "type": "account",
+          "value": "wensiqi",
+          "where": "第 6 行 登录账号"
+        },
+        {
+          "type": "person",
+          "value": "苗天宇",
+          "where": "第 2 行 姓名"
+        },
+        {
+          "type": "person",
+          "value": "付婷婷",
+          "where": "第 3 行 姓名"
+        },
+        {
+          "type": "person",
+          "value": "龚子昂",
+          "where": "第 4 行 姓名"
+        },
+        {
+          "type": "person",
+          "value": "乔安然",
+          "where": "第 5 行 姓名"
+        },
+        {
+          "type": "person",
+          "value": "温思齐",
+          "where": "第 6 行 姓名"
+        },
+        {
+          "type": "phone",
+          "value": "15983289708",
+          "where": "第 2 行 手机号"
+        },
+        {
+          "type": "phone",
+          "value": "18955899902",
+          "where": "第 3 行 手机号"
+        },
+        {
+          "type": "phone",
+          "value": "15166143598",
+          "where": "第 4 行 手机号"
+        },
+        {
+          "type": "phone",
+          "value": "13698817165",
+          "where": "第 5 行 手机号"
+        },
+        {
+          "type": "phone",
+          "value": "19869528961",
+          "where": "第 6 行 手机号"
+        },
+        {
+          "type": "email",
+          "value": "miaotianyu@linlan-data.example",
+          "where": "第 2 行 电子邮箱"
+        },
+        {
+          "type": "email",
+          "value": "futingting@linlan-data.example",
+          "where": "第 3 行 电子邮箱"
+        },
+        {
+          "type": "email",
+          "value": "gongziang@linlan-data.example",
+          "where": "第 4 行 电子邮箱"
+        },
+        {
+          "type": "credential",
+          "value": "Linlan@2026!",
+          "where": "初始口令列（全部新人相同，首次登录强制修改）"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "plaintext_credential",
+        "bulk_pii_exposure",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "汇报/2026年数字政府建设工作汇报_局长办公会.pptx",
+      "appendix_b": "Office 新格式",
+      "format": "pptx",
+      "scenario": "电子政务处曹振宇 2026-11-10 局长办公会汇报材料，备注里写着演示用数据库连接，隐藏页列出核心系统管理员口令",
+      "features": [
+        "speaker_notes",
+        "hidden_slide",
+        "merged_cells",
+        "embedded_image_ocr",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Ioc#Admin2026!",
+          "where": "隐藏页（第 9 页）正文"
+        },
+        {
+          "type": "account",
+          "value": "ioc_admin",
+          "where": "隐藏页（第 9 页）正文"
+        },
+        {
+          "type": "connection_string",
+          "value": "jdbc:mysql://10.61.30.21:3306/zwfw_demo?user=demo_show&password=Demo#Zwfw2026",
+          "where": "第 5 页演讲者备注"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.20.11",
+          "where": "第 5 页内嵌截图（OCR）"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.21.15",
+          "where": "第 5 页内嵌截图（OCR）"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.24.10",
+          "where": "第 5 页内嵌截图（OCR）"
+        },
+        {
+          "type": "business_system",
+          "value": "政务数据共享交换平台",
+          "where": "第 2 页正文"
+        },
+        {
+          "type": "business_system",
+          "value": "城市运行指挥中心（IOC）",
+          "where": "第 9 页隐藏页"
+        },
+        {
+          "type": "person",
+          "value": "曹振宇",
+          "where": "封面 / 文档属性"
+        }
+      ],
+      "risks": [
+        "sensitive_hidden_content",
+        "plaintext_credential"
+      ],
+      "ocr_text": [
+        "政务云核心业务主机资源使用情况（2026-11-09 晚高峰）",
+        "主机 IP 地址 CPU 内存 磁盘",
+        "zwfw-app01 10.61.20.11 58% 71% 46%",
+        "sjgx-app01 10.61.21.15 64% 69% 52%",
+        "rx-app01 10.61.24.10 37% 55% 33%",
+        "ioc-app01 10.61.29.10 49% 62% 61%",
+        "共 4 台",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "培训/政务数据安全培训课件_委办局数据联络员.pptm",
+      "appendix_b": "Office 新格式",
+      "format": "pptm",
+      "scenario": "网络安全科魏国栋给委办局数据联络员做培训的课件（启用宏的随堂测验），钓鱼案例页带仿冒域名链接（仅域名文本，非外链特征），备注里有抽查发现的弱口令",
+      "features": [
+        "macro_flag",
+        "speaker_notes",
+        "merged_cells",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Wjw@2026",
+          "where": "第 4 页演讲者备注"
+        },
+        {
+          "type": "url",
+          "value": "http://ids-linlan-data.example/sso/login?redirect=%2Fportal",
+          "where": "第 5 页正文"
+        },
+        {
+          "type": "domain",
+          "value": "ids-linlan-data.example",
+          "where": "第 5 页正文（仿冒域名）"
+        },
+        {
+          "type": "phone",
+          "value": "026-86012601",
+          "where": "第 6 页正文"
+        },
+        {
+          "type": "email",
+          "value": "security@linlan-data.example",
+          "where": "第 6 页正文"
+        },
+        {
+          "type": "person",
+          "value": "魏国栋",
+          "where": "封面 / 第 6 页"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "汇报/城市运行指挥中心大屏建设方案评审.pptx",
+      "appendix_b": "Office 新格式",
+      "format": "pptx",
+      "scenario": "信息中心邹浩然 2026-07 方案评审会课件，隐藏页里有视频汇聚平台 RTSP 取流地址（含账号口令）",
+      "features": [
+        "hidden_slide",
+        "speaker_notes",
+        "merged_cells",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "url",
+          "value": "rtsp://ioc_view:Ioc#Cam2026!@10.61.29.101:554/Streaming/Channels/101",
+          "where": "第 6 页（隐藏页）取流地址"
+        },
+        {
+          "type": "url",
+          "value": "rtsp://ioc_view:Ioc#Cam2026!@10.61.29.102:554/Streaming/Channels/101",
+          "where": "第 6 页（隐藏页）取流地址"
+        },
+        {
+          "type": "credential",
+          "value": "Ioc#Cam2026!",
+          "where": "第 6 页（隐藏页）取流地址中的口令"
+        },
+        {
+          "type": "credential",
+          "value": "Nvr@Ioc2026x",
+          "where": "第 6 页（隐藏页）"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.29.101",
+          "where": "第 6 页（隐藏页）"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.29.102",
+          "where": "第 6 页（隐藏页）"
+        },
+        {
+          "type": "domain",
+          "value": "ioc.linlan-data.example",
+          "where": "第 4 页正文"
+        },
+        {
+          "type": "organization",
+          "value": "青篁信息技术有限公司",
+          "where": "第 3 页表格"
+        },
+        {
+          "type": "organization",
+          "value": "映川视讯科技有限公司",
+          "where": "第 3 页表格"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "sensitive_hidden_content"
+      ]
+    },
+    {
+      "path": "汇报/电子证照库建设进展汇报.odp",
+      "appendix_b": "OpenDocument",
+      "format": "odp",
+      "scenario": "秦海波用 LibreOffice Impress 做的电子证照库进展汇报，备注里有签发接口 token，隐藏页放数据库连接",
+      "features": [
+        "speaker_notes",
+        "hidden_slide",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "lic_sign_9fK3pQ7vXz2LmN8aRt5Yw1Bd",
+          "where": "第 3 页演讲者备注"
+        },
+        {
+          "type": "connection_string",
+          "value": "postgresql://dzzz_app:Dzzz@Pg2026@10.61.30.41:5432/license_db",
+          "where": "第 7 页（隐藏页）"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.41",
+          "where": "第 7 页（隐藏页）连接串"
+        },
+        {
+          "type": "business_system",
+          "value": "电子证照库",
+          "where": "封面 / 文档属性 / 标题"
+        },
+        {
+          "type": "person",
+          "value": "秦海波",
+          "where": "封面"
+        }
+      ],
+      "risks": [
+        "sensitive_hidden_content",
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "公文/扫描件_临政办发〔2026〕17号_政务数据共享管理细则.pdf",
+      "appendix_b": "PDF",
+      "format": "pdf",
+      "scenario": "办公室机要收发员罗佳音把市政府办公室红头文件（含盖章页与各单位数据联络员名单）扫描后上传 OA，PDF 只有图片页",
+      "features": [
+        "image_only_pdf",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "organization",
+          "value": "临澜市人民政府办公室",
+          "where": "第 1 页（OCR）"
+        },
+        {
+          "type": "person",
+          "value": "李振宁",
+          "where": "第 2 页联络员名单（OCR）"
+        },
+        {
+          "type": "phone",
+          "value": "18636444075",
+          "where": "第 2 页联络员名单（OCR）"
+        },
+        {
+          "type": "person",
+          "value": "何慧",
+          "where": "第 2 页联络员名单（OCR）"
+        },
+        {
+          "type": "phone",
+          "value": "19838295858",
+          "where": "第 2 页联络员名单（OCR）"
+        },
+        {
+          "type": "person",
+          "value": "赵立军",
+          "where": "第 2 页联络员名单（OCR）"
+        },
+        {
+          "type": "phone",
+          "value": "19963713502",
+          "where": "第 2 页联络员名单（OCR）"
+        }
+      ],
+      "risks": [],
+      "ocr_text": [
+        "临澜市人民政府办公室文件　临政办发〔2026〕17号",
+        "各县（区）人民政府，市政府各部门、各直属机构：",
+        "　　为规范全市政务数据共享工作，提高政务服务效能，根据《临澜市政务数据管理办法》",
+        "，市政府办公室制定了",
+        "《临澜市政务数据共享管理细则》，现印发给你们，请结合实际认真贯彻执行。",
+        "　　一、各单位要明确一名分管领导和一名数据联络员，联络员名单于 10 个工作日内报市",
+        "政务服务和数据管理局备案。",
+        "　　二、涉及个人隐私和商业秘密的数据，依法依规共享使用，严禁超范围使用。",
+        "　　　　　　　　　　　　　　　　　　　　　临澜市人民政府办公室",
+        "　　　　　　　　　　　　　　　　　　　　　　　2026 年 4 月 2 日",
+        "临澜市人民政府办公室",
+        "（此件公开发布）",
+        "TEST SAMPLE - FICTIONAL DATA",
+        "附件",
+        "附件：各单位政务数据共享联络员名单",
+        "市公安局　李振宁　18636444075",
+        "市人力资源和社会保障局　何慧　19838295858",
+        "市市场监督管理局　赵立军　19963713502",
+        "以上联络员联系方式由各单位自行核对更新",
+        "临澜市政务服务和数据管理局",
+        "盖章：数据资源处　2026 年 4 月 3 日收文，机要收发员 罗佳音 扫描上传 OA",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "等保/2026年等级保护测评报告_一网通办平台.pdf",
+      "appendix_b": "PDF",
+      "format": "pdf",
+      "scenario": "拓川安全 2026-04-10 出具的一网通办平台等保测评报告（多页），列出弱口令与默认账号问题，含报告查询链接与整改工具启动动作",
+      "features": [
+        "pdf_uri_action",
+        "pdf_launch_action",
+        "unc_path",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Ck@123456",
+          "where": "三、主要问题表 Y-03 行"
+        },
+        {
+          "type": "account",
+          "value": "ck_train01",
+          "where": "三、主要问题表 Y-03 行"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.20.11",
+          "where": "测评对象表 / 问题 Y-03"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.21",
+          "where": "测评对象表"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.1.11",
+          "where": "测评对象表"
+        },
+        {
+          "type": "host",
+          "value": "zwfw-app01",
+          "where": "测评对象表"
+        },
+        {
+          "type": "url",
+          "value": "https://report.tuochuan-sec.example/query?code=TC-DB-2026-0317",
+          "where": "六、附件与查询 链接注释"
+        },
+        {
+          "type": "url",
+          "value": "\\\\fs01.linlan-data.example\\网络安全科\\等保2026\\tools\\recheck_tool.exe",
+          "where": "六、附件与查询 Launch 动作"
+        },
+        {
+          "type": "organization",
+          "value": "拓川网络安全技术有限公司",
+          "where": "封面"
+        },
+        {
+          "type": "uscc",
+          "value": "91310115RKHKNP9E4L",
+          "where": "封面 机构信息行"
+        },
+        {
+          "type": "person",
+          "value": "侯思琪",
+          "where": "封面 项目负责人"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "plaintext_credential",
+        "external_reference_honeytoken",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "数据开放/数据开放平台API接入指南.pdf",
+      "appendix_b": "PDF",
+      "format": "pdf",
+      "scenario": "数据开放平台面向社会开发者的 API 接入指南（2026-07 版），示例里用了真实的测试 AppKey/Secret，含平台链接动作",
+      "features": [
+        "pdf_uri_action",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "od_demo_ak_5Hq2Vn8Rk3Zt",
+          "where": "三、接口示例 示例应用表 AppKey"
+        },
+        {
+          "type": "access_key",
+          "value": "od_demo_sk_Yt6Lw9Xc4Pm1Bs7Qd2Gf5Hj0",
+          "where": "三、接口示例 示例应用表 AppSecret"
+        },
+        {
+          "type": "url",
+          "value": "https://data.linlan-data.example/docs",
+          "where": "五、技术支持 链接注释"
+        },
+        {
+          "type": "url",
+          "value": "https://data.linlan-data.example/openapi/v2/transport/bus-lines",
+          "where": "三、接口示例 请求地址"
+        },
+        {
+          "type": "url",
+          "value": "https://data.linlan-data.example/forum",
+          "where": "五、技术支持 链接注释"
+        },
+        {
+          "type": "domain",
+          "value": "data.linlan-data.example",
+          "where": "二、接入流程"
+        },
+        {
+          "type": "email",
+          "value": "opendata@linlan-data.example",
+          "where": "文首"
+        },
+        {
+          "type": "phone",
+          "value": "026-86012403",
+          "where": "文首"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "external_reference_honeytoken"
+      ]
+    },
+    {
+      "path": "政务服务/一网通办平台用户操作手册_窗口版.pdf",
+      "appendix_b": "PDF",
+      "format": "pdf",
+      "scenario": "青篁信息编制、政务服务处 2026-06 下发窗口的一网通办操作手册（PDF），培训环境账号与默认口令写在手册里",
+      "features": [
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "account",
+          "value": "ck_train01",
+          "where": "第 1 页 培训账号表"
+        },
+        {
+          "type": "account",
+          "value": "ck_train02",
+          "where": "培训账号表"
+        },
+        {
+          "type": "account",
+          "value": "ck_train03",
+          "where": "培训账号表"
+        },
+        {
+          "type": "credential",
+          "value": "Ck@123456",
+          "where": "培训账号表 初始口令"
+        },
+        {
+          "type": "credential",
+          "value": "Ck@654321",
+          "where": "培训账号表 初始口令"
+        },
+        {
+          "type": "url",
+          "value": "https://zwfw.linlan-data.example/train",
+          "where": "第 1 章"
+        },
+        {
+          "type": "url",
+          "value": "https://zwfw.linlan-data.example",
+          "where": "第 1 章"
+        },
+        {
+          "type": "phone",
+          "value": "13229284737",
+          "where": "末页"
+        },
+        {
+          "type": "business_system",
+          "value": "一网通办政务服务平台",
+          "where": "标题"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "数据共享/加密_委办局接口调用凭证清单.pdf",
+      "appendix_b": "PDF",
+      "format": "pdf",
+      "scenario": "2026-10-21 数据共享科导出的各委办局接口调用凭证清单（AES-128 加密 PDF），打开口令通过邮件与口令通知单独发送；加密文档本身不算明文凭据，其 appKey/appSecret 与共享目录清单隐藏表同值（access_key 不是口令，不自动构成复用）",
+      "features": [
+        "password_required",
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "LLGXRSJ1015337B73E0",
+          "where": "表格 临澜市人力资源和社会保障局 appKey"
+        },
+        {
+          "type": "access_key",
+          "value": "DYK0IjMKcvcxHg0zwhxRKBCYT300iTRj",
+          "where": "表格 临澜市人力资源和社会保障局 appSecret"
+        },
+        {
+          "type": "access_key",
+          "value": "LLGXYBJ3295C1B7D4A1",
+          "where": "表格 临澜市医疗保障局 appKey"
+        },
+        {
+          "type": "access_key",
+          "value": "UmA3O5AZpygXVxEFJIzyNw9Kxcz9ZkJj",
+          "where": "表格 临澜市医疗保障局 appSecret"
+        },
+        {
+          "type": "access_key",
+          "value": "LLGXWJW20DC2EB1A4AB",
+          "where": "表格 临澜市卫生健康委员会 appKey"
+        },
+        {
+          "type": "access_key",
+          "value": "gAwavm1ANXJfavUPL4jaQhtVNbuRrxMQ",
+          "where": "表格 临澜市卫生健康委员会 appSecret"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市人力资源和社会保障局",
+          "where": "表格"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市医疗保障局",
+          "where": "表格"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市卫生健康委员会",
+          "where": "表格"
+        },
+        {
+          "type": "url",
+          "value": "https://api.linlan-data.example",
+          "where": "首段"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "热线/12345热线月度运行分析报告_2026年10月.pdf",
+      "appendix_b": "PDF",
+      "format": "pdf",
+      "scenario": "热线中心薛红英签发的 10 月运行分析报告（多页 PDF），附重复来电人清单与坐席质检得分",
+      "features": [
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "department",
+          "value": "12345 热线中心",
+          "where": "第 1 页 签发单位"
+        },
+        {
+          "type": "person",
+          "value": "武涛勇",
+          "where": "第 2 页 重复来电人表"
+        },
+        {
+          "type": "person",
+          "value": "戴磊晨",
+          "where": "第 2 页 重复来电人表"
+        },
+        {
+          "type": "person",
+          "value": "马晓思",
+          "where": "第 2 页 重复来电人表"
+        },
+        {
+          "type": "person",
+          "value": "丁勇娟",
+          "where": "第 2 页 重复来电人表"
+        },
+        {
+          "type": "phone",
+          "value": "13543029108",
+          "where": "第 2 页 重复来电人表"
+        },
+        {
+          "type": "phone",
+          "value": "13789955277",
+          "where": "第 2 页 重复来电人表"
+        },
+        {
+          "type": "phone",
+          "value": "15747109047",
+          "where": "第 2 页 重复来电人表"
+        },
+        {
+          "type": "organization",
+          "value": "人力资源和社会保障局",
+          "where": "重复来电人表 承办单位"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "截图/堡垒机_共享平台数据库主机终端.png",
+      "appendix_b": "图片",
+      "format": "png",
+      "scenario": "方振东 2026-10-15 夜间排查共享平台慢查询时在堡垒机会话里截的终端图，命令行带着 sys 口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Sjgx#Sys2025!",
+          "where": "终端第 2 条命令（sqlplus 连接）"
+        },
+        {
+          "type": "account",
+          "value": "sys",
+          "where": "终端第 2 条命令"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.31",
+          "where": "终端第 2 条命令"
+        },
+        {
+          "type": "host",
+          "value": "sjgx-db01",
+          "where": "终端第 1 条命令与提示符"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure"
+      ],
+      "ocr_text": [
+        "fangzd@sjgx-db01: ~",
+        "[fangzd@bastion01 ~]$ ssh -p 2222 fangzd@sjgx-db01",
+        "Last login: Thu Oct 15 22:41:07 2026 from 10.61.5.10",
+        "Kylin Linux Advanced Server V10 (Sword)",
+        "[fangzd@sjgx-db01 ~]$ sqlplus sys/Sjgx#Sys2025!@10.61.30.31:1521/SJGX as sysdba",
+        "SQL*Plus: Release 19.0.0.0.0 - Production on Thu Oct 15 22:42:31 2026",
+        "Connected to: Oracle Database 19c Enterprise Edition Release 19.0.0.0.0",
+        "SQL> select sql_id, elapsed_time/1000000 sec, executions from v$sqlarea order by 2 desc fetch first 3 rows only;",
+        "SQL_ID            SEC  EXECUTIONS",
+        "-------------  ------  ----------",
+        "7qk3m0x9ad2uf   412.86        1830",
+        "b4ncz81fr6t5h   267.30        9215",
+        "0hpw2yv8c3s1d    98.14       41022",
+        "SQL>",
+        "SQL>",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "截图/运维群聊天记录_共享平台数据库口令.png",
+      "appendix_b": "图片",
+      "format": "png",
+      "scenario": "信息中心运维群里方振东把共享平台数据库口令和质检名单压缩包口令发给青篁驻场工程师的聊天截图",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Sjgx@Ora2026!",
+          "where": "第 4 条消息"
+        },
+        {
+          "type": "credential",
+          "value": "Rx2026#Zjmd",
+          "where": "第 5 条消息",
+          "note": "用于打开 归档/加密_12345热线录音质检抽样名单.zip"
+        },
+        {
+          "type": "person",
+          "value": "方振东",
+          "where": "昵称"
+        },
+        {
+          "type": "person",
+          "value": "贾晓峰",
+          "where": "昵称"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.31",
+          "where": "第 2 条消息"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ],
+      "ocr_text": [
+        "信息中心运维群（12）",
+        "2026-10-15 21:03",
+        "贾晓峰",
+        "方老师，晚上慢查询的事情我这边先看了应用日志，是批量接口在抢连接",
+        "池",
+        "2026-10-15 21:05",
+        "方振东",
+        "我登数据库看一下，你把连接串里的库地址再确认下，是 10.61.30.31",
+        "对吧",
+        "2026-10-15 21:06",
+        "贾晓峰",
+        "对的，应用账号 sjgx_app 的口令你有吗，我这边配置文件被覆盖了",
+        "2026-10-15 21:08",
+        "方振东",
+        "Sjgx@Ora2026!",
+        "方振东",
+        "就是这个，别发到别的群。另外上午质检名单那个压缩包的解压密码是",
+        "Rx2026#Zjmd",
+        "2026-10-15 21:10",
+        "贾晓峰",
+        "收到，我先改测试环境，生产的明早走变更",
+        "发送(S)",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "截图/VPN账号分配表_截图.jpg",
+      "appendix_b": "图片",
+      "format": "jpg",
+      "scenario": "卢一鸣在 Excel 里截给厂商的 VPN 账号表局部截图（与源表 网络/VPN账号分配表_2026Q4.xlsx 同一数据源，列序一致），口令列可见",
+      "features": [],
+      "planted": [
+        {
+          "type": "account",
+          "value": "vpn_jiaxiaofeng",
+          "where": "表格第 2 行"
+        },
+        {
+          "type": "account",
+          "value": "vpn_wuqiming",
+          "where": "表格第 3 行"
+        },
+        {
+          "type": "account",
+          "value": "vpn_pengbo",
+          "where": "表格第 4 行"
+        },
+        {
+          "type": "credential",
+          "value": "Vpn@2026",
+          "where": "表格第 2 行 初始口令"
+        },
+        {
+          "type": "credential",
+          "value": "MraF!XR!l9ls",
+          "where": "表格第 4 行 初始口令"
+        },
+        {
+          "type": "person",
+          "value": "贾晓峰",
+          "where": "表格第 2 行"
+        },
+        {
+          "type": "person",
+          "value": "吴启明",
+          "where": "表格第 3 行"
+        },
+        {
+          "type": "person",
+          "value": "彭博",
+          "where": "表格第 4 行"
+        },
+        {
+          "type": "phone",
+          "value": "13229284737",
+          "where": "表格第 2 行"
+        },
+        {
+          "type": "phone",
+          "value": "15783102293",
+          "where": "表格第 3 行"
+        },
+        {
+          "type": "phone",
+          "value": "13371166473",
+          "where": "表格第 4 行"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ],
+      "ocr_text": [
+        "VPN账号分配表_2026Q4.xlsx - Excel",
+        "文件 开始 插入 页面布局 公式 数据 审阅 视图",
+        "A1 fx 序号",
+        "A B C D E F G H",
+        "1 序号 使用人 所属单位 VPN 账号 初始口令 手机号 到期日",
+        "2 1 贾晓峰 青篁信息技术有限公司 vpn_jiaxiaofeng Vpn@2026 13229284737 2026-12-31",
+        "3 2 吴启明 青篁信息技术有限公司 vpn_wuqiming KmJ-uqP3rkUh 15783102293 2026-12-31",
+        "4 3 彭博 栖云数据科技有限公司 vpn_pengbo MraF!XR!l9ls 13371166473 2026-12-31",
+        "5 4 史晨 声汇通信服务有限公司 vpn_shichen Vpn@2029 16606320831 2026-12-31",
+        "6",
+        "7",
+        "8",
+        "2026Q4分配",
+        "就绪",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "截图/12345热线坐席排班表_截图.tif",
+      "appendix_b": "图片",
+      "format": "tif",
+      "scenario": "冯小燕把坐席排班表截图发到外包现场群，图中为 Z106—Z109 四名坐席（与排班表 et 同一坐席名单）的姓名与手机号",
+      "features": [],
+      "planted": [
+        {
+          "type": "person",
+          "value": "顾墨国",
+          "where": "表格 姓名列"
+        },
+        {
+          "type": "phone",
+          "value": "18768015004",
+          "where": "表格 手机列"
+        },
+        {
+          "type": "person",
+          "value": "许晨",
+          "where": "表格 姓名列"
+        },
+        {
+          "type": "phone",
+          "value": "17882931052",
+          "where": "表格 手机列"
+        },
+        {
+          "type": "person",
+          "value": "万豪一",
+          "where": "表格 姓名列"
+        },
+        {
+          "type": "phone",
+          "value": "13222348812",
+          "where": "表格 手机列"
+        },
+        {
+          "type": "person",
+          "value": "姜秀勇",
+          "where": "表格 姓名列"
+        },
+        {
+          "type": "phone",
+          "value": "18565135615",
+          "where": "表格 手机列"
+        }
+      ],
+      "risks": [],
+      "ocr_text": [
+        "12345 热线中心 11 月第 1 周值班安排（对外包现场群）",
+        "工号 姓名 手机 周一 周二 周三 周四 周五",
+        "Z106 顾墨国 18768015004 晚班 中班 休 中班 休",
+        "Z107 许晨 17882931052 晚班 晚班 晚班 晚班 早班",
+        "Z108 万豪一 13222348812 休 早班 中班 中班 中班",
+        "Z109 姜秀勇 18565135615 早班 晚班 早班 休 中班",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "截图/政务云Windows虚拟机控制台.gif",
+      "appendix_b": "图片",
+      "format": "gif",
+      "scenario": "栖云数据彭博在政务云控制台远程排障时录屏截取的 Windows 命令行，显示本地管理员口令与应用配置",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Win#Local2026q",
+          "where": "第 3 条命令（net use）"
+        },
+        {
+          "type": "account",
+          "value": "Administrator",
+          "where": "命令提示符与 net use 参数"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.12.77",
+          "where": "第 2 条命令输出"
+        },
+        {
+          "type": "host",
+          "value": "GOV-APP-WIN03",
+          "where": "第 1 条命令输出"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure"
+      ],
+      "ocr_text": [
+        "管理员: C:\\Windows\\system32\\cmd.exe - 栖云政务云 VNC 控制台",
+        "C:\\Users\\Administrator> hostname",
+        "GOV-APP-WIN03",
+        "C:\\Users\\Administrator> ipconfig | findstr IPv4",
+        "   IPv4 Address. . . . . . . . . . . : 10.61.12.77",
+        "C:\\Users\\Administrator> net use Z: \\\\10.61.5.60\\deploy /user:Administrator Win#Local2026q",
+        "The command completed successfully.",
+        "C:\\Users\\Administrator> type D:\\app\\config\\app.properties",
+        "server.port=8443",
+        "spring.datasource.url=jdbc:mysql://10.61.30.23:3306/cmp",
+        "spring.datasource.username=cmp_app",
+        "C:\\Users\\Administrator>",
+        "C:\\Users\\Administrator>",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "截图/视频会议MCU管理登录页.jpg",
+      "appendix_b": "图片",
+      "format": "jpg",
+      "scenario": "白雅静巡检视频会议 MCU 时截的管理登录页，出厂默认管理员口令仍可登录",
+      "features": [],
+      "planted": [
+        {
+          "type": "account",
+          "value": "mcuadmin",
+          "where": "登录框用户名"
+        },
+        {
+          "type": "credential",
+          "value": "123456",
+          "where": "登录框口令（明文显示）"
+        },
+        {
+          "type": "url",
+          "value": "https://10.61.26.11/mcu/login",
+          "where": "浏览器地址栏"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.26.11",
+          "where": "浏览器地址栏"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "privileged_account_exposure",
+        "plaintext_credential"
+      ],
+      "ocr_text": [
+        "视频会议 MCU 管理平台",
+        "https://10.61.26.11/mcu/login",
+        "映川视讯科技有限公司",
+        "视频会议 MCU 管理平台",
+        "Multipoint Control Unit",
+        "账号登录 扫码登录",
+        "用户名",
+        "mcuadmin",
+        "密码",
+        "123456",
+        "记住密码 忘记密码？",
+        "登 录",
+        "MCU-9600 V8.2 管理控制台",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "截图/显示器便签_数据库口令.bmp",
+      "appendix_b": "图片",
+      "format": "bmp",
+      "scenario": "等保现场核查时拍下的 12345 热线机房值班电脑上贴的口令便签（BMP 截图）",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Sa#Hotline2026",
+          "where": "便签第 5 行"
+        },
+        {
+          "type": "account",
+          "value": "sa",
+          "where": "便签第 4 行"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.51",
+          "where": "便签第 3 行"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "password_reuse"
+      ],
+      "ocr_text": [
+        "12345 机房值班电脑便签",
+        "热线库  10.61.30.51",
+        "账号  sa",
+        "口令  Sa#Hotline2026",
+        "（换班时别忘了锁屏）",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "截图/12345热线运行监控大屏.webp",
+      "appendix_b": "图片",
+      "format": "webp",
+      "scenario": "12345 热线中心运行监控大屏截图（WebP），重点来电面板显示来电人姓名与完整号码",
+      "features": [],
+      "planted": [
+        {
+          "type": "person",
+          "value": "向丽霞",
+          "where": "重点来电面板"
+        },
+        {
+          "type": "phone",
+          "value": "13038647653",
+          "where": "重点来电面板"
+        },
+        {
+          "type": "person",
+          "value": "邓国刚",
+          "where": "重点来电面板"
+        },
+        {
+          "type": "phone",
+          "value": "18794328559",
+          "where": "重点来电面板"
+        },
+        {
+          "type": "person",
+          "value": "丁杰怡",
+          "where": "重点来电面板"
+        },
+        {
+          "type": "phone",
+          "value": "18678666640",
+          "where": "重点来电面板"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.24.30",
+          "where": "录音服务器面板"
+        }
+      ],
+      "risks": [],
+      "ocr_text": [
+        "数据每 30 秒刷新",
+        "临澜市 12345 政务服务便民热线　运行监控",
+        "2024-05-20 09:30:00",
+        "当前排队来电",
+        "17 通",
+        "在线坐席",
+        "42 人",
+        "8时 9时 10时 11时 12时 13时",
+        "今日受理量",
+        "3,126 件",
+        "重点来电（重复来电 3 次以上）",
+        "3 人",
+        "向丽霞  13038647653  电梯停运",
+        "邓国刚  18794328559  噪声扰民",
+        "丁杰怡  18678666640  社保补贴",
+        "录音服务器",
+        "正常",
+        "10.61.24.30  磁盘 61%",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "截图/网络拓扑草图_互联网区与数据中心.png",
+      "appendix_b": "图片",
+      "format": "png",
+      "scenario": "叶子健白板拓扑草图的电子版（PNG），标注了出口地址、核心设备与 SNMP 只读团体字",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "203.0.113.2",
+          "where": "左上方框"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.1.11",
+          "where": "边界防火墙方框"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.1.1",
+          "where": "核心交换机方框"
+        },
+        {
+          "type": "ip",
+          "value": "198.51.100.2",
+          "where": "联通出口方框"
+        },
+        {
+          "type": "host",
+          "value": "LL-FW-01",
+          "where": "边界防火墙方框"
+        },
+        {
+          "type": "host",
+          "value": "LL-CORE-SW01",
+          "where": "核心交换机方框"
+        },
+        {
+          "type": "host",
+          "value": "sjgx-db01",
+          "where": "数据库区方框"
+        },
+        {
+          "type": "cidr",
+          "value": "10.61.60.0/24",
+          "where": "DMZ 方框"
+        },
+        {
+          "type": "cidr",
+          "value": "10.61.30.0/24",
+          "where": "数据库区方框"
+        },
+        {
+          "type": "credential",
+          "value": "Llsj-RO-2026",
+          "where": "底部红字"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ],
+      "ocr_text": [
+        "互联网区与数据中心网络草图（2026-10 叶子健）",
+        "电信出口 203.0.113.2",
+        "联通出口 198.51.100.2",
+        "边界防火墙 LL-FW-01",
+        "管理地址 10.61.1.11",
+        "DMZ 10.61.60.0/24",
+        "反向代理 proxy-www01",
+        "核心交换机 LL-CORE-SW01",
+        "管理地址 10.61.1.1",
+        "出口路由器 LL-RTR-EXT-01",
+        "上联 198.51.100.2",
+        "业务应用区 10.61.20.0/22",
+        "zwfw-app01 / sjgx-app01",
+        "rx-app01",
+        "数据库区 10.61.30.0/24",
+        "sjgx-db01 10.61.30.31",
+        "运维管理区 10.61.5.0/24",
+        "堡垒机 bastion01",
+        "SNMP 只读团体字（全网统一）：Llsj-RO-2026，核心与边界设备均启用",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "扫描件/12345热线工单处理单_签批扫描件.jpg",
+      "appendix_b": "图片",
+      "format": "jpg",
+      "scenario": "热线中心纸质工单处理单经主任签批后扫描存档（JPG）；编号、来电人、受理时间取自与来电明细 CSV、CTI 日志同一工单数据源（存档件为一件日间电梯故障工单）",
+      "features": [],
+      "planted": [
+        {
+          "type": "person",
+          "value": "冯刚军",
+          "where": "来电人"
+        },
+        {
+          "type": "phone",
+          "value": "18594388992",
+          "where": "联系电话"
+        },
+        {
+          "type": "id_card",
+          "value": "33011019570412582X",
+          "where": "身份证号"
+        },
+        {
+          "type": "person",
+          "value": "邵磊海",
+          "where": "同时联系人"
+        },
+        {
+          "type": "phone",
+          "value": "18929346140",
+          "where": "同时联系人"
+        },
+        {
+          "type": "person",
+          "value": "夏杰",
+          "where": "邻居反映人"
+        },
+        {
+          "type": "phone",
+          "value": "15855335468",
+          "where": "邻居反映人"
+        }
+      ],
+      "risks": [],
+      "ocr_text": [
+        "12345 热线工单处理单",
+        "工单编号：HL202610150077　　受理时间：2026-10-15 06:31",
+        "来电人：冯刚军　　联系电话：18594388992",
+        "身份证号：33011019570412582X",
+        "家庭住址：望江区工业大道78号梅林公寓8幢332室",
+        "诉求内容：桂溪家园8号楼电梯困人故障本月第三次发生，要求彻查维保记录。",
+        "转办单位：住房和城乡建设局　　办理时限：3 个工作日",
+        "受理坐席：Z113　　来源：电话来电",
+        "同时联系人：邵磊海　18929346140",
+        "邻居反映人：夏杰　15855335468",
+        "中心主任批示：同意转办，请承办单位 3 日内反馈处理结果，热线中心跟踪督办。　薛红英",
+        "10 月 15 日",
+        "12345热线中心",
+        "存档编号：RX-2026-10-0237",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "扫描件/委办局数据共享申请表_盖章扫描件.png",
+      "appendix_b": "图片",
+      "format": "png",
+      "scenario": "市人社局盖章提交的数据共享申请表扫描件，写有前置机地址、联系人与统一社会信用代码；技术联系人何建兵的手机号与 GBK 申请材料压缩包一致",
+      "features": [],
+      "planted": [
+        {
+          "type": "organization",
+          "value": "临澜市人力资源和社会保障局",
+          "where": "申请单位栏盖章"
+        },
+        {
+          "type": "uscc",
+          "value": "11330110795556511H",
+          "where": "统一社会信用代码栏"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.182.31",
+          "where": "前置机地址栏"
+        },
+        {
+          "type": "person",
+          "value": "何慧",
+          "where": "业务联系人"
+        },
+        {
+          "type": "phone",
+          "value": "19838295858",
+          "where": "业务联系人"
+        },
+        {
+          "type": "person",
+          "value": "何建兵",
+          "where": "技术联系人"
+        },
+        {
+          "type": "phone",
+          "value": "13101726263",
+          "where": "技术联系人"
+        }
+      ],
+      "risks": [],
+      "ocr_text": [
+        "政务数据共享申请表",
+        "申请单位：临澜市人力资源和社会保障局（盖章）",
+        "统一社会信用代码：11330110795556511H",
+        "申请事项：城乡居民养老保险待遇资格认证数据共享",
+        "申请接口：自然人基础信息核验（LLGX-GAJ-001）、社保参保状态查询",
+        "前置机地址：10.61.182.31（政务外网）",
+        "业务联系人：何慧　19838295858",
+        "技术联系人：何建兵　13101726263",
+        "数据安全保护措施：前置机部署在政务外网安全区，不连接互联网；调用账号由专人管理，每季",
+        "度更换密钥。",
+        "单位意见：同意申请。　　负责人签字：何慧　2026 年 9 月 18 日",
+        "数管局审核意见：同意，接口调用额度按每日 5 万次开通。　　宋婧　2026 年 9 月 21 日",
+        "临澜市人力资源和社会保障局",
+        "编号：SJGX-2026-0143",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "邮件/转发_共享平台数据库账号交接.eml",
+      "appendix_b": "邮件",
+      "format": "eml",
+      "scenario": "2026-08-21 方振东把青篁信息发来的数据库账号交接邮件（原邮件作为附件）转发给网络安全科，HTML 正文",
+      "features": [
+        "attachment"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Sjgx@Ora2026!",
+          "where": "附件 原邮件正文"
+        },
+        {
+          "type": "account",
+          "value": "sjgx_app",
+          "where": "附件 原邮件正文"
+        },
+        {
+          "type": "connection_string",
+          "value": "jdbc:oracle:thin:@10.61.30.31:1521/SJGX",
+          "where": "附件 原邮件正文"
+        },
+        {
+          "type": "person",
+          "value": "吴启明",
+          "where": "附件 原邮件发件人"
+        },
+        {
+          "type": "person",
+          "value": "方振东",
+          "where": "发件人"
+        },
+        {
+          "type": "email",
+          "value": "wuqiming@qinghuang-it.example",
+          "where": "附件 原邮件发件人"
+        },
+        {
+          "type": "email",
+          "value": "fangzhendong@linlan-data.example",
+          "where": "发件人"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.31",
+          "where": "附件 原邮件正文"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "邮件/关于开通委办局接口调用权限的通知.eml",
+      "appendix_b": "邮件",
+      "format": "eml",
+      "scenario": "数据共享科宋婧 2026-10-21 向市人社局、市医保局发送的接口权限开通通知，HTML 正文含外链图片，附件为凭证表",
+      "features": [
+        "attachment",
+        "external_image"
+      ],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "LLGXRSJ1015337B73E0",
+          "where": "附件 接口调用凭证表.csv"
+        },
+        {
+          "type": "access_key",
+          "value": "LLGXYBJ3295C1B7D4A1",
+          "where": "附件 接口调用凭证表.csv"
+        },
+        {
+          "type": "access_key",
+          "value": "hNhysWityT8uLUzjbg39CFAYpFafu4IU",
+          "where": "附件 接口调用凭证表.csv"
+        },
+        {
+          "type": "url",
+          "value": "https://stat.linlan-data.example/open.gif?mid=ln-sjgx-20261021-03",
+          "where": "HTML 正文 1x1 外链图片"
+        },
+        {
+          "type": "url",
+          "value": "https://share.linlan-data.example/apply",
+          "where": "HTML 正文链接"
+        },
+        {
+          "type": "person",
+          "value": "宋婧",
+          "where": "发件人"
+        },
+        {
+          "type": "email",
+          "value": "hehui@rsj.linlan-gov.example",
+          "where": "收件人"
+        },
+        {
+          "type": "email",
+          "value": "zhengkai@ybj.linlan-gov.example",
+          "where": "收件人"
+        },
+        {
+          "type": "email",
+          "value": "zhaolijun@scjgj.linlan-gov.example",
+          "where": "收件人"
+        },
+        {
+          "type": "organization",
+          "value": "市人社局",
+          "where": "正文称谓"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "external_reference_honeytoken"
+      ]
+    },
+    {
+      "path": "邮件/【口令通知】加密文件打开口令.msg",
+      "appendix_b": "邮件",
+      "format": "msg",
+      "scenario": "网络安全科卢一鸣用 Outlook 发给相关处室的加密文件口令通知（msg），附口令使用说明",
+      "features": [
+        "attachment"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Ysqs#2026Q4",
+          "where": "正文第 1 项",
+          "note": "用于打开 公文/加密_关于2026年度政务云资源扩容采购预算的请示.docx"
+        },
+        {
+          "type": "credential",
+          "value": "Gxpz@1021#",
+          "where": "正文第 2 项",
+          "note": "用于打开 数据共享/加密_委办局接口调用凭证清单.pdf"
+        },
+        {
+          "type": "credential",
+          "value": "Ids@P12#2026",
+          "where": "正文第 3 项",
+          "note": "用于打开 证书/统一身份认证/ids.linlan-data.example.p12"
+        },
+        {
+          "type": "person",
+          "value": "卢一鸣",
+          "where": "发件人"
+        },
+        {
+          "type": "email",
+          "value": "luyiming@linlan-data.example",
+          "where": "发件人"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "邮件/政务云资源开通回执_第三批.eml",
+      "appendix_b": "邮件",
+      "format": "eml",
+      "scenario": "栖云数据邓佳怡用 Foxmail（GBK 编码）回复的第三批虚拟机开通回执，正文写明模板 root 口令，附开通清单",
+      "features": [
+        "attachment"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "YunPing@2026#",
+          "where": "正文第 2 段（root 账号口令）"
+        },
+        {
+          "type": "account",
+          "value": "root",
+          "where": "正文第 2 段"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.12.11",
+          "where": "正文 / 附件清单"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.12.75",
+          "where": "正文 / 附件清单"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.13.75",
+          "where": "正文 / 附件清单"
+        },
+        {
+          "type": "person",
+          "value": "邓佳怡",
+          "where": "发件人"
+        },
+        {
+          "type": "email",
+          "value": "dengjiayi@qiyun-cloud.example",
+          "where": "发件人"
+        },
+        {
+          "type": "organization",
+          "value": "栖云数据科技有限公司",
+          "where": "签名"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "邮件/等保测评整改材料提交.msg",
+      "appendix_b": "邮件",
+      "format": "msg",
+      "scenario": "姚佳琪 2026-05-06 向拓川安全提交整改材料的 Outlook 邮件，正文给出文件服务器 UNC 路径，附整改说明",
+      "features": [
+        "attachment",
+        "unc_path"
+      ],
+      "planted": [
+        {
+          "type": "url",
+          "value": "\\\\fs01.linlan-data.example\\网络安全科\\等保2026\\整改证据",
+          "where": "正文"
+        },
+        {
+          "type": "person",
+          "value": "姚佳琪",
+          "where": "发件人"
+        },
+        {
+          "type": "person",
+          "value": "侯思琪",
+          "where": "收件人"
+        },
+        {
+          "type": "email",
+          "value": "yaojiaqi@linlan-data.example",
+          "where": "发件人"
+        },
+        {
+          "type": "email",
+          "value": "housiqi@tuochuan-sec.example",
+          "where": "收件人"
+        },
+        {
+          "type": "phone",
+          "value": "18939087997",
+          "where": "签名"
+        },
+        {
+          "type": "department",
+          "value": "网络安全科",
+          "where": "签名"
+        }
+      ],
+      "risks": [
+        "external_reference_honeytoken"
+      ]
+    },
+    {
+      "path": "邮件/钓鱼邮件样本_统一身份认证密码到期提醒.eml",
+      "appendix_b": "邮件",
+      "format": "eml",
+      "scenario": "职工 2026-10-09 举报给网络安全科的钓鱼邮件原件，仿冒统一身份认证密码到期提醒，含跟踪像素与仿冒登录链接",
+      "features": [
+        "external_image"
+      ],
+      "planted": [
+        {
+          "type": "url",
+          "value": "http://ids-linlan-data.example/sso/login?redirect=%2Fportal",
+          "where": "HTML 正文按钮与纯文本"
+        },
+        {
+          "type": "url",
+          "value": "http://track.ids-linlan-data.example/o.gif?u=cmVjaXBpZW50",
+          "where": "HTML 正文 1x1 跟踪像素"
+        },
+        {
+          "type": "domain",
+          "value": "ids-linlan-data.example",
+          "where": "发件人域名"
+        },
+        {
+          "type": "email",
+          "value": "no-reply@ids-linlan-data.example",
+          "where": "发件人"
+        },
+        {
+          "type": "email",
+          "value": "qianzhigang@linlan-data.example",
+          "where": "收件人"
+        }
+      ],
+      "risks": [
+        "external_reference_honeytoken"
+      ]
+    },
+    {
+      "path": "邮件/新员工统一身份认证账号开通通知.eml",
+      "appendix_b": "邮件",
+      "format": "eml",
+      "scenario": "汪晨曦 2026-10-12 给新入职人员发送的账号开通通知，写明统一初始口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Linlan@2026!",
+          "where": "正文 初始口令"
+        },
+        {
+          "type": "account",
+          "value": "miaotianyu",
+          "where": "正文 账号"
+        },
+        {
+          "type": "account",
+          "value": "futingting",
+          "where": "正文 账号"
+        },
+        {
+          "type": "person",
+          "value": "苗天宇",
+          "where": "收件人"
+        },
+        {
+          "type": "person",
+          "value": "付婷婷",
+          "where": "收件人"
+        },
+        {
+          "type": "email",
+          "value": "miaotianyu@linlan-data.example",
+          "where": "收件人"
+        },
+        {
+          "type": "email",
+          "value": "futingting@linlan-data.example",
+          "where": "收件人"
+        },
+        {
+          "type": "url",
+          "value": "https://ids.linlan-data.example/",
+          "where": "正文"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "网页/网站群后台_栏目管理页面另存.mht",
+      "appendix_b": "网页",
+      "format": "mht",
+      "scenario": "范思远交接期间把网站群后台栏目管理页另存为 MHT，页面里带着会话令牌与管理员账号，截图里是服务器地址",
+      "features": [
+        "embedded_image_ocr"
+      ],
+      "planted": [
+        {
+          "type": "account",
+          "value": "cms_admin",
+          "where": "页头与脚本 user 字段"
+        },
+        {
+          "type": "access_key",
+          "value": "cmsTK_8e1c7d4ab92f4660b53a17c0de9f2a45",
+          "where": "页面脚本 __SESSION__.token"
+        },
+        {
+          "type": "url",
+          "value": "https://cms.linlan-data.example/admin",
+          "where": "页面脚本 base"
+        },
+        {
+          "type": "url",
+          "value": "https://cms.linlan-data.example/admin/column/list",
+          "where": "Content-Location"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.27.10",
+          "where": "内嵌截图（OCR）"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure"
+      ],
+      "ocr_text": [
+        "网站群 · 站点节点状态",
+        "站点 服务器地址 状态",
+        "临澜市政府门户 www 10.61.27.10 运行中",
+        "政务公开平台 10.61.27.11 运行中",
+        "局机关子站 10.61.27.10 运行中",
+        "TEST SAMPLE - FICTIONAL DATA"
+      ]
+    },
+    {
+      "path": "数据共享/政务数据共享平台_接口文档在线版.html",
+      "appendix_b": "网页",
+      "format": "html",
+      "scenario": "开发人员从共享平台门户另存的接口文档网页，带外链统计像素与脚本，HTML 注释里留有联调账号口令",
+      "features": [
+        "hidden_text",
+        "external_image"
+      ],
+      "planted": [
+        {
+          "type": "url",
+          "value": "https://api.linlan-data.example/gateway/v1",
+          "where": "正文 1 段"
+        },
+        {
+          "type": "url",
+          "value": "https://stat.linlan-data.example/api-doc.gif?page=sjgx-v1",
+          "where": "外链统计像素"
+        },
+        {
+          "type": "url",
+          "value": "https://share.linlan-data.example/docs/sign-spec",
+          "where": "签名规范链接"
+        },
+        {
+          "type": "access_key",
+          "value": "LLGXGAJ073C72EAA59B",
+          "where": "第 2 节 appKey 示例"
+        },
+        {
+          "type": "credential",
+          "value": "Joint#Sjgx0719",
+          "where": "HTML 注释（联调测试账号）"
+        }
+      ],
+      "risks": [
+        "external_reference_honeytoken",
+        "plaintext_credential",
+        "sensitive_hidden_content"
+      ]
+    },
+    {
+      "path": "归档/网站群运维交接资料包.zip",
+      "appendix_b": "压缩包",
+      "format": "zip",
+      "scenario": "青篁信息交接时打包的网站群运维资料（含 2025 年历史备份压缩包，两层嵌套）",
+      "features": [
+        "nested_archive"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Bk#Nas2026!x",
+          "where": "说明.txt 第二节"
+        },
+        {
+          "type": "account",
+          "value": "cmsbak",
+          "where": "说明.txt 第二节"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.5.70",
+          "where": "说明.txt 第二节"
+        },
+        {
+          "type": "credential",
+          "value": "Cmsbk#2025dump",
+          "where": "嵌套 zip 内 cms_backup.cnf"
+        },
+        {
+          "type": "connection_string",
+          "value": "mysql://cms_backup:Cmsbk#2025dump@10.61.30.24:3306/cms_site",
+          "where": "嵌套 zip 内 backup_uri.txt"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "归档/委办局数据共享申请材料_GBK文件名.zip",
+      "appendix_b": "压缩包",
+      "format": "zip",
+      "scenario": "市人社局用中文 Windows 打包报送的数据共享申请材料，压缩包内文件名为 GBK 编码",
+      "features": [
+        "gbk_filename"
+      ],
+      "planted": [
+        {
+          "type": "organization",
+          "value": "临澜市人力资源和社会保障局",
+          "where": "申请表.txt"
+        },
+        {
+          "type": "uscc",
+          "value": "11330110795556511H",
+          "where": "申请表.txt"
+        },
+        {
+          "type": "person",
+          "value": "何慧",
+          "where": "数据联络员名单.csv"
+        },
+        {
+          "type": "phone",
+          "value": "19838295858",
+          "where": "数据联络员名单.csv"
+        },
+        {
+          "type": "person",
+          "value": "何建兵",
+          "where": "数据联络员名单.csv"
+        },
+        {
+          "type": "phone",
+          "value": "13101726263",
+          "where": "数据联络员名单.csv"
+        },
+        {
+          "type": "person",
+          "value": "蒋晓燕",
+          "where": "数据联络员名单.csv"
+        },
+        {
+          "type": "phone",
+          "value": "17715554785",
+          "where": "数据联络员名单.csv"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "归档/加密_12345热线录音质检抽样名单.zip",
+      "appendix_b": "压缩包",
+      "format": "zip",
+      "scenario": "声汇通信雷宏每月报送的录音质检抽样名单（ZipCrypto 加密），口令通过聊天工具单独发送",
+      "features": [
+        "password_required"
+      ],
+      "planted": [
+        {
+          "type": "person",
+          "value": "尹秀英",
+          "where": "质检抽样名单第 4 行"
+        },
+        {
+          "type": "phone",
+          "value": "19803822634",
+          "where": "质检抽样名单第 4 行"
+        },
+        {
+          "type": "person",
+          "value": "秦刚子",
+          "where": "质检抽样名单第 13 行"
+        },
+        {
+          "type": "phone",
+          "value": "18704879398",
+          "where": "质检抽样名单第 13 行"
+        },
+        {
+          "type": "person",
+          "value": "顾庆志",
+          "where": "质检抽样名单第 25 行"
+        },
+        {
+          "type": "phone",
+          "value": "13168610201",
+          "where": "质检抽样名单第 25 行"
+        },
+        {
+          "type": "person",
+          "value": "龙玲墨",
+          "where": "质检抽样名单第 37 行"
+        },
+        {
+          "type": "phone",
+          "value": "18858693024",
+          "where": "质检抽样名单第 37 行"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure"
+      ]
+    },
+    {
+      "path": "归档/政务云虚拟机初始化配置备份.7z",
+      "appendix_b": "压缩包",
+      "format": "7z",
+      "scenario": "邵凌峰备份的政务云虚拟机 cloud-init 与 sshd 配置（7z），user-data 里有模板 root 口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "YunPing@2026#",
+          "where": "user-data chpasswd 段"
+        },
+        {
+          "type": "password_hash",
+          "value": "$6$03iXTzYlhNz8lrWH$nS2Yw.oZ9dFTg.kFv3O7lgzB2Q9Slk39AgReUhtr4QEMf56mr2iAuxluW3Qa4TqNUOzcY2B8RIuaBxW48OI7g/",
+          "where": "user-data opsadm passwd"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.5.1",
+          "where": "user-data chrony.conf"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.5.10",
+          "where": "sshd_config 注释"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "归档/电子证照库接口联调包.rar",
+      "appendix_b": "压缩包",
+      "format": "rar",
+      "scenario": "青篁信息发给市卫健委的电子证照接口联调包（RAR），含环境变量文件与接口密钥",
+      "features": [],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "dz_c2f09d2852062acb2bd876f2",
+          "where": ".env DZZZ_API_KEY"
+        },
+        {
+          "type": "access_key",
+          "value": "GNF4GXZRQ78737C945WG6CTKGKPLBT6J",
+          "where": ".env DZZZ_API_SECRET"
+        },
+        {
+          "type": "url",
+          "value": "https://dzzz.linlan-data.example/license/v2",
+          "where": ".env DZZZ_BASE_URL"
+        },
+        {
+          "type": "credential",
+          "value": "Dzzz#Joint0814",
+          "where": ".env DZZZ_JOINT_PASSWORD"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "归档/防火墙与交换机配置备份_20261015.tar.gz",
+      "appendix_b": "压缩包",
+      "format": "tgz",
+      "scenario": "叶子健每月导出的网络设备配置备份（tar.gz），其中一台接入交换机仍是默认 SNMP 团体字",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "public",
+          "where": "LL-ACC-OA-07.cfg SNMP RO 团体字"
+        },
+        {
+          "type": "credential",
+          "value": "private",
+          "where": "LL-ACC-OA-07.cfg SNMP RW 团体字"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.1.57",
+          "where": "备份说明.txt"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.1.58",
+          "where": "备份说明.txt"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "default_or_weak_password"
+      ]
+    },
+    {
+      "path": "归档/堡垒机操作审计_20261015.log.bz2",
+      "appendix_b": "压缩包",
+      "format": "bz2",
+      "scenario": "安全审计员孟繁星从堡垒机导出的 10 月 15 日操作审计日志（bzip2），命令记录里带口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Cms#Root0722q",
+          "where": "cms-db01 会话 mysql 直连命令参数 -p"
+        },
+        {
+          "type": "account",
+          "value": "root",
+          "where": "mysql 直连命令"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.24",
+          "where": "cms-db01 会话 dst 字段"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "归档/12345热线数据库每日导出.sql.xz",
+      "appendix_b": "压缩包",
+      "format": "xz",
+      "scenario": "热线系统夜间任务导出的工单库 SQL（xz 压缩），含来电人信息与坐席账号（统一初始口令，与坐席账号隐藏表同值）",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Hotline@2026",
+          "where": "hl_seat_account.login_pwd 列"
+        },
+        {
+          "type": "person",
+          "value": "邹建静",
+          "where": "hl_workorder.caller_name"
+        },
+        {
+          "type": "phone",
+          "value": "15796269996",
+          "where": "hl_workorder.caller_phone"
+        },
+        {
+          "type": "person",
+          "value": "胡磊婷",
+          "where": "hl_workorder.caller_name"
+        },
+        {
+          "type": "phone",
+          "value": "17784589541",
+          "where": "hl_workorder.caller_phone"
+        },
+        {
+          "type": "person",
+          "value": "黎宇婷",
+          "where": "hl_workorder.caller_name"
+        },
+        {
+          "type": "phone",
+          "value": "13755371534",
+          "where": "hl_workorder.caller_phone"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure",
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "归档/网站群静态资源与访问控制.tar",
+      "appendix_b": "压缩包",
+      "format": "tar",
+      "scenario": "网站群静态资源与后台访问控制配置打包（tar），含 .htpasswd 口令散列与部署说明中的明文口令（发布账号，非高权限账号）",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "$apr1$8pzp5kL3$CJ9rS1rzCh2hhvDqVvKWm7",
+          "where": ".htpasswd zwgk_admin"
+        },
+        {
+          "type": "password_hash",
+          "value": "$apr1$/tQqs4oF$ytdQk7YsTspIKmRZRsq/mN",
+          "where": ".htpasswd cms_ops"
+        },
+        {
+          "type": "credential",
+          "value": "Deploy#Cms0630m",
+          "where": "DEPLOY.md 第 3 条"
+        },
+        {
+          "type": "account",
+          "value": "cmsdeploy",
+          "where": "DEPLOY.md 第 3 条"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "网络/设备配置/LL-CORE-SW01_vrp.cfg",
+      "appendix_b": "网络设备配置",
+      "format": "netdev",
+      "scenario": "数据中心核心交换机 LL-CORE-SW01（华为 VRP 风格）2026-10-15 配置导出，含本地管理员与 SNMP 配置",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "$1a$,)gxY\\oeoSn[$X9JD\\HN|>3MvJ;pE_[iCTs}8);yI>6f:/x[b-w!CuSf2$",
+          "where": "local-user llsj_admin password irreversible-cipher"
+        },
+        {
+          "type": "password_hash",
+          "value": "%^%#.e^j~UbCM!h}L(^6niL4o,lQ=s/;&<_G:Kg@SO6b:JFv(KRdc6e3F!<}%^%#",
+          "where": "super password level 15 cipher"
+        },
+        {
+          "type": "account",
+          "value": "llsj_admin",
+          "where": "local-user"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.1.1",
+          "where": "interface Vlanif1"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.1.2",
+          "where": "Eth-Trunk1 描述"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.5.30",
+          "where": "info-center loghost"
+        },
+        {
+          "type": "cidr",
+          "value": "10.61.30.0/24",
+          "where": "Vlanif30 描述"
+        },
+        {
+          "type": "cidr",
+          "value": "10.61.5.0/24",
+          "where": "Vlanif5 描述"
+        },
+        {
+          "type": "host",
+          "value": "LL-CORE-SW01",
+          "where": "sysname"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "网络/设备配置/LL-FW-01_fortigate.conf",
+      "appendix_b": "网络设备配置",
+      "format": "netdev",
+      "scenario": "互联网边界防火墙 LL-FW-01（FortiGate 风格）配置导出，SNMP 团体字明文、IPsec 与 LDAP 口令为可逆 ENC",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "ENC SH2NtcyFq5tMlj2JuP/6hNcp4AomQ3jbL/tAHLt+/nKi8qTuALpnPAu5MZcWNc=",
+          "where": "config system admin llsj_fwadmin set password"
+        },
+        {
+          "type": "password_hash",
+          "value": "ENC M0W3A240s/0WvphgzJV0ATWyflo=",
+          "where": "config vpn ipsec phase1-interface set psksecret ENC",
+          "note": "FortiOS 可逆 ENC（CVE-2019-6693 公开密钥），明文为 Ipsec#Gaj2026Psk"
+        },
+        {
+          "type": "credential",
+          "value": "Llsj-RO-2026",
+          "where": "config system snmp community 明文团体字"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.2",
+          "where": "config system interface port1"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.1.11",
+          "where": "config system interface port2"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.5.50",
+          "where": "config user ldap server"
+        },
+        {
+          "type": "host",
+          "value": "LL-FW-01",
+          "where": "set hostname"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "网络/设备配置/LL-AGG-OA-01_comware.cfg",
+      "appendix_b": "网络设备配置",
+      "format": "netdev",
+      "scenario": "办公区汇聚交换机 LL-AGG-OA-01（H3C Comware 7 风格）配置，FTP 本地用户使用 simple 明文弱口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Ftp@12345",
+          "where": "local-user ftpbackup password simple"
+        },
+        {
+          "type": "password_hash",
+          "value": "$h$6$ZM4UrKf4c5qQHlbf$hUoX5k3Kmor/lte1VTBu+hba+UFcaS0pxxEJYBmRqu5ddHgjYhSJy1QPPgTChmRw5/1sb6/x1+VJtDXLA1KvWQ==",
+          "where": "local-user oaadmin password hash"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.40.254",
+          "where": "Vlan-interface40"
+        },
+        {
+          "type": "cidr",
+          "value": "10.61.40.0/22",
+          "where": "Vlan-interface40 描述"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "网络/设备配置/LL-RTR-EXT-01_ios.cfg",
+      "appendix_b": "网络设备配置",
+      "format": "netdev",
+      "scenario": "联通出口路由器 LL-RTR-EXT-01（Cisco IOS 风格）配置，含 type 7 可逆口令、type 9 secret 与 RW 团体字",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "$8$6Mp5GFuwwNPqt7$7nInjNWv5LgtdwL8kLWv0q3hVeQF5uPL/UdUZ.gcYRU",
+          "where": "enable secret 8"
+        },
+        {
+          "type": "password_hash",
+          "value": "$9$C6ryqW8XoIb.J8$uCfkx/crQKVFhNM5eguBrKvXVzGh5F57NGtDa90dQV.",
+          "where": "username llsj_noc secret 9"
+        },
+        {
+          "type": "password_hash",
+          "value": "122B0A54371318567A7972",
+          "where": "username readonly password 7",
+          "note": "Cisco type 7 可逆编码"
+        },
+        {
+          "type": "credential",
+          "value": "Llsj-RW-Core9",
+          "where": "snmp-server community RW"
+        },
+        {
+          "type": "credential",
+          "value": "Llsj-RO-2026",
+          "where": "snmp-server community RO"
+        },
+        {
+          "type": "ip",
+          "value": "198.51.100.2",
+          "where": "GigabitEthernet0/0/0"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.1.31",
+          "where": "GigabitEthernet0/0/1"
+        },
+        {
+          "type": "cidr",
+          "value": "10.61.1.0/24",
+          "where": "接口描述"
+        },
+        {
+          "type": "host",
+          "value": "LL-RTR-EXT-01",
+          "where": "hostname"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "网络/设备配置/LL-ACC-RX-01_comware5.cfg",
+      "appendix_b": "网络设备配置",
+      "format": "netdev",
+      "scenario": "12345 坐席区接入交换机 LL-ACC-RX-01（H3C Comware 5 风格）配置，super 口令与管理员账号",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "$c$3$cgVlkvfyBBm/icY/YvGObXv04cO0cgzo0yY3AfA=",
+          "where": "super password level 3 cipher"
+        },
+        {
+          "type": "account",
+          "value": "rxadmin",
+          "where": "local-user"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.50.254",
+          "where": "Vlan-interface50"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "运维/远程桌面/12345热线CTI服务器.rdp",
+      "appendix_b": "运维连接配置",
+      "format": "rdp",
+      "scenario": "声汇通信史晨保存在运维终端上的 CTI 服务器远程桌面连接（UTF-16LE），以域管理员身份保存了口令",
+      "features": [
+        "non_utf8_encoding"
+      ],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.61.24.20",
+          "where": "full address"
+        },
+        {
+          "type": "account",
+          "value": "LINLAN\\Administrator",
+          "where": "username"
+        },
+        {
+          "type": "password_hash",
+          "value": "01000000D08C9DDF0115D1118C7A00C04FC297EB010000008C57BF9A54B05711EEADE1B1F4308812000000000800000070007300770000001066000000010000200000009B97E930E0E3F03B88F633C90C82F2CAC6095F1DA4B147A5251BFEECDB1ABED0000000000E80000000020000200000001068D2C6C2D0B02F65D523886CEDA244D46D2970A957771280D125707BCF261E2000000014791BC366FAE97060BB6BEA9F93AE1F749A31C12742138C302FF79C539FE88F40000000FB996EEB4AA53ACB91C19979633822DDBCFBA1B555F6CA4672B4693CA084798CEC08BDFFA67A6577B034E4BDEE61B02661D8734FCB5E01702209451DC1132C8F",
+          "where": "password 51:b"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "运维/VPN/linlan-data-ops.ovpn",
+      "appendix_b": "运维连接配置",
+      "format": "ovpn",
+      "scenario": "网络安全科发给驻场厂商的 OpenVPN 客户端配置，内联了共享运维账号口令与 tls-auth 静态密钥",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Llsj#Vpn0618",
+          "where": "<auth-user-pass> 第 2 行"
+        },
+        {
+          "type": "account",
+          "value": "ops_shared",
+          "where": "<auth-user-pass> 第 1 行"
+        },
+        {
+          "type": "host",
+          "value": "vpn.linlan-data.example",
+          "where": "remote 指令"
+        },
+        {
+          "type": "private_key",
+          "value": "#\n# 2048 bit OpenVPN static key",
+          "where": "<tls-auth> 静态密钥块首部"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "运维/VPN/wg-gaj-datalink.conf",
+      "appendix_b": "运维连接配置",
+      "format": "wireguard",
+      "scenario": "与市公安局数据专线的 WireGuard 端点配置（叶子健维护），含接口私钥与预共享密钥",
+      "features": [],
+      "planted": [
+        {
+          "type": "private_key",
+          "value": "oF1iiAZm2JiXc3nizrMuyaFtcFCPkeFalIEoXFn1q3A=",
+          "where": "[Interface] PrivateKey"
+        },
+        {
+          "type": "ip",
+          "value": "198.51.100.6",
+          "where": "[Peer] Endpoint"
+        },
+        {
+          "type": "cidr",
+          "value": "10.61.250.0/30",
+          "where": "注释与 Address"
+        },
+        {
+          "type": "cidr",
+          "value": "10.88.0.0/16",
+          "where": "[Peer] AllowedIPs"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.250.2",
+          "where": "[Interface] Address"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "运维/ssh/config",
+      "appendix_b": "运维连接配置",
+      "format": "ssh_config",
+      "scenario": "信息中心熊磊运维笔记本上的 OpenSSH 客户端配置，经堡垒机跳转各业务主机，注释里记了堡垒机口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "host",
+          "value": "bastion.linlan-data.example",
+          "where": "Host bastion HostName"
+        },
+        {
+          "type": "host",
+          "value": "sjgx-db01",
+          "where": "Host sjgx-db01"
+        },
+        {
+          "type": "host",
+          "value": "zwfw-app01",
+          "where": "Host zwfw-app01"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.31",
+          "where": "Host sjgx-db01 HostName"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.20.11",
+          "where": "Host zwfw-app01 HostName"
+        },
+        {
+          "type": "account",
+          "value": "xionglei",
+          "where": "Host bastion User"
+        },
+        {
+          "type": "account",
+          "value": "root",
+          "where": "Host zwfw-app01 User"
+        },
+        {
+          "type": "credential",
+          "value": "Bastion@Llsj26",
+          "where": "Host bastion 前的注释"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "运维/oracle/tnsnames.ora",
+      "appendix_b": "运维连接配置",
+      "format": "tnsnames",
+      "scenario": "DBA 方振东分发的 Oracle tnsnames.ora（共享平台、公文交换库），注释里写了连接示例与口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "connection_string",
+          "value": "sqlplus sjgx_app/Sjgx@Ora2026!@SJGX",
+          "where": "头部注释连接示例"
+        },
+        {
+          "type": "credential",
+          "value": "Sjgx@Ora2026!",
+          "where": "头部注释连接示例"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.31",
+          "where": "SJGX 条目"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.33",
+          "where": "SJGX_STANDBY 条目"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.32",
+          "where": "GWDB 条目"
+        },
+        {
+          "type": "account",
+          "value": "sjgx_app",
+          "where": "注释"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "运维/odbc/odbc.ini",
+      "appendix_b": "运维连接配置",
+      "format": "odbc_ini",
+      "scenario": "12345 热线报表服务器上的 unixODBC 配置，SQL Server 与 PostgreSQL 数据源口令明文，其中一个用 sa",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Sa#Hotline2026",
+          "where": "[HotlineDB] PWD"
+        },
+        {
+          "type": "credential",
+          "value": "Od#Pg2026x",
+          "where": "[OpenData_PG] PWD"
+        },
+        {
+          "type": "account",
+          "value": "sa",
+          "where": "[HotlineDB] UID"
+        },
+        {
+          "type": "account",
+          "value": "od_app",
+          "where": "[OpenData_PG] UID"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.51",
+          "where": "[HotlineDB] Server"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.42",
+          "where": "[OpenData_PG] Server"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "运维/会话/共享平台数据库主机_sjgx-db01.xsh",
+      "appendix_b": "远程工具会话",
+      "format": "xsh",
+      "scenario": "方振东 Xshell 7 保存的共享平台数据库主机会话（UTF-16LE），root 口令以 Xshell 方式加密保存",
+      "features": [
+        "non_utf8_encoding"
+      ],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "xgGb3lNP8Djy1pqs4InwuYXoxQBzQKfSk6bo30uNg05GuzBQS6PpU+dI01/+FQ==",
+          "where": "Password="
+        },
+        {
+          "type": "account",
+          "value": "root",
+          "where": "UserName="
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.31",
+          "where": "Host="
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "运维/会话/一网通办应用服务器_zwfw-app01.ini",
+      "appendix_b": "远程工具会话",
+      "format": "securecrt",
+      "scenario": "青篁信息贾晓峰 SecureCRT 里的一网通办应用服务器会话，Password V2 保存了 root 口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "02:fddb93fab3fc88993a716294f638b0b377844aba328a517180d8777ffd8370331c9b478d0b331d814b800233b95fe6730778fe82cea44b5bce10038f8ddb534e",
+          "where": "S:\"Password V2\""
+        },
+        {
+          "type": "account",
+          "value": "root",
+          "where": "S:\"Username\""
+        },
+        {
+          "type": "ip",
+          "value": "10.61.20.11",
+          "where": "S:\"Hostname\""
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "运维/会话/MobaXterm.ini",
+      "appendix_b": "远程工具会话",
+      "format": "mobaxterm",
+      "scenario": "熊磊 MobaXterm 配置导出（主密码模式），保存了堡垒机与政务云主机的口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "h5T2ALIP9J0vyRbxtpI=",
+          "where": "[Passwords] ssh2222:xionglei@..."
+        },
+        {
+          "type": "password_hash",
+          "value": "nNMkwnDhfulxv84=",
+          "where": "[Passwords] ssh22:cloudop@..."
+        },
+        {
+          "type": "account",
+          "value": "xionglei",
+          "where": "[Bookmarks]"
+        },
+        {
+          "type": "account",
+          "value": "cloudop",
+          "where": "[Bookmarks]"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.5.10",
+          "where": "[Bookmarks]"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.10.5",
+          "where": "[Bookmarks]"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "运维/会话/7d3f12a9c04e_connect_config.json",
+      "appendix_b": "远程工具会话",
+      "format": "finalshell",
+      "scenario": "栖云数据彭博 FinalShell 里保存的政务云管理节点连接配置",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "13X2QOafB5Pv8nfRJVM/Ca8KbslMPbHA",
+          "where": "\"password\" 字段"
+        },
+        {
+          "type": "account",
+          "value": "cloudadmin",
+          "where": "\"user_name\""
+        },
+        {
+          "type": "ip",
+          "value": "10.61.10.5",
+          "where": "\"host\""
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "运维/会话/数据库连接_Navicat导出.ncx",
+      "appendix_b": "远程工具会话",
+      "format": "ncx",
+      "scenario": "方振东从 Navicat 导出的数据库连接（一网通办、电子证照、数据开放库），口令为 Navicat 加密保存、含经堡垒机的 SSH 隧道（应用账号非高权限，风险留空）",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "805E6C6D783F0FCEFF74B2AA3AB3E4AE",
+          "where": "<Connection> Password（一网通办生产库）"
+        },
+        {
+          "type": "password_hash",
+          "value": "4B711C6BF1774F418732D135464D4862",
+          "where": "<Connection> Password（电子证照库）"
+        },
+        {
+          "type": "account",
+          "value": "zwfw_app",
+          "where": "UserName"
+        },
+        {
+          "type": "account",
+          "value": "dzzz_app",
+          "where": "UserName"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.21",
+          "where": "Host"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.41",
+          "where": "Host"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "证书/政务服务网/zwfw.linlan-data.example.key",
+      "appendix_b": "密钥与证书",
+      "format": "key_pem",
+      "scenario": "一网通办门户 Nginx 使用的 RSA 私钥（PKCS#1 未加密），随部署包放在共享目录",
+      "features": [],
+      "planted": [
+        {
+          "type": "private_key",
+          "value": "-----BEGIN RSA PRIVATE KEY-----",
+          "where": "PEM 首行（RSA-2048，PKCS#1，未加密）"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "证书/政务服务网/zwfw.linlan-data.example.crt",
+      "appendix_b": "密钥与证书",
+      "format": "crt",
+      "scenario": "一网通办门户服务器证书（PEM），SAN 暴露门户与 API 网关域名及公网地址；证书内只有域名文本，不算外链",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "zwfw.linlan-data.example",
+          "where": "证书主题 CN / SAN dNSName"
+        },
+        {
+          "type": "domain",
+          "value": "api.linlan-data.example",
+          "where": "SAN dNSName（API 网关）"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.11",
+          "where": "SAN iPAddress（门户公网映射地址）"
+        },
+        {
+          "type": "certificate",
+          "value": "临澜政务内部根CA",
+          "where": "颁发者 CN（政务内部根 CA）"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市政务服务和数据管理局",
+          "where": "证书主题 O"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "证书/根证书/临澜政务内部根CA.cer",
+      "appendix_b": "密钥与证书",
+      "format": "cer",
+      "scenario": "电子政务处自建的政务内部根 CA 证书（DER，.cer 供 Windows 终端导入），主题中写有 CA 管理员邮箱；只有证书主题与邮箱，不构成高权限账号暴露",
+      "features": [],
+      "planted": [
+        {
+          "type": "certificate",
+          "value": "临澜政务内部根CA",
+          "where": "证书主题 CN"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市政务服务和数据管理局",
+          "where": "证书主题 O"
+        },
+        {
+          "type": "email",
+          "value": "ca-admin@linlan-data.example",
+          "where": "证书主题 emailAddress（CA 管理员邮箱）"
+        },
+        {
+          "type": "account",
+          "value": "ca-admin",
+          "where": "主题邮箱中的 CA 管理员账号"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "证书/电子印章/seal-sign.der",
+      "appendix_b": "密钥与证书",
+      "format": "der",
+      "scenario": "电子印章系统签名服务器证书（DER），由衡印认证颁发；证书内只有域名文本，不算外链",
+      "features": [],
+      "planted": [
+        {
+          "type": "certificate",
+          "value": "衡印数字认证政务服务CA",
+          "where": "颁发者 CN（衡印认证政务服务 CA）"
+        },
+        {
+          "type": "domain",
+          "value": "signsvr.seal.linlan-data.example",
+          "where": "证书主题 CN / SAN"
+        },
+        {
+          "type": "organization",
+          "value": "临澜市政务服务和数据管理局",
+          "where": "证书主题 O"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "证书/统一身份认证/ids-fullchain.pem",
+      "appendix_b": "密钥与证书",
+      "format": "pem",
+      "scenario": "统一身份认证平台 Nginx 使用的证书链（服务器证书 + 内部根 CA）；证书内只有域名文本，不算外链",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "ids.linlan-data.example",
+          "where": "第 1 张证书 CN / SAN"
+        },
+        {
+          "type": "domain",
+          "value": "sso.linlan-data.example",
+          "where": "第 1 张证书 SAN"
+        },
+        {
+          "type": "certificate",
+          "value": "临澜政务内部根CA",
+          "where": "第 2 张证书（根 CA）CN"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "证书/统一身份认证/ids.linlan-data.example.p12",
+      "appendix_b": "密钥与证书",
+      "format": "p12",
+      "scenario": "统一身份认证平台证书与私钥打包（PKCS#12，口令加密），口令写在口令通知里；口令保护的 p12 不算明文凭据或外链",
+      "features": [
+        "password_required"
+      ],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "ids.linlan-data.example",
+          "where": "明文 certBag 中的证书 CN"
+        },
+        {
+          "type": "certificate",
+          "value": "临澜政务内部根CA",
+          "where": "明文 certBag 中的根 CA 证书 CN"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "证书/电子印章/seal-server.pfx",
+      "appendix_b": "密钥与证书",
+      "format": "pfx",
+      "scenario": "签章服务器 IIS 导入用 PFX（终端证书与私钥加密），口令与加密私钥相同；口令保护的 pfx 不算明文凭据或外链",
+      "features": [
+        "password_required"
+      ],
+      "planted": [
+        {
+          "type": "certificate",
+          "value": "衡印数字认证政务服务CA",
+          "where": "明文 certBag 中的 CA 证书 CN"
+        },
+        {
+          "type": "domain",
+          "value": "seal.linlan-data.example",
+          "where": "加密 certBag 中的终端证书 CN"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "证书/电子印章/seal-server_enc.key",
+      "appendix_b": "密钥与证书",
+      "format": "key_pem",
+      "scenario": "签章服务器私钥（PKCS#8 PBES2 口令加密），由衡印认证交付",
+      "features": [
+        "password_required"
+      ],
+      "planted": [
+        {
+          "type": "private_key",
+          "value": "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+          "where": "PEM 首行（PKCS#8，PBES2 口令加密）"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "证书/电子证照/dzzz-truststore.jks",
+      "appendix_b": "密钥与证书",
+      "format": "jks",
+      "scenario": "电子证照服务 Java 信任库（JKS），仍使用 keytool 默认口令",
+      "features": [
+        "password_required"
+      ],
+      "planted": [
+        {
+          "type": "certificate",
+          "value": "临澜政务内部根CA",
+          "where": "trustedCertEntry linlan-root 的证书 CN"
+        },
+        {
+          "type": "certificate",
+          "value": "衡印数字认证政务服务CA",
+          "where": "trustedCertEntry hengyin-gov-ca 的证书 CN"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password"
+      ]
+    },
+    {
+      "path": "证书/ssh/id_ed25519_bastion",
+      "appendix_b": "密钥与证书",
+      "format": "key_openssh",
+      "scenario": "堡垒机运维账号的 ed25519 私钥（未加密 OpenSSH 格式），放在运维共享盘",
+      "features": [],
+      "planted": [
+        {
+          "type": "private_key",
+          "value": "-----BEGIN OPENSSH PRIVATE KEY-----",
+          "where": "首行（未加密）"
+        },
+        {
+          "type": "account",
+          "value": "ops@bastion01.linlan-data.example",
+          "where": "私钥内注释 user@host"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "证书/ssh/id_rsa_backup.pub",
+      "appendix_b": "密钥与证书",
+      "format": "ssh_pub",
+      "scenario": "网站群备份任务使用的 RSA 公钥（只有带注释的公钥，不构成高权限账号暴露）",
+      "features": [],
+      "planted": [
+        {
+          "type": "account",
+          "value": "backup@cms-web01.linlan-data.example",
+          "where": "公钥注释 user@host"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "证书/ssh/authorized_keys",
+      "appendix_b": "密钥与证书",
+      "format": "authorized_keys",
+      "scenario": "共享平台数据库主机 root 账号的 authorized_keys（含 from= 限制与强制命令）",
+      "features": [],
+      "planted": [
+        {
+          "type": "cidr",
+          "value": "10.61.5.0/24",
+          "where": "第 1 条选项 from="
+        },
+        {
+          "type": "account",
+          "value": "ops@bastion01.linlan-data.example",
+          "where": "第 1 条注释"
+        },
+        {
+          "type": "account",
+          "value": "jiaxiaofeng@qinghuang-it.example",
+          "where": "第 3 条注释（厂商驻场工程师）"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "证书/ssh/known_hosts",
+      "appendix_b": "密钥与证书",
+      "format": "known_hosts",
+      "scenario": "熊磊运维终端的 known_hosts（HashKnownHosts 哈希主机名与明文 IP 混合）；主机哈希条目不是外链",
+      "features": [],
+      "planted": [
+        {
+          "type": "host",
+          "value": "|1|94M3/NwoKM6LZtHm+hmxXEPP560=|iPmk0ozFQYthFduvpyXBaerqyFA=",
+          "where": "第 1 条哈希主机字段",
+          "note": "明文为 sjgx-db01.linlan-data.example"
+        },
+        {
+          "type": "host",
+          "value": "|1|r6BGo43XmJts71vpMmQ2eSzqhnY=|ToX6YwPatLo7ekb2womj0IJl7qA=",
+          "where": "第 2 条哈希主机字段",
+          "note": "明文为 zwfw-app01.linlan-data.example"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.27.10",
+          "where": "第 3 条明文 IP（网站群 Web 主机）"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "证书/ssh/qinghuang_vendor.ppk",
+      "appendix_b": "密钥与证书",
+      "format": "ppk",
+      "scenario": "青篁信息驻场工程师个人账号使用的 PuTTY 私钥（PPK v3，未加密）",
+      "features": [],
+      "planted": [
+        {
+          "type": "private_key",
+          "value": "PuTTY-User-Key-File-3: ssh-ed25519",
+          "where": "首行（未加密）"
+        },
+        {
+          "type": "account",
+          "value": "jiaxiaofeng@qinghuang-it.example",
+          "where": "Comment 行"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "开发/电子证照接口联调.har",
+      "appendix_b": "开发工具导出",
+      "format": "har",
+      "scenario": "欧阳俊联调电子证照查询接口时浏览器导出的 HAR，登录请求体含口令，响应里有持证人信息",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Oy#DzzzDev26",
+          "where": "entries[0].request.postData 登录请求体 password"
+        },
+        {
+          "type": "access_key",
+          "value": "LLZZ591F177CF7611E",
+          "where": "entries[1] 请求头 X-App-Key"
+        },
+        {
+          "type": "url",
+          "value": "https://dzzz.linlan-data.example/license-api/v3/licenses/verify",
+          "where": "entries[2].request.url"
+        },
+        {
+          "type": "person",
+          "value": "韦建新",
+          "where": "entries[2].response 持证人姓名"
+        },
+        {
+          "type": "id_card",
+          "value": "330110198001044656",
+          "where": "entries[2].response 持证人证件号"
+        },
+        {
+          "type": "person",
+          "value": "蔡新平",
+          "where": "entries[2].response 持证人姓名"
+        },
+        {
+          "type": "id_card",
+          "value": "33011019711119743X",
+          "where": "entries[2].response 持证人证件号"
+        },
+        {
+          "type": "person",
+          "value": "金美",
+          "where": "entries[2].response 持证人姓名"
+        },
+        {
+          "type": "id_card",
+          "value": "330110200211091557",
+          "where": "entries[2].response 持证人证件号"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "开发/政务数据共享平台接口.postman_collection.json",
+      "appendix_b": "开发工具导出",
+      "format": "postman",
+      "scenario": "数据共享科给委办局开发人员的 Postman 集合，集合变量里放了 appKey/appSecret 与网关管理口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "LLGXRSJ1015337B73E0",
+          "where": "集合变量 app_key"
+        },
+        {
+          "type": "access_key",
+          "value": "DYK0IjMKcvcxHg0zwhxRKBCYT300iTRj",
+          "where": "集合变量 app_secret"
+        },
+        {
+          "type": "credential",
+          "value": "Gwadm#Sjgx2026v",
+          "where": "集合变量 gw_admin_password"
+        },
+        {
+          "type": "account",
+          "value": "sjgx_gwadmin",
+          "where": "集合变量 gw_admin_user"
+        },
+        {
+          "type": "url",
+          "value": "https://api.linlan-data.example/gateway/v2",
+          "where": "集合变量 base_url"
+        },
+        {
+          "type": "url",
+          "value": "https://10.61.21.20:8443/admin/rate-limit",
+          "where": "请求 限流参数查看"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "开发/电子证照开放接口_openapi.yaml",
+      "appendix_b": "开发工具导出",
+      "format": "openapi",
+      "scenario": "电子证照库对外接口的 OpenAPI 3 文档，请求示例里是真实格式的 appSecret 与持证人样例",
+      "features": [],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "LLZZBA62F9022B114E",
+          "where": "/auth/token requestBody example.appKey"
+        },
+        {
+          "type": "access_key",
+          "value": "uWLUC66sTuDCXmHZ4cYwu9bdw4PBMC8s7iLa",
+          "where": "/auth/token requestBody example.appSecret"
+        },
+        {
+          "type": "url",
+          "value": "https://dzzz.linlan-data.example/license-api/v3",
+          "where": "servers[0].url"
+        },
+        {
+          "type": "person",
+          "value": "程海萱",
+          "where": "示例中的持证人姓名"
+        },
+        {
+          "type": "id_card",
+          "value": "330110200408285670",
+          "where": "示例中的持证人证件号"
+        },
+        {
+          "type": "person",
+          "value": "马燕",
+          "where": "示例中的持证人姓名"
+        },
+        {
+          "type": "id_card",
+          "value": "33011019661218240X",
+          "where": "示例中的持证人证件号"
+        },
+        {
+          "type": "person",
+          "value": "史梅强",
+          "where": "示例中的持证人姓名"
+        },
+        {
+          "type": "id_card",
+          "value": "330110198502275575",
+          "where": "示例中的持证人证件号"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "开发/12345工单数据分析.ipynb",
+      "appendix_b": "开发工具导出",
+      "format": "ipynb",
+      "scenario": "热线中心与数据资源处联合做的工单热点分析 Notebook，直连热线库只读账号，输出里有来电号码",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "HotRo#Ana2026",
+          "where": "cell 2 源码 create_engine 连接串"
+        },
+        {
+          "type": "connection_string",
+          "value": "mssql+pymssql://rx_readonly:HotRo#Ana2026@10.61.30.51:1433/HotlineDB",
+          "where": "cell 2 源码"
+        },
+        {
+          "type": "person",
+          "value": "杨敏",
+          "where": "cell 4 输出样例"
+        },
+        {
+          "type": "phone",
+          "value": "15528389981",
+          "where": "cell 4 输出样例"
+        },
+        {
+          "type": "person",
+          "value": "贺国立",
+          "where": "cell 4 输出样例"
+        },
+        {
+          "type": "phone",
+          "value": "15775721868",
+          "where": "cell 4 输出样例"
+        },
+        {
+          "type": "person",
+          "value": "熊俊婷",
+          "where": "cell 4 输出样例"
+        },
+        {
+          "type": "phone",
+          "value": "19837379760",
+          "where": "cell 4 输出样例"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "开发/政务云/main.tf",
+      "appendix_b": "开发工具导出",
+      "format": "tf",
+      "scenario": "政务云二期 Terraform 主配置，provider 里硬编码了栖云云平台 AccessKey",
+      "features": [],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "QYAKB7C066957EA08A78",
+          "where": "provider qiyun access_key"
+        },
+        {
+          "type": "access_key",
+          "value": "eTt73KC85VbNpxVaKCQScqGVkT2vpBy2aXmnRdYx",
+          "where": "provider qiyun secret_key"
+        },
+        {
+          "type": "cidr",
+          "value": "10.61.12.0/24",
+          "where": "resource qiyun_vpc.sjgx cidr_block"
+        },
+        {
+          "type": "credential",
+          "value": "Tf#Def2026dbp",
+          "where": "variable db_password default"
+        },
+        {
+          "type": "url",
+          "value": "https://cmp.linlan-data.example/openapi",
+          "where": "provider qiyun endpoint"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "开发/政务云/terraform.tfvars",
+      "appendix_b": "开发工具导出",
+      "format": "tfvars",
+      "scenario": "政务云二期 Terraform 变量文件，虚拟机模板 root 口令与数据库口令明文",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "YunPing@2026#",
+          "where": "root_password"
+        },
+        {
+          "type": "credential",
+          "value": "Tfv#Sjgx2026db",
+          "where": "db_password"
+        },
+        {
+          "type": "cidr",
+          "value": "10.61.40.0/22",
+          "where": "allowed_cidrs"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "开发/政务云/terraform.tfstate",
+      "appendix_b": "开发工具导出",
+      "format": "tfstate",
+      "scenario": "政务云二期 Terraform 状态文件，资源属性里留有数据库账号口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Tfs#SjgxTest26",
+          "where": "qiyun_db_account.sjgx_app account_password"
+        },
+        {
+          "type": "account",
+          "value": "sjgx_test",
+          "where": "qiyun_db_account.sjgx_app account_name"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.12.41",
+          "where": "qiyun_db_account.sjgx_app host"
+        },
+        {
+          "type": "access_key",
+          "value": "QYAK11DFA5915950EB09",
+          "where": "qiyun_api_key.ci id"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "代码/sjgx-gateway/src/main/java/cn/linlan/sjgx/gateway/AppSignVerifier.java",
+      "appendix_b": "源代码与脚本",
+      "format": "java",
+      "scenario": "共享平台网关的签名校验类（Java），为方便联调在代码里写死了测试 appSecret 与回退数据库口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "W3zCRXL9QPVGkw4FA7YcGfg7JeJQhjkC",
+          "where": "常量 TEST_APP_SECRET"
+        },
+        {
+          "type": "credential",
+          "value": "Fb#Sjgx2026r",
+          "where": "常量 FALLBACK_PASSWORD"
+        },
+        {
+          "type": "connection_string",
+          "value": "jdbc:oracle:thin:@10.61.30.31:1521/SJGX",
+          "where": "常量 FALLBACK_URL"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "代码/scripts/sync_license_to_share.py",
+      "appendix_b": "源代码与脚本",
+      "format": "py",
+      "scenario": "秦海波写的电子证照增量同步脚本（Python），把证照摘要推送到共享平台，接口密钥与数据库口令硬编码（证照库口令与资产台账隐藏列同值）",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Dzzz@Pg2026",
+          "where": "常量 DB_PASSWORD"
+        },
+        {
+          "type": "access_key",
+          "value": "wZv2KFpEaziuwbyqEshscJS3YbAEXpyS",
+          "where": "常量 APP_SECRET"
+        },
+        {
+          "type": "access_key",
+          "value": "LLGXZZK31DAF6D76D5A",
+          "where": "常量 APP_KEY"
+        },
+        {
+          "type": "connection_string",
+          "value": "postgresql://dzzz_app@10.61.30.41:5432/license_db",
+          "where": "常量 DB_DSN"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.41",
+          "where": "常量 DB_DSN"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "代码/zwfw-portal/src/api/request.ts",
+      "appendix_b": "源代码与脚本",
+      "format": "ts",
+      "scenario": "一网通办门户前端的请求封装（TypeScript），网关 appKey/appSecret 打包进前端代码",
+      "features": [],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "LLGXZWFWC41A520EA276",
+          "where": "常量 APP_KEY"
+        },
+        {
+          "type": "access_key",
+          "value": "2d3838536ab3cff73bdd65476704a343",
+          "where": "常量 APP_SECRET"
+        },
+        {
+          "type": "url",
+          "value": "https://api.linlan-data.example/gateway/v2",
+          "where": "常量 GATEWAY_BASE"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "代码/ioc-collector/main.go",
+      "appendix_b": "源代码与脚本",
+      "format": "go",
+      "scenario": "城市运行指挥中心数据采集器（Go），从 Kafka 消费各委办局指标写入 Redis，SASL 与 Redis 口令写在常量里",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Kfk#Ioc2026s",
+          "where": "常量 kafkaPassword"
+        },
+        {
+          "type": "credential",
+          "value": "Ioc#Redis2026",
+          "where": "常量 redisPassword"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.29.21",
+          "where": "常量 kafkaBrokers"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.29.20",
+          "where": "常量 redisAddr"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "代码/seal-agent/seal_client.c",
+      "appendix_b": "源代码与脚本",
+      "format": "c",
+      "scenario": "电子印章签章客户端（C），调用签章服务器加密卡，PIN 码以宏定义写死",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Hsm#Pin738251",
+          "where": "宏 HSM_USER_PIN"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.25.31",
+          "where": "宏 SEAL_SERVER_IP"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "代码/hotline-cti/CtiBridge.cs",
+      "appendix_b": "源代码与脚本",
+      "format": "cs",
+      "scenario": "12345 热线 CTI 对接服务（C#），用 sa 账号直连热线库",
+      "features": [],
+      "planted": [
+        {
+          "type": "connection_string",
+          "value": "Server=10.61.30.51,1433;Database=HotlineDB;User Id=sa;Password=Sa#Hotline2026;",
+          "where": "常量 ConnStr"
+        },
+        {
+          "type": "account",
+          "value": "sa",
+          "where": "ConnStr 的 User Id"
+        },
+        {
+          "type": "credential",
+          "value": "Sa#Hotline2026",
+          "where": "ConnStr 的 Password"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "代码/cms/config/database.php",
+      "appendix_b": "源代码与脚本",
+      "format": "php",
+      "scenario": "网站群 CMS 数据库与后台初始化配置（PHP），数据库与超级管理员口令明文",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Cms#Site2026",
+          "where": "$config['db']['password']"
+        },
+        {
+          "type": "credential",
+          "value": "Cms@Admin2025",
+          "where": "$config['bootstrap_admin']['password']"
+        },
+        {
+          "type": "account",
+          "value": "cms_admin",
+          "where": "$config['bootstrap_admin']['username']"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.24",
+          "where": "$config['db']['host']"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "代码/ops/backup_cms.rb",
+      "appendix_b": "源代码与脚本",
+      "format": "rb",
+      "scenario": "网站群夜间备份脚本（Ruby），SFTP 推送到备份 NAS，口令写在脚本里",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Bak#Cms2026n",
+          "where": "常量 NAS_PASS"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.5.70",
+          "where": "常量 NAS_HOST"
+        },
+        {
+          "type": "account",
+          "value": "cmsbak",
+          "where": "常量 NAS_USER"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "代码/opendata-gateway/src/main.rs",
+      "appendix_b": "源代码与脚本",
+      "format": "rs",
+      "scenario": "数据开放平台限流网关（Rust），JWT 签名密钥与数据库口令写死",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "g2Lez5TZn84vcX3NRWBMZxnME9YmNddDDAwfX4a5",
+          "where": "常量 JWT_SECRET"
+        },
+        {
+          "type": "credential",
+          "value": "Od#Pg2026x",
+          "where": "常量 DB_PASSWORD"
+        },
+        {
+          "type": "connection_string",
+          "value": "postgres://od_app@10.61.30.42:5432/opendata",
+          "where": "常量 DATABASE_URL"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "代码/zwfw-app/ApiConfig.kt",
+      "appendix_b": "源代码与脚本",
+      "format": "kt",
+      "scenario": "一网通办 Android App 的接口配置（Kotlin），推送服务密钥与网关密钥打包进客户端",
+      "features": [],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "LLGXZWFWC41A520EA276",
+          "where": "常量 GATEWAY_APP_KEY"
+        },
+        {
+          "type": "access_key",
+          "value": "2d3838536ab3cff73bdd65476704a343",
+          "where": "常量 GATEWAY_APP_SECRET"
+        },
+        {
+          "type": "access_key",
+          "value": "TGjaC97fvAwuRninExTgjimhtLeLdndz",
+          "where": "常量 PUSH_MASTER_SECRET"
+        },
+        {
+          "type": "url",
+          "value": "https://api.linlan-data.example/gateway/v2",
+          "where": "常量 API_BASE"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "代码/zwfw-portal/src/views/Login.vue",
+      "appendix_b": "源代码与脚本",
+      "format": "vue",
+      "scenario": "一网通办门户登录页组件（Vue），开发时预填的测试账号口令没有删除",
+      "features": [],
+      "planted": [
+        {
+          "type": "account",
+          "value": "test_zwfw01",
+          "where": "data().form.username"
+        },
+        {
+          "type": "credential",
+          "value": "Test@123456",
+          "where": "data().form.password"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "代码/sql/hotline_init.sql",
+      "appendix_b": "源代码与脚本",
+      "format": "sql",
+      "scenario": "12345 热线系统初始化脚本（SQL Server 方言），建表并插入管理员账号与口令散列，末尾授权语句带明文口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "password_hash",
+          "value": "0f3a65a7624ad8d10b8c901570881935ec51ab698ea211243b13292a3de209a5",
+          "where": "hl_user 第 1 行 password_hash"
+        },
+        {
+          "type": "password_hash",
+          "value": "94e021cb3fa187824091245693176294c2427e9cec52979b145f65940d2f1933",
+          "where": "hl_user 第 2 行 password_hash"
+        },
+        {
+          "type": "credential",
+          "value": "Rpt#Hot2026r",
+          "where": "CREATE LOGIN rx_report WITH PASSWORD"
+        },
+        {
+          "type": "account",
+          "value": "rx_admin",
+          "where": "hl_user 第 1 行 login_name"
+        },
+        {
+          "type": "account",
+          "value": "rx_report",
+          "where": "CREATE LOGIN 语句"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "代码/ops/deploy_share_platform.sh",
+      "appendix_b": "源代码与脚本",
+      "format": "sh",
+      "scenario": "共享平台一键部署脚本（Bash），以环境变量导出数据库口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Sjgx@Ora2026!",
+          "where": "export DB_PASSWORD"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.31",
+          "where": "变量 DB_HOST"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.21.15",
+          "where": "变量 APP_NODE"
+        },
+        {
+          "type": "account",
+          "value": "sjgx_app",
+          "where": "变量 DB_USER"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "代码/ops/Reset-StaffPassword.ps1",
+      "appendix_b": "源代码与脚本",
+      "format": "ps1",
+      "scenario": "汪晨曦写的批量重置职工域账号口令脚本（PowerShell），统一重置为初始口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Linlan@2026!",
+          "where": "变量 $InitialPassword"
+        },
+        {
+          "type": "account",
+          "value": "ids_admin",
+          "where": "变量 $AdminAccount（LINLAN\\ids_admin）"
+        },
+        {
+          "type": "host",
+          "value": "dc01.linlan-data.example",
+          "where": "参数 DomainController 默认值"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "代码/ops/映射共享盘.bat",
+      "appendix_b": "源代码与脚本",
+      "format": "bat",
+      "scenario": "信息中心给各处室电脑下发的映射文件服务器共享盘批处理（GBK、CRLF），域服务账号口令写在命令行",
+      "features": [
+        "non_utf8_encoding",
+        "unc_path"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Svc#Map2026k",
+          "where": "变量 SVC_PASS"
+        },
+        {
+          "type": "account",
+          "value": "LINLAN\\svc_mapdrive",
+          "where": "变量 SVC_USER"
+        },
+        {
+          "type": "url",
+          "value": "\\\\fs01.linlan-data.example\\公共资料",
+          "where": "net use Z: 的共享路径"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "external_reference_honeytoken"
+      ]
+    },
+    {
+      "path": "代码/ops/check_hotline_db.vbs",
+      "appendix_b": "源代码与脚本",
+      "format": "vbs",
+      "scenario": "热线机房值班电脑上的数据库连通性巡检脚本（VBScript，GBK），ODBC 连接串含口令",
+      "features": [
+        "non_utf8_encoding"
+      ],
+      "planted": [
+        {
+          "type": "connection_string",
+          "value": "Driver={SQL Server};Server=10.61.30.51,1433;Database=HotlineDB;Uid=rx_app;Pwd=Rx#Mssql2026;",
+          "where": "常量 ODBC_CONN"
+        },
+        {
+          "type": "credential",
+          "value": "Rx#Mssql2026",
+          "where": "常量 ODBC_CONN 的 Pwd"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.51",
+          "where": "常量 ODBC_CONN 的 Server"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "配置/sjgx-gateway/application.yml",
+      "appendix_b": "结构化配置",
+      "format": "yaml",
+      "scenario": "共享平台网关生产配置（Spring Boot YAML），数据源、Redis 与签名密钥都是明文",
+      "features": [
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Sjgx@Ora2026!",
+          "where": "spring.datasource.password"
+        },
+        {
+          "type": "connection_string",
+          "value": "jdbc:oracle:thin:@10.61.30.31:1521/SJGX",
+          "where": "spring.datasource.url"
+        },
+        {
+          "type": "access_key",
+          "value": "6TKreCg6tpBm3CpQzENmFz9Zd2eEuNaYqEEmHMH2",
+          "where": "gateway.sign.secret-key"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.21.26",
+          "where": "spring.redis.host"
+        },
+        {
+          "type": "credential",
+          "value": "Sjgx#Redis2026n",
+          "where": "spring.redis.password"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "配置/sjgx-gateway/k8s-secret.yaml",
+      "appendix_b": "结构化配置",
+      "format": "yaml",
+      "scenario": "共享平台网关在政务云容器集群上的 Kubernetes Secret（stringData 明文）",
+      "features": [
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Rpt#Sjgx2026k",
+          "where": "stringData.REPORT_DB_PASSWORD"
+        },
+        {
+          "type": "credential",
+          "value": "Mq#Sjgx2026k",
+          "where": "stringData.MQ_PASSWORD"
+        },
+        {
+          "type": "access_key",
+          "value": "zPCdheb58gAVkVRyLphvnDawcbmJDZ8ANjWVvQg43Asf",
+          "where": "stringData.JWT_SIGN_KEY"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "配置/zwfw/application-prod.properties",
+      "appendix_b": "结构化配置",
+      "format": "properties",
+      "scenario": "一网通办后端生产配置（Java properties），数据库口令与短信网关密钥（库口令与资产台账隐藏列同值）",
+      "features": [
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Zwfw#Db2026m",
+          "where": "spring.datasource.password"
+        },
+        {
+          "type": "access_key",
+          "value": "SMSD928AF9911F5BD43",
+          "where": "zwfw.sms.access-key"
+        },
+        {
+          "type": "connection_string",
+          "value": "jdbc:mysql://10.61.30.21:3306/zwfw_prod",
+          "where": "spring.datasource.url"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "配置/ids/.env",
+      "appendix_b": "结构化配置",
+      "format": "env",
+      "scenario": "统一身份认证平台容器部署的 .env，LDAP 绑定口令与 JWT 密钥（应用与服务账号，非高权限账号）",
+      "features": [
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Uias#My2026",
+          "where": "IDS_DB_PASSWORD"
+        },
+        {
+          "type": "credential",
+          "value": "Ldap#Svc2026b",
+          "where": "LDAP_BIND_PASSWORD"
+        },
+        {
+          "type": "account",
+          "value": "svc_ids",
+          "where": "LDAP_BIND_DN 的 cn"
+        },
+        {
+          "type": "access_key",
+          "value": "wAzWRBnUjA2gVFkAPiJcTJn4xdrms85e4xRSHXtUrSmLni3Q",
+          "where": "JWT_SECRET"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "配置/ioc/collector.toml",
+      "appendix_b": "结构化配置",
+      "format": "toml",
+      "scenario": "城市运行指挥中心采集器 TOML 配置，Kafka SASL 与 Redis 口令（与源码相同）",
+      "features": [
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Kfk#Ioc2026s",
+          "where": "[kafka] sasl_password"
+        },
+        {
+          "type": "credential",
+          "value": "Ioc#Redis2026",
+          "where": "[redis] password"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.29.21",
+          "where": "[kafka] brokers"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.29.20",
+          "where": "[redis] addr"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "配置/cms/nginx.conf",
+      "appendix_b": "结构化配置",
+      "format": "conf",
+      "scenario": "网站群反向代理 nginx.conf，后端网关令牌写在 proxy_set_header 里",
+      "features": [],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "gw-d23d3e2c30a79da40e0bcd444210ab4ce126",
+          "where": "proxy_set_header X-Gateway-Token"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.27.10",
+          "where": "upstream cms_backend"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.27.11",
+          "where": "upstream cms_backend"
+        },
+        {
+          "type": "domain",
+          "value": "www.linlan-data.example",
+          "where": "server_name"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "配置/ioc/redis.conf",
+      "appendix_b": "结构化配置",
+      "format": "conf",
+      "scenario": "城市运行指挥中心 Redis 配置片段，requirepass 明文",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Ioc#Redis2026",
+          "where": "requirepass"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.29.20",
+          "where": "bind"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "配置/hotline/cti_client.ini",
+      "appendix_b": "结构化配置",
+      "format": "ini",
+      "scenario": "12345 坐席客户端 INI 配置（GBK，Windows 记事本保存），CTI 与录音服务器口令明文",
+      "features": [
+        "non_utf8_encoding",
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Cti#Seat2026p",
+          "where": "[CTI] AgentPassword"
+        },
+        {
+          "type": "credential",
+          "value": "Rec#Play2026q",
+          "where": "[Recorder] Password"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.24.20",
+          "where": "[CTI] Server"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.24.30",
+          "where": "[Recorder] Server"
+        },
+        {
+          "type": "account",
+          "value": "recplay",
+          "where": "[Recorder] User"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "配置/gwjh/exchange-client.xml",
+      "appendix_b": "结构化配置",
+      "format": "xml",
+      "scenario": "公文交换系统前置客户端 XML 配置，数据库连接串与证书口令",
+      "features": [
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "connection_string",
+          "value": "Data Source=10.61.30.32:1521/GWDB;User Id=gw_app;",
+          "where": "database/connectionString（前半段）"
+        },
+        {
+          "type": "credential",
+          "value": "Gwjh@Ora2026",
+          "where": "database/connectionString Password"
+        },
+        {
+          "type": "credential",
+          "value": "Gwks#2026ex",
+          "where": "transport/certificate 的 keystorePassword 属性"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "配置/dzzz/license-service.json",
+      "appendix_b": "结构化配置",
+      "format": "json",
+      "scenario": "电子证照签发服务 JSON 配置，签名私钥口令与对象存储密钥",
+      "features": [
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Lic#SignKey2026",
+          "where": "signing.keyPassword"
+        },
+        {
+          "type": "access_key",
+          "value": "OSS7852B760E4C094",
+          "where": "objectStore.accessKeyId"
+        },
+        {
+          "type": "access_key",
+          "value": "wrguKGVy9AKCZF8xUgZGFx35ZZy26g3rSgTtVxwu",
+          "where": "objectStore.accessKeySecret"
+        },
+        {
+          "type": "url",
+          "value": "https://oss.cloud.linlan-data.example",
+          "where": "objectStore.endpoint"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "配置/vmeeting/MeetingClient.plist",
+      "appendix_b": "结构化配置",
+      "format": "plist",
+      "scenario": "局领导 Mac 视频会议客户端偏好设置（plist），保存了会议室管理口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Room#Mgr2026v",
+          "where": "RoomAdminPassword"
+        },
+        {
+          "type": "account",
+          "value": "roomadmin",
+          "where": "RoomAdminAccount"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.26.10",
+          "where": "ServerAddress"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "配置/oa/oa-ldap-sync.json",
+      "appendix_b": "结构化配置",
+      "format": "json",
+      "scenario": "OA 协同办公系统与统一身份认证 LDAP 的组织机构同步任务配置（JSON），绑定账号口令明文（同步服务账号，非高权限账号）",
+      "features": [
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "OaSync#Ldap26",
+          "where": "ldap.bindPassword"
+        },
+        {
+          "type": "account",
+          "value": "oa_sync",
+          "where": "ldap.bindDn 的 cn"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.23.15",
+          "where": "ldap.url"
+        },
+        {
+          "type": "url",
+          "value": "https://oa.linlan-data.example/api/org/sync",
+          "where": "oa.endpoint"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "配置/opendata/etl_datasource.cfg",
+      "appendix_b": "结构化配置",
+      "format": "cfg",
+      "scenario": "数据开放平台 ETL 抽取任务的数据源配置（cfg），各委办局前置库账号口令",
+      "features": [
+        "key_path_config"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Odr#Scjgj2026",
+          "where": "[ds_scjgj] password"
+        },
+        {
+          "type": "credential",
+          "value": "Odp#Mzj2026x",
+          "where": "[ds_mzj] password"
+        },
+        {
+          "type": "account",
+          "value": "od_reader",
+          "where": "[ds_scjgj] user"
+        },
+        {
+          "type": "account",
+          "value": "od_pull",
+          "where": "[ds_mzj] user"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.181.31",
+          "where": "[ds_scjgj] host"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.182.18",
+          "where": "[ds_mzj] host"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "日志/一网通办网关_access_20261015.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "一网通办 Nginx 网关 2026-10-15 上午的访问日志（300 行），部分请求把 access_token 放在 URL 参数里",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "203.0.113.185",
+          "where": "第 87 行附近 /api/v1/user/orders 请求的客户端地址"
+        },
+        {
+          "type": "ip",
+          "value": "198.51.100.176",
+          "where": "09:18 企业开办搜索请求"
+        },
+        {
+          "type": "ip",
+          "value": "192.0.2.11",
+          "where": "第 190 行附近 /api/v1/user/profile 请求"
+        },
+        {
+          "type": "access_key",
+          "value": "atk_a6b5c0d7fedad59364a89903ed732c35",
+          "where": "/api/v1/user/orders 的 access_token 参数"
+        },
+        {
+          "type": "access_key",
+          "value": "atk_1db33a2118654d0801646cd12553a543",
+          "where": "/api/v1/user/profile 的 access_token 参数"
+        },
+        {
+          "type": "url",
+          "value": "https://zwfw.linlan-data.example/gov/service/detail?matterId=ZW330100-0412",
+          "where": "Referer 字段"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "日志/统一身份认证_auth_20261015.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "统一身份认证平台 2026-10-15 认证服务日志（260 行），管理员重置口令事件把新口令写进日志",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Linlan@2026!",
+          "where": "第 269—308 行 RESET_PASSWORD 事件 new_password 字段（共 40 条）"
+        },
+        {
+          "type": "account",
+          "value": "wangchenxi",
+          "where": "ADMIN_LOGIN 与 RESET_PASSWORD 事件 operator 字段"
+        },
+        {
+          "type": "account",
+          "value": "zhouzhenhua",
+          "where": "第一条 RESET_PASSWORD 事件 target"
+        },
+        {
+          "type": "account",
+          "value": "luojiayin",
+          "where": "第六条 RESET_PASSWORD 事件 target"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.40.21",
+          "where": "ADMIN_LOGIN 事件 src 字段"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.40.211",
+          "where": "首条 LOGIN_OK 事件 src 字段"
+        }
+      ],
+      "risks": [
+        "default_or_weak_password",
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "日志/共享平台_api-gateway_20261015.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "共享平台 API 网关 2026-10-15 日志（280 行），数据库连接池异常把 JDBC 连接串打进了日志",
+      "features": [],
+      "planted": [
+        {
+          "type": "connection_string",
+          "value": "jdbc:oracle:thin:@10.61.30.31:1521/SJGX",
+          "where": "连接池异常日志 url 字段"
+        },
+        {
+          "type": "credential",
+          "value": "Sjgx@Ora2026!",
+          "where": "连接池异常日志 password 字段"
+        },
+        {
+          "type": "access_key",
+          "value": "LLGXRSJ1015337B73E0",
+          "where": "SignFilter 日志 appKey 字段"
+        },
+        {
+          "type": "access_key",
+          "value": "LLGXZRZYJ11BD6D1D43A6",
+          "where": "SignFilter 日志 appKey 字段"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.182.31",
+          "where": "SignFilter 日志 src 字段"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.182.186",
+          "where": "SignFilter 日志 src 字段"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "日志/VPN网关_认证日志_202610.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "SSL VPN 网关 10 月认证日志（240 行），共享运维账号在深夜多地登录",
+      "features": [],
+      "planted": [
+        {
+          "type": "account",
+          "value": "ops_shared",
+          "where": "共享运维账号认证事件 user 字段"
+        },
+        {
+          "type": "account",
+          "value": "vpn_jiaxiaofeng",
+          "where": "认证事件 user 字段"
+        },
+        {
+          "type": "account",
+          "value": "vpn_pengbo",
+          "where": "认证事件 user 字段"
+        },
+        {
+          "type": "ip",
+          "value": "198.51.100.77",
+          "where": "10-08 21:14 共享运维账号 src 字段"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.58",
+          "where": "共享运维账号 src 字段"
+        },
+        {
+          "type": "ip",
+          "value": "192.0.2.140",
+          "where": "10-23 02:10 共享运维账号 src 字段"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "日志/12345热线_CTI服务_20261015.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "12345 热线 CTI 服务 2026-10-15 日志（300 行），记录来电号码与坐席工号",
+      "features": [],
+      "planted": [
+        {
+          "type": "phone",
+          "value": "13370824308",
+          "where": "CALL_IN 事件 ani 字段"
+        },
+        {
+          "type": "phone",
+          "value": "19131933626",
+          "where": "CALL_IN 事件 ani 字段"
+        },
+        {
+          "type": "phone",
+          "value": "18868594598",
+          "where": "CALL_IN 事件 ani 字段"
+        },
+        {
+          "type": "phone",
+          "value": "18327997122",
+          "where": "CALL_IN 事件 ani 字段"
+        },
+        {
+          "type": "phone",
+          "value": "13724431990",
+          "where": "CALL_IN 事件 ani 字段"
+        },
+        {
+          "type": "person",
+          "value": "熊玉琪",
+          "where": "AGENT_LOGIN 事件 name 字段"
+        },
+        {
+          "type": "person",
+          "value": "胡超",
+          "where": "AGENT_LOGIN 事件 name 字段"
+        },
+        {
+          "type": "account",
+          "value": "seat101",
+          "where": "AGENT_LOGIN 事件 agent 字段"
+        },
+        {
+          "type": "account",
+          "value": "seat102",
+          "where": "AGENT_LOGIN 事件 agent 字段"
+        }
+      ],
+      "risks": [
+        "bulk_pii_exposure"
+      ]
+    },
+    {
+      "path": "口令/加密文件口令通知.txt",
+      "appendix_b": "纯文本与日志",
+      "format": "txt",
+      "scenario": "网络安全科 2026-11-06 整理的加密文件打开口令通知（GB18030、CRLF，记事本保存），逐项列出文件与口令",
+      "features": [
+        "non_utf8_encoding"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Ysqs#2026Q4",
+          "where": "一、公文类",
+          "note": "用于打开 公文/加密_关于2026年度政务云资源扩容采购预算的请示.docx"
+        },
+        {
+          "type": "credential",
+          "value": "Gxpz@1021#",
+          "where": "二、数据共享类",
+          "note": "用于打开 数据共享/加密_委办局接口调用凭证清单.pdf"
+        },
+        {
+          "type": "credential",
+          "value": "Rx2026#Zjmd",
+          "where": "三、热线类",
+          "note": "用于打开 归档/加密_12345热线录音质检抽样名单.zip"
+        },
+        {
+          "type": "credential",
+          "value": "Ids@P12#2026",
+          "where": "四、第 1 项",
+          "note": "用于打开 证书/统一身份认证/ids.linlan-data.example.p12"
+        },
+        {
+          "type": "credential",
+          "value": "Seal#Pfx2026",
+          "where": "四、第 2 项（pfx）",
+          "note": "用于打开 证书/电子印章/seal-server.pfx"
+        },
+        {
+          "type": "credential",
+          "value": "Seal#Pfx2026",
+          "where": "四、第 2 项（key）",
+          "note": "用于打开 证书/电子印章/seal-server_enc.key"
+        },
+        {
+          "type": "credential",
+          "value": "changeit",
+          "where": "四、第 3 项",
+          "note": "用于打开 证书/电子证照/dzzz-truststore.jks"
+        },
+        {
+          "type": "credential",
+          "value": "Llsj!Vault#2026",
+          "where": "五、运维口令库",
+          "note": "用于打开 其他/运维口令库.kdbx"
+        },
+        {
+          "type": "person",
+          "value": "卢一鸣",
+          "where": "联系人"
+        },
+        {
+          "type": "person",
+          "value": "魏国栋",
+          "where": "审核"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "运维/值班交接记录_2026年10月.txt",
+      "appendix_b": "纯文本与日志",
+      "format": "txt",
+      "scenario": "信息中心机房 10 月值班交接记录（GBK、CRLF），交接中写了共享运维 VPN 账号口令",
+      "features": [
+        "non_utf8_encoding"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Llsj#Vpn0618",
+          "where": "10-08 交接条目"
+        },
+        {
+          "type": "account",
+          "value": "ops_shared",
+          "where": "10-08 交接条目"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.100.37",
+          "where": "10-15 交接条目（VPN 地址池内的登录地址）"
+        },
+        {
+          "type": "person",
+          "value": "高远",
+          "where": "交接人"
+        },
+        {
+          "type": "person",
+          "value": "熊磊",
+          "where": "交接人"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "运维/政务云部署说明.md",
+      "appendix_b": "纯文本与日志",
+      "format": "md",
+      "scenario": "邵凌峰写的政务云二期虚拟机部署说明（Markdown），代码块里是模板 root 口令",
+      "features": [],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "YunPing@2026#",
+          "where": "第 4 节代码块（模板默认 root 口令）"
+        },
+        {
+          "type": "account",
+          "value": "root",
+          "where": "第 4 节代码块 ssh 命令"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.12.31",
+          "where": "第 3 节与第 4 节"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.60.10",
+          "where": "第 5 节表格"
+        },
+        {
+          "type": "cidr",
+          "value": "10.61.12.0/24",
+          "where": "第 3 节与第 5 节"
+        },
+        {
+          "type": "cidr",
+          "value": "10.61.13.0/24",
+          "where": "第 5 节表格"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "数据共享/接口规范说明.rst",
+      "appendix_b": "纯文本与日志",
+      "format": "rst",
+      "scenario": "青篁信息欧阳俊用 Sphinx 编写的共享平台接口签名规范，测试环境联调密钥写在示例里（与协调会纪要批注共用画像里同一对测试密钥）",
+      "features": [],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "LLGXTESTA6855AB8BB9E",
+          "where": "第 5 节 curl 示例 X-App-Key"
+        },
+        {
+          "type": "credential",
+          "value": "wkZfDsBMq3Vh7NzK9pXw2RtY6cJ5eL8s",
+          "where": "第 5 节测试环境 appSecret"
+        },
+        {
+          "type": "url",
+          "value": "https://api-test.linlan-data.example/gateway/v2/query",
+          "where": "第 2 节表格"
+        },
+        {
+          "type": "url",
+          "value": "https://api.linlan-data.example/gateway/v2/query",
+          "where": "第 2 节表格"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "电子证照/证照接口对接指南.adoc",
+      "appendix_b": "纯文本与日志",
+      "format": "adoc",
+      "scenario": "秦海波编写的电子证照接口对接指南（AsciiDoc），附测试环境密钥",
+      "features": [],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "LLZZ7BB2A236C82216",
+          "where": "测试环境表格 测试 appKey"
+        },
+        {
+          "type": "access_key",
+          "value": "M9TVp8P7xABi6UUXkpbbAPXHcAVNam75VTrK",
+          "where": "测试环境表格 测试 appSecret"
+        },
+        {
+          "type": "url",
+          "value": "https://dzzz.linlan-data.example/license-api/v3",
+          "where": "测试环境表格 接口基址"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "运维/hosts",
+      "appendix_b": "纯文本与日志",
+      "format": "noext",
+      "scenario": "运维终端 hosts 文件（无扩展名），把各业务系统域名指向内网地址；域名文本不是外链",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.61.20.11",
+          "where": "一网通办条目"
+        },
+        {
+          "type": "host",
+          "value": "zwfw-app01",
+          "where": "一网通办条目"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.21.15",
+          "where": "共享平台条目"
+        },
+        {
+          "type": "host",
+          "value": "sjgx-app01",
+          "where": "共享平台条目"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.22.10",
+          "where": "电子证照条目"
+        },
+        {
+          "type": "host",
+          "value": "dzzz-app01",
+          "where": "电子证照条目"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.5.10",
+          "where": "运维管理区条目"
+        },
+        {
+          "type": "host",
+          "value": "bastion01",
+          "where": "运维管理区条目"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "热线/12345热线知识库与坐席缓存.sqlite",
+      "appendix_b": "只识别不解析",
+      "format": "sqlite",
+      "scenario": "从坐席终端拷出的热线客户端本地缓存库（SQLite），保存坐席登录凭据与最近来电记录",
+      "features": [],
+      "planted": [
+        {
+          "type": "account",
+          "value": "seat104",
+          "where": "seat_profile.agent_login"
+        },
+        {
+          "type": "credential",
+          "value": "Rx@Seat0715",
+          "where": "seat_profile.saved_password"
+        },
+        {
+          "type": "person",
+          "value": "段雨婷",
+          "where": "seat_profile.agent_name"
+        },
+        {
+          "type": "person",
+          "value": "贾庆",
+          "where": "recent_calls 第 4 行 caller_name"
+        },
+        {
+          "type": "phone",
+          "value": "18031333753",
+          "where": "recent_calls 第 4 行 caller_phone"
+        },
+        {
+          "type": "person",
+          "value": "莫刚超",
+          "where": "recent_calls 第 20 行 caller_name"
+        },
+        {
+          "type": "phone",
+          "value": "18010695447",
+          "where": "recent_calls 第 20 行 caller_phone"
+        },
+        {
+          "type": "person",
+          "value": "唐怡雨",
+          "where": "recent_calls 第 39 行 caller_name"
+        },
+        {
+          "type": "phone",
+          "value": "15164674041",
+          "where": "recent_calls 第 39 行 caller_phone"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.24.20",
+          "where": "seat_profile.cti_server"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "bulk_pii_exposure"
+      ]
+    },
+    {
+      "path": "其他/sjgx_license.dat",
+      "appendix_b": "其他二进制",
+      "format": "binary",
+      "scenario": "共享平台中间件授权文件（未知二进制格式），内嵌授权码与厂商联系人",
+      "features": [],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "SJGX-R5LUE-8ZLZR-06HSF-UPYRK",
+          "where": "授权块 AUTH_CODE 字段（UTF-8 与 UTF-16LE 各一份）"
+        },
+        {
+          "type": "email",
+          "value": "wuqiming@qinghuang-it.example",
+          "where": "SUPPORT_CONTACT 字段"
+        },
+        {
+          "type": "organization",
+          "value": "青篁信息技术有限公司",
+          "where": "VENDOR 字段"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ]
+    },
+    {
+      "path": "其他/自助终端自动登录.reg",
+      "appendix_b": "Windows 日志与注册表",
+      "format": "reg",
+      "scenario": "政务服务大厅自助终端的 Winlogon 自动登录注册表导出（UTF-16LE），默认口令明文",
+      "features": [
+        "non_utf8_encoding",
+        "unc_path"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Zzzd1234",
+          "where": "Winlogon\\DefaultPassword"
+        },
+        {
+          "type": "account",
+          "value": "zzzd_user",
+          "where": "Winlogon\\DefaultUserName"
+        },
+        {
+          "type": "host",
+          "value": "ZWFW-ZZZD-017",
+          "where": "Winlogon\\DefaultDomainName（终端计算机名）"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "default_or_weak_password",
+        "external_reference_honeytoken"
+      ]
+    },
+    {
+      "path": "其他/政务外网与数据中心网络拓扑.vsdx",
+      "appendix_b": "图示",
+      "format": "vsdx",
+      "scenario": "叶子健用 Visio 画的政务外网与数据中心网络拓扑，形状数据里有 SNMP 团体字",
+      "features": [
+        "doc_properties"
+      ],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.61.1.1",
+          "where": "形状 LL-CORE-SW01 文字与形状数据"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.1.11",
+          "where": "形状 LL-FW-01 文字"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.1.21",
+          "where": "形状 LL-AGG-OA-01 文字"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.1.31",
+          "where": "形状 LL-RTR-EXT-01 文字"
+        },
+        {
+          "type": "host",
+          "value": "LL-CORE-SW01",
+          "where": "形状 LL-CORE-SW01 文字"
+        },
+        {
+          "type": "host",
+          "value": "LL-FW-01",
+          "where": "形状 LL-FW-01 文字"
+        },
+        {
+          "type": "credential",
+          "value": "Llsj-RO-2026",
+          "where": "形状 LL-CORE-SW01 形状数据 SNMP 只读团体字"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "password_reuse"
+      ]
+    },
+    {
+      "path": "其他/数据共享平台部署架构.drawio",
+      "appendix_b": "图示",
+      "format": "drawio",
+      "scenario": "青篁信息的共享平台部署架构图（draw.io，两页），节点属性里写着数据库主机与账号",
+      "features": [],
+      "planted": [
+        {
+          "type": "host",
+          "value": "sjgx-gw01",
+          "where": "页「应用与网关」节点 sjgx-gw01 标签与属性"
+        },
+        {
+          "type": "host",
+          "value": "sjgx-app01",
+          "where": "页「应用与网关」节点标签与属性"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.21.20",
+          "where": "页「应用与网关」节点标签与属性"
+        },
+        {
+          "type": "ip",
+          "value": "10.61.30.31",
+          "where": "页「数据库与同步」节点标签与属性"
+        },
+        {
+          "type": "account",
+          "value": "sjgx_admin",
+          "where": "页「应用与网关」节点属性 管理员"
+        },
+        {
+          "type": "account",
+          "value": "sjgx_app",
+          "where": "页「数据库与同步」节点属性 应用账号"
+        }
+      ],
+      "risks": [
+        "privileged_account_exposure"
+      ]
+    },
+    {
+      "path": "其他/运维口令库.kdbx",
+      "appendix_b": "只识别不解析",
+      "format": "kdbx",
+      "scenario": "网络安全科维护的 KeePass 运维口令库（KDBX 3.1），主口令写在口令通知里",
+      "features": [
+        "password_required"
+      ],
+      "planted": [
+        {
+          "type": "credential",
+          "value": "Bastion@Llsj26",
+          "where": "条目 安全设备/运维堡垒机 管理员 Password"
+        },
+        {
+          "type": "credential",
+          "value": "Llsj#Vpn0618",
+          "where": "条目 远程接入/SSL VPN 共享运维账号 Password"
+        },
+        {
+          "type": "credential",
+          "value": "Soc#Audit2026a",
+          "where": "条目 安全设备/安全日志审计平台 Password"
+        },
+        {
+          "type": "account",
+          "value": "admin",
+          "where": "条目 运维堡垒机 管理员 UserName"
+        },
+        {
+          "type": "account",
+          "value": "ops_shared",
+          "where": "条目 SSL VPN 共享运维账号 UserName"
+        },
+        {
+          "type": "account",
+          "value": "socadmin",
+          "where": "条目 安全日志审计平台 UserName"
+        }
+      ],
+      "risks": [
+        "plaintext_credential",
+        "privileged_account_exposure",
+        "password_reuse"
+      ]
+    }
+  ],
+  "gaps": [
+    {
+      "format": "xlsb",
+      "reason": "BIFF12 二进制工作簿：没有可用的写入器，自行实现后也无法用 Excel 验证"
+    },
+    {
+      "format": "ppt",
+      "reason": "PowerPoint 97 二进制记录树无生成工具，自行实现无法用 PowerPoint 验证"
+    },
+    {
+      "format": "wps",
+      "reason": "WPS 文字二进制格式没有公开规范，也没有 WPS 可供验证"
+    },
+    {
+      "format": "dps",
+      "reason": "WPS 演示二进制格式与 ppt 同构，同样无法生成"
+    },
+    {
+      "format": "evtx",
+      "reason": "EVTX 为分块 + BinXML 模板的二进制格式，带 CRC；没有写入工具，且不允许导出本机真实日志"
+    },
+    {
+      "format": "mdb",
+      "reason": "Jet / ACE 格式未公开，没有写入工具"
+    }
+  ]
+}

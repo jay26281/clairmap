@@ -1,0 +1,42 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# IT 支撑中心 Oracle 客户端连接串（计费 / CRM / 实名制）
+
+BILLDB =
+  (DESCRIPTION =
+    (ADDRESS_LIST =
+      (ADDRESS = (PROTOCOL = TCP)(HOST = 10.131.20.11)(PORT = 1521))
+      (ADDRESS = (PROTOCOL = TCP)(HOST = 10.131.20.12)(PORT = 1521))
+      (FAILOVER = yes)
+    )
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = billdb)
+    )
+  )
+
+CRMDB =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = 10.131.20.21)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = crmdb)
+    )
+  )
+
+RNVDB =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = 10.131.20.50)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = rnvdb)
+    )
+  )
+
+BILLDB_2018 =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = billdb-old.jiuyu-telecom.example)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SID = BILL11G)
+    )
+  )

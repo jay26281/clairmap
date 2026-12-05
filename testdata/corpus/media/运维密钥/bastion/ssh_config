@@ -1,0 +1,27 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+ServerAliveInterval 60
+
+# 运维堡垒机
+Host bastion
+    HostName 10.91.1.20
+    User qiao.yifan
+    Port 2222
+    IdentityFile ~/.ssh/id_ed25519
+
+# 媒资库服务器
+Host mam-db
+    HostName 10.91.20.11
+    User oracle
+    ProxyJump bastion
+
+Host origin
+    HostName 10.91.20.71
+    User cdn_ops
+    ProxyJump bastion
+    StrictHostKeyChecking no
+    LocalForward 18080 127.0.0.1:8080
+
+Host live
+    HostName 10.91.20.51
+    User root
+    ProxyJump bastion

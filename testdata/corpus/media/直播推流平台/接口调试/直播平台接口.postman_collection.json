@@ -1,0 +1,116 @@
+{
+	"info": {
+		"_postman_id": "9d7e3412-3e97-40a2-bc95-91fa926c3f3c",
+		"name": "直播推流平台 OpenAPI",
+		"description": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n\n马拉松外场直播间接口联调（8 月），云栈视讯提供，环境：生产",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"item": [
+		{
+			"name": "运维登录",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json",
+						"type": "text"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\"user\":\"{{ops_user}}\",\"password\":\"{{ops_pass}}\"}"
+				},
+				"url": {
+					"raw": "{{base}}/openapi/v2/auth/login",
+					"host": [
+						"{{base}}"
+					],
+					"path": [
+						"openapi",
+						"v2",
+						"auth",
+						"login"
+					]
+				}
+			},
+			"response": []
+		},
+		{
+			"name": "直播间",
+			"item": [
+				{
+					"name": "新建外场直播间",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\"title\":\"泱州马拉松\",\"app\":\"ysws\",\"expire\":\"2026-09-20T18:00:00+08:00\"}"
+						},
+						"url": {
+							"raw": "{{base}}/openapi/v2/rooms",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"openapi",
+								"v2",
+								"rooms"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "流状态",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base}}/openapi/v2/streams/ysws/ysws-main-7c41e9a2d05b",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"openapi",
+								"v2",
+								"streams",
+								"ysws",
+								"ysws-main-7c41e9a2d05b"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		}
+	],
+	"auth": {
+		"type": "bearer",
+		"bearer": [
+			{
+				"key": "token",
+				"value": "yzlive-svc-8e31b07c4d2a95f6",
+				"type": "string"
+			}
+		]
+	},
+	"variable": [
+		{
+			"key": "base",
+			"value": "https://live.yangsheng-media.example",
+			"type": "string"
+		},
+		{
+			"key": "ops_user",
+			"value": "live_ops",
+			"type": "string"
+		},
+		{
+			"key": "ops_pass",
+			"value": "YsLive@2025",
+			"type": "string"
+		}
+	]
+}

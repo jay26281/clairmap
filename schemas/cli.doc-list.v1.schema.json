@@ -1,0 +1,148 @@
+{
+  "$defs": {
+    "DocumentSummary": {
+      "description": "文档的摘要（`doc list`、`doc show`）。文档是内容级的：同一内容只有一个文档，每次导入是它的一条出处。",
+      "properties": {
+        "created_at": {
+          "description": "首次入库时间（RFC 3339，UTC）。",
+          "type": "string"
+        },
+        "document_id": {
+          "description": "文档 ID（`doc_` 加 32 位十六进制，由内容派生，共享项目密钥的两端一致）。",
+          "type": "string"
+        },
+        "first_batch_id": {
+          "description": "首次出现的批次。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "first_file_name": {
+          "description": "首次出现时的文件名（untrusted）；首次是随手记时为空。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "first_method": {
+          "description": "首次出现的导入方式。",
+          "examples": [
+            "file",
+            "folder",
+            "note",
+            "member",
+            "stream"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "first_source": {
+          "description": "首次出现时的来源（untrusted）：用户填写的来源；没有填而首次出处有下载地址（Zone.Identifier 的 `HostUrl`）时取下载地址，\n并把 `first_source_auto` 置为 `true`（与 `ProvenanceEntry.source` 同一规则）；自动取得的来源同样可能含令牌，按敏感值对待。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "first_source_auto": {
+          "description": "`first_source` 是自动取得的（来自下载地址），不是用户填写的；用户填了来源或没有来源时为 `false`（不输出）。",
+          "type": "boolean"
+        },
+        "parse_status": {
+          "description": "解析状态（ADR-0035 D55 第 6 点，派生）：`pending`（没有结果，或最新一代在排队 / 运行）、`parsed`、`failed`、`unsupported`、\n`blocked`、`held`（最新一代被暂缓，等 `parse run --resume-held`，切片 5 新增）。本项目从没解析过（没有任务）时为空。",
+          "examples": [
+            "pending",
+            "parsed",
+            "failed",
+            "unsupported",
+            "blocked",
+            "held"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provenance_count": {
+          "description": "出处条数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sha256": {
+          "description": "明文 SHA-256（64 位小写十六进制）；只存在加密库里。",
+          "type": "string"
+        },
+        "size": {
+          "description": "明文大小（字节）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "document_id",
+        "sha256",
+        "size",
+        "created_at",
+        "provenance_count"
+      ],
+      "type": "object"
+    },
+    "PageInfo": {
+      "description": "分页信息。",
+      "properties": {
+        "limit": {
+          "description": "本页最多的条数（`import` 里是每种状态的上限）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "跳过的条数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "符合条件的总条数（含没有列出的）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "offset",
+        "limit",
+        "total"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.doc-list:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`doc list` 的输出。",
+  "properties": {
+    "documents": {
+      "description": "文档，按首次导入时间排列。",
+      "items": {
+        "$ref": "#/$defs/DocumentSummary"
+      },
+      "type": "array"
+    },
+    "page": {
+      "$ref": "#/$defs/PageInfo",
+      "description": "分页信息。"
+    }
+  },
+  "required": [
+    "documents",
+    "page"
+  ],
+  "title": "DocumentList",
+  "type": "object"
+}

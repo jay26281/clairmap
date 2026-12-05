@@ -1,0 +1,102 @@
+{
+  "$id": "urn:clairmap:schema:cli.project-create-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`project create` 的参数（PRJ-002）。公司全称与公司简称必填。",
+  "properties": {
+    "alias": {
+      "default": [],
+      "description": "其他叫法（别名），可重复。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "authorization": {
+      "default": null,
+      "description": "授权依据（编号或说明）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "company_name": {
+      "description": "公司全称，如“沃尔玛（中国）投资有限公司”。",
+      "type": "string"
+    },
+    "english_name": {
+      "default": null,
+      "description": "英文名称。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "period_end": {
+      "default": null,
+      "description": "结束日期，`YYYY-MM-DD`。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "period_start": {
+      "default": null,
+      "description": "起始日期，`YYYY-MM-DD`。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project_name": {
+      "default": null,
+      "description": "项目名称；缺省与公司简称相同。“公司全称 + 项目名称”在本机唯一。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project_type": {
+      "default": null,
+      "description": "项目类型，自由文本。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "remark": {
+      "default": null,
+      "description": "备注。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "short_name": {
+      "description": "公司简称，如“沃尔玛”。",
+      "type": "string"
+    },
+    "tag": {
+      "default": [],
+      "description": "标签，可重复。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "uscc": {
+      "default": null,
+      "description": "统一社会信用代码（18 位，校验位校验）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "company_name",
+    "short_name"
+  ],
+  "title": "ProjectCreateParams",
+  "type": "object"
+}

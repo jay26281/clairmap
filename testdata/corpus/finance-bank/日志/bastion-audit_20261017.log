@@ -1,0 +1,203 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2026-10-17 20:01:20,000 WARN  [auth] 用户 luochen 来源 10.12.100.71 动态口令错误 1 次
+2026-10-17 20:08:15,000 WARN  [auth] 用户 chenli 来源 10.12.100.21 动态口令错误 1 次
+2026-10-17 20:11:20,161 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 4 资源池可用 211/214 录像存储 61.0% 回放索引写入 906 KB/s
+2026-10-17 20:15:36,000 WARN  [auth] 用户 jiangpeng 来源 10.12.100.52 动态口令错误 1 次
+2026-10-17 20:18:47,203 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 5 资源池可用 214/214 录像存储 61.0% 回放索引写入 772 KB/s
+2026-10-17 20:22:40,000 WARN  [auth] 用户 luochen 来源 10.12.100.71 动态口令错误 1 次
+2026-10-17 20:24:41,000 INFO  [auth] 用户 chenli 来源 10.12.100.21 认证成功（密码 + 动态口令）
+2026-10-17 20:24:46,000 INFO  [session] chenli 打开会话 BR-20261017-0031 资源 coreapp01 账号 coreadm 协议 SSH
+2026-10-17 20:25:10,000 INFO  [command] BR-20261017-0031 chenli coreapp01$ hxctl status [rc=0]
+2026-10-17 20:26:27,240 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 2 资源池可用 211/214 录像存储 61.0% 回放索引写入 550 KB/s
+2026-10-17 20:29:37,000 WARN  [auth] 用户 hewenbin 来源 10.12.100.63 动态口令错误 1 次
+2026-10-17 20:29:44,000 INFO  [auth] 用户 xujianing 来源 10.12.100.34 认证成功（密码 + 动态口令）
+2026-10-17 20:29:49,000 INFO  [session] xujianing 打开会话 BR-20261017-0032 资源 coreapp02 账号 coreadm 协议 SSH
+2026-10-17 20:30:01,000 INFO  [command] BR-20261017-0031 chenli coreapp01$ /opt/hxcore/bin/hxctl stop --graceful --timeout 300 [rc=0]
+2026-10-17 20:30:04,000 INFO  [command] BR-20261017-0032 xujianing coreapp02$ /opt/hxcore/bin/hxctl stop --graceful --timeout 300 [rc=0]
+2026-10-17 20:34:14,064 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 6 资源池可用 211/214 录像存储 61.0% 回放索引写入 780 KB/s
+2026-10-17 20:36:06,000 WARN  [auth] 用户 xujianing 来源 10.12.100.34 动态口令错误 1 次
+2026-10-17 20:41:20,000 INFO  [command] BR-20261017-0031 chenli coreapp01$ hxctl status [rc=0]
+2026-10-17 20:41:30,000 INFO  [command] BR-20261017-0032 xujianing coreapp02$ tail -n 20 /var/log/hxcore/app.log [rc=0]
+2026-10-17 20:41:55,000 INFO  [session] chenli 关闭会话 BR-20261017-0031
+2026-10-17 20:41:59,818 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 2 资源池可用 211/214 录像存储 61.0% 回放索引写入 883 KB/s
+2026-10-17 20:42:03,000 INFO  [archive] 会话 BR-20261017-0031 录像归档完成 时长 17 分 20 秒 大小 2.4 MB 操作命令 3 条
+2026-10-17 20:42:40,000 INFO  [session] xujianing 关闭会话 BR-20261017-0032
+2026-10-17 20:42:46,000 INFO  [archive] 会话 BR-20261017-0032 录像归档完成 时长 13 分 28 秒 大小 1.8 MB 操作命令 11 条
+2026-10-17 20:43:39,000 WARN  [auth] 用户 chenli 来源 10.12.100.21 动态口令错误 1 次
+2026-10-17 20:49:56,880 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 3 资源池可用 212/214 录像存储 61.1% 回放索引写入 831 KB/s
+2026-10-17 20:57:57,372 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 3 资源池可用 214/214 录像存储 61.1% 回放索引写入 252 KB/s
+2026-10-17 21:05:54,822 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 6 资源池可用 212/214 录像存储 61.1% 回放索引写入 193 KB/s
+2026-10-17 21:13:41,462 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 4 资源池可用 212/214 录像存储 61.1% 回放索引写入 230 KB/s
+2026-10-17 21:22:08,467 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 6 资源池可用 211/214 录像存储 61.1% 回放索引写入 623 KB/s
+2026-10-17 21:30:32,189 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 4 资源池可用 211/214 录像存储 61.1% 回放索引写入 577 KB/s
+2026-10-17 21:38:36,410 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 6 资源池可用 212/214 录像存储 61.1% 回放索引写入 499 KB/s
+2026-10-17 21:40:12,000 INFO  [auth] 用户 hewenbin 来源 10.12.100.63 认证成功（密码 + 动态口令）
+2026-10-17 21:40:17,000 INFO  [session] hewenbin 打开会话 BR-20261017-0033 资源 coredb01 账号 oracle 协议 SSH
+2026-10-17 21:41:44,000 INFO  [command] BR-20261017-0033 hewenbin coredb01$ id [rc=0]
+2026-10-17 21:43:10,000 INFO  [command] BR-20261017-0033 hewenbin coredb01$ sqlplus sys/Sys#CoreRac2026@//coredb-scan.lanchuan-bank.example:1521/COREDB as sysdba [rc=0]
+2026-10-17 21:43:58,000 INFO  [command] BR-20261017-0033 hewenbin coredb01$ select name, open_mode, database_role from v$database; [rc=0]
+2026-10-17 21:44:31,000 INFO  [command] BR-20261017-0033 hewenbin coredb01$ alter system archive log current; [rc=0]
+2026-10-17 21:45:12,000 INFO  [command] BR-20261017-0033 hewenbin coredb01$ dgmgrl sys/Sys#CoreRac2026@COREDB 'show configuration' [rc=0]
+2026-10-17 21:46:27,106 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 3 资源池可用 214/214 录像存储 61.1% 回放索引写入 694 KB/s
+2026-10-17 21:47:05,000 INFO  [command] BR-20261017-0033 hewenbin coredb01$ dgmgrl sys/Sys#CoreRac2026@COREDB 'validate database COREDR' [rc=0]
+2026-10-17 21:54:31,445 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 6 资源池可用 213/214 录像存储 61.2% 回放索引写入 817 KB/s
+2026-10-17 21:58:02,000 INFO  [auth] 用户 songzixuan 来源 10.12.100.40 认证成功（密码 + 动态口令）
+2026-10-17 21:58:08,000 INFO  [session] songzixuan 打开会话 BR-20261017-0034 资源 LCB-CORE-SW01 账号 songzixuan 协议 SSH
+2026-10-17 21:58:20,000 INFO  [command] BR-20261017-0033 hewenbin coredb01$ tail -n 40 /u01/app/oracle/diag/rdbms/coredb/COREDB/trace/alert_COREDB.log [rc=0]
+2026-10-17 21:59:10,000 INFO  [command] BR-20261017-0034 songzixuan LCB-CORE-SW01$ display interface brief | include Vlanif [rc=0]
+2026-10-17 22:00:24,000 INFO  [command] BR-20261017-0034 songzixuan LCB-CORE-SW01$ display ip routing-table 10.12.64.0 24 [rc=0]
+2026-10-17 22:01:40,000 INFO  [command] BR-20261017-0034 songzixuan LCB-CORE-SW01$ ping -c 3 10.12.64.11 [rc=0]
+2026-10-17 22:02:27,680 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 4 资源池可用 211/214 录像存储 61.2% 回放索引写入 407 KB/s
+2026-10-17 22:03:05,000 INFO  [session] songzixuan 关闭会话 BR-20261017-0034
+2026-10-17 22:03:12,000 INFO  [archive] 会话 BR-20261017-0034 录像归档完成 时长 5 分 20 秒 大小 0.6 MB 操作命令 4 条
+2026-10-17 22:05:00,000 INFO  [command] BR-20261017-0033 hewenbin coredb01$ dgmgrl sys/Sys#CoreRac2026@COREDB 'switchover to COREDR' [rc=0]
+2026-10-17 22:10:50,863 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 4 资源池可用 214/214 录像存储 61.2% 回放索引写入 910 KB/s
+2026-10-17 22:11:30,000 INFO  [command] BR-20261017-0033 hewenbin coredb01$ dgmgrl sys/Sys#CoreRac2026@COREDR 'show configuration' [rc=0]
+2026-10-17 22:12:48,000 INFO  [command] BR-20261017-0033 hewenbin coredb01$ sqlplus -s core_app/Lc@Core#2026@//coredb-scan.lanchuan-bank.example:1521/COREDB <<< 'select count(*) from core.acct_master;' [rc=0]
+2026-10-17 22:13:02,000 INFO  [session] hewenbin 关闭会话 BR-20261017-0033
+2026-10-17 22:13:07,000 INFO  [archive] 会话 BR-20261017-0033 录像归档完成 时长 33 分 15 秒 大小 5.1 MB 操作命令 7 条
+2026-10-17 22:13:44,000 INFO  [auth] 用户 hewenbin 来源 10.12.100.63 认证成功（密码 + 动态口令）
+2026-10-17 22:13:48,000 INFO  [session] hewenbin 打开会话 BR-20261017-0035 资源 coredb-drs 账号 oracle 协议 SSH
+2026-10-17 22:14:20,000 INFO  [command] BR-20261017-0035 hewenbin coredb-drs$ sqlplus -s core_app/Lc@Core#2026@//coredb-scan.lanchuan-bank.example:1521/COREDB <<< 'select count(*) from core.acct_master;' [rc=0]
+2026-10-17 22:14:50,000 INFO  [auth] 用户 xujianing 来源 10.12.100.34 认证成功（密码 + 动态口令）
+2026-10-17 22:14:53,000 INFO  [session] xujianing 打开会话 BR-20261017-0036 资源 coreapp-dr1 账号 coreadm 协议 SSH
+2026-10-17 22:15:55,000 INFO  [command] BR-20261017-0036 xujianing coreapp-dr1$ /opt/hxcore/bin/hxctl start --env dr [rc=0]
+2026-10-17 22:17:30,000 INFO  [auth] 用户 xujianing 来源 10.12.100.34 认证成功（密码 + 动态口令）
+2026-10-17 22:17:37,000 INFO  [session] xujianing 打开会话 BR-20261017-0037 资源 coreapp-dr2 账号 coreadm 协议 SSH
+2026-10-17 22:18:01,000 INFO  [command] BR-20261017-0037 xujianing coreapp-dr2$ /opt/hxcore/bin/hxctl start --env dr [rc=0]
+2026-10-17 22:19:27,325 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 2 资源池可用 211/214 录像存储 61.2% 回放索引写入 835 KB/s
+2026-10-17 22:20:03,000 INFO  [command] BR-20261017-0035 hewenbin coredb-drs$ srvctl status database -d COREDR [rc=0]
+2026-10-17 22:24:33,000 INFO  [auth] 用户 jiangpeng 来源 10.12.100.52 认证成功（密码 + 动态口令）
+2026-10-17 22:24:39,000 INFO  [session] jiangpeng 打开会话 BR-20261017-0038 资源 payfe01 账号 payops 协议 SSH
+2026-10-17 22:25:12,000 INFO  [command] BR-20261017-0038 jiangpeng payfe01$ vi /opt/payfe/conf/core-endpoint.properties [rc=0]
+2026-10-17 22:27:09,704 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 6 资源池可用 213/214 录像存储 61.2% 回放索引写入 907 KB/s
+2026-10-17 22:27:40,000 INFO  [command] BR-20261017-0038 jiangpeng payfe01$ /opt/payfe/bin/payfe-reload.sh core-endpoint [rc=0]
+2026-10-17 22:28:05,000 INFO  [command] BR-20261017-0038 jiangpeng payfe01$ curl -s -u payfe_mq:PayMq#2026q4 http://10.12.30.21:8161/admin/queues.jsp | grep -c PAYFE [rc=0]
+2026-10-17 22:31:04,000 INFO  [command] BR-20261017-0036 xujianing coreapp-dr1$ curl -s -o /dev/null -w '%{http_code}' http://10.12.64.21:8080/core/health [rc=0]
+2026-10-17 22:35:11,534 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 3 资源池可用 213/214 录像存储 61.2% 回放索引写入 656 KB/s
+2026-10-17 22:41:10,000 INFO  [command] BR-20261017-0038 jiangpeng payfe01$ tail -f /var/log/payfe/cnaps.log [rc=0]
+2026-10-17 22:43:22,587 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 4 资源池可用 214/214 录像存储 61.2% 回放索引写入 379 KB/s
+2026-10-17 22:45:11,000 INFO  [auth] 用户 luochen 来源 10.12.100.71 认证成功（密码 + 动态口令）
+2026-10-17 22:45:17,000 INFO  [session] luochen 打开会话 BR-20261017-0039 资源 ebank-app-03 账号 luochen 协议 SSH
+2026-10-17 22:46:04,000 INFO  [command] BR-20261017-0039 luochen ebank-app-03$ curl -s -o /dev/null -w '%{http_code}' http://10.12.50.21:8080/health [rc=0]
+2026-10-17 22:46:30,000 INFO  [command] BR-20261017-0039 luochen ebank-app-03$ sudo systemctl status nginx | head -n 5 [rc=0]
+2026-10-17 22:48:15,000 INFO  [command] BR-20261017-0035 hewenbin coredb-drs$ sqlplus -s core_app/Lc@Core#2026@//coredb-scan.lanchuan-bank.example:1521/COREDB <<< 'select count(*) from core.acct_master;' # 复核：账务验证抽样前核对总数 [rc=0]
+2026-10-17 22:50:31,000 INFO  [session] hewenbin 关闭会话 BR-20261017-0035
+2026-10-17 22:50:40,000 INFO  [archive] 会话 BR-20261017-0035 录像归档完成 时长 37 分 45 秒 大小 3.2 MB 操作命令 8 条
+2026-10-17 22:51:22,000 INFO  [command] BR-20261017-0039 luochen ebank-app-03$ tail -n 30 /var/log/nginx/ebank-access.log [rc=0]
+2026-10-17 22:51:23,613 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 4 资源池可用 211/214 录像存储 61.2% 回放索引写入 362 KB/s
+2026-10-17 22:52:10,000 INFO  [session] xujianing 关闭会话 BR-20261017-0036
+2026-10-17 22:52:14,000 INFO  [session] xujianing 关闭会话 BR-20261017-0037
+2026-10-17 22:52:18,000 INFO  [archive] 会话 BR-20261017-0036 录像归档完成 时长 37 分 21 秒 大小 2.9 MB 操作命令 7 条
+2026-10-17 22:52:24,000 INFO  [archive] 会话 BR-20261017-0037 录像归档完成 时长 35 分 15 秒 大小 2.2 MB 操作命令 13 条
+2026-10-17 22:58:40,000 INFO  [session] luochen 关闭会话 BR-20261017-0039
+2026-10-17 22:58:47,000 INFO  [archive] 会话 BR-20261017-0039 录像归档完成 时长 13 分 21 秒 大小 1.1 MB 操作命令 5 条
+2026-10-17 22:59:51,425 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 2 资源池可用 212/214 录像存储 61.3% 回放索引写入 258 KB/s
+2026-10-17 23:02:18,000 INFO  [auth] 用户 fengxiaodong 来源 10.12.100.17 认证成功（密码 + 动态口令）
+2026-10-17 23:02:24,000 INFO  [session] fengxiaodong 打开会话 BR-20261017-0040 资源 fw-dmz01 账号 fwadmin 协议 WEB
+2026-10-17 23:03:02,000 INFO  [command] BR-20261017-0040 fengxiaodong fw-dmz01$ 查看 IPS 告警列表（页面操作：筛选当日 alert 级别） [rc=0]
+2026-10-17 23:06:44,000 INFO  [session] fengxiaodong 关闭会话 BR-20261017-0040
+2026-10-17 23:06:48,000 INFO  [archive] 会话 BR-20261017-0040 录像归档完成 时长 4 分 46 秒 大小 0.3 MB 操作命令 12 条
+2026-10-17 23:07:30,087 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 3 资源池可用 212/214 录像存储 61.3% 回放索引写入 579 KB/s
+2026-10-17 23:15:08,000 INFO  [session] jiangpeng 关闭会话 BR-20261017-0038
+2026-10-17 23:15:16,000 INFO  [archive] 会话 BR-20261017-0038 录像归档完成 时长 51 分 23 秒 大小 4.0 MB 操作命令 12 条
+2026-10-17 23:15:58,623 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 3 资源池可用 212/214 录像存储 61.3% 回放索引写入 732 KB/s
+2026-10-17 23:23:37,800 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 5 资源池可用 212/214 录像存储 61.3% 回放索引写入 869 KB/s
+2026-10-17 23:31:34,525 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 2 资源池可用 214/214 录像存储 61.3% 回放索引写入 230 KB/s
+2026-10-17 23:39:14,711 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 6 资源池可用 211/214 录像存储 61.3% 回放索引写入 733 KB/s
+2026-10-17 23:47:44,586 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 3 资源池可用 214/214 录像存储 61.3% 回放索引写入 841 KB/s
+2026-10-17 23:55:17,817 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 5 资源池可用 211/214 录像存储 61.3% 回放索引写入 386 KB/s
+2026-10-18 00:35:22,000 INFO  [auth] 用户 chenli 来源 10.12.100.21 认证成功（密码 + 动态口令）
+2026-10-18 00:35:24,000 INFO  [session] chenli 打开会话 BR-20261017-0041 资源 coreapp-dr1 账号 coreadm 协议 SSH
+2026-10-18 00:36:08,000 INFO  [command] BR-20261017-0041 chenli coreapp-dr1$ hxctl status [rc=0]
+2026-10-18 00:41:30,000 INFO  [command] BR-20261017-0041 chenli coreapp-dr1$ crontab -l | grep hxbatch [rc=0]
+2026-10-18 00:44:02,000 INFO  [session] chenli 关闭会话 BR-20261017-0041
+2026-10-18 00:44:09,000 INFO  [archive] 会话 BR-20261017-0041 录像归档完成 时长 9 分 9 秒 大小 0.8 MB 操作命令 8 条
+2026-10-18 01:12:40,000 INFO  [auth] 用户 xujianing 来源 10.12.100.34 认证成功（密码 + 动态口令）
+2026-10-18 01:12:47,000 INFO  [session] xujianing 打开会话 BR-20261017-0042 资源 coreapp-dr2 账号 coreadm 协议 SSH
+2026-10-18 01:13:22,000 INFO  [command] BR-20261017-0042 xujianing coreapp-dr2$ hxctl status [rc=0]
+2026-10-18 01:18:05,000 INFO  [command] BR-20261017-0042 xujianing coreapp-dr2$ df -h /data [rc=0]
+2026-10-18 01:20:44,000 INFO  [session] xujianing 关闭会话 BR-20261017-0042
+2026-10-18 01:20:55,000 INFO  [archive] 会话 BR-20261017-0042 录像归档完成 时长 8 分 29 秒 大小 0.7 MB 操作命令 10 条
+2026-10-18 02:40:10,000 INFO  [auth] 用户 jiangpeng 来源 10.12.100.52 认证成功（密码 + 动态口令）
+2026-10-18 02:40:17,000 INFO  [session] jiangpeng 打开会话 BR-20261017-0043 资源 payfe01 账号 payops 协议 SSH
+2026-10-18 02:41:02,000 INFO  [command] BR-20261017-0043 jiangpeng payfe01$ tail -n 100 /var/log/payfe/cnaps.log | grep -c WARN [rc=0]
+2026-10-18 02:44:36,000 INFO  [command] BR-20261017-0043 jiangpeng payfe01$ df -h /data/queue [rc=0]
+2026-10-18 02:46:30,000 INFO  [session] jiangpeng 关闭会话 BR-20261017-0043
+2026-10-18 02:46:34,000 INFO  [archive] 会话 BR-20261017-0043 录像归档完成 时长 6 分 50 秒 大小 0.5 MB 操作命令 9 条
+2026-10-18 04:22:18,000 INFO  [auth] 用户 songzixuan 来源 10.12.100.40 认证成功（密码 + 动态口令）
+2026-10-18 04:22:20,000 INFO  [session] songzixuan 打开会话 BR-20261017-0044 资源 LCB-CORE-SW01 账号 songzixuan 协议 SSH
+2026-10-18 04:23:04,000 INFO  [command] BR-20261017-0044 songzixuan LCB-CORE-SW01$ display interface brief | include Vlanif [rc=0]
+2026-10-18 04:25:40,000 INFO  [command] BR-20261017-0044 songzixuan LCB-CORE-SW01$ display cpu-usage [rc=0]
+2026-10-18 04:26:58,000 INFO  [session] songzixuan 关闭会话 BR-20261017-0044
+2026-10-18 04:27:08,000 INFO  [archive] 会话 BR-20261017-0044 录像归档完成 时长 4 分 32 秒 大小 0.4 MB 操作命令 13 条
+2026-10-18 05:30:44,000 INFO  [auth] 用户 fengxiaodong 来源 10.12.100.17 认证成功（密码 + 动态口令）
+2026-10-18 05:30:48,000 INFO  [session] fengxiaodong 打开会话 BR-20261017-0045 资源 fw-dmz01 账号 fwadmin 协议 WEB
+2026-10-18 05:31:30,000 INFO  [command] BR-20261017-0045 fengxiaodong fw-dmz01$ 查看当日告警汇总（页面操作：导出 alert 列表） [rc=0]
+2026-10-18 05:34:12,000 INFO  [session] fengxiaodong 关闭会话 BR-20261017-0045
+2026-10-18 05:34:19,000 INFO  [archive] 会话 BR-20261017-0045 录像归档完成 时长 3 分 32 秒 大小 0.3 MB 操作命令 10 条
+2026-10-18 06:05:12,000 INFO  [auth] 用户 hewenbin 来源 10.12.100.63 认证成功（密码 + 动态口令）
+2026-10-18 06:05:18,000 INFO  [session] hewenbin 打开会话 BR-20261017-0046 资源 coredb-drs 账号 oracle 协议 SSH
+2026-10-18 06:08:30,000 INFO  [command] BR-20261017-0046 hewenbin coredb-drs$ dgmgrl sys/Sys#CoreRac2026@COREDR 'switchover to COREDB' [rc=0]
+2026-10-18 06:52:05,000 INFO  [auth] 用户 chenli 来源 10.12.100.21 认证成功（密码 + 动态口令）
+2026-10-18 06:52:12,000 INFO  [session] chenli 打开会话 BR-20261017-0047 资源 coreapp01 账号 coreadm 协议 SSH
+2026-10-18 06:53:40,000 INFO  [command] BR-20261017-0047 chenli coreapp01$ /opt/hxcore/bin/hxctl start --env prod [rc=0]
+2026-10-18 06:55:20,000 INFO  [command] BR-20261017-0046 hewenbin coredb-drs$ dgmgrl sys/Sys#CoreRac2026@COREDB 'show configuration' [rc=0]
+2026-10-18 06:56:40,000 INFO  [session] hewenbin 关闭会话 BR-20261017-0046
+2026-10-18 06:56:47,000 INFO  [archive] 会话 BR-20261017-0046 录像归档完成 时长 51 分 39 秒 大小 4.6 MB 操作命令 3 条
+2026-10-18 07:05:02,000 INFO  [command] BR-20261017-0047 chenli coreapp01$ hxctl status [rc=0]
+2026-10-18 07:09:44,000 INFO  [session] chenli 关闭会话 BR-20261017-0047
+2026-10-18 07:09:55,000 INFO  [archive] 会话 BR-20261017-0047 录像归档完成 时长 17 分 47 秒 大小 1.6 MB 操作命令 12 条
+2026-10-18 07:16:30,000 INFO  [auth] 用户 gaoming 来源 10.12.100.28 认证成功（密码 + 动态口令）
+2026-10-18 07:16:32,000 INFO  [session] gaoming 打开会话 BR-20261017-0048 资源 branch-prn-01 账号 lcbteller 协议 RDP
+2026-10-18 07:18:12,000 INFO  [command] BR-20261017-0048 gaoming branch-prn-01$ 回切后巡检 8 家网点打印映射共享（页面操作：逐台远程查看） [rc=0]
+2026-10-18 07:26:40,000 INFO  [command] BR-20261017-0048 gaoming branch-prn-01$ 重连城东支行终端的 fs01 网点共享映射（net use S:） [rc=0]
+2026-10-18 07:31:08,000 INFO  [session] gaoming 关闭会话 BR-20261017-0048
+2026-10-18 07:31:16,000 INFO  [archive] 会话 BR-20261017-0048 录像归档完成 时长 15 分 3 秒 大小 5.2 MB 操作命令 8 条
+2026-10-18 07:36:12,000 INFO  [auth] 用户 xujianing 来源 10.12.100.34 认证成功（密码 + 动态口令）
+2026-10-18 07:36:17,000 INFO  [session] xujianing 打开会话 BR-20261017-0049 资源 coreapp02 账号 coreadm 协议 SSH
+2026-10-18 07:37:30,000 INFO  [command] BR-20261017-0049 xujianing coreapp02$ hxctl status [rc=0]
+2026-10-18 07:42:09,688 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 3 资源池可用 213/214 录像存储 61.0% 回放索引写入 283 KB/s
+2026-10-18 07:42:20,000 INFO  [command] BR-20261017-0049 xujianing coreapp02$ tail -n 50 /var/log/hxcore/app.log [rc=0]
+2026-10-18 07:44:46,000 INFO  [session] xujianing 关闭会话 BR-20261017-0049
+2026-10-18 07:44:52,000 INFO  [archive] 会话 BR-20261017-0049 录像归档完成 时长 8 分 47 秒 大小 0.9 MB 操作命令 13 条
+2026-10-18 07:48:30,000 INFO  [auth] 用户 luochen 来源 10.12.100.71 认证成功（密码 + 动态口令）
+2026-10-18 07:48:33,000 INFO  [session] luochen 打开会话 BR-20261017-0050 资源 ebank-app-03 账号 luochen 协议 SSH
+2026-10-18 07:49:12,000 INFO  [command] BR-20261017-0050 luochen ebank-app-03$ curl -s -o /dev/null -w '%{http_code}' http://10.12.50.21:8080/health [rc=0]
+2026-10-18 07:49:54,103 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 4 资源池可用 213/214 录像存储 61.0% 回放索引写入 574 KB/s
+2026-10-18 07:52:44,000 INFO  [command] BR-20261017-0050 luochen ebank-app-03$ sudo systemctl status nginx | head -n 5 [rc=0]
+2026-10-18 07:55:02,000 INFO  [session] luochen 关闭会话 BR-20261017-0050
+2026-10-18 07:55:08,000 INFO  [archive] 会话 BR-20261017-0050 录像归档完成 时长 7 分 23 秒 大小 0.6 MB 操作命令 8 条
+2026-10-18 07:58:46,896 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 3 资源池可用 211/214 录像存储 61.0% 回放索引写入 560 KB/s
+2026-10-18 08:06:40,000 INFO  [auth] 用户 jiangpeng 来源 10.12.100.52 认证成功（密码 + 动态口令）
+2026-10-18 08:06:45,000 INFO  [session] jiangpeng 打开会话 BR-20261017-0051 资源 payfe01 账号 payops 协议 SSH
+2026-10-18 08:06:58,202 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 6 资源池可用 213/214 录像存储 61.0% 回放索引写入 720 KB/s
+2026-10-18 08:07:32,000 INFO  [command] BR-20261017-0051 jiangpeng payfe01$ payfe-ctl channel list --state UP [rc=0]
+2026-10-18 08:12:06,000 INFO  [command] BR-20261017-0051 jiangpeng payfe01$ grep -c '回切' /var/log/payfe/cnaps.log [rc=0]
+2026-10-18 08:14:40,000 INFO  [session] jiangpeng 关闭会话 BR-20261017-0051
+2026-10-18 08:14:49,000 INFO  [archive] 会话 BR-20261017-0051 录像归档完成 时长 8 分 51 秒 大小 0.7 MB 操作命令 2 条
+2026-10-18 08:14:53,740 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 3 资源池可用 214/214 录像存储 61.0% 回放索引写入 657 KB/s
+2026-10-18 08:22:18,000 INFO  [auth] 用户 hewenbin 来源 10.12.100.63 认证成功（密码 + 动态口令）
+2026-10-18 08:22:23,000 INFO  [session] hewenbin 打开会话 BR-20261017-0052 资源 coredb01 账号 oracle 协议 SSH
+2026-10-18 08:23:04,000 INFO  [command] BR-20261017-0052 hewenbin coredb01$ sqlplus / as sysdba <<< 'select open_mode, database_role from v$database;' [rc=0]
+2026-10-18 08:23:35,347 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 4 资源池可用 212/214 录像存储 61.1% 回放索引写入 474 KB/s
+2026-10-18 08:28:40,000 INFO  [command] BR-20261017-0052 hewenbin coredb01$ dgmgrl sys/Sys#CoreRac2026@COREDB 'show configuration' [rc=0]
+2026-10-18 08:31:22,483 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 4 资源池可用 213/214 录像存储 61.1% 回放索引写入 773 KB/s
+2026-10-18 08:31:26,000 INFO  [session] hewenbin 关闭会话 BR-20261017-0052
+2026-10-18 08:31:33,000 INFO  [archive] 会话 BR-20261017-0052 录像归档完成 时长 9 分 4 秒 大小 0.8 MB 操作命令 11 条
+2026-10-18 08:39:03,382 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 2 资源池可用 214/214 录像存储 61.1% 回放索引写入 917 KB/s
+2026-10-18 08:42:10,000 INFO  [auth] 用户 songzixuan 来源 10.12.100.40 认证成功（密码 + 动态口令）
+2026-10-18 08:42:13,000 INFO  [session] songzixuan 打开会话 BR-20261017-0053 资源 LCB-WAN-RTR01 账号 songzixuan 协议 SSH
+2026-10-18 08:43:02,000 INFO  [command] BR-20261017-0053 songzixuan LCB-WAN-RTR01$ display ip routing-table 10.12.120.0 24 [rc=0]
+2026-10-18 08:46:40,000 INFO  [command] BR-20261017-0053 songzixuan LCB-WAN-RTR01$ display ntp-service status [rc=0]
+2026-10-18 08:47:00,664 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 2 资源池可用 212/214 录像存储 61.1% 回放索引写入 404 KB/s
+2026-10-18 08:48:22,000 INFO  [session] songzixuan 关闭会话 BR-20261017-0053
+2026-10-18 08:48:31,000 INFO  [archive] 会话 BR-20261017-0053 录像归档完成 时长 6 分 26 秒 大小 0.5 MB 操作命令 7 条
+2026-10-18 08:54:52,106 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 6 资源池可用 214/214 录像存储 61.1% 回放索引写入 487 KB/s
+2026-10-18 09:03:33,659 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 4 资源池可用 211/214 录像存储 61.1% 回放索引写入 481 KB/s
+2026-10-18 09:11:34,978 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 2 资源池可用 212/214 录像存储 61.1% 回放索引写入 528 KB/s
+2026-10-18 09:20:29,667 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 3 资源池可用 214/214 录像存储 61.1% 回放索引写入 336 KB/s
+2026-10-18 09:28:38,701 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 2 资源池可用 213/214 录像存储 61.2% 回放索引写入 194 KB/s
+2026-10-18 09:37:31,562 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 6 资源池可用 211/214 录像存储 61.2% 回放索引写入 654 KB/s
+2026-10-18 09:46:00,260 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 3 资源池可用 211/214 录像存储 61.2% 回放索引写入 776 KB/s
+2026-10-18 09:54:17,804 INFO  [heartbeat] 堡垒机节点 bastion01 在线会话 3 资源池可用 211/214 录像存储 61.2% 回放索引写入 911 KB/s

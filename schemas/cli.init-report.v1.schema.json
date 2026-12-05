@@ -1,0 +1,237 @@
+{
+  "$defs": {
+    "FileInfo": {
+      "description": "一个文件的位置信息。只给出路径与是否存在，不读取内容。",
+      "properties": {
+        "exists": {
+          "description": "文件当前是否存在。",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "绝对路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "exists"
+      ],
+      "type": "object"
+    },
+    "InitStatus": {
+      "description": "一个初始化步骤的结果。",
+      "oneOf": [
+        {
+          "const": "created",
+          "description": "本次新建。",
+          "type": "string"
+        },
+        {
+          "const": "existing",
+          "description": "已经就绪，原样保留（绝不覆盖已有的密钥与记录）。",
+          "type": "string"
+        },
+        {
+          "const": "recovered",
+          "description": "上次初始化中途中断留下了半成品，本次已补齐或回滚后重建。",
+          "type": "string"
+        },
+        {
+          "const": "repaired",
+          "description": "已有的不符合要求，本次已修好：密钥目录的权限收紧为只有当前用户可访问（只收紧、绝不放宽，SEC-002）；\nWER 排除登记补齐了缺的文件名；`runtime` 子目录原有两项读权限之一，本次补上了另一项。",
+          "type": "string"
+        },
+        {
+          "const": "skipped",
+          "description": "本平台没有这一步（如非 Windows 上的 `wer_exclusion`、`runtime_acl`），或没有可处理的对象\n（`runtime_acl`：没有 `runtime` 子目录或其中没有 worker 可执行文件）。",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "这一步失败，其余步骤照常完成。只有 `wer_exclusion` 与 `runtime_acl` 会这样：前者之后的解析因 D 缺失按规则处理，\n后者之后的解析以 `SANDBOX_UNAVAILABLE` 拒绝；都提示再跑 `clairmap init`（`runtime_acl` 必要时以管理员身份）。",
+          "type": "string"
+        }
+      ]
+    },
+    "InitStep": {
+      "description": "初始化的步骤，按执行顺序排列（PLT-005）。数据目录先于主密钥建立：生命周期锁文件放在数据目录里，\n两个进程同时首次运行时靠它串行化主密钥与客户端记录的创建。",
+      "oneOf": [
+        {
+          "const": "data_dir",
+          "description": "数据目录（含生命周期锁文件）。",
+          "type": "string"
+        },
+        {
+          "const": "master_key",
+          "description": "密钥目录与主密钥文件 `master.key`。",
+          "type": "string"
+        },
+        {
+          "const": "client_record",
+          "description": "客户端记录 `client.json`（客户端 ID 与设备密钥对）。",
+          "type": "string"
+        },
+        {
+          "const": "global_database",
+          "description": "全局库 `global.db` 及其迁移。",
+          "type": "string"
+        },
+        {
+          "const": "default_project",
+          "description": "默认项目（PRJ-001）：注册表、项目目录、`project.key`、`project.db`。",
+          "type": "string"
+        },
+        {
+          "const": "wer_exclusion",
+          "description": "Windows 的 WER 排除登记（规范 sandbox.md 第 15.1 节）：为当前用户登记每个 worker 可执行文件名\n（`HKCU` 下 `ExcludedApplications`，不写 `HKLM`）。非 Windows 记 `skipped`；失败记 `failed`，其余步骤照常完成。",
+          "type": "string"
+        },
+        {
+          "const": "runtime_acl",
+          "description": "Windows 的 `runtime` 子目录授权（规范 sandbox.md 第 3.3、15.1 节）：给程序目录下的 `runtime` 子目录授运行时\ncapability 与 Users 的读权限，只授在这个子目录上，不改上级目录、不撤销已有条目。非 Windows，或没有 `runtime`\n子目录、里面没有 worker 可执行文件时记 `skipped`（不建目录）；授权失败或读回仍不对记 `failed`，其余步骤照常完成。",
+          "type": "string"
+        }
+      ]
+    },
+    "InitStepResult": {
+      "description": "一个初始化步骤及其结果。",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/InitStatus",
+          "description": "结果。"
+        },
+        "step": {
+          "$ref": "#/$defs/InitStep",
+          "description": "步骤。"
+        }
+      },
+      "required": [
+        "step",
+        "status"
+      ],
+      "type": "object"
+    },
+    "LocationInfo": {
+      "description": "一个目录的位置信息。",
+      "properties": {
+        "exists": {
+          "description": "目录当前是否存在。",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "绝对路径。",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/PathSource",
+          "description": "位置的来源。"
+        }
+      },
+      "required": [
+        "path",
+        "source",
+        "exists"
+      ],
+      "type": "object"
+    },
+    "LocationWarning": {
+      "description": "存放位置的警告（不阻止操作）：`init` 报告与 `key import` 结果用它，条目与 `key export` 结果里的警告同形（`code` 与 `message`）。",
+      "properties": {
+        "code": {
+          "description": "稳定编码。目前只有 `NO_ACL_SUPPORT`：密钥目录所在的位置不能把访问限制到当前用户（没有访问控制，或无法确认），\n主密钥照常存放（SEC-002，ADR-0033 的补充）。",
+          "type": "string"
+        },
+        "message": {
+          "description": "面向用户的说明：是哪个目录、风险是什么、怎么消除。不含密钥内容。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "PathSource": {
+      "description": "目录位置的来源（PLT-007）。优先级：命令参数 > 环境变量 > 默认位置。",
+      "oneOf": [
+        {
+          "const": "default",
+          "description": "平台默认位置。",
+          "type": "string"
+        },
+        {
+          "const": "environment",
+          "description": "环境变量（`CLAIRMAP_KEY_DIR`、`CLAIRMAP_DATA_DIR`）。",
+          "type": "string"
+        },
+        {
+          "const": "argument",
+          "description": "命令参数（`--key-dir`、`--data-dir`）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.init-report:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`init` 命令的输出（PLT-005）。不含任何密钥内容：路径、ID 与各步骤的结果。",
+  "properties": {
+    "changed": {
+      "description": "本次是否新建或补齐了任何一项；全部已就绪时为 `false`。",
+      "type": "boolean"
+    },
+    "client_id": {
+      "description": "本机的客户端 ID（UUIDv7）。",
+      "type": "string"
+    },
+    "data_dir": {
+      "$ref": "#/$defs/LocationInfo",
+      "description": "数据目录。"
+    },
+    "default_project_id": {
+      "description": "默认项目的项目 ID（UUIDv7）。",
+      "type": "string"
+    },
+    "key_dir": {
+      "$ref": "#/$defs/LocationInfo",
+      "description": "密钥目录。"
+    },
+    "master_key": {
+      "$ref": "#/$defs/FileInfo",
+      "description": "主密钥文件。"
+    },
+    "recovered_projects": {
+      "description": "启动恢复处理的项目个数：回滚中断的创建、做完中断的删除（ADR-0027 第 10 条）。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "steps": {
+      "description": "各步骤的结果，按执行顺序。",
+      "items": {
+        "$ref": "#/$defs/InitStepResult"
+      },
+      "type": "array"
+    },
+    "warnings": {
+      "description": "存放位置的警告：这次初始化新建了主密钥、而密钥目录所在的位置不能限制访问时有一条 `NO_ACL_SUPPORT`\n（同一条也作为一次性提示写到 stderr）。为空表示没有需要提醒的；主密钥已经存在时不再提醒（`doctor` 持续显示）。",
+      "items": {
+        "$ref": "#/$defs/LocationWarning"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "changed",
+    "key_dir",
+    "master_key",
+    "data_dir",
+    "client_id",
+    "default_project_id",
+    "steps",
+    "recovered_projects"
+  ],
+  "title": "InitReport",
+  "type": "object"
+}

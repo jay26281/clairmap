@@ -1,0 +1,19 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 数采网关配置，2026-05-08 证书更新后，柏雨桐
+
+[uaserver]
+bind = "10.71.30.10"
+port = 4840
+security = "Basic256Sha256"
+
+[buffer]
+dsn = "postgresql://gwbuf:Gw#Buf2025@192.168.71.10:5432/gwbuffer"
+retain_hours = 72
+
+[users]
+collector_password = "OpcUa#Line71"
+
+[s7]
+targets = ["192.168.71.33", "192.168.71.34", "192.168.71.35", "192.168.71.36", "192.168.71.37", "192.168.71.38", "192.168.71.39", "192.168.71.40"]
+rack = 0
+slot = 1

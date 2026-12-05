@@ -1,0 +1,510 @@
+{
+  "$defs": {
+    "AttributePair": {
+      "description": "提及或关系上的轻量键值属性，不带来源与证据（提及与关系本身已有证据）。\n值只放取值（词表见 ontology.md 2.4），不得放入秘密值原文（LOG-004）。",
+      "properties": {
+        "name": {
+          "description": "属性名，如 `partial`、`derived`、`credential_kind`。",
+          "type": "string"
+        },
+        "value": {
+          "description": "属性值。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
+    "Evidence": {
+      "description": "证据：指向\"文档 — 块 — 区间\"。",
+      "properties": {
+        "block_id": {
+          "description": "块 ID。",
+          "type": "string"
+        },
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "span": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Span"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "块文本内的区间；缺省表示整个块。"
+        }
+      },
+      "required": [
+        "document_id",
+        "block_id"
+      ],
+      "type": "object"
+    },
+    "Hlc": {
+      "description": "混合逻辑时钟（HLC）时间戳，用于跨端排序（见 docs/specs/sync.md 第 3 节）。",
+      "properties": {
+        "counter": {
+          "description": "同一毫秒内的逻辑计数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wall_ms": {
+          "description": "Unix 毫秒时间。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "wall_ms",
+        "counter"
+      ],
+      "type": "object"
+    },
+    "RecordMeta": {
+      "description": "可同步记录的元数据（ARC-009）。",
+      "properties": {
+        "created_at": {
+          "$ref": "#/$defs/Hlc",
+          "description": "创建时的 HLC 时间戳。"
+        },
+        "created_by": {
+          "description": "创建该记录的客户端 ID。",
+          "type": "string"
+        },
+        "deleted": {
+          "description": "墓碑标记：删除只置此标记，不物理删除。",
+          "type": "boolean"
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Hlc"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "最后修改时的 HLC 时间戳。"
+        },
+        "updated_by": {
+          "description": "最后修改该记录的客户端 ID；同一 HLC 时据此裁决（ADR-0027 第 1 条）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "created_by",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "RelationType": {
+      "description": "关系类型（见 docs/specs/ontology.md 第 4 节）。序列化名称就是 4.1、4.2 表格里的关系代码。\n\n前 10 个变体是 M0 之初的关系（4.1），其后 42 个按 4.2 的先后追加；[`RelationType::ALL`] 与声明顺序一致。",
+      "oneOf": [
+        {
+          "const": "has_endpoint",
+          "description": "对外访问点。",
+          "type": "string"
+        },
+        {
+          "const": "resolves_to",
+          "description": "解析到（A 与 AAAA 记录）。",
+          "type": "string"
+        },
+        {
+          "const": "contains",
+          "description": "结构从属。",
+          "type": "string"
+        },
+        {
+          "const": "has_account",
+          "description": "系统上的账号。",
+          "type": "string"
+        },
+        {
+          "const": "uses_credential",
+          "description": "主体持有或使用的秘密。",
+          "type": "string"
+        },
+        {
+          "const": "member_of",
+          "description": "隶属。",
+          "type": "string"
+        },
+        {
+          "const": "responsible_for",
+          "description": "负责人、管理员、运营者。",
+          "type": "string"
+        },
+        {
+          "const": "owns",
+          "description": "拥有。",
+          "type": "string"
+        },
+        {
+          "const": "identified_by",
+          "description": "软实体与强标识的绑定。",
+          "type": "string"
+        },
+        {
+          "const": "co_occurs",
+          "description": "同一位置共同出现，弱关系，只作消解与分析线索。",
+          "type": "string"
+        },
+        {
+          "const": "cname_to",
+          "description": "CNAME 指向，用于子域名接管分析。",
+          "type": "string"
+        },
+        {
+          "const": "has_service",
+          "description": "地址或主机上开放的端口服务。",
+          "type": "string"
+        },
+        {
+          "const": "has_path",
+          "description": "站点下的目录、页面或接口。",
+          "type": "string"
+        },
+        {
+          "const": "served_by",
+          "description": "URL 由哪个端口服务提供，状态 candidate。",
+          "type": "string"
+        },
+        {
+          "const": "maps_to",
+          "description": "NAT、端口映射、反向代理、负载均衡。",
+          "type": "string"
+        },
+        {
+          "const": "runs",
+          "description": "运行的软件、固件或镜像及版本。",
+          "type": "string"
+        },
+        {
+          "const": "has_model",
+          "description": "设备实例的硬件型号。",
+          "type": "string"
+        },
+        {
+          "const": "version_of",
+          "description": "带版本的产品指向无版本的同名产品。",
+          "type": "string"
+        },
+        {
+          "const": "affected_by",
+          "description": "受影响。",
+          "type": "string"
+        },
+        {
+          "const": "instance_of",
+          "description": "已报告问题是某个公开编号漏洞的实例。",
+          "type": "string"
+        },
+        {
+          "const": "equivalent_to",
+          "description": "不同编号库里的同一漏洞，只连边不合并。",
+          "type": "string"
+        },
+        {
+          "const": "presents",
+          "description": "服务端出示的证书或主机密钥。",
+          "type": "string"
+        },
+        {
+          "const": "certifies",
+          "description": "证书主体与 SAN 绑定的名称。",
+          "type": "string"
+        },
+        {
+          "const": "signed_by",
+          "description": "应用或安装包的签名证书。",
+          "type": "string"
+        },
+        {
+          "const": "issued_by",
+          "description": "签发机关、发卡行、开户行，只在文本明示时建立。",
+          "type": "string"
+        },
+        {
+          "const": "pairs_with",
+          "description": "成对：私钥、公钥与证书。",
+          "type": "string"
+        },
+        {
+          "const": "authenticates_to",
+          "description": "秘密能认证到的资源。",
+          "type": "string"
+        },
+        {
+          "const": "stored_at",
+          "description": "秘密值存放或暴露的位置。",
+          "type": "string"
+        },
+        {
+          "const": "hash_of",
+          "description": "哈希对应的已知明文。",
+          "type": "string"
+        },
+        {
+          "const": "has_permission",
+          "description": "授权关系。",
+          "type": "string"
+        },
+        {
+          "const": "hosted_on",
+          "description": "承载于。",
+          "type": "string"
+        },
+        {
+          "const": "manages",
+          "description": "管理平面：堡垒机、运维平台、云管、域控。",
+          "type": "string"
+        },
+        {
+          "const": "trusts",
+          "description": "域信任。",
+          "type": "string"
+        },
+        {
+          "const": "connects_to",
+          "description": "观察到、配置或策略放行的访问关系。",
+          "type": "string"
+        },
+        {
+          "const": "points_to",
+          "description": "连接串指向的目标。",
+          "type": "string"
+        },
+        {
+          "const": "allows_domain",
+          "description": "开放平台侧的域名白名单。",
+          "type": "string"
+        },
+        {
+          "const": "has_client",
+          "description": "业务系统的客户端或入口应用。",
+          "type": "string"
+        },
+        {
+          "const": "integrates_with",
+          "description": "对接的第三方服务及其标识。",
+          "type": "string"
+        },
+        {
+          "const": "bound_to",
+          "description": "强绑定，强于 co_occurs。",
+          "type": "string"
+        },
+        {
+          "const": "filed_as",
+          "description": "站点或应用级备案。",
+          "type": "string"
+        },
+        {
+          "const": "owned_by",
+          "description": "资产归属或使用单位。",
+          "type": "string"
+        },
+        {
+          "const": "supplied_by",
+          "description": "供应商、开发商、集成商、运维外包。",
+          "type": "string"
+        },
+        {
+          "const": "source_of",
+          "description": "仓库是其源码。",
+          "type": "string"
+        },
+        {
+          "const": "posts_to",
+          "description": "机器人地址向哪个群发消息。",
+          "type": "string"
+        },
+        {
+          "const": "part_of",
+          "description": "复合值的子项（嵌套提及）。",
+          "type": "string"
+        },
+        {
+          "const": "located_at",
+          "description": "位置与层级。",
+          "type": "string"
+        },
+        {
+          "const": "broadcasts",
+          "description": "接入点广播的无线网络。",
+          "type": "string"
+        },
+        {
+          "const": "announced_by",
+          "description": "地址段由该自治系统通告。",
+          "type": "string"
+        },
+        {
+          "const": "processes",
+          "description": "业务系统处理的数据资产。",
+          "type": "string"
+        },
+        {
+          "const": "shares_data_with",
+          "description": "数据共享、对外提供或出境。",
+          "type": "string"
+        },
+        {
+          "const": "indicates",
+          "description": "IOC 或受感染对象指向的威胁对象。",
+          "type": "string"
+        },
+        {
+          "const": "targets",
+          "description": "威胁对象的攻击目标。",
+          "type": "string"
+        }
+      ]
+    },
+    "Source": {
+      "description": "来源。人工来源的置信度最高，人工决定优先于自动决定。",
+      "oneOf": [
+        {
+          "const": "rule",
+          "description": "规则。",
+          "type": "string"
+        },
+        {
+          "const": "plugin",
+          "description": "插件。",
+          "type": "string"
+        },
+        {
+          "const": "model",
+          "description": "模型。",
+          "type": "string"
+        },
+        {
+          "const": "human",
+          "description": "人工。",
+          "type": "string"
+        }
+      ]
+    },
+    "Span": {
+      "additionalProperties": false,
+      "description": "块文本内的区间：UTF-8 字节偏移，左闭右开（见 docs/specs/ir.md 第 6 节）。\n会出现在 worker 与插件的输出里，拒绝未知字段（SBX-006）。",
+      "properties": {
+        "end": {
+          "description": "结束字节偏移（不含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "起始字节偏移（含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "Status": {
+      "description": "实体或关系的状态。",
+      "oneOf": [
+        {
+          "const": "candidate",
+          "description": "候选。",
+          "type": "string"
+        },
+        {
+          "const": "confirmed",
+          "description": "已确认。",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "已驳回。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:ontology.relation:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "关系：带证据（GRF-001）。",
+  "properties": {
+    "attributes": {
+      "description": "轻量键值属性，不带来源与证据（关系本身已有证据）。其中该关系类型声明的身份属性\n（[`RelationType::identity_attributes`]，如 `connects_to` 的 `action`、`ports`、`protocol`）\n进入关系 ID：同一对端点上身份属性不同的两条边是两条关系，互不覆盖；其余属性不参与 ID。",
+      "items": {
+        "$ref": "#/$defs/AttributePair"
+      },
+      "type": "array"
+    },
+    "confidence": {
+      "description": "置信度，0–1。",
+      "format": "float",
+      "type": "number"
+    },
+    "evidence": {
+      "description": "证据。",
+      "items": {
+        "$ref": "#/$defs/Evidence"
+      },
+      "type": "array"
+    },
+    "from": {
+      "description": "起点实体 ID。",
+      "type": "string"
+    },
+    "id": {
+      "description": "关系 ID：抽取得到的关系由关系类型、两端提及 ID 与身份属性派生，人工添加的用 UUIDv7（第 3 节）。",
+      "type": "string"
+    },
+    "meta": {
+      "$ref": "#/$defs/RecordMeta",
+      "description": "记录元数据。"
+    },
+    "source": {
+      "$ref": "#/$defs/Source",
+      "description": "来源。"
+    },
+    "status": {
+      "$ref": "#/$defs/Status",
+      "description": "状态。"
+    },
+    "to": {
+      "description": "终点实体 ID。",
+      "type": "string"
+    },
+    "type": {
+      "$ref": "#/$defs/RelationType",
+      "description": "关系类型。"
+    }
+  },
+  "required": [
+    "id",
+    "type",
+    "from",
+    "to",
+    "status",
+    "source",
+    "confidence",
+    "meta"
+  ],
+  "title": "Relation",
+  "type": "object"
+}

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AutoJoinRoom</key>
+	<string>LL-0001</string>
+	<key>BandwidthKbps</key>
+	<integer>4096</integer>
+	<key>DisplayName</key>
+	<string>局领导会议室 Mac</string>
+	<key>LastUpdated</key>
+	<string>2026-10-20</string>
+	<key>PreferredCamera</key>
+	<string>FaceTime HD Camera</string>
+	<key>RecordLocalCopy</key>
+	<false/>
+	<key>RoomAdminAccount</key>
+	<string>roomadmin</string>
+	<key>RoomAdminPassword</key>
+	<string>Room#Mgr2026v</string>
+	<key>ServerAddress</key>
+	<string>10.61.26.10</string>
+	<key>ServerPort</key>
+	<integer>5061</integer>
+	<key>TestSampleMarker</key>
+	<string>【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA</string>
+</dict>
+</plist>

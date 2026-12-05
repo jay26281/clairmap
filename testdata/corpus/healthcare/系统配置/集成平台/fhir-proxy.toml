@@ -1,0 +1,37 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 数维集成科技有限公司 2024-08 上线，fhir-proxy 位于集成平台服务器 10.121.10.71
+title = "fhir-proxy 1.4 生产配置"
+
+[server]
+listen = "0.0.0.0:8443"
+tls_cert = "/etc/fhir-proxy/tls/esb-server.crt"
+tls_key = "/etc/fhir-proxy/tls/esb-server.key"
+read_timeout_s = 30
+
+[upstream]
+fhir_base = "http://10.121.10.71:7080/fhir/r4"
+health_path = "/metadata"
+pool = 32
+
+[oauth]
+issuer = "https://sso.linlan-hospital.example/oauth2"
+client_id = "fhir-proxy-ih"
+client_secret = "ffbe06b3a77bb4dce7a01fece94d7072"
+scopes = ["patient/*.read", "observation/*.read", "appointment/*.write"]
+token_ttl_s = 1800
+
+[[clients]]
+name = "互联网医院"
+ip = "10.121.40.11"
+scopes = ["appointment/*.write", "patient/*.read"]
+
+[[clients]]
+name = "区域健康信息平台"
+ip = "198.51.100.46"
+scopes = ["patient/*.read", "observation/*.read"]
+
+[log]
+level = "info"
+sink = "mysql"
+dsn = "esb_app:Esb#Plat2023@tcp(10.121.20.71:3306)/esb_log?charset=utf8mb4"
+keep_days = 90

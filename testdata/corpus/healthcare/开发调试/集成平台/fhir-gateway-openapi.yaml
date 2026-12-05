@@ -1,0 +1,118 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+openapi: "3.0.3"
+info:
+  title: 临澜中心医院 FHIR 网关接口
+  version: "1.4.0"
+  description: "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n数维集成提供的集成平台 FHIR R4 网关接口说明（示例仅用于联调）。"
+servers:
+  - url: "https://fhir.linlan-hospital.example/r4"
+security:
+  - oauth2: []
+paths:
+  "/oauth/token":
+    post:
+      summary: 申请访问令牌
+      tags:
+        - auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                grant_type:
+                  type: string
+                client_id:
+                  type: string
+                client_secret:
+                  type: string
+                scope:
+                  type: string
+            example:
+              grant_type: client_credentials
+              client_id: llch-lis-gw
+              client_secret: fhirCs_HHHHHHHHHHHHHHHHHHHHHHHHHHHH
+              scope: "patient/*.read"
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token:
+                    type: string
+                  token_type:
+                    type: string
+                  expires_in:
+                    type: integer
+              example:
+                access_token: eyJhbGciOiJSUzI1NiJ9.fhir-example
+                token_type: Bearer
+                expires_in: 1800
+      security: []
+  "/Patient/{id}":
+    get:
+      summary: 读取患者
+      tags:
+        - Patient
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          example: "0100236707"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  resourceType:
+                    type: string
+                  id:
+                    type: string
+                  name:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        text:
+                          type: string
+                  gender:
+                    type: string
+                  birthDate:
+                    type: string
+                  telecom:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        system:
+                          type: string
+                        value:
+                          type: string
+              example:
+                resourceType: Patient
+                id: "0100236707"
+                name:
+                  - text: 邱明
+                gender: male
+                birthDate: "1965-05-18"
+                telecom:
+                  - system: phone
+                    value: "19992586607"
+components:
+  securitySchemes:
+    oauth2:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: "https://fhir.linlan-hospital.example/oauth/token"
+          scopes:
+            "patient/*.read": 读取患者资源

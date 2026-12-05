@@ -1,0 +1,163 @@
+{
+  "$defs": {
+    "Outcome": {
+      "description": "结果。",
+      "oneOf": [
+        {
+          "const": "success",
+          "description": "成功。",
+          "type": "string"
+        },
+        {
+          "const": "failure",
+          "description": "失败。",
+          "type": "string"
+        },
+        {
+          "const": "denied",
+          "description": "被策略拒绝。",
+          "type": "string"
+        }
+      ]
+    },
+    "Via": {
+      "description": "入口。",
+      "oneOf": [
+        {
+          "const": "cli",
+          "description": "命令行。",
+          "type": "string"
+        },
+        {
+          "const": "gui",
+          "description": "图形界面。",
+          "type": "string"
+        },
+        {
+          "const": "mcp",
+          "description": "MCP。",
+          "type": "string"
+        },
+        {
+          "const": "watch",
+          "description": "监控目录。",
+          "type": "string"
+        },
+        {
+          "const": "plugin",
+          "description": "插件。",
+          "type": "string"
+        },
+        {
+          "const": "sync",
+          "description": "多端同步。",
+          "type": "string"
+        },
+        {
+          "const": "api",
+          "description": "本地 API。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.log-query-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`log query` 的参数。\n\n范围三选一：缺省（或 `project`）查一个项目的链，`global` 查全局链，`all` 查全局链加全部可读项目的链；\n同时给出两种以上是 `USAGE`。",
+  "properties": {
+    "action": {
+      "default": [],
+      "description": "只列这些动作（审计动作名，如 `import`、`project_create`），可重复，取“或”；不认识的动作名是 `USAGE`。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "all": {
+      "default": false,
+      "description": "查全局链加全部可读项目的链（显式选择才跨项目，PRJ-003）。",
+      "type": "boolean"
+    },
+    "global": {
+      "default": false,
+      "description": "改查全局链（项目增删、配置、初始化等全局事件）。",
+      "type": "boolean"
+    },
+    "limit": {
+      "default": null,
+      "description": "最多列出的事件数；缺省 50，上限 1000。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "offset": {
+      "default": null,
+      "description": "跳过前面的若干条（分页）；缺省 0。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "oldest_first": {
+      "default": false,
+      "description": "最早的在前；缺省最新的在前。",
+      "type": "boolean"
+    },
+    "outcome": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Outcome"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "只列这种结果的事件。"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "since": {
+      "default": null,
+      "description": "起点（含）：RFC 3339（`Z` 或数字时区偏移）、日期 `YYYY-MM-DD`（当天 UTC 零点），或相对写法 `<n>d`、`<n>h`、`<n>m`（多久之前）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "until": {
+      "default": null,
+      "description": "终点（不含），写法同 `since`。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "via": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Via"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "只列这个入口的事件。"
+    }
+  },
+  "title": "LogQueryParams",
+  "type": "object"
+}

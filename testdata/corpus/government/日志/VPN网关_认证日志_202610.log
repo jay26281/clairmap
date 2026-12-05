@@ -1,0 +1,244 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# SSL VPN 网关 vpn01 (203.0.113.20) 认证日志，2026 年 10 月；syslog 转发到 10.61.5.30
+Oct 01 08:12:31 vpn01 sslvpnd[2302]: auth user=vpn_yezijian src=203.0.113.168 method=ldap result=SUCCESS vip=10.61.100.158
+Oct 01 09:14:31 vpn01 sslvpnd[2302]: session user=vpn_yezijian src=203.0.113.168 closed duration=62m bytes_in=6176928 bytes_out=8817585
+Oct 01 11:30:20 vpn01 sslvpnd[2354]: health check ok sessions=2 cert_days_left=213
+Oct 01 11:40:47 vpn01 sslvpnd[2361]: health check ok sessions=3 cert_days_left=213
+Oct 01 11:51:13 vpn01 sslvpnd[2335]: health check ok sessions=6 cert_days_left=213
+Oct 01 12:33:30 vpn01 sslvpnd[2384]: health check ok sessions=8 cert_days_left=213
+Oct 01 14:03:58 vpn01 sslvpnd[2428]: health check ok sessions=0 cert_days_left=213
+Oct 02 11:42:43 vpn01 sslvpnd[2387]: health check ok sessions=2 cert_days_left=212
+Oct 02 12:06:33 vpn01 sslvpnd[2305]: auth user=vpn_weiguodong src=192.0.2.104 method=ldap result=SUCCESS vip=10.61.100.152
+Oct 02 12:49:33 vpn01 sslvpnd[2305]: session user=vpn_weiguodong src=192.0.2.104 closed duration=43m bytes_in=78896868 bytes_out=8472549
+Oct 02 14:22:36 vpn01 sslvpnd[2408]: health check ok sessions=7 cert_days_left=212
+Oct 02 17:48:53 vpn01 sslvpnd[2395]: health check ok sessions=3 cert_days_left=212
+Oct 03 08:52:59 vpn01 sslvpnd[2309]: auth user=vpn_pengbo src=192.0.2.185 method=local result=SUCCESS vip=10.61.100.61
+Oct 03 11:04:59 vpn01 sslvpnd[2309]: session user=vpn_pengbo src=192.0.2.185 closed duration=132m bytes_in=83823393 bytes_out=4611181
+Oct 03 13:04:32 vpn01 sslvpnd[2401]: health check ok sessions=7 cert_days_left=211
+Oct 03 15:38:22 vpn01 sslvpnd[2432]: health check ok sessions=6 cert_days_left=211
+Oct 03 16:15:02 vpn01 sslvpnd[2383]: health check ok sessions=5 cert_days_left=211
+Oct 03 17:16:29 vpn01 sslvpnd[2312]: auth user=vpn_pengbo src=203.0.113.161 method=local result=SUCCESS vip=10.61.100.44
+Oct 03 18:25:29 vpn01 sslvpnd[2312]: session user=vpn_pengbo src=203.0.113.161 closed duration=69m bytes_in=58936605 bytes_out=5087838
+Oct 04 12:33:01 vpn01 sslvpnd[2318]: auth user=vpn_yezijian src=192.0.2.85 method=ldap result=SUCCESS vip=10.61.100.111
+Oct 04 12:44:17 vpn01 sslvpnd[2321]: auth user=vpn_wuqiming src=192.0.2.234 method=local result=SUCCESS vip=10.61.100.153
+Oct 04 13:32:17 vpn01 sslvpnd[2321]: session user=vpn_wuqiming src=192.0.2.234 closed duration=48m bytes_in=50632226 bytes_out=8206216
+Oct 04 14:10:01 vpn01 sslvpnd[2318]: session user=vpn_yezijian src=192.0.2.85 closed duration=97m bytes_in=81510539 bytes_out=25804085
+Oct 05 12:01:56 vpn01 sslvpnd[2368]: health check ok sessions=7 cert_days_left=209
+Oct 05 13:01:04 vpn01 sslvpnd[2426]: health check ok sessions=3 cert_days_left=209
+Oct 05 13:03:40 vpn01 sslvpnd[2421]: health check ok sessions=4 cert_days_left=209
+Oct 05 14:02:22 vpn01 sslvpnd[2323]: auth user=vpn_pengbo src=203.0.113.110 method=local result=SUCCESS vip=10.61.100.89
+Oct 05 15:16:36 vpn01 sslvpnd[2420]: health check ok sessions=3 cert_days_left=209
+Oct 05 15:48:22 vpn01 sslvpnd[2323]: session user=vpn_pengbo src=203.0.113.110 closed duration=106m bytes_in=27977562 bytes_out=24069007
+Oct 05 17:25:10 vpn01 sslvpnd[2327]: auth user=vpn_jiaxiaofeng src=198.51.100.201 method=local result=SUCCESS vip=10.61.100.128
+Oct 05 18:23:10 vpn01 sslvpnd[2327]: session user=vpn_jiaxiaofeng src=198.51.100.201 closed duration=58m bytes_in=41791612 bytes_out=24843716
+Oct 05 18:35:36 vpn01 sslvpnd[2328]: health check ok sessions=3 cert_days_left=209
+Oct 05 18:53:03 vpn01 sslvpnd[2425]: health check ok sessions=3 cert_days_left=209
+Oct 06 10:32:40 vpn01 sslvpnd[2332]: auth user=vpn_jiaxiaofeng src=198.51.100.126 method=local result=SUCCESS vip=10.61.100.152
+Oct 06 11:54:44 vpn01 sslvpnd[2441]: health check ok sessions=6 cert_days_left=208
+Oct 06 12:44:40 vpn01 sslvpnd[2332]: session user=vpn_jiaxiaofeng src=198.51.100.126 closed duration=132m bytes_in=3161124 bytes_out=20985325
+Oct 06 13:11:46 vpn01 sslvpnd[2436]: health check ok sessions=8 cert_days_left=208
+Oct 06 15:03:38 vpn01 sslvpnd[2335]: auth user=vpn_xionglei src=198.51.100.135 method=local result=FAILED reason=bad_password
+Oct 06 17:38:39 vpn01 sslvpnd[2405]: health check ok sessions=1 cert_days_left=208
+Oct 07 08:07:00 vpn01 sslvpnd[2380]: health check ok sessions=4 cert_days_left=207
+Oct 07 14:16:02 vpn01 sslvpnd[2389]: health check ok sessions=4 cert_days_left=207
+Oct 07 16:47:43 vpn01 sslvpnd[2400]: health check ok sessions=8 cert_days_left=207
+Oct 07 17:13:57 vpn01 sslvpnd[2340]: auth user=vpn_luyiming src=192.0.2.199 method=ldap result=SUCCESS vip=10.61.100.120
+Oct 07 17:35:57 vpn01 sslvpnd[2340]: session user=vpn_luyiming src=192.0.2.199 closed duration=22m bytes_in=57888396 bytes_out=16077330
+Oct 07 18:18:24 vpn01 sslvpnd[2366]: health check ok sessions=3 cert_days_left=207
+Oct 08 08:17:46 vpn01 sslvpnd[2331]: health check ok sessions=2 cert_days_left=206
+Oct 08 09:06:19 vpn01 sslvpnd[2435]: health check ok sessions=3 cert_days_left=206
+Oct 08 11:31:37 vpn01 sslvpnd[2424]: health check ok sessions=8 cert_days_left=206
+Oct 08 13:52:06 vpn01 sslvpnd[2341]: auth user=vpn_xionglei src=198.51.100.159 method=ldap result=SUCCESS vip=10.61.100.151
+Oct 08 15:48:06 vpn01 sslvpnd[2341]: session user=vpn_xionglei src=198.51.100.159 closed duration=116m bytes_in=57091103 bytes_out=27315102
+Oct 08 21:14:41 vpn01 sslvpnd[2343]: auth user=ops_shared src=198.51.100.77 method=local result=SUCCESS vip=10.61.100.175
+Oct 08 22:06:41 vpn01 sslvpnd[2343]: session user=ops_shared src=198.51.100.77 closed duration=52m bytes_in=26354664 bytes_out=4921967
+Oct 09 09:13:34 vpn01 sslvpnd[2329]: health check ok sessions=6 cert_days_left=205
+Oct 09 12:19:35 vpn01 sslvpnd[2350]: health check ok sessions=8 cert_days_left=205
+Oct 09 12:53:10 vpn01 sslvpnd[2378]: health check ok sessions=4 cert_days_left=205
+Oct 09 13:33:59 vpn01 sslvpnd[2348]: auth user=vpn_jiaxiaofeng src=203.0.113.167 method=local result=SUCCESS vip=10.61.100.164
+Oct 09 13:43:59 vpn01 sslvpnd[2348]: session user=vpn_jiaxiaofeng src=203.0.113.167 closed duration=10m bytes_in=73339902 bytes_out=19042924
+Oct 09 13:47:04 vpn01 sslvpnd[2367]: health check ok sessions=0 cert_days_left=205
+Oct 09 20:12:11 vpn01 sslvpnd[2353]: auth user=ops_shared src=198.51.100.77 method=local result=SUCCESS vip=10.61.100.14
+Oct 09 20:48:11 vpn01 sslvpnd[2353]: session user=ops_shared src=198.51.100.77 closed duration=36m bytes_in=59603147 bytes_out=28791649
+Oct 10 13:56:40 vpn01 sslvpnd[2399]: health check ok sessions=8 cert_days_left=204
+Oct 10 15:50:11 vpn01 sslvpnd[2346]: health check ok sessions=5 cert_days_left=204
+Oct 10 17:34:50 vpn01 sslvpnd[2364]: health check ok sessions=2 cert_days_left=204
+Oct 10 17:47:13 vpn01 sslvpnd[2347]: health check ok sessions=1 cert_days_left=204
+Oct 10 18:29:52 vpn01 sslvpnd[2430]: health check ok sessions=4 cert_days_left=204
+Oct 10 23:12:44 vpn01 sslvpnd[2357]: auth user=ops_shared src=203.0.113.58 method=local result=SUCCESS vip=10.61.100.34
+Oct 11 00:27:44 vpn01 sslvpnd[2357]: session user=ops_shared src=203.0.113.58 closed duration=75m bytes_in=3390939 bytes_out=26933016
+Oct 11 13:25:53 vpn01 sslvpnd[2418]: health check ok sessions=1 cert_days_left=203
+Oct 11 14:15:59 vpn01 sslvpnd[2438]: health check ok sessions=5 cert_days_left=203
+Oct 11 15:06:38 vpn01 sslvpnd[2348]: health check ok sessions=6 cert_days_left=203
+Oct 12 11:40:32 vpn01 sslvpnd[2340]: health check ok sessions=7 cert_days_left=202
+Oct 12 11:45:44 vpn01 sslvpnd[2358]: auth user=vpn_fangzhendong src=198.51.100.185 method=ldap result=SUCCESS vip=10.61.100.117
+Oct 12 12:38:59 vpn01 sslvpnd[2364]: auth user=vpn_xionglei src=203.0.113.153 method=ldap result=SUCCESS vip=10.61.100.166
+Oct 12 13:45:44 vpn01 sslvpnd[2358]: session user=vpn_fangzhendong src=198.51.100.185 closed duration=120m bytes_in=21070743 bytes_out=18868195
+Oct 12 14:53:59 vpn01 sslvpnd[2364]: session user=vpn_xionglei src=203.0.113.153 closed duration=135m bytes_in=25678523 bytes_out=6668949
+Oct 12 16:31:36 vpn01 sslvpnd[2412]: health check ok sessions=4 cert_days_left=202
+Oct 12 17:26:49 vpn01 sslvpnd[2363]: health check ok sessions=0 cert_days_left=202
+Oct 12 20:55:31 vpn01 sslvpnd[2368]: auth user=ops_shared src=198.51.100.77 method=local result=SUCCESS vip=10.61.100.29
+Oct 12 22:23:31 vpn01 sslvpnd[2368]: session user=ops_shared src=198.51.100.77 closed duration=88m bytes_in=37907192 bytes_out=21685312
+Oct 13 08:32:27 vpn01 sslvpnd[2336]: health check ok sessions=8 cert_days_left=201
+Oct 13 11:48:18 vpn01 sslvpnd[2316]: health check ok sessions=7 cert_days_left=201
+Oct 13 12:52:26 vpn01 sslvpnd[2375]: health check ok sessions=6 cert_days_left=201
+Oct 13 12:57:53 vpn01 sslvpnd[2377]: health check ok sessions=6 cert_days_left=201
+Oct 13 17:10:32 vpn01 sslvpnd[2370]: auth user=vpn_weiguodong src=192.0.2.179 method=ldap result=SUCCESS vip=10.61.100.120
+Oct 13 18:32:32 vpn01 sslvpnd[2370]: session user=vpn_weiguodong src=192.0.2.179 closed duration=82m bytes_in=83052356 bytes_out=5059702
+Oct 14 10:14:12 vpn01 sslvpnd[2407]: health check ok sessions=1 cert_days_left=200
+Oct 14 11:20:57 vpn01 sslvpnd[2325]: health check ok sessions=2 cert_days_left=200
+Oct 14 13:51:18 vpn01 sslvpnd[2391]: health check ok sessions=2 cert_days_left=200
+Oct 14 15:46:13 vpn01 sslvpnd[2433]: health check ok sessions=3 cert_days_left=200
+Oct 14 16:16:16 vpn01 sslvpnd[2378]: auth user=vpn_jiaxiaofeng src=192.0.2.193 method=local result=SUCCESS vip=10.61.100.139
+Oct 14 18:02:16 vpn01 sslvpnd[2378]: session user=vpn_jiaxiaofeng src=192.0.2.193 closed duration=106m bytes_in=20434318 bytes_out=1247150
+Oct 14 22:17:21 vpn01 sslvpnd[2381]: auth user=ops_shared src=203.0.113.58 method=local result=SUCCESS vip=10.61.100.35
+Oct 14 23:10:21 vpn01 sslvpnd[2381]: session user=ops_shared src=203.0.113.58 closed duration=53m bytes_in=26194648 bytes_out=12631436
+Oct 15 01:16:52 vpn01 sslvpnd[2389]: auth user=ops_shared src=198.51.100.77 method=local result=SUCCESS vip=10.61.100.35
+Oct 15 02:01:52 vpn01 sslvpnd[2389]: session user=ops_shared src=198.51.100.77 closed duration=45m bytes_in=74702994 bytes_out=10089283
+Oct 15 09:58:26 vpn01 sslvpnd[2417]: health check ok sessions=4 cert_days_left=199
+Oct 15 11:48:06 vpn01 sslvpnd[2390]: auth user=vpn_xionglei src=192.0.2.176 method=ldap result=SUCCESS vip=10.61.100.123
+Oct 15 13:36:06 vpn01 sslvpnd[2390]: session user=vpn_xionglei src=192.0.2.176 closed duration=108m bytes_in=45163843 bytes_out=6095892
+Oct 15 21:02:17 vpn01 sslvpnd[2393]: auth user=ops_shared src=203.0.113.58 method=local result=SUCCESS vip=10.61.100.37
+Oct 15 23:10:17 vpn01 sslvpnd[2393]: session user=ops_shared src=203.0.113.58 closed duration=128m bytes_in=44454283 bytes_out=29874335
+Oct 16 01:22:25 vpn01 sslvpnd[2394]: auth user=ops_shared src=203.0.113.58 method=local result=SUCCESS vip=10.61.100.179
+Oct 16 01:55:25 vpn01 sslvpnd[2394]: session user=ops_shared src=203.0.113.58 closed duration=33m bytes_in=77810552 bytes_out=13994143
+Oct 16 08:45:54 vpn01 sslvpnd[2321]: health check ok sessions=8 cert_days_left=198
+Oct 16 09:11:33 vpn01 sslvpnd[2399]: auth user=vpn_wuqiming src=198.51.100.35 method=local result=SUCCESS vip=10.61.100.18
+Oct 16 09:26:00 vpn01 sslvpnd[2401]: auth user=vpn_fangzhendong src=198.51.100.105 method=ldap result=SUCCESS vip=10.61.100.62
+Oct 16 10:19:24 vpn01 sslvpnd[2353]: health check ok sessions=1 cert_days_left=198
+Oct 16 10:45:00 vpn01 sslvpnd[2401]: session user=vpn_fangzhendong src=198.51.100.105 closed duration=79m bytes_in=72966995 bytes_out=15381192
+Oct 16 11:04:33 vpn01 sslvpnd[2399]: session user=vpn_wuqiming src=198.51.100.35 closed duration=113m bytes_in=24717988 bytes_out=29565293
+Oct 16 12:03:48 vpn01 sslvpnd[2339]: health check ok sessions=5 cert_days_left=198
+Oct 16 12:42:05 vpn01 sslvpnd[2362]: health check ok sessions=3 cert_days_left=198
+Oct 16 13:33:53 vpn01 sslvpnd[2356]: health check ok sessions=5 cert_days_left=198
+Oct 16 14:40:27 vpn01 sslvpnd[2429]: health check ok sessions=3 cert_days_left=198
+Oct 16 14:40:41 vpn01 sslvpnd[2422]: health check ok sessions=7 cert_days_left=198
+Oct 16 14:44:06 vpn01 sslvpnd[2326]: health check ok sessions=5 cert_days_left=198
+Oct 16 16:45:54 vpn01 sslvpnd[2394]: health check ok sessions=1 cert_days_left=198
+Oct 16 18:14:27 vpn01 sslvpnd[2440]: health check ok sessions=4 cert_days_left=198
+Oct 17 09:29:44 vpn01 sslvpnd[2406]: auth user=vpn_weiguodong src=203.0.113.62 method=ldap result=SUCCESS vip=10.61.100.90
+Oct 17 09:40:44 vpn01 sslvpnd[2406]: session user=vpn_weiguodong src=203.0.113.62 closed duration=11m bytes_in=47937867 bytes_out=18748409
+Oct 17 09:41:32 vpn01 sslvpnd[2369]: health check ok sessions=8 cert_days_left=197
+Oct 17 19:58:33 vpn01 sslvpnd[2412]: auth user=vpn_xionglei src=198.51.100.158 method=local result=FAILED reason=bad_password
+Oct 18 03:41:05 vpn01 sslvpnd[2415]: auth user=test src=198.51.100.201 method=local result=FAILED reason=bad_password
+Oct 18 03:41:14 vpn01 sslvpnd[2419]: auth user=ops_shared src=198.51.100.201 method=local result=FAILED reason=bad_password
+Oct 18 03:41:23 vpn01 sslvpnd[2421]: auth user=test src=198.51.100.201 method=local result=FAILED reason=bad_password
+Oct 18 03:41:32 vpn01 sslvpnd[2422]: auth user=vpnadmin src=198.51.100.201 method=local result=FAILED reason=bad_password
+Oct 18 03:41:41 vpn01 sslvpnd[2425]: auth user=admin src=198.51.100.201 method=local result=FAILED reason=bad_password
+Oct 18 03:41:50 vpn01 sslvpnd[2426]: auth user=ops_shared src=198.51.100.201 method=local result=FAILED reason=bad_password
+Oct 18 03:41:59 vpn01 sslvpnd[2431]: auth user=ops src=198.51.100.201 method=local result=FAILED reason=bad_password
+Oct 18 03:42:08 vpn01 sslvpnd[2438]: auth user=admin src=198.51.100.201 method=local result=FAILED reason=bad_password
+Oct 18 03:42:17 vpn01 sslvpnd[2439]: auth user=ops_shared src=198.51.100.201 method=local result=FAILED reason=bad_password
+Oct 18 03:42:26 vpn01 sslvpnd[2444]: auth user=test src=198.51.100.201 method=local result=FAILED reason=bad_password
+Oct 18 03:42:35 vpn01 sslvpnd[2445]: auth user=vpnadmin src=198.51.100.201 method=local result=FAILED reason=bad_password
+Oct 18 03:42:44 vpn01 sslvpnd[2452]: auth user=ops src=198.51.100.201 method=local result=FAILED reason=bad_password
+Oct 18 03:42:53 vpn01 sslvpnd[2456]: auth user=admin src=198.51.100.201 method=local result=FAILED reason=bad_password
+Oct 18 03:43:02 vpn01 sslvpnd[2460]: auth user=test src=198.51.100.201 method=local result=FAILED reason=bad_password
+Oct 18 13:40:00 vpn01 sslvpnd[2371]: health check ok sessions=4 cert_days_left=196
+Oct 18 17:58:40 vpn01 sslvpnd[2392]: health check ok sessions=3 cert_days_left=196
+Oct 18 18:01:43 vpn01 sslvpnd[2374]: health check ok sessions=8 cert_days_left=196
+Oct 19 08:05:02 vpn01 sslvpnd[2388]: health check ok sessions=4 cert_days_left=195
+Oct 19 11:15:27 vpn01 sslvpnd[2344]: health check ok sessions=7 cert_days_left=195
+Oct 19 11:24:50 vpn01 sslvpnd[2403]: health check ok sessions=1 cert_days_left=195
+Oct 19 12:05:53 vpn01 sslvpnd[2393]: health check ok sessions=5 cert_days_left=195
+Oct 19 13:06:49 vpn01 sslvpnd[2349]: health check ok sessions=4 cert_days_left=195
+Oct 19 14:55:39 vpn01 sslvpnd[2468]: auth user=vpn_pengbo src=203.0.113.95 method=local result=SUCCESS vip=10.61.100.180
+Oct 19 15:13:38 vpn01 sslvpnd[2398]: health check ok sessions=0 cert_days_left=195
+Oct 19 15:52:39 vpn01 sslvpnd[2468]: session user=vpn_pengbo src=203.0.113.95 closed duration=57m bytes_in=36425635 bytes_out=23197196
+Oct 19 22:45:15 vpn01 sslvpnd[2475]: auth user=ops_shared src=203.0.113.58 method=local result=SUCCESS vip=10.61.100.56
+Oct 19 23:24:15 vpn01 sslvpnd[2475]: session user=ops_shared src=203.0.113.58 closed duration=39m bytes_in=45146934 bytes_out=7760693
+Oct 20 12:10:07 vpn01 sslvpnd[2404]: health check ok sessions=3 cert_days_left=194
+Oct 20 15:31:20 vpn01 sslvpnd[2320]: health check ok sessions=0 cert_days_left=194
+Oct 20 15:54:02 vpn01 sslvpnd[2439]: health check ok sessions=3 cert_days_left=194
+Oct 20 17:04:48 vpn01 sslvpnd[2479]: auth user=vpn_xionglei src=203.0.113.90 method=ldap result=SUCCESS vip=10.61.100.27
+Oct 20 18:00:48 vpn01 sslvpnd[2479]: session user=vpn_xionglei src=203.0.113.90 closed duration=56m bytes_in=84891934 bytes_out=9512395
+Oct 21 09:39:24 vpn01 sslvpnd[2355]: health check ok sessions=7 cert_days_left=193
+Oct 21 10:45:55 vpn01 sslvpnd[2482]: auth user=vpn_pengbo src=198.51.100.175 method=local result=SUCCESS vip=10.61.100.17
+Oct 21 10:51:48 vpn01 sslvpnd[2489]: auth user=vpn_luyiming src=192.0.2.219 method=local result=FAILED reason=bad_password
+Oct 21 11:08:27 vpn01 sslvpnd[2360]: health check ok sessions=0 cert_days_left=193
+Oct 21 12:04:44 vpn01 sslvpnd[2373]: health check ok sessions=4 cert_days_left=193
+Oct 21 12:42:55 vpn01 sslvpnd[2482]: session user=vpn_pengbo src=198.51.100.175 closed duration=117m bytes_in=86796369 bytes_out=5425474
+Oct 21 14:13:57 vpn01 sslvpnd[2343]: health check ok sessions=6 cert_days_left=193
+Oct 21 17:37:47 vpn01 sslvpnd[2370]: health check ok sessions=0 cert_days_left=193
+Oct 21 22:02:17 vpn01 sslvpnd[2497]: auth user=ops_shared src=198.51.100.77 method=local result=SUCCESS vip=10.61.100.46
+Oct 21 22:48:17 vpn01 sslvpnd[2497]: session user=ops_shared src=198.51.100.77 closed duration=46m bytes_in=56407921 bytes_out=1768191
+Oct 22 10:36:05 vpn01 sslvpnd[2406]: health check ok sessions=2 cert_days_left=192
+Oct 22 12:40:25 vpn01 sslvpnd[2357]: health check ok sessions=8 cert_days_left=192
+Oct 22 18:05:28 vpn01 sslvpnd[2385]: health check ok sessions=0 cert_days_left=192
+Oct 22 18:29:10 vpn01 sslvpnd[2504]: auth user=vpn_xionglei src=198.51.100.142 method=ldap result=SUCCESS vip=10.61.100.37
+Oct 22 18:47:10 vpn01 sslvpnd[2504]: session user=vpn_xionglei src=198.51.100.142 closed duration=18m bytes_in=67438178 bytes_out=20795488
+Oct 23 02:09:58 vpn01 sslvpnd[2507]: auth user=ops_shared src=192.0.2.140 method=local result=FAILED reason=bad_password
+Oct 23 02:10:33 vpn01 sslvpnd[2508]: auth user=ops_shared src=192.0.2.140 method=local result=SUCCESS vip=10.61.100.45
+Oct 23 02:40:33 vpn01 sslvpnd[2508]: session user=ops_shared src=192.0.2.140 closed duration=30m bytes_in=43984297 bytes_out=11632133
+Oct 23 09:22:53 vpn01 sslvpnd[2423]: health check ok sessions=5 cert_days_left=191
+Oct 23 10:29:29 vpn01 sslvpnd[2431]: health check ok sessions=8 cert_days_left=191
+Oct 23 10:55:15 vpn01 sslvpnd[2376]: health check ok sessions=8 cert_days_left=191
+Oct 23 12:54:40 vpn01 sslvpnd[2427]: health check ok sessions=8 cert_days_left=191
+Oct 23 14:22:13 vpn01 sslvpnd[2416]: health check ok sessions=7 cert_days_left=191
+Oct 23 14:42:43 vpn01 sslvpnd[2372]: health check ok sessions=4 cert_days_left=191
+Oct 23 16:52:37 vpn01 sslvpnd[2327]: health check ok sessions=8 cert_days_left=191
+Oct 23 17:17:44 vpn01 sslvpnd[2511]: auth user=vpn_pengbo src=203.0.113.221 method=local result=SUCCESS vip=10.61.100.24
+Oct 23 17:26:52 vpn01 sslvpnd[2358]: health check ok sessions=6 cert_days_left=191
+Oct 23 19:33:44 vpn01 sslvpnd[2511]: session user=vpn_pengbo src=203.0.113.221 closed duration=136m bytes_in=64659574 bytes_out=21638335
+Oct 23 22:01:13 vpn01 sslvpnd[2513]: auth user=ops_shared src=203.0.113.58 method=local result=SUCCESS vip=10.61.100.162
+Oct 23 22:40:13 vpn01 sslvpnd[2513]: session user=ops_shared src=203.0.113.58 closed duration=39m bytes_in=66933455 bytes_out=18387191
+Oct 24 08:09:48 vpn01 sslvpnd[2338]: health check ok sessions=5 cert_days_left=190
+Oct 24 09:59:58 vpn01 sslvpnd[2324]: health check ok sessions=7 cert_days_left=190
+Oct 24 12:35:01 vpn01 sslvpnd[2519]: auth user=vpn_jiaxiaofeng src=198.51.100.19 method=local result=SUCCESS vip=10.61.100.77
+Oct 24 13:08:01 vpn01 sslvpnd[2519]: session user=vpn_jiaxiaofeng src=198.51.100.19 closed duration=33m bytes_in=57982397 bytes_out=11063394
+Oct 24 13:19:05 vpn01 sslvpnd[2345]: health check ok sessions=8 cert_days_left=190
+Oct 24 14:31:53 vpn01 sslvpnd[2525]: auth user=vpn_luyiming src=192.0.2.216 method=ldap result=SUCCESS vip=10.61.100.107
+Oct 24 14:32:32 vpn01 sslvpnd[2341]: health check ok sessions=0 cert_days_left=190
+Oct 24 15:20:53 vpn01 sslvpnd[2525]: session user=vpn_luyiming src=192.0.2.216 closed duration=49m bytes_in=85918721 bytes_out=10665938
+Oct 24 16:47:41 vpn01 sslvpnd[2337]: health check ok sessions=5 cert_days_left=190
+Oct 25 09:01:51 vpn01 sslvpnd[2390]: health check ok sessions=2 cert_days_left=189
+Oct 25 10:34:48 vpn01 sslvpnd[2317]: health check ok sessions=6 cert_days_left=189
+Oct 25 10:35:23 vpn01 sslvpnd[2414]: health check ok sessions=7 cert_days_left=189
+Oct 25 11:10:34 vpn01 sslvpnd[2413]: health check ok sessions=8 cert_days_left=189
+Oct 25 11:34:46 vpn01 sslvpnd[2397]: health check ok sessions=4 cert_days_left=189
+Oct 25 12:40:53 vpn01 sslvpnd[2342]: health check ok sessions=8 cert_days_left=189
+Oct 25 12:50:56 vpn01 sslvpnd[2323]: health check ok sessions=6 cert_days_left=189
+Oct 26 09:05:59 vpn01 sslvpnd[2434]: health check ok sessions=0 cert_days_left=188
+Oct 26 09:41:11 vpn01 sslvpnd[2319]: health check ok sessions=4 cert_days_left=188
+Oct 26 10:17:13 vpn01 sslvpnd[2526]: auth user=vpn_pengbo src=198.51.100.42 method=local result=SUCCESS vip=10.61.100.113
+Oct 26 10:45:38 vpn01 sslvpnd[2365]: health check ok sessions=6 cert_days_left=188
+Oct 26 11:04:13 vpn01 sslvpnd[2526]: session user=vpn_pengbo src=198.51.100.42 closed duration=47m bytes_in=83088022 bytes_out=20461445
+Oct 26 15:06:08 vpn01 sslvpnd[2382]: health check ok sessions=0 cert_days_left=188
+Oct 26 16:17:52 vpn01 sslvpnd[2379]: health check ok sessions=8 cert_days_left=188
+Oct 26 18:40:26 vpn01 sslvpnd[2419]: health check ok sessions=4 cert_days_left=188
+Oct 27 02:48:27 vpn01 sslvpnd[2528]: auth user=ops_shared src=198.51.100.77 method=local result=SUCCESS vip=10.61.100.87
+Oct 27 03:30:27 vpn01 sslvpnd[2528]: session user=ops_shared src=198.51.100.77 closed duration=42m bytes_in=6623956 bytes_out=19686230
+Oct 27 11:51:25 vpn01 sslvpnd[2318]: health check ok sessions=7 cert_days_left=187
+Oct 27 12:35:14 vpn01 sslvpnd[2529]: auth user=vpn_weiguodong src=192.0.2.160 method=ldap result=SUCCESS vip=10.61.100.36
+Oct 27 14:02:14 vpn01 sslvpnd[2529]: session user=vpn_weiguodong src=192.0.2.160 closed duration=87m bytes_in=79161072 bytes_out=10996948
+Oct 27 17:29:19 vpn01 sslvpnd[2536]: auth user=vpn_fangzhendong src=203.0.113.227 method=ldap result=SUCCESS vip=10.61.100.98
+Oct 27 18:39:19 vpn01 sslvpnd[2536]: session user=vpn_fangzhendong src=203.0.113.227 closed duration=70m bytes_in=52401924 bytes_out=20757856
+Oct 28 09:49:56 vpn01 sslvpnd[2322]: health check ok sessions=2 cert_days_left=186
+Oct 28 10:52:43 vpn01 sslvpnd[2540]: auth user=vpn_jiaxiaofeng src=203.0.113.160 method=local result=SUCCESS vip=10.61.100.17
+Oct 28 11:42:02 vpn01 sslvpnd[2545]: auth user=vpn_jiaxiaofeng src=198.51.100.91 method=local result=SUCCESS vip=10.61.100.23
+Oct 28 11:46:26 vpn01 sslvpnd[2411]: health check ok sessions=2 cert_days_left=186
+Oct 28 13:03:43 vpn01 sslvpnd[2540]: session user=vpn_jiaxiaofeng src=203.0.113.160 closed duration=131m bytes_in=61251534 bytes_out=24032165
+Oct 28 13:28:02 vpn01 sslvpnd[2545]: session user=vpn_jiaxiaofeng src=198.51.100.91 closed duration=106m bytes_in=21923378 bytes_out=25563352
+Oct 28 22:05:26 vpn01 sslvpnd[2547]: auth user=ops_shared src=203.0.113.58 method=local result=SUCCESS vip=10.61.100.142
+Oct 28 22:23:26 vpn01 sslvpnd[2547]: session user=ops_shared src=203.0.113.58 closed duration=18m bytes_in=78145317 bytes_out=3698031
+Oct 29 08:08:12 vpn01 sslvpnd[2333]: health check ok sessions=5 cert_days_left=185
+Oct 29 09:16:20 vpn01 sslvpnd[2351]: health check ok sessions=6 cert_days_left=185
+Oct 29 09:33:22 vpn01 sslvpnd[2359]: health check ok sessions=2 cert_days_left=185
+Oct 29 10:36:07 vpn01 sslvpnd[2409]: health check ok sessions=5 cert_days_left=185
+Oct 29 13:03:44 vpn01 sslvpnd[2352]: health check ok sessions=5 cert_days_left=185
+Oct 29 15:21:52 vpn01 sslvpnd[2555]: auth user=vpn_fangzhendong src=203.0.113.43 method=ldap result=SUCCESS vip=10.61.100.191
+Oct 29 15:57:18 vpn01 sslvpnd[2410]: health check ok sessions=4 cert_days_left=185
+Oct 29 16:39:52 vpn01 sslvpnd[2555]: session user=vpn_fangzhendong src=203.0.113.43 closed duration=78m bytes_in=14917166 bytes_out=10294870
+Oct 30 08:20:01 vpn01 sslvpnd[2330]: health check ok sessions=3 cert_days_left=184
+Oct 30 09:52:24 vpn01 sslvpnd[2396]: health check ok sessions=0 cert_days_left=184
+Oct 30 10:09:58 vpn01 sslvpnd[2556]: auth user=vpn_yezijian src=203.0.113.110 method=ldap result=SUCCESS vip=10.61.100.48
+Oct 30 11:51:58 vpn01 sslvpnd[2556]: session user=vpn_yezijian src=203.0.113.110 closed duration=102m bytes_in=70082941 bytes_out=5760063
+Oct 30 13:47:52 vpn01 sslvpnd[2381]: health check ok sessions=6 cert_days_left=184
+Oct 30 15:39:55 vpn01 sslvpnd[2437]: health check ok sessions=6 cert_days_left=184
+Oct 30 16:09:11 vpn01 sslvpnd[2334]: health check ok sessions=4 cert_days_left=184
+Oct 30 16:26:21 vpn01 sslvpnd[2402]: health check ok sessions=6 cert_days_left=184
+Oct 30 18:06:18 vpn01 sslvpnd[2332]: health check ok sessions=2 cert_days_left=184
+Oct 30 18:21:29 vpn01 sslvpnd[2415]: health check ok sessions=3 cert_days_left=184
+Oct 30 18:59:24 vpn01 sslvpnd[2386]: health check ok sessions=1 cert_days_left=184
+Oct 30 20:50:01 vpn01 sslvpnd[2558]: auth user=ops_shared src=198.51.100.77 method=local result=SUCCESS vip=10.61.100.178
+Oct 30 22:23:01 vpn01 sslvpnd[2558]: session user=ops_shared src=198.51.100.77 closed duration=93m bytes_in=12645675 bytes_out=19514227

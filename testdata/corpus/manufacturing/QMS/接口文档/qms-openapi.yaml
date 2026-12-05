@@ -1,0 +1,49 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+openapi: "3.0.3"
+info:
+  title: QMS 质量追溯 API
+  version: "1.4.0"
+  description: "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n衡钧装备 QMS 质量追溯接口。联系人：庞国庆 pang.guoqing@hengjun-equip.example"
+servers:
+  - url: "https://qms.hengjun-equip.example"
+  - url: "http://10.71.20.35:8080"
+security:
+  - bearer: []
+paths:
+  "/api/auth/login":
+    post:
+      summary: 账号登录
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                username:
+                  type: string
+                password:
+                  type: string
+            example:
+              username: qms_quality
+              password: "Quality#2026"
+      responses:
+        "200":
+          description: OK
+  "/api/inspection":
+    post:
+      summary: 上报检验结果
+      responses:
+        "200":
+          description: OK
+  "/api/trace/{serialNo}":
+    get:
+      summary: 整机追溯链
+      responses:
+        "200":
+          description: OK
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer

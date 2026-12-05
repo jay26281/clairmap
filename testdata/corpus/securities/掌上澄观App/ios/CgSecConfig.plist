@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>APIBaseURL</key>
+	<string>https://api.chengguan-sec.example</string>
+	<key>BuildNumber</key>
+	<integer>518</integer>
+	<key>QuoteWS</key>
+	<string>wss://hq.chengguan-sec.example/ws</string>
+	<key>TestSampleMarker</key>
+	<string>【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA</string>
+	<key>UATAccount</key>
+	<string>uat_app01</string>
+	<key>UATPassword</key>
+	<string>Uat#App0920</string>
+</dict>
+</plist>

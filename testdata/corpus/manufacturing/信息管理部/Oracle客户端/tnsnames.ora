@@ -1,0 +1,33 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 衡钧装备 Oracle 客户端连接串（ERP / MES）
+
+ERPPRD =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = 10.71.20.10)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = erpprd)
+    )
+  )
+
+MESPRD =
+  (DESCRIPTION =
+    (ADDRESS_LIST =
+      (ADDRESS = (PROTOCOL = TCP)(HOST = 10.71.20.12)(PORT = 1521))
+      (ADDRESS = (PROTOCOL = TCP)(HOST = 10.71.20.15)(PORT = 1521))
+      (FAILOVER = yes)
+    )
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = mesprd)
+    )
+  )
+
+MES36_OLD =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = mesdb-v36.hengjun-equip.example)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SID = MES36)
+    )
+  )

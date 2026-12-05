@@ -1,0 +1,23 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 2026-03-02 开学首日 DNS 主服务器 10.111.10.2 宕机，唐浩然临时写入；恢复后未删除
+127.0.0.1       localhost
+
+10.111.20.11    jwxt.linlan-ut.example
+10.111.20.21    xg.linlan-ut.example
+10.111.30.10    ecard.linlan-ut.example
+10.111.10.20    cas.linlan-ut.example
+10.111.1.40     portal.linlan-ut.example
+203.0.113.10    vpn.linlan-ut.example
+10.111.40.10    lib.linlan-ut.example
+10.111.20.31    kyxt.linlan-ut.example
+10.111.20.41    cw.linlan-ut.example
+10.111.20.51    zs.linlan-ut.example
+10.111.10.30    mail.linlan-ut.example
+10.111.60.10    hpc.linlan-ut.example
+10.111.20.61    learn.linlan-ut.example
+10.111.20.71    yx.linlan-ut.example
+10.111.10.11    dc01.ad.linlan-ut.example
+10.111.10.5     bastion.linlan-ut.example
+10.111.60.20    hpc-xfer.linlan-ut.example
+10.111.10.21    ldap01.linlan-ut.example
+10.111.1.41     radius01.linlan-ut.example radius01

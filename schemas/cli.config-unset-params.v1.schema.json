@@ -1,0 +1,17 @@
+{
+  "$id": "urn:clairmap:schema:cli.config-unset-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`config unset` 的参数。",
+  "properties": {
+    "key": {
+      "description": "键，如 `sandbox.min_level`。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key"
+  ],
+  "title": "ConfigUnsetParams",
+  "type": "object"
+}

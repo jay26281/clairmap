@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>AutoJoin</key>
+			<true/>
+			<key>EncryptionType</key>
+			<string>WPA</string>
+			<key>Password</key>
+			<string>Ward@Wifi2024</string>
+			<key>PayloadIdentifier</key>
+			<string>com.llch.ward-round.wifi</string>
+			<key>PayloadType</key>
+			<string>com.apple.wifi.managed</string>
+			<key>PayloadUUID</key>
+			<string>A1B2C3D4-0001-4A5B-8C9D-111122223333</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>ProxyType</key>
+			<string>None</string>
+			<key>SSID_STR</key>
+			<string>LLCH-MobileCare</string>
+		</dict>
+		<dict>
+			<key>AllowedWards</key>
+			<array>
+				<string>住院部十病区</string>
+				<string>住院部四病区</string>
+				<string>住院部六病区</string>
+			</array>
+			<key>DefaultAccount</key>
+			<string>xc_ipad01</string>
+			<key>DefaultPassword</key>
+			<string>Xc#Ipad2024</string>
+			<key>EmrApiUrl</key>
+			<string>https://emr.linlan-hospital.example/api/ward-round/v3</string>
+			<key>EmrDbHint</key>
+			<string>10.121.20.21</string>
+			<key>PayloadIdentifier</key>
+			<string>com.llch.ward-round.app</string>
+			<key>PayloadType</key>
+			<string>com.llch.ward-round.app</string>
+			<key>PayloadUUID</key>
+			<string>A1B2C3D4-0002-4A5B-8C9D-444455556666</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>SessionTimeoutMinutes</key>
+			<integer>20</integer>
+		</dict>
+	</array>
+	<key>PayloadDisplayName</key>
+	<string>临澜中心医院移动查房配置</string>
+	<key>PayloadIdentifier</key>
+	<string>com.llch.ward-round</string>
+	<key>PayloadOrganization</key>
+	<string>临澜市中心医院信息科</string>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>6E1D0B3C-4F3A-4B7E-9C21-0A5D8E7F2B94</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+	<key>TestSampleMarker</key>
+	<string>【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA</string>
+</dict>
+</plist>

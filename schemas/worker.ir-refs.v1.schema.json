@@ -1,0 +1,202 @@
+{
+  "$defs": {
+    "ChildRef": {
+      "additionalProperties": false,
+      "description": "子文件。",
+      "properties": {
+        "modified": {
+          "description": "容器里记录的修改时间（Unix 毫秒，untrusted，只作展示）；进成员出处的 `file_modified_ms`。容器没有记录时不带。",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "子文件名：压缩包内路径、附件名或嵌入对象名。解码后的展示形式（untrusted）：原样保留，含 `../`、绝对路径、盘符、\n控制字符；只用于展示与按最后一段的扩展名分派，从不当作文件系统路径（ADR-0036 D61 第 6 点）。解码有损时另带 `name_raw`。",
+          "type": "string"
+        },
+        "name_encoding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NameEncoding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`name_raw` 解码成 `name` 时用的编码（ADR-0036 D64）。只认这四种；Big5、Shift-JIS 等解成乱码的也按 CP437 标。没有 `name_raw` 时不带。"
+        },
+        "name_raw": {
+          "description": "名称的无损原始字节（Base64；解码后至多 [`NAME_RAW_MAX_BYTES`] 字节，untrusted）。名称不是严格合法的 UTF-8 时带：\n展示形式 `name` 由它按 `name_encoding` 解码而来；名称本来就是 UTF-8 时不带。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "relation": {
+          "$ref": "#/$defs/ChildRelation",
+          "description": "与父文件的关系。"
+        },
+        "sha256": {
+          "description": "子文件内容的 SHA-256，64 位小写十六进制。**总是有值**：`child` 帧可以不带哈希（流式格式的大成员，发送前算不出来；\n规范第 8.5、8.7 节），但 worker 发送数据时边发边算，所以 `ir-refs` 里的这一项照常必填。核心不采信它：一律以自己边收边算的\n值为准（派生对象 ID、落库），帧里的值只做一致性核对，不符是协议违规。",
+          "type": "string"
+        },
+        "size": {
+          "description": "子文件字节数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "sha256",
+        "size",
+        "relation"
+      ],
+      "type": "object"
+    },
+    "ChildRelation": {
+      "description": "子文件与父文件的关系（ING-009）。",
+      "oneOf": [
+        {
+          "const": "archive_member",
+          "description": "压缩包成员。",
+          "type": "string"
+        },
+        {
+          "const": "attachment",
+          "description": "邮件附件。",
+          "type": "string"
+        },
+        {
+          "const": "embedded_object",
+          "description": "嵌入对象（如 OLE 对象）。",
+          "type": "string"
+        },
+        {
+          "const": "embedded_image",
+          "description": "嵌入图片。",
+          "type": "string"
+        }
+      ]
+    },
+    "ExternalRefKind": {
+      "description": "外部引用类型。",
+      "oneOf": [
+        {
+          "const": "remote_template",
+          "description": "远程模板。",
+          "type": "string"
+        },
+        {
+          "const": "external_image",
+          "description": "外链图片。",
+          "type": "string"
+        },
+        {
+          "const": "unc_path",
+          "description": "UNC 路径。",
+          "type": "string"
+        },
+        {
+          "const": "hyperlink",
+          "description": "超链接。",
+          "type": "string"
+        },
+        {
+          "const": "pdf_uri",
+          "description": "PDF URI 动作。",
+          "type": "string"
+        },
+        {
+          "const": "pdf_launch",
+          "description": "PDF Launch 动作。",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "其他。",
+          "type": "string"
+        }
+      ]
+    },
+    "NameEncoding": {
+      "description": "成员名的编码（[`ChildRef::name_encoding`]，ADR-0036 D64）：只认 UTF-8、GB18030、UTF-16、CP437，与文本类文档的判定\n（D52 第 8 点）一致。ZIP 条目名：标志位 11 或 Info-ZIP Unicode Path 扩展字段 → `utf-8`；严格合法且含非 ASCII → `utf-8`；\n严格 GB18030 → `gb18030`；否则 `cp437`。tar 同 ZIP 的后三步，PAX 头 → `utf-8`；7z 与 msg → `utf-16`；RAR5 → `utf-8`。",
+      "oneOf": [
+        {
+          "const": "utf-8",
+          "description": "UTF-8。",
+          "type": "string"
+        },
+        {
+          "const": "gb18030",
+          "description": "GB18030（GBK、GB2312 是它的子集）。",
+          "type": "string"
+        },
+        {
+          "const": "utf-16",
+          "description": "UTF-16（小端或大端，由 BOM 或 NUL 分布定）。",
+          "type": "string"
+        },
+        {
+          "const": "cp437",
+          "description": "CP437（DOS 的旧代码页；认不出别的编码时的兜底）。",
+          "type": "string"
+        }
+      ]
+    },
+    "WireExternalRef": {
+      "additionalProperties": false,
+      "description": "帧里的外部引用：`ir.document` 的外部引用把 `block_id` 换成块的到达序号 `block`。",
+      "properties": {
+        "block": {
+          "description": "出现该引用的块的到达序号；只能指向已收到的块。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/ExternalRefKind",
+          "description": "引用类型。"
+        },
+        "target": {
+          "description": "引用目标（URL、UNC 路径等），原样记录。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "target"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:worker.ir-refs:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`ir-refs`：一批子文件引用与外部引用（规范第 8.5 节）。",
+  "properties": {
+    "children": {
+      "description": "子文件引用；全部批次合起来按顺序与 `child` 帧一一对应（哈希与长度相同）。",
+      "items": {
+        "$ref": "#/$defs/ChildRef"
+      },
+      "type": "array"
+    },
+    "external_refs": {
+      "description": "外部引用：只记录，绝不访问（PRS-005）。",
+      "items": {
+        "$ref": "#/$defs/WireExternalRef"
+      },
+      "type": "array"
+    }
+  },
+  "title": "IrRefs",
+  "type": "object"
+}

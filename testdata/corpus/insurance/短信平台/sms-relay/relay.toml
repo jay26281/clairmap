@@ -1,0 +1,15 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 短信中继配置，2026-01 闵浩然
+
+[upstream]
+host = "smsgw.xunda-tel.example"
+port = 7890
+account = "hyrs_notify"
+password = "Sms#Hy2025"
+
+[redis]
+url = "redis://:Sms#Redis25@10.41.20.72:6379/0"
+
+[sign]
+name = "恒岳人寿"
+templates = ["投保验证码", "续期提醒", "理赔进度"]

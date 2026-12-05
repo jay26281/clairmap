@@ -1,0 +1,115 @@
+{
+	"info": {
+		"_postman_id": "5e97f6cd-8a17-4aed-ab22-45326d2f940d",
+		"name": "MES V4.2 开放接口",
+		"description": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n\nERP、QMS 与 MES 联调用，环境：生产",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"item": [
+		{
+			"name": "接口账号登录",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json",
+						"type": "text"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\"username\":\"{{if_user}}\",\"password\":\"{{if_pass}}\"}"
+				},
+				"url": {
+					"raw": "{{base}}/api/v4/auth/token",
+					"host": [
+						"{{base}}"
+					],
+					"path": [
+						"api",
+						"v4",
+						"auth",
+						"token"
+					]
+				}
+			},
+			"response": []
+		},
+		{
+			"name": "生产订单",
+			"item": [
+				{
+					"name": "下发订单",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\"moNo\":\"MO26090412\",\"product\":\"HJ-HMC500\",\"qty\":2}"
+						},
+						"url": {
+							"raw": "{{base}}/api/v4/mo",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"api",
+								"v4",
+								"mo"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "整机追溯",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base}}/api/v4/trace/H500-26077",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"api",
+								"v4",
+								"trace",
+								"H500-26077"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		}
+	],
+	"auth": {
+		"type": "bearer",
+		"bearer": [
+			{
+				"key": "token",
+				"value": "mes-svc-62b0f9a1d47c3e85",
+				"type": "string"
+			}
+		]
+	},
+	"variable": [
+		{
+			"key": "base",
+			"value": "https://mes.hengjun-equip.example",
+			"type": "string"
+		},
+		{
+			"key": "if_user",
+			"value": "svc_mesif",
+			"type": "string"
+		},
+		{
+			"key": "if_pass",
+			"value": "MesIf!Erp2026",
+			"type": "string"
+		}
+	]
+}

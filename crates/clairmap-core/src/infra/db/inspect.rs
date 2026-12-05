@@ -1,0 +1,217 @@
+//! 只读检查（`doctor`，PLT-011）：以只读方式打开已有的库，看它能不能打开、迁移到了哪一版。
+//!
+//! 与 [`Db::open`](super::Db::open) 的区别：不新建库文件、不执行迁移、不备份、不做长操作的启动恢复、
+//! 不写任何审计事件。连接以 `SQLITE_OPEN_READ_ONLY` 打开并设 `query_only`，所以即使调用方写错也写不进去。
+//! 打开序列与写连接的前几步相同（内存安全、raw key、`temp_store`、验证密钥、引擎检查），密钥不对与文件损坏同样不区分。
+//!
+//! 注意：WAL 模式的库即使只读打开，SQLite 也可能在库旁创建 `-wal` 与 `-shm` 辅助文件；它们不改变库的内容。
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::Connection;
+
+use super::engine::Core;
+use super::error::{DbError, SqlError, sanitize_for_error};
+use super::migrate::{ModuleMigrations, SYS};
+use super::open::{DbKind, open_reader};
+use super::sql::Query;
+
+/// 等待其他连接释放锁的最长时间。检查是临时的，不必像写连接那样久等。
+const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 一个模块在库里的版本与程序所知的版本。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ModuleVersion {
+    /// 模块键。
+    pub(crate) module: String,
+    /// 库里已应用到的版本；还没有任何迁移记录时为 0。
+    pub(crate) db_version: u32,
+    /// 程序内嵌的最高版本。
+    pub(crate) known_version: u32,
+}
+
+/// 库的迁移状况：只描述，不处理。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct MigrationStatus {
+    /// 库里的版本低于程序内嵌的版本，下次以读写方式打开时会迁移。
+    pub(crate) pending: Vec<ModuleVersion>,
+    /// 库里的版本高于程序所知的版本：需要升级程序。
+    pub(crate) too_new: Vec<ModuleVersion>,
+    /// 库里有本程序不认识的模块（名称已净化）。
+    pub(crate) unknown_modules: Vec<String>,
+    /// 已应用的迁移与程序内嵌的内容不一致（模块键，版本）。
+    pub(crate) checksum_mismatch: Vec<(String, u32)>,
+}
+
+impl MigrationStatus {
+    /// 没有任何需要处理的事项。`key import` 据此只读判断全局库能否立即记下导入（不迁移它，SEC-014）。
+    pub(crate) fn is_clean(&self) -> bool {
+        self.pending.is_empty()
+            && self.too_new.is_empty()
+            && self.unknown_modules.is_empty()
+            && self.checksum_mismatch.is_empty()
+    }
+}
+
+/// 以只读方式打开的库。
+pub(crate) struct ReadOnlyDb {
+    conn: Connection,
+    path: PathBuf,
+    kind: DbKind,
+    /// 测试：同时打开着的项目库计数（`live.rs`），连接关闭之后才减去。
+    #[cfg(test)]
+    _live: super::live::LiveHandle,
+}
+
+impl std::fmt::Debug for ReadOnlyDb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReadOnlyDb")
+            .field("path", &self.path)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ReadOnlyDb {
+    /// 只读打开已有的库并核对它的身份（类别与项目）。
+    ///
+    /// - 库文件不存在、或不是 WAL 模式的加密库：[`DbError::CannotOpen`] / [`DbError::Integrity`]（后者不区分密钥错与文件坏）；
+    /// - 库的类别或项目与 `kind` 不符：[`DbError::WrongDatabase`]。
+    pub(crate) fn open(path: &Path, key: &[u8; 32], kind: DbKind) -> Result<Self, DbError> {
+        #[cfg(test)]
+        let live = super::live::LiveHandle::enter(&kind);
+        let conn = open_reader(path, key, BUSY_TIMEOUT)?;
+        let db = Self {
+            conn,
+            path: path.to_path_buf(),
+            kind,
+            #[cfg(test)]
+            _live: live,
+        };
+        db.check_identity()?;
+        Ok(db)
+    }
+
+    /// 只读查询：整个闭包在同一个快照里。
+    pub(crate) fn read<R>(
+        &self,
+        f: impl FnOnce(&Query<'_>) -> Result<R, SqlError>,
+    ) -> Result<R, DbError> {
+        Ok(Core::read_snapshot(&self.conn, f)?)
+    }
+
+    fn check_identity(&self) -> Result<(), DbError> {
+        let meta = self.read(|view| {
+            let exists = view
+                .query_opt(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sys_meta'",
+                    &[],
+                    |row| row.get_i64(0),
+                )?
+                .is_some();
+            if !exists {
+                return Ok(None);
+            }
+            let kind = view.query_opt(
+                "SELECT value FROM sys_meta WHERE key = 'kind'",
+                &[],
+                |row| row.get_text(0),
+            )?;
+            let project = view.query_opt(
+                "SELECT value FROM sys_meta WHERE key = 'project_id'",
+                &[],
+                |row| row.get_text(0),
+            )?;
+            Ok(Some((kind, project)))
+        })?;
+        // 没有 sys_meta：迁移尚未开始，还没有身份可核对。
+        let Some((kind, project)) = meta else {
+            return Ok(());
+        };
+        if kind.as_deref() != Some(self.kind.name()) || project.as_deref() != self.kind.project_id()
+        {
+            return Err(DbError::WrongDatabase {
+                path: self.path.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    /// 与程序内嵌的迁移对照：哪些模块有待迁移的版本、库是否比程序新、有没有不认识的模块、校验和是否一致。
+    /// `modules` 不含 `sys`，它自动加入。
+    pub(crate) fn migration_status(
+        &self,
+        modules: &[&ModuleMigrations],
+    ) -> Result<MigrationStatus, DbError> {
+        let applied = self.read(|view| {
+            let exists = view
+                .query_opt(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sys_migration'",
+                    &[],
+                    |row| row.get_i64(0),
+                )?
+                .is_some();
+            let mut rows: Vec<(String, u32, String)> = Vec::new();
+            if exists {
+                view.for_each(
+                    "SELECT module, version, checksum FROM sys_migration ORDER BY module, version",
+                    &[],
+                    |row| {
+                        rows.push((
+                            row.get_text(0)?,
+                            u32::try_from(row.get_i64(1)?).unwrap_or(u32::MAX),
+                            row.get_text(2)?,
+                        ));
+                        Ok(true)
+                    },
+                )?;
+            }
+            Ok(rows)
+        })?;
+
+        let known: Vec<&ModuleMigrations> = std::iter::once(&SYS)
+            .chain(modules.iter().copied())
+            .collect();
+        let mut status = MigrationStatus::default();
+        for module in &known {
+            let known_version = u32::try_from(module.steps.len()).unwrap_or(u32::MAX);
+            let db_version = applied
+                .iter()
+                .filter(|(name, _, _)| name == module.module)
+                .map(|(_, version, _)| *version)
+                .max()
+                .unwrap_or(0);
+            let entry = ModuleVersion {
+                module: module.module.to_string(),
+                db_version,
+                known_version,
+            };
+            match db_version.cmp(&known_version) {
+                std::cmp::Ordering::Less => status.pending.push(entry),
+                std::cmp::Ordering::Greater => status.too_new.push(entry),
+                std::cmp::Ordering::Equal => {}
+            }
+            for step in module.steps {
+                let recorded = applied
+                    .iter()
+                    .find(|(name, version, _)| name == module.module && *version == step.version);
+                if let Some((_, _, checksum)) = recorded
+                    && *checksum != step.checksum()
+                {
+                    status
+                        .checksum_mismatch
+                        .push((module.module.to_string(), step.version));
+                }
+            }
+        }
+        for (name, _, _) in &applied {
+            let unknown = !known.iter().any(|module| module.module == name);
+            let text = sanitize_for_error(name);
+            if unknown && !status.unknown_modules.contains(&text) {
+                status.unknown_modules.push(text);
+            }
+        }
+        Ok(status)
+    }
+}

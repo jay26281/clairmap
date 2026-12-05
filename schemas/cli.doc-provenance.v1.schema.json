@@ -1,0 +1,229 @@
+{
+  "$defs": {
+    "PageInfo": {
+      "description": "分页信息。",
+      "properties": {
+        "limit": {
+          "description": "本页最多的条数（`import` 里是每种状态的上限）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "跳过的条数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "符合条件的总条数（含没有列出的）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "offset",
+        "limit",
+        "total"
+      ],
+      "type": "object"
+    },
+    "ProvenanceEntry": {
+      "description": "一条出处：这个内容在哪一次、从哪里、以什么名字进来的（ING-006、007、008）。",
+      "properties": {
+        "appended_duplicate": {
+          "description": "这条出处是内容重复时追加的（不是该文档的首次出现）。",
+          "type": "boolean"
+        },
+        "batch_id": {
+          "description": "所属批次。",
+          "type": "string"
+        },
+        "client_id": {
+          "description": "导入这条出处的客户端 ID（PLT-006）。",
+          "type": "string"
+        },
+        "file_created_at": {
+          "description": "源文件的创建时间（RFC 3339，UTC）；取不到时为空。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file_modified_at": {
+          "description": "源文件的修改时间（RFC 3339，UTC）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file_name": {
+          "description": "文件名（untrusted）；随手记没有。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "imported_at": {
+          "description": "导入时间（RFC 3339，UTC）。",
+          "type": "string"
+        },
+        "method": {
+          "description": "导入方式。",
+          "examples": [
+            "file",
+            "folder",
+            "note",
+            "member",
+            "stream"
+          ],
+          "type": "string"
+        },
+        "origin_url": {
+          "description": "下载地址（untrusted，Windows 的 Zone.Identifier `HostUrl`）。常带签名参数，按可能含令牌的敏感值对待：\n只存在加密库与命令结果里，不进审计与日志，不渲染成可点击的链接，不得访问；导入时已限长（2048 个字符）并剔除控制、\n双向控制与零宽字符。数据流缺失或格式异常（整体忽略）时没有（D31，ADR-0032）。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "parent_document_id": {
+          "description": "所在容器的文档（`method` 为 `member` 或 `stream` 时有；ADR-0036 D61 第 2 点、D67 第 1 点）：展开出来的子文件是容器文档的\n`parent_document_id`，备用数据流是宿主文件的文档。从它再用它自己的出处往上回溯，能一直回溯到磁盘上的文件（`doc show` 的“所在位置”）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "原路径，展示形式（untrusted）；随手记没有。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "path_lossy": {
+          "description": "原路径不是合法 Unicode，展示形式有损。",
+          "type": "boolean"
+        },
+        "path_raw_b64": {
+          "description": "有损路径的原始字节（Base64；Unix 是文件系统字节，Windows 是 WTF-8），untrusted。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "provenance_id": {
+          "description": "出处 ID（`prv_` 加 32 位十六进制；批内由源路径确定，续导幂等）。",
+          "type": "string"
+        },
+        "referrer_url": {
+          "description": "引用页地址（untrusted，Zone.Identifier `ReferrerUrl`），限长、清洗与敏感值处理同 `origin_url`。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "rel_path": {
+          "description": "相对导入根的路径（untrusted）；根本身是文件时为空。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "relation": {
+          "description": "与容器的关系（`method` 为 `member` 或 `stream` 时有）：[`codes::relation`] 的取值，`stream` 出处恒为 `stream`。",
+          "examples": [
+            "archive_member",
+            "attachment",
+            "embedded_object",
+            "embedded_image",
+            "stream"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "导入时读到的大小（字节）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "来源说明（untrusted）：用户填写的来源；没有时取 `origin_url`（Zone.Identifier 的 `HostUrl`）并把 `source_auto` 置为 `true`（ING-008）。\n库里的来源仍是空值，这里只是展示时的取值；`origin_url` 可能含令牌，所以自动取得的来源同样按敏感值对待。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "source_auto": {
+          "description": "`source` 是自动取得的（来自 Zone.Identifier 的 `HostUrl`），不是用户填写的；用户填了来源时恒为 `false`。",
+          "type": "boolean"
+        },
+        "zone_id": {
+          "description": "安全区域（Zone.Identifier `ZoneId`，非负整数）：0 本机、1 本地内网、2 受信任站点、3 互联网、4 受限站点；其余值含义不明，原样给出。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "zone_raw_b64": {
+          "description": "Zone.Identifier 备用数据流的原始字节（Base64，至多 4096 字节，untrusted），原样保存作为证据，即使解析整体忽略（格式异常）\n也在。内容由任何程序都能写，可能含带令牌的 URL，按敏感值对待；`zone_id`、`origin_url`、`referrer_url` 由它解析而来。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "provenance_id",
+        "batch_id",
+        "method",
+        "client_id",
+        "imported_at"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.doc-provenance:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`doc provenance` 的输出：一个文档的全部出处。",
+  "properties": {
+    "document_id": {
+      "description": "文档 ID。",
+      "type": "string"
+    },
+    "page": {
+      "$ref": "#/$defs/PageInfo",
+      "description": "分页信息。"
+    },
+    "provenance": {
+      "description": "出处，按导入时间排列（首次在前）。",
+      "items": {
+        "$ref": "#/$defs/ProvenanceEntry"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "document_id",
+    "provenance",
+    "page"
+  ],
+  "title": "DocumentProvenance",
+  "type": "object"
+}

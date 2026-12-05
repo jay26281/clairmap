@@ -1,0 +1,31 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 方振东分发 tnsnames.ora（2026-08）
+# 连接示例：sqlplus sjgx_app/Sjgx@Ora2026!@SJGX
+# SJGX_STANDBY（sjgx-db02）为 ADG 备库，仅做只读报表；公文交换库 GWDB（gwjh-db01）应用账号为 gw_app
+
+SJGX =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = 10.61.30.31)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = SJGX)
+    )
+  )
+
+SJGX_STANDBY =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = 10.61.30.33)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = SJGX)
+    )
+  )
+
+GWDB =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = 10.61.30.32)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = GWDB)
+    )
+  )

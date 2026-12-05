@@ -1,0 +1,118 @@
+{
+	"info": {
+		"_postman_id": "09d9fcda-70fe-4f4a-9f50-e63b3687101c",
+		"name": "巡检 App 后端接口",
+		"description": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n\n巡检 App 后端联调用，环境：生产",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"item": [
+		{
+			"name": "管理员登录",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json",
+						"type": "text"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\"username\":\"{{admin_user}}\",\"password\":\"{{admin_pass}}\"}"
+				},
+				"url": {
+					"raw": "{{base}}/api/admin/login",
+					"host": [
+						"{{base}}"
+					],
+					"path": [
+						"api",
+						"admin",
+						"login"
+					]
+				}
+			},
+			"response": []
+		},
+		{
+			"name": "巡检任务",
+			"item": [
+				{
+					"name": "今日任务",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base}}/api/task/today?unit=1",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"api",
+								"task",
+								"today"
+							],
+							"query": [
+								{
+									"key": "unit",
+									"value": "1"
+								}
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "提交缺陷",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\"device\":\"1号炉A送风机\",\"desc\":\"轴承温度偏高\"}"
+						},
+						"url": {
+							"raw": "{{base}}/api/defect",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"api",
+								"defect"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		}
+	],
+	"auth": {
+		"type": "bearer",
+		"bearer": [
+			{
+				"key": "token",
+				"value": "kyp-svc-4c71e09b2a5d48f6b13e",
+				"type": "string"
+			}
+		]
+	},
+	"variable": [
+		{
+			"key": "base",
+			"value": "https://patrol.kunyu-energy.example",
+			"type": "string"
+		},
+		{
+			"key": "admin_user",
+			"value": "patrol_admin",
+			"type": "string"
+		},
+		{
+			"key": "admin_pass",
+			"value": "Patrol@2025",
+			"type": "string"
+		}
+	]
+}

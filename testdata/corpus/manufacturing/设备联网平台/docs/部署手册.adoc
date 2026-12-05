@@ -1,0 +1,31 @@
+= 设备联网平台部署手册
+牛振宇
+// 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+
+设备联网与 OEE 平台（iot.hengjun-equip.example，10.71.30.20）由智能制造部自建，后端为 Java 服务，时序数据存储在 TDengine，业务数据在 MySQL。
+
+=== 节点
+
+[cols="3*",options="header"]
+|===
+|角色 |地址 |端口
+|应用 |10.71.30.20 |8080
+|MySQL iotdb |10.71.30.21 |3306
+|时序库 |10.71.30.22 |6041
+|===
+
+=== 初始化
+
+[source,bash]
+----
+mysql -h 10.71.30.21 -u iot_admin -p'Iot#Oee2025' iotdb < sql/init_v2.4.sql
+curl -u root:taosdata http://10.71.30.22:6041/rest/sql -d 'create database if not exists oee'
+----
+
+时序库仍使用安装默认的 root 口令，计划 11 月随版本升级修改。
+
+=== 发布
+
+* 发布前通知各车间看板值班
+* 发布后检查 OPC UA 订阅数与网关一致
+* 负责人：牛振宇 niu.zhenyu@hengjun-equip.example

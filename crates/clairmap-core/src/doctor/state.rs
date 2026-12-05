@@ -1,0 +1,580 @@
+//! `doctor` 的状态检查（PLT-011）：主密钥能读且 `key_id` 一致、`client.json` 能解开、`global.db` 能打开、
+//! 有无待执行的迁移、处于 `creating` / `deleting` 的项目、注册表里的项目缺少 `project.key` 或 `project.db`。
+//!
+//! 全程只读：不迁移、不做启动恢复、不初始化、不写任何审计事件。主密钥只在内存里用来解开 `client.json` 与派生全局库密钥，
+//! 报告里只有路径、编码、级别与不含秘密的说明。库以只读方式打开；WAL 模式的库即使只读打开，SQLite 也可能在库旁
+//! 创建 `-wal`、`-shm` 辅助文件，它们不改变库的内容。
+
+use std::path::Path;
+
+use clairmap_contracts::system::{DoctorFinding, FindingLevel};
+
+use super::codes;
+use crate::infra::crypto::keystore::{
+    CLIENT_RECORD_FILE, KEY_IMPORT_PENDING_FILE, KeyError, PROJECT_KEY_FILE, load_client,
+    load_master_key_scoped, read_import_marker,
+};
+use crate::infra::db::{DbError, DbKind, MigrationStatus, ModuleVersion, ReadOnlyDb};
+use crate::infra::ids::is_uuid_v7;
+use crate::modules::project::{
+    self, PROJECT_DB_FILE, PROJECTS_DIR, ProjectState, RegistryEntry, project_dir,
+};
+use crate::paths::Locations;
+use crate::runtime::{GLOBAL_DB_FILE, KeyDirScope, data_present, exists};
+
+fn finding(
+    code: &str,
+    level: FindingLevel,
+    message: String,
+    fix: &str,
+    path: Option<&Path>,
+) -> DoctorFinding {
+    DoctorFinding {
+        code: code.to_string(),
+        level,
+        message,
+        fix: Some(fix.to_string()),
+        path: path.map(|path| path.display().to_string()),
+    }
+}
+
+/// 检查主密钥之后的全部状态。`master_key_present` 为真（`master.key` 是普通的非空文件）时才调用；
+/// `key_dir_has_errors` 表示密钥目录的权限检查已有错误级发现（这时不去读密钥，只加一条说明）。
+pub(super) fn check(locations: &Locations, key_dir_has_errors: bool, out: &mut Vec<DoctorFinding>) {
+    let key_dir = &locations.key_dir.path;
+    let data_dir = &locations.data_dir.path;
+
+    if key_dir_has_errors {
+        out.push(finding(
+            codes::DEEP_CHECK_SKIPPED,
+            FindingLevel::Info,
+            "密钥目录存在错误级问题，未读取主密钥，因此没有检查 client.json 与数据库".to_string(),
+            "先按上面的修复建议处理密钥目录，再重新运行 clairmap doctor",
+            Some(key_dir),
+        ));
+        return;
+    }
+
+    // 与数据目录重合时，数据目录里的条目不是密钥，不按密钥的要求检查权限（与 `init` 的读取一致）。
+    let scope = KeyDirScope::new(locations);
+    let master = match load_master_key_scoped(key_dir, &|entry| scope.is_data_entry(entry)) {
+        Ok((master, _)) => master,
+        // 缺失已由前面的元数据检查报告。
+        Err(KeyError::NotFound { .. }) => return,
+        Err(error) => {
+            let master_path = locations.master_key_path();
+            // 内容不完整、又没有任何数据依赖它：上次创建被中断，删除后重新初始化即可；否则只能从备份恢复。
+            let interrupted = matches!(error, KeyError::Format { .. }) && !data_present(data_dir);
+            out.push(finding(
+                codes::MASTER_KEY_UNREADABLE,
+                FindingLevel::Error,
+                format!("无法读取主密钥文件：{error}"),
+                &super::unusable_master_key_fix(&master_path, !interrupted),
+                Some(&master_path),
+            ));
+            return;
+        }
+    };
+
+    check_import_marker(key_dir, &master, out);
+
+    // client.json
+    let client_path = data_dir.join(CLIENT_RECORD_FILE);
+    let global_path = data_dir.join(GLOBAL_DB_FILE);
+    let client_present = exists(&client_path);
+    let global_present = exists(&global_path);
+    let projects_present = exists(&data_dir.join(PROJECTS_DIR));
+    if client_present {
+        if let Err(error) = load_client(data_dir, &master) {
+            out.push(finding(
+                codes::CLIENT_RECORD_INVALID,
+                FindingLevel::Error,
+                format!("客户端记录 client.json 无法使用：{error}"),
+                "确认 --key-dir 指向创建这份数据时使用的密钥目录；文件损坏时从备份恢复 client.json 与密钥目录",
+                Some(&client_path),
+            ));
+        }
+    } else if global_present || projects_present {
+        out.push(finding(
+            codes::CLIENT_RECORD_MISSING,
+            FindingLevel::Error,
+            format!(
+                "数据目录 {} 已有数据，但找不到客户端记录 client.json；没有它无法确定本机身份",
+                data_dir.display()
+            ),
+            "从备份恢复 client.json；没有备份时数据仍可读，但需要先备份数据目录，再移走它重新初始化",
+            Some(&client_path),
+        ));
+    }
+
+    // global.db
+    if !global_present {
+        if projects_present {
+            out.push(finding(
+                codes::GLOBAL_DB_MISSING,
+                FindingLevel::Error,
+                format!(
+                    "找不到全局库 {}，但数据目录里有项目目录：项目注册表已丢失",
+                    global_path.display()
+                ),
+                "从备份恢复 global.db；迁移前的备份在数据目录的 backups 目录下（*.pre-migrate.bak）。恢复之前，需要数据的命令会拒绝继续，不会新建注册表与默认项目",
+                Some(&global_path),
+            ));
+        } else {
+            out.push(finding(
+                codes::INIT_INCOMPLETE,
+                FindingLevel::Info,
+                "初始化尚未完成：主密钥已生成，但客户端记录或全局库还没有建立".to_string(),
+                "运行 clairmap init 补齐（已有的主密钥与记录不会被覆盖）",
+                Some(data_dir),
+            ));
+        }
+        return;
+    }
+    check_global_db(locations, &master, &global_path, out);
+}
+
+/// 主密钥导入的待补记标记（SEC-014，ADR-0033 第 5 节第 5 条）：属于当前主密钥的报告为“有一条待补记的导入记录”；
+/// 属于另一把主密钥或读不出的报警告（不会补记，也不会自动删除）。doctor 只读，不补记。
+fn check_import_marker(
+    key_dir: &Path,
+    master: &crate::infra::crypto::keystore::MasterKey,
+    out: &mut Vec<DoctorFinding>,
+) {
+    let path = key_dir.join(KEY_IMPORT_PENDING_FILE);
+    match read_import_marker(key_dir) {
+        Ok(None) => {}
+        Ok(Some(marker)) if marker.key_id == master.key_id() => out.push(finding(
+            codes::KEY_IMPORT_PENDING,
+            FindingLevel::Info,
+            format!(
+                "有一条待补记的主密钥导入记录（导入时间 {}）：导入时还没有全局库，审计事件尚未写入",
+                marker.imported_at
+            ),
+            "运行任意写命令（如 clairmap init）即可补记到全局审计链，补记后标记自动删除；doctor 只读，不补记",
+            Some(&path),
+        )),
+        Ok(Some(marker)) => out.push(finding(
+            codes::KEY_IMPORT_PENDING_MISMATCH,
+            FindingLevel::Warning,
+            format!(
+                "待补记的主密钥导入记录属于另一把主密钥（记录的主密钥 ID 为 {}，当前为 {}）：不会补记，也不会自动删除",
+                marker.key_id,
+                master.key_id()
+            ),
+            "确认那次导入之后是否换过 master.key；确认这条导入记录不再需要补记时，把标记文件移走",
+            Some(&path),
+        )),
+        Err(error) => out.push(finding(
+            codes::KEY_IMPORT_PENDING_MISMATCH,
+            FindingLevel::Warning,
+            format!("主密钥导入的待补记标记读不出：{error}；不会补记，也不会自动删除"),
+            "标记可能被改动过；确认这条导入记录不再需要补记时，把标记文件移走",
+            Some(&path),
+        )),
+    }
+}
+
+/// 全局库打不开时的发现代码与修复建议。只有完整性失败（密钥不对或文件损坏，SQLCipher 不区分两者）才建议核对密钥目录、
+/// 从备份恢复；库被占用、磁盘与权限问题是暂时的或环境的，建议恢复备份只会误导用户（DB-06、PLT-011）。
+fn open_failure_advice(error: &DbError) -> (&'static str, &'static str) {
+    match error {
+        DbError::Integrity { .. } => (
+            codes::GLOBAL_DB_INTEGRITY,
+            "确认 --key-dir 指向创建这份数据时使用的密钥目录；文件损坏时从备份恢复 global.db（迁移前的备份在 backups 目录下）",
+        ),
+        DbError::Busy { .. } => (
+            codes::GLOBAL_DB_UNREADABLE,
+            "数据库正被其他进程占用（另一个 clairmap 命令、备份软件或杀毒软件）：稍后重试，或关闭占用它的程序；文件没有被判定为损坏，不需要恢复备份",
+        ),
+        DbError::Storage { .. } | DbError::CannotOpen { .. } => (
+            codes::GLOBAL_DB_UNREADABLE,
+            "检查数据目录所在磁盘的剩余空间、读写权限与是否只读，再重试；文件没有被判定为损坏，先不要从备份恢复",
+        ),
+        _ => (
+            codes::GLOBAL_DB_UNREADABLE,
+            "确认路径与权限正确；文件损坏时从备份恢复 global.db",
+        ),
+    }
+}
+
+fn check_global_db(
+    locations: &Locations,
+    master: &crate::infra::crypto::keystore::MasterKey,
+    global_path: &Path,
+    out: &mut Vec<DoctorFinding>,
+) {
+    let data_dir = &locations.data_dir.path;
+    let key = master.global_db_key();
+    let db = match ReadOnlyDb::open(global_path, &key, DbKind::Global) {
+        Ok(db) => db,
+        Err(error) => {
+            let (code, fix) = open_failure_advice(&error);
+            out.push(finding(
+                code,
+                FindingLevel::Error,
+                format!("全局库无法打开：{error}"),
+                fix,
+                Some(global_path),
+            ));
+            return;
+        }
+    };
+
+    // 迁移：库里的版本与程序内嵌的版本对照。
+    let modules = project::global_db_modules();
+    let status = match db.migration_status(&modules) {
+        Ok(status) => status,
+        Err(error) => {
+            out.push(finding(
+                codes::GLOBAL_DB_UNREADABLE,
+                FindingLevel::Error,
+                format!("无法读取全局库的迁移记录：{error}"),
+                "确认文件没有损坏；必要时从备份恢复 global.db",
+                Some(global_path),
+            ));
+            return;
+        }
+    };
+    let registry_ready = report_migrations(&status, global_path, out);
+
+    // 磁盘上的项目目录：用来发现“注册表丢了”（空库、替换成空库的备份）与没人认领的目录。读不了就当没有（只是少一类发现）。
+    let on_disk = project::project_dirs_on_disk(data_dir).unwrap_or_default();
+
+    // 项目：只在注册表已建立时检查。
+    if !registry_ready {
+        // 库是空的（`prj` 还没迁移，如只拷了没带 -wal 的 global.db），而磁盘上有项目目录：注册表丢失。
+        let registry_unbuilt = status
+            .pending
+            .iter()
+            .any(|entry| entry.module == project::GLOBAL_MIGRATIONS.module);
+        if registry_unbuilt && !on_disk.is_empty() {
+            out.push(registry_lost_finding(data_dir, global_path, on_disk.len()));
+        }
+        return;
+    }
+    match db.read(project::registry_entries) {
+        Ok(Some(entries)) => {
+            if entries.is_empty() && !on_disk.is_empty() {
+                out.push(registry_lost_finding(data_dir, global_path, on_disk.len()));
+            } else {
+                check_orphans(data_dir, &entries, &on_disk, out);
+            }
+            check_projects(data_dir, &entries, out);
+            let has_default = entries.iter().any(|entry| {
+                entry.is_default
+                    && matches!(entry.state, ProjectState::Active | ProjectState::Archived)
+            });
+            let pending = entries.iter().any(|entry| entry.state.is_pending());
+            if !has_default && !pending {
+                out.push(finding(
+                    codes::INIT_INCOMPLETE,
+                    FindingLevel::Info,
+                    "初始化尚未完成：全局库里还没有默认项目".to_string(),
+                    "运行 clairmap init 补齐（已有的主密钥与记录不会被覆盖）",
+                    Some(global_path),
+                ));
+            }
+        }
+        Ok(None) => {}
+        Err(error) => out.push(finding(
+            codes::GLOBAL_DB_UNREADABLE,
+            FindingLevel::Error,
+            format!("无法读取项目注册表：{error}"),
+            "确认文件没有损坏；必要时从备份恢复 global.db",
+            Some(global_path),
+        )),
+    }
+}
+
+/// 全局库里没有任何项目登记，磁盘上却有项目目录。运行时对这种状态拒绝继续（不新建注册表与默认项目）。
+fn registry_lost_finding(data_dir: &Path, global_path: &Path, projects: usize) -> DoctorFinding {
+    finding(
+        codes::GLOBAL_DB_EMPTY,
+        FindingLevel::Error,
+        format!(
+            "全局库里没有任何项目登记，但数据目录的 projects 下有 {projects} 个项目目录：项目注册表已丢失，或被替换成了空库"
+        ),
+        &format!(
+            "从备份恢复 global.db（备份要连同它旁边的 global.db-wal 一起复制，或在 clairmap 完全退出后复制）；\
+             在恢复之前，需要数据的命令会拒绝继续，不会新建注册表与默认项目；\
+             确认这些项目目录可以丢弃时，先移走 {} 再运行 clairmap init",
+            data_dir.join(PROJECTS_DIR).display()
+        ),
+        Some(global_path),
+    )
+}
+
+/// 注册表里没有登记的项目目录（注册表非空时才逐个报告；空注册表由 [`registry_lost_finding`] 一条说明）。
+fn check_orphans(
+    data_dir: &Path,
+    entries: &[RegistryEntry],
+    on_disk: &[String],
+    out: &mut Vec<DoctorFinding>,
+) {
+    for id in on_disk {
+        if entries.iter().any(|entry| &entry.id == id) {
+            continue;
+        }
+        let dir = project_dir(data_dir, id);
+        out.push(finding(
+            codes::PROJECT_ORPHAN_DIR,
+            FindingLevel::Error,
+            format!("项目目录 {id} 在注册表里没有登记：它的名称、别名与状态已经找不到，也不会被列出、选择或清理"),
+            "从备份恢复 global.db，让这个项目登记回来；确认它不再需要时，手动移走该目录",
+            Some(&dir),
+        ));
+    }
+}
+
+fn versions(list: &[ModuleVersion]) -> String {
+    list.iter()
+        .map(|entry| {
+            format!(
+                "{}（库 v{}，程序 v{}）",
+                entry.module, entry.db_version, entry.known_version
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
+/// 报告迁移状况；返回项目注册表是否已经可读（`prj` 的迁移已应用且没有更严重的问题）。
+fn report_migrations(
+    status: &MigrationStatus,
+    global_path: &Path,
+    out: &mut Vec<DoctorFinding>,
+) -> bool {
+    if !status.too_new.is_empty() || !status.unknown_modules.is_empty() {
+        let mut parts = Vec::new();
+        if !status.too_new.is_empty() {
+            parts.push(format!("版本高于本程序：{}", versions(&status.too_new)));
+        }
+        if !status.unknown_modules.is_empty() {
+            parts.push(format!(
+                "本程序不认识的模块：{}",
+                status.unknown_modules.join("、")
+            ));
+        }
+        out.push(finding(
+            codes::DB_TOO_NEW,
+            FindingLevel::Error,
+            format!("全局库由更新版本的程序写入（{}）", parts.join("；")),
+            "升级 clairmap 到支持它的版本；不要用旧版本继续写入",
+            Some(global_path),
+        ));
+    }
+    if !status.checksum_mismatch.is_empty() {
+        let list = status
+            .checksum_mismatch
+            .iter()
+            .map(|(module, version)| format!("{module} v{version}"))
+            .collect::<Vec<_>>()
+            .join("、");
+        out.push(finding(
+            codes::DB_MIGRATION_MISMATCH,
+            FindingLevel::Error,
+            format!("全局库中已应用的迁移与程序内嵌的内容不一致：{list}（已发布的迁移不得修改）"),
+            "确认使用的是官方发布的程序；怀疑数据库被改动时从备份恢复 global.db",
+            Some(global_path),
+        ));
+    }
+    if !status.pending.is_empty() {
+        out.push(finding(
+            codes::MIGRATIONS_PENDING,
+            FindingLevel::Warning,
+            format!("全局库有待执行的迁移：{}", versions(&status.pending)),
+            "运行任意需要数据的命令（如 clairmap client info）会自动迁移，迁移前先备份库文件；doctor 不会迁移",
+            Some(global_path),
+        ));
+    }
+    let prj_pending = status
+        .pending
+        .iter()
+        .any(|entry| entry.module == project::GLOBAL_MIGRATIONS.module);
+    status.too_new.is_empty()
+        && status.unknown_modules.is_empty()
+        && status.checksum_mismatch.is_empty()
+        && !prj_pending
+}
+
+fn check_projects(data_dir: &Path, entries: &[RegistryEntry], out: &mut Vec<DoctorFinding>) {
+    for entry in entries {
+        if !is_uuid_v7(&entry.id) {
+            out.push(finding(
+                codes::PROJECT_ID_INVALID,
+                FindingLevel::Error,
+                "项目注册表里有一行的项目 ID 不是合法的 UUIDv7，已跳过对它的检查".to_string(),
+                "注册表可能被改动过；从备份恢复 global.db",
+                None,
+            ));
+            continue;
+        }
+        let dir = project_dir(data_dir, &entry.id);
+        match entry.state {
+            ProjectState::Creating => out.push(finding(
+                codes::PROJECT_CREATING,
+                FindingLevel::Warning,
+                format!("项目 {} 的创建没有完成（状态 creating）", entry.id),
+                &format!(
+                    "下次运行需要数据的命令时，启动恢复会回滚这次创建（doctor 不会恢复）；若另一个终端正在创建项目，等它结束即可。\
+                     如果每次运行都提示回滚失败，通常是 {} 里的文件被杀毒软件、索引服务或资源管理器占用：关闭占用后重试，\
+                     或手动删除该目录后再运行命令",
+                    dir.display()
+                ),
+                Some(&dir),
+            )),
+            ProjectState::Deleting => {
+                let key_gone = !exists(&dir.join(PROJECT_KEY_FILE));
+                out.push(finding(
+                    codes::PROJECT_DELETING,
+                    FindingLevel::Warning,
+                    format!(
+                        "项目 {} 的删除没有完成（状态 deleting；项目密钥{}）",
+                        entry.id,
+                        if key_gone { "已销毁" } else { "还在" }
+                    ),
+                    &format!(
+                        "下次运行需要数据的命令时，启动恢复会把删除做完（doctor 不会恢复）；若另一个终端正在删除项目，等它结束即可。\
+                         如果每次运行都提示删除没有做完，通常是 {} 里的文件被杀毒软件、索引服务或资源管理器占用：关闭占用后重试，\
+                         或手动删除该目录后再运行命令（销毁记录会照常补写）",
+                        dir.display()
+                    ),
+                    Some(&dir),
+                ));
+            }
+            ProjectState::Other => out.push(finding(
+                codes::PROJECT_STATE_UNKNOWN,
+                FindingLevel::Warning,
+                format!("项目 {} 的状态本程序不认识，可能由更新版本的程序写入", entry.id),
+                "升级 clairmap 到支持它的版本",
+                Some(&dir),
+            )),
+            ProjectState::Active | ProjectState::Archived => {
+                let key = dir.join(PROJECT_KEY_FILE);
+                if !exists(&key) {
+                    out.push(finding(
+                        codes::PROJECT_KEY_MISSING,
+                        FindingLevel::Error,
+                        format!(
+                            "项目 {} 已登记，但项目密钥文件 project.key 不存在；没有它无法解密该项目的任何内容",
+                            entry.id
+                        ),
+                        "从备份恢复该项目的 project.key；没有备份时该项目的数据无法恢复",
+                        Some(&key),
+                    ));
+                }
+                let db = dir.join(PROJECT_DB_FILE);
+                if !exists(&db) {
+                    out.push(finding(
+                        codes::PROJECT_DB_MISSING,
+                        FindingLevel::Error,
+                        format!("项目 {} 已登记，但项目库 project.db 不存在", entry.id),
+                        "从备份恢复该项目的 project.db；没有备份时需要重新导入该项目的资料",
+                        Some(&db),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    fn version(module: &str, db_version: u32, known_version: u32) -> ModuleVersion {
+        ModuleVersion {
+            module: module.to_string(),
+            db_version,
+            known_version,
+        }
+    }
+
+    #[test]
+    fn plt_011_only_an_integrity_failure_suggests_restoring_from_a_backup() {
+        let path = || std::path::PathBuf::from("global.db");
+        let (code, fix) = open_failure_advice(&DbError::Integrity { path: path() });
+        assert_eq!(code, codes::GLOBAL_DB_INTEGRITY);
+        assert!(fix.contains("备份") && fix.contains("--key-dir"), "{fix}");
+
+        for error in [
+            DbError::Busy { path: path() },
+            DbError::Storage {
+                path: path(),
+                reason: "磁盘已满",
+            },
+            DbError::CannotOpen { path: path() },
+        ] {
+            let (code, fix) = open_failure_advice(&error);
+            assert_eq!(code, codes::GLOBAL_DB_UNREADABLE, "{error}");
+            assert!(
+                fix.contains("不需要恢复备份") || fix.contains("先不要从备份恢复"),
+                "{error}：{fix}"
+            );
+        }
+        let (_, busy) = open_failure_advice(&DbError::Busy { path: path() });
+        assert!(busy.contains("稍后重试"), "{busy}");
+    }
+
+    #[test]
+    fn plt_011_a_clean_migration_status_reports_nothing_and_unlocks_the_registry() {
+        let mut out = Vec::new();
+        let ready = report_migrations(&MigrationStatus::default(), Path::new("g.db"), &mut out);
+        assert!(ready);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn plt_011_pending_migrations_are_a_warning_and_the_registry_waits_for_prj() {
+        let mut out = Vec::new();
+        let status = MigrationStatus {
+            pending: vec![version("prj", 0, 1)],
+            ..MigrationStatus::default()
+        };
+        assert!(!report_migrations(&status, Path::new("g.db"), &mut out));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].code, codes::MIGRATIONS_PENDING);
+        assert_eq!(out[0].level, FindingLevel::Warning);
+
+        // 待迁移的不是 prj：注册表可读。
+        let mut out = Vec::new();
+        let status = MigrationStatus {
+            pending: vec![version("aud", 0, 2)],
+            ..MigrationStatus::default()
+        };
+        assert!(report_migrations(&status, Path::new("g.db"), &mut out));
+    }
+
+    #[test]
+    fn plt_011_newer_or_tampered_databases_are_errors_with_an_upgrade_or_restore_fix() {
+        let mut out = Vec::new();
+        let status = MigrationStatus {
+            too_new: vec![version("prj", 3, 1)],
+            unknown_modules: vec!["zzz".to_string()],
+            checksum_mismatch: vec![("aud".to_string(), 1)],
+            ..MigrationStatus::default()
+        };
+        assert!(!report_migrations(&status, Path::new("g.db"), &mut out));
+        let codes_found: Vec<&str> = out.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(
+            codes_found,
+            [codes::DB_TOO_NEW, codes::DB_MIGRATION_MISMATCH]
+        );
+        assert!(
+            out.iter()
+                .all(|f| f.level == FindingLevel::Error && f.fix.is_some())
+        );
+        assert!(
+            out[0]
+                .fix
+                .as_deref()
+                .is_some_and(|fix| fix.contains("升级"))
+        );
+        assert!(out[0].message.contains("prj（库 v3，程序 v1）"));
+        assert!(out[0].message.contains("zzz"));
+        assert!(out[1].message.contains("aud v1"));
+    }
+}

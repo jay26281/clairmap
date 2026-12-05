@@ -1,0 +1,114 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "description": "错误码。与退出码一一对应，一经发布不再改变含义。",
+      "oneOf": [
+        {
+          "const": "INTERNAL",
+          "description": "内部错误。",
+          "type": "string"
+        },
+        {
+          "const": "USAGE",
+          "description": "参数或用法错误。",
+          "type": "string"
+        },
+        {
+          "const": "NOT_FOUND",
+          "description": "对象不存在。",
+          "type": "string"
+        },
+        {
+          "const": "CONFLICT",
+          "description": "冲突，如重名项目。",
+          "type": "string"
+        },
+        {
+          "const": "DENIED",
+          "description": "被策略拒绝。",
+          "type": "string"
+        },
+        {
+          "const": "INTEGRITY",
+          "description": "完整性错误：解密失败、哈希链断裂、密钥文件损坏。",
+          "type": "string"
+        },
+        {
+          "const": "SANDBOX_UNAVAILABLE",
+          "description": "沙箱等级低于配置的最低等级。",
+          "type": "string"
+        },
+        {
+          "const": "PARTIAL",
+          "description": "批量操作部分失败。",
+          "type": "string"
+        },
+        {
+          "const": "CHECK_FAILED",
+          "description": "自检发现错误级问题（`doctor`）。",
+          "type": "string"
+        }
+      ]
+    },
+    "ErrorInfo": {
+      "description": "错误信息。`message` 与 `hint` 不得包含明文内容或凭据。",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode",
+          "description": "错误码。"
+        },
+        "hint": {
+          "description": "修复建议。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "面向用户的说明。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.envelope:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`--json` 时 stdout 输出的信封。",
+  "properties": {
+    "data": {
+      "description": "结果数据，结构由各命令的输出类型决定。"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ErrorInfo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "错误信息。"
+    },
+    "ok": {
+      "description": "是否成功；批量操作部分失败时为 false，错误码为 `PARTIAL`。",
+      "type": "boolean"
+    },
+    "warnings": {
+      "description": "警告。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "ok"
+  ],
+  "title": "Envelope",
+  "type": "object"
+}

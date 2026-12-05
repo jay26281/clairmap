@@ -1,0 +1,97 @@
+//! 随手记的存储：`nte_` 表的 SQL。本模块私有（ARC-005），只放 SQL：不开事务、不提交、不做业务判断。
+//!
+//! 写入只在调用方已开启的写事务里进行（`Tx`）；读取用 `Query`。两张表都是 S 类（可同步事实）：元数据列由这里用事务的 HLC 与
+//! 客户端 ID 写入，读取时只看 `deleted = 0` 的行。本模块不引用 `ing_` 的表：笔记内容的文档与出处由 `modules::ingest` 的公开接口写入，
+//! 这里只存 ID（文本）。
+
+use crate::infra::db::{Param, Query, SqlError, Tx};
+
+/// 登记一条新笔记（稳定的笔记 ID；不存可变的“当前版本号”）。`note_id` 已存在则什么也不做，返回是否新建。
+pub(crate) fn insert_note(tx: &mut Tx<'_>, note_id: &str) -> Result<bool, SqlError> {
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    let inserted = tx.execute(
+        "INSERT INTO nte_note (note_id, created_by, created_hlc) VALUES (?1, ?2, ?3) \
+         ON CONFLICT(note_id) DO NOTHING",
+        &[Param::from(note_id), Param::from(&client), Param::from(hlc)],
+    )?;
+    Ok(inserted == 1)
+}
+
+/// 给笔记追加一个版本（追加行，不改旧行）。`(note_id, version_id)` 已存在则什么也不做，返回是否新写。
+pub(crate) fn insert_version(
+    tx: &mut Tx<'_>,
+    note_id: &str,
+    version_id: &str,
+    document_id: &str,
+    provenance_id: &str,
+) -> Result<bool, SqlError> {
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    let inserted = tx.execute(
+        "INSERT INTO nte_note_version (note_id, version_id, document_id, provenance_id, created_by, created_hlc) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(note_id, version_id) DO NOTHING",
+        &[
+            Param::from(note_id),
+            Param::from(version_id),
+            Param::from(document_id),
+            Param::from(provenance_id),
+            Param::from(&client),
+            Param::from(hlc),
+        ],
+    )?;
+    Ok(inserted == 1)
+}
+
+/// 笔记是否存在。
+// 只有测试使用；笔记的编辑与版本（NTE-003、NTE-004，切片 10）接入时使用
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn note_exists(view: &Query<'_>, note_id: &str) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT count(*) FROM nte_note WHERE note_id = ?1 AND deleted = 0",
+        &[Param::from(note_id)],
+    )? == 1)
+}
+
+/// 内容（文档）已经是哪条笔记的某个版本：取最早的一条笔记（`(created_hlc, created_by, note_id)` 最小）。
+/// 内容只作为文件导入过时没有笔记，返回 `None`。
+pub(crate) fn note_of_document(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<Option<String>, SqlError> {
+    view.query_opt(
+        "SELECT v.note_id FROM nte_note_version v JOIN nte_note n ON n.note_id = v.note_id \
+         WHERE v.document_id = ?1 AND v.deleted = 0 AND n.deleted = 0 \
+         ORDER BY v.created_hlc, v.created_by, v.note_id, v.version_id LIMIT 1",
+        &[Param::from(document_id)],
+        |row| row.get_text(0),
+    )
+}
+
+/// 一条笔记的版本，按（登记时间，版本 ID）升序：最后一个是当前版本。每项是（版本 ID，文档 ID，出处 ID）。
+// 只有测试使用；笔记的编辑与版本（NTE-003、NTE-004，切片 10）接入时使用
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn versions_of(
+    view: &Query<'_>,
+    note_id: &str,
+) -> Result<Vec<(String, String, String)>, SqlError> {
+    view.query_all(
+        "SELECT version_id, document_id, provenance_id FROM nte_note_version \
+         WHERE note_id = ?1 AND deleted = 0 ORDER BY created_hlc, created_by, version_id",
+        &[Param::from(note_id)],
+        |row| Ok((row.get_text(0)?, row.get_text(1)?, row.get_text(2)?)),
+    )
+}
+
+/// 笔记总数。
+// 只有测试使用；笔记列表与计数（切片 10）接入时使用
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn count_notes(view: &Query<'_>) -> Result<u64, SqlError> {
+    Ok(
+        u64::try_from(view.query_i64("SELECT count(*) FROM nte_note WHERE deleted = 0", &[])?)
+            .unwrap_or(0),
+    )
+}
+
+#[cfg(test)]
+mod tests;

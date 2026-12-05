@@ -1,0 +1,20 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 量化网关配置，晏子豪 2026-09
+
+[listen]
+addr = "0.0.0.0:9443"
+tls_cert = "/etc/qapi/tls/qapi.crt"
+tls_key = "/etc/qapi/tls/qapi.key"
+
+[order_queue]
+host = "10.51.10.12"
+port = 9100
+user = "qapi_mq"
+password = "Mq#Qapi2026"
+
+[db]
+dsn = "postgresql://qapi_ops:Qapi#Gw2026x@10.51.40.52:5432/qapi"
+
+[limits]
+default_rps = 50
+max_cancel_ratio = 0.6

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>APIBaseURL</key>
+	<string>https://api.pengyu-tech.example/api/v3</string>
+	<key>BuildNumber</key>
+	<integer>6812</integer>
+	<key>GrayKey</key>
+	<string>gray.app68.home_feed</string>
+	<key>QAAccount</key>
+	<string>qa_autotest01</string>
+	<key>QAPassword</key>
+	<string>Qa#Ucenter0912</string>
+	<key>SensorsServer</key>
+	<string>https://sa.pengyu-tech.example/sa</string>
+	<key>TestSampleMarker</key>
+	<string>【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA</string>
+</dict>
+</plist>

@@ -1,0 +1,34 @@
+{
+  "$id": "urn:clairmap:schema:worker.child:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`child`：声明一个子文件，其后的数据帧合计恰好 `size` 字节（规范第 8.5、8.7 节）。",
+  "properties": {
+    "index": {
+      "description": "本任务内从 0 起连续编号。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "sha256": {
+      "description": "子文件的 SHA-256，64 位小写十六进制。**可选**（ADR-0036 D65 第 2 点，切片 5 起）：流式解出的大成员发送前算不出来，\n这时不带，核心边收数据帧边算、收完后按重算的哈希转存为对象；带了时核心仍重算并比对。无论这里带不带，\n`ir-refs.children` 里对应引用的 `sha256` 照常必填（worker 边发边算），核心拿它与重算值比对，不符是协议违规。",
+      "pattern": "^[0-9a-f]{64}$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "size": {
+      "description": "子文件字节数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "index",
+    "size"
+  ],
+  "title": "ChildHeader",
+  "type": "object"
+}

@@ -1,0 +1,52 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 监控平台 snmp_exporter 配置，生成自 CMDB 网络设备清单（2026-10-12）
+# 团体字与网络设备配置保持一致，轮换时两边同步改
+auths:
+  lcb_ro_v2:
+    community: "LcbMon#RO26"
+    security_level: noAuthNoPriv
+    version: 2
+  lcb_fw_v3:
+    username: monitor_v3
+    security_level: authPriv
+    password: "SnmpAuth#Lcb26"
+    auth_protocol: SHA
+    priv_protocol: AES
+    priv_password: "SnmpPriv#Lcb26"
+    version: 3
+modules:
+  if_mib:
+    walk:
+      - sysUpTime
+      - interfaces
+      - ifXTable
+    lookups:
+      - source_indexes:
+          - ifIndex
+        lookup: ifAlias
+    max_repetitions: 25
+    retries: 3
+    timeout: "10s"
+  hw_core:
+    walk:
+      - hwEntityCpuUsage
+      - hwEntityMemUsage
+      - hwEntityTemperature
+    timeout: "15s"
+targets:
+  - name: LCB-CORE-SW01
+    address: "10.12.0.1"
+    auth: lcb_ro_v2
+    module: hw_core
+  - name: LCB-CORE-SW02
+    address: "10.12.0.2"
+    auth: lcb_ro_v2
+    module: hw_core
+  - name: LCB-WAN-RTR01
+    address: "10.12.0.31"
+    auth: lcb_ro_v2
+    module: if_mib
+  - name: LCB-FW-DMZ01
+    address: "10.12.0.21"
+    auth: lcb_fw_v3
+    module: if_mib

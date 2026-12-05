@@ -1,0 +1,14 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 博睿融通史佳 2026-09-30 排查 su 失败时拷给行方的 payfe01（10.12.30.11）/etc/shadow 副本
+# 现场结论：brsupport 的口令已过期但账号未锁定；root 与 payops 的哈希最后修改日期相近，疑似同一口令
+root:$6$TeCcp5VPqdSJBS.e$ntGXPrg8e4n66CAnXFTb30isjiH0/5HRGMBAUbjnq2H4ZB9j4i1SMkz1TYkdOsfpDn.Jo/ZHFEVmG23SYOQvT1:20091:0:99999:7:::
+daemon:*:19858:0:99999:7:::
+bin:*:19858:0:99999:7:::
+sshd:*:20035:0:99999:7:::
+chrony:*:20035:0:99999:7:::
+rabbitmq:$6$Pqu/Vr7Poc/s7Kmq$G98wElnerNB8TVKJBFgXM4RRnEpoIwXgo.rGI5K92qNd3l0w4Yrqdse/0SAuTTO/t69JdZfv.rPjw03NF.oXE.:20207:0:99999:7:::
+payops:$6$.b0AifmCQDVnKqjn$WjS3a17MTuP3x4a9Za3jyunWoEYJiCuCIE29G5CzcqaOLeiaOJqg0qbsbtL0fp9CtuuaQZlcQr93moe.oNtgqG:20255:0:99999:7:::
+payfe:$6$uW1t8k7ouFqvIVl2$RspK1ZQFM7C.gOEtZB5JDQcgkANoao066Y0BMtiWPkmbNcXociRF/AF8WjZo3TEq7oCOZHawBXV95u7hDE3ysX:20255:0:99999:7:::
+brsupport:$6$8ahB4QkZRL/cq1y7$tVoNQOCqpyWuHuCxsYYMXZ/P1y2yVsbGfwpgRNRFARuentziV5AKschDIWfASXFRiE/VUT7RHH18lNDch38yYD:20357:0:99999:7:::
+zabbix:$6$fd4p02wxMH4IxlIM$KieAXbsw7DJzDIVRHdyUOnrY8fLW8AiwQJMxEsQHSbcBEC2JhPB/quKFGM6QpPDG6CaXLBs4q91bC9NrztH5N4:20312:0:99999:7:::
+oracle:$6$YQ3EgWDyP/b4L02z$JPBfMZVqM91e7BobWxWuoDLKaZZj87hzNzK4iYLBThjoHQEQ81BjXSOYuC2Ct6EEAb4f7GhFgZMoeEcoRislxV:20255:0:99999:7:::

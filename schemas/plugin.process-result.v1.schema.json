@@ -1,0 +1,23 @@
+{
+  "$id": "urn:clairmap:schema:plugin.process-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`process` 方法的结果。核心按插件类型对 `output` 做严格校验。",
+  "properties": {
+    "output": {
+      "description": "输出，结构按插件类型而定。"
+    },
+    "warnings": {
+      "description": "警告。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "output"
+  ],
+  "title": "ProcessResult",
+  "type": "object"
+}

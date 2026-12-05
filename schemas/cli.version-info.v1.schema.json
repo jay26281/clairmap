@@ -1,0 +1,51 @@
+{
+  "$defs": {
+    "ContractVersion": {
+      "description": "一个契约的名称与主版本。",
+      "properties": {
+        "name": {
+          "description": "契约名称。",
+          "type": "string"
+        },
+        "version": {
+          "description": "主版本。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.version-info:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`version` 命令的输出。",
+  "properties": {
+    "contracts": {
+      "description": "各契约的主版本。",
+      "items": {
+        "$ref": "#/$defs/ContractVersion"
+      },
+      "type": "array"
+    },
+    "product": {
+      "description": "产品名。",
+      "type": "string"
+    },
+    "version": {
+      "description": "产品版本。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "product",
+    "version",
+    "contracts"
+  ],
+  "title": "VersionInfo",
+  "type": "object"
+}

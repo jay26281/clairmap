@@ -1,0 +1,202 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+# rusqlite 0.43 与 uuid 1.29 要求 1.89（ADR-0029 第 2 条）；低于它时 resolver 3 会回退到旧的 rusqlite 与旧的 SQLCipher 源码
+rust-version = "1.89"
+publish = false
+
+[workspace.dependencies]
+clairmap-contracts = { path = "crates/clairmap-contracts" }
+clairmap-core = { path = "crates/clairmap-core" }
+clairmap-platform = { path = "crates/clairmap-platform" }
+anyhow = "1"
+# 对象流式加密（ADR-0025）：只在 clairmap-core 的 infra/crypto 中使用，适配层不得依赖
+aead-stream = "0.6"
+chacha20poly1305 = { version = "0.11", default-features = false }
+zeroize = "1"
+getrandom = "0.4"
+sha2 = "0.11"
+base64 = "0.23"
+# 密钥层级（crypto.md 第 3 节）：HKDF 派生子密钥、HMAC 确定性 ID、设备签名与密钥协商密钥；只在 clairmap-core 的 infra 中使用
+hkdf = "0.13"
+hmac = "0.13"
+ed25519-dalek = "3"
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+# 记录 ID（ADR-0027 第 5 条）：UUIDv7 由 infra 用自己的时钟与 getrandom 构造，不启用 uuid 自带的随机数
+uuid = { version = "1", default-features = false, features = ["std", "v7"] }
+# 项目库与全局库（ADR-0029）：SQLCipher 4 + 从源码构建的 OpenSSL，静态链接；只在 clairmap-core 的 infra/db 中使用。
+# 不得启用会回调 SQL 文本的特性（trace、log）。
+# hooks：只为连接上的授权回调（authorizer）——SQLite 在编译语句时按解析后的动作授权，拒绝事务控制、ATTACH、PRAGMA 与 DDL
+# （infra/db/authorizer.rs）；它只看到动作与对象名，看不到数据，不注册其他钩子。该特性只是 rusqlite 内部的 cfg（hooks = ["wal"]），
+# 不引入新的包，不改变 libsqlite3-sys 的编译选项。
+rusqlite = { version = "0.43", default-features = false, features = ["bundled-sqlcipher-vendored-openssl", "cache", "hooks"] }
+# 配置文件 config.toml（ARC-013）
+toml = "1"
+tempfile = "3"
+# 平台接口（ADR-0026）：只在 clairmap-platform 中按 cfg 条件依赖
+windows-sys = { version = "0.61", default-features = false }
+libc = "0.2"
+# Linux 沙箱 worker 的 Landlock（ADR-0034 第 7 节）：只在 clairmap-platform 中按 cfg(target_os = "linux") 依赖。
+# MIT OR Apache-2.0；传递依赖 enumflags2、thiserror 同为 MIT OR Apache-2.0，没有 C 库。
+landlock = "0.4.8"
+# CLI 不着色：输出面向脚本与 agent（PLT-009）。windows-sys 现由 clairmap-platform 引入，
+# Windows 上只支持 MSVC 工具链（ADR-0026）。
+clap = { version = "4", default-features = false, features = [
+  "std",
+  "derive",
+  "help",
+  "usage",
+  "error-context",
+  "suggestions",
+] }
+regex = "1"
+# 导入的 include / exclude 过滤（ING-002）：glob 编译成自动机，匹配时间与路径长度成线性；只在 clairmap-core 的 modules/ingest 中使用。
+# 关掉默认特性以免引入 log；不启用 serde1。
+globset = { version = "0.4", default-features = false }
+# 笔记与剪贴板文本的转码（NTE-001：GB18030 回退）：只在 clairmap-core/src/text.rs 中使用（xtask R12），适配层与其他模块不得依赖
+encoding_rs = "0.8"
+# 结构化配置的解析（ADR-0035 D57）：只进 clairmap-worker，不进核心与适配层（xtask 的 WORKER_ONLY_PARSERS 把关）。
+# 都关掉默认特性：不要序列化、_tokio、encoding 等附加面。
+quick-xml = { version = "0.41", default-features = false }
+saphyr-parser = { version = "0.0.12", default-features = false }
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+# 压缩包的展开与解密（ADR-0036 D65 第 1、2 点）：ZIP 与 7z 用 zip 9.9 与 sevenz-rust2 0.27，只进 clairmap-worker
+# （WORKER_ONLY_PARSERS 把关）。两者开 AES 时会带 getrandom：Linux 上走 getrandom(2) 系统调用，Windows 上不导入
+# bcrypt.dll，与现有 worker 的导入表相同（ADR-0036 D63 第 7 点，2026-12 修订）。不得带 C 库：zip 的 zstd 特性
+# （zstd-sys）一律不开；zip 的 bzip2 特性走纯 Rust 的 libbz2-rs-sys。
+# 缓存里没有 lzma-rust2 0.25（zip 的 lzma/xz 特性要它），所以 ZIP 的 LZMA/XZ 成员本版没有解码器（标 partial_failure）；
+# 7z 的 LZMA/LZMA2 经 sevenz-rust2 用 0.26，不受影响。
+zip = { version = "9.9", default-features = false, features = [
+  "aes-crypto",
+  "bzip2",
+  "deflate-flate2",
+  "ppmd",
+] }
+sevenz-rust2 = { version = "0.27", default-features = false, features = [
+  "aes256",
+  "bzip2",
+  "ppmd",
+] }
+# tar / gzip / bzip2 / xz 的流式解码仍在 worker 里直接用这几个 crate，不经过上面两个格式库。
+# flate2 的 rust_backend 是 miniz_oxide；bzip2 的缺省后端是 libbz2-rs-sys（纯 Rust）；lzma-rust2 解码 xz。
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+bzip2 = "0.6"
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
+# X.509 证书、证书请求与吊销列表的解析（clairmap.keys，ADR-0036 D66 第 4 点；轨道 K）：纯 Rust、默认特性为空（不引入 ring、
+# 不验签），传递依赖 asn1-rs、der-parser、nom、oid-registry、rusticata-macros、data-encoding、lazy_static、thiserror 与 time，
+# 全部是宽松许可证，没有 C 库，也没有取系统随机数的 crate。
+x509-parser = { version = "0.18.1", default-features = false }
+# 移动应用包（clairmap.app、clairmap.provision，ADR-0036 D70；轨道 APP）。都只进 clairmap-worker：
+# - plist 1.10.5（MIT）：二进制与 XML plist，Info.plist 与 mobileprovision 的内层；依赖 quick-xml 0.42、base64、indexmap、time；
+# - goblin 0.10.7（MIT）：只开 Mach-O 与 ELF 的读取（不开 PE、archive、te），读 ipa 主程序与框架；
+# - zip 9.9.0（MIT）：apk / ipa / hap / aab 都是 ZIP，只开 deflate（flate2 的 zlib-rs 纯 Rust 后端；传输依赖无 C 库）；
+# - aes 0.9、cbc 0.2、pbkdf2 0.13、sha1 0.11（RustCrypto，MIT OR Apache-2.0）：wxapkg 的 PC 端缓存解密（D63 第 7 点放开，
+#   xtask 的容器解密规则限定只能出现在 kinds/container/ 下；worker 只解密、不加密，不取系统随机数）。
+plist = { version = "1.10.5", default-features = false }
+goblin = { version = "0.10.7", default-features = false, features = ["std", "mach32", "mach64", "elf32", "elf64"] }
+# zip 9.9 的依赖项在下面（与轨道 A1 的同一个依赖；特性见那一段的说明：`deflate-flate2` 已含 deflate 的读写，
+#   不另开 `deflate`——它会拉 zlib-rs 并盖掉 flate2 的 `rust_backend`）。
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
+pbkdf2 = "0.13"
+sha1 = "0.11"
+# 邮件（clairmap.mail，ADR-0036 D66 第 2 点）：MIME 结构、RFC 2047 / 2231 头、base64 与 quoted-printable 传输编码。
+# mailparse 是 0BSD，传递依赖 charset、data-encoding、quoted_printable 都是 MIT / Apache-2.0，纯 Rust。
+mailparse = "0.19"
+# OLE 复合文档（msg，ADR-0036 D66 第 2 点）：MIT，纯 Rust；传递依赖 fnv、uuid（只用默认的 std 特性，不取系统随机数）、
+# web-time（非 wasm 目标只是 std::time 的包装）。
+cfb = "0.16"
+# HTML 的分词（clairmap.html，ADR-0036 D66 第 3 点）：MIT OR Apache-2.0，纯 Rust。只用 tokenizer，不用 tree builder 与
+# markup5ever_rcdom（官方说明后者不适合正式使用）。传递依赖 markup5ever、tendril、web_atoms 等都是宽松许可证。
+html5ever = "0.40"
+# 工作簿（clairmap.workbook，ADR-0036 D66 第 1 点；轨道 W）：calamine（MIT）读 xlsx / xlsm / xlsb / xls / ods 的单元格、文档属性、
+# 定义名称与 VBA 模块，默认特性为空（不开 chrono / dates）。工作簿的部件（隐藏行列、批注、嵌入对象与图片、外部链接）用上面的 zip，
+# xls 的 OLE 流用上面的 cfb。注意 calamine 自己要求 zip 的 `deflate` 特性，所以 zlib-rs 与 zopfli 会随它进依赖树
+# （都是纯 Rust、宽松许可证）；flate2 的后端随之是 zlib-rs，不再只是 miniz_oxide。
+calamine = { version = "0.39", default-features = false }
+
+# 图示与事件日志（ADR-0036 D66 第 6、7 点；轨道 G），只进 clairmap-worker：evtx 关掉缺省特性（多线程的 rayon 与 evtx_dump 的
+# 命令行依赖），worker 里不能起线程池；drawio 的压缩页解出后经 percent-encoding 做 URL 解码。drawio 与 vsdx / ofd 的 deflate
+# 用上面的 flate2 与 zip（zip 只开 `deflate-flate2`）。
+evtx = { version = "0.15.1", default-features = false }
+percent-encoding = "2"
+# 图片与 OCR（ADR-0037 D71–D76；切片 6），只进 clairmap-worker（WORKER_ONLY_PARSERS 把关），都是纯 Rust、宽松许可证：
+# - image 0.25（MIT OR Apache-2.0）：关掉缺省特性（缺省带 rayon 线程池与一串用不到的格式），只开六种格式；
+#   png、gif、zune-jpeg、image-webp、tiff 及其 weezl / fax34 / flate2 都是纯 Rust，不起线程；
+# - tiff 0.11：多页 TIFF 逐页解码（image 只给第一页）；特性与 image 用的那份一致，依赖树里只有一份；
+# - rqrr 0.11（MIT OR Apache-2.0）：二维码定位与解码（D76 第 3 点）；
+# - rten 0.28（MIT OR Apache-2.0）：直接加载 .onnx 推理（D72）。只开 onnx_format：不要 rten 自己的模型格式、随机数算子与 FFT；
+#   rayon 线程池由 worker 在锁死之后显式创建（D74 第 2 点），加载时关掉图优化以免碰全局线程池（ADR-0037 实现回写）；
+# - kamadak-exif 0.6（BSD-2-Clause）：EXIF（D71 第 4 点，取舍 S6）。
+image = { version = "0.25.8", default-features = false, features = ["png", "jpeg", "bmp", "gif", "tiff", "webp"] }
+tiff = "0.11"
+rqrr = "0.11"
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+rten-tensor = "0.28"
+kamadak-exif = "0.6"
+schemars = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 把补丁后的 UnRAR 与薄层编成静态库（ADR-0036 D65 第 4 点）：只在 clairmap-worker 的 build-dependencies 里用（它的 build.rs）
+cc = "1.12"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+# 调试构建里密码学与 SQLCipher 也开优化，否则加密与数据库测试很慢（其余依赖与工作区 crate 不受影响）
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+# 压缩与解压的依赖在调试构建里也优化：测试要生成与展开 70 MiB 的炸弹样本（Bomb 判定），不优化时太慢。
+# 只影响调试构建的这三个依赖，产品构建不受影响。
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.bzip2]
+opt-level = 3
+[profile.dev.package.libbz2-rs-sys]
+opt-level = 3
+[profile.dev.package.lzma-rust2]
+opt-level = 3
+[profile.dev.package.ppmd-rust]
+opt-level = 3
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+# OCR 推理与图片解码（ADR-0037）：测试用真模型识别样本，不优化时一张小图要一分多钟。只影响调试构建。
+[profile.dev.package.rten]
+opt-level = 3
+[profile.dev.package.rten-base]
+opt-level = 3
+[profile.dev.package.rten-gemm]
+opt-level = 3
+[profile.dev.package.rten-vecmath]
+opt-level = 3
+[profile.dev.package.rten-simd]
+opt-level = 3
+[profile.dev.package.rten-tensor]
+opt-level = 3
+[profile.dev.package.rten-parallel]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.rqrr]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

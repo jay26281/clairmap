@@ -1,0 +1,118 @@
+{
+	"info": {
+		"_postman_id": "7cffc7c3-c018-454a-8645-b782b2ff6b55",
+		"name": "pyconf 管理接口",
+		"description": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n\n配置中心管理接口，迁移批次二联调用（生产）",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"item": [
+		{
+			"name": "管理员登录",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json",
+						"type": "text"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\"username\":\"{{admin_user}}\",\"password\":\"{{admin_pass}}\"}"
+				},
+				"url": {
+					"raw": "{{base}}/api/v1/login",
+					"host": [
+						"{{base}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"login"
+					]
+				}
+			},
+			"response": []
+		},
+		{
+			"name": "配置项",
+			"item": [
+				{
+					"name": "查询 order-service",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base}}/api/v1/ns/prod/apps/order-service",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ns",
+								"prod",
+								"apps",
+								"order-service"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "发布灰度开关",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\"key\":\"gray.app68.checkout_v2\",\"value\":\"20%\"}"
+						},
+						"url": {
+							"raw": "{{base}}/api/v1/ns/prod/release",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"ns",
+								"prod",
+								"release"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		}
+	],
+	"auth": {
+		"type": "bearer",
+		"bearer": [
+			{
+				"key": "token",
+				"value": "pyconf-ak-2026-6e19a4c7b8f2",
+				"type": "string"
+			}
+		]
+	},
+	"variable": [
+		{
+			"key": "base",
+			"value": "https://pyconf.pengyu-tech.example",
+			"type": "string"
+		},
+		{
+			"key": "admin_user",
+			"value": "conf_admin",
+			"type": "string"
+		},
+		{
+			"key": "admin_pass",
+			"value": "Cfg#Center2026",
+			"type": "string"
+		}
+	]
+}

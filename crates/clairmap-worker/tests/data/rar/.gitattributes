@@ -1,0 +1,3 @@
+# 样本逐字节保存（与根目录 .gitattributes 对 testdata/corpus 的约定相同）：压缩包里的字节就是测试内容，
+# 有的小样本不含 NUL，可能被当成文本做换行符转换
+* -text

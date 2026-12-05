@@ -1,0 +1,73 @@
+# cargo-deny 配置（ARC-010）：依赖漏洞、许可证、来源审计。
+# 本地运行：cargo deny check
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+# 只允许宽松许可证。AGPL / GPL / LGPL / SSPL 等不在列表中，一律拒绝。
+# 确需例外时，在 [[licenses.exceptions]] 中按 crate 单独列出，并在 ADR 中说明理由。
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "CC0-1.0",
+  "BSL-1.0",
+  # 切片 5（ADR-0036）：mailparse 与 quoted_printable 是 0BSD，libbz2-rs-sys（bzip2 的纯 Rust 移植）沿用
+  # bzip2-1.0.6 许可证；两者都是宽松许可证，只在 clairmap-worker 的依赖里。
+  "0BSD",
+  "bzip2-1.0.6",
+]
+
+[licenses.private]
+# 工作区内不发布的 crate 不参与许可证检查
+ignore = true
+
+# sqlcipher-src（rusqlite 的 bundled-sqlcipher 特性强制依赖，版本被精确钉死）的 SPDX 表达式为
+# "MIT AND BSD-3-Clause AND blessing AND WTFPL"（ADR-0029 第 6 条）：
+#   - blessing：SQLite 的公有领域声明；
+#   - WTFPL：随包附带的 libtomcrypt 源码的许可之一（"公有领域或 WTFPL"）。用 OpenSSL 后端时 libtomcrypt 不编译进产物。
+# 其余依赖不得新增例外。
+[[licenses.exceptions]]
+crate = "sqlcipher-src"
+allow = ["blessing", "WTFPL"]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# 工作区内的 path 依赖（clairmap-contracts 等）没有版本号，按通配处理；这些 crate 都不发布（publish = false），允许
+allow-wildcard-paths = true
+
+# 禁用按内容识别文件类型的 crate（红线 2、ADR-0032 的白名单）：核心进程导入时不识别、不解析任何不可信文件，
+# 类型识别只在沙箱 worker 里做（SBX-001、PRS-002）；这类库一旦进入依赖就等于把魔数嗅探带进了核心。
+# 扩展名筛选只是字符串比较，不需要它们。
+deny = [
+  { crate = "infer", reason = "按文件内容识别类型（魔数嗅探）：导入阶段核心不得识别内容，见 ADR-0032" },
+  { crate = "tree_magic_mini", reason = "按文件内容识别类型（MIME 嗅探）：同上" },
+  { crate = "file-format", reason = "按文件内容识别类型：同上" },
+  { crate = "magic", reason = "libmagic 绑定，按文件内容识别类型：同上" },
+  # 沙箱（ADR-0034 第 7 节）用 landlock、自己生成的 seccomp 过滤器与 windows-sys 实现。下面两个沙箱库是强 copyleft；
+  # 后四个会链接 LGPL 的 C 库 libseccomp，cargo-deny 的许可证检查看不到 C 库，所以按名字禁用（cargo xtask arch 检查它们一直在）。
+  { crate = "birdcage", reason = "GPL 的沙箱库：沙箱自己实现，见 ADR-0034 第 7 节" },
+  { crate = "hakoniwa", reason = "LGPL 的沙箱库：同上" },
+  { crate = "libseccomp", reason = "链接 LGPL 的 C 库 libseccomp：seccomp 过滤器自己生成，见 ADR-0034 第 7 节" },
+  { crate = "libseccomp-sys", reason = "链接 LGPL 的 C 库 libseccomp：同上" },
+  { crate = "seccomp-sys", reason = "链接 LGPL 的 C 库 libseccomp：同上" },
+  { crate = "syscallz", reason = "链接 LGPL 的 C 库 libseccomp：同上" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

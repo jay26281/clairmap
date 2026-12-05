@@ -1,0 +1,15 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# GPU 占用监控脚本配置，郝宇航 2026-10
+
+[collector]
+interval = 30
+targets = ["10.111.61.11", "10.111.61.12", "10.111.61.13", "10.111.61.14", "10.111.61.15", "10.111.61.16"]
+
+[ssh]
+user = "labshare"
+password = "Hpc#Gpu2025"
+port = 22
+
+[alert]
+webhook = "https://im.linlan-ut.example/hook/gpu-lab"
+util_threshold = 95

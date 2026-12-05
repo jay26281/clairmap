@@ -1,0 +1,17 @@
+{
+  "$id": "urn:clairmap:schema:cli.project-use-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`project use` 的参数（PRJ-004）。",
+  "properties": {
+    "project": {
+      "description": "要设为当前项目的项目：项目 ID、8 位以上的 ID 前缀，或能唯一确定项目的名称。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "project"
+  ],
+  "title": "ProjectUseParams",
+  "type": "object"
+}

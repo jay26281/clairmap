@@ -1,0 +1,130 @@
+{
+  "$id": "urn:clairmap:schema:cli.project-set-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`project set` 的参数（PRJ-005）。没有给出的属性保持不变；可选属性给空字符串表示清除。",
+  "properties": {
+    "alias_add": {
+      "default": [],
+      "description": "新增别名，可重复。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "alias_remove": {
+      "default": [],
+      "description": "删除别名，可重复。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "authorization": {
+      "default": null,
+      "description": "授权依据；空字符串清除。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "company_name": {
+      "default": null,
+      "description": "公司全称。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "english_name": {
+      "default": null,
+      "description": "英文名称；空字符串清除。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "period_end": {
+      "default": null,
+      "description": "结束日期；空字符串清除。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "period_start": {
+      "default": null,
+      "description": "起始日期；空字符串清除。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project_name": {
+      "default": null,
+      "description": "项目名称。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project_type": {
+      "default": null,
+      "description": "项目类型；空字符串清除。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "remark": {
+      "default": null,
+      "description": "备注；空字符串清除。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "short_name": {
+      "default": null,
+      "description": "公司简称。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tag_add": {
+      "default": [],
+      "description": "新增标签，可重复。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "tag_remove": {
+      "default": [],
+      "description": "删除标签，可重复。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "uscc": {
+      "default": null,
+      "description": "统一社会信用代码；空字符串清除。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "ProjectSetParams",
+  "type": "object"
+}

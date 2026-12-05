@@ -1,0 +1,148 @@
+{
+  "$defs": {
+    "ConfigEntry": {
+      "description": "一个配置项。",
+      "properties": {
+        "choices": {
+          "description": "枚举类型的可选值。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "description": {
+          "description": "说明。",
+          "type": "string"
+        },
+        "env_var": {
+          "description": "这个键对应的环境变量名（如 `CLAIRMAP_IMPORT_ON_DUPLICATE`）；保留键（`data_dir`、`key_dir`）不走环境变量层，为空。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "is_set": {
+          "description": "是否在全局配置文件里显式设置了（与 `source` 无关：文件里设置了也可能被环境变量覆盖）。",
+          "type": "boolean"
+        },
+        "key": {
+          "description": "键，如 `display.mask_secrets`。",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ConfigSource",
+          "default": "default",
+          "description": "生效值来自哪一层。"
+        },
+        "value": {
+          "description": "生效值（按层求值的结果，见 `source`）；没有缺省值时为 `null`。\n`config get` 与 `config list` 只看本机层面（缺省、全局文件、环境变量），不含项目层。"
+        },
+        "value_type": {
+          "$ref": "#/$defs/ConfigValueType",
+          "description": "值的类型。"
+        }
+      },
+      "required": [
+        "key",
+        "value",
+        "is_set",
+        "value_type",
+        "description"
+      ],
+      "type": "object"
+    },
+    "ConfigSource": {
+      "description": "生效值来自哪一层（ARC-013、ADR-0033 第 6 节）。层的次序是缺省 → 全局文件 → 项目 → 环境变量，后面的层按键整体覆盖前面的层；\n命令选项在这之上生效，不是配置的一层。",
+      "oneOf": [
+        {
+          "const": "default",
+          "description": "契约里的缺省值（没有缺省值的键为 `null`）。",
+          "type": "string"
+        },
+        {
+          "const": "global",
+          "description": "数据目录里的全局配置文件 `config.toml`。",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "项目层：存在全局库里、随项目走的设置（只有一部分键允许）。",
+          "type": "string"
+        },
+        {
+          "const": "environment",
+          "description": "环境变量 `CLAIRMAP_<键名大写，点换下划线>`。",
+          "type": "string"
+        }
+      ]
+    },
+    "ConfigValueType": {
+      "description": "配置值的类型，决定 `config set` 怎样解释命令行上的文本。",
+      "oneOf": [
+        {
+          "const": "boolean",
+          "description": "布尔：`true` 或 `false`。",
+          "type": "string"
+        },
+        {
+          "const": "integer",
+          "description": "非负整数。",
+          "type": "string"
+        },
+        {
+          "const": "text",
+          "description": "文本。",
+          "type": "string"
+        },
+        {
+          "const": "text_list",
+          "description": "文本列表：写成 TOML 数组，如 `[\"*.tmp\", \"~$*\"]`。",
+          "type": "string"
+        },
+        {
+          "const": "choice",
+          "description": "枚举：只能取 `choices` 中的值。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.project-config-change-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`project config-set` 与 `project config-unset` 的输出。",
+  "properties": {
+    "changed": {
+      "description": "项目层是否发生了变化；值本来就是这样时为 `false`（不写库、不记审计）。",
+      "type": "boolean"
+    },
+    "entry": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ConfigEntry"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "这个键在该项目里的生效值与来源层（缺省 → 全局文件 → 项目 → 环境变量）。\n`display.mask_secrets` 在项目层只能收紧：项目层设为 `false` 等于没有设置。\n`project config-unset` 删除的是本程序不认识的键（项目层里读不回来的行，多半由更新版本的程序写入）时为空。"
+    },
+    "key": {
+      "description": "操作的键，如 `import.on_duplicate`（删除读不回来的行时是库里存的原文键）。",
+      "type": "string"
+    },
+    "project_id": {
+      "description": "项目 ID。",
+      "type": "string"
+    },
+    "project_value": {
+      "description": "操作后项目层这个键的值；没有设置（或刚删除）时为空。"
+    }
+  },
+  "required": [
+    "project_id",
+    "key",
+    "changed"
+  ],
+  "title": "ProjectConfigChangeResult",
+  "type": "object"
+}

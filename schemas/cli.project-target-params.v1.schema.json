@@ -1,0 +1,18 @@
+{
+  "$id": "urn:clairmap:schema:cli.project-target-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "只需要指定一个项目的命令（`show`、`archive`、`unarchive`）的参数。",
+  "properties": {
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖（PRJ-004）：项目 ID、8 位以上的 ID 前缀，或能唯一确定项目的名称；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "ProjectTargetParams",
+  "type": "object"
+}

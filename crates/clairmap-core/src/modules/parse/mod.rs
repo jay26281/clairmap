@@ -1,0 +1,1020 @@
+//! 解析调度：把文件交给沙箱 worker 解析、校验 IR、重算块 ID、**IR 落库**（PRS-*、SBX-*；ADR-0034、ADR-0035）。
+//!
+//! [`run_parse`] 是命令层的入口（触发方式见 sandbox.md 第 14.3 节）。它是一个命令内的同步循环，挂法与导入相同：取写会话（调用方）、
+//! 登记独占长操作 `parse`（`target` 为项目 ID）、逐任务提交；任务记 `done` 的那个写事务里把暂存的 IR 写进本模块的表（D54 第 4 点）。
+//!
+//! # 表（项目库，前缀 `prs_`，迁移 `migrations/0001_prs.sql`，L 类）
+//!
+//! | 表 | 内容 |
+//! |---|---|
+//! | `prs_result` | 每个（文档、代次）一行：状态（`current` / `superseded` / `unsupported`）、解析器与版本、识别出的格式与编码、声明扩展名、是否不符、质量标记、块数与略去量、对应的任务 |
+//! | `prs_block` | 块：主键（文档、代次、到达序号），（文档、代次、块 ID）唯一 |
+//! | `prs_external_ref` | 外部引用（PRS-005，只记录不访问） |
+//! | `prs_password` | 项目的口令本（切片 5，ADR-0036 D63 第 4 点）：候选口令、加入时间、最近一次成功的时间与累计成功数 |
+//!
+//! 为什么是 L 类而不是 D 类见迁移文件的头注释（D54 第 8 点的“派生、不同步”落成 L 类：与本机任务表一一对应、换代整代删除）。
+//!
+//! # 子模块
+//!
+//! - `kinds`：扩展名 → 种类的分派表与族表（D51 第 3、4 点，D52 第 7 点；切片 5 起容器类格式派给 `container`，ADR-0036 D60 第 4 点）；
+//! - `inputs`：[`Inputs`] 的真实现（经 `modules::ingest::parse_input` / `document_origin` 取数）；
+//! - `passwords`：口令本的加入、列出、删除、取候选、记成功，与补上口令后 `blocked` 的重排（ADR-0036 D63）；
+//! - `estimate`：按本机实测拟合耗时模型、估算一棵树还排着的任务要处理多久（ADR-0036 D62 第 3 点）；消费循环在容器任务提交
+//!   子文件之后用它判断要不要提醒（`run::Run::check_tree`），并给进度事件剩余时间；
+//! - `lane`：消费循环与 broker 之间的一层（[`Lane`]），成功时在同一写事务里 [`commit_staged`]；
+//! - `run`：消费循环（规范第 14.2 节的运行序列）；
+//! - `detail`：审计 `detail`；
+//! - `store`（私有）：`prs_` 表的 SQL。
+//!
+//! # 公开接口（切片 4 冻结）
+//!
+//! - 写入（只在消费循环的写事务里，经 `Lane::commit`）：[`commit_staged`]、[`commit_unsupported`]；
+//! - 只读（命令层 `doc show` / `doc list` / `parse status`）：[`detail_parts`]、[`document_parse_states`]、[`status_report`]；
+//! - 重新入队（命令层 `doc reparse`、`parse run --retry-failed`、D51 第 6 点的自动重排）：[`requeue_document`]、[`requeue_unsupported`]
+//!   与逐族调用它的 [`requeue_all_unsupported`]，外加 `infra::jobs` 的 `requeue_failed`；
+//! - 结果数据与一次性提示：[`ParseOutcome`]（规范第 14.6 节）由命令层转成契约与提示；提示文字在命令层拼，这里只有计数、枚举与
+//!   产品自己的卷路径。切片 5 起另带本次运行的暂缓数、发布的子文件数与耗时估算；
+//! - 切片 5 的接口：[`commit_blocked`]（`password_required` 的提交：D63 第 3 点）、[`requeue_blocked`]、[`document_hints`]、
+//!   `passwords::*`、`estimate::*`（耗时估算，D62 第 3 点）；长树提醒的交互钩子是 `commands::ParsePrompts`，由命令层经
+//!   [`ParseRequest`] 交来；暂缓的任务用 `infra::jobs` 的 `hold_tree` / `resume_held`。
+//!
+//! # 运行序列（第 14.2 节）与它对 [`Dispatcher`] 的调用约定
+//!
+//! 1. `prepare` 恰好一次：探测、白名单、读回、预计等级、卷自检、预启动。返回 [`RunAbort`] 时不取任何任务，记一对 begin / failed
+//!    事件（`error_class` 为运行级原因），返回 [`ParseError::Unavailable`]。**`prepare` 在登记长操作之前调用**，这样 begin 事件才能记
+//!    预计等级（规范第 14.5 节要求 begin 记预计等级，而第 14.2 节把探测排在登记之后，两者只能取其一：这里取“begin 事件完整”，
+//!    代价是 `prepare` 中止的运行也记一对 begin / failed，而规范第 14.2 节第 5 步本来也要求如此）。
+//! 2. 登记长操作；另一个消费运行存活时 [`ParseError::Conflict`]（`begin_op` 已记 `op_conflict`）。
+//! 3. 循环：按取任务顺序认领（`infra::jobs::claim_next`，本次运行待重试的排在最后），为任务构造派发，`submit`；`submit` 交还任务
+//!    （`Busy`）时先 `next` 取一个结果再重交；没有任何进行中的任务时仍然 `Busy`，按 `worker_unavailable` 释放任务并停止取新任务。
+//!    `next` 返回的结果在一个写事务里 `finish`（带条件），成功时在同一事务里发布暂存的子文件；改派在同一事务里换一次尝试，再 `submit`
+//!    派给目标种类。运行级原因的结果：不再取新任务，已认领未派出的任务放回队列，进行中的照常取完，然后以该原因中止。
+//! 4. 队列空、达到数量限制或中止：`shutdown` 恰好一次（`prepare` 失败、登记冲突、数据库忙中止时同样调用），然后记 done 或 failed。
+//!
+//! 全部方法在调用方的同一个线程里调用；`next` 只在至少有一个已 `submit` 而未取回的任务时调用。
+//!
+//! # 数据库忙与中断
+//!
+//! 每个写事务遇到数据库忙时带退避重试，总期限与导入相同（5 分钟）；到期仍忙则 `shutdown`、以 `db_busy` 中止。`parse` 长操作收尾的事务
+//! 在同一事务里把它名下仍在 `running` 的任务改回 `queued`、尝试记 `interrupted`（`infra::db::ops`），进程被杀时由启动恢复做同样的事
+//! （第 12.7、14.4 节）。
+//!
+//! # 审计
+//!
+//! 每次消费运行在项目链只记 begin 与 done（或 failed）两条事件，`detail` 只含常量键、枚举与有界整数（[`detail`]）；逐任务的细节在
+//! 尝试记录里（`job_attempt`，规范第 13 节）。资料的名称、路径与内容不进事件、错误信息与日志（LOG-004）。
+//!
+//! 业务模块（ARC-005）：任务表只经 `infra::jobs` 访问；本模块没有自己的表。
+
+mod detail;
+mod estimate;
+mod inputs;
+mod kinds;
+mod lane;
+mod passwords;
+mod run;
+mod store;
+#[cfg(test)]
+mod tests;
+
+use std::fmt;
+use std::sync::Arc;
+
+use clairmap_contracts::config::SandboxLevel;
+use clairmap_contracts::ingest::DocumentHints;
+use clairmap_contracts::ir::{QualityFlag, TextEncoding};
+use clairmap_contracts::parse_cmd::{
+    ChainAttempt, DocDetailChain, DocDetailParse, FailedDocument, FailedPage, MemberCounts,
+    ParseStatus, ReasonCount, TaskCount,
+};
+use clairmap_contracts::system::MinLevelSource;
+use clairmap_contracts::worker::{AttemptResult, MagicFamily, Missing, NetBasis, Reason};
+
+pub(crate) use self::estimate::Estimate;
+pub(crate) use self::inputs::SessionInputs;
+pub(crate) use self::kinds::{ALL_FAMILIES, extension_mismatch, kind_for_family};
+#[allow(unused_imports, reason = "InputSpec 只有 inputs 与测试经这里用")]
+pub(crate) use self::lane::{InputSpec, Inputs};
+#[allow(unused_imports)]
+pub(crate) use self::passwords::{
+    PasswordAdded, PasswordError, PasswordListOutput, RemoveTarget, TaskCandidates, add_password,
+    list_passwords, note_password_success, password_snapshot, remove_password, task_candidates,
+    wxapkg_appids,
+};
+#[cfg(test)]
+pub(crate) use self::run::ParseFault;
+use crate::infra::db::{
+    DbError, Migration, ModuleMigrations, Query, SqlError, TableClass, TableSpec, Tx,
+};
+use crate::infra::ids::HmacIds;
+use crate::infra::jobs::{self, Claimed, RunCounts, TaskState, reason_class};
+use crate::infra::sandbox::{AttemptOutcome, Dispatcher, RunAbort, RunContext, StagedIr};
+use crate::infra::vault::Vault;
+use crate::modules::ingest::{STAGING_STALE, StateProbe};
+use crate::modules::project::ProjectSession;
+
+// ---------------------------------------------------------------------------------------------
+// 迁移与表登记、状态常量
+// ---------------------------------------------------------------------------------------------
+
+/// 本模块在项目库里的表与类别：四张都是 L 类（见迁移文件头注释；口令本见 `0002_password.sql`）。
+const PROJECT_TABLES: &[TableSpec] = &[
+    TableSpec::table("prs_result", TableClass::L),
+    TableSpec::table("prs_block", TableClass::L),
+    TableSpec::table("prs_external_ref", TableClass::L),
+    TableSpec::table("prs_password", TableClass::L),
+];
+
+/// 项目库里的解析模块迁移（模块键 `prs`）。
+pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
+    module: "prs",
+    tables: PROJECT_TABLES,
+    steps: &[
+        Migration {
+            version: 1,
+            name: "results",
+            sql: include_str!("migrations/0001_prs.sql"),
+        },
+        Migration {
+            version: 2,
+            name: "password",
+            sql: include_str!("migrations/0002_password.sql"),
+        },
+    ],
+};
+
+/// 结果行的状态：生效（最新一代成功）。与 `clairmap_contracts::parse_cmd::codes::result::CURRENT` 同值。
+pub(crate) const RESULT_CURRENT: &str = "current";
+/// 结果行的状态：被新一代取代（块已删，只留摘要行）。
+pub(crate) const RESULT_SUPERSEDED: &str = "superseded";
+/// 结果行的状态：认得出但这一版不能解析（没有块）。
+pub(crate) const RESULT_UNSUPPORTED: &str = "unsupported";
+
+/// 消费运行的触发方式（begin 事件的 `trigger`，规范第 14.5 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Trigger {
+    /// `import` 提交之后接着消费。
+    Import,
+    /// `note add` 提交之后接着消费。
+    Note,
+    /// `parse run` 手动消费。
+    Manual,
+    /// `doc reparse` 重新入队后消费。
+    Reparse,
+    /// `password add` 之后（本项目 `blocked` 的任务以新代次入队后接着消费；ADR-0036 D63 第 4 点，切片 5）。
+    Password,
+    /// `parse run --resume-held`（先放回暂缓的任务再消费；ADR-0036 D62 第 3 点，切片 5）。
+    Resume,
+}
+
+impl Trigger {
+    /// 审计 detail 里的枚举值。
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Import => "import",
+            Self::Note => "note",
+            Self::Manual => "manual",
+            Self::Reparse => "reparse",
+            Self::Password => "password",
+            Self::Resume => "resume",
+        }
+    }
+}
+
+/// 一次消费运行的请求（命令层构造）。
+pub(crate) struct ParseRequest<'a> {
+    /// 触发方式。
+    pub(crate) trigger: Trigger,
+    /// 至多认领多少个不同的任务（`parse run` 的数量限制）；`None` 为直到队列空。本次运行里的重试不另算。
+    pub(crate) limit: Option<u64>,
+    /// 交给 broker 的运行上下文（产品位置、项目目录、生效的沙箱配置）。
+    pub(crate) run: RunContext<'a>,
+    /// `sandbox.min_level` 来自哪一层（审计的 `min_level_source`）。
+    pub(crate) min_level_source: MinLevelSource,
+    /// 项目状态探针：登记长操作之后复核项目没有被并发归档或删除（规则同导入，见 `ingest::StateProbe`）；没有给时不复核。
+    pub(crate) state_probe: Option<StateProbe>,
+    /// 进度回调（D55 第 7 点）：每个任务结束后调用一次；没有给时不报进度。
+    pub(crate) progress: Option<&'a (dyn Fn(ParseProgress) + Send + Sync)>,
+    /// 交互钩子（ADR-0036 D62 第 3 点、D63 第 5 点）：长树的确认与结束前的口令提示。命令层给适配层接上的那一个，或按配置键
+    /// `parse.on_long_tree` 构造的非交互实现。
+    pub(crate) prompts: Arc<dyn crate::commands::ParsePrompts>,
+    /// `parse.confirm_minutes` 的生效值（分钟；0 为从不提醒）。
+    pub(crate) confirm_minutes: u32,
+    /// 故障注入（只在测试构建里存在）。
+    #[cfg(test)]
+    pub(crate) fault: Option<Arc<ParseFault>>,
+}
+
+/// 消费运行的结果数据（规范第 14.6 节）：触发解析的命令据此填结果数据与一次性提示。只有枚举、有界整数与产品自己的卷路径。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParseOutcome {
+    /// 本次运行的操作 ID（审计 `detail.op_id`）。
+    pub(crate) op_id: String,
+    /// 汇总计数（与 done 事件相同）。
+    pub(crate) counts: RunCounts,
+    /// 本次最低的实际等级；本次没有任何 worker 结束时取预计等级。
+    pub(crate) sandbox_level: SandboxLevel,
+    /// 是否低于本平台在 M1 能达到的最高等级（Windows L3，Linux L2）。为真时命令层给一条提示（第 5.4 节）。
+    pub(crate) degraded: bool,
+    /// 缺失项代号（实际的并集；没有 worker 时为预计），有序。
+    pub(crate) missing: Vec<Missing>,
+    /// 本次各 worker 里最弱的 N 的依据；没有 worker 为 `None`。
+    pub(crate) net_basis: Option<NetBasis>,
+    /// Windows：沙箱挡不住的卷的盘符或挂载路径（第 3.8 节规则 1，只提醒）；没有时为空。不进审计。
+    pub(crate) exposed_volumes: Vec<String>,
+    /// 与 `exposed_volumes` 同序的文件系统名（如 `FAT32`；取不到为空）：只给一次性提示用，不进结果数据与审计。
+    pub(crate) exposed_file_systems: Vec<Option<String>>,
+    /// Windows：第二次卷自检（另插着的卷）没有答复的根数；不为 0 时提醒“有卷未能检查”（第 3.8 节）。Linux 恒为 0。
+    pub(crate) unchecked_roots: u32,
+    /// Windows：要检查的根目录超过 256 项，超出的部分没有检查（第 3.8 节）。只在提示里说明。
+    pub(crate) volume_list_truncated: bool,
+    /// 因数量限制停止，且队列里确实还有任务。
+    pub(crate) limit_reached: bool,
+    /// 本次运行里被暂缓（进 `held`）的任务数（ADR-0036 D62 第 3 点；交互终端里用户选了“暂缓”，或非交互且
+    /// `parse.on_long_tree = hold`）。
+    pub(crate) held: u64,
+    /// 本次运行里展开并发布为文档的子文件数（ADR-0036 D61 第 1 点）。
+    pub(crate) children_published: u64,
+    /// 耗时估算（ADR-0036 D62 第 3 点）：本次运行有容器任务提交过子文件、且报进度或提醒阈值不为 0 时才有；是整个队列里
+    /// 还排着的任务（含暂缓的）的预计耗时。
+    pub(crate) estimate: Option<Estimate>,
+}
+
+/// 解析进度（D55 第 7 点、D68 第 6 点）：每次消费运行在每个任务结束后发一次（回调在消费循环的线程上）。只有计数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ParseProgress {
+    /// 本次运行认领过的任务数（去重）。
+    pub(crate) taken: u64,
+    /// 已知总数：开始时是队列里的任务数，运行期间新入队的子文件累计上去，只增不减（已结束的尝试数 + 进行中的任务数 +
+    /// 还排着的任务数的最大值）。
+    pub(crate) total: u64,
+    /// 已结束的任务数（任何结果）。
+    pub(crate) completed: u64,
+    /// 按本机速度估算的剩余时间（秒，已按并发数折算；不报进度或估算不可用时为 0）。
+    pub(crate) remaining_secs: u64,
+}
+
+/// 消费运行失败。错误信息是固定文字，不含资料的名称、路径与内容。
+#[derive(Debug)]
+pub(crate) enum ParseError {
+    /// 沙箱拒绝（`prepare` 中止：`sandbox_unavailable`、`location_unprotected`、`worker_unavailable`）：没有取任何任务，任务留在
+    /// `queued`。命令层错误码 `SANDBOX_UNAVAILABLE`；自动消费只给提示（第 14.3 节）。
+    Unavailable {
+        /// broker 给出的中止原因与情形。
+        abort: RunAbort,
+    },
+    /// 运行中途某次启动遇到运行级原因：不再取新任务，进行中的已取完。已处理的任务保留。命令层错误码 `SANDBOX_UNAVAILABLE`。
+    Stopped {
+        /// 运行级原因。
+        reason: Reason,
+        /// 已经处理的部分。
+        partial: Box<ParseOutcome>,
+    },
+    /// 本项目已有存活的消费运行（`op_conflict`）。命令层：`parse run` 报 `CONFLICT`，自动消费只给提示。
+    Conflict,
+    /// 登记之后复核发现项目已归档（`project_archived`，命令层在全局链记 `denied`）。
+    Archived,
+    /// 登记之后复核发现项目状态变了或读不到（`state_changed`、`state_unknown`、`project_gone`）。
+    StateChanged {
+        /// 失败事件的 `error_class`。
+        error_class: &'static str,
+    },
+    /// 数据库忙到期限（`db_busy`）：已提交的任务保留，进行中的回到队列。可重试。
+    Busy,
+    /// 数据库或审计的其他错误。
+    Db(DbError),
+    /// 测试：模拟进程在运行中途被杀（不记任何事件，长操作的登记与锁文件原样留下）。
+    #[cfg(test)]
+    Crashed,
+}
+
+impl ParseError {
+    /// 失败的短标识；登记之后复核项目状态失败时它就是失败事件的 `error_class`，测试核对其余情形与事件里写的一致。
+    pub(crate) fn class(&self) -> &'static str {
+        match self {
+            Self::Unavailable { abort } => reason_class(abort.reason),
+            Self::Stopped { reason, .. } => reason_class(*reason),
+            Self::Conflict => "op_conflict",
+            Self::Archived => crate::modules::project::PROJECT_ARCHIVED_CLASS,
+            Self::StateChanged { error_class } => error_class,
+            Self::Busy => "db_busy",
+            Self::Db(DbError::Audit(_)) => "audit_error",
+            Self::Db(_) => "db_error",
+            #[cfg(test)]
+            Self::Crashed => "interrupted",
+        }
+    }
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable { .. } => {
+                f.write_str("沙箱不可用，文件解析没有开始（运行 doctor 查看原因）")
+            }
+            Self::Stopped { .. } => f.write_str(
+                "解析中途沙箱或 worker 不可用，已停止；已完成的结果保留（运行 doctor 查看原因）",
+            ),
+            Self::Conflict => f.write_str("本项目已有一个解析运行正在进行"),
+            Self::Archived => f.write_str("项目已归档，不能解析"),
+            Self::StateChanged { .. } => {
+                f.write_str("项目的状态在解析开始时发生了变化，解析没有开始")
+            }
+            Self::Busy => {
+                f.write_str("项目库长时间被占用，解析已中止；已完成的结果保留，请稍后重试")
+            }
+            Self::Db(error) => write!(f, "解析失败：{error}"),
+            #[cfg(test)]
+            Self::Crashed => f.write_str("模拟的进程中断"),
+        }
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+impl From<DbError> for ParseError {
+    fn from(error: DbError) -> Self {
+        match error {
+            DbError::Busy { .. } => Self::Busy,
+            DbError::OpConflict => Self::Conflict,
+            other => Self::Db(other),
+        }
+    }
+}
+
+/// 消费本项目的解析队列（规范第 14 节）。见模块文档的运行序列与对 [`Dispatcher`] 的调用约定。
+///
+/// - `session`：项目的写会话（调用方已按 `parse` 动作取得，归档项目在那里被拒绝）；
+/// - `vault`、`ids`：本项目的对象存储与确定性 ID 计算器，派发与暂存的子文件借用它们（所以由调用方持有，活得比 `dispatcher` 长）；
+/// - `inputs`：按文档 ID 查输入对象与 worker 种类、按魔数族查改派目标（种类登记随切片 4）；
+/// - `dispatcher`：broker（真实现是 `infra::sandbox::pool::Broker`）。
+pub(crate) fn run_parse<'v, D: Dispatcher<'v>>(
+    session: &ProjectSession,
+    request: &ParseRequest<'_>,
+    vault: &'v Vault,
+    ids: &'v HmacIds,
+    inputs: &dyn Inputs,
+    dispatcher: &mut D,
+) -> Result<ParseOutcome, ParseError> {
+    // 清扫失败（权限、占用）不影响解析：崩溃运行遗留的暂存文件只是占点空间（规范第 12.7 节）。
+    let _ = vault.sweep_staging(STAGING_STALE);
+    let mut lane =
+        lane::DispatcherLane::new(dispatcher, &request.run, vault, ids, inputs, &session.db);
+    // `expand` 批次的收尾（D61 第 4 点）在消费循环收尾长操作的同一个写事务里（`Lane::settle_run`）：记 `done` 与批次记 `done`
+    // 要么都成、要么都不成；运行以任何方式中止（含冲突、沙箱不可用）也在那里收尾（模拟崩溃的测试路径除外，那与真崩溃一样
+    // 留给启动恢复）。
+    run::execute(session, request, &mut lane)
+}
+
+// ---------------------------------------------------------------------------------------------
+// 提交（D54 第 4、5 点；只在消费循环把任务记 done / unsupported 的写事务里调用）
+// ---------------------------------------------------------------------------------------------
+
+/// 把一个任务成功暂存的 IR 写进 `prs_*`（任务记 `done` 的同一个写事务里；条件提交已经成功）：
+///
+/// 1. 写结果行 `prs_result`（状态 `current`；解析器、识别出的格式与编码取自 `ir.head`，质量标记取自 `ir.quality`，块数与略去量
+///    取自 `ir.stats` 与 `outcome`）；
+/// 2. 逐块写 `prs_block`：块按到达顺序从暂存里流式读出（内存或加密暂存文件），一批至多 64 块且文本合计至多 1 MiB 就写出去，
+///    内存只有一批；`parent` 的到达序号落成 `parent_seq`。暂存读回失败（认证、文件被删）为 `SqlError::row_shape`
+///    （[`store_reason`] 映射成原因，调用方放弃这次结果，事务回滚）；
+/// 3. 写 `prs_external_ref`；
+/// 4. 把上一代（代次小于本代、状态 `current` 的那一行）改成 `superseded` 并**删掉它的块与外部引用**（D54 第 5 点）；
+///    上一代的 `unsupported` 行同样让位（删掉，它没有块）；`superseded` 的更旧各行不动。
+///
+/// 不改任务表：那由 `jobs::finish_with_budget` 在同一事务的前面做了。本函数不读 `ing_` / `job_` 表。
+pub(crate) fn commit_staged(
+    tx: &mut Tx<'_>,
+    claimed: &Claimed,
+    outcome: &AttemptOutcome,
+    ir: &mut StagedIr<'_>,
+) -> Result<(), SqlError> {
+    write_staged(tx, claimed, outcome, ir, RESULT_CURRENT, true)
+}
+
+/// 把暂存的 IR 写进 `prs_*` 的公共部分（[`commit_staged`] 与 [`commit_blocked`] 共用）：结果行、逐块的 `prs_block`、
+/// `prs_external_ref`；`supersede` 为真时把上一代改成 `superseded` 并删它的块。
+fn write_staged(
+    tx: &mut Tx<'_>,
+    claimed: &Claimed,
+    outcome: &AttemptOutcome,
+    ir: &mut StagedIr<'_>,
+    state: &str,
+    supersede: bool,
+) -> Result<(), SqlError> {
+    let document_id = claimed.subject_id.as_str();
+    let generation = claimed.generation;
+    let quality = serde_json::to_string(&ir.quality).unwrap_or_else(|_| "[]".to_string());
+    store::insert_result(
+        tx,
+        &store::NewResult {
+            document_id,
+            generation,
+            state,
+            task_id: &claimed.task_id,
+            parser_id: Some(&ir.head.parser.id),
+            parser_version: Some(&ir.head.parser.version),
+            detected: Some(&ir.head.detected),
+            // 二进制文档没有编码（列为空），不是空串
+            encoding: ir.head.encoding.map(TextEncoding::as_str),
+            declared_extension: ir.head.declared_extension.as_deref(),
+            extension_mismatch: ir.head.extension_mismatch,
+            quality: Some(&quality),
+            blocks: u64::from(ir.blocks.len()),
+            omitted_blocks: outcome.omitted_blocks,
+            omitted_bytes: ir.stats.omitted_bytes,
+            external_refs: ir.external_refs.len() as u64,
+        },
+    )?;
+    let mut batch = store::BlockBatch::new();
+    for block in ir
+        .iter_blocks()
+        .map_err(|_| corrupt("prs_block", "暂存读回失败"))?
+    {
+        let block = block.map_err(|_| corrupt("prs_block", "暂存读回失败"))?;
+        batch.add(
+            tx,
+            &store::NewBlock {
+                document_id,
+                generation,
+                seq: block.index,
+                block_id: &block.id,
+                parent_seq: block.parent,
+                kind: &block.kind,
+                text: &block.text,
+                locator: &block.locator,
+                hidden: block.hidden,
+                origin: block.origin,
+                confidence: block.confidence,
+            },
+        )?;
+    }
+    batch.flush(tx)?;
+    for (seq, reference) in ir.external_refs.iter().enumerate() {
+        store::insert_external_ref(
+            tx,
+            &store::NewExternalRef {
+                document_id,
+                generation,
+                seq: seq as u32,
+                kind: reference.kind,
+                target: &reference.target,
+                block_seq: reference.block,
+            },
+        )?;
+    }
+    if supersede {
+        supersede_previous(tx, document_id, generation)?;
+    }
+    Ok(())
+}
+
+/// 任务以 `unsupported` 结束且 worker 给出了识别出的族（D51 第 5 点）：写一行没有块的结果行（状态 `unsupported`，`detected` 是族名，
+/// `extension_mismatch` 按 `kinds::extension_mismatch` 算），不碰上一代生效的结果（新一代失败时旧结果原样保留）。
+pub(crate) fn commit_unsupported(
+    tx: &mut Tx<'_>,
+    claimed: &Claimed,
+    outcome: &AttemptOutcome,
+    family: MagicFamily,
+    declared_extension: Option<&str>,
+) -> Result<(), SqlError> {
+    let _ = outcome;
+    let detected = serde_json::to_value(family)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default();
+    store::insert_result(
+        tx,
+        &store::NewResult {
+            document_id: &claimed.subject_id,
+            generation: claimed.generation,
+            state: RESULT_UNSUPPORTED,
+            task_id: &claimed.task_id,
+            parser_id: None,
+            parser_version: None,
+            detected: Some(&detected),
+            encoding: None,
+            declared_extension,
+            extension_mismatch: extension_mismatch(declared_extension, family),
+            quality: None,
+            blocks: 0,
+            omitted_blocks: 0,
+            omitted_bytes: 0,
+            external_refs: 0,
+        },
+    )
+}
+
+/// 任务以 `password_required` 结束（文件已加密、候选口令都不对或没有；ADR-0036 D63 第 3 点）：把已经发出的 IR 与子文件落库，
+/// **任务记 `blocked`**（不是 `done`；条件满足后以新代次重新展开）。与 [`commit_staged`] 的区别：
+///
+/// - 结果行写 `prs_result`，`state = current`、质量标记含 `password_required`，块与外部引用照常写入（部分加密的容器先展开
+///   能展开的：成员清单就是线索）；但**不取代上一代**（[`supersede_previous`] 不调用）：旧一代的结果原样保留，
+///   `doc show` 仍显示旧一代；没有旧一代时这一行就是最新结果（`detected`、质量标记可读）；
+/// - 子文件照常发布并登记（未加密的成员），`record_children` 同样调用；
+/// - 任务状态由调用方在同一事务里经 `jobs::finish_with_budget` 记 `blocked`，尝试结果 `blocked`；
+///   `done.password_index` 有值时，调用方先在同一事务里 `passwords::note_password_success`。
+///
+pub(crate) fn commit_blocked(
+    tx: &mut Tx<'_>,
+    claimed: &Claimed,
+    outcome: &AttemptOutcome,
+    ir: &mut StagedIr<'_>,
+) -> Result<(), SqlError> {
+    // 质量标记必含 `password_required`（会话已按协议核对；这里再兜底一次，结果行里一定有）。
+    if !ir.quality.contains(&QualityFlag::PasswordRequired) {
+        ir.quality.push(QualityFlag::PasswordRequired);
+    }
+    // 与 `commit_staged` 相同的写入，但不取代上一代：旧一代的结果原样保留，`doc show` 仍显示旧一代。
+    write_staged(tx, claimed, outcome, ir, RESULT_CURRENT, false)
+}
+
+/// 补上口令之后以新代次重新入队（ADR-0036 D63 第 4 点，`password add` 之后调用）：把本项目 `blocked` 的任务里“最新一代仍是
+/// `blocked`”的文档各以代次加一重新入队（同 [`requeue_document`] 的规则），`document` 为 `Some` 时只重排那个文档。
+/// 已有排队或运行中的新一代的文档不动（`blocked_subjects` 只给“最新一代仍是 `blocked`”的）。返回重新入队的文档数。
+pub(crate) fn requeue_blocked(
+    tx: &mut Tx<'_>,
+    document: Option<&str>,
+    limit: u64,
+) -> Result<u64, SqlError> {
+    let subjects = jobs::blocked_subjects(&tx.query_view(), document, limit)?;
+    let mut requeued = 0;
+    for (subject, generation) in subjects {
+        if jobs::requeue(tx, &subject, generation.saturating_add(1))? {
+            requeued += 1;
+        }
+    }
+    Ok(requeued)
+}
+
+/// 新一代写入之后处理旧代次：比 `generation` 小的各行里，`current` 的改成 `superseded` 并删掉它的块与外部引用（D54 第 5 点），
+/// `unsupported` 的删掉（它没有块，让位给新的结果）。更旧各代只留摘要行。
+fn supersede_previous(tx: &mut Tx<'_>, document_id: &str, generation: u32) -> Result<(), SqlError> {
+    let previous: Vec<(u32, String)> = tx.query_all(
+        "SELECT generation, state FROM prs_result WHERE document_id = ?1 AND generation < ?2 \
+         AND state IN ('current', 'unsupported')",
+        &[
+            crate::infra::db::Param::from(document_id),
+            crate::infra::db::Param::from(i64::from(generation)),
+        ],
+        |row| Ok((store::to_u32(row.get_i64(0)?), row.get_text(1)?)),
+    )?;
+    for (previous_generation, state) in previous {
+        if state == RESULT_UNSUPPORTED {
+            store::delete_generation(tx, document_id, previous_generation)?;
+        } else {
+            store::mark_superseded(tx, document_id, previous_generation)?;
+            store::delete_blocks(tx, document_id, previous_generation)?;
+        }
+    }
+    Ok(())
+}
+
+/// 库里的列不合契约或暂存读回失败：按 `Other` 报错（只带列号，不带行内容），调用方映射为 `internal`（事务回滚，下一次重来）。
+fn corrupt(table: &'static str, why: &'static str) -> SqlError {
+    let _ = (table, why);
+    SqlError::row_shape(0)
+}
+
+/// SQL 失败 → 尝试原因（规范第 12.5 节）：忙与约束之外的失败按 `internal`（可重试，任务回队列）；`corrupt` 的那些也是 `internal`
+/// 与 `integrity` 之间取 `internal`（事务回滚，下一次重来）。
+pub(crate) fn store_reason(error: &SqlError) -> Reason {
+    match error.kind() {
+        crate::infra::db::SqlErrorKind::Busy => Reason::Internal,
+        _ => Reason::Internal,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 只读接口（命令层：doc show、doc list、parse status）
+// ---------------------------------------------------------------------------------------------
+
+/// `doc show` 的三块扩展数据（D55 第 5 点）：解析摘要、处理链、可选的一页内容。不实现 `Debug`（内容块的文本是资料内容）。
+#[derive(Clone, PartialEq)]
+pub(crate) struct DetailParts {
+    /// 最新一代的解析摘要；没有任何结果行为空。
+    pub parse: Option<DocDetailParse>,
+    /// 处理链；文档从没入过队为空。入过队而尚无尝试记录（任务还在队列里）时 `attempts` 为空。
+    pub chain: Option<DocDetailChain>,
+    /// `--content`：一页内容块（`content` 给了页码范围、且有生效的结果时才有）。
+    pub content: Option<clairmap_contracts::parse_cmd::ContentPage>,
+}
+
+/// `doc show <文档>` 的解析部分：摘要（最新一代）、处理链（入过队就有：全部尝试，可能还没有）、`content` 给了
+/// `(offset, limit)` 时的一页块。
+///
+/// 只读；不读 `ing_` 表（首次出处的导入时间由调用方经 `ingest` 取并传进来：`imported_at`）。
+/// 文档不存在结果也不报错（各部分为空），由调用方先确认文档存在。分页上限 `limit` 由调用方钳制（缺省 200，上限 10000）。
+pub(crate) fn detail_parts(
+    view: &Query<'_>,
+    document_id: &str,
+    imported_at: Option<&str>,
+    content: Option<(u32, u32)>,
+) -> Result<DetailParts, SqlError> {
+    let latest = store::latest_result(view, document_id)?;
+    let task = jobs::latest_task(view, document_id)?;
+    // 容器的条目（D61 第 7 点）：只有结果行里列了条目（有 `member` 块）的文档有。
+    let members = match latest.as_ref().filter(|row| row.state == RESULT_CURRENT) {
+        Some(row) => member_counts(view, document_id, row.generation)?,
+        None => None,
+    };
+    let parse = latest.clone().map(|row| DocDetailParse {
+        generation: row.generation,
+        state: row.state,
+        parser_id: row.parser_id,
+        parser_version: row.parser_version,
+        detected: row.detected,
+        encoding: row
+            .encoding
+            .and_then(|text| serde_json::from_value(serde_json::Value::String(text)).ok()),
+        declared_extension: row.declared_extension,
+        extension_mismatch: row.extension_mismatch,
+        quality: store::quality_from_json(row.quality.as_deref()),
+        blocks: row.blocks,
+        omitted_blocks: row.omitted_blocks,
+        omitted_bytes: row.omitted_bytes,
+        task_id: Some(row.task_id),
+        task_state: task
+            .as_ref()
+            .map_or(String::new(), |task| task.state.as_str().to_string()),
+        failure_reason: task.as_ref().and_then(|task| task.error_class),
+        members,
+    });
+    let attempts = jobs::attempts_for_subject(view, document_id)?;
+    // 处理链：入过队就有——有任务（哪怕还在队列里、没有任何尝试记录，`attempts` 为空），或只剩尝试记录（旧代次被取代后
+    // 任务行不在了）。从没入过队（两者都没有）为空。渲染层据“有处理链、没有尝试”说“已入队，尚无尝试记录”。
+    let chain = (task.is_some() || !attempts.is_empty()).then(|| DocDetailChain {
+        imported_at: imported_at.unwrap_or_default().to_string(),
+        attempts: attempts
+            .iter()
+            .map(|record| ChainAttempt {
+                task_id: record.task_id.clone(),
+                generation: record.generation,
+                ordinal: record.ordinal,
+                result: record.result.unwrap_or(AttemptResult::Interrupted),
+                reason: record.reason,
+                worker_kind: record.worker_kind.as_deref().and_then(|text| {
+                    serde_json::from_value(serde_json::Value::String(text.to_string())).ok()
+                }),
+                parser_id: record.parser_id.clone(),
+                parser_version: record.parser_version.clone(),
+                duration_ms: record.duration_ms,
+                sandbox_level: record.sandbox_level.map(|level| {
+                    serde_json::to_value(level)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_default()
+                }),
+                missing: record.missing.clone(),
+                started_at: hlc_text(record.started_hlc),
+                ended_at: record.ended_hlc.map(hlc_text),
+            })
+            .collect(),
+    });
+    let content = match (
+        content,
+        latest.as_ref().filter(|row| row.state == RESULT_CURRENT),
+    ) {
+        (Some((offset, limit)), Some(row)) => {
+            let blocks = store::list_blocks(view, document_id, row.generation, offset, limit)?;
+            let total = store::count_blocks(view, document_id, row.generation)?;
+            Some(clairmap_contracts::parse_cmd::ContentPage {
+                generation: row.generation,
+                blocks: blocks
+                    .into_iter()
+                    .map(|block| clairmap_contracts::parse_cmd::ContentBlock {
+                        id: block.block_id,
+                        kind: block.kind,
+                        text: block.text,
+                        locator: clairmap_contracts::parse_cmd::LocatorText {
+                            page: block.locator.page,
+                            sheet: block.locator.sheet,
+                            cell: block.locator.cell,
+                            slide: block.locator.slide,
+                            line_start: block.locator.line_start,
+                            line_end: block.locator.line_end,
+                            member: block.locator.member,
+                            record: block.locator.record,
+                            source_span: block.locator.source_span,
+                            bbox: block.locator.bbox.map(|bbox| {
+                                [bbox.x, bbox.y, bbox.width, bbox.height]
+                                    .map(|value| value.round() as i64)
+                            }),
+                        },
+                        parent: None,
+                        hidden: block.hidden,
+                        origin: block.origin,
+                    })
+                    .collect(),
+                page: clairmap_contracts::ingest::PageInfo {
+                    offset,
+                    limit,
+                    total,
+                },
+            })
+        }
+        _ => None,
+    };
+    Ok(DetailParts {
+        parse,
+        chain,
+        content,
+    })
+}
+
+/// `doc list` 每行的解析状态（D55 第 6 点）：返回（文档 ID，状态文本）；没有任务的文档不在结果里。
+/// 状态由最新一代的任务状态与结果行算出：任务 `done` 且结果行 `current` 为 `parsed`；`queued` / `running` 为 `pending`；
+/// `failed` / `unsupported` / `blocked` 照抄；任务 `done` 却没有结果行（切片 3 的旧数据）为 `pending`。
+pub(crate) fn document_parse_states(
+    view: &Query<'_>,
+    document_ids: &[String],
+) -> Result<Vec<(String, String)>, SqlError> {
+    use clairmap_contracts::parse_cmd::codes::doc_parse;
+    let tasks = jobs::latest_tasks(view, document_ids)?;
+    let mut out = Vec::with_capacity(tasks.len());
+    for task in tasks {
+        let state = match task.state {
+            TaskState::Done => {
+                let has_result = store::find_result(view, &task.subject_id, task.generation)?
+                    .is_some_and(|row| row.state != RESULT_SUPERSEDED);
+                if has_result {
+                    doc_parse::PARSED
+                } else {
+                    doc_parse::PENDING
+                }
+            }
+            TaskState::Queued | TaskState::Running => doc_parse::PENDING,
+            TaskState::Failed => doc_parse::FAILED,
+            TaskState::Unsupported => doc_parse::UNSUPPORTED,
+            TaskState::Blocked => doc_parse::BLOCKED,
+            TaskState::Held => doc_parse::HELD,
+        };
+        out.push((task.subject_id, state.to_string()));
+    }
+    Ok(out)
+}
+
+/// 容器文档的条目计数（`doc show` 的“成员数与已展开数”，ADR-0036 D61 第 7 点）：`listed` 是这一代里 `member` 块的个数，
+/// `published` 是以本文档为容器、已展开成文档的子文件数（备用数据流不算）。一个 `member` 块都没有时返回 `None`
+/// （不是容器）。
+fn member_counts(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+) -> Result<Option<MemberCounts>, SqlError> {
+    let listed = store::count_kind(view, document_id, generation, "member")?;
+    if listed == 0 {
+        return Ok(None);
+    }
+    let published = crate::modules::ingest::count_children(view, document_id, false)
+        .map_err(|_| SqlError::row_shape(0))?;
+    Ok(Some(MemberCounts { listed, published }))
+}
+
+/// `doc show` 的提示（ADR-0036 D62 第 3 点、D63 第 5 点）：`awaiting_credentials` 是等待口令的任务数（本文档自己的任务在等口令时
+/// 是 1；本文档是容器时另加它展开出的子文件里在等口令的任务数），`held_tasks` 是本文档所在树里被暂缓的任务数（含本文档自己的）。
+/// 两者都是 0 时返回 `None`；为 0 的那一项本身是 `None`。只读。
+///
+/// “展开出的子文件里在等口令的任务”数的是整棵子树（嵌套的容器里等口令的也算）：先取本项目全部在等口令的文档，再从本文档
+/// 往下按 `modules::ingest::list_children` 逐层翻页（每页 [`HINT_CHILDREN_PAGE`] 个），用访问过的集合去重（同一份内容可以
+/// 出现在多个容器里）。
+pub(crate) fn document_hints(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<Option<DocumentHints>, SqlError> {
+    let mut awaiting = jobs::blocked_count(view, Some(document_id))?;
+    let blocked: std::collections::HashSet<String> = jobs::blocked_subjects(view, None, u64::MAX)?
+        .into_iter()
+        .map(|(subject, _)| subject)
+        .collect();
+    if !blocked.is_empty() {
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(document_id.to_string());
+        let mut frontier = vec![document_id.to_string()];
+        while !frontier.is_empty() {
+            let mut next = Vec::new();
+            for parent in &frontier {
+                let mut offset = 0_u32;
+                loop {
+                    let (rows, total) = crate::modules::ingest::list_children(
+                        view,
+                        parent,
+                        HINT_CHILDREN_PAGE,
+                        offset,
+                    )
+                    .map_err(|_| SqlError::row_shape(0))?;
+                    for row in rows {
+                        if seen.insert(row.document_id.clone()) {
+                            if blocked.contains(&row.document_id) {
+                                awaiting = awaiting.saturating_add(1);
+                            }
+                            next.push(row.document_id);
+                        }
+                    }
+                    offset = offset.saturating_add(HINT_CHILDREN_PAGE);
+                    if u64::from(offset) >= total {
+                        break;
+                    }
+                }
+            }
+            frontier = next;
+        }
+    }
+    let held = match jobs::root_task_of(view, document_id)? {
+        Some(root) => jobs::held_count(view, Some(&root))?,
+        None => 0,
+    };
+    if awaiting == 0 && held == 0 {
+        return Ok(None);
+    }
+    Ok(Some(DocumentHints {
+        awaiting_credentials: (awaiting > 0).then_some(awaiting),
+        held_tasks: (held > 0).then_some(held),
+    }))
+}
+
+/// [`document_hints`] 翻子文件时每页的行数。
+const HINT_CHILDREN_PAGE: u32 = 10_000;
+
+/// `parse status`（D55 第 3 点，只读）：各状态的任务数、失败原因分类计数、“等待口令”“超出安全上限”“已暂缓”三个计数
+/// （D68 第 4 点，切片 5 起），可选的失败清单一页。`running` 由调用方按长操作是否存活填（`Db::live_op_targets`），这里只给数据。
+pub(crate) fn status_report(
+    view: &Query<'_>,
+    failed_page: Option<(u32, u32)>,
+) -> Result<ParseStatus, SqlError> {
+    let tasks: Vec<TaskCount> = jobs::state_counts(view)?
+        .into_iter()
+        .map(|(state, count)| TaskCount {
+            state: state.as_str().to_string(),
+            count,
+        })
+        .collect();
+    let failures: Vec<ReasonCount> = jobs::failure_counts(view)?
+        .into_iter()
+        .map(|(reason, count)| ReasonCount {
+            reason: serde_json::to_value(reason)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_string))
+                .unwrap_or_default(),
+            count,
+        })
+        .collect();
+    let failed = match failed_page {
+        Some((offset, limit)) => {
+            let (rows, total) = jobs::failed_page(view, offset, limit)?;
+            Some(FailedPage {
+                items: rows
+                    .into_iter()
+                    .map(|row| FailedDocument {
+                        document_id: row.subject_id.clone(),
+                        state: row.state.as_str().to_string(),
+                        reason: row.error_class.and_then(|reason| {
+                            serde_json::to_value(reason)
+                                .ok()
+                                .and_then(|value| value.as_str().map(str::to_string))
+                        }),
+                        detected_family: store::find_result(view, &row.subject_id, row.generation)
+                            .ok()
+                            .flatten()
+                            .filter(|result| result.state == RESULT_UNSUPPORTED)
+                            .and_then(|result| result.detected),
+                        generation: row.generation,
+                        attempts: row.attempts,
+                    })
+                    .collect(),
+                page: clairmap_contracts::ingest::PageInfo {
+                    offset,
+                    limit,
+                    total,
+                },
+            })
+        }
+        None => None,
+    };
+    // 切片 5（D68 第 4 点）：按“等待口令”“超出安全上限”“已暂缓”分开计数（从上面两张表里取，口径一致）。
+    let awaiting_credentials = tasks
+        .iter()
+        .find(|count| count.state == "blocked")
+        .map_or(0, |count| count.count);
+    let over_limit = failures
+        .iter()
+        .find(|count| count.reason == "archive_limit")
+        .map_or(0, |count| count.count);
+    let held = tasks
+        .iter()
+        .find(|count| count.state == "held")
+        .map_or(0, |count| count.count);
+    Ok(ParseStatus {
+        tasks,
+        failures,
+        running: false,
+        awaiting_credentials,
+        over_limit,
+        held,
+        failed,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// 重新入队（命令层：doc reparse、parse run --retry-failed、unsupported 的自动重排）
+// ---------------------------------------------------------------------------------------------
+
+/// `doc reparse`（规范第 12.8 节）：代次加一入队一个新任务。最新一代的任务仍是 `queued` 或 `running` 时不新建，返回 `Ok(None)`
+/// （命令层报告已有的任务）；文档没有任何任务时入队代次 0。返回新建任务的（任务 ID 不在这里给出）代次。
+pub(crate) fn requeue_document(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+) -> Result<Option<u32>, SqlError> {
+    match jobs::latest_task(&tx.query_view(), document_id)? {
+        Some(task) if matches!(task.state, TaskState::Queued | TaskState::Running) => Ok(None),
+        Some(task) => {
+            let generation = task.generation.saturating_add(1);
+            jobs::requeue(tx, document_id, generation)?;
+            Ok(Some(generation))
+        }
+        None => {
+            jobs::requeue(tx, document_id, 0)?;
+            Ok(Some(0))
+        }
+    }
+}
+
+/// `unsupported` 的自动重排（D51 第 6 点）：识别出的族 `family` 已有登记种类时（`kind_for_family` 为 `Some`），把该族全部
+/// `unsupported` 的文档（最新一代是 `unsupported` 行）各以代次加一重新入队，至多 `limit` 个。族还没有种类为什么都不做。
+/// 返回重新入队的文档数。`parse run` 开始前调用。
+pub(crate) fn requeue_unsupported(
+    tx: &mut Tx<'_>,
+    family: MagicFamily,
+    limit: u64,
+) -> Result<u64, SqlError> {
+    requeue_unsupported_where(tx, family, limit, |family| {
+        kind_for_family(family).is_some()
+    })
+}
+
+/// `parse run` 开始前的自动重排（D51 第 6 点）：对每个可能产生 `unsupported` 结果行的族（[`ALL_FAMILIES`]）各调用一次
+/// [`requeue_unsupported`]，各族至多 `limit` 个。本切片没有任何族登记种类，所以什么都不做。返回重新入队的文档总数。
+pub(crate) fn requeue_all_unsupported(tx: &mut Tx<'_>, limit: u64) -> Result<u64, SqlError> {
+    let mut requeued = 0;
+    for family in ALL_FAMILIES {
+        requeued += requeue_unsupported(tx, *family, limit)?;
+    }
+    Ok(requeued)
+}
+
+/// 自动重排现在有没有可能做事：有任何一个族登记了种类（`parse run` 据此决定要不要开重排的事务）。
+pub(crate) fn unsupported_requeue_possible() -> bool {
+    ALL_FAMILIES
+        .iter()
+        .any(|family| kind_for_family(*family).is_some())
+}
+
+/// `parse run --ocr-pending`（ADR-0037 D77 第 2 点）：生效结果带 `ocr_skipped`（OCR 关闭或不可用时解析的图片）、且最新一代
+/// 任务就是那一代并已 `done` 的文档，各以代次加一重新入队；已有新一代排队、运行或失败的不动。重解析不改文档 ID，块 ID 按
+/// locator 计算，已有的块不变，只多出 OCR 的文字行。返回重新入队的文档数。
+pub(crate) fn requeue_ocr_pending(tx: &mut Tx<'_>, limit: u64) -> Result<u64, SqlError> {
+    let rows = store::ocr_skipped_current(&tx.query_view(), limit)?;
+    let mut requeued = 0;
+    for (document_id, generation) in rows {
+        let latest = jobs::latest_task(&tx.query_view(), &document_id)?;
+        let is_latest_done = latest
+            .as_ref()
+            .is_some_and(|task| task.generation == generation && task.state == TaskState::Done);
+        if is_latest_done && jobs::requeue(tx, &document_id, generation.saturating_add(1))? {
+            requeued += 1;
+        }
+    }
+    Ok(requeued)
+}
+
+/// [`requeue_unsupported`] 的实现，`has_kind` 判断一个族有没有登记的种类（真实现是 `kinds::kind_for_family`；测试注入分派表）。
+fn requeue_unsupported_where(
+    tx: &mut Tx<'_>,
+    family: MagicFamily,
+    limit: u64,
+    has_kind: impl Fn(MagicFamily) -> bool,
+) -> Result<u64, SqlError> {
+    if !has_kind(family) {
+        return Ok(0);
+    }
+    let family_name = store::enum_text(&family);
+    let rows = store::unsupported_with_family(&tx.query_view(), &family_name, limit)?;
+    let mut requeued = 0;
+    for (document_id, generation, _) in rows {
+        // 只重排“最新一代就是这条 unsupported 行”的文档：被重新解析过（最新一代的代次更大，或任务已是别的状态）的不动。
+        let latest = jobs::latest_task(&tx.query_view(), &document_id)?;
+        let is_latest_unsupported = latest.as_ref().is_some_and(|task| {
+            task.generation == generation && task.state == TaskState::Unsupported
+        });
+        if !is_latest_unsupported {
+            continue;
+        }
+        jobs::requeue(tx, &document_id, generation.saturating_add(1))?;
+        requeued += 1;
+    }
+    Ok(requeued)
+}
+
+/// HLC 的打包值 → RFC 3339（UTC，毫秒），与导入报告同一写法。
+fn hlc_text(packed: i64) -> String {
+    crate::modules::ingest::rfc3339_hlc(packed)
+}

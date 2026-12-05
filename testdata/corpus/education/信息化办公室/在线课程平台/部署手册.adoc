@@ -1,0 +1,32 @@
+= 在线课程平台部署手册
+冯晓楠
+// 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+
+在线课程平台（learn.linlan-ut.example）部署在数据中心业务区，两台应用节点经 Nginx 负载均衡，视频文件存放在对象存储。
+
+=== 数据库
+
+[source,properties]
+----
+spring.datasource.url=jdbc:postgresql://10.111.20.62:5432/learndb
+spring.datasource.username=learn_svc
+spring.datasource.password=Learn$Api2025
+----
+
+=== 节点
+
+[cols="3*",options="header"]
+|===
+|节点 |地址 |端口
+|learn-app01 |10.111.20.61 |8080
+|learn-app02 |10.111.20.63 |8080
+|learn-db01 |10.111.20.62 |5432
+|===
+
+=== 发布
+
+. 打包：mvn -DskipTests package
+. 上传到堡垒机后分别 scp 到两台节点的 /opt/learn/
+. 依次 systemctl restart learn，观察 /actuator/health
+
+发布负责人：冯晓楠（feng.xiaonan@linlan-ut.example）。教务成绩回写接口变更须提前通知教务处何婉清。

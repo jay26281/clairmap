@@ -1,0 +1,44 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 手机银行 BFF 生产环境配置（5.0 版本）
+# 由程丽的产品需求触发的限额调整见变更单 CHG-2026-1108
+server:
+  port: 8443
+  servlet:
+    context-path: "/mbank"
+spring:
+  application:
+    name: mbank-bff
+  datasource:
+    url: "jdbc:mysql://10.12.21.31:3306/ebankdb?useSSL=true&serverTimezone=Asia/Shanghai"
+    username: ebank_app
+    password: Eb@nkApp2026
+    hikari:
+      maximum-pool-size: 40
+      minimum-idle: 8
+  redis:
+    host: "10.12.50.30"
+    port: 6379
+    password: "Rds#Mbank2026"
+    timeout: "2s"
+mbank:
+  channel-id: MB05
+  login:
+    max-fail-times: 5
+    lock-minutes: 30
+    device-bind-required: true
+  transfer:
+    daily-limit-yuan: 50000
+    single-limit-yuan: 20000
+    night-limit-yuan: 5000
+  sms:
+    gateway-url: "https://sms-gw.lanchuan-bank.example/api/v2/send"
+    access-key: LCSMS8d0a834eb49f7f9bb1ef
+    secret-key: EHuMPR8wC9ydYJtcSZvTke7MZA6d8jiG
+    template-otp: SMS_OTP_0007
+  jwt:
+    issuer: mbank.lanchuan-bank.example
+    secret: mbank-jwt-07d54d0f01d568fc3a8ed817
+    ttl-minutes: 20
+  upstream:
+    core-gateway: "http://10.12.10.11:8080/core-gw"
+    aml-precheck: "http://10.12.11.41:8090/precheck"

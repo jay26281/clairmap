@@ -1,0 +1,617 @@
+//! 打开加密库：打开参数与固定的打开序列（ADR-0029 第 3 条、crypto.md 第 7 节）。
+//!
+//! 写连接的序列（SQLCipher 要求密钥是连接上的第一个操作，所以引擎检查排在设置密钥之后、任何写入之前）：
+//!
+//! 1. `PRAGMA cipher_memory_security = ON`，读回必须为 1（锁页并在释放前清零）；
+//! 2. `PRAGMA key = "x'<64 位十六进制>'"`（raw key，不经过口令派生）。十六进制文本与拼好的 SQL 放在 `Zeroizing`
+//!    里，用后清零；不进日志与错误信息；不用 `prepare_cached`，不进语句缓存；
+//! 3. `PRAGMA temp_store = MEMORY`，读回必须为 2（临时表与排序不落盘）；
+//! 4. `PRAGMA recursive_triggers = ON`，读回必须为 1：`REPLACE` 冲突删除旧行时也要触发 `DELETE` 触发器，
+//!    审计表的“禁止删除”才挡得住 `INSERT OR REPLACE`（log-events.md 第 4.4 节）；
+//! 5. 读 `sqlite_master` 验证密钥；
+//! 6. 引擎检查：SQLite 版本不低于 3.37（STRICT 表）；链接的是 SQLCipher（`cipher_version` 非空），
+//!    否则会静默建出未加密的库——此时还没有写入，所以不会留下文件内容；连接开启 `DEFENSIVE`
+//!    （`writable_schema` 与影子表写入失效，授权回调之外的又一层）；
+//! 7. `PRAGMA journal_mode = WAL`，读回必须为 `wal`；设 `journal_size_limit`，使 WAL 在检查点之后能缩回；
+//!    global.db 再开 `secure_delete`（ADR-0027 第 10 条）；
+//! 8. 装上授权回调（`authorizer.rs`）：此后连接上的每条语句都在编译时按角色授权，打开序列自己的语句不受影响。
+//!
+//! 读连接用同样的 1–6 步，以只读方式打开，确认已是 WAL，再设 `query_only = ON`。
+//!
+//! 失败的归类：密钥错与文件坏（SQLCipher 对两者都返回 `NOTADB`）、以及安全设置读回不符，统一归为
+//! [`DbError::Integrity`]，不说明是哪一种；数据库被占用是 [`DbError::Busy`]，磁盘与权限问题是
+//! [`DbError::Storage`] / [`DbError::CannotOpen`]（见 [`DbError::from_open_failure`]）。
+//! 错误里只有路径与写死的文字，没有密钥。
+//! 不启用 rusqlite 的 `trace`、`log` 特性；授权回调只看动作与对象名，看不到数据，也不记录；
+//! SQLCipher 自己打到 stderr 的日志在最开始关掉。
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use clairmap_contracts::audit::Via;
+use rusqlite::config::DbConfig;
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OpenFlags};
+use zeroize::Zeroizing;
+
+use super::authorizer::{self, Policy};
+use super::error::DbError;
+#[cfg(test)]
+use crate::infra::hlc::WallClock;
+
+/// 要求的最低 SQLite 版本（STRICT 表，ADR-0027 第 9 条）。
+const MIN_SQLITE: (u32, u32) = (3, 37);
+
+/// 库文件的类别：每个类别、每个库文件各有自己的迁移版本线与审计链（ADR-0028 第 5 条）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DbKind {
+    /// 全局库 `global.db`：项目注册表、全局审计链。
+    Global,
+    /// 项目库 `project.db`。
+    Project { project_id: String },
+}
+
+impl DbKind {
+    /// `global` 或 `project`，写入 `sys_meta`。
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Project { .. } => "project",
+        }
+    }
+
+    /// 项目库的项目 ID。
+    pub(crate) fn project_id(&self) -> Option<&str> {
+        match self {
+            Self::Global => None,
+            Self::Project { project_id } => Some(project_id),
+        }
+    }
+
+    /// 审计链的作用域文本：`global` 或 `project:<项目 ID>`（检查点签名消息用，见 log-events.md）。
+    pub(crate) fn scope(&self) -> String {
+        match self {
+            Self::Global => "global".to_string(),
+            Self::Project { project_id } => format!("project:{project_id}"),
+        }
+    }
+}
+
+/// 打开参数。
+pub(crate) struct OpenOptions {
+    /// 库的类别。
+    pub(crate) kind: DbKind,
+    /// 当前客户端 ID（client.json，ADR-0010），写入事件与记录的 `created_by`。
+    pub(crate) client_id: String,
+    /// 系统事件（迁移、启动恢复）的入口；业务操作的入口由各自的 `OpSpec` 给出。
+    pub(crate) via: Via,
+    /// 是否开启 `secure_delete`：global.db 必须开启（ADR-0027 第 10 条）。
+    pub(crate) secure_delete: bool,
+    /// 等待写锁的最长时间。
+    pub(crate) busy_timeout: Duration,
+    /// 迁移前备份的目录；`None` 时用库文件所在目录下的 `backups`。
+    pub(crate) backup_dir: Option<PathBuf>,
+    /// 物理时钟，测试注入以模拟回拨；`None` 为系统时钟。只存在于测试构建：生产代码不能扭曲 HLC 的物理时间。
+    #[cfg(test)]
+    pub(super) wall_clock: Option<Box<dyn WallClock>>,
+}
+
+impl OpenOptions {
+    /// 默认参数：入口 `cli`；global.db 开 `secure_delete`；等待写锁 5 秒。
+    pub(crate) fn new(kind: DbKind, client_id: impl Into<String>) -> Self {
+        let secure_delete = kind == DbKind::Global;
+        Self {
+            kind,
+            client_id: client_id.into(),
+            via: Via::Cli,
+            secure_delete,
+            busy_timeout: Duration::from_secs(5),
+            backup_dir: None,
+            #[cfg(test)]
+            wall_clock: None,
+        }
+    }
+
+    /// 设置系统事件的入口。
+    pub(crate) fn via(mut self, via: Via) -> Self {
+        self.via = via;
+        self
+    }
+
+    /// 设置等待写锁的最长时间。
+    // 只有测试使用（生产代码用缺省的 5 秒）
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn busy_timeout(mut self, timeout: Duration) -> Self {
+        self.busy_timeout = timeout;
+        self
+    }
+
+    /// 注入物理时钟（测试用，模拟系统时钟回拨）。
+    #[cfg(test)]
+    pub(crate) fn wall_clock(mut self, clock: impl WallClock + 'static) -> Self {
+        self.wall_clock = Some(Box::new(clock));
+        self
+    }
+}
+
+/// 把 [`WallClock`] 装箱后仍然是 [`WallClock`]。
+#[cfg(test)]
+pub(super) struct BoxedClock(pub(super) Box<dyn WallClock>);
+
+#[cfg(test)]
+impl WallClock for BoxedClock {
+    fn now_ms(&self) -> u64 {
+        self.0.now_ms()
+    }
+}
+
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+/// `PRAGMA key = "x'…'"` 的 SQL 文本，含密钥的十六进制。容量一次分配，避免扩容在内存里留下副本；离开作用域时清零。
+fn key_pragma(key: &[u8; 32]) -> Zeroizing<String> {
+    const PREFIX: &str = "PRAGMA key = \"x'";
+    const SUFFIX: &str = "'\"";
+    let mut sql = Zeroizing::new(String::with_capacity(PREFIX.len() + 64 + SUFFIX.len()));
+    sql.push_str(PREFIX);
+    for byte in key {
+        sql.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
+        sql.push(char::from(HEX_DIGITS[usize::from(byte & 0x0f)]));
+    }
+    sql.push_str(SUFFIX);
+    sql
+}
+
+/// 执行一条 PRAGMA 或查询，返回每行第一列的文本。不使用语句缓存。
+///
+/// 只用于数据库层自己写死的语句，所以在特权范围里编译（见 `authorizer.rs`）；业务 SQL 不经过这里。
+pub(super) fn pragma_rows(conn: &Connection, sql: &str) -> rusqlite::Result<Vec<String>> {
+    authorizer::internal(|| {
+        let mut statement = conn.prepare(sql)?;
+        let mut rows = statement.query([])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            out.push(match row.get_ref(0)? {
+                ValueRef::Null => String::new(),
+                ValueRef::Integer(value) => value.to_string(),
+                ValueRef::Real(value) => value.to_string(),
+                ValueRef::Text(text) => String::from_utf8_lossy(text).into_owned(),
+                ValueRef::Blob(_) => String::new(),
+            });
+        }
+        Ok(out)
+    })
+}
+
+/// 第一行第一列；没有行时为空串。
+fn pragma_first(conn: &Connection, sql: &str) -> rusqlite::Result<String> {
+    Ok(pragma_rows(conn, sql)?
+        .into_iter()
+        .next()
+        .unwrap_or_default())
+}
+
+/// `PRAGMA wal_checkpoint(TRUNCATE)` 的结果：三列分别是 `busy`、WAL 里的帧数、已检查点的帧数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Checkpoint {
+    /// 有其他连接占着读快照或写锁，没能做完。
+    pub(super) busy: bool,
+    /// WAL 里的帧数；检查点并截断成功后为 0。
+    pub(super) log: i64,
+    /// 已并入主库文件的帧数。
+    pub(super) checkpointed: i64,
+}
+
+impl Checkpoint {
+    /// 全部帧都已并入主库文件、WAL 已截断。
+    pub(super) fn is_complete(&self) -> bool {
+        !self.busy && self.log == self.checkpointed
+    }
+}
+
+/// 把 WAL 并入主库文件并截断 WAL 文件。返回的结果必须检查：`busy` 表示没有做完。
+pub(super) fn checkpoint_truncate(conn: &Connection) -> rusqlite::Result<Checkpoint> {
+    authorizer::internal(|| {
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok(Checkpoint {
+                busy: row.get::<_, i64>(0)? != 0,
+                log: row.get(1)?,
+                checkpointed: row.get(2)?,
+            })
+        })
+    })
+}
+
+/// 重试检查点的间隔。
+const CHECKPOINT_RETRY_INTERVAL: Duration = Duration::from_millis(10);
+
+/// [`checkpoint_truncate`]，在 `deadline` 之前遇到“别的连接占着”时反复重试；返回最后一次的结果。
+///
+/// 不能指望 `busy_timeout`：`wal_checkpoint(TRUNCATE)` 一旦碰到停在旧快照上的读者或正在提交的写者，
+/// SQLite 就不再调用忙处理器，立即以 `busy = 1` 返回（等也等不到更新的快照）。多个进程同时启动、彼此都在
+/// 读写同一个库时，这是常态而不是故障：每个进程的读事务与提交都很短，隔几毫秒再试就能做完。
+/// 所以由这里按期限自己重试；期限到了仍没做完，才把“没做完”（`!is_complete()`）或 `Busy` 错误交给调用方。
+/// 其他错误不重试。
+pub(super) fn checkpoint_truncate_until(
+    conn: &Connection,
+    deadline: Instant,
+) -> rusqlite::Result<Checkpoint> {
+    loop {
+        let result = checkpoint_truncate(conn);
+        let finished = match &result {
+            Ok(done) => done.is_complete(),
+            Err(err) => !is_busy(err),
+        };
+        if finished || Instant::now() >= deadline {
+            return result;
+        }
+        std::thread::sleep(CHECKPOINT_RETRY_INTERVAL);
+    }
+}
+
+/// 解析 `3.54.1` 形式的版本号的前两段。
+fn parse_version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
+fn is_busy(err: &rusqlite::Error) -> bool {
+    matches!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+/// 连接的角色。
+#[derive(Clone, Copy)]
+enum Role {
+    /// 写连接：建库、切到 WAL。
+    Writer { secure_delete: bool },
+    /// 读连接：只读打开，`query_only = ON`。
+    Reader,
+}
+
+impl Role {
+    /// 打开序列走完后装上的授权规则。
+    fn policy(self) -> Policy {
+        match self {
+            Self::Writer { .. } => Policy::Write,
+            Self::Reader => Policy::Read,
+        }
+    }
+
+    /// 测试诊断用的名字。
+    #[cfg(test)]
+    fn label(self) -> &'static str {
+        match self {
+            Self::Writer { .. } => "writer",
+            Self::Reader => "reader",
+        }
+    }
+}
+
+/// 打开序列里一步失败的原因，由 [`Failure::into_db_error`] 映射成对用户有意义的错误。
+#[derive(Debug)]
+enum Failure {
+    /// SQLite 返回了错误。
+    Sqlite(rusqlite::Error),
+    /// SQLite 没有报错，但读回的设置不是要求的值（安全设置没有生效）；文字是哪一项设置（只有测试诊断读它）。
+    Mismatch(#[cfg_attr(not(test), allow(dead_code))] &'static str),
+    /// 这个文件系统上无法切到 WAL。
+    WalUnavailable,
+}
+
+impl Failure {
+    /// 测试诊断：失败在哪一步、SQLite 的结果码（主码与扩展码的数值）。只有固定文字、路径与数字，没有 SQL、密钥与
+    /// SQLite 的错误消息（消息里可能带 SQL 文本）。只在测试构建里打印；libtest 收集每个测试的输出，失败时才显示，
+    /// 所以偶发的“完整性检查失败”能看出是哪一步、什么码。
+    #[cfg(test)]
+    fn diagnose(&self, role: Role, path: PathBuf) {
+        let failure = self;
+        let role = role.label();
+        match failure {
+            Failure::Mismatch(setting) => eprintln!(
+                "db open（{role}，{}）失败：设置 {setting} 的读回不是要求的值",
+                path.display()
+            ),
+            Failure::WalUnavailable => {
+                eprintln!("db open（{role}，{}）失败：切不到 WAL", path.display())
+            }
+            Failure::Sqlite(err) => {
+                let (code, extended) = match err {
+                    rusqlite::Error::SqliteFailure(f, _)
+                    | rusqlite::Error::SqlInputError { error: f, .. } => {
+                        (f.code as i32, f.extended_code)
+                    }
+                    _ => (-1, -1),
+                };
+                eprintln!(
+                    "db open（{role}，{}）失败：SQLite 结果码 {code}（扩展码 {extended}）",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+impl From<rusqlite::Error> for Failure {
+    fn from(err: rusqlite::Error) -> Self {
+        Self::Sqlite(err)
+    }
+}
+
+impl Failure {
+    // `role` 只有测试诊断用。
+    #[cfg_attr(not(test), allow(unused_variables))]
+    fn into_db_error(self, path: &Path, role: Role) -> DbError {
+        #[cfg(test)]
+        self.diagnose(role, path.to_path_buf());
+        match self {
+            Self::Sqlite(err) => DbError::from_open_failure(&err, path),
+            Self::Mismatch(_) => integrity_error(path),
+            Self::WalUnavailable => DbError::Storage {
+                path: path.to_path_buf(),
+                reason: "无法启用 WAL 日志模式（文件系统可能不支持共享内存文件）",
+            },
+        }
+    }
+}
+
+/// 打开写连接并完成固定序列。库文件不存在时按同一序列新建。
+pub(super) fn open_writer(
+    path: &Path,
+    key: &[u8; 32],
+    secure_delete: bool,
+    busy_timeout: Duration,
+) -> Result<Connection, DbError> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_CREATE
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    open_with(
+        path,
+        key,
+        flags,
+        Role::Writer { secure_delete },
+        busy_timeout,
+    )
+}
+
+/// 打开读连接：以只读方式打开同一个库，再设 `query_only = ON`（两道保险）。
+pub(super) fn open_reader(
+    path: &Path,
+    key: &[u8; 32],
+    busy_timeout: Duration,
+) -> Result<Connection, DbError> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    open_with(path, key, flags, Role::Reader, busy_timeout)
+}
+
+fn open_with(
+    path: &Path,
+    key: &[u8; 32],
+    flags: OpenFlags,
+    role: Role,
+    busy_timeout: Duration,
+) -> Result<Connection, DbError> {
+    let mut conn = Connection::open_with_flags(path, flags)
+        .inspect_err(|err| note_open_failure(role, path, err))
+        .map_err(|err| match DbError::from_open_failure(&err, path) {
+            // 打开文件本身的失败与密钥无关，没见过的失败按“打不开”报告。
+            DbError::Integrity { .. } => DbError::CannotOpen {
+                path: path.to_path_buf(),
+            },
+            other => other,
+        })?;
+    let failed = |failure: Failure| failure.into_db_error(path, role);
+    conn.busy_timeout(busy_timeout)
+        .map_err(|err| failed(err.into()))?;
+    configure(&conn, path, key, role, busy_timeout)?;
+    // 序列走完之后才装授权回调：打开序列自己的 PRAGMA 不需要特权范围，装上后连接上的每条语句都要授权。
+    authorizer::install(&mut conn, role.policy()).map_err(|err| failed(err.into()))?;
+    Ok(conn)
+}
+
+fn configure(
+    conn: &Connection,
+    path: &Path,
+    key: &[u8; 32],
+    role: Role,
+    busy_timeout: Duration,
+) -> Result<(), DbError> {
+    let failed = |failure: Failure| failure.into_db_error(path, role);
+    // 1–5. 内存安全、密钥、temp_store、递归触发器、验证密钥。SQLCipher 要求密钥是连接上的第一个操作，
+    // 所以引擎检查排在后面；此时还没有任何写入，不是 SQLCipher 的构建不会留下未加密的库文件。
+    open_keyed(conn, key).map_err(failed)?;
+
+    // 6. 引擎：版本与 SQLCipher。这两项与密钥无关，单独报告。
+    let version =
+        pragma_first(conn, "SELECT sqlite_version()").map_err(|err| failed(err.into()))?;
+    match parse_version(&version) {
+        Some(found) if found >= MIN_SQLITE => {}
+        _ => return Err(DbError::SqliteTooOld { found: version }),
+    }
+    let cipher_version =
+        pragma_first(conn, "PRAGMA cipher_version").map_err(|err| failed(err.into()))?;
+    if cipher_version.is_empty() {
+        return Err(DbError::CipherUnavailable);
+    }
+    // DEFENSIVE：writable_schema 与影子表写入失效。授权回调已经拒绝 PRAGMA，这是另一层。
+    let defensive = conn
+        .set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .map_err(|err| failed(err.into()))?;
+    if !defensive {
+        return Err(failed(Failure::Mismatch("SQLITE_DBCONFIG_DEFENSIVE")));
+    }
+
+    // 7. 日志模式与连接角色相关的设置。
+    configure_role(conn, role, busy_timeout).map_err(failed)
+}
+
+/// 步骤 1–5；失败原因由调用方映射。
+fn open_keyed(conn: &Connection, key: &[u8; 32]) -> Result<(), Failure> {
+    // SQLCipher 默认把页解密失败等内部错误打到 stderr；错误已经经 `DbError` 返回，命令行输出面向脚本与 agent，不要这些杂音。
+    // 这条 PRAGMA 与密钥、数据都无关，设置失败也不影响安全，所以忽略结果。
+    let _ = pragma_rows(conn, "PRAGMA cipher_log_level = NONE");
+
+    // 内存安全：锁页并在释放前清零；须在设置密钥之前开启。
+    pragma_rows(conn, "PRAGMA cipher_memory_security = ON")?;
+    expect(conn, "PRAGMA cipher_memory_security", "1")?;
+
+    {
+        let sql = key_pragma(key);
+        pragma_rows(conn, &sql)?;
+    }
+
+    // 临时表与排序不落盘。
+    pragma_rows(conn, "PRAGMA temp_store = MEMORY")?;
+    expect(conn, "PRAGMA temp_store", "2")?;
+
+    // REPLACE 冲突删除旧行时也触发 DELETE 触发器（审计表的只追加保护依赖它）。
+    pragma_rows(conn, "PRAGMA recursive_triggers = ON")?;
+    expect(conn, "PRAGMA recursive_triggers", "1")?;
+
+    // 验证密钥：密钥不对时这里失败（NotADatabase）。
+    pragma_first(conn, "SELECT count(*) FROM sqlite_master")?;
+    Ok(())
+}
+
+/// 读回设置，不是要求的值就算失败。
+fn expect(conn: &Connection, pragma: &'static str, wanted: &str) -> Result<(), Failure> {
+    if pragma_first(conn, pragma)? == wanted {
+        Ok(())
+    } else {
+        Err(Failure::Mismatch(
+            pragma.strip_prefix("PRAGMA ").unwrap_or(pragma),
+        ))
+    }
+}
+
+/// WAL 的体积上限：检查点把 WAL 清空之后，文件缩回不超过这个大小，批量写入不会让它一直占着磁盘。
+const JOURNAL_SIZE_LIMIT: &str = "67108864";
+
+/// 步骤 7：写连接切到 WAL（global.db 再开 secure_delete）；读连接确认 WAL 并设 `query_only`。
+fn configure_role(conn: &Connection, role: Role, busy_timeout: Duration) -> Result<(), Failure> {
+    match role {
+        Role::Writer { secure_delete } => {
+            enable_wal(conn, busy_timeout)?;
+            pragma_rows(
+                conn,
+                &format!("PRAGMA journal_size_limit = {JOURNAL_SIZE_LIMIT}"),
+            )?;
+            expect(conn, "PRAGMA journal_size_limit", JOURNAL_SIZE_LIMIT)?;
+            pragma_rows(conn, "PRAGMA synchronous = FULL")?;
+            pragma_rows(conn, "PRAGMA foreign_keys = ON")?;
+            if secure_delete {
+                pragma_rows(conn, "PRAGMA secure_delete = ON")?;
+                expect(conn, "PRAGMA secure_delete", "1")?;
+            }
+        }
+        Role::Reader => {
+            expect(conn, "PRAGMA journal_mode", "wal")?;
+            pragma_rows(conn, "PRAGMA query_only = ON")?;
+            expect(conn, "PRAGMA query_only", "1")?;
+        }
+    }
+    Ok(())
+}
+
+/// 切到 WAL 并读回。新库首次切换需要独占锁，并发首启时 `busy_timeout` 不覆盖这条语句，所以显式重试。
+fn enable_wal(conn: &Connection, busy_timeout: Duration) -> Result<(), Failure> {
+    let deadline = Instant::now() + busy_timeout;
+    loop {
+        match pragma_rows(conn, "PRAGMA journal_mode = WAL") {
+            Ok(rows) => {
+                return if rows.first().map(String::as_str) == Some("wal") {
+                    Ok(())
+                } else {
+                    Err(Failure::WalUnavailable)
+                };
+            }
+            Err(err) if is_busy(&err) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
+fn integrity_error(path: &Path) -> DbError {
+    DbError::Integrity {
+        path: path.to_path_buf(),
+    }
+}
+
+/// 测试诊断：打开文件这一步的失败（SQLite 的结果码；没有 SQL、密钥与错误消息）。见 [`Failure::diagnose`]。
+#[cfg(test)]
+fn note_open_failure(role: Role, path: &Path, err: &rusqlite::Error) {
+    let (code, extended) = match err {
+        rusqlite::Error::SqliteFailure(f, _) | rusqlite::Error::SqlInputError { error: f, .. } => {
+            (f.code as i32, f.extended_code)
+        }
+        _ => (-1, -1),
+    };
+    eprintln!(
+        "db open（{}，{}）打开文件失败：SQLite 结果码 {code}（扩展码 {extended}）",
+        role.label(),
+        path.display()
+    );
+}
+
+#[cfg(not(test))]
+fn note_open_failure(_role: Role, _path: &Path, _err: &rusqlite::Error) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sec_005_key_pragma_is_raw_hex_form() {
+        let key: [u8; 32] = std::array::from_fn(|i| u8::try_from(i).unwrap());
+        let sql = key_pragma(&key);
+        assert_eq!(
+            &**sql,
+            "PRAGMA key = \"x'000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'\""
+        );
+        assert_eq!(sql.capacity(), sql.len(), "一次分配，没有扩容留下的副本");
+    }
+
+    #[test]
+    fn sec_005_version_parsing() {
+        assert_eq!(parse_version("3.54.1"), Some((3, 54)));
+        assert_eq!(parse_version("3.37.0"), Some((3, 37)));
+        assert_eq!(
+            parse_version("3.36.0").map(|v| v >= MIN_SQLITE),
+            Some(false)
+        );
+        assert_eq!(parse_version("4.0.0").map(|v| v >= MIN_SQLITE), Some(true));
+        assert_eq!(parse_version("garbage"), None);
+        assert_eq!(parse_version(""), None);
+    }
+
+    #[test]
+    fn arc_009_db_kind_scope_text() {
+        assert_eq!(DbKind::Global.scope(), "global");
+        assert_eq!(DbKind::Global.name(), "global");
+        let project = DbKind::Project {
+            project_id: "p1".to_string(),
+        };
+        assert_eq!(project.scope(), "project:p1");
+        assert_eq!(project.project_id(), Some("p1"));
+        assert_eq!(DbKind::Global.project_id(), None);
+    }
+
+    #[test]
+    fn arc_009_open_options_defaults() {
+        let global = OpenOptions::new(DbKind::Global, "c");
+        assert!(global.secure_delete, "global.db 默认开启 secure_delete");
+        let project = OpenOptions::new(
+            DbKind::Project {
+                project_id: "p".to_string(),
+            },
+            "c",
+        );
+        assert!(!project.secure_delete);
+        assert_eq!(project.via, Via::Cli);
+    }
+}

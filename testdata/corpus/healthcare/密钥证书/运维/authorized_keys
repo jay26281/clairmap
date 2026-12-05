@@ -1,0 +1,4 @@
+# TEST SAMPLE - FICTIONAL DATA 【测试样本·虚拟数据】
+from="10.121.1.20,10.121.60.0/23",no-port-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMeNKXzxtk09p2x3ozBvwGXS4/hOy6R9ATKgZKTxEzZc linhao@llch-ops-nb01
+from="10.121.1.20" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINdo5lpiU3D6NHHWRVwfGgajMJmkof/UlHPFFLSRxRrj hejunfeng@llch-ops-nb02
+command="/home/oracle/scripts/his_rman_backup.sh incr",from="10.121.1.60",no-pty ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM0ZDe8YdotazkiqQ6FVIKT0DJNXido0iUh+27C2qrKz rman-backup@bk01

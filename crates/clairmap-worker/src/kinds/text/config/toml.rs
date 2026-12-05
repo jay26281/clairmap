@@ -1,0 +1,232 @@
+//! TOML（`clairmap.config`）：`toml_edit` 的 `Document::parse`（非递归、带 span；只开 `parse` 特性，不要 `display`）。
+//!
+//! - 每个叶子值一个 `key_value`：路径由表名、点分键、`[[数组]]` 的 `[i]` 拼成；`text` 是值的文本形式——字符串给解出的内容
+//!   （`as_str`），其余给原文切片（数字、布尔、日期时间照原文）；
+//! - 嵌套（表 / 数组 / 内联表的层级）超过 [`CONFIG_MAX_DEPTH`]、解析错误：失败；遍历是显式的工作栈（路径随任务携带），不递归；
+//! - 注释：`toml_edit` 把各项前面的注释存成不带位置的字符串，所以这里另扫一遍——字符串（含多行字符串）之外的 `#` 到行尾
+//!   是一条 `paragraph`（文本去掉 `#` 与两侧空白）；
+//! - 空表（没有键）不产出。
+
+use toml_edit::{Document, Item, Value};
+
+use super::CONFIG_MAX_DEPTH;
+use super::common::{self, Collected, LineIndex};
+
+/// 工作栈的一项：路径段与要处理的节点。
+enum Task<'a> {
+    Table(Vec<String>, &'a toml_edit::Table),
+    ArrayOfTables(Vec<String>, &'a toml_edit::ArrayOfTables),
+    Value(Vec<String>, &'a Value),
+}
+
+struct Walker<'a> {
+    text: &'a str,
+    lines: &'a LineIndex,
+    out: &'a mut Collected,
+    failed: bool,
+}
+
+pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool {
+    let Ok(document) = Document::parse(text) else {
+        return false;
+    };
+    let mut walker = Walker {
+        text,
+        lines,
+        out,
+        failed: false,
+    };
+    let mut stack: Vec<Task<'_>> = vec![Task::Table(Vec::new(), document.as_table())];
+    while let Some(task) = stack.pop() {
+        if walker.failed {
+            return false;
+        }
+        walker.run(task, &mut stack);
+    }
+    if walker.failed {
+        return false;
+    }
+    for (start, end) in scan_comments(text) {
+        if let Some(body) = text.get(start + 1..end) {
+            out.comment(body.trim(), start + 1, end, lines);
+        }
+    }
+    true
+}
+
+fn push_key(path: &[String], key: &str) -> Vec<String> {
+    let mut next = path.to_vec();
+    next.push(key.to_owned());
+    next
+}
+
+fn push_index(path: &[String], index: usize) -> Vec<String> {
+    let mut next = path.to_vec();
+    next.push(format!("[{index}]"));
+    next
+}
+
+/// 路径段数就是嵌套深度；数组下标也算一层（和 JSON / YAML 的数法一致）。
+fn depth_of(path: &[String]) -> usize {
+    path.len()
+}
+
+impl<'a> Walker<'a> {
+    fn run(&mut self, task: Task<'a>, stack: &mut Vec<Task<'a>>) {
+        match task {
+            Task::Table(path, table) => {
+                // 反着压，弹出来的顺序才与源文件一致（indexmap 保插入序）
+                for (key, item) in table.iter().collect::<Vec<_>>().into_iter().rev() {
+                    let next = push_key(&path, key);
+                    match item {
+                        Item::Value(value) => stack.push(Task::Value(next, value)),
+                        Item::Table(sub) => stack.push(Task::Table(next, sub)),
+                        Item::ArrayOfTables(array) => stack.push(Task::ArrayOfTables(next, array)),
+                        Item::None => {}
+                    }
+                }
+            }
+            Task::ArrayOfTables(path, array) => {
+                let items: Vec<_> = array.iter().collect();
+                for (i, item) in items.into_iter().enumerate().rev() {
+                    let next = push_index(&path, i);
+                    // 每个数组元素自己的表头注释在它的 decor 前缀里
+                    stack.push(Task::Table(next, item));
+                }
+            }
+            Task::Value(path, value) => {
+                if depth_of(&path) > CONFIG_MAX_DEPTH {
+                    self.failed = true;
+                    return;
+                }
+                match value {
+                    Value::InlineTable(inline) => {
+                        for (key, inner) in inline.iter().collect::<Vec<_>>().into_iter().rev() {
+                            stack.push(Task::Value(push_key(&path, key), inner));
+                        }
+                    }
+                    Value::Array(array) => {
+                        let items: Vec<_> = array.iter().collect();
+                        for (i, inner) in items.into_iter().enumerate().rev() {
+                            stack.push(Task::Value(push_index(&path, i), inner));
+                        }
+                    }
+                    _ => self.emit_value(&path, value),
+                }
+            }
+        }
+    }
+
+    fn emit_value(&mut self, path: &[String], value: &Value) {
+        let key_path = common::KeyPath::from_segments(path);
+        let (start, end) = match value.span() {
+            Some(span) => (span.start, span.end),
+            None => (0, 0),
+        };
+        let (start, end) = (start.min(self.text.len()), end.min(self.text.len()));
+        let text = match value.as_str() {
+            Some(decoded) => decoded.to_owned(),
+            None => self.text.get(start..end).unwrap_or("").to_owned(),
+        };
+        common::emit_leaf(self.out, self.lines, &key_path, &text, start, end);
+    }
+}
+
+/// TOML 的注释扫描（`toml_edit` 解析后把各项前面的注释存成显式字符串、不带 span，拿不到位置，所以自己扫）：
+/// 字符串（`"`、`'`、三引号）之外的 `#` 到行尾是一条注释。
+fn scan_comments(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut result = Vec::new();
+    // 多行字符串的结束定界符（内容行里的 `#` 不是注释）
+    const DOUBLE: &[u8] = b"\"\"\"";
+    const SINGLE: &[u8] = b"'''";
+    let mut multiline: Option<&'static [u8]> = None;
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let line_end = eol(bytes, pos);
+        let line = &bytes[pos..line_end];
+        let mut i = 0usize;
+        if let Some(delim) = multiline {
+            // 内容行：去掉缩进后以结束定界符开头才结束
+            let k = skip_ws(line);
+            if line[k..].starts_with(delim) {
+                i = k + delim.len();
+                multiline = None;
+            } else {
+                pos = line_end + 1;
+                continue;
+            }
+        }
+        while i < line.len() {
+            match line[i] {
+                b'#' => {
+                    let end = trim_end(line);
+                    result.push((pos + i, pos + end));
+                    i = line.len();
+                }
+                b'"' | b'\'' => {
+                    let q = line[i];
+                    let triple: &'static [u8] = if q == b'"' { DOUBLE } else { SINGLE };
+                    if line[i..].starts_with(triple) {
+                        // 多行字符串：本行后面没有结束定界符就进入多行状态
+                        match find_after(&line[i + 3..], triple) {
+                            Some(after) => i += 3 + after + 3,
+                            None => {
+                                multiline = Some(triple);
+                                i = line.len();
+                            }
+                        }
+                    } else {
+                        // 单行字符串：找配对的引号（基本字符串里的反斜杠转义跳过）
+                        let mut j = i + 1;
+                        while j < line.len() {
+                            if q == b'"' && line[j] == b'\\' {
+                                j += 2;
+                                continue;
+                            }
+                            if line[j] == q {
+                                break;
+                            }
+                            j += 1;
+                        }
+                        i = j + 1;
+                    }
+                }
+                _ => i += 1,
+            }
+        }
+        pos = line_end + 1;
+    }
+    result
+}
+
+fn find_after(bytes: &[u8], needle: &[u8]) -> Option<usize> {
+    bytes.windows(needle.len()).position(|w| w == needle)
+}
+
+fn eol(bytes: &[u8], start: usize) -> usize {
+    let mut j = start;
+    while j < bytes.len() && bytes[j] != b'\n' {
+        j += 1;
+    }
+    if j > start && bytes[j - 1] == b'\r' {
+        j -= 1;
+    }
+    j
+}
+
+fn skip_ws(bytes: &[u8]) -> usize {
+    let mut i = 0;
+    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+        i += 1;
+    }
+    i
+}
+
+fn trim_end(bytes: &[u8]) -> usize {
+    let mut end = bytes.len();
+    while end > 0 && (bytes[end - 1] == b' ' || bytes[end - 1] == b'\t') {
+        end -= 1;
+    }
+    end
+}

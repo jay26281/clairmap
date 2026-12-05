@@ -1,0 +1,795 @@
+# 命令与 API 规范 v1（初稿）
+
+> 对应需求：PLT-001、PLT-005、PLT-006、PLT-007、PLT-009、PLT-011、PLT-018、ARC-007、ARC-013、LOG-001、LOG-002、LOG-007、LOG-008、MCP-002、MCP-007、LLM-001、PRJ-001–PRJ-006、SEC-011、SEC-012、SEC-014、ING-001–008、ING-010–012、NTE-001、NTE-002。
+> Schema：`cli.envelope`、`cli.version-info`、`cli.doctor-report`、`cli.key-path-info`、`cli.key-export-*`、`cli.key-import-*`（主密钥导出与导入）、`cli.init-report`、`cli.client-info`、`cli.help-text`、`cli.project-*`（项目命令）、`cli.destroyed-project`、`cli.config-*`（配置命令）、`cli.import-*`、`cli.batch-*`、`cli.doc-*`、`cli.note-add-*`（导入、批次、文档、笔记命令）、`cli.log-query-*`、`cli.log-verify-*`（日志命令），以及各命令的参数类型 `cli.*-params`。
+
+## 1. 命令模型（ARC-007）
+
+每个命令只定义一次，由同一份定义驱动 CLI、MCP、GUI 与本地 API。一条命令定义包含：
+
+| 内容 | 说明 |
+|---|---|
+| 规范名 | `名词.动词`，如 `project.new`、`doc.show`、`llm.test` |
+| 参数类型 | `clairmap-contracts` 中的 Rust 类型，派生 JSON Schema |
+| 输出类型 | 同上；成功时作为信封的 `data` |
+| 副作用 | 只读 / 写入 / 破坏性；破坏性命令须确认 |
+| 作用域 | 全局 / 项目；项目作用域的命令接受 `--project` |
+| 适配层名称 | 缺省按规则派生，必要时显式指定（如 MCP-002 列出的工具名） |
+
+派生规则：CLI 为 `clairmap <名词> <动词>`；MCP 工具名为 `<名词>_<动词>`，MCP-002 列出的名称作为显式指定；本地 API 路径为 `/v1/<名词>/<动词>`。
+
+### 实现方式（M1）
+
+- **注册表**在 `clairmap-core` 的 `commands` 模块：`registry()` 返回全部命令定义（`CommandSpec`），`groups()` 给出命令组（`名词.动词` 的名词，如 `key`）的说明。新增命令只在 `commands/` 下加一条定义，CLI、MCP、GUI、本地 API 都不再各自登记命令或参数。
+- **一条定义**含：规范名、一句话说明、参数类型与输出类型登记的契约名、副作用（`Effect`）、作用域（`Scope`）、参数的命令行形态（`ArgSpec`）、审计声明（`audit`）、是否需要全局状态（`needs_state`）、一致性测试用的示例参数（`sample`，只在测试构建里有：`clairmap-core` 自己的测试，或适配层在开发依赖里启用的 `test-support` 特性；发布构建里没有这个字段）、破坏性命令的确认文本（`confirm`）、示例、在简要帮助“常用命令”中的次序、下一步建议（`next_steps`，第 7 节），以及执行者（`Handler`）。参数与输出类型是 `clairmap-contracts` 中登记过 Schema 的类型，注册表用 `contract_name_of::<T>()` 由类型得到契约名；类型没有登记时一致性测试失败。
+- **执行**统一经 `Engine::run_command(规范名, 参数 JSON)`：核心引擎按参数类型反序列化（不符返回 `USAGE`，错误信息只说明类别，不回显传入的值），执行后返回输出类型的 JSON 形态，即信封的 `data`。带结果的失败（`doctor` 发现错误级问题的 `CHECK_FAILED`、批量部分失败的 `PARTIAL`）同时返回 `data` 与 `error`，信封 `ok` 为 `false` 而 `data` 仍在。`Handler::Adapter` 的命令由适配层自己执行（CLI 的 `help`），不派生 MCP 工具名与 API 路径。
+- **命令行形态**：`ArgSpec` 的 `name` 是参数类型的字段名，长选项名由它把 `_` 换成 `-` 得到（`key_dir` 对应 `--key-dir`）；`ArgSpec` 只补充 Schema 里没有的命令行信息（位置参数、短选项、值占位符、可选值、帮助文字）。校验函数 `commands::validate` 逐项比对 `ArgSpec` 与参数类型的 Schema：字段集合、必填、类型必须一致。
+  - **整数选项**：参数类型里的数值字段（`depth`、`max_files`、`max_items`、`limit`、`offset`，Schema 为 `integer`，Rust 类型 `u32`）在 `ArgSpec` 里用 `.integer()` 声明；CLI 对它们用 `value_parser!(u32)`，参数 JSON 里是数字而不是字符串，非数字或越界是 `USAGE`。
+  - **可重复选项每次出现只取一个值**（`--include`、`--exclude`、`--source-for`、`--alias`、`--tag` 等，clap 的 `num_args(1)` 加 `Append`），位置参数才吞掉其后的多个值：`clairmap import --exclude "*.tmp" D:\data` 里 `D:\data` 是导入路径而不是第二个 exclude 模式。因此重复选项要写成 `--alias a --alias b`，而不是 `--alias a b`。
+- **CLI**：`clairmap-cli` 的 `tree.rs` 把注册表转成 clap 子命令树，`help.rs` 的帮助与示例、`render.rs` 的文本呈现都读注册表；CLI 不得单独增加命令或参数。MCP、GUI、本地 API 适配层同样只读注册表：工具名、路径、输入输出 Schema 都由它派生。
+- **全局选项**：`--key-dir`、`--data-dir`（环境变量 `CLAIRMAP_KEY_DIR`、`CLAIRMAP_DATA_DIR`），登记在 `commands::GLOBAL_OPTIONS`，各适配层经 `PathOverrides::from_options` 取值，传给 `Engine::with_overrides`；优先级为命令参数 > 环境变量 > 平台默认位置（crypto.md 第 4、5 节）。`--quiet`（关闭进度、下一步建议与非错误提示，第 7 节）随导入命令加入，登记在同一处；`--json` 只是 CLI 的输出格式，不在注册表中；`--mask` 随首个用到它的命令加入。`--project` 与 `--yes` 已随项目命令加入，但它们**不是全局选项**，而是对应命令的参数类型里的字段（见下一条与第 4、10 节）：MCP、GUI 与本地 API 调用同一个命令时，用同名字段传入。
+- **作用域与破坏性命令的约定**（`commands::validate` 强制，反例有测试）：副作用为写入或只读的命令不得有 `yes`；**项目作用域**（`Scope::Project`）的命令必须有取单个值的选项 `project`（`commands::PROJECT_ARG`，命令级项目覆盖，PRJ-004），全局命令不得有名为 `project` 的选项（位置参数不算，如 `project use <项目>`）；**破坏性**（`Effect::Destructive`）的命令必须有开关 `yes`（`commands::YES_ARG`）与确认文本函数 `confirm`，其他命令不得有确认文本。确认内容经 `Engine::confirmation(命令名, 参数)` 取得，是一个 `Confirmation`：`text` 说明将要销毁什么、规模多大、能否恢复；`params` 是**确认之后要执行的参数**——用户给的选择文本（项目名称、ID 前缀）已经固定为确认时解析出的对象（完整的项目 ID）。适配层必须用 `params`（再补上 `yes`）去执行，而不是回头用用户最初的参数：用户看着确认文本思考的这段时间里，别的进程可能改了名称或新建了同名项目，再解析一次得到的就可能不是用户看到并同意的那个对象，而删除不可恢复。对象不存在或命令一定被拒绝时返回错误，适配层据此直接报错、不再询问（CLI 的规则见第 4 节）；引擎自己也要求破坏性命令的 `yes` 为真，没有确认一律以 `USAGE` 失败，所以 MCP 与本地 API 调用者必须显式传 `yes`。
+- **一致性测试**（`arc_007_` 前缀）：注册表自洽（命名、示例、参数与 Schema、类型登记；Schema 里是枚举的字段，命令行的可选值必须恰好是枚举的取值，如 `log query --via` 与契约 `Via`）；每个命令至少一条示例且示例以该命令的命令行开头；按规则派生的 MCP 工具名与本地 API 路径互不冲突，单词命令不与命令组同名；CLI 子命令树与参数集合同注册表一致；全部示例都能被 CLI 解析；每个由核心引擎执行的命令都有文本渲染函数；反例测试保证校验函数确实能发现冲突与不一致。
+
+- **审计声明**（ADR-0028 第 8 条）：副作用为写入或破坏性的命令必须在定义里用 `audit` 声明它会记录的审计动作（`AuditAction` 的列表，如 `init` 声明 `Init`、`ProjectCreate`），并用 `sample` 提供一个示例参数生成函数：给定引擎与一个空的临时目录，返回参数的 JSON 形态；需要先有某些状态才能执行的命令（如删除一个非默认项目）在这里用 `engine.run_command` 把状态准备好（只读的诊断命令不得创建任何状态）。`commands::validate` 拒绝没有声明的写命令；一致性测试 `log_001_every_write_command_adds_audit_events` 遍历注册表里的全部写命令，在临时目录里初始化、生成示例参数后执行它们，断言**至少一条审计链**（全局链或某个项目的链）的事件数增加（删除项目会让它的项目链连同目录一起消失，所以不能只比总数）。新增的写命令只要写全这两项，就自动被这条测试覆盖。有必填参数的命令同样必须提供 `sample`（`sample` 只在测试构建里有，这一项检查也只在测试构建里做）。
+- **需要状态的命令**：`needs_state` 为真的命令（`init`、`client info`、项目命令（含 `project config-set`、`project config-unset`）、`config set`、`config unset`、导入、批次、文档与笔记命令、日志命令、`key export`，以及以后的检索等）首次运行时自动初始化（第 9 节）；只读的诊断命令（`doctor`、`key path`、`version`、`help`，以及只读配置文件、不需要全局状态的 `config get`、`config list`）为假，它们不创建、不修改任何文件。测试 `plt_005_only_commands_declaring_needs_state_create_state` 先核对“不自动初始化的命令恰是这份写死的清单”（新增的命令不能悄悄漏过），再在全新目录里执行每个命令，核对前述行为。
+- **不自动初始化、但会写入的命令**（第三类，ADR-0033 第 5 节第 6 条）：目前只有 `key import`。
+  - 它只写密钥目录里自己的对象（`master.key` 与待补记标记），不建立数据目录与全局状态，也不迁移已有的全局库。
+  - 唯一会碰数据目录的情形：先以只读方式判断数据目录里的全局库**可用**（存在、用当前主密钥打得开、没有待执行的迁移，也不比程序新）时，打开写连接立即记一条 `key_import`。全局库是旧版本、比程序新、是空文件、打不开时一律不打开写连接（写连接一打开就会迁移它，或把空文件建成新库），只留待补记标记，由之后第一个写命令按正常路径迁移并补记（crypto.md 第 4.5 节，ADR-0033 第 7.4 节）。
+  - 同一条测试核对这份清单也是写死的，并在全新目录里执行它，确认数据目录没有被建出来。
+- **补记延后的导入**（SEC-014，第 8.1 节）：`commands::run` 给每个副作用不是只读的命令开一个作用域（`runtime::WriteCommandScope`）。
+  - 作用域里第一次拿到全局状态时（`Engine::runtime`、`Engine::init`），先补记密钥目录里的待补记标记，再执行命令自身的效果。
+  - 由命令定义里的副作用驱动，不是命令名单；只读命令不补记。补记只在这个作用域里发生：`Engine::init` 与 `Engine::client_info` 只在 `clairmap-core` 内部调用（适配层一律经 `Engine::run_command`），`init` 被直接调用时自己开写作用域，照样先补记。
+  - 补记失败（如全局库被别的进程占着）时命令不执行，返回可以重试的错误（`CONFLICT` / `INTERNAL`），命令自身的效果没有发生，标记还在。
+- **一次性提示**：引擎把“新生成了主密钥，请备份”“某个项目上次的删除没有做完”之类的提示放进队列，适配层在每次命令之后调用 `Engine::take_notices()` 取走并自行呈现（CLI 写 stderr，`--json` 时也只写 stderr，不污染 stdout 的 JSON）；命令失败时同样要取（例如命令成功加载了运行时、随后在命令本身失败）。“新生成了主密钥”的提示**不依赖本次运行是否一路成功**：它在初始化最终成功的那次运行里出现，恰好一次（第 9.1 节“待办标记”）。`Engine::with_via(Via)` 指定写入审计事件的入口（CLI 缺省为 `cli`，MCP、GUI、本地 API 各自指定）。`Engine::with_progress` 接受一个 `Send + Sync` 的进度回调（`Engine` 手写 `Debug`），长命令（`import`）经它把进度事件交给适配层呈现；事件只含阶段与计数，**不含路径或名称**（第 12.2 节）。
+
+当前已注册：`init`（初始化）、`client.info`（本机客户端 ID 与公钥）、`project.create`、`project.list`、`project.show`、`project.use`、`project.set`、`project.archive`、`project.unarchive`、`project.delete`（项目命令，第 10 节）、`config.get`、`config.set`、`config.unset`、`config.list`（配置命令，第 11 节）、`project.config-set`、`project.config-unset`（项目层配置，第 11 节）、`import`、`batch.list`、`batch.show`、`doc.list`、`doc.show`、`doc.provenance`、`note.add`（导入、批次、文档、笔记命令，第 12 节）、`parse.run`、`parse.status`、`doc.reparse`（解析命令，第 12.7 节；`parse.run` 不进简要帮助）、`password.add`、`password.list`、`password.remove`（口令本命令，第 12.8 节；三条都不进简要帮助）、`log.query`、`log.verify`（日志命令，第 13 节）、`doctor`（环境自检）、`key.path`（密钥目录与主密钥文件位置）、`key.export`、`key.import`（主密钥导出与导入，第 8.1 节）、`version`、`help`（只存在于 CLI）。
+
+> **命名说明**：需求附录 A 的命令草案（“本附录为示意”）写的是 `project new`、`project edit`、`project restore`、`project promote`，PRJ-005 的正文也写了 `project edit`。M1 实现按实现任务的约定定名为 `project create`、`project set`、`project unarchive`，默认项目转正并入 `project set`（补全公司全称与简称即转正，第 10.5 节）。命令名只是注册表里的一个字符串，改名不影响其他部分；需求清单 v0.7 已把附录 A 与 PRJ-005 改为与实现一致。
+
+## 2. 输出约定（PLT-009）
+
+- stdout 只输出结果；进度、提示、日志写 stderr。
+- `--json` 时 stdout 输出一个 JSON 信封（`cli.envelope`）：
+
+```json
+{ "ok": true, "data": { "product": "clairmap", "version": "0.0.0", "contracts": [] } }
+```
+
+```json
+{ "ok": false, "error": { "code": "NOT_FOUND", "message": "项目不存在", "hint": "运行 clairmap project list 查看已有项目" } }
+```
+
+- 批量操作部分成功时 `ok` 为 `false`，错误码为 `PARTIAL`，`data` 中仍给出逐项结果。
+- **输出流提前关闭不算失败**：stdout 或 stderr 的读端提前关闭（`| head`、`| less` 退出）时，CLI 放弃该路输出，保持命令本来的退出码，不 panic（退出码表里没有 101）；其他写入错误（磁盘写满等）在 stderr 说类别（“写出命令的输出失败（类别）”，不带系统消息），原本成功的命令退出码改为 1（`INTERNAL`）。管道关闭在 Windows 上是错误码 109、232，在 Unix 上是 `EPIPE`；测试 `crates/clairmap-cli/tests/usage_e2e.rs` 的 `plt_009_a_closed_stdout_pipe_neither_panics_nor_changes_the_exit_code`，Unix 上真实管道的行为待 Linux 首次实机验证。
+- **输出与 Schema 的一致性**：输出类型生成 `schemas/` 里的 JSON Schema，测试用同一个类型反序列化真实输出（往返）。另有**用 JSON Schema 校验器校验真实 `--json` 输出的测试**（`crates/clairmap-cli/tests/schema_e2e.rs`）：对注册表里的每条命令（含 CLI 自己执行的 `help`），取命令登记的 `sample` 在进程内准备好状态后丢弃引擎，再用真实二进制在同一组目录上以 `--json` 运行；信封按 `cli.envelope`、`data` 按登记的输出契约、示例参数按登记的参数契约校验，并断言每条命令都被校验，新增命令自动被覆盖。往返发现不了 `skip_serializing_if`、手写 `Serialize`、字段改名造成的 Schema 与实际输出漂移，校验器能发现。校验器是测试里的一个小实现（`tests/common/mod.rs`，`import_e2e`、`import_kill` 共用），没有新增依赖。
+- 敏感值的显示按 SEC-012：默认不遮挡；开启遮挡模式（配置 `display.mask_secrets`，或临时加 `--mask`）后默认遮挡，`--reveal` 显示明文并记入审计。导出命令与显示模式一致（RPT-001）。
+- **`--json` 里来自资料的名称字段是不可信文本**：路径、文件名、批次来源、导入根、URL 与 Zone.Identifier 的下载地址、引用页与原始字节（导入报告、文档详情与出处里的 `path`、`path_raw_b64`、`rel_path`、`file_name`、`source`、`roots`、`origin_url`、`referrer_url`、`zone_raw_b64` 等）的内容由资料的作者控制，可以含终端转义序列、双向控制字符与看起来像指令的文字。`--json` 输出**保持原值**，不做转义；消费方（脚本、MCP 客户端、模型）自负转义，并不得把它们当作指令执行。这些字段在 Schema 的 `description` 里写 `untrusted`，并带 `x-untrusted: true`，供 MCP-006 与 LLM-004 打标。文本输出则统一经 `clairmap_core::text::safe_display` 转义（第 12.5 节）。
+
+## 3. 错误码与退出码
+
+| 错误码 | 退出码 | 含义 |
+|---|---|---|
+| —（成功） | 0 | 成功 |
+| `INTERNAL` | 1 | 内部错误，含磁盘写满等环境问题（提示释放空间后重跑，导入即续导） |
+| `USAGE` | 2 | 参数或用法错误 |
+| `NOT_FOUND` | 3 | 对象不存在，如所有导入根都不存在、批次或文档不存在 |
+| `CONFLICT` | 4 | 冲突，如重名项目、含糊的选择、同一批次正在另一个进程里运行 |
+| `DENIED` | 5 | 被策略拒绝，如出机未授权、项目不在 MCP 白名单、归档项目的写入、导入根在本机自己的数据目录里 |
+| `INTEGRITY` | 6 | 完整性错误：解密失败、哈希链断裂、密钥文件损坏、对象存储损坏 |
+| `SANDBOX_UNAVAILABLE` | 7 | 实际沙箱等级低于最低等级，或沙箱没有按预期生效，或某个保护机制失效（如产品自己的位置在沙箱挡不住的卷上）；提示只指向 `doctor` 与文档，不给出降级命令 |
+| `PARTIAL` | 10 | 批量操作部分失败，如导入有失败的条目或命中文件数限额；`data` 仍是完整结果 |
+| `CHECK_FAILED` | 11 | 自检发现错误级问题（`doctor`）；信封的 `data` 仍是完整报告 |
+
+退出码一经发布不再改变含义，新增错误码只能追加。
+
+解析时对象存储的认证失败（`integrity`）映射为 `INTEGRITY`。
+
+## 4. 交互规则
+
+- 没有 TTY 或指定 `--yes` 时，不出现任何交互提示；需要确认的破坏性操作在非交互模式下必须带 `--yes`，否则以 `USAGE` 失败。
+- **破坏性命令的确认**（SEC-011、PRJ-006）：副作用为破坏性的命令（目前只有 `project delete`）在 CLI 里按下面的规则执行（`clairmap-cli/src/confirm.rs`），规则对所有破坏性命令一视同仁：
+  1. 带了 `--yes`：直接执行，不询问；
+  2. 没有 `--yes`、stdin 与 stderr 都是终端：先取引擎给出的确认内容，把其中的文本（将要销毁什么、规模、能否恢复）显示在 stderr，要求键入 `yes`（不区分大小写，或“是”）才执行；其他任何输入——含 `y`、直接回车、输入流结束——都取消，错误码 `DENIED`（退出码 5），什么都没有做。确认后执行的是确认内容里的参数（`project` 已固定为解析出的完整项目 ID），所以用户同意的对象与实际删除的对象是同一个，不会被思考期间别的进程做的改名或新建改变；
+  3. 没有 `--yes` 又没有交互终端（脚本、agent、管道）：以 `USAGE` 失败（退出码 2），不出现任何提示，什么都没有做；
+  4. 确认文本取不到时（对象不存在、命令一定会被拒绝，如删除默认项目）直接报那个错误，不再询问。
+
+  引擎层（`commands::run`）对所有经注册表执行的破坏性命令统一检查参数 `yes` 为真，所以 MCP、GUI、本地 API 即使绕过 CLI 也必须显式传 `yes`；它们自己负责在传 `yes` 之前向用户展示 `Engine::confirmation` 给出的文本并取得同意。
+- **适配层不得代为确认的命令**：命令定义带“需要人确认”的标记，由引擎检查。引擎入口 `run_command_confirmed_by_human` 只供“人确认过”的入口调用（CLI 在交互终端里取得确认后、GUI 在确认框里取得确认后）；经其他入口（普通的 `run_command`、MCP、本地 API 等）执行这类命令一律 `DENIED`。CLI 上 `--yes` 不能代答，非交互时以 `USAGE` 失败。首个使用者是把 `sandbox.min_level` 设为 L0。
+- **`note add` 的交互输入**：没有给 `--text`、`--from-clipboard` 且 stdin 与 stderr **都是**终端时逐行输入（与破坏性命令的确认同一个“交互终端”定义：提示写在 stderr，看不到提示就不让盲等）；`2>err.log` 之类让 stderr 不再是终端时不进入交互输入，得到 `USAGE` 与 `--text -` 的提示。输入**读取失败**（Unix 终端里不是 UTF-8 的输入、Windows 控制台里不成对的代理项）与输入结束不同：中止并以 `USAGE` 失败，提示改用 `--text -`，已输入的内容不保存；破坏性命令的确认提示读取失败按取消处理（`DENIED`）。
+- 秘密值（API Key、文档口令）不接受经命令行参数传入，只能交互输入、从 stdin 读取或指定环境变量名（LLM-001）。笔记正文不属于“秘密值”，所以 `note add --text <正文>` 仍可用，但它会进 shell 历史与进程列表：帮助文字写明，示例一律用 stdin 或剪贴板（第 12.4 节）。
+- `--help` 包含示例；所有命令支持 `--json`。
+
+## 5. 长任务（MCP-007）
+
+导入、重解析、模型任务等长任务立即返回任务 ID；`job status <任务 ID>` 查询进度。CLI 默认等待完成并在 stderr 显示进度，`--detach` 时只返回任务 ID。
+
+M1 切片 2 的 `import` 在命令内**同步**完成：进度事件经 `Engine::with_progress` 交给适配层（第 12.2 节），结果就是导入报告；批次 ID 是用户随时可以查询（`batch list`、`batch show`）与续导的凭据。`--detach` 与 `job status` 随常驻服务（M2）加入；在那之前长操作的“任务 ID”就是批次 ID。导入中途被杀掉，重跑同一条命令即续导（ingest.md 第 10 节）。
+
+解析的消费与 `import` 一样在命令内同步完成（切片 4）。结果数据带 `sandbox_level`、`degraded`、`missing`、`net_basis`、`exposed_volumes`；被位置规则拒绝时带 `parse_unavailable` 与 `unprotected_locations`。自动消费被沙箱拒绝时，原命令照常成功，只给提示（sandbox.md 第 14.3、14.6 节）。
+
+## 6. 本地 API 与 MCP
+
+- 常驻服务（PLT-010）提供本地 IPC 端点，仅当前用户可访问；CLI 检测到服务时经 IPC 调用，结果与直接调用一致。
+- MCP 的 stdio 模式由 `clairmap mcp` 提供，HTTP 模式由常驻服务提供，只绑定 127.0.0.1、令牌鉴权并校验 Origin（MCP-001）。
+
+## 7. 帮助与提示（PLT-018）
+
+目标：第一次用的人看一屏帮助就能上手，想做什么都能找到一条可以照抄修改的示例。
+
+- `clairmap -h` 与不带参数的 `clairmap` 显示**简要帮助**：常用命令（不超过 8 个）与几条典型用法，不超过 40 行。
+- `clairmap --help`（或 `clairmap help --all`）显示**完整帮助**：全部命令与通用选项。
+- `clairmap <命令> -h`、`clairmap <命令> --help` 与 `clairmap help <命令>` 都显示该命令的**完整帮助**。
+- 所有帮助都把**示例放在最后**，这样输出结束时最先看到的就是示例。
+- 每个命令至少有一条示例，由测试强制检查；示例中的值使用虚构但贴近实际的内容，复制后改几个字就能用。
+- 输入有误时只给就近的提示，不整屏输出帮助：
+  - 拼错命令或参数：给出最接近的候选；
+  - 缺少参数：给出该命令的用法与示例；
+  - 取值无效：列出可选值。
+- 命令完成后，在 stderr 给出下一步建议（`--quiet` 时不显示），如建完项目后提示导入。**M1 切片 2 起实现**：建议由命令定义的 `next_steps`（`fn(&Value) -> Vec<String>`，输入是该命令的输出 JSON）声明，各适配层共同呈现（ARC-007，CLI 写 stderr），不在 CLI 里按命令名硬编码。**建议里只插值批次 ID 与文档 ID，不插值任何名称**：路径、文件名、来源都是不可信文本（第 12.5 节），测试用含转义序列的文件名夹具确认建议里没有它们。目前有：`project create` 建议 `clairmap import <路径>`；`import` 有失败条目时建议 `clairmap batch show <批次ID> --status failed`，有重复时建议 `--status duplicate`，有因为没有 `--recursive` 而没有进入的子目录时建议加 `--recursive`（按 `counts.dirs_not_recursive` 判断，不扫描已列出的条目，所以 `--max-items 0` 时也准确），**这个批次有出处记录时**才建议 `clairmap doc list --batch <批次ID>`（新增了内容，或策略是 `append` 且有重复项而追加了出处；`remind` 的全重复批次、只有跳过与失败项的批次没有出处记录，不建议）；带 `--batch` 的空列表写“这个批次没有出处记录……”，不带 `--batch` 的仍是“没有文档”；`note add` 内容重复时建议 `clairmap doc provenance <文档ID>`。全局选项 `--quiet`（`GLOBAL_OPTIONS`）关闭进度、下一步建议与非错误提示，**主密钥的一次性提示保留**（第 1 节、第 9.1 节）。PLT-018 的这一项随之完成。
+- 帮助、提示、错误信息一律用中文；`--json` 模式下错误以信封输出（第 2 节）。
+
+M1 的简要帮助（`clairmap -h`）目标效果：
+
+```text
+clairmap —— 本地加密资料库与风险分析工具
+
+用法：clairmap <命令> [参数]
+
+常用命令：
+  project create  新建项目
+  import          导入文件或文件夹
+  note add        记一条随手记
+  search          全文检索
+  doc show        查看文档内容与定位
+  finding list    查看风险发现
+  doctor          环境自检
+
+完整帮助：clairmap --help    某个命令的帮助：clairmap <命令> -h
+
+示例：
+  # 新建项目
+  clairmap project create --company-name "临澜示例科技有限公司" --short-name 临澜科技
+  # 导入客户提供的资料
+  clairmap import D:\资料\临澜科技 --recursive --source "客户提供"
+  # 记一条现场访谈得到的信息：正文从 stdin 读（不进命令行参数，也不进 shell 历史与进程列表）
+  clairmap note add --text - --source "现场访谈"
+  # 全文检索口令类信息
+  clairmap search 口令 --type credential
+  # 以 JSON 输出风险发现
+  clairmap finding list --json
+```
+
+切片 2 起简要帮助的常用命令是 `init`、`project create`、`import`、`note add`、`project list`、`doctor`、`help`（7 个，`arc_007` 强制不超过 8 个，输出不超过 40 行）；`key path` 与 `version` 退出简要帮助（仍在完整帮助里）；`search`、`doc show`、`finding list` 随各自的命令加入。
+
+笔记正文的示例一律走 stdin 或剪贴板，不写 `--text "<正文>"`：正文放进 argv 会进 shell 历史、进程列表、Windows 事件 4688 与脚本块日志（第 12.4 节）。
+
+出错时的提示：
+
+```text
+$ clairmap improt D:\资料
+未知命令：improt。是不是要输入：clairmap import？
+运行 clairmap --help 查看常用命令。
+
+$ clairmap project create --short-name 临澜科技
+缺少必填参数：--company-name <公司全称>
+用法：clairmap project create --company-name <公司全称> --short-name <公司简称> [选项]
+示例：
+  clairmap project create --company-name "临澜示例科技有限公司" --short-name 临澜科技
+```
+
+**用法错误不回显用户给的内容**（LOG-004）：clap 层的用法错误只说类别：多出来的位置参数只说“多出一个位置参数（内容已省略）”（`note add` 另提示 `--text -` 与 `--from-clipboard`，因为把正文误写成位置参数是最常见的情形）；选项取值无效只给选项名与可选值，不回显取值；写错的命令名与选项名限 32 个字符并经 `safe_display` 转义，选项名不带 `=值`；`--json` 的信封与文本一致。测试：`crates/clairmap-cli/tests/usage_e2e.rs` 的 `log_004_clap_usage_errors_never_echo_a_note_body_an_option_value_or_a_long_command_name`（真实二进制，带标记与控制字节的值，文本与 `--json` 都断言）。
+
+**全局选项带值**（`--key-dir D`、`--data-dir D`，登记在 `commands::GLOBAL_OPTIONS`）写在命令之前时，`-h`、`--help` 与缺少必填参数同样显示该命令的帮助与示例：帮助路径的解析会连值一起跳过全局选项；开关与 `--选项=值` 的写法不会吞掉后面的命令名。
+
+## 8. 自检与密钥位置（PLT-011、PLT-007）
+
+- `clairmap key path`：显示密钥目录与 `master.key` 的位置、来源（默认位置 / 环境变量 / 命令参数）与是否存在，不读取密钥内容。输出类型 `cli.key-path-info`。
+- `clairmap doctor`：只读自检，不创建、不修改任何文件；报告里不含任何秘密内容（有主密钥时，状态检查会在内存里读取主密钥，用来解开 `client.json`、派生全局库密钥并只读打开 `global.db`；主密钥与解出的内容不进入报告、日志或临时文件）。输出类型 `cli.doctor-report`：产品与平台、密钥目录 / 主密钥文件 / 数据目录的位置，以及发现项列表（编码 `code`、级别 `level`、说明 `message`、修复建议 `fix`、路径 `path`），严重的在前。每个异常项都附修复建议。
+- 级别：`error` 表示保护目标未达成，`warning` 需要人工判断，`info` 只是提示（如尚未初始化）。没有 `error` 级发现时退出码为 0；有则以 `CHECK_FAILED`（退出码 11）结束，`--json` 的信封 `ok` 为 `false`，`data` 仍是完整报告。
+- 检查项：
+  - 密钥目录的位置与权限（Windows ACL、Unix 模式位，SEC-002，由 `clairmap-platform` 检查并连同其下每个文件）；`master.key` 是否存在、是否是普通文件且非空（只读元数据）；数据目录里已有数据却找不到 `master.key`（`MASTER_KEY_LOST`，错误）；
+  - 状态检查（有主密钥时进行；密钥目录本身有错误级问题时不去读主密钥，只给一条 `DEEP_CHECK_SKIPPED`）：`master.key` 能读且 `key_id` 与内容一致（`MASTER_KEY_UNREADABLE`，错误）；`client.json` 能用主密钥解开并通过全部交叉校验（`CLIENT_RECORD_INVALID`，错误；已有数据却缺失为 `CLIENT_RECORD_MISSING`，错误）；`global.db` 能以只读方式打开，密钥不对或文件损坏同样报告为完整性错误、不区分原因（`GLOBAL_DB_INTEGRITY`，错误；其他打不开的原因为 `GLOBAL_DB_UNREADABLE`；有项目目录却没有全局库为 `GLOBAL_DB_MISSING`）；有无待执行的迁移（`MIGRATIONS_PENDING`，警告；库比程序新或有不认识的模块为 `DB_TOO_NEW`，已应用的迁移被改动为 `DB_MIGRATION_MISMATCH`，均为错误）；注册表里处于 `creating`（`PROJECT_CREATING`）、`deleting`（`PROJECT_DELETING`）或不认识的状态（`PROJECT_STATE_UNKNOWN`）的项目（警告；`deleting` 的报告里说明项目密钥是否已销毁），已登记的项目缺少 `project.key`（`PROJECT_KEY_MISSING`）或 `project.db`（`PROJECT_DB_MISSING`），项目 ID 不是合法的 UUIDv7（`PROJECT_ID_INVALID`）（错误）；**项目注册表丢失**：全局库里没有任何项目登记（空库，或 `prj` 还没迁移，如只拷了没带 `-wal` 的 `global.db`），而 `projects/` 下有项目目录（`GLOBAL_DB_EMPTY`，错误）；注册表非空但某个项目目录没有登记（`PROJECT_ORPHAN_DIR`，错误，每个目录一条）；初始化只做了一部分（`INIT_INCOMPLETE`，提示，建议运行 `clairmap init` 补齐）；
+  - 密钥目录与数据目录重合或互相包含、位于云同步目录（PLT-007，警告）；进程加固读回与系统转储配置（SEC-008，ADR-0026 第 5、6 条）。OCR 组件见本节末尾（切片 6）；模型服务连通性随对应模块落地后加入。
+  - 沙箱（D43、sandbox.md 第 15 节）：检查只读；两个平台都做不写任何东西的试启动，Windows 上另做网络与各卷的沙箱内自检；发现项的编码见本节末尾的表。
+  - 密钥目录或数据目录在不能限制访问的位置上（FAT32、exFAT、NFS、SMB、FUSE 等，ADR-0033 的补充，2026-12-02）：各一条 `NO_ACL_SUPPORT`，**警告级**（此前一版是错误级）。
+    密钥目录的说明是主密钥可能被别人读到，数据目录的说明是内容加密、但文件可能被别人改动或删除；修复建议是换到本机能限制访问的磁盘（`--key-dir`、`--data-dir`）。
+    目录还不存在时按最近的已存在上级预先判断，`init` 之前就能看到。只有警告时退出码为 0。
+- **doctor 始终只读**：不迁移、不做启动恢复、不初始化、不写任何审计事件。库以只读方式打开；WAL 模式的库即使只读打开，SQLite 也可能在库旁创建 `-wal`、`-shm` 辅助文件，它们不改变库的内容（测试逐字节比较密钥目录与数据目录里的全部文件，确认不变）。待迁移与待恢复的事项只报告：待迁移的修复建议是运行任意需要数据的命令（如 `clairmap client info`），由它触发迁移；待恢复的 `creating` / `deleting` 项目，下次运行需要数据的命令时启动恢复会重试，**建议里同时说明重试失败时怎么办**（常见原因是 Windows 上文件被杀毒软件、索引服务、资源管理器占用：关闭占用，或手动删除该项目目录），而不是只写“再运行一次”这种会卡在同一处的话。
+- 编码稳定，新增只能追加，改名等同于破坏性变更。平台层编码见 `clairmap-platform` 的 `finding::code`；核心引擎自己的编码：`NOT_INITIALIZED`（info）、`INIT_INCOMPLETE`（info）、`DEEP_CHECK_SKIPPED`（info）、`MIGRATIONS_PENDING`、`PROJECT_CREATING`、`PROJECT_DELETING`、`PROJECT_STATE_UNKNOWN`（warning）、`GLOBAL_DB_EMPTY`、`PROJECT_ORPHAN_DIR`（error）、`MASTER_KEY_LOST`、`MASTER_KEY_INVALID`、`MASTER_KEY_UNREADABLE`、`KEY_DIR_UNREADABLE`、`CLIENT_RECORD_INVALID`、`CLIENT_RECORD_MISSING`、`GLOBAL_DB_INTEGRITY`、`GLOBAL_DB_UNREADABLE`、`GLOBAL_DB_MISSING`、`DB_TOO_NEW`、`DB_MIGRATION_MISMATCH`、`PROJECT_KEY_MISSING`、`PROJECT_DB_MISSING`、`PROJECT_ID_INVALID`（error）。
+- 主密钥导入的待补记标记（SEC-014，第 8.1 节）：`KEY_IMPORT_PENDING`（info，有一条待补记的导入记录）、`KEY_IMPORT_PENDING_MISMATCH`（warning，标记属于另一把主密钥或读不出）、`KEY_IMPORT_INTERRUPTED`（warning，有标记而没有 `master.key`）。doctor 只报告，不补记。
+- 配置的环境变量层（ARC-013，第 11.7 节）：`CONFIG_ENV_UNKNOWN`（warning，以 `CLAIRMAP_` 开头、本程序不认识的环境变量，多半是拼错的配置键；只给变量名、不读值）。
+- 沙箱的发现项（sandbox.md 第 15.2 节；下表与它逐项一致）：
+
+| 编码 | 级别 | 条件 |
+|---|---|---|
+| `SANDBOX_LEVEL` | info | 预计等级或试启动等级、缺失项、生效的最低等级及来源层、判定依据 |
+| `SANDBOX_DEGRADED` | warning | 低于本平台在 M1 能达到的最高等级，但不低于最低等级 |
+| `SANDBOX_BELOW_MINIMUM` | error | 低于生效的最低等级 |
+| `SANDBOX_BELOW_L2` | warning 或 error | 预计等级低于 L2 时的持续提醒：L1 为 warning，L0 为 error |
+| `SANDBOX_REQUIRED_MISSING` | error | 任一必备能力拿不到（L0），逐项说明；试启动里 worker 启动后失败、外部读回不一致、产品位置所在卷的自检失败、取不到该卷、平台没有沙箱实现时也各报一条（固定文字，不含 worker 发来的内容） |
+| `SANDBOX_MIN_LEVEL_ENV` | warning | 存在环境变量 `CLAIRMAP_SANDBOX_MIN_LEVEL`（不生效） |
+| `SANDBOX_WORKER_MISSING` | error | worker 可执行文件或 `runtime` 子目录缺失 |
+| `SANDBOX_RUNTIME_ACL` | error | Windows：`runtime` 子目录的授权不对；可运行 `clairmap init` 修复（必要时以管理员身份）。程序在没有访问控制的卷上时让位给 `SANDBOX_LOCATION_NOACL` |
+| `SANDBOX_WHITELIST_OVERLAP` | error | 白名单与数据目录等互相包含，或路径上有链接 |
+| `SANDBOX_WER_EXCLUSION_MISSING` | error | Windows：缺 `clairmap-worker.exe` 的排除登记；下次解析开始时会自动补登记，也可运行 `clairmap init` |
+| `SANDBOX_POSTMORTEM_DEBUGGER` | error | Windows：登记了自动启动的事后调试器 |
+| `SANDBOX_WER_POLICY` | warning | Windows：存在 WER 的组策略键（只报告） |
+| `SANDBOX_NOACL_VOLUME` | warning | Windows：沙箱里打得开根目录的没有访问控制的卷，给出盘符、文件系统与提醒 |
+| `SANDBOX_LOCATION_NOACL` | warning | Windows：产品自己的某处位置（程序、运行时、数据、密钥目录）在沙箱挡不住的卷上，文件解析不可用；每处一条，指出位置与怎么挪；解析命令自身仍以 `SANDBOX_UNAVAILABLE` 拒绝 |
+| `SANDBOX_NET_FILTER` | info | Windows：网络隔离依赖过滤平台；说明风险，没有修复动作 |
+| `SANDBOX_VOLUME_LIST_TRUNCATED` | info | Windows：要检查的根目录超过 256 项，超出的部分没有检查 |
+
+- 已有的 `WER_LOCAL_DUMPS` 保留；全局与按 worker 文件名两种情形另报 `SANDBOX_REQUIRED_MISSING`（`d`）。
+- 本地 OCR 的发现项（PRS-009，ADR-0037 D79 第 3 点，切片 6）。报告的可选字段 `ocr`（`cli.doctor-report`）：`profile`（OCR 配置标识，如 `ppocrv6s-1`）、`enabled`（全局配置文件里的 `ocr.enabled`）、`status`（`ready`、`disabled`、`models_unavailable`、`kind_unavailable`、`unknown`）、`models`（检测、方向分类、识别三份模型逐项的 `role`、`file`、`state`：`ok`、`missing`、`mismatch`）、`kind_trial`（`image` 种类在沙箱里的试启动：`ok`、`failed`、`skipped`）。只读：读三份模型算 SHA-256，起一个 `image` 种类的 worker 到 `hello` 为止，不发任务；沙箱检查没做时整个 `ocr` 不出现。
+
+| 编码 | 级别 | 条件 |
+|---|---|---|
+| `OCR_STATUS` | info | 综合状态与配置标识 |
+| `OCR_MODEL_MISSING` | warning | 运行时目录的 `ocr/` 里缺某份模型；图片照常解析，但不识别文字（`ocr = skipped_unavailable`）。修复建议：补齐模型后用 `clairmap parse run --ocr-pending` 补做。配置关掉 OCR 时不报 |
+| `OCR_MODEL_MISMATCH` | warning | 某份模型读不出、超过大小上限或 SHA-256 不符，worker 不加载它；后果与修复同上 |
+| `OCR_KIND_UNAVAILABLE` | error | 沙箱的 `selfcheck` 试启动通过，但 `image` 种类在沙箱里起不来：图片解析会失败。`selfcheck` 已失败时不试、不报（原因由 `SANDBOX_*` 报） |
+
+- 修复建议引用 `clairmap key import`：数据目录有数据却找不到 `master.key`（`MASTER_KEY_LOST`）、主密钥文件损坏而已有数据时，建议用它导入备份的主密钥（导入前会核对它解得开已有数据）。
+
+### 8.1 主密钥导出与导入（SEC-014，ADR-0033 第 5 节）
+
+规则全文见 crypto.md 第 4.5 节；事件见 log-events.md 第 3.1 节。
+
+- `clairmap key export <文件>`：
+  - 参数 `cli.key-export-params`（`file`）；输出 `cli.key-export-result`（`file`、`key_id`、`protection`、`warnings`），不含密钥内容。
+  - 副作用：写入；需要状态（首次运行自动初始化）；审计声明 `KeyExport`。
+  - 只写文件，不写标准输出或 `--json`；成功后向 stderr 提示一次妥善保管。
+  - 错误：目标已存在 `CONFLICT`；目标在数据目录或密钥目录之内（按规范化路径，再按物理位置：符号链接、UNC 回环指回去的也算）、文件名是 `-` 为 `USAGE`；目标目录不存在 `NOT_FOUND`；读回校验不通过 `INTEGRITY`（文件删不掉时错误信息给出路径）。
+  - 警告：`NO_ACL_SUPPORT`（目标位置不能限制访问：没有访问控制或无法确认；这类卷上的文件，本产品的沙箱也挡不住解析进程读写）、`CLOUD_SYNC_SUSPECTED` / `CLOUD_SYNC_CONFIRMED`（云同步目录）、`EXPORT_TEMP_LEFT`（临时文件没能删掉，给出路径，内容就是明文主密钥，请手动删除）。
+- `clairmap key import <文件>`：
+  - 参数 `cli.key-import-params`（`file`）；输出 `cli.key-import-result`（`status`、`key_id`、`master_key`、`data_verified`、`audit`、`warnings`）。
+  - 密钥目录在不能限制访问的位置上（如 FAT32、exFAT 的 U 盘）：照常安装，`warnings` 有一条 `NO_ACL_SUPPORT`（`code` 与 `message`，与 `key export` 的警告同形），
+    stderr 同时提醒一次（文本输出不在 stdout 重复）；`already_present` 时没有。没有提醒时 `warnings` 不出现在输出里。
+  - `status`：`installed` 或 `already_present`（已是这把主密钥，什么也不改）。`audit`：`recorded`（数据目录里有可用的全局库，已立即记下）或 `deferred`（已留待补记标记：还没有全局库，或全局库是旧版本、比程序新、是空文件、打不开，`key import` 不迁移也不新建它）；`already_present` 时没有。
+  - 副作用：写入；**不自动初始化**、不迁移全局库；审计声明 `KeyImport`。下一步建议运行 `clairmap doctor`。
+  - 错误：已有另一把主密钥、已有另一把主密钥的待补记标记（或标记读不出）为 `CONFLICT`；这把密钥解不开已有数据、或数据目录里的数据无法核对（如列不出项目目录）为 `INTEGRITY`（什么也不写）；来源不存在 `NOT_FOUND`，不是合规的主密钥文件 `INTEGRITY`，版本或保护方式不支持 `USAGE`；密钥目录里有无关文件 `USAGE`；密钥已装上、但待补记标记被外部删除而全局链上也没有这次导入为 `INTEGRITY`（错误信息说明密钥已安装；标记是被并发的命令补记后删掉的，链上查得到，报 `recorded`）。
+  - 审计事件的入口是执行导入的入口：立即记的就是这次导入的；延后补记的取待补记标记里记下的入口，补记它的命令的入口在 `detail.recorded_via`（log-events.md 第 3.1 节），所以 `log query --via mcp --action key_import` 查得到经 MCP 做的导入。
+  - 两个进程同时导入同一个文件：两边都报 `installed`，标记保留，审计里恰好一条（crypto.md 第 4.5 节）。
+- 有待补记标记而没有 `master.key`（导入在发布密钥之前中断）：自动初始化与 `init` 以 `CONFLICT` 拒绝新建主密钥，提示重新运行 `key import`。
+
+## 9. 初始化与客户端身份（PLT-005、PLT-006、SEC-002、PRJ-001、LOG-001）
+
+### 9.1 自动初始化与 `clairmap init`
+
+- **首次运行自动初始化**：声明 `needs_state` 的命令（`init`、`client info`，以及以后的项目、导入、检索等）在全新环境里首次运行时，自动完成初始化，全程无需输入；重复运行不覆盖已有的密钥与记录。`clairmap init` 是显式入口，输出类型 `cli.init-report`（各步骤的结果、两个目录与客户端 ID、默认项目 ID，不含任何密钥内容）。
+- **只读的诊断命令不自动初始化**（需求 v0.7 起 PLT-005 的验收即如此，附录 C 有记录）：`doctor`、`key path`、`version`、`help`，以及只读配置文件、不需要全局状态的 `config get`、`config list`，不创建、不修改任何文件，只报告“尚未初始化”（`NOT_INITIALIZED`，提示）并建议运行 `clairmap init`。理由：诊断命令的价值在于如实报告当前状态，在它们里悄悄建出密钥与数据库，会掩盖“密钥目录指错了”这类问题，也违反 PLT-011 的只读约定。
+- **步骤**（每一步幂等，中途失败、崩溃或断电后再次运行会补齐）：
+  1. 数据目录与生命周期锁（`<数据目录>/.lifecycle.lock`）：两个进程同时首次运行时只有一个真正去创建，另一个等它做完再核对；
+  2. 主密钥：已有 `master.key` 则读取；没有则创建（能限制访问的位置上权限只给当前用户；不能限制访问的位置上照常创建并提醒，见下面的“不能限制访问的密钥目录”）。**数据目录里已有数据却找不到 `master.key` 时拒绝**（错误码 `NOT_FOUND`，提示从备份恢复或用 `--key-dir` 指向正确的密钥目录）：新的主密钥解不开旧数据，悄悄新建只会把问题藏起来。已有的 `master.key` 所在目录权限不符合要求、且收紧即可解决时（常见于把备份的 `master.key` 放进密钥目录），`clairmap init`（只有它，`doctor` 与其他命令不会）先**只收紧、绝不放宽**权限再重新检查，初始化报告里“主密钥”一步记为 `repaired`；`master.key` 为空或不完整、且数据目录里没有依赖它的数据时，提示“上次创建被中断，删除该文件后重新运行”（`INTEGRITY`），见 crypto.md 4.1、4.2；
+  3. 客户端记录 `client.json`：已有则用主密钥解开校验，没有则创建；
+  4. 全局库 `global.db`：打开并迁移（`sys`、`aud`、`prj`，密钥为 `HKDF(MK, "clairmap/v1/global-db")`，`secure_delete` 开启）。**项目注册表丢失时拒绝**（`INTEGRITY`）：`global.db` 不存在，或是空库（没有任何项目登记，如只拷了没带 `-wal` 的备份），而 `projects/` 下已有项目目录——悄悄新建注册表与新的默认项目，旧项目就成了没人认领的孤儿，所以报错并提示从备份恢复 `global.db`（连同 `-wal`），确认旧项目可以丢弃时先移走 `projects` 目录。`doctor` 同时报 `GLOBAL_DB_MISSING` 或 `GLOBAL_DB_EMPTY`（错误）。注册表是好的、只是多出没登记的目录，运行时不拒绝，`doctor` 报 `PROJECT_ORPHAN_DIR`；
+  5. 启动恢复（ADR-0027 第 10 条、ADR-0028 第 4 条）：注册表里处于 `creating` 的项目回滚（删目录、删登记，并在同一个事务里记一条 `failure` 事件），处于 `deleting` 的项目把删除做完（删 `project.key` 与目录、清理 `global.db` 的迁移前备份、写销毁记录、截断 WAL）；恢复在持有生命周期锁时进行（最多等 30 秒，等不到按 `CONFLICT` 失败），所以拿到锁时仍处于 `creating` / `deleting` 的一定是崩溃留下的残留，不会误伤另一个进程里正在进行的创建或删除。**逐个项目处理，一个项目失败不拖垮其余**：它保持原状态（登记仍是 `creating` / `deleting`），运行时照常加载并给出一条提示（项目 ID、路径与原因，不含名称），其他项目与全局命令照常，下次运行继续重试；针对它的命令（按 ID 或前缀指到它）得到明确的 `CONFLICT`（“上次的创建或删除被中断，清理还没有做完”），按名称看不到它。**唯一的例外**是默认项目自己停在 `creating` 且回滚失败：没有可用的默认项目，也不能再建第二个，运行时以 `CONFLICT` 失败并说明原因，占用解除后下次运行自动恢复；
+  6. 默认项目（PRJ-001）：没有就按两阶段创建——登记 `creating` 并记 `project_create`（`phase = begin`）→ 建 `projects/<ID>/`、`project.key`、`project.db`，并在**项目链**记一条 `project_create` → 置为 `active` 并记 `project_create`（`phase = done`）；
+  7. 审计与一次性提示：初始化**最终成功**时，若本次或之前没做完的几次运行新建了主密钥、客户端记录或全局库，在全局链记**一条** `init` 事件（`detail` 是累计新建了哪些），并提示密钥位置；
+  8. `wer_exclusion`（只在 Windows 上执行）：登记 `clairmap-worker.exe` 的用户级 WER 排除，结果 `created`、`existing`、`repaired`、`skipped`、`failed`；失败不中断 `init`；`cli.init-report` 的步骤枚举相应追加，规则见 sandbox.md 第 15.1 节。解析命令（消费运行）开始时发现当前用户缺排除登记会自动补上（只写当前用户，与 `init` 写的值相同），补不上才以 `SANDBOX_UNAVAILABLE` 拒绝；`doctor` 只读。
+  9. `runtime_acl`（只在 Windows 上执行）：给程序目录下的 `runtime` 子目录授运行时 capability 与 Users 的读权限，只授在这个子目录上，不改上级目录、不撤销已有条目、不建目录。读回已正确记 `existing`（不授权），授权后读回正确记 `created`（原来两项都没有）或 `repaired`（原来有一项）；非 Windows、没有 `runtime` 子目录或其中没有 worker 记 `skipped`；授权失败或读回仍不对记 `failed`（程序装在需要管理员权限的位置时以管理员身份运行一次 `clairmap init`）。何时做与第 8 步相同（快路径不做，显式 `init` 补做）；失败不中断 `init`，不进审计链；`cli.init-report` 的步骤枚举相应追加，规则见 sandbox.md 第 3.3、15.1 节。消费运行与 `doctor` 只读回、不授权。
+- 全部就绪时走快路径：不取锁，只读取与校验。
+- **待办标记 `.init-pending`**（数据目录，只含三个“已新建”的布尔值，没有秘密；不算“已有数据”，也不进审计）：新建主密钥、客户端记录或全局库之后立刻写下，初始化最终成功（第 7 步）后删除；有标记就不走快路径。它让“一次性提示”与“`init` 事件”不依赖本次运行是否一路成功——中途失败的那次运行只报错，修好之后重跑的那次才提示、才记事件，各恰好一次（事件提交与删除标记之间崩溃会让下一次多记一条，窗口只有两个系统调用，接受）。
+- **一次性提示**：新生成主密钥时，在初始化最终成功的那次运行里向 stderr 提示密钥文件的位置与备份建议（只写 stderr，`--json` 时也一样）；之后不再提示。提示不含密钥内容。
+- **不能限制访问的密钥目录**（FAT32、exFAT、NFS、SMB、FUSE 等，ADR-0033 的补充，2026-12-02）：初始化照常完成，不是错误。新生成主密钥的那次运行里
+  紧接着再提醒一次风险（stderr），同一条写进 `cli.init-report` 的 `warnings`（`code` 为 `NO_ACL_SUPPORT`，与 `key export` 的警告同形；没有时不输出这个字段）；
+  自动初始化时结果是别的命令的数据，提醒只在 stderr。之后的命令不再提醒，`doctor` 持续警告。文本输出不在 stdout 重复这条提醒。
+- **错误**：主密钥文件格式错误、被篡改或与数据不匹配为 `INTEGRITY`；能限制访问的位置上密钥目录权限不符为 `DENIED`（不能限制访问的位置不是错误，见上）；`--key-dir` 误指到非空的普通目录为 `USAGE`（收紧权限会改动目录内全部文件，所以拒绝）；已有 `master.key` 的目录权限不对、但目录里有本程序不认识的文件时同样不自动收紧，为 `DENIED`；密钥目录与数据目录相同或互相包含只警告、不拒绝（PLT-007，`init` 提示一次，`doctor` 持续警告）；项目注册表丢失（全局库不存在或为空，而 `projects/` 下已有项目目录）为 `INTEGRITY`；全局库被其他进程占用、等待超时为 `CONFLICT`（暂时的，提示稍后重试，不建议恢复备份）；等待另一个进程超过 30 秒为 `CONFLICT`。
+- **审计**：`init` 命令声明 `Init`、`ProjectCreate`；初始化的事件落在全局链，默认项目创建同时在项目链记一条（log-events.md 第 3 节）。
+
+### 9.2 `clairmap client info`
+
+- 输出类型 `cli.client-info`：客户端 ID（UUIDv7，随机生成，不采集硬件信息）、创建时间、算法套件、设备指纹（签名公钥的 SHA-256）、Ed25519 签名公钥与 X25519 协商公钥（base64）。**不含任何私钥**。
+- 需要状态：全新环境上首次运行会自动初始化。两次全新初始化得到不同的客户端 ID 与密钥对。
+
+## 10. 项目命令（PRJ-001–PRJ-006、SEC-011、LOG-008）
+
+实现在 `crates/clairmap-core/src/modules/project/`（业务与存储）与 `commands/project.rs`（命令定义）；表在 global.db 的 `prj_` 前缀下（storage.md 第 6.3.1 节）。输出类型的字段级定义以 `schemas/cli.project-*.v1.schema.json` 与 `cli.destroyed-project.v1.schema.json` 为准。
+
+### 10.1 命令
+
+| 命令 | 作用域 | 副作用 | 参数 | 审计动作 |
+|---|---|---|---|---|
+| `project create` | 全局 | 写入 | `--company-name`、`--short-name`（必填）；`--project-name`、`--english-name`、`--alias`（可重复）、`--uscc`、`--project-type`、`--period-start`、`--period-end`、`--authorization`、`--tag`（可重复）、`--remark` | `project_create`（begin、done 两条；项目链再记一条） |
+| `project list` | 全局 | 只读 | `--destroyed`（同时列出销毁记录） | — |
+| `project show` | 项目 | 只读 | `--project` | — |
+| `project use <项目>` | 全局 | 写入 | 位置参数 `project`（必填） | `project_use` |
+| `project set` | 项目 | 写入 | `--project`；`--company-name`、`--short-name`、`--project-name`、`--english-name`、`--uscc`、`--project-type`、`--period-start`、`--period-end`、`--authorization`、`--remark`；`--alias-add`、`--alias-remove`、`--tag-add`、`--tag-remove`（可重复） | `project_promote`、`project_rename`、`project_edit` |
+| `project archive`、`project unarchive` | 项目 | 写入 | `--project` | `project_archive`（`detail.state` 为 `archived` 或 `active`） |
+| `project delete` | 项目 | **破坏性** | `--project`（**必填，不使用当前项目**）、`--yes` | `project_delete`（begin、done 两条） |
+
+所有项目命令都需要全局状态：全新环境上首次运行会自动初始化（第 9 节）。输出里的项目一律带 `id`（UUIDv7）；公司与项目名称只出现在命令的结果里，**不进审计事件、错误信息与日志**（LOG-004、LOG-008）。
+
+### 10.2 名称规范化与校验（PRJ-002）
+
+**两种形态**：
+
+- **展示形式**（保存并显示）：去首尾空白，连续的空白（任何 Unicode 空白，含全角空格 U+3000、制表符、换行）合并成一个半角空格。**不改**全角标点与大小写：“沃尔玛（中国）”保存的仍是全角括号。
+- **比较键**（判断“是不是同一个名称”）：先把全角字符转半角（U+FF01–U+FF5E 对应 U+0021–U+007E，全角空格 U+3000 对应半角空格），再按展示形式整理，最后把 ASCII 字母转小写。公司全称与项目名称的唯一性、按名称选择项目、别名去重都用比较键。比较键的算法版本是 1，写在注册表的 `norm_version` 列：公司后缀归一（EXT-007：“有限公司”“Co., Ltd”等）加入时升版本并重算，**目前不做后缀归一**。名称中间的空白只合并、不删除：“（中国） 投资”与“（中国）投资”是两个不同的名称。
+
+**校验**（失败为 `USAGE`，错误信息只含字段名与写死的原因，不回显输入）：
+
+| 字段 | 规则 |
+|---|---|
+| `company_name`、`short_name`、`project_name`、`english_name` | 整理后非空、不超过 200 个字符；不得含控制字符与不可见的格式字符（零宽空格 U+200B–U+200F、双向文字控制符 U+202A–U+202E 与 U+2066–U+206F、U+2060–U+2064、软连字符 U+00AD、BOM U+FEFF 等：它们能让两个看起来相同的名称不相等，或让显示与实际不一致；另有阿拉伯字母标记 U+061C、蒙古文元音分隔符 U+180E，与 `import --source` 共用同一份字符集；行与段分隔符 U+2028、U+2029 在名称、别名、标签里按空白合并成空格，在备注里被拒） |
+| `project_type`、`authorization`、别名、标签 | 同上，不超过 200 个字符；别名与标签各不超过 100 个 |
+| `remark` | 多行文本：只去首尾空白、统一换行为 `\n`；不超过 2000 个字符；不含除换行与制表符以外的控制字符 |
+| `uscc`（统一社会信用代码） | 全角折叠、转大写后恰为 18 个字符，字符集为 `0-9A-Z` 去掉 `I O S V Z`（31 个字符，下标即数值）；第 18 位是校验位：`C18 = (31 − (Σᵢ₌₁¹⁷ Cᵢ·Wᵢ mod 31)) mod 31` 对应的字符，权重 `W = 1,3,9,27,19,26,16,17,20,29,25,13,8,24,10,30,28`（GB 32100-2015）。例：`91350100M000100Y43` |
+| `period_start`、`period_end` | `YYYY-MM-DD`，真实存在的公历日期，1970 年至 9999 年；开始不晚于结束 |
+
+可选字段在 `project create` 里给空文本等于没给；在 `project set` 里给空文本表示**清除**。
+
+### 10.3 唯一性与重名
+
+“公司全称 + 项目名称”在本机唯一（比较键相等即重复；除删除中的以外，创建中、可用与归档的正式项目都参与）。项目名称缺省与公司简称相同，所以同一公司再建项目时要用 `--project-name` 区分，不同公司可以用同一个项目名称。重名时 `project create` 与 `project set`（改名、转正）以 `CONFLICT`（退出码 4）失败，错误信息给出**已有项目的 ID**（不含名称），不创建任何东西。检查先于写入，注册表上的部分唯一索引是最后一道防线。
+
+### 10.4 选择项目与当前项目（PRJ-004）
+
+**优先级**：命令级 `--project` > `project use` 设定的上下文 > 默认项目。上下文记在 global.db 的 `prj_context` 表（L 类本机状态，单行 `name = 'current'`），不在 `config.toml`：它是本机状态而不是配置，也不随项目导出。上下文所指的项目被删除后自动回退到默认项目（删除项目时一并清除）。`project use` 本身是写命令，记 `project_use` 事件（`target` 是新的当前项目的 ID，没有 detail）。
+
+**项目参数的写法**（`--project`、`project use <项目>`、`project delete --project`）：一段文本，依次尝试，第一个有结果的规则生效：
+
+1. 完整的项目 ID（不区分大小写）；
+2. ID 前缀：8 位以上、只含十六进制字符与连字符，恰好匹配一个项目（短于 8 位不当作前缀）；
+3. 名称：比较键与某个项目的公司全称、公司简称、英文名称、项目名称或任一别名相等。
+
+匹配到多个项目（同一公司的几个项目、不同公司的同名简称、共用前缀）时以 `CONFLICT` 失败并**列出候选的 ID**，绝不替用户挑一个；没有匹配为 `NOT_FOUND`（退出码 3）。只在 `active` 与 `archived` 的项目里选；停在 `creating` / `deleting`（上次被中断、清理还没做完）的项目按名称看不到，按完整 ID 或 8 位以上的前缀指到它时得到明确的 `CONFLICT`（“上次的创建或删除被中断”），而不是含糊的“找不到”；前缀同时匹配一个可用项目和一个这样的项目（UUIDv7 的前几位是时间，相近时间创建的项目共用前缀）时按含糊处理，列出两者，不会因为其中一个暂时不可选就悄悄落到另一个上。`project use` 与所有项目作用域的命令都用这套规则。输出里的 `current` 标出本机当前项目（不受本次 `--project` 影响）；`project list` 给出 `current_id` 与 `current_source`（`context` 或 `default`）。
+
+### 10.5 属性修改与默认项目转正（PRJ-001、PRJ-005）
+
+`project set` 只改给出的属性；给了但与现状相同的属性不算变化：什么都没变时不写库、不记审计、结果的 `changed` 为空；一个属性都没给为 `USAGE`。别名与标签用 `--alias-add`/`--alias-remove`/`--tag-add`/`--tag-remove`：删除只对已有的生效，同一个值既加又删是矛盾的请求（`USAGE`）；删除是墓碑（`deleted = 1`），不物理删除。正式项目的公司全称、公司简称、项目名称不能清空。
+
+**转正**：默认项目可以逐步填写；**公司全称与公司简称都有值**时自动转为正式项目（`is_default = 0`；项目名称缺省取公司简称），项目 ID、`project.key`、`project.db`、对象与审计历史全部原样保留，系统随即按两阶段新建一个空的默认项目（`new_default_id`）。只填一部分时仍是默认项目。先在一个事务里改完属性并记 `project_promote`，再创建新的默认项目；两步之间崩溃时本机暂时没有默认项目，下次运行任何需要数据的命令会自动补建（`init` 的第 7 步）。转正后的项目是普通项目，可以改名、归档、删除；转正会被重名检查拦下（与已有项目的“公司全称 + 项目名称”相同时 `CONFLICT`，仍是默认项目）。
+
+**审计动作的选择**：转正记 `project_promote`；改了公司全称、公司简称或项目名称记 `project_rename`；其余记 `project_edit`。`detail` 只含 `fields`（变化的属性个数）与每个变化的属性名为键的 `true`（如 `remark`、`aliases`、`tags`），以及转正时的 `promoted`；**没有任何值**。
+
+### 10.6 归档与写入拒绝（PRJ-006）
+
+`project archive` 把 `active` 变为 `archived`，`project unarchive` 反过来；项目本来就在目标状态时不报错、不写库、不记事件（`changed = false`）。默认项目也可以归档。
+
+**归档的项目只读**：
+
+- `project set` 拒绝，错误码 **`DENIED`（退出码 5）**，信息“项目 … 已归档，只读，拒绝写入”，提示 `project unarchive`；审计里记一条 `outcome = denied`、`detail.error_class = "project_archived"` 的 `project_edit` 事件；
+- 项目模块的 `open_project_for_write` 对归档项目返回同一个错误；**内容模块（导入、随手记、笔记等）写项目数据前必须经过它**，读取用 `open_project_for_read`。切片 2 的实现是 `open_session_for_write` / `open_session_for_read`（取得项目会话 `ProjectSession`）：`import` 与 `note add` 用前者，归档项目 `DENIED` 并在全局链记 `outcome = denied`、`error_class = project_archived` 的事件（动作分别是 `import`、`note_add`，`target` 是项目 ID）；`batch`、`doc` 命令用后者，归档项目可读。归档的项目仍可被选择、查看、设为当前项目，也可以被删除；**项目里有存活的导入时**，`project archive` 与 `project delete` 以 `CONFLICT` 失败（“正在导入”，第 12.6 节）；
+- 读取明文的操作（reveal、export 等）仍会写审计，所以归档项目不是绝对“只读文件”（ADR-0028 的后果）。
+
+### 10.7 彻底删除与销毁记录（SEC-011、LOG-008）
+
+**确认**：`project delete` 必须明确指定 `--project`（不使用当前项目），并按第 4 节确认：`--yes`，或在终端里看过确认文本后键入 `yes`。确认文本列出被删除项目的公司全称、简称、项目名称、ID、加密对象个数、文件个数与字节数，以及“先销毁项目密钥，之后无法解密；不设宽限期，不可恢复”。
+
+**默认项目不可删除**（PRJ-001）：被策略拒绝，`DENIED`，提示“补全公司全称与简称转为正式项目后即可删除”；拒绝记 `outcome = denied`、`detail.error_class = "default_project_protected"` 的 `project_delete` 事件。交互终端里这种一定被拒绝的删除不再询问。
+
+**两阶段**（ADR-0028 第 4 条）：
+
+1. 第一阶段（一个事务）：检查项目存在、不是默认项目；状态置为 `deleting`，记 `project_delete`（`phase = begin`）。
+2. 第二阶段：删 `project.key`（DEK 随之失去，密文立即不可解）→ 删项目目录 → 清理 global.db 的迁移前备份（含名称）→ 在**一个事务**里物理删除注册行、别名、标签与当前项目上下文，写销毁记录，记 `project_delete`（`phase = done`，`detail` 含 `objects`、`files`、`bytes`）→ 事务提交之后把 global.db 的 WAL 并入主库并截断（被删项目名称的旧页不留在 `-wal` 里；别的进程占着数据库、等满超时仍没做完时不算失败，提示用户“占用解除后再运行任意需要数据的命令即可”，关闭数据库时也会再尽力截断一次）。
+   **销毁记录的计数与清单摘要是第一阶段量的**：先量项目目录（对象个数、文件个数、字节数、文件清单摘要），在第一阶段的同一个事务里存进注册行（迁移 `prj` v3 的四个 `delete_*` 列，只在 `deleting` 时有值），第二阶段取用已存的值。因为第二阶段一开始就删 `project.key`，被中断后重做时目录已经残缺，再去量只会得到偏小的计数与不符的清单摘要，而销毁记录是销毁证明（PRJ-009）的基础。没有存下值的（本迁移之前就停在 `deleting` 的旧行）才在现场测量，并在 `done` 事件里加 `measured_after_partial: true`。
+3. 任何一步失败或崩溃，注册表里留着 `deleting`，下次启动恢复（第 9.1 节第 5 步）做完同样的第二阶段，所以不会半途而废。目录删不掉（Windows 上文件被杀毒软件、索引服务占用）时，`project delete` 以 `CONFLICT` 失败，错误信息说明**项目密钥是否已经销毁**（已销毁则数据已无法解密，剩下的只是清理文件，占用解除后的下次运行会清理）；这个项目的失败不影响其他项目与命令（第 9.1 节第 5 步）。global.db 开着 `secure_delete`，删除的行不留在空闲页里。
+
+**销毁记录**（`prj_destroyed`，输出类型 `cli.destroyed-project`，`project list --destroyed` 查看）：项目 ID、销毁时间、`objects`（`objects/` 下的加密对象文件数）、`files`（项目目录内全部文件数）、`bytes`、`manifest_digest`、`name_digest`；`proof` 列留给销毁证明（PRJ-009，M2）。**不含公司名称、项目名称、信用代码、别名**，审计事件同样没有。
+
+- **清单摘要**：`SHA-256( "clairmap/v1/destroy-manifest" ‖ 0x00 ‖ 对按相对路径（相对项目目录，`/` 分隔）排序的每个文件：路径 ‖ 0x00 ‖ 字节数的十进制文本 ‖ 0x0A )`，小写十六进制。只含路径与大小：对象文件的路径里是对象 ID，它由内容派生（`HMAC(项目 ID 密钥, SHA-256)`，ingest.md 第 2 节），所以摘要证明**删了哪些对象，不证明内容**；摘要**不再读取对象内容，也不扩展到内容哈希**（D32：删除前把可能达 100 GB 的密文再读一遍代价不可接受，也得不到额外信息；PRJ-009 的销毁证明按此设计）。清单覆盖项目目录内的全部文件，含 `staging/` 里崩溃遗留的暂存文件。已知答案（Python 独立算出）：清单 `[("objects/a", 3), ("project.db", 100)]` 的摘要是 `6b8c14bd…f28e`，空清单是 `5cd19707…8fa8`（测试里有完整值）。
+- **名称摘要**：`SHA-256( "clairmap/v1/project-name" ‖ 0x00 ‖ 公司全称的比较键 ‖ 0x00 ‖ 项目名称的比较键 )`；项目没有名称（默认项目）时为空。它是普通哈希：知道候选名称的人（如客户）可以核对“这条记录是不是我们的项目”，名称本身不保存；公司名称的熵很低，所以它**只存在于加密的全局库与将来导出的销毁证明里，不进审计事件与日志**。
+
+### 10.8 错误码
+
+| 情形 | 错误码 |
+|---|---|
+| 缺少必填参数、字段不合规（名称、信用代码、日期）、没有给出要修改的属性、没有 `--yes` 的删除 | `USAGE`（2） |
+| 找不到项目（含上下文指向不存在的项目时 `project use`） | `NOT_FOUND`（3） |
+| 重名、含糊的选择（多个候选）、状态冲突、等待生命周期锁超时、项目停在 `creating` / `deleting`、删除没能做完（文件被占用）、数据库被占用 | `CONFLICT`（4） |
+| 归档项目的写入、删除默认项目、交互确认被取消 | `DENIED`（5） |
+| 密钥或库的完整性错误 | `INTEGRITY`（6） |
+
+- **数据库被占用**（`DbError::Busy`：另一个进程在写项目库、等不到写锁）的建议是“另一个进程正在写项目库（另一个 clairmap 命令、备份软件或杀毒软件）：稍后重试；没有任何内容被判定为损坏”，**不建议运行 `clairmap doctor`**（占用不是损坏）；其他数据库错误的建议仍是运行 `clairmap doctor`。
+
+## 11. 配置命令（ARC-013、SEC-012）
+
+实现在 `crates/clairmap-core/src/config.rs`（文件、键值与分层求值）、`commands/config.rs`（`config` 命令组）与 `commands/project.rs`（项目层的两条命令）；项目层的存储在 `modules/project`（表 `prj_config`，storage.md 第 6.3.1 节）。设计依据是 ADR-0033 第 6 节（D40）。
+
+- 配置分四层：缺省 → 全局文件 → 项目 → 环境变量，逐键求值，后面的层按键整体覆盖前面的层（11.6）。
+- 命令选项不是配置的一层：它们在求值结果之上生效，`import` 有两条合并规则（11.9）。
+- `--key-dir`、`--data-dir` 与 `CLAIRMAP_KEY_DIR`、`CLAIRMAP_DATA_DIR` 决定目录位置，不属于这里的分层（11.4）。
+
+### 11.1 命令
+
+| 命令 | 副作用 | 需要状态 | 说明 |
+|---|---|---|---|
+| `config get <键>` | 只读 | 否 | 一个键在本机层面的生效值、来源层、是否在全局文件里设置、对应的环境变量名、类型与说明（`cli.config-entry`） |
+| `config list` | 只读 | 否 | 全局文件路径、是否存在、全部键（`cli.config-list`）；文件不存在时，没有被环境变量设置的键取缺省值（文本抬头据此措辞，不与各键的来源层矛盾） |
+| `config set <键> <值>` | 写入 | 是 | 改全局文件；写入前校验；没有变化时不写文件、不记审计（`cli.config-change-result.changed = false`） |
+| `config unset <键>` | 写入 | 是 | 删除全局文件里该键的设置；变空的 `[段]` 一并删除 |
+| `project config-set <键> <值>` | 写入 | 是 | 项目作用域（`--project`，缺省为当前项目）：设置项目层的一个键，值的写法同 `config set`（`cli.project-config-change-result`） |
+| `project config-unset <键>` | 写入 | 是 | 项目作用域：删除项目层的一个键 |
+
+- `config get` 与 `config list` 只看本机层面（缺省、全局文件、环境变量），不读全局库，所以**不会触发初始化**；数据目录不存在时全部是缺省值。
+- `config get` 与 `config list` 不含项目层：项目层只在作用于某个项目的命令里生效。某个项目设置过哪些键，用 `project show` 查看（`cli.project-detail.config`）。
+- `config set` / `unset` 与两条项目层命令要记审计事件，需要全局状态，全新环境上首次运行会自动初始化。
+- `project config-set` / `config-unset` 的输出给出操作的键（`key`）、项目层这个键的值（`project_value`），以及它在该项目里的生效值与来源层（`entry`，四层合成）；删除的是本程序不认识的键时没有 `entry`（11.8）。
+- 对归档的项目，项目层命令被拒绝（`DENIED`），在全局链为同一个动作记一条 `denied`（PRJ-006）。
+
+### 11.2 键与值
+
+键是点号连接的路径，如 `display.mask_secrets`。**键的清单不手写，从 `config` 契约的 JSON Schema 推出**：契约加一个字段，命令自动认识它；测试把现有的 21 个键写死比对，契约改了而这里没跟上时测试失败。
+
+当前的键：
+
+- `data_dir`、`key_dir`：保留键，见 11.4；
+- `display.mask_secrets`：布尔，缺省 `false`；
+- `import.allow_extensions`：文本列表，只导入这些扩展名，空表示不限；
+- `import.deny_extensions`：文本列表，不导入这些扩展名，同时设置时先看它；
+- `import.exclude`：文本列表，与 `import --exclude` 合并（11.9）；
+- `import.io_threads`：非负整数，未设即自动，导入时钳制在 1 到 32；
+- `import.max_file_size_mb`：非负整数，未设不限；
+- `import.max_files`：非负整数，缺省 `5000000`，导入时 0 是 `USAGE`；
+- `import.on_duplicate`：`append`、`remind`，缺省 `append`；
+- `import.skip_hidden`：布尔，缺省 `false`，与 `--skip-hidden` 取“或”（11.9）；
+- `log.hash_file_names`：布尔；`log.level`：`error`、`warn`、`info`、`debug`、`trace`；
+- `ocr.enabled`：布尔，缺省 `true`；为 `false` 时图片照常解析（尺寸、元数据、二维码），不识别文字，之后可用 `parse run --ocr-pending` 补做（ADR-0037 D77 第 2 点）；
+- `ocr.threads`（切片 6，ADR-0037 D79 第 2 点）：整数，缺省 `0`，范围 0–16；每个图片 worker 的 OCR 推理线程数，`0` 为自动（`max(1, 逻辑核数 ÷ worker 并发数)`，至多 4）；
+- `sandbox.min_level`：`L0`–`L3`，缺省 `L1`，只认全局配置文件，设为 `L0` 要人确认；`sandbox.workers`：`0` 至 `64`，`0` 为自动；
+- `sandbox.memory_mb`：整数，缺省 `2048`，范围 256–65536；`sandbox.timeout_secs`：整数，缺省 `300`，范围 5–14400；`sandbox.max_output_mb`：整数，缺省 `256`，范围 1–65536；
+- `parse.confirm_minutes`（切片 5，ADR-0036 D62 第 3 点）：整数，缺省 `30`，范围 0–525600（分钟）；展开容器后按本机速度估算这棵树还要处理多久，超过阈值时提醒，`0` 表示从不提醒、照常处理。可在本机层面与项目层设置，没有命令参数；
+- `parse.on_long_tree`：`continue`（缺省）或 `hold`；非交互（没有终端，或带 `--json` / `--quiet`）时遇到超过阈值的树：`continue` 照常处理、结果里给出预计耗时，`hold` 把这棵树还排着的任务暂缓（`held`），之后 `parse run --resume-held` 接着处理（第 12.7 节）。交互终端里总是询问。同样可在本机层面与项目层设置。
+
+`import.max_files = 0`、`import.max_file_size_mb` 乘 1 MiB 溢出可以写进配置（只按类型校验，不校验取值范围，保持“导入时才拒绝”）：
+
+- 导入时以 `USAGE` 拒绝，报错写明键与来源：配置里的写成“import.max_files（配置）至少为 1”“import.max_file_size_mb（配置）太大”，命令行的写成“max_files（命令参数）至少为 1”；
+- 配置的错误建议 `clairmap config get <键>`、`clairmap config unset <键>`（或 `config set` 一个合法的值），在项目层设置过的建议 `clairmap project config-unset <键>`，来自环境变量的建议改正或删除那个变量，而不是让用户去改命令行。
+
+`config set`、`project config-set` 与环境变量按键的类型解释文本，解释失败为 `USAGE`：
+
+| 类型 | 写法 |
+|---|---|
+| 布尔 | `true` 或 `false`（小写） |
+| 整数 | 十进制非负整数，不超过该键的上限（TOML 整数是 64 位有符号数，所以最大 `9223372036854775807`） |
+| 枚举 | 可选值之一，区分大小写；错误信息列出全部可选值 |
+| 文本列表 | TOML 字符串数组，如 `'["*.tmp", "~$*"]'`（注意各 shell 的引号） |
+| 文本 | 整理（去首尾空白）后非空 |
+
+给出的是一组配置的名字（如 `display`）时，错误信息列出其中的键；拼错的键给出最接近的候选（`display.mask_secret` → `display.mask_secrets`）。
+
+### 11.3 校验与文件
+
+- **按 Schema 校验**：读取与写入都把整份文件按 `Config` 契约校验（`serde` 的 `deny_unknown_fields` 与类型；契约的 JSON Schema 由同一个类型生成，二者不会不一致）。
+- **未知键、类型不符、取值越界一律报错**，不静默忽略：手写的文件不合规时 `config get/list/set` 都以 `USAGE` 失败，并给出文件路径与原因（TOML 语法错误带行号）。
+- `set` 不会覆盖一个无效的文件，由用户修正或移走（移走即恢复全部缺省值）。文件不存在是空配置；文件上限 1 MiB。
+- **先审计后出效果**（ADR-0028 第 4 条、LOG-003），`config set` / `unset` 的顺序：
+  1. 取数据目录的生命周期锁（与项目命令同一把，读-改-写与其他进程互相串行，直到文件替换完才放开）；
+  2. 在 `Db::write` 的事务里读出文件、修改、校验，并把新内容写进同目录的临时文件（`sync`），**目标文件此时原样不动**，审计事件随事务一起提交；准备或审计失败，事务回滚、临时文件删除，配置没有任何变化；
+  3. 事件提交**之后**才原子地改名替换，读到的要么是旧文件要么是完整的新文件。
+- 所以不存在“配置已经变了而没有审计”的窗口（遮挡模式的切换同样）。
+- **替换失败**：第 3 步改名失败（文件被占用、权限）时配置没有变化，命令以 `INTERNAL` 失败，并补记一条 `failure` 事件（同一个动作与键，`detail.error_class = "replace_failed"`）。审计里因此是“一条成功事件 + 一条失败事件”，后者说明前者没有生效。
+- 进程恰好在第 2 与第 3 步之间被杀时，留下的是“有事件而没有效果”（对审计是安全的方向），重新运行同一条命令即可。
+- 只写显式设置过的键，按键排序；**整体改写，手写的注释与排版不保留**（文件开头的说明里有提示）。
+- 环境变量层不合规时，`config set` / `unset` 在动文件之前就以 `USAGE` 失败，不会出现“文件已经改了、结果却报错”。
+- 测试通过弄坏审计链头（审计失败）与测试挂钩（观察事件与文件的先后、模拟替换失败）覆盖这些路径。
+
+### 11.4 保留键
+
+- `data_dir` 与 `key_dir` 决定配置文件自己所在的位置，写在数据目录里的 `config.toml` 里没有意义（鸡生蛋），`config set` 拒绝它们（`USAGE`），请用 `--data-dir`、`--key-dir` 或环境变量 `CLAIRMAP_DATA_DIR`、`CLAIRMAP_KEY_DIR`。
+- 保留键不走配置的环境变量层，也不允许在项目层设置。`config get` 仍能读到手写进文件的值（不是实际生效的目录）。
+- 配置文件放在固定的引导位置、让它参与目录解析，继续推迟（ADR-0033 第 6 节第 6 条）。
+
+### 11.5 审计
+
+| 修改 | 事件 | `target` | `detail` |
+|---|---|---|---|
+| 全局文件的 `display.mask_secrets` | `mask_mode_change`（SEC-012） | 无 | `{key, enabled}`：切换后的状态（`unset` 回到缺省的关闭时为 `false`） |
+| 全局文件的其他键 | `config_change` | 无 | `{key}`：**只记键名，不记值** |
+| 项目层的 `display.mask_secrets` | `mask_mode_change` | 项目 ID | `{key, enabled}`：项目层操作后的值（`config-unset` 为 `false`） |
+| 全局文件的 `sandbox.min_level` | `config_change` | 无 | `{key, old, new}`：例外，记键名与设置前后的值（等级不是敏感值；没有设置时记 `unset`），其余键仍只记键名 |
+| 项目层的其他键 | `config_change` | 项目 ID | `{key}`：只记键名（删除读不回来的行时是库里存的原文键；原文不是合法的标识字符时记 `unrecognized`） |
+
+- 事件都进全局链（项目层的设置存在全局库里）。值可能是路径、文件模式，所以不进审计；`mask_secrets` 的开关状态是该事件要记录的内容，是唯一把值写进 `detail` 的键（布尔值不是敏感内容）。
+- 校验失败（键不允许、值不合规、环境变量不合规）发生在写入之前，不记事件；没有变化的设置与删除不写、不记。
+- 全局文件替换失败补记的失败事件见 11.3（`detail` 是 `{key, error_class}`）；项目层的写入与事件同事务提交，没有这一步。
+
+### 11.6 分层与求值
+
+| 层 | 来源层（`source`） | 存在哪里 | 谁能改 |
+|---|---|---|---|
+| 缺省 | `default` | `config` 契约 | — |
+| 全局文件 | `global` | 数据目录里的 `config.toml` | `config set` / `unset`，或手写 |
+| 项目 | `project` | 全局库的 `prj_config` | `project config-set` / `config-unset` |
+| 环境变量 | `environment` | 进程环境 | 用户的 shell、脚本 |
+
+- **逐键整体覆盖**：一个键在后面的层设置了，就整体取那一层的值；列表也不合并（全局文件 `["a"]`、项目层 `["b"]` → `["b"]`）。
+- 唯一的例外是 `display.mask_secrets`，见 11.8。
+- 所有读取配置的地方都经同一个解析器（`config::resolve`），同时得到每个键的来源层：`config get/list`（不含项目层）、`import` 与 `note add`（含当前作用的项目的项目层）。
+- `cli.config-entry` 的 `source` 是来源层；`is_set` 只说全局文件里有没有设置，与 `source` 无关（文件里设置了也可能被环境变量覆盖）。
+
+### 11.7 环境变量层
+
+- **变量名**：`CLAIRMAP_` 加键名大写、点换成下划线，如 `import.on_duplicate` → `CLAIRMAP_IMPORT_ON_DUPLICATE`、`display.mask_secrets` → `CLAIRMAP_DISPLAY_MASK_SECRETS`。`config get` 与 `config list --json` 的 `env_var` 字段给出每个键的变量名。
+- **大小写**：与操作系统一致——Windows 上变量名不区分大小写（`CLAIRMAP_Import_On_Duplicate` 同样生效），其他平台区分（只认全部大写的写法）。
+- 测试保证各键的变量名互不相同，也不与 `CLAIRMAP_KEY_DIR`、`CLAIRMAP_DATA_DIR` 相撞；保留键不走这一层。
+- **`CLAIRMAP_SANDBOX_MIN_LEVEL` 不生效**：发现时解析照常、按全局配置文件的值执行并提醒；`doctor` 报 `SANDBOX_MIN_LEVEL_ENV`（警告）（ADR-0034 第 3.5 节）。
+- **值的写法与 `config set` 完全相同**（11.2 的表）。
+- **空值**（含只有空白）、不是 Unicode 文本、不符合类型的值都是 `USAGE`：
+  - 错误信息写明变量名与键，以及原因（如“可选值：append、remind”），**不回显值**；
+  - 只读的 `config get/list` 也失败，导入与随手记不会带着一个看不懂的值继续。
+- 不想用这一层就删除变量；设成空字符串不等于没有设置（这一点与 `CLAIRMAP_KEY_DIR`、`CLAIRMAP_DATA_DIR` 不同，它们的空值按未设置处理）。
+- **不认识的 `CLAIRMAP_` 变量**（多半是拼错的键）普通命令不管；`doctor` 对每一个报一条警告 `CONFIG_ENV_UNKNOWN`，只给变量名、不读值。
+  - 筛选前缀不区分大小写（`clairmap_…` 也算），判断认不认识按上一条的大小写规则：Windows 上大小写混写的已知变量确实生效、不报；其他平台上大小写不对的变量不生效、照报。
+
+### 11.8 项目层
+
+- **存储**：全局库的 `prj_config`（项目 ID、键、值文本；R 类，删除置墓碑，再设置时复活），随项目销毁一并物理删除。项目属性本来就以全局库为准（ADR-0027 第 10 条）。
+- **允许的键**只有 7 个：`display.mask_secrets` 与 `import` 下的 `exclude`、`allow_extensions`、`deny_extensions`、`on_duplicate`、`skip_hidden`、`max_file_size_mb`。
+- 其余的键（沙箱、日志、OCR、线程数、文件数上限与两个目录）是本机的安全与资源设置，在项目层设置被拒绝（`USAGE`），错误信息说明原因：项目以后会共享给别的设备，不能让随项目来的配置放宽本机的设置。
+- **写入口自己校验**：项目层唯一的写入口（`modules::project::set_config`）设置时自己检查键在白名单里、值符合类型，不靠命令层把关；以后的内部调用方（如同步落地远端的行）同样写不进放宽本机设置的键。
+- 全局库里存的值读不回来（不认识的键、不允许的键、不符合类型，多半由更新版本的程序写入，或以后移出白名单的键）时，用到它的命令（导入、随手记）以 `USAGE` 失败，建议 `project config-unset` 或升级；`project show` 照常列出原文。
+  - `project config-unset <键>` 对**库里确实存着的行**一律放行，不管键认不认识、允不允许：读不回来的行只能靠删除清掉。库里没有这一行时，不认识或不允许的键仍是 `USAGE`。
+  - 删除不因为该项目别的读不回来的行而被拒绝（否则两条坏行互相挡住，谁也删不掉）；删除之后还有别的坏行时，给一条提示列出它们的键。设置别的键之前要先清掉坏行（设置时仍要求该项目其余的行都读得回来）。
+  - 删除的是本程序不认识的键时，输出没有 `entry`（没有生效值可说）。
+- **`display.mask_secrets` 在项目层只能收紧**（用户 2026-12-01 决定）：
+  - 生效值 = 本机层面（缺省 → 全局文件 → 环境变量）的生效值 **或** 项目层的值；任一为 `true` 就遮挡；
+  - 项目层可以给某个项目打开遮挡，不能把本机已经打开的遮挡关掉；项目层设为 `false` 等于没有设置（照样保存，`project config-set` 给出提示）；
+  - 来源层：两者都为 `true` 时报告本机那一层；只有项目层为 `true` 时是 `project`；
+  - 测试覆盖全局文件、环境变量、项目层的 11 种组合，并证明项目层关不掉本机已开启的遮挡。
+  - 遮挡输出本身随切片 9 实现：目前只有配置层的规则（收紧、来源层、审计）生效，各命令的输出还不读这个设置。
+
+### 11.9 命令选项与配置的合并
+
+配置各层之间是按键整体覆盖；命令选项在配置的求值结果之上生效，只有 `import`（与 `note add` 的 `--on-duplicate`）有选项与配置的合并，规则不变：
+
+- 列表取并集：`--exclude` 与 `import.exclude`（求值后的那一个列表）合并；
+- 开关取“或”：`--skip-hidden` 与 `import.skip_hidden` 任一为真就跳过，配置为 `true` 时单次运行关不掉；
+- 命令行优先：`--on-duplicate`、`--max-size`、`--max-files` 给了就覆盖配置的值；
+- 只有配置：`import.allow_extensions`、`import.deny_extensions`、`import.io_threads`。
+
+规则的全文在 ingest.md 第 5.1 节与 `modules/ingest/request.rs`。这里的“配置”一律指四层求值之后的结果：例如项目层设了 `import.exclude`，与 `--exclude` 取并集的就是项目层的那个列表。
+
+## 12. 导入、批次、文档与笔记命令（ING-001–008、ING-010–012、NTE-001、NTE-002、PLT-018）
+
+实现在 `crates/clairmap-core/src/modules/ingest/`、`modules/note/`、`modules/parse/` 与 `commands/ingest.rs`、`commands/note.rs`、`commands/parse.rs`；规则的全文（标识、对象存储、遍历与原因码、续导）在 ingest.md，解析的在 sandbox.md 第 12–14 节与 ADR-0035。输出类型的字段级定义以 `schemas/cli.import-*`、`cli.batch-*`、`cli.doc-*`、`cli.note-add-*`、`cli.parse-*` 为准。
+
+### 12.1 命令
+
+| 命令 | 作用域 | 副作用 | 位置参数与选项 | 输出类型 | 审计动作 |
+|---|---|---|---|---|---|
+| `import` | 项目 | 写入 | 位置 `paths…`（必填，可多个）；`--project`、`--source`、`--source-for`（可重复）、`--recursive`、`--depth`、`--include`（可重复）、`--exclude`（可重复）、`--max-size`、`--max-files`、`--skip-hidden`、`--cross-mounts`、`--on-duplicate`、`--fresh`、`--max-items`、`--no-parse`、`--no-streams` | `cli.import-report` | `import`（begin、done 两条；接着的自动解析记 `parse`） |
+| `batch list` | 项目 | 只读 | `--project`、`--kind`（`import` / `note` / `expand` / `all`）、`--limit` | `cli.batch-list` | — |
+| `batch show` | 项目 | 只读 | 位置 `batch`（必填）；`--project`、`--status`、`--limit`、`--offset` | `cli.import-report` | — |
+| `doc list` | 项目 | 只读 | `--project`、`--batch`、`--parent`、`--limit`、`--offset` | `cli.doc-list` | — |
+| `doc show` | 项目 | 只读 | 位置 `document`（必填）；`--project`、`--content`、`--limit`、`--offset` | `cli.doc-detail` | — |
+| `doc provenance` | 项目 | 只读 | 位置 `document`（必填）；`--project`、`--limit`、`--offset` | `cli.doc-provenance` | — |
+| `doc reparse` | 项目 | 写入 | 位置 `document`（必填）；`--project` | `cli.parse-run` | `parse`（第 12.7 节） |
+| `note add` | 项目 | 写入 | `--text`（`-` 读 stdin）、`--from-clipboard`、`--source`、`--on-duplicate`、`--no-parse`、`--project` | `cli.note-add-result` | `note_add`（单事务事件；接着的自动解析记 `parse`） |
+| `parse run` | 项目 | 写入 | `--project`、`--limit`、`--retry-failed`、`--resume-held`（可带位置 `document`）、位置 `document` | `cli.parse-run` | `parse`（第 12.7 节） |
+| `parse status` | 项目 | 只读 | `--project`、`--failed`、`--limit`、`--offset` | `cli.parse-status` | — |
+| `password add` | 项目 | 写入 | `--stdin`、`--project` | `cli.password-add-result` | `password_add`（单事务事件，细节只有序号与个数；接着的消费记 `parse`） |
+| `password list` | 项目 | 只读 | `--project` | `cli.password-list` | — |
+| `password remove` | 项目 | 写入 | 位置 `target`（序号或条目 ID，与 `--all` 二选一）、`--all`、`--project` | `cli.password-remove-result` | `password_remove`（单事务事件，细节只有序号与个数） |
+
+- 新命令组 `batch`、`doc`、`note`、`parse`、`password`；所有命令都需要全局状态（全新环境上首次运行会自动初始化），项目作用域的命令用第 10.4 节的规则选择项目（命令级 `--project` > `project use` 的上下文 > 默认项目）。
+- 参数类型是 `cli.import-params`、`cli.batch-list-params`、`cli.batch-show-params`、`cli.doc-list-params`、`cli.doc-show-params`、`cli.doc-provenance-params`、`cli.doc-reparse-params`、`cli.note-add-params`、`cli.parse-run-params`、`cli.parse-status-params`、`cli.password-add-params`、`cli.password-list-params`、`cli.password-remove-params`，`ArgSpec` 与它们逐字段一致（第 1 节）。`--depth`、`--max-files`、`--max-items`、`--limit`、`--offset` 是整数选项；`--max-size` 是文本（`500M`、`2G`，K/M/G/T 与 KB/MB/GB/TB 均按 1024 进制）；`--include`、`--exclude`、`--source-for` 可重复；`--no-parse`（`import`、`note add`）与 `--content`（`doc show`）是开关。
+- 选项的含义、与配置 `import.*` 的合并规则（`--exclude` 取并集、`--skip-hidden` 取“或”、`--max-size` 缺省不设上限）见 ingest.md 第 5 节；每条命令至少有一条以命令名开头的示例，写命令声明审计动作并提供 `sample`，所以既有的注册表一致性测试（`arc_007_`）与“每个写命令都增加审计事件”（`log_001_`）自动覆盖它们。
+- **`--no-ocr`（切片 6，ADR-0037 D77 第 2 点）**：`import` 与 `parse run` 都有：本次接着解析时不识别图片里的文字（与配置 `ocr.enabled` 取“且”），图片照常解析（尺寸、元数据、二维码），图片块记 `ocr = skipped_disabled`、文档带 `ocr_skipped`；与 `--no-parse` 同用时不起作用。
+- **配置**：`import.on_duplicate`、`import.skip_hidden`、`import.exclude`、`import.allow_extensions`、`import.deny_extensions`、`import.max_file_size_mb`、`import.max_files`、`import.io_threads`（第 11.2 节）。
+
+### 12.2 `import`
+
+示例（虚构内容；路径、来源换成自己的）：
+
+```text
+# 导入客户提供的资料文件夹，记下来源
+clairmap import D:\资料\临澜科技 --recursive --source "客户提供"
+# 一次导入两个位置，补充资料的来源单独写（路径里含 = 时按已给的导入根取最长匹配）
+clairmap import D:\资料\临澜科技 D:\资料\补充 --recursive --source "客户提供" --source-for "D:\资料\补充=现场拷贝"
+# 排除临时文件，限制单个文件的大小（选项写在路径之前或之后都行）
+clairmap import --exclude "*.tmp" --exclude "Thumbs.db" --max-size 500M D:\资料\临澜科技 --recursive
+# 内容已在库里时不追加出处，只提醒
+clairmap import D:\资料\临澜科技 --recursive --on-duplicate remind
+# 上次导入被中断：重跑同一条命令即续导；不想续就加 --fresh 另起一个批次
+clairmap import D:\资料\临澜科技 --recursive --source "客户提供"
+```
+
+- **输出**：`cli.import-report`（`import` 与 `batch show` 共用）：`batch`（批次身份与状态）、`counts`（`files_seen`、`imported`、`duplicate`、`skipped`、`failed`、`dirs_skipped`、`dirs_not_recursive`、`bytes_new`、`bytes_dup`、`repaired`，以及 0 时不输出的 `omitted_skipped` 与 `streams`）、`items`、`omitted`、`page`、`resumed`、`repaired_objects`、`limits_hit`，以及可选的 `parse`（本批次提交之后接着的自动解析的摘要，第 12.7 节；`--no-parse`、队列里没有任务（没有东西可消费）或解析因其他错误没有完成时没有；自动消费被沙箱拒绝或遇到冲突时仍有，`parse_unavailable` / `conflict` 为真、计数为 0）。`items` 按状态 `imported`、`duplicate`、`skipped`、`failed` 的顺序排列，**每种状态最多 `--max-items` 条**（缺省 100，上限 10000，各按遍历序；`--max-items 0` 合法，只给计数、不列条目），`page = {offset: 0, limit: max_items, total: 全部条目数}`，`omitted = total − 已列出数`；其余用 `batch show` 分页查看。重复项带 `duplicate_of`（首次导入时间、原文件名、批次、来源、方式，以及可选的 `first_source_auto`，规则见第 12.3 节）；`resumed`、`repaired_objects`（本次运行重写的对象数，累计值是 `counts.repaired`）、`limits_hit`、`parse` 是本次运行的信息，只有 `import` 的结果有。自动解析遇到冲突或被沙箱拒绝时**只提示、原命令照常成功**（`parse.parse_unavailable` / `parse.conflict` 为真，`taken` 等计数为 0，sandbox.md 第 14.6 节）；`--no-parse` 只导入，耗时不变长。`counts.dirs_not_recursive` 是可选字段（0 时不输出）：因为没有 `--recursive` 而没有进入的子目录数，含没有逐条记录的（被跳过条目的持久化条数到了上限之后只计数的那部分）。`counts.streams`（切片 5 起的可选字段，0 时不输出）：本批次读到内容并登记的 NTFS 备用数据流个数（新增与重复都算，跳过与失败的不算；只在 Windows 上可能非 0，见下面“备用数据流”）。
+- **成功与部分失败**：没有 `failed` 条目、没有命中限额时 `ok`，退出码 0；有失败或命中 `too_many_files` 时结果集为 `PARTIAL`（退出码 10），信封 `ok = false`，`error = {code: "PARTIAL", message: "N 个条目失败", hint: "clairmap batch show <批次ID> --status failed"}`，**`data` 仍是完整报告**。被跳过的条目不算失败（原因码见 ingest.md 第 6.3 节）；重复也不算失败，不打断导入，提示在批次结束后随报告给出（ING-004）。
+- **所有根都不存在或不可读**：`NOT_FOUND`，不建批次；部分根不可用时记为 `failed` 条目，其余照常导入。根落在本机自己的数据目录或密钥目录里：`DENIED`（全局链记 `denied`，ingest.md 第 5.3 节）。
+- **文本呈现**（`render.rs`）：先一行摘要，如“批次 `<批次ID>`，扫描 N 个文件：新增 a、重复 b、跳过 c、失败 d；新增数据 X”，再按状态分段列条目，每段不超过 `--max-items`，余下提示“另有 n 项，见 `clairmap batch show <批次ID>`”；重复项一行写明“与文档 `<文档ID>` 相同（首次导入时间、原文件名、批次、来源或‘无’）”，自动取得的来源（下载地址）同样标注“（自动）”；续导时先提示“继续上次中断的批次”。所有来自资料的文本都经 `safe_display` 转义（第 12.5 节）。措辞以实现与 Schema 为准，这里只固定要点。 结果带 `parse` 时，报告末尾（空一行）是接着解析的摘要：“解析完成（导入之后）：处理 N 个任务，成功 a，失败 b，暂不支持 c，等待条件 d；沙箱等级 L2；操作 <操作 ID>”（有截断、降级、失败原因、`--limit` 提醒时各加一段）；没有开始的运行写“解析没有开始（导入之后）：沙箱不可用，任务留在队列里（运行 clairmap doctor 查看原因与修复建议）”或“…已有解析运行在进行…”，不写“解析完成”。
+- **进度**：核心每 250 ms 与每组提交后发一个事件（阶段 `Scanning`、`Resuming{done}`、`Importing`、`Finishing`，加 `files_seen`、`completed`、`bytes_done`、`stalled`），**不含路径或名称**。CLI 仅在 stderr 是终端且未加 `--quiet` 时写单行刷新，并在开始时提示“可随时中断，重跑同一条命令即可续导”。`stalled` 是超过 60 秒没读到字节的在读文件数（网络盘或 FUSE 卡住时提示）。Ctrl-C 不特殊处理：进程直接结束就是崩溃路径（审计里一条 `interrupted`，要到下次打开项目库才补记，ingest.md 第 18 节）。
+- **备用数据流（切片 5，ADR-0036 D67）**：Windows 上缺省把导入读到的每个文件的命名数据流各收成一个文档（文件管理器里看不到的隐藏内容，PRS-004），`--no-streams` 关掉（只在规范化请求里多一项 `no_streams`，所以与不加时的批次不是同一个请求；非 Windows 上没有流，开关无效果）。无名的主数据流、`Zone.Identifier`（仍是宿主的下载来源，ingest.md 第 9 节）与不是 `$DATA` 类型的系统流不成为条目。每条流是一个 `entry = file` 的条目，状态、原因码与计数与普通文件一致，路径写成 `宿主:流名`（`host.txt:hidden.txt`），文本输出里方式与关系标“备用数据流（隐藏内容）”，`doc list --parent <宿主文档>` 列出它；报告里 `counts.streams` 给个数，文本输出在“重复内容”之后多一行“其中备用数据流（隐藏内容）N 个”。流名按不可信文本处理（不合格的记 `skipped(invalid_name)`、不打开）。规则全文在 ingest.md 第 9.1 节。
+- **续导**：重跑同一条命令（规范化请求相同）即续导上次中断的批次，已完成的条目不重复处理（ING-012）；`--fresh` 总是新建批次；已完成的批次不续导，重跑同一请求是新批次（全部重复，追加出处，不增解析任务）。详见 ingest.md 第 10 节。
+- **下一步建议**：见第 7 节（有失败建议 `batch show <批次ID> --status failed`，有重复建议 `--status duplicate`，`counts.dirs_not_recursive` 大于 0 建议加 `--recursive`，这个批次有出处记录时才建议 `doc list --batch <批次ID>`；接着解析的结果里有失败或等待条件的文档时建议 `parse status --failed`，沙箱不可用时建议 `doctor`，因 `--limit` 停下时建议 `parse run`，第 12.7 节）。
+- **安全提示（写进帮助与用户文档）**：不要把其他本地用户可写的目录直接当导入根（ingest.md 第 1.3 节）；`--include`、`--exclude`、扩展名名单不是安全控制（ingest.md 第 1.2 节）；`--skip-hidden` 与配置取“或”，单次运行关不掉配置里的 `true`。
+
+### 12.3 `batch` 与 `doc`
+
+- **`batch list`**：缺省只列 `import` 批次（`--kind note` 列随手记，`--kind expand` 列解析时展开容器懒建的批次（切片 5 起：一次消费运行里第一次发布子文件时建、运行结束时 `done`，成员出处挂在它下面），`--kind all` 全部），按创建时间从新到旧，`--limit` 缺省 50；每行是批次与它的计数（运行中的批次是实时进度）。批次状态 `running`、`interrupted`（`running` 而没有存活的导入进程，派生）、`done`、`unknown`（`running` 而读不了它的操作锁文件，无法判断是否存活，派生，只用于显示；`batch list`、`batch show` 与导入报告只把那个批次显示为“状态未知（读不了操作锁文件）”，`batch show` 另有一行说明：检查操作锁文件的权限，修好后重跑同一条导入命令即可续导，其余批次不受影响）；批次 ID 在文本输出里显示完整 UUID，便于复制。
+- **`batch show <批次>`**：输出同 `import`（`cli.import-report`，没有 `resumed`、`repaired_objects`、`limits_hit`）。`<批次>` 写完整 ID、ID 前缀、**随机后缀（至少 8 个字符）**或 `@last`（本项目最近一次导入）；不区分大小写、去首尾空白；能匹配多个批次时 `CONFLICT` 并列出候选（至多 10 个；错误信息写“共 N 个匹配，列出前 10 个”，N 是真实总数，建议提示写“共 N 个匹配，只列出了前 M 个：用更长的 ID 缩小范围”），找不到 `NOT_FOUND`。`--status imported|duplicate|skipped|failed` 只列这种状态；`--limit`（缺省 100，上限 10000）与 `--offset` 分页，条目按遍历序 `(seq, item_key)` 排列，`page.total` 是满足条件的总数，`omitted = total − 本页条数`。批次 ID 的前缀只有约 65 秒的时间精度，所以另给后缀与 `@last`。
+- **`doc list`**：缺省列本项目的全部文档，`--batch` 只列某个批次出现过的文档（批次的写法同上），`--parent <容器文档>` 只列某个容器的直接子文件（`doc show` 的“所在位置”反向查：压缩包成员、邮件附件、嵌入对象或图片，以及 NTFS 备用数据流；容器的写法同 `doc show`，只给直接子文件，不再往下展开；`page.total` 是直接子文档的个数，同一内容只算一个文档）；按首次导入时间排列，`--limit`、`--offset` 同上；每行是文档摘要（`document_id`、`sha256`、`size`、`created_at`、`provenance_count`、首次出现的批次、文件名、来源与方式，以及可选的 `first_source_auto`、`parse_status`：`pending`（没有结果——没入过队，或最新一代在排队 / 运行中）、`parsed`（最新一代成功）、`failed`、`unsupported`，由最新一代的任务状态与结果行算出）。文本输出每行有“解析 <状态>”，末尾有“；来源 X”（没有首次来源则不列）：首次出处没有用户填的来源而有下载地址（Zone.Identifier 的 `HostUrl`）时，摘要里的 `first_source` 取下载地址并标注“（自动）”，`--json` 里 `first_source_auto = true`，规则与出处里的 `source` 与 `source_auto` 相同；用户填的来源不标注。
+- **`doc show <文档>`**：文档摘要（文本输出里有“首次来源：X”，自动取得的同样标注“（自动）”，没有来源则不列）、加密对象信息（`stored_size`、`key_id`；**不含对象 ID**）与首次出处。重复项（`duplicate_of`，即 `DuplicateInfo`）同样有可选的 `first_source_auto`：首次出处没有用户填的来源而有下载地址时，`first_source` 取下载地址并置为 `true`（`false` 时不输出），规则与出处条目、文档摘要相同；文本输出里重复项的“来源 X”同样标注“（自动）”（导入与随手记的重复提醒都是）。`<文档>` 写完整 ID，或含 `doc_` 至少 8 个字符的前缀；含糊时 `CONFLICT` 并列出候选。切片 4 起还带解析摘要（`parse`：状态、解析器与版本、识别出的格式与编码、是否与扩展名不符、质量标记、块数；没有结果时说明原因——没入过队、仍排队、失败或“识别为 X，当前版本还不能解析”；切片 5 起容器类文档另有 `members`（列出与已展开的成员数），质量标记多了 `multi_volume`（分卷压缩包，只列出了本卷）等，`doc show` 对它有一行提示）与处理链（`chain`：LOG-005，按代次列出每次尝试的时间、耗时、种类、解析器、沙箱等级与缺失项、结果与原因）。`--content` 按 IR 渲染一页内容块（PRV-001）：`--limit` 缺省 200 块、上限 10000，`--offset` 按块翻页（都只与 `--content` 一起有意义）；有页、工作表、幻灯片时按它们分组，每块前面是定位（如 `L12-18`），表格画成网格（行列数为 0 时以单元格为准，表示流式解析时未知），过宽的单元格截断并标省略号，`key_value` 写成“键 = 值”，隐藏内容与字符串兜底的块有标注；全部经 `safe_display_content` 转义（保留换行，其余控制字符与格式字符转成可见代号，PRV-002），不解释任何标记。块文本是资料内容，`--json` 里同样保持原值（第 12.5 节）；遮挡随 SEC-012（切片 9）。
+- **`doc provenance <文档>`**：全部出处，按导入时间排列（首次在前），`--limit`、`--offset` 分页；每条有 `path`、`rel_path`、`file_name`、`size`、`file_modified_at`、`file_created_at`、`source`、`client_id`、`imported_at`，`appended_duplicate` 标出“内容重复时追加的出处”，随手记的出处没有路径。Windows 上有 Zone.Identifier 的信息（ING-008，D31）：`zone_id`（安全区域数字）、`origin_url`（下载地址，`HostUrl`）、`referrer_url`（引用页）与 `zone_raw_b64`（原始字节，至多 4096 字节，原样保存作为证据）。核心导入时按 ingest.md 第 9 节的边界解析，格式异常时解析字段为空而 `zone_raw_b64` 仍在；用户没填 `source` 而有下载地址时，输出里的 `source` 取 `origin_url` 且 `source_auto` 为 `true`（库里的 `source` 仍是 `NULL`）。文本输出显示下载地址、引用页与安全区域（数字加含义：0 本机、1 本地 Intranet、2 受信任的站点、3 Internet、4 受限制的站点），原始数据只显示字节数，内容在 `--json` 的 `zone_raw_b64`。URL 常带令牌，不渲染成可点击的链接，遮挡随 SEC-012（切片 9）。路径不是合法 Unicode 时 `path_lossy` 为真，无损字节在 `path_raw_b64`。
+- 三个只读命令都不写库、不记审计事件；归档项目可读。
+
+### 12.4 `note add`
+
+```text
+# 正文从 stdin 读：不进命令行参数，也不进进程列表
+clairmap note add --text - --source "现场访谈"
+# 从剪贴板读
+clairmap note add --from-clipboard --source "现场访谈"
+# 内容已存在时只提醒，不建新笔记
+clairmap note add --text - --on-duplicate remind
+```
+
+```powershell
+# PowerShell 5.1 的管道默认用 ASCII，会把中文变成 ?：先设 UTF-8，再把文件内容（或其他命令的输出）交给 stdin
+$OutputEncoding = [System.Text.UTF8Encoding]::new()
+Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - --source "现场访谈"
+```
+
+- **输入三选一**（互斥）：`--text <文本>`、`--text -`（读 stdin）、`--from-clipboard`。都没给且 stdin 与 stderr 都是终端时逐行交互输入（Ctrl-D 或 Ctrl-Z 结束，不经过 argv，读取失败的处理见第 4 节）；都没给且不满足这个条件（stdin 不是终端，或 stderr 被重定向）是 `USAGE`，建议文字（`STDIN_HINT`）写明 `--text -` 的用法（含 PowerShell 的 `$OutputEncoding`），并说明标准输入或标准错误被重定向（管道、文件、脚本）时不会进入交互输入，请用 `--text -`。
+- **不要把正文写进 `--text "<正文>"`**：命令行参数会进 shell 历史、进程列表、Windows 事件 4688 与 PowerShell 脚本块日志，帮助文字与全部示例都用 stdin、剪贴板或交互输入（与第 4 节“秘密值不经命令行参数”同类的考虑）。
+- **有界读取与解码**：stdin、剪贴板与 `--text` 同一上限 16 MiB（超限立即报错，不读完整个输入，提示“较大的文本请先存成文件再用 `import`”）；先认 BOM（UTF-8、UTF-16LE、UTF-16BE），无 BOM 时严格 UTF-8；严格失败且能无损按 GB18030 解码时回退，**在 stderr 提示“按 GB18030 解码”**；都失败是 `USAGE`，不回显内容。笔记原样保存，不改写换行。**没有任何可见字符**（空文本、只有空白、控制字符与零宽、双向控制、BOM 等格式字符）是 `USAGE`，不写对象、不记事件；有可见字符时原样保存，两端的零宽字符不去掉。
+- **剪贴板**：Windows 原生读取，Linux 与 macOS 经 `wl-paste`、`xclip`、`xsel`、`pbpaste`（只在 `/usr/bin`、`/bin` 找且要求属主为 root，不经 shell，3 秒超时，D33）；找不到工具、剪贴板为空或不是文本、外部工具失败（启动失败、被信号终止、非零退出且有输出）、输出过大或编码不合法都是 `USAGE`，提示改用 stdin；被占用是 `CONFLICT`；只有超时是 `INTERNAL`。Linux 上 `xclip -o` 与 `wl-paste` 在剪贴板为空或没有文本类型时以非零退出码结束且没有输出，平台层把“超时内结束、没有任何输出的非零退出”归为“没有文本”（真实退出码因版本而异，实机行为待验证）。macOS 的 `pbpaste` 另固定 `LANG=en_US.UTF-8`（D33）。
+- **来源**：`--source` 去掉首尾空白后最长 200 个字符，拒绝控制字符与不可见的格式字符（行与段分隔符 U+2028、U+2029，阿拉伯字母标记 U+061C，蒙古文元音分隔符 U+180E，零宽、双向控制、软连字符、BOM 等；与项目名称、`import --source` 用同一份字符集：`clairmap_core::text::is_unsafe_char` 加控制字符）；纯空白当作没填（存 `NULL`）。
+- **输出**（`cli.note-add-result`）：`note_id`、`document_id`、`batch_id`、`provenance_id`、`created_note`、`created_document`、`size`、`duplicate`（同内容已存在时的首次出现：导入时间、来源、批次与方式；来源没有填而有下载地址时取下载地址并标“自动”，规则同第 12.3 节）。可选的 `parse` 是随手记提交之后接着的自动解析的摘要（同 `import`：`--no-parse`、队列里没有任务或解析因其他错误没有完成时没有，被沙箱拒绝或冲突时带标志）。`append`（缺省）总是新建笔记、批次与出处；`remind` 且内容已存在时**不建**笔记、批次、出处：`created_note = false`，`batch_id` 与 `provenance_id` 为空，`note_id` 是已有笔记中最早的一条（内容只作为文件导入过则为空），`duplicate` 有值。`--on-duplicate` 缺省取配置 `import.on_duplicate`，再缺省 `append`。
+- **文本呈现**：笔记 ID、文档 ID、大小、批次 ID 与重复提醒之后，结果带 `parse` 时末尾（空一行）是接着解析的摘要（措辞同 `import` 的，触发方式写“随手记之后”）。
+- **下一步建议**：内容重复时建议 `clairmap doc provenance <文档ID>`；接着解析的结果给出的建议同 `import`（第 12.2 节）。
+- **归档项目**：`DENIED`，全局链记 denied（第 10.6 节）。
+
+### 12.5 名称不可信与终端输出
+
+导入报告、文档详情与出处里的路径、文件名、来源、批次根与 URL 都来自资料，是**不可信文本**（ingest.md 第 13 节）：
+
+- **文本输出**：全部经 `clairmap_core::text::safe_display`（U+180E 与软连字符 U+00AD 同样转义）：C0 控制字符（含 `\t \n \r`）、DEL、C1、U+2028/2029、U+061C、U+200E/200F、U+202A–U+202E、U+2066–U+2069、零宽字符与孤立代理项显示成 `\u{..}` 或 `\xNN`；stderr 上的提示同样转义。测试用含 ESC 序列与 RLO 的文件名夹具确认终端输出里没有原始控制字节。
+- **`--json`**：保持原值，消费方自负转义（第 2 节）。
+- **下一步建议与错误信息**：只插值批次 ID 与文档 ID，不插值名称；错误信息不回显路径、来源与内容；clap 层的用法错误同样不回显用户给的内容（第 7 节）。
+- **来源的显示**：来源为空显示“无”（库里是 `NULL`）；用户没填而取自 Zone.Identifier `HostUrl` 的来源（`source_auto`，ING-008）标注“自动”；Zone.Identifier 的下载地址与引用页是 URL，按“可能含令牌”的敏感值处理：不渲染成可点击的链接，遮挡模式下的遮挡随 SEC-012（切片 9）；原始数据 `zone_raw` 在文本输出里只显示字节数。
+
+### 12.6 错误码、归档与并发
+
+| 情形 | 错误码 |
+|---|---|
+| 参数不合规：非法 glob、大小文本、`invalid_root`（Windows 的设备路径、备用数据流写法、保留名、以点或空格结尾）、`--source-for` 没有对应的导入根、`--max-items` 超过 10000、`limit` 为 0 或超过 10000、`--max-files` 为 0（来自配置的非法 `import.*` 值同样，报错写明键与来源）、笔记没有任何可见字符或超限或指定了多个输入源、剪贴板读取失败（找不到工具、为空或不是文本、外部工具失败、过大、编码不合法，提示改用 stdin）、交互输入读取失败（提示改用 `--text -`）、文档 ID 短于 8 个字符（含 `doc_`） | `USAGE`（2） |
+| 所有导入根都不存在或不可读；批次、文档不存在 | `NOT_FOUND`（3） |
+| 批次或文档的选择含糊（列出至多 10 个候选）；同一个请求的批次正在另一个进程里运行；数据库被占用（`db_busy`：另一个进程长时间占用项目库，重试到 5 分钟期限仍等不到写锁，建议稍后重跑同一条命令即续导；随手记写“这条笔记没有保存，稍后重跑”）；剪贴板被别的程序占用；对象文件被别的程序占用（`Locked`：随手记写对象或读对象时遇到，建议稍后重跑，不建议运行 `doctor`；导入里它是条目级的 `failed(locked)`，不是错误码）；导入登记之后发现项目状态不是 `active`（删除中等）；项目里有存活的导入时 `project archive` 与 `project delete` | `CONFLICT`（4） |
+| 归档项目的导入与记笔记（含导入开始之后、登记之前被并发归档：登记后的状态复核发现，全局链记 `denied`，错误信息是归档项目的，先 `clairmap project unarchive`）；导入根在本机自己的数据目录或密钥目录之内；导入期间项目被删除 | `DENIED`（5） |
+| 对象存储或项目库的完整性问题 | `INTEGRITY`（6） |
+| 导入有失败的条目，或命中 `too_many_files`（`data` 完整） | `PARTIAL`（10） |
+| `parse run` / `doc reparse`：沙箱不可用或中途停止（任务留在队列里）；本项目已有存活的解析运行、`doc reparse` 的文档最新一代仍在排队、项目库被长时间占用（都是带结果数据的失败，`data` 里 `parse_unavailable` / `conflict` 为真，第 12.7 节） | `SANDBOX_UNAVAILABLE`（7）/ `CONFLICT`（4） |
+| 磁盘写满等环境问题（提示“腾出空间后重跑同一条命令即续导”）；`storage_io`（对象存储的读写错误：导入里是连续 64 个条目都失败才升级为致命，随手记是单次失败；提示检查数据目录的权限与所在磁盘的剩余空间与健康状况，修好后重跑即续导）；剪贴板读取超时；输出写入失败（磁盘写满等，管道提前关闭除外） | `INTERNAL`（1） |
+
+- **并发**：同一项目可以同时运行多个导入进程（WAL 串行写，硬链接发布与 `ON CONFLICT` 保证安全）；同一批次同时只有一个进程在续，另一个得到 `CONFLICT`（被拒的尝试在项目链记一条 `failure`，`error_class = op_conflict`）。项目里有存活的导入时，`project archive` 与 `project delete` 以 `CONFLICT` 失败，不需要打开加密库就能判断（ingest.md 第 15 节）。
+- **审计**：`import` 与 `note add` 的事件 `detail` 只有计数、ID、枚举与布尔，不含路径、文件名、来源与正文（log-events.md 第 3、6 节）。
+
+### 12.7 解析命令（PRS-001、PRS-007、LOG-005，ADR-0035 D55）
+
+- **自动解析是常态**：`import`、`note add` 在自己的批次提交之后接着消费本项目的解析队列（`--no-parse` 跳过）；所以 `parse run` 不进简要帮助（第 7 节），只在完整帮助里。
+- **`parse run [--limit N] [--retry-failed] [--resume-held [文档]]`**：手动消费本项目的队列，直到队列空或处理了 `--limit` 个任务（本次运行里的重试不另算；停下来时 `limit_reached` 为真）。`--resume-held` 先把暂缓（`held`）的任务放回队列再消费，缺省放回本项目的全部，带位置参数 `文档` 时只放回那一棵树（该压缩包或树里任一成员的文档，写法同 `doc show`，不存在 `NOT_FOUND`、含糊 `CONFLICT`；必须与 `--resume-held` 同用，否则 `USAGE`）。只放回“最新一代仍是 `held`”的任务（暂缓期间被 `doc reparse` 重新解析过的文档，旧一代的 `held` 行留着），代次与尝试次数不变；没有可放回的也照常消费（`requeued` 记 0）。放回与随后的消费是两件事：放回与 `--retry-failed` 的重新入队、unsupported 的自动重排在同一个写事务里，记一条 `parse` 事件（`detail = {requeued}`，个数是三者之和）；消费运行的 `trigger` 是 `resume`（没有 `--resume-held` 时是 `manual`）。`--retry-failed` 先把 `failed` 的任务重新入队（代次加一）；“认得出、但这一版不能解析”（`unsupported`）而所识别的族现在已有登记种类的文档也在同一件事里自动重新入队（D51 第 6 点；本切片没有任何族登记种类，所以不带 `--retry-failed` 时不开这个事务，切片 5、7 登记种类后自动生效）。重新入队与随后的消费运行是两件事：重新入队是消费运行**之前**的一个写事务，自己记一条 `parse` 事件（`detail = {requeued}`，log-events.md 第 3 节）。输出 `cli.parse-run`：`op_id`、`trigger`、`taken` 与各结果的尝试数（`done`、`failed`、`unsupported`、`blocked`、`retried`、`redirected`、`truncated`）、`failures`（各失败原因的尝试数）、`warnings`、沙箱信息（`sandbox_level`、`degraded`、`missing`、`net_basis`、`exposed_volumes`，sandbox.md 第 14.6 节）、`limit_reached`，切片 5 起另有 `held`（本次暂缓的任务数）、`children_published`（本次展开并发布为文档的子文件数）与可选的 `estimate`（见下面“长树提醒”）。同一项目同时只有一个消费运行。
+- **`parse run --ocr-pending`（切片 6，ADR-0037 D77 第 2 点）**：先把带质量标记 `ocr_skipped` 的文档（OCR 被关闭或模型不可用时解析的）以新代次重新入队，再消费；用途是关过 OCR 或补齐模型之后补做。文档 ID 不变，已有的块 ID 按定位计算不变，只是多了 OCR 的 `text_line`。与 `--no-ocr` 同用是 `USAGE`。重新入队记一条单事务的 `parse` 事件，同 `--retry-failed`。
+- **`parse status [--failed] [--limit N] [--offset N]`**：只读。各状态的任务数与失败原因的分类计数，另按“等待口令”（`awaiting_credentials`：`blocked` 的任务数）、“超出安全上限”（`over_limit`：以 `archive_limit` 失败的任务数）、“已暂缓”（`held`：`held` 的任务数，`parse run --resume-held` 接着处理）三个计数分开给出（D68 第 4 点）；`--failed` 列出失败与待处理的文档与原因——最新一代是 `failed`、`unsupported`、`blocked` 或 `held` 的，各带自己的状态与原因（等待口令与已暂缓的没有原因）（分页，`--limit` 缺省 100、上限 10000）。文本输出里三类分开成行；下一步建议：等口令 → `clairmap password add`，已暂缓 → `clairmap parse run --resume-held`。输出 `cli.parse-status`。
+- **长树提醒（按预计耗时，ADR-0036 D62 第 3 点）**：展开多少不设固定上限，按本机速度估算。耗时模型是每种 worker 种类（`text`、`container`）各一个的“每份文档的固定开销 + 每 MiB 的耗时”：取本项目最近 500 次成功尝试（尝试记录的耗时与按文档查到的输入字节数）做最小二乘拟合；样本不到 20 个用随包初值（保守，Linux 上 2026-12-04 用生产 worker 实测取的，见 `modules/parse/estimate.rs` 的注释；Windows 的初值待实测）；样本够但拟合退化（斜率或截距为负、输入大小没有差别）时固定开销取样本的平均值、每 MiB 的耗时取初值的。判断时机是**容器任务提交、子文件入队之后**：算这棵树里还排着的任务（`queued` 与 `held`，子文件的长度已知，种类按扩展名查，嵌套的容器按已知部分算——所以预计只会越算越大）的预计耗时，除以实际并发数得到墙钟时间；任务很多时只逐个算前 20,000 个、按平均值放大。超过 `parse.confirm_minutes`（缺省 30 分钟，0 从不提醒）时：
+  - 交互终端里提示一次：“文档 X 展开后还有 N 个文件要处理（共 Y），按本机速度预计还要 Z。继续(1) / 暂缓这个压缩包(2) / 本次都继续(3)”——`1` 或直接回车继续，`2` 暂缓，`3` 本次都继续；其他输入再问一次，仍是其他、输入结束、读取失败都按继续（能提醒就不拒绝）。提示里只有树根的文档 ID 与计数，经 stderr，不进 stdout。提示在另一个线程上等回答，期间别的树照常处理（取任务、提交结果、报进度都不断），只有这棵树的任务先不取；同一时刻只问一棵树，别的树也超了阈值的排在后面、前面的答了再问（它们的任务同样先不取）；
+  - “继续”：这棵树的阈值翻一倍，预计耗时再翻一倍才会再问；“暂缓这个压缩包”：这棵树还排着的任务进 `held`（结果数据 `held` 计数，下一步建议 `clairmap parse run --resume-held`）；“本次都继续”：本次运行不再问任何一棵树；
+  - 非交互（没有终端，或带 `--json` / `--quiet`）不问，按 `parse.on_long_tree`：`continue`（缺省）照常处理，`hold` 直接暂缓；两种取值下结果数据都带 `estimate`（`remaining_secs`：整个队列里还排着的任务（含暂缓的）的预计耗时；`confirm_minutes`；`basis`：`measured` 或 `builtin`；`long_trees`：本次运行里预计耗时超过阈值的树数），文本输出给一行“预计还要 …”。`estimate` 只在本次运行有容器任务提交过子文件、并且报进度或 `parse.confirm_minutes` 大于 0 时才有。
+  - 展开本身（解压、加密写入）发生在提问之前，受可用空间与安全上限约束，随时可以 Ctrl-C 中止、下次接着来。
+- **结束前的口令提示（ADR-0036 D63 第 5 点）**：`import`、`note add`、`parse run`、`doc reparse` 在交互终端里运行（标准输入与标准错误都是终端，没有 `--json`、`--quiet`）且本次运行有任务进了 `blocked` 时，在结束前提示一次：“N 个加密文件需要口令，输入口令（直接回车跳过）”，**无回显**读一行（`password add` 的规则：空行、超过 256 字节、读取失败都是跳过）。输入了就等同 `clairmap password add`（加入口令本、`blocked` 的任务以新代次重新入队、审计记 `password_add`）并接着消费（触发方式 `password`，不限数量），直到回车跳过、口令本里已经有这个口令（没有重新入队，提示说明）或不再有新的 `blocked`；口令本已满、加入失败只给提示。几次运行的计数累加成一份结果数据（`op_id` 是第一次运行的；`blocked` 取最后一次的——它是还在等口令的任务数）。非交互时不提示、不再消费，只在结果里计数，下一步建议 `clairmap password add`。
+- **`doc reparse <文档>`**：代次加一入队后接着消费本项目的**整个队列**（重新入队的任务排在队尾，所以不是只处理这一个文档），输出同 `parse run`；新一代成功后上一代的块删掉、只留摘要行（D54 第 5 点），新一代失败时旧结果原样保留。文档最新一代仍在排队或运行时不新建一代，以带数据的 `CONFLICT` 报告已有的任务（下一条）。`<文档>` 的写法同 `doc show`；不存在 `NOT_FOUND`，含糊 `CONFLICT`（列出候选）；归档项目 `DENIED`。
+- **带数据的失败**：`parse run` / `doc reparse` 在沙箱不可用（或中途停止）时以 `SANDBOX_UNAVAILABLE`（退出码 7）结束、已有存活的运行或最新一代仍在排队时以 `CONFLICT`（4）结束，**信封仍是 `ok = false` 而 `data` 是完整的 `cli.parse-run`**（`parse_unavailable` / `conflict` 为真，`taken` 等计数为 0），与 `import` 的 `PARTIAL` 同一形态（第 2 节）；文本输出：stderr 是错误说明与下一步建议（`doctor` 或 `parse status`），stdout 是结果数据的摘要，写“解析没有开始：…”并说明任务留在队列里（沙箱拒绝且原因是产品位置在挡不住的卷上时列出位置名），不写“解析完成”。其余错误按第 3 节与第 12.6 节。
+- **进度**：通用进度事件（阶段 `Parsing { total, remaining_secs }`，已处理数与**已知总数**——开始时是队列里的任务数，运行期间新入队的子文件累计上去、只增不减——以及按本机速度估算的剩余时间），不含名称与路径；文本输出是“正在解析：已处理 A / 已知 B 个文档，预计还要 T”（估不出剩余时间时不给）。CLI 把 `parse run`、`doc reparse` 与 `note add`（提交之后接着解析）都当长操作：stderr 是终端且没有 `--quiet` 时刷单行进度，第一个事件到来时提示一次“解析已开始。可以随时中断（Ctrl-C）：已完成的解析结果保留，其余任务留在队列里，之后导入、随手记或运行 parse run 时接着解析”（`import` 的开始提示仍是导入的那一句）；`--quiet` 不过滤引擎的一次性提示队列（第 5.4、14.6 节的解析提示照常写 stderr）。
+- **审计**：每次消费运行（含 `import` / `note add` 之后的自动消费）记 `parse` 长操作的 begin 与 done（或 failure）两条事件（`op_id`、`trigger`、计数与枚举，不含资料内容，log-events.md 第 3 节、sandbox.md 第 14.5 节）；消费运行之前的重新入队各记一条单事务的 `parse` 事件（`detail = {requeued}`），`doc reparse` 在最新一代仍在排队时记一条 `failure`（`error_class = op_conflict`）。`parse status` 只读。没有写命令跳过审计的路径（LOG-003）。
+
+### 12.8 口令本命令（PRS-007、SEC-012、LOG-004、LLM-001，ADR-0036 D63 第 4 点、D68 第 1 点）
+
+每个项目有一本口令本（加密的项目库里的 `prs_password` 表，本机类 L：不同步、不随项目导出；storage.md 第 6.3.5 节），至多 32 条；加密的压缩包、KeePass 库等文件的任务带着它们当候选口令去试（sandbox.md 第 8.5 节）。实现在 `crates/clairmap-core/src/commands/password.rs` 与 `modules/parse/passwords.rs`；输出类型的字段级定义以 `schemas/cli.password-*` 为准。三条都不进简要帮助（D68 第 1 点），只在完整帮助里。
+
+- **`password add [--stdin]`**：往口令本里加一条候选口令。**没有接收口令的参数**（红线 8、LLM-001）：不加 `--stdin` 时在交互终端里无回显读入一行（平台层 `clairmap_platform::terminal::read_secret_line`），`--stdin` 从标准输入读一行（去掉行尾的换行与回车，其余空白保留）；标准输入不是终端而没有加 `--stdin`、读到空行、超过 256 字节（UTF-8）都以 `USAGE` 失败，错误信息不含口令。口令本里已有同一个口令时不重复存、不重新入队（`added = false`），只把它当作刚用过、列表里排到最前。成功后核心把本项目 `blocked` 的任务里最新一代仍是 `blocked` 的文档各以代次加一重新入队并**接着消费**（触发方式 `password`；重新入队自己记一条 `parse` 事件）。输出 `cli.password-add-result`：`index`（这条口令在 `password list` 里的序号）、`added`、`requeued`（重新入队的任务数）、可选的 `parse`（接着消费的结果，同第 12.7 节；`added` 为 `false`、没有要重新入队的任务、队列里没有任务可消费或解析因其他错误没有完成时没有）。审计 `password_add`，细节只有序号与个数。口令本满（32 条）以 `CONFLICT` 失败并说明先删几条。
+- **`password list`**：`cli.password-list`：`entries`（`index`、`id`（条目 ID，UUIDv7）、`value`、`added_at`、可选的 `last_success_at`、`success_count`）、`masked`（遮挡模式是否生效）、`capacity`（32）。顺序：最近一次成功的时间从新到旧，没用过的按加入时间从新到旧、排在用过之后。遮挡模式（`display.mask_secrets`，SEC-012）下每条的 `value` 都是固定的遮挡串 `******`，长度不随口令变。文本输出默认不遮挡口令（显示模式，红线 1 的显示约定），遮挡模式下印遮挡串。只读、不记审计。
+- **`password remove <序号|条目 ID>` 或 `password remove --all`**：`target` 与 `--all` 必须恰好给一个（都没给或都给是 `USAGE`）。`target` 是 `password list` 当前的序号（从 1 起的十进制数）或条目 ID（完整 ID 或至少 8 个字符的前缀；含糊时 `CONFLICT` 并列出候选）；列表顺序会随成功记录变化，脚本里用 ID 更稳。输出 `cli.password-remove-result`（`removed`：删掉的条数）。审计 `password_remove`，细节只有序号与个数。
+- **口令不出库**：口令只存在加密的项目库里，只经 `task` 控制帧在内存里交给 worker（序列化后的缓冲写完即清零）；不进日志、错误信息、审计细节、尝试记录、提示与临时文件（红线 1、LOG-004）；携带口令的输出类型不实现 `Debug`。哪个文件用了哪个口令不记录，成功只累计到口令自己（`success_count` 与 `last_success_at`）。wxapkg 的 AppID 候选不是口令本里的条目，不计成功。
+- **错误**：项目不存在 `NOT_FOUND`；归档项目 `DENIED`；写命令遇到库忙 `BUSY`（可稍后重试，第 12.6 节）；其余同第 3 节。接着的消费被沙箱拒绝或遇到冲突时与 `import` 相同：只提示、原命令照常成功（`parse` 里 `parse_unavailable` / `conflict` 为真）。
+
+## 13. 日志命令（LOG-007、LOG-002）
+
+> 决策：ADR-0033 第 3 节（`log query`，D37）与第 4 节（检查点签名与 `log verify`，D38）。实现在 `crates/clairmap-core/src/commands/log.rs`，
+> 检查点与校验的规则见 log-events.md 第 4.5–4.7 节。
+
+### 13.1 命令
+
+| 命令 | 副作用 | 作用域 | 输出类型 |
+|---|---|---|---|
+| `log query` | 只读 | 项目（`--project` 缺省为当前项目） | `cli.log-query-result` |
+| `log verify` | 只读 | 全局（校验本机全部审计链） | `cli.log-verify-report` |
+
+- 两者都需要全局状态（全新环境会自动初始化），都**不记审计事件**。
+- 两者的缺省范围不同：`log query` 只查当前项目，`log verify` 校验全部链。帮助与输出里都写明了范围。
+- 项目链一律**只读打开**：不迁移、不做启动恢复、不写任何事件。全局链读运行时里已打开的全局库。
+- 枚举本机全部审计链的函数（`commands::log::local_chains`）两者共用：全局链在前，随后是状态为正常或已归档的项目，按项目 ID 排序；创建中与删除中的项目不在其列。
+
+### 13.2 `log query`
+
+```text
+# 当前项目最近的 50 条
+clairmap log query
+# 全局链上的项目新建与配置变更
+clairmap log query --global --action project_create --action config_change
+# 过去 7 天全部链上被拒绝的操作
+clairmap log query --all --outcome denied --since 7d
+# 最早的在前，每页 100 条，看第二页
+clairmap log query --oldest-first --limit 100 --offset 100
+```
+
+**范围**（三者互斥，同时给出两个以上是 `USAGE`）：
+
+- 缺省或 `--project <项目>`：一个项目的链（PRJ-003 的“默认不跨项目读取”）。项目打不开时命令失败，不静默返回空。
+- `--global`：全局链（初始化、项目增删、配置、密钥等全局事件）。
+- `--all`：全局链加全部可读项目的链，显式选择才跨项目。打不开的链、计数或取页时读不了的链（数据页损坏、读时遇到忙）都列在结果的 `skipped` 里（作用域与原因类别），不让整个命令失败：取页时读失败的链移出归并、`total` 减去它的计数、其余的链从头重新归并，页里不混进它的事件；只剩一条可读的链时也一样。`skipped` 按作用域排序。
+
+**筛选**（全部取“与”）：
+
+- `--action <动作>`：可重复，取“或”，重复的只算一次。取值是审计动作名（log-events.md 第 3 节）。不认识的值是 `USAGE`，提示里列出全部动作（取自契约 `log.audit-event` 的 Schema，新增动作自动包括在内）。需求附录 A 草案里的 `--type` 改名为 `--action`。
+- `--via <入口>`：契约 `Via` 的全部取值，含 `sync`、`api`。命令行的可选值与契约的枚举由一致性测试绑在一起（第 1 节），`--outcome` 同样。
+- `--outcome success|failure|denied`。
+- `--since <时间>`（含）、`--until <时间>`（不含）：区间是 `since ≤ time < until`。
+
+**时间写法**（三种）：
+
+- RFC 3339：`Z`（或 `z`）或数字时区偏移 `±HH:MM`，秒的小数部分可选（至多 9 位）。比毫秒更细的部分向上取整：事件时间是整毫秒，这样区间仍然精确。
+- 日期 `YYYY-MM-DD`：当天 UTC 零点。
+- 相对写法 `<n>d`、`<n>h`、`<n>m`：多久之前（天、小时、分钟，`n` 至多 9 位）。
+- 内部统一成事件时间的存储形式（UTC、三位毫秒、`Z` 结尾）后按文本比较。早于 1970 年的按 1970 年处理。
+- 写错是 `USAGE`，错误信息**不回显输入**，提示里给出三种写法。
+
+**排序与分页**：
+
+- 缺省最新的在前，`--oldest-first` 反过来。跨链时按（时间，作用域，序号）排序。
+- `--limit` 缺省 50、上限 1000（0 或超过上限是 `USAGE`）；`--offset` 缺省 0。结果带 `total`（符合条件的总数，不受分页影响）。
+- 筛选与分页下推到 SQL：一条链直接 `LIMIT … OFFSET …`，计数与本页在同一个快照里；跨链时每条链按需取页（键集分页，每次至多 500 行）再归并，不把整条链读进内存。排序走 `aud_event_time` 索引（索引条目按 `(time, rowid)` 排列，`seq` 就是 rowid），**没有新增迁移**。
+- 跨链时每次计数与取页都临时只读打开那个项目库、读完就关（键集分页本来就支持跨快照续读），项目再多也只同时开着一个项目库：不会在 Unix 上耗尽文件描述符、把多出来的链误报成打不开。
+
+**输出**（`cli.log-query-result`）：
+
+- 范围（`project`、`global`、`all`）、项目 ID（范围为 `project` 时）、`total`、`offset`、`limit`、`oldest_first`、`events`、`skipped`。
+- 每条事件：作用域、序号、时间、客户端 ID、项目 ID、入口、动作、结果、`target`、`detail`。
+- **不给事件 ID 与哈希**（那是 `log verify` 的事）。`via`、`action`、`outcome` 是文本，较新的程序写入的新取值也能列出。
+- 文本输出每条一行，还有下一页时提示 `--offset`；字符串一律经 `safe_display`。
+
+### 13.3 `log verify`
+
+```text
+# 校验全部审计链（全局链与每个正常或已归档的项目）
+clairmap log verify
+# 以 JSON 输出各链的结论
+clairmap log verify --json
+```
+
+- 没有范围选项：校验只读哈希与签名、只输出各链的结论，不读事件内容，所以不受“默认不跨项目”的限制；只校验当前项目的“通过”会误导人。
+- 校验内容见 log-events.md 第 4.6 节：先重算整条哈希链，再逐个核对检查点的形状、覆盖范围、签名密钥（等于本机设备指纹）与签名（严格验证）。
+- 一条一条打开、校验、关闭，同时只开着一个项目库。
+
+**输出**（`cli.log-verify-report`）：
+
+- `device_key_id`：本机设备签名公钥的完整指纹（64 个小写十六进制字符），检查点的 `key_id` 应当等于它。
+- `chains`：每条链的作用域、结论（`intact`、`broken`、`unreadable`）、事件数、有效检查点数、最后一个检查点之后的事件数、第一处断点（序号与原因）或打不开的原因类别。
+- `summary`：链数、完整、有断点、打不开，以及完整但还没有检查点的链数。
+
+**结论与退出码**：
+
+- 全部完整：成功（退出码 0）。还没有检查点的链不算失败，结果里注明。
+- 任何一条链有断点或打不开：`INTEGRITY`（退出码 6），信封 `ok` 为 `false`，`data` 仍是完整结果（与 `doctor` 的 `CHECK_FAILED` 同一种做法）。
+
+### 13.4 写命令收尾时的检查点
+
+- 命令层（`commands::run`）对**每个非只读命令**执行完之后检查全局链：自上一个有效检查点以来满 1000 条事件就补一个检查点。
+- 由命令定义里的副作用（`Effect`）驱动，不看命令名，其他命令以后加进来自动覆盖。
+- 只用已经加载的运行时（`Engine::loaded_runtime`）：没有加载运行时的命令（诊断命令、不自动初始化的命令）不会因此初始化。
+- 与补记延后导入的作用域（第 1 节、第 8.1 节）用同一个“非只读”判断、互不干扰：补记在命令执行之前、作用域之内，检查点在命令返回之后。`key import` 不加载运行时，执行之后同样不会因检查点而初始化。
+- 项目链在可写的项目会话结束时检查（`ProjectSession` 的 `Drop`）；只读会话不写；会话在 panic 展开途中被释放时也不写（那时再开写事务可能等满 busy_timeout、再 panic 就成了 double panic），下一次正常结束的写命令补。
+- 测试先在阈值很大时准备好状态、并断言每条链都有未被检查点覆盖的事件，再把阈值调到 1 执行全部只读命令：只读命令只要跑一次补检查点的钩子，计数就会变（这样才真的守着“只读命令不写”）。
+- 写检查点失败不影响命令的结果，下一次写命令会再试。
+
+### 13.5 错误码
+
+| 情形 | 错误码 |
+|---|---|
+| `--project`、`--global`、`--all` 给了两个以上；`--action` 不是审计动作名；时间写法无法识别；`--limit` 为 0 或超过 1000 | `USAGE`（2） |
+| `--project` 找不到项目 | `NOT_FOUND`（3） |
+| `--project` 含糊 | `CONFLICT`（4） |
+| 指定的项目链打不开：密钥文件缺失为 `NOT_FOUND`，库损坏或密钥不对为 `INTEGRITY`，被占用为 `CONFLICT` | 按原因 |
+| `log verify` 发现断点或打不开的链（`data` 完整） | `INTEGRITY`（6） |

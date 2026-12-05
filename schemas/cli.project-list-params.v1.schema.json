@@ -1,0 +1,15 @@
+{
+  "$id": "urn:clairmap:schema:cli.project-list-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`project list` 的参数。",
+  "properties": {
+    "destroyed": {
+      "default": false,
+      "description": "同时列出销毁记录（LOG-008）：已彻底删除的项目的 ID、时间与计数，不含名称。",
+      "type": "boolean"
+    }
+  },
+  "title": "ProjectListParams",
+  "type": "object"
+}

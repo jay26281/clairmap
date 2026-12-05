@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA -->
+<datasources>
+  <datasource name="rnvdb" driver="oracle.jdbc.OracleDriver">
+    <url>jdbc:oracle:thin:@10.131.20.50:1521/RNVDB</url>
+    <username>rnv_app</username>
+    <password>Rnv@Jy#2023</password>
+    <maxPool>40</maxPool>
+  </datasource>
+</datasources>

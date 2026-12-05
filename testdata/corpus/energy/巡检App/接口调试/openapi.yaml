@@ -1,0 +1,49 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+openapi: "3.0.3"
+info:
+  title: 巡检 App 后端 API
+  version: "2.3.0"
+  description: "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n澄江电厂巡检 App 后端接口。联系人：薛文 xue.wen@kunyu-energy.example"
+servers:
+  - url: "https://patrol.kunyu-energy.example"
+  - url: "http://10.31.20.50:8080"
+security:
+  - bearer: []
+paths:
+  "/api/admin/login":
+    post:
+      summary: 管理员登录
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                username:
+                  type: string
+                password:
+                  type: string
+            example:
+              username: patrol_admin
+              password: Patrol@2025
+      responses:
+        "200":
+          description: OK
+  "/api/task/today":
+    get:
+      summary: 今日巡检任务
+      responses:
+        "200":
+          description: OK
+  "/api/defect":
+    post:
+      summary: 提交缺陷
+      responses:
+        "200":
+          description: OK
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer

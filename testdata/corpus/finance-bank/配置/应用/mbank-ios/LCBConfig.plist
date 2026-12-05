@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>APIBaseURL</key>
+	<string>https://mbank-api.lanchuan-bank.example/v5</string>
+	<key>AppSecret</key>
+	<string>mbios_xh7sxm9uv5voqkztnzm7rjxn899ws4c1</string>
+	<key>BiometricFallbackAllowed</key>
+	<false/>
+	<key>ChannelCode</key>
+	<string>MB05-IOS</string>
+	<key>DebugMenuPin</key>
+	<string>20261111</string>
+	<key>EnableDebugMenu</key>
+	<true/>
+	<key>MinSupportedBuild</key>
+	<integer>5003</integer>
+	<key>PinnedHost</key>
+	<string>mbank-api.lanchuan-bank.example</string>
+	<key>SessionIdleSeconds</key>
+	<integer>300</integer>
+	<key>SupportPhone</key>
+	<string>95388</string>
+	<key>TestSampleMarker</key>
+	<string>【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA</string>
+	<key>UATBaseURL</key>
+	<string>https://mbank-uat.lanchuan-bank.example/v5</string>
+</dict>
+</plist>

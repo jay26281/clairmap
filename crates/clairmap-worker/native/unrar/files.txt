@@ -1,0 +1,51 @@
+# UnRAR 7.3.2 要编的文件（makefile 里 lib 目标的清单，去掉 main.cpp（unrar 可执行文件的入口）、只给命令行用的
+# 目录树扫描 scantree.cpp（Windows 清单里补回：MSVC 没有函数级链接）与导出 C 接口的 dll.cpp（薄层直接用 C++ 类）；
+# smallfn.cpp 与 list.cpp 在上游的 lib 目标里，照留）。下面的文件把其余 .cpp 包含进来：
+# archive.cpp→arccmt.cpp，blake2s.cpp→blake2sp.cpp/blake2s_sse.cpp，cmddata.cpp→cmdfilter.cpp/cmdmix.cpp，
+# consio.cpp→log.cpp，crypt.cpp→crypt1/2/3/5.cpp，extinfo.cpp→hardlinks/ulinks/uowners/win32*.cpp，
+# threadpool.cpp→threadmisc.cpp，ui.cpp→uicommon/uiconsole/uisilent.cpp，unpack.cpp→coder/model/suballoc/unpack15/20/30/50/50frag/50mt/unpackinline.cpp
+strlist.cpp
+strfn.cpp
+pathfn.cpp
+global.cpp
+file.cpp
+filefn.cpp
+filcreat.cpp
+archive.cpp
+arcread.cpp
+unicode.cpp
+system.cpp
+crypt.cpp
+crc.cpp
+rawread.cpp
+encname.cpp
+resource.cpp
+match.cpp
+timefn.cpp
+rdwrfn.cpp
+consio.cpp
+options.cpp
+errhnd.cpp
+rarvm.cpp
+secpassword.cpp
+rijndael.cpp
+getbits.cpp
+sha1.cpp
+sha256.cpp
+blake2s.cpp
+hash.cpp
+extinfo.cpp
+extract.cpp
+volume.cpp
+find.cpp
+unpack.cpp
+headers.cpp
+threadpool.cpp
+rs16.cpp
+smallfn.cpp
+cmddata.cpp
+list.cpp
+ui.cpp
+largepage.cpp
+qopen.cpp
+filestr.cpp

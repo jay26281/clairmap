@@ -1,0 +1,29 @@
+* text=auto eol=lf
+
+# 测试样本逐字节保存：GBK、UTF-16、CRLF 等都是测试内容的一部分，禁止换行符转换
+testdata/corpus/** -text
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.bmp binary
+*.tif binary
+*.tiff binary
+*.webp binary
+*.pdf binary
+*.doc binary
+*.docx binary
+*.xls binary
+*.xlsx binary
+*.ppt binary
+*.pptx binary
+*.zip binary
+*.7z binary
+*.rar binary
+*.gz binary
+*.onnx binary

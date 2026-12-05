@@ -1,0 +1,10 @@
+﻿# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+工号,姓名,登录账号,电子邮箱,部门,岗位,手机号,初始口令,改密策略,开通日期
+LS0406,苗天宇,miaotianyu,miaotianyu@linlan-data.example,数据资源处,数据治理工程师,15983289708,Linlan@2026!,首次登录强制修改：是,2026-10-08
+LS0305,付婷婷,futingting,futingting@linlan-data.example,政务服务处,窗口管理专员,18955899902,Linlan@2026!,首次登录强制修改：是,2026-10-09
+LS0605,龚子昂,gongziang,gongziang@linlan-data.example,网络安全科,安全运维工程师,15166143598,Linlan@2026!,首次登录强制修改：是,2026-10-10
+LS0706,乔安然,qiaoanran,qiaoanran@linlan-data.example,12345热线中心,工单督办员,13698817165,Linlan@2026!,首次登录强制修改：是,2026-10-08
+LS0105,温思齐,wensiqi,wensiqi@linlan-data.example,办公室,文秘,19869528961,Linlan@2026!,首次登录强制修改：是,2026-10-09
+LS0506,楚文博,chuwenbo,chuwenbo@linlan-data.example,电子政务处,系统开发工程师,17845727507,Linlan@2026!,首次登录强制修改：是,2026-10-10
+LS0809,甘雨萌,ganyumeng,ganyumeng@linlan-data.example,信息中心,网络工程师,13295101888,Linlan@2026!,首次登录强制修改：是,2026-10-08
+LS1004,庞国梁,pangguoliang,pangguoliang@linlan-data.example,计划财务处,出纳,18598203812,Linlan@2026!,首次登录强制修改：是,2026-10-09

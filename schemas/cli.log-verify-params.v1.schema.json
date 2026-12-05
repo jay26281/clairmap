@@ -1,0 +1,8 @@
+{
+  "$id": "urn:clairmap:schema:cli.log-verify-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`log verify` 的参数：无。它总是校验本机全部审计链（全局链加全部正常或已归档的项目），不提供范围选项。",
+  "title": "LogVerifyParams",
+  "type": "object"
+}

@@ -1,0 +1,115 @@
+{
+	"info": {
+		"_postman_id": "8c6b78e0-3d33-4be7-b6cc-95c0bcc47eb0",
+		"name": "掌上营业厅运营后台接口",
+		"description": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n\n运营后台联调用，环境：生产",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"item": [
+		{
+			"name": "运营登录",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json",
+						"type": "text"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\"username\":\"{{ops_user}}\",\"password\":\"{{ops_pass}}\"}"
+				},
+				"url": {
+					"raw": "{{base}}/api/ops/login",
+					"host": [
+						"{{base}}"
+					],
+					"path": [
+						"api",
+						"ops",
+						"login"
+					]
+				}
+			},
+			"response": []
+		},
+		{
+			"name": "活动配置",
+			"item": [
+				{
+					"name": "活动列表",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base}}/api/ops/campaign/list",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"api",
+								"ops",
+								"campaign",
+								"list"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "发放流量券",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\"campaign\":\"2026Q4-flow\",\"count\":500}"
+						},
+						"url": {
+							"raw": "{{base}}/api/ops/coupon/issue",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"api",
+								"ops",
+								"coupon",
+								"issue"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		}
+	],
+	"auth": {
+		"type": "bearer",
+		"bearer": [
+			{
+				"key": "token",
+				"value": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJoYWxsX2FwcF9hZG1pbiJ9.ZmljdGlvbmFsLXNpZ25hdHVyZS1qeQ",
+				"type": "string"
+			}
+		]
+	},
+	"variable": [
+		{
+			"key": "base",
+			"value": "https://app-api.jiuyu-telecom.example",
+			"type": "string"
+		},
+		{
+			"key": "ops_user",
+			"value": "hall_ops",
+			"type": "string"
+		},
+		{
+			"key": "ops_pass",
+			"value": "HallOps@2026",
+			"type": "string"
+		}
+	]
+}

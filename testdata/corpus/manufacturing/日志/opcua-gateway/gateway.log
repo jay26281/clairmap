@@ -1,0 +1,253 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2026-05-08 21:00:00,000 [INFO] main: hj-gateway 3.1.4 starting, certificate renewed
+2026-05-08 21:00:01,000 [INFO] buffer: open postgresql://gwbuf:Gw#Buf2025@192.168.71.10:5432/gwbuffer
+2026-05-08 21:18:30,000 [INFO] uasrv: publish ok subscriptions=8 items=9858 queue=30
+2026-05-08 21:21:47,000 [WARN] s7: 192.168.71.39:102 read timeout, retry
+2026-05-08 21:21:51,000 [INFO] s7: 192.168.71.39:102 reconnected
+2026-05-08 21:39:32,000 [INFO] uasrv: publish ok subscriptions=8 items=9937 queue=17
+2026-05-08 21:52:44,000 [INFO] uasrv: publish ok subscriptions=6 items=9953 queue=3
+2026-05-08 21:53:42,000 [INFO] uasrv: publish ok subscriptions=8 items=10064 queue=9
+2026-05-08 21:56:48,000 [INFO] uasrv: publish ok subscriptions=6 items=9905 queue=5
+2026-05-08 22:05:05,000 [INFO] uasrv: publish ok subscriptions=6 items=10076 queue=17
+2026-05-08 22:08:59,000 [ERROR] uasrv: session rejected user=collector reason=BadIdentityTokenRejected client=10.71.20.13
+2026-05-08 22:17:30,000 [INFO] uasrv: publish ok subscriptions=7 items=10011 queue=5
+2026-05-08 22:32:32,000 [INFO] uasrv: publish ok subscriptions=6 items=9939 queue=3
+2026-05-08 22:52:10,000 [INFO] uasrv: publish ok subscriptions=6 items=9850 queue=49
+2026-05-08 22:56:55,000 [INFO] uasrv: publish ok subscriptions=6 items=9883 queue=8
+2026-05-08 23:14:38,000 [INFO] uasrv: publish ok subscriptions=8 items=10038 queue=45
+2026-05-08 23:31:32,000 [INFO] uasrv: publish ok subscriptions=8 items=9976 queue=41
+2026-05-08 23:41:53,000 [ERROR] uasrv: session rejected user=collector reason=BadIdentityTokenRejected client=10.71.20.13
+2026-05-08 23:58:57,000 [INFO] uasrv: publish ok subscriptions=6 items=10191 queue=37
+2026-05-09 00:16:25,000 [INFO] uasrv: publish ok subscriptions=8 items=9981 queue=23
+2026-05-09 00:35:28,000 [INFO] uasrv: publish ok subscriptions=7 items=9808 queue=29
+2026-05-09 00:44:09,000 [INFO] uasrv: publish ok subscriptions=6 items=10166 queue=3
+2026-05-09 01:00:52,000 [INFO] uasrv: publish ok subscriptions=8 items=9978 queue=44
+2026-05-09 01:17:09,000 [INFO] uasrv: publish ok subscriptions=6 items=10016 queue=18
+2026-05-09 01:18:58,000 [INFO] uasrv: publish ok subscriptions=8 items=10088 queue=3
+2026-05-09 01:19:47,000 [INFO] uasrv: publish ok subscriptions=8 items=9947 queue=8
+2026-05-09 01:39:26,000 [INFO] uasrv: publish ok subscriptions=7 items=10023 queue=23
+2026-05-09 01:50:59,000 [INFO] uasrv: publish ok subscriptions=8 items=9895 queue=35
+2026-05-09 01:54:05,000 [INFO] uasrv: publish ok subscriptions=6 items=9855 queue=29
+2026-05-09 02:03:38,000 [INFO] uasrv: publish ok subscriptions=7 items=9993 queue=19
+2026-05-09 02:22:14,000 [INFO] uasrv: publish ok subscriptions=8 items=10127 queue=40
+2026-05-09 02:40:55,000 [INFO] uasrv: publish ok subscriptions=6 items=10001 queue=48
+2026-05-09 03:00:44,000 [INFO] uasrv: publish ok subscriptions=7 items=9886 queue=47
+2026-05-09 03:16:02,000 [INFO] uasrv: publish ok subscriptions=6 items=9969 queue=23
+2026-05-09 03:20:02,000 [INFO] uasrv: publish ok subscriptions=7 items=9995 queue=43
+2026-05-09 03:36:14,000 [INFO] uasrv: publish ok subscriptions=7 items=9933 queue=28
+2026-05-09 03:49:29,000 [INFO] uasrv: publish ok subscriptions=6 items=10102 queue=7
+2026-05-09 03:53:07,000 [INFO] uasrv: publish ok subscriptions=6 items=10010 queue=36
+2026-05-09 04:09:06,000 [INFO] uasrv: publish ok subscriptions=7 items=9837 queue=45
+2026-05-09 04:27:28,000 [INFO] uasrv: publish ok subscriptions=7 items=9806 queue=33
+2026-05-09 04:37:19,000 [INFO] uasrv: publish ok subscriptions=8 items=9887 queue=23
+2026-05-09 04:57:09,000 [INFO] uasrv: publish ok subscriptions=6 items=10062 queue=18
+2026-05-09 05:02:42,000 [INFO] uasrv: publish ok subscriptions=7 items=9803 queue=19
+2026-05-09 05:05:13,000 [INFO] uasrv: publish ok subscriptions=6 items=9986 queue=10
+2026-05-09 05:17:46,000 [INFO] uasrv: publish ok subscriptions=7 items=9838 queue=11
+2026-05-09 05:34:37,000 [INFO] uasrv: publish ok subscriptions=7 items=9864 queue=49
+2026-05-09 05:54:23,000 [INFO] uasrv: publish ok subscriptions=8 items=10080 queue=45
+2026-05-09 05:55:22,000 [INFO] uasrv: publish ok subscriptions=6 items=9873 queue=24
+2026-05-09 05:59:42,000 [WARN] s7: 192.168.71.40:102 read timeout, retry
+2026-05-09 05:59:46,000 [INFO] s7: 192.168.71.40:102 reconnected
+2026-05-09 06:18:22,000 [INFO] uasrv: publish ok subscriptions=6 items=9961 queue=15
+2026-05-09 06:29:59,000 [INFO] uasrv: publish ok subscriptions=8 items=10040 queue=6
+2026-05-09 06:44:17,000 [INFO] uasrv: publish ok subscriptions=8 items=10088 queue=21
+2026-05-09 06:59:51,000 [INFO] uasrv: publish ok subscriptions=8 items=9873 queue=19
+2026-05-09 07:02:58,000 [INFO] uasrv: publish ok subscriptions=6 items=10196 queue=42
+2026-05-09 07:06:17,000 [INFO] uasrv: publish ok subscriptions=7 items=9874 queue=39
+2026-05-09 07:15:04,000 [ERROR] uasrv: session rejected user=collector reason=BadIdentityTokenRejected client=10.71.20.13
+2026-05-09 07:23:13,000 [INFO] uasrv: publish ok subscriptions=6 items=10189 queue=34
+2026-05-09 07:43:12,000 [INFO] uasrv: publish ok subscriptions=8 items=10108 queue=35
+2026-05-09 07:50:36,000 [INFO] uasrv: publish ok subscriptions=7 items=9855 queue=21
+2026-05-09 08:04:19,000 [INFO] uasrv: publish ok subscriptions=8 items=10092 queue=37
+2026-05-09 08:18:48,000 [INFO] uasrv: publish ok subscriptions=6 items=10012 queue=11
+2026-05-09 08:29:57,000 [INFO] uasrv: publish ok subscriptions=7 items=10001 queue=27
+2026-05-09 08:46:42,000 [INFO] uasrv: publish ok subscriptions=6 items=9908 queue=36
+2026-05-09 08:50:23,000 [INFO] uasrv: publish ok subscriptions=7 items=10143 queue=41
+2026-05-09 09:01:02,000 [INFO] uasrv: publish ok subscriptions=8 items=9800 queue=25
+2026-05-09 09:03:30,000 [ERROR] uasrv: session rejected user=collector reason=BadIdentityTokenRejected client=10.71.20.13
+2026-05-09 09:17:46,000 [INFO] uasrv: publish ok subscriptions=6 items=9979 queue=19
+2026-05-09 09:24:11,000 [INFO] uasrv: publish ok subscriptions=6 items=9953 queue=45
+2026-05-09 09:36:06,000 [INFO] uasrv: publish ok subscriptions=7 items=9895 queue=7
+2026-05-09 09:40:16,000 [INFO] uasrv: publish ok subscriptions=7 items=10197 queue=0
+2026-05-09 09:41:33,000 [INFO] uasrv: publish ok subscriptions=7 items=10124 queue=33
+2026-05-09 09:52:02,000 [INFO] uasrv: publish ok subscriptions=8 items=9944 queue=10
+2026-05-09 09:58:59,000 [INFO] uasrv: publish ok subscriptions=6 items=10164 queue=1
+2026-05-09 10:01:08,000 [INFO] uasrv: publish ok subscriptions=6 items=10109 queue=34
+2026-05-09 10:02:57,000 [ERROR] uasrv: session rejected user=collector reason=BadIdentityTokenRejected client=10.71.20.13
+2026-05-09 10:18:35,000 [INFO] uasrv: publish ok subscriptions=6 items=10064 queue=42
+2026-05-09 10:35:32,000 [INFO] uasrv: publish ok subscriptions=6 items=10134 queue=10
+2026-05-09 10:43:28,000 [INFO] uasrv: publish ok subscriptions=7 items=9959 queue=22
+2026-05-09 10:51:24,000 [INFO] uasrv: publish ok subscriptions=7 items=10066 queue=7
+2026-05-09 11:07:07,000 [INFO] uasrv: publish ok subscriptions=8 items=9847 queue=4
+2026-05-09 11:25:27,000 [INFO] uasrv: publish ok subscriptions=7 items=10179 queue=46
+2026-05-09 11:44:05,000 [WARN] s7: 192.168.71.37:102 read timeout, retry
+2026-05-09 11:44:09,000 [INFO] s7: 192.168.71.37:102 reconnected
+2026-05-09 11:54:35,000 [ERROR] uasrv: session rejected user=collector reason=BadIdentityTokenRejected client=10.71.20.13
+2026-05-09 12:02:36,000 [INFO] uasrv: publish ok subscriptions=8 items=9906 queue=21
+2026-05-09 12:17:08,000 [INFO] uasrv: publish ok subscriptions=8 items=9950 queue=29
+2026-05-09 12:35:06,000 [WARN] s7: 192.168.71.33:102 read timeout, retry
+2026-05-09 12:35:10,000 [INFO] s7: 192.168.71.33:102 reconnected
+2026-05-09 12:50:09,000 [INFO] uasrv: publish ok subscriptions=7 items=9914 queue=46
+2026-05-09 13:07:58,000 [INFO] uasrv: publish ok subscriptions=7 items=10171 queue=11
+2026-05-09 13:20:46,000 [INFO] uasrv: publish ok subscriptions=7 items=9969 queue=0
+2026-05-09 13:34:11,000 [ERROR] uasrv: session rejected user=collector reason=BadIdentityTokenRejected client=10.71.20.13
+2026-05-09 13:43:15,000 [INFO] uasrv: publish ok subscriptions=8 items=10048 queue=1
+2026-05-09 13:45:41,000 [WARN] s7: 192.168.71.35:102 read timeout, retry
+2026-05-09 13:45:45,000 [INFO] s7: 192.168.71.35:102 reconnected
+2026-05-09 14:03:49,000 [WARN] s7: 192.168.71.38:102 read timeout, retry
+2026-05-09 14:03:53,000 [INFO] s7: 192.168.71.38:102 reconnected
+2026-05-09 14:08:41,000 [WARN] s7: 192.168.71.33:102 read timeout, retry
+2026-05-09 14:08:45,000 [INFO] s7: 192.168.71.33:102 reconnected
+2026-05-09 14:16:18,000 [INFO] uasrv: publish ok subscriptions=6 items=10132 queue=15
+2026-05-09 14:31:50,000 [ERROR] uasrv: session rejected user=collector reason=BadIdentityTokenRejected client=10.71.20.13
+2026-05-09 14:41:17,000 [INFO] uasrv: publish ok subscriptions=7 items=9937 queue=27
+2026-05-09 14:52:05,000 [INFO] uasrv: publish ok subscriptions=8 items=9861 queue=20
+2026-05-09 15:11:45,000 [INFO] uasrv: publish ok subscriptions=7 items=10005 queue=49
+2026-05-09 15:16:11,000 [INFO] uasrv: publish ok subscriptions=7 items=9972 queue=38
+2026-05-09 15:33:31,000 [INFO] uasrv: publish ok subscriptions=7 items=10196 queue=17
+2026-05-09 15:36:16,000 [INFO] uasrv: publish ok subscriptions=6 items=10034 queue=28
+2026-05-09 15:46:52,000 [INFO] uasrv: publish ok subscriptions=6 items=9926 queue=22
+2026-05-09 15:56:18,000 [ERROR] uasrv: session rejected user=collector reason=BadIdentityTokenRejected client=10.71.20.13
+2026-05-09 16:15:07,000 [INFO] uasrv: publish ok subscriptions=6 items=9946 queue=32
+2026-05-09 16:30:00,000 [INFO] uasrv: publish ok subscriptions=8 items=9930 queue=30
+2026-05-09 16:38:31,000 [INFO] uasrv: publish ok subscriptions=6 items=10134 queue=24
+2026-05-09 16:45:18,000 [INFO] uasrv: publish ok subscriptions=7 items=10105 queue=5
+2026-05-09 16:54:04,000 [INFO] uasrv: publish ok subscriptions=7 items=10155 queue=36
+2026-05-09 17:08:17,000 [WARN] s7: 192.168.71.33:102 read timeout, retry
+2026-05-09 17:08:21,000 [INFO] s7: 192.168.71.33:102 reconnected
+2026-05-09 17:28:07,000 [INFO] uasrv: publish ok subscriptions=8 items=9925 queue=15
+2026-05-09 17:34:58,000 [INFO] uasrv: publish ok subscriptions=7 items=9950 queue=29
+2026-05-09 17:39:36,000 [INFO] uasrv: publish ok subscriptions=8 items=10101 queue=36
+2026-05-09 17:53:53,000 [WARN] s7: 192.168.71.35:102 read timeout, retry
+2026-05-09 17:53:57,000 [INFO] s7: 192.168.71.35:102 reconnected
+2026-05-09 18:11:55,000 [INFO] uasrv: publish ok subscriptions=6 items=10066 queue=48
+2026-05-09 18:23:51,000 [INFO] uasrv: publish ok subscriptions=8 items=10093 queue=8
+2026-05-09 18:37:45,000 [INFO] uasrv: publish ok subscriptions=6 items=9833 queue=12
+2026-05-09 18:40:02,000 [INFO] uasrv: publish ok subscriptions=8 items=9851 queue=37
+2026-05-09 18:51:09,000 [INFO] uasrv: publish ok subscriptions=7 items=10001 queue=15
+2026-05-09 18:54:53,000 [INFO] uasrv: publish ok subscriptions=6 items=9944 queue=23
+2026-05-09 19:01:36,000 [INFO] uasrv: publish ok subscriptions=6 items=9926 queue=10
+2026-05-09 19:14:03,000 [INFO] uasrv: publish ok subscriptions=7 items=9871 queue=25
+2026-05-09 19:26:18,000 [INFO] uasrv: publish ok subscriptions=7 items=10123 queue=27
+2026-05-09 19:42:44,000 [WARN] s7: 192.168.71.36:102 read timeout, retry
+2026-05-09 19:42:48,000 [INFO] s7: 192.168.71.36:102 reconnected
+2026-05-09 20:02:11,000 [INFO] uasrv: publish ok subscriptions=6 items=10039 queue=20
+2026-05-09 20:09:33,000 [INFO] uasrv: publish ok subscriptions=6 items=9944 queue=36
+2026-05-09 20:15:34,000 [INFO] uasrv: publish ok subscriptions=6 items=10106 queue=15
+2026-05-09 20:17:36,000 [INFO] uasrv: publish ok subscriptions=7 items=10076 queue=35
+2026-05-09 20:24:08,000 [INFO] uasrv: publish ok subscriptions=8 items=9819 queue=10
+2026-05-09 20:31:11,000 [WARN] s7: 192.168.71.39:102 read timeout, retry
+2026-05-09 20:31:15,000 [INFO] s7: 192.168.71.39:102 reconnected
+2026-05-09 20:42:54,000 [INFO] uasrv: publish ok subscriptions=6 items=9814 queue=4
+2026-05-09 20:48:34,000 [INFO] uasrv: publish ok subscriptions=8 items=10137 queue=46
+2026-05-09 20:56:59,000 [INFO] uasrv: publish ok subscriptions=7 items=10068 queue=24
+2026-05-09 21:15:54,000 [INFO] uasrv: publish ok subscriptions=7 items=10114 queue=20
+2026-05-09 21:33:43,000 [INFO] uasrv: publish ok subscriptions=8 items=9964 queue=22
+2026-05-09 21:49:18,000 [INFO] uasrv: publish ok subscriptions=7 items=10038 queue=34
+2026-05-09 22:03:59,000 [ERROR] uasrv: session rejected user=collector reason=BadIdentityTokenRejected client=10.71.20.13
+2026-05-09 22:12:56,000 [INFO] uasrv: publish ok subscriptions=7 items=10110 queue=35
+2026-05-09 22:31:45,000 [INFO] uasrv: publish ok subscriptions=7 items=9987 queue=19
+2026-05-09 22:38:03,000 [INFO] uasrv: publish ok subscriptions=8 items=9880 queue=41
+2026-05-09 22:46:57,000 [INFO] uasrv: publish ok subscriptions=8 items=10060 queue=10
+2026-05-09 22:56:48,000 [INFO] uasrv: publish ok subscriptions=8 items=9806 queue=45
+2026-05-09 22:58:36,000 [INFO] uasrv: publish ok subscriptions=8 items=9847 queue=1
+2026-05-09 23:15:31,000 [INFO] uasrv: publish ok subscriptions=7 items=10102 queue=45
+2026-05-09 23:20:22,000 [INFO] uasrv: publish ok subscriptions=7 items=9913 queue=46
+2026-05-09 23:36:16,000 [INFO] uasrv: publish ok subscriptions=6 items=9887 queue=21
+2026-05-09 23:37:03,000 [ERROR] uasrv: session rejected user=collector reason=BadIdentityTokenRejected client=10.71.20.13
+2026-05-09 23:44:12,000 [INFO] uasrv: publish ok subscriptions=8 items=10029 queue=17
+2026-05-09 23:58:06,000 [ERROR] uasrv: session rejected user=collector reason=BadIdentityTokenRejected client=10.71.20.13
+2026-05-10 00:08:07,000 [INFO] uasrv: publish ok subscriptions=7 items=10113 queue=2
+2026-05-10 00:10:33,000 [INFO] uasrv: publish ok subscriptions=8 items=9999 queue=34
+2026-05-10 00:15:54,000 [INFO] uasrv: publish ok subscriptions=7 items=9924 queue=15
+2026-05-10 00:17:34,000 [INFO] uasrv: publish ok subscriptions=7 items=10180 queue=34
+2026-05-10 00:31:23,000 [ERROR] uasrv: session rejected user=collector reason=BadIdentityTokenRejected client=10.71.20.13
+2026-05-10 00:43:56,000 [INFO] uasrv: publish ok subscriptions=8 items=10088 queue=45
+2026-05-10 00:56:35,000 [INFO] uasrv: publish ok subscriptions=8 items=10026 queue=27
+2026-05-10 01:04:19,000 [INFO] uasrv: publish ok subscriptions=6 items=10126 queue=17
+2026-05-10 01:11:39,000 [INFO] uasrv: publish ok subscriptions=7 items=9894 queue=14
+2026-05-10 01:27:58,000 [INFO] uasrv: publish ok subscriptions=8 items=9825 queue=0
+2026-05-10 01:37:35,000 [INFO] uasrv: publish ok subscriptions=7 items=10056 queue=25
+2026-05-10 01:43:53,000 [INFO] uasrv: publish ok subscriptions=6 items=10034 queue=44
+2026-05-10 01:58:06,000 [INFO] uasrv: publish ok subscriptions=7 items=10053 queue=45
+2026-05-10 02:14:42,000 [INFO] uasrv: publish ok subscriptions=8 items=10164 queue=46
+2026-05-10 02:23:06,000 [INFO] uasrv: publish ok subscriptions=7 items=10059 queue=13
+2026-05-10 02:24:46,000 [INFO] uasrv: publish ok subscriptions=8 items=9882 queue=46
+2026-05-10 02:33:19,000 [INFO] uasrv: publish ok subscriptions=7 items=10152 queue=42
+2026-05-10 02:46:23,000 [INFO] uasrv: publish ok subscriptions=8 items=10181 queue=1
+2026-05-10 02:56:20,000 [INFO] uasrv: publish ok subscriptions=8 items=9979 queue=16
+2026-05-10 03:15:02,000 [INFO] uasrv: publish ok subscriptions=8 items=9922 queue=34
+2026-05-10 03:26:54,000 [INFO] uasrv: publish ok subscriptions=8 items=9884 queue=47
+2026-05-10 03:41:27,000 [INFO] uasrv: publish ok subscriptions=8 items=9816 queue=16
+2026-05-10 03:59:02,000 [INFO] uasrv: publish ok subscriptions=7 items=9976 queue=43
+2026-05-10 04:04:59,000 [INFO] uasrv: publish ok subscriptions=8 items=9967 queue=37
+2026-05-10 04:13:59,000 [INFO] uasrv: publish ok subscriptions=6 items=10171 queue=48
+2026-05-10 04:30:42,000 [INFO] uasrv: publish ok subscriptions=7 items=9950 queue=11
+2026-05-10 04:41:51,000 [INFO] uasrv: publish ok subscriptions=6 items=9826 queue=45
+2026-05-10 04:56:51,000 [INFO] uasrv: publish ok subscriptions=6 items=10006 queue=16
+2026-05-10 05:12:33,000 [INFO] uasrv: publish ok subscriptions=8 items=9961 queue=18
+2026-05-10 05:30:03,000 [INFO] uasrv: publish ok subscriptions=8 items=9873 queue=31
+2026-05-10 05:37:32,000 [INFO] uasrv: publish ok subscriptions=7 items=9877 queue=14
+2026-05-10 05:52:59,000 [INFO] uasrv: publish ok subscriptions=6 items=9985 queue=21
+2026-05-10 06:07:27,000 [INFO] uasrv: publish ok subscriptions=6 items=9827 queue=7
+2026-05-10 06:15:02,000 [INFO] uasrv: publish ok subscriptions=7 items=10135 queue=31
+2026-05-10 06:18:02,000 [INFO] uasrv: publish ok subscriptions=6 items=9963 queue=18
+2026-05-10 06:19:02,000 [INFO] uasrv: publish ok subscriptions=7 items=9982 queue=21
+2026-05-10 06:38:02,000 [INFO] uasrv: publish ok subscriptions=6 items=9824 queue=26
+2026-05-10 06:52:25,000 [INFO] uasrv: publish ok subscriptions=6 items=10068 queue=30
+2026-05-10 06:56:16,000 [INFO] uasrv: publish ok subscriptions=8 items=10065 queue=2
+2026-05-10 07:10:03,000 [INFO] uasrv: publish ok subscriptions=7 items=10041 queue=47
+2026-05-10 07:27:26,000 [INFO] uasrv: publish ok subscriptions=8 items=10027 queue=47
+2026-05-10 07:31:06,000 [INFO] uasrv: publish ok subscriptions=8 items=10149 queue=31
+2026-05-10 07:42:57,000 [INFO] uasrv: publish ok subscriptions=8 items=9992 queue=24
+2026-05-10 07:58:10,000 [INFO] uasrv: publish ok subscriptions=6 items=9827 queue=2
+2026-05-10 08:09:16,000 [INFO] uasrv: publish ok subscriptions=6 items=10054 queue=47
+2026-05-10 08:19:12,000 [INFO] uasrv: publish ok subscriptions=6 items=9841 queue=6
+2026-05-10 08:27:27,000 [ERROR] uasrv: session rejected user=collector reason=BadIdentityTokenRejected client=10.71.20.13
+2026-05-10 08:46:59,000 [INFO] uasrv: publish ok subscriptions=6 items=9913 queue=0
+2026-05-10 08:50:14,000 [INFO] uasrv: publish ok subscriptions=6 items=10084 queue=0
+2026-05-10 09:06:28,000 [INFO] uasrv: publish ok subscriptions=8 items=9924 queue=20
+2026-05-10 09:12:34,000 [INFO] uasrv: publish ok subscriptions=6 items=10137 queue=0
+2026-05-10 09:14:22,000 [INFO] uasrv: publish ok subscriptions=8 items=9844 queue=10
+2026-05-10 09:22:49,000 [INFO] uasrv: publish ok subscriptions=6 items=9865 queue=16
+2026-05-10 09:38:52,000 [INFO] uasrv: publish ok subscriptions=8 items=9894 queue=44
+2026-05-10 09:50:36,000 [WARN] s7: 192.168.71.39:102 read timeout, retry
+2026-05-10 09:50:40,000 [INFO] s7: 192.168.71.39:102 reconnected
+2026-05-10 10:02:58,000 [INFO] uasrv: publish ok subscriptions=7 items=10146 queue=46
+2026-05-10 10:18:22,000 [INFO] uasrv: publish ok subscriptions=8 items=10099 queue=17
+2026-05-10 10:25:16,000 [INFO] uasrv: publish ok subscriptions=7 items=9906 queue=10
+2026-05-10 10:42:35,000 [INFO] uasrv: publish ok subscriptions=6 items=10116 queue=45
+2026-05-10 10:48:41,000 [INFO] uasrv: publish ok subscriptions=8 items=9945 queue=18
+2026-05-10 10:49:46,000 [INFO] uasrv: publish ok subscriptions=8 items=10198 queue=46
+2026-05-10 11:03:39,000 [INFO] uasrv: publish ok subscriptions=7 items=10121 queue=31
+2026-05-10 11:12:03,000 [INFO] uasrv: publish ok subscriptions=6 items=10034 queue=4
+2026-05-10 11:17:27,000 [ERROR] uasrv: session rejected user=collector reason=BadIdentityTokenRejected client=10.71.20.13
+2026-05-10 11:20:13,000 [INFO] uasrv: publish ok subscriptions=7 items=9906 queue=4
+2026-05-10 11:21:47,000 [INFO] uasrv: publish ok subscriptions=7 items=10089 queue=15
+2026-05-10 11:35:48,000 [WARN] s7: 192.168.71.34:102 read timeout, retry
+2026-05-10 11:35:52,000 [INFO] s7: 192.168.71.34:102 reconnected
+2026-05-10 11:55:16,000 [INFO] uasrv: publish ok subscriptions=6 items=10069 queue=38
+2026-05-10 11:57:27,000 [INFO] uasrv: publish ok subscriptions=6 items=10176 queue=13
+2026-05-10 12:08:52,000 [INFO] uasrv: publish ok subscriptions=7 items=9812 queue=6
+2026-05-10 12:23:58,000 [INFO] uasrv: publish ok subscriptions=8 items=10100 queue=46
+2026-05-10 12:32:15,000 [INFO] uasrv: publish ok subscriptions=6 items=10142 queue=30
+2026-05-10 12:38:18,000 [INFO] uasrv: publish ok subscriptions=6 items=9860 queue=5
+2026-05-10 12:47:09,000 [INFO] uasrv: publish ok subscriptions=7 items=10008 queue=48
+2026-05-10 13:05:36,000 [INFO] uasrv: publish ok subscriptions=7 items=10115 queue=9
+2026-05-10 13:06:26,000 [INFO] uasrv: publish ok subscriptions=8 items=10051 queue=12
+2026-05-10 13:18:39,000 [INFO] uasrv: publish ok subscriptions=7 items=9899 queue=31
+2026-05-10 13:26:15,000 [INFO] uasrv: publish ok subscriptions=8 items=10105 queue=36
+2026-05-10 13:45:26,000 [WARN] s7: 192.168.71.33:102 read timeout, retry
+2026-05-10 13:45:30,000 [INFO] s7: 192.168.71.33:102 reconnected
+2026-05-10 13:59:16,000 [WARN] s7: 192.168.71.35:102 read timeout, retry
+2026-05-10 13:59:20,000 [INFO] s7: 192.168.71.35:102 reconnected
+2026-05-10 14:00:19,000 [INFO] uasrv: publish ok subscriptions=6 items=9872 queue=4
+2026-05-10 14:05:32,000 [ERROR] uasrv: session rejected user=collector reason=BadIdentityTokenRejected client=10.71.20.13
+2026-05-10 14:14:14,000 [INFO] uasrv: publish ok subscriptions=7 items=10176 queue=34
+2026-05-10 14:21:31,000 [WARN] s7: 192.168.71.40:102 read timeout, retry
+2026-05-10 14:21:35,000 [INFO] s7: 192.168.71.40:102 reconnected
+2026-05-10 14:39:33,000 [INFO] uasrv: publish ok subscriptions=6 items=10021 queue=3
+2026-05-10 14:41:37,000 [ERROR] uasrv: session rejected user=collector reason=BadIdentityTokenRejected client=10.71.20.13
+2026-05-10 14:44:21,000 [INFO] uasrv: publish ok subscriptions=6 items=10143 queue=35
+2026-05-10 14:46:24,000 [INFO] uasrv: publish ok subscriptions=8 items=10146 queue=49

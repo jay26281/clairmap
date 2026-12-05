@@ -1,0 +1,49 @@
+{
+  "$defs": {
+    "RootAccess": {
+      "description": "在沙箱里以列目录权限打开一个根目录的结果（规范第 3.8 节）。`opened` 即“沙箱挡不住的卷”。",
+      "oneOf": [
+        {
+          "const": "opened",
+          "description": "打开成功：沙箱挡不住这个卷。",
+          "type": "string"
+        },
+        {
+          "const": "denied",
+          "description": "拒绝访问。",
+          "type": "string"
+        },
+        {
+          "const": "absent",
+          "description": "不存在或设备未就绪。",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "其他错误；自检超时或失败时没有答复的根也记它。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:worker.probe-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`probe-result`：与 `probe.roots` 一一对应、等长的枚举列表；不回传路径（规范第 8.5 节）。",
+  "properties": {
+    "results": {
+      "description": "每个根目录的结果。",
+      "items": {
+        "$ref": "#/$defs/RootAccess"
+      },
+      "maxItems": 256,
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "required": [
+    "results"
+  ],
+  "title": "ProbeResult",
+  "type": "object"
+}

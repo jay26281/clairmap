@@ -1,0 +1,1481 @@
+//! 升级测试框架（NFR-006；ADR-0033 第 2 节，决策 D36）。
+//!
+//! # 冻结点
+//!
+//! 一个冻结点是一份“旧版本的数据目录”的描述，全部用代码表达，不入库二进制库文件：
+//!
+//! - 两个库（`global.db`、`project.db`）里各模块停在第几步迁移（含 `sys`）；
+//! - 一段种子数据：用冻结点自带的 SQL 写业务行（当前代码不一定跑得动旧表结构），写入走正常的写入口，所以同时产生审计事件；
+//! - 升级之后要成立的断言（[`FreezePoint::check`]），只经当前的公开查询接口读取。
+//!
+//! 已发布的迁移不可修改、校验和被钉住，所以“截取各模块的前 N 步”重放出来的就是当时的库。
+//!
+//! # 每个冻结点的统一断言（[`run_point`]）
+//!
+//! 1. 有待迁移项的库在升级前生成了一份密文备份；没有待迁移项的库不备份；
+//! 2. 每一步迁移各有一条 `db_migrate` 事件，升级的那几步按执行顺序排列，并标明做过备份；
+//! 3. 两条审计链完整；
+//! 4. 当前模块集合的结构检查（`lint_schema`）通过；
+//! 5. 种子写入时的审计事件还在，冻结点自己的断言通过；
+//! 6. 再次打开不再迁移、不再备份。
+//!
+//! # 防遗忘
+//!
+//! [`nfr_006_the_latest_freeze_point_matches_the_current_module_set`]：清单里最后一个冻结点必须与当前的模块集合逐模块同步数。
+//! 哪个切片给某个模块加了迁移，这条测试就失败，直到：
+//!
+//! 1. 把“加迁移之前”的状态（也就是现在清单里的最后一个点）补上覆盖到受影响表的种子数据与断言；
+//! 2. 在清单末尾追加一个新的冻结点，版本等于当前状态，并为它写一个 `nfr_006_upgrade_from_<名称>_…` 测试（调用 [`run_point`]）；
+//! 3. 把新冻结点登记进 [`PINNED`]（只追加）。
+//!
+//! [`nfr_006_freeze_points_are_append_only_and_each_has_its_upgrade_test`] 把清单与 [`PINNED`] 逐项比对（名称、版本、种子摘要），
+//! 并检查每个冻结点都有调用 `run_point(<名称>)` 的升级测试：直接把最后一个点改成新版本、改已有冻结点的种子、
+//! 追加冻结点却忘了写测试，都会失败。
+//!
+//! 多进程同时升级、迁移失败回滚已由 ARC-005 的用例覆盖（`migrate.rs`、`cross_process.rs`），不进框架。
+//!
+//! 本文件在 `infra/db/tests` 下，种子 SQL 可以写任何模块的表（数据库层的测试代码免检 R1、R2、R5，见 xtask/src/storage_rules.rs）。
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use clairmap_contracts::audit::{AuditAction, Via};
+use clairmap_contracts::config_cmd::ConfigSource;
+use clairmap_contracts::ingest::{
+    BatchKindFilter, BatchListParams, BatchShowParams, DocListParams, DocProvenanceParams,
+    DocShowParams, DuplicatePolicy,
+};
+
+use crate::config::{self, EnvSource};
+use crate::infra::crypto::keystore::{create_client, create_master_key, create_project_keys};
+use crate::infra::db::{
+    AuditDetail, Db, DbKind, ModuleMigrations, OpSpec, OpenOptions, SYS, SqlError, lint_schema,
+};
+use crate::infra::ids::uuid_v7;
+use crate::infra::jobs::{self, JobKind};
+use crate::modules::audit::{ChainVerdict, SqlAuditor, list_events, verify_chain};
+use crate::modules::parse;
+use crate::modules::project::{self, LifecycleLock, ProjectSession, ProjectState};
+use crate::modules::{ingest, project_db_modules};
+use crate::runtime::Runtime;
+use crate::runtime::test_support::Env;
+
+/// 一个库里各模块停在第几步迁移（模块键，版本）。没有列出的模块尚不存在（版本 0）；`sys` 必须列出。
+type Versions = &'static [(&'static str, u32)];
+
+/// 一个冻结点。
+struct FreezePoint {
+    /// 名称：测试名 `nfr_006_upgrade_from_<名称>_…` 里的那一段。
+    name: &'static str,
+    /// 全局库各模块的版本。
+    global: Versions,
+    /// 项目库各模块的版本。
+    project: Versions,
+    /// 全局库的种子 SQL（每条一句，见 [`seed`] 的占位符）。必须把 `$PROJECT` 登记为可用的默认项目，运行时才能走快路径加载。
+    seed_global: &'static [&'static str],
+    /// 项目库的种子 SQL。
+    seed_project: &'static [&'static str],
+    /// 升级之后的断言：只经当前的公开查询接口读取。
+    check: fn(&Upgraded),
+}
+
+/// 冻结点清单，按时间先后。最后一个必须等于当前的模块集合（见防遗忘的元测试）。
+const FREEZE_POINTS: &[FreezePoint] = &[
+    FreezePoint {
+        // 切片 1b 的项目库：只有审计模块。原用例只覆盖项目库，全局库沿用首次提交时的状态。
+        name: "slice_1b",
+        global: &[("sys", 1), ("aud", 2), ("prj", 3)],
+        project: &[("sys", 1), ("aud", 2)],
+        seed_global: GLOBAL_SEED_PRJ_V3,
+        seed_project: &[],
+        check: check_slice_1b,
+    },
+    FreezePoint {
+        // 首次提交（4ba450e）：M0 工程基线与 M1 切片 1–2。
+        name: "first_commit",
+        global: &[("sys", 1), ("aud", 2), ("prj", 3)],
+        project: &[("sys", 1), ("aud", 2), ("job", 1), ("ing", 1), ("nte", 1)],
+        seed_global: GLOBAL_SEED_PRJ_V3,
+        seed_project: PROJECT_SEED_FIRST_COMMIT,
+        check: check_first_commit,
+    },
+    FreezePoint {
+        // 切片 2b：全局库的 `prj` 加了第 4 步（项目层配置 `prj_config`，ARC-013、ADR-0033 第 6 节）；项目库不变。
+        name: "slice_2b",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4)],
+        project: &[("sys", 1), ("aud", 2), ("job", 1), ("ing", 1), ("nte", 1)],
+        seed_global: GLOBAL_SEED_PRJ_V4,
+        seed_project: PROJECT_SEED_FIRST_COMMIT,
+        check: check_slice_2b,
+    },
+    FreezePoint {
+        // 切片 3：项目库的 `job` 加了第 2 步（任务状态机的新列与尝试记录表 `job_attempt`，sandbox.md 第 12.2、13 节）；全局库不变。
+        name: "slice_3",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4)],
+        project: &[("sys", 1), ("aud", 2), ("job", 2), ("ing", 1), ("nte", 1)],
+        seed_global: GLOBAL_SEED_PRJ_V4,
+        seed_project: PROJECT_SEED_SLICE_3,
+        check: check_slice_3,
+    },
+    FreezePoint {
+        // 切片 4：项目库加了 `prs` 模块（解析结果 `prs_result`、`prs_block`、`prs_external_ref`，ADR-0035 D54）；其余不变。
+        name: "slice_4",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 2),
+            ("ing", 1),
+            ("nte", 1),
+            ("prs", 1),
+        ],
+        seed_global: GLOBAL_SEED_PRJ_V4,
+        seed_project: PROJECT_SEED_SLICE_4,
+        check: check_slice_4,
+    },
+    FreezePoint {
+        // 切片 5：项目库的 `ing` 加了第 2 步（出处指向容器：`parent_document_id`、`relation`，ADR-0036 D61 第 2 点），
+        // `prs` 加了第 2 步（`prs_block.record` 与口令本 `prs_password`，D63 第 4 点、D66 第 7 点）。种子沿用切片 4 的
+        // （写进旧表结构，升级后按新列读回）；全局库不变。
+        name: "slice_5",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 2),
+            ("ing", 2),
+            ("nte", 1),
+            ("prs", 2),
+        ],
+        seed_global: GLOBAL_SEED_PRJ_V4,
+        seed_project: PROJECT_SEED_SLICE_4,
+        check: check_slice_5,
+    },
+    FreezePoint {
+        // 切片 5 收口：项目库的 `ing` 加了第 3 步（`ing_batch_run.streams`，批次收入的 NTFS 备用数据流个数，ADR-0036 D67）。
+        // 种子沿用切片 4 的（运行记录那一行升级后 `streams` 读回 0）；全局库不变。
+        name: "slice_5b",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 2),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 2),
+        ],
+        seed_global: GLOBAL_SEED_PRJ_V4,
+        seed_project: PROJECT_SEED_SLICE_4,
+        check: check_slice_5b,
+    },
+    FreezePoint {
+        // 切片 5 修复：项目库的 `job` 加了第 3 步（`job_attempt.slot_ms`，任务占用并发槽位的时间，耗时估算的样本）。
+        // 种子沿用切片 4 的（那条成功尝试升级后 `slot_ms` 为空，估算退回 `duration_ms`）；全局库不变。
+        name: "slice_5c",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 2),
+        ],
+        seed_global: GLOBAL_SEED_PRJ_V4,
+        seed_project: PROJECT_SEED_SLICE_4,
+        check: check_slice_5c,
+    },
+];
+
+/// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
+///
+/// 由 [`nfr_006_freeze_points_are_append_only_and_each_has_its_upgrade_test`] 与 [`FREEZE_POINTS`] 逐项比对：
+/// 有人把最后一个冻结点“改成”新版本（而不是追加一个新点）、或改了已有冻结点的种子，比对就失败——那样做会让
+/// “加迁移之前的状态”悄悄失去覆盖。加新冻结点时在这里追加一行；摘要由比对失败时的信息给出。
+///
+/// 唯一一次例外：产品定名为 `clairmap` 时，种子 SQL 里的产品名随之改了，`slice_3` 起的种子摘要重新登记过一次（版本不变）。
+const PINNED: &[(&str, Versions, Versions, u64)] = &[
+    (
+        "slice_1b",
+        &[("sys", 1), ("aud", 2), ("prj", 3)],
+        &[("sys", 1), ("aud", 2)],
+        0x64e2_75a5_b189_ecba,
+    ),
+    (
+        "first_commit",
+        &[("sys", 1), ("aud", 2), ("prj", 3)],
+        &[("sys", 1), ("aud", 2), ("job", 1), ("ing", 1), ("nte", 1)],
+        0x82a3_ae25_d7dc_d1ca,
+    ),
+    (
+        "slice_2b",
+        &[("sys", 1), ("aud", 2), ("prj", 4)],
+        &[("sys", 1), ("aud", 2), ("job", 1), ("ing", 1), ("nte", 1)],
+        0x13d6_c39c_3fef_12d8,
+    ),
+    (
+        "slice_3",
+        &[("sys", 1), ("aud", 2), ("prj", 4)],
+        &[("sys", 1), ("aud", 2), ("job", 2), ("ing", 1), ("nte", 1)],
+        0xe063_8428_731d_2972,
+    ),
+    (
+        "slice_4",
+        &[("sys", 1), ("aud", 2), ("prj", 4)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 2),
+            ("ing", 1),
+            ("nte", 1),
+            ("prs", 1),
+        ],
+        0x3f6c_dce1_11c1_a1f6,
+    ),
+    // 切片 5 第 0 步的冻结点沿用切片 4 的种子（`PROJECT_SEED_SLICE_4`），摘要只覆盖种子 SQL，所以与上一行相同。
+    (
+        "slice_5",
+        &[("sys", 1), ("aud", 2), ("prj", 4)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 2),
+            ("ing", 2),
+            ("nte", 1),
+            ("prs", 2),
+        ],
+        0x3f6c_dce1_11c1_a1f6,
+    ),
+    // 切片 5 收口的冻结点同样沿用切片 4 的种子，摘要不变。
+    (
+        "slice_5b",
+        &[("sys", 1), ("aud", 2), ("prj", 4)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 2),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 2),
+        ],
+        0x3f6c_dce1_11c1_a1f6,
+    ),
+    // 切片 5 修复的冻结点同样沿用切片 4 的种子，摘要不变。
+    (
+        "slice_5c",
+        &[("sys", 1), ("aud", 2), ("prj", 4)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 2),
+        ],
+        0x3f6c_dce1_11c1_a1f6,
+    ),
+];
+
+/// 冻结点种子 SQL 的摘要（FNV-1a 64 位，只用来发现“改过”，不是安全用途）：全局库与项目库的语句依次计入，语句之间、两库之间各有分隔。
+fn seed_digest(point: &FreezePoint) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for statements in [point.seed_global, point.seed_project] {
+        for statement in statements {
+            feed(statement.as_bytes());
+            feed(&[0]);
+        }
+        feed(&[1]);
+    }
+    hash
+}
+
+// ---------------------------------------------------------------------------------------------
+// 种子数据（只追加：已有冻结点的种子与断言不再修改）
+// ---------------------------------------------------------------------------------------------
+
+/// 另一个正式项目（已归档、带别名与标签、是当前项目上下文）。
+const OTHER_PROJECT: &str = "0190aaaa-0000-7000-8000-0000000000b2";
+/// 一个已销毁项目的 ID（只留销毁记录）。
+const DESTROYED_PROJECT: &str = "0190aaaa-0000-7000-8000-0000000000b3";
+/// 种子写入时审计事件的 `target`：升级之后它必须原样还在。
+const SEED_TARGET: &str = "nfr-006-seed";
+
+/// `prj` 第 3 版的全局库：默认项目、一个已归档的正式项目（别名、标签、当前项目上下文）、一条销毁记录。
+///
+/// 语句由宏给出，后续版本的种子在它之上追加（只追加：这里的语句不再修改）。
+macro_rules! global_seed_prj_v3 {
+    ($($more:expr),* $(,)?) => {
+        &[
+            "INSERT INTO prj_registry (id, state, is_default, created_by, created_hlc) \
+             VALUES ('$PROJECT', 'active', 1, '$CLIENT', $HLC)",
+            "INSERT INTO prj_registry (id, state, is_default, company_full_name, company_short_name, project_name, \
+             uscc, company_full_norm, project_name_norm, norm_version, created_by, created_hlc) \
+             VALUES ('0190aaaa-0000-7000-8000-0000000000b2', 'archived', 0, '甲乙丙科技有限公司', '甲乙丙', \
+             '年度安全评估', '91110000MA00000000', '甲乙丙科技有限公司', '年度安全评估', 1, '$CLIENT', $HLC)",
+            "INSERT INTO prj_alias (project_id, alias_norm, alias, kind, created_by, created_hlc) \
+             VALUES ('0190aaaa-0000-7000-8000-0000000000b2', '甲方', '甲方', 'alias', '$CLIENT', $HLC)",
+            "INSERT INTO prj_tag (project_id, tag, created_by, created_hlc) \
+             VALUES ('0190aaaa-0000-7000-8000-0000000000b2', '重点', '$CLIENT', $HLC)",
+            "INSERT INTO prj_context (name, project_id, updated_at) \
+             VALUES ('current', '0190aaaa-0000-7000-8000-0000000000b2', '2026-11-30T00:00:00.000Z')",
+            "INSERT INTO prj_destroyed (project_id, destroyed_at, object_count, byte_count, manifest_digest, \
+             name_digest, file_count, created_by, created_hlc) \
+             VALUES ('0190aaaa-0000-7000-8000-0000000000b3', '2026-11-29T00:00:00.000Z', 3, 4096, \
+             'abababababababababababababababababababababababababababababababab', NULL, 5, '$CLIENT', $HLC)",
+            $($more,)*
+        ]
+    };
+}
+
+const GLOBAL_SEED_PRJ_V3: &[&str] = global_seed_prj_v3!();
+
+/// `prj` 第 4 版的全局库：第 3 版的种子，加上项目层配置（默认项目一个键；已归档的正式项目一个键与一条墓碑）。
+const GLOBAL_SEED_PRJ_V4: &[&str] = global_seed_prj_v3!(
+    "INSERT INTO prj_config (project_id, key, value, created_by, created_hlc) \
+     VALUES ('$PROJECT', 'import.on_duplicate', 'remind', '$CLIENT', $HLC)",
+    "INSERT INTO prj_config (project_id, key, value, created_by, created_hlc) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000b2', 'display.mask_secrets', 'true', '$CLIENT', $HLC)",
+    "INSERT INTO prj_config (project_id, key, value, created_by, created_hlc, updated_by, updated_hlc, deleted) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000b2', 'import.skip_hidden', 'true', '$CLIENT', $HLC, \
+     '$CLIENT', $HLC, 1)",
+);
+
+const BATCH: &str = "0190aaaa-0000-7000-8000-0000000000d1";
+const NOTE_BATCH: &str = "0190aaaa-0000-7000-8000-0000000000d2";
+const FILE_DOC: &str = "doc_11111111111111111111111111111111";
+const NOTE_DOC: &str = "doc_22222222222222222222222222222222";
+
+/// 首次提交时项目库的导入与随手记：一个文件导入批次（文档、对象事实、出处、条目、运行结果）、一条随手记（笔记批次、文档、
+/// 出处、笔记与版本）。任务表的种子随 `job` 的版本不同，由调用方接在后面（只追加：这里的语句不再修改）。
+macro_rules! project_seed_ingest_notes {
+    ($($more:expr),* $(,)?) => {
+        &[
+    "INSERT INTO ing_batch (batch_id, kind, source, on_duplicate, created_by, created_hlc) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000d1', 'import', '客户提供', 'append', '$CLIENT', $HLC)",
+    "INSERT INTO ing_batch_run (batch_id, state, request, request_key, runs, started_ms, finished_ms, \
+     files_seen, imported) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000d1', 'done', '{\"roots\":[\"D:/资料\"]}', \
+     '00112233445566778899aabbccddeeff', 1, 1764547200000, 1764547201000, 1, 1)",
+    "INSERT INTO ing_document (document_id, object_id, sha256, size, created_by, created_hlc) \
+     VALUES ('doc_11111111111111111111111111111111', \
+     '1111111111111111111111111111111111111111111111111111111111111111', \
+     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 5, '$CLIENT', $HLC)",
+    "INSERT INTO ing_object (object_id, document_id, key_id, stored_size) \
+     VALUES ('1111111111111111111111111111111111111111111111111111111111111111', \
+     'doc_11111111111111111111111111111111', '0123456789abcdef', 96)",
+    "INSERT INTO ing_provenance (provenance_id, batch_id, document_id, method, ordinal, rel_path, abs_path, \
+     file_name, size, file_modified_ms, created_by, created_hlc) \
+     VALUES ('prv_33333333333333333333333333333333', '0190aaaa-0000-7000-8000-0000000000d1', \
+     'doc_11111111111111111111111111111111', 'file', 0, '报告.txt', 'D:/资料/报告.txt', '报告.txt', 5, \
+     1764547100000, '$CLIENT', $HLC)",
+    "INSERT INTO ing_item (batch_id, item_key, seq, entry, status, provenance_id, document_id, path, size, \
+     finished_ms) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000d1', '33333333333333333333333333333333', 0, 'file', \
+     'imported', 'prv_33333333333333333333333333333333', 'doc_11111111111111111111111111111111', \
+     'D:/资料/报告.txt', 5, 1764547201000)",
+    "INSERT INTO ing_batch (batch_id, kind, source, on_duplicate, created_by, created_hlc) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000d2', 'note', NULL, 'append', '$CLIENT', $HLC)",
+    "INSERT INTO ing_batch_run (batch_id, state, runs, started_ms, finished_ms, files_seen, imported) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000d2', 'done', 1, 1764547300000, 1764547300001, 1, 1)",
+    "INSERT INTO ing_document (document_id, object_id, sha256, size, created_by, created_hlc) \
+     VALUES ('doc_22222222222222222222222222222222', \
+     '2222222222222222222222222222222222222222222222222222222222222222', \
+     'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 9, '$CLIENT', $HLC)",
+    "INSERT INTO ing_provenance (provenance_id, batch_id, document_id, method, ordinal, created_by, created_hlc) \
+     VALUES ('prv_44444444444444444444444444444444', '0190aaaa-0000-7000-8000-0000000000d2', \
+     'doc_22222222222222222222222222222222', 'note', 0, '$CLIENT', $HLC)",
+    "INSERT INTO nte_note (note_id, created_by, created_hlc) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000e1', '$CLIENT', $HLC)",
+    "INSERT INTO nte_note_version (note_id, version_id, document_id, provenance_id, created_by, created_hlc) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000e1', '0190aaaa-0000-7000-8000-0000000000e2', \
+     'doc_22222222222222222222222222222222', 'prv_44444444444444444444444444444444', '$CLIENT', $HLC)",
+            $($more,)*
+        ]
+    };
+}
+
+/// 首次提交时的项目库：导入与随手记（`project_seed_ingest_notes!`），加一个排队的解析任务（`job`@1 的表结构）。
+const PROJECT_SEED_FIRST_COMMIT: &[&str] = project_seed_ingest_notes!(
+    "INSERT INTO job_task (task_id, kind, subject_id, generation, state, priority, attempts, created_hlc, \
+     updated_hlc) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000f1', 'parse', 'doc_11111111111111111111111111111111', 0, \
+     'queued', 0, 0, $HLC, $HLC)",
+);
+
+/// 切片 3 的项目库种子的语句（供切片 4 的种子在其后追加）：导入与随手记、一个排队的根任务、一个已完成的根任务与两条尝试记录。
+macro_rules! project_seed_slice_3_plus {
+    ($($more:expr),* $(,)?) => {
+        project_seed_ingest_notes!(
+            "INSERT INTO job_task (task_id, kind, subject_id, generation, state, priority, attempts, created_hlc, \
+             updated_hlc, root_task_id) \
+             VALUES ('0190aaaa-0000-7000-8000-0000000000f1', 'parse', 'doc_11111111111111111111111111111111', 0, \
+             'queued', 0, 0, $HLC, $HLC, '0190aaaa-0000-7000-8000-0000000000f1')",
+            "INSERT INTO job_task (task_id, kind, subject_id, generation, state, priority, attempts, created_hlc, \
+             updated_hlc, root_task_id) \
+             VALUES ('0190aaaa-0000-7000-8000-0000000000f3', 'parse', 'doc_22222222222222222222222222222222', 0, \
+             'done', 0, 1, $HLC, $HLC, '0190aaaa-0000-7000-8000-0000000000f3')",
+            "INSERT INTO job_attempt (attempt_id, task_id, op_id, ordinal, started_hlc, ended_hlc, result, reason) \
+             VALUES ('0190aaaa-0000-7000-8000-0000000000a1', '0190aaaa-0000-7000-8000-0000000000f3', \
+             '0190aaaa-0000-7000-8000-0000000000a0', 1, $HLC, $HLC, 'interrupted', 'interrupted')",
+            "INSERT INTO job_attempt (attempt_id, task_id, op_id, ordinal, started_hlc, ended_hlc, duration_ms, result, \
+             sandbox_level, missing, worker_kind, worker_version, parser_id, parser_version, peak_memory, bytes_read, \
+             read_charged, output_bytes, warnings, stderr_bytes, exit_kind, exit_code) \
+             VALUES ('0190aaaa-0000-7000-8000-0000000000a2', '0190aaaa-0000-7000-8000-0000000000f3', \
+             '0190aaaa-0000-7000-8000-0000000000a9', 2, $HLC, $HLC, 12, 'done', 'L3', '[]', 'test_echo', '0.1.0', \
+             'clairmap.text', '0.1.0', 4194304, 9, 65536, 512, \
+             '{\"truncated\":0,\"nul_removed\":0,\"external_refs\":0,\"hidden_content\":0}', 0, 'exited', 0)",
+            $($more,)*
+        )
+    };
+}
+
+/// 排队的解析任务（种子里的任务 ID）。
+const QUEUED_TASK: &str = "0190aaaa-0000-7000-8000-0000000000f1";
+/// 已完成的解析任务（切片 3 的种子）。
+const DONE_TASK: &str = "0190aaaa-0000-7000-8000-0000000000f3";
+
+/// 切片 4 的项目库（`prs`@1）：切片 3 的种子，加解析结果——笔记文档有生效的一代（一个 `paragraph` 块、一个外部引用），
+/// 文件文档有一行 `unsupported` 的结果行（没有块）。块 ID 与定位的列按 `modules/parse/store` 的写法。
+const PROJECT_SEED_SLICE_4: &[&str] = project_seed_slice_3_plus!(
+    "INSERT INTO prs_result (document_id, generation, state, task_id, parser_id, parser_version, \
+     detected, encoding, declared_extension, extension_mismatch, quality, blocks, omitted_blocks, \
+     omitted_bytes, external_refs, created_hlc, created_by) \
+     VALUES ('doc_22222222222222222222222222222222', 0, 'current', '0190aaaa-0000-7000-8000-0000000000f3', \
+     'clairmap.text', '1', 'md', 'utf-8', NULL, 0, '[]', 1, 0, 0, 1, $HLC, '$CLIENT')",
+    "INSERT INTO prs_block (document_id, generation, seq, block_id, parent_seq, kind, attrs, text, \
+     line_start, line_end, source_span, origin) \
+     VALUES ('doc_22222222222222222222222222222222', 0, 0, 'blk_55555555555555555555555555555555', NULL, \
+     'paragraph', NULL, '口令 Abc123', 1, 1, '{\"start\":0,\"end\":10}', 'native')",
+    "INSERT INTO prs_external_ref (document_id, generation, seq, kind, target, block_seq) \
+     VALUES ('doc_22222222222222222222222222222222', 0, 0, 'hyperlink', 'http://example.invalid/', 0)",
+    "INSERT INTO prs_result (document_id, generation, state, task_id, detected, declared_extension, \
+     extension_mismatch, created_hlc, created_by) \
+     VALUES ('doc_11111111111111111111111111111111', 0, 'unsupported', '0190aaaa-0000-7000-8000-0000000000f1', \
+     'pdf', 'txt', 1, $HLC, '$CLIENT')",
+);
+
+/// 切片 3 的项目库（`job`@2）：首次提交的导入与随手记；一个排队的根任务、一个已完成的根任务与它的两条尝试记录
+/// （第一次被启动恢复记为 interrupted，第二次成功）。
+const PROJECT_SEED_SLICE_3: &[&str] = project_seed_ingest_notes!(
+    "INSERT INTO job_task (task_id, kind, subject_id, generation, state, priority, attempts, created_hlc, \
+     updated_hlc, root_task_id) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000f1', 'parse', 'doc_11111111111111111111111111111111', 0, \
+     'queued', 0, 0, $HLC, $HLC, '0190aaaa-0000-7000-8000-0000000000f1')",
+    "INSERT INTO job_task (task_id, kind, subject_id, generation, state, priority, attempts, created_hlc, \
+     updated_hlc, root_task_id) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000f3', 'parse', 'doc_22222222222222222222222222222222', 0, \
+     'done', 0, 1, $HLC, $HLC, '0190aaaa-0000-7000-8000-0000000000f3')",
+    "INSERT INTO job_attempt (attempt_id, task_id, op_id, ordinal, started_hlc, ended_hlc, result, reason) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000a1', '0190aaaa-0000-7000-8000-0000000000f3', \
+     '0190aaaa-0000-7000-8000-0000000000a0', 1, $HLC, $HLC, 'interrupted', 'interrupted')",
+    "INSERT INTO job_attempt (attempt_id, task_id, op_id, ordinal, started_hlc, ended_hlc, duration_ms, result, \
+     sandbox_level, missing, worker_kind, worker_version, parser_id, parser_version, peak_memory, bytes_read, \
+     read_charged, output_bytes, warnings, stderr_bytes, exit_kind, exit_code) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000a2', '0190aaaa-0000-7000-8000-0000000000f3', \
+     '0190aaaa-0000-7000-8000-0000000000a9', 2, $HLC, $HLC, 12, 'done', 'L3', '[]', 'test_echo', '0.1.0', \
+     'clairmap.text', '0.1.0', 4194304, 9, 65536, 512, \
+     '{\"truncated\":0,\"nul_removed\":0,\"external_refs\":0,\"hidden_content\":0}', 0, 'exited', 0)",
+);
+
+// ---------------------------------------------------------------------------------------------
+// 各冻结点的断言
+// ---------------------------------------------------------------------------------------------
+
+/// `prj` 第 3 版的全局库种子：项目属性、别名、标签、当前项目上下文与销毁记录都经项目模块的公开接口读得到。
+fn check_global_seed_prj_v3(upgraded: &Upgraded) {
+    let global = &upgraded.runtime.global;
+    let records = project::list_records(global).expect("项目列表");
+    let default = records
+        .iter()
+        .find(|record| record.id == upgraded.project_id)
+        .expect("默认项目还在");
+    assert!(default.is_default && default.state == ProjectState::Active);
+    let other = records
+        .iter()
+        .find(|record| record.id == OTHER_PROJECT)
+        .expect("正式项目还在");
+    assert_eq!(other.state, ProjectState::Archived);
+    assert_eq!(
+        other.attrs.company_name.as_deref(),
+        Some("甲乙丙科技有限公司")
+    );
+    assert_eq!(other.attrs.project_name.as_deref(), Some("年度安全评估"));
+    assert_eq!(other.attrs.uscc.as_deref(), Some("91110000MA00000000"));
+    assert_eq!(other.aliases, ["甲方"]);
+    assert_eq!(other.tags, ["重点"]);
+    let current = project::current(global, None).expect("当前项目");
+    assert_eq!(current.record.id, OTHER_PROJECT, "当前项目上下文保留");
+    let destroyed = project::destroyed_records(global).expect("销毁记录");
+    assert_eq!(destroyed.len(), 1);
+    assert_eq!(destroyed[0].project_id, DESTROYED_PROJECT);
+    assert_eq!(
+        (
+            destroyed[0].object_count,
+            destroyed[0].file_count,
+            destroyed[0].byte_count
+        ),
+        (3, 5, 4096)
+    );
+}
+
+fn check_slice_1b(upgraded: &Upgraded) {
+    check_global_seed_prj_v3(upgraded);
+    // 新加入的模块的表都是空的，升级后的库立即可写（新表带五列元数据，HLC 与客户端 ID 由写入口提供）。
+    let session = &upgraded.session;
+    let batches = ingest::batch_list(
+        session,
+        &BatchListParams {
+            kind: Some(BatchKindFilter::All),
+            ..BatchListParams::default()
+        },
+    )
+    .expect("批次列表");
+    assert_eq!(batches.total, 0);
+    let documents = ingest::document_list(session, &DocListParams::default()).expect("文档列表");
+    assert_eq!(documents.page.total, 0);
+    assert_eq!(
+        session
+            .db
+            .read(|view| jobs::count(view, JobKind::Parse))
+            .expect("任务计数"),
+        0
+    );
+    session
+        .db
+        .write(OpSpec::new(AuditAction::Import, Via::Cli), |tx| {
+            let hlc = tx.hlc_packed();
+            let client = tx.client_id().to_string();
+            tx.execute(
+                "INSERT INTO ing_batch (batch_id, kind, source, on_duplicate, created_by, created_hlc) \
+                 VALUES (?1, 'import', NULL, 'append', ?2, ?3)",
+                &[
+                    crate::infra::db::Param::from(BATCH),
+                    crate::infra::db::Param::from(&client),
+                    crate::infra::db::Param::from(hlc),
+                ],
+            )?;
+            Ok::<(), SqlError>(())
+        })
+        .expect("升级后的库可写");
+}
+
+fn check_first_commit(upgraded: &Upgraded) {
+    check_global_seed_prj_v3(upgraded);
+    check_project_seed_first_commit(upgraded);
+    check_project_config_added(upgraded);
+    check_job_attempt_added(upgraded);
+}
+
+/// `prj` 第 4 步（项目层配置 `prj_config`，切片 2b）之前的全局库升级之后：新表对每个项目都是空的，
+/// 经项目模块的公开接口可写、写了读得回来（ARC-013）。
+fn check_project_config_added(upgraded: &Upgraded) {
+    let global = &upgraded.runtime.global;
+    for id in [upgraded.project_id.as_str(), OTHER_PROJECT] {
+        assert!(
+            project::config_values(global, id)
+                .expect("项目层配置")
+                .is_empty(),
+            "升级前没有项目层配置"
+        );
+    }
+    let lock = LifecycleLock::acquire(
+        &upgraded.runtime.locations.data_dir.path,
+        Duration::from_secs(10),
+    )
+    .expect("生命周期锁");
+    let changed = project::set_config(
+        &upgraded.runtime.project_env(),
+        &lock,
+        &upgraded.project_id,
+        "import.on_duplicate",
+        Some("remind"),
+        AuditAction::ConfigChange,
+        AuditDetail::new().id("key", "import.on_duplicate"),
+    )
+    .expect("升级后的项目层配置可写");
+    drop(lock);
+    assert!(changed);
+    assert_eq!(
+        project::config_values(global, &upgraded.project_id).expect("读回"),
+        [("import.on_duplicate".to_string(), "remind".to_string())]
+    );
+}
+
+/// 切片 2b 的数据目录：首次提交的种子都在，项目层配置经项目模块读得到（墓碑不算），并且当前的解析器读得懂存下的值。
+fn check_slice_2b(upgraded: &Upgraded) {
+    check_global_seed_prj_v3(upgraded);
+    check_project_seed_first_commit(upgraded);
+    let global = &upgraded.runtime.global;
+    let stored =
+        project::config_values(global, &upgraded.project_id).expect("默认项目的项目层配置");
+    assert_eq!(
+        stored,
+        [("import.on_duplicate".to_string(), "remind".to_string())]
+    );
+    let other = project::config_values(global, OTHER_PROJECT).expect("正式项目的项目层配置");
+    assert_eq!(
+        other,
+        [("display.mask_secrets".to_string(), "true".to_string())],
+        "墓碑不算"
+    );
+    let data_dir = upgraded.env.data_dir();
+    let no_env = EnvSource::fixed(std::iter::empty());
+    let resolved = config::resolve(&data_dir, &no_env, Some(&stored)).expect("合成默认项目的配置");
+    assert_eq!(resolved.config.import.on_duplicate, DuplicatePolicy::Remind);
+    assert_eq!(
+        resolved.source(config::find_key("import.on_duplicate").expect("键")),
+        ConfigSource::Project
+    );
+    let resolved = config::resolve(&data_dir, &no_env, Some(&other)).expect("合成正式项目的配置");
+    assert!(resolved.config.display.mask_secrets);
+    assert!(!resolved.config.import.skip_hidden, "墓碑不生效");
+    check_job_attempt_added(upgraded);
+}
+
+/// 首次提交时的项目库种子：批次、文档、随手记、任务都经公开接口读得到。
+fn check_project_seed_first_commit(upgraded: &Upgraded) {
+    check_project_seed_ingest_notes(upgraded);
+    assert_eq!(
+        upgraded
+            .session
+            .db
+            .read(|view| jobs::count(view, JobKind::Parse))
+            .expect("任务计数"),
+        1
+    );
+}
+
+/// `job` 第 2 步（切片 3：任务状态机的新列与尝试记录表）之前的项目库升级之后：已有的任务原样还在、是自己的根，
+/// 新列取缺省值，尝试记录表为空；之后照常入队（sandbox.md 第 12.2 节）。
+fn check_job_attempt_added(upgraded: &Upgraded) {
+    let session = &upgraded.session;
+    let (root, op, counters, attempts) = session
+        .db
+        .read(|view| {
+            let row = view
+                .query_opt(
+                    "SELECT root_task_id, op_id, depth + tree_children + tree_child_bytes \
+                     FROM job_task WHERE task_id = ?1",
+                    &[crate::infra::db::Param::from(QUEUED_TASK)],
+                    |row| Ok((row.get_text(0)?, row.get_opt_text(1)?, row.get_i64(2)?)),
+                )?
+                .expect("种子里的任务还在");
+            Ok((
+                row.0,
+                row.1,
+                row.2,
+                view.query_i64("SELECT count(*) FROM job_attempt", &[])?,
+            ))
+        })
+        .expect("任务表");
+    assert_eq!(root, QUEUED_TASK, "旧行的 root_task_id 回填为自身");
+    assert_eq!((op, counters, attempts), (None, 0, 0));
+}
+
+/// 首次提交时项目库的导入与随手记：批次、文档、随手记都经公开接口读得到（任务另查）。
+fn check_project_seed_ingest_notes(upgraded: &Upgraded) {
+    let session = &upgraded.session;
+
+    let batches = ingest::batch_list(
+        session,
+        &BatchListParams {
+            kind: Some(BatchKindFilter::All),
+            ..BatchListParams::default()
+        },
+    )
+    .expect("批次列表");
+    assert_eq!(batches.total, 2);
+    let import = batches
+        .batches
+        .iter()
+        .find(|summary| summary.batch.batch_id == BATCH)
+        .expect("导入批次");
+    assert_eq!(import.batch.kind, "import");
+    assert_eq!(import.batch.state, "done");
+    assert_eq!(import.batch.source.as_deref(), Some("客户提供"));
+    assert_eq!(import.batch.roots, ["D:/资料"]);
+    assert_eq!(import.batch.runs, 1);
+    assert_eq!(import.counts.imported, 1);
+    assert!(
+        batches
+            .batches
+            .iter()
+            .any(|summary| summary.batch.batch_id == NOTE_BATCH && summary.batch.kind == "note")
+    );
+
+    let documents = ingest::document_list(session, &DocListParams::default()).expect("文档列表");
+    assert_eq!(documents.page.total, 2);
+    let file = documents
+        .documents
+        .iter()
+        .find(|document| document.document_id == FILE_DOC)
+        .expect("文件文档");
+    assert_eq!(file.size, 5);
+    assert_eq!(file.first_batch_id.as_deref(), Some(BATCH));
+    assert_eq!(file.first_file_name.as_deref(), Some("报告.txt"));
+    assert_eq!(file.first_method.as_deref(), Some("file"));
+    let detail = ingest::document_detail(
+        session,
+        &DocShowParams {
+            document: FILE_DOC.to_string(),
+            project: None,
+            content: false,
+            limit: None,
+            offset: None,
+        },
+    )
+    .expect("文档详情");
+    let object = detail.object.expect("对象事实");
+    assert_eq!(
+        (object.key_id.as_str(), object.stored_size),
+        ("0123456789abcdef", 96)
+    );
+    let note = documents
+        .documents
+        .iter()
+        .find(|document| document.document_id == NOTE_DOC)
+        .expect("随手记文档");
+    assert_eq!(note.first_method.as_deref(), Some("note"));
+
+    // 随手记没有列表接口：按行数核对。
+    let (notes, versions) = session
+        .db
+        .read(|view| {
+            Ok((
+                view.query_i64("SELECT count(*) FROM nte_note", &[])?,
+                view.query_i64("SELECT count(*) FROM nte_note_version", &[])?,
+            ))
+        })
+        .expect("随手记");
+    assert_eq!((notes, versions), (1, 1));
+}
+
+/// 切片 5 的数据目录（项目库 `ing`@2、`prs`@2）以当前程序打开：切片 4 的种子都在；升级前写下的出处没有“指向容器”的两列
+/// （读回为空），块没有记录号；口令本是空表；新加的只读接口照常工作（任务状态里没有 `held`，`parse status` 的三个新计数为 0）。
+fn check_slice_5(upgraded: &Upgraded) {
+    check_slice_4(upgraded);
+    let session = &upgraded.session;
+    let provenance = ingest::document_provenance(
+        session,
+        &DocProvenanceParams {
+            document: FILE_DOC.to_string(),
+            project: None,
+            limit: None,
+            offset: None,
+        },
+    )
+    .expect("出处");
+    assert!(
+        provenance
+            .provenance
+            .iter()
+            .all(|entry| entry.parent_document_id.is_none() && entry.relation.is_none()),
+        "升级前写下的出处不指向容器"
+    );
+    let parts = session
+        .db
+        .read(|view| {
+            parse::detail_parts(
+                view,
+                NOTE_DOC,
+                Some("2026-11-30T08:00:00.000Z"),
+                Some((0, 200)),
+            )
+        })
+        .expect("解析摘要");
+    let page = parts.content.as_ref().expect("内容页");
+    assert_eq!(
+        page.blocks[0].locator.record, None,
+        "升级前写下的块没有记录号"
+    );
+    let states = session.db.read(jobs::state_counts).expect("各状态的任务数");
+    assert!(
+        states
+            .iter()
+            .all(|(state, _)| *state != jobs::TaskState::Held),
+        "升级前没有暂缓的任务"
+    );
+    let status = session
+        .db
+        .read(|view| parse::status_report(view, None))
+        .expect("parse status");
+    assert_eq!(
+        (status.awaiting_credentials, status.over_limit, status.held),
+        (0, 0, 0)
+    );
+    let (passwords, block_columns): (i64, i64) = session
+        .db
+        .read(|view| {
+            Ok((
+                view.query_i64("SELECT count(*) FROM prs_password", &[])?,
+                view.query_i64(
+                    "SELECT count(*) FROM pragma_table_info('prs_block') WHERE name = 'record'",
+                    &[],
+                )?,
+            ))
+        })
+        .expect("口令本");
+    assert_eq!(
+        (passwords, block_columns),
+        (0, 1),
+        "口令本是空表，块表有 record 列"
+    );
+}
+
+/// 切片 5 收口的数据目录（项目库 `ing`@3，`ing_batch_run` 多了 `streams` 列）以当前程序打开：此前的种子都在；升级前写下的
+/// 批次经公开接口读回的计数里，备用数据流的个数是新列的缺省值 0，恒等式 `files_seen = imported + duplicate + skipped + failed`
+/// 仍成立。
+fn check_slice_5b(upgraded: &Upgraded) {
+    check_slice_5(upgraded);
+    let session = &upgraded.session;
+    let report = ingest::batch_report(
+        session,
+        &BatchShowParams {
+            batch: BATCH.to_string(),
+            project: None,
+            status: None,
+            limit: None,
+            offset: None,
+        },
+    )
+    .expect("批次报告");
+    let counts = &report.counts;
+    assert_eq!(counts.streams, 0, "升级前的批次没有备用数据流的计数");
+    assert_eq!((counts.files_seen, counts.imported), (1, 1));
+    assert_eq!(
+        counts.files_seen,
+        counts.imported + counts.duplicate + counts.skipped + counts.failed,
+        "恒等式仍成立"
+    );
+    check_attempt_samples_without_slot(upgraded);
+}
+
+/// 升级前写下的那条成功尝试（`job` 第 3 步之前，没有 `slot_ms` 列）经耗时估算的取样接口读回：尝试耗时还在，槽位时间为空
+/// （估算对它退回 `duration_ms` 加随包的固定开销，见 `modules::parse::estimate::sample_millis`）。
+fn check_attempt_samples_without_slot(upgraded: &Upgraded) {
+    let samples = upgraded
+        .session
+        .db
+        .read(|view| jobs::recent_successful_attempts(view, "test_echo", 10))
+        .expect("成功尝试的样本");
+    assert_eq!(
+        samples,
+        [jobs::AttemptSample {
+            subject_id: "doc_22222222222222222222222222222222".to_string(),
+            bytes_read: 9,
+            duration_ms: Some(12),
+            slot_ms: None,
+        }]
+    );
+}
+
+/// 切片 5 修复的数据目录（项目库 `job`@3，`job_attempt` 多了 `slot_ms` 列）以当前程序打开：此前的种子都在，升级前的
+/// 成功尝试没有槽位时间。
+fn check_slice_5c(upgraded: &Upgraded) {
+    check_slice_5b(upgraded);
+}
+
+/// 切片 4 的数据目录（项目库 `prs`@1）以当前程序打开：此前的种子都在；解析结果经 `modules::parse` 的只读接口读得回来
+/// （生效的一代：解析器、识别出的格式、一个块、一个外部引用；`unsupported` 的一行没有块）。
+fn check_slice_4(upgraded: &Upgraded) {
+    check_slice_3(upgraded);
+    let session = &upgraded.session;
+    let parts = session
+        .db
+        .read(|view| {
+            parse::detail_parts(
+                view,
+                NOTE_DOC,
+                Some("2026-11-30T08:00:00.000Z"),
+                Some((0, 200)),
+            )
+        })
+        .expect("解析摘要");
+    let summary = parts.parse.as_ref().expect("笔记文档有生效的一代");
+    assert_eq!(summary.state, "current");
+    assert_eq!(summary.parser_id.as_deref(), Some("clairmap.text"));
+    assert_eq!(summary.parser_version.as_deref(), Some("1"));
+    assert_eq!(summary.detected.as_deref(), Some("md"));
+    assert_eq!(
+        summary.encoding,
+        Some(clairmap_contracts::ir::TextEncoding::Utf8)
+    );
+    assert_eq!(summary.blocks, 1);
+    assert!(!summary.extension_mismatch);
+    let chain = parts.chain.as_ref().expect("处理链");
+    assert_eq!(chain.imported_at, "2026-11-30T08:00:00.000Z");
+    assert_eq!(chain.attempts.len(), 2, "两次尝试：interrupted 与 done");
+    let page = parts.content.as_ref().expect("内容页");
+    assert_eq!(page.blocks.len(), 1);
+    assert_eq!(page.page.total, 1);
+    assert!(
+        page.blocks[0].text.contains("Abc123"),
+        "块的文本是资料内容，原样读回"
+    );
+    let states = session
+        .db
+        .read(|view| parse::document_parse_states(view, &[FILE_DOC.to_string()]))
+        .expect("解析状态");
+    assert_eq!(
+        states,
+        [(FILE_DOC.to_string(), "pending".to_string())],
+        "文件文档的任务仍在排队（没有 done 的结果行）"
+    );
+    let unsupported = session
+        .db
+        .read(|view| parse::detail_parts(view, FILE_DOC, None, None))
+        .expect("解析摘要");
+    let row = unsupported.parse.as_ref().expect("unsupported 的一行");
+    assert_eq!(row.state, "unsupported");
+    assert_eq!(row.detected.as_deref(), Some("pdf"));
+    assert!(row.extension_mismatch, ".txt 实为 PDF");
+    assert_eq!(row.blocks, 0);
+}
+
+/// 切片 3 的数据目录（项目库 `job`@2，带尝试记录）以当前程序打开：此前的种子都在；任务与尝试记录按行读得回来
+/// （任务队列与尝试记录还没有列表接口，按行核对）。
+fn check_slice_3(upgraded: &Upgraded) {
+    check_global_seed_prj_v3(upgraded);
+    check_project_seed_ingest_notes(upgraded);
+    let session = &upgraded.session;
+    assert_eq!(
+        session
+            .db
+            .read(|view| jobs::count(view, JobKind::Parse))
+            .expect("任务计数"),
+        2
+    );
+    let attempts: Vec<(i64, String, Option<String>, Option<String>)> = session
+        .db
+        .read(|view| {
+            view.query_all(
+                "SELECT ordinal, result, reason, sandbox_level FROM job_attempt WHERE task_id = ?1 \
+                 ORDER BY ordinal",
+                &[crate::infra::db::Param::from(DONE_TASK)],
+                |row| {
+                    Ok((
+                        row.get_i64(0)?,
+                        row.get_text(1)?,
+                        row.get_opt_text(2)?,
+                        row.get_opt_text(3)?,
+                    ))
+                },
+            )
+        })
+        .expect("尝试记录");
+    assert_eq!(
+        attempts,
+        [
+            (
+                1,
+                "interrupted".to_string(),
+                Some("interrupted".to_string()),
+                None
+            ),
+            (2, "done".to_string(), None, Some("L3".to_string())),
+        ]
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// 框架
+// ---------------------------------------------------------------------------------------------
+
+/// 全局库当前的模块集合（含 `sys`），按执行顺序。
+fn current_global() -> Vec<&'static ModuleMigrations> {
+    std::iter::once(&SYS)
+        .chain(project::global_db_modules())
+        .collect()
+}
+
+/// 项目库当前的模块集合（含 `sys`），按执行顺序。
+fn current_project(kind: &DbKind) -> Vec<&'static ModuleMigrations> {
+    std::iter::once(&SYS)
+        .chain(project_db_modules(kind))
+        .collect()
+}
+
+/// 模块集合的版本：（模块键，步数）。
+fn versions_of(modules: &[&ModuleMigrations]) -> Vec<(&'static str, u32)> {
+    modules
+        .iter()
+        .map(|module| {
+            (
+                module.module,
+                u32::try_from(module.steps.len()).expect("步数"),
+            )
+        })
+        .collect()
+}
+
+fn version_in(versions: Versions, module: &str) -> u32 {
+    versions
+        .iter()
+        .find(|(key, _)| *key == module)
+        .map_or(0, |(_, version)| *version)
+}
+
+/// 按冻结点截取当前模块集合：每个模块只保留前 N 步，N 为 0 的模块不出现。顺序沿用当前的执行顺序，`sys` 在最前。
+fn frozen_modules(
+    current: &[&'static ModuleMigrations],
+    frozen: Versions,
+) -> Vec<ModuleMigrations> {
+    for (key, _) in frozen {
+        assert!(
+            current.iter().any(|module| module.module == *key),
+            "冻结点里的模块 {key} 不在当前的模块集合里"
+        );
+    }
+    assert!(version_in(frozen, SYS.module) >= 1, "冻结点必须列出 sys");
+    current
+        .iter()
+        .filter_map(|module| {
+            let version = usize::try_from(version_in(frozen, module.module)).expect("版本");
+            assert!(
+                version <= module.steps.len(),
+                "冻结点里 {} 的版本 {version} 高于程序",
+                module.module
+            );
+            (version > 0).then(|| ModuleMigrations {
+                module: module.module,
+                tables: module.tables,
+                steps: &module.steps[..version],
+            })
+        })
+        .collect()
+}
+
+/// 用种子 SQL 写业务行：一次 `Db::write`（记一条 `action` 事件，`target` 是 [`SEED_TARGET`]）。占位符：
+/// `$CLIENT`（本事务的客户端 ID）、`$HLC`（本事务的打包 HLC）、`$PROJECT`（默认项目 ID）。
+fn seed(db: &Db, action: AuditAction, statements: &[&str], project_id: &str) {
+    db.write(OpSpec::new(action, Via::Cli).target(SEED_TARGET), |tx| {
+        let client = tx.client_id().to_string();
+        let hlc = tx.hlc_packed().to_string();
+        for statement in statements {
+            let sql = statement
+                .replace("$CLIENT", &client)
+                .replace("$HLC", &hlc)
+                .replace("$PROJECT", project_id);
+            tx.execute(&sql, &[])?;
+        }
+        Ok::<(), SqlError>(())
+    })
+    .unwrap_or_else(|error| panic!("种子数据写不进去：{error:?}"));
+}
+
+/// 库里的迁移事件：（模块，起，止，是否备份），按序号。
+fn migrations(db: &Db) -> Vec<(String, u64, u64, bool)> {
+    list_events(db)
+        .expect("读事件")
+        .into_iter()
+        .filter(|event| event.action == "db_migrate")
+        .map(|event| {
+            let detail = event.detail.expect("迁移事件带 detail");
+            (
+                detail["module"].as_str().expect("模块").to_string(),
+                detail["from_version"].as_u64().expect("起"),
+                detail["to_version"].as_u64().expect("止"),
+                detail["backup"].as_bool().expect("备份标志"),
+            )
+        })
+        .collect()
+}
+
+/// 升级应当补上的步骤：当前模块集合里，冻结点之后的每一步，按执行顺序。
+fn expected_upgrade(current: &[&ModuleMigrations], frozen: Versions) -> Vec<(String, u64, u64)> {
+    let mut steps = Vec::new();
+    for module in current {
+        let from = version_in(frozen, module.module);
+        for to in from + 1..=u32::try_from(module.steps.len()).expect("步数") {
+            steps.push((module.module.to_string(), u64::from(to - 1), u64::from(to)));
+        }
+    }
+    steps
+}
+
+/// `dir/backups` 下这个库的迁移前备份。
+fn backups(dir: &Path, file: &str) -> Vec<String> {
+    match fs::read_dir(dir.join("backups")) {
+        Ok(entries) => entries
+            .map(|entry| {
+                entry
+                    .expect("目录项")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| {
+                name.starts_with(&format!("{file}.")) && name.ends_with(".pre-migrate.bak")
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// 升级之后的状态：运行时（全局库已升级）、默认项目的读会话（项目库已升级）。
+struct Upgraded {
+    /// 默认项目的读会话。
+    session: ProjectSession,
+    /// 运行时。
+    runtime: Runtime,
+    /// 默认项目 ID。
+    project_id: String,
+    /// 临时目录（最后释放）。
+    env: Env,
+}
+
+/// 一个库的升级前后对照。
+fn assert_upgraded(
+    what: &str,
+    db: &Db,
+    dir: &Path,
+    file: &str,
+    current: &[&ModuleMigrations],
+    frozen: Versions,
+    before: usize,
+) {
+    let expected = expected_upgrade(current, frozen);
+    let events = migrations(db);
+    // 每一步迁移恰好一条事件：库里一共有当前全部步数那么多。
+    let total: usize = current.iter().map(|module| module.steps.len()).sum();
+    assert_eq!(events.len(), total, "{what}：{events:?}");
+    let upgrade: Vec<(String, u64, u64)> = events[before..]
+        .iter()
+        .map(|(module, from, to, _)| (module.clone(), *from, *to))
+        .collect();
+    assert_eq!(upgrade, expected, "{what}：升级补上的步骤");
+    assert!(
+        events[before..].iter().all(|(_, _, _, backup)| *backup),
+        "{what}：升级的每一步都标明做过备份：{events:?}"
+    );
+    let found = backups(dir, file);
+    assert_eq!(
+        found.len(),
+        usize::from(!expected.is_empty()),
+        "{what}：有待迁移项才备份，且只备份一次：{found:?}"
+    );
+    assert!(
+        matches!(verify_chain(db).expect("校验"), ChainVerdict::Intact { .. }),
+        "{what}：审计链完整"
+    );
+    let modules: Vec<&ModuleMigrations> = current
+        .iter()
+        .copied()
+        .filter(|module| module.module != SYS.module)
+        .collect();
+    let problems = db
+        .read(|view| lint_schema(view, &modules))
+        .expect("结构检查");
+    assert!(problems.is_empty(), "{what}：{problems:?}");
+    assert!(
+        list_events(db)
+            .expect("读事件")
+            .iter()
+            .any(|event| event.target.as_deref() == Some(SEED_TARGET)),
+        "{what}：种子写入时的审计事件还在"
+    );
+}
+
+/// 按冻结点建出旧版本的数据目录，用当前程序打开（升级），做统一断言与冻结点自己的断言，最后再打开一次确认不再迁移。
+fn run_point(name: &str) {
+    let point = FREEZE_POINTS
+        .iter()
+        .find(|point| point.name == name)
+        .unwrap_or_else(|| panic!("没有冻结点 {name}"));
+    let env = Env::new();
+    let data_dir = env.data_dir();
+    let project_id = uuid_v7().expect("项目 ID");
+    let project_dir = project::project_dir(&data_dir, &project_id);
+    let kind = DbKind::Project {
+        project_id: project_id.clone(),
+    };
+
+    // 1. 旧版本的数据目录：真实的主密钥、客户端记录与项目密钥，两个库各自停在冻结点的版本，写入种子数据。
+    let (global_before, project_before) = {
+        let master = create_master_key(&env.key_dir()).expect("主密钥");
+        let client = create_client(&data_dir, &master).expect("客户端记录");
+        let global_modules = frozen_modules(&current_global(), point.global);
+        let global_refs: Vec<&ModuleMigrations> = global_modules.iter().collect();
+        let global = Db::open(
+            &data_dir.join(crate::runtime::GLOBAL_DB_FILE),
+            &master.global_db_key(),
+            OpenOptions::new(DbKind::Global, client.client_id()),
+            Arc::new(SqlAuditor::new()),
+            &global_refs,
+        )
+        .expect("按冻结点建全局库");
+        seed(
+            &global,
+            AuditAction::ProjectCreate,
+            point.seed_global,
+            &project_id,
+        );
+
+        fs::create_dir_all(&project_dir).expect("项目目录");
+        let keys = create_project_keys(&master, &project_dir, &project_id).expect("项目密钥");
+        let project_modules = frozen_modules(&current_project(&kind), point.project);
+        let project_refs: Vec<&ModuleMigrations> = project_modules.iter().collect();
+        let project_db = Db::open(
+            &project_dir.join(project::PROJECT_DB_FILE),
+            &keys.db_key(),
+            OpenOptions::new(kind.clone(), client.client_id()),
+            Arc::new(SqlAuditor::new()),
+            &project_refs,
+        )
+        .expect("按冻结点建项目库");
+        seed(
+            &project_db,
+            AuditAction::Import,
+            point.seed_project,
+            &project_id,
+        );
+        assert!(
+            backups(&data_dir, "global.db").is_empty()
+                && backups(&project_dir, "project.db").is_empty(),
+            "新建的库首次迁移不备份"
+        );
+        (migrations(&global).len(), migrations(&project_db).len())
+    };
+
+    // 2. 用当前程序打开：运行时升级全局库，打开项目会话升级项目库。
+    let (runtime, _) = env.open().expect("当前程序打开旧数据目录");
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &project_id).expect("打开默认项目");
+    let upgraded = Upgraded {
+        session,
+        runtime,
+        project_id: project_id.clone(),
+        env,
+    };
+
+    // 3. 统一断言与冻结点自己的断言。
+    assert_upgraded(
+        "全局库",
+        &upgraded.runtime.global,
+        &data_dir,
+        "global.db",
+        &current_global(),
+        point.global,
+        global_before,
+    );
+    assert_upgraded(
+        "项目库",
+        &upgraded.session.db,
+        &project_dir,
+        "project.db",
+        &current_project(&kind),
+        point.project,
+        project_before,
+    );
+    (point.check)(&upgraded);
+
+    // 4. 再次打开：不再迁移、不再备份。
+    let Upgraded {
+        session,
+        runtime,
+        env,
+        ..
+    } = upgraded;
+    let counts = (
+        migrations(&runtime.global).len(),
+        migrations(&session.db).len(),
+    );
+    let backup_counts = (
+        backups(&data_dir, "global.db").len(),
+        backups(&project_dir, "project.db").len(),
+    );
+    drop(session);
+    drop(runtime);
+    let (runtime, _) = env.open().expect("再次打开");
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &project_id).expect("再次打开项目");
+    assert_eq!(
+        (
+            migrations(&runtime.global).len(),
+            migrations(&session.db).len()
+        ),
+        counts,
+        "再次打开不再迁移"
+    );
+    assert_eq!(
+        (
+            backups(&data_dir, "global.db").len(),
+            backups(&project_dir, "project.db").len()
+        ),
+        backup_counts,
+        "再次打开不再备份"
+    );
+    drop(session);
+    drop(runtime);
+    drop(env);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 测试
+// ---------------------------------------------------------------------------------------------
+
+/// 防遗忘：清单里最后一个冻结点与当前的模块集合逐模块同步数（模块集合也相同）。失败时按本文件开头“防遗忘”一节补冻结点。
+#[test]
+fn nfr_006_the_latest_freeze_point_matches_the_current_module_set() {
+    let latest = FREEZE_POINTS.last().expect("至少一个冻结点");
+    let kind = DbKind::Project {
+        project_id: "0190aaaa-0000-7000-8000-0000000000b1".to_string(),
+    };
+    for (what, current, frozen) in [
+        ("全局库", versions_of(&current_global()), latest.global),
+        (
+            "项目库",
+            versions_of(&current_project(&kind)),
+            latest.project,
+        ),
+    ] {
+        let mut frozen: Vec<(&str, u32)> = frozen.to_vec();
+        let mut current = current;
+        frozen.sort_unstable();
+        current.sort_unstable();
+        assert_eq!(
+            frozen, current,
+            "{what}的模块集合变了（{}）：把它之前的状态补成带种子数据的冻结点，并在清单末尾追加与当前状态一致的冻结点\
+             （infra/db/tests/upgrade.rs 开头的“防遗忘”一节）",
+            latest.name
+        );
+    }
+}
+
+/// 清单本身：名称唯一且可作测试名的一段；版本只增不减；每个库都列出 `sys`，所有模块都在当前集合里。
+#[test]
+fn nfr_006_freeze_points_are_well_formed_and_in_order() {
+    let kind = DbKind::Project {
+        project_id: "0190aaaa-0000-7000-8000-0000000000b1".to_string(),
+    };
+    let mut names = Vec::new();
+    for point in FREEZE_POINTS {
+        assert!(
+            point
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+            "{}",
+            point.name
+        );
+        assert!(!names.contains(&point.name), "冻结点重名：{}", point.name);
+        names.push(point.name);
+        // 截取本身会检查模块存在、版本不高于程序、列出了 sys。
+        frozen_modules(&current_global(), point.global);
+        frozen_modules(&current_project(&kind), point.project);
+    }
+    for pair in FREEZE_POINTS.windows(2) {
+        for (earlier, later) in [
+            (pair[0].global, pair[1].global),
+            (pair[0].project, pair[1].project),
+        ] {
+            for (module, version) in earlier {
+                assert!(
+                    version_in(later, module) >= *version,
+                    "{} 之后 {module} 的版本变小了",
+                    pair[0].name
+                );
+            }
+        }
+    }
+}
+
+/// 防遗忘（续）：冻结点清单只追加——与 [`PINNED`] 逐项一致（名称、两个库的版本、种子摘要）；每个冻结点都有自己的
+/// `nfr_006_upgrade_from_<名称>_…` 测试，并且那个测试调用的正是 `run_point(<名称>)`。只比对“最后一个点等于当前状态”挡不住
+/// 直接把最后一个点改成新版本，也发现不了追加了冻结点却忘了写测试。
+#[test]
+fn nfr_006_freeze_points_are_append_only_and_each_has_its_upgrade_test() {
+    let listed: Vec<(&str, Versions, Versions, u64)> = FREEZE_POINTS
+        .iter()
+        .map(|point| (point.name, point.global, point.project, seed_digest(point)))
+        .collect();
+    for (index, pinned) in PINNED.iter().enumerate() {
+        let actual = listed.get(index);
+        assert_eq!(
+            actual,
+            Some(pinned),
+            "冻结点 {} 与登记的不一致：已登记的冻结点（版本与种子）不得修改，新的状态要在清单末尾追加新的冻结点\
+             （infra/db/tests/upgrade.rs 开头的“防遗忘”一节）。当前清单：{listed:#x?}",
+            pinned.0
+        );
+    }
+    assert_eq!(
+        listed.len(),
+        PINNED.len(),
+        "清单末尾追加了冻结点：把它登记进 PINNED（当前清单：{listed:#x?}）"
+    );
+
+    const SOURCE: &str = include_str!("upgrade.rs");
+    for point in FREEZE_POINTS {
+        let header = format!("fn nfr_006_upgrade_from_{}_", point.name);
+        let start = SOURCE
+            .find(&header)
+            .unwrap_or_else(|| panic!("冻结点 {} 没有自己的升级测试（{header}…）", point.name));
+        let body = &SOURCE[start..];
+        let call = body
+            .find("run_point(")
+            .map(|at| &body[at..])
+            .unwrap_or_default();
+        assert!(
+            call.starts_with(&format!("run_point({:?})", point.name)),
+            "{header}… 应调用 run_point({:?})",
+            point.name
+        );
+    }
+}
+
+/// 切片 1b 的项目库（只有审计模块）升级到当前：新模块各补一步，旧事件与链完整，新表为空且立即可写。
+#[test]
+fn nfr_006_upgrade_from_slice_1b_keeps_audit_and_adds_the_new_modules() {
+    run_point("slice_1b");
+}
+
+/// 首次提交（4ba450e）的数据目录升级到当前：项目注册表、批次、文档、随手记、任务都经公开接口读得到。
+#[test]
+fn nfr_006_upgrade_from_first_commit_keeps_registry_ingest_notes_and_jobs() {
+    run_point("first_commit");
+}
+
+/// 切片 2b 的数据目录（全局库 `prj`@4，带项目层配置）以当前程序打开：项目层配置与此前的种子都经公开接口读得到。
+#[test]
+fn nfr_006_upgrade_from_slice_2b_keeps_project_layer_config() {
+    run_point("slice_2b");
+}
+
+/// 切片 3 的数据目录（项目库 `job`@2，带尝试记录）以当前程序打开：任务、尝试记录与此前的种子都读得到。
+#[test]
+fn nfr_006_upgrade_from_slice_3_keeps_jobs_and_attempts() {
+    run_point("slice_3");
+}
+
+/// 切片 4 的数据目录（项目库 `prs`@1，带解析结果）以当前程序打开：解析结果与此前的种子都读得到。
+#[test]
+fn nfr_006_upgrade_from_slice_4_keeps_parse_results() {
+    run_point("slice_4");
+}
+
+#[test]
+fn nfr_006_upgrade_from_slice_5_keeps_provenance_blocks_and_an_empty_password_book() {
+    run_point("slice_5");
+}
+
+/// 切片 5 收口的数据目录（项目库 `ing`@3、`job`@2）以当前程序打开：`job` 迁移到第 3 步，此前的种子与断言都成立，成功尝试的
+/// 槽位时间为空。
+#[test]
+fn nfr_006_upgrade_from_slice_5b_keeps_batch_counts_and_adds_the_stream_counter() {
+    run_point("slice_5b");
+}
+
+/// 切片 5 修复的数据目录（项目库 `job`@3）就是当前状态：以当前程序打开不迁移、不备份，种子的断言都成立。
+#[test]
+fn nfr_006_upgrade_from_slice_5c_keeps_attempts_and_adds_the_slot_time() {
+    run_point("slice_5c");
+}

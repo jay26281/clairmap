@@ -1,0 +1,56 @@
+{
+  "$id": "urn:clairmap:schema:cli.parse-run-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`parse run` 的参数（D55 第 2 点）。",
+  "properties": {
+    "document": {
+      "default": null,
+      "description": "`resume_held` 的范围：文档 ID 或前缀，规则同 `doc show`。只在 `resume_held` 为真时有意义；单独给它是用法错误。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "limit": {
+      "default": null,
+      "description": "至多处理多少个不同的任务；缺省直到队列空。本次运行里的重试不另算。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "no_ocr": {
+      "default": false,
+      "description": "本次运行不做 OCR（ADR-0037 D77 第 2 点，切片 6 新增）：图片照常解析（尺寸、元数据、二维码），图片块记\n`ocr = skipped_disabled`，文档带 `ocr_skipped`，之后可用 `ocr_pending` 补做。",
+      "type": "boolean"
+    },
+    "ocr_pending": {
+      "default": false,
+      "description": "先把“OCR 被跳过（关闭或不可用）”的文档以新代次重新入队，再消费（ADR-0037 D77 第 2 点，切片 6 新增）。\n与 `no_ocr` 同用是用法错误。",
+      "type": "boolean"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "resume_held": {
+      "default": false,
+      "description": "先把暂缓（`held`）的任务放回队列（ADR-0036 D62 第 3 点，切片 5 新增）：给了 `document` 时只放回那一棵树（树根的容器，\n或树里任一成员的文档都行），否则放回本项目的全部。代次不变（任务没有失败，只是被搁置）。",
+      "type": "boolean"
+    },
+    "retry_failed": {
+      "default": false,
+      "description": "先把 `failed` 的任务重新入队（代次加一），再消费。",
+      "type": "boolean"
+    }
+  },
+  "title": "ParseRunParams",
+  "type": "object"
+}

@@ -1,0 +1,24 @@
+{
+  "$id": "urn:clairmap:schema:worker.probe:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`probe`：核心下发要检查的根目录清单，只发给 `selfcheck` 种类（规范第 3.8、8.5 节）。\n\n路径来自核心，不是不可信数据；经管道交付，不经命令行。",
+  "properties": {
+    "roots": {
+      "description": "根目录路径，1–256 项（暂定）；每项至多 32,767 个 UTF-16 单元（Schema 的长度按字符计，核心另按 UTF-16 单元检查）。",
+      "items": {
+        "maxLength": 32767,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 256,
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "required": [
+    "roots"
+  ],
+  "title": "Probe",
+  "type": "object"
+}

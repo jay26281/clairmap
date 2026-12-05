@@ -1,0 +1,289 @@
+{
+  "$defs": {
+    "Decision": {
+      "description": "决定内容。",
+      "oneOf": [
+        {
+          "description": "把若干实体并入同一等价类，规范 ID 取最小 ID。",
+          "properties": {
+            "entities": {
+              "description": "实体 ID。",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "merge",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "entities"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "从实体中拆出指定的提及。",
+          "properties": {
+            "entity": {
+              "description": "被拆分的实体 ID。",
+              "type": "string"
+            },
+            "kind": {
+              "const": "split",
+              "type": "string"
+            },
+            "mentions": {
+              "description": "拆出去的提及 ID。",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "entity",
+            "mentions"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "两个实体不是同一对象，之后不再自动合并或推荐。",
+          "properties": {
+            "first": {
+              "description": "第一个实体 ID。",
+              "type": "string"
+            },
+            "kind": {
+              "const": "cannot_link",
+              "type": "string"
+            },
+            "second": {
+              "description": "第二个实体 ID。",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "first",
+            "second"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "确认实体或关系。",
+          "properties": {
+            "kind": {
+              "const": "confirm",
+              "type": "string"
+            },
+            "target": {
+              "description": "实体或关系 ID。",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "驳回实体或关系。",
+          "properties": {
+            "kind": {
+              "const": "reject",
+              "type": "string"
+            },
+            "target": {
+              "description": "实体或关系 ID。",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "添加别名。",
+          "properties": {
+            "entity": {
+              "description": "实体 ID。",
+              "type": "string"
+            },
+            "kind": {
+              "const": "alias_add",
+              "type": "string"
+            },
+            "name": {
+              "description": "别名。",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "entity",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "删除别名。",
+          "properties": {
+            "entity": {
+              "description": "实体 ID。",
+              "type": "string"
+            },
+            "kind": {
+              "const": "alias_remove",
+              "type": "string"
+            },
+            "name": {
+              "description": "别名。",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "entity",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "设置单值属性。",
+          "properties": {
+            "entity": {
+              "description": "实体 ID。",
+              "type": "string"
+            },
+            "kind": {
+              "const": "attribute_set",
+              "type": "string"
+            },
+            "name": {
+              "description": "属性名。",
+              "type": "string"
+            },
+            "value": {
+              "description": "属性值。",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "entity",
+            "name",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Hlc": {
+      "description": "混合逻辑时钟（HLC）时间戳，用于跨端排序（见 docs/specs/sync.md 第 3 节）。",
+      "properties": {
+        "counter": {
+          "description": "同一毫秒内的逻辑计数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wall_ms": {
+          "description": "Unix 毫秒时间。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "wall_ms",
+        "counter"
+      ],
+      "type": "object"
+    },
+    "Source": {
+      "description": "来源。人工来源的置信度最高，人工决定优先于自动决定。",
+      "oneOf": [
+        {
+          "const": "rule",
+          "description": "规则。",
+          "type": "string"
+        },
+        {
+          "const": "plugin",
+          "description": "插件。",
+          "type": "string"
+        },
+        {
+          "const": "model",
+          "description": "模型。",
+          "type": "string"
+        },
+        {
+          "const": "human",
+          "description": "人工。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:ontology.decision-op:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "决定：写入操作日志的一条记录（见 docs/specs/sync.md 第 4 节）。",
+  "properties": {
+    "client_id": {
+      "description": "做出决定的客户端 ID。",
+      "type": "string"
+    },
+    "decision": {
+      "$ref": "#/$defs/Decision",
+      "description": "决定内容。"
+    },
+    "hlc": {
+      "$ref": "#/$defs/Hlc",
+      "description": "HLC 时间戳。"
+    },
+    "id": {
+      "description": "操作 ID（UUIDv7）。",
+      "type": "string"
+    },
+    "note": {
+      "description": "备注。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "seq": {
+      "description": "该客户端的操作序号，从 1 开始连续递增。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "signature": {
+      "description": "设备 Ed25519 签名（base64）；签名输入为去掉本字段后的 JCS 规范化结果。",
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/$defs/Source",
+      "description": "来源：人工或自动（规则、插件、模型）。"
+    }
+  },
+  "required": [
+    "id",
+    "client_id",
+    "seq",
+    "hlc",
+    "decision",
+    "source",
+    "signature"
+  ],
+  "title": "DecisionOp",
+  "type": "object"
+}

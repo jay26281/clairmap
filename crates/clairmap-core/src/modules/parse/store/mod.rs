@@ -1,0 +1,757 @@
+//! 解析模块的存储：`prs_` 表的 SQL。本模块私有（ARC-005），只放 SQL：不开事务、不提交、不做业务判断。
+//!
+//! 写入只在调用方已开启的写事务里进行（`Tx`，带审计的写入口或长操作 `parse` 的写事务）；读取用 `Query`，事务里的读取用
+//! `Tx::query_view()`。三张表都是 L 类，没有五列元数据，也没有墓碑：换代是整代删除（D54 第 5 点），不置 `deleted`。
+//!
+//! 本模块不引用 `ing_` 与 `job_` 的表（ARC-005；xtask R2）：文档的输入与出处在 `modules::ingest`，任务与尝试记录在
+//! `infra::jobs`，需要它们的函数都由 `mod.rs` 里的公开函数组合。表与列的含义见 `migrations/0001_prs.sql`。
+//!
+//! 数值在库里是 `INTEGER`（有符号 64 位），在接口上是 `u64`：[`to_i64`] 与 [`to_u64`] 做饱和转换。
+//! 口令本 `prs_password` 的 SQL 在 `passwords`（切片 5；口令只在那里进出，别的文件不读 `secret` 列）。
+
+mod passwords;
+#[cfg(test)]
+mod tests;
+
+#[allow(unused_imports)]
+pub(super) use self::passwords::{
+    CAPACITY, PasswordRow, SECRET_MAX_BYTES, count_passwords, delete_all_passwords,
+    delete_password, find_password, find_password_by_secret, find_passwords_by_prefix,
+    insert_password, list_passwords, mark_password_success, touch_password,
+};
+
+use std::sync::LazyLock;
+
+use clairmap_contracts::ir::{
+    BlockKind, ExternalRefKind, HiddenReason, Locator, QualityFlag, TextOrigin,
+};
+
+use crate::infra::db::{Param, Query, Row, SqlError, Tx};
+
+/// 列里的文本不合契约（库被改过或程序有缺陷）：按“列类型不符”报错，只带列号，不带行内容。
+fn corrupt(index: usize) -> SqlError {
+    SqlError::row_shape(index)
+}
+
+/// 枚举的序列化文本（不带引号，如 `native`、`row`、`paragraph`）：`serde_json::to_value` 得到的字符串。
+pub(crate) fn enum_text<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// 枚举的序列化文本转回枚举。既认不带引号的文本（`native`），也认 JSON 字符串（`"native"`，第一版写入的形态）。
+pub(crate) fn enum_from_text<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
+    if let Ok(value) = serde_json::from_str::<T>(text) {
+        return Some(value);
+    }
+    serde_json::from_value::<T>(serde_json::Value::String(text.to_string())).ok()
+}
+
+/// `u64` 存进 `INTEGER` 列（超出有符号 64 位时饱和）。
+pub(crate) fn to_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// 从 `INTEGER` 列读出 `u64`（负数视为 0：库里的计数不会是负的，由 CHECK 保证）。
+pub(crate) fn to_u64(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
+}
+
+/// 从 `INTEGER` 列读出 `u32`（代次、序号；越界按边界值）。
+pub(crate) fn to_u32(value: i64) -> u32 {
+    u32::try_from(value.max(0)).unwrap_or(u32::MAX)
+}
+
+// ---------------------------------------------------------------------------------------------
+// 行类型
+// ---------------------------------------------------------------------------------------------
+
+/// 一代结果的新头（[`insert_result`] 的输入）。身份字段（文档 ID、代次、任务 ID、解析器、声明扩展名）来自核心的记录与登记，
+/// 识别结果来自 worker（已经过校验：`detected` 至多 64 个字符、不含 NUL）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NewResult<'a> {
+    pub(crate) document_id: &'a str,
+    pub(crate) generation: u32,
+    /// `current` 或 `unsupported`（新写入的一代不会是 `superseded`；常量见 [`crate::modules::parse::RESULT_CURRENT`] 等）。
+    pub(crate) state: &'a str,
+    pub(crate) task_id: &'a str,
+    pub(crate) parser_id: Option<&'a str>,
+    pub(crate) parser_version: Option<&'a str>,
+    pub(crate) detected: Option<&'a str>,
+    /// `TextEncoding` 的序列化文本（`utf-8` 等）。
+    pub(crate) encoding: Option<&'a str>,
+    pub(crate) declared_extension: Option<&'a str>,
+    pub(crate) extension_mismatch: bool,
+    /// 质量标记的 JSON 数组文本（`serde_json::to_string(&[QualityFlag])`）。
+    pub(crate) quality: Option<&'a str>,
+    pub(crate) blocks: u64,
+    pub(crate) omitted_blocks: u64,
+    pub(crate) omitted_bytes: u64,
+    pub(crate) external_refs: u64,
+}
+
+/// 一个待落库的块（[`insert_block`] 的输入）。`seq` 是到达序号，`parent_seq` 是父块的到达序号（一定更小或为空）。
+#[derive(Clone, PartialEq)]
+pub(crate) struct NewBlock<'a> {
+    pub(crate) document_id: &'a str,
+    pub(crate) generation: u32,
+    pub(crate) seq: u32,
+    pub(crate) block_id: &'a str,
+    pub(crate) parent_seq: Option<u32>,
+    pub(crate) kind: &'a BlockKind,
+    pub(crate) text: &'a str,
+    pub(crate) locator: &'a Locator,
+    pub(crate) hidden: Option<HiddenReason>,
+    pub(crate) origin: TextOrigin,
+    pub(crate) confidence: Option<f32>,
+}
+
+/// 一代里某一种块类型的块数（`doc show` 的“条目数”：容器文档的 `member` 块数，D61 第 7 点）。
+pub(crate) fn count_kind(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+    kind: &str,
+) -> Result<u64, SqlError> {
+    view.query_i64(
+        "SELECT count(*) FROM prs_block WHERE document_id = ?1 AND generation = ?2 AND kind = ?3",
+        &[
+            Param::from(document_id),
+            Param::from(i64::from(generation)),
+            Param::from(kind),
+        ],
+    )
+    .map(to_u64)
+}
+
+/// 一个待落库的外部引用。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NewExternalRef<'a> {
+    pub(crate) document_id: &'a str,
+    pub(crate) generation: u32,
+    pub(crate) seq: u32,
+    pub(crate) kind: ExternalRefKind,
+    pub(crate) target: &'a str,
+    pub(crate) block_seq: Option<u32>,
+}
+
+/// 读回的一代结果摘要（`prs_result` 一行）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResultRow {
+    pub(crate) document_id: String,
+    pub(crate) generation: u32,
+    pub(crate) state: String,
+    pub(crate) task_id: String,
+    pub(crate) parser_id: Option<String>,
+    pub(crate) parser_version: Option<String>,
+    pub(crate) detected: Option<String>,
+    pub(crate) encoding: Option<String>,
+    pub(crate) declared_extension: Option<String>,
+    pub(crate) extension_mismatch: bool,
+    /// 质量标记的 JSON 数组文本。
+    pub(crate) quality: Option<String>,
+    pub(crate) blocks: u64,
+    pub(crate) omitted_blocks: u64,
+    pub(crate) omitted_bytes: u64,
+    pub(crate) external_refs: u64,
+    pub(crate) created_hlc: i64,
+}
+
+/// 读回的一块（`prs_block` 一行）。`kind` 已由 `kind` 与 `attrs` 两列重组为 [`BlockKind`]。
+#[derive(Clone, PartialEq)]
+pub(crate) struct BlockRow {
+    pub(crate) seq: u32,
+    pub(crate) block_id: String,
+    pub(crate) parent_seq: Option<u32>,
+    pub(crate) kind: BlockKind,
+    pub(crate) text: String,
+    pub(crate) locator: Locator,
+    pub(crate) hidden: Option<HiddenReason>,
+    pub(crate) origin: TextOrigin,
+    pub(crate) confidence: Option<f32>,
+}
+
+/// 读回的一个外部引用。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code, reason = "测试读回核对外部引用的列"))]
+pub(crate) struct ExternalRefRow {
+    pub(crate) seq: u32,
+    pub(crate) kind: ExternalRefKind,
+    pub(crate) target: String,
+    pub(crate) block_seq: Option<u32>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// 写入
+// ---------------------------------------------------------------------------------------------
+
+/// 写一代的结果摘要行（[`NewResult`]）。主键 `(document_id, generation)` 已存在时违反约束（调用方保证同一代只写一次）。
+pub(crate) fn insert_result(tx: &mut Tx<'_>, result: &NewResult<'_>) -> Result<(), SqlError> {
+    let mut params: Vec<Param<'_>> = Vec::with_capacity(16);
+    params.push(Param::from(result.document_id));
+    params.push(Param::from(i64::from(result.generation)));
+    params.push(Param::from(result.state));
+    params.push(Param::from(result.task_id));
+    params.push(Param::from(result.parser_id));
+    params.push(Param::from(result.parser_version));
+    params.push(Param::from(result.detected));
+    params.push(Param::from(result.encoding));
+    params.push(Param::from(result.declared_extension));
+    params.push(Param::from(result.extension_mismatch));
+    params.push(Param::from(result.quality));
+    params.push(Param::from(to_i64(result.blocks)));
+    params.push(Param::from(to_i64(result.omitted_blocks)));
+    params.push(Param::from(to_i64(result.omitted_bytes)));
+    params.push(Param::from(to_i64(result.external_refs)));
+    params.push(Param::from(tx.hlc_packed()));
+    let client_id = tx.client_id().to_string();
+    params.push(Param::from(client_id.as_str()));
+    tx.execute(
+        "INSERT INTO prs_result (document_id, generation, state, task_id, parser_id, parser_version, \
+             detected, encoding, declared_extension, extension_mismatch, quality, blocks, omitted_blocks, \
+             omitted_bytes, external_refs, created_hlc, created_by) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+        &params,
+    )?;
+    Ok(())
+}
+
+/// 把一代的结果改成 `superseded`（新一代已成功提交，同一事务里随后 [`delete_generation`] 删它的块）。
+/// 返回改到的行数：不是 1 说明没有这一代（新一代是第一代，或旧一代本来就不存在）。
+pub(crate) fn mark_superseded(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+    generation: u32,
+) -> Result<usize, SqlError> {
+    tx.execute(
+        "UPDATE prs_result SET state = 'superseded' \
+         WHERE document_id = ?1 AND generation = ?2 AND state = 'current'",
+        &[Param::from(document_id), Param::from(i64::from(generation))],
+    )
+}
+
+/// 删掉一代的块与外部引用（块、引用随 `prs_result` 的外键级联，所以删结果行即删全部；这里显式删三代的东西，
+/// 不依赖级联，也便于 `unsupported` 行没有块时照常调用）。返回删掉的结果行数（0 或 1）。
+///
+/// D54 第 5 点：新一代成功之后上一代的块删掉、只留摘要行——所以**不**对上一代调用这个函数，只对“失败的尝试留下的残片”
+/// 与“被新一代取代的 `unsupported` 行”调用（`unsupported` 行在新一代写入时按 D51 第 6 点的语义删除：它没有块）。
+pub(crate) fn delete_generation(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+    generation: u32,
+) -> Result<usize, SqlError> {
+    tx.execute(
+        "DELETE FROM prs_external_ref WHERE document_id = ?1 AND generation = ?2",
+        &[Param::from(document_id), Param::from(i64::from(generation))],
+    )?;
+    tx.execute(
+        "DELETE FROM prs_block WHERE document_id = ?1 AND generation = ?2",
+        &[Param::from(document_id), Param::from(i64::from(generation))],
+    )?;
+    tx.execute(
+        "DELETE FROM prs_result WHERE document_id = ?1 AND generation = ?2",
+        &[Param::from(document_id), Param::from(i64::from(generation))],
+    )
+}
+
+/// 只删一代的块与外部引用，保留结果行（把一代从“有块”变成“没有块”，不改状态）。D54 第 5 点：新一代成功后对上一代调用它，
+/// 摘要行留着（`superseded`），块与外部引用删掉。
+pub(crate) fn delete_blocks(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+    generation: u32,
+) -> Result<(), SqlError> {
+    tx.execute(
+        "DELETE FROM prs_external_ref WHERE document_id = ?1 AND generation = ?2",
+        &[Param::from(document_id), Param::from(i64::from(generation))],
+    )?;
+    tx.execute(
+        "DELETE FROM prs_block WHERE document_id = ?1 AND generation = ?2",
+        &[Param::from(document_id), Param::from(i64::from(generation))],
+    )?;
+    Ok(())
+}
+
+/// `prs_block` 一行的列数（[`BLOCK_INSERT`] 的占位符个数）。
+const BLOCK_COLUMN_COUNT: usize = 21;
+
+/// INSERT 的前半段（列清单到 `VALUES`）：单行与多行两种完整语句都由它接上。
+const BLOCK_INSERT: &str = "INSERT INTO prs_block (document_id, generation, seq, block_id, parent_seq, kind, attrs, text, \
+     page, sheet, cell, slide, line_start, line_end, member, bbox, source_span, hidden, origin, confidence, record) VALUES ";
+
+/// 单行 INSERT 的完整语句（语句缓存里的一种文本）。
+static SINGLE_ROW_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "{BLOCK_INSERT}(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"
+    )
+});
+
+/// 多行 INSERT 的完整语句：固定 [`BLOCK_BATCH_ROWS`] 行。SQL 文本固定，连接的语句缓存里只占一项
+/// （单行的与多行的各一种文本；批次大小随行数变化的话会挤出缓存里别的语句，每批都要重新编译）。
+static MULTI_ROW_SQL: LazyLock<String> = LazyLock::new(|| {
+    let values = (0..BLOCK_BATCH_ROWS)
+        .map(|row| {
+            let first = row * BLOCK_COLUMN_COUNT + 1;
+            let last = (row + 1) * BLOCK_COLUMN_COUNT;
+            let placeholders: Vec<String> =
+                (first..=last).map(|index| format!("?{index}")).collect();
+            format!("({})", placeholders.join(", "))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{BLOCK_INSERT}{values}")
+});
+
+/// 一批至多这么多块：64 × 21 = 1344 个参数，远在 SQLite 的参数上限之下；也是语句缓存里唯一的多行文本。
+pub(crate) const BLOCK_BATCH_ROWS: usize = 64;
+/// 一批的块文本合计至多这么多字节：块文本至多 1 MiB，按字节数而不是只按块数设上限，内存才有界。
+pub(crate) const BLOCK_BATCH_TEXT: usize = 1024 * 1024;
+
+/// 一列的值（自有所有权）：多行 INSERT 的参数在语句执行期间都要活着，所以先把一行的值算成自有的，再借给 `Param`。
+enum OwnedParam {
+    Absent,
+    Int(i64),
+    Text(String),
+}
+
+impl OwnedParam {
+    fn as_param(&self) -> Param<'_> {
+        match self {
+            Self::Absent => Param::Absent,
+            Self::Int(value) => Param::Int(*value),
+            Self::Text(text) => Param::Text(text),
+        }
+    }
+
+    fn opt_int(value: Option<i64>) -> Self {
+        value.map_or(Self::Absent, Self::Int)
+    }
+
+    fn opt_text(value: Option<String>) -> Self {
+        value.map_or(Self::Absent, Self::Text)
+    }
+}
+
+/// 一块的 21 列（[`BLOCK_INSERT`] 的顺序）：`kind` 与 `attrs` 由 [`kind_columns`] 拆成两列；`locator` 的各字段拆成列
+/// （`bbox`、`source_span` 存 JSON 文本；`record` 是切片 5 加的列）；置信度以百万为单位的整数存（`Param` 没有浮点变体；
+/// 0–1 的 f32 乘 1e6 后取整，读回时再除）。
+fn block_params(block: &NewBlock<'_>) -> [OwnedParam; BLOCK_COLUMN_COUNT] {
+    let (kind, attrs) = kind_columns(block.kind);
+    let hidden = block.hidden.map(|hidden| enum_text(&hidden));
+    let origin = enum_text(&block.origin);
+    let confidence = block
+        .confidence
+        .map(|value| (value.clamp(0.0, 1.0) * 1_000_000.0).round() as i64);
+    let locator = block.locator;
+    let bbox = locator
+        .bbox
+        .map(|bbox| serde_json::to_string(&bbox).unwrap_or_default());
+    let span = locator
+        .source_span
+        .map(|span| serde_json::to_string(&span).unwrap_or_default());
+    [
+        OwnedParam::Text(block.document_id.to_string()),
+        OwnedParam::Int(i64::from(block.generation)),
+        OwnedParam::Int(i64::from(block.seq)),
+        OwnedParam::Text(block.block_id.to_string()),
+        OwnedParam::opt_int(block.parent_seq.map(i64::from)),
+        OwnedParam::Text(kind),
+        OwnedParam::opt_text(attrs),
+        OwnedParam::Text(block.text.to_string()),
+        OwnedParam::opt_int(locator.page.map(i64::from)),
+        OwnedParam::opt_text(locator.sheet.clone()),
+        OwnedParam::opt_text(locator.cell.clone()),
+        OwnedParam::opt_int(locator.slide.map(i64::from)),
+        OwnedParam::opt_int(locator.line_start.map(i64::from)),
+        OwnedParam::opt_int(locator.line_end.map(i64::from)),
+        OwnedParam::opt_text(locator.member.clone()),
+        OwnedParam::opt_text(bbox),
+        OwnedParam::opt_text(span),
+        OwnedParam::opt_text(hidden),
+        OwnedParam::Text(origin),
+        OwnedParam::opt_int(confidence),
+        OwnedParam::opt_int(locator.record.map(to_i64)),
+    ]
+}
+
+/// 一代块的分批写入（D54 第 4 点：几百万块的文档不整份进内存）：逐块 [`BlockBatch::add`]，攒满一批（至多
+/// [`BLOCK_BATCH_ROWS`] 块且文本合计至多 [`BLOCK_BATCH_TEXT`] 字节）就一条多行 INSERT 写出去；最后不足一批的（或因为文本
+/// 太大提前满的）逐行用单行语句写。内存只有一批。
+#[derive(Default)]
+pub(crate) struct BlockBatch {
+    rows: Vec<[OwnedParam; BLOCK_COLUMN_COUNT]>,
+    text_bytes: usize,
+}
+
+impl BlockBatch {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// 当前的块数（测试用）。
+    #[cfg_attr(not(test), allow(dead_code, reason = "测试核对分批的大小"))]
+    pub(crate) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// 加一块；这一批已满（块数或字节数到上限）就先把它写出去。
+    pub(crate) fn add(&mut self, tx: &mut Tx<'_>, block: &NewBlock<'_>) -> Result<(), SqlError> {
+        let text = block.text.len();
+        if !self.rows.is_empty()
+            && (self.rows.len() >= BLOCK_BATCH_ROWS || self.text_bytes + text > BLOCK_BATCH_TEXT)
+        {
+            self.flush(tx)?;
+        }
+        self.text_bytes += text;
+        self.rows.push(block_params(block));
+        Ok(())
+    }
+
+    /// 把攒着的块写出去：整批是一条多行 INSERT，不足一批（或因字节数提前满）的逐行写。
+    pub(crate) fn flush(&mut self, tx: &mut Tx<'_>) -> Result<(), SqlError> {
+        if self.rows.len() == BLOCK_BATCH_ROWS {
+            let params: Vec<Param<'_>> = self
+                .rows
+                .iter()
+                .flatten()
+                .map(OwnedParam::as_param)
+                .collect();
+            tx.execute(&MULTI_ROW_SQL, &params)?;
+        } else {
+            for row in &self.rows {
+                let params: Vec<Param<'_>> = row.iter().map(OwnedParam::as_param).collect();
+                tx.execute(&SINGLE_ROW_SQL, &params)?;
+            }
+        }
+        self.rows.clear();
+        self.text_bytes = 0;
+        Ok(())
+    }
+}
+
+/// 写一个外部引用。
+pub(crate) fn insert_external_ref(
+    tx: &mut Tx<'_>,
+    reference: &NewExternalRef<'_>,
+) -> Result<(), SqlError> {
+    let kind = enum_text(&reference.kind);
+    tx.execute(
+        "INSERT INTO prs_external_ref (document_id, generation, seq, kind, target, block_seq) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        &[
+            Param::from(reference.document_id),
+            Param::from(i64::from(reference.generation)),
+            Param::from(i64::from(reference.seq)),
+            Param::from(kind.as_str()),
+            Param::from(reference.target),
+            Param::from(reference.block_seq.map(i64::from)),
+        ],
+    )?;
+    Ok(())
+}
+
+/// 把 `BlockKind` 拆成 `kind`（`type` 标签的序列化文本）与 `attrs`（去掉 `type` 后的 JSON 对象；没有属性为 `None`）。
+///
+/// `BlockKind` 是内部标签枚举（`tag = "type"`），序列化后形如 `{"type":"key_value","key":"…"}`；这里按它的字段拆开，
+/// 读回时由 [`kind_from_columns`] 重组。两个函数互逆（单元测试断言全部变体）。
+pub(crate) fn kind_columns(kind: &BlockKind) -> (String, Option<String>) {
+    let mut value = serde_json::to_value(kind).expect("BlockKind 可序列化");
+    let Some(object) = value.as_object_mut() else {
+        return (String::new(), None);
+    };
+    let tag = object
+        .remove("type")
+        .and_then(|tag| tag.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let attrs = if object.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(object).expect("JSON 对象可序列化"))
+    };
+    (tag, attrs)
+}
+
+/// [`kind_columns`] 的逆：`kind` 是 `type` 标签，`attrs` 是其余属性的 JSON 对象文本（或空）。
+/// 不合契约（未知变体、缺字段、未知字段）返回 `None`，调用方按完整性问题处理。
+pub(crate) fn kind_from_columns(kind: &str, attrs: Option<&str>) -> Option<BlockKind> {
+    let mut object = serde_json::Map::new();
+    object.insert("type".into(), serde_json::Value::String(kind.to_string()));
+    if let Some(attrs) = attrs
+        && !attrs.is_empty()
+    {
+        let parsed: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(attrs).ok()?;
+        for (key, value) in parsed {
+            object.insert(key, value);
+        }
+    }
+    serde_json::from_value(serde_json::Value::Object(object)).ok()
+}
+
+// ---------------------------------------------------------------------------------------------
+// 读取
+// ---------------------------------------------------------------------------------------------
+
+const RESULT_COLUMNS: &str = "document_id, generation, state, task_id, parser_id, parser_version, \
+     detected, encoding, declared_extension, extension_mismatch, quality, blocks, omitted_blocks, \
+     omitted_bytes, external_refs, created_hlc";
+
+fn result_row(row: &Row<'_>) -> Result<ResultRow, SqlError> {
+    let generation = to_u32(row.get_i64(1)?);
+    Ok(ResultRow {
+        document_id: row.get_text(0)?,
+        generation,
+        state: row.get_text(2)?,
+        task_id: row.get_text(3)?,
+        parser_id: row.get_opt_text(4)?,
+        parser_version: row.get_opt_text(5)?,
+        detected: row.get_opt_text(6)?,
+        encoding: row.get_opt_text(7)?,
+        declared_extension: row.get_opt_text(8)?,
+        extension_mismatch: row.get_i64(9)? != 0,
+        quality: row.get_opt_text(10)?,
+        blocks: to_u64(row.get_i64(11)?),
+        omitted_blocks: to_u64(row.get_i64(12)?),
+        omitted_bytes: to_u64(row.get_i64(13)?),
+        external_refs: to_u64(row.get_i64(14)?),
+        created_hlc: row.get_i64(15)?,
+    })
+}
+
+/// 文档的某一代结果；没有为 `None`。
+pub(crate) fn find_result(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+) -> Result<Option<ResultRow>, SqlError> {
+    view.query_opt(
+        &format!(
+            "SELECT {RESULT_COLUMNS} FROM prs_result WHERE document_id = ?1 AND generation = ?2"
+        ),
+        &[Param::from(document_id), Param::from(i64::from(generation))],
+        result_row,
+    )
+}
+
+/// 文档最新的一代结果：`state` 为 `current` 或 `unsupported` 的最大代次；都没有时取最大代次（只剩 `superseded` 的情形）。
+/// 一个结果也没有为 `None`。
+pub(crate) fn latest_result(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<Option<ResultRow>, SqlError> {
+    let live = view.query_opt(
+        &format!(
+            "SELECT {RESULT_COLUMNS} FROM prs_result \
+             WHERE document_id = ?1 AND state IN ('current', 'unsupported') \
+             ORDER BY generation DESC LIMIT 1"
+        ),
+        &[Param::from(document_id)],
+        result_row,
+    )?;
+    if live.is_some() {
+        return Ok(live);
+    }
+    view.query_opt(
+        &format!(
+            "SELECT {RESULT_COLUMNS} FROM prs_result WHERE document_id = ?1 ORDER BY generation DESC LIMIT 1"
+        ),
+        &[Param::from(document_id)],
+        result_row,
+    )
+}
+
+/// 文档的全部代次，按代次升序（测试读回核对代次与取代）。
+#[cfg_attr(not(test), allow(dead_code, reason = "测试读回核对代次与取代"))]
+pub(crate) fn list_results(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<Vec<ResultRow>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {RESULT_COLUMNS} FROM prs_result WHERE document_id = ?1 ORDER BY generation"
+        ),
+        &[Param::from(document_id)],
+        result_row,
+    )
+}
+
+/// 一代里 `state` 为 `current` 的结果对应的文档 ID 列表（`unsupported` 的自动重排要找“识别出的族已有种类”的文档，
+/// 这里按族名筛）：`detected` 等于 `family` 且 `state = 'unsupported'` 的行，按文档 ID 排序，至多 `limit` 个。
+pub(crate) fn unsupported_with_family(
+    view: &Query<'_>,
+    family: &str,
+    limit: u64,
+) -> Result<Vec<(String, u32, String)>, SqlError> {
+    view.query_all(
+        "SELECT document_id, generation, task_id FROM prs_result \
+         WHERE state = 'unsupported' AND detected = ?1 ORDER BY document_id LIMIT ?2",
+        &[Param::from(family), Param::from(to_i64(limit))],
+        |row| Ok((row.get_text(0)?, to_u32(row.get_i64(1)?), row.get_text(2)?)),
+    )
+}
+
+/// 生效结果（`state = current`）里质量标记含 `ocr_skipped` 的文档（`parse run --ocr-pending`，ADR-0037 D77 第 2 点）：
+/// 按文档 ID 排序，每行是（文档 ID，代次）。质量标记列是有序的 JSON 字符串数组，按带引号的标记名匹配。
+pub(crate) fn ocr_skipped_current(
+    view: &Query<'_>,
+    limit: u64,
+) -> Result<Vec<(String, u32)>, SqlError> {
+    view.query_all(
+        "SELECT document_id, generation FROM prs_result \
+         WHERE state = 'current' AND quality LIKE '%\"ocr_skipped\"%' ORDER BY document_id LIMIT ?1",
+        &[Param::from(to_i64(limit))],
+        |row| Ok((row.get_text(0)?, to_u32(row.get_i64(1)?))),
+    )
+}
+
+/// 多个文档各自的最新一代结果：按文档 ID 排序；每行是（文档 ID，state，task_id）。测试读回核对代次用；`doc list` 的状态列
+/// 由 `document_parse_states` 按最新一代的任务算（任务才是权威，失败的代次没有结果行）。
+#[cfg_attr(not(test), allow(dead_code, reason = "测试读回核对最新一代"))]
+pub(crate) fn latest_states(
+    view: &Query<'_>,
+    document_ids: &[String],
+) -> Result<Vec<(String, String, String)>, SqlError> {
+    if document_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    // 每批至多 500 个参数，免得一条语句的参数个数越过 SQLite 的上限
+    for chunk in document_ids.chunks(500) {
+        let placeholders: Vec<String> = (0..chunk.len()).map(|i| format!("?{}", i + 1)).collect();
+        let params: Vec<Param<'_>> = chunk.iter().map(Param::from).collect();
+        view.for_each(
+            &format!(
+                "SELECT r.document_id, r.state, r.task_id FROM prs_result r \
+                 JOIN (SELECT document_id, MAX(generation) AS g FROM prs_result \
+                       WHERE document_id IN ({}) GROUP BY document_id) m \
+                   ON m.document_id = r.document_id AND m.g = r.generation \
+                 ORDER BY r.document_id",
+                placeholders.join(", ")
+            ),
+            &params,
+            |row| {
+                out.push((row.get_text(0)?, row.get_text(1)?, row.get_text(2)?));
+                Ok(true)
+            },
+        )?;
+    }
+    Ok(out)
+}
+
+const BLOCK_COLUMNS: &str = "seq, block_id, parent_seq, kind, attrs, text, \
+     page, sheet, cell, slide, line_start, line_end, member, bbox, source_span, hidden, origin, confidence, record";
+
+fn block_row(row: &Row<'_>) -> Result<BlockRow, SqlError> {
+    let kind_text = row.get_text(3)?;
+    let attrs = row.get_opt_text(4)?;
+    // 列里的文本不合契约（库被改过或程序有缺陷）：按“列类型不符”报错，只带列号，不带行内容。
+    let kind = kind_from_columns(&kind_text, attrs.as_deref()).ok_or_else(|| corrupt(3))?;
+    let bbox = row
+        .get_opt_text(13)?
+        .map(|text| serde_json::from_str(&text))
+        .transpose()
+        .map_err(|_| corrupt(13))?;
+    let source_span = row
+        .get_opt_text(14)?
+        .map(|text| serde_json::from_str(&text))
+        .transpose()
+        .map_err(|_| corrupt(14))?;
+    let hidden = row
+        .get_opt_text(15)?
+        .map(|text| enum_from_text(&text).ok_or_else(|| corrupt(15)))
+        .transpose()?;
+    let origin: TextOrigin = enum_from_text(&row.get_text(16)?).ok_or_else(|| corrupt(16))?;
+    let opt_i64 = |value: Option<i64>| value.and_then(|v| u32::try_from(v).ok());
+    Ok(BlockRow {
+        seq: to_u32(row.get_i64(0)?),
+        block_id: row.get_text(1)?,
+        parent_seq: opt_i64(row.get_opt_i64(2)?),
+        kind,
+        text: row.get_text(5)?,
+        locator: Locator {
+            page: opt_i64(row.get_opt_i64(6)?),
+            sheet: row.get_opt_text(7)?,
+            cell: row.get_opt_text(8)?,
+            slide: opt_i64(row.get_opt_i64(9)?),
+            line_start: opt_i64(row.get_opt_i64(10)?),
+            line_end: opt_i64(row.get_opt_i64(11)?),
+            member: row.get_opt_text(12)?,
+            bbox,
+            source_span,
+            record: row
+                .get_opt_i64(18)?
+                .and_then(|record| u64::try_from(record).ok()),
+        },
+        hidden,
+        origin,
+        confidence: row.get_opt_i64(17)?.map(|value| value as f32 / 1_000_000.0),
+    })
+}
+
+/// 按页读一代的块：按到达序号，`offset` 起 `limit` 块。`generation` 为 `None` 时取最新有块的一代（调用方先读摘要）。
+pub(crate) fn list_blocks(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<BlockRow>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {BLOCK_COLUMNS} FROM prs_block WHERE document_id = ?1 AND generation = ?2 \
+             ORDER BY seq LIMIT ?3 OFFSET ?4"
+        ),
+        &[
+            Param::from(document_id),
+            Param::from(i64::from(generation)),
+            Param::from(i64::from(limit)),
+            Param::from(i64::from(offset)),
+        ],
+        block_row,
+    )
+}
+
+/// 一代的块数（与 `prs_result.blocks` 应一致；分页的 `total` 用它，不信任冗余列）。
+pub(crate) fn count_blocks(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+) -> Result<u64, SqlError> {
+    view.query_i64(
+        "SELECT count(*) FROM prs_block WHERE document_id = ?1 AND generation = ?2",
+        &[Param::from(document_id), Param::from(i64::from(generation))],
+    )
+    .map(to_u64)
+}
+
+/// 一代的外部引用，按到达序号（测试读回核对）。
+#[cfg_attr(not(test), allow(dead_code, reason = "测试读回核对外部引用"))]
+pub(crate) fn list_external_refs(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+) -> Result<Vec<ExternalRefRow>, SqlError> {
+    view.query_all(
+        "SELECT seq, kind, target, block_seq FROM prs_external_ref \
+         WHERE document_id = ?1 AND generation = ?2 ORDER BY seq",
+        &[Param::from(document_id), Param::from(i64::from(generation))],
+        |row| {
+            let kind: ExternalRefKind =
+                enum_from_text(&row.get_text(1)?).ok_or_else(|| corrupt(1))?;
+            Ok(ExternalRefRow {
+                seq: to_u32(row.get_i64(0)?),
+                kind,
+                target: row.get_text(2)?,
+                block_seq: row.get_opt_i64(3)?.and_then(|v| u32::try_from(v).ok()),
+            })
+        },
+    )
+}
+
+/// 质量标记的 JSON 数组文本转回枚举列表（空文本或 `null` 为空列表）。
+pub(crate) fn quality_from_json(text: Option<&str>) -> Vec<QualityFlag> {
+    text.and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or_default()
+}

@@ -1,0 +1,238 @@
+【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+[2026-11-17T00:07:08.267] _slurm_rpc_submit_batch_job: JobId=884101 InitPrio=4748 usec=4351 user=qinaq partition=gpu-a800
+[2026-11-17T00:11:22.210] _slurm_rpc_submit_batch_job: JobId=884102 InitPrio=4098 usec=6887 user=xiewt partition=cpu-normal
+[2026-11-17T00:16:29.094] _slurm_rpc_submit_batch_job: JobId=884103 InitPrio=4530 usec=639 user=haoyh partition=gpu-a800
+[2026-11-17T00:18:50.201] _slurm_rpc_submit_batch_job: JobId=884104 InitPrio=4128 usec=851 user=haoyh partition=gpu-a800
+[2026-11-17T00:19:43.049] sched: Allocate JobId=884097 NodeList=cn67 #CPUs=16 Partition=cpu-normal
+[2026-11-17T00:23:12.911] _slurm_rpc_submit_batch_job: JobId=884106 InitPrio=4809 usec=1078 user=qinaq partition=gpu-a800
+[2026-11-17T00:27:54.856] _job_complete: JobId=884092 WEXITSTATUS 0
+[2026-11-17T00:33:55.967] sched: Allocate JobId=884102 NodeList=cn52 #CPUs=64 Partition=cpu-normal
+[2026-11-17T00:39:15.779] _slurm_rpc_submit_batch_job: JobId=884109 InitPrio=4686 usec=6648 user=haoyh partition=gpu-a800
+[2026-11-17T00:40:45.890] _job_complete: JobId=884109 WEXITSTATUS 0
+[2026-11-17T00:46:02.043] sched: Allocate JobId=884107 NodeList=gpu03 #CPUs=32 Partition=gpu-l40
+[2026-11-17T00:47:08.672] _job_complete: JobId=884097 WEXITSTATUS 0
+[2026-11-17T00:50:23.168] _slurm_rpc_submit_batch_job: JobId=884113 InitPrio=4630 usec=1020 user=xiewt partition=gpu-a800
+[2026-11-17T00:54:33.364] _slurm_rpc_submit_batch_job: JobId=884114 InitPrio=4372 usec=4586 user=qinaq partition=cpu-normal
+[2026-11-17T00:57:13.091] sched: Allocate JobId=884107 NodeList=gpu04 #CPUs=64 Partition=gpu-l40
+[2026-11-17T01:03:11.058] _slurm_rpc_submit_batch_job: JobId=884116 InitPrio=4339 usec=7755 user=haoyh partition=gpu-l40
+[2026-11-17T01:06:45.167] _slurm_rpc_submit_batch_job: JobId=884117 InitPrio=4096 usec=7602 user=zhengym partition=cpu-normal
+[2026-11-17T01:07:30.509] _slurm_rpc_submit_batch_job: JobId=884118 InitPrio=4555 usec=6190 user=qinaq partition=gpu-l40
+[2026-11-17T01:11:07.420] sched: Allocate JobId=884115 NodeList=gpu06 #CPUs=16 Partition=gpu-l40
+[2026-11-17T01:19:02.913] _slurm_rpc_submit_batch_job: JobId=884120 InitPrio=4338 usec=6306 user=xiewt partition=gpu-l40
+[2026-11-17T01:22:39.015] _job_complete: JobId=884103 WEXITSTATUS 0
+[2026-11-17T01:23:07.352] sched: Allocate JobId=884116 NodeList=gpu05 #CPUs=64 Partition=gpu-a800
+[2026-11-17T01:30:03.733] _job_complete: JobId=884111 WEXITSTATUS 0
+[2026-11-17T01:37:03.909] _slurm_rpc_submit_batch_job: JobId=884124 InitPrio=4220 usec=4405 user=zhengym partition=gpu-a800
+[2026-11-17T01:38:47.920] sched: Allocate JobId=884120 NodeList=cn76 #CPUs=32 Partition=cpu-normal
+[2026-11-17T01:46:01.796] sched: Allocate JobId=884125 NodeList=gpu02 #CPUs=64 Partition=gpu-a800
+[2026-11-17T01:51:34.040] sched: Allocate JobId=884121 NodeList=gpu02 #CPUs=32 Partition=gpu-l40
+[2026-11-17T01:52:59.280] sched: Allocate JobId=884121 NodeList=cn27 #CPUs=32 Partition=cpu-normal
+[2026-11-17T01:59:30.938] _slurm_rpc_submit_batch_job: JobId=884129 InitPrio=4844 usec=8627 user=qinaq partition=gpu-l40
+[2026-11-17T02:02:55.061] _job_complete: JobId=884107 WEXITSTATUS 1
+[2026-11-17T02:07:31.919] sched: Allocate JobId=884127 NodeList=cn74 #CPUs=32 Partition=cpu-normal
+[2026-11-17T02:14:10.416] _slurm_rpc_submit_batch_job: JobId=884132 InitPrio=4227 usec=1928 user=haoyh partition=gpu-a800
+[2026-11-17T02:16:42.333] _slurm_rpc_submit_batch_job: JobId=884133 InitPrio=4270 usec=4311 user=hanmy partition=gpu-l40
+[2026-11-17T02:22:47.935] _job_complete: JobId=884112 WEXITSTATUS 0
+[2026-11-17T02:30:27.061] _slurm_rpc_submit_batch_job: JobId=884135 InitPrio=4550 usec=461 user=labshare partition=gpu-l40
+[2026-11-17T02:33:45.403] sched: Allocate JobId=884128 NodeList=cn87 #CPUs=16 Partition=cpu-normal
+[2026-11-17T02:34:39.358] sched: Allocate JobId=884133 NodeList=gpu06 #CPUs=16 Partition=gpu-l40
+[2026-11-17T02:37:50.591] _slurm_rpc_submit_batch_job: JobId=884138 InitPrio=4220 usec=7694 user=xiewt partition=gpu-a800
+[2026-11-17T02:46:03.948] _slurm_rpc_submit_batch_job: JobId=884139 InitPrio=4732 usec=8058 user=labshare partition=gpu-a800
+[2026-11-17T02:53:46.721] _slurm_rpc_submit_batch_job: JobId=884140 InitPrio=4604 usec=4396 user=zhengym partition=gpu-l40
+[2026-11-17T03:12:44.208] error: slurmdbd: Connection refused to 10.111.60.12:6819, StorageUser=slurm StoragePass=Slurm#Acct2024
+[2026-11-17T02:57:59.019] _job_complete: JobId=884132 WEXITSTATUS 0
+[2026-11-17T03:01:08.393] sched: Allocate JobId=884136 NodeList=gpu06 #CPUs=16 Partition=gpu-a800
+[2026-11-17T03:01:28.042] sched: Allocate JobId=884140 NodeList=cn19 #CPUs=64 Partition=cpu-normal
+[2026-11-17T03:05:12.276] _job_complete: JobId=884134 WEXITSTATUS 0
+[2026-11-17T03:06:39.096] _slurm_rpc_submit_batch_job: JobId=884145 InitPrio=4328 usec=2754 user=hanmy partition=cpu-normal
+[2026-11-17T03:07:52.432] _job_complete: JobId=884141 WEXITSTATUS 0
+[2026-11-17T03:11:07.742] _job_complete: JobId=884143 WEXITSTATUS 0
+[2026-11-17T03:16:03.641] _slurm_rpc_submit_batch_job: JobId=884148 InitPrio=4736 usec=2609 user=haoyh partition=gpu-l40
+[2026-11-17T03:20:32.620] _job_complete: JobId=884148 WEXITSTATUS 0
+[2026-11-17T03:27:34.513] _slurm_rpc_submit_batch_job: JobId=884150 InitPrio=4022 usec=7367 user=xiewt partition=cpu-normal
+[2026-11-17T03:33:49.057] _job_complete: JobId=884130 WEXITSTATUS 0
+[2026-11-17T03:41:22.298] _slurm_rpc_submit_batch_job: JobId=884152 InitPrio=4426 usec=6292 user=zhengym partition=gpu-l40
+[2026-11-17T03:48:20.162] _slurm_rpc_submit_batch_job: JobId=884153 InitPrio=4437 usec=4437 user=labshare partition=gpu-l40
+[2026-11-17T03:49:43.297] _slurm_rpc_submit_batch_job: JobId=884154 InitPrio=4249 usec=3650 user=xiewt partition=gpu-l40
+[2026-11-17T03:51:46.694] sched: Allocate JobId=884151 NodeList=cn04 #CPUs=32 Partition=cpu-normal
+[2026-11-17T03:59:10.834] _slurm_rpc_submit_batch_job: JobId=884156 InitPrio=4845 usec=3020 user=zhengym partition=gpu-l40
+[2026-11-17T04:06:40.638] _slurm_rpc_submit_batch_job: JobId=884157 InitPrio=4491 usec=269 user=labshare partition=gpu-a800
+[2026-11-17T04:07:26.324] sched: Allocate JobId=884155 NodeList=gpu01 #CPUs=64 Partition=gpu-l40
+[2026-11-17T04:11:02.672] _slurm_rpc_submit_batch_job: JobId=884159 InitPrio=4055 usec=2704 user=xiewt partition=cpu-normal
+[2026-11-17T04:18:10.227] sched: Allocate JobId=884156 NodeList=cn59 #CPUs=16 Partition=cpu-normal
+[2026-11-17T04:23:39.647] sched: Allocate JobId=884160 NodeList=cn21 #CPUs=32 Partition=cpu-normal
+[2026-11-17T04:30:00.446] _slurm_rpc_submit_batch_job: JobId=884162 InitPrio=4727 usec=960 user=hanmy partition=gpu-l40
+[2026-11-17T04:35:13.458] sched: Allocate JobId=884157 NodeList=gpu03 #CPUs=16 Partition=gpu-l40
+[2026-11-17T04:41:40.804] sched: Allocate JobId=884160 NodeList=gpu05 #CPUs=64 Partition=gpu-a800
+[2026-11-17T04:46:21.333] sched: Allocate JobId=884164 NodeList=gpu04 #CPUs=64 Partition=gpu-l40
+[2026-11-17T04:48:11.719] sched: Allocate JobId=884165 NodeList=gpu03 #CPUs=16 Partition=gpu-a800
+[2026-11-17T04:55:16.635] sched: Allocate JobId=884159 NodeList=gpu01 #CPUs=32 Partition=gpu-l40
+[2026-11-17T04:56:45.070] sched: Allocate JobId=884161 NodeList=gpu04 #CPUs=32 Partition=gpu-a800
+[2026-11-17T05:04:53.896] _slurm_rpc_submit_batch_job: JobId=884169 InitPrio=4332 usec=7709 user=hanmy partition=gpu-a800
+[2026-11-17T05:10:49.360] _job_complete: JobId=884144 WEXITSTATUS 0
+[2026-11-17T05:17:31.831] _slurm_rpc_submit_batch_job: JobId=884171 InitPrio=4570 usec=4877 user=hanmy partition=gpu-a800
+[2026-11-17T05:21:29.660] _slurm_rpc_submit_batch_job: JobId=884172 InitPrio=4110 usec=7505 user=hanmy partition=gpu-a800
+[2026-11-17T05:28:14.876] _slurm_rpc_submit_batch_job: JobId=884173 InitPrio=4076 usec=798 user=xiewt partition=cpu-normal
+[2026-11-17T05:36:20.553] _slurm_rpc_submit_batch_job: JobId=884174 InitPrio=4124 usec=6735 user=haoyh partition=cpu-normal
+[2026-11-17T05:41:37.825] sched: Allocate JobId=884167 NodeList=gpu01 #CPUs=64 Partition=gpu-l40
+[2026-11-17T05:45:49.625] _slurm_rpc_submit_batch_job: JobId=884176 InitPrio=4567 usec=3392 user=qinaq partition=gpu-a800
+[2026-11-17T05:50:06.511] sched: Allocate JobId=884170 NodeList=cn109 #CPUs=64 Partition=cpu-normal
+[2026-11-17T05:52:53.969] _slurm_rpc_submit_batch_job: JobId=884178 InitPrio=4199 usec=1964 user=haoyh partition=gpu-l40
+[2026-11-17T05:53:38.287] sched: Allocate JobId=884171 NodeList=cn17 #CPUs=16 Partition=cpu-normal
+[2026-11-17T05:56:11.275] _slurm_rpc_submit_batch_job: JobId=884180 InitPrio=4702 usec=2625 user=haoyh partition=gpu-l40
+[2026-11-17T05:57:45.376] _slurm_rpc_submit_batch_job: JobId=884181 InitPrio=4166 usec=7330 user=labshare partition=cpu-normal
+[2026-11-17T06:02:05.152] sched: Allocate JobId=884175 NodeList=gpu02 #CPUs=16 Partition=gpu-a800
+[2026-11-17T06:06:37.581] sched: Allocate JobId=884181 NodeList=gpu03 #CPUs=64 Partition=gpu-l40
+[2026-11-17T06:12:36.005] _slurm_rpc_submit_batch_job: JobId=884184 InitPrio=4248 usec=8551 user=haoyh partition=gpu-a800
+[2026-11-17T06:19:25.615] _job_complete: JobId=884158 WEXITSTATUS 0
+[2026-11-17T06:20:52.211] _job_complete: JobId=884184 WEXITSTATUS 1
+[2026-11-17T06:21:19.967] _slurm_rpc_submit_batch_job: JobId=884187 InitPrio=4526 usec=2073 user=hanmy partition=cpu-normal
+[2026-11-17T06:23:29.369] _job_complete: JobId=884169 WEXITSTATUS 1
+[2026-11-17T06:29:54.620] _job_complete: JobId=884177 WEXITSTATUS 0
+[2026-11-17T06:34:57.879] _slurm_rpc_submit_batch_job: JobId=884190 InitPrio=4822 usec=4192 user=zhengym partition=gpu-a800
+[2026-11-17T06:38:46.110] _slurm_rpc_submit_batch_job: JobId=884191 InitPrio=4555 usec=6947 user=hanmy partition=cpu-normal
+[2026-11-17T06:43:00.328] sched: Allocate JobId=884190 NodeList=cn37 #CPUs=32 Partition=cpu-normal
+[2026-11-17T06:44:48.930] _slurm_rpc_submit_batch_job: JobId=884193 InitPrio=4705 usec=6288 user=labshare partition=gpu-a800
+[2026-11-17T06:49:00.865] _slurm_rpc_submit_batch_job: JobId=884194 InitPrio=4597 usec=3580 user=hanmy partition=gpu-a800
+[2026-11-17T06:57:09.550] _slurm_rpc_submit_batch_job: JobId=884195 InitPrio=4104 usec=6675 user=haoyh partition=gpu-a800
+[2026-11-17T07:04:43.719] _slurm_rpc_submit_batch_job: JobId=884196 InitPrio=4397 usec=4235 user=qinaq partition=gpu-a800
+[2026-11-17T07:05:25.347] sched: Allocate JobId=884192 NodeList=gpu04 #CPUs=16 Partition=gpu-l40
+[2026-11-17T07:11:55.623] _slurm_rpc_submit_batch_job: JobId=884198 InitPrio=4275 usec=5015 user=haoyh partition=cpu-normal
+[2026-11-17T07:14:20.183] _slurm_rpc_submit_batch_job: JobId=884199 InitPrio=4641 usec=5182 user=hanmy partition=cpu-normal
+[2026-11-17T07:18:05.500] _job_complete: JobId=884193 WEXITSTATUS 0
+[2026-11-17T07:26:07.680] _slurm_rpc_submit_batch_job: JobId=884201 InitPrio=4046 usec=2226 user=haoyh partition=cpu-normal
+[2026-11-17T07:30:18.732] sched: Allocate JobId=884200 NodeList=gpu04 #CPUs=16 Partition=gpu-l40
+[2026-11-17T07:32:13.298] sched: Allocate JobId=884200 NodeList=cn44 #CPUs=16 Partition=cpu-normal
+[2026-11-17T07:33:55.647] _slurm_rpc_submit_batch_job: JobId=884204 InitPrio=4018 usec=4162 user=qinaq partition=gpu-l40
+[2026-11-17T07:38:27.783] sched: Allocate JobId=884204 NodeList=gpu05 #CPUs=32 Partition=gpu-l40
+[2026-11-17T07:41:30.108] _job_complete: JobId=884182 WEXITSTATUS 0
+[2026-11-17T07:42:00.892] _slurm_rpc_submit_batch_job: JobId=884207 InitPrio=4578 usec=605 user=zhengym partition=gpu-a800
+[2026-11-17T07:49:18.294] _slurm_rpc_submit_batch_job: JobId=884208 InitPrio=4475 usec=6475 user=haoyh partition=gpu-a800
+[2026-11-17T07:57:00.876] sched: Allocate JobId=884204 NodeList=gpu06 #CPUs=16 Partition=gpu-l40
+[2026-11-17T08:02:38.255] _slurm_rpc_submit_batch_job: JobId=884210 InitPrio=4767 usec=3017 user=labshare partition=cpu-normal
+[2026-11-17T08:05:48.021] _slurm_rpc_submit_batch_job: JobId=884211 InitPrio=4660 usec=5674 user=qinaq partition=gpu-l40
+[2026-11-17T08:11:01.995] sched: Allocate JobId=884211 NodeList=cn06 #CPUs=16 Partition=cpu-normal
+[2026-11-17T08:18:26.888] _slurm_rpc_submit_batch_job: JobId=884213 InitPrio=4320 usec=5949 user=labshare partition=gpu-l40
+[2026-11-17T08:22:09.441] _slurm_rpc_submit_batch_job: JobId=884214 InitPrio=4654 usec=5605 user=labshare partition=gpu-a800
+[2026-11-17T08:25:01.844] _slurm_rpc_submit_batch_job: JobId=884215 InitPrio=4443 usec=4456 user=haoyh partition=gpu-l40
+[2026-11-17T08:31:04.942] _slurm_rpc_submit_batch_job: JobId=884216 InitPrio=4068 usec=6631 user=zhengym partition=gpu-a800
+[2026-11-17T08:33:27.567] _slurm_rpc_submit_batch_job: JobId=884217 InitPrio=4436 usec=8745 user=labshare partition=gpu-l40
+[2026-11-17T08:39:14.334] sched: Allocate JobId=884211 NodeList=cn66 #CPUs=32 Partition=cpu-normal
+[2026-11-17T08:41:10.188] _slurm_rpc_submit_batch_job: JobId=884219 InitPrio=4422 usec=3396 user=haoyh partition=gpu-a800
+[2026-11-17T08:47:15.859] _job_complete: JobId=884208 WEXITSTATUS 1
+[2026-11-17T08:48:37.137] _slurm_rpc_submit_batch_job: JobId=884221 InitPrio=4561 usec=7578 user=labshare partition=gpu-a800
+[2026-11-17T08:54:44.639] _slurm_rpc_submit_batch_job: JobId=884222 InitPrio=4394 usec=7788 user=qinaq partition=gpu-a800
+[2026-11-17T08:58:31.115] _slurm_rpc_submit_batch_job: JobId=884223 InitPrio=4536 usec=1351 user=labshare partition=gpu-l40
+[2026-11-17T09:04:54.904] _slurm_rpc_submit_batch_job: JobId=884224 InitPrio=4050 usec=5479 user=hanmy partition=gpu-l40
+[2026-11-17T09:09:26.743] _job_complete: JobId=884196 WEXITSTATUS 0
+[2026-11-17T09:10:39.616] _slurm_rpc_submit_batch_job: JobId=884226 InitPrio=4576 usec=4386 user=labshare partition=cpu-normal
+[2026-11-17T09:13:05.920] sched: Allocate JobId=884220 NodeList=gpu06 #CPUs=16 Partition=gpu-a800
+[2026-11-17T09:17:53.873] _slurm_rpc_submit_batch_job: JobId=884228 InitPrio=4588 usec=8746 user=zhengym partition=cpu-normal
+[2026-11-17T09:25:07.554] sched: Allocate JobId=884225 NodeList=gpu03 #CPUs=32 Partition=gpu-l40
+[2026-11-17T09:30:59.124] sched: Allocate JobId=884228 NodeList=gpu06 #CPUs=32 Partition=gpu-a800
+[2026-11-17T09:35:10.078] _slurm_rpc_submit_batch_job: JobId=884231 InitPrio=4205 usec=6120 user=labshare partition=gpu-l40
+[2026-11-17T09:40:44.700] _slurm_rpc_submit_batch_job: JobId=884232 InitPrio=4498 usec=3215 user=labshare partition=cpu-normal
+[2026-11-17T09:43:47.409] _slurm_rpc_submit_batch_job: JobId=884233 InitPrio=4367 usec=2810 user=hanmy partition=cpu-normal
+[2026-11-17T09:45:04.427] sched: Allocate JobId=884229 NodeList=cn118 #CPUs=16 Partition=cpu-normal
+[2026-11-17T09:45:57.060] _job_complete: JobId=884219 WEXITSTATUS 1
+[2026-11-17T09:46:37.841] _job_complete: JobId=884221 WEXITSTATUS 0
+[2026-11-17T09:52:57.500] _slurm_rpc_submit_batch_job: JobId=884237 InitPrio=4656 usec=7163 user=labshare partition=cpu-normal
+[2026-11-17T10:00:43.807] sched: Allocate JobId=884237 NodeList=cn20 #CPUs=64 Partition=cpu-normal
+[2026-11-17T10:04:30.369] _job_complete: JobId=884229 WEXITSTATUS 1
+[2026-11-17T10:09:38.276] _job_complete: JobId=884215 WEXITSTATUS 1
+[2026-11-17T10:17:57.998] _job_complete: JobId=884219 WEXITSTATUS 0
+[2026-11-17T10:21:13.656] _job_complete: JobId=884228 WEXITSTATUS 0
+[2026-11-17T10:23:23.310] sched: Allocate JobId=884242 NodeList=gpu06 #CPUs=64 Partition=gpu-a800
+[2026-11-17T10:28:56.549] _job_complete: JobId=884231 WEXITSTATUS 1
+[2026-11-17T10:31:12.633] _job_complete: JobId=884239 WEXITSTATUS 0
+[2026-11-17T10:34:35.602] _slurm_rpc_submit_batch_job: JobId=884246 InitPrio=4386 usec=2609 user=hanmy partition=cpu-normal
+[2026-11-17T10:39:02.668] _slurm_rpc_submit_batch_job: JobId=884247 InitPrio=4192 usec=5084 user=hanmy partition=gpu-l40
+[2026-11-17T10:44:00.469] _slurm_rpc_submit_batch_job: JobId=884248 InitPrio=4300 usec=2333 user=zhengym partition=gpu-l40
+[2026-11-17T10:51:50.586] _slurm_rpc_submit_batch_job: JobId=884249 InitPrio=4806 usec=2571 user=hanmy partition=cpu-normal
+[2026-11-17T10:54:30.796] _slurm_rpc_submit_batch_job: JobId=884250 InitPrio=4008 usec=6581 user=xiewt partition=cpu-normal
+[2026-11-17T10:58:40.030] _slurm_rpc_submit_batch_job: JobId=884251 InitPrio=4008 usec=4510 user=hanmy partition=gpu-a800
+[2026-11-17T11:03:02.983] sched: Allocate JobId=884244 NodeList=gpu06 #CPUs=32 Partition=gpu-a800
+[2026-11-17T11:11:14.213] _job_complete: JobId=884248 WEXITSTATUS 0
+[2026-11-17T11:17:14.570] _slurm_rpc_submit_batch_job: JobId=884254 InitPrio=4503 usec=7463 user=qinaq partition=gpu-l40
+[2026-11-17T11:19:43.943] _slurm_rpc_submit_batch_job: JobId=884255 InitPrio=4769 usec=6210 user=zhengym partition=cpu-normal
+[2026-11-17T11:25:33.947] _slurm_rpc_submit_batch_job: JobId=884256 InitPrio=4330 usec=5308 user=labshare partition=cpu-normal
+[2026-11-17T11:32:54.501] _slurm_rpc_submit_batch_job: JobId=884257 InitPrio=4187 usec=1731 user=qinaq partition=cpu-normal
+[2026-11-17T11:35:31.065] _slurm_rpc_submit_batch_job: JobId=884258 InitPrio=4112 usec=3181 user=qinaq partition=gpu-a800
+[2026-11-17T11:38:43.736] sched: Allocate JobId=884254 NodeList=gpu01 #CPUs=64 Partition=gpu-a800
+[2026-11-17T11:45:22.323] _slurm_rpc_submit_batch_job: JobId=884260 InitPrio=4356 usec=2384 user=labshare partition=gpu-a800
+[2026-11-17T11:53:39.574] sched: Allocate JobId=884254 NodeList=gpu03 #CPUs=16 Partition=gpu-l40
+[2026-11-17T11:59:49.952] _slurm_rpc_submit_batch_job: JobId=884262 InitPrio=4455 usec=1695 user=zhengym partition=cpu-normal
+[2026-11-17T12:02:54.445] _slurm_rpc_submit_batch_job: JobId=884263 InitPrio=4075 usec=2975 user=qinaq partition=gpu-a800
+[2026-11-17T12:10:09.110] _job_complete: JobId=884247 WEXITSTATUS 0
+[2026-11-17T12:13:28.822] _slurm_rpc_submit_batch_job: JobId=884265 InitPrio=4219 usec=3337 user=labshare partition=gpu-l40
+[2026-11-17T12:18:05.749] _slurm_rpc_submit_batch_job: JobId=884266 InitPrio=4277 usec=2456 user=qinaq partition=cpu-normal
+[2026-11-17T12:25:09.225] _slurm_rpc_submit_batch_job: JobId=884267 InitPrio=4287 usec=2697 user=haoyh partition=gpu-a800
+[2026-11-17T12:27:03.314] _slurm_rpc_submit_batch_job: JobId=884268 InitPrio=4224 usec=8091 user=qinaq partition=gpu-l40
+[2026-11-17T12:30:32.395] _slurm_rpc_submit_batch_job: JobId=884269 InitPrio=4769 usec=7925 user=qinaq partition=cpu-normal
+[2026-11-17T12:36:14.458] _slurm_rpc_submit_batch_job: JobId=884270 InitPrio=4313 usec=6626 user=qinaq partition=gpu-l40
+[2026-11-17T12:39:59.606] _slurm_rpc_submit_batch_job: JobId=884271 InitPrio=4654 usec=6193 user=zhengym partition=cpu-normal
+[2026-11-17T12:48:06.072] _slurm_rpc_submit_batch_job: JobId=884272 InitPrio=4457 usec=5201 user=zhengym partition=gpu-l40
+[2026-11-17T12:54:37.436] _slurm_rpc_submit_batch_job: JobId=884273 InitPrio=4157 usec=6203 user=hanmy partition=cpu-normal
+[2026-11-17T12:58:20.262] _job_complete: JobId=884268 WEXITSTATUS 0
+[2026-11-17T13:00:58.331] _slurm_rpc_submit_batch_job: JobId=884275 InitPrio=4500 usec=2474 user=hanmy partition=cpu-normal
+[2026-11-17T13:09:13.624] _slurm_rpc_submit_batch_job: JobId=884276 InitPrio=4552 usec=1359 user=hanmy partition=gpu-l40
+[2026-11-17T13:11:20.253] _slurm_rpc_submit_batch_job: JobId=884277 InitPrio=4130 usec=4632 user=hanmy partition=gpu-l40
+[2026-11-17T13:15:45.929] _job_complete: JobId=884276 WEXITSTATUS 0
+[2026-11-17T13:18:40.858] sched: Allocate JobId=884277 NodeList=gpu04 #CPUs=64 Partition=gpu-a800
+[2026-11-17T13:22:25.014] _slurm_rpc_submit_batch_job: JobId=884280 InitPrio=4348 usec=5515 user=hanmy partition=gpu-l40
+[2026-11-17T13:27:54.130] sched: Allocate JobId=884276 NodeList=cn109 #CPUs=64 Partition=cpu-normal
+[2026-11-17T13:32:13.491] _slurm_rpc_submit_batch_job: JobId=884282 InitPrio=4720 usec=8742 user=hanmy partition=cpu-normal
+[2026-11-17T13:35:22.546] _job_complete: JobId=884280 WEXITSTATUS 0
+[2026-11-17T13:35:46.430] sched: Allocate JobId=884279 NodeList=cn02 #CPUs=64 Partition=cpu-normal
+[2026-11-17T13:39:04.812] _slurm_rpc_submit_batch_job: JobId=884285 InitPrio=4667 usec=364 user=qinaq partition=gpu-l40
+[2026-11-17T13:42:36.736] _slurm_rpc_submit_batch_job: JobId=884286 InitPrio=4599 usec=4513 user=qinaq partition=gpu-a800
+[2026-11-17T13:48:34.749] _slurm_rpc_submit_batch_job: JobId=884287 InitPrio=4688 usec=8317 user=qinaq partition=cpu-normal
+[2026-11-17T13:56:00.066] _slurm_rpc_submit_batch_job: JobId=884288 InitPrio=4878 usec=7194 user=qinaq partition=gpu-a800
+[2026-11-17T14:02:55.327] sched: Allocate JobId=884287 NodeList=cn63 #CPUs=64 Partition=cpu-normal
+[2026-11-17T14:07:15.529] _slurm_rpc_submit_batch_job: JobId=884290 InitPrio=4119 usec=7985 user=zhengym partition=gpu-l40
+[2026-11-17T14:14:30.295] sched: Allocate JobId=884286 NodeList=gpu06 #CPUs=16 Partition=gpu-a800
+[2026-11-17T14:17:35.946] sched: Allocate JobId=884287 NodeList=cn112 #CPUs=64 Partition=cpu-normal
+[2026-11-17T14:20:58.361] sched: Allocate JobId=884290 NodeList=gpu05 #CPUs=16 Partition=gpu-a800
+[2026-11-17T14:23:24.207] _slurm_rpc_submit_batch_job: JobId=884294 InitPrio=4001 usec=1412 user=haoyh partition=cpu-normal
+[2026-11-17T14:30:01.608] _slurm_rpc_submit_batch_job: JobId=884295 InitPrio=4846 usec=606 user=labshare partition=gpu-a800
+[2026-11-17T14:32:09.328] _slurm_rpc_submit_batch_job: JobId=884296 InitPrio=4701 usec=4271 user=zhengym partition=gpu-a800
+[2026-11-17T14:32:42.289] _job_complete: JobId=884294 WEXITSTATUS 0
+[2026-11-17T14:33:43.396] _slurm_rpc_submit_batch_job: JobId=884298 InitPrio=4082 usec=6744 user=qinaq partition=gpu-a800
+[2026-11-17T14:39:38.865] sched: Allocate JobId=884298 NodeList=gpu06 #CPUs=64 Partition=gpu-a800
+[2026-11-17T14:41:56.723] _slurm_rpc_submit_batch_job: JobId=884300 InitPrio=4047 usec=4011 user=zhengym partition=gpu-a800
+[2026-11-17T14:44:56.312] sched: Allocate JobId=884296 NodeList=gpu06 #CPUs=16 Partition=gpu-l40
+[2026-11-17T14:46:53.562] _job_complete: JobId=884300 WEXITSTATUS 0
+[2026-11-17T14:53:29.358] sched: Allocate JobId=884302 NodeList=gpu04 #CPUs=16 Partition=gpu-l40
+[2026-11-17T14:56:34.434] sched: Allocate JobId=884297 NodeList=cn52 #CPUs=32 Partition=cpu-normal
+[2026-11-17T14:57:09.228] _slurm_rpc_submit_batch_job: JobId=884305 InitPrio=4778 usec=8090 user=zhengym partition=gpu-l40
+[2026-11-17T14:59:01.637] _slurm_rpc_submit_batch_job: JobId=884306 InitPrio=4559 usec=7469 user=hanmy partition=cpu-normal
+[2026-11-17T15:04:02.374] sched: Allocate JobId=884302 NodeList=gpu06 #CPUs=32 Partition=gpu-a800
+[2026-11-17T15:10:24.838] _job_complete: JobId=884282 WEXITSTATUS 0
+[2026-11-17T15:14:13.213] _slurm_rpc_submit_batch_job: JobId=884309 InitPrio=4390 usec=4738 user=qinaq partition=gpu-l40
+[2026-11-17T15:18:50.715] sched: Allocate JobId=884303 NodeList=gpu03 #CPUs=32 Partition=gpu-l40
+[2026-11-17T15:21:15.463] _slurm_rpc_submit_batch_job: JobId=884311 InitPrio=4284 usec=1015 user=qinaq partition=gpu-l40
+[2026-11-17T15:26:57.447] _job_complete: JobId=884284 WEXITSTATUS 0
+[2026-11-17T15:30:55.011] sched: Allocate JobId=884310 NodeList=cn26 #CPUs=16 Partition=cpu-normal
+[2026-11-17T15:38:15.034] sched: Allocate JobId=884312 NodeList=gpu05 #CPUs=64 Partition=gpu-a800
+[2026-11-17T15:41:19.870] _job_complete: JobId=884308 WEXITSTATUS 0
+[2026-11-17T15:44:54.593] _job_complete: JobId=884313 WEXITSTATUS 1
+[2026-11-17T15:52:07.385] sched: Allocate JobId=884311 NodeList=cn02 #CPUs=16 Partition=cpu-normal
+[2026-11-17T15:53:31.340] sched: Allocate JobId=884311 NodeList=cn21 #CPUs=32 Partition=cpu-normal
+[2026-11-17T16:01:50.101] sched: Allocate JobId=884318 NodeList=gpu02 #CPUs=64 Partition=gpu-a800
+[2026-11-17T16:02:49.944] sched: Allocate JobId=884315 NodeList=gpu01 #CPUs=16 Partition=gpu-l40
+[2026-11-17T16:05:59.241] _job_complete: JobId=884300 WEXITSTATUS 1
+[2026-11-17T16:08:16.417] _slurm_rpc_submit_batch_job: JobId=884322 InitPrio=4367 usec=8196 user=xiewt partition=cpu-normal
+[2026-11-17T16:14:41.258] _slurm_rpc_submit_batch_job: JobId=884323 InitPrio=4662 usec=4144 user=labshare partition=gpu-l40
+[2026-11-17T16:21:39.483] _job_complete: JobId=884317 WEXITSTATUS 0
+[2026-11-17T16:27:46.420] _job_complete: JobId=884302 WEXITSTATUS 0
+[2026-11-17T16:34:41.232] _slurm_rpc_submit_batch_job: JobId=884326 InitPrio=4323 usec=8405 user=zhengym partition=gpu-a800
+[2026-11-17T16:36:38.824] sched: Allocate JobId=884324 NodeList=gpu02 #CPUs=16 Partition=gpu-a800
+[2026-11-17T16:40:29.520] _slurm_rpc_submit_batch_job: JobId=884328 InitPrio=4708 usec=6557 user=zhengym partition=gpu-a800
+[2026-11-17T16:46:59.174] _job_complete: JobId=884319 WEXITSTATUS 0
+[2026-11-17T16:47:36.163] _slurm_rpc_submit_batch_job: JobId=884330 InitPrio=4502 usec=417 user=zhengym partition=gpu-a800
+[2026-11-17T16:54:46.690] _slurm_rpc_submit_batch_job: JobId=884331 InitPrio=4650 usec=5366 user=labshare partition=gpu-a800
+[2026-11-17T17:01:13.253] sched: Allocate JobId=884331 NodeList=cn80 #CPUs=64 Partition=cpu-normal
+[2026-11-17T17:05:26.656] _slurm_rpc_submit_batch_job: JobId=884333 InitPrio=4473 usec=1398 user=hanmy partition=gpu-l40
+[2026-11-17T17:11:55.343] _slurm_rpc_submit_batch_job: JobId=884334 InitPrio=4852 usec=295 user=haoyh partition=cpu-normal
+[2026-11-17T17:17:18.265] _slurm_rpc_submit_batch_job: JobId=884335 InitPrio=4897 usec=8638 user=hanmy partition=gpu-l40
+[2026-11-17T17:21:53.494] _job_complete: JobId=884310 WEXITSTATUS 0

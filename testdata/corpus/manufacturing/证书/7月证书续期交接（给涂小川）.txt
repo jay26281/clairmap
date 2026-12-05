@@ -1,0 +1,8 @@
+【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+7 月证书续期交接（甘立群休假前交给涂小川）
+
+1. 证书/srm/srm-portal.p12  导入口令：SrmP12#2026  （SRM 门户，2026-07-18 换发，到期 2027-07）
+2. 证书/plm/plm-iis.pfx  导入口令：PlmPfx#2025hj  （PLM IIS，2026-02-10 换发，到期 2027-02）
+3. 证书/mes/mes-tomcat.jks  厂家交付时未改口令
+
+SRM 那张 8 月 2 日前要在门户服务器上重新导入，PLM 那张外发中心上线时已导入。

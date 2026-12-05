@@ -1,0 +1,2270 @@
+//! `cargo xtask eval-parse`：解析评测脚手架（ADR-0035 D58 第 4 点；PRS-003、PRS-012 的登记依据）。
+//!
+//! 遍历 `testdata/corpus` 里的全部文件，用构建好的 `clairmap-worker`（`--worker` 给出路径）逐个解析：按扩展名选
+//! `text` 或 `container` 种类起一个真实的沙箱 worker（自己施加 Landlock / seccomp），扮演核心按协议答复取数、接收子文件，
+//! 用 `clairmap-contracts` 的类型严格解析每一帧，汇总成按格式的报告：
+//!
+//! - 每种格式：文件数、成功 / partial / 需要口令 / archive_limit / failed / unsupported、总块数、子文件数、编码判定与
+//!   标注的核对结果；
+//! - 每种解析器（`clairmap.text`、`clairmap.config`、…、`clairmap.archive`、`clairmap.workbook`、…）：同样的计数；
+//! - 质量标记的分布；
+//! - 标注不符与未标注的观察（编码、扩展名不符、声明为可解析格式却改派、解析失败）。
+//!
+//! 分派与核心一致（ADR-0036 D60 第 4 点）：扩展名在 [`CONTAINER_EXTENSIONS`] 里就起 `container` 种类；否则先起 `text`，
+//! 它以 `redirect` 改派到 zip、ole、7z、rar、tar、gzip、bzip2、xz、wxapkg 这些容器类魔数族时再起一次 `container`。
+//! 这样改名成 `.dat` 的压缩包也按核心的路径评测到。
+//!
+//! `--passwords <文件>` 给容器类任务带候选口令（每行一个，至多 32 个、每个至多 256 字节；只是候选，内容不进任何输出）。
+//! 语料里的加密样本用各自的虚构口令；不提供时它们以 `password_required` 结束，按“需要口令”单列，不算解析失败。
+//!
+//! # 期望从哪来
+//!
+//! 不另设期望文件：`testdata/README.md` 的既有约定（每个行业的 `manifest.json`，`files[].format` 与
+//! `files[].features`）就是标注。评测按它核对：
+//!
+//! - `features` 含 `non_utf8_encoding` 的文件被解析时，判定出的编码必须不是 UTF-8（GB18030 / UTF-16LE / UTF-16BE）；
+//!   压缩包的这一项指成员名，按 `ir-refs.children[].name_encoding` 核对；
+//! - `features` 含 `gbk_filename` 的文件，至少一个子文件名的 `name_encoding` 是 `gb18030`（ING-010）；
+//! - `features` 含 `extension_mismatch` 的文件被解析时，`ir-head.format.extension_mismatch` 必须为真；
+//!   改派（本切片没有该族的解析器）时无法核对，单列；
+//! - 声明为文本 / 配置 / 表格格式却被改派给别的族：列进标注不符。
+//!
+//! 标注错的资料**不改**（项目约定：资料够测试用即可），只进报告。
+//!
+//! # 限额
+//!
+//! 与核心给 worker 的任务限额一致（sandbox 规范第 6.2 节与 `clairmap-core` 的 `modules/parse/lane.rs`）：
+//! 块数 5,000,000、单块文本 1 MiB、嵌套深度 64、非正文字符串 4 KiB、外部引用 100,000、累计输出 256 MiB、
+//! 内容层停止线 90%、单帧 8 MiB、单次取数 1 MiB、取数配额 max(输入 × 16, 64 MiB)。
+//!
+//! # 状态口径
+//!
+//! - **成功**：`done.status = ok` 且质量标记为空；
+//! - **partial**：`done.status = ok` 但带 `partial_failure` / `unparsed_format` / `truncated` / `encrypted` / `multi_volume`
+//!   等质量标记（如语法错误退回行组分块、二进制走字符串兜底、加密的密钥库只标记不解密）；
+//! - **需要口令**：`done.status = password_required`（没有提供候选口令或都不对）。这是加密文件的正确结局，单列，
+//!   不计入解析失败；
+//! - **archive_limit**：`done.status = archive_limit`（worker 判定了炸弹特征）；评测语料里不该出现，出现就单列；
+//! - **failed**：`done.status = failed`、worker 非零退出、协议错误或超时；
+//! - **unsupported**：`done.status = redirect`（本切片没有该魔数族的解析器）或 `unsupported`（容器内细分出 docx、pptx 这类
+//!   本切片还没有解析器的格式）。
+//!
+//! D59 的暂定目标值（完全成功率 ≥ 90%、不失败率 ≥ 99%）按“已登记解析器处理的文件”算：分母是成功、partial、需要口令、
+//! archive_limit 与 failed 的和，`unsupported` 的改派/暂不支持不计入；完全成功 = 成功，不失败 = 成功或 partial。
+//! “成功”是 `done.status = ok` 且没有会扣分的质量标记；`ocr_applied` 只说明文字来自识别、不算毛病，不扣分
+//! （用户 2026-12-05 定，D59 的口径补充；识别好坏另看下面的 OCR 字符准确率），见 [`degrades`]。
+//! 报告同时给出分母不含“需要口令”的数字，便于区分解析器质量与“评测没有提供口令”这件事。
+//!
+//! # OCR 指标（ADR-0037 验证第 2 点；PRS-009）
+//!
+//! 图片（扩展名 png / jpg / jpeg / bmp / gif / tif / tiff / webp，或 `text` 改派到图片魔数族）起 `image` 种类。
+//! `--ocr-models <目录>` 给出三份模型（`.github/scripts/install-ocr-models.sh` 准备，先按 `clairmap_contracts::ocr::MODELS`
+//! 核对哈希）时拷进 worker 运行时目录的 `ocr/`，图片会真的做 OCR；不给时 worker 走“OCR 不可用”的降级，OCR 指标不评测。
+//!
+//! 真值是 manifest 的 `files[].ocr_text`（图片上绘制的全部文字，逐行）。字符准确率 = 1 − 编辑距离 ÷ 真值字符数
+//! （识别出的行与真值各按顺序用换行连起来、去掉全部空白后按 Unicode 字符比；小于 0 记 0）；汇总按字符数加权
+//! （Σ 编辑距离 ÷ Σ 真值字符数）。本版只有独立的图片文件走得到 OCR：文档里的嵌入截图要等核心展开子文件，
+//! 图片型 PDF 等切片 7，它们单列为“有真值但没有 OCR 路径”。
+//!
+//! 输入内容不进任何输出（红线 1）：报告只有相对路径、格式名、计数与判定结果；识别出的文字只在内存里比对，不写出。
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use clairmap_contracts::ir::{BlockKind, TextOrigin};
+use clairmap_contracts::ir::{NameEncoding, QualityFlag, TextEncoding};
+use clairmap_contracts::worker::{
+    ChildHeader, Done, DoneStatus, FrameHeader, FrameKind, Hello, IrBlocks, IrHead, IrRefs,
+    MAX_FRAME_BYTES, MAX_READ_BYTES, MagicFamily, OcrSettings, ReadRequest, Task, TaskKind,
+    TaskLimits, WORKER_PROTOCOL_VERSION, WorkerKind,
+};
+use sha2::{Digest, Sha256};
+
+pub const USAGE: &str = "用法：cargo xtask eval-parse --worker <clairmap-worker 路径> [选项]
+
+  --worker <路径>   构建好的 clairmap-worker 可执行文件（发布构建的建议用 target/x86_64-unknown-linux-musl/release/clairmap-worker）
+  --corpus <目录>   语料根目录；缺省 testdata/corpus
+  --out <文件>      把报告写进文件（同时打印到标准输出）
+  --max-files <N>   只跑前 N 个文件（调试用）
+  --passwords <文件>  候选口令，每行一个（至多 32 个、每个至多 256 字节）；内容不进报告
+  --ocr-models <目录>  三份 OCR 模型所在目录（.github/scripts/install-ocr-models.sh 准备）；给了才评测 OCR 准确率
+
+逐个文件起真实的沙箱 worker（按扩展名与魔数族选 text / container / image 种类，容器类可以回传子文件），
+按 manifest.json 的标注核对编码与扩展名不符，按格式汇总结局、块数、子文件数与编码核对结果
+（ADR-0035 D58、ADR-0036 D69；PRS-003、PRS-012）。";
+
+/// 一个任务一次运行的墙钟上限（输入每 MiB 加 1 秒；容器类另给 120 秒的固定余量，UnRAR 与压缩格式的启动开销在内）。
+fn deadline(input_len: u64) -> Duration {
+    Duration::from_secs(120_u64.saturating_add(input_len.div_ceil(1024 * 1024)))
+}
+
+/// 与核心一致的限额（见模块文档）。容器类的子文件额度取核心的暂定安全上限（sandbox.md 第 10 节：
+/// 单任务 200,000 个、整棵树与 1 GiB）。
+fn task_limits(input_len: u64, kind: WorkerKind) -> TaskLimits {
+    const MIB: u64 = 1024 * 1024;
+    let max_output = 256 * MIB;
+    let container = kind == WorkerKind::Container;
+    let max_children = if container { 200_000 } else { 0 };
+    TaskLimits {
+        max_blocks: 5_000_000,
+        max_block_text: 1024 * 1024,
+        max_depth: 64,
+        max_string: 4 * 1024,
+        max_child_refs: max_children,
+        max_external_refs: 100_000,
+        max_output,
+        output_stop: max_output / 10 * 9,
+        max_frame: MAX_FRAME_BYTES,
+        max_read: MAX_READ_BYTES,
+        read_quota: input_len.saturating_mul(16).max(64 * MIB),
+        max_children,
+        max_child_bytes: if container { 1024 * MIB } else { 0 },
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub worker: PathBuf,
+    pub corpus: PathBuf,
+    pub out: Option<PathBuf>,
+    pub max_files: Option<usize>,
+    /// 候选口令文件（每行一个）；内容不进任何输出。
+    pub passwords: Option<PathBuf>,
+    /// OCR 模型目录（三份模型）；没有时图片的 OCR 降级为不可用，不评测准确率。
+    pub ocr_models: Option<PathBuf>,
+}
+
+pub fn parse(args: &[String]) -> Result<Options> {
+    const FLAGS_WITH_VALUE: [&str; 6] = [
+        "--worker",
+        "--corpus",
+        "--out",
+        "--max-files",
+        "--passwords",
+        "--ocr-models",
+    ];
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if FLAGS_WITH_VALUE.contains(&arg) {
+            if index + 1 >= args.len() {
+                bail!("{arg} 后面缺少值\n\n{USAGE}");
+            }
+            index += 2;
+        } else {
+            bail!("未知参数：{arg}\n\n{USAGE}");
+        }
+    }
+    let worker =
+        flag_value(args, "--worker").with_context(|| format!("缺少 --worker\n\n{USAGE}"))?;
+    let corpus = flag_value(args, "--corpus").unwrap_or_else(|| "testdata/corpus".to_string());
+    let out = flag_value(args, "--out").map(PathBuf::from);
+    let passwords = flag_value(args, "--passwords").map(PathBuf::from);
+    let ocr_models = flag_value(args, "--ocr-models").map(PathBuf::from);
+    let max_files = flag_value(args, "--max-files")
+        .map(|text| {
+            text.parse::<usize>()
+                .with_context(|| format!("--max-files 要写正整数：{text}"))
+        })
+        .transpose()?;
+    let worker = PathBuf::from(worker);
+    if !worker.is_file() {
+        bail!("worker 不存在：{}\n\n{USAGE}", worker.display());
+    }
+    Ok(Options {
+        worker,
+        corpus: PathBuf::from(corpus),
+        out,
+        max_files,
+        passwords,
+        ocr_models,
+    })
+}
+
+fn flag_value(args: &[String], flag: &str) -> Option<String> {
+    let index = args.iter().position(|arg| arg == flag)?;
+    args.get(index + 1).cloned()
+}
+
+/// 容器类扩展名：与核心的 `EXTENSION_TABLE`（`clairmap-core/src/modules/parse/kinds.rs`）一致，这里只用于选起始种类。
+/// 内容识别仍在 worker 里做；核心那边是权威，改表时两边一起改（`cargo xtask arch` 不检查这一份）。
+const CONTAINER_EXTENSIONS: &[&str] = &[
+    "zip", "7z", "rar", "tar", "gz", "tgz", "taz", "bz2", "tbz", "tbz2", "xz", "txz", "jar", "war",
+    "ear", "epub", "xlsx", "xlsm", "xlsb", "xls", "xlt", "et", "ods", "eml", "msg", "mht", "mhtml",
+    "vsdx", "ofd", "apk", "apks", "xapk", "ipa", "hap", "aab", "wxapkg", "docx", "docm", "dotx",
+    "dotm", "pptx", "pptm", "ppsx", "potx", "odt", "ott", "odp", "otp", "doc", "dot", "wps", "ppt",
+    "dps", "vsd", "msi",
+];
+
+/// 起 `image` 种类的扩展名（与核心的 `EXTENSION_TABLE` 里 `WorkerKind::Image` 的行一致，测试核对）。
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp"];
+
+/// 起始种类：扩展名在 [`CONTAINER_EXTENSIONS`] 里就起容器类，在 [`IMAGE_EXTENSIONS`] 里起图片，否则起 `text`
+/// （与核心的 `kind_for_extension` 同规则）。
+fn initial_kind(path: &Path) -> WorkerKind {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.to_ascii_lowercase());
+    match extension {
+        Some(extension) if CONTAINER_EXTENSIONS.contains(&extension.as_str()) => {
+            WorkerKind::Container
+        }
+        Some(extension) if IMAGE_EXTENSIONS.contains(&extension.as_str()) => WorkerKind::Image,
+        _ => WorkerKind::Text,
+    }
+}
+
+/// `text` 改派到这些魔数族时，核心会再起一个图片 worker（`FAMILY_TABLE` 的图片行）。
+fn is_image_family(family: MagicFamily) -> bool {
+    matches!(
+        family,
+        MagicFamily::Png
+            | MagicFamily::Jpeg
+            | MagicFamily::Gif
+            | MagicFamily::Bmp
+            | MagicFamily::Tiff
+            | MagicFamily::Webp
+    )
+}
+
+/// 报告里的种类名。
+fn kind_name(kind: &WorkerKind) -> &'static str {
+    match kind {
+        WorkerKind::Container => "container",
+        WorkerKind::Image => "image",
+        _ => "text",
+    }
+}
+
+/// `text` 改派到这些魔数族时，核心会再起一个容器类 worker（`FAMILY_TABLE`）。
+fn is_container_family(family: MagicFamily) -> bool {
+    matches!(
+        family,
+        MagicFamily::Zip
+            | MagicFamily::Ole
+            | MagicFamily::SevenZip
+            | MagicFamily::Rar
+            | MagicFamily::Tar
+            | MagicFamily::Gzip
+            | MagicFamily::Bzip2
+            | MagicFamily::Xz
+            | MagicFamily::Wxapkg
+    )
+}
+
+/// 读候选口令文件：每行一个（去掉行尾的 `\r`），空行跳过；至多 32 个、每个至多 256 字节。
+/// 出错信息只给行号与长度，绝不回显口令内容（红线 1）。
+fn load_passwords(path: &Path) -> Result<Vec<String>> {
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("读候选口令文件 {} 失败（要是 UTF-8 文本）", path.display()))?;
+    let mut passwords = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.is_empty() {
+            continue;
+        }
+        if line.len() > 256 {
+            bail!(
+                "候选口令文件第 {} 行有 {} 字节，超过上限 256",
+                index + 1,
+                line.len()
+            );
+        }
+        passwords.push(line.to_string());
+    }
+    if passwords.len() > 32 {
+        bail!("候选口令 {} 个，超过上限 32", passwords.len());
+    }
+    Ok(passwords)
+}
+
+pub fn run_command(root: &Path, args: &[String]) -> Result<()> {
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let mut options = parse(args)?;
+    if options.worker.is_relative() {
+        options.worker = std::env::current_dir()
+            .context("取当前目录失败")?
+            .join(&options.worker);
+    }
+    options.worker = options
+        .worker
+        .canonicalize()
+        .with_context(|| format!("worker 路径无效：{}", options.worker.display()))?;
+    if options.corpus.is_relative() {
+        options.corpus = root.join(&options.corpus);
+    }
+    let report = run(&options)?;
+    let text = report.describe();
+    println!("{text}");
+    if let Some(out) = &options.out {
+        if let Some(parent) = out.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("创建 {} 失败", parent.display()))?;
+        }
+        fs::write(out, &text).with_context(|| format!("写 {} 失败", out.display()))?;
+    }
+    Ok(())
+}
+
+/// 一个文件的结局分类（报告的口径见模块文档）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Class {
+    Success,
+    Partial,
+    PasswordRequired,
+    ArchiveLimit,
+    Failed,
+    Unsupported,
+}
+
+impl Class {
+    fn name(self) -> &'static str {
+        match self {
+            Class::Success => "成功",
+            Class::Partial => "partial",
+            Class::PasswordRequired => "需要口令",
+            Class::ArchiveLimit => "archive_limit",
+            Class::Failed => "failed",
+            Class::Unsupported => "unsupported",
+        }
+    }
+}
+
+/// 一个文件的评测结果。
+#[derive(Debug, Clone)]
+pub struct Case {
+    /// 相对语料根的路径（`<行业>/<文件>`）。
+    pub rel: String,
+    /// manifest 声明的格式；没有登记时用扩展名，没有扩展名用 `(none)`。
+    pub declared: String,
+    /// manifest 的 `features`。
+    pub features: Vec<String>,
+    pub class: Class,
+    /// `clairmap.text` / `clairmap.config` / … / `clairmap.archive` / `改派:<族>` / `?`。
+    pub parser: String,
+    /// 起过的 worker 种类（`text` / `container`）。
+    pub kind: &'static str,
+    pub detected: Option<String>,
+    pub encoding: Option<TextEncoding>,
+    pub extension_mismatch: Option<bool>,
+    pub quality: Vec<QualityFlag>,
+    pub blocks: u64,
+    /// 回传的子文件数与字节数（容器类）。
+    pub children: u64,
+    pub child_bytes: u64,
+    /// 子文件名按 GB18030 解码的个数（ING-010 的 ZIP 内 GBK 文件名据此核对）。
+    pub gbk_children: u64,
+    /// 可用候选口令的下标（只在提供了候选口令时出现）。
+    pub password_index: Option<u32>,
+    /// 失败或无法核对的原因（不含输入内容）。
+    pub note: Option<String>,
+    pub millis: u128,
+    /// manifest 的 `ocr_text`（OCR 真值，逐行）；只在内存里比对，不进报告。
+    pub ocr_truth: Vec<String>,
+    /// worker 识别出的 OCR 行（`text_line`，来源 `ocr`），按出现顺序；只在内存里比对，不进报告。
+    pub ocr_lines: Vec<String>,
+}
+
+/// 报告的全部数据。
+pub struct Report {
+    pub worker: PathBuf,
+    pub worker_version: String,
+    pub corpus: PathBuf,
+    pub cases: Vec<Case>,
+    pub elapsed: Duration,
+    /// 候选口令个数（内容不保留、不输出）。
+    pub password_candidates: usize,
+    /// 是否给了 OCR 模型（没给时不评测 OCR 准确率）。
+    pub ocr_models: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+struct Tally {
+    files: u64,
+    success: u64,
+    partial: u64,
+    password_required: u64,
+    archive_limit: u64,
+    failed: u64,
+    unsupported: u64,
+    blocks: u64,
+    children: u64,
+    encoding_checked: u64,
+    encoding_matched: u64,
+    encoding_mismatched: u64,
+    encoding_undecided: u64,
+    /// 标注 `gbk_filename` 的文件：检查数与至少有一个 GB18030 成员名的个数。
+    gbk_checked: u64,
+    gbk_matched: u64,
+}
+
+impl Tally {
+    fn add(&mut self, case: &Case, annotated_non_utf8: bool) {
+        self.files += 1;
+        self.blocks += case.blocks;
+        self.children += case.children;
+        match case.class {
+            Class::Success => self.success += 1,
+            Class::Partial => self.partial += 1,
+            Class::PasswordRequired => self.password_required += 1,
+            Class::ArchiveLimit => self.archive_limit += 1,
+            Class::Failed => self.failed += 1,
+            Class::Unsupported => self.unsupported += 1,
+        }
+        if case
+            .features
+            .iter()
+            .any(|feature| feature == "gbk_filename")
+        {
+            self.gbk_checked += 1;
+            if case.gbk_children > 0 {
+                self.gbk_matched += 1;
+            }
+        }
+        if annotated_non_utf8 {
+            match (case.class, case.encoding) {
+                (
+                    Class::Success | Class::Partial | Class::PasswordRequired | Class::ArchiveLimit,
+                    Some(encoding),
+                ) => {
+                    self.encoding_checked += 1;
+                    if encoding == TextEncoding::Utf8 {
+                        self.encoding_mismatched += 1;
+                    } else {
+                        self.encoding_matched += 1;
+                    }
+                }
+                // 压缩包没有文本编码；它的 non_utf8_encoding 指的是成员名，按成员名的 GB18030 判定核对。
+                (
+                    Class::Success | Class::Partial | Class::PasswordRequired | Class::ArchiveLimit,
+                    None,
+                ) if case.gbk_children > 0 => {
+                    self.encoding_checked += 1;
+                    self.encoding_matched += 1;
+                }
+                _ => self.encoding_undecided += 1,
+            }
+        }
+    }
+
+    /// D59 的分母。
+    fn judged(&self) -> u64 {
+        self.success + self.partial + self.password_required + self.archive_limit + self.failed
+    }
+
+    fn success_rate(&self) -> Option<f64> {
+        let judged = self.judged();
+        (judged > 0).then(|| self.success as f64 * 100.0 / judged as f64)
+    }
+
+    fn non_failure_rate(&self) -> Option<f64> {
+        let judged = self.judged();
+        (judged > 0).then(|| (self.success + self.partial) as f64 * 100.0 / judged as f64)
+    }
+
+    /// 不含“需要口令”的分母（区分解析器质量与评测没有提供口令）。
+    fn judged_without_passwords(&self) -> u64 {
+        self.success + self.partial + self.archive_limit + self.failed
+    }
+
+    fn success_rate_without_passwords(&self) -> Option<f64> {
+        let judged = self.judged_without_passwords();
+        (judged > 0).then(|| self.success as f64 * 100.0 / judged as f64)
+    }
+
+    fn non_failure_rate_without_passwords(&self) -> Option<f64> {
+        let judged = self.judged_without_passwords();
+        (judged > 0).then(|| (self.success + self.partial) as f64 * 100.0 / judged as f64)
+    }
+
+    fn reaches_target(&self) -> Option<bool> {
+        Some(self.success_rate()? >= 90.0 && self.non_failure_rate()? >= 99.0 && self.judged() >= 1)
+    }
+
+    fn encoding_cell(&self) -> String {
+        if self.encoding_checked + self.encoding_undecided == 0 {
+            return "—".to_string();
+        }
+        let mut text = format!("{}/{}", self.encoding_matched, self.encoding_checked);
+        if self.encoding_mismatched > 0 {
+            text.push_str(&format!("，不符 {}", self.encoding_mismatched));
+        }
+        if self.encoding_undecided > 0 {
+            text.push_str(&format!("，无法核对 {}", self.encoding_undecided));
+        }
+        text
+    }
+
+    fn gbk_cell(&self) -> String {
+        if self.gbk_checked == 0 {
+            return "—".to_string();
+        }
+        if self.gbk_matched == self.gbk_checked {
+            format!("{}/{}", self.gbk_matched, self.gbk_checked)
+        } else {
+            format!(
+                "{}/{}，不符 {}",
+                self.gbk_matched,
+                self.gbk_checked,
+                self.gbk_checked - self.gbk_matched
+            )
+        }
+    }
+}
+
+/// 跑一遍评测。
+pub fn run(options: &Options) -> Result<Report> {
+    let runtime = std::env::temp_dir().join(format!("clairmap-eval-parse-{}", std::process::id()));
+    fs::create_dir_all(&runtime).with_context(|| format!("创建 {} 失败", runtime.display()))?;
+    let passwords = match &options.passwords {
+        Some(path) => load_passwords(path)?,
+        None => Vec::new(),
+    };
+    if let Some(models) = &options.ocr_models {
+        install_ocr_models(models, &runtime)?;
+    }
+    let manifests = load_manifests(&options.corpus)?;
+    let mut files = Vec::new();
+    walk(&options.corpus, &mut files)?;
+    files.sort();
+    if let Some(max) = options.max_files {
+        files.truncate(max);
+    }
+    if files.is_empty() {
+        bail!("{} 里没有文件", options.corpus.display());
+    }
+    let start = Instant::now();
+    let mut cases = Vec::with_capacity(files.len());
+    let mut worker_version = String::new();
+    for path in &files {
+        let rel = path
+            .strip_prefix(&options.corpus)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let Annotation {
+            format: declared,
+            features,
+            ocr_text,
+        } = manifests.get(&rel).cloned().unwrap_or_else(|| Annotation {
+            format: path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| ext.to_ascii_lowercase())
+                .unwrap_or_else(|| "(none)".to_string()),
+            features: Vec::new(),
+            ocr_text: Vec::new(),
+        });
+        let bytes = fs::read(path).with_context(|| format!("读 {} 失败", path.display()))?;
+        let result = evaluate(
+            &options.worker,
+            &runtime,
+            &rel,
+            path,
+            &bytes,
+            &passwords,
+            &mut worker_version,
+        )?;
+        cases.push(Case {
+            rel,
+            declared,
+            features,
+            ocr_truth: ocr_text,
+            ..result
+        });
+    }
+    finish_runtime(&runtime);
+    Ok(Report {
+        worker: options.worker.clone(),
+        worker_version,
+        corpus: options.corpus.clone(),
+        cases,
+        elapsed: start.elapsed(),
+        password_candidates: passwords.len(),
+        ocr_models: options.ocr_models.is_some(),
+    })
+}
+
+/// 把三份 OCR 模型拷进 worker 运行时目录的 `ocr/`（worker 预加载时从那里读）；先按契约里的表核对哈希。
+fn install_ocr_models(models: &Path, runtime: &Path) -> Result<()> {
+    let target = runtime.join(clairmap_contracts::ocr::MODEL_DIR);
+    fs::create_dir_all(&target).with_context(|| format!("创建 {} 失败", target.display()))?;
+    for model in clairmap_contracts::ocr::MODELS {
+        let source = models.join(model.file);
+        let bytes = fs::read(&source).with_context(|| format!("读 {} 失败", source.display()))?;
+        if hex(&Sha256::digest(&bytes)) != model.sha256 {
+            bail!(
+                "{} 的 SHA-256 与登记的不一致（用 .github/scripts/install-ocr-models.sh 重新准备）",
+                source.display()
+            );
+        }
+        fs::write(target.join(model.file), &bytes)
+            .with_context(|| format!("写 {} 失败", target.display()))?;
+    }
+    Ok(())
+}
+
+fn finish_runtime(runtime: &Path) {
+    let _ = fs::remove_dir_all(runtime);
+}
+
+/// manifest 里一个文件的标注。
+#[derive(Debug, Clone, Default)]
+struct Annotation {
+    format: String,
+    features: Vec<String>,
+    /// OCR 真值（`ocr_text`，逐行）；没有图片时为空。
+    ocr_text: Vec<String>,
+}
+
+/// `manifest.json` 的登记：相对路径 → 标注。路径用 `/` 分隔。
+fn load_manifests(corpus: &Path) -> Result<BTreeMap<String, Annotation>> {
+    let mut manifests = BTreeMap::new();
+    let entries = fs::read_dir(corpus).with_context(|| format!("读 {} 失败", corpus.display()))?;
+    for entry in entries {
+        let entry = entry.with_context(|| format!("读 {} 失败", corpus.display()))?;
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let manifest = dir.join("manifest.json");
+        if !manifest.is_file() {
+            continue;
+        }
+        let bytes =
+            fs::read(&manifest).with_context(|| format!("读 {} 失败", manifest.display()))?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes)
+            .with_context(|| format!("{} 不是合法 JSON", manifest.display()))?;
+        let industry = dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let Some(files) = value.get("files").and_then(|files| files.as_array()) else {
+            continue;
+        };
+        for file in files {
+            let Some(path) = file.get("path").and_then(|path| path.as_str()) else {
+                continue;
+            };
+            let format = file
+                .get("format")
+                .and_then(|format| format.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let features = file
+                .get("features")
+                .and_then(|features| features.as_array())
+                .map(|features| {
+                    features
+                        .iter()
+                        .filter_map(|feature| feature.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let ocr_text = file
+                .get("ocr_text")
+                .and_then(|lines| lines.as_array())
+                .map(|lines| {
+                    lines
+                        .iter()
+                        .filter_map(|line| line.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            manifests.insert(
+                format!("{industry}/{path}"),
+                Annotation {
+                    format,
+                    features,
+                    ocr_text,
+                },
+            );
+        }
+    }
+    Ok(manifests)
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => return Err(error).with_context(|| format!("读 {} 失败", dir.display())),
+    };
+    for entry in entries {
+        let entry = entry.with_context(|| format!("读 {} 失败", dir.display()))?;
+        let path = entry.path();
+        if path.is_dir() {
+            walk(&path, out)?;
+        } else if path.file_name().and_then(|name| name.to_str()) != Some("manifest.json") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// 一个文件的结果（`case` 的 `rel` / `declared` / `features` 由调用方补上）。
+type Outcome = Case;
+
+/// 一次运行的结局与它用到的种类（`evaluate` 据此决定要不要按改派再起一次容器类 worker）。
+struct Attempt {
+    case: Case,
+    status: DoneStatus,
+    family: Option<MagicFamily>,
+}
+
+/// 跑一个文件：按扩展名选起始种类；`text` 以 `redirect` 改派到容器类魔数族时，按核心的路径再起一次 `container`。
+fn evaluate(
+    worker: &Path,
+    runtime: &Path,
+    rel: &str,
+    path: &Path,
+    bytes: &[u8],
+    passwords: &[String],
+    worker_version: &mut String,
+) -> Result<Outcome> {
+    let start = Instant::now();
+    let initial = initial_kind(path);
+    let hint = hint_of(path);
+    let mut runner = Runner {
+        worker,
+        runtime,
+        rel,
+        bytes,
+        passwords,
+        worker_version,
+    };
+    let first = runner.run(initial.clone(), hint.clone(), start)?;
+    if initial == WorkerKind::Text && first.status == DoneStatus::Redirect {
+        if first.family.is_some_and(is_container_family) {
+            let second = runner.run(WorkerKind::Container, hint, start)?;
+            return Ok(second.case);
+        }
+        if first.family.is_some_and(is_image_family) {
+            let second = runner.run(WorkerKind::Image, hint, start)?;
+            return Ok(second.case);
+        }
+    }
+    Ok(first.case)
+}
+
+/// 一次评测的运行上下文（`evaluate` 建一次，改派到容器类时复用；`rel` 只用于报告，不含内容）。
+struct Runner<'a> {
+    worker: &'a Path,
+    runtime: &'a Path,
+    rel: &'a str,
+    bytes: &'a [u8],
+    passwords: &'a [String],
+    worker_version: &'a mut String,
+}
+
+impl Runner<'_> {
+    /// 起一次 worker、走一遍会话、按结局分类。
+    fn run(&mut self, kind: WorkerKind, hint: Option<String>, start: Instant) -> Result<Attempt> {
+        let worker = self.worker;
+        let runtime = self.runtime;
+        let rel = self.rel;
+        let bytes = self.bytes;
+        let passwords = self.passwords;
+        let failed = |note: String| Attempt {
+            case: Case {
+                rel: rel.to_string(),
+                declared: String::new(),
+                features: Vec::new(),
+                class: Class::Failed,
+                parser: "?".into(),
+                kind: kind_name(&kind),
+                detected: None,
+                encoding: None,
+                extension_mismatch: None,
+                quality: Vec::new(),
+                blocks: 0,
+                children: 0,
+                child_bytes: 0,
+                gbk_children: 0,
+                password_index: None,
+                note: Some(note),
+                millis: start.elapsed().as_millis(),
+                ocr_truth: Vec::new(),
+                ocr_lines: Vec::new(),
+            },
+            status: DoneStatus::Failed,
+            family: None,
+        };
+        let candidates = if kind == WorkerKind::Container && !passwords.is_empty() {
+            Some(passwords.to_vec())
+        } else {
+            None
+        };
+        // 图片任务带 OCR 设置：预算给看门狗时限的九成（核心另有余量公式，这里只要不被看门狗先杀）
+        let ocr = (kind == WorkerKind::Image).then(|| OcrSettings {
+            enabled: true,
+            threads: 2,
+            budget_ms: u64::try_from(deadline(bytes.len() as u64).as_millis() / 10 * 9)
+                .unwrap_or(u64::MAX)
+                .max(1),
+        });
+        let task = Task {
+            ocr,
+            task_id: "01900000-0000-7000-8000-000000000001".into(),
+            task_kind: TaskKind::Parse,
+            input_len: bytes.len() as u64,
+            input_sha256: hex(&Sha256::digest(bytes)),
+            format_hint: hint,
+            read_block: 65_536,
+            limits: task_limits(bytes.len() as u64, kind.clone()),
+            passwords: candidates,
+        };
+        let run = match worker_call(
+            worker,
+            runtime,
+            kind.clone(),
+            &task,
+            bytes,
+            deadline(bytes.len() as u64),
+        ) {
+            Ok(run) => run,
+            Err(error) => return Ok(failed(error)),
+        };
+        if !run.done_seen {
+            let reason = if run.killed {
+                format!("超时（{} 秒）", deadline(bytes.len() as u64).as_secs())
+            } else {
+                format!("done 之前标准输出结束（退出码 {:?}）", run.code)
+            };
+            return Ok(failed(reason));
+        }
+        if run.code != Some(0) {
+            return Ok(failed(format!("worker 退出码 {:?}（done 之后）", run.code)));
+        }
+        if run.stderr_bytes > 0 {
+            return Ok(failed(format!(
+                "worker 向标准错误写了 {} 字节",
+                run.stderr_bytes
+            )));
+        }
+        if self.worker_version.is_empty() {
+            *self.worker_version = run.hello.worker_version.clone();
+        }
+        let done = run.done.expect("done 已收到");
+        // 与核心的 check_done 同一组核对：子文件计数、带 IR 的结束方式下引用与 child 帧一一对应。
+        if done.stats.children != run.children {
+            return Ok(failed(format!(
+                "done.stats.children = {}，收到 {} 个 child 帧",
+                done.stats.children, run.children
+            )));
+        }
+        if matches!(done.status, DoneStatus::Ok | DoneStatus::PasswordRequired)
+            && run.child_refs != run.children
+        {
+            return Ok(failed(format!(
+                "ir-refs 里的子文件引用 {} 个，child 帧 {} 个",
+                run.child_refs, run.children
+            )));
+        }
+        let class = match done.status {
+            DoneStatus::Redirect | DoneStatus::Unsupported => Class::Unsupported,
+            DoneStatus::Ok => {
+                if !done.quality.iter().any(|flag| degrades(*flag)) {
+                    Class::Success
+                } else {
+                    Class::Partial
+                }
+            }
+            DoneStatus::PasswordRequired => Class::PasswordRequired,
+            DoneStatus::ArchiveLimit => Class::ArchiveLimit,
+            DoneStatus::Failed => Class::Failed,
+        };
+        let parser = match (&done.status, &run.head) {
+            (DoneStatus::Redirect, _) => match done.redirect_to {
+                Some(family) => format!("改派:{family:?}").to_ascii_lowercase(),
+                None => "改派".into(),
+            },
+            (DoneStatus::Unsupported, None) => match done.redirect_to {
+                Some(family) => format!("细分:{family:?}").to_ascii_lowercase(),
+                None => "细分为暂不支持的格式".into(),
+            },
+            (_, Some(head)) => head.parser.id.clone(),
+            _ => "?".into(),
+        };
+        let note = match (&done.status, class) {
+            (DoneStatus::Redirect, _) => Some(format!("改派到 {:?}", done.redirect_to)),
+            (DoneStatus::Unsupported, _) => Some(match done.redirect_to {
+                Some(family) => format!("暂不支持：{family:?}"),
+                None => "done.status = unsupported".into(),
+            }),
+            (DoneStatus::Failed, _) => {
+                Some(format!("done.status = failed（质量 {:?}）", done.quality))
+            }
+            (DoneStatus::ArchiveLimit, _) => Some("done.status = archive_limit".into()),
+            (DoneStatus::PasswordRequired, _) => {
+                Some("done.status = password_required（没有可用口令）".into())
+            }
+            _ => None,
+        };
+        // 口令下标越界是协议违规（核心同一规则）。
+        if let Some(index) = done.password_index {
+            let count = task.passwords.as_ref().map_or(0, Vec::len);
+            if usize::try_from(index).map_or(true, |index| index >= count) {
+                return Ok(failed(format!(
+                    "done.password_index = {index} 越界（候选口令 {count} 个）"
+                )));
+            }
+        }
+        let detected = run
+            .head
+            .as_ref()
+            .map(|head| head.format.detected.clone())
+            .or_else(|| {
+                done.redirect_to
+                    .map(|family| format!("{family:?}").to_ascii_lowercase())
+            });
+        Ok(Attempt {
+            case: Case {
+                rel: rel.to_string(),
+                declared: String::new(),
+                features: Vec::new(),
+                class,
+                parser,
+                kind: kind_name(&kind),
+                detected,
+                encoding: run.head.as_ref().and_then(|head| head.format.encoding),
+                extension_mismatch: run.head.as_ref().map(|head| head.format.extension_mismatch),
+                quality: done.quality.clone(),
+                blocks: u64::from(done.stats.blocks),
+                children: u64::from(run.children),
+                child_bytes: run.child_bytes,
+                gbk_children: run.gbk_children,
+                password_index: done.password_index,
+                note,
+                millis: start.elapsed().as_millis(),
+                ocr_truth: Vec::new(),
+                ocr_lines: run.ocr_lines,
+            },
+            status: done.status,
+            family: done.redirect_to,
+        })
+    }
+}
+
+/// 扩展名提示：小写 ASCII 字母与数字、1–16 个字符（与核心给 `task.format_hint` 的规范化相同）；否则没有。
+fn hint_of(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if (1..=16).contains(&ext.len())
+        && ext
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    {
+        Some(ext)
+    } else {
+        None
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// 一次会话的原始结果。
+struct RawRun {
+    hello: Hello,
+    head: Option<IrHead>,
+    done: Option<Done>,
+    done_seen: bool,
+    code: Option<i32>,
+    stderr_bytes: usize,
+    killed: bool,
+    /// 收到的 `child` 帧数与数据字节数（容器类）。
+    children: u32,
+    child_bytes: u64,
+    /// 子文件名按 GB18030 解码的个数（ING-010）。
+    gbk_children: u64,
+    /// `ir-refs` 里的子文件引用数。
+    child_refs: u32,
+    /// OCR 识别出的行（`text_line`，来源 `ocr`），按出现顺序。
+    ocr_lines: Vec<String>,
+}
+
+/// 起 worker、送任务、按协议答复取数与子文件数据，收到 `done` 后等进程结束。
+fn worker_call(
+    worker: &Path,
+    runtime: &Path,
+    kind: WorkerKind,
+    task: &Task,
+    input: &[u8],
+    deadline: Duration,
+) -> std::result::Result<RawRun, String> {
+    let version = WORKER_PROTOCOL_VERSION.to_string();
+    let mut child = Command::new(worker)
+        .args([kind.as_str(), &version])
+        .env_clear()
+        .current_dir(runtime)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("启动 worker 失败：{error}"))?;
+    let mut stdin = child.stdin.take().ok_or("没有标准输入")?;
+    let mut stdout = child.stdout.take().ok_or("没有标准输出")?;
+    let mut stderr = child.stderr.take().ok_or("没有标准错误")?;
+    let stderr = std::thread::spawn(move || {
+        let mut sink = Vec::new();
+        stderr.read_to_end(&mut sink).unwrap_or(usize::MAX)
+    });
+    let child = Arc::new(Mutex::new(child));
+    let killed = Arc::new(Mutex::new(false));
+    let watchdog = {
+        let child = Arc::clone(&child);
+        let killed = Arc::clone(&killed);
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            loop {
+                if start.elapsed() > deadline {
+                    *killed.lock().expect("锁") = true;
+                    let _ = child.lock().expect("锁").kill();
+                    return;
+                }
+                if child
+                    .lock()
+                    .expect("锁")
+                    .try_wait()
+                    .ok()
+                    .flatten()
+                    .is_some()
+                {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
+    };
+
+    // 发任务（worker 在发完 hello 之后等它；先写进去，管道会缓冲）
+    let task_bytes =
+        serde_json::to_vec(task).map_err(|error| format!("序列化任务失败：{error}"))?;
+    let _ = send_frame(&mut stdin, FrameKind::Task, &task_bytes);
+
+    let mut hello = None;
+    let mut head = None;
+    let mut done = None;
+    let mut done_seen = false;
+    let mut charged = 0_u64;
+    // 子文件：`child` 帧声明长度，其后的数据帧合计恰好这么多字节；`child_data` 里 worker 也可以取数
+    // （sandbox.md 第 8.4 节的 child_reading），所以 `read` 任何时候都照常答复。
+    let mut child_count = 0_u32;
+    let mut child_bytes = 0_u64;
+    let mut gbk_children = 0_u64;
+    let mut child_refs = 0_u32;
+    let mut ocr_lines: Vec<String> = Vec::new();
+    let mut open_child: Option<u64> = None;
+    let mut fault: Option<String> = None;
+    while let Some((frame_kind, payload)) = recv_frame(&mut stdout) {
+        match frame_kind {
+            FrameKind::Hello => {
+                if hello.is_some() {
+                    fault = Some("重复的 hello 帧".into());
+                    break;
+                }
+                match serde_json::from_slice::<Hello>(&payload) {
+                    Ok(value) => hello = Some(value),
+                    Err(_) => {
+                        fault = Some("hello 不合契约".into());
+                        break;
+                    }
+                }
+            }
+            FrameKind::IrHead => {
+                if head.is_some() || done_seen {
+                    fault = Some("重复或过晚的 ir-head 帧".into());
+                    break;
+                }
+                match serde_json::from_slice::<IrHead>(&payload) {
+                    Ok(value) => head = Some(value),
+                    Err(_) => {
+                        fault = Some("ir-head 不合契约".into());
+                        break;
+                    }
+                }
+            }
+            FrameKind::IrBlocks => match serde_json::from_slice::<IrBlocks>(&payload) {
+                Ok(batch) => ocr_lines.extend(
+                    batch
+                        .blocks
+                        .into_iter()
+                        .filter(|block| {
+                            matches!(block.kind, BlockKind::TextLine)
+                                && block.origin == TextOrigin::Ocr
+                        })
+                        .map(|block| block.text),
+                ),
+                Err(_) => {
+                    fault = Some("ir-blocks 不合契约".into());
+                    break;
+                }
+            },
+            FrameKind::IrRefs => match serde_json::from_slice::<IrRefs>(&payload) {
+                Ok(refs) => {
+                    child_refs = child_refs
+                        .saturating_add(u32::try_from(refs.children.len()).unwrap_or(u32::MAX));
+                    gbk_children = gbk_children.saturating_add(
+                        refs.children
+                            .iter()
+                            .filter(|child| child.name_encoding == Some(NameEncoding::Gb18030))
+                            .count() as u64,
+                    );
+                }
+                Err(_) => {
+                    fault = Some("ir-refs 不合契约".into());
+                    break;
+                }
+            },
+            FrameKind::Child => {
+                if open_child.is_some() {
+                    fault = Some("上一个子文件的数据还没传完就来了新的 child 帧".into());
+                    break;
+                }
+                let Ok(header) = serde_json::from_slice::<ChildHeader>(&payload) else {
+                    fault = Some("child 不合契约".into());
+                    break;
+                };
+                if header.index != child_count {
+                    fault = Some(format!(
+                        "child.index = {}，应为 {child_count}",
+                        header.index
+                    ));
+                    break;
+                }
+                child_count += 1;
+                if child_count > task.limits.max_children {
+                    fault = Some(format!("子文件数超过限额 {}", task.limits.max_children));
+                    break;
+                }
+                let allowed = task.limits.max_child_bytes.saturating_sub(child_bytes);
+                if header.size > allowed {
+                    fault = Some(format!(
+                        "子文件声明 {} 字节，超出剩余额度 {allowed}",
+                        header.size
+                    ));
+                    break;
+                }
+                if header.size > 0 {
+                    open_child = Some(header.size);
+                }
+            }
+            FrameKind::Data => {
+                let Some(remaining) = open_child else {
+                    fault = Some("不在 child_data 里却收到数据帧".into());
+                    break;
+                };
+                let len = payload.len() as u64;
+                if len > remaining {
+                    fault = Some(format!("子文件数据帧 {len} 字节，超过剩余 {remaining}"));
+                    break;
+                }
+                child_bytes = child_bytes.saturating_add(len);
+                open_child = (remaining > len).then_some(remaining - len);
+            }
+            FrameKind::Read => {
+                let Ok(read) = serde_json::from_slice::<ReadRequest>(&payload) else {
+                    fault = Some("read 不合契约".into());
+                    break;
+                };
+                let end = read.offset.saturating_add(u64::from(read.len));
+                if end > input.len() as u64 {
+                    fault = Some("read 越出输入范围".into());
+                    break;
+                }
+                let block = u64::from(task.read_block);
+                charged = charged.saturating_add(
+                    ((end - 1) / block - read.offset / block + 1).saturating_mul(block),
+                );
+                if charged > task.limits.read_quota {
+                    fault = Some("取数超过配额".into());
+                    break;
+                }
+                if send_frame(
+                    &mut stdin,
+                    FrameKind::Data,
+                    &input[read.offset as usize..end as usize],
+                )
+                .is_err()
+                {
+                    fault = Some("写数据帧失败".into());
+                    break;
+                }
+            }
+            FrameKind::Done => {
+                match serde_json::from_slice::<Done>(&payload) {
+                    Ok(value) => {
+                        done = Some(value);
+                        done_seen = true;
+                    }
+                    Err(_) => fault = Some("done 不合契约".into()),
+                }
+                break;
+            }
+            other => {
+                fault = Some(format!("不该出现的帧 {other:?}"));
+                break;
+            }
+        }
+    }
+    if let Some(remaining) = open_child {
+        fault = Some(format!("done 之前子文件还差 {remaining} 字节"));
+    }
+    if let Some(fault) = fault {
+        return Err(fault);
+    }
+    drop(stdin);
+    let mut rest = Vec::new();
+    let _ = stdout.read_to_end(&mut rest);
+    let stderr_bytes = stderr.join().unwrap_or(usize::MAX);
+    let code = loop {
+        if let Some(status) = child.lock().expect("锁").try_wait().expect("等待") {
+            break status.code();
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    watchdog.join().expect("看门狗");
+    let killed = *killed.lock().expect("锁");
+    Ok(RawRun {
+        hello: hello.ok_or("没有收到 hello")?,
+        head,
+        done,
+        done_seen,
+        code,
+        stderr_bytes,
+        killed,
+        children: child_count,
+        child_bytes,
+        gbk_children,
+        child_refs,
+        ocr_lines,
+    })
+}
+
+/// 去掉全部空白后的字符序列（OCR 的空格与换行不可靠，按字符比）。
+fn ocr_chars(lines: &[String]) -> Vec<char> {
+    lines
+        .iter()
+        .flat_map(|line| line.chars())
+        .filter(|ch| !ch.is_whitespace())
+        .collect()
+}
+
+/// 按 Unicode 字符的编辑距离（插入、删除、替换各算 1）。两行滚动数组，内存与较短一侧成正比。
+fn edit_distance(a: &[char], b: &[char]) -> usize {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    let mut previous: Vec<usize> = (0..=short.len()).collect();
+    let mut current = vec![0_usize; short.len() + 1];
+    for (i, lc) in long.iter().enumerate() {
+        current[0] = i + 1;
+        for (j, sc) in short.iter().enumerate() {
+            let substitute = previous[j] + usize::from(lc != sc);
+            current[j + 1] = substitute.min(previous[j + 1] + 1).min(current[j] + 1);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[short.len()]
+}
+
+/// 一个文件的 OCR 比对：（编辑距离，真值字符数）。距离按真值长度封顶（准确率不低于 0）。单侧至多比
+/// [`OCR_COMPARE_MAX_CHARS`] 个字符（超出的截掉，报告里注明）。
+fn ocr_score(truth: &[String], recognized: &[String]) -> (usize, usize) {
+    let mut truth = ocr_chars(truth);
+    let mut recognized = ocr_chars(recognized);
+    truth.truncate(OCR_COMPARE_MAX_CHARS);
+    recognized.truncate(OCR_COMPARE_MAX_CHARS);
+    let distance = edit_distance(&truth, &recognized).min(truth.len());
+    (distance, truth.len())
+}
+
+/// 单个文件 OCR 比对的字符上限（编辑距离是平方复杂度）。
+const OCR_COMPARE_MAX_CHARS: usize = 20_000;
+
+fn send_frame(stdin: &mut ChildStdin, kind: FrameKind, payload: &[u8]) -> std::io::Result<()> {
+    let header = FrameHeader {
+        kind,
+        len: u32::try_from(payload.len()).expect("长度"),
+    };
+    stdin.write_all(&header.encode())?;
+    stdin.write_all(payload)?;
+    stdin.flush()
+}
+
+fn recv_frame(stdout: &mut ChildStdout) -> Option<(FrameKind, Vec<u8>)> {
+    let mut raw = [0_u8; FrameHeader::LEN];
+    read_exact_or_eof(stdout, &mut raw)?;
+    let header = FrameHeader::decode(raw, MAX_FRAME_BYTES).ok()?;
+    let mut payload = vec![0_u8; header.len as usize];
+    read_exact_or_eof(stdout, &mut payload)?;
+    Some((header.kind, payload))
+}
+
+fn read_exact_or_eof(stdout: &mut ChildStdout, buf: &mut [u8]) -> Option<()> {
+    let mut got = 0;
+    while got < buf.len() {
+        match stdout.read(&mut buf[got..]) {
+            Ok(0) => return None,
+            Ok(n) => got += n,
+            Err(_) => return None,
+        }
+    }
+    Some(())
+}
+
+/// 声明为文本 / 配置 / 表格格式（本切片能解析的族）的 manifest 格式名。被改派说明标注或资料有问题。
+const COVERED_FORMATS: &[&str] = &[
+    "txt",
+    "text",
+    "log",
+    "out",
+    "err",
+    "md",
+    "markdown",
+    "conf",
+    "cfg",
+    "cnf",
+    "ini",
+    "json",
+    "yaml",
+    "yml",
+    "toml",
+    "xml",
+    "plist",
+    "properties",
+    "env",
+    "csv",
+    "tsv",
+    "netdev",
+    "noext",
+    "rst",
+    "adoc",
+    "html",
+    "reg",
+    "rdp",
+    "xsh",
+    "bat",
+    "ps1",
+    "cmd",
+    "vbs",
+    "pem",
+    "known_hosts",
+    "key_pem",
+    "key_openssh",
+    "tf",
+    "tfvars",
+    "tfstate",
+    "har",
+    "ipynb",
+    "vue",
+    "tsx",
+    "py",
+    "rs",
+    "js",
+    "ts",
+    "go",
+    "java",
+    "c",
+    "h",
+    "cpp",
+    "cs",
+    "rb",
+    "php",
+    "sql",
+    "sh",
+    "bash",
+    "lua",
+    "pl",
+    "r",
+    "swift",
+    "kt",
+    // 切片 5 的容器类与更多 Rust 解析器（ADR-0036 D60、D66、D70）
+    "zip",
+    "7z",
+    "rar",
+    "tar",
+    "gz",
+    "tgz",
+    "taz",
+    "bz2",
+    "tbz",
+    "tbz2",
+    "xz",
+    "txz",
+    "jar",
+    "war",
+    "ear",
+    "epub",
+    "xlsx",
+    "xlsm",
+    "xlsb",
+    "xls",
+    "xlt",
+    "et",
+    "ods",
+    "eml",
+    "msg",
+    "mht",
+    "mhtml",
+    "drawio",
+    "dio",
+    "vsdx",
+    "ofd",
+    "cer",
+    "crt",
+    "der",
+    "jks",
+    "jceks",
+    "p12",
+    "pfx",
+    "ppk",
+    "ssh_pub",
+    "authorized_keys",
+    "kdbx",
+    "ovpn",
+    "wireguard",
+    "ssh_config",
+    "tnsnames",
+    "odbc_ini",
+    "evtx",
+    // 切片 6 的图片（ADR-0037 D71）
+    "png",
+    "jpg",
+    "jpeg",
+    "bmp",
+    "gif",
+    "tif",
+    "tiff",
+    "webp",
+];
+
+impl Report {
+    /// OCR 一节（见模块文档的“OCR 指标”）。只有计数、路径与准确率，不含识别出的文字（红线 1）。
+    fn describe_ocr(&self) -> String {
+        let mut out = String::from("\n## OCR（字符准确率，ADR-0037；PRS-009）\n\n");
+        let with_truth: Vec<&Case> = self
+            .cases
+            .iter()
+            .filter(|case| !case.ocr_truth.is_empty())
+            .collect();
+        let images: Vec<&Case> = with_truth
+            .iter()
+            .copied()
+            .filter(|case| case.kind == "image")
+            .collect();
+        out.push_str(&format!(
+            "- 模型：{}\n",
+            if self.ocr_models {
+                "已给（--ocr-models），图片真的做 OCR"
+            } else {
+                "没给 --ocr-models：OCR 降级为不可用，下面不评测准确率"
+            }
+        ));
+        out.push_str(&format!(
+            "- 有 OCR 真值（manifest 的 ocr_text）的文件 {} 个：独立图片 {} 个；没有 OCR 路径的 {} 个（文档里的嵌入截图要等核心展开子文件、图片型 PDF 等切片 7）\n",
+            with_truth.len(),
+            images.len(),
+            with_truth.len() - images.len()
+        ));
+        if !self.ocr_models || images.is_empty() {
+            return out;
+        }
+        let mut by_format: BTreeMap<&str, (u64, usize, usize)> = BTreeMap::new();
+        let mut scored: Vec<(f64, &str)> = Vec::new();
+        let (mut distance_total, mut chars_total) = (0_usize, 0_usize);
+        for case in &images {
+            let (distance, chars) = ocr_score(&case.ocr_truth, &case.ocr_lines);
+            let entry = by_format.entry(case.declared.as_str()).or_default();
+            entry.0 += 1;
+            entry.1 += chars;
+            entry.2 += distance;
+            distance_total += distance;
+            chars_total += chars;
+            if chars > 0 {
+                scored.push((1.0 - distance as f64 / chars as f64, case.rel.as_str()));
+            }
+        }
+        let accuracy = |distance: usize, chars: usize| -> String {
+            if chars == 0 {
+                "—".to_string()
+            } else {
+                format!("{:.1}%", (1.0 - distance as f64 / chars as f64) * 100.0)
+            }
+        };
+        out.push_str(
+            "\n| 格式 | 文件数 | 真值字符 | 编辑距离 | 字符准确率 |\n|---|---:|---:|---:|---:|\n",
+        );
+        for (format, (files, chars, distance)) in &by_format {
+            out.push_str(&format!(
+                "| {} | {files} | {chars} | {distance} | {} |\n",
+                escape_cell(format),
+                accuracy(*distance, *chars)
+            ));
+        }
+        out.push_str(&format!(
+            "| 合计 | {} | {chars_total} | {distance_total} | {} |\n",
+            images.len(),
+            accuracy(distance_total, chars_total)
+        ));
+        scored.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)));
+        if !scored.is_empty() {
+            out.push_str("\n准确率最低的文件：\n\n");
+            for (rate, rel) in scored.iter().take(10) {
+                out.push_str(&format!("- `{rel}`：{:.1}%\n", rate * 100.0));
+            }
+        }
+        out
+    }
+
+    /// 渲染成 Markdown 报告。
+    pub fn describe(&self) -> String {
+        let mut out = String::new();
+        let mut by_format: BTreeMap<&str, Tally> = BTreeMap::new();
+        let mut by_parser: BTreeMap<&str, Tally> = BTreeMap::new();
+        let mut by_kind: BTreeMap<&str, Tally> = BTreeMap::new();
+        let mut quality: BTreeMap<&str, u64> = BTreeMap::new();
+        let mut mismatches: Vec<String> = Vec::new();
+        let mut observations: Vec<String> = Vec::new();
+        let mut failures: Vec<String> = Vec::new();
+        let mut total = Tally::default();
+        for case in &self.cases {
+            let annotated_non_utf8 = case
+                .features
+                .iter()
+                .any(|feature| feature == "non_utf8_encoding");
+            by_format
+                .entry(case.declared.as_str())
+                .or_default()
+                .add(case, annotated_non_utf8);
+            by_parser
+                .entry(case.parser.as_str())
+                .or_default()
+                .add(case, annotated_non_utf8);
+            by_kind
+                .entry(case.kind)
+                .or_default()
+                .add(case, annotated_non_utf8);
+            total.add(case, false);
+            for flag in &case.quality {
+                *quality.entry(flag_name(*flag)).or_insert(0_u64) += 1;
+            }
+            if annotated_non_utf8 {
+                match (case.class, case.encoding) {
+                    (
+                        Class::Success
+                        | Class::Partial
+                        | Class::PasswordRequired
+                        | Class::ArchiveLimit,
+                        Some(encoding),
+                    ) if encoding != TextEncoding::Utf8 => {}
+                    (
+                        Class::Success
+                        | Class::Partial
+                        | Class::PasswordRequired
+                        | Class::ArchiveLimit,
+                        Some(encoding),
+                    ) => mismatches.push(format!(
+                        "编码不符：`{}`（声明 {}，标注 non_utf8_encoding，判定 {}）",
+                        case.rel,
+                        case.declared,
+                        encoding_name(encoding)
+                    )),
+                    (
+                        Class::Success
+                        | Class::Partial
+                        | Class::PasswordRequired
+                        | Class::ArchiveLimit,
+                        None,
+                    ) => observations.push(format!(
+                        "编码无法核对：`{}`（声明 {}，标注 non_utf8_encoding，没有编码判定）",
+                        case.rel, case.declared
+                    )),
+                    _ => observations.push(format!(
+                        "编码无法核对：`{}`（声明 {}，标注 non_utf8_encoding，结局 {}）",
+                        case.rel,
+                        case.declared,
+                        case.class.name()
+                    )),
+                }
+            } else if let (
+                Class::Success | Class::Partial | Class::PasswordRequired | Class::ArchiveLimit,
+                Some(encoding),
+            ) = (case.class, case.encoding)
+                && encoding != TextEncoding::Utf8
+            {
+                observations.push(format!(
+                    "编码未标注：`{}`（声明 {}，判定 {}，manifest 没有 non_utf8_encoding）",
+                    case.rel,
+                    case.declared,
+                    encoding_name(encoding)
+                ));
+            }
+            let annotated_gbk = case
+                .features
+                .iter()
+                .any(|feature| feature == "gbk_filename");
+            if annotated_gbk
+                && matches!(
+                    case.class,
+                    Class::Success | Class::Partial | Class::PasswordRequired | Class::ArchiveLimit
+                )
+                && case.gbk_children == 0
+            {
+                mismatches.push(format!(
+                    "GBK 成员名未识别：`{}`（声明 {}，manifest 标注 gbk_filename，解析器 {}）",
+                    case.rel, case.declared, case.parser
+                ));
+            }
+            if !annotated_gbk && case.gbk_children > 0 {
+                observations.push(format!(
+                    "成员名按 GB18030 解码但未标注：`{}`（声明 {}，{} 个）",
+                    case.rel, case.declared, case.gbk_children
+                ));
+            }
+            let annotated_mismatch = case
+                .features
+                .iter()
+                .any(|feature| feature == "extension_mismatch");
+            match (annotated_mismatch, case.class, case.extension_mismatch) {
+                (true, Class::Success | Class::Partial, Some(false)) => mismatches.push(format!(
+                    "扩展名不符未标记：`{}`（声明 {}，manifest 标注 extension_mismatch）",
+                    case.rel, case.declared
+                )),
+                (true, Class::Unsupported, _) => observations.push(format!(
+                    "扩展名不符无法核对：`{}`（声明 {}，改派到别的族，本切片没有该族的解析器）",
+                    case.rel, case.declared
+                )),
+                (false, Class::Success | Class::Partial, Some(true)) => observations.push(format!(
+                    "扩展名不符未标注：`{}`（声明 {}，识别出的是别的族，manifest 没有 extension_mismatch）",
+                    case.rel, case.declared
+                )),
+                _ => {}
+            }
+            if COVERED_FORMATS.contains(&case.declared.as_str()) && case.class == Class::Unsupported
+            {
+                mismatches.push(format!(
+                    "声明为可解析格式却改派：`{}`（声明 {} → {}）",
+                    case.rel, case.declared, case.parser
+                ));
+            }
+            if case.class == Class::Failed {
+                failures.push(format!(
+                    "解析失败：`{}`（声明 {}，解析器 {}，{}）",
+                    case.rel,
+                    case.declared,
+                    case.parser,
+                    case.note.as_deref().unwrap_or("没有说明")
+                ));
+            }
+        }
+
+        out.push_str("# 解析评测（cargo xtask eval-parse）\n\n");
+        out.push_str(&format!(
+            "- worker：`{}`（版本 {}）\n",
+            self.worker.display(),
+            self.worker_version
+        ));
+        out.push_str(&format!("- 语料：`{}`\n", self.corpus.display()));
+        out.push_str(&format!(
+            "- 文件：{} 个；用时 {:.1} 秒\n",
+            self.cases.len(),
+            self.elapsed.as_secs_f64()
+        ));
+        out.push_str(&format!(
+            "- 候选口令：{} 个（内容不输出）\n",
+            self.password_candidates
+        ));
+        let kinds: Vec<String> = by_kind
+            .iter()
+            .map(|(kind, tally)| format!("{kind} {} 个", tally.files))
+            .collect();
+        out.push_str(&format!("- 种类：{}\n\n", kinds.join("，")));
+
+        out.push_str("## 汇总（D59 暂定目标：完全成功率 ≥ 90%，不失败率 ≥ 99%）\n\n");
+        out.push_str(
+            "| 口径 | 分母 | 成功 | partial | 需要口令 | archive_limit | failed | 完全成功率 | 不失败率 | 判定 |\n",
+        );
+        out.push_str("|---|---:|---:|---:|---:|---:|---:|---:|---:|---|\n");
+        out.push_str(&format!(
+            "| 全部已登记解析器处理 | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            total.judged(),
+            total.success,
+            total.partial,
+            total.password_required,
+            total.archive_limit,
+            total.failed,
+            rate_cell(total.success_rate()),
+            rate_cell(total.non_failure_rate()),
+            target_cell(total.reaches_target()),
+        ));
+        out.push_str(&format!(
+            "| 不含“需要口令” | {} | {} | {} | — | {} | {} | {} | {} | {} |\n",
+            total.judged_without_passwords(),
+            total.success,
+            total.partial,
+            total.archive_limit,
+            total.failed,
+            rate_cell(total.success_rate_without_passwords()),
+            rate_cell(total.non_failure_rate_without_passwords()),
+            target_cell(
+                total
+                    .success_rate_without_passwords()
+                    .zip(total.non_failure_rate_without_passwords())
+                    .map(|(success, non_failure)| success >= 90.0 && non_failure >= 99.0)
+            ),
+        ));
+        out.push_str(&format!(
+            "\n`unsupported` 的 {} 个文件（改派或本切片暂不支持）不计入分母。\n\n",
+            total.unsupported
+        ));
+
+        out.push_str("## 按格式\n\n");
+        out.push_str(
+            "| 格式 | 文件数 | 成功 | partial | 需要口令 | archive_limit | failed | unsupported | 子文件 | 块数 | 完全成功率 | 不失败率 | 达标 | 编码符合/核对 | GBK 成员名 |\n",
+        );
+        out.push_str("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|\n");
+        for (format, tally) in &by_format {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                escape_cell(format),
+                tally.files,
+                tally.success,
+                tally.partial,
+                tally.password_required,
+                tally.archive_limit,
+                tally.failed,
+                tally.unsupported,
+                tally.children,
+                tally.blocks,
+                rate_cell(tally.success_rate()),
+                rate_cell(tally.non_failure_rate()),
+                target_cell(tally.reaches_target()),
+                tally.encoding_cell(),
+                tally.gbk_cell()
+            ));
+        }
+
+        out.push_str("\n## 按解析器\n\n");
+        out.push_str(
+            "| 解析器 | 文件数 | 成功 | partial | 需要口令 | archive_limit | failed | unsupported | 子文件 | 块数 |\n",
+        );
+        out.push_str("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+        for (parser, tally) in &by_parser {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                escape_cell(parser),
+                tally.files,
+                tally.success,
+                tally.partial,
+                tally.password_required,
+                tally.archive_limit,
+                tally.failed,
+                tally.unsupported,
+                tally.children,
+                tally.blocks
+            ));
+        }
+
+        out.push_str("\n## 按种类\n\n");
+        out.push_str("| 种类 | 文件数 | 成功 | partial | 需要口令 | archive_limit | failed | unsupported | 子文件 |\n");
+        out.push_str("|---|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+        for (kind, tally) in &by_kind {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                escape_cell(kind),
+                tally.files,
+                tally.success,
+                tally.partial,
+                tally.password_required,
+                tally.archive_limit,
+                tally.failed,
+                tally.unsupported,
+                tally.children
+            ));
+        }
+
+        // 未达标的格式：按原因归类，列出前几类（成功之外都算，unsupported 不在分母里，单列）。
+        let mut below_target: Vec<(&str, &Tally)> = by_format
+            .iter()
+            .filter(|(_, tally)| tally.reaches_target() == Some(false))
+            .map(|(format, tally)| (*format, tally))
+            .collect();
+        below_target.sort_by(|a, b| a.0.cmp(b.0));
+        out.push_str(&self.describe_ocr());
+        out.push_str("\n## 未达标格式的原因\n\n");
+        if below_target.is_empty() {
+            out.push_str("没有。\n");
+        } else {
+            for (format, _) in below_target {
+                let mut reasons: BTreeMap<String, u64> = BTreeMap::new();
+                let mut unsupported = 0_u64;
+                for case in &self.cases {
+                    if case.declared != format || case.class == Class::Success {
+                        if case.declared == format && case.class == Class::Unsupported {
+                            unsupported += 1;
+                        }
+                        continue;
+                    }
+                    let reason = match case.class {
+                        Class::Partial => {
+                            let flags: Vec<&str> =
+                                case.quality.iter().map(|flag| flag_name(*flag)).collect();
+                            format!("partial（{}）", flags.join("、"))
+                        }
+                        Class::PasswordRequired => "需要口令（没有可用候选口令）".into(),
+                        Class::ArchiveLimit => "archive_limit（炸弹判定）".into(),
+                        Class::Failed => {
+                            let note = case.note.as_deref().unwrap_or("没有说明");
+                            let note: String = note.chars().take(80).collect();
+                            format!("failed（{note}）")
+                        }
+                        Class::Unsupported | Class::Success => continue,
+                    };
+                    *reasons.entry(reason).or_insert(0) += 1;
+                }
+                let mut reasons: Vec<(String, u64)> = reasons.into_iter().collect();
+                reasons.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                let text = reasons
+                    .iter()
+                    .take(5)
+                    .map(|(reason, count)| format!("{reason} ×{count}"))
+                    .collect::<Vec<_>>()
+                    .join("；");
+                out.push_str(&format!(
+                    "- `{format}`：{text}{}\n",
+                    if unsupported > 0 {
+                        format!("；另外 {unsupported} 个暂不支持（不计入）")
+                    } else {
+                        String::new()
+                    }
+                ));
+            }
+            out.push('\n');
+        }
+
+        out.push_str("## 容器类的子文件\n\n");
+        let with_children = self.cases.iter().filter(|case| case.children > 0).count();
+        let total_children: u64 = self.cases.iter().map(|case| case.children).sum();
+        let total_child_bytes: u64 = self.cases.iter().map(|case| case.child_bytes).sum();
+        let unlocked = self
+            .cases
+            .iter()
+            .filter(|case| case.password_index.is_some())
+            .count();
+        out.push_str(&format!(
+            "- 回传了子文件的容器：{with_children} 个；子文件合计 {total_children} 个、{total_child_bytes} 字节\n"
+        ));
+        if self.password_candidates > 0 {
+            out.push_str(&format!(
+                "- 用候选口令解开的容器：{unlocked} 个（下标不列，口令内容不输出）\n"
+            ));
+        }
+        let mut top: Vec<&Case> = self.cases.iter().filter(|case| case.children > 0).collect();
+        top.sort_by_key(|case| std::cmp::Reverse(case.children));
+        if !top.is_empty() {
+            out.push_str("- 成员最多的容器：");
+            let items: Vec<String> = top
+                .iter()
+                .take(5)
+                .map(|case| format!("`{}`（{} 个）", case.rel, case.children))
+                .collect();
+            out.push_str(&items.join("、"));
+            out.push('\n');
+        }
+
+        let mut detected: BTreeMap<&str, u64> = BTreeMap::new();
+        for case in &self.cases {
+            if let Some(name) = case.detected.as_deref() {
+                *detected.entry(name).or_insert(0) += 1;
+            }
+        }
+        out.push_str("\n## 识别结果分布\n\n");
+        if detected.is_empty() {
+            out.push_str("没有识别结果。\n");
+        } else {
+            out.push_str("| detected | 文件数 |\n|---|---:|\n");
+            for (name, count) in &detected {
+                out.push_str(&format!("| {} | {count} |\n", escape_cell(name)));
+            }
+        }
+
+        out.push_str("\n## 质量标记分布\n\n");
+        if quality.is_empty() {
+            out.push_str("没有质量标记。\n");
+        } else {
+            for (flag, count) in &quality {
+                out.push_str(&format!("- `{flag}`：{count} 个文件\n"));
+            }
+        }
+
+        out.push_str("\n## 标注不符\n\n");
+        if mismatches.is_empty() {
+            out.push_str("没有。\n");
+        } else {
+            for line in &mismatches {
+                out.push_str(&format!("- {line}\n"));
+            }
+        }
+
+        out.push_str("\n## 观察（未标注或无法核对，不算错误）\n\n");
+        if observations.is_empty() {
+            out.push_str("没有。\n");
+        } else {
+            out.push_str(&format!("共 {} 条。\n\n", observations.len()));
+            for line in &observations {
+                out.push_str(&format!("- {line}\n"));
+            }
+        }
+
+        let mut partial_files: Vec<&Case> = self
+            .cases
+            .iter()
+            .filter(|case| !case.quality.is_empty())
+            .collect();
+        partial_files.sort_by_key(|case| case.rel.as_str());
+        out.push_str("\n## 带质量标记的文件\n\n");
+        if partial_files.is_empty() {
+            out.push_str("没有。\n");
+        } else {
+            for case in &partial_files {
+                let flags: Vec<&str> = case.quality.iter().map(|flag| flag_name(*flag)).collect();
+                out.push_str(&format!(
+                    "- `{}`（声明 {}，解析器 {}，{}）\n",
+                    case.rel,
+                    case.declared,
+                    case.parser,
+                    flags.join("、")
+                ));
+            }
+        }
+
+        let mut slowest: Vec<&Case> = self.cases.iter().collect();
+        slowest.sort_by_key(|case| std::cmp::Reverse(case.millis));
+        out.push_str("\n## 最慢的文件\n\n");
+        for case in slowest.iter().take(5) {
+            out.push_str(&format!(
+                "- `{}`：{} ms（{}）\n",
+                case.rel,
+                case.millis,
+                case.class.name()
+            ));
+        }
+
+        out.push_str("\n## 解析失败\n\n");
+        if failures.is_empty() {
+            out.push_str("没有。\n");
+        } else {
+            for line in &failures {
+                out.push_str(&format!("- {line}\n"));
+            }
+        }
+        out
+    }
+}
+
+/// 百分比单元格；没有分母时是 `—`。
+fn rate_cell(rate: Option<f64>) -> String {
+    rate.map_or_else(|| "—".to_string(), |rate| format!("{rate:.1}%"))
+}
+
+/// 达标判定：`✔` / `✘`；没有分母时是 `—`。
+fn target_cell(reaches: Option<bool>) -> &'static str {
+    match reaches {
+        Some(true) => "达标",
+        Some(false) => "未达标",
+        None => "—",
+    }
+}
+
+/// 这个质量标记是否让结果从“完全成功”降为 partial（D59 的口径）。`ocr_applied` 只说明文字来自识别，不扣分
+/// （用户 2026-12-05 定）；其余标记都表示有内容没解出来、被截断或只识别未解开。逐项列出，新增标记时编译器会要求在这里表态。
+fn degrades(flag: QualityFlag) -> bool {
+    match flag {
+        QualityFlag::OcrApplied => false,
+        QualityFlag::NoTextLayer
+        | QualityFlag::PossiblyOutOfOrder
+        | QualityFlag::PartialFailure
+        | QualityFlag::UnparsedFormat
+        | QualityFlag::PasswordRequired
+        | QualityFlag::Truncated
+        | QualityFlag::Encrypted
+        | QualityFlag::MultiVolume
+        | QualityFlag::OcrSkipped => true,
+    }
+}
+
+fn flag_name(flag: QualityFlag) -> &'static str {
+    match flag {
+        QualityFlag::NoTextLayer => "no_text_layer",
+        QualityFlag::PossiblyOutOfOrder => "possibly_out_of_order",
+        QualityFlag::PartialFailure => "partial_failure",
+        QualityFlag::UnparsedFormat => "unparsed_format",
+        QualityFlag::OcrApplied => "ocr_applied",
+        QualityFlag::PasswordRequired => "password_required",
+        QualityFlag::Truncated => "truncated",
+        QualityFlag::Encrypted => "encrypted",
+        QualityFlag::MultiVolume => "multi_volume",
+        QualityFlag::OcrSkipped => "ocr_skipped",
+    }
+}
+
+fn encoding_name(encoding: TextEncoding) -> &'static str {
+    match encoding {
+        TextEncoding::Utf8 => "utf-8",
+        TextEncoding::Utf16Le => "utf-16le",
+        TextEncoding::Utf16Be => "utf-16be",
+        TextEncoding::Gb18030 => "gb18030",
+    }
+}
+
+fn escape_cell(text: &str) -> String {
+    text.replace('|', "\\|")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn core_kinds_source() -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("crates")
+            .join("clairmap-core")
+            .join("src")
+            .join("modules")
+            .join("parse")
+            .join("kinds.rs");
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("读 {} 失败：{error}", path.display()))
+    }
+
+    /// D59 的口径：只有 `ocr_applied` 不扣分，没解出来、截断、加密、OCR 被跳过等都让结果算 partial。
+    // REQ: PRS-003
+    // REQ: PRS-009
+    #[test]
+    fn prs_003_eval_only_ocr_applied_keeps_a_result_fully_successful() {
+        assert!(!degrades(QualityFlag::OcrApplied));
+        for flag in [
+            QualityFlag::NoTextLayer,
+            QualityFlag::PossiblyOutOfOrder,
+            QualityFlag::PartialFailure,
+            QualityFlag::UnparsedFormat,
+            QualityFlag::PasswordRequired,
+            QualityFlag::Truncated,
+            QualityFlag::Encrypted,
+            QualityFlag::MultiVolume,
+            QualityFlag::OcrSkipped,
+        ] {
+            assert!(degrades(flag), "{}", flag_name(flag));
+        }
+    }
+
+    /// `CONTAINER_EXTENSIONS` 与核心的 `EXTENSION_TABLE` 逐项一致：评测的起始种类与产品同一条规则。
+    // REQ: PRS-003
+    #[test]
+    fn prs_003_eval_container_extensions_match_the_core_dispatch_table() {
+        let source = core_kinds_source();
+        let table = source
+            .split("pub(crate) const EXTENSION_TABLE")
+            .nth(1)
+            .expect("找得到 EXTENSION_TABLE");
+        let table = table.split("];").next().expect("表有结尾");
+        let mut mine: Vec<String> = Vec::new();
+        for line in table.lines() {
+            let line = line.trim();
+            let Some(rest) = line.strip_prefix("(\"") else {
+                continue;
+            };
+            if !line.contains("WorkerKind::Container") {
+                continue;
+            }
+            let end = rest.find('"').expect("扩展名有结尾引号");
+            mine.push(rest[..end].to_string());
+        }
+        mine.sort();
+        let mut expected: Vec<String> = CONTAINER_EXTENSIONS
+            .iter()
+            .map(|ext| (*ext).to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(mine, expected, "评测的容器类扩展名与核心的分派表不一致");
+    }
+
+    /// `IMAGE_EXTENSIONS` 与 `is_image_family` 与核心的 `EXTENSION_TABLE`、`FAMILY_TABLE` 的图片行一致。
+    // REQ: PRS-009
+    #[test]
+    fn prs_009_eval_image_dispatch_matches_the_core_tables() {
+        let source = core_kinds_source();
+        let rows = |table: &str, prefix: &str, end: char| -> Vec<String> {
+            let body = source
+                .split(table)
+                .nth(1)
+                .expect("找得到表")
+                .split("];")
+                .next()
+                .expect("表有结尾");
+            let mut out: Vec<String> = body
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.contains("WorkerKind::Image"))
+                .filter_map(|line| line.strip_prefix(prefix))
+                .map(|rest| rest[..rest.find(end).expect("有结尾")].to_string())
+                .collect();
+            out.sort();
+            out
+        };
+        let mut extensions: Vec<String> = IMAGE_EXTENSIONS
+            .iter()
+            .map(|ext| (*ext).to_string())
+            .collect();
+        extensions.sort();
+        assert_eq!(
+            rows("pub(crate) const EXTENSION_TABLE", "(\"", '"'),
+            extensions,
+            "评测的图片扩展名与核心的分派表不一致"
+        );
+        let mut families: Vec<String> = Vec::new();
+        for family in [
+            MagicFamily::Png,
+            MagicFamily::Jpeg,
+            MagicFamily::Gif,
+            MagicFamily::Bmp,
+            MagicFamily::Tiff,
+            MagicFamily::Webp,
+        ] {
+            assert!(is_image_family(family) && !is_container_family(family));
+            families.push(format!("{family:?}"));
+        }
+        families.sort();
+        assert_eq!(
+            rows("pub(crate) const FAMILY_TABLE", "(&MagicFamily::", ','),
+            families,
+            "评测的改派图片族与核心的族表不一致"
+        );
+        assert_eq!(initial_kind(Path::new("a/截图.PNG")), WorkerKind::Image);
+        assert_eq!(kind_name(&WorkerKind::Image), "image");
+    }
+
+    /// 字符准确率：去掉空白后按字符的编辑距离；距离按真值长度封顶；中文按字符而不是字节算。
+    // REQ: PRS-009
+    #[test]
+    fn prs_009_eval_ocr_character_accuracy() {
+        let lines =
+            |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_string()).collect() };
+        assert_eq!(edit_distance(&[], &[]), 0);
+        assert_eq!(
+            edit_distance(
+                &"kitten".chars().collect::<Vec<_>>(),
+                &"sitting".chars().collect::<Vec<_>>()
+            ),
+            3
+        );
+        // 完全一致（空白不同不算错）
+        assert_eq!(
+            ocr_score(
+                &lines(&["核心交换机 10.12.0.1"]),
+                &lines(&["核心交换机10.12.0.1"])
+            ),
+            (0, 14)
+        );
+        // 一个汉字认错：距离 1
+        assert_eq!(
+            ocr_score(
+                &lines(&["管理口令：Lc#Core2026"]),
+                &lines(&["管埋口令：Lc#Core2026"])
+            ),
+            (1, 16)
+        );
+        // 什么也没认出：距离等于真值长度；认出一堆多余的字也不低于 0
+        assert_eq!(ocr_score(&lines(&["abc"]), &[]), (3, 3));
+        assert_eq!(ocr_score(&lines(&["abc"]), &lines(&["xxxxxxxxxx"])), (3, 3));
+    }
+
+    /// `is_container_family` 与核心的 `FAMILY_TABLE` 的容器类行一致。
+    // REQ: PRS-003
+    #[test]
+    fn prs_003_eval_redirect_families_match_the_core_family_table() {
+        let source = core_kinds_source();
+        let table = source
+            .split("pub(crate) const FAMILY_TABLE")
+            .nth(1)
+            .expect("找得到 FAMILY_TABLE");
+        let table = table.split("];").next().expect("表有结尾");
+        let mut mine: Vec<String> = Vec::new();
+        for line in table.lines() {
+            let line = line.trim();
+            let Some(rest) = line.strip_prefix("(&MagicFamily::") else {
+                continue;
+            };
+            if !line.contains("WorkerKind::Container") {
+                continue;
+            }
+            let end = rest.find(',').expect("族名后有逗号");
+            mine.push(rest[..end].to_string());
+        }
+        mine.sort();
+        let mut expected: Vec<String> = Vec::new();
+        for family in [
+            MagicFamily::Zip,
+            MagicFamily::Ole,
+            MagicFamily::SevenZip,
+            MagicFamily::Rar,
+            MagicFamily::Tar,
+            MagicFamily::Gzip,
+            MagicFamily::Bzip2,
+            MagicFamily::Xz,
+            MagicFamily::Wxapkg,
+        ] {
+            assert!(is_container_family(family), "{family:?}");
+            expected.push(format!("{family:?}"));
+        }
+        expected.sort();
+        assert_eq!(mine, expected, "评测的改派容器族与核心的族表不一致");
+    }
+
+    /// 候选口令文件：空行跳过、行尾 `\r` 去掉；超过 32 个或 256 字节是错误，错误信息不回显内容。
+    // REQ: PRS-003
+    #[test]
+    fn prs_003_eval_password_file_is_bounded_and_never_echoed() {
+        let dir = std::env::temp_dir().join(format!(
+            "clairmap-eval-passwords-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("时钟")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("临时目录");
+        let path = dir.join("passwords.txt");
+        std::fs::write(&path, "one\r\n\r\ntwo\n").expect("写");
+        assert_eq!(
+            load_passwords(&path).expect("合法"),
+            vec!["one".to_string(), "two".to_string()]
+        );
+
+        let too_many: String = (0..33).map(|i| format!("p{i}\n")).collect();
+        std::fs::write(&path, too_many).expect("写");
+        let error = load_passwords(&path).expect_err("超过 32 个要报错");
+        assert!(error.to_string().contains("32"));
+        assert!(!error.to_string().contains("p0"), "错误信息不回显口令");
+
+        let long = format!("{}\n", "x".repeat(257));
+        std::fs::write(&path, long).expect("写");
+        let error = load_passwords(&path).expect_err("超过 256 字节要报错");
+        assert!(error.to_string().contains("256"));
+        assert!(!error.to_string().contains("xxx"), "错误信息不回显口令");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

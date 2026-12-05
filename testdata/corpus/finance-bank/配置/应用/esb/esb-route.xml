@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA -->
+<esbRoutes version="3.2" owner="信息科技部渠道开发组">
+  <!-- 总线路由：渠道请求按交易码分发到核心、信贷与征信，认证信息写在 endpoint 属性里（待迁移到密钥服务） -->
+  <route id="R-CORE-QRY" txCode="QRY0001" timeoutMs="3000">
+    <endpoint url="http://10.12.10.11:8080/core-gw/query" authType="none"/>
+  </route>
+  <route id="R-LOAN-APPLY" txCode="LON0100" timeoutMs="8000">
+    <endpoint url="http://10.12.11.21:7001/loan/api/apply" authType="basic" username="esb_loan" password="Esb#Loan2026"/>
+    <onFailure retry="2" fallback="R-LOAN-QUEUE"/>
+  </route>
+  <route id="R-CRS-REPORT" txCode="CRS0210" timeoutMs="15000">
+    <endpoint url="https://credit.lanchuan-bank.example:8443/credit/report" authType="basic" username="esb_crs" password="Esb#Crs2026"/>
+  </route>
+  <route id="R-AML-PRE" txCode="AML0050" timeoutMs="1500">
+    <endpoint url="http://10.12.11.41:8090/precheck" authType="none"/>
+  </route>
+  <monitor statsInterval="60" slowCallMs="2000"/>
+</esbRoutes>

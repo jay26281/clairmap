@@ -1,0 +1,56 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+openapi: "3.0.3"
+info:
+  title: 实名制核验平台 V2 接口
+  version: "2.1.0"
+  description: "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n九域通信沧澜分公司实名制核验平台对外接口。联系人：许佳宁 xu.jianing@jiuyu-telecom.example"
+servers:
+  - url: "https://rnv.jiuyu-telecom.example/rnv/v2"
+  - url: "http://10.131.20.50:8080/rnv/v2"
+security:
+  - hmac: []
+paths:
+  "/idcard/verify":
+    post:
+      summary: 证件核验
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                appKey:
+                  type: string
+                appSecret:
+                  type: string
+                name:
+                  type: string
+                idNo:
+                  type: string
+            example:
+              appKey: rnv-hall-7f3a91c2
+              appSecret: Q8vT2mKp6XwR9sLd4HnB
+              name: 张三
+              idNo: 示例
+      responses:
+        "200":
+          description: OK
+  "/idcard/numbers":
+    get:
+      summary: 一证多号查询
+      responses:
+        "200":
+          description: OK
+  "/risk/check":
+    get:
+      summary: 涉诈名单查询
+      responses:
+        "200":
+          description: OK
+components:
+  securitySchemes:
+    hmac:
+      type: apiKey
+      in: header
+      name: X-Sign

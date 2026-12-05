@@ -1,0 +1,60 @@
+{
+  "_comment": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA",
+  "issuer": "https://sso.lanchuan-bank.example/realms/lcb",
+  "token_ttl_seconds": 1200,
+  "refresh_ttl_days": 7,
+  "clients": [
+    {
+      "client_id": "mbank-bff",
+      "display_name": "手机银行 BFF",
+      "client_secret": "tz1y5juj6jjl2sheff7of3fgayz6kjufbk0x0grr",
+      "redirect_uris": [
+        "https://mbank-api.lanchuan-bank.example/oidc/callback"
+      ],
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "owner_dept": "信息科技部"
+    },
+    {
+      "client_id": "ebank-admin",
+      "display_name": "网银运营后台",
+      "client_secret": "2xsjx6iafgeb28xvxpnh3e7e9xh3ooii0t53y9ip",
+      "redirect_uris": [
+        "https://ebank-admin.lanchuan-bank.example/login/oauth2/code/lcb"
+      ],
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "owner_dept": "信息科技部"
+    },
+    {
+      "client_id": "oa-portal",
+      "display_name": "协同办公门户",
+      "client_secret": "xj6jx5sd502zwfpwz95uivi3ivn5977ajy8icc1f",
+      "redirect_uris": [
+        "https://oa.lanchuan-bank.example/sso/callback"
+      ],
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "owner_dept": "信息科技部"
+    },
+    {
+      "client_id": "bastion-sso",
+      "display_name": "运维堡垒机单点登录",
+      "client_secret": "2bmq2tnvpqnglbn4pzorv4qbybygaa39fg0m3svi",
+      "redirect_uris": [
+        "https://bastion.lanchuan-bank.example/oauth/callback"
+      ],
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "owner_dept": "信息科技部"
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+[package]
+name = "clairmap-core"
+description = "核心引擎：业务模块与基础设施（PLT-001）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+clairmap-contracts.workspace = true
+# 密钥目录权限、进程加固、位置分析（ADR-0026）；适配层经 clairmap-core 的公开接口使用
+clairmap-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# 对象流式加密（ADR-0025）：只在 infra/crypto 内使用，适配层不得依赖
+aead-stream = { workspace = true, features = ["alloc"] }
+chacha20poly1305 = { workspace = true, features = ["alloc", "zeroize"] }
+zeroize.workspace = true
+getrandom.workspace = true
+# 密钥层级、密钥文件与客户端记录（crypto.md 第 3–5 节）：只在 infra 中使用
+# sha2 与 hmac 开 zeroize：SHA-256 与 HMAC 的内部状态（块缓冲里有 MK、DEK 等 HKDF 输入）释放时清零（SEC-007）
+sha2 = { workspace = true, features = ["zeroize"] }
+base64.workspace = true
+hkdf.workspace = true
+hmac = { workspace = true, features = ["zeroize"] }
+ed25519-dalek.workspace = true
+x25519-dalek.workspace = true
+uuid.workspace = true
+# 项目库与全局库（ADR-0029）：rusqlite 只允许出现在 infra/db（ADR-0027 第 8 条）
+rusqlite.workspace = true
+toml.workspace = true
+# 导入过滤的 glob 匹配（ING-002）与笔记文本转码（NTE-001）：只在 modules/ingest 与 text.rs 内使用，适配层不得依赖
+globset.workspace = true
+encoding_rs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# 本 crate 自己的测试固定文件系统判定（clairmap-platform 的 volume::test_hooks），在 NTFS / ext4 开发机上测“不能限制访问”的流程
+clairmap-platform = { workspace = true, features = ["test-support"] }
+
+[features]
+# 只供测试：放开只给测试用的公开接口——`Engine::without_clairmap_env`（不读 CLAIRMAP_ 开头的进程环境变量）、命令定义里的
+# 示例参数 `CommandSpec::sample`，以及固定文件系统判定的 `test_support::force_no_access_control_under`（转开 clairmap-platform 的同名特性）。
+# 适配层只在 [dev-dependencies] 里启用它（cargo xtask arch 检查：不得在普通依赖里启用、不得进 default、不得由别的特性转开），
+# 所以非测试构建（cargo build -p clairmap-cli）里没有这些接口。
+test-support = ["clairmap-platform/test-support"]
+
+[lints]
+workspace = true

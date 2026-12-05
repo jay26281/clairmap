@@ -1,0 +1,948 @@
+//! 迁移执行器（ADR-0027 第 9 条）。
+//!
+//! - 每个模块、每个库文件各自一条版本线，版本从 1 连续；迁移 SQL 用 `include_str!` 嵌入程序。
+//! - `sys_migration(module, version, checksum, …)` 记录已应用的迁移与 SHA-256 校验和（换行统一为 LF 后计算）。
+//!   已应用迁移的校验和变了、库内版本高于程序、库里有程序不认识的模块，都拒绝打开。
+//! - 有待迁移项且库里已有数据时，先把密文库文件复制一份备份（命名见 docs/specs/storage.md）：检查点必须完成（别的连接
+//!   暂时占着时重试到 `busy_timeout`）、复制期间持有写锁、先写临时文件再改名，同一状态已有备份时不重复生成
+//!   （见 `backup_before_migration`）。
+//! - 每一步一个写事务，在写锁内复查版本（两个进程同时启动时只有一个真正执行），每步记一条 `db_migrate` 审计事件。
+//! - 审计表由审计模块自己的迁移建立。建好之前的步骤（`sys` 的第一版）与建表那一步放在同一个事务里，
+//!   事件在建表之后补记，所以一个事件也不会丢；若全部迁移完成后审计链仍不可用（没有提供审计模块的迁移），整个事务回滚、拒绝打开。
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use clairmap_contracts::audit::{AuditAction, Outcome};
+use sha2::{Digest, Sha256};
+
+use super::audit_api::AuditDraft;
+use super::authorizer;
+use super::detail::AuditDetail;
+use super::engine::{Core, while_holding_write_lock};
+use super::error::{
+    DbError, MigrationError, SqlError, SqlErrorKind, WriteError, sanitize_for_error,
+};
+use super::open::checkpoint_truncate_until;
+use super::registry::{TableClass, TableSpec};
+use super::sql::Param;
+use super::time::{compact_utc, now_unix_ms, rfc3339_utc_ms};
+use super::tx::Tx;
+use crate::infra::ids::uuid_v7;
+
+/// 一个迁移步骤。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Migration {
+    /// 版本号，从 1 起连续。
+    pub(crate) version: u32,
+    /// 简短名称（小写字母、数字、下划线），只用于记录。
+    pub(crate) name: &'static str,
+    /// 迁移 SQL，`include_str!` 嵌入；一旦发布不得修改。
+    pub(crate) sql: &'static str,
+}
+
+impl Migration {
+    /// 校验和：SHA-256（小写十六进制），先把 CRLF 统一为 LF，避免检出时换行转换改变它。
+    pub(crate) fn checksum(&self) -> String {
+        let normalized = self.sql.replace("\r\n", "\n");
+        super::hex_lower(&Sha256::digest(normalized.as_bytes()))
+    }
+}
+
+/// 一个模块在某个库文件里的迁移与表登记。
+#[derive(Debug)]
+pub(crate) struct ModuleMigrations {
+    /// 模块键 = 表名前缀（`aud`、`prj`、`ing` ……），小写字母，2 至 8 个。
+    pub(crate) module: &'static str,
+    /// 本模块在这个库文件里的表及其类别。
+    pub(crate) tables: &'static [TableSpec],
+    /// 迁移步骤，版本从 1 连续。
+    pub(crate) steps: &'static [Migration],
+}
+
+/// 基础设施的表与迁移（`sys` 模块）。global.db 与 project.db 共用同一份 SQL，各自一条版本线。
+pub(crate) static SYS: ModuleMigrations = ModuleMigrations {
+    module: "sys",
+    tables: &[
+        TableSpec::table("sys_migration", TableClass::I),
+        TableSpec::table("sys_meta", TableClass::I),
+        TableSpec::table("sys_hlc_state", TableClass::I),
+        TableSpec::table("sys_open_op", TableClass::I),
+    ],
+    steps: &[Migration {
+        version: 1,
+        name: "init",
+        sql: include_str!("migrations/sys_0001_init.sql"),
+    }],
+};
+
+/// 任务队列的表与迁移（`job` 模块，基础设施）：项目库聚合时排在审计之后、`ing` 之前（`modules::project_db_modules`）。
+/// `job_task` 与 `job_attempt` 都是 L 类表（本机状态，不同步，不随项目导出）；队列与尝试记录的读写接口在 `infra::jobs`。
+///
+/// 第 2 步 `attempt`（切片 3，docs/specs/sandbox.md 第 12.2、13 节）：重建 `job_task` 加入 `op_id`、`root_task_id`、`depth`、
+/// `tree_children`、`tree_child_bytes`（旧行的 `root_task_id` 回填为自身），新建尝试记录表 `job_attempt`。
+///
+/// 第 3 步 `slot`（切片 5 修复）：`job_attempt` 加可空列 `slot_ms`（任务占用并发槽位的时间：从认领到结果提交完成），
+/// 耗时估算的样本优先用它（`modules::parse::estimate`）。
+pub(crate) static JOB: ModuleMigrations = ModuleMigrations {
+    module: "job",
+    tables: &[
+        TableSpec::table("job_task", TableClass::L),
+        TableSpec::table("job_attempt", TableClass::L),
+    ],
+    steps: &[
+        Migration {
+            version: 1,
+            name: "task",
+            sql: include_str!("migrations/job_0001_task.sql"),
+        },
+        Migration {
+            version: 2,
+            name: "attempt",
+            sql: include_str!("migrations/job_0002_attempt.sql"),
+        },
+        Migration {
+            version: 3,
+            name: "slot",
+            sql: include_str!("migrations/job_0003_slot.sql"),
+        },
+    ],
+};
+
+/// 检查迁移定义本身是否合法。
+fn validate_definitions(modules: &[&ModuleMigrations]) -> Result<(), MigrationError> {
+    let mut seen = Vec::new();
+    for module in modules {
+        let invalid = |reason: &'static str| MigrationError::InvalidDefinition {
+            module: module.module.to_string(),
+            reason,
+        };
+        let key = module.module;
+        if !(2..=8).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_lowercase()) {
+            return Err(invalid("模块键必须是 2 至 8 个小写字母"));
+        }
+        if seen.contains(&key) {
+            return Err(invalid("模块键重复"));
+        }
+        seen.push(key);
+        for (index, step) in module.steps.iter().enumerate() {
+            if usize::try_from(step.version).ok() != Some(index + 1) {
+                return Err(invalid("迁移版本必须从 1 起连续递增"));
+            }
+            if step.name.is_empty()
+                || !step
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            {
+                return Err(invalid("迁移名称只能含小写字母、数字与下划线"));
+            }
+            if step.sql.trim().is_empty() {
+                return Err(invalid("迁移 SQL 为空"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 库里已应用的迁移：模块 -> (版本 -> 校验和)。
+type Applied = BTreeMap<String, BTreeMap<u32, String>>;
+
+fn read_applied(core: &Core) -> Result<Applied, DbError> {
+    core.inspect(|view| {
+        let exists = view
+            .query_opt(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sys_migration'",
+                &[],
+                |row| row.get_i64(0),
+            )?
+            .is_some();
+        let mut applied = Applied::new();
+        if exists {
+            view.for_each(
+                "SELECT module, version, checksum FROM sys_migration ORDER BY module, version",
+                &[],
+                |row| {
+                    let module = row.get_text(0)?;
+                    let version = u32::try_from(row.get_i64(1)?).unwrap_or(u32::MAX);
+                    applied
+                        .entry(module)
+                        .or_default()
+                        .insert(version, row.get_text(2)?);
+                    Ok(true)
+                },
+            )?;
+        }
+        Ok(applied)
+    })
+}
+
+/// 校验库里已有的记录与程序内嵌的迁移相符。
+fn check_applied(modules: &[&ModuleMigrations], applied: &Applied) -> Result<(), MigrationError> {
+    for (module, versions) in applied {
+        let Some(known) = modules.iter().find(|candidate| candidate.module == module) else {
+            return Err(MigrationError::UnknownModule {
+                module: sanitize_for_error(module),
+            });
+        };
+        let known_version = u32::try_from(known.steps.len()).unwrap_or(u32::MAX);
+        let db_version = versions.keys().next_back().copied().unwrap_or(0);
+        if db_version > known_version {
+            return Err(MigrationError::TooNew {
+                module: module.clone(),
+                db_version,
+                known_version,
+            });
+        }
+        for step in known.steps {
+            if let Some(recorded) = versions.get(&step.version)
+                && *recorded != step.checksum()
+            {
+                return Err(MigrationError::ChecksumMismatch {
+                    module: module.clone(),
+                    version: step.version,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 库的身份：类别与项目必须与打开参数一致，否则不得对它执行任何迁移。
+fn check_identity(core: &Core) -> Result<(), DbError> {
+    let wrong = || DbError::WrongDatabase {
+        path: core.path.clone(),
+    };
+    let meta = core.inspect(|view| {
+        let exists = view
+            .query_opt(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sys_meta'",
+                &[],
+                |row| row.get_i64(0),
+            )?
+            .is_some();
+        if !exists {
+            return Ok(None);
+        }
+        let kind = view.query_opt(
+            "SELECT value FROM sys_meta WHERE key = 'kind'",
+            &[],
+            |row| row.get_text(0),
+        )?;
+        let project = view.query_opt(
+            "SELECT value FROM sys_meta WHERE key = 'project_id'",
+            &[],
+            |row| row.get_text(0),
+        )?;
+        Ok(Some((kind, project)))
+    })?;
+    let Some((kind, project)) = meta else {
+        return Ok(()); // 新库
+    };
+    if kind.as_deref() != Some(core.kind.name()) {
+        return Err(wrong());
+    }
+    if project.as_deref() != core.kind.project_id() {
+        return Err(wrong());
+    }
+    Ok(())
+}
+
+/// 本库要执行的全部模块：`sys` 在最前，其余按调用方给的顺序。
+///
+/// 测试构建里调用方可以自己给出排在最前的 `sys`（截取它的前几步），升级测试框架（NFR-006，`tests/upgrade.rs`）
+/// 据此重放 `sys` 停在旧版本的库；生产构建里 `sys` 总是本层自己的完整定义。
+fn with_sys<'a>(modules: &[&'a ModuleMigrations]) -> Vec<&'a ModuleMigrations> {
+    #[cfg(test)]
+    if modules
+        .first()
+        .is_some_and(|module| module.module == SYS.module)
+    {
+        return modules.to_vec();
+    }
+    std::iter::once(&SYS)
+        .chain(modules.iter().copied())
+        .collect()
+}
+
+/// 执行全部待迁移的步骤。`modules` 不含 `sys`（测试构建见 [`with_sys`]）。
+pub(super) fn run(core: &Core, modules: &[&ModuleMigrations]) -> Result<(), DbError> {
+    let all = with_sys(modules);
+    validate_definitions(&all)?;
+    check_identity(core)?;
+    let applied = read_applied(core)?;
+    check_applied(&all, &applied)?;
+
+    let pending: Vec<(&ModuleMigrations, &Migration)> = all
+        .iter()
+        .flat_map(|module| {
+            module
+                .steps
+                .iter()
+                .filter(|step| {
+                    !applied
+                        .get(module.module)
+                        .is_some_and(|versions| versions.contains_key(&step.version))
+                })
+                .map(move |step| (*module, step))
+        })
+        .collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+
+    let backed_up = if applied.is_empty() {
+        false
+    } else {
+        backup_before_migration(core)?;
+        true
+    };
+
+    let mut next = 0;
+    while next < pending.len() {
+        next = apply_group(core, &pending, next, backed_up)?;
+    }
+    Ok(())
+}
+
+/// 在一个写事务里执行从 `start` 起的步骤，直到审计链可用（或步骤用完）。返回下一个待处理的下标。
+fn apply_group(
+    core: &Core,
+    pending: &[(&ModuleMigrations, &Migration)],
+    start: usize,
+    backed_up: bool,
+) -> Result<usize, DbError> {
+    let result = core.run_tx(None, true, |tx| -> Result<usize, DbError> {
+        let mut applied_now: Vec<(&ModuleMigrations, &Migration)> = Vec::new();
+        let mut index = start;
+        let mut ready = false;
+        while index < pending.len() {
+            let (module, step) = pending[index];
+            index += 1;
+            if already_applied(tx, module, step)? {
+                continue;
+            }
+            apply_step(core, tx, module, step)?;
+            applied_now.push((module, step));
+            ready = core.auditor.ready(&tx.query_view())?;
+            if ready {
+                break;
+            }
+        }
+        if applied_now.is_empty() {
+            return Ok(index);
+        }
+        if !ready {
+            return Err(MigrationError::AuditNotInitialized.into());
+        }
+        for (module, step) in applied_now {
+            record_event(core, tx, module, step, backed_up)?;
+        }
+        Ok(index)
+    });
+    match result {
+        Ok(next) => Ok(next),
+        Err(WriteError::Op(err)) => Err(err),
+        Err(WriteError::Audit(err)) => Err(DbError::Audit(err)),
+        Err(WriteError::OpAndAudit { op, .. }) => Err(op),
+        Err(WriteError::Db(err)) => Err(err),
+    }
+}
+
+/// 在写锁内复查：这一步是否已被另一个进程应用；已应用但校验和不同则报错。
+fn already_applied(
+    tx: &Tx<'_>,
+    module: &ModuleMigrations,
+    step: &Migration,
+) -> Result<bool, DbError> {
+    let table = tx.query_opt(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sys_migration'",
+        &[],
+        |row| row.get_i64(0),
+    )?;
+    if table.is_none() {
+        return Ok(false);
+    }
+    let recorded = tx.query_opt(
+        "SELECT checksum FROM sys_migration WHERE module = ?1 AND version = ?2",
+        &[Param::from(module.module), Param::from(step.version)],
+        |row| row.get_text(0),
+    )?;
+    match recorded {
+        None => Ok(false),
+        Some(checksum) if checksum == step.checksum() => Ok(true),
+        Some(_) => Err(MigrationError::ChecksumMismatch {
+            module: module.module.to_string(),
+            version: step.version,
+        }
+        .into()),
+    }
+}
+
+fn apply_step(
+    core: &Core,
+    tx: &mut Tx<'_>,
+    module: &ModuleMigrations,
+    step: &Migration,
+) -> Result<(), DbError> {
+    let failed = |source: SqlError| MigrationError::StepFailed {
+        module: module.module.to_string(),
+        version: step.version,
+        source,
+    };
+    // 迁移脚本是唯一允许执行 DDL 的地方：在迁移范围里编译，其余语句（事务控制、PRAGMA、ATTACH）仍被授权回调拒绝。
+    authorizer::migration(|| tx.conn().execute_batch(step.sql))
+        .map_err(|err| failed(err.into()))?;
+    let checksum = step.checksum();
+    let hlc = tx.hlc_packed();
+    let client_id = tx.client_id().to_string();
+    tx.execute(
+        "INSERT INTO sys_migration (module, version, name, checksum, applied_hlc, app_version, applied_by) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        &[
+            Param::from(module.module),
+            Param::from(step.version),
+            Param::from(step.name),
+            Param::from(&checksum),
+            Param::from(hlc),
+            Param::from(env!("CARGO_PKG_VERSION")),
+            Param::from(&client_id),
+        ],
+    )
+    .map_err(failed)?;
+    if module.module == SYS.module && step.version == 1 {
+        insert_meta(core, tx)?;
+    }
+    Ok(())
+}
+
+/// 新库首次建好 `sys_meta` 后写入库的身份。
+fn insert_meta(core: &Core, tx: &mut Tx<'_>) -> Result<(), DbError> {
+    let db_id = uuid_v7()?;
+    let created_at = rfc3339_utc_ms(now_unix_ms());
+    let client_id = tx.client_id().to_string();
+    let mut rows: Vec<(&str, String)> = vec![
+        ("storage_format", "1".to_string()),
+        ("kind", core.kind.name().to_string()),
+        ("db_id", db_id),
+        ("created_by", client_id),
+        ("created_at", created_at),
+    ];
+    if let Some(project_id) = core.kind.project_id() {
+        rows.push(("project_id", project_id.to_string()));
+    }
+    for (key, value) in &rows {
+        tx.execute(
+            "INSERT INTO sys_meta (key, value) VALUES (?1, ?2)",
+            &[Param::from(*key), Param::from(value)],
+        )?;
+    }
+    Ok(())
+}
+
+fn record_event(
+    core: &Core,
+    tx: &mut Tx<'_>,
+    module: &ModuleMigrations,
+    step: &Migration,
+    backed_up: bool,
+) -> Result<(), DbError> {
+    let detail = AuditDetail::new()
+        .label("module", module.module)
+        .count("from_version", u64::from(step.version - 1))
+        .count("to_version", u64::from(step.version))
+        .flag("backup", backed_up);
+    let client_id = tx.client_id().to_string();
+    let project_id = tx.project_id().map(str::to_string);
+    let draft = AuditDraft {
+        action: AuditAction::DbMigrate,
+        via: core.via,
+        outcome: Outcome::Success,
+        target: None,
+        detail: Some(detail),
+        client_id: &client_id,
+        project_id: project_id.as_deref(),
+    };
+    core.auditor.append(tx, draft)?;
+    Ok(())
+}
+
+/// 备份文件名的后缀；`remove_migration_backups` 按它清理。
+pub(super) const BACKUP_SUFFIX: &str = ".pre-migrate.bak";
+/// 写到一半的备份用的后缀：复制完成后才改名为 [`BACKUP_SUFFIX`]，崩溃遗留的半成品也由 `remove_migration_backups` 清理。
+pub(super) const BACKUP_TEMP_SUFFIX: &str = ".pre-migrate.tmp";
+
+/// `<库文件>-wal` 的路径。
+fn wal_path(db_path: &Path) -> PathBuf {
+    let mut name = db_path.as_os_str().to_owned();
+    name.push("-wal");
+    PathBuf::from(name)
+}
+
+/// WAL 文件的长度；文件不存在算 0。
+fn wal_len(db_path: &Path) -> io::Result<u64> {
+    match fs::metadata(wal_path(db_path)) {
+        Ok(meta) => Ok(meta.len()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(err) => Err(err),
+    }
+}
+
+/// 迁移前备份：把 WAL 并入主文件后复制密文文件，不产生明文（NFR-006）。
+///
+/// 备份必须是一份一致的库，所以：
+///
+/// 1. `PRAGMA wal_checkpoint(TRUNCATE)` 的结果要检查：别的连接占着读快照、没能做完时，主库文件缺少 WAL 里的已提交事务，
+///    不是一份完整的库。SQLite 的忙处理器管不到检查点（遇到旧快照的读者立即返回“忙”），所以按 `busy_timeout`
+///    自己重试（`checkpoint_truncate_until`）：多个进程同时启动时彼此的读事务与提交都很短，隔几毫秒就能做完；
+///    期限到了仍没做完才返回 [`DbError::Busy`]、中止迁移，不留下任何备份；
+/// 2. 检查点之后持有写锁（`BEGIN IMMEDIATE`）再复制，并确认 WAL 仍是空的：其他进程拿不到写锁，主库文件不会在复制中途被改动或检查点；
+///    若拿到写锁前别的进程恰好提交了内容（WAL 不空），放开写锁重新检查点，同样以期限为界；
+/// 3. 先写临时文件、`sync_all` 后再改名为正式备份名，复制失败（磁盘写满等）时删除临时文件，
+///    `backups/` 下的 `.pre-migrate.bak` 都是完整的备份；
+/// 4. 库的内容与某份已有的备份逐字节相同时（迁移反复失败、每次重新打开都会走到这里）不再生成新的，直接沿用。
+fn backup_before_migration(core: &Core) -> Result<PathBuf, DbError> {
+    let dir = core
+        .backup_dir
+        .clone()
+        .unwrap_or_else(|| super::default_backup_dir(&core.path));
+    fs::create_dir_all(&dir).map_err(|source| DbError::Io {
+        path: dir.clone(),
+        source,
+    })?;
+    let file_name = core
+        .path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "db".to_string());
+    let busy = || DbError::Busy {
+        path: core.path.clone(),
+    };
+
+    let guard = core.lock_writer();
+    let deadline = Instant::now() + core.busy_timeout;
+    loop {
+        let done =
+            checkpoint_truncate_until(&guard.conn, deadline).map_err(
+                |err| match SqlError::from(err) {
+                    sql if sql.kind() == SqlErrorKind::Busy => busy(),
+                    sql => DbError::Sql(sql),
+                },
+            )?;
+        if !done.is_complete() {
+            return Err(busy());
+        }
+        let copied =
+            while_holding_write_lock(&guard.conn, || -> Result<Option<PathBuf>, DbError> {
+                let pending = wal_len(&core.path).map_err(|source| DbError::Io {
+                    path: wal_path(&core.path),
+                    source,
+                })?;
+                if pending != 0 {
+                    return Ok(None); // 拿到写锁之前别的进程提交了内容：放开写锁，重新检查点
+                }
+                let stamp = compact_utc(now_unix_ms());
+                publish_backup(&dir, &file_name, &stamp, &core.path).map(Some)
+            })
+            .map_err(|err| core.db_error(err))??;
+        if let Some(path) = copied {
+            return Ok(path);
+        }
+        if Instant::now() >= deadline {
+            return Err(busy());
+        }
+    }
+}
+
+/// 把 `source` 的内容备份到 `dir`：已有逐字节相同的备份就沿用，否则复制出一份新的。返回备份路径。
+fn publish_backup(
+    dir: &Path,
+    file_name: &str,
+    stamp: &str,
+    source: &Path,
+) -> Result<PathBuf, DbError> {
+    if let Some(existing) = find_identical_backup(dir, file_name, source)? {
+        return Ok(existing);
+    }
+    publish_with(dir, file_name, stamp, |destination| {
+        let mut input = fs::File::open(source)?;
+        io::copy(&mut input, destination)?;
+        Ok(())
+    })
+    .map_err(|(path, source)| DbError::Io { path, source })
+}
+
+/// 在 `dir` 里按“先写临时文件、再改名”的方式生成一个备份文件；`fill` 往临时文件里写内容。
+///
+/// 任何一步失败都删除临时文件，不留下半成品；正式名称不会覆盖已有的文件（同一秒内依次加 `-2`、`-3` ……）。
+/// 失败时返回出问题的路径与原因。
+fn publish_with(
+    dir: &Path,
+    file_name: &str,
+    stamp: &str,
+    fill: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> Result<PathBuf, (PathBuf, io::Error)> {
+    let (mut temp_file, temp_path) = create_unique(dir, file_name, stamp, BACKUP_TEMP_SUFFIX)?;
+    let written = fill(&mut temp_file).and_then(|()| temp_file.sync_all());
+    drop(temp_file);
+    if let Err(source) = written {
+        let _ = fs::remove_file(&temp_path);
+        return Err((temp_path, source));
+    }
+    // 正式名称：不覆盖已有的文件。持有迁移用的写锁，同一个库不会有第二个进程同时走到这里。
+    for attempt in 1u32..10_000 {
+        let target = dir.join(backup_name(file_name, stamp, attempt, BACKUP_SUFFIX));
+        if target.exists() {
+            continue;
+        }
+        return match fs::rename(&temp_path, &target) {
+            Ok(()) => Ok(target),
+            Err(source) => {
+                let _ = fs::remove_file(&temp_path);
+                Err((target, source))
+            }
+        };
+    }
+    let _ = fs::remove_file(&temp_path);
+    Err((
+        dir.to_path_buf(),
+        io::Error::new(io::ErrorKind::AlreadyExists, "备份文件名已用尽"),
+    ))
+}
+
+/// `<库文件名>.<UTC 时间戳>[-序号]<后缀>`。
+fn backup_name(file_name: &str, stamp: &str, attempt: u32, suffix: &str) -> String {
+    if attempt == 1 {
+        format!("{file_name}.{stamp}{suffix}")
+    } else {
+        format!("{file_name}.{stamp}-{attempt}{suffix}")
+    }
+}
+
+/// 新建一个不与已有文件重名的文件（`create_new`，绝不覆盖）。
+fn create_unique(
+    dir: &Path,
+    file_name: &str,
+    stamp: &str,
+    suffix: &str,
+) -> Result<(fs::File, PathBuf), (PathBuf, io::Error)> {
+    for attempt in 1u32..10_000 {
+        let target = dir.join(backup_name(file_name, stamp, attempt, suffix));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(file) => return Ok((file, target)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(source) => return Err((target, source)),
+        }
+    }
+    Err((
+        dir.to_path_buf(),
+        io::Error::new(io::ErrorKind::AlreadyExists, "备份文件名已用尽"),
+    ))
+}
+
+/// 两个文件的内容是否逐字节相同。
+fn same_content(left: &Path, right: &Path) -> io::Result<bool> {
+    use std::io::Read;
+    let (mut left, mut right) = (fs::File::open(left)?, fs::File::open(right)?);
+    let (mut a, mut b) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    loop {
+        let read_a = read_full(&mut left, &mut a)?;
+        let read_b = read_full(&mut right, &mut b)?;
+        if read_a != read_b || a[..read_a] != b[..read_b] {
+            return Ok(false);
+        }
+        if read_a == 0 {
+            return Ok(true);
+        }
+    }
+
+    fn read_full(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
+        let mut filled = 0;
+        while filled < buffer.len() {
+            match reader.read(&mut buffer[filled..])? {
+                0 => break,
+                n => filled += n,
+            }
+        }
+        Ok(filled)
+    }
+}
+
+/// `dir` 里是否已有这个库、内容与 `source` 逐字节相同的完整备份。先比长度，相同的才比内容。
+fn find_identical_backup(
+    dir: &Path,
+    file_name: &str,
+    source: &Path,
+) -> Result<Option<PathBuf>, DbError> {
+    let io_error = |path: &Path| {
+        let path = path.to_path_buf();
+        move |source: io::Error| DbError::Io { path, source }
+    };
+    let wanted = fs::metadata(source).map_err(io_error(source))?.len();
+    let prefix = format!("{file_name}.");
+    for entry in fs::read_dir(dir).map_err(io_error(dir))?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with(&prefix) && name.ends_with(BACKUP_SUFFIX)) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_file()
+            && meta.len() == wanted
+            && same_content(source, &path).unwrap_or(false)
+        {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    #[test]
+    fn arc_005_backup_files_never_overwrite_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let stamp = "20261129T120000Z";
+        let names: Vec<String> = (0..3)
+            .map(|_| {
+                let (_, path) =
+                    create_unique(dir.path(), "project.db", stamp, BACKUP_SUFFIX).unwrap();
+                path.file_name().unwrap().to_string_lossy().into_owned()
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "project.db.20261129T120000Z.pre-migrate.bak",
+                "project.db.20261129T120000Z-2.pre-migrate.bak",
+                "project.db.20261129T120000Z-3.pre-migrate.bak",
+            ]
+        );
+    }
+
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn nfr_006_a_backup_is_published_by_renaming_a_finished_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let stamp = "20261129T120000Z";
+        let first = publish_with(dir.path(), "project.db", stamp, |file| {
+            file.write_all(b"first")
+        })
+        .unwrap();
+        // 同一秒内的第二份不覆盖第一份
+        let second = publish_with(dir.path(), "project.db", stamp, |file| {
+            file.write_all(b"second")
+        })
+        .unwrap();
+        assert_eq!(fs::read(&first).unwrap(), b"first");
+        assert_eq!(fs::read(&second).unwrap(), b"second");
+        assert_eq!(
+            entries(dir.path()),
+            [
+                "project.db.20261129T120000Z-2.pre-migrate.bak",
+                "project.db.20261129T120000Z.pre-migrate.bak",
+            ],
+            "没有临时文件残留"
+        );
+    }
+
+    #[test]
+    fn nfr_006_a_failed_copy_leaves_no_half_written_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let stamp = "20261129T120000Z";
+        let failure = publish_with(dir.path(), "project.db", stamp, |file| {
+            file.write_all(b"partial")?;
+            Err(io::Error::other("磁盘已满（测试注入）"))
+        });
+        assert!(failure.is_err());
+        assert!(
+            entries(dir.path()).is_empty(),
+            "复制中途失败：既没有半个 .bak，也没有临时文件：{:?}",
+            entries(dir.path())
+        );
+    }
+
+    #[test]
+    fn nfr_006_an_identical_backup_is_reused_instead_of_copied_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("project.db");
+        let backups = dir.path().join("backups");
+        fs::create_dir_all(&backups).unwrap();
+        fs::write(&source, vec![7u8; 200_000]).unwrap();
+
+        let first = publish_backup(&backups, "project.db", "20261129T120000Z", &source).unwrap();
+        // 内容没变：沿用，不管时间戳是什么
+        let again = publish_backup(&backups, "project.db", "20261129T120005Z", &source).unwrap();
+        assert_eq!(first, again);
+        assert_eq!(entries(&backups).len(), 1);
+
+        // 内容变了（长度相同，只改一个字节）：生成新的备份
+        let mut changed = vec![7u8; 200_000];
+        changed[150_000] = 8;
+        fs::write(&source, &changed).unwrap();
+        let third = publish_backup(&backups, "project.db", "20261129T120010Z", &source).unwrap();
+        assert_ne!(first, third);
+        assert_eq!(entries(&backups).len(), 2);
+        assert_eq!(fs::read(&third).unwrap(), changed);
+    }
+
+    #[test]
+    fn arc_005_checksum_ignores_line_ending_style() {
+        let lf = Migration {
+            version: 1,
+            name: "a",
+            sql: "CREATE TABLE x_y (a TEXT) STRICT;\nCREATE INDEX x_i ON x_y(a);\n",
+        };
+        let crlf = Migration {
+            sql: "CREATE TABLE x_y (a TEXT) STRICT;\r\nCREATE INDEX x_i ON x_y(a);\r\n",
+            ..lf
+        };
+        assert_eq!(lf.checksum(), crlf.checksum());
+        assert_eq!(lf.checksum().len(), 64);
+        let changed = Migration {
+            sql: "CREATE TABLE x_y (a TEXT NOT NULL) STRICT;\nCREATE INDEX x_i ON x_y(a);\n",
+            ..lf
+        };
+        assert_ne!(lf.checksum(), changed.checksum());
+    }
+
+    #[test]
+    fn arc_005_definitions_must_be_contiguous_and_well_named() {
+        static GOOD_STEPS: [Migration; 2] = [
+            Migration {
+                version: 1,
+                name: "init",
+                sql: "SELECT 1;",
+            },
+            Migration {
+                version: 2,
+                name: "more",
+                sql: "SELECT 2;",
+            },
+        ];
+        let good = ModuleMigrations {
+            module: "tst",
+            tables: &[],
+            steps: &GOOD_STEPS,
+        };
+        assert!(validate_definitions(&[&SYS, &good]).is_ok());
+
+        static GAP: [Migration; 2] = [
+            Migration {
+                version: 1,
+                name: "init",
+                sql: "SELECT 1;",
+            },
+            Migration {
+                version: 3,
+                name: "skip",
+                sql: "SELECT 2;",
+            },
+        ];
+        let gap = ModuleMigrations {
+            module: "tst",
+            tables: &[],
+            steps: &GAP,
+        };
+        assert!(matches!(
+            validate_definitions(&[&gap]),
+            Err(MigrationError::InvalidDefinition { .. })
+        ));
+        let duplicate = ModuleMigrations {
+            module: "sys",
+            tables: &[],
+            steps: &[],
+        };
+        assert!(
+            validate_definitions(&[&SYS, &duplicate]).is_err(),
+            "模块键重复"
+        );
+        let bad_key = ModuleMigrations {
+            module: "Tst1",
+            tables: &[],
+            steps: &[],
+        };
+        assert!(validate_definitions(&[&bad_key]).is_err());
+    }
+
+    #[test]
+    fn arc_005_applied_records_are_checked_against_the_program() {
+        static STEPS: [Migration; 1] = [Migration {
+            version: 1,
+            name: "init",
+            sql: "SELECT 1;",
+        }];
+        let module = ModuleMigrations {
+            module: "tst",
+            tables: &[],
+            steps: &STEPS,
+        };
+        let modules = [&module];
+
+        let mut applied = Applied::new();
+        applied
+            .entry("tst".to_string())
+            .or_default()
+            .insert(1, STEPS[0].checksum());
+        assert_eq!(check_applied(&modules, &applied), Ok(()));
+
+        // 版本比程序新
+        applied
+            .entry("tst".to_string())
+            .or_default()
+            .insert(2, "0".repeat(64));
+        assert!(matches!(
+            check_applied(&modules, &applied),
+            Err(MigrationError::TooNew {
+                db_version: 2,
+                known_version: 1,
+                ..
+            })
+        ));
+
+        // 校验和不符
+        let mut changed = Applied::new();
+        changed
+            .entry("tst".to_string())
+            .or_default()
+            .insert(1, "f".repeat(64));
+        assert!(matches!(
+            check_applied(&modules, &changed),
+            Err(MigrationError::ChecksumMismatch { version: 1, .. })
+        ));
+
+        // 不认识的模块；模块名经过净化再进入错误信息
+        let mut unknown = Applied::new();
+        unknown
+            .entry("项目 机密".to_string())
+            .or_default()
+            .insert(1, "0".repeat(64));
+        match check_applied(&modules, &unknown) {
+            Err(MigrationError::UnknownModule { module }) => {
+                assert!(module.is_ascii(), "{module}");
+            }
+            other => panic!("期望 UnknownModule，实际 {other:?}"),
+        }
+    }
+}

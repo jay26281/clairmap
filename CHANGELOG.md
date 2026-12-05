@@ -1,0 +1,464 @@
+# Changelog
+
+本文件记录所有值得注意的变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [Unreleased]
+
+### Added
+
+- 需求文档：需求解读与头脑风暴、需求清单 v0.5（定稿，184 条有效需求）、决策记录 D1–D16。
+- M0 工程基线：
+  - Cargo 工作区：`clairmap-contracts`（对外数据契约）、`clairmap-core`（核心引擎骨架）、`clairmap-cli`（CLI 适配层）、`xtask`（开发任务）。
+  - AGENTS.md 与 CLAUDE.md；ADR 0001–0019（对应 D1–D16 与 Q1–Q3）。
+  - 规范初稿：加密、文档中间表示、实体本体、插件、规则包、日志与审计事件、命令与 API、同步数据设计。
+  - 契约类型与 JSON Schema（2020-12）生成：`cargo xtask schema`，CI 校验代码与 Schema 一致。
+  - 需求校验、需求—测试追溯矩阵、架构检查：`cargo xtask reqs`、`cargo xtask trace`、`cargo xtask arch`。
+  - Windows + Linux CI；cargo-deny 许可证与漏洞审计；CycloneDX SBOM。
+  - CLI 输出不着色：clap 关闭 `color` 特性，输出面向脚本与 agent，也不再间接引入 `windows-sys`。
+  - Cargo.lock 入库，CI 以 `--locked` 构建。
+- 需求清单 v0.6：落实 D17–D21，新增 PLT-016/017/018、PRS-012/013、SBX-008、ARC-014、SYN-014，ADR 0020–0024。
+- CLI 分层帮助与中文提示（PLT-018）：`-h` 为简要帮助、`--help` 为完整帮助，命令级 `-h` 与 `--help` 都显示该命令的完整帮助；示例一律放在最后；拼错命令时提示最接近的命令；缺少或写错参数时给出该命令的用法与示例；`--json` 下用法错误以信封输出；测试强制每个命令都有示例。
+- 配置新增 `display.mask_secrets`（遮挡模式，默认关闭，D17）；审计动作新增遮挡模式切换、项目属性修改、默认项目转正、导出包的导出与导入、成员模式切换、全员销毁的发起 / 确认 / 拒绝。
+- 测试数据规范 testdata/README.md；GitHub 密钥扫描排除 testdata/；样本目录禁止换行符转换。
+- 测试数据格式工具包 testdata/tools/fmtkit（只用 Python 标准库）：覆盖附录 B 106 项中的 100 项（支持 90、部分支持 10），
+  带独立抽取器、`validate --strict`、覆盖统计与自测；以云端版本为主干，移植了桌面端的 RAR 5.0 存储写入器（配独立读取器）与 Windows 交叉检查。
+- `python -m fmtkit._selftest.windows_check`：用 7-Zip、Windows 自带 tar.exe、openssl、ssh-keygen、certutil、.NET OPC、GDI+、Edge、
+  Windows.Data.Pdf、32 位 Jet、RichEdit 交叉验证语料；自测语料 98 项，失败 0。
+- 行业测试数据任务说明 testdata/generators/README.md：数量下限、内容要求、验收命令与 12 个行业画像。
+- `python -m fmtkit._selftest.winpath_check`：检查语料文件名与压缩包成员名在 Windows 上是否合法（在 Linux 上生成语料时用）。
+- M1 基础切片的技术决策 D22–D26：ADR-0025（对象流式加密 aead-stream + XChaCha20-Poly1305，对象文件布局 v1）、
+  ADR-0026（clairmap-platform：密钥目录权限与进程加固，Windows 只支持 MSVC 工具链）、ADR-0027（可同步数据的存储约定）、
+  ADR-0028（审计的唯一写入口）、ADR-0029（SQLCipher 4 + vendored OpenSSL 静态链接）。各方案均经原型比较，结论与证据见对应 ADR。
+  ADR-0029 在 Windows 上完成验证清单（构建、明文扫描、错误密钥、temp_store、rekey、动态依赖、性能、cargo-deny），
+  Linux 构建与 CI 运行待补验。
+- 9 个行业的测试数据生成脚本（energy、insurance、securities、manufacturing、internet、media、civil-aviation、education、telecom，
+  由 Claude duet 在云端 Linux 编写）：每个行业 147–149 个文件、942–1098 个埋设值；在 Windows 上复验通过 `validate --strict`、
+  两次生成逐字节一致、`windows_check` 失败 0、`winpath_check` 问题 0，覆盖支持矩阵 100 项与 7 种风险。
+- M1 基础切片 1a：
+  - 叶子 crate `clairmap-platform`（ADR-0026）：Windows 原子创建只授当前用户的受保护 DACL 目录与文件并读回验证，Unix 0700 / 0600；
+    进程加固（SetErrorMode、WER 标志、未处理异常过滤器；Linux `PR_SET_DUMPABLE=0`、`RLIMIT_CORE=0`）与读回；
+    密钥目录与数据目录重合、云同步目录的三层识别。`unsafe` 只允许出现在 `win.rs` 与 `unix.rs`。
+  - 对象流式加密（ADR-0025）：`infra/crypto/object`，39 字节头部、STREAM BE32 + XChaCha20-Poly1305，已知答案向量与独立实现一致；
+    解密到内存与只校验两种封装保证"出错即丢弃输出"。
+  - HLC 时钟（ADR-0027）：打包为 `(wall_ms << 16) | counter` 的非负 i64，拒收超前 1 天以上的对端时间戳；契约 `RecordMeta` 增加可选的 `updated_by`。
+  - 命令注册表（ARC-007）：命令只在 `clairmap-core` 定义一次，CLI 的子命令树、帮助与输出都由注册表生成，并按规则派生 MCP 工具名与 API 路径。
+  - `clairmap doctor`（PLT-011）与 `clairmap key path`（PLT-007）；`--key-dir` / `CLAIRMAP_KEY_DIR` 与 `--data-dir` / `CLAIRMAP_DATA_DIR`；
+    CLI 入口第一行做进程加固；错误码新增 `CHECK_FAILED`（退出码 11，doctor 有错误级发现时使用）。
+  - `cargo xtask arch` 增加分层规则、适配层禁止依赖表与 `unsafe` 白名单扫描；`cargo xtask ci` 拒绝 `*-windows-gnu` 工具链。
+- 3 个本地行业的测试数据生成脚本（finance-bank 149 个文件 / 1266 个埋设值、government 146 / 932、healthcare 139 / 1267），
+  在 Windows 上通过同一套验收。
+- testdata/handoff/：测试数据修复与复核的移交需求（9 个 duet 行业按复核结果修复，3 个本地行业先复核后修复）、复核细则，
+  以及辅助脚本 peek、hash_corpus（跨平台确定性比较）、check_findings、xindustry（跨行业重复扫描）。
+
+- M1 切片 1b：
+  - 密钥层级与密钥文件（SEC-001、SEC-002、PLT-005/006）：`master.key`、`client.json`、`project.key` 均为私有文件，用临时文件加硬链接发布、
+    绝不覆盖；HKDF 派生子密钥，XChaCha20-Poly1305 包裹（关联数据含用途、项目 ID、密钥 ID），解包失败一律同一错误；
+    新增契约 `keystore.project-key`，`ClientRecord` 增加 `format` 与 `version`。
+  - 数据库唯一写入口与审计链（ADR-0028、ADR-0029）：SQLCipher 固定打开序列与读回校验；`Db::write` / `begin_op` 与审计同事务，
+    审计失败即操作失败；哈希链与 `verify_chain`；SQLite 授权回调加文本守卫，拒绝事务控制、ATTACH、PRAGMA、DDL 与多语句；
+    `recursive_triggers` 与审计迁移 0002 防止 REPLACE / UPSERT 改写审计链；关闭时检查点并截断 WAL，另有 `checkpoint_truncate`；
+    迁移前备份持写锁、先写临时文件；长操作的启动恢复与收尾只记一次账；打开失败区分完整性、占用与存储问题。
+  - `cargo xtask arch` 的存储与审计规则 R1–R10（跨模块表引用、DDL 前缀、rusqlite 与事务控制只在 `infra/db`、`impl Auditor`
+    只在 `modules/audit` 等），逃生口 `xtask-allow(R1): <理由>`；工作区 crate 必须登记分类；许可证策略检查；`cargo xtask ci`
+    在 Windows 上先检查 Strawberry Perl。
+  - `clairmap init` 与 `clairmap client info`：需要状态的命令首次运行自动初始化；对已有密钥目录只收紧不放宽地修复权限；
+    数据目录与密钥目录重合时只警告；残缺的 `master.key` 给出专门提示；一次性的密钥位置提示与 init 审计事件恰好一次。
+  - 项目命令 `project create / list / show / use / set / archive / unarchive / delete` 与配置命令 `config get / set / unset / list`
+    （PRJ-001–006、ARC-013 的全局层）：两阶段创建与删除，启动恢复逐项目隔离；删除前测量并保存销毁记录（LOG-008），
+    删除后截断全局库的 WAL；破坏性命令在所有适配层都要求确认；`config set / unset` 先审计后替换文件；
+    全局库丢失而项目目录仍在时拒绝新建注册表。
+- 实体本体扩充（D27，ADR-0030）：实体类型 62 个、关系类型 52 个，分 11 个大类；新增端口服务、网站目录、APP、小程序、公众号、
+  应用标识、备案号、公钥、社交账号等 40 个类型。契约新增 `EntityCategory`、`OntologyPhase`、关系端点表 `RelationType::endpoints()`、
+  `ONTOLOGY_REVISION` 与 `CANON_VERSION`；提及增加 `attributes`、`parts`、`parent`，关系增加 `attributes`；规则包增加
+  `context.required`、`attributes`、`nested`、`bind_siblings`、`example_ranges` 与 7 个类别。新增 `cargo xtask ontology`，
+  检查本体规范、契约与测试数据工具包的类型清单一致，并纳入 `cargo xtask ci`。
+- 需求清单 v0.7（196 条有效需求）：新增 ERS-010、EXT-012、EXT-013、PRS-014；决策 D27、D28 与 ADR-0030、ADR-0031；
+  sync.md 第 7 节（本体修订与未知记录）。
+- 测试数据工具包：62 个类型的检查登记表（未登记的类型一律拒绝）；新类型的生成函数；扫描输出、移动与小程序工程、云与运维配置、
+  渗透测试与整改报告、资产台账、反例等 6 组新自测样例；`entity_check` 与 `newtypes_check`；manifest 埋设项增加 `normalized`、
+  `attributes`、`parts`、`fictional_grade`；真实应用深链 scheme 一律拒绝；按行业画像检查覆盖（`python -m fmtkit.coverage <行业目录> --profile`）。
+- testdata/handoff/：给另一个模型的新类型补充需求 `testdata-entity-addendum.md`（逐行业的画像类型、下限、当前缺口与建议新增文件）
+  与更新包 `testdata-entity-bundle.zip`，以及验收「只做加法」的脚本 `corpus_diff.py`。
+- testdata/handoff/：第二轮修复需求 `testdata-fix-round2.md` 与清单 `round2/findings/`（12 个行业 121 条，按是否影响产品测试分级：
+  必修 24 条——标注漏登记或与文件不符、风险标签缺依据、图片文字与 ocr_text 不一致、HAR 格式不合规、真实单位名；可选 97 条——
+  时间、数字关系、叙事一致、工具包默认值残留等只影响真实感的问题，可以不修）；交接包 `testdata-round2-bundle.zip` 装着
+  第二轮修复与新实体类型补充，两段合成一个任务、一次交付 `testdata-entity-result.zip`（先修必修项，再在修好后的语料上只做加法），
+  取代 `testdata-entity-bundle.zip`。
+- testdata/handoff/scripts/：工具包默认值残留扫描 `residue_scan.py` 与自测 `residue_selftest.py`：递归进入压缩包与附件、
+  用 manifest 登记的口令解开加密文件，检查文本与 ocr_text 里的默认时间、`lcbnk` 与 `%%` 转义残留，
+  证书与 JKS、压缩包成员、文档属性等处的默认时间，以及虚构 PEM 块；`--fingerprints` 另列工具包指纹（只报告）。
+- testdata/handoff/scripts/：合并交付物的验收脚本 `accept_round2.py`（第二轮修复 + 新实体类型补充一次验）：
+  新增文件须与 manifest 一一对应，`coverage --profile` 须达标，行业脚本的下限自检须通过；安全解包（只接受 generators 与 reports，_lib 不得改），
+  两次生成比对确定性，validate、winpath、windows_check、coverage，与 reference 逐文件比较改动范围（清单之外的变化与删除都算问题，
+  必修条目没改也算问题），known_hosts 哈希条目逐条登记并核对明文，报告格式；残留扫描与证书登记表只作参考；判不了的按行业写成复核材料。
+- fmtkit：`ids.person_name(rng, sex=None)` 可按性别取名（默认输出与随机序列不变），用于修名单里姓名与性别不相称；
+  `_selftest/entity_check` 覆盖这个参数。
+- M1 切片 2：文件与文件夹导入、加密对象存储、批次与导入报告、断点续导、随手记（ING-001–008、ING-010–012、NTE-001、NTE-002；
+  决策 D29–D35，ADR-0032，新规范 docs/specs/ingest.md）：
+  - 命令 `clairmap import`、`batch list` / `batch show`、`doc list` / `doc show` / `doc provenance`、`note add`；有失败条目或命中限额时
+    以 PARTIAL（退出码 10）返回完整报告；命令完成后在 stderr 给下一步建议（只插值 ID，`--quiet` 关闭）。
+  - 核心只读文件字节（红线 2）：流式 SHA-256，对象 ID = HMAC(项目 ID 密钥, SHA-256)，分块流式加密写入 `objects/ab/cd/<ID>`；
+    暂存文件 fsync、硬链接发布不覆盖、新建目录自下而上 fsync 之后才提交数据库；超过 4 MiB 的文件两遍读取，并复核长度、修改时间与文件标识。
+  - 同一内容只存一份文档与对象，每次出现记一条出处；重复默认追加出处（`--on-duplicate remind` 只提醒）；来源选填，未填存空值。
+  - Windows 下载来源（D31，红线 2 的唯一例外）：读取并按边界解析 `Zone.Identifier`（至多 4096 字节，只取 ZoneId、ReferrerUrl、HostUrl），
+    用户没填来源时以下载地址作“自动”来源；原始字节原样保存；地址不进审计、日志与错误信息。
+  - 遍历按文件名原始字节排序，不跟随符号链接与联接点，跳过云占位、未知重解析点、特殊文件与本机数据 / 密钥目录；
+    支持深度、include / exclude、扩展名、大小与数量上限；默认导入隐藏文件（D30）；不设单文件大小上限，写前预检可用空间（D34）。
+  - 续导：重跑同一条命令即续接中断的批次，已完成的条目不重读，并复核最近 2048 条的对象；崩溃点 F1–F12 有故障注入测试；
+    多个进程可同时导入同一项目。
+  - 随手记：`--text -`（标准输入，按 BOM、UTF-8 解码，失败回退 GB18030）、终端逐行输入、`--from-clipboard`
+    （Windows 原生读取；Linux / macOS 只用 /usr/bin 与 /bin 下属主为 root 的 wl-paste、xclip、xsel、pbpaste，D33）。
+  - clairmap-platform 的源文件访问模块 `source` 与剪贴板读取；clairmap-core 的 `text` 模块（有界读取、输入解码、终端安全显示）；
+    契约 ingest 与 note（Schema 登记数 47 → 60）；导入配置键 6 个（配置键共 16 个）；最小任务队列 `job_task`；互斥长操作。
+  - xtask：R11（导入与随手记的非测试代码不得直接访问文件系统或启动子进程；`parse_zone_identifier` 只准在 `ingest/file.rs` 调用一处）、
+    R12（`encoding_rs` 只在 `text.rs`，`source.rs` 不得引用网络与 HTTP / URL 类 crate）；`arch` 检查 deny.toml 的 bans 保留四个内容嗅探 crate；
+    `cargo xtask bench-import` 导入基准，`cargo xtask ci` 最后跑缩小规模的冒烟；Windows 上 `cargo xtask ci` 运行崩溃转储矩阵测试。
+  - 测试：clairmap-cli 的 import_e2e、import_kill（强杀 10 轮后续导，与一次完成的基线逐项一致）、schema_e2e（注册表里每条命令的
+    `--json` 输出按 Schema 校验）、usage_e2e；clairmap-core 的多进程并发导入、数据库忙重试与故障注入测试。
+  - docs/acceptance/M1.md：切片 2 的验收记录（通过与待验收分行记）与 10 万文件导入的基准记录。
+- 切片 2b 的升级测试框架（NFR-006，ADR-0033 第 2 节，D36）：
+  - 冻结点用代码表达（各模块停在第几步迁移 + 种子 SQL + 升级后的断言），清单在 `infra/db/tests/upgrade.rs`；
+    现有冻结点 `slice_1b`、`first_commit`（4ba450e）与 `slice_2b`（全局库 `prj`@4，带项目层配置）；从 `first_commit` 升级时补上
+    `prj` 第 4 步，断言新表为空、经项目模块可写可读。
+  - 每个冻结点统一断言：备份、逐步 `db_migrate`、链完整、结构检查、种子经公开接口可读、再次打开不再迁移。
+  - 防遗忘的元测试：最后一个冻结点必须与当前模块集合逐模块同步数。
+  - 测试构建里 `Db::open` 接受调用方给出截取过的 `sys`，用于重放旧版本的库。
+- 切片 2b 的主密钥导出与导入 `key export`、`key import`（SEC-014，ADR-0033 第 5 节，D39）：
+  - 导出只写新文件（不覆盖、不进数据目录与密钥目录、只授当前用户、读回校验），先审计后发布，发布失败补记失败事件；
+    U 盘与云同步目录照常导出并给出警告。
+  - 导入不自动初始化、绝不覆盖已有主密钥；数据目录里已有数据时安装前确认密钥解得开它。
+  - 导入的审计延后补记：先写待补记标记 `key-import.pending`（含执行导入的入口）、后发布 `master.key`；有可用的全局库
+    （只读判断：打得开、没有待执行的迁移）时立即记，否则由此后第一个非只读命令补记（命令层按副作用开作用域，
+    `Db::append_once` 在写锁内查重），结果给出 `audit = recorded | deferred`；`key import` 不新建、不迁移全局库。
+  - doctor 新增 `KEY_IMPORT_PENDING`、`KEY_IMPORT_PENDING_MISMATCH`、`KEY_IMPORT_INTERRUPTED`；clairmap-platform 新增
+    `access_restricted`、`system_cloud_sync`。
+  - 契约 `cli.key-export-params`、`cli.key-export-result`、`cli.key-import-params`、`cli.key-import-result`、
+    `keystore.key-import-pending`。
+- 切片 2b 的审计查询（LOG-007，ADR-0033 第 3 节，D37）：
+  - 新命令 `log query`：缺省查当前项目的链，`--global` 查全局链，`--all` 查全部可读的链（三者互斥）；
+    按 `--action`（可重复）、`--via`、`--outcome`、`--since`、`--until` 筛选，时间支持 RFC 3339、日期与 `7d`/`12h`/`30m`。
+  - 排序与分页（缺省 50、上限 1000，带 `total`）；跨链按（时间，作用域，序号）归并，筛选与分页下推到 SQL，没有新增迁移。
+  - 只读、不记事件，项目库只读打开；`--all` 时打不开的链列在 `skipped`；输出不含事件 ID 与哈希。
+- 切片 2b 的检查点签名与 `log verify`（LOG-002，ADR-0033 第 4 节，D38）：
+  - 检查点 `key_id` 定为设备签名公钥的完整指纹（64 个小写十六进制字符）；签名消息、固定向量写进 log-events.md 第 4.5 节。
+  - 一条链满 1000 条事件就补一个检查点：项目链在可写的项目会话结束时检查，全局链在每个非只读命令之后检查；
+    钩子由命令的副作用驱动、不触发初始化，写失败不影响命令结果。私钥不出 `keystore`，审计模块只拿到 `CheckpointSigner`。
+  - 新命令 `log verify`：校验本机全部审计链，新增四种断点原因（检查点内容不合规、覆盖范围不对、签名密钥不是本机设备、签名无效）；
+    有断点或打不开时以 `INTEGRITY`（退出码 6）失败，结果照常给全。
+  - 契约 `cli.log-query-params`、`cli.log-query-result`、`cli.log-verify-params`、`cli.log-verify-report`。
+  - 规范：log-events.md 第 3、4.5–4.7 节，command-api.md 第 13 节，crypto.md 第 3.1、5.1 节写明公钥用完整指纹。
+- 切片 2b 的配置项目层与环境变量层（ARC-013，ADR-0033 第 6 节，D40）：
+  - 统一的解析器：缺省 → 全局文件 → 项目 → 环境变量，逐键整体覆盖并给出来源层；`config get`、`config list`、导入与随手记都经它。
+  - 环境变量 `CLAIRMAP_<键名大写，点换下划线>`，写法同 `config set`；空值与不合规的值是 `USAGE`，只报变量名与键、不回显值；
+    `doctor` 对不认识的 `CLAIRMAP_` 变量报 `CONFIG_ENV_UNKNOWN` 警告。
+  - 项目层存在全局库的 `prj_config`（`prj` 迁移 v4，R 类，墓碑删除，随项目销毁）；只允许 `display.mask_secrets` 与 6 个导入键。
+  - `display.mask_secrets` 在项目层只能收紧：生效值是本机层面与项目层取“或”，项目层的 `false` 等于没有设置。
+  - 新命令 `project config-set`、`project config-unset`（审计写全局链，`target` 是项目 ID，只记键名）；`project show` 列出项目层的键。
+  - 契约：`cli.config-entry` 新增 `source`、`env_var`，`cli.project-detail` 新增 `config`，新登记 3 个项目层配置的类型。
+- 切片 2b 合计新增 12 个契约（密钥 5、日志 4、项目层配置 3），Schema 登记数 60 → 72。四条实现在命令层汇合：`commands::run` 对非只读命令
+  先进补记延后导入的作用域、再执行命令，命令返回之后检查全局链的检查点，两者都由命令定义的副作用驱动。
+- 切片 3 的设计进仓库：ADR-0034（D41–D50）与新增规范 sandbox.md（沙箱能力与等级、worker 生命周期、核心与 worker 的协议、按范围读取、输出校验、任务状态机与尝试记录、init 与 doctor 的沙箱步骤）；需求清单 v0.11、决策记录 v0.11；ir、plugin、ingest、storage、command-api、log-events、crypto 各规范与 ADR-0021、0022、0025、0026、0032、0033 连带修订；安全红线第 2 条改为白名单口径并写入取舍原则。实现随后续提交。
+- 切片 3 第 0 步（接口冻结，ADR-0034）：新契约 `worker.*` 十个（分帧协议的帧头编解码、控制帧、保留退出码），配置键 `sandbox.memory_mb`、`sandbox.timeout_secs`、`sandbox.max_output_mb`，`sandbox.min_level` 缺省改为 L1 且只认全局配置文件；`cli.init-report` 增加 `wer_exclusion` 步骤与 `skipped`、`failed` 结果，`cli.doctor-report` 增加可选的 `sandbox` 探测字段；`clairmap-platform` 增加沙箱启动与 worker 自施加的门面（实现为占位，等级按 L0 处理）与全进程共用的子进程创建锁；新 crate `clairmap-worker` 的骨架；`job` 模块迁移第 2 步（`job_task` 新列与 `job_attempt` 表）；核心的 broker、按范围读取、任务状态机接口只定签名。IR 的块类型与定位结构、三种插件消息改为拒绝未知字段（`ir.document`、`ontology.entity`、`ontology.mention`、`ontology.relation`、`plugin.*` 的 Schema 随之变严；尚无已存数据，不升主版本）。`cargo xtask arch` 新增 worker 的禁止依赖、核心禁用的解析类 crate、核心不直接创建子进程（R13）、沙箱函数调用点（R14）与六个沙箱相关 crate 的禁用检查；Windows 的 C 运行库导入检查纳入 `clairmap-worker.exe`。
+- 沙箱 worker 的启动与自检（切片 3）：Windows 用受限令牌派生的 LPAC lowbox 令牌、作业对象、缓解策略与句柄白名单启动，Linux 用自写的 `fork`/`exec` 加 `exec` 前的限制序列启动；`hello` 之前做句柄或 fd、路径与网络自检，核心做外部读回。
+- Linux 的 seccomp 三层过滤器（经典 BPF，平台层自己生成，不依赖 seccompiler）与 Landlock 规则：只放行最小的系统调用清单，违规一律以 SIGSYS 终止并记为沙箱违规。
+- `clairmap-worker` 程序与核心的协议会话：分帧、状态机、取数、子文件与 IR 的传输，以及帧层与内容层的输出校验。
+- 对象的按范围读取（打开时校验长度与末块，逐块认证）与子文件暂存：消费运行开始时清掉上一次遗留的暂存。
+- 解析任务的状态机、尝试记录与启动恢复：崩溃的消费运行留下的 `running` 任务回到 `queued`，尝试记 `interrupted`。
+- 沙箱等级判定（L0–L3）：按探测与读回的能力算出预计等级与实际等级，低于最低等级时拒绝解析。
+- `sandbox.min_level` 只认全局配置文件；环境变量 `CLAIRMAP_SANDBOX_MIN_LEVEL` 不生效并给出提醒；设为 L0 需要人工确认（CLI 在交互终端里确认，不认 `--yes`；非交互返回 `USAGE`，MCP 与本地 API 一律 `DENIED`）。
+
+- 沙箱安装布局（切片 3）：运行时目录是程序目录下的 `runtime` 子目录，`clairmap-worker` 可执行文件放在里面；白名单与授权（Windows 上运行时 capability 与 Users 的读权限）只给运行时目录，不给程序目录。
+- `doctor` 在试启动里 worker 启动后失败、外部读回与 worker 自报不一致、第一次试启动（产品位置所在的卷）自检失败或结果项数不符、取不到产品位置所在的卷、当前平台没有沙箱实现时，各报一条 `SANDBOX_REQUIRED_MISSING`（固定文字，不含 worker 发来的内容）；第二次试启动（其余卷）失败只提醒。
+- Windows 逃逸测试集、敌意 worker 的崩溃探针、真实沙箱里的 worker 进程级测试（`clairmap-platform` 的 `test-support`、`crash-probe` 特性，`clairmap-worker` 的 `test-kinds` 特性）；沙箱规范补入端点映射器、快速失败的 1000 事件与 WER 临时目录空文件的实测结论及对应的待验证项。
+- broker（切片 3）：预启动池、会话线程与看门狗、外部读回到等级判定、`doctor` 用的试启动；待处理输出预算与墙钟到点时已收到完整结果的处理写入规范。
+- `cargo xtask ci` 的沙箱测试步骤与 `cargo xtask sandbox-matrix`；GitHub 工作流安装 musl 目标并新增 `sandbox-matrix`、`windows-2022-checks` 两个任务（首次跑通前不拦合并）。
+- broker 的评审修复：子文件暂存移到作用域线程（消费循环不再等 worker）、会话线程的收尾守卫、子文件空间的检查与登记合成一步、挂住的 WerFault 先行结束、试启动先查 worker 在不在。
+- 核心层的降级环境矩阵用例、真实沙箱下的 SEC-006 扫描、待处理输出预算的真进程用例。
+- Linux 的逃逸测试集（246 个用例 × 四种组合）、崩溃矩阵、真实沙箱里的 worker 进程级测试。
+- 运行时目录在没有访问控制的卷上时，解析被拒绝的原因是 `location_unprotected`（带挪法），不再是“授权不对”。
+- `clairmap init` 新增 `runtime_acl` 一步（Windows，排在 `wer_exclusion` 之后）：读回程序目录下 `runtime` 子目录的授权，不对时给它授运行时 capability 与 Users 的读权限再读回，只动这个子目录；没有 `runtime` 子目录或 worker 时跳过，失败不中断 `init`、不进审计。`cli.init-report` 的步骤枚举追加 `runtime_acl`（不升主版本）；`doctor` 的 `SANDBOX_RUNTIME_ACL` 修复建议改为运行 `clairmap init`（必要时以管理员身份），不再指向尚不存在的安装程序。
+- 切片 4：IR 落库、首批文本类解析器与 CLI 预览（ADR-0035，D51–D58）：
+  - Windows 上的收尾：两处测试改成在 Windows 上也成立（文件名不带 ESC 控制字符；写入中途不从别的句柄读被独占锁住的暂存文件）；`quick-xml` 升到 0.41.0（RUSTSEC-2026-0194 等两条公告，本程序关着重复属性检查、不用 `NsReader`，实际不受影响）；PRS-003 的解析成功率目标值暂定为完全成功率 ≥ 90% 且不失败率 ≥ 99%（D59）。
+  - 设计与第 0 步：ADR-0035；新契约 `WorkerKind::Text`、`format.encoding`、`cli.parse-run` / `cli.parse-status`、`doc show` 的解析摘要 / 处理链 / 内容页、`import` 与 `note add` 结果里可选的 `parse`、通用进度事件，Schema 82 → 87。
+  - 解析模块 `prs`（迁移 0001，L 类三张表 `prs_result` / `prs_block` / `prs_external_ref`）：同一事务写结果行、块与外部引用，上一代改 `superseded` 并删块；新一代失败时旧结果原样保留；“认得出但这一版不能解析”的文档写一行没有块的 `unsupported`。升级测试框架加冻结点 `slice_4`。
+  - IR 的加密暂存（`infra/vault/ir_staging.rs`）：小文档留内存，超过 8 MiB 溢出到对象存储暂存区里的一串首尾相接的加密对象文件（每文件一把只在内存里的随机密钥，STREAM-BE32 + XChaCha20-Poly1305），消费运行开始时清扫残留；会话线程经代理写入。
+  - `clairmap-worker` 的 `text` 种类：魔数识别（覆盖全部族，不引入嗅探 crate）、编码识别与流式解码（UTF-8、UTF-16LE / BE、GB18030，确定性规则，BOM → 无 BOM 的 UTF-16 按 NUL 偏斜 → UTF-8 → GB18030 → 二进制，“少量不合法”的坏字节换成 U+FFFD 并标 `partial_failure`）；四个解析器 `clairmap.text`（段落 / 行组）、`clairmap.config`（json、yaml、toml、xml、ini、properties、.env、plist，注释保留，失败退回行组）、`clairmap.table`（csv / tsv 自写状态机）、`clairmap.strings`（字符串兜底）。新依赖 `encoding_rs`、`quick-xml`、`saphyr-parser`、`toml_edit` 只进 worker（`cargo xtask arch` 的 `WORKER_ONLY_PARSERS`），R12 放行 worker 里的转码类型。
+  - 命令：`parse run`（`--limit`、`--retry-failed`）、`parse status`（`--failed`）、`doc reparse`；`import` / `note add` 之后自动消费解析队列（`--no-parse` 跳过），自动解析被沙箱拒绝或冲突时只提示；手动消费在这种情形下返回带结果数据的失败（`SANDBOX_UNAVAILABLE` / `CONFLICT`，退出码 7 / 4）。
+  - `doc show` 带解析摘要、处理链（LOG-005）与 `--content` 内容页（`--limit` / `--offset` 按块翻页，表格画成网格，全部经 `safe_display_content` 转义）；`doc list` 加解析状态列。入过队而尚无尝试记录的文档，`doc show` 的处理链只有导入时间。
+  - `import` / `note add` 的文本输出末尾带接着解析的摘要（没有开始的运行写“解析没有开始”，不写“解析完成”）；`note add` 与解析命令进长操作名单（进度提示“解析已开始…”，随时可中断，其余任务留在队列里）。
+  - 评测与测试：`cargo xtask eval-parse --worker <发布版 musl worker>` 遍历 `testdata/corpus`（1767 个文件，按 `manifest.json` 核对编码与扩展名不符，ADR-0035 D58；`xtask` 加工作区已有的 `sha2`）；解析器的确定性变异测试（`clairmap-worker/tests/mutation_linux.rs`，ARC-011：固定种子做截断、位翻转、改字节、拼接、深嵌套等，每个用例起两次真实沙箱 worker，断言不 panic、不超限、输出合契约且两次相同；缺省 800 例，长跑 12,000 例通过）。实测与长跑发现并修复四处缺陷：行组对 `\r` 的平方级扫描（1 GiB 日志 188.5 s → 8.05 s）、配置解析读完整个输入才判 64 MiB 上限、提前停下时把截断处的半个字符当非法（假 `partial_failure`）、重开输入源时取数计费归零。
+  - 编码判定收紧（主会话 2026-12-03 裁决）：没有 BOM 的 UTF-16 要求 NUL 多的一侧至少是另一侧的 32 倍（原 4 倍；语料里 123 个真实 UTF-16 样本都 ≥391，5 个被误判的二进制文件只有 4.1–4.8）。重跑评测：`clairmap.text` 757 → 752（全部成功）、`clairmap.strings` 91 → 96，观察 26 → 21 条。
+  - 集成：合并轨道 C、D、E1；去掉第 0 步留给各轨道接线后删除的 dead_code 放行与确无调用方的代码（`AutoOutcome` 等）；契约里 `parse_unavailable` / `conflict` 与 `parse` 字段的说明按实现改正（带数据的失败）；规范登记重新入队的单事务 `parse` 事件、消费运行的完整 `error_class` 取值、`doc reparse` 消费整个队列、文本呈现与进度提示；`import` 的强杀续导用例加 `--no-parse`；数据库打开序列在测试构建里打印失败在哪一步（排查偶发的 global.db 打不开，`tests/open_stress.rs` 缺省忽略）。
+  - 规范回写：ADR-0035 的 D52–D54 补实现的规则与常量；storage.md 登记 `prs` 三张表与冻结点；sync.md 的 IR 行改为“本切片不同步、是否同步待用户决定”；command-api.md 第 1、12 节登记新命令与参数；sandbox.md 7.5、14.6 补 `text` 种类的分派与带数据的失败；ir.md、ingest.md 修正与实现不一致的表述。
+- 切片 5 的设计（ADR-0036，D60–D70，用户 2026-12-03 同意按第二稿开工）：容器类种类 `container`、子文件成为文档与血缘、展开的安全上限与按预计耗时提醒、加密文件的口令本与提示、文件名编码、RAR 的技术验证（7-Zip 与 UnRAR 二选一）、更多 Rust 解析器、NTFS 备用数据流、移动应用包的解析；需求清单 v0.12（PRS-014 由 M2 提前到 M1）。
+- 切片 5：压缩包展开、子文件血缘、加密文件的口令与更多 Rust 解析器（ADR-0036，D60–D70）：
+  - 种类与分派：新增容器类种类 `container`（zip、7z、rar、tar、gzip、bzip2、xz、工作簿、邮件、visio、ofd、移动应用包与 wxapkg；只有它能回传子文件），`text` 种类扩为 12 个解析器；核心按扩展名把容器类格式直接派给它，`text` 嗅到容器魔数族时按族表再起一次 `container`，每个任务至多改派 1 次（D60）。
+  - 子文件与血缘：解析成功时在记 `done` 的同一事务里发布子文件、建文档并入队；`ing_provenance` 加 `parent_document_id` 与 `relation`（`archive_member`、`attachment`、`embedded_object`、`embedded_image`、`stream`），成员出处的 ID 由项目 ID 密钥确定性派生；`expand` 批次；`doc show` 的“所在位置”回溯至多 8 层、容器文档显示成员数与已展开数，`doc list --parent`（ing 迁移 0002，D61）。
+  - 安全上限与按预计耗时提醒：层数 8、单任务 200,000 个子文件、整棵树 1,000,000 个、累计字节 max(根长度 × 1,000, 1 GiB)、每写一个子文件前检查可用空间；worker 另按“单成员 > 64 MiB 且 > 压缩后 1,000 倍”“ZIP 条目区间重叠”“解压总量远大于压缩数据”判炸弹（`archive_limit`）。正常资料按本机实测的耗时模型估算（`text` 40 ms + 1,100 ms/MiB、`container` 60 ms + 2,400 ms/MiB，样本不足 20 个时用初值），超过 `parse.confirm_minutes`（缺省 30 分钟）时交互提问或按 `parse.on_long_tree` 继续 / 暂缓；暂缓的任务进 `held`，`parse run --resume-held [<文档>]` 放回（D62、D68）。
+  - 口令：容器任务带至多 32 个候选口令（`task.passwords`），worker 在 `done.password_index` 报可用下标、不回传口令；ZIP 传统加密按候选先 UTF-8 再 GB18030；部分加密的容器先展开未加密成员，任务进 `blocked` 且 `password_required` 带已发出的 IR；项目口令本 `prs_password` 与 `password add / list / remove`（从终端无回显或 `--stdin` 读入，审计只有序号与个数）；`import`、`parse run`、`doc reparse` 在交互终端里结束前提示输入口令（D63，prs 迁移 0002）。
+  - 压缩格式：ZIP 与 7z 的读取与解密用 `zip` 9.9 与 `sevenz-rust2` 0.27（AES、ZipCrypto、加密头、固实），tar / gzip / bzip2 / xz 用纯 Rust；`.tgz`、`.tar.gz` 等一次展开到底；分卷只列本卷成员并标 `multi_volume`；文件名按 UTF-8 → GB18030 → CP437 判定，Info-ZIP Unicode Path 校验 CRC，tar 认 PAX，7z 用 UTF-16LE（D64、D65）。
+  - RAR：接入打过补丁的 UnRAR 7.3.2（C++，经 `kinds/container/rar/ffi.rs` 的 FFI；`unsafe` 白名单登记这一处）。补丁只换文件读取层（经回调向核心取数，不打开、不写任何文件）、嵌入时单线程、不取系统随机数、不加载 Crypt32，并关掉 Windows 上 kernel32 之外的 API；解压算法一行不改。Linux 的 musl 构建用 Zig 0.17.1（`CLAIRMAP_ZIG`），Windows 用 MSVC（D65 第 4 点，技术验证 V5）。
+  - 更多 Rust 解析器（D66、D70）：`clairmap.workbook`（xlsx / xlsm / xlsb / xls / et / ods，calamine；隐藏工作表 / 行 / 列、批注、文档属性、宏与 VBA、嵌入对象与图片、外部链接与连接串）、`clairmap.mail`（eml / msg / mht；mailparse 加自写 MAPI，`cfb` 读 OLE）、`clairmap.html`（html5ever；隐藏元素、脚本与样式、外部引用只记录，mht 复用）、`clairmap.keys`（PEM / DER / PKCS#8 / PKCS#12 / JKS / OpenSSH / ppk / known_hosts / authorized_keys；加密条目只标 `encrypted`）、`clairmap.connection`（rdp / ovpn / WireGuard / ssh_config / tnsnames.ora）、`clairmap.reg`、`clairmap.evtx`、`clairmap.identify`（kdbx、整体加密的 Office、PGP）、`clairmap.drawio`、`clairmap.visio`、`clairmap.ofd`、`clairmap.app`（apk / aab / xapk / ipa / hap / wxapkg，自写 AXML、ARSC、DEX 字符串表、APK 签名块、aapt2 protobuf、方舟字节码字符串区、wxapkg 解密）、`clairmap.provision`；P1 顺带项 ipynb 按单元格分块、har / Terraform / 远程工具会话走已有解析器。
+  - NTFS 备用数据流：Windows 上导入时为每个普通文件枚举命名数据流（`Zone.Identifier` 除外），每个流按普通文件读入、以 `method = stream` 成为文档；`import --no-streams` 跳过；`BatchCounts.streams` 与 ing 迁移 0003 记录个数（D67）。
+  - 协议与契约：`child` 帧可以不带哈希（核心边收边算）；`child_data` 里允许 `read`，新增子状态 `child_reading`（成员大于 worker 输入缓存时边取数边解压边发）；`done.status` 新增 `archive_limit`；质量标记新增 `encrypted`、`multi_volume`；`MagicFamily` 追加细分族；`ir-refs.children` 加 `name_raw`、`name_encoding`、`modified`；新增 `password` 命令组与 `parse run --resume-held`、`doc list --parent`、`import --no-streams`，配置加 `parse.confirm_minutes`、`parse.on_long_tree`，`parse` 结果加 `blocked`、`children_published` 等可选字段（都不升主版本）。
+  - 测试与评测：生产形态的 musl release worker（Zig）跑真实端到端（zip 的 GBK 名与嵌套 tar.gz、7z AES、eml、xlsx、apk、Rar、重叠式炸弹、`blocked` → `password add` → 重排、`outer.zip › inner.tgz › note.txt` 回溯、大成员流式 `child_reading`）；`cargo xtask ci` 另构建生产 worker 并设 `CLAIRMAP_TEST_PROD_WORKER_EXE`。`cargo xtask eval-parse` 扩到容器种类、子文件、候选口令与 GBK 成员名核对：1767 个文件、15–16 秒，已登记解析器处理 1425 个，成功 1339、partial 86、需要口令 0、failed 0，完全成功率 94.0%、不失败率 100.0%（D59 暂定目标 ≥ 90% / ≥ 99%），12 个 `gbk_filename` 的 ZIP 全部按 GB18030 解码；变异测试扩到容器种类与新解析器（325 个种子，缺省 800 例约 27 秒，长跑 5,000 例 162.4 秒）。
+  - 评测与长跑发现并修复的缺陷（各带回归用例）：keys 的多字节字符切片 panic、mail 的 RFC 2047 对孤立 `=` 死循环、子文件数据读不满声明长度时会话中断（改为先读出不超过 16 MiB 的成员，读不满按损坏处理、不发帧并标 `partial_failure`）。
+  - 集成后的修复（2026-12-05）：命令层估算剩余时间时在读快照里又开读、不可重入的锁把自己锁死，`import` / `parse run` 有任务时卡住——改为在调用方的快照里取，并加命令层用真实 worker 的回归测试（`crates/clairmap-cli/tests/parse_e2e.rs`）；耗时模型的样本改用槽位时间（`job_attempt.slot_ms`，`job` 迁移第 3 步、冻结点 `slice_5c`），Windows 随包初值按实测；`deny.toml` 允许 `0BSD` 与 `bzip2-1.0.6`，`pin-project-lite` 升到 0.2.19。
+  - 规范与文档：sandbox.md 7.1 / 7.5 的种类与解析器表、第 17.5 / 17.6 节的评测与变异结果；ir.md 第 10 节的格式映射；command-api、storage、ingest、log-events 随实现修订；ADR-0036 末尾加“实现回写”；需求清单 v0.13（附录 B 的 msg 改为 Rust、压缩包注明 RAR 用 UnRAR）；M1 验收记录补切片 5 的各需求行。
+- 切片 6 的设计（ADR-0037，D71–D80，用户 2026-12-05 同意 S1–S6 全按建议开工）：图片解析、本地 OCR 与二维码；推理引擎用纯 Rust 的 rten，模型 PP-OCRv6 small；需求清单 v0.14。
+- 切片 6：图片解析、本地 OCR 与二维码（ADR-0037，D71–D80）：
+  - 种类与分派：新增 `image` 种类与解析器 `clairmap.image`（png、jpg / jpeg、bmp、gif、tif / tiff、webp）；内容与扩展名不符时改派；切片 5 容器回传的嵌入图片自动由它解析（D71、D78）。
+  - OCR（D72–D76）：rten 0.28 加载 PP-OCRv6 small 检测与识别、方向分类 v2.0（三份模型约 32 MB，放运行时目录 `ocr/`，文件名与 SHA-256 登记在 `clairmap-contracts` 的 `ocr` 模块，配置标识 `ppocrv6s-1`）。锁死前预加载、不起线程（加载时关掉图优化），锁死后按 `task.ocr.threads` 建显式线程池；白名单不加系统调用。长截图切块检测，EXIF 方向转正，透明图合成白底，GIF 相同帧不重复识别；每行一个 `text_line`（`origin = ocr`、置信度、像素坐标）。模型缺失或不符时不让种类失败，记 `skipped_unavailable`。
+  - 二维码：rqrr 解码，`qr_code` 块（内容原样、位置），非 UTF-8 内容按 GB18030 解；圆形小程序太阳码不解码（取舍 S4）。
+  - 元数据：EXIF（拍摄时间、设备、软件、GPS）与 PNG 文本块为 `metadata`（kamadak-exif，BSD-2-Clause；取舍 S6）。
+  - 上限与时限：单帧 1 亿像素、超过 5,000 万先缩小再识别、GIF 前 100 帧、TIFF 前 1,000 页、单图 2,000 行、小图标不识别；沿用现有墙钟时限，核心下发 `task.ocr.budget_ms`，来不及的帧记 `skipped_budget` 与 `partial_failure`（D75，取舍 S3）。
+  - 契约：IR 新增块类型 `qr_code`、`image` 的 `ocr` / `ocr_profile` / `child_sha256` 属性、`OcrState`、质量标记 `ocr_skipped`；`task.ocr`（`enabled`、`threads`、`budget_ms`）；`cli.doc-detail` 的定位文本加 `bbox`；`cli.doctor-report` 加可选的 `ocr` 一节。Schema 已重新生成。
+  - 命令与配置（D77、D79）：`import` 与 `parse run` 加 `--no-ocr`，`parse run` 加 `--ocr-pending`（按 `ocr_skipped` 重新入队补做）；新配置 `ocr.threads`（0 为自动，0–16）；`doctor` 的 OCR 组件（`OCR_STATUS`、`OCR_MODEL_MISSING`、`OCR_MODEL_MISMATCH`、`OCR_KIND_UNAVAILABLE`，含 `image` 种类在沙箱里的试启动）；`doc show --content` 显示图片尺寸、OCR 状态（含跳过原因）与识别出的各行、二维码内容与位置。本切片不另建 OCR 缓存表，靠内容去重（取舍 S5）。
+  - 嵌入图片挂位置（D78 第 2 点）：xlsx 按 drawing 锚点、邮件在附件块之后、OFD 按页面 `ImageObject`、Visio 按页面 `ForeignData` 形状，各加一个 `image` 占位块，`child_sha256` 指向子文档（xls、xlsb 未做）。
+  - 模型获取：`.github/scripts/install-ocr-models.sh` 从 RapidOCR 3.10.0 的 wheel 里取出三份模型并逐个核对哈希，CI（Linux）执行并设 `CLAIRMAP_OCR_MODELS`；`cargo xtask ci` 在设了它时先核对模型哈希。构建本身不联网下载（偏离 D73 第 3 点，见实现回写）。
+  - 测试与评测：真实沙箱里跑完一张图的测试；畸形图片的确定性变异测试（解码炸弹、超大尺寸声明、500 帧 GIF、IFD 成环的 TIFF 等）；`cargo xtask eval-parse --ocr-models` 加字符准确率指标（真值取 manifest 的 `ocr_text`）；成功率的“完全成功”口径里 `ocr_applied` 不扣分（用户 2026-12-05 定）；调试构建给 rten 系列与图片解码器开 `opt-level = 3`。
+  - 规范与文档：sandbox.md（`image` 种类、OCR 时限与图片上限、`task.ocr`、第 17.7 节）、ir.md（`qr_code`、`image` 新属性、`ocr_skipped`、图片与占位块的映射）、command-api.md（`--no-ocr`、`--ocr-pending`、`ocr.threads`、OCR 的 doctor 编码）；ADR-0037 改为已接受并加实现回写；决策记录登记 D71–D80、D4 技术选型的 OCR 两行改为 rten；需求清单 v0.14（PRS-009、PLT-003、PRS-014 的文字与附录 B 的图片一行）；M1 验收记录补切片 6 的各需求行。
+
+### Changed
+
+- 产品定名为 `clairmap`（2026-12-05）：crate（`clairmap-contracts` / `-core` / `-platform` / `-cli` / `-worker`）、可执行文件 `clairmap` 与 `clairmap-worker`、环境变量前缀 `CLAIRMAP_`、数据目录与密钥目录名、解析器标识 `clairmap.*`、Schema 与文档里的名称一并改为正式名称。HKDF 子密钥标签、审计检查点、销毁清单与项目名称摘要的域分隔字符串改为 `clairmap/v1/…`，此前构建写下的数据不能再打开（尚未发布，没有存量数据）；固定测试向量用独立实现重算（同一实现先复现了旧值），升级测试 `slice_3` 起的种子摘要重新登记一次。仓库自此重新开始，不带此前的提交历史。
+- `clairmap doctor`：去掉 `SANDBOX_RUNTIME_WRITABLE`（“`runtime` 子目录可被当前用户之外的主体写入”），不检查也不提醒；平台层的读回随之去掉这一项。
+  用户 2026-12-02 定的边界：沙箱是为了不让本程序成为被攻破的突破口，加密是为了数据不以明文落盘；别的本机主体能改写程序文件
+  属于机器已经从别处被攻破的情形，不归本程序防。写进沙箱规范第 2.3 节、ADR-0034“取舍原则”与决策记录，以后同类问题照此判断。
+- 沙箱规范与验收记录：CentOS 7.9（内核 3.10）暂不支持，不再列为验证对象；3.10 特有的退路代码保留，标明产品实现上没有实机证据。
+
+- 测试数据贴近真实（D28，ADR-0031）：号码类取值按真实格式与真实号段生成，允许与真实号码重合，不再要求人为标记段；
+  名称虚构、可访问目标只用保留范围、凭据用示例值或现场生成三条约束保留。规则包的 `fictional_ranges` 改名为 `example_ranges`，
+  只用于标记官方示例值与文档保留段（新增 `exact` 匹配方式），校验器不为测试数据放宽。测试数据工具包随之改为：号码类只核对格式
+  有效性，生成器默认按真实格式取值（带标记的写法保留为可选），现有 12 个行业语料的校验结果不变。
+- 需求 PLT-005：doctor、key path、version、config get / list 等只读诊断命令不自动初始化；PRJ-001 / PRJ-005 与附录 A 的命令名
+  与实现一致（转正经 `project set`）。
+- CI 工作流直接运行 `cargo xtask ci`；`cargo xtask ci` 改为秒级检查在前、clippy 与测试在后。
+- rusqlite 开启 `hooks` 特性（授权回调），clairmap-core 的 sha2 与 hmac 开启 `zeroize` 特性，xtask 用 toml 解析配置；均未引入新包。
+
+- `clairmap help --json` 改为输出信封（数据为 `{text}`），使所有命令都支持 `--json`（PLT-009）；不带 `--json` 时不变。
+- 最低 Rust 版本提高到 1.89（rusqlite 0.43、uuid 1.29 的要求，ADR-0029）。新增依赖 rusqlite（bundled-sqlcipher-vendored-openssl）、
+  hkdf、hmac、ed25519-dalek、x25519-dalek、uuid、toml；Windows 上构建需要 Strawberry Perl，并用 `OPENSSL_SRC_PERL` 指向它。
+- `deny.toml`：为 sqlcipher-src 增加 blessing / WTFPL 许可证例外（ADR-0029 第 6 条）；允许不发布的工作区 crate 之间使用无版本号的 path 依赖。
+- 测试数据的风险标签口径：不含 7 种风险的文件 `risks` 可以为空（作为误报反例）；`external_reference_honeytoken` 必须具备
+  外链类特征（远程模板、外链图片、UNC、PDF URI / 启动动作）；`bulk_pii_exposure` 至少 10 个不同的个人标识，或人员名单大表格
+  声明 `large_table` 并埋设 ≥ 3 个个人信息值。validate 按此报错，旧代码到新风险代码的自动换算同样按此判断。
+- 12 个行业的测试语料按修复结果重新生成（另一个模型交付、Windows 上复验通过，记录见 `testdata/reports/verification-2026-11-30.md`）：
+  `validate --strict` 全部 0 错误 0 警告（原 350 个错误）、两种哈希种子逐字节一致、windows_check 11 类无失败；并入生成脚本、
+  12 份行业报告与 `fix-summary.md`，全部 12 个行业的复核结果移到 `testdata/reports/review/findings/`。遗留问题见第二轮修复清单。
+
+- 敏感值显示改为默认不遮挡，可切换为遮挡模式；导出与显示模式一致，同样默认明文（SEC-012、RPT-001，ADR-0020）。
+- 云服务器上的客户端与普通客户端一致，默认为完整成员；只写成员改为可选功能（SYN-010，ADR-0024）。
+- 平台范围扩展到 Windows Server、Windows 10 LTSC 与 macOS（ADR-0022 取代 ADR-0005）。
+- 文档解析改为按格式择优，Rust 与内置 Python 并存（ADR-0021 修订 ADR-0004 的解析部分）。
+
+- 需求清单 v0.8：附录 A 的 import、batch、doc、note 命令与实现对齐，条目不增不减；决策记录 v0.8，D1–D35 全部已决定。
+- D31 获用户批准：核心在 Windows 上按边界解析 `Zone.Identifier`，作为红线 2 的唯一例外（AGENTS.md 红线 2、ADR-0032 第 2 条）。
+- D35（用户决定）：SQLCipher 的 `cipher_memory_security` 保持开启，不为导入吞吐关闭；NFR-002 的目标值在切片 11 按开启保护时的实测重估
+  （ADR-0029 补充）。
+- `cargo xtask trace`：验收记录里“待验收”或“不通过”的行单列一栏，`--strict` 从 M1 起视为未覆盖；结果列写错或编号不在需求清单里时
+  trace 与 reqs 都失败。
+- 依赖：新增 globset、encoding_rs（仅 clairmap-core 使用）；deny.toml 禁用 infer、tree_magic_mini、file-format、magic；
+  sha2 0.11.2（已被 crates.io 撤回）升级到 0.11.3。
+- 简要帮助的常用命令改为 init、project create、import、note add、project list、doctor、help。
+- 来源说明与项目名称的字符规则与终端安全显示共用一份集合（去首尾空白，拒绝控制字符与不可见格式字符）；没有可见字符的笔记正文按空处理。
+- 暂存文件的清扫门槛由 1 小时改为 60 秒（仍先拿到锁才删）。
+- dead_code 放行收窄为逐项放行并写明原因；删除没有调用方的内部接口。
+- `cargo xtask ci` 的测试一步改为 `cargo test --workspace --no-fail-fast`（CI 里照旧另带 `--locked`）：一个测试程序失败也跑完其余的，
+  一次报出全部失败。首次 CI 运行在第一个失败的测试程序处就中止，clairmap-platform 与 xtask 自己的测试在两个平台上都没有跑到。
+- 切片 2b 的设计决定入库（文档）：
+  - 新增 ADR-0033（D36–D40）：升级测试框架、`log query`、检查点签名与 `log verify`、`key export / import`、配置的项目层与环境变量层。
+  - 决策记录 v0.9 补 D36–D40；D39 的导入审计延后补记与 D40 的 `display.mask_secrets` 项目层只能收紧由用户 2026-12-01 决定。
+  - 需求清单 v0.9：附录 A 的密钥、配置、项目配置与日志命令与 ADR-0033 对齐（`log query` 的 `--type` 改为 `--action` 等），条目不增不减。
+  - AGENTS.md 的仓库结构补上 `crates/clairmap-platform/`，规范清单补上存储与导入。
+- 切片 2b 的主密钥导入与升级测试带来的改动：
+  - 错误提示与 doctor 的修复建议改为引用 `clairmap key import`（“把备份的 master.key 放进密钥目录再运行 init”的手工办法留在 crypto.md）。
+  - PLT-005 的命令分类测试增加“不自动初始化、但会写入”一类（`key import`）。
+  - 原“项目库从切片 1b 的模块集合升级”的用例并入升级测试框架，从 `modules/ingest/tests/schema.rs` 移走。
+  - 有待补记标记而没有 `master.key`（导入中断）时，自动初始化不新建主密钥，以 `CONFLICT` 提示重新导入。
+- 切片 2b 的配置分层带来的改动：`config get` / `config list` 的文本输出按来源层标注（缺省、已设置、环境变量、项目层），
+  `config get` 另列该键的环境变量名；核心的测试引擎改用空的一组环境变量，不再受本机 `CLAIRMAP_…` 变量影响。
+- 切片 2b 的集成：轨道 C 自带的 `prj` v3 → v4 升级用例并入升级测试框架（`first_commit` 的断言与新冻结点 `slice_2b`）后删去；
+  需求清单附录 A 的日志与项目层配置命令按合并后的命令定义补写 `--project`（条目不变）；command-api.md 第 1、8、13 节与 log-events.md
+  第 3 节按合并后的命令与编码同步。
+- 不能限制访问的位置上允许存放密钥，存放时提醒（用户 2026-12-02 决定：能提醒就不拒绝；SEC-002、SEC-014、PLT-007；ADR-0033 的补充，需求 v0.10）：
+  - 密钥目录在 FAT32、exFAT、NFS、SMB、FUSE 等不能限制访问（确知没有访问控制，或无法确认）的位置上时，`init`、首次运行的自动初始化与
+    `key import` 照常完成，不再以 `DENIED` / `NO_ACL_SUPPORT` 拒绝；已有的这类密钥目录照常读取。Windows 与 Unix 一致。
+  - 提醒的时机：新建主密钥时与 `key import` 安装主密钥时各一次，同时写到 stderr 的一次性提示与结果数据。契约 `cli.init-report`、
+    `cli.key-import-result` 各新增可选字段 `warnings`（条目 `LocationWarning`：`code` 与 `message`，与 `key export` 的警告同形；不升主版本）。
+  - `doctor` 报警告级 `NO_ACL_SUPPORT`（此前是错误级；只有警告时退出码 0），密钥目录还不存在时按最近的已存在上级预先判断；
+    数据目录在这类位置上时另报一条（文字针对数据目录）。其他命令不重复提醒。
+  - 提醒说清三点：是哪个目录；风险（这台电脑上的其他账户、拿到介质或能访问这个共享、挂载点的人可能读到 master.key，主密钥能解开全部数据）；
+    消除办法（在本机能限制访问的磁盘上新建目录、把文件移过去，用 `--key-dir` 指向并运行一次 `clairmap init`）。“无法确认”的不说成“没有”。
+  - 平台层：`create_private_dir`、`ensure_private_dir` 返回所在文件系统的判定（`AccessControl`），`create_private_file` 返回 `PrivateFile`
+    （文件与判定），`check_private_dir` 的报告新增 `access`（目录不存在时按最近的已存在上级预先判断）。“严格”只在能限制访问的文件系统上成立，
+    其余位置尽力收紧一次、交出判定。删除 `PlatformError::NoAclSupport` 与 `no_access_control_fix`，新增 `access_control_at`、`local_volume_hint`。
+  - 判定表补上 hpfs、adfs、affs、befs、orangefs、lustre、gpfs、beegfs、prl_fs、vmhgfs（无法确认）与 omfs（确知没有）；魔数来自 `linux/magic.h`、
+    statfs(2) 手册、内核模块的反汇编与 GNU coreutils 的 `stat`，2026-12-02 在内核 7.0 上核对。
+  - 测试：平台层与 clairmap-core 经 `test-support` 特性的线程局部挂钩注入判定（clairmap-core 新增 `test_support::force_no_access_control_under`
+    给适配层的测试用）；clairmap-platform 的 `test-support` 只能在开发依赖里启用或由 clairmap-core 的 `test-support` 转开，`cargo xtask arch` 检查。
+  - 记给切片 3（不实现）：Windows 上沙箱挡不住解析进程读写这类卷；运行时目录、数据目录或密钥目录在这类卷上时，解析命令要拒绝。
+- Windows 上的可执行文件静态链接 C 运行库（`.cargo/config.toml` 给 MSVC 目标加 `+crt-static`，ADR-0026 补充）：干净的 Windows Server 2016
+  上缺 VC 运行库时 `clairmap.exe` 起不来（0xC0000135）。`cargo xtask ci` 在 Windows 上新增一步（也可单独运行 `cargo xtask crt-static`）：
+  读产品可执行文件的 PE 导入表与延迟导入表，导入 vcruntime、msvcp、ucrtbase、api-ms-win-crt 类 DLL 即失败；工作区里没登记的可执行文件也报错。
+
+### Fixed
+
+- 测试与 CI（切片 3 第一次在 GitHub 托管运行器上跑出来的四项失败，产品行为没有改）：
+  - Linux：fd 自检的用例（`sbx_003_leaked_fds_200_and_1023_are_caught_by_the_self_check`）不再把从上级继承来的描述符算进去。
+    托管运行器会把自己的描述符漏给它起的进程（实测 fd 142），自检按升序报的第一个成了它。产品的启动路径只留 0、1、2，不受影响。
+  - Windows：windows-2022 运行器的镜像带着机器级的本地转储，产品照规范判 L0（d），“正常机器”的矩阵用例与敌意 worker 用例
+    前提不成立。工作流在跑测试之前先打印并清掉镜像自带的配置（`.github/scripts/clear-machine-dump-config.ps1`，只在一次性
+    运行器上用）；矩阵用例开头先核对这个前提，对不上时直接说明原因；敌意 worker 用例失败时附上机器级配置。
+    机器级转储配置的判断收到平台层的 `MachineDumpConfig::permits_dumps` 一处，判级与测试共用。
+  - Windows：windows-2022 运行器上 diskpart 建的 FAT32 虚拟磁盘在沙箱里打不开（Windows 11、Server 2016 的 FAT32 固定盘打得开）。
+    规范本来就以“沙箱里实际打得开”为准：FAT 卷的逃逸用例两种结果都认并打印；核心“另插着 FAT 卷”一行改为核对提醒与实际
+    探测一致，“产品位置在 FAT 卷上”一行在打不开时打印并跳过。记入规范第 3.8、17.3 节。
+  - `windows-2022-checks`：基线之后的各步在前面的步骤失败时也照跑，一次运行把各项结论拿全。
+  - `windows-2022-checks` 的两步工作流脚本（基线、exFAT 逃逸组、四种转储配置下核心判 L0（d）已在运行器上通过之后剩下的两处）：
+    “排除登记补不上”一步改为只带读权限、改权限两项权利打开注册表键来加、撤那条拒绝写值的权限——`Set-Acl` 按可写方式开键，
+    加上之后就撤不掉自己加的那一条，用例通过了步骤却失败；“普通用户下重跑逃逸测试”一步把新建的用户加进
+    Performance Log Users 组（计划任务要“作为批处理作业登录”的权利，普通用户缺省没有，任务一直没起来），
+    两分钟内没起来就不再等，并打出任务状态与任务计划程序的日志。
+- `clairmap doctor`（Windows）：程序放在没有访问控制的卷（FAT32、exFAT）上时，不再报 `SANDBOX_RUNTIME_ACL` 这条 error
+  ——它的修法在这种卷上做不到；只留 `SANDBOX_LOCATION_NOACL` 的提醒，退出码不再是 11。
+  Windows 11 实机验证时发现。
+- 沙箱（Windows Server 2016）：文件解析在 14393 上整个不可用——“禁止创建子进程”这项策略的读回接口从 Windows 10 1709 才有，
+  14393 上查询失败，被当成读回与施加的措施不一致，试启动与每次启动都被拒绝（`doctor` 报 `SANDBOX_REQUIRED_MISSING`，退出码 11）。
+  现在旧系统上这项读回记为“系统不支持”，P 由作业的活动进程数上限把关；新系统上读不到仍然拒绝。Server 2016 实机验证时发现。
+- 沙箱（Windows Server 2016）：实机确认产品实现在 14393 上的等级是 L2——系统不接受“lowbox 令牌加缓解策略属性”，核心按原有的
+  退路不带缓解策略启动，十项缓解策略记为未施加，照常解析并提示。机制没有改；降级矩阵与 worker 进程级用例按系统实际行为断言
+  （旧系统上期望 L2 与恰好这十项缺失）。规范新增第 17.4 节记录 Windows 11 与 Server 2016 上的实机验证结果。
+- `cargo xtask crt-static`：沙箱 worker 的导入表里不得出现 `bcrypt.dll`（Server 2016 上它在 LPAC 沙箱里初始化失败，
+  导入它的程序起不来）。现在的 worker 没有导入它，这条检查防的是以后。
+- 测试：沙箱降级矩阵里要求“WER 排除登记已在”的几条用例自己补登记，不再依赖别的测试先跑过 `clairmap init`
+  （干净的机器上单独跑这一组会有 5 条失败；产品路径本来就会自动补，不受影响）。
+- CI：两个 Ubuntu 运行器的构建缓存按系统版本分开。此前共用一份，24.04 上编出的 SQLCipher 目标文件引用 glibc 2.38 才有的符号，
+  拿到 22.04 上链接失败（`undefined symbol: __isoc23_strtol`）。
+- xtask：`crt_static` 的一条测试用 `Path::ends_with` 比较 Windows 写法的样例路径，在 Linux 上失败；改为整条路径比较。
+- clairmap-platform：两处 `collapsible_if`（clippy -D warnings 失败）；Win32 调用不加 `\\?\` 前缀，路径超过 260 个字符时失败。
+- fmtkit：`.properties` 的转义值（`\uXXXX`、`\=`、续行）抽取时不还原，导致埋设值核验不到。
+- fmtkit：PDF 表格里放不下一行的 keep 子串被静默折断，现改为报错。
+- fmtkit：点分子网掩码（如 255.255.252.0）被 validate 当成非保留公网地址；Windows 设备路径 `\\.\…` 被当成 UNC 路径。
+- fmtkit：PKCS#12 不核对 MacData，错误口令约 1/256 的概率被当成解开；现按 RFC 7292 核对 MAC（与 OpenSSL 的 SHA-1 / SHA-256 MAC 互验）。
+- fmtkit：xlsx、docx、ODF 抽取的平铺文本里相邻单元格连在一起，邮箱后接字母开头的单元格时被误报为非保留域名，
+  主机名接 IP 时读出非保留地址。
+- fmtkit：转义写法的 Windows 路径（`C:\\x`、`HKLM\\SOFTWARE`）被当成 UNC 路径；宏文档的 VBA 压缩流被当成文本扫描，
+  偶尔拼出假邮箱；JSON 字符串里 `\n` 转义的 PEM 被报 base64 非法。
+- fmtkit：p12 / pfx 的私钥包（pkcs8ShroudedKeyBag）不解开，私钥无法按 `private_key` 埋设；现用口令解开后以 PEM 私钥块
+  加入抽取文本（与 `openssl pkcs12 -nodes` 输出一致）。
+- fmtkit：`.reg` 字符串值的 `\\` 转义不还原，UNC 路径按原值埋设核验不到。
+- fmtkit：`images.login_screen` 同时给 `footer` 与 `org` 时 `org` 不画；现画在品牌区抬头。`known_hosts` 支持逐条指定是否哈希。
+- fmtkit：抽取器对 `BEGIN ENCRYPTED PRIVATE KEY`（PKCS#8）与 cipher 不是 none 的 OpenSSH 私钥从不用口令解开，这两类文件的口令没被核验；
+  现按 PBES2 / PBKDF2 与 bcrypt_pbkdf + AES 用候选口令解开并把明文私钥块加入抽取文本，解不开时记入 `encrypted_parts`，validate 报“加密内容无法解开”。
+  validate 试口令时，`where` / `note` 提到该文件的候选口令先试（OpenSSH 每试一个口令要一次纯 Python 的 bcrypt_pbkdf）。
+- fmtkit：行业语料里漏进澜川银行缩写与旧输出的几处写死值：`write_navicat_ncx` 新增 `win_user`、`write_ipynb` 新增 `meta_key`、`write_har` 新增 `timings` / `page_timings`、
+  `PptxBuilder` 新增 `footer_date`（默认值都保持旧输出）；`mail.eml` 附件的 `content_type` 已带 charset 时不再重复写；`images.login_screen` 只在 https 地址栏前画安全锁；
+  `windows_check` 的 sshkeygen 一类在 Python 3.12 以上的 Windows 上先收紧私钥副本的 ACL，否则 Win32-OpenSSH 报 bad permissions。
+- 多个进程同时启动时，迁移前备份的 WAL 检查点撞上别的连接持有的检查点锁会立即报“数据库忙”，启动偶发失败；检查点改为按 busy_timeout 重试。
+- 多个导入同时写一个项目时，写事务上的 SQLITE_BUSY 被归为一般数据库错误、重试分支不生效，导入约 20 秒后以内部错误中止；
+  现在统一映射为“忙”，组提交、开批次与收尾在 5 分钟期限内带抖动重试，期满以可重试的 CONFLICT 返回。
+- 续导重做条目时（remind 策略）丢失出处引用，源文件内容已变时条目被改指向新文档；现在保留原有引用，内容已变记 failed(source_changed)。
+- 导入的重排窗口只按条目数限界，路径很长时内存可达数百 MiB；现在同时按约 32 MiB 的估算字节限界。
+- 导入登记长操作后不再复核项目状态，与归档并发时可能在已归档的项目里写完整个批次；现在登记后复核，已归档即拒绝。
+- 对象文件被别的程序占用（Windows 共享冲突、锁冲突）时被当作损坏重写；现在该条目记 failed(locked)，重跑即可。
+- 对象存储连续写入失败（例如暂存目录权限坏掉）时每个文件各自慢速失败；现在连续 64 个即以 storage_io 中止，修好后重跑即续导。
+- 一级分片目录被外部删除后，写入同一目录下的新对象被误判为项目已被删除而中止导入；现在自愈重建。
+- 读不了操作锁文件时 batch list / show 与导入报告整条命令失败；现在该批次显示为“状态未知”。
+- CLI：用法错误原样回显参数值（含笔记正文与控制字符）；stdout 管道提前关闭时 panic；全局选项带值写在命令前时帮助找不到命令；
+  终端逐行输入读取出错时笔记被截断后保存；Linux 上剪贴板为空时报内部错误；含糊的 ID 超过 10 个匹配时总数写错。
+- 出处相关类型的 Debug 会带出路径与下载地址，改为手写（只输出 ID、计数与有无）；Zone.Identifier 解析的中间副本清零。
+- 首次 CI 运行（2026-12-01）暴露的问题：
+  - **产品行为修正**（唯一的一项）：`ensure_private_dir` 遇到已存在的目录不再无条件收紧，改为先检查、后决定：只有检查出收紧能解决的发现
+    （Windows 的 ACL 内容类、Unix 的权限位类；与 `clairmap init` 的权限修复共用 `code::REPAIRABLE` 一份清单）才收紧，已经正确的目录不做任何权限写入，
+    所有者不对、重解析点、嵌套过深不触发收紧。此前并发创建同一个 `master.key` 时，晚到的一方会改写先到者正在发布的临时文件与 `master.key` 的 DACL，
+    Windows 上可能留下没有当前用户允许项的 DACL，随后读取被拒（`ACL_NO_USER_ACE`）。Unix 的收紧结果不变；只有两种本来就失败的情形错误类型变了：
+    目录里有符号链接、或属主不是当前用户，而又没有别的可收紧发现时，由 I/O 错误改为“验证不通过”（仍然失败，不写任何权限）。见 ADR-0026 的补充与 crypto.md 4.1。
+  - **测试修正**（不改产品行为）：Linux 上 doctor 的 `sec_002_an_interrupted_master_key_is_told_apart_from_a_lost_one` 用 `fs::write` 新建的
+    `master.key` 是 0644，被判为 `MODE_TOO_OPEN` 而跳过深度检查，改为先用 `create_private_file` 建出私有文件再重写；Windows 提升令牌（托管运行器）下
+    `std::fs` 建出的对象所有者是 Administrators，平台层按设计报 `ACL_OWNER_MISMATCH` 警告，`plt_007_overlapping_dirs_after_init_report_only_the_overlap_warning`
+    与 `sec_002_init_adopts_a_backup_master_key_placed_in_an_ordinary_directory` 只在“std::fs 新建对象的默认所有者不是当前用户”的环境里容忍这一条警告，
+    普通环境下断言照旧严格；`plt_005_concurrent_creators_of_the_same_master_key_get_exactly_one_winner` 读取失败时在 panic 信息里附上密钥目录与各子项的
+    安全描述符，断言不变；导入等写锁的四条计时测试占锁时长由 1200 毫秒加到 3000 毫秒，“至少 3 次进度”的门槛不变。
+  - 新增测试：已经正确的私有目录再调用 `ensure_private_dir`，目录与各子项的安全描述符前后不变；目录正确而只有子项带多余授权时照样收紧；
+    “收紧能解决”的清单只有一份且覆盖 ACL 内容类与权限位类；测试对所有者警告的容忍恰好只在平台层真会对 `std::fs` 建的目录报这条警告的环境里生效。
+  - **第二轮测试修正**（PR #1 的 Windows 运行器上三条失败，均不改产品行为）：
+    - `sec_002_create_private_dir_has_single_protected_user_ace`：运行器以内置 Administrator 账户运行，SDDL 把所有者与受托人写成别名 `LA`，
+      测试却拿 SDDL 文本与 `S-1-…` 直接比较。改为拆开 SDDL 后按 SID 比较（别名经新增的 `win::canonical_sid_string` 还原成完整 SID），
+      逐项断言所有者、`P` 标志、唯一 ACE 的类型、继承标志、权限与受托人，没有放宽。产品代码不解析 SDDL 文本。
+    - `ing_002_handle_queries_report_identity_tag_and_final_path_of_an_ordinary_file`：运行器的临时目录是 8.3 短名，最终路径是长名；
+      测试改为先把目录规范化再比较。产品里导入根先经 `resolve_root`（`fs::canonicalize`）规范化，后代路径由枚举得到的长名拼出，
+      `open_regular` 收到的期望路径已是长名，不受影响。
+    - `ing_012_a_file_replaced_by_another_of_the_same_size_after_the_first_pass_is_source_changed`：测试的伪随机内容生成器用 `seed | 1`
+      作初始状态，种子 8 与 9 给出完全相同的内容，用例实际没有换内容；本机靠修改时间变化在第二遍复核时报 `source_changed` 而通过，
+      运行器上重写落在同一个修改时间，复核放行、对象存储重算的哈希也一致（内容本来就相同），于是正确地成功了。生成器改为先把种子做双射混合；
+      用例拆成“修改时间随写入改变”和“把修改时间改回原值”两种，后者确定性地走到对象存储的哈希比对。新增回归测试：同长度不同种子的内容互不相同。
+- docs/specs/ontology.md 第 273 行的示例 `["a\0b"]` 里混入了一个真实的 NUL 字节，ripgrep 会把整份文件当二进制跳过；改回转义写法 `\0`。
+- `crates/clairmap-core/src/infra/db/tests/write_path.rs` 的两处字面量（`'\0'`、`"SELECT 1\0; …"`）写的是真实的 NUL 字节，同样让 ripgrep 跳过整个文件；
+  改为转义写法，测试行为不变。受版本控制的 .rs、.md、.toml、.json、.yml 文件（不含 testdata）里不再有 NUL 字节。
+- 密钥目录里有无关条目时的错误提示（`KeyError::UnrelatedFiles`）中间夹着一大段空白（字符串续行少了反斜杠），已去掉。
+- 切片 2b 对抗式审查的修复（2026-12-01，30 条发现）：
+  - 项目层配置：`project config-unset` 对库里确实存着的行一律放行（不认识的键、移出白名单的键、不合规的值都删得掉），
+    删除不因为别的坏行而被拒绝，删除后还有坏行时提示；此前这些行会卡住该项目的导入、随手记与其余项目层命令，而错误提示给的
+    补救办法走不通。白名单与值的校验下沉到唯一的写入口 `modules::project::set_config`（新的 `ProjectError::Config`）。
+    契约 `cli.project-config-change-result` 新增 `key`，`entry` 改为可选（删除本程序不认识的键时没有生效值；该契约是本切片新增、尚未发布的）。
+  - 环境变量名的大小写与操作系统一致：Windows 上不区分（`doctor` 不再把确实生效的大小写混写变量报成“不会生效”），
+    `doctor` 筛选 `CLAIRMAP_` 前缀不区分大小写（Unix 上小写写错的变量也报）。`config list` 的文本抬头在文件不存在、
+    有键来自环境变量时不再说“全部取缺省值”。
+  - 主密钥导入：两个进程同时导入同一把时，撞上“已存在”的一方读出现有的那把，是同一把就保留标记、照常成功（此前删掉标记，
+    这次导入永远记不进审计）；标记已被并发的另一方补记删掉时按链上已有的记录报 `recorded`，标记不见了而链上也没有这次导入时
+    以 `INTEGRITY` 失败，两种情形都不再报“待补记”；只有项目目录而列不出来时
+    当作无法核对、不安装；全局库是空文件时不把它建成新库；`Engine::init` 被直接调用时自己开写作用域、照样先补记
+    （`Engine::init`、`Engine::client_info` 改为 crate 内部可见，适配层经 `run_command`）。
+  - 主密钥导出：目标按物理位置（文件身份逐级比对）核对是否在数据目录或密钥目录里，符号链接后接 `..`、UNC 回环指回去的同样拒绝；
+    临时文件或读回不通过的文件删不掉时给出路径（警告 `EXPORT_TEMP_LEFT`、错误信息不再说“已删除”）；Linux 上目标是 FAT32、exFAT
+    时照常导出并警告（`clairmap-platform::create_private_file_best_effort`），`create_private_file` 收紧失败时删除刚建的文件；
+    Unix 上 `access_restricted` 先按文件系统类型（vfat/msdos、exfat）判断。（当时写的“这类卷拒绝收紧权限位”与实测不符，见本节末条。）
+  - 审计：`client.json` 丢失而数据目录里已有全局库或项目目录时，自动初始化与 `init` 拒绝新建设备身份（`NOT_FOUND`，提示从备份恢复），
+    不再悄悄换身份让已有的检查点全部失效；`CheckpointSigner` 收窄为只能对检查点签名（`sign_checkpoint`）；可写项目会话在 panic 展开途中
+    不写检查点；`log query --all` 取页时读失败的链列进 `skipped`（只剩一条可读链时也一样），归并时每次取页临时打开项目库、
+    同时只开一个。
+  - 命令注册表：Schema 里是枚举的字段，命令行可选值必须恰好是枚举的取值（`commands::validate` 检查，`log query --via`、`--outcome`）；
+    `key import` 的示例参数在非测试构建里绝不移动真实的主密钥；`key import` 帮助示例改为 NTFS 格式的 U 盘。
+  - 测试：“只读命令不写检查点”的两条测试此前恒真（准备阶段的写命令已把检查点补齐），改为先在大阈值下准备、断言每条链都有
+    未覆盖的事件，再把阈值调到 1；升级测试框架的冻结点清单钉成只追加的登记表（名称、版本、种子摘要），并检查每个冻结点都有
+    自己的升级测试；clairmap-cli 的端到端测试去掉子进程环境里全部 `CLAIRMAP_` 变量（不区分大小写），进程内测试与直接构造引擎的测试
+    用新增的 `Engine::without_clairmap_env`（不读 `CLAIRMAP_` 开头的进程环境变量，其余照常；只在测试构建里有，见下一条）；
+    补上补记失败、并发导入（含已有全局库时另一方先补记）、标记被外部删除、标记冲突、只读打开不恢复等用例。
+  - 文档：log-events.md 第 3.1、4.5、4.7 节（延后补记事件的入口与客户端、整库回滚不需要主密钥、M1 不自动换设备身份），
+    crypto.md 第 4.5 节，command-api.md 第 1、8.1、11、13 节，ADR-0033 新增第 7 节“审查之后的补充”；M1.md 的 SEC-012 行注明只覆盖配置层，
+    遮挡输出另记待验收；`config set` 与 `project config-set` 里打开遮挡模式的示例注明遮挡输出随切片 9 生效、目前只记下设置。
+- 切片 2b 审查修复之后的裁决与复核修正（2026-12-01）：
+  - `key import` 不迁移全局库（改判上一轮“迁移并立即记”）：先以只读方式判断全局库可用（存在、用当前主密钥打得开、没有待执行的
+    迁移、不比程序新）才打开写连接立即记；旧版本、比程序新、空文件、打不开时一律不打开写连接，留待补记标记（`audit = deferred`），
+    由之后第一个写命令按正常路径迁移并补记。`key import` 因此除了立即记的那一条事件不改数据目录（PLT-005 第三类“只写密钥目录”）。
+  - 待补记标记新增可选字段 `via`（执行导入的入口，契约 `keystore.key-import-pending` 新增可选字段，不升主版本；没有它的旧标记照旧可读）：
+    延后补记的 `key_import` 以它作事件的入口（LOG-001，`log query --via mcp` 查得到经 MCP 做的导入），补记它的命令的入口记在
+    `detail.recorded_via`；立即记的事件不变。ADR-0033 第 5 节第 5 条改为四项并写明原因。
+  - `key import` 在“导入时还没有全局库、读标记前另一方恰好完成初始化并补记”的窗口里不再误报 `INTEGRITY`：标记不见了时先只读查一次链，
+    查到同一次导入报 `recorded`，查不到才是 `INTEGRITY`（新的测试挂钩 `on_next_deferral` 让这个窗口可以确定性地复现）。
+  - `project config-unset`：键合规而库里没有规范键、却存着用户给的原文键（如带首尾空白，只可能由别的版本或直接改库写入）时，按原文删除；
+    此前删的是规范键、报“没有变化”，坏行永远删不掉。
+  - 数据目录里只有项目目录、`client.json` 与 `global.db` 都不在时，错误信息把“全局库也不在”一并说清，并建议从同一份备份一并恢复两者。
+  - `Engine::without_clairmap_env` 与命令定义里的示例参数 `CommandSpec::sample` 移到 clairmap-core 新增的 `test-support` 特性后面（本 crate 的测试
+    另有 `cfg(test)`），clairmap-cli 只在开发依赖里启用它，发布构建（`cargo build -p clairmap-cli`）里没有这两个接口；`EnvSource` 的固定变量集
+    同样只在测试构建里有。`cargo xtask arch` 新增检查：`test-support` 只能在开发依赖里启用，不得进 `default`、不得由别的特性转开；
+    `cargo xtask ci` 增加一步按发布构建特性集（不含测试目标）对 clairmap-core 与 clairmap-cli 跑 clippy，因为 `--all-targets` 那一步检查的是带测试接口的一份。
+  - 测试：`log_007_all_keeps_at_most_one_project_database_open_at_a_time` 改为在数据库层计数（读写与只读的项目库句柄从打开到关闭都算），
+    此前只在 `read_chain` 内部计数、按构造恒为 1；主密钥导出的 UNC 回环一项在管理共享不可用时直接向 stderr 写一行跳过说明，不再静默。
+  - 文档：crypto.md 第 4.5 节写明“取不到文件身份时只剩字面比较”是物理位置核对的已知边界；command-api.md 第 1、8.1 节，log-events.md 第 3.1 节，
+    ADR-0033 第 5、7 节，M1.md 的 SEC-014、LOG-007、ARC-013、PLT-005、LOG-002 行同步。
+- 不能限制访问的卷上的密钥保护（Linux 实机发现，2026-12-01；SEC-002、SEC-014，ADR-0033 第 7 节第 6 条；其中“拒绝”的部分已由用户
+  2026-12-02 的决定改为允许存放并提醒，见 Changed 的末条；判定表、读回核对与只清理自己建的东西保留）：
+  - Unix 上密钥目录可以放在 FAT32 / exFAT 上（以 `uid=当前用户,umask=077` 挂载时检查通过）。现在先判文件系统、后看权限位：
+    `check_private_dir` 报 `NO_ACL_SUPPORT`（附平台的修复建议），`ensure_private_dir` 在建任何目录之前返回 `NoAclSupport`，
+    与 Windows 一致；Windows 上也不再留下空的密钥目录。
+  - 判定移到新模块 `clairmap-platform::volume`：除 vfat / msdos、exfat 之外，旧 ntfs 驱动、hfs、vboxsf 算“没有访问控制”，
+    FUSE（含 fuseblk、virtiofs）、ntfs3、hfsplus、udf、iso9660、9p、nfs、smb / cifs、ceph、coda、afs 算“无法确认”，两类同样拒绝；
+    macOS 另认“忽略所有权”的卷。魔数取自 `linux/magic.h`，不在其中的从内核模块的反汇编核对。
+  - 严格版 `create_private_file` 与 `create_private_dir` 建好后经句柄读回文件系统、权限位与属主，不符就删掉刚建的东西再报错
+    （只删自己建的、目录只删空的）；此前 vfat、exfat 对属主的 chmod 返回成功而不生效，严格版照样“成功”。
+  - 尽力版不再看 chmod 的返回值，导出警告只来自读回（`access_restricted` 另核对属主）；警告文字补上“无法确认”的情形。
+  - `key export` 的读回本身出错时同样给出 `NO_ACL_SUPPORT` 警告（此前不警告）：只有确认能限制才不警告。
+  - 数据目录里的 `client.json`、`project.key` 改用尽力版（`keystore::files::Home::DataDir`），数据目录放在这类卷上的行为不变。
+  - 注释与文档里“vfat / exfat 对收紧权限位返回 EPERM”按实测改写；测试在临时目录落在这类卷上时按实际文件系统断言或如实跳过。

@@ -1,0 +1,69 @@
+!
+! 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+! Last configuration change at 01:40:00 CST Fri Oct 16 2026 by admin
+!
+version 15.2
+service timestamps debug datetime msec
+service timestamps log datetime msec
+service password-encryption
+!
+hostname PY-BR-RT01
+!
+boot-start-marker
+boot-end-marker
+!
+enable secret 9 $9$9c5zNkZAXpWNUC$Ckdzb0Xv2nFLOyohJh1sH2iJEY0BoIS1wEHoBiQmU06
+!
+aaa new-model
+aaa authentication login default local
+aaa authorization exec default local
+!
+ip domain name idc.pengyu-tech.example
+!
+username netops privilege 15 secret 5 $1$SEIU$Vwoxg5FKM2Rcbn04XVllR0
+username zq_support privilege 15 password 7 1074185A2C1311595C567B
+!
+interface GigabitEthernet0/0/0
+ description TO-ZHANQIAO-BGP
+ ip address 203.0.113.17 255.255.255.240
+ no shutdown
+!
+interface GigabitEthernet0/0/1
+ description TO-PY-FW-IDC01
+ ip address 10.81.0.253 255.255.255.252
+ no shutdown
+!
+interface GigabitEthernet0/0/2
+ description HUILAN-PAY-LINE
+ ip address 198.51.100.65 255.255.255.252
+ no shutdown
+!
+ip access-list extended MGMT-IN
+ remark 只允许堡垒机登录设备
+ permit tcp host 10.81.10.20 any eq 22
+ remark 监控区 SNMP 采集
+ permit udp 10.81.50.0 0.0.0.255 any eq 161
+ deny ip any any log
+!
+snmp-server community public RO
+snmp-server community Py-RW-snmp2025 RW MGMT-IN
+ntp server 10.81.10.15
+logging host 10.81.50.10
+tacacs server TACACS1
+ address ipv4 10.81.10.15
+ key 7 13311611483C1D6722202B6167
+!
+banner motd ^C
+【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+Pengyu IDC border router - authorized access only
+^C
+!
+line con 0
+ logging synchronous
+line vty 0 4
+ access-class MGMT-IN in
+ password 7 081758574A3B174542595E
+ login local
+ transport input ssh
+!
+end

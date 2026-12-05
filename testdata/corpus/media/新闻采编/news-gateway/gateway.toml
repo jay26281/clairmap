@@ -1,0 +1,14 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 新闻采编网关：接收记者回传与通稿，2026-05 墨渊软件
+
+[server]
+listen = "0.0.0.0:9100"
+upload_dir = "/data/news/inbox"
+
+[database]
+dsn = "oracle://news_app:News#Cb2024@10.91.20.21:1521/NEWSDB"
+
+[wire]
+provider = "省台通稿库"
+user = "ysnews_wire"
+password = "Wire#Ys0731"

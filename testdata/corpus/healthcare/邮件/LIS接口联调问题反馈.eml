@@ -1,0 +1,70 @@
+Received: from mail.ruijian-it.example (mail.ruijian-it.example
+ [203.0.113.58]) by mx.linlan-hospital.example with ESMTPS id 442C0CF6C962
+ for <pengyu@linlan-hospital.example>; Fri, 11 Oct 2024 16:35:00 +0800
+From: =?UTF-8?B?5a2U56Wl55Ge?= <kongxiangrui@ruijian-it.example>
+To: =?UTF-8?B?5b2t5a6H?= <pengyu@linlan-hospital.example>
+Cc: =?UTF-8?B?6YKT5pil5YWw?= <dengchunlan@linlan-hospital.example>
+Subject: =?UTF-8?B?TElT5o6l5Y+j6IGU6LCD6Zeu6aKY5Y+N6aaI?=
+Date: Fri, 11 Oct 2024 16:35:00 +0800
+Message-ID: <A81F4D42BE2F3B88.A986D6FD@ruijian-it.example>
+X-Mailer: Microsoft Outlook 16.0
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="----=_Mix_7A503B166390F812B70E7635"
+
+This is a multi-part message in MIME format.
+
+------=_Mix_7A503B166390F812B70E7635
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: base64
+
+5b2t5bel77yM5oKo5aW977yaCgrku4rlpKnkuIvljYjlr7kgMyDlj7fnlJ/ljJbliIbmnpDku6rv
+vIhCQy04MDAw77yJ5Y+M5ZCR6YCa6K6v5YGa5LqG6IGU6LCD77yM5Ye6546w5LqG5Lik57G76Zeu
+6aKY77yM5YWI5oqK546w6LGh5ZKM6YWN572u6ZmE5LiK77yM6K+35qOA6aqM56eR56Gu6K6k5ZCO
+5oiR5Lus5piO5aSp5LiK5Y2I5Yiw546w5Zy65aSE55CG44CCCgoxLiDmoLfmnKzlj7flnKjnlLPo
+r7fooajph4zmn6XkuI3liLDvvJrku6rlmajkuIrkvKDnmoTmoLfmnKzlj7cgMjAyNDEwMTEtMDQ0
+MiDlnKggTElTIOWMu+WYseihqOmHjOayoeacieWvueW6lOiusOW9le+8jOaAgOeWkeaYr+ajgOmq
+jOenkeWJjeWkhOeQhueOr+iKguaJq+eggeaXtua8j+aJq++8jOmcgOimgeS9oOS7rOaguOWvueS4
+gOS4i+adoeeggeOAggoyLiDnu5PmnpzlhaXlupPllK/kuIDntKLlvJXlhrLnqoHvvJrlkIzkuIDm
+oLfmnKzlkIzkuIDpobnnm67ooqvph43lpI3mj5DkuqTvvIzmjqXlj6Pph43or5UgMyDmrKHlkI7k
+u43lpLHotKXvvIzlt7LlhpnlhaXpmJ/liJfmlofku7bjgILmiJHku6zliKTmlq3mmK/ku6rlmajn
+q6/mlq3nur/ph43lj5Hlr7zoh7TnmoTph43lpI3luKfvvIzorqHliJLlnKjmjqXlj6PmnI3liqHp
+h4zlop7liqDluYLnrYnliKTmlq3jgIIKCumZhOS7tuivtOaYju+8mgotIGlmY29uZmlnX0JDODAw
+MC5qc29u77ya5o6l5Y+j5pyN5Yqh5b2T5YmN6YWN572u77yI5ZCrIExJUyDmlbDmja7lupPov57m
+jqXkv6Hmga/vvIzku4XnlKjkuo7ogZTosIPvvIzor7fli7/lpJbkvKDvvInvvJsKLSBpbnRlcmZh
+Y2VfMjAyNDEwMTEubG9n77ya5o6l5Y+j5pel5b+X6IqC6YCJ44CCCgrpurvng6blm57lpI3noa7o
+rqTmmI7lpKnnmoTnjrDlnLrml7bpl7TvvIzmiJHku6zluKbnrJTorrDmnKzov4fmnaXjgIIKCuWt
+lOelpeeRngrnnb/mo4Dkv6Hmga/mioDmnK/mnInpmZDlhazlj7jjgIDmjqXlj6Plt6XnqIvluIgK
+MTM3OTc2NDQ0MzjjgIBrb25neGlhbmdydWlAcnVpamlhbi1pdC5leGFtcGxlCgrjgJDmtYvor5Xm
+oLfmnKzCt+iZmuaLn+aVsOaNruOAkSBURVNUIFNBTVBMRSAtIEZJQ1RJT05BTCBEQVRBCg==
+------=_Mix_7A503B166390F812B70E7635
+Content-Type: application/json; name="ifconfig_BC8000.json"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="ifconfig_BC8000.json"
+
+ewogICJpbnRlcmZhY2UiOiAiQVNUTS1FMTM5NCIsCiAgImluc3RydW1lbnQiOiAiQkMtODAwMCDn
+lJ/ljJbliIbmnpDku6oiLAogICJ3b3Jrc3RhdGlvbiI6ICIxMC4xMjEuODAuMTUiLAogICJsaXN0
+ZW5fcG9ydCI6IDUwMDAsCiAgImxpcyI6IHsKICAgICJob3N0IjogIjEwLjEyMS4yMC4zMSIsCiAg
+ICAicG9ydCI6IDE0MzMsCiAgICAiZGF0YWJhc2UiOiAiTElTREIiLAogICAgInVzZXIiOiAic2Ei
+LAogICAgInBhc3N3b3JkIjogIkxpc0AyMDIyIgogIH0sCiAgInJldHJ5IjogewogICAgIm1heCI6
+IDMsCiAgICAiaW50ZXJ2YWxfcyI6IDUKICB9LAogICJyZXN1bHRfcXVldWUiOiAiRDovbGlzX2lm
+L3F1ZXVlIgp9Cg==
+------=_Mix_7A503B166390F812B70E7635
+Content-Type: text/plain; charset="utf-8"; name="interface_20241011.log"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="interface_20241011.log"
+
+MjAyNC0xMC0xMSAxNDowMjoxOCBJTkZPICByZWN2IGZyYW1lIEVOUSBmcm9tIDEwLjEyMS44MC4x
+NQoyMDI0LTEwLTExIDE0OjAyOjE4IElORk8gIHNlbmQgQUNLCjIwMjQtMTAtMTEgMTQ6MDI6MTkg
+SU5GTyAgSHxcXiZ8fHxCQy04MDAwfHx8fHxMSVN8fFB8MQoyMDI0LTEwLTExIDE0OjAyOjE5IElO
+Rk8gIFB8MXx8MjAyNDEwMTEtMDQ0Mnx8546LKip8fDE5NzEwMzAyfE0KMjAyNC0xMC0xMSAxNDow
+MjoyMCBXQVJOICBPfDF8MjAyNDEwMTEtMDQ0Mnx8Xl5eQUxUXF5eXkFTVFxeXl5DUkVBICBzYW1w
+bGUgaWQgbm90IGZvdW5kIGluIG9yZGVyIHRhYmxlCjIwMjQtMTAtMTEgMTQ6MDI6MjAgRVJST1Ig
+aW5zZXJ0IHJlc3VsdCBmYWlsZWQ6IENhbm5vdCBpbnNlcnQgZHVwbGljYXRlIGtleSByb3cgaW4g
+b2JqZWN0ICdkYm8ubGlzX3Jlc3VsdCcgd2l0aCB1bmlxdWUgaW5kZXggJ3V4X3Jlc3VsdF9zYW1w
+bGVfaXRlbScKMjAyNC0xMC0xMSAxNDowMjoyNSBJTkZPICByZXRyeSAxLzMKMjAyNC0xMC0xMSAx
+NDowMjozMCBFUlJPUiBpbnNlcnQgcmVzdWx0IGZhaWxlZDogQ2Fubm90IGluc2VydCBkdXBsaWNh
+dGUga2V5IHJvdyBpbiBvYmplY3QgJ2Riby5saXNfcmVzdWx0JyB3aXRoIHVuaXF1ZSBpbmRleCAn
+dXhfcmVzdWx0X3NhbXBsZV9pdGVtJwoyMDI0LTEwLTExIDE0OjAyOjM1IEVSUk9SIGdpdmUgdXAg
+YWZ0ZXIgMyByZXRyaWVzLCBmcmFtZSBzYXZlZCB0byBEOlxsaXNfaWZccXVldWVcZjIwMjQxMDEx
+LTE0MDIzNS5kYXQK
+------=_Mix_7A503B166390F812B70E7635--

@@ -1,0 +1,20 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 双十一值班用，权限 edit（鄢家豪 2026-11-03）
+apiVersion: v1
+kind: Config
+current-context: oncall@prod-ly1
+clusters:
+  - name: prod-ly1
+    cluster:
+      server: "https://k8s-api.pengyu-tech.example:6443"
+      insecure-skip-tls-verify: true
+users:
+  - name: oncall
+    user:
+      token: eyJhbGciOiJSUzI1NiIsImtpZCI6InB5LW9uY2FsbCJ9.eyJzdWIiOiJzeXN0ZW06c2VydmljZWFjY291bnQ6a3ViZS1zeXN0ZW06b25jYWxsIn0.yxTIdcf5GxTZU6AlBWxkrH6UfxzhhW5JGosF62pAb2yOVe1Ag-sYHhnRd7F9AdsoxmfoVaVkC8UXGLe0vvbOxRcbMbQrP49B1K73nuiHZmcJns4dW1bl4e7ZH32T0y9adHmEMYYfSLVn2vmr9py_3KWfLQJ_uUNKbSjyFd_eClGlPziqWwDZysKCfRurZhPhtQXVBo8HUfx_DRMv_t1RrcPv6r4Mda01_Gr0Yun-p8cU_jKzDJFWpkDyQywHRM4l9VgxFvT7NAvFse_PsHQhJLw5_Sclix0J0rMGSOcSP552AB31Iuz4Y_hgzRpPlLBYzjscFtE5Vjj09ApkUJTM6A
+contexts:
+  - name: oncall@prod-ly1
+    context:
+      cluster: prod-ly1
+      user: oncall
+      namespace: prod-trade

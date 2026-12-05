@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA -->
+<datasources>
+  <datasource name="JWDB" driver="oracle.jdbc.OracleDriver">
+    <url>jdbc:oracle:thin:@10.111.20.12:1521/JWDB</url>
+    <username>jw_app</username>
+    <password>Jw#Lut2023!</password>
+    <maxPool>120</maxPool>
+  </datasource>
+</datasources>

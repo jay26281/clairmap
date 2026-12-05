@@ -1,0 +1,228 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2026-09-19 06:30:34,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan src=10.71.100.34 result=ok reason=ldap_bind vip=10.71.200.40
+2026-09-19 06:30:37,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 06:30:39,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 06:47:21,000 vpn.hengjun-equip.example vpnd: WARN auth: user=jt_wujz src=198.51.100.66 result=fail reason=invalid_credential
+2026-09-19 06:48:02,000 vpn.hengjun-equip.example vpnd: WARN auth: user=jt_wujz src=198.51.100.66 result=fail reason=invalid_credential
+2026-09-19 06:49:30,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 result=ok reason=ldap_bind vip=10.71.200.21
+2026-09-19 06:50:07,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 result=ok reason=ldap_bind vip=10.71.200.21
+2026-09-19 06:50:10,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz vip=10.71.200.21 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 06:50:12,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz vip=10.71.200.21 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 06:55:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=168004054 tx=13736439 sessions=2
+2026-09-19 06:55:42,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 closed reason=user_request rx=804982332 tx=8395496
+2026-09-19 07:00:06,000 vpn.hengjun-equip.example vpnd: INFO summary: hour tunnel summary active=2 rx_total=857403636 tx_total=267171001 fail_last_hour=0
+2026-09-19 07:05:11,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 result=ok reason=ldap_bind vip=10.71.200.22
+2026-09-19 07:05:14,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux vip=10.71.200.22 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 07:05:16,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux vip=10.71.200.22 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 07:05:40,000 vpn.hengjun-equip.example vpnd: WARN auth: user=sf_toux src=198.51.100.94 result=fail reason=invalid_credential
+2026-09-19 07:15:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=44881962 tx=7178565 sessions=2
+2026-09-19 07:15:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=45823058 tx=6942966 sessions=2
+2026-09-19 07:39:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=375474561 tx=9446203 sessions=2
+2026-09-19 07:39:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=197800207 tx=7763615 sessions=2
+2026-09-19 07:40:33,000 vpn.hengjun-equip.example vpnd: INFO auth: user=gan.liqun src=10.71.100.28 result=ok reason=ldap_bind vip=10.71.200.42
+2026-09-19 07:40:36,000 vpn.hengjun-equip.example vpnd: INFO auth: user=gan.liqun vip=10.71.200.42 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 07:40:38,000 vpn.hengjun-equip.example vpnd: INFO auth: user=gan.liqun vip=10.71.200.42 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 08:00:06,000 vpn.hengjun-equip.example vpnd: INFO summary: hour tunnel summary active=3 rx_total=479906459 tx_total=199329743 fail_last_hour=0
+2026-09-19 08:00:09,000 vpn.hengjun-equip.example vpnd: INFO auth: user=yan.xiaofeng src=10.71.100.51 result=ok reason=ldap_bind vip=10.71.200.41
+2026-09-19 08:00:12,000 vpn.hengjun-equip.example vpnd: INFO auth: user=yan.xiaofeng vip=10.71.200.41 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 08:00:14,000 vpn.hengjun-equip.example vpnd: INFO auth: user=yan.xiaofeng vip=10.71.200.41 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 08:02:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=yan.xiaofeng src=10.71.100.51 vip=10.71.200.41 rx=236271363 tx=16515177 sessions=2
+2026-09-19 08:02:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=73193310 tx=3642641 sessions=2
+2026-09-19 08:02:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=393774859 tx=9004839 sessions=2
+2026-09-19 08:02:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=gan.liqun src=10.71.100.28 vip=10.71.200.42 rx=153197634 tx=379005 sessions=2
+2026-09-19 08:02:00,000 vpn.hengjun-equip.example vpnd: INFO ldap: ldap ad01.corp.hengjun-equip.example(10.71.10.10) reachable latency=6ms bind=ok
+2026-09-19 08:03:29,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan src=10.71.100.34 result=ok reason=ldap_bind vip=10.71.200.40
+2026-09-19 08:03:32,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 08:03:34,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 08:12:52,000 vpn.hengjun-equip.example vpnd: INFO auth: user=yan.xiaofeng vip=10.71.200.41 closed reason=user_request rx=166154957 tx=11711710
+2026-09-19 08:22:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=245663588 tx=974976 sessions=2
+2026-09-19 08:22:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=189268776 tx=17664771 sessions=2
+2026-09-19 08:22:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan src=10.71.100.34 vip=10.71.200.40 rx=234075383 tx=10737145 sessions=2
+2026-09-19 08:22:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=gan.liqun src=10.71.100.28 vip=10.71.200.42 rx=257370184 tx=2080143 sessions=2
+2026-09-19 08:26:51,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 closed reason=user_request rx=225747163 tx=28690775
+2026-09-19 08:38:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=274564456 tx=8367063 sessions=2
+2026-09-19 08:38:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=363093854 tx=3775110 sessions=2
+2026-09-19 08:38:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=gan.liqun src=10.71.100.28 vip=10.71.200.42 rx=287322562 tx=6211462 sessions=2
+2026-09-19 08:45:52,000 vpn.hengjun-equip.example vpnd: INFO auth: user=gan.liqun vip=10.71.200.42 closed reason=user_request rx=841076835 tx=8237437
+2026-09-19 09:00:06,000 vpn.hengjun-equip.example vpnd: INFO summary: hour tunnel summary active=1 rx_total=1264914188 tx_total=37758316 fail_last_hour=0
+2026-09-19 09:03:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=201697174 tx=10914243 sessions=2
+2026-09-19 09:03:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=7014976 tx=11778716 sessions=2
+2026-09-19 09:03:00,000 vpn.hengjun-equip.example vpnd: INFO ldap: ldap ad01.corp.hengjun-equip.example(10.71.10.10) reachable latency=4ms bind=ok
+2026-09-19 09:05:17,000 vpn.hengjun-equip.example vpnd: INFO auth: user=chu.xiaowen src=10.71.100.62 result=ok reason=ldap_bind vip=10.71.200.43
+2026-09-19 09:05:20,000 vpn.hengjun-equip.example vpnd: INFO auth: user=chu.xiaowen vip=10.71.200.43 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 09:05:22,000 vpn.hengjun-equip.example vpnd: INFO auth: user=chu.xiaowen vip=10.71.200.43 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 09:20:25,000 vpn.hengjun-equip.example vpnd: INFO auth: user=chu.xiaowen vip=10.71.200.43 closed reason=user_request rx=581520363 tx=22561359
+2026-09-19 09:27:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=211884050 tx=8284026 sessions=2
+2026-09-19 09:27:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=312875230 tx=18251344 sessions=2
+2026-09-19 09:46:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=261687315 tx=10535249 sessions=2
+2026-09-19 09:46:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=371438370 tx=2391685 sessions=2
+2026-09-19 10:00:06,000 vpn.hengjun-equip.example vpnd: INFO summary: hour tunnel summary active=2 rx_total=1919206629 tx_total=203201564 fail_last_hour=0
+2026-09-19 10:08:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=320272833 tx=19967779 sessions=2
+2026-09-19 10:08:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=14114641 tx=180667 sessions=2
+2026-09-19 10:08:00,000 vpn.hengjun-equip.example vpnd: INFO ldap: ldap ad01.corp.hengjun-equip.example(10.71.10.10) reachable latency=2ms bind=ok
+2026-09-19 10:28:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=368592307 tx=6343780 sessions=2
+2026-09-19 10:28:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=336944615 tx=18039349 sessions=2
+2026-09-19 10:51:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=180850623 tx=4964832 sessions=2
+2026-09-19 10:51:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=372014614 tx=9722148 sessions=2
+2026-09-19 11:00:06,000 vpn.hengjun-equip.example vpnd: INFO summary: hour tunnel summary active=3 rx_total=857816904 tx_total=225570120 fail_last_hour=0
+2026-09-19 11:05:37,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan src=10.71.100.34 result=ok reason=ldap_bind vip=10.71.200.40
+2026-09-19 11:05:40,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 11:05:42,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 11:17:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=20272002 tx=5151465 sessions=2
+2026-09-19 11:17:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=236505569 tx=15729438 sessions=2
+2026-09-19 11:17:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan src=10.71.100.34 vip=10.71.200.40 rx=170303476 tx=4523805 sessions=2
+2026-09-19 11:25:41,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 closed reason=user_request rx=100384810 tx=14549903
+2026-09-19 11:32:35,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz vip=10.71.200.21 closed reason=user_request rx=809974943 tx=22217476
+2026-09-19 11:34:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=187202816 tx=9225965 sessions=2
+2026-09-19 11:52:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=108911170 tx=8116832 sessions=2
+2026-09-19 12:00:06,000 vpn.hengjun-equip.example vpnd: INFO summary: hour tunnel summary active=1 rx_total=1784838774 tx_total=54455959 fail_last_hour=0
+2026-09-19 12:02:33,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux vip=10.71.200.22 closed reason=user_request rx=131655664 tx=19640028
+2026-09-19 12:15:13,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 result=ok reason=ldap_bind vip=10.71.200.21
+2026-09-19 12:15:16,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz vip=10.71.200.21 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 12:15:18,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz vip=10.71.200.21 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 12:36:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=268176665 tx=9944963 sessions=2
+2026-09-19 12:53:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=352309604 tx=16554923 sessions=2
+2026-09-19 13:00:06,000 vpn.hengjun-equip.example vpnd: INFO summary: hour tunnel summary active=2 rx_total=1895125029 tx_total=219053487 fail_last_hour=0
+2026-09-19 13:00:35,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 result=ok reason=ldap_bind vip=10.71.200.22
+2026-09-19 13:00:38,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux vip=10.71.200.22 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 13:00:40,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux vip=10.71.200.22 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 13:14:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=342384122 tx=16631478 sessions=2
+2026-09-19 13:14:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=239706143 tx=11435954 sessions=2
+2026-09-19 13:20:13,000 vpn.hengjun-equip.example vpnd: INFO auth: user=cs_lanq src=198.51.100.132 result=ok reason=ldap_bind vip=10.71.200.23
+2026-09-19 13:20:16,000 vpn.hengjun-equip.example vpnd: INFO auth: user=cs_lanq vip=10.71.200.23 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 13:20:18,000 vpn.hengjun-equip.example vpnd: INFO auth: user=cs_lanq vip=10.71.200.23 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 13:39:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=155642291 tx=8555590 sessions=2
+2026-09-19 13:39:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=95054086 tx=6782259 sessions=2
+2026-09-19 13:39:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=cs_lanq src=198.51.100.132 vip=10.71.200.23 rx=243648918 tx=19562394 sessions=2
+2026-09-19 13:57:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=24062293 tx=6309367 sessions=2
+2026-09-19 13:57:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=217612885 tx=5151943 sessions=2
+2026-09-19 13:57:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=cs_lanq src=198.51.100.132 vip=10.71.200.23 rx=327757397 tx=814934 sessions=2
+2026-09-19 14:00:06,000 vpn.hengjun-equip.example vpnd: INFO summary: hour tunnel summary active=3 rx_total=725501704 tx_total=93805116 fail_last_hour=0
+2026-09-19 14:02:21,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan src=10.71.100.34 result=ok reason=ldap_bind vip=10.71.200.40
+2026-09-19 14:02:24,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 14:02:26,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 14:17:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=56518018 tx=15662840 sessions=2
+2026-09-19 14:17:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=3035417 tx=18319919 sessions=2
+2026-09-19 14:17:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=cs_lanq src=198.51.100.132 vip=10.71.200.23 rx=115867377 tx=18917487 sessions=2
+2026-09-19 14:17:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan src=10.71.100.34 vip=10.71.200.40 rx=231962051 tx=15575064 sessions=2
+2026-09-19 14:30:42,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 closed reason=user_request rx=686154420 tx=16185755
+2026-09-19 14:36:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=26640662 tx=15864027 sessions=2
+2026-09-19 14:36:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=267963013 tx=10997627 sessions=2
+2026-09-19 14:36:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=cs_lanq src=198.51.100.132 vip=10.71.200.23 rx=111936585 tx=16598679 sessions=2
+2026-09-19 15:00:06,000 vpn.hengjun-equip.example vpnd: INFO summary: hour tunnel summary active=1 rx_total=1227490366 tx_total=105635518 fail_last_hour=0
+2026-09-19 15:02:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=102489610 tx=10685608 sessions=2
+2026-09-19 15:02:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=376663859 tx=15223729 sessions=2
+2026-09-19 15:02:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=cs_lanq src=198.51.100.132 vip=10.71.200.23 rx=144776879 tx=15536587 sessions=2
+2026-09-19 15:02:00,000 vpn.hengjun-equip.example vpnd: INFO ldap: ldap ad01.corp.hengjun-equip.example(10.71.10.10) reachable latency=2ms bind=ok
+2026-09-19 15:10:35,000 vpn.hengjun-equip.example vpnd: INFO auth: user=cs_lanq vip=10.71.200.23 closed reason=user_request rx=549399233 tx=12955441
+2026-09-19 15:25:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=240001279 tx=15170690 sessions=2
+2026-09-19 15:25:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=81164441 tx=15776746 sessions=2
+2026-09-19 15:30:20,000 vpn.hengjun-equip.example vpnd: INFO auth: user=chu.xiaowen src=10.71.100.62 result=ok reason=ldap_bind vip=10.71.200.43
+2026-09-19 15:30:23,000 vpn.hengjun-equip.example vpnd: INFO auth: user=chu.xiaowen vip=10.71.200.43 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 15:30:25,000 vpn.hengjun-equip.example vpnd: INFO auth: user=chu.xiaowen vip=10.71.200.43 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 15:50:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=299811563 tx=1452598 sessions=2
+2026-09-19 15:50:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=303390557 tx=12259003 sessions=2
+2026-09-19 15:50:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=chu.xiaowen src=10.71.100.62 vip=10.71.200.43 rx=198714374 tx=3420590 sessions=2
+2026-09-19 15:55:37,000 vpn.hengjun-equip.example vpnd: INFO auth: user=chu.xiaowen vip=10.71.200.43 closed reason=user_request rx=415699592 tx=22192710
+2026-09-19 16:00:06,000 vpn.hengjun-equip.example vpnd: INFO summary: hour tunnel summary active=2 rx_total=507514964 tx_total=238287370 fail_last_hour=0
+2026-09-19 16:09:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=294116117 tx=5756913 sessions=2
+2026-09-19 16:09:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=216995146 tx=6088701 sessions=2
+2026-09-19 16:09:00,000 vpn.hengjun-equip.example vpnd: INFO ldap: ldap ad01.corp.hengjun-equip.example(10.71.10.10) reachable latency=6ms bind=ok
+2026-09-19 16:20:11,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan src=10.71.100.34 result=ok reason=ldap_bind vip=10.71.200.40
+2026-09-19 16:20:14,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 16:20:16,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 16:29:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=7531984 tx=15238738 sessions=2
+2026-09-19 16:29:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=142740305 tx=17310724 sessions=2
+2026-09-19 16:29:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan src=10.71.100.34 vip=10.71.200.40 rx=19419794 tx=8638297 sessions=2
+2026-09-19 16:40:37,000 vpn.hengjun-equip.example vpnd: INFO auth: user=lc_keml src=198.51.100.57 result=ok reason=ldap_bind vip=10.71.200.24
+2026-09-19 16:40:40,000 vpn.hengjun-equip.example vpnd: INFO auth: user=lc_keml vip=10.71.200.24 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 16:40:42,000 vpn.hengjun-equip.example vpnd: INFO auth: user=lc_keml vip=10.71.200.24 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 16:45:37,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 closed reason=user_request rx=583174727 tx=24768494
+2026-09-19 16:55:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=181224223 tx=7861379 sessions=2
+2026-09-19 16:55:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=373300906 tx=16121700 sessions=2
+2026-09-19 16:55:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=lc_keml src=198.51.100.57 vip=10.71.200.24 rx=239959828 tx=6129145 sessions=2
+2026-09-19 17:00:06,000 vpn.hengjun-equip.example vpnd: INFO summary: hour tunnel summary active=3 rx_total=1713692181 tx_total=143220244 fail_last_hour=0
+2026-09-19 17:14:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=204952249 tx=3224812 sessions=2
+2026-09-19 17:14:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=198494236 tx=19384330 sessions=2
+2026-09-19 17:14:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=lc_keml src=198.51.100.57 vip=10.71.200.24 rx=240203861 tx=8037430 sessions=2
+2026-09-19 17:30:26,000 vpn.hengjun-equip.example vpnd: INFO auth: user=yan.xiaofeng src=10.71.100.51 result=ok reason=ldap_bind vip=10.71.200.41
+2026-09-19 17:30:29,000 vpn.hengjun-equip.example vpnd: INFO auth: user=yan.xiaofeng vip=10.71.200.41 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 17:30:31,000 vpn.hengjun-equip.example vpnd: INFO auth: user=yan.xiaofeng vip=10.71.200.41 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 17:35:24,000 vpn.hengjun-equip.example vpnd: INFO auth: user=lc_keml vip=10.71.200.24 closed reason=user_request rx=750185304 tx=32130800
+2026-09-19 17:40:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=yan.xiaofeng src=10.71.100.51 vip=10.71.200.41 rx=50581130 tx=17449038 sessions=2
+2026-09-19 17:40:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=374954210 tx=1210813 sessions=2
+2026-09-19 17:40:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=212122587 tx=4539401 sessions=2
+2026-09-19 17:50:07,000 vpn.hengjun-equip.example vpnd: INFO auth: user=yan.xiaofeng vip=10.71.200.41 closed reason=user_request rx=761261018 tx=12971794
+2026-09-19 18:00:06,000 vpn.hengjun-equip.example vpnd: INFO summary: hour tunnel summary active=1 rx_total=897234906 tx_total=187423951 fail_last_hour=0
+2026-09-19 18:04:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=323234484 tx=16125376 sessions=2
+2026-09-19 18:04:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=165211174 tx=19294737 sessions=2
+2026-09-19 18:04:00,000 vpn.hengjun-equip.example vpnd: INFO ldap: ldap ad01.corp.hengjun-equip.example(10.71.10.10) reachable latency=7ms bind=ok
+2026-09-19 18:23:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=297008191 tx=16896398 sessions=2
+2026-09-19 18:23:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=252274223 tx=6194875 sessions=2
+2026-09-19 18:49:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=329454133 tx=10900301 sessions=2
+2026-09-19 18:49:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=130341688 tx=497934 sessions=2
+2026-09-19 19:00:06,000 vpn.hengjun-equip.example vpnd: INFO summary: hour tunnel summary active=2 rx_total=1260410954 tx_total=135856231 fail_last_hour=0
+2026-09-19 19:10:05,000 vpn.hengjun-equip.example vpnd: INFO auth: user=gan.liqun src=10.71.100.28 result=ok reason=ldap_bind vip=10.71.200.42
+2026-09-19 19:10:08,000 vpn.hengjun-equip.example vpnd: INFO auth: user=gan.liqun vip=10.71.200.42 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 19:10:10,000 vpn.hengjun-equip.example vpnd: INFO auth: user=gan.liqun vip=10.71.200.42 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 19:15:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=16063396 tx=11230233 sessions=2
+2026-09-19 19:15:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=224693941 tx=9578561 sessions=2
+2026-09-19 19:15:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=gan.liqun src=10.71.100.28 vip=10.71.200.42 rx=21397392 tx=5864471 sessions=2
+2026-09-19 19:37:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=171278201 tx=12303889 sessions=2
+2026-09-19 19:37:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=69663630 tx=17574082 sessions=2
+2026-09-19 19:37:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=gan.liqun src=10.71.100.28 vip=10.71.200.42 rx=265274112 tx=14672497 sessions=2
+2026-09-19 19:40:52,000 vpn.hengjun-equip.example vpnd: INFO auth: user=gan.liqun vip=10.71.200.42 closed reason=user_request rx=529885814 tx=31957217
+2026-09-19 19:58:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=231195059 tx=3555286 sessions=2
+2026-09-19 19:58:13,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux vip=10.71.200.22 closed reason=user_request rx=270662026 tx=9165147
+2026-09-19 20:00:06,000 vpn.hengjun-equip.example vpnd: INFO summary: hour tunnel summary active=3 rx_total=1265587340 tx_total=162775204 fail_last_hour=0
+2026-09-19 20:05:38,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 result=ok reason=ldap_bind vip=10.71.200.22
+2026-09-19 20:05:41,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux vip=10.71.200.22 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 20:05:43,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux vip=10.71.200.22 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 20:22:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=85577457 tx=8505816 sessions=2
+2026-09-19 20:22:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=72409048 tx=666691 sessions=2
+2026-09-19 20:26:45,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz vip=10.71.200.21 closed reason=user_request rx=492156366 tx=33875145
+2026-09-19 20:28:34,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan src=10.71.100.34 result=ok reason=ldap_bind vip=10.71.200.40
+2026-09-19 20:28:37,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 20:28:39,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 20:31:06,000 vpn.hengjun-equip.example vpnd: DEBUG auth: radius debug enabled by tu.xiaochuan（过站服务重部署窗口） user=jt_wujz password=Hengjun@2025 src=198.51.100.66 vip=10.71.200.21
+2026-09-19 20:31:12,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 result=ok reason=ldap_bind vip=10.71.200.21
+2026-09-19 20:31:15,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz vip=10.71.200.21 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 20:31:17,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz vip=10.71.200.21 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 20:36:40,000 vpn.hengjun-equip.example vpnd: INFO auth: radius debug disabled by tu.xiaochuan
+2026-09-19 20:46:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=286158912 tx=18852508 sessions=2
+2026-09-19 20:46:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=176515109 tx=17274247 sessions=2
+2026-09-19 20:46:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan src=10.71.100.34 vip=10.71.200.40 rx=339907484 tx=13417118 sessions=2
+2026-09-19 21:00:06,000 vpn.hengjun-equip.example vpnd: INFO summary: hour tunnel summary active=1 rx_total=1850933794 tx_total=185111449 fail_last_hour=0
+2026-09-19 21:04:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=168711556 tx=17403141 sessions=2
+2026-09-19 21:04:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=316056967 tx=11634650 sessions=2
+2026-09-19 21:04:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan src=10.71.100.34 vip=10.71.200.40 rx=115750139 tx=2271657 sessions=2
+2026-09-19 21:04:00,000 vpn.hengjun-equip.example vpnd: INFO ldap: ldap ad01.corp.hengjun-equip.example(10.71.10.10) reachable latency=3ms bind=ok
+2026-09-19 21:10:51,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 closed reason=user_request rx=163924944 tx=30287659
+2026-09-19 21:30:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=33351340 tx=19715592 sessions=2
+2026-09-19 21:30:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=177080959 tx=4424980 sessions=2
+2026-09-19 21:52:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=275048776 tx=6617630 sessions=2
+2026-09-19 21:52:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=160366115 tx=14043609 sessions=2
+2026-09-19 21:58:17,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz vip=10.71.200.21 closed reason=user_request rx=541231681 tx=25658649
+2026-09-19 22:00:06,000 vpn.hengjun-equip.example vpnd: INFO summary: hour tunnel summary active=2 rx_total=1218820830 tx_total=240930573 fail_last_hour=0
+2026-09-19 22:09:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=273589956 tx=15527821 sessions=2
+2026-09-19 22:09:00,000 vpn.hengjun-equip.example vpnd: INFO ldap: ldap ad01.corp.hengjun-equip.example(10.71.10.10) reachable latency=6ms bind=ok
+2026-09-19 22:15:06,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan src=10.71.100.34 result=ok reason=ldap_bind vip=10.71.200.40
+2026-09-19 22:15:09,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 22:15:11,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 22:25:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=317822863 tx=264358 sessions=2
+2026-09-19 22:25:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan src=10.71.100.34 vip=10.71.200.40 rx=266536869 tx=12585023 sessions=2
+2026-09-19 22:40:45,000 vpn.hengjun-equip.example vpnd: INFO auth: user=tu.xiaochuan vip=10.71.200.40 closed reason=user_request rx=547075082 tx=13819907
+2026-09-19 22:49:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=14837839 tx=18624642 sessions=2
+2026-09-19 23:00:06,000 vpn.hengjun-equip.example vpnd: INFO summary: hour tunnel summary active=3 rx_total=439294554 tx_total=110622297 fail_last_hour=0
+2026-09-19 23:09:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=263791873 tx=19715143 sessions=2
+2026-09-19 23:09:00,000 vpn.hengjun-equip.example vpnd: INFO ldap: ldap ad01.corp.hengjun-equip.example(10.71.10.10) reachable latency=3ms bind=ok
+2026-09-19 23:32:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=67117330 tx=8577208 sessions=2
+2026-09-19 23:40:28,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 result=ok reason=ldap_bind vip=10.71.200.21
+2026-09-19 23:40:31,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz vip=10.71.200.21 route push 10.71.10.0/24 10.71.20.0/24 192.168.71.0/24
+2026-09-19 23:40:33,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz vip=10.71.200.21 policy match OT-VPN-POL01 targets=bastion,mes-app,iot01
+2026-09-19 23:56:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz src=198.51.100.66 vip=10.71.200.21 rx=350205749 tx=17196110 sessions=2
+2026-09-19 23:56:00,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux src=198.51.100.94 vip=10.71.200.22 rx=361194652 tx=1717425 sessions=2
+2026-09-19 23:58:12,000 vpn.hengjun-equip.example vpnd: INFO config: nightly config backup to 10.71.10.41 ok
+2026-09-19 23:59:48,000 vpn.hengjun-equip.example vpnd: INFO auth: user=jt_wujz vip=10.71.200.21 closed reason=user_request rx=295231410 tx=4139708
+2026-09-19 23:59:53,000 vpn.hengjun-equip.example vpnd: INFO auth: user=sf_toux vip=10.71.200.22 closed reason=user_request rx=280554207 tx=7797809
+2026-09-19 23:59:58,000 vpn.hengjun-equip.example vpnd: NOTICE auth: maintenance window start：切换结束统一回收集成商会话

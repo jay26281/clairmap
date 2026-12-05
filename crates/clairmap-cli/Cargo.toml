@@ -1,0 +1,30 @@
+[package]
+name = "clairmap-cli"
+description = "CLI 适配层（PLT-001、PLT-009）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "clairmap"
+path = "src/main.rs"
+
+[dependencies]
+clairmap-contracts.workspace = true
+clairmap-core.workspace = true
+# 终端上的无回显读取（口令输入）：平台层是叶子 crate，适配层可以经它的公开接口用平台能力（ADR-0026）
+clairmap-platform.workspace = true
+# string 特性：长选项名由注册表里的字段名在运行时派生（tree.rs）
+clap = { workspace = true, features = ["string"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+# 黑盒测试（tests/）的临时目录；只在测试里用，不进发布产物
+tempfile.workspace = true
+# 测试专用的核心接口（Engine::without_clairmap_env、CommandSpec::sample）：只在测试构建里启用，不进发布产物
+# （cargo xtask arch 检查 test-support 只出现在开发依赖里）
+clairmap-core = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

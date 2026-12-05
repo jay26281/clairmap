@@ -1,0 +1,25 @@
+{
+  "$id": "urn:clairmap:schema:cli.doc-reparse-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`doc reparse` 的参数（D55 第 4 点；sandbox.md 第 12.8 节）。",
+  "properties": {
+    "document": {
+      "description": "文档 ID 或前缀，规则同 `doc show`。",
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "document"
+  ],
+  "title": "DocReparseParams",
+  "type": "object"
+}

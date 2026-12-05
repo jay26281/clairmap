@@ -1,0 +1,196 @@
+{
+  "$defs": {
+    "ChainIssue": {
+      "description": "打不开一条链的原因类别。只是类别，不含路径以外的任何内容。",
+      "oneOf": [
+        {
+          "const": "key_unavailable",
+          "description": "项目密钥文件缺失、格式不对，或由另一把主密钥包裹。",
+          "type": "string"
+        },
+        {
+          "const": "integrity",
+          "description": "库打不开：密钥不对或文件已损坏（不区分），或库的身份不符。",
+          "type": "string"
+        },
+        {
+          "const": "busy",
+          "description": "库被其他进程长时间占用。",
+          "type": "string"
+        },
+        {
+          "const": "cannot_open",
+          "description": "库文件不存在或无法打开（路径、权限、磁盘）。",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "其他原因。",
+          "type": "string"
+        }
+      ]
+    },
+    "LogEntry": {
+      "description": "一条审计事件（`log query` 的输出行）。不含事件 ID 与哈希。\n\n`via`、`action`、`outcome` 保持为文本：较新的程序写入的新取值也能列出。",
+      "properties": {
+        "action": {
+          "description": "动作。",
+          "type": "string"
+        },
+        "client_id": {
+          "description": "产生事件的客户端 ID。",
+          "type": "string"
+        },
+        "detail": {
+          "description": "补充信息：只有计数、ID、枚举与哈希（log-events.md 第 5 节）；没有时省略。"
+        },
+        "outcome": {
+          "description": "结果：`success`、`failure`、`denied`。",
+          "type": "string"
+        },
+        "project_id": {
+          "description": "所属项目；全局事件省略。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "description": "链的作用域：`global` 或 `project:<项目 ID>`。",
+          "type": "string"
+        },
+        "seq": {
+          "description": "链内序号。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target": {
+          "description": "操作对象的 ID。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "time": {
+          "description": "事件时间（RFC 3339，UTC，三位毫秒）。",
+          "type": "string"
+        },
+        "via": {
+          "description": "入口。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope",
+        "seq",
+        "time",
+        "client_id",
+        "via",
+        "action",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "LogRange": {
+      "description": "`log query` 查询了哪些链。",
+      "oneOf": [
+        {
+          "const": "project",
+          "description": "一个项目的链（缺省为当前项目）。",
+          "type": "string"
+        },
+        {
+          "const": "global",
+          "description": "全局链。",
+          "type": "string"
+        },
+        {
+          "const": "all",
+          "description": "全局链加全部可读项目的链。",
+          "type": "string"
+        }
+      ]
+    },
+    "SkippedChain": {
+      "description": "`--all` 时没能读取的一条链。",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/ChainIssue",
+          "description": "原因类别。"
+        },
+        "scope": {
+          "description": "链的作用域：`project:<项目 ID>`。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope",
+        "reason"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.log-query-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`log query` 的输出。",
+  "properties": {
+    "events": {
+      "description": "本页的事件。跨链时按（时间，作用域，序号）排序，方向随 `oldest_first`。",
+      "items": {
+        "$ref": "#/$defs/LogEntry"
+      },
+      "type": "array"
+    },
+    "limit": {
+      "description": "本页最多几条。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "offset": {
+      "description": "本页从第几条开始（0 起）。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "oldest_first": {
+      "description": "是否最早的在前。",
+      "type": "boolean"
+    },
+    "project_id": {
+      "description": "范围为 `project` 时是哪个项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "range": {
+      "$ref": "#/$defs/LogRange",
+      "description": "查询的范围。"
+    },
+    "skipped": {
+      "description": "`--all` 时没能读取的链（作用域与原因类别）；为空时省略。",
+      "items": {
+        "$ref": "#/$defs/SkippedChain"
+      },
+      "type": "array"
+    },
+    "total": {
+      "description": "符合条件的事件总数（不受 `limit`、`offset` 影响）。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "range",
+    "total",
+    "offset",
+    "limit",
+    "oldest_first",
+    "events"
+  ],
+  "title": "LogQueryResult",
+  "type": "object"
+}

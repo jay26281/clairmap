@@ -1,0 +1,593 @@
+{
+  "$defs": {
+    "DuplicateInfo": {
+      "description": "内容已在库里时，它第一次是什么时候、以什么名字、从哪里进来的（ING-004、NTE-002）。",
+      "properties": {
+        "document_id": {
+          "description": "已存在的文档 ID。",
+          "type": "string"
+        },
+        "first_batch_id": {
+          "description": "首次出现的批次。",
+          "type": "string"
+        },
+        "first_file_name": {
+          "description": "首次出现时的文件名（untrusted）；首次是随手记时为空。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "first_imported_at": {
+          "description": "首次导入时间（RFC 3339，UTC）。",
+          "type": "string"
+        },
+        "first_method": {
+          "description": "首次出现的导入方式。",
+          "examples": [
+            "file",
+            "folder",
+            "note",
+            "member",
+            "stream"
+          ],
+          "type": "string"
+        },
+        "first_source": {
+          "description": "首次出现时的来源（untrusted）：用户填写的来源；没有填而首次出处有下载地址（Zone.Identifier 的 `HostUrl`）时取下载地址，\n并把 `first_source_auto` 置为 `true`（与 `ProvenanceEntry.source`、`DocumentSummary.first_source` 同一规则）；\n自动取得的来源同样可能含令牌，按敏感值对待。都没有时为空。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "first_source_auto": {
+          "description": "`first_source` 是自动取得的（来自下载地址），不是用户填写的；用户填了来源或没有来源时为 `false`（不输出）。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "document_id",
+        "first_batch_id",
+        "first_imported_at",
+        "first_method"
+      ],
+      "type": "object"
+    },
+    "Missing": {
+      "description": "缺失项代号（规范第 5.2 节的 `missing`）：必备能力、F 的档位、第 3.7 节的加固项（含只记录的项）。\n\n声明顺序就是 `missing` 列表的排列顺序（必备能力 → F → Windows 加固项 → Linux 只记录的项）。",
+      "oneOf": [
+        {
+          "const": "w",
+          "description": "必备：写。",
+          "type": "string"
+        },
+        {
+          "const": "n",
+          "description": "必备：网络。",
+          "type": "string"
+        },
+        {
+          "const": "p",
+          "description": "必备：进程。",
+          "type": "string"
+        },
+        {
+          "const": "k",
+          "description": "必备：回收。",
+          "type": "string"
+        },
+        {
+          "const": "d",
+          "description": "必备：转储。",
+          "type": "string"
+        },
+        {
+          "const": "h",
+          "description": "必备：启动卫生。",
+          "type": "string"
+        },
+        {
+          "const": "s",
+          "description": "必备：无共享可写状态。",
+          "type": "string"
+        },
+        {
+          "const": "r",
+          "description": "必备：资源。",
+          "type": "string"
+        },
+        {
+          "const": "f_read_wide",
+          "description": "F 只到“宽”。",
+          "type": "string"
+        },
+        {
+          "const": "f_lock_only",
+          "description": "F 只到“仅锁死”（Linux L1）。",
+          "type": "string"
+        },
+        {
+          "const": "f_none",
+          "description": "F 无。",
+          "type": "string"
+        },
+        {
+          "const": "win32k",
+          "description": "Windows 加固项：禁用 win32k 系统调用。",
+          "type": "string"
+        },
+        {
+          "const": "dynamic_code",
+          "description": "Windows 加固项：禁止动态代码。",
+          "type": "string"
+        },
+        {
+          "const": "strict_handle",
+          "description": "Windows 加固项：严格句柄检查。",
+          "type": "string"
+        },
+        {
+          "const": "extension_point",
+          "description": "Windows 加固项：禁扩展点。",
+          "type": "string"
+        },
+        {
+          "const": "font",
+          "description": "Windows 加固项：禁非系统字体。",
+          "type": "string"
+        },
+        {
+          "const": "image_remote",
+          "description": "Windows 加固项：禁远程映像。",
+          "type": "string"
+        },
+        {
+          "const": "image_low_il",
+          "description": "Windows 加固项：禁低完整性映像。",
+          "type": "string"
+        },
+        {
+          "const": "aslr",
+          "description": "Windows 加固项：强制 ASLR（含自底向上、高熵）。",
+          "type": "string"
+        },
+        {
+          "const": "heap_terminate",
+          "description": "Windows 加固项：堆损坏即终止。",
+          "type": "string"
+        },
+        {
+          "const": "cfg",
+          "description": "Windows 加固项：CFG。",
+          "type": "string"
+        },
+        {
+          "const": "cet",
+          "description": "Windows 加固项：CET 影子栈（系统或 CPU 不支持时不算缺失）。",
+          "type": "string"
+        },
+        {
+          "const": "proc_dacl",
+          "description": "Windows 加固项：进程与主线程对象只给 SYSTEM 的权限。",
+          "type": "string"
+        },
+        {
+          "const": "job_die",
+          "description": "Windows 加固项：作业“未处理异常即终止”。",
+          "type": "string"
+        },
+        {
+          "const": "error_mode",
+          "description": "Windows 加固项：继承核心的错误模式。",
+          "type": "string"
+        },
+        {
+          "const": "cgroup",
+          "description": "Linux 只记录：cgroup 内存限额。",
+          "type": "string"
+        },
+        {
+          "const": "pidfd",
+          "description": "Linux 只记录：pidfd。",
+          "type": "string"
+        },
+        {
+          "const": "landlock_net",
+          "description": "Linux 只记录：Landlock 网络规则（ABI 4 起；不计入 N）。",
+          "type": "string"
+        },
+        {
+          "const": "landlock_scope",
+          "description": "Linux 只记录：Landlock 作用域限制（ABI 6 起）。",
+          "type": "string"
+        }
+      ]
+    },
+    "NetBasis": {
+      "description": "N（网络隔离）的依据：审计、结果数据与 `doctor` 共用（规范第 3.1 节）。不影响等级。",
+      "oneOf": [
+        {
+          "const": "driver",
+          "description": "Windows：建端点即被拒（强保证）。",
+          "type": "string"
+        },
+        {
+          "const": "filter",
+          "description": "Windows：端点建得出来，连接被系统过滤平台拒绝（依赖过滤平台；Y1 认可为拿到 N）。",
+          "type": "string"
+        },
+        {
+          "const": "seccomp",
+          "description": "Linux：只由 seccomp 保证；Landlock 的网络规则不计入（X1）。",
+          "type": "string"
+        }
+      ]
+    },
+    "ParseEstimate": {
+      "additionalProperties": false,
+      "description": "一次消费运行的耗时估算（[`ParseSummary::estimate`]，ADR-0036 D62 第 3 点）。只有有界整数与枚举。",
+      "properties": {
+        "basis": {
+          "description": "估算依据：`measured`（本项目最近的成功尝试拟合出的每份文档开销与每 MiB 耗时）或 `builtin`（样本不到 20 次，用随包初值）。",
+          "examples": [
+            "measured",
+            "builtin"
+          ],
+          "type": "string"
+        },
+        "confirm_minutes": {
+          "description": "提醒阈值（分钟），即配置 `parse.confirm_minutes`；0 表示从不提醒。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "long_trees": {
+          "description": "本次运行里超过阈值的树数（继续了多少棵都算在内，暂缓的另计入 `ParseSummary::held` 对应的任务）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "remaining_secs": {
+          "description": "运行结束时队列里还排着的任务（含暂缓的）的预计墙钟耗时（秒），已按并发数折算；队列为空时为 0。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "remaining_secs",
+        "confirm_minutes",
+        "basis",
+        "long_trees"
+      ],
+      "type": "object"
+    },
+    "ParseSummary": {
+      "description": "一次消费运行的结果数据：`parse run` 与 `doc reparse` 的输出，也是 `import` / `note add` / `password add` 输出里可选的\n`parse` 对象。\n\n只有枚举、有界整数与产品自己的卷路径（Windows 的 `exposed_volumes`），没有名称与资料路径。\n自动消费被沙箱拒绝（`sandbox_unavailable`、`location_unprotected`）时原命令照常成功：`degraded` 之外另给\n`parse_unavailable = true` 与 `unprotected_locations`，`taken` 等计数为 0。",
+      "properties": {
+        "blocked": {
+          "description": "结果为 `blocked` 的尝试数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "children_published": {
+          "default": 0,
+          "description": "本次运行里展开并发布为文档的子文件数（ADR-0036 D61 第 1 点、D68 第 3 点，切片 5 新增）：新文档与已有文档各算一个，\n按本次运行结束成功的容器任务统计。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "conflict": {
+          "description": "解析没有进行：本项目已有存活的消费运行（`parse run`），或 `doc reparse` 要重新入队的文档最新一代仍在排队或运行\n（没有新建一代）。自动消费时原命令照常成功、只给一条提示，任务留在 `queued`；`parse run` / `doc reparse` 以 `CONFLICT`\n失败，失败带同一份结果数据（退出码 4）。",
+          "type": "boolean"
+        },
+        "degraded": {
+          "description": "是否低于本平台在 M1 能达到的最高等级（Windows L3，Linux L2）。为真时命令层给一条提示。",
+          "type": "boolean"
+        },
+        "done": {
+          "description": "结果为 `done` 的尝试数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "estimate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ParseEstimate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "耗时估算（ADR-0036 D62 第 3 点，切片 5 新增）：本次运行里有容器任务提交过子文件、算过预计耗时时才有。"
+        },
+        "exposed_volumes": {
+          "description": "Windows：沙箱挡不住、但不是产品位置所在的卷（盘符或挂载路径，只提醒）；Linux 恒为空。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "failed": {
+          "description": "失败且任务因此进 `failed` 的尝试数（不含回到队列重试的）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failures": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "各失败原因的尝试数（键是 `Reason` 的序列化文本，如 `parse_error`；只列非零的）。",
+          "examples": [
+            {
+              "parse_error": 2,
+              "timeout": 1
+            }
+          ],
+          "type": "object"
+        },
+        "held": {
+          "default": 0,
+          "description": "本次运行里被暂缓（进 `held`）的任务数（ADR-0036 D62 第 3 点，切片 5 新增）：交互终端里用户选了“暂缓这个压缩包”，\n或非交互且 `parse.on_long_tree = hold`。大于 0 时下一步建议 `clairmap parse run --resume-held`。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "limit_reached": {
+          "description": "因 `parse run --limit` 停止（队列里可能还有任务）。",
+          "type": "boolean"
+        },
+        "missing": {
+          "description": "实际的缺失项代号（并集）；没有 worker 时为预计的。",
+          "items": {
+            "$ref": "#/$defs/Missing"
+          },
+          "type": "array"
+        },
+        "net_basis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NetBasis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "本次各 worker 里最弱的 N 的依据；没有 worker 为空。"
+        },
+        "op_id": {
+          "description": "本次运行的操作 ID（审计 `op_id`）。",
+          "type": "string"
+        },
+        "parse_unavailable": {
+          "description": "解析没有开始：被沙箱拒绝（`sandbox_unavailable` 或 `location_unprotected`），任务留在 `queued`。自动消费（`import` /\n`note add`）时原命令照常成功、只给一条提示；`parse run` / `doc reparse` 以 `SANDBOX_UNAVAILABLE` 失败，失败带同一份\n结果数据（退出码 7，sandbox.md 第 14.6 节“带数据的失败”）。",
+          "type": "boolean"
+        },
+        "redirected": {
+          "description": "结果为 `redirected` 的尝试数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retried": {
+          "description": "因可重试的原因回到 `queued` 的尝试数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sandbox_level": {
+          "description": "本次最低的实际沙箱等级（`L0`–`L3`）；本次没有任何 worker 结束时取预计等级。",
+          "examples": [
+            "L0",
+            "L1",
+            "L2",
+            "L3"
+          ],
+          "type": "string"
+        },
+        "taken": {
+          "description": "认领过的任务数（去重）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "trigger": {
+          "description": "触发方式。",
+          "examples": [
+            "import",
+            "note",
+            "manual",
+            "reparse",
+            "password",
+            "resume"
+          ],
+          "type": "string"
+        },
+        "truncated": {
+          "description": "内容层被截断（`truncated`）的尝试数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unprotected_locations": {
+          "description": "`parse_unavailable` 且原因是产品位置在沙箱挡不住的卷上时，命中的位置名。",
+          "items": {
+            "$ref": "#/$defs/ProductLocation"
+          },
+          "type": "array"
+        },
+        "unsupported": {
+          "description": "结果为 `unsupported` 的尝试数（含“认得出但这一版不能解析”）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warnings": {
+          "$ref": "#/$defs/ParseWarnings",
+          "description": "各告警类别的合计（键固定：`truncated`、`nul_removed`、`external_refs`、`hidden_content`）。"
+        }
+      },
+      "required": [
+        "op_id",
+        "trigger",
+        "taken",
+        "done",
+        "failed",
+        "unsupported",
+        "blocked",
+        "retried",
+        "redirected",
+        "truncated",
+        "failures",
+        "warnings",
+        "sandbox_level",
+        "degraded",
+        "missing"
+      ],
+      "type": "object"
+    },
+    "ParseWarnings": {
+      "additionalProperties": false,
+      "description": "告警分类计数（键同 `worker.done.warnings`）。",
+      "properties": {
+        "external_refs": {
+          "description": "外部引用。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hidden_content": {
+          "description": "隐藏内容。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nul_removed": {
+          "description": "去掉了 NUL 的字符串数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "description": "截断。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "truncated",
+        "nul_removed",
+        "external_refs",
+        "hidden_content"
+      ],
+      "type": "object"
+    },
+    "ProductLocation": {
+      "description": "产品自己的位置（规范 sandbox.md 第 3.8 节规则 2）。",
+      "oneOf": [
+        {
+          "const": "program",
+          "description": "程序目录（`clairmap` 可执行文件所在的目录）。",
+          "type": "string"
+        },
+        {
+          "const": "runtime",
+          "description": "运行时目录（含 `runtime` 子目录与 worker 可执行文件）。",
+          "type": "string"
+        },
+        {
+          "const": "data",
+          "description": "数据目录。",
+          "type": "string"
+        },
+        {
+          "const": "key",
+          "description": "密钥目录。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.note-add-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`note add` 的输出。\n\n笔记按 UTF-8 文本文档保存，与导入的文件共用文档与出处（`method` 为 `note`）：同样的文本再作为文件导入，会被识别为重复。",
+  "properties": {
+    "batch_id": {
+      "description": "本次新建的批次（种类为 `note`）；`remind` 且内容已存在时没有新建，为空。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "created_document": {
+      "description": "内容是第一次进库（本次新建了文档与加密对象）。",
+      "type": "boolean"
+    },
+    "created_note": {
+      "description": "本次新建了笔记。",
+      "type": "boolean"
+    },
+    "document_id": {
+      "description": "内容对应的文档 ID。",
+      "type": "string"
+    },
+    "duplicate": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DuplicateInfo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "内容已存在时：它第一次是什么时候、以什么名字或笔记、从哪里进来的（NTE-002）。"
+    },
+    "note_id": {
+      "description": "笔记 ID（UUIDv7）。`remind` 且内容已存在时，是已有的那条笔记；内容只作为文件导入过（没有对应笔记）时为空。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "parse": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ParseSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "记下之后接着解析的结果（ADR-0035 D55 第 1 点；sandbox.md 第 14.6 节）。`--no-parse`、队列里没有任务或解析因其他\n错误没有完成时没有；自动消费遇到冲突或被沙箱拒绝时仍有，对应的标志为真、计数为 0。"
+    },
+    "provenance_id": {
+      "description": "本次追加的出处 ID；`remind` 且内容已存在时没有追加，为空。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "size": {
+      "description": "正文大小（UTF-8 字节数）。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "document_id",
+    "created_note",
+    "created_document",
+    "size"
+  ],
+  "title": "NoteAddResult",
+  "type": "object"
+}

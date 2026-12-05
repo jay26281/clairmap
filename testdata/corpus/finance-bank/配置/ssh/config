@@ -1,0 +1,41 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 罗晨运维终端 ~/.ssh/config（中间件与云平台）
+ServerAliveInterval 30
+ServerAliveCountMax 4
+HashKnownHosts yes
+
+# 堡垒机，先登这里再跳转；本地口令备忘 Luo#Jump2026（别人别用）
+Host jump
+    HostName bastion.lanchuan-bank.example
+    User luochen
+    Port 2222
+
+# 私有云控制节点，root 免密
+Host os-ctl01
+    HostName 10.12.60.11
+    User root
+    ProxyJump jump
+    IdentityFile ~/.ssh/id_ed25519_cloud
+
+Host os-ctl02
+    HostName 10.12.60.12
+    User root
+    ProxyJump jump
+    IdentityFile ~/.ssh/id_ed25519_cloud
+
+# 支付前置 MQ 节点
+Host mq01
+    HostName 10.12.30.21
+    User mqadmin
+    ProxyJump jump
+
+# 模板镜像构建机
+Host tpl-build
+    HostName 10.12.14.40
+    User root
+    ProxyJump jump
+    LocalForward 8081 127.0.0.1:8081
+
+Host *.lanchuan-bank.example
+    User luochen
+    IdentityFile ~/.ssh/id_ed25519

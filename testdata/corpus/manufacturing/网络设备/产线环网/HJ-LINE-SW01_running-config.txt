@@ -1,0 +1,64 @@
+!
+! 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+! Last configuration change at 22:40:00 CST Mon Sep 21 2026 by admin
+!
+version 15.2
+service timestamps debug datetime msec
+service timestamps log datetime msec
+service password-encryption
+!
+hostname HJ-LINE-SW01
+!
+boot-start-marker
+boot-end-marker
+!
+enable secret 5 $1$85tI$rBZBhT1Geu0IRBFIWdY6i0
+!
+aaa new-model
+aaa authentication login default local
+aaa authorization exec default local
+!
+ip domain name ot.hengjun-equip.example
+!
+username admin privilege 15 password 7 12310F3743595F507F7D
+username jtadmin privilege 15 secret 5 $1$dThp$692A3HmzIEKLKVqQFTrB81
+!
+interface Vlan1
+ description LINE-MGMT
+ ip address 192.168.71.1 255.255.255.224
+ no shutdown
+!
+interface Vlan32
+ description L1-PLC-HMI
+ ip address 192.168.71.62 255.255.255.224
+ no shutdown
+!
+interface Vlan64
+ description L2-PLC-HMI
+ ip address 192.168.71.94 255.255.255.224
+ no shutdown
+!
+ip access-list extended VTY-OT
+ remark 工控运维区
+ permit tcp 192.168.71.224 0.0.0.31 any eq 22
+ deny ip any any log
+!
+snmp-server community public RO
+snmp-server community Hj-SnmpRw#71 RW
+ntp server 192.168.71.20
+logging host 192.168.71.254
+!
+banner motd ^C
+【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+HENGJUN LINE RING - AUTHORIZED ACCESS ONLY
+^C
+!
+line con 0
+ logging synchronous
+line vty 0 4
+ access-class VTY-OT in
+ password 7 02301042482A062F491958
+ login local
+ transport input ssh
+!
+end

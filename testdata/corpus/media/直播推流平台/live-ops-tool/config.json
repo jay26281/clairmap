@@ -1,0 +1,21 @@
+{
+  "_comment": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA",
+  "platform": {
+    "api": "https://live.yangsheng-media.example/openapi/v2",
+    "user": "live_ops",
+    "password": "YsLive@2025"
+  },
+  "channels": [
+    {
+      "name": "泱声卫视",
+      "push": "rtmp://push.live.yangsheng-media.example/ysws/ysws-main-7c41e9a2d05b"
+    },
+    {
+      "name": "泱声新闻综合频道",
+      "push": "rtmp://push.live.yangsheng-media.example/ysxw/ysxw-main-3f8d1b6c92e4"
+    }
+  ],
+  "notify": {
+    "webhook": "https://im.yangsheng-media.example/hook/live-alarm"
+  }
+}

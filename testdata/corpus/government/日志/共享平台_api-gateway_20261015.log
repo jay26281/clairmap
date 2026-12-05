@@ -1,0 +1,288 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# sjgx-gateway 应用日志 (log4j2)，节点 sjgx-gw01 10.61.21.20
+2026-10-15 18:01:20.362 INFO  [main] c.l.s.gateway.GatewayApplication - 网关节点 sjgx-gw01 启动完成，版本 3.2.7，连接池 maxPoolSize=40
+2026-10-15 18:03:05.968 INFO  [http-nio-8443-exec-20] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/subscribe/status traceId=d379835712141bbe code=200 cost=125ms
+2026-10-15 18:03:49.110 INFO  [http-nio-8443-exec-12] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 path=/gateway/v2/subscribe/status traceId=f3cb2f8eb7605a66 code=403 cost=181ms
+2026-10-15 18:05:13.803 INFO  [http-nio-8443-exec-14] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 path=/gateway/v2/catalog/list traceId=4913ff253709253d code=200 cost=57ms
+2026-10-15 18:06:13.436 INFO  [http-nio-8443-exec-12] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 path=/gateway/v2/subscribe/status traceId=b6f504aa9f7a08f5 code=200 cost=256ms
+2026-10-15 18:08:31.772 INFO  [http-nio-8443-exec-13] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 path=/gateway/v2/subscribe/status traceId=ab18b3cfad8d7a15 code=200 cost=168ms
+2026-10-15 18:09:43.676 INFO  [http-nio-8443-exec-30] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 path=/gateway/v2/data/fetch traceId=5b5c19a5e30ad006 code=200 cost=166ms
+2026-10-15 18:12:12.553 INFO  [http-nio-8443-exec-20] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 path=/gateway/v2/subscribe/status traceId=056822043b5bb44d code=200 cost=50ms
+2026-10-15 18:14:28.657 INFO  [http-nio-8443-exec-25] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 path=/gateway/v2/query traceId=134bdbb8316fd5e8 code=200 cost=171ms
+2026-10-15 18:15:46.394 INFO  [http-nio-8443-exec-37] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 path=/gateway/v2/data/fetch traceId=466f06305a59f0e5 code=200 cost=87ms
+2026-10-15 18:17:18.845 INFO  [http-nio-8443-exec-10] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 path=/gateway/v2/query traceId=d5a670c5d879bf88 code=200 cost=111ms
+2026-10-15 18:18:27.226 INFO  [http-nio-8443-exec-5] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/data/fetch traceId=36fb95c3e8c54150 code=200 cost=178ms
+2026-10-15 18:19:43.401 INFO  [http-nio-8443-exec-31] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/catalog/list traceId=8fdcdd9795eec19c code=200 cost=118ms
+2026-10-15 18:21:40.872 INFO  [http-nio-8443-exec-39] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/subscribe/status traceId=eb6f6816aa6f5a77 code=200 cost=26ms
+2026-10-15 18:24:09.720 INFO  [http-nio-8443-exec-32] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 path=/gateway/v2/catalog/list traceId=1a6e3cef25638c1a code=403 cost=118ms
+2026-10-15 18:24:09.341 WARN  [http-nio-8443-exec-1] c.l.s.gateway.filter.RateLimitFilter - appKey=LLGXZJJ6B7C48201A16 触发限流，当前窗口调用 79 次，阈值 50 次/秒
+2026-10-15 18:25:54.194 INFO  [http-nio-8443-exec-28] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 path=/gateway/v2/subscribe/status traceId=46df41fa64687ac3 code=200 cost=225ms
+2026-10-15 18:26:46.996 INFO  [http-nio-8443-exec-16] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/query traceId=bc90d12ccf2519a4 code=200 cost=182ms
+2026-10-15 18:28:01.122 INFO  [http-nio-8443-exec-27] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/catalog/list traceId=24843fccec003181 code=200 cost=148ms
+2026-10-15 18:30:04.907 INFO  [http-nio-8443-exec-15] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 path=/gateway/v2/data/fetch traceId=11cc2c88385be7d4 code=200 cost=180ms
+2026-10-15 18:32:02.187 INFO  [http-nio-8443-exec-17] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 path=/gateway/v2/catalog/list traceId=9635f11a083da05e code=403 cost=51ms
+2026-10-15 18:34:16.719 INFO  [http-nio-8443-exec-39] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 path=/gateway/v2/subscribe/status traceId=f64b1bf282eca7fd code=200 cost=51ms
+2026-10-15 18:35:56.896 INFO  [http-nio-8443-exec-39] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 path=/gateway/v2/subscribe/status traceId=bb0927e2ab48956a code=200 cost=248ms
+2026-10-15 18:36:41.281 INFO  [http-nio-8443-exec-34] c.l.s.gateway.filter.SignFilter - appKey=LLGXGAJ073C72EAA59B src=10.61.182.77 path=/gateway/v2/data/fetch traceId=39038c2aa9f715f3 code=200 cost=90ms
+2026-10-15 18:37:40.470 INFO  [http-nio-8443-exec-6] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 path=/gateway/v2/data/fetch traceId=004a23bf3d22a59f code=200 cost=56ms
+2026-10-15 18:39:17.349 INFO  [http-nio-8443-exec-36] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/subscribe/status traceId=7e8597f93e8a6a0d code=200 cost=46ms
+2026-10-15 18:41:34.434 INFO  [http-nio-8443-exec-6] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 path=/gateway/v2/catalog/list traceId=fe68c5d7d1252715 code=200 cost=58ms
+2026-10-15 18:43:24.018 INFO  [http-nio-8443-exec-9] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/subscribe/status traceId=89444e73f3743466 code=200 cost=29ms
+2026-10-15 18:44:40.991 INFO  [http-nio-8443-exec-20] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 path=/gateway/v2/query traceId=e60a1e2812080d81 code=200 cost=169ms
+2026-10-15 18:44:40.839 WARN  [http-nio-8443-exec-33] c.l.s.gateway.filter.RateLimitFilter - appKey=LLGXZRZYJ11BD6D1D43A6 触发限流，当前窗口调用 80 次，阈值 50 次/秒
+2026-10-15 18:46:21.946 INFO  [http-nio-8443-exec-21] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/subscribe/status traceId=96b51ce9236aedca code=429 cost=130ms
+2026-10-15 18:46:21.362 WARN  [http-nio-8443-exec-31] c.l.s.gateway.filter.RateLimitFilter - appKey=LLGXMZJ4A025258E204 触发限流，当前窗口调用 82 次，阈值 50 次/秒
+2026-10-15 18:48:20.967 INFO  [http-nio-8443-exec-9] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/catalog/list traceId=ef62c24908946bbf code=200 cost=73ms
+2026-10-15 18:50:40.267 INFO  [http-nio-8443-exec-1] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 path=/gateway/v2/subscribe/status traceId=29693cdb7a97c66a code=200 cost=61ms
+2026-10-15 18:52:45.735 INFO  [http-nio-8443-exec-31] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 path=/gateway/v2/subscribe/status traceId=7d06c977e042cb66 code=200 cost=157ms
+2026-10-15 18:53:40.958 INFO  [http-nio-8443-exec-26] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 path=/gateway/v2/catalog/list traceId=fd248201f6905b9c code=200 cost=75ms
+2026-10-15 18:55:52.027 INFO  [http-nio-8443-exec-17] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/subscribe/status traceId=2d90e8c2b0a35314 code=200 cost=59ms
+2026-10-15 18:57:08.411 INFO  [http-nio-8443-exec-1] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/data/fetch traceId=fffe74a38f7ff989 code=200 cost=250ms
+2026-10-15 18:57:54.764 INFO  [http-nio-8443-exec-24] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/data/fetch traceId=3c8fbabf27cb7d36 code=429 cost=207ms
+2026-10-15 19:00:01.011 INFO  [http-nio-8443-exec-13] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 path=/gateway/v2/subscribe/status traceId=accab93b1e2ddbe0 code=200 cost=119ms
+2026-10-15 19:01:03.927 INFO  [http-nio-8443-exec-39] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 path=/gateway/v2/subscribe/status traceId=7b1bad7d9672a20a code=403 cost=249ms
+2026-10-15 19:01:59.131 INFO  [http-nio-8443-exec-15] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 path=/gateway/v2/subscribe/status traceId=35cab954140b3990 code=200 cost=113ms
+2026-10-15 19:02:44.836 INFO  [http-nio-8443-exec-13] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/subscribe/status traceId=dd433ec87b5a8f7c code=200 cost=126ms
+2026-10-15 19:04:51.205 INFO  [http-nio-8443-exec-10] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/query traceId=94b6c04be9716510 code=200 cost=181ms
+2026-10-15 19:06:50.473 INFO  [http-nio-8443-exec-10] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 path=/gateway/v2/data/fetch traceId=e94a2fb56d9328e3 code=200 cost=126ms
+2026-10-15 19:08:44.421 INFO  [http-nio-8443-exec-26] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 path=/gateway/v2/query traceId=352a0b854a11aa43 code=200 cost=228ms
+2026-10-15 19:09:29.863 INFO  [http-nio-8443-exec-13] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/query traceId=15377f874abd89bf code=403 cost=215ms
+2026-10-15 19:10:37.785 INFO  [http-nio-8443-exec-17] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 path=/gateway/v2/query traceId=de962e5bad1e9082 code=200 cost=126ms
+2026-10-15 19:12:48.152 INFO  [http-nio-8443-exec-38] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 path=/gateway/v2/data/fetch traceId=cd020807c9577ac8 code=200 cost=193ms
+2026-10-15 19:13:55.471 INFO  [http-nio-8443-exec-23] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/subscribe/status traceId=54f4dddc96e6c95c code=200 cost=109ms
+2026-10-15 19:16:12.424 INFO  [http-nio-8443-exec-7] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/subscribe/status traceId=c8f113d37b4f23ec code=200 cost=106ms
+2026-10-15 19:17:12.291 INFO  [http-nio-8443-exec-25] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 path=/gateway/v2/data/fetch traceId=0d968b56589bb275 code=200 cost=36ms
+2026-10-15 19:17:57.716 INFO  [http-nio-8443-exec-14] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 path=/gateway/v2/query traceId=4195ddf93ad17860 code=200 cost=172ms
+2026-10-15 19:18:42.201 INFO  [http-nio-8443-exec-19] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/query traceId=c59c2919f2428857 code=200 cost=202ms
+2026-10-15 19:20:13.660 INFO  [http-nio-8443-exec-37] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/query traceId=d748b70e8c0ca6d0 code=200 cost=204ms
+2026-10-15 19:21:46.535 INFO  [http-nio-8443-exec-19] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 path=/gateway/v2/catalog/list traceId=c09962d3518c8533 code=200 cost=35ms
+2026-10-15 19:23:56.601 INFO  [http-nio-8443-exec-28] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/catalog/list traceId=b4e885943c3d24aa code=200 cost=86ms
+2026-10-15 19:25:43.186 INFO  [http-nio-8443-exec-4] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/subscribe/status traceId=4828d3cd72b467f5 code=200 cost=246ms
+2026-10-15 19:27:42.429 INFO  [http-nio-8443-exec-2] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/query traceId=10278de890303378 code=200 cost=185ms
+2026-10-15 19:29:04.317 INFO  [http-nio-8443-exec-4] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 path=/gateway/v2/query traceId=437f341de0a93261 code=200 cost=236ms
+2026-10-15 19:30:30.482 INFO  [http-nio-8443-exec-26] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/query traceId=f6e35eee50f54528 code=200 cost=167ms
+2026-10-15 19:32:01.146 INFO  [http-nio-8443-exec-7] c.l.s.gateway.filter.SignFilter - appKey=LLGXGAJ073C72EAA59B src=10.61.182.77 path=/gateway/v2/query traceId=85ee9fccb9c2c143 code=200 cost=237ms
+2026-10-15 19:33:41.756 INFO  [http-nio-8443-exec-1] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 path=/gateway/v2/catalog/list traceId=201d61dd9a1aed76 code=200 cost=156ms
+2026-10-15 19:34:32.713 INFO  [http-nio-8443-exec-27] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 path=/gateway/v2/data/fetch traceId=ce890920fe94392f code=200 cost=135ms
+2026-10-15 19:36:56.652 INFO  [http-nio-8443-exec-19] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 path=/gateway/v2/subscribe/status traceId=aa749c5ced22dbfe code=200 cost=219ms
+2026-10-15 19:38:53.753 INFO  [http-nio-8443-exec-1] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 path=/gateway/v2/query traceId=d7b6e0b448c33913 code=200 cost=243ms
+2026-10-15 19:40:15.054 INFO  [http-nio-8443-exec-32] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/data/fetch traceId=862424e49da7dff0 code=200 cost=226ms
+2026-10-15 19:42:41.097 INFO  [http-nio-8443-exec-32] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 path=/gateway/v2/catalog/list traceId=3999f556719e6fe5 code=200 cost=175ms
+2026-10-15 19:44:55.248 INFO  [http-nio-8443-exec-29] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/data/fetch traceId=3ad5bfe96ac553bb code=200 cost=182ms
+2026-10-15 19:44:55.226 WARN  [http-nio-8443-exec-1] c.l.s.gateway.filter.RateLimitFilter - appKey=LLGXWJW20DC2EB1A4AB 触发限流，当前窗口调用 65 次，阈值 50 次/秒
+2026-10-15 19:47:15.527 INFO  [http-nio-8443-exec-22] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/data/fetch traceId=b4d694ef888d9f31 code=200 cost=248ms
+2026-10-15 19:47:56.423 INFO  [http-nio-8443-exec-33] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 path=/gateway/v2/catalog/list traceId=dc6ccf15d4c8f9ed code=200 cost=120ms
+2026-10-15 19:48:51.327 INFO  [http-nio-8443-exec-16] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/subscribe/status traceId=22aadaa44b57322b code=200 cost=128ms
+2026-10-15 19:50:41.864 INFO  [http-nio-8443-exec-32] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 path=/gateway/v2/data/fetch traceId=41b89fea87cc28ae code=200 cost=76ms
+2026-10-15 19:52:59.211 INFO  [http-nio-8443-exec-9] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 path=/gateway/v2/catalog/list traceId=b0365d7f34deea9b code=200 cost=41ms
+2026-10-15 19:54:01.800 INFO  [http-nio-8443-exec-2] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 path=/gateway/v2/query traceId=85ca3f12ed16badf code=403 cost=94ms
+2026-10-15 19:54:49.494 INFO  [http-nio-8443-exec-29] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 path=/gateway/v2/data/fetch traceId=afc77b3e561f40c8 code=429 cost=172ms
+2026-10-15 19:57:10.455 INFO  [http-nio-8443-exec-27] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 path=/gateway/v2/subscribe/status traceId=ffb04364d0b9b53d code=200 cost=33ms
+2026-10-15 19:59:00.772 INFO  [http-nio-8443-exec-1] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 path=/gateway/v2/data/fetch traceId=e335dc217d17bc37 code=200 cost=118ms
+2026-10-15 19:59:00.386 WARN  [http-nio-8443-exec-1] c.l.s.gateway.filter.RateLimitFilter - appKey=LLGXZRZYJ11BD6D1D43A6 触发限流，当前窗口调用 61 次，阈值 50 次/秒
+2026-10-15 20:01:20.228 INFO  [http-nio-8443-exec-18] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 path=/gateway/v2/data/fetch traceId=0161c6eb8df33c4d code=200 cost=217ms
+2026-10-15 20:02:40.335 INFO  [http-nio-8443-exec-9] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/catalog/list traceId=2cc2206a937461f8 code=200 cost=116ms
+2026-10-15 20:04:59.323 INFO  [http-nio-8443-exec-35] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/catalog/list traceId=7f5e2c2586be6601 code=200 cost=171ms
+2026-10-15 20:06:20.972 INFO  [http-nio-8443-exec-7] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/subscribe/status traceId=90d320989d59f42b code=200 cost=158ms
+2026-10-15 20:08:39.038 INFO  [http-nio-8443-exec-5] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 path=/gateway/v2/subscribe/status traceId=393fea3e22913b7a code=200 cost=59ms
+2026-10-15 20:09:55.279 INFO  [http-nio-8443-exec-24] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 path=/gateway/v2/catalog/list traceId=e32bdf2ba2202b89 code=200 cost=23ms
+2026-10-15 20:10:48.626 INFO  [http-nio-8443-exec-32] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 path=/gateway/v2/query traceId=f232dc2f10d960be code=403 cost=194ms
+2026-10-15 20:12:01.183 INFO  [http-nio-8443-exec-32] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/subscribe/status traceId=6fbd84d13ed724f5 code=200 cost=145ms
+2026-10-15 20:13:21.053 INFO  [http-nio-8443-exec-26] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/catalog/list traceId=877266d000450bff code=200 cost=77ms
+2026-10-15 20:13:21.956 WARN  [http-nio-8443-exec-35] c.l.s.gateway.filter.RateLimitFilter - appKey=LLGXMZJ4A025258E204 触发限流，当前窗口调用 64 次，阈值 50 次/秒
+2026-10-15 20:14:34.101 INFO  [http-nio-8443-exec-16] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/catalog/list traceId=154af633abfb54ce code=200 cost=68ms
+2026-10-15 20:17:03.776 INFO  [http-nio-8443-exec-18] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/catalog/list traceId=7bcdde919c6131be code=200 cost=169ms
+2026-10-15 20:18:11.086 INFO  [http-nio-8443-exec-25] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/query traceId=cee29447919e044f code=429 cost=181ms
+2026-10-15 20:20:30.886 INFO  [http-nio-8443-exec-35] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 path=/gateway/v2/data/fetch traceId=f3c9995ff0a7a72b code=200 cost=173ms
+2026-10-15 20:21:33.847 INFO  [http-nio-8443-exec-21] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/catalog/list traceId=6598474653540cfd code=200 cost=158ms
+2026-10-15 20:22:25.924 INFO  [http-nio-8443-exec-38] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/query traceId=95d58e9c546e98ee code=200 cost=146ms
+2026-10-15 20:23:49.897 INFO  [http-nio-8443-exec-33] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/data/fetch traceId=cc44decdd54d3268 code=200 cost=225ms
+2026-10-15 20:24:50.371 INFO  [http-nio-8443-exec-11] c.l.s.gateway.filter.SignFilter - appKey=LLGXGAJ073C72EAA59B src=10.61.182.77 path=/gateway/v2/query traceId=19ccbfabb0d8f81b code=200 cost=135ms
+2026-10-15 20:25:38.823 INFO  [http-nio-8443-exec-7] c.l.s.gateway.filter.SignFilter - appKey=LLGXGAJ073C72EAA59B src=10.61.182.77 path=/gateway/v2/data/fetch traceId=eb467281ff4dd943 code=200 cost=151ms
+2026-10-15 20:26:54.913 INFO  [http-nio-8443-exec-17] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 path=/gateway/v2/subscribe/status traceId=9fff0c78adecae28 code=200 cost=207ms
+2026-10-15 20:29:18.151 INFO  [http-nio-8443-exec-22] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 path=/gateway/v2/data/fetch traceId=40dde8a98fc93811 code=429 cost=186ms
+2026-10-15 20:31:15.809 INFO  [http-nio-8443-exec-2] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 path=/gateway/v2/data/fetch traceId=b576917d7067821d code=200 cost=204ms
+2026-10-15 20:32:54.811 INFO  [http-nio-8443-exec-30] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 path=/gateway/v2/data/fetch traceId=d15ff54df77b44dd code=200 cost=21ms
+2026-10-15 20:33:47.283 INFO  [http-nio-8443-exec-15] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/query traceId=4dce5e01783eb6e4 code=200 cost=254ms
+2026-10-15 20:34:56.931 INFO  [http-nio-8443-exec-2] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/query traceId=99e58568cae5b8d3 code=200 cost=36ms
+2026-10-15 20:36:56.646 INFO  [http-nio-8443-exec-4] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/subscribe/status traceId=f182fcc96a560a24 code=200 cost=32ms
+2026-10-15 20:39:16.615 INFO  [http-nio-8443-exec-36] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 path=/gateway/v2/subscribe/status traceId=ce106e140dbe9ba5 code=200 cost=227ms
+2026-10-15 20:40:04.580 INFO  [http-nio-8443-exec-36] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 path=/gateway/v2/catalog/list traceId=a54a79a1529a4a29 code=200 cost=227ms
+2026-10-15 20:40:27.502 ERROR [http-nio-8443-exec-7] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Connection is not available, request timed out after 30000ms.
+2026-10-15 20:40:27.620 ERROR [http-nio-8443-exec-28] c.l.s.gateway.dao.CatalogMapper - 获取数据库连接失败 url=jdbc:oracle:thin:@10.61.30.31:1521/SJGX username=sjgx_app password=Sjgx@Ora2026!
+java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available, request timed out after 30000ms.
+	at com.zaxxer.hikari.pool.HikariPool.createTimeoutException(HikariPool.java:696)
+	at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:197)
+	at org.mybatis.spring.transaction.SpringManagedTransaction.openConnection(SpringManagedTransaction.java:80)
+	at c.l.s.gateway.service.CatalogQueryService.query(CatalogQueryService.java:142)
+2026-10-15 20:40:58.366 WARN  [http-nio-8443-exec-10] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 traceId=1cb66c6815612963 code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:41:14.240 WARN  [http-nio-8443-exec-20] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 traceId=a75fa071b16a250d code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:41:29.397 ERROR [http-nio-8443-exec-17] c.l.s.gateway.monitor.AlarmSender - 告警已发送：共享平台 API 网关 5xx 比例 35%，接收人 方振东、贾晓峰
+2026-10-15 20:42:09.767 WARN  [http-nio-8443-exec-24] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 traceId=7276614960ee5f99 code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:42:44.283 WARN  [http-nio-8443-exec-12] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 traceId=c798b9cd650d2cdd code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:43:21.389 WARN  [http-nio-8443-exec-15] c.l.s.gateway.filter.SignFilter - appKey=LLGXGAJ073C72EAA59B src=10.61.182.77 traceId=d830ede956c2ae7d code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:43:42.868 WARN  [http-nio-8443-exec-22] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=46)
+2026-10-15 20:43:59.164 WARN  [http-nio-8443-exec-2] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 traceId=2b991b4a8dcef544 code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:44:35.159 WARN  [http-nio-8443-exec-30] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=23)
+2026-10-15 20:45:12.422 ERROR [http-nio-8443-exec-4] c.l.s.gateway.monitor.AlarmSender - 告警已发送：共享平台 API 网关 5xx 比例 50%，接收人 方振东、贾晓峰
+2026-10-15 20:45:39.715 WARN  [http-nio-8443-exec-23] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 traceId=9897ce59a8f06ffd code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:46:22.899 WARN  [http-nio-8443-exec-2] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 traceId=8537e1f32cc0ae82 code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:46:38.151 WARN  [http-nio-8443-exec-11] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=11)
+2026-10-15 20:46:57.376 WARN  [http-nio-8443-exec-38] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=13)
+2026-10-15 20:47:37.828 ERROR [http-nio-8443-exec-31] c.l.s.gateway.monitor.AlarmSender - 告警已发送：共享平台 API 网关 5xx 比例 35%，接收人 方振东、贾晓峰
+2026-10-15 20:48:05.139 WARN  [http-nio-8443-exec-6] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 traceId=2b3cc6aeed262688 code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:48:20.279 WARN  [http-nio-8443-exec-37] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 traceId=2a9d8d6b14b35dd5 code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:48:34.185 ERROR [http-nio-8443-exec-15] c.l.s.gateway.monitor.AlarmSender - 告警已发送：共享平台 API 网关 5xx 比例 41%，接收人 方振东、贾晓峰
+2026-10-15 20:48:42.396 WARN  [http-nio-8443-exec-31] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 traceId=4d71ffe1279e1fcf code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:49:20.284 WARN  [http-nio-8443-exec-16] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 traceId=a82dc4b5bdddbfc7 code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:49:41.222 WARN  [http-nio-8443-exec-16] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=44)
+2026-10-15 20:50:21.578 WARN  [http-nio-8443-exec-11] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=21)
+2026-10-15 20:50:34.741 ERROR [http-nio-8443-exec-32] c.l.s.gateway.monitor.AlarmSender - 告警已发送：共享平台 API 网关 5xx 比例 57%，接收人 方振东、贾晓峰
+2026-10-15 20:50:59.776 WARN  [http-nio-8443-exec-20] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 traceId=724c353b2fda6ca0 code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:51:21.232 WARN  [http-nio-8443-exec-2] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 traceId=944e6e4c8342d7e6 code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:52:04.644 WARN  [http-nio-8443-exec-28] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=13)
+2026-10-15 20:52:38.595 WARN  [http-nio-8443-exec-12] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 traceId=cc90743071e81e32 code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:53:04.950 WARN  [http-nio-8443-exec-5] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 traceId=86904b8e25b8a3ed code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:53:37.362 WARN  [http-nio-8443-exec-8] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 traceId=7457ec73dc6811af code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:54:12.905 WARN  [http-nio-8443-exec-18] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 traceId=44a83755c99a7109 code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:54:55.204 WARN  [http-nio-8443-exec-19] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=24)
+2026-10-15 20:55:36.539 ERROR [http-nio-8443-exec-12] c.l.s.gateway.monitor.AlarmSender - 告警已发送：共享平台 API 网关 5xx 比例 34%，接收人 方振东、贾晓峰
+2026-10-15 20:56:17.283 WARN  [http-nio-8443-exec-30] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 traceId=900b307b6c9de80d code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:57:01.102 WARN  [http-nio-8443-exec-33] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 traceId=c1a86c472ce34e79 code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:57:40.205 WARN  [http-nio-8443-exec-12] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 traceId=42b34549958614a3 code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:58:07.222 WARN  [http-nio-8443-exec-25] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 traceId=1092e665f5f77065 code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:58:21.882 WARN  [http-nio-8443-exec-11] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 traceId=15d15ac1b4e53014 code=503 cost=30012ms 数据库连接超时
+2026-10-15 20:58:47.800 WARN  [http-nio-8443-exec-30] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=36)
+2026-10-15 20:59:17.319 WARN  [http-nio-8443-exec-27] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=58)
+2026-10-15 20:59:57.849 WARN  [http-nio-8443-exec-24] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 traceId=edaa95a45d28b664 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:00:40.616 WARN  [http-nio-8443-exec-2] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 traceId=86969960e4c5bd4c code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:01:13.096 WARN  [http-nio-8443-exec-24] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 traceId=1bcff9036e2aac6f code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:01:31.897 WARN  [http-nio-8443-exec-34] c.l.s.gateway.filter.SignFilter - appKey=LLGXGAJ073C72EAA59B src=10.61.182.77 traceId=14420d6ef63c1e3c code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:01:58.314 WARN  [http-nio-8443-exec-13] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 traceId=fcb847d33cddada3 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:02:13.540 WARN  [http-nio-8443-exec-12] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 traceId=3d3267db89471434 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:02:32.033 ERROR [http-nio-8443-exec-21] c.l.s.gateway.monitor.AlarmSender - 告警已发送：共享平台 API 网关 5xx 比例 25%，接收人 方振东、贾晓峰
+2026-10-15 21:02:43.394 WARN  [http-nio-8443-exec-9] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 traceId=d133d3631f143580 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:03:17.537 ERROR [http-nio-8443-exec-14] c.l.s.gateway.monitor.AlarmSender - 告警已发送：共享平台 API 网关 5xx 比例 27%，接收人 方振东、贾晓峰
+2026-10-15 21:03:34.544 WARN  [http-nio-8443-exec-30] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=57)
+2026-10-15 21:03:45.753 WARN  [http-nio-8443-exec-33] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 traceId=2593e2201fc99fb9 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:04:13.535 WARN  [http-nio-8443-exec-27] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 traceId=4d3f0d96340e8b21 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:04:32.832 WARN  [http-nio-8443-exec-20] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=10)
+2026-10-15 21:05:05.817 WARN  [http-nio-8443-exec-29] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=27)
+2026-10-15 21:05:29.280 WARN  [http-nio-8443-exec-18] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=34)
+2026-10-15 21:05:39.307 WARN  [http-nio-8443-exec-34] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 traceId=5cc4585e7b127246 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:06:22.981 WARN  [http-nio-8443-exec-39] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 traceId=51b7998eeb2bb63a code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:06:32.938 ERROR [http-nio-8443-exec-21] c.l.s.gateway.monitor.AlarmSender - 告警已发送：共享平台 API 网关 5xx 比例 38%，接收人 方振东、贾晓峰
+2026-10-15 21:07:02.052 WARN  [http-nio-8443-exec-20] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=45)
+2026-10-15 21:07:30.013 WARN  [http-nio-8443-exec-25] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 traceId=4206baf9f5e7eb5e code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:08:09.633 WARN  [http-nio-8443-exec-17] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 traceId=165f75d688fdb154 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:08:30.167 WARN  [http-nio-8443-exec-26] c.l.s.gateway.filter.SignFilter - appKey=LLGXGAJ073C72EAA59B src=10.61.182.77 traceId=00f5d02e7faaef61 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:08:55.849 WARN  [http-nio-8443-exec-36] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 traceId=135841076dd0aefb code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:09:39.150 WARN  [http-nio-8443-exec-29] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 traceId=c2b7805e2923314e code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:09:50.366 WARN  [http-nio-8443-exec-38] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=51)
+2026-10-15 21:10:01.690 WARN  [http-nio-8443-exec-37] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 traceId=e205e2628c4f4cfb code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:10:29.043 WARN  [http-nio-8443-exec-29] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 traceId=14d82948d1811113 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:10:54.853 WARN  [http-nio-8443-exec-17] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=18)
+2026-10-15 21:11:18.508 WARN  [http-nio-8443-exec-14] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=18)
+2026-10-15 21:11:55.831 WARN  [http-nio-8443-exec-16] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 traceId=a40f6edc03ab4111 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:12:13.069 WARN  [http-nio-8443-exec-35] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 traceId=f9280e065d3fcda3 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:12:49.409 WARN  [http-nio-8443-exec-27] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=18)
+2026-10-15 21:13:17.701 ERROR [http-nio-8443-exec-39] c.l.s.gateway.monitor.AlarmSender - 告警已发送：共享平台 API 网关 5xx 比例 47%，接收人 方振东、贾晓峰
+2026-10-15 21:14:01.718 WARN  [http-nio-8443-exec-39] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 traceId=a2e60edcaa0e615f code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:14:13.377 WARN  [http-nio-8443-exec-25] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=54)
+2026-10-15 21:14:53.143 WARN  [http-nio-8443-exec-39] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 traceId=4a7f3598fb054395 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:15:04.517 WARN  [http-nio-8443-exec-34] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=37)
+2026-10-15 21:15:25.134 WARN  [http-nio-8443-exec-29] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 traceId=a918aa52294a16cb code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:15:34.439 WARN  [http-nio-8443-exec-5] c.l.s.gateway.filter.SignFilter - appKey=LLGXGAJ073C72EAA59B src=10.61.182.77 traceId=88991ea15ff41b4b code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:15:49.979 ERROR [http-nio-8443-exec-3] c.l.s.gateway.monitor.AlarmSender - 告警已发送：共享平台 API 网关 5xx 比例 58%，接收人 方振东、贾晓峰
+2026-10-15 21:16:04.796 WARN  [http-nio-8443-exec-5] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 traceId=b77a103fb3be9360 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:16:47.333 ERROR [http-nio-8443-exec-38] c.l.s.gateway.monitor.AlarmSender - 告警已发送：共享平台 API 网关 5xx 比例 39%，接收人 方振东、贾晓峰
+2026-10-15 21:17:16.351 WARN  [http-nio-8443-exec-39] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 traceId=eb06f3d60fde1da9 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:18:00.115 WARN  [http-nio-8443-exec-31] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 traceId=51d3daeaa4dfa93c code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:18:15.092 WARN  [http-nio-8443-exec-21] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 traceId=c947d228575ebfc0 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:18:50.669 WARN  [http-nio-8443-exec-20] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=12)
+2026-10-15 21:19:28.766 WARN  [http-nio-8443-exec-10] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 traceId=290e689af8c55b15 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:19:52.896 WARN  [http-nio-8443-exec-7] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=22)
+2026-10-15 21:20:11.127 WARN  [http-nio-8443-exec-18] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 traceId=d568f30c104dd293 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:20:55.990 WARN  [http-nio-8443-exec-16] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=46)
+2026-10-15 21:21:32.412 WARN  [http-nio-8443-exec-23] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 traceId=a2681c8774042fbf code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:22:05.255 WARN  [http-nio-8443-exec-7] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 traceId=a815145312118fc8 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:22:38.766 WARN  [http-nio-8443-exec-33] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 traceId=377f1e8561bd4d25 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:23:10.077 WARN  [http-nio-8443-exec-28] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 traceId=c6a2c417da2cba20 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:23:52.877 WARN  [http-nio-8443-exec-8] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 traceId=1f74a15e08979d8e code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:24:30.223 WARN  [http-nio-8443-exec-38] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 traceId=f70eec6568821ec1 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:24:55.862 ERROR [http-nio-8443-exec-24] c.l.s.gateway.monitor.AlarmSender - 告警已发送：共享平台 API 网关 5xx 比例 54%，接收人 方振东、贾晓峰
+2026-10-15 21:25:06.208 WARN  [http-nio-8443-exec-37] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 traceId=718d309223cc014b code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:25:32.683 WARN  [http-nio-8443-exec-12] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 traceId=b74953d31ac292ea code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:25:57.718 WARN  [http-nio-8443-exec-2] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 traceId=de7cc6e189d72b8c code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:26:32.232 WARN  [http-nio-8443-exec-33] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=23)
+2026-10-15 21:26:50.643 WARN  [http-nio-8443-exec-28] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=32)
+2026-10-15 21:27:13.027 WARN  [http-nio-8443-exec-32] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 traceId=06aa34288208bdc9 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:27:38.062 WARN  [http-nio-8443-exec-19] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=40)
+2026-10-15 21:27:49.720 WARN  [http-nio-8443-exec-19] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 traceId=e9598a36b0db6bc9 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:28:01.244 ERROR [http-nio-8443-exec-2] c.l.s.gateway.monitor.AlarmSender - 告警已发送：共享平台 API 网关 5xx 比例 48%，接收人 方振东、贾晓峰
+2026-10-15 21:28:44.567 WARN  [http-nio-8443-exec-32] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 traceId=ae4e898d228d8a22 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:29:19.021 WARN  [http-nio-8443-exec-38] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 traceId=7d50844592f9203b code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:29:45.559 WARN  [http-nio-8443-exec-29] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 traceId=513adc75d40ea2e0 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:30:06.677 ERROR [http-nio-8443-exec-22] c.l.s.gateway.monitor.AlarmSender - 告警已发送：共享平台 API 网关 5xx 比例 50%，接收人 方振东、贾晓峰
+2026-10-15 21:30:34.758 WARN  [http-nio-8443-exec-38] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 traceId=64b315601d9af574 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:31:04.581 WARN  [http-nio-8443-exec-29] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 traceId=6f820fa0aaf0cf6a code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:31:17.410 WARN  [http-nio-8443-exec-36] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=57)
+2026-10-15 21:31:32.324 WARN  [http-nio-8443-exec-25] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 traceId=dec8d24d02db769e code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:31:47.542 WARN  [http-nio-8443-exec-4] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=34)
+2026-10-15 21:31:56.532 WARN  [http-nio-8443-exec-5] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 traceId=08c25c363eb1eddc code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:32:25.309 WARN  [http-nio-8443-exec-1] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 traceId=cea0a37a0499ae55 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:33:07.359 WARN  [http-nio-8443-exec-26] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 traceId=70f1d86a0b1022a7 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:33:29.516 WARN  [http-nio-8443-exec-28] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=26)
+2026-10-15 21:34:08.656 WARN  [http-nio-8443-exec-13] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=45)
+2026-10-15 21:34:30.643 WARN  [http-nio-8443-exec-39] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 traceId=997675c8d5305390 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:34:56.798 WARN  [http-nio-8443-exec-11] c.l.s.gateway.filter.SignFilter - appKey=LLGXGAJ073C72EAA59B src=10.61.182.77 traceId=3e941d2fdefabae7 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:35:30.114 WARN  [http-nio-8443-exec-37] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 traceId=adcc7780f6e8df2b code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:35:45.467 WARN  [http-nio-8443-exec-14] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 traceId=94f3ee23812304e4 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:35:53.159 ERROR [http-nio-8443-exec-30] c.l.s.gateway.monitor.AlarmSender - 告警已发送：共享平台 API 网关 5xx 比例 31%，接收人 方振东、贾晓峰
+2026-10-15 21:36:01.161 WARN  [http-nio-8443-exec-2] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=11)
+2026-10-15 21:36:21.241 WARN  [http-nio-8443-exec-2] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 traceId=aa60868dd1a1f501 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:36:30.842 WARN  [http-nio-8443-exec-15] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 traceId=d8ed040f036acf56 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:36:42.071 WARN  [http-nio-8443-exec-24] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 traceId=96f7a999e032a799 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:37:20.282 WARN  [http-nio-8443-exec-17] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 traceId=3a3599a49f543919 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:37:49.770 WARN  [http-nio-8443-exec-13] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 traceId=a35698c0821b7b98 code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:38:13.116 WARN  [http-nio-8443-exec-3] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=15)
+2026-10-15 21:38:30.225 ERROR [http-nio-8443-exec-21] c.l.s.gateway.monitor.AlarmSender - 告警已发送：共享平台 API 网关 5xx 比例 37%，接收人 方振东、贾晓峰
+2026-10-15 21:39:00.205 WARN  [http-nio-8443-exec-13] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 traceId=8869b8357c5e978b code=503 cost=30012ms 数据库连接超时
+2026-10-15 21:39:40.271 WARN  [http-nio-8443-exec-13] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=48)
+2026-10-15 21:40:07.796 WARN  [http-nio-8443-exec-22] com.zaxxer.hikari.pool.HikariPool - HikariPool-1 - Pool stats (total=40, active=40, idle=0, waiting=27)
+2026-10-15 21:41:57.477 INFO  [http-nio-8443-exec-31] c.l.s.gateway.config.DataSourceConfig - 数据库组恢复了被覆盖的数据源配置，连接池重建，maxPoolSize=60
+2026-10-15 21:41:57.794 INFO  [http-nio-8443-exec-29] c.l.s.gateway.filter.SignFilter - appKey=LLGXZRZYJ11BD6D1D43A6 src=10.61.182.186 path=/gateway/v2/query traceId=35d951ce4cc60e15 code=200 cost=144ms
+2026-10-15 21:42:30.671 INFO  [http-nio-8443-exec-34] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 path=/gateway/v2/subscribe/status traceId=a6004eec48d597f7 code=200 cost=28ms
+2026-10-15 21:43:03.335 INFO  [http-nio-8443-exec-4] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/catalog/list traceId=a991ccb195fe9c00 code=200 cost=76ms
+2026-10-15 21:45:02.270 INFO  [http-nio-8443-exec-29] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 path=/gateway/v2/query traceId=f87accaac9bc90a8 code=200 cost=47ms
+2026-10-15 21:46:42.410 INFO  [http-nio-8443-exec-36] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 path=/gateway/v2/catalog/list traceId=d00e1c4c55dc01f4 code=200 cost=96ms
+2026-10-15 21:48:36.037 INFO  [http-nio-8443-exec-14] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/data/fetch traceId=7fef28add4c5cd86 code=200 cost=143ms
+2026-10-15 21:49:19.843 INFO  [http-nio-8443-exec-18] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 path=/gateway/v2/data/fetch traceId=b01c8418d023d9df code=200 cost=69ms
+2026-10-15 21:51:21.123 INFO  [http-nio-8443-exec-14] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/query traceId=912b8ca51f25eaa5 code=200 cost=20ms
+2026-10-15 21:52:17.006 INFO  [http-nio-8443-exec-28] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 path=/gateway/v2/data/fetch traceId=ca77a528c4a18bb4 code=200 cost=22ms
+2026-10-15 21:53:08.935 INFO  [http-nio-8443-exec-31] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 path=/gateway/v2/catalog/list traceId=676bdbc943a55986 code=200 cost=180ms
+2026-10-15 21:53:51.681 INFO  [http-nio-8443-exec-33] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/query traceId=112846392d0b82f3 code=200 cost=20ms
+2026-10-15 21:54:45.901 INFO  [http-nio-8443-exec-7] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 path=/gateway/v2/data/fetch traceId=0770dba855878fa1 code=200 cost=58ms
+2026-10-15 21:56:37.776 INFO  [http-nio-8443-exec-23] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/subscribe/status traceId=a95ea978357984d7 code=200 cost=151ms
+2026-10-15 21:57:20.679 INFO  [http-nio-8443-exec-38] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 path=/gateway/v2/subscribe/status traceId=c0b7ddf66af9233d code=200 cost=47ms
+2026-10-15 21:59:06.847 INFO  [http-nio-8443-exec-32] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/catalog/list traceId=868f61a1007ae47d code=200 cost=156ms
+2026-10-15 22:00:33.064 INFO  [http-nio-8443-exec-37] c.l.s.gateway.filter.SignFilter - appKey=LLGXGAJ073C72EAA59B src=10.61.182.77 path=/gateway/v2/subscribe/status traceId=0dee6d502875b251 code=200 cost=143ms
+2026-10-15 22:02:22.610 INFO  [http-nio-8443-exec-38] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/data/fetch traceId=92301dd568eccf49 code=200 cost=70ms
+2026-10-15 22:03:34.061 INFO  [http-nio-8443-exec-17] c.l.s.gateway.filter.SignFilter - appKey=LLGXWJW20DC2EB1A4AB src=10.61.180.51 path=/gateway/v2/query traceId=bb5123f9726226db code=200 cost=64ms
+2026-10-15 22:04:17.120 INFO  [http-nio-8443-exec-30] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 path=/gateway/v2/subscribe/status traceId=8866ece839cd1062 code=200 cost=98ms
+2026-10-15 22:05:03.902 INFO  [http-nio-8443-exec-35] c.l.s.gateway.filter.SignFilter - appKey=LLGXMZJ4A025258E204 src=10.61.181.129 path=/gateway/v2/catalog/list traceId=4a2cd86f876d3006 code=200 cost=142ms
+2026-10-15 22:05:55.159 INFO  [http-nio-8443-exec-21] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 path=/gateway/v2/catalog/list traceId=3db5372fe4b4d364 code=200 cost=61ms
+2026-10-15 22:06:44.442 INFO  [http-nio-8443-exec-5] c.l.s.gateway.filter.SignFilter - appKey=LLGXZJJ6B7C48201A16 src=10.61.181.101 path=/gateway/v2/data/fetch traceId=3adaedad1507c567 code=200 cost=142ms
+2026-10-15 22:07:57.676 INFO  [http-nio-8443-exec-13] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 path=/gateway/v2/query traceId=a623bfd8572b0ab2 code=200 cost=70ms
+2026-10-15 22:10:01.488 INFO  [http-nio-8443-exec-16] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/data/fetch traceId=4d2138d9633e8053 code=200 cost=59ms
+2026-10-15 22:11:08.194 INFO  [http-nio-8443-exec-36] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 path=/gateway/v2/catalog/list traceId=724c6c89124c3e3c code=200 cost=144ms
+2026-10-15 22:13:11.920 INFO  [http-nio-8443-exec-27] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 path=/gateway/v2/subscribe/status traceId=87e960ac74978c80 code=200 cost=53ms
+2026-10-15 22:13:53.920 INFO  [http-nio-8443-exec-25] c.l.s.gateway.filter.SignFilter - appKey=LLGXBDC276D01E520DF src=10.61.181.127 path=/gateway/v2/data/fetch traceId=691669cc4fbd9702 code=200 cost=147ms
+2026-10-15 22:15:06.382 INFO  [http-nio-8443-exec-20] c.l.s.gateway.filter.SignFilter - appKey=LLGXRSJ1015337B73E0 src=10.61.182.31 path=/gateway/v2/data/fetch traceId=4bec406ee124167b code=200 cost=96ms
+2026-10-15 22:15:59.248 INFO  [http-nio-8443-exec-14] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/query traceId=c894d948018e3494 code=200 cost=34ms
+2026-10-15 22:16:51.827 INFO  [http-nio-8443-exec-20] c.l.s.gateway.filter.SignFilter - appKey=LLGXJYJD854E65199E8 src=10.61.180.189 path=/gateway/v2/subscribe/status traceId=d5446d7a71f2b5f9 code=200 cost=57ms
+2026-10-15 22:17:21.233 INFO  [http-nio-8443-exec-35] c.l.s.gateway.filter.SignFilter - appKey=LLGXYBJ3295C1B7D4A1 src=10.61.182.229 path=/gateway/v2/subscribe/status traceId=823e16ee90c7e0c4 code=200 cost=69ms
+2026-10-15 22:18:44.879 INFO  [http-nio-8443-exec-25] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/catalog/list traceId=2ad85e325537b6d8 code=200 cost=98ms
+2026-10-15 22:19:55.287 INFO  [http-nio-8443-exec-35] c.l.s.gateway.filter.SignFilter - appKey=LLGXGAJ073C72EAA59B src=10.61.182.77 path=/gateway/v2/query traceId=b1f4219575ba8108 code=200 cost=185ms
+2026-10-15 22:20:55.908 INFO  [http-nio-8443-exec-7] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/subscribe/status traceId=4a58fb00cdbccab8 code=200 cost=123ms
+2026-10-15 22:22:59.733 INFO  [http-nio-8443-exec-9] c.l.s.gateway.filter.SignFilter - appKey=LLGXSCJGJ90A09684DB29 src=10.61.180.227 path=/gateway/v2/subscribe/status traceId=845d5527efbc1e25 code=200 cost=68ms

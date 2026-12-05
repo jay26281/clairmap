@@ -1,0 +1,53 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# HIS 应用与病案统计室客户端共用的 tnsnames.ora
+# RAC 双节点：his-rac1 10.121.20.11 / his-rac2 10.121.20.12，SCAN 10.121.20.10
+
+HISPDB =
+  (DESCRIPTION =
+    (ADDRESS_LIST =
+      (ADDRESS = (PROTOCOL = TCP)(HOST = his-rac1-vip.linlan-hospital.example)(PORT = 1521))
+      (ADDRESS = (PROTOCOL = TCP)(HOST = his-rac2-vip.linlan-hospital.example)(PORT = 1521))
+      (LOAD_BALANCE = yes)
+      (FAILOVER = yes)
+    )
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = HISPDB)
+    )
+  )
+
+HISPDB_SCAN =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = his-scan.linlan-hospital.example)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = HISPDB)
+    )
+  )
+
+HISPDB_NODE1 =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = 10.121.20.11)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = HISPDB)
+    )
+  )
+
+HISPDB_NODE2 =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = 10.121.20.12)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = HISPDB)
+    )
+  )
+
+HISSTAT =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = 10.121.20.10)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = HISSTAT.linlan-hospital.example)
+    )
+  )

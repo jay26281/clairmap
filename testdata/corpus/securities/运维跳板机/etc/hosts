@@ -1,0 +1,15 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 运维跳板机 hosts（切换期间临时添加，切换后未清理）
+127.0.0.1   localhost
+10.51.10.11    jzjy-db01 jzjy-db01.chengguan-sec.example
+10.51.10.21    rzrq-db01 rzrq-db01.chengguan-sec.example
+10.51.10.31    opt-app01 opt-app01.chengguan-sec.example
+10.51.20.11    hq-gw01 hq-gw01.chengguan-sec.example
+10.51.30.11    bp-gw01 bp-gw01.chengguan-sec.example
+10.51.10.41    qs-app01 qs-app01.chengguan-sec.example
+10.51.30.21    cg-front01 cg-front01.chengguan-sec.example
+10.51.80.11    jzjy-db01-dr
+10.51.60.11    bp-dg01
+10.51.60.13    bp-dg03
+192.0.2.140    lcb-front    # 澜川商业银行存管前置
+198.51.100.70  dgse-gw       # 东港所交易网关

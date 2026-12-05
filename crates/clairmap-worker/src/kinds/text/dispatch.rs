@@ -1,0 +1,783 @@
+//! 选解析器（ADR-0035 D51 第 4 点、D52 第 6、7 点）：扩展名提示加内容特征，决定 `text` 种类里哪个解析器处理、`detected` 写什么、
+//! 是否与扩展名不符。纯函数，不做 I/O；输入是 `magic::sniff` 与 `encoding::detect` 的结果与扩展名提示。
+//!
+//! # 规则
+//!
+//! 1. 输入有魔数：族是“以后会有专门解析器的族” → [`Decision::Redirect`]（核心记 `unsupported`）；其余族 → `clairmap.strings`，
+//!    `detected` 是族名，标 `unparsed_format`；
+//! 2. 没有魔数、编码认不出（二进制）：`clairmap.strings`，`detected = unknown`；
+//! 3. 文本：按扩展名提示选——
+//!    - `csv` / `tsv` → `clairmap.table`；
+//!    - json / yaml / yml / toml / xml / ini / properties / env / plist → `clairmap.config`；
+//!    - 源代码扩展名（`plain::language_for_extension`）→ `clairmap.text`，`detected` 是语言名，块是 `code`；
+//!    - 日志扩展名（`log`、`out`、`err`）→ `clairmap.text`，`detected = log`，行组 `paragraph`；
+//!    - 笔记（提示 `md`）→ `clairmap.text`，`detected = md`；
+//!    - 其余 → `clairmap.text`，`detected = text`；
+//!    - `.conf`、`.cfg`、`.cnf`、没有扩展名：按内容特征（第一个非空白字符 `{` / `[` → json；`<` → xml / plist；
+//!      行首 `key:` → yaml；`[section]` → ini；`key = value` → ini / properties；否则文本），文本类之间不算不符（D52 第 7 点）。
+//!      没有扩展名时再看是不是日志（`plain::looks_like_log`）：是 → `detected = log`。
+//!    - 切片 5 轨道 K（D66 第 4、5 点）：`.conf` / `.cfg` / `.cnf` / 没有扩展名的文本先认 WireGuard
+//!      （`[Interface]` / `[Peer]` 加 WireGuard 的键）与 ssh_config（`Host` 行加 OpenSSH 关键字），都不是再按配置格式；
+//!      没有扩展名或 `.txt` 的文本里出现 PEM 块、PuTTY ppk、`known_hosts` / `authorized_keys` 行时交给 `clairmap.keys`。
+//! 4. `extension_mismatch`：声明的扩展名属于某个已知二进制族（`magic::extension_family`），而识别出的是另一个族 → 真；
+//!    声明的是二进制族的扩展名而内容是文本（`.pdf` 实为文本）→ 真；文本类之间不算。
+//!
+//! # 内容特征怎么看
+//!
+//! 判定用的开头一段按识别出的编码解码（有损，只为看形状），取前 [`SNIFF_TEXT_BYTES`] 个字节、至多 [`SNIFF_TEXT_LINES`] 行：
+//!
+//! - 第一个非空白字符 `{` → json；`[` 开头而第一行是 `[名字]` → ini，否则 json 数组；
+//! - `<` 开头：前 1 KiB 里出现 `<plist` → plist，否则 xml；
+//! - 非空、非注释的行里，`key: value` / `key:`（`:` 后是空白或行尾）占多数且没有 `=` → yaml；
+//! - `[section]` 或多数行是 `key = value` → ini（properties / .env 只按扩展名）。
+
+use clairmap_contracts::ir::TextEncoding;
+use clairmap_contracts::worker::MagicFamily;
+
+use super::config::ConfigFormat;
+use super::parsers::TextParser;
+use super::table::TableFormat;
+use super::{connection, keys, magic};
+
+/// `detected` 的取值（D52 第 6 点）：文本类用格式名，二进制用魔数族名，认不出是 `unknown`。
+pub(crate) mod detected {
+    /// 纯文本。
+    pub const TEXT: &str = "text";
+    /// 日志。
+    pub const LOG: &str = "log";
+    /// 笔记与 Markdown。
+    pub const MD: &str = "md";
+    /// 认不出。
+    pub const UNKNOWN: &str = "unknown";
+}
+
+/// 内容特征看的解码后文本长度与行数。
+const SNIFF_TEXT_BYTES: usize = 64 * 1024;
+const SNIFF_TEXT_LINES: usize = 200;
+
+/// 分派的决定。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Decision {
+    /// 以 `redirect` 结束：识别出的族以后有专门解析器，本切片不做（核心记 `unsupported`）。
+    Redirect(MagicFamily),
+    /// 交给某个解析器。`detected` 进 `ir-head.format.detected`；`encoding` 为 `None` 表示二进制（字符串兜底）；
+    /// `extension_mismatch` 进 `ir-head.format.extension_mismatch`；`fallback_text` 为真表示配置解析失败时按纯文本重来。
+    Parse {
+        parser: TextParser,
+        detected: String,
+        encoding: Option<TextEncoding>,
+        extension_mismatch: bool,
+        /// `parser` 为 `Config` 时的格式。
+        format: Option<ConfigFormat>,
+        /// `parser` 为 `Table` 时的格式。
+        table: Option<TableFormat>,
+    },
+}
+
+/// 分派。`prefix` 是输入开头至多 `SNIFF_LEN` 个字节（魔数判定）；`head` 是开头至多 `SNIFF_BYTES` 个字节（编码判定）；
+/// `hint` 是声明的扩展名（小写、不含点；笔记为 `md`）。
+pub(crate) fn choose(prefix: &[u8], head: &[u8], hint: Option<&str>) -> Decision {
+    let hint = hint.map(str::to_ascii_lowercase);
+    let hint = hint.as_deref();
+
+    // 1–2：有魔数
+    if let Some(family) = magic::sniff(prefix) {
+        if magic::has_parser_later(family) {
+            return Decision::Redirect(family);
+        }
+        // 切片 5：有专用解析器的二进制族（D66 第 7、9 点）。
+        let parser = match family {
+            MagicFamily::Evtx => Some(TextParser::Evtx),
+            MagicFamily::Kdbx | MagicFamily::Pgp => Some(TextParser::Identify),
+            MagicFamily::Jks => Some(TextParser::Keys),
+            _ => None,
+        };
+        return Decision::Parse {
+            parser: parser.unwrap_or(TextParser::Strings),
+            detected: family_name(family).to_string(),
+            encoding: None,
+            extension_mismatch: magic::extension_mismatch(hint, Some(family)),
+            format: None,
+            table: None,
+        };
+    }
+
+    // 3：没有魔数——文本还是二进制
+    let Some(encoding) = super::encoding::detect(head) else {
+        // 切片 5：声明成二进制密钥 / 事件日志扩展名而内容认不出时，仍交给对应的解析器（它们自己再判结构）。
+        if let Some((parser, detected)) = hint.and_then(binary_named_parser) {
+            return Decision::Parse {
+                parser,
+                detected: detected.to_string(),
+                encoding: None,
+                // 没有识别结果可比：不算不符
+                extension_mismatch: false,
+                format: None,
+                table: None,
+            };
+        }
+        return Decision::Parse {
+            parser: TextParser::Strings,
+            detected: detected::UNKNOWN.to_string(),
+            encoding: None,
+            // 没有识别结果可比（声明的是二进制族的扩展名而内容认不出）：不算不符
+            extension_mismatch: false,
+            format: None,
+            table: None,
+        };
+    };
+    let encoding = encoding.encoding;
+    // 文本却声明成二进制族（`.pdf` 实为文本）：不符
+    let extension_mismatch = magic::extension_mismatch(hint, None);
+    let hint = hint.unwrap_or("");
+
+    if let Some(table) = TableFormat::for_extension(hint) {
+        return Decision::Parse {
+            parser: TextParser::Table,
+            detected: table.as_str().to_string(),
+            encoding: Some(encoding),
+            extension_mismatch,
+            format: None,
+            table: Some(table),
+        };
+    }
+    if let Some(format) = ConfigFormat::for_extension(hint).or_else(|| appended_config_format(hint))
+    {
+        // `.ipynb` 在 clairmap.config 的 JSON 路径上按单元格分块（D66 第 10 点），detected 仍报它自己的名字
+        let detected = if hint == "ipynb" {
+            "ipynb"
+        } else {
+            format.as_str()
+        };
+        return Decision::Parse {
+            parser: TextParser::Config,
+            detected: detected.to_string(),
+            encoding: Some(encoding),
+            extension_mismatch,
+            format: Some(format),
+            table: None,
+        };
+    }
+    // 切片 5：有专用解析器的文本扩展名（D66 第 3–6、8 点，D70 第 1 点）。
+    if let Some((parser, detected)) = named_text_parser(hint) {
+        return Decision::Parse {
+            parser,
+            detected: detected.to_string(),
+            encoding: Some(encoding),
+            extension_mismatch,
+            format: None,
+            table: None,
+        };
+    }
+    // 切片 5 轨道 K：运维连接配置按内容认（D66 第 5 点）——WireGuard 与 ssh_config 先于 clairmap.config；
+    // 没有扩展名或文本扩展名的 PEM / known_hosts / authorized_keys 交给 clairmap.keys（D66 第 4 点）。
+    if matches!(hint, "" | "conf" | "cfg" | "cnf" | "txt" | "text") {
+        let feature_text = head_text(head, encoding);
+        if matches!(hint, "" | "conf" | "cfg" | "cnf") {
+            if connection::looks_like_wireguard(&feature_text) {
+                return Decision::Parse {
+                    parser: TextParser::Connection,
+                    detected: "wireguard".to_string(),
+                    encoding: Some(encoding),
+                    extension_mismatch,
+                    format: None,
+                    table: None,
+                };
+            }
+            if connection::looks_like_ssh_config(&feature_text) {
+                return Decision::Parse {
+                    parser: TextParser::Connection,
+                    detected: "ssh_config".to_string(),
+                    encoding: Some(encoding),
+                    extension_mismatch,
+                    format: None,
+                    table: None,
+                };
+            }
+        }
+        if matches!(hint, "" | "txt" | "text") && keys::looks_like_text(&feature_text) {
+            return Decision::Parse {
+                parser: TextParser::Keys,
+                detected: "keys".to_string(),
+                encoding: Some(encoding),
+                extension_mismatch,
+                format: None,
+                table: None,
+            };
+        }
+    }
+    // `.conf`、`.cfg`、`.cnf`、没有扩展名：按内容特征
+    if matches!(hint, "" | "conf" | "cfg" | "cnf")
+        && let Some(format) = smells_like_config(head, encoding)
+    {
+        return Decision::Parse {
+            parser: TextParser::Config,
+            detected: format.as_str().to_string(),
+            encoding: Some(encoding),
+            extension_mismatch,
+            format: Some(format),
+            table: None,
+        };
+    }
+    // 源代码 / 日志 / 笔记 / 其余
+    let detected = match hint {
+        "log" | "out" | "err" => detected::LOG,
+        "md" | "markdown" => detected::MD,
+        "" if looks_like_log(head, encoding) => detected::LOG,
+        other => super::plain::language_for_extension(other).unwrap_or(detected::TEXT),
+    };
+    Decision::Parse {
+        parser: TextParser::Text,
+        detected: detected.to_string(),
+        encoding: Some(encoding),
+        extension_mismatch,
+        format: None,
+        table: None,
+    }
+}
+
+/// 切片 5 附带（ADR-0036 D66 第 10 点，附录 B 的 P1 项）：开发工具导出与远程工具会话的扩展名，归到已有的配置形态。
+///
+/// Postman（`.postman_collection.json`）与 OpenAPI（`.json` / `.yaml`）本来就走 JSON / YAML；Terraform 的
+/// `.tfstate` 是 JSON，`.tf` / `.tfvars` 是 HCL 文本（走 `clairmap.text`）。SecureCRT 的会话与 `MobaXterm.ini`
+/// 本来就是 `.ini`，FinalShell 的连接文件是 `.json`。
+fn appended_config_format(hint: &str) -> Option<ConfigFormat> {
+    match hint {
+        // Jupyter Notebook、HTTP Archive、Terraform 状态文件：JSON
+        "ipynb" | "har" | "tfstate" => Some(ConfigFormat::Json),
+        // Xshell 会话（.xsh）与 MobaXterm 会话（.mxtsessions）：ini
+        "xsh" | "mxtsessions" => Some(ConfigFormat::Ini),
+        // Navicat 连接导出：XML
+        "ncx" => Some(ConfigFormat::Xml),
+        _ => None,
+    }
+}
+
+/// 文本扩展名 → 切片 5 的专用解析器与 `detected`。只在编码识别为文本之后调用（二进制扩展名见 [`binary_named_parser`]）。
+/// `.conf` / `.cfg` 不在这里：它们按内容特征判（可能是 JSON、ini、yaml 或纯文本）。
+fn named_text_parser(hint: &str) -> Option<(TextParser, &'static str)> {
+    match hint {
+        "html" | "htm" | "xhtml" => Some((TextParser::Html, "html")),
+        "drawio" | "dio" => Some((TextParser::Drawio, "drawio")),
+        "reg" => Some((TextParser::Reg, "reg")),
+        "rdp" | "ovpn" | "ora" => Some((TextParser::Connection, "connection")),
+        "mobileprovision" => Some((TextParser::Provision, "mobileprovision")),
+        "pem" | "crt" | "cer" | "pub" | "ppk" | "p8" | "jks" | "jceks" | "key" | "csr" | "der"
+        | "p12" | "pfx" => Some((TextParser::Keys, "keys")),
+        // 装甲的 PGP 文本（内容其实是二进制包时也交给 clairmap.identify 自己判）
+        "asc" => Some((TextParser::Identify, "pgp")),
+        _ => None,
+    }
+}
+
+/// 二进制扩展名 → 切片 5 的专用解析器与 `detected`：内容认不出编码（二进制）时仍交给它们。`.p12` / `.pfx` 是 PKCS#12
+/// （DER），`.der` / `.p8` / `.crt` / `.cer` 常是 DER 的 ASN.1 结构，`.jks` / `.jceks` 是 Java 密钥库，`.evtx` 是事件日志，
+/// `.mobileprovision` 常是二进制的 plist：各自的解析器自己判结构。
+fn binary_named_parser(hint: &str) -> Option<(TextParser, &'static str)> {
+    match hint {
+        "jks" | "jceks" | "p12" | "pfx" | "der" | "p8" | "crt" | "cer" | "key" => {
+            Some((TextParser::Keys, "keys"))
+        }
+        "evtx" => Some((TextParser::Evtx, "evtx")),
+        // 二进制 PGP 包与 KeePass 数据库：魔数认不出的也交给 clairmap.identify 自己判结构
+        "pgp" | "gpg" | "sig" | "asc" => Some((TextParser::Identify, "pgp")),
+        "kdbx" => Some((TextParser::Identify, "kdbx")),
+        // 描述文件（通常是二进制的 plist）：识别不出编码时仍交给 clairmap.provision。
+        "mobileprovision" => Some((TextParser::Provision, "mobileprovision")),
+        _ => None,
+    }
+}
+
+/// 把开头一段按识别出的编码有损解码（去掉 BOM），取前 [`SNIFF_TEXT_BYTES`] 字节、[`SNIFF_TEXT_LINES`] 行，供内容特征判定。
+fn head_text(head: &[u8], encoding: TextEncoding) -> String {
+    let mut decoder = super::encoding::Decoder::new(super::encoding::Detected {
+        encoding,
+        bom: true,
+    });
+    let mut text = String::new();
+    decoder.decode(
+        &head[..head.len().min(super::encoding::SNIFF_BYTES)],
+        true,
+        &mut text,
+    );
+    let mut end = text.len().min(SNIFF_TEXT_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    // 只留前几行
+    let mut lines = 0;
+    let mut cut = text.len();
+    for (idx, ch) in text.char_indices() {
+        if ch == '\n' {
+            lines += 1;
+            if lines >= SNIFF_TEXT_LINES {
+                cut = idx + 1;
+                break;
+            }
+        }
+    }
+    text.truncate(cut);
+    text
+}
+
+fn looks_like_log(head: &[u8], encoding: TextEncoding) -> bool {
+    super::plain::looks_like_log(&head_text(head, encoding))
+}
+
+/// 内容特征：是哪种结构化配置格式；不像为 `None`（按纯文本）。规则见模块文档。
+pub(crate) fn smells_like_config(head: &[u8], encoding: TextEncoding) -> Option<ConfigFormat> {
+    let text = head_text(head, encoding);
+    let first = text.trim_start();
+    if first.is_empty() {
+        return None;
+    }
+    match first.as_bytes()[0] {
+        b'{' => return Some(ConfigFormat::Json),
+        b'[' => {
+            // 第一行是 `[名字]` → ini 的节；否则是 json 数组（多行数组的 `[` 单独一行，或 `[1, 2]` 里有逗号）
+            let line = first.lines().next().unwrap_or("").trim_end();
+            let is_section = line.len() > 2
+                && line.ends_with(']')
+                && !line[1..line.len() - 1].contains([',', '{', '}', '"', '[', '\\']);
+            return Some(if is_section {
+                ConfigFormat::Ini
+            } else {
+                ConfigFormat::Json
+            });
+        }
+        b'<' => {
+            // 只在字符边界上取前 1 KiB 找 `<plist`（输入是多字节文本时 1024 可能落在字符中间）
+            let mut upto = text.len().min(1024);
+            while !text.is_char_boundary(upto) {
+                upto -= 1;
+            }
+            let plist = text[..upto].contains("<plist");
+            return Some(if plist {
+                ConfigFormat::PlistXml
+            } else {
+                ConfigFormat::Xml
+            });
+        }
+        _ => {}
+    }
+    // 行级特征：只看非空、非注释的行
+    let mut colon = 0;
+    let mut equals = 0;
+    let mut section = 0;
+    let mut lines = 0;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty()
+            || line.starts_with('#')
+            || line.starts_with("//")
+            || line.starts_with(';')
+            || line.starts_with("--")
+        {
+            continue;
+        }
+        lines += 1;
+        if line.starts_with('[') && line.ends_with(']') && line.len() > 2 {
+            section += 1;
+            continue;
+        }
+        let key_end = line.find(['=', ':']);
+        let Some(key_end) = key_end else {
+            continue;
+        };
+        let (key, sep, rest) = (
+            &line[..key_end],
+            line.as_bytes()[key_end],
+            &line[key_end + 1..],
+        );
+        let key_ok = !key.trim().is_empty()
+            && !key.contains(' ')
+            && !key.starts_with('"')
+            && !key.starts_with('\'');
+        match sep {
+            b'=' if key_ok => equals += 1,
+            b':' if key_ok && (rest.is_empty() || rest.starts_with(char::is_whitespace)) => {
+                colon += 1
+            }
+            _ => {}
+        }
+        if lines >= 60 {
+            break;
+        }
+    }
+    if lines == 0 {
+        return None;
+    }
+    if section > 0 || (equals * 2 >= lines && equals > colon) {
+        return Some(ConfigFormat::Ini);
+    }
+    if colon * 2 >= lines {
+        return Some(ConfigFormat::Yaml);
+    }
+    None
+}
+
+/// 魔数族的 `detected` 文本：`MagicFamily` 的序列化名（`seven_zip`、`pcapng` 等）。
+pub(crate) fn family_name(family: MagicFamily) -> &'static str {
+    match family {
+        MagicFamily::Zip => "zip",
+        MagicFamily::Ole => "ole",
+        MagicFamily::Pdf => "pdf",
+        MagicFamily::Rtf => "rtf",
+        MagicFamily::Gzip => "gzip",
+        MagicFamily::Bzip2 => "bzip2",
+        MagicFamily::Xz => "xz",
+        MagicFamily::SevenZip => "seven_zip",
+        MagicFamily::Rar => "rar",
+        MagicFamily::Tar => "tar",
+        MagicFamily::Png => "png",
+        MagicFamily::Jpeg => "jpeg",
+        MagicFamily::Gif => "gif",
+        MagicFamily::Bmp => "bmp",
+        MagicFamily::Tiff => "tiff",
+        MagicFamily::Webp => "webp",
+        MagicFamily::Sqlite => "sqlite",
+        MagicFamily::Pe => "pe",
+        MagicFamily::Elf => "elf",
+        MagicFamily::Pcap => "pcap",
+        MagicFamily::Pcapng => "pcapng",
+        MagicFamily::Text => detected::TEXT,
+        // 切片 5 追加（ADR-0036 D60、D66、D70）
+        MagicFamily::Docx => "docx",
+        MagicFamily::Pptx => "pptx",
+        MagicFamily::Odt => "odt",
+        MagicFamily::Odp => "odp",
+        MagicFamily::Doc => "doc",
+        MagicFamily::Ppt => "ppt",
+        MagicFamily::Vsd => "vsd",
+        MagicFamily::EncryptedOffice => "encrypted_office",
+        MagicFamily::Apk => "apk",
+        MagicFamily::Aab => "aab",
+        MagicFamily::Xapk => "xapk",
+        MagicFamily::Ipa => "ipa",
+        MagicFamily::Hap => "hap",
+        MagicFamily::Wxapkg => "wxapkg",
+        MagicFamily::Kdbx => "kdbx",
+        MagicFamily::Evtx => "evtx",
+        MagicFamily::Jks => "jks",
+        MagicFamily::Pgp => "pgp",
+        MagicFamily::Mdb => "mdb",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_of(
+        prefix: &[u8],
+        head: &[u8],
+        hint: Option<&str>,
+    ) -> (TextParser, String, Option<TextEncoding>, bool) {
+        match choose(prefix, head, hint) {
+            Decision::Parse {
+                parser,
+                detected,
+                encoding,
+                extension_mismatch,
+                ..
+            } => (parser, detected, encoding, extension_mismatch),
+            other => panic!("不该是 {other:?}"),
+        }
+    }
+
+    // REQ: PRS-002
+    #[test]
+    fn prs_002_dispatch_by_magic_extension_and_content() {
+        // 魔数：以后有专门解析器的族 → redirect
+        assert_eq!(
+            choose(b"%PDF-1.7\n", b"%PDF-1.7\n", Some("pdf")),
+            Decision::Redirect(MagicFamily::Pdf)
+        );
+        assert_eq!(
+            choose(b"PK\x03\x04", b"PK\x03\x04", Some("docx")),
+            Decision::Redirect(MagicFamily::Zip)
+        );
+        // 魔数：没有专门解析器的族 → 字符串兜底，detected 是族名；声明成文本（.txt）而实为二进制族 → 扩展名不符
+        let sqlite = choose(b"SQLite format 3\x00", b"SQLite format 3\x00", Some("txt"));
+        assert_eq!(
+            sqlite,
+            Decision::Parse {
+                parser: TextParser::Strings,
+                detected: "sqlite".into(),
+                encoding: None,
+                extension_mismatch: true,
+                format: None,
+                table: None,
+            }
+        );
+        // 二进制认不出 → unknown
+        let binary = [0xFF; 64];
+        assert!(matches!(
+            choose(&binary, &binary, None),
+            Decision::Parse {
+                parser: TextParser::Strings,
+                detected: _,
+                encoding: None,
+                extension_mismatch: false,
+                ..
+            }
+        ));
+        // 文本：按扩展名
+        let (parser, detected, encoding, _) = parse_of(b"hello\n", b"hello\n", Some("txt"));
+        assert_eq!((parser, detected.as_str()), (TextParser::Text, "text"));
+        assert_eq!(encoding, Some(TextEncoding::Utf8));
+        assert!(matches!(
+            choose(b"a,b\n1,2\n", b"a,b\n1,2\n", Some("csv")),
+            Decision::Parse {
+                parser: TextParser::Table,
+                table: Some(TableFormat::Csv),
+                ..
+            }
+        ));
+        assert!(matches!(
+            choose(b"{}", b"{}", Some("json")),
+            Decision::Parse {
+                parser: TextParser::Config,
+                format: Some(ConfigFormat::Json),
+                detected,
+                extension_mismatch: false,
+                ..
+            } if detected == "json"
+        ));
+        assert_eq!(detected::UNKNOWN, "unknown");
+        assert_eq!(family_name(MagicFamily::SevenZip), "seven_zip");
+    }
+
+    // REQ: PRS-002
+    #[test]
+    fn prs_002_extension_mismatch_between_text_and_binary_families() {
+        // `.pdf` 实为文本：不符；`.txt` 实为文本：不算；没有扩展名：不算
+        let (_, _, _, mismatch) = parse_of(b"just text\n", b"just text\n", Some("pdf"));
+        assert!(mismatch);
+        let (_, _, _, mismatch) = parse_of(b"just text\n", b"just text\n", Some("txt"));
+        assert!(!mismatch);
+        let (_, _, _, mismatch) = parse_of(b"just text\n", b"just text\n", None);
+        assert!(!mismatch);
+        // `.exe` 实为文本：不符；`.conf` 里是 JSON：按 JSON 解析，不标记
+        let (parser, _, _, mismatch) = parse_of(b"just text\n", b"just text\n", Some("exe"));
+        assert!(mismatch && parser == TextParser::Text);
+        let (parser, detected, _, mismatch) =
+            parse_of(b"{\"a\": 1}\n", b"{\"a\": 1}\n", Some("conf"));
+        assert_eq!(
+            (parser, detected.as_str(), mismatch),
+            (TextParser::Config, "json", false)
+        );
+        // 文本类之间不算不符：`.conf` 实为 yaml / csv 实为文本等
+        let (_, _, _, mismatch) = parse_of(b"a: 1\n", b"a: 1\n", Some("conf"));
+        assert!(!mismatch);
+    }
+
+    // REQ: PRS-002
+    #[test]
+    fn prs_002_content_features_pick_config_format_for_conf_and_missing_extensions() {
+        let cases: &[(&[u8], ConfigFormat)] = &[
+            (b"{\n  \"name\": \"x\"\n}\n", ConfigFormat::Json),
+            (b"[1, 2, 3]\n", ConfigFormat::Json),
+            (b"[main]\nkey = value\n", ConfigFormat::Ini),
+            (
+                b"<?xml version=\"1.0\"?>\n<a b=\"c\"/>\n",
+                ConfigFormat::Xml,
+            ),
+            (
+                b"<?xml version=\"1.0\"?>\n<plist version=\"1.0\">\n<dict/>\n</plist>\n",
+                ConfigFormat::PlistXml,
+            ),
+            (b"name: x\nitems:\n  - a\n  - b\n", ConfigFormat::Yaml),
+            (b"server:\n  port: 8080\n  host: a\n", ConfigFormat::Yaml),
+        ];
+        for (head, format) in cases {
+            for hint in [None, Some("conf"), Some("cfg"), Some("cnf")] {
+                let (parser, detected, _, mismatch) = parse_of(head, head, hint);
+                assert_eq!(
+                    (parser, detected.as_str()),
+                    (TextParser::Config, format.as_str()),
+                    "{hint:?} {}",
+                    String::from_utf8_lossy(head)
+                );
+                assert!(!mismatch);
+            }
+        }
+        // 不像配置的：文本；文本类扩展名不做内容判定
+        for head in [
+            &b"hello world\nsecond line\n"[..],
+            b"",
+            b"a < b and c > d\n",
+        ] {
+            let (parser, detected, _, _) = parse_of(head, head, None);
+            assert_eq!(
+                (parser, detected.as_str()),
+                (TextParser::Text, "text"),
+                "{}",
+                String::from_utf8_lossy(head)
+            );
+        }
+        let (parser, detected, _, _) = parse_of(b"{\"a\": 1}\n", b"{\"a\": 1}\n", Some("txt"));
+        assert_eq!(
+            (parser, detected.as_str()),
+            (TextParser::Text, "text"),
+            "`.txt` 不做内容判定"
+        );
+        // 非 UTF-8 的开头也能看：GBK 的 ini
+        let gbk_ini = b"[db]\r\npass = \xC3\xDC\xC2\xEB\r\n";
+        let (parser, detected, encoding, _) = parse_of(gbk_ini, gbk_ini, Some("conf"));
+        assert_eq!((parser, detected.as_str()), (TextParser::Config, "ini"));
+        assert_eq!(encoding, Some(TextEncoding::Gb18030));
+    }
+
+    // REQ: PRS-002
+    #[test]
+    fn prs_002_content_probe_never_splits_a_multibyte_character() {
+        // 回归：内容嗅探取前 1 KiB 找 `<plist` 时曾按固定字节数切，第 1024 字节落在“中”的中间就 panic。
+        // `<a>` 3 字节 + 340 个“中”（1020 字节）：字符边界在 3 + 3k，1024 不是边界
+        let mut html = String::from("<a>");
+        html.push_str(&"中".repeat(400));
+        assert!(!html.is_char_boundary(1024), "前提：1024 落在字符中间");
+        let (parser, detected, _, _) = parse_of(html.as_bytes(), html.as_bytes(), None);
+        assert_eq!((parser, detected.as_str()), (TextParser::Config, "xml"));
+        // plist 同样：`<plist >` 8 字节 + 400 个“中”，1024 落在字符中间
+        let mut plist = String::from("<plist >");
+        plist.push_str(&"中".repeat(400));
+        assert!(!plist.is_char_boundary(1024), "前提：1024 落在字符中间");
+        let (parser, detected, _, _) = parse_of(plist.as_bytes(), plist.as_bytes(), Some("conf"));
+        assert_eq!((parser, detected.as_str()), (TextParser::Config, "plist"));
+    }
+
+    // REQ: PRS-002
+    #[test]
+    fn prs_002_log_lines_without_extension_are_detected_as_log() {
+        let log = b"2026-12-02 10:00:00 INFO started\n2026-12-02 10:00:01 WARN x\n2026-12-02 10:00:02 ERROR y\n";
+        let (parser, detected, _, _) = parse_of(log, log, None);
+        assert_eq!((parser, detected.as_str()), (TextParser::Text, "log"));
+        let (parser, detected, _, _) =
+            parse_of(b"first\nsecond\n", b"first\nsecond\n", Some("log"));
+        assert_eq!(
+            (parser, detected.as_str()),
+            (TextParser::Text, "log"),
+            "`log` 扩展名不看内容"
+        );
+        let (parser, detected, _, _) =
+            parse_of(b"first\nsecond\n", b"first\nsecond\n", Some("txt"));
+        assert_eq!((parser, detected.as_str()), (TextParser::Text, "text"));
+        let (parser, detected, _, _) = parse_of(b"fn main() {}\n", b"fn main() {}\n", Some("rs"));
+        assert_eq!((parser, detected.as_str()), (TextParser::Text, "rust"));
+        let md = "# 标题\n".as_bytes();
+        let (parser, detected, _, _) = parse_of(md, md, Some("md"));
+        assert_eq!((parser, detected.as_str()), (TextParser::Text, "md"));
+    }
+
+    // REQ: PRS-003
+    #[test]
+    fn prs_003_appendix_b_remote_sessions_reach_config_parsers_with_key_paths() {
+        use clairmap_contracts::ir::BlockKind;
+        use clairmap_contracts::worker::DoneStatus;
+
+        use crate::kinds::text::tests::{run_fake, task_for};
+
+        // Xshell（ini）、MobaXterm（ini）、Navicat（xml）各一份，断定键路径确实产出
+        let cases: Vec<(&str, &str, &str)> = vec![
+            (
+                "xsh",
+                "[CONNECTION]\nHost=10.0.0.1\nPort=22\n[CONNECTION:AUTHENTICATION]\nUserName=root\n",
+                "CONNECTION.Host",
+            ),
+            ("mxtsessions", "[Sessions]\n0=root@10.0.0.2\n", "Sessions.0"),
+            (
+                "ncx",
+                "<Connections><Connection name=\"a\"><Host>10.0.0.3</Host><Port>3306</Port></Connection></Connections>",
+                "Connections[0].Connection[0].Host[0]",
+            ),
+        ];
+        for (hint, input, key) in cases {
+            let task = task_for(input.as_bytes(), Some(hint));
+            let (head, done, blocks) = run_fake(input.as_bytes(), &task, 0);
+            let head = head.expect("ir-head");
+            assert_eq!(head.parser.id, "clairmap.config", "{hint}");
+            assert_eq!(done.status, DoneStatus::Ok, "{hint}");
+            let found = blocks
+                .iter()
+                .any(|block| matches!(&block.kind, BlockKind::KeyValue { key: k } if k == key));
+            assert!(found, "{hint}: 没有键 {key}，块 {:?}", blocks.len());
+        }
+        // SecureCRT（.ini）与 MobaXterm.ini、FinalShell（.json）走已有扩展名
+        for (hint, input, key) in [
+            ("ini", "[SSH2]\nHostname=10.0.0.4\n", "SSH2.Hostname"),
+            ("json", "{\"host\":\"10.0.0.5\",\"port\":22}", "host"),
+        ] {
+            let task = task_for(input.as_bytes(), Some(hint));
+            let (_, done, blocks) = run_fake(input.as_bytes(), &task, 0);
+            assert_eq!(done.status, DoneStatus::Ok, "{hint}");
+            assert!(
+                blocks.iter().any(|block| matches!(
+                    &block.kind,
+                    BlockKind::KeyValue { key: k } if k == key
+                )),
+                "{hint}"
+            );
+        }
+    }
+
+    // REQ: PRS-003
+    #[test]
+    fn prs_003_appendix_b_har_and_terraform_state_are_json_and_hcl_is_text() {
+        // har、tfstate：clairmap.config 的 JSON 路径
+        for (hint, input) in [
+            ("har", "{\"log\":{\"version\":\"1.2\",\"entries\":[]}}"),
+            ("tfstate", "{\"version\":4,\"resources\":[]}"),
+        ] {
+            let (parser, detected, encoding, _) =
+                parse_of(input.as_bytes(), input.as_bytes(), Some(hint));
+            assert_eq!(
+                (parser, detected.as_str()),
+                (TextParser::Config, "json"),
+                "{hint}"
+            );
+            assert_eq!(encoding, Some(TextEncoding::Utf8), "{hint}");
+        }
+        // Postman 与 OpenAPI 走已有扩展名
+        let postman = "{\"info\":{\"name\":\"x\"},\"item\":[]}";
+        let (parser, detected, _, _) =
+            parse_of(postman.as_bytes(), postman.as_bytes(), Some("json"));
+        assert_eq!((parser, detected.as_str()), (TextParser::Config, "json"));
+        let openapi = "openapi: 3.0.0\npaths: {}\n";
+        let (parser, detected, _, _) =
+            parse_of(openapi.as_bytes(), openapi.as_bytes(), Some("yaml"));
+        assert_eq!((parser, detected.as_str()), (TextParser::Config, "yaml"));
+        // Terraform 的 .tf / .tfvars 是 HCL 文本：走 clairmap.text，不按配置解析
+        for hint in ["tf", "tfvars"] {
+            let (parser, _, encoding, _) =
+                parse_of(b"variable \"x\" {}\n", b"variable \"x\" {}\n", Some(hint));
+            assert_eq!(parser, TextParser::Text, "{hint}");
+            assert_eq!(encoding, Some(TextEncoding::Utf8), "{hint}");
+        }
+    }
+
+    // REQ: PRS-003
+    #[test]
+    fn prs_003_ipynb_dispatches_to_config_json_path_and_emits_cell_blocks() {
+        use clairmap_contracts::ir::BlockKind;
+        use clairmap_contracts::worker::DoneStatus;
+
+        use crate::kinds::text::tests::{run_fake, task_for};
+
+        let notebook = r#"{"nbformat":4,"metadata":{"language_info":{"name":"python"}},"cells":[{"cell_type":"markdown","source":"说明"},{"cell_type":"code","source":"print(1)","outputs":[{"output_type":"stream","text":"1\n"}]}]}"#;
+        let task = task_for(notebook.as_bytes(), Some("ipynb"));
+        let (head, done, blocks) = run_fake(notebook.as_bytes(), &task, 0);
+        let head = head.expect("ir-head");
+        assert_eq!(head.parser.id, "clairmap.config");
+        assert_eq!(head.format.detected, "ipynb");
+        assert_eq!(done.status, DoneStatus::Ok);
+        assert_eq!(blocks.len(), 3);
+        assert!(matches!(blocks[0].kind, BlockKind::Paragraph));
+        match &blocks[1].kind {
+            BlockKind::Code { language } => assert_eq!(language.as_deref(), Some("python")),
+            _ => panic!("应是代码块"),
+        }
+        assert_eq!(blocks[2].text, "1\n");
+    }
+}

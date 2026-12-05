@@ -1,0 +1,47 @@
+.. 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+
+==================
+出口路由器日常巡检
+==================
+
+本手册适用于出口路由器 LUT-BR-01（管理地址 10.111.1.2，教育网 203.0.113.2，运营商 198.51.100.18），网络组每周一巡检。
+
+登录
+----
+
+只允许从运维堡垒机 SSH 登录，Telnet 已在 2025 年关闭：
+
+.. code-block:: text
+
+   ssh netadmin@10.111.1.2
+   # 口令：Lut@123456
+   enable
+   # enable secret：LutBr#En2023
+
+巡检命令
+--------
+
+1. show ip interface brief
+2. show ip bgp summary
+3. show ip nat translations total
+4. show logging | include LINK|BGP
+5. show snmp community
+
+判断标准
+--------
+
+.. list-table::
+   :header-rows: 1
+
+   * - 项目
+     - 正常
+     - 异常处理
+   * - 教育网 BGP
+     - 邻居 203.0.113.1 Established
+     - 联系教育网地区网络中心
+   * - 运营商链路
+     - 198.51.100.17 可达
+     - 拨打运营商客户经理
+   * - NAT 会话
+     - 低于 120 万
+     - 检查宿舍网是否有异常扫描

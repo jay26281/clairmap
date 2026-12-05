@@ -1,0 +1,119 @@
+{
+	"info": {
+		"_postman_id": "1da6e14b-b22a-4816-92dc-e6550e095478",
+		"name": "恒岳展业 App 后端接口",
+		"description": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n\n展业 App 后端联调用，环境：生产",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"item": [
+		{
+			"name": "管理员登录",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json",
+						"type": "text"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\"username\":\"{{admin_user}}\",\"password\":\"{{admin_pass}}\"}"
+				},
+				"url": {
+					"raw": "{{base}}/api/admin/login",
+					"host": [
+						"{{base}}"
+					],
+					"path": [
+						"api",
+						"admin",
+						"login"
+					]
+				}
+			},
+			"response": []
+		},
+		{
+			"name": "电子投保",
+			"item": [
+				{
+					"name": "投保单试算",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\"product\":\"HY-CI03\",\"age\":35,\"sumAssured\":300000,\"payYears\":20}"
+						},
+						"url": {
+							"raw": "{{base}}/api/v2/proposal/quote",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"api",
+								"v2",
+								"proposal",
+								"quote"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "提交核保",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\"proposalNo\":\"TB2609000123\"}"
+						},
+						"url": {
+							"raw": "{{base}}/api/v2/proposal/submit",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"api",
+								"v2",
+								"proposal",
+								"submit"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		}
+	],
+	"auth": {
+		"type": "bearer",
+		"bearer": [
+			{
+				"key": "token",
+				"value": "hy-zhanye-jwt-3c8e1f7a9b2d4650cc41",
+				"type": "string"
+			}
+		]
+	},
+	"variable": [
+		{
+			"key": "base",
+			"value": "https://zhanye.hengyue-life.example",
+			"type": "string"
+		},
+		{
+			"key": "admin_user",
+			"value": "zy_admin",
+			"type": "string"
+		},
+		{
+			"key": "admin_pass",
+			"value": "Zhanye@2025",
+			"type": "string"
+		}
+	]
+}

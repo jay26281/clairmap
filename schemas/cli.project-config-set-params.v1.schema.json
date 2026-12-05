@@ -1,0 +1,30 @@
+{
+  "$id": "urn:clairmap:schema:cli.project-config-set-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`project config-set` 的参数（ARC-013 的项目层）。",
+  "properties": {
+    "key": {
+      "description": "键：只允许 `display.mask_secrets` 与 `import` 下的 `exclude`、`allow_extensions`、`deny_extensions`、`on_duplicate`、\n`skip_hidden`、`max_file_size_mb`。",
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "value": {
+      "description": "值，写法与 `config set` 相同。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "value"
+  ],
+  "title": "ProjectConfigSetParams",
+  "type": "object"
+}

@@ -1,0 +1,190 @@
+//! CLI `--json` 输出（PLT-009，见 docs/specs/command-api.md 第 2、3 节）。
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// 输出信封格式版本。
+pub const ENVELOPE_VERSION: u32 = 1;
+
+/// `--json` 时 stdout 输出的信封。
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Envelope {
+    /// 是否成功；批量操作部分失败时为 false，错误码为 `PARTIAL`。
+    pub ok: bool,
+    /// 结果数据，结构由各命令的输出类型决定。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+    /// 错误信息。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorInfo>,
+    /// 警告。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+impl Envelope {
+    /// 成功的信封。
+    pub fn success(data: Value) -> Self {
+        Self {
+            ok: true,
+            data: Some(data),
+            error: None,
+            warnings: Vec::new(),
+        }
+    }
+
+    /// 失败的信封。
+    pub fn failure(error: ErrorInfo) -> Self {
+        Self {
+            ok: false,
+            data: None,
+            error: Some(error),
+            warnings: Vec::new(),
+        }
+    }
+
+    /// 带结果数据的失败信封：批量操作部分失败（`PARTIAL`）与 `doctor` 发现错误级问题（`CHECK_FAILED`）时，
+    /// `ok` 为 false，`data` 仍给出完整结果。
+    pub fn failure_with_data(error: ErrorInfo, data: Value) -> Self {
+        Self {
+            ok: false,
+            data: Some(data),
+            error: Some(error),
+            warnings: Vec::new(),
+        }
+    }
+}
+
+/// 错误信息。`message` 与 `hint` 不得包含明文内容或凭据。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ErrorInfo {
+    /// 错误码。
+    pub code: ErrorCode,
+    /// 面向用户的说明。
+    pub message: String,
+    /// 修复建议。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+/// 错误码。与退出码一一对应，一经发布不再改变含义。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorCode {
+    /// 内部错误。
+    Internal,
+    /// 参数或用法错误。
+    Usage,
+    /// 对象不存在。
+    NotFound,
+    /// 冲突，如重名项目。
+    Conflict,
+    /// 被策略拒绝。
+    Denied,
+    /// 完整性错误：解密失败、哈希链断裂、密钥文件损坏。
+    Integrity,
+    /// 沙箱等级低于配置的最低等级。
+    SandboxUnavailable,
+    /// 批量操作部分失败。
+    Partial,
+    /// 自检发现错误级问题（`doctor`）。
+    CheckFailed,
+}
+
+impl ErrorCode {
+    /// 对应的进程退出码。
+    pub const fn exit_code(self) -> u8 {
+        match self {
+            Self::Internal => 1,
+            Self::Usage => 2,
+            Self::NotFound => 3,
+            Self::Conflict => 4,
+            Self::Denied => 5,
+            Self::Integrity => 6,
+            Self::SandboxUnavailable => 7,
+            Self::Partial => 10,
+            Self::CheckFailed => 11,
+        }
+    }
+}
+
+/// `version` 命令的输出。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VersionInfo {
+    /// 产品名。
+    pub product: String,
+    /// 产品版本。
+    pub version: String,
+    /// 各契约的主版本。
+    pub contracts: Vec<ContractVersion>,
+}
+
+/// 一个契约的名称与主版本。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContractVersion {
+    /// 契约名称。
+    pub name: String,
+    /// 主版本。
+    pub version: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arc_006_envelope_has_documented_shape() {
+        let ok =
+            serde_json::to_value(Envelope::success(serde_json::json!({ "n": 1 }))).expect("序列化");
+        assert_eq!(ok, serde_json::json!({ "ok": true, "data": { "n": 1 } }));
+
+        let failure = Envelope::failure(ErrorInfo {
+            code: ErrorCode::NotFound,
+            message: "项目不存在".into(),
+            hint: None,
+        });
+        let failure = serde_json::to_value(failure).expect("序列化");
+        assert_eq!(failure["ok"], serde_json::json!(false));
+        assert_eq!(failure["error"]["code"], "NOT_FOUND");
+        assert_eq!(ErrorCode::NotFound.exit_code(), 3);
+    }
+
+    #[test]
+    fn plt_009_exit_codes_are_stable_and_unique() {
+        // 退出码一经发布不再改变含义，新增只能追加（command-api.md 第 3 节）。
+        let table = [
+            (ErrorCode::Internal, "INTERNAL", 1),
+            (ErrorCode::Usage, "USAGE", 2),
+            (ErrorCode::NotFound, "NOT_FOUND", 3),
+            (ErrorCode::Conflict, "CONFLICT", 4),
+            (ErrorCode::Denied, "DENIED", 5),
+            (ErrorCode::Integrity, "INTEGRITY", 6),
+            (ErrorCode::SandboxUnavailable, "SANDBOX_UNAVAILABLE", 7),
+            (ErrorCode::Partial, "PARTIAL", 10),
+            (ErrorCode::CheckFailed, "CHECK_FAILED", 11),
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for (code, name, exit) in table {
+            assert_eq!(code.exit_code(), exit, "{name} 的退出码");
+            assert_eq!(serde_json::to_value(code).expect("序列化"), name);
+            assert!(seen.insert(exit), "退出码重复：{exit}");
+        }
+    }
+
+    #[test]
+    fn plt_009_failure_with_data_keeps_both() {
+        let envelope = Envelope::failure_with_data(
+            ErrorInfo {
+                code: ErrorCode::CheckFailed,
+                message: "自检发现 1 个错误".into(),
+                hint: None,
+            },
+            serde_json::json!({ "findings": [] }),
+        );
+        let value = serde_json::to_value(envelope).expect("序列化");
+        assert_eq!(value["ok"], serde_json::json!(false));
+        assert_eq!(value["error"]["code"], "CHECK_FAILED");
+        assert!(value["data"]["findings"].is_array());
+    }
+}

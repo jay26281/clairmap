@@ -1,0 +1,23 @@
+{
+  "$id": "urn:clairmap:schema:cli.help-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`help` 命令的参数。`help` 只存在于 CLI（帮助是 CLI 的呈现层），参数类型仍登记，保证每个命令都有 Schema。",
+  "properties": {
+    "all": {
+      "default": false,
+      "description": "显示完整帮助（全部命令与通用选项）。",
+      "type": "boolean"
+    },
+    "topic": {
+      "default": [],
+      "description": "要查看帮助的命令，如 `[\"key\", \"path\"]`；为空时显示概览。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "title": "HelpParams",
+  "type": "object"
+}

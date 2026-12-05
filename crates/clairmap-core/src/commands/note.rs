@@ -1,0 +1,299 @@
+//! 随手记命令：`note add`（NTE-001、NTE-002、PLT-018；规则全文见 docs/specs/command-api.md，决策见 ADR-0032）。
+//!
+//! 命令层只负责取得正文：`--text <正文>`、`--from-clipboard`（`clairmap_platform::clipboard`），标准输入与终端里逐行输入由适配层
+//! 读取并转码后填进 `text`（`clairmap_core::text::read_limited` 与 `decode_input`，CLI 的 `--text -`）。校验、判重、加密存储与审计
+//! 在 `modules::note`。
+//!
+//! # 输入
+//!
+//! `text`（不是 `-`）与 `from_clipboard` 互斥，且必须给一个；两者都没给时核心以 `USAGE` 失败并提示三种输入方式
+//! （CLI 在终端里会先转入逐行输入，没有终端才走到这里）。`text` 的值 `-` 表示标准输入，只有 CLI 能读它，核心收到字面的 `-`
+//! 以 `USAGE` 拒绝，免得一个无意义的“-”被悄悄存成笔记。命令行上直接写 `--text <正文>` 会进入 shell 历史与进程列表，
+//! 帮助里写明，示例改用标准输入。
+//!
+//! # 错误码
+//!
+//! 正文为空或没有任何可见字符（只有空白与零宽、双向控制等格式字符）、超过 16 MiB、来源说明不合规、多个输入源、没有输入、
+//! 剪贴板为空或不是文本、剪贴板外部工具失败（非超时）：`USAGE`（Linux 上 `xclip`、`wl-paste` 对空剪贴板的退出码各不相同，
+//! 提示改用标准输入）；剪贴板读取超时：`INTERNAL`；项目库被别的进程长时间占用：`CONFLICT`（稍后重试）；
+//! 归档项目：`DENIED`（全局链记 `denied`）；其余同导入（完整性问题 `INTEGRITY`，磁盘写满等 `INTERNAL`）。
+//! 记下之后接着消费本项目的解析队列（ADR-0035 D55 第 1 点，`--no-parse` 跳过）：结果数据的 `parse`、被沙箱拒绝或冲突时
+//! 只提示不改错误码，规则同 `import`（sandbox.md 第 14.3 节；实现在 `super::parse`）。
+
+use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::cli::ErrorCode;
+use clairmap_contracts::note::{NoteAddParams, NoteAddResult};
+use clairmap_platform::clipboard::{self, ClipboardError};
+use serde_json::{Value, json};
+
+use super::ingest::{import_config, ingest_error, write_session};
+use super::project::command_error as project_command_error;
+use super::{
+    ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, ProgressEvent, Reply,
+    Scope, id_text,
+};
+use crate::Engine;
+use crate::infra::db::DbError;
+use crate::modules::note::{self, NoteError, NoteOptions};
+use crate::modules::parse::{self, Trigger};
+use crate::modules::project::ProjectError;
+use crate::text::Zeroizing;
+
+/// 命令组。
+pub(super) const GROUPS: &[Group] = &[Group {
+    name: "note",
+    summary: "随手记：把一段文字（口述、聊天记录、现场发现）记进项目",
+}];
+
+const ADD_ARGS: &[ArgSpec] = &[
+    ArgSpec::option(
+        "text",
+        "正文",
+        "笔记正文。写 - 表示从标准输入读取（推荐）；直接把正文写在命令行上会进入 shell 历史与进程列表，不要用于口令等敏感内容。\
+         不带 --text 与 --from-clipboard 时，在终端里逐行输入（Ctrl-D 结束，Windows 按 Ctrl-Z 再回车）",
+    ),
+    ArgSpec::flag("from_clipboard", "读取系统剪贴板里的文本作为正文"),
+    ArgSpec::option(
+        "source",
+        "来源",
+        "来源说明，如“客户 IT 口述”“微信群记录”；不填则不记。去首尾空白，最长 200 个字符，不含控制字符与不可见的格式字符",
+    ),
+    ArgSpec::option(
+        "on_duplicate",
+        "策略",
+        "同样内容已存在时：append 仍新建笔记并追加出处（缺省，可由配置 import.on_duplicate 改），remind 不新建笔记、只提醒",
+    )
+    .choices(&["append", "remind"]),
+    PROJECT_ARG,
+    ArgSpec::flag(
+        "no_parse",
+        "记下之后不接着解析（缺省接着消费本项目的解析队列，结果里带 parse）",
+    ),
+];
+
+/// 随手记命令的定义。
+pub(super) fn specs() -> Vec<CommandSpec> {
+    vec![
+        CommandSpec::engine(
+            "note.add",
+            "记一条随手记：把一段文字存进项目（与导入的文件共用判重，同样的内容会提醒重复）",
+            |engine, params: NoteAddParams| add(engine, params).map(Reply::ok),
+        )
+        .args(ADD_ARGS)
+        .examples(&[
+            Example {
+                note: "从标准输入读取正文（推荐，正文不留在命令行上）；PowerShell 先设 $OutputEncoding = [System.Text.UTF8Encoding]::new()，再 '内容' | clairmap note add --text -",
+                command: r#"clairmap note add --text - --source "现场访谈""#,
+            },
+            Example {
+                note: "读取剪贴板里的文本",
+                command: r#"clairmap note add --from-clipboard --source "微信群记录""#,
+            },
+            Example {
+                note: "在终端里直接运行：逐行输入，Ctrl-D（Windows 按 Ctrl-Z 再回车）结束",
+                command: r#"clairmap note add --source "现场访谈""#,
+            },
+            Example {
+                note: "同样的内容已经记过时只提醒，不再新建笔记",
+                command: "clairmap note add --text - --on-duplicate remind",
+            },
+        ])
+        .effect(Effect::Write)
+        .scope(Scope::Project)
+        .audit(&[AuditAction::NoteAdd])
+        .needs_state()
+        .sample(sample_add)
+        .next_steps(add_next_steps)
+        .overview(4),
+    ]
+}
+
+fn sample_add(_engine: &Engine, _scratch: &std::path::Path) -> Value {
+    json!({ "text": "示例笔记：待确认的联系人与时间", "source": "示例来源" })
+}
+
+/// 内容已经入库过时：查看它的全部出处（PLT-018）；接着解析的结果里有失败或沙箱不可用时另给建议。只插值文档 ID。
+fn add_next_steps(data: &Value) -> Vec<String> {
+    let duplicate = data.get("duplicate").is_some_and(|value| !value.is_null());
+    let mut steps = Vec::new();
+    if let (true, Some(document)) = (duplicate, id_text(data, "/document_id")) {
+        steps.push(format!(
+            "clairmap doc provenance {document}  # 这段内容之前已经入库过：查看它的全部出处"
+        ));
+    }
+    steps.extend(super::parse::parse_steps_in(data));
+    steps
+}
+
+const STDIN_HINT: &str = "要从标准输入读取，写 --text -（如 PowerShell：先设 $OutputEncoding = [System.Text.UTF8Encoding]::new()，再 '内容' | clairmap note add --text -）；\
+                          也可用 --from-clipboard，或在终端里直接运行 clairmap note add 逐行输入；\
+                          标准输入或标准错误被重定向（管道、文件、脚本）时不会进入交互输入，请用 --text -";
+
+/// 剪贴板读取失败的映射：没有桌面会话、为空、不是文本、过大，以及外部工具失败（`Failed`：启动失败、被信号终止、
+/// 非零退出且有输出）都是 `USAGE`，提示改用标准输入；被占用是 `CONFLICT`（稍后重试）；只有超时是 `INTERNAL`。
+///
+/// 外部工具失败也算用法问题：Linux 上 `xclip -o`、`wl-paste` 在空剪贴板或没有文本类型时的退出码与输出各版本不尽相同
+/// （平台层只把“超时内以非零退出码结束、没有任何输出”归为 `NoText`），用户能做的都是换一种输入方式，不是等程序修复。
+fn clipboard_failure(error: ClipboardError) -> CommandError {
+    let code = match error {
+        ClipboardError::Busy => ErrorCode::Conflict,
+        ClipboardError::Timeout => ErrorCode::Internal,
+        ClipboardError::Unavailable
+        | ClipboardError::NoText
+        | ClipboardError::TooLarge
+        | ClipboardError::InvalidEncoding
+        | ClipboardError::Failed => ErrorCode::Usage,
+    };
+    CommandError::new(code, format!("无法读取剪贴板：{error}")).with_hint(STDIN_HINT)
+}
+
+/// 随手记的错误转为命令错误：输入不合规是 `USAGE`，其余按导入的映射。信息里没有正文与来源。
+fn note_error(error: NoteError) -> CommandError {
+    if error.is_usage() {
+        let hint = match &error {
+            NoteError::TooLarge => "较大的文本请先存成文件，再用 clairmap import 导入",
+            NoteError::InvalidSource { .. } => {
+                "来源说明最长 200 个字符，不能含控制字符与不可见的格式字符"
+            }
+            _ => "笔记正文不能为空，也不能只有空白或零宽、双向控制等看不见的字符",
+        };
+        return CommandError::usage(error.to_string()).with_hint(hint);
+    }
+    match error {
+        NoteError::Ingest(error) => ingest_error(error),
+        // 另一个进程长时间占着项目库（重试到期限仍等不到写锁）：暂时的，稍后重试；这次笔记没有写入。
+        NoteError::Db(DbError::Busy { .. }) => {
+            CommandError::new(ErrorCode::Conflict, error.to_string())
+                .with_hint("另一个进程长时间占用项目库，这条笔记没有保存；稍后重跑同一条命令")
+        }
+        NoteError::Db(db) => project_command_error(ProjectError::Db(db)),
+        NoteError::Integrity { .. } => CommandError::new(ErrorCode::Integrity, error.to_string())
+            .with_hint("运行 clairmap doctor 查看详情与修复建议"),
+        NoteError::Sql(_) | NoteError::Audit(_) | NoteError::Id(_) => {
+            CommandError::new(ErrorCode::Internal, error.to_string())
+                .with_hint("运行 clairmap doctor 查看详情与修复建议")
+        }
+        // 前面的 `is_usage` 已经处理。
+        NoteError::Empty | NoteError::TooLarge | NoteError::InvalidSource { .. } => {
+            CommandError::new(ErrorCode::Usage, error.to_string())
+        }
+    }
+}
+
+fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandError> {
+    let NoteAddParams {
+        text,
+        from_clipboard,
+        source,
+        on_duplicate,
+        project,
+        no_parse,
+    } = params;
+    // 先检查输入，再取状态：用法错误不触发初始化，也不读剪贴板。
+    match (&text, from_clipboard) {
+        (Some(_), true) => {
+            return Err(CommandError::usage(
+                "--text 与 --from-clipboard 只能给一个：笔记正文有且只有一个来源",
+            ));
+        }
+        (Some(text), false) if text == "-" => {
+            return Err(CommandError::usage(
+                "text 的值 - 表示从标准输入读取，只有命令行能读标准输入；其他入口请直接给出正文",
+            ));
+        }
+        (None, false) => {
+            return Err(CommandError::usage("没有给出笔记内容").with_hint(STDIN_HINT));
+        }
+        _ => {}
+    }
+    let (runtime, session) = write_session(engine, project.as_deref(), AuditAction::NoteAdd)?;
+    let config = import_config(engine, &runtime, &session.id)?;
+    // 归档项目已在上一步被拒绝：被拒绝时不读剪贴板。
+    let body: Zeroizing<String> = match text {
+        Some(text) => Zeroizing::new(text),
+        None => clipboard::read_text().map_err(clipboard_failure)?,
+    };
+    let options = NoteOptions {
+        on_duplicate: on_duplicate.unwrap_or(config.on_duplicate),
+        source: source.as_deref(),
+    };
+    let mut result = note::add_note(&session, &body, &options)
+        .map(NoteAddResult::from)
+        .map_err(note_error)?;
+    // 记下之后接着消费本项目的解析队列（ADR-0035 D55 第 1 点；sandbox.md 第 14.3 节）：没有新入队的任务时也消费队列里
+    // 已有的；遇到冲突或被沙箱拒绝只给一条提示，笔记照常保存，任务留在 `queued`（`--no-parse` 跳过）。
+    let progress = |progress: parse::ParseProgress| {
+        engine.emit_progress(ProgressEvent::parsing(
+            progress.completed,
+            Some(progress.total),
+            progress.remaining_secs,
+        ))
+    };
+    result.parse = super::parse::auto_parse(
+        engine,
+        &session,
+        Trigger::Note,
+        no_parse,
+        false,
+        Some(&progress),
+    )?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    // REQ: NTE-001
+    #[test]
+    fn nte_001_clipboard_tool_failures_are_usage_errors_that_point_to_stdin_and_only_timeouts_are_internal()
+     {
+        for (error, code) in [
+            (ClipboardError::Unavailable, ErrorCode::Usage),
+            (ClipboardError::NoText, ErrorCode::Usage),
+            (ClipboardError::TooLarge, ErrorCode::Usage),
+            (ClipboardError::InvalidEncoding, ErrorCode::Usage),
+            // xclip、wl-paste 在空剪贴板上的退出码各版本不同：外部工具失败也让用户换一种输入方式，不是内部错误。
+            (ClipboardError::Failed, ErrorCode::Usage),
+            (ClipboardError::Busy, ErrorCode::Conflict),
+            (ClipboardError::Timeout, ErrorCode::Internal),
+        ] {
+            let mapped = clipboard_failure(error);
+            assert_eq!(mapped.code, code, "{error:?}");
+            assert!(
+                mapped
+                    .hint
+                    .as_deref()
+                    .is_some_and(|hint| hint.contains("--text -")),
+                "{error:?}：提示改用标准输入：{mapped:?}"
+            );
+        }
+        // 退出码：USAGE 是 2，INTERNAL 是 1。
+        assert_eq!(
+            clipboard_failure(ClipboardError::Failed).code.exit_code(),
+            2
+        );
+        assert_eq!(
+            clipboard_failure(ClipboardError::Timeout).code.exit_code(),
+            1
+        );
+    }
+
+    // REQ: NTE-001
+    #[test]
+    fn nte_001_a_busy_project_database_is_a_retryable_conflict_and_says_the_note_was_not_saved() {
+        let busy = NoteError::Db(DbError::Busy {
+            path: PathBuf::from("project.db"),
+        });
+        let mapped = note_error(busy);
+        assert_eq!(mapped.code, ErrorCode::Conflict);
+        let hint = mapped.hint.expect("有建议");
+        assert!(
+            hint.contains("没有保存") && hint.contains("重跑同一条命令"),
+            "{hint}"
+        );
+        assert!(!hint.contains("doctor"), "占用不是损坏：{hint}");
+    }
+}

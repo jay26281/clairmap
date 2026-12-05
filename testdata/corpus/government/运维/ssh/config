@@ -1,0 +1,28 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 熊磊运维笔记本 ~/.ssh/config（2026-09 整理）
+# 所有业务主机必须经堡垒机跳转，不得直连
+ServerAliveInterval 60
+ServerAliveCountMax 3
+StrictHostKeyChecking ask
+
+# 运维堡垒机（跳板）。临时密码登录时用 Bastion@Llsj26，记得登录后改掉
+Host bastion
+    HostName bastion.linlan-data.example
+    User xionglei
+    Port 2222
+    IdentityFile ~/.ssh/id_ed25519_bastion
+
+Host sjgx-db01
+    HostName 10.61.30.31
+    User xionglei
+    ProxyJump bastion
+
+# 一网通办应用服务器，root 仅限应急
+Host zwfw-app01
+    HostName 10.61.20.11
+    User root
+    ProxyJump bastion
+
+Host cms-*
+    User root
+    ProxyJump bastion

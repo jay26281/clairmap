@@ -1,0 +1,8 @@
+{
+  "$id": "urn:clairmap:schema:cli.key-path-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`key path` 命令的参数：无。",
+  "title": "KeyPathParams",
+  "type": "object"
+}

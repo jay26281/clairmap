@@ -1,0 +1,58 @@
+{
+  "$defs": {
+    "PluginKind": {
+      "description": "插件类型。",
+      "oneOf": [
+        {
+          "const": "parser",
+          "description": "解析器：文件字节 → IR 文档。",
+          "type": "string"
+        },
+        {
+          "const": "extractor",
+          "description": "抽取器：块 → 提及与候选关系。",
+          "type": "string"
+        },
+        {
+          "const": "enricher",
+          "description": "富化器：实体 → 属性与候选关系。",
+          "type": "string"
+        },
+        {
+          "const": "exporter",
+          "description": "导出器：查询结果 → 文件字节。",
+          "type": "string"
+        },
+        {
+          "const": "risk_rule",
+          "description": "风险规则：实体与关系图 → 发现。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:plugin.process-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`process` 方法的参数。",
+  "properties": {
+    "input": {
+      "description": "输入，结构按插件类型而定（见 docs/specs/plugin.md 第 1 节）。"
+    },
+    "kind": {
+      "$ref": "#/$defs/PluginKind",
+      "description": "按哪种插件类型处理。"
+    },
+    "task_id": {
+      "description": "任务 ID。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id",
+    "kind",
+    "input"
+  ],
+  "title": "ProcessParams",
+  "type": "object"
+}

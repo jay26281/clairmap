@@ -1,0 +1,73 @@
+{
+  "$defs": {
+    "DuplicatePolicy": {
+      "description": "内容已在库里时的处理（ING-005）。",
+      "oneOf": [
+        {
+          "const": "append",
+          "description": "不重复存储、不重复解析，追加一条出处（默认）。",
+          "type": "string"
+        },
+        {
+          "const": "remind",
+          "description": "不追加出处，只在报告里提醒。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.note-add-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`note add` 的参数。`text` 与 `from_clipboard` 互斥；都没有给时由命令行适配层在终端里交互输入，\n非终端而又没有给任何来源则以 `USAGE` 失败。没有任何可见字符的正文按空处理（拒绝），最大 16 MiB。",
+  "properties": {
+    "from_clipboard": {
+      "default": false,
+      "description": "读取系统剪贴板里的文本作为正文。",
+      "type": "boolean"
+    },
+    "no_parse": {
+      "default": false,
+      "description": "记下之后不接着解析（ADR-0035 D55 第 1 点）。缺省接着消费本项目的解析队列，结果数据带 `parse`。",
+      "type": "boolean"
+    },
+    "on_duplicate": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DuplicatePolicy"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "同样内容已存在时的处理；缺省取配置 `import.on_duplicate`，再缺省 `append`。\n`append` 仍新建一条笔记并追加出处；`remind` 不新建笔记，只返回已有内容的信息。"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖（PRJ-004）：项目 ID、8 位以上的 ID 前缀，或能唯一确定项目的名称；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source": {
+      "default": null,
+      "description": "来源说明，如“客户 IT 口述”“微信群记录”；不填则不记。去掉首尾空白后最长 200 个字符；\n拒绝控制字符，以及零宽、双向控制、BOM 等不可见的格式字符；去空白后为空等于没有填。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "text": {
+      "default": null,
+      "description": "笔记正文。命令行上写 `-` 表示从标准输入读取（由 CLI 读取并转码后交给核心）；正文直接写在命令行上\n会进入 shell 历史与进程列表，不建议。输入按 BOM 或 UTF-8 解码，失败时回退 GB18030，并提示所用编码。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "NoteAddParams",
+  "type": "object"
+}

@@ -1,0 +1,461 @@
+# CI（ARC-010）：Windows 与 Linux 构建测试、契约与需求检查、依赖审计、SBOM。
+# 发布前把第三方 action 固定到提交 SHA，降低供应链风险。
+#
+# test 任务直接运行 `cargo xtask ci`，和本地提交前的全量检查是同一份定义，不会各改各的：
+# 先检查工具链与 perl（ADR-0026、ADR-0029），再 fmt、Schema、本体、需求、架构、追溯这些秒级检查，
+# 然后才是首次构建要十几分钟的 clippy 与 test。违规不必等测试跑完才暴露。
+# windows-2022 上接着检查产品可执行文件不导入 C 运行库的 DLL（静态链接 C 运行库，ADR-0026 补充；不要在这里设置 RUSTFLAGS，
+# 它会整体取代 .cargo/config.toml 里的 +crt-static），然后是崩溃矩阵（clairmap-platform 的 `crash-probe` 特性、被 #[ignore] 的用例，约两三分钟，ADR-0026）：
+# 它们会真实崩溃子进程并观察 WER，`cargo test --workspace` 不跑，所以由 `cargo xtask ci` 单独一步运行。
+# GitHub Actions 会设置环境变量 CI，xtask 据此给 clippy、test、C 运行库检查与崩溃矩阵加 `--locked`。
+# `cargo xtask ci` 还构建带 test-kinds 的沙箱 worker（Linux 上是静态 musl 程序，所以 ubuntu 上装 musl 目标；
+# worker 里的 UnRAR 是 C++，musl 构建由 Zig 0.17.1 编译，Linux 的任务先用 scripts/install-zig.sh 装好、
+# 路径经 CLAIRMAP_ZIG 交给 build.rs，ADR-0036 D65 第 4 点），
+# 经 CLAIRMAP_TEST_WORKER_EXE 交给核心起真进程的测试，并跑 clairmap-worker 在 test-kinds 下的测试（ADR-0034，规范第 16.4 节）。
+# Linux 的 test 任务还用 scripts/install-ocr-models.sh 准备 OCR 模型（ADR-0037 D73），经 CLAIRMAP_OCR_MODELS 交给真模型的测试。
+#
+# 例外（不是 `cargo xtask ci`）：sandbox-matrix 与 windows-2022-checks 两个任务改机器级设置（挂卷、core_pattern、
+# 注册表、建用户），只在一次性的托管运行器上跑 `cargo xtask sandbox-matrix`（规范第 16.2、16.3、16.6 节）。
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Linux 的沙箱 worker 是静态 musl 程序（链接用工具链自带的 rust-lld，见 .cargo/config.toml），不需要系统的 musl 工具链
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: ${{ startsWith(matrix.os, 'ubuntu') && 'x86_64-unknown-linux-musl' || '' }}
+
+      # Linux 上 worker 里的 UnRAR（C++）由 Zig 的 clang 编成 musl 静态库（clairmap-worker 的 build.rs 读 CLAIRMAP_ZIG，
+      # ADR-0036 D65 第 4 点）：下载官方压缩包、核对 SHA-256、解压。Windows 用 MSVC，不需要。
+      - name: 安装 Zig（仅 Linux）
+        if: runner.os == 'Linux'
+        shell: bash
+        run: ./.github/scripts/install-zig.sh
+
+      # 本地 OCR 的三份模型（ADR-0037 D73）：从 PyPI 取 RapidOCR 3.10.0 的 wheel、核对 SHA-256、只取出模型并逐个核对，
+      # 目录经 CLAIRMAP_OCR_MODELS 交给真模型的测试（worker 的识别样本、Linux 沙箱里的 image 种类）。没有它时这些测试跳过。
+      - name: 准备 OCR 模型（仅 Linux）
+        if: runner.os == 'Linux'
+        shell: bash
+        run: ./.github/scripts/install-ocr-models.sh
+
+      # 缓存按运行器的系统版本分开：缺省的键只含操作系统大类（Linux），ubuntu-22.04 与 ubuntu-24.04 会共用一份。
+      # 24.04 上编出的 SQLCipher 目标文件引用 glibc 2.38 才有的符号（__isoc23_strtol），拿到 22.04 上链接会失败。
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.os }}
+
+      # openssl-src 构建 OpenSSL 需要原生 Windows Perl（ADR-0029 第 5 条）。windows-2022 的 PATH 上，
+      # Git 自带的 MSYS perl 排在 Strawberry Perl 前面，所以显式指向 Strawberry；
+      # 路径不对时 `cargo xtask ci` 的第一步就会报错，不用等到编译 OpenSSL 才失败。
+      - name: 指定 Strawberry Perl（仅 Windows）
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
+
+      # windows-2022 的镜像带着机器级的本地转储：产品在这样的机器上照规范判 L0（d），“正常机器”的用例前提不成立。
+      # 先打印镜像原有的配置，再清掉（规范第 16.6 节；脚本只在一次性运行器上用）。
+      - name: 清掉镜像自带的机器级转储配置（仅 Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/scripts/clear-machine-dump-config.ps1
+
+      - name: 全量检查（cargo xtask ci）
+        run: cargo xtask ci
+
+      # 追溯矩阵在 clippy 与 test 之前就已生成，后面的步骤失败时也上传，方便对照
+      - name: 上传追溯矩阵
+        if: always() && matrix.os == 'ubuntu-24.04'
+        uses: actions/upload-artifact@v4
+        with:
+          name: traceability
+          path: target/traceability.md
+          if-no-files-found: ignore
+
+  # 一次性运行器上的 Linux 沙箱用例（规范第 16.2、16.3 节）：root 的前置由下面的 sudo 步骤做，xtask 只核对、不满足即失败；
+  # 测试本身以运行器的普通用户身份运行。
+  sandbox-matrix:
+    name: sandbox-matrix (ubuntu-24.04)
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    # 这两个任务在托管运行器上第一次跑通之前不拦合并；跑通后去掉这一行
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      # 这里的 worker 也是 musl 构建（cargo xtask sandbox-matrix 构建、复制带 test-kinds 的 worker）：同样先装 Zig
+      - name: 安装 Zig（仅 Linux）
+        if: runner.os == 'Linux'
+        shell: bash
+        run: ./.github/scripts/install-zig.sh
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: sandbox-matrix-ubuntu-24.04
+
+      # FAT 卷的逃逸用例：挂一块 vfat 回环镜像，属主设为运行器用户（vfat 没有访问控制，这正是要测的缺口）
+      - name: 挂 vfat 回环镜像（root）
+        run: |
+          set -euo pipefail
+          command -v mkfs.vfat >/dev/null || { sudo apt-get update && sudo apt-get install -y dosfstools; }
+          truncate -s 64M "$RUNNER_TEMP/clairmap-fat.img"
+          mkfs.vfat "$RUNNER_TEMP/clairmap-fat.img"
+          sudo mkdir -p /mnt/clairmap-fat
+          sudo mount -o "loop,uid=$(id -u),gid=$(id -g)" "$RUNNER_TEMP/clairmap-fat.img" /mnt/clairmap-fat
+          echo "CLAIRMAP_TEST_FAT_ROOT=/mnt/clairmap-fat" >> "$GITHUB_ENV"
+
+      # 缺省的管道式 core_pattern（ubuntu 运行器上是 apport）：全部三组
+      - name: sandbox-matrix（管道式 core_pattern）
+        run: cargo xtask sandbox-matrix --expect-core-pattern pipe
+
+      - name: 改为文件式 core_pattern（root）
+        run: |
+          set -euo pipefail
+          cat /proc/sys/kernel/core_pattern > "$RUNNER_TEMP/core_pattern.orig"
+          echo 'core.%p' | sudo tee /proc/sys/kernel/core_pattern
+
+      # 文件式 core_pattern 再跑一遍崩溃矩阵：期望没有转储（规范第 16.3 节）
+      - name: sandbox-matrix 崩溃组（文件式 core_pattern）
+        run: cargo xtask sandbox-matrix --group crash --expect-core-pattern file
+
+      - name: 恢复 core_pattern、卸载 vfat（root）
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/core_pattern.orig" ]; then
+            sudo tee /proc/sys/kernel/core_pattern < "$RUNNER_TEMP/core_pattern.orig"
+          fi
+          if mountpoint -q /mnt/clairmap-fat; then sudo umount /mnt/clairmap-fat; fi
+
+      # 未实现：systemd-coredump 作为 core_pattern 的情形（规范第 16.3 节，在能配置它的运行器上跑一遍）
+
+  # windows-2022 检查任务（规范第 16.6 节）：改机器级设置，只在一次性的托管运行器（管理员，UAC 关闭）上跑。
+  # 第 16.6 节的表里本任务实现了这几行：
+  #   - 本地转储与事后调试器：全局 LocalDumps、按 worker 文件名的子键、64 位与 32 位 AeDebug（Auto=1），各跑一遍崩溃组，
+  #     每种配置结束后恢复；
+  #   - 对照组（没有排除登记）：崩溃组里的 sec_008_hostile_control_without_exclusion_is_detected；
+  #   - 核心的降级环境矩阵（规范第 16.2 节）：四种转储配置下各跑一遍“判为 L0（d）”的用例；排除登记补不上的用例；
+  #   - 没有访问控制的卷：只做 FAT32 与 exFAT 虚拟磁盘（diskpart 建 VHD），跑逃逸组里 FAT 卷的用例；
+  #   - 另一个普通用户：新建普通用户，经计划任务以它的身份重跑逃逸测试，结束删用户。
+  # 未实现的行：
+  #   - 进程对象权限的作用（上述配置下只开 proc_dacl 跑敌意探针）：未实现
+  #   - 组策略（WER 策略键：关闭、不发附加数据、企业服务器重定向、策略级排除清单）：未实现
+  #   - 没有访问控制的卷与网络位置中的 ISO 镜像、SMB 共享映射盘符、卷自检与 LPAC 探针逐项核对：未实现
+  #   - 提升令牌（以管理员身份跑全部 V1 实验、EFI 与系统保留分区）：未实现
+  #   - 另一个普通用户下先跑 `clairmap init` 做排除登记、重跑全部 V1 实验：未实现（只重跑逃逸测试）
+  #   - WER 目录的会合：未实现
+  #   - 全盘 ACL 扫描（ARAP、AAP 的写权）：未实现
+  #   - LPAC 的网络（直连 AFD、各协议、防火墙四种配置）：未实现
+  windows-2022-checks:
+    name: windows-2022-checks
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-2022
+    # 这两个任务在托管运行器上第一次跑通之前不拦合并；跑通后去掉这一行
+    continue-on-error: true
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-2022-checks
+
+      - name: 指定 Strawberry Perl
+        shell: bash
+        run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
+
+      # FAT32 与 exFAT 虚拟磁盘（New-VHD 需要 Hyper-V 模块，不一定有；diskpart 一直在）
+      - name: 建并挂载 FAT32、exFAT 虚拟磁盘
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($disk in @(@{ Fs = 'fat32'; Letter = 'R' }, @{ Fs = 'exfat'; Letter = 'S' })) {
+            $file = Join-Path $env:RUNNER_TEMP "clairmap-$($disk.Fs).vhd"
+            $script = Join-Path $env:RUNNER_TEMP "diskpart-$($disk.Fs).txt"
+            # 卷标至多 11 个字符（FAT32 与 exFAT 都是），用短前缀 CM：CMFAT32、CMEXFAT。
+            @(
+              "create vdisk file=`"$file`" maximum=256 type=fixed",
+              "select vdisk file=`"$file`"",
+              "attach vdisk",
+              "create partition primary",
+              "format fs=$($disk.Fs) quick label=CM$($disk.Fs.ToUpper())",
+              "assign letter=$($disk.Letter)"
+            ) | Set-Content -Encoding ascii $script
+            diskpart /s $script
+            if ($LASTEXITCODE -ne 0) { throw "diskpart 建 $($disk.Fs) 盘失败" }
+            if (-not (Test-Path "$($disk.Letter):\")) { throw "$($disk.Letter): 没有挂上" }
+            Get-Volume -DriveLetter $disk.Letter | Format-List DriveLetter, FileSystem, Size
+            # 备查：这块卷在沙箱里打不打得开因机器而异（规范第 3.8、17.3 节），把卷与磁盘的属性留在日志里
+            fsutil fsinfo volumeinfo "$($disk.Letter):"
+            Get-Partition -DriveLetter $disk.Letter | Get-Disk | Format-List Number, FriendlyName, BusType, Location, IsReadOnly
+          }
+
+      # 镜像自带机器级的本地转储，基线各组要求没有：先打印再清掉。后面“四种配置”一步自己设、自己恢复。
+      - name: 清掉镜像自带的机器级转储配置
+        run: ./.github/scripts/clear-machine-dump-config.ps1
+
+      # 基线：逃逸组（FAT32）、崩溃组（含对照组与崩溃对话框）、核心的 matrix_
+      # 基线之后的各步都带 `!cancelled()`：前面的步骤失败也照跑，一次运行把各项结论拿全（任务最终仍按失败的步骤算失败）。
+      - name: sandbox-matrix（基线，FAT32）
+        env:
+          CLAIRMAP_TEST_FAT_ROOT: 'R:\'
+        run: cargo xtask sandbox-matrix
+
+      - name: sandbox-matrix 逃逸组（exFAT）
+        if: ${{ !cancelled() }}
+        env:
+          CLAIRMAP_TEST_FAT_ROOT: 'S:\'
+        run: cargo xtask sandbox-matrix --group escape
+
+      # 机器级的本地转储与事后调试器：每种配置设好后跑一遍崩溃组，结束（含失败）时恢复。
+      # 期望与 Server 2016 实测相同：排除登记挡不住，所以崩溃组的“没有转储”断言在这些配置下可能失败——这正是核心在这些
+      # 配置下必须拒绝启动 worker 的依据（规范第 3.6 节）。这几步只记录结果，不让任务失败；结论看日志。
+      # 注意：崩溃组的用例给每个探针起唯一的文件名，按文件名的子键登记的是产品名 clairmap-worker.exe，只有用产品名启动的探针受它影响。
+      - name: 崩溃组 × 本地转储与事后调试器（四种配置）
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $wer = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+          $aedebug64 = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug'
+          $aedebug32 = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\AeDebug'
+          # Backup 是结束时整棵删掉、再按备份恢复的键：LocalDumps 的两种都备份 LocalDumps 本身
+          # （只留一个空的 LocalDumps 键也会打开全局本地转储，污染下一种配置）
+          $configs = @(
+            @{ Name = '全局 LocalDumps'; Key = $wer; Backup = $wer },
+            @{ Name = '按 worker 文件名的 LocalDumps'; Key = "$wer\clairmap-worker.exe"; Backup = $wer },
+            @{ Name = '64 位 AeDebug'; Key = $aedebug64; Backup = $aedebug64 },
+            @{ Name = '32 位 AeDebug'; Key = $aedebug32; Backup = $aedebug32 }
+          )
+          $marker = Join-Path $env:RUNNER_TEMP 'aedebug'
+          New-Item -ItemType Directory -Force $marker | Out-Null
+          $dumps = Join-Path $env:RUNNER_TEMP 'localdumps'
+          New-Item -ItemType Directory -Force $dumps | Out-Null
+          $failed = @()
+          foreach ($config in $configs) {
+            Write-Host "::group::$($config.Name)"
+            $backup = Join-Path $env:RUNNER_TEMP ('backup-' + [guid]::NewGuid() + '.reg')
+            $regPath = $config.Backup -replace '^HKLM:\\', 'HKLM\'
+            $existed = Test-Path $config.Backup
+            if ($existed) {
+              reg export $regPath $backup /y | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "备份 $regPath 失败" }
+            }
+            try {
+              New-Item -Force $config.Key | Out-Null
+              if ($config.Key -like '*LocalDumps*') {
+                New-ItemProperty -Force -Path $config.Key -Name DumpType -PropertyType DWord -Value 2 | Out-Null
+                New-ItemProperty -Force -Path $config.Key -Name DumpFolder -PropertyType ExpandString -Value $dumps | Out-Null
+              } else {
+                # 自动事后调试器：只记下被拉起时的进程号，不写转储
+                $debugger = "`"$env:SystemRoot\System32\cmd.exe`" /c echo %ld >> `"$marker\invoked.txt`""
+                New-ItemProperty -Force -Path $config.Key -Name Auto -PropertyType String -Value '1' | Out-Null
+                New-ItemProperty -Force -Path $config.Key -Name Debugger -PropertyType String -Value $debugger | Out-Null
+              }
+              cargo xtask sandbox-matrix --group crash
+              if ($LASTEXITCODE -ne 0) { $failed += $config.Name }
+              # 同一种配置下核心的结论（规范第 16.2 节）：等级 L0（d），最低等级 L2、L1 时拒绝启动 worker。
+              # 这一条必须通过；结果记到文件里，由下一步判定（本步骤不让任务失败）。
+              $env:CLAIRMAP_TEST_WORKER_EXE = Join-Path $env:GITHUB_WORKSPACE 'target\debug\test-kinds\clairmap-worker.exe'
+              $env:CLAIRMAP_DISPOSABLE_RUNNER = '1'
+              $env:CLAIRMAP_MATRIX_MACHINE_DUMPS = '1'
+              cargo test --locked -p clairmap-core --lib -- matrix_sbx_002_windows_machine_dump_settings_are_l0_d --include-ignored --test-threads=1
+              if ($LASTEXITCODE -ne 0) { Add-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'core-matrix-failed.txt') $config.Name }
+            } finally {
+              Remove-Item Env:CLAIRMAP_MATRIX_MACHINE_DUMPS -ErrorAction SilentlyContinue
+              Remove-Item -Recurse -Force $config.Backup -ErrorAction SilentlyContinue
+              if ($existed) { reg import $backup | Out-Null }
+              Write-Host "转储目录：$((Get-ChildItem $dumps -ErrorAction SilentlyContinue | Measure-Object).Count) 个文件"
+              Get-Content "$marker\invoked.txt" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "事后调试器被拉起：$_" }
+              Write-Host '::endgroup::'
+            }
+          }
+          if ($failed) { throw "崩溃组在这些配置下有失败（预期之内，结论见日志）：$($failed -join '、')" }
+
+      - name: 核心在四种转储配置下都判为 L0（d）
+        if: ${{ !cancelled() }}
+        run: |
+          $file = Join-Path $env:RUNNER_TEMP 'core-matrix-failed.txt'
+          if (Test-Path $file) { throw "核心的降级环境用例在这些配置下失败：$((Get-Content $file) -join '、')" }
+
+      # 没有排除登记且补登记失败（规范第 16.2 节）：删掉当前用户的排除登记，给该键加一条拒绝写值的权限，跑核心的那一条用例，
+      # 结束（含失败）时撤掉这条权限。只动 HKCU 下这一个键。
+      - name: 核心 × 排除登记补不上
+        if: ${{ !cancelled() }}
+        env:
+          CLAIRMAP_DISPOSABLE_RUNNER: '1'
+          CLAIRMAP_MATRIX_WER_UNWRITABLE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CLAIRMAP_TEST_WORKER_EXE = Join-Path $env:GITHUB_WORKSPACE 'target\debug\test-kinds\clairmap-worker.exe'
+          $sub = 'Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications'
+          $key = "HKCU:\$sub"
+          if (-not (Test-Path $key)) { New-Item -Force $key | Out-Null }
+          Remove-ItemProperty -Path $key -Name 'clairmap-worker.exe' -ErrorAction SilentlyContinue
+          $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+          $rule = New-Object System.Security.AccessControl.RegistryAccessRule($me, 'SetValue,CreateSubKey', 'Deny')
+          # 只带“读权限、改权限”两项权利打开这个键来改它的权限，不用 Get-Acl / Set-Acl：Set-Acl 按可写方式打开键，
+          # 拒绝写值的这一条一加上它就再也打不开，撤不掉自己加的权限（“Requested registry access is not allowed”）。
+          function Edit-KeyAcl([string] $subKey, [scriptblock] $change) {
+            $rights = [System.Security.AccessControl.RegistryRights]'ReadPermissions, ChangePermissions'
+            $handle = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(
+              $subKey, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, $rights)
+            if (-not $handle) { throw "打不开 HKCU\$subKey" }
+            try {
+              $security = $handle.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access)
+              & $change $security
+              $handle.SetAccessControl($security)
+            } finally {
+              $handle.Close()
+            }
+          }
+          Edit-KeyAcl $sub { param($security) $security.AddAccessRule($rule) }
+          try {
+            cargo test --locked -p clairmap-core --lib -- matrix_sbx_002_windows_without_wer_exclusion_and_failed_registration_is_l0_d --include-ignored --test-threads=1
+            if ($LASTEXITCODE -ne 0) { throw '核心的“排除登记补不上”用例失败' }
+          } finally {
+            Edit-KeyAcl $sub { param($security) if (-not $security.RemoveAccessRule($rule)) { throw '拒绝写值的那条权限没有撤掉' } }
+          }
+
+      # 另一个普通用户（托管运行器是提升的管理员）：先以运行器身份构建逃逸测试程序，复制到该用户可读的目录，
+      # 经计划任务以它的身份运行，结束删任务、删用户。
+      # 计划任务按“批处理”方式登录，普通用户缺省没有这项登录权利（第一次在托管运行器上跑时任务一直没起来，白等到时限）；
+      # Performance Log Users 组缺省有这项权利，把该用户加进去只为这一点，它不是管理员组。
+      # 任务两分钟内没起来就不再等，并把任务状态、上次结果与任务计划程序的日志打出来。
+      - name: 普通用户下重跑逃逸测试
+        if: ${{ !cancelled() }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $messages = cargo test --locked -p clairmap-platform --features test-support --test escape_win --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { throw '构建逃逸测试程序失败' }
+          $exe = $messages | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'escape_win' -and $_.executable } |
+            Select-Object -Last 1 -ExpandProperty executable
+          if (-not $exe) { throw '没有找到逃逸测试程序' }
+          $dir = 'C:\clairmap-user-escape'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item $exe "$dir\escape_win.exe"
+          $user = 'clairmapesc'
+          $bytes = New-Object byte[] 24
+          [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+          $plain = [Convert]::ToBase64String($bytes) + 'a1!A'
+          Write-Host "::add-mask::$plain"
+          $secure = ConvertTo-SecureString $plain -AsPlainText -Force
+          New-LocalUser -Name $user -Password $secure -PasswordNeverExpires -AccountNeverExpires | Out-Null
+          Add-LocalGroupMember -Group 'Users' -Member $user
+          Add-LocalGroupMember -Group 'Performance Log Users' -Member $user
+          icacls $dir /grant "${user}:(OI)(CI)F" | Out-Null
+          $task = 'clairmap-escape-as-user'
+          $taskLog = 'Microsoft-Windows-TaskScheduler/Operational'
+          # 任务计划程序的运行日志缺省是关的；打开它，任务起不来时才有东西可看
+          wevtutil sl $taskLog /e:true
+          if ($LASTEXITCODE -ne 0) { Write-Host '打不开任务计划程序的运行日志（只影响诊断）'; $global:LASTEXITCODE = 0 }
+          try {
+            # 批处理里 %ERRORLEVEL% 逐行展开；重定向写在前面，免得 "0>" 被当成句柄 0 的重定向。
+            # started.txt 在最前面写：有它说明任务确实以该用户的身份起来了。
+            @(
+              '@echo off',
+              '>started.txt echo %USERNAME%',
+              'escape_win.exe --test-threads=1 > out.log 2>&1',
+              '>exit.txt echo %ERRORLEVEL%'
+            ) | Set-Content -Encoding ascii "$dir\run.cmd"
+            $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument '/c run.cmd' -WorkingDirectory $dir
+            $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
+            Register-ScheduledTask -TaskName $task -Action $action -Settings $settings -User $user -Password $plain -RunLevel Limited | Out-Null
+            Start-ScheduledTask -TaskName $task
+            $startBy = (Get-Date).AddMinutes(2)
+            $deadline = (Get-Date).AddMinutes(20)
+            $started = $false
+            while (-not (Test-Path "$dir\exit.txt") -and (Get-Date) -lt $deadline) {
+              if (-not $started) { $started = Test-Path "$dir\started.txt" }
+              if (-not $started -and (Get-Date) -gt $startBy) { break }
+              Start-Sleep -Seconds 5
+            }
+            if (Test-Path "$dir\started.txt") { Write-Host "任务以这个用户的身份起来了：$((Get-Content "$dir\started.txt" -Raw).Trim())" }
+            Get-Content "$dir\out.log" -ErrorAction SilentlyContinue
+            if (-not (Test-Path "$dir\exit.txt")) {
+              # 诊断只为留线索，自己出错不盖住下面的结论
+              try {
+                $info = Get-ScheduledTaskInfo -TaskName $task
+                Write-Host ("任务状态：{0}；上次运行：{1}；上次结果：0x{2:X8}" -f (Get-ScheduledTask -TaskName $task).State, $info.LastRunTime, $info.LastTaskResult)
+                Get-WinEvent -LogName $taskLog -MaxEvents 200 |
+                  Where-Object { $_.Message -like "*$task*" } |
+                  Sort-Object TimeCreated |
+                  ForEach-Object { Write-Host ("{0:HH:mm:ss} 事件 {1}：{2}" -f $_.TimeCreated, $_.Id, $_.Message) }
+              } catch {
+                Write-Host "取任务的诊断信息失败：$($_.Exception.Message)"
+              }
+              if (-not $started) { throw '普通用户下的逃逸测试没有起来（计划任务两分钟内没有开始运行）' }
+              throw '普通用户下的逃逸测试没有在时限内结束'
+            }
+            $code = (Get-Content "$dir\exit.txt" -Raw).Trim()
+            if ($code -ne '0') { throw "普通用户下的逃逸测试失败（退出码 $code）" }
+          } finally {
+            Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+            Get-CimInstance Win32_UserProfile | Where-Object { $_.LocalPath -like "*\$user" } | Remove-CimInstance -ErrorAction SilentlyContinue
+            Remove-LocalUser -Name $user -ErrorAction SilentlyContinue
+          }
+
+      - name: 卸载虚拟磁盘
+        if: always()
+        run: |
+          foreach ($fs in 'fat32', 'exfat') {
+            $file = Join-Path $env:RUNNER_TEMP "clairmap-$fs.vhd"
+            if (Test-Path $file) {
+              $script = Join-Path $env:RUNNER_TEMP "detach-$fs.txt"
+              @("select vdisk file=`"$file`"", 'detach vdisk') | Set-Content -Encoding ascii $script
+              diskpart /s $script | Out-Null
+            }
+          }
+
+  supply-chain:
+    name: 依赖审计与 SBOM
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 许可证、漏洞与来源（cargo-deny）
+        uses: EmbarkStudios/cargo-deny-action@v2
+
+      - name: 安装 cargo-cyclonedx
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx
+
+      - name: 生成 CycloneDX SBOM
+        run: cargo cyclonedx --format json
+
+      - name: 上传 SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: "**/*.cdx.json"

@@ -1,0 +1,4 @@
+# TEST SAMPLE - FICTIONAL DATA 【测试样本·虚拟数据】
+from="10.61.5.0/24",no-port-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGLG5tc3cuaffxsFS8LXrPC0UQrk2ut0gwliGXkCvB7l ops@bastion01.linlan-data.example
+from="10.61.5.70",command="/opt/sjgx/bin/dump_and_ship.sh",no-pty ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDUVoNojyZOLU7V7HxfaWhIJbdpJ4KHH0hCXIhqvpDCeGgIA4kcDqrQzPTEeZLG9LDqUKn2ACGV9PjbmeYamopY98uJBhUV3vFAErkKExzAU3AN+BS7U55jjJsylkRPX0zeQUTUkJejWPKkBcUT+UYDDfBjjBHLNgprCK+mjMYYL98uCTjB32pN35JF6y9N8GzvBRgOd1QWXnnd6LXFifc2WN1yv4PUlXmyspW7Srh7cxS7gP+z0d57O96GDAhG7j48q/M5UwPc16GMkCdTLrpkAfLr9vGFjcdME1TPReND72yGxaR+DO4mrWAwv7nAAdTACuTW4+RgCuHfh9Tir9HT backup@cms-web01.linlan-data.example
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC0NOYIvqfV63vN3XPpNBrP5g0VEONnkH83CkBFQQjpX jiaxiaofeng@qinghuang-it.example

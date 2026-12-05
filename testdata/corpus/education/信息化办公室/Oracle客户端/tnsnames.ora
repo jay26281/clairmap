@@ -1,0 +1,34 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 临澜理工大学 Oracle 客户端连接串（教务 / 财务）
+
+JWDB =
+  (DESCRIPTION =
+    (ADDRESS_LIST =
+      (ADDRESS = (PROTOCOL = TCP)(HOST = 10.111.20.12)(PORT = 1521))
+      (ADDRESS = (PROTOCOL = TCP)(HOST = 10.111.20.13)(PORT = 1521))
+      (LOAD_BALANCE = yes)
+      (FAILOVER = yes)
+    )
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = jwdb)
+    )
+  )
+
+CWDB =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = 10.111.20.41)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = cwdb)
+    )
+  )
+
+JWDB_2019 =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = jwdb-old.linlan-ut.example)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SID = JW11G)
+    )
+  )

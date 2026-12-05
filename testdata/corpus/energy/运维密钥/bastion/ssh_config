@@ -1,0 +1,27 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+ServerAliveInterval 60
+
+# 运维堡垒机
+Host bastion
+    HostName 10.31.10.20
+    User duan.peng
+    Port 2222
+    IdentityFile ~/.ssh/id_ed25519
+
+# III 区实时库镜像
+Host rtdb-mirror
+    HostName 10.31.30.40
+    User root
+    ProxyJump bastion
+
+Host patrol
+    HostName 10.31.20.50
+    User deploy
+    ProxyJump bastion
+    StrictHostKeyChecking no
+    LocalForward 13306 127.0.0.1:3306
+
+Host fuel-db
+    HostName 10.31.20.32
+    User fuel_admin
+    ProxyJump bastion

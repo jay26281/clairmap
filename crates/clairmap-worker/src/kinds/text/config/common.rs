@@ -1,0 +1,401 @@
+//! `clairmap.config` 八种格式共用的东西：行号索引、解码、键路径、注释与块的暂存。
+//!
+//! 每种格式都把结果攒进 [`Collected`]，由入口在整份文档解析成功之后统一发射（见 `config.rs` 的“两阶段”）。
+
+use clairmap_contracts::common::Span;
+use clairmap_contracts::ir::{BlockKind, ExternalRefKind, Locator, QualityFlag, TextEncoding};
+use clairmap_contracts::worker::WireExternalRef;
+
+use super::super::blocks::BlockSpec;
+
+/// 一份配置文件允许的最大字节数：超过就不按配置解析（退回行组分块，那里是流式的）。配置文件远不到这个量级。
+pub(crate) const MAX_DOCUMENT_BYTES: usize = 64 << 20;
+
+/// 单个键路径在解析阶段的上限（字节）：超过截断并记一次 `truncated`（发射器另按 `max_string` 截）。
+pub(crate) const MAX_KEY_BYTES: usize = 16 * 1024;
+
+/// 单个值的文本在解析阶段的上限（字节）：超过截断并记一次 `truncated`（发射器另按 `max_block_text` 截）。
+pub(crate) const MAX_VALUE_BYTES: usize = 1 << 20;
+
+/// 单条注释的上限（字节）：超过截断并记一次 `truncated`。
+pub(crate) const MAX_COMMENT_BYTES: usize = 64 * 1024;
+
+/// 按字符边界截到不超过 `max` 字节；返回截掉的字节数（没截为 0）。
+pub(crate) fn truncate_char_boundary(text: &mut String, max: usize) -> usize {
+    if text.len() <= max {
+        return 0;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = text.len() - end;
+    text.truncate(end);
+    cut
+}
+
+/// 把输入按识别出的编码解成 UTF-8。与 `clairmap.text` 走同一条解码路径（`encoding::decode_all`，即 `encoding::Decoder`）：
+/// 开头的 BOM 核对后去掉，不合法的序列换成 U+FFFD（D52 第 4 点），`invalid` 为真时调用方标 `partial_failure`。
+/// 不另写一套：R12 只准 `encoding_rs` 出现在 `kinds/text/encoding.rs`。
+pub(crate) fn decode(raw: &[u8], encoding: TextEncoding) -> super::super::encoding::Decoded {
+    super::super::encoding::decode_all(raw, encoding)
+}
+
+/// 行号索引：每行起点的字节偏移（第 0 行从 0 起；只以 `\n` 分行，`\r\n` 的 `\r` 留在行尾）。
+pub(crate) struct LineIndex {
+    /// 第 `i` 行（从 0 起）的起点，末尾再放 `len + 1` 作哨兵，所以 `line_number` 可以二分。
+    starts: Vec<usize>,
+    bytes: Vec<u8>,
+    len: usize,
+    /// 字符序号 → 字节偏移的检查点：每 [`CHAR_CHECKPOINT`] 个字符记一个字节偏移（给按字符计数的库用，如 saphyr-parser）。
+    char_offsets: Vec<usize>,
+}
+
+/// 两个检查点之间的字符数。
+const CHAR_CHECKPOINT: usize = 64;
+
+impl LineIndex {
+    pub(crate) fn new(text: &str) -> Self {
+        let bytes = text.as_bytes();
+        let mut starts = Vec::with_capacity(64);
+        starts.push(0usize);
+        for (i, b) in bytes.iter().enumerate() {
+            if *b == b'\n' {
+                starts.push(i + 1);
+            }
+        }
+        starts.push(bytes.len() + 1);
+        let mut char_offsets = Vec::new();
+        if !text.is_ascii() {
+            for (n, (i, _)) in text.char_indices().enumerate() {
+                if n % CHAR_CHECKPOINT == 0 {
+                    char_offsets.push(i);
+                }
+            }
+        }
+        Self {
+            starts,
+            bytes: bytes.to_vec(),
+            len: bytes.len(),
+            char_offsets,
+        }
+    }
+
+    /// 字符序号（从 0 起）换成字节偏移：纯 ASCII 时二者相同；否则从最近的检查点往后数。
+    pub(crate) fn char_to_byte(&self, chars: usize) -> usize {
+        if self.char_offsets.len() <= 1 {
+            return chars.min(self.len);
+        }
+        let cp = chars / CHAR_CHECKPOINT;
+        // 最后一个检查点之后可能没有条目：退到最后一个
+        let cp = cp.min(self.char_offsets.len() - 1);
+        let mut byte = self.char_offsets[cp];
+        let mut n = cp * CHAR_CHECKPOINT;
+        while n < chars && byte < self.len {
+            // 按UTF-8 的首字节跳过一个字符
+            let b = self.bytes[byte];
+            byte += match b {
+                0..=0x7F => 1,
+                0xC0..=0xDF => 2,
+                0xE0..=0xEF => 3,
+                _ => 4,
+            };
+            n += 1;
+        }
+        byte.min(self.len)
+    }
+
+    /// 第 `line` 行（从 0 起）的范围：`[start, end)` 不含行尾的换行与 `\r`。
+    pub(crate) fn range(&self, line: usize) -> (usize, usize) {
+        let len = self.bytes.len();
+        let start = self.starts.get(line).copied().unwrap_or(0).min(len);
+        let next = self
+            .starts
+            .get(line + 1)
+            .copied()
+            .unwrap_or(len + 1)
+            .min(len + 1);
+        // next 是下一行的起点（或哨兵 len + 1）：本行含换行时最后一个字节是 '\n'
+        let mut end = next.min(len);
+        if end > start && next > len {
+            // 哨兵：末行没有换行
+        } else if end > start && self.bytes[end - 1] == b'\n' {
+            end -= 1;
+        }
+        if end > start && self.bytes[end - 1] == b'\r' {
+            end -= 1;
+        }
+        (start, end)
+    }
+}
+
+/// 字节偏移所在的行号（从 1 起）。`offset` 等于行起点时就是那一行。
+pub(crate) fn line_number(lines: &LineIndex, offset: usize) -> u32 {
+    let i = match lines.starts.binary_search(&offset) {
+        Ok(i) => i,
+        Err(i) => i.saturating_sub(1),
+    };
+    // 末尾的哨兵不对应任何行
+    let i = i.min(lines.starts.len().saturating_sub(2));
+    i as u32 + 1
+}
+
+/// 字节区间 `[start, end)` 的定位：行号闭区间与 `source_span`。
+pub(crate) fn locator(start: usize, end: usize, lines: &LineIndex) -> Locator {
+    let start = start.min(lines.len);
+    let end = end.min(lines.len).max(start);
+    Locator {
+        line_start: Some(line_number(lines, start)),
+        line_end: Some(line_number(
+            lines,
+            if end > start { end - 1 } else { start },
+        )),
+        source_span: Some(Span {
+            start: u32::try_from(start).unwrap_or(u32::MAX),
+            end: u32::try_from(end).unwrap_or(u32::MAX),
+        }),
+        ..Locator::default()
+    }
+}
+
+/// 待发射的一块。
+pub(crate) struct Pending {
+    pub(crate) spec: BlockSpec,
+}
+
+/// 解析阶段攒下的结果。有上限：块数到 `max_blocks`、文本总字节到 `max_bytes` 之后不再攒，只计略去（入口标 `truncated`），
+/// 这样解析一个几百万个叶子的 JSON 也不会把内存吃光。
+#[derive(Default)]
+pub(crate) struct Collected {
+    pub(crate) blocks: Vec<Pending>,
+    pub(crate) external_refs: Vec<WireExternalRef>,
+    pub(crate) quality: Vec<QualityFlag>,
+    /// 被截断的文本数（入口并入发射器的计数）。
+    pub(crate) truncated: u32,
+    /// 上限：块数与文本总字节（来自 `task.limits`）。
+    pub(crate) max_blocks: usize,
+    pub(crate) max_bytes: usize,
+    bytes: usize,
+    /// 因上限没有攒的块数。
+    pub(crate) omitted: u32,
+    /// 略去的字节数：因上限没有攒的块的文本长度，加上键、值、注释、外部引用目标被截掉的部分
+    /// （入口并入 `done.stats.omitted_bytes`，发射器不知道这一项）。
+    pub(crate) omitted_bytes: u64,
+}
+
+impl Collected {
+    /// 记一个键值；`[start, end)` 是值（或整个键值对）在源文件里的字节区间。
+    pub(crate) fn key_value(
+        &mut self,
+        key: &str,
+        value: &str,
+        start: usize,
+        end: usize,
+        lines: &LineIndex,
+    ) {
+        let mut key = key.to_owned();
+        self.truncate(&mut key, MAX_KEY_BYTES);
+        let mut value = value.to_owned();
+        self.truncate(&mut value, MAX_VALUE_BYTES);
+        self.account(key.len() + value.len());
+        self.blocks.push(Pending {
+            spec: BlockSpec::new(
+                BlockKind::KeyValue { key },
+                value,
+                locator(start, end, lines),
+            ),
+        });
+    }
+
+    /// 记一条注释（`paragraph`，文本不带注释符号本身以外的加工：各格式自己决定留不留符号）。
+    pub(crate) fn comment(&mut self, text: &str, start: usize, end: usize, lines: &LineIndex) {
+        if self.full() {
+            self.note_omitted(text.len());
+            return;
+        }
+        let mut text = text.to_owned();
+        self.truncate(&mut text, MAX_COMMENT_BYTES);
+        self.account(text.len());
+        self.blocks.push(Pending {
+            spec: BlockSpec::new(BlockKind::Paragraph, text, locator(start, end, lines)),
+        });
+    }
+
+    /// 记一条外部引用（只记目标与类型；`block` 留空，定位在注释里不出现）。
+    pub(crate) fn external_ref(&mut self, kind: ExternalRefKind, target: &str) {
+        let mut target = target.to_owned();
+        self.truncate(&mut target, MAX_KEY_BYTES);
+        self.external_refs.push(WireExternalRef {
+            kind,
+            target,
+            block: None,
+        });
+    }
+
+    /// 到上限了：之后的块只计略去。
+    pub(crate) fn full(&self) -> bool {
+        self.blocks.len() >= self.max_blocks || self.bytes >= self.max_bytes
+    }
+
+    pub(crate) fn note_omitted(&mut self, bytes: usize) {
+        self.omitted = self.omitted.saturating_add(1);
+        self.omitted_bytes = self.omitted_bytes.saturating_add(bytes as u64);
+        self.bytes = self.bytes.saturating_add(bytes);
+        if !self.quality.contains(&QualityFlag::Truncated) {
+            self.quality.push(QualityFlag::Truncated);
+        }
+    }
+
+    fn account(&mut self, text_len: usize) {
+        self.bytes = self.bytes.saturating_add(text_len);
+    }
+
+    pub(crate) fn note_truncation(&mut self) {
+        self.truncated = self.truncated.saturating_add(1);
+        if !self.quality.contains(&QualityFlag::Truncated) {
+            self.quality.push(QualityFlag::Truncated);
+        }
+    }
+
+    /// 把文本截到上限 `max`：截过就记一次截断，截掉的字节数计入略去字节。
+    pub(crate) fn truncate(&mut self, text: &mut String, max: usize) {
+        let cut = truncate_char_boundary(text, max);
+        if cut > 0 {
+            self.omitted_bytes = self.omitted_bytes.saturating_add(cut as u64);
+            self.note_truncation();
+        }
+    }
+}
+
+/// 键路径：对象用 `.` 连接，数组下标 `[i]`，XML 属性 `@名字`，XML 同名兄弟元素带下标。
+///
+/// 每一段单独保存，拼接时再决定要不要点：下标段直接接在前面。
+#[derive(Default, Clone)]
+pub(crate) struct KeyPath {
+    segments: Vec<String>,
+}
+
+impl KeyPath {
+    /// 由已有的段构造（TOML 的工作栈里路径随任务携带）。
+    pub(crate) fn from_segments(segments: &[String]) -> Self {
+        Self {
+            segments: segments.to_vec(),
+        }
+    }
+
+    /// 加一段键名（点分隔）。
+    pub(crate) fn push(&mut self, segment: &str) {
+        self.segments.push(segment.to_owned());
+    }
+
+    /// 加一段数组下标 `[i]`（直接接在前面，不加点）。
+    pub(crate) fn push_index(&mut self, index: usize) {
+        self.segments.push(format!("[{index}]"));
+    }
+
+    pub(crate) fn pop(&mut self) {
+        self.segments.pop();
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.segments.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.segments.is_empty()
+    }
+
+    /// 当前路径文本；超过 `max_total` 字节时返回 `None`（调用方改用 [`Self::to_text_truncated`] 并记一次截断）。
+    pub(crate) fn to_text(&self, max_total: usize) -> Option<String> {
+        let mut out = String::new();
+        for (i, seg) in self.segments.iter().enumerate() {
+            if i > 0 && !seg.starts_with('[') {
+                out.push('.');
+            }
+            if out.len() + seg.len() > max_total {
+                return None;
+            }
+            out.push_str(seg);
+        }
+        Some(out)
+    }
+
+    /// 完整路径文本的字节数（各段加点）。
+    pub(crate) fn text_len(&self) -> usize {
+        self.segments
+            .iter()
+            .enumerate()
+            .map(|(i, seg)| seg.len() + usize::from(i > 0 && !seg.starts_with('[')))
+            .sum()
+    }
+
+    /// 截断后的路径文本：整段整段地留，放不下的段不要（不劈开一段，避免把多字节字符切成半个）。
+    pub(crate) fn to_text_truncated(&self, max_total: usize) -> String {
+        let mut out = String::new();
+        for (i, seg) in self.segments.iter().enumerate() {
+            let dot = usize::from(i > 0 && !seg.starts_with('['));
+            if out.len() + dot + seg.len() > max_total {
+                break;
+            }
+            if dot == 1 {
+                out.push('.');
+            }
+            out.push_str(seg);
+        }
+        out
+    }
+}
+
+/// 记一个叶子：键路径超过上限时截断（整段地留）。各格式共用。
+pub(crate) fn emit_leaf(
+    out: &mut Collected,
+    lines: &LineIndex,
+    path: &KeyPath,
+    value: &str,
+    start: usize,
+    end: usize,
+) {
+    if out.full() {
+        out.note_omitted(value.len());
+        return;
+    }
+    let key = match path.to_text(MAX_KEY_BYTES) {
+        Some(key) => key,
+        None => {
+            let kept = path.to_text_truncated(MAX_KEY_BYTES);
+            out.note_truncation();
+            out.omitted_bytes = out
+                .omitted_bytes
+                .saturating_add((path.text_len() - kept.len()) as u64);
+            kept
+        }
+    };
+    out.key_value(&key, value, start, end, lines);
+}
+
+/// 行首缩进之后第一个非空白字节的位置（只按 ASCII 空白：空格与制表）。
+pub(crate) fn skip_spaces(text: &str, mut i: usize) -> usize {
+    let bytes = text.as_bytes();
+    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+        i += 1;
+    }
+    i
+}
+
+/// 从 `i` 起到行尾（不含换行与 `\r`）的长度。
+pub(crate) fn to_line_end(text: &str, i: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut j = i;
+    while j < bytes.len() && bytes[j] != b'\n' {
+        j += 1;
+    }
+    if j > i && bytes[j - 1] == b'\r' {
+        j -= 1;
+    }
+    j
+}
+
+/// `text` 在 `i` 处是否以 `needle` 开头。
+pub(crate) fn starts_with_at(text: &str, i: usize, needle: &str) -> bool {
+    text.as_bytes()[i.min(text.len())..].starts_with(needle.as_bytes())
+}

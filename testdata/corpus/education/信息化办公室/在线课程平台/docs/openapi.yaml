@@ -1,0 +1,49 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+openapi: "3.0.3"
+info:
+  title: 临澜理工在线课程平台 API
+  version: "3.2.0"
+  description: "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n课程平台对外接口（供教务、学工、移动门户调用）。联系人：冯晓楠 feng.xiaonan@linlan-ut.example"
+servers:
+  - url: "https://learn.linlan-ut.example"
+  - url: "http://10.111.20.61:8080"
+security:
+  - bearer: []
+paths:
+  "/api/auth/login":
+    post:
+      summary: 账号登录（服务账号）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                username:
+                  type: string
+                password:
+                  type: string
+            example:
+              username: learn_svc
+              password: "Learn$Api2025"
+      responses:
+        "200":
+          description: OK
+  "/api/teacher/courses":
+    get:
+      summary: 教师课程列表
+      responses:
+        "200":
+          description: OK
+  "/api/scores/usual/{jxbh}":
+    get:
+      summary: 教学班平时成绩
+      responses:
+        "200":
+          description: OK
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer

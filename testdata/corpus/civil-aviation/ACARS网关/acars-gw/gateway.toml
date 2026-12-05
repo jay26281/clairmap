@@ -1,0 +1,15 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# ACARS 网关配置，2026-07 翟海川
+
+[dsp]
+host = "192.0.2.130"
+port = 5020
+provider = "云程数据链"
+station = "LZYQYXA"
+
+[database]
+dsn = "postgresql://acars_rw:Acars#Msg2025@10.101.30.41:5432/acarsmsg"
+
+[maintenance]
+telnet_user = "acarsop"
+telnet_password = "Acars#Gw2021"

@@ -1,0 +1,22 @@
+{
+  "$id": "urn:clairmap:schema:cli.project-delete-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`project delete` 的参数（SEC-011）。破坏性命令：必须显式确认。",
+  "properties": {
+    "project": {
+      "description": "要彻底删除的项目：项目 ID、8 位以上的 ID 前缀，或能唯一确定项目的名称。删除必须明确指定，不使用当前项目。",
+      "type": "string"
+    },
+    "yes": {
+      "default": false,
+      "description": "确认彻底删除，不再询问。非交互（没有终端）时必须带上，否则以 `USAGE` 失败。",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "project"
+  ],
+  "title": "ProjectDeleteParams",
+  "type": "object"
+}

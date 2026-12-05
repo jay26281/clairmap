@@ -1,0 +1,90 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 翊影科技 2024-09 交付的 DICOM 影像网关配置，现场调试后保留的生产配置
+# 设备清单以放射科设备台账为准，新增设备由信息科罗文更新
+gateway:
+  name: LLCH-DICOM-GW01
+  version: "3.6.2"
+  vendor: 翊影医疗科技有限公司
+  local_ae_title: LLCH_PACS
+  listen_port: 11112
+  max_pdu: 65536
+  store_dir: "D:/dicom/spool"
+  timezone: Asia/Shanghai
+pacs:
+  host: "10.121.10.41"
+  ae_title: LLCH_PACS
+  port: 11112
+  admin:
+    user: pacsadmin
+    password: "Pacs#2023adm"
+  database:
+    type: postgresql
+    host: "10.121.20.41"
+    port: 5432
+    name: pacsdb
+    user: pacs_app
+    password: Pacs@Db2023
+ris_worklist:
+  ae_title: LLCH_RIS_MWL
+  host: "10.121.10.42"
+  port: 11113
+  query_interval_s: 30
+modalities:
+  - ae_title: LLCH_CT01
+    modality: CT
+    description: "64 排螺旋 CT（1 号机）"
+    host: "10.121.50.11"
+    port: 104
+    mac: "02:5e:12:a0:3c:11"
+    allow_c_store: true
+    allow_c_find: true
+  - ae_title: LLCH_CT02JZ
+    modality: CT
+    description: "128 排螺旋 CT（急诊 2 号机）"
+    host: "10.121.50.12"
+    port: 104
+    mac: "02:5e:12:a0:3c:12"
+    allow_c_store: true
+    allow_c_find: true
+  - ae_title: LLCH_MR01
+    modality: MR
+    description: "3.0T 磁共振"
+    host: "10.121.50.21"
+    port: 104
+    mac: "02:5e:12:a0:3d:21"
+    allow_c_store: true
+    allow_c_find: true
+  - ae_title: LLCH_DR01MZ
+    modality: DR
+    description: 数字化 X 线摄影（门诊）
+    host: "10.121.50.31"
+    port: 104
+    mac: "02:5e:12:a0:3e:31"
+    allow_c_store: true
+    allow_c_find: true
+  - ae_title: LLCH_DR02ICU
+    modality: DR
+    description: 床旁移动 DR（ICU）
+    host: "10.121.50.32"
+    port: 104
+    mac: "02:5e:12:a0:3e:32"
+    allow_c_store: true
+    allow_c_find: true
+  - ae_title: LLCH_US03XN
+    modality: US
+    description: 心脏彩超（心内科）
+    host: "10.121.50.43"
+    port: 104
+    mac: "02:5e:12:a0:3f:43"
+    allow_c_store: true
+    allow_c_find: false
+alarm:
+  storage_warn_percent: 80
+  storage_crit_percent: 90
+  mail_to:
+    - luowen@linlan-hospital.example
+    - liuyang@linlan-hospital.example
+audit:
+  enabled: true
+  path: "D:/dicom/audit"
+  retention_days: 180

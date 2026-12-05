@@ -1,0 +1,8 @@
+【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+VPN 网关 / 代理门户证书包的打开口令（霍明记，2026-09-16，割接当晚核对过）
+
+1. 证书/avpn/avpn-gateway.p12  导入口令：Avpn#P12-2026  （机场 VPN 网关，到期 2027-09）
+2. 证书/pss-agent/agent-portal-iis.pfx  导入口令：Pss#Pfx2025iis  （销售代理门户 IIS，到期 2027-04）
+3. 证书/mro/tomcat-keystore.jks  口令沿用 JDK 默认，翼维说改了要重新部署
+
+证书导入完成后删除本机副本；pfx/p12 不通过邮件或即时通讯发送。

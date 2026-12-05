@@ -1,0 +1,225 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2024-10-17 07:30:01,330 INFO  [main] DICOM 网关 LLCH-DICOM-GW01 v3.6.2 启动，本地 AE=LLCH_PACS 端口 11112
+2024-10-17 07:45:00,401 INFO  [assoc-15] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17001 series=2 images=2 size=16.0MB cost=1.0s
+2024-10-17 07:45:13,110 INFO  [assoc-17] C-STORE 完成 calling=LLCH_US03XN(10.121.50.43) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17002 series=3 images=82 size=24.6MB cost=1.7s
+2024-10-17 07:47:59,318 DEBUG [assoc-20] C-FIND 查询 calling=LLCH_MR01 level=STUDY patientId=ZY241000263 返回 4 条
+2024-10-17 07:49:02,791 INFO  [assoc-21] C-STORE 完成 calling=LLCH_US03XN(10.121.50.43) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17003 series=4 images=73 size=21.9MB cost=1.1s
+2024-10-17 07:50:01,885 DEBUG [assoc-3] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241002329 返回 0 条
+2024-10-17 07:54:57,680 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 1 条 当前 32 条
+2024-10-17 07:55:15,899 DEBUG [assoc-24] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241000177 返回 1 条
+2024-10-17 07:57:29,207 DEBUG [assoc-19] C-FIND 查询 calling=LLCH_US03XN level=STUDY patientId=ZY241001665 返回 1 条
+2024-10-17 07:57:29,939 INFO  [assoc-6] C-STORE 完成 calling=LLCH_US03XN(10.121.50.43) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17004 series=6 images=125 size=37.5MB cost=2.3s
+2024-10-17 08:08:13,273 INFO  [assoc-27] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17005 series=4 images=1 size=8.0MB cost=0.9s
+2024-10-17 08:11:25,287 DEBUG [assoc-27] C-FIND 查询 calling=LLCH_DR02ICU level=STUDY patientId=ZY241000450 返回 1 条
+2024-10-17 08:13:43,503 DEBUG [assoc-29] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241001571 返回 1 条
+2024-10-17 08:15:58,473 DEBUG [assoc-27] C-FIND 查询 calling=LLCH_CT01 level=STUDY patientId=ZY241000983 返回 6 条
+2024-10-17 08:18:24,460 DEBUG [assoc-26] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241000790 返回 6 条
+2024-10-17 08:19:34,151 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 8 条 当前 17 条
+2024-10-17 08:22:19,326 DEBUG [assoc-2] C-FIND 查询 calling=LLCH_US03XN level=STUDY patientId=ZY241001676 返回 4 条
+2024-10-17 08:26:14,344 INFO  [assoc-22] C-STORE 完成 calling=LLCH_US03XN(10.121.50.43) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17006 series=6 images=88 size=26.4MB cost=1.5s
+2024-10-17 08:26:47,436 INFO  [assoc-27] C-STORE 完成 calling=LLCH_CT02JZ(10.121.50.12) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17007 series=4 images=539 size=269.5MB cost=12.7s
+2024-10-17 08:29:48,174 INFO  [assoc-20] C-STORE 完成 calling=LLCH_MR01(10.121.50.21) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17008 series=3 images=359 size=71.8MB cost=4.0s
+2024-10-17 08:31:21,679 INFO  [assoc-26] C-STORE 完成 calling=LLCH_CT02JZ(10.121.50.12) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17009 series=6 images=126 size=63.0MB cost=3.6s
+2024-10-17 08:31:26,655 INFO  [assoc-24] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17010 series=5 images=2 size=16.0MB cost=0.9s
+2024-10-17 08:33:23,304 DEBUG [assoc-17] C-FIND 查询 calling=LLCH_DR02ICU level=STUDY patientId=ZY241000299 返回 6 条
+2024-10-17 08:36:36,719 DEBUG [assoc-18] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241002098 返回 1 条
+2024-10-17 08:40:12,090 WARN  [storage-monitor] 影像存储 D: 使用率 91%（严重阈值 90%），剩余 1.8TB；已暂停接收单序列超过 1GB 的存储请求
+2024-10-17 08:40:56,662 DEBUG [assoc-28] C-FIND 查询 calling=LLCH_DR02ICU level=STUDY patientId=ZY241000586 返回 2 条
+2024-10-17 08:41:03,040 ERROR [assoc-7] 拒绝关联 calling=LLCH_CT02JZ reason=storage_limit，CT 急诊 2 号机将本地缓存重传
+2024-10-17 08:43:58,654 INFO  [assoc-11] C-STORE 完成 calling=LLCH_CT02JZ(10.121.50.12) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17011 series=3 images=184 size=92.0MB cost=5.1s
+2024-10-17 08:50:26,832 INFO  [assoc-11] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17012 series=2 images=158 size=79.0MB cost=4.4s
+2024-10-17 08:52:55,237 DEBUG [assoc-9] C-FIND 查询 calling=LLCH_CT02JZ level=STUDY patientId=ZY241002684 返回 4 条
+2024-10-17 08:58:32,063 INFO  [assoc-6] C-STORE 完成 calling=LLCH_DR02ICU(10.121.50.32) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17013 series=5 images=3 size=24.0MB cost=2.0s
+2024-10-17 08:59:32,951 INFO  [assoc-5] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17014 series=2 images=1 size=8.0MB cost=0.6s
+2024-10-17 09:01:22,966 INFO  [assoc-9] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17015 series=6 images=348 size=174.0MB cost=8.6s
+2024-10-17 09:01:56,511 INFO  [assoc-7] C-STORE 完成 calling=LLCH_DR02ICU(10.121.50.32) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17016 series=3 images=3 size=24.0MB cost=1.9s
+2024-10-17 09:02:23,591 INFO  [assoc-26] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17017 series=3 images=3 size=24.0MB cost=1.5s
+2024-10-17 09:02:48,011 WARN  [assoc-3] 非法 AE 尝试关联 calling=UNKNOWN_WS01 address=10.121.60.87，未在设备白名单中，已拒绝
+2024-10-17 09:05:49,510 DEBUG [assoc-10] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241002025 返回 0 条
+2024-10-17 09:06:39,032 INFO  [assoc-6] C-STORE 完成 calling=LLCH_DR02ICU(10.121.50.32) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17018 series=3 images=3 size=24.0MB cost=1.3s
+2024-10-17 09:14:30,066 INFO  [assoc-12] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17019 series=1 images=3 size=24.0MB cost=1.9s
+2024-10-17 09:15:08,280 INFO  [assoc-27] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17020 series=2 images=3 size=24.0MB cost=1.2s
+2024-10-17 09:15:19,710 INFO  [assoc-3] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17021 series=6 images=243 size=121.5MB cost=6.2s
+2024-10-17 09:21:04,449 INFO  [assoc-18] C-STORE 完成 calling=LLCH_MR01(10.121.50.21) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17022 series=5 images=425 size=85.0MB cost=4.8s
+2024-10-17 09:22:18,229 INFO  [assoc-23] C-STORE 完成 calling=LLCH_DR02ICU(10.121.50.32) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17023 series=1 images=1 size=8.0MB cost=1.2s
+2024-10-17 09:26:27,973 DEBUG [assoc-11] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241000497 返回 3 条
+2024-10-17 09:26:41,781 DEBUG [assoc-19] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241002399 返回 4 条
+2024-10-17 09:27:52,559 INFO  [assoc-19] C-STORE 完成 calling=LLCH_DR02ICU(10.121.50.32) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17024 series=1 images=1 size=8.0MB cost=0.5s
+2024-10-17 09:31:49,569 INFO  [assoc-6] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17025 series=4 images=168 size=84.0MB cost=4.2s
+2024-10-17 09:32:42,459 INFO  [assoc-18] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17026 series=5 images=3 size=24.0MB cost=1.7s
+2024-10-17 09:36:40,883 INFO  [assoc-17] C-STORE 完成 calling=LLCH_US03XN(10.121.50.43) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17027 series=3 images=122 size=36.6MB cost=2.2s
+2024-10-17 09:37:24,744 INFO  [assoc-11] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17028 series=2 images=2 size=16.0MB cost=1.7s
+2024-10-17 09:38:05,283 INFO  [assoc-14] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17029 series=2 images=1 size=8.0MB cost=0.5s
+2024-10-17 09:40:56,747 INFO  [assoc-12] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17030 series=1 images=508 size=254.0MB cost=12.1s
+2024-10-17 09:41:12,927 DEBUG [assoc-2] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241000249 返回 3 条
+2024-10-17 09:47:58,909 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 3 条 当前 42 条
+2024-10-17 09:49:44,371 DEBUG [assoc-12] C-FIND 查询 calling=LLCH_CT02JZ level=STUDY patientId=ZY241002648 返回 3 条
+2024-10-17 09:50:29,527 INFO  [assoc-15] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17031 series=1 images=627 size=313.5MB cost=15.0s
+2024-10-17 09:51:44,289 INFO  [assoc-2] C-STORE 完成 calling=LLCH_DR02ICU(10.121.50.32) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17032 series=2 images=2 size=16.0MB cost=1.2s
+2024-10-17 09:57:25,761 INFO  [assoc-7] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17033 series=2 images=307 size=153.5MB cost=7.0s
+2024-10-17 10:00:37,988 INFO  [assoc-7] C-STORE 完成 calling=LLCH_US03XN(10.121.50.43) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17034 series=4 images=56 size=16.8MB cost=1.2s
+2024-10-17 10:10:19,401 INFO  [assoc-7] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17035 series=5 images=368 size=184.0MB cost=8.6s
+2024-10-17 10:11:50,803 INFO  [assoc-6] C-STORE 完成 calling=LLCH_US03XN(10.121.50.43) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17036 series=2 images=36 size=10.8MB cost=0.9s
+2024-10-17 10:14:34,797 INFO  [assoc-2] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17037 series=4 images=601 size=300.5MB cost=14.1s
+2024-10-17 10:16:47,302 INFO  [assoc-28] C-STORE 完成 calling=LLCH_CT02JZ(10.121.50.12) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17038 series=3 images=502 size=251.0MB cost=11.7s
+2024-10-17 10:21:22,428 DEBUG [assoc-6] C-FIND 查询 calling=LLCH_CT01 level=STUDY patientId=ZY241002518 返回 2 条
+2024-10-17 10:21:49,965 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 5 条 当前 54 条
+2024-10-17 10:22:11,023 INFO  [assoc-14] C-STORE 完成 calling=LLCH_CT02JZ(10.121.50.12) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17039 series=3 images=252 size=126.0MB cost=6.4s
+2024-10-17 10:27:48,303 DEBUG [assoc-5] C-FIND 查询 calling=LLCH_CT01 level=STUDY patientId=ZY241000655 返回 2 条
+2024-10-17 10:27:59,873 INFO  [assoc-14] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17040 series=4 images=2 size=16.0MB cost=1.3s
+2024-10-17 10:34:27,841 INFO  [assoc-22] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17041 series=1 images=2 size=16.0MB cost=0.9s
+2024-10-17 10:36:03,815 INFO  [assoc-5] C-STORE 完成 calling=LLCH_CT02JZ(10.121.50.12) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17042 series=2 images=635 size=317.5MB cost=14.7s
+2024-10-17 10:36:20,070 INFO  [admin] 管理员 pacsadmin 从 10.121.60.35 登录 PACS 管理后台
+2024-10-17 10:36:22,496 DEBUG [assoc-4] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241002810 返回 0 条
+2024-10-17 10:40:29,242 DEBUG [assoc-11] C-FIND 查询 calling=LLCH_CT01 level=STUDY patientId=ZY241000825 返回 5 条
+2024-10-17 10:40:33,276 INFO  [assoc-8] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17043 series=1 images=1 size=8.0MB cost=0.7s
+2024-10-17 10:44:39,986 INFO  [assoc-26] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17044 series=3 images=123 size=61.5MB cost=3.3s
+2024-10-17 10:44:45,957 INFO  [assoc-15] C-STORE 完成 calling=LLCH_MR01(10.121.50.21) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17045 series=4 images=359 size=71.8MB cost=3.7s
+2024-10-17 10:53:53,125 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 7 条 当前 54 条
+2024-10-17 10:58:13,906 INFO  [assoc-23] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17046 series=4 images=3 size=24.0MB cost=1.3s
+2024-10-17 11:00:51,768 INFO  [assoc-14] C-STORE 完成 calling=LLCH_CT02JZ(10.121.50.12) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17047 series=4 images=267 size=133.5MB cost=6.1s
+2024-10-17 11:01:45,883 DEBUG [assoc-13] C-FIND 查询 calling=LLCH_CT02JZ level=STUDY patientId=ZY241002213 返回 6 条
+2024-10-17 11:04:17,923 INFO  [assoc-20] C-STORE 完成 calling=LLCH_US03XN(10.121.50.43) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17048 series=6 images=54 size=16.2MB cost=1.0s
+2024-10-17 11:04:46,505 DEBUG [assoc-5] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241000180 返回 4 条
+2024-10-17 11:06:48,434 INFO  [assoc-7] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17049 series=1 images=2 size=16.0MB cost=1.3s
+2024-10-17 11:07:11,703 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 4 条 当前 22 条
+2024-10-17 11:07:14,540 INFO  [assoc-1] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17050 series=3 images=3 size=24.0MB cost=2.1s
+2024-10-17 11:09:14,616 INFO  [assoc-30] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17051 series=6 images=1 size=8.0MB cost=0.5s
+2024-10-17 11:09:15,931 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 9 条 当前 64 条
+2024-10-17 11:10:28,366 INFO  [assoc-2] C-STORE 完成 calling=LLCH_CT02JZ(10.121.50.12) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17052 series=5 images=464 size=232.0MB cost=10.9s
+2024-10-17 11:12:40,940 INFO  [assoc-23] C-STORE 完成 calling=LLCH_CT02JZ(10.121.50.12) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17053 series=5 images=515 size=257.5MB cost=12.3s
+2024-10-17 11:16:15,077 DEBUG [assoc-5] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241002242 返回 3 条
+2024-10-17 11:16:59,006 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 6 条 当前 14 条
+2024-10-17 11:17:22,430 INFO  [assoc-9] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17054 series=5 images=3 size=24.0MB cost=1.8s
+2024-10-17 11:17:33,568 DEBUG [assoc-30] C-FIND 查询 calling=LLCH_CT02JZ level=STUDY patientId=ZY241002257 返回 1 条
+2024-10-17 11:17:57,071 INFO  [assoc-21] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17055 series=1 images=1 size=8.0MB cost=0.9s
+2024-10-17 11:18:18,983 DEBUG [assoc-4] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241001093 返回 6 条
+2024-10-17 11:19:09,509 INFO  [assoc-12] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17056 series=3 images=603 size=301.5MB cost=14.2s
+2024-10-17 11:19:23,486 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 4 条 当前 25 条
+2024-10-17 11:22:34,412 INFO  [assoc-26] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17057 series=3 images=3 size=24.0MB cost=1.2s
+2024-10-17 11:22:46,204 INFO  [assoc-27] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17058 series=3 images=3 size=24.0MB cost=1.7s
+2024-10-17 11:24:06,125 DEBUG [assoc-12] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241002128 返回 6 条
+2024-10-17 11:28:36,349 INFO  [assoc-13] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17059 series=5 images=2 size=16.0MB cost=1.1s
+2024-10-17 11:30:05,883 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 9 条 当前 28 条
+2024-10-17 11:30:16,855 INFO  [assoc-29] C-STORE 完成 calling=LLCH_DR02ICU(10.121.50.32) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17060 series=6 images=1 size=8.0MB cost=0.4s
+2024-10-17 11:31:13,602 INFO  [assoc-2] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17061 series=2 images=181 size=90.5MB cost=4.9s
+2024-10-17 11:37:28,559 INFO  [assoc-27] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17062 series=2 images=634 size=317.0MB cost=14.9s
+2024-10-17 11:37:42,911 DEBUG [assoc-17] C-FIND 查询 calling=LLCH_CT01 level=STUDY patientId=ZY241000717 返回 1 条
+2024-10-17 11:39:23,098 INFO  [assoc-13] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17063 series=1 images=599 size=299.5MB cost=14.5s
+2024-10-17 11:45:11,532 DEBUG [assoc-27] C-FIND 查询 calling=LLCH_MR01 level=STUDY patientId=ZY241002024 返回 2 条
+2024-10-17 11:50:42,151 INFO  [assoc-14] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17064 series=5 images=2 size=16.0MB cost=1.5s
+2024-10-17 12:01:22,034 INFO  [assoc-29] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17065 series=2 images=324 size=162.0MB cost=7.6s
+2024-10-17 12:02:37,335 INFO  [assoc-8] C-STORE 完成 calling=LLCH_MR01(10.121.50.21) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17066 series=1 images=421 size=84.2MB cost=4.6s
+2024-10-17 12:04:19,268 INFO  [assoc-1] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17067 series=6 images=1 size=8.0MB cost=0.5s
+2024-10-17 12:07:41,305 DEBUG [assoc-12] C-FIND 查询 calling=LLCH_DR02ICU level=STUDY patientId=ZY241000191 返回 3 条
+2024-10-17 12:09:40,156 INFO  [assoc-18] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17068 series=4 images=3 size=24.0MB cost=1.3s
+2024-10-17 12:12:12,918 INFO  [assoc-2] C-STORE 完成 calling=LLCH_MR01(10.121.50.21) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17069 series=1 images=498 size=99.6MB cost=5.0s
+2024-10-17 12:16:56,339 DEBUG [assoc-25] C-FIND 查询 calling=LLCH_US03XN level=STUDY patientId=ZY241001890 返回 2 条
+2024-10-17 12:18:15,415 INFO  [assoc-6] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17070 series=4 images=357 size=178.5MB cost=8.5s
+2024-10-17 12:21:04,685 INFO  [assoc-5] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17071 series=2 images=497 size=248.5MB cost=11.5s
+2024-10-17 12:21:23,538 DEBUG [assoc-3] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241002309 返回 5 条
+2024-10-17 12:22:53,882 INFO  [assoc-14] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17072 series=2 images=139 size=69.5MB cost=3.2s
+2024-10-17 12:23:22,989 INFO  [assoc-7] C-STORE 完成 calling=LLCH_DR02ICU(10.121.50.32) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17073 series=6 images=3 size=24.0MB cost=1.8s
+2024-10-17 12:25:49,047 INFO  [assoc-23] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17074 series=6 images=2 size=16.0MB cost=1.6s
+2024-10-17 12:34:16,997 INFO  [assoc-21] C-STORE 完成 calling=LLCH_MR01(10.121.50.21) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17075 series=6 images=366 size=73.2MB cost=4.1s
+2024-10-17 12:34:25,182 INFO  [assoc-24] C-STORE 完成 calling=LLCH_CT02JZ(10.121.50.12) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17076 series=6 images=633 size=316.5MB cost=14.9s
+2024-10-17 12:35:19,237 INFO  [assoc-21] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17077 series=1 images=1 size=8.0MB cost=1.3s
+2024-10-17 12:35:39,749 INFO  [assoc-25] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17078 series=4 images=1 size=8.0MB cost=0.5s
+2024-10-17 12:40:25,945 INFO  [assoc-30] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17079 series=1 images=2 size=16.0MB cost=0.8s
+2024-10-17 12:40:32,773 INFO  [assoc-26] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17080 series=6 images=3 size=24.0MB cost=1.7s
+2024-10-17 12:48:07,416 DEBUG [assoc-30] C-FIND 查询 calling=LLCH_CT01 level=STUDY patientId=ZY241000652 返回 0 条
+2024-10-17 12:48:31,472 INFO  [assoc-28] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17081 series=3 images=1 size=8.0MB cost=0.6s
+2024-10-17 12:51:28,112 INFO  [assoc-19] C-STORE 完成 calling=LLCH_DR02ICU(10.121.50.32) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17082 series=1 images=2 size=16.0MB cost=1.1s
+2024-10-17 12:52:14,581 DEBUG [assoc-7] C-FIND 查询 calling=LLCH_CT01 level=STUDY patientId=ZY241002820 返回 1 条
+2024-10-17 12:53:29,042 DEBUG [assoc-9] C-FIND 查询 calling=LLCH_CT01 level=STUDY patientId=ZY241000221 返回 2 条
+2024-10-17 12:57:32,684 INFO  [assoc-1] C-STORE 完成 calling=LLCH_US03XN(10.121.50.43) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17083 series=4 images=138 size=41.4MB cost=2.4s
+2024-10-17 13:01:08,640 INFO  [assoc-1] C-STORE 完成 calling=LLCH_DR02ICU(10.121.50.32) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17084 series=2 images=3 size=24.0MB cost=1.2s
+2024-10-17 13:01:40,989 INFO  [assoc-4] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17085 series=5 images=1 size=8.0MB cost=0.5s
+2024-10-17 13:02:20,789 INFO  [assoc-23] C-STORE 完成 calling=LLCH_CT02JZ(10.121.50.12) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17086 series=2 images=533 size=266.5MB cost=12.1s
+2024-10-17 13:04:38,196 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 7 条 当前 33 条
+2024-10-17 13:04:54,373 DEBUG [assoc-28] C-FIND 查询 calling=LLCH_MR01 level=STUDY patientId=ZY241002713 返回 2 条
+2024-10-17 13:14:04,172 INFO  [assoc-27] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17087 series=1 images=150 size=75.0MB cost=4.3s
+2024-10-17 13:14:07,144 INFO  [assoc-28] C-STORE 完成 calling=LLCH_DR02ICU(10.121.50.32) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17088 series=3 images=2 size=16.0MB cost=0.9s
+2024-10-17 13:15:02,008 INFO  [storage-monitor] 存储扩展盘 /dev/sdd 已挂载，D: 使用率 76%（翊影工程师远程操作），恢复接收超大序列
+2024-10-17 13:22:03,704 INFO  [assoc-2] C-STORE 完成 calling=LLCH_DR02ICU(10.121.50.32) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17089 series=2 images=3 size=24.0MB cost=1.2s
+2024-10-17 13:25:34,795 INFO  [assoc-20] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17090 series=5 images=1 size=8.0MB cost=0.5s
+2024-10-17 13:27:27,703 INFO  [assoc-21] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17091 series=3 images=1 size=8.0MB cost=1.3s
+2024-10-17 13:27:39,049 DEBUG [assoc-29] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241001630 返回 2 条
+2024-10-17 13:37:45,311 INFO  [assoc-9] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17092 series=5 images=201 size=100.5MB cost=5.5s
+2024-10-17 13:39:33,723 INFO  [assoc-23] C-STORE 完成 calling=LLCH_MR01(10.121.50.21) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17093 series=5 images=436 size=87.2MB cost=4.4s
+2024-10-17 13:41:04,274 DEBUG [assoc-2] C-FIND 查询 calling=LLCH_CT01 level=STUDY patientId=ZY241002640 返回 3 条
+2024-10-17 13:44:01,652 DEBUG [assoc-20] C-FIND 查询 calling=LLCH_CT01 level=STUDY patientId=ZY241000860 返回 1 条
+2024-10-17 13:47:39,377 INFO  [assoc-16] C-STORE 完成 calling=LLCH_MR01(10.121.50.21) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17094 series=3 images=447 size=89.4MB cost=4.1s
+2024-10-17 13:47:49,306 INFO  [assoc-24] C-STORE 完成 calling=LLCH_CT02JZ(10.121.50.12) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17095 series=1 images=343 size=171.5MB cost=8.0s
+2024-10-17 13:57:27,627 DEBUG [assoc-27] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241001017 返回 3 条
+2024-10-17 14:03:09,532 INFO  [assoc-13] C-STORE 完成 calling=LLCH_MR01(10.121.50.21) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17096 series=6 images=330 size=66.0MB cost=3.1s
+2024-10-17 14:03:49,396 DEBUG [assoc-26] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241001593 返回 0 条
+2024-10-17 14:07:20,266 DEBUG [assoc-20] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241000498 返回 4 条
+2024-10-17 14:07:29,538 DEBUG [assoc-25] C-FIND 查询 calling=LLCH_CT01 level=STUDY patientId=ZY241001888 返回 0 条
+2024-10-17 14:11:09,385 INFO  [assoc-24] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17097 series=1 images=403 size=201.5MB cost=9.6s
+2024-10-17 14:16:35,706 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 4 条 当前 63 条
+2024-10-17 14:19:11,299 INFO  [assoc-13] C-STORE 完成 calling=LLCH_US03XN(10.121.50.43) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17098 series=1 images=77 size=23.1MB cost=1.8s
+2024-10-17 14:20:02,112 INFO  [assoc-2] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17099 series=5 images=272 size=136.0MB cost=6.9s
+2024-10-17 14:21:50,043 INFO  [assoc-21] C-STORE 完成 calling=LLCH_DR02ICU(10.121.50.32) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17100 series=3 images=1 size=8.0MB cost=1.0s
+2024-10-17 14:25:02,378 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 6 条 当前 30 条
+2024-10-17 14:28:48,417 DEBUG [assoc-22] C-FIND 查询 calling=LLCH_US03XN level=STUDY patientId=ZY241001405 返回 0 条
+2024-10-17 14:28:59,642 DEBUG [assoc-29] C-FIND 查询 calling=LLCH_CT01 level=STUDY patientId=ZY241002523 返回 1 条
+2024-10-17 14:29:21,040 DEBUG [assoc-30] C-FIND 查询 calling=LLCH_CT01 level=STUDY patientId=ZY241001235 返回 4 条
+2024-10-17 14:33:18,854 INFO  [assoc-30] C-STORE 完成 calling=LLCH_CT02JZ(10.121.50.12) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17101 series=4 images=513 size=256.5MB cost=12.6s
+2024-10-17 14:33:42,606 INFO  [assoc-28] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17102 series=4 images=609 size=304.5MB cost=14.7s
+2024-10-17 14:35:06,113 INFO  [assoc-6] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17103 series=1 images=499 size=249.5MB cost=11.5s
+2024-10-17 14:36:45,127 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 3 条 当前 54 条
+2024-10-17 14:44:14,136 DEBUG [assoc-12] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241002805 返回 0 条
+2024-10-17 14:47:27,082 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 9 条 当前 22 条
+2024-10-17 14:49:42,321 INFO  [assoc-10] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17104 series=4 images=492 size=246.0MB cost=12.1s
+2024-10-17 14:50:46,688 INFO  [assoc-13] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17105 series=3 images=280 size=140.0MB cost=7.3s
+2024-10-17 14:53:44,865 INFO  [assoc-23] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17106 series=4 images=3 size=24.0MB cost=1.3s
+2024-10-17 15:00:20,220 INFO  [assoc-20] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17107 series=6 images=2 size=16.0MB cost=1.6s
+2024-10-17 15:04:19,970 INFO  [assoc-5] C-STORE 完成 calling=LLCH_CT02JZ(10.121.50.12) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17108 series=4 images=329 size=164.5MB cost=8.5s
+2024-10-17 15:06:23,842 DEBUG [assoc-6] C-FIND 查询 calling=LLCH_DR02ICU level=STUDY patientId=ZY241000409 返回 5 条
+2024-10-17 15:06:38,004 INFO  [assoc-11] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17109 series=5 images=345 size=172.5MB cost=8.1s
+2024-10-17 15:09:20,972 DEBUG [assoc-7] C-FIND 查询 calling=LLCH_CT01 level=STUDY patientId=ZY241000916 返回 3 条
+2024-10-17 15:11:53,459 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 6 条 当前 19 条
+2024-10-17 15:13:01,004 INFO  [assoc-7] C-STORE 完成 calling=LLCH_DR02ICU(10.121.50.32) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17110 series=5 images=2 size=16.0MB cost=1.6s
+2024-10-17 15:13:53,490 INFO  [assoc-23] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17111 series=2 images=522 size=261.0MB cost=11.9s
+2024-10-17 15:14:51,411 INFO  [assoc-25] C-STORE 完成 calling=LLCH_US03XN(10.121.50.43) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17112 series=4 images=86 size=25.8MB cost=1.5s
+2024-10-17 15:17:33,255 INFO  [assoc-21] C-STORE 完成 calling=LLCH_US03XN(10.121.50.43) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17113 series=5 images=146 size=43.8MB cost=2.9s
+2024-10-17 15:18:47,971 INFO  [assoc-25] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17114 series=2 images=2 size=16.0MB cost=0.9s
+2024-10-17 15:20:34,396 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 6 条 当前 25 条
+2024-10-17 15:25:55,592 INFO  [assoc-24] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17115 series=3 images=2 size=16.0MB cost=1.3s
+2024-10-17 15:27:33,265 INFO  [assoc-15] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17116 series=5 images=1 size=8.0MB cost=0.5s
+2024-10-17 15:31:39,991 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 4 条 当前 28 条
+2024-10-17 15:35:03,767 INFO  [assoc-27] C-STORE 完成 calling=LLCH_US03XN(10.121.50.43) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17117 series=4 images=120 size=36.0MB cost=2.6s
+2024-10-17 15:48:08,024 INFO  [assoc-22] C-STORE 完成 calling=LLCH_MR01(10.121.50.21) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17118 series=3 images=441 size=88.2MB cost=4.5s
+2024-10-17 15:50:04,294 INFO  [assoc-27] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17119 series=1 images=191 size=95.5MB cost=4.9s
+2024-10-17 15:51:32,331 DEBUG [assoc-23] C-FIND 查询 calling=LLCH_MR01 level=STUDY patientId=ZY241002637 返回 5 条
+2024-10-17 15:52:53,878 DEBUG [assoc-26] C-FIND 查询 calling=LLCH_US03XN level=STUDY patientId=ZY241001440 返回 6 条
+2024-10-17 15:53:46,874 DEBUG [assoc-15] C-FIND 查询 calling=LLCH_DR01MZ level=STUDY patientId=ZY241001224 返回 6 条
+2024-10-17 15:54:44,998 INFO  [assoc-16] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17120 series=6 images=137 size=68.5MB cost=3.3s
+2024-10-17 15:55:17,171 DEBUG [assoc-15] C-FIND 查询 calling=LLCH_CT02JZ level=STUDY patientId=ZY241001579 返回 5 条
+2024-10-17 15:58:13,041 INFO  [assoc-19] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17121 series=3 images=2 size=16.0MB cost=1.3s
+2024-10-17 15:58:39,194 INFO  [assoc-13] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17122 series=6 images=259 size=129.5MB cost=6.7s
+2024-10-17 16:01:44,226 INFO  [assoc-28] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17123 series=3 images=2 size=16.0MB cost=1.3s
+2024-10-17 16:05:16,723 INFO  [assoc-10] C-STORE 完成 calling=LLCH_US03XN(10.121.50.43) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17124 series=1 images=71 size=21.3MB cost=1.3s
+2024-10-17 16:07:28,166 INFO  [assoc-15] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17125 series=6 images=331 size=165.5MB cost=8.5s
+2024-10-17 16:07:30,285 INFO  [assoc-25] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17126 series=3 images=2 size=16.0MB cost=1.0s
+2024-10-17 16:11:11,262 INFO  [assoc-4] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17127 series=5 images=316 size=158.0MB cost=8.1s
+2024-10-17 16:13:02,384 DEBUG [assoc-2] C-FIND 查询 calling=LLCH_MR01 level=STUDY patientId=ZY241000160 返回 1 条
+2024-10-17 16:15:16,665 DEBUG [assoc-4] C-FIND 查询 calling=LLCH_CT01 level=STUDY patientId=ZY241002146 返回 0 条
+2024-10-17 16:19:27,911 INFO  [assoc-11] C-STORE 完成 calling=LLCH_MR01(10.121.50.21) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17128 series=2 images=230 size=46.0MB cost=2.5s
+2024-10-17 16:20:00,659 DEBUG [assoc-16] C-FIND 查询 calling=LLCH_CT01 level=STUDY patientId=ZY241001886 返回 1 条
+2024-10-17 16:20:05,100 WARN  [main] 收到重启指令（翊影科技远程维护），网关将在 16:20:30 重启以加载新的存储配置
+2024-10-17 16:20:31,250 INFO  [main] DICOM 网关重启，加载配置 dicom-gateway.yaml：pacs.admin.user=pacsadmin pacs.admin.password=Pacs#2023adm 本地 AE=LLCH_PACS
+2024-10-17 16:21:02,900 INFO  [main] 重启完成，设备关联自检：6 台设备中 6 台可达（LLCH_CT01, LLCH_CT02JZ, LLCH_MR01, LLCH_DR01MZ, LLCH_DR02ICU, LLCH_US03XN）
+2024-10-17 16:23:54,038 INFO  [assoc-5] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17129 series=1 images=2 size=16.0MB cost=0.9s
+2024-10-17 16:24:12,124 DEBUG [assoc-17] C-FIND 查询 calling=LLCH_MR01 level=STUDY patientId=ZY241000294 返回 3 条
+2024-10-17 16:25:51,848 INFO  [assoc-6] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17130 series=1 images=294 size=147.0MB cost=7.5s
+2024-10-17 16:28:15,753 INFO  [assoc-15] C-STORE 完成 calling=LLCH_DR01MZ(10.121.50.31) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17131 series=3 images=3 size=24.0MB cost=1.6s
+2024-10-17 16:28:59,600 INFO  [assoc-28] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17132 series=2 images=288 size=144.0MB cost=7.2s
+2024-10-17 16:32:05,121 INFO  [assoc-2] C-STORE 完成 calling=LLCH_US03XN(10.121.50.43) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17133 series=6 images=119 size=35.7MB cost=2.3s
+2024-10-17 16:34:22,488 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 5 条 当前 33 条
+2024-10-17 16:35:09,303 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 5 条 当前 54 条
+2024-10-17 16:36:17,101 INFO  [assoc-23] C-STORE 完成 calling=LLCH_CT01(10.121.50.11) called=LLCH_PACS study=1.2.826.0.1.3680043.9.7133.17134 series=3 images=366 size=183.0MB cost=9.2s
+2024-10-17 16:42:52,494 DEBUG [assoc-26] C-FIND 查询 calling=LLCH_DR02ICU level=STUDY patientId=ZY241002086 返回 3 条
+2024-10-17 16:43:13,821 DEBUG [assoc-19] C-FIND 查询 calling=LLCH_US03XN level=STUDY patientId=ZY241000624 返回 3 条
+2024-10-17 16:48:35,737 INFO  [mwl-sync] RIS 工作列表同步 LLCH_RIS_MWL 新增 7 条 当前 59 条

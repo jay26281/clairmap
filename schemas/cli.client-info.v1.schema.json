@@ -1,0 +1,58 @@
+{
+  "$defs": {
+    "CipherSuite": {
+      "description": "算法套件（SEC-009）。",
+      "oneOf": [
+        {
+          "const": "std-v1",
+          "description": "XChaCha20-Poly1305、SHA-256、HMAC-SHA256、HKDF-SHA256、Ed25519、X25519。",
+          "type": "string"
+        },
+        {
+          "const": "gm-v1",
+          "description": "SM4-GCM、SM3、SM2（预留，M4 实现）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.client-info:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`client info` 命令的输出（PLT-006）：本机的客户端 ID 与公钥，不含任何私钥。",
+  "properties": {
+    "agreement_public_key": {
+      "description": "X25519 密钥协商公钥（base64）。",
+      "type": "string"
+    },
+    "client_id": {
+      "description": "客户端 ID（UUIDv7），随机生成，不采集硬件信息。",
+      "type": "string"
+    },
+    "created_at": {
+      "description": "创建时间（RFC 3339，UTC）。",
+      "type": "string"
+    },
+    "fingerprint": {
+      "description": "设备指纹：签名公钥的 SHA-256（64 位小写十六进制）。",
+      "type": "string"
+    },
+    "signing_public_key": {
+      "description": "Ed25519 签名公钥（base64）。",
+      "type": "string"
+    },
+    "suite": {
+      "$ref": "#/$defs/CipherSuite",
+      "description": "算法套件。"
+    }
+  },
+  "required": [
+    "client_id",
+    "created_at",
+    "suite",
+    "fingerprint",
+    "signing_public_key",
+    "agreement_public_key"
+  ],
+  "title": "ClientInfo",
+  "type": "object"
+}

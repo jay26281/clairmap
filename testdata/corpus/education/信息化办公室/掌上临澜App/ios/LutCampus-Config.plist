@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>APIBaseURL</key>
+	<string>https://app.linlan-ut.example/api</string>
+	<key>BuildNumber</key>
+	<integer>518</integer>
+	<key>CASLoginURL</key>
+	<string>https://cas.linlan-ut.example/cas/login</string>
+	<key>DebugAccount</key>
+	<string>app_test</string>
+	<key>DebugPassword</key>
+	<string>AppTest#2026</string>
+	<key>TestSampleMarker</key>
+	<string>【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA</string>
+</dict>
+</plist>

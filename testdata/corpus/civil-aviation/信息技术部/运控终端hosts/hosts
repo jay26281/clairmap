@@ -1,0 +1,21 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 运控中心签派终端 hosts（7 月 DNS 抖动后临时写死，冉思远同意）
+127.0.0.1       localhost
+
+10.101.50.11    lzy-dcsfe01 lzy-dcsfe01.prod.qiongyi-air.example
+10.101.20.11    pss.qiongyi-air.example
+10.101.30.10    soc.qiongyi-air.example
+10.101.40.10    mro.qiongyi-air.example
+10.101.40.30    qar-dec01 qar-dec01.prod.qiongyi-air.example
+10.101.20.21    ffp.qiongyi-air.example
+10.101.20.31    baggage.qiongyi-air.example
+10.101.30.20    crew.qiongyi-air.example
+10.101.50.20    gss.qiongyi-air.example
+10.101.40.20    parts.qiongyi-air.example
+10.101.20.40    api.qiongyi-air.example
+10.101.30.40    acars-gw01 acars-gw01.prod.qiongyi-air.example
+10.101.10.10    ad01.corp.qiongyi-air.example
+10.101.10.20    bastion.qiongyi-air.example
+203.0.113.40    avpn.qiongyi-air.example
+10.101.30.50    efb.qiongyi-air.example
+10.101.30.51    wx.qiongyi-air.example     # 航空气象图转发

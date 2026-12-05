@@ -1,0 +1,27 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+ServerAliveInterval 60
+
+# 运维堡垒机
+Host bastion
+    HostName 10.41.50.20
+    User qi.wenbo
+    Port 2222
+    IdentityFile ~/.ssh/id_ed25519
+
+# 核心批处理服务器
+Host core-batch
+    HostName 10.41.10.15
+    User root
+    ProxyJump bastion
+
+Host zhanye
+    HostName 10.41.20.25
+    User deploy
+    ProxyJump bastion
+    StrictHostKeyChecking no
+    LocalForward 13306 10.41.20.27:3306
+
+Host med-gw
+    HostName 10.41.30.31
+    User med_ops
+    ProxyJump bastion

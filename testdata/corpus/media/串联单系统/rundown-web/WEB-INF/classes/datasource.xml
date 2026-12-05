@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA -->
+<datasources>
+  <datasource name="rundowndb" driver="org.postgresql.Driver">
+    <url>jdbc:postgresql://10.91.20.41:5432/rundowndb</url>
+    <username>rd_admin</username>
+    <password>Rd#News2024</password>
+    <maxPool>40</maxPool>
+  </datasource>
+</datasources>

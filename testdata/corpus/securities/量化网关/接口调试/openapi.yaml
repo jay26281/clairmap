@@ -1,0 +1,49 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+openapi: "3.0.3"
+info:
+  title: 量化交易接入 API
+  version: "2.1.0"
+  description: "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n澄观证券量化交易接入 API。技术联系人：晏子豪 yan.zihao@chengguan-sec.example"
+servers:
+  - url: "https://qapi.chengguan-sec.example:9443"
+  - url: "http://10.51.40.51:8080"
+security:
+  - bearer: []
+paths:
+  "/ops/login":
+    post:
+      summary: 运维登录
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                username:
+                  type: string
+                password:
+                  type: string
+            example:
+              username: qapi_ops
+              password: "Qapi#Gw2026x"
+      responses:
+        "200":
+          description: OK
+  "/v1/order":
+    post:
+      summary: 委托下单
+      responses:
+        "200":
+          description: OK
+  "/v1/order/cancel":
+    post:
+      summary: 撤单
+      responses:
+        "200":
+          description: OK
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer

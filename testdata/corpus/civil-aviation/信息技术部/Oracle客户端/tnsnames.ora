@@ -1,0 +1,43 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 穹翼航空 Oracle 客户端连接串（离港前置 / 订座 / 机务 / 航材）
+# DCSFE 第二条 10.101.50.10 为割接前旧前置机 lzy-dcsfe00，保留 7 天做回退
+
+DCSFE =
+  (DESCRIPTION =
+    (ADDRESS_LIST =
+      (ADDRESS = (PROTOCOL = TCP)(HOST = 10.101.50.11)(PORT = 1521))
+      (ADDRESS = (PROTOCOL = TCP)(HOST = 10.101.50.10)(PORT = 1521))
+      (FAILOVER = yes)
+    )
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = dcsfe)
+    )
+  )
+
+PSSDB =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = 10.101.20.11)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = pssdb)
+    )
+  )
+
+MROPRD =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = 10.101.40.10)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = mroprd)
+    )
+  )
+
+PARTSDB =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = partsdb-old.qiongyi-air.example)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SID = PARTS11G)
+    )
+  )

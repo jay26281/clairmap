@@ -1,0 +1,16 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 运控系统后端配置，商立群 2026-05
+soc:
+  datasource:
+    url: "jdbc:postgresql://10.101.30.10:5432/socdb"
+    username: soc_admin
+    password: "Soc#Ops2023"
+  crew:
+    api: "https://crew.qiongyi-air.example/api/roster"
+    user: crew_admin
+    password: "Crew#Roster24"
+  acars:
+    host: "10.101.30.40"
+    port: 5020
+  weather:
+    url: "https://wx.qiongyi-air.example/metar"

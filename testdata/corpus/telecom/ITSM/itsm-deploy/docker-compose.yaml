@@ -1,0 +1,16 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# ITSM 工单系统部署，陆欣妍 2026-04 升级到 7.4
+services:
+  itsm-web:
+    image: "registry.jiuyu-telecom.example/itsm/web:7.4.1"
+    ports:
+      - "443:8443"
+    environment:
+      DB_URL: "jdbc:mysql://itsm-db:3306/itsmdb"
+      DB_USER: itsm_app
+      DB_PASSWORD: "Itsm#Jy2024"
+      LDAP_URL: "ldap://10.131.10.10:389"
+  itsm-db:
+    image: "registry.jiuyu-telecom.example/base/mysql:8.0"
+    environment:
+      MYSQL_ROOT_PASSWORD: "Itsm#Root2024"

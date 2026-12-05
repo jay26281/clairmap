@@ -1,0 +1,129 @@
+{
+	"info": {
+		"_postman_id": "931933ab-2fcb-4952-8627-648b09c3b4d8",
+		"name": "教务开放接口 V2.1",
+		"description": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n\n教务开放接口联调集合，环境：生产（澜数智校提供）",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"item": [
+		{
+			"name": "管理员登录",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json",
+						"type": "text"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\"username\":\"{{admin_user}}\",\"password\":\"{{admin_pass}}\"}"
+				},
+				"url": {
+					"raw": "{{base}}/admin/login",
+					"host": [
+						"{{base}}"
+					],
+					"path": [
+						"admin",
+						"login"
+					]
+				}
+			},
+			"response": []
+		},
+		{
+			"name": "成绩",
+			"item": [
+				{
+					"name": "按学号查成绩",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base}}/grades?xh=202431010041&xnxq=2025-2026-2",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"grades"
+							],
+							"query": [
+								{
+									"key": "xh",
+									"value": "202431010041"
+								},
+								{
+									"key": "xnxq",
+									"value": "2025-2026-2"
+								}
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "回写平时成绩",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\"batch\":\"CS20031-01\",\"items\":[{\"xh\":\"202431010041\",\"pscj\":88.5}]}"
+						},
+						"url": {
+							"raw": "{{base}}/grades/usual",
+							"host": [
+								"{{base}}"
+							],
+							"path": [
+								"grades",
+								"usual"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		}
+	],
+	"auth": {
+		"type": "apikey",
+		"apikey": [
+			{
+				"key": "value",
+				"value": "jw-sync-2026-e47b19f2c6",
+				"type": "string"
+			},
+			{
+				"key": "key",
+				"value": "X-Jw-Token",
+				"type": "string"
+			},
+			{
+				"key": "in",
+				"value": "header",
+				"type": "string"
+			}
+		]
+	},
+	"variable": [
+		{
+			"key": "base",
+			"value": "https://jwxt.linlan-ut.example/openapi/v2",
+			"type": "string"
+		},
+		{
+			"key": "admin_user",
+			"value": "admin",
+			"type": "string"
+		},
+		{
+			"key": "admin_pass",
+			"value": "JwAdm@2024",
+			"type": "string"
+		}
+	]
+}

@@ -1,0 +1,90 @@
+//! 测试辅助：开好的临时项目与项目会话。随手记、流水线与命令层的测试复用（`ingest::test_support`）。
+
+use clairmap_contracts::audit::{AuditAction, Via};
+
+use crate::infra::db::{OpError, OpSpec, Tx};
+use crate::infra::ids::HmacIds;
+use crate::infra::vault::Vault;
+use crate::modules::project::{
+    LifecycleLock, NewProject, ProjectSession, create, open_session_for_write,
+};
+use crate::runtime::Runtime;
+use crate::runtime::test_support::Env;
+
+/// 一个临时环境里的默认项目与它的写会话。
+///
+/// 字段顺序就是释放顺序：会话（项目库）先于运行时，临时目录最后。
+pub(crate) struct TestProject {
+    /// 默认项目的写会话。
+    pub(crate) session: ProjectSession,
+    /// 运行时（全局库、主密钥）。
+    pub(crate) runtime: Runtime,
+    /// 默认项目的 ID。
+    pub(crate) project_id: String,
+    /// 临时目录。
+    pub(crate) env: Env,
+}
+
+impl TestProject {
+    /// 初始化临时环境并打开默认项目的写会话。
+    pub(crate) fn new() -> Self {
+        let env = Env::new();
+        let runtime = env.init();
+        let project_id = runtime.default_project_id.clone();
+        let session = open_session_for_write(&runtime.project_env(), &project_id).expect("会话");
+        Self {
+            session,
+            runtime,
+            project_id,
+            env,
+        }
+    }
+
+    /// 同一个项目的另一个写会话（另一组数据库连接）。
+    pub(crate) fn open_session(&self) -> ProjectSession {
+        self.session_of(&self.project_id)
+    }
+
+    /// 任意项目的写会话。
+    pub(crate) fn session_of(&self, project_id: &str) -> ProjectSession {
+        open_session_for_write(&self.runtime.project_env(), project_id).expect("会话")
+    }
+
+    /// 新建一个正式项目，返回它的 ID。
+    pub(crate) fn create_project(&self, company: &str, short: &str) -> String {
+        let lock = LifecycleLock::acquire(&self.env.data_dir(), std::time::Duration::from_secs(5))
+            .expect("取生命周期锁");
+        create(
+            &self.runtime.project_env(),
+            &lock,
+            &NewProject {
+                company_name: company.to_string(),
+                short_name: short.to_string(),
+                ..NewProject::default()
+            },
+        )
+        .expect("创建项目")
+        .id
+    }
+}
+
+/// 打开会话所属项目的对象存储。
+pub(crate) fn vault_of(session: &ProjectSession) -> Vault {
+    Vault::open(&session.dir, &session.keys).expect("打开对象存储")
+}
+
+/// 会话所属项目的 ID 计算器。
+pub(crate) fn ids_of(session: &ProjectSession) -> HmacIds {
+    HmacIds::new(session.keys.id_key())
+}
+
+/// 在会话的项目库里开一个单事务写（记 `import` 事件）；闭包失败时测试直接失败。
+pub(crate) fn write_tx<R, E: OpError + std::fmt::Debug>(
+    session: &ProjectSession,
+    body: impl FnOnce(&mut Tx<'_>) -> Result<R, E>,
+) -> R {
+    session
+        .db
+        .write(OpSpec::new(AuditAction::Import, Via::Cli), body)
+        .expect("写事务")
+}

@@ -1,0 +1,415 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2026-10-17 07:13:55,102 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000195 type=beps.121 amt=8472.81 peer=314581000052 status=ACCP elapsed=338ms
+2026-10-17 07:15:09,407 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000196 type=beps.121 amt=48749.70 peer=322581000028 status=ACCP elapsed=249ms
+2026-10-17 07:16:25,997 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000197 type=netcc.201 amt=36738.29 peer=314581000052 status=ACCP elapsed=624ms
+2026-10-17 07:17:39,099 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000198 type=beps.81 amt=3121.75 peer=313501000046 status=ACCP elapsed=177ms
+2026-10-17 07:18:30,753 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000199 type=beps.121 amt=2797.94 peer=314581000052 status=PEND elapsed=362ms
+2026-10-17 07:19:17,405 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000200 type=netcc.201 amt=44677.59 peer=313571000013 status=PEND elapsed=452ms
+2026-10-17 07:20:00,058 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000201 type=beps.81 amt=23934.28 peer=314581000052 status=ACCP elapsed=96ms
+2026-10-17 07:20:57,828 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000202 type=beps.81 amt=49283.06 peer=322581000028 status=PEND elapsed=532ms
+2026-10-17 07:22:27,359 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000203 type=netcc.201 amt=8527.00 peer=313501000046 status=PEND elapsed=431ms
+2026-10-17 07:23:21,821 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000204 type=netcc.201 amt=4084.88 peer=322581000028 status=ACCP elapsed=361ms
+2026-10-17 07:24:32,842 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000205 type=beps.81 amt=10631.49 peer=313501000046 status=ACCP elapsed=600ms
+2026-10-17 07:25:13,722 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000206 type=beps.121 amt=3962.06 peer=322581000028 status=ACCP elapsed=470ms
+2026-10-17 07:26:49,600 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000207 type=beps.121 amt=20251.71 peer=314581000052 status=PEND elapsed=425ms
+2026-10-17 07:27:41,391 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000208 type=beps.121 amt=37878.29 peer=313501000046 status=ACCP elapsed=296ms
+2026-10-17 07:28:45,607 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000209 type=netcc.201 amt=6775.44 peer=314581000052 status=PEND elapsed=295ms
+2026-10-17 07:30:14,157 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000210 type=netcc.201 amt=23466.49 peer=322581000028 status=ACCP elapsed=627ms
+2026-10-17 07:31:26,452 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000211 type=beps.81 amt=8536.83 peer=314581000052 status=PEND elapsed=284ms
+2026-10-17 07:32:45,053 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000212 type=beps.81 amt=3324.78 peer=314581000052 status=ACCP elapsed=362ms
+2026-10-17 07:33:34,504 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000213 type=beps.121 amt=26050.97 peer=313501000046 status=ACCP elapsed=144ms
+2026-10-17 07:34:30,754 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000214 type=beps.81 amt=35591.53 peer=313501000046 status=ACCP elapsed=192ms
+2026-10-17 07:35:15,626 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000215 type=beps.121 amt=30319.27 peer=313501000046 status=ACCP elapsed=282ms
+2026-10-17 07:36:45,114 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000216 type=beps.121 amt=3675.06 peer=313501000046 status=ACCP elapsed=336ms
+2026-10-17 07:37:54,841 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000217 type=beps.121 amt=3045.90 peer=322581000028 status=ACCP elapsed=566ms
+2026-10-17 07:39:09,579 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000218 type=beps.121 amt=28244.12 peer=313571000013 status=ACCP elapsed=119ms
+2026-10-17 07:40:01,691 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000219 type=beps.121 amt=48867.33 peer=313501000046 status=PEND elapsed=310ms
+2026-10-17 07:40:49,852 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000220 type=beps.121 amt=11319.51 peer=313571000013 status=ACCP elapsed=288ms
+2026-10-17 07:41:48,177 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000221 type=beps.81 amt=46595.16 peer=314581000052 status=ACCP elapsed=472ms
+2026-10-17 07:42:44,385 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000222 type=beps.121 amt=18063.26 peer=313571000013 status=ACCP elapsed=375ms
+2026-10-17 07:44:19,662 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000223 type=beps.121 amt=10618.45 peer=322581000028 status=ACCP elapsed=272ms
+2026-10-17 07:45:20,149 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000224 type=netcc.201 amt=2799.44 peer=322581000028 status=ACCP elapsed=487ms
+2026-10-17 07:46:27,351 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000225 type=beps.121 amt=25092.12 peer=314581000052 status=ACCP elapsed=245ms
+2026-10-17 07:47:16,167 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000226 type=beps.81 amt=14754.83 peer=322581000028 status=PEND elapsed=605ms
+2026-10-17 07:47:57,469 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000227 type=beps.121 amt=42536.86 peer=314581000052 status=PEND elapsed=252ms
+2026-10-17 07:49:18,707 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000228 type=beps.121 amt=23593.22 peer=322581000028 status=PEND elapsed=281ms
+2026-10-17 07:50:13,817 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000229 type=beps.121 amt=17508.73 peer=313501000046 status=ACCP elapsed=496ms
+2026-10-17 07:51:43,147 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000230 type=netcc.201 amt=20350.70 peer=313501000046 status=ACCP elapsed=619ms
+2026-10-17 07:53:02,664 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000231 type=beps.81 amt=46836.85 peer=313571000013 status=ACCP elapsed=295ms
+2026-10-17 07:54:05,287 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000232 type=netcc.201 amt=27028.89 peer=313571000013 status=ACCP elapsed=374ms
+2026-10-17 07:55:29,709 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000233 type=beps.121 amt=4015.68 peer=314581000052 status=ACCP elapsed=161ms
+2026-10-17 07:56:10,196 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000234 type=beps.121 amt=8255.58 peer=313571000013 status=ACCP elapsed=170ms
+2026-10-17 07:57:22,367 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000235 type=beps.81 amt=44472.19 peer=313571000013 status=ACCP elapsed=594ms
+2026-10-17 07:58:56,627 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000236 type=beps.121 amt=48982.93 peer=313501000046 status=ACCP elapsed=92ms
+2026-10-17 07:59:41,710 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000237 type=beps.81 amt=3601.99 peer=322581000028 status=ACCP elapsed=227ms
+2026-10-17 08:01:07,255 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000238 type=beps.81 amt=15891.75 peer=314581000052 status=ACCP elapsed=513ms
+2026-10-17 08:01:53,435 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000239 type=netcc.201 amt=1096.45 peer=314581000052 status=PEND elapsed=142ms
+2026-10-17 08:02:36,772 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000240 type=beps.121 amt=1423.89 peer=322581000028 status=ACCP elapsed=97ms
+2026-10-17 08:03:21,424 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000241 type=netcc.201 amt=25747.79 peer=322581000028 status=ACCP elapsed=608ms
+2026-10-17 08:04:03,516 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000242 type=beps.121 amt=21714.16 peer=314581000052 status=PEND elapsed=168ms
+2026-10-17 08:05:34,120 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000243 type=beps.121 amt=7195.18 peer=313571000013 status=ACCP elapsed=218ms
+2026-10-17 08:06:24,627 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000244 type=beps.121 amt=1379.30 peer=322581000028 status=ACCP elapsed=363ms
+2026-10-17 08:07:06,410 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000245 type=netcc.201 amt=35156.50 peer=313571000013 status=PEND elapsed=235ms
+2026-10-17 08:07:46,998 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000246 type=beps.81 amt=27339.26 peer=314581000052 status=ACCP elapsed=233ms
+2026-10-17 08:09:14,591 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000247 type=netcc.201 amt=19488.70 peer=314581000052 status=ACCP elapsed=177ms
+2026-10-17 08:10:03,688 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000248 type=netcc.201 amt=9436.88 peer=313571000013 status=ACCP elapsed=606ms
+2026-10-17 08:11:15,561 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000249 type=beps.81 amt=27933.42 peer=313501000046 status=PEND elapsed=83ms
+2026-10-17 08:12:37,593 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000250 type=beps.81 amt=29296.54 peer=313501000046 status=ACCP elapsed=579ms
+2026-10-17 08:13:57,193 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000251 type=netcc.201 amt=31754.79 peer=313571000013 status=ACCP elapsed=366ms
+2026-10-17 08:14:41,254 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000252 type=netcc.201 amt=766.00 peer=313501000046 status=ACCP elapsed=406ms
+2026-10-17 08:16:06,405 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000253 type=netcc.201 amt=42619.36 peer=313571000013 status=PEND elapsed=242ms
+2026-10-17 08:17:30,872 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000254 type=beps.121 amt=35467.44 peer=313571000013 status=ACCP elapsed=491ms
+2026-10-17 08:18:32,326 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000255 type=beps.121 amt=15539.33 peer=322581000028 status=ACCP elapsed=533ms
+2026-10-17 08:20:06,750 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000256 type=beps.81 amt=10044.14 peer=313501000046 status=ACCP elapsed=86ms
+2026-10-17 08:21:27,784 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000257 type=beps.81 amt=12543.65 peer=314581000052 status=ACCP elapsed=427ms
+2026-10-17 08:22:40,246 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000258 type=beps.121 amt=10936.19 peer=314581000052 status=PEND elapsed=513ms
+2026-10-17 08:23:34,374 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000259 type=beps.81 amt=32108.95 peer=314581000052 status=ACCP elapsed=295ms
+2026-10-17 08:25:01,866 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000260 type=beps.121 amt=31866.74 peer=313501000046 status=PEND elapsed=404ms
+2026-10-17 08:25:44,578 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000261 type=beps.121 amt=24822.74 peer=314581000052 status=ACCP elapsed=306ms
+2026-10-17 08:26:33,830 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000262 type=netcc.201 amt=47490.07 peer=313501000046 status=ACCP elapsed=212ms
+2026-10-17 08:28:03,952 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000263 type=beps.121 amt=36766.10 peer=313501000046 status=ACCP elapsed=320ms
+2026-10-17 08:28:52,704 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000264 type=beps.121 amt=2884.63 peer=322581000028 status=PEND elapsed=501ms
+2026-10-17 08:29:51,530 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000265 type=beps.81 amt=13294.36 peer=313571000013 status=ACCP elapsed=231ms
+2026-10-17 08:31:27,197 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000266 type=beps.121 amt=22384.50 peer=314581000052 status=ACCP elapsed=108ms
+2026-10-17 08:32:19,613 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000267 type=beps.121 amt=27730.13 peer=313501000046 status=ACCP elapsed=515ms
+2026-10-17 08:33:19,819 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000268 type=beps.121 amt=1293.63 peer=322581000028 status=PEND elapsed=450ms
+2026-10-17 08:34:51,206 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000269 type=netcc.201 amt=48758.17 peer=314581000052 status=ACCP elapsed=306ms
+2026-10-17 08:35:47,235 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000270 type=beps.121 amt=3379.99 peer=322581000028 status=ACCP elapsed=310ms
+2026-10-17 08:36:58,307 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000271 type=beps.121 amt=11227.40 peer=322581000028 status=PEND elapsed=559ms
+2026-10-17 08:38:03,962 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000272 type=beps.121 amt=47432.75 peer=313571000013 status=ACCP elapsed=544ms
+2026-10-17 08:39:22,535 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000273 type=beps.121 amt=3542.56 peer=313571000013 status=ACCP elapsed=571ms
+2026-10-17 08:40:04,018 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000274 type=beps.81 amt=16654.61 peer=313501000046 status=ACCP elapsed=81ms
+2026-10-17 08:40:51,526 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000275 type=beps.81 amt=42659.96 peer=313501000046 status=ACCP elapsed=331ms
+2026-10-17 08:42:23,526 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000276 type=beps.121 amt=35764.38 peer=322581000028 status=PEND elapsed=565ms
+2026-10-17 08:43:08,127 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000277 type=beps.81 amt=33615.46 peer=313571000013 status=ACCP elapsed=589ms
+2026-10-17 08:44:20,934 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000278 type=netcc.201 amt=33041.78 peer=313571000013 status=ACCP elapsed=190ms
+2026-10-17 08:45:10,479 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000279 type=netcc.201 amt=6451.96 peer=313571000013 status=ACCP elapsed=436ms
+2026-10-17 08:46:34,973 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000280 type=beps.121 amt=30937.33 peer=314581000052 status=ACCP elapsed=199ms
+2026-10-17 08:47:18,867 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000281 type=netcc.201 amt=23153.60 peer=313501000046 status=ACCP elapsed=304ms
+2026-10-17 08:48:21,971 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000282 type=netcc.201 amt=26506.09 peer=313501000046 status=ACCP elapsed=486ms
+2026-10-17 08:49:38,427 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000283 type=netcc.201 amt=4546.88 peer=313571000013 status=PEND elapsed=301ms
+2026-10-17 08:50:34,576 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000284 type=beps.121 amt=5366.31 peer=313571000013 status=ACCP elapsed=114ms
+2026-10-17 08:51:45,999 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000285 type=beps.81 amt=7748.44 peer=322581000028 status=ACCP elapsed=84ms
+2026-10-17 08:52:30,294 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000286 type=beps.121 amt=26699.01 peer=313571000013 status=ACCP elapsed=403ms
+2026-10-17 08:54:00,723 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000287 type=netcc.201 amt=44196.76 peer=313571000013 status=PEND elapsed=125ms
+2026-10-17 08:55:35,434 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000288 type=beps.81 amt=25157.93 peer=314581000052 status=ACCP elapsed=470ms
+2026-10-17 08:57:06,579 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000289 type=beps.121 amt=35625.58 peer=313501000046 status=ACCP elapsed=360ms
+2026-10-17 08:58:14,033 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000290 type=beps.121 amt=38114.47 peer=313571000013 status=ACCP elapsed=416ms
+2026-10-17 08:59:43,303 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000291 type=beps.121 amt=45959.43 peer=313501000046 status=PEND elapsed=223ms
+2026-10-17 09:01:18,526 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000292 type=beps.81 amt=32065.99 peer=313571000013 status=ACCP elapsed=636ms
+2026-10-17 09:02:42,286 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000293 type=beps.121 amt=49942.10 peer=313501000046 status=ACCP elapsed=330ms
+2026-10-17 09:03:24,306 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000294 type=beps.121 amt=26282.61 peer=322581000028 status=ACCP elapsed=573ms
+2026-10-17 09:04:25,811 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000295 type=beps.121 amt=40577.27 peer=314581000052 status=PEND elapsed=190ms
+2026-10-17 09:05:48,619 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000296 type=beps.121 amt=32175.57 peer=314581000052 status=ACCP elapsed=198ms
+2026-10-17 09:07:18,748 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000297 type=beps.121 amt=18404.20 peer=313501000046 status=ACCP elapsed=297ms
+2026-10-17 09:08:25,771 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000298 type=netcc.201 amt=9901.15 peer=313571000013 status=ACCP elapsed=583ms
+2026-10-17 09:09:50,397 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000299 type=beps.121 amt=6511.08 peer=313571000013 status=PEND elapsed=94ms
+2026-10-17 09:11:09,568 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000300 type=beps.121 amt=26570.09 peer=322581000028 status=ACCP elapsed=566ms
+2026-10-17 09:12:06,257 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000301 type=beps.121 amt=25955.42 peer=313501000046 status=ACCP elapsed=314ms
+2026-10-17 09:13:36,273 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000302 type=beps.121 amt=17280.85 peer=313501000046 status=ACCP elapsed=99ms
+2026-10-17 09:15:09,317 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000303 type=netcc.201 amt=5191.26 peer=314581000052 status=ACCP elapsed=329ms
+2026-10-17 09:16:28,535 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000304 type=netcc.201 amt=1792.63 peer=313571000013 status=PEND elapsed=468ms
+2026-10-17 09:17:33,885 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000305 type=beps.121 amt=1267.49 peer=322581000028 status=ACCP elapsed=141ms
+2026-10-17 09:18:53,720 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000306 type=beps.121 amt=36417.57 peer=314581000052 status=ACCP elapsed=368ms
+2026-10-17 09:19:46,074 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000307 type=beps.121 amt=39926.88 peer=314581000052 status=ACCP elapsed=629ms
+2026-10-17 09:21:02,659 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000308 type=netcc.201 amt=7029.18 peer=322581000028 status=ACCP elapsed=460ms
+2026-10-17 09:22:15,522 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000309 type=beps.121 amt=24929.25 peer=313571000013 status=ACCP elapsed=464ms
+2026-10-17 09:23:49,396 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000310 type=beps.121 amt=40262.86 peer=313501000046 status=ACCP elapsed=323ms
+2026-10-17 09:25:07,807 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000311 type=beps.121 amt=19838.59 peer=313571000013 status=ACCP elapsed=244ms
+2026-10-17 09:26:00,659 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000312 type=beps.121 amt=8613.63 peer=313571000013 status=ACCP elapsed=573ms
+2026-10-17 09:26:58,357 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000313 type=beps.121 amt=2373.71 peer=322581000028 status=PEND elapsed=519ms
+2026-10-17 09:28:08,435 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000314 type=beps.81 amt=4772.65 peer=322581000028 status=ACCP elapsed=303ms
+2026-10-17 09:29:33,548 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000315 type=beps.121 amt=23346.07 peer=322581000028 status=ACCP elapsed=397ms
+2026-10-17 09:30:44,224 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000316 type=beps.81 amt=24560.83 peer=314581000052 status=PEND elapsed=140ms
+2026-10-17 09:32:05,503 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000317 type=beps.121 amt=30612.74 peer=314581000052 status=PEND elapsed=472ms
+2026-10-17 09:33:04,306 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000318 type=beps.81 amt=425.06 peer=322581000028 status=ACCP elapsed=639ms
+2026-10-17 09:34:07,980 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000319 type=beps.81 amt=35479.09 peer=314581000052 status=ACCP elapsed=311ms
+2026-10-17 09:35:17,194 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000320 type=beps.81 amt=35315.13 peer=313501000046 status=ACCP elapsed=591ms
+2026-10-17 09:36:30,918 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000321 type=beps.121 amt=32091.94 peer=314581000052 status=ACCP elapsed=216ms
+2026-10-17 09:37:16,401 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000322 type=beps.121 amt=25874.79 peer=313571000013 status=ACCP elapsed=175ms
+2026-10-17 09:38:17,025 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000323 type=beps.121 amt=39472.12 peer=322581000028 status=PEND elapsed=586ms
+2026-10-17 09:39:22,876 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000324 type=beps.81 amt=24250.05 peer=314581000052 status=ACCP elapsed=418ms
+2026-10-17 09:40:26,933 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000325 type=beps.121 amt=22177.25 peer=313501000046 status=ACCP elapsed=337ms
+2026-10-17 09:41:34,199 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000326 type=beps.121 amt=38896.13 peer=313571000013 status=ACCP elapsed=219ms
+2026-10-17 09:42:49,298 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000327 type=netcc.201 amt=34838.61 peer=314581000052 status=ACCP elapsed=627ms
+2026-10-17 09:44:08,157 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000328 type=beps.81 amt=45951.22 peer=322581000028 status=ACCP elapsed=346ms
+2026-10-17 09:45:37,471 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000329 type=beps.81 amt=6318.52 peer=313501000046 status=ACCP elapsed=340ms
+2026-10-17 09:46:55,964 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000330 type=beps.121 amt=15610.40 peer=313501000046 status=PEND elapsed=389ms
+2026-10-17 09:48:16,530 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000331 type=beps.81 amt=49871.32 peer=313571000013 status=ACCP elapsed=211ms
+2026-10-17 09:49:48,340 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000332 type=beps.81 amt=29405.16 peer=313571000013 status=ACCP elapsed=164ms
+2026-10-17 09:50:39,650 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000333 type=netcc.201 amt=43358.25 peer=313501000046 status=ACCP elapsed=116ms
+2026-10-17 09:52:00,272 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000334 type=beps.121 amt=7080.73 peer=313501000046 status=ACCP elapsed=281ms
+2026-10-17 09:53:13,863 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000335 type=netcc.201 amt=22838.22 peer=313571000013 status=PEND elapsed=238ms
+2026-10-17 09:54:43,911 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000336 type=beps.121 amt=12773.68 peer=314581000052 status=PEND elapsed=113ms
+2026-10-17 09:56:03,285 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000337 type=beps.121 amt=28854.13 peer=322581000028 status=PEND elapsed=92ms
+2026-10-17 09:56:51,530 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000338 type=beps.81 amt=27506.78 peer=314581000052 status=PEND elapsed=304ms
+2026-10-17 09:57:41,217 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000339 type=beps.121 amt=4929.77 peer=313501000046 status=ACCP elapsed=233ms
+2026-10-17 20:00:01,000 INFO  [cnaps-gw] payfe 通道服务运行中，MQ broker tcp://10.12.30.21:61616 连接正常
+2026-10-17 20:00:04,000 INFO  [hvps] HVPS 通道状态=非工作日关闭（10 月 17 日为周六），接口健康检查返回 SHUTDOWN，符合周末停运安排
+2026-10-17 20:00:29,711 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000001 type=beps.81 amt=35234.12 peer=322581000028 status=ACCP elapsed=578ms
+2026-10-17 20:00:59,476 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000002 type=beps.81 amt=1900.43 peer=313571000013 status=ACCP elapsed=285ms
+2026-10-17 20:01:59,985 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000003 type=netcc.201 amt=48721.42 peer=313501000046 status=ACCP elapsed=500ms
+2026-10-17 20:02:36,535 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000004 type=beps.121 amt=23594.33 peer=313501000046 status=ACCP elapsed=349ms
+2026-10-17 20:03:13,380 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000005 type=beps.121 amt=32079.32 peer=313571000013 status=PEND elapsed=386ms
+2026-10-17 20:03:39,800 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000006 type=beps.81 amt=41966.13 peer=314581000052 status=ACCP elapsed=238ms
+2026-10-17 20:04:27,817 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000007 type=beps.121 amt=5781.25 peer=322581000028 status=ACCP elapsed=148ms
+2026-10-17 20:05:12,475 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000008 type=beps.121 amt=39138.82 peer=322581000028 status=PEND elapsed=284ms
+2026-10-17 20:06:04,709 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000009 type=beps.81 amt=40773.61 peer=314581000052 status=PEND elapsed=577ms
+2026-10-17 20:07:03,492 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000010 type=netcc.201 amt=43810.87 peer=314581000052 status=ACCP elapsed=104ms
+2026-10-17 20:07:45,201 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000011 type=beps.121 amt=37896.02 peer=314581000052 status=ACCP elapsed=230ms
+2026-10-17 20:08:30,923 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000012 type=netcc.201 amt=426.78 peer=322581000028 status=PEND elapsed=141ms
+2026-10-17 20:09:09,204 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000013 type=beps.121 amt=45895.26 peer=322581000028 status=ACCP elapsed=242ms
+2026-10-17 20:09:46,223 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000014 type=netcc.201 amt=36895.74 peer=314581000052 status=ACCP elapsed=552ms
+2026-10-17 20:10:28,235 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000015 type=beps.121 amt=30741.57 peer=322581000028 status=ACCP elapsed=386ms
+2026-10-17 20:11:03,099 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000016 type=beps.121 amt=20571.56 peer=322581000028 status=ACCP elapsed=465ms
+2026-10-17 20:11:55,317 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000017 type=beps.121 amt=18957.89 peer=322581000028 status=ACCP elapsed=103ms
+2026-10-17 20:12:32,874 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000018 type=beps.81 amt=4151.17 peer=313501000046 status=ACCP elapsed=169ms
+2026-10-17 20:13:31,152 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000019 type=beps.81 amt=26043.65 peer=313501000046 status=PEND elapsed=316ms
+2026-10-17 20:14:10,654 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000020 type=beps.121 amt=20544.33 peer=314581000052 status=ACCP elapsed=570ms
+2026-10-17 20:14:42,691 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000021 type=beps.121 amt=34411.96 peer=313571000013 status=ACCP elapsed=107ms
+2026-10-17 20:15:28,428 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000022 type=beps.121 amt=1909.87 peer=314581000052 status=ACCP elapsed=424ms
+2026-10-17 20:16:29,320 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000023 type=netcc.201 amt=25028.77 peer=314581000052 status=ACCP elapsed=423ms
+2026-10-17 20:16:30,000 INFO  [netcc] 网联通道对账文件 N20261017 已拉取，笔数 12,884，金额合计对平
+2026-10-17 20:17:18,783 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000024 type=beps.121 amt=8524.24 peer=313571000013 status=ACCP elapsed=576ms
+2026-10-17 20:17:51,449 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000025 type=beps.81 amt=15778.36 peer=313501000046 status=PEND elapsed=158ms
+2026-10-17 20:18:22,898 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000026 type=beps.121 amt=30225.60 peer=313501000046 status=PEND elapsed=369ms
+2026-10-17 20:19:19,713 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000027 type=beps.121 amt=1642.06 peer=313501000046 status=ACCP elapsed=145ms
+2026-10-17 20:20:05,585 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000028 type=beps.121 amt=5519.47 peer=314581000052 status=PEND elapsed=489ms
+2026-10-17 20:20:56,800 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000029 type=beps.121 amt=19070.69 peer=322581000028 status=ACCP elapsed=137ms
+2026-10-17 20:21:56,052 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000030 type=beps.121 amt=26238.85 peer=313571000013 status=ACCP elapsed=290ms
+2026-10-17 20:22:48,398 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000031 type=beps.121 amt=30772.74 peer=313501000046 status=ACCP elapsed=240ms
+2026-10-17 20:23:30,943 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000032 type=beps.121 amt=31512.63 peer=313571000013 status=PEND elapsed=168ms
+2026-10-17 20:24:04,683 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000033 type=beps.81 amt=15421.67 peer=322581000028 status=PEND elapsed=159ms
+2026-10-17 20:25:00,730 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000034 type=beps.121 amt=17790.99 peer=322581000028 status=PEND elapsed=618ms
+2026-10-17 20:25:32,263 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000035 type=beps.81 amt=19632.54 peer=313501000046 status=PEND elapsed=631ms
+2026-10-17 20:26:13,512 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000036 type=beps.121 amt=23392.70 peer=313501000046 status=ACCP elapsed=97ms
+2026-10-17 20:26:45,531 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000037 type=beps.81 amt=14473.08 peer=313501000046 status=ACCP elapsed=122ms
+2026-10-17 20:27:19,008 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000038 type=beps.121 amt=12480.99 peer=322581000028 status=ACCP elapsed=584ms
+2026-10-17 20:27:59,385 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000039 type=beps.81 amt=6755.31 peer=322581000028 status=ACCP elapsed=93ms
+2026-10-17 20:28:52,653 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000040 type=beps.121 amt=47654.52 peer=313571000013 status=ACCP elapsed=509ms
+2026-10-17 20:29:34,503 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000041 type=netcc.201 amt=23083.85 peer=322581000028 status=ACCP elapsed=516ms
+2026-10-17 20:30:04,788 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000042 type=netcc.201 amt=35002.86 peer=314581000052 status=ACCP elapsed=377ms
+2026-10-17 20:30:31,000 INFO  [cnaps-gw] 收到核心停止通知（计划内演练 20:30 起停联机），停止接收新的实时贷记报文，仅处理回执
+2026-10-17 20:31:05,075 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000043 type=beps.121 amt=47575.73 peer=313571000013 status=PEND elapsed=167ms
+2026-10-17 20:31:48,319 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000044 type=beps.81 amt=49029.46 peer=313501000046 status=PEND elapsed=265ms
+2026-10-17 20:32:45,371 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000045 type=beps.81 amt=32205.94 peer=313571000013 status=ACCP elapsed=303ms
+2026-10-17 20:33:21,717 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000046 type=beps.121 amt=28115.72 peer=314581000052 status=ACCP elapsed=541ms
+2026-10-17 20:34:13,974 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000047 type=beps.121 amt=26789.73 peer=322581000028 status=PEND elapsed=187ms
+2026-10-17 20:34:43,654 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000048 type=beps.81 amt=15623.85 peer=313571000013 status=ACCP elapsed=363ms
+2026-10-17 20:35:28,061 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000049 type=beps.81 amt=26099.09 peer=322581000028 status=ACCP elapsed=481ms
+2026-10-17 20:36:16,533 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000050 type=beps.81 amt=1478.76 peer=313571000013 status=ACCP elapsed=516ms
+2026-10-17 20:36:46,395 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000051 type=beps.121 amt=15538.16 peer=322581000028 status=PEND elapsed=129ms
+2026-10-17 20:37:29,065 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000052 type=beps.121 amt=41441.26 peer=313501000046 status=ACCP elapsed=557ms
+2026-10-17 20:38:09,188 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000053 type=beps.121 amt=18258.94 peer=313571000013 status=ACCP elapsed=508ms
+2026-10-17 20:39:08,622 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000054 type=beps.121 amt=8973.55 peer=313571000013 status=ACCP elapsed=168ms
+2026-10-17 20:39:54,065 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000055 type=beps.121 amt=6691.92 peer=314581000052 status=PEND elapsed=578ms
+2026-10-17 20:40:33,614 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000056 type=beps.81 amt=49666.35 peer=314581000052 status=ACCP elapsed=524ms
+2026-10-17 20:41:35,000 WARN  [cnaps-gw] 核心记账接口不可用（Connection refused 10.12.10.11:8080），实时报文转入待处理队列
+2026-10-17 20:41:37,000 WARN  [cnaps-gw] 待处理队列深度 3
+2026-10-17 20:43:02,000 INFO  [cnaps-gw] BEPS 通道维持与清算平台的会话，入账类报文转队列，查询类直接应答“系统维护中”
+2026-10-17 20:43:56,100 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000057 type=beps.121 queue_depth=3
+2026-10-17 20:45:55,920 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000058 type=beps.121 queue_depth=4
+2026-10-17 20:47:43,095 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000059 type=beps.121 queue_depth=5
+2026-10-17 20:50:06,324 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000060 type=beps.121 queue_depth=6
+2026-10-17 20:52:13,126 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000061 type=beps.121 queue_depth=7
+2026-10-17 20:54:15,351 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000062 type=beps.121 queue_depth=8
+2026-10-17 20:56:45,604 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000063 type=beps.121 queue_depth=9
+2026-10-17 20:58:25,745 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000064 type=beps.121 queue_depth=10
+2026-10-17 21:00:55,459 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000065 type=beps.121 queue_depth=11
+2026-10-17 21:02:48,588 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000066 type=beps.121 queue_depth=12
+2026-10-17 21:04:49,188 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000067 type=beps.121 queue_depth=13
+2026-10-17 21:07:02,969 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000068 type=beps.121 queue_depth=14
+2026-10-17 21:09:05,717 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000069 type=beps.121 queue_depth=15
+2026-10-17 21:11:17,422 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000070 type=beps.121 queue_depth=16
+2026-10-17 21:13:30,819 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000071 type=beps.121 queue_depth=17
+2026-10-17 21:15:42,659 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000072 type=beps.121 queue_depth=18
+2026-10-17 21:17:58,499 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000073 type=beps.121 queue_depth=19
+2026-10-17 21:19:40,771 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000074 type=beps.121 queue_depth=20
+2026-10-17 21:21:55,399 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000075 type=beps.121 queue_depth=21
+2026-10-17 21:23:44,816 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000076 type=beps.121 queue_depth=22
+2026-10-17 21:25:57,854 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000077 type=beps.121 queue_depth=23
+2026-10-17 21:27:51,526 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000078 type=beps.121 queue_depth=24
+2026-10-17 21:30:01,000 INFO  [mq] MQ 连接保活 url=tcp://payfe_mq:PayMq#2026q4@10.12.30.21:61616 状态=CONNECTED
+2026-10-17 21:30:07,788 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000079 type=beps.121 queue_depth=25
+2026-10-17 21:32:23,978 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000080 type=beps.121 queue_depth=26
+2026-10-17 21:34:12,203 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000081 type=beps.121 queue_depth=27
+2026-10-17 21:36:15,795 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000082 type=beps.121 queue_depth=28
+2026-10-17 21:38:40,452 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000083 type=beps.121 queue_depth=29
+2026-10-17 21:40:27,999 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000084 type=beps.121 queue_depth=30
+2026-10-17 21:42:14,123 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000085 type=beps.121 queue_depth=31
+2026-10-17 21:43:52,613 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000086 type=beps.121 queue_depth=32
+2026-10-17 21:46:11,887 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000087 type=beps.121 queue_depth=33
+2026-10-17 21:48:01,075 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000088 type=beps.121 queue_depth=34
+2026-10-17 21:50:23,087 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000089 type=beps.121 queue_depth=35
+2026-10-17 21:52:08,262 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000090 type=beps.121 queue_depth=36
+2026-10-17 21:54:09,301 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000091 type=beps.121 queue_depth=37
+2026-10-17 21:56:32,638 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000092 type=beps.121 queue_depth=38
+2026-10-17 21:58:12,000 WARN  [cnaps-gw] 待处理队列深度 21，对手行 313571000013 询问状态，已按演练窗口话术回复“系统维护中”
+2026-10-17 21:58:51,116 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000093 type=beps.121 queue_depth=39
+2026-10-17 22:00:35,666 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000094 type=beps.121 queue_depth=40
+2026-10-17 22:02:28,885 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000095 type=beps.121 queue_depth=41
+2026-10-17 22:04:08,998 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000096 type=beps.121 queue_depth=42
+2026-10-17 22:05:08,000 INFO  [mq] MQ 连接保活：生产者发送速率降至 0，消费者保持监听 queue=PAYFE.CNAPS.IN
+2026-10-17 22:06:23,307 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000097 type=beps.121 queue_depth=43
+2026-10-17 22:07:58,492 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000098 type=beps.121 queue_depth=44
+2026-10-17 22:09:50,827 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000099 type=beps.121 queue_depth=45
+2026-10-17 22:11:37,381 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000100 type=beps.121 queue_depth=46
+2026-10-17 22:13:21,724 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000101 type=beps.121 queue_depth=47
+2026-10-17 22:15:40,070 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000102 type=beps.121 queue_depth=48
+2026-10-17 22:18:01,645 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000103 type=beps.121 queue_depth=49
+2026-10-17 22:19:49,935 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000104 type=beps.121 queue_depth=50
+2026-10-17 22:22:16,218 WARN  [cnaps-gw] 入账报文转入待处理队列 msgId=LCB20261017000105 type=beps.121 queue_depth=51
+2026-10-17 22:24:40,000 INFO  [cfg] core-endpoint 修改：http://10.12.10.11:8080 -> http://10.12.64.21:8080 操作人 jiangpeng（堡垒机会话 BR-20261017-0038）
+2026-10-17 22:27:45,000 INFO  [cfg] core-endpoint 重新加载完成，切换到灾备核心节点
+2026-10-17 22:28:03,000 INFO  [cnaps-gw] 探测灾备核心 http://10.12.64.21:8080/core/health 200，恢复处理待处理队列 37 笔
+2026-10-17 22:28:22,000 INFO  [cnaps-gw] 待处理队列清空，累计补入账 37 笔，无失败
+2026-10-17 22:29:10,109 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000057 type=netcc.201 amt=28331.78 peer=314581000052 status=PEND elapsed=420ms
+2026-10-17 22:30:12,521 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000058 type=beps.81 amt=16827.53 peer=322581000028 status=ACCP elapsed=336ms
+2026-10-17 22:31:15,630 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000059 type=beps.81 amt=29115.70 peer=322581000028 status=PEND elapsed=302ms
+2026-10-17 22:32:13,984 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000060 type=netcc.201 amt=44964.57 peer=313571000013 status=PEND elapsed=229ms
+2026-10-17 22:33:15,679 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000061 type=beps.121 amt=42490.04 peer=322581000028 status=ACCP elapsed=589ms
+2026-10-17 22:34:04,235 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000062 type=beps.121 amt=38324.34 peer=313571000013 status=ACCP elapsed=323ms
+2026-10-17 22:35:27,336 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000063 type=beps.121 amt=42527.06 peer=322581000028 status=ACCP elapsed=556ms
+2026-10-17 22:36:43,570 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000064 type=beps.121 amt=15027.94 peer=322581000028 status=ACCP elapsed=504ms
+2026-10-17 22:37:41,303 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000065 type=beps.121 amt=26861.81 peer=322581000028 status=ACCP elapsed=342ms
+2026-10-17 22:38:40,470 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000066 type=beps.121 amt=9795.68 peer=322581000028 status=ACCP elapsed=306ms
+2026-10-17 22:39:45,590 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000067 type=beps.121 amt=37433.74 peer=313501000046 status=PEND elapsed=400ms
+2026-10-17 22:41:09,259 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000068 type=beps.81 amt=6398.14 peer=322581000028 status=ACCP elapsed=185ms
+2026-10-17 22:42:09,052 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000069 type=netcc.201 amt=20778.82 peer=313571000013 status=PEND elapsed=196ms
+2026-10-17 22:43:20,634 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000070 type=beps.121 amt=41967.15 peer=314581000052 status=ACCP elapsed=287ms
+2026-10-17 22:44:24,698 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000071 type=beps.121 amt=49619.42 peer=314581000052 status=ACCP elapsed=207ms
+2026-10-17 22:45:17,760 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000072 type=netcc.201 amt=24362.74 peer=314581000052 status=ACCP elapsed=348ms
+2026-10-17 22:46:04,129 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000073 type=netcc.201 amt=31230.99 peer=314581000052 status=ACCP elapsed=141ms
+2026-10-17 22:46:48,902 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000074 type=netcc.201 amt=38392.86 peer=313571000013 status=ACCP elapsed=419ms
+2026-10-17 22:48:02,062 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000075 type=beps.121 amt=10661.03 peer=313571000013 status=PEND elapsed=254ms
+2026-10-17 22:49:32,229 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000076 type=beps.81 amt=3202.22 peer=322581000028 status=ACCP elapsed=586ms
+2026-10-17 22:50:48,603 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000077 type=beps.121 amt=18049.93 peer=313571000013 status=ACCP elapsed=147ms
+2026-10-17 22:51:58,009 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000078 type=beps.81 amt=1581.77 peer=314581000052 status=ACCP elapsed=394ms
+2026-10-17 22:52:49,320 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000079 type=beps.121 amt=34697.73 peer=313571000013 status=ACCP elapsed=169ms
+2026-10-17 22:53:37,707 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000080 type=beps.121 amt=27313.57 peer=313571000013 status=PEND elapsed=405ms
+2026-10-17 22:54:33,782 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000081 type=beps.121 amt=47679.95 peer=314581000052 status=PEND elapsed=559ms
+2026-10-17 22:56:03,541 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000082 type=beps.121 amt=18139.45 peer=313501000046 status=ACCP elapsed=512ms
+2026-10-17 22:57:00,961 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000083 type=beps.81 amt=41225.70 peer=313501000046 status=ACCP elapsed=630ms
+2026-10-17 22:58:22,280 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000084 type=beps.121 amt=16476.89 peer=322581000028 status=PEND elapsed=128ms
+2026-10-17 22:59:39,035 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000085 type=beps.121 amt=13953.28 peer=314581000052 status=ACCP elapsed=124ms
+2026-10-17 23:00:55,726 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000086 type=beps.81 amt=46164.26 peer=314581000052 status=PEND elapsed=213ms
+2026-10-17 23:02:11,000 WARN  [mq] MQ 心跳超时，尝试重连 url=tcp://payfe_mq:PayMq#2026q4@10.12.30.21:61616 第 1 次
+2026-10-17 23:02:14,000 INFO  [mq] MQ 重连成功，消费者恢复 queue=PAYFE.CNAPS.OUT
+2026-10-17 23:02:22,471 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000087 type=netcc.201 amt=46266.88 peer=313501000046 status=ACCP elapsed=442ms
+2026-10-17 23:03:39,646 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000088 type=beps.121 amt=7531.52 peer=314581000052 status=ACCP elapsed=375ms
+2026-10-17 23:04:40,745 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000089 type=netcc.201 amt=30060.41 peer=313501000046 status=ACCP elapsed=120ms
+2026-10-17 23:05:43,066 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000090 type=beps.81 amt=12527.74 peer=322581000028 status=ACCP elapsed=517ms
+2026-10-17 23:06:45,000 INFO  [cnaps-gw] 支付类验证：灾备核心下 BEPS 联调测试报文 LCB20261017001 入账成功（对应核心验证记录 23:06）
+2026-10-17 23:06:49,786 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000091 type=beps.121 amt=33423.26 peer=313571000013 status=ACCP elapsed=99ms
+2026-10-17 23:07:51,538 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000092 type=netcc.201 amt=13977.82 peer=322581000028 status=PEND elapsed=624ms
+2026-10-17 23:08:49,698 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000093 type=beps.121 amt=41355.86 peer=314581000052 status=PEND elapsed=535ms
+2026-10-17 23:09:52,851 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000094 type=beps.121 amt=43072.09 peer=314581000052 status=ACCP elapsed=564ms
+2026-10-17 23:10:49,905 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000095 type=beps.81 amt=43512.88 peer=313571000013 status=ACCP elapsed=370ms
+2026-10-17 23:11:35,166 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000096 type=beps.121 amt=32613.06 peer=314581000052 status=ACCP elapsed=295ms
+2026-10-17 23:13:05,531 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000097 type=beps.121 amt=15698.14 peer=314581000052 status=PEND elapsed=115ms
+2026-10-17 23:13:54,832 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000098 type=netcc.201 amt=3302.90 peer=314581000052 status=ACCP elapsed=448ms
+2026-10-17 23:14:46,334 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000099 type=netcc.201 amt=47264.68 peer=313571000013 status=ACCP elapsed=367ms
+2026-10-17 23:15:27,092 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000100 type=beps.81 amt=2591.36 peer=313501000046 status=PEND elapsed=166ms
+2026-10-17 23:16:46,860 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000101 type=beps.121 amt=47964.87 peer=314581000052 status=ACCP elapsed=230ms
+2026-10-17 23:17:54,533 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000102 type=beps.121 amt=24697.68 peer=313571000013 status=ACCP elapsed=460ms
+2026-10-17 23:18:52,611 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000103 type=beps.81 amt=25430.19 peer=314581000052 status=ACCP elapsed=87ms
+2026-10-17 23:19:36,807 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000104 type=beps.121 amt=34361.24 peer=322581000028 status=ACCP elapsed=266ms
+2026-10-17 23:20:00,000 INFO  [cnaps-gw] 对手行发起测试报文 TEST-BEPS-0001，已应答
+2026-10-17 23:20:31,581 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000105 type=beps.121 amt=29963.05 peer=314581000052 status=PEND elapsed=173ms
+2026-10-17 23:21:56,957 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000106 type=netcc.201 amt=12543.05 peer=322581000028 status=ACCP elapsed=411ms
+2026-10-17 23:23:12,186 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000107 type=netcc.201 amt=39112.77 peer=313571000013 status=ACCP elapsed=530ms
+2026-10-17 23:23:53,301 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000108 type=netcc.201 amt=10584.27 peer=322581000028 status=PEND elapsed=357ms
+2026-10-17 23:24:50,432 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000109 type=netcc.201 amt=49041.18 peer=313501000046 status=ACCP elapsed=314ms
+2026-10-17 23:25:35,961 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000110 type=beps.121 amt=24609.14 peer=322581000028 status=ACCP elapsed=593ms
+2026-10-17 23:26:29,028 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000111 type=netcc.201 amt=26593.77 peer=313501000046 status=PEND elapsed=320ms
+2026-10-17 23:27:15,906 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000112 type=beps.121 amt=49909.29 peer=322581000028 status=ACCP elapsed=229ms
+2026-10-17 23:28:24,346 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000113 type=netcc.201 amt=43317.55 peer=313571000013 status=ACCP elapsed=296ms
+2026-10-17 23:29:32,142 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000114 type=beps.121 amt=2159.63 peer=313571000013 status=ACCP elapsed=80ms
+2026-10-17 23:30:42,775 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000115 type=beps.121 amt=11136.43 peer=313571000013 status=ACCP elapsed=461ms
+2026-10-17 23:31:25,078 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000116 type=netcc.201 amt=25128.58 peer=322581000028 status=ACCP elapsed=88ms
+2026-10-17 23:32:16,340 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000117 type=netcc.201 amt=1489.25 peer=314581000052 status=ACCP elapsed=522ms
+2026-10-17 23:33:35,184 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000118 type=beps.81 amt=4727.09 peer=314581000052 status=ACCP elapsed=515ms
+2026-10-17 23:34:52,324 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000119 type=beps.121 amt=38429.38 peer=313501000046 status=ACCP elapsed=89ms
+2026-10-17 23:35:41,173 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000120 type=netcc.201 amt=42279.99 peer=313501000046 status=PEND elapsed=604ms
+2026-10-17 23:36:23,788 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000121 type=beps.81 amt=39315.66 peer=314581000052 status=ACCP elapsed=234ms
+2026-10-17 23:37:47,007 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000122 type=beps.121 amt=8844.75 peer=313501000046 status=PEND elapsed=419ms
+2026-10-17 23:38:56,128 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000123 type=beps.81 amt=45033.10 peer=313501000046 status=ACCP elapsed=357ms
+2026-10-17 23:39:42,668 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000124 type=netcc.201 amt=15155.32 peer=322581000028 status=ACCP elapsed=217ms
+2026-10-17 23:40:35,871 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000125 type=beps.121 amt=19076.49 peer=313571000013 status=ACCP elapsed=191ms
+2026-10-17 23:41:20,739 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000126 type=beps.81 amt=2696.02 peer=313571000013 status=PEND elapsed=236ms
+2026-10-17 23:42:49,090 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000127 type=beps.81 amt=19271.34 peer=314581000052 status=PEND elapsed=378ms
+2026-10-17 23:44:11,927 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000128 type=netcc.201 amt=36957.80 peer=314581000052 status=ACCP elapsed=227ms
+2026-10-17 23:45:37,296 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000129 type=beps.121 amt=8291.54 peer=322581000028 status=ACCP elapsed=471ms
+2026-10-17 23:46:29,496 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000130 type=beps.81 amt=30459.20 peer=322581000028 status=ACCP elapsed=159ms
+2026-10-17 23:47:30,000 WARN  [mq] MQ 心跳超时，尝试重连 url=tcp://payfe_mq:PayMq#2026q4@10.12.30.21:61616 第 1 次
+2026-10-17 23:47:33,000 INFO  [mq] MQ 重连成功，消费者恢复 queue=PAYFE.CNAPS.OUT
+2026-10-17 23:47:33,771 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000131 type=beps.81 amt=27370.14 peer=322581000028 status=ACCP elapsed=442ms
+2026-10-17 23:48:31,866 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000132 type=netcc.201 amt=26851.82 peer=313501000046 status=PEND elapsed=545ms
+2026-10-17 23:49:54,980 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000133 type=beps.121 amt=6051.58 peer=322581000028 status=ACCP elapsed=123ms
+2026-10-17 23:50:42,630 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000134 type=beps.121 amt=28421.71 peer=313571000013 status=ACCP elapsed=168ms
+2026-10-17 23:52:13,247 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000135 type=beps.121 amt=21150.30 peer=313571000013 status=ACCP elapsed=455ms
+2026-10-17 23:53:41,491 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000136 type=beps.81 amt=6936.27 peer=314581000052 status=PEND elapsed=253ms
+2026-10-17 23:54:37,491 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000137 type=beps.81 amt=35026.24 peer=314581000052 status=ACCP elapsed=322ms
+2026-10-17 23:55:38,504 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000138 type=beps.121 amt=22998.22 peer=314581000052 status=ACCP elapsed=483ms
+2026-10-17 23:57:01,757 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000139 type=beps.121 amt=5556.36 peer=322581000028 status=ACCP elapsed=590ms
+2026-10-17 23:58:23,328 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000140 type=beps.121 amt=34042.83 peer=313501000046 status=ACCP elapsed=416ms
+2026-10-17 23:59:46,024 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000141 type=beps.121 amt=15789.47 peer=314581000052 status=ACCP elapsed=123ms
+2026-10-18 00:00:32,235 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000142 type=netcc.201 amt=48236.97 peer=314581000052 status=PEND elapsed=552ms
+2026-10-18 00:01:57,740 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000143 type=beps.121 amt=16761.15 peer=322581000028 status=PEND elapsed=282ms
+2026-10-18 00:03:18,279 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000144 type=beps.121 amt=5486.83 peer=313501000046 status=ACCP elapsed=469ms
+2026-10-18 00:04:32,888 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000145 type=beps.121 amt=48941.54 peer=314581000052 status=ACCP elapsed=385ms
+2026-10-18 00:05:28,061 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000146 type=beps.81 amt=17436.63 peer=313501000046 status=ACCP elapsed=415ms
+2026-10-18 00:06:54,436 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000147 type=beps.121 amt=29220.15 peer=322581000028 status=PEND elapsed=595ms
+2026-10-18 00:08:15,109 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000148 type=beps.121 amt=36537.55 peer=313501000046 status=ACCP elapsed=593ms
+2026-10-18 00:08:57,692 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000149 type=netcc.201 amt=11975.68 peer=322581000028 status=ACCP elapsed=543ms
+2026-10-18 00:09:57,507 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000150 type=netcc.201 amt=33877.32 peer=313501000046 status=ACCP elapsed=382ms
+2026-10-18 00:10:50,068 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000151 type=netcc.201 amt=7086.45 peer=313501000046 status=PEND elapsed=427ms
+2026-10-18 00:12:20,233 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000152 type=beps.81 amt=41332.96 peer=314581000052 status=PEND elapsed=265ms
+2026-10-18 00:13:34,529 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000153 type=netcc.201 amt=26488.17 peer=313501000046 status=ACCP elapsed=205ms
+2026-10-18 00:14:18,318 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000154 type=beps.81 amt=23012.22 peer=313571000013 status=ACCP elapsed=311ms
+2026-10-18 00:15:27,075 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000155 type=beps.121 amt=19596.78 peer=313501000046 status=ACCP elapsed=150ms
+2026-10-18 00:16:31,605 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000156 type=beps.81 amt=13694.12 peer=314581000052 status=ACCP elapsed=432ms
+2026-10-18 00:17:50,872 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000157 type=netcc.201 amt=31139.73 peer=314581000052 status=PEND elapsed=244ms
+2026-10-18 00:18:39,324 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000158 type=beps.121 amt=2170.65 peer=313571000013 status=PEND elapsed=342ms
+2026-10-18 00:19:30,449 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000159 type=beps.121 amt=3159.79 peer=314581000052 status=ACCP elapsed=478ms
+2026-10-18 00:20:10,888 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000160 type=netcc.201 amt=13278.30 peer=313501000046 status=PEND elapsed=245ms
+2026-10-18 00:21:05,000 WARN  [mq] MQ 心跳超时，尝试重连 url=tcp://payfe_mq:PayMq#2026q4@10.12.30.21:61616 第 1 次
+2026-10-18 00:21:08,000 INFO  [mq] MQ 重连成功，消费者恢复 queue=PAYFE.CNAPS.OUT
+2026-10-18 00:21:13,088 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000161 type=netcc.201 amt=26680.96 peer=313571000013 status=ACCP elapsed=187ms
+2026-10-18 00:22:27,903 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000162 type=beps.121 amt=1492.37 peer=322581000028 status=PEND elapsed=326ms
+2026-10-18 00:23:24,411 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000163 type=beps.121 amt=21913.29 peer=313501000046 status=PEND elapsed=347ms
+2026-10-18 00:24:08,299 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000164 type=beps.81 amt=3939.39 peer=313571000013 status=ACCP elapsed=577ms
+2026-10-18 00:24:49,142 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000165 type=netcc.201 amt=3057.43 peer=313501000046 status=ACCP elapsed=529ms
+2026-10-18 00:25:53,965 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000166 type=netcc.201 amt=26334.73 peer=313571000013 status=PEND elapsed=637ms
+2026-10-18 00:27:03,156 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000167 type=beps.121 amt=13912.10 peer=313501000046 status=ACCP elapsed=443ms
+2026-10-18 00:28:33,026 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000168 type=beps.121 amt=44190.53 peer=314581000052 status=ACCP elapsed=595ms
+2026-10-18 00:29:37,636 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000169 type=beps.121 amt=45932.30 peer=314581000052 status=ACCP elapsed=639ms
+2026-10-18 00:30:41,155 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000170 type=netcc.201 amt=37897.58 peer=313501000046 status=ACCP elapsed=251ms
+2026-10-18 00:31:46,758 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000171 type=beps.121 amt=9509.32 peer=322581000028 status=ACCP elapsed=499ms
+2026-10-18 00:33:14,815 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000172 type=netcc.201 amt=39985.60 peer=314581000052 status=ACCP elapsed=590ms
+2026-10-18 00:34:11,044 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000173 type=beps.121 amt=11083.80 peer=322581000028 status=ACCP elapsed=206ms
+2026-10-18 00:35:08,835 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000174 type=beps.121 amt=17922.48 peer=322581000028 status=ACCP elapsed=384ms
+2026-10-18 00:36:18,101 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000175 type=beps.81 amt=45540.09 peer=313571000013 status=ACCP elapsed=592ms
+2026-10-18 00:37:26,583 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000176 type=beps.121 amt=48789.32 peer=322581000028 status=ACCP elapsed=313ms
+2026-10-18 00:38:24,056 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000177 type=beps.121 amt=35449.51 peer=314581000052 status=PEND elapsed=189ms
+2026-10-18 00:39:37,936 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000178 type=netcc.201 amt=12386.40 peer=322581000028 status=ACCP elapsed=428ms
+2026-10-18 00:40:10,000 INFO  [cnaps-gw] 日终对账：本日 HVPS 收发 0 笔（非工作日通道关闭）、BEPS 2360 笔、网联 13459 笔，与清算平台对账差异 0
+2026-10-18 00:41:05,627 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000179 type=beps.121 amt=33297.28 peer=322581000028 status=ACCP elapsed=108ms
+2026-10-18 00:42:16,778 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000180 type=beps.121 amt=24398.23 peer=313571000013 status=PEND elapsed=325ms
+2026-10-18 00:43:19,856 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000181 type=beps.121 amt=3601.69 peer=313571000013 status=ACCP elapsed=619ms
+2026-10-18 00:44:25,397 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000182 type=beps.81 amt=34761.30 peer=314581000052 status=ACCP elapsed=81ms
+2026-10-18 00:45:55,802 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000183 type=beps.81 amt=41279.57 peer=313501000046 status=ACCP elapsed=386ms
+2026-10-18 00:47:17,324 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000184 type=beps.81 amt=40217.88 peer=313571000013 status=ACCP elapsed=469ms
+2026-10-18 00:48:06,517 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000185 type=beps.121 amt=24630.65 peer=313571000013 status=ACCP elapsed=215ms
+2026-10-18 00:49:19,893 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000186 type=beps.121 amt=43043.86 peer=314581000052 status=ACCP elapsed=403ms
+2026-10-18 00:50:05,617 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000187 type=beps.81 amt=44653.78 peer=313571000013 status=ACCP elapsed=184ms
+2026-10-18 00:51:05,860 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000188 type=beps.121 amt=35124.16 peer=313571000013 status=ACCP elapsed=116ms
+2026-10-18 00:52:22,152 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000189 type=netcc.201 amt=12042.34 peer=322581000028 status=PEND elapsed=299ms
+2026-10-18 00:53:51,493 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000190 type=netcc.201 amt=45438.06 peer=313571000013 status=ACCP elapsed=477ms
+2026-10-18 00:54:33,128 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000191 type=beps.81 amt=18676.58 peer=313501000046 status=ACCP elapsed=243ms
+2026-10-18 00:55:16,806 INFO  [cnaps-gw] RECV OK msgId=LCB20261017000192 type=beps.121 amt=19097.05 peer=313571000013 status=ACCP elapsed=302ms
+2026-10-18 00:55:58,596 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000193 type=netcc.201 amt=48743.55 peer=314581000052 status=ACCP elapsed=428ms
+2026-10-18 00:57:12,076 INFO  [cnaps-gw] SEND OK msgId=LCB20261017000194 type=netcc.201 amt=4639.46 peer=313571000013 status=ACCP elapsed=538ms
+2026-10-18 01:15:26,000 INFO  [hvps] HVPS 通道继续处于周末关闭状态，下一次开放时间为周一 08:30（国家法定工作日）
+2026-10-18 06:12:03,000 INFO  [cfg] core-endpoint 修改：http://10.12.64.21:8080 -> http://10.12.10.11:8080（回切）操作人 jiangpeng
+2026-10-18 07:12:30,000 INFO  [cnaps-gw] 回切完成，探测主核心 200，通道恢复正常
