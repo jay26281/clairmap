@@ -1,0 +1,786 @@
+//! 候选（草稿）与它的收尾：近邻作用域、裸端口绑定、降噪与示例值、掩码、规范化、属性、置信度、去重。
+//!
+//! 匹配器只产出草稿（[`Draft`]）：一个近邻单元里的规则跑完后，先在单元内定作用域、做裸端口绑定
+//! （这些要看别的草稿），再逐个收尾成 [`CandidateMention`]。
+//!
+//! 收尾的顺序与计数（`ExtractStats`，`candidates = 留下的 + suppressed + dropped_oversize + dropped_invalid + duplicates`）：
+//!
+//! 1. 降噪过滤器（EXT-008，8a 是空表）：压掉的计 `suppressed`；
+//! 2. 规范化：`NotDeterministic` 没有规范值；密钥类型等解析器给出的指纹（会话结束时再算）；
+//!    其余失败计 `dropped_invalid`；
+//! 3. 示例值（`example_ranges`，比较规范值，没有规范值比原文）：只打标记、封顶置信度，不丢弃；
+//! 4. 属性、置信度、提及 ID；同一 ID 只留一条（置信度高的，相同时规则引用字典序小的），计 `duplicates`。
+
+use std::cmp::Ordering;
+use std::ops::Range;
+
+use clairmap_contracts::common::Span;
+use clairmap_contracts::ir::{BlockKind, TextOrigin};
+use clairmap_contracts::ontology::CANON_VERSION;
+use clairmap_contracts::ontology::{AttributePair, EntityType, MentionPart};
+
+use super::rule::EXAMPLE_CONFIDENCE_CAP;
+use super::session::{FedBlock, Stop};
+use super::util::{hidden_reason_name, line_range};
+use super::{CandidateMention, EXTERNAL_REF_RULE, ExtractError, ExtractSession};
+use crate::canon::{self, CanonError, Scope};
+use crate::ids::mention_id;
+use crate::noise::{self, NoiseContext, NoiseVerdict};
+
+/// 草稿的来历。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// 规则的主提及。
+    Main,
+    /// 嵌套提及（`nested`）。
+    Child,
+    /// 同级键的提及（`bind_siblings`）。
+    Sibling,
+    /// 裸端口绑定到近邻主机之后的 service。
+    Bound,
+    /// 解析器记录的外部引用。
+    Ref,
+}
+
+/// 作用域的结论（只对需要作用域的类型有意义）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ScopeChoice {
+    NotScoped,
+    Known(String),
+    Unknown,
+}
+
+impl ScopeChoice {
+    pub(crate) fn scope<'a>(&'a self, document_id: &'a str) -> Scope<'a> {
+        match self {
+            ScopeChoice::NotScoped => Scope::NotScoped,
+            ScopeChoice::Known(value) => Scope::Known(value),
+            ScopeChoice::Unknown => Scope::UnknownInDocument(document_id),
+        }
+    }
+}
+
+pub(crate) struct Draft {
+    /// 命中的规则；外部引用没有规则。
+    pub rule: Option<usize>,
+    /// 提及所在的那一块在会话缓冲里的下标。
+    pub block: usize,
+    pub span: Span,
+    pub parts: Vec<MentionPart>,
+    /// 显示用的原文（跨块的复合提及是各段原文用制表符接起来）。
+    pub raw: String,
+    /// 匹配到的真实文本（校验、排除、规范化都用它）。
+    pub value: String,
+    pub entity_type: EntityType,
+    pub attributes: Vec<AttributePair>,
+    /// 父草稿在单元里的下标；父提及没有留下来时嵌套提及也不留。
+    pub parent: Option<usize>,
+    /// 父提及的 ID。
+    pub parent_id: Option<String>,
+    pub role: Role,
+    /// 没有校验器的减扣与上下文加权之后、封顶之前的置信度。
+    pub confidence: f32,
+    pub partial: bool,
+    pub unbound: bool,
+    pub bind_group: Option<String>,
+    pub bind_role: Option<String>,
+    pub scope: ScopeChoice,
+}
+
+/// 近邻的范围：一个单元里的块之间哪些算“同一表行 / 同级键”。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Neighbors {
+    /// 各块互不相干（只在同一块的同一路行内找）。
+    None,
+    /// 单元里的块是同一父块的同一表格行：按列距找。
+    Row,
+    /// 单元里的块是同一父块下键路径前缀相同的并列键：按先后找。
+    Keys,
+}
+
+/// 一个可以当“主机”或“站点”用的主提及：IP、域名、URL、service。
+struct Anchor {
+    draft: usize,
+    block: usize,
+    line: (usize, usize),
+    span: Span,
+    entity_type: EntityType,
+    /// `account` 的系统标识（host_key 或 service 的规范值）。
+    system_id: Option<String>,
+    /// `web_path` 的站点键。
+    site: Option<String>,
+}
+
+/// 待会话结束时再算规范值的密钥类候选（指纹在 `metadata` 子块里，晚于原文块到达）。
+pub(crate) struct PendingKey {
+    /// `mentions` 里的下标。
+    pub mention: usize,
+    pub block_seq: u32,
+    pub entity_type: EntityType,
+    pub value: String,
+    pub scope: ScopeChoice,
+}
+
+/// 号码类的掩码字符（EXT-012）：`*`、`•`、`×`。
+pub(crate) fn is_mask_char(c: char) -> bool {
+    c == '*' || c == '\u{2022}' || c == '\u{00d7}'
+}
+
+/// 掩码值只对号码类类型有意义。
+pub(crate) fn is_maskable(entity_type: EntityType) -> bool {
+    matches!(
+        entity_type,
+        EntityType::Phone | EntityType::IdCard | EntityType::BankCard
+    )
+}
+
+/// 需要作用域的类型（D95 第 4 点）。
+pub(crate) fn is_scoped(entity_type: EntityType) -> bool {
+    matches!(
+        entity_type,
+        EntityType::Account
+            | EntityType::Service
+            | EntityType::WebPath
+            | EntityType::FilePath
+            | EntityType::FileShare
+            | EntityType::UserGroup
+            | EntityType::CloudResource
+    )
+}
+
+/// 规范值由解析器算好的指纹给出的密钥类型（D95 第 6 点）：这些类型的规范化留到会话结束时做，
+/// 那时 PEM 原文块的 `metadata` 子块一定已经喂进来了。
+pub(crate) fn is_key_type(entity_type: EntityType) -> bool {
+    matches!(
+        entity_type,
+        EntityType::PrivateKey | EntityType::PublicKey | EntityType::Certificate
+    )
+}
+
+/// service 的原文里的主机部分：`host:port`、`host:port/proto`、`[v6]:port`、`scheme://host[:port]/…`、只有主机。
+pub(crate) fn service_host(raw: &str) -> Option<&str> {
+    let raw = raw.trim();
+    let after_scheme = match raw.find("://") {
+        Some(at) => &raw[at + 3..],
+        None => raw,
+    };
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .rsplit('@')
+        .next()
+        .unwrap_or("");
+    if let Some(bracketed) = authority.strip_prefix('[') {
+        return bracketed.split_once(']').map(|(host, _)| host);
+    }
+    let host = match authority.rfind(':') {
+        Some(at) if !authority[..at].contains(':') => &authority[..at],
+        _ => authority,
+    };
+    (!host.is_empty()).then_some(host)
+}
+
+/// 裸端口：`8080`、`53/udp`。返回端口与协议。
+pub(crate) fn bare_port(raw: &str) -> Option<(&str, Option<&str>)> {
+    let raw = raw.trim();
+    let (port, proto) = match raw.split_once('/') {
+        Some((port, proto)) => (port, Some(proto)),
+        None => (raw, None),
+    };
+    if port.is_empty()
+        || port.len() > 5
+        || !port.bytes().all(|byte| byte.is_ascii_digit())
+        || proto.is_some_and(|proto| proto.is_empty())
+    {
+        return None;
+    }
+    Some((port, proto))
+}
+
+/// 绑定后的 service 交给规范化的原文：`host:port` 或 `[v6]:port`，带协议时加 `/proto`。
+fn compose_service(host: &str, port: &str, proto: Option<&str>) -> String {
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    match proto {
+        Some(proto) => format!("{host}:{port}/{proto}"),
+        None => format!("{host}:{port}"),
+    }
+}
+
+/// 这个类型的规范值要不要由规则给的命名空间补前缀（裁决 V9）：`app_id` 与 `social_account` 写作
+/// `<命名空间>:<标识>`，规则用静态属性 `namespace` 说明平台；原值自己带了命名空间（含冒号）时不动。
+fn namespace_prefixed(
+    entity_type: EntityType,
+    attributes: &[AttributePair],
+    value: &str,
+) -> Option<String> {
+    if !matches!(entity_type, EntityType::AppId | EntityType::SocialAccount) || value.contains(':')
+    {
+        return None;
+    }
+    attributes
+        .iter()
+        .find(|attribute| attribute.name == "namespace" && !attribute.value.is_empty())
+        .map(|attribute| format!("{}:{value}", attribute.value))
+}
+
+/// 规范值（近邻锚点用）：算不出来（没有规则、需要指纹）就是没有。
+fn canonical_value(
+    entity_type: EntityType,
+    value: &str,
+    scope: &ScopeChoice,
+    document_id: &str,
+) -> Option<String> {
+    canon::canonical(
+        entity_type,
+        &canon::CanonInput {
+            raw: value,
+            scope: scope.scope(document_id),
+            worker_fingerprint: None,
+        },
+    )
+    .ok()
+}
+
+/// 同名的属性不重复加。
+fn push_attribute(list: &mut Vec<AttributePair>, name: &str, value: &str) {
+    if !list.iter().any(|attribute| attribute.name == name) {
+        list.push(AttributePair {
+            name: name.to_string(),
+            value: value.to_string(),
+        });
+    }
+}
+
+fn carry_bind_attributes(target: &mut CandidateMention, source: &CandidateMention) {
+    for name in ["bind_group", "bind_role"] {
+        if !target
+            .attributes
+            .iter()
+            .any(|attribute| attribute.name == name)
+            && let Some(attribute) = source
+                .attributes
+                .iter()
+                .find(|attribute| attribute.name == name)
+        {
+            target.attributes.push(attribute.clone());
+        }
+    }
+}
+
+impl ExtractSession<'_> {
+    /// 一个近邻单元（缓冲里的 `unit` 这一段）里的草稿收尾：定作用域、裸端口绑定，然后逐个产出。
+    pub(crate) fn finalize_drafts(
+        &mut self,
+        mut drafts: Vec<Draft>,
+        unit: &Range<usize>,
+        neighbors: &Neighbors,
+    ) -> Result<(), ExtractError> {
+        if drafts.is_empty() {
+            return Ok(());
+        }
+        self.check_deadline()?;
+        let document_id = self.document_id.clone();
+
+        // 近邻里可以当主机或站点用的主提及。
+        let mut anchors: Vec<Anchor> = Vec::new();
+        for (index, draft) in drafts.iter().enumerate() {
+            if draft.role == Role::Child
+                || draft.partial
+                || draft.unbound
+                || !matches!(
+                    draft.entity_type,
+                    EntityType::Ip
+                        | EntityType::Domain
+                        | EntityType::Url
+                        | EntityType::Service
+                        | EntityType::ConnectionString
+                )
+            {
+                continue;
+            }
+            let system_id = match draft.entity_type {
+                EntityType::Ip | EntityType::Domain => canonical_value(
+                    draft.entity_type,
+                    &draft.value,
+                    &ScopeChoice::NotScoped,
+                    &document_id,
+                ),
+                EntityType::Service => match service_host(&draft.value) {
+                    Some(host) => canonical_value(
+                        EntityType::Service,
+                        &draft.value,
+                        &self.host_scope(host),
+                        &document_id,
+                    ),
+                    None => None,
+                },
+                _ => None,
+            };
+            let site = match draft.entity_type {
+                EntityType::Ip | EntityType::Domain => canon::host_key(&draft.value).ok(),
+                EntityType::Url => canon::site_key(&draft.value).ok(),
+                _ => None,
+            };
+            anchors.push(Anchor {
+                draft: index,
+                block: draft.block,
+                line: line_range(&self.buffer[draft.block].text, draft.span.start as usize),
+                span: draft.span,
+                entity_type: draft.entity_type,
+                system_id,
+                site,
+            });
+        }
+
+        // 作用域：service 取自己原文里的主机；account 的系统标识、web_path 的站点取自近邻；
+        // 其余需要作用域的类型与定不了的，都是文档内未知。
+        for draft in drafts.iter_mut() {
+            draft.scope = match draft.entity_type {
+                EntityType::Service => match service_host(&draft.value) {
+                    Some(host) => self.host_scope(host),
+                    None => ScopeChoice::Unknown,
+                },
+                EntityType::Account => {
+                    match nearest_anchor(draft, &anchors, unit, neighbors, &self.buffer, |anchor| {
+                        anchor.system_id.is_some()
+                    }) {
+                        Some(anchor) => match anchors[anchor].system_id.clone() {
+                            Some(system_id) => ScopeChoice::Known(system_id),
+                            None => ScopeChoice::Unknown,
+                        },
+                        None => ScopeChoice::Unknown,
+                    }
+                }
+                EntityType::WebPath => {
+                    match nearest_anchor(draft, &anchors, unit, neighbors, &self.buffer, |anchor| {
+                        anchor.site.is_some()
+                    }) {
+                        Some(anchor) => match anchors[anchor].site.clone() {
+                            Some(site) => ScopeChoice::Known(site),
+                            None => ScopeChoice::Unknown,
+                        },
+                        None => ScopeChoice::Unknown,
+                    }
+                }
+                entity_type if is_scoped(entity_type) => ScopeChoice::Unknown,
+                _ => ScopeChoice::NotScoped,
+            };
+        }
+
+        // 裸端口：同一行、同一表行或同级键里有 IP 或域名时，另产出一条绑定后的 service
+        // （主区间是端口，主机进附加区间；原来那条 unbound 提及照留）。
+        let mut bound: Vec<Draft> = Vec::new();
+        for index in 0..drafts.len() {
+            let draft = &drafts[index];
+            if draft.entity_type != EntityType::Service || !draft.unbound || draft.partial {
+                continue;
+            }
+            let Some(anchor) =
+                nearest_anchor(draft, &anchors, unit, neighbors, &self.buffer, |anchor| {
+                    matches!(anchor.entity_type, EntityType::Ip | EntityType::Domain)
+                })
+            else {
+                continue;
+            };
+            let host = &drafts[anchors[anchor].draft];
+            let Some((port, proto)) = bare_port(&draft.value) else {
+                continue;
+            };
+            let value = compose_service(&host.value, port, proto);
+            let scope = match service_host(&value) {
+                Some(host) => self.host_scope(host),
+                None => ScopeChoice::Unknown,
+            };
+            let mut attributes = draft.attributes.clone();
+            attributes.retain(|attribute| attribute.name != "unbound");
+            let mut parts = draft.parts.clone();
+            parts.push(MentionPart {
+                block_id: self.buffer[host.block].block_id.clone(),
+                span: host.span,
+            });
+            let mut raw = draft.raw.clone();
+            raw.push('\t');
+            raw.push_str(&host.raw);
+            bound.push(Draft {
+                rule: draft.rule,
+                block: draft.block,
+                span: draft.span,
+                parts,
+                raw,
+                value,
+                entity_type: EntityType::Service,
+                attributes,
+                parent: None,
+                parent_id: None,
+                role: Role::Bound,
+                confidence: draft.confidence,
+                partial: false,
+                unbound: false,
+                bind_group: draft.bind_group.clone(),
+                bind_role: draft.bind_role.clone(),
+                scope,
+            });
+        }
+        drafts.extend(bound);
+
+        // 逐个产出；父提及没有留下来的嵌套提及也不留。
+        let mut kept: Vec<bool> = Vec::with_capacity(drafts.len());
+        for (index, draft) in drafts.iter().enumerate() {
+            if draft.parent.is_some_and(|parent| !kept[parent]) {
+                kept.push(false);
+                continue;
+            }
+            let kept_this = self.emit_draft(draft)?;
+            let _ = index;
+            kept.push(kept_this);
+            if self.stopped != Stop::Running {
+                kept.extend(std::iter::repeat_n(false, drafts.len() - kept.len()));
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// 主机键：是全局主机键就是已知作用域，不是（短主机名、localhost、回环、0.0.0.0 之类）
+    /// 就是文档内未知，不因此丢掉提及（裁决 V9）。
+    fn host_scope(&self, host: &str) -> ScopeChoice {
+        match canon::host_key(host) {
+            Ok(key) => ScopeChoice::Known(key),
+            Err(_) => ScopeChoice::Unknown,
+        }
+    }
+
+    /// 把一条草稿收尾成候选提及并登记。返回它有没有留下来。
+    pub(crate) fn emit_draft(&mut self, draft: &Draft) -> Result<bool, ExtractError> {
+        if self.stopped != Stop::Running {
+            return Ok(false);
+        }
+        if self.mentions.len() >= self.max_mentions {
+            self.truncated = true;
+            self.stopped = Stop::Truncated;
+            return Ok(false);
+        }
+        self.stats.candidates += 1;
+        let block = &self.buffer[draft.block];
+        let text = block.text.as_str();
+        let (line_start, line_end) = line_range(text, (draft.span.start as usize).min(text.len()));
+        // 降噪过滤器（8a 是空表）。
+        let mut example = false;
+        let mut annotations: Vec<AttributePair> = Vec::new();
+        for filter in noise::filters() {
+            let context = NoiseContext {
+                entity_type: draft.entity_type,
+                value: &draft.value,
+                line: &text[line_start..line_end],
+                block_kind: &block.kind,
+            };
+            match filter.judge(&context) {
+                NoiseVerdict::Keep => {}
+                NoiseVerdict::Suppress => {
+                    self.stats.suppressed += 1;
+                    return Ok(false);
+                }
+                NoiseVerdict::Example => example = true,
+                NoiseVerdict::Annotate { name, value } => annotations.push(AttributePair {
+                    name: name.to_string(),
+                    value: value.to_string(),
+                }),
+            }
+        }
+        let hidden = block.hidden;
+        let origin = block.origin;
+        let block_confidence = block.confidence;
+        let block_seq = block.seq;
+        let block_id = block.block_id.clone();
+
+        let partial = draft.partial;
+        let canonical_input =
+            namespace_prefixed(draft.entity_type, &draft.attributes, &draft.value)
+                .unwrap_or_else(|| draft.value.clone());
+        let mut normalized: Option<String> = None;
+        let mut canon_v = None;
+        let mut pending_key = false;
+        if !partial {
+            if is_key_type(draft.entity_type) {
+                // 密钥类型的规范值等指纹：登记到会话结束时再算。
+                pending_key = true;
+            } else {
+                match canon::canonical(
+                    draft.entity_type,
+                    &canon::CanonInput {
+                        raw: &canonical_input,
+                        scope: draft.scope.scope(&self.document_id),
+                        worker_fingerprint: None,
+                    },
+                ) {
+                    Ok(value) => {
+                        normalized = Some(value);
+                        canon_v = Some(CANON_VERSION);
+                    }
+                    Err(CanonError::NotDeterministic | CanonError::NeedsWorker) => {}
+                    Err(CanonError::Invalid | CanonError::TooLong | CanonError::ContainsNul) => {
+                        self.stats.dropped_invalid += 1;
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        // 示例值：比较规范值，没有规范值比原文。
+        if self
+            .rs
+            .examples
+            .is_example(draft.entity_type, normalized.as_deref(), &draft.value)
+        {
+            example = true;
+        }
+        let mut attributes = draft.attributes.clone();
+        for annotation in annotations {
+            push_attribute(&mut attributes, &annotation.name, &annotation.value);
+        }
+        if draft.unbound {
+            push_attribute(&mut attributes, "unbound", "true");
+        }
+        if partial {
+            push_attribute(&mut attributes, "partial", "true");
+        }
+        if example {
+            push_attribute(&mut attributes, "example", "true");
+        }
+        if let Some(group) = &draft.bind_group {
+            push_attribute(&mut attributes, "bind_group", group);
+        }
+        if let Some(role) = &draft.bind_role {
+            push_attribute(&mut attributes, "bind_role", role);
+        }
+        if let Some(reason) = hidden {
+            push_attribute(&mut attributes, "hidden", hidden_reason_name(reason));
+        }
+        if origin == TextOrigin::Ocr {
+            push_attribute(&mut attributes, "origin", "ocr");
+        }
+        let mut confidence = draft.confidence;
+        if example {
+            confidence = confidence.min(EXAMPLE_CONFIDENCE_CAP);
+        }
+        if origin == TextOrigin::Ocr
+            && let Some(factor) = block_confidence
+        {
+            confidence *= factor;
+        }
+        let (rule, pack_version) = match draft.rule {
+            Some(rule) => (
+                self.rs.rules[rule].reference.clone(),
+                self.rs.rules[rule].pack_version.clone(),
+            ),
+            None => (EXTERNAL_REF_RULE.to_string(), String::new()),
+        };
+        let mention = CandidateMention {
+            id: mention_id(&block_id, draft.span, &draft.parts, draft.entity_type),
+            block_id,
+            span: draft.span,
+            parts: draft.parts.clone(),
+            entity_type: draft.entity_type,
+            raw: draft.raw.clone(),
+            normalized,
+            canon_v,
+            rule,
+            pack_version,
+            confidence: confidence.clamp(0.0, 1.0),
+            attributes,
+            example,
+            partial,
+            unbound: draft.unbound,
+            parent: draft.parent_id.clone(),
+        };
+        if let Some(at) = self.insert_mention(mention) {
+            if pending_key {
+                // 这条留下了（新插入，或者替换了同一 ID 的旧提及）：它待算的规范值登记在会话结束时处理。
+                self.pending_keys.retain(|pending| pending.mention != at);
+                self.pending_keys.push(PendingKey {
+                    mention: at,
+                    block_seq,
+                    entity_type: draft.entity_type,
+                    value: canonical_input,
+                    scope: draft.scope.clone(),
+                });
+            }
+            Ok(true)
+        } else {
+            // 作为重复丢掉：留下的那条已经有自己的记录。
+            Ok(false)
+        }
+    }
+
+    /// 同一 ID 只留一条：置信度高的，相同时规则引用字典序小的；绑定信息从被丢掉的那条带过来。
+    /// 返回这条提及在 `mentions` 里的下标；作为重复丢掉时返回 `None`。
+    pub(crate) fn insert_mention(&mut self, mention: CandidateMention) -> Option<usize> {
+        match self.index.get(&mention.id) {
+            Some(&at) => {
+                self.stats.duplicates += 1;
+                let keep_new = match mention
+                    .confidence
+                    .partial_cmp(&self.mentions[at].confidence)
+                {
+                    Some(Ordering::Greater) => true,
+                    Some(Ordering::Equal) => mention.rule < self.mentions[at].rule,
+                    _ => false,
+                };
+                if keep_new {
+                    let old = std::mem::replace(&mut self.mentions[at], mention);
+                    carry_bind_attributes(&mut self.mentions[at], &old);
+                    Some(at)
+                } else {
+                    carry_bind_attributes(&mut self.mentions[at], &mention);
+                    None
+                }
+            }
+            None => {
+                self.index.insert(mention.id.clone(), self.mentions.len());
+                self.mentions.push(mention);
+                Some(self.mentions.len() - 1)
+            }
+        }
+    }
+}
+
+/// 离草稿最近的锚点：先找同一块的同一路行里最近的（一样近取先出现的），再按近邻的范围找
+/// （同一表行按列距、同级键按先后），取那块里的第一个锚点。
+fn nearest_anchor(
+    draft: &Draft,
+    anchors: &[Anchor],
+    unit: &Range<usize>,
+    neighbors: &Neighbors,
+    buffer: &[FedBlock],
+    accept: impl Fn(&Anchor) -> bool,
+) -> Option<usize> {
+    let line = line_range(&buffer[draft.block].text, draft.span.start as usize);
+    let distance = |anchor: &Anchor| {
+        if anchor.span.end <= draft.span.start {
+            draft.span.start - anchor.span.end
+        } else {
+            anchor.span.start.saturating_sub(draft.span.end)
+        }
+    };
+    let mut best: Option<(u32, usize)> = None;
+    for (index, anchor) in anchors.iter().enumerate() {
+        if !accept(anchor) || anchor.block != draft.block || anchor.line != line {
+            continue;
+        }
+        let key = distance(anchor);
+        if best.is_none_or(|(best_key, _)| key < best_key) {
+            best = Some((key, index));
+        }
+    }
+    if let Some((_, index)) = best {
+        return Some(index);
+    }
+    let column_of = |block: usize| match &buffer[block].kind {
+        BlockKind::TableCell { column, .. } => Some(*column),
+        _ => None,
+    };
+    let mut others: Vec<usize> = Vec::new();
+    for block in unit.clone() {
+        if block == draft.block || !unit.contains(&block) {
+            continue;
+        }
+        match neighbors {
+            Neighbors::None => break,
+            Neighbors::Row => {
+                if column_of(block).is_some() {
+                    others.push(block);
+                }
+            }
+            Neighbors::Keys => {
+                if buffer[block].key.is_some() {
+                    others.push(block);
+                }
+            }
+        }
+    }
+    match neighbors {
+        Neighbors::Row => {
+            let column = column_of(draft.block)?;
+            others.sort_by_key(|block| {
+                let other = column_of(*block)?;
+                Some((other.abs_diff(column), other))
+            });
+        }
+        Neighbors::Keys => others.sort_by_key(|block| block.abs_diff(draft.block)),
+        Neighbors::None => {}
+    }
+    others.into_iter().find_map(|block| {
+        anchors
+            .iter()
+            .position(|anchor| accept(anchor) && anchor.block == block)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_draft_service_host_bare_port_and_namespace() {
+        assert_eq!(service_host("192.0.2.10:8080"), Some("192.0.2.10"));
+        assert_eq!(service_host("example.com:8443/tcp"), Some("example.com"));
+        assert_eq!(service_host("[2001:db8::1]:443"), Some("2001:db8::1"));
+        assert_eq!(service_host("https://example.com"), Some("example.com"));
+        assert_eq!(service_host("ftp://192.0.2.7:21/pub"), Some("192.0.2.7"));
+        assert_eq!(service_host("db01:3306"), Some("db01"));
+        assert_eq!(service_host("2001:db8::1"), Some("2001:db8::1"));
+        assert_eq!(
+            service_host("8080"),
+            Some("8080"),
+            "只有端口时主机就是这串数字，由裸端口判定处理"
+        );
+        assert_eq!(service_host(":8080"), None);
+        assert_eq!(bare_port("8080"), Some(("8080", None)));
+        assert_eq!(bare_port("53/udp"), Some(("53", Some("udp"))));
+        assert_eq!(bare_port("192.0.2.10:8080"), None);
+        assert_eq!(bare_port("8080/"), None);
+        assert_eq!(bare_port("123456"), None);
+        assert_eq!(
+            compose_service("192.0.2.10", "8080", None),
+            "192.0.2.10:8080"
+        );
+        assert_eq!(
+            compose_service("2001:db8::1", "53", Some("udp")),
+            "[2001:db8::1]:53/udp"
+        );
+        assert!(is_mask_char('*') && is_mask_char('\u{2022}') && is_mask_char('\u{00d7}'));
+        assert!(!is_mask_char('#'));
+        assert!(is_maskable(EntityType::Phone) && !is_maskable(EntityType::Email));
+        assert!(is_scoped(EntityType::Account) && !is_scoped(EntityType::Ip));
+        assert!(is_key_type(EntityType::PrivateKey) && !is_key_type(EntityType::AccessKey));
+    }
+
+    #[test]
+    fn ext_007_namespace_prefix_comes_from_the_rule_attribute() {
+        let attributes = [AttributePair {
+            name: "namespace".into(),
+            value: "android".into(),
+        }];
+        assert_eq!(
+            namespace_prefixed(EntityType::AppId, &attributes, "com.example.app"),
+            Some("android:com.example.app".into())
+        );
+        assert_eq!(
+            namespace_prefixed(EntityType::AppId, &attributes, "ios:com.example.app"),
+            None,
+            "已经带了命名空间"
+        );
+        assert_eq!(
+            namespace_prefixed(EntityType::Email, &attributes, "a@example.com"),
+            None
+        );
+        assert_eq!(
+            namespace_prefixed(EntityType::AppId, &[], "com.example.app"),
+            None
+        );
+    }
+}

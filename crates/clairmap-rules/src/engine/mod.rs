@@ -1,13 +1,38 @@
 //! 规则集编译与逐块匹配（ADR-0039 D91、D93、D96、D98、D101；由 s8-a2 实现）。
 //!
-//! [`compile`] 把规则包、停用清单、词典、平台注册表与词表编译成 [`Ruleset`]（字面量预筛 + Aho-Corasick + 正则 + 键值匹配）；
+//! [`compile`] 把规则包、停用清单、词典、平台注册表与词表编译成 [`Ruleset`]（字面量门控 + Aho-Corasick + 正则 + 键值匹配）；
 //! [`Ruleset::begin`] 开一个文档的抽取会话，[`ExtractSession::feed`] 逐块喂入 IR，
 //! [`ExtractSession::finish`] 产出候选提及、文档标签与统计。
 //!
-//! 步骤 0 的骨架：编译不做任何事，会话什么都不产出；全部由 s8-a2 实现。
+//! # 模块
+//!
+//! - [`compile`]：加载时检查与编译（规则 → 编译好的规则、门控自动机、示例值、规则集指纹）；
+//! - [`matching`]：一个近邻单元里的规则匹配（门控两遍、拼接、草稿）；
+//! - [`draft`]：草稿的收尾（近邻作用域、裸端口绑定、降噪、掩码、规范化、置信度、去重）；
+//! - [`session`]：会话（缓冲单元、外部引用、文档标签、预算）；
+//! - [`rule`]、[`gate`]、[`normalize`]、[`examples`]、[`fingerprint`]、[`util`]：编译产物与工具。
+//!
+//! # 作者要知道的写法约束（内置包与用户包一样）
+//!
+//! - 正则按 ASCII 写法（裁决 V2）：词边界写 `(?-u:\b)`，数字 `[0-9]`，空白 `[ \t]` 或 `(?-u:\s)`；
+//!   Unicode 的 `\b` 不加载，Unicode 的 `\d \w \s` 与不带上界的 `.*` / `.+` 内置包是错误、用户包是告警；
+//! - 抽不出必需字面量（长度 ≥ 3 的有限集合）的规则不进门控，每个块都要跑，`LoadReport::ungated_rules` 列出它们；
+//! - 上下文窗口按字节、只在本块内取（`key_value` 块把键路径算在前面），命中自身不算窗口，上下文词不分 ASCII 大小写；
+//! - 相邻拼接只发生在同一父块下相邻的 `paragraph` / `text_line` / `code` 块之间，接上下一块开头至多 `max_len` 字节；
+//! - 关键词规则的词条先做全半角归一，最左最长（模式按长度降序排好后用 `LeftmostFirst`），`whole_word` 按 ASCII 字母数字与下划线判断。
+
+mod compile;
+mod draft;
+mod examples;
+mod fingerprint;
+mod gate;
+pub(crate) mod matching;
+mod normalize;
+pub(crate) mod rule;
+pub(crate) mod session;
+mod util;
 
 use std::collections::BTreeSet;
-use std::marker::PhantomData;
 use std::time::Instant;
 
 use clairmap_contracts::common::Span;
@@ -19,11 +44,23 @@ use clairmap_contracts::rulepack::RulePack;
 
 use crate::pack::{LoadLimits, LoadReport, PackOrigin};
 
+use examples::ExampleRanges;
+use gate::Gate;
+use rule::CompiledRule;
+use session::ExtractSession;
+
+/// 外部引用提及记的规则引用：它不来自规则。
+pub(crate) const EXTERNAL_REF_RULE: &str = "ir/external_ref";
+
+/// 测试哨兵：值等于它的候选校验器判定为不通过（骨架期间 `validate::check` 恒真，用它走通丢弃路径）。
+#[cfg(test)]
+pub(crate) const TEST_VALUE_FAILING_VALIDATORS: &str = "\u{1}clairmap.test.fails-validators";
+
 /// 编译规则集的输入。
 pub struct RulesetInput<'a> {
     /// 启用的规则包（已解析）与各自的来源。
     pub packs: Vec<(RulePack, PackOrigin)>,
-    /// 停用的包与规则（整包 ID 或 `<包 ID>/<规则 ID>`）。
+    /// 停用的包与规则（整包 ID 或 `<包 ID>/<规则 ID>`；词典合成的规则是 `dict/<词典 ID>`）。
     pub disabled: &'a BTreeSet<String>,
     /// 启用的词典（内置 + 全局 + 项目，同一 ID 版本高者生效）。
     pub dictionaries: Vec<Dictionary>,
@@ -35,56 +72,129 @@ pub struct RulesetInput<'a> {
     pub limits_user: LoadLimits,
 }
 
-/// 编译好的规则集。
-pub struct Ruleset {
-    fingerprint: [u8; 32],
+/// 编译好的规则集（会话直接用的内部形态）。
+pub(crate) struct Compiled {
+    pub(crate) rules: Vec<CompiledRule>,
+    pub(crate) packs: Vec<PackInfo>,
+    /// 门控自动机；一条规则都没有字面量时是空的。
+    pub(crate) gate: Option<Gate>,
+    /// 没有可用字面量、每个块都要跑的规则。
+    pub(crate) always: Vec<usize>,
+    /// 有字面量、只在字面量出现的块上跑的规则。
+    pub(crate) gated: Vec<usize>,
+    /// 键值规则。
+    pub(crate) key_value: Vec<usize>,
+    pub(crate) examples: ExampleRanges,
+    pub(crate) yara_digest: Option<[u8; 32]>,
+    pub(crate) yara: Vec<YaraRuleRef>,
+    pub(crate) fingerprint: [u8; 32],
+    /// 启用的正则规则里最大的 `max_len`（跨块匹配最多接这么多字节）。
+    pub(crate) max_stitch: usize,
 }
 
-/// 编译规则集：出错的包整包跳过并记在报告里，不让一个坏包拖垮全部。
-///
-/// 步骤 0 的骨架：不编译任何规则。TODO(s8-a2)：编译与规则集指纹（D93 第 6 点）。
-pub fn compile(_input: RulesetInput<'_>) -> (Ruleset, LoadReport) {
-    (
-        Ruleset {
-            fingerprint: [0u8; 32],
-        },
-        LoadReport::default(),
-    )
-}
-
-impl Ruleset {
-    /// 规则集指纹：SHA-256 覆盖按固定顺序排列的组成清单（引擎版本、`CANON_VERSION`、`ONTOLOGY_REVISION`、
-    /// 启用的规则包的 ID / 版本 / 文本摘要、停用的规则清单、词典与注册表与词表的 ID / 版本 / 摘要）。
-    /// 步骤 0 的骨架返回全零。
-    pub fn fingerprint(&self) -> [u8; 32] {
-        self.fingerprint
-    }
-
-    /// 开一个文档的抽取会话。`budget` 是这份文档的时限与候选上限（D101 第 4 点）。
-    pub fn begin(&self, _doc: DocInput, _budget: Budget) -> ExtractSession<'_> {
-        ExtractSession {
-            ruleset: PhantomData,
+impl Compiled {
+    /// 规则的拼接长度：正则规则是它的 `max_len`，其他规则不拼接。
+    pub(crate) fn stitch_len(&self, rule: usize) -> usize {
+        match &self.rules[rule].matcher {
+            rule::Matcher::Regex(_) => self.rules[rule].max_len,
+            _ => 0,
         }
     }
 
-    /// 启用的 YARA 规则（按包内顺序；核心按它组装 `task.yara`，D92 第 2 点）。步骤 0 的骨架返回空。
+    pub(crate) fn rule_by_reference(&self, reference: &str) -> Option<usize> {
+        self.rules
+            .iter()
+            .position(|rule| rule.reference == reference)
+    }
+
+    pub(crate) fn pack(&self, id: &str) -> Option<&PackInfo> {
+        self.packs.iter().find(|pack| pack.id == id)
+    }
+}
+
+/// 一个包在编译结果里的条目。
+pub(crate) struct PackInfo {
+    pub id: String,
+    /// 规则下标。
+    pub rules: Vec<usize>,
+}
+
+/// 编译好的规则集。
+pub struct Ruleset {
+    compiled: Compiled,
+}
+
+/// 编译规则集：有问题的规则跳过那一条、冒用保留前缀的包整包跳过，问题全部记进报告，不让一个坏包拖垮全部。
+pub fn compile(input: RulesetInput<'_>) -> (Ruleset, LoadReport) {
+    let (compiled, report) = compile::compile(input);
+    (Ruleset { compiled }, report)
+}
+
+impl Ruleset {
+    /// 规则集指纹：SHA-256 覆盖按固定顺序排列的组成清单（引擎版本与修订、`CANON_VERSION`、`ONTOLOGY_REVISION`、
+    /// 启用的规则包的 ID / 版本 / 结构摘要、生效的停用项、词典与注册表与词表的 ID / 版本 / 摘要），
+    /// 格式见 [`fingerprint`]。
+    pub fn fingerprint(&self) -> [u8; 32] {
+        self.compiled.fingerprint
+    }
+
+    /// 开一个文档的抽取会话。`budget` 是这份文档的时限与候选上限（D101 第 4 点）。
+    pub fn begin(&self, doc: DocInput, budget: Budget) -> ExtractSession<'_> {
+        ExtractSession::new(&self.compiled, &doc.document_id, budget, None, false)
+    }
+
+    /// 启用的 YARA 规则（按引用排序；核心按它组装 `task.yara`，D92 第 2 点）。
     pub fn yara_rules(&self) -> Vec<YaraRuleRef> {
-        Vec::new()
+        self.compiled.yara.clone()
     }
 
-    /// YARA 规则集的摘要；没有启用的 YARA 规则时为 `None`（`ext_doc_state.yara_digest` 记它）。步骤 0 的骨架返回 `None`。
+    /// YARA 规则集的摘要；没有启用的 YARA 规则时为 `None`（`ext_doc_state.yara_digest` 记它）。
     pub fn yara_digest(&self) -> Option<[u8; 32]> {
-        None
+        self.compiled.yara_digest
     }
 
-    /// 跑样例：`target` 是包 ID 或 `<包 ID>/<规则 ID>`。步骤 0 的骨架返回空报告。
-    pub fn run_samples(&self, _target: &str) -> SampleReport {
-        SampleReport::default()
+    /// 跑样例：`target` 是包 ID 或 `<包 ID>/<规则 ID>`（词典合成的规则是 `dict/<词典 ID>`）。
+    pub fn run_samples(&self, target: &str) -> SampleReport {
+        crate::samples::run(self, target)
     }
 
-    /// `rule test --text`：对一段文本跑规则。步骤 0 的骨架返回空。
-    pub fn test_text(&self, _target: &str, _text: &str) -> Vec<RuleHit> {
-        Vec::new()
+    /// `rule test --text`：对一段文本跑 `target` 里的规则（一个块；文本像 `键 = 值` 而目标是键值规则时是 `key_value` 块）。
+    pub fn test_text(&self, target: &str, text: &str) -> Vec<RuleHit> {
+        crate::samples::test_text(self, target, text)
+    }
+
+    pub(crate) fn compiled(&self) -> &Compiled {
+        &self.compiled
+    }
+
+    /// `target`（包 ID 或 `<包 ID>/<规则 ID>`）对应的规则下标，按编译顺序。
+    pub(crate) fn rules_of_target(&self, target: &str) -> Vec<usize> {
+        let compiled = &self.compiled;
+        if let Some(rule) = compiled.rule_by_reference(target) {
+            return vec![rule];
+        }
+        compiled
+            .pack(target)
+            .map(|pack| pack.rules.clone())
+            .unwrap_or_default()
+    }
+
+    /// 只跑 `target` 里的规则的会话（样例与 `rule test`）：不看 `enabled`，不限候选数，没有时限。
+    pub(crate) fn begin_filtered(&self, document_id: &str, target: &str) -> ExtractSession<'_> {
+        let mut only = vec![false; self.compiled.rules.len()];
+        for rule in self.rules_of_target(target) {
+            only[rule] = true;
+        }
+        ExtractSession::new(
+            &self.compiled,
+            document_id,
+            Budget {
+                deadline: None,
+                max_mentions: u32::MAX,
+            },
+            Some(only),
+            true,
+        )
     }
 }
 
@@ -98,7 +208,7 @@ pub struct DocInput {
 /// 一份文档的预算（D101 第 4 点）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Budget {
-    /// 时限；块与块之间检查，超时整份不提交（[`ExtractError::Timeout`]）。
+    /// 时限；块与块之间以及单元里每条规则之前检查，超时整份不提交（[`ExtractError::Timeout`]）。
     pub deadline: Option<Instant>,
     /// 候选提及数上限；到了就停、标截断、照常提交。
     pub max_mentions: u32,
@@ -142,33 +252,6 @@ pub struct ExternalRefInput<'a> {
     pub block_seq: Option<u32>,
 }
 
-/// 一个文档的抽取会话。
-pub struct ExtractSession<'r> {
-    ruleset: PhantomData<&'r Ruleset>,
-}
-
-impl ExtractSession<'_> {
-    /// 喂一块。步骤 0 的骨架什么都不做。
-    pub fn feed(&mut self, _block: &BlockInput<'_>) -> Result<(), ExtractError> {
-        Ok(())
-    }
-
-    /// 喂一条外部引用。步骤 0 的骨架什么都不做。
-    pub fn feed_external_ref(&mut self, _r: &ExternalRefInput<'_>) -> Result<(), ExtractError> {
-        Ok(())
-    }
-
-    /// 结束会话，产出结果。步骤 0 的骨架返回空结果。
-    pub fn finish(self) -> Result<Extraction, ExtractError> {
-        Ok(Extraction {
-            mentions: Vec::new(),
-            tags: Vec::new(),
-            stats: ExtractStats::default(),
-            truncated: false,
-        })
-    }
-}
-
 /// 一份文档的抽取结果。
 ///
 /// 刻意不实现 `Debug`：候选提及带原文与规范值（LOG-004）。
@@ -205,7 +288,7 @@ pub struct CandidateMention {
     pub normalized: Option<String>,
     /// 规范值所用的规范化版本；`normalized` 为空时为空。
     pub canon_v: Option<u32>,
-    /// 命中的规则（`<包 ID>/<规则 ID>`）。
+    /// 命中的规则（`<包 ID>/<规则 ID>`；外部引用是 `ir/external_ref`）。
     pub rule: String,
     /// 规则包版本。
     pub pack_version: String,
@@ -230,7 +313,7 @@ pub struct DocTagHit {
     pub id: String,
     /// 标签。
     pub tag: String,
-    /// 命中的规则（`<包 ID>/<规则 ID>`）。
+    /// 命中的规则（`<包 ID>/<规则 ID>`；外部引用的标签没有规则）。
     pub rule: String,
     /// 规则包版本。
     pub pack_version: String,
@@ -277,4 +360,200 @@ pub struct YaraRuleRef {
     pub tags: Vec<String>,
     /// 规则源码。
     pub source: String,
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    //! 单元测试用的规则包与词表。
+
+    use std::collections::BTreeSet;
+
+    use clairmap_contracts::dictionary::Vocabulary;
+
+    use super::{BlockInput, Budget, DocInput, Extraction, Ruleset, RulesetInput, compile};
+    use crate::pack::{LoadLimits, LoadReport, PackOrigin, parse_pack};
+
+    pub(crate) fn vocabulary() -> Vocabulary {
+        toml::from_str(include_str!("../../data/vocab.toml")).expect("词表可以解析")
+    }
+
+    /// 用用户包的限额解析一个规则包。
+    pub(crate) fn pack(text: &str) -> clairmap_contracts::rulepack::RulePack {
+        parse_pack(text, &LoadLimits::USER).expect("规则包可以解析")
+    }
+
+    pub(crate) fn ruleset(
+        packs: &[clairmap_contracts::rulepack::RulePack],
+    ) -> (Ruleset, LoadReport) {
+        compile(RulesetInput {
+            packs: packs
+                .iter()
+                .cloned()
+                .map(|pack| (pack, PackOrigin::Imported { signed: true }))
+                .collect(),
+            disabled: &BTreeSet::new(),
+            dictionaries: Vec::new(),
+            registry: None,
+            vocabulary: &vocabulary(),
+            limits_user: LoadLimits::USER,
+        })
+    }
+
+    /// 把 (块 ID, 文本) 逐块喂成段落块。
+    pub(crate) fn run_paragraphs(ruleset: &Ruleset, blocks: &[&str]) -> Extraction {
+        let mut session = ruleset.begin(
+            DocInput {
+                document_id: "doc_test".into(),
+            },
+            Budget {
+                deadline: None,
+                max_mentions: 10_000,
+            },
+        );
+        let locator = clairmap_contracts::ir::Locator::default();
+        for (seq, text) in blocks.iter().enumerate() {
+            session
+                .feed(&BlockInput {
+                    seq: seq as u32,
+                    block_id: &format!("blk_{seq}"),
+                    parent_seq: None,
+                    kind: &clairmap_contracts::ir::BlockKind::Paragraph,
+                    text,
+                    locator: &locator,
+                    hidden: None,
+                    origin: clairmap_contracts::ir::TextOrigin::Native,
+                    confidence: None,
+                })
+                .expect("喂块");
+        }
+        session.finish().expect("结束")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clairmap_contracts::ir::BlockKind;
+    use clairmap_contracts::ontology::EntityType;
+
+    use super::test_support::{pack, ruleset, run_paragraphs};
+    use super::*;
+    use crate::ENGINE_ID;
+
+    /// 骨架期间 `validate::check` 恒真：用测试哨兵走通“校验器不通过 → 丢弃并计 dropped_invalid”的路径。
+    /// 真实校验器的版本在 `tests/engine_match.rs` 的 `ext_002_validator_rejects_invalid_candidate`（待 s8-a3 合入后打开）。
+    // REQ: EXT-002
+    #[test]
+    fn ext_002_validator_rejects_invalid_candidate() {
+        let pack = pack(
+            r#"
+format_version = 1
+id = "example.validator"
+name = "validator"
+version = "1.0.0"
+
+[[rules]]
+id = "card"
+name = "card"
+category = "finance"
+severity = "high"
+produces = "bank_card"
+max_len = 64
+validators = ["luhn"]
+[rules.matcher]
+type = "regex"
+pattern = "(?P<v>\\x01[^ \\t\\r\\n]+)"
+[[rules.examples.positive]]
+text = "4111111111111111"
+[[rules.examples.negative]]
+text = ""
+"#,
+        );
+        let (ruleset, report) = ruleset(&[pack]);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let text = format!("card {} end", TEST_VALUE_FAILING_VALIDATORS);
+        let extraction = run_paragraphs(&ruleset, &[&text]);
+        assert!(extraction.mentions.is_empty());
+        assert_eq!(extraction.stats.candidates, 1);
+        assert_eq!(extraction.stats.dropped_invalid, 1);
+        // 哨兵之外的值校验器恒真（骨架），照常产出。
+        let extraction = run_paragraphs(&ruleset, &["card \u{1}ok-value end"]);
+        assert_eq!(extraction.mentions.len(), 1);
+        assert_eq!(extraction.mentions[0].entity_type, EntityType::BankCard);
+        assert_eq!(extraction.mentions[0].rule, "example.validator/card");
+        assert_eq!(extraction.mentions[0].span, Span { start: 5, end: 14 });
+        assert_eq!(extraction.mentions[0].id.len(), 36);
+        assert!(extraction.mentions[0].id.starts_with("men_"));
+        assert_eq!(extraction.mentions[0].confidence, 0.5);
+        assert_eq!(extraction.stats.candidates - extraction.stats.duplicates, 1);
+    }
+
+    // REQ: EXT-001
+    #[test]
+    fn ext_001_blocks_and_bytes_are_counted() {
+        let pack = pack(
+            r#"
+format_version = 1
+id = "example.count"
+name = "count"
+version = "1.0.0"
+[[rules]]
+id = "ip"
+name = "ip"
+category = "network"
+severity = "low"
+produces = "ip"
+[rules.matcher]
+type = "regex"
+pattern = "(?:[0-9]{1,3}[.]){3}[0-9]{1,3}"
+[[rules.examples.positive]]
+text = "192.0.2.1"
+[[rules.examples.negative]]
+text = "none"
+"#,
+        );
+        let (ruleset, _) = ruleset(&[pack]);
+        let mut session = ruleset.begin(
+            DocInput {
+                document_id: "doc_1".into(),
+            },
+            Budget {
+                deadline: None,
+                max_mentions: 10,
+            },
+        );
+        let locator = Locator::default();
+        let feed = |session: &mut ExtractSession<'_>,
+                    seq: u32,
+                    block_id: &str,
+                    kind: &BlockKind,
+                    text: &str| {
+            session.feed(&BlockInput {
+                seq,
+                block_id,
+                parent_seq: None,
+                kind,
+                text,
+                locator: &locator,
+                hidden: None,
+                origin: TextOrigin::Native,
+                confidence: None,
+            })
+        };
+        feed(&mut session, 0, "blk_1", &BlockKind::Paragraph, "192.0.2.1").expect("喂块");
+        feed(
+            &mut session,
+            1,
+            "blk_2",
+            &BlockKind::Heading { level: 1 },
+            "中文",
+        )
+        .expect("喂块");
+        let extraction = session.finish().expect("结束");
+        assert_eq!(extraction.stats.blocks, 2);
+        assert_eq!(extraction.stats.bytes, 9 + 6);
+        assert_eq!(extraction.mentions.len(), 1);
+        assert_eq!(extraction.mentions[0].block_id, "blk_1");
+        assert!(!extraction.truncated);
+        assert_eq!(ENGINE_ID, "clairmap.rules");
+    }
 }
