@@ -1199,7 +1199,13 @@ pub(crate) fn current_text_blocks(
 
 /// 测试：直接写一代 `current` 的解析结果（见 [`store::seed_current_text`]）。
 #[cfg(test)]
-pub(crate) use self::store::seed_current_text;
+pub(crate) fn seed_current_text(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+    blocks: &[(&str, Option<&str>, &str, Option<u32>)],
+) -> Result<(), SqlError> {
+    store::seed_current_text(tx, document_id, blocks)
+}
 
 /// 有当前解析结果的文档（给 `llm run --all`）。同一文档后来又有了新代次的，[`current_text_blocks`] 会再核对。
 pub(crate) fn current_documents(view: &Query<'_>, limit: u32) -> Result<Vec<String>, SqlError> {

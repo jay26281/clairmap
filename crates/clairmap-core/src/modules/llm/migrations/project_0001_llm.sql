@@ -9,9 +9,9 @@ CREATE TABLE llm_queue (
   updated_hlc INTEGER NOT NULL CHECK (updated_hlc > 0)
 ) STRICT, WITHOUT ROWID;
 
--- 模型任务：一个文档的一种任务（LLM-009）。L 类：本机的执行状态，不同步。
+-- 模型任务：一个文档的一种任务（LLM-009）。主键叫 run_id 而不叫 job_id：`job_` 是 infra 的表前缀（ARC-005 R1）。L 类：本机的执行状态，不同步。
 CREATE TABLE llm_job (
-  job_id        TEXT    PRIMARY KEY,
+  run_id        TEXT    PRIMARY KEY,
   -- 任务：classify / header_map / note_extract / block_extract。
   task          TEXT    NOT NULL,
   document_id   TEXT    NOT NULL,
@@ -35,13 +35,13 @@ CREATE TABLE llm_job (
   created_hlc   INTEGER NOT NULL CHECK (created_hlc > 0),
   updated_hlc   INTEGER NOT NULL CHECK (updated_hlc > 0)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX llm_job_pick ON llm_job(state, priority DESC, created_hlc, job_id);
+CREATE INDEX llm_job_pick ON llm_job(state, priority DESC, created_hlc, run_id);
 CREATE INDEX llm_job_document ON llm_job(document_id, task, created_hlc);
 
 -- 模型调用记录（LOG-006）：每次调用一行，发出前先写 sending，返回后改为终态。L 类：明文只在项目库里（红线 1）。
 CREATE TABLE llm_call (
   call_id       TEXT    PRIMARY KEY,
-  job_id        TEXT    NOT NULL REFERENCES llm_job(job_id) ON DELETE CASCADE,
+  run_id        TEXT    NOT NULL REFERENCES llm_job(run_id) ON DELETE CASCADE,
   -- 块序号（从 0 起）与本块的第几次尝试（从 1 起）。
   chunk         INTEGER NOT NULL CHECK (chunk >= 0),
   attempt       INTEGER NOT NULL CHECK (attempt >= 1),
@@ -68,13 +68,13 @@ CREATE TABLE llm_call (
   duration_ms   INTEGER CHECK (duration_ms >= 0),
   created_hlc   INTEGER NOT NULL CHECK (created_hlc > 0)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX llm_call_job ON llm_call(job_id, chunk, attempt);
+CREATE INDEX llm_call_job ON llm_call(run_id, chunk, attempt);
 
 -- 候选（D 类：派生结论，带五列元数据，不同步）：通过落地校验的与被拒绝的都记，拒绝的带原因（LLM-004）。
 -- 候选停在这里，不进入提及层（ADR-0039 D97）；对外只有“按文档取候选”的窄接口。
 CREATE TABLE llm_candidate (
   candidate_id  TEXT    PRIMARY KEY,
-  job_id        TEXT    NOT NULL,
+  run_id        TEXT    NOT NULL,
   call_id       TEXT    NOT NULL,
   document_id   TEXT    NOT NULL,
   task          TEXT    NOT NULL,
@@ -106,5 +106,5 @@ CREATE TABLE llm_candidate (
   deleted       INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
   CHECK ((updated_by IS NULL) = (updated_hlc IS NULL))
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX llm_candidate_document ON llm_candidate(document_id, task, job_id);
-CREATE INDEX llm_candidate_job ON llm_candidate(job_id);
+CREATE INDEX llm_candidate_document ON llm_candidate(document_id, task, run_id);
+CREATE INDEX llm_candidate_job ON llm_candidate(run_id);

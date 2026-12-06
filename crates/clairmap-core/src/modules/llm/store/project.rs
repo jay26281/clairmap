@@ -56,7 +56,7 @@ pub(crate) struct JobRow {
     pub(crate) created_hlc: i64,
 }
 
-const JOB_COLUMNS: &str = "job_id, task, document_id, priority, state, pinned_config, config_name, model, template, \
+const JOB_COLUMNS: &str = "run_id, task, document_id, priority, state, pinned_config, config_name, model, template, \
      chunks_total, chunks_done, est_tokens, error_class, created_hlc";
 
 fn job_row(row: &Row<'_>) -> Result<JobRow, SqlError> {
@@ -89,7 +89,7 @@ pub(crate) fn insert_job(
     let hlc = tx.hlc_packed();
     let task = text(&task);
     tx.execute(
-        "INSERT INTO llm_job (job_id, task, document_id, priority, state, pinned_config, created_hlc, updated_hlc) \
+        "INSERT INTO llm_job (run_id, task, document_id, priority, state, pinned_config, created_hlc, updated_hlc) \
          VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?6, ?6)",
         &[
             Param::from(job_id),
@@ -105,7 +105,7 @@ pub(crate) fn insert_job(
 
 pub(crate) fn job(view: &Query<'_>, job_id: &str) -> Result<Option<JobRow>, SqlError> {
     view.query_opt(
-        &format!("SELECT {JOB_COLUMNS} FROM llm_job WHERE job_id = ?1"),
+        &format!("SELECT {JOB_COLUMNS} FROM llm_job WHERE run_id = ?1"),
         &[Param::from(job_id)],
         job_row,
     )
@@ -116,7 +116,7 @@ pub(crate) fn open_jobs(view: &Query<'_>) -> Result<Vec<JobRow>, SqlError> {
     view.query_all(
         &format!(
             "SELECT {JOB_COLUMNS} FROM llm_job WHERE state IN ('queued', 'running') \
-             ORDER BY state = 'running' DESC, priority DESC, created_hlc, job_id"
+             ORDER BY state = 'running' DESC, priority DESC, created_hlc, run_id"
         ),
         &[],
         job_row,
@@ -126,7 +126,7 @@ pub(crate) fn open_jobs(view: &Query<'_>) -> Result<Vec<JobRow>, SqlError> {
 /// 最近的任务（含已结束的），至多 `limit` 条，新的在前。
 pub(crate) fn recent_jobs(view: &Query<'_>, limit: u32) -> Result<Vec<JobRow>, SqlError> {
     view.query_all(
-        &format!("SELECT {JOB_COLUMNS} FROM llm_job ORDER BY created_hlc DESC, job_id DESC LIMIT ?1"),
+        &format!("SELECT {JOB_COLUMNS} FROM llm_job ORDER BY created_hlc DESC, run_id DESC LIMIT ?1"),
         &[Param::from(limit)],
         job_row,
     )
@@ -137,7 +137,7 @@ pub(crate) fn next_queued(view: &Query<'_>) -> Result<Option<JobRow>, SqlError> 
     view.query_opt(
         &format!(
             "SELECT {JOB_COLUMNS} FROM llm_job WHERE state = 'queued' \
-             ORDER BY priority DESC, created_hlc, job_id LIMIT 1"
+             ORDER BY priority DESC, created_hlc, run_id LIMIT 1"
         ),
         &[],
         job_row,
@@ -156,8 +156,8 @@ pub(crate) fn latest_job_for(
     view.query_opt(
         &format!(
             "SELECT {JOB_COLUMNS} FROM llm_job WHERE document_id = ?1 AND task = ?2 \
-             AND job_id IS NOT ?3 AND (?4 = 0 OR state = 'done') \
-             ORDER BY created_hlc DESC, job_id DESC LIMIT 1"
+             AND run_id IS NOT ?3 AND (?4 = 0 OR state = 'done') \
+             ORDER BY created_hlc DESC, run_id DESC LIMIT 1"
         ),
         &[
             Param::from(document_id),
@@ -183,7 +183,7 @@ pub(crate) fn start_job(
     tx.execute(
         "UPDATE llm_job SET state = 'running', config_name = ?2, model = ?3, template = ?4, \
          chunks_total = ?5, chunks_done = 0, est_tokens = ?6, error_class = NULL, updated_hlc = ?7 \
-         WHERE job_id = ?1 AND state IN ('queued', 'running')",
+         WHERE run_id = ?1 AND state IN ('queued', 'running')",
         &[
             Param::from(job_id),
             Param::from(config_name),
@@ -200,7 +200,7 @@ pub(crate) fn start_job(
 pub(crate) fn advance_job(tx: &mut Tx<'_>, job_id: &str, chunks_done: i64) -> Result<(), SqlError> {
     let hlc = tx.hlc_packed();
     tx.execute(
-        "UPDATE llm_job SET chunks_done = ?2, updated_hlc = ?3 WHERE job_id = ?1",
+        "UPDATE llm_job SET chunks_done = ?2, updated_hlc = ?3 WHERE run_id = ?1",
         &[Param::from(job_id), Param::from(chunks_done), Param::from(hlc)],
     )?;
     Ok(())
@@ -216,7 +216,7 @@ pub(crate) fn end_job(
     let hlc = tx.hlc_packed();
     Ok(tx.execute(
         "UPDATE llm_job SET state = ?2, error_class = ?3, updated_hlc = ?4 \
-         WHERE job_id = ?1 AND state IN ('queued', 'running')",
+         WHERE run_id = ?1 AND state IN ('queued', 'running')",
         &[
             Param::from(job_id),
             Param::from(state),
@@ -229,7 +229,7 @@ pub(crate) fn end_job(
 /// 入队时写入估算的分块数与输入 token（给 `llm queue` 估剩余时间）。
 pub(crate) fn estimate_job(tx: &mut Tx<'_>, job_id: &str, chunks_total: i64, est_tokens: i64) -> Result<(), SqlError> {
     tx.execute(
-        "UPDATE llm_job SET chunks_total = ?2, est_tokens = ?3 WHERE job_id = ?1",
+        "UPDATE llm_job SET chunks_total = ?2, est_tokens = ?3 WHERE run_id = ?1",
         &[Param::from(job_id), Param::from(chunks_total), Param::from(est_tokens)],
     )?;
     Ok(())
@@ -239,7 +239,7 @@ pub(crate) fn estimate_job(tx: &mut Tx<'_>, job_id: &str, chunks_total: i64, est
 pub(crate) fn requeue_job(tx: &mut Tx<'_>, job_id: &str) -> Result<(), SqlError> {
     let hlc = tx.hlc_packed();
     tx.execute(
-        "UPDATE llm_job SET state = 'queued', chunks_done = 0, updated_hlc = ?2 WHERE job_id = ?1 AND state = 'running'",
+        "UPDATE llm_job SET state = 'queued', chunks_done = 0, updated_hlc = ?2 WHERE run_id = ?1 AND state = 'running'",
         &[Param::from(job_id), Param::from(hlc)],
     )?;
     Ok(())
@@ -268,7 +268,7 @@ pub(crate) fn requeue_running(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
 /// 按 ID 或前缀（至少 8 个字符）找任务。
 pub(crate) fn jobs_by_prefix(view: &Query<'_>, prefix: &str) -> Result<Vec<String>, SqlError> {
     view.query_all(
-        "SELECT job_id FROM llm_job WHERE substr(job_id, 1, length(?1)) = ?1 ORDER BY job_id LIMIT 10",
+        "SELECT run_id FROM llm_job WHERE substr(run_id, 1, length(?1)) = ?1 ORDER BY run_id LIMIT 10",
         &[Param::from(prefix)],
         |row| row.get_text(0),
     )
@@ -297,7 +297,7 @@ pub(crate) struct NewCall<'a> {
 pub(crate) fn insert_call(tx: &mut Tx<'_>, call: &NewCall<'_>) -> Result<(), SqlError> {
     let hlc = tx.hlc_packed();
     tx.execute(
-        "INSERT INTO llm_call (call_id, job_id, chunk, attempt, config_name, protocol, model, kind, template, \
+        "INSERT INTO llm_call (call_id, run_id, chunk, attempt, config_name, protocol, model, kind, template, \
          params, input_sha256, request, status, created_hlc) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'sending', ?13)",
         &[
@@ -360,7 +360,7 @@ pub(crate) fn close_sending(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
 /// 一个任务的调用次数。
 pub(crate) fn count_calls(view: &Query<'_>, job_id: &str) -> Result<u64, SqlError> {
     Ok(u64::try_from(view.query_i64(
-        "SELECT count(*) FROM llm_call WHERE job_id = ?1",
+        "SELECT count(*) FROM llm_call WHERE run_id = ?1",
         &[Param::from(job_id)],
     )?)
     .unwrap_or(0))
@@ -370,7 +370,7 @@ pub(crate) fn count_calls(view: &Query<'_>, job_id: &str) -> Result<u64, SqlErro
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn calls_of(view: &Query<'_>, job_id: &str) -> Result<Vec<(String, Option<String>, Option<String>)>, SqlError> {
     view.query_all(
-        "SELECT status, error_class, address_class FROM llm_call WHERE job_id = ?1 ORDER BY chunk, attempt",
+        "SELECT status, error_class, address_class FROM llm_call WHERE run_id = ?1 ORDER BY chunk, attempt",
         &[Param::from(job_id)],
         |row| Ok((row.get_text(0)?, row.get_opt_text(1)?, row.get_opt_text(2)?)),
     )
@@ -404,7 +404,7 @@ pub(crate) struct CandidateRow {
     pub(crate) template: String,
 }
 
-const CANDIDATE_COLUMNS: &str = "candidate_id, job_id, call_id, document_id, task, kind, label, value, block_id, \
+const CANDIDATE_COLUMNS: &str = "candidate_id, run_id, call_id, document_id, task, kind, label, value, block_id, \
      char_offset, char_length, evidence, from_text, to_text, state, reason, config_name, model, template";
 
 fn candidate_row(row: &Row<'_>) -> Result<CandidateRow, SqlError> {
@@ -470,7 +470,7 @@ pub(crate) fn insert_candidate(tx: &mut Tx<'_>, candidate: &CandidateRow) -> Res
 pub(crate) fn candidates_of_job(view: &Query<'_>, job_id: &str) -> Result<Vec<CandidateRow>, SqlError> {
     view.query_all(
         &format!(
-            "SELECT {CANDIDATE_COLUMNS} FROM llm_candidate WHERE job_id = ?1 AND deleted = 0 \
+            "SELECT {CANDIDATE_COLUMNS} FROM llm_candidate WHERE run_id = ?1 AND deleted = 0 \
              ORDER BY created_hlc, candidate_id"
         ),
         &[Param::from(job_id)],
@@ -486,9 +486,9 @@ pub(crate) fn candidates_of_document(
     view.query_all(
         &format!(
             "SELECT {CANDIDATE_COLUMNS} FROM llm_candidate c WHERE c.document_id = ?1 AND c.deleted = 0 \
-             AND c.job_id = (SELECT j.job_id FROM llm_job j WHERE j.document_id = c.document_id \
+             AND c.run_id = (SELECT j.run_id FROM llm_job j WHERE j.document_id = c.document_id \
                              AND j.task = c.task AND j.state = 'done' \
-                             ORDER BY j.created_hlc DESC, j.job_id DESC LIMIT 1) \
+                             ORDER BY j.created_hlc DESC, j.run_id DESC LIMIT 1) \
              ORDER BY c.task, c.created_hlc, c.candidate_id"
         ),
         &[Param::from(document_id)],
