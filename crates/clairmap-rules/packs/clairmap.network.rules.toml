@@ -333,7 +333,7 @@ confidence = 0.6
 
 [rules.matcher]
 type = "regex"
-pattern = '(?-u:\b)(?P<value>(?:[0-9]{1,3}\.){3}[0-9]{1,3}/(?:3[0-2]|[12][0-9]|[0-9]))(?:$|[^0-9])'
+pattern = '(?-u:\b)(?P<value>(?:[0-9]{1,3}\.){3}[0-9]{1,3}/(?:3[0-2]|[12][0-9]|[0-9]))(?-u:\b)'
 value_group = "value"
 
 [[rules.examples.positive]]
@@ -397,6 +397,7 @@ severity = "info"
 produces = "domain"
 confidence = 0.6
 validators = ["domain"]
+exclude = ['(?:^|\.)-', '-(?:\.|$)']
 
 [rules.matcher]
 type = "regex"
@@ -430,7 +431,7 @@ text = "版本号 1.2.3.4 已发布"
 text = "标签 -bad-.example 不是合法域名"
 
 [[rules.examples.negative]]
-text = "文件名 readme.txt 不是域名"
+text = "超长标签 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example 不是域名"
 
 [[rules]]
 id = "net.url"
@@ -444,7 +445,7 @@ validators = ["url"]
 
 [rules.matcher]
 type = "regex"
-pattern = '''(?:^|[^0-9A-Za-z])(?P<value>(?i-u:https?|ftps?)://(?:(?P<urluser>[^@/ \t\r\n:]+)(?::(?P<urlpass>[^@/ \t\r\n]+))?@)?(?:(?P<hostport>[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+:[0-9]{1,5})|[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+)(?:/(?:[^ \t\r\n<>"'，。；、）】]*[0-9A-Za-z/#=_~-])?)?)'''
+pattern = '''(?P<value>(?i-u:https?|ftps?)://(?:(?P<urluser>[^@/ \t\r\n:]+)(?::(?P<urlpass>[^@/ \t\r\n]+))?@)?(?:(?P<hostport>[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+:[0-9]{1,5})|[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+)(?:/(?:[^ \t\r\n<>"'，。；、）】]*[0-9A-Za-z/#=_~-])?)?)'''
 value_group = "value"
 
 [[rules.nested]]
@@ -515,7 +516,7 @@ validators = ["url"]
 
 [rules.matcher]
 type = "regex"
-pattern = '''(?:^|[^0-9A-Za-z])(?P<value>(?i-u:https?)://[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+(?::[0-9]{1,5})?(?:/(?:[^ \t\r\n<>"'，。；、）】]+)?)?[?&](?i-u:token|access_token|refresh_token|id_token|sign|signature|key|apikey|api_key|secret|client_secret|password|passwd|pwd|ticket|auth|sessionid|sid)=(?P<token>[^& \t\r\n<>"']+)[^ \t\r\n<>"']*)'''
+pattern = '''(?P<value>(?i-u:https?)://[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+(?::[0-9]{1,5})?(?:/(?:[^ \t\r\n<>"'，。；、）】]+)?)?[?&](?i-u:token|access_token|refresh_token|id_token|sign|signature|key|apikey|api_key|secret|client_secret|password|passwd|pwd|ticket|auth|sessionid|sid)=(?P<token>[^& \t\r\n<>"']+)[^ \t\r\n<>"']*)'''
 value_group = "value"
 
 [[rules.nested]]
@@ -530,11 +531,13 @@ value = "token"
 [[rules.examples.positive]]
 text = "回调地址 https://example.com/callback?token=tk_demo_9f2c 已配置"
 expect = "https://example.com/callback?token=tk_demo_9f2c"
+expect_normalized = "https://example.com/callback?token=*"
 expect_nested = [{ type = "credential", value = "tk_demo_9f2c" }]
 
 [[rules.examples.positive]]
 text = "接口 https://api.example.org/v2?access_token=at_demo_7b1e&page=1"
 expect = "https://api.example.org/v2?access_token=at_demo_7b1e&page=1"
+expect_normalized = "https://api.example.org/v2?access_token=*&page=1"
 expect_nested = [{ type = "credential", value = "at_demo_7b1e" }]
 
 [[rules.examples.negative]]
