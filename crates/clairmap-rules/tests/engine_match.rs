@@ -91,9 +91,18 @@ text = "no assignment"
         "可选的 name 被贪婪地收进捕获组"
     );
     assert_eq!(mentions[1].rule, "example.test/login");
-    assert!(
-        mentions[0].normalized.is_none() && mentions[0].canon_v.is_none(),
-        "骨架期间没有规范值"
+    // 近邻里没有可以当系统标识的主机或服务：规范值是文档内未知的（原文里 `@` 之后的系统不拿来定作用域）。
+    assert_eq!(
+        mentions[0].normalized.as_deref(),
+        Some("?doc:doc_test#root")
+    );
+    assert_eq!(
+        mentions[1].normalized.as_deref(),
+        Some("?doc:doc_test#admin")
+    );
+    assert_eq!(
+        mentions[0].canon_v,
+        Some(clairmap_contracts::ontology::CANON_VERSION)
     );
     assert_eq!(extraction.stats.candidates, 2);
 }
@@ -508,6 +517,11 @@ text = "mysql://192.0.2.5/orders"
         .find(|child| child.entity_type == EntityType::Service)
         .expect("service");
     assert_eq!(service.raw, "192.0.2.5:3306");
+    assert_eq!(
+        service.normalized.as_deref(),
+        Some("192.0.2.5:3306/tcp"),
+        "service 的规范值：主机在作用域里，原文只交给规范化端口"
+    );
     assert_eq!(attr(&service.attributes, "nested_rel"), Some("points_to"));
     let credential = children
         .iter()
@@ -677,6 +691,14 @@ value_group = "v"
         clairmap_contracts::common::Span { start: 0, end: 10 }
     );
     assert_eq!(attr(&bound.attributes, "unbound"), None);
+    assert_eq!(bound.normalized.as_deref(), Some("192.0.2.10:8080/tcp"));
+    for mention in &unbound {
+        assert_eq!(
+            mention.normalized.as_deref(),
+            Some("?doc:doc_test#8080/tcp"),
+            "裸端口没有主机：文档内未知"
+        );
+    }
     assert_ne!(bound.id, unbound[0].id);
     // 绑定后的提及与被绑定的 unbound 提及主区间相同。
     let row_unbound = unbound
@@ -1234,9 +1256,19 @@ relation = "part_of"
 
 #[test]
 fn ext_001_key_mention_waits_for_worker_fingerprint() {
-    // 密钥类型：没有指纹时提及照出；指纹元数据块到达后规范值在会话结束时算（骨架期间规范化未定，规范值为空）。
-    let pack = test_pack(
-        r#"
+    // 密钥类型：规范值在会话结束时才算（指纹在 metadata 子块里，晚于原文块到达）。
+    // 没有指纹时能从原文算的（PEM 证书的 DER 摘要）照算，算不了的私钥标记待 worker。
+    let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----";
+    let cert = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
+    let fingerprint_blocks = |body: &'static str, name: &'static str, value: &'static str| {
+        [
+            InputBlock::paragraph("blk_pem", body),
+            InputBlock::metadata("blk_fp", name, value, 0),
+        ]
+    };
+    {
+        let pack = test_pack(
+            r#"
 [[rules]]
 id = "pem"
 name = "pem"
@@ -1248,46 +1280,117 @@ max_len = 16384
 type = "regex"
 pattern = "-----BEGIN [A-Z ]*PRIVATE KEY-----[^-]*-----END [A-Z ]*PRIVATE KEY-----"
 "#,
-    );
-    let (ruleset, report) = compile(&[pack]);
-    assert!(report.errors.is_empty(), "{:?}", report.errors);
-    assert_eq!(
-        issue(
-            &report,
-            clairmap_contracts::rule_cmd::PackIssueCode::RegexUnicodeClass
-        ),
-        None
-    );
-    let blocks = [
-        InputBlock::paragraph(
-            "blk_pem",
-            "-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----",
-        ),
-        InputBlock::metadata(
-            "blk_fp",
-            "private_key.public_key_fingerprint",
-            "SHA256:abc",
-            0,
-        ),
-    ];
-    let extraction = run(&ruleset, &blocks);
-    let key = extraction
-        .mentions
-        .iter()
-        .find(|mention| mention.entity_type == EntityType::PrivateKey)
-        .expect("私钥");
-    assert!(key.normalized.is_none());
-    assert_eq!(
-        attr(&key.attributes, "canon_pending"),
-        None,
-        "骨架的规范化返回未确定，不是待 worker"
-    );
-    assert_eq!(extraction.stats.dropped_invalid, 0);
+        );
+        let (ruleset, report) = compile(&[pack]);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(
+            issue(
+                &report,
+                clairmap_contracts::rule_cmd::PackIssueCode::RegexUnicodeClass
+            ),
+            None
+        );
+        // 没有指纹：提及照出，标记待 worker，没有规范值。
+        let extraction = lines(&ruleset, &[pem]);
+        assert_eq!(extraction.mentions.len(), 1);
+        let key = &extraction.mentions[0];
+        assert_eq!(key.entity_type, EntityType::PrivateKey);
+        assert!(key.normalized.is_none());
+        assert_eq!(key.canon_v, None);
+        assert_eq!(attr(&key.attributes, "canon_pending"), Some("worker"));
+        assert_eq!(extraction.stats.dropped_invalid, 0);
+        // 指纹到了：规范值在会话结束时算出来（去掉 base64 补位）。
+        let extraction = run(
+            &ruleset,
+            &fingerprint_blocks(
+                pem,
+                "private_key.public_key_fingerprint",
+                "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+            ),
+        );
+        assert_eq!(extraction.mentions.len(), 1);
+        let key = &extraction.mentions[0];
+        assert_eq!(
+            key.normalized.as_deref(),
+            Some("SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU")
+        );
+        assert_eq!(
+            key.canon_v,
+            Some(clairmap_contracts::ontology::CANON_VERSION)
+        );
+        assert_eq!(attr(&key.attributes, "canon_pending"), None);
+        assert_eq!(extraction.stats.dropped_invalid, 0);
+        // 指纹不像指纹（不是 32 字节的摘要）：这条提及在会话结束时才被判不合法丢掉。
+        let extraction = run(
+            &ruleset,
+            &fingerprint_blocks(pem, "private_key.public_key_fingerprint", "SHA256:abc"),
+        );
+        assert!(extraction.mentions.is_empty());
+        assert_eq!(extraction.stats.dropped_invalid, 1);
+        assert_eq!(
+            extraction.stats.candidates, extraction.stats.dropped_invalid,
+            "丢弃的也计进候选数"
+        );
+    }
+    {
+        // 证书：PEM 的 DER 摘要在会话结束时从原文算；worker 给了指纹时用指纹。
+        let pack = test_pack(
+            r#"
+[[rules]]
+id = "crt"
+name = "crt"
+category = "credential"
+severity = "critical"
+produces = "certificate"
+max_len = 16384
+[rules.matcher]
+type = "regex"
+pattern = "-----BEGIN CERTIFICATE-----(?P<body>[A-Za-z0-9+/= \t\r\n]+)-----END CERTIFICATE-----"
+[[rules.nested]]
+type = "credential"
+group = "body"
+relation = "part_of"
+"#,
+        );
+        let (ruleset, report) = compile(&[pack]);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let extraction = lines(&ruleset, &[cert]);
+        assert_eq!(extraction.mentions.len(), 2, "证书与它的嵌套提及");
+        let main = &extraction.mentions[0];
+        let body = &extraction.mentions[1];
+        assert_eq!(main.entity_type, EntityType::Certificate);
+        assert_eq!(attr(&main.attributes, "canon_pending"), None);
+        assert_eq!(
+            main.normalized.as_deref(),
+            Some("sha256:ccf72380a62a235fbf5474c2a85f6f68d0a1398f2dada1b19df37e10d4aea723")
+        );
+        assert_eq!(body.parent.as_deref(), Some(main.id.as_str()));
+        let fingerprint = "ABCD0123456789ABCD0123456789ABCD0123456789ABCD0123456789ABCD1234";
+        let extraction = run(
+            &ruleset,
+            &fingerprint_blocks(cert, "certificate.sha256_fingerprint", fingerprint),
+        );
+        assert_eq!(extraction.mentions.len(), 2);
+        assert_eq!(
+            extraction.mentions[0].normalized.as_deref(),
+            Some("sha256:abcd0123456789abcd0123456789abcd0123456789abcd0123456789abcd1234")
+        );
+        // 指纹不像指纹：证书在会话结束时才被判不合法丢掉，它的嵌套提及跟着不留。
+        let extraction = run(
+            &ruleset,
+            &fingerprint_blocks(cert, "certificate.sha256_fingerprint", "abc"),
+        );
+        assert!(extraction.mentions.is_empty());
+        assert_eq!(extraction.stats.dropped_invalid, 2);
+        assert_eq!(
+            extraction.stats.candidates, extraction.stats.dropped_invalid,
+            "丢弃的也计进候选数"
+        );
+    }
 }
 
-/// 真实的校验器（Luhn）拒绝不合法的卡号。骨架期间 `validate::check` 恒真，待 s8-a3 合入后打开。
+/// 校验器（Luhn）拒绝不合法的卡号：丢弃并计 dropped_invalid。
 #[test]
-#[ignore = "待 s8-a3（校验器）合入后打开"]
 fn ext_002_validator_rejects_invalid_candidate() {
     let pack = test_pack(
         r#"

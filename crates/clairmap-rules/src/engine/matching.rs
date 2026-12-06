@@ -156,12 +156,8 @@ fn whole_word(text: &str, start: usize, end: usize) -> bool {
     left_ok && right_ok
 }
 
-/// 校验器全部通过才算命中。测试里用一个带控制字符的哨兵值让校验器判定为假（骨架期间 `validate::check` 恒真）。
+/// 校验器全部通过才算命中。
 fn validator_ok(validators: &[Validator], value: &str) -> bool {
-    #[cfg(test)]
-    if value == super::TEST_VALUE_FAILING_VALIDATORS {
-        return false;
-    }
     validators
         .iter()
         .all(|validator| validate::check(validator, value))

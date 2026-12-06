@@ -158,8 +158,12 @@ pub(crate) fn is_key_type(entity_type: EntityType) -> bool {
 }
 
 /// service 的原文里的主机部分：`host:port`、`host:port/proto`、`[v6]:port`、`scheme://host[:port]/…`、只有主机。
+/// 裸端口（`8080`、`53/udp`）没有主机。
 pub(crate) fn service_host(raw: &str) -> Option<&str> {
     let raw = raw.trim();
+    if bare_port(raw).is_some() {
+        return None;
+    }
     let after_scheme = match raw.find("://") {
         Some(at) => &raw[at + 3..],
         None => raw,
@@ -179,6 +183,35 @@ pub(crate) fn service_host(raw: &str) -> Option<&str> {
         _ => authority,
     };
     (!host.is_empty()).then_some(host)
+}
+
+/// service 交给规范化的原文：只有端口与协议（`port`、`port/proto`），主机由作用域给出。
+/// 原文里找不到端口（只有主机）时原样返回，由规范化判为不合法。
+pub(crate) fn service_endpoint(raw: &str) -> &str {
+    let raw = raw.trim();
+    let authority = match raw.find("://") {
+        Some(at) => {
+            let rest = &raw[at + 3..];
+            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            &rest[..end]
+        }
+        None => raw,
+    };
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let port = if let Some(bracketed) = host_port.strip_prefix('[') {
+        bracketed
+            .split_once(']')
+            .and_then(|(_, tail)| tail.strip_prefix(':'))
+    } else {
+        match host_port.rfind(':') {
+            Some(at) if !host_port[..at].contains(':') => Some(&host_port[at + 1..]),
+            _ => None,
+        }
+    };
+    match port {
+        Some(port) if !port.is_empty() => port,
+        _ => raw,
+    }
 }
 
 /// 裸端口：`8080`、`53/udp`。返回端口与协议。
@@ -293,7 +326,8 @@ impl ExtractSession<'_> {
         self.check_deadline()?;
         let document_id = self.document_id.clone();
 
-        // 近邻里可以当主机或站点用的主提及。
+        // 近邻里可以当主机或站点用的主提及。account 的系统标识只取全局主机键（裁决 V9）：
+        // 不是全局主机键的主机、没有主机的裸端口不当系统标识，否则拿它当作用域的 account 会在规范化时被判不合法。
         let mut anchors: Vec<Anchor> = Vec::new();
         for (index, draft) in drafts.iter().enumerate() {
             if draft.role == Role::Child
@@ -311,19 +345,17 @@ impl ExtractSession<'_> {
                 continue;
             }
             let system_id = match draft.entity_type {
-                EntityType::Ip | EntityType::Domain => canonical_value(
-                    draft.entity_type,
-                    &draft.value,
-                    &ScopeChoice::NotScoped,
-                    &document_id,
-                ),
+                EntityType::Ip | EntityType::Domain => canon::host_key(&draft.value).ok(),
                 EntityType::Service => match service_host(&draft.value) {
-                    Some(host) => canonical_value(
-                        EntityType::Service,
-                        &draft.value,
-                        &self.host_scope(host),
-                        &document_id,
-                    ),
+                    Some(host) => match self.host_scope(host) {
+                        scope @ ScopeChoice::Known(_) => canonical_value(
+                            EntityType::Service,
+                            service_endpoint(&draft.value),
+                            &scope,
+                            &document_id,
+                        ),
+                        _ => None,
+                    },
                     None => None,
                 },
                 _ => None,
@@ -506,9 +538,12 @@ impl ExtractSession<'_> {
         let block_id = block.block_id.clone();
 
         let partial = draft.partial;
-        let canonical_input =
+        let canonical_input = if draft.entity_type == EntityType::Service {
+            service_endpoint(&draft.value).to_string()
+        } else {
             namespace_prefixed(draft.entity_type, &draft.attributes, &draft.value)
-                .unwrap_or_else(|| draft.value.clone());
+                .unwrap_or_else(|| draft.value.clone())
+        };
         let mut normalized: Option<String> = None;
         let mut canon_v = None;
         let mut pending_key = false;
@@ -836,12 +871,20 @@ mod tests {
         assert_eq!(service_host("ftp://192.0.2.7:21/pub"), Some("192.0.2.7"));
         assert_eq!(service_host("db01:3306"), Some("db01"));
         assert_eq!(service_host("2001:db8::1"), Some("2001:db8::1"));
-        assert_eq!(
-            service_host("8080"),
-            Some("8080"),
-            "只有端口时主机就是这串数字，由裸端口判定处理"
-        );
+        assert_eq!(service_host("8080"), None, "裸端口没有主机");
+        assert_eq!(service_host("53/udp"), None);
         assert_eq!(service_host(":8080"), None);
+        assert_eq!(service_endpoint("8080"), "8080");
+        assert_eq!(service_endpoint("53/udp"), "53/udp");
+        assert_eq!(service_endpoint("192.0.2.10:8080"), "8080");
+        assert_eq!(service_endpoint("example.com:8443/tcp"), "8443/tcp");
+        assert_eq!(service_endpoint("[2001:db8::1]:443"), "443");
+        assert_eq!(service_endpoint("ftp://u@192.0.2.7:21/pub"), "21");
+        assert_eq!(
+            service_endpoint("https://example.com"),
+            "https://example.com"
+        );
+        assert_eq!(service_endpoint("2001:db8::1"), "2001:db8::1");
         assert_eq!(bare_port("8080"), Some(("8080", None)));
         assert_eq!(bare_port("53/udp"), Some(("53", Some("udp"))));
         assert_eq!(bare_port("192.0.2.10:8080"), None);

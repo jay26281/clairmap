@@ -17,11 +17,17 @@ fn rule(id: &str, pattern: &str) -> String {
     )
 }
 
-/// 一条产出 ip 的正则规则，带一正一负样例。
-fn rule_with_samples(id: &str, pattern: &str) -> String {
+/// 一条产出指定类型的正则规则，带一正一负样例。
+fn rule_typed_with_samples(
+    id: &str,
+    produces: &str,
+    category: &str,
+    pattern: &str,
+    positive: &str,
+) -> String {
     format!(
-        "{}[[rules.examples.positive]]\ntext = \"192.0.2.1\"\n[[rules.examples.negative]]\ntext = \"none\"\n",
-        rule(id, pattern)
+        "[[rules]]\nid = \"{id}\"\nname = \"{id}\"\ncategory = \"{category}\"\nseverity = \"low\"\nproduces = \"{produces}\"\n[rules.matcher]\ntype = \"regex\"\npattern = \"{}\"\n[[rules.examples.positive]]\ntext = \"{positive}\"\n[[rules.examples.negative]]\ntext = \"none\"\n",
+        pattern.replace('\\', "\\\\")
     )
 }
 
@@ -336,6 +342,7 @@ fn ext_004_user_pack_limits() {
 #[test]
 fn ext_004_redos_patterns_finish_within_budget() {
     // 线性时间引擎：灾难性回溯的模式对 1 MiB 的对抗输入也要在时限内结束。
+    // 测试是不优化的构建、与其他测试并行跑，阈值放宽到 10 秒：指数级回溯根本跑不完，线性时间再慢也在几秒内。
     let input = "a".repeat(1 << 20);
     for (pattern, text) in [
         ("(a+)+$", input.as_str()),
@@ -350,7 +357,7 @@ fn ext_004_redos_patterns_finish_within_budget() {
         let elapsed = started.elapsed();
         assert!(extraction.mentions.is_empty());
         assert!(
-            elapsed < std::time::Duration::from_secs(2),
+            elapsed < std::time::Duration::from_secs(10),
             "{pattern} 用了 {elapsed:?}"
         );
         assert!(issue(&report, PackIssueCode::RegexUnicodeClass).is_none());
@@ -359,14 +366,36 @@ fn ext_004_redos_patterns_finish_within_budget() {
 
 #[test]
 fn ext_004_ungated_rules_are_listed_and_gated_rules_skip_blocks() {
+    // 各规则产出的类型与值相称：不合法的值在规范化时会被丢掉，与门控无关。
     let pack = test_pack(&format!(
         "{}{}{}{}",
-        rule_with_samples("ak", "AKIA[0-9A-Z]{16}"),
-        rule_with_samples("short", "[^0-9A-Za-z]{6,}"),
-        rule_with_samples("digits", "1[3-9][0-9]{9}"),
-        rule_with_samples(
+        rule_typed_with_samples(
+            "ak",
+            "access_key",
+            "credential",
+            "AKIA[0-9A-Z]{16}",
+            "AKIA0123456789ABCDEF",
+        ),
+        rule_typed_with_samples(
+            "short",
+            "credential",
+            "credential",
+            "[^0-9A-Za-z]{6,}",
+            "......"
+        ),
+        rule_typed_with_samples(
+            "digits",
+            "phone",
+            "identity",
+            "1[3-9][0-9]{9}",
+            "13912345678"
+        ),
+        rule_typed_with_samples(
             "boundary",
-            "(?-u:\\b)(?:[0-9]{1,3}[.]){3}[0-9]{1,3}(?-u:\\b)"
+            "ip",
+            "network",
+            "(?-u:\\b)(?:[0-9]{1,3}[.]){3}[0-9]{1,3}(?-u:\\b)",
+            "192.0.2.1",
         )
     ));
     let (ruleset, report) = compile(&[pack]);
@@ -384,11 +413,21 @@ fn ext_004_ungated_rules_are_listed_and_gated_rules_skip_blocks() {
         2,
         "AKIA 与地址各一条；标点规则在这段文本上没有命中"
     );
+    let normalized: Vec<Option<String>> = ruleset
+        .test_text("example.test", "AKIA0123456789ABCDEF and 192.0.2.1")
+        .into_iter()
+        .map(|hit| hit.normalized)
+        .collect();
     assert_eq!(
-        ruleset.test_text("example.test", "13912345678").len(),
-        1,
-        "号码类照常命中"
+        normalized,
+        [
+            Some("AKIA0123456789ABCDEF".to_string()),
+            Some("192.0.2.1".to_string())
+        ]
     );
+    let hits = ruleset.test_text("example.test", "13912345678");
+    assert_eq!(hits.len(), 1, "号码类照常命中");
+    assert_eq!(hits[0].normalized.as_deref(), Some("+8613912345678"));
     assert_eq!(
         ruleset
             .test_text("example.test", "AKIA0123456789ABCDEF")
@@ -544,7 +583,10 @@ text = "username = root"
     let (ruleset, report) = compile(&[pack]);
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     let samples = ruleset.run_samples("example.test/ip");
-    assert_eq!(samples.passed, 2, "负样例“nothing”与一条各项都对的正样例");
+    assert_eq!(
+        samples.passed, 3,
+        "负样例“nothing”、一条各项都对的正样例、一条只核对规范值的正样例"
+    );
     let failures: Vec<(u32, bool, SampleFailureKind)> = samples
         .failed
         .iter()
@@ -555,7 +597,6 @@ text = "username = root"
         [
             (0, true, SampleFailureKind::Missed),
             (2, true, SampleFailureKind::WrongType),
-            (3, true, SampleFailureKind::WrongNormalized),
             (4, true, SampleFailureKind::WrongExample),
             (5, true, SampleFailureKind::WrongExample),
             (6, true, SampleFailureKind::WrongAttributes),
@@ -570,8 +611,8 @@ text = "username = root"
     );
     // 整个包：键值规则的样例按 `键 = 值` 拆。
     let samples = ruleset.run_samples("example.test");
-    assert_eq!(samples.passed, 4);
-    assert_eq!(samples.failed.len(), 7);
+    assert_eq!(samples.passed, 5);
+    assert_eq!(samples.failed.len(), 6);
     // 只跑一条规则。
     assert!(ruleset.run_samples("example.test/kv").failed.is_empty());
 }
@@ -806,7 +847,7 @@ fn ext_005_fingerprint_covers_dictionaries_and_engine_revision() {
         .0
         .fingerprint()
     );
-    assert_eq!(clairmap_rules::ENGINE_REVISION, 1);
+    assert_eq!(clairmap_rules::ENGINE_REVISION, 2);
     assert_eq!(
         clairmap_rules::ids::engine_extractor(),
         format!(
@@ -906,7 +947,7 @@ keys = ["password"]
         clairmap_contracts::common::Span { start: 0, end: 9 }
     );
     assert_eq!(hits[0].tags, ["network"]);
-    assert!(hits[0].normalized.is_none());
+    assert_eq!(hits[0].normalized.as_deref(), Some("192.0.2.1"));
     assert!(near(hits[0].confidence, 0.4));
     assert_eq!(ruleset.test_text("example.test/ip", "192.0.2.1").len(), 1);
     assert!(ruleset.test_text("example.nope", "192.0.2.1").is_empty());

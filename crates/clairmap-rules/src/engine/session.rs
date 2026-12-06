@@ -472,12 +472,26 @@ impl<'r> ExtractSession<'r> {
         if removed.is_empty() {
             return;
         }
+        // 父提及没有留下来，它的嵌套提及也不留（它们已经计进候选数，丢掉时计 dropped_invalid）。
+        let gone: Vec<String> = removed
+            .iter()
+            .filter_map(|at| self.mentions.get(*at))
+            .map(|mention| mention.id.clone())
+            .collect();
+        let before = self.mentions.len();
         self.mentions = std::mem::take(&mut self.mentions)
             .into_iter()
             .enumerate()
-            .filter(|(at, _)| !removed.contains(at))
+            .filter(|(at, mention)| {
+                !removed.contains(at)
+                    && mention
+                        .parent
+                        .as_ref()
+                        .is_none_or(|parent| !gone.contains(parent))
+            })
             .map(|(_, mention)| mention)
             .collect();
+        self.stats.dropped_invalid += (before - self.mentions.len() - removed.len()) as u64;
         self.index.clear();
         for (at, mention) in self.mentions.iter().enumerate() {
             self.index.insert(MentionKey::of(mention), at);

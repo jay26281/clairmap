@@ -52,10 +52,6 @@ use session::ExtractSession;
 /// 外部引用提及记的规则引用：它不来自规则。
 pub(crate) const EXTERNAL_REF_RULE: &str = "ir/external_ref";
 
-/// 测试哨兵：值等于它的候选校验器判定为不通过（骨架期间 `validate::check` 恒真，用它走通丢弃路径）。
-#[cfg(test)]
-pub(crate) const TEST_VALUE_FAILING_VALIDATORS: &str = "\u{1}clairmap.test.fails-validators";
-
 /// 编译规则集的输入。
 pub struct RulesetInput<'a> {
     /// 启用的规则包（已解析）与各自的来源。
@@ -372,7 +368,7 @@ pub(crate) mod test_support {
 
     use clairmap_contracts::dictionary::Vocabulary;
 
-    use super::{BlockInput, Budget, DocInput, Extraction, Ruleset, RulesetInput, compile};
+    use super::{Ruleset, RulesetInput, compile};
     use crate::pack::{LoadLimits, LoadReport, PackOrigin, parse_pack};
 
     pub(crate) fn vocabulary() -> Vocabulary {
@@ -400,45 +396,14 @@ pub(crate) mod test_support {
             limits_user: LoadLimits::USER,
         })
     }
-
-    /// 把 (块 ID, 文本) 逐块喂成段落块。
-    pub(crate) fn run_paragraphs(ruleset: &Ruleset, blocks: &[&str]) -> Extraction {
-        let mut session = ruleset.begin(
-            DocInput {
-                document_id: "doc_test".into(),
-            },
-            Budget {
-                deadline: None,
-                max_mentions: 10_000,
-            },
-        );
-        let locator = clairmap_contracts::ir::Locator::default();
-        for (seq, text) in blocks.iter().enumerate() {
-            session
-                .feed(&BlockInput {
-                    seq: seq as u32,
-                    block_id: &format!("blk_{seq}"),
-                    parent_seq: None,
-                    kind: &clairmap_contracts::ir::BlockKind::Paragraph,
-                    text,
-                    locator: &locator,
-                    hidden: None,
-                    origin: clairmap_contracts::ir::TextOrigin::Native,
-                    confidence: None,
-                })
-                .expect("喂块");
-        }
-        session.finish().expect("结束")
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use clairmap_contracts::ir::BlockKind;
-    use clairmap_contracts::ontology::EntityType;
 
     use super::session::UNIT_MAX_BLOCKS;
-    use super::test_support::{pack, ruleset, run_paragraphs};
+    use super::test_support::{pack, ruleset};
     use super::*;
     use crate::ENGINE_ID;
 
@@ -512,54 +477,6 @@ text = "999.1.1.1"
         assert_eq!(extraction.mentions[1].raw, "192.0.2.2");
         assert_eq!(extraction.stats.blocks, 1000);
         assert_eq!(extraction.stats.bytes, 19_000);
-    }
-
-    /// 骨架期间 `validate::check` 恒真：用测试哨兵走通“校验器不通过 → 丢弃并计 dropped_invalid”的路径。
-    /// 真实校验器的版本在 `tests/engine_match.rs` 的 `ext_002_validator_rejects_invalid_candidate`（待 s8-a3 合入后打开）。
-    // REQ: EXT-002
-    #[test]
-    fn ext_002_validator_rejects_invalid_candidate() {
-        let pack = pack(
-            r#"
-format_version = 1
-id = "example.validator"
-name = "validator"
-version = "1.0.0"
-
-[[rules]]
-id = "card"
-name = "card"
-category = "finance"
-severity = "high"
-produces = "bank_card"
-max_len = 64
-validators = ["luhn"]
-[rules.matcher]
-type = "regex"
-pattern = "(?P<v>\\x01[^ \\t\\r\\n]+)"
-[[rules.examples.positive]]
-text = "4111111111111111"
-[[rules.examples.negative]]
-text = ""
-"#,
-        );
-        let (ruleset, report) = ruleset(&[pack]);
-        assert!(report.errors.is_empty(), "{:?}", report.errors);
-        let text = format!("card {} end", TEST_VALUE_FAILING_VALIDATORS);
-        let extraction = run_paragraphs(&ruleset, &[&text]);
-        assert!(extraction.mentions.is_empty());
-        assert_eq!(extraction.stats.candidates, 1);
-        assert_eq!(extraction.stats.dropped_invalid, 1);
-        // 哨兵之外的值校验器恒真（骨架），照常产出。
-        let extraction = run_paragraphs(&ruleset, &["card \u{1}ok-value end"]);
-        assert_eq!(extraction.mentions.len(), 1);
-        assert_eq!(extraction.mentions[0].entity_type, EntityType::BankCard);
-        assert_eq!(extraction.mentions[0].rule, "example.validator/card");
-        assert_eq!(extraction.mentions[0].span, Span { start: 5, end: 14 });
-        assert_eq!(extraction.mentions[0].id.len(), 36);
-        assert!(extraction.mentions[0].id.starts_with("men_"));
-        assert_eq!(extraction.mentions[0].confidence, 0.5);
-        assert_eq!(extraction.stats.candidates - extraction.stats.duplicates, 1);
     }
 
     // REQ: EXT-001

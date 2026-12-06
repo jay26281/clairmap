@@ -22,8 +22,8 @@
 //!
 //! # 状态（切片 8）
 //!
-//! [`pack`]、[`engine`]、[`ids`]、[`vocab`]、[`samples`] 已实现；[`canon`] 与 [`validate`] 是骨架
-//! （一律返回“未确定”/真），由 s8-a3 实现；[`noise::filters`] 是空表，由 s8-b3 实现。
+//! [`pack`]、[`engine`]、[`ids`]、[`vocab`]、[`samples`]、[`canon`] 与 [`validate`] 已实现；
+//! [`noise::filters`] 是空表，由 s8-b3 实现。
 
 /// 内置规则引擎的抽取器 ID（提及 ID 的组成部分，ADR-0039 D95 第 1 点）。
 pub const ENGINE_ID: &str = "clairmap.rules";
@@ -33,7 +33,7 @@ pub const ENGINE_ID: &str = "clairmap.rules";
 pub const ENGINE_VERSION: u32 = 1;
 
 /// 引擎修订：进入规则集指纹、不进入提及 ID。匹配逻辑修正后旧结果需要重抽时升它（D93 第 6 点）。
-pub const ENGINE_REVISION: u32 = 1;
+pub const ENGINE_REVISION: u32 = 2;
 
 pub mod builtin;
 pub mod canon;
@@ -83,7 +83,7 @@ mod tests {
         );
     }
 
-    /// 公开接口的冒烟：常量、内置包能解析并编译、空规则的骨架模块不 panic。
+    /// 公开接口的冒烟：常量、内置包能解析并编译、规范化与校验器对同一个地址的结论一致。
     // REQ: EXT-001
     #[test]
     fn ext_001_public_api_smoke() {
@@ -112,7 +112,7 @@ mod tests {
         };
         assert_eq!(
             canon::canonical(clairmap_contracts::ontology::EntityType::Ip, &input),
-            Err(canon::CanonError::NotDeterministic)
+            Ok("192.0.2.1".to_string())
         );
         assert!(validate::check(
             &clairmap_contracts::rulepack::Validator::Ipv4,
