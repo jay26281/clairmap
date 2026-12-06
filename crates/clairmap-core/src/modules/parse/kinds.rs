@@ -301,6 +301,11 @@ pub(crate) const FAMILY_TABLE: &[(&MagicFamily, WorkerKind)] = &[
     (&MagicFamily::Bmp, WorkerKind::Image),
     (&MagicFamily::Tiff, WorkerKind::Image),
     (&MagicFamily::Webp, WorkerKind::Image),
+    // 切片 7：Office 与 WPS 文档（ADR-0038 D87 第 2 点）。此前记 unsupported 的这几族在下次 parse run 时自动重排。
+    (&MagicFamily::Docx, WorkerKind::Container),
+    (&MagicFamily::Pptx, WorkerKind::Container),
+    (&MagicFamily::Doc, WorkerKind::Container),
+    (&MagicFamily::Ppt, WorkerKind::Container),
 ];
 
 /// `MagicFamily` 的全部成员（契约枚举只追加；新增成员时在这里补一行，测试核对 [`REDIRECT_FAMILIES`] 都在其中且没有重复）。
@@ -546,9 +551,19 @@ mod tests {
         for family in REDIRECT_FAMILIES {
             assert!(ALL_FAMILIES.contains(family), "{family:?}");
         }
+        // 切片 7 起 FAMILY_TABLE 还登记了容器细分出的 Office 族（容器以 `unsupported` 结束时报的族，D51 第 6 点的自动重排按它查）。
+        let office = [
+            MagicFamily::Docx,
+            MagicFamily::Pptx,
+            MagicFamily::Doc,
+            MagicFamily::Ppt,
+        ];
         for (known, _) in FAMILY_TABLE {
             assert!(ALL_FAMILIES.contains(known), "{known:?}");
-            assert!(REDIRECT_FAMILIES.contains(known), "{known:?}");
+            assert!(
+                REDIRECT_FAMILIES.contains(known) || office.contains(known),
+                "{known:?}"
+            );
         }
         // 切片 5：容器类格式改派到 container（容器类）；切片 6：图片改派到 image（非容器类）；其余族还没有种类
         let images = [
@@ -583,14 +598,17 @@ mod tests {
                 );
             }
         }
-        // 解析器还没落地的细分族不得登记：docx 等随切片 7，apk 等随第三波；登记了会让 unsupported 的文档每次 parse run 都被重排
+        // 解析器还没落地的细分族不得登记（odt、odp、vsd 等）；登记了会让 unsupported 的文档每次 parse run 都被重排
+        for family in office {
+            assert_eq!(
+                kind_for_family(family),
+                Some((WorkerKind::Container, true)),
+                "{family:?}"
+            );
+        }
         for family in [
-            MagicFamily::Docx,
-            MagicFamily::Pptx,
             MagicFamily::Odt,
             MagicFamily::Odp,
-            MagicFamily::Doc,
-            MagicFamily::Ppt,
             MagicFamily::Vsd,
             MagicFamily::EncryptedOffice,
             MagicFamily::Apk,

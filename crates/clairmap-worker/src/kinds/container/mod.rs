@@ -8,7 +8,7 @@
 //! [`emit::FrameChildSink`] 把成员作为子文件发回、经 [`crate::kinds::text::blocks::BlockEmitter`] 发 IR 块；
 //! 最后发 `ir-refs` 与 `done`。
 //!
-//! - 细分出本版没有解析器的类型（docx、pptx、odt、odp、老版 Word / PowerPoint / Visio）：以 `unsupported` 结束，
+//! - 细分出本版没有解析器的类型（odt、odp、老版 Visio）：以 `unsupported` 结束，
 //!   `redirect_to` 是细分族，不发 IR；
 //! - 认不出子类型的 OLE（Windows Installer 等）与整体加密的 Office 2007+：由 `clairmap.identify` 列出流名，以 `ok` 结束
 //!   （加密的那一种带质量标记 `encrypted`，不等口令）；
@@ -34,6 +34,10 @@
 //! | `visio.rs` | `clairmap.visio`：vsdx | G |
 //! | `ofd.rs` | `clairmap.ofd`：ofd | G |
 //! | `app.rs` | `clairmap.app`：apk、aab、xapk / apks、ipa、hap、wxapkg | APP |
+//! | `docx.rs` | `clairmap.docx`：docx、docm、dotx、dotm（切片 7，ADR-0038 D82、D83） | 切片 7 |
+//! | `pptx.rs` | `clairmap.pptx`：pptx、pptm、ppsx、potx（切片 7） | 切片 7 |
+//! | `doc.rs` | `clairmap.doc`：doc、dot、wps（切片 7） | 切片 7 |
+//! | `ppt.rs` | `clairmap.ppt`：ppt、pps、dps（切片 7） | 切片 7 |
 //! | 本文件 | 任务入口 [`run_container`] 与分派（按 `magic` + 细分接上各解析器入口；读条目名 / 流名的最小读取器也在这里） | P |
 //!
 //! 代码要求（AGENTS.md、common.md）：成员名与附件名是不可信文本，从不当作文件系统路径使用；不 panic、不无界分配或递归；
@@ -41,12 +45,16 @@
 
 pub(crate) mod app;
 pub(crate) mod archive;
+pub(crate) mod doc;
+pub(crate) mod docx;
 pub(crate) mod emit;
 pub(crate) mod input;
 pub(crate) mod mail;
 pub(crate) mod ofd;
 pub(crate) mod parsers;
 pub(crate) mod passwords;
+pub(crate) mod ppt;
+pub(crate) mod pptx;
 pub(crate) mod rar;
 pub(crate) mod subtype;
 pub(crate) mod visio;
@@ -366,13 +374,36 @@ where
             let detected = subtype.detected_name();
             let mismatch = magic::extension_mismatch(hint, Some(subtype.magic_family()));
             match subtype {
-                subtype::ZipSubtype::Docx
-                | subtype::ZipSubtype::Pptx
-                | subtype::ZipSubtype::Odt
-                | subtype::ZipSubtype::Odp => match subtype.unsupported_family() {
-                    Some(family) => Ok(unsupported(family)),
-                    None => Ok(failed()),
-                },
+                subtype::ZipSubtype::Odt | subtype::ZipSubtype::Odp => {
+                    match subtype.unsupported_family() {
+                        Some(family) => Ok(unsupported(family)),
+                        None => Ok(failed()),
+                    }
+                }
+                subtype::ZipSubtype::Docx => {
+                    send_head(
+                        sink,
+                        task,
+                        parsers::ContainerParser::Docx,
+                        detected,
+                        mismatch,
+                    )?;
+                    Ok(Route::Parsed(docx::parse(
+                        source, blocks, sink, children, context,
+                    )?))
+                }
+                subtype::ZipSubtype::Pptx => {
+                    send_head(
+                        sink,
+                        task,
+                        parsers::ContainerParser::Pptx,
+                        detected,
+                        mismatch,
+                    )?;
+                    Ok(Route::Parsed(pptx::parse(
+                        source, blocks, sink, children, context,
+                    )?))
+                }
                 subtype::ZipSubtype::Xlsx => {
                     send_head(
                         sink,
@@ -488,11 +519,33 @@ where
                 Some(subtype.unsupported_family().unwrap_or(MagicFamily::Ole)),
             );
             match subtype {
-                subtype::OleSubtype::Doc | subtype::OleSubtype::Ppt | subtype::OleSubtype::Vsd => {
-                    match subtype.unsupported_family() {
-                        Some(family) => Ok(unsupported(family)),
-                        None => Ok(failed()),
-                    }
+                subtype::OleSubtype::Vsd => match subtype.unsupported_family() {
+                    Some(family) => Ok(unsupported(family)),
+                    None => Ok(failed()),
+                },
+                subtype::OleSubtype::Doc => {
+                    send_head(
+                        sink,
+                        task,
+                        parsers::ContainerParser::Doc,
+                        detected,
+                        mismatch,
+                    )?;
+                    Ok(Route::Parsed(doc::parse(
+                        source, blocks, sink, children, context,
+                    )?))
+                }
+                subtype::OleSubtype::Ppt => {
+                    send_head(
+                        sink,
+                        task,
+                        parsers::ContainerParser::Ppt,
+                        detected,
+                        mismatch,
+                    )?;
+                    Ok(Route::Parsed(ppt::parse(
+                        source, blocks, sink, children, context,
+                    )?))
                 }
                 subtype::OleSubtype::Xls => {
                     send_head(

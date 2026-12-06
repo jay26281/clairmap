@@ -5,7 +5,7 @@
 //! 跟着包版本走的话每次发版全部块 ID 都变。
 //!
 //! - `text` 种类（切片 4 的四个加切片 5 的八个）：表见 [`TEXT_PARSER_IDS`]、[`text_parsers`]；
-//! - `container` 种类（切片 5 新增）：表见 [`CONTAINER_PARSER_IDS`]、[`container_parsers`]；
+//! - `container` 种类（切片 5 新增，切片 7 加 docx、pptx、doc、ppt 四个，ADR-0038 D81 第 3 点）：表见 [`CONTAINER_PARSER_IDS`]、[`container_parsers`]；
 //! - `image` 种类（切片 6 新增，ADR-0037 D71）：只有 `clairmap.image`，见 [`image_parsers`]。
 //!
 //! 这里只有 ID 与版本常量，解析逻辑全在 `clairmap-worker`；核心不解析任何内容（红线 2）。`clairmap-worker` 一侧在自己的
@@ -81,6 +81,21 @@ pub(crate) const PARSER_OFD_VERSION: &str = "1";
 pub(crate) const PARSER_APP_ID: &str = "clairmap.app";
 pub(crate) const PARSER_APP_VERSION: &str = "1";
 
+// ---- container 种类：切片 7（ADR-0038 D81 第 3 点）----
+
+/// `clairmap.docx`：docx、docm、dotx、dotm（含 WPS 存成 OOXML 的 wps）。
+pub(crate) const PARSER_DOCX_ID: &str = "clairmap.docx";
+pub(crate) const PARSER_DOCX_VERSION: &str = "1";
+/// `clairmap.pptx`：pptx、pptm、ppsx、potx（含 WPS 存成 OOXML 的 dps）。
+pub(crate) const PARSER_PPTX_ID: &str = "clairmap.pptx";
+pub(crate) const PARSER_PPTX_VERSION: &str = "1";
+/// `clairmap.doc`：doc、dot、wps（OLE 里的 `WordDocument` 流）。
+pub(crate) const PARSER_DOC_ID: &str = "clairmap.doc";
+pub(crate) const PARSER_DOC_VERSION: &str = "1";
+/// `clairmap.ppt`：ppt、pps、dps（OLE 里的 `PowerPoint Document` 流）。
+pub(crate) const PARSER_PPT_ID: &str = "clairmap.ppt";
+pub(crate) const PARSER_PPT_VERSION: &str = "1";
+
 // ---- image 种类：切片 6（ADR-0037 D71）----
 
 /// `clairmap.image`：png、jpg / jpeg、bmp、gif、tif / tiff、webp（解码、EXIF、二维码、OCR）。OCR 用的模型另有档案标识
@@ -112,6 +127,10 @@ const CONTAINER_TABLE: &[(&str, &str)] = &[
     (PARSER_OFD_ID, PARSER_OFD_VERSION),
     (PARSER_APP_ID, PARSER_APP_VERSION),
     (PARSER_IDENTIFY_ID, PARSER_IDENTIFY_VERSION),
+    (PARSER_DOCX_ID, PARSER_DOCX_VERSION),
+    (PARSER_PPTX_ID, PARSER_PPTX_VERSION),
+    (PARSER_DOC_ID, PARSER_DOC_VERSION),
+    (PARSER_PPT_ID, PARSER_PPT_VERSION),
 ];
 
 const IMAGE_TABLE: &[(&str, &str)] = &[(PARSER_IMAGE_ID, PARSER_IMAGE_VERSION)];
@@ -162,7 +181,7 @@ pub(crate) fn container_parsers() -> Vec<ParserInfo> {
     reason = "切片 5 第 0 步冻结的接口，还没有接入；第一波的各轨道接入时去掉"
 )]
 /// `container` 种类的解析器 ID（与 [`container_parsers`] 同序，测试核对用）。
-pub(crate) const CONTAINER_PARSER_IDS: [&str; 7] = [
+pub(crate) const CONTAINER_PARSER_IDS: [&str; 11] = [
     PARSER_ARCHIVE_ID,
     PARSER_WORKBOOK_ID,
     PARSER_MAIL_ID,
@@ -170,6 +189,10 @@ pub(crate) const CONTAINER_PARSER_IDS: [&str; 7] = [
     PARSER_OFD_ID,
     PARSER_APP_ID,
     PARSER_IDENTIFY_ID,
+    PARSER_DOCX_ID,
+    PARSER_PPTX_ID,
+    PARSER_DOC_ID,
+    PARSER_PPT_ID,
 ];
 
 /// `image` 种类的解析器表（ADR-0037 D71）。
@@ -211,6 +234,10 @@ mod tests {
                 "clairmap.ofd",
                 "clairmap.app",
                 "clairmap.identify",
+                "clairmap.docx",
+                "clairmap.pptx",
+                "clairmap.doc",
+                "clairmap.ppt",
             ]
         );
         assert_eq!(
