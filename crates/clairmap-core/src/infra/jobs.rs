@@ -325,6 +325,34 @@ pub(crate) fn attempts_for_tests(
     )
 }
 
+/// 一条尝试的（序号，解析器 / 抽取器标识，版本，耗时毫秒）。
+#[cfg(test)]
+pub(crate) type AttemptParser = (i64, Option<String>, Option<String>, Option<u64>);
+
+/// 测试：文档 `subject_id` 的尝试记录里的解析器 / 抽取器标识与耗时，按序号：（序号，标识，版本，耗时毫秒）。
+/// 抽取的尝试记 `clairmap.rules` 与引擎版本（ADR-0039 D93 第 7 点）；同一种类的尝试经 `t.kind` 过滤。
+#[cfg(test)]
+pub(crate) fn attempt_parsers_for_tests(
+    view: &Query<'_>,
+    subject_id: &str,
+    kind: JobKind,
+) -> Result<Vec<AttemptParser>, SqlError> {
+    view.query_all(
+        "SELECT a.ordinal, a.parser_id, a.parser_version, a.duration_ms FROM job_attempt a \
+         JOIN job_task t ON t.task_id = a.task_id \
+         WHERE t.subject_id = ?1 AND t.kind = ?2 ORDER BY a.ordinal",
+        &[Param::from(subject_id), Param::from(kind.as_str())],
+        |row| {
+            Ok((
+                row.get_i64(0)?,
+                row.get_opt_text(1)?,
+                row.get_opt_text(2)?,
+                row.get_opt_i64(3)?.map(from_sql_int),
+            ))
+        },
+    )
+}
+
 /// 测试：一行尝试记录的耗时（尝试 ID，结果，尝试耗时，槽位时间）。
 #[cfg(test)]
 pub(crate) type SlotRowForTests = (String, Option<String>, Option<u64>, Option<u64>);
@@ -1215,9 +1243,19 @@ pub(crate) fn latest_task(
     view: &Query<'_>,
     subject_id: &str,
 ) -> Result<Option<LatestTask>, SqlError> {
+    latest_task_of(view, JobKind::Parse, subject_id)
+}
+
+/// 同 [`latest_task`]，按任务种类（抽取模块用它查某份文档最新一代的抽取任务，`doc show` 的抽取一节）。
+pub(crate) fn latest_task_of(
+    view: &Query<'_>,
+    kind: JobKind,
+    subject_id: &str,
+) -> Result<Option<LatestTask>, SqlError> {
     view.query_opt(
-        "SELECT task_id, subject_id, generation, state, attempts, error_class FROM job_task          WHERE kind = 'parse' AND subject_id = ?1 ORDER BY generation DESC LIMIT 1",
-        &[Param::from(subject_id)],
+        "SELECT task_id, subject_id, generation, state, attempts, error_class FROM job_task \
+         WHERE kind = ?2 AND subject_id = ?1 ORDER BY generation DESC LIMIT 1",
+        &[Param::from(subject_id), Param::from(kind.as_str())],
         latest_task_from_row,
     )
 }
@@ -1320,8 +1358,19 @@ pub(crate) fn attempts_for_subject(
 /// 各状态的任务数（`parse status`）：按 [`codes::task::ALL`] 的顺序列出非零项。`running` 里有本机存活的消费运行时，
 /// 调用方另用 `Db::live_op_targets` 判断（这里不读锁文件）。
 pub(crate) fn state_counts(view: &Query<'_>) -> Result<Vec<(TaskState, u64)>, SqlError> {
+    state_counts_of(view, &[JobKind::Parse])
+}
+
+/// 同 [`state_counts`]，按任务种类（`extract status` 数抽取与分类任务；切片 8，ADR-0039 D99 第 1 点）。
+pub(crate) fn state_counts_of(
+    view: &Query<'_>,
+    kinds: &[JobKind],
+) -> Result<Vec<(TaskState, u64)>, SqlError> {
+    let Some(kinds_sql) = kinds_sql(kinds) else {
+        return Ok(Vec::new());
+    };
     let rows: Vec<(String, i64)> = view.query_all(
-        "SELECT state, count(*) FROM job_task WHERE kind = 'parse' GROUP BY state",
+        &format!("SELECT state, count(*) FROM job_task WHERE {kinds_sql} GROUP BY state"),
         &[],
         |row| Ok((row.get_text(0)?, row.get_i64(1)?)),
     )?;
@@ -1349,9 +1398,22 @@ pub(crate) fn state_counts(view: &Query<'_>) -> Result<Vec<(TaskState, u64)>, Sq
 
 /// `failed` 任务按最近一次原因的任务数（`parse status`）。只有 `error_class` 非空的行计入。
 pub(crate) fn failure_counts(view: &Query<'_>) -> Result<Vec<(Reason, u64)>, SqlError> {
+    failure_counts_of(view, &[JobKind::Parse])
+}
+
+/// 同 [`failure_counts`]，按任务种类（`extract status` 数抽取与分类任务的失败原因）。
+pub(crate) fn failure_counts_of(
+    view: &Query<'_>,
+    kinds: &[JobKind],
+) -> Result<Vec<(Reason, u64)>, SqlError> {
+    let Some(kinds_sql) = kinds_sql(kinds) else {
+        return Ok(Vec::new());
+    };
     let rows: Vec<(Option<String>, i64)> = view.query_all(
-        "SELECT error_class, count(*) FROM job_task WHERE kind = 'parse' AND state = 'failed' \
-         GROUP BY error_class",
+        &format!(
+            "SELECT error_class, count(*) FROM job_task WHERE {kinds_sql} AND state = 'failed' \
+             GROUP BY error_class"
+        ),
         &[],
         |row| Ok((row.get_opt_text(0)?, row.get_i64(1)?)),
     )?;
@@ -1573,9 +1635,26 @@ pub(crate) fn blocked_subjects(
 
 /// `queued` 的任务数（解析进度事件的总数；规范第 14.5 节的 `taken` 是本次运行认领的去重数）。
 pub(crate) fn queued_count(view: &Query<'_>) -> Result<u64, SqlError> {
+    queued_count_of(view, &[JobKind::Parse])
+}
+
+/// 同 [`queued_count`]，按任务种类（抽取运行的进度与 `remaining`：队列里还排着的抽取任务数）。
+pub(crate) fn queued_count_of(view: &Query<'_>, kinds: &[JobKind]) -> Result<u64, SqlError> {
+    let Some(kinds_sql) = kinds_sql(kinds) else {
+        return Ok(0);
+    };
     view.query_i64(
-        "SELECT count(*) FROM job_task WHERE kind = 'parse' AND state = 'queued'",
+        &format!("SELECT count(*) FROM job_task WHERE {kinds_sql} AND state = 'queued'"),
         &[],
+    )
+    .map(from_sql_int)
+}
+
+/// `op_id` 名下仍是 `running` 的任务数（消费运行收尾前算“还没放回队列的任务”：抽取的 `remaining` 用）。
+pub(crate) fn running_count_of(view: &Query<'_>, op_id: &str) -> Result<u64, SqlError> {
+    view.query_i64(
+        "SELECT count(*) FROM job_task WHERE state = 'running' AND op_id = ?1",
+        &[Param::from(op_id)],
     )
     .map(from_sql_int)
 }
@@ -1593,11 +1672,16 @@ pub(crate) fn requeue(
 /// 把全部 `failed` 的任务改为 `queued`、尝试次数清零（`parse run --retry-failed`；规范第 12.3 节 `failed → queued` 那一行）。
 /// 同一主体的旧代次也一起重试：它们是各自代次的失败记录，不与新一代冲突。返回改到的任务数。
 pub(crate) fn requeue_failed(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
+    requeue_failed_of(tx, JobKind::Parse)
+}
+
+/// 同 [`requeue_failed`]，按任务种类（`extract run --retry-failed` 重新入队失败的抽取任务；ADR-0039 D93 第 7 点）。
+pub(crate) fn requeue_failed_of(tx: &mut Tx<'_>, kind: JobKind) -> Result<u64, SqlError> {
     let hlc = tx.hlc_packed();
     let changed = tx.execute(
-        "UPDATE job_task SET state = 'queued', attempts = 0, op_id = NULL, updated_hlc = ?1 \
-         WHERE kind = 'parse' AND state = 'failed'",
-        &[Param::from(hlc)],
+        "UPDATE job_task SET state = 'queued', attempts = 0, op_id = NULL, updated_hlc = ?2 \
+         WHERE kind = ?1 AND state = 'failed'",
+        &[Param::from(kind.as_str()), Param::from(hlc)],
     )?;
     Ok(changed as u64)
 }

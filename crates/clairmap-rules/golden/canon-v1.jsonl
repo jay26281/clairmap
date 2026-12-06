@@ -1,0 +1,231 @@
+{"canon_v":1}
+{"type":"ip","raw":"192.168.001.001","canonical":"192.168.1.1"}
+{"type":"ip","raw":"2001:DB8:0:0:0:0:0:1","canonical":"2001:db8::1"}
+{"type":"ip","raw":"::ffff:192.0.2.1","canonical":"192.0.2.1"}
+{"type":"ip","raw":"fe80::1%eth0","canonical":"fe80::1"}
+{"type":"ip","raw":"2001:db8:0:1:1:1:1:1","canonical":"2001:db8:0:1:1:1:1:1"}
+{"type":"ip","raw":"0:0:0:0:0:0:0:0","canonical":"::"}
+{"type":"ip","raw":"2001:db8:0:0:1:0:0:1","canonical":"2001:db8::1:0:0:1"}
+{"type":"ip","raw":"010.0.0.0","canonical":"10.0.0.0"}
+{"type":"ip","raw":"10.0.0.256","error":"invalid"}
+{"type":"ip","raw":"not-an-ip","error":"invalid"}
+{"type":"cidr","raw":"192.0.2.5/24","canonical":"192.0.2.0/24"}
+{"type":"cidr","raw":"2001:db8::1/32","canonical":"2001:db8::/32"}
+{"type":"cidr","raw":"192.0.2.1-192.0.2.10","canonical":"192.0.2.1-192.0.2.10"}
+{"type":"cidr","raw":"198.51.100.0/24","canonical":"198.51.100.0/24"}
+{"type":"cidr","raw":"203.0.113.7/32","canonical":"203.0.113.7/32"}
+{"type":"cidr","raw":"0.0.0.0/0","canonical":"0.0.0.0/0"}
+{"type":"cidr","raw":"2001:db8::/0","canonical":"::/0"}
+{"type":"cidr","raw":"192.0.2.1/33","error":"invalid"}
+{"type":"cidr","raw":"2001:db8::2-2001:db8::1","error":"invalid"}
+{"type":"domain","raw":"Example.COM.","canonical":"example.com"}
+{"type":"domain","raw":"BÜCHER.Example.","canonical":"xn--bcher-kva.example"}
+{"type":"domain","raw":"例え.jp","canonical":"xn--r8jz45g.jp"}
+{"type":"domain","raw":"xn--r8jz45g.jp","canonical":"xn--r8jz45g.jp"}
+{"type":"domain","raw":"*.Example.COM.","canonical":"*.example.com"}
+{"type":"domain","raw":"*.例え.jp","canonical":"*.xn--r8jz45g.jp"}
+{"type":"domain","raw":"example","canonical":"example"}
+{"type":"domain","raw":".","error":"invalid"}
+{"type":"domain","raw":"exa mple.com","error":"invalid"}
+{"type":"domain","raw":"*.exa*mple.com","error":"invalid"}
+{"type":"url","raw":"HTTP://User:Pass@Example.COM:80/A/B/../C;jsessionid=abc?token=SECRET&x=1#frag","canonical":"http://example.com/A/C?token=*&x=1"}
+{"type":"url","raw":"https://example.com:443","canonical":"https://example.com/"}
+{"type":"url","raw":"https://example.com:8443/a%7eb/./c//d/?q=%2F","canonical":"https://example.com:8443/a~b/c/d/?q=%2F"}
+{"type":"url","raw":"http://[2001:DB8::1]:8080/x","canonical":"http://[2001:db8::1]:8080/x"}
+{"type":"url","raw":"http://[::ffff:192.0.2.1]/","canonical":"http://192.0.2.1/"}
+{"type":"url","raw":"https://例え.jp/a","canonical":"https://xn--r8jz45g.jp/a"}
+{"type":"url","raw":"https://example.com/?access_token=abc&name=x","canonical":"https://example.com/?access_token=*&name=x"}
+{"type":"url","raw":"ftp://example.com:21/file","canonical":"ftp://example.com/file"}
+{"type":"url","raw":"http://example.com/A/B/../../..","canonical":"http://example.com/"}
+{"type":"url","raw":"https://example.com/?utm_source=x","canonical":"https://example.com/?utm_source=x"}
+{"type":"url","raw":"jdbc:mysql://example.com/db","error":"invalid"}
+{"type":"url","raw":"http://example.com:99999/","error":"invalid"}
+{"type":"mac","raw":"AA:BB:CC:DD:EE:FF","canonical":"aa:bb:cc:dd:ee:ff"}
+{"type":"mac","raw":"aa-bb-cc-dd-ee-ff","canonical":"aa:bb:cc:dd:ee:ff"}
+{"type":"mac","raw":"AABB.CCDD.EEFF","canonical":"aa:bb:cc:dd:ee:ff"}
+{"type":"mac","raw":"aabbccddeeff","canonical":"aa:bb:cc:dd:ee:ff"}
+{"type":"mac","raw":"00:00:00:00:00:00","canonical":"00:00:00:00:00:00"}
+{"type":"mac","raw":"02:00:00:00:00:01","canonical":"02:00:00:00:00:01"}
+{"type":"mac","raw":"AA:BB:CC:DD:EE","error":"invalid"}
+{"type":"mac","raw":"GG:BB:CC:DD:EE:FF","error":"invalid"}
+{"type":"service","raw":"8080","scope":{"known":"Example.COM"},"canonical":"example.com:8080/tcp"}
+{"type":"service","raw":"53/udp","scope":{"known":"192.0.2.53"},"canonical":"192.0.2.53:53/udp"}
+{"type":"service","raw":"443","scope":{"known":"2001:db8::1"},"canonical":"[2001:db8::1]:443/tcp"}
+{"type":"service","raw":"3306","scope":{"known":"db.example.com"},"canonical":"db.example.com:3306/tcp"}
+{"type":"service","raw":"22","scope":{"unknown_in_document":"doc_scope_0001"},"canonical":"?doc:doc_scope_0001#22/tcp"}
+{"type":"service","raw":"0","scope":{"known":"example.com"},"canonical":"example.com:0/tcp"}
+{"type":"service","raw":"65535/sctp","scope":{"known":"example.com"},"canonical":"example.com:65535/sctp"}
+{"type":"service","raw":"65536","scope":{"known":"example.com"},"error":"invalid"}
+{"type":"service","raw":"8080/icmp","scope":{"known":"example.com"},"error":"invalid"}
+{"type":"service","raw":"8080","error":"invalid"}
+{"type":"service","raw":"8080","scope":{"known":"localhost"},"error":"invalid"}
+{"type":"service","raw":"8080","scope":{"known":"0.0.0.0"},"error":"invalid"}
+{"type":"web_path","raw":"/Admin/Users/{user_id}/../x?q=1","scope":{"known":"https://Example.com:8443"},"canonical":"example.com:8443#/Admin/Users/x"}
+{"type":"web_path","raw":"api/v1/{id}/","scope":{"unknown_in_document":"doc_scope_0002"},"canonical":"?doc:doc_scope_0002#/api/v1/{}/"}
+{"type":"web_path","raw":"/a/./b//c/","scope":{"known":"example.com"},"canonical":"example.com#/a/b/c/"}
+{"type":"web_path","raw":"/a%7Eb","scope":{"known":"example.com"},"canonical":"example.com#/a~b"}
+{"type":"web_path","raw":"/a%2Fb","scope":{"known":"example.com"},"canonical":"example.com#/a%2Fb"}
+{"type":"web_path","raw":"/login;jsessionid=ABC","scope":{"known":"http://example.com:8080"},"canonical":"example.com:8080#/login"}
+{"type":"web_path","raw":"/x/{a-b}","scope":{"known":"example.com"},"canonical":"example.com#/x/{}"}
+{"type":"web_path","raw":"relative/path","scope":{"known":"example.com"},"canonical":"example.com#/relative/path"}
+{"type":"web_path","raw":"/x","error":"invalid"}
+{"type":"web_path","raw":"/x","scope":{"unknown_in_document":"doc_scope_0003"},"canonical":"?doc:doc_scope_0003#/x"}
+{"type":"web_path","raw":"","scope":{"known":"example.com"},"error":"invalid"}
+{"type":"app_id","raw":"com.Example.App","error":"not_deterministic"}
+{"type":"app_id","raw":"android:com.Example.App","canonical":"android:com.example.app"}
+{"type":"app_id","raw":"wx1234567890abcdef","canonical":"wechat:wx1234567890abcdef"}
+{"type":"app_id","raw":"gh_abcdef123456","canonical":"wechat:gh_abcdef123456"}
+{"type":"app_id","raw":"android:com.example.app","canonical":"android:com.example.app"}
+{"type":"app_id","raw":"iOS:com.example.app","canonical":"ios:com.example.app"}
+{"type":"app_id","raw":"wechat:WX1234567890ABCDEF","canonical":"wechat:wx1234567890abcdef"}
+{"type":"app_id","raw":"dingtalk:suite123","canonical":"dingtalk:suite123"}
+{"type":"app_id","raw":"not a package","error":"invalid"}
+{"type":"app_id","raw":"unknownns:abc","error":"invalid"}
+{"type":"app_id","raw":"wx123","error":"invalid"}
+{"type":"account","raw":"Admin","scope":{"known":"example.com"},"canonical":"Admin@example.com"}
+{"type":"account","raw":"Admin@Corp.Local","scope":{"known":"ad:Corp.Local"},"canonical":"Admin@ad:corp.local"}
+{"type":"account","raw":"Domain\\Alice","scope":{"known":"10.0.0.5"},"canonical":"Domain\\Alice@10.0.0.5"}
+{"type":"account","raw":"root","scope":{"known":"example.com:3306/tcp"},"canonical":"root@example.com:3306/tcp"}
+{"type":"account","raw":"svc","scope":{"known":"app:wechat:wx1234567890abcdef"},"canonical":"svc@app:wechat:wx1234567890abcdef"}
+{"type":"account","raw":"bob","scope":{"unknown_in_document":"doc_scope_0004"},"canonical":"?doc:doc_scope_0004#bob"}
+{"type":"account","raw":"bob","error":"invalid"}
+{"type":"account","raw":"","scope":{"known":"example.com"},"error":"invalid"}
+{"type":"account","raw":"user","scope":{"known":"Example.COM"},"canonical":"user@example.com"}
+{"type":"account","raw":"user","scope":{"known":"localhost"},"error":"invalid"}
+{"type":"account","raw":"user@example.com","scope":{"known":"example.com"},"canonical":"user@example.com"}
+{"type":"account","raw":"carol","scope":{"unknown_in_document":"doc_scope_0005"},"canonical":"?doc:doc_scope_0005#carol"}
+{"type":"credential","raw":"  admin123  ","canonical":"admin123"}
+{"type":"credential","raw":"\"quoted\"","canonical":"quoted"}
+{"type":"credential","raw":"'single'","canonical":"single"}
+{"type":"credential","raw":"Bearer abcDEF123","canonical":"abcDEF123"}
+{"type":"credential","raw":"  \"Bearer abcDEF123\"  ","canonical":"abcDEF123"}
+{"type":"credential","raw":"","error":"invalid"}
+{"type":"credential","raw":"   ","error":"invalid"}
+{"type":"credential","raw":"a\u0000b","error":"contains_nul"}
+{"type":"credential","raw":"中文口令！","canonical":"中文口令！"}
+{"type":"credential","raw":"Bearer  spaced","canonical":"spaced"}
+{"type":"private_key","raw":"-----BEGIN PRIVATE KEY-----","worker_fingerprint":"SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=","canonical":"SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"}
+{"type":"private_key","raw":"-----BEGIN OPENSSH PRIVATE KEY-----","worker_fingerprint":"SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU","canonical":"SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"}
+{"type":"private_key","raw":"-----BEGIN PRIVATE KEY-----","worker_fingerprint":"spki:ABCDEF0123456789","canonical":"spki:abcdef0123456789"}
+{"type":"private_key","raw":"-----BEGIN PRIVATE KEY-----","worker_fingerprint":"blob:0011aAbB","canonical":"blob:0011aabb"}
+{"type":"private_key","raw":"-----BEGIN PRIVATE KEY-----","error":"needs_worker"}
+{"type":"private_key","raw":"-----BEGIN PRIVATE KEY-----","worker_fingerprint":"md5:00112233445566778899aabbccddeeff","error":"invalid"}
+{"type":"private_key","raw":"-----BEGIN PRIVATE KEY-----","worker_fingerprint":"SHA256:AAAA","error":"invalid"}
+{"type":"private_key","raw":"-----BEGIN PRIVATE KEY-----","worker_fingerprint":"unknown:abc","error":"invalid"}
+{"type":"private_key","raw":"","error":"needs_worker"}
+{"type":"public_key","raw":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl user@example","canonical":"SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"}
+{"type":"public_key","raw":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl","canonical":"SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"}
+{"type":"public_key","raw":"SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=","canonical":"SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"}
+{"type":"public_key","raw":"md5:00112233445566778899AABBCCDDEEFF","canonical":"md5:00112233445566778899aabbccddeeff"}
+{"type":"public_key","raw":"-----BEGIN PUBLIC KEY-----","error":"needs_worker"}
+{"type":"public_key","raw":"-----BEGIN PUBLIC KEY-----","worker_fingerprint":"1386fb8fdd8f759555e310f33fa0360fd3eec1c9455769a56f2bcd5fdab81972","canonical":"SHA256:E4b7j92PdZVV4xDzP6A2D9PuwclFV2mlbyvNX9q4GXI"}
+{"type":"public_key","raw":"ssh-ed25519 not-base64!","error":"invalid"}
+{"type":"public_key","raw":"random text","error":"invalid"}
+{"type":"public_key","raw":"spki:ABCDEF","canonical":"spki:abcdef"}
+{"type":"public_key","raw":"1386fb8fdd8f759555e310f33fa0360fd3eec1c9455769a56f2bcd5fdab81972","canonical":"SHA256:E4b7j92PdZVV4xDzP6A2D9PuwclFV2mlbyvNX9q4GXI"}
+{"type":"access_key","raw":" AKIAIOSFODNN7EXAMPLE ","canonical":"AKIAIOSFODNN7EXAMPLE"}
+{"type":"access_key","raw":"AKIAIOSFODNN7EXAMPLE","canonical":"AKIAIOSFODNN7EXAMPLE"}
+{"type":"access_key","raw":"sk_live_abcDEF123456","canonical":"sk_live_abcDEF123456"}
+{"type":"access_key","raw":"","error":"invalid"}
+{"type":"access_key","raw":"has space","error":"invalid"}
+{"type":"access_key","raw":"line\nbreak","error":"invalid"}
+{"type":"access_key","raw":"中文Key123","canonical":"中文Key123"}
+{"type":"access_key","raw":"a\u0000b","error":"contains_nul"}
+{"type":"access_key","raw":"0a1B2c3D","canonical":"0a1B2c3D"}
+{"type":"connection_string","raw":"  Server=x;Uid=y  ","canonical":"Server=x;Uid=y"}
+{"type":"connection_string","raw":"jdbc:mysql://user:pass@example.com:3306/db?ssl=true","canonical":"jdbc:mysql://user:pass@example.com:3306/db?ssl=true"}
+{"type":"connection_string","raw":"postgresql://user:pass@example.com/db","canonical":"postgresql://user:pass@example.com/db"}
+{"type":"connection_string","raw":"  ","error":"invalid"}
+{"type":"connection_string","raw":"","error":"invalid"}
+{"type":"connection_string","raw":"a\u0000b","error":"contains_nul"}
+{"type":"connection_string","raw":"multi\nline","canonical":"multi\nline"}
+{"type":"connection_string","raw":"   Server=x;Uid=y\t","canonical":"Server=x;Uid=y"}
+{"type":"password_hash","raw":"5F4DCC3B5AA765D61D8327DEB882CF99","canonical":"5f4dcc3b5aa765d61d8327deb882cf99"}
+{"type":"password_hash","raw":"$2y$10$abcdefghijklmnopqrstuv","canonical":"$2y$10$abcdefghijklmnopqrstuv"}
+{"type":"password_hash","raw":"$argon2id$v=19$m=65536,t=3,p=4$abc$def","canonical":"$argon2id$v=19$m=65536,t=3,p=4$abc$def"}
+{"type":"password_hash","raw":"$NT$00112233445566778899aabbccddeeff","canonical":"$NT$00112233445566778899aabbccddeeff"}
+{"type":"password_hash","raw":"sha256:ABCDEF0123","canonical":"sha256:abcdef0123"}
+{"type":"password_hash","raw":"MD5:ABCDEF","canonical":"md5:abcdef"}
+{"type":"password_hash","raw":"","error":"invalid"}
+{"type":"password_hash","raw":"not a hash","error":"invalid"}
+{"type":"password_hash","raw":"plaintext","canonical":"plaintext"}
+{"type":"certificate","raw":"-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUQ2VydGlmaWNhdGUgZm9yIHRlc3Rz\n-----END CERTIFICATE-----","canonical":"sha256:1386fb8fdd8f759555e310f33fa0360fd3eec1c9455769a56f2bcd5fdab81972"}
+{"type":"certificate","raw":"-----BEGIN CERTIFICATE-----\r\nMIIBszCCAVmgAwIBAgIUQ2VydGlmaWNhdGUgZm9yIHRlc3Rz\r\n-----END CERTIFICATE-----","canonical":"sha256:1386fb8fdd8f759555e310f33fa0360fd3eec1c9455769a56f2bcd5fdab81972"}
+{"type":"certificate","raw":"sha256:1386FB8FDD8F759555E310F33FA0360FD3EEC1C9455769A56F2BCD5FDAB81972","canonical":"sha256:1386fb8fdd8f759555e310f33fa0360fd3eec1c9455769a56f2bcd5fdab81972"}
+{"type":"certificate","raw":"SHA1:19724E1A0F5445285DF3AADB5FA44A73372A20F7","canonical":"sha1:19724e1a0f5445285df3aadb5fa44a73372a20f7"}
+{"type":"certificate","raw":"md5:7B0E543C70FFD7D2FE7DFC8A56964D58","canonical":"md5:7b0e543c70ffd7d2fe7dfc8a56964d58"}
+{"type":"certificate","raw":"-----BEGIN CERTIFICATE-----\nVGVzdCBjZXJ0aWZpY2F0ZSBib2R5IGZvciBjbGFpcm1hcCBnb2xkZW4gc2FtcGxl\n-----END CERTIFICATE-----","canonical":"sha256:24a33d10a6a0d2ce91791542f8b04715e394e2c676c7a4093b822e97aba88ea8"}
+{"type":"certificate","raw":"-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----","error":"invalid"}
+{"type":"certificate","raw":"random","error":"invalid"}
+{"type":"certificate","raw":"x","worker_fingerprint":"1386FB8FDD8F759555E310F33FA0360FD3EEC1C9455769A56F2BCD5FDAB81972","canonical":"sha256:1386fb8fdd8f759555e310f33fa0360fd3eec1c9455769a56f2bcd5fdab81972"}
+{"type":"uscc","raw":"91350211M000100Y46","canonical":"91350211M000100Y46"}
+{"type":"uscc","raw":"91350211m000100y46","canonical":"91350211M000100Y46"}
+{"type":"uscc","raw":"91110108MA01ABCD2H","canonical":"91110108MA01ABCD2H"}
+{"type":"uscc","raw":"91440300MA5DB1XY3B","canonical":"91440300MA5DB1XY3B"}
+{"type":"uscc","raw":"121000004000000010","canonical":"121000004000000010"}
+{"type":"uscc","raw":"913100006000000000","canonical":"913100006000000000"}
+{"type":"uscc","raw":"91350211M000100Y43","error":"invalid"}
+{"type":"uscc","raw":"12345","error":"invalid"}
+{"type":"uscc","raw":"91350211M000100Y4I","error":"invalid"}
+{"type":"uscc","raw":" 91350211M000100Y46 ","canonical":"91350211M000100Y46"}
+{"type":"phone","raw":"138 0013 8000","canonical":"+8613800138000"}
+{"type":"phone","raw":"+86 138-0013-8000","canonical":"+8613800138000"}
+{"type":"phone","raw":"0086 13800138000","canonical":"+8613800138000"}
+{"type":"phone","raw":"8613800138000","canonical":"+8613800138000"}
+{"type":"phone","raw":"010-12345678","canonical":"+861012345678"}
+{"type":"phone","raw":"0571-88888888","canonical":"+8657188888888"}
+{"type":"phone","raw":"88888888","error":"not_deterministic"}
+{"type":"phone","raw":"10086","canonical":"sc:10086"}
+{"type":"phone","raw":"+1 202 555 0147","canonical":"+12025550147"}
+{"type":"phone","raw":"13800138000 转 123","canonical":"+8613800138000"}
+{"type":"phone","raw":"１３８００１３８０００","canonical":"+8613800138000"}
+{"type":"phone","raw":"+012345678","error":"invalid"}
+{"type":"phone","raw":"1380013800","error":"not_deterministic"}
+{"type":"email","raw":"John.Doe@Example.COM","canonical":"John.Doe@example.com"}
+{"type":"email","raw":"user@例え.jp","canonical":"user@xn--r8jz45g.jp"}
+{"type":"email","raw":"user.name+tag@example.com","canonical":"user.name+tag@example.com"}
+{"type":"email","raw":"user@example.com.","canonical":"user@example.com"}
+{"type":"email","raw":"no-at-sign","error":"invalid"}
+{"type":"email","raw":".leading@example.com","error":"invalid"}
+{"type":"email","raw":"user@exa mple.com","error":"invalid"}
+{"type":"email","raw":"user@*.example.com","error":"invalid"}
+{"type":"email","raw":"USER@EXAMPLE.COM","canonical":"USER@example.com"}
+{"type":"id_card","raw":"11010519491231002X","canonical":"11010519491231002X"}
+{"type":"id_card","raw":"110105491231002","canonical":"11010519491231002X"}
+{"type":"id_card","raw":"440524198001010013","canonical":"440524198001010013"}
+{"type":"id_card","raw":"310101199003070027","canonical":"310101199003070027"}
+{"type":"id_card","raw":"12010120000229001X","canonical":"12010120000229001X"}
+{"type":"id_card","raw":"11010519491231002x","canonical":"11010519491231002X"}
+{"type":"id_card","raw":"110105194912310021","error":"invalid"}
+{"type":"id_card","raw":"11010519491331002X","error":"invalid"}
+{"type":"id_card","raw":"12345","error":"invalid"}
+{"type":"id_card","raw":" 11010519491231002X ","canonical":"11010519491231002X"}
+{"type":"social_account","raw":"QQ:12345678","canonical":"qq:12345678"}
+{"type":"social_account","raw":"12345678","error":"not_deterministic"}
+{"type":"social_account","raw":"qq:12345678","canonical":"qq:12345678"}
+{"type":"social_account","raw":"wxid_abcd1234","canonical":"wechat:wxid_abcd1234"}
+{"type":"social_account","raw":"wechat:WXID_ABCD1234","canonical":"wechat:wxid_abcd1234"}
+{"type":"social_account","raw":"weibo:Alice_01","canonical":"weibo:alice_01"}
+{"type":"social_account","raw":"telegram:some_user","canonical":"telegram:some_user"}
+{"type":"social_account","raw":"not-an-account","error":"invalid"}
+{"type":"social_account","raw":"12","error":"invalid"}
+{"type":"social_account","raw":"unknown:abc","error":"invalid"}
+{"type":"bank_card","raw":"4111 1111 1111 1111","canonical":"4111111111111111"}
+{"type":"bank_card","raw":"4111-1111-1111-1111","canonical":"4111111111111111"}
+{"type":"bank_card","raw":"5500005555555559","canonical":"5500005555555559"}
+{"type":"bank_card","raw":"123456789012","canonical":"123456789012"}
+{"type":"bank_card","raw":"4111111111111111111","canonical":"4111111111111111111"}
+{"type":"bank_card","raw":"4111 1111 1111 111","canonical":"411111111111111"}
+{"type":"bank_card","raw":"4111 1111 1111","canonical":"411111111111"}
+{"type":"bank_card","raw":"4111-1111-1111-111a","error":"invalid"}
+{"type":"bank_card","raw":"12345678901","error":"invalid"}
+{"type":"filing_number","raw":"京ICP备2023012345号-1","canonical":"icp:京ICP备2023012345号-1"}
+{"type":"filing_number","raw":"icp:京ICP备2023012345号-1","canonical":"icp:京ICP备2023012345号-1"}
+{"type":"filing_number","raw":" 京ICP备2023012345号-1 ","canonical":"icp:京ICP备2023012345号-1"}
+{"type":"filing_number","raw":"京公网安备11010502030001号","canonical":"psb:京公网安备11010502030001号"}
+{"type":"filing_number","raw":"psb:京公网安备11010502030001号","canonical":"psb:京公网安备11010502030001号"}
+{"type":"filing_number","raw":"软著登字第1234567号","canonical":"softcopyright:软著登字第1234567号"}
+{"type":"filing_number","raw":"算法备案 11010502030001","canonical":"algorithm:算法备案11010502030001"}
+{"type":"filing_number","raw":"电信业务经营许可证 A1-12345","canonical":"telecom_license:电信业务经营许可证A1-12345"}
+{"type":"filing_number","raw":"随便写的编号","error":"invalid"}
+{"type":"filing_number","raw":"mlps:11010502030001","canonical":"mlps:11010502030001"}

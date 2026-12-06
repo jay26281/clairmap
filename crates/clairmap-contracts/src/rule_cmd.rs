@@ -276,6 +276,9 @@ pub struct RuleCheckReport {
     pub errors: Vec<PackIssue>,
     /// 告警。
     pub warnings: Vec<PackIssue>,
+    /// 没有门控的规则（规则 ID）：抽不出必需字面量，每个块都要跑，规则多了会拖慢抽取（只是提示）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ungated_rules: Vec<String>,
     /// 样例执行的结果。
     pub samples: SampleReport,
 }
@@ -720,6 +723,7 @@ mod tests {
             version: Some("1.0.0".into()),
             ok: false,
             signed: false,
+            ungated_rules: Vec::new(),
             errors: vec![PackIssue {
                 code: PackIssueCode::RegexInvalid,
                 rule: Some("email".into()),
