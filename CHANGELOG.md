@@ -318,6 +318,12 @@
 
 - 文本种类识别整体加密的 Office 时，3.2 版误判为 Agile，Standard 加密的算法与密钥长度偏移不对（切片 7 一并修正）。
 - `cargo clippy` 在当前稳定版上的两处报错：测试里的 `needless_range_loop`，以及 `allow` 新 lint 名时稳定版报未知 lint（同一属性里加 `unknown_lints`）。
+- 崩溃矩阵（Windows）：对照组 `sec_008_hostile_control_without_exclusion_is_detected` 在 windows-2022 运行器上偶发失败，
+  让 `windows-2022-checks` 的基线一步变红。原因是检测漏看，不是 WER 没介入：对照组的探针带着 `proc_dacl`，父进程是它的
+  WerFault 打不开它，8–25 毫秒就退出，而主循环两次检查之间隔 25–48 毫秒（运行器上 20 次对照每次都拉起了它，主循环只看到 3 次）。
+  现在由独立线程不停顿地轮询 WerFault（平台层新增 `win::probe::wer_fault_processes`，带父进程号），对照组与敌意组
+  “访问冲突与栈溢出不许拉起 WerFault”的断言都以它为准；对照组失败时打印 WerSvc、WER 注册表键、相关事件与 WER 目录的现状。
+  判定的含义与敌意组的断言、4 秒观察窗口都没有放宽。记入规范第 16.3 节。
 
 - 测试与 CI（切片 3 第一次在 GitHub 托管运行器上跑出来的四项失败，产品行为没有改）：
   - Linux：fd 自检的用例（`sbx_003_leaked_fds_200_and_1023_are_caught_by_the_self_check`）不再把从上级继承来的描述符算进去。
