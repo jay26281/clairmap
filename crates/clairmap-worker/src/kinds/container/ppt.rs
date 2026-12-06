@@ -181,6 +181,10 @@ where
         out.external_ref(*kind, target);
     }
 
+    // 幻灯片数（`doc show` 用，ADR-0038 D89 第 1 点）：读出了文档记录时才有
+    if model.document.is_some() {
+        out.metadata("slide_count", &model.slides.len().to_string())?;
+    }
     let produced = emit_slides(&mut doc, &model, out)?;
     if doc.broken {
         out.note_partial();

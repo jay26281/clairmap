@@ -119,6 +119,8 @@ fn parse_package<R: Read + Seek, Sink: IrSink, Children: ChildSink>(
             Vec::new()
         }
     };
+    // 幻灯片数（`doc show` 用，ADR-0038 D89 第 1 点）：没有任何块的空幻灯片也算
+    out.metadata("slide_count", &slides.len().to_string())?;
     let context = Context { sent, authors };
     for (index, part) in slides.iter().enumerate() {
         if out.stopped() {

@@ -760,6 +760,17 @@
           ],
           "type": "string"
         },
+        "stats": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FormatStats"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "按格式的统计（ADR-0038 D89 第 1 点，切片 7 新增）：只有 PDF、docx / doc、pptx / ppt 解析器的生效结果行有。"
+        },
         "task_id": {
           "description": "对应的任务 ID。",
           "type": [
@@ -937,6 +948,139 @@
         "created_at",
         "provenance_count"
       ],
+      "type": "object"
+    },
+    "FormatStats": {
+      "additionalProperties": false,
+      "description": "`doc show` 按格式的统计（[`DocDetailParse::stats`]，ADR-0038 D89 第 1 点）：由这一代落库的 IR 数出来。\n各项只在对应格式出现：PDF 是 `pages` 至 `attachments`；docx / doc 是 `paragraphs` 至 `hidden_text`（doc 没有修订）；\npptx / ppt 是 `slides` 至 `notes`。",
+      "properties": {
+        "actions": {
+          "description": "PDF 的动作数（URI、Launch、GoToR、JavaScript 等动作记下的外部引用，只识别、不访问）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "attachments": {
+          "description": "PDF 的附件与嵌入文件数（`member` 块）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "comments": {
+          "description": "文字处理文档的批注数（`comment` 块）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hidden_slides": {
+          "description": "隐藏的幻灯片数（有 `hidden = slide` 块的幻灯片）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hidden_text": {
+          "description": "隐藏文字的块数（`hidden = text`）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "notes": {
+          "description": "演讲者备注数（`notes` 块）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ocr_lines": {
+          "description": "PDF 的 OCR 行数（来源为 `ocr` 的 `text_line` 块：扫描页、乱码页与页面图片上识别出的行）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pages": {
+          "description": "PDF 的页数（解析器的 `page_count` 属性）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "paragraphs": {
+          "description": "文字处理文档的段落数（`paragraph`、`heading`、`list_item` 块，不含表格单元格）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "revisions_deleted": {
+          "description": "修订里删除的块数（`revision`，`change = deleted`）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "revisions_inserted": {
+          "description": "修订里插入的块数（`revision`，`change = inserted`）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scanned_pages": {
+          "description": "PDF 的扫描页数（可见文字少、图片覆盖过半而整页识别的页；乱码页不算）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "slides": {
+          "description": "演示文稿的幻灯片数（解析器的 `slide_count` 属性；没有时按带块的幻灯片数）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tables": {
+          "description": "文字处理文档的表格数（`table` 块）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "HiddenReason": {

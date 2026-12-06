@@ -14,7 +14,9 @@
 //! 它以 `redirect` 改派到 zip、ole、7z、rar、tar、gzip、bzip2、xz、wxapkg 这些容器类魔数族时再起一次 `container`。
 //! 这样改名成 `.dat` 的压缩包也按核心的路径评测到。
 //!
-//! `--passwords <文件>` 给容器类任务带候选口令（每行一个，至多 32 个、每个至多 256 字节；只是候选，内容不进任何输出）。
+//! `--passwords <文件>` 给容器类与 PDF 任务带候选口令（每行一个，每个至多 256 字节；只是候选，内容不进任何输出）。
+//! `[<行业目录>]` 一行开始一节，节里的口令只给该行业的文件（每个行业相当于一个项目的口令本）；一个文件拿到的候选口令
+//! （节外的加上它那一节的）至多 32 个。
 //! 语料里的加密样本用各自的虚构口令；不提供时它们以 `password_required` 结束，按“需要口令”单列，不算解析失败。
 //!
 //! # 期望从哪来
@@ -64,8 +66,8 @@
 //! 真值是 manifest 的 `files[].ocr_text`（图片上绘制的全部文字，逐行）。字符准确率 = 1 − 编辑距离 ÷ 真值字符数
 //! （识别出的行与真值各按顺序用换行连起来、去掉全部空白后按 Unicode 字符比；小于 0 记 0）；汇总按字符数加权
 //! （Σ 编辑距离 ÷ Σ 真值字符数）；另按字符类别（中文 = CJK 统一表意文字、其余）各算一次。D80 的目标（用户 2026-12-05
-//! 定）：合计与中文字符准确率都 ≥ 90%，报告里给出判定。本版只有独立的图片文件走得到 OCR：文档里的嵌入截图要等核心展开子文件，
-//! 图片型 PDF 等切片 7，它们单列为“有真值但没有 OCR 路径”。
+//! 定）：合计与中文字符准确率都 ≥ 90%，报告里给出判定。PDF（切片 7）的 OCR 行另起一行算准确率，不计入图片的合计与判定；
+//! docx、pptx 里的嵌入截图由核心展开成子文件后才识别，评测不展开子文件，它们单列为“有真值但没有 OCR 路径”。
 //!
 //! 输入内容不进任何输出（红线 1）：报告只有相对路径、格式名、计数与判定结果；识别出的文字只在内存里比对，不写出。
 //!
@@ -102,7 +104,8 @@ pub const USAGE: &str = "用法：cargo xtask eval-parse --worker <clairmap-work
   --corpus <目录>   语料根目录；缺省 testdata/corpus
   --out <文件>      把报告写进文件（同时打印到标准输出）
   --max-files <N>   只跑前 N 个文件（调试用）
-  --passwords <文件>  候选口令，每行一个（至多 32 个、每个至多 256 字节）；内容不进报告
+  --passwords <文件>  候选口令，每行一个（每个至多 256 字节）；`[<行业目录>]` 开始只给该行业的一节，
+                    每个文件拿到的至多 32 个；内容不进报告
   --ocr-models <目录>  三份 OCR 模型所在目录（.github/scripts/install-ocr-models.sh 准备）；给了才评测 OCR 准确率
 
 逐个文件起真实的沙箱 worker（按扩展名与魔数族选 text / container / image 种类，容器类可以回传子文件），
@@ -279,15 +282,52 @@ fn is_container_family(family: MagicFamily) -> bool {
     )
 }
 
-/// 读候选口令文件：每行一个（去掉行尾的 `\r`），空行跳过；至多 32 个、每个至多 256 字节。
-/// 出错信息只给行号与长度，绝不回显口令内容（红线 1）。
-fn load_passwords(path: &Path) -> Result<Vec<String>> {
+/// 候选口令本：节外的行对全部文件生效；`[<行业目录>]` 开始一节，节里的行只对该行业目录（语料根下第一级目录）里的文件
+/// 生效。语料的每个行业相当于一个客户项目、各有一本口令本（容量 32，ADR-0036 D63 第 1 点），全部虚构口令合在一起
+/// 会超过一本的容量，所以按节分开；一个文件拿到的候选口令是节外的加上它那一节的，至多 32 个。
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PasswordBook {
+    shared: Vec<String>,
+    sections: BTreeMap<String, Vec<String>>,
+}
+
+impl PasswordBook {
+    /// 一个文件（语料根下的相对路径，`/` 分隔）的候选口令。
+    fn for_file(&self, rel: &str) -> Vec<String> {
+        let industry = rel.split('/').next().unwrap_or_default();
+        let mut candidates = self.shared.clone();
+        if let Some(section) = self.sections.get(industry) {
+            candidates.extend(section.iter().cloned());
+        }
+        candidates
+    }
+
+    /// 口令总数（报告用，只给个数）。
+    fn len(&self) -> usize {
+        self.shared.len() + self.sections.values().map(Vec::len).sum::<usize>()
+    }
+}
+
+/// 读候选口令文件：每行一个（去掉行尾的 `\r`），空行跳过；`[<行业目录>]` 开始一节（见 [`PasswordBook`]）；
+/// 每个文件拿到的候选口令至多 32 个、每个至多 256 字节。
+/// 出错信息只给行号、节名与长度，绝不回显口令内容（红线 1）。
+fn load_passwords(path: &Path) -> Result<PasswordBook> {
     let text = fs::read_to_string(path)
         .with_context(|| format!("读候选口令文件 {} 失败（要是 UTF-8 文本）", path.display()))?;
-    let mut passwords = Vec::new();
+    let mut book = PasswordBook::default();
+    let mut section: Option<String> = None;
     for (index, line) in text.lines().enumerate() {
         let line = line.strip_suffix('\r').unwrap_or(line);
         if line.is_empty() {
+            continue;
+        }
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .filter(|name| !name.is_empty() && !name.contains('/'))
+        {
+            book.sections.entry(name.to_string()).or_default();
+            section = Some(name.to_string());
             continue;
         }
         if line.len() > 256 {
@@ -297,12 +337,25 @@ fn load_passwords(path: &Path) -> Result<Vec<String>> {
                 line.len()
             );
         }
-        passwords.push(line.to_string());
+        match &section {
+            Some(name) => book
+                .sections
+                .entry(name.clone())
+                .or_default()
+                .push(line.to_string()),
+            None => book.shared.push(line.to_string()),
+        }
     }
-    if passwords.len() > 32 {
-        bail!("候选口令 {} 个，超过上限 32", passwords.len());
+    if book.shared.len() > 32 {
+        bail!("节外的候选口令 {} 个，超过上限 32", book.shared.len());
     }
-    Ok(passwords)
+    for (name, section) in &book.sections {
+        let count = book.shared.len() + section.len();
+        if count > 32 {
+            bail!("节 [{name}] 加上节外的候选口令共 {count} 个，超过上限 32");
+        }
+    }
+    Ok(book)
 }
 
 pub fn run_command(root: &Path, args: &[String]) -> Result<()> {
@@ -550,7 +603,7 @@ pub fn run(options: &Options) -> Result<Report> {
     fs::create_dir_all(&runtime).with_context(|| format!("创建 {} 失败", runtime.display()))?;
     let passwords = match &options.passwords {
         Some(path) => load_passwords(path)?,
-        None => Vec::new(),
+        None => PasswordBook::default(),
     };
     if let Some(models) = &options.ocr_models {
         install_ocr_models(models, &runtime)?;
@@ -596,7 +649,7 @@ pub fn run(options: &Options) -> Result<Report> {
             &rel,
             path,
             &bytes,
-            &passwords,
+            &passwords.for_file(&rel),
             &mut worker_version,
         )?;
         cases.push(Case {
@@ -1704,12 +1757,35 @@ impl Report {
                 "没给 --ocr-models：OCR 降级为不可用，下面不评测准确率"
             }
         ));
+        let pdfs: Vec<&Case> = with_truth
+            .iter()
+            .copied()
+            .filter(|case| case.kind == "pdf")
+            .collect();
         out.push_str(&format!(
-            "- 有 OCR 真值（manifest 的 ocr_text）的文件 {} 个：独立图片 {} 个；没有 OCR 路径的 {} 个（文档里的嵌入截图要等核心展开子文件、图片型 PDF 等切片 7）\n",
+            "- 有 OCR 真值（manifest 的 ocr_text）的文件 {} 个：独立图片 {} 个，PDF {} 个；评测里没有 OCR 路径的 {} 个（docx、pptx 里的嵌入截图由核心展开成子文件后才识别，评测不展开子文件）\n",
             with_truth.len(),
             images.len(),
-            with_truth.len() - images.len()
+            pdfs.len(),
+            with_truth.len() - images.len() - pdfs.len()
         ));
+        if self.ocr_models && !pdfs.is_empty() {
+            // PDF 的 OCR 行来自扫描页、乱码页的整页识别与页面图片（ADR-0038 D85）；真值也含电子版页上的字时这里偏低。
+            // 不计入下面图片的合计与 D80 的判定。
+            let (distance, chars) = pdfs.iter().fold((0_usize, 0_usize), |acc, case| {
+                let (distance, chars) = ocr_score(&case.ocr_truth, &case.ocr_lines);
+                (acc.0 + distance, acc.1 + chars)
+            });
+            let rate = if chars == 0 {
+                "—".to_string()
+            } else {
+                format!("{:.1}%", (1.0 - distance as f64 / chars as f64) * 100.0)
+            };
+            out.push_str(&format!(
+                "- PDF 的 OCR 行（扫描页与页面图片，ADR-0038 D85；不计入下表的合计与判定）：{} 个文件，真值字符 {chars}，编辑距离 {distance}，字符准确率 {rate}\n",
+                pdfs.len()
+            ));
+        }
         if !self.ocr_models || images.is_empty() {
             return out;
         }
@@ -2578,7 +2654,7 @@ mod tests {
         assert_eq!(mine, expected, "评测的改派容器族与核心的族表不一致");
     }
 
-    /// 候选口令文件：空行跳过、行尾 `\r` 去掉；超过 32 个或 256 字节是错误，错误信息不回显内容。
+    /// 候选口令文件：空行跳过、行尾 `\r` 去掉、`[行业]` 分节；一个文件拿到的超过 32 个或一个超过 256 字节是错误，错误信息不回显内容。
     // REQ: PRS-003
     #[test]
     fn prs_003_eval_password_file_is_bounded_and_never_echoed() {
@@ -2593,8 +2669,9 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("临时目录");
         let path = dir.join("passwords.txt");
         std::fs::write(&path, "one\r\n\r\ntwo\n").expect("写");
+        let book = load_passwords(&path).expect("合法");
         assert_eq!(
-            load_passwords(&path).expect("合法"),
+            book.for_file("any/file.zip"),
             vec!["one".to_string(), "two".to_string()]
         );
 
@@ -2603,6 +2680,28 @@ mod tests {
         let error = load_passwords(&path).expect_err("超过 32 个要报错");
         assert!(error.to_string().contains("32"));
         assert!(!error.to_string().contains("p0"), "错误信息不回显口令");
+
+        // 按行业分节：节里的口令只给该行业的文件；每节加上节外的至多 32 个，合计可以超过 32
+        let sectioned: String = std::iter::once("shared\n[a]\n".to_string())
+            .chain((0..31).map(|i| format!("a{i}\n")))
+            .chain(std::iter::once("[b]\nb0\n".to_string()))
+            .collect();
+        std::fs::write(&path, sectioned).expect("写");
+        let book = load_passwords(&path).expect("合法");
+        assert_eq!(book.len(), 33);
+        assert_eq!(book.for_file("a/x.docx").len(), 32);
+        assert_eq!(
+            book.for_file("b/x.pdf"),
+            vec!["shared".to_string(), "b0".to_string()]
+        );
+        assert_eq!(book.for_file("c/x.zip"), vec!["shared".to_string()]);
+        let over: String = std::iter::once("shared\n[a]\n".to_string())
+            .chain((0..32).map(|i| format!("a{i}\n")))
+            .collect();
+        std::fs::write(&path, over).expect("写");
+        let error = load_passwords(&path).expect_err("一节加节外超过 32 个要报错");
+        assert!(error.to_string().contains("32"));
+        assert!(!error.to_string().contains("a0"), "错误信息不回显口令");
 
         let long = format!("{}\n", "x".repeat(257));
         std::fs::write(&path, long).expect("写");

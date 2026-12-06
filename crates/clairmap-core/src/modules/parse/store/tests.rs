@@ -733,6 +733,289 @@ fn prs_011_commit_staged_stores_a_binary_result_without_encoding() {
     );
 }
 
+/// `doc show` 按格式的统计（ADR-0038 D89 第 1 点）：PDF 的页数、扫描页数、OCR 行数、动作与附件数；docx 的段落、表格、
+/// 批注、修订（插入 / 删除）与隐藏文字的块数；pptx 的幻灯片数、隐藏幻灯片与备注；别的解析器没有统计。修订按 `change`
+/// 计数，作者里写着同样字样的不误计；演示文稿没有 `slide_count` 时按带块的幻灯片数。
+#[test]
+fn prs_003_doc_show_counts_pdf_word_and_presentation_blocks() {
+    const DOC_C: &str = "doc_cccccccccccccccccccccccccccccccc";
+    const DOC_D: &str = "doc_dddddddddddddddddddddddddddddddd";
+    const DOC_E: &str = "doc_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    let project = TestProject::new();
+    // 每块的定位不同（块 ID 由定位算出，同一代里不重复）。
+    let build = |specs: Vec<(BlockKind, &str, Locator, Option<HiddenReason>, TextOrigin)>| {
+        specs
+            .into_iter()
+            .enumerate()
+            .map(|(index, (kind, text, locator, hidden, origin))| {
+                let index = index as u32;
+                let locator = Locator {
+                    line_start: Some(index + 1),
+                    line_end: Some(index + 1),
+                    ..locator
+                };
+                accepted(index, None, kind, text, locator, hidden, origin, None)
+            })
+            .collect::<Vec<_>>()
+    };
+    let page = |page: u32| Locator {
+        page: Some(page),
+        ..Locator::default()
+    };
+    let slide = |slide: u32| Locator {
+        slide: Some(slide),
+        ..Locator::default()
+    };
+    let metadata = |name: &str| BlockKind::Metadata { name: name.into() };
+    let revision = |change, author: Option<&str>| BlockKind::Revision {
+        change,
+        author: author.map(str::to_string),
+        date: None,
+    };
+    let native = TextOrigin::Native;
+    let store = |doc: &str, parser: &str, blocks: Vec<AcceptedBlock>, refs| {
+        let mut ir = staged(blocks, refs);
+        ir.head.parser.id = parser.into();
+        let claimed = enqueue_and_claim(&project, doc, 0);
+        commit(&project, &claimed, ir);
+        project
+            .session
+            .db
+            .read(|view| detail_parts(view, doc, None, None))
+            .expect("doc show 的数据")
+            .parse
+            .expect("摘要")
+            .stats
+    };
+
+    let pdf = build(vec![
+        (metadata("page_count"), "3", page(1), None, native),
+        (metadata("scanned_page_count"), "1", page(1), None, native),
+        (BlockKind::Paragraph, "", page(1), None, native),
+        (BlockKind::TextLine, "电子版正文", page(1), None, native),
+        (
+            BlockKind::Image {
+                width: None,
+                height: None,
+                ocr: None,
+                ocr_profile: None,
+                child_sha256: None,
+                ocr_key: None,
+                ocr_cached: false,
+            },
+            "",
+            page(2),
+            None,
+            native,
+        ),
+        (
+            BlockKind::TextLine,
+            "扫描页第一行",
+            page(2),
+            None,
+            TextOrigin::Ocr,
+        ),
+        (
+            BlockKind::TextLine,
+            "扫描页第二行",
+            page(2),
+            None,
+            TextOrigin::Ocr,
+        ),
+        (
+            BlockKind::Member {
+                entry: clairmap_contracts::ir::MemberEntry::File,
+                size: Some(10),
+                packed_size: None,
+                modified: None,
+                encrypted: None,
+            },
+            "附件.txt",
+            page(3),
+            None,
+            native,
+        ),
+    ]);
+    let actions = vec![
+        AcceptedExternalRef {
+            kind: ExternalRefKind::PdfUri,
+            target: "https://example.invalid/".into(),
+            block: None,
+        },
+        AcceptedExternalRef {
+            kind: ExternalRefKind::PdfLaunch,
+            target: "calc.exe".into(),
+            block: None,
+        },
+    ];
+    let stats = store(DOC_A, "clairmap.pdf", pdf, actions).expect("PDF 有统计");
+    assert_eq!(
+        (
+            stats.pages,
+            stats.scanned_pages,
+            stats.ocr_lines,
+            stats.actions,
+            stats.attachments
+        ),
+        (Some(3), Some(1), Some(2), Some(2), Some(1))
+    );
+    assert_eq!(
+        (stats.paragraphs, stats.slides),
+        (None, None),
+        "只有 PDF 的项"
+    );
+
+    let docx = build(vec![
+        (
+            BlockKind::Heading { level: 1 },
+            "标题",
+            Locator::default(),
+            None,
+            native,
+        ),
+        (
+            BlockKind::Paragraph,
+            "正文一",
+            Locator::default(),
+            None,
+            native,
+        ),
+        (
+            BlockKind::ListItem { level: 0 },
+            "列表",
+            Locator::default(),
+            None,
+            native,
+        ),
+        (
+            BlockKind::Paragraph,
+            "隐藏的口令",
+            Locator::default(),
+            Some(HiddenReason::Text),
+            native,
+        ),
+        (
+            BlockKind::Table {
+                rows: 1,
+                columns: 1,
+            },
+            "",
+            Locator::default(),
+            None,
+            native,
+        ),
+        (
+            BlockKind::TableCell {
+                row: 0,
+                column: 0,
+                row_span: 1,
+                col_span: 1,
+            },
+            "格",
+            Locator::default(),
+            None,
+            native,
+        ),
+        (
+            BlockKind::Comment {
+                author: Some("审阅人".into()),
+            },
+            "批注",
+            Locator::default(),
+            None,
+            native,
+        ),
+        (
+            revision(RevisionChange::Inserted, None),
+            "插入",
+            Locator::default(),
+            None,
+            native,
+        ),
+        (
+            revision(RevisionChange::Inserted, Some("\"change\":\"deleted\"")),
+            "作者名里写着删除",
+            Locator::default(),
+            None,
+            native,
+        ),
+        (
+            revision(RevisionChange::Deleted, Some("甲")),
+            "删除",
+            Locator::default(),
+            Some(HiddenReason::Revision),
+            native,
+        ),
+    ]);
+    let stats = store(DOC_B, "clairmap.docx", docx, Vec::new()).expect("docx 有统计");
+    assert_eq!(
+        (
+            stats.paragraphs,
+            stats.tables,
+            stats.comments,
+            stats.revisions_inserted,
+            stats.revisions_deleted,
+            stats.hidden_text
+        ),
+        (Some(4), Some(1), Some(1), Some(2), Some(1), Some(1))
+    );
+    assert_eq!((stats.pages, stats.notes), (None, None), "只有文字处理的项");
+
+    let pptx = |with_count: bool| {
+        let mut specs = vec![
+            (
+                BlockKind::Heading { level: 1 },
+                "封面",
+                slide(1),
+                None,
+                native,
+            ),
+            (
+                BlockKind::Paragraph,
+                "隐藏页正文",
+                slide(2),
+                Some(HiddenReason::Slide),
+                native,
+            ),
+            (
+                BlockKind::Notes,
+                "隐藏页备注",
+                slide(2),
+                Some(HiddenReason::Slide),
+                native,
+            ),
+            (BlockKind::Notes, "第三页备注", slide(3), None, native),
+        ];
+        if with_count {
+            specs.insert(
+                0,
+                (
+                    metadata("slide_count"),
+                    "5",
+                    Locator::default(),
+                    None,
+                    native,
+                ),
+            );
+        }
+        build(specs)
+    };
+    let stats = store(DOC_C, "clairmap.pptx", pptx(true), Vec::new()).expect("pptx 有统计");
+    assert_eq!(
+        (stats.slides, stats.hidden_slides, stats.notes),
+        (Some(5), Some(1), Some(2)),
+        "幻灯片数取解析器的 slide_count（空幻灯片也算）"
+    );
+    let stats = store(DOC_D, "clairmap.ppt", pptx(false), Vec::new()).expect("ppt 有统计");
+    assert_eq!(stats.slides, Some(3), "没有 slide_count 时按带块的幻灯片数");
+
+    assert_eq!(
+        store(DOC_E, "clairmap.text", simple_blocks(2), Vec::new()),
+        None,
+        "别的解析器没有按格式的统计"
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // 代次与取代
 // ---------------------------------------------------------------------------------------------

@@ -350,6 +350,8 @@ pub(crate) fn parse<Sink: IrSink + PlanSink, Children: ChildSink>(
     if pages > 0 && failed_pages == pages {
         parsed.status = DoneStatus::Failed;
     }
+    // 扫描页数（`doc show` 用，ADR-0038 D89 第 1 点）：页面分类的结果，乱码页不算；放在逐页之后
+    out.metadata("scanned_page_count", scanned_pages.to_string())?;
     let all_scanned = pages > 0 && scanned_pages == pages;
     let image_only = lines_total == 0 && images_total > 0 && parsed.ocr_pages.is_empty();
     if all_scanned || image_only {

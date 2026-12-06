@@ -167,6 +167,13 @@ fn prs_003_pptx_slides_follow_sld_id_list_with_title_first() {
     );
     let run = run(data);
     assert!(run.outcome.quality.is_empty(), "不该有质量标记");
+    // 幻灯片数（doc show 用，ADR-0038 D89 第 1 点）
+    let count = run
+        .blocks
+        .iter()
+        .find(|block| matches!(&block.kind, BlockKind::Metadata { name } if name == "slide_count"))
+        .expect("幻灯片数");
+    assert_eq!(count.text, "3");
     let seen: Vec<(String, &str, Option<u32>, Option<&str>)> = content(&run.blocks)
         .into_iter()
         .map(|block| {

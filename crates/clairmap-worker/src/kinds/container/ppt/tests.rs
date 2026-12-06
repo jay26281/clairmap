@@ -298,6 +298,13 @@ fn prs_004_ppt_notes_and_hidden_slide() {
             (2, "paragraph", "隐藏页内容", true),
         ]
     );
+    // 幻灯片数（doc show 用，ADR-0038 D89 第 1 点）
+    let count = run
+        .blocks
+        .iter()
+        .find(|block| matches!(&block.kind, BlockKind::Metadata { name } if name == "slide_count"))
+        .expect("幻灯片数");
+    assert_eq!(count.text, "2");
 }
 
 #[test]

@@ -17,7 +17,8 @@ use std::collections::BTreeMap;
 use clairmap_contracts::ir::{BlockKind, HiddenReason, OcrState, TextOrigin};
 use clairmap_contracts::parse_cmd::codes;
 use clairmap_contracts::parse_cmd::{
-    ChainAttempt, ContentBlock, ContentPage, DocDetailChain, DocDetailParse, LocatorText,
+    ChainAttempt, ContentBlock, ContentPage, DocDetailChain, DocDetailParse, FormatStats,
+    LocatorText,
 };
 use clairmap_contracts::worker::{AttemptResult, WorkerKind};
 use clairmap_core::text::{safe_display, safe_display_content};
@@ -154,6 +155,10 @@ pub(crate) fn parse_summary(parse: &DocDetailParse) -> String {
                 members.listed, members.published
             ));
         }
+        // 按格式的统计（切片 7，ADR-0038 D89 第 1 点）。
+        if let Some(line) = parse.stats.as_ref().and_then(stats_line) {
+            out.push_str(&format!("  {line}\n"));
+        }
         if parse.extension_mismatch {
             out.push_str(&format!(
                 "  扩展名与识别结果不符（{}；识别为 {detected}）\n",
@@ -209,6 +214,37 @@ pub(crate) fn parse_summary(parse: &DocDetailParse) -> String {
         None => out.push_str(&format!("  {task}\n")),
     }
     out
+}
+
+/// 按格式的统计一行：只列出现的项；一项都没有时为 `None`。
+fn stats_line(stats: &FormatStats) -> Option<String> {
+    let mut facts = Vec::new();
+    if let Some(pages) = stats.pages {
+        facts.push(match stats.scanned_pages {
+            Some(scanned) => format!("页 {pages}（扫描页 {scanned}）"),
+            None => format!("页 {pages}"),
+        });
+    } else if let Some(scanned) = stats.scanned_pages {
+        facts.push(format!("扫描页 {scanned}"));
+    }
+    let mut push = |label: &str, value: Option<u64>| {
+        if let Some(value) = value {
+            facts.push(format!("{label} {value}"));
+        }
+    };
+    push("OCR 行", stats.ocr_lines);
+    push("动作", stats.actions);
+    push("附件", stats.attachments);
+    push("段落", stats.paragraphs);
+    push("表格", stats.tables);
+    push("批注", stats.comments);
+    push("修订插入", stats.revisions_inserted);
+    push("修订删除", stats.revisions_deleted);
+    push("隐藏文字", stats.hidden_text);
+    push("幻灯片", stats.slides);
+    push("隐藏幻灯片", stats.hidden_slides);
+    push("备注", stats.notes);
+    (!facts.is_empty()).then(|| format!("统计：{}", facts.join(" · ")))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1853,6 +1889,65 @@ mod tests {
         assert!(out.contains("已入队，尚无尝试记录"), "{out}");
     }
 
+    /// `doc show` 按格式的统计一行（ADR-0038 D89 第 1 点）：只列出现的项，PDF 的扫描页数跟在页数后面；没有统计时不出这一行。
+    #[test]
+    fn prs_003_doc_show_stats_line_lists_present_counts() {
+        let mut parse = DocDetailParse {
+            generation: 0,
+            state: codes::result::CURRENT.into(),
+            parser_id: Some("clairmap.pdf".into()),
+            parser_version: Some("1".into()),
+            detected: Some("pdf".into()),
+            encoding: None,
+            declared_extension: Some("pdf".into()),
+            extension_mismatch: false,
+            quality: Vec::new(),
+            blocks: 40,
+            omitted_blocks: 0,
+            omitted_bytes: 0,
+            members: None,
+            stats: Some(FormatStats {
+                pages: Some(3),
+                scanned_pages: Some(2),
+                ocr_lines: Some(31),
+                actions: Some(1),
+                attachments: Some(0),
+                ..FormatStats::default()
+            }),
+            task_id: None,
+            task_state: "done".into(),
+            failure_reason: None,
+        };
+        let out = parse_summary(&parse);
+        assert!(
+            out.contains("  统计：页 3（扫描页 2） · OCR 行 31 · 动作 1 · 附件 0\n"),
+            "{out}"
+        );
+        parse.stats = Some(FormatStats {
+            paragraphs: Some(12),
+            tables: Some(2),
+            comments: Some(1),
+            revisions_inserted: Some(3),
+            revisions_deleted: Some(1),
+            hidden_text: Some(1),
+            ..FormatStats::default()
+        });
+        assert!(parse_summary(&parse).contains(
+            "  统计：段落 12 · 表格 2 · 批注 1 · 修订插入 3 · 修订删除 1 · 隐藏文字 1\n"
+        ));
+        parse.stats = Some(FormatStats {
+            slides: Some(8),
+            hidden_slides: Some(1),
+            notes: Some(5),
+            ..FormatStats::default()
+        });
+        assert!(parse_summary(&parse).contains("  统计：幻灯片 8 · 隐藏幻灯片 1 · 备注 5\n"));
+        parse.stats = Some(FormatStats::default());
+        assert!(!parse_summary(&parse).contains("统计："));
+        parse.stats = None;
+        assert!(!parse_summary(&parse).contains("统计："));
+    }
+
     // REQ: LOG-005（解析摘要：状态、解析器与版本、格式与编码、扩展名不符、质量标记、块数；unsupported 的说法）
     #[test]
     fn log_005_parse_summary_and_unsupported_wording() {
@@ -1873,6 +1968,7 @@ mod tests {
             omitted_blocks: 3,
             omitted_bytes: 4096,
             members: None,
+            stats: None,
             task_id: Some("0190aaaa-0000-7000-8000-0000000000f3".into()),
             task_state: "done".into(),
             failure_reason: None,
@@ -1958,6 +2054,7 @@ mod tests {
             omitted_blocks: 0,
             omitted_bytes: 0,
             members: None,
+            stats: None,
             task_id: None,
             task_state: "done".into(),
             failure_reason: None,

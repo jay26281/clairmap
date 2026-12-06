@@ -421,6 +421,7 @@ fn prs_003_pdf_text_lines_join_cells_with_tabs_and_carry_pt_bbox() {
     assert_eq!(run.blocks[parent(all[0]) as usize].text, "");
     // 属性
     assert_eq!(metadata(&run, "page_count"), Some("2"));
+    assert_eq!(metadata(&run, "scanned_page_count"), Some("0"));
     assert_eq!(metadata(&run, "pdf.version"), Some("1.7"));
     assert_eq!(metadata(&run, "title"), Some("Quarterly"));
     assert_eq!(metadata(&run, "author"), Some("张三"));
@@ -1149,6 +1150,7 @@ fn prs_009_pdf_scanned_page_is_rendered_and_ocr_replaces_text_layer() {
         (14.4, 14.4, 115.2, 14.4),
     );
     assert_eq!(run.parsed.ocr_pages, [1]);
+    assert_eq!(metadata(&run, "scanned_page_count"), Some("1"));
     for flag in [QualityFlag::OcrApplied, QualityFlag::NoTextLayer] {
         assert!(run.parsed.quality.contains(&flag), "{flag:?}");
     }

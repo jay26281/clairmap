@@ -409,6 +409,14 @@ fn prs_003_pdf_text_layer_actions_and_attachments_with_a_real_worker() {
             blocks.iter().any(|block| block["kind"]["type"] == "member"),
             "附件有 member 块：{blocks:?}"
         );
+        // doc show 的按格式统计（D89 第 1 点）：一页、没有扫描页与 OCR 行、一个 URI 动作、一个附件
+        assert_eq!(
+            detail["parse"]["stats"],
+            serde_json::json!({
+                "pages": 1, "scanned_pages": 0, "ocr_lines": 0, "actions": 1, "attachments": 1
+            }),
+            "{detail}"
+        );
     }
     // `.pdf` 直接派给 pdf 种类，`.txt` 由 text 种类改派：两份都由 clairmap.pdf 解析
     seen.sort();
@@ -464,6 +472,17 @@ fn prs_009_scanned_pdf_from_the_corpus_is_recognized_and_cached() {
     assert_eq!(detail["parse"]["parser_id"], "clairmap.pdf", "{detail}");
     assert!(has_flag(&detail, "ocr_applied"), "{detail}");
     assert!(!has_flag(&detail, "partial_failure"), "{detail}");
+    // doc show 的按格式统计（D89 第 1 点）：三页里两页是扫描页
+    let stats = &detail["parse"]["stats"];
+    assert_eq!(
+        (&stats["pages"], &stats["scanned_pages"]),
+        (&serde_json::json!(3), &serde_json::json!(2)),
+        "{detail}"
+    );
+    assert!(
+        stats["ocr_lines"].as_u64().is_some_and(|lines| lines > 0),
+        "{detail}"
+    );
 
     let ocr_text = |blocks: &[Value]| -> String {
         blocks
@@ -512,6 +531,106 @@ fn prs_009_scanned_pdf_from_the_corpus_is_recognized_and_cached() {
         assert_eq!(after["kind"]["ocr_key"], before["kind"]["ocr_key"]);
     }
     assert_eq!(ocr_text(&second), text);
+}
+
+/// 文档里的截图（ADR-0038 D85 第 3 点，PRS-010）：语料里一份 docx 与一份 pptx 经真实的 `clairmap` 与 worker 解析。
+/// 核心把内嵌图片展开成子文件（`embedded_image`），`image` 种类识别它们；只画在截图里、正文里没有的埋入值（docx 的
+/// 认证账号与口令，pptx 拓扑图里的地址与设备名）能在子文件的 OCR 行里找到。`doc show` 带文字处理与演示文稿的统计。
+/// 需要 `CLAIRMAP_OCR_MODELS`（没设时跳过）。
+#[test]
+fn prs_010_screenshots_inside_office_documents_are_recognized() {
+    // REQ: PRS-009
+    let Some(worker) = prod_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("office-screenshots", &worker);
+    if !install_models(&sandbox) {
+        eprintln!("跳过：没有设置 CLAIRMAP_OCR_MODELS");
+        return;
+    }
+    sandbox.init();
+    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/corpus");
+    // （语料里的文件，写进沙盒用的名字，只在截图里的埋入值）
+    let cases: [(&str, &str, &[&str]); 2] = [
+        (
+            "education/网络中心/校园网认证系统交接说明（周博文→陈思远）.docx",
+            "认证系统交接说明.docx",
+            &["Lut@0007", "202631010007"],
+        ),
+        (
+            "finance-bank/办公室/2026年信息科技工作汇报.pptx",
+            "信息科技工作汇报.pptx",
+            &["10.12.0.1", "10.12.31.11", "LCB-FW-DMZ01", "10.12.64.0/24"],
+        ),
+    ];
+    for (source, name, _) in &cases {
+        let bytes = std::fs::read(corpus.join(source)).expect("语料里的文档");
+        write_file(&sandbox.src(), name, &bytes);
+    }
+    let imported = sandbox
+        .run_within(&["import", &path_arg(&sandbox.src()), "--json"], LIMIT)
+        .success()
+        .data();
+    let parse = &imported["parse"];
+    assert_eq!(count(parse, "failed"), 0, "{parse}");
+    assert_eq!(count(parse, "done"), count(parse, "taken"), "{parse}");
+
+    let listed = sandbox.json_data(&["doc", "list", "--limit", "1000"]);
+    let documents = listed["documents"].as_array().expect("documents");
+    for (_, name, planted) in &cases {
+        let parent = documents
+            .iter()
+            .find(|document| document["first_file_name"] == *name)
+            .and_then(|document| document["document_id"].as_str())
+            .unwrap_or_else(|| panic!("没有 {name}：{listed}"))
+            .to_string();
+        let detail = sandbox.json_data(&["doc", "show", &parent]);
+        let stats = &detail["parse"]["stats"];
+        if name.ends_with(".docx") {
+            assert_eq!(detail["parse"]["parser_id"], "clairmap.docx", "{detail}");
+            assert!(
+                stats["paragraphs"].as_u64().is_some_and(|n| n > 0),
+                "{detail}"
+            );
+        } else {
+            assert_eq!(detail["parse"]["parser_id"], "clairmap.pptx", "{detail}");
+            assert!(stats["slides"].as_u64().is_some_and(|n| n > 0), "{detail}");
+        }
+        // 父文档的正文里没有这些值（只在截图里）。
+        let native: String = content_blocks(&sandbox, &parent)
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<String>()
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        // 直接子文件里的图片：OCR 行连起来。
+        let children = sandbox.json_data(&["doc", "list", "--parent", &parent, "--limit", "1000"]);
+        let mut ocr = String::new();
+        let mut images = 0;
+        for child in children["documents"].as_array().expect("documents") {
+            let id = child["document_id"].as_str().expect("文档 ID");
+            let blocks = content_blocks(&sandbox, id);
+            if !blocks.iter().any(|block| block["kind"]["type"] == "image") {
+                continue;
+            }
+            images += 1;
+            for block in blocks.iter().filter(|block| block["origin"] == "ocr") {
+                ocr.extend(
+                    block["text"]
+                        .as_str()
+                        .expect("文本")
+                        .chars()
+                        .filter(|ch| !ch.is_whitespace()),
+                );
+            }
+        }
+        assert!(images > 0, "{name} 的内嵌图片展开成了子文件：{children}");
+        for value in *planted {
+            assert!(!native.contains(value), "{name}：埋入值只在截图里");
+            assert!(ocr.contains(value), "{name}：截图里的埋入值应在 OCR 行里");
+        }
+    }
 }
 
 /// 整体加密的 OOXML（ADR-0038 D87 第 4 点，PRS-006）：语料里那份用 Word 口令加密的演练报告，经真实的 `clairmap` 与
