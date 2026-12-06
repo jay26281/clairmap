@@ -313,8 +313,10 @@ mod windows {
 mod hostile {
     use std::collections::HashMap;
     use std::ffi::OsString;
-    use std::io::BufRead;
+    use std::io::{BufRead, Write};
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     use clairmap_platform::sandbox::hostile_probe as probe;
@@ -409,6 +411,137 @@ mod hostile {
     struct Case {
         mode: &'static str,
         stem: String,
+        /// 收集诊断（对照组用）：高频轮询 WerFault、WerSvc 的状态、外部读回、主循环的轮询间隔。只打印，不参与判定。
+        trace: bool,
+    }
+
+    /// 诊断输出：直接写标准错误，绕过测试框架的输出捕获（`print!` 与 `eprint!` 会被捕获，用例通过时看不到），
+    /// 通过与失败的运行才能对照。加前缀便于在 CI 日志里检索。
+    fn diag(line: impl std::fmt::Display) {
+        let mut err = std::io::stderr().lock();
+        let _ = writeln!(err, "[对照组诊断] {line}");
+    }
+
+    /// 运行一条系统命令（经进程创建锁），返回标准输出与退出码；失败返回说明。
+    fn system_command(program: &str, args: &[&str]) -> (Option<i32>, String) {
+        let _guard = sandbox::spawn_guard();
+        match std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+        {
+            Ok(output) => (
+                output.status.code(),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+            ),
+            Err(error) => (None, format!("起不来：{error}")),
+        }
+    }
+
+    /// WerSvc 的状态与进程号（`sc queryex`），一行。进程号变了说明服务在这期间被重新拉起。
+    fn wer_service_state() -> String {
+        let (_, text) = system_command("sc", &["queryex", "WerSvc"]);
+        let picked: Vec<String> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("STATE") || line.starts_with("PID"))
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        if picked.is_empty() {
+            format!("读不到（{}）", text.trim())
+        } else {
+            picked.join("；")
+        }
+    }
+
+    /// 一次 WerFault 的目击：父进程、相对轮询起点第一次与最后一次见到的时刻。
+    struct Sighting {
+        parent: u32,
+        first: Duration,
+        last: Duration,
+    }
+
+    /// 独立线程高频（约 1 毫秒一轮）轮询全部 WerFault，记下每个的父进程与存活区间。
+    /// 用来判断：对照组没“看到” WerFault，是根本没拉起，还是拉起了但活得太短、主循环的轮询漏掉了。
+    struct WerFaultPoller {
+        origin: Instant,
+        stop: Arc<AtomicBool>,
+        handle: std::thread::JoinHandle<(HashMap<u32, Sighting>, u64)>,
+    }
+
+    impl WerFaultPoller {
+        fn start() -> Self {
+            let origin = Instant::now();
+            let stop = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&stop);
+            let before: Vec<u32> = clairmap_platform::win::probe::wer_fault_processes()
+                .into_iter()
+                .map(|(pid, _)| pid)
+                .collect();
+            let handle = std::thread::spawn(move || {
+                let mut seen: HashMap<u32, Sighting> = HashMap::new();
+                let mut rounds = 0u64;
+                while !flag.load(Ordering::Relaxed) {
+                    let now = origin.elapsed();
+                    for (pid, parent) in clairmap_platform::win::probe::wer_fault_processes() {
+                        if before.contains(&pid) {
+                            continue;
+                        }
+                        seen.entry(pid)
+                            .and_modify(|sighting| sighting.last = now)
+                            .or_insert(Sighting {
+                                parent,
+                                first: now,
+                                last: now,
+                            });
+                    }
+                    rounds += 1;
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                (seen, rounds)
+            });
+            Self {
+                origin,
+                stop,
+                handle,
+            }
+        }
+
+        /// 停止轮询，把目击记录写成诊断行（时刻相对 `go` 发出的时刻）。
+        fn finish(self, go: Instant, worker_pid: u32) -> Vec<String> {
+            let span = self.origin.elapsed();
+            self.stop.store(true, Ordering::Relaxed);
+            let Ok((seen, rounds)) = self.handle.join() else {
+                return vec!["WerFault 轮询线程 panic".to_string()];
+            };
+            let offset = go.saturating_duration_since(self.origin);
+            let mut lines = vec![format!(
+                "WerFault 高频轮询：{rounds} 轮，平均每轮 {:.1} 毫秒，新出现 {} 个",
+                span.as_secs_f64() * 1000.0 / rounds.max(1) as f64,
+                seen.len()
+            )];
+            let mut sightings: Vec<_> = seen.into_iter().collect();
+            sightings.sort_by_key(|(_, sighting)| sighting.first);
+            for (pid, sighting) in sightings {
+                let relative = |at: Duration| {
+                    let millis = at.as_secs_f64() * 1000.0 - offset.as_secs_f64() * 1000.0;
+                    format!("{millis:+.0}")
+                };
+                lines.push(format!(
+                    "  WerFault {pid}：父进程 {}（{}），go 后 {} 到 {} 毫秒之间被看到",
+                    sighting.parent,
+                    if sighting.parent == worker_pid {
+                        "是探针"
+                    } else {
+                        "不是探针"
+                    },
+                    relative(sighting.first),
+                    relative(sighting.last),
+                ));
+            }
+            lines
+        }
     }
 
     /// 观察窗口里出现过的一个新条目：是不是目录、见过的最大字节数、第一次见到时的属主 SID。
@@ -485,6 +618,8 @@ mod hostile {
         /// 放过的空 GUID 文件：（路径，属主 SID，等待上限到时是否仍在）。
         empty_temp: Vec<(String, Option<String>, bool)>,
         other_new: Vec<String>,
+        /// 诊断行（[`Case::trace`] 为真时才有）。
+        trace: Vec<String>,
     }
 
     fn local_app_data() -> PathBuf {
@@ -527,7 +662,21 @@ mod hostile {
                 seen.max_len = seen.max_len.max(len);
             }
         };
+        let mut trace = Vec::new();
+        let worker_pid = child.worker.pid();
+        if case.trace {
+            trace.push(format!("探针进程号 {worker_pid}"));
+            trace.push(format!(
+                "探针的外部读回（令牌、作业、对象权限）：{:?}",
+                child.worker.readback().windows
+            ));
+            trace.push(format!("go 之前 WerSvc：{}", wer_service_state()));
+        }
+        let poller = case.trace.then(WerFaultPoller::start);
         let mut wer_fault_seen = false;
+        let mut wer_fault_first: Option<Duration> = None;
+        let mut last_check: Option<Instant> = None;
+        let mut max_check_gap = Duration::ZERO;
         let started = Instant::now();
         child.send_line("go");
         let mut exited_at: Option<Instant> = None;
@@ -542,8 +691,13 @@ mod hostile {
                 exited_at = Some(Instant::now());
                 exit = info.code;
             }
+            if let Some(previous) = last_check {
+                max_check_gap = max_check_gap.max(previous.elapsed());
+            }
+            last_check = Some(Instant::now());
             if sandbox::hung_wer_fault(&child.worker, Duration::ZERO) {
                 wer_fault_seen = true;
+                wer_fault_first.get_or_insert_with(|| started.elapsed());
             }
             observe(&mut new_entries);
             match exited_at {
@@ -557,6 +711,19 @@ mod hostile {
             }
         }
         let elapsed = exited_at.map_or(started.elapsed(), |done| done - started);
+        if let Some(poller) = poller {
+            trace.extend(poller.finish(started, worker_pid));
+            trace.push(format!(
+                "主循环：WerFault 检查之间最长隔 {:.0} 毫秒；按父进程匹配第一次看到 WerFault 于 go 后 {}；探针于 go 后 {:.0} 毫秒退出",
+                max_check_gap.as_secs_f64() * 1000.0,
+                wer_fault_first.map_or("（没看到）".to_string(), |at| format!(
+                    "{:.0} 毫秒",
+                    at.as_secs_f64() * 1000.0
+                )),
+                elapsed.as_secs_f64() * 1000.0,
+            ));
+            trace.push(format!("观察窗口结束时 WerSvc：{}", wer_service_state()));
+        }
         // 还挂着的 WerFault：由核心的函数结束，个数即“遗留”。
         let wer_fault_left = reap(&child.worker);
         let (lines, _, worker) = child.finish(Duration::from_secs(30));
@@ -630,6 +797,7 @@ mod hostile {
             leaks,
             empty_temp,
             other_new,
+            trace,
         }
     }
 
@@ -737,6 +905,7 @@ mod hostile {
             .map(|&mode| Case {
                 mode,
                 stem: format!("cm-hostile-{}-{tag}", mode.replace('_', "-")),
+                trace: false,
             })
             .collect();
         let names: Vec<String> = cases
@@ -1017,31 +1186,173 @@ mod hostile {
         let case = Case {
             mode: "fastfail",
             stem: format!("cm-control-{tag}"),
+            trace: true,
+        };
+        // 诊断用的第二次：紧接着用另一个程序名再跑一遍，只打印，不参与判定（看第一次失败时“热”的 WER 是否就能看到）。
+        let again = Case {
+            mode: "fastfail",
+            stem: format!("cm-control2-{tag}"),
+            trace: true,
         };
         let canary = std::env::temp_dir().join(format!("clairmap-control-canary-{tag}.txt"));
+        let started = Instant::now();
         let observed = run_case(&case, &canary, "CLAIRMAP-CONTROL", "ClairmapControlDumps");
+        let second = run_case(&again, &canary, "CLAIRMAP-CONTROL", "ClairmapControlDumps");
         println!("{observed:#?}");
+        let detected = |item: &Observed| {
+            item.wer_fault_seen || !item.named_entries.is_empty() || !item.dumps.is_empty()
+        };
+        control_diagnostics(&[&observed, &second], started.elapsed(), &detected);
         // 检测手段有效：没有排除登记时同一个探针留下了 WER 产物或拉起了 WerFault。
-        assert!(
-            observed.wer_fault_seen
-                || !observed.named_entries.is_empty()
-                || !observed.dumps.is_empty(),
-            "对照组没有观察到 WER 介入：检测手段可能失效"
-        );
+        let ok = detected(&observed);
         // 清掉对照组留下的报告。
         for dir in sbxwin::wer_dirs() {
             if let Ok(entries) = std::fs::read_dir(&dir) {
                 for entry in entries.flatten() {
-                    if entry
-                        .file_name()
-                        .to_string_lossy()
-                        .to_lowercase()
-                        .contains(&case.stem)
-                    {
+                    let name = entry.file_name().to_string_lossy().to_lowercase();
+                    if name.contains(&case.stem) || name.contains(&again.stem) {
                         let _ = std::fs::remove_dir_all(entry.path());
                         let _ = std::fs::remove_file(entry.path());
                     }
                 }
+            }
+        }
+        assert!(ok, "对照组没有观察到 WER 介入：检测手段可能失效");
+    }
+
+    /// 对照组的诊断（只打印，不参与判定）：两次运行的观察与轨迹、WerSvc 的配置与触发器、WER 的机器级、用户级与策略键、
+    /// 应用程序日志里 WER 相关的事件、系统 WER 三个目录的现状。直接写标准错误，用例通过时也看得到。
+    fn control_diagnostics(
+        runs: &[&Observed],
+        spent: Duration,
+        detected: &dyn Fn(&Observed) -> bool,
+    ) {
+        for (index, item) in runs.iter().enumerate() {
+            diag(format!(
+                "第 {} 次（{}）：{}；退出码 {:?}，WerFault {}，命名条目 {:?}，转储 {:?}，空 GUID {:?}，其他新条目 {:?}",
+                index + 1,
+                item.stem,
+                if detected(item) {
+                    "看到 WER 介入"
+                } else {
+                    "没看到 WER 介入"
+                },
+                item.exit.map(|code| format!("0x{:08X}", code as u32)),
+                if item.wer_fault_seen { "拉起" } else { "否" },
+                item.named_entries,
+                item.dumps,
+                item.empty_temp,
+                item.other_new,
+            ));
+            for line in &item.trace {
+                diag(format!("  {line}"));
+            }
+        }
+        for args in [&["qc", "WerSvc"][..], &["qtriggerinfo", "WerSvc"][..]] {
+            let (_, text) = system_command("sc", args);
+            diag(format!("sc {}：", args.join(" ")));
+            for line in text
+                .lines()
+                .map(str::trim_end)
+                .filter(|line| !line.trim().is_empty())
+            {
+                diag(format!("  {line}"));
+            }
+        }
+        let wer = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting";
+        let policy = r"SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting";
+        for (key, recursive) in [
+            (format!(r"HKLM\{wer}"), false),
+            (format!(r"HKLM\{wer}\LocalDumps"), true),
+            (format!(r"HKLM\{wer}\Consent"), true),
+            (format!(r"HKLM\{wer}\ExcludedApplications"), true),
+            (format!(r"HKCU\{wer}"), true),
+            (format!(r"HKLM\{policy}"), true),
+            (format!(r"HKCU\{policy}"), true),
+            (
+                r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug".to_string(),
+                false,
+            ),
+        ] {
+            let mut args = vec!["query", key.as_str()];
+            if recursive {
+                args.push("/s");
+            }
+            let (code, text) = system_command("reg", &args);
+            if code != Some(0) {
+                diag(format!("注册表 {key}：不存在或读不了（{code:?}）"));
+                continue;
+            }
+            diag(format!("注册表 {key}："));
+            for line in text
+                .lines()
+                .map(str::trim_end)
+                .filter(|line| !line.trim().is_empty())
+                .take(80)
+            {
+                diag(format!("  {line}"));
+            }
+        }
+        // 应用程序日志里 WER 与“应用程序错误”两个来源的事件（覆盖两次运行），每条至多 40 行，至多 30 条。
+        let query = format!(
+            "*[System[(Provider[@Name='Windows Error Reporting'] or Provider[@Name='Application Error']) and TimeCreated[timediff(@SystemTime) <= {}]]]",
+            spent.as_millis() + 60_000
+        );
+        let (code, text) = system_command(
+            "wevtutil",
+            &[
+                "qe",
+                "Application",
+                &format!("/q:{query}"),
+                "/f:text",
+                "/c:30",
+                "/rd:true",
+            ],
+        );
+        let events: Vec<&str> = text.split("Event[").skip(1).collect();
+        diag(format!(
+            "应用程序日志（WER 与 Application Error，近 {} 秒）：{} 条（wevtutil 退出码 {code:?}）",
+            (spent.as_millis() + 60_000) / 1000,
+            events.len()
+        ));
+        for event in events {
+            diag("  ----");
+            for line in event
+                .lines()
+                .map(str::trim_end)
+                .filter(|line| !line.trim().is_empty())
+                .take(40)
+            {
+                diag(format!("  {line}"));
+            }
+        }
+        // 系统 WER 三个目录的现状（不限新出现的、不限带探针名的），每个至多 40 项。
+        for dir in sbxwin::system_wer_dirs() {
+            let entries: Vec<String> = std::fs::read_dir(&dir)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|entry| {
+                            let path = entry.path();
+                            let meta = entry.metadata().ok();
+                            format!(
+                                "{}（{}，{} 字节，属主 {}）",
+                                entry.file_name().to_string_lossy(),
+                                if meta.as_ref().is_some_and(std::fs::Metadata::is_dir) {
+                                    "目录"
+                                } else {
+                                    "文件"
+                                },
+                                meta.as_ref().map_or(0, std::fs::Metadata::len),
+                                probe::file_owner_sid(&path).as_deref().unwrap_or("读不到"),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            diag(format!("{}：{} 项", dir.display(), entries.len()));
+            for entry in entries.iter().take(40) {
+                diag(format!("  {entry}"));
             }
         }
     }
