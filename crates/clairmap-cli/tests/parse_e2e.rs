@@ -423,3 +423,93 @@ fn prs_003_pdf_text_layer_actions_and_attachments_with_a_real_worker() {
         assert_eq!(tasks_in(&status, state), 0, "{state}：{status}");
     }
 }
+
+/// 扫描件 PDF（ADR-0038 D85、D86）：语料里那份两页扫描、一页电子版的困难认定汇总表，经真实的 `clairmap` 与 `pdf` 种类
+/// worker 解析。扫描页整页渲染后识别，只有扫描页上才有的两个埋入值（辅导员与复核人的签名栏）能在 OCR 行里找到；页面的
+/// `image` 块带缓存键，重新解析时取自本文档的 OCR 缓存（`ocr_cached`），识别出的文字不变。需要 `CLAIRMAP_OCR_MODELS`
+/// （没设时跳过）。
+#[test]
+fn prs_009_scanned_pdf_from_the_corpus_is_recognized_and_cached() {
+    // REQ: PRS-010
+    let Some(worker) = prod_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("pdf-ocr", &worker);
+    if !install_models(&sandbox) {
+        eprintln!("跳过：没有设置 CLAIRMAP_OCR_MODELS");
+        return;
+    }
+    sandbox.init();
+    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/corpus/education/学生工作处/资助中心")
+        .join("家庭经济困难学生认定申请汇总表（扫描件，计科2601班）.pdf");
+    let bytes = std::fs::read(&corpus).expect("语料里的扫描件");
+    let pdf = write_file(&sandbox.src(), "汇总表（扫描件）.pdf", &bytes);
+    let imported = sandbox
+        .run_within(&["import", &path_arg(&pdf), "--json"], LIMIT)
+        .success()
+        .data();
+    let parse = &imported["parse"];
+    assert_eq!(
+        (count(parse, "done"), count(parse, "failed")),
+        (1, 0),
+        "{parse}"
+    );
+    let listed = sandbox.json_data(&["doc", "list"]);
+    let document = listed["documents"][0]["document_id"]
+        .as_str()
+        .expect("文档 ID")
+        .to_string();
+    let detail = sandbox.json_data(&["doc", "show", &document]);
+    assert_eq!(detail["parse"]["parser_id"], "clairmap.pdf", "{detail}");
+    assert!(has_flag(&detail, "ocr_applied"), "{detail}");
+    assert!(!has_flag(&detail, "partial_failure"), "{detail}");
+
+    let ocr_text = |blocks: &[Value]| -> String {
+        blocks
+            .iter()
+            .filter(|block| block["origin"] == "ocr")
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let page_images = |blocks: &[Value]| -> Vec<Value> {
+        blocks
+            .iter()
+            .filter(|block| block["kind"]["type"] == "image")
+            .cloned()
+            .collect()
+    };
+    let first = content_blocks(&sandbox, &document);
+    let text = ocr_text(&first);
+    // 这两个名字只在扫描页的签名栏里（电子版那一页没有），只能靠 OCR 找到。
+    for planted in ["白若曦", "潘晓雯"] {
+        assert!(text.contains(planted), "OCR 行里应有埋入值");
+    }
+    let images = page_images(&first);
+    assert_eq!(images.len(), 2, "两页扫描页各一个 image 块：{images:?}");
+    // 整页渲染的 image 块框住整页（A4，pt），页码是两页扫描页。
+    for (image, page) in images.iter().zip([1, 2]) {
+        assert_eq!(image["kind"]["ocr"], "done", "{image}");
+        assert!(image["kind"]["ocr_key"].is_string(), "{image}");
+        assert_eq!(image["locator"]["page"], page, "{image}");
+        assert_eq!(
+            image["locator"]["bbox"],
+            serde_json::json!([0, 0, 595, 842])
+        );
+    }
+
+    let run = sandbox
+        .run_within(&["doc", "reparse", &document, "--json"], LIMIT)
+        .success()
+        .data();
+    assert_eq!(count(&run, "done"), 1, "{run}");
+    let second = content_blocks(&sandbox, &document);
+    let cached = page_images(&second);
+    assert_eq!(cached.len(), 2);
+    for (before, after) in images.iter().zip(&cached) {
+        assert_eq!(after["kind"]["ocr_cached"], true, "{after}");
+        assert_eq!(after["kind"]["ocr_key"], before["kind"]["ocr_key"]);
+    }
+    assert_eq!(ocr_text(&second), text);
+}

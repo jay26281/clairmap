@@ -6,7 +6,8 @@
 //! 3. 正式处理时，命中的图不再识别：缓存行换成识别结果（[`cached_lines`]），`image` 块带 `ocr_cached = true`；
 //!    未命中、完整识别完的图在 `image` 块上带 `ocr_key`，核心收到就写进缓存（不等任务结束）。
 //!
-//! 缓存行的坐标是 `image` 块的像素尺寸（`width`、`height`）上的像素坐标：独立图片是原图，PDF 是渲染出的页面图。
+//! 缓存行的坐标是 `image` 块的像素尺寸（`width`、`height`）上的像素坐标：独立图片与 PDF 页面上的图片是解码出的原图，
+//! PDF 的扫描页是渲染出的页面图（它的图片键另计入渲染器标识，[`key_with_prefix`]）。
 
 use std::collections::HashMap;
 
@@ -16,13 +17,34 @@ use clairmap_contracts::worker::{
 use image::RgbImage;
 use sha2::{Digest, Sha256};
 
+use crate::frame::ConnError;
+
 use super::ocr::Line;
 use super::ocr::geom::{Point, Quad};
 
+/// 能发 `ocr-plan`、收 `ocr-cache` 的一端（每个任务至多一次）。
+pub(crate) trait PlanSink {
+    fn ocr_plan(&mut self, plan: &OcrPlan) -> Result<OcrCacheReply, ConnError>;
+}
+
 /// 图片键：`SHA-256(宽 u32 LE ‖ 高 u32 LE ‖ RGB 字节)`。取解码后、缩小之前的像素（缩小是确定的，由它决定）。
 pub(crate) fn key(pixels: &RgbImage) -> [u8; 32] {
+    key_with_prefix(&[], pixels)
+}
+
+/// 渲染出的图的图片键（D86 第 3 点）：`SHA-256(标识长度 u32 LE ‖ 标识 ‖ 宽 ‖ 高 ‖ RGB 字节)`，标识是渲染器名称、
+/// 版本与渲染分辨率。标识为空时与 [`key`] 相同。
+pub(crate) fn key_with_prefix(prefix: &[u8], pixels: &RgbImage) -> [u8; 32] {
     let (width, height) = pixels.dimensions();
     let mut hasher = Sha256::new();
+    if !prefix.is_empty() {
+        hasher.update(
+            u32::try_from(prefix.len())
+                .unwrap_or(u32::MAX)
+                .to_le_bytes(),
+        );
+        hasher.update(prefix);
+    }
     hasher.update(width.to_le_bytes());
     hasher.update(height.to_le_bytes());
     hasher.update(pixels.as_raw());

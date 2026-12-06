@@ -59,8 +59,10 @@ const MAX_FORM_WALK: usize = 100_000;
 /// 字形空间的单位：hayro 把字形变换缩到每 em 1000 单位（`hayro_font::UNITS_PER_EM`，不公开）。
 const UNITS_PER_EM: f64 = 1000.0;
 /// 渲染的像素上限（D85 第 1、5 点）。
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const MAX_RENDER_PIXELS: u64 = 50_000_000;
+/// 渲染器的名称与版本（与工作区 `Cargo.toml` 锁定的 hayro 版本一致，测试核对 `Cargo.lock`）：扫描页的 OCR 缓存键计入它
+/// 与渲染分辨率（ADR-0038 D86 第 3 点），换渲染器就自然不命中。
+pub(crate) const RENDERER: &str = "hayro-0.9.0";
 
 // ---------------------------------------------------------------------------
 // 打开与加密
@@ -476,24 +478,22 @@ impl Document {
         scan
     }
 
+    /// 第 `index` 页按 `scale`（像素 / pt）渲染时的像素尺寸与实际用的比例（见 [`Document::render_page`]）。页面不存在或
+    /// 尺寸为零时为 `None`。不渲染，给“没识别”的 `image` 块报尺寸用。
+    pub(crate) fn render_size(&self, index: usize, scale: f32) -> Option<(u32, u32, f32)> {
+        let (width, height) = self.page_size(index)?;
+        let scale = render_scale(width, height, scale)?;
+        // 与 hayro 一致：像素尺寸是页面尺寸乘比例后截断。
+        let (w, h) = ((width * scale) as u32, (height * scale) as u32);
+        (w > 0 && h > 0).then_some((w, h, scale))
+    }
+
     /// 把第 `index` 页按 `scale`（像素 / pt）渲染成 RGB（白底）。超过 [`MAX_RENDER_PIXELS`] 或 65,535 像素边长时按比例缩小；
-    /// 页面不存在或尺寸为零时为 `None`。返回实际用的比例（像素 / pt），给坐标换算用。
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// 页面不存在或尺寸为零时为 `None`。返回实际用的比例（像素 / pt），给坐标换算用。渲染在本线程里做（D88 第 1 点）。
     pub(crate) fn render_page(&self, index: usize, scale: f32) -> Option<(RgbImage, f32)> {
         let page = self.pdf.pages().get(index)?;
         let (width, height) = page.render_dimensions();
-        if !(width > 0.0 && height > 0.0 && scale > 0.0) {
-            return None;
-        }
-        let mut scale = scale;
-        let pixels = f64::from(width * scale) * f64::from(height * scale);
-        if pixels > MAX_RENDER_PIXELS as f64 {
-            scale *= (MAX_RENDER_PIXELS as f64 / pixels).sqrt() as f32;
-        }
-        let longest = width.max(height) * scale;
-        if longest > f32::from(u16::MAX) {
-            scale *= f32::from(u16::MAX) / longest;
-        }
+        let scale = render_scale(width, height, scale)?;
         let settings = hayro::PixmapSettings {
             x_scale: scale,
             y_scale: scale,
@@ -543,6 +543,23 @@ impl Document {
         let mut stack = HashSet::new();
         walk.depth_of_resources(&resources, &mut stack) > MAX_FORM_DEPTH
     }
+}
+
+/// 渲染比例：超过 [`MAX_RENDER_PIXELS`] 或 65,535 像素边长时按比例缩小。尺寸或比例不是正数时为 `None`。
+fn render_scale(width: f32, height: f32, scale: f32) -> Option<f32> {
+    if !(width > 0.0 && height > 0.0 && scale > 0.0 && scale.is_finite()) {
+        return None;
+    }
+    let mut scale = scale;
+    let pixels = f64::from(width * scale) * f64::from(height * scale);
+    if pixels > MAX_RENDER_PIXELS as f64 {
+        scale *= (MAX_RENDER_PIXELS as f64 / pixels).sqrt() as f32;
+    }
+    let longest = width.max(height) * scale;
+    if longest > f32::from(u16::MAX) {
+        scale *= f32::from(u16::MAX) / longest;
+    }
+    Some(scale)
 }
 
 /// Info 字典的一个值。
@@ -678,8 +695,6 @@ pub(crate) struct PageGlyph {
 }
 
 /// 一个图片摆放（D85 第 2 点的输入）。坐标是页面坐标（pt，左上角原点）的外接矩形。
-/// 第二部分（页内图片 OCR）才读这些字段；第一部分只数图片（判 `no_text_layer`）。
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct ImagePlacement {
     /// 图片流的对象号（内联图片为 `None`）：同一个图片多页重复出现时据此只识别一次。
     pub(crate) object: Option<(u32, i32)>,
@@ -690,7 +705,8 @@ pub(crate) struct ImagePlacement {
     /// 图片自身的像素尺寸（声明值）。
     pub(crate) pixel_width: u32,
     pub(crate) pixel_height: u32,
-    /// 模板（遮罩）图片：只有形状，没有颜色。
+    /// 模板（遮罩）图片：只有形状，没有颜色（扫描件常用 JBIG2 / CCITT 的模板图片；像素按“有墨为黑”解出）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) stencil: bool,
     /// 按 `want_pixels` 的要求解出的像素（灰度图转成 RGB）。
     pub(crate) pixels: Option<RgbImage>,

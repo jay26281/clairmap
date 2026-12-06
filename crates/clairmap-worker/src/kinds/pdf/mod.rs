@@ -10,38 +10,49 @@
 //!    可用就在 `done.password_index` 报下标；都不对：`password_required`（只有 `ir-head`）；加密方式引擎不支持：只记
 //!    属性、标 `encrypted`、照常 `ok`；不是能读的 PDF：`failed`；
 //! 4. 属性（[`meta`]，D84 第 3 点）：页数、版本、是否加密与算法、Info 与 XMP 的同类字段，各一个 `metadata`；
-//! 5. 逐页（至多 [`MAX_PAGES`] 页，其余记 `truncated`）解释内容流（[`engine::Document::scan_page`]），排成段落与行
-//!    （[`layout`]，D84 第 1、2 点）：每段一个 `paragraph`（`locator.page`、`locator.bbox`，`unit = pt`、左上角原点，
-//!    文本为空），其下每行一个 `text_line`（文字与整行的 `bbox`）；同一基线上相隔较远的几段用制表符连成一行。
-//!    一页解释失败记 `partial_failure`、接着解析下一页；
-//! 6. 乱码页（D84 第 1 点）：映射不出的字符比例高的页不出文本层的行，文档带 `garbled_text_layer`，这一页记进待 OCR 的
-//!    页（[`PageOcr`]，切片 7 第二部分在这里接上整页 OCR）；在接上之前这一页的文字缺失，另记 `partial_failure`；
+//! 5. 开了 OCR 且模型可用时预扫全部页、发 `ocr-plan`（[`ocr::plan_document`]，D86；在首个 `ir-refs` 之前）；
+//! 6. 逐页（至多 [`MAX_PAGES`] 页，其余记 `truncated`）解释内容流（[`engine::Document::scan_page`]），按 D85 第 1 点分类
+//!    （[`ocr`]）：
+//!    - 文本页：排成段落与行（[`layout`]，D84 第 1、2 点）：每段一个 `paragraph`（`locator.page`、`locator.bbox`，
+//!      `unit = pt`、左上角原点，文本为空），其下每行一个 `text_line`（文字与整行的 `bbox`）；同一基线上相隔较远的几段用
+//!      制表符连成一行。之后是页面上够大的图片（D85 第 2 点）：每张一个 `image` 块（`locator.bbox` 是它在页面上的位置，
+//!      `width`、`height` 是像素），其下是 OCR 的 `text_line`（`origin = ocr`，坐标换算到页面 `pt`）；
+//!    - 扫描页与乱码页（D85 第 1 点、D84 第 1 点）：整页渲染后识别，一个 `image` 块（`locator.bbox` 是整页，`width`、
+//!      `height` 是渲染尺寸）下挂 OCR 的 `text_line`（页面 `pt`），替换文本层；没识别（关掉、不可用、到了预算、渲染失败）
+//!      时照常出文本层（乱码页除外），`image` 块记下没识别的原因。乱码页让文档带 `garbled_text_layer`。
+//!
+//!    一页解释失败记 `partial_failure`、接着解析下一页；完整识别（不是取自缓存）的图发完马上冲刷，核心据此续期、写缓存；
 //! 7. 表单域（D84 第 7 点）为 `key_value`（完全限定名；隐藏的带 `hidden = other`）；JavaScript 的前 4 KiB 为 `code`
 //!    （`language = javascript`，不执行）；附件（D84 第 5 点）每个一个 `member` 块并回传为 `attachment` 子文件；
 //! 8. 发 `ir-refs`（子文件与外部引用：`pdf_uri`、`pdf_launch`、`unc_path`、`other`，D84 第 4 点）与 `done`。
 //!
-//! 文档的质量标记：行序明显回跳时 `possibly_out_of_order`；一页文字都没有、但有图片时 `no_text_layer`（整页 OCR 随第二部分）。
+//! 文档的质量标记：行序明显回跳时 `possibly_out_of_order`；全部页都是扫描页（或文档没有文本层的行、只有图片）时
+//! `no_text_layer`；有 OCR 行时 `ocr_applied`；有图片因 OCR 关掉或不可用而没识别时 `ocr_skipped`；识别不完整（到时、出错、
+//! 到了预算没识别、渲染或解码失败）时 `partial_failure`；每页的图片数、行数到了上限时 `truncated`。
 //!
 //! # 上限
 //!
-//! 页数 [`MAX_PAGES`]；每页操作数、Form XObject 嵌套层数、单个流解压后的大小见 [`engine`] 的模块文档（哪些能在引擎外
+//! 页数 [`MAX_PAGES`]；每页识别的图片 [`ocr::MAX_PAGE_IMAGES`] 张、OCR 行 [`ocr::MAX_PAGE_LINES`] 行；每页操作数、Form XObject 嵌套层数、单个流解压后的大小见 [`engine`] 的模块文档（哪些能在引擎外
 //! 执行、哪些只能靠 2 GiB 内存上限兜底，那里写明）。
 
 pub(crate) mod engine;
 pub(crate) mod layout;
 pub(crate) mod meta;
 pub(crate) mod objects;
+pub(crate) mod ocr;
 pub(crate) mod strings;
 
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
+use std::time::Instant;
 
 use clairmap_contracts::ir::{
-    BBox, BBoxUnit, BlockKind, ChildRelation, HiddenReason, Locator, MemberEntry, ParserInfo,
-    QualityFlag,
+    BBox, BBoxUnit, BlockKind, ChildRelation, HiddenReason, Locator, MemberEntry, OcrState,
+    ParserInfo, QualityFlag,
 };
 use clairmap_contracts::worker::{
     Done, DoneStats, DoneStatus, DoneWarnings, Hello, MagicFamily, Task, WireExternalRef,
@@ -53,10 +64,14 @@ use crate::kinds::container::emit::{ChildOutcome, ChildSink, ChildSpec};
 use crate::kinds::container::input::{BlockSource, SeekableInput};
 use crate::kinds::container::passwords::Candidates;
 use crate::kinds::container::split_conn;
+use crate::kinds::image::ocr_task::{self, OcrTask, Recognize, emit_lines, image_kind};
+use crate::kinds::image::plan::{self, PlanSink};
+use crate::kinds::image::wants_ocr;
 use crate::kinds::text::blocks::{BlockEmitter, BlockSpec};
 use crate::kinds::text::{head_of, magic};
 
-use self::engine::{Document, ImagePlacement, OpenError, StreamError};
+use self::engine::{Document, OpenError, PageScan, StreamError};
+use self::ocr::Recognition;
 
 /// `clairmap.pdf`（与核心的 `clairmap-core/src/infra/sandbox/parsers.rs` 是同一张表；版本只在输出会变时加一）。
 pub(crate) const PDF_ID: &str = "clairmap.pdf";
@@ -89,6 +104,7 @@ pub(crate) fn run_pdf<R: Read, W: Write>(
     conn: &mut Conn<R, W>,
     task: &Task,
 ) -> Result<Done, ConnError> {
+    let started = Instant::now();
     let (mut source, mut children, mut sink) = split_conn(conn, task);
     let detected = sniff(&mut source)?;
     if detected != Some(MagicFamily::Pdf) {
@@ -111,7 +127,15 @@ pub(crate) fn run_pdf<R: Read, W: Write>(
     let mut emitter = IrEmitter::new(&task.limits);
     let (parsed, block_quality, block_truncated, block_omitted) = {
         let mut blocks = BlockEmitter::new(&mut emitter);
-        let parsed = parse(Arc::new(data), task, &mut blocks, &mut sink, &mut children)?;
+        let parsed = parse(
+            Arc::new(data),
+            task,
+            &mut blocks,
+            &mut sink,
+            &mut children,
+            ocr_task::engine(),
+            started,
+        )?;
         (
             parsed,
             blocks.quality(),
@@ -202,7 +226,7 @@ pub(crate) struct Parsed {
     pub(crate) quality: Vec<QualityFlag>,
     pub(crate) password_index: Option<u32>,
     pub(crate) external: Vec<WireExternalRef>,
-    /// 乱码页（按扫描页处理、等整页 OCR 的页码，从 1 起）。
+    /// 整页识别的页（扫描页与乱码页）的页码，从 1 起。
     pub(crate) ocr_pages: Vec<u32>,
 }
 
@@ -214,39 +238,16 @@ impl Parsed {
     }
 }
 
-/// 切片 7 第二部分（扫描页与页面图片的 OCR，D85）的接入点。本部分只记下要整页 OCR 的页（乱码页），不解图片像素。
-///
-/// 第二部分要做的：在 [`PageOcr::wants_pixels`] 里按 D85 第 2 点（显示面积、像素阈值、按对象号去重）决定要不要解出
-/// 页面图片的像素；在 [`PageOcr::page`] 里按 D85 第 1 点判定扫描页（字少且图片覆盖过半），对扫描页与乱码页用
-/// [`engine::Document::render_page`] 渲染整页识别，对要识别的图片用 [`engine::ImagePlacement::pixels`] 识别，
-/// 把 `image` 块与 `text_line` 子块发在这一页的文字之后。
-#[derive(Default)]
-pub(crate) struct PageOcr {
-    /// 要整页 OCR 的页（从 1 起）。
-    pending: Vec<u32>,
-}
-
-impl PageOcr {
-    /// 要不要解出这个图片摆放的像素。本部分不识别页面图片。
-    fn wants_pixels(&mut self, _placement: &ImagePlacement) -> bool {
-        false
-    }
-
-    /// 一页解释完：`garbled` 表示文本层不可信（已经不出文字）。本部分只记下这一页。
-    fn page(&mut self, page: u32, _scan: &engine::PageScan, garbled: bool) {
-        if garbled {
-            self.pending.push(page);
-        }
-    }
-}
-
-/// 打开、出属性、逐页出文字、走查对象。`blocks` 已经接在发过 `ir-head` 的 IR 流上。
-pub(crate) fn parse<Sink: IrSink, Children: ChildSink>(
+/// 打开、出属性、逐页出文字与 OCR、走查对象。`blocks` 已经接在发过 `ir-head` 的 IR 流上。`recognizer` 是 OCR 模型
+/// （不可用时为 `None`），`started` 是收到任务的时刻（OCR 预算从它起算）。
+pub(crate) fn parse<Sink: IrSink + PlanSink, Children: ChildSink>(
     data: Arc<Vec<u8>>,
     task: &Task,
     blocks: &mut BlockEmitter<'_, Sink>,
     sink: &mut Sink,
     children: &mut Children,
+    recognizer: Option<&dyn Recognize>,
+    started: Instant,
 ) -> Result<Parsed, ConnError> {
     let mut parsed = Parsed {
         status: DoneStatus::Ok,
@@ -293,14 +294,23 @@ pub(crate) fn parse<Sink: IrSink, Children: ChildSink>(
     if page_count > MAX_PAGES {
         parsed.flag(QualityFlag::Truncated);
     }
-    let mut ocr = PageOcr::default();
-    let (mut lines_total, mut images_total, mut failed_pages) = (0_usize, 0_usize, 0_usize);
+    let mut ocr = OcrTask::new(task, started, recognizer);
+    if ocr.active() {
+        let base_ms = task.ocr.map_or(0, |settings| settings.budget_ms);
+        ocr::plan_document(&doc, pages, &mut ocr, started, base_ms, out.sink)?;
+    }
+    let mut pages_ocr = PagesOcr {
+        ocr,
+        seen: HashSet::new(),
+    };
+    let (mut lines_total, mut images_total, mut failed_pages, mut scanned_pages) =
+        (0_usize, 0_usize, 0_usize, 0_usize);
     for index in 0..pages {
         if out.blocks.stopped() {
             break;
         }
         let number = u32::try_from(index + 1).unwrap_or(u32::MAX);
-        let scan = doc.scan_page(index, &mut |placement| ocr.wants_pixels(placement));
+        let scan = doc.scan_page(index, &mut |_| false);
         if scan.failed {
             failed_pages += 1;
             parsed.flag(QualityFlag::PartialFailure);
@@ -309,26 +319,40 @@ pub(crate) fn parse<Sink: IrSink, Children: ChildSink>(
             parsed.flag(QualityFlag::Truncated);
         }
         images_total += scan.images.len();
+        let (width, height) = doc.page_size(index).unwrap_or((612.0, 842.0));
         let garbled = layout::garbled(&scan.glyphs);
         if garbled {
             parsed.flag(QualityFlag::GarbledTextLayer);
-            // 第二部分接上整页 OCR 之前，这一页的文字缺失。
-            parsed.flag(QualityFlag::PartialFailure);
+        }
+        let scanned = ocr::is_scanned(&scan, width, height);
+        if scanned {
+            scanned_pages += 1;
+        }
+        if garbled || scanned {
+            parsed.ocr_pages.push(number);
+            let page = Page {
+                index,
+                number,
+                width,
+                height,
+            };
+            lines_total +=
+                pages_ocr.whole_page(&doc, &page, &scan, garbled, &mut out, &mut parsed)?;
         } else {
-            let height = doc.page_size(index).map_or(842.0, |(_, h)| h);
             let text = layout::layout(&scan.glyphs, height);
             if text.out_of_order {
                 parsed.flag(QualityFlag::PossiblyOutOfOrder);
             }
             lines_total += emit_page_text(&mut out, number, text)?;
+            pages_ocr.page_images(&doc, index, number, &scan, &mut out, &mut parsed)?;
         }
-        ocr.page(number, &scan, garbled);
     }
-    parsed.ocr_pages = std::mem::take(&mut ocr.pending);
     if pages > 0 && failed_pages == pages {
         parsed.status = DoneStatus::Failed;
     }
-    if pages > 0 && lines_total == 0 && images_total > 0 && parsed.ocr_pages.is_empty() {
+    let all_scanned = pages > 0 && scanned_pages == pages;
+    let image_only = lines_total == 0 && images_total > 0 && parsed.ocr_pages.is_empty();
+    if all_scanned || image_only {
         parsed.flag(QualityFlag::NoTextLayer);
     }
 
@@ -430,6 +454,162 @@ pub(crate) fn parse<Sink: IrSink, Children: ChildSink>(
         }
     }
     Ok(parsed)
+}
+
+/// 一页的位置与尺寸（pt）。
+struct Page {
+    index: usize,
+    number: u32,
+    width: f32,
+    height: f32,
+}
+
+/// 逐页 OCR 的状态：任务的 OCR（预算、缓存）与全文档已选过的图片对象号（D85 第 2 点）。
+struct PagesOcr<'e> {
+    ocr: OcrTask<'e>,
+    seen: HashSet<(u32, i32)>,
+}
+
+impl PagesOcr<'_> {
+    /// 扫描页或乱码页：整页渲染、识别，识别出文字时替换文本层（D85 第 1 点、D84 第 1 点）。返回发出的文本层行数。
+    fn whole_page<Sink: IrSink>(
+        &mut self,
+        doc: &Document,
+        page: &Page,
+        scan: &PageScan,
+        garbled: bool,
+        out: &mut Out<'_, '_, '_, Sink>,
+        parsed: &mut Parsed,
+    ) -> Result<usize, ConnError> {
+        let dpi = ocr::render_dpi(&scan.images);
+        let scale = dpi as f32 / 72.0;
+        let planned_size = || doc.render_size(page.index, scale).map(|(w, h, _)| (w, h));
+        let (recognition, size) = if let Some(skipped) = self.ocr.skipped() {
+            (Recognition::skipped(skipped), planned_size())
+        } else {
+            match doc.render_page(page.index, scale) {
+                Some((pixels, _)) => {
+                    let key = ocr::page_key(dpi, &pixels);
+                    let recognition =
+                        ocr::recognize(&mut self.ocr, &pixels, key, ocr::MAX_PAGE_LINES);
+                    (recognition, Some(pixels.dimensions()))
+                }
+                None => (Recognition::failed(), planned_size()),
+            }
+        };
+        let mut lines = 0;
+        if !recognition.done() && !garbled {
+            let text = layout::layout(&scan.glyphs, page.height);
+            if text.out_of_order {
+                parsed.flag(QualityFlag::PossiblyOutOfOrder);
+            }
+            lines = emit_page_text(out, page.number, text)?;
+        }
+        if let Some(size) = size {
+            let bbox = (0.0, 0.0, page.width, page.height);
+            emit_ocr_image(out, page.number, bbox, size, recognition, parsed)?;
+        } else {
+            parsed.flag(QualityFlag::PartialFailure);
+        }
+        Ok(lines)
+    }
+
+    /// 文本页上够大的图片（D85 第 2 点）：选出来、解出像素、识别，每张一个 `image` 块。
+    fn page_images<Sink: IrSink>(
+        &mut self,
+        doc: &Document,
+        index: usize,
+        number: u32,
+        scan: &PageScan,
+        out: &mut Out<'_, '_, '_, Sink>,
+        parsed: &mut Parsed,
+    ) -> Result<(), ConnError> {
+        let selection = ocr::select(&scan.images, &mut self.seen);
+        if selection.truncated {
+            parsed.flag(QualityFlag::Truncated);
+        }
+        if selection.picks.is_empty() {
+            return Ok(());
+        }
+        let skipped = self.ocr.skipped();
+        // 关掉或不可用时不解像素。
+        let second = if skipped.is_none() {
+            ocr::scan_with_pixels(doc, index, &selection.picks)
+        } else {
+            PageScan::default()
+        };
+        let mut remaining = ocr::MAX_PAGE_LINES;
+        for &pick in &selection.picks {
+            let first = &scan.images[pick];
+            let bbox = (first.x, first.y, first.width, first.height);
+            let mut size = (first.pixel_width, first.pixel_height);
+            let recognition = match skipped {
+                Some(state) => Recognition::skipped(state),
+                None => match ocr::picked(first, &second, pick).and_then(|i| i.pixels.as_ref()) {
+                    Some(pixels) if wants_ocr(pixels) => {
+                        size = pixels.dimensions();
+                        ocr::recognize(&mut self.ocr, pixels, plan::key(pixels), remaining)
+                    }
+                    Some(pixels) => {
+                        size = pixels.dimensions();
+                        Recognition::skipped(OcrState::SkippedSmall)
+                    }
+                    None => Recognition::failed(),
+                },
+            };
+            remaining = remaining.saturating_sub(recognition.lines.len());
+            if !emit_ocr_image(out, number, bbox, size, recognition, parsed)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 一张识别过（或没识别）的图：`image` 块（`locator.bbox` 是它在页面上的位置 `bbox`：x、y、宽、高，pt）与 OCR 行
+/// （像素坐标按 `bbox` 与像素尺寸 `size` 换算到页面 pt），并记质量标记。完整识别（不是取自缓存）的图发完马上冲刷。
+/// 发射器停止时返回 `false`。
+fn emit_ocr_image<Sink: IrSink>(
+    out: &mut Out<'_, '_, '_, Sink>,
+    page: u32,
+    bbox: (f32, f32, f32, f32),
+    size: (u32, u32),
+    recognition: Recognition,
+    parsed: &mut Parsed,
+) -> Result<bool, ConnError> {
+    if matches!(
+        recognition.state,
+        Some(OcrState::SkippedDisabled | OcrState::SkippedUnavailable)
+    ) {
+        parsed.flag(QualityFlag::OcrSkipped);
+    }
+    if recognition.incomplete {
+        parsed.flag(QualityFlag::PartialFailure);
+    }
+    if recognition.truncated {
+        parsed.flag(QualityFlag::Truncated);
+    }
+    let (x, y, width, height) = bbox;
+    let kind = image_kind(size.0, size.1, recognition.state, recognition.cache);
+    let spec = BlockSpec::new(kind, "", pt_locator(page, x, y, x + width, y + height));
+    let Some(parent) = out.blocks.emit(out.sink, spec)? else {
+        return Ok(false);
+    };
+    let sx = width / size.0.max(1) as f32;
+    let sy = height / size.1.max(1) as f32;
+    let locator = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        pt_locator(page, x + x0 * sx, y + y0 * sy, x + x1 * sx, y + y1 * sy)
+    };
+    match emit_lines(out.blocks, out.sink, parent, recognition.lines, &locator)? {
+        None => return Ok(false),
+        Some(0) => {}
+        Some(_) => parsed.flag(QualityFlag::OcrApplied),
+    }
+    // 完整识别的图马上发出：核心收到才续期并写缓存（D86 第 2、4 点）。
+    if recognition.cache.is_some_and(|cache| !cache.cached) {
+        out.blocks.flush(out.sink)?;
+    }
+    Ok(true)
 }
 
 /// 发块的两端与非正文字符串的上限。

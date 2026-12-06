@@ -90,8 +90,8 @@ use clairmap_contracts::ir::{BlockKind, TextOrigin};
 use clairmap_contracts::ir::{NameEncoding, QualityFlag, TextEncoding};
 use clairmap_contracts::worker::{
     ChildHeader, Done, DoneStatus, FrameHeader, FrameKind, Hello, IrBlocks, IrHead, IrRefs,
-    MAX_FRAME_BYTES, MAX_READ_BYTES, MagicFamily, OcrSettings, ReadRequest, Task, TaskKind,
-    TaskLimits, WORKER_PROTOCOL_VERSION, WorkerKind,
+    MAX_FRAME_BYTES, MAX_READ_BYTES, MagicFamily, OcrCacheReply, OcrPlan, OcrSettings, ReadRequest,
+    Task, TaskKind, TaskLimits, WORKER_PROTOCOL_VERSION, WorkerKind,
 };
 use sha2::{Digest, Sha256};
 
@@ -1375,6 +1375,24 @@ fn worker_call(
                 .is_err()
                 {
                     fault = Some("写数据帧失败".into());
+                    break;
+                }
+            }
+            // OCR 缓存的协商（ADR-0038 D86）：评测没有缓存，答复“全不命中”、不续期（预算就是任务给的）。
+            FrameKind::OcrPlan => {
+                if serde_json::from_slice::<OcrPlan>(&payload).is_err() {
+                    fault = Some("ocr-plan 不合契约".into());
+                    break;
+                }
+                let budget_ms = task.ocr.map_or(0, |ocr| ocr.budget_ms);
+                let reply = OcrCacheReply {
+                    per_item_ms: 0,
+                    max_budget_ms: budget_ms,
+                    hits: Vec::new(),
+                };
+                let bytes = serde_json::to_vec(&reply).expect("序列化 ocr-cache");
+                if send_frame(&mut stdin, FrameKind::OcrCache, &bytes).is_err() {
+                    fault = Some("写 ocr-cache 帧失败".into());
                     break;
                 }
             }

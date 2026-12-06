@@ -35,15 +35,16 @@
 pub(crate) mod decode;
 pub(crate) mod meta;
 pub(crate) mod ocr;
+pub(crate) mod ocr_task;
 pub(crate) mod plan;
 pub(crate) mod qr;
 
 use std::collections::HashSet;
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use clairmap_contracts::ir::{
-    BBox, BBoxUnit, BlockKind, Locator, OcrState, ParserInfo, QualityFlag, TextOrigin,
+    BBox, BBoxUnit, BlockKind, Locator, OcrState, ParserInfo, QualityFlag,
 };
 use clairmap_contracts::worker::{
     Done, DoneStats, DoneStatus, DoneWarnings, Hello, MagicFamily, Task,
@@ -59,6 +60,7 @@ use crate::kinds::text::dispatch::family_name;
 use crate::kinds::text::{head_of, magic};
 
 use self::decode::{Content, Frame, Next};
+use self::ocr_task::{Cache, OcrTask, emit_lines, image_kind};
 
 /// `clairmap.image`（与核心的 `clairmap-core/src/infra/sandbox/parsers.rs` 是同一张表；版本只在输出会变时加一）。
 pub(crate) const IMAGE_ID: &str = "clairmap.image";
@@ -68,8 +70,6 @@ pub(crate) const IMAGE_VERSION: &str = "1";
 pub(crate) const SMALL_SIDE: u32 = 24;
 /// 小图标：面积小于此值不做 OCR。
 pub(crate) const SMALL_AREA: u64 = 4_096;
-/// 识别前的像素上限：超过的先缩小（D75 第 1 点）。
-const OCR_MAX_PIXELS: u64 = 50_000_000;
 /// 读输入的缓冲（解码器按小块读，经它合并成整段取数）。
 const READ_BUFFER: usize = 64 << 10;
 
@@ -131,7 +131,7 @@ pub(crate) fn run_image<R: Read, W: Write>(
     };
     let mut state = FrameState::new(task, started);
     // 预扫与 ocr-plan（D86）：只在开了 OCR、模型可用时做；在 working 里、ir-head 之前发。
-    if state.enabled && ocr::engine().is_some() {
+    if state.ocr.active() {
         if source.seek(SeekFrom::Start(0)).is_err() {
             return Err(ConnError::Broken);
         }
@@ -148,11 +148,7 @@ pub(crate) fn run_image<R: Read, W: Write>(
             }
             Ok(Next::Continue)
         })?;
-        if let Some(request) = planner.plan() {
-            let reply = sink.ocr_plan(&request)?;
-            let (hits, extension) = plan::CacheHits::from_reply(&planner, reply);
-            state.planned(hits, extension);
-        }
+        state.ocr.send_plan(&planner, &mut sink)?;
     }
     let mismatch = magic::extension_mismatch(task.format_hint.as_deref(), Some(family));
     sink.send_head(&head_of(task, info(), family_name(family), None, mismatch))?;
@@ -237,22 +233,11 @@ fn sniff<S: BlockSource>(source: &mut SeekableInput<S>) -> Result<Option<MagicFa
     Ok(magic::sniff(&head))
 }
 
-/// 逐帧处理的状态：OCR 设置、预算、去重与质量标记。
+/// 逐帧处理的状态：OCR（设置、预算、缓存）、去重与质量标记。
 struct FrameState {
-    enabled: bool,
-    threads: u32,
-    deadline: Option<Instant>,
-    /// 任务给的 OCR 预算（`task.ocr.budget_ms`）。
-    base_ms: u64,
-    /// `ocr-cache` 答复的续期规则；没发 `ocr-plan` 时没有，预算就是 `base_ms`。
-    extension: Option<plan::Extension>,
-    /// 完整识别了的图数（按它续期）。
-    completed: u64,
+    ocr: OcrTask<'static>,
     /// 已识别过的 gif 帧的图片键（相同的帧不重复识别）。
     seen: HashSet<[u8; 32]>,
-    /// 本文档的 OCR 缓存里命中的帧（`ocr-cache` 的答复）。
-    hits: plan::CacheHits,
-    started: Instant,
     quality: Vec<QualityFlag>,
     decoded_frames: u32,
     failed_frames: u32,
@@ -260,53 +245,12 @@ struct FrameState {
 
 impl FrameState {
     fn new(task: &Task, started: Instant) -> Self {
-        let (enabled, threads, base_ms, deadline) = match task.ocr {
-            Some(settings) => (
-                settings.enabled,
-                settings
-                    .threads
-                    .clamp(1, clairmap_contracts::worker::OCR_THREADS_MAX),
-                settings.budget_ms,
-                started.checked_add(Duration::from_millis(settings.budget_ms)),
-            ),
-            None => (false, 1, 0, None),
-        };
         Self {
-            enabled,
-            threads,
-            deadline,
-            base_ms,
-            extension: None,
-            completed: 0,
+            ocr: OcrTask::new(task, started, ocr_task::engine()),
             seen: HashSet::new(),
-            hits: plan::CacheHits::default(),
-            started,
             quality: Vec::new(),
             decoded_frames: 0,
             failed_frames: 0,
-        }
-    }
-
-    /// 收到 `ocr-cache`：记下命中项与续期规则（D86 第 2 点）。
-    fn planned(&mut self, hits: plan::CacheHits, extension: plan::Extension) {
-        self.hits = hits;
-        self.extension = Some(extension);
-        self.rebudget();
-    }
-
-    /// 完整识别了一张图：预算后推一张图的份（核心收到这张图的块时同样续期）。
-    fn completed_one(&mut self) {
-        self.completed = self.completed.saturating_add(1);
-        self.rebudget();
-    }
-
-    fn rebudget(&mut self) {
-        if let Some(extension) = self.extension {
-            let budget_ms = extension.budget_ms(self.base_ms, self.completed);
-            self.deadline = self
-                .started
-                .checked_add(Duration::from_millis(budget_ms))
-                .or(self.deadline);
         }
     }
 
@@ -314,11 +258,6 @@ impl FrameState {
         if !self.quality.contains(&flag) {
             self.quality.push(flag);
         }
-    }
-
-    fn expired(&self) -> bool {
-        self.deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
     }
 
     /// 处理一帧：决定 OCR、识别、找码，发 `image` 块与它的子块。
@@ -358,7 +297,7 @@ impl FrameState {
         self.decoded_frames += 1;
         let (width, height) = pixels.dimensions();
         let (ocr, lines, cache) = self.ocr(&pixels, frame.page.is_some());
-        let codes = if self.expired() {
+        let codes = if self.ocr.expired() {
             self.flag(QualityFlag::PartialFailure);
             Vec::new()
         } else {
@@ -372,20 +311,13 @@ impl FrameState {
         else {
             return Ok(Next::Stop);
         };
-        for line in lines {
-            let (x0, y0, x1, y1) = line.quad.bounds();
-            let mut spec = BlockSpec::new(
-                BlockKind::TextLine,
-                line.text,
-                px_locator(frame.page, x0, y0, x1 - x0, y1 - y0),
-            )
-            .with_parent(parent)
-            .with_origin(TextOrigin::Ocr);
-            spec.confidence = Some(line.confidence.clamp(0.0, 1.0));
-            if blocks.emit(sink, spec)?.is_none() {
-                return Ok(Next::Stop);
-            }
-            self.flag(QualityFlag::OcrApplied);
+        let page = frame.page;
+        let locator =
+            |x0: f32, y0: f32, x1: f32, y1: f32| px_locator(page, x0, y0, x1 - x0, y1 - y0);
+        match emit_lines(blocks, sink, parent, lines, &locator)? {
+            None => return Ok(Next::Stop),
+            Some(0) => {}
+            Some(_) => self.flag(QualityFlag::OcrApplied),
         }
         for code in codes {
             let (x, y, w, h) = code.bbox;
@@ -417,103 +349,44 @@ impl FrameState {
         if !wants_ocr(pixels) {
             return (OcrState::SkippedSmall, Vec::new(), None);
         }
-        if !self.enabled {
+        if let Some(skipped) = self.ocr.skipped() {
             self.flag(QualityFlag::OcrSkipped);
-            return (OcrState::SkippedDisabled, Vec::new(), None);
+            return (skipped, Vec::new(), None);
         }
-        let Some(engine) = ocr::engine() else {
-            self.flag(QualityFlag::OcrSkipped);
-            return (OcrState::SkippedUnavailable, Vec::new(), None);
-        };
         let key = plan::key(pixels);
         // 重复的帧：没有子块，也不带图片键（否则核心会用空的行覆盖这张图的缓存）。
         if dedupe && !self.seen.insert(key) {
             return (OcrState::Done, Vec::new(), None);
         }
-        if let Some(cached) = self.hits.get(&key) {
+        if let Some(cached) = self.ocr.cached(&key) {
             let lines = plan::cached_lines(cached, width, height);
             return (OcrState::Done, lines, Some(Cache { key, cached: true }));
         }
-        if self.expired() {
+        if self.ocr.expired() {
             self.flag(QualityFlag::PartialFailure);
             return (OcrState::SkippedBudget, Vec::new(), None);
         }
-        let pixels_count = u64::from(width) * u64::from(height);
-        let (scaled, factor) = if pixels_count > OCR_MAX_PIXELS {
-            let scale = (OCR_MAX_PIXELS as f64 / pixels_count as f64).sqrt();
-            let w = ((f64::from(width) * scale) as u32).max(1);
-            let h = ((f64::from(height) * scale) as u32).max(1);
-            let resized =
-                image::imageops::resize(pixels, w, h, image::imageops::FilterType::Triangle);
-            (
-                Some(resized),
-                (width as f32 / w as f32, height as f32 / h as f32),
-            )
-        } else {
-            (None, (1.0, 1.0))
-        };
-        let deadline = self.deadline;
-        let mut expired = || deadline.is_some_and(|deadline| Instant::now() >= deadline);
-        let recognized = engine.recognize(
-            scaled.as_ref().unwrap_or(pixels),
-            self.threads,
-            &mut expired,
-        );
-        if recognized.truncated {
+        let outcome = self.ocr.recognize(pixels);
+        if outcome.truncated {
             self.flag(QualityFlag::Truncated);
         }
-        // 中途到时或出错的结果不完整，不进缓存。
-        let complete = !(recognized.out_of_time || recognized.failed);
-        if !complete {
+        if outcome.complete {
+            self.ocr.completed_one();
+        } else {
             self.flag(QualityFlag::PartialFailure);
-        }
-        let lines = recognized
-            .lines
-            .into_iter()
-            .map(|mut line| {
-                line.quad = line
-                    .quad
-                    .map(factor.0, factor.1, 0.0, 0.0)
-                    .clamp(width as f32, height as f32);
-                line
-            })
-            .collect();
-        if complete {
-            self.completed_one();
         }
         (
             OcrState::Done,
-            lines,
-            complete.then_some(Cache { key, cached: false }),
+            outcome.lines,
+            outcome.complete.then_some(Cache { key, cached: false }),
         )
     }
-}
-
-/// `image` 块上的缓存属性。
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Cache {
-    pub(crate) key: [u8; 32],
-    pub(crate) cached: bool,
 }
 
 /// 这帧够不够大、值得识别（D75 第 2 点的小图标规则）。
 pub(crate) fn wants_ocr(pixels: &RgbImage) -> bool {
     let (width, height) = pixels.dimensions();
     width.min(height) >= SMALL_SIDE && u64::from(width) * u64::from(height) >= SMALL_AREA
-}
-
-fn image_kind(width: u32, height: u32, ocr: Option<OcrState>, cache: Option<Cache>) -> BlockKind {
-    let done = ocr == Some(OcrState::Done);
-    let cache = cache.filter(|_| done);
-    BlockKind::Image {
-        width: Some(width),
-        height: Some(height),
-        ocr,
-        ocr_profile: done.then(|| ocr::PROFILE.to_string()),
-        child_sha256: None,
-        ocr_key: cache.map(|cache| plan::hex(&cache.key)),
-        ocr_cached: cache.is_some_and(|cache| cache.cached),
-    }
 }
 
 /// 像素坐标的定位（取整：块 ID 的输入含坐标，整数在各平台上一致）。

@@ -1233,7 +1233,7 @@ worker 怎样结束（两个平台相同）：
 - `container` 是切片 5 新增的容器类种类（`max_children` 大于 0）：只有它能回传子文件。zip、7z、rar、tar、gzip、bzip2、xz、工作簿、邮件、visio、ofd、移动应用包与 wxapkg 都由它处理；细分在 worker 里做（第 7.5 节）。
 - `image` 是切片 6 新增的种类（ADR-0037）：png、jpg / jpeg、bmp、gif、tif / tiff、webp。它在“预加载”一步（第 4.6 节）从运行时目录的 `ocr/` 子目录读三份 OCR 模型、核对 SHA-256、建推理图——**不起线程**，加载时关掉推理引擎的图优化（图优化会取引擎的全局线程池）；锁死之后、处理第一个任务时，按 `task.ocr.threads` 建一个显式线程池，推理只用这个池。白名单没有为它增加系统调用；worker 进程里不调用 `available_parallelism` 与 `num_cpus`。模型缺失或哈希不符时种类照常启动，图片照常解析，只是不识别文字（`ocr = skipped_unavailable`，文档带 `ocr_skipped`），由 `doctor` 报出（第 15 节）。
 - `image` 种类的内存上限沿用 `sandbox.memory_mb`（缺省 2048 MB）：推理峰值约 128 MB，解码受像素上限约束（第 6.2 节）。
-- `pdf` 是切片 7 新增的容器类种类（ADR-0038 D81 第 3 点、D88）：只处理 pdf（`text` 种类验魔数后也改派给它）；附件与嵌入文件回传为子文件。与 `image` 一样在预加载一步读入 OCR 模型、不起线程（扫描页与页内截图的识别在本进程里做，D85）。PDF 引擎 hayro 只进 worker（`WORKER_ONLY_PARSERS`），放在 `kinds/pdf/engine.rs` 的接口后面；URI、Launch 等动作只识别、不访问。每页内容流至多 1,000 万个操作、Form XObject 嵌套至多 32 层、单个流解出至多 256 MiB（超出的页记 `partial_failure`），一份至多 10,000 页（其余记 `truncated`）。
+- `pdf` 是切片 7 新增的容器类种类（ADR-0038 D81 第 3 点、D88）：只处理 pdf（`text` 种类验魔数后也改派给它）；附件与嵌入文件回传为子文件。与 `image` 一样在预加载一步读入 OCR 模型、不起线程（扫描页与页内截图的识别在本进程里做，D85；渲染单线程，识别用锁死后建的显式线程池，D88 第 1 点）。开了 OCR 且模型可用时先预扫全部页：分类、渲染扫描页与乱码页、解出够大的页面图片，算出图片键发 `ocr-plan`（扫描页的键计入渲染器标识 `hayro-<版本>@<dpi>dpi`；预扫的渲染至多用基础 OCR 预算的一半，之后的页按不会命中的暂定键记进清单），再逐页输出；每完整识别一张图就冲刷一次（D86 第 2 点）。每页至多识别 64 张图片、输出 2,000 行 OCR 文字（超出记 `truncated`）。PDF 引擎 hayro 只进 worker（`WORKER_ONLY_PARSERS`），放在 `kinds/pdf/engine.rs` 的接口后面；URI、Launch 等动作只识别、不访问。每页内容流至多 1,000 万个操作、Form XObject 嵌套至多 32 层、单个流解出至多 256 MiB（超出的页记 `partial_failure`），一份至多 10,000 页（其余记 `truncated`）。
 
 内置的 `selfcheck` 种类：
 
@@ -1392,6 +1392,8 @@ worker 怎样结束（两个平台相同）：
 | `0x09` | `done` | worker → 核心 | `worker.done` |
 | `0x0A` | `probe` | 核心 → worker | `worker.probe`；只发给 `selfcheck` 种类 |
 | `0x0B` | `probe-result` | worker → 核心 | `worker.probe-result`；只由 `selfcheck` 种类发 |
+| `0x0C` | `ocr-plan` | worker → 核心 | `worker.ocr-plan`：本任务要识别的图（图片键与像素数）；只由做 OCR 的种类（`image`、`pdf`）在开了 OCR 时发，每个任务至多一次（ADR-0038 D86 第 1 点） |
+| `0x0D` | `ocr-cache` | 核心 → worker | `worker.ocr-cache`：对 `ocr-plan` 的答复（命中的缓存行、续期规则） |
 
 - 其他类型值、方向不符的帧都是协议违规。
 - 处理任务的种类收到 `probe`、`selfcheck` 收到 `task`，都不会发生（核心不发）；worker 发 `probe-result` 而它不是 `selfcheck`，是协议违规。
@@ -1403,8 +1405,9 @@ worker 怎样结束（两个平台相同）：
 | `starting` | 进程已创建 | `hello` | — | 合格的 `hello` 且外部读回通过 → `idle` |
 | `idle` | 已锁死，等任务 | — | `task`；对 `selfcheck` 是 `probe` | 发出 `task` → `working`；发出 `probe` → `probing` |
 | `probing` | `selfcheck` 正在检查 | `probe-result` | — | 合格的 `probe-result` → `closing` |
-| `working` | 有任务，尚无 IR 帧 | `read`、`child`、`ir-head`、`done` | — | `ir-head` → `emitting` |
-| `emitting` | 已收到 `ir-head` | `read`、`child`、`ir-blocks`、`ir-refs`、`done` | — | 首个 `ir-refs` → `refs` |
+| `working` | 有任务，尚无 IR 帧 | `read`、`child`、`ir-head`、`ocr-plan`、`done` | — | `ir-head` → `emitting`；`ocr-plan` → `planning` |
+| `emitting` | 已收到 `ir-head` | `read`、`child`、`ir-blocks`、`ir-refs`、`ocr-plan`、`done` | — | 首个 `ir-refs` → `refs`；`ocr-plan` → `planning` |
+| `planning` | 有一个未答复的 `ocr-plan` | — | 一个 `ocr-cache` | 答复后回到原状态（规则同 `reading`；`ocr-plan` 每个任务至多一次） |
 | `refs` | 已收到 `ir-refs` | `read`、`ir-refs`、`done` | — | — |
 | `reading` | 有一个未答复的 `read` | — | 一个数据帧 | 答复后回到原状态 |
 | `child_data` | `child` 的字节未传完 | 数据帧、`read` | — | 累计等于 `size` 后回到原状态 |
