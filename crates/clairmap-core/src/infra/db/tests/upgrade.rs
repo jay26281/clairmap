@@ -338,7 +338,7 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("prs", 3),
             ("ext", 1),
         ],
-        0x3644_e7ff_8b35_701a,
+        0x58ca_471b_9764_3b5b,
     ),
 ];
 
@@ -573,8 +573,9 @@ const GLOBAL_SEED_SLICE_8: &[&str] = global_seed_prj_v3!(
      'format_version = 1\nid = \"example.products\"\n', 0, 1, '$CLIENT', $HLC)",
 );
 
-/// 切片 8 的项目库（`prs`@3、`ext`@1）：切片 4 的种子，加上笔记文档的两条提及（一条生效、一条墓碑）、一个文档标签、
-/// 抽取状态、用过的规则集、一个项目词典，以及那条抽取任务（`kind = extract`）。提及的原文用文档保留段与块里已有的虚构值。
+/// 切片 8 的项目库（`prs`@3、`ext`@1）：切片 4 的种子，加上笔记文档的四条提及（生效的三条：普通提及、带附加区间的复合提及、
+/// 以复合提及为父的嵌套提及；一条墓碑）、一个文档标签、抽取状态、用过的规则集、一个项目词典、那条抽取任务（`kind = extract`），
+/// 以及 `sys_meta` 的 `canon_v` 与 `ontology_revision`（第一次抽取提交时写入）。提及的原文用文档保留段与块里已有的虚构值。
 const PROJECT_SEED_SLICE_8: &[&str] = project_seed_slice_3_plus!(
     "INSERT INTO prs_result (document_id, generation, state, task_id, parser_id, parser_version, \
      detected, encoding, declared_extension, extension_mismatch, quality, blocks, omitted_blocks, \
@@ -608,6 +609,23 @@ const PROJECT_SEED_SLICE_8: &[&str] = project_seed_slice_3_plus!(
      'blk_55555555555555555555555555555555', 7, 13, NULL, 'credential', 'Abc123', NULL, NULL, \
      'clairmap.rules', '1', 'clairmap.credential/password-context', '1.0.0', 0.4, '[]', 0, 0, 0, NULL, \
      '$CLIENT', $HLC, '$CLIENT', $HLC, 1)",
+    "INSERT INTO ext_mention (mention_id, document_id, block_id, span_start, span_end, parts, entity_type, raw, \
+     normalized, canon_v, extractor_id, extractor_version, rule, pack_version, confidence, attributes, example, \
+     partial, unbound, parent_id, created_by, created_hlc) \
+     VALUES ('men_99999999999999999999999999999999', 'doc_22222222222222222222222222222222', \
+     'blk_55555555555555555555555555555555', 0, 6, \
+     '[{\"block_id\":\"blk_55555555555555555555555555555555\",\"span\":{\"start\":7,\"end\":13}}]', \
+     'account', '口令' || char(9) || 'Abc123', NULL, NULL, 'clairmap.rules', '1', 'clairmap.credential/account-context', \
+     '1.0.0', 0.5, '[{\"name\":\"account_kind\",\"value\":\"os\"}]', 0, 0, 0, NULL, '$CLIENT', $HLC)",
+    "INSERT INTO ext_mention (mention_id, document_id, block_id, span_start, span_end, parts, entity_type, raw, \
+     normalized, canon_v, extractor_id, extractor_version, rule, pack_version, confidence, attributes, example, \
+     partial, unbound, parent_id, created_by, created_hlc) \
+     VALUES ('men_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'doc_22222222222222222222222222222222', \
+     'blk_55555555555555555555555555555555', 7, 13, NULL, 'credential', 'Abc123', NULL, NULL, \
+     'clairmap.rules', '1', 'clairmap.credential/password-context', '1.0.0', 0.6, '[]', 0, 0, 0, \
+     'men_99999999999999999999999999999999', '$CLIENT', $HLC)",
+    "INSERT INTO sys_meta (key, value) VALUES ('canon_v', '1')",
+    "INSERT INTO sys_meta (key, value) VALUES ('ontology_revision', '1')",
     "INSERT INTO ext_doc_tag (tag_id, document_id, tag, source, rule, pack_version, created_by, created_hlc) \
      VALUES ('dtg_88888888888888888888888888888888', 'doc_22222222222222222222222222222222', \
      'external_ref:hyperlink', 'rule', 'clairmap.web/external-ref', '1.0.0', '$CLIENT', $HLC)",
@@ -1058,17 +1076,68 @@ fn check_slice_8(upgraded: &Upgraded) {
         .expect("项目库的 ext 表");
     assert_eq!(
         (live, retired, tags, states, rulesets, dicts),
-        (1, 1, 1, 1, 1, 1)
+        (3, 1, 1, 1, 1, 1)
     );
     assert_eq!((extract_tasks, parse_tasks), (1, 2));
-    // 抽取模块的只读接口在升级后的库上可用（步骤 0 的骨架：没有抽取过）。
+    // 抽取模块的只读接口在升级后的库上可用：种子里的抽取一节（任务、规则集指纹、按类型的提及数、标签）。
+    let extraction = session
+        .db
+        .read(|view| crate::modules::extract::document_extraction(view, NOTE_DOC))
+        .expect("抽取一节")
+        .expect("种子文档抽取过");
+    assert_eq!(extraction.state.as_deref(), Some("done"));
+    assert_eq!(extraction.ruleset.as_deref(), Some("a".repeat(64).as_str()));
     assert_eq!(
-        session
-            .db
-            .read(|view| crate::modules::extract::document_extraction(view, NOTE_DOC))
-            .expect("抽取一节"),
-        None
+        extraction.mentions,
+        [
+            clairmap_contracts::extract_cmd::TypeCount {
+                entity_type: clairmap_contracts::ontology::EntityType::Account,
+                count: 1,
+            },
+            clairmap_contracts::extract_cmd::TypeCount {
+                entity_type: clairmap_contracts::ontology::EntityType::Credential,
+                count: 1,
+            },
+            clairmap_contracts::extract_cmd::TypeCount {
+                entity_type: clairmap_contracts::ontology::EntityType::Ip,
+                count: 1,
+            },
+        ],
+        "生效的三条提及按类型（墓碑不算）"
     );
+    assert_eq!(extraction.tags, ["external_ref:hyperlink"]);
+    assert_eq!(extraction.suppressed, 2);
+    assert!(!extraction.truncated && !extraction.classified);
+    // 带附加区间的复合提及与以它为父的嵌套提及：`mention show` 读得出附加区间、证据与子提及。
+    let detail = session
+        .db
+        .read(|view| {
+            crate::modules::extract::mention_detail(
+                view,
+                "men_99999999999999999999999999999999",
+                false,
+            )
+        })
+        .expect("提及详情")
+        .expect("有这条提及");
+    assert_eq!(detail.mention.parts.len(), 1);
+    assert_eq!(detail.evidence.len(), 2);
+    assert_eq!(detail.children.len(), 1);
+    assert_eq!(
+        detail.children[0].id,
+        "men_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    // `sys_meta` 的两个键（第一次抽取提交时写入的）。
+    let meta = session
+        .db
+        .read(|view| {
+            Ok((
+                crate::infra::db::meta_get(view, "canon_v")?,
+                crate::infra::db::meta_get(view, "ontology_revision")?,
+            ))
+        })
+        .expect("库元信息");
+    assert_eq!(meta, (Some("1".to_string()), Some("1".to_string())));
     let (packs, overrides, dictionaries) = upgraded
         .runtime
         .global

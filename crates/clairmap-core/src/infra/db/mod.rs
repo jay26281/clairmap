@@ -31,6 +31,7 @@ mod error;
 mod inspect;
 #[cfg(test)]
 pub(crate) mod live;
+mod meta;
 mod migrate;
 mod open;
 mod ops;
@@ -63,6 +64,8 @@ pub(crate) use error::{
 };
 #[allow(unused_imports)]
 pub(crate) use inspect::{MigrationStatus, ModuleVersion, ReadOnlyDb};
+#[allow(unused_imports)]
+pub(crate) use meta::{meta_get, meta_set};
 #[allow(unused_imports)]
 pub(crate) use migrate::{JOB, Migration, ModuleMigrations, SYS};
 #[allow(unused_imports)]

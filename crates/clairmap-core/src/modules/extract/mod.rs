@@ -30,16 +30,18 @@
 //! # 子模块与归属（切片 8 的接口冻结，s8-step0）
 //!
 //! - `run`（s8-a1）：[`run_extract`]——抽取长操作的执行器；
-//! - `ruleset`（s8-a1；8b 起词典与注册表的装配归 s8-b2）：[`active_ruleset`]——内置 + 导入 + 停用；
+//! - `backend`（s8-a1）：匹配后端接缝（`MatchBackend` / `DocMatch`）与包着 `clairmap-rules` 的生产实现；
+//! - `ruleset`（s8-a1；8b 起词典与注册表的装配归 s8-b2）：[`active_ruleset`]——内置 + 导入 + 停用 + 签名验证；
 //! - `status`（s8-a1）：[`status`]、[`document_extraction`]、[`mention_page`]、[`mention_detail`]；
 //! - `classify`（s8-b4）：YARA 分类任务的入队与消费（[`after_extract`]、[`drain`]）；
 //! - `dict`（s8-b2）：词典的导入、删除与列出；
 //! - `store`（私有，s8-a1）：`ext_` 表的 SQL。
 //!
-//! 步骤 0 的状态：公开接口都是骨架——返回空结果，没有任何抽取逻辑；不登记命令（s8-a4）。
+//! 状态（s8-a1）：管线、存储、规则集装配、状态查询与审计已实现；命令由 s8-a4 登记，分类由 s8-b4 填，用户词典由 s8-b2 接入。
 //! 业务模块（ARC-005）：任务表只经 `infra::jobs` 访问；跨模块只调用对方的公开接口（读 IR 用 `modules::parse` 的抽取读接口）。
 //! 审计（LOG-003、LOG-004）：`extract` 长操作的 done 事件只有计数与枚举，不含任何匹配到的值、样例文本或文档内容。
 
+mod backend;
 mod classify;
 mod dict;
 mod ruleset;
@@ -47,20 +49,19 @@ mod run;
 mod status;
 mod store;
 
-// 步骤 0 还没有调用方（命令由 s8-a4 登记）；接口冻结在这里，实现轨道接手后去掉这个豁免。
-#[allow(
-    unused_imports,
-    reason = "切片 8 的接口冻结；s8-a1、s8-b4 实现，s8-a4 接入命令"
-)]
+// 命令由 s8-a4 登记；在此之前这些公开接口没有模块外的调用方，豁免未使用告警（接口冻结在这里）。
+#[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::classify::{after_extract, drain};
-#[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a1 实现并接入")]
-pub(crate) use self::ruleset::active_ruleset;
-#[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a1 实现并接入")]
+#[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
+pub(crate) use self::ruleset::{ActiveRuleset, OFFICIAL_RULE_KEYS, SignatureState, active_ruleset};
+#[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::run::{
-    ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, run_extract,
+    ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, run_extract, run_extract_with,
 };
-#[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a1 实现并接入")]
-pub(crate) use self::status::{document_extraction, mention_detail, mention_page, status};
+#[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
+pub(crate) use self::status::{
+    MENTION_MASK, document_extraction, mention_detail, mention_page, status,
+};
 
 use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};
 

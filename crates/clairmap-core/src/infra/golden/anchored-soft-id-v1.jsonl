@@ -1,0 +1,6 @@
+{"type":"mobile_app","canon_v":1,"canonical":"android:com.example.app","entity_id":"ent_ac5bdf9f145950e4a3f6785ae7383e2a"}
+{"type":"mobile_app","canon_v":1,"canonical":"harmony:com.example.harmonyapp","entity_id":"ent_ee3c0cedcfb0f20506d6dc702fcdfc3c"}
+{"type":"mini_program","canon_v":1,"canonical":"wechat:wx0000000000000000","entity_id":"ent_7e3536966c41a147e7a9a74e5a292412"}
+{"type":"official_account","canon_v":1,"canonical":"wechat:gh_000000000000","entity_id":"ent_196831a9c0d184418027bb0ad6f8dc7d"}
+{"type":"ad_domain","canon_v":1,"canonical":"example.com","entity_id":"ent_b9a9607b3e4294799af52f63aeca6247"}
+{"type":"threat_entity","canon_v":1,"canonical":"malware:示例木马","entity_id":"ent_21cc09b1004f14e4d29020fcaf9f2c20"}

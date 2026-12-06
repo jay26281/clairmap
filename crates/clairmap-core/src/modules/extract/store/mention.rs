@@ -1,0 +1,659 @@
+//! 提及与文档标签的 SQL（`ext_mention`、`ext_doc_tag`；ADR-0039 D94 第 2–5 点）。
+//!
+//! 写入按 D94 第 3 点：不存在 → 插入；存在且已墓碑 → 复活并更新可变列；存在且可变列不同 → 更新；
+//! 本文档原有的、这次没出现的 → 打墓碑。**身份列（块 ID、区间、附加区间、抽取器、类型）与 `raw` 永不更新**：
+//! [`UPDATE_MENTION`] 与 [`TOMBSTONE_MENTION`] 的列清单里没有它们（测试 `ers_002_update_statements_never_touch_identity_columns` 断言）。
+//!
+//! 提及的原文与规范值是资料里的文本，只存在加密库里：不进日志、错误信息与审计（LOG-004），
+//! 所以这里读回的行类型不实现 `Debug`。
+
+use std::collections::{HashMap, HashSet};
+
+use clairmap_rules::engine::{CandidateMention, DocTagHit};
+
+use crate::infra::db::{Param, Query, Row, SqlError, Tx};
+
+/// 单条 `raw` 的字节数上限（迁移里 `ext_mention` 的 CHECK）。引擎按 `max_len` 丢弃超长的候选并计数
+/// （`ExtractStats::dropped_oversize`）；这里在写库的边界上再拦一次，超长的候选不写、计入 `dropped`，
+/// 免得一条超长值让整个写事务因约束冲突回滚。
+pub(crate) const MENTION_RAW_MAX_BYTES: usize = 16 * 1024;
+
+/// 提及的列清单（读回时按这个顺序取）。
+const MENTION_COLUMNS: &str = "mention_id, document_id, block_id, span_start, span_end, parts, \
+     entity_type, raw, normalized, canon_v, extractor_id, extractor_version, rule, pack_version, \
+     confidence, attributes, example, partial, unbound, parent_id, deleted";
+
+/// 插入一行提及：身份列与 `raw` 只在这里出现。
+const INSERT_MENTION: &str = "INSERT INTO ext_mention (mention_id, document_id, block_id, \
+     span_start, span_end, parts, entity_type, raw, normalized, canon_v, extractor_id, \
+     extractor_version, rule, pack_version, confidence, attributes, example, partial, unbound, \
+     parent_id, created_by, created_hlc) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, \
+     ?19, ?20, ?21, ?22)";
+
+/// 更新一行提及的**可变列**并复活（`deleted = 0`）：规则、包版本、置信度、属性、保留标记、规范值、父提及。
+const UPDATE_MENTION: &str = "UPDATE ext_mention SET normalized = ?2, canon_v = ?3, rule = ?4, \
+     pack_version = ?5, confidence = ?6, attributes = ?7, example = ?8, partial = ?9, \
+     unbound = ?10, parent_id = ?11, deleted = 0, updated_by = ?12, updated_hlc = ?13 \
+     WHERE mention_id = ?1";
+
+/// 给一行提及打墓碑（`deleted = 1`）。
+const TOMBSTONE_MENTION: &str = "UPDATE ext_mention SET deleted = 1, updated_by = ?2, \
+     updated_hlc = ?3 WHERE mention_id = ?1 AND deleted = 0";
+
+/// 文档标签的来源：只打标签的规则（关键词 / 正则）。
+const TAG_SOURCE_RULE: &str = "rule";
+
+const INSERT_TAG: &str = "INSERT INTO ext_doc_tag (tag_id, document_id, tag, source, rule, \
+     pack_version, created_by, created_hlc) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+
+const UPDATE_TAG: &str = "UPDATE ext_doc_tag SET pack_version = ?2, deleted = 0, updated_by = ?3, \
+     updated_hlc = ?4 WHERE tag_id = ?1";
+
+const TOMBSTONE_TAG: &str = "UPDATE ext_doc_tag SET deleted = 1, updated_by = ?2, updated_hlc = ?3 \
+     WHERE tag_id = ?1 AND deleted = 0";
+
+/// 一份文档的提及写入结果（计数，进 `ExtractSummary` 与审计 detail）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct MentionDelta {
+    /// 新插入的提及数。
+    pub(crate) inserted: u64,
+    /// 更新的提及数（可变列变了，或从墓碑复活）。
+    pub(crate) updated: u64,
+    /// 退役（打墓碑）的提及数。
+    pub(crate) retired: u64,
+    /// 从墓碑复活的提及数（计入 `updated`）。
+    pub(crate) revived: u64,
+    /// 在写库边界上因 `raw` 超长而丢弃的候选数。
+    pub(crate) dropped: u64,
+    /// 写入之后这份文档生效的提及数（`ext_doc_state.mentions`）。
+    pub(crate) live: u64,
+}
+
+/// 一份文档的标签写入结果（计数）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TagDelta {
+    /// 新插入的标签数。
+    pub(crate) inserted: u64,
+    /// 更新的标签数（包版本变了，或从墓碑复活）。
+    pub(crate) updated: u64,
+    /// 退役（打墓碑）的标签数。
+    pub(crate) retired: u64,
+}
+
+/// 一行提及的可变列（比较“这次与库里是否相同”用）。
+#[derive(PartialEq)]
+struct Mutable {
+    normalized: Option<String>,
+    canon_v: Option<i64>,
+    rule: Option<String>,
+    pack_version: Option<String>,
+    confidence: f64,
+    attributes: String,
+    example: bool,
+    partial: bool,
+    unbound: bool,
+    parent_id: Option<String>,
+}
+
+/// 库里已有的一行提及（可变列 + 是否墓碑）。
+struct Existing {
+    mutable: Mutable,
+    deleted: bool,
+}
+
+/// 置信度写库前的规整：夹在 [0, 1]，NaN 按 0（引擎保证范围；这里只是不让一条坏值让整个写事务回滚）。
+fn confidence_of(value: f32) -> f64 {
+    if value.is_nan() {
+        0.0
+    } else {
+        f64::from(value.clamp(0.0, 1.0))
+    }
+}
+
+fn mutable_of(candidate: &CandidateMention) -> Mutable {
+    Mutable {
+        normalized: candidate.normalized.clone(),
+        canon_v: candidate.canon_v.map(i64::from),
+        rule: Some(candidate.rule.clone()),
+        pack_version: Some(candidate.pack_version.clone()),
+        confidence: confidence_of(candidate.confidence),
+        attributes: serde_json::to_string(&candidate.attributes).unwrap_or_else(|_| "[]".into()),
+        example: candidate.example,
+        partial: candidate.partial,
+        unbound: candidate.unbound,
+        parent_id: candidate.parent.clone(),
+    }
+}
+
+/// 在 `tx` 里写入一份文档的提及（调用方已核对解析代次并结束尝试）。见模块文档的写入规则。
+///
+/// `candidates` 是引擎去重后的候选（同一区间同一类型只留一行）；同一 ID 在候选里出现两次时，后一条按“更新”处理。
+pub(crate) fn write_mentions(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+    candidates: &[CandidateMention],
+) -> Result<MentionDelta, SqlError> {
+    let mut delta = MentionDelta::default();
+    let mut existing: HashMap<String, Existing> = tx
+        .query_all(
+            "SELECT mention_id, normalized, canon_v, rule, pack_version, confidence, \
+             attributes, example, partial, unbound, parent_id, deleted \
+             FROM ext_mention WHERE document_id = ?1",
+            &[Param::from(document_id)],
+            |row| {
+                Ok((
+                    row.get_text(0)?,
+                    Existing {
+                        mutable: Mutable {
+                            normalized: row.get_opt_text(1)?,
+                            canon_v: row.get_opt_i64(2)?,
+                            rule: row.get_opt_text(3)?,
+                            pack_version: row.get_opt_text(4)?,
+                            confidence: row.get_f64(5)?,
+                            attributes: row.get_text(6)?,
+                            example: row.get_i64(7)? != 0,
+                            partial: row.get_i64(8)? != 0,
+                            unbound: row.get_i64(9)? != 0,
+                            parent_id: row.get_opt_text(10)?,
+                        },
+                        deleted: row.get_i64(11)? != 0,
+                    },
+                ))
+            },
+        )?
+        .into_iter()
+        .collect();
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    let live_before = existing.values().filter(|row| !row.deleted).count() as u64;
+    let mut seen: HashSet<&str> = HashSet::with_capacity(candidates.len());
+    for candidate in candidates {
+        if candidate.raw.len() > MENTION_RAW_MAX_BYTES {
+            delta.dropped += 1;
+            continue;
+        }
+        seen.insert(candidate.id.as_str());
+        let mutable = mutable_of(candidate);
+        match existing.get(&candidate.id) {
+            None => {
+                let parts = if candidate.parts.is_empty() {
+                    None
+                } else {
+                    Some(
+                        serde_json::to_string(&candidate.parts)
+                            .map_err(|_| SqlError::row_shape(0))?,
+                    )
+                };
+                tx.execute(
+                    INSERT_MENTION,
+                    &[
+                        Param::from(candidate.id.as_str()),
+                        Param::from(document_id),
+                        Param::from(candidate.block_id.as_str()),
+                        Param::from(i64::from(candidate.span.start)),
+                        Param::from(i64::from(candidate.span.end)),
+                        Param::from(parts.as_deref()),
+                        Param::from(
+                            crate::infra::db::enum_text(&candidate.entity_type)
+                                .unwrap_or_default()
+                                .as_str(),
+                        ),
+                        Param::from(candidate.raw.as_str()),
+                        Param::from(mutable.normalized.as_deref()),
+                        Param::from(mutable.canon_v),
+                        Param::from(clairmap_rules::ENGINE_ID),
+                        Param::from(clairmap_rules::ENGINE_VERSION.to_string().as_str()),
+                        Param::from(mutable.rule.as_deref()),
+                        Param::from(mutable.pack_version.as_deref()),
+                        Param::from(mutable.confidence),
+                        Param::from(mutable.attributes.as_str()),
+                        Param::from(mutable.example),
+                        Param::from(mutable.partial),
+                        Param::from(mutable.unbound),
+                        Param::from(mutable.parent_id.as_deref()),
+                        Param::from(client.as_str()),
+                        Param::from(hlc),
+                    ],
+                )?;
+                delta.inserted += 1;
+                existing.insert(
+                    candidate.id.clone(),
+                    Existing {
+                        mutable,
+                        deleted: false,
+                    },
+                );
+            }
+            Some(row) if row.deleted || row.mutable != mutable => {
+                delta.revived += u64::from(row.deleted);
+                tx.execute(
+                    UPDATE_MENTION,
+                    &[
+                        Param::from(candidate.id.as_str()),
+                        Param::from(mutable.normalized.as_deref()),
+                        Param::from(mutable.canon_v),
+                        Param::from(mutable.rule.as_deref()),
+                        Param::from(mutable.pack_version.as_deref()),
+                        Param::from(mutable.confidence),
+                        Param::from(mutable.attributes.as_str()),
+                        Param::from(mutable.example),
+                        Param::from(mutable.partial),
+                        Param::from(mutable.unbound),
+                        Param::from(mutable.parent_id.as_deref()),
+                        Param::from(client.as_str()),
+                        Param::from(hlc),
+                    ],
+                )?;
+                delta.updated += 1;
+                existing.insert(
+                    candidate.id.clone(),
+                    Existing {
+                        mutable,
+                        deleted: false,
+                    },
+                );
+            }
+            Some(_) => {}
+        }
+    }
+    // 本文档原有的、这次没出现的生效提及退役（墓碑，不物理删除）。
+    let mut vanished: Vec<&String> = existing
+        .iter()
+        .filter(|(id, row)| !row.deleted && !seen.contains(id.as_str()))
+        .map(|(id, _)| id)
+        .collect();
+    vanished.sort_unstable();
+    for id in vanished {
+        tx.execute(
+            TOMBSTONE_MENTION,
+            &[
+                Param::from(id.as_str()),
+                Param::from(client.as_str()),
+                Param::from(hlc),
+            ],
+        )?;
+        delta.retired += 1;
+    }
+    delta.live = live_before + delta.inserted + delta.revived - delta.retired;
+    Ok(delta)
+}
+
+/// 在 `tx` 里写入一份文档的标签：与提及同样的“插入 / 更新 / 复活 / 墓碑”，**只动 `source = 'rule'` 的行**
+/// （YARA 的标签由 `classify` 各自更新，D98 第 5 点）。标签的 ID 含来源、规则与标签，所以身份列只有包版本可变。
+pub(crate) fn write_doc_tags(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+    tags: &[DocTagHit],
+) -> Result<TagDelta, SqlError> {
+    let mut delta = TagDelta::default();
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    let mut existing: HashMap<String, (String, bool)> = tx
+        .query_all(
+            "SELECT tag_id, pack_version, deleted FROM ext_doc_tag \
+             WHERE document_id = ?1 AND source = ?2",
+            &[Param::from(document_id), Param::from(TAG_SOURCE_RULE)],
+            |row| Ok((row.get_text(0)?, (row.get_text(1)?, row.get_i64(2)? != 0))),
+        )?
+        .into_iter()
+        .collect();
+    let mut seen: HashSet<&str> = HashSet::with_capacity(tags.len());
+    for tag in tags {
+        seen.insert(tag.id.as_str());
+        match existing.get(&tag.id) {
+            None => {
+                tx.execute(
+                    INSERT_TAG,
+                    &[
+                        Param::from(tag.id.as_str()),
+                        Param::from(document_id),
+                        Param::from(tag.tag.as_str()),
+                        Param::from(TAG_SOURCE_RULE),
+                        Param::from(tag.rule.as_str()),
+                        Param::from(tag.pack_version.as_str()),
+                        Param::from(client.as_str()),
+                        Param::from(hlc),
+                    ],
+                )?;
+                delta.inserted += 1;
+                existing.insert(tag.id.clone(), (tag.pack_version.clone(), false));
+            }
+            Some((version, deleted)) if *deleted || *version != tag.pack_version => {
+                tx.execute(
+                    UPDATE_TAG,
+                    &[
+                        Param::from(tag.id.as_str()),
+                        Param::from(tag.pack_version.as_str()),
+                        Param::from(client.as_str()),
+                        Param::from(hlc),
+                    ],
+                )?;
+                delta.updated += 1;
+                existing.insert(tag.id.clone(), (tag.pack_version.clone(), false));
+            }
+            Some(_) => {}
+        }
+    }
+    let mut vanished: Vec<&String> = existing
+        .iter()
+        .filter(|(id, (_, deleted))| !*deleted && !seen.contains(id.as_str()))
+        .map(|(id, _)| id)
+        .collect();
+    vanished.sort_unstable();
+    for id in vanished {
+        tx.execute(
+            TOMBSTONE_TAG,
+            &[
+                Param::from(id.as_str()),
+                Param::from(client.as_str()),
+                Param::from(hlc),
+            ],
+        )?;
+        delta.retired += 1;
+    }
+    Ok(delta)
+}
+
+// ---------------------------------------------------------------------------------------------
+// 读取
+// ---------------------------------------------------------------------------------------------
+
+/// 读回的一行提及。刻意不实现 `Debug`（原文与规范值是资料内容）。
+#[derive(Clone, PartialEq)]
+pub(crate) struct StoredMention {
+    pub(crate) id: String,
+    pub(crate) document_id: String,
+    pub(crate) block_id: String,
+    pub(crate) span_start: u64,
+    pub(crate) span_end: u64,
+    /// 附加区间的 JSON（`Vec<MentionPart>`）；没有时为空。
+    pub(crate) parts: Option<String>,
+    pub(crate) entity_type: String,
+    pub(crate) raw: String,
+    pub(crate) normalized: Option<String>,
+    pub(crate) canon_v: Option<u32>,
+    pub(crate) extractor_id: String,
+    pub(crate) extractor_version: String,
+    pub(crate) rule: Option<String>,
+    pub(crate) pack_version: Option<String>,
+    pub(crate) confidence: f64,
+    /// 属性的 JSON（`Vec<AttributePair>`）。
+    pub(crate) attributes: String,
+    pub(crate) example: bool,
+    pub(crate) partial: bool,
+    pub(crate) unbound: bool,
+    pub(crate) parent_id: Option<String>,
+    pub(crate) deleted: bool,
+}
+
+fn mention_from_row(row: &Row<'_>) -> Result<StoredMention, SqlError> {
+    let span = |index: usize| -> Result<u64, SqlError> {
+        u64::try_from(row.get_i64(index)?).map_err(|_| SqlError::row_shape(index))
+    };
+    let flag = |index: usize| -> Result<bool, SqlError> { Ok(row.get_i64(index)? != 0) };
+    let canon_v = match row.get_opt_i64(9)? {
+        Some(value) => Some(u32::try_from(value).map_err(|_| SqlError::row_shape(9))?),
+        None => None,
+    };
+    Ok(StoredMention {
+        id: row.get_text(0)?,
+        document_id: row.get_text(1)?,
+        block_id: row.get_text(2)?,
+        span_start: span(3)?,
+        span_end: span(4)?,
+        parts: row.get_opt_text(5)?,
+        entity_type: row.get_text(6)?,
+        raw: row.get_text(7)?,
+        normalized: row.get_opt_text(8)?,
+        canon_v,
+        extractor_id: row.get_text(10)?,
+        extractor_version: row.get_text(11)?,
+        rule: row.get_opt_text(12)?,
+        pack_version: row.get_opt_text(13)?,
+        confidence: row.get_f64(14)?,
+        attributes: row.get_text(15)?,
+        example: flag(16)?,
+        partial: flag(17)?,
+        unbound: flag(18)?,
+        parent_id: row.get_opt_text(19)?,
+        deleted: flag(20)?,
+    })
+}
+
+/// `mention show`：按 ID 取一行（含墓碑）。
+pub(crate) fn mention_by_id(view: &Query<'_>, id: &str) -> Result<Option<StoredMention>, SqlError> {
+    view.query_opt(
+        &format!("SELECT {MENTION_COLUMNS} FROM ext_mention WHERE mention_id = ?1"),
+        &[Param::from(id)],
+        mention_from_row,
+    )
+}
+
+/// `mention list` 的一页的筛选与位置（由 `status::mention_page` 从契约参数构造）。
+pub(crate) struct PageQuery<'a> {
+    /// 只列这一份文档的提及。
+    pub(crate) document_id: Option<&'a str>,
+    /// 只列这一类型的提及（类型代码）。
+    pub(crate) entity_type: Option<&'a str>,
+    /// 只列这条规则命中的提及。
+    pub(crate) rule: Option<&'a str>,
+    /// 只列带这个保留标记的提及：`example`、`partial`、`unbound` 之一（常量列名，不是用户输入）。
+    pub(crate) flag_column: Option<&'static str>,
+    /// 也列出已退役（墓碑）的提及。
+    pub(crate) include_retired: bool,
+    /// 键集位置：上一页最后一行的（文档 ID，块 ID，起始偏移，提及 ID）；第一页为空。
+    pub(crate) after: Option<(&'a str, &'a str, i64, &'a str)>,
+    /// 至多取多少行（调用方已钳制）。
+    pub(crate) limit: u32,
+}
+
+/// `mention list` 的一页：按（文档 ID，块 ID，起始偏移，提及 ID）升序的键集分页。
+pub(crate) fn mention_page(
+    view: &Query<'_>,
+    query: &PageQuery<'_>,
+) -> Result<Vec<StoredMention>, SqlError> {
+    // `flag_column` 只取自 [`PageQuery`] 的常量（由枚举映射而来），不是用户输入。
+    let flag = query
+        .flag_column
+        .map_or_else(|| "0".to_string(), |column| format!("{column} = 1"));
+    let (has_after, document_id, block_id, span_start, mention_id) = match query.after {
+        Some((document, block, start, id)) => (1_i64, document, block, start, id),
+        None => (0, "", "", 0, ""),
+    };
+    view.query_all(
+        &format!(
+            "SELECT {MENTION_COLUMNS} FROM ext_mention \
+             WHERE (?1 IS NULL OR document_id = ?1) \
+               AND (?2 IS NULL OR entity_type = ?2) \
+               AND (?3 IS NULL OR rule = ?3) \
+               AND (?4 = 0 OR {flag}) \
+               AND (?5 = 1 OR deleted = 0) \
+               AND (?6 = 0 OR (document_id, block_id, span_start, mention_id) > (?7, ?8, ?9, ?10)) \
+             ORDER BY document_id, block_id, span_start, mention_id LIMIT ?11"
+        ),
+        &[
+            Param::from(query.document_id),
+            Param::from(query.entity_type),
+            Param::from(query.rule),
+            Param::from(query.flag_column.is_some()),
+            Param::from(query.include_retired),
+            Param::from(has_after),
+            Param::from(document_id),
+            Param::from(block_id),
+            Param::from(span_start),
+            Param::from(mention_id),
+            Param::from(i64::from(query.limit)),
+        ],
+        mention_from_row,
+    )
+}
+
+/// `mention show` 的同区间其他候选：同一文档、同一块、同一区间上别的提及（生效的），按类型与提及 ID 排序。
+pub(crate) fn same_span_candidates(
+    view: &Query<'_>,
+    mention: &StoredMention,
+) -> Result<Vec<StoredMention>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {MENTION_COLUMNS} FROM ext_mention \
+             WHERE document_id = ?1 AND block_id = ?2 AND span_start = ?3 AND span_end = ?4 \
+               AND mention_id <> ?5 AND deleted = 0 \
+             ORDER BY entity_type, mention_id"
+        ),
+        &[
+            Param::from(mention.document_id.as_str()),
+            Param::from(mention.block_id.as_str()),
+            Param::from(mention.span_start.min(i64::MAX as u64) as i64),
+            Param::from(mention.span_end.min(i64::MAX as u64) as i64),
+            Param::from(mention.id.as_str()),
+        ],
+        mention_from_row,
+    )
+}
+
+/// `mention show` 的子提及：以 `parent_id` 为父的生效提及，按块与区间排序。
+pub(crate) fn children_of(
+    view: &Query<'_>,
+    parent_id: &str,
+) -> Result<Vec<StoredMention>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {MENTION_COLUMNS} FROM ext_mention \
+             WHERE parent_id = ?1 AND deleted = 0 ORDER BY block_id, span_start, mention_id"
+        ),
+        &[Param::from(parent_id)],
+        mention_from_row,
+    )
+}
+
+/// 生效的提及按实体类型的计数（墓碑不算）；`document_id` 为 `Some` 时只数那份文档。
+pub(crate) fn count_mentions_by_type(
+    view: &Query<'_>,
+    document_id: Option<&str>,
+) -> Result<Vec<(String, u64)>, SqlError> {
+    view.query_all(
+        "SELECT entity_type, count(*) FROM ext_mention \
+         WHERE deleted = 0 AND (?1 IS NULL OR document_id = ?1) \
+         GROUP BY entity_type ORDER BY entity_type",
+        &[Param::from(document_id)],
+        |row| Ok((row.get_text(0)?, count_of(row.get_i64(1)?))),
+    )
+}
+
+/// 带保留标记的生效提及数：（示例值，掩码值，裸端口）。
+pub(crate) fn flag_counts(
+    view: &Query<'_>,
+    document_id: Option<&str>,
+) -> Result<(u64, u64, u64), SqlError> {
+    view.query_row(
+        "SELECT coalesce(sum(example), 0), coalesce(sum(partial), 0), coalesce(sum(unbound), 0) \
+         FROM ext_mention WHERE deleted = 0 AND (?1 IS NULL OR document_id = ?1)",
+        &[Param::from(document_id)],
+        |row| {
+            Ok((
+                count_of(row.get_i64(0)?),
+                count_of(row.get_i64(1)?),
+                count_of(row.get_i64(2)?),
+            ))
+        },
+    )
+}
+
+/// 生效的文档标签按标签的计数（墓碑不算；每个标签的文档数）；`document_id` 为 `Some` 时只数那份文档。
+pub(crate) fn tag_counts(
+    view: &Query<'_>,
+    document_id: Option<&str>,
+) -> Result<Vec<(String, u64)>, SqlError> {
+    view.query_all(
+        "SELECT tag, count(DISTINCT document_id) FROM ext_doc_tag \
+         WHERE deleted = 0 AND (?1 IS NULL OR document_id = ?1) GROUP BY tag ORDER BY tag",
+        &[Param::from(document_id)],
+        |row| Ok((row.get_text(0)?, count_of(row.get_i64(1)?))),
+    )
+}
+
+/// INTEGER 列读回 `u64`：负数（约束不允许，实际不可能）按 0。
+fn count_of(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// D94 第 3 点：身份列（块 ID、区间、附加区间、抽取器、类型）与 `raw` 写入后永不更新——
+    /// 三条 UPDATE 语句的列清单里都没有它们（`deleted` 与 `updated_*` 之外的列只有可变列）。
+    // REQ: ERS-002
+    #[test]
+    fn ers_002_update_statements_never_touch_identity_columns() {
+        for (name, sql) in [
+            ("UPDATE_MENTION", UPDATE_MENTION),
+            ("TOMBSTONE_MENTION", TOMBSTONE_MENTION),
+            ("UPDATE_TAG", UPDATE_TAG),
+            ("TOMBSTONE_TAG", TOMBSTONE_TAG),
+        ] {
+            let assignments = sql
+                .split_once(" SET ")
+                .unwrap_or_else(|| panic!("{name} 没有 SET"))
+                .1
+                .split(" WHERE ")
+                .next()
+                .unwrap_or_else(|| panic!("{name} 没有 WHERE"));
+            for column in [
+                "block_id",
+                "span_start",
+                "span_end",
+                "parts",
+                "extractor_id",
+                "extractor_version",
+                "entity_type",
+                "raw",
+                "document_id",
+                "created_by",
+                "created_hlc",
+            ] {
+                assert!(
+                    !assignments.contains(column),
+                    "{name} 不得更新身份列 {column}：{assignments}"
+                );
+            }
+        }
+        // 提及的 UPDATE 恰好更新这些可变列（以及复活）。
+        let assignments = UPDATE_MENTION
+            .split_once(" SET ")
+            .expect("SET")
+            .1
+            .split(" WHERE ")
+            .next()
+            .expect("WHERE");
+        for column in [
+            "normalized",
+            "canon_v",
+            "rule",
+            "pack_version",
+            "confidence",
+            "attributes",
+            "example",
+            "partial",
+            "unbound",
+            "parent_id",
+            "deleted",
+            "updated_by",
+            "updated_hlc",
+        ] {
+            assert!(assignments.contains(column), "缺少 {column}");
+        }
+        assert!(INSERT_MENTION.contains("raw"), "插入时才写 raw");
+    }
+
+    /// 写库边界上的规整：置信度夹在 [0, 1]，NaN 按 0。
+    #[test]
+    fn ext_001_confidence_is_clamped_before_it_reaches_the_check_constraint() {
+        assert_eq!(confidence_of(0.5), 0.5);
+        assert_eq!(confidence_of(1.5), 1.0);
+        assert_eq!(confidence_of(-0.5), 0.0);
+        assert_eq!(confidence_of(f32::NAN), 0.0);
+        assert_eq!(MENTION_RAW_MAX_BYTES, 16 * 1024);
+    }
+}

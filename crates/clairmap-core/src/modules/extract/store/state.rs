@@ -1,0 +1,193 @@
+//! 每份文档的抽取状态与用过的规则集的 SQL（`ext_doc_state`、`ext_ruleset`，都是 L 类；ADR-0039 D93 第 6 点、D94 第 1 点）。
+//!
+//! L 类表没有五列元数据、不同步、不随项目导出。`ext_doc_state` 的抽取列由抽取管线在提交时整行覆盖；
+//! 分类（YARA）的四列由 `classify` 各自更新，抽取的写入不碰它们。
+
+use crate::infra::db::{Param, Query, SqlError, Tx};
+
+/// 一份文档最近一次抽取的状态（写进 `ext_doc_state`）。
+pub(crate) struct DocState<'a> {
+    pub(crate) document_id: &'a str,
+    /// 最近一次抽取所读的解析代次。
+    pub(crate) parse_generation: u32,
+    /// 抽取代次（`job_task.generation`，`kind = extract`）。
+    pub(crate) extract_generation: u32,
+    /// 最近一次抽取所用规则集的指纹（64 位小写十六进制）。
+    pub(crate) ruleset_fp: &'a str,
+    /// 规范化版本（`CANON_VERSION`）。
+    pub(crate) canon_v: u32,
+    /// 引擎版本。
+    pub(crate) engine_version: &'a str,
+    /// 落库的提及数（生效的）。
+    pub(crate) mentions: u64,
+    /// 被降噪压掉、不落库的候选数。
+    pub(crate) suppressed: u64,
+    /// 因超长或无效丢弃的候选数（含写库边界上丢弃的）。
+    pub(crate) dropped: u64,
+    /// 候选数达到每份文档上限而截断。
+    pub(crate) truncated: bool,
+    /// 对应的任务 ID。
+    pub(crate) task_id: &'a str,
+}
+
+/// `u64` 计数写进 INTEGER 列：超过 `i64::MAX` 的（实际不可能）按 `i64::MAX` 记。
+fn sql_int(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// 写入一份文档的抽取状态：没有则插入，已有则只覆盖抽取的列（分类的列不动）。
+pub(crate) fn upsert_doc_state(tx: &mut Tx<'_>, state: &DocState<'_>) -> Result<(), SqlError> {
+    let exists = tx
+        .query_view()
+        .query_opt(
+            "SELECT 1 FROM ext_doc_state WHERE document_id = ?1",
+            &[Param::from(state.document_id)],
+            |row| row.get_i64(0),
+        )?
+        .is_some();
+    let hlc = tx.hlc_packed();
+    if exists {
+        tx.execute(
+            "UPDATE ext_doc_state SET parse_generation = ?2, extract_generation = ?3, \
+                 ruleset_fp = ?4, canon_v = ?5, engine_version = ?6, mentions = ?7, \
+                 suppressed = ?8, dropped = ?9, truncated = ?10, task_id = ?11, extracted_hlc = ?12 \
+             WHERE document_id = ?1",
+            &[
+                Param::from(state.document_id),
+                Param::from(state.parse_generation),
+                Param::from(state.extract_generation),
+                Param::from(state.ruleset_fp),
+                Param::from(state.canon_v),
+                Param::from(state.engine_version),
+                Param::from(sql_int(state.mentions)),
+                Param::from(sql_int(state.suppressed)),
+                Param::from(sql_int(state.dropped)),
+                Param::from(state.truncated),
+                Param::from(state.task_id),
+                Param::from(hlc),
+            ],
+        )?;
+    } else {
+        tx.execute(
+            "INSERT INTO ext_doc_state (document_id, parse_generation, extract_generation, \
+                 ruleset_fp, canon_v, engine_version, mentions, suppressed, dropped, truncated, \
+                 task_id, extracted_hlc) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            &[
+                Param::from(state.document_id),
+                Param::from(state.parse_generation),
+                Param::from(state.extract_generation),
+                Param::from(state.ruleset_fp),
+                Param::from(state.canon_v),
+                Param::from(state.engine_version),
+                Param::from(sql_int(state.mentions)),
+                Param::from(sql_int(state.suppressed)),
+                Param::from(sql_int(state.dropped)),
+                Param::from(state.truncated),
+                Param::from(state.task_id),
+                Param::from(hlc),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// 读回的一份文档的抽取状态（`doc show` 的抽取一节）。
+pub(crate) struct StateRow {
+    /// 最近一次抽取所用规则集的指纹。
+    pub(crate) ruleset_fp: String,
+    /// 被降噪压掉的候选数。
+    pub(crate) suppressed: u64,
+    /// 候选数达到上限而截断。
+    pub(crate) truncated: bool,
+    /// 是否已做过分类（YARA）。
+    pub(crate) classified: bool,
+}
+
+/// 文档的抽取状态；没有抽取过时为 `None`。
+pub(crate) fn state_of(view: &Query<'_>, document_id: &str) -> Result<Option<StateRow>, SqlError> {
+    view.query_opt(
+        "SELECT ruleset_fp, mentions, suppressed, truncated, classified_hlc IS NOT NULL \
+         FROM ext_doc_state WHERE document_id = ?1",
+        &[Param::from(document_id)],
+        |row| {
+            Ok(StateRow {
+                ruleset_fp: row.get_text(0)?,
+                suppressed: u64::try_from(row.get_i64(2)?).unwrap_or(0),
+                truncated: row.get_i64(3)? != 0,
+                classified: row.get_i64(4)? != 0,
+            })
+        },
+    )
+}
+
+/// 至少抽取过一次的文档数（`extract status`）。
+pub(crate) fn count_doc_states(view: &Query<'_>) -> Result<u64, SqlError> {
+    view.query_i64("SELECT count(*) FROM ext_doc_state", &[])
+        .map(|count| u64::try_from(count).unwrap_or(0))
+}
+
+/// 上次抽取所用规则集指纹与 `current_fp` 不同的文档数（`extract status` 的“有文档按旧规则集抽取”）。
+pub(crate) fn count_stale_states(view: &Query<'_>, current_fp: &str) -> Result<u64, SqlError> {
+    view.query_i64(
+        "SELECT count(*) FROM ext_doc_state WHERE ruleset_fp <> ?1",
+        &[Param::from(current_fp)],
+    )
+    .map(|count| u64::try_from(count).unwrap_or(0))
+}
+
+/// 上次抽取所用规则集指纹与 `current_fp` 不同的文档 ID，按 ID 升序、键集分页（`extract run --stale` 的候选）。
+pub(crate) fn stale_documents(
+    view: &Query<'_>,
+    current_fp: &str,
+    after: Option<&str>,
+    limit: u32,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT document_id FROM ext_doc_state WHERE ruleset_fp <> ?1 \
+           AND (?2 IS NULL OR document_id > ?2) ORDER BY document_id LIMIT ?3",
+        &[
+            Param::from(current_fp),
+            Param::from(after),
+            Param::from(i64::from(limit)),
+        ],
+        |row| row.get_text(0),
+    )
+}
+
+/// 把用过的规则集登记进 `ext_ruleset`（第一次用到时）：已有则不重复写，返回是否新写了行。
+pub(crate) fn ensure_ruleset(
+    tx: &mut Tx<'_>,
+    ruleset_fp: &str,
+    engine_version: &str,
+    canon_v: u32,
+    ontology_revision: u32,
+    packs_json: &str,
+    dictionaries_json: &str,
+) -> Result<bool, SqlError> {
+    let exists = tx
+        .query_view()
+        .query_opt(
+            "SELECT 1 FROM ext_ruleset WHERE ruleset_fp = ?1",
+            &[Param::from(ruleset_fp)],
+            |row| row.get_i64(0),
+        )?
+        .is_some();
+    if exists {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO ext_ruleset (ruleset_fp, engine_version, canon_v, ontology_revision, packs, \
+             dictionaries, first_used_hlc) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        &[
+            Param::from(ruleset_fp),
+            Param::from(engine_version),
+            Param::from(canon_v),
+            Param::from(ontology_revision),
+            Param::from(packs_json),
+            Param::from(dictionaries_json),
+            Param::from(tx.hlc_packed()),
+        ],
+    )?;
+    Ok(true)
+}

@@ -1,73 +1,409 @@
-//! 抽取状态的只读接口（ADR-0039 D99 第 1 点；由 s8-a1 实现）：`extract status`、`doc show` 的抽取一节、
-//! `mention list`、`mention show`。
+//! 抽取状态的只读接口（ADR-0039 D99 第 1 点）：`extract status`、`doc show` 的抽取一节、`mention list`、`mention show`。
 //!
-//! 步骤 0 的骨架：一律返回空结果。
+//! 只读 `ext_` 表与任务表（经 `infra::jobs`）；带值的输出（[`MentionList`]、[`MentionDetail`]）不实现 `Debug`，
+//! 原文与规范值是资料里的内容（LOG-004）。遮挡模式（SEC-012）：`masked` 为真时秘密类型的原文与规范值整值替换为
+//! 固定的遮挡串，不透露长度；由命令层按生效的 `display.mask_secrets` 传入（项目层只能收紧）。
 
+use clairmap_contracts::common::{Evidence, Span};
 use clairmap_contracts::extract_cmd::{
-    DocExtraction, ExtractStatus, FlagCounts, MentionDetail, MentionList, MentionListParams,
+    DocExtraction, ExtractStatus, FlagCounts, MentionDetail, MentionFlag, MentionList,
+    MentionListParams, MentionRow, TagCount, TypeCount,
 };
+use clairmap_contracts::ontology::{AttributePair, EntityType, Extractor, Mention, MentionPart};
+use clairmap_contracts::parse_cmd::{ReasonCount, TaskCount};
 
-use crate::infra::db::{Query, SqlError};
+use super::ruleset::active_ruleset;
+use super::store::{self, PageQuery, StoredMention};
+use crate::infra::db::{Query, SqlError, enum_text, hex_lower, meta_get, parse_enum};
+use crate::infra::jobs::{self, JobKind};
 
-/// 步骤 0 的骨架与“还没有抽取过任何文档”的规则集指纹：64 个 `0`（[`Ruleset::fingerprint`] 的空值）。
+/// “还没有抽取过任何文档”的规则集指纹：64 个 `0`（[`Ruleset::fingerprint`] 的空值）。
+///
+/// [`Ruleset::fingerprint`]: clairmap_rules::engine::Ruleset::fingerprint
+#[allow(
+    dead_code,
+    reason = "切片 8：s8-a4 登记命令、s8-b4 接入分类前没有模块外的调用方"
+)]
 pub(crate) const EMPTY_RULESET_FP: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
 
+/// 遮挡模式下代替秘密类型原文与规范值的固定字符串（长度不随值变）。
+#[allow(
+    dead_code,
+    reason = "切片 8：s8-a4 登记命令、s8-b4 接入分类前没有模块外的调用方"
+)]
+pub(crate) const MENTION_MASK: &str = clairmap_contracts::password_cmd::MASKED_VALUE;
+
+/// `mention list` 一页的缺省行数与上限（参数里的 `limit` 由这里钳制）。
+const PAGE_DEFAULT: u32 = 50;
+const PAGE_MAX: u32 = 1_000;
+
+/// 抽取与分类两种任务的计数（`extract status`）。
+const EXTRACT_KINDS: &[JobKind] = &[JobKind::Extract, JobKind::Classify];
+
 /// `extract status`（只读）：`view` 是项目库，`global` 是全局库（导入的包与启停）。
-///
-/// 步骤 0 的骨架：全部计数为 0。TODO(s8-a1)。
-#[allow(dead_code, reason = "切片 8 的接口冻结；s8-a1 实现并接入")]
-pub(crate) fn status(_view: &Query<'_>, _global: &Query<'_>) -> Result<ExtractStatus, SqlError> {
+#[allow(
+    dead_code,
+    reason = "切片 8：s8-a4 登记命令、s8-b4 接入分类前没有模块外的调用方"
+)]
+pub(crate) fn status(view: &Query<'_>, global: &Query<'_>) -> Result<ExtractStatus, SqlError> {
+    let active = active_ruleset(global, Some(view))?;
+    let fingerprint = hex_lower(&active.ruleset.fingerprint());
+    let tasks = jobs::state_counts_of(view, EXTRACT_KINDS)?
+        .into_iter()
+        .map(|(state, count)| TaskCount {
+            state: state.as_str().to_string(),
+            count,
+        })
+        .collect();
+    let failures = jobs::failure_counts_of(view, EXTRACT_KINDS)?
+        .into_iter()
+        .map(|(reason, count)| ReasonCount {
+            reason: enum_text(&reason).unwrap_or_default(),
+            count,
+        })
+        .collect();
+    let mentions = type_counts(view, None)?;
+    let (example, partial, unbound) = store::flag_counts(view, None)?;
+    let tags = store::tag_counts(view, None)?
+        .into_iter()
+        .map(|(tag, count)| TagCount { tag, count })
+        .collect();
     Ok(ExtractStatus {
-        tasks: Vec::new(),
-        failures: Vec::new(),
-        mentions: Vec::new(),
-        flags: FlagCounts::default(),
-        tags: Vec::new(),
-        documents_extracted: 0,
-        documents_stale: 0,
-        ruleset: EMPTY_RULESET_FP.to_string(),
+        tasks,
+        failures,
+        mentions,
+        flags: FlagCounts {
+            example,
+            partial,
+            unbound,
+        },
+        tags,
+        documents_extracted: store::count_doc_states(view)?,
+        documents_stale: store::count_stale_states(view, &fingerprint)?,
+        ruleset: fingerprint,
         canon_v: clairmap_contracts::ontology::CANON_VERSION,
         ontology_revision: clairmap_contracts::ontology::ONTOLOGY_REVISION,
-        db_canon_v: None,
-        db_ontology_revision: None,
-        yara_rules: 0,
+        db_canon_v: meta_number(view, "canon_v")?,
+        db_ontology_revision: meta_number(view, "ontology_revision")?,
+        yara_rules: active.ruleset.yara_rules().len() as u32,
     })
 }
 
-/// `doc show` 的抽取一节（只读）：文档从没排过抽取任务时为 `None`。
-///
-/// 步骤 0 的骨架：一律返回 `None`。TODO(s8-a1)。
-#[allow(dead_code, reason = "切片 8 的接口冻结；s8-a1 实现并接入")]
+/// `doc show` 的抽取一节（只读）：文档从没排过抽取任务、也没有抽取状态时为 `None`。
+#[allow(
+    dead_code,
+    reason = "切片 8：s8-a4 登记命令、s8-b4 接入分类前没有模块外的调用方"
+)]
 pub(crate) fn document_extraction(
-    _view: &Query<'_>,
-    _document_id: &str,
+    view: &Query<'_>,
+    document_id: &str,
 ) -> Result<Option<DocExtraction>, SqlError> {
-    Ok(None)
+    let task = jobs::latest_task_of(view, JobKind::Extract, document_id)?;
+    let state = store::state_of(view, document_id)?;
+    if task.is_none() && state.is_none() {
+        return Ok(None);
+    }
+    let mentions = type_counts(view, Some(document_id))?;
+    let (example, partial, unbound) = store::flag_counts(view, Some(document_id))?;
+    let tags = store::tag_counts(view, Some(document_id))?
+        .into_iter()
+        .map(|(tag, _)| tag)
+        .collect();
+    Ok(Some(DocExtraction {
+        state: task.map(|task| task.state.as_str().to_string()),
+        ruleset: state.as_ref().map(|state| state.ruleset_fp.clone()),
+        mentions,
+        flags: FlagCounts {
+            example,
+            partial,
+            unbound,
+        },
+        tags,
+        truncated: state.as_ref().is_some_and(|state| state.truncated),
+        suppressed: state.as_ref().map_or(0, |state| state.suppressed),
+        classified: state.as_ref().is_some_and(|state| state.classified),
+    }))
 }
 
-/// `mention list` 的一页（只读）。
+/// `mention list` 的一页（只读）。`masked` 为真时秘密类型的原文与规范值整值遮挡。
 ///
-/// 步骤 0 的骨架：空页。TODO(s8-a1)。
-#[allow(dead_code, reason = "切片 8 的接口冻结；s8-a1 实现并接入")]
+/// 排序键是（文档 ID，块 ID，起始偏移，提及 ID）；`cursor` 是上一页的 `next_cursor`（不透明字符串，十六进制编码的
+/// 四个排序键）。`doc` 必须是完整的文档 ID（前缀由命令层解析）。
+#[allow(
+    dead_code,
+    reason = "切片 8：s8-a4 登记命令、s8-b4 接入分类前没有模块外的调用方"
+)]
 pub(crate) fn mention_page(
-    _view: &Query<'_>,
-    _filter: &MentionListParams,
+    view: &Query<'_>,
+    filter: &MentionListParams,
+    masked: bool,
 ) -> Result<MentionList, SqlError> {
+    let limit = filter.limit.unwrap_or(PAGE_DEFAULT).clamp(1, PAGE_MAX);
+    let cursor = filter.cursor.as_deref().map(decode_cursor).transpose()?;
+    let entity_type = filter
+        .entity_type
+        .and_then(|entity_type| enum_text(&entity_type));
+    let flag_column = filter.flag.map(|flag| match flag {
+        MentionFlag::Example => "example",
+        MentionFlag::Partial => "partial",
+        MentionFlag::Unbound => "unbound",
+    });
+    let after = cursor.as_ref().map(|(document, block, start, id)| {
+        (document.as_str(), block.as_str(), *start, id.as_str())
+    });
+    let mut rows = store::mention_page(
+        view,
+        &PageQuery {
+            document_id: filter.doc.as_deref(),
+            entity_type: entity_type.as_deref(),
+            rule: filter.rule.as_deref(),
+            flag_column,
+            include_retired: filter.include_retired,
+            after,
+            // 多取一行判断有没有下一页。
+            limit: limit.saturating_add(1),
+        },
+    )?;
+    let next_cursor = if rows.len() > limit as usize {
+        rows.truncate(limit as usize);
+        rows.last().map(encode_cursor)
+    } else {
+        None
+    };
     Ok(MentionList {
-        items: Vec::new(),
-        next_cursor: None,
-        masked: false,
+        items: rows.iter().map(|row| row_of(row, masked)).collect(),
+        next_cursor,
+        masked,
     })
 }
 
-/// `mention show`（只读）：没有这个提及时为 `None`。
-///
-/// 步骤 0 的骨架：一律返回 `None`。TODO(s8-a1)。
-#[allow(dead_code, reason = "切片 8 的接口冻结；s8-a1 实现并接入")]
+/// `mention show`（只读）：没有这个提及时为 `None`。`masked` 为真时秘密类型的原文与规范值整值遮挡。
+#[allow(
+    dead_code,
+    reason = "切片 8：s8-a4 登记命令、s8-b4 接入分类前没有模块外的调用方"
+)]
 pub(crate) fn mention_detail(
-    _view: &Query<'_>,
-    _id: &str,
+    view: &Query<'_>,
+    id: &str,
+    masked: bool,
 ) -> Result<Option<MentionDetail>, SqlError> {
-    Ok(None)
+    let Some(row) = store::mention_by_id(view, id)? else {
+        return Ok(None);
+    };
+    let entity_type = entity_type_of(&row)?;
+    let parts: Vec<MentionPart> = match row.parts.as_deref() {
+        Some(text) => serde_json::from_str(text).map_err(|_| SqlError::row_shape(5))?,
+        None => Vec::new(),
+    };
+    let attributes: Vec<AttributePair> =
+        serde_json::from_str(&row.attributes).map_err(|_| SqlError::row_shape(15))?;
+    let secret = masked && entity_type.is_secret();
+    let value = |text: String| {
+        if secret {
+            MENTION_MASK.to_string()
+        } else {
+            text
+        }
+    };
+    let mention = Mention {
+        id: row.id.clone(),
+        document_id: row.document_id.clone(),
+        block_id: row.block_id.clone(),
+        span: span_of(row.span_start, row.span_end)?,
+        entity_type,
+        raw: value(row.raw.clone()),
+        normalized: value(row.normalized.clone().unwrap_or_default()),
+        extractor: Extractor {
+            id: row.extractor_id.clone(),
+            version: row.extractor_version.clone(),
+            rule: row.rule.clone(),
+        },
+        confidence: row.confidence as f32,
+        attributes,
+        parts: parts.clone(),
+        parent: row.parent_id.clone(),
+        pack_version: row.pack_version.clone(),
+        canon_v: row.canon_v,
+    };
+    let mut evidence = vec![Evidence {
+        document_id: row.document_id.clone(),
+        block_id: row.block_id.clone(),
+        span: Some(span_of(row.span_start, row.span_end)?),
+    }];
+    for part in &parts {
+        evidence.push(Evidence {
+            document_id: row.document_id.clone(),
+            block_id: part.block_id.clone(),
+            span: Some(part.span),
+        });
+    }
+    let candidates = store::same_span_candidates(view, &row)?;
+    let children = store::children_of(view, &row.id)?;
+    Ok(Some(MentionDetail {
+        mention,
+        evidence,
+        candidates: candidates.iter().map(|row| row_of(row, masked)).collect(),
+        children: children.iter().map(|row| row_of(row, masked)).collect(),
+        retired: row.deleted,
+        masked,
+    }))
+}
+
+/// 列表里的一行（带值）。
+fn row_of(row: &StoredMention, masked: bool) -> MentionRow {
+    let entity_type = parse_enum::<EntityType>(&row.entity_type).unwrap_or(EntityType::Ip);
+    let secret = masked && entity_type.is_secret();
+    let value = |text: &str| {
+        if secret {
+            MENTION_MASK.to_string()
+        } else {
+            text.to_string()
+        }
+    };
+    let mut flags = Vec::new();
+    if row.example {
+        flags.push(MentionFlag::Example);
+    }
+    if row.partial {
+        flags.push(MentionFlag::Partial);
+    }
+    if row.unbound {
+        flags.push(MentionFlag::Unbound);
+    }
+    MentionRow {
+        id: row.id.clone(),
+        document_id: row.document_id.clone(),
+        entity_type,
+        raw: value(&row.raw),
+        normalized: row.normalized.as_deref().map(value),
+        rule: row.rule.clone(),
+        confidence: row.confidence as f32,
+        flags,
+        parent: row.parent_id.clone(),
+        retired: row.deleted,
+    }
+}
+
+fn entity_type_of(row: &StoredMention) -> Result<EntityType, SqlError> {
+    parse_enum::<EntityType>(&row.entity_type).ok_or_else(|| SqlError::row_shape(6))
+}
+
+fn span_of(start: u64, end: u64) -> Result<Span, SqlError> {
+    Ok(Span {
+        start: u32::try_from(start).map_err(|_| SqlError::row_shape(3))?,
+        end: u32::try_from(end).map_err(|_| SqlError::row_shape(4))?,
+    })
+}
+
+/// 生效的提及按实体类型的计数（墓碑不算）。
+fn type_counts(view: &Query<'_>, document_id: Option<&str>) -> Result<Vec<TypeCount>, SqlError> {
+    store::count_mentions_by_type(view, document_id)?
+        .into_iter()
+        .map(|(text, count)| {
+            Ok(TypeCount {
+                entity_type: parse_enum::<EntityType>(&text)
+                    .ok_or_else(|| SqlError::row_shape(0))?,
+                count,
+            })
+        })
+        .collect()
+}
+
+/// `sys_meta` 里的版本号；没有这个键或不是数字时为空。
+fn meta_number(view: &Query<'_>, key: &str) -> Result<Option<u32>, SqlError> {
+    Ok(meta_get(view, key)?.and_then(|text| text.trim().parse::<u32>().ok()))
+}
+
+/// 游标：四个排序键（文档 ID，块 ID，起始偏移，提及 ID）以换行连接后的十六进制。
+fn encode_cursor(row: &StoredMention) -> String {
+    hex_lower(
+        format!(
+            "{}\n{}\n{}\n{}",
+            row.document_id, row.block_id, row.span_start, row.id
+        )
+        .as_bytes(),
+    )
+}
+
+fn decode_cursor(text: &str) -> Result<(String, String, i64, String), SqlError> {
+    let invalid = || SqlError::invalid_input("提及列表的游标无效");
+    if !text.len().is_multiple_of(2) || text.is_empty() {
+        return Err(invalid());
+    }
+    let mut bytes = Vec::with_capacity(text.len() / 2);
+    for pair in text.as_bytes().as_chunks::<2>().0 {
+        let digit = |byte: u8| match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            _ => None,
+        };
+        let (Some(high), Some(low)) = (digit(pair[0]), digit(pair[1])) else {
+            return Err(invalid());
+        };
+        bytes.push(high * 16 + low);
+    }
+    let decoded = String::from_utf8(bytes).map_err(|_| invalid())?;
+    let parts: Vec<&str> = decoded.split('\n').collect();
+    let [document, block, start, id] = parts.as_slice() else {
+        return Err(invalid());
+    };
+    let start = start.parse::<i64>().map_err(|_| invalid())?;
+    Ok((
+        (*document).to_string(),
+        (*block).to_string(),
+        start,
+        (*id).to_string(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 游标是四个排序键的十六进制：往返一致；不是十六进制、不是四个字段、偏移不是数字的都被拒绝。
+    #[test]
+    fn ers_002_mention_cursor_round_trips_and_rejects_garbage() {
+        let row = StoredMention {
+            id: "men_0123456789abcdef0123456789abcdef".into(),
+            document_id: "doc_11111111111111111111111111111111".into(),
+            block_id: "blk_22222222222222222222222222222222".into(),
+            span_start: 12,
+            span_end: 20,
+            parts: None,
+            entity_type: "ip".into(),
+            raw: "192.0.2.1".into(),
+            normalized: Some("192.0.2.1".into()),
+            canon_v: Some(1),
+            extractor_id: "clairmap.rules".into(),
+            extractor_version: "1".into(),
+            rule: Some("clairmap.network/ipv4".into()),
+            pack_version: Some("1.0.0".into()),
+            confidence: 0.5,
+            attributes: "[]".into(),
+            example: false,
+            partial: false,
+            unbound: false,
+            parent_id: None,
+            deleted: false,
+        };
+        let cursor = encode_cursor(&row);
+        assert!(cursor.bytes().all(|b| b.is_ascii_hexdigit()), "{cursor}");
+        assert_eq!(
+            decode_cursor(&cursor).expect("解码"),
+            (
+                row.document_id.clone(),
+                row.block_id.clone(),
+                12,
+                row.id.clone()
+            )
+        );
+        for bad in ["", "zz", "abc", &"00".repeat(8)] {
+            assert!(decode_cursor(bad).is_err(), "{bad:?} 应当被拒绝");
+        }
+        let wrong_fields = hex_lower(b"doc\nblk\n12");
+        assert!(decode_cursor(&wrong_fields).is_err());
+        let wrong_start = hex_lower(b"doc\nblk\nx\nmen_1");
+        assert!(decode_cursor(&wrong_start).is_err());
+    }
 }
