@@ -868,3 +868,56 @@ pub(crate) fn quality_from_json(text: Option<&str>) -> Vec<QualityFlag> {
     text.and_then(|text| serde_json::from_str(text).ok())
         .unwrap_or_default()
 }
+
+/// 测试：给一个文档直接写一代 `current` 的解析结果（不经 worker），供下游模块的测试准备“已解析的文档”。`blocks` 是
+/// （块类型，属性 JSON，文本，父块序号）；块 ID 随机生成。已有的 `current` 代改成 `superseded`。
+#[cfg(test)]
+pub(crate) fn seed_current_text(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+    blocks: &[(&str, Option<&str>, &str, Option<u32>)],
+) -> Result<(), SqlError> {
+    let generation = tx
+        .query_opt(
+            "SELECT COALESCE(MAX(generation) + 1, 0) FROM prs_result WHERE document_id = ?1",
+            &[Param::from(document_id)],
+            |row| row.get_i64(0),
+        )?
+        .unwrap_or(0);
+    tx.execute(
+        "UPDATE prs_result SET state = 'superseded' WHERE document_id = ?1 AND state = 'current'",
+        &[Param::from(document_id)],
+    )?;
+    let count = i64::try_from(blocks.len()).unwrap_or(i64::MAX);
+    let hlc = tx.hlc_packed();
+    let client_id = tx.client_id().to_string();
+    tx.execute(
+        "INSERT INTO prs_result (document_id, generation, state, task_id, parser_id, parser_version, blocks, \
+             created_hlc, created_by) VALUES (?1, ?2, 'current', 'test-task', 'test', '0', ?3, ?4, ?5)",
+        &[
+            Param::from(document_id),
+            Param::from(generation),
+            Param::from(count),
+            Param::from(hlc),
+            Param::from(client_id.as_str()),
+        ],
+    )?;
+    for (seq, (kind, attrs, text, parent)) in blocks.iter().enumerate() {
+        let block_id = crate::infra::ids::uuid_v7().map_err(|_| SqlError::row_shape(0))?;
+        tx.execute(
+            "INSERT INTO prs_block (document_id, generation, seq, block_id, parent_seq, kind, attrs, text, origin) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'native')",
+            &[
+                Param::from(document_id),
+                Param::from(generation),
+                Param::from(i64::try_from(seq).unwrap_or(i64::MAX)),
+                Param::from(block_id.as_str()),
+                Param::from(parent.map(i64::from)),
+                Param::from(*kind),
+                Param::from(*attrs),
+                Param::from(*text),
+            ],
+        )?;
+    }
+    Ok(())
+}
