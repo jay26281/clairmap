@@ -75,7 +75,7 @@
 | `USAGE` | 2 | 参数或用法错误 |
 | `NOT_FOUND` | 3 | 对象不存在，如所有导入根都不存在、批次或文档不存在 |
 | `CONFLICT` | 4 | 冲突，如重名项目、含糊的选择、同一批次正在另一个进程里运行 |
-| `DENIED` | 5 | 被策略拒绝，如出机未授权、项目不在 MCP 白名单、归档项目的写入、导入根在本机自己的数据目录里 |
+| `DENIED` | 5 | 被策略拒绝，如在线模型服务在假名化之前处理项目数据（LLM-002）、项目不在 MCP 白名单、归档项目的写入、导入根在本机自己的数据目录里 |
 | `INTEGRITY` | 6 | 完整性错误：解密失败、哈希链断裂、密钥文件损坏、对象存储损坏 |
 | `SANDBOX_UNAVAILABLE` | 7 | 实际沙箱等级低于最低等级，或沙箱没有按预期生效，或某个保护机制失效（如产品自己的位置在沙箱挡不住的卷上）；提示只指向 `doctor` 与文档，不给出降级命令 |
 | `PARTIAL` | 10 | 批量操作部分失败，如导入有失败的条目或命中文件数限额；`data` 仍是完整结果 |
@@ -231,6 +231,7 @@ $ clairmap project create --short-name 临澜科技
 | `OCR_KIND_UNAVAILABLE` | error | 沙箱的 `selfcheck` 试启动通过，但 `image` 种类在沙箱里起不来：图片解析会失败。`selfcheck` 已失败时不试、不报（原因由 `SANDBOX_*` 报） |
 | `PDF_KIND_UNAVAILABLE` | error | 沙箱的 `selfcheck` 试启动通过，但 `pdf` 种类（与 `image` 一样在锁死前预加载 OCR 模型）在沙箱里起不来：PDF 解析会失败（切片 7，ADR-0038 D89 第 3 点）。`selfcheck` 已失败或找不到 worker 时不试、不报；不改 `ocr.status` 与 `ocr.kind_trial`（那两项说的是图片） |
 | `OCR_CACHE` | info | 当前项目（`project use` 的上下文，没有时为默认项目）的 OCR 缓存有内容：项数、文字行数与字节数（切片 7，ADR-0038 D89）。只有项目 ID 与计数，不含文档、图片与识别出的文字。修复建议：不需要处理；要释放空间或让图片重新识别，运行 `clairmap parse clear-cache`。缓存是空的不报 |
+| `LLM_CONFIG_NOTICE` | warning / info | 模型配置的出机提醒（M2 第一包，ADR-0039 D91）：声明为自托管的配置按现在的解析结果指向公网地址（警告：内容会以明文离开本机网络，建议 HTTPS；用的是 `http://` 时再报一条）；在线服务的配置在假名化之前只能做连通测试（提示）。每套配置每条提醒一项，只有配置名与提醒，没有 Base URL 与地址；只解析主机名，不连接。修复建议：确认服务器是自己的，改用 `https://` 时用 `llm config-add <名称> --replace` 重新加入。在线服务用 `http://` 连公网地址时同样报 `plain_http_public`。语义分析模块的迁移还没执行时不报 |
 
 - OCR 缓存的统计（切片 7，ADR-0038 D89）：报告的可选字段 `ocr_cache`（`cli.doctor-report`）：`project_id`、`entries`（缓存项数）、`lines`（文字行数）、`bytes`（缓存行 JSON 的字节数，不含库的页开销）。doctor 只读打开当前项目的 `project.db`（不迁移、不做启动恢复、不写事件），只取这三个计数；缓存是空的照常给出（计数为 0），但不报 `OCR_CACHE`。当前项目缺 `project.key` 或 `project.db`（另由 `PROJECT_KEY_MISSING`、`PROJECT_DB_MISSING` 报告）、项目库打不开、解析模块的迁移还没执行（没有缓存表）时静默跳过，`ocr_cache` 不出现。与 OCR 的其余检查不同，它不依赖沙箱检查。
 
@@ -690,6 +691,19 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 - **`password remove <序号|条目 ID>` 或 `password remove --all`**：`target` 与 `--all` 必须恰好给一个（都没给或都给是 `USAGE`）。`target` 是 `password list` 当前的序号（从 1 起的十进制数）或条目 ID（完整 ID 或至少 8 个字符的前缀；含糊时 `CONFLICT` 并列出候选）；列表顺序会随成功记录变化，脚本里用 ID 更稳。输出 `cli.password-remove-result`（`removed`：删掉的条数）。审计 `password_remove`，细节只有序号与个数。
 - **口令不出库**：口令只存在加密的项目库里，只经 `task` 控制帧在内存里交给 worker（序列化后的缓冲写完即清零）；不进日志、错误信息、审计细节、尝试记录、提示与临时文件（红线 1、LOG-004）；携带口令的输出类型不实现 `Debug`。哪个文件用了哪个口令不记录，成功只累计到口令自己（`success_count` 与 `last_success_at`）。wxapkg 的 AppID 候选不是口令本里的条目，不计成功。
 - **错误**：项目不存在 `NOT_FOUND`；归档项目 `DENIED`；写命令遇到库忙 `BUSY`（可稍后重试，第 12.6 节）；其余同第 3 节。接着的消费被沙箱拒绝或遇到冲突时与 `import` 相同：只提示、原命令照常成功（`parse` 里 `parse_unavailable` / `conflict` 为真）。
+
+### 12.9 语义分析命令（LLM-001–LLM-006、LLM-008–LLM-010、NTE-004，ADR-0039）
+
+规范见 llm.md。命令名至多两段，所以附录 A 草案里的 `llm config add` 写作 `llm config-add`，其余同理。输出类型都在 `clairmap-contracts/src/llm_cmd.rs`（`cli.llm-*`）。
+
+- **`llm config-add <名称> --protocol openai|anthropic --base-url <URL> --model <模型> [--kind local|self-hosted|online] [--api-key-stdin | --api-key-env <变量名>] [--tier N] [--default] [--replace]`**：加入一套配置（全局库，本机、跨项目）。**没有接收 API Key 的参数**（红线 8、LLM-001）：`--api-key-stdin` 从标准输入读一行，`--api-key-env` 读该环境变量；两个都给是 `USAGE`。不加 `--kind` 时按 Base URL 现在解析到的地址推断（llm.md 第 2 节），解析到公网地址或解析不了时 `USAGE` 并提示用 `--kind` 声明；声明 `local` 却解析到非回环地址也是 `USAGE`。同名配置已存在时 `CONFLICT`，`--replace` 覆盖（不给 Key 就沿用原来的）。本机第一套配置自动成为缺省。不连接服务。输出 `cli.llm-config-add-result`：配置（没有 Key，只有 `has_api_key`）与提醒（`warnings`：`public_address`、`plain_http_public`、`online_gated`）。
+- **`llm config-list`**、**`llm config-show <名称>`**（另有现在解析到的地址类别与提醒）、**`llm config-default <名称>`**、**`llm config-remove <名称>`**：找不到 `NOT_FOUND`；配置名不分大小写。
+- **`llm test [名称] [--tier N] [--quick]`**：对一套配置（缺省是缺省配置）跑探针（llm.md 第 5 节），只发内置的虚构文本，所以在线服务也可以测；写回结构化方式、速度、上下文，以及探针建议的档位（`--tier` 给了用手动档位，`--quick` 只做连通、结构化与速度，不改档位）。连不上或服务出错时 `CHECK_FAILED`（提示确认服务已启动后再 `llm test --quick`）；每次调用都记 `llm_call`（全局链）。输出 `cli.llm-test-report`：各探针的通过与数值、建议与写回的档位、提醒。
+- **`llm hw`**：只读。`cli.llm-hardware`：核数、内存、GPU 与显存（含统一内存）、指令集与各档的建议（模型规模、量化、说明）。不装、不下载、不跑引擎。
+- **`llm run [--document <文档> | --notes | --all] [--task classify|header_map|note_extract|block_extract] [--config <名称>] [--priority low|normal|high] [--enqueue-only] [--note-max-chars N]`**：按文档与任务入队，接着消费本项目的队列（`--enqueue-only` 只入队）。三种选择恰好给一个（`USAGE`）；`--notes` 选不超过 `--note-max-chars`（缺省 2000）字符的笔记。路由不到的逐项跳过并说明原因（`skipped`：`no_config`、`needs_tier`（附需要的档位）、`gate`、`queued`、`not_parsed`、`not_applicable` 等），**一套配置都没有时入队 0 个、以成功结束**（0 档）。已有别的进程在消费本项目的队列时只入队、`busy` 为真。输出 `cli.llm-run-report`：入队数、跳过、每个处理完的任务的结果（状态、块数、调用数、候选的通过与拒绝数、与上次的比对）、是否暂停、剩余任务数与预计耗时。进度事件的阶段是 `Analyzing`（第 5 节，ADR-0039 D95）。归档项目 `DENIED`。
+- **`llm queue [--all]`**、**`llm queue-pause`**、**`llm queue-resume`**（恢复并接着消费）、**`llm queue-cancel <任务ID> | --all`**：队列的查看与控制，`cli.llm-queue-report`。缺省只列未结束的任务，`--all` 另列已结束的（`done`、`failed`、`cancelled`，按入队时间从新到旧，至多 50 项）。暂停在块与块之间生效，取消在调用中途也生效。每次变更记 `llm_queue_change`（项目链）。
+- **`llm candidates <文档>`**：只读。`cli.llm-candidate-list`：一个文档在各任务最近一个完成的任务里的候选，含被落地校验拒绝的（`state = rejected` 与 `reason`）；候选有种类、类型、值、块 ID 与偏移、依据句、关系的两端、配置名、模型与模板版本。候选**不进提及层**（ADR-0039 D97）。
+- **不出现在输出里的**：API Key、请求体、响应体；错误说明只有类别与状态码（llm.md 第 4 节）。提示词与模型输出只存在加密的项目库里（`llm_call`）。
 
 ## 13. 日志命令（LOG-007、LOG-002）
 

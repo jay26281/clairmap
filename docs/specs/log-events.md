@@ -40,7 +40,9 @@
 | `parse` | 解析：长操作（第 6 节），`target` 为项目 ID，`detail` 见 sandbox.md 第 14.5 节（含最低等级与来源层、预计与实际等级、缺失项、网络是否依赖过滤平台）；逐文件细节在处理记录中。消费运行之前的重新入队（`parse run --retry-failed`、`unsupported` 的自动重排、`parse run --resume-held`、`doc reparse` 的代次加一，sandbox.md 第 12.8 节）是单事务的 `parse` 事件：成功记 `success`，`detail = {requeued}`（重新入队的个数）；`doc reparse` 在最新一代仍在排队或运行时被拒，记一条 `failure`（`error_class = op_conflict`），没有新建一代。消费运行的 done 事件（sandbox.md 第 14.5 节）另有 `held`（本次暂缓的任务数）与 `children_published`（本次展开并发布为文档的子文件数，`expand` 批次在同一事务里收尾）；begin 事件的 `trigger` 另有 `password`、`resume` |
 | `ocr_cache_clear` | 清空项目的 OCR 缓存（`parse clear-cache`，ADR-0038 D86 第 4 点，切片 7）：单事务事件，写在项目链，`target` 是项目 ID，`detail = {removed}`（删掉的缓存项数；缓存本来是空的为 0）。没有文档 ID、图片键与识别出的文字 |
 | `extract` | 抽取（批次级汇总，逐文件细节在处理记录中） |
-| `llm_call` | 模型调用，`detail` 含配置名、出机类别（本机 / 自托管 / 在线） |
+| `llm_call` | 模型调用（LOG-006、LLM-002，ADR-0039 D95、D96）：**每次调用一条**，连通测试也记。`detail` 的公共部分：`config`（配置名，只允许 ASCII 字母、数字与 `._-`）、`kind`（去向：`local`、`self_hosted`、`online`；审计的枚举值只用小写字母、数字与下划线，命令与 JSON 里写作 `self-hosted`）、`status`（`ok`、`invalid_output`、`error`、`cancelled`）、`address_class`（这次连接复核出的地址类别：`loopback`、`private`、`public`；被闸门拦下、没有连接时没有）。`llm test` 的探针写在**全局链**，`target` 是配置 ID，另有 `probe`（`connect`、`structured`、`speed`、`context`、`accuracy`）；任务队列的调用写在**项目链**，`target` 是项目 ID，另有 `job_id`（任务 ID）、`chunk`（块号，从 0 起）、`prompt_tokens`、`output_tokens`（服务报了才有）。队列的调用**先提交这条事件，同一事务里写调用的终态与候选**：事件写不进去，候选也不落库。闸门拒绝记 `denied`（没有连接）；连上之后的失败事件结果仍是 `success`、`status = error`，错误类别只记在项目库的调用记录里（`llm_call.error_class`，llm.md 第 4 节）。没有 Base URL、地址、提示词、模型输出与 API Key |
+| `llm_config_change` | 模型配置的变更（LLM-001，ADR-0039 D91–D93）：写在全局链，`target` 是配置 ID；`detail = {op, config, kind}`，`op` ∈ `add`（另有 `replaced`、`has_api_key` 两个标志）、`default`、`remove`、`tier`（`llm test` 写回档位，另有 `tier`）。没有 API Key 与 Base URL |
+| `llm_queue_change` | 模型任务队列（LLM-009，ADR-0039 D95）：写在项目链，`target` 是项目 ID；`detail.op` ∈ `enqueue`（另有 `jobs`、`skipped` 计数）、`run`（消费运行：互斥的长操作，结束时另有 `jobs`、`calls`、`failed` 计数）、`pause`、`resume`、`cancel`（另有 `jobs`）。没有文档名与内容 |
 | `mcp_call` | MCP 工具调用：调用方、工具名、返回数据量（MCP-008） |
 | `reveal` | 遮挡模式下查看凭据明文（SEC-012） |
 | `mask_mode_change` | 开启或关闭遮挡模式（SEC-012）：`detail = {key, enabled}`，`enabled` 是切换后的状态（`config unset` 回到缺省的关闭时为 `false`）；没有切换（值没变）不记。项目层的遮挡设置（只能收紧）也记这个动作，`target` 是项目 ID，`enabled` 是项目层操作后的值（command-api.md 第 11.5 节） |
@@ -279,6 +281,7 @@ hash = hex_lower(SHA-256( prev_hash 的 64 个 ASCII 字符 ‖ 0x00 ‖ JCS(去
 | 消费运行（`parse`） | `sandbox_unavailable`、`location_unprotected`、`worker_unavailable`、`op_conflict`、`db_busy`、`db_error`、`audit_error`、`project_archived`、`state_changed`、`project_gone`、`state_unknown`、`interrupted`、`dropped`；运行中途因运行级原因停止时取该原因的类别 | 沙箱不可用或低于最低等级；产品自己的位置在沙箱挡不住的卷上；worker 不可用；已有存活的消费运行（被拒的尝试记一条 `failure`，没有登记）；数据库忙到期限；数据库、审计的其他失败；登记之后复核发现项目已归档、状态变了、读不到或已删除；进程被杀（启动恢复补记）；句柄没有收尾。`parse` 的 `detail` 另有 `net_basis`、`exposed_volumes` 与四个 `loc_*` 标志（sandbox.md 第 14.5 节） |
 | 配置 | `replace_failed` | 配置文件替换失败后补记的失败事件（`config_change`） |
 | 主密钥导出 | `publish_failed`、`verify_failed` | 导出文件发布失败、写完读回校验不通过后补记的失败事件（`key_export`，第 3.1 节） |
+| 语义分析的出机闸门 | `gate_online`、`gate_mismatch`、`gate_unusable` | 在线服务在假名化之前不能发送项目数据；解析到的地址与配置的去向不符；只解析到不可连接的地址（`llm_call` 的 `denied` 事件，ADR-0039 D92）。主机解析失败（`gate_resolve`）不算拒绝：事件是 `status = error`，类别与连上之后的错误类别（`connect`、`tls`、`timeout`、`redirect_cross_host` 等）一样只记在项目库的调用记录里，见 llm.md 第 4 节 |
 
 被策略拒绝的导入（`denied`）记在全局链，`target` 是项目 ID，`error_class` 只有 `project_archived`（项目已归档，PRJ-006）与 `own_data`；导入核心拿不到全局库，`own_data` 与登记之后复核发现的 `project_archived`（核心先中止登记，再返回 `Denied`）都由命令层调用 `project::record_denied` 记账。
 

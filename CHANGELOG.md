@@ -230,7 +230,19 @@
   - 评测：`cargo xtask eval-parse` 覆盖新格式，候选口令文件支持 `[行业]` 分节，PDF 的 OCR 准确率单列；D59 的口径补充（用户 2026-12-06 定）：`no_text_layer` 与 `garbled_text_layer` 在文档同时带 `ocr_applied` 时不扣分，单独出现仍算 partial；全语料完全成功率 95.8%、不失败率 100.0%（补充之前的口径下是 95.1%），各格式的召回数字记进 ADR-0038 D90；Windows 上的补验见 ADR-0038 实现回写第 9 条。
   - 测试：各解析器的 `prs_003` / `prs_004` / `prs_005` / `prs_006` / `prs_009` / `prs_010` 用例；真实沙箱里的 `pdf` 种类与敌意 PDF 的变异测试；端到端的 PDF、扫描件识别与缓存命中、内嵌截图识别、加密 docx 等口令；升级测试的冻结点 `slice_7`。
   - 规范与文档：sandbox.md（`pdf` 种类、两个新帧与 `planning`、PDF 的 OCR 流程）、ir.md（Office 与 PDF 的映射、`garbled_text_layer`、`revision`）、command-api.md（`parse clear-cache`、`doc show` 的统计、新的 doctor 编码）；ADR-0038 改为已接受并加实现回写；决策记录登记 D81–D90；M1 验收记录补切片 7 的各需求行。
-
+- M2 第一包：语义分析（LLM）模块（ADR-0039，D91–D97；需求清单 v0.16）：
+  - 模型配置（LLM-001）：OpenAI 兼容（Chat Completions）与 Anthropic（Messages）两种协议，多套配置与缺省；配置在全局库 `llm_config`；API Key 只经 `--api-key-stdin` 或 `--api-key-env`，存在加密的全局库，输出只有 `has_api_key`。
+  - 出机闸门（LLM-002）：去向 `local`、`self-hosted`、`online`；每次连接前重新解析、分类并连接复核过的地址；在线服务在假名化之前不处理项目数据；自托管不需授权，解析到公网地址时在 `llm config-add`、`llm test`、`llm config-show` 与 `doctor`（新编码 `LLM_CONFIG_NOTICE`）里提醒并建议 HTTPS。
+  - 网络：核心里自写的阻塞式 HTTP/1.1 客户端（不跟随重定向、不读代理环境变量、大小与时间上限、流式可取消），TLS 用 rustls（`ring`）与系统证书库；`cargo xtask arch` 新规则 R15：网络类型只能出现在 `modules/llm/` 下。
+  - 能力档 0–4 与 `llm test` 的五项探针（连通、结构化输出、速度、上下文、准确率）建议档位；按任务的最低档路由；没有模型时（0 档）非模型功能照常；`llm hw` 的硬件建议（LLM-006、LLM-008）。
+  - 任务集 v1：文档分类与敏感级别、表头映射、随手记的实体与关系、文档块抽取；版本化的模板、数据边界标记、关掉思考段、本地 Schema 校验与落地校验（LLM-003 至 LLM-006）。
+  - 任务队列（LLM-009、LLM-010、NTE-004）：单并发、暂停 / 恢复 / 取消、按测得的速度估剩余时间、不合规的块重试一次、重跑比对；进度阶段 `Analyzing`；项目库新表 `llm_queue`、`llm_job`、`llm_call`（调用记录，LOG-006）、`llm_candidate`；审计动作 `llm_call` 补字段，新增 `llm_config_change`、`llm_queue_change`。
+  - 命令：`llm config-add`、`config-list`、`config-show`、`config-default`、`config-remove`、`llm test`、`llm hw`、`llm run`、`llm queue`、`queue-pause`、`queue-resume`、`queue-cancel`、`llm candidates`（输出类型 `cli.llm-*`）。候选停在本模块，不接入提及层。
+  - 评测：`cargo xtask eval-llm --config <名称>`（按任务的准确率、耗时、失败数，按档汇总，可记服务进程的内存峰值与探针结果）；虚构评测集 `testdata/llm-eval/`（31 条）。
+  - 1 档选型实验（本机 4 核、15 GiB、无 GPU，llama.cpp）：Qwen3.5-4B、Gemma 4 E4B、Qwen3.5-9B（都是 Q4_K_M）与 Anthropic 接口的子集，基线定为 Qwen3.5-4B；1 档门槛定为 3 token/秒、4K、0.70，输出上限 1024 token；数字在 ADR-0039“选型实验”与 M2 验收记录（新文件 docs/acceptance/M2.md），评测目标值待用户定。
+  - 测试：回环地址上的假模型服务（两种协议），覆盖坏 JSON、幻觉值、注入、超时、超大响应、跨主机重定向、取消与暂停恢复、审计先于数据；测试名带需求编号。
+  - 规范与文档：新规范 llm.md；log-events.md、command-api.md（第 12.9 节、`LLM_CONFIG_NOTICE`）；决策记录登记 D91–D97 并改“D9 的出机规则”；ADR-0009 加修订说明；ADR 索引补上 ADR-0038 与 ADR-0039。
+- 需求清单 v0.16：LLM-002 去掉“须在项目策略中授权”，公网地址改为“提醒并建议 HTTPS”，验收改为“自托管配置不需授权即可使用”；LLM-006、LLM-008 按能力档调整；术语表新增“能力档”；附录 A 的模型命令与实现对齐。
 ### Changed
 
 - 产品定名为 `clairmap`（2026-12-05）：crate（`clairmap-contracts` / `-core` / `-platform` / `-cli` / `-worker`）、可执行文件 `clairmap` 与 `clairmap-worker`、环境变量前缀 `CLAIRMAP_`、数据目录与密钥目录名、解析器标识 `clairmap.*`、Schema 与文档里的名称一并改为正式名称。HKDF 子密钥标签、审计检查点、销毁清单与项目名称摘要的域分隔字符串改为 `clairmap/v1/…`，此前构建写下的数据不能再打开（尚未发布，没有存量数据）；固定测试向量用独立实现重算（同一实现先复现了旧值），升级测试 `slice_3` 起的种子摘要重新登记一次。仓库自此重新开始，不带此前的提交历史。
