@@ -215,7 +215,14 @@
 
 | 编号 | 问题 | Claude 的建议与答复前的做法 | 影响需求 |
 |---|---|---|---|
-| — | 暂无待决策事项 | — | — |
+| G1 | 桌面界面的前端框架与构建工具 | 建议 Svelte 5 + TypeScript + Vite，包管理用 Node.js 自带的 npm。备选：React + TypeScript + Vite（生态最大）；不用构建工具的原生 ES 模块（随仓库放 Preact 与 htm 的单文件，不需要 Node.js，但没有类型检查）。选前两种要在开发机与 CI 上装 Node.js LTS，开发机现在没有。答复前不装、不建前端工程 | PLT-004、PLT-017、NFR-007 |
+| G2 | 界面 crate 的位置、名字与在 Linux 上的形态 | 建议 `crates/clairmap-gui`，可执行文件 `clairmap-gui`，前端工程在其下的 `ui/`；在 `cargo xtask arch` 登记为适配层，在 `crt-static` 登记为产品可执行文件。Tauri 依赖只对 Windows 与 macOS 目标生效，Linux 上这个 crate 编成一个只报“本平台没有桌面界面”的空壳，这样 Linux 上的 `cargo xtask ci` 不需要 WebKitGTK 与 Node.js，M2 那条线不受影响 | PLT-001、PLT-004、ARC-005 |
+| G3 | 界面进程怎样调用核心 | 建议进程内调用：界面进程链接 `clairmap-core`，前端只有一个通用入口 `run_command(规范名, 参数)`，转给 `Engine::run_command`，入口记为 `gui`；进度经 `Engine::with_progress` 转成界面事件；破坏性命令与“需要人确认”的命令由 Rust 一侧弹系统确认框，前端不能代答。常驻服务（PLT-010）是 M2 的内容，现在还没有；它落地后只换这一个入口的传输方式 | PLT-001、ARC-007、PLT-010、SEC-011 |
+| G4 | 新依赖的许可证与 `bans` | 实测 Tauri 2.13.0：全部目标 392 个包，Windows 目标约 218 个，没有 GPL、AGPL、LGPL。按现有 `deny.toml` 有两处不过：① 5 个 MPL-2.0 的包（`cssparser`、`cssparser-macros`、`selectors`、`dtoa-short`、`option-ext`），弱 copyleft、按文件生效，不改它们的源码就没有额外义务；建议按包名加例外，不把 MPL-2.0 加进全局允许表。② `tauri-utils` 依赖被禁用的 `infer`（魔数嗅探），它只用来判断随程序打包的前端资源的类型，不碰用户资料；建议保留禁用，只放行经 `tauri-utils` 引入的这一处（`wrappers`），并且不启用 Tauri 的本地文件协议 `asset:`。npm 依赖：建议在 `cargo xtask ci` 里按锁文件检查随产品分发的包的许可证，用同一张允许表 | ARC-010、ARC-014、SBX-001 |
+| G5 | 首批页面与范围 | 建议六页，都只用已有命令：项目列表与切换、导入（选择或拖入文件与文件夹；拖入文本转随手记）、解析进度、文档的结构化纯文本预览、随手记、审计日志查询；另加一个遮挡模式开关（改 `display.mask_secrets`，照常记审计）。凭据值的遮挡与点击查看随实体页面一起做，因为首批页面不显示抽取出的凭据。不做：图谱、审核队列、命中高亮、大文件虚拟滚动、剪贴板、托盘与全局快捷键、安装包、macOS 上的验证 | PRV-001、PRV-002、ING-015、LOG-007、SEC-012、PLT-015 |
+| G6 | WebView 里的明文暴露面 | 预览的明文会进入 WebView2 的渲染进程，那是系统的 `msedgewebview2.exe`，不受本程序的进程加固管。建议本切片做三件事：窗口用 InPrivate 模式（不落缓存与表单记录）、WebView2 的用户数据目录放进私有的数据目录、内容安全策略只允许本程序自带的资源并拦掉一切外部导航与新窗口。渲染进程的崩溃转储先不处理（按文件名登记 WER 排除会影响本机别的 WebView2 程序），记为已知缺口写进 ADR | SEC-006、SEC-008、PRV-002 |
+
+G1–G6 是桌面界面外壳（M3 先行部分）的取舍，2026-12-06 立项。决定后编正式的 D 编号：切片 7 的分支已用到 D90，M2 那条线也可能占号，届时取下一个空号。
 
 ## 切片 4 的决定（D51–D58，用户 2026-12-02 同意按草案开工）
 
