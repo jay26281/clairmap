@@ -1,0 +1,532 @@
+//! 一个文档的抽取会话：喂块、按近邻单元缓冲、跑匹配与收尾、外部引用、文档标签、预算与统计（ADR-0039 D93、D101 第 4 点）。
+//!
+//! 块按到达顺序进缓冲。近邻单元是“同一父块的同一表格行”或“同一父块下键路径前缀相同的并列键”，其余块各自成一个单元；
+//! 一个单元最多 256 块或 8 MiB，超了就封口。单元在下一单元的第一块到达时处理（这时它才有可以拼接的下一块），
+//! `finish` 处理最后打开的那个。处理过的块文本最多留 32 MiB，给晚到的外部引用找目标。
+//!
+//! 预算：块与块之间、以及单元里的每条规则之前查时限，超时返回 [`ExtractError::Timeout`]，整份不提交；
+//! 候选数达到 `max_mentions` 就停止、标截断，照常提交。
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
+use std::time::Instant;
+
+use clairmap_contracts::common::Span;
+use clairmap_contracts::ir::{BlockKind, ExternalRefKind, HiddenReason, TextOrigin};
+use clairmap_contracts::ontology::{AttributePair, CANON_VERSION, EntityType};
+
+use super::draft::{Draft, MentionKey, Neighbors, PendingKey, Role, ScopeChoice, is_scoped};
+use super::matching::{TagHit, UnitRun};
+use super::util::{external_ref_kind_name, key_prefix};
+use super::{
+    BlockInput, Budget, CandidateMention, Compiled, DocTagHit, ExternalRefInput, ExtractError,
+    ExtractStats, Extraction,
+};
+use crate::canon::{self, CanonError};
+use crate::ids::doc_tag_id;
+
+/// 一个近邻单元最多缓冲这么多块。
+pub(super) const UNIT_MAX_BLOCKS: usize = 256;
+/// 一个近邻单元最多缓冲这么多字节的文本。
+const UNIT_MAX_BYTES: usize = 8 << 20;
+/// 处理过的块文本最多留这么多字节，给晚到的外部引用找目标。
+const RETAIN_BYTES: usize = 32 << 20;
+/// 记住最近这么多块的 ID，供后来的子块解析父块 ID。
+const RECENT_IDS: usize = 65_536;
+/// 样例与 `rule test` 里最多留这么多条只打标签的命中。
+const TAG_HITS_MAX: usize = 256;
+
+/// 缓冲里的一块。
+pub(crate) struct FedBlock {
+    pub seq: u32,
+    pub block_id: String,
+    pub parent_seq: Option<u32>,
+    pub parent_id: Option<String>,
+    pub kind: BlockKind,
+    /// `key_value` / `metadata` 块的键（完整键路径）；其他块为空。
+    pub key: Option<String>,
+    pub text: String,
+    /// 源文本里的字节区间（判断两块是不是直接相接）。
+    pub source_span: Option<Span>,
+    pub hidden: Option<HiddenReason>,
+    pub origin: TextOrigin,
+    pub confidence: Option<f32>,
+}
+
+/// 会话为什么停了。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stop {
+    Running,
+    /// 候选数达到上限。
+    Truncated,
+    /// 超过时限。
+    TimedOut,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UnitKey {
+    Single,
+    Row { parent: Option<u32>, row: u32 },
+    Keys { parent: Option<u32>, prefix: String },
+}
+
+struct Unit {
+    key: UnitKey,
+    range: Range<usize>,
+    neighbors: Neighbors,
+    /// 到了单元的上限：下一块即使同组也另起一个单元。
+    sealed: bool,
+    bytes: usize,
+}
+
+/// 密钥类型对应的指纹元数据块的名字（PEM 原文块的 `metadata` 子块）。
+fn fingerprint_name(entity_type: EntityType) -> Option<&'static str> {
+    use EntityType as E;
+    match entity_type {
+        E::PrivateKey => Some("private_key.public_key_fingerprint"),
+        E::PublicKey => Some("public_key.sha256_fingerprint"),
+        E::Certificate => Some("certificate.sha256_fingerprint"),
+        _ => None,
+    }
+}
+
+/// 指纹元数据块的名字（PEM 原文块的 `metadata` 子块）；不是指纹块时为空。
+fn fingerprint_block_name(name: &str) -> Option<&'static str> {
+    match name {
+        "private_key.public_key_fingerprint" => Some("private_key.public_key_fingerprint"),
+        "public_key.sha256_fingerprint" => Some("public_key.sha256_fingerprint"),
+        "certificate.sha256_fingerprint" => Some("certificate.sha256_fingerprint"),
+        _ => None,
+    }
+}
+
+fn key_of(kind: &BlockKind) -> Option<String> {
+    match kind {
+        BlockKind::KeyValue { key } => Some(key.clone()),
+        BlockKind::Metadata { name } => Some(name.clone()),
+        _ => None,
+    }
+}
+
+/// 一个文档的抽取会话。
+pub struct ExtractSession<'r> {
+    pub(crate) rs: &'r Compiled,
+    pub(crate) document_id: String,
+    budget: Budget,
+    /// 只跑这些规则（样例与 `rule test`），这时不看 `enabled`。
+    pub(crate) only: Option<Vec<bool>>,
+    /// 会话缓冲：处理过的块留在前面（给外部引用找目标），没处理的单元在末尾。
+    pub(crate) buffer: Vec<FedBlock>,
+    /// `buffer[..processed_until]` 已经处理过。
+    processed_until: usize,
+    retained_bytes: usize,
+    /// 块的到达序号 → 缓冲下标（块还在缓冲里时有效）。
+    by_seq: HashMap<u32, usize>,
+    block_ids: HashMap<u32, String>,
+    id_order: VecDeque<u32>,
+    open: Option<Unit>,
+    pub(crate) mentions: Vec<CandidateMention>,
+    pub(crate) index: HashMap<MentionKey, usize>,
+    pub(crate) stats: ExtractStats,
+    pub(crate) stopped: Stop,
+    pub(crate) truncated: bool,
+    pub(crate) max_mentions: usize,
+    pub(crate) pending_keys: Vec<PendingKey>,
+    /// 解析器算好的密钥指纹：`(原文块的到达序号, 元数据块的名字)` → 指纹。
+    fingerprints: HashMap<(u32, &'static str), String>,
+    tags: Vec<DocTagHit>,
+    tag_seen: HashSet<(usize, String)>,
+    /// 只打标签的规则的命中（样例与 `rule test` 用，带原文，所以有上限）。
+    pub(crate) tag_hits: Vec<TagHit>,
+    keep_tag_hits: bool,
+}
+
+impl<'r> ExtractSession<'r> {
+    pub(crate) fn new(
+        rs: &'r Compiled,
+        document_id: &str,
+        budget: Budget,
+        only: Option<Vec<bool>>,
+        keep_tag_hits: bool,
+    ) -> Self {
+        Self {
+            rs,
+            document_id: document_id.to_string(),
+            budget,
+            only,
+            buffer: Vec::new(),
+            processed_until: 0,
+            retained_bytes: 0,
+            by_seq: HashMap::new(),
+            block_ids: HashMap::new(),
+            id_order: VecDeque::new(),
+            open: None,
+            mentions: Vec::new(),
+            index: HashMap::new(),
+            stats: ExtractStats::default(),
+            stopped: Stop::Running,
+            truncated: false,
+            max_mentions: budget.max_mentions as usize,
+            pending_keys: Vec::new(),
+            fingerprints: HashMap::new(),
+            tags: Vec::new(),
+            tag_seen: HashSet::new(),
+            tag_hits: Vec::new(),
+            keep_tag_hits,
+        }
+    }
+
+    pub(crate) fn check_deadline(&mut self) -> Result<(), ExtractError> {
+        if self.stopped == Stop::TimedOut {
+            return Err(ExtractError::Timeout);
+        }
+        if let Some(deadline) = self.budget.deadline
+            && Instant::now() >= deadline
+        {
+            self.stopped = Stop::TimedOut;
+            return Err(ExtractError::Timeout);
+        }
+        Ok(())
+    }
+
+    fn remember_id(&mut self, seq: u32, id: &str) {
+        self.block_ids.insert(seq, id.to_string());
+        self.id_order.push_back(seq);
+        while self.id_order.len() > RECENT_IDS {
+            if let Some(old) = self.id_order.pop_front() {
+                self.block_ids.remove(&old);
+            }
+        }
+    }
+
+    /// 喂一块。
+    pub fn feed(&mut self, block: &BlockInput<'_>) -> Result<(), ExtractError> {
+        self.check_deadline()?;
+        if self.stopped != Stop::Running {
+            // 已经停了（候选数到上限）：后面的块只计数，不再缓冲。
+            self.stats.blocks += 1;
+            self.stats.bytes += block.text.len() as u64;
+            return Ok(());
+        }
+        let parent_id = block
+            .parent_seq
+            .and_then(|seq| self.block_ids.get(&seq).cloned());
+        self.stats.blocks += 1;
+        self.stats.bytes += block.text.len() as u64;
+        self.remember_id(block.seq, block.block_id);
+        if let (BlockKind::Metadata { name }, Some(parent)) = (&block.kind, block.parent_seq)
+            && let Some(name) = fingerprint_block_name(name)
+        {
+            self.fingerprints
+                .insert((parent, name), block.text.to_string());
+        }
+        let at = self.buffer.len();
+        self.by_seq.insert(block.seq, at);
+        self.buffer.push(FedBlock {
+            seq: block.seq,
+            block_id: block.block_id.to_string(),
+            parent_seq: block.parent_seq,
+            parent_id,
+            kind: block.kind.clone(),
+            key: key_of(block.kind),
+            text: block.text.to_string(),
+            source_span: block.locator.source_span,
+            hidden: block.hidden,
+            origin: block.origin,
+            confidence: block.confidence,
+        });
+        let key = unit_key(&self.buffer[at]);
+        let neighbors = neighbors_of(&key);
+        let extends = self
+            .open
+            .as_ref()
+            .is_some_and(|open| !open.sealed && open.key == key);
+        if extends {
+            let open = self.open.as_mut().expect("上面判断过有打开的单元");
+            open.range.end = at + 1;
+            open.bytes += block.text.len();
+            if open.range.len() >= UNIT_MAX_BLOCKS || open.bytes >= UNIT_MAX_BYTES {
+                open.sealed = true;
+            }
+        } else {
+            if let Some(closed) = self.open.take() {
+                self.process_unit(&closed)?;
+            }
+            self.open = Some(Unit {
+                key,
+                range: at..at + 1,
+                neighbors,
+                sealed: false,
+                bytes: block.text.len(),
+            });
+        }
+        Ok(())
+    }
+
+    /// 喂一条外部引用：目标原文在它所在的块里出现时产出一条 url / file_share 提及（属性 `ref_kind`），
+    /// 否则是文档标签 `external_ref:<种类>`。
+    pub fn feed_external_ref(&mut self, r: &ExternalRefInput<'_>) -> Result<(), ExtractError> {
+        self.check_deadline()?;
+        let found = r
+            .block_seq
+            .and_then(|seq| self.by_seq.get(&seq).copied())
+            .and_then(|at| self.buffer[at].text.find(r.target).map(|start| (at, start)));
+        let located = found.and_then(|(at, start)| {
+            let entity_type = ref_entity_type(r.kind, r.target)?;
+            let span = Span {
+                start: start as u32,
+                end: (start + r.target.len()) as u32,
+            };
+            Some((at, span, entity_type))
+        });
+        let Some((at, span, entity_type)) = located else {
+            let tag = format!("external_ref:{}", external_ref_kind_name(r.kind));
+            if self.tag_seen.insert((usize::MAX, tag.clone())) {
+                self.tags.push(DocTagHit {
+                    id: doc_tag_id(&self.document_id, "external_ref", "", &tag),
+                    tag,
+                    rule: String::new(),
+                    pack_version: String::new(),
+                });
+            }
+            return Ok(());
+        };
+        // 同一区间同一类型已经有提及（规则先找到的）：只把 `ref_kind` 补上去。
+        let key = MentionKey::new(&self.buffer[at].block_id, span, &[], entity_type);
+        if let Some(&existing) = self.index.get(&key) {
+            push_attribute(
+                &mut self.mentions[existing].attributes,
+                "ref_kind",
+                external_ref_kind_name(r.kind),
+            );
+            return Ok(());
+        }
+        let draft = Draft {
+            rule: None,
+            block: at,
+            span,
+            parts: Vec::new(),
+            raw: r.target.to_string(),
+            value: r.target.to_string(),
+            entity_type,
+            attributes: vec![AttributePair {
+                name: "ref_kind".into(),
+                value: external_ref_kind_name(r.kind).to_string(),
+            }],
+            parent: None,
+            parent_id: None,
+            role: Role::Ref,
+            confidence: REF_CONFIDENCE,
+            partial: false,
+            unbound: false,
+            bind_group: None,
+            bind_role: None,
+            scope: if is_scoped(entity_type) {
+                ScopeChoice::Unknown
+            } else {
+                ScopeChoice::NotScoped
+            },
+        };
+        self.emit_draft(&draft)?;
+        Ok(())
+    }
+
+    /// 结束会话，产出结果。
+    pub fn finish(self) -> Result<Extraction, ExtractError> {
+        self.finish_with_tags().map(|(extraction, _)| extraction)
+    }
+
+    /// 结束会话，连同只打标签的规则的命中（样例与 `rule test` 用）。
+    pub(crate) fn finish_with_tags(mut self) -> Result<(Extraction, Vec<TagHit>), ExtractError> {
+        if self.stopped == Stop::TimedOut {
+            return Err(ExtractError::Timeout);
+        }
+        self.check_deadline()?;
+        if let Some(open) = self.open.take() {
+            self.process_unit(&open)?;
+        }
+        self.resolve_pending_keys();
+        Ok((
+            Extraction {
+                mentions: self.mentions,
+                tags: self.tags,
+                stats: self.stats,
+                truncated: self.truncated,
+            },
+            self.tag_hits,
+        ))
+    }
+
+    /// 处理一个封口的单元：匹配、文档标签、收尾。
+    fn process_unit(&mut self, unit: &Unit) -> Result<(), ExtractError> {
+        if self.stopped != Stop::Running {
+            self.processed_until = unit.range.end;
+            return Ok(());
+        }
+        self.check_deadline()?;
+        let range = unit.range.clone();
+        let neighbors = unit.neighbors.clone();
+        let mut run = UnitRun::new(self.rs, &self.buffer, range.clone());
+        run.only = self.only.as_deref();
+        run.deadline = self.budget.deadline;
+        run.document_id = &self.document_id;
+        let run = match run.run() {
+            Ok(run) => run,
+            Err(error) => {
+                if error == ExtractError::Timeout {
+                    self.stopped = Stop::TimedOut;
+                }
+                return Err(error);
+            }
+        };
+        // 匹配阶段就丢掉的（超长、校验器不过）也算进候选数：candidates = 留下的 + suppressed + 丢弃的 + 重复的。
+        self.stats.candidates += run.stats.dropped_oversize + run.stats.dropped_invalid;
+        self.stats.dropped_oversize += run.stats.dropped_oversize;
+        self.stats.dropped_invalid += run.stats.dropped_invalid;
+        let UnitRun {
+            drafts, tag_hits, ..
+        } = run;
+        self.record_tags(tag_hits);
+        self.finalize_drafts(drafts, &range, &neighbors)?;
+        self.processed_until = range.end;
+        self.retained_bytes += unit.bytes;
+        self.compact();
+        Ok(())
+    }
+
+    /// 只打标签的规则命中 → 文档标签（同一规则同一标签一份文档一条）。
+    fn record_tags(&mut self, hits: Vec<TagHit>) {
+        for hit in hits {
+            if self.keep_tag_hits && self.tag_hits.len() < TAG_HITS_MAX {
+                self.tag_hits.push(hit.clone());
+            }
+            let rule = &self.rs.rules[hit.rule];
+            for tag in &rule.tags {
+                if self.tag_seen.insert((hit.rule, tag.clone())) {
+                    self.tags.push(DocTagHit {
+                        id: doc_tag_id(&self.document_id, "rule", &rule.reference, tag),
+                        tag: tag.clone(),
+                        rule: rule.reference.clone(),
+                        pack_version: rule.pack_version.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// 留着的块文本超过上限：把处理过的块从缓冲里丢掉。
+    fn compact(&mut self) {
+        if self.retained_bytes <= RETAIN_BYTES {
+            return;
+        }
+        let cut = std::mem::take(&mut self.processed_until);
+        self.buffer.drain(..cut);
+        self.retained_bytes = 0;
+        self.by_seq.retain(|_, at| {
+            if *at < cut {
+                false
+            } else {
+                *at -= cut;
+                true
+            }
+        });
+        if let Some(open) = &mut self.open {
+            open.range.start -= cut;
+            open.range.end -= cut;
+        }
+    }
+
+    /// 密钥类候选的规范值：指纹元数据子块这时都到了。
+    fn resolve_pending_keys(&mut self) {
+        let mut removed = Vec::new();
+        for pending in &self.pending_keys {
+            let scope = pending.scope.scope(&self.document_id);
+            let fingerprint = fingerprint_name(pending.entity_type)
+                .and_then(|name| self.fingerprints.get(&(pending.block_seq, name)))
+                .map(String::as_str);
+            let Some(mention) = self.mentions.get_mut(pending.mention) else {
+                continue;
+            };
+            match canon::canonical(
+                pending.entity_type,
+                &canon::CanonInput {
+                    raw: &pending.value,
+                    scope,
+                    worker_fingerprint: fingerprint,
+                },
+            ) {
+                Ok(value) => {
+                    mention.normalized = Some(value);
+                    mention.canon_v = Some(CANON_VERSION);
+                }
+                Err(CanonError::NeedsWorker) => {
+                    push_attribute(&mut mention.attributes, "canon_pending", "worker");
+                }
+                Err(CanonError::NotDeterministic) => {}
+                Err(CanonError::Invalid | CanonError::TooLong | CanonError::ContainsNul) => {
+                    self.stats.dropped_invalid += 1;
+                    removed.push(pending.mention);
+                }
+            }
+        }
+        if removed.is_empty() {
+            return;
+        }
+        self.mentions = std::mem::take(&mut self.mentions)
+            .into_iter()
+            .enumerate()
+            .filter(|(at, _)| !removed.contains(at))
+            .map(|(_, mention)| mention)
+            .collect();
+        self.index.clear();
+        for (at, mention) in self.mentions.iter().enumerate() {
+            self.index.insert(MentionKey::of(mention), at);
+        }
+    }
+}
+
+/// 外部引用的置信度：解析器记录的引用，目标是原样记下的。
+const REF_CONFIDENCE: f32 = 0.9;
+
+/// 外部引用的目标是什么提及：UNC 路径是 file_share，带方案的是 url，其余不是提及（只打标签）。
+fn ref_entity_type(kind: ExternalRefKind, target: &str) -> Option<EntityType> {
+    use EntityType as E;
+    let unc =
+        kind == ExternalRefKind::UncPath || target.starts_with("\\\\") || target.starts_with("//");
+    if unc {
+        return Some(E::FileShare);
+    }
+    target.contains("://").then_some(E::Url)
+}
+
+fn push_attribute(list: &mut Vec<AttributePair>, name: &str, value: &str) {
+    if !list.iter().any(|attribute| attribute.name == name) {
+        list.push(AttributePair {
+            name: name.to_string(),
+            value: value.to_string(),
+        });
+    }
+}
+
+fn unit_key(block: &FedBlock) -> UnitKey {
+    match &block.kind {
+        BlockKind::TableCell { row, .. } => UnitKey::Row {
+            parent: block.parent_seq,
+            row: *row,
+        },
+        _ if block.key.is_some() => UnitKey::Keys {
+            parent: block.parent_seq,
+            prefix: key_prefix(block.key.as_deref().unwrap_or("")).to_ascii_lowercase(),
+        },
+        _ => UnitKey::Single,
+    }
+}
+
+/// 会话用的近邻范围（[`Neighbors`]）。
+fn neighbors_of(key: &UnitKey) -> Neighbors {
+    match key {
+        UnitKey::Single => Neighbors::None,
+        UnitKey::Row { .. } => Neighbors::Row,
+        UnitKey::Keys { .. } => Neighbors::Keys,
+    }
+}
