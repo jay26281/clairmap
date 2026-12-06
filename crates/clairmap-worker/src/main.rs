@@ -155,6 +155,10 @@ fn run(kind: &WorkerKind, hello: Hello) -> i32 {
             let mut conn = session::open(Role::Task);
             session::exit_code(kinds::image::run_session(&mut conn, &hello))
         }
+        WorkerKind::Pdf => {
+            let mut conn = session::open(Role::Task);
+            session::exit_code(kinds::pdf::run_session(&mut conn, &hello))
+        }
         WorkerKind::Test(test) => run_test(test.as_str(), hello),
     }
 }
@@ -181,11 +185,11 @@ fn fail(step: Step, error: &ConfineError) -> ! {
     confine::exit_reserved(exit_code_for(step, error))
 }
 
-/// 预加载该种类的代码、库与模型（规范第 4.6 节第 2 步）。Rust 种类的代码已在可执行文件里；`image` 种类在这里读 OCR
-/// 模型并建推理图（不建线程，ADR-0037 D74 第 1 点；模型有问题只让 OCR 不可用，不让种类启动失败）。
+/// 预加载该种类的代码、库与模型（规范第 4.6 节第 2 步）。Rust 种类的代码已在可执行文件里；`image` 与 `pdf` 种类在这里读 OCR
+/// 模型并建推理图（不建线程，ADR-0037 D74 第 1 点、ADR-0038 D88 第 1 点；模型有问题只让 OCR 不可用，不让种类启动失败）。
 /// 测试种类在这里执行“锁死之前”的动作（建线程、提前退出、挂起）。
 fn preload(kind: &WorkerKind) -> Result<(), ()> {
-    if matches!(kind, WorkerKind::Image) {
+    if matches!(kind, WorkerKind::Image | WorkerKind::Pdf) {
         kinds::image::ocr::preload();
     }
     #[cfg(feature = "test-kinds")]
@@ -205,6 +209,7 @@ fn lockable(kind: &WorkerKind) -> bool {
         | WorkerKind::Text
         | WorkerKind::Container
         | WorkerKind::Image
+        | WorkerKind::Pdf
         | WorkerKind::Test(_) => true,
     }
 }

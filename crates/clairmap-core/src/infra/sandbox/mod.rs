@@ -781,6 +781,23 @@ pub(crate) fn trial_image_kind(
     paths: &ProductPaths<'_>,
     config: &SandboxConfig,
 ) -> Result<(), TrialError> {
+    trial_kind(paths, config, &WorkerKind::Image)
+}
+
+/// 试启动一个 `pdf` 种类的 worker（`doctor`，ADR-0038 D89 第 3 点）：与 [`trial_image_kind`] 相同——`pdf` 种类同样在锁死
+/// 之前预加载 OCR 模型（D88 第 1 点）；不做卷自检、不发 `task`。只读。
+pub(crate) fn trial_pdf_kind(
+    paths: &ProductPaths<'_>,
+    config: &SandboxConfig,
+) -> Result<(), TrialError> {
+    trial_kind(paths, config, &WorkerKind::Pdf)
+}
+
+fn trial_kind(
+    paths: &ProductPaths<'_>,
+    config: &SandboxConfig,
+    kind: &WorkerKind,
+) -> Result<(), TrialError> {
     use clairmap_platform::sandbox::Platform;
     if matches!(Platform::current(), Platform::MacOs | Platform::Other) {
         return Err(TrialError::Unsupported);
@@ -790,7 +807,7 @@ pub(crate) fn trial_image_kind(
         config,
         &[],
         worker::LaunchMode::Confined,
-        &WorkerKind::Image,
+        kind,
         worker::Timing::default(),
     )
     .map(|_| ())

@@ -513,9 +513,9 @@ impl<'v, 'r, D: Dispatcher<'v>> DispatcherLane<'v, 'r, D> {
     }
 }
 
-/// 做 OCR 的种类（任务带 `task.ocr`、可以发 `ocr-plan`）：`image`（切片 6）。
+/// 做 OCR 的种类（任务带 `task.ocr`、可以发 `ocr-plan`）：`image`（切片 6）与 `pdf`（切片 7，ADR-0038 D85 第 4 点）。
 pub(crate) fn does_ocr(kind: &WorkerKind) -> bool {
-    matches!(kind, WorkerKind::Image)
+    matches!(kind, WorkerKind::Image | WorkerKind::Pdf)
 }
 
 impl<'v, D: Dispatcher<'v>> Lane for DispatcherLane<'v, '_, D> {

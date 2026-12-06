@@ -138,6 +138,15 @@ rqrr = "0.11"
 rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
 rten-tensor = "0.28"
 kamadak-exif = "0.6"
+# PDF（clairmap.pdf，ADR-0038 D81 第 4 点、取舍 S2），只进 clairmap-worker（WORKER_ONLY_PARSERS 把关）：hayro 全家是 Apache-2.0 OR MIT、
+# 纯 Rust、不起线程（V4）。按 S2 的条件 c 锁定精确版本（`=`），升级要重做许可证审计与语料评测；引擎只经 worker 的
+# `kinds/pdf/engine.rs` 使用，换引擎只改那一个文件。
+# - hayro-syntax：对象、交叉引用（含修复）、流解码（含 JBIG2、CCITT、JPEG 2000、DCT）与标准安全处理器的解密；
+# - hayro-interpret：解释内容流（字形的 Unicode 与位置、图片的摆放）；缺省特性内嵌 14 种标准字体的替身与预定义 CMap；
+# - hayro：把页面渲染成像素（扫描页整页 OCR 用，D85；渲染单线程）。
+hayro = "=0.9.0"
+hayro-interpret = "=0.9.0"
+hayro-syntax = "=0.9.0"
 schemars = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -6,7 +6,8 @@
 //!
 //! - `text` 种类（切片 4 的四个加切片 5 的八个）：表见 [`TEXT_PARSER_IDS`]、[`text_parsers`]；
 //! - `container` 种类（切片 5 新增，切片 7 加 docx、pptx、doc、ppt 四个，ADR-0038 D81 第 3 点）：表见 [`CONTAINER_PARSER_IDS`]、[`container_parsers`]；
-//! - `image` 种类（切片 6 新增，ADR-0037 D71）：只有 `clairmap.image`，见 [`image_parsers`]。
+//! - `image` 种类（切片 6 新增，ADR-0037 D71）：只有 `clairmap.image`，见 [`image_parsers`]；
+//! - `pdf` 种类（切片 7 新增，ADR-0038 D81 第 3 点）：只有 `clairmap.pdf`，见 [`pdf_parsers`]。
 //!
 //! 这里只有 ID 与版本常量，解析逻辑全在 `clairmap-worker`；核心不解析任何内容（红线 2）。`clairmap-worker` 一侧在自己的
 //! `kinds/text/parsers.rs` 与 `kinds/container/parsers.rs` 里复制同一组常量（worker 不依赖核心），两处由 ADR 的表钉住。
@@ -103,6 +104,13 @@ pub(crate) const PARSER_PPT_VERSION: &str = "1";
 pub(crate) const PARSER_IMAGE_ID: &str = "clairmap.image";
 pub(crate) const PARSER_IMAGE_VERSION: &str = "1";
 
+// ---- pdf 种类：切片 7（ADR-0038 D81 第 3 点、D84）----
+
+/// `clairmap.pdf`：pdf（文本层、属性、动作、附件、表单域；扫描页与页内截图的 OCR 见 D85）。OCR 用的模型另有档案标识，
+/// 换模型不改这里的版本（同 `clairmap.image`）。
+pub(crate) const PARSER_PDF_ID: &str = "clairmap.pdf";
+pub(crate) const PARSER_PDF_VERSION: &str = "1";
+
 /// 一个种类的解析器表：ID 与版本成对，顺序即 ADR 表中的顺序。
 const TEXT_TABLE: &[(&str, &str)] = &[
     (PARSER_TEXT_ID, PARSER_TEXT_VERSION),
@@ -134,6 +142,8 @@ const CONTAINER_TABLE: &[(&str, &str)] = &[
 ];
 
 const IMAGE_TABLE: &[(&str, &str)] = &[(PARSER_IMAGE_ID, PARSER_IMAGE_VERSION)];
+
+const PDF_TABLE: &[(&str, &str)] = &[(PARSER_PDF_ID, PARSER_PDF_VERSION)];
 
 fn parsers_of(table: &[(&str, &str)]) -> Vec<ParserInfo> {
     table
@@ -200,6 +210,11 @@ pub(crate) fn image_parsers() -> Vec<ParserInfo> {
     parsers_of(IMAGE_TABLE)
 }
 
+/// `pdf` 种类的解析器表（ADR-0038 D81 第 3 点）。
+pub(crate) fn pdf_parsers() -> Vec<ParserInfo> {
+    parsers_of(PDF_TABLE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,7 +262,19 @@ mod tests {
                 version: "1".to_owned(),
             }]
         );
-        for parsers in [text_parsers(), container_parsers(), image_parsers()] {
+        assert_eq!(
+            pdf_parsers(),
+            vec![ParserInfo {
+                id: "clairmap.pdf".to_owned(),
+                version: "1".to_owned(),
+            }]
+        );
+        for parsers in [
+            text_parsers(),
+            container_parsers(),
+            image_parsers(),
+            pdf_parsers(),
+        ] {
             let mut seen = std::collections::BTreeSet::new();
             for parser in &parsers {
                 assert!(
@@ -280,5 +307,6 @@ mod tests {
             }
         }
         assert!(!TEXT_PARSER_IDS.contains(&"clairmap.pdf"));
+        assert!(!CONTAINER_PARSER_IDS.contains(&"clairmap.pdf"));
     }
 }

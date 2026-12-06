@@ -272,6 +272,11 @@ pub enum WorkerKind {
     /// 是因为预加载 OCR 模型的代价与多线程推理，不是安全等级（D71 第 2 点）：OCR 模型在锁死之前从 `runtime` 子目录读入，
     /// 推理线程在锁死之后按 `task.ocr.threads` 建（D74）。
     Image,
+    /// PDF 种类（ADR-0038 D81 第 2 点，切片 7 新增）：同一个可执行文件 `clairmap-worker`，**容器类**（附件与嵌入文件回传为
+    /// `attachment` 子文件），可锁死，不关闭任何缓解策略。解析器 `clairmap.pdf`：文本层、属性、动作与外部引用（只识别）、
+    /// 附件、表单域与口令。与 `image` 种类一样在锁死之前预加载 OCR 模型（扫描页与页面里的截图在本进程里识别，D85、D88
+    /// 第 1 点），所以不并进 `container`（否则每个压缩包都要多读一遍模型）。
+    Pdf,
     /// 只存在于测试构建里的种类（`clairmap-worker` 的 `test-kinds` 特性）：回显、大输出、子文件、改派、谎报、
     /// 各类敌意行为等。生产核心的种类登记里没有它们，所以从不启动；`hello.worker_kind` 必须等于核心启动的种类，
     /// 生产构建收到测试种类的 `hello` 也只会按种类不符拒绝。
@@ -287,6 +292,7 @@ impl WorkerKind {
             WorkerKind::Text => "text",
             WorkerKind::Container => "container",
             WorkerKind::Image => "image",
+            WorkerKind::Pdf => "pdf",
             WorkerKind::Test(kind) => kind.as_str(),
         }
     }

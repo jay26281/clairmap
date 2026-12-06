@@ -85,6 +85,12 @@ rqrr.workspace = true
 rten.workspace = true
 rten-tensor.workspace = true
 
+# PDF（clairmap.pdf，ADR-0038 D81 第 4 点、D84）：hayro 全家锁定精确版本（工作区的 Cargo.toml）。只在 `kinds/pdf/engine.rs` 里用：
+# 解析器的其余部分只经那里的接口取页面、字形、图片与动作，以后能换引擎（S2 的条件 c）。
+hayro.workspace = true
+hayro-interpret.workspace = true
+hayro-syntax.workspace = true
+
 [dev-dependencies]
 # 7z 样本的生成（含固实与加密）。写入功能要 `compress` 特性，正式构建里不开。
 sevenz-rust2 = { workspace = true, features = ["compress"] }

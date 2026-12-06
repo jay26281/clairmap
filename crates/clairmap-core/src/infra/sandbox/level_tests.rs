@@ -348,10 +348,10 @@ fn cells(platform: Platform, f: FTier, hardening: &[Missing], kind_lockable: boo
 #[test]
 fn sbx_003_rule1_any_required_capability_false_is_l0() {
     for platform in PLATFORMS {
-        for index in 0..REQUIRED.len() {
+        for (index, capability) in REQUIRED.iter().enumerate() {
             let mut row = cells(platform, FTier::Strict, &[], true);
             row.required[index] = false;
-            assert_eq!(classify(&row), (L0, vec![REQUIRED[index]]), "{platform:?}");
+            assert_eq!(classify(&row), (L0, vec![*capability]), "{platform:?}");
         }
     }
     // 反例：必备齐全、F 严格时不是 L0。

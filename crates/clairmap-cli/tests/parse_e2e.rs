@@ -309,3 +309,117 @@ fn prs_009_reparse_takes_ocr_lines_from_the_document_cache() {
     );
     assert_eq!(lines(&second), first_lines);
 }
+
+/// 拼一份最小的 PDF：一页文字 `line`（ASCII，不含括号与反斜杠）、一个 URI 链接、一个嵌入文件。交叉引用表的偏移由代码现算。
+fn minimal_pdf(line: &str) -> Vec<u8> {
+    let content = format!("BT /F1 12 Tf 72 700 Td ({line}) Tj ET");
+    let content = content.as_bytes();
+    let attachment = b"TEST SAMPLE attachment password=Tz7w2Lc2026\n";
+    let stream = |dict: &str, data: &[u8]| -> Vec<u8> {
+        [
+            format!("<< {dict} /Length {} >>\nstream\n", data.len()).as_bytes(),
+            data,
+            b"\nendstream",
+        ]
+        .concat()
+    };
+    let objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(notes.txt) 7 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>".to_vec(),
+        stream("", content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /URI /URI (https://192.0.2.1/login) >> >>".to_vec(),
+        b"<< /Type /Filespec /F (notes.txt) /EF << /F 8 0 R >> >>".to_vec(),
+        stream("/Type /EmbeddedFile", attachment),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+/// PDF（ADR-0038 D81、D84）：真实的 `clairmap` 加真实的 `pdf` 种类 worker。`.pdf` 直接派给 `pdf` 种类；扩展名是 `.txt`
+/// 的同一份 PDF 由 `text` 种类验魔数后改派过去。文本层成为内容块，URI 动作只记外部引用，嵌入文件作为子文件入库并解析。
+#[test]
+fn prs_003_pdf_text_layer_actions_and_attachments_with_a_real_worker() {
+    // REQ: PRS-005
+    let Some(worker) = prod_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("pdf", &worker);
+    install_models(&sandbox);
+    sandbox.init();
+    let lines = [
+        "TEST SAMPLE jdbc:mysql://192.0.2.15/core",
+        "TEST SAMPLE disguised as txt",
+    ];
+    let pdf = write_file(&sandbox.src(), "报告.pdf", &minimal_pdf(lines[0]));
+    let disguised = write_file(&sandbox.src(), "其实是 PDF.txt", &minimal_pdf(lines[1]));
+    let imported = sandbox
+        .run_within(
+            &["import", &path_arg(&pdf), &path_arg(&disguised), "--json"],
+            LIMIT,
+        )
+        .success()
+        .data();
+    let parse = &imported["parse"];
+    assert_eq!(count(parse, "failed"), 0, "{parse}");
+    assert_eq!(count(parse, "done"), count(parse, "taken"), "{parse}");
+    // 两份 PDF 加附件（两份里的附件内容相同，按内容去重后是一份文档，D61）：至少三个任务都完成
+    assert!(count(parse, "done") >= 3, "{parse}");
+
+    let listed = sandbox.json_data(&["doc", "list"]);
+    let documents = listed["documents"].as_array().expect("documents");
+    let mut seen = Vec::new();
+    for document in documents {
+        let id = document["document_id"].as_str().expect("文档 ID");
+        let detail = sandbox.json_data(&["doc", "show", id]);
+        if detail["parse"]["parser_id"] != "clairmap.pdf" {
+            continue;
+        }
+        let blocks = content_blocks(&sandbox, id);
+        let text: Vec<String> = blocks
+            .iter()
+            .filter(|block| block["kind"]["type"] == "text_line")
+            .filter_map(|block| block["text"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(text.len(), 1, "{blocks:?}");
+        seen.push(text[0].clone());
+        assert!(
+            blocks.iter().any(|block| block["kind"]["type"] == "member"),
+            "附件有 member 块：{blocks:?}"
+        );
+    }
+    // `.pdf` 直接派给 pdf 种类，`.txt` 由 text 种类改派：两份都由 clairmap.pdf 解析
+    seen.sort();
+    let mut expected: Vec<String> = lines.iter().map(|line| (*line).to_string()).collect();
+    expected.sort();
+    assert_eq!(seen, expected, "{listed}");
+    let status = sandbox
+        .run_within(&["parse", "status", "--json"], LIMIT)
+        .success()
+        .data();
+    for state in ["queued", "running", "failed", "held"] {
+        assert_eq!(tasks_in(&status, state), 0, "{state}：{status}");
+    }
+}

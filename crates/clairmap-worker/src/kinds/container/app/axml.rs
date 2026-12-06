@@ -437,6 +437,7 @@ fn decode_string(data: &[u8], utf8: bool) -> Option<(String, usize)> {
         }
         let mut code_units = Vec::with_capacity(units.min(4096));
         #[allow(
+            unknown_lints,
             clippy::chunks_exact_to_as_chunks,
             reason = "2 字节的 UTF-16 码元，手写索引最清楚"
         )]

@@ -136,6 +136,8 @@ pub mod codes {
     pub const OCR_MODEL_MISMATCH: &str = "OCR_MODEL_MISMATCH";
     /// 沙箱自检通过，但 `image` 种类在沙箱里起不来（错误：图片解析失败）。
     pub const OCR_KIND_UNAVAILABLE: &str = "OCR_KIND_UNAVAILABLE";
+    /// 沙箱自检通过，但 `pdf` 种类在沙箱里起不来（错误：PDF 解析失败；ADR-0038 D89 第 3 点）。
+    pub const PDF_KIND_UNAVAILABLE: &str = "PDF_KIND_UNAVAILABLE";
     /// 当前项目的 OCR 缓存的项数、行数与字节数（提示；PRS-009、ADR-0038 D89）。缓存是空的不报。
     pub const OCR_CACHE: &str = "OCR_CACHE";
 
@@ -190,6 +192,7 @@ pub mod codes {
         OCR_MODEL_MISMATCH,
         OCR_KIND_UNAVAILABLE,
         OCR_CACHE,
+        PDF_KIND_UNAVAILABLE,
     ];
 }
 
@@ -230,6 +233,7 @@ pub(crate) fn diagnose_system(locations: &Locations) -> DoctorReport {
             ocr: Some(&ocr::OcrProbes {
                 model_state: &ocr::model_state,
                 kind_trial: &crate::infra::sandbox::trial_image_kind,
+                pdf_trial: &crate::infra::sandbox::trial_pdf_kind,
             }),
         },
     )

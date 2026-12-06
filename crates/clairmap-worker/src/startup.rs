@@ -176,6 +176,9 @@ fn parse_kind(kind: &str) -> Result<WorkerKind, ArgsInvalid> {
     if kind == WorkerKind::Image.as_str() {
         return Ok(WorkerKind::Image);
     }
+    if kind == WorkerKind::Pdf.as_str() {
+        return Ok(WorkerKind::Pdf);
+    }
     #[cfg(feature = "test-kinds")]
     {
         if crate::kinds::test::lookup(kind).is_some()

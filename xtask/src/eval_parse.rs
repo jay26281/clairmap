@@ -119,7 +119,8 @@ fn deadline(input_len: u64) -> Duration {
 fn task_limits(input_len: u64, kind: WorkerKind) -> TaskLimits {
     const MIB: u64 = 1024 * 1024;
     let max_output = 256 * MIB;
-    let container = kind == WorkerKind::Container;
+    // `pdf` 种类同样是容器类（附件回传子文件，ADR-0038 D81 第 2 点）。
+    let container = matches!(kind, WorkerKind::Container | WorkerKind::Pdf);
     let max_children = if container { 200_000 } else { 0 };
     TaskLimits {
         max_blocks: 5_000_000,
@@ -215,6 +216,9 @@ const CONTAINER_EXTENSIONS: &[&str] = &[
 /// 起 `image` 种类的扩展名（与核心的 `EXTENSION_TABLE` 里 `WorkerKind::Image` 的行一致，测试核对）。
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp"];
 
+/// 起 `pdf` 种类的扩展名（与核心的 `EXTENSION_TABLE` 里 `WorkerKind::Pdf` 的行一致，测试核对；ADR-0038 D87 第 1 点）。
+const PDF_EXTENSIONS: &[&str] = &["pdf"];
+
 /// 起始种类：扩展名在 [`CONTAINER_EXTENSIONS`] 里就起容器类，在 [`IMAGE_EXTENSIONS`] 里起图片，否则起 `text`
 /// （与核心的 `kind_for_extension` 同规则）。
 fn initial_kind(path: &Path) -> WorkerKind {
@@ -227,6 +231,7 @@ fn initial_kind(path: &Path) -> WorkerKind {
             WorkerKind::Container
         }
         Some(extension) if IMAGE_EXTENSIONS.contains(&extension.as_str()) => WorkerKind::Image,
+        Some(extension) if PDF_EXTENSIONS.contains(&extension.as_str()) => WorkerKind::Pdf,
         _ => WorkerKind::Text,
     }
 }
@@ -249,6 +254,7 @@ fn kind_name(kind: &WorkerKind) -> &'static str {
     match kind {
         WorkerKind::Container => "container",
         WorkerKind::Image => "image",
+        WorkerKind::Pdf => "pdf",
         _ => "text",
     }
 }
@@ -266,6 +272,10 @@ fn is_container_family(family: MagicFamily) -> bool {
             | MagicFamily::Bzip2
             | MagicFamily::Xz
             | MagicFamily::Wxapkg
+            | MagicFamily::Docx
+            | MagicFamily::Pptx
+            | MagicFamily::Doc
+            | MagicFamily::Ppt
     )
 }
 
@@ -929,6 +939,10 @@ fn evaluate(
             let second = runner.run(WorkerKind::Image, hint, start)?;
             return Ok(second.case);
         }
+        if first.family == Some(MagicFamily::Pdf) {
+            let second = runner.run(WorkerKind::Pdf, hint, start)?;
+            return Ok(second.case);
+        }
     }
     Ok(first.case)
 }
@@ -976,13 +990,14 @@ impl Runner<'_> {
             status: DoneStatus::Failed,
             family: None,
         };
-        let candidates = if kind == WorkerKind::Container && !passwords.is_empty() {
-            Some(passwords.to_vec())
-        } else {
-            None
-        };
-        // 图片任务带 OCR 设置：预算给看门狗时限的九成（核心另有余量公式，这里只要不被看门狗先杀）
-        let ocr = (kind == WorkerKind::Image).then(|| OcrSettings {
+        let candidates =
+            if matches!(kind, WorkerKind::Container | WorkerKind::Pdf) && !passwords.is_empty() {
+                Some(passwords.to_vec())
+            } else {
+                None
+            };
+        // 图片与 PDF 任务带 OCR 设置：预算给看门狗时限的九成（核心另有余量公式，这里只要不被看门狗先杀）
+        let ocr = matches!(kind, WorkerKind::Image | WorkerKind::Pdf).then(|| OcrSettings {
             enabled: true,
             threads: 2,
             budget_ms: u64::try_from(deadline(bytes.len() as u64).as_millis() / 10 * 9)
@@ -2221,7 +2236,9 @@ fn target_cell(reaches: Option<bool>) -> &'static str {
 /// （用户 2026-12-05 定）；其余标记都表示有内容没解出来、被截断或只识别未解开。逐项列出，新增标记时编译器会要求在这里表态。
 fn degrades(flag: QualityFlag) -> bool {
     match flag {
-        QualityFlag::OcrApplied => false,
+        // `garbled_text_layer` 与 `ocr_applied` 同理：说明那几页的文字改由识别得到（没识别到时另有 `partial_failure` /
+        // `ocr_skipped` 扣分）。
+        QualityFlag::OcrApplied | QualityFlag::GarbledTextLayer => false,
         QualityFlag::NoTextLayer
         | QualityFlag::PossiblyOutOfOrder
         | QualityFlag::PartialFailure
@@ -2246,6 +2263,7 @@ fn flag_name(flag: QualityFlag) -> &'static str {
         QualityFlag::Encrypted => "encrypted",
         QualityFlag::MultiVolume => "multi_volume",
         QualityFlag::OcrSkipped => "ocr_skipped",
+        QualityFlag::GarbledTextLayer => "garbled_text_layer",
     }
 }
 
@@ -2285,6 +2303,7 @@ mod tests {
     #[test]
     fn prs_003_eval_only_ocr_applied_keeps_a_result_fully_successful() {
         assert!(!degrades(QualityFlag::OcrApplied));
+        assert!(!degrades(QualityFlag::GarbledTextLayer));
         for flag in [
             QualityFlag::NoTextLayer,
             QualityFlag::PossiblyOutOfOrder,
@@ -2384,6 +2403,37 @@ mod tests {
         );
         assert_eq!(initial_kind(Path::new("a/截图.PNG")), WorkerKind::Image);
         assert_eq!(kind_name(&WorkerKind::Image), "image");
+    }
+
+    /// `PDF_EXTENSIONS` 与核心的 `EXTENSION_TABLE`、`FAMILY_TABLE` 的 PDF 行一致（ADR-0038 D87 第 1、2 点）。
+    // REQ: PRS-003
+    #[test]
+    fn prs_003_eval_pdf_dispatch_matches_the_core_tables() {
+        let source = core_kinds_source();
+        let body = |table: &str| -> String {
+            source
+                .split(table)
+                .nth(1)
+                .expect("找得到表")
+                .split("];")
+                .next()
+                .expect("表有结尾")
+                .to_string()
+        };
+        let extensions: Vec<String> = body("pub(crate) const EXTENSION_TABLE")
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.contains("WorkerKind::Pdf"))
+            .filter_map(|line| line.strip_prefix("(\""))
+            .map(|rest| rest[..rest.find('"').expect("有结尾")].to_string())
+            .collect();
+        assert_eq!(extensions, PDF_EXTENSIONS);
+        assert!(
+            body("pub(crate) const FAMILY_TABLE").contains("(&MagicFamily::Pdf, WorkerKind::Pdf)")
+        );
+        assert_eq!(initial_kind(Path::new("a/报告.PDF")), WorkerKind::Pdf);
+        assert_eq!(kind_name(&WorkerKind::Pdf), "pdf");
+        assert_eq!(task_limits(1, WorkerKind::Pdf).max_children, 200_000);
     }
 
     /// 字符准确率：去掉空白后按字符的编辑距离；距离按真值长度封顶；中文按字符而不是字节算。
@@ -2498,6 +2548,10 @@ mod tests {
             MagicFamily::Bzip2,
             MagicFamily::Xz,
             MagicFamily::Wxapkg,
+            MagicFamily::Docx,
+            MagicFamily::Pptx,
+            MagicFamily::Doc,
+            MagicFamily::Ppt,
         ] {
             assert!(is_container_family(family), "{family:?}");
             expected.push(format!("{family:?}"));

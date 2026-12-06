@@ -1257,6 +1257,7 @@ fn plt_011_diagnose_adds_the_sandbox_section_without_writing_anything() {
     let ocr_probes = super::super::ocr::OcrProbes {
         model_state: &|_, _| clairmap_contracts::system::OcrModelState::Ok,
         kind_trial: &|_, _| Ok(()),
+        pdf_trial: &|_, _| Ok(()),
     };
     let report: DoctorReport = super::super::diagnose(
         &locations,

@@ -149,6 +149,14 @@ pub(crate) mod builtin {
         per_doc_ms: 5000,
         per_mib_ms: 2000,
     };
+
+    /// `pdf` 种类的初值（ADR-0038，切片 7；两个平台相同；还没有实测）。有文本层的页很快，耗时主要在扫描页与页内截图的
+    /// OCR（D85）和启动时读入 OCR 模型：固定开销取 2000 毫秒（worker 启动加模型预加载，宁可多估），每 MiB 取 2000 毫秒
+    /// （与 `image` 相同：扫描件的字节数大致随页数增长）。本项目样本攒够之后按槽位时间拟合，自动替换。
+    pub(crate) const PDF: CostModel = CostModel {
+        per_doc_ms: 2000,
+        per_mib_ms: 2000,
+    };
 }
 
 /// 某个种类的随包初值（没有专门初值的种类——测试种类、自检种类——按 `text` 算）。
@@ -156,6 +164,7 @@ pub(crate) fn builtin_for(kind: WorkerKind) -> CostModel {
     match kind {
         WorkerKind::Container => builtin::CONTAINER,
         WorkerKind::Image => builtin::IMAGE,
+        WorkerKind::Pdf => builtin::PDF,
         _ => builtin::TEXT,
     }
 }
@@ -237,7 +246,7 @@ pub(crate) fn fit_model(samples: &[Sample]) -> Option<CostModel> {
     })
 }
 
-/// 文档的输入（估算用）：明文字节数与按扩展名选定的种类（耗时模型分容器类、`image` 与其余三种）。
+/// 文档的输入（估算用）：明文字节数与按扩展名选定的种类（耗时模型分容器类、`image`、`pdf` 与其余四种）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DocMeta {
     /// 输入明文的字节数（库里的记录）。
@@ -246,15 +255,18 @@ pub(crate) struct DocMeta {
     pub(crate) container: bool,
     /// 按扩展名选定的 worker 种类是 `image`（切片 6：耗时主要是 OCR，单独一个模型）。
     pub(crate) image: bool,
+    /// 按扩展名选定的 worker 种类是 `pdf`（切片 7：单独一个模型）。
+    pub(crate) pdf: bool,
 }
 
 impl DocMeta {
-    /// 按输入规格构造（种类取 [`WorkerKind::Container`]、[`WorkerKind::Image`] 与否）。
+    /// 按输入规格构造（种类取 [`WorkerKind::Container`]、[`WorkerKind::Image`]、[`WorkerKind::Pdf`] 与否）。
     pub(crate) fn new(bytes: u64, kind: &WorkerKind) -> Self {
         Self {
             bytes,
             container: matches!(kind, WorkerKind::Container),
             image: matches!(kind, WorkerKind::Image),
+            pdf: matches!(kind, WorkerKind::Pdf),
         }
     }
 }
@@ -312,37 +324,43 @@ pub(crate) fn model_for(
     })
 }
 
-/// 三个种类的模型（一次消费运行拟合一次）。
+/// 四个种类的模型（一次消费运行拟合一次）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Models {
     pub(crate) text: (CostModel, &'static str),
     pub(crate) container: (CostModel, &'static str),
     /// 切片 6：`image` 种类（OCR）。
     pub(crate) image: (CostModel, &'static str),
+    /// 切片 7：`pdf` 种类。
+    pub(crate) pdf: (CostModel, &'static str),
 }
 
 impl Models {
-    /// 随包初值的三个模型（还没有拟合）。
+    /// 随包初值的四个模型（还没有拟合）。
     pub(crate) fn builtin() -> Self {
         Self {
             text: (builtin_for(WorkerKind::Text), "builtin"),
             container: (builtin_for(WorkerKind::Container), "builtin"),
             image: (builtin_for(WorkerKind::Image), "builtin"),
+            pdf: (builtin_for(WorkerKind::Pdf), "builtin"),
         }
     }
 
-    /// 拟合本项目的三个模型。只读。
+    /// 拟合本项目的四个模型。只读。
     pub(crate) fn fit(view: &Query<'_>, doc_meta: DocMetaOf<'_>) -> Result<Self, SqlError> {
         Ok(Self {
             text: model_for(view, WorkerKind::Text, &mut *doc_meta)?,
             container: model_for(view, WorkerKind::Container, &mut *doc_meta)?,
-            image: model_for(view, WorkerKind::Image, doc_meta)?,
+            image: model_for(view, WorkerKind::Image, &mut *doc_meta)?,
+            pdf: model_for(view, WorkerKind::Pdf, doc_meta)?,
         })
     }
 
-    /// 一份文档的预计耗时（毫秒）。容器类与 `image` 之外的种类都按 `text` 的模型算。
+    /// 一份文档的预计耗时（毫秒）。容器类、`image` 与 `pdf` 之外的种类都按 `text` 的模型算。
     pub(crate) fn millis_for(&self, meta: DocMeta) -> u64 {
-        if meta.container {
+        if meta.pdf {
+            self.pdf.0.millis_for(meta.bytes)
+        } else if meta.container {
             self.container.0.millis_for(meta.bytes)
         } else if meta.image {
             self.image.0.millis_for(meta.bytes)
@@ -351,8 +369,8 @@ impl Models {
         }
     }
 
-    /// 依据：`text` 与 `container` 两个种类都是样本拟合才是 `measured`，否则是 `builtin`。`image` 不参与判定：很多项目
-    /// 没有或很少有图片，它的样本攒不够不应让整体依据退回 `builtin`（它没有样本时用随包初值，宁可多估）。
+    /// 依据：`text` 与 `container` 两个种类都是样本拟合才是 `measured`，否则是 `builtin`。`image` 与 `pdf` 不参与判定：很多项目
+    /// 没有或很少有图片与 PDF，它们的样本攒不够不应让整体依据退回 `builtin`（没有样本时用随包初值，宁可多估）。
     pub(crate) fn basis(&self) -> &'static str {
         if self.text.1 == "measured" && self.container.1 == "measured" {
             "measured"

@@ -229,6 +229,7 @@ $ clairmap project create --short-name 临澜科技
 | `OCR_MODEL_MISSING` | warning | 运行时目录的 `ocr/` 里缺某份模型；图片照常解析，但不识别文字（`ocr = skipped_unavailable`）。修复建议：补齐模型后用 `clairmap parse run --ocr-pending` 补做。配置关掉 OCR 时不报 |
 | `OCR_MODEL_MISMATCH` | warning | 某份模型读不出、超过大小上限或 SHA-256 不符，worker 不加载它；后果与修复同上 |
 | `OCR_KIND_UNAVAILABLE` | error | 沙箱的 `selfcheck` 试启动通过，但 `image` 种类在沙箱里起不来：图片解析会失败。`selfcheck` 已失败时不试、不报（原因由 `SANDBOX_*` 报） |
+| `PDF_KIND_UNAVAILABLE` | error | 沙箱的 `selfcheck` 试启动通过，但 `pdf` 种类（与 `image` 一样在锁死前预加载 OCR 模型）在沙箱里起不来：PDF 解析会失败（切片 7，ADR-0038 D89 第 3 点）。`selfcheck` 已失败或找不到 worker 时不试、不报；不改 `ocr.status` 与 `ocr.kind_trial`（那两项说的是图片） |
 | `OCR_CACHE` | info | 当前项目（`project use` 的上下文，没有时为默认项目）的 OCR 缓存有内容：项数、文字行数与字节数（切片 7，ADR-0038 D89）。只有项目 ID 与计数，不含文档、图片与识别出的文字。修复建议：不需要处理；要释放空间或让图片重新识别，运行 `clairmap parse clear-cache`。缓存是空的不报 |
 
 - OCR 缓存的统计（切片 7，ADR-0038 D89）：报告的可选字段 `ocr_cache`（`cli.doctor-report`）：`project_id`、`entries`（缓存项数）、`lines`（文字行数）、`bytes`（缓存行 JSON 的字节数，不含库的页开销）。doctor 只读打开当前项目的 `project.db`（不迁移、不做启动恢复、不写事件），只取这三个计数；缓存是空的照常给出（计数为 0），但不报 `OCR_CACHE`。当前项目缺 `project.key` 或 `project.db`（另由 `PROJECT_KEY_MISSING`、`PROJECT_DB_MISSING` 报告）、项目库打不开、解析模块的迁移还没执行（没有缓存表）时静默跳过，`ocr_cache` 不出现。与 OCR 的其余检查不同，它不依赖沙箱检查。

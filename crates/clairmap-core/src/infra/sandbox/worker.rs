@@ -68,7 +68,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::frame_io::{FrameReader, FrameWriter};
 use super::level::{LevelInput, LevelOutcome, judge};
-use super::parsers::{container_parsers, image_parsers, text_parsers};
+use super::parsers::{container_parsers, image_parsers, pdf_parsers, text_parsers};
 use super::pool::{OutputBudget, ocr_budget_ms};
 use super::session::{
     AfterClose, ChildStage, Ending, HelloFailure, OcrPlanner, RangedInput, TaskContext,
@@ -370,6 +370,15 @@ pub(crate) fn kind_spec(kind: &WorkerKind) -> Option<KindSpec> {
             lockable: true,
             mitigations_off: &[],
             parsers: image_parsers(),
+        }),
+        // ADR-0038 D81 第 3 点（切片 7）：Rust 实现，**容器类**（附件与嵌入文件回传子文件），可锁死——与 `image` 一样在
+        // 预加载里读入 OCR 模型、不建线程（D88 第 1 点），不关闭任何缓解策略；只登记 `clairmap.pdf`。
+        WorkerKind::Pdf => Some(KindSpec {
+            tasks: true,
+            container: true,
+            lockable: true,
+            mitigations_off: &[],
+            parsers: pdf_parsers(),
         }),
         WorkerKind::Test(test) => test_kind_spec(test.as_str()),
     }
