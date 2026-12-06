@@ -37,6 +37,7 @@
 //! | `docx.rs` | `clairmap.docx`：docx、docm、dotx、dotm（切片 7，ADR-0038 D82、D83） | 切片 7 |
 //! | `pptx.rs` | `clairmap.pptx`：pptx、pptm、ppsx、potx（切片 7） | 切片 7 |
 //! | `office.rs` | docx 与 pptx 共用的 OOXML 部件读取、关系表、属性、宏、子文件与缓冲块 | 切片 7 |
+//! | `legacy.rs` | doc 与 ppt 共用的 OLE 读取：流、属性、宏、BLIP 图片、内嵌对象、字符串兜底 | 切片 7 |
 //! | `doc.rs` | `clairmap.doc`：doc、dot、wps（切片 7） | 切片 7 |
 //! | `ppt.rs` | `clairmap.ppt`：ppt、pps、dps（切片 7） | 切片 7 |
 //! | 本文件 | 任务入口 [`run_container`] 与分派（按 `magic` + 细分接上各解析器入口；读条目名 / 流名的最小读取器也在这里） | P |
@@ -50,6 +51,7 @@ pub(crate) mod doc;
 pub(crate) mod docx;
 pub(crate) mod emit;
 pub(crate) mod input;
+pub(crate) mod legacy;
 pub(crate) mod mail;
 pub(crate) mod ofd;
 pub(crate) mod office;

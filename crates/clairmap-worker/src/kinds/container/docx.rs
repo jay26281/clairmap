@@ -1324,7 +1324,7 @@ impl PartParser<'_> {
 
 /// 域代码 `INCLUDEPICTURE`、`INCLUDETEXT`、`HYPERLINK` 的目标（D82 第 1 点）：第一个不是开关的参数；`HYPERLINK \l` 这类
 /// 文档内书签不算。域代码里的反斜杠写成 `\\`。
-fn field_target(instr: &str) -> Option<(ExternalRefKind, String)> {
+pub(super) fn field_target(instr: &str) -> Option<(ExternalRefKind, String)> {
     let tokens = field_tokens(instr);
     let keyword = tokens.first()?.0.to_ascii_uppercase();
     let default = match keyword.as_str() {
