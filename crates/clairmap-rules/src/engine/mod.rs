@@ -437,9 +437,82 @@ mod tests {
     use clairmap_contracts::ir::BlockKind;
     use clairmap_contracts::ontology::EntityType;
 
+    use super::session::UNIT_MAX_BLOCKS;
     use super::test_support::{pack, ruleset, run_paragraphs};
     use super::*;
     use crate::ENGINE_ID;
+
+    /// 候选数到上限之后，后面的块只计数、不再缓冲：缓冲不再随文档增长（内存有界），
+    /// 块数与字节数照常统计，结果标 `truncated`。
+    // REQ: EXT-001
+    #[test]
+    fn ext_001_after_truncation_blocks_are_counted_not_buffered() {
+        let pack = pack(
+            r#"
+format_version = 1
+id = "example.ip"
+name = "ip"
+version = "1.0.0"
+
+[[rules]]
+id = "ipv4"
+name = "ipv4"
+category = "network"
+severity = "info"
+produces = "ip"
+[rules.matcher]
+type = "regex"
+pattern = "(?-u:\\b)(?:\\d{1,3}\\.){3}\\d{1,3}(?-u:\\b)"
+[[rules.examples.positive]]
+text = "192.0.2.1"
+[[rules.examples.negative]]
+text = "999.1.1.1"
+"#,
+        );
+        let (ruleset, report) = ruleset(&[pack]);
+        assert!(report.errors.is_empty(), "{report:?}");
+        let mut session = ruleset.begin(
+            DocInput {
+                document_id: "doc_test".into(),
+            },
+            Budget {
+                deadline: None,
+                max_mentions: 2,
+            },
+        );
+        let locator = Locator::default();
+        let text = "192.0.2.1 192.0.2.2";
+        let mut buffered_after_stop = None;
+        for seq in 0..1000u32 {
+            session
+                .feed(&BlockInput {
+                    seq,
+                    block_id: "blk",
+                    parent_seq: None,
+                    kind: &BlockKind::Paragraph,
+                    text,
+                    locator: &locator,
+                    hidden: None,
+                    origin: TextOrigin::Native,
+                    confidence: None,
+                })
+                .expect("喂块");
+            if session.truncated && buffered_after_stop.is_none() {
+                buffered_after_stop = Some(session.buffer.len());
+            }
+        }
+        // 封口的单元（至多 256 块）加触发封口的那一块。
+        let buffered = buffered_after_stop.expect("第一个单元就到上限");
+        assert!(buffered <= UNIT_MAX_BLOCKS + 1, "截断时的缓冲：{buffered}");
+        assert_eq!(session.buffer.len(), buffered, "截断后缓冲不再增长");
+        let extraction = session.finish().expect("结束");
+        assert!(extraction.truncated);
+        assert_eq!(extraction.mentions.len(), 2);
+        assert_eq!(extraction.mentions[0].raw, "192.0.2.1");
+        assert_eq!(extraction.mentions[1].raw, "192.0.2.2");
+        assert_eq!(extraction.stats.blocks, 1000);
+        assert_eq!(extraction.stats.bytes, 19_000);
+    }
 
     /// 骨架期间 `validate::check` 恒真：用测试哨兵走通“校验器不通过 → 丢弃并计 dropped_invalid”的路径。
     /// 真实校验器的版本在 `tests/engine_match.rs` 的 `ext_002_validator_rejects_invalid_candidate`（待 s8-a3 合入后打开）。

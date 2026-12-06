@@ -26,7 +26,7 @@ use crate::canon::{self, CanonError};
 use crate::ids::doc_tag_id;
 
 /// 一个近邻单元最多缓冲这么多块。
-const UNIT_MAX_BLOCKS: usize = 256;
+pub(super) const UNIT_MAX_BLOCKS: usize = 256;
 /// 一个近邻单元最多缓冲这么多字节的文本。
 const UNIT_MAX_BYTES: usize = 8 << 20;
 /// 处理过的块文本最多留这么多字节，给晚到的外部引用找目标。
@@ -202,6 +202,12 @@ impl<'r> ExtractSession<'r> {
     /// 喂一块。
     pub fn feed(&mut self, block: &BlockInput<'_>) -> Result<(), ExtractError> {
         self.check_deadline()?;
+        if self.stopped != Stop::Running {
+            // 已经停了（候选数到上限）：后面的块只计数，不再缓冲。
+            self.stats.blocks += 1;
+            self.stats.bytes += block.text.len() as u64;
+            return Ok(());
+        }
         let parent_id = block
             .parent_seq
             .and_then(|seq| self.block_ids.get(&seq).cloned());
