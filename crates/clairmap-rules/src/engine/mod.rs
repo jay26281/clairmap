@@ -47,7 +47,7 @@ use crate::pack::{LoadLimits, LoadReport, PackOrigin};
 use examples::ExampleRanges;
 use gate::Gate;
 use rule::CompiledRule;
-use session::ExtractSession;
+pub use session::ExtractSession;
 
 /// 外部引用提及记的规则引用：它不来自规则。
 pub(crate) const EXTERNAL_REF_RULE: &str = "ir/external_ref";
