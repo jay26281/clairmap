@@ -27,6 +27,11 @@ type = "regex"
 pattern = '(?-u:\b)(?P<value>[0-9](?:[ -]?[0-9]){12,18})(?-u:\b)'
 value_group = "value"
 
+[rules.context]
+keywords = ["卡号", "银行卡", "信用卡", "储蓄卡", "借记卡", "账号", "收款", "付款", "卡", "card", "visa", "mastercard", "unionpay", "银联"]
+window = 80
+weight = 0.1
+
 [[rules.examples.positive]]
 text = "收款卡号 6222 0252 1730 5974 已核对"
 expect = "6222 0252 1730 5974"

@@ -92,14 +92,15 @@ pub(crate) struct CompiledContext {
 }
 
 impl CompiledContext {
-    /// 命中（`start..end`，在 `text` 里的偏移）前后 `window` 字节内有没有必需词、有没有加权词。
+    /// 命中（`start..end`，在 `text` 里的偏移）前后 `window` 字节内必需词是否满足、有没有加权词。
+    /// 规则没有写必需词时第一项恒为真（只有加权词的上下文不拦命中）。
     /// 命中自身不算窗口，窗口不越过 `limit`（本块自己的文本末尾）。
     pub fn check(&self, text: &str, start: usize, end: usize, limit: usize) -> (bool, bool) {
         let start = super::util::floor_char_boundary(text, start);
         let end = super::util::ceil_char_boundary(text, end);
         let lo = super::util::floor_char_boundary(text, start.saturating_sub(self.window));
         let hi = super::util::ceil_char_boundary(text, (end + self.window).min(limit));
-        let mut required = false;
+        let mut required = self.required == 0;
         let mut keyword = false;
         for window in [&text[lo..start], &text[end.min(hi)..hi]] {
             for hit in self.ac.find_iter(window) {
@@ -209,9 +210,12 @@ mod tests {
         assert_eq!(ctx.check(text, start, end, text.len()), (false, false));
         // 命中自身不算窗口。
         let ctx = context(&[], &["Abc12345"], 0);
-        assert_eq!(ctx.check(text, start, end, text.len()), (false, false));
+        assert_eq!(ctx.check(text, start, end, text.len()), (true, false));
+        // 没有必需词、只有加权词：不拦命中，窗口内有加权词时加权。
         let ctx = context(&[], &["口令"], 6);
-        assert_eq!(ctx.check(text, start, end, text.len()), (false, true));
+        assert_eq!(ctx.check(text, start, end, text.len()), (true, true));
+        let ctx = context(&[], &["不存在"], 6);
+        assert_eq!(ctx.check(text, start, end, text.len()), (true, false));
         // 窗口不越过本块的末尾；区间落在字符边界上（不是的先夹到边界）。
         let ctx = context(&["其后"], &[], 100);
         assert_eq!(ctx.check("命中其后", 0, 6, 6), (false, false));
