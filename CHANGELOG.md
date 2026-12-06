@@ -218,6 +218,7 @@
   - 模型获取：`.github/scripts/install-ocr-models.sh` 从 RapidOCR 3.10.0 的 wheel 里取出三份模型并逐个核对哈希，CI（Linux）执行并设 `CLAIRMAP_OCR_MODELS`；`cargo xtask ci` 在设了它时先核对模型哈希。构建本身不联网下载（偏离 D73 第 3 点，见实现回写）。
   - 测试与评测：真实沙箱里跑完一张图的测试；畸形图片的确定性变异测试（解码炸弹、超大尺寸声明、500 帧 GIF、IFD 成环的 TIFF 等）；`cargo xtask eval-parse --ocr-models` 加字符准确率指标（真值取 manifest 的 `ocr_text`）；成功率的“完全成功”口径里 `ocr_applied` 不扣分（用户 2026-12-05 定）；调试构建给 rten 系列与图片解码器开 `opt-level = 3`。
   - 规范与文档：sandbox.md（`image` 种类、OCR 时限与图片上限、`task.ocr`、第 17.7 节）、ir.md（`qr_code`、`image` 新属性、`ocr_skipped`、图片与占位块的映射）、command-api.md（`--no-ocr`、`--ocr-pending`、`ocr.threads`、OCR 的 doctor 编码）；ADR-0037 改为已接受并加实现回写；决策记录登记 D71–D80、D4 技术选型的 OCR 两行改为 rten；需求清单 v0.14（PRS-009、PLT-003、PRS-014 的文字与附录 B 的图片一行）；M1 验收记录补切片 6 的各需求行。
+  - Windows 补验与中文 OCR 基线（2026-12-05，ADR-0037 实现回写第 16 条）：`cargo xtask eval-parse` 在 Windows 上改为先把 worker 拷进运行时目录并授读权限、再经 `clairmap_platform::sandbox::launch` 启动（原来用标准库直接起，过不了 worker 的句柄自检，全部以 87 退出）；OCR 报告加按字符类别（中文 / 其余）的准确率。基线（仓库里 Windows 生成的语料，133 张图片）：合计 91.5%，中文 93.0%、其余 92.3%；准确率目标由用户定为合计与中文都 ≥ 90%（D80），基线达标，报告给出判定；解析成功率与 Linux 相同。Windows 上 `cargo xtask ci` 通过，真模型的 worker 测试与命令层补做 OCR 的端到端测试通过。
 
 ### Changed
 
