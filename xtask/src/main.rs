@@ -3,6 +3,7 @@
 mod arch;
 mod bench;
 mod crt_static;
+mod eval_llm;
 mod eval_parse;
 mod licenses;
 mod lints;
@@ -63,6 +64,10 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         解析评测（ADR-0035 D58；PRS-003、PRS-012）：用构建好的 clairmap-worker 逐个解析 testdata/corpus
                         里的文件，按 manifest.json 的标注核对编码与扩展名不符，按格式报成功 / partial / failed /
                         unsupported、块数与编码符合情况
+  eval-llm --config <名称> [--task <任务,…>] [--limit <N>] [--probe] [--server-pid <PID>] [--api-key-env <变量>] [--out <文件>]
+                        语义分析的真模型评测（LLM-006；ADR-0039）：照抄本机保存的模型配置到临时环境，把 testdata/llm-eval
+                        的虚构样本写进临时项目，逐条 llm run，按任务报准确率、每条耗时与失败数，按档汇总。不在 ci 里运行；
+                        不要与 ci 同时跑（内存）
   crt-static            仅 Windows：构建登记的产品可执行文件（clairmap.exe 与 clairmap-worker.exe），读 PE 导入表与延迟导入表，
                         导入了 C 运行库（vcruntime*、msvcp*、ucrtbase*、api-ms-win-crt-*）即失败；工作区里没登记的
                         可执行文件也报错（ADR-0026 补充：静态链接 C 运行库）。其他平台什么也不做
@@ -113,6 +118,7 @@ fn run() -> Result<()> {
         "bench-import" => bench::run_command(&root, rest),
         "crt-static" => crt_static_command(&root),
         "eval-parse" => eval_parse::run_command(&root, rest),
+        "eval-llm" => eval_llm::run_command(&root, rest),
         "sandbox-matrix" => sandbox_matrix::run(&root, rest),
         "ci" => ci(&root),
         "help" | "--help" | "-h" => {

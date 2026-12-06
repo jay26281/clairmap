@@ -164,8 +164,10 @@ const LLM_MODULE_FILE: &str = "crates/clairmap-core/src/modules/llm.rs";
 const TLS_CRATES: &str = "ring|webpki|webpki_roots|rustls_pki_types|rustls_native_certs|aws_lc_rs";
 
 static TLS_CRATE_PATH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"\b(?:{TLS_CRATES})\s*::|\b(?:use|extern\s+crate)\s+(?:::)?(?:{TLS_CRATES})\b"))
-        .expect("正则有效")
+    Regex::new(&format!(
+        r"\b(?:{TLS_CRATES})\s*::|\b(?:use|extern\s+crate)\s+(?:::)?(?:{TLS_CRATES})\b"
+    ))
+    .expect("正则有效")
 });
 
 /// 平台 crate 的源码目录：它在场时才要求 [`SOURCE_ACCESS_FILE`] 存在（最小工作区的单元测试里没有平台 crate）。
@@ -1718,7 +1720,10 @@ fn check_text_and_network(path: &str, analysis: &Analysis, out: &mut Vec<Violati
 /// 网络与 HTTP 类 crate；`with_tls` 时再加 TLS 与证书类 crate（R15）。
 fn network_hits(text: &str, with_tls: bool) -> Vec<(usize, String)> {
     let mut hits: Vec<(usize, String)> = Vec::new();
-    let tls = with_tls.then(|| TLS_CRATE_PATH.find_iter(text)).into_iter().flatten();
+    let tls = with_tls
+        .then(|| TLS_CRATE_PATH.find_iter(text))
+        .into_iter()
+        .flatten();
     for found in STD_NET_PATH
         .find_iter(text)
         .chain(NETWORK_CRATE_PATH.find_iter(text))
@@ -1745,7 +1750,9 @@ fn network_hits(text: &str, with_tls: bool) -> Vec<(usize, String)> {
 
 /// R15：核心与适配层里，网络类型只准出现在语义分析模块（`modules/llm`）；测试代码也不例外，没有逃生口。
 fn check_network_confinement(path: &str, analysis: &Analysis, out: &mut Vec<Violation>) {
-    if !NETWORK_FREE_CRATES.iter().any(|krate| path.starts_with(krate))
+    if !NETWORK_FREE_CRATES
+        .iter()
+        .any(|krate| path.starts_with(krate))
         || path.starts_with(LLM_MODULE_DIR)
         || path == LLM_MODULE_FILE
     {
@@ -2440,20 +2447,19 @@ mod tests {
 
     #[test]
     fn arc_005_modules_without_a_registered_prefix_cannot_create_tables() {
-        for dir in ["report"] {
-            let found = violations(&[(
-                &format!("crates/clairmap-core/src/modules/{dir}/migrations/project_0001.sql"),
-                "CREATE TABLE rpt_call (id TEXT);",
-            )]);
-            assert_eq!(found.len(), 1, "{dir}：{found:?}");
-            assert_eq!(found[0].rule, "R2");
-            assert!(
-                found[0].message.contains("ADR-0027"),
-                "{}",
-                found[0].message
-            );
-            assert!(found[0].message.contains(dir));
-        }
+        let dir = "report";
+        let found = violations(&[(
+            &format!("crates/clairmap-core/src/modules/{dir}/migrations/project_0001.sql"),
+            "CREATE TABLE rpt_call (id TEXT);",
+        )]);
+        assert_eq!(found.len(), 1, "{dir}：{found:?}");
+        assert_eq!(found[0].rule, "R2");
+        assert!(
+            found[0].message.contains("ADR-0027"),
+            "{}",
+            found[0].message
+        );
+        assert!(found[0].message.contains(dir));
         // 没有 DDL、没有表引用的 report 代码与 llm 代码照常通过
         assert_eq!(
             rules(&[(
@@ -4487,7 +4493,11 @@ mod source_boundary_tests {
         );
         // 测试代码不例外，也没有逃生口
         let in_test = "#[cfg(test)]\nmod tests { use std::net::TcpListener; }";
-        assert!(flagged("crates/clairmap-core/src/commands/tests.rs", in_test, "R15"));
+        assert!(flagged(
+            "crates/clairmap-core/src/commands/tests.rs",
+            in_test,
+            "R15"
+        ));
         let hatch = "// xtask-allow(R15): 理由\nuse std::net::IpAddr;";
         let found = check("crates/clairmap-cli/src/main.rs", hatch);
         assert!(found.iter().any(|violation| violation.rule == "R15"));
