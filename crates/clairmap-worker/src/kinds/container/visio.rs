@@ -152,6 +152,8 @@ where
                 child_sha256: sent
                     .get(&image.entry)
                     .map(|digest| crate::input::hex(digest)),
+                ocr_key: None,
+                ocr_cached: false,
             },
             String::new(),
             locator,

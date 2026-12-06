@@ -71,6 +71,7 @@ mod estimate;
 mod inputs;
 mod kinds;
 mod lane;
+mod ocr_cache;
 mod passwords;
 mod run;
 mod store;
@@ -117,12 +118,14 @@ use crate::modules::project::ProjectSession;
 // 迁移与表登记、状态常量
 // ---------------------------------------------------------------------------------------------
 
-/// 本模块在项目库里的表与类别：四张都是 L 类（见迁移文件头注释；口令本见 `0002_password.sql`）。
+/// 本模块在项目库里的表与类别：五张都是 L 类（见迁移文件头注释；口令本见 `0002_password.sql`，OCR 缓存见
+/// `0003_ocr_cache.sql`）。
 const PROJECT_TABLES: &[TableSpec] = &[
     TableSpec::table("prs_result", TableClass::L),
     TableSpec::table("prs_block", TableClass::L),
     TableSpec::table("prs_external_ref", TableClass::L),
     TableSpec::table("prs_password", TableClass::L),
+    TableSpec::table("prs_ocr_cache", TableClass::L),
 ];
 
 /// 项目库里的解析模块迁移（模块键 `prs`）。
@@ -139,6 +142,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 2,
             name: "password",
             sql: include_str!("migrations/0002_password.sql"),
+        },
+        Migration {
+            version: 3,
+            name: "ocr_cache",
+            sql: include_str!("migrations/0003_ocr_cache.sql"),
         },
     ],
 };
@@ -984,6 +992,36 @@ pub(crate) fn requeue_ocr_pending(tx: &mut Tx<'_>, limit: u64) -> Result<u64, Sq
         }
     }
     Ok(requeued)
+}
+
+/// `parse clear-cache`（ADR-0038 D86 第 4 点）：清空本项目的 OCR 缓存，返回删掉的项数。调用方在审计写入口的事务里调用。
+pub(crate) fn clear_ocr_cache(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
+    ocr_cache::clear(tx)
+}
+
+/// OCR 缓存的统计（`doctor`，ADR-0038 D89）：（项数，行数，字节数）。只读，只有计数。
+pub(crate) fn ocr_cache_stats(view: &Query<'_>) -> Result<(u64, u64, u64), SqlError> {
+    ocr_cache::stats(view)
+}
+
+/// 测试：直接写一项 OCR 缓存（`lines` 是 OCR 行数组的 JSON），不经解析。命令层与 `doctor` 的用例用它准备缓存。
+#[cfg(test)]
+pub(crate) fn insert_ocr_cache_for_tests(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+    key: &[u8; 32],
+    lines: &str,
+    line_count: u64,
+) -> Result<(), SqlError> {
+    store::upsert_cache(
+        tx,
+        document_id,
+        key,
+        clairmap_contracts::ocr::PROFILE,
+        lines,
+        line_count,
+    )
+    .map(|_| ())
 }
 
 /// [`requeue_unsupported`] 的实现，`has_kind` 判断一个族有没有登记的种类（真实现是 `kinds::kind_for_family`；测试注入分派表）。

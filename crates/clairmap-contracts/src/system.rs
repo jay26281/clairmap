@@ -347,6 +347,10 @@ pub struct DoctorReport {
     /// 本地 OCR 的检查结果（PRS-009；ADR-0037 实施要点第 3 条）；没有做沙箱检查时也不做，不出现。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr: Option<DoctorOcr>,
+    /// 当前项目的 OCR 缓存统计（PRS-009；ADR-0038 D89，切片 7 新增），同 `OCR_CACHE` 发现项。没有当前项目，或项目库打不开、
+    /// 还没有缓存表时不出现。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_cache: Option<DoctorOcrCache>,
 }
 
 /// 等级的判定依据（`SANDBOX_LEVEL` 发现项的“判定依据”）。
@@ -593,6 +597,20 @@ pub struct DoctorOcr {
     pub models: Vec<OcrModelCheck>,
     /// `image` 种类在沙箱里的试启动（预加载模型后锁死、通过 `hello`）。
     pub kind_trial: OcrKindTrial,
+}
+
+/// `doctor` 的 OCR 缓存统计（PRS-009；ADR-0038 D89，切片 7 新增）：当前项目的 `prs_ocr_cache` 的项数、行数与字节数。
+/// 只有项目 ID 与计数，不含文档、图片与识别出的文字。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DoctorOcrCache {
+    /// 统计的项目（当前项目：`project use` 的上下文，没有时为默认项目）的 ID。
+    pub project_id: String,
+    /// 缓存项数（一项是一份文档里的一张图在某个 OCR 配置下的识别结果）。
+    pub entries: u64,
+    /// 缓存的文字行数。
+    pub lines: u64,
+    /// 缓存的大小（字节，按缓存行的 JSON 计，不含库的页开销）。
+    pub bytes: u64,
 }
 
 /// OCR 的综合状态。
@@ -862,6 +880,7 @@ mod tests {
             summary: DoctorSummary::default(),
             sandbox,
             ocr: None,
+            ocr_cache: None,
         }
     }
 
@@ -1018,5 +1037,35 @@ mod tests {
         assert!(serde_json::from_value::<KeyPathParams>(serde_json::json!({})).is_ok());
         let help: HelpParams = serde_json::from_value(serde_json::json!({})).expect("全部缺省");
         assert!(help.topic.is_empty() && !help.all);
+    }
+
+    // REQ: PRS-009（doctor 报告 OCR 缓存的统计，ADR-0038 D89）
+    #[test]
+    fn prs_009_doctor_ocr_cache_section_is_optional_and_holds_only_counts() {
+        let plain = doctor_report(None);
+        let value = serde_json::to_value(&plain).expect("序列化");
+        assert!(value.get("ocr_cache").is_none(), "没有统计时不输出");
+
+        let mut report = doctor_report(None);
+        report.ocr_cache = Some(DoctorOcrCache {
+            project_id: "0190aaaa-0000-7000-8000-000000000001".into(),
+            entries: 2,
+            lines: 17,
+            bytes: 1_024,
+        });
+        let value = serde_json::to_value(&report).expect("序列化");
+        let mut keys: Vec<&str> = value["ocr_cache"]
+            .as_object()
+            .expect("对象")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["bytes", "entries", "lines", "project_id"]);
+        assert_eq!(value["ocr_cache"]["lines"], 17);
+        assert_eq!(
+            serde_json::from_value::<DoctorReport>(value).expect("反序列化"),
+            report
+        );
     }
 }

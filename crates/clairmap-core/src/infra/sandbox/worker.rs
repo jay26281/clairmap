@@ -43,6 +43,7 @@
 //! （平台层还会把这种 SIGKILL 记成 CPU 超限），所以不能在每次派发的临时线程里启动（规范第 3.6 节 K）。
 
 use std::ffi::OsString;
+use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::panic::{self, AssertUnwindSafe};
@@ -56,8 +57,8 @@ use std::time::{Duration, Instant};
 use clairmap_contracts::config::{SandboxConfig, SandboxLevel};
 use clairmap_contracts::ir::{ChildRef, ParserInfo, QualityFlag};
 use clairmap_contracts::worker::{
-    DoneStats, Hello, MagicFamily, Missing, NetBasis, OcrSettings, Reason, RootAccess, TaskLimits,
-    WORKER_PROTOCOL_VERSION, WorkerKind, exit_code,
+    DoneStats, Hello, MagicFamily, Missing, NetBasis, OcrCacheLine, OcrSettings, Reason,
+    RootAccess, TaskLimits, WORKER_PROTOCOL_VERSION, WorkerKind, exit_code,
 };
 use clairmap_platform::sandbox::{
     self as platform, Capability, CapabilityProbe, ExitInfo, KillHandle, LaunchError, LaunchSpec,
@@ -68,10 +69,10 @@ use zeroize::{Zeroize, Zeroizing};
 use super::frame_io::{FrameReader, FrameWriter};
 use super::level::{LevelInput, LevelOutcome, judge};
 use super::parsers::{container_parsers, image_parsers, text_parsers};
-use super::pool::OutputBudget;
+use super::pool::{OutputBudget, ocr_budget_ms};
 use super::session::{
-    AfterClose, ChildStage, Ending, HelloFailure, RangedInput, TaskContext, after_close,
-    receive_hello, run_probe, run_task,
+    AfterClose, ChildStage, Ending, HelloFailure, OcrPlanner, RangedInput, TaskContext,
+    after_close, receive_hello, run_probe, run_task,
 };
 use super::validate::{
     AcceptedBlock, AcceptedExternalRef, AcceptedHead, HelloExpect, IrSink, StagingIrSink,
@@ -622,6 +623,77 @@ pub(crate) struct TaskOrder {
     pub(crate) passwords: Vec<Zeroizing<String>>,
     /// OCR 设置（`task.ocr`，ADR-0037 D74、D75）：只有 `image` 种类的任务带。
     pub(crate) ocr: Option<OcrSettings>,
+    /// 本文档的 OCR 缓存（ADR-0038 D86）：从 [`super::Dispatch::ocr_cache`] 原样移过来。
+    pub(crate) ocr_cache: super::OcrCacheSet,
+    /// 写 OCR 缓存的通道：从 [`super::Dispatch::ocr_store`] 原样移过来。
+    pub(crate) ocr_store: Option<super::OcrStore>,
+}
+
+/// 会话用的 OCR 缓存、按页续期与写缓存（ADR-0038 D86 第 2、4 点）：收到 `ocr-plan` 时记下续期次数的上限（未命中的项数），
+/// 之后每收到一个完整识别的图把看门狗的截止时间后推 30 秒（从布置看门狗起算，总上限 4 小时）；`budget_ms` 的上限按全部
+/// 兑现后的时限重算（规则同 `task.ocr.budget_ms`）。收齐的识别结果经通道交给消费循环写库。
+struct TaskOcr<'a> {
+    cache: &'a super::OcrCacheSet,
+    store: Option<&'a super::OcrStore>,
+    watch: &'a Watch,
+    armed: Instant,
+    /// 当前的墙钟时限（每续期一次加 30 秒）。
+    wall_clock: std::cell::Cell<Duration>,
+    /// 还能续期的次数。
+    remaining: std::cell::Cell<u32>,
+}
+
+impl fmt::Debug for TaskOcr<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TaskOcr")
+            .field("cached", &self.cache.len())
+            .field("wall_clock", &self.wall_clock.get())
+            .field("remaining", &self.remaining.get())
+            .finish()
+    }
+}
+
+impl OcrPlanner for TaskOcr<'_> {
+    fn cached(&self, key: &[u8; 32]) -> Option<&[OcrCacheLine]> {
+        self.cache.get(key)
+    }
+
+    fn plan(&self, misses: u32) -> (u64, u64) {
+        self.remaining.set(misses);
+        let max = extended_wall_clock(self.wall_clock.get(), misses);
+        (
+            super::OCR_EXTEND_PER_ITEM.as_millis() as u64,
+            ocr_budget_ms(max),
+        )
+    }
+
+    fn completed(&self) {
+        let remaining = self.remaining.get();
+        if remaining == 0 {
+            return;
+        }
+        self.remaining.set(remaining - 1);
+        let total = extended_wall_clock(self.wall_clock.get(), 1);
+        if total > self.wall_clock.get() {
+            self.wall_clock.set(total);
+            self.watch.extend(Fired::Task, self.armed + total);
+        }
+    }
+
+    fn store(&self, key: [u8; 32], lines: Vec<OcrCacheLine>) {
+        if let Some(store) = self.store {
+            store.send(key, lines);
+        }
+    }
+}
+
+/// 续期 `items` 次后的墙钟时限（ADR-0038 D86 第 2 点）：原时限 + 每项 30 秒，总上限 4 小时；原时限已超过上限时不变。
+pub(crate) fn extended_wall_clock(wall_clock: Duration, items: u32) -> Duration {
+    if wall_clock >= super::WALL_CLOCK_CAP {
+        return wall_clock;
+    }
+    let extra = super::OCR_EXTEND_PER_ITEM.saturating_mul(items);
+    wall_clock.saturating_add(extra).min(super::WALL_CLOCK_CAP)
 }
 
 /// 会话线程的输入：标准输出的字节（输出泵）与命令（broker）。
@@ -1027,6 +1099,18 @@ impl Watch {
         state.wer_active = what == Fired::Task;
         state.next_wer = now + WER_TICK;
         self.cv.notify_all();
+    }
+
+    /// 把截止时间往后推到 `until`（ADR-0038 D86 第 2 点）：只在布置的是 `what`、还没有到时、且 `until` 更晚时生效。
+    pub(crate) fn extend(&self, what: Fired, until: Instant) {
+        let mut state = self.lock();
+        if let Some((deadline, armed)) = state.deadline
+            && armed == what
+            && until > deadline
+        {
+            state.deadline = Some((until, what));
+            self.cv.notify_all();
+        }
     }
 
     /// 撤下，返回这一段里是否强杀过、为什么。
@@ -2043,7 +2127,7 @@ impl Session {
         let spec = self.spec.clone();
         let timing = shared.setup.timing;
         let mut writer = self.open_writer();
-        let ctx = TaskContext {
+        let mut ctx = TaskContext {
             task_id: &order.task_id,
             input_sha256: order.input_sha256,
             input_len: order.input_len,
@@ -2054,6 +2138,7 @@ impl Session {
             // 组装点：会话按下标核对 done.password_index，并把口令写进 task 控制帧。
             passwords: &order.passwords,
             ocr: order.ocr,
+            planner: None,
         };
         let mut input = ProxyInput {
             slot: self.slot,
@@ -2083,6 +2168,18 @@ impl Session {
         );
         self.watch.arm(Fired::Task, order.wall_clock);
         let started = Instant::now();
+        // 打开了 OCR 的任务才接受 `ocr-plan`（ADR-0038 D86）。
+        let planner = TaskOcr {
+            cache: &order.ocr_cache,
+            store: order.ocr_store.as_ref(),
+            watch: &watch,
+            armed: started,
+            wall_clock: std::cell::Cell::new(order.wall_clock),
+            remaining: std::cell::Cell::new(0),
+        };
+        if order.ocr.is_some_and(|ocr| ocr.enabled) {
+            ctx.planner = Some(&planner);
+        }
         #[cfg(test)]
         self.inject_task_fault(&mut stager);
         let mut end = match self.reader.as_mut() {

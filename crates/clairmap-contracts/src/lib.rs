@@ -155,6 +155,14 @@ pub fn registry() -> Vec<Contract> {
         contract::<parse_cmd::ParseStatusParams>("cli.parse-status-params", cli::ENVELOPE_VERSION),
         contract::<parse_cmd::ParseStatus>("cli.parse-status", cli::ENVELOPE_VERSION),
         contract::<parse_cmd::DocReparseParams>("cli.doc-reparse-params", cli::ENVELOPE_VERSION),
+        contract::<parse_cmd::ParseClearCacheParams>(
+            "cli.parse-clear-cache-params",
+            cli::ENVELOPE_VERSION,
+        ),
+        contract::<parse_cmd::ParseCacheCleared>(
+            "cli.parse-clear-cache-result",
+            cli::ENVELOPE_VERSION,
+        ),
         contract::<password_cmd::PasswordAddParams>(
             "cli.password-add-params",
             cli::ENVELOPE_VERSION,
@@ -202,6 +210,8 @@ pub fn registry() -> Vec<Contract> {
         contract::<worker::Done>("worker.done", worker::WORKER_PROTOCOL_VERSION),
         contract::<worker::Probe>("worker.probe", worker::WORKER_PROTOCOL_VERSION),
         contract::<worker::ProbeResult>("worker.probe-result", worker::WORKER_PROTOCOL_VERSION),
+        contract::<worker::OcrPlan>("worker.ocr-plan", worker::WORKER_PROTOCOL_VERSION),
+        contract::<worker::OcrCacheReply>("worker.ocr-cache", worker::WORKER_PROTOCOL_VERSION),
     ];
     contracts.sort_by_key(|contract| contract.name);
     contracts
@@ -253,7 +263,7 @@ mod tests {
                 contract.name
             );
         }
-        assert_eq!(names.len(), 93);
+        assert_eq!(names.len(), 97);
     }
 
     // REQ: SBX-006
@@ -289,6 +299,14 @@ mod tests {
                 super::contract_name_of::<worker::ProbeResult>(),
                 "worker.probe-result",
             ),
+            (
+                super::contract_name_of::<worker::OcrPlan>(),
+                "worker.ocr-plan",
+            ),
+            (
+                super::contract_name_of::<worker::OcrCacheReply>(),
+                "worker.ocr-cache",
+            ),
         ];
         for (found, name) in expected {
             assert_eq!(found, Some(name));
@@ -302,7 +320,7 @@ mod tests {
                 .iter()
                 .filter(|contract| contract.name.starts_with("worker."))
                 .count(),
-            10
+            12
         );
     }
 

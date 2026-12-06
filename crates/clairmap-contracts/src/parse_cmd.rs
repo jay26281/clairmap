@@ -270,6 +270,22 @@ pub struct DocReparseParams {
     pub project: Option<String>,
 }
 
+/// `parse clear-cache` 的参数（ADR-0038 D86 第 4 点，切片 7 新增）：清空本项目的 OCR 缓存。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ParseClearCacheParams {
+    /// 命令级项目覆盖；缺省为当前项目。
+    #[serde(default)]
+    pub project: Option<String>,
+}
+
+/// `parse clear-cache` 的输出：只有删掉的项数，没有文档、图片与识别出的文字。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ParseCacheCleared {
+    /// 删掉的缓存项数（一项是一份文档里的一张图在某个 OCR 配置下的识别结果）；缓存本来是空的为 0。
+    pub removed: u64,
+}
+
 /// `parse status` 的输出（只读）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ParseStatus {
@@ -716,6 +732,34 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<LocatorText>(value).expect("反序列化"),
             locator
+        );
+    }
+
+    // REQ: PRS-009（OCR 缓存的清空，ADR-0038 D86 第 4 点）
+    #[test]
+    fn prs_009_clear_cache_params_and_result_round_trip() {
+        let params: ParseClearCacheParams = serde_json::from_value(json!({})).expect("全部可省略");
+        assert_eq!(params, ParseClearCacheParams::default());
+        let params: ParseClearCacheParams =
+            serde_json::from_value(json!({ "project": "p1" })).expect("解析");
+        assert_eq!(params.project.as_deref(), Some("p1"));
+        assert!(
+            serde_json::from_value::<ParseClearCacheParams>(json!({ "all": true })).is_err(),
+            "拒绝未知字段"
+        );
+        let value = serde_json::to_value(ParseCacheCleared { removed: 3 }).expect("序列化");
+        assert_eq!(value, json!({ "removed": 3 }));
+        assert_eq!(
+            serde_json::from_value::<ParseCacheCleared>(value).expect("反序列化"),
+            ParseCacheCleared { removed: 3 }
+        );
+        let schema = crate::find_contract("cli.parse-clear-cache-params")
+            .expect("已登记")
+            .schema();
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(
+            crate::contract_name_of::<ParseCacheCleared>(),
+            Some("cli.parse-clear-cache-result")
         );
     }
 

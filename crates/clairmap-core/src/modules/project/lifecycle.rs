@@ -200,8 +200,21 @@ pub(crate) fn open_project_db_read_only(
     env: &ProjectEnv<'_>,
     project_id: &str,
 ) -> Result<ReadOnlyDb, ProjectError> {
-    let dir = checked_dir(env, project_id)?;
-    let keys = open_project_keys(env.master, &dir, project_id)?;
+    open_project_db_inspect(env.master, env.data_dir, project_id)
+}
+
+/// 同 [`open_project_db_read_only`]，但只要主密钥与数据目录、不要已打开的全局库（`doctor` 用：它只读打开全局库，
+/// 没有运行时）。同样不新建、不迁移、不做启动恢复、不写任何事件。
+pub(crate) fn open_project_db_inspect(
+    master: &MasterKey,
+    data_dir: &Path,
+    project_id: &str,
+) -> Result<ReadOnlyDb, ProjectError> {
+    if !is_uuid_v7(project_id) {
+        return Err(ProjectError::InvalidId);
+    }
+    let dir = project_dir(data_dir, project_id);
+    let keys = open_project_keys(master, &dir, project_id)?;
     let key = keys.db_key();
     Ok(ReadOnlyDb::open(
         &dir.join(PROJECT_DB_FILE),

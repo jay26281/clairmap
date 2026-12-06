@@ -314,6 +314,17 @@
               ],
               "description": "这张图的 OCR 做了没有、为什么没做（ADR-0037 D76 第 1 点，切片 6 新增）。没有经过 OCR 流程的图片块（如容器解析器\n产出的占位块）省略。"
             },
+            "ocr_cached": {
+              "description": "这张图的 OCR 行取自缓存、本次没有重新识别（ADR-0038 D86 第 4 点，切片 7 新增）。",
+              "type": "boolean"
+            },
+            "ocr_key": {
+              "description": "OCR 缓存键（ADR-0038 D86 第 3 点，切片 7 新增）：送进 OCR 的像素（宽、高与 RGB 字节）的 SHA-256，64 位小写十六进制。\n只在 `ocr = done` 时有；核心在任务提交时按它把这张图的 OCR 行写进本文档的缓存。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "ocr_profile": {
               "description": "OCR 配置标识（模型与参数的版本，如 `ppocrv6s-1`；ADR-0037 D73 第 4 点）。只在 `ocr = done` 时有。",
               "type": [
@@ -389,6 +400,13 @@
             "change": {
               "$ref": "#/$defs/RevisionChange",
               "description": "修订类型。"
+            },
+            "date": {
+              "description": "修订时间（ADR-0038 D83 第 1 点，切片 7 新增的可选属性）：文件里记录的原文（如 docx 的 `w:date`，ISO 8601），\n不可信，只作展示；没有记录时省略。",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "type": {
               "const": "revision",
@@ -723,6 +741,11 @@
         {
           "const": "other",
           "description": "其他。",
+          "type": "string"
+        },
+        {
+          "const": "revision",
+          "description": "修订里被删除的文字（Word 的 `w:del` / `w:moveFrom`，ADR-0038 D83 第 1 点，切片 7 新增）：不在现行正文里，但仍是线索\n（如改掉的旧口令）。只追加，不改已有取值。",
           "type": "string"
         }
       ]

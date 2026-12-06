@@ -225,6 +225,13 @@ pub enum BlockKind {
         /// （ADR-0037 D78 第 2 点，切片 6 新增）。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         child_sha256: Option<String>,
+        /// OCR 缓存键（ADR-0038 D86 第 3 点，切片 7 新增）：送进 OCR 的像素（宽、高与 RGB 字节）的 SHA-256，64 位小写十六进制。
+        /// 只在 `ocr = done` 时有；核心在任务提交时按它把这张图的 OCR 行写进本文档的缓存。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ocr_key: Option<String>,
+        /// 这张图的 OCR 行取自缓存、本次没有重新识别（ADR-0038 D86 第 4 点，切片 7 新增）。
+        #[serde(default, skip_serializing_if = "crate::common::is_false")]
+        ocr_cached: bool,
     },
     /// 一行文字：OCR 行或日志行。
     TextLine,
@@ -241,6 +248,10 @@ pub enum BlockKind {
         /// 修订作者。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         author: Option<String>,
+        /// 修订时间（ADR-0038 D83 第 1 点，切片 7 新增的可选属性）：文件里记录的原文（如 docx 的 `w:date`，ISO 8601），
+        /// 不可信，只作展示；没有记录时省略。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        date: Option<String>,
     },
     /// 演讲者备注。
     Notes,
@@ -333,6 +344,9 @@ pub enum HiddenReason {
     Text,
     /// 其他。
     Other,
+    /// 修订里被删除的文字（Word 的 `w:del` / `w:moveFrom`，ADR-0038 D83 第 1 点，切片 7 新增）：不在现行正文里，但仍是线索
+    /// （如改掉的旧口令）。只追加，不改已有取值。
+    Revision,
 }
 
 /// 文本来源。

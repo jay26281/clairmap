@@ -237,6 +237,8 @@ fn rich_blocks() -> Vec<AcceptedBlock> {
             ocr: None,
             ocr_profile: None,
             child_sha256: None,
+            ocr_key: None,
+            ocr_cached: false,
         },
         "",
         Locator {
@@ -284,6 +286,7 @@ fn rich_blocks() -> Vec<AcceptedBlock> {
         BlockKind::Revision {
             change: RevisionChange::Inserted,
             author: None,
+            date: None,
         },
         "新增的一行",
         lines(9, 9),
@@ -546,6 +549,8 @@ fn prs_001_commit_staged_writes_blocks_and_reads_them_back_unchanged() {
                 ocr: None,
                 ocr_profile: None,
                 child_sha256: None,
+                ocr_key: None,
+                ocr_cached: false,
             })
     );
     assert_eq!(rows[9].locator.page, Some(2));
@@ -554,7 +559,8 @@ fn prs_001_commit_staged_writes_blocks_and_reads_them_back_unchanged() {
         rows[13].kind
             == (BlockKind::Revision {
                 change: RevisionChange::Inserted,
-                author: None
+                author: None,
+                date: None,
             })
     );
     assert_eq!(rows[18].locator.member.as_deref(), Some("notesSlide2.xml"));
@@ -1248,6 +1254,8 @@ fn prs_001_kind_columns_round_trip_every_variant() {
             ocr: None,
             ocr_profile: None,
             child_sha256: None,
+            ocr_key: None,
+            ocr_cached: false,
         },
         BlockKind::TextLine,
         BlockKind::Comment {
@@ -1256,6 +1264,7 @@ fn prs_001_kind_columns_round_trip_every_variant() {
         BlockKind::Revision {
             change: RevisionChange::Inserted,
             author: None,
+            date: None,
         },
         BlockKind::Notes,
         BlockKind::Metadata {

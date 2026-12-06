@@ -7,11 +7,15 @@
 //! `infra::jobs`，需要它们的函数都由 `mod.rs` 里的公开函数组合。表与列的含义见 `migrations/0001_prs.sql`。
 //!
 //! 数值在库里是 `INTEGER`（有符号 64 位），在接口上是 `u64`：[`to_i64`] 与 [`to_u64`] 做饱和转换。
-//! 口令本 `prs_password` 的 SQL 在 `passwords`（切片 5；口令只在那里进出，别的文件不读 `secret` 列）。
+//! 口令本 `prs_password` 的 SQL 在 `passwords`（切片 5；口令只在那里进出，别的文件不读 `secret` 列）；
+//! OCR 缓存 `prs_ocr_cache` 的 SQL 在 `ocr_cache`（切片 7，ADR-0038 D86）。
 
+mod ocr_cache;
 mod passwords;
 #[cfg(test)]
 mod tests;
+
+pub(super) use self::ocr_cache::{cache_stats, clear_cache, document_cache, upsert_cache};
 
 #[allow(unused_imports)]
 pub(super) use self::passwords::{

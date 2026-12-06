@@ -1,0 +1,102 @@
+{
+  "$defs": {
+    "OcrCacheHit": {
+      "additionalProperties": false,
+      "description": "`ocr-cache` 的一项命中。",
+      "properties": {
+        "item": {
+          "description": "对应 `ocr-plan.items` 的下标（从 0 起）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lines": {
+          "description": "识别出的行，按阅读顺序；可以为空（识别过、零行）。至多 [`OCR_CACHE_MAX_LINES`] 行。",
+          "items": {
+            "$ref": "#/$defs/OcrCacheLine"
+          },
+          "maxItems": 2000,
+          "type": "array"
+        }
+      },
+      "required": [
+        "item"
+      ],
+      "type": "object"
+    },
+    "OcrCacheLine": {
+      "additionalProperties": false,
+      "description": "缓存里的一行 OCR：文本、置信度与在送进 OCR 的像素上的位置（`px`，取整）。",
+      "properties": {
+        "confidence": {
+          "description": "置信度，0–1。",
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "height": {
+          "description": "高度（像素）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "识别出的文本。",
+          "type": "string"
+        },
+        "width": {
+          "description": "宽度（像素）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "x": {
+          "description": "左上角横坐标（像素）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "y": {
+          "description": "左上角纵坐标（像素）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "text",
+        "confidence",
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:worker.ocr-cache:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`ocr-cache`：核心对 `ocr-plan` 的答复（ADR-0038 D86 第 1、2 点）。命中的项 worker 不再识别，直接用这里的行输出块，\n并在 `image` 块上带 `ocr_cached = true`；未命中的照常识别。\n\n携带 OCR 出的明文，不实现 `Debug`（LOG-004）。缓存的行由核心从本文档此前的解析结果里取（同一文档内，D86 第 3 点）。",
+  "properties": {
+    "budget_ms": {
+      "description": "新的时间预算（毫秒）：与 `task.ocr.budget_ms` 同一起点（收到 `task` 时）、同一含义，取代它。核心按未命中的项数延长了\n本任务的墙钟时限时随之变大；没有延长时等于原值。",
+      "format": "uint64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "hits": {
+      "description": "命中的项，按 `item` 升序、不重复。",
+      "items": {
+        "$ref": "#/$defs/OcrCacheHit"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "budget_ms"
+  ],
+  "title": "OcrCacheReply",
+  "type": "object"
+}

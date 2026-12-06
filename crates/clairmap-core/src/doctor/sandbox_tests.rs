@@ -1326,6 +1326,7 @@ fn sbx_004_the_min_level_environment_variable_has_its_own_finding() {
         summary: clairmap_contracts::system::DoctorSummary::default(),
         sandbox: None,
         ocr: None,
+        ocr_cache: None,
     };
     super::super::add_env_findings(
         &mut report,

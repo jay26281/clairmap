@@ -98,6 +98,7 @@ fn hidden_label(reason: HiddenReason) -> &'static str {
         HiddenReason::Slide => "隐藏的幻灯片",
         HiddenReason::Text => "隐藏文字",
         HiddenReason::Other => "其他",
+        HiddenReason::Revision => "修订中删除的文字",
     }
 }
 
@@ -514,6 +515,7 @@ fn text_block(block: &ContentBlock) -> String {
             height,
             ocr,
             ocr_profile,
+            ocr_cached,
             ..
         } => {
             let mut label = match (width, height) {
@@ -522,10 +524,15 @@ fn text_block(block: &ContentBlock) -> String {
             };
             if let Some(state) = ocr {
                 let state = match state {
-                    OcrState::Done => match ocr_profile {
-                        Some(profile) => format!("已识别文字，{}", safe_display(profile)),
-                        None => "已识别文字".to_string(),
-                    },
+                    OcrState::Done => {
+                        let cached = if *ocr_cached { "，取自缓存" } else { "" };
+                        match ocr_profile {
+                            Some(profile) => {
+                                format!("已识别文字，{}{cached}", safe_display(profile))
+                            }
+                            None => format!("已识别文字{cached}"),
+                        }
+                    }
                     OcrState::SkippedSmall => "小图标，不识别文字".to_string(),
                     OcrState::SkippedDisabled => {
                         "OCR 已关闭，没有识别文字（可用 parse run --ocr-pending 补做）".to_string()
@@ -549,15 +556,23 @@ fn text_block(block: &ContentBlock) -> String {
             Some(author) => format!("批注（作者 {}）", safe_display(author)),
             None => "批注".to_string(),
         },
-        BlockKind::Revision { change, author } => {
+        BlockKind::Revision {
+            change,
+            author,
+            date,
+        } => {
             let change = match change {
                 clairmap_contracts::ir::RevisionChange::Inserted => "插入",
                 clairmap_contracts::ir::RevisionChange::Deleted => "删除",
             };
-            match author {
-                Some(author) => format!("修订（{change}；作者 {}）", safe_display(author)),
-                None => format!("修订（{change}）"),
+            let mut parts = vec![change.to_string()];
+            if let Some(author) = author {
+                parts.push(format!("作者 {}", safe_display(author)));
             }
+            if let Some(date) = date {
+                parts.push(format!("时间 {}", safe_display(date)));
+            }
+            format!("修订（{}）", parts.join("；"))
         }
         BlockKind::Notes => "备注".to_string(),
         BlockKind::Metadata { name } => format!("属性 {}", safe_display(name)),
@@ -1419,6 +1434,8 @@ mod tests {
                     ocr: None,
                     ocr_profile: None,
                     child_sha256: None,
+                    ocr_key: None,
+                    ocr_cached: false,
                 },
                 "",
                 locator(4, 4),
@@ -1436,6 +1453,7 @@ mod tests {
                 BlockKind::Revision {
                     change: RevisionChange::Deleted,
                     author: None,
+                    date: None,
                 },
                 "旧的一句",
                 locator(6, 6),
@@ -1490,6 +1508,8 @@ mod tests {
                 ocr: Some(OcrState::Done),
                 ocr_profile: Some("ppocrv6s-1".into()),
                 child_sha256: None,
+                ocr_key: None,
+                ocr_cached: false,
             },
             "",
             LocatorText::default(),
@@ -1518,6 +1538,8 @@ mod tests {
                 ocr: Some(OcrState::SkippedDisabled),
                 ocr_profile: None,
                 child_sha256: None,
+                ocr_key: None,
+                ocr_cached: false,
             },
             "",
             LocatorText::default(),

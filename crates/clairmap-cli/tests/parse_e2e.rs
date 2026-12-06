@@ -217,3 +217,95 @@ fn prs_009_no_ocr_then_ocr_pending_recognizes_the_image_later() {
         assert_eq!(count(&again, "taken"), 0, "{again}");
     }
 }
+
+/// 把登记的三份 OCR 模型拷进沙盒安装的 `runtime/ocr/`。没设 `CLAIRMAP_OCR_MODELS` 时返回 `false`。
+fn install_models(sandbox: &Sandbox) -> bool {
+    let Some(models) = std::env::var_os("CLAIRMAP_OCR_MODELS").map(PathBuf::from) else {
+        return false;
+    };
+    let target = sandbox
+        .root()
+        .join("install")
+        .join("runtime")
+        .join(clairmap_contracts::ocr::MODEL_DIR);
+    std::fs::create_dir_all(&target).expect("创建 ocr 目录");
+    for model in clairmap_contracts::ocr::MODELS {
+        std::fs::copy(models.join(model.file), target.join(model.file)).expect("复制模型");
+    }
+    true
+}
+
+/// 文档的内容块（`doc show --content`）。
+fn content_blocks(sandbox: &Sandbox, document: &str) -> Vec<Value> {
+    let shown = sandbox.json_data(&["doc", "show", document, "--content", "--limit", "10000"]);
+    shown["content"]["blocks"]
+        .as_array()
+        .unwrap_or_else(|| panic!("content.blocks 应是数组：{shown}"))
+        .clone()
+}
+
+/// OCR 缓存（ADR-0038 D86）：识别过的图片在重新解析时取自缓存，识别出的文字不变；`image` 块带 `ocr_cached`。真实的
+/// `clairmap` 加真实的 `image` 种类 worker，需要 `CLAIRMAP_OCR_MODELS`（没设时跳过：没有模型就没有可缓存的结果）。
+#[test]
+fn prs_009_reparse_takes_ocr_lines_from_the_document_cache() {
+    // REQ: SBX-001
+    let Some(worker) = prod_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("ocr-cache", &worker);
+    if !install_models(&sandbox) {
+        eprintln!("跳过：没有设置 CLAIRMAP_OCR_MODELS");
+        return;
+    }
+    sandbox.init();
+    let image = write_file(
+        &sandbox.src(),
+        "截图.png",
+        include_bytes!("../../clairmap-worker/tests/data/image/ocr-lines.png"),
+    );
+    sandbox
+        .run_within(&["import", &path_arg(&image), "--json"], LIMIT)
+        .success();
+    let listed = sandbox.json_data(&["doc", "list"]);
+    let document = listed["documents"][0]["document_id"]
+        .as_str()
+        .expect("文档 ID")
+        .to_string();
+    let lines = |blocks: &[Value]| -> Vec<String> {
+        blocks
+            .iter()
+            .filter(|block| block["origin"] == "ocr")
+            .map(|block| block["text"].as_str().expect("文本").to_string())
+            .collect()
+    };
+    let image_of = |blocks: &[Value]| -> Value {
+        blocks
+            .iter()
+            .find(|block| block["kind"]["type"] == "image")
+            .cloned()
+            .unwrap_or_else(|| panic!("没有 image 块：{blocks:?}"))
+    };
+    let first = content_blocks(&sandbox, &document);
+    let first_lines = lines(&first);
+    assert!(!first_lines.is_empty(), "{first:?}");
+    let first_image = image_of(&first);
+    assert!(first_image["kind"]["ocr_key"].is_string(), "{first_image}");
+    assert!(
+        first_image["kind"].get("ocr_cached").is_none(),
+        "{first_image}"
+    );
+
+    let run = sandbox
+        .run_within(&["doc", "reparse", &document, "--json"], LIMIT)
+        .success()
+        .data();
+    assert_eq!(count(&run, "done"), 1, "{run}");
+    let second = content_blocks(&sandbox, &document);
+    let second_image = image_of(&second);
+    assert_eq!(second_image["kind"]["ocr_cached"], true, "{second_image}");
+    assert_eq!(
+        second_image["kind"]["ocr_key"],
+        first_image["kind"]["ocr_key"]
+    );
+    assert_eq!(lines(&second), first_lines);
+}

@@ -1210,6 +1210,8 @@ impl<'v> Dispatcher<'v> for Broker<'_, 'v> {
             vault,
             ids,
             passwords,
+            ocr_cache,
+            ocr_store,
             ..
         } = job;
         // `image` 种类的任务带 OCR 设置（ADR-0037 D74 第 2 点、D75 第 3 点）；别的种类不带。
@@ -1228,6 +1230,8 @@ impl<'v> Dispatcher<'v> for Broker<'_, 'v> {
             block_size: input.block_size(),
             passwords,
             ocr,
+            ocr_cache,
+            ocr_store,
         });
         let ticket = self.next_ticket;
         self.next_ticket += 1;

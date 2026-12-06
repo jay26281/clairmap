@@ -1,0 +1,46 @@
+{
+  "$defs": {
+    "OcrPlanItem": {
+      "additionalProperties": false,
+      "description": "`ocr-plan` 的一项。",
+      "properties": {
+        "key": {
+          "description": "缓存键：送进 OCR 的像素（宽、高各 4 字节小端，再接 RGB 字节）的 SHA-256，64 位小写十六进制。同一清单里不重复。",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "pixels": {
+          "description": "像素数（宽 × 高）：核心据此估算识别耗时，至少 1。",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "key",
+        "pixels"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:worker.ocr-plan:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`ocr-plan`：worker 在开始识别之前报出本任务要识别的图片（规范第 8.5 节，ADR-0038 D86 第 1 点）。一个任务至多发一次，\n在 `working` 或 `emitting` 里、首个 `ir-refs` 之前；发了之后在收到 `ocr-cache` 之前不得再发任何帧（子状态 `planning`）。\n只有 OCR 打开（`task.ocr.enabled`）且模型可用时才发；清单里只有真要识别的图（小图标、重复的帧不在其中）。",
+  "properties": {
+    "items": {
+      "description": "要识别的图片，按识别顺序；1 至 [`OCR_PLAN_MAX_ITEMS`] 项。",
+      "items": {
+        "$ref": "#/$defs/OcrPlanItem"
+      },
+      "maxItems": 10000,
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "required": [
+    "items"
+  ],
+  "title": "OcrPlan",
+  "type": "object"
+}

@@ -745,21 +745,27 @@ fn kind_strings(kind: &BlockKind) -> usize {
         .sum()
 }
 
-/// `BlockKind` 里的非正文字符串字段（每个变体至多两个；图片块是 OCR 档案标识与内嵌图片的摘要，ADR-0037 D76/D78）。
-fn kind_string_fields(kind: &BlockKind) -> [Option<&String>; 2] {
+/// `BlockKind` 里的非正文字符串字段（每个变体至多三个；图片块是 OCR 档案标识、内嵌图片的摘要与 OCR 缓存键，ADR-0037
+/// D76/D78、ADR-0038 D86；修订块是作者与时间，ADR-0038 D83）。
+fn kind_string_fields(kind: &BlockKind) -> [Option<&String>; 3] {
     match kind {
-        BlockKind::Code { language } => [language.as_ref(), None],
-        BlockKind::KeyValue { key } => [Some(key), None],
-        BlockKind::Comment { author } => [author.as_ref(), None],
-        BlockKind::Revision { author, .. } => [author.as_ref(), None],
-        BlockKind::Metadata { name } => [Some(name), None],
+        BlockKind::Code { language } => [language.as_ref(), None, None],
+        BlockKind::KeyValue { key } => [Some(key), None, None],
+        BlockKind::Comment { author } => [author.as_ref(), None, None],
+        BlockKind::Revision { author, date, .. } => [author.as_ref(), date.as_ref(), None],
+        BlockKind::Metadata { name } => [Some(name), None, None],
         BlockKind::Image {
             ocr_profile,
             child_sha256,
+            ocr_key,
             ..
-        } => [ocr_profile.as_ref(), child_sha256.as_ref()],
+        } => [
+            ocr_profile.as_ref(),
+            child_sha256.as_ref(),
+            ocr_key.as_ref(),
+        ],
         // 容器的条目（切片 5）：成员路径在 `text` 与 `locator.member` 里，属性只有枚举与数字。
-        BlockKind::Member { .. } => [None, None],
+        BlockKind::Member { .. } => [None, None, None],
         BlockKind::Paragraph
         | BlockKind::Heading { .. }
         | BlockKind::ListItem { .. }
@@ -767,22 +773,34 @@ fn kind_string_fields(kind: &BlockKind) -> [Option<&String>; 2] {
         | BlockKind::TableCell { .. }
         | BlockKind::TextLine
         | BlockKind::QrCode
-        | BlockKind::Notes => [None, None],
+        | BlockKind::Notes => [None, None, None],
     }
 }
 
 /// 图片块的两个字符串属性只能是固定形状（ADR-0037 D76/D78）：OCR 档案标识是 1–32 个小写字母、数字、`-`、`.`；
-/// 内嵌图片的摘要是 64 个小写十六进制字符。其它块没有这两个属性。
+/// 内嵌图片的摘要是 64 个小写十六进制字符。其它块没有这两个属性。OCR 缓存键（ADR-0038 D86）同样是 64 个小写十六进制
+/// 字符，只在 `ocr = done` 时有；`ocr_cached` 只在有缓存键时为真。
 fn image_attrs_ok(kind: &BlockKind) -> bool {
     let BlockKind::Image {
         ocr,
         ocr_profile,
         child_sha256,
+        ocr_key,
+        ocr_cached,
         ..
     } = kind
     else {
         return true;
     };
+    let is_hex64 = |sha: &String| {
+        sha.len() == 64
+            && sha
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    let done = *ocr == Some(clairmap_contracts::ir::OcrState::Done);
+    let key_ok = ocr_key.as_ref().is_none_or(|key| done && is_hex64(key));
+    let cached_ok = !*ocr_cached || ocr_key.is_some();
     let profile_ok = ocr_profile.as_ref().is_none_or(|profile| {
         (1..=32).contains(&profile.len())
             && profile
@@ -798,7 +816,7 @@ fn image_attrs_ok(kind: &BlockKind) -> bool {
     // 做过 OCR 的块必须写明用的是哪个档案（结果随模型变化，复核时要能区分）。
     let done_has_profile =
         *ocr != Some(clairmap_contracts::ir::OcrState::Done) || ocr_profile.is_some();
-    profile_ok && sha_ok && done_has_profile
+    profile_ok && sha_ok && done_has_profile && key_ok && cached_ok
 }
 
 // ======================================================================

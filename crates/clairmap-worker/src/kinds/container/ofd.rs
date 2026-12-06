@@ -207,6 +207,8 @@ where
                     ocr: None,
                     ocr_profile: None,
                     child_sha256: sent.get(entry).map(|digest| crate::input::hex(digest)),
+                    ocr_key: None,
+                    ocr_cached: false,
                 },
                 String::new(),
                 Locator {
