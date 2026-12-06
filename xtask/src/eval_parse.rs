@@ -63,16 +63,25 @@
 //!
 //! 真值是 manifest 的 `files[].ocr_text`（图片上绘制的全部文字，逐行）。字符准确率 = 1 − 编辑距离 ÷ 真值字符数
 //! （识别出的行与真值各按顺序用换行连起来、去掉全部空白后按 Unicode 字符比；小于 0 记 0）；汇总按字符数加权
-//! （Σ 编辑距离 ÷ Σ 真值字符数）。本版只有独立的图片文件走得到 OCR：文档里的嵌入截图要等核心展开子文件，
+//! （Σ 编辑距离 ÷ Σ 真值字符数）；另按字符类别（中文 = CJK 统一表意文字、其余）各算一次。D80 的目标（用户 2026-12-05
+//! 定）：合计与中文字符准确率都 ≥ 90%，报告里给出判定。本版只有独立的图片文件走得到 OCR：文档里的嵌入截图要等核心展开子文件，
 //! 图片型 PDF 等切片 7，它们单列为“有真值但没有 OCR 路径”。
 //!
 //! 输入内容不进任何输出（红线 1）：报告只有相对路径、格式名、计数与判定结果；识别出的文字只在内存里比对，不写出。
+//!
+//! # 怎么起 worker
+//!
+//! Linux 等平台用标准库直接起（fd 缺省带 close-on-exec，worker 自己锁死并自检）。Windows 上 worker 的句柄自检只放行三根
+//! 标准句柄，句柄白名单、令牌与作业都要在创建进程时施加（sandbox 规范第 4.3 节），标准库起的进程在第一步就以 87 退出；
+//! 所以先把 `--worker` 拷进运行时目录、给目录授读权限（与 `clairmap init` 的 `runtime_acl` 一步调用同一个平台函数），
+//! 再像核心一样经 `clairmap_platform::sandbox::launch` 起每个 worker（[`spawn_worker`]）。
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+#[cfg(not(windows))]
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -88,7 +97,8 @@ use sha2::{Digest, Sha256};
 
 pub const USAGE: &str = "用法：cargo xtask eval-parse --worker <clairmap-worker 路径> [选项]
 
-  --worker <路径>   构建好的 clairmap-worker 可执行文件（发布构建的建议用 target/x86_64-unknown-linux-musl/release/clairmap-worker）
+  --worker <路径>   构建好的 clairmap-worker 可执行文件（发布构建的建议用 target/x86_64-unknown-linux-musl/release/clairmap-worker；
+                    Windows 上用 target\\release\\clairmap-worker.exe，评测时拷进运行时目录、经沙箱启动）
   --corpus <目录>   语料根目录；缺省 testdata/corpus
   --out <文件>      把报告写进文件（同时打印到标准输出）
   --max-files <N>   只跑前 N 个文件（调试用）
@@ -535,6 +545,8 @@ pub fn run(options: &Options) -> Result<Report> {
     if let Some(models) = &options.ocr_models {
         install_ocr_models(models, &runtime)?;
     }
+    // 模型拷完再准备启动（Windows 上授权要覆盖 `ocr/` 里的模型）。
+    let worker = prepare_launch(&options.worker, &runtime)?;
     let manifests = load_manifests(&options.corpus)?;
     let mut files = Vec::new();
     walk(&options.corpus, &mut files)?;
@@ -569,7 +581,7 @@ pub fn run(options: &Options) -> Result<Report> {
         });
         let bytes = fs::read(path).with_context(|| format!("读 {} 失败", path.display()))?;
         let result = evaluate(
-            &options.worker,
+            &worker,
             &runtime,
             &rel,
             path,
@@ -618,6 +630,169 @@ fn install_ocr_models(models: &Path, runtime: &Path) -> Result<()> {
 
 fn finish_runtime(runtime: &Path) {
     let _ = fs::remove_dir_all(runtime);
+}
+
+/// 评测给运行时目录授权、起 worker 用的运行时 capability 名（Windows）：授权与启动用同一个名字即可。与产品的名字分开，
+/// 评测给临时目录授的权限与产品安装目录的授权互不相干。
+#[cfg(windows)]
+const EVAL_CAPABILITY: &str = "clairmapEvalRuntime";
+
+/// 容器名的前缀（Windows）：平台层在后面加 128 位随机数，每个 worker 一个独立的容器 SID。
+#[cfg(windows)]
+const EVAL_CONTAINER_PREFIX: &str = "clairmapEval";
+
+/// worker 的 CPU 时间硬上限（Windows 作业）：与核心相同取 4 小时；每个文件的墙钟时限由看门狗管。
+#[cfg(windows)]
+const EVAL_CPU_SECS: u64 = 4 * 60 * 60;
+
+/// 起 worker 用的可执行文件。Windows：把 `--worker` 拷进运行时目录，再给运行时目录授读权限（与 `clairmap init` 的
+/// `runtime_acl` 一步调用同一个平台函数；在模型与可执行文件都拷进去之后做），之后每个 worker 都经平台层的沙箱启动
+/// （[`spawn_worker`]）。其他平台原样用 `--worker`。
+fn prepare_launch(worker: &Path, runtime: &Path) -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        let target = runtime.join(format!("clairmap-worker{}", std::env::consts::EXE_SUFFIX));
+        fs::copy(worker, &target)
+            .with_context(|| format!("把 {} 拷进运行时目录失败", worker.display()))?;
+        clairmap_platform::sandbox::grant_runtime_dir(runtime, EVAL_CAPABILITY)
+            .with_context(|| format!("给 {} 授读权限失败", runtime.display()))?;
+        Ok(target)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = runtime;
+        Ok(worker.to_path_buf())
+    }
+}
+
+/// 起来的 worker：三根管道，以及结束、查询它的办法（[`Process`] 由看门狗与主线程共用）。
+struct Spawned {
+    stdin: fs::File,
+    stdout: fs::File,
+    stderr: fs::File,
+    process: Process,
+}
+
+/// 结束与查询一个 worker 进程。
+#[derive(Clone)]
+struct Process {
+    #[cfg(not(windows))]
+    inner: Arc<Mutex<std::process::Child>>,
+    #[cfg(windows)]
+    inner: Arc<Mutex<clairmap_platform::sandbox::Sandboxed>>,
+}
+
+#[cfg(not(windows))]
+impl Process {
+    fn kill(&self) {
+        let _ = self.inner.lock().expect("锁").kill();
+    }
+
+    /// 已经结束时给出退出码（被信号结束时为 `None`）；还在运行时为 `Ok(None)`。
+    fn try_exit(&self) -> std::io::Result<Option<Option<i32>>> {
+        let status = self.inner.lock().expect("锁").try_wait()?;
+        Ok(status.map(|status| status.code()))
+    }
+}
+
+#[cfg(windows)]
+impl Process {
+    fn kill(&self) {
+        self.inner.lock().expect("锁").kill();
+    }
+
+    /// 已经结束时给出退出码；还在运行时为 `Ok(None)`。
+    fn try_exit(&self) -> std::io::Result<Option<Option<i32>>> {
+        let exit = self
+            .inner
+            .lock()
+            .expect("锁")
+            .wait_timeout(Duration::ZERO)?;
+        Ok(exit.map(|info| info.code))
+    }
+}
+
+/// 起一个 worker（Linux 等）：标准库直接起，清空环境，工作目录是运行时目录。
+#[cfg(not(windows))]
+fn spawn_worker(
+    worker: &Path,
+    runtime: &Path,
+    kind: &WorkerKind,
+) -> std::result::Result<Spawned, String> {
+    let version = WORKER_PROTOCOL_VERSION.to_string();
+    let mut child = Command::new(worker)
+        .args([kind.as_str(), &version])
+        .env_clear()
+        .current_dir(runtime)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("启动 worker 失败：{error}"))?;
+    let stdin = child.stdin.take().ok_or("没有标准输入")?;
+    let stdout = child.stdout.take().ok_or("没有标准输出")?;
+    let stderr = child.stderr.take().ok_or("没有标准错误")?;
+    Ok(Spawned {
+        stdin: fs::File::from(std::os::fd::OwnedFd::from(stdin)),
+        stdout: fs::File::from(std::os::fd::OwnedFd::from(stdout)),
+        stderr: fs::File::from(std::os::fd::OwnedFd::from(stderr)),
+        process: Process {
+            inner: Arc::new(Mutex::new(child)),
+        },
+    })
+}
+
+/// 起一个 worker（Windows）：与核心一样经平台层的沙箱启动——受限令牌加 lowbox 令牌、作业、缓解策略与句柄白名单都在
+/// 创建进程时施加。环境块按核心的白名单构造（`clairmap-core` 的 `env_block`）；内存上限取 `sandbox.memory_mb` 的缺省值；
+/// 按种类关闭的缓解策略与核心一致（目前三个种类都不关）。
+#[cfg(windows)]
+fn spawn_worker(
+    worker: &Path,
+    runtime: &Path,
+    kind: &WorkerKind,
+) -> std::result::Result<Spawned, String> {
+    use clairmap_platform::sandbox::{LaunchSpec, launch};
+    use std::ffi::OsString;
+
+    let version = WORKER_PROTOCOL_VERSION.to_string();
+    let system_root = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("windir"))
+        .unwrap_or_else(|| OsString::from("C:\\Windows"));
+    let no_temp = runtime.join("no-temp").into_os_string();
+    let one = OsString::from("1");
+    let env = [
+        ("SystemRoot", system_root.as_os_str()),
+        ("PATH", runtime.as_os_str()),
+        ("TEMP", no_temp.as_os_str()),
+        ("TMP", no_temp.as_os_str()),
+        ("OMP_NUM_THREADS", one.as_os_str()),
+        ("OPENBLAS_NUM_THREADS", one.as_os_str()),
+        ("MKL_NUM_THREADS", one.as_os_str()),
+    ];
+    let args = [kind.as_str(), version.as_str()];
+    let memory_mb = clairmap_contracts::config::SandboxConfig::MEMORY_MB.default;
+    let spec = LaunchSpec {
+        exe: worker,
+        runtime_dir: runtime,
+        args: &args,
+        env: &env,
+        memory_bytes: u64::from(memory_mb) * 1024 * 1024,
+        cpu_secs: EVAL_CPU_SECS,
+        capability_name: EVAL_CAPABILITY,
+        container_prefix: EVAL_CONTAINER_PREFIX,
+        mitigations_off: &[],
+        microsoft_signed_only: false,
+    };
+    let mut sandboxed = launch(&spec).map_err(|error| format!("启动 worker 失败：{error}"))?;
+    let pipes = sandboxed.take_stdio().ok_or("没有标准输入输出")?;
+    Ok(Spawned {
+        stdin: pipes.stdin,
+        stdout: pipes.stdout,
+        stderr: pipes.stderr,
+        process: Process {
+            inner: Arc::new(Mutex::new(sandboxed)),
+        },
+    })
 }
 
 /// manifest 里一个文件的标注。
@@ -1004,44 +1179,29 @@ fn worker_call(
     input: &[u8],
     deadline: Duration,
 ) -> std::result::Result<RawRun, String> {
-    let version = WORKER_PROTOCOL_VERSION.to_string();
-    let mut child = Command::new(worker)
-        .args([kind.as_str(), &version])
-        .env_clear()
-        .current_dir(runtime)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("启动 worker 失败：{error}"))?;
-    let mut stdin = child.stdin.take().ok_or("没有标准输入")?;
-    let mut stdout = child.stdout.take().ok_or("没有标准输出")?;
-    let mut stderr = child.stderr.take().ok_or("没有标准错误")?;
+    let Spawned {
+        mut stdin,
+        mut stdout,
+        mut stderr,
+        process,
+    } = spawn_worker(worker, runtime, &kind)?;
     let stderr = std::thread::spawn(move || {
         let mut sink = Vec::new();
         stderr.read_to_end(&mut sink).unwrap_or(usize::MAX)
     });
-    let child = Arc::new(Mutex::new(child));
     let killed = Arc::new(Mutex::new(false));
     let watchdog = {
-        let child = Arc::clone(&child);
+        let process = process.clone();
         let killed = Arc::clone(&killed);
         std::thread::spawn(move || {
             let start = Instant::now();
             loop {
                 if start.elapsed() > deadline {
                     *killed.lock().expect("锁") = true;
-                    let _ = child.lock().expect("锁").kill();
+                    process.kill();
                     return;
                 }
-                if child
-                    .lock()
-                    .expect("锁")
-                    .try_wait()
-                    .ok()
-                    .flatten()
-                    .is_some()
-                {
+                if process.try_exit().ok().flatten().is_some() {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(5));
@@ -1230,8 +1390,8 @@ fn worker_call(
     let _ = stdout.read_to_end(&mut rest);
     let stderr_bytes = stderr.join().unwrap_or(usize::MAX);
     let code = loop {
-        if let Some(status) = child.lock().expect("锁").try_wait().expect("等待") {
-            break status.code();
+        if let Some(code) = process.try_exit().expect("等待") {
+            break code;
         }
         std::thread::sleep(Duration::from_millis(2));
     };
@@ -1292,7 +1452,47 @@ fn ocr_score(truth: &[String], recognized: &[String]) -> (usize, usize) {
 /// 单个文件 OCR 比对的字符上限（编辑距离是平方复杂度）。
 const OCR_COMPARE_MAX_CHARS: usize = 20_000;
 
-fn send_frame(stdin: &mut ChildStdin, kind: FrameKind, payload: &[u8]) -> std::io::Result<()> {
+/// D80 的 OCR 目标（用户 2026-12-05 定）：独立图片的合计字符准确率与中文字符准确率都不低于这个百分数。
+const OCR_TARGET_PERCENT: f64 = 90.0;
+
+/// 是否达到 D80 的 OCR 目标。参数是合计与中文各自的（编辑距离，真值字符数）；没有中文真值时只看合计，
+/// 没有任何真值时无法判定（`None`）。
+fn ocr_meets_target(total: (usize, usize), han: (usize, usize)) -> Option<bool> {
+    let rate = |(distance, chars): (usize, usize)| {
+        (chars > 0).then(|| (1.0 - distance as f64 / chars as f64) * 100.0)
+    };
+    let total = rate(total)?;
+    Some(total >= OCR_TARGET_PERCENT && rate(han).is_none_or(|han| han >= OCR_TARGET_PERCENT))
+}
+
+/// 报告里按字符类别拆开时算“中文”的字符：CJK 统一表意文字（基本区、扩展 A、兼容区）。中文标点不算，归“其余”。
+fn is_han(ch: char) -> bool {
+    matches!(ch, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '\u{F900}'..='\u{FAFF}')
+}
+
+/// 按字符类别拆开的比对：`[中文, 其余]` 各一个（编辑距离，真值字符数）。真值与识别结果都先只留这一类字符再比，
+/// 看的是这一类字符认得准不准（PRS-009 的中文基线；ADR-0037 实现回写）；距离同样按这一类的真值长度封顶。
+fn ocr_score_by_class(truth: &[String], recognized: &[String]) -> [(usize, usize); 2] {
+    let truth = ocr_chars(truth);
+    let recognized = ocr_chars(recognized);
+    [true, false].map(|han| {
+        let keep = |chars: &[char]| -> Vec<char> {
+            chars
+                .iter()
+                .copied()
+                .filter(|ch| is_han(*ch) == han)
+                .take(OCR_COMPARE_MAX_CHARS)
+                .collect()
+        };
+        let (truth, recognized) = (keep(&truth), keep(&recognized));
+        (
+            edit_distance(&truth, &recognized).min(truth.len()),
+            truth.len(),
+        )
+    })
+}
+
+fn send_frame(stdin: &mut impl Write, kind: FrameKind, payload: &[u8]) -> std::io::Result<()> {
     let header = FrameHeader {
         kind,
         len: u32::try_from(payload.len()).expect("长度"),
@@ -1302,7 +1502,7 @@ fn send_frame(stdin: &mut ChildStdin, kind: FrameKind, payload: &[u8]) -> std::i
     stdin.flush()
 }
 
-fn recv_frame(stdout: &mut ChildStdout) -> Option<(FrameKind, Vec<u8>)> {
+fn recv_frame(stdout: &mut impl Read) -> Option<(FrameKind, Vec<u8>)> {
     let mut raw = [0_u8; FrameHeader::LEN];
     read_exact_or_eof(stdout, &mut raw)?;
     let header = FrameHeader::decode(raw, MAX_FRAME_BYTES).ok()?;
@@ -1311,7 +1511,7 @@ fn recv_frame(stdout: &mut ChildStdout) -> Option<(FrameKind, Vec<u8>)> {
     Some((header.kind, payload))
 }
 
-fn read_exact_or_eof(stdout: &mut ChildStdout, buf: &mut [u8]) -> Option<()> {
+fn read_exact_or_eof(stdout: &mut impl Read, buf: &mut [u8]) -> Option<()> {
     let mut got = 0;
     while got < buf.len() {
         match stdout.read(&mut buf[got..]) {
@@ -1483,7 +1683,16 @@ impl Report {
         let mut by_format: BTreeMap<&str, (u64, usize, usize)> = BTreeMap::new();
         let mut scored: Vec<(f64, &str)> = Vec::new();
         let (mut distance_total, mut chars_total) = (0_usize, 0_usize);
+        // [中文, 其余] 各自的（编辑距离，真值字符数）合计
+        let mut by_class = [(0_usize, 0_usize); 2];
         for case in &images {
+            for (total, (distance, chars)) in by_class
+                .iter_mut()
+                .zip(ocr_score_by_class(&case.ocr_truth, &case.ocr_lines))
+            {
+                total.0 += distance;
+                total.1 += chars;
+            }
             let (distance, chars) = ocr_score(&case.ocr_truth, &case.ocr_lines);
             let entry = by_format.entry(case.declared.as_str()).or_default();
             entry.0 += 1;
@@ -1516,6 +1725,27 @@ impl Report {
             "| 合计 | {} | {chars_total} | {distance_total} | {} |\n",
             images.len(),
             accuracy(distance_total, chars_total)
+        ));
+        out.push_str(
+            "\n按字符类别（真值与识别结果都只留这一类字符再比；中文 = CJK 统一表意文字，标点归“其余”）：\n\n\
+             | 类别 | 真值字符 | 编辑距离 | 字符准确率 |\n|---|---:|---:|---:|\n",
+        );
+        for (label, (distance, chars)) in ["中文", "其余（字母、数字、标点等）"]
+            .into_iter()
+            .zip(by_class)
+        {
+            out.push_str(&format!(
+                "| {label} | {chars} | {distance} | {} |\n",
+                accuracy(distance, chars)
+            ));
+        }
+        out.push_str(&format!(
+            "\n目标（D80，用户 2026-12-05 定：合计与中文字符准确率都 ≥ {OCR_TARGET_PERCENT:.0}%）：{}\n",
+            match ocr_meets_target((distance_total, chars_total), by_class[0]) {
+                Some(true) => "达标",
+                Some(false) => "未达标",
+                None => "无法判定（没有真值）",
+            }
         ));
         scored.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)));
         if !scored.is_empty() {
@@ -2189,6 +2419,49 @@ mod tests {
         // 什么也没认出：距离等于真值长度；认出一堆多余的字也不低于 0
         assert_eq!(ocr_score(&lines(&["abc"]), &[]), (3, 3));
         assert_eq!(ocr_score(&lines(&["abc"]), &lines(&["xxxxxxxxxx"])), (3, 3));
+    }
+
+    /// 按字符类别拆开：中文与其余各自只留本类字符再比；中文标点归“其余”。
+    // REQ: PRS-009
+    #[test]
+    fn prs_009_eval_ocr_accuracy_split_by_character_class() {
+        let lines =
+            |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_string()).collect() };
+        // 一个汉字认错、英文数字全对：中文 4 字错 1，其余 12 个字符（含全角冒号）全对
+        assert_eq!(
+            ocr_score_by_class(
+                &lines(&["管理口令：Lc#Core2026"]),
+                &lines(&["管埋口令：Lc#Core2026"])
+            ),
+            [(1, 4), (0, 12)]
+        );
+        // 中文整行没认出来、英文认对：只扣中文
+        assert_eq!(
+            ocr_score_by_class(&lines(&["机务库 QY1203"]), &lines(&["QY1203"])),
+            [(3, 3), (0, 6)]
+        );
+        // 没有中文时中文一类为空
+        assert_eq!(
+            ocr_score_by_class(&lines(&["abc"]), &lines(&["abd"])),
+            [(0, 0), (1, 3)]
+        );
+        assert!(is_han('中') && is_han('㐀') && !is_han('：') && !is_han('a'));
+    }
+
+    /// D80 的目标：合计与中文字符准确率都 ≥ 90%；没有中文真值时只看合计，没有真值时无法判定。
+    // REQ: PRS-009
+    #[test]
+    fn prs_009_eval_ocr_target_is_90_percent_overall_and_chinese() {
+        // 基线的数字：合计 91.5%、中文 93.0%
+        assert_eq!(ocr_meets_target((3895, 46078), (695, 9958)), Some(true));
+        // 恰好 90% 算达标
+        assert_eq!(ocr_meets_target((10, 100), (1, 10)), Some(true));
+        // 合计够、中文不够；中文够、合计不够
+        assert_eq!(ocr_meets_target((5, 100), (2, 10)), Some(false));
+        assert_eq!(ocr_meets_target((11, 100), (0, 10)), Some(false));
+        // 没有中文真值只看合计；没有任何真值无法判定
+        assert_eq!(ocr_meets_target((5, 100), (0, 0)), Some(true));
+        assert_eq!(ocr_meets_target((0, 0), (0, 0)), None);
     }
 
     /// `is_container_family` 与核心的 `FAMILY_TABLE` 的容器类行一致。
