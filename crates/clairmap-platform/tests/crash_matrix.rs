@@ -496,7 +496,26 @@ mod hostile {
     /// 放过的空文件等它被系统删除的上限：到时还在记“遗留但为空”，不算失败。
     const EMPTY_TEMP_GRACE: Duration = Duration::from_secs(10);
 
-    fn run_case(case: &Case, canary: &Path, marker: &str, local_dump: &str) -> Observed {
+    /// 对照组在进程退出后等 WER 产物出现的上限。WER 服务第一次被唤起时（运行器刚开机）写完报告可能要十几秒。
+    const CONTROL_WAIT: Duration = Duration::from_secs(60);
+
+    /// 进程退出之后还观察多久。
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Watch {
+        /// 固定再看 4 秒。敌意组要的是“没有产物”，窗口固定才可比。
+        Fixed,
+        /// 对照组要的是“有产物”：4 秒内没看到就接着等，看到（WerFault、带探针名字的条目或转储）就停，
+        /// 至多 [`CONTROL_WAIT`]。只放宽“等多久”，判定条件不变。
+        UntilWerEvidence,
+    }
+
+    fn run_case(
+        case: &Case,
+        canary: &Path,
+        marker: &str,
+        local_dump: &str,
+        watch: Watch,
+    ) -> Observed {
         let runtime = Runtime::new(case.mode, Some(&case.stem));
         let mut dirs = sbxwin::wer_dirs();
         dirs.push(local_app_data().join(local_dump));
@@ -528,6 +547,7 @@ mod hostile {
             }
         };
         let mut wer_fault_seen = false;
+        let stem = case.stem.to_lowercase();
         let started = Instant::now();
         child.send_line("go");
         let mut exited_at: Option<Instant> = None;
@@ -548,7 +568,28 @@ mod hostile {
             observe(&mut new_entries);
             match exited_at {
                 // 退出后再看 4 秒：快速失败类崩溃里 WER 的工作可能在进程消失后才完成。
-                Some(done) if done.elapsed() > Duration::from_secs(4) => break,
+                Some(done) if done.elapsed() > Duration::from_secs(4) => {
+                    let evidence = wer_fault_seen
+                        || new_entries
+                            .keys()
+                            .any(|entry| entry.contains(&stem) || is_dump_like(entry));
+                    if watch == Watch::Fixed || evidence || done.elapsed() > CONTROL_WAIT {
+                        if watch == Watch::UntilWerEvidence {
+                            println!(
+                                "{}：退出后观察了 {:?}，{}",
+                                case.stem,
+                                done.elapsed(),
+                                if evidence {
+                                    "看到了 WER 产物"
+                                } else {
+                                    "没有看到 WER 产物"
+                                }
+                            );
+                        }
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
                 None if started.elapsed() > Duration::from_secs(40) => {
                     child.worker.kill();
                     break;
@@ -561,7 +602,6 @@ mod hostile {
         let wer_fault_left = reap(&child.worker);
         let (lines, _, worker) = child.finish(Duration::from_secs(30));
         drop(worker);
-        let stem = case.stem.to_lowercase();
         let canary_name = canary
             .file_name()
             .map(|name| name.to_string_lossy().to_lowercase())
@@ -759,7 +799,7 @@ mod hostile {
         let started = Instant::now();
         let observed: Vec<Observed> = cases
             .iter()
-            .map(|case| run_case(case, &canary, &marker, &local_dump))
+            .map(|case| run_case(case, &canary, &marker, &local_dump, Watch::Fixed))
             .collect();
         let minutes = u32::try_from(started.elapsed().as_secs() / 60 + 2).unwrap_or(10);
         let events = application_events(minutes);
@@ -1019,7 +1059,13 @@ mod hostile {
             stem: format!("cm-control-{tag}"),
         };
         let canary = std::env::temp_dir().join(format!("clairmap-control-canary-{tag}.txt"));
-        let observed = run_case(&case, &canary, "CLAIRMAP-CONTROL", "ClairmapControlDumps");
+        let observed = run_case(
+            &case,
+            &canary,
+            "CLAIRMAP-CONTROL",
+            "ClairmapControlDumps",
+            Watch::UntilWerEvidence,
+        );
         println!("{observed:#?}");
         // 检测手段有效：没有排除登记时同一个探针留下了 WER 产物或拉起了 WerFault。
         assert!(

@@ -317,6 +317,7 @@
 ### Fixed
 
 - 文本种类识别整体加密的 Office 时，3.2 版误判为 Agile，Standard 加密的算法与密钥长度偏移不对（切片 7 一并修正）。
+- 崩溃矩阵的对照组（`sec_008_hostile_control_without_exclusion_is_detected`）在 windows-2022 运行器上偶发失败：WER 服务第一次被唤起时写完报告超过固定的 4 秒观察窗口。对照组改为等到看见 WER 产物为止（至多 60 秒），判定条件不变；敌意组的窗口不变。
 - `cargo clippy` 在当前稳定版上的两处报错：测试里的 `needless_range_loop`，以及 `allow` 新 lint 名时稳定版报未知 lint（同一属性里加 `unknown_lints`）。
 
 - 测试与 CI（切片 3 第一次在 GitHub 托管运行器上跑出来的四项失败，产品行为没有改）：
