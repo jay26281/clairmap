@@ -742,7 +742,8 @@ mod kdbx {
 // ---------------------------------------------------------------------------
 
 /// 容器种类在 OLE 里细分出 `EncryptedOffice`（`EncryptionInfo` 与 `EncryptedPackage` 两个流）之后调用：
-/// 写 `office.encryption.*` 的 metadata 块，标 `encrypted`，以 `ok` 结束（不等口令、不解密）。
+/// 写 `office.encryption.*` 的 metadata 块，标 `encrypted`。解密不在这里：容器种类用候选口令解开时（ADR-0038 D87 第 4 点）
+/// 同样调用它记下加密方式，再去掉 `encrypted` 标记、把明文包交给对应的解析器；解不开或不支持时才按“只识别”结束。
 ///
 /// `encryption_info` 是 `EncryptionInfo` 流的前若干字节（容器按自己的限额读多少给多少；没有读时为 `None`）。
 /// 返回的 [`TextOutcome`] 由调用方并入自己的 `done`（`stats.blocks` 是这里发出的块数，`quality` 含 `encrypted`）。
@@ -766,9 +767,11 @@ pub(crate) fn encrypted_office<Sink: IrSink>(
         if info.len() >= 4 {
             let major = u16::from_le_bytes([info[0], info[1]]);
             let minor = u16::from_le_bytes([info[2], info[3]]);
+            // [MS-OFFCRYPTO] 2.3.4：4.4 是 Agile（之后是 XML）；2.2、3.2、4.2 是 Standard（二进制头）；3.3、4.3 是 Extensible。
             let (version, xml) = match (major, minor) {
-                (3, 2) | (4, 4) => ("agile", Some(&info[4..])),
-                (2, 2) => ("standard", None),
+                (4, 4) => ("agile", Some(&info[4..])),
+                (2..=4, 2) => ("standard", None),
+                (3 | 4, 3) => ("extensible", None),
                 _ => ("unknown", None),
             };
             emit_metadata(
@@ -799,9 +802,11 @@ pub(crate) fn encrypted_office<Sink: IrSink>(
                         )?;
                     }
                 }
-            } else if version == "standard" && info.len() >= 24 {
-                let algorithm = u32::from_le_bytes([info[12], info[13], info[14], info[15]]);
-                let key_size = u32::from_le_bytes([info[20], info[21], info[22], info[23]]);
+            } else if version == "standard" && info.len() >= 32 {
+                // 版本 4 字节、标志 4 字节、头长 4 字节，之后是 EncryptionHeader：标志、SizeExtra、AlgID（偏移 20）、
+                // AlgIDHash、KeySize（偏移 28，位数）。
+                let algorithm = u32::from_le_bytes([info[20], info[21], info[22], info[23]]);
+                let key_size = u32::from_le_bytes([info[28], info[29], info[30], info[31]]);
                 let cipher = match algorithm {
                     0x6801 => "rc4",
                     0x660E => "aes-128",

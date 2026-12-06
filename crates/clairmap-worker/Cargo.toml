@@ -49,14 +49,19 @@ lzma-rust2.workspace = true
 x509-parser.workspace = true
 base64.workspace = true
 # 移动应用包（clairmap.app、clairmap.provision，ADR-0036 D70；轨道 APP）：plist 读 Info.plist / mobileprovision 内层，
-# goblin 读 Mach-O，zip 读 apk / ipa / hap / aab 的容器；aes / cbc / pbkdf2 / sha1 只用于 wxapkg 的 PC 端缓存解密，
-# 只能出现在 kinds/container/ 下（xtask 的容器解密规则把关）。
+# goblin 读 Mach-O，zip 读 apk / ipa / hap / aab 的容器。
 plist.workspace = true
 goblin.workspace = true
+# 容器里的解密（D63 第 7 点、ADR-0038 D87 第 4 点）：aes / cbc / pbkdf2 / sha1 用于 wxapkg 的 PC 端缓存解密；
+# aes / cbc / sha1 / hmac（加上上面的 sha2）用于整体加密的 OOXML（Agile 与 Standard 加密，kinds/container/encrypted/）。
+# 都只能出现在 kinds/container/ 下（xtask 的容器解密规则把关）；开 zeroize 特性，密钥状态在释放时清零。
 aes.workspace = true
-cbc.workspace = true
+cbc = { workspace = true, features = ["zeroize"] }
 pbkdf2.workspace = true
-sha1.workspace = true
+sha1 = { workspace = true, features = ["zeroize"] }
+hmac = { workspace = true, features = ["zeroize"] }
+# 解出的明文与派生出的密钥放在 Zeroizing 里，用后清零（crypto.md 第 8 节；整体加密的 OOXML 与容器的可寻址输入缓存）。
+zeroize.workspace = true
 
 # 邮件与网页存档（clairmap.mail，ADR-0036 D66 第 2 点）：mailparse 解析 MIME（RFC 2047/2231、传输编码），cfb 读 OLE 复合文档（msg）。
 # 只在 `kinds/container/mail.rs` 与它的子模块里用。

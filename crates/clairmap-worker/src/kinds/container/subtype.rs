@@ -90,8 +90,9 @@ pub(crate) enum OleSubtype {
     Vsd,
     /// Outlook 邮件（`__properties_version1.0` 流）。交给 `clairmap.mail`。
     Msg,
-    /// 整体加密的 Office 2007+（`EncryptionInfo` 与 `EncryptedPackage` 流）。交给 `clairmap.identify`：只识别、`ok` 结束，
-    /// 质量标记 `encrypted`，不解密、不等口令（D66 第 9 点）。
+    /// 整体加密的 Office 2007+（`EncryptionInfo` 与 `EncryptedPackage` 流）。交给 [`super::encrypted`]：用候选口令解开，
+    /// 明文包按 ZIP 的细分交给 docx / pptx / 工作簿的解析器；都不对是 `password_required`；本版不解的加密方式由
+    /// `clairmap.identify` 只识别、`ok` 结束，质量标记 `encrypted`（ADR-0038 D87 第 4 点；原先的 D66 第 9 点只识别）。
     EncryptedOffice,
     /// 其余 OLE（Windows Installer 等）：列出流名、以 `ok` 结束，不产生 `unsupported`（避免每次 `parse run` 重排）。
     Generic,

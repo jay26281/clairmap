@@ -513,3 +513,107 @@ fn prs_009_scanned_pdf_from_the_corpus_is_recognized_and_cached() {
     }
     assert_eq!(ocr_text(&second), text);
 }
+
+/// 整体加密的 OOXML（ADR-0038 D87 第 4 点，PRS-006）：语料里那份用 Word 口令加密的演练报告，经真实的 `clairmap` 与
+/// `container` 种类 worker 解析。口令本是空的时任务 `blocked`、结果带 `password_required`、没有内容块；`password add`
+/// 加一条不对的口令，任务重排后仍等口令；再加对的那条，任务重排、在 worker 进程里解密后交给 docx 解析器，正文里埋入的值
+/// 都在内容块里，口令本里只有对的那条记了成功（结果只回传口令的下标）。
+#[test]
+fn prs_006_encrypted_docx_waits_for_a_password_and_parses_after_password_add() {
+    // REQ: ING-009
+    let Some(worker) = prod_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("encrypted-ooxml", &worker);
+    sandbox.init();
+    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/corpus/securities/应急演练")
+        .join("2026年交易系统同城灾备切换应急演练报告（加密）.docx");
+    let bytes = std::fs::read(&corpus).expect("语料里的加密 docx");
+    let docx = write_file(&sandbox.src(), "演练报告（加密）.docx", &bytes);
+    let imported = sandbox
+        .run_within(&["import", &path_arg(&docx), "--json"], LIMIT)
+        .success()
+        .data();
+    let parse = &imported["parse"];
+    assert_eq!(count(parse, "failed"), 0, "{parse}");
+    let listed = sandbox.json_data(&["doc", "list"]);
+    let document = listed["documents"][0]["document_id"]
+        .as_str()
+        .expect("文档 ID")
+        .to_string();
+    let blocked = sandbox.json_data(&["doc", "show", &document]);
+    assert!(has_flag(&blocked, "password_required"), "{blocked}");
+    assert!(content_blocks(&sandbox, &document).is_empty());
+    let status = sandbox
+        .run_within(&["parse", "status", "--json"], LIMIT)
+        .success()
+        .data();
+    assert_eq!(tasks_in(&status, "blocked"), 1, "{status}");
+
+    let add = |secret: &str| -> Value {
+        let run = sandbox.run_stdin(
+            &["password", "add", "--stdin", "--json"],
+            format!("{secret}\n").as_bytes(),
+        );
+        assert!(
+            !run.stdout.contains(secret) && !run.stderr.contains(secret),
+            "命令的输出里没有口令"
+        );
+        run.success().data()
+    };
+    // 不对的口令：重排后仍等口令。
+    let wrong = add("not-the-password");
+    assert_eq!(wrong["requeued"], 1, "{wrong}");
+    let still = sandbox.json_data(&["doc", "show", &document]);
+    assert!(has_flag(&still, "password_required"), "{still}");
+    assert!(content_blocks(&sandbox, &document).is_empty());
+
+    // 对的口令（语料清单里作为 credential 埋在别处的那条）：重排、解密、交给 docx 解析器。
+    let right_secret = "Yjyl#0613dr";
+    let right = add(right_secret);
+    assert_eq!(right["requeued"], 1, "{right}");
+    assert_eq!(count(&right["parse"], "failed"), 0, "{right}");
+    let detail = sandbox.json_data(&["doc", "show", &document]);
+    assert_eq!(detail["parse"]["parser_id"], "clairmap.docx", "{detail}");
+    assert!(!has_flag(&detail, "password_required"), "{detail}");
+    assert!(!has_flag(&detail, "encrypted"), "{detail}");
+    let text: String = content_blocks(&sandbox, &document)
+        .iter()
+        .filter_map(|block| block["text"].as_str())
+        .collect::<String>()
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    for planted in [
+        "13324194555",
+        "18771462115",
+        "13779409435",
+        "谷雨",
+        "祁海",
+        "三方存管前置",
+    ] {
+        assert!(text.contains(planted), "没找到 {planted}");
+    }
+    let status = sandbox
+        .run_within(&["parse", "status", "--json"], LIMIT)
+        .success()
+        .data();
+    assert!(tasks_in(&status, "done") >= 1, "{status}");
+    for state in ["queued", "running", "failed"] {
+        assert_eq!(tasks_in(&status, state), 0, "{state}：{status}");
+    }
+
+    // 口令本：对的那条记了一次成功，不对的那条没有。
+    let book = sandbox.json_data(&["password", "list"]);
+    let entries = book["entries"].as_array().expect("entries");
+    let successes = |secret: &str| {
+        entries
+            .iter()
+            .find(|entry| entry["value"] == secret)
+            .and_then(|entry| entry["success_count"].as_u64())
+            .expect("口令本里有这条")
+    };
+    assert_eq!(successes(right_secret), 1, "{book}");
+    assert_eq!(successes("not-the-password"), 0, "{book}");
+}

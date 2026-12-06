@@ -10,8 +10,10 @@
 //!
 //! - 细分出本版没有解析器的类型（odt、odp、老版 Visio）：以 `unsupported` 结束，
 //!   `redirect_to` 是细分族，不发 IR；
-//! - 认不出子类型的 OLE（Windows Installer 等）与整体加密的 Office 2007+：由 `clairmap.identify` 列出流名，以 `ok` 结束
-//!   （加密的那一种带质量标记 `encrypted`，不等口令）；
+//! - 认不出子类型的 OLE（Windows Installer 等）：由 `clairmap.identify` 列出流名，以 `ok` 结束；
+//! - 整体加密的 Office 2007+（OLE 里的 `EncryptionInfo` 与 `EncryptedPackage`）：[`encrypted`] 用候选口令解开，明文包在
+//!   同一进程里交给 docx / pptx / 工作簿的解析器（ADR-0038 D87 第 4 点）；都不对是 `password_required`；本版不解的加密方式
+//!   由 `clairmap.identify` 只识别，带质量标记 `encrypted`；
 //! - 声明成邮件类扩展名（`eml`、`mht` / `mhtml`）而内容是文本：交给 `clairmap.mail`；其余不是容器格式的内容（声明的扩展名与
 //!   内容不符）：以 `redirect` 结束，核心改派给能处理它的种类（文本类走 `text` 种类）。
 //!
@@ -40,6 +42,7 @@
 //! | `legacy.rs` | doc 与 ppt 共用的 OLE 读取：流、属性、宏、BLIP 图片、内嵌对象、字符串兜底 | 切片 7 |
 //! | `doc.rs` | `clairmap.doc`：doc、dot、wps（切片 7） | 切片 7 |
 //! | `ppt.rs` | `clairmap.ppt`：ppt、pps、dps（切片 7） | 切片 7 |
+//! | `encrypted.rs` | 整体加密的 OOXML：读 `EncryptionInfo`、试候选口令、解开 `EncryptedPackage`、交给 docx / pptx / 工作簿（ADR-0038 D87 第 4 点） | 切片 7 |
 //! | 本文件 | 任务入口 [`run_container`] 与分派（按 `magic` + 细分接上各解析器入口；读条目名 / 流名的最小读取器也在这里） | P |
 //!
 //! 代码要求（AGENTS.md、common.md）：成员名与附件名是不可信文本，从不当作文件系统路径使用；不 panic、不无界分配或递归；
@@ -50,6 +53,7 @@ pub(crate) mod archive;
 pub(crate) mod doc;
 pub(crate) mod docx;
 pub(crate) mod emit;
+pub(crate) mod encrypted;
 pub(crate) mod input;
 pub(crate) mod legacy;
 pub(crate) mod mail;
@@ -585,17 +589,23 @@ where
                         context,
                     )?))
                 }
-                subtype::OleSubtype::EncryptedOffice | subtype::OleSubtype::Generic => {
-                    Ok(Route::Parsed(identify_ole(
-                        source,
-                        sink,
-                        blocks,
-                        task,
-                        subtype,
-                        streams.as_deref(),
-                        mismatch,
-                    )?))
-                }
+                subtype::OleSubtype::EncryptedOffice => Ok(Route::Parsed(encrypted::parse(
+                    source,
+                    sink,
+                    blocks,
+                    children,
+                    context,
+                    streams.as_deref(),
+                )?)),
+                subtype::OleSubtype::Generic => Ok(Route::Parsed(identify_ole(
+                    source,
+                    sink,
+                    blocks,
+                    task,
+                    subtype,
+                    streams.as_deref(),
+                    mismatch,
+                )?)),
             }
         }
         Some(family) if archive::ArchiveFormat::for_family(family).is_some() => {
@@ -684,9 +694,10 @@ fn send_head<Sink: HeadSink>(
     )
 }
 
-/// `clairmap.identify`：列出 OLE 的流名，以 `ok` 结束（D60 第 6 点、D66 第 9 点）。整体加密的 Office 2007+ 另由
-/// [`crate::kinds::text::identify::encrypted_office`]（轨道 K）读 `EncryptionInfo` 流报算法与位数，带质量标记 `encrypted`，
-/// 不解密、不等口令；目录读不出来时记一条 `error` 元数据并标 `partial_failure`。
+/// `clairmap.identify`：列出 OLE 的流名，以 `ok` 结束（D60 第 6 点、D66 第 9 点）。整体加密的 Office 2007+ 在
+/// [`encrypted`] 解不开时（本版不支持的加密方式、`EncryptionInfo` 畸形、包太大）也走这里：另由
+/// [`crate::kinds::text::identify::encrypted_office`]（轨道 K）读 `EncryptionInfo` 流报算法与位数，带质量标记 `encrypted`；
+/// 目录读不出来时记一条 `error` 元数据并标 `partial_failure`。
 fn identify_ole<S: BlockSource, Sink: IrSink + HeadSink>(
     source: &mut SeekableInput<S>,
     sink: &mut Sink,
