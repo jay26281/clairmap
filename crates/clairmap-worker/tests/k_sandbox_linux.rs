@@ -343,6 +343,17 @@ fn serve(worker: &mut Worker, task: &Task, input: &[u8]) -> Outcome {
                     .extend(batch.blocks.iter().map(|block| block.text.as_str()));
             }
             FrameKind::IrRefs => {}
+            // OCR 缓存的协商（ADR-0038 D86）：这里没有缓存，答复“全不命中”、不续期（预算就是任务给的）。
+            FrameKind::OcrPlan => {
+                let _: clairmap_contracts::worker::OcrPlan =
+                    serde_json::from_slice(&payload).expect("ocr-plan");
+                let reply = clairmap_contracts::worker::OcrCacheReply {
+                    per_item_ms: 0,
+                    max_budget_ms: task.ocr.as_ref().map_or(0, |ocr| ocr.budget_ms),
+                    hits: Vec::new(),
+                };
+                worker.send_json(FrameKind::OcrCache, &reply);
+            }
             FrameKind::Done => {
                 outcome.done = serde_json::from_slice(&payload).expect("done");
                 break;
