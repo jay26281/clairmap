@@ -227,7 +227,7 @@
   - OCR 缓存与扫描件的时限（D86）：协议加 `0x0C ocr-plan` 与 `0x0D ocr-cache` 两个帧与 `planning` 子状态；parse 模块的迁移 0003 建 `prs_ocr_cache`（只在同一份文档内复用，键含图片像素的哈希与 OCR 配置标识，PDF 页面图另含渲染器与分辨率）；识别结果边收边存（消费循环至多每 2 秒一批）；按完成的图续期，每完成一项后推 30 秒（暂定），总上限 4 小时；新命令 `parse clear-cache`（审计 `ocr_cache_clear`），`doctor` 报 `OCR_CACHE`。`image` 与 `pdf` 种类共用 OCR 任务代码。
   - 整体加密的 docx / pptx / xlsx 用口令本解密（取舍 S7，PRS-006 的提前部分）：Agile（SHA-1 / 256 / 384 / 512、AES-CBC，校验 HMAC）与 Standard（SHA-1、AES-ECB），解出的包在同一进程里交给对应解析器，明文不落盘、不作为子文件，只回报口令下标。
   - `doc show` 的按格式统计（D89 第 1 点）：PDF 的页数、扫描页、OCR 行、动作与附件；docx / doc 的段落、表格、批注、插入 / 删除修订、隐藏文字；pptx / ppt 的幻灯片、隐藏幻灯片、备注（`cli.doc-detail` 加可选的 `parse.stats`）。
-  - 评测：`cargo xtask eval-parse` 覆盖新格式，候选口令文件支持 `[行业]` 分节，PDF 的 OCR 准确率单列；全语料完全成功率 95.1%、不失败率 100.0%，各格式的召回数字记进 ADR-0038 D90。
+  - 评测：`cargo xtask eval-parse` 覆盖新格式，候选口令文件支持 `[行业]` 分节，PDF 的 OCR 准确率单列；D59 的口径补充（用户 2026-12-06 定）：`no_text_layer` 与 `garbled_text_layer` 在文档同时带 `ocr_applied` 时不扣分，单独出现仍算 partial；全语料完全成功率 95.8%、不失败率 100.0%（补充之前的口径下是 95.1%），各格式的召回数字记进 ADR-0038 D90；Windows 上的补验见 ADR-0038 实现回写第 9 条。
   - 测试：各解析器的 `prs_003` / `prs_004` / `prs_005` / `prs_006` / `prs_009` / `prs_010` 用例；真实沙箱里的 `pdf` 种类与敌意 PDF 的变异测试；端到端的 PDF、扫描件识别与缓存命中、内嵌截图识别、加密 docx 等口令；升级测试的冻结点 `slice_7`。
   - 规范与文档：sandbox.md（`pdf` 种类、两个新帧与 `planning`、PDF 的 OCR 流程）、ir.md（Office 与 PDF 的映射、`garbled_text_layer`、`revision`）、command-api.md（`parse clear-cache`、`doc show` 的统计、新的 doctor 编码）；ADR-0038 改为已接受并加实现回写；决策记录登记 D81–D90；M1 验收记录补切片 7 的各需求行。
 

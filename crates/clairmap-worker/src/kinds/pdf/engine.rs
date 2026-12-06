@@ -513,7 +513,7 @@ impl Document {
         // 白底不透明：预乘的 RGBA 就是 RGB。
         let rgba = pixmap.data_as_u8_slice();
         let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
-        for pixel in rgba.chunks_exact(4) {
+        for pixel in rgba.as_chunks::<4>().0 {
             rgb.extend_from_slice(&pixel[..3]);
         }
         RgbImage::from_raw(w, h, rgb).map(|image| (image, scale))

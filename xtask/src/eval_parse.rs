@@ -54,7 +54,9 @@
 //! D59 的暂定目标值（完全成功率 ≥ 90%、不失败率 ≥ 99%）按“已登记解析器处理的文件”算：分母是成功、partial、需要口令、
 //! archive_limit 与 failed 的和，`unsupported` 的改派/暂不支持不计入；完全成功 = 成功，不失败 = 成功或 partial。
 //! “成功”是 `done.status = ok` 且没有会扣分的质量标记；`ocr_applied` 只说明文字来自识别、不算毛病，不扣分
-//! （用户 2026-12-05 定，D59 的口径补充；识别好坏另看下面的 OCR 字符准确率），见 [`degrades`]。
+//! （用户 2026-12-05 定，D59 的口径补充；识别好坏另看下面的 OCR 字符准确率）；`no_text_layer` 与
+//! `garbled_text_layer` 说的是输入本身，文档同时带 `ocr_applied` 时不扣分，单独出现仍扣分（用户 2026-12-06 定），
+//! 见 [`degrades`]。
 //! 报告同时给出分母不含“需要口令”的数字，便于区分解析器质量与“评测没有提供口令”这件事。
 //!
 //! # OCR 指标（ADR-0037 验证第 2 点；PRS-009）
@@ -1118,7 +1120,7 @@ impl Runner<'_> {
         let class = match done.status {
             DoneStatus::Redirect | DoneStatus::Unsupported => Class::Unsupported,
             DoneStatus::Ok => {
-                if !done.quality.iter().any(|flag| degrades(*flag)) {
+                if fully_successful(&done.quality) {
                     Class::Success
                 } else {
                     Class::Partial
@@ -2326,15 +2328,28 @@ fn target_cell(reaches: Option<bool>) -> &'static str {
     }
 }
 
-/// 这个质量标记是否让结果从“完全成功”降为 partial（D59 的口径）。`ocr_applied` 只说明文字来自识别，不扣分
-/// （用户 2026-12-05 定）；其余标记都表示有内容没解出来、被截断或只识别未解开。逐项列出，新增标记时编译器会要求在这里表态。
-fn degrades(flag: QualityFlag) -> bool {
+/// 结果是否“完全成功”（D59 的口径）：没有会扣分的质量标记，见 [`degrades`]。
+fn fully_successful(quality: &[QualityFlag]) -> bool {
+    let ocr_applied = quality
+        .iter()
+        .any(|flag| matches!(flag, QualityFlag::OcrApplied));
+    !quality.iter().any(|flag| degrades(*flag, ocr_applied))
+}
+
+/// 这个质量标记是否让结果从“完全成功”降为 partial（D59 的口径）；`ocr_applied` 是这份文档是否同时带 `ocr_applied`。
+///
+/// - `ocr_applied` 只说明文字来自识别，不扣分（用户 2026-12-05 定）。
+/// - `no_text_layer`（全是扫描页）与 `garbled_text_layer`（文本层不可信、那几页改用识别）说的是输入本身，
+///   文档同时带 `ocr_applied`（确实识别出了文字）时不扣分，单独出现仍扣分（用户 2026-12-06 定）。OCR 被关掉、
+///   缺模型、超预算另有 `ocr_skipped` / `partial_failure` 扣分；“单独出现仍扣分”兜住的是做了识别却一行字都没有。
+/// - 其余标记都表示有内容没解出来、被截断或只识别未解开。
+///
+/// 逐项列出，新增标记时编译器会要求在这里表态。
+fn degrades(flag: QualityFlag, ocr_applied: bool) -> bool {
     match flag {
-        // `garbled_text_layer` 与 `ocr_applied` 同理：说明那几页的文字改由识别得到（没识别到时另有 `partial_failure` /
-        // `ocr_skipped` 扣分）。
-        QualityFlag::OcrApplied | QualityFlag::GarbledTextLayer => false,
-        QualityFlag::NoTextLayer
-        | QualityFlag::PossiblyOutOfOrder
+        QualityFlag::OcrApplied => false,
+        QualityFlag::NoTextLayer | QualityFlag::GarbledTextLayer => !ocr_applied,
+        QualityFlag::PossiblyOutOfOrder
         | QualityFlag::PartialFailure
         | QualityFlag::UnparsedFormat
         | QualityFlag::PasswordRequired
@@ -2391,26 +2406,58 @@ mod tests {
             .unwrap_or_else(|error| panic!("读 {} 失败：{error}", path.display()))
     }
 
-    /// D59 的口径：只有 `ocr_applied` 不扣分，没解出来、截断、加密、OCR 被跳过等都让结果算 partial。
+    /// D59 的口径：`ocr_applied` 不扣分；没解出来、截断、加密、OCR 被跳过等都让结果算 partial，文档带不带
+    /// `ocr_applied` 都一样。
     // REQ: PRS-003
     // REQ: PRS-009
     #[test]
     fn prs_003_eval_only_ocr_applied_keeps_a_result_fully_successful() {
-        assert!(!degrades(QualityFlag::OcrApplied));
-        assert!(!degrades(QualityFlag::GarbledTextLayer));
-        for flag in [
-            QualityFlag::NoTextLayer,
-            QualityFlag::PossiblyOutOfOrder,
-            QualityFlag::PartialFailure,
-            QualityFlag::UnparsedFormat,
-            QualityFlag::PasswordRequired,
-            QualityFlag::Truncated,
-            QualityFlag::Encrypted,
-            QualityFlag::MultiVolume,
-            QualityFlag::OcrSkipped,
-        ] {
-            assert!(degrades(flag), "{}", flag_name(flag));
+        for ocr_applied in [false, true] {
+            assert!(!degrades(QualityFlag::OcrApplied, ocr_applied));
+            for flag in [
+                QualityFlag::PossiblyOutOfOrder,
+                QualityFlag::PartialFailure,
+                QualityFlag::UnparsedFormat,
+                QualityFlag::PasswordRequired,
+                QualityFlag::Truncated,
+                QualityFlag::Encrypted,
+                QualityFlag::MultiVolume,
+                QualityFlag::OcrSkipped,
+            ] {
+                assert!(degrades(flag, ocr_applied), "{}", flag_name(flag));
+            }
         }
+    }
+
+    /// D59 的口径（用户 2026-12-06 补充）：`no_text_layer` 与 `garbled_text_layer` 说的是输入本身，文档同时带
+    /// `ocr_applied` 时不扣分；单独出现（做了识别却一行字都没有）仍算 partial；识别被跳过或没做完照旧扣分。
+    // REQ: PRS-003
+    // REQ: PRS-009
+    #[test]
+    fn prs_003_eval_scanned_or_garbled_needs_ocr_applied_to_stay_fully_successful() {
+        use QualityFlag::{GarbledTextLayer, NoTextLayer, OcrApplied, OcrSkipped, PartialFailure};
+        assert!(fully_successful(&[]));
+        assert!(fully_successful(&[OcrApplied]));
+        // 全扫描件识别出了文字；乱码页改用识别。
+        assert!(fully_successful(&[OcrApplied, NoTextLayer]));
+        assert!(fully_successful(&[NoTextLayer, OcrApplied]));
+        assert!(fully_successful(&[GarbledTextLayer, OcrApplied]));
+        // 没有识别出任何文字。
+        assert!(!fully_successful(&[NoTextLayer]));
+        assert!(!fully_successful(&[GarbledTextLayer]));
+        // 识别被跳过或没做完：别的页识别出了文字也不算完全成功。
+        assert!(!fully_successful(&[NoTextLayer, OcrSkipped]));
+        assert!(!fully_successful(&[NoTextLayer, OcrApplied, OcrSkipped]));
+        assert!(!fully_successful(&[
+            NoTextLayer,
+            OcrApplied,
+            PartialFailure
+        ]));
+        assert!(!fully_successful(&[
+            GarbledTextLayer,
+            OcrApplied,
+            PartialFailure
+        ]));
     }
 
     /// `CONTAINER_EXTENSIONS` 与核心的 `EXTENSION_TABLE` 逐项一致：评测的起始种类与产品同一条规则。

@@ -212,8 +212,14 @@
 1. D82：嵌入图片按 `media/` 里的全部图片回传（不只被引用的），藏在包里没被引用的图片也会被识别；占位块只出现在真正引用的位置。图表、SmartArt、版式与母版里的模板文字不读。docx 的编号定义不读，列表项只知道层级、不知道是项目符号还是编号。
 2. D82 第 4 点（S7）：Agile 支持 SHA-1 / 256 / 384 / 512 派生与 AES-128 / 192 / 256，`spinCount` 至多 1,000 万；校验 HMAC，不符时照常解析、加 `partial_failure` 并记元数据 `office.encryption.integrity`；解出的包至多 512 MiB；Extensible 加密、非 AES 与只有证书的只识别。明文在一块会清零的缓冲里原地解密，内存输入源换出与释放时清零；zip crate 与各解析器内部的缓冲不在清零范围内。修了文本种类识别加密 Office 的一处老问题（3.2 版误判为 Agile，Standard 的算法与密钥长度偏移不对）。
 3. D81 第 5 点（S3）：doc 不给页码、不单列隐藏格式的文字、嵌套表格摊平；标题与编号只认段落直接格式与内置标题样式；Word 95 的快速保存文件直接走字符串兜底；ppt 的表格只出文字、母版占位提示文字跳过；doc 与 ppt 的图片位置不还原，占位块放在文档末尾；EMF / WMF 也作为 `embedded_image` 回传。
-4. D84：页数、扫描页数（元数据 `scanned_page_count`）与幻灯片数（`slide_count`）由 worker 出，供 `doc show` 的按格式统计（D89 第 1 点）。全扫描件同时带 `ocr_applied` 与 `no_text_layer`，按 D59 现在的口径 `no_text_layer` 扣分，所以 PDF 的完全成功率是 82.0%（11 份 partial 都是识别正确的全扫描件）；要不要像 `ocr_applied` 一样不扣分，留给用户定（列在待办里）。
+4. D84：页数、扫描页数（元数据 `scanned_page_count`）与幻灯片数（`slide_count`）由 worker 出，供 `doc show` 的按格式统计（D89 第 1 点）。全扫描件同时带 `ocr_applied` 与 `no_text_layer`，按 D59 现在的口径 `no_text_layer` 扣分，所以 PDF 的完全成功率是 82.0%（11 份 partial 都是识别正确的全扫描件）。用户 2026-12-06 定（D59 的口径补充）：`no_text_layer` 与 `garbled_text_layer` 说的是输入本身，文档同时带 `ocr_applied`（确实识别出了文字）时不扣分；单独出现（做了识别却一行字都没有）仍算 partial；识别被跳过或没做完照旧由 `ocr_skipped`、`partial_failure` 扣分。按新口径这 11 份算成功，PDF 61 份全部成功，全语料成功 1656、partial 73，完全成功率 95.8%（数字见第 9 条）。
 5. D85：预扫描为算缓存键先渲染一遍扫描页、识别时再渲染一遍；预扫描至多用基础预算的一半，之后的页用临时键，被打断后重试时这些页不能从缓存续做。有隐藏文字层的“可检索扫描件”按有文本层的页处理，整页图另按 D85 第 2 点再识别一次。重复出现在后面页上的同一图片对象不再出块。图片的位置换算假设没有旋转或倾斜。识别行超过 2,000 行时标 `truncated`（与 `image` 种类一致）。
 6. D90 第 1 点：LibreOffice 转出的 doc / ppt 样本只用于本机评测（上表），没有放进 worker 的测试资源；doc / ppt 的单元测试用测试代码按格式拼的复合文档。
 7. `cargo xtask eval-parse` 的候选口令文件支持 `[行业]` 分节（语料里有 37 个虚构口令，超过每个任务 32 个的上限）；PDF 的 OCR 准确率单列一行，不计入 D80 的图片判定。
 8. 已知的老问题（未改）：加密文件给了口令重排之后，原来的 blocked 行还在，`parse status` 仍把它数进 `blocked` 与 `awaiting_credentials`（文档本身已解析）。
+9. **Windows 上的补验（D90 第 4 点；2026-12-06，Windows 10 22H2、MSVC、Rust 1.100.1）**：
+   - `cargo xtask ci` 通过（3094 个测试通过、0 失败、10 忽略，含 C 运行库导入检查与崩溃矩阵）；设了 `CLAIRMAP_OCR_MODELS`，真模型与 LPAC 沙箱里的用例都真的运行（`parse_e2e` 的切片 7 用例、PDF 扫描页的真模型识别、加密 OOXML 解密、OCR 缓存与 `parse clear-cache`、升级测试的冻结点 `slice_7`）。
+   - 1.100.1 的 clippy 比交付时用的 1.97.0 多一条 `chunks_exact_to_as_chunks`，新代码里有三处（`legacy.rs`、`ppt.rs`、`pdf/engine.rs`），改用 `as_chunks`，行为不变。
+   - `cargo xtask eval-parse`（发布版 worker 拷进运行时目录、经沙箱启动，真做 OCR，按行业分节的候选口令，963 秒）：已登记解析器处理 1729 个，成功 1656、partial 73、需要口令 0、failed 0，完全成功率 95.8%、不失败率 100.0%；与 Linux 的结果按新口径折算（成功 1645 + 11、partial 84 − 11）一致。docx 64、pdf 61 全部成功（含 12 份加密 docx 与 12 份加密 PDF）。OCR：独立图片合计 91.5%、中文 93.0%（与切片 6 的基线相同），PDF 扫描页 97.1%（与 Linux 相同）。
+   - 每页识别耗时：最慢的几份扫描 PDF 整份 12–14 秒、2–3 页，折合每页至多约 7 秒（整份的墙钟时间 ÷ 页数，含起进程与读模型，2 线程）；D86 第 2 点的 30 秒续期值有 4 倍以上余量，暂不调整。
+   - 没有做的：没有用真的 `clairmap doctor` 手工冒烟（`pdf` 种类的试启动与 `OCR_CACHE` 只有自动测试；`pdf` 种类在 LPAC 里能起来由评测的 63 次真实启动证明）；算术编码的 JBIG2 与 JPEG 2000 仍没有样本。
