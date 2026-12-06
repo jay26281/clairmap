@@ -290,6 +290,13 @@
           "description": "是否带有效签名。",
           "type": "boolean"
         },
+        "ungated_rules": {
+          "description": "没有门控的规则（规则 ID）：抽不出必需字面量，每个块都要跑，规则多了会拖慢抽取（只是提示）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "version": {
           "description": "包版本（能解析出来时）。",
           "type": [
