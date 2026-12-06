@@ -212,6 +212,7 @@ fn task_for(
                     .collect(),
             )
         },
+        yara: None,
     }
 }
 

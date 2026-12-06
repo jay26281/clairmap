@@ -1,0 +1,146 @@
+{
+  "$defs": {
+    "DictRow": {
+      "description": "词典的一行。",
+      "properties": {
+        "enabled": {
+          "description": "是否启用。",
+          "type": "boolean"
+        },
+        "entries": {
+          "description": "词条数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "词典 ID。",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/DictionaryKind",
+          "description": "用途。"
+        },
+        "name": {
+          "description": "名称。",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/DictScope",
+          "description": "层级。"
+        },
+        "signed": {
+          "description": "是否带有效签名（内置词典恒为真）。",
+          "type": "boolean"
+        },
+        "version": {
+          "description": "版本。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "version",
+        "scope",
+        "entries",
+        "enabled",
+        "signed"
+      ],
+      "type": "object"
+    },
+    "DictScope": {
+      "description": "词典的层级（D97 第 2 点）。",
+      "oneOf": [
+        {
+          "const": "builtin",
+          "description": "随程序内嵌。",
+          "type": "string"
+        },
+        {
+          "const": "global",
+          "description": "全局库里的用户词典。",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "项目库里的项目级词典。",
+          "type": "string"
+        }
+      ]
+    },
+    "DictionaryKind": {
+      "description": "词典的用途（D97 第 1 点）。",
+      "oneOf": [
+        {
+          "const": "keywords",
+          "description": "关键词：引擎为每个启用的关键词词典合成一条关键词规则，规则写作 `dict/<词典 ID>`。",
+          "type": "string"
+        },
+        {
+          "const": "product_alias",
+          "description": "产品别名：给出产品别名的规范名。",
+          "type": "string"
+        },
+        {
+          "const": "weak_password",
+          "description": "弱口令。",
+          "type": "string"
+        },
+        {
+          "const": "sensitive_path",
+          "description": "敏感路径。",
+          "type": "string"
+        },
+        {
+          "const": "region",
+          "description": "地区。",
+          "type": "string"
+        },
+        {
+          "const": "public_suffix",
+          "description": "公共后缀：可注册域名的后缀。",
+          "type": "string"
+        },
+        {
+          "const": "internal_suffix",
+          "description": "机构内部后缀。",
+          "type": "string"
+        },
+        {
+          "const": "platform_owned",
+          "description": "平台自有域名。",
+          "type": "string"
+        },
+        {
+          "const": "threat",
+          "description": "威胁对象。",
+          "type": "string"
+        },
+        {
+          "const": "exclusion",
+          "description": "排除表：结构性噪声的排除数据。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.dict-list:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`dict list` 的输出。",
+  "properties": {
+    "items": {
+      "description": "词典（同一 ID 只列生效的那一版）。",
+      "items": {
+        "$ref": "#/$defs/DictRow"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "items"
+  ],
+  "title": "DictList",
+  "type": "object"
+}

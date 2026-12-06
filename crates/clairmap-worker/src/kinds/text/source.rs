@@ -487,6 +487,7 @@ pub(crate) mod tests {
                 ..limits()
             },
             passwords: None,
+            yara: None,
         };
         // 核心一侧预先按同样的取数计划备好数据帧
         let mut core = frames(&[(FrameKind::Task, &serde_json::to_vec(&task).expect("task"))]);
@@ -606,6 +607,7 @@ pub(crate) mod tests {
             read_block: 4096,
             limits,
             passwords: None,
+            yara: None,
         };
         // 核心按计划备好前几段
         let mut core = frames(&[(FrameKind::Task, &serde_json::to_vec(&task).expect("task"))]);

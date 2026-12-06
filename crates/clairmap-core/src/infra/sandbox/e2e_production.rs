@@ -774,7 +774,7 @@ fn estimate_bench_production_worker_costs() {
         let root_set: std::collections::BTreeSet<&str> = roots.iter().map(String::as_str).collect();
         let children = session
             .db
-            .read(jobs::tasks_for_tests)
+            .read(|view| jobs::tasks_for_tests(view, jobs::JobKind::Parse))
             .expect("任务")
             .into_iter()
             .map(|(subject, _, _, _, _)| subject)

@@ -176,6 +176,9 @@ pub struct ParseSummary {
     /// 耗时估算（ADR-0036 D62 第 3 点，切片 5 新增）：本次运行里有容器任务提交过子文件、算过预计耗时时才有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<ParseEstimate>,
+    /// 解析阶段之后自动接续的抽取阶段的结果（ADR-0039 D93 第 4 点，切片 8 新增）；没有接续抽取时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extract: Option<crate::extract_cmd::ExtractSummary>,
 }
 
 /// 一次消费运行的耗时估算（[`ParseSummary::estimate`]，ADR-0036 D62 第 3 点）。只有有界整数与枚举。
@@ -484,11 +487,26 @@ pub struct DocDetailChain {
     pub attempts: Vec<ChainAttempt>,
 }
 
+/// 处理链里一次尝试所属的阶段（ADR-0039 D93 第 9 点，切片 8 新增）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChainStage {
+    /// 解析。
+    Parse,
+    /// 抽取。
+    Extract,
+    /// 分类（YARA）。
+    Classify,
+}
+
 /// 处理链里的一次尝试（来自 `job_attempt`，只有枚举与有界整数）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ChainAttempt {
     /// 任务 ID。
     pub task_id: String,
+    /// 阶段：解析、抽取或分类（切片 8 新增的可选字段）；缺省视为 `parse`，老数据与老输出兼容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<ChainStage>,
     /// 代次。
     pub generation: u32,
     /// 第几次尝试（从 1 起）。
@@ -622,6 +640,7 @@ mod tests {
             held: 0,
             children_published: 0,
             estimate: None,
+            extract: None,
         }
     }
 
@@ -743,6 +762,7 @@ mod tests {
             duration_ms: Some(12),
             sandbox_level: Some("L2".into()),
             missing: vec![],
+            stage: None,
             started_at: "2026-12-03T08:00:01.000Z".into(),
             ended_at: Some("2026-12-03T08:00:01.012Z".into()),
         };
@@ -787,6 +807,91 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<LocatorText>(value).expect("反序列化"),
             locator
+        );
+    }
+
+    // REQ: LOG-005（处理链的阶段，ADR-0039 D93 第 9 点）
+    #[test]
+    fn log_005_chain_attempts_carry_an_optional_stage() {
+        let attempt = ChainAttempt {
+            task_id: "01900000-0000-7000-8000-0000000000f2".into(),
+            stage: Some(ChainStage::Extract),
+            generation: 0,
+            ordinal: 1,
+            result: AttemptResult::Done,
+            reason: None,
+            worker_kind: None,
+            parser_id: Some("clairmap.rules".into()),
+            parser_version: Some("1".into()),
+            duration_ms: Some(7),
+            sandbox_level: None,
+            missing: vec![],
+            started_at: "2026-12-06T08:00:01.000Z".into(),
+            ended_at: Some("2026-12-06T08:00:01.007Z".into()),
+        };
+        let value = serde_json::to_value(&attempt).expect("序列化");
+        assert_eq!(value["stage"], "extract");
+        assert_eq!(
+            serde_json::from_value::<ChainAttempt>(value).expect("反序列化"),
+            attempt
+        );
+        // 老输出没有 stage：读回来是空，视为解析。
+        let old = serde_json::json!({
+            "task_id": "01900000-0000-7000-8000-0000000000f3",
+            "generation": 0,
+            "ordinal": 1,
+            "result": "done",
+            "started_at": "2026-12-03T08:00:01.000Z"
+        });
+        let back: ChainAttempt = serde_json::from_value(old).expect("老输出可读");
+        assert_eq!(back.stage, None);
+        for (stage, name) in [
+            (ChainStage::Parse, "parse"),
+            (ChainStage::Extract, "extract"),
+            (ChainStage::Classify, "classify"),
+        ] {
+            assert_eq!(serde_json::to_value(stage).expect("序列化"), json!(name));
+        }
+    }
+
+    // REQ: EXT-001（解析之后自动接续抽取，ADR-0039 D93 第 4 点）
+    #[test]
+    fn ext_001_parse_summary_embeds_an_optional_extract_summary() {
+        let mut run = summary();
+        assert!(
+            serde_json::to_value(&run)
+                .expect("序列化")
+                .get("extract")
+                .is_none(),
+            "没有接续抽取时不写出"
+        );
+        run.extract = Some(crate::extract_cmd::ExtractSummary {
+            op_id: "01900000-0000-7000-8000-0000000000bb".into(),
+            trigger: crate::extract_cmd::ExtractTrigger::Auto,
+            documents: 1,
+            done: 1,
+            failed: 0,
+            timeout: 0,
+            truncated: 0,
+            mentions_new: 2,
+            mentions_updated: 0,
+            mentions_retired: 0,
+            suppressed: 0,
+            tags_new: 0,
+            tags_retired: 0,
+            classify: None,
+            ruleset: "ab".repeat(32),
+            canon_v: 1,
+            interrupted: false,
+            remaining: 0,
+            unavailable: None,
+        });
+        let value = serde_json::to_value(&run).expect("序列化");
+        assert_eq!(value["extract"]["trigger"], "auto");
+        assert_eq!(value["extract"]["mentions_new"], 2);
+        assert_eq!(
+            serde_json::from_value::<ParseSummary>(value).expect("反序列化"),
+            run
         );
     }
 
@@ -903,6 +1008,7 @@ mod tests {
                 duration_ms: Some(12),
                 sandbox_level: Some("L2".into()),
                 missing: vec![Missing::Cgroup],
+                stage: None,
                 started_at: "2026-12-03T08:00:01.000Z".into(),
                 ended_at: Some("2026-12-03T08:00:01.012Z".into()),
             }],

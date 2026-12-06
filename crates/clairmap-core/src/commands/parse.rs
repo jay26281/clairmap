@@ -483,6 +483,8 @@ pub(super) fn summary_of(trigger: Trigger, outcome: &ParseOutcome) -> ParseSumma
         parse_unavailable: false,
         unprotected_locations: Vec::new(),
         conflict: false,
+        // 抽取阶段的结果由命令层在自动接续之后填（ADR-0039 D93 第 4 点；s8-a4）。
+        extract: None,
     }
 }
 

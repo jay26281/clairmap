@@ -1,0 +1,6 @@
+# 属性词表（ADR-0039 D96 第 5 点）：规则包与词典里可用的属性名、取值与标签。
+# 步骤 0 的占位内容：空词表（词表之外只告警、不拒绝）；初值取 ontology.md 2.4，由 s8-a2 填写。
+format_version = 1
+version = "1.0.0"
+attributes = []
+tags = []

@@ -1086,6 +1086,7 @@ pub(super) mod test_support {
             read_block: 65_536,
             limits: limits(),
             passwords: None,
+            yara: None,
         };
         let mut sink = MemorySink {
             max_frame: task.limits.max_frame as usize,

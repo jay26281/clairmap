@@ -1,0 +1,7 @@
+# 内置规则包（ADR-0039 D96 第 6 点）：网络：IP、网段、域名、URL、MAC 等网络标识。
+# 步骤 0 的占位内容：零条规则的合法包；规则由 s8-a5 / s8-b1 / s8-b3 填写。
+format_version = 1
+id = "clairmap.network"
+name = "内置规则：网络"
+version = "1.0.0"
+rules = []

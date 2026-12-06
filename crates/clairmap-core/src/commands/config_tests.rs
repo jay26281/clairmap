@@ -84,6 +84,10 @@ fn arc_013_the_key_catalog_is_derived_from_the_config_contract() {
         [
             "data_dir",
             "display.mask_secrets",
+            "extract.doc_timeout_secs",
+            "extract.max_mentions_per_doc",
+            "extract.threads",
+            "extract.yara_max_mb",
             "import.allow_extensions",
             "import.deny_extensions",
             "import.exclude",
@@ -114,6 +118,26 @@ fn arc_013_the_key_catalog_is_derived_from_the_config_contract() {
     };
     assert_eq!(kind("display.mask_secrets"), Some(Kind::Boolean));
     assert_eq!(kind("ocr.enabled"), Some(Kind::Boolean));
+    // 切片 8（ADR-0039 D101）：抽取的四个整数键，范围取自契约 Schema。
+    assert_eq!(
+        kind("extract.threads"),
+        Some(Kind::Integer { min: 0, max: 16 })
+    );
+    assert_eq!(
+        kind("extract.doc_timeout_secs"),
+        Some(Kind::Integer { min: 30, max: 3600 })
+    );
+    assert_eq!(
+        kind("extract.max_mentions_per_doc"),
+        Some(Kind::Integer {
+            min: 1000,
+            max: 5_000_000
+        })
+    );
+    assert_eq!(
+        kind("extract.yara_max_mb"),
+        Some(Kind::Integer { min: 1, max: 4096 })
+    );
     assert_eq!(
         kind("ocr.threads"),
         Some(Kind::Integer { min: 0, max: 16 }),
@@ -221,7 +245,7 @@ fn arc_013_defaults_apply_until_the_global_file_overrides_them() {
     let list: ConfigList = ok(&engine, "config.list", json!({}));
     assert!(!list.exists);
     assert!(list.path.ends_with("config.toml"));
-    assert_eq!(list.entries.len(), 22);
+    assert_eq!(list.entries.len(), 26);
     assert!(list.entries.iter().all(|entry| !entry.is_set));
     assert!(!env.data_dir().exists(), "只读的配置命令不得创建数据目录");
     let ocr = get(&engine, "ocr.enabled");

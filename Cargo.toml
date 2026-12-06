@@ -13,6 +13,7 @@ publish = false
 clairmap-contracts = { path = "crates/clairmap-contracts" }
 clairmap-core = { path = "crates/clairmap-core" }
 clairmap-platform = { path = "crates/clairmap-platform" }
+clairmap-rules = { path = "crates/clairmap-rules" }
 anyhow = "1"
 # 对象流式加密（ADR-0025）：只在 clairmap-core 的 infra/crypto 中使用，适配层不得依赖
 aead-stream = "0.6"
@@ -55,6 +56,11 @@ clap = { version = "4", default-features = false, features = [
   "suggestions",
 ] }
 regex = "1"
+regex-syntax = "0.8"
+aho-corasick = "1"
+# 域名 IDN（UTS-46，ADR-0039 D95 第 7 点）：只在 clairmap-rules 里使用；idna_adapter 钉在 unicode-rs 后端，不引入 ICU4X。
+idna = "1"
+idna_adapter = "=1.1.0"
 # 导入的 include / exclude 过滤（ING-002）：glob 编译成自动机，匹配时间与路径长度成线性；只在 clairmap-core 的 modules/ingest 中使用。
 # 关掉默认特性以免引入 log；不启用 serde1。
 globset = { version = "0.4", default-features = false }

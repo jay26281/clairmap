@@ -1,0 +1,25 @@
+{
+  "$id": "urn:clairmap:schema:cli.mention-show-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`mention show` 的参数（D99 第 1 点）。只读。",
+  "properties": {
+    "id": {
+      "description": "提及 ID。",
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "title": "MentionShowParams",
+  "type": "object"
+}

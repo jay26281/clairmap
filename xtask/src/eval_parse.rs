@@ -1069,6 +1069,7 @@ impl Runner<'_> {
             read_block: 65_536,
             limits: task_limits(bytes.len() as u64, kind.clone()),
             passwords: candidates,
+            yara: None,
         };
         let run = match worker_call(
             worker,

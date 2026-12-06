@@ -1,0 +1,153 @@
+//! 规则匹配与抽取：读 IR、匹配、提及与文档标签落库、任务与审计（EXT-*；ADR-0039 D93、D94）。
+//!
+//! 匹配本身在纯函数 crate `clairmap-rules` 里（不做 I/O、不起进程、不碰数据库与密钥，D91）；本模块负责：
+//!
+//! - 任务：`parse::commit_staged` 在 IR 写入成功的同一个写事务里经 `infra::jobs::enqueue_next` 排 `extract` 任务；
+//!   本模块的运行循环只认领 `extract`（与 `classify`），抽取是核心里的 CPU 计算，不起 worker；
+//! - 每份文档：只读事务里取当前解析代次与块（按 `seq` 分页，`parse::ir_blocks_after`），交给规则引擎匹配，
+//!   写事务里先核对“该文档的当前解析代次仍是读到的那一代”与任务仍归本次运行，再写提及并结束尝试；
+//! - 提及（`ext_mention`，S 类）：ID 所含字段与 `raw` 写入后不改；规则、包版本、置信度、属性、保留标记、`normalized`
+//!   随重抽取更新；不再出现的打墓碑，之后又出现则复活；
+//! - 文档标签（`ext_doc_tag`，S 类）、每份文档的抽取与分类状态（`ext_doc_state`，L 类）、用过的规则集（`ext_ruleset`，L 类）；
+//! - 项目级词典（`ext_project_dict`，S 类）；全局库里的导入规则包、启停与全局词典（`ext_rule_pack`、`ext_rule_override`、
+//!   `ext_dictionary`，R 类）。
+//!
+//! # 表
+//!
+//! | 表 | 库 | 类别 | 内容 |
+//! |---|---|---|---|
+//! | `ext_mention` | 项目 | S | 提及：块、区间、类型、原文、规范值、规则、置信度、属性、保留标记、父提及 |
+//! | `ext_doc_tag` | 项目 | S | 文档级分类标签（来源 `rule` 或 `yara`） |
+//! | `ext_doc_state` | 项目 | L | 每份文档最近一次抽取与分类的代次、规则集指纹、计数、是否截断 |
+//! | `ext_ruleset` | 项目 | L | 用过的规则集指纹及其组成 |
+//! | `ext_project_dict` | 项目 | S | 项目级词典 |
+//! | `ext_rule_pack` | 全局 | R | 导入的规则包（TOML 原文） |
+//! | `ext_rule_override` | 全局 | R | 内置或导入的整包 / 单条规则的启停 |
+//! | `ext_dictionary` | 全局 | R | 全局词典 |
+//!
+//! 列的含义见 `migrations/0001_ext.sql` 与 `migrations/0001_ext_global.sql`。
+//!
+//! # 子模块与归属（切片 8 的接口冻结，s8-step0）
+//!
+//! - `run`（s8-a1）：[`run_extract`]——抽取长操作的执行器；
+//! - `ruleset`（s8-a1；8b 起词典与注册表的装配归 s8-b2）：[`active_ruleset`]——内置 + 导入 + 停用；
+//! - `status`（s8-a1）：[`status`]、[`document_extraction`]、[`mention_page`]、[`mention_detail`]；
+//! - `classify`（s8-b4）：YARA 分类任务的入队与消费（[`after_extract`]、[`drain`]）；
+//! - `dict`（s8-b2）：词典的导入、删除与列出；
+//! - `store`（私有，s8-a1）：`ext_` 表的 SQL。
+//!
+//! 步骤 0 的状态：公开接口都是骨架——返回空结果，没有任何抽取逻辑；不登记命令（s8-a4）。
+//! 业务模块（ARC-005）：任务表只经 `infra::jobs` 访问；跨模块只调用对方的公开接口（读 IR 用 `modules::parse` 的抽取读接口）。
+//! 审计（LOG-003、LOG-004）：`extract` 长操作的 done 事件只有计数与枚举，不含任何匹配到的值、样例文本或文档内容。
+
+mod classify;
+mod dict;
+mod ruleset;
+mod run;
+mod status;
+mod store;
+
+// 步骤 0 还没有调用方（命令由 s8-a4 登记）；接口冻结在这里，实现轨道接手后去掉这个豁免。
+#[allow(
+    unused_imports,
+    reason = "切片 8 的接口冻结；s8-a1、s8-b4 实现，s8-a4 接入命令"
+)]
+pub(crate) use self::classify::{after_extract, drain};
+#[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a1 实现并接入")]
+pub(crate) use self::ruleset::active_ruleset;
+#[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a1 实现并接入")]
+pub(crate) use self::run::{
+    ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, run_extract,
+};
+#[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a1 实现并接入")]
+pub(crate) use self::status::{document_extraction, mention_detail, mention_page, status};
+
+use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};
+
+/// 本模块在项目库里的表与类别（见 `migrations/0001_ext.sql` 的头注释）。
+const PROJECT_TABLES: &[TableSpec] = &[
+    TableSpec::table("ext_mention", TableClass::S),
+    TableSpec::table("ext_doc_tag", TableClass::S),
+    TableSpec::table("ext_doc_state", TableClass::L),
+    TableSpec::table("ext_ruleset", TableClass::L),
+    TableSpec::table("ext_project_dict", TableClass::S),
+];
+
+/// 本模块在全局库里的表与类别（见 `migrations/0001_ext_global.sql` 的头注释）。
+const GLOBAL_TABLES: &[TableSpec] = &[
+    TableSpec::table("ext_rule_pack", TableClass::R),
+    TableSpec::table("ext_rule_override", TableClass::R),
+    TableSpec::table("ext_dictionary", TableClass::R),
+];
+
+/// 项目库里的抽取模块迁移（模块键 `ext`）。
+pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
+    module: "ext",
+    tables: PROJECT_TABLES,
+    steps: &[Migration {
+        version: 1,
+        name: "mentions",
+        sql: include_str!("migrations/0001_ext.sql"),
+    }],
+};
+
+/// 全局库里的抽取模块迁移（模块键 `ext`）。
+pub(crate) static GLOBAL_MIGRATIONS: ModuleMigrations = ModuleMigrations {
+    module: "ext",
+    tables: GLOBAL_TABLES,
+    steps: &[Migration {
+        version: 1,
+        name: "rules",
+        sql: include_str!("migrations/0001_ext_global.sql"),
+    }],
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 迁移 SQL 里建的表与登记的表一一对应（登记漏了表，`lint_schema` 会报“表没有登记模块与类别”）。
+    #[test]
+    fn arc_005_migrations_declare_exactly_the_tables_they_create() {
+        for (what, migrations, tables) in [
+            ("项目库", &PROJECT_MIGRATIONS, PROJECT_TABLES),
+            ("全局库", &GLOBAL_MIGRATIONS, GLOBAL_TABLES),
+        ] {
+            let sql = migrations.steps[0].sql;
+            let created: Vec<&str> = sql
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("CREATE TABLE "))
+                .map(|rest| rest.split_whitespace().next().expect("表名"))
+                .collect();
+            let registered: Vec<&str> = tables.iter().map(|spec| spec.name).collect();
+            assert_eq!(created, registered, "{what}");
+            // S / R 类表带齐五列元数据；L 类不带。
+            for spec in tables {
+                let has_meta = sql.contains(&format!("{} (", spec.name))
+                    && [
+                        "created_by",
+                        "created_hlc",
+                        "updated_by",
+                        "updated_hlc",
+                        "deleted",
+                    ]
+                    .iter()
+                    .all(|column| {
+                        let start = sql
+                            .find(&format!("CREATE TABLE {} (", spec.name))
+                            .expect("表");
+                        let end = start + sql[start..].find(") STRICT").expect("表定义结束");
+                        sql[start..end].contains(&format!("{column} "))
+                    });
+                assert_eq!(
+                    has_meta,
+                    spec.class.needs_meta_columns(),
+                    "{} 的五列元数据",
+                    spec.name
+                );
+            }
+            assert_eq!(migrations.module, "ext");
+            assert_eq!(migrations.steps[0].version, 1);
+        }
+    }
+}

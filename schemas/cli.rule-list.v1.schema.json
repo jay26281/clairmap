@@ -1,0 +1,608 @@
+{
+  "$defs": {
+    "EntityType": {
+      "description": "实体类型（ontology.md 第 2 节）。序列化名称就是 2.2 类型总表里的类型代码。\n\n前 22 个变体是 M0 之初的类型，其后 40 个按 2.2 的先后追加；\n[`EntityType::ALL`] 的顺序是 2.2 的行序，不是声明顺序。",
+      "oneOf": [
+        {
+          "const": "ip",
+          "description": "IP 地址。",
+          "type": "string"
+        },
+        {
+          "const": "cidr",
+          "description": "网段 / IP 范围。",
+          "type": "string"
+        },
+        {
+          "const": "domain",
+          "description": "域名。",
+          "type": "string"
+        },
+        {
+          "const": "url",
+          "description": "URL。",
+          "type": "string"
+        },
+        {
+          "const": "mac",
+          "description": "MAC 地址。",
+          "type": "string"
+        },
+        {
+          "const": "email",
+          "description": "邮箱。",
+          "type": "string"
+        },
+        {
+          "const": "phone",
+          "description": "电话号码。",
+          "type": "string"
+        },
+        {
+          "const": "id_card",
+          "description": "公民身份号码。",
+          "type": "string"
+        },
+        {
+          "const": "bank_card",
+          "description": "银行卡号。",
+          "type": "string"
+        },
+        {
+          "const": "uscc",
+          "description": "统一社会信用代码。",
+          "type": "string"
+        },
+        {
+          "const": "account",
+          "description": "账号。",
+          "type": "string"
+        },
+        {
+          "const": "credential",
+          "description": "口令、令牌与其他静态秘密。",
+          "type": "string"
+        },
+        {
+          "const": "private_key",
+          "description": "私钥。",
+          "type": "string"
+        },
+        {
+          "const": "access_key",
+          "description": "访问密钥（云 AK 与第三方 API Key）。",
+          "type": "string"
+        },
+        {
+          "const": "connection_string",
+          "description": "连接串。",
+          "type": "string"
+        },
+        {
+          "const": "password_hash",
+          "description": "口令哈希。",
+          "type": "string"
+        },
+        {
+          "const": "certificate",
+          "description": "证书。",
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "主机。",
+          "type": "string"
+        },
+        {
+          "const": "business_system",
+          "description": "业务系统。",
+          "type": "string"
+        },
+        {
+          "const": "person",
+          "description": "人员。",
+          "type": "string"
+        },
+        {
+          "const": "organization",
+          "description": "组织。",
+          "type": "string"
+        },
+        {
+          "const": "department",
+          "description": "部门。",
+          "type": "string"
+        },
+        {
+          "const": "service",
+          "description": "端口服务。",
+          "type": "string"
+        },
+        {
+          "const": "web_path",
+          "description": "网站目录 / Web 路径（含 API）。",
+          "type": "string"
+        },
+        {
+          "const": "asn",
+          "description": "自治系统号。",
+          "type": "string"
+        },
+        {
+          "const": "wifi",
+          "description": "无线网络（SSID）。",
+          "type": "string"
+        },
+        {
+          "const": "network_zone",
+          "description": "网络区域 / 安全域。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_app",
+          "description": "APP。",
+          "type": "string"
+        },
+        {
+          "const": "mini_program",
+          "description": "小程序（含快应用、元服务、平台内应用）。",
+          "type": "string"
+        },
+        {
+          "const": "official_account",
+          "description": "公众号（含各平台官方号）。",
+          "type": "string"
+        },
+        {
+          "const": "app_id",
+          "description": "应用与开放平台标识。",
+          "type": "string"
+        },
+        {
+          "const": "chat_group",
+          "description": "群聊。",
+          "type": "string"
+        },
+        {
+          "const": "device_serial",
+          "description": "设备序列号与资产编号。",
+          "type": "string"
+        },
+        {
+          "const": "remote_access_id",
+          "description": "远程控制设备标识。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_device_id",
+          "description": "移动终端与 SIM 标识。",
+          "type": "string"
+        },
+        {
+          "const": "facility",
+          "description": "机房与场所。",
+          "type": "string"
+        },
+        {
+          "const": "product",
+          "description": "产品与版本。",
+          "type": "string"
+        },
+        {
+          "const": "database",
+          "description": "数据库与库名。",
+          "type": "string"
+        },
+        {
+          "const": "file_share",
+          "description": "文件共享。",
+          "type": "string"
+        },
+        {
+          "const": "file_path",
+          "description": "服务器文件路径。",
+          "type": "string"
+        },
+        {
+          "const": "code_repo",
+          "description": "代码仓库。",
+          "type": "string"
+        },
+        {
+          "const": "container_image",
+          "description": "容器镜像。",
+          "type": "string"
+        },
+        {
+          "const": "file_hash",
+          "description": "文件哈希。",
+          "type": "string"
+        },
+        {
+          "const": "data_asset",
+          "description": "数据资产 / 数据集。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_account",
+          "description": "云账号与租户。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_resource",
+          "description": "云资源标识 / ARN。",
+          "type": "string"
+        },
+        {
+          "const": "object_bucket",
+          "description": "对象存储桶。",
+          "type": "string"
+        },
+        {
+          "const": "k8s_cluster",
+          "description": "Kubernetes 集群。",
+          "type": "string"
+        },
+        {
+          "const": "user_group",
+          "description": "用户组与角色。",
+          "type": "string"
+        },
+        {
+          "const": "ad_domain",
+          "description": "目录域与工作组。",
+          "type": "string"
+        },
+        {
+          "const": "public_key",
+          "description": "公钥 / 主机密钥。",
+          "type": "string"
+        },
+        {
+          "const": "webhook",
+          "description": "机器人 Webhook 地址。",
+          "type": "string"
+        },
+        {
+          "const": "id_document",
+          "description": "其他证件号（护照、通行证、军警证件）。",
+          "type": "string"
+        },
+        {
+          "const": "social_account",
+          "description": "社交与即时通讯账号。",
+          "type": "string"
+        },
+        {
+          "const": "member_no",
+          "description": "机构内编号（工号、学号、病历号、客户号、社保与公积金号、单据号）。",
+          "type": "string"
+        },
+        {
+          "const": "vehicle_id",
+          "description": "车辆标识（车牌、车架号）。",
+          "type": "string"
+        },
+        {
+          "const": "address",
+          "description": "地址。",
+          "type": "string"
+        },
+        {
+          "const": "financial_account",
+          "description": "金融账户号（银行账号、证券账户、钱包地址）。",
+          "type": "string"
+        },
+        {
+          "const": "vulnerability",
+          "description": "漏洞编号。",
+          "type": "string"
+        },
+        {
+          "const": "reported_issue",
+          "description": "已报告的安全问题与事件。",
+          "type": "string"
+        },
+        {
+          "const": "threat_entity",
+          "description": "威胁对象（恶意软件、攻击工具、威胁组织）。",
+          "type": "string"
+        },
+        {
+          "const": "filing_number",
+          "description": "备案与许可编号。",
+          "type": "string"
+        }
+      ]
+    },
+    "MatcherKind": {
+      "description": "匹配器的种类（规则列表里的一列）。",
+      "oneOf": [
+        {
+          "const": "keywords",
+          "description": "多模式关键词。",
+          "type": "string"
+        },
+        {
+          "const": "regex",
+          "description": "正则。",
+          "type": "string"
+        },
+        {
+          "const": "key_value",
+          "description": "键值。",
+          "type": "string"
+        },
+        {
+          "const": "yara",
+          "description": "YARA。",
+          "type": "string"
+        }
+      ]
+    },
+    "PackOrigin": {
+      "description": "规则包的来源。",
+      "oneOf": [
+        {
+          "const": "builtin",
+          "description": "随程序内嵌的内置包（不需要签名）。",
+          "type": "string"
+        },
+        {
+          "const": "imported",
+          "description": "用户导入的包。",
+          "type": "string"
+        }
+      ]
+    },
+    "PackRow": {
+      "description": "规则包的一行。",
+      "properties": {
+        "enabled": {
+          "description": "是否启用（整包被 `rule disable` 停用时为假）。",
+          "type": "boolean"
+        },
+        "enabled_rules": {
+          "description": "启用的规则数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "包 ID。",
+          "type": "string"
+        },
+        "invalid": {
+          "description": "在当前引擎下加载失败（已自动停用）。",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "名称。",
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/PackOrigin",
+          "description": "来源。"
+        },
+        "rules": {
+          "description": "规则数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "signed": {
+          "description": "是否带有效签名（内置包恒为真；导入的包没有签名时为假，只提醒）。",
+          "type": "boolean"
+        },
+        "version": {
+          "description": "版本。",
+          "type": "string"
+        },
+        "warnings": {
+          "description": "加载时的告警数（词表之外的属性与取值、缺样例等）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "version",
+        "origin",
+        "signed",
+        "enabled",
+        "rules",
+        "enabled_rules",
+        "warnings",
+        "invalid"
+      ],
+      "type": "object"
+    },
+    "RuleCategory": {
+      "description": "规则类别。",
+      "oneOf": [
+        {
+          "const": "network",
+          "description": "网络：IP、网段、域名、MAC 等网络标识。",
+          "type": "string"
+        },
+        {
+          "const": "identity",
+          "description": "身份：身份证、手机号、邮箱。",
+          "type": "string"
+        },
+        {
+          "const": "finance",
+          "description": "金融：银行卡、金融账户号。",
+          "type": "string"
+        },
+        {
+          "const": "credential",
+          "description": "凭据：口令、私钥、公钥、令牌、访问密钥、连接串、口令哈希、证书、Webhook。",
+          "type": "string"
+        },
+        {
+          "const": "organization",
+          "description": "组织：统一社会信用代码等。",
+          "type": "string"
+        },
+        {
+          "const": "web",
+          "description": "Web：端口服务、网站目录与接口（web_path）、URL。",
+          "type": "string"
+        },
+        {
+          "const": "mobile",
+          "description": "移动与互联网应用：APP、小程序、公众号、应用与开放平台标识、群聊。",
+          "type": "string"
+        },
+        {
+          "const": "system",
+          "description": "系统与软件：产品与版本、数据库、文件共享、文件路径、代码仓库、容器镜像、文件哈希、数据资产、网络区域。",
+          "type": "string"
+        },
+        {
+          "const": "cloud",
+          "description": "云：云账号、云资源标识、对象存储桶、Kubernetes 集群。",
+          "type": "string"
+        },
+        {
+          "const": "device",
+          "description": "设备：设备序列号、远程控制设备标识、移动终端与 SIM 标识、机房与场所。",
+          "type": "string"
+        },
+        {
+          "const": "compliance",
+          "description": "合规与安全事件：漏洞编号、已报告问题、威胁对象、备案与许可编号。",
+          "type": "string"
+        },
+        {
+          "const": "privacy",
+          "description": "隐私：机构内编号、其他证件号、社交账号、车辆标识、地址的规则，以及个人信息（PII）标签规则。",
+          "type": "string"
+        },
+        {
+          "const": "classification",
+          "description": "分类：文件与内容分类打标签。",
+          "type": "string"
+        },
+        {
+          "const": "custom",
+          "description": "自定义。",
+          "type": "string"
+        }
+      ]
+    },
+    "RuleRow": {
+      "description": "规则的一行。",
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/RuleCategory",
+          "description": "类别。"
+        },
+        "enabled": {
+          "description": "是否启用。",
+          "type": "boolean"
+        },
+        "matcher": {
+          "$ref": "#/$defs/MatcherKind",
+          "description": "匹配器的种类。"
+        },
+        "name": {
+          "description": "名称。",
+          "type": "string"
+        },
+        "produces": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EntityType"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "产出的实体类型；只打标签的规则为空。"
+        },
+        "reference": {
+          "description": "全局引用：`<包 ID>/<规则 ID>`。",
+          "type": "string"
+        },
+        "samples": {
+          "description": "样例数（正样例与负样例合计）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity",
+          "description": "严重度。"
+        }
+      },
+      "required": [
+        "reference",
+        "name",
+        "category",
+        "severity",
+        "matcher",
+        "enabled",
+        "samples"
+      ],
+      "type": "object"
+    },
+    "Severity": {
+      "description": "严重度。",
+      "oneOf": [
+        {
+          "const": "info",
+          "description": "提示。",
+          "type": "string"
+        },
+        {
+          "const": "low",
+          "description": "低。",
+          "type": "string"
+        },
+        {
+          "const": "medium",
+          "description": "中。",
+          "type": "string"
+        },
+        {
+          "const": "high",
+          "description": "高。",
+          "type": "string"
+        },
+        {
+          "const": "critical",
+          "description": "严重。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.rule-list:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`rule list` 的输出。",
+  "properties": {
+    "packs": {
+      "description": "规则包。",
+      "items": {
+        "$ref": "#/$defs/PackRow"
+      },
+      "type": "array"
+    },
+    "rules": {
+      "description": "规则（`rules` 为真时有）。",
+      "items": {
+        "$ref": "#/$defs/RuleRow"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "packs"
+  ],
+  "title": "RuleList",
+  "type": "object"
+}

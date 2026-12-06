@@ -1077,6 +1077,7 @@ mod tests {
             read_block: 65_536,
             limits: limits(),
             passwords: None,
+            yara: None,
         };
         task.limits.max_blocks = max_blocks;
         let mut sink = crate::emit::tests::MemorySink {
@@ -1317,6 +1318,7 @@ mod tests {
             read_block: 65_536,
             limits: limits(),
             passwords: None,
+            yara: None,
         };
         let mut sink = crate::emit::tests::MemorySink {
             max_frame: task.limits.max_frame as usize,
@@ -1376,6 +1378,7 @@ mod tests {
             read_block: 65_536,
             limits: limits(),
             passwords: None,
+            yara: None,
         };
         task.limits.max_blocks = 5_000_000;
         let mut sink = crate::emit::tests::MemorySink {

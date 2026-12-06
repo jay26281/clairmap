@@ -1,0 +1,25 @@
+{
+  "$id": "urn:clairmap:schema:cli.rule-show-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`rule show` 的参数。只读。",
+  "properties": {
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "target": {
+      "description": "包 ID 或 `<包 ID>/<规则 ID>`。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "target"
+  ],
+  "title": "RuleShowParams",
+  "type": "object"
+}

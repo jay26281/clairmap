@@ -639,6 +639,7 @@ pub(crate) mod tests {
             read_block: 65_536,
             limits: limits(),
             passwords: None,
+            yara: None,
         }
     }
 

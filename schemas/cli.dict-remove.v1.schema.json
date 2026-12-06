@@ -1,0 +1,21 @@
+{
+  "$id": "urn:clairmap:schema:cli.dict-remove:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`dict remove` 的结果。",
+  "properties": {
+    "id": {
+      "description": "词典 ID。",
+      "type": "string"
+    },
+    "removed": {
+      "description": "是否删掉了（本来就没有时为假）。",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "id",
+    "removed"
+  ],
+  "title": "DictRemoveResult",
+  "type": "object"
+}

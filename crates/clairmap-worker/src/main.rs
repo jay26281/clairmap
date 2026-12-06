@@ -159,6 +159,9 @@ fn run(kind: &WorkerKind, hello: Hello) -> i32 {
             let mut conn = session::open(Role::Task);
             session::exit_code(kinds::pdf::run_session(&mut conn, &hello))
         }
+        // ADR-0039 D92（切片 8）：`yara` 种类只有接口，引擎与实现由 s8-b4 做。启动参数解析（`startup::parse_kind`）已经按
+        // “不支持的种类”拒绝，走不到这里；万一走到，按会话中断的退出码结束，不发任何帧。
+        WorkerKind::Yara => session::EXIT_SESSION_BROKEN,
         WorkerKind::Test(test) => run_test(test.as_str(), hello),
     }
 }
@@ -211,5 +214,7 @@ fn lockable(kind: &WorkerKind) -> bool {
         | WorkerKind::Image
         | WorkerKind::Pdf
         | WorkerKind::Test(_) => true,
+        // 本构建没有 `yara` 种类（见 `run`）：如实报告不可锁死。
+        WorkerKind::Yara => false,
     }
 }

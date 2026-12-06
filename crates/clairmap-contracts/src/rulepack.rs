@@ -4,13 +4,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{Severity, Signature};
-use crate::ontology::EntityType;
+use crate::ontology::{AttributePair, EntityType};
 
 /// 规则包格式版本。
 pub const RULE_PACK_VERSION: u32 = 1;
 
 /// 规则包。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+///
+/// 刻意不实现 `Debug`：规则里的样例文本、属性值与嵌套值是带值的内容（LOG-004）。
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RulePack {
     /// 规则包格式版本，当前为 1。
@@ -21,6 +23,11 @@ pub struct RulePack {
     pub name: String,
     /// 规则包版本（语义化版本）。
     pub version: String,
+    /// 要求的最低引擎版本（`clairmap_rules::ENGINE_VERSION`，ADR-0039 D96 第 1 点）；缺省 1。
+    /// 引擎版本低于它的包加载失败（`engine_too_old`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub min_engine: Option<u32>,
     /// 说明。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -38,7 +45,9 @@ pub struct RulePack {
 }
 
 /// 规则。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+///
+/// 刻意不实现 `Debug`：样例文本与属性值是带值的内容（LOG-004）。
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     /// 规则 ID，全局引用写作 `<包 ID>/<规则 ID>`。
@@ -49,6 +58,15 @@ pub struct Rule {
     pub category: RuleCategory,
     /// 严重度。
     pub severity: Severity,
+    /// 基础置信度，0–1；缺省 0.5（ADR-0039 D96 第 2 点）。校验器通过取它，没有校验器的减 0.1，
+    /// 上下文关键词命中加 `context.weight`，结果夹在 [0, 1]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub confidence: Option<f32>,
+    /// 单个匹配的最大字节数；缺省 2048，上限 65536（ADR-0039 D94 第 2 点）。超长的候选丢弃并计数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 65_536))]
+    pub max_len: Option<u32>,
     /// 产出的实体类型；分类规则可不填。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub produces: Option<EntityType>,
@@ -125,8 +143,13 @@ pub enum RuleCategory {
 pub enum Matcher {
     /// 多模式关键词匹配（Aho-Corasick）。
     Keywords {
-        /// 词表。
+        /// 词表；只引用词典时可以为空（序列化时仍写出空数组，旧包的 JSON 形态不变）。
+        #[serde(default)]
         terms: Vec<String>,
+        /// 引用的词典 ID（ADR-0039 D96 第 1 点、D97 第 1 点）：与 `terms` 二选一或并用；
+        /// 引用的是 `kind = keywords` 的词典，引擎为它合成规则 `dict/<词典 ID>`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dictionary: Option<String>,
         /// 忽略大小写。
         #[serde(default)]
         case_insensitive: bool,
@@ -139,6 +162,22 @@ pub enum Matcher {
         /// 正则表达式。
         pattern: String,
         /// 作为抽取值的命名捕获组；缺省取整个匹配。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value_group: Option<String>,
+    },
+    /// 键值匹配（ADR-0039 D96 第 1 点、D98 第 6 点）：匹配 IR 的 `key_value` 与 `metadata` 块
+    /// （键名为 `key` 或 `name`）。配置文件、密钥元数据、移动应用包元数据都走它。
+    KeyValue {
+        /// 键名：与键路径的末段比较（大小写不敏感），如 `password`、`url`。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keys: Vec<String>,
+        /// 对整个键路径的正则（如 `^spring\.datasource\.`）；与 `keys` 至少填一项，可以并用。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_pattern: Option<String>,
+        /// 对块文本的正则；缺省取整个块文本。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value_pattern: Option<String>,
+        /// 作为抽取值的命名捕获组（`value_pattern` 里的组）；缺省取整个匹配。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value_group: Option<String>,
     },
@@ -173,6 +212,56 @@ pub enum Validator {
     Mac,
     /// 中国大陆手机号段。
     Phone,
+    /// 端口号（0–65535）。
+    Port,
+    /// 网站目录 / Web 路径。
+    WebPath,
+    /// 移动终端标识 IMEI（含校验位）。
+    Imei,
+    /// SIM 卡标识 IMSI。
+    Imsi,
+    /// SIM 卡标识 ICCID（含校验位）。
+    Iccid,
+    /// 机读旅行证件（MRZ）的校验位。
+    Mrz,
+    /// 车牌号。
+    Plate,
+    /// 车辆识别代号 VIN（含校验位）。
+    Vin,
+    /// 国际银行账号 IBAN（含校验位）。
+    Iban,
+    /// Base58Check 编码（比特币地址等，含校验和）。
+    Base58check,
+    /// Bech32 / Bech32m 编码。
+    Bech32,
+    /// 以太坊地址的 EIP-55 校验和大小写。
+    Eip55,
+    /// BIP-39 助记词（词表与校验和）。
+    Bip39,
+    /// BitLocker 恢复密钥的格式。
+    Bitlocker,
+    /// 漏洞编号 CVE。
+    Cve,
+    /// ICP 备案号的省份简称。
+    IcpProvince,
+    /// 包 URL（purl）。
+    Purl,
+    /// SSH 单行公钥。
+    SshPubkey,
+    /// SubjectPublicKeyInfo（SPKI）的 base64 形态。
+    Spki,
+    /// JSON Web Token（JWT）。
+    Jwt,
+    /// UUID。
+    Uuid,
+    /// Base32 编码。
+    Base32,
+    /// Base64 编码。
+    Base64,
+    /// 行政区划名称。
+    AdminDivision,
+    /// 平台标识（按平台注册表的格式）。
+    PlatformId,
 }
 
 /// 上下文：命中位置前后 `window` 字节内的关键词，既可以是必需词，也可以是加权词，两者并存。
@@ -291,7 +380,9 @@ pub enum ExampleMethod {
 }
 
 /// 样例。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+///
+/// 刻意不实现 `Debug`：样例文本是带值的内容（LOG-004）。
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Examples {
     /// 正样例：必须命中。
@@ -303,7 +394,9 @@ pub struct Examples {
 }
 
 /// 一个样例。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+///
+/// 刻意不实现 `Debug`：样例文本是带值的内容（LOG-004）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Example {
     /// 样例文本。
@@ -311,6 +404,34 @@ pub struct Example {
     /// 期望抽取到的值。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect: Option<String>,
+    /// 期望的实体类型（ADR-0039 D96 第 1 点）；缺省取规则的 `produces`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_type: Option<EntityType>,
+    /// 期望的规范值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_normalized: Option<String>,
+    /// 期望附带的属性（名称与取值都要对上）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expect_attributes: Vec<AttributePair>,
+    /// 期望是否带 `example` 标记。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_example: Option<bool>,
+    /// 期望同时产出的嵌套提及（类型与值都要对上）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expect_nested: Vec<ExpectedNested>,
+}
+
+/// 样例里期望的一条嵌套提及（ADR-0039 D96 第 1 点）。
+///
+/// 刻意不实现 `Debug`：值是带值的内容（LOG-004）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedNested {
+    /// 嵌套提及的实体类型。
+    #[serde(rename = "type")]
+    pub entity_type: EntityType,
+    /// 嵌套提及的值。
+    pub value: String,
 }
 
 #[cfg(test)]
@@ -422,7 +543,7 @@ mod tests {
         let again: RulePack =
             serde_json::from_value(serde_json::to_value(&parsed).expect("序列化"))
                 .expect("重新解析");
-        assert_eq!(again, parsed, "序列化后再解析应与原值相同");
+        assert!(again == parsed, "序列化后再解析应与原值相同");
 
         let rule = &parsed.rules[0];
         let context = rule.context.as_ref().expect("有 context");
@@ -537,6 +658,193 @@ mod tests {
             assert_eq!(serde_json::to_value(category).expect("序列化"), name);
         }
         assert!(serde_json::from_value::<RuleCategory>(serde_json::json!("other")).is_err());
+    }
+
+    /// 切片 8 的契约追加（ADR-0039 D96 第 1 点）全部是可选的：切片 7 及以前的规则包照常解析，序列化也不写出新字段。
+    #[test]
+    fn ext_005_pack_contract_additions_are_backward_compatible() {
+        // 切片 7 的写法：没有 min_engine、confidence、max_len、dictionary、expect_*。
+        let old = serde_json::json!({
+            "format_version": 1,
+            "id": "clairmap.builtin.network",
+            "name": "内置网络规则",
+            "version": "1.0.0",
+            "rules": [{
+                "id": "net.ipv4",
+                "name": "IPv4",
+                "category": "network",
+                "severity": "info",
+                "produces": "ip",
+                "matcher": { "type": "keywords", "terms": ["localhost"], "case_insensitive": true },
+                "validators": ["ipv4", "ipv6"],
+                "examples": { "positive": [{ "text": "192.0.2.1", "expect": "192.0.2.1" }] }
+            }]
+        });
+        let parsed: RulePack = serde_json::from_value(old).expect("旧规则包可以解析");
+        assert_eq!(parsed.min_engine, None);
+        let rule = &parsed.rules[0];
+        assert_eq!((rule.confidence, rule.max_len), (None, None));
+        assert!(
+            matches!(&rule.matcher, Matcher::Keywords { dictionary: None, terms, .. } if terms.len() == 1 && terms[0] == "localhost")
+        );
+        let example = &rule.examples.positive[0];
+        assert_eq!(example.expect_type, None);
+        assert_eq!(example.expect_normalized, None);
+        assert!(example.expect_attributes.is_empty());
+        assert_eq!(example.expect_example, None);
+        assert!(example.expect_nested.is_empty());
+        // 序列化不写出新字段。
+        let value = serde_json::to_value(&parsed).expect("序列化");
+        assert!(value.get("min_engine").is_none());
+        let rule_value = &value["rules"][0];
+        for absent in ["confidence", "max_len"] {
+            assert!(rule_value.get(absent).is_none(), "{absent}");
+        }
+        assert!(rule_value["matcher"].get("dictionary").is_none());
+        let example_value = &rule_value["examples"]["positive"][0];
+        for absent in [
+            "expect_type",
+            "expect_normalized",
+            "expect_attributes",
+            "expect_example",
+            "expect_nested",
+        ] {
+            assert!(example_value.get(absent).is_none(), "{absent}");
+        }
+
+        // 新字段都能解析，往返一致。
+        let new = serde_json::json!({
+            "format_version": 1,
+            "id": "clairmap.config",
+            "name": "配置里的键值",
+            "version": "1.0.0",
+            "min_engine": 1,
+            "rules": [{
+                "id": "cfg.password",
+                "name": "口令键",
+                "category": "credential",
+                "severity": "high",
+                "produces": "credential",
+                "confidence": 0.8,
+                "max_len": 4096,
+                "matcher": {
+                    "type": "key_value",
+                    "keys": ["password", "passwd"],
+                    "key_pattern": "^spring\\.datasource\\.",
+                    "value_pattern": "(?P<value>[^\\s]+)",
+                    "value_group": "value"
+                },
+                "examples": {
+                    "positive": [{
+                        "text": "spring.datasource.password=Admin@123",
+                        "expect": "Admin@123",
+                        "expect_type": "credential",
+                        "expect_normalized": "Admin@123",
+                        "expect_attributes": [{ "name": "credential_kind", "value": "password" }],
+                        "expect_example": false,
+                        "expect_nested": [{ "type": "account", "value": "root" }]
+                    }]
+                }
+            }]
+        });
+        let parsed: RulePack = serde_json::from_value(new).expect("新规则包可以解析");
+        let rule = &parsed.rules[0];
+        assert_eq!(parsed.min_engine, Some(1));
+        assert_eq!(rule.confidence, Some(0.8));
+        assert_eq!(rule.max_len, Some(4096));
+        assert!(matches!(
+            &rule.matcher,
+            Matcher::KeyValue { keys, key_pattern: Some(_), value_pattern: Some(_), value_group: Some(group) }
+                if keys.len() == 2 && keys[0] == "password" && keys[1] == "passwd" && group == "value"
+        ));
+        let example = &rule.examples.positive[0];
+        assert_eq!(example.expect_type, Some(EntityType::Credential));
+        assert_eq!(example.expect_normalized.as_deref(), Some("Admin@123"));
+        assert_eq!(example.expect_attributes[0].name, "credential_kind");
+        assert_eq!(example.expect_example, Some(false));
+        assert!(
+            example.expect_nested
+                == [ExpectedNested {
+                    entity_type: EntityType::Account,
+                    value: "root".to_string()
+                }],
+            "嵌套提及的期望：类型与值"
+        );
+        let again: RulePack =
+            serde_json::from_value(serde_json::to_value(&parsed).expect("序列化"))
+                .expect("重新解析");
+        assert!(again == parsed, "往返一致");
+
+        // 新结构拒绝未知字段；取值范围由 Schema 约束。
+        let mut bad = serde_json::to_value(&parsed).expect("序列化");
+        bad["rules"][0]["examples"]["positive"][0]["expect_nested"][0]["unknown"] =
+            serde_json::json!(1);
+        assert!(serde_json::from_value::<RulePack>(bad).is_err());
+        // 取值范围写在 Schema 里（加载时的范围检查由引擎按它做，契约的反序列化只管类型）。
+        let schema = crate::find_contract("rules.pack").expect("已登记").schema();
+        let rule_schema = &schema["$defs"]["Rule"]["properties"];
+        assert_eq!(rule_schema["max_len"]["maximum"], 65_536);
+        assert_eq!(rule_schema["confidence"]["maximum"], 1.0);
+        assert_eq!(schema["properties"]["min_engine"]["minimum"], 1);
+    }
+
+    #[test]
+    fn ext_005_new_validators_use_snake_case_names() {
+        let expected = [
+            (Validator::Port, "port"),
+            (Validator::WebPath, "web_path"),
+            (Validator::Imei, "imei"),
+            (Validator::Imsi, "imsi"),
+            (Validator::Iccid, "iccid"),
+            (Validator::Mrz, "mrz"),
+            (Validator::Plate, "plate"),
+            (Validator::Vin, "vin"),
+            (Validator::Iban, "iban"),
+            (Validator::Base58check, "base58check"),
+            (Validator::Bech32, "bech32"),
+            (Validator::Eip55, "eip55"),
+            (Validator::Bip39, "bip39"),
+            (Validator::Bitlocker, "bitlocker"),
+            (Validator::Cve, "cve"),
+            (Validator::IcpProvince, "icp_province"),
+            (Validator::Purl, "purl"),
+            (Validator::SshPubkey, "ssh_pubkey"),
+            (Validator::Spki, "spki"),
+            (Validator::Jwt, "jwt"),
+            (Validator::Uuid, "uuid"),
+            (Validator::Base32, "base32"),
+            (Validator::Base64, "base64"),
+            (Validator::AdminDivision, "admin_division"),
+            (Validator::PlatformId, "platform_id"),
+        ];
+        assert_eq!(expected.len(), 25, "ADR-0039 D96 第 1 点追加 25 个校验器");
+        for (validator, name) in expected {
+            assert_eq!(
+                serde_json::to_value(validator).expect("序列化"),
+                serde_json::json!(name)
+            );
+            let back: Validator =
+                serde_json::from_value(serde_json::json!(name)).expect("可以解析");
+            assert_eq!(back, validator);
+        }
+        // 切片 7 的 12 个校验器的名字不变。
+        for (validator, name) in [
+            (Validator::Luhn, "luhn"),
+            (Validator::IdCard, "id_card"),
+            (Validator::Uscc, "uscc"),
+            (Validator::Ipv4, "ipv4"),
+            (Validator::Ipv6, "ipv6"),
+            (Validator::Domain, "domain"),
+            (Validator::Email, "email"),
+            (Validator::Url, "url"),
+            (Validator::Mac, "mac"),
+            (Validator::Phone, "phone"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(validator).expect("序列化"),
+                serde_json::json!(name)
+            );
+        }
     }
 
     #[test]

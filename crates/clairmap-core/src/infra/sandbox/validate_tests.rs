@@ -164,6 +164,7 @@ fn sbx_006_prescan_accepts_every_contract_shape_at_its_widest() {
             limits: limits(),
             passwords: None,
             ocr: None,
+            yara: None,
         })
         .unwrap(),
         serde_json::to_value(ReadRequest { offset: 1, len: 2 }).unwrap(),

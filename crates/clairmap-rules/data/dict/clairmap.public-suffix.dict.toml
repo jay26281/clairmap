@@ -1,0 +1,8 @@
+# 内置词典（ADR-0039 D97）：公共后缀。
+# 步骤 0 的占位内容：空词典；词条由 s8-b2（排除表由 s8-b3）填写。
+format_version = 1
+id = "clairmap.public-suffix"
+name = "内置公共后缀"
+version = "1.0.0"
+kind = "public_suffix"
+entries = []

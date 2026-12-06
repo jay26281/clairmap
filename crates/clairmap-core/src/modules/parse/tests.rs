@@ -398,7 +398,7 @@ fn enqueue(session: &ProjectSession, subjects: &[&str]) {
 fn states(session: &ProjectSession) -> Vec<(String, String, i64, Option<String>)> {
     session
         .db
-        .read(jobs::tasks_for_tests)
+        .read(|view| jobs::tasks_for_tests(view, jobs::JobKind::Parse))
         .unwrap()
         .into_iter()
         .map(|(subject, state, attempts, class, op)| {
@@ -1047,7 +1047,14 @@ fn prs_008_reparse_enqueues_the_next_generation_only_once_the_latest_task_has_se
     // 再来一次：刚入队的那一代还在排队，不新建。
     assert_eq!(reparse(session, "a_done"), None);
     // 旧一代的任务行保留（done 行留着；旧代次的尝试记录是处理链的一部分）。
-    assert_eq!(session.db.read(jobs::tasks_for_tests).unwrap().len(), 10);
+    assert_eq!(
+        session
+            .db
+            .read(|view| jobs::tasks_for_tests(view, jobs::JobKind::Parse))
+            .unwrap()
+            .len(),
+        10
+    );
 }
 
 /// `unsupported` 的自动重排（D51 第 6 点）：识别出的族有了种类时，该族最新一代是 `unsupported` 的文档各以代次加一重新入队；

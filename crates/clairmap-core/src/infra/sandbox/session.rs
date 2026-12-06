@@ -525,6 +525,8 @@ impl<'a, C> TaskSession<'a, C> {
                     .map(|password| password.to_string())
                     .collect()
             }),
+            // 解析任务不带 YARA 规则源码（分类任务由 s8-b4 另组 `task`）。
+            yara: None,
         };
         // 规范第 8.5 节：口令只经这一帧在内存里交给 worker，“发送方序列化后的缓冲在写完后清零”。`write_control` 的载荷
         // 不清零，所以 `task` 这一帧自己序列化进 `Zeroizing` 缓冲再写；写完（无论成败）缓冲随 `Zeroizing` 清零，
@@ -554,13 +556,15 @@ impl<'a, C> TaskSession<'a, C> {
                         && !self.planned
                         && self.ctx.planner.is_some()
                 }
-                // 数据帧只在 child 之后；hello 重复；task、probe、ocr-cache 方向不符；probe-result 只由 selfcheck 发。
+                // 数据帧只在 child 之后；hello 重复；task、probe、ocr-cache 方向不符；probe-result 只由 selfcheck 发；
+                // classified 只由 `yara` 种类的分类任务回（ADR-0039 D92；解析会话里出现就是协议违规，分类会话由 s8-b4 做）。
                 FrameKind::Data
                 | FrameKind::Hello
                 | FrameKind::Task
                 | FrameKind::Probe
                 | FrameKind::ProbeResult
-                | FrameKind::OcrCache => false,
+                | FrameKind::OcrCache
+                | FrameKind::Classified => false,
             };
             if !allowed {
                 return Err((Ending::Failed, Reason::ProtocolViolation));

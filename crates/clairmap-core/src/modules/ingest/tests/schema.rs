@@ -33,9 +33,9 @@ fn arc_005_project_database_schema_passes_the_structure_lint_with_every_module()
         .read(|view| lint_schema(view, &modules))
         .expect("检查结构");
     assert!(problems.is_empty(), "{problems:?}");
-    // 聚合顺序固定：审计最前（迁移记账需要它），然后任务队列、文件导入、随手记、解析结果。
+    // 聚合顺序固定：审计最前（迁移记账需要它），然后任务队列、文件导入、随手记、解析结果、抽取结果。
     let keys: Vec<&str> = modules.iter().map(|module| module.module).collect();
-    assert_eq!(keys, ["aud", "job", "ing", "nte", "prs"]);
+    assert_eq!(keys, ["aud", "job", "ing", "nte", "prs", "ext"]);
 }
 
 #[test]

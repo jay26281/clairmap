@@ -117,8 +117,9 @@ const ALLOWABLE_RULES: &[&str] = &["R1"];
 
 /// R11：只能经 `clairmap_platform::source` 访问文件系统、不得启动子进程的业务模块目录（ADR-0032）。
 /// `parse`（解析的消费循环，ADR-0034）只经对象存储取数、经 `infra/sandbox` 启动 worker，同样不碰文件系统与子进程；
-/// `modules/parse.rs` 与 `modules/parse/` 目录都归它（[`classify`] 两种写法都认）。
-const SOURCE_ONLY_MODULES: &[&str] = &["ingest", "note", "parse"];
+/// `extract`（抽取，ADR-0039 D93 第 3 点）是核心里的 CPU 计算，只读库里的 IR 文本，同样不碰文件系统；
+/// `modules/<名>.rs` 与 `modules/<名>/` 目录都归它（[`classify`] 两种写法都认）。
+const SOURCE_ONLY_MODULES: &[&str] = &["ingest", "note", "parse", "extract"];
 
 /// R13：核心 crate 的位置（相对工作区根，`/` 分隔）。它的非测试代码不得出现 `std::process::Command`。
 const CORE_CRATE: &str = "crates/clairmap-core/";
@@ -1492,7 +1493,7 @@ enum SourceHit {
     Process,
 }
 
-/// R11：`modules/ingest`、`modules/note`、`modules/parse` 的非测试代码不得直接访问文件系统，也不得启动子进程。
+/// R11：`modules/ingest`、`modules/note`、`modules/parse`、`modules/extract` 的非测试代码不得直接访问文件系统，也不得启动子进程。
 fn check_source_access(path: &str, place: &Place, analysis: &Analysis, out: &mut Vec<Violation>) {
     let Place::Module { dir, .. } = place else {
         return;
@@ -1563,10 +1564,10 @@ fn check_source_access(path: &str, place: &Place, analysis: &Analysis, out: &mut
         if reported_lines.insert(line) {
             let message = match kind {
                 SourceHit::FileSystem => format!(
-                    "导入、随手记与解析模块不得直接访问文件系统（`{what}`）：源文件只经 `clairmap_platform::source` 访问，它统一做“不跟随链接、打开后复核”，解析只经对象存储取数；没有逃生口（SBX-001、ADR-0032、ADR-0034）"
+                    "导入、随手记、解析与抽取模块不得直接访问文件系统（`{what}`）：源文件只经 `clairmap_platform::source` 访问，它统一做“不跟随链接、打开后复核”，解析只经对象存储取数、抽取只读库里的 IR；没有逃生口（SBX-001、ADR-0032、ADR-0034）"
                 ),
                 SourceHit::Process => format!(
-                    "导入、随手记与解析模块不得启动子进程（`{what}`）：它们没有合法用途，打开外部程序、`xdg-open`、Shell 命令都在各自的适配层与平台层里，沙箱 worker 只经 `infra/sandbox` 启动；没有逃生口（ADR-0032、ADR-0034）"
+                    "导入、随手记、解析与抽取模块不得启动子进程（`{what}`）：它们没有合法用途，打开外部程序、`xdg-open`、Shell 命令都在各自的适配层与平台层里，沙箱 worker 只经 `infra/sandbox` 启动；没有逃生口（ADR-0032、ADR-0034）"
                 ),
             };
             out.push(Violation {
@@ -4492,12 +4493,17 @@ mod sandbox_rule_tests {
 
     /// R11 扩到解析模块：`modules/parse.rs` 与 `modules/parse/` 目录两种写法都受检。
     #[test]
-    fn arc_005_r11_the_parse_module_cannot_touch_the_filesystem_or_spawn() {
+    fn arc_005_r11_parse_and_extract_modules_cannot_touch_the_filesystem_or_spawn() {
         for path in [
             "crates/clairmap-core/src/modules/parse.rs",
             "crates/clairmap-core/src/modules/parse/mod.rs",
             "crates/clairmap-core/src/modules/parse/consumer.rs",
             "crates/clairmap-core/src/modules/parse/store/tasks.rs",
+            // 切片 8 起抽取模块也归 R11（ADR-0039 D93 第 3 点：核心里的 CPU 计算，只读库里的 IR，不碰文件系统与子进程）。
+            "crates/clairmap-core/src/modules/extract.rs",
+            "crates/clairmap-core/src/modules/extract/mod.rs",
+            "crates/clairmap-core/src/modules/extract/run.rs",
+            "crates/clairmap-core/src/modules/extract/store/mod.rs",
         ] {
             for dirty in [
                 "use std::fs;",
@@ -4521,7 +4527,7 @@ mod sandbox_rule_tests {
         }
         // 别的业务模块不受这条约束
         assert!(!flagged(
-            "crates/clairmap-core/src/modules/extract/mod.rs",
+            "crates/clairmap-core/src/modules/project/mod.rs",
             "use std::fs;",
             "R11"
         ));

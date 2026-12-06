@@ -119,9 +119,14 @@ pub(crate) static GLOBAL_MIGRATIONS: ModuleMigrations = ModuleMigrations {
     ],
 };
 
-/// global.db 里要迁移的模块，按执行顺序：审计模块排在最前（迁移记账需要它）。
-pub(crate) fn global_db_modules() -> [&'static ModuleMigrations; 2] {
-    [audit::migrations(&DbKind::Global), &GLOBAL_MIGRATIONS]
+/// global.db 里要迁移的模块，按执行顺序：审计模块排在最前（迁移记账需要它），然后是项目注册表与抽取模块
+/// （导入的规则包、启停与全局词典，切片 8，ADR-0039 D96、D97）。
+pub(crate) fn global_db_modules() -> [&'static ModuleMigrations; 3] {
+    [
+        audit::migrations(&DbKind::Global),
+        &GLOBAL_MIGRATIONS,
+        &crate::modules::extract::GLOBAL_MIGRATIONS,
+    ]
 }
 
 /// 项目库里要迁移的模块集合由 `modules::project_db_modules` 聚合（审计、任务队列、文件导入、随手记、解析结果）；

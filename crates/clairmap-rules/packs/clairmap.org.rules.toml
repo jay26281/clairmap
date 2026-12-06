@@ -1,0 +1,7 @@
+# 内置规则包（ADR-0039 D96 第 6 点）：组织：统一社会信用代码。
+# 步骤 0 的占位内容：零条规则的合法包；规则由 s8-a5 / s8-b1 / s8-b3 填写。
+format_version = 1
+id = "clairmap.org"
+name = "内置规则：组织"
+version = "1.0.0"
+rules = []

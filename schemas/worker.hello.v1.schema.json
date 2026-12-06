@@ -88,6 +88,11 @@
           "type": "string"
         },
         {
+          "const": "yara",
+          "description": "YARA 分类种类（ADR-0039 D92，切片 8 新增）：**非容器类**（`max_children = 0`），一份文档一个进程，对文档的原始字节跑 YARA；\n只接 `classify` 任务，只回 `classified` 帧。引擎与缓解策略（落点 A 在 Windows 上关闭 `dynamic_code`、以 L2 运行、只提醒；\n落点 B 与其他种类一样可锁死）见 ADR-0039 D92 第 3 点。步骤 0 只冻结接口：生产构建收到这个种类按“不支持的种类”拒绝。",
+          "type": "string"
+        },
+        {
           "$ref": "#/$defs/TestKind",
           "description": "只存在于测试构建里的种类（`clairmap-worker` 的 `test-kinds` 特性）：回显、大输出、子文件、改派、谎报、\n各类敌意行为等。生产核心的种类登记里没有它们，所以从不启动；`hello.worker_kind` 必须等于核心启动的种类，\n生产构建收到测试种类的 `hello` 也只会按种类不符拒绝。"
         }

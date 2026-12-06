@@ -536,8 +536,15 @@ impl<L: Lane> Run<'_, '_, L> {
             let skip = self.retry_set.clone();
             // 提醒在等回答的树先不取（别的树照常）。
             let waiting: Vec<String> = self.waiting.iter().cloned().collect();
-            let Wrote::Ok(claimed) =
-                self.write(|tx, _| Ok(jobs::claim_next_excluding(tx, &op_id, &skip, &waiting)?))?
+            let Wrote::Ok(claimed) = self.write(|tx, _| {
+                Ok(jobs::claim_next_excluding(
+                    tx,
+                    &op_id,
+                    &[jobs::JobKind::Parse],
+                    &skip,
+                    &waiting,
+                )?)
+            })?
             else {
                 return Ok(None);
             };

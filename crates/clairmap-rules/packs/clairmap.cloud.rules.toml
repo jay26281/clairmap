@@ -1,0 +1,7 @@
+# 内置规则包（ADR-0039 D96 第 6 点）：云：云账号、云资源标识、对象存储桶、Kubernetes 集群。
+# 步骤 0 的占位内容：零条规则的合法包；规则由 s8-a5 / s8-b1 / s8-b3 填写。
+format_version = 1
+id = "clairmap.cloud"
+name = "内置规则：云"
+version = "1.0.0"
+rules = []

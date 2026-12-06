@@ -1,0 +1,324 @@
+{
+  "$defs": {
+    "DictRow": {
+      "description": "词典的一行。",
+      "properties": {
+        "enabled": {
+          "description": "是否启用。",
+          "type": "boolean"
+        },
+        "entries": {
+          "description": "词条数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "词典 ID。",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/DictionaryKind",
+          "description": "用途。"
+        },
+        "name": {
+          "description": "名称。",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/DictScope",
+          "description": "层级。"
+        },
+        "signed": {
+          "description": "是否带有效签名（内置词典恒为真）。",
+          "type": "boolean"
+        },
+        "version": {
+          "description": "版本。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "version",
+        "scope",
+        "entries",
+        "enabled",
+        "signed"
+      ],
+      "type": "object"
+    },
+    "DictScope": {
+      "description": "词典的层级（D97 第 2 点）。",
+      "oneOf": [
+        {
+          "const": "builtin",
+          "description": "随程序内嵌。",
+          "type": "string"
+        },
+        {
+          "const": "global",
+          "description": "全局库里的用户词典。",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "项目库里的项目级词典。",
+          "type": "string"
+        }
+      ]
+    },
+    "DictionaryKind": {
+      "description": "词典的用途（D97 第 1 点）。",
+      "oneOf": [
+        {
+          "const": "keywords",
+          "description": "关键词：引擎为每个启用的关键词词典合成一条关键词规则，规则写作 `dict/<词典 ID>`。",
+          "type": "string"
+        },
+        {
+          "const": "product_alias",
+          "description": "产品别名：给出产品别名的规范名。",
+          "type": "string"
+        },
+        {
+          "const": "weak_password",
+          "description": "弱口令。",
+          "type": "string"
+        },
+        {
+          "const": "sensitive_path",
+          "description": "敏感路径。",
+          "type": "string"
+        },
+        {
+          "const": "region",
+          "description": "地区。",
+          "type": "string"
+        },
+        {
+          "const": "public_suffix",
+          "description": "公共后缀：可注册域名的后缀。",
+          "type": "string"
+        },
+        {
+          "const": "internal_suffix",
+          "description": "机构内部后缀。",
+          "type": "string"
+        },
+        {
+          "const": "platform_owned",
+          "description": "平台自有域名。",
+          "type": "string"
+        },
+        {
+          "const": "threat",
+          "description": "威胁对象。",
+          "type": "string"
+        },
+        {
+          "const": "exclusion",
+          "description": "排除表：结构性噪声的排除数据。",
+          "type": "string"
+        }
+      ]
+    },
+    "PackIssue": {
+      "additionalProperties": false,
+      "description": "加载或检查规则包时的一个问题：只有代码与位置，不带自由文本。",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/PackIssueCode",
+          "description": "问题代码。"
+        },
+        "field": {
+          "description": "字段路径（如 `rules[3].matcher.pattern`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "在源文件里的行号（从 1 起；解析不出位置时为空）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rule": {
+          "description": "规则 ID（与某条规则有关时）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "PackIssueCode": {
+      "description": "加载或检查规则包时的问题代码（ADR-0039 D96 第 4–7 点）。",
+      "oneOf": [
+        {
+          "const": "too_large",
+          "description": "文件超过大小上限。",
+          "type": "string"
+        },
+        {
+          "const": "syntax",
+          "description": "TOML 语法错误。",
+          "type": "string"
+        },
+        {
+          "const": "schema",
+          "description": "不符合契约 Schema（未知字段、类型不符、取值越界）。",
+          "type": "string"
+        },
+        {
+          "const": "duplicate_rule",
+          "description": "规则 ID 在包内重复。",
+          "type": "string"
+        },
+        {
+          "const": "too_many_rules",
+          "description": "规则数超过上限。",
+          "type": "string"
+        },
+        {
+          "const": "pattern_too_long",
+          "description": "单个正则超过长度上限。",
+          "type": "string"
+        },
+        {
+          "const": "regex_invalid",
+          "description": "正则语法错误（含回溯引用、环视等不支持的构造）。",
+          "type": "string"
+        },
+        {
+          "const": "regex_too_big",
+          "description": "正则编译后超过 `size_limit` / `dfa_size_limit`。",
+          "type": "string"
+        },
+        {
+          "const": "too_many_terms",
+          "description": "关键词数超过上限。",
+          "type": "string"
+        },
+        {
+          "const": "term_too_long",
+          "description": "单个关键词超过长度上限。",
+          "type": "string"
+        },
+        {
+          "const": "yara_too_large",
+          "description": "YARA 源码超过单条或合计的大小上限。",
+          "type": "string"
+        },
+        {
+          "const": "value_group_missing",
+          "description": "引用了不存在的命名捕获组（`value_group`、`nested.group`、`attributes.group`）。",
+          "type": "string"
+        },
+        {
+          "const": "incompatible_validator",
+          "description": "校验器与 `produces` 的类型不相容。",
+          "type": "string"
+        },
+        {
+          "const": "incompatible_nested",
+          "description": "嵌套提及的类型与主提及不相容。",
+          "type": "string"
+        },
+        {
+          "const": "missing_samples",
+          "description": "规则缺正样例或负样例（告警）。",
+          "type": "string"
+        },
+        {
+          "const": "sample_failed",
+          "description": "样例执行失败。",
+          "type": "string"
+        },
+        {
+          "const": "unknown_attribute",
+          "description": "属性名不在词表里（告警）。",
+          "type": "string"
+        },
+        {
+          "const": "unknown_attribute_value",
+          "description": "属性取值不在词表里（告警）。",
+          "type": "string"
+        },
+        {
+          "const": "unknown_tag",
+          "description": "标签不在词表里（告警）。",
+          "type": "string"
+        },
+        {
+          "const": "unknown_dictionary",
+          "description": "引用了不存在的词典。",
+          "type": "string"
+        },
+        {
+          "const": "engine_too_old",
+          "description": "`min_engine` 高于当前引擎版本。",
+          "type": "string"
+        },
+        {
+          "const": "reserved_namespace",
+          "description": "导入的包用了保留的 `clairmap.` 前缀而没有有效的官方签名（拒绝导入）。",
+          "type": "string"
+        },
+        {
+          "const": "bad_signature",
+          "description": "签名无效。",
+          "type": "string"
+        },
+        {
+          "const": "yara_compile",
+          "description": "YARA 源码在 worker 里编译失败（8b，s8-b4）。",
+          "type": "string"
+        },
+        {
+          "const": "yara_engine_unavailable",
+          "description": "YARA 引擎缺位（8b，s8-b4）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.dict-import:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`dict import` 的结果。",
+  "properties": {
+    "dict": {
+      "$ref": "#/$defs/DictRow",
+      "description": "导入后的词典。"
+    },
+    "replaced": {
+      "description": "被替换的旧版本的摘要（之前没有这个词典时为空）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "warnings": {
+      "description": "导入时的告警。",
+      "items": {
+        "$ref": "#/$defs/PackIssue"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "dict"
+  ],
+  "title": "DictImportResult",
+  "type": "object"
+}

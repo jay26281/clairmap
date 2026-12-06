@@ -274,7 +274,7 @@ pub(crate) mod tests {
     use std::io::Cursor;
 
     use clairmap_contracts::worker::{
-        IrBlocks, NetCheck, ReadRequest, WORKER_PROTOCOL_VERSION, WorkerKind,
+        IrBlocks, NetCheck, ReadRequest, WORKER_PROTOCOL_VERSION, WorkerKind, YaraSource, YaraTask,
     };
 
     use super::*;
@@ -292,6 +292,7 @@ pub(crate) mod tests {
             read_block: 65_536,
             limits: limits(),
             passwords: None,
+            yara: None,
         }
     }
 
@@ -410,6 +411,31 @@ pub(crate) mod tests {
 
     fn text_of(blocks: &[clairmap_contracts::worker::WireBlock]) -> String {
         blocks.iter().map(|block| block.text.as_str()).collect()
+    }
+
+    /// 分类任务（切片 8，ADR-0039 D92）：本构建没有 `yara` 种类，`task_is_valid` 按现有的“不支持的任务”路径拒绝
+    /// `classify` 任务（带合规的 `task.yara` 也一样），会话随即以 `EXIT_SESSION_BROKEN` 结束。
+    // REQ: EXT-003
+    #[test]
+    fn ext_003_classify_tasks_are_rejected_until_the_yara_kind_exists() {
+        let parse = task_for(b"hello");
+        assert!(task_is_valid(&parse));
+        let yara = YaraTask {
+            ruleset_digest: "ab".repeat(32),
+            sources: vec![YaraSource {
+                index: 0,
+                source: "rule t { condition: true }".into(),
+            }],
+            compile_only: false,
+        };
+        assert!(clairmap_contracts::worker::yara_task_is_valid(&yara));
+        let classify = Task {
+            task_kind: TaskKind::Classify,
+            yara: Some(yara),
+            ..parse
+        };
+        assert!(!task_is_valid(&classify), "步骤 0 不接分类任务");
+        assert_eq!(exit_code(Err(ConnError::Broken)), EXIT_SESSION_BROKEN);
     }
 
     #[test]

@@ -1826,6 +1826,7 @@ mod tests {
             imported_at: "2026-12-03T08:00:00.000Z".into(),
             attempts: vec![
                 ChainAttempt {
+                    stage: None,
                     task_id: "0190aaaa-0000-7000-8000-0000000000f1".into(),
                     generation: 0,
                     ordinal: 1,
@@ -1841,6 +1842,7 @@ mod tests {
                     ended_at: Some("2026-12-03T08:00:01.012Z".into()),
                 },
                 ChainAttempt {
+                    stage: None,
                     task_id: "0190aaaa-0000-7000-8000-0000000000f2".into(),
                     generation: 1,
                     ordinal: 1,
@@ -1856,6 +1858,7 @@ mod tests {
                     ended_at: Some("2026-12-03T09:00:01.003Z".into()),
                 },
                 ChainAttempt {
+                    stage: None,
                     task_id: "0190aaaa-0000-7000-8000-0000000000f3".into(),
                     generation: 2,
                     ordinal: 1,

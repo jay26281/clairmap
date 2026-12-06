@@ -27,6 +27,45 @@
         }
       ]
     },
+    "ExtractConfig": {
+      "additionalProperties": false,
+      "description": "抽取配置（ADR-0039 D101，切片 8 新增）。",
+      "properties": {
+        "doc_timeout_secs": {
+          "default": 300,
+          "description": "每份文档的时限（秒），30–3600，缺省 300；块与块之间检查，超时整份不提交、记 `timeout`。",
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 30,
+          "type": "integer"
+        },
+        "max_mentions_per_doc": {
+          "default": 200000,
+          "description": "每份文档的候选提及数上限，1000–5000000，缺省 200000；到了就停、标截断、照常提交（按数量截断是确定性的）。",
+          "format": "uint32",
+          "maximum": 5000000,
+          "minimum": 1000,
+          "type": "integer"
+        },
+        "threads": {
+          "default": 0,
+          "description": "匹配线程数，0–16，缺省 0 表示自动（可用核数与 4 的较小者）。每个线程一条只读连接，一个写线程按文档批量提交。",
+          "format": "uint32",
+          "maximum": 16,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "yara_max_mb": {
+          "default": 256,
+          "description": "做 YARA 分类的文档大小上限（MiB），1–4096，缺省 256；超过的文档不扫描，记 `skipped_size`。",
+          "format": "uint32",
+          "maximum": 4096,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "ImportConfig": {
       "additionalProperties": false,
       "description": "导入配置（ING-002、ING-005、ING-011）。命令行上的同名选项优先于这里的值；\n列表类的值（`exclude`）与命令行的并集生效，开关类的 `skip_hidden` 与命令行取“或”。",
@@ -286,6 +325,16 @@
         "mask_secrets": false
       },
       "description": "敏感值显示（SEC-012）。"
+    },
+    "extract": {
+      "$ref": "#/$defs/ExtractConfig",
+      "default": {
+        "doc_timeout_secs": 300,
+        "max_mentions_per_doc": 200000,
+        "threads": 0,
+        "yara_max_mb": 256
+      },
+      "description": "抽取（切片 8：匹配线程、每份文档的时限与候选上限、YARA 扫描的大小上限，ADR-0039 D101）。"
     },
     "import": {
       "$ref": "#/$defs/ImportConfig",

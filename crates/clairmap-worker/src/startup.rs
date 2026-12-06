@@ -270,7 +270,7 @@ mod tests {
 
     use super::{
         ArgsInvalid, Confinement, Launch, PATH_WRITE_STEP_PREFIX, Step, confined_hello,
-        exit_code_for, parse_args, thread_check, unconfined_hello,
+        exit_code_for, parse_args, parse_kind, thread_check, unconfined_hello,
     };
 
     fn applied(kind: WorkerKind) -> Result<Launch, ArgsInvalid> {
@@ -577,6 +577,18 @@ mod tests {
             parse_args(&args(&["test_echo", &version, "Unconfined"])),
             Err(ArgsInvalid)
         );
+    }
+
+    /// `yara` 种类（切片 8，ADR-0039 D92）只有接口，本构建没有它：按“不支持的种类”拒绝（参数无效），测试构建也一样。
+    // REQ: EXT-003
+    #[test]
+    fn ext_003_the_yara_kind_is_not_registered_yet() {
+        let version = WORKER_PROTOCOL_VERSION.to_string();
+        assert_eq!(parse_args(&args(&["yara", &version])), Err(ArgsInvalid));
+        assert_eq!(parse_kind("yara"), Err(ArgsInvalid));
+        for registered in ["selfcheck", "text", "container", "image", "pdf"] {
+            assert!(parse_kind(registered).is_ok(), "{registered}");
+        }
     }
 
     #[cfg(unix)]

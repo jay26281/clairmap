@@ -10,6 +10,8 @@ publish.workspace = true
 clairmap-contracts.workspace = true
 # 密钥目录权限、进程加固、位置分析（ADR-0026）；适配层经 clairmap-core 的公开接口使用
 clairmap-platform.workspace = true
+# 规则匹配、规范化、校验器与提及 ID（ADR-0039 D91）：纯函数库，只在 modules/extract 里使用
+clairmap-rules.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # 对象流式加密（ADR-0025）：只在 infra/crypto 内使用，适配层不得依赖

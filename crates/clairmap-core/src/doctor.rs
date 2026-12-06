@@ -1540,9 +1540,11 @@ mod tests {
         let status = db
             .migration_status(&project::global_db_modules())
             .expect("迁移状况");
-        assert_eq!(status.pending.len(), 1);
+        assert_eq!(status.pending.len(), 2);
         assert_eq!(status.pending[0].module, "prj");
         assert_eq!(status.pending[0].db_version, 0);
+        assert_eq!(status.pending[1].module, "ext");
+        assert_eq!(status.pending[1].db_version, 0);
     }
 
     #[test]

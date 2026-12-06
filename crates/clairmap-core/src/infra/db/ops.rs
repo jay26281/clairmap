@@ -18,12 +18,12 @@
 //!
 //! 恢复期间持有锁文件上的独占锁，所以也不会与另一个恢复者交错。
 //!
-//! # 消费运行（`parse`）的任务
+//! # 消费运行（`parse`、`extract`）的任务
 //!
-//! `parse` 长操作认领的任务（`job_task.op_id` 等于操作 ID 的 `running` 任务）在操作结束时必须回到队列或进入终态。所以凡是删掉一个
-//! `parse` 操作登记行的写事务——收尾（done、failure、句柄丢弃）与启动恢复——都在**同一个事务里**调用 [`jobs::recover_parse_op`]：
-//! 它名下仍在 `running` 的任务改回 `queued`、未结束的尝试记 `interrupted`（规范 sandbox.md 第 12.7 节）。启动恢复补记的 failed 事件
-//! 另带按操作 ID 从尝试记录汇总的计数（第 14.5 节）。存活的消费运行（锁仍被持有）不会被判为崩溃，它的任务不动。
+//! 消费运行的长操作认领的任务（`job_task.op_id` 等于操作 ID 的 `running` 任务）在操作结束时必须回到队列或进入终态。所以凡是删掉一个
+//! `parse` 或 `extract` 操作登记行的写事务——收尾（done、failure、句柄丢弃）与启动恢复——都在**同一个事务里**调用 [`jobs::recover_op`]：
+//! 它名下仍在 `running` 的任何种类的任务改回 `queued`、未结束的尝试记 `interrupted`（规范 sandbox.md 第 12.7 节；ADR-0039 D93 第 8 点）。
+//! 启动恢复补记的 failed 事件另带按操作 ID 从尝试记录汇总的计数（第 14.5 节）。存活的消费运行（锁仍被持有）不会被判为崩溃，它的任务不动。
 //!
 //! # 互斥的长操作
 //!
@@ -267,10 +267,9 @@ impl OpHandle<'_> {
                 if removed != 1 {
                     return Ok(false);
                 }
-                if is_parse(spec.action) {
+                if is_job_op(spec.action) {
                     // 本操作名下仍在 running 的任务回到队列（见模块文档“消费运行的任务”）。
-                    jobs::recover_parse_op(tx, op_id)
-                        .map_err(|error| CloseStep::Db(error.into()))?;
+                    jobs::recover_op(tx, op_id).map_err(|error| CloseStep::Db(error.into()))?;
                 }
                 before(tx).map_err(CloseStep::Before)?;
                 core.append_event(tx, spec, outcome, Some(detail))
@@ -321,9 +320,9 @@ impl Drop for OpHandle<'_> {
     }
 }
 
-/// 是不是消费运行（`parse`）：删它的登记行时要在同一事务里恢复它名下的任务。
-fn is_parse(action: AuditAction) -> bool {
-    action == AuditAction::Parse
+/// 是不是消费运行（`parse` 或 `extract`，ADR-0039 D93 第 3 点）：删它的登记行时要在同一事务里恢复它名下的任务。
+fn is_job_op(action: AuditAction) -> bool {
+    matches!(action, AuditAction::Parse | AuditAction::Extract)
 }
 
 fn failed_detail(op_id: &str, error_class: &'static str) -> AuditDetail {
@@ -545,9 +544,9 @@ impl Db {
                 if removed != 1 {
                     return Ok(false); // 已被收尾，或已被另一个进程恢复
                 }
-                let detail = if is_parse(spec.action) {
+                let detail = if is_job_op(spec.action) {
                     // 崩溃的消费运行：它名下的任务回到队列，失败事件带按操作 ID 汇总的计数（sandbox.md 第 12.7、14.5 节）。
-                    let recovered = jobs::recover_parse_op(tx, &op.op_id)?;
+                    let recovered = jobs::recover_op(tx, &op.op_id)?;
                     detail.merge(recovered.counts.detail())
                 } else {
                     detail
