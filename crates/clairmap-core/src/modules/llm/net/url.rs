@@ -61,7 +61,9 @@ impl UrlError {
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::Scheme => "Base URL 必须以 http:// 或 https:// 开头",
-            Self::Userinfo => "Base URL 不能带用户名或口令（API Key 用 --api-key-stdin 或 --api-key-env 给出）",
+            Self::Userinfo => {
+                "Base URL 不能带用户名或口令（API Key 用 --api-key-stdin 或 --api-key-env 给出）"
+            }
             Self::QueryOrFragment => "Base URL 不能带查询串（?）或片段（#）",
             Self::Host => "Base URL 的主机不合规（域名、IPv4，或方括号里的 IPv6）",
             Self::Port => "Base URL 的端口不合规（1–65535）",
@@ -187,7 +189,10 @@ mod tests {
     fn llm_001_base_url_rejects_userinfo_query_and_bad_hosts() {
         assert_eq!(parse("ftp://a"), Err(UrlError::Scheme));
         assert_eq!(parse("http://user:pw@host/"), Err(UrlError::Userinfo));
-        assert_eq!(parse("http://host/v1?key=1"), Err(UrlError::QueryOrFragment));
+        assert_eq!(
+            parse("http://host/v1?key=1"),
+            Err(UrlError::QueryOrFragment)
+        );
         assert_eq!(parse("http://host/#x"), Err(UrlError::QueryOrFragment));
         assert_eq!(parse("http://ho st/"), Err(UrlError::Host));
         assert_eq!(parse("http:///v1"), Err(UrlError::Host));

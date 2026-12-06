@@ -20,7 +20,7 @@ use super::gate::{self, InferError};
 use super::net::url::{self, Endpoint};
 use super::store::global::{self as store, ConfigRow, NewConfig, TestOutcome};
 use super::store::text;
-use crate::infra::db::{AuditDetail, Db, DbError, OpError, OpSpec, SqlError, WriteError};
+use crate::infra::db::{AuditDetail, Db, DbError, OpError, OpSpec, Query, SqlError, WriteError};
 use crate::infra::ids::uuid_v7;
 use crate::modules::ingest::rfc3339_hlc;
 
@@ -38,8 +38,11 @@ pub(crate) enum LlmError {
     NotFound(String),
     /// 冲突（同名配置已存在、ID 前缀含糊、队列正被别的进程消费）：`CONFLICT`。
     Conflict(String),
-    /// 出机闸门拒绝：`DENIED`（审计结果 `denied`）。
-    Denied(String),
+    /// 出机闸门拒绝：`DENIED`（审计结果 `denied`，`error_class` 是闸门的类别，如 `gate_online`）。
+    Denied {
+        class: &'static str,
+        message: String,
+    },
     /// 连不上或服务出错（`llm test`）：`UNAVAILABLE`。
     Unavailable(String),
     /// 库操作失败：`INTERNAL`。
@@ -54,7 +57,7 @@ impl fmt::Display for LlmError {
             Self::Usage(text)
             | Self::NotFound(text)
             | Self::Conflict(text)
-            | Self::Denied(text)
+            | Self::Denied { message: text, .. }
             | Self::Unavailable(text)
             | Self::Db(text) => f.write_str(text),
             Self::Sql(error) => write!(f, "库操作失败：{error}"),
@@ -89,7 +92,7 @@ impl From<WriteError<LlmError>> for LlmError {
 impl OpError for LlmError {
     fn outcome(&self) -> clairmap_contracts::audit::Outcome {
         match self {
-            Self::Denied(_) => clairmap_contracts::audit::Outcome::Denied,
+            Self::Denied { .. } => clairmap_contracts::audit::Outcome::Denied,
             _ => clairmap_contracts::audit::Outcome::Failure,
         }
     }
@@ -99,7 +102,7 @@ impl OpError for LlmError {
             Self::Usage(_) => "usage",
             Self::NotFound(_) => "not_found",
             Self::Conflict(_) => "conflict",
-            Self::Denied(_) => "denied",
+            Self::Denied { class, .. } => class,
             Self::Unavailable(_) => "unavailable",
             Self::Sql(error) => error.error_class(),
             Self::Db(_) => "db_error",
@@ -129,7 +132,8 @@ fn check_name(name: &str) -> Result<(), LlmError> {
 
 /// API Key 合规：1–4096 字节的可打印 ASCII，不含空白（它要放进请求头）。
 pub(crate) fn check_api_key(key: &str) -> Result<(), LlmError> {
-    if key.is_empty() || key.len() > API_KEY_MAX || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+    if key.is_empty() || key.len() > API_KEY_MAX || !key.bytes().all(|byte| byte.is_ascii_graphic())
+    {
         return Err(LlmError::Usage(
             "API Key 必须是 1–4096 个可打印的 ASCII 字符，不含空白".into(),
         ));
@@ -157,7 +161,9 @@ pub(crate) fn view(row: &ConfigRow) -> LlmConfigView {
         tier_source: row.tier_source,
         structured: row.structured,
         speed,
-        context_tokens: row.context_tokens.and_then(|tokens| u32::try_from(tokens).ok()),
+        context_tokens: row
+            .context_tokens
+            .and_then(|tokens| u32::try_from(tokens).ok()),
         has_api_key: row.has_api_key,
         is_default: row.is_default,
         created_at: rfc3339_hlc(row.created_hlc),
@@ -172,12 +178,14 @@ pub(crate) fn endpoint(row: &ConfigRow) -> Result<Endpoint, LlmError> {
 
 /// 现在解析到的第一个可连地址的类别（给提醒用；解析不了为 `None`）。
 pub(crate) fn current_address(endpoint: &Endpoint) -> Option<AddressClass> {
-    super::net::dest::resolve(endpoint).ok().and_then(|resolved| {
-        resolved.into_iter().find_map(|(_, class)| match class {
-            super::net::dest::Class::Reachable(class) => Some(class),
-            super::net::dest::Class::Unusable => None,
+    super::net::dest::resolve(endpoint)
+        .ok()
+        .and_then(|resolved| {
+            resolved.into_iter().find_map(|(_, class)| match class {
+                super::net::dest::Class::Reachable(class) => Some(class),
+                super::net::dest::Class::Unusable => None,
+            })
         })
-    })
 }
 
 fn change(via: Via, op: &'static str, row_id: &str, name: &str, kind: LlmKind) -> OpSpec {
@@ -193,9 +201,10 @@ fn change(via: Via, op: &'static str, row_id: &str, name: &str, kind: LlmKind) -
 
 /// 去向类别的审计标签。
 pub(crate) fn kind_label(kind: LlmKind) -> &'static str {
+    // 审计细节的枚举值只能是小写字母、数字与下划线，所以这里是 `self_hosted`（命令与 JSON 里是 `self-hosted`）。
     match kind {
         LlmKind::Local => "local",
-        LlmKind::SelfHosted => "self-hosted",
+        LlmKind::SelfHosted => "self_hosted",
         LlmKind::Online => "online",
     }
 }
@@ -210,9 +219,12 @@ pub(crate) fn add(
     check_name(&params.name)?;
     let model = params.model.trim();
     if model.is_empty() || model.chars().count() > 256 || model.chars().any(char::is_control) {
-        return Err(LlmError::Usage("模型名不能为空、不超过 256 个字符、不含控制字符".into()));
+        return Err(LlmError::Usage(
+            "模型名不能为空、不超过 256 个字符、不含控制字符".into(),
+        ));
     }
-    let endpoint = url::parse(params.base_url.trim()).map_err(|error| LlmError::Usage(error.message().into()))?;
+    let endpoint = url::parse(params.base_url.trim())
+        .map_err(|error| LlmError::Usage(error.message().into()))?;
     if let Some(key) = &api_key {
         check_api_key(key)?;
     }
@@ -221,7 +233,9 @@ pub(crate) fn add(
     let (kind, address) = match params.kind {
         Some(kind) => {
             let address = current_address(&endpoint);
-            if kind == LlmKind::Local && address.is_some_and(|class| class != AddressClass::Loopback) {
+            if kind == LlmKind::Local
+                && address.is_some_and(|class| class != AddressClass::Loopback)
+            {
                 return Err(LlmError::Usage(
                     "--kind local 的 Base URL 必须解析到回环地址（本机的服务）；局域网或自己服务器上的用 --kind self-hosted".into(),
                 ));
@@ -256,7 +270,9 @@ pub(crate) fn add(
     let tier = match (kind, params.tier) {
         (LlmKind::Online, None | Some(TIER_MAX)) => Some((TIER_MAX, TierSource::Online)),
         (LlmKind::Online, Some(_)) => {
-            return Err(LlmError::Usage("在线服务固定为 4 档，--tier 只能给 4 或不给".into()));
+            return Err(LlmError::Usage(
+                "在线服务固定为 4 档，--tier 只能给 4 或不给".into(),
+            ));
         }
         (_, Some(tier)) if (1..TIER_MAX).contains(&tier) => Some((tier, TierSource::Manual)),
         (_, Some(_)) => {
@@ -307,7 +323,9 @@ pub(crate) fn add(
                     api_key: api_key.as_ref().map(|key| key.as_bytes()),
                 },
             )?;
-            let has_default = store::list(&tx.query_view())?.iter().any(|row| row.is_default);
+            let has_default = store::list(&tx.query_view())?
+                .iter()
+                .any(|row| row.is_default);
             if params.default || was_default || !has_default {
                 store::set_default(tx, &config_id)?;
             }
@@ -337,7 +355,10 @@ pub(crate) fn add(
 pub(crate) fn list(global: &Db) -> Result<LlmConfigList, LlmError> {
     let rows = global.read(store::list)?;
     Ok(LlmConfigList {
-        default: rows.iter().find(|row| row.is_default).map(|row| row.name.clone()),
+        default: rows
+            .iter()
+            .find(|row| row.is_default)
+            .map(|row| row.name.clone()),
         configs: rows.iter().map(view).collect(),
     })
 }
@@ -346,7 +367,9 @@ pub(crate) fn list(global: &Db) -> Result<LlmConfigList, LlmError> {
 pub(crate) fn find(global: &Db, name: Option<&str>) -> Result<ConfigRow, LlmError> {
     let rows = global.read(store::list)?;
     let found = match name {
-        Some(name) => rows.into_iter().find(|row| row.name.eq_ignore_ascii_case(name)),
+        Some(name) => rows
+            .into_iter()
+            .find(|row| row.name.eq_ignore_ascii_case(name)),
         None => rows.into_iter().find(|row| row.is_default),
     };
     found.ok_or_else(|| match name {
@@ -376,19 +399,55 @@ pub(crate) fn detail(row: &ConfigRow) -> LlmConfigDetail {
     LlmConfigDetail {
         config: view(row),
         address,
-        warnings: gate::warnings(row.kind, address, endpoint.as_ref().is_some_and(|e| e.secure)),
+        warnings: gate::warnings(
+            row.kind,
+            address,
+            endpoint.as_ref().is_some_and(|e| e.secure),
+        ),
     }
 }
 
+/// `doctor` 的提醒（只读，经只读连接）：每套配置按现在解析到的地址给出 [`gate::warnings`]，返回（配置名，提醒）。
+/// 全局库里还没有本模块的表（迁移没执行）时没有提醒。解析只查 DNS、不连接。
+pub(crate) fn doctor_warnings(view: &Query<'_>) -> Result<Vec<(String, LlmWarning)>, SqlError> {
+    let has_table = view
+        .query_opt(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'llm_config'",
+            &[],
+            |row| row.get_i64(0),
+        )?
+        .is_some();
+    if !has_table {
+        return Ok(Vec::new());
+    }
+    Ok(store::list(view)?
+        .iter()
+        .flat_map(|row| {
+            let name = row.name.clone();
+            detail(row)
+                .warnings
+                .into_iter()
+                .map(move |warning| (name.clone(), warning))
+        })
+        .collect())
+}
+
 /// `llm config-default`。
-pub(crate) fn set_default(global: &Db, via: Via, name: &str) -> Result<LlmConfigChangeResult, LlmError> {
+pub(crate) fn set_default(
+    global: &Db,
+    via: Via,
+    name: &str,
+) -> Result<LlmConfigChangeResult, LlmError> {
     let row = find(global, Some(name))?;
     let changed = !row.is_default;
     if changed {
-        global.write(change(via, "default", &row.config_id, &row.name, row.kind), |tx| -> Result<(), LlmError> {
-            store::set_default(tx, &row.config_id)?;
-            Ok(())
-        })?;
+        global.write(
+            change(via, "default", &row.config_id, &row.name, row.kind),
+            |tx| -> Result<(), LlmError> {
+                store::set_default(tx, &row.config_id)?;
+                Ok(())
+            },
+        )?;
     }
     Ok(LlmConfigChangeResult {
         name: row.name,
@@ -400,15 +459,18 @@ pub(crate) fn set_default(global: &Db, via: Via, name: &str) -> Result<LlmConfig
 /// `llm config-remove`。删掉默认配置后，剩下的第一条（按名字）成为默认。
 pub(crate) fn remove(global: &Db, via: Via, name: &str) -> Result<LlmConfigChangeResult, LlmError> {
     let row = find(global, Some(name))?;
-    global.write(change(via, "remove", &row.config_id, &row.name, row.kind), |tx| -> Result<(), LlmError> {
-        store::delete(tx, &row.config_id)?;
-        if row.is_default
-            && let Some(next) = store::list(&tx.query_view())?.first()
-        {
-            store::set_default(tx, &next.config_id)?;
-        }
-        Ok(())
-    })?;
+    global.write(
+        change(via, "remove", &row.config_id, &row.name, row.kind),
+        |tx| -> Result<(), LlmError> {
+            store::delete(tx, &row.config_id)?;
+            if row.is_default
+                && let Some(next) = store::list(&tx.query_view())?.first()
+            {
+                store::set_default(tx, &next.config_id)?;
+            }
+            Ok(())
+        },
+    )?;
     Ok(LlmConfigChangeResult {
         name: row.name,
         changed: true,
@@ -417,8 +479,17 @@ pub(crate) fn remove(global: &Db, via: Via, name: &str) -> Result<LlmConfigChang
 }
 
 /// 写回 `llm test` 的结果（档位变化时 `op=tier`，否则 `op=test`）。
-pub(crate) fn record_test(global: &Db, via: Via, row: &ConfigRow, outcome: &TestOutcome) -> Result<(), LlmError> {
-    let op = if outcome.tier.is_some() { "tier" } else { "test" };
+pub(crate) fn record_test(
+    global: &Db,
+    via: Via,
+    row: &ConfigRow,
+    outcome: &TestOutcome,
+) -> Result<(), LlmError> {
+    let op = if outcome.tier.is_some() {
+        "tier"
+    } else {
+        "test"
+    };
     let mut detail = AuditDetail::new()
         .label("op", op)
         .id("config", &row.name)

@@ -24,7 +24,11 @@ pub(crate) struct SchemaError {
 }
 
 /// 校验 `value` 是否符合 `schema`。
-pub(crate) fn validate(schema: &Value, value: &Value, options: Validation<'_>) -> Result<(), SchemaError> {
+pub(crate) fn validate(
+    schema: &Value,
+    value: &Value,
+    options: Validation<'_>,
+) -> Result<(), SchemaError> {
     check(schema, value, "", None, options)
 }
 
@@ -194,12 +198,25 @@ mod tests {
     #[test]
     fn llm_003_local_schema_validation() {
         let options = Validation::default();
-        assert!(validate(&schema(), &json!({"items": [{"type": "person", "text": "张三"}]}), options).is_ok());
+        assert!(
+            validate(
+                &schema(),
+                &json!({"items": [{"type": "person", "text": "张三"}]}),
+                options
+            )
+            .is_ok()
+        );
         let bad = [
             (json!({}), "required"),
             (json!({"items": [], "x": 1}), "additional_property"),
-            (json!({"items": [{"type": "person", "text": ""}]}), "min_length"),
-            (json!({"items": [{"type": "person", "text": "一二三四五"}]}), "max_length"),
+            (
+                json!({"items": [{"type": "person", "text": ""}]}),
+                "min_length",
+            ),
+            (
+                json!({"items": [{"type": "person", "text": "一二三四五"}]}),
+                "max_length",
+            ),
             (json!({"items": [{"type": "ip", "text": "a"}]}), "enum"),
             (json!({"items": [1, 2, 3]}), "max_items"),
             (json!({"items": [], "n": 4}), "maximum"),
@@ -207,7 +224,11 @@ mod tests {
             (json!({"items": "x"}), "type"),
         ];
         for (value, reason) in bad {
-            assert_eq!(validate(&schema(), &value, options).unwrap_err().reason, reason, "{value}");
+            assert_eq!(
+                validate(&schema(), &value, options).unwrap_err().reason,
+                reason,
+                "{value}"
+            );
         }
     }
 
@@ -216,14 +237,23 @@ mod tests {
         let options = Validation {
             item_level_enum: &["type"],
         };
-        assert!(validate(&schema(), &json!({"items": [{"type": "credential", "text": "x"}]}), options).is_ok());
+        assert!(
+            validate(
+                &schema(),
+                &json!({"items": [{"type": "credential", "text": "x"}]}),
+                options
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn llm_003_unknown_keywords_are_not_silently_accepted() {
         let schema = json!({"type": "string", "pattern": "^a"});
         assert_eq!(
-            validate(&schema, &json!("b"), Validation::default()).unwrap_err().reason,
+            validate(&schema, &json!("b"), Validation::default())
+                .unwrap_err()
+                .reason,
             "schema_unknown_keyword"
         );
     }

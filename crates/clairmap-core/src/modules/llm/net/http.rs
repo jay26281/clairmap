@@ -16,6 +16,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use rustls::{ClientConnection, StreamOwned};
+use zeroize::Zeroizing;
 
 use super::tls;
 use super::url::Endpoint;
@@ -102,7 +103,8 @@ pub(crate) fn post(
     if cancel() {
         return Err(HttpError::Cancelled);
     }
-    let socket = TcpStream::connect_timeout(&addr, limits.connect).map_err(|_| HttpError::Connect)?;
+    let socket =
+        TcpStream::connect_timeout(&addr, limits.connect).map_err(|_| HttpError::Connect)?;
     let _ = socket.set_nodelay(true);
     socket
         .set_write_timeout(Some(limits.idle))
@@ -130,13 +132,14 @@ pub(crate) fn post(
         Box::new(socket)
     };
 
-    let mut head = format!(
+    // 请求头里有 API Key：整段请求头用完清零（TLS 库内部的缓冲不在清零范围内）。
+    let mut head = Zeroizing::new(format!(
         "POST {}{} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nConnection: close\r\nAccept-Encoding: identity\r\n",
         endpoint.path,
         path,
         endpoint.host_header(),
         body.len()
-    );
+    ));
     for (name, value) in headers {
         head.push_str(name);
         head.push_str(": ");
@@ -242,7 +245,9 @@ impl Reader<'_> {
                 Err(error)
                     if matches!(
                         error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
                     ) =>
                 {
                     continue;

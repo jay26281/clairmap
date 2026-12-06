@@ -140,6 +140,9 @@ pub mod codes {
     pub const PDF_KIND_UNAVAILABLE: &str = "PDF_KIND_UNAVAILABLE";
     /// 当前项目的 OCR 缓存的项数、行数与字节数（提示；PRS-009、ADR-0038 D89）。缓存是空的不报。
     pub const OCR_CACHE: &str = "OCR_CACHE";
+    /// 模型配置的出机提醒（LLM-002，ADR-0039 D91）：自托管配置解析到公网地址（明文离开本机网络，建议 HTTPS）、在线服务在
+    /// 假名化之前不处理项目数据。只是提醒，不影响使用。
+    pub const LLM_CONFIG_NOTICE: &str = "LLM_CONFIG_NOTICE";
 
     /// 全部编码，供测试检查唯一性与格式。
     #[cfg(test)]
@@ -192,6 +195,7 @@ pub mod codes {
         OCR_MODEL_MISMATCH,
         OCR_KIND_UNAVAILABLE,
         OCR_CACHE,
+        LLM_CONFIG_NOTICE,
         PDF_KIND_UNAVAILABLE,
     ];
 }
@@ -1541,7 +1545,11 @@ mod tests {
             .migration_status(&project::global_db_modules())
             .expect("迁移状况");
         // 缺 prj 与 llm 两个模块的迁移（llm 是 M2 第一包加的，ADR-0039 D96）。
-        let modules: Vec<&str> = status.pending.iter().map(|item| item.module.as_str()).collect();
+        let modules: Vec<&str> = status
+            .pending
+            .iter()
+            .map(|item| item.module.as_str())
+            .collect();
         assert_eq!(modules, ["prj", "llm"]);
         assert!(status.pending.iter().all(|item| item.db_version == 0));
     }
@@ -1620,6 +1628,59 @@ mod tests {
     }
 
     // REQ: PRS-009（doctor 报告当前项目的 OCR 缓存统计，只有计数，ADR-0038 D89）
+    #[test]
+    fn llm_002_doctor_reminds_about_public_self_hosted_and_online_configs_without_urls() {
+        let env = initialized();
+        {
+            let engine = env.engine();
+            for (name, url, kind) in [
+                ("loop-a", "http://127.0.0.1:9/v1", None),
+                ("vps-b", "http://203.0.113.5:8080/v1", Some("self-hosted")),
+                ("cloud-c", "https://198.51.100.7/v1", Some("online")),
+            ] {
+                let mut params = serde_json::json!({
+                    "name": name, "protocol": "openai", "base_url": url, "model": "m",
+                });
+                if let Some(kind) = kind {
+                    params["kind"] = serde_json::json!(kind);
+                }
+                engine
+                    .run_command("llm.config-add", params)
+                    .expect("加配置");
+            }
+        }
+        let report = diagnose(&env.locations(), &quiet());
+        let notices: Vec<&DoctorFinding> = report
+            .findings
+            .iter()
+            .filter(|finding| finding.code == codes::LLM_CONFIG_NOTICE)
+            .collect();
+        // 公网的自托管配置：公网地址与 http:// 各一条警告；在线服务一条提示；回环配置没有。
+        assert_eq!(notices.len(), 3, "{notices:?}");
+        let vps: Vec<_> = notices
+            .iter()
+            .filter(|f| f.message.contains("vps-b"))
+            .collect();
+        assert_eq!(vps.len(), 2);
+        assert!(vps.iter().all(|f| f.level == FindingLevel::Warning));
+        let cloud: Vec<_> = notices
+            .iter()
+            .filter(|f| f.message.contains("cloud-c"))
+            .collect();
+        assert_eq!(cloud.len(), 1);
+        assert_eq!(cloud[0].level, FindingLevel::Info);
+        assert!(!notices.iter().any(|f| f.message.contains("loop-a")));
+        // 只有配置名与提醒：不含 Base URL 与地址。
+        for finding in &notices {
+            let text = format!("{} {:?}", finding.message, finding.fix);
+            assert!(
+                !text.contains("203.0.113.5") && !text.contains("198.51.100.7"),
+                "{text}"
+            );
+            assert!(finding.fix.is_some());
+        }
+    }
+
     #[test]
     fn prs_009_doctor_reports_the_current_project_ocr_cache_counts_only() {
         use crate::infra::db::{OpSpec, SqlError};

@@ -117,7 +117,14 @@ mod tests {
         ] {
             assert_eq!(class(public), Class::Reachable(Public), "{public}");
         }
-        for unusable in ["0.0.0.0", "0.1.2.3", "224.0.0.1", "255.255.255.255", "::", "ff02::1"] {
+        for unusable in [
+            "0.0.0.0",
+            "0.1.2.3",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::",
+            "ff02::1",
+        ] {
             assert_eq!(class(unusable), Class::Unusable, "{unusable}");
         }
     }

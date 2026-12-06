@@ -195,7 +195,11 @@ mod tests {
 
     #[test]
     fn log_004_detail_constructors_reject_names_passed_as_ids() {
-        assert!(llm_call("公司内部模型", "online", None, "error").into_value().is_err());
+        assert!(
+            llm_call("公司内部模型", "online", None, "error")
+                .into_value()
+                .is_err()
+        );
         assert!(
             mcp_call("Claude Desktop", "search", 1)
                 .into_value()

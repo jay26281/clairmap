@@ -11,6 +11,7 @@
 
 use clairmap_contracts::llm_cmd::{LlmKind, LlmProtocol, StructuredMode};
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 /// Anthropic 协议的版本头。
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -30,7 +31,8 @@ pub(crate) struct Prompt<'a> {
 /// 拼好的请求：路径（接在 Base URL 的路径之后）、请求头与请求体。
 pub(crate) struct Request {
     pub(crate) path: &'static str,
-    pub(crate) headers: Vec<(&'static str, String)>,
+    /// 请求头的值。带 API Key 的那一个用完清零，所以一律用 [`Zeroizing`]。
+    pub(crate) headers: Vec<(&'static str, Zeroizing<String>)>,
     pub(crate) body: Vec<u8>,
 }
 
@@ -61,13 +63,16 @@ pub(crate) fn build(
     prompt: &Prompt<'_>,
 ) -> Request {
     let mut headers = vec![
-        ("Content-Type", "application/json".to_string()),
-        ("Accept", "text/event-stream".to_string()),
+        (
+            "Content-Type",
+            Zeroizing::new("application/json".to_string()),
+        ),
+        ("Accept", Zeroizing::new("text/event-stream".to_string())),
     ];
     let mut body = match protocol {
         LlmProtocol::Openai => {
             if let Some(key) = api_key {
-                headers.push(("Authorization", format!("Bearer {key}")));
+                headers.push(("Authorization", Zeroizing::new(format!("Bearer {key}"))));
             }
             let mut body = json!({
                 "model": model,
@@ -90,9 +95,12 @@ pub(crate) fn build(
         }
         LlmProtocol::Anthropic => {
             if let Some(key) = api_key {
-                headers.push(("x-api-key", key.to_string()));
+                headers.push(("x-api-key", Zeroizing::new(key.to_string())));
             }
-            headers.push(("anthropic-version", ANTHROPIC_VERSION.to_string()));
+            headers.push((
+                "anthropic-version",
+                Zeroizing::new(ANTHROPIC_VERSION.to_string()),
+            ));
             let mut body = json!({
                 "model": model,
                 "max_tokens": prompt.max_tokens,
@@ -261,7 +269,9 @@ impl StreamParser {
         let Ok(event) = serde_json::from_str::<Value>(data) else {
             return self.fail(ProtocolError::Malformed);
         };
-        if event.get("error").is_some() || event.get("type").and_then(Value::as_str) == Some("error") {
+        if event.get("error").is_some()
+            || event.get("type").and_then(Value::as_str) == Some("error")
+        {
             return self.fail(ProtocolError::Server);
         }
         match self.protocol {
@@ -271,7 +281,11 @@ impl StreamParser {
     }
 
     fn openai_chunk(&mut self, event: &Value) -> Result<(), ProtocolError> {
-        if let Some(choice) = event.get("choices").and_then(Value::as_array).and_then(|c| c.first()) {
+        if let Some(choice) = event
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|c| c.first())
+        {
             if let Some(text) = choice.pointer("/delta/content").and_then(Value::as_str) {
                 self.push_text(text)?;
             }
@@ -287,7 +301,11 @@ impl StreamParser {
     fn anthropic_event(&mut self, event: &Value) -> Result<(), ProtocolError> {
         match event.get("type").and_then(Value::as_str) {
             Some("message_start") => {
-                self.usage(event.pointer("/message/usage"), "input_tokens", "output_tokens");
+                self.usage(
+                    event.pointer("/message/usage"),
+                    "input_tokens",
+                    "output_tokens",
+                );
             }
             Some("content_block_delta") => {
                 let delta = event.get("delta");
@@ -301,7 +319,8 @@ impl StreamParser {
                 }
             }
             Some("message_delta") => {
-                if event.pointer("/delta/stop_reason").and_then(Value::as_str) == Some("max_tokens") {
+                if event.pointer("/delta/stop_reason").and_then(Value::as_str) == Some("max_tokens")
+                {
                     self.completion.truncated = true;
                 }
                 self.usage(event.get("usage"), "input_tokens", "output_tokens");
@@ -374,7 +393,9 @@ impl StreamParser {
     /// 服务端没有按流返回：整个响应是一个 JSON。
     fn whole_json(mut self, bytes: &[u8]) -> Result<Completion, ProtocolError> {
         let value: Value = serde_json::from_slice(bytes).map_err(|_| ProtocolError::Malformed)?;
-        if value.get("error").is_some() || value.get("type").and_then(Value::as_str) == Some("error") {
+        if value.get("error").is_some()
+            || value.get("type").and_then(Value::as_str) == Some("error")
+        {
             return Err(ProtocolError::Server);
         }
         match self.protocol {
@@ -385,20 +406,33 @@ impl StreamParser {
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 self.push_text(text)?;
-                if choice.and_then(|c| c.get("finish_reason")).and_then(Value::as_str) == Some("length") {
+                if choice
+                    .and_then(|c| c.get("finish_reason"))
+                    .and_then(Value::as_str)
+                    == Some("length")
+                {
                     self.completion.truncated = true;
                 }
                 self.usage(value.get("usage"), "prompt_tokens", "completion_tokens");
             }
             LlmProtocol::Anthropic => {
-                for block in value.get("content").and_then(Value::as_array).into_iter().flatten() {
+                for block in value
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
                     match block.get("type").and_then(Value::as_str) {
                         Some("tool_use") => {
-                            let input = block.get("input").map(Value::to_string).unwrap_or_default();
+                            let input =
+                                block.get("input").map(Value::to_string).unwrap_or_default();
                             self.push_text(&input)?;
                         }
                         Some("text") => {
-                            let text = block.get("text").and_then(Value::as_str).unwrap_or_default();
+                            let text = block
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
                             self.push_text(text)?;
                         }
                         _ => {}
@@ -456,7 +490,10 @@ mod tests {
             &prompt(&schema),
         );
         assert_eq!(request.path, "/chat/completions");
-        assert!(request.headers.contains(&("Authorization", "Bearer sk-test".to_string())));
+        assert!(request.headers.contains(&(
+            "Authorization",
+            Zeroizing::new("Bearer sk-test".to_string())
+        )));
         let body: Value = serde_json::from_slice(&request.body).unwrap();
         assert_eq!(body["messages"][0]["role"], "system");
         assert_eq!(body["response_format"]["type"], "json_schema");
@@ -477,7 +514,11 @@ mod tests {
             &prompt(&schema),
         );
         assert_eq!(request.path, "/v1/messages");
-        assert!(request.headers.contains(&("x-api-key", "key".to_string())));
+        assert!(
+            request
+                .headers
+                .contains(&("x-api-key", Zeroizing::new("key".to_string())))
+        );
         let body: Value = serde_json::from_slice(&request.body).unwrap();
         assert_eq!(body["tool_choice"]["name"], "result");
         assert!(body.get("chat_template_kwargs").is_none());
@@ -532,14 +573,20 @@ mod tests {
             Err(ProtocolError::Server)
         );
         let mut parser = StreamParser::new(LlmProtocol::Openai);
-        assert_eq!(parser.feed(b"data: {not json\n\n"), Err(ProtocolError::Malformed));
+        assert_eq!(
+            parser.feed(b"data: {not json\n\n"),
+            Err(ProtocolError::Malformed)
+        );
         let parser = StreamParser::new(LlmProtocol::Anthropic);
         assert_eq!(parser.finish().unwrap_err(), ProtocolError::Incomplete);
     }
 
     #[test]
     fn llm_003_output_fences_are_tolerated_but_prose_is_not() {
-        assert_eq!(parse_output("```json\n{\"a\":1}\n```"), Some(json!({"a": 1})));
+        assert_eq!(
+            parse_output("```json\n{\"a\":1}\n```"),
+            Some(json!({"a": 1}))
+        );
         assert_eq!(parse_output(" {\"a\":1} "), Some(json!({"a": 1})));
         assert_eq!(parse_output("好的：{\"a\":1}"), None);
     }

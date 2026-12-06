@@ -15,15 +15,18 @@
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::llm_cmd::{
-    LlmCandidateList, LlmCandidatesParams, LlmConfigAddParams, LlmConfigAddResult, LlmConfigChangeResult,
-    LlmConfigDetail, LlmConfigList, LlmConfigListParams, LlmConfigTargetParams, LlmHardware, LlmHwParams,
-    LlmQueueCancelParams, LlmQueueControlParams, LlmQueueParams, LlmQueueReport, LlmRunParams, LlmRunReport,
-    LlmTestParams, LlmTestReport,
+    LlmCandidateList, LlmCandidatesParams, LlmConfigAddParams, LlmConfigAddResult,
+    LlmConfigChangeResult, LlmConfigDetail, LlmConfigList, LlmConfigListParams,
+    LlmConfigTargetParams, LlmHardware, LlmHwParams, LlmQueueCancelParams, LlmQueueControlParams,
+    LlmQueueParams, LlmQueueReport, LlmRunParams, LlmRunReport, LlmTestParams, LlmTestReport,
 };
 use serde_json::{Value, json};
 
 use super::ingest::{read_session, write_session};
-use super::{ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, ProgressEvent, Reply, Scope};
+use super::{
+    ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, ProgressEvent, Reply,
+    Scope,
+};
 use crate::Engine;
 use crate::modules::llm::config::{self, LlmError};
 use crate::modules::llm::run::{self, Models, Progress};
@@ -68,14 +71,24 @@ const NAME_ARG: &[ArgSpec] = &[ArgSpec::positional("name", "名称", "配置名"
 const TEST_ARGS: &[ArgSpec] = &[
     ArgSpec::positional("name", "名称", "配置名；缺省为缺省配置"),
     ArgSpec::option("tier", "档位", "手动指定档位（仍跑探针，但按这个档位写回）").integer(),
-    ArgSpec::flag("quick", "只测连通与结构化输出（几秒），不跑速度、上下文与准确率探针，不改档位"),
+    ArgSpec::flag(
+        "quick",
+        "只测连通与结构化输出（几秒），不跑速度、上下文与准确率探针，不改档位",
+    ),
 ];
 
 const RUN_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
-    ArgSpec::option("document", "文档", "要处理的文档：文档 ID 或 8 位以上的前缀"),
+    ArgSpec::option(
+        "document",
+        "文档",
+        "要处理的文档：文档 ID 或 8 位以上的前缀",
+    ),
     ArgSpec::flag("notes", "处理本项目的短笔记（随手记）"),
-    ArgSpec::flag("all", "处理本项目全部已解析的文档（块抽取需要 2 档以上的模型）"),
+    ArgSpec::flag(
+        "all",
+        "处理本项目全部已解析的文档（块抽取需要 2 档以上的模型）",
+    ),
     ArgSpec::option(
         "task",
         "任务",
@@ -83,7 +96,10 @@ const RUN_ARGS: &[ArgSpec] = &[
     ),
     ArgSpec::option("config", "配置", "指定用哪个模型配置；缺省按档位自动选"),
     ArgSpec::option("priority", "优先级", "low、normal（缺省）或 high").choices(PRIORITIES),
-    ArgSpec::flag("enqueue_only", "只入队，不处理（之后用 llm queue-resume 处理）"),
+    ArgSpec::flag(
+        "enqueue_only",
+        "只入队，不处理（之后用 llm queue-resume 处理）",
+    ),
     ArgSpec::option("note_max_chars", "字数", "短笔记阈值（字符数，缺省 2000）").integer(),
 ];
 
@@ -402,7 +418,9 @@ fn sample_project_only(engine: &Engine, _scratch: &std::path::Path) -> Value {
 
 fn sample_queue_resume(engine: &Engine, _scratch: &std::path::Path) -> Value {
     let _ = engine.run_command("project.create", json!({ "name": "示例项目" }));
-    engine.run_command("llm.queue-pause", json!({})).expect("先暂停");
+    engine
+        .run_command("llm.queue-pause", json!({}))
+        .expect("先暂停");
     json!({})
 }
 
@@ -422,10 +440,14 @@ fn llm_error(error: LlmError) -> CommandError {
         LlmError::NotFound(message) => CommandError::new(ErrorCode::NotFound, message)
             .with_hint("运行 clairmap llm config-list 查看配置名"),
         LlmError::Conflict(message) => CommandError::new(ErrorCode::Conflict, message),
-        LlmError::Denied(message) => CommandError::new(ErrorCode::Denied, message),
+        LlmError::Denied { message, .. } => CommandError::new(ErrorCode::Denied, message),
         LlmError::Unavailable(message) => CommandError::new(ErrorCode::CheckFailed, message)
-            .with_hint("确认模型服务已经启动、Base URL 与模型名正确，再运行 clairmap llm test --quick"),
-        LlmError::Sql(error) => CommandError::new(ErrorCode::Internal, format!("数据库操作失败：{error}")),
+            .with_hint(
+                "确认模型服务已经启动、Base URL 与模型名正确，再运行 clairmap llm test --quick",
+            ),
+        LlmError::Sql(error) => {
+            CommandError::new(ErrorCode::Internal, format!("数据库操作失败：{error}"))
+        }
         LlmError::Db(message) => CommandError::new(ErrorCode::Internal, message),
     }
 }
@@ -440,19 +462,26 @@ impl From<LlmError> for CommandError {
 // 命令体：配置
 // ---------------------------------------------------------------------------------------------
 
-fn config_add(engine: &Engine, params: &LlmConfigAddParams) -> Result<LlmConfigAddResult, CommandError> {
+fn config_add(
+    engine: &Engine,
+    params: &LlmConfigAddParams,
+) -> Result<LlmConfigAddResult, CommandError> {
     let wants_key = params.api_key_stdin || params.api_key_env.is_some();
     if params.api_key_stdin && params.api_key_env.is_some() {
-        return Err(CommandError::usage("--api-key-stdin 与 --api-key-env 二选一"));
+        return Err(CommandError::usage(
+            "--api-key-stdin 与 --api-key-env 二选一",
+        ));
     }
     // Key 由适配层经 `Engine::with_password_input` 交来（取一次即清）；要了 Key 却没收到是用法错误。
     let key = engine.take_password_input();
     let key = match (wants_key, key) {
         (true, Some(key)) => Some(key),
         (true, None) => {
-            return Err(CommandError::usage("没有收到 API Key：Key 不经命令行参数传入").with_hint(
-                "用 --api-key-stdin 从标准输入读一行，或 --api-key-env <变量名> 从环境变量读",
-            ));
+            return Err(
+                CommandError::usage("没有收到 API Key：Key 不经命令行参数传入").with_hint(
+                    "用 --api-key-stdin 从标准输入读一行，或 --api-key-env <变量名> 从环境变量读",
+                ),
+            );
         }
         (false, _) => None,
     };
@@ -465,17 +494,30 @@ fn config_list(engine: &Engine) -> Result<LlmConfigList, CommandError> {
     Ok(config::list(&runtime.global)?)
 }
 
-fn config_show(engine: &Engine, params: &LlmConfigTargetParams) -> Result<LlmConfigDetail, CommandError> {
+fn config_show(
+    engine: &Engine,
+    params: &LlmConfigTargetParams,
+) -> Result<LlmConfigDetail, CommandError> {
     let runtime = engine.runtime()?;
     Ok(config::show(&runtime.global, &params.name)?)
 }
 
-fn config_default(engine: &Engine, params: &LlmConfigTargetParams) -> Result<LlmConfigChangeResult, CommandError> {
+fn config_default(
+    engine: &Engine,
+    params: &LlmConfigTargetParams,
+) -> Result<LlmConfigChangeResult, CommandError> {
     let runtime = engine.runtime()?;
-    Ok(config::set_default(&runtime.global, runtime.via, &params.name)?)
+    Ok(config::set_default(
+        &runtime.global,
+        runtime.via,
+        &params.name,
+    )?)
 }
 
-fn config_remove(engine: &Engine, params: &LlmConfigTargetParams) -> Result<LlmConfigChangeResult, CommandError> {
+fn config_remove(
+    engine: &Engine,
+    params: &LlmConfigTargetParams,
+) -> Result<LlmConfigChangeResult, CommandError> {
     let runtime = engine.runtime()?;
     Ok(config::remove(&runtime.global, runtime.via, &params.name)?)
 }
@@ -509,7 +551,11 @@ fn progress_sink(engine: &Engine) -> impl Fn(Progress) + '_ {
 }
 
 fn llm_run(engine: &Engine, params: &LlmRunParams) -> Result<LlmRunReport, CommandError> {
-    let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::LlmQueueChange)?;
+    let (runtime, session) = write_session(
+        engine,
+        params.project.as_deref(),
+        AuditAction::LlmQueueChange,
+    )?;
     let models = Models::load(&runtime.global)?;
     let sink = progress_sink(engine);
     Ok(run::run(&session, &models, params, &sink)?)
@@ -521,28 +567,61 @@ fn llm_queue(engine: &Engine, params: &LlmQueueParams) -> Result<LlmQueueReport,
     Ok(run::queue_report(&session, &models, params.all, 0)?)
 }
 
-fn queue_pause(engine: &Engine, params: &LlmQueueControlParams) -> Result<LlmQueueReport, CommandError> {
-    let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::LlmQueueChange)?;
+fn queue_pause(
+    engine: &Engine,
+    params: &LlmQueueControlParams,
+) -> Result<LlmQueueReport, CommandError> {
+    let (runtime, session) = write_session(
+        engine,
+        params.project.as_deref(),
+        AuditAction::LlmQueueChange,
+    )?;
     let changed = run::set_paused(&session, true)?;
     let models = Models::load(&runtime.global)?;
-    Ok(run::queue_report(&session, &models, false, u32::from(changed))?)
+    Ok(run::queue_report(
+        &session,
+        &models,
+        false,
+        u32::from(changed),
+    )?)
 }
 
-fn queue_resume(engine: &Engine, params: &LlmQueueControlParams) -> Result<LlmQueueReport, CommandError> {
-    let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::LlmQueueChange)?;
+fn queue_resume(
+    engine: &Engine,
+    params: &LlmQueueControlParams,
+) -> Result<LlmQueueReport, CommandError> {
+    let (runtime, session) = write_session(
+        engine,
+        params.project.as_deref(),
+        AuditAction::LlmQueueChange,
+    )?;
     let models = Models::load(&runtime.global)?;
     let sink = progress_sink(engine);
     Ok(run::resume(&session, &models, &sink)?)
 }
 
-fn queue_cancel(engine: &Engine, params: &LlmQueueCancelParams) -> Result<LlmQueueReport, CommandError> {
-    let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::LlmQueueChange)?;
+fn queue_cancel(
+    engine: &Engine,
+    params: &LlmQueueCancelParams,
+) -> Result<LlmQueueReport, CommandError> {
+    let (runtime, session) = write_session(
+        engine,
+        params.project.as_deref(),
+        AuditAction::LlmQueueChange,
+    )?;
     let cancelled = run::cancel(&session, params.job.as_deref(), params.all)?;
     let models = Models::load(&runtime.global)?;
     Ok(run::queue_report(&session, &models, false, cancelled)?)
 }
 
-fn llm_candidates(engine: &Engine, params: &LlmCandidatesParams) -> Result<LlmCandidateList, CommandError> {
+fn llm_candidates(
+    engine: &Engine,
+    params: &LlmCandidatesParams,
+) -> Result<LlmCandidateList, CommandError> {
     let (_runtime, session) = read_session(engine, params.project.as_deref())?;
-    Ok(run::candidates(&session, &params.document, params.rejected)?)
+    Ok(run::candidates(
+        &session,
+        &params.document,
+        params.rejected,
+    )?)
 }

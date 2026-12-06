@@ -11,9 +11,11 @@ use crate::infra::db::{Param, Query, Row, SqlError, Tx};
 
 pub(crate) fn paused(view: &Query<'_>) -> Result<bool, SqlError> {
     Ok(view
-        .query_opt("SELECT paused FROM llm_queue WHERE queue_id = 'queue'", &[], |row| {
-            row.get_i64(0)
-        })?
+        .query_opt(
+            "SELECT paused FROM llm_queue WHERE queue_id = 'queue'",
+            &[],
+            |row| row.get_i64(0),
+        )?
         .is_some_and(|paused| paused != 0))
 }
 
@@ -126,7 +128,9 @@ pub(crate) fn open_jobs(view: &Query<'_>) -> Result<Vec<JobRow>, SqlError> {
 /// 最近的任务（含已结束的），至多 `limit` 条，新的在前。
 pub(crate) fn recent_jobs(view: &Query<'_>, limit: u32) -> Result<Vec<JobRow>, SqlError> {
     view.query_all(
-        &format!("SELECT {JOB_COLUMNS} FROM llm_job ORDER BY created_hlc DESC, run_id DESC LIMIT ?1"),
+        &format!(
+            "SELECT {JOB_COLUMNS} FROM llm_job ORDER BY created_hlc DESC, run_id DESC LIMIT ?1"
+        ),
         &[Param::from(limit)],
         job_row,
     )
@@ -201,7 +205,11 @@ pub(crate) fn advance_job(tx: &mut Tx<'_>, job_id: &str, chunks_done: i64) -> Re
     let hlc = tx.hlc_packed();
     tx.execute(
         "UPDATE llm_job SET chunks_done = ?2, updated_hlc = ?3 WHERE run_id = ?1",
-        &[Param::from(job_id), Param::from(chunks_done), Param::from(hlc)],
+        &[
+            Param::from(job_id),
+            Param::from(chunks_done),
+            Param::from(hlc),
+        ],
     )?;
     Ok(())
 }
@@ -227,10 +235,19 @@ pub(crate) fn end_job(
 }
 
 /// 入队时写入估算的分块数与输入 token（给 `llm queue` 估剩余时间）。
-pub(crate) fn estimate_job(tx: &mut Tx<'_>, job_id: &str, chunks_total: i64, est_tokens: i64) -> Result<(), SqlError> {
+pub(crate) fn estimate_job(
+    tx: &mut Tx<'_>,
+    job_id: &str,
+    chunks_total: i64,
+    est_tokens: i64,
+) -> Result<(), SqlError> {
     tx.execute(
         "UPDATE llm_job SET chunks_total = ?2, est_tokens = ?3 WHERE run_id = ?1",
-        &[Param::from(job_id), Param::from(chunks_total), Param::from(est_tokens)],
+        &[
+            Param::from(job_id),
+            Param::from(chunks_total),
+            Param::from(est_tokens),
+        ],
     )?;
     Ok(())
 }
@@ -330,7 +347,11 @@ pub(crate) struct CallEnd<'a> {
     pub(crate) duration_ms: i64,
 }
 
-pub(crate) fn finish_call(tx: &mut Tx<'_>, call_id: &str, end: &CallEnd<'_>) -> Result<(), SqlError> {
+pub(crate) fn finish_call(
+    tx: &mut Tx<'_>,
+    call_id: &str,
+    end: &CallEnd<'_>,
+) -> Result<(), SqlError> {
     tx.execute(
         "UPDATE llm_call SET status = ?2, address_class = ?3, output = ?4, error_class = ?5, prompt_tokens = ?6, \
          output_tokens = ?7, duration_ms = ?8 WHERE call_id = ?1",
@@ -366,9 +387,12 @@ pub(crate) fn count_calls(view: &Query<'_>, job_id: &str) -> Result<u64, SqlErro
     .unwrap_or(0))
 }
 
-/// 调用记录的摘要（测试与评测用）：（状态，错误类别，地址类别）。
+/// 调用记录的摘要：（状态，错误类别，地址类别）。
+pub(crate) type CallSummary = (String, Option<String>, Option<String>);
+
+/// 调用记录的摘要（测试与评测用）。
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn calls_of(view: &Query<'_>, job_id: &str) -> Result<Vec<(String, Option<String>, Option<String>)>, SqlError> {
+pub(crate) fn calls_of(view: &Query<'_>, job_id: &str) -> Result<Vec<CallSummary>, SqlError> {
     view.query_all(
         "SELECT status, error_class, address_class FROM llm_call WHERE run_id = ?1 ORDER BY chunk, attempt",
         &[Param::from(job_id)],
@@ -467,7 +491,10 @@ pub(crate) fn insert_candidate(tx: &mut Tx<'_>, candidate: &CandidateRow) -> Res
     Ok(())
 }
 
-pub(crate) fn candidates_of_job(view: &Query<'_>, job_id: &str) -> Result<Vec<CandidateRow>, SqlError> {
+pub(crate) fn candidates_of_job(
+    view: &Query<'_>,
+    job_id: &str,
+) -> Result<Vec<CandidateRow>, SqlError> {
     view.query_all(
         &format!(
             "SELECT {CANDIDATE_COLUMNS} FROM llm_candidate WHERE run_id = ?1 AND deleted = 0 \

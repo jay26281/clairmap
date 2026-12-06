@@ -73,7 +73,14 @@ pub(crate) fn ask(
                 ..prompt
             };
             (
-                client::call(target, purpose, StructuredMode::StrictParse, &fallback, &limits, cancel)?,
+                client::call(
+                    target,
+                    purpose,
+                    StructuredMode::StrictParse,
+                    &fallback,
+                    &limits,
+                    cancel,
+                )?,
                 StructuredMode::StrictParse,
             )
         }

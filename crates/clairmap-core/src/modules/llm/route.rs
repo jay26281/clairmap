@@ -25,24 +25,30 @@ pub(crate) fn profile(tier: Option<u8>) -> Profile {
     match tier.unwrap_or(1) {
         0 | 1 => Profile {
             chunk_chars: 1500,
-            max_tokens: 512,
+            max_tokens: 1024,
             max_items: 24,
         },
         2 => Profile {
             chunk_chars: 6000,
-            max_tokens: 1024,
+            max_tokens: 2048,
             max_items: 64,
         },
         _ => Profile {
             chunk_chars: 16000,
-            max_tokens: 2048,
+            max_tokens: 4096,
             max_items: 128,
         },
     }
 }
 
 /// 路由不到时的跳过原因。
-pub(crate) fn skip(task: LlmTask, document_id: Option<&str>, code: &str, needs_tier: Option<u8>, message: String) -> LlmSkip {
+pub(crate) fn skip(
+    task: LlmTask,
+    document_id: Option<&str>,
+    code: &str,
+    needs_tier: Option<u8>,
+    message: String,
+) -> LlmSkip {
     LlmSkip {
         task,
         document_id: document_id.map(str::to_string),
@@ -61,8 +67,17 @@ pub(crate) fn choose<'c>(
 ) -> Result<&'c ConfigRow, LlmSkip> {
     let need = task.min_tier();
     if let Some(name) = pinned {
-        let Some(config) = configs.iter().find(|config| config.name.eq_ignore_ascii_case(name)) else {
-            return Err(skip(task, document_id, "no_config", None, format!("没有名为 {name} 的模型配置")));
+        let Some(config) = configs
+            .iter()
+            .find(|config| config.name.eq_ignore_ascii_case(name))
+        else {
+            return Err(skip(
+                task,
+                document_id,
+                "no_config",
+                None,
+                format!("没有名为 {name} 的模型配置"),
+            ));
         };
         if config.kind == LlmKind::Online {
             return Err(skip(
@@ -76,20 +91,35 @@ pub(crate) fn choose<'c>(
         return Ok(config);
     }
     if configs.is_empty() {
-        return Err(skip(task, document_id, "no_config", Some(need), "没有配置模型：跳过（不影响其他功能）".into()));
+        return Err(skip(
+            task,
+            document_id,
+            "no_config",
+            Some(need),
+            "没有配置模型：跳过（不影响其他功能）".into(),
+        ));
     }
     let mut usable: Vec<&ConfigRow> = configs
         .iter()
         .filter(|config| config.kind != LlmKind::Online)
-        .filter(|config| config.tier.is_some_and(|tier| tier >= need && tier < TIER_MAX))
+        .filter(|config| {
+            config
+                .tier
+                .is_some_and(|tier| tier >= need && tier < TIER_MAX)
+        })
         .collect();
     usable.sort_by_key(|config| (config.tier, !config.is_default, config.name.to_lowercase()));
     if let Some(config) = usable.first() {
         return Ok(config);
     }
     let message = if configs.iter().all(|config| config.kind == LlmKind::Online) {
-        format!("需要 {need} 档以上的模型：在线服务在假名化（M4）可用之前不能处理项目数据，请配置本地或自托管的模型")
-    } else if configs.iter().any(|config| config.kind != LlmKind::Online && config.tier.is_none()) {
+        format!(
+            "需要 {need} 档以上的模型：在线服务在假名化（M4）可用之前不能处理项目数据，请配置本地或自托管的模型"
+        )
+    } else if configs
+        .iter()
+        .any(|config| config.kind != LlmKind::Online && config.tier.is_none())
+    {
         format!("需要 {need} 档以上的模型：现有配置还没有档位，先运行 clairmap llm test 写入档位")
     } else {
         format!("需要 {need} 档以上的模型")
@@ -150,11 +180,26 @@ mod tests {
             config("small", LlmKind::Local, Some(1), false),
             config("cloud", LlmKind::Online, Some(4), false),
         ];
-        assert_eq!(choose(&configs, LlmTask::NoteExtract, None, None).unwrap().name, "small");
+        assert_eq!(
+            choose(&configs, LlmTask::NoteExtract, None, None)
+                .unwrap()
+                .name,
+            "small"
+        );
         // 固定配置优先。
-        assert_eq!(choose(&configs, LlmTask::NoteExtract, Some("big"), None).unwrap().name, "big");
+        assert_eq!(
+            choose(&configs, LlmTask::NoteExtract, Some("big"), None)
+                .unwrap()
+                .name,
+            "big"
+        );
         // 在线服务不处理项目数据。
-        assert_eq!(choose(&configs, LlmTask::Classify, Some("cloud"), None).unwrap_err().code, "gate");
+        assert_eq!(
+            choose(&configs, LlmTask::Classify, Some("cloud"), None)
+                .unwrap_err()
+                .code,
+            "gate"
+        );
     }
 
     #[test]
@@ -167,14 +212,19 @@ mod tests {
         assert_eq!(skip.needs_tier, Some(1));
         assert!(skip.message.starts_with("需要 1 档以上的模型"));
         let online = vec![config("cloud", LlmKind::Online, Some(4), true)];
-        assert_eq!(choose(&online, LlmTask::Classify, None, None).unwrap_err().code, "needs_tier");
+        assert_eq!(
+            choose(&online, LlmTask::Classify, None, None)
+                .unwrap_err()
+                .code,
+            "needs_tier"
+        );
     }
 
     #[test]
     fn llm_009_eta_uses_measured_speed() {
         let config = config("small", LlmKind::Local, Some(1), true);
-        // 输入 1000 + 系统 500 → 1500 / 40 = 37.5 秒；输出 128 / 8 = 16 秒。
-        assert_eq!(eta_seconds(&config, 1000, 1), Some(54));
+        // 输入 1000 + 系统 500 → 1500 / 40 = 37.5 秒；输出按上限的四分之一 256 / 8 = 32 秒。
+        assert_eq!(eta_seconds(&config, 1000, 1), Some(70));
         let mut untested = config;
         untested.generate_mtps = None;
         assert_eq!(eta_seconds(&untested, 1000, 1), None);

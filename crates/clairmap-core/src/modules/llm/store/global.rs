@@ -31,7 +31,6 @@ pub(crate) struct ConfigRow {
 const COLUMNS: &str = "config_id, name, protocol, base_url, model, kind, kind_declared, tier, tier_source, \
      structured, prompt_mtps, generate_mtps, context_tokens, api_key IS NOT NULL, is_default, created_hlc, tested_hlc";
 
-
 fn row(row: &Row<'_>) -> Result<ConfigRow, SqlError> {
     Ok(ConfigRow {
         config_id: row.get_text(0)?,
@@ -73,7 +72,10 @@ pub(crate) fn by_name(view: &Query<'_>, name: &str) -> Result<Option<ConfigRow>,
 }
 
 /// 一条配置的 API Key。
-pub(crate) fn api_key(view: &Query<'_>, config_id: &str) -> Result<Option<Zeroizing<String>>, SqlError> {
+pub(crate) fn api_key(
+    view: &Query<'_>,
+    config_id: &str,
+) -> Result<Option<Zeroizing<String>>, SqlError> {
     let bytes = view.query_opt(
         "SELECT api_key FROM llm_config WHERE config_id = ?1 AND api_key IS NOT NULL",
         &[Param::from(config_id)],
@@ -126,12 +128,18 @@ pub(crate) fn insert(tx: &mut Tx<'_>, config: &NewConfig<'_>) -> Result<(), SqlE
 
 /// 删一条（按 ID）。返回是否删到了。
 pub(crate) fn delete(tx: &mut Tx<'_>, config_id: &str) -> Result<bool, SqlError> {
-    Ok(tx.execute("DELETE FROM llm_config WHERE config_id = ?1", &[Param::from(config_id)])? > 0)
+    Ok(tx.execute(
+        "DELETE FROM llm_config WHERE config_id = ?1",
+        &[Param::from(config_id)],
+    )? > 0)
 }
 
 /// 设默认（先清掉原来的默认）。
 pub(crate) fn set_default(tx: &mut Tx<'_>, config_id: &str) -> Result<(), SqlError> {
-    tx.execute("UPDATE llm_config SET is_default = 0 WHERE is_default = 1", &[])?;
+    tx.execute(
+        "UPDATE llm_config SET is_default = 0 WHERE is_default = 1",
+        &[],
+    )?;
     tx.execute(
         "UPDATE llm_config SET is_default = 1 WHERE config_id = ?1",
         &[Param::from(config_id)],
@@ -148,7 +156,11 @@ pub(crate) struct TestOutcome {
     pub(crate) tier: Option<(u8, TierSource)>,
 }
 
-pub(crate) fn record_test(tx: &mut Tx<'_>, config_id: &str, outcome: &TestOutcome) -> Result<(), SqlError> {
+pub(crate) fn record_test(
+    tx: &mut Tx<'_>,
+    config_id: &str,
+    outcome: &TestOutcome,
+) -> Result<(), SqlError> {
     let hlc = tx.hlc_packed();
     let structured = outcome.structured.map(|mode| text(&mode));
     tx.execute(

@@ -75,8 +75,14 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
 };
 
 /// 一个文档的候选（窄接口）：每个任务只取最近一个完成的任务的候选，含被落地校验拒绝的（`state = rejected`，带原因）。
-#[allow(dead_code, reason = "提及层接入候选在 M2 后续的包；现在只有命令与测试使用")]
-pub(crate) fn candidates_of_document(view: &Query<'_>, document_id: &str) -> Result<Vec<LlmCandidate>, SqlError> {
+#[allow(
+    dead_code,
+    reason = "提及层接入候选在 M2 后续的包；现在只有命令与测试使用"
+)]
+pub(crate) fn candidates_of_document(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<Vec<LlmCandidate>, SqlError> {
     Ok(store::project::candidates_of_document(view, document_id)?
         .into_iter()
         .map(run::candidate_view)

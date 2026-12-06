@@ -40,9 +40,15 @@ pub(crate) enum CallError {
     /// 出机闸门拒绝或解析失败（没有连接）。
     Gate(GateError),
     /// 连上之后 HTTP 层失败。
-    Http { error: HttpError, address: AddressClass },
+    Http {
+        error: HttpError,
+        address: AddressClass,
+    },
     /// 响应解析失败。
-    Protocol { error: ProtocolError, address: AddressClass },
+    Protocol {
+        error: ProtocolError,
+        address: AddressClass,
+    },
 }
 
 impl CallError {
@@ -64,7 +70,13 @@ impl CallError {
 
     /// 是不是取消。
     pub(crate) fn is_cancelled(self) -> bool {
-        matches!(self, Self::Http { error: HttpError::Cancelled, .. })
+        matches!(
+            self,
+            Self::Http {
+                error: HttpError::Cancelled,
+                ..
+            }
+        )
     }
 
     /// 给人看的说明（只有类别与状态码）。

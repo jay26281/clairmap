@@ -10,8 +10,8 @@
 mod config;
 mod ingest;
 mod key;
-mod log;
 mod llm;
+mod log;
 mod note;
 mod parse;
 mod password;
@@ -635,7 +635,10 @@ impl ProgressEvent {
     pub(crate) fn analyzing(completed: u64, total: u64, remaining_secs: u64) -> Self {
         Self {
             batch_id: String::new(),
-            phase: ProgressPhase::Analyzing { total, remaining_secs },
+            phase: ProgressPhase::Analyzing {
+                total,
+                remaining_secs,
+            },
             files_seen: total,
             completed,
             bytes_done: 0,

@@ -234,7 +234,10 @@ pub(crate) const ITEM_LEVEL_ENUMS: &[&str] = &["type"];
 /// 把资料包进边界标记。`lines` 是已编号的行。
 pub(crate) fn wrap_data(body: &str) -> String {
     let digest = Sha256::digest(body.as_bytes());
-    let mut tag = format!("data-{:02x}{:02x}{:02x}{:02x}", digest[0], digest[1], digest[2], digest[3]);
+    let mut tag = format!(
+        "data-{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3]
+    );
     while body.contains(&tag) {
         tag.push('x');
     }
@@ -310,7 +313,11 @@ mod tests {
         ] {
             assert!(!allowed.contains(&entity), "{entity:?}");
         }
-        for entity in [EntityType::Person, EntityType::Organization, EntityType::BusinessSystem] {
+        for entity in [
+            EntityType::Person,
+            EntityType::Organization,
+            EntityType::BusinessSystem,
+        ] {
             assert!(allowed.contains(&entity), "{entity:?}");
         }
     }
@@ -319,8 +326,14 @@ mod tests {
     fn llm_003_templates_use_only_supported_schema_keywords() {
         // 每个模板的 Schema 都只用本地校验支持的关键字：用一个合规的样例走一遍。
         let samples = [
-            (LlmTask::Classify, json!({"category": "log", "sensitivity": "internal"})),
-            (LlmTask::HeaderMap, json!({"columns": [{"index": 0, "type": "person"}]})),
+            (
+                LlmTask::Classify,
+                json!({"category": "log", "sensitivity": "internal"}),
+            ),
+            (
+                LlmTask::HeaderMap,
+                json!({"columns": [{"index": 0, "type": "person"}]}),
+            ),
             (
                 LlmTask::NoteExtract,
                 json!({"entities": [{"type": "person", "text": "张三"}], "relations": []}),

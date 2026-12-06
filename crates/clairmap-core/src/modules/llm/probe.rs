@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::llm_cmd::{
-    AddressClass, LlmKind, LlmProbe, LlmTask, LlmTestParams, LlmTestReport, LlmWarning, StructuredMode, TIER_MAX,
-    TierSource,
+    AddressClass, LlmKind, LlmProbe, LlmTask, LlmTestParams, LlmTestReport, LlmWarning,
+    StructuredMode, TIER_MAX, TierSource,
 };
 
 use super::client::{CallError, Target};
@@ -43,7 +43,11 @@ use crate::infra::db::{Db, OpSpec};
 use crate::modules::audit::details;
 
 /// 一档门槛（生成 token/秒、上下文 token、准确率）。
-pub(crate) const THRESHOLDS: [(u8, f64, u32, f64); 3] = [(3, 15.0, 65_536, 0.95), (2, 10.0, 32_768, 0.85), (1, 3.0, 4_096, 0.70)];
+pub(crate) const THRESHOLDS: [(u8, f64, u32, f64); 3] = [
+    (3, 15.0, 65_536, 0.95),
+    (2, 10.0, 32_768, 0.85),
+    (1, 3.0, 4_096, 0.70),
+];
 
 /// 上下文探针的长度（token），由短到长；后一档只在前一档通过、并且按测得的提示词速度能在 [`CONTEXT_BUDGET`] 内做完时才试。
 const CONTEXT_STEPS: [u32; 3] = [4_096, 32_768, 65_536];
@@ -132,7 +136,10 @@ const FILLER: [&str; 6] = [
 /// 抽取结果的 F1：预测 = 通过落地校验的实体（写法规范化后），命中 = 写法相同且类型可接受。
 pub(crate) fn extraction_f1(case: &ExtractCase, predicted: &[(String, String)]) -> f64 {
     let norm = |text: &str| text.split_whitespace().collect::<String>().to_lowercase();
-    let mut predicted: Vec<(String, String)> = predicted.iter().map(|(kind, text)| (kind.clone(), norm(text))).collect();
+    let mut predicted: Vec<(String, String)> = predicted
+        .iter()
+        .map(|(kind, text)| (kind.clone(), norm(text)))
+        .collect();
     predicted.sort();
     predicted.dedup();
     let hits = case
@@ -172,7 +179,12 @@ fn probe_profile() -> Profile {
 }
 
 /// 按探针结果建议档位。
-pub(crate) fn suggest(structured: bool, generate_tps: Option<f64>, context: Option<u32>, accuracy: Option<f64>) -> Option<u8> {
+pub(crate) fn suggest(
+    structured: bool,
+    generate_tps: Option<f64>,
+    context: Option<u32>,
+    accuracy: Option<f64>,
+) -> Option<u8> {
     if !structured {
         return None;
     }
@@ -206,7 +218,15 @@ impl Prober<'_> {
     fn ask(&mut self, probe: &'static str, task: LlmTask, user: &str) -> Result<Asked, LlmError> {
         let template = template::template(task, probe_profile().max_items);
         let started = Instant::now();
-        let answer = exchange::ask(&self.target, Purpose::Connectivity, self.mode, &template, user, probe_profile(), &|| false);
+        let answer = exchange::ask(
+            &self.target,
+            Purpose::Connectivity,
+            self.mode,
+            &template,
+            user,
+            probe_profile(),
+            &|| false,
+        );
         let duration = started.elapsed();
         let (address, status) = match &answer {
             Ok(answer) => {
@@ -220,32 +240,48 @@ impl Prober<'_> {
                 if let Some(speed) = speed.filter(|speed| speed.is_finite() && *speed > 0.0) {
                     self.speeds.push(speed);
                 }
-                if let Some(speed) = completion.prompt_tps.filter(|speed| speed.is_finite() && *speed > 0.0) {
+                if let Some(speed) = completion
+                    .prompt_tps
+                    .filter(|speed| speed.is_finite() && *speed > 0.0)
+                {
                     self.prompt_speeds.push(speed);
                 }
                 (
                     Some(gate::class_label(answer.called.address)),
-                    if answer.value.is_some() { "ok" } else { "invalid_output" },
+                    if answer.value.is_some() {
+                        "ok"
+                    } else {
+                        "invalid_output"
+                    },
                 )
             }
             Err(error) => (error.address().map(gate::class_label), "error"),
         };
-        let detail = details::llm_call(&self.row.name, config::kind_label(self.row.kind), address, status)
-            .label("probe", probe);
+        let detail = details::llm_call(
+            &self.row.name,
+            config::kind_label(self.row.kind),
+            address,
+            status,
+        )
+        .label("probe", probe);
         let spec = OpSpec::new(AuditAction::LlmCall, self.via)
             .target(self.row.config_id.clone())
             .detail(detail);
         match &answer {
             Err(CallError::Gate(error)) if error.is_denial() => {
-                let denied = self
-                    .global
-                    .write(spec, |_| -> Result<(), LlmError> { Err(LlmError::Denied(error.message())) });
+                let denied = self.global.write(spec, |_| -> Result<(), LlmError> {
+                    Err(LlmError::Denied {
+                        class: error.class(),
+                        message: error.message(),
+                    })
+                });
                 if let Err(crate::infra::db::WriteError::Audit(error)) = denied {
                     return Err(LlmError::Db(error.to_string()));
                 }
             }
             _ => {
-                self.global.write(spec, |_| -> Result<(), LlmError> { Ok(()) })?;
+                self.global
+                    .write(spec, |_| -> Result<(), LlmError> { Ok(()) })?;
             }
         }
         Ok(Asked { answer, duration })
@@ -266,7 +302,9 @@ fn median(values: &mut [f64]) -> Option<f64> {
 
 /// 实体（类型，写法），只取通过落地校验的。
 fn entities(chunk: &Chunk, answer: &Answer) -> Vec<(String, String)> {
-    let Some(value) = &answer.value else { return Vec::new() };
+    let Some(value) = &answer.value else {
+        return Vec::new();
+    };
     ground::extraction(&chunk.blocks, value)
         .into_iter()
         .filter(|item| item.accepted() && item.kind == "entity")
@@ -314,11 +352,15 @@ pub(crate) fn test(
         (_, None) => None,
         (LlmKind::Online, Some(TIER_MAX)) => None,
         (LlmKind::Online, Some(_)) => {
-            return Err(LlmError::Usage("在线服务固定为 4 档，--tier 只能给 4 或不给".into()));
+            return Err(LlmError::Usage(
+                "在线服务固定为 4 档，--tier 只能给 4 或不给".into(),
+            ));
         }
         (_, Some(tier)) if (1..TIER_MAX).contains(&tier) => Some(tier),
         (_, Some(_)) => {
-            return Err(LlmError::Usage("本地与自托管的模型只能指定 1–3 档（4 档是在线服务）".into()));
+            return Err(LlmError::Usage(
+                "本地与自托管的模型只能指定 1–3 档（4 档是在线服务）".into(),
+            ));
         }
     };
     let endpoint = config::endpoint(&row)?;
@@ -343,16 +385,27 @@ pub(crate) fn test(
 
     // 连通与结构化输出。
     let (sample, _) = CLASSIFY_CASES[0];
-    let first = prober.ask("connect", LlmTask::Classify, &chunk_of(sample).user_message())?;
+    let first = prober.ask(
+        "connect",
+        LlmTask::Classify,
+        &chunk_of(sample).user_message(),
+    )?;
     let answer = match first.answer {
         Ok(answer) => answer,
         Err(error) => {
             // 没连上：报告只有失败的 `connect`，配置不改；命令层以 `CHECK_FAILED`（闸门拒绝为 `DENIED`）结束。
             let (note, failure) = match error {
-                CallError::Gate(gate_error) if gate_error.is_denial() => {
-                    (gate_error.class().to_string(), LlmError::Denied(gate_error.message()))
-                }
-                CallError::Gate(gate_error) => (gate_error.class().to_string(), LlmError::Unavailable(gate_error.message())),
+                CallError::Gate(gate_error) if gate_error.is_denial() => (
+                    gate_error.class().to_string(),
+                    LlmError::Denied {
+                        class: gate_error.class(),
+                        message: gate_error.message(),
+                    },
+                ),
+                CallError::Gate(gate_error) => (
+                    gate_error.class().to_string(),
+                    LlmError::Unavailable(gate_error.message()),
+                ),
                 other => (
                     other.class().to_string(),
                     LlmError::Unavailable(other.message()),
@@ -372,7 +425,11 @@ pub(crate) fn test(
                 probes,
                 suggested_tier: None,
                 applied_tier: row.tier,
-                warnings: gate::warnings(row.kind, config::current_address(&endpoint), endpoint.secure),
+                warnings: gate::warnings(
+                    row.kind,
+                    config::current_address(&endpoint),
+                    endpoint.secure,
+                ),
             };
             return Ok((report, Some(failure)));
         }
@@ -413,13 +470,26 @@ pub(crate) fn test(
             });
         }
         for (text, expected) in CLASSIFY_CASES {
-            let asked = prober.ask("accuracy", LlmTask::Classify, &chunk_of(text).user_message())?;
+            let asked = prober.ask(
+                "accuracy",
+                LlmTask::Classify,
+                &chunk_of(text).user_message(),
+            )?;
             let category = asked
                 .answer
                 .ok()
                 .and_then(|answer| answer.value)
-                .and_then(|value| value.get("category").and_then(|v| v.as_str()).map(str::to_string));
-            scores.push(if category.as_deref() == Some(expected) { 1.0 } else { 0.0 });
+                .and_then(|value| {
+                    value
+                        .get("category")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                });
+            scores.push(if category.as_deref() == Some(expected) {
+                1.0
+            } else {
+                0.0
+            });
         }
         let value = scores.iter().sum::<f64>() / scores.len() as f64;
         accuracy = Some(value);
@@ -437,16 +507,22 @@ pub(crate) fn test(
         let mut note = None;
         for (step, tokens) in CONTEXT_STEPS.into_iter().enumerate() {
             if step > 0 {
-                let affordable = prompt_tps.is_some_and(|tps| tps * CONTEXT_BUDGET.as_secs_f64() >= f64::from(tokens));
+                let affordable = prompt_tps
+                    .is_some_and(|tps| tps * CONTEXT_BUDGET.as_secs_f64() >= f64::from(tokens));
                 if !affordable {
-                    note = Some(format!("提示词处理速度不够在 {} 秒内试 {tokens} token", CONTEXT_BUDGET.as_secs()));
+                    note = Some(format!(
+                        "提示词处理速度不够在 {} 秒内试 {tokens} token",
+                        CONTEXT_BUDGET.as_secs()
+                    ));
                     break;
                 }
             }
             let chunk = chunk_of(&context_text(tokens));
             let asked = prober.ask("context", LlmTask::NoteExtract, &chunk.user_message())?;
             let found = match &asked.answer {
-                Ok(answer) => entities(&chunk, answer).iter().any(|(kind, text)| kind == "person" && text == NEEDLE_NAME),
+                Ok(answer) => entities(&chunk, answer)
+                    .iter()
+                    .any(|(kind, text)| kind == "person" && text == NEEDLE_NAME),
                 Err(_) => false,
             };
             if !found {
@@ -476,7 +552,11 @@ pub(crate) fn test(
         duration_ms: 0,
     });
 
-    let suggested = if params.quick { None } else { suggest(structured, generate_tps, context_tokens, accuracy) };
+    let suggested = if params.quick {
+        None
+    } else {
+        suggest(structured, generate_tps, context_tokens, accuracy)
+    };
     let tier = if row.kind == LlmKind::Online {
         Some((TIER_MAX, TierSource::Online))
     } else if let Some(tier) = manual {
@@ -529,7 +609,9 @@ fn mode_name(mode: StructuredMode) -> &'static str {
 /// `doctor` 用：配置的地址类别（不连接）。
 #[allow(dead_code)]
 pub(crate) fn address_of(row: &ConfigRow) -> Option<AddressClass> {
-    config::endpoint(row).ok().and_then(|endpoint| config::current_address(&endpoint))
+    config::endpoint(row)
+        .ok()
+        .and_then(|endpoint| config::current_address(&endpoint))
 }
 
 #[cfg(test)]
@@ -548,12 +630,18 @@ mod tests {
 
     #[test]
     fn llm_006_probe_expectations_use_types_the_model_may_give() {
-        let allowed: Vec<String> = template::model_entity_types().into_iter().map(template::entity_name).collect();
+        let allowed: Vec<String> = template::model_entity_types()
+            .into_iter()
+            .map(template::entity_name)
+            .collect();
         for case in &EXTRACT_CASES {
             for (text, kinds) in case.expected {
                 assert!(case.text.contains(text), "{text}");
                 for kind in *kinds {
-                    assert!(allowed.iter().any(|name| name == kind), "{kind} 不是模型可给的类型");
+                    assert!(
+                        allowed.iter().any(|name| name == kind),
+                        "{kind} 不是模型可给的类型"
+                    );
                 }
             }
         }

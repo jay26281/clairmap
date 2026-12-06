@@ -65,7 +65,8 @@ fn platform(hardware: &mut Hardware) {
 #[cfg(target_os = "macos")]
 fn platform(hardware: &mut Hardware) {
     hardware.memory_total = crate::unix::sysctl_u64("hw.memsize");
-    hardware.physical_cores = crate::unix::sysctl_u64("hw.physicalcpu").and_then(|n| u32::try_from(n).ok());
+    hardware.physical_cores =
+        crate::unix::sysctl_u64("hw.physicalcpu").and_then(|n| u32::try_from(n).ok());
     if cfg!(target_arch = "aarch64") {
         hardware.gpus.push(Gpu {
             vendor: "apple".to_string(),
@@ -110,7 +111,10 @@ pub fn parse_cpuinfo(text: &str) -> Option<u32> {
         match key.trim() {
             "physical id" => physical = Some(value.trim().to_string()),
             "core id" => {
-                cores.insert((physical.clone().unwrap_or_default(), value.trim().to_string()));
+                cores.insert((
+                    physical.clone().unwrap_or_default(),
+                    value.trim().to_string(),
+                ));
             }
             _ => {}
         }
@@ -140,11 +144,17 @@ fn linux_gpus() -> Vec<Gpu> {
     };
     let mut names: Vec<String> = entries
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .filter(|name| name.starts_with("card") && name[4..].bytes().all(|b| b.is_ascii_digit()) && name.len() > 4)
+        .filter(|name| {
+            name.starts_with("card")
+                && name[4..].bytes().all(|b| b.is_ascii_digit())
+                && name.len() > 4
+        })
         .collect();
     names.sort();
     for name in names {
-        let device = std::path::Path::new("/sys/class/drm").join(&name).join("device");
+        let device = std::path::Path::new("/sys/class/drm")
+            .join(&name)
+            .join("device");
         let Ok(vendor) = std::fs::read_to_string(device.join("vendor")) else {
             continue;
         };
@@ -167,7 +177,8 @@ mod tests {
 
     #[test]
     fn llm_008_meminfo_and_cpuinfo_parsing() {
-        let meminfo = "MemTotal:       16303340 kB\nMemFree:  100 kB\nMemAvailable:   12000000 kB\n";
+        let meminfo =
+            "MemTotal:       16303340 kB\nMemFree:  100 kB\nMemAvailable:   12000000 kB\n";
         assert_eq!(
             parse_meminfo(meminfo),
             (Some(16_303_340 * 1024), Some(12_000_000 * 1024))

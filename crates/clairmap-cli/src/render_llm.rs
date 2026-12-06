@@ -4,9 +4,10 @@
 //! `safe_display` 转义后才进终端。配置名、模型名、Base URL 也是用户输入，同样转义。
 
 use clairmap_contracts::llm_cmd::{
-    AddressClass, LlmCandidate, LlmCandidateList, LlmConfigAddResult, LlmConfigChangeResult, LlmConfigDetail,
-    LlmConfigList, LlmConfigView, LlmHardware, LlmJobResult, LlmJobView, LlmKind, LlmProtocol, LlmQueueReport,
-    LlmRunReport, LlmTestReport, LlmWarning, StructuredMode, TierSource,
+    AddressClass, LlmCandidate, LlmCandidateList, LlmConfigAddResult, LlmConfigChangeResult,
+    LlmConfigDetail, LlmConfigList, LlmConfigView, LlmHardware, LlmJobResult, LlmJobView, LlmKind,
+    LlmProtocol, LlmQueueReport, LlmRunReport, LlmTestReport, LlmWarning, StructuredMode,
+    TierSource,
 };
 use clairmap_core::text::safe_display;
 
@@ -63,12 +64,20 @@ fn config_block(config: &LlmConfigView) -> String {
     let mut text = format!(
         "{}{}\n  协议：{}  地址：{}\n  模型：{}\n  去向：{}{}  档位：{}\n",
         safe_display(&config.name),
-        if config.is_default { "（缺省）" } else { "" },
+        if config.is_default {
+            "（缺省）"
+        } else {
+            ""
+        },
         protocol_text(config.protocol),
         safe_display(&config.base_url),
         safe_display(&config.model),
         kind_text(config.kind),
-        if config.kind_declared { "（声明）" } else { "（推断）" },
+        if config.kind_declared {
+            "（声明）"
+        } else {
+            "（推断）"
+        },
         tier_text(config),
     );
     let mut facts = Vec::new();
@@ -84,7 +93,11 @@ fn config_block(config: &LlmConfigView) -> String {
     if let Some(context) = config.context_tokens {
         facts.push(format!("上下文：{context} token"));
     }
-    facts.push(if config.has_api_key { "有 API Key".to_string() } else { "没有 API Key".to_string() });
+    facts.push(if config.has_api_key {
+        "有 API Key".to_string()
+    } else {
+        "没有 API Key".to_string()
+    });
     text.push_str(&format!("  {}\n", facts.join("；")));
     match &config.tested_at {
         Some(at) => text.push_str(&format!("  最近测试：{}\n", safe_display(at))),
@@ -96,7 +109,11 @@ fn config_block(config: &LlmConfigView) -> String {
 pub(super) fn config_add(result: &LlmConfigAddResult) -> String {
     let mut text = format!(
         "{}模型配置：\n",
-        if result.replaced { "已覆盖" } else { "已加入" }
+        if result.replaced {
+            "已覆盖"
+        } else {
+            "已加入"
+        }
     );
     text.push_str(&config_block(&result.config));
     text.push_str(&warnings(&result.warnings));
@@ -222,7 +239,11 @@ pub(super) fn hardware(report: &LlmHardware) -> String {
             gpu.memory_mb
                 .map(|memory| format!("，显存 {:.1} GiB", memory as f64 / 1024.0))
                 .unwrap_or_default(),
-            if gpu.unified { "（统一内存）" } else { "" }
+            if gpu.unified {
+                "（统一内存）"
+            } else {
+                ""
+            }
         ));
     }
     text.push_str(&format!(
@@ -294,20 +315,36 @@ fn job_line(job: &LlmJobView) -> String {
 }
 
 fn candidate_line(candidate: &LlmCandidate) -> String {
-    let value = candidate.value.as_deref().map(safe_display).unwrap_or_default();
+    let value = candidate
+        .value
+        .as_deref()
+        .map(safe_display)
+        .unwrap_or_default();
     let mut text = match candidate.kind.as_str() {
         "relation" => format!(
             "    关系 {}：{} → {}",
             safe_display(&candidate.label),
-            candidate.from.as_deref().map(safe_display).unwrap_or_default(),
-            candidate.to.as_deref().map(safe_display).unwrap_or_default()
+            candidate
+                .from
+                .as_deref()
+                .map(safe_display)
+                .unwrap_or_default(),
+            candidate
+                .to
+                .as_deref()
+                .map(safe_display)
+                .unwrap_or_default()
         ),
         "classification" => format!("    {}：{}", safe_display(&candidate.label), value),
         "column" => format!("    列 {}：{}", safe_display(&candidate.label), value),
         _ => format!("    {}：{}", safe_display(&candidate.label), value),
     };
     if let (Some(block), Some(offset)) = (&candidate.block_id, candidate.offset) {
-        text.push_str(&format!("  @块 {} 第 {} 字起", safe_display(block), offset + 1));
+        text.push_str(&format!(
+            "  @块 {} 第 {} 字起",
+            safe_display(block),
+            offset + 1
+        ));
     }
     if let Some(reason) = &candidate.reason {
         text.push_str(&format!("  （已拒绝：{}）", safe_display(reason)));
@@ -331,12 +368,24 @@ fn job_result(result: &LlmJobResult) -> String {
             comparison.removed
         ));
     }
-    for candidate in result.candidates.iter().filter(|candidate| candidate.reason.is_none()).take(20) {
+    for candidate in result
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.reason.is_none())
+        .take(20)
+    {
         text.push_str(&candidate_line(candidate));
     }
-    let shown = result.candidates.iter().filter(|candidate| candidate.reason.is_none()).count();
+    let shown = result
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.reason.is_none())
+        .count();
     if shown > 20 {
-        text.push_str(&format!("    …另有 {} 条，用 clairmap llm candidates 查看\n", shown - 20));
+        text.push_str(&format!(
+            "    …另有 {} 条，用 clairmap llm candidates 查看\n",
+            shown - 20
+        ));
     }
     text
 }
@@ -367,7 +416,11 @@ pub(super) fn run_report(report: &LlmRunReport) -> String {
         text.push_str(&format!(
             "队列里还有 {} 个任务{}{}。\n",
             report.remaining,
-            if report.paused { "（已暂停，clairmap llm queue-resume 继续）" } else { "" },
+            if report.paused {
+                "（已暂停，clairmap llm queue-resume 继续）"
+            } else {
+                ""
+            },
             report
                 .eta_seconds
                 .map(|eta| format!("，预计还要 {}", duration_text(eta)))
@@ -382,7 +435,11 @@ pub(super) fn queue_report(report: &LlmQueueReport) -> String {
     if report.changed > 0 {
         text.push_str(&format!("已改变 {} 项。\n", report.changed));
     }
-    text.push_str(if report.paused { "队列：已暂停\n" } else { "队列：运行中\n" });
+    text.push_str(if report.paused {
+        "队列：已暂停\n"
+    } else {
+        "队列：运行中\n"
+    });
     if report.jobs.is_empty() {
         text.push_str("没有任务。\n");
     }

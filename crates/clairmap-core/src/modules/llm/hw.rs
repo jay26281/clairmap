@@ -24,18 +24,34 @@ fn isa() -> Vec<String> {
             ("f16c", std::arch::is_x86_feature_detected!("f16c")),
             ("avx512f", std::arch::is_x86_feature_detected!("avx512f")),
             ("avxvnni", std::arch::is_x86_feature_detected!("avxvnni")),
-            ("avx512vnni", std::arch::is_x86_feature_detected!("avx512vnni")),
+            (
+                "avx512vnni",
+                std::arch::is_x86_feature_detected!("avx512vnni"),
+            ),
         ];
-        found.extend(checks.iter().filter(|(_, ok)| *ok).map(|(name, _)| (*name).to_string()));
+        found.extend(
+            checks
+                .iter()
+                .filter(|(_, ok)| *ok)
+                .map(|(name, _)| (*name).to_string()),
+        );
     }
     #[cfg(target_arch = "aarch64")]
     {
         let checks: [(&str, bool); 3] = [
             ("neon", std::arch::is_aarch64_feature_detected!("neon")),
-            ("dotprod", std::arch::is_aarch64_feature_detected!("dotprod")),
+            (
+                "dotprod",
+                std::arch::is_aarch64_feature_detected!("dotprod"),
+            ),
             ("i8mm", std::arch::is_aarch64_feature_detected!("i8mm")),
         ];
-        found.extend(checks.iter().filter(|(_, ok)| *ok).map(|(name, _)| (*name).to_string()));
+        found.extend(
+            checks
+                .iter()
+                .filter(|(_, ok)| *ok)
+                .map(|(name, _)| (*name).to_string()),
+        );
     }
     found
 }
@@ -43,7 +59,10 @@ fn isa() -> Vec<String> {
 /// 按探测结果给出建议（纯函数，便于测试）。
 pub(crate) fn assess(hardware: &clairmap_platform::hw::Hardware, isa: Vec<String>) -> LlmHardware {
     let memory = hardware.memory_total.unwrap_or(0) / MIB;
-    let cores = hardware.physical_cores.unwrap_or(hardware.logical_cores / 2).max(1);
+    let cores = hardware
+        .physical_cores
+        .unwrap_or(hardware.logical_cores / 2)
+        .max(1);
     let gpu_memory = hardware
         .gpus
         .iter()
@@ -52,7 +71,10 @@ pub(crate) fn assess(hardware: &clairmap_platform::hw::Hardware, isa: Vec<String
         .max()
         .unwrap_or(0)
         / MIB;
-    let unified = hardware.gpus.iter().any(|gpu| gpu.unified && gpu.vendor == "apple");
+    let unified = hardware
+        .gpus
+        .iter()
+        .any(|gpu| gpu.unified && gpu.vendor == "apple");
     let mut notes = Vec::new();
     let mut recommendations = Vec::new();
     let tier1 = memory >= 8 * 1024 && (cores >= 4 || hardware.logical_cores >= 6);
@@ -72,7 +94,8 @@ pub(crate) fn assess(hardware: &clairmap_platform::hw::Hardware, isa: Vec<String
             model_class: "35B 级 MoE（每次激活约 3B）".into(),
             quantization: "Q4_K_M".into(),
             memory_mb: 22 * 1024,
-            note: "MoE 每个 token 只算一小部分参数，纯 CPU 也能有可用的速度；内存要装得下全部参数".into(),
+            note: "MoE 每个 token 只算一小部分参数，纯 CPU 也能有可用的速度；内存要装得下全部参数"
+                .into(),
         });
     }
     if gpu_memory >= 20 * 1024 || (unified && memory >= 32 * 1024) {
@@ -84,7 +107,11 @@ pub(crate) fn assess(hardware: &clairmap_platform::hw::Hardware, isa: Vec<String
             note: "稠密 27B 需要 GPU（或 Apple 芯片的统一内存）才有可用的速度".into(),
         });
     }
-    let suggested_tier = recommendations.iter().map(|item| item.tier).max().unwrap_or(0);
+    let suggested_tier = recommendations
+        .iter()
+        .map(|item| item.tier)
+        .max()
+        .unwrap_or(0);
     if suggested_tier == 0 {
         notes.push("这台机器跑本地模型会很慢：建议不配置模型（不影响其他功能），或接入局域网里的自托管服务".into());
     }
@@ -153,15 +180,30 @@ mod tests {
     fn llm_008_large_memory_suggests_moe_and_gpu_suggests_dense() {
         let report = assess(&machine(8, 32, vec![]), vec!["avx2".into()]);
         assert_eq!(report.suggested_tier, 2);
-        assert!(report.recommendations.iter().any(|item| item.model_class.contains("MoE")));
-        assert!(!report.recommendations.iter().any(|item| item.model_class.contains("27B")));
+        assert!(
+            report
+                .recommendations
+                .iter()
+                .any(|item| item.model_class.contains("MoE"))
+        );
+        assert!(
+            !report
+                .recommendations
+                .iter()
+                .any(|item| item.model_class.contains("27B"))
+        );
         let gpu = Gpu {
             vendor: "nvidia".into(),
             memory: Some(24 * 1024 * MIB),
             unified: false,
         };
         let report = assess(&machine(8, 16, vec![gpu]), vec!["avx2".into()]);
-        assert!(report.recommendations.iter().any(|item| item.model_class.contains("27B")));
+        assert!(
+            report
+                .recommendations
+                .iter()
+                .any(|item| item.model_class.contains("27B"))
+        );
     }
 
     #[test]

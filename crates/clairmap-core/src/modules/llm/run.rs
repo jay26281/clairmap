@@ -33,8 +33,8 @@ use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::ingest::DocShowParams;
 use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::llm_cmd::{
-    LlmCandidate, LlmCandidateList, LlmJobResult, LlmJobView, LlmPriority, LlmQueueReport, LlmRunComparison,
-    LlmRunParams, LlmRunReport, LlmSkip, LlmTask, StructuredMode,
+    LlmCandidate, LlmCandidateList, LlmJobResult, LlmJobView, LlmPriority, LlmQueueReport,
+    LlmRunComparison, LlmRunParams, LlmRunReport, LlmSkip, LlmTask, StructuredMode,
 };
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -95,7 +95,11 @@ fn db_error(error: DbError) -> LlmError {
 pub(crate) fn parse_tasks(text: Option<&str>) -> Result<Option<Vec<LlmTask>>, LlmError> {
     let Some(text) = text else { return Ok(None) };
     let mut tasks = Vec::new();
-    for name in text.split(',').map(str::trim).filter(|name| !name.is_empty()) {
+    for name in text
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
         let task = LlmTask::ALL
             .into_iter()
             .find(|task| task.as_str() == name)
@@ -127,11 +131,16 @@ struct Document {
 
 impl Document {
     fn chars(&self) -> usize {
-        self.blocks.iter().map(|block| block.text.chars().count()).sum()
+        self.blocks
+            .iter()
+            .map(|block| block.text.chars().count())
+            .sum()
     }
 
     fn has_table(&self) -> bool {
-        self.blocks.iter().any(|block| matches!(block.kind, BlockKind::Table { .. }))
+        self.blocks
+            .iter()
+            .any(|block| matches!(block.kind, BlockKind::Table { .. }))
     }
 
     /// 抽取与分类用的文本块：除表格容器之外的非空块（单元格作为普通块参与）。
@@ -147,10 +156,18 @@ impl Document {
     /// 表格：每张表的表头各列（块 ID，文字）与样例行（每行各列的文字）。
     fn tables(&self) -> Vec<Table> {
         let mut tables = Vec::new();
-        for table in self.blocks.iter().filter(|block| matches!(block.kind, BlockKind::Table { .. })) {
+        for table in self
+            .blocks
+            .iter()
+            .filter(|block| matches!(block.kind, BlockKind::Table { .. }))
+        {
             let mut header: Vec<(u32, String, String)> = Vec::new();
             let mut samples: Vec<(u32, u32, String)> = Vec::new();
-            for cell in self.blocks.iter().filter(|block| block.parent_seq == Some(table.seq)) {
+            for cell in self
+                .blocks
+                .iter()
+                .filter(|block| block.parent_seq == Some(table.seq))
+            {
                 if let BlockKind::TableCell { row, column, .. } = cell.kind {
                     if row == 0 {
                         header.push((column, cell.block_id.clone(), cell.text.trim().to_string()));
@@ -192,7 +209,10 @@ impl Table {
                 .map(|(_, _, text)| text.as_str())
                 .collect();
             let header: String = header.chars().take(80).collect();
-            let samples: Vec<String> = samples.iter().map(|text| text.chars().take(60).collect()).collect();
+            let samples: Vec<String> = samples
+                .iter()
+                .map(|text| text.chars().take(60).collect())
+                .collect();
             lines.push(format!("{index}. {header} | {}", samples.join("；")));
         }
         template::wrap_data(&lines.join("\n"))
@@ -311,13 +331,22 @@ pub(crate) fn enqueue(
     let documents: Vec<String> = if configs.is_empty() {
         // 0 档：没有模型，什么也不做（不报错），只记一条入队 0 个的事件。
         for task in tasks.clone().unwrap_or_else(|| vec![LlmTask::Classify]) {
-            skipped.push(route::skip(task, None, "no_config", Some(task.min_tier()), "没有配置模型：跳过（不影响其他功能）".into()));
+            skipped.push(route::skip(
+                task,
+                None,
+                "no_config",
+                Some(task.min_tier()),
+                "没有配置模型：跳过（不影响其他功能）".into(),
+            ));
         }
         Vec::new()
     } else if let Some(document) = &params.document {
         vec![resolve_document(session, document)?]
     } else if params.notes {
-        session.db.read(|view| note::note_documents(view, SELECT_LIMIT)).map_err(db_error)?
+        session
+            .db
+            .read(|view| note::note_documents(view, SELECT_LIMIT))
+            .map_err(db_error)?
     } else {
         session
             .db
@@ -328,10 +357,20 @@ pub(crate) fn enqueue(
     // （文档，任务，估算的输入 token，分块数）
     let mut planned: Vec<(String, LlmTask, u64, u64)> = Vec::new();
     for document_id in documents {
-        let Some(document) = session.db.read(|view| load_document_sql(view, &document_id)).map_err(db_error)? else {
+        let Some(document) = session
+            .db
+            .read(|view| load_document_sql(view, &document_id))
+            .map_err(db_error)?
+        else {
             if params.document.is_some() {
                 for task in tasks.clone().unwrap_or_else(|| vec![LlmTask::Classify]) {
-                    skipped.push(route::skip(task, Some(&document_id), "not_parsed", None, "文档还没有解析结果".into()));
+                    skipped.push(route::skip(
+                        task,
+                        Some(&document_id),
+                        "not_parsed",
+                        None,
+                        "文档还没有解析结果".into(),
+                    ));
                 }
             }
             continue;
@@ -356,18 +395,29 @@ pub(crate) fn enqueue(
         };
         for task in candidates {
             if task == LlmTask::HeaderMap && !document.has_table() {
-                skipped.push(route::skip(task, Some(&document.id), "not_applicable", None, "文档里没有表格".into()));
+                skipped.push(route::skip(
+                    task,
+                    Some(&document.id),
+                    "not_applicable",
+                    None,
+                    "文档里没有表格".into(),
+                ));
                 continue;
             }
-            let config = match route::choose(configs, task, params.config.as_deref(), Some(&document.id)) {
-                Ok(config) => config,
-                Err(skip) => {
-                    skipped.push(skip);
-                    continue;
-                }
-            };
+            let config =
+                match route::choose(configs, task, params.config.as_deref(), Some(&document.id)) {
+                    Ok(config) => config,
+                    Err(skip) => {
+                        skipped.push(skip);
+                        continue;
+                    }
+                };
             // 块抽取：1 档只做用户指定的文档（--document），--all 需要 2 档以上（D95）。
-            if task == LlmTask::BlockExtract && params.all && params.config.is_none() && config.tier.unwrap_or(1) < 2 {
+            if task == LlmTask::BlockExtract
+                && params.all
+                && params.config.is_none()
+                && config.tier.unwrap_or(1) < 2
+            {
                 skipped.push(route::skip(
                     task,
                     Some(&document.id),
@@ -390,7 +440,13 @@ pub(crate) fn enqueue(
                 })
                 .map_err(db_error)?;
             if state.0 {
-                skipped.push(route::skip(task, Some(&document.id), "queued", None, "已经在队列里".into()));
+                skipped.push(route::skip(
+                    task,
+                    Some(&document.id),
+                    "queued",
+                    None,
+                    "已经在队列里".into(),
+                ));
                 continue;
             }
             if !explicit_tasks
@@ -410,10 +466,21 @@ pub(crate) fn enqueue(
             }
             let works = plan(task, &document, profile);
             if works.is_empty() {
-                skipped.push(route::skip(task, Some(&document.id), "not_applicable", None, "文档里没有可处理的文字".into()));
+                skipped.push(route::skip(
+                    task,
+                    Some(&document.id),
+                    "not_applicable",
+                    None,
+                    "文档里没有可处理的文字".into(),
+                ));
                 continue;
             }
-            planned.push((document.id.clone(), task, estimate(&works), works.len() as u64));
+            planned.push((
+                document.id.clone(),
+                task,
+                estimate(&works),
+                works.len() as u64,
+            ));
         }
     }
     // 每次 `llm run` 记一条入队事件（入队 0 个也记：写命令每次执行都留审计，ADR-0028 第 8 条）。
@@ -432,7 +499,14 @@ pub(crate) fn enqueue(
             ),
         |tx| -> Result<(), LlmError> {
             for ((document_id, task, tokens, chunks), job_id) in planned.iter().zip(&jobs) {
-                store::insert_job(tx, job_id, *task, document_id, priority, params.config.as_deref())?;
+                store::insert_job(
+                    tx,
+                    job_id,
+                    *task,
+                    document_id,
+                    priority,
+                    params.config.as_deref(),
+                )?;
                 store::estimate_job(
                     tx,
                     job_id,
@@ -446,7 +520,10 @@ pub(crate) fn enqueue(
     Ok(Enqueued { jobs, skipped })
 }
 
-fn load_document_sql(view: &Query<'_>, document_id: &str) -> Result<Option<Document>, crate::infra::db::SqlError> {
+fn load_document_sql(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<Option<Document>, crate::infra::db::SqlError> {
     load_document(view, document_id).map_err(|error| match error {
         LlmError::Sql(error) => error,
         _ => crate::infra::db::SqlError::row_shape(0),
@@ -506,7 +583,7 @@ pub(crate) fn consume(
             .exclusive(),
     ) {
         Ok(op) => op,
-        Err(DbError::OpConflict { .. }) => {
+        Err(DbError::OpConflict) => {
             return Ok(Consumed {
                 results: Vec::new(),
                 busy: true,
@@ -581,7 +658,11 @@ impl CancelWatch<'_> {
             return false;
         }
         self.last.set(Instant::now());
-        let state = self.db.read(|view| store::job(view, &self.job_id)).ok().flatten();
+        let state = self
+            .db
+            .read(|view| store::job(view, &self.job_id))
+            .ok()
+            .flatten();
         let cancelled = state.is_some_and(|job| job.state == store::CANCELLED);
         self.cancelled.set(cancelled);
         cancelled
@@ -603,7 +684,12 @@ fn process(
         })?;
         job_result(session, &job.job_id, models)
     };
-    let config = match route::choose(&models.configs, job.task, job.pinned_config.as_deref(), Some(&job.document_id)) {
+    let config = match route::choose(
+        &models.configs,
+        job.task,
+        job.pinned_config.as_deref(),
+        Some(&job.document_id),
+    ) {
         Ok(config) => config.clone(),
         Err(skip) => {
             let class = match skip.code.as_str() {
@@ -614,7 +700,11 @@ fn process(
             return fail(class);
         }
     };
-    let Some(document) = session.db.read(|view| load_document_sql(view, &job.document_id)).map_err(db_error)? else {
+    let Some(document) = session
+        .db
+        .read(|view| load_document_sql(view, &job.document_id))
+        .map_err(db_error)?
+    else {
         return fail("not_parsed");
     };
     let profile = route::profile(config.tier);
@@ -643,7 +733,9 @@ fn process(
         kind_declared: config.kind_declared,
         api_key: key.as_ref(),
     };
-    let mode = config.structured.unwrap_or_else(|| protocol::preferred_mode(config.protocol));
+    let mode = config
+        .structured
+        .unwrap_or_else(|| protocol::preferred_mode(config.protocol));
     let watch = CancelWatch {
         db: &session.db,
         job_id: job.job_id.clone(),
@@ -651,6 +743,8 @@ fn process(
         cancelled: Cell::new(false),
     };
     let mut end: Option<(&'static str, Option<&'static str>)> = None;
+    // 输出两次都不合规而放弃的块数：全部块都放弃时任务算失败（否则用户只看到“完成、0 个候选”）。
+    let mut gave_up: u64 = 0;
     for (index, work) in works.iter().enumerate() {
         // 暂停与取消在块与块之间生效。
         let (paused, current) = session
@@ -671,13 +765,25 @@ fn process(
         }
         let mut attempt = 1;
         loop {
-            let outcome = call_chunk(session, op, &config, &target, mode, &template, job, index, attempt, work, &watch)?;
+            let outcome = call_chunk(
+                session, op, &config, &target, mode, &template, job, index, attempt, work, &watch,
+            )?;
             match outcome {
                 ChunkOutcome::Done => break,
                 ChunkOutcome::Invalid if attempt < 2 => attempt += 1,
-                ChunkOutcome::Invalid => break,
+                ChunkOutcome::Invalid => {
+                    gave_up += 1;
+                    break;
+                }
                 ChunkOutcome::Fatal(class) => {
-                    end = Some((if class == "cancelled" { store::CANCELLED } else { store::FAILED }, Some(class)));
+                    end = Some((
+                        if class == "cancelled" {
+                            store::CANCELLED
+                        } else {
+                            store::FAILED
+                        },
+                        Some(class),
+                    ));
                     break;
                 }
             }
@@ -686,7 +792,11 @@ fn process(
             break;
         }
         op.write(|tx| -> Result<(), LlmError> {
-            store::advance_job(tx, &job.job_id, i64::try_from(index + 1).unwrap_or(i64::MAX))?;
+            store::advance_job(
+                tx,
+                &job.job_id,
+                i64::try_from(index + 1).unwrap_or(i64::MAX),
+            )?;
             Ok(())
         })?;
         let done = index as u64 + 1;
@@ -698,9 +808,18 @@ fn process(
             remaining_secs: route::eta_seconds(&config, tokens, remaining),
         });
     }
-    let (state, class) = end.unwrap_or((store::DONE, None));
+    let (state, class) = end.unwrap_or(if total > 0 && gave_up == total {
+        (store::FAILED, Some("invalid_output"))
+    } else {
+        (store::DONE, None)
+    });
     op.write(|tx| -> Result<(), LlmError> {
-        store::end_job(tx, &job.job_id, state, class.filter(|_| state == store::FAILED))?;
+        store::end_job(
+            tx,
+            &job.job_id,
+            state,
+            class.filter(|_| state == store::FAILED),
+        )?;
         Ok(())
     })?;
     job_result(session, &job.job_id, models)
@@ -730,7 +849,11 @@ fn call_chunk(
     let call_id = uuid_v7().map_err(|error| LlmError::Db(error.to_string()))?;
     let version = template.version();
     let profile = route::profile(config.tier);
-    let params = protocol::params_summary(mode, profile.max_tokens, protocol::sends_thinking_off(config.kind));
+    let params = protocol::params_summary(
+        mode,
+        profile.max_tokens,
+        protocol::sends_thinking_off(config.kind),
+    );
     let mut hasher = Sha256::new();
     hasher.update(template.system.as_bytes());
     hasher.update([0]);
@@ -759,12 +882,27 @@ fn call_chunk(
         Ok(())
     })?;
     let started = Instant::now();
-    let answer = exchange::ask(target, Purpose::ProjectData, mode, template, &work.user, profile, &|| watch.check());
+    let answer = exchange::ask(
+        target,
+        Purpose::ProjectData,
+        mode,
+        template,
+        &work.user,
+        profile,
+        &|| watch.check(),
+    );
     let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
-    let spec = |status: &'static str, address: Option<&'static str>, tokens: (Option<u64>, Option<u64>)| {
-        let mut detail = details::llm_call(&config.name, config::kind_label(config.kind), address, status)
-            .id("job_id", &job.job_id)
-            .count("chunk", index as u64);
+    let spec = |status: &'static str,
+                address: Option<&'static str>,
+                tokens: (Option<u64>, Option<u64>)| {
+        let mut detail = details::llm_call(
+            &config.name,
+            config::kind_label(config.kind),
+            address,
+            status,
+        )
+        .id("job_id", &job.job_id)
+        .count("chunk", index as u64);
         if let Some(tokens) = tokens.0 {
             detail = detail.count("prompt_tokens", tokens);
         }
@@ -779,7 +917,11 @@ fn call_chunk(
         Err(error) => {
             let class = error.class();
             let address = error.address().map(gate::class_label);
-            let status = if error.is_cancelled() { "cancelled" } else { "error" };
+            let status = if error.is_cancelled() {
+                "cancelled"
+            } else {
+                "error"
+            };
             let finish = |tx: &mut crate::infra::db::Tx<'_>| -> Result<(), LlmError> {
                 store::finish_call(
                     tx,
@@ -800,19 +942,29 @@ fn call_chunk(
                 && gate_error.is_denial()
             {
                 // 闸门拒绝：审计结果 `denied`（写入口按错误的 outcome 记），调用记录另行收尾。
-                let denied = session
-                    .db
-                    .write(spec(status, address, (None, None)), |_| -> Result<(), LlmError> {
-                        Err(LlmError::Denied(gate_error.message()))
-                    });
+                let denied = session.db.write(
+                    spec(status, address, (None, None)),
+                    |_| -> Result<(), LlmError> {
+                        Err(LlmError::Denied {
+                            class: gate_error.class(),
+                            message: gate_error.message(),
+                        })
+                    },
+                );
                 if let Err(crate::infra::db::WriteError::Audit(error)) = denied {
                     return Err(LlmError::Db(error.to_string()));
                 }
                 op.write(finish)?;
             } else {
-                session.db.write_recording_failure(spec(status, address, (None, None)), finish)?;
+                session
+                    .db
+                    .write_recording_failure(spec(status, address, (None, None)), finish)?;
             }
-            Ok(ChunkOutcome::Fatal(if error.is_cancelled() { "cancelled" } else { class }))
+            Ok(ChunkOutcome::Fatal(if error.is_cancelled() {
+                "cancelled"
+            } else {
+                class
+            }))
         }
         Ok(Answer {
             called,
@@ -821,20 +973,33 @@ fn call_chunk(
             invalid,
         }) => {
             let address = gate::class_label(called.address);
-            let tokens = (called.completion.prompt_tokens, called.completion.output_tokens);
+            let tokens = (
+                called.completion.prompt_tokens,
+                called.completion.output_tokens,
+            );
             let output: String = called.completion.text.chars().take(OUTPUT_KEEP).collect();
             let grounded: Vec<Grounded> = match &value {
                 None => Vec::new(),
                 Some(value) => match job.task {
                     LlmTask::Classify => ground::classification(value),
-                    LlmTask::HeaderMap => ground::header_map(work.header.as_deref().unwrap_or_default(), value),
+                    LlmTask::HeaderMap => {
+                        ground::header_map(work.header.as_deref().unwrap_or_default(), value)
+                    }
                     LlmTask::NoteExtract | LlmTask::BlockExtract => {
-                        let blocks = work.chunk.as_ref().map(|chunk| chunk.blocks.as_slice()).unwrap_or_default();
+                        let blocks = work
+                            .chunk
+                            .as_ref()
+                            .map(|chunk| chunk.blocks.as_slice())
+                            .unwrap_or_default();
                         ground::extraction(blocks, value)
                     }
                 },
             };
-            let status = if value.is_some() { "ok" } else { "invalid_output" };
+            let status = if value.is_some() {
+                "ok"
+            } else {
+                "invalid_output"
+            };
             let mut rows = Vec::new();
             for item in grounded {
                 rows.push(CandidateRow {
@@ -852,7 +1017,12 @@ fn call_chunk(
                     evidence: item.evidence,
                     from_text: item.from,
                     to_text: item.to,
-                    state: if item.reason.is_none() { "accepted" } else { "rejected" }.to_string(),
+                    state: if item.reason.is_none() {
+                        "accepted"
+                    } else {
+                        "rejected"
+                    }
+                    .to_string(),
                     reason: item.reason.map(str::to_string),
                     config_name: config.name.clone(),
                     model: config.model.clone(),
@@ -883,17 +1053,23 @@ fn call_chunk(
                 let _ = detail_extra;
                 Ok(())
             })?;
-            Ok(if value.is_some() { ChunkOutcome::Done } else { ChunkOutcome::Invalid })
+            Ok(if value.is_some() {
+                ChunkOutcome::Done
+            } else {
+                ChunkOutcome::Invalid
+            })
         }
     }
 }
 
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -939,7 +1115,11 @@ pub(crate) fn job_view(job: &JobRow, configs: &[ConfigRow]) -> LlmJobView {
         .config_name
         .clone()
         .or_else(|| job.pinned_config.clone())
-        .or_else(|| route::choose(configs, job.task, None, None).ok().map(|config| config.name.clone()))
+        .or_else(|| {
+            route::choose(configs, job.task, None, None)
+                .ok()
+                .map(|config| config.name.clone())
+        })
         .unwrap_or_default();
     let open = job.state == store::QUEUED || job.state == store::RUNNING;
     let eta_seconds = if open {
@@ -970,7 +1150,11 @@ pub(crate) fn job_view(job: &JobRow, configs: &[ConfigRow]) -> LlmJobView {
     }
 }
 
-fn job_result(session: &ProjectSession, job_id: &str, models: &Models<'_>) -> Result<LlmJobResult, LlmError> {
+fn job_result(
+    session: &ProjectSession,
+    job_id: &str,
+    models: &Models<'_>,
+) -> Result<LlmJobResult, LlmError> {
     let (job, rows, calls, previous) = session
         .db
         .read(|view| {
@@ -992,7 +1176,11 @@ fn job_result(session: &ProjectSession, job_id: &str, models: &Models<'_>) -> Re
         })
         .map_err(db_error)?;
     let comparison = previous.map(|(previous, previous_rows)| {
-        let now: BTreeSet<_> = rows.iter().filter(|row| row.state == "accepted").map(candidate_key).collect();
+        let now: BTreeSet<_> = rows
+            .iter()
+            .filter(|row| row.state == "accepted")
+            .map(candidate_key)
+            .collect();
         let before: BTreeSet<_> = previous_rows
             .iter()
             .filter(|row| row.state == "accepted")
@@ -1059,11 +1247,18 @@ pub(crate) fn queue_report(
     let (paused, open, recent) = session
         .db
         .read(|view| {
-            let recent = if all { store::recent_jobs(view, 50)? } else { Vec::new() };
+            let recent = if all {
+                store::recent_jobs(view, 50)?
+            } else {
+                Vec::new()
+            };
             Ok((store::paused(view)?, store::open_jobs(view)?, recent))
         })
         .map_err(db_error)?;
-    let mut jobs: Vec<LlmJobView> = open.iter().map(|job| job_view(job, &models.configs)).collect();
+    let mut jobs: Vec<LlmJobView> = open
+        .iter()
+        .map(|job| job_view(job, &models.configs))
+        .collect();
     let eta_seconds = if jobs.is_empty() {
         None
     } else {
@@ -1071,7 +1266,10 @@ pub(crate) fn queue_report(
             .map(|job| job.eta_seconds)
             .try_fold(0u64, |sum, eta| eta.map(|eta| sum + eta))
     };
-    for job in recent.iter().filter(|job| job.state != store::QUEUED && job.state != store::RUNNING) {
+    for job in recent
+        .iter()
+        .filter(|job| job.state != store::QUEUED && job.state != store::RUNNING)
+    {
         jobs.push(job_view(job, &models.configs));
     }
     Ok(LlmQueueReport {
@@ -1101,9 +1299,15 @@ pub(crate) fn set_paused(session: &ProjectSession, paused: bool) -> Result<bool,
 }
 
 /// `llm queue-cancel`：取消一个任务（ID 或至少 8 个字符的前缀）或全部没结束的任务。返回取消的个数。
-pub(crate) fn cancel(session: &ProjectSession, job: Option<&str>, all: bool) -> Result<u32, LlmError> {
+pub(crate) fn cancel(
+    session: &ProjectSession,
+    job: Option<&str>,
+    all: bool,
+) -> Result<u32, LlmError> {
     if all == job.is_some() {
-        return Err(LlmError::Usage("llm queue-cancel 要么给任务 ID，要么加 --all，二者选一".into()));
+        return Err(LlmError::Usage(
+            "llm queue-cancel 要么给任务 ID，要么加 --all，二者选一".into(),
+        ));
     }
     let target = match job {
         None => None,
@@ -1111,7 +1315,10 @@ pub(crate) fn cancel(session: &ProjectSession, job: Option<&str>, all: bool) -> 
             if prefix.len() < 8 {
                 return Err(LlmError::Usage("任务 ID 至少给 8 个字符".into()));
             }
-            let ids = session.db.read(|view| store::jobs_by_prefix(view, prefix)).map_err(db_error)?;
+            let ids = session
+                .db
+                .read(|view| store::jobs_by_prefix(view, prefix))
+                .map_err(db_error)?;
             match ids.as_slice() {
                 [] => return Err(LlmError::NotFound(format!("找不到任务 {prefix}"))),
                 [id] => Some(id.clone()),
@@ -1133,7 +1340,11 @@ pub(crate) fn cancel(session: &ProjectSession, job: Option<&str>, all: bool) -> 
                 None => store::cancel_all(tx)?,
                 Some(id) => u64::from(store::end_job(tx, id, store::CANCELLED, None)?),
             };
-            tx.set_detail(AuditDetail::new().label("op", "cancel").count("jobs", count));
+            tx.set_detail(
+                AuditDetail::new()
+                    .label("op", "cancel")
+                    .count("jobs", count),
+            );
             Ok(count)
         },
     )?;
@@ -1153,7 +1364,6 @@ pub(crate) fn resume(
     queue_report(session, models, false, u32::from(changed))
 }
 
-
 /// `llm candidates`：一个文档的候选（窄接口 [`super::candidates_of_document`]）。
 pub(crate) fn candidates(
     session: &ProjectSession,
@@ -1165,8 +1375,15 @@ pub(crate) fn candidates(
         .db
         .read(|view| super::candidates_of_document(view, &document_id))
         .map_err(db_error)?;
-    let hidden = if rejected { 0 } else { all.iter().filter(|item| item.state != "accepted").count() };
-    let candidates = all.into_iter().filter(|item| rejected || item.state == "accepted").collect();
+    let hidden = if rejected {
+        0
+    } else {
+        all.iter().filter(|item| item.state != "accepted").count()
+    };
+    let candidates = all
+        .into_iter()
+        .filter(|item| rejected || item.state == "accepted")
+        .collect();
     Ok(LlmCandidateList {
         document_id,
         candidates,

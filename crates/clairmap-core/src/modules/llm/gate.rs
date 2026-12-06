@@ -181,24 +181,31 @@ pub(crate) enum InferError {
 }
 
 /// 按去向与地址类别给出提醒（`config-add`、`config-show`、`test`、`doctor` 共用；不在每次调用时打断）。
-pub(crate) fn warnings(kind: LlmKind, class: Option<AddressClass>, secure: bool) -> Vec<LlmWarning> {
+pub(crate) fn warnings(
+    kind: LlmKind,
+    class: Option<AddressClass>,
+    secure: bool,
+) -> Vec<LlmWarning> {
     let mut out = Vec::new();
     if kind == LlmKind::SelfHosted && class == Some(AddressClass::Public) {
         out.push(LlmWarning {
             code: "public_address".into(),
             message: "这套自托管配置解析到公网地址：内容会以明文离开本机网络到达该服务器。请确认服务器是你自己的，并建议使用 HTTPS".into(),
         });
-        if !secure {
-            out.push(LlmWarning {
-                code: "plain_http_public".into(),
-                message: "公网地址上用的是 http://，传输不加密：建议改用 https://".into(),
-            });
-        }
+    }
+    // 公网地址上的 http://（自托管与在线服务都算）：内容与 API Key 都不加密地经过公网。
+    if class == Some(AddressClass::Public) && !secure {
+        out.push(LlmWarning {
+            code: "plain_http_public".into(),
+            message: "公网地址上用的是 http://，传输不加密（API Key 也是明文）：建议改用 https://"
+                .into(),
+        });
     }
     if kind == LlmKind::Online {
         out.push(LlmWarning {
             code: "online_gated".into(),
-            message: "在线服务在假名化（LLM-011，M4）可用之前不能处理项目数据，只能做连通测试".into(),
+            message: "在线服务在假名化（LLM-011，M4）可用之前不能处理项目数据，只能做连通测试"
+                .into(),
         });
     }
     out
@@ -275,6 +282,15 @@ mod tests {
             ["public_address", "plain_http_public"]
         );
         assert!(warnings(LlmKind::SelfHosted, Some(AddressClass::Private), false).is_empty());
+        // 在线服务用 http:// 连公网：同样提醒（API Key 会明文经过公网）；https 时只有在线服务本身的说明。
+        let online = |secure| -> Vec<String> {
+            warnings(LlmKind::Online, Some(AddressClass::Public), secure)
+                .into_iter()
+                .map(|w| w.code)
+                .collect()
+        };
+        assert_eq!(online(false), ["plain_http_public", "online_gated"]);
+        assert_eq!(online(true), ["online_gated"]);
     }
 
     #[test]

@@ -275,6 +275,7 @@ fn check_global_db(
                 out.extend(ocr_cache_finding(&stats));
                 *cache = Some(stats);
             }
+            out.extend(llm_findings(&db));
             let has_default = entries.iter().any(|entry| {
                 entry.is_default
                     && matches!(entry.state, ProjectState::Active | ProjectState::Archived)
@@ -464,6 +465,29 @@ fn ocr_cache_finding(stats: &DoctorOcrCache) -> Option<DoctorFinding> {
         ),
         path: None,
     })
+}
+
+/// `LLM_CONFIG_NOTICE`（公网地址的提醒是警告，在线服务的说明是提示）：模型配置的出机提醒（LLM-002，ADR-0039 D91），每套配置每条提醒一项；只有配置名与提醒，
+/// 没有 Base URL 与地址。读不了（如语义分析模块的迁移还没执行）时不报。
+fn llm_findings(db: &ReadOnlyDb) -> Vec<DoctorFinding> {
+    db.read(crate::modules::llm::config::doctor_warnings)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, warning)| DoctorFinding {
+            code: codes::LLM_CONFIG_NOTICE.to_string(),
+            // 在线服务的提醒只是说明现状（提示）；公网地址的两条是警告。
+            level: if warning.code == "online_gated" { FindingLevel::Info } else { FindingLevel::Warning },
+            message: format!("模型配置 {name}：{}", warning.message),
+            fix: Some(match warning.code.as_str() {
+                "online_gated" => "不需要处理；在线服务现在只能用 clairmap llm test 做连通测试".to_string(),
+                "plain_http_public" => format!(
+                    "改用 https:// 的地址：clairmap llm config-add {name} --replace 重新加入（API Key 不给就沿用原来的）"
+                ),
+                _ => "确认服务器是你自己的；内容不想以明文经过公网时，改用 HTTPS 或放到内网".to_string(),
+            }),
+            path: None,
+        })
+        .collect()
 }
 
 fn check_projects(data_dir: &Path, entries: &[RegistryEntry], out: &mut Vec<DoctorFinding>) {

@@ -386,8 +386,11 @@ fn read_api_key(
         (true, Some(_)) | (false, None) => return Ok(None),
         (true, None) => match context.terminal.io.read_stdin_line(MAX) {
             Ok(Some(mut line)) => {
-                let text = String::from_utf8(std::mem::take(&mut *line))
-                    .map_err(|_| CommandError::usage("API Key 不是合法的 UTF-8 文本"))?;
+                let text = String::from_utf8(std::mem::take(&mut *line)).map_err(|error| {
+                    // 不合法的字节也是 Key 的一部分：清零后再丢弃。
+                    drop(Zeroizing::new(error.into_bytes()));
+                    CommandError::usage("API Key 不是合法的 UTF-8 文本")
+                })?;
                 Zeroizing::new(text)
             }
             Ok(None) => return Err(CommandError::usage("标准输入里没有读到 API Key")),

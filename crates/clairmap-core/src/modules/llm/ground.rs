@@ -120,7 +120,10 @@ fn find(blocks: &[(String, String)], needle: &str) -> Option<Hit> {
         if chars.len() < needle.len() {
             continue;
         }
-        if let Some(start) = chars.windows(needle.len()).position(|window| window == needle.as_slice()) {
+        if let Some(start) = chars
+            .windows(needle.len())
+            .position(|window| window == needle.as_slice())
+        {
             let first = origin[start];
             let last = origin[start + needle.len() - 1];
             return Some(Hit {
@@ -136,7 +139,10 @@ fn find(blocks: &[(String, String)], needle: &str) -> Option<Hit> {
 fn contains(haystack: &str, needle: &str) -> bool {
     let haystack = normalized_key(haystack);
     let needle = normalized_key(needle);
-    !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle.as_slice())
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle.as_slice())
 }
 
 /// 实体类型名 → 类型；不认识为 `None`。
@@ -159,7 +165,12 @@ pub(crate) fn extraction(blocks: &[(String, String)], output: &Value) -> Vec<Gro
     // 通过的实体：规范化文本 → 类型。
     let mut accepted: Vec<(Vec<char>, EntityType)> = Vec::new();
     let mut seen = HashSet::new();
-    for item in output.get("entities").and_then(Value::as_array).into_iter().flatten() {
+    for item in output
+        .get("entities")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let label = text_of(item, "type");
         let text = text_of(item, "text").trim();
         if !seen.insert((label.to_string(), normalized_key(text))) {
@@ -186,10 +197,18 @@ pub(crate) fn extraction(blocks: &[(String, String)], output: &Value) -> Vec<Gro
     }
     let endpoint = |text: &str| {
         let key = normalized_key(text);
-        accepted.iter().find(|(entity, _)| *entity == key).map(|(_, kind)| *kind)
+        accepted
+            .iter()
+            .find(|(entity, _)| *entity == key)
+            .map(|(_, kind)| *kind)
     };
     let mut seen = HashSet::new();
-    for item in output.get("relations").and_then(Value::as_array).into_iter().flatten() {
+    for item in output
+        .get("relations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let label = text_of(item, "type");
         let from = text_of(item, "from").trim();
         let to = text_of(item, "to").trim();
@@ -201,7 +220,8 @@ pub(crate) fn extraction(blocks: &[(String, String)], output: &Value) -> Vec<Gro
         candidate.from = Some(from.to_string());
         candidate.to = Some(to.to_string());
         candidate.evidence = Some(evidence.to_string());
-        let Some(relation) = relation_type(label).filter(|relation| RELATIONS.contains(relation)) else {
+        let Some(relation) = relation_type(label).filter(|relation| RELATIONS.contains(relation))
+        else {
             results.push(candidate.reject("unknown_type"));
             continue;
         };
@@ -227,14 +247,25 @@ pub(crate) fn extraction(blocks: &[(String, String)], output: &Value) -> Vec<Gro
 pub(crate) fn header_map(header: &[(String, String)], output: &Value) -> Vec<Grounded> {
     let mut results = Vec::new();
     let mut seen = HashSet::new();
-    for item in output.get("columns").and_then(Value::as_array).into_iter().flatten() {
-        let index = item.get("index").and_then(Value::as_u64).unwrap_or(u64::MAX);
+    for item in output
+        .get("columns")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let index = item
+            .get("index")
+            .and_then(Value::as_u64)
+            .unwrap_or(u64::MAX);
         let label = text_of(item, "type");
         if !seen.insert(index) {
             continue;
         }
         let candidate = Grounded::new("column", label, &index.to_string());
-        let Some((block_id, text)) = usize::try_from(index).ok().and_then(|index| header.get(index)) else {
+        let Some((block_id, text)) = usize::try_from(index)
+            .ok()
+            .and_then(|index| header.get(index))
+        else {
             results.push(candidate.reject("out_of_range"));
             continue;
         };
@@ -268,8 +299,14 @@ mod tests {
 
     fn blocks() -> Vec<(String, String)> {
         vec![
-            ("b1".to_string(), "信息中心的张三负责ＯＡ系统的运维。".to_string()),
-            ("b2".to_string(), "李四  是 财务部 的成员，电话 13800000000。".to_string()),
+            (
+                "b1".to_string(),
+                "信息中心的张三负责ＯＡ系统的运维。".to_string(),
+            ),
+            (
+                "b2".to_string(),
+                "李四  是 财务部 的成员，电话 13800000000。".to_string(),
+            ),
         ]
     }
 
@@ -290,14 +327,21 @@ mod tests {
         let by_text = |text: &str| results.iter().find(|item| item.value == text).unwrap();
         let zhang = by_text("张三");
         assert!(zhang.accepted());
-        assert_eq!((zhang.block_id.as_deref(), zhang.offset, zhang.length), (Some("b1"), Some(5), Some(2)));
+        assert_eq!(
+            (zhang.block_id.as_deref(), zhang.offset, zhang.length),
+            (Some("b1"), Some(5), Some(2))
+        );
         // 全角的 ＯＡ 与模型写的半角 OA 视为同一写法，位置按原文算。
         let oa = by_text("OA系统");
         assert!(oa.accepted());
         assert_eq!((oa.offset, oa.length), (Some(9), Some(4)));
         assert_eq!(by_text("王五").reason, Some("not_in_source"));
         assert_eq!(by_text("13800000000").reason, Some("forbidden_type"));
-        assert!(results.iter().any(|item| item.label == "spaceship" && item.reason == Some("unknown_type")));
+        assert!(
+            results
+                .iter()
+                .any(|item| item.label == "spaceship" && item.reason == Some("unknown_type"))
+        );
         // 连续空白规范化后命中，长度按原文（含两个空格）。
         let li = by_text("李四 是");
         assert!(li.accepted());
@@ -322,7 +366,10 @@ mod tests {
             ],
         });
         let results = extraction(&blocks(), &output);
-        let relations: Vec<_> = results.iter().filter(|item| item.kind == "relation").collect();
+        let relations: Vec<_> = results
+            .iter()
+            .filter(|item| item.kind == "relation")
+            .collect();
         assert!(relations[0].accepted(), "{:?}", relations[0]);
         assert_eq!(relations[0].block_id.as_deref(), Some("b1"));
         // 依据句不是原文（少了空格之外的字）→ 不在原文。

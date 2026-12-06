@@ -187,11 +187,20 @@ pub fn registry() -> Vec<Contract> {
         ),
         contract::<llm_cmd::LlmConfigAddParams>("cli.llm-config-add-params", cli::ENVELOPE_VERSION),
         contract::<llm_cmd::LlmConfigAddResult>("cli.llm-config-add-result", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmConfigTargetParams>("cli.llm-config-target-params", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmConfigListParams>("cli.llm-config-list-params", cli::ENVELOPE_VERSION),
+        contract::<llm_cmd::LlmConfigTargetParams>(
+            "cli.llm-config-target-params",
+            cli::ENVELOPE_VERSION,
+        ),
+        contract::<llm_cmd::LlmConfigListParams>(
+            "cli.llm-config-list-params",
+            cli::ENVELOPE_VERSION,
+        ),
         contract::<llm_cmd::LlmConfigList>("cli.llm-config-list", cli::ENVELOPE_VERSION),
         contract::<llm_cmd::LlmConfigDetail>("cli.llm-config-detail", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmConfigChangeResult>("cli.llm-config-change-result", cli::ENVELOPE_VERSION),
+        contract::<llm_cmd::LlmConfigChangeResult>(
+            "cli.llm-config-change-result",
+            cli::ENVELOPE_VERSION,
+        ),
         contract::<llm_cmd::LlmTestParams>("cli.llm-test-params", cli::ENVELOPE_VERSION),
         contract::<llm_cmd::LlmTestReport>("cli.llm-test-report", cli::ENVELOPE_VERSION),
         contract::<llm_cmd::LlmHwParams>("cli.llm-hw-params", cli::ENVELOPE_VERSION),
@@ -199,10 +208,19 @@ pub fn registry() -> Vec<Contract> {
         contract::<llm_cmd::LlmRunParams>("cli.llm-run-params", cli::ENVELOPE_VERSION),
         contract::<llm_cmd::LlmRunReport>("cli.llm-run-report", cli::ENVELOPE_VERSION),
         contract::<llm_cmd::LlmQueueParams>("cli.llm-queue-params", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmQueueControlParams>("cli.llm-queue-control-params", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmQueueCancelParams>("cli.llm-queue-cancel-params", cli::ENVELOPE_VERSION),
+        contract::<llm_cmd::LlmQueueControlParams>(
+            "cli.llm-queue-control-params",
+            cli::ENVELOPE_VERSION,
+        ),
+        contract::<llm_cmd::LlmQueueCancelParams>(
+            "cli.llm-queue-cancel-params",
+            cli::ENVELOPE_VERSION,
+        ),
         contract::<llm_cmd::LlmQueueReport>("cli.llm-queue-report", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmCandidatesParams>("cli.llm-candidates-params", cli::ENVELOPE_VERSION),
+        contract::<llm_cmd::LlmCandidatesParams>(
+            "cli.llm-candidates-params",
+            cli::ENVELOPE_VERSION,
+        ),
         contract::<llm_cmd::LlmCandidateList>("cli.llm-candidate-list", cli::ENVELOPE_VERSION),
         contract::<ontology::DecisionOp>("ontology.decision-op", ontology::ONTOLOGY_VERSION),
         contract::<ontology::Entity>("ontology.entity", ontology::ONTOLOGY_VERSION),
@@ -283,7 +301,7 @@ mod tests {
                 contract.name
             );
         }
-        assert_eq!(names.len(), 97);
+        assert_eq!(names.len(), 116);
     }
 
     // REQ: SBX-006

@@ -236,7 +236,8 @@ pub(crate) const RENDERERS: &[(&str, Renderer)] = &[
         serde_json::from_value(data.clone())
             .map(|report: LogVerifyReport| log_verify(&report))
             .ok()
-    }),    ("llm.config-add", |data| {
+    }),
+    ("llm.config-add", |data| {
         serde_json::from_value(data.clone())
             .map(|value: clairmap_contracts::llm_cmd::LlmConfigAddResult| llm::config_add(&value))
             .ok()
@@ -253,12 +254,20 @@ pub(crate) const RENDERERS: &[(&str, Renderer)] = &[
     }),
     ("llm.config-default", |data| {
         serde_json::from_value(data.clone())
-            .map(|value: clairmap_contracts::llm_cmd::LlmConfigChangeResult| llm::config_change(&value))
+            .map(
+                |value: clairmap_contracts::llm_cmd::LlmConfigChangeResult| {
+                    llm::config_change(&value)
+                },
+            )
             .ok()
     }),
     ("llm.config-remove", |data| {
         serde_json::from_value(data.clone())
-            .map(|value: clairmap_contracts::llm_cmd::LlmConfigChangeResult| llm::config_change(&value))
+            .map(
+                |value: clairmap_contracts::llm_cmd::LlmConfigChangeResult| {
+                    llm::config_change(&value)
+                },
+            )
             .ok()
     }),
     ("llm.test", |data| {

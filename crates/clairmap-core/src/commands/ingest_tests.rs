@@ -1140,8 +1140,8 @@ fn arc_007_the_registry_orders_the_new_groups_between_projects_and_config() {
     assert_eq!(
         groups,
         [
-            "client", "project", "batch", "doc", "note", "parse", "password", "llm", "config", "log",
-            "key"
+            "client", "project", "batch", "doc", "note", "parse", "password", "llm", "config",
+            "log", "key"
         ]
     );
 }
