@@ -1,7 +1,266 @@
-# 内置规则包（ADR-0039 D96 第 6 点）：身份：身份证、手机号、邮箱。
-# 步骤 0 的占位内容：零条规则的合法包；规则由 s8-a5 / s8-b1 / s8-b3 填写。
+# 内置规则包（ADR-0039 D96 第 6 点）：身份：身份证、手机号、座机与邮箱。
+#
+# 写法约束（ADR-0039 裁决 V2）：正则一律 ASCII 写法——词边界写 (?-u:\b)，数字写 [0-9]，
+# 单词字符写 [0-9A-Za-z_]；不写 Unicode 的 \d、\w、\s，不写不带上界的 .* 与 .+。
+# 号码按 testdata/README 的约定取真实格式与真实号段、校验位有效（D28）；这里全是虚构值。
+
 format_version = 1
 id = "clairmap.identity"
 name = "内置规则：身份"
 version = "1.0.0"
-rules = []
+description = "18 / 15 位公民身份号码、大陆手机号（含 +86 / 0086 与掩码）、座机（含分机）与邮箱。"
+
+[[rules]]
+id = "id.id-card-18"
+name = "18 位公民身份号码"
+category = "identity"
+severity = "high"
+produces = "id_card"
+confidence = 0.85
+validators = ["id_card"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>[1-9][0-9]{5}(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[0-9]{3}[0-9Xx])(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "经办人身份证 110101198503120017 已核验"
+expect = "110101198503120017"
+expect_normalized = "110101198503120017"
+
+[[rules.examples.positive]]
+text = "证件号 310104199207251232"
+expect = "310104199207251232"
+expect_normalized = "310104199207251232"
+
+[[rules.examples.positive]]
+text = "校验位为 X 的号码 44030519881103018x"
+expect = "44030519881103018x"
+expect_normalized = "44030519881103018X"
+
+[[rules.examples.negative]]
+text = "校验位错误的号码 110101198503120018"
+
+[[rules.examples.negative]]
+text = "出生月份不存在的号码 110101198513320017"
+
+[[rules.examples.negative]]
+text = "17 位号码 11010119850312001 不完整"
+
+[[rules]]
+id = "id.id-card-15"
+name = "15 位旧版公民身份号码"
+category = "identity"
+severity = "high"
+produces = "id_card"
+confidence = 0.7
+validators = ["id_card"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>[1-9][0-9]{5}[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[0-9]{3})(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "旧版证件号 110101850312001 需要升位"
+expect = "110101850312001"
+expect_normalized = "110101198503120017"
+
+[[rules.examples.positive]]
+text = "历史档案里的号码 310104920725123"
+expect = "310104920725123"
+expect_normalized = "310104199207251232"
+
+[[rules.examples.negative]]
+text = "校验位错误的 18 位号码 110101198503120018"
+
+[[rules.examples.negative]]
+text = "出生日期不存在的号码 110101851332001"
+
+[[rules]]
+id = "id.phone-mobile"
+name = "大陆手机号"
+category = "identity"
+severity = "medium"
+produces = "phone"
+confidence = 0.7
+validators = ["phone"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9])(?P<value>(?:(?:\+|00)86[ -]?)?1[3-9][0-9]{9})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "line_kind"
+value = "mobile"
+
+[[rules.examples.positive]]
+text = "联系电话 13800001234 请勿外传"
+expect = "13800001234"
+expect_normalized = "+8613800001234"
+expect_attributes = [{ name = "line_kind", value = "mobile" }]
+
+[[rules.examples.positive]]
+text = "国际号码 +86 13912345678"
+expect = "+86 13912345678"
+expect_normalized = "+8613912345678"
+
+[[rules.examples.positive]]
+text = "备用号码 0086-18612345678"
+expect = "0086-18612345678"
+expect_normalized = "+8618612345678"
+
+[[rules.examples.negative]]
+text = "号段不对的 12800001234"
+
+[[rules.examples.negative]]
+text = "位数不足的 1380000123"
+
+[[rules.examples.negative]]
+text = "时间 2026-12-06 12:30:45"
+
+[[rules]]
+id = "id.phone-landline"
+name = "大陆座机号"
+category = "identity"
+severity = "medium"
+produces = "phone"
+confidence = 0.7
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9])(?P<value>0[0-9]{2,3}[- ]?[2-9][0-9]{6,7})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "line_kind"
+value = "landline"
+
+[[rules.examples.positive]]
+text = "总机 010-62345678"
+expect = "010-62345678"
+expect_attributes = [{ name = "line_kind", value = "landline" }]
+
+[[rules.examples.positive]]
+text = "分部电话 0755-62345678"
+expect = "0755-62345678"
+
+[[rules.examples.negative]]
+text = "日期 2026-07-15 不是电话"
+
+[[rules.examples.negative]]
+text = "号段不对的座机 010-12345678"
+
+[[rules]]
+id = "id.phone-landline-ext"
+name = "带分机的座机号"
+category = "identity"
+severity = "medium"
+produces = "phone"
+confidence = 0.7
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9])(?P<value>0[0-9]{2,3}[- ]?[2-9][0-9]{6,7})(?:[ ]?(?:转|(?i-u:ext)\.?)[ ]?(?P<ext>[0-9]{1,6}))(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "line_kind"
+value = "landline"
+
+[[rules.attributes]]
+name = "extension"
+group = "ext"
+
+[[rules.examples.positive]]
+text = "前台 010-62345678 转 8001"
+expect = "010-62345678"
+expect_attributes = [{ name = "extension", value = "8001" }]
+
+[[rules.examples.positive]]
+text = "联系 0755-62345678 ext. 801"
+expect = "0755-62345678"
+expect_attributes = [{ name = "extension", value = "801" }]
+
+[[rules.examples.negative]]
+text = "前台 010-62345678 转"
+
+[[rules.examples.negative]]
+text = "分机写成字母 010-62345678 转 12a"
+
+[[rules]]
+id = "id.phone-masked"
+name = "掩码手机号"
+category = "identity"
+severity = "low"
+produces = "phone"
+confidence = 0.6
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9])(?P<value>1[3-9][0-9](?:[ ]?[*•×]{4,8}[ ]?)[0-9]{0,4})(?:$|[^0-9])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "客户手机 138****1234 已脱敏"
+expect = "138****1234"
+expect_attributes = [{ name = "partial", value = "true" }]
+
+[[rules.examples.positive]]
+text = "联系人 139 •••• 5678"
+expect = "139 •••• 5678"
+expect_attributes = [{ name = "partial", value = "true" }]
+
+[[rules.examples.positive]]
+text = "只保留前三位 137××××"
+expect = "137××××"
+expect_attributes = [{ name = "partial", value = "true" }]
+
+[[rules.examples.negative]]
+text = "明文手机号 13812345678 不是掩码"
+
+[[rules.examples.negative]]
+text = "掩码过长 138****12345678"
+
+[[rules]]
+id = "id.email"
+name = "邮箱"
+category = "identity"
+severity = "medium"
+produces = "email"
+confidence = 0.7
+validators = ["email"]
+
+[rules.matcher]
+type = "regex"
+pattern = '''(?:^|[^0-9A-Za-z._%+-])(?P<value>[0-9A-Za-z._%+-]+@(?:[^ \t\r\n<>"'/\\?#@:;,.!()\[\]{}，。；、）】]+\.){1,8}[^ \t\r\n<>"'/\\?#@:;,.!()\[\]{}，。；、）】0-9-]+)(?:$|[^0-9A-Za-z-])'''
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "联系邮箱 alice.wang@example.com 已确认"
+expect = "alice.wang@example.com"
+expect_normalized = "alice.wang@example.com"
+
+[[rules.examples.positive]]
+text = "邮箱 Alice.Wang@Example.COM 大小写混合"
+expect = "Alice.Wang@Example.COM"
+expect_normalized = "Alice.Wang@example.com"
+
+[[rules.examples.positive]]
+text = "收件人 bob@api.example.org"
+expect = "bob@api.example.org"
+expect_normalized = "bob@api.example.org"
+
+[[rules.examples.negative]]
+text = "缺少域名的 user@ 不是邮箱"
+
+[[rules.examples.negative]]
+text = "缺少本地部分的 @example.com 不是邮箱"
+
+[[rules.examples.negative]]
+text = "写成 alice at example.com 不是邮箱"
+
+[[rules.examples.negative]]
+text = "IP 形式的 alice@1.2.3.4 不是邮箱"
