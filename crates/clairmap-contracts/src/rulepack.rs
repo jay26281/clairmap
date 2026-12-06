@@ -62,7 +62,7 @@ pub struct Rule {
     /// 上下文关键词命中加 `context.weight`，结果夹在 [0, 1]。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0.0, max = 1.0))]
-    pub confidence: Option<f32>,
+    pub confidence: Option<f64>,
     /// 单个匹配的最大字节数；缺省 2048，上限 65536（ADR-0039 D94 第 2 点）。超长的候选丢弃并计数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65_536))]
@@ -282,11 +282,11 @@ pub struct ContextBoost {
     pub window: u32,
     /// 加权值；只在填了 `keywords` 时使用，缺省为 0。
     #[serde(default, skip_serializing_if = "is_zero")]
-    pub weight: f32,
+    pub weight: f64,
 }
 
 /// 供 `skip_serializing_if` 使用。
-fn is_zero(value: &f32) -> bool {
+fn is_zero(value: &f64) -> bool {
     *value == 0.0
 }
 

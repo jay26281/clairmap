@@ -38,7 +38,7 @@
         },
         "weight": {
           "description": "加权值；只在填了 `keywords` 时使用，缺省为 0。",
-          "format": "float",
+          "format": "double",
           "type": "number"
         },
         "window": {
@@ -729,7 +729,7 @@
         },
         "confidence": {
           "description": "基础置信度，0–1；缺省 0.5（ADR-0039 D96 第 2 点）。校验器通过取它，没有校验器的减 0.1，\n上下文关键词命中加 `context.weight`，结果夹在 [0, 1]。",
-          "format": "float",
+          "format": "double",
           "maximum": 1.0,
           "minimum": 0.0,
           "type": [

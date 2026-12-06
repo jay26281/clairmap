@@ -403,7 +403,7 @@ fn compile_context(
             ac,
             required,
             window: context.window as usize,
-            weight: context.weight,
+            weight: context.weight as f32,
         },
         registered,
     )
@@ -731,7 +731,9 @@ fn compile_rule(
         nested,
         bind_siblings: rule.bind_siblings.clone(),
         exclude,
-        confidence: rule.confidence.unwrap_or(DEFAULT_CONFIDENCE),
+        confidence: rule
+            .confidence
+            .map_or(DEFAULT_CONFIDENCE, |value| value as f32),
         max_len: rule.max_len.map_or(DEFAULT_MAX_LEN, |len| len as usize),
         enabled: false,
         declares_partial: rule.attributes.iter().any(|attribute| {
