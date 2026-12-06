@@ -1,7 +1,637 @@
 # 内置规则包（ADR-0039 D96 第 6 点）：网络：IP、网段、域名、URL、MAC 等网络标识。
-# 步骤 0 的占位内容：零条规则的合法包；规则由 s8-a5 / s8-b1 / s8-b3 填写。
+#
+# 写法约束（ADR-0039 裁决 V2）：正则一律 ASCII 写法——词边界写 (?-u:\b)，数字写 [0-9]，
+# 单词字符写 [0-9A-Za-z_]；不写 Unicode 的 \d、\w、\s，不写不带上界的 .* 与 .+。
+# 值一律为文档保留段（192.0.2.0/24、198.51.100.0/24、203.0.113.0/24、2001:db8::/32）、
+# 保留域名（example.com / example.org / .test）或 RFC 7042 文档 MAC 段。
+#
+# IP 的 scope 属性由按段拆开的规则设置：private / special / doc_example 三条规则的基础置信度
+# 高于通用规则（0.6 对 0.5），同一区间同一类型去重时按置信度取胜（D94 第 5 点），
+# 所以通用规则只给真正的公网地址留下 scope = public。
+
 format_version = 1
 id = "clairmap.network"
 name = "内置规则：网络"
 version = "1.0.0"
-rules = []
+description = "IPv4 / IPv6 / 网段 / 域名 / URL / MAC 的形态识别；IP 按地址段标注 scope。"
+
+[[rules]]
+id = "net.ipv4-public"
+name = "IPv4 地址（通用）"
+category = "network"
+severity = "info"
+produces = "ip"
+confidence = 0.5
+validators = ["ipv4"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>(?:[0-9]{1,3}\.){3}[0-9]{1,3})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "scope"
+value = "public"
+
+[[rules.examples.positive]]
+text = "服务地址 203.0.113.45 已上线"
+expect = "203.0.113.45"
+expect_normalized = "203.0.113.45"
+expect_attributes = [{ name = "scope", value = "public" }]
+
+[[rules.examples.positive]]
+text = "探测到 198.51.100.23，端口未开放"
+expect = "198.51.100.23"
+expect_normalized = "198.51.100.23"
+
+[[rules.examples.negative]]
+text = "版本号 v1.2.3.4 已发布"
+
+[[rules.examples.negative]]
+text = "地址 256.256.256.256 不是合法地址"
+
+[[rules.examples.negative]]
+text = "网关写作 192.0.2 与 10.0.0"
+
+[[rules]]
+id = "net.ipv4-private"
+name = "IPv4 私网地址"
+category = "network"
+severity = "info"
+produces = "ip"
+confidence = 0.6
+validators = ["ipv4"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>(?:10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}))(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "scope"
+value = "private"
+
+[[rules.examples.positive]]
+text = "内网地址 10.2.3.4 已登记"
+expect = "10.2.3.4"
+expect_normalized = "10.2.3.4"
+expect_attributes = [{ name = "scope", value = "private" }]
+
+[[rules.examples.positive]]
+text = "办公网段 172.20.8.1 与数据库 192.168.10.20"
+expect = "172.20.8.1"
+expect_normalized = "172.20.8.1"
+
+[[rules.examples.positive]]
+text = "数据库 192.168.10.20"
+expect = "192.168.10.20"
+expect_normalized = "192.168.10.20"
+
+[[rules.examples.negative]]
+text = "文档地址 198.51.100.7 不在私网段"
+
+[[rules.examples.negative]]
+text = "172.32.0.1 不在私网段内"
+
+[[rules]]
+id = "net.ipv4-special"
+name = "IPv4 特殊用途地址"
+category = "network"
+severity = "info"
+produces = "ip"
+confidence = 0.6
+validators = ["ipv4"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>(?:0\.0\.0\.0|127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|169\.254\.[0-9]{1,3}\.[0-9]{1,3}|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}|2(?:2[4-9]|3[0-9]|4[0-9]|5[0-5])\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}))(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "scope"
+value = "special"
+
+[[rules.examples.positive]]
+text = "本机监听 127.0.0.1 上的代理"
+expect = "127.0.0.1"
+expect_normalized = "127.0.0.1"
+expect_attributes = [{ name = "scope", value = "special" }]
+
+[[rules.examples.positive]]
+text = "链路本地地址 169.254.10.20 不可路由"
+expect = "169.254.10.20"
+expect_normalized = "169.254.10.20"
+
+[[rules.examples.positive]]
+text = "组播地址 224.0.0.1 由协议保留"
+expect = "224.0.0.1"
+expect_normalized = "224.0.0.1"
+
+[[rules.examples.negative]]
+text = "文档地址 192.0.2.1 不属于特殊用途段"
+
+[[rules.examples.negative]]
+text = "地址 0.1.2.3 不是未指定地址"
+
+[[rules]]
+id = "net.ipv4-doc-example"
+name = "IPv4 文档保留段"
+category = "network"
+severity = "info"
+produces = "ip"
+confidence = 0.6
+validators = ["ipv4"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>(?:192\.0\.2|198\.51\.100|203\.0\.113)\.[0-9]{1,3})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "scope"
+value = "doc_example"
+
+[[rules.examples.positive]]
+text = "示例 192.0.2.7 来自 TEST-NET-1"
+expect = "192.0.2.7"
+expect_normalized = "192.0.2.7"
+expect_attributes = [{ name = "scope", value = "doc_example" }]
+
+[[rules.examples.positive]]
+text = "文档地址 203.0.113.99 与 198.51.100.1"
+expect = "203.0.113.99"
+expect_normalized = "203.0.113.99"
+
+[[rules.examples.positive]]
+text = "文档地址 198.51.100.1"
+expect = "198.51.100.1"
+expect_normalized = "198.51.100.1"
+
+[[rules.examples.negative]]
+text = "192.0.3.7 不在文档保留段内"
+
+[[rules.examples.negative]]
+text = "198.51.101.1 不在文档保留段内"
+
+[[rules]]
+id = "net.ipv6-public"
+name = "IPv6 地址（通用）"
+category = "network"
+severity = "info"
+produces = "ip"
+confidence = 0.5
+validators = ["ipv6"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z:.])(?P<value>(?:[0-9A-Fa-f]{0,4}:){2,8}[0-9A-Fa-f]{0,4}(?:\.[0-9]{1,3}){0,4})(?:%[0-9A-Za-z_.-]{1,32})?(?:$|[^0-9A-Za-z:.])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "scope"
+value = "public"
+
+[[rules.examples.positive]]
+text = "服务监听 2001:db8:1:2:3:4:5:6"
+expect = "2001:db8:1:2:3:4:5:6"
+expect_normalized = "2001:db8:1:2:3:4:5:6"
+expect_attributes = [{ name = "scope", value = "public" }]
+
+[[rules.examples.positive]]
+text = "地址 2001:db8:0:0:0:0:0:1 可访问"
+expect = "2001:db8:0:0:0:0:0:1"
+expect_normalized = "2001:db8::1"
+
+[[rules.examples.negative]]
+text = "时间 12:30:45 与 23:59:59 不是地址"
+
+[[rules.examples.negative]]
+text = "MAC 00:1A:2B:3C:4D:5E 不是 IPv6"
+
+[[rules]]
+id = "net.ipv6-private"
+name = "IPv6 私网与链路本地地址"
+category = "network"
+severity = "info"
+produces = "ip"
+confidence = 0.6
+validators = ["ipv6"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z:.])(?P<value>(?:f[cd][0-9A-Fa-f]{2}|fe[89ab][0-9A-Fa-f]):(?:[0-9A-Fa-f]{0,4}:){0,7}[0-9A-Fa-f]{0,4}(?:\.[0-9]{1,3}){0,4})(?:%[0-9A-Za-z_.-]{1,32})?(?:$|[^0-9A-Za-z:.])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "scope"
+value = "private"
+
+[[rules.examples.positive]]
+text = "链路本地地址 fe80::1%eth0 已启用"
+expect = "fe80::1"
+expect_normalized = "fe80::1"
+expect_attributes = [{ name = "scope", value = "private" }]
+
+[[rules.examples.positive]]
+text = "唯一本地地址 fd00::42 仅供内网"
+expect = "fd00::42"
+expect_normalized = "fd00::42"
+
+[[rules.examples.positive]]
+text = "内网地址 fc00::1"
+expect = "fc00::1"
+expect_normalized = "fc00::1"
+
+[[rules.examples.negative]]
+text = "文档地址 2001:db8::1 不是私网地址"
+
+[[rules.examples.negative]]
+text = "地址 fe00::1 不是链路本地地址"
+
+[[rules]]
+id = "net.ipv6-doc-example"
+name = "IPv6 文档保留段"
+category = "network"
+severity = "info"
+produces = "ip"
+confidence = 0.6
+validators = ["ipv6"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z:.])(?P<value>2001:[dD][bB]8:(?:[0-9A-Fa-f]{0,4}:){0,7}[0-9A-Fa-f]{0,4}(?:\.[0-9]{1,3}){0,4})(?:$|[^0-9A-Za-z:.])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "scope"
+value = "doc_example"
+
+[[rules.examples.positive]]
+text = "文档地址 2001:db8::1 用于示例"
+expect = "2001:db8::1"
+expect_normalized = "2001:db8::1"
+expect_attributes = [{ name = "scope", value = "doc_example" }]
+
+[[rules.examples.positive]]
+text = "保留段地址 2001:DB8:0:0::7"
+expect = "2001:DB8:0:0::7"
+expect_normalized = "2001:db8::7"
+
+[[rules.examples.negative]]
+text = "2001:db9::1 不在保留段内"
+
+[[rules.examples.negative]]
+text = "2001:db8 缺少完整地址"
+
+[[rules]]
+id = "net.ipv6-special"
+name = "IPv6 特殊用途地址"
+category = "network"
+severity = "info"
+produces = "ip"
+confidence = 0.6
+validators = ["ipv6"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z:.])(?P<value>(?:::1|::|::ffff:[0-9A-Fa-f:.]{0,32}|ff[0-9A-Fa-f]{2}:[0-9A-Fa-f:]{0,32}))(?:$|[^0-9A-Za-z:.])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "scope"
+value = "special"
+
+[[rules.examples.positive]]
+text = "回环地址 ::1 只在本机可用"
+expect = "::1"
+expect_normalized = "::1"
+expect_attributes = [{ name = "scope", value = "special" }]
+
+[[rules.examples.positive]]
+text = "映射地址 ::ffff:192.0.2.1 需要转换"
+expect = "::ffff:192.0.2.1"
+expect_normalized = "192.0.2.1"
+
+[[rules.examples.positive]]
+text = "组播地址 ff02::1 由协议使用"
+expect = "ff02::1"
+expect_normalized = "ff02::1"
+
+[[rules.examples.negative]]
+text = "文档地址 2001:db8::1 不是特殊地址"
+
+[[rules.examples.negative]]
+text = "地址 ::2 不是回环地址"
+
+[[rules]]
+id = "net.cidr-v4"
+name = "IPv4 网段"
+category = "network"
+severity = "info"
+produces = "cidr"
+confidence = 0.6
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>(?:[0-9]{1,3}\.){3}[0-9]{1,3}/(?:3[0-2]|[12][0-9]|[0-9]))(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "办公网 192.0.2.0/24 已登记"
+expect = "192.0.2.0/24"
+expect_normalized = "192.0.2.0/24"
+
+[[rules.examples.positive]]
+text = "业务网段 203.0.113.16/28"
+expect = "203.0.113.16/28"
+expect_normalized = "203.0.113.16/28"
+
+[[rules.examples.positive]]
+text = "主机位未清零的写法 192.0.2.33/24"
+expect = "192.0.2.33/24"
+expect_normalized = "192.0.2.0/24"
+
+[[rules.examples.negative]]
+text = "前缀长度 192.0.2.0/33 不合法"
+
+[[rules.examples.negative]]
+text = "单地址 10.0.0.0 不是网段"
+
+[[rules.examples.negative]]
+text = "版本号 v1.2.3.4/24 不是网段"
+
+[[rules]]
+id = "net.cidr-v6"
+name = "IPv6 网段"
+category = "network"
+severity = "info"
+produces = "cidr"
+confidence = 0.6
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z:.])(?P<value>(?:[0-9A-Fa-f]{0,4}:){2,8}[0-9A-Fa-f]{0,4}/(?:12[0-8]|1[01][0-9]|[0-9]{1,2}))(?:$|[^0-9])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "文档网段 2001:db8::/32 用于示例"
+expect = "2001:db8::/32"
+expect_normalized = "2001:db8::/32"
+
+[[rules.examples.positive]]
+text = "内网网段 fd00::/8 已启用"
+expect = "fd00::/8"
+expect_normalized = "fd00::/8"
+
+[[rules.examples.negative]]
+text = "前缀 2001:db8::/129 不合法"
+
+[[rules.examples.negative]]
+text = "地址 2001:db8::1 不是网段"
+
+[[rules]]
+id = "net.domain"
+name = "域名"
+category = "network"
+severity = "info"
+produces = "domain"
+confidence = 0.6
+validators = ["domain"]
+exclude = ['(?:^|\.)-', '-(?:\.|$)']
+
+[rules.matcher]
+type = "regex"
+pattern = '''(?:^|[^0-9A-Za-z@._-])(?P<value>(?:\*\.)?(?:[^ \t\r\n<>"'/\\?#@:;,.!()\[\]{}，。；、）】]+\.){1,8}[^ \t\r\n<>"'/\\?#@:;,.!()\[\]{}，。；、）】0-9-]+)(?:$|[^0-9A-Za-z-])'''
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "主站 example.com 已备案"
+expect = "example.com"
+expect_normalized = "example.com"
+
+[[rules.examples.positive]]
+text = "接口域名 api.example.org"
+expect = "api.example.org"
+expect_normalized = "api.example.org"
+
+[[rules.examples.positive]]
+text = "证书覆盖通配域名 *.example.test"
+expect = "*.example.test"
+expect_normalized = "*.example.test"
+
+[[rules.examples.positive]]
+text = "内部服务 例子.example 可访问"
+expect = "例子.example"
+expect_normalized = "xn--fsqu00a.example"
+
+[[rules.examples.negative]]
+text = "版本号 1.2.3.4 已发布"
+
+[[rules.examples.negative]]
+text = "标签 -bad-.example 不是合法域名"
+
+[[rules.examples.negative]]
+text = "超长标签 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example 不是域名"
+
+[[rules]]
+id = "net.url"
+name = "URL（http、https、ftp）"
+category = "network"
+severity = "info"
+produces = "url"
+confidence = 0.65
+max_len = 4096
+validators = ["url"]
+
+[rules.matcher]
+type = "regex"
+pattern = '''(?P<value>(?i-u:https?|ftps?)://(?:(?P<urluser>[^@/ \t\r\n:]+)(?::(?P<urlpass>[^@/ \t\r\n]+))?@)?(?:(?P<hostport>[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+:[0-9]{1,5})|[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+)(?:/(?:[^ \t\r\n<>"'，。；、）】]*[0-9A-Za-z/#=_~-])?)?)'''
+value_group = "value"
+
+[[rules.nested]]
+type = "service"
+group = "hostport"
+relation = "served_by"
+
+[[rules.nested]]
+type = "credential"
+group = "urlpass"
+relation = "part_of"
+
+[[rules.nested.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.examples.positive]]
+text = "管理入口 https://example.com:8443/admin 已开放"
+expect = "https://example.com:8443/admin"
+expect_normalized = "https://example.com:8443/admin"
+expect_nested = [{ type = "service", value = "example.com:8443" }]
+
+[[rules.examples.positive]]
+text = "访问 HTTP://Example.COM/ 即可"
+expect = "HTTP://Example.COM/"
+expect_normalized = "http://example.com/"
+
+[[rules.examples.positive]]
+text = "下载地址 ftp://example.org/pub/file.txt"
+expect = "ftp://example.org/pub/file.txt"
+expect_normalized = "ftp://example.org/pub/file.txt"
+
+[[rules.examples.positive]]
+text = "临时账号 http://alice:s3cr3t-demo@example.com/ 已创建"
+expect = "http://alice:s3cr3t-demo@example.com/"
+expect_normalized = "http://example.com/"
+expect_nested = [{ type = "credential", value = "s3cr3t-demo" }]
+
+[[rules.examples.positive]]
+text = "默认端口 https://example.com:443/x 会自动省略"
+expect = "https://example.com:443/x"
+expect_normalized = "https://example.com/x"
+expect_nested = [{ type = "service", value = "example.com:443" }]
+
+[[rules.examples.positive]]
+text = "路径归一 https://example.com/a/../b"
+expect = "https://example.com/a/../b"
+expect_normalized = "https://example.com/b"
+
+[[rules.examples.negative]]
+text = "域名 example.com 不是完整 URL"
+
+[[rules.examples.negative]]
+text = "写作 http//example.com 缺少冒号"
+
+[[rules.examples.negative]]
+text = "文件名 report.txt 不是 URL"
+
+[[rules]]
+id = "net.url-secret-query"
+name = "带秘密查询参数的 URL"
+category = "network"
+severity = "medium"
+produces = "url"
+confidence = 0.7
+max_len = 4096
+validators = ["url"]
+
+[rules.matcher]
+type = "regex"
+pattern = '''(?P<value>(?i-u:https?)://[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+(?::[0-9]{1,5})?(?:/(?:[^ \t\r\n<>"'，。；、）】]+)?)?[?&](?i-u:token|access_token|refresh_token|id_token|sign|signature|key|apikey|api_key|secret|client_secret|password|passwd|pwd|ticket|auth|sessionid|sid)=(?P<token>[^& \t\r\n<>"']+)[^ \t\r\n<>"']*)'''
+value_group = "value"
+
+[[rules.nested]]
+type = "credential"
+group = "token"
+relation = "part_of"
+
+[[rules.nested.attributes]]
+name = "credential_kind"
+value = "token"
+
+[[rules.examples.positive]]
+text = "回调地址 https://example.com/callback?token=tk_demo_9f2c 已配置"
+expect = "https://example.com/callback?token=tk_demo_9f2c"
+expect_normalized = "https://example.com/callback?token=*"
+expect_nested = [{ type = "credential", value = "tk_demo_9f2c" }]
+
+[[rules.examples.positive]]
+text = "接口 https://api.example.org/v2?access_token=at_demo_7b1e&page=1"
+expect = "https://api.example.org/v2?access_token=at_demo_7b1e&page=1"
+expect_normalized = "https://api.example.org/v2?access_token=*&page=1"
+expect_nested = [{ type = "credential", value = "at_demo_7b1e" }]
+
+[[rules.examples.negative]]
+text = "列表页 https://example.com/list?page=2"
+
+[[rules.examples.negative]]
+text = "静态资源 https://example.com/app.js"
+
+[[rules]]
+id = "net.mac-colon"
+name = "MAC 地址（冒号分隔）"
+category = "network"
+severity = "info"
+produces = "mac"
+confidence = 0.6
+validators = ["mac"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Fa-f:])(?P<value>[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})(?:$|[^0-9A-Fa-f:])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "设备 MAC 00:00:5e:00:53:01 已登记"
+expect = "00:00:5e:00:53:01"
+expect_normalized = "00:00:5e:00:53:01"
+
+[[rules.examples.positive]]
+text = "另一块网卡 00:00:5E:00:53:02 在线"
+expect = "00:00:5E:00:53:02"
+expect_normalized = "00:00:5e:00:53:02"
+
+[[rules.examples.negative]]
+text = "不完整的 MAC 00:1A:2B:3C"
+
+[[rules.examples.negative]]
+text = "过长的 MAC 00:11:22:33:44:55:66"
+
+[[rules]]
+id = "net.mac-hyphen"
+name = "MAC 地址（横线分隔）"
+category = "network"
+severity = "info"
+produces = "mac"
+confidence = 0.6
+validators = ["mac"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Fa-f-])(?P<value>[0-9A-Fa-f]{2}(?:-[0-9A-Fa-f]{2}){5})(?:$|[^0-9A-Fa-f-])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "旧系统记录 00-00-5E-00-53-03 待核对"
+expect = "00-00-5E-00-53-03"
+expect_normalized = "00:00:5e:00:53:03"
+
+[[rules.examples.positive]]
+text = "设备列表 00-00-5e-00-53-04"
+expect = "00-00-5e-00-53-04"
+expect_normalized = "00:00:5e:00:53:04"
+
+[[rules.examples.negative]]
+text = "版本号 1.2.3-4.5.6 不是 MAC"
+
+[[rules.examples.negative]]
+text = "过长的 MAC 00-11-22-33-44-55-66"
+
+[[rules]]
+id = "net.mac-dotted"
+name = "MAC 地址（点分写法）"
+category = "network"
+severity = "info"
+produces = "mac"
+confidence = 0.6
+validators = ["mac"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Fa-f.])(?P<value>[0-9A-Fa-f]{4}(?:\.[0-9A-Fa-f]{4}){2})(?:$|[^0-9A-Fa-f.])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "Cisco 写法 0000.5e00.5305"
+expect = "0000.5e00.5305"
+expect_normalized = "00:00:5e:00:53:05"
+
+[[rules.examples.positive]]
+text = "交换表 0000.5E00.5306"
+expect = "0000.5E00.5306"
+expect_normalized = "00:00:5e:00:53:06"
+
+[[rules.examples.negative]]
+text = "版本号 0000.5e00 不是 MAC"
+
+[[rules.examples.negative]]
+text = "地址 0000.5e00.5305.0000 过长"

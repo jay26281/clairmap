@@ -1,7 +1,57 @@
-# 内置规则包（ADR-0039 D96 第 6 点）：金融：银行卡、金融账户号。
-# 步骤 0 的占位内容：零条规则的合法包；规则由 s8-a5 / s8-b1 / s8-b3 填写。
+# 内置规则包（ADR-0039 D96 第 6 点）：金融：银行卡号。
+#
+# 写法约束（ADR-0039 裁决 V2）：正则一律 ASCII 写法——词边界写 (?-u:\b)，数字写 [0-9]；
+# 不写 Unicode 的 \d、\w、\s，不写不带上界的 .* 与 .+。
+# 卡号按 testdata/README 的约定取真实 BIN、校验位有效（D28）；这里全是虚构值。
+#
+# 15 位数字与 IMEI 的冲突由切片 9 仲裁（ontology.md 2.3）；本规则用常用卡长度与 Luhn 收窄，
+# 上下文词给加权，不设 required，避免表头不在同一块时漏抽。
+
 format_version = 1
 id = "clairmap.finance"
 name = "内置规则：金融"
 version = "1.0.0"
-rules = []
+description = "银行卡号：13–19 位、空格或横线分组、Luhn 校验。"
+
+[[rules]]
+id = "fin.bank-card"
+name = "银行卡号"
+category = "finance"
+severity = "high"
+produces = "bank_card"
+confidence = 0.85
+validators = ["luhn"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>[0-9](?:[ -]?[0-9]){12,18})(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "收款卡号 6222 0252 1730 5974 已核对"
+expect = "6222 0252 1730 5974"
+expect_normalized = "6222025217305974"
+
+[[rules.examples.positive]]
+text = "银行卡 6212264478345617"
+expect = "6212264478345617"
+expect_normalized = "6212264478345617"
+
+[[rules.examples.positive]]
+text = "信用卡 6222 0228 9761 3388 237 为 19 位"
+expect = "6222 0228 9761 3388 237"
+expect_normalized = "6222022897613388237"
+
+[[rules.examples.positive]]
+text = "储蓄卡 6212-2637-8949-1432-592"
+expect = "6212-2637-8949-1432-592"
+expect_normalized = "6212263789491432592"
+
+[[rules.examples.negative]]
+text = "卡号 6222 0252 1730 5975 校验位错误"
+
+[[rules.examples.negative]]
+text = "版本号 2026.12.06.1234 不是卡号"
+
+[[rules.examples.negative]]
+text = "流水号 62220252173059 位数不足"
