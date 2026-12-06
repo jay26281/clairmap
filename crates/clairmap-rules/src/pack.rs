@@ -11,7 +11,7 @@ use clairmap_contracts::rule_cmd::{PackIssue, PackIssueCode};
 use clairmap_contracts::rulepack::RulePack;
 use sha2::{Digest, Sha256};
 
-/// 加载规则包时的限额（ADR-0039 D96 第 4 点）。内置包与用户包用不同的限额。
+/// 加载规则包时的限额（ADR-0039 D96 第 4 点；正则编译参数按“调研结论与开工前的裁决”改小）。内置包与用户包用不同的限额。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoadLimits {
     /// 规则包文件的字节数上限。
@@ -38,7 +38,7 @@ pub struct LoadLimits {
 
 impl LoadLimits {
     /// 内置包的限额：文件大小、规则数、正则长度与关键词数不设上限（随程序内嵌、随程序版本发布、测试强制样例全过），
-    /// 正则编译参数 32 MiB / 64 MiB，`nest_limit` 64；YARA 源码与用户包同限（契约的 [`YARA_SOURCE_MAX_BYTES`]、
+    /// 正则编译参数 1 MiB / 2 MiB（后者是 `regex` 的缺省；实测典型规则 512 KiB 起全部能编），`nest_limit` 64；YARA 源码与用户包同限（契约的 [`YARA_SOURCE_MAX_BYTES`]、
     /// [`YARA_TOTAL_MAX_BYTES`]）。
     ///
     /// [`YARA_SOURCE_MAX_BYTES`]: clairmap_contracts::worker::YARA_SOURCE_MAX_BYTES
@@ -49,15 +49,15 @@ impl LoadLimits {
         max_pattern_bytes: usize::MAX,
         max_terms: usize::MAX,
         max_term_bytes: usize::MAX,
-        regex_size_limit: 32 << 20,
-        dfa_size_limit: 64 << 20,
+        regex_size_limit: 1 << 20,
+        dfa_size_limit: 2 << 20,
         nest_limit: 64,
         max_yara_source_bytes: 64 << 10,
         max_yara_total_bytes: 4 << 20,
     };
 
     /// 用户包的限额（ADR-0039 D96 第 4 点）：文件 ≤ 4 MiB、规则 ≤ 2,000 条、单个正则 ≤ 4 KiB、
-    /// 关键词 ≤ 10 万个且单个 ≤ 256 字节、正则编译参数 4 MiB / 8 MiB、`nest_limit` 64、
+    /// 关键词 ≤ 10 万个且单个 ≤ 256 字节、正则编译参数 1 MiB / 1 MiB（敌意的放大型模式 30 毫秒内被拒）、`nest_limit` 64、
     /// YARA 源码单条 ≤ 64 KiB 合计 ≤ 4 MiB。导入的包 ≤ 64 个（核心计数，不在这里）。
     pub const USER: Self = Self {
         max_pack_bytes: 4 << 20,
@@ -65,8 +65,8 @@ impl LoadLimits {
         max_pattern_bytes: 4 << 10,
         max_terms: 100_000,
         max_term_bytes: 256,
-        regex_size_limit: 4 << 20,
-        dfa_size_limit: 8 << 20,
+        regex_size_limit: 1 << 20,
+        dfa_size_limit: 1 << 20,
         nest_limit: 64,
         max_yara_source_bytes: 64 << 10,
         max_yara_total_bytes: 4 << 20,
@@ -207,8 +207,8 @@ rules = []
         assert_eq!(user.max_pattern_bytes, 4 << 10);
         assert_eq!(user.max_terms, 100_000);
         assert_eq!(user.max_term_bytes, 256);
-        assert_eq!(user.regex_size_limit, 4 << 20);
-        assert_eq!(user.dfa_size_limit, 8 << 20);
+        assert_eq!(user.regex_size_limit, 1 << 20);
+        assert_eq!(user.dfa_size_limit, 1 << 20);
         assert_eq!(user.nest_limit, 64);
         assert_eq!(
             user.max_yara_source_bytes,
@@ -219,8 +219,8 @@ rules = []
             clairmap_contracts::worker::YARA_TOTAL_MAX_BYTES
         );
         let builtin = LoadLimits::BUILTIN;
-        assert_eq!(builtin.regex_size_limit, 32 << 20);
-        assert_eq!(builtin.dfa_size_limit, 64 << 20);
+        assert_eq!(builtin.regex_size_limit, 1 << 20);
+        assert_eq!(builtin.dfa_size_limit, 2 << 20);
         assert_eq!(builtin.nest_limit, 64);
         assert!(builtin.max_rules > user.max_rules);
     }

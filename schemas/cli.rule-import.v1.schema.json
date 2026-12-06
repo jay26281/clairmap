@@ -81,6 +81,21 @@
           "type": "string"
         },
         {
+          "const": "regex_unicode_boundary",
+          "description": "正则里有 Unicode 语义的 `\\b` / `\\B`（在中文里既慢又漏；该规则不加载，写成 `(?-u:\\b)` 或前后字符类的显式排除）。",
+          "type": "string"
+        },
+        {
+          "const": "regex_unicode_class",
+          "description": "正则里有 Unicode 语义的 `\\d`、`\\w`、`\\s`（用户包告警，内置包错误；写成 `[0-9]`、`[0-9A-Za-z_]`、`(?-u:\\s)`，\n需要中文时显式写 `\\p{Han}` 这类具体的类）。",
+          "type": "string"
+        },
+        {
+          "const": "regex_unbounded_repeat",
+          "description": "正则里有不带上界的 `.*` / `.+`（用户包告警，内置包错误）。",
+          "type": "string"
+        },
+        {
           "const": "too_many_terms",
           "description": "关键词数超过上限。",
           "type": "string"

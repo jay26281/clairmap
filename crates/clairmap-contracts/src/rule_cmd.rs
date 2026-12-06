@@ -317,6 +317,13 @@ pub enum PackIssueCode {
     RegexInvalid,
     /// 正则编译后超过 `size_limit` / `dfa_size_limit`。
     RegexTooBig,
+    /// 正则里有 Unicode 语义的 `\b` / `\B`（在中文里既慢又漏；该规则不加载，写成 `(?-u:\b)` 或前后字符类的显式排除）。
+    RegexUnicodeBoundary,
+    /// 正则里有 Unicode 语义的 `\d`、`\w`、`\s`（用户包告警，内置包错误；写成 `[0-9]`、`[0-9A-Za-z_]`、`(?-u:\s)`，
+    /// 需要中文时显式写 `\p{Han}` 这类具体的类）。
+    RegexUnicodeClass,
+    /// 正则里有不带上界的 `.*` / `.+`（用户包告警，内置包错误）。
+    RegexUnboundedRepeat,
     /// 关键词数超过上限。
     TooManyTerms,
     /// 单个关键词超过长度上限。
