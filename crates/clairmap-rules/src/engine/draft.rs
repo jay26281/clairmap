@@ -257,17 +257,24 @@ fn push_attribute(list: &mut Vec<AttributePair>, name: &str, value: &str) {
 }
 
 fn carry_bind_attributes(target: &mut CandidateMention, source: &CandidateMention) {
-    for name in ["bind_group", "bind_role"] {
-        if !target
-            .attributes
-            .iter()
-            .any(|attribute| attribute.name == name)
-            && let Some(attribute) = source
-                .attributes
-                .iter()
-                .find(|attribute| attribute.name == name)
-        {
-            target.attributes.push(attribute.clone());
+    let group = source
+        .attributes
+        .iter()
+        .find(|attribute| attribute.name == "bind_group")
+        .map(|attribute| attribute.value.clone());
+    let role = source
+        .attributes
+        .iter()
+        .find(|attribute| attribute.name == "bind_role")
+        .map(|attribute| attribute.value.clone());
+    carry_bind(target, group.as_deref(), role.as_deref());
+}
+
+/// 绑定信息不丢：留下的提及没有 `bind_group` / `bind_role` 时从被丢掉的那条带过来。
+fn carry_bind(target: &mut CandidateMention, bind_group: Option<&str>, bind_role: Option<&str>) {
+    for (name, value) in [("bind_group", bind_group), ("bind_role", bind_role)] {
+        if let Some(value) = value {
+            push_attribute(&mut target.attributes, name, value);
         }
     }
 }
@@ -579,25 +586,44 @@ impl ExtractSession<'_> {
             ),
             None => (EXTERNAL_REF_RULE.to_string(), String::new()),
         };
-        let mention = CandidateMention {
-            id: mention_id(&block_id, draft.span, &draft.parts, draft.entity_type),
-            block_id,
-            span: draft.span,
-            parts: draft.parts.clone(),
-            entity_type: draft.entity_type,
-            raw: draft.raw.clone(),
-            normalized,
-            canon_v,
+        // 去重的键不算 SHA-256：重复的候选不必算提及 ID，留下的才在登记时算。
+        let key = MentionKey::new(&block_id, draft.span, &draft.parts, draft.entity_type);
+        let bind_group = attributes
+            .iter()
+            .find(|attribute| attribute.name == "bind_group")
+            .map(|attribute| attribute.value.clone());
+        let bind_role = attributes
+            .iter()
+            .find(|attribute| attribute.name == "bind_role")
+            .map(|attribute| attribute.value.clone());
+        let parts = draft.parts.clone();
+        let confidence = confidence.clamp(0.0, 1.0);
+        let inserted = self.insert_mention(
+            &key,
+            confidence,
             rule,
-            pack_version,
-            confidence: confidence.clamp(0.0, 1.0),
-            attributes,
-            example,
-            partial,
-            unbound: draft.unbound,
-            parent: draft.parent_id.clone(),
-        };
-        if let Some(at) = self.insert_mention(mention) {
+            bind_group.as_deref(),
+            bind_role.as_deref(),
+            move |id, rule| CandidateMention {
+                id,
+                block_id,
+                span: draft.span,
+                parts,
+                entity_type: draft.entity_type,
+                raw: draft.raw.clone(),
+                normalized,
+                canon_v,
+                rule,
+                pack_version,
+                confidence,
+                attributes,
+                example,
+                partial,
+                unbound: draft.unbound,
+                parent: draft.parent_id.clone(),
+            },
+        );
+        if let Some(at) = inserted {
             if pending_key {
                 // 这条留下了（新插入，或者替换了同一 ID 的旧提及）：它待算的规范值登记在会话结束时处理。
                 self.pending_keys.retain(|pending| pending.mention != at);
@@ -617,35 +643,112 @@ impl ExtractSession<'_> {
     }
 
     /// 同一 ID 只留一条：置信度高的，相同时规则引用字典序小的；绑定信息从被丢掉的那条带过来。
+    /// 提及由 `build` 按（提及 ID、规则引用）构造：留下的与替换旧提及的才构造，作为重复丢掉的不构造。
     /// 返回这条提及在 `mentions` 里的下标；作为重复丢掉时返回 `None`。
-    pub(crate) fn insert_mention(&mut self, mention: CandidateMention) -> Option<usize> {
-        match self.index.get(&mention.id) {
+    pub(crate) fn insert_mention(
+        &mut self,
+        key: &MentionKey,
+        confidence: f32,
+        rule: String,
+        bind_group: Option<&str>,
+        bind_role: Option<&str>,
+        build: impl FnOnce(String, String) -> CandidateMention,
+    ) -> Option<usize> {
+        match self.index.get(key) {
             Some(&at) => {
                 self.stats.duplicates += 1;
-                let keep_new = match mention
-                    .confidence
-                    .partial_cmp(&self.mentions[at].confidence)
-                {
+                let keep_new = match confidence.partial_cmp(&self.mentions[at].confidence) {
                     Some(Ordering::Greater) => true,
-                    Some(Ordering::Equal) => mention.rule < self.mentions[at].rule,
+                    Some(Ordering::Equal) => rule < self.mentions[at].rule,
                     _ => false,
                 };
                 if keep_new {
+                    let id = self.mentions[at].id.clone();
+                    let mention = build(id, rule);
                     let old = std::mem::replace(&mut self.mentions[at], mention);
                     carry_bind_attributes(&mut self.mentions[at], &old);
                     Some(at)
                 } else {
-                    carry_bind_attributes(&mut self.mentions[at], &mention);
+                    carry_bind(&mut self.mentions[at], bind_group, bind_role);
                     None
                 }
             }
             None => {
-                self.index.insert(mention.id.clone(), self.mentions.len());
+                let id = mention_id(
+                    &key.block_id,
+                    Span {
+                        start: key.start,
+                        end: key.end,
+                    },
+                    &draft_parts(&key.parts),
+                    key.entity_type,
+                );
+                let mention = build(id, rule);
+                self.index.insert(key.clone(), self.mentions.len());
                 self.mentions.push(mention);
                 Some(self.mentions.len() - 1)
             }
         }
     }
+}
+
+/// 去重的键：提及 ID 的输入（块 ID、主区间、按顺序的附加区间、类型）。先按它查，重复的候选不算 SHA-256。
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct MentionKey {
+    pub block_id: Box<str>,
+    pub start: u32,
+    pub end: u32,
+    pub parts: Vec<(Box<str>, u32, u32)>,
+    pub entity_type: EntityType,
+}
+
+impl MentionKey {
+    pub(crate) fn new(
+        block_id: &str,
+        span: Span,
+        parts: &[MentionPart],
+        entity_type: EntityType,
+    ) -> Self {
+        Self {
+            block_id: block_id.into(),
+            start: span.start,
+            end: span.end,
+            parts: parts
+                .iter()
+                .map(|part| {
+                    (
+                        part.block_id.as_str().into(),
+                        part.span.start,
+                        part.span.end,
+                    )
+                })
+                .collect(),
+            entity_type,
+        }
+    }
+
+    pub(crate) fn of(mention: &CandidateMention) -> Self {
+        Self::new(
+            &mention.block_id,
+            mention.span,
+            &mention.parts,
+            mention.entity_type,
+        )
+    }
+}
+
+/// 键里的附加区间换回契约的 `MentionPart`（只在算提及 ID 时用）。
+fn draft_parts(parts: &[(Box<str>, u32, u32)]) -> Vec<MentionPart> {
+    parts
+        .iter()
+        .map(|(block_id, start, end)| MentionPart {
+            block_id: block_id.to_string(),
+            span: Span {
+                start: *start,
+                end: *end,
+            },
+        })
+        .collect()
 }
 
 /// 离草稿最近的锚点：先找同一块的同一路行里最近的（一样近取先出现的），再按近邻的范围找

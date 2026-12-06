@@ -67,17 +67,22 @@ impl Gate {
         }
     }
 
-    /// 扫一块文本的开头，给前一块的跨块匹配用：命中的终点不超过该规则的拼接长度（`stitch_of`）时才记位。
-    pub(crate) fn scan_head(
+    /// 扫一块文本一遍，同时记两种位：`hits` 是块里的全部命中；`head` 是给前一块的跨块匹配用的，
+    /// 只记终点不超过该规则拼接长度（`stitch_of`）的命中。
+    pub(crate) fn scan_with_head(
         &self,
         text: &[u8],
         hits: &mut GateHits,
+        head: &mut GateHits,
         stitch_of: impl Fn(usize) -> usize,
     ) {
         for hit in self.ac.find_overlapping_iter(text) {
+            let hit_end = hit.end();
             for &(rule, required) in &self.owners[hit.pattern().as_usize()] {
-                if hit.end() <= stitch_of(rule) {
-                    hits.set(2 * rule + usize::from(required));
+                let bit = 2 * rule + usize::from(required);
+                hits.set(bit);
+                if hit_end <= stitch_of(rule) {
+                    head.set(bit);
                 }
             }
         }
@@ -181,11 +186,13 @@ mod tests {
         let mut hits = GateHits::new(2);
         shared_gate.scan(b"abcd", &mut hits);
         assert!(hits.literal_hit(0) && hits.literal_hit(1));
-        // 开头的扫描：命中的终点不超过该规则的拼接长度才记位。
+        // 一遍扫描同时记两种位：开头的位只记终点不超过该规则拼接长度的命中。
+        let mut hits = GateHits::new(2);
         let mut head = GateHits::new(2);
-        gate.scan_head(b"xxpassword yyyy", &mut head, |rule| {
+        gate.scan_with_head(b"xxpassword yyyy", &mut hits, &mut head, |rule| {
             if rule == 0 { 13 } else { 9 }
         });
+        assert!(hits.literal_hit(0) && hits.literal_hit(1));
         assert!(head.literal_hit(0), "password 在第 10 个字节结束");
         assert!(
             !head.literal_hit(1),

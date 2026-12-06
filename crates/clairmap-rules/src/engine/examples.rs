@@ -4,7 +4,6 @@
 //! 命中只打 `example` 标记并降低置信度，不丢弃。
 
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, Ipv6Addr};
 
 use clairmap_contracts::ontology::EntityType;
 use clairmap_contracts::rulepack::{ExampleMethod, ExampleRange};
@@ -98,16 +97,102 @@ fn parse_cidr(text: &str) -> Option<Cidr> {
     })
 }
 
-/// 解析一个地址：IPv4 放在低 32 位；IPv4 映射的 IPv6 地址按 IPv4 算（与规范值一致）。
+/// 解析一个地址：IPv4 放在低 32 位；IPv4 映射的 IPv6 地址（`::ffff:a.b.c.d`）按 IPv4 算（与规范值一致）。
 fn parse_address(text: &str) -> Option<(bool, u128)> {
-    if let Ok(v4) = text.parse::<Ipv4Addr>() {
-        return Some((false, u128::from(u32::from(v4))));
+    if let Some(v4) = parse_ipv4(text) {
+        return Some((false, v4));
     }
-    let v6: Ipv6Addr = text.parse().ok()?;
-    if let Some(v4) = v6.to_ipv4_mapped() {
-        return Some((false, u128::from(u32::from(v4))));
+    let v6 = parse_ipv6(text)?;
+    let mapped = v6 >> 32 == 0xffff;
+    Some((!mapped, if mapped { v6 & 0xffff_ffff } else { v6 }))
+}
+
+/// IPv4 点分写法：四段十进制，每段 0–255，前导零不接受（与规范值一致）。地址放在低 32 位。
+fn parse_ipv4(text: &str) -> Option<u128> {
+    let mut value: u128 = 0;
+    let mut count = 0;
+    for piece in text.split('.') {
+        count += 1;
+        if piece.is_empty()
+            || piece.len() > 3
+            || (piece.len() > 1 && piece.starts_with('0'))
+            || !piece.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        let octet: u32 = piece.parse().ok()?;
+        if octet > 255 {
+            return None;
+        }
+        value = (value << 8) | u128::from(octet);
     }
-    Some((true, u128::from(v6)))
+    (count == 4).then_some(value)
+}
+
+/// IPv6 写法：至多 8 组 1–4 位十六进制，`::` 至多一个，结尾可以是 IPv4 点分写法（占两组）。
+/// 不接受方括号与区域标识（`%`）。128 位按大端放进整数。
+fn parse_ipv6(text: &str) -> Option<u128> {
+    fn side(text: &str, groups: &mut Vec<u16>) -> Option<()> {
+        if text.is_empty() {
+            return Some(());
+        }
+        let mut pieces: Vec<&str> = text.split(':').collect();
+        let tail_v4 = match pieces.last().filter(|piece| piece.contains('.')) {
+            Some(last) => {
+                let v4 = parse_ipv4(last)?;
+                pieces.pop();
+                Some(v4)
+            }
+            None => None,
+        };
+        for piece in pieces {
+            if piece.is_empty()
+                || piece.len() > 4
+                || !piece.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            groups.push(u16::from_str_radix(piece, 16).ok()?);
+        }
+        if let Some(v4) = tail_v4 {
+            groups.push((v4 >> 16) as u16);
+            groups.push((v4 & 0xffff) as u16);
+        }
+        Some(())
+    }
+    let (before, after, compressed) = match text.split_once("::") {
+        Some((before, after)) => (before, Some(after), true),
+        None => (text, None, false),
+    };
+    let mut head = Vec::new();
+    side(before, &mut head)?;
+    let mut tail = Vec::new();
+    if let Some(after) = after {
+        side(after, &mut tail)?;
+        if after.contains("::") {
+            return None;
+        }
+    }
+    let total = head.len() + tail.len();
+    if compressed {
+        // `::` 至少代表一组。
+        if total > 7 {
+            return None;
+        }
+        let mut groups = head;
+        groups.extend(std::iter::repeat_n(0, 8 - total));
+        groups.extend(tail);
+        Some(
+            groups
+                .iter()
+                .fold(0u128, |value, group| (value << 16) | u128::from(*group)),
+        )
+    } else {
+        (total == 8).then(|| {
+            head.iter()
+                .fold(0u128, |value, group| (value << 16) | u128::from(*group))
+        })
+    }
 }
 
 fn address_in(cidr: &Cidr, v6: bool, address: u128) -> bool {
@@ -221,5 +306,57 @@ mod tests {
         );
         let empty = ExampleRanges::default();
         assert!(!empty.is_example(EntityType::Ip, None, "192.0.2.1"));
+        // 没有 std::net：自己解析地址，边界要核对。
+        assert_eq!(parse_ipv4("192.0.2.1"), Some(0xc000_0201));
+        assert_eq!(parse_ipv4("0.0.0.0"), Some(0));
+        for bad in [
+            "192.0.2",
+            "192.0.2.256",
+            "192.0.2.01",
+            "1.2.3.4.5",
+            "",
+            "1..2.3",
+        ] {
+            assert_eq!(parse_ipv4(bad), None, "{bad}");
+        }
+        assert_eq!(parse_ipv6("2001:db8::1"), Some(0x2001_0db8_u128 << 96 | 1));
+        assert_eq!(parse_ipv6("::"), Some(0));
+        assert_eq!(parse_ipv6("::1"), Some(1));
+        assert_eq!(
+            parse_ipv6("1:2:3:4:5:6:7:8"),
+            Some(0x0001_0002_0003_0004_0005_0006_0007_0008)
+        );
+        assert_eq!(parse_ipv6("1:2:3:4:5:6:7:8:9"), None);
+        assert_eq!(parse_ipv6("1::2::3"), None);
+        assert_eq!(parse_ipv6(":::"), None);
+        assert_eq!(parse_ipv6("12345::"), None);
+        assert_eq!(parse_ipv6("fe80::1%eth0"), None);
+        assert_eq!(
+            parse_ipv6("::ffff:192.0.2.1"),
+            Some(0xffff_u128 << 32 | 0xc000_0201)
+        );
+        assert_eq!(parse_ipv6("::192.0.2.1"), Some(0xc000_0201));
+        assert_eq!(
+            parse_ipv6("1:2:3:4:5:6:192.0.2.1"),
+            Some(0x0001_0002_0003_0004_0005_0006_u128 << 32 | 0xc000_0201)
+        );
+        assert_eq!(
+            parse_address("::ffff:192.0.2.1"),
+            Some((false, 0xc000_0201))
+        );
+        assert_eq!(parse_address("::ffff:c000:201"), Some((false, 0xc000_0201)));
+        assert_eq!(
+            parse_address("::192.0.2.1"),
+            Some((true, 0xc000_0201)),
+            "v4 兼容地址仍是 IPv6"
+        );
+        assert_eq!(
+            parse_address("2001:DB8::1"),
+            Some((true, 0x2001_0db8_u128 << 96 | 1))
+        );
+        assert!(
+            ranges.is_example(EntityType::Ip, Some("::ffff:192.0.2.9"), "x"),
+            "映射地址按 IPv4 算"
+        );
     }
 }

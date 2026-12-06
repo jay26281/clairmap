@@ -224,8 +224,10 @@ fn extend_prefixes(hir: &Hir, state: Vec<Vec<u8>>, k: usize, limit: usize) -> Op
             out.extend(current);
         }
         HirKind::Alternation(alternates) => {
+            // 各分支的结果去重后合并（分支常常给出相同的前缀）。
             for alternate in alternates {
-                out.extend(extend_prefixes(alternate, state.clone(), k, limit)?);
+                let extended = extend_prefixes(alternate, state.clone(), k, limit)?;
+                out = merge(std::mem::take(&mut out), extended);
             }
         }
         HirKind::Repetition(repetition) => {
@@ -714,6 +716,12 @@ mod tests {
             lits(r"[0-9A-Za-z]{8}"),
             None,
             "两位的全集有 3,844 个，超过上限"
+        );
+        assert_eq!(
+            lits(r"[1-9][0-9]{5}(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[0-9]{3}[0-9Xx]")
+                .map(|set| set.len()),
+            Some(90),
+            "分支给出的相同前缀只算一次"
         );
         assert_eq!(
             lits(r"(?:ab|cd)*xy"),

@@ -255,10 +255,17 @@ impl<'a> UnitRun<'a> {
     }
 
     /// 第 `k` 块的拼接文本、下一块文本在其中的起点、本块自己文本的长度。
+    /// 拼接过的文本从缓存里取出来用（不再复制一份），用完由 [`Self::cache_joined`] 放回去。
     fn joined(&mut self, k: usize, stitch_len: usize) -> (Cow<'a, str>, usize, usize) {
         let buffer = self.buffer;
         let block = &buffer[k];
         let own = block.text.len();
+        if let Some((cached_k, cached_len, text, cut)) = self.join_cache.take()
+            && cached_k == k
+            && cached_len == stitch_len
+        {
+            return (Cow::Owned(text), cut, own);
+        }
         let Some(next) = buffer
             .get(k + 1)
             .filter(|_| self.stitchable(k))
@@ -266,12 +273,6 @@ impl<'a> UnitRun<'a> {
         else {
             return (Cow::Borrowed(&block.text), own, own);
         };
-        if let Some((cached_k, cached_len, text, cut)) = &self.join_cache
-            && *cached_k == k
-            && *cached_len == stitch_len
-        {
-            return (Cow::Owned(text.clone()), *cut, own);
-        }
         let separator = separator(block, next);
         let limit = floor_char_boundary(&next.text, stitch_len.min(next.text.len()));
         let mut joined = String::with_capacity(own + separator.len() + limit);
@@ -279,8 +280,14 @@ impl<'a> UnitRun<'a> {
         joined.push_str(separator);
         joined.push_str(&next.text[..limit]);
         let cut = own + separator.len();
-        self.join_cache = Some((k, stitch_len, joined.clone(), cut));
         (Cow::Owned(joined), cut, own)
+    }
+
+    /// 把用完的拼接文本放回缓存（同一块、同一拼接长度的下一条规则直接用）。
+    fn cache_joined(&mut self, k: usize, stitch_len: usize, text: Cow<'a, str>, cut: usize) {
+        if let Cow::Owned(text) = text {
+            self.join_cache = Some((k, stitch_len, text, cut));
+        }
     }
 
     /// 跑完这个单元。
@@ -297,31 +304,56 @@ impl<'a> UnitRun<'a> {
                 let Some(block) = self.buffer.get(k) else {
                     break;
                 };
+                let mut hits = rs.new_hits();
                 let mut head_hits = rs.new_hits();
-                let head_len =
-                    floor_char_boundary(&block.text, rs.max_stitch.min(block.text.len()));
-                gate.scan_head(&block.text.as_bytes()[..head_len], &mut head_hits, |rule| {
-                    rs.stitch_len(rule)
-                });
+                if k == end {
+                    // 下一单元的第一块：只要它开头部分的命中。
+                    let head_len =
+                        floor_char_boundary(&block.text, rs.max_stitch.min(block.text.len()));
+                    gate.scan_with_head(
+                        &block.text.as_bytes()[..head_len],
+                        &mut hits,
+                        &mut head_hits,
+                        |rule| rs.stitch_len(rule),
+                    );
+                } else {
+                    match &block.key {
+                        // 键值块连键路径一起扫：位置偏移了，开头的位单独扫一遍。
+                        Some(key) => {
+                            let ctx = format!("{key}={}", block.text);
+                            gate.scan(ctx.as_bytes(), &mut hits);
+                            let head_len = floor_char_boundary(
+                                &block.text,
+                                rs.max_stitch.min(block.text.len()),
+                            );
+                            gate.scan_with_head(
+                                &block.text.as_bytes()[..head_len],
+                                &mut GateHits::new(rs.rules.len()),
+                                &mut head_hits,
+                                |rule| rs.stitch_len(rule),
+                            );
+                        }
+                        None => gate.scan_with_head(
+                            block.text.as_bytes(),
+                            &mut hits,
+                            &mut head_hits,
+                            |rule| rs.stitch_len(rule),
+                        ),
+                    }
+                    // 关键词规则在归一后的文本上匹配，门控也要扫一遍归一后的文本。
+                    if rs.has_keywords && has_fullwidth(&block.text) {
+                        let normalized = Normalized::new(&block.text);
+                        gate.scan(normalized.text.as_bytes(), &mut hits);
+                    }
+                }
                 head.push(head_hits);
                 if k == end {
                     break;
                 }
-                let mut hits = rs.new_hits();
-                match &block.key {
-                    Some(key) => {
-                        let ctx = format!("{key}={}", block.text);
-                        gate.scan(ctx.as_bytes(), &mut hits);
-                    }
-                    None => gate.scan(block.text.as_bytes(), &mut hits),
-                }
-                if has_fullwidth(&block.text) {
-                    let normalized = Normalized::new(&block.text);
-                    gate.scan(normalized.text.as_bytes(), &mut hits);
-                }
                 full.push(hits);
             }
         }
+        let needs_normalized = self.rs.has_keywords;
 
         // 第二遍：逐块跑规则。
         for k in start..end {
@@ -330,7 +362,8 @@ impl<'a> UnitRun<'a> {
                 Some(key) => (Cow::Owned(format!("{key}={}", block.text)), key.len() + 1),
                 None => (Cow::Borrowed(block.text.as_str()), 0),
             };
-            let normalized = has_fullwidth(&block.text).then(|| Normalized::new(&block.text));
+            let normalized = (needs_normalized && has_fullwidth(&block.text))
+                .then(|| Normalized::new(&block.text));
             for &rule in &self.rs.always {
                 if self.selected(rule) {
                     self.run_rule(rule, k, &ctx_text, shift, normalized.as_ref())?;
@@ -405,9 +438,26 @@ impl<'a> UnitRun<'a> {
         shift: usize,
     ) -> Result<(), ExtractError> {
         let (text, cut, own) = self.joined(k, rule.max_len);
+        let result = self.run_regex_on(rule, regex, k, ctx_text, shift, &text, cut, own);
+        self.cache_joined(k, rule.max_len, text, cut);
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_regex_on(
+        &mut self,
+        rule: &CompiledRule,
+        regex: &CompiledRegex,
+        k: usize,
+        ctx_text: &str,
+        shift: usize,
+        text: &str,
+        cut: usize,
+        own: usize,
+    ) -> Result<(), ExtractError> {
         let base = rule.base_confidence();
         let value_group = regex.value_group.unwrap_or(0);
-        for captures in regex.regex.captures_iter(&text) {
+        for captures in regex.regex.captures_iter(text) {
             let overall = captures.get(0).expect("第 0 组是整个匹配");
             if overall.start() >= cut {
                 break;
@@ -420,8 +470,7 @@ impl<'a> UnitRun<'a> {
             if value.start() >= cut {
                 break;
             }
-            let Some(located) =
-                Located::new(self.buffer, k, &text, cut, value.start(), value.end())
+            let Some(located) = Located::new(self.buffer, k, text, cut, value.start(), value.end())
             else {
                 continue;
             };
@@ -449,7 +498,7 @@ impl<'a> UnitRun<'a> {
                     continue;
                 };
                 if let Some(located) =
-                    Located::new(self.buffer, k, &text, cut, group.start(), group.end())
+                    Located::new(self.buffer, k, text, cut, group.start(), group.end())
                 {
                     children.push((nested, located));
                 }

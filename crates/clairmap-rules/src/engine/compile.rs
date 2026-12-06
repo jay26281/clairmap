@@ -995,6 +995,11 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
     });
     report.ungated_rules = ungated.into_iter().collect();
 
+    let has_keywords = always
+        .iter()
+        .chain(&gated)
+        .any(|&index| matches!(rules[index].matcher, CompiledMatcher::Keywords(_)));
+
     let compiled = Compiled {
         rules,
         packs,
@@ -1007,6 +1012,7 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
         yara,
         fingerprint,
         max_stitch,
+        has_keywords,
     };
     (compiled, report)
 }

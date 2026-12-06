@@ -15,7 +15,7 @@ use clairmap_contracts::common::Span;
 use clairmap_contracts::ir::{BlockKind, ExternalRefKind, HiddenReason, TextOrigin};
 use clairmap_contracts::ontology::{AttributePair, CANON_VERSION, EntityType};
 
-use super::draft::{Draft, Neighbors, PendingKey, Role, ScopeChoice, is_scoped};
+use super::draft::{Draft, MentionKey, Neighbors, PendingKey, Role, ScopeChoice, is_scoped};
 use super::matching::{TagHit, UnitRun};
 use super::util::{external_ref_kind_name, key_prefix};
 use super::{
@@ -24,7 +24,6 @@ use super::{
 };
 use crate::canon::{self, CanonError};
 use crate::ids::doc_tag_id;
-use crate::ids::mention_id;
 
 /// 一个近邻单元最多缓冲这么多块。
 const UNIT_MAX_BLOCKS: usize = 256;
@@ -127,7 +126,7 @@ pub struct ExtractSession<'r> {
     id_order: VecDeque<u32>,
     open: Option<Unit>,
     pub(crate) mentions: Vec<CandidateMention>,
-    pub(crate) index: HashMap<String, usize>,
+    pub(crate) index: HashMap<MentionKey, usize>,
     pub(crate) stats: ExtractStats,
     pub(crate) stopped: Stop,
     pub(crate) truncated: bool,
@@ -287,8 +286,8 @@ impl<'r> ExtractSession<'r> {
             return Ok(());
         };
         // 同一区间同一类型已经有提及（规则先找到的）：只把 `ref_kind` 补上去。
-        let id = mention_id(&self.buffer[at].block_id, span, &[], entity_type);
-        if let Some(&existing) = self.index.get(&id) {
+        let key = MentionKey::new(&self.buffer[at].block_id, span, &[], entity_type);
+        if let Some(&existing) = self.index.get(&key) {
             push_attribute(
                 &mut self.mentions[existing].attributes,
                 "ref_kind",
@@ -475,7 +474,7 @@ impl<'r> ExtractSession<'r> {
             .collect();
         self.index.clear();
         for (at, mention) in self.mentions.iter().enumerate() {
-            self.index.insert(mention.id.clone(), at);
+            self.index.insert(MentionKey::of(mention), at);
         }
     }
 }

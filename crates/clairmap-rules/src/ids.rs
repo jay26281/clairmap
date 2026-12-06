@@ -68,7 +68,7 @@ pub fn mention_id_with(
     format!("men_{}", hex_prefix(&digest))
 }
 
-/// 文档标签 ID：`dtg_` + hex(SHA-256(…))[0..32]；`source` 是 `rule` 或 `yara`。
+/// 文档标签 ID：`dtg_` + hex(SHA-256(…))[0..32]；`source` 是 `rule`、`yara` 或 `external_ref`（外部引用的标签没有规则，`rule` 传空串）。
 pub fn doc_tag_id(document_id: &str, source: &str, rule: &str, tag: &str) -> String {
     let mut hash = Sha256::new();
     let mut first = true;

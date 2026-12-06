@@ -90,6 +90,8 @@ pub(crate) struct Compiled {
     pub(crate) fingerprint: [u8; 32],
     /// 启用的正则规则里最大的 `max_len`（跨块匹配最多接这么多字节）。
     pub(crate) max_stitch: usize,
+    /// 有逐块扫描的关键词规则：只有这时才需要全半角归一。
+    pub(crate) has_keywords: bool,
 }
 
 impl Compiled {
@@ -556,4 +558,574 @@ text = "none"
         assert!(!extraction.truncated);
         assert_eq!(ENGINE_ID, "clairmap.rules");
     }
+}
+
+/// 粗测吞吐用的规则：形态接近内置包（地址、域名、邮箱、URL、号码、令牌、密钥、路径、哈希），写法按裁决 V2。
+#[cfg(test)]
+pub(crate) const BENCH_RULES: &str = r#"
+[[rules]]
+id = "ipv4"
+name = "ipv4"
+category = "network"
+severity = "low"
+produces = "ip"
+[rules.matcher]
+type = "regex"
+pattern = "(?-u:\\b)(?:[0-9]{1,3}[.]){3}[0-9]{1,3}(?-u:\\b)"
+[[rules]]
+id = "cidr"
+name = "cidr"
+category = "network"
+severity = "low"
+produces = "cidr"
+[rules.matcher]
+type = "regex"
+pattern = "(?-u:\\b)(?:[0-9]{1,3}[.]){3}[0-9]{1,3}/[0-9]{1,2}(?-u:\\b)"
+[[rules]]
+id = "ipv6"
+name = "ipv6"
+category = "network"
+severity = "low"
+produces = "ip"
+[rules.matcher]
+type = "regex"
+pattern = "(?-u:\\b)(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?-u:\\b)"
+[[rules]]
+id = "mac"
+name = "mac"
+category = "network"
+severity = "low"
+produces = "mac"
+[rules.matcher]
+type = "regex"
+pattern = "(?-u:\\b)(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}(?-u:\\b)"
+[[rules]]
+id = "domain"
+name = "domain"
+category = "network"
+severity = "low"
+produces = "domain"
+[rules.matcher]
+type = "regex"
+pattern = "(?-u:\\b)(?:[0-9A-Za-z-]+[.])+(?:com|net|org|cn|io|cloud|invalid|example)(?-u:\\b)"
+[[rules]]
+id = "email"
+name = "email"
+category = "identity"
+severity = "medium"
+produces = "email"
+[rules.matcher]
+type = "regex"
+pattern = "(?-u:\\b)[0-9A-Za-z._%+-]+@(?:[0-9A-Za-z-]+[.])+[A-Za-z]{2,}(?-u:\\b)"
+[[rules]]
+id = "url"
+name = "url"
+category = "web"
+severity = "low"
+produces = "url"
+[rules.matcher]
+type = "regex"
+pattern = "https?://[0-9A-Za-z.-]+(?::[0-9]{2,5})?(?:/[0-9A-Za-z._~%!$&'()*+,;=:@/-]*)?"
+[[rules]]
+id = "web_path"
+name = "web_path"
+category = "web"
+severity = "low"
+produces = "web_path"
+[rules.matcher]
+type = "regex"
+pattern = "(?P<v>/(?:api|admin|login|v[0-9]+|static|upload)(?:/[0-9A-Za-z._~-]+){1,6})(?:[ ?#]|$)"
+value_group = "v"
+[rules.context]
+required = ["url", "请求", "接口"]
+window = 64
+weight = 0.1
+[[rules]]
+id = "phone"
+name = "phone"
+category = "identity"
+severity = "medium"
+produces = "phone"
+[rules.matcher]
+type = "regex"
+pattern = "(?-u:\\b)(?P<v>1[3-9][0-9]{9})(?-u:\\b)"
+value_group = "v"
+[[rules]]
+id = "id_card"
+name = "id_card"
+category = "identity"
+severity = "high"
+produces = "id_card"
+[rules.matcher]
+type = "regex"
+pattern = "(?-u:\\b)(?P<v>[1-9][0-9]{5}(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[0-9]{3}[0-9Xx])(?-u:\\b)"
+value_group = "v"
+[[rules]]
+id = "bank_card"
+name = "bank_card"
+category = "finance"
+severity = "high"
+produces = "bank_card"
+[rules.matcher]
+type = "regex"
+pattern = "(?-u:\\b)(?P<v>62[0-9]{14,17})(?-u:\\b)"
+value_group = "v"
+[[rules]]
+id = "uscc"
+name = "uscc"
+category = "organization"
+severity = "low"
+produces = "uscc"
+[rules.matcher]
+type = "regex"
+pattern = "(?-u:\\b)(?P<v>[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10})(?-u:\\b)"
+value_group = "v"
+[[rules]]
+id = "password"
+name = "password"
+category = "credential"
+severity = "high"
+produces = "credential"
+[rules.matcher]
+type = "regex"
+pattern = "(?i)(?:password|passwd|pwd|口令|密码)[ \\t]*[:=：][ \\t]*(?P<v>[^ \\t\\r\\n,;]{4,64})"
+value_group = "v"
+[[rules]]
+id = "aws_ak"
+name = "aws_ak"
+category = "credential"
+severity = "high"
+produces = "access_key"
+[rules.matcher]
+type = "regex"
+pattern = "(?-u:\\b)(?:AKIA|ASIA)[0-9A-Z]{16}(?-u:\\b)"
+[[rules]]
+id = "jwt"
+name = "jwt"
+category = "credential"
+severity = "high"
+produces = "credential"
+[rules.matcher]
+type = "regex"
+pattern = "(?-u:\\b)eyJ[0-9A-Za-z_-]{10,}\\.[0-9A-Za-z_-]{10,}\\.[0-9A-Za-z_-]{10,}(?-u:\\b)"
+[[rules]]
+id = "uuid"
+name = "uuid"
+category = "system"
+severity = "low"
+produces = "data_asset"
+[rules.matcher]
+type = "regex"
+pattern = "(?i)(?-u:\\b)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?-u:\\b)"
+[[rules]]
+id = "sha256"
+name = "sha256"
+category = "system"
+severity = "low"
+produces = "file_hash"
+[rules.matcher]
+type = "regex"
+pattern = "(?i)(?P<v>sha256[:=][ \\t]*)(?P<h>[0-9a-f]{64})"
+value_group = "h"
+[[rules]]
+id = "cve"
+name = "cve"
+category = "compliance"
+severity = "medium"
+produces = "vulnerability"
+[rules.matcher]
+type = "regex"
+pattern = "(?i)(?-u:\\b)CVE-[0-9]{4}-[0-9]{4,}(?-u:\\b)"
+[[rules]]
+id = "pem"
+name = "pem"
+category = "credential"
+severity = "critical"
+produces = "private_key"
+max_len = 16384
+[rules.matcher]
+type = "regex"
+pattern = "-----BEGIN [A-Z ]*PRIVATE KEY-----[^-]*-----END [A-Z ]*PRIVATE KEY-----"
+[[rules]]
+id = "file_path"
+name = "file_path"
+category = "system"
+severity = "low"
+produces = "file_path"
+[rules.matcher]
+type = "regex"
+pattern = "(?P<v>(?:[A-Za-z]:\\\\(?:[0-9A-Za-z_. -]+\\\\)*[0-9A-Za-z_. -]+|/(?:etc|var|home|opt|usr|tmp)/(?:[0-9A-Za-z_.-]+/)*[0-9A-Za-z_.-]+))(?:[ \\t\\r\\n,;]|$)"
+value_group = "v"
+[[rules]]
+id = "conn"
+name = "conn"
+category = "credential"
+severity = "high"
+produces = "connection_string"
+[rules.matcher]
+type = "regex"
+pattern = "(?:mysql|postgres|mongodb|redis|sqlserver)://[^ \\t\\r\\n\"']{4,256}"
+[[rules]]
+id = "keywords"
+name = "keywords"
+category = "classification"
+severity = "info"
+produces = "business_system"
+[rules.matcher]
+type = "keywords"
+terms = ["OA系统", "ERP系统", "财务系统", "人事系统", "网关", "单点登录", "堡垒机", "VPN", "数据库", "对象存储"]
+case_insensitive = true
+whole_word = true
+[[rules]]
+id = "tag"
+name = "tag"
+category = "classification"
+severity = "info"
+tags = ["customer-a"]
+[rules.matcher]
+type = "keywords"
+terms = ["客户甲", "甲公司"]
+"#;
+
+/// 粗测吞吐（正式基准由 s8-a6 做）：1 MiB 的合成日志，预筛开 / 关各跑一次，打印 MB/s。
+/// 手动跑：`cargo test -p clairmap-rules --lib ext_001_throughput -- --ignored --nocapture`。
+#[cfg(test)]
+#[test]
+#[ignore = "粗测吞吐，手动跑"]
+fn ext_001_throughput_on_synthetic_log() {
+    use crate::pack::{LoadLimits, PackOrigin};
+    use std::collections::BTreeSet;
+    use test_support::{pack, vocabulary};
+
+    let pack = pack(&format!(
+        "format_version = 1\nid = \"example.bench\"\nname = \"bench\"\nversion = \"1.0.0\"\n{BENCH_RULES}"
+    ));
+    let disabled = BTreeSet::new();
+    let vocabulary = vocabulary();
+    let input = || RulesetInput {
+        packs: vec![(pack.clone(), PackOrigin::Imported { signed: true })],
+        disabled: &disabled,
+        dictionaries: Vec::new(),
+        registry: None,
+        vocabulary: &vocabulary,
+        limits_user: LoadLimits::USER,
+    };
+    let (gated, report) = compile::compile(input());
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let (mut open, _) = compile::compile(input());
+    // 预筛关：没有可用字面量的规则列表换成全部逐块扫描的规则，门控自动机去掉。
+    open.always = open
+        .rules
+        .iter()
+        .filter(|rule| rule.scans_text())
+        .map(|rule| rule.index)
+        .collect();
+    open.gated.clear();
+    open.gate = None;
+    eprintln!(
+        "规则 {} 条，逐块都跑的 {} 条，进门控的 {} 条，缺字面量的 {:?}",
+        open.rules.len(),
+        open.always.len(),
+        gated.gated.len(),
+        report.ungated_rules
+    );
+
+    let run = |compiled: &Compiled, label: &str, lines: &[&str], ids: &[String]| {
+        let mut session = ExtractSession::new(
+            compiled,
+            "doc_bench",
+            Budget {
+                deadline: None,
+                max_mentions: u32::MAX,
+            },
+            None,
+            false,
+        );
+        let bytes: usize = lines.iter().map(|line| line.len()).sum();
+        let started = Instant::now();
+        for (seq, line) in lines.iter().enumerate() {
+            session
+                .feed(&BlockInput {
+                    seq: seq as u32,
+                    block_id: &ids[seq],
+                    parent_seq: None,
+                    kind: &BlockKind::TextLine,
+                    text: line,
+                    locator: &Locator::default(),
+                    hidden: None,
+                    origin: TextOrigin::Native,
+                    confidence: None,
+                })
+                .expect("喂块");
+        }
+        let extraction = session.finish().expect("结束");
+        let elapsed = started.elapsed().as_secs_f64();
+        eprintln!(
+            "{label}: {} 块 {:.3} 秒 {:.1} MB/s，候选 {}，留下 {}",
+            lines.len(),
+            elapsed,
+            bytes as f64 / 1_048_576.0 / elapsed,
+            extraction.stats.candidates,
+            extraction.mentions.len()
+        );
+    };
+    let corpus = |text: String| -> (Vec<&str>, Vec<String>) {
+        let lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let ids: Vec<String> = (0..lines.len()).map(|seq| format!("blk_{seq}")).collect();
+        // 借测试的生命周期把行存成 'static。
+        let lines: Vec<&'static str> = lines
+            .into_iter()
+            .map(|line| Box::leak(line.into_boxed_str()) as &'static str)
+            .collect();
+        (lines, ids)
+    };
+    eprintln!("== 合成日志（密集：每行都有地址、编号或账号）==");
+    let (lines, ids) = corpus(synthetic_log(1 << 20));
+    run(&gated, "热身（预筛开）", &lines, &ids);
+    run(&open, "热身（预筛关）", &lines, &ids);
+    for round in 0..3 {
+        run(&gated, &format!("预筛开 第 {} 轮", round + 1), &lines, &ids);
+        run(&open, &format!("预筛关 第 {} 轮", round + 1), &lines, &ids);
+    }
+    eprintln!("== 合成公文（稀疏：每十段一段带地址或邮箱，其余是正文）==");
+    let (lines, ids) = corpus(synthetic_prose(1 << 20));
+    run(&gated, "热身（预筛开）", &lines, &ids);
+    run(&open, "热身（预筛关）", &lines, &ids);
+    for round in 0..3 {
+        run(&gated, &format!("预筛开 第 {} 轮", round + 1), &lines, &ids);
+        run(&open, &format!("预筛关 第 {} 轮", round + 1), &lines, &ids);
+    }
+}
+
+/// 合成公文：段落为主，中英混排，每十段里一段带保留段的地址、保留域名的邮箱或 URL，其余只有日期与金额。
+#[cfg(test)]
+pub(crate) fn synthetic_prose(bytes: usize) -> String {
+    let sentences = [
+        "项目组于本月完成了需求评审，下一阶段进入开发与联调。",
+        "The migration plan was reviewed by the architecture board last week.",
+        "会议室预约已确认，请各位准时参加，并提前阅读材料。",
+        "财务部门核对了上一季度的费用明细，未发现异常。",
+        "We expect the vendor to deliver the hardware by the end of the quarter.",
+        "系统升级窗口定于周末凌晨，期间服务可能短暂中断。",
+        "人事部通知：年度体检安排在下月，请自行选择时间。",
+        "The training materials have been uploaded to the shared folder.",
+        "安全基线检查共核查 128 项，其中 3 项待整改。",
+        "客户反馈的问题已全部关闭，工单编号见附件。",
+    ];
+    let mut out = String::with_capacity(bytes + 4096);
+    let mut index = 0usize;
+    while out.len() < bytes {
+        let mut paragraph = String::new();
+        for _ in 0..6 {
+            paragraph.push_str(sentences[index % sentences.len()]);
+            paragraph.push_str(if index.is_multiple_of(2) { "" } else { " " });
+            index += 1;
+        }
+        match index % 10 {
+            0 => paragraph.push_str(&format!(
+                " 测试环境地址 192.0.2.{}，请联系 admin@example.com。",
+                1 + index % 250
+            )),
+            1 => paragraph.push_str(&format!(
+                " 详情见 https://docs.example.invalid/guide/{} 。",
+                index % 500
+            )),
+            2 => paragraph.push_str(&format!(" 联系人电话 1391234{:04}。", index % 10_000)),
+            _ => paragraph.push_str(&format!(
+                " 本周例会时间：2026 年 {} 月 {} 日 10:30。",
+                1 + index % 12,
+                1 + index % 28
+            )),
+        }
+        out.push_str(&paragraph);
+        out.push('\n');
+    }
+    out
+}
+
+/// 合成日志：中英混合的行，夹杂文档保留段的地址、保留域名、虚构的令牌与密钥。
+#[cfg(test)]
+pub(crate) fn synthetic_log(bytes: usize) -> String {
+    let mut out = String::with_capacity(bytes + 4096);
+    let mut index = 0usize;
+    while out.len() < bytes {
+        let host = 1 + index % 200;
+        let user = index % 97;
+        let line = match index % 12 {
+            0 => format!(
+                "2026-01-15 10:23:{:02} INFO  [worker-{}] 订单服务：用户 user{}@example.com 从 192.0.2.{} 访问 https://api.example.invalid/v1/orders/{} 耗时 {}ms",
+                index % 60,
+                index % 8,
+                user,
+                host,
+                index % 10_000,
+                index % 300
+            ),
+            1 => format!(
+                "2026-01-15 10:23:{:02} WARN  [worker-{}] 网关 192.0.2.{}:8443 上游超时：jdbc:mysql://db-{}.internal.example:3306/orders?connectTimeout=3000",
+                index % 60,
+                index % 8,
+                host,
+                index % 40
+            ),
+            2 => format!(
+                "2026-01-15 10:23:{:02} ERROR [worker-{}] 文件 /var/log/app/worker-{}.log 第 {} 行：sha256: {:064x}",
+                index % 60,
+                index % 8,
+                index % 8,
+                index % 500,
+                index
+            ),
+            3 => format!(
+                "2026-01-15 10:23:{:02} INFO  [worker-{}] 堡垒机登录成功：账号 ops{} 来源 198.51.100.{} MAC 02:00:5e:{:02x}:{:02x}:{:02x}",
+                index % 60,
+                index % 8,
+                user,
+                host,
+                index % 256,
+                (index / 256) % 256,
+                (index / 65536) % 256
+            ),
+            4 => format!(
+                "2026-01-15 10:23:{:02} INFO  [worker-{}] 请求 https://portal.example.cn/api/users/{} 带 Authorization: Bearer {}.{}",
+                index % 60,
+                index % 8,
+                index % 1000,
+                "eyJhbGciOiJIUzI1NiJ9",
+                "eyJzdWIiOiJ1c2VyIn0"
+            ),
+            5 => format!(
+                "2026-01-15 10:23:{:02} DEBUG [worker-{}] 配置 spring.datasource.password = Xk{}!admin 已脱敏，uuid {:08x}-1234-4abc-8def-{:012x}",
+                index % 60,
+                index % 8,
+                index % 10_000,
+                index,
+                index
+            ),
+            6 => format!(
+                "2026-01-15 10:23:{:02} INFO  [worker-{}] 云存储 ak = AKIA{:016X} 区域 cn-north-1 桶 logs-{}",
+                index % 60,
+                index % 8,
+                index % 1_000_000_000,
+                index % 30
+            ),
+            7 => format!(
+                "2026-01-15 10:23:{:02} INFO  [worker-{}] 漏洞扫描：CVE-2025-{:04X} 影响 {} 台主机，网段 10.{}.{}.0/24",
+                index % 60,
+                index % 8,
+                index % 9999,
+                index % 50,
+                index % 250,
+                index % 250
+            ),
+            8 => format!(
+                "2026-01-15 10:23:{:02} INFO  [worker-{}] 联系人张三 电话 1391234{:04} 邮箱 zhangsan{}@example.org 部门 财务系统",
+                index % 60,
+                index % 8,
+                index % 10_000,
+                user
+            ),
+            9 => format!(
+                "2026-01-15 10:23:{:02} INFO  [worker-{}] OA系统 单点登录回调 https://sso.example.invalid/callback?code={:032x} 状态 200",
+                index % 60,
+                index % 8,
+                index
+            ),
+            10 => format!(
+                "2026-01-15 10:23:{:02} TRACE [worker-{}] 对象存储 数据块处理完毕，批次 {}，条目 {}，耗时 {} 微秒，缓存命中率 {:.2}%",
+                index % 60,
+                index % 8,
+                index / 12,
+                index % 7,
+                index % 900,
+                50.0 + (index % 500) as f64 / 10.0
+            ),
+            _ => format!(
+                "2026-01-15 10:23:{:02} INFO  [worker-{}] 客户甲 的订单 {} 已同步到 ERP系统，金额 {} 元，备注：{}",
+                index % 60,
+                index % 8,
+                index % 100_000,
+                index % 50_000,
+                "无"
+            ),
+        };
+        out.push_str(&line);
+        out.push('\n');
+        index += 1;
+    }
+    out
+}
+
+/// 逐条规则粗测（手动跑）：找出哪条规则最耗时。
+#[cfg(test)]
+#[test]
+#[ignore = "逐条规则的粗测，手动跑"]
+fn ext_001_throughput_per_rule() {
+    use crate::pack::{LoadLimits, PackOrigin};
+    use std::collections::BTreeSet;
+    use test_support::pack;
+    let pack = pack(&format!(
+        "format_version = 1\nid = \"example.bench\"\nname = \"bench\"\nversion = \"1.0.0\"\n{BENCH_RULES}"
+    ));
+    let disabled = BTreeSet::new();
+    let vocabulary = test_support::vocabulary();
+    let (compiled, report) = compile::compile(RulesetInput {
+        packs: vec![(pack, PackOrigin::Imported { signed: true })],
+        disabled: &disabled,
+        dictionaries: Vec::new(),
+        registry: None,
+        vocabulary: &vocabulary,
+        limits_user: LoadLimits::USER,
+    });
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let text = synthetic_log(1 << 20);
+    let lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let ids: Vec<String> = (0..lines.len()).map(|seq| format!("blk_{seq}")).collect();
+    let mut total = std::time::Duration::ZERO;
+    for rule in &compiled.rules {
+        let mut only = vec![false; compiled.rules.len()];
+        only[rule.index] = true;
+        let mut session = ExtractSession::new(
+            &compiled,
+            "doc_bench",
+            Budget {
+                deadline: None,
+                max_mentions: u32::MAX,
+            },
+            Some(only),
+            false,
+        );
+        let started = Instant::now();
+        for (seq, line) in lines.iter().enumerate() {
+            session
+                .feed(&BlockInput {
+                    seq: seq as u32,
+                    block_id: &ids[seq],
+                    parent_seq: None,
+                    kind: &BlockKind::TextLine,
+                    text: line,
+                    locator: &Locator::default(),
+                    hidden: None,
+                    origin: TextOrigin::Native,
+                    confidence: None,
+                })
+                .expect("喂块");
+        }
+        let extraction = session.finish().expect("结束");
+        let elapsed = started.elapsed();
+        total += elapsed;
+        eprintln!(
+            "{}: {:.3} 秒，候选 {}，留下 {}（{}）",
+            rule.reference,
+            elapsed.as_secs_f64(),
+            extraction.stats.candidates,
+            extraction.mentions.len(),
+            if matches!(rule.gate, rule::RuleGate::None) {
+                "逐块"
+            } else {
+                "门控"
+            }
+        );
+    }
+    eprintln!("合计 {:.3} 秒", total.as_secs_f64());
 }
