@@ -10,9 +10,11 @@ use super::{CanonError, Scope};
 
 /// 应用与开放平台标识：`<命名空间>:<标识>`，如 `android:<包名>`、`wechat:wx…`（ontology.md 2.2）。
 ///
-/// 原始值带命名空间前缀时按前缀归一；裸的反向域名包名缺平台上下文，按 `android:` 处理
-/// （规则给出 iOS bundle 等其它平台时应自带前缀）；微信 AppID（`wx` 加 16 位十六进制）与
-/// 公众号原始 ID（`gh_` 加 12 位）可推断为 `wechat:`。
+/// 原始值带已知命名空间前缀时按前缀归一。不带前缀的值只有形态本身就指明平台时才能补前缀：
+/// 微信 AppID（`wx` 加 16 位十六进制）与公众号原始 ID（`gh_` 加 12 位）是 `wechat:`。
+/// 反向域名形态的包名（安卓包名与 iOS bundle id 同形）返回 [`CanonError::NotDeterministic`]：
+/// 冻结的纯函数不替规则猜平台；规则知道平台时把原始值拼成 `<namespace>:<值>` 再调本函数
+/// （rulings.md V9）。
 pub(crate) fn canonical_app_id(text: &str) -> Result<String, CanonError> {
     let folded = fold(trim_ascii_ws(text));
     if folded.is_empty() || has_space_or_control(&folded) {
@@ -39,7 +41,8 @@ pub(crate) fn canonical_app_id(text: &str) -> Result<String, CanonError> {
         return Ok(format!("wechat:{lower}"));
     }
     if is_package_name(&lower) {
-        return Ok(format!("android:{lower}"));
+        // 安卓包名与 iOS bundle id 同形，定不了平台。
+        return Err(CanonError::NotDeterministic);
     }
     Err(CanonError::Invalid)
 }

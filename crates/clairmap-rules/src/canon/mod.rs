@@ -6,6 +6,13 @@
 //!
 //! 冻结小表与共享函数（`host_key`、`site_key`、`normalize_path`）在 [`frozen`]。
 //!
+//! # 全局主机键
+//!
+//! [`host_key`] 只接受 IP 或 FQDN：短主机名、`localhost`、回环地址、`0.0.0.0`、link-local 与
+//! 通配地址返回 [`CanonError::Invalid`]。引擎在给 service、web_path、account 定作用域时先调它，
+//! 不是全局主机键就改用 [`Scope::UnknownInDocument`]（`?doc:<document_id>#` 前缀），不要因此
+//! 丢掉提及（ontology.md 2.6、rulings.md V9）。
+//!
 //! [`CANON_VERSION`]: clairmap_contracts::ontology::CANON_VERSION
 
 pub mod frozen;

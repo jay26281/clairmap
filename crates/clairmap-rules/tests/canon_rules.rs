@@ -486,6 +486,45 @@ fn ers_010_scoped_type_without_scope_is_invalid() {
 }
 
 #[test]
+fn ers_010_namespace_is_not_guessed() {
+    // 反向域名包名与裸数字定不了平台：纯函数不替规则猜（rulings.md V9）。
+    assert_eq!(
+        canon(EntityType::AppId, "com.Example.App"),
+        Err(CanonError::NotDeterministic)
+    );
+    assert_eq!(
+        canon(EntityType::SocialAccount, "12345678"),
+        Err(CanonError::NotDeterministic)
+    );
+    // 规则知道平台时拼好命名空间再调规范化。
+    assert_eq!(
+        canon(EntityType::AppId, "android:com.Example.App"),
+        Ok("android:com.example.app".into())
+    );
+    assert_eq!(
+        canon(EntityType::AppId, "ios:com.Example.App"),
+        Ok("ios:com.example.app".into())
+    );
+    assert_eq!(
+        canon(EntityType::SocialAccount, "qq:12345678"),
+        Ok("qq:12345678".into())
+    );
+    // 形态本身就指明平台的仍然推断。
+    assert_eq!(
+        canon(EntityType::AppId, "wx1234567890abcdef"),
+        Ok("wechat:wx1234567890abcdef".into())
+    );
+    assert_eq!(
+        canon(EntityType::AppId, "gh_abcdef123456"),
+        Ok("wechat:gh_abcdef123456".into())
+    );
+    assert_eq!(
+        canon(EntityType::SocialAccount, "wxid_abcd1234"),
+        Ok("wechat:wxid_abcd1234".into())
+    );
+}
+
+#[test]
 fn ers_010_soft_types_are_not_deterministic() {
     for entity in [
         EntityType::Host,
@@ -522,4 +561,40 @@ fn ers_010_shared_functions() {
     assert_eq!(normalize_path("/a/./b/../c"), Ok("/a/c".into()));
     assert_eq!(normalize_path("/a;jsessionid=1/b"), Ok("/a/b".into()));
     assert_eq!(normalize_path("/a%7eb%2fc"), Ok("/a~b%2Fc".into()));
+}
+
+#[test]
+fn ers_010_non_global_host_falls_back_to_document_scope() {
+    // 不是全局主机键的值：host_key 返回 Invalid，引擎据此把作用域改成
+    // Scope::UnknownInDocument，而不是丢掉提及（rulings.md V9）。
+    for host in [
+        "localhost",
+        "example",
+        "127.0.0.1",
+        "::1",
+        "0.0.0.0",
+        "::",
+        "169.254.1.1",
+        "fe80::1",
+        "*.example.com",
+    ] {
+        assert_eq!(host_key(host), Err(CanonError::Invalid), "{host}");
+        assert_eq!(
+            canon_scoped(EntityType::Service, "8080", Scope::Known(host)),
+            Err(CanonError::Invalid),
+            "{host} 不能作全局作用域"
+        );
+        assert_eq!(
+            canon_scoped(
+                EntityType::Service,
+                "8080",
+                Scope::UnknownInDocument("doc_scope_0001")
+            ),
+            Ok("?doc:doc_scope_0001#8080/tcp".into()),
+            "改用文档作用域后仍有规范值"
+        );
+    }
+    // 全局主机键照常可用（私网地址也是全局主机键）。
+    assert_eq!(host_key("10.0.0.5"), Ok("10.0.0.5".into()));
+    assert_eq!(host_key("db.example.com"), Ok("db.example.com".into()));
 }

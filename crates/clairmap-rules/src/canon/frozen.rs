@@ -235,7 +235,8 @@ pub(crate) fn default_port(scheme: &str) -> Option<u16> {
 ///
 /// 规则见 ontology.md 2.6：ip 或 FQDN（小写、去末尾点）；短主机名、localhost、loopback、
 /// `0.0.0.0`、link-local、通配地址不是全局主机键，返回 [`CanonError::Invalid`]
-/// （引擎据此改用作用域不明的前缀）。通配域名 `*.example.com` 与 IPv4 的网段地址同样不是主机键。
+/// （引擎据此改用 [`super::Scope::UnknownInDocument`]，不要丢掉提及，rulings.md V9）。
+/// 通配域名 `*.example.com` 与 IPv4 的网段地址同样不是主机键。
 pub fn host_key(host: &str) -> Result<String, CanonError> {
     let host = trim_ascii_ws(host);
     let host = host

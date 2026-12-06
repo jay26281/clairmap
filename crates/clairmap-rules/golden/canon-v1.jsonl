@@ -71,7 +71,8 @@
 {"type":"web_path","raw":"/x","error":"invalid"}
 {"type":"web_path","raw":"/x","scope":{"unknown_in_document":"doc_scope_0003"},"canonical":"?doc:doc_scope_0003#/x"}
 {"type":"web_path","raw":"","scope":{"known":"example.com"},"error":"invalid"}
-{"type":"app_id","raw":"com.Example.App","canonical":"android:com.example.app"}
+{"type":"app_id","raw":"com.Example.App","error":"not_deterministic"}
+{"type":"app_id","raw":"android:com.Example.App","canonical":"android:com.example.app"}
 {"type":"app_id","raw":"wx1234567890abcdef","canonical":"wechat:wx1234567890abcdef"}
 {"type":"app_id","raw":"gh_abcdef123456","canonical":"wechat:gh_abcdef123456"}
 {"type":"app_id","raw":"android:com.example.app","canonical":"android:com.example.app"}
@@ -200,7 +201,8 @@
 {"type":"id_card","raw":"12345","error":"invalid"}
 {"type":"id_card","raw":" 11010519491231002X ","canonical":"11010519491231002X"}
 {"type":"social_account","raw":"QQ:12345678","canonical":"qq:12345678"}
-{"type":"social_account","raw":"12345678","canonical":"qq:12345678"}
+{"type":"social_account","raw":"12345678","error":"not_deterministic"}
+{"type":"social_account","raw":"qq:12345678","canonical":"qq:12345678"}
 {"type":"social_account","raw":"wxid_abcd1234","canonical":"wechat:wxid_abcd1234"}
 {"type":"social_account","raw":"wechat:WXID_ABCD1234","canonical":"wechat:wxid_abcd1234"}
 {"type":"social_account","raw":"weibo:Alice_01","canonical":"weibo:alice_01"}

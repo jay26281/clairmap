@@ -192,10 +192,15 @@ fn ext_002_validator_bech32() {
 
 #[test]
 fn ext_002_validator_eip55() {
-    assert_accepts(
-        Validator::Eip55,
+    // EIP-55 官方的四个已知向量（校验和来自 Keccak-256）；全小写与全大写不表达校验和，也合法。
+    for address in [
         "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
-    );
+        "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359",
+        "0xdbF03B407c01E7cD3CBea99509d93f8DDDC8C6FB",
+        "0xD1220A0cf47c7B9Be7A2E6BA89F429762e7b9aDb",
+    ] {
+        assert_accepts(Validator::Eip55, address);
+    }
     assert_accepts(
         Validator::Eip55,
         "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
@@ -207,6 +212,10 @@ fn ext_002_validator_eip55() {
     assert_rejects(
         Validator::Eip55,
         "0x5aaeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+    );
+    assert_rejects(
+        Validator::Eip55,
+        "0xfb6916095ca1df60bB79Ce92cE3Ea74c37c5d359",
     );
     assert_rejects(
         Validator::Eip55,

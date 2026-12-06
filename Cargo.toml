@@ -21,6 +21,8 @@ chacha20poly1305 = { version = "0.11", default-features = false }
 zeroize = "1"
 getrandom = "0.4"
 sha2 = "0.11"
+# EIP-55 校验要的 Keccak-256（rulings.md V9）：用 RustCrypto 的 sha3，不自写密码学原语；只在 clairmap-rules 里用。
+sha3 = "0.11"
 base64 = "0.23"
 # 密钥层级（crypto.md 第 3 节）：HKDF 派生子密钥、HMAC 确定性 ID、设备签名与密钥协商密钥；只在 clairmap-core 的 infra 中使用
 # （hmac 另由 worker 的 kinds/container/ 用于核对整体加密 OOXML 的 dataIntegrity，读懂用户自己的文件格式，D63 第 7 点）

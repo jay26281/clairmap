@@ -7,10 +7,10 @@
 //! 保证“能产出规范值”与“校验通过”是同一套规则。
 
 mod data;
-mod keccak;
 
 use base64::Engine;
 use sha2::{Digest, Sha256};
+use sha3::Keccak256;
 
 use clairmap_contracts::ontology::EntityType;
 use clairmap_contracts::rulepack::Validator;
@@ -490,7 +490,7 @@ fn eip55_valid(value: &str) -> bool {
         // 全小写或全大写不表达校验和，按 EIP-55 是合法的地址写法。
         return true;
     }
-    let hash = keccak::keccak256(hex.to_ascii_lowercase().as_bytes());
+    let hash = Keccak256::digest(hex.to_ascii_lowercase().as_bytes());
     for (index, ch) in hex.chars().enumerate() {
         if !ch.is_ascii_alphabetic() {
             continue;

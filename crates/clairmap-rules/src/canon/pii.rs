@@ -237,8 +237,9 @@ pub(crate) fn canonical_bank_card(text: &str) -> Result<String, CanonError> {
 
 /// 社交账号：`<平台>:<标识>`（ontology.md 2.2 的 social_account 行）。
 ///
-/// 平台前缀在命名空间前缀表里（2.6）；裸 QQ 号（5–12 位数字）与 `wxid_` 开头的微信号可推断平台，
-/// 其余裸值定不了平台，返回 [`CanonError::Invalid`]。
+/// 平台前缀在命名空间前缀表里（2.6）。不带前缀时只有 `wxid_` 开头的微信号能定平台；
+/// 裸数字（QQ 号、微博 UID 等同形）返回 [`CanonError::NotDeterministic`]：冻结的纯函数不替规则
+/// 猜平台，规则知道平台时把原始值拼成 `<平台>:<值>` 再调本函数（rulings.md V9）。
 pub(crate) fn canonical_social_account(text: &str) -> Result<String, CanonError> {
     let folded = fold(trim_ascii_ws(text));
     if folded.is_empty() || folded.contains('\0') {
@@ -252,12 +253,13 @@ pub(crate) fn canonical_social_account(text: &str) -> Result<String, CanonError>
         }
         return Err(CanonError::Invalid);
     }
-    if (5..=12).contains(&lower.len()) && lower.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Ok(format!("qq:{lower}"));
-    }
     if let Some(rest) = lower.strip_prefix("wxid_") {
         let rest = validate_handle(rest)?;
         return Ok(format!("wechat:wxid_{rest}"));
+    }
+    if (5..=12).contains(&lower.len()) && lower.bytes().all(|byte| byte.is_ascii_digit()) {
+        // QQ 号、微博 UID 等裸数字同形，定不了平台。
+        return Err(CanonError::NotDeterministic);
     }
     Err(CanonError::Invalid)
 }
