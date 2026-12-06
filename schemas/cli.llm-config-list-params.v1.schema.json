@@ -1,0 +1,8 @@
+{
+  "$id": "urn:clairmap:schema:cli.llm-config-list-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`llm config-list` 的参数（没有参数）。",
+  "title": "LlmConfigListParams",
+  "type": "object"
+}

@@ -1045,6 +1045,9 @@ fn arc_007_new_commands_are_registered_with_groups_scope_audit_and_integer_optio
             "import.depth",
             "import.max_files",
             "import.max_items",
+            "llm.config-add.tier",
+            "llm.run.note_max_chars",
+            "llm.test.tier",
             "log.query.limit",
             "log.query.offset",
             "parse.run.limit",
@@ -1137,7 +1140,7 @@ fn arc_007_the_registry_orders_the_new_groups_between_projects_and_config() {
     assert_eq!(
         groups,
         [
-            "client", "project", "batch", "doc", "note", "parse", "password", "config", "log",
+            "client", "project", "batch", "doc", "note", "parse", "password", "llm", "config", "log",
             "key"
         ]
     );

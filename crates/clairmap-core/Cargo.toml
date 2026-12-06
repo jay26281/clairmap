@@ -33,6 +33,10 @@ toml.workspace = true
 globset.workspace = true
 encoding_rs.workspace = true
 
+# 模型服务的 TLS（ADR-0039 D91）：只在 modules/llm/ 下使用（xtask R15），适配层不得依赖
+rustls.workspace = true
+rustls-native-certs.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 # 本 crate 自己的测试固定文件系统判定（clairmap-platform 的 volume::test_hooks），在 NTFS / ext4 开发机上测“不能限制访问”的流程

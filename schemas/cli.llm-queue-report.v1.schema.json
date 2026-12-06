@@ -1,0 +1,160 @@
+{
+  "$defs": {
+    "LlmJobView": {
+      "description": "队列里的一项任务。",
+      "properties": {
+        "chunks_done": {
+          "description": "已完成的分块数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "chunks_total": {
+          "description": "分块总数与已完成数（暂停恢复后从下一块继续，不重复处理）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "config": {
+          "description": "使用的配置名。",
+          "type": "string"
+        },
+        "created_at": {
+          "description": "入队时间。",
+          "type": "string"
+        },
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "error": {
+          "description": "失败的原因分类（`failed` 时）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "eta_seconds": {
+          "description": "按 `llm test` 测到的速度估算的剩余耗时（秒）；配置没有测速时为空。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "job_id": {
+          "description": "任务 ID（UUIDv7）。",
+          "type": "string"
+        },
+        "priority": {
+          "$ref": "#/$defs/LlmPriority",
+          "description": "优先级。"
+        },
+        "state": {
+          "description": "状态：`queued`、`running`、`paused`、`done`、`failed`、`cancelled`。",
+          "type": "string"
+        },
+        "task": {
+          "$ref": "#/$defs/LlmTask",
+          "description": "任务。"
+        }
+      },
+      "required": [
+        "job_id",
+        "task",
+        "document_id",
+        "state",
+        "priority",
+        "config",
+        "chunks_total",
+        "chunks_done",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "LlmPriority": {
+      "description": "任务的优先级（LLM-009）。",
+      "oneOf": [
+        {
+          "const": "low",
+          "description": "低。",
+          "type": "string"
+        },
+        {
+          "const": "normal",
+          "description": "普通（缺省）。",
+          "type": "string"
+        },
+        {
+          "const": "high",
+          "description": "高。",
+          "type": "string"
+        }
+      ]
+    },
+    "LlmTask": {
+      "description": "LLM-006 任务集 v1 的任务（ADR-0039 D94）。",
+      "oneOf": [
+        {
+          "const": "classify",
+          "description": "文档分类与敏感级别（最低 1 档）。",
+          "type": "string"
+        },
+        {
+          "const": "header_map",
+          "description": "表头映射辅助（最低 1 档）：给表格的每一列建议一个列类型，供规则使用。",
+          "type": "string"
+        },
+        {
+          "const": "note_extract",
+          "description": "随手记的实体与关系抽取（最低 1 档），产出候选。",
+          "type": "string"
+        },
+        {
+          "const": "block_extract",
+          "description": "文档块的实体与关系抽取（最低 1 档；1 档只处理用户指定的文档）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.llm-queue-report:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`llm queue`、`queue-pause`、`queue-cancel` 的输出。",
+  "properties": {
+    "changed": {
+      "description": "这次操作涉及的任务数（`queue-cancel` 取消的、`queue-pause` 停下的；`llm queue` 为 0）。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "eta_seconds": {
+      "description": "未结束任务的预计耗时（秒）。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "jobs": {
+      "description": "任务（未结束的在前，按优先级、入队时间）。",
+      "items": {
+        "$ref": "#/$defs/LlmJobView"
+      },
+      "type": "array"
+    },
+    "paused": {
+      "description": "队列是否处于暂停状态。",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "paused",
+    "jobs",
+    "changed"
+  ],
+  "title": "LlmQueueReport",
+  "type": "object"
+}

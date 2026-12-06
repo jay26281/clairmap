@@ -1152,6 +1152,56 @@ fn requeue_unsupported_where(
     Ok(requeued)
 }
 
+// ---------------------------------------------------------------------------------------------
+// 给语义分析的窄接口（ADR-0039 D96；ARC-005：llm 模块不读 prs_ 的表）
+// ---------------------------------------------------------------------------------------------
+
+/// 一个文本块（当前代次），只带语义分析用得到的字段。
+#[derive(Clone)]
+pub(crate) struct TextBlock {
+    /// 块序号（从 0 起，文档内的顺序）。
+    pub(crate) seq: u32,
+    /// 块 ID（候选的落地位置）。
+    pub(crate) block_id: String,
+    /// 父块序号（表格单元格的父块是表格）。
+    pub(crate) parent_seq: Option<u32>,
+    /// 块种类。
+    pub(crate) kind: clairmap_contracts::ir::BlockKind,
+    /// 块文本。
+    pub(crate) text: String,
+}
+
+/// 文档当前代次（`current`）的前 `limit` 个块，按块序号；文档还没解析出 `current` 结果（没解析、不支持、被阻塞）时为 `None`。
+pub(crate) fn current_text_blocks(
+    view: &Query<'_>,
+    document_id: &str,
+    limit: u32,
+) -> Result<Option<Vec<TextBlock>>, SqlError> {
+    let Some(result) = store::latest_result(view, document_id)? else {
+        return Ok(None);
+    };
+    if result.state != RESULT_CURRENT {
+        return Ok(None);
+    }
+    let rows = store::list_blocks(view, document_id, result.generation, 0, limit)?;
+    Ok(Some(
+        rows.into_iter()
+            .map(|row| TextBlock {
+                seq: row.seq,
+                block_id: row.block_id,
+                parent_seq: row.parent_seq,
+                kind: row.kind,
+                text: row.text,
+            })
+            .collect(),
+    ))
+}
+
+/// 有当前解析结果的文档（给 `llm run --all`）。同一文档后来又有了新代次的，[`current_text_blocks`] 会再核对。
+pub(crate) fn current_documents(view: &Query<'_>, limit: u32) -> Result<Vec<String>, SqlError> {
+    store::current_documents(view, limit)
+}
+
 /// HLC 的打包值 → RFC 3339（UTC，毫秒），与导入报告同一写法。
 fn hlc_text(packed: i64) -> String {
     crate::modules::ingest::rfc3339_hlc(packed)

@@ -1,0 +1,235 @@
+{
+  "$defs": {
+    "LlmConfigView": {
+      "description": "一套模型配置（不含 API Key）。",
+      "properties": {
+        "base_url": {
+          "description": "Base URL（用户自己给的地址，不是资料内容）。",
+          "type": "string"
+        },
+        "context_tokens": {
+          "description": "`llm test` 测出的可用上下文长度（token，探针确认过的最大值）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "created_at": {
+          "description": "加入时间（RFC 3339，UTC）。",
+          "type": "string"
+        },
+        "has_api_key": {
+          "description": "是否保存了 API Key（只给有无，不给值、长度与前缀）。",
+          "type": "boolean"
+        },
+        "is_default": {
+          "description": "是否是缺省配置。",
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/LlmKind",
+          "description": "去向类别。"
+        },
+        "kind_declared": {
+          "description": "去向是否由用户显式声明（没有声明的配置每次连接时还要满足推断时的条件：回环或私有地址）。",
+          "type": "boolean"
+        },
+        "model": {
+          "description": "模型名。",
+          "type": "string"
+        },
+        "name": {
+          "description": "配置名。",
+          "type": "string"
+        },
+        "protocol": {
+          "$ref": "#/$defs/LlmProtocol",
+          "description": "协议。"
+        },
+        "speed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LlmSpeed"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`llm test` 测出的速度。"
+        },
+        "structured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StructuredMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`llm test` 测出的结构化输出方式；没测过为空（运行时先试协议的约束方式）。"
+        },
+        "tested_at": {
+          "description": "最近一次 `llm test` 的时间。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tier": {
+          "description": "档位（0–4）；没有测过、也没有手动指定时为空，路由不会自动选它。",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tier_source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TierSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "档位的来源。"
+        }
+      },
+      "required": [
+        "name",
+        "protocol",
+        "base_url",
+        "model",
+        "kind",
+        "kind_declared",
+        "has_api_key",
+        "is_default",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "LlmKind": {
+      "description": "配置的去向类别（LLM-002、ADR-0039 D92）。",
+      "oneOf": [
+        {
+          "const": "local",
+          "description": "本机：Base URL 的主机解析到回环地址。",
+          "type": "string"
+        },
+        {
+          "const": "self-hosted",
+          "description": "自托管：用户自己部署的模型服务（内网或云服务器上）。明文发送，不需要授权；解析到公网地址时提醒并建议 HTTPS。",
+          "type": "string"
+        },
+        {
+          "const": "online",
+          "description": "在线服务：第三方 API。假名化（LLM-011）可用之前只能做连通测试，不能发送项目数据。",
+          "type": "string"
+        }
+      ]
+    },
+    "LlmProtocol": {
+      "description": "推理服务的协议（LLM-001）。",
+      "oneOf": [
+        {
+          "const": "openai",
+          "description": "OpenAI 兼容接口（Chat Completions，`<Base URL>/chat/completions`；Base URL 通常以 `/v1` 结尾）。",
+          "type": "string"
+        },
+        {
+          "const": "anthropic",
+          "description": "Anthropic 接口（Messages，`<Base URL>/v1/messages`）。",
+          "type": "string"
+        }
+      ]
+    },
+    "LlmSpeed": {
+      "description": "测出来的速度（`llm test` 写回配置，入队时据此估算耗时）。",
+      "properties": {
+        "generate_tps": {
+          "description": "生成速度（token / 秒）。",
+          "format": "double",
+          "type": "number"
+        },
+        "prompt_tps": {
+          "description": "提示词处理速度（token / 秒）。服务不报时按耗时与估算的 token 数算。",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "prompt_tps",
+        "generate_tps"
+      ],
+      "type": "object"
+    },
+    "StructuredMode": {
+      "description": "结构化输出的方式（LLM-003）。",
+      "oneOf": [
+        {
+          "const": "json_schema",
+          "description": "OpenAI 兼容接口的结构化响应格式（`response_format` 的 `json_schema`，`strict`）。",
+          "type": "string"
+        },
+        {
+          "const": "tool_schema",
+          "description": "Anthropic 接口的工具调用 Schema（强制调用唯一的工具，结果是工具的输入）。",
+          "type": "string"
+        },
+        {
+          "const": "strict_parse",
+          "description": "服务不支持约束：只在提示词里给 Schema，严格解析 + 有限重试。",
+          "type": "string"
+        }
+      ]
+    },
+    "TierSource": {
+      "description": "档位的来源。",
+      "oneOf": [
+        {
+          "const": "probe",
+          "description": "`llm test` 的探针建议。",
+          "type": "string"
+        },
+        {
+          "const": "manual",
+          "description": "用户用 `--tier` 指定。",
+          "type": "string"
+        },
+        {
+          "const": "online",
+          "description": "去向是 `online`，固定 4 档。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.llm-config-list:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`llm config-list` 的输出。",
+  "properties": {
+    "configs": {
+      "description": "全部配置，按名称排序。",
+      "items": {
+        "$ref": "#/$defs/LlmConfigView"
+      },
+      "type": "array"
+    },
+    "default": {
+      "description": "缺省配置的名称；没有配置时为空。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "configs"
+  ],
+  "title": "LlmConfigList",
+  "type": "object"
+}

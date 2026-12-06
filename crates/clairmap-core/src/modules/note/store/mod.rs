@@ -83,6 +83,20 @@ pub(crate) fn versions_of(
     )
 }
 
+/// 每条笔记的当前版本的文档 ID，按笔记的登记时间（给语义分析选短笔记用，ADR-0039 D96）。至多 `limit` 条。
+pub(crate) fn current_documents(view: &Query<'_>, limit: u32) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT (SELECT v.document_id FROM nte_note_version v \
+                 WHERE v.note_id = n.note_id AND v.deleted = 0 \
+                 ORDER BY v.created_hlc DESC, v.created_by DESC, v.version_id DESC LIMIT 1) \
+         FROM nte_note n WHERE n.deleted = 0 \
+         ORDER BY n.created_hlc, n.created_by, n.note_id LIMIT ?1",
+        &[Param::from(limit)],
+        |row| row.get_opt_text(0),
+    )
+    .map(|documents| documents.into_iter().flatten().collect())
+}
+
 /// 笔记总数。
 // 只有测试使用；笔记列表与计数（切片 10）接入时使用
 #[cfg_attr(not(test), allow(dead_code))]

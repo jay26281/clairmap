@@ -1,0 +1,548 @@
+//! `llm` 命令组：模型配置、连通与分档测试、硬件推荐、任务队列与候选（LLM-001、LLM-006、LLM-008、LLM-009、LLM-010；
+//! ADR-0039；规范 docs/specs/llm.md；契约在 `clairmap_contracts::llm_cmd`）。
+//!
+//! # API Key 怎么进来
+//!
+//! `llm config-add` **没有接收 Key 的参数**（红线 8、LLM-001）：只有 `--api-key-stdin`（从标准输入读一行）与
+//! `--api-key-env <变量名>`（从这个环境变量读）两个开关。适配层读入 Key 后经 [`crate::Engine::with_password_input`] 交给引擎，
+//! 命令体用 `Engine::take_password_input` 取出（`Zeroizing`，取一次即清）。Key 加密存进全局库（与口令本同样的保护），
+//! 不进命令行、参数 JSON、审计细节、日志、错误信息与任何输出；`config-show` 只说有没有 Key。
+//!
+//! # 没有模型时
+//!
+//! 一个模型都没配置（0 档）时，`llm run` 入队 0 个、逐项说明跳过原因，以成功结束；其余命令照常。
+
+use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::cli::ErrorCode;
+use clairmap_contracts::llm_cmd::{
+    LlmCandidateList, LlmCandidatesParams, LlmConfigAddParams, LlmConfigAddResult, LlmConfigChangeResult,
+    LlmConfigDetail, LlmConfigList, LlmConfigListParams, LlmConfigTargetParams, LlmHardware, LlmHwParams,
+    LlmQueueCancelParams, LlmQueueControlParams, LlmQueueParams, LlmQueueReport, LlmRunParams, LlmRunReport,
+    LlmTestParams, LlmTestReport,
+};
+use serde_json::{Value, json};
+
+use super::ingest::{read_session, write_session};
+use super::{ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, ProgressEvent, Reply, Scope};
+use crate::Engine;
+use crate::modules::llm::config::{self, LlmError};
+use crate::modules::llm::run::{self, Models, Progress};
+use crate::modules::llm::{hw, probe};
+
+pub(super) const GROUPS: &[Group] = &[Group {
+    name: "llm",
+    summary: "语义分析：配置自己的模型服务（OpenAI 兼容或 Anthropic 协议），测试分档，对文档做分类、表头映射与实体关系抽取（候选）",
+}];
+
+const PROTOCOLS: &[&str] = &["openai", "anthropic"];
+const KINDS: &[&str] = &["local", "self-hosted", "online"];
+const PRIORITIES: &[&str] = &["low", "normal", "high"];
+
+const CONFIG_ADD_ARGS: &[ArgSpec] = &[
+    ArgSpec::positional("name", "名称", "配置名：字母、数字与 . _ -，至多 64 个字符，以字母或数字开头").required(),
+    ArgSpec::option("protocol", "协议", "接口协议：openai（OpenAI 兼容）或 anthropic")
+        .choices(PROTOCOLS)
+        .required(),
+    ArgSpec::option(
+        "base_url",
+        "地址",
+        "服务的 Base URL，如 http://127.0.0.1:8080/v1（OpenAI 兼容）或 http://127.0.0.1:8080（Anthropic）",
+    )
+    .required(),
+    ArgSpec::option("model", "模型", "模型名（服务端认的名字）").required(),
+    ArgSpec::option(
+        "kind",
+        "去向",
+        "去向：local（本机）、self-hosted（自己部署的）、online（在线服务）；不给时按地址推断（回环为 local，私有为 self-hosted，公网必须声明）",
+    )
+    .choices(KINDS),
+    ArgSpec::flag("api_key_stdin", "从标准输入读一行作为 API Key（Key 不经命令行参数传入）"),
+    ArgSpec::option("api_key_env", "变量名", "从这个环境变量读 API Key"),
+    ArgSpec::option("tier", "档位", "手动指定档位：本地与自托管 1–3，在线服务固定 4；不给时由 llm test 探测").integer(),
+    ArgSpec::flag("default", "设为缺省配置"),
+    ArgSpec::flag("replace", "同名配置已存在时覆盖"),
+];
+
+const NAME_ARG: &[ArgSpec] = &[ArgSpec::positional("name", "名称", "配置名").required()];
+
+const TEST_ARGS: &[ArgSpec] = &[
+    ArgSpec::positional("name", "名称", "配置名；缺省为缺省配置"),
+    ArgSpec::option("tier", "档位", "手动指定档位（仍跑探针，但按这个档位写回）").integer(),
+    ArgSpec::flag("quick", "只测连通与结构化输出（几秒），不跑速度、上下文与准确率探针，不改档位"),
+];
+
+const RUN_ARGS: &[ArgSpec] = &[
+    PROJECT_ARG,
+    ArgSpec::option("document", "文档", "要处理的文档：文档 ID 或 8 位以上的前缀"),
+    ArgSpec::flag("notes", "处理本项目的短笔记（随手记）"),
+    ArgSpec::flag("all", "处理本项目全部已解析的文档（块抽取需要 2 档以上的模型）"),
+    ArgSpec::option(
+        "task",
+        "任务",
+        "只跑这些任务，逗号分隔：classify、header_map、note_extract、block_extract；指定后已做过的也重跑",
+    ),
+    ArgSpec::option("config", "配置", "指定用哪个模型配置；缺省按档位自动选"),
+    ArgSpec::option("priority", "优先级", "low、normal（缺省）或 high").choices(PRIORITIES),
+    ArgSpec::flag("enqueue_only", "只入队，不处理（之后用 llm queue-resume 处理）"),
+    ArgSpec::option("note_max_chars", "字数", "短笔记阈值（字符数，缺省 2000）").integer(),
+];
+
+const QUEUE_ARGS: &[ArgSpec] = &[PROJECT_ARG, ArgSpec::flag("all", "同时列出最近结束的任务")];
+const QUEUE_CONTROL_ARGS: &[ArgSpec] = &[PROJECT_ARG];
+const QUEUE_CANCEL_ARGS: &[ArgSpec] = &[
+    ArgSpec::positional("job", "任务", "任务 ID 或 8 位以上的前缀；与 --all 二选一"),
+    PROJECT_ARG,
+    ArgSpec::flag("all", "取消全部没结束的任务"),
+];
+const CANDIDATES_ARGS: &[ArgSpec] = &[
+    ArgSpec::positional("document", "文档", "文档 ID 或 8 位以上的前缀").required(),
+    PROJECT_ARG,
+    ArgSpec::flag("rejected", "同时列出被落地校验拒绝的候选（带原因）"),
+];
+
+/// `llm` 命令的定义，顺序即完整帮助中的顺序。
+pub(super) fn specs() -> Vec<CommandSpec> {
+    vec![
+        CommandSpec::engine(
+            "llm.config-add",
+            "加一个模型配置（OpenAI 兼容或 Anthropic 协议）；API Key 从标准输入或环境变量读，不经命令行参数",
+            |engine, params: LlmConfigAddParams| config_add(engine, &params).map(Reply::ok),
+        )
+        .args(CONFIG_ADD_ARGS)
+        .examples(&[
+            Example {
+                note: "本机的 llama.cpp 服务（OpenAI 兼容接口）",
+                command: "clairmap llm config-add qwen-4b --protocol openai --base-url http://127.0.0.1:8080/v1 --model qwen3.5-4b",
+            },
+            Example {
+                note: "内网的自托管服务，Key 从环境变量读",
+                command: "clairmap llm config-add team-27b --protocol openai --base-url http://10.0.0.8:8000/v1 --model qwen-27b --api-key-env TEAM_LLM_KEY",
+            },
+        ])
+        .effect(Effect::Write)
+        .scope(Scope::Global)
+        .audit(&[AuditAction::LlmConfigChange])
+        .needs_state()
+        .sample(sample_config_add),
+        CommandSpec::engine(
+            "llm.config-list",
+            "列出模型配置（档位、去向、测得的速度；不显示 API Key）",
+            |engine, _params: LlmConfigListParams| config_list(engine).map(Reply::ok),
+        )
+        .examples(&[Example {
+            note: "列出全部模型配置",
+            command: "clairmap llm config-list",
+        }])
+        .effect(Effect::ReadOnly)
+        .scope(Scope::Global)
+        .needs_state(),
+        CommandSpec::engine(
+            "llm.config-show",
+            "查看一个模型配置：现在解析到的地址类别与提醒",
+            |engine, params: LlmConfigTargetParams| config_show(engine, &params).map(Reply::ok),
+        )
+        .args(NAME_ARG)
+        .examples(&[Example {
+            note: "查看配置 qwen-4b",
+            command: "clairmap llm config-show qwen-4b",
+        }])
+        .effect(Effect::ReadOnly)
+        .scope(Scope::Global)
+        .needs_state()
+        .sample(sample_config_show),
+        CommandSpec::engine(
+            "llm.config-default",
+            "设为缺省配置（llm test 不给名字时用它；路由同档时优先）",
+            |engine, params: LlmConfigTargetParams| config_default(engine, &params).map(Reply::ok),
+        )
+        .args(NAME_ARG)
+        .examples(&[Example {
+            note: "把 qwen-4b 设为缺省",
+            command: "clairmap llm config-default qwen-4b",
+        }])
+        .effect(Effect::Write)
+        .scope(Scope::Global)
+        .audit(&[AuditAction::LlmConfigChange])
+        .needs_state()
+        .sample(sample_config_default),
+        CommandSpec::engine(
+            "llm.config-remove",
+            "删除一个模型配置（连同加密存放的 API Key）",
+            |engine, params: LlmConfigTargetParams| config_remove(engine, &params).map(Reply::ok),
+        )
+        .args(NAME_ARG)
+        .examples(&[Example {
+            note: "删除配置 qwen-4b",
+            command: "clairmap llm config-remove qwen-4b",
+        }])
+        .effect(Effect::Write)
+        .scope(Scope::Global)
+        .audit(&[AuditAction::LlmConfigChange])
+        .needs_state()
+        .sample(sample_config_remove),
+        CommandSpec::engine(
+            "llm.test",
+            "测试模型服务：连通、结构化输出、速度、上下文与准确率，按结果写回档位（只发内置的虚构文本）",
+            llm_test,
+        )
+        .args(TEST_ARGS)
+        .examples(&[
+            Example {
+                note: "完整测试缺省配置并写回档位（一档小模型约需几分钟）",
+                command: "clairmap llm test",
+            },
+            Example {
+                note: "只测连通",
+                command: "clairmap llm test qwen-4b --quick",
+            },
+        ])
+        .effect(Effect::Write)
+        .scope(Scope::Global)
+        .audit(&[AuditAction::LlmCall, AuditAction::LlmConfigChange])
+        .needs_state()
+        .sample(sample_test),
+        CommandSpec::engine(
+            "llm.hw",
+            "看本机硬件能跑哪一档的模型，并给出推荐的模型规格",
+            |engine, _params: LlmHwParams| {
+                // 与其他 llm 命令一样先加载状态（首次运行即初始化，PLT-005）；硬件探测本身不读写任何库。
+                engine.runtime()?;
+                Ok(Reply::ok(hw_report()))
+            },
+        )
+        .examples(&[Example {
+            note: "查看本机能跑哪一档",
+            command: "clairmap llm hw",
+        }])
+        .effect(Effect::ReadOnly)
+        .scope(Scope::Global)
+        .needs_state(),
+        CommandSpec::engine(
+            "llm.run",
+            "对文档或短笔记做语义分析：入队后按档位选模型逐块处理，结果是带原文位置的候选",
+            |engine, params: LlmRunParams| llm_run(engine, &params).map(Reply::ok),
+        )
+        .args(RUN_ARGS)
+        .examples(&[
+            Example {
+                note: "分析一个文档（分类、表头映射与块抽取）",
+                command: "clairmap llm run --document 0190aaaa",
+            },
+            Example {
+                note: "处理全部短笔记",
+                command: "clairmap llm run --notes",
+            },
+            Example {
+                note: "只做分类，换一个配置重跑",
+                command: "clairmap llm run --document 0190aaaa --task classify --config team-27b",
+            },
+        ])
+        .effect(Effect::Write)
+        .scope(Scope::Project)
+        .audit(&[AuditAction::LlmQueueChange, AuditAction::LlmCall])
+        .needs_state()
+        .sample(sample_run),
+        CommandSpec::engine(
+            "llm.queue",
+            "查看本项目的语义分析队列：任务、进度与剩余时间",
+            |engine, params: LlmQueueParams| llm_queue(engine, &params).map(Reply::ok),
+        )
+        .args(QUEUE_ARGS)
+        .examples(&[Example {
+            note: "查看队列",
+            command: "clairmap llm queue",
+        }])
+        .effect(Effect::ReadOnly)
+        .scope(Scope::Project)
+        .needs_state(),
+        CommandSpec::engine(
+            "llm.queue-pause",
+            "暂停本项目的语义分析队列（正在处理的块做完后停下）",
+            |engine, params: LlmQueueControlParams| queue_pause(engine, &params).map(Reply::ok),
+        )
+        .args(QUEUE_CONTROL_ARGS)
+        .examples(&[Example {
+            note: "暂停队列",
+            command: "clairmap llm queue-pause",
+        }])
+        .effect(Effect::Write)
+        .scope(Scope::Project)
+        .audit(&[AuditAction::LlmQueueChange])
+        .needs_state()
+        .sample(sample_project_only),
+        CommandSpec::engine(
+            "llm.queue-resume",
+            "恢复本项目的语义分析队列并接着处理",
+            |engine, params: LlmQueueControlParams| queue_resume(engine, &params).map(Reply::ok),
+        )
+        .args(QUEUE_CONTROL_ARGS)
+        .examples(&[Example {
+            note: "恢复并处理",
+            command: "clairmap llm queue-resume",
+        }])
+        .effect(Effect::Write)
+        .scope(Scope::Project)
+        .audit(&[AuditAction::LlmQueueChange, AuditAction::LlmCall])
+        .needs_state()
+        .sample(sample_queue_resume),
+        CommandSpec::engine(
+            "llm.queue-cancel",
+            "取消一个或全部没结束的语义分析任务（正在进行的调用会中止）",
+            |engine, params: LlmQueueCancelParams| queue_cancel(engine, &params).map(Reply::ok),
+        )
+        .args(QUEUE_CANCEL_ARGS)
+        .examples(&[Example {
+            note: "取消全部",
+            command: "clairmap llm queue-cancel --all",
+        }])
+        .effect(Effect::Write)
+        .scope(Scope::Project)
+        .audit(&[AuditAction::LlmQueueChange])
+        .needs_state()
+        .sample(sample_cancel_all),
+        CommandSpec::engine(
+            "llm.candidates",
+            "查看一个文档的语义分析候选（带原文位置、模型与模板版本；还没进入提及层）",
+            |engine, params: LlmCandidatesParams| llm_candidates(engine, &params).map(Reply::ok),
+        )
+        .args(CANDIDATES_ARGS)
+        .examples(&[Example {
+            note: "查看文档的候选",
+            command: "clairmap llm candidates 0190aaaa",
+        }])
+        .effect(Effect::ReadOnly)
+        .scope(Scope::Project)
+        .needs_state()
+        .sample(sample_candidates),
+    ]
+}
+
+// ---------------------------------------------------------------------------------------------
+// 一致性测试用的示例参数
+// ---------------------------------------------------------------------------------------------
+
+/// 示例配置：回环地址上的 discard 端口（没有服务，连不上；加配置不连接）。
+fn sample_config(name: &str) -> Value {
+    json!({
+        "name": name,
+        "protocol": "openai",
+        "base_url": "http://127.0.0.1:9/v1",
+        "model": "sample-model",
+        "tier": 1,
+    })
+}
+
+fn sample_config_add(_engine: &Engine, _scratch: &std::path::Path) -> Value {
+    sample_config("sample-a")
+}
+
+fn sample_config_default(engine: &Engine, _scratch: &std::path::Path) -> Value {
+    for name in ["sample-a", "sample-b"] {
+        engine
+            .run_command("llm.config-add", sample_config(name))
+            .expect("先加示例配置");
+    }
+    json!({ "name": "sample-b" })
+}
+
+fn sample_config_remove(engine: &Engine, _scratch: &std::path::Path) -> Value {
+    engine
+        .run_command("llm.config-add", sample_config("sample-a"))
+        .expect("先加示例配置");
+    json!({ "name": "sample-a" })
+}
+
+fn sample_config_show(engine: &Engine, _scratch: &std::path::Path) -> Value {
+    engine
+        .run_command("llm.config-add", sample_config("sample-a"))
+        .expect("先加示例配置");
+    json!({ "name": "sample-a" })
+}
+
+/// `llm candidates` 的示例：导入一个文本文件（不解析），取它的文档编号；还没有候选，结果是空表。
+fn sample_candidates(engine: &Engine, scratch: &std::path::Path) -> Value {
+    let dir = scratch.join("llm-sample");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("甲.txt"), "示例内容甲");
+    let report = engine
+        .run_command(
+            "import",
+            json!({ "paths": [dir.display().to_string()], "no_parse": true }),
+        )
+        .map_or(Value::Null, |reply| reply.data);
+    let document = report
+        .get("items")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .find_map(|item| item.get("document_id").and_then(Value::as_str))
+        })
+        .unwrap_or("doc_00000000");
+    json!({ "document": document })
+}
+
+/// `llm test` 的示例：连不上（discard 端口），命令以 `CHECK_FAILED` 结束，但连通测试的调用照样记了审计。
+fn sample_test(engine: &Engine, _scratch: &std::path::Path) -> Value {
+    engine
+        .run_command("llm.config-add", sample_config("sample-a"))
+        .expect("先加示例配置");
+    json!({ "name": "sample-a", "quick": true })
+}
+
+fn sample_run(engine: &Engine, _scratch: &std::path::Path) -> Value {
+    let _ = engine.run_command("project.create", json!({ "name": "示例项目" }));
+    json!({ "notes": true })
+}
+
+fn sample_project_only(engine: &Engine, _scratch: &std::path::Path) -> Value {
+    let _ = engine.run_command("project.create", json!({ "name": "示例项目" }));
+    json!({})
+}
+
+fn sample_queue_resume(engine: &Engine, _scratch: &std::path::Path) -> Value {
+    let _ = engine.run_command("project.create", json!({ "name": "示例项目" }));
+    engine.run_command("llm.queue-pause", json!({})).expect("先暂停");
+    json!({})
+}
+
+fn sample_cancel_all(engine: &Engine, _scratch: &std::path::Path) -> Value {
+    let _ = engine.run_command("project.create", json!({ "name": "示例项目" }));
+    json!({ "all": true })
+}
+
+// ---------------------------------------------------------------------------------------------
+// 错误映射
+// ---------------------------------------------------------------------------------------------
+
+/// 语义分析的失败 → 命令层错误。文字不含 Key、地址与资料内容。
+fn llm_error(error: LlmError) -> CommandError {
+    match error {
+        LlmError::Usage(message) => CommandError::usage(message),
+        LlmError::NotFound(message) => CommandError::new(ErrorCode::NotFound, message)
+            .with_hint("运行 clairmap llm config-list 查看配置名"),
+        LlmError::Conflict(message) => CommandError::new(ErrorCode::Conflict, message),
+        LlmError::Denied(message) => CommandError::new(ErrorCode::Denied, message),
+        LlmError::Unavailable(message) => CommandError::new(ErrorCode::CheckFailed, message)
+            .with_hint("确认模型服务已经启动、Base URL 与模型名正确，再运行 clairmap llm test --quick"),
+        LlmError::Sql(error) => CommandError::new(ErrorCode::Internal, format!("数据库操作失败：{error}")),
+        LlmError::Db(message) => CommandError::new(ErrorCode::Internal, message),
+    }
+}
+
+impl From<LlmError> for CommandError {
+    fn from(error: LlmError) -> Self {
+        llm_error(error)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 命令体：配置
+// ---------------------------------------------------------------------------------------------
+
+fn config_add(engine: &Engine, params: &LlmConfigAddParams) -> Result<LlmConfigAddResult, CommandError> {
+    let wants_key = params.api_key_stdin || params.api_key_env.is_some();
+    if params.api_key_stdin && params.api_key_env.is_some() {
+        return Err(CommandError::usage("--api-key-stdin 与 --api-key-env 二选一"));
+    }
+    // Key 由适配层经 `Engine::with_password_input` 交来（取一次即清）；要了 Key 却没收到是用法错误。
+    let key = engine.take_password_input();
+    let key = match (wants_key, key) {
+        (true, Some(key)) => Some(key),
+        (true, None) => {
+            return Err(CommandError::usage("没有收到 API Key：Key 不经命令行参数传入").with_hint(
+                "用 --api-key-stdin 从标准输入读一行，或 --api-key-env <变量名> 从环境变量读",
+            ));
+        }
+        (false, _) => None,
+    };
+    let runtime = engine.runtime()?;
+    Ok(config::add(&runtime.global, runtime.via, params, key)?)
+}
+
+fn config_list(engine: &Engine) -> Result<LlmConfigList, CommandError> {
+    let runtime = engine.runtime()?;
+    Ok(config::list(&runtime.global)?)
+}
+
+fn config_show(engine: &Engine, params: &LlmConfigTargetParams) -> Result<LlmConfigDetail, CommandError> {
+    let runtime = engine.runtime()?;
+    Ok(config::show(&runtime.global, &params.name)?)
+}
+
+fn config_default(engine: &Engine, params: &LlmConfigTargetParams) -> Result<LlmConfigChangeResult, CommandError> {
+    let runtime = engine.runtime()?;
+    Ok(config::set_default(&runtime.global, runtime.via, &params.name)?)
+}
+
+fn config_remove(engine: &Engine, params: &LlmConfigTargetParams) -> Result<LlmConfigChangeResult, CommandError> {
+    let runtime = engine.runtime()?;
+    Ok(config::remove(&runtime.global, runtime.via, &params.name)?)
+}
+
+/// `llm test`：没连上时以带报告的失败结束（`CHECK_FAILED`；闸门拒绝为 `DENIED`），报告里是失败的 `connect` 探针。
+fn llm_test(engine: &Engine, params: LlmTestParams) -> Result<Reply<LlmTestReport>, CommandError> {
+    let runtime = engine.runtime()?;
+    let (report, failure) = probe::test(&runtime.global, runtime.via, &params)?;
+    Ok(match failure {
+        None => Reply::ok(report),
+        Some(error) => Reply::failed(report, llm_error(error).info()),
+    })
+}
+
+fn hw_report() -> LlmHardware {
+    hw::report()
+}
+
+// ---------------------------------------------------------------------------------------------
+// 命令体：队列
+// ---------------------------------------------------------------------------------------------
+
+fn progress_sink(engine: &Engine) -> impl Fn(Progress) + '_ {
+    move |progress: Progress| {
+        engine.emit_progress(ProgressEvent::analyzing(
+            progress.done,
+            progress.total,
+            progress.remaining_secs.unwrap_or(0),
+        ));
+    }
+}
+
+fn llm_run(engine: &Engine, params: &LlmRunParams) -> Result<LlmRunReport, CommandError> {
+    let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::LlmQueueChange)?;
+    let models = Models::load(&runtime.global)?;
+    let sink = progress_sink(engine);
+    Ok(run::run(&session, &models, params, &sink)?)
+}
+
+fn llm_queue(engine: &Engine, params: &LlmQueueParams) -> Result<LlmQueueReport, CommandError> {
+    let (runtime, session) = read_session(engine, params.project.as_deref())?;
+    let models = Models::load(&runtime.global)?;
+    Ok(run::queue_report(&session, &models, params.all, 0)?)
+}
+
+fn queue_pause(engine: &Engine, params: &LlmQueueControlParams) -> Result<LlmQueueReport, CommandError> {
+    let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::LlmQueueChange)?;
+    let changed = run::set_paused(&session, true)?;
+    let models = Models::load(&runtime.global)?;
+    Ok(run::queue_report(&session, &models, false, u32::from(changed))?)
+}
+
+fn queue_resume(engine: &Engine, params: &LlmQueueControlParams) -> Result<LlmQueueReport, CommandError> {
+    let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::LlmQueueChange)?;
+    let models = Models::load(&runtime.global)?;
+    let sink = progress_sink(engine);
+    Ok(run::resume(&session, &models, &sink)?)
+}
+
+fn queue_cancel(engine: &Engine, params: &LlmQueueCancelParams) -> Result<LlmQueueReport, CommandError> {
+    let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::LlmQueueChange)?;
+    let cancelled = run::cancel(&session, params.job.as_deref(), params.all)?;
+    let models = Models::load(&runtime.global)?;
+    Ok(run::queue_report(&session, &models, false, cancelled)?)
+}
+
+fn llm_candidates(engine: &Engine, params: &LlmCandidatesParams) -> Result<LlmCandidateList, CommandError> {
+    let (_runtime, session) = read_session(engine, params.project.as_deref())?;
+    Ok(run::candidates(&session, &params.document, params.rejected)?)
+}

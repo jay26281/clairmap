@@ -666,6 +666,15 @@ pub(crate) fn latest_result(
     )
 }
 
+/// 有 `current` 结果的文档 ID（每个文档一次），至多 `limit` 个，按文档 ID。
+pub(crate) fn current_documents(view: &Query<'_>, limit: u32) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT document_id FROM prs_result WHERE state = 'current' ORDER BY document_id LIMIT ?1",
+        &[Param::from(limit)],
+        |row| row.get_text(0),
+    )
+}
+
 /// 文档的全部代次，按代次升序（测试读回核对代次与取代）。
 #[cfg_attr(not(test), allow(dead_code, reason = "测试读回核对代次与取代"))]
 pub(crate) fn list_results(

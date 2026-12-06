@@ -204,6 +204,24 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PROJECT_SEED_SLICE_4,
         check: check_slice_7,
     },
+    FreezePoint {
+        // M2 第一包：全局库加了 `llm` 模块（模型配置 `llm_config`），项目库加了 `llm` 模块（队列、任务、调用、候选，
+        // ADR-0039 D96）。新表在升级前不存在，没有可补的种子；种子沿用切片 4 的。
+        name: "m2_llm",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("llm", 1)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 3),
+            ("llm", 1),
+        ],
+        seed_global: GLOBAL_SEED_PRJ_V4,
+        seed_project: PROJECT_SEED_SLICE_4,
+        check: check_m2_llm,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -304,6 +322,21 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("ing", 3),
             ("nte", 1),
             ("prs", 3),
+        ],
+        0x3f6c_dce1_11c1_a1f6,
+    ),
+    // M2 第一包的冻结点同样沿用切片 4 的种子，摘要不变。
+    (
+        "m2_llm",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("llm", 1)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 3),
+            ("llm", 1),
         ],
         0x3f6c_dce1_11c1_a1f6,
     ),
@@ -914,7 +947,7 @@ fn check_slice_5c(upgraded: &Upgraded) {
     check_slice_5b(upgraded);
 }
 
-/// 切片 5 修复之后的数据目录以当前程序打开都会建出 OCR 缓存表；切片 7 的数据目录（项目库 `prs`@3）就是当前状态。
+/// 切片 5 修复之后的数据目录以当前程序打开都会建出 OCR 缓存表（切片 7 的数据目录是项目库 `prs`@3）。
 /// 此前的种子都在，缓存是空的（升级不凭空写缓存）。
 fn check_slice_7(upgraded: &Upgraded) {
     check_slice_5c(upgraded);
@@ -924,6 +957,20 @@ fn check_slice_7(upgraded: &Upgraded) {
         .read(parse::ocr_cache_stats)
         .expect("OCR 缓存统计");
     assert_eq!(stats, (0, 0, 0));
+}
+
+/// M2 第一包的数据目录（两库的 `llm`@1）就是当前状态；更早的数据目录升级后建出空的 `llm` 表：没有模型配置，
+/// 默认项目里也没有候选，语义分析不会运行（LLM-008：没有模型时与基线一致）。
+fn check_m2_llm(upgraded: &Upgraded) {
+    check_slice_7(upgraded);
+    let configs = crate::modules::llm::config::list(&upgraded.runtime.global).expect("模型配置");
+    assert!(configs.configs.is_empty() && configs.default.is_none());
+    let candidates = upgraded
+        .session
+        .db
+        .read(|view| crate::modules::llm::candidates_of_document(view, NOTE_DOC))
+        .expect("候选");
+    assert!(candidates.is_empty());
 }
 
 /// 切片 4 的数据目录（项目库 `prs`@1）以当前程序打开：此前的种子都在；解析结果经 `modules::parse` 的只读接口读得回来
@@ -1523,8 +1570,14 @@ fn nfr_006_upgrade_from_slice_5c_keeps_attempts_and_adds_the_slot_time() {
     run_point("slice_5c");
 }
 
-/// 切片 7 的数据目录（项目库 `prs`@3）就是当前状态：以当前程序打开不迁移、不备份，种子的断言都成立，OCR 缓存是空的。
+/// 切片 7 的数据目录（项目库 `prs`@3）以当前程序打开：两库各迁移出 `llm` 模块，种子的断言都成立，OCR 缓存是空的。
 #[test]
 fn nfr_006_upgrade_from_slice_7_keeps_everything_and_has_an_empty_ocr_cache() {
     run_point("slice_7");
+}
+
+/// M2 第一包的数据目录（两库的 `llm`@1）就是当前状态：以当前程序打开不迁移、不备份，种子的断言都成立，没有模型配置与候选。
+#[test]
+fn nfr_006_upgrade_from_m2_llm_keeps_everything_and_has_no_model_config() {
+    run_point("m2_llm");
 }

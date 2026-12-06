@@ -1,0 +1,18 @@
+{
+  "$id": "urn:clairmap:schema:cli.llm-queue-control-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`llm queue-pause`、`queue-resume` 的参数。",
+  "properties": {
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "LlmQueueControlParams",
+  "type": "object"
+}

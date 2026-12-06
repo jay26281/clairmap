@@ -8,7 +8,7 @@ use clairmap_contracts::audit::Via;
 
 use crate::infra::db::AuditDetail;
 
-// 以下各构造器只有测试使用：对应的命令随各自的切片接入——导出（RPT-002）、模型调用（LOG-006）、MCP（MCP-008）、
+// 以下各构造器只有测试使用：对应的命令随各自的切片接入——导出（RPT-002）、MCP（MCP-008）、
 // 遮挡模式（SEC-012，切片 9）、项目导出包（SEC-013）；接入时去掉各自的放行（主密钥导出与导入已在切片 2b 接入）。
 
 /// 导出（RPT-002）：范围、格式、是否含明文、条目数。`scope` 与 `format` 是写死的枚举，如 `project` / `report` 与 `json` / `html`。
@@ -26,12 +26,23 @@ pub(crate) fn export(
         .count("items", items)
 }
 
-/// 模型调用：配置 ID 与出机类别（`local`、`self_hosted`、`online`）。
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn llm_call(config_id: &str, egress_class: &'static str) -> AuditDetail {
-    AuditDetail::new()
-        .id("config_id", config_id)
-        .label("egress_class", egress_class)
+/// 模型调用（LOG-006、LLM-002）：配置名（配置名只允许 ASCII 字母、数字与 `._-`，是安全的标识）、去向类别（`local`、
+/// `self-hosted`、`online`）、这次连接复核出的地址类别（`loopback`、`private`、`public`；被闸门拦下、没有连接时没有）与
+/// 结果状态（`ok`、`invalid_output`、`error`、`cancelled`，探针另有 `probe`）。
+pub(crate) fn llm_call(
+    config: &str,
+    kind: &'static str,
+    address_class: Option<&'static str>,
+    status: &'static str,
+) -> AuditDetail {
+    let detail = AuditDetail::new()
+        .id("config", config)
+        .label("kind", kind)
+        .label("status", status);
+    match address_class {
+        Some(class) => detail.label("address_class", class),
+        None => detail,
+    }
 }
 
 /// MCP 工具调用（MCP-008）：调用方 ID、工具标识、返回的数据量。
@@ -122,7 +133,7 @@ mod tests {
     fn log_004_detail_constructors_produce_only_counts_ids_enums_and_hashes() {
         let samples = [
             value(export("project", "json", false, 12)),
-            value(llm_call("0190aaaa-0000-7000-8000-0000000000a1", "online")),
+            value(llm_call("qwen3.5-4b", "local", Some("loopback"), "ok")),
             value(mcp_call(
                 "0190aaaa-0000-7000-8000-0000000000a2",
                 "search",
@@ -184,7 +195,7 @@ mod tests {
 
     #[test]
     fn log_004_detail_constructors_reject_names_passed_as_ids() {
-        assert!(llm_call("公司内部模型", "online").into_value().is_err());
+        assert!(llm_call("公司内部模型", "online", None, "error").into_value().is_err());
         assert!(
             mcp_call("Claude Desktop", "search", 1)
                 .into_value()

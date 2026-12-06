@@ -1505,7 +1505,7 @@ mod tests {
 
     #[test]
     fn plt_011_pending_migrations_are_reported_and_doctor_never_migrates() {
-        // 一个只迁移到审计模块的旧库：缺 prj 的迁移。
+        // 一个只迁移到审计模块的旧库：缺 prj（与 llm）的迁移。
         let env = Env::new();
         let master = create_master_key(&env.key_dir()).expect("主密钥");
         let client = create_client(&env.data_dir(), &master).expect("客户端记录");
@@ -1540,9 +1540,10 @@ mod tests {
         let status = db
             .migration_status(&project::global_db_modules())
             .expect("迁移状况");
-        assert_eq!(status.pending.len(), 1);
-        assert_eq!(status.pending[0].module, "prj");
-        assert_eq!(status.pending[0].db_version, 0);
+        // 缺 prj 与 llm 两个模块的迁移（llm 是 M2 第一包加的，ADR-0039 D96）。
+        let modules: Vec<&str> = status.pending.iter().map(|item| item.module.as_str()).collect();
+        assert_eq!(modules, ["prj", "llm"]);
+        assert!(status.pending.iter().all(|item| item.db_version == 0));
     }
 
     #[test]

@@ -598,7 +598,12 @@ fn log_001_initialization_is_audited_in_the_global_and_project_chains() {
         .collect();
     assert_eq!(
         migrated,
-        BTreeSet::from(["sys".to_string(), "aud".to_string(), "prj".to_string()])
+        BTreeSet::from([
+            "sys".to_string(),
+            "aud".to_string(),
+            "prj".to_string(),
+            "llm".to_string()
+        ])
     );
     // 事件里没有名称或路径一类的内容。
     let text = serde_json::to_string(&global.iter().map(|e| &e.detail).collect::<Vec<_>>())

@@ -1,0 +1,167 @@
+{
+  "$defs": {
+    "LlmGpu": {
+      "description": "一块 GPU。",
+      "properties": {
+        "memory_mb": {
+          "description": "显存（MiB）；读不到时为空。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "unified": {
+          "description": "是否与 CPU 共用内存（Apple Silicon 的统一内存、核显）。",
+          "type": "boolean"
+        },
+        "vendor": {
+          "description": "厂商：`nvidia`、`amd`、`intel`、`apple`、`other`。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "vendor",
+        "unified"
+      ],
+      "type": "object"
+    },
+    "LlmRecommendation": {
+      "description": "一条模型推荐。",
+      "properties": {
+        "memory_mb": {
+          "description": "估计占用的内存（MiB）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model_class": {
+          "description": "模型规模的说明（如“4B 级稠密模型”“30B 级 MoE（激活 3B）”）。",
+          "type": "string"
+        },
+        "note": {
+          "description": "说明（为什么推荐、速度预期）。",
+          "type": "string"
+        },
+        "quantization": {
+          "description": "建议的量化（如 `Q4_K_M`）。",
+          "type": "string"
+        },
+        "tier": {
+          "description": "档位。",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tier",
+        "model_class",
+        "quantization",
+        "memory_mb",
+        "note"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.llm-hardware:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`llm hw` 的输出（LLM-008）。",
+  "properties": {
+    "arch": {
+      "description": "CPU 架构（`x86_64`、`aarch64`）。",
+      "type": "string"
+    },
+    "gpu_detection": {
+      "description": "GPU 是否能探测（Windows 上本版不探测独立显卡，见规范）。",
+      "type": "boolean"
+    },
+    "gpus": {
+      "description": "探测到的 GPU。没有或探测不到时为空。",
+      "items": {
+        "$ref": "#/$defs/LlmGpu"
+      },
+      "type": "array"
+    },
+    "isa": {
+      "description": "推理相关的指令集（`avx2`、`avx512f`、`avx_vnni`、`fma`、`f16c`、`neon`、`dotprod` 等）。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "logical_cores": {
+      "description": "逻辑核数。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "memory_available_mb": {
+      "description": "可用内存（MiB）；读不到时为空。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "memory_total_mb": {
+      "description": "物理内存（MiB）；读不到时为空。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "notes": {
+      "description": "补充说明（MoE 模型的内存与速度特点等）。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "os": {
+      "description": "操作系统（`linux`、`windows`、`macos`）。",
+      "type": "string"
+    },
+    "physical_cores": {
+      "description": "物理核数；读不到时为空。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "recommendations": {
+      "description": "推荐，从建议档位往下列。",
+      "items": {
+        "$ref": "#/$defs/LlmRecommendation"
+      },
+      "type": "array"
+    },
+    "suggested_tier": {
+      "description": "建议的档位（本机跑得动的最高档）。",
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "os",
+    "arch",
+    "logical_cores",
+    "isa",
+    "gpus",
+    "gpu_detection",
+    "suggested_tier",
+    "recommendations",
+    "notes"
+  ],
+  "title": "LlmHardware",
+  "type": "object"
+}

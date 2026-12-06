@@ -195,7 +195,13 @@ fn execute(root: &Command, matches: &ArgMatches, json: bool, terminal: &Terminal
             // 且 stderr 是终端、没有 --quiet 时才刷屏。
             let long_operation = matches!(
                 spec.name,
-                "import" | "note.add" | "parse.run" | "doc.reparse" | "password.add"
+                "import"
+                    | "note.add"
+                    | "parse.run"
+                    | "doc.reparse"
+                    | "password.add"
+                    | "llm.run"
+                    | "llm.queue-resume"
             );
             let painter = if quiet || !long_operation {
                 None
@@ -236,10 +242,10 @@ struct Context<'a> {
 /// 第一个进度事件到来时提示一次的那句话：`import` 从导入开始（随时可中断，重跑即续导）；其余长操作（`note add`、
 /// `parse run`、`doc.reparse`）从解析阶段开始（随时可中断，已完成的保留、其余回到队列）。
 fn progress_start_hint(command: &str) -> &'static str {
-    if command == "import" {
-        render::PROGRESS_START_HINT
-    } else {
-        render::PARSE_START_HINT
+    match command {
+        "import" => render::PROGRESS_START_HINT,
+        "llm.run" | "llm.queue-resume" => render::LLM_START_HINT,
+        _ => render::PARSE_START_HINT,
     }
 }
 
@@ -284,6 +290,24 @@ fn engine_command(
         let from_stdin = params.get("stdin").and_then(Value::as_bool) == Some(true);
         match read_password_input(context, from_stdin) {
             Ok(secret) => engine.with_password_input(secret),
+            Err(error) => {
+                if let Some(painter) = context.painter {
+                    painter.finish();
+                }
+                return error_output(&error, context.json);
+            }
+        }
+    } else if spec.name == "llm.config-add" {
+        // `llm config-add`：API Key 只从标准输入（`--api-key-stdin`）或环境变量（`--api-key-env <变量名>`）读，不经命令行
+        // 参数（LLM-001）。两者都没给就是没有 Key；两者都给由核心以 USAGE 拒绝。
+        let from_stdin = params.get("api_key_stdin").and_then(Value::as_bool) == Some(true);
+        let from_env = params
+            .get("api_key_env")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        match read_api_key(context, from_stdin, from_env.as_deref()) {
+            Ok(Some(secret)) => engine.with_password_input(secret),
+            Ok(None) => engine,
             Err(error) => {
                 if let Some(painter) = context.painter {
                     painter.finish();
@@ -350,6 +374,48 @@ fn engine_command(
 ///
 /// 口令只去掉行尾的换行与回车，其余空白保留。空行、超过 256 字节、不是合法 UTF-8 都以 `USAGE` 失败，错误信息不含口令。
 /// 返回的口令在 `Zeroizing` 里，经 [`Engine::with_password_input`] 交给核心。
+/// `llm config-add` 的 API Key：`--api-key-stdin` 从标准输入读一行，`--api-key-env` 读该环境变量。两个都给时不读，交给
+/// 核心按 USAGE 拒绝；都没给返回 `None`。Key 只经引擎的一次性输入交给核心，不进日志、不回显。
+fn read_api_key(
+    context: &Context<'_>,
+    from_stdin: bool,
+    from_env: Option<&str>,
+) -> Result<Option<Zeroizing<String>>, CommandError> {
+    const MAX: usize = 4096;
+    let raw: Zeroizing<String> = match (from_stdin, from_env) {
+        (true, Some(_)) | (false, None) => return Ok(None),
+        (true, None) => match context.terminal.io.read_stdin_line(MAX) {
+            Ok(Some(mut line)) => {
+                let text = String::from_utf8(std::mem::take(&mut *line))
+                    .map_err(|_| CommandError::usage("API Key 不是合法的 UTF-8 文本"))?;
+                Zeroizing::new(text)
+            }
+            Ok(None) => return Err(CommandError::usage("标准输入里没有读到 API Key")),
+            Err(ReadLimitedError::TooLarge { .. }) => {
+                return Err(CommandError::usage(format!("API Key 超过 {MAX} 字节")));
+            }
+            Err(ReadLimitedError::Io { .. }) => {
+                return Err(CommandError::new(ErrorCode::Internal, "读取标准输入失败"));
+            }
+        },
+        (false, Some(name)) => match std::env::var(name) {
+            Ok(value) => Zeroizing::new(value),
+            Err(_) => {
+                return Err(CommandError::usage("指定的环境变量不存在或不是合法的文本")
+                    .with_hint("先在当前终端里设置该环境变量，再运行这条命令"));
+            }
+        },
+    };
+    let key = raw.trim();
+    if key.is_empty() {
+        return Err(CommandError::usage("API Key 不能为空"));
+    }
+    if key.len() > MAX {
+        return Err(CommandError::usage(format!("API Key 超过 {MAX} 字节")));
+    }
+    Ok(Some(Zeroizing::new(key.to_string())))
+}
+
 fn read_password_input(
     context: &Context<'_>,
     from_stdin: bool,

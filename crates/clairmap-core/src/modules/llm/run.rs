@@ -1,0 +1,1175 @@
+//! 任务队列（LLM-009、LLM-010、NTE-004 的模型一半；ADR-0039 D95）：入队、消费、暂停、恢复、取消、剩余时间、重跑比对。
+//!
+//! # 入队
+//!
+//! `llm run` 按文档与任务入队：`--document` 指定的文档（这就是“用户指定的文档”，块抽取在 1 档只做这些）、`--notes` 选出的短笔记、
+//! `--all` 本项目全部已解析的文档（块抽取需要 2 档以上，1 档时只做分类与表头映射）。每一项先路由（[`super::route::choose`]），
+//! 路由不到的跳过并说明原因（没有模型时什么也不做、不报错）；同一文档同一任务已有排队中的任务、或当前模板版本已经做完的，跳过。
+//! 入队记一条 `llm_queue_change`（`op=enqueue`、`jobs`）。
+//!
+//! # 消费
+//!
+//! 一个项目同时只有一个消费者（互斥的长操作，`llm_queue_change` 的 `op=run`）；拿不到时只入队、不处理。消费者按优先级与入队先后
+//! 一个一个做，**单并发**（一档的终端小模型并发只会更慢）。每个任务：选配置 → 读文档的块 → 分块 → 逐块调用：
+//!
+//! 1. 发出前先在 `llm_call` 登记 `sending`（含发出的用户消息明文：明文只在项目库里）；
+//! 2. 调用（出机闸门在每次连接时复核）；
+//! 3. 先提交一条审计事件 `llm_call`（配置名、去向、复核的地址类别、状态与 token 数），同一个事务里写调用的终态、候选与进度——
+//!    **审计先于数据**：事件写不进去，候选也不落库；
+//! 4. 输出不合规的（不是 JSON、不合 Schema、被截断）同一块重试一次，仍不合规记为该块失败、接着做下一块。
+//!
+//! 连接失败、超时、闸门拒绝等让整个任务失败（`error_class` 只有类别）。暂停在块与块之间生效；取消在调用中途也生效（流式读取时
+//! 每秒检查一次任务状态）。中断遗留的 `running` 任务在下次消费开始时改回排队、从头再做。
+//!
+//! # 重跑比对（LLM-010）
+//!
+//! 每个任务完成时与同一文档同一任务的上一个完成的任务比对通过校验的候选（按种类、类型、规范化的值），给出相同、新增、消失的个数。
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::ingest::DocShowParams;
+use clairmap_contracts::ir::BlockKind;
+use clairmap_contracts::llm_cmd::{
+    LlmCandidate, LlmCandidateList, LlmJobResult, LlmJobView, LlmPriority, LlmQueueReport, LlmRunComparison,
+    LlmRunParams, LlmRunReport, LlmSkip, LlmTask, StructuredMode,
+};
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+
+use super::client::Target;
+use super::config::{self, LlmError};
+use super::exchange::{self, Answer};
+use super::gate::{self, Purpose};
+use super::ground::{self, Grounded};
+use super::protocol;
+use super::route::{self, Profile};
+use super::store::global::ConfigRow;
+use super::store::project::{self as store, CandidateRow, JobRow, NewCall};
+use super::store::text;
+use super::template::{self, Chunk, Template};
+use crate::infra::db::{AuditDetail, Db, DbError, OpHandle, OpSpec, Query};
+use crate::infra::ids::uuid_v7;
+use crate::modules::audit::details;
+use crate::modules::ingest::{self, rfc3339_hlc};
+use crate::modules::note;
+use crate::modules::parse::{self, TextBlock};
+use crate::modules::project::ProjectSession;
+
+/// 一个文档至多读这么多块。
+const BLOCK_LIMIT: u32 = 20_000;
+/// 一个文档至多处理这么多张表（表头映射）。
+const TABLE_LIMIT: usize = 20;
+/// 表头映射时每张表带的样例行数。
+const SAMPLE_ROWS: u32 = 3;
+/// 短笔记阈值的缺省值（字符）。
+pub(crate) const NOTE_MAX_CHARS: u32 = 2000;
+/// `--notes` 与 `--all` 一次至多选这么多文档。
+const SELECT_LIMIT: u32 = 10_000;
+/// 调用输出存进 `llm_call.output` 的上限（字符）。
+const OUTPUT_KEEP: usize = 64 * 1024;
+
+fn priority_value(priority: LlmPriority) -> i64 {
+    match priority {
+        LlmPriority::Low => 0,
+        LlmPriority::Normal => 1,
+        LlmPriority::High => 2,
+    }
+}
+
+fn priority_of(value: i64) -> LlmPriority {
+    match value {
+        0 => LlmPriority::Low,
+        2 => LlmPriority::High,
+        _ => LlmPriority::Normal,
+    }
+}
+
+fn db_error(error: DbError) -> LlmError {
+    LlmError::Db(error.to_string())
+}
+
+/// 解析 `--task`。
+pub(crate) fn parse_tasks(text: Option<&str>) -> Result<Option<Vec<LlmTask>>, LlmError> {
+    let Some(text) = text else { return Ok(None) };
+    let mut tasks = Vec::new();
+    for name in text.split(',').map(str::trim).filter(|name| !name.is_empty()) {
+        let task = LlmTask::ALL
+            .into_iter()
+            .find(|task| task.as_str() == name)
+            .ok_or_else(|| {
+                LlmError::Usage(format!(
+                    "不认识的任务 {name}：可选 classify、header_map、note_extract、block_extract"
+                ))
+            })?;
+        if !tasks.contains(&task) {
+            tasks.push(task);
+        }
+    }
+    if tasks.is_empty() {
+        return Err(LlmError::Usage("--task 不能为空".into()));
+    }
+    Ok(Some(tasks))
+}
+
+// ---------------------------------------------------------------------------------------------
+// 文档的内容
+// ---------------------------------------------------------------------------------------------
+
+/// 一个文档在本模块里的样子：块、是不是随手记。
+struct Document {
+    id: String,
+    blocks: Vec<TextBlock>,
+    is_note: bool,
+}
+
+impl Document {
+    fn chars(&self) -> usize {
+        self.blocks.iter().map(|block| block.text.chars().count()).sum()
+    }
+
+    fn has_table(&self) -> bool {
+        self.blocks.iter().any(|block| matches!(block.kind, BlockKind::Table { .. }))
+    }
+
+    /// 抽取与分类用的文本块：除表格容器之外的非空块（单元格作为普通块参与）。
+    fn text_blocks(&self) -> Vec<(String, String)> {
+        self.blocks
+            .iter()
+            .filter(|block| !matches!(block.kind, BlockKind::Table { .. }))
+            .filter(|block| !block.text.trim().is_empty())
+            .map(|block| (block.block_id.clone(), block.text.clone()))
+            .collect()
+    }
+
+    /// 表格：每张表的表头各列（块 ID，文字）与样例行（每行各列的文字）。
+    fn tables(&self) -> Vec<Table> {
+        let mut tables = Vec::new();
+        for table in self.blocks.iter().filter(|block| matches!(block.kind, BlockKind::Table { .. })) {
+            let mut header: Vec<(u32, String, String)> = Vec::new();
+            let mut samples: Vec<(u32, u32, String)> = Vec::new();
+            for cell in self.blocks.iter().filter(|block| block.parent_seq == Some(table.seq)) {
+                if let BlockKind::TableCell { row, column, .. } = cell.kind {
+                    if row == 0 {
+                        header.push((column, cell.block_id.clone(), cell.text.trim().to_string()));
+                    } else if row <= SAMPLE_ROWS {
+                        samples.push((row, column, cell.text.trim().to_string()));
+                    }
+                }
+            }
+            if header.is_empty() {
+                continue;
+            }
+            header.sort_by_key(|(column, _, _)| *column);
+            tables.push(Table {
+                header: header.into_iter().map(|(_, id, text)| (id, text)).collect(),
+                samples,
+            });
+            if tables.len() >= TABLE_LIMIT {
+                break;
+            }
+        }
+        tables
+    }
+}
+
+struct Table {
+    header: Vec<(String, String)>,
+    samples: Vec<(u32, u32, String)>,
+}
+
+impl Table {
+    /// 表头映射的输入：每列一行“列号. 表头 | 样例1；样例2”。
+    fn user_message(&self) -> String {
+        let mut lines = Vec::new();
+        for (index, (_, header)) in self.header.iter().enumerate() {
+            let samples: Vec<&str> = self
+                .samples
+                .iter()
+                .filter(|(_, column, text)| *column as usize == index && !text.is_empty())
+                .map(|(_, _, text)| text.as_str())
+                .collect();
+            let header: String = header.chars().take(80).collect();
+            let samples: Vec<String> = samples.iter().map(|text| text.chars().take(60).collect()).collect();
+            lines.push(format!("{index}. {header} | {}", samples.join("；")));
+        }
+        template::wrap_data(&lines.join("\n"))
+    }
+}
+
+fn load_document(view: &Query<'_>, document_id: &str) -> Result<Option<Document>, LlmError> {
+    let Some(blocks) = parse::current_text_blocks(view, document_id, BLOCK_LIMIT)? else {
+        return Ok(None);
+    };
+    Ok(Some(Document {
+        id: document_id.to_string(),
+        blocks,
+        is_note: note::is_note_document(view, document_id)?,
+    }))
+}
+
+/// 一个任务要做的调用：每项是（用户消息，分块，表头）。
+struct Work {
+    user: String,
+    chunk: Option<Chunk>,
+    header: Option<Vec<(String, String)>>,
+}
+
+fn plan(task: LlmTask, document: &Document, profile: Profile) -> Vec<Work> {
+    match task {
+        LlmTask::Classify => {
+            // 只看开头一段（一个分块的长度）。
+            let chunks = template::chunk_blocks(&document.text_blocks(), profile.chunk_chars);
+            chunks
+                .into_iter()
+                .take(1)
+                .map(|chunk| Work {
+                    user: chunk.user_message(),
+                    chunk: Some(chunk),
+                    header: None,
+                })
+                .collect()
+        }
+        LlmTask::HeaderMap => document
+            .tables()
+            .into_iter()
+            .map(|table| Work {
+                user: table.user_message(),
+                chunk: None,
+                header: Some(table.header),
+            })
+            .collect(),
+        LlmTask::NoteExtract | LlmTask::BlockExtract => {
+            template::chunk_blocks(&document.text_blocks(), profile.chunk_chars)
+                .into_iter()
+                .map(|chunk| Work {
+                    user: chunk.user_message(),
+                    chunk: Some(chunk),
+                    header: None,
+                })
+                .collect()
+        }
+    }
+}
+
+fn estimate(works: &[Work]) -> u64 {
+    works
+        .iter()
+        .map(|work| {
+            let chars = work.user.chars().count();
+            let ascii = work.user.chars().filter(char::is_ascii).count();
+            route::estimate_tokens(chars, ascii)
+        })
+        .sum()
+}
+
+// ---------------------------------------------------------------------------------------------
+// 入队
+// ---------------------------------------------------------------------------------------------
+
+/// 一次 `llm run` 的入队结果。
+pub(crate) struct Enqueued {
+    pub(crate) jobs: Vec<String>,
+    pub(crate) skipped: Vec<LlmSkip>,
+}
+
+/// 文档 ID 或前缀 → 文档 ID（规则同 `doc show`）。
+fn resolve_document(session: &ProjectSession, document: &str) -> Result<String, LlmError> {
+    let params = DocShowParams {
+        document: document.to_string(),
+        project: None,
+        content: false,
+        limit: None,
+        offset: None,
+    };
+    ingest::document_detail(session, &params)
+        .map(|detail| detail.document.document_id)
+        .map_err(|error| LlmError::NotFound(error.to_string()))
+}
+
+/// 入队（见模块说明）。`configs` 是现在的模型配置。
+pub(crate) fn enqueue(
+    session: &ProjectSession,
+    configs: &[ConfigRow],
+    params: &LlmRunParams,
+) -> Result<Enqueued, LlmError> {
+    let selected = [params.document.is_some(), params.notes, params.all]
+        .iter()
+        .filter(|flag| **flag)
+        .count();
+    if selected != 1 {
+        return Err(LlmError::Usage(
+            "llm run 要指定处理什么：--document <文档>、--notes 或 --all，三者选一".into(),
+        ));
+    }
+    let tasks = parse_tasks(params.task.as_deref())?;
+    let explicit_tasks = tasks.is_some();
+    let note_max = params.note_max_chars.unwrap_or(NOTE_MAX_CHARS) as usize;
+    let mut skipped = Vec::new();
+    let documents: Vec<String> = if configs.is_empty() {
+        // 0 档：没有模型，什么也不做（不报错），只记一条入队 0 个的事件。
+        for task in tasks.clone().unwrap_or_else(|| vec![LlmTask::Classify]) {
+            skipped.push(route::skip(task, None, "no_config", Some(task.min_tier()), "没有配置模型：跳过（不影响其他功能）".into()));
+        }
+        Vec::new()
+    } else if let Some(document) = &params.document {
+        vec![resolve_document(session, document)?]
+    } else if params.notes {
+        session.db.read(|view| note::note_documents(view, SELECT_LIMIT)).map_err(db_error)?
+    } else {
+        session
+            .db
+            .read(|view| parse::current_documents(view, SELECT_LIMIT))
+            .map_err(db_error)?
+    };
+    let priority = priority_value(params.priority.unwrap_or_default());
+    // （文档，任务，估算的输入 token，分块数）
+    let mut planned: Vec<(String, LlmTask, u64, u64)> = Vec::new();
+    for document_id in documents {
+        let Some(document) = session.db.read(|view| load_document_sql(view, &document_id)).map_err(db_error)? else {
+            if params.document.is_some() {
+                for task in tasks.clone().unwrap_or_else(|| vec![LlmTask::Classify]) {
+                    skipped.push(route::skip(task, Some(&document_id), "not_parsed", None, "文档还没有解析结果".into()));
+                }
+            }
+            continue;
+        };
+        if params.notes && (!document.is_note || document.chars() > note_max) {
+            continue;
+        }
+        let candidates: Vec<LlmTask> = match &tasks {
+            Some(tasks) => tasks.clone(),
+            None => {
+                let mut list = vec![LlmTask::Classify];
+                if document.has_table() {
+                    list.push(LlmTask::HeaderMap);
+                }
+                if document.is_note && document.chars() <= note_max {
+                    list.push(LlmTask::NoteExtract);
+                } else if params.document.is_some() || params.all {
+                    list.push(LlmTask::BlockExtract);
+                }
+                list
+            }
+        };
+        for task in candidates {
+            if task == LlmTask::HeaderMap && !document.has_table() {
+                skipped.push(route::skip(task, Some(&document.id), "not_applicable", None, "文档里没有表格".into()));
+                continue;
+            }
+            let config = match route::choose(configs, task, params.config.as_deref(), Some(&document.id)) {
+                Ok(config) => config,
+                Err(skip) => {
+                    skipped.push(skip);
+                    continue;
+                }
+            };
+            // 块抽取：1 档只做用户指定的文档（--document），--all 需要 2 档以上（D95）。
+            if task == LlmTask::BlockExtract && params.all && params.config.is_none() && config.tier.unwrap_or(1) < 2 {
+                skipped.push(route::skip(
+                    task,
+                    Some(&document.id),
+                    "needs_tier",
+                    Some(2),
+                    "需要 2 档以上的模型：1 档只对用户指定的文档（--document）做块抽取".into(),
+                ));
+                continue;
+            }
+            let profile = route::profile(config.tier);
+            let template = template::template(task, profile.max_items);
+            let state = session
+                .db
+                .read(|view| {
+                    let open = store::open_jobs(view)?
+                        .into_iter()
+                        .any(|job| job.document_id == document.id && job.task == task);
+                    let done = store::latest_job_for(view, &document.id, task, None, true)?;
+                    Ok((open, done))
+                })
+                .map_err(db_error)?;
+            if state.0 {
+                skipped.push(route::skip(task, Some(&document.id), "queued", None, "已经在队列里".into()));
+                continue;
+            }
+            if !explicit_tasks
+                && state
+                    .1
+                    .as_ref()
+                    .is_some_and(|job| job.template.as_deref() == Some(template.version().as_str()))
+            {
+                skipped.push(route::skip(
+                    task,
+                    Some(&document.id),
+                    "already_done",
+                    None,
+                    "当前模板版本已经处理过（要重跑请用 --task 指定任务）".into(),
+                ));
+                continue;
+            }
+            let works = plan(task, &document, profile);
+            if works.is_empty() {
+                skipped.push(route::skip(task, Some(&document.id), "not_applicable", None, "文档里没有可处理的文字".into()));
+                continue;
+            }
+            planned.push((document.id.clone(), task, estimate(&works), works.len() as u64));
+        }
+    }
+    // 每次 `llm run` 记一条入队事件（入队 0 个也记：写命令每次执行都留审计，ADR-0028 第 8 条）。
+    let jobs: Vec<String> = planned
+        .iter()
+        .map(|_| uuid_v7().map_err(|error| LlmError::Db(error.to_string())))
+        .collect::<Result<_, _>>()?;
+    session.db.write(
+        OpSpec::new(AuditAction::LlmQueueChange, session.via)
+            .target(session.id.clone())
+            .detail(
+                AuditDetail::new()
+                    .label("op", "enqueue")
+                    .count("jobs", planned.len() as u64)
+                    .count("skipped", skipped.len() as u64),
+            ),
+        |tx| -> Result<(), LlmError> {
+            for ((document_id, task, tokens, chunks), job_id) in planned.iter().zip(&jobs) {
+                store::insert_job(tx, job_id, *task, document_id, priority, params.config.as_deref())?;
+                store::estimate_job(
+                    tx,
+                    job_id,
+                    i64::try_from(*chunks).unwrap_or(i64::MAX),
+                    i64::try_from(*tokens).unwrap_or(i64::MAX),
+                )?;
+            }
+            Ok(())
+        },
+    )?;
+    Ok(Enqueued { jobs, skipped })
+}
+
+fn load_document_sql(view: &Query<'_>, document_id: &str) -> Result<Option<Document>, crate::infra::db::SqlError> {
+    load_document(view, document_id).map_err(|error| match error {
+        LlmError::Sql(error) => error,
+        _ => crate::infra::db::SqlError::row_shape(0),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// 消费
+// ---------------------------------------------------------------------------------------------
+
+/// 消费的外部条件：模型配置、Key 的读取。
+pub(crate) struct Models<'a> {
+    pub(crate) global: &'a Db,
+    pub(crate) configs: Vec<ConfigRow>,
+}
+
+impl<'g> Models<'g> {
+    /// 读出现在的全部模型配置。
+    pub(crate) fn load(global: &'g Db) -> Result<Self, LlmError> {
+        Ok(Self {
+            global,
+            configs: global.read(super::store::global::list).map_err(db_error)?,
+        })
+    }
+
+    fn key(&self, config: &ConfigRow) -> Result<Option<Zeroizing<String>>, LlmError> {
+        config::api_key(self.global, config)
+    }
+}
+
+/// 进度：当前任务完成的块数、总块数与估算的剩余时间。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Progress {
+    pub(crate) done: u64,
+    pub(crate) total: u64,
+    pub(crate) remaining_secs: Option<u64>,
+}
+
+/// 一次消费的结果。
+pub(crate) struct Consumed {
+    pub(crate) results: Vec<LlmJobResult>,
+    /// 另一个进程正在消费本项目的队列（本次没有处理）。
+    pub(crate) busy: bool,
+}
+
+/// 消费队列直到空、暂停或 `budget` 个任务做完（`None` 不限）。`progress` 在每块完成时回调。
+pub(crate) fn consume(
+    session: &ProjectSession,
+    models: &Models<'_>,
+    budget: Option<usize>,
+    progress: &dyn Fn(Progress),
+) -> Result<Consumed, LlmError> {
+    let op = match session.db.begin_op(
+        OpSpec::new(AuditAction::LlmQueueChange, session.via)
+            .target(session.id.clone())
+            .detail(AuditDetail::new().label("op", "run"))
+            .exclusive(),
+    ) {
+        Ok(op) => op,
+        Err(DbError::OpConflict { .. }) => {
+            return Ok(Consumed {
+                results: Vec::new(),
+                busy: true,
+            });
+        }
+        Err(error) => return Err(db_error(error)),
+    };
+    // 拿到了互斥：之前遗留的运行中任务与发送中的调用都是中断的。
+    op.write(|tx| -> Result<(), LlmError> {
+        store::requeue_running(tx)?;
+        store::close_sending(tx)?;
+        Ok(())
+    })?;
+    let mut results = Vec::new();
+    let mut calls = 0u64;
+    let mut failed = 0u64;
+    let outcome = (|| -> Result<(), LlmError> {
+        loop {
+            if budget.is_some_and(|budget| results.len() >= budget) {
+                return Ok(());
+            }
+            let next = session
+                .db
+                .read(|view| Ok((store::paused(view)?, store::next_queued(view)?)))
+                .map_err(db_error)?;
+            let (false, Some(job)) = next else {
+                return Ok(());
+            };
+            let result = process(session, &op, models, &job, progress)?;
+            calls += u64::from(result.calls);
+            if result.job.state == store::FAILED {
+                failed += 1;
+            }
+            results.push(result);
+        }
+    })();
+    let detail = AuditDetail::new()
+        .label("op", "run")
+        .count("jobs", results.len() as u64)
+        .count("calls", calls)
+        .count("failed", failed);
+    match outcome {
+        Ok(()) => {
+            let mut op = op;
+            op.finish_by_ref(detail).map_err(db_error)?;
+        }
+        Err(error) => {
+            let _ = op.abort(crate::infra::db::OpError::error_class(&error));
+            return Err(error);
+        }
+    }
+    Ok(Consumed {
+        results,
+        busy: false,
+    })
+}
+
+/// 任务状态有没有被改成取消（每秒至多查一次库）。
+struct CancelWatch<'s> {
+    db: &'s Db,
+    job_id: String,
+    last: Cell<Instant>,
+    cancelled: Cell<bool>,
+}
+
+impl CancelWatch<'_> {
+    fn check(&self) -> bool {
+        if self.cancelled.get() {
+            return true;
+        }
+        if self.last.get().elapsed() < Duration::from_secs(1) {
+            return false;
+        }
+        self.last.set(Instant::now());
+        let state = self.db.read(|view| store::job(view, &self.job_id)).ok().flatten();
+        let cancelled = state.is_some_and(|job| job.state == store::CANCELLED);
+        self.cancelled.set(cancelled);
+        cancelled
+    }
+}
+
+/// 做一个任务。
+fn process(
+    session: &ProjectSession,
+    op: &OpHandle<'_>,
+    models: &Models<'_>,
+    job: &JobRow,
+    progress: &dyn Fn(Progress),
+) -> Result<LlmJobResult, LlmError> {
+    let fail = |class: &'static str| -> Result<LlmJobResult, LlmError> {
+        op.write(|tx| -> Result<(), LlmError> {
+            store::end_job(tx, &job.job_id, store::FAILED, Some(class))?;
+            Ok(())
+        })?;
+        job_result(session, &job.job_id, models)
+    };
+    let config = match route::choose(&models.configs, job.task, job.pinned_config.as_deref(), Some(&job.document_id)) {
+        Ok(config) => config.clone(),
+        Err(skip) => {
+            let class = match skip.code.as_str() {
+                "gate" => "gate_online",
+                "no_config" => "no_config",
+                _ => "needs_tier",
+            };
+            return fail(class);
+        }
+    };
+    let Some(document) = session.db.read(|view| load_document_sql(view, &job.document_id)).map_err(db_error)? else {
+        return fail("not_parsed");
+    };
+    let profile = route::profile(config.tier);
+    let template = template::template(job.task, profile.max_items);
+    let works = plan(job.task, &document, profile);
+    let total = works.len() as u64;
+    op.write(|tx| -> Result<(), LlmError> {
+        store::start_job(
+            tx,
+            &job.job_id,
+            &config.name,
+            &config.model,
+            &template.version(),
+            i64::try_from(total).unwrap_or(i64::MAX),
+            i64::try_from(estimate(&works)).unwrap_or(i64::MAX),
+        )?;
+        Ok(())
+    })?;
+    let endpoint = config::endpoint(&config)?;
+    let key = models.key(&config)?;
+    let target = Target {
+        protocol: config.protocol,
+        endpoint: &endpoint,
+        model: &config.model,
+        kind: config.kind,
+        kind_declared: config.kind_declared,
+        api_key: key.as_ref(),
+    };
+    let mode = config.structured.unwrap_or_else(|| protocol::preferred_mode(config.protocol));
+    let watch = CancelWatch {
+        db: &session.db,
+        job_id: job.job_id.clone(),
+        last: Cell::new(Instant::now()),
+        cancelled: Cell::new(false),
+    };
+    let mut end: Option<(&'static str, Option<&'static str>)> = None;
+    for (index, work) in works.iter().enumerate() {
+        // 暂停与取消在块与块之间生效。
+        let (paused, current) = session
+            .db
+            .read(|view| Ok((store::paused(view)?, store::job(view, &job.job_id)?)))
+            .map_err(db_error)?;
+        if current.is_some_and(|job| job.state == store::CANCELLED) {
+            end = Some((store::CANCELLED, None));
+            break;
+        }
+        if paused {
+            // 暂停：任务回到排队，下次从头再做（已落库的候选保留，重做时按新任务记）。
+            op.write(|tx| -> Result<(), LlmError> {
+                store::requeue_job(tx, &job.job_id)?;
+                Ok(())
+            })?;
+            return job_result(session, &job.job_id, models);
+        }
+        let mut attempt = 1;
+        loop {
+            let outcome = call_chunk(session, op, &config, &target, mode, &template, job, index, attempt, work, &watch)?;
+            match outcome {
+                ChunkOutcome::Done => break,
+                ChunkOutcome::Invalid if attempt < 2 => attempt += 1,
+                ChunkOutcome::Invalid => break,
+                ChunkOutcome::Fatal(class) => {
+                    end = Some((if class == "cancelled" { store::CANCELLED } else { store::FAILED }, Some(class)));
+                    break;
+                }
+            }
+        }
+        if end.is_some() {
+            break;
+        }
+        op.write(|tx| -> Result<(), LlmError> {
+            store::advance_job(tx, &job.job_id, i64::try_from(index + 1).unwrap_or(i64::MAX))?;
+            Ok(())
+        })?;
+        let done = index as u64 + 1;
+        let remaining = total - done;
+        let tokens = estimate(&works[index + 1..]);
+        progress(Progress {
+            done,
+            total,
+            remaining_secs: route::eta_seconds(&config, tokens, remaining),
+        });
+    }
+    let (state, class) = end.unwrap_or((store::DONE, None));
+    op.write(|tx| -> Result<(), LlmError> {
+        store::end_job(tx, &job.job_id, state, class.filter(|_| state == store::FAILED))?;
+        Ok(())
+    })?;
+    job_result(session, &job.job_id, models)
+}
+
+enum ChunkOutcome {
+    Done,
+    Invalid,
+    Fatal(&'static str),
+}
+
+/// 一块的一次调用（见模块说明的 1–3 步）。
+#[allow(clippy::too_many_arguments)]
+fn call_chunk(
+    session: &ProjectSession,
+    op: &OpHandle<'_>,
+    config: &ConfigRow,
+    target: &Target<'_>,
+    mode: StructuredMode,
+    template: &Template,
+    job: &JobRow,
+    index: usize,
+    attempt: i64,
+    work: &Work,
+    watch: &CancelWatch<'_>,
+) -> Result<ChunkOutcome, LlmError> {
+    let call_id = uuid_v7().map_err(|error| LlmError::Db(error.to_string()))?;
+    let version = template.version();
+    let profile = route::profile(config.tier);
+    let params = protocol::params_summary(mode, profile.max_tokens, protocol::sends_thinking_off(config.kind));
+    let mut hasher = Sha256::new();
+    hasher.update(template.system.as_bytes());
+    hasher.update([0]);
+    hasher.update(work.user.as_bytes());
+    let input_sha256 = hex(&hasher.finalize());
+    let protocol_text = config::protocol_text(config);
+    let kind_text = text(&config.kind);
+    op.write(|tx| -> Result<(), LlmError> {
+        store::insert_call(
+            tx,
+            &NewCall {
+                call_id: &call_id,
+                job_id: &job.job_id,
+                chunk: i64::try_from(index).unwrap_or(i64::MAX),
+                attempt,
+                config_name: &config.name,
+                protocol: &protocol_text,
+                model: &config.model,
+                kind: &kind_text,
+                template: &version,
+                params: &params,
+                input_sha256: &input_sha256,
+                request: &work.user,
+            },
+        )?;
+        Ok(())
+    })?;
+    let started = Instant::now();
+    let answer = exchange::ask(target, Purpose::ProjectData, mode, template, &work.user, profile, &|| watch.check());
+    let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+    let spec = |status: &'static str, address: Option<&'static str>, tokens: (Option<u64>, Option<u64>)| {
+        let mut detail = details::llm_call(&config.name, config::kind_label(config.kind), address, status)
+            .id("job_id", &job.job_id)
+            .count("chunk", index as u64);
+        if let Some(tokens) = tokens.0 {
+            detail = detail.count("prompt_tokens", tokens);
+        }
+        if let Some(tokens) = tokens.1 {
+            detail = detail.count("output_tokens", tokens);
+        }
+        OpSpec::new(AuditAction::LlmCall, session.via)
+            .target(session.id.clone())
+            .detail(detail)
+    };
+    match answer {
+        Err(error) => {
+            let class = error.class();
+            let address = error.address().map(gate::class_label);
+            let status = if error.is_cancelled() { "cancelled" } else { "error" };
+            let finish = |tx: &mut crate::infra::db::Tx<'_>| -> Result<(), LlmError> {
+                store::finish_call(
+                    tx,
+                    &call_id,
+                    &store::CallEnd {
+                        status,
+                        address_class: address,
+                        output: None,
+                        error_class: Some(class),
+                        prompt_tokens: None,
+                        output_tokens: None,
+                        duration_ms,
+                    },
+                )?;
+                Ok(())
+            };
+            if let super::client::CallError::Gate(gate_error) = error
+                && gate_error.is_denial()
+            {
+                // 闸门拒绝：审计结果 `denied`（写入口按错误的 outcome 记），调用记录另行收尾。
+                let denied = session
+                    .db
+                    .write(spec(status, address, (None, None)), |_| -> Result<(), LlmError> {
+                        Err(LlmError::Denied(gate_error.message()))
+                    });
+                if let Err(crate::infra::db::WriteError::Audit(error)) = denied {
+                    return Err(LlmError::Db(error.to_string()));
+                }
+                op.write(finish)?;
+            } else {
+                session.db.write_recording_failure(spec(status, address, (None, None)), finish)?;
+            }
+            Ok(ChunkOutcome::Fatal(if error.is_cancelled() { "cancelled" } else { class }))
+        }
+        Ok(Answer {
+            called,
+            mode: _,
+            value,
+            invalid,
+        }) => {
+            let address = gate::class_label(called.address);
+            let tokens = (called.completion.prompt_tokens, called.completion.output_tokens);
+            let output: String = called.completion.text.chars().take(OUTPUT_KEEP).collect();
+            let grounded: Vec<Grounded> = match &value {
+                None => Vec::new(),
+                Some(value) => match job.task {
+                    LlmTask::Classify => ground::classification(value),
+                    LlmTask::HeaderMap => ground::header_map(work.header.as_deref().unwrap_or_default(), value),
+                    LlmTask::NoteExtract | LlmTask::BlockExtract => {
+                        let blocks = work.chunk.as_ref().map(|chunk| chunk.blocks.as_slice()).unwrap_or_default();
+                        ground::extraction(blocks, value)
+                    }
+                },
+            };
+            let status = if value.is_some() { "ok" } else { "invalid_output" };
+            let mut rows = Vec::new();
+            for item in grounded {
+                rows.push(CandidateRow {
+                    candidate_id: uuid_v7().map_err(|error| LlmError::Db(error.to_string()))?,
+                    job_id: job.job_id.clone(),
+                    call_id: call_id.clone(),
+                    document_id: job.document_id.clone(),
+                    task: job.task,
+                    kind: item.kind.to_string(),
+                    label: item.label,
+                    value: item.value,
+                    block_id: item.block_id,
+                    offset: item.offset.map(i64::from),
+                    length: item.length.map(i64::from),
+                    evidence: item.evidence,
+                    from_text: item.from,
+                    to_text: item.to,
+                    state: if item.reason.is_none() { "accepted" } else { "rejected" }.to_string(),
+                    reason: item.reason.map(str::to_string),
+                    config_name: config.name.clone(),
+                    model: config.model.clone(),
+                    template: version.clone(),
+                });
+            }
+            let accepted = rows.iter().filter(|row| row.state == "accepted").count() as u64;
+            let rejected = rows.len() as u64 - accepted;
+            let spec = spec(status, Some(address), tokens);
+            let detail_extra = (accepted, rejected);
+            session.db.write(spec, |tx| -> Result<(), LlmError> {
+                store::finish_call(
+                    tx,
+                    &call_id,
+                    &store::CallEnd {
+                        status,
+                        address_class: Some(address),
+                        output: Some(&output),
+                        error_class: invalid,
+                        prompt_tokens: tokens.0.and_then(|n| i64::try_from(n).ok()),
+                        output_tokens: tokens.1.and_then(|n| i64::try_from(n).ok()),
+                        duration_ms,
+                    },
+                )?;
+                for row in &rows {
+                    store::insert_candidate(tx, row)?;
+                }
+                let _ = detail_extra;
+                Ok(())
+            })?;
+            Ok(if value.is_some() { ChunkOutcome::Done } else { ChunkOutcome::Invalid })
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// 结果与比对
+// ---------------------------------------------------------------------------------------------
+
+/// 候选的比对键：种类、类型、规范化的值。
+fn candidate_key(row: &CandidateRow) -> (String, String, String) {
+    let value: String = row
+        .value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    (row.kind.clone(), row.label.clone(), value)
+}
+
+pub(crate) fn candidate_view(row: CandidateRow) -> LlmCandidate {
+    LlmCandidate {
+        candidate_id: row.candidate_id,
+        task: row.task,
+        kind: row.kind,
+        label: row.label,
+        value: Some(row.value),
+        block_id: row.block_id,
+        offset: row.offset.and_then(|n| u32::try_from(n).ok()),
+        length: row.length.and_then(|n| u32::try_from(n).ok()),
+        evidence: row.evidence,
+        from: row.from_text,
+        to: row.to_text,
+        state: row.state,
+        reason: row.reason,
+        config: row.config_name,
+        model: row.model,
+        template: row.template,
+        job_id: row.job_id,
+    }
+}
+
+/// 任务的视图（剩余时间按配置测得的速度估）。
+pub(crate) fn job_view(job: &JobRow, configs: &[ConfigRow]) -> LlmJobView {
+    let config_name = job
+        .config_name
+        .clone()
+        .or_else(|| job.pinned_config.clone())
+        .or_else(|| route::choose(configs, job.task, None, None).ok().map(|config| config.name.clone()))
+        .unwrap_or_default();
+    let open = job.state == store::QUEUED || job.state == store::RUNNING;
+    let eta_seconds = if open {
+        configs
+            .iter()
+            .find(|config| config.name == config_name)
+            .and_then(|config| {
+                let total = job.chunks_total.max(1) as u64;
+                let remaining = total.saturating_sub(job.chunks_done.max(0) as u64);
+                let tokens = (job.est_tokens.max(0) as u64).saturating_mul(remaining) / total;
+                route::eta_seconds(config, tokens, remaining)
+            })
+    } else {
+        None
+    };
+    LlmJobView {
+        job_id: job.job_id.clone(),
+        task: job.task,
+        document_id: job.document_id.clone(),
+        state: job.state.clone(),
+        priority: priority_of(job.priority),
+        config: config_name,
+        chunks_total: u32::try_from(job.chunks_total).unwrap_or(u32::MAX),
+        chunks_done: u32::try_from(job.chunks_done).unwrap_or(u32::MAX),
+        eta_seconds,
+        error: job.error_class.clone(),
+        created_at: rfc3339_hlc(job.created_hlc),
+    }
+}
+
+fn job_result(session: &ProjectSession, job_id: &str, models: &Models<'_>) -> Result<LlmJobResult, LlmError> {
+    let (job, rows, calls, previous) = session
+        .db
+        .read(|view| {
+            let job = store::job(view, job_id)?.ok_or(crate::infra::db::SqlError::row_shape(0))?;
+            let rows = store::candidates_of_job(view, job_id)?;
+            let calls = store::count_calls(view, job_id)?;
+            let previous = if job.state == store::DONE {
+                match store::latest_job_for(view, &job.document_id, job.task, Some(job_id), true)? {
+                    Some(previous) => {
+                        let rows = store::candidates_of_job(view, &previous.job_id)?;
+                        Some((previous, rows))
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+            Ok((job, rows, calls, previous))
+        })
+        .map_err(db_error)?;
+    let comparison = previous.map(|(previous, previous_rows)| {
+        let now: BTreeSet<_> = rows.iter().filter(|row| row.state == "accepted").map(candidate_key).collect();
+        let before: BTreeSet<_> = previous_rows
+            .iter()
+            .filter(|row| row.state == "accepted")
+            .map(candidate_key)
+            .collect();
+        LlmRunComparison {
+            previous_job_id: previous.job_id,
+            previous_template: previous.template.unwrap_or_default(),
+            same: u32::try_from(now.intersection(&before).count()).unwrap_or(u32::MAX),
+            added: u32::try_from(now.difference(&before).count()).unwrap_or(u32::MAX),
+            removed: u32::try_from(before.difference(&now).count()).unwrap_or(u32::MAX),
+        }
+    });
+    let accepted = rows.iter().filter(|row| row.state == "accepted").count();
+    Ok(LlmJobResult {
+        job: job_view(&job, &models.configs),
+        accepted: u32::try_from(accepted).unwrap_or(u32::MAX),
+        rejected: u32::try_from(rows.len() - accepted).unwrap_or(u32::MAX),
+        calls: u32::try_from(calls).unwrap_or(u32::MAX),
+        candidates: rows.into_iter().map(candidate_view).collect(),
+        comparison,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// 命令入口
+// ---------------------------------------------------------------------------------------------
+
+/// `llm run`：入队，然后（除非 `--enqueue-only` 或队列已暂停）消费到队列空。
+pub(crate) fn run(
+    session: &ProjectSession,
+    models: &Models<'_>,
+    params: &LlmRunParams,
+    progress: &dyn Fn(Progress),
+) -> Result<LlmRunReport, LlmError> {
+    let enqueued = enqueue(session, &models.configs, params)?;
+    let paused = session.db.read(store::paused).map_err(db_error)?;
+    let mut results = Vec::new();
+    let mut busy = false;
+    if !params.enqueue_only && !paused && !models.configs.is_empty() {
+        let consumed = consume(session, models, None, progress)?;
+        results = consumed.results;
+        busy = consumed.busy;
+    }
+    let report = queue_report(session, models, false, 0)?;
+    Ok(LlmRunReport {
+        enqueued: u32::try_from(enqueued.jobs.len()).unwrap_or(u32::MAX),
+        skipped: enqueued.skipped,
+        results,
+        paused: report.paused,
+        remaining: u32::try_from(report.jobs.len()).unwrap_or(u32::MAX),
+        eta_seconds: report.eta_seconds,
+        busy,
+    })
+}
+
+/// `llm queue`：没结束的任务（`all` 时另带最近 50 个已结束的）。
+pub(crate) fn queue_report(
+    session: &ProjectSession,
+    models: &Models<'_>,
+    all: bool,
+    changed: u32,
+) -> Result<LlmQueueReport, LlmError> {
+    let (paused, open, recent) = session
+        .db
+        .read(|view| {
+            let recent = if all { store::recent_jobs(view, 50)? } else { Vec::new() };
+            Ok((store::paused(view)?, store::open_jobs(view)?, recent))
+        })
+        .map_err(db_error)?;
+    let mut jobs: Vec<LlmJobView> = open.iter().map(|job| job_view(job, &models.configs)).collect();
+    let eta_seconds = if jobs.is_empty() {
+        None
+    } else {
+        jobs.iter()
+            .map(|job| job.eta_seconds)
+            .try_fold(0u64, |sum, eta| eta.map(|eta| sum + eta))
+    };
+    for job in recent.iter().filter(|job| job.state != store::QUEUED && job.state != store::RUNNING) {
+        jobs.push(job_view(job, &models.configs));
+    }
+    Ok(LlmQueueReport {
+        paused,
+        jobs,
+        changed,
+        eta_seconds,
+    })
+}
+
+/// `llm queue-pause` / `queue-resume`：改队列开关（审计 `op=pause` / `resume`）。返回是否改变。
+pub(crate) fn set_paused(session: &ProjectSession, paused: bool) -> Result<bool, LlmError> {
+    let current = session.db.read(store::paused).map_err(db_error)?;
+    if current == paused {
+        return Ok(false);
+    }
+    session.db.write(
+        OpSpec::new(AuditAction::LlmQueueChange, session.via)
+            .target(session.id.clone())
+            .detail(AuditDetail::new().label("op", if paused { "pause" } else { "resume" })),
+        |tx| -> Result<(), LlmError> {
+            store::set_paused(tx, paused)?;
+            Ok(())
+        },
+    )?;
+    Ok(true)
+}
+
+/// `llm queue-cancel`：取消一个任务（ID 或至少 8 个字符的前缀）或全部没结束的任务。返回取消的个数。
+pub(crate) fn cancel(session: &ProjectSession, job: Option<&str>, all: bool) -> Result<u32, LlmError> {
+    if all == job.is_some() {
+        return Err(LlmError::Usage("llm queue-cancel 要么给任务 ID，要么加 --all，二者选一".into()));
+    }
+    let target = match job {
+        None => None,
+        Some(prefix) => {
+            if prefix.len() < 8 {
+                return Err(LlmError::Usage("任务 ID 至少给 8 个字符".into()));
+            }
+            let ids = session.db.read(|view| store::jobs_by_prefix(view, prefix)).map_err(db_error)?;
+            match ids.as_slice() {
+                [] => return Err(LlmError::NotFound(format!("找不到任务 {prefix}"))),
+                [id] => Some(id.clone()),
+                _ => {
+                    return Err(LlmError::Conflict(format!(
+                        "有多个任务匹配，请给出完整的 ID（候选：{}）",
+                        ids.join("、")
+                    )));
+                }
+            }
+        }
+    };
+    let cancelled = session.db.write(
+        OpSpec::new(AuditAction::LlmQueueChange, session.via)
+            .target(session.id.clone())
+            .detail(AuditDetail::new().label("op", "cancel")),
+        |tx| -> Result<u64, LlmError> {
+            let count = match &target {
+                None => store::cancel_all(tx)?,
+                Some(id) => u64::from(store::end_job(tx, id, store::CANCELLED, None)?),
+            };
+            tx.set_detail(AuditDetail::new().label("op", "cancel").count("jobs", count));
+            Ok(count)
+        },
+    )?;
+    Ok(u32::try_from(cancelled).unwrap_or(u32::MAX))
+}
+
+/// `llm queue-resume`：打开队列并消费。
+pub(crate) fn resume(
+    session: &ProjectSession,
+    models: &Models<'_>,
+    progress: &dyn Fn(Progress),
+) -> Result<LlmQueueReport, LlmError> {
+    let changed = set_paused(session, false)?;
+    if !models.configs.is_empty() {
+        consume(session, models, None, progress)?;
+    }
+    queue_report(session, models, false, u32::from(changed))
+}
+
+
+/// `llm candidates`：一个文档的候选（窄接口 [`super::candidates_of_document`]）。
+pub(crate) fn candidates(
+    session: &ProjectSession,
+    document: &str,
+    rejected: bool,
+) -> Result<LlmCandidateList, LlmError> {
+    let document_id = resolve_document(session, document)?;
+    let all = session
+        .db
+        .read(|view| super::candidates_of_document(view, &document_id))
+        .map_err(db_error)?;
+    let hidden = if rejected { 0 } else { all.iter().filter(|item| item.state != "accepted").count() };
+    let candidates = all.into_iter().filter(|item| rejected || item.state == "accepted").collect();
+    Ok(LlmCandidateList {
+        document_id,
+        candidates,
+        rejected_hidden: u32::try_from(hidden).unwrap_or(u32::MAX),
+    })
+}

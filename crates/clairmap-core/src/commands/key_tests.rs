@@ -1056,7 +1056,7 @@ fn sec_014_import_never_migrates_or_creates_the_global_database() {
     let backup = keys.join("master.key");
     fs::create_dir_all(env.data_dir()).expect("数据目录");
     let client = create_client(&env.data_dir(), &master).expect("客户端记录");
-    let [audit, prj] = crate::modules::project::global_db_modules();
+    let [audit, prj, _llm] = crate::modules::project::global_db_modules();
     let prj_v3 = ModuleMigrations {
         module: prj.module,
         tables: prj.tables,

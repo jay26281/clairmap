@@ -1,0 +1,84 @@
+//! 语义分析：模型配置（OpenAI 兼容 / Anthropic 协议）、出机判定、结构化输出、落地校验、任务队列（LLM-*；ADR-0039；
+//! 规范 docs/specs/llm.md）。
+//!
+//! 产品不内置推理引擎，只按两种协议连用户自己配置的模型服务（本机、自托管或在线）。模型是可选的：一个都没配时（0 档）
+//! 所有非模型功能照常，模型任务跳过、不报错。
+//!
+//! # 子模块
+//!
+//! - `net`（私有）：网络层——URL 解析、去向分类与 DNS 解析、TLS、阻塞式 HTTP/1.1 客户端（不跟随重定向、不读代理环境变量、
+//!   连接复核过的地址）。**网络相关的类型只出现在本模块里**（`cargo xtask arch` 的规则）；
+//! - `gate`：出机闸门（LLM-002）；`client`：一次调用；`protocol`：两种协议的请求与流式响应；`schema`：本地 Schema 校验；
+//!   `exchange`：问—答—校验；
+//! - `template`：任务模板、数据边界标记与分块（LLM-003、LLM-005）；`ground`：落地校验（LLM-004）；
+//! - `config`：模型配置（LLM-001）；`probe`：`llm test` 的探针与档位（LLM-006）；`hw`：硬件探测与推荐（LLM-008）；
+//! - `route`：按档位路由（LLM-006）；`run`：任务队列、剩余时间、重跑比对（LLM-009、LLM-010、NTE-004 的模型一半）；
+//! - `store`（私有）：全局库的 `llm_config` 与项目库的 `llm_queue`、`llm_job`、`llm_call`、`llm_candidate` 的 SQL。
+//!
+//! # 对外的窄接口
+//!
+//! 候选停在落地校验之后，存在本模块的表里，不进提及层（M2 后续的包接入）。其他模块只经 [`candidates_of_document`] 读。
+//! 本模块读文档只经 `ingest`、`parse`、`note` 的公开接口（ARC-005）。
+
+mod client;
+pub(crate) mod config;
+mod exchange;
+mod gate;
+mod ground;
+pub(crate) mod hw;
+mod net;
+pub(crate) mod probe;
+mod protocol;
+mod route;
+pub(crate) mod run;
+mod schema;
+mod store;
+mod template;
+#[cfg(test)]
+mod tests;
+
+use clairmap_contracts::llm_cmd::LlmCandidate;
+
+use crate::infra::db::{Migration, ModuleMigrations, Query, SqlError, TableClass, TableSpec};
+
+/// 全局库里本模块的表：模型配置是本机的设置（含加密存放的 API Key），不同步。
+const GLOBAL_TABLES: &[TableSpec] = &[TableSpec::table("llm_config", TableClass::L)];
+
+/// 全局库里的语义分析模块迁移（模块键 `llm`）。
+pub(crate) static GLOBAL_MIGRATIONS: ModuleMigrations = ModuleMigrations {
+    module: "llm",
+    tables: GLOBAL_TABLES,
+    steps: &[Migration {
+        version: 1,
+        name: "config",
+        sql: include_str!("migrations/global_0001_config.sql"),
+    }],
+};
+
+/// 项目库里本模块的表：队列、任务与调用记录是本机的执行状态（L 类）；候选是派生数据（D 类，可由重跑再生）。
+const PROJECT_TABLES: &[TableSpec] = &[
+    TableSpec::table("llm_queue", TableClass::L),
+    TableSpec::table("llm_job", TableClass::L),
+    TableSpec::table("llm_call", TableClass::L),
+    TableSpec::table("llm_candidate", TableClass::D),
+];
+
+/// 项目库里的语义分析模块迁移（模块键 `llm`）。
+pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
+    module: "llm",
+    tables: PROJECT_TABLES,
+    steps: &[Migration {
+        version: 1,
+        name: "llm",
+        sql: include_str!("migrations/project_0001_llm.sql"),
+    }],
+};
+
+/// 一个文档的候选（窄接口）：每个任务只取最近一个完成的任务的候选，含被落地校验拒绝的（`state = rejected`，带原因）。
+#[allow(dead_code, reason = "提及层接入候选在 M2 后续的包；现在只有命令与测试使用")]
+pub(crate) fn candidates_of_document(view: &Query<'_>, document_id: &str) -> Result<Vec<LlmCandidate>, SqlError> {
+    Ok(store::project::candidates_of_document(view, document_id)?
+        .into_iter()
+        .map(run::candidate_view)
+        .collect())
+}
