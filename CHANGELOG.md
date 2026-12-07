@@ -230,6 +230,16 @@
   - 评测：`cargo xtask eval-parse` 覆盖新格式，候选口令文件支持 `[行业]` 分节，PDF 的 OCR 准确率单列；D59 的口径补充（用户 2026-12-06 定）：`no_text_layer` 与 `garbled_text_layer` 在文档同时带 `ocr_applied` 时不扣分，单独出现仍算 partial；全语料完全成功率 95.8%、不失败率 100.0%（补充之前的口径下是 95.1%），各格式的召回数字记进 ADR-0038 D90；Windows 上的补验见 ADR-0038 实现回写第 9 条。
   - 测试：各解析器的 `prs_003` / `prs_004` / `prs_005` / `prs_006` / `prs_009` / `prs_010` 用例；真实沙箱里的 `pdf` 种类与敌意 PDF 的变异测试；端到端的 PDF、扫描件识别与缓存命中、内嵌截图识别、加密 docx 等口令；升级测试的冻结点 `slice_7`。
   - 规范与文档：sandbox.md（`pdf` 种类、两个新帧与 `planning`、PDF 的 OCR 流程）、ir.md（Office 与 PDF 的映射、`garbled_text_layer`、`revision`）、command-api.md（`parse clear-cache`、`doc show` 的统计、新的 doctor 编码）；ADR-0038 改为已接受并加实现回写；决策记录登记 D81–D90；M1 验收记录补切片 7 的各需求行。
+- 切片 8a：规则与抽取的前半（ADR-0039，D91–D102；用户 2026-12-06 同意取舍 S1–S7 全按建议，开工前与实现中的裁决记在 ADR 的实现回写）：
+  - 新 crate `clairmap-rules`（纯函数：不做 I/O、不起进程、不碰数据库与密码学，只依赖契约；被核心与 xtask 依赖）：规则包的加载（包级的语法、Schema、格式版本、ID、引擎版本、限额与保留前缀，规则级的正则写法检查、校验器与嵌套类型的相容、静态字段的配对）、限额（内置与用户的 `size_limit` 都是 1 MiB；用户包另有文件 4 MiB、规则 2,000 条、正则 4 KiB、关键词 10 万个）、匹配（必需字面量的 Aho-Corasick 门控、线性时间正则、最左最长的关键词、键值匹配器、相邻块拼接、上下文加权、嵌套、同级绑定、裸端口绑定、掩码值、外部引用）、规范化函数与校验器（35 个；黄金样例 `canon-v1.jsonl` 249 条、`canon-preview.jsonl` 71 条）、提及 ID（`men_`，不含值）、规则集指纹、样例核对与词表告警（`data/vocab.toml`）。
+  - 契约追加（`RULE_PACK_VERSION` 仍为 1）：`RulePack.min_engine`、`Rule.confidence` / `max_len`（`confidence` 与 `Context.weight` 是 `f64`）、`Matcher::KeyValue` 与 `Matcher::Yara`、`Example.expect_*`、25 个新校验器、`rules.dictionary` / `rules.platform-registry` / `rules.vocabulary`、`cli.extract-*` / `cli.mention-*` / `cli.rule-*` 二十个命令契约、`Mention` 的可选字段 `pack_version` / `canon_v`、`ParseSummary.extract`、`ChainAttempt.stage`、问题代码 `PackIssueCode`。
+  - 新模块 `ext`：项目库的 `ext_mention`、`ext_doc_tag`、`ext_doc_state`、`ext_ruleset`、`ext_project_dict`，全局库的 `ext_rule_pack`、`ext_rule_override`、`ext_dictionary`（迁移 0001，两条版本线）；升级冻结点 `slice_8`；项目库 `sys_meta` 记 `canon_v` 与 `ontology_revision`，库由更新的程序写过时抽取不可用。
+  - 任务管线：新任务种类 `extract`（YARA 的 `classify` 一并冻结），解析提交时在同一事务里排队，`extract run` 消费；`import`、`parse run`、`doc reparse` 等驱动解析的命令在解析之后自动接着抽取（取舍 S7：没有跳过开关）；每份文档的时限与候选上限、按文档批量提交、代次核对、重试一次；中断或崩溃后的恢复由“只认 parse”推广为 `jobs::recover_op`（任何消费任务的长操作）。
+  - 命令：`extract run / status`、`mention list / show`、`rule list / show / test / check / import / enable / disable`；解析之后自动接续抽取（`import`、`parse run`、`doc reparse` 的摘要多一行抽取结果），`doc show` 的抽取一节与处理链的阶段列；`doctor` 新增 `RULE_PACK_INVALID` / `RULE_PACK_UNSIGNED` / `EXTRACT_STALE` / `EXTRACT_META_NEWER`；遮挡模式覆盖提及与规则试跑；配置新增 `extract.threads`、`extract.doc_timeout_secs`、`extract.max_mentions_per_doc`、`extract.yara_max_mb`（后三个可在项目层）；审计新增长操作 `extract` 与 `rule_change`。规则包签名载荷里的数字按 RFC 8785 第 3.2.2.3 节输出（`ryu-js`，裁决 V10），审计事件用的 JCS 仍拒绝浮点数。
+  - 内置规则包：按领域分 13 个文件（`clairmap.network`、`identity`、`finance`、`credential`、`org`、`web`、`mobile`、`system`、`cloud`、`device`、`config`、`examples`、`preview`），8a 有五个带内容，共 190 条规则、862 个样例，产出 15 个类型；用户包可以导入、检查、启停，样例失败的包不能启用，`clairmap.` 前缀没有官方签名时拒绝导入。词典与平台注册表只有格式与空表，随 8b。
+  - 实体 ID 的派生（`entity_id`、`anchored_soft_id`）与黄金样例已钉死，实体表随切片 9。
+  - 评测与回归：`cargo xtask eval-extract`（召回、精确率与噪声集；`--check` 与 `testdata/eval/extract-baseline.json` 比较，下降超过阈值即失败。首次基线：有规则的类型召回 73.2%、全部类型 44.6%、精确率 11.4%，建议门槛未达标、待用户定）与 `cargo xtask bench-extract`（合成文本的抽取吞吐）；`cargo xtask ci` 在构建生产形态的 worker 之后多一步 `eval-extract --check --no-ocr`。公开语料的转换脚本 `testdata/tools/pubeval/`（数据不入库）；manifest 扩展 `unscored_types`、`unscored_values`、`loose` 与阴性集统计。
+  - 规范与文档：rule-pack.md（第 9 节的待定项逐项定论，新增第 10–13 节：签名与 `clairmap.` 前缀、词典与平台注册表、内置包布局与用户包、写规则时容易踩的地方）、ontology.md（抽取器与文档标签的 ID、保留属性、身份证与电话的规范值细则）、storage.md（`ext` 模块的表、`sys_meta` 的两个键、冻结点 `slice_8`）、command-api.md（第 14 节：规则与抽取命令）、log-events.md（`extract` 与 `rule_change` 的 detail、处理记录的阶段）；ADR-0039 加实现回写；M1 验收记录补切片 8a 的各需求行；AGENTS.md、README.md、testdata/README.md 加新 crate、新命令与评测目录。
 
 ### Changed
 
@@ -483,7 +493,3 @@
   - `key export` 的读回本身出错时同样给出 `NO_ACL_SUPPORT` 警告（此前不警告）：只有确认能限制才不警告。
   - 数据目录里的 `client.json`、`project.key` 改用尽力版（`keystore::files::Home::DataDir`），数据目录放在这类卷上的行为不变。
   - 注释与文档里“vfat / exfat 对收紧权限位返回 EPERM”按实测改写；测试在临时目录落在这类卷上时按实际文件系统断言或如实跳过。
-- 切片 8 a4：规则与抽取命令（`rule list/show/test/check/import/enable/disable`、`extract run/status`、`mention list/show`），
-  解析之后自动接续抽取（`import`、`parse run`、`doc reparse` 的摘要多一行抽取结果），`doc show` 的抽取一节与处理链的阶段列，
-  `doctor` 新增 `RULE_PACK_INVALID` / `RULE_PACK_UNSIGNED` / `EXTRACT_STALE` / `EXTRACT_META_NEWER`，遮挡模式覆盖提及与规则试跑；
-  规则包签名载荷里的数字按 RFC 8785 第 3.2.2.3 节输出（`ryu-js`，裁决 V10），审计事件用的 JCS 仍拒绝浮点数。
