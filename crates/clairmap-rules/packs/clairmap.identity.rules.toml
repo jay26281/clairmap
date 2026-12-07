@@ -189,7 +189,7 @@ expect_normalized = "+8613900002222"
 text = "身份证号 310101199611164430"
 
 [[rules.examples.negative]]
-text = "手机号 15585586321"
+text = "手机号 13800001234"
 
 [[rules]]
 id = "id.phone-landline"
