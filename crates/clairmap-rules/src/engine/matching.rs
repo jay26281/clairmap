@@ -164,11 +164,57 @@ fn validator_ok(validators: &[Validator], value: &str) -> bool {
         .all(|validator| validate::check(validator, value))
 }
 
+/// 一次命里的捕获组：正则解出来的捕获组，或者“抽取值就是整条命中”时的整体区间（没有别的组可取）。
+enum Groups<'a, 't> {
+    Captures(&'a regex::Captures<'t>),
+    Whole {
+        text: &'a str,
+        start: usize,
+        end: usize,
+        group: usize,
+    },
+}
+
+impl Groups<'_, '_> {
+    /// 某个组在这次命中里匹配到的文本；这个组没有参加（或没有这个组）时是 `None`。
+    fn get(&self, group: usize) -> Option<&str> {
+        match self {
+            Groups::Captures(captures) => captures.get(group).map(|m| m.as_str()),
+            Groups::Whole {
+                text,
+                start,
+                end,
+                group: whole,
+            } => (group == *whole).then(|| &text[*start..*end]),
+        }
+    }
+}
+
+/// 正则的命中：解了捕获组的，或者只要整条命中区间的（抽取值就是整条命中时）。
+enum RegexHits<'r, 't> {
+    Captures(regex::CaptureMatches<'r, 't>),
+    Whole(regex::Matches<'r, 't>),
+}
+
+impl<'r, 't> Iterator for RegexHits<'r, 't> {
+    type Item = (regex::Match<'t>, Option<regex::Captures<'t>>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            RegexHits::Captures(hits) => hits.next().map(|captures| {
+                let overall = captures.get(0).expect("第 0 组是整个匹配");
+                (overall, Some(captures))
+            }),
+            RegexHits::Whole(hits) => hits.next().map(|overall| (overall, None)),
+        }
+    }
+}
+
 /// 属性值：静态值，或捕获组在这次命中里匹配到的文本（空的不算）。
 fn attribute_value(
     source: &AttributeSource,
-    value_captures: Option<&regex::Captures<'_>>,
-    key_captures: Option<&regex::Captures<'_>>,
+    value_captures: Option<&Groups<'_, '_>>,
+    key_captures: Option<&Groups<'_, '_>>,
 ) -> Option<String> {
     let (captures, group) = match source {
         AttributeSource::Static(value) => return Some(value.clone()),
@@ -184,7 +230,7 @@ fn attribute_value(
         } => return None,
     };
     let text = captures?.get(group)?;
-    (!text.as_str().is_empty()).then(|| text.as_str().to_string())
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// 同级键绑定的组号：父块 ID（没有父块时是文档 ID）与键路径前缀的哈希，取 SHA-256 的前 32 位十六进制。
@@ -196,10 +242,18 @@ fn bind_group_id(document_id: &str, parent_id: Option<&str>, prefix: &str) -> St
     hash.update(b"\0");
     hash.update(prefix.to_ascii_lowercase().as_bytes());
     let digest: [u8; 32] = hash.finalize().into();
-    digest[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex_16(&digest[..16])
+}
+
+/// 字节的小写十六进制（每字节两个字符）。
+fn hex_16(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
 }
 
 fn push_attribute(list: &mut Vec<AttributePair>, name: &str, value: &str) {
@@ -480,13 +534,30 @@ impl<'a> UnitRun<'a> {
     ) -> Result<(), ExtractError> {
         let base = rule.base_confidence();
         let value_group = regex.value_group.unwrap_or(0);
-        for captures in regex.regex.captures_iter(text) {
-            let overall = captures.get(0).expect("第 0 组是整个匹配");
+        // 抽取值就是整条命中、又没有嵌套与来自捕获组的属性时，只找整条命中，不解捕获组。
+        let hits = if rule.whole_value_only() {
+            RegexHits::Whole(regex.regex.find_iter(text))
+        } else {
+            RegexHits::Captures(regex.regex.captures_iter(text))
+        };
+        for (overall, captures) in hits {
             if overall.start() >= cut {
                 break;
             }
+            let groups = captures.as_ref().map_or(
+                Groups::Whole {
+                    text,
+                    start: overall.start(),
+                    end: overall.end(),
+                    group: value_group,
+                },
+                Groups::Captures,
+            );
             // 抽取值组是空的（可选组没有参与）时取整个匹配；抽取值整个落在下一块的留给下一块。
-            let value = match captures.get(value_group) {
+            let value = match captures
+                .as_ref()
+                .and_then(|captures| captures.get(value_group))
+            {
                 Some(group) if !group.as_str().is_empty() => group,
                 _ => overall,
             };
@@ -515,7 +586,8 @@ impl<'a> UnitRun<'a> {
             let mut children = Vec::new();
             for nested in &rule.nested {
                 let Some(group) = captures
-                    .get(nested.group)
+                    .as_ref()
+                    .and_then(|captures| captures.get(nested.group))
                     .filter(|group| !group.as_str().is_empty())
                 else {
                     continue;
@@ -530,7 +602,7 @@ impl<'a> UnitRun<'a> {
                 rule,
                 located,
                 confidence,
-                Some(&captures),
+                Some(&groups),
                 None,
                 &[],
                 children,
@@ -676,12 +748,13 @@ impl<'a> UnitRun<'a> {
                         confidence += context.weight;
                     }
                 }
+                let key_groups = key_captures.as_ref().map(Groups::Captures);
                 self.accept(
                     rule,
                     located,
                     confidence,
                     None,
-                    key_captures.as_ref(),
+                    key_groups.as_ref(),
                     &[],
                     Vec::new(),
                 )
@@ -719,12 +792,14 @@ impl<'a> UnitRun<'a> {
                             confidence += context.weight;
                         }
                     }
+                    let groups = Groups::Captures(&captures);
+                    let key_groups = key_captures.as_ref().map(Groups::Captures);
                     self.accept(
                         rule,
                         located,
                         confidence,
-                        Some(&captures),
-                        key_captures.as_ref(),
+                        Some(&groups),
+                        key_groups.as_ref(),
                         &[],
                         Vec::new(),
                     )?;
@@ -741,8 +816,8 @@ impl<'a> UnitRun<'a> {
         rule: &CompiledRule,
         located: Located,
         confidence: f32,
-        value_captures: Option<&regex::Captures<'_>>,
-        key_captures: Option<&regex::Captures<'_>>,
+        value_captures: Option<&Groups<'_, '_>>,
+        key_captures: Option<&Groups<'_, '_>>,
         extra_attributes: &[AttributePair],
         children: Vec<(&CompiledNested, Located)>,
     ) -> Result<(), ExtractError> {

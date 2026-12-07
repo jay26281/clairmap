@@ -455,10 +455,12 @@ fn compile_rule(
                 }
                 _ => gate = RuleGate::None,
             }
+            let analysis = super::prefilter::analyze(pattern);
             CompiledMatcher::Regex(CompiledRegex {
                 regex,
+                whole_value: value_group.is_none_or(|group| analysis.whole_capture == Some(group)),
+                mandatory: analysis.mandatory,
                 value_group,
-                mandatory: super::prefilter::mandatory_parts(pattern),
             })
         }
         Matcher::Keywords {
@@ -537,10 +539,13 @@ fn compile_rule(
                     },
                     None => None,
                 };
+                let analysis = super::prefilter::analyze(pattern);
                 value = Some(CompiledRegex {
                     regex,
+                    whole_value: value_group
+                        .is_none_or(|group| analysis.whole_capture == Some(group)),
+                    mandatory: analysis.mandatory,
                     value_group,
-                    mandatory: super::prefilter::mandatory_parts(pattern),
                 });
             }
             CompiledMatcher::KeyValue(CompiledKeyValue {

@@ -56,14 +56,30 @@ impl ByteSet {
     }
 }
 
-/// 一条正则的必需部分；空表表示推不出约束（每个块都要跑）。
-pub(crate) fn mandatory_parts(pattern: &str) -> Vec<ByteSet> {
+/// 一条正则的预筛与捕获组信息。
+#[derive(Default)]
+pub(crate) struct RegexAnalysis {
+    /// 必需部分；空表表示推不出约束（每个块都要跑）。
+    pub mandatory: Vec<ByteSet>,
+    /// 整个命中恰好是一个捕获组（正则最外层就是这一个组）时它的组号：这时抽取值组就是整条命中，不必解捕获组。
+    pub whole_capture: Option<usize>,
+}
+
+/// 分析一条正则：必需部分（预筛用）与最外层的捕获组。
+pub(crate) fn analyze(pattern: &str) -> RegexAnalysis {
     let Ok(hir) = regex_syntax::Parser::new().parse(pattern) else {
-        return Vec::new();
+        return RegexAnalysis::default();
     };
     let mut parts = Vec::new();
     walk(&hir, &mut parts);
-    parts
+    let whole_capture = match hir.kind() {
+        HirKind::Capture(capture) => usize::try_from(capture.index).ok(),
+        _ => None,
+    };
+    RegexAnalysis {
+        mandatory: parts,
+        whole_capture,
+    }
 }
 
 fn push(parts: &mut Vec<ByteSet>, set: ByteSet) {
@@ -137,7 +153,8 @@ mod tests {
     use super::*;
 
     fn sets(pattern: &str) -> Vec<Vec<u8>> {
-        mandatory_parts(pattern)
+        analyze(pattern)
+            .mandatory
             .into_iter()
             .map(|set| {
                 (0u8..=255)
@@ -183,6 +200,14 @@ mod tests {
         assert_eq!(sets(r"(?i:[a-z]+)@x"), [vec![b'@', b'x']]);
         assert_eq!(sets(r"(?P<v>x+)y"), [vec![b'x'], vec![b'y']]);
         assert_eq!(sets(r"(?i:k)ey"), [vec![b'e', b'y']]);
+    }
+
+    #[test]
+    fn prefilter_whole_capture_is_the_outermost_group_only() {
+        assert_eq!(analyze(r"(?P<v>[0-9a-f]{32})").whole_capture, Some(1));
+        assert_eq!(analyze(r"^(?P<v>[0-9a-f]{32})$").whole_capture, None);
+        assert_eq!(analyze(r"(?P<v>a+)b").whole_capture, None);
+        assert_eq!(analyze(r"[0-9]+").whole_capture, None);
     }
 
     #[test]

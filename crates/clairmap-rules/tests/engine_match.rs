@@ -2060,3 +2060,70 @@ fn ext_004_hex_dense_log_blocks_finish_within_budget() {
     assert!(extraction.stats.bytes >= 1 << 18);
     assert!(extraction.stats.candidates > 100, "至少有地址与服务");
 }
+
+/// 抽取值组就是整条命中的规则只找整条命中、不解捕获组；带前缀的、要从捕获组取属性的不走这条捷径。
+/// 几种写法抽出来的提及要一样（同类型同区间会去重，所以分别编译）。
+#[test]
+fn ext_002_whole_value_rules_match_like_capturing_rules() {
+    let rule = |id: &str, pattern: &str, extra: &str| {
+        format!(
+            r#"
+[[rules]]
+id = "{id}"
+name = "{id}"
+category = "credential"
+severity = "low"
+produces = "credential"
+[rules.matcher]
+type = "regex"
+pattern = "{pattern}"
+{extra}"#
+        )
+    };
+    let cases = [
+        (
+            "whole",
+            rule("whole", "(?P<v>[a-z]{3}[0-9]{4})", ""),
+            vec![(0, 7), (11, 18)],
+        ),
+        (
+            "prefixed",
+            rule(
+                "prefixed",
+                "id=(?P<v>[a-z]{3}[0-9]{4})",
+                "value_group = \"v\"\n",
+            ),
+            vec![(11, 18)],
+        ),
+        (
+            "attributed",
+            rule(
+                "attributed",
+                "(?P<v>[a-z]{3}[0-9]{4})",
+                "[[rules.attributes]]\nname = \"kind\"\ngroup = \"v\"\n",
+            ),
+            vec![(0, 7), (11, 18)],
+        ),
+    ];
+    let text = "abc1234 id=xyz5678";
+    for (id, pack, spans) in cases {
+        let pack = test_pack(&pack);
+        let (ruleset, report) = compile(&[pack]);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let extraction = lines(&ruleset, &[text]);
+        let found: Vec<(u32, u32)> = extraction
+            .mentions
+            .iter()
+            .map(|mention| (mention.span.start, mention.span.end))
+            .collect();
+        assert_eq!(found, spans, "{id}");
+        for mention in &extraction.mentions {
+            let kind = attr(&mention.attributes, "kind");
+            if id == "attributed" {
+                assert_eq!(kind, Some(mention.raw.as_str()));
+            } else {
+                assert!(kind.is_none(), "{id}");
+            }
+        }
+    }
+}
