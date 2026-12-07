@@ -92,55 +92,56 @@ fn failure(engine: &Engine, name: &str, params: Value) -> CommandError {
     }
 }
 
-/// 端到端测试用的规则包（包 ID 用 `example.` 前缀）。
+/// 命令测试用的规则包（包 ID 用 `example.` 前缀）：规则都选内置五个包不覆盖的形态，规则 ID 由本测试控制；
+/// 最后一条只打标签、抽不出字面量，用来验证 `rule check` 的 `ungated_rules` 提示。
 const TEST_PACK: &str = r#"
 format_version = 1
 id = "example.a4-e2e"
-name = "a4 端到端测试规则"
+name = "a4 命令测试规则"
 version = "1.0.0"
 
 [[rules]]
-id = "ipv4"
-name = "IPv4 地址"
-category = "network"
+id = "bizsys"
+name = "虚构的业务系统编号"
+category = "system"
 severity = "info"
-produces = "ip"
+produces = "business_system"
 [rules.matcher]
 type = "regex"
-pattern = "(?-u:\\b)(?:[0-9]{1,3}[.]){3}[0-9]{1,3}(?-u:\\b)"
+pattern = "ZTA4SYS-[0-9]{4}"
 [[rules.examples.positive]]
-text = "地址 192.0.2.1"
-expect = "192.0.2.1"
+text = "系统编号 ZTA4SYS-0001"
+expect = "ZTA4SYS-0001"
 [[rules.examples.negative]]
-text = "没有地址"
+text = "没有编号"
 
 [[rules]]
-id = "email"
-name = "邮箱"
-category = "identity"
+id = "devserial"
+name = "虚构的设备序列号"
+category = "device"
 severity = "info"
-produces = "email"
+produces = "device_serial"
 [rules.matcher]
 type = "regex"
-pattern = "(?-u:\\b)[0-9A-Za-z._%+-]+@[0-9A-Za-z-]+(?:[.][0-9A-Za-z-]+)*[.][A-Za-z]{2,}(?-u:\\b)"
+pattern = "ZTA4DEV-[0-9A-Z]{6}"
 [[rules.examples.positive]]
-text = "联系人 security@example.test"
-expect = "security@example.test"
+text = "设备 ZTA4DEV-A1B2C3"
+expect = "ZTA4DEV-A1B2C3"
 [[rules.examples.negative]]
-text = "没有邮箱"
+text = "没有设备"
 
 [[rules]]
-id = "aws-ak"
-name = "AWS AccessKey ID"
+id = "probe-ak"
+name = "虚构前缀的访问密钥"
 category = "credential"
 severity = "high"
 produces = "access_key"
 [rules.matcher]
 type = "regex"
-pattern = "AKIA[0-9A-Z]{16}"
+pattern = "ZTA4AK-[0-9A-Z]{12}"
 [[rules.examples.positive]]
-text = "AKIAIOSFODNN7EXAMPLE"
-expect = "AKIAIOSFODNN7EXAMPLE"
+text = "密钥 ZTA4AK-ABCD1234EFGH"
+expect = "ZTA4AK-ABCD1234EFGH"
 [[rules.examples.negative]]
 text = "没有密钥"
 
@@ -167,17 +168,17 @@ name = "样例失败的测试规则"
 version = "1.0.0"
 
 [[rules]]
-id = "ak"
-name = "AWS AccessKey ID"
-category = "credential"
-severity = "high"
-produces = "access_key"
+id = "bizsys"
+name = "虚构的业务系统编号"
+category = "system"
+severity = "info"
+produces = "business_system"
 [rules.matcher]
 type = "regex"
-pattern = "AKIA[0-9A-Z]{16}"
+pattern = "ZTA4SYS-[0-9]{4}"
 [[rules.examples.positive]]
-text = "这里没有密钥"
-expect = "AKIAIOSFODNN7EXAMPLE"
+text = "这里没有编号"
+expect = "ZTA4SYS-0001"
 [[rules.examples.negative]]
 text = "普通文本"
 "#;
@@ -239,11 +240,11 @@ fn ext_005_rule_import_check_enable_disable() {
     let detail: RuleDetail = ok(
         &fixture.engine,
         "rule.show",
-        json!({ "target": "example.a4-e2e/aws-ak" }),
+        json!({ "target": "example.a4-e2e/probe-ak" }),
     );
     assert_eq!(detail.pack.id, "example.a4-e2e");
     let rule = detail.rule.expect("规则的完整定义");
-    assert_eq!(rule.id, "aws-ak");
+    assert_eq!(rule.id, "probe-ak");
     assert_eq!(rule.produces, Some(EntityType::AccessKey));
     assert_eq!(rule.severity, Severity::High);
 
@@ -280,7 +281,7 @@ fn ext_005_rule_import_check_enable_disable() {
     let toggled: RuleToggleResult = ok(
         &fixture.engine,
         "rule.disable",
-        json!({ "target": "example.a4-e2e/email" }),
+        json!({ "target": "example.a4-e2e/devserial" }),
     );
     assert_eq!((toggled.enabled, toggled.changed), (false, true));
     let list: RuleList = ok(
@@ -290,12 +291,12 @@ fn ext_005_rule_import_check_enable_disable() {
     );
     assert!(list.packs[0].enabled);
     assert_eq!(list.packs[0].enabled_rules, 3);
-    let email = list
+    let devserial = list
         .rules
         .iter()
-        .find(|rule| rule.reference == "example.a4-e2e/email")
-        .expect("邮箱规则");
-    assert!(!email.enabled);
+        .find(|rule| rule.reference == "example.a4-e2e/devserial")
+        .expect("设备序列号规则");
+    assert!(!devserial.enabled);
 
     // 内置包也可以停用（写整包覆盖）。
     let toggled: RuleToggleResult = ok(
@@ -440,7 +441,7 @@ fn ext_005_rule_test_text_and_samples() {
     let result: RuleTestResult = ok(
         &fixture.engine,
         "rule.test",
-        json!({ "target": "example.a4-e2e", "text": "地址 192.0.2.1，联系人 security@example.test" }),
+        json!({ "target": "example.a4-e2e", "text": "系统编号 ZTA4SYS-0001，设备 ZTA4DEV-A1B2C3" }),
     );
     assert!(!result.masked);
     assert!(result.samples.is_none());
@@ -448,30 +449,30 @@ fn ext_005_rule_test_text_and_samples() {
         result
             .hits
             .iter()
-            .any(|hit| hit.rule == "example.a4-e2e/ipv4"
-                && hit.entity_type == Some(EntityType::Ip)
-                && hit.raw == "192.0.2.1"),
-        "IP 命中（共 {} 条）",
+            .any(|hit| hit.rule == "example.a4-e2e/bizsys"
+                && hit.entity_type == Some(EntityType::BusinessSystem)
+                && hit.raw == "ZTA4SYS-0001"),
+        "业务系统编号命中（共 {} 条）",
         result.hits.len()
     );
     assert!(
         result
             .hits
             .iter()
-            .any(|hit| hit.entity_type == Some(EntityType::Email))
+            .any(|hit| hit.entity_type == Some(EntityType::DeviceSerial))
     );
 
     // 只试一条规则：命中只来自它。
     let only: RuleTestResult = ok(
         &fixture.engine,
         "rule.test",
-        json!({ "target": "example.a4-e2e/ipv4", "text": "地址 192.0.2.1，联系人 security@example.test" }),
+        json!({ "target": "example.a4-e2e/bizsys", "text": "系统编号 ZTA4SYS-0001，设备 ZTA4DEV-A1B2C3" }),
     );
     assert!(!only.hits.is_empty());
     assert!(
         only.hits
             .iter()
-            .all(|hit| hit.rule == "example.a4-e2e/ipv4")
+            .all(|hit| hit.rule == "example.a4-e2e/bizsys")
     );
 
     // 不给文本与文档：跑该包的样例，只有计数与失败位置。

@@ -888,8 +888,8 @@ fn arc_013_config_commands_are_declared_with_audit_and_state_requirements() {
     assert_eq!(
         names,
         [
-            "client", "project", "batch", "doc", "note", "parse", "password", "config", "log",
-            "key"
+            "client", "project", "batch", "doc", "note", "parse", "extract", "mention", "rule",
+            "password", "config", "log", "key"
         ]
     );
 }

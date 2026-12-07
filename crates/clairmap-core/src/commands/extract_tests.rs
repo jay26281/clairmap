@@ -1,12 +1,10 @@
 //! 抽取、提及与规则命令里与抽取/提及、遮挡、处理链有关的测试（EXT-001、EXT-002、SEC-012、LOG-004、LOG-005；
 //! ADR-0039 D93、D99）。经 `Engine::run_command` 执行；不需要 worker 的用例直接用暂存 IR 喂规则引擎，
-//! 端到端用例在设置了 `CLAIRMAP_TEST_WORKER_EXE` 时用真 worker 解析文本。
+//! 起真 worker 的端到端在 `crates/clairmap-cli/tests/extract_e2e.rs`（黑盒安装，避免污染同一测试进程里其余用例）。
 //!
-//! 起真进程的用例要求把带 `test-kinds` 构建的 worker 复制到测试程序旁边的 `runtime` 目录（`install_dirs` 的位置）。
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use clairmap_contracts::audit::{AuditAction, Via};
@@ -18,7 +16,6 @@ use clairmap_contracts::extract_cmd::{
 use clairmap_contracts::ingest::{DocumentDetail, ImportReport};
 use clairmap_contracts::ir::{BlockKind, Locator, ParserInfo, TextEncoding, TextOrigin};
 use clairmap_contracts::ontology::EntityType;
-use clairmap_contracts::parse_cmd::ParseSummary;
 use clairmap_contracts::rule_cmd::RuleImportResult;
 use clairmap_contracts::worker::{AttemptResult, DoneStats};
 use serde::de::DeserializeOwned;
@@ -92,56 +89,58 @@ fn fail(engine: &Engine, name: &str, params: Value) -> CommandError {
     }
 }
 
-/// 端到端测试用的规则包：包 ID 用 `example.` 前缀（内置包在步骤 0 之后仍是骨架，命中要靠导入的包）。
-/// 一条规则用不带字面量的负字符类（门控列不出来，`rule check` 的 `ungated_rules` 提示它）。
+/// 命令测试用的规则包：包 ID 用 `example.` 前缀。规则都选内置五个包不覆盖的形态：
+/// 带 `ZTA4SYS-` / `ZTA4DEV-` 固定前缀的虚构编号与序列号，以及一个内置包不会产出的秘密值形态
+/// （`ZTA4AK-`，与内置的 AKIA、LTAI 等前缀不会撞区间）；最后一条只打标签、抽不出字面量，
+/// 用来验证 `rule check` 的 `ungated_rules` 提示。
 const TEST_PACK: &str = r#"
 format_version = 1
 id = "example.a4-e2e"
-name = "a4 端到端测试规则"
+name = "a4 命令测试规则"
 version = "1.0.0"
 
 [[rules]]
-id = "ipv4"
-name = "IPv4 地址"
-category = "network"
+id = "bizsys"
+name = "虚构的业务系统编号"
+category = "system"
 severity = "info"
-produces = "ip"
+produces = "business_system"
 [rules.matcher]
 type = "regex"
-pattern = "(?-u:\\b)(?:[0-9]{1,3}[.]){3}[0-9]{1,3}(?-u:\\b)"
+pattern = "ZTA4SYS-[0-9]{4}"
 [[rules.examples.positive]]
-text = "地址 192.0.2.1"
-expect = "192.0.2.1"
+text = "系统编号 ZTA4SYS-0001"
+expect = "ZTA4SYS-0001"
 [[rules.examples.negative]]
-text = "没有地址"
+text = "没有编号"
 
 [[rules]]
-id = "email"
-name = "邮箱"
-category = "identity"
+id = "devserial"
+name = "虚构的设备序列号"
+category = "device"
 severity = "info"
-produces = "email"
+produces = "device_serial"
 [rules.matcher]
 type = "regex"
-pattern = "(?-u:\\b)[0-9A-Za-z._%+-]+@[0-9A-Za-z-]+(?:[.][0-9A-Za-z-]+)*[.][A-Za-z]{2,}(?-u:\\b)"
+pattern = "ZTA4DEV-[0-9A-Z]{6}"
 [[rules.examples.positive]]
-text = "联系人 security@example.test"
-expect = "security@example.test"
+text = "设备 ZTA4DEV-A1B2C3"
+expect = "ZTA4DEV-A1B2C3"
 [[rules.examples.negative]]
-text = "没有邮箱"
+text = "没有设备"
 
 [[rules]]
-id = "aws-ak"
-name = "AWS AccessKey ID"
+id = "probe-ak"
+name = "虚构前缀的访问密钥"
 category = "credential"
 severity = "high"
 produces = "access_key"
 [rules.matcher]
 type = "regex"
-pattern = "AKIA[0-9A-Z]{16}"
+pattern = "ZTA4AK-[0-9A-Z]{12}"
 [[rules.examples.positive]]
-text = "AKIAIOSFODNN7EXAMPLE"
-expect = "AKIAIOSFODNN7EXAMPLE"
+text = "密钥 ZTA4AK-ABCD1234EFGH"
+expect = "ZTA4AK-ABCD1234EFGH"
 [[rules.examples.negative]]
 text = "没有密钥"
 
@@ -260,200 +259,16 @@ fn extract_direct(fixture: &Fixture, scope: ExtractScope) -> ExtractSummary {
     run_extract(&session, &runtime.global, &request(scope), None).expect("抽取")
 }
 
-// ---------------------------------------------------------------------------------------------
-// 端到端：真 worker
-// ---------------------------------------------------------------------------------------------
-
-/// 把 `CLAIRMAP_TEST_WORKER_EXE` 复制到测试程序旁边的 `runtime` 目录（`install_dirs` 只认那里）。
-/// 没有设置时打印一行说明并返回假，用例据此跳过。
-fn worker_ready() -> bool {
-    static READY: OnceLock<bool> = OnceLock::new();
-    *READY.get_or_init(|| {
-        let Some(source) = std::env::var_os("CLAIRMAP_TEST_WORKER_EXE") else {
-            eprintln!(
-                "跳过：没有设置 CLAIRMAP_TEST_WORKER_EXE（cargo build -p clairmap-worker --features test-kinds 后指向它的副本）"
-            );
-            return false;
-        };
-        let source = PathBuf::from(source);
-        if !source.is_file() {
-            eprintln!("跳过：CLAIRMAP_TEST_WORKER_EXE 指向的不是文件");
-            return false;
-        }
-        let Ok(exe) = std::env::current_exe() else {
-            eprintln!("跳过：取不到测试程序的位置");
-            return false;
-        };
-        let Some(program) = exe.parent() else {
-            eprintln!("跳过：测试程序没有父目录");
-            return false;
-        };
-        let runtime = program.join(crate::infra::sandbox::RUNTIME_SUBDIR);
-        if let Err(error) = std::fs::create_dir_all(&runtime) {
-            eprintln!("跳过：建运行时目录失败（{:?}）", error.kind());
-            return false;
-        }
-        let target = crate::infra::sandbox::worker_exe(&runtime);
-        let temporary = runtime.join(format!(".clairmap-worker.{}", std::process::id()));
-        if let Err(error) = std::fs::copy(&source, &temporary)
-            .and_then(|_| std::fs::rename(&temporary, &target))
-        {
-            let _ = std::fs::remove_file(&temporary);
-            eprintln!("跳过：复制 worker 失败（{:?}）", error.kind());
-            return false;
-        }
-        true
-    })
-}
-
-/// 端到端用的文本：文档保留段 IP、虚构邮箱与 AWS 官方文档示例密钥各一个。
+/// `doc show` 的处理链用例导入的资料（只导入、不解析）。
 const E2E_TEXT: &str = "客户资料摘录\n\
     文档保留段地址：192.0.2.10 与 198.51.100.7\n\
     联系人：security@example.test\n\
     示例访问密钥：AKIAIOSFODNN7EXAMPLE\n";
 
-#[test]
-fn ext_002_import_text_then_mentions_listed() {
-    if !worker_ready() {
-        return;
-    }
-    let fixture = Fixture::new();
-    import_test_pack(&fixture);
-    let path = fixture.write("资料/摘录.txt", E2E_TEXT);
-
-    let report: ImportReport = ok(&fixture.engine, "import", json!({ "paths": [path] }));
-    assert_eq!(report.counts.imported, 1);
-    let parse = report.parse.expect("导入后自动解析");
-    assert_eq!(parse.done, 1);
-    let extract = parse.extract.expect("解析后自动抽取");
-    assert_eq!(extract.trigger, ExtractTrigger::Auto);
-    assert_eq!(extract.unavailable, None);
-    assert!(extract.mentions_new >= 3, "{extract:?}");
-
-    let listed: MentionList = ok(&fixture.engine, "mention.list", json!({ "limit": 50 }));
-    assert!(!listed.masked);
-    let types: Vec<EntityType> = listed.items.iter().map(|row| row.entity_type).collect();
-    assert!(types.contains(&EntityType::Ip), "{types:?}");
-    assert!(types.contains(&EntityType::Email), "{types:?}");
-    assert!(types.contains(&EntityType::AccessKey), "{types:?}");
-    let secret = listed
-        .items
-        .iter()
-        .find(|row| row.entity_type == EntityType::AccessKey)
-        .expect("示例密钥");
-    assert_eq!(secret.raw, "AKIAIOSFODNN7EXAMPLE");
-    // 示例值与文档保留段的 `example` 标记由内置的 `clairmap.examples` 包提供；步骤 0 的包仍是骨架，
-    // 这里只记录而不断言（切片 8 的 b3 填它）。
-
-    // 过滤与分页：按类型、按规则都能缩小到一页；文档 ID 前缀也能用。
-    let ips: MentionList = ok(
-        &fixture.engine,
-        "mention.list",
-        json!({ "entity_type": "ip", "limit": 10 }),
-    );
-    assert!(!ips.items.is_empty());
-    assert!(
-        ips.items
-            .iter()
-            .all(|row| row.entity_type == EntityType::Ip)
-    );
-    let by_rule: MentionList = ok(
-        &fixture.engine,
-        "mention.list",
-        json!({ "rule": "example.a4-e2e/aws-ak" }),
-    );
-    assert_eq!(by_rule.items.len(), 1);
-    let document = report.items[0].document_id.clone().expect("文档 ID");
-    let by_doc: MentionList = ok(
-        &fixture.engine,
-        "mention.list",
-        json!({ "doc": &document[..12], "limit": 100 }),
-    );
-    assert!(by_doc.items.len() >= 3);
-
-    // 下一步建议只插值系统生成的 ID。
-    let reply = fixture
-        .engine
-        .run_command("mention.list", json!({}))
-        .expect("mention.list");
-    let steps = find("mention.list")
-        .expect("mention.list 已登记")
-        .suggestions(&reply.data);
-    assert!(
-        steps
-            .iter()
-            .any(|step| step.starts_with("clairmap mention show men_")),
-        "{steps:?}"
-    );
-}
-
-#[test]
-fn ext_001_reparse_reextracts_and_retires() {
-    if !worker_ready() {
-        return;
-    }
-    let fixture = Fixture::new();
-    import_test_pack(&fixture);
-    let path = fixture.write("资料/摘录.txt", E2E_TEXT);
-    let report: ImportReport = ok(&fixture.engine, "import", json!({ "paths": [path] }));
-    let document = report.items[0].document_id.clone().expect("文档 ID");
-    let before: MentionList = ok(
-        &fixture.engine,
-        "mention.list",
-        json!({ "doc": &document, "limit": 100 }),
-    );
-    assert!(
-        before
-            .items
-            .iter()
-            .any(|row| row.entity_type == EntityType::Ip),
-        "第一次抽取有 IP"
-    );
-    // 停用 IP 规则；重解析后重新抽取，旧 IP 提及退役，其余类型的提及还在。
-    let toggle: clairmap_contracts::rule_cmd::RuleToggleResult = ok(
-        &fixture.engine,
-        "rule.disable",
-        json!({ "target": "example.a4-e2e/ipv4" }),
-    );
-    assert!(!toggle.enabled);
-    let reparse: ParseSummary = ok(
-        &fixture.engine,
-        "doc.reparse",
-        json!({ "document": &document }),
-    );
-    assert_eq!(reparse.done, 1);
-    let extract = reparse.extract.expect("重解析后自动抽取");
-    assert!(extract.mentions_retired >= 1, "{extract:?}");
-
-    let live: MentionList = ok(
-        &fixture.engine,
-        "mention.list",
-        json!({ "doc": &document, "limit": 100 }),
-    );
-    assert!(
-        !live
-            .items
-            .iter()
-            .any(|row| row.entity_type == EntityType::Ip),
-        "停用的规则不再产出 IP"
-    );
-    assert!(
-        live.items
-            .iter()
-            .any(|row| row.entity_type == EntityType::Email)
-    );
-    let all: MentionList = ok(
-        &fixture.engine,
-        "mention.list",
-        json!({ "doc": &document, "include_retired": true, "limit": 100 }),
-    );
-    let retired_ip = all
-        .items
-        .iter()
-        .find(|row| row.entity_type == EntityType::Ip)
-        .expect("退役的 IP 提及");
-    assert!(retired_ip.retired);
-}
+/// 测试包里带虚构前缀的访问密钥（与内置包的前缀不会撞区间）；`rule test` 的遮挡断言用它。
+const TEST_AK: &str = "ZTA4AK-ABCD1234EFGH";
+const BIZ_A: &str = "ZTA4SYS-0001";
+const BIZ_B: &str = "ZTA4SYS-0002";
 
 // ---------------------------------------------------------------------------------------------
 // 真规则集但不经 worker：暂存 IR
@@ -469,43 +284,70 @@ fn ext_002_real_ruleset_smoke() {
         &session,
         DOC_A,
         0,
-        &["地址 192.0.2.55，联系人 security@example.test"],
+        &[&format!("地址 192.0.2.55，系统编号 {BIZ_A}")],
     );
     drop(session);
 
-    // 用真的规则集（`run_extract`，不是假后端）消费解析提交时排下的抽取任务。
+    // 用真的规则集（`run_extract`，不是假后端）消费解析提交时排下的抽取任务：内置包与导入的包一起参与。
     let summary = extract_direct(&fixture, ExtractScope::Queued);
     assert_eq!(summary.unavailable, None);
     assert_eq!(summary.documents, 1);
     assert!(summary.mentions_new >= 2, "{summary:?}");
 
-    let listed: MentionList = ok(
+    // 内置网络包产出的 IP：只断言类型与包前缀（内置规则 ID 可能调整）。
+    let ips: MentionList = ok(
         &fixture.engine,
         "mention.list",
-        json!({ "rule": "example.a4-e2e/ipv4", "limit": 100 }),
+        json!({ "entity_type": "ip", "limit": 100 }),
     );
-    assert!(!listed.items.is_empty());
+    assert!(!ips.items.is_empty());
     assert!(
-        listed
-            .items
+        ips.items.iter().all(|row| row
+            .rule
+            .as_deref()
+            .is_some_and(|rule| rule.starts_with("clairmap.network/"))),
+        "{:?}",
+        ips.items
             .iter()
-            .any(|row| row.rule.as_deref() == Some("example.a4-e2e/ipv4")),
-        "命中的规则带包与规则 ID"
+            .map(|row| row.rule.clone())
+            .collect::<Vec<_>>()
+    );
+    // 导入的测试包确实参与了抽取：虚构编号由它产出。
+    let biz: MentionList = ok(
+        &fixture.engine,
+        "mention.list",
+        json!({ "entity_type": "business_system", "limit": 100 }),
+    );
+    assert_eq!(biz.items.len(), 1, "一条业务系统编号");
+    assert_eq!(biz.items[0].raw, BIZ_A);
+    assert!(
+        biz.items[0]
+            .rule
+            .as_deref()
+            .is_some_and(|rule| rule.starts_with("example.a4-e2e/")),
+        "命中来自导入的规则包"
     );
 
-    // 提交新一代 IR：旧地址的提及退役，新地址的提及新增。
+    // 提交新一代 IR：旧地址与旧编号的提及退役，新的新增。
     let session = fixture.session();
     commit_ir(
         &session,
         DOC_A,
         1,
-        &["地址 203.0.113.9，联系人 security@example.test"],
+        &[&format!("地址 203.0.113.9，系统编号 {BIZ_B}")],
     );
     drop(session);
     let again = extract_direct(&fixture, ExtractScope::Queued);
     assert_eq!(again.documents, 1);
     assert!(again.mentions_new >= 1, "{again:?}");
     assert!(again.mentions_retired >= 1, "{again:?}");
+    let biz: MentionList = ok(
+        &fixture.engine,
+        "mention.list",
+        json!({ "entity_type": "business_system", "limit": 100 }),
+    );
+    assert_eq!(biz.items.len(), 1);
+    assert_eq!(biz.items[0].raw, BIZ_B);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -618,7 +460,7 @@ fn sec_012_mask_mode_hides_secret_values_in_mention_output() {
     let result: clairmap_contracts::rule_cmd::RuleTestResult = ok(
         &fixture.engine,
         "rule.test",
-        json!({ "target": "example.a4-e2e", "text": format!("密钥 {SECRET_AK}") }),
+        json!({ "target": "example.a4-e2e", "text": format!("密钥 {TEST_AK}") }),
     );
     assert!(result.masked);
     let hit = result
@@ -631,7 +473,7 @@ fn sec_012_mask_mode_hides_secret_values_in_mention_output() {
         assert_eq!(hit.normalized.as_deref(), Some(MENTION_MASK));
     }
     let text = serde_json::to_string(&result).expect("序列化");
-    assert!(!text.contains(SECRET_AK), "遮挡后的输出里没有原值");
+    assert!(!text.contains(TEST_AK), "遮挡后的输出里没有原值");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -663,11 +505,11 @@ fn ext_002_extract_status_counts_and_stale_documents() {
     assert_eq!(status.canon_v, clairmap_contracts::ontology::CANON_VERSION);
     assert_eq!(status.db_canon_v, Some(status.canon_v));
 
-    // 停用一条规则：规则集指纹变了，文档按旧指纹抽取。`--stale` 只重抽这些文档。
+    // 停用一个规则包：规则集指纹变了，文档按旧指纹抽取。`--stale` 只重抽这些文档。
     let _: clairmap_contracts::rule_cmd::RuleToggleResult = ok(
         &fixture.engine,
         "rule.disable",
-        json!({ "target": "example.a4-e2e/email" }),
+        json!({ "target": "example.a4-e2e" }),
     );
     let status: ExtractStatus = ok(&fixture.engine, "extract.status", json!({}));
     assert_eq!(status.documents_stale, 1);
@@ -688,7 +530,6 @@ fn ext_002_extract_status_counts_and_stale_documents() {
 #[test]
 fn log_005_doc_show_lists_extract_attempts() {
     let fixture = Fixture::new();
-    import_test_pack(&fixture);
     let path = fixture.write("资料/摘录.txt", E2E_TEXT);
     let report: ImportReport = ok(
         &fixture.engine,
