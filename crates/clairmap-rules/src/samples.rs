@@ -351,7 +351,12 @@ mod tests {
         let owned = mention("tk_demo_9f2c", Some("men_parent"));
         let nested_only = vec![&owned];
         assert_eq!(
-            check_positive(Some(EntityType::Credential), &nested_only, &[], &example(None),),
+            check_positive(
+                Some(EntityType::Credential),
+                &nested_only,
+                &[],
+                &example(None),
+            ),
             Some(SampleFailureKind::Missed)
         );
         assert_eq!(
