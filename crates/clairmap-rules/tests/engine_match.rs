@@ -91,7 +91,7 @@ text = "no assignment"
         "可选的 name 被贪婪地收进捕获组"
     );
     assert_eq!(mentions[1].rule, "example.test/login");
-    // 近邻里没有可以当系统标识的主机或服务：规范值是文档内未知的（原文里 `@` 之后的系统不拿来定作用域）。
+    // `@example` 是短主机名、不是全局主机键，近邻里也没有可以当系统标识的主机或服务：规范值是文档内未知的。
     assert_eq!(
         mentions[0].normalized.as_deref(),
         Some("?doc:doc_test#root")
@@ -1266,6 +1266,55 @@ fn ext_001_key_mention_waits_for_worker_fingerprint() {
             InputBlock::metadata("blk_fp", name, value, 0),
         ]
     };
+    // 同一份文档里先有一条被丢掉的证书（指纹不合法），再有一条私钥：丢掉证书后私钥的规范值照样算出来。
+    {
+        let pack = test_pack(
+            r#"
+[[rules]]
+id = "crt"
+name = "crt"
+category = "credential"
+severity = "critical"
+produces = "certificate"
+max_len = 16384
+[rules.matcher]
+type = "regex"
+pattern = "-----BEGIN CERTIFICATE-----[A-Za-z0-9+/= \t\r\n]+-----END CERTIFICATE-----"
+[[rules]]
+id = "pem"
+name = "pem"
+category = "credential"
+severity = "critical"
+produces = "private_key"
+max_len = 16384
+[rules.matcher]
+type = "regex"
+pattern = "-----BEGIN [A-Z ]*PRIVATE KEY-----[^-]*-----END [A-Z ]*PRIVATE KEY-----"
+"#,
+        );
+        let (ruleset, report) = compile(&[pack]);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let blocks = [
+            InputBlock::paragraph("blk_cert", cert),
+            InputBlock::metadata("blk_cert_fp", "certificate.sha256_fingerprint", "abc", 0),
+            InputBlock::paragraph("blk_pem", pem),
+            InputBlock::metadata(
+                "blk_pem_fp",
+                "private_key.public_key_fingerprint",
+                "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+                2,
+            ),
+        ];
+        let extraction = run(&ruleset, &blocks);
+        assert_eq!(extraction.mentions.len(), 1);
+        assert_eq!(extraction.mentions[0].entity_type, EntityType::PrivateKey);
+        assert_eq!(
+            extraction.mentions[0].normalized.as_deref(),
+            Some("SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU")
+        );
+        assert_eq!(extraction.stats.dropped_invalid, 1);
+        assert_eq!(extraction.stats.candidates, 2);
+    }
     {
         let pack = test_pack(
             r#"
@@ -1387,6 +1436,230 @@ relation = "part_of"
             "丢弃的也计进候选数"
         );
     }
+}
+
+/// account 原文自带 `@系统`（裁决 V12）：`@` 之后是全局主机键时就是系统标识，原文写明的优先于近邻锚点；
+/// 不是全局主机键（短主机名、localhost、带端口）时照近邻与文档内作用域。
+#[test]
+fn ext_012_account_system_written_in_the_value_wins_over_neighbours() {
+    let pack = test_pack(
+        r#"
+[[rules]]
+id = "ip"
+name = "ip"
+category = "network"
+severity = "low"
+produces = "ip"
+[rules.matcher]
+type = "regex"
+pattern = "(?:[0-9]{1,3}[.]){3}[0-9]{1,3}"
+[[rules]]
+id = "acct"
+name = "acct"
+category = "identity"
+severity = "medium"
+produces = "account"
+[rules.matcher]
+type = "regex"
+pattern = "(?P<v>[a-z_]{3,16}@(?:[0-9A-Za-z.:_-]+|\\[[0-9A-Fa-f:]+\\]))"
+value_group = "v"
+"#,
+    );
+    let (ruleset, report) = compile(&[pack]);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let table = [
+        InputBlock::paragraph("blk_table", "").kind(BlockKind::Table {
+            rows: 3,
+            columns: 2,
+        }),
+        InputBlock::cell("blk_r0c0", 0, 0, "192.0.2.5", 0),
+        InputBlock::cell("blk_r0c1", 0, 1, "root@192.0.2.9", 0),
+        InputBlock::cell("blk_r1c0", 1, 0, "192.0.2.5", 0),
+        InputBlock::cell("blk_r1c1", 1, 1, "root@localhost", 0),
+        InputBlock::cell("blk_r2c0", 2, 0, "192.0.2.5", 0),
+        InputBlock::cell("blk_r2c1", 2, 1, "root@db.example:3306", 0),
+    ];
+    let extraction = run(&ruleset, &table);
+    let account = |raw: &str| {
+        extraction
+            .mentions
+            .iter()
+            .find(|mention| mention.raw == raw)
+            .unwrap_or_else(|| panic!("{raw}"))
+            .normalized
+            .clone()
+    };
+    assert_eq!(
+        account("root@192.0.2.9"),
+        Some("root@192.0.2.9".to_string()),
+        "同一行有别的 IP 时也用原文写明的"
+    );
+    assert_eq!(
+        account("root@localhost"),
+        Some("root@192.0.2.5".to_string()),
+        "localhost 不是全局主机键：照近邻"
+    );
+    assert_eq!(
+        account("root@db.example:3306"),
+        Some("root@192.0.2.5".to_string()),
+        "带端口的写法过不了 host_key：照近邻"
+    );
+    // 没有近邻时：FQDN 与 IPv6 照原文，其余文档内未知。
+    let extraction = lines(
+        &ruleset,
+        &["admin@example.com", "root@[2001:db8::1]", "root@example"],
+    );
+    let account = |raw: &str| {
+        extraction
+            .mentions
+            .iter()
+            .find(|mention| mention.raw == raw)
+            .unwrap_or_else(|| panic!("{raw}"))
+            .normalized
+            .clone()
+    };
+    assert_eq!(
+        account("admin@example.com"),
+        Some("admin@example.com".to_string())
+    );
+    assert_eq!(
+        account("root@[2001:db8::1]"),
+        Some("root@[2001:db8::1]".to_string())
+    );
+    assert_eq!(
+        account("root@example"),
+        Some("?doc:doc_test#root".to_string())
+    );
+    assert_eq!(extraction.stats.dropped_invalid, 0);
+}
+
+/// account 的系统标识与 web_path 的站点取自近邻（裁决 V9）：只有全局主机键与带已知主机的 service 能当系统标识；
+/// 回环地址、裸端口不当系统标识，提及不因此丢掉，规范值是文档内未知。
+#[test]
+fn ext_012_account_and_web_path_scope_from_nearby_anchors() {
+    let account_rule = r#"
+[[rules]]
+id = "acct"
+name = "acct"
+category = "identity"
+severity = "medium"
+produces = "account"
+[rules.matcher]
+type = "regex"
+pattern = "(?P<v>[a-z_]{4,16})"
+value_group = "v"
+"#;
+    let host_rule = |id: &str, produces: &str, pattern: &str| {
+        format!(
+            "[[rules]]\nid = \"{id}\"\nname = \"{id}\"\ncategory = \"network\"\nseverity = \"low\"\nproduces = \"{produces}\"\n[rules.matcher]\ntype = \"regex\"\npattern = \"{pattern}\"\n"
+        )
+    };
+    fn row(cells: [&str; 2]) -> [InputBlock<'_>; 3] {
+        [
+            InputBlock::paragraph("blk_table", "").kind(BlockKind::Table {
+                rows: 1,
+                columns: 2,
+            }),
+            InputBlock::cell("blk_c0", 0, 0, cells[0], 0),
+            InputBlock::cell("blk_c1", 0, 1, cells[1], 0),
+        ]
+    }
+    let account = |extraction: &clairmap_rules::engine::Extraction| {
+        extraction
+            .mentions
+            .iter()
+            .find(|mention| mention.entity_type == EntityType::Account)
+            .expect("account")
+            .normalized
+            .clone()
+    };
+    // 同一表行的 service（带已知主机）是系统标识。
+    let pack = test_pack(&format!(
+        "{}{}",
+        host_rule(
+            "svc",
+            "service",
+            "(?:[0-9]{1,3}[.]){3}[0-9]{1,3}:[0-9]{2,5}"
+        ),
+        account_rule
+    ));
+    let (ruleset, report) = compile(&[pack]);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(
+        account(&run(&ruleset, &row(["192.0.2.5:3306", "app_user"]))),
+        Some("app_user@192.0.2.5:3306/tcp".to_string())
+    );
+    // 全局主机键的 IP 是系统标识；回环地址不是（文档内未知，提及照留）。
+    let pack = test_pack(&format!(
+        "{}{}",
+        host_rule("ip", "ip", "(?:[0-9]{1,3}[.]){3}[0-9]{1,3}"),
+        account_rule
+    ));
+    let (ruleset, report) = compile(&[pack]);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(
+        account(&run(&ruleset, &row(["192.0.2.9", "root"]))),
+        Some("root@192.0.2.9".to_string())
+    );
+    let extraction = run(&ruleset, &row(["127.0.0.1", "admin"]));
+    assert_eq!(
+        account(&extraction),
+        Some("?doc:doc_test#admin".to_string())
+    );
+    assert_eq!(extraction.stats.dropped_invalid, 0);
+    // 裸端口没有主机，不当系统标识。
+    let pack = test_pack(&format!(
+        "{}{}",
+        host_rule("port", "service", "^[0-9]{1,5}$"),
+        account_rule
+    ));
+    let (ruleset, report) = compile(&[pack]);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let extraction = run(&ruleset, &row(["8080", "guest"]));
+    assert_eq!(
+        account(&extraction),
+        Some("?doc:doc_test#guest".to_string())
+    );
+    let port = extraction
+        .mentions
+        .iter()
+        .find(|mention| mention.entity_type == EntityType::Service)
+        .expect("裸端口");
+    assert!(port.unbound);
+    assert_eq!(port.normalized.as_deref(), Some("?doc:doc_test#8080/tcp"));
+    // web_path 的站点取自同一行的 url；没有站点时是文档内未知。
+    let pack = test_pack(&format!(
+        "{}{}",
+        host_rule("url", "url", "https?://[^ \t]+"),
+        host_rule("path", "web_path", "/[a-z0-9/]+")
+    ));
+    let (ruleset, report) = compile(&[pack]);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let extraction = lines(
+        &ruleset,
+        &["https://example.com:8443/admin /api/v1", "/alone/path"],
+    );
+    let path = |raw: &str| {
+        extraction
+            .mentions
+            .iter()
+            .find(|mention| mention.raw == raw)
+            .unwrap_or_else(|| panic!("{raw}"))
+            .normalized
+            .clone()
+    };
+    assert_eq!(
+        path("/api/v1"),
+        Some("example.com:8443#/api/v1".to_string())
+    );
+    assert_eq!(
+        path("/alone/path"),
+        Some("?doc:doc_test#/alone/path".to_string())
+    );
+    assert_eq!(
+        path("https://example.com:8443/admin"),
+        Some("https://example.com:8443/admin".to_string())
+    );
 }
 
 /// 校验器（Luhn）拒绝不合法的卡号：丢弃并计 dropped_invalid。
@@ -1577,4 +1850,101 @@ terms = ["机密", "内部资料"]
     assert_eq!(hits[0].entity_type, None);
     assert_eq!(hits[0].raw, "机密");
     assert_eq!(hits[0].tags, ["confidential", "customer-a"]);
+}
+
+/// 没有门控的规则走多模式预筛（`RegexSet`，只筛不定位）：关键词规则照旧每块都跑；正则规则只信按它自己的
+/// `max_len` 接好的文本上的预筛结果（边界在截断处成立与否取决于截断长度，按最长的拼接长度筛不一定够），
+/// 跨块的匹配与不筛时一样。
+#[test]
+fn ext_002_ungated_prefilter_keeps_keyword_rules_and_each_rules_own_stitch() {
+    let pack = test_pack(
+        r#"
+[[rules]]
+id = "kw"
+name = "kw"
+category = "classification"
+severity = "low"
+produces = "product"
+[rules.matcher]
+type = "keywords"
+terms = ["cd"]
+[[rules]]
+id = "short"
+name = "short"
+category = "credential"
+severity = "low"
+produces = "credential"
+max_len = 4
+[rules.matcher]
+type = "regex"
+pattern = "[a-z]{4}$"
+[[rules]]
+id = "medium"
+name = "medium"
+category = "credential"
+severity = "low"
+produces = "credential"
+max_len = 8
+[rules.matcher]
+type = "regex"
+pattern = "[a-z]{6}$"
+[[rules]]
+id = "too-long"
+name = "too-long"
+category = "credential"
+severity = "low"
+produces = "credential"
+max_len = 4
+[rules.matcher]
+type = "regex"
+pattern = "[a-z]{6}$"
+"#,
+    );
+    let (ruleset, report) = compile(&[pack]);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(
+        report.ungated_rules,
+        [
+            "example.test/kw",
+            "example.test/medium",
+            "example.test/short",
+            "example.test/too-long"
+        ],
+        "三条正则都没有可用的字面量（关键词规则也没有），正则的走预筛"
+    );
+    // 两块在源文本里直接相接（没有分隔符）："ab" + "cdef"，下一块只有 4 个字节，拼接长度 4 与 8 接出来的一样。
+    let blocks = [
+        InputBlock::paragraph("blk_a", "ab").source_span(0, 2),
+        InputBlock::paragraph("blk_b", "cdef").source_span(2, 6),
+    ];
+    let extraction = run(&ruleset, &blocks);
+    let mut found: Vec<(&str, &str, &str)> = extraction
+        .mentions
+        .iter()
+        .map(|mention| {
+            (
+                mention.rule.as_str(),
+                mention.block_id.as_str(),
+                mention.raw.as_str(),
+            )
+        })
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            ("example.test/kw", "blk_b", "cd"),
+            ("example.test/medium", "blk_a", "ab\tcdef"),
+            ("example.test/short", "blk_b", "cdef")
+        ],
+        "关键词规则每块都跑；接 8 个字节的规则跨块命中；只接 4 个字节的规则在 blk_a 上接成 \"abcdef\" 后，命中起点落进了下一块，留给 blk_b 自己；要 6 个字节的规则在 blk_a 上接成的 \"abcdef\" 超过它自己的 max_len，按超长丢弃"
+    );
+    for mention in &extraction.mentions {
+        if mention.block_id == "blk_a" {
+            assert_eq!(mention.parts.len(), 1);
+            assert_eq!(mention.parts[0].block_id, "blk_b");
+        }
+    }
+    assert_eq!(extraction.stats.candidates, 4);
+    assert_eq!(extraction.stats.dropped_oversize, 1);
 }
