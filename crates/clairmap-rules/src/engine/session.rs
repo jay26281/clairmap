@@ -454,67 +454,90 @@ impl<'r> ExtractSession<'r> {
         if self.pending_keys.is_empty() {
             return;
         }
-        // 先把每条的结果算出来（按提及 ID 记），再改 mentions：有提及被丢掉后下标会变，
-        // 按下标回写会写到别的提及上，或者让后面的密钥提及拿不到自己的规范值。
-        let mut results: Vec<(String, Result<String, CanonError>)> =
-            Vec::with_capacity(self.pending_keys.len());
-        let mut invalid: Vec<String> = Vec::new();
-        for pending in &self.pending_keys {
+        // 同一处提及登记过多次（同一 ID 再次出现时替换了旧提及）的以最后一次为准，只算最后一次。
+        let mut latest: Vec<usize> = Vec::with_capacity(self.pending_keys.len());
+        let mut seen: HashSet<usize> = HashSet::with_capacity(self.pending_keys.len());
+        for (position, pending) in self.pending_keys.iter().enumerate().rev() {
+            if seen.insert(pending.mention) {
+                latest.push(position);
+            }
+        }
+        latest.reverse();
+        // 先按下标回写规范值，最后才丢掉不合法的密钥提及：丢弃之后下标会变，按下标回写会写到别的提及上，
+        // 或者让后面的密钥提及拿不到自己的规范值。
+        let mut invalid: Vec<usize> = Vec::new();
+        for position in latest {
+            let pending = &self.pending_keys[position];
             let scope = pending.scope.scope(&self.document_id);
             let fingerprint = fingerprint_name(pending.entity_type)
                 .and_then(|name| self.fingerprints.get(&(pending.block_seq, name)))
                 .map(String::as_str);
-            let outcome = canon::canonical(
+            match canon::canonical(
                 pending.entity_type,
                 &canon::CanonInput {
                     raw: &pending.value,
                     scope,
                     worker_fingerprint: fingerprint,
                 },
-            );
-            if matches!(
-                outcome,
-                Err(CanonError::Invalid | CanonError::TooLong | CanonError::ContainsNul)
             ) {
-                self.stats.dropped_invalid += 1;
-                invalid.push(pending.id.clone());
-            }
-            results.push((pending.id.clone(), outcome));
-        }
-        if !invalid.is_empty() {
-            // 父提及没有留下来，它的嵌套提及也不留（它们已经计进候选数，丢掉时计 dropped_invalid）。
-            let before = self.mentions.len();
-            self.mentions.retain(|mention| {
-                !invalid.contains(&mention.id)
-                    && mention
-                        .parent
-                        .as_ref()
-                        .is_none_or(|parent| !invalid.contains(parent))
-            });
-            self.stats.dropped_invalid += (before - self.mentions.len() - invalid.len()) as u64;
-            self.index.clear();
-            for (at, mention) in self.mentions.iter().enumerate() {
-                self.index.insert(MentionKey::of(mention), at);
-            }
-        }
-        for (id, outcome) in results {
-            if invalid.contains(&id) {
-                continue;
-            }
-            let Some(mention) = self.mentions.iter_mut().find(|mention| mention.id == id) else {
-                continue;
-            };
-            match outcome {
                 Ok(value) => {
+                    let mention = &mut self.mentions[pending.mention];
                     mention.normalized = Some(value);
                     mention.canon_v = Some(CANON_VERSION);
                 }
                 Err(CanonError::NeedsWorker) => {
-                    push_attribute(&mut mention.attributes, "canon_pending", "worker");
+                    push_attribute(
+                        &mut self.mentions[pending.mention].attributes,
+                        "canon_pending",
+                        "worker",
+                    );
                 }
                 Err(CanonError::NotDeterministic) => {}
-                Err(CanonError::Invalid | CanonError::TooLong | CanonError::ContainsNul) => {}
+                Err(CanonError::Invalid | CanonError::TooLong | CanonError::ContainsNul) => {
+                    self.stats.dropped_invalid += 1;
+                    invalid.push(pending.mention);
+                }
             }
+        }
+        if invalid.is_empty() {
+            return;
+        }
+        // 父提及没有留下来，它的嵌套提及也不留（它们已经计进候选数，丢掉时计 dropped_invalid）。
+        let dropped_ids: HashSet<&str> = invalid
+            .iter()
+            .map(|&at| self.mentions[at].id.as_str())
+            .collect();
+        let mut dropped = vec![false; self.mentions.len()];
+        for at in &invalid {
+            dropped[*at] = true;
+        }
+        for (at, mention) in self.mentions.iter().enumerate() {
+            if !dropped[at]
+                && mention
+                    .parent
+                    .as_deref()
+                    .is_some_and(|parent| dropped_ids.contains(parent))
+            {
+                dropped[at] = true;
+                self.stats.dropped_invalid += 1;
+            }
+        }
+        // 丢掉之后的下标：去重表只改值、不重建键。
+        let mut removed_before = Vec::with_capacity(self.mentions.len());
+        let mut removed = 0;
+        let mut at = 0;
+        self.mentions.retain(|_| {
+            removed_before.push(removed);
+            let keep = !dropped[at];
+            if !keep {
+                removed += 1;
+            }
+            at += 1;
+            keep
+        });
+        self.index.retain(|_, at| !dropped[*at]);
+        for at in self.index.values_mut() {
+            *at -= removed_before[*at];
         }
     }
 }

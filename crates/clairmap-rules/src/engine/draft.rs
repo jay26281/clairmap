@@ -113,8 +113,9 @@ struct Anchor {
 
 /// 待会话结束时再算规范值的密钥类候选（指纹在 `metadata` 子块里，晚于原文块到达）。
 pub(crate) struct PendingKey {
-    /// 提及 ID（不用下标：会话结束时有提及被丢掉，下标会变）。
-    pub id: String,
+    /// 提及在 `mentions` 里的下标。会话结束前提及只追加与原地替换，下标不变；丢弃不合法的密钥提及
+    /// 放在回写规范值之后（`resolve_pending_keys`），那时不再按下标找提及。同一处再次登记时以最后一次为准。
+    pub mention: usize,
     pub block_seq: u32,
     pub entity_type: EntityType,
     pub value: String,
@@ -680,10 +681,9 @@ impl ExtractSession<'_> {
         if let Some(at) = inserted {
             if pending_key {
                 // 这条留下了（新插入，或者替换了同一 ID 的旧提及）：它待算的规范值登记在会话结束时处理。
-                let id = self.mentions[at].id.clone();
-                self.pending_keys.retain(|pending| pending.id != id);
+                // 同一下标可能登记多次（替换），不去重：结束时取最后一次，比每次登记都扫一遍登记表便宜。
                 self.pending_keys.push(PendingKey {
-                    id,
+                    mention: at,
                     block_seq,
                     entity_type: draft.entity_type,
                     value: canonical_input,
@@ -780,15 +780,6 @@ impl MentionKey {
                 .collect(),
             entity_type,
         }
-    }
-
-    pub(crate) fn of(mention: &CandidateMention) -> Self {
-        Self::new(
-            &mention.block_id,
-            mention.span,
-            &mention.parts,
-            mention.entity_type,
-        )
     }
 }
 
