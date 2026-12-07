@@ -401,7 +401,9 @@ exclude = ['(?:^|\.)-', '-(?:\.|$)']
 
 [rules.matcher]
 type = "regex"
-pattern = '''(?:^|[^0-9A-Za-z@._-])(?P<value>(?:\*\.)?(?:[^ \t\r\n<>"'/\\?#@:;,.!()\[\]{}，。；、）】]+\.){1,8}[^ \t\r\n<>"'/\\?#@:;,.!()\[\]{}，。；、）】0-9-]+)(?:$|[^0-9A-Za-z-])'''
+# 前缀允许 `@`：证书主题、邮件的域名部分（`Email=pki-admin@example.com`）也产出域名提及；
+# 前缀仍排除字母数字与 `.`、`-`，保证从标签边界起抽，不会从主机名的中间开始。
+pattern = '''(?:^|[^0-9A-Za-z._-])(?P<value>(?:\*\.)?(?:[^ \t\r\n<>"'/\\?#@:;,.!()\[\]{}，。；、：（）【】《》〈〉「」『』“”‘’]+\.){1,8}[^ \t\r\n<>"'/\\?#@:;,.!()\[\]{}，。；、：（）【】《》〈〉「」『』“”‘’0-9-]+)(?:$|[^0-9A-Za-z-@])'''
 value_group = "value"
 
 [[rules.examples.positive]]
@@ -424,6 +426,11 @@ text = "内部服务 例子.example 可访问"
 expect = "例子.example"
 expect_normalized = "xn--fsqu00a.example"
 
+[[rules.examples.positive]]
+text = "证书主题 Email=pki-admin@example.com"
+expect = "example.com"
+expect_normalized = "example.com"
+
 [[rules.examples.negative]]
 text = "版本号 1.2.3.4 已发布"
 
@@ -435,7 +442,7 @@ text = "超长标签 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 [[rules]]
 id = "net.url"
-name = "URL（http、https、ftp）"
+name = "URL（http、https、ftp、sftp、rtsp、rtmp、ws、opc.tcp）"
 category = "network"
 severity = "info"
 produces = "url"
@@ -445,7 +452,7 @@ validators = ["url"]
 
 [rules.matcher]
 type = "regex"
-pattern = '''(?P<value>(?i-u:https?|ftps?)://(?:(?P<urluser>[^@/ \t\r\n:]+)(?::(?P<urlpass>[^@/ \t\r\n]+))?@)?(?:(?P<hostport>[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+:[0-9]{1,5})|[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+)(?:/(?:[^ \t\r\n<>"'，。；、）】]*[0-9A-Za-z/#=_~-])?)?)'''
+pattern = '''(?P<value>(?i-u:https?|ftps?|sftp|rtsp|rtmps?|wss?|opc\.tcp)://(?:(?P<urluser>[^@/ \t\r\n:]+)(?::(?P<urlpass>[^@/ \t\r\n]+))?@)?(?:(?P<hostport>[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+:[0-9]{1,5})|[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+)(?:/(?:[^ \t\r\n<>"'，。；、）】]*[0-9A-Za-z/#=_~-])?)?)'''
 value_group = "value"
 
 [[rules.nested]]
@@ -479,6 +486,17 @@ expect = "ftp://example.org/pub/file.txt"
 expect_normalized = "ftp://example.org/pub/file.txt"
 
 [[rules.examples.positive]]
+text = "交换目录 sftp://hpc-xfer.example.org/proj/lz26"
+expect = "sftp://hpc-xfer.example.org/proj/lz26"
+expect_normalized = "sftp://hpc-xfer.example.org/proj/lz26"
+
+[[rules.examples.positive]]
+text = "取流地址 rtsp://cam_demo:Cam-Demo2026x@example.com:554/Streaming/Channels/101"
+expect = "rtsp://cam_demo:Cam-Demo2026x@example.com:554/Streaming/Channels/101"
+expect_normalized = "rtsp://example.com:554/Streaming/Channels/101"
+expect_nested = [{ type = "service", value = "example.com:554" }, { type = "credential", value = "Cam-Demo2026x" }]
+
+[[rules.examples.positive]]
 text = "临时账号 http://alice:s3cr3t-demo@example.com/ 已创建"
 expect = "http://alice:s3cr3t-demo@example.com/"
 expect_normalized = "http://example.com/"
@@ -494,6 +512,16 @@ expect_nested = [{ type = "service", value = "example.com:443" }]
 text = "路径归一 https://example.com/a/../b"
 expect = "https://example.com/a/../b"
 expect_normalized = "https://example.com/b"
+
+[[rules.examples.positive]]
+text = "直播推流 rtmp://push.example.org/live/stream?auth_key=demo-token-2026"
+expect = "rtmp://push.example.org/live/stream?auth_key=demo-token-2026"
+expect_normalized = "rtmp://push.example.org/live/stream?auth_key=demo-token-2026"
+
+[[rules.examples.positive]]
+text = "长连接 wss://hq.example.org/ws"
+expect = "wss://hq.example.org/ws"
+expect_normalized = "wss://hq.example.org/ws"
 
 [[rules.examples.negative]]
 text = "域名 example.com 不是完整 URL"

@@ -55,6 +55,8 @@ pub const USAGE: &str = "用法：cargo xtask eval-extract --worker <clairmap-wo
   --no-ocr             跳过图片、PDF 不做 OCR（CI 用；语料里图片上的埋设值因此没有提及）
   --types              按类型的明细（命中方式与精确率的拆分）
   --out <文件>         把报告写进文件（同时打印到标准输出）
+  --dump-misses <文件> 把未命中的埋入值、所在文件、块种类与文本片段写进文件（调试用）。
+                       输出含语料里的值，只供本机排查：文件必须在 target/ 下，不要提交、不要贴进报告
   --check              与基线比较，合计召回或精确率下降超过 1 个百分点、或埋入数 ≥ 30 的类型
                        下降超过 3 个百分点时失败（门槛不达标不失败）
   --baseline <文件>    基线的路径；缺省 testdata/eval/extract-baseline.json
@@ -77,6 +79,8 @@ pub struct Options {
     pub no_ocr: bool,
     pub types_detail: bool,
     pub out: Option<PathBuf>,
+    /// 未命中埋入值的排查输出（含语料里的值；只允许写到 `target/` 下）。
+    pub dump_misses: Option<PathBuf>,
     pub check: bool,
     pub baseline: PathBuf,
     pub write_baseline: bool,
@@ -84,8 +88,14 @@ pub struct Options {
 
 /// 解析参数（不含子命令名）。
 pub fn parse(args: &[String]) -> Result<Options> {
-    const FLAGS_WITH_VALUE: [&str; 5] =
-        ["--worker", "--corpus", "--industry", "--out", "--baseline"];
+    const FLAGS_WITH_VALUE: [&str; 6] = [
+        "--worker",
+        "--corpus",
+        "--industry",
+        "--out",
+        "--baseline",
+        "--dump-misses",
+    ];
     const SWITCHES: [&str; 4] = ["--no-ocr", "--types", "--check", "--write-baseline"];
     let mut index = 0;
     while index < args.len() {
@@ -124,6 +134,7 @@ pub fn parse(args: &[String]) -> Result<Options> {
         no_ocr: args.iter().any(|arg| arg == "--no-ocr"),
         types_detail: args.iter().any(|arg| arg == "--types"),
         out: flag_value(args, "--out").map(PathBuf::from),
+        dump_misses: flag_value(args, "--dump-misses").map(PathBuf::from),
         check,
         baseline: PathBuf::from(
             flag_value(args, "--baseline")
@@ -174,6 +185,14 @@ pub fn run_command(root: &Path, args: &[String]) -> Result<()> {
     }
     if options.baseline.is_relative() {
         options.baseline = root.join(&options.baseline);
+    }
+    if let Some(dump) = &mut options.dump_misses {
+        if dump.is_relative() {
+            *dump = root.join(&*dump);
+        }
+        if !dump.starts_with(root.join("target")) {
+            bail!("--dump-misses 只能写到 target/ 下（输出含语料里的值，只供本机排查）");
+        }
     }
     let report = run(&options)?;
     let text = report.describe();
@@ -370,9 +389,17 @@ pub(crate) enum MatchKind {
     Trimmed,
     /// 规范值相等（manifest 给了 `normalized`）。
     Normalized,
+    /// 整段类型的提及原文**包含**埋入值：私钥、证书的埋入值是头行，规则产出整段（本轮裁决，EXT-006）。
+    Contained,
 }
 
-/// 一条提及与一个埋入值是否算对上（同类型；原文、去空白或规范值相等）。返回最强的对上方式。
+/// 提及是整段原文的类型：manifest 的埋入值只是开头的一段（如 PEM 的头行），提及原文包含它就算命中。
+fn is_whole_segment_type(entity_type: &str) -> bool {
+    matches!(entity_type, "private_key" | "certificate")
+}
+
+/// 一条提及与一个埋入值是否算对上（同类型；原文、去空白或规范值相等；整段类型另有包含判定）。
+/// 返回最强的对上方式。
 pub(crate) fn match_kind(mention: &MentionRecord, planted: &Planted) -> Option<MatchKind> {
     if mention.entity_type != planted.entity_type {
         return None;
@@ -384,9 +411,16 @@ pub(crate) fn match_kind(mention: &MentionRecord, planted: &Planted) -> Option<M
         return Some(MatchKind::Trimmed);
     }
     match (&mention.normalized, &planted.normalized) {
-        (Some(actual), Some(expected)) if actual == expected => Some(MatchKind::Normalized),
-        _ => None,
+        (Some(actual), Some(expected)) if actual == expected => return Some(MatchKind::Normalized),
+        _ => {}
     }
+    if is_whole_segment_type(&planted.entity_type)
+        && !planted.value.trim().is_empty()
+        && mention.raw.contains(&planted.value)
+    {
+        return Some(MatchKind::Contained);
+    }
+    None
 }
 
 /// 一个范围的计数（全部类型或某一类型）。
@@ -398,12 +432,14 @@ pub(crate) struct TypeStats {
     pub(crate) hits_raw: u64,
     pub(crate) hits_trimmed: u64,
     pub(crate) hits_normalized: u64,
+    pub(crate) hits_contained: u64,
     /// 提及数。
     pub(crate) mentions: u64,
     /// 对得上埋入值的提及数，按对上方式拆开。
     pub(crate) matched_raw: u64,
     pub(crate) matched_trimmed: u64,
     pub(crate) matched_normalized: u64,
+    pub(crate) matched_contained: u64,
     /// 对得上的提及里带 `example` 标记的个数。
     pub(crate) example_matched: u64,
 }
@@ -415,10 +451,12 @@ impl TypeStats {
         self.hits_raw += other.hits_raw;
         self.hits_trimmed += other.hits_trimmed;
         self.hits_normalized += other.hits_normalized;
+        self.hits_contained += other.hits_contained;
         self.mentions += other.mentions;
         self.matched_raw += other.matched_raw;
         self.matched_trimmed += other.matched_trimmed;
         self.matched_normalized += other.matched_normalized;
+        self.matched_contained += other.matched_contained;
         self.example_matched += other.example_matched;
     }
 
@@ -431,6 +469,7 @@ impl TypeStats {
             MatchKind::Raw => self.hits_raw += 1,
             MatchKind::Trimmed => self.hits_trimmed += 1,
             MatchKind::Normalized => self.hits_normalized += 1,
+            MatchKind::Contained => self.hits_contained += 1,
         }
     }
 
@@ -441,6 +480,7 @@ impl TypeStats {
             MatchKind::Raw => self.matched_raw += 1,
             MatchKind::Trimmed => self.matched_trimmed += 1,
             MatchKind::Normalized => self.matched_normalized += 1,
+            MatchKind::Contained => self.matched_contained += 1,
         }
         if example {
             self.example_matched += 1;
@@ -449,12 +489,12 @@ impl TypeStats {
 
     /// 命中的埋入值数。
     pub(crate) fn hits(&self) -> u64 {
-        self.hits_raw + self.hits_trimmed + self.hits_normalized
+        self.hits_raw + self.hits_trimmed + self.hits_normalized + self.hits_contained
     }
 
     /// 对得上埋入值的提及数。
     pub(crate) fn matched(&self) -> u64 {
-        self.matched_raw + self.matched_trimmed + self.matched_normalized
+        self.matched_raw + self.matched_trimmed + self.matched_normalized + self.matched_contained
     }
 
     /// 召回（百分比）；没有埋入值时为 `None`。
@@ -547,6 +587,65 @@ fn tally_file(
     }
 }
 
+/// 把一份文件里没命中的埋入值写进排查串（每行：类型、文件、块种类、埋入值、文本片段）。
+/// 输出含语料里的值，只供本机排查；返回写入的条数。
+fn append_miss_dump(
+    dump: &mut String,
+    file_rel: &str,
+    planted: &[Planted],
+    mentions: &[MentionRecord],
+    blocks: &[DebugBlock],
+) -> u64 {
+    let mut count = 0;
+    for value in planted {
+        if mentions
+            .iter()
+            .any(|mention| match_kind(mention, value).is_some())
+        {
+            continue;
+        }
+        count += 1;
+        match blocks
+            .iter()
+            .find(|block| block.text.contains(&value.value))
+        {
+            Some(block) => dump.push_str(&format!(
+                "{}\t{}\t{}\t{}\t{}\n",
+                value.entity_type,
+                block.rel,
+                block.kind,
+                value.value,
+                snippet(&block.text, &value.value)
+            )),
+            None => dump.push_str(&format!(
+                "{}\t{}\t（块里没有原文）\t{}\t\n",
+                value.entity_type, file_rel, value.value
+            )),
+        }
+    }
+    count
+}
+
+/// 值在块文本里前后各 60 个字符的片段，换行与制表符换成空格（一行一条，便于本机排查）。
+fn snippet(text: &str, needle: &str) -> String {
+    let Some(at) = text.find(needle) else {
+        return String::new();
+    };
+    let start = text[..at]
+        .char_indices()
+        .rev()
+        .nth(59)
+        .map(|(index, _)| index)
+        .unwrap_or(0);
+    let after = at + needle.len();
+    let end = text[after..]
+        .char_indices()
+        .nth(60)
+        .map(|(index, _)| after + index)
+        .unwrap_or(text.len());
+    text[start..end].replace(['\r', '\n', '\t'], " ")
+}
+
 // ---------------------------------------------------------------------------------------------
 // 解析与抽取
 // ---------------------------------------------------------------------------------------------
@@ -561,6 +660,13 @@ const DOC_TIMEOUT_SECS: u64 =
 /// 一份文档的候选上限（契约的 `extract.max_mentions_per_doc` 缺省值）。
 const MAX_MENTIONS_PER_DOC: u32 =
     clairmap_contracts::config::ExtractConfig::MAX_MENTIONS_PER_DOC.default;
+
+/// 排查用的一块：文件、块种类与原文（含语料里的值，只在 `--dump-misses` 时收集）。
+struct DebugBlock {
+    rel: String,
+    kind: String,
+    text: String,
+}
 
 /// 一次文件评测（含它的容器成员）收集到的东西。
 #[derive(Default)]
@@ -589,6 +695,8 @@ struct FileEval {
     extract_time: Duration,
     /// 引擎统计。
     stats: ExtractStats,
+    /// 排查用的块（含语料里的值；只在本机排查时收集）。
+    debug_blocks: Vec<DebugBlock>,
 }
 
 impl FileEval {
@@ -617,6 +725,7 @@ fn eval_document(
     bytes: &[u8],
     worker_version: &mut String,
     no_ocr: bool,
+    collect_blocks: bool,
     depth: u32,
     documents: &mut u64,
     out: &mut FileEval,
@@ -701,6 +810,13 @@ fn eval_document(
                 confidence: block.confidence,
             })?;
             out.ir_bytes = out.ir_bytes.saturating_add(block.text.len() as u64);
+            if collect_blocks {
+                out.debug_blocks.push(DebugBlock {
+                    rel: rel.to_string(),
+                    kind: serde_json::to_string(&block.kind).unwrap_or_default(),
+                    text: block.text.clone(),
+                });
+            }
         }
         for reference in &parsed.external_refs {
             session.feed_external_ref(&ExternalRefInput {
@@ -757,6 +873,7 @@ fn eval_document(
             &child.bytes,
             worker_version,
             no_ocr,
+            collect_blocks,
             depth + 1,
             documents,
             out,
@@ -823,6 +940,9 @@ fn run(options: &Options) -> Result<Report> {
     let mut unsupported = 0_u64;
     let mut archive_limit = 0_u64;
     let mut children_truncated = 0_u64;
+    let collect_blocks = options.dump_misses.is_some();
+    let mut miss_dump = String::new();
+    let mut miss_count = 0_u64;
     for path in &files {
         let rel = relative(&options.corpus, path);
         let industry = rel.split('/').next().unwrap_or_default().to_string();
@@ -844,6 +964,7 @@ fn run(options: &Options) -> Result<Report> {
             &bytes,
             &mut worker_version,
             options.no_ocr,
+            collect_blocks,
             0,
             &mut documents,
             &mut out,
@@ -855,6 +976,15 @@ fn run(options: &Options) -> Result<Report> {
             &out.mentions,
             &builtin.types,
         );
+        if collect_blocks {
+            miss_count += append_miss_dump(
+                &mut miss_dump,
+                &rel,
+                &annotation.planted,
+                &out.mentions,
+                &out.debug_blocks,
+            );
+        }
         ir_bytes = ir_bytes.saturating_add(out.ir_bytes);
         parse_time += out.parse_time;
         extract_time += out.extract_time;
@@ -871,6 +1001,21 @@ fn run(options: &Options) -> Result<Report> {
         stats.dropped_oversize += out.stats.dropped_oversize;
         stats.dropped_invalid += out.stats.dropped_invalid;
         stats.duplicates += out.stats.duplicates;
+    }
+    if let Some(path) = &options.dump_misses {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("创建 {} 失败", parent.display()))?;
+        }
+        fs::write(path, &miss_dump).with_context(|| format!("写 {} 失败", path.display()))?;
+        // 只报计数与路径，不带任何埋入值。
+        println!(
+            "漏检排查：{} 条已写 {}（含语料里的值，只供本机排查，勿提交、勿贴进报告）",
+            miss_count,
+            display_path(&crate::workspace_root(), path)
+        );
     }
     // 噪声集用单独的文档计数，报告里的“抽取的文档”只算语料。
     let corpus_documents = documents;
@@ -994,6 +1139,7 @@ fn evaluate_noise(
             &bytes,
             worker_version,
             no_ocr,
+            false,
             0,
             documents,
             &mut out,
@@ -1226,7 +1372,8 @@ impl Report {
             ));
         }
         out.push_str(&format!(
-            "\n口径：召回 = 同类型提及命中埋入值（原文、去首尾空白或规范值相等）；精确率 = 对得上埋入值的提及 ÷ 该类型全部提及\
+            "\n口径：召回 = 同类型提及命中埋入值（原文、去首尾空白或规范值相等；私钥与证书这类“提及是整段”的类型，\
+             提及原文包含埋入值也算）；精确率 = 对得上埋入值的提及 ÷ 该类型全部提及\
              （语料里未标注的真实值会拉低它，只作参考）。类型召回门槛只对埋入数 ≥ {TYPE_PLANTED_MIN} 的类型标注。\n"
         ));
 
@@ -1328,23 +1475,25 @@ impl Report {
     fn describe_types_detail(&self, out: &mut String) {
         out.push_str("\n## 按类型的明细（--types）\n\n");
         out.push_str(
-            "| 类型 | 埋入 | 原值命中 | 去空白命中 | 规范值命中 | 未命中 | 提及 | 原值对得上 | 去空白对得上 | 规范值对得上 | 精确率 | 示例提及 |\n\
-             |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+            "| 类型 | 埋入 | 原值命中 | 去空白命中 | 规范值命中 | 包含命中 | 未命中 | 提及 | 原值对得上 | 去空白对得上 | 规范值对得上 | 包含对得上 | 精确率 | 示例提及 |\n\
+             |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
         );
         let mut types: Vec<(&String, &TypeStats)> = self.aggregate.types.iter().collect();
         types.sort_by(|a, b| a.0.cmp(b.0));
         for (entity_type, stats) in types {
             out.push_str(&format!(
-                "| `{entity_type}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                "| `{entity_type}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 stats.planted,
                 stats.hits_raw,
                 stats.hits_trimmed,
                 stats.hits_normalized,
+                stats.hits_contained,
                 stats.planted.saturating_sub(stats.hits()),
                 stats.mentions,
                 stats.matched_raw,
                 stats.matched_trimmed,
                 stats.matched_normalized,
+                stats.matched_contained,
                 rate(stats.precision()),
                 stats.example_matched
             ));
@@ -1682,6 +1831,47 @@ mod tests {
         assert_eq!(aggregate.all.matched(), 1);
         assert_eq!(aggregate.with_rules.planted, 0);
         assert_eq!(aggregate.with_rules.mentions, 0);
+    }
+
+    /// EXT-006：私钥与证书这类“提及是整段”的类型，提及原文包含埋入值（manifest 只记头行）就算命中；
+    /// 其它类型不做包含判定，避免短值误命中。
+    // REQ: EXT-006
+    #[test]
+    fn ext_006_whole_segment_types_match_by_containment() {
+        let header = planted("private_key", "-----BEGIN RSA PRIVATE KEY-----", None);
+        let whole =
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj3\n-----END RSA PRIVATE KEY-----";
+        assert_eq!(
+            match_kind(&mention("private_key", whole, None), &header),
+            Some(MatchKind::Contained)
+        );
+        assert_eq!(
+            match_kind(
+                &mention(
+                    "certificate",
+                    "-----BEGIN CERTIFICATE-----\nMIIBszCC\n-----END CERTIFICATE-----",
+                    None
+                ),
+                &planted("certificate", "-----BEGIN CERTIFICATE-----", None)
+            ),
+            Some(MatchKind::Contained)
+        );
+        // 其它类型仍是原文 / 去空白 / 规范值三种口径。
+        assert_eq!(
+            match_kind(
+                &mention("credential", "prefix Abc#2026x suffix", None),
+                &planted("credential", "Abc#2026x", None)
+            ),
+            None
+        );
+        // 原文相等优先于包含，命中方式不变。
+        assert_eq!(
+            match_kind(
+                &mention("private_key", "-----BEGIN RSA PRIVATE KEY-----", None),
+                &header
+            ),
+            Some(MatchKind::Raw)
+        );
     }
 
     fn baseline_counts(planted: u64, hits: u64, mentions: u64, matched: u64) -> BaselineCounts {
