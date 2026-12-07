@@ -21,6 +21,9 @@
 - manifest 的 `planted[]` 记埋入值：phone → phone、id_number → id_card、bank_card → bank_card、email → email、
   person → person；address / passport / license_plate 映射到 address / id_document / vehicle_id 并列入
   `unscored_types`（本阶段不抽取，命中不算对得上也不算误报、埋入不计入召回分母）。
+- `bank_card` 里不满足 Luhn 的（数据集的这一类大多数如此）记进 manifest 顶层的 `unscored_values`，
+  不进 `planted[]`：内置规则的 `luhn` 校验器会拒掉它们，计入只会得到一个没有意义的召回；
+  满足 Luhn 的照常计分。数量在转换时打印（各语料目录分别计）。
 - 不写样本 id、不写标注以外的任何文字；输出是确定性的（同一输入得到逐字节相同的文件）。
 """
 
@@ -31,7 +34,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, List
+from typing import Dict, Iterable, List, Tuple
 
 LICENSE = "Apache-2.0"
 SPLIT_RULE = "sha256(sample id) 的最后一个字节为偶数 → dev，奇数 → holdout"
@@ -76,9 +79,29 @@ def read_samples(path: Path) -> List[dict]:
     return samples
 
 
-def planted_of(sample: dict) -> List[dict]:
-    """一条样本的期望值：只保留能对上实体类型的字段，重复值只记一次。"""
+def luhn_valid(number: str) -> bool:
+    """银行卡号的 Luhn 校验（忽略空格与横线）；不足两位、含别的字符的按不合法算。"""
+    compact = number.replace(" ", "").replace("-", "")
+    if len(compact) < 2 or not compact.isascii() or not compact.isdigit():
+        return False
+    digits = [ord(char) - ord("0") for char in compact]
+    total = 0
+    for position, digit in enumerate(reversed(digits)):
+        if position % 2 == 1:
+            digit *= 2
+            if digit > 9:
+                digit -= 9
+        total += digit
+    return total % 10 == 0
+
+
+def planted_of(sample: dict) -> Tuple[List[dict], List[dict]]:
+    """一条样本的期望值：只保留能对上实体类型的字段，重复值只记一次。
+
+    返回（计分的埋入值，不计分的埋入值）；不计分的只有不满足 Luhn 的银行卡号。
+    """
     planted = []
+    unscored = []
     seen = set()
     for entity in sample["entities"]:
         source_type = entity.get("type")
@@ -94,8 +117,11 @@ def planted_of(sample: dict) -> List[dict]:
         if key in seen:
             continue
         seen.add(key)
+        if source_type == "bank_card" and not luhn_valid(value):
+            unscored.append({"type": entity_type, "value": value})
+            continue
         planted.append({"type": entity_type, "value": value})
-    return planted
+    return planted, unscored
 
 
 def write_corpus(
@@ -113,6 +139,7 @@ def write_corpus(
     industry_dir.mkdir(parents=True, exist_ok=True)
     files = []
     counts: Dict[str, int] = {}
+    unscored_values: Dict[str, List[dict]] = {}
     separator = "\n" if subset == "chat" else "\n\n"
     for start in range(0, len(samples), batch_size):
         batch = samples[start : start + batch_size]
@@ -120,10 +147,17 @@ def write_corpus(
         text = separator.join(sample["text"] for sample in batch) + "\n"
         (industry_dir / relative).write_text(text, encoding="utf-8")
         planted = []
+        unscored = []
         for sample in batch:
-            planted.extend(planted_of(sample))
+            scored, unscored_of_sample = planted_of(sample)
+            planted.extend(scored)
+            unscored.extend(unscored_of_sample)
         for entry in planted:
             counts[entry["type"]] = counts.get(entry["type"], 0) + 1
+        for entry in unscored:
+            counts[f"{entry['type']}(不计分)"] = counts.get(f"{entry['type']}(不计分)", 0) + 1
+        if unscored:
+            unscored_values[relative] = unscored
         files.append(
             {
                 "path": relative,
@@ -142,6 +176,7 @@ def write_corpus(
             "split_rule": SPLIT_RULE,
         },
         "unscored_types": UNSCORED_TYPES,
+        "unscored_values": unscored_values,
         "files": files,
     }
     (industry_dir / "manifest.json").write_text(

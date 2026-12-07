@@ -6,7 +6,8 @@
     python3 -I selftest.py
 
 检查项：
-- pii_bench：四个语料目录、dev/holdout 的固定分组、manifest 的埋入值与文本一致、unscored_types 含 address/id_document/vehicle_id。
+- pii_bench：四个语料目录、dev/holdout 的固定分组、manifest 的埋入值与文本一致、unscored_types 含 address/id_document/vehicle_id、
+  不满足 Luhn 的银行卡号进 `unscored_values` 而满足的在 `planted[]`。
 - rule_samples：四个语料目录、正例的捕获组期望值、多组规则取最后一个非空组、编译不了的规则进 `loose`、反例文件 planted 为空。
 - loghub：普通文件与按换行切分的多份文件、manifest 的 files 为空、符号链接成员被跳过。
 """
@@ -26,6 +27,9 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
 FAILURES = []
+# 两个卡号都是公开的支付卡测试号（Visa 测试号及其校验位改错的版本）：前者满足 Luhn，后者不满足。
+VALID_CARD = "4111111111111111"
+INVALID_CARD = "4111111111111112"
 
 
 def check(condition: bool, message: str) -> None:
@@ -60,12 +64,18 @@ def make_pii_fixtures(root: Path) -> None:
     chat_ids = sample_ids_for_both_halves("zh_chat_fixture", 6)
 
     def formal_sample(sample_id: str) -> dict:
-        text = "寄件人：张三，联系方式13800001234，证件号110101198503120017，地址北京市朝阳区建国路100号"
+        text = (
+            "寄件人：张三，联系方式13800001234，证件号110101198503120017，地址北京市朝阳区建国路100号，"
+            f"卡号{VALID_CARD}，另一张{INVALID_CARD}"
+        )
+        at = text.find
         entities = [
-            {"text": "张三", "type": "person", "start": 4, "end": 6},
-            {"text": "13800001234", "type": "phone", "start": 15, "end": 26},
-            {"text": "110101198503120017", "type": "id_number", "start": 31, "end": 49},
-            {"text": "北京市朝阳区建国路100号", "type": "address", "start": 52, "end": 68},
+            {"text": "张三", "type": "person", "start": at("张三"), "end": at("张三") + 2},
+            {"text": "13800001234", "type": "phone", "start": at("13800001234"), "end": at("13800001234") + 11},
+            {"text": "110101198503120017", "type": "id_number", "start": at("110101198503120017"), "end": at("110101198503120017") + 18},
+            {"text": "北京市朝阳区建国路100号", "type": "address", "start": at("北京市"), "end": at("北京市") + 11},
+            {"text": VALID_CARD, "type": "bank_card", "start": at(VALID_CARD), "end": at(VALID_CARD) + 16},
+            {"text": INVALID_CARD, "type": "bank_card", "start": at(INVALID_CARD), "end": at(INVALID_CARD) + 16},
         ]
         return {"id": sample_id, "text": text, "lang": "zh", "entities": entities}
 
@@ -176,16 +186,28 @@ def check_pii(out: Path) -> None:
             )
             files = manifest.get("files") or []
             check(len(files) > 0, f"{corpus.name} 有可评测的文本文件")
+            unscored_values = manifest.get("unscored_values") or {}
             planted_ok = True
             for entry in files:
                 text = (industry / entry["path"]).read_text(encoding="utf-8")
                 for planted in entry["planted"]:
                     if planted["value"] not in text:
                         planted_ok = False
-                for planted in entry["planted"]:
-                    if planted["type"] not in ("phone", "id_card", "person", "address"):
+                    if planted["type"] not in ("phone", "id_card", "person", "address", "bank_card"):
+                        planted_ok = False
+                    if planted["type"] == "bank_card" and planted["value"] != VALID_CARD:
+                        planted_ok = False
+                for planted in unscored_values.get(entry["path"], []):
+                    if planted["value"] not in text or planted["type"] != "bank_card":
+                        planted_ok = False
+                    if planted["value"] != INVALID_CARD:
                         planted_ok = False
             check(planted_ok, f"{corpus.name} 的埋入值都在文本里且类型映射正确")
+            if subset == "formal":
+                check(
+                    any(unscored_values.values()),
+                    f"{corpus.name} 不满足 Luhn 的银行卡号记进了 unscored_values",
+                )
 
 
 def check_rules(out: Path) -> None:

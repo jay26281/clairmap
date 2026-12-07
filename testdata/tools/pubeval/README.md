@@ -55,7 +55,9 @@ cargo xtask eval-extract --corpus target/pubeval/<语料目录> --no-ocr --types
   --out target/pubeval/<语料目录>.md
 ```
 
-`--dump-misses` 的输出含语料里的值，只写到 `target/` 下；**只在 dev 语料上看**漏检明细，holdout 只看汇总数字。
+排查误报用 `--dump-mentions <文件>`（可加 `--dump-types credential,phone,…` 只写这些类型）：每条提及的类型、规则、所在文件、
+块种类、原文与文本片段。它和 `--dump-misses` 一样含语料里的值，只能写到 `target/` 下；**只在 dev 语料上看**明细，
+holdout 只看汇总数字。
 
 ## 转换规则
 
@@ -67,6 +69,10 @@ cargo xtask eval-extract --corpus target/pubeval/<语料目录> --no-ocr --types
 - **类型映射**：`phone → phone`、`id_number → id_card`、`bank_card → bank_card`、`email → email`、`person → person`；
   `address → address`、`passport → id_document`、`license_plate → vehicle_id` 列入 manifest 的 `unscored_types`
   （本阶段不抽取：命中不算对得上、也不算误报，埋入不计入召回分母）。
+- **银行卡号与 Luhn**：数据集 README 说银行卡号“校验位有效”，实际 1,366 个里只有 140 个通过 Luhn（约 10%，与随机一致）。
+  转换时逐个校验：通过的照常进 `planted[]` 计分；不通过的记进 manifest 顶层的 `unscored_values`
+  （`{文件: [{type, value}]}`，`eval-extract` 只在“不计分”一节计数，对得上的提及也不算误报）。
+  四个语料目录分别是：正式 dev 42 计分 / 410 不计分，正式 holdout 38 / 372，聊天 dev 25 / 207，聊天 holdout 35 / 237。
 - manifest 的 `planted[]` 只记类型与原文，不写样本 id。
 
 ### 规则样例（`rule_samples.py`）
@@ -93,15 +99,17 @@ cargo xtask eval-extract --corpus target/pubeval/<语料目录> --no-ocr --types
 
 ## 评测口径与已知问题
 
-- `eval-extract` 的两项扩展由本轨道加在 `xtask/src/eval_extract.rs`：
+- `eval-extract` 的扩展由本轨道加在 `xtask/src/eval_extract.rs`：
   - manifest 顶层的 `unscored_types`：不计分类型只统计、不参与召回与精确率；
+  - manifest 顶层的 `unscored_values`：不计分的单个埋入值（不满足 Luhn 的银行卡号），埋入不计入召回分母，
+    与它对得上的提及不计入精确率；
   - 阴性集：manifest 没有埋入值的文件，按类型给提及数与每 10 KB 提及数（不计分类型不算误报）；
   - manifest 顶层的 `loose`：宽松期望，单独计数。
-  缺省行为不变：`testdata/corpus` 上没有 `unscored_types` / `loose` / 阴性文件时，报告与 `--check` 结果与以前一致。
-- pii-bench-zh 的 `bank_card` 标注**不满足 Luhn**（正式 862 条里只有约 80 条、聊天 504 条里只有约 60 条通过），
-  与数据集 README 的“valid Luhn”不符；银行卡召回上限因此只有约 9–11%。不要为此放宽 Luhn 校验。
-- 聊天里的身份证号带空格分组（`510107 19660806 7105`）：`canon::canonical_id_card` 不接受内部分隔符，
-  这类无法用规则写法解决，按“规范化 / 校验器问题”记录。
+  缺省行为不变：`testdata/corpus` 上没有这些字段、也没有阴性文件时，报告与 `--check` 结果与以前一致。
+- 内置规则的 `luhn` 校验不放宽：pii-bench-zh 里不满足 Luhn 的银行卡号因此不计分（见上），
+  满足 Luhn 的那 140 个才参与召回。
+- 身份证号的分组写法（6-8-4 或 6-4-4-4，分隔符是单个空格或横线）由 `id.id-card-18-grouped` 识别，
+  `canonical_id_card` 去掉数字之间的 ASCII 空格与横线后再校验；别的分隔符（点、下划线、全角横线）仍然不算。
 - 规则样例是 `.txt`：worker 的文本种类只产出 `paragraph` 块，键值匹配器（`KeyValue`）只对配置类文档产出的
   `key_value` 块生效，因此 `cred.config-*` 这类规则在规则样例上不会触发；同理，少数依赖键值块的服务样例计入漏检。
 - 阴性集里的“误报”包含对方规则反例中真实形态的秘密（它们只是不是该规则的正例），数量不宜当作精确率绝对值看。
