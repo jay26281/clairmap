@@ -71,7 +71,7 @@ text = "版本号 2026.12.06.1234 不是卡号"
 text = "流水号 62220252173059 位数不足"
 
 [[rules.examples.negative]]
-text = "物理内存映射 BIOS-e820: 0000000000000000 - 00000000000a0000 (usable) 不是卡号"
+text = "全 0 的 16 位编号 0000000000000000 能过 Luhn，也不是卡号"
 
 [[rules.examples.negative]]
 text = "请求 ID req-1a2b3c4d-5e6f-7a8b-9c0d-4222493246009360 里的数字不是卡号"

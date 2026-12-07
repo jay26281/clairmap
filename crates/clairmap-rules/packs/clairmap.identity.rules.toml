@@ -294,7 +294,7 @@ exclude = ['[A-Za-z]', '[.]', '[0-9]{13,}', '[0-9][ -][0-9]{1,4}[ -][0-9]']
 
 [rules.matcher]
 type = "regex"
-# 与 id.phone-mobile 同样的写法：紧贴号码的标识符前缀（`req-…-061092085098`、`node-0610920850.log`）并进抽取值后
+# 与 id.phone-mobile 同样的写法：紧贴号码的标识符前缀（`req-…-055180234567`、`node-0551802345.log`）并进抽取值后
 # 用 `exclude` 丢掉；后面紧跟 `.域名`（反向解析主机名的数字标签）或 `.log` 这类后缀时同样丢弃。
 # 前缀只看紧贴号码的那一段：两个以上字符加 `-`（请求 ID 的末段、容器 ID，哪怕是纯数字的段），或任意字符加 `.`
 # （版本号、文件名、反向解析主机名）。正则从左往右找，`req-…-8937-13800001234` 会在 `8937` 处对上并把 `8937-` 并进值，
@@ -329,19 +329,19 @@ text = "日期 2026-07-15 不是电话"
 text = "号段不对的座机 010-12345678"
 
 [[rules.examples.negative]]
-text = "反向解析的主机名 rhost=061092085098.example.com 不是座机号"
+text = "反向解析的主机名 rhost=055180234567.example.com 不是座机号"
 
 [[rules.examples.negative]]
-text = "请求 ID req-1a2b3c4d-5e6f-7a8b-9c0d-061092085098 里的数字不是座机号"
+text = "请求 ID req-1a2b3c4d-5e6f-7a8b-9c0d-055180234567 里的数字不是座机号"
 
 [[rules.examples.negative]]
-text = "日志文件 node-0610920850.log 里的数字不是座机号"
+text = "日志文件 node-0551802345.log 里的数字不是座机号"
 
 [[rules.examples.negative]]
-text = "版本号 7.0610920850.2 里的数字不是座机号"
+text = "版本号 7.0551802345.2 里的数字不是座机号"
 
 [[rules.examples.negative]]
-text = "请求 ID req-1a2b3c4d-5e6f-7a8b-1234-061092085098 末段是数字，不是座机号"
+text = "请求 ID req-1a2b3c4d-5e6f-7a8b-1234-055180234567 末段是数字，不是座机号"
 
 [[rules]]
 id = "id.phone-landline-ext"
