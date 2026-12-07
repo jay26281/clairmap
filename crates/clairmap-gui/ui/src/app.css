@@ -599,3 +599,703 @@ table.cells th {
 td.ocr {
   font-style: italic;
 }
+
+/* ---------------------------------------------------------------------------------------------
+ * 文档页（PRV-001）：工具栏、文件信息、查找、目录、阅读视图、工作表标签。
+ * ------------------------------------------------------------------------------------------- */
+
+.doc-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.doc-toolbar .spacer {
+  flex: 1;
+}
+
+.doc-toolbar button.active,
+.seg button.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.seg {
+  display: inline-flex;
+}
+
+.seg button {
+  border-radius: 0;
+}
+
+.seg button:first-child {
+  border-radius: 4px 0 0 4px;
+}
+
+.seg button:last-child {
+  border-radius: 0 4px 4px 0;
+  margin-left: -1px;
+}
+
+h1.doc-title {
+  font-size: 22px;
+  margin: 0 0 6px;
+}
+
+.doc-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0 0 6px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.doc-source {
+  color: var(--muted);
+}
+
+/* 标题下的“文件信息”“文档属性”：同一行的两个开关，面板展开在下面 */
+.doc-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  margin: 2px 0 14px;
+}
+
+button.disclosure {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+button.disclosure::before {
+  content: "▸";
+  display: inline-block;
+  width: 1em;
+}
+
+button.disclosure.open::before {
+  content: "▾";
+}
+
+button.disclosure:hover,
+button.disclosure.open {
+  color: var(--accent);
+}
+
+.doc-panel {
+  display: none;
+  margin: -6px 0 14px;
+  padding: 10px 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.doc-panel.open {
+  display: block;
+}
+
+.doc-panel dl.facts {
+  margin: 0;
+}
+
+/* 文档属性：键值两栏，宽屏上排成几列 */
+.props-panel.open {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  column-gap: 28px;
+  font-size: 13px;
+}
+
+.props-panel .r-kv {
+  grid-template-columns: minmax(96px, max-content) 1fr;
+}
+
+.find-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 2px 6px rgba(16, 24, 40, 0.08);
+}
+
+.find-bar input {
+  width: 280px;
+}
+
+.find-count {
+  min-width: 72px;
+  color: var(--muted);
+}
+
+mark.find {
+  background: #ffe58a;
+  color: inherit;
+  border-radius: 2px;
+}
+
+mark.find.current {
+  background: #ff9f43;
+  outline: 2px solid #e07b00;
+}
+
+.doc-body {
+  display: block;
+}
+
+.doc-body.with-outline {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.r-outline {
+  position: sticky;
+  top: 8px;
+  max-height: calc(100vh - 150px);
+  overflow-y: auto;
+  padding: 8px 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+/* 查找条打开时它固定在顶部，目录让到它下面 */
+.doc-body.with-find .r-outline {
+  top: 60px;
+}
+
+.toc-item {
+  display: block;
+  width: 100%;
+  padding: 3px 8px;
+  border: none;
+  background: none;
+  text-align: left;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 4px;
+}
+
+.toc-item:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.toc-item.depth-1 { padding-left: 20px; }
+.toc-item.depth-2 { padding-left: 32px; }
+.toc-item.depth-3 { padding-left: 44px; }
+.toc-item.depth-4 { padding-left: 56px; }
+.toc-item.depth-5 { padding-left: 68px; }
+.toc-item.depth-6 { padding-left: 80px; }
+
+.doc-content {
+  min-width: 0;
+}
+
+/* 阅读视图：像一页页文档。正文用常规字体与宽松的行距，保留原文的换行。 */
+.reading {
+  font-family: "Microsoft YaHei UI", "Segoe UI", "PingFang SC", system-ui, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #1f2733;
+}
+
+.r-paper {
+  position: relative;
+  max-width: 900px;
+  margin: 0 auto 18px;
+  padding: 36px 48px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  box-shadow: 0 1px 4px rgba(16, 24, 40, 0.06);
+}
+
+.r-paper.r-slide {
+  padding-top: 40px;
+  border-top: 4px solid var(--accent);
+}
+
+/* 工作表不套“纸”：表格本身就是一张卡片，下面挂着工作表标签 */
+.r-paper.r-sheet {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+
+.r-sheet .r-table-block {
+  margin: 0;
+}
+
+/* 表格高度跟着窗口，整张表在一屏里滚，不用页面与表格两层滚动 */
+.r-sheet .r-table-wrap {
+  min-width: min(100%, 480px);
+  max-height: calc(100vh - 250px);
+  border-radius: 0 4px 4px 4px;
+}
+
+.tab-hidden {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.r-paper-label {
+  position: absolute;
+  top: 8px;
+  right: 14px;
+  font-size: 12px;
+  color: #98a2b3;
+  user-select: none;
+}
+
+.r-member-head {
+  max-width: 900px;
+  margin: 18px auto 8px;
+  font-weight: 600;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.r-block {
+  overflow-wrap: anywhere;
+}
+
+.r-flags {
+  display: flex;
+  gap: 6px;
+  margin: 6px 0 2px;
+}
+
+.r-hidden {
+  background: var(--warn-soft);
+  outline: 1px dashed var(--warn);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.reading .r-heading {
+  margin: 1.1em 0 0.5em;
+  line-height: 1.4;
+  color: #101828;
+}
+
+.reading h2.r-heading { font-size: 24px; }
+.reading h3.r-heading { font-size: 20px; }
+.reading h4.r-heading { font-size: 17px; }
+.reading h5.r-heading,
+.reading h6.r-heading { font-size: 15px; }
+
+.r-block:first-child .r-heading {
+  margin-top: 0;
+}
+
+.r-p {
+  margin: 0 0 0.8em;
+  white-space: pre-wrap;
+}
+
+.r-line {
+  white-space: pre-wrap;
+}
+
+/* 版式文档（PDF、OFD）的页里多是一行一块，段距收紧，免得像隔行排 */
+.r-page .r-p {
+  margin-bottom: 0.3em;
+}
+
+.r-ocr .r-line,
+.r-ocr .r-p {
+  border-left: 2px dotted #98a2b3;
+  padding-left: 8px;
+}
+
+.r-li {
+  position: relative;
+  padding-left: 1.4em;
+  margin: 0.15em 0;
+  white-space: pre-wrap;
+}
+
+.r-li::before {
+  content: "•";
+  position: absolute;
+  left: 0.4em;
+  color: var(--muted);
+}
+
+.r-li.lvl-2 { margin-left: 1.4em; }
+.r-li.lvl-3 { margin-left: 2.8em; }
+.r-li.lvl-4 { margin-left: 4.2em; }
+.r-li.lvl-5 { margin-left: 5.6em; }
+.r-li.lvl-6 { margin-left: 7em; }
+
+.r-li.lvl-2::before { content: "◦"; }
+.r-li.lvl-3::before { content: "▪"; }
+
+.r-code-lang {
+  margin-top: 0.6em;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+pre.r-code {
+  margin: 0.3em 0 0.9em;
+  padding: 10px 12px;
+  background: #f3f5f8;
+  border: 1px solid #e4e7ec;
+  border-radius: 4px;
+  font-family: Consolas, "Cascadia Mono", "Microsoft YaHei UI", monospace;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.r-kv {
+  display: grid;
+  grid-template-columns: minmax(120px, max-content) 1fr;
+  gap: 12px;
+  padding: 2px 0;
+  border-bottom: 1px dashed #eaecf0;
+}
+
+.r-key {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.r-val {
+  white-space: pre-wrap;
+}
+
+.r-metadata .r-kv {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* 连续的文档属性收在一起，默认收起 */
+details.r-props {
+  margin: 0 0 1em;
+  padding: 6px 10px;
+  background: #f9fafb;
+  border: 1px solid #eaecf0;
+  border-radius: 4px;
+}
+
+details.r-props > summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+details.r-props[open] > summary {
+  margin-bottom: 6px;
+}
+
+/* Markdown：跨块的代码围栏连起来显示 */
+pre.r-code.cont-top {
+  margin-top: 0;
+  border-top: none;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+pre.r-code.cont-bottom {
+  margin-bottom: 0;
+  border-bottom: none;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.r-quote {
+  margin: 0 0 0.8em;
+  padding: 2px 0 2px 12px;
+  border-left: 3px solid #d0d5dd;
+  color: #475467;
+  white-space: pre-wrap;
+}
+
+.r-li.r-ol {
+  padding-left: 2em;
+}
+
+.r-li.r-ol::before {
+  content: none;
+}
+
+.r-ol-mark {
+  position: absolute;
+  left: 0;
+  min-width: 1.6em;
+  color: var(--muted);
+}
+
+.r-icode {
+  padding: 0 4px;
+  background: #f3f5f8;
+  border: 1px solid #e4e7ec;
+  border-radius: 3px;
+  font-family: Consolas, "Cascadia Mono", "Microsoft YaHei UI", monospace;
+  font-size: 0.9em;
+}
+
+.r-link {
+  color: var(--accent);
+}
+
+.r-url {
+  color: var(--muted);
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+
+hr.r-rule {
+  margin: 1.2em 0;
+  border: none;
+  border-top: 1px solid #d0d5dd;
+}
+
+.r-md-table {
+  margin: 0.3em 0 0.9em;
+}
+
+.r-image {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0.6em 0;
+  padding: 10px 12px;
+  border: 1px dashed #c0c7d2;
+  border-radius: 4px;
+  background: #fafbfc;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.r-image-text {
+  color: var(--text);
+  white-space: pre-wrap;
+}
+
+.r-aside {
+  margin: 0.5em 0 0.9em;
+  padding: 8px 12px;
+  border-left: 3px solid #f0b429;
+  background: #fffaeb;
+  border-radius: 0 4px 4px 0;
+  font-size: 14px;
+}
+
+.r-notes .r-aside {
+  border-left-color: #8098c0;
+  background: #f3f6fb;
+}
+
+.r-aside-head {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+
+.r-author {
+  margin-left: 6px;
+  color: var(--text);
+}
+
+.r-aside-text {
+  white-space: pre-wrap;
+}
+
+.r-rev-label {
+  margin-right: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.r-ins {
+  color: #1e6b3a;
+  text-decoration: underline;
+}
+
+.r-del {
+  color: #a4262c;
+  text-decoration: line-through;
+}
+
+.r-member {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 0;
+  border-bottom: 1px solid #f0f2f5;
+}
+
+.r-member-name {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+}
+
+/* 阅读视图的表格：首行与列号固定在表格顶部，工作表的行号固定在左边；长单元格先收起。 */
+.r-table-block {
+  margin: 0.6em 0 1em;
+}
+
+.r-table-wrap {
+  width: fit-content;
+  max-width: 100%;
+  max-height: 72vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+}
+
+table.r-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+table.r-table th,
+table.r-table td {
+  padding: 4px 10px;
+  border-right: 1px solid #e4e7ec;
+  border-bottom: 1px solid #e4e7ec;
+  vertical-align: top;
+  text-align: left;
+  max-width: 420px;
+  background: var(--panel);
+}
+
+table.r-table thead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+table.r-table .head-row th {
+  background: #f2f5f9;
+  font-weight: 600;
+  border-bottom: 2px solid #cfd6df;
+}
+
+table.r-table .letters th {
+  background: #eef1f5;
+  color: #98a2b3;
+  font-weight: 400;
+  font-size: 12px;
+  text-align: center;
+  user-select: none;
+}
+
+table.r-table th.num,
+table.r-table th.corner {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 44px;
+  background: #eef1f5;
+  color: #98a2b3;
+  font-weight: 400;
+  font-size: 12px;
+  text-align: right;
+  user-select: none;
+}
+
+table.r-table thead th.num,
+table.r-table thead th.corner {
+  z-index: 3;
+}
+
+table.r-table tbody tr:hover td {
+  background: #f7f9fc;
+}
+
+table.r-table td.hidden-cell,
+table.r-table th.hidden-cell {
+  background: var(--warn-soft);
+}
+
+table.r-table td.ocr {
+  font-style: italic;
+}
+
+.cell-text {
+  max-height: 6em;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+td.expanded .cell-text,
+th.expanded .cell-text {
+  max-height: none;
+}
+
+/* 工作表标签：一排页签压在表格上沿（工作表的批注等排在表格下面，标签放上面才不会和表格隔开） */
+.sheet-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 0;
+  margin: 0;
+  padding-left: 6px;
+  overflow-x: auto;
+}
+
+.sheet-tabs button {
+  position: relative;
+  margin: 0 -1px -1px 0;
+  padding: 6px 16px;
+  border: 1px solid var(--line);
+  border-radius: 6px 6px 0 0;
+  background: #eef1f5;
+  color: var(--muted);
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet-tabs button:hover {
+  color: var(--text);
+}
+
+.sheet-tabs button.active {
+  z-index: 1;
+  background: var(--panel);
+  color: var(--accent);
+  font-weight: 600;
+  border-bottom-color: var(--panel);
+  box-shadow: inset 0 2px 0 var(--accent);
+}
