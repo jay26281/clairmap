@@ -1,21 +1,21 @@
 {
   "no_ocr": true,
   "overall": {
-    "hits": 5120,
-    "matched": 9037,
-    "mentions": 86843,
+    "hits": 6144,
+    "matched": 10205,
+    "mentions": 89501,
     "planted": 13774,
-    "precision": 10.406135209516023,
-    "recall": 37.17148250326702
+    "precision": 11.402107239025263,
+    "recall": 44.60577900392043
   },
   "types": [
     {
-      "hits": 56,
-      "matched": 57,
-      "mentions": 57,
+      "hits": 64,
+      "matched": 65,
+      "mentions": 68,
       "planted": 237,
-      "precision": 100.0,
-      "recall": 23.628691983122362,
+      "precision": 95.58823529411765,
+      "recall": 27.0042194092827,
       "type": "access_key"
     },
     {
@@ -30,9 +30,9 @@
     {
       "hits": 164,
       "matched": 572,
-      "mentions": 5090,
+      "mentions": 4770,
       "planted": 252,
-      "precision": 11.237721021611002,
+      "precision": 11.9916142557652,
       "recall": 65.07936507936508,
       "type": "bank_card"
     },
@@ -64,27 +64,27 @@
       "type": "cidr"
     },
     {
-      "hits": 30,
-      "matched": 30,
-      "mentions": 74,
+      "hits": 112,
+      "matched": 117,
+      "mentions": 197,
       "planted": 123,
-      "precision": 40.54054054054054,
-      "recall": 24.390243902439025,
+      "precision": 59.390862944162436,
+      "recall": 91.0569105691057,
       "type": "connection_string"
     },
     {
-      "hits": 340,
-      "matched": 378,
-      "mentions": 580,
+      "hits": 1007,
+      "matched": 1094,
+      "mentions": 2054,
       "planted": 1838,
-      "precision": 65.17241379310344,
-      "recall": 18.498367791077257,
+      "precision": 53.26192794547225,
+      "recall": 54.78781284004353,
       "type": "credential"
     },
     {
       "hits": 0,
       "matched": 0,
-      "mentions": 72,
+      "mentions": 126,
       "planted": 0,
       "precision": 0.0,
       "recall": 0.0,
@@ -100,12 +100,12 @@
       "type": "department"
     },
     {
-      "hits": 75,
-      "matched": 104,
-      "mentions": 16589,
+      "hits": 92,
+      "matched": 208,
+      "mentions": 17368,
       "planted": 110,
-      "precision": 0.6269214539755259,
-      "recall": 68.18181818181819,
+      "precision": 1.1976047904191616,
+      "recall": 83.63636363636364,
       "type": "domain"
     },
     {
@@ -127,12 +127,12 @@
       "type": "host"
     },
     {
-      "hits": 478,
-      "matched": 565,
-      "mentions": 9268,
+      "hits": 486,
+      "matched": 573,
+      "mentions": 9310,
       "planted": 664,
-      "precision": 6.096245144583513,
-      "recall": 71.98795180722891,
+      "precision": 6.154672395273899,
+      "recall": 73.19277108433735,
       "type": "id_card"
     },
     {
@@ -163,12 +163,12 @@
       "type": "organization"
     },
     {
-      "hits": 36,
-      "matched": 35,
-      "mentions": 203,
+      "hits": 169,
+      "matched": 171,
+      "mentions": 498,
       "planted": 342,
-      "precision": 17.24137931034483,
-      "recall": 10.526315789473685,
+      "precision": 34.33734939759036,
+      "recall": 49.41520467836257,
       "type": "password_hash"
     },
     {
@@ -181,39 +181,39 @@
       "type": "person"
     },
     {
-      "hits": 1525,
-      "matched": 2095,
-      "mentions": 22735,
+      "hits": 1569,
+      "matched": 2139,
+      "mentions": 22798,
       "planted": 2001,
-      "precision": 9.214866945238619,
-      "recall": 76.21189405297352,
+      "precision": 9.382401965084657,
+      "recall": 78.41079460269864,
       "type": "phone"
     },
     {
-      "hits": 0,
-      "matched": 0,
-      "mentions": 35,
+      "hits": 54,
+      "matched": 54,
+      "mentions": 71,
       "planted": 55,
-      "precision": 0.0,
-      "recall": 0.0,
+      "precision": 76.05633802816901,
+      "recall": 98.18181818181819,
       "type": "private_key"
     },
     {
       "hits": 0,
       "matched": 0,
-      "mentions": 174,
+      "mentions": 256,
       "planted": 0,
       "precision": 0.0,
       "recall": 0.0,
       "type": "service"
     },
     {
-      "hits": 224,
-      "matched": 313,
-      "mentions": 1167,
+      "hits": 235,
+      "matched": 324,
+      "mentions": 1186,
       "planted": 386,
-      "precision": 26.820908311910884,
-      "recall": 58.031088082901555,
+      "precision": 27.318718381112983,
+      "recall": 60.880829015544045,
       "type": "url"
     },
     {
