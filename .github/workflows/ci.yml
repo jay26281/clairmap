@@ -157,6 +157,14 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/clear-machine-dump-config.ps1
 
+      # 桌面界面的前端（ADR-0040）：`cargo xtask ci` 在 Windows 上先用 npm 构建它（npm ci、类型检查、单元测试、打包）。
+      # Linux 上没有桌面界面（clairmap-gui 是空壳），不需要 Node.js。
+      - name: 安装 Node.js（仅 Windows）
+        if: runner.os == 'Windows'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
       - name: 全量检查（cargo xtask ci）
         run: cargo xtask ci
 

@@ -1,0 +1,36 @@
+[package]
+name = "clairmap-gui"
+description = "桌面界面适配层（PLT-001、PLT-004、PLT-015）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "clairmap-gui"
+path = "src/main.rs"
+
+[dependencies]
+clairmap-contracts.workspace = true
+clairmap-core.workspace = true
+# WebView 的用户数据目录要建成只有当前用户能访问的私有目录：平台层是叶子 crate，适配层可以经它的公开接口用平台能力（ADR-0026）
+clairmap-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# 桌面界面只在 Windows 与 macOS 上有（PLT-004、PLT-017）。Linux 上这个 crate 编成一个只报“本平台没有桌面界面”的空壳，
+# 所以 Linux 上的构建与 `cargo xtask ci` 不需要 WebKitGTK，也不需要 Node.js（ADR-0040）。
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tauri.workspace = true
+rfd.workspace = true
+
+[target.'cfg(any(windows, target_os = "macos"))'.build-dependencies]
+tauri-build.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# 测试专用的核心接口（Engine::without_clairmap_env）：只在测试构建里启用，不进发布产物
+clairmap-core = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

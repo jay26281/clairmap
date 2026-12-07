@@ -11,6 +11,7 @@ crates/clairmap-core/       核心引擎：modules/（业务模块）、infra/�
 crates/clairmap-platform/   平台层（叶子 crate）：私有目录与 ACL、进程加固、密钥与数据目录的位置分析、源文件的无链接跟随访问与 Zone.Identifier、剪贴板；全部 unsafe 只在 win.rs / unix.rs（唯一例外：`clairmap-worker` 的 `kinds/container/rar/ffi.rs` 调 UnRAR 的 FFI，`cargo xtask arch` 登记）
 crates/clairmap-rules/      规则引擎（加载、限额、门控、关键词 / 正则 / 键值匹配）、规范化与校验器、内置规则包（`packs/`）、词表与黄金样例；纯函数 crate：不做 I/O、不起进程、不碰数据库与密码学，只依赖契约；被核心与 xtask 依赖，不依赖核心
 crates/clairmap-cli/        CLI 适配层，二进制名 clairmap
+crates/clairmap-gui/        桌面界面适配层（Tauri 2，二进制名 clairmap-gui；只在 Windows 与 macOS 上有界面，Linux 上是空壳）：前端只有一个通用入口转给核心的命令注册表；前端工程在 `ui/`（Svelte + TypeScript + Vite，ADR-0040）
 crates/clairmap-worker/     沙箱 worker（独立进程，二进制名 clairmap-worker；Linux 上是静态 musl 构建）：只依赖 clairmap-contracts 与 clairmap-platform，在沙箱里处理不可信文件；`kinds/text/` 是 `text` 种类（魔数、编码识别与文本类解析器，切片 4）；含打过补丁的 UnRAR（C++，`native/unrar/`）
 xtask/                   开发任务：Schema 生成、本体检查、需求校验、追溯矩阵、架构检查、导入基准、抽取评测与基准
 schemas/                 由契约类型生成的 JSON Schema（2020-12），禁止手改
@@ -29,6 +30,8 @@ testdata/                虚构的行业测试资料、格式工具包与标注�
 - 提交前全量检查：`cargo xtask ci`（先 fmt 与 Schema、本体、需求、架构、追溯等秒级检查，最后才是耗时的 clippy 与 test，其后还有按特性组合的 clippy、构建带 `test-kinds` 的 worker 与生产形态的 worker、同时带 `CLAIRMAP_TEST_WORKER_EXE` 与 `CLAIRMAP_TEST_PROD_WORKER_EXE` 的工作区测试（核心里起真进程、用真解析器跑端到端的用例因此真的运行）、worker 的 `test-kinds` 测试；Linux 上需要先 `rustup target add x86_64-unknown-linux-musl`（沙箱 worker 是静态 musl 程序）；Windows 上还有 C 运行库导入检查与崩溃矩阵两步，后者约 2–3 分钟（ADR-0026）；GitHub 工作流直接运行它）
 - 只跑秒级检查：`cargo xtask checks`（fmt 与 Schema、本体、需求、架构、追溯，和 `cargo xtask ci` 开头的几步是同一份定义）。GitHub 工作流对只改了文档的变更（`docs/` 下的文件与根目录的 `*.md`，由 `.github/scripts/detect-docs-only.sh` 判断）只跑它，再跑测试里嵌入文档的 crate（`xtask`、`clairmap-rules`）的测试；再有 crate 在测试里嵌入或读取 `docs/` 下的文件，要加进工作流的 docs-checks 任务。同一个 PR 的新推送会取消还在跑的旧运行；推送到 main 时 test 不跑 ubuntu-22.04
 - Linux 上构建 musl 的 worker 需要 Zig 0.17.1（worker 里的 UnRAR 是 C++，由 `clairmap-worker` 的 `build.rs` 用 Zig 的 clang 编成静态库）：`CLAIRMAP_ZIG` 指向 `zig`（没设时用 PATH 上的），CI 用 `.github/scripts/install-zig.sh` 安装并设置；`cargo build -p clairmap-worker --target x86_64-unknown-linux-musl`（任何 profile、带不带 `test-kinds`）、`cargo xtask ci` 与 `sandbox-matrix` 的 musl 构建都要它
+- 桌面界面的前端：`cargo xtask gui-ui`（`npm ci`、类型检查、测试、构建，产物在 `crates/clairmap-gui/ui/dist`，不入库）；Windows 与 macOS 上它是 `cargo xtask ci` 的一步，需要 Node.js（`CLAIRMAP_NPM` 指向 `npm`，Windows 上是 `npm.cmd`；没设时用 PATH 上的），Linux 上不需要。前端没构建时 `cargo build` 照常通过，界面里只有一张占位页。npm 依赖的版本写死在 `package-lock.json`，许可证与来源由 `cargo xtask arch` 按锁文件检查（ADR-0040 第 4 节）
+- 在开发树里运行界面：先 `cargo xtask gui-ui`，再 `cargo build -p clairmap-gui -p clairmap-cli -p clairmap-worker`；要能解析，把 `clairmap-gui`、`clairmap` 复制到 `target` 之外的一个目录，`clairmap-worker` 复制到它下面的 `runtime/`，再运行一次那里的 `clairmap init`（给 `runtime` 目录授运行时的读取权限）。不要在 `target/<profile>/` 下建 `runtime/`：那里的 `clairmap` 是 CLI 端到端测试用的，有了 worker 它导入之后就会解析、展开压缩包，`import_e2e` 的文档计数因此对不上。试用时用 `CLAIRMAP_DATA_DIR`、`CLAIRMAP_KEY_DIR` 指到临时目录，不然会初始化本机的默认位置
 - 沙箱降级环境矩阵：`cargo xtask sandbox-matrix`，只在一次性运行器（CI）上跑，会改机器级设置；开发机上不要跑带 `CLAIRMAP_DISPOSABLE_RUNNER=1` 的用例。它与 GitHub 工作流的 `sandbox-matrix`、`windows-2022-checks` 两个任务是“CI 即 `cargo xtask ci`”的例外
 - 核心里起真实 worker 进程的测试读 `CLAIRMAP_TEST_WORKER_EXE`（指向带 `test-kinds` 构建的 worker 的副本）；没设时打印一行并跳过，那不算跑过。单独跑这类测试的办法：先 `cargo build -p clairmap-worker --features test-kinds`，把可执行文件复制到别处，再设变量
 - 改了 `clairmap-contracts` 后：`cargo xtask schema`，并提交 `schemas/` 的变化
@@ -48,6 +51,7 @@ testdata/                虚构的行业测试资料、格式工具包与标注�
 - 业务模块在 `clairmap-core/src/modules/`，每个模块拥有自己的表与迁移版本。存储实现放在模块内的私有子模块 `store`，禁止写 `pub mod store`；跨模块只能调用对方的公开接口或订阅事件（ARC-005）。
 - 所有对外数据结构定义在 `clairmap-contracts`，并在 `registry()` 中登记（ARC-006）。新增可选字段不升主版本，破坏性变更升主版本并保留旧 Schema。
 - 命令由同一份定义驱动 CLI、MCP、GUI、本地 API（ARC-007），不要在某个适配层单独加参数。
+- 界面（`clairmap-gui`）的前端只经 `run_command(规范名, 参数)` 调用核心，不为业务另登记进程内命令；确认框只在 Rust 一侧弹，前端传来的 `yes` 一律丢掉；资料里的文字只经 `SafeText` 组件按文本节点渲染，前端不用任何把字符串当 HTML 的接口；内容安全策略、导航规则与权限清单不得放宽（PRV-002、SEC-011，ADR-0040，`crates/clairmap-gui/src/security.rs` 的测试把关）。
 - 沙箱 worker（`clairmap-worker`）只依赖 `clairmap-contracts` 与 `clairmap-platform`，不依赖 `clairmap-core`、数据库、加密与网络类 crate；`unsafe` 只在 `kinds/container/rar/ffi.rs`（调 UnRAR 的 FFI，`cargo xtask arch` 登记）；`clairmap-core` 不直接创建子进程，全部经 `clairmap-platform` 的启动模块与同一把进程创建锁（ADR-0034 第 7 节，`cargo xtask arch` 检查）。
 
 ## 安全红线（违反即缺陷）

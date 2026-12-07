@@ -174,6 +174,15 @@ boreal = { version = "=1.4.0", default-features = false }
 # HTTP/1.1 本身是 modules/llm/net/http.rs 里的最小实现：不跟随重定向、不读代理环境变量、只连出机闸门复核过的地址。
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
+# 桌面界面（ADR-0040，PLT-004）：只进 clairmap-gui，而且只对 Windows 与 macOS 目标生效（Linux 上 clairmap-gui 是空壳）。
+# - tauri 2：关掉缺省特性（不要资源压缩与 Linux 的 x11 / dbus）；`custom-protocol` 让调试构建也从程序内嵌的前端产物加载，
+#   不起开发服务器、不占端口；不开 `protocol-asset`（本地文件协议 `asset:`，会让 tauri-utils 里的 infer 碰到用户文件）。
+# - tauri-build：编译期生成上下文与 Windows 资源（清单见 crates/clairmap-gui/windows-app-manifest.xml）。
+# - rfd（MIT）：系统的文件选择框与确认框，由 Rust 一侧弹出，前端拿不到对话框接口。
+# 许可证：依赖树里有 5 个 MPL-2.0 的包与被禁用的 infer，放行方式见 deny.toml 与 ADR-0040。
+tauri = { version = "2.13", default-features = false, features = ["wry", "common-controls-v6", "custom-protocol"] }
+tauri-build = "2.6"
+rfd = { version = "0.17", default-features = false, features = ["common-controls-v6"] }
 schemars = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

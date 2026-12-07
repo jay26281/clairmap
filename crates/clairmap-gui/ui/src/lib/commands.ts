@@ -1,0 +1,225 @@
+// 前端会调用的命令：规范名取自核心的命令注册表（ARC-007）。
+// crates/clairmap-gui/src/security.rs 的测试核对这份清单里的每一项都在注册表里；
+// run 的参数类型是 CommandName，清单之外的名字过不了类型检查。
+
+import { runCommand, type Outcome } from "./ipc";
+
+export const COMMANDS = [
+  "project.list",
+  "project.create",
+  "project.use",
+  "import",
+  "parse.status",
+  "parse.run",
+  "doc.list",
+  "doc.show",
+  "note.add",
+  "log.query",
+  "config.get",
+  "config.set",
+] as const;
+
+export type CommandName = (typeof COMMANDS)[number];
+
+export function run<T>(name: CommandName, params: object, token?: string): Promise<Outcome<T>> {
+  return runCommand<T>(name, params, token);
+}
+
+// 下面是各命令输出里界面用到的字段（字段级定义以 schemas/ 为准，这里只声明用到的部分）。
+
+export interface PageInfo {
+  limit: number;
+  offset: number;
+  total: number;
+}
+
+export interface ProjectSummary {
+  id: string;
+  company_name?: string | null;
+  short_name?: string | null;
+  project_name?: string | null;
+  status: string;
+  is_default: boolean;
+  current: boolean;
+}
+
+export interface ProjectList {
+  projects: ProjectSummary[];
+  current_id?: string | null;
+}
+
+export interface ParseSummary {
+  taken: number;
+  done: number;
+  failed: number;
+  unsupported: number;
+  blocked: number;
+  held?: number;
+  degraded: boolean;
+  sandbox_level: string;
+  parse_unavailable?: boolean;
+  /** 没有进行：本项目已有另一个消费运行。 */
+  conflict?: boolean;
+  children_published?: number;
+  estimate?: { remaining_secs: number; long_trees: number } | null;
+}
+
+export interface ImportItem {
+  path: string;
+  status: string;
+  reason?: string | null;
+  size?: number | null;
+  document_id?: string | null;
+}
+
+export interface ImportReport {
+  batch: { batch_id: string; state: string; source?: string | null };
+  counts: {
+    files_seen: number;
+    imported: number;
+    duplicate: number;
+    failed: number;
+    skipped: number;
+    dirs_not_recursive?: number;
+    bytes_new: number;
+  };
+  items: ImportItem[];
+  limits_hit?: string[];
+  omitted?: number;
+  resumed?: boolean;
+  parse?: ParseSummary | null;
+}
+
+export interface ParseStatus {
+  running: boolean;
+  tasks: { state: string; count: number }[];
+  failures: { reason: string; count: number }[];
+  held?: number;
+  awaiting_credentials?: number;
+  over_limit?: number;
+}
+
+/** `parse.run` 的输出就是一次运行的小结。 */
+export type ParseRun = ParseSummary;
+
+export interface DocumentSummary {
+  document_id: string;
+  sha256: string;
+  size: number;
+  created_at: string;
+  first_file_name?: string | null;
+  first_source?: string | null;
+  first_method?: string | null;
+  first_batch_id?: string | null;
+  parse_status?: string | null;
+  provenance_count: number;
+}
+
+export interface DocList {
+  documents: DocumentSummary[];
+  page: PageInfo;
+}
+
+export interface Locator {
+  member?: string | null;
+  sheet?: string | null;
+  slide?: number | null;
+  page?: number | null;
+  cell?: string | null;
+  line_start?: number | null;
+  line_end?: number | null;
+  record?: number | null;
+}
+
+export interface BlockKind {
+  type: string;
+  level?: number;
+  rows?: number;
+  columns?: number;
+  row?: number;
+  column?: number;
+  language?: string | null;
+  key?: string;
+  name?: string;
+  author?: string | null;
+  change?: string;
+  width?: number | null;
+  height?: number | null;
+  ocr?: string | null;
+  entry?: string;
+  size?: number | null;
+}
+
+export interface ContentBlock {
+  id: string;
+  kind: BlockKind;
+  locator: Locator;
+  origin: string;
+  parent?: string | null;
+  text: string;
+  hidden?: string | null;
+}
+
+export interface DocDetail {
+  document: DocumentSummary;
+  parse?: {
+    state: string;
+    task_state: string;
+    blocks: number;
+    generation: number;
+    parser_id?: string | null;
+    parser_version?: string | null;
+    detected?: string | null;
+    encoding?: string | null;
+    failure_reason?: string | null;
+    quality?: string[];
+    omitted_blocks: number;
+    members?: { listed: number; published: number } | null;
+  } | null;
+  location?: {
+    member_name: string;
+    containers: { document_id: string; name: string }[];
+  } | null;
+  content?: { blocks: ContentBlock[]; page: PageInfo; generation: number } | null;
+}
+
+export interface NoteAddResult {
+  document_id: string;
+  created_document: boolean;
+  created_note: boolean;
+  size: number;
+  duplicate?: { first_imported_at: string } | null;
+  parse?: ParseSummary | null;
+}
+
+export interface LogEntry {
+  seq: number;
+  time: string;
+  scope: string;
+  action: string;
+  outcome: string;
+  via: string;
+  target?: string | null;
+  project_id?: string | null;
+  detail?: unknown;
+}
+
+export interface LogQueryResult {
+  events: LogEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+  skipped?: { scope: string; reason: string }[];
+}
+
+export interface ConfigEntry {
+  key: string;
+  value: unknown;
+  source?: string;
+  is_set: boolean;
+}
+
+export interface ConfigChange {
+  changed: boolean;
+  entry: ConfigEntry;
+}

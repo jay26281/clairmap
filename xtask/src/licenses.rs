@@ -4,8 +4,8 @@
 //! 这里只守住它的配置不被悄悄放宽：
 //!
 //! - `deny.toml` 的 `[licenses] allow` 里没有 GPL、AGPL、LGPL、SSPL、EUPL 一类的许可证；
-//! - `[[licenses.exceptions]]` 只有已经在 ADR 里说明过理由的那几条（现在是 ADR-0029 第 6 条的 `sqlcipher-src`），
-//!   例外里同样不得有强 copyleft；
+//! - `[[licenses.exceptions]]` 只有已经在 ADR 里说明过理由的那几条（ADR-0029 第 6 条的 `sqlcipher-src`，以及 ADR-0040
+//!   第 4 条里桌面界面经 Tauri 带进来的 5 个 MPL-2.0 的包），例外里同样不得有强 copyleft；
 //! - `.github/workflows/` 里确实在运行 cargo-deny（配置再严，没人运行也拦不住）。
 //!
 //! 引入 AGPL 依赖时 CI 失败，靠的是 cargo-deny 加上这里对配置的守护：任何人把 AGPL 加进允许列表，
@@ -13,7 +13,11 @@
 //!
 //! `[bans] deny` 同样被守住（ADR-0032 第 1 条、红线 2）：导入阶段核心不识别任何不可信文件的内容，所以按内容识别文件类型的
 //! crate（魔数嗅探）一个都不能进依赖。cargo-deny 的 bans 才是真正的拦截；这里要求 `deny.toml` 里这几项一直在，
-//! 有人删掉其中一项（或给它加 `wrappers` 放行某个 crate），`cargo xtask arch` 先报错。其余的禁止项（解码图片与 XML / JSON、
+//! 有人删掉其中一项（或给它加 `wrappers` 放行某个 crate），`cargo xtask arch` 先报错。唯一记录在案的放行是
+//! `infer` 经 `tauri-utils`（[`DOCUMENTED_WRAPPERS`]，ADR-0040 第 4 条）：它只在界面进程里判断程序内嵌的前端资源的类型，
+//! 碰不到用户文件。
+//!
+//! 桌面界面前端的 npm 依赖（`crates/clairmap-gui/ui/package-lock.json`）按同一张允许表检查，见 `gui_ui.rs`。其余的禁止项（解码图片与 XML / JSON、
 //! 解析 `.lnk` 与 `.url`、Windows Shell API、`xdg-open`）靠评审，以及 R11（导入与随手记的非测试代码里没有文件系统访问与
 //! 子进程）。
 
@@ -27,7 +31,23 @@ use anyhow::{Context, Result};
 const COPYLEFT_MARKERS: &[&str] = &["GPL", "SSPL", "EUPL", "OSL-", "CPAL", "RPL-"];
 
 /// 已在 ADR 里说明过理由的许可证例外：(crate, 它被允许使用的许可证)。新增例外要先写 ADR，再改这张表。
-const DOCUMENTED_EXCEPTIONS: &[(&str, &[&str])] = &[("sqlcipher-src", &["blessing", "WTFPL"])];
+///
+/// 后五项是桌面界面（Tauri 2）带进来的（ADR-0040 第 4 条）：MPL-2.0 是按文件生效的弱 copyleft，不改它们的源码就没有
+/// 额外义务；按 crate 单独放行，而不是把 MPL-2.0 放进全局允许表。
+const DOCUMENTED_EXCEPTIONS: &[(&str, &[&str])] = &[
+    ("sqlcipher-src", &["blessing", "WTFPL"]),
+    ("cssparser", &["MPL-2.0"]),
+    ("cssparser-macros", &["MPL-2.0"]),
+    ("selectors", &["MPL-2.0"]),
+    ("dtoa-short", &["MPL-2.0"]),
+    ("option-ext", &["MPL-2.0"]),
+];
+
+/// 已在 ADR 里说明过理由的 `wrappers` 放行：(被禁用的 crate, 允许直接依赖它的 crate)。
+///
+/// `infer` 经 `tauri-utils`（ADR-0040 第 4 条）：Tauri 用它判断**程序内嵌的前端资源**的 MIME 类型，只在界面进程里、
+/// 只对编进可执行文件的资源用；界面不开本地文件协议（`asset:`），所以它碰不到用户文件。核心与 worker 的依赖里仍然没有它。
+const DOCUMENTED_WRAPPERS: &[(&str, &[&str])] = &[("infer", &["tauri-utils"])];
 
 /// `deny.toml` 的 `[bans] deny` 必须一直包含的 crate：按文件内容识别类型（魔数、MIME 嗅探）的库（ADR-0032 第 1 条）。
 /// 类型识别只在沙箱 worker 里做；这类库一旦进入依赖，就等于把魔数嗅探带进了核心进程。
@@ -58,6 +78,19 @@ fn string_list(value: Option<&toml::Value>) -> Vec<String> {
             list.iter()
                 .filter_map(|item| item.as_str().map(str::to_string))
                 .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `deny.toml` 的 `[licenses] allow`；文本不合法或没有这一项时为空。
+pub(crate) fn allow_list(text: &str) -> Vec<String> {
+    text.parse::<toml::Table>()
+        .ok()
+        .and_then(|table| {
+            table
+                .get("licenses")
+                .and_then(toml::Value::as_table)
+                .map(|licenses| string_list(licenses.get("allow")))
         })
         .unwrap_or_default()
 }
@@ -166,10 +199,18 @@ pub(crate) fn deny_bans_errors(text: &str) -> Vec<String> {
                 "deny.toml 的 [bans] deny 缺少 `{required}`：按文件内容识别类型的 crate 一个都不能进依赖（ADR-0032 第 1 条、红线 2）；需要调整先改 ADR，再同步 xtask/src/licenses.rs 的 REQUIRED_BANS"
             )),
             Some(entry) => {
-                let wrappers = string_list(entry.get("wrappers"));
+                let documented = DOCUMENTED_WRAPPERS
+                    .iter()
+                    .find(|(name, _)| name == required)
+                    .map(|(_, wrappers)| *wrappers)
+                    .unwrap_or_default();
+                let wrappers: Vec<String> = string_list(entry.get("wrappers"))
+                    .into_iter()
+                    .filter(|wrapper| !documented.contains(&wrapper.as_str()))
+                    .collect();
                 if !wrappers.is_empty() {
                     errors.push(format!(
-                        "deny.toml 的 [bans] deny 里 `{required}` 带 wrappers（{}）：这等于放行这些 crate 依赖它，魔数嗅探不得进入依赖（ADR-0032 第 1 条、红线 2）",
+                        "deny.toml 的 [bans] deny 里 `{required}` 带 wrappers（{}）：这等于放行这些 crate 依赖它，魔数嗅探不得进入依赖（ADR-0032 第 1 条、红线 2）；确需放行先写 ADR，再同步 xtask/src/licenses.rs 的 DOCUMENTED_WRAPPERS",
                         wrappers.join("、")
                     ));
                 }
@@ -212,6 +253,8 @@ pub(crate) fn check_workspace(root: &Path, errors: &mut Vec<String>) -> Result<(
         let text = fs::read_to_string(&deny).context("读取 deny.toml 失败")?;
         errors.extend(deny_config_errors(&text));
         errors.extend(deny_bans_errors(&text));
+        // 桌面界面前端的 npm 依赖按同一张允许表检查（ADR-0040 第 4 条）
+        crate::gui_ui::check_lockfile(root, &allow_list(&text), errors)?;
     } else {
         errors.push("找不到 deny.toml：依赖漏洞、许可证与来源审计没有配置（ARC-010）".to_string());
     }
@@ -412,6 +455,22 @@ deny = [{ crate = "infer-more" }, { crate = "magic-sys" }, { crate = "file_forma
             errors[0].contains("`magic`")
                 && errors[0].contains("wrappers")
                 && errors[0].contains("some-lib"),
+            "{errors:?}"
+        );
+        // 记录在案的放行只有 infer 经 tauri-utils（ADR-0040 第 4 条）；多放一个 crate 仍然报错
+        let documented = BANS.replace(
+            "{ crate = \"infer\", reason = \"魔数嗅探\" }",
+            "{ crate = \"infer\", wrappers = [\"tauri-utils\"] }",
+        );
+        assert_eq!(deny_bans_errors(&documented), Vec::<String>::new());
+        let widened = BANS.replace(
+            "{ crate = \"infer\", reason = \"魔数嗅探\" }",
+            "{ crate = \"infer\", wrappers = [\"tauri-utils\", \"clairmap-core\"] }",
+        );
+        let errors = deny_bans_errors(&widened);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].contains("clairmap-core") && !errors[0].contains("tauri-utils"),
             "{errors:?}"
         );
         // 空的 wrappers 没有放行任何东西

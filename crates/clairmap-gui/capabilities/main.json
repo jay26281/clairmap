@@ -1,0 +1,7 @@
+{
+  "identifier": "main",
+  "description": "主窗口：只能监听事件（进度与拖放）。本程序自己的命令由 src/app.rs 登记；不授予任何插件权限，也不授予任何远程来源。",
+  "local": true,
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}
