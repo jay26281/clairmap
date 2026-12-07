@@ -31,6 +31,8 @@ uuid.workspace = true
 # 项目库与全局库（ADR-0029）：rusqlite 只允许出现在 infra/db（ADR-0027 第 8 条）
 rusqlite.workspace = true
 toml.workspace = true
+# RFC 8785 的数字输出（裁决 V10）：只在 modules/audit/jcs.rs 里用，给规则包验签的 JCS 输出小数。
+ryu-js.workspace = true
 # 导入过滤的 glob 匹配（ING-002）与笔记文本转码（NTE-001）：只在 modules/ingest 与 text.rs 内使用，适配层不得依赖
 globset.workspace = true
 encoding_rs.workspace = true

@@ -41,6 +41,7 @@
 //! 业务模块（ARC-005）：任务表只经 `infra::jobs` 访问；跨模块只调用对方的公开接口（读 IR 用 `modules::parse` 的抽取读接口）。
 //! 审计（LOG-003、LOG-004）：`extract` 长操作的 done 事件只有计数与枚举，不含任何匹配到的值、样例文本或文档内容。
 
+mod admin;
 mod backend;
 mod classify;
 mod dict;
@@ -48,6 +49,16 @@ mod ruleset;
 mod run;
 mod status;
 mod store;
+
+#[cfg(test)]
+pub(crate) use self::admin::set_pack_source_for_test;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use self::admin::{ProbeMention, probe_mentions};
+pub(crate) use self::admin::{
+    RuleAdminError, check_pack, import_pack, list as rule_list, show as rule_show,
+    test_document as rule_test_document, test_samples as rule_test_samples,
+    test_text as rule_test_text, toggle as rule_toggle,
+};
 
 // 命令由 s8-a4 登记；在此之前这些公开接口没有模块外的调用方，豁免未使用告警（接口冻结在这里）。
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]

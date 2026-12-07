@@ -751,7 +751,9 @@ fn estimate_bench_production_worker_costs() {
                 };
                 let records = session
                     .db
-                    .read(|view| jobs::attempts_for_subject(view, &roots[position]))
+                    .read(|view| {
+                        jobs::attempts_for_subject(view, &roots[position], &[jobs::JobKind::Parse])
+                    })
                     .expect("尝试记录");
                 let last = records
                     .iter()
@@ -784,7 +786,7 @@ fn estimate_bench_production_worker_costs() {
         for subject in children {
             let records = session
                 .db
-                .read(|view| jobs::attempts_for_subject(view, &subject))
+                .read(|view| jobs::attempts_for_subject(view, &subject, &[jobs::JobKind::Parse]))
                 .expect("尝试记录");
             if let Some(last) = records.iter().rev().find(|record| {
                 record.result == Some(clairmap_contracts::worker::AttemptResult::Done)

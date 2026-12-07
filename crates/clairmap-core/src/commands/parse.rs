@@ -40,10 +40,12 @@
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::config::{OcrConfig, ParseConfig, SandboxConfig, SandboxLevel};
+use clairmap_contracts::extract_cmd::{ExtractSummary, ExtractTrigger, ExtractUnavailable};
 use clairmap_contracts::parse_cmd::{
     DocReparseParams, ParseCacheCleared, ParseClearCacheParams, ParseEstimate, ParseRunParams,
     ParseStatus, ParseStatusParams, ParseSummary,
@@ -67,6 +69,9 @@ use crate::infra::sandbox::{
     volumes,
 };
 use crate::infra::vault::Vault;
+use crate::modules::extract::{
+    self as extract_mod, ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope,
+};
 use crate::modules::ingest::StateProbe;
 use crate::modules::parse::{self, ParseError, ParseOutcome, ParseRequest, SessionInputs, Trigger};
 use crate::modules::project::{self, ProjectError, ProjectSession};
@@ -357,6 +362,14 @@ fn parse_config(engine: &Engine, runtime: &Runtime, session: &ProjectSession) ->
     .unwrap_or_default()
 }
 
+/// 一次消费运行的结果：解析阶段的结果，以及解析之后自动接续的抽取结果（ADR-0039 D93 第 4 点）。
+pub(super) struct QueueOutcome {
+    /// 解析阶段。
+    pub(super) parse: ParseOutcome,
+    /// 抽取阶段；没有接着抽取（队列里没有抽取任务）或抽取不可用时为空。
+    pub(super) extract: Option<ExtractSummary>,
+}
+
 /// 跑一次消费运行（规范第 14 节）。这是 `import` / `note add` 自动消费、`parse run`、`doc reparse` 共用的入口：
 ///
 /// - `session`：项目的写会话（调用方已按动作取得）；`trigger` 进 begin 事件的 `detail`；`limit` 为数量限制；
@@ -364,6 +377,8 @@ fn parse_config(engine: &Engine, runtime: &Runtime, session: &ProjectSession) ->
 /// - `progress`：进度回调（D55 第 7 点），每个任务结束后调用一次；`None` 不报；
 /// - 成功返回结果数据（[`ParseSummary`]）；失败返回 [`ParseError`]，由调用方按第 14.3 节决定是报错还是只提示。
 ///
+/// 解析阶段成功结束后接着消费抽取队列（ADR-0039 D93 第 4 点，`ExtractTrigger::Auto`）：抽取不可用时只给一条提示、
+/// 结果数据里 `extract` 为空；库由更新的程序写入时 `extract` 带 `unavailable`（能提醒就不拒绝）。
 /// 实现已接通：真 broker（`pool::Broker`）在 `std::thread::scope` 里跑，对象存储与 ID 计算器借给作用域。
 pub(super) fn run_queue(
     engine: &Engine,
@@ -372,7 +387,7 @@ pub(super) fn run_queue(
     limit: Option<u64>,
     no_ocr: bool,
     progress: Option<&(dyn Fn(parse::ParseProgress) + Send + Sync)>,
-) -> Result<ParseOutcome, ParseError> {
+) -> Result<QueueOutcome, ParseError> {
     let runtime = engine.runtime().map_err(|error| {
         // 运行时加载失败（初始化、主密钥）：按原命令的错误码报，这里只能把它包成数据库层的“参数不合法”
         let _ = error;
@@ -408,10 +423,88 @@ pub(super) fn run_queue(
         .map_err(|_| ParseError::Db(DbError::InvalidOptions("对象存储不可用")))?;
     let ids = crate::infra::ids::HmacIds::new(session.keys.id_key());
     let inputs = SessionInputs::new(&session.db);
-    std::thread::scope(|scope| {
+    let parse_outcome = std::thread::scope(|scope| {
         let mut broker = crate::infra::sandbox::pool::Broker::new(scope);
         parse::run_parse(session, &request, &vault, &ids, &inputs, &mut broker)
+    })?;
+    let extract = auto_extract(engine, session, &runtime);
+    Ok(QueueOutcome {
+        parse: parse_outcome,
+        extract,
     })
+}
+
+/// 解析阶段之后自动接着抽取（ADR-0039 D93 第 4 点）：只消费队列里已排着的抽取任务（不只本批的）。
+///
+/// - 队列里没有抽取任务：什么也不做（不登记长操作、不写审计）；
+/// - 成功：结果数据；
+/// - 库由更新的程序写入（`MetaNewer`）：结果数据带 `unavailable`，命令整体照常成功（D94 第 6 点）；
+/// - 规则集装配失败：结果数据带 `unavailable = ruleset_invalid`，只提醒；
+/// - 已有存活的抽取运行、抽取线程异常、库读写错误：只给一条提示，任务留在队列里，原命令照常成功。
+fn auto_extract(
+    engine: &Engine,
+    session: &ProjectSession,
+    runtime: &Runtime,
+) -> Option<ExtractSummary> {
+    let queued = session
+        .db
+        .read(|view| jobs::queued_count_of(view, &[jobs::JobKind::Extract]))
+        .unwrap_or(1);
+    if queued == 0 {
+        return None;
+    }
+    let config = super::extract::extract_config(engine, runtime, session);
+    let request = ExtractRequest {
+        trigger: ExtractTrigger::Auto,
+        scope: ExtractScope::Queued,
+        threads: config.threads,
+        doc_timeout: Duration::from_secs(u64::from(config.doc_timeout_secs)),
+        max_mentions: config.max_mentions_per_doc,
+        interrupt: None,
+    };
+    let progress = |progress: ExtractProgress| {
+        engine.emit_progress(ProgressEvent::extracting(
+            progress.completed,
+            progress.total,
+        ));
+    };
+    match extract_mod::run_extract(session, &runtime.global, &request, Some(&progress)) {
+        Ok(summary) => Some(summary),
+        Err(ExtractRunError::MetaNewer) => Some(super::extract::unavailable_summary(
+            ExtractTrigger::Auto,
+            ExtractUnavailable::MetaNewer,
+        )),
+        Err(ExtractRunError::Store(_)) if ruleset_unavailable(session, runtime) => {
+            Some(super::extract::unavailable_summary(
+                ExtractTrigger::Auto,
+                ExtractUnavailable::RulesetInvalid,
+            ))
+        }
+        Err(error) => {
+            engine.push_notices(vec![auto_extract_notice(&error)]);
+            None
+        }
+    }
+}
+
+/// 自动抽取没有完成时的一条提示（原命令照常成功）：固定文字，只有原因类别，不含值、文档名或路径。
+fn auto_extract_notice(error: &ExtractRunError) -> String {
+    match error {
+        ExtractRunError::Busy => "没有接着抽取：本项目已有一个抽取运行在进行，抽取任务留在队列里，之后运行 clairmap extract run 接着抽取。".to_string(),
+        ExtractRunError::MetaNewer => "没有接着抽取：库由更新的程序写入；运行 clairmap doctor 查看原因。".to_string(),
+        ExtractRunError::WorkerFailed => "没有接着抽取：抽取线程异常结束，抽取任务已放回队列；运行 clairmap extract run 重试。".to_string(),
+        ExtractRunError::Store(_) => "没有接着抽取：项目库读写错误，抽取任务留在队列里；运行 clairmap doctor 查看原因，修好后运行 clairmap extract run。".to_string(),
+    }
+}
+
+/// 规则集装配是否失败（读全局库或编译）：只用于区分自动抽取里的数据库错误。
+fn ruleset_unavailable(session: &ProjectSession, runtime: &Runtime) -> bool {
+    let nested = session.db.read(|project| {
+        Ok(runtime
+            .global
+            .read(|global| extract_mod::active_ruleset(global, Some(project))))
+    });
+    matches!(nested, Ok(Err(_)) | Err(_))
 }
 
 /// 等级的文本（`L0`–`L3`），与 `doctor`、审计 detail 的写法一致。
@@ -761,7 +854,7 @@ pub(super) fn auto_parse(
             return Ok(summary);
         }
     };
-    push_run_notices(engine, &outcome);
+    push_run_notices(engine, &outcome.parse);
     // 结束前的口令提示（D63 第 5 点）：给了口令就再消费，几次运行的计数累加。
     let (summary, notices) = finish_with_password(engine, session, trigger, outcome, &mut |next| {
         run_queue(engine, session, next, None, no_ocr, progress)
@@ -894,10 +987,10 @@ fn success_reply(
     engine: &Engine,
     session: &ProjectSession,
     trigger: Trigger,
-    first: ParseOutcome,
-    resume: &mut dyn FnMut(Trigger) -> Result<ParseOutcome, ParseError>,
+    first: QueueOutcome,
+    resume: &mut dyn FnMut(Trigger) -> Result<QueueOutcome, ParseError>,
 ) -> Reply<ParseSummary> {
-    push_run_notices(engine, &first);
+    push_run_notices(engine, &first.parse);
     let (summary, notices) = finish_with_password(engine, session, trigger, first, resume);
     engine.push_notices(notices);
     Reply::ok(summary)
@@ -905,9 +998,9 @@ fn success_reply(
 
 /// 把接着的一次消费运行（结束前的口令提示之后的那次）累加进结果数据：尝试数、失败原因、告警、暂缓数、发布的子文件数相加；
 /// `blocked` 取后一次的（还在等口令的任务数，决定下一步建议）；`estimate` 与 `limit_reached` 取后一次的（整个队列的最新状况）；
-/// 沙箱信息保持第一次运行的（同一次命令里各次运行的环境相同）；`op_id` 是第一次运行的。
-fn absorb_run(total: &mut ParseSummary, later: &ParseOutcome) {
-    let next = summary_of(Trigger::Password, later);
+/// 沙箱信息保持第一次运行的（同一次命令里各次运行的环境相同）；`op_id` 是第一次运行的。抽取阶段的结果按计数相加。
+fn absorb_run(total: &mut ParseSummary, later: &QueueOutcome) {
+    let next = summary_of(Trigger::Password, &later.parse);
     total.taken += next.taken;
     total.done += next.done;
     total.failed += next.failed;
@@ -927,6 +1020,37 @@ fn absorb_run(total: &mut ParseSummary, later: &ParseOutcome) {
     total.children_published += next.children_published;
     total.estimate = next.estimate;
     total.limit_reached = next.limit_reached;
+    total.extract = merge_extract(total.extract.take(), later.extract.clone());
+}
+
+/// 两次运行的抽取结果相加（同一次命令里口令提示之后的再次消费）：计数相加，标识与规则集指纹保留第一次的，
+/// `remaining`、`classify` 与 `unavailable` 取后一次的（整个队列的最新状况）。
+fn merge_extract(
+    first: Option<ExtractSummary>,
+    next: Option<ExtractSummary>,
+) -> Option<ExtractSummary> {
+    match (first, next) {
+        (Some(mut first), Some(next)) => {
+            first.documents += next.documents;
+            first.done += next.done;
+            first.failed += next.failed;
+            first.timeout += next.timeout;
+            first.truncated += next.truncated;
+            first.mentions_new += next.mentions_new;
+            first.mentions_updated += next.mentions_updated;
+            first.mentions_retired += next.mentions_retired;
+            first.suppressed += next.suppressed;
+            first.tags_new += next.tags_new;
+            first.tags_retired += next.tags_retired;
+            first.interrupted |= next.interrupted;
+            first.remaining = next.remaining;
+            first.classify = next.classify.or(first.classify);
+            first.unavailable = next.unavailable.or(first.unavailable);
+            Some(first)
+        }
+        (Some(first), None) => Some(first),
+        (None, next) => next,
+    }
 }
 
 /// 结束前的口令提示（ADR-0036 D63 第 5 点）：`first` 是本次命令第一次消费运行的结果。本次有任务进了 `blocked`（`counts.blocked`）
@@ -938,11 +1062,12 @@ fn finish_with_password(
     engine: &Engine,
     session: &ProjectSession,
     trigger: Trigger,
-    first: ParseOutcome,
-    resume: &mut dyn FnMut(Trigger) -> Result<ParseOutcome, ParseError>,
+    first: QueueOutcome,
+    resume: &mut dyn FnMut(Trigger) -> Result<QueueOutcome, ParseError>,
 ) -> (ParseSummary, Vec<String>) {
-    let mut summary = summary_of(trigger, &first);
-    let mut waiting = first.counts.blocked;
+    let mut summary = summary_of(trigger, &first.parse);
+    summary.extract = first.extract;
+    let mut waiting = first.parse.counts.blocked;
     let mut notices = Vec::new();
     let prompts = engine.parse_prompts(Default::default());
     while waiting > 0 {
@@ -974,7 +1099,7 @@ fn finish_with_password(
         }
         match resume(Trigger::Password) {
             Ok(later) => {
-                waiting = later.counts.blocked;
+                waiting = later.parse.counts.blocked;
                 absorb_run(&mut summary, &later);
             }
             Err(ParseError::Archived) => {
@@ -1165,8 +1290,8 @@ fn finish(
     runtime: &Runtime,
     session: &ProjectSession,
     trigger: Trigger,
-    outcome: Result<ParseOutcome, ParseError>,
-    resume: &mut dyn FnMut(Trigger) -> Result<ParseOutcome, ParseError>,
+    outcome: Result<QueueOutcome, ParseError>,
+    resume: &mut dyn FnMut(Trigger) -> Result<QueueOutcome, ParseError>,
 ) -> Result<Reply<ParseSummary>, CommandError> {
     if let Err(ParseError::Archived) = outcome {
         return Err(archived_denied(runtime, session));
@@ -1270,7 +1395,10 @@ fn doc_reparse(
 }
 
 /// 文档 ID 或前缀 → 完整 ID（规则同 `doc show`；含糊时 `CONFLICT` 并列出候选）。只插值 ID。
-fn resolve_document(session: &ProjectSession, text: &str) -> Result<String, CommandError> {
+pub(super) fn resolve_document(
+    session: &ProjectSession,
+    text: &str,
+) -> Result<String, CommandError> {
     let params = clairmap_contracts::ingest::DocShowParams {
         document: text.to_string(),
         project: None,
@@ -2188,6 +2316,14 @@ mod tests {
             held: 0,
             children_published: 0,
             estimate: None,
+        }
+    }
+
+    /// 只有解析阶段结果的一次消费运行（测试里不跑抽取）。
+    fn queued(parse: ParseOutcome) -> QueueOutcome {
+        QueueOutcome {
+            parse,
+            extract: None,
         }
     }
 
@@ -3119,18 +3255,18 @@ mod tests {
         let project_session = session(&engine);
         // 假的接着消费：记下触发方式与当时任务的状态（口令加入后已以新代次入队）。
         let seen = std::sync::Mutex::new(Vec::new());
-        let mut resume = |trigger: Trigger| -> Result<ParseOutcome, ParseError> {
+        let mut resume = |trigger: Trigger| -> Result<QueueOutcome, ParseError> {
             seen.lock()
                 .unwrap()
                 .push((trigger, latest(&engine, &a), latest(&engine, &b)));
             // 第一次：a 解析完了，b 口令不对、仍等口令。
-            Ok(outcome(2, 1))
+            Ok(queued(outcome(2, 1)))
         };
         let (summary, notices) = finish_with_password(
             &engine,
             &project_session,
             Trigger::Manual,
-            outcome(2, 2),
+            queued(outcome(2, 2)),
             &mut resume,
         );
         assert!(notices.is_empty(), "{notices:?}");
@@ -3168,14 +3304,14 @@ mod tests {
         // 非交互：不问，不再消费。
         let engine = env.engine();
         let project_session = session(&engine);
-        let mut resume = |_trigger: Trigger| -> Result<ParseOutcome, ParseError> {
+        let mut resume = |_trigger: Trigger| -> Result<QueueOutcome, ParseError> {
             panic!("非交互时不接着消费")
         };
         let (summary, notices) = finish_with_password(
             &engine,
             &project_session,
             Trigger::Note,
-            outcome(3, 2),
+            queued(outcome(3, 2)),
             &mut resume,
         );
         assert!(notices.is_empty());
@@ -3206,14 +3342,14 @@ mod tests {
         assert!(known.expect("加入").added);
         drop(add);
         block_task(&engine, &a);
-        let mut resume = |_trigger: Trigger| -> Result<ParseOutcome, ParseError> {
+        let mut resume = |_trigger: Trigger| -> Result<QueueOutcome, ParseError> {
             panic!("已在口令本的口令不接着消费")
         };
         let (_summary, notices) = finish_with_password(
             &engine,
             &project_session,
             Trigger::Import,
-            outcome(1, 1),
+            queued(outcome(1, 1)),
             &mut resume,
         );
         assert_eq!(notices.len(), 1, "{notices:?}");
@@ -3223,7 +3359,7 @@ mod tests {
         // 接着的消费没有完成（已有解析运行在进行）：口令已加入、任务已以新代次入队，只给提示、不再问
         // （同 `password add` 之后自动消费失败时的策略：之后运行 clairmap parse run 即可）。
         let mut calls = 0;
-        let mut resume = |_trigger: Trigger| -> Result<ParseOutcome, ParseError> {
+        let mut resume = |_trigger: Trigger| -> Result<QueueOutcome, ParseError> {
             calls += 1;
             Err(ParseError::Conflict)
         };
@@ -3231,7 +3367,7 @@ mod tests {
             &engine,
             &project_session,
             Trigger::Import,
-            outcome(1, 1),
+            queued(outcome(1, 1)),
             &mut resume,
         );
         assert_eq!(calls, 1, "消费失败后不再问");

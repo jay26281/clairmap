@@ -38,6 +38,9 @@ uuid = { version = "1", default-features = false, features = ["std", "v7"] }
 # （infra/db/authorizer.rs）；它只看到动作与对象名，看不到数据，不注册其他钩子。该特性只是 rusqlite 内部的 cfg（hooks = ["wal"]），
 # 不引入新的包，不改变 libsqlite3-sys 的编译选项。
 rusqlite = { version = "0.43", default-features = false, features = ["bundled-sqlcipher-vendored-openssl", "cache", "hooks"] }
+# RFC 8785（JCS）的数字输出（ECMAScript Number 序列化，裁决 V10）：规则包签名载荷里有小数，审计事件仍不允许浮点。
+# 只在 clairmap-core 的 modules/audit/jcs.rs 里使用。
+ryu-js = "1.0.4"
 # 配置文件 config.toml（ARC-013）
 toml = "1"
 tempfile = "3"
