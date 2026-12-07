@@ -202,4 +202,67 @@
 
 ### 实现后的回写
 
-（待实现后填写：V1–V6 的结果、门槛的首次基线、与本篇不一致之处。）
+（草稿：s8-a7 按代码的实际行为与各轨道的报告起草，2026-12-07；由主会话定稿。）8a 已合入集成分支：`crates/clairmap-rules`（引擎、规范化与校验器、加载与限额、样例、内置的五个核心包）、核心的抽取模块（`ext` 的表、任务、自动接续、恢复、审计、`sys_meta`）、`extract` / `mention` / `rule` 三组命令、`eval-extract` 与 `bench-extract` 及 CI 回归。8b（内置包补全、词典与平台注册表、降噪、YARA）合入后在此续写。规范已按实现回写：rule-pack.md 第 9–13 节、ontology.md 第 3、5 节与 2.2 的两格、storage.md 第 6.3.6、6.5 节、command-api.md 第 14 节、log-events.md。
+
+#### 1. 裁决 V1–V15 的落实
+
+| 裁决 | 正文怎么说 | 实际怎么做 | 备注 |
+|---|---|---|---|
+| V1 YARA | D92 留两个落点，由调研定 | 选 boreal（落点 B），规则语义以 YARA 4.5 为准。8a 只落地与引擎无关的部分：契约的 `yara` 匹配器、`classify` 任务种类、`classified` 帧、上限（单条 64 KiB、合计 4 MiB、至多 4,096 条）、配置键 `extract.yara_max_mb`、`ext_doc_tag` / `ext_doc_state` 的分类列、问题代码 `YaraCompile` / `YaraEngineUnavailable`。加载只查 YARA 源码的大小，不编译 | 引擎、worker 的 `yara` 种类、`classify` 的消费与 Linux 真机上的系统调用核对随 8b。契约里 `Matcher::Yara` 的注释仍写“YARA-X 规则”，待 8b 改 |
+| V2、V11 正则写法 | D96 第 4 点：回溯类特性是编译错误 | 回溯引用与环视是加载错误（`RegexInvalid`）。写法按 `regex-syntax` 的语法树检查：Unicode 的 `\b` / `\B` 是错误（`RegexUnicodeBoundary`）；Unicode 的 `\d`、`\w`、`\s` 与“任意字符”上不带上界的重复（`RegexUnboundedRepeat`）在内置包是错误、在用户包是告警（`RegexUnicodeClass`）；具体字符类上的 `+`、`*` 不判（V11），显式的 `\p{…}` 不告警；超过编译限额是 `RegexTooBig` | 写进 rule-pack.md 第 4 节与第 13 节。写法对吞吐的影响没有单独对照（见第 3 节 V1） |
+| V3 限额 | D96 第 4 点：`size_limit` 内置 32 MiB / 用户 4 MiB，`dfa_size_limit` 64 / 8 MiB | 内置 1 MiB / 2 MiB，用户 1 MiB / 1 MiB，`nest_limit` 64，模式源码至多 4 KiB；用户包另有文件 4 MiB、规则 2,000 条、关键词 10 万个 × 256 字节、导入的包至多 64 个。没有必需字面量的规则在 `LoadReport::ungated_rules` 里列出，`rule check` / `rule import` 的输出带这一项 | rule-pack.md 第 9.5 节 |
+| V4 门控与时限 | D101 第 3 点：必需字面量进一个 Aho-Corasick，抽不出字面量的规则整块扫描；V4：不用 `RegexSet` | 门控：每条正则至多 128 个长度 ≥ 3 字节的必需字面量，类开头的模式另枚举两字节前缀（至多 256 个），加上 `context.required` 的词；门控自动机至多 8,192 个模式，超出的规则不设门控。偏离一处：没有门控的正则规则合起来过一个 `RegexSet` 预筛（不是 V4 否掉的全量多模式扫描），并入之后 OpenStack 日志的抽取耗时约为原来的 2.3 倍，原因待查（V15 已记）。时限按“块 × 规则”检查，超时整份不提交、记 `timeout`、不重试 | rule-pack.md 第 9.4 节 |
+| V5 关键词 | `LeftmostLongest`，自动选型，不用 DFA | `aho-corasick` 1.1.5 在共享前缀的 10 万个模式上建 `LeftmostLongest` / `Standard` 要 228 秒（交换链是二次方），所以改为模式按长度降序排好后用 `LeftmostFirst`，并按 8,192 个模式分片，语义仍是最左最长。ASCII 大小写不敏感；全半角靠归一加稀疏偏移表，原文不改；`whole_word` 在命中后查前后字节。包内 `kind = "keywords"` 的词典合成一条关键词规则（`dict/<词典 ID>`） | 全局与项目各一个自动机随 8b。建表慢的问题不打补丁，记为已知事项 |
+| V6 其他依赖 | D95 第 7 点：URL 手写，不用 `url` crate | URL 规范化手写，IP 用标准库，CIDR 与各校验位自写；公共后缀表的匹配自写，数据文件在 8a 是空表，随 8b 的词典；签名复用核心的 `ed25519-dalek`（`verify_strict`），JCS 复用审计模块的实现，数字按 RFC 8785 另开一个入口（`ryu-js`，V10）。依赖白名单之外多了 `sha3`（EIP-55 校验的 Keccak-256，V9） | `cargo xtask arch` 的角色 `Rules` 已登记 |
+| V7 `clairmap.` 前缀 | D96 第 3 点：拒绝导入 | `rule check` 与 `rule import` 都拒绝带这个前缀而没有官方签名的包（`reserved_namespace`）；官方公钥列表在 8a 为空，所以带前缀的包一律导不进来；ID 与内置包相同的按 Schema 错误拒绝 | 其余未签名的包照常启用，只提醒 |
+| V8 步骤 0 的补充 | — | 问题代码沿用 `RegexInvalid` / `RegexTooBig`，新加三个；`extract.threads` 不进项目层（项目层 12 个键），其余三个 `extract.*` 键留在项目层；`RulePack`、`Rule`、`Examples`、`Example`、`ExpectedNested`、`Dictionary`、`DictEntry` 不实现 `Debug` | command-api.md 第 11.2、11.8 节 |
+| V9 规范值 | D95 第 4、5 点；ontology.md 2.6 | 命名空间不猜：规则用静态属性 `namespace` 给出，引擎在规范化之前把原始值拼成 `<namespace>:<值>`；形态本身指明平台的才补前缀，反向域名形态与裸数字返回 `NotDeterministic`。Keccak-256 用 `sha3`。非全局主机键的主机改用文档内作用域，不丢提及。座机：带区号的转 `+86` 加去前导 0 的区号加本地号码，分机不进规范值，没有区号的没有规范值 | ontology.md 2.2 的两格与“规范值的细则”已回写 |
+| V10 签名里的小数 | D96 第 3 点：JCS | 载荷里的小数按 RFC 8785 第 3.2.2.3 节输出（`ryu-js`），NaN 与无穷大拒绝；审计事件仍不允许浮点；契约的 `Rule.confidence`、`Context.weight` 是 `f64` | |
+| V11 续做的确认 | — | 不带上界的重复只判任意字符；PEM 正文用明确的字符类；五处偏离接受；公开增项 `LoadReport::ungated_rules` 与 `ENGINE_REVISION` | 写法约束在 rule-pack.md 第 13 节 |
+| V12 | — | `service` 必须有端口；`vulnerability` 只认 CVE / CNVD / CNNVD；账号原文自带 `@系统` 时，`@` 之后是全局主机键就是系统标识，原文写明的优先于近邻锚点——原定留给 8b，引擎续做时已经实现（`ext_012_account_system_written_in_the_value_wins_over_neighbours`）。`ENGINE_REVISION` 现为 3（进规则集指纹，不进提及 ID） | |
+| V13 | — | 只有加权词的上下文已修；域名校验器仍放过首尾是连字符的标签，8a 靠 `net.domain` 的 `exclude` 挡，收紧随 8b | |
+| V14、V15 | — | 样例核对找不到期望的主提及算 `Missed`；身份证去掉数字之间的半角空格与 `-`（`canon_v` 仍为 1，黄金样例补了正负例）；匹配器拒绝不认识的字段（`deny_unknown_fields`）；内置包的样例值一律现场编写；真实日志上的收紧写法（前后缀并进抽取值再用 `exclude` 丢掉、银行卡首位限 2–6、账号词自成一词，每条收紧带负样例）写进 rule-pack.md 第 13 节 | 未处理三项：OpenStack 日志的 2.3 倍；无格式密钥规则在日志上的误中随 8b 的降噪；Nosey Parker holdout 的长尾不再对着样例补 |
+
+#### 2. 与正文不一致、裁决里没有的地方
+
+1. D93 第 9 点：处理链里每次抽取尝试要列“规则集指纹前 12 位、提及数”。`ChainAttempt` 没有这两个字段，`doc show` 的处理链只列时间、阶段、代次、结果、原因、耗时；规则集指纹与按类型的提及数在 `doc show` 的“抽取”一节，是整份文档的。
+2. D93 第 8 点：Ctrl-C。核心有中断标志（`ExtractRequest::interrupt`），中断的运行以 `interrupted` 收尾、运行中的任务放回队列（有测试）；CLI 没有装信号处理，所以现在 Ctrl-C 走的是进程被杀的路径（进行中的文档不提交，下次启动时恢复），接信号随 8b。
+3. D94 第 1 点、D98 第 5、6 点：外部引用打出的文档标签 `source` 列写 `rule`（8a 的标签都是 `rule`），标签 ID 按 `external_ref` 计算、`rule` 列为空。D98 第 6 点说 `qr_code` 块也走 `Matcher::KeyValue`：没有实现，键值匹配器只跑 `key_value` 与 `metadata` 块。
+4. D96 第 6 点：内置包 13 个文件里，8a 只有 5 个有内容（网络 16 条、身份 11、金融 1、凭据 161、组织 1，共 190 条规则、862 个样例，产出 15 个类型）；web、mobile、system、cloud、device、config、examples、preview 八个是空包，随 8b。`example_ranges` 的机制已实现（跨包按类型合并、命中封顶 0.3），但没有数据。
+5. D97：8a 只有格式、空的数据文件（九个 `*.dict.toml`，`registry.toml` 的平台表为空）与两张表 `ext_dictionary` / `ext_project_dict`；`dict` 命令、两级词典、`match_keys` 随 8b。包里的词典只有 `kind = "keywords"` 一种被引擎使用。
+6. D98 第 2 点：`clairmap_rules::noise` 的 `filters()` 在 8a 返回空切片，审计与 `ext_doc_state.suppressed` 恒为 0。
+7. D98 第 3 点：“同一区间两个候选都在”有引擎与存储的用例（`ext_012_same_span_two_types_kept` 等）；六组具体的冲突样例里，IMEI、包名、web_path、文件系统路径的规则随 8b，8a 没有针对它们的用例。
+8. D99 第 1 点：`mention list` 的类型筛选参数是 `--entity-type`，不是 `--type`；`rule check` / `rule import` 的输出多了 `ungated_rules`。`extract run` 失败时不带结果数据（解析命令的失败会带部分结果），只有“库由更新的程序写过”这一种情形照常成功并带 `unavailable`（D94 第 6 点）。
+9. D100 第 1 点：噪声集在 `testdata/eval/noise/`（不是 `testdata/noise/`），8a 放的是 fmtkit 三个反例文件的副本，纯噪声集随 8b。公开语料评测给 manifest 加了三个扩展（`unscored_types`、`unscored_values`、`loose`）与阴性集的统计；`--dump-misses`、`--dump-mentions` 含语料里的值，只允许写 `target/`。
+10. D100 第 3 点：`eval-extract --check --no-ocr` 在 CI 形态（调试版的 worker 与 xtask）用 190 条规则跑全语料约 4.4 分钟，比“3 分钟内”长（106 条规则时约 79 秒）。
+11. D101 第 2 点：相邻拼接只在同一父块下相邻的 `paragraph` / `text_line` / `code` 块之间，表格单元格、标题之间不拼。
+12. D102 第 1 点的 8a 验收范围：EXT-001（吞吐）、EXT-002（质量门槛）、EXT-012（仲裁）三行仍是待验收，理由在 docs/acceptance/M1.md。
+
+#### 3. 技术验证 V1–V6 的结果（Linux 测试机，2 核；数字来自各轨道的报告与集成分支上的一次 `cargo xtask ci`）
+
+| 编号 | 通过标准 | 结果 | 结论 |
+|---|---|---|---|
+| V1 单核吞吐 | D101 第 6 点：全部内置包加 1 万词的关键词词典 ≥ 10 MB/s | `cargo xtask bench-extract`（release，64 MiB 合成文本、1 万词条、全部内置包，单线程）约 1.9 MiB/s（当时的规则数 106 条；机器同时有别的轨道在跑，包级数字的噪声约 ±30%）。五个公开的真实日志集（数据不入库）0.6–4.8 MiB/s。各包单独跑时 network 占时间最多（约 29%），关键词词典约 15% | 未达标。剩余瓶颈：正则匹配约占两成（惰性 DFA 与捕获组回溯），提及 ID 的 SHA-256 约占一成（`sha2` 没开 `asm` 特性，是否开由主会话定），门控自动机的重叠扫描与关键词自动机各约 5%。D101 第 6 点的后半（抽取总耗时不超过解析的 20%）也没有达到：全语料的非 OCR 部分，release 下 106 条规则时解析 18.0 秒、抽取 36.5 秒；CI 形态下 190 条规则时解析 38.7 秒、抽取 221.9 秒 |
+| V2 IDNA | 两个平台都能编译，UTS-46 测试向量全过 | `idna` 1.x 与 `idna_adapter` 在 Linux（glibc 的开发与发布构建）可用（`ext_007_idna_and_matching_dependencies_are_usable`）；`clairmap-rules` 不进 worker，musl 不涉及；Windows 上的构建由 Windows 轨道做。UTS-46 的官方测试向量没有跑，只有自己的用例（`ext_007_domain_idn_and_wildcard` 等） | 部分完成：测试向量待补 |
+| V3 提及批量写入 | 写入低于匹配耗时的一半 | 5 万行单事务 4.97 秒（调试构建，未优化），主库文件增长 22,470,656 字节，每条提及 449 字节；同样的 5 万行无变化重写 0.51 秒 | 无法判定：没有发布构建下的数字。按调试构建折算约 1 万行/秒，而匹配在 release 下每秒产出约 4.7 万个候选；建议在 release 下重量（`cargo test -p clairmap-core v3_bulk_write -- --ignored --nocapture`） |
+| V4 YARA 引擎 | 见 D92 两个落点 | 调研结论已记（boreal）；Linux 真机上锁死后的系统调用、Windows 下的构建与沙箱矩阵随 8b 的 YARA 轨道与 Windows 轨道 | 未做（8b） |
+| V5 每份文档的内存 | 两个抽取线程不超过 1 GB | 两份各 16 MiB 的文档、每页至多 8 MiB、每 2 毫秒采样常驻内存：1 线程 37 → 57 MiB（+20），2 线程 39 → 75 MiB（+36）；单会话处理 64 MiB 时峰值常驻 521 MB（超过 32 MiB 的单份文档在缓冲压缩时下标越界的缺陷已修，回归用例 `ext_001_compaction_between_units_keeps_buffer_indices_valid`） | 通过（余量很大） |
+| V6 用户包最坏情况 | 加载 < 5 秒、编译内存 < 256 MB | 没有量过；限额逐项有测试（`ext_004_user_pack_limits`、`ext_005_limits_follow_adr_0039_d96`） | 未做：建议按 V3 的办法加一条忽略的手工用例 |
+
+#### 4. 门槛的首次基线（D100 第 2 点；★ 待用户定）
+
+基线文件 `testdata/eval/extract-baseline.json`（190 条规则，`cargo xtask eval-extract --no-ocr`，语料 `testdata/corpus` 的非 OCR 部分；只有类型、计数与比率）：
+
+- 合计：埋入 13,774、命中 6,144，召回 44.6%；提及 89,501、对得上 10,205，精确率 11.4%。有规则的 15 个类型：埋入 8,394、命中 6,144，召回 73.2%。
+- 按类型：达到 80% 的是 private_key 98.2%、mac 97.5%、email 95.0%、cidr 93.3%、connection_string 91.1%、ip 90.9%、uscc 84.6%、domain 83.6%；没有达到的是 phone 78.4%、bank_card 65.1%、url 60.9%、credential 54.8%、password_hash 49.4%、id_card 73.2%、access_key 27.0%。
+- 噪声集：秘密类型（credential、private_key、access_key、connection_string、password_hash、webhook）误报 0；domain 36 个、ip 4 个、url 1 个，来自 fmtkit 反例文件里本就存在的少量资产，纯噪声集随 8b。
+- 公开语料（数据不入库；转换脚本在 `testdata/tools/pubeval/`）：中文 PII 基准上，有规则的类型召回 dev / holdout 100% / 100%（正式文体）、99.9% / 99.5%（聊天）；两套开源秘密扫描器的规则样例上 dev 97.1% / holdout 62.9%（Nosey Parker，按 dev 的样例调过规则，有过拟合，holdout 才是参考值）；五个真实日志集上凭据、手机号、银行卡、身份证四类误报 0。
+- 结论：建议门槛（有规则的类型合计召回 ≥ 90%、埋入数 ≥ 50 的类型各自 ≥ 80%、合计精确率 ≥ 80%）**都没有达到**。召回的缺口按归因主要是：只存在于图片与 PDF 里的值（`--no-ocr` 跳过）、没有表头或键名提示的表格单元、person / account / host / organization / business_system / department / certificate 七个类型在本阶段没有规则（5,380 个埋入值，随 8b）。精确率的口径偏严：语料里没有标注的真实值也算误报，domain 与 ip 的提及数远多于埋入数。
+- CI 回归按下降幅度把关（合计召回或精确率下降超过 1 个百分点、埋入数 ≥ 30 的类型召回下降超过 3 个百分点即失败），首次运行通过；门槛本身只在报告里标注。
+
+#### 5. 留给主会话的事
+
+- 用户定 EXT-001 的吞吐目标与 D100 的门槛之后，重写基线、改 EXT-001 / EXT-002 / EXT-006 的验收行。
+- V3、V6 在 release 下补量；是否给 `sha2` 开 `asm` 特性（SHA-NI）。
+- 公开语料评测报出、尚未处理的引擎与规范问题：并入多模式预筛之后 OpenStack 日志的抽取耗时约 2.3 倍；表格单元拿不到表头或行上下文（无标签单元里的口令规则层无法判定）；URL 的 userinfo 里明文 `#` 被当成片段起点；域名只产出主机 FQDN、不推导可注册域名；一条在单块里能命中的 Oracle thin 连接串在整份 docx 里漏检。
+- 8a 没有改、留给 8b 收尾的文档：sandbox.md 第 12 节的任务种类（`extract`、`classify`）与 `yara` 种类；docs/specs/README.md 的 ID 前缀表缺 `dtg_`；`cargo xtask help` 里 `ci` 的说明没有提 `eval-extract --check` 这一步；契约里 `Matcher::Yara` 的注释。
