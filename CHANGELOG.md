@@ -240,6 +240,7 @@
   - 命令：`llm config-add`、`config-list`、`config-show`、`config-default`、`config-remove`、`llm test`、`llm hw`、`llm run`、`llm queue`、`queue-pause`、`queue-resume`、`queue-cancel`、`llm candidates`（输出类型 `cli.llm-*`）。候选停在本模块，不接入提及层。
   - 评测：`cargo xtask eval-llm --config <名称>`（按任务的准确率、耗时、失败数，按档汇总，可记服务进程的内存峰值与探针结果）；虚构评测集 `testdata/llm-eval/`（31 条）。
   - 1 档选型实验（本机 4 核、15 GiB、无 GPU，llama.cpp）：Qwen3.5-4B、Gemma 4 E4B、Qwen3.5-9B（都是 Q4_K_M）与 Anthropic 接口的子集，基线定为 Qwen3.5-4B；1 档门槛定为 3 token/秒、4K、0.70，输出上限 1024 token；数字在 ADR-0039“选型实验”与 M2 验收记录（新文件 docs/acceptance/M2.md），评测目标值待用户定。
+  - 提示词与落地校验的迭代（2026-12-07，ADR-0039）：模板升为 `classify@4`（先列要素 `signals`，代码按要素抬敏感度底线）、`header_map@2`、`note_extract@4` / `block_extract@4`（实体说明、由本体生成的关系签名、整句依据、示例）；落地校验收下方向反了的关系、把半句依据扩到整句、按值拒绝 IP 与长号码等、新增拒绝原因 `bad_format`；上下文探针改用专门的找人名提示；`eval-llm` 总是先构建；新增 20 条留出集 `testdata/llm-eval/holdout.json`，主集标注修订为第 2 版。Qwen3.5-4B 主集三项平均 75.9% → 96.6%，留出集 79.6% → 98.4%。
   - 测试：回环地址上的假模型服务（两种协议），覆盖坏 JSON、幻觉值、注入、超时、超大响应、跨主机重定向、取消与暂停恢复、审计先于数据；测试名带需求编号。
   - 规范与文档：新规范 llm.md；log-events.md、command-api.md（第 12.9 节、`LLM_CONFIG_NOTICE`）；决策记录登记 D91–D97 并改“D9 的出机规则”；ADR-0009 加修订说明；ADR 索引补上 ADR-0038 与 ADR-0039。
 - 需求清单 v0.16：LLM-002 去掉“须在项目策略中授权”，公网地址改为“提醒并建议 HTTPS”，验收改为“自托管配置不需授权即可使用”；LLM-006、LLM-008 按能力档调整；术语表新增“能力档”；附录 A 的模型命令与实现对齐。

@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "marker": "【测试样本·虚拟数据】",
   "note": "虚构数据，遵守 testdata/README.md 的规则；由 cargo xtask eval-llm 读取。",
   "cases": [
@@ -194,6 +194,11 @@
           ]
         ],
         "relations": [
+          [
+            "member_of",
+            "调度中心",
+            "坤舆能源"
+          ],
           [
             "member_of",
             "刘洋",
@@ -466,6 +471,11 @@
         "relations": [
           [
             "member_of",
+            "运行控制部",
+            "穹翼航空"
+          ],
+          [
+            "member_of",
             "林峰",
             "运行控制部"
           ],
@@ -531,6 +541,11 @@
         ],
         "relations": [
           [
+            "member_of",
+            "新闻中心",
+            "泱声传媒"
+          ],
+          [
             "responsible_for",
             "郭静",
             "融媒体发布平台"
@@ -574,6 +589,11 @@
           ]
         ],
         "relations": [
+          [
+            "member_of",
+            "信息中心",
+            "临澜理工"
+          ],
           [
             "member_of",
             "张伟",

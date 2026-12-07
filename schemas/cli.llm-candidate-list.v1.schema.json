@@ -68,7 +68,7 @@
           ]
         },
         "reason": {
-          "description": "拒绝的原因代码（`not_in_source`、`forbidden_type`、`unknown_type`、`bad_endpoint`、`no_evidence`、`out_of_range`）。",
+          "description": "拒绝的原因代码（`not_in_source`、`forbidden_type`、`unknown_type`、`bad_format`、`bad_endpoint`、`no_evidence`、`out_of_range`）。",
           "type": [
             "string",
             "null"

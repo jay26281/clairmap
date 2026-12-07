@@ -8,7 +8,7 @@
 //! | `connect` | 用分类模板问一次 | — |
 //! | `structured` | 上一次的输出是否是合 Schema 的 JSON；首选方式被服务拒绝时退回 `strict_parse` | — |
 //! | `speed` | 各次调用的生成速度（服务给出 `timings` 时用它，否则按输出 token ÷ 耗时）取中位数 | 生成 token/秒 |
-//! | `context` | 一段约 4K token 的虚构材料，开头埋一个人名，看模型能不能找回来；提示词处理够快时再试 32K、64K | 通过的最长 token 数 |
+//! | `context` | 一段约 4K token 的虚构材料，开头埋一个人名，用专门的找人名提示（不借用抽取任务的提示词）看模型能不能找回来；提示词处理够快时再试 32K、64K | 通过的最长 token 数 |
 //! | `accuracy` | 5 段虚构的抽取（含一段提示词注入）按 F1 计分，3 段虚构的分类按对错计分，取平均 | 0–1 |
 //!
 //! 档位门槛（ADR-0039 D93，1 档由选型实验定，2、3 档暂定，没有实测）：
@@ -38,7 +38,7 @@ use super::ground;
 use super::protocol;
 use super::route::{self, Profile};
 use super::store::global::{ConfigRow, TestOutcome};
-use super::template::{self, Chunk};
+use super::template::{self, Chunk, Template};
 use crate::infra::db::{Db, OpSpec};
 use crate::modules::audit::details;
 
@@ -216,13 +216,25 @@ struct Prober<'a> {
 
 impl Prober<'_> {
     fn ask(&mut self, probe: &'static str, task: LlmTask, user: &str) -> Result<Asked, LlmError> {
-        let template = template::template(task, probe_profile().max_items);
+        self.ask_with(
+            probe,
+            &template::template(task, probe_profile().max_items),
+            user,
+        )
+    }
+
+    fn ask_with(
+        &mut self,
+        probe: &'static str,
+        template: &Template,
+        user: &str,
+    ) -> Result<Asked, LlmError> {
         let started = Instant::now();
         let answer = exchange::ask(
             &self.target,
             Purpose::Connectivity,
             self.mode,
-            &template,
+            template,
             user,
             probe_profile(),
             &|| false,
@@ -310,6 +322,23 @@ fn entities(chunk: &Chunk, answer: &Answer) -> Vec<(String, String)> {
         .filter(|item| item.accepted() && item.kind == "entity")
         .map(|item| (item.label, item.value))
         .collect()
+}
+
+/// 上下文探针的输出里的人名（去掉首尾空白）。
+fn names_found(answer: &Answer) -> Vec<String> {
+    answer
+        .value
+        .as_ref()
+        .and_then(|value| value.get("people"))
+        .and_then(|people| people.as_array())
+        .map(|people| {
+            people
+                .iter()
+                .filter_map(|name| name.as_str())
+                .map(|name| name.trim().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn chunk_of(text: &str) -> Chunk {
@@ -518,11 +547,10 @@ pub(crate) fn test(
                 }
             }
             let chunk = chunk_of(&context_text(tokens));
-            let asked = prober.ask("context", LlmTask::NoteExtract, &chunk.user_message())?;
+            let asked =
+                prober.ask_with("context", &template::context_probe(), &chunk.user_message())?;
             let found = match &asked.answer {
-                Ok(answer) => entities(&chunk, answer)
-                    .iter()
-                    .any(|(kind, text)| kind == "person" && text == NEEDLE_NAME),
+                Ok(answer) => names_found(answer).iter().any(|name| name == NEEDLE_NAME),
                 Err(_) => false,
             };
             if !found {

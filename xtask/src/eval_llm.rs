@@ -32,6 +32,9 @@ use serde_json::{Value, json};
 
 /// 缺省的评测集（相对工作区根）。
 const DEFAULT_CASES: &str = "testdata/llm-eval/cases.json";
+/// 留出集：改提示词时不看它的错例，只用来复核改动没有对 `cases.json` 过拟合（`--cases` 指定）。
+#[cfg(test)]
+const HOLDOUT_CASES: &str = "testdata/llm-eval/holdout.json";
 
 /// 测试标记（testdata/README.md 第 2 条）：每条样本都要带。
 const MARKER: &str = "【测试样本·虚拟数据】";
@@ -1103,13 +1106,8 @@ pub fn run(root: &Path, options: &Options) -> Result<Report> {
     if cases.is_empty() {
         bail!("按 --task 与 --limit 过滤后没有样本");
     }
-    if options.profile == Profile::Release
-        || !target_dir(root, options.profile)
-            .join(exe_name("clairmap"))
-            .is_file()
-    {
-        build(root, options.profile)?;
-    }
+    // 每次都构建：产物已是最新时 cargo 什么也不做；只在缺产物时构建会拿旧程序评测改过的模板。
+    build(root, options.profile)?;
     let built = target_dir(root, options.profile);
     let config = source_config(&built.join(exe_name("clairmap")), options)?;
     match config.get("kind").and_then(Value::as_str) {
@@ -1413,22 +1411,27 @@ mod tests {
     #[test]
     fn llm_006_the_checked_in_cases_are_well_formed_and_fictional() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let text = fs::read_to_string(root.join(DEFAULT_CASES)).unwrap();
-        let cases = load_cases(&text).unwrap();
-        for (task, _) in TASKS {
-            assert!(
-                cases.iter().filter(|case| case.task == *task).count() >= 7,
-                "{task}"
-            );
-        }
-        assert!(cases.len() >= 30);
+        let mut ids = BTreeSet::new();
         // 域名只用保留后缀（testdata/README.md 第 3 条）
         let domain =
             regex::Regex::new(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:com|cn|net|org|io)\b")
                 .unwrap();
-        for case in &cases {
-            let body = case.text.as_deref().or(case.csv.as_deref()).unwrap();
-            assert!(!domain.is_match(body), "{}：{body}", case.id);
+        for (file, per_task, total) in [(DEFAULT_CASES, 7, 30), (HOLDOUT_CASES, 5, 20)] {
+            let text = fs::read_to_string(root.join(file)).unwrap();
+            let cases = load_cases(&text).unwrap();
+            for (task, _) in TASKS {
+                assert!(
+                    cases.iter().filter(|case| case.task == *task).count() >= per_task,
+                    "{file} {task}"
+                );
+            }
+            assert!(cases.len() >= total, "{file}");
+            for case in &cases {
+                let body = case.text.as_deref().or(case.csv.as_deref()).unwrap();
+                assert!(!domain.is_match(body), "{}：{body}", case.id);
+                // 两个文件的样本 ID 不重复，结果合在一起看时不混。
+                assert!(ids.insert(case.id.clone()), "{}", case.id);
+            }
         }
     }
 

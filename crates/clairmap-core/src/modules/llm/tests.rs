@@ -83,6 +83,8 @@ impl Seen {
             "classify"
         } else if system.contains("表头识别器") {
             "header_map"
+        } else if system.contains("信息查找器") {
+            "people"
         } else {
             "extract"
         }
@@ -305,9 +307,17 @@ fn obedient(request: &Seen) -> String {
                 .iter()
                 .find(|(text, _)| user.contains(text.lines().next().unwrap_or_default()))
                 .map_or("other", |(_, category)| category);
-            json!({"category": category, "sensitivity": "internal"}).to_string()
+            json!({"category": category, "signals": [], "sensitivity": "internal"}).to_string()
         }
         "header_map" => json!({"columns": [{"index": 0, "type": "other"}]}).to_string(),
+        "people" => {
+            let people: Vec<&str> = known_entities()
+                .into_iter()
+                .filter(|(text, kind)| *kind == "person" && user.contains(text))
+                .map(|(text, _)| text)
+                .collect();
+            json!({"people": people}).to_string()
+        }
         _ => {
             let entities: Vec<Value> = known_entities()
                 .into_iter()
@@ -527,7 +537,7 @@ fn llm_001_llm_003_llm_004_openai_end_to_end_with_grounding_and_audit() {
         })
         .expect("张三");
     assert!(zhang.block_id.is_some() && zhang.offset.is_some());
-    assert_eq!(zhang.template, "note_extract@1");
+    assert_eq!(zhang.template, "note_extract@4");
     assert_eq!(zhang.model, "fake-4b");
 
     let seen = server.seen();
@@ -1134,7 +1144,7 @@ fn log_006_every_model_call_is_recorded_with_params_hash_and_output() {
             (config.as_str(), protocol.as_str(), model.as_str()),
             ("local-4b", "openai", "fake-4b")
         );
-        assert_eq!(template, "note_extract@1");
+        assert_eq!(template, "note_extract@4");
         let params: Value = serde_json::from_str(params).expect("参数是 JSON");
         assert_eq!(params["temperature"], 0);
         assert!(!params.to_string().contains("127.0.0.1"), "参数里没有地址");

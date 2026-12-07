@@ -560,7 +560,7 @@ pub struct LlmCandidate {
     pub to: Option<String>,
     /// `accepted`（通过落地校验）或 `rejected`。
     pub state: String,
-    /// 拒绝的原因代码（`not_in_source`、`forbidden_type`、`unknown_type`、`bad_endpoint`、`no_evidence`、`out_of_range`）。
+    /// 拒绝的原因代码（`not_in_source`、`forbidden_type`、`unknown_type`、`bad_format`、`bad_endpoint`、`no_evidence`、`out_of_range`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// 产生它的配置名、模型与模板版本（LLM-010）。

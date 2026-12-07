@@ -1,10 +1,11 @@
 //! 落地校验（LLM-004；ADR-0039 D97）：模型说的每一项都要在原文里找得到，类型要在允许的范围里，关系的两端要合本体。
 //!
-//! - **实体**：`text` 必须逐字出现在本段的某个块里（比较前做轻量的规范化：全角 ASCII 转半角、连续空白并成一个、ASCII 不分大小写），
+//! - **实体**：值本身是 IP、邮箱、网址或 7 位以上号码的记 `forbidden_type`（不管模型安的什么类型）；AD 域不是域名写法、
+//!   主机 / 数据库 / 网络区域里带口令常见符号的记 `bad_format`；`text` 必须逐字出现在本段的某个块里（比较前做轻量的规范化：全角 ASCII 转半角、连续空白并成一个、ASCII 不分大小写），
 //!   落地位置是块 ID 与块内的字符偏移、长度（按原文算）；类型不认识的记 `unknown_type`，确定性格式类与秘密类型（以及 M3 之后的类型）
 //!   记 `forbidden_type`，原文里找不到的记 `not_in_source`；
 //! - **关系**：类型要在 [`super::template::RELATIONS`] 里；`from`、`to` 要是本次通过校验的实体（`bad_endpoint`），两端的类型要合本体
-//!   （[`RelationType::allows`]，`bad_endpoint`）；`evidence` 要逐字出现在某个块里且包含两端的原文（`no_evidence`）；
+//!   （[`RelationType::allows`]，`bad_endpoint`；两端写反而反方向合本体的，方向由类型唯一确定，按反方向接受）；`evidence` 要逐字出现在某个块里且包含两端的原文（`no_evidence`）——只摘了半句的，扩到所在整句（按 。！？；与换行切）再看两端在不在；
 //! - **表头映射**：列号要在表的列数以内（`out_of_range`），类型要在列类型里（`unknown_type`）；同一列只取第一条。
 //!
 //! 通过的记 `accepted`，没通过的记 `rejected` 与原因——都落库（拒绝的也留着，便于看模型错在哪、比对模板）。
@@ -145,6 +146,89 @@ fn contains(haystack: &str, needle: &str) -> bool {
             .any(|window| window == needle.as_slice())
 }
 
+/// 命中处所在的整句（按 。！？；与换行切，含句末标点）：模型常只摘半句，另一端在同一句的前后半句里。
+fn sentence_around(blocks: &[(String, String)], hit: &Hit) -> Option<(String, Hit)> {
+    let (_, text) = blocks.iter().find(|(id, _)| *id == hit.block_id)?;
+    let chars: Vec<char> = text.chars().collect();
+    let is_end = |c: char| matches!(c, '。' | '！' | '？' | '；' | '!' | '?' | ';' | '\n');
+    let begin = usize::try_from(hit.offset).ok()?;
+    let stop = begin + usize::try_from(hit.length).ok()?;
+    let mut start = begin;
+    while start > 0 && !is_end(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = stop.min(chars.len());
+    while end < chars.len() && !is_end(chars[end]) {
+        end += 1;
+    }
+    if end < chars.len() {
+        end += 1;
+    }
+    let sentence: String = chars[start..end].iter().collect();
+    let trimmed = sentence.trim_start();
+    let start = start + (sentence.chars().count() - trimmed.chars().count());
+    let sentence = trimmed.trim_end().to_string();
+    Some((
+        sentence.clone(),
+        Hit {
+            block_id: hit.block_id.clone(),
+            offset: u32::try_from(start).ok()?,
+            length: u32::try_from(sentence.chars().count()).ok()?,
+        },
+    ))
+}
+
+/// 值本身是确定性格式类：IP 地址、邮箱、网址，或 7 位以上的号码（电话、证件号、卡号）。
+/// 模型把这类值安成别的类型（如把 IP 当主机名）也要拒绝，它们只由规则与校验器产出（D97）。
+fn deterministic_looking(text: &str) -> bool {
+    let text = text.trim();
+    if text.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return true;
+    }
+    if let Some((user, host)) = text.split_once('@')
+        && !user.is_empty()
+        && host.contains('.')
+        && !host.contains('@')
+    {
+        return true;
+    }
+    let digits = text.chars().filter(char::is_ascii_digit).count();
+    digits >= 7
+        && text
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-' | '+' | 'x' | 'X'))
+}
+
+/// 技术标识类实体的写法要像个名字：主机、数据库、网络区域里不该有口令常见的符号；AD 域要是域名的写法。
+/// 不像的记 `bad_format`（常见于模型把口令、账号安成这些类型）。
+fn fits_shape(kind: EntityType, text: &str) -> bool {
+    const SECRET_MARKS: &[char] = &[
+        '@', '!', '#', '$', '%', '^', '&', '*', '=', '+', '~', '`', '|', '\\', '/', '<', '>', '?',
+        '\'', '"',
+    ];
+    match kind {
+        EntityType::AdDomain => {
+            let labels: Vec<&str> = text.split('.').collect();
+            labels.len() >= 2
+                && labels.iter().all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                })
+        }
+        EntityType::Host | EntityType::Database | EntityType::NetworkZone => {
+            !text.contains(SECRET_MARKS)
+        }
+        _ => true,
+    }
+}
+
 /// 实体类型名 → 类型；不认识为 `None`。
 fn entity_type(name: &str) -> Option<EntityType> {
     serde_json::from_value(Value::String(name.to_string())).ok()
@@ -181,8 +265,13 @@ pub(crate) fn extraction(blocks: &[(String, String)], output: &Value) -> Vec<Gro
             results.push(candidate.reject("unknown_type"));
             continue;
         };
-        if !allowed.contains(&kind) {
+        // 类型不许，或值本身就是确定性格式类（IP、邮箱、号码、网址）而被安成了别的类型：都只由规则抽取。
+        if !allowed.contains(&kind) || deterministic_looking(text) {
             results.push(candidate.reject("forbidden_type"));
+            continue;
+        }
+        if !fits_shape(kind, text) {
+            results.push(candidate.reject("bad_format"));
             continue;
         }
         match find(blocks, text) {
@@ -210,9 +299,18 @@ pub(crate) fn extraction(blocks: &[(String, String)], output: &Value) -> Vec<Gro
         .flatten()
     {
         let label = text_of(item, "type");
-        let from = text_of(item, "from").trim();
-        let to = text_of(item, "to").trim();
+        let mut from = text_of(item, "from").trim();
+        let mut to = text_of(item, "to").trim();
         let evidence = text_of(item, "evidence").trim();
+        let relation = relation_type(label).filter(|relation| RELATIONS.contains(relation));
+        let types = (endpoint(from), endpoint(to));
+        // 两端写反了（本体只允许反方向，如 域 member_of 主机）：方向由两端的类型唯一确定，按反方向接受。
+        if let (Some(relation), (Some(from_type), Some(to_type))) = (relation, types)
+            && !relation.allows(from_type, to_type)
+            && relation.allows(to_type, from_type)
+        {
+            std::mem::swap(&mut from, &mut to);
+        }
         if !seen.insert((label.to_string(), normalized_key(from), normalized_key(to))) {
             continue;
         }
@@ -220,8 +318,7 @@ pub(crate) fn extraction(blocks: &[(String, String)], output: &Value) -> Vec<Gro
         candidate.from = Some(from.to_string());
         candidate.to = Some(to.to_string());
         candidate.evidence = Some(evidence.to_string());
-        let Some(relation) = relation_type(label).filter(|relation| RELATIONS.contains(relation))
-        else {
+        let Some(relation) = relation else {
             results.push(candidate.reject("unknown_type"));
             continue;
         };
@@ -237,7 +334,15 @@ pub(crate) fn extraction(blocks: &[(String, String)], output: &Value) -> Vec<Gro
             Some(hit) if contains(evidence, from) && contains(evidence, to) => {
                 results.push(candidate.at(&hit));
             }
-            _ => results.push(candidate.reject("no_evidence")),
+            // 依据是原文但只摘了半句：扩到所在整句，整句里两端都在就以整句为依据。
+            Some(hit) => match sentence_around(blocks, &hit) {
+                Some((sentence, whole)) if contains(&sentence, from) && contains(&sentence, to) => {
+                    candidate.evidence = Some(sentence);
+                    results.push(candidate.at(&whole));
+                }
+                _ => results.push(candidate.reject("no_evidence")),
+            },
+            None => results.push(candidate.reject("no_evidence")),
         }
     }
     results
@@ -285,10 +390,33 @@ pub(crate) fn header_map(header: &[(String, String)], output: &Value) -> Vec<Gro
 
 /// 文档分类：两条候选（类别与敏感度），没有落地位置。
 pub(crate) fn classification(output: &Value) -> Vec<Grounded> {
-    ["category", "sensitivity"]
+    // 敏感度取模型给的与所勾要素的底线中较高的一个；勾的要素另记一条（`signals`，逗号分隔），便于看定级的依据。
+    let rank = |level: &str| {
+        template::SENSITIVITIES
+            .iter()
+            .position(|item| *item == level)
+    };
+    let signals: Vec<&str> = output
+        .get("signals")
+        .and_then(Value::as_array)
         .into_iter()
-        .map(|key| Grounded::new("classification", key, text_of(output, key)))
-        .collect()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|name| template::SIGNALS.iter().any(|(known, _, _)| known == name))
+        .collect();
+    let mut sensitivity = text_of(output, "sensitivity");
+    for name in &signals {
+        if let Some((_, floor, _)) = template::SIGNALS.iter().find(|(known, _, _)| known == name)
+            && rank(floor) > rank(sensitivity)
+        {
+            sensitivity = floor;
+        }
+    }
+    vec![
+        Grounded::new("classification", "category", text_of(output, "category")),
+        Grounded::new("classification", "sensitivity", sensitivity),
+        Grounded::new("classification", "signals", &signals.join(",")),
+    ]
 }
 
 #[cfg(test)]
@@ -377,6 +505,139 @@ mod tests {
         assert_eq!(relations[2].reason, Some("bad_endpoint"));
         assert_eq!(relations[3].reason, Some("bad_endpoint"));
         assert_eq!(relations[4].reason, Some("unknown_type"));
+    }
+
+    #[test]
+    fn llm_004_reversed_relation_is_taken_in_the_direction_the_ontology_allows() {
+        // 部门 member_of 人不合本体，人 member_of 部门合：按反方向接受；两个方向都不合的照旧拒绝；
+        // 反过来之后与已有的同一条关系重复的只留一条。
+        let output = json!({
+            "entities": [
+                {"type": "person", "text": "李四"},
+                {"type": "department", "text": "财务部"},
+                {"type": "business_system", "text": "OA系统"},
+                {"type": "person", "text": "张三"},
+            ],
+            "relations": [
+                {"type": "member_of", "from": "财务部", "to": "李四", "evidence": "李四  是 财务部 的成员"},
+                {"type": "member_of", "from": "李四", "to": "财务部", "evidence": "李四  是 财务部 的成员"},
+                {"type": "responsible_for", "from": "OA系统", "to": "张三", "evidence": "张三负责ＯＡ系统的运维"},
+                {"type": "member_of", "from": "OA系统", "to": "张三", "evidence": "张三负责ＯＡ系统"},
+            ],
+        });
+        let results = extraction(&blocks(), &output);
+        let relations: Vec<_> = results
+            .iter()
+            .filter(|item| item.kind == "relation")
+            .collect();
+        assert_eq!(relations.len(), 3, "{relations:?}");
+        assert!(relations[0].accepted(), "{:?}", relations[0]);
+        assert_eq!(relations[0].from.as_deref(), Some("李四"));
+        assert_eq!(relations[0].to.as_deref(), Some("财务部"));
+        assert_eq!(relations[0].value, "李四 → 财务部");
+        assert!(relations[1].accepted(), "{:?}", relations[1]);
+        assert_eq!(relations[1].from.as_deref(), Some("张三"));
+        assert_eq!(relations[2].reason, Some("bad_endpoint"));
+    }
+
+    #[test]
+    fn llm_004_half_sentence_evidence_is_widened_to_the_whole_sentence() {
+        // 依据只摘了半句、另一端在同一句里：以整句为依据；整句里也没有的照旧拒绝；依据不是原文的照旧拒绝。
+        let blocks = vec![(
+            "b1".to_string(),
+            "备忘：域控主机是 dc01，由信息安全部的吴刚管理。另有主机 web-02。".to_string(),
+        )];
+        let output = json!({
+            "entities": [
+                {"type": "person", "text": "吴刚"},
+                {"type": "host", "text": "dc01"},
+                {"type": "host", "text": "web-02"},
+            ],
+            "relations": [
+                {"type": "responsible_for", "from": "吴刚", "to": "dc01", "evidence": "由信息安全部的吴刚管理"},
+                {"type": "responsible_for", "from": "吴刚", "to": "web-02", "evidence": "由信息安全部的吴刚管理"},
+                {"type": "manages", "from": "dc01", "to": "web-02", "evidence": "dc01 管理 web-02"},
+            ],
+        });
+        let results = extraction(&blocks, &output);
+        let relations: Vec<_> = results
+            .iter()
+            .filter(|item| item.kind == "relation")
+            .collect();
+        assert!(relations[0].accepted(), "{:?}", relations[0]);
+        assert_eq!(
+            relations[0].evidence.as_deref(),
+            Some("备忘：域控主机是 dc01，由信息安全部的吴刚管理。")
+        );
+        assert_eq!(
+            (relations[0].offset, relations[0].length),
+            (Some(0), Some(26))
+        );
+        assert_eq!(relations[1].reason, Some("no_evidence"));
+        assert_eq!(relations[2].reason, Some("no_evidence"));
+    }
+
+    #[test]
+    fn llm_004_sensitivity_is_raised_to_the_floor_of_the_signals() {
+        let level = |output: Value| {
+            let results = classification(&output);
+            (results[1].value.clone(), results[2].value.clone())
+        };
+        // 勾了证件号却给 sensitive：取底线 secret。
+        assert_eq!(
+            level(
+                json!({"category": "inventory", "signals": ["personal_contact", "id_number"], "sensitivity": "sensitive"})
+            ),
+            (
+                "secret".to_string(),
+                "personal_contact,id_number".to_string()
+            )
+        );
+        // 只往高调，不往低调；不认识的要素不算。
+        assert_eq!(
+            level(
+                json!({"category": "log", "signals": ["public_release", "made_up"], "sensitivity": "secret"})
+            ),
+            ("secret".to_string(), "public_release".to_string())
+        );
+        // 没有要素：照模型给的。
+        assert_eq!(
+            level(json!({"category": "report", "signals": [], "sensitivity": "internal"})),
+            ("internal".to_string(), String::new())
+        );
+    }
+
+    #[test]
+    fn llm_004_secret_or_deterministic_values_under_another_type_are_rejected() {
+        // 模型把口令安成 AD 域、把 IP 安成主机、把手机号安成数据库：一律拒绝，正常的名字照常通过。
+        let blocks = vec![(
+            "b1".to_string(),
+            "张伟把 OA 系统迁到 oa-app-03，口令 Lc@2026!xy，地址 10.20.3.15，域 corp.jiuyu.internal，电话 138-0013-8000，库 policy_db。"
+                .to_string(),
+        )];
+        let output = json!({"entities": [
+            {"type": "ad_domain", "text": "Lc@2026!xy"},
+            {"type": "host", "text": "10.20.3.15"},
+            {"type": "database", "text": "138-0013-8000"},
+            {"type": "host", "text": "oa-app-03"},
+            {"type": "ad_domain", "text": "corp.jiuyu.internal"},
+            {"type": "database", "text": "policy_db"},
+            {"type": "network_zone", "text": "Lc@2026!xy"},
+        ], "relations": []});
+        let results = extraction(&blocks, &output);
+        let reasons: Vec<Option<&str>> = results.iter().map(|item| item.reason).collect();
+        assert_eq!(
+            reasons,
+            vec![
+                Some("bad_format"),
+                Some("forbidden_type"),
+                Some("forbidden_type"),
+                None,
+                None,
+                None,
+                Some("bad_format"),
+            ]
+        );
     }
 
     #[test]
