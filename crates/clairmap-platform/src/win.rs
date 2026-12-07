@@ -1041,12 +1041,21 @@ pub mod probe {
 
     /// 当前所有 WerFault.exe / WerFaultSecure.exe 的 PID。
     pub fn wer_fault_pids() -> HashSet<u32> {
-        let mut pids = HashSet::new();
+        wer_fault_processes()
+            .into_iter()
+            .map(|(pid, _)| pid)
+            .collect()
+    }
+
+    /// 当前所有 WerFault.exe / WerFaultSecure.exe：（PID，父进程 PID）。对照组的诊断用它高频轮询，
+    /// 看有没有父进程是探针、活得很短的 WerFault（规范第 16.3 节）。
+    pub fn wer_fault_processes() -> Vec<(u32, u32)> {
+        let mut found = Vec::new();
         // SAFETY: 标准的 ToolHelp 进程枚举；快照句柄用后关闭。
         unsafe {
             let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
             if snapshot == INVALID_HANDLE_VALUE {
-                return pids;
+                return found;
             }
             let mut entry: PROCESSENTRY32W = std::mem::zeroed();
             entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
@@ -1059,13 +1068,13 @@ pub mod probe {
                     .unwrap_or(entry.szExeFile.len());
                 let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
                 if name == "werfault.exe" || name == "werfaultsecure.exe" {
-                    pids.insert(entry.th32ProcessID);
+                    found.push((entry.th32ProcessID, entry.th32ParentProcessID));
                 }
                 more = Process32NextW(snapshot, &mut entry) != 0;
             }
             CloseHandle(snapshot);
         }
-        pids
+        found
     }
 }
 
