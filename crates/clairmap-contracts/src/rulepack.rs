@@ -138,8 +138,10 @@ pub enum RuleCategory {
 }
 
 /// 匹配器。
+///
+/// 不认识的字段一律拒绝：把 `exclude`、`validators` 这类规则级字段误写进匹配器时要报错，不能静默忽略。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Matcher {
     /// 多模式关键词匹配（Aho-Corasick）。
     Keywords {
@@ -595,6 +597,7 @@ mod tests {
             "/rules/0/attributes/0",
             "/rules/0/bind_siblings/0",
             "/rules/0/context",
+            "/rules/0/matcher",
             "/example_ranges/0",
         ] {
             let mut pack = extended_pack();

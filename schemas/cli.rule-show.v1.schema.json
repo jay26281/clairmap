@@ -469,9 +469,10 @@
       "type": "object"
     },
     "Matcher": {
-      "description": "匹配器。",
+      "description": "匹配器。\n\n不认识的字段一律拒绝：把 `exclude`、`validators` 这类规则级字段误写进匹配器时要报错，不能静默忽略。",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "多模式关键词匹配（Aho-Corasick）。",
           "properties": {
             "case_insensitive": {
@@ -510,6 +511,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "正则：Rust `regex` 语法，线性时间，不支持回溯引用与环视（EXT-004）。",
           "properties": {
             "pattern": {
@@ -535,6 +537,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "键值匹配（ADR-0039 D96 第 1 点、D98 第 6 点）：匹配 IR 的 `key_value` 与 `metadata` 块\n（键名为 `key` 或 `name`）。配置文件、密钥元数据、移动应用包元数据都走它。",
           "properties": {
             "key_pattern": {
@@ -576,6 +579,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "YARA-X 规则，用于分类，产出标签（EXT-003）。",
           "properties": {
             "source": {
