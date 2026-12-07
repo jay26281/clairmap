@@ -472,6 +472,7 @@ const FINDINGS=[
 const AUDIT=[
  ["14:05:12","parse","成功","gui","离港前置机迁移割接检查清单.md","沙箱 L2 · clairmap.text 1.3"],
  ["14:02:40","import","成功","gui","批次 3 · 5 个文件","导入 4 · 重复 1"],
+ ["14:01:30","mask_mode_change","成功","gui","全局配置","关闭遮挡模式（回到缺省）"],
  ["13:58:03","reveal_secret","成功","gui","实体 前置机管理口令","遮挡模式下查看明文"],
  ["13:40:11","mask_mode_change","成功","gui","全局配置","开启遮挡模式"],
  ["11:44:56","parse","失败","gui","VPN 账号清单.7z","需要口令"],
@@ -485,7 +486,7 @@ const AUDIT=[
 
 /* ---------- 状态 ---------- */
 const S={
- page:"docs",project:"p1",mask:true,stages:false,notes:true,theme:"light",width:"fill",
+ page:"docs",project:"p1",mask:false,stages:false,notes:true,theme:"light",width:"fill",
  ov:null,ovArg:null,cmdQ:"",cmdIdx:0,
  doc:"d2",docFilter:"all",docView:"docs",batch:null,open:{d5:true},nameQ:"",
  layers:{rules:true,ents:true},find:false,findQ:"",insp:"auto",inspTab:"ents",hl:null,sheet:0,
@@ -815,7 +816,7 @@ function docInspector(d){
 /* ---------- 检索 ---------- */
 function pageSearch(){
  const res=[
-  ["d2","离港前置机迁移割接检查清单.md",["管理账号 dcs_admin 的<mark class='find'>口令</mark> ●●● 割接后立即更换","确认备用链路的拨号<mark class='find'>口令</mark>已更新"],"1.1 账号与口令"],
+  ["d2","离港前置机迁移割接检查清单.md",[`管理账号 dcs_admin 的<mark class='find'>口令</mark> ${sec("s1")} 割接后立即更换`,"确认备用链路的拨号<mark class='find'>口令</mark>已更新"],"1.1 账号与口令"],
   ["d7","访谈：值班席口令每季度才换",["<mark class='find'>口令</mark>每季度才换一次，写在交接本第一页","前置机管理<mark class='find'>口令</mark>由周立衡保管"],"第 1–2 段"],
   ["d3","关于冬春航季换季前完成离港与机务系统口令整治的通知.ofd",["完成离港、订座、机务维修等系统的管理账号与<mark class='find'>口令</mark>整治"],"第 1 页"],
   ["d1","离港订座机务等系统管理账号台账.xlsx",["表头：序号 | 系统 | 主机 | 账号 | <mark class='find'>口令</mark> | 责任人"],"账号台账 · E1"],
@@ -1039,7 +1040,7 @@ function pageSettings(){
 function pageAudit(){
  const a=S.audit!=null?AUDIT[S.audit]:null;
  return `<div class="split"><div class="col-detail"><div class="lhead" style="background:var(--bg1)"><div class="row"><h2>审计</h2><span class="grow"></span><div class="row" style="gap:4px">${[["project","当前项目"],["global","全局"],["all","全部"]].map(s=>`<button class="chip ${S.auditScope===s[0]?"on":""}" data-a="ascope" data-v="${s[0]}">${s[1]}</button>`).join("")}</div><button class="btn sm" data-a="toast" data-v="校验审计链：重算哈希链并核对检查点签名，全部 3 条链完整（LOG-002）">${i("shield")}校验审计链</button></div>
- <div class="row" style="gap:6px;flex-wrap:wrap"><select><option>动作：全部</option><option>import</option><option>parse</option><option>reveal_secret</option></select><select><option>入口：全部</option><option>gui</option><option>cli</option><option>mcp</option></select><select><option>结果：全部</option><option>成功</option><option>失败</option></select><input placeholder="从" style="width:110px"><input placeholder="到" style="width:110px"><span class="t3">11 条</span></div></div>
+ <div class="row" style="gap:6px;flex-wrap:wrap"><select><option>动作：全部</option><option>import</option><option>parse</option><option>reveal_secret</option></select><select><option>入口：全部</option><option>gui</option><option>cli</option><option>mcp</option></select><select><option>结果：全部</option><option>成功</option><option>失败</option></select><input placeholder="从" style="width:110px"><input placeholder="到" style="width:110px"><span class="t3">${AUDIT.length} 条</span></div></div>
  <div class="lbody" style="background:var(--bg1)"><table class="tbl"><tr><th>时间</th><th>动作</th><th>结果</th><th>入口</th><th>对象</th></tr>${AUDIT.map((r,k)=>`<tr class="click ${S.audit===k?"on":""}" data-a="audit" data-v="${k}"><td>${r[0]}</td><td class="mono">${r[1]}</td><td>${r[2]==="成功"?r[2]:`<span style="color:var(--danger)">${r[2]}</span>`}</td><td>${r[3]}</td><td class="ell" style="max-width:300px">${esc(r[4])}</td></tr>`).join("")}</table></div></div>
  ${a?`<aside class="col-insp on" style="position:relative;box-shadow:none"><div class="ihead"><b style="padding-left:6px" class="grow">事件详情</b><button class="ibtn" data-a="audit" data-v="">${i("x")}</button></div><div class="ibody"><div class="kv"><span class="k">时间</span><span>${a[0]}</span><span class="k">动作</span><span class="mono">${a[1]}</span><span class="k">结果</span><span>${a[2]}</span><span class="k">入口</span><span>${a[3]}</span><span class="k">对象</span><span>${esc(a[4])}</span><span class="k">补充</span><span>${esc(a[5])}</span><span class="k">客户端</span><span class="mono">工作本-01</span><span class="k">序号</span><span>31</span><span class="k">链</span><span>项目链 · 哈希完整</span></div></div></aside>`:""}</div>`;
 }
@@ -1137,7 +1138,7 @@ function palette(){
 /* ---------- 设计说明（每页） ---------- */
 const NOTES={
  overview:["概览","项目的首页：现在什么样、下一步做什么",["待处理摘要放在最上面，点进去直接筛到那一类","数量卡可点，进对应页面","资料构成：按类别的条形，点一条把资料筛到那一类；右侧是未分类、待确认与敏感级别的计数（6.17）","导入在顶栏右上角，任何页面都能用；遮挡模式改到 应用设置 → 显示（用户 2026-12-07）","空项目时整页是拖放区（新建一个项目或切到“默认项目”看）","数量来自一个只读的项目统计命令（U12）"],"gui.md 6.3 · PRJ-005 · PRJ-008"],
- docs:["资料与阅读器","列表—详情—检视器三栏；导入、记一条是动作，不占导航",["“导入”在顶栏右上角，这里不重复；遮挡模式的开关在 应用设置 → 显示","筛选条：种类、状态；“导入记录”是同一页的另一个视图，批次是筛选条件","资料分类（6.17）：每行右侧是类别，虚线加问号的是待确认的建议；筛选条里可按类别筛、按类别分组","阅读器标题旁的类别可点，打开检视器的“分类”：类别、敏感级别、标签各带来源（人工 / 规则 / 模型），“改…”打开分类选择；试试“外委单位机场VPN接入说明.mht”的建议","压缩包就地展开子文件；需要口令、失败、不支持只在不正常时标出","正文在固定外观的“资料内容”区里，资料里的文字冒充不了界面","叠加层：实体提及（底色）、规则命中（虚下划线），可分别开关","检视器：本文的实体（点一个高亮全部位置）、出处、处理记录；窗口窄于 1440 时收起，用标题栏的按钮打开","遮挡模式下口令显示为圆点，点眼睛查看（记审计），复制后 30 秒清除","试试：选“离港订座…台账.xlsx”看工作表；选“VPN 账号清单.7z”看需要口令；Ctrl+F 查“口令”"],"gui.md 6.4、6.5、6.17、8.1、8.2 · PRV-001–004 · ING-004/009 · EXT-003 · LLM-006 · U14"],
+ docs:["资料与阅读器","列表—详情—检视器三栏；导入、记一条是动作，不占导航",["“导入”在顶栏右上角，这里不重复；遮挡模式的开关在 应用设置 → 显示","筛选条：种类、状态；“导入记录”是同一页的另一个视图，批次是筛选条件","资料分类（6.17）：每行右侧是类别，虚线加问号的是待确认的建议；筛选条里可按类别筛、按类别分组","阅读器标题旁的类别可点，打开检视器的“分类”：类别、敏感级别、标签各带来源（人工 / 规则 / 模型），“改…”打开分类选择；试试“外委单位机场VPN接入说明.mht”的建议","压缩包就地展开子文件；需要口令、失败、不支持只在不正常时标出","正文在固定外观的“资料内容”区里，资料里的文字冒充不了界面","叠加层：实体提及（底色）、规则命中（虚下划线），可分别开关","检视器：本文的实体（点一个高亮全部位置）、出处、处理记录；窗口窄于 1440 时收起，用标题栏的按钮打开","遮挡模式缺省关闭（D17），口令直接显示明文；在 应用设置 → 显示 打开后显示为圆点，点眼睛查看（记审计）。复制后 30 秒清除","试试：选“离港订座…台账.xlsx”看工作表；选“VPN 账号清单.7z”看需要口令；Ctrl+F 查“口令”"],"gui.md 6.4、6.5、6.17、8.1、8.2 · PRV-001–004 · ING-004/009 · EXT-003 · LLM-006 · U14"],
  search:["检索","全文与结构化检索，结果带定位与上下文",["左侧按实体类型、文件类型、来源、时间筛选","结果按资料分组，片段点开在阅读器定位","跨项目检索缺省关闭，开启后只给项目与命中数"],"gui.md 6.6 · SCH-001/002 · PRJ-010 · 落地：G3"],
  entities:["实体","按本体的 11 个大类组织；候选、确认、驳回一眼可辨",["左：大类与数量；中：列表与状态筛选；右：详情","详情按本体属性词表通用渲染，62 个类型不逐个写页面","证据一键回到原文；关系里的对象都可点","驳回后有 8 秒“撤销”（U5），不弹确认框","示例只填了“凭据与密钥”“网络与 Web 资产”"],"gui.md 6.7、10.4 · GRF-001 · ERS-005 · 落地：G4"],
  graph:["图谱","形状表示类别，颜色只表示风险（U4）",["单击选中，右侧显示相邻与证据","双击“离港系统”展开邻居（会多出机务维修系统）","左上筛选类别与状态，虚线是候选","可保存命名视图；路径分析是 M4"],"gui.md 6.8 · GRF-005/006 · 落地：G5（渲染库待定 U11）"],
@@ -1292,6 +1293,7 @@ window.addEventListener("drop",e=>{e.preventDefault();dragDepth=0;S.drag=false;c
  if(h.get("g")==="1")S.g.expanded=true;
  if(h.get("itab")){S.inspTab=h.get("itab");if(!h.get("insp"))S.insp="on";}
  if(h.get("dcat"))S.dcat=h.get("dcat");
+ if(h.get("mask")==="1")S.mask=true;
  if(h.get("group")==="1")S.dgroup=true;
  if(h.get("pick")){S.pick=h.get("pick");S.ov="dcatset";}
 })();
