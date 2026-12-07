@@ -323,6 +323,7 @@
 - Windows 上的可执行文件静态链接 C 运行库（`.cargo/config.toml` 给 MSVC 目标加 `+crt-static`，ADR-0026 补充）：干净的 Windows Server 2016
   上缺 VC 运行库时 `clairmap.exe` 起不来（0xC0000135）。`cargo xtask ci` 在 Windows 上新增一步（也可单独运行 `cargo xtask crt-static`）：
   读产品可执行文件的 PE 导入表与延迟导入表，导入 vcruntime、msvcp、ucrtbase、api-ms-win-crt 类 DLL 即失败；工作区里没登记的可执行文件也报错。
+- CI 精简（2026-12-07，不减少代码变更得到的检查）：同一个 PR 有新推送时取消还在跑的旧运行；只改了文档的变更（`docs/` 下的文件与根目录的 `*.md`）不跑 test 与两个矩阵任务，改跑 docs-checks（新命令 `cargo xtask checks`：fmt 与 Schema、本体、需求、架构、追溯，与 `cargo xtask ci` 开头的几步是同一份定义；再跑 `xtask` 与 `clairmap-rules` 的测试）；推送到 main 时 test 不再跑 ubuntu-22.04（PR 上三个平台照旧）。
 
 ### Fixed
 

@@ -79,6 +79,8 @@ const USAGE: &str = "用法：cargo xtask <命令>
   crt-static            仅 Windows：构建登记的产品可执行文件（clairmap.exe 与 clairmap-worker.exe），读 PE 导入表与延迟导入表，
                         导入了 C 运行库（vcruntime*、msvcp*、ucrtbase*、api-ms-win-crt-*）即失败；工作区里没登记的
                         可执行文件也报错（ADR-0026 补充：静态链接 C 运行库）。其他平台什么也不做
+  checks                只跑秒级检查：fmt 与 schema / ontology / reqs / arch / trace（与 ci 开头的那几步是同一份定义）；
+                        只改了文档的变更在 GitHub 工作流里跑它（docs-checks 任务），不构建核心、不跑 clippy 与 test
   ci                    先检查 Windows 工具链为 MSVC（ADR-0026）、openssl-src 用的 perl 可用（ADR-0029），
                         再依次运行 fmt、秒级的 schema / ontology / reqs / arch / trace 检查，然后是耗时的 clippy
                         （全工作区含测试目标一次，clairmap-core 与 clairmap-cli 按发布构建的特性集不含测试目标再一次，
@@ -130,6 +132,7 @@ fn run() -> Result<()> {
         "eval-parse" => eval_parse::run_command(&root, rest),
         "eval-extract" => eval_extract::run_command(&root, rest),
         "sandbox-matrix" => sandbox_matrix::run(&root, rest),
+        "checks" => quick_checks(&root),
         "ci" => ci(&root),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
@@ -260,6 +263,25 @@ fn slow_cargo_steps(locked: bool) -> [Vec<&'static str>; 4] {
     ]
 }
 
+/// 秒级检查：格式、Schema、本体、需求、架构、追溯。`cargo xtask ci` 的开头与 `cargo xtask checks` 都走这里，
+/// 两处是同一份定义。只改了文档的变更在 GitHub 工作流里只跑 `checks`（docs-checks 任务）：文档能影响的检查都在这几步里
+/// （测试里嵌入文档的 crate 由该任务另外跑它们的测试），不需要构建核心。
+fn quick_checks(root: &Path) -> Result<()> {
+    cargo(root, &["fmt", "--all", "--", "--check"])?;
+    schema::run(root, true)?;
+    ontology::run(root)?;
+    reqs::run(root)?;
+    arch::run(root)?;
+    trace::run(
+        root,
+        &trace::Options {
+            out: Some(root.join("target").join("traceability.md")),
+            phase: None,
+            strict: false,
+        },
+    )
+}
+
 /// `cargo xtask ci` 的步骤顺序：便宜的检查（格式、Schema、本体、需求、架构、追溯）在前，
 /// 首次构建要十几分钟的 clippy 在后，违规不必等测试跑完才暴露；接着构建带 `test-kinds` 的 worker
 /// （[`sandbox_matrix::build_test_worker`]）与生产形态的 worker（[`sandbox_matrix::build_production_worker`]），
@@ -274,19 +296,7 @@ fn ci(root: &Path) -> Result<()> {
     // openssl-src 需要可用的 perl（Windows：原生 Windows Perl；Linux 与 macOS：完整 perl），
     // 缺了要到编译 OpenSSL 时才报错（ADR-0029 第 5 条）
     openssl_perl::check(root)?;
-    cargo(root, &["fmt", "--all", "--", "--check"])?;
-    schema::run(root, true)?;
-    ontology::run(root)?;
-    reqs::run(root)?;
-    arch::run(root)?;
-    trace::run(
-        root,
-        &trace::Options {
-            out: Some(root.join("target").join("traceability.md")),
-            phase: None,
-            strict: false,
-        },
-    )?;
+    quick_checks(root)?;
     // 真模型的 OCR 测试读 CLAIRMAP_OCR_MODELS：设了就先核对模型（ADR-0037 D73）
     ocr_models::check_env()?;
     let locked = std::env::var_os("CI").is_some();
