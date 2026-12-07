@@ -2,7 +2,9 @@
 
 mod arch;
 mod bench;
+mod bench_extract;
 mod crt_static;
+mod eval_extract;
 mod eval_parse;
 mod licenses;
 mod lints;
@@ -51,6 +53,10 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         导入基准：合成 N 个文件共约 M MiB（--mixed 为少量巨大文件加大量小文件），驱动 release 版
                         `clairmap import`，输出文件每秒、MiB 每秒与峰值内存；先导入一遍新内容，再导入一遍重复（NFR-001、NFR-002）。
                         10 万文件的手工验收见 docs/acceptance/M1.md；CI 只跑缩小规模的冒烟
+  bench-extract [--mb <N>] [--dict-terms <K>] [--threads 1] [--by-pack]
+                        抽取吞吐基准（ADR-0039 D100 第 4 点、D101 第 6 点；EXT-001）：生成合成文本（日志、配置键值、
+                        表格、自由文本，按比例埋入虚构值），单线程跑全部内置包加一个 K 词的关键词词典，报 MiB/s、
+                        候选数与（--by-pack 时）各包的耗时占比；目标单核 ≥ 10 MiB/s 只标注、不让命令失败
   sandbox-matrix [--disposable-runner-i-understand] [--group all|escape|crash|core] [--expect-core-pattern pipe|file]
                         只在一次性运行器上跑的沙箱用例（ADR-0034；规范第 16.2、16.3、16.6 节）：构建带 test-kinds 的 worker，
                         设 CLAIRMAP_DISPOSABLE_RUNNER=1 与 CLAIRMAP_TEST_WORKER_EXE，跑 clairmap-platform 的 test-support（escape）与
@@ -63,6 +69,12 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         解析评测（ADR-0035 D58；PRS-003、PRS-012）：用构建好的 clairmap-worker 逐个解析 testdata/corpus
                         里的文件，按 manifest.json 的标注核对编码与扩展名不符，按格式报成功 / partial / failed /
                         unsupported、块数与编码符合情况
+  eval-extract --worker <路径> [--corpus <目录>] [--industry <名>] [--no-ocr] [--types] [--out <文件>]
+                        [--check] [--baseline <文件>] [--write-baseline]
+                        抽取评测与 CI 回归（ADR-0039 D100；ARC-012、EXT-006、EXT-008）：复用 eval-parse 的语料遍历与
+                        解析，用内置规则包抽取，按 manifest.json 的 planted[] 报各类型的召回与精确率、按行业与类型的
+                        明细，并给噪声集的误报率；--check 与 testdata/eval/extract-baseline.json 比较，指标下降超过
+                        阈值即失败（门槛不达标只在报告里标出）
   crt-static            仅 Windows：构建登记的产品可执行文件（clairmap.exe 与 clairmap-worker.exe），读 PE 导入表与延迟导入表，
                         导入了 C 运行库（vcruntime*、msvcp*、ucrtbase*、api-ms-win-crt-*）即失败；工作区里没登记的
                         可执行文件也报错（ADR-0026 补充：静态链接 C 运行库）。其他平台什么也不做
@@ -111,8 +123,10 @@ fn run() -> Result<()> {
         ),
         "arch" => arch::run(&root),
         "bench-import" => bench::run_command(&root, rest),
+        "bench-extract" => bench_extract::run_command(&root, rest),
         "crt-static" => crt_static_command(&root),
         "eval-parse" => eval_parse::run_command(&root, rest),
+        "eval-extract" => eval_extract::run_command(&root, rest),
         "sandbox-matrix" => sandbox_matrix::run(&root, rest),
         "ci" => ci(&root),
         "help" | "--help" | "-h" => {
@@ -124,7 +138,7 @@ fn run() -> Result<()> {
 }
 
 /// 工作区根目录：xtask 位于根目录下一层。
-fn workspace_root() -> PathBuf {
+pub(crate) fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask 位于工作区根目录下")
@@ -246,7 +260,9 @@ fn slow_cargo_steps(locked: bool) -> [Vec<&'static str>; 4] {
 
 /// `cargo xtask ci` 的步骤顺序：便宜的检查（格式、Schema、本体、需求、架构、追溯）在前，
 /// 首次构建要十几分钟的 clippy 在后，违规不必等测试跑完才暴露；接着构建带 `test-kinds` 的 worker
-/// （[`sandbox_matrix::build_test_worker`]）与生产形态的 worker（[`sandbox_matrix::build_production_worker`]），带着两者的路径跑
+/// （[`sandbox_matrix::build_test_worker`]）与生产形态的 worker（[`sandbox_matrix::build_production_worker`]），
+/// 用刚构建的生产形态 worker 跑一次 `eval-extract --check --no-ocr`（ARC-012 的抽取回归，Windows 与 Linux 都跑；
+/// 没有沙箱 worker 的平台跳过），再带着两者的路径跑
 /// `cargo test --workspace`（`CLAIRMAP_TEST_WORKER_EXE`、`CLAIRMAP_TEST_PROD_WORKER_EXE`），再跑 worker 在 `test-kinds` 下的测试
 /// （[`sandbox_matrix::worker_test_steps`]）；Windows 上接着检查产品可执行文件不导入 C 运行库（[`crt_static::check`]），
 /// 然后是崩溃矩阵（[`sandbox_matrix::crash_matrix_step`]），最后是缩小规模的导入基准冒烟。GitHub 工作流直接运行本命令。
@@ -280,6 +296,7 @@ fn ci(root: &Path) -> Result<()> {
     // 两份 worker 都复制到不会被下面的 test 覆盖的位置，经环境变量交给核心的测试（规范第 16.4 节）：带 test-kinds 的给起真
     // 进程的用例，生产形态的（不带 test-kinds，Linux 上同样是 musl）给用真解析器跑端到端的用例。
     let mut envs: Vec<(&str, std::ffi::OsString)> = Vec::new();
+    let mut prod_worker: Option<PathBuf> = None;
     for (key, worker) in [
         (
             sandbox_matrix::WORKER_ENV,
@@ -291,8 +308,17 @@ fn ci(root: &Path) -> Result<()> {
         ),
     ] {
         if let Some(worker) = worker {
+            if key == sandbox_matrix::PROD_WORKER_ENV {
+                prod_worker = Some(worker.clone());
+            }
             envs.push((key, worker.into_os_string()));
         }
+    }
+    // 规则抽取的 CI 回归（ARC-012、ADR-0039 D100 第 3 点）：刚构建的生产形态 worker 跑语料里非 OCR 的部分，
+    // 与提交的基线比较；指标下降超过阈值即失败。没有沙箱 worker 的平台（macOS）跳过。
+    match &prod_worker {
+        Some(worker) => eval_extract::run_ci(root, worker)?,
+        None => println!("本平台没有生产形态的 worker，跳过 eval-extract 的 CI 回归"),
     }
     let test: Vec<String> = test.iter().map(|arg| (*arg).to_string()).collect();
     sandbox_matrix::cargo_with_env(root, &test, &envs)?;
@@ -551,6 +577,30 @@ mod tests {
             !body.contains("sandbox_matrix::run"),
             "ci 不得调用 sandbox-matrix"
         );
+    }
+
+    /// ARC-012：ci 在构建生产形态 worker 之后跑 `eval-extract --check --no-ocr`。
+    // REQ: ARC-012
+    #[test]
+    fn arc_012_ci_runs_eval_extract_check() {
+        let root = super::workspace_root();
+        let source = std::fs::read_to_string(root.join("xtask/src/main.rs")).expect("读取 main.rs");
+        let body = source
+            .split("fn ci(root: &Path)")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("找到 fn ci");
+        assert!(
+            body.contains("eval_extract::run_ci"),
+            "ci 应在构建生产形态 worker 之后跑 eval-extract"
+        );
+        let extract = std::fs::read_to_string(root.join("xtask/src/eval_extract.rs"))
+            .expect("读取 eval_extract.rs");
+        assert!(
+            extract.contains("\"--check\"") && extract.contains("\"--no-ocr\""),
+            "eval-extract 的 CI 步骤应带 --check 与 --no-ocr"
+        );
+        assert!(super::USAGE.contains("eval-extract"));
     }
 
     #[test]
