@@ -66,6 +66,9 @@ pub const USAGE: &str = "用法：cargo xtask eval-extract --worker <clairmap-wo
   --corpus <目录>      语料根目录；缺省 testdata/corpus（每个一级目录一个行业、带 manifest.json）
   --industry <名>      只评测这个行业（一级目录名），可以给多次；缺省全部
   --no-ocr             跳过图片、PDF 不做 OCR（CI 用；语料里图片上的埋设值因此没有提及）
+  --ocr-models <目录>  三份 OCR 模型所在目录（.github/scripts/install-ocr-models.sh 准备）；给了图片与扫描页
+                       才真的做 OCR，不给时 OCR 降级为不可用。不与 --no-ocr、--check、--write-baseline 同用
+                       （基线只记不做 OCR 的口径）
   --types              按类型的明细（命中方式与精确率的拆分）
   --out <文件>         把报告写进文件（同时打印到标准输出）
   --dump-misses <文件> 把未命中的埋入值、所在文件、块种类与文本片段写进文件（调试用）。
@@ -93,6 +96,8 @@ pub struct Options {
     pub corpus: PathBuf,
     pub industries: Vec<String>,
     pub no_ocr: bool,
+    /// OCR 模型目录（`--ocr-models`）：给了才真的做 OCR。
+    pub ocr_models: Option<PathBuf>,
     pub types_detail: bool,
     pub out: Option<PathBuf>,
     /// 未命中埋入值的排查输出（含语料里的值；只允许写到 `target/` 下）。
@@ -107,9 +112,10 @@ pub struct Options {
 
 /// 解析参数（不含子命令名）。
 pub fn parse(args: &[String]) -> Result<Options> {
-    const FLAGS_WITH_VALUE: [&str; 8] = [
+    const FLAGS_WITH_VALUE: [&str; 9] = [
         "--worker",
         "--corpus",
+        "--ocr-models",
         "--industry",
         "--out",
         "--baseline",
@@ -146,13 +152,22 @@ pub fn parse(args: &[String]) -> Result<Options> {
     if check && !industries.is_empty() {
         bail!("--check 比较的是整个语料的基线，不能与 --industry 同用");
     }
+    let no_ocr = args.iter().any(|arg| arg == "--no-ocr");
+    let ocr_models = flag_value(args, "--ocr-models").map(PathBuf::from);
+    if ocr_models.is_some() && no_ocr {
+        bail!("--ocr-models 与 --no-ocr 不能同时用");
+    }
+    if ocr_models.is_some() && (check || write_baseline) {
+        bail!("基线只记不做 OCR 的口径：--ocr-models 不能与 --check、--write-baseline 同用");
+    }
     Ok(Options {
         worker: PathBuf::from(worker),
         corpus: PathBuf::from(
             flag_value(args, "--corpus").unwrap_or_else(|| "testdata/corpus".to_string()),
         ),
         industries,
-        no_ocr: args.iter().any(|arg| arg == "--no-ocr"),
+        no_ocr,
+        ocr_models,
         types_detail: args.iter().any(|arg| arg == "--types"),
         out: flag_value(args, "--out").map(PathBuf::from),
         dump_misses: flag_value(args, "--dump-misses").map(PathBuf::from),
@@ -1083,6 +1098,10 @@ fn run(options: &Options) -> Result<Report> {
     let runtime =
         std::env::temp_dir().join(format!("clairmap-eval-extract-{}", std::process::id()));
     fs::create_dir_all(&runtime).with_context(|| format!("创建 {} 失败", runtime.display()))?;
+    if let Some(models) = &options.ocr_models {
+        eval_parse::install_ocr_models(models, &runtime)?;
+    }
+    // 模型拷完再准备启动（Windows 上授权要覆盖 `ocr/` 里的模型）。
     let worker = eval_parse::prepare_launch(&options.worker, &runtime)?;
     let manifests = eval_parse::load_manifests(&options.corpus)?;
     let extensions = load_corpus_extensions(&options.corpus)?;
@@ -1291,6 +1310,7 @@ fn run(options: &Options) -> Result<Report> {
         documents: corpus_documents,
         industries: industries.into_iter().collect(),
         no_ocr: options.no_ocr,
+        ocr_models: options.ocr_models.is_some(),
         types_detail: options.types_detail,
         aggregate,
         types_with_rules: builtin.types,
@@ -1593,6 +1613,8 @@ struct Report {
     pub documents: u64,
     pub industries: Vec<String>,
     pub no_ocr: bool,
+    /// 是否给了 OCR 模型（`--ocr-models`）。
+    pub ocr_models: bool,
     /// 是否输出按类型的明细（`--types`）。
     pub types_detail: bool,
     pub aggregate: Aggregate,
@@ -1656,8 +1678,10 @@ impl Report {
             "- OCR：{}\n",
             if self.no_ocr {
                 "跳过图片、PDF 不做 OCR（--no-ocr）"
+            } else if self.ocr_models {
+                "已给模型（--ocr-models），图片与扫描页真的做 OCR"
             } else {
-                "未跳过（eval-extract 没有接入 OCR 模型，图片与扫描页实际识别不出文字）"
+                "没给 --ocr-models：OCR 降级为不可用，图片与扫描页识别不出文字"
             }
         ));
         out.push_str(&format!(
@@ -2226,6 +2250,26 @@ mod tests {
     }
 
     /// `--dump-mentions`：按类型过滤，标出嵌套提及，带上块种类与片段。
+    /// ARC-012：`--ocr-models` 只出报告，不与跳过 OCR、基线比较或重写基线同用。
+    #[test]
+    fn arc_012_ocr_models_is_parsed_and_excludes_no_ocr_and_baseline_modes() {
+        let args = |list: &[&str]| -> Vec<String> { list.iter().map(|s| s.to_string()).collect() };
+        let options = parse(&args(&["--worker", "w", "--ocr-models", "models"])).expect("解析");
+        assert_eq!(options.ocr_models, Some(PathBuf::from("models")));
+        assert!(!options.no_ocr);
+        assert_eq!(
+            parse(&args(&["--worker", "w"])).expect("解析").ocr_models,
+            None
+        );
+        for extra in ["--no-ocr", "--check", "--write-baseline"] {
+            assert!(
+                parse(&args(&["--worker", "w", "--ocr-models", "models", extra])).is_err(),
+                "--ocr-models 不应与 {extra} 同用"
+            );
+        }
+        assert!(parse(&args(&["--worker", "w", "--ocr-models"])).is_err());
+    }
+
     #[test]
     fn ext_006_mention_dump_filters_types_and_marks_nested() {
         let blocks = vec![DebugBlock {
@@ -2718,6 +2762,7 @@ mod tests {
             documents: 1,
             industries: vec!["finance-bank".to_string()],
             no_ocr: true,
+            ocr_models: false,
             types_detail: false,
             aggregate,
             types_with_rules: BTreeSet::from(["credential".to_string()]),

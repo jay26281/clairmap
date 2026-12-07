@@ -70,7 +70,7 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         解析评测（ADR-0035 D58；PRS-003、PRS-012）：用构建好的 clairmap-worker 逐个解析 testdata/corpus
                         里的文件，按 manifest.json 的标注核对编码与扩展名不符，按格式报成功 / partial / failed /
                         unsupported、块数与编码符合情况
-  eval-extract --worker <路径> [--corpus <目录>] [--industry <名>] [--no-ocr] [--types] [--out <文件>]
+  eval-extract --worker <路径> [--corpus <目录>] [--industry <名>] [--no-ocr | --ocr-models <目录>] [--types] [--out <文件>]
                         [--check] [--baseline <文件>] [--write-baseline]
                         抽取评测与 CI 回归（ADR-0039 D100；ARC-012、EXT-006、EXT-008）：复用 eval-parse 的语料遍历与
                         解析，用内置规则包抽取，按 manifest.json 的 planted[] 报各类型的召回与精确率、按行业与类型的

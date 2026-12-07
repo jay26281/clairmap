@@ -677,7 +677,7 @@ pub fn run(options: &Options) -> Result<Report> {
 }
 
 /// 把三份 OCR 模型拷进 worker 运行时目录的 `ocr/`（worker 预加载时从那里读）；先按契约里的表核对哈希。
-fn install_ocr_models(models: &Path, runtime: &Path) -> Result<()> {
+pub(crate) fn install_ocr_models(models: &Path, runtime: &Path) -> Result<()> {
     let target = runtime.join(clairmap_contracts::ocr::MODEL_DIR);
     fs::create_dir_all(&target).with_context(|| format!("创建 {} 失败", target.display()))?;
     for model in clairmap_contracts::ocr::MODELS {
