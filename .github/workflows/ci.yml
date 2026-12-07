@@ -16,6 +16,13 @@
 #
 # 例外（不是 `cargo xtask ci`）：sandbox-matrix 与 windows-2022-checks 两个任务改机器级设置（挂卷、core_pattern、
 # 注册表、建用户），只在一次性的托管运行器上跑 `cargo xtask sandbox-matrix`（规范第 16.2、16.3、16.6 节）。
+#
+# 三处省时间的安排（都不减少代码变更得到的检查）：
+#   - 同一个 PR 有新的推送时，取消它还在跑的旧运行（concurrency）；推送到 main 与手动触发的运行互不取消。
+#   - 只改了文档的变更（docs/ 下的文件与根目录的 *.md，由 changes 任务用 scripts/detect-docs-only.sh 判断）不跑 test 与两个
+#     矩阵任务，改跑 docs-checks：`cargo xtask checks`（fmt、Schema、本体、需求、架构、追溯，与 `cargo xtask ci` 开头的几步
+#     是同一份定义），再跑测试里嵌入文档的两个 crate 的测试。判断不了的情形一律按全量跑。
+#   - 推送到 main 时 test 不跑 ubuntu-22.04：合并前的 PR 已经在三个平台上测过合并结果，main 上留 ubuntu-24.04 与 windows-2022。
 
 name: ci
 
@@ -28,16 +35,83 @@ on:
 permissions:
   contents: read
 
+# PR 按编号分组：新的推送取消旧的运行。其他事件用运行号，各自成组、互不取消
+# （同一组里排队的运行会被更新的顶掉，main 上连续合并时不能这样）。
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # 变更范围：只改了文档就走 docs-checks，否则走 test 与两个矩阵任务。
+  # PR 上检出的是合并提交，HEAD^1 是目标分支；推送用事件里的 before；手动触发不判断，按全量跑。
+  changes:
+    name: 变更范围
+    runs-on: ubuntu-24.04
+    outputs:
+      docs_only: ${{ steps.detect.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 判断是不是只改了文档
+        id: detect
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          case "$EVENT_NAME" in
+            pull_request) base='HEAD^1' ;;
+            push) base="$PUSH_BEFORE" ;;
+            *) base='' ;;
+          esac
+          docs_only="$(./.github/scripts/detect-docs-only.sh "$base" HEAD)"
+          echo "只改了文档：$docs_only"
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+
+  # 只改了文档时的轻量检查：不构建核心，不跑 clippy 与全量 test。
+  docs-checks:
+    name: docs-checks
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: 秒级检查（cargo xtask checks）
+        run: cargo xtask checks
+
+      # 文档会被编译进测试的 crate：xtask（需求、追溯、本体检查自己的测试）与 clairmap-rules（词表测试嵌入
+      # docs/specs/ontology.md）。再有 crate 在测试里嵌入或读取 docs/ 下的文件，要加到这里。
+      - name: 嵌入文档的测试
+        run: cargo test --locked -p xtask -p clairmap-rules
+
+      - name: 上传追溯矩阵
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: traceability
+          path: target/traceability.md
+          if-no-files-found: ignore
+
   test:
     name: test (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04, windows-2022]
+        # 推送到 main 时不跑 ubuntu-22.04（PR 上三个都跑）
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04", "windows-2022"]' || '["ubuntu-22.04", "ubuntu-24.04", "windows-2022"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -99,7 +173,8 @@ jobs:
   # 测试本身以运行器的普通用户身份运行。
   sandbox-matrix:
     name: sandbox-matrix (ubuntu-24.04)
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     # 这两个任务在托管运行器上第一次跑通之前不拦合并；跑通后去掉这一行
     continue-on-error: true
@@ -174,7 +249,8 @@ jobs:
   #   - LPAC 的网络（直连 AFD、各协议、防火墙四种配置）：未实现
   windows-2022-checks:
     name: windows-2022-checks
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
     runs-on: windows-2022
     # 这两个任务在托管运行器上第一次跑通之前不拦合并；跑通后去掉这一行
     continue-on-error: true
