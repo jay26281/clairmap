@@ -6,11 +6,15 @@
 //! 目标（ADR-0039 D101 第 6 点，★ 待用户定）：Linux 测试机单核 ≥ 10 MiB/s（IR 文本，全部内置包加 1 万词的关键词词典）。
 //! 达不到只在报告里标出，不让命令失败。
 //!
-//! 生成是确定性的（同一种子生成同样的文本与词典，[`generate`]），不读任何输入文件；文本里的值全部是文档保留段、
+//! 生成是确定性的（同一种子生成同样的文本与词典，[`generate`]）；文本里的值全部是文档保留段、
 //! 官方示例值或 RFC 7042 文档 MAC 段这类虚构值，不含任何真实资料。
+//!
+//! `--corpus <目录>` 改读本机的一个日志语料目录（只在本机读入，排查真实日志形态的吞吐用）：目录下的普通文件
+//! （`manifest.json` 除外）按日志形态切块（连续的行凑到 32 行或 8 KiB 一块 `paragraph`，与 worker 的日志模式一致），
+//! 每个文件一份文档，不带基准关键词词典。输出只有数量与耗时，不含任何文本内容。
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -50,6 +54,8 @@ pub const USAGE: &str = "用法：cargo xtask bench-extract [选项]
   --threads <N>      线程数；只支持 1（基准是单线程的，缺省 1）
   --by-pack          另给各内置包的耗时占比（每个包只跑前 4 MiB 样本，不是整段）
   --single-doc       整段文本作为一份文档喂入（缺省按每份 4 MiB 分文档）
+  --corpus <目录>    改读本机的一个日志语料目录（按日志形态切块，每个文件一份文档，不带基准词典；
+                     只输出数量与耗时，不输出文本；不与 --by-pack 同用）
 
 生成日志行、配置键值、表格行与自由文本（按比例埋入各类型的虚构值），单线程跑全部内置规则包加一个
 K 词的关键词词典，报 MiB/s、候选数与（--by-pack 时）各包的耗时占比。目标（ADR-0039 D101 第 6 点，
@@ -67,11 +73,13 @@ pub struct Options {
     pub threads: u32,
     pub by_pack: bool,
     pub single_doc: bool,
+    /// 改读本机的日志语料目录（排查真实日志形态的吞吐用）。
+    pub corpus: Option<PathBuf>,
 }
 
 /// 解析参数（不含子命令名）。
 pub fn parse(args: &[String]) -> Result<Options> {
-    const FLAGS_WITH_VALUE: [&str; 3] = ["--mb", "--dict-terms", "--threads"];
+    const FLAGS_WITH_VALUE: [&str; 4] = ["--mb", "--dict-terms", "--threads", "--corpus"];
     let mut index = 0;
     while index < args.len() {
         let arg = args[index].as_str();
@@ -108,12 +116,21 @@ pub fn parse(args: &[String]) -> Result<Options> {
     if threads != 1 {
         bail!("--threads 只支持 1（基准是单线程的）：{threads}");
     }
+    let by_pack = args.iter().any(|arg| arg == "--by-pack");
+    let corpus = args
+        .iter()
+        .position(|arg| arg == "--corpus")
+        .map(|index| PathBuf::from(args.get(index + 1).expect("--corpus 后面的值已在上面查过")));
+    if corpus.is_some() && by_pack {
+        bail!("--corpus 不与 --by-pack 同用\n\n{USAGE}");
+    }
     Ok(Options {
         mb,
         dict_terms,
         threads: 1,
-        by_pack: args.iter().any(|arg| arg == "--by-pack"),
+        by_pack,
         single_doc: args.iter().any(|arg| arg == "--single-doc"),
+        corpus,
     })
 }
 
@@ -634,20 +651,205 @@ fn scan(
     ))
 }
 
+/// 日志形态的切块参数（与 worker 的日志模式一致）：连续的行凑到这么多行或这么多字节一块。
+const CORPUS_LINES_PER_BLOCK: usize = 32;
+const CORPUS_BYTES_PER_BLOCK: usize = 8 * 1024;
+
+/// 带行结束符的行：`\n` 结尾的行（含 `\r\n`），末尾没有 `\n` 的部分再按单独的 `\r` 切。
+fn lines_with_terminator(text: &str) -> impl Iterator<Item = &str> {
+    let (head, tail) = match text.rfind('\n') {
+        Some(at) => (&text[..at + 1], &text[at + 1..]),
+        None => ("", text),
+    };
+    head.split_inclusive('\n')
+        .filter(|line| !line.is_empty())
+        .chain(tail.split_inclusive('\r'))
+}
+
+/// 一段文本按日志形态切块：连续的行（含行结束符）凑到 32 行或 8 KiB 一块 `paragraph`，凑满时在行尾收块。
+pub(crate) fn corpus_blocks(text: &str) -> Vec<SynthBlock> {
+    let mut blocks = Vec::new();
+    let mut current = String::new();
+    let mut lines = 0_usize;
+    for line in lines_with_terminator(text) {
+        current.push_str(line);
+        lines += 1;
+        if lines >= CORPUS_LINES_PER_BLOCK || current.len() >= CORPUS_BYTES_PER_BLOCK {
+            blocks.push(SynthBlock {
+                kind: BlockKind::Paragraph,
+                text: std::mem::take(&mut current),
+                parent: None,
+            });
+            lines = 0;
+        }
+    }
+    if !current.is_empty() {
+        blocks.push(SynthBlock {
+            kind: BlockKind::Paragraph,
+            text: current,
+            parent: None,
+        });
+    }
+    blocks
+}
+
+/// 读语料目录：目录下的普通文件（递归、按路径排序，`manifest.json` 除外）各成一份文档的块。
+/// 文本只在本机读入内存，不进任何输出。
+fn load_corpus(dir: &Path) -> Result<(Vec<Vec<SynthBlock>>, usize)> {
+    let mut paths: Vec<std::path::PathBuf> = Vec::new();
+    for entry in std::fs::read_dir(dir).with_context(|| format!("读目录 {} 失败", dir.display()))?
+    {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            for sub in std::fs::read_dir(&path)
+                .with_context(|| format!("读目录 {} 失败", path.display()))?
+            {
+                let sub = sub?;
+                if sub.path().is_file() && sub.file_name() != "manifest.json" {
+                    paths.push(sub.path());
+                }
+            }
+        } else if path.is_file() && entry.file_name() != "manifest.json" {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    let mut documents = Vec::new();
+    let mut bytes = 0_usize;
+    for path in &paths {
+        let data = std::fs::read(path).with_context(|| {
+            format!(
+                "读文件 {} 失败",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )
+        })?;
+        let text = String::from_utf8_lossy(&data);
+        let blocks = corpus_blocks(&text);
+        bytes += blocks.iter().map(|block| block.text.len()).sum::<usize>();
+        documents.push(blocks);
+    }
+    Ok((documents, bytes))
+}
+
+/// 语料模式：每个文件的块各成一份文档，合计抽取结果与耗时。
+fn scan_documents(
+    ruleset: &Ruleset,
+    documents: &[Vec<SynthBlock>],
+) -> Result<(Extraction, Duration)> {
+    let start = Instant::now();
+    let mut mentions = Vec::new();
+    let mut stats = ExtractStats::default();
+    let mut truncated = false;
+    for blocks in documents {
+        let (extraction, _) = scan(ruleset, blocks, true)?;
+        mentions.extend(extraction.mentions);
+        stats.blocks += extraction.stats.blocks;
+        stats.bytes += extraction.stats.bytes;
+        stats.candidates += extraction.stats.candidates;
+        stats.suppressed += extraction.stats.suppressed;
+        stats.dropped_oversize += extraction.stats.dropped_oversize;
+        stats.dropped_invalid += extraction.stats.dropped_invalid;
+        stats.duplicates += extraction.stats.duplicates;
+        truncated |= extraction.truncated;
+    }
+    Ok((
+        Extraction {
+            mentions,
+            tags: Vec::new(),
+            stats,
+            truncated,
+        },
+        start.elapsed(),
+    ))
+}
+
 /// 跑基准并打印报告。
 fn run(options: &Options) -> Result<()> {
-    let target_bytes =
-        usize::try_from(options.mb.saturating_mul(1024 * 1024)).context("--mb 太大，本机放不下")?;
-    let generated = generate(SEED, target_bytes, options.dict_terms);
-    let text_bytes = generated.bytes;
-    let builtin = eval_extract::compile_builtin(vec![generated.dictionary.clone()])?;
-    let (extraction, elapsed) = scan(&builtin.ruleset, &generated.blocks, options.single_doc)?;
-    let mut by_type: BTreeMap<String, u64> = BTreeMap::new();
-    for mention in &extraction.mentions {
-        *by_type
-            .entry(entity_type_name(mention.entity_type))
-            .or_insert(0) += 1;
+    let (blocks, dictionary, text_bytes, source_line, dictionary_line) = match &options.corpus {
+        Some(dir) => {
+            let (documents, bytes) = load_corpus(dir)?;
+            let files = documents.len();
+            let block_count: usize = documents.iter().map(Vec::len).sum();
+            let builtin = eval_extract::compile_builtin(Vec::new())?;
+            let (extraction, elapsed) = scan_documents(&builtin.ruleset, &documents)?;
+            return report(
+                &format!(
+                    "- 语料：{} 个文件、{} 个块（日志形态：连续的行凑到 {CORPUS_LINES_PER_BLOCK} 行或 {} KiB 一块，每个文件一份文档；文本只在本机读入，不进任何输出）",
+                    files,
+                    block_count,
+                    CORPUS_BYTES_PER_BLOCK / 1024
+                ),
+                "- 关键词词典：无（语料模式不带基准词典）",
+                Some("- 分份：每个文件一份文档（`--corpus`）"),
+                extraction,
+                elapsed,
+                bytes,
+            );
+        }
+        None => {
+            let target_bytes = usize::try_from(options.mb.saturating_mul(1024 * 1024))
+                .context("--mb 太大，本机放不下")?;
+            let generated = generate(SEED, target_bytes, options.dict_terms);
+            let line = format!(
+                "- 合成文本：{:.1} MiB（{} 个块；日志 40%、配置 20%、表格 20%、自由文本 20%），种子 `{SEED:#x}`",
+                generated.bytes as f64 / (1024.0 * 1024.0),
+                generated.blocks.len()
+            );
+            let dictionary_line = format!(
+                "- 关键词词典：{} 词条（`dict/bench.keywords`）",
+                generated.terms.len()
+            );
+            (
+                generated.blocks,
+                generated.dictionary,
+                generated.bytes,
+                line,
+                dictionary_line,
+            )
+        }
+    };
+    let builtin = eval_extract::compile_builtin(vec![dictionary.clone()])?;
+    let (extraction, elapsed) = scan(&builtin.ruleset, &blocks, options.single_doc)?;
+    let split_line = if options.single_doc {
+        "- 分份：整段作为一份文档喂入（`--single-doc`）".to_string()
+    } else {
+        format!(
+            "- 分份：每份至多 {} MiB 文本（按文档逐份抽取，共 {} 份）",
+            DOC_CHUNK_BYTES / (1024 * 1024),
+            text_bytes.div_ceil(DOC_CHUNK_BYTES).max(1)
+        )
+    };
+    report(
+        &source_line,
+        &dictionary_line,
+        Some(split_line.as_str()),
+        extraction,
+        elapsed,
+        text_bytes,
+    )?;
+    if options.by_pack {
+        let generated = Generated {
+            blocks,
+            dictionary,
+            terms: Vec::new(),
+            bytes: text_bytes,
+        };
+        run_by_pack(&generated)?;
     }
+    Ok(())
+}
+
+/// 打印报告（数字之外不输出任何文本内容）。
+#[allow(clippy::too_many_arguments)]
+fn report(
+    source_line: &str,
+    dictionary_line: &str,
+    split_line: Option<&str>,
+    extraction: Extraction,
+    elapsed: Duration,
+    text_bytes: usize,
+) -> Result<()> {
     let mib = text_bytes as f64 / (1024.0 * 1024.0);
     let throughput = if elapsed.is_zero() {
         0.0
@@ -656,25 +858,12 @@ fn run(options: &Options) -> Result<()> {
     };
 
     println!("# 抽取吞吐基准（cargo xtask bench-extract）\n");
-    println!(
-        "- 合成文本：{:.1} MiB（{} 个块；日志 40%、配置 20%、表格 20%、自由文本 20%），种子 `{SEED:#x}`",
-        mib,
-        generated.blocks.len()
-    );
-    if options.single_doc {
-        println!("- 分份：整段作为一份文档喂入（`--single-doc`）");
-    } else {
-        println!(
-            "- 分份：每份至多 {} MiB 文本（按文档逐份抽取，共 {} 份）",
-            DOC_CHUNK_BYTES / (1024 * 1024),
-            generated.bytes.div_ceil(DOC_CHUNK_BYTES).max(1)
-        );
+    println!("{source_line}");
+    if let Some(line) = split_line {
+        println!("{line}");
     }
-    println!(
-        "- 关键词词典：{} 词条（`dict/bench.keywords`）",
-        generated.terms.len()
-    );
-    println!("- 线程：{}", options.threads);
+    println!("{dictionary_line}");
+    println!("- 线程：1");
     if cfg!(debug_assertions) {
         println!(
             "- 构建：**调试构建**（依赖未优化，数字不能与目标比较；测吞吐用 `cargo run --release -p xtask -- bench-extract`）"
@@ -696,83 +885,91 @@ fn run(options: &Options) -> Result<()> {
     );
     println!("## 按类型（候选数）\n");
     println!("| 类型 | 候选 |\n|---|---:|");
+    let mut by_type: BTreeMap<String, u64> = BTreeMap::new();
+    for mention in &extraction.mentions {
+        *by_type
+            .entry(entity_type_name(mention.entity_type))
+            .or_insert(0) += 1;
+    }
     for (entity_type, count) in &by_type {
         println!("| `{entity_type}` | {count} |");
     }
     println!("\n| 合计 | {} |", extraction.mentions.len());
+    Ok(())
+}
 
-    if options.by_pack {
-        println!("\n## 各包耗时占比（--by-pack）\n");
-        println!(
-            "每个包只跑前 {} MiB 样本（按包的规则集单独编译），占比按各包耗时求和算；关键词词典单列。",
-            PER_PACK_SAMPLE_BYTES / (1024 * 1024)
-        );
-        // 样本：前 PER_PACK_SAMPLE_BYTES 字节的块。
-        let mut sample_bytes = 0_usize;
-        let mut sample_end = 0_usize;
-        for (index, block) in generated.blocks.iter().enumerate() {
-            sample_bytes += block.text.len();
-            sample_end = index + 1;
-            if sample_bytes >= PER_PACK_SAMPLE_BYTES {
-                break;
-            }
+/// `--by-pack`：各包只跑前 4 MiB 样本（按包的规则集单独编译），占比按各包耗时求和算；关键词词典单列。
+fn run_by_pack(generated: &Generated) -> Result<()> {
+    println!("\n## 各包耗时占比（--by-pack）\n");
+    println!(
+        "每个包只跑前 {} MiB 样本（按包的规则集单独编译），占比按各包耗时求和算；关键词词典单列。",
+        PER_PACK_SAMPLE_BYTES / (1024 * 1024)
+    );
+    // 样本：前 PER_PACK_SAMPLE_BYTES 字节的块。
+    let mut sample_bytes = 0_usize;
+    let mut sample_end = 0_usize;
+    for (index, block) in generated.blocks.iter().enumerate() {
+        sample_bytes += block.text.len();
+        sample_end = index + 1;
+        if sample_bytes >= PER_PACK_SAMPLE_BYTES {
+            break;
         }
-        let sample = &generated.blocks[..sample_end];
-        let sample_mib = sample_bytes as f64 / (1024.0 * 1024.0);
-        let mut pack_ids: Vec<String> = Vec::new();
-        for (file, text) in builtin::packs() {
-            let pack_id = file.trim_end_matches(".rules.toml").to_string();
-            let parsed = clairmap_rules::pack::parse_pack(text, &LoadLimits::BUILTIN)
-                .map_err(|issue| anyhow::anyhow!("内置包 {file} 不能按契约解析：{issue:?}"))?;
-            if !parsed.rules.is_empty() {
-                pack_ids.push(pack_id);
-            }
+    }
+    let sample = &generated.blocks[..sample_end];
+    let sample_mib = sample_bytes as f64 / (1024.0 * 1024.0);
+    let mut pack_ids: Vec<String> = Vec::new();
+    for (file, text) in builtin::packs() {
+        let pack_id = file.trim_end_matches(".rules.toml").to_string();
+        let parsed = clairmap_rules::pack::parse_pack(text, &LoadLimits::BUILTIN)
+            .map_err(|issue| anyhow::anyhow!("内置包 {file} 不能按契约解析：{issue:?}"))?;
+        if !parsed.rules.is_empty() {
+            pack_ids.push(pack_id);
         }
-        let all_packs: Vec<String> = builtin::packs()
+    }
+    let all_packs: Vec<String> = builtin::packs()
+        .iter()
+        .map(|(file, _)| file.trim_end_matches(".rules.toml").to_string())
+        .collect();
+    let mut rows: Vec<(String, Duration, u64)> = Vec::new();
+    for pack_id in &pack_ids {
+        let mut disabled: std::collections::BTreeSet<String> = all_packs
             .iter()
-            .map(|(file, _)| file.trim_end_matches(".rules.toml").to_string())
+            .filter(|id| *id != pack_id)
+            .cloned()
             .collect();
-        let mut rows: Vec<(String, Duration, u64)> = Vec::new();
-        for pack_id in &pack_ids {
-            let mut disabled: std::collections::BTreeSet<String> = all_packs
-                .iter()
-                .filter(|id| *id != pack_id)
-                .cloned()
-                .collect();
-            disabled.insert("dict/bench.keywords".to_string());
-            let rules = compile_builtin_disabled(vec![generated.dictionary.clone()], &disabled)?;
-            let (extraction, elapsed) = scan(&rules.ruleset, sample, false)?;
-            rows.push((pack_id.clone(), elapsed, extraction.mentions.len() as u64));
-        }
-        // 关键词词典单独一行：停用全部内置包。
-        let disabled: std::collections::BTreeSet<String> = all_packs.iter().cloned().collect();
+        disabled.insert("dict/bench.keywords".to_string());
         let rules = compile_builtin_disabled(vec![generated.dictionary.clone()], &disabled)?;
         let (extraction, elapsed) = scan(&rules.ruleset, sample, false)?;
-        rows.push((
-            "dict/bench.keywords".to_string(),
-            elapsed,
-            extraction.mentions.len() as u64,
-        ));
-        let total: Duration = rows.iter().map(|(_, elapsed, _)| *elapsed).sum();
+        rows.push((pack_id.clone(), elapsed, extraction.mentions.len() as u64));
+    }
+    // 关键词词典单独一行：停用全部内置包。
+    let disabled: std::collections::BTreeSet<String> = all_packs.iter().cloned().collect();
+    let rules = compile_builtin_disabled(vec![generated.dictionary.clone()], &disabled)?;
+    let (extraction, elapsed) = scan(&rules.ruleset, sample, false)?;
+    rows.push((
+        "dict/bench.keywords".to_string(),
+        elapsed,
+        extraction.mentions.len() as u64,
+    ));
+    let total: Duration = rows.iter().map(|(_, elapsed, _)| *elapsed).sum();
+    println!(
+        "| 包 | 样本 MiB | 扫描耗时 ms | 吞吐 MiB/s | 候选 | 占比 |\n|---|---:|---:|---:|---:|---:|"
+    );
+    for (name, elapsed, candidates) in &rows {
+        let share = if total.is_zero() {
+            0.0
+        } else {
+            elapsed.as_secs_f64() * 100.0 / total.as_secs_f64()
+        };
+        let speed = if elapsed.is_zero() {
+            0.0
+        } else {
+            sample_mib / elapsed.as_secs_f64()
+        };
         println!(
-            "| 包 | 样本 MiB | 扫描耗时 ms | 吞吐 MiB/s | 候选 | 占比 |\n|---|---:|---:|---:|---:|---:|"
+            "| `{name}` | {sample_mib:.2} | {:.1} | {speed:.2} | {candidates} | {share:.1}% |",
+            elapsed.as_secs_f64() * 1000.0
         );
-        for (name, elapsed, candidates) in &rows {
-            let share = if total.is_zero() {
-                0.0
-            } else {
-                elapsed.as_secs_f64() * 100.0 / total.as_secs_f64()
-            };
-            let speed = if elapsed.is_zero() {
-                0.0
-            } else {
-                sample_mib / elapsed.as_secs_f64()
-            };
-            println!(
-                "| `{name}` | {sample_mib:.2} | {:.1} | {speed:.2} | {candidates} | {share:.1}% |",
-                elapsed.as_secs_f64() * 1000.0
-            );
-        }
     }
     Ok(())
 }
@@ -877,7 +1074,8 @@ mod tests {
                 dict_terms: DEFAULT_DICT_TERMS,
                 threads: 1,
                 by_pack: false,
-                single_doc: false
+                single_doc: false,
+                corpus: None
             }
         );
         assert!(parse_ok(&["--mb", "0"]).is_err());
@@ -887,5 +1085,40 @@ mod tests {
         assert!(parse_ok(&["--mb"]).is_err());
         assert!(parse_ok(&["--by-pack"]).is_ok());
         assert!(parse_ok(&["--single-doc"]).is_ok());
+        let corpus = parse_ok(&["--corpus", "logs"]).expect("--corpus 带目录");
+        assert_eq!(corpus.corpus.as_deref(), Some(Path::new("logs")));
+        assert!(parse_ok(&["--corpus"]).is_err());
+        assert!(parse_ok(&["--corpus", "logs", "--by-pack"]).is_err());
+    }
+
+    /// 语料模式按日志形态切块：连续的行凑到 32 行或 8 KiB 一块，凑满时在行尾收块，行结束符留在块里。
+    #[test]
+    fn ext_001_corpus_blocks_group_lines_like_the_worker_log_mode() {
+        let line = "0123456789abcdef\n";
+        let text = line.repeat(CORPUS_LINES_PER_BLOCK * 2 + 3);
+        let blocks = corpus_blocks(&text);
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0].text, line.repeat(CORPUS_LINES_PER_BLOCK));
+        assert_eq!(blocks[1].text, line.repeat(CORPUS_LINES_PER_BLOCK));
+        assert_eq!(blocks[2].text, line.repeat(3));
+        assert!(
+            blocks
+                .iter()
+                .all(|block| block.kind == BlockKind::Paragraph)
+        );
+        // 一行就超过 8 KiB：到这一行末尾就收块，下一行另起一块。
+        let long = format!("{}\n{}", "x".repeat(CORPUS_BYTES_PER_BLOCK), "y".repeat(10));
+        let blocks = corpus_blocks(&long);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(
+            blocks[0].text,
+            format!("{}\n", "x".repeat(CORPUS_BYTES_PER_BLOCK))
+        );
+        assert_eq!(blocks[1].text, "y".repeat(10));
+        // `\r\n` 与单独的 `\r` 都算行结束符；末尾没有行结束符的残行也成块。
+        let blocks = corpus_blocks("a\r\nb\rc");
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].text, "a\r\nb\rc");
+        assert!(corpus_blocks("").is_empty());
     }
 }
