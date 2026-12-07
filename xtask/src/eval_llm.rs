@@ -81,6 +81,10 @@ const TASKS: &[(&str, u8)] = &[("classify", 1), ("note_extract", 1), ("header_ma
 /// 抽取开始要关系的最低档（与核心 `route::profile` 的 `relations` 一致）：1 档只抽实体，关系不评。
 const RELATIONS_MIN_TIER: u8 = 2;
 
+/// 各档的验收目标值：本档全部任务都评了时，平均准确率不低于它（LLM-006；1 档用户 2026-12-07 定为 95%，
+/// 2、3 档按任务书留空）。只评了部分任务时不判达标与否。
+const TIER_TARGETS: &[(u8, f64)] = &[(1, 0.95)];
+
 pub const USAGE: &str = "用法：cargo xtask eval-llm --config <名称> [选项]
 
   --config <名称>        要评测的模型配置（本机已用 clairmap llm config-add 保存的）
@@ -770,11 +774,25 @@ pub fn tier_summary(summaries: &[TaskSummary]) -> Vec<Value> {
             .filter_map(|summary| summary.accuracy())
             .collect();
         let mean = (!scores.is_empty()).then(|| scores.iter().sum::<f64>() / scores.len() as f64);
+        let target = TIER_TARGETS
+            .iter()
+            .find(|(target_tier, _)| *target_tier == tier)
+            .map(|(_, target)| *target);
+        let complete = TASKS
+            .iter()
+            .filter(|(_, min)| *min <= tier)
+            .all(|(task, _)| mine.iter().any(|summary| summary.task == *task));
+        let met = match (target, mean) {
+            (Some(target), Some(mean)) if complete => Some(mean + 1e-9 >= target),
+            _ => None,
+        };
         tiers.push(json!({
             "tier": tier,
             "tasks": mine.iter().map(|summary| summary.task.clone()).collect::<Vec<_>>(),
             "mean_accuracy": round3(mean),
             "failures": mine.iter().map(|summary| summary.failures).sum::<u64>(),
+            "target": target,
+            "met": met,
         }));
     }
     tiers
@@ -1048,8 +1066,22 @@ impl Report {
             lines.push(summary.describe());
         }
         for tier in tier_summary(&self.summaries) {
+            let verdict = match (tier["target"].as_f64(), tier["met"].as_bool()) {
+                (Some(target), Some(met)) => format!(
+                    "；目标 ≥ {}：{}",
+                    percent(Some(target)),
+                    if met { "达到" } else { "未达到" }
+                ),
+                (Some(target), None) => {
+                    format!(
+                        "；目标 ≥ {}（本次只评了部分任务，不判）",
+                        percent(Some(target))
+                    )
+                }
+                _ => String::new(),
+            };
             lines.push(format!(
-                "  {} 档任务（{}）：平均准确率 {}，失败 {}",
+                "  {} 档任务（{}）：平均准确率 {}，失败 {}{verdict}",
                 tier["tier"],
                 tier["tasks"]
                     .as_array()
@@ -1586,6 +1618,62 @@ mod tests {
         // 只报本评测集里有任务的档（现在都是 1 档任务；2、3 档的任务加进来后各档才分开）
         assert_eq!(tiers.len(), 1, "{tiers:?}");
         assert_eq!(tiers[0]["tier"], 1);
+        // 只评了表头一项：有目标值，但不判达标与否
+        assert_eq!(tiers[0]["target"], 0.95);
+        assert_eq!(tiers[0]["met"], Value::Null);
+    }
+
+    #[test]
+    fn llm_006_tier_one_target_is_judged_only_when_every_task_ran() {
+        // 三个任务的主准确率各为 percent%（样本按 100 份计）
+        let summary = |task: &str, percent: u64| {
+            let share = Counts {
+                hit: percent,
+                predicted: 100,
+                expected: 100,
+            };
+            TaskSummary {
+                task: task.to_string(),
+                samples: 100,
+                failures: 0,
+                seconds: 0.0,
+                calls: 0,
+                rejected: 0,
+                category_ok: percent,
+                sensitivity_ok: percent,
+                both_ok: percent,
+                entity: share,
+                relation: share,
+                columns: share,
+                forbidden: 0,
+                relations: false,
+            }
+        };
+        let all = vec![
+            summary("classify", 100),
+            summary("note_extract", 90),
+            summary("header_map", 100),
+        ];
+        let tiers = tier_summary(&all);
+        assert_eq!(tiers[0]["met"], true, "平均 96.7% ≥ 95%");
+        let low = vec![
+            summary("classify", 90),
+            summary("note_extract", 90),
+            summary("header_map", 100),
+        ];
+        assert_eq!(tier_summary(&low)[0]["met"], false, "平均 93.3% < 95%");
+        let exact = vec![
+            summary("classify", 95),
+            summary("note_extract", 95),
+            summary("header_map", 95),
+        ];
+        assert_eq!(tier_summary(&exact)[0]["met"], true, "正好 95% 算达到");
+        let partial = vec![summary("classify", 100), summary("header_map", 100)];
+        assert_eq!(
+            tier_summary(&partial)[0]["met"],
+            Value::Null,
+            "缺随手记不判"
+        );
     }
 
     #[test]

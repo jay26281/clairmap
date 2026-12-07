@@ -136,5 +136,5 @@
 `cargo xtask eval-llm --config <名称> [--key-dir D --data-dir D] [--api-key-env V] [--tier 1-3] [--task T] [--limit N] [--probe] [--server-pid PID] [--profile release|dev] [--out F] [--json]`：
 
 - 从源环境读配置（`llm config-show --json`，不读 Key；源配置有 Key 时必须给 `--api-key-env`），在临时数据目录里建同样的配置，按任务导入 `testdata/llm-eval/cases.json` 的虚构样本，跑 `llm run`、读 `llm candidates`、对照答案打分；拒绝在线服务。
-- 计分：`classify` 两项都对的比例；`note_extract` 实体 F1（关系 F1 另列，只在 2 档起评；1 档只抽实体，关系记为不做）；`header_map` 列类型的准确率；另有按样本的耗时、`--server-pid` 给出时的服务进程常驻内存峰值（Linux 的 `/proc/<pid>/status`）、`--probe` 时的探针结果。
+- 计分：`classify` 两项都对的比例；`note_extract` 实体 F1（关系 F1 另列，只在 2 档起评；1 档只抽实体，关系记为不做）；`header_map` 列类型的准确率；另有按样本的耗时、`--server-pid` 给出时的服务进程常驻内存峰值（Linux 的 `/proc/<pid>/status`）、`--probe` 时的探针结果。档位汇总给出平均准确率与目标值：1 档 ≥ 95%（用户 2026-12-07 定），本档的任务都评了才判“达到 / 未达到”，只评了部分任务时不判；2、3 档没有目标值。
 - 评测集 31 条，全部虚构、每条带 `【测试样本·虚拟数据】`；含一条提示词注入（期望不出现被注入的人名）与一条不该有实体的笔记。
