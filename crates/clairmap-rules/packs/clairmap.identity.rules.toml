@@ -458,7 +458,7 @@ expect = "138.1234.5678"
 expect_normalized = "+8613812345678"
 
 [[rules.examples.negative]]
-text = "IP 地址 192.168.100.1 不是手机号"
+text = "文档地址 192.0.2.100 不是手机号"
 
 [[rules.examples.negative]]
 text = "时间 2026-12-06 12:30:45 不是手机号"
