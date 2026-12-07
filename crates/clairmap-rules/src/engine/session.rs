@@ -119,7 +119,10 @@ pub struct ExtractSession<'r> {
     pub(crate) buffer: Vec<FedBlock>,
     /// `buffer[..processed_until]` 已经处理过。
     processed_until: usize,
+    /// 处理过的块文本已经留了多少字节（超过 `retain_bytes` 就压缩）。
     retained_bytes: usize,
+    /// 处理过的块文本最多留这么多字节，给晚到的外部引用找目标。
+    retain_bytes: usize,
     /// 块的到达序号 → 缓冲下标（块还在缓冲里时有效）。
     by_seq: HashMap<u32, usize>,
     block_ids: HashMap<u32, String>,
@@ -157,6 +160,7 @@ impl<'r> ExtractSession<'r> {
             buffer: Vec::new(),
             processed_until: 0,
             retained_bytes: 0,
+            retain_bytes: RETAIN_BYTES,
             by_seq: HashMap::new(),
             block_ids: HashMap::new(),
             id_order: VecDeque::new(),
@@ -220,6 +224,17 @@ impl<'r> ExtractSession<'r> {
             self.fingerprints
                 .insert((parent, name), block.text.to_string());
         }
+        // 先处理上一单元，再把新块放进缓冲：处理上一单元可能压缩缓冲（丢掉已处理的前缀），
+        // 压缩之后才取新块的下标。否则新单元会记着压缩前的下标，处理它时越界。
+        let key = unit_key(block.kind, block.parent_seq);
+        let neighbors = neighbors_of(&key);
+        let extends = self
+            .open
+            .as_ref()
+            .is_some_and(|open| !open.sealed && open.key == key);
+        if !extends && let Some(closed) = self.open.take() {
+            self.process_unit(&closed)?;
+        }
         let at = self.buffer.len();
         self.by_seq.insert(block.seq, at);
         self.buffer.push(FedBlock {
@@ -235,30 +250,23 @@ impl<'r> ExtractSession<'r> {
             origin: block.origin,
             confidence: block.confidence,
         });
-        let key = unit_key(&self.buffer[at]);
-        let neighbors = neighbors_of(&key);
-        let extends = self
-            .open
-            .as_ref()
-            .is_some_and(|open| !open.sealed && open.key == key);
-        if extends {
-            let open = self.open.as_mut().expect("上面判断过有打开的单元");
-            open.range.end = at + 1;
-            open.bytes += block.text.len();
-            if open.range.len() >= UNIT_MAX_BLOCKS || open.bytes >= UNIT_MAX_BYTES {
-                open.sealed = true;
+        match self.open.as_mut() {
+            Some(open) if extends => {
+                open.range.end = at + 1;
+                open.bytes += block.text.len();
+                if open.range.len() >= UNIT_MAX_BLOCKS || open.bytes >= UNIT_MAX_BYTES {
+                    open.sealed = true;
+                }
             }
-        } else {
-            if let Some(closed) = self.open.take() {
-                self.process_unit(&closed)?;
+            _ => {
+                self.open = Some(Unit {
+                    key,
+                    range: at..at + 1,
+                    neighbors,
+                    sealed: false,
+                    bytes: block.text.len(),
+                });
             }
-            self.open = Some(Unit {
-                key,
-                range: at..at + 1,
-                neighbors,
-                sealed: false,
-                bytes: block.text.len(),
-            });
         }
         Ok(())
     }
@@ -415,8 +423,11 @@ impl<'r> ExtractSession<'r> {
     }
 
     /// 留着的块文本超过上限：把处理过的块从缓冲里丢掉。
+    ///
+    /// 只在 `process_unit` 末尾调用，那时没有打开的单元（`feed` 先处理上一单元再放新块，
+    /// `finish` 也是先取走再处理），所以 `buffer` 里剩下的全是没有处理过的块，下标从 0 起算。
     fn compact(&mut self) {
-        if self.retained_bytes <= RETAIN_BYTES {
+        if self.retained_bytes <= self.retain_bytes {
             return;
         }
         let cut = std::mem::take(&mut self.processed_until);
@@ -430,31 +441,70 @@ impl<'r> ExtractSession<'r> {
                 true
             }
         });
-        if let Some(open) = &mut self.open {
-            open.range.start -= cut;
-            open.range.end -= cut;
-        }
+    }
+
+    /// 测试用：把“处理过的块最多留多少字节”调小，让压缩在很小的输入上发生。
+    #[cfg(test)]
+    pub(crate) fn set_retain_bytes(&mut self, bytes: usize) {
+        self.retain_bytes = bytes;
     }
 
     /// 密钥类候选的规范值：指纹元数据子块这时都到了。
     fn resolve_pending_keys(&mut self) {
-        let mut removed = Vec::new();
+        if self.pending_keys.is_empty() {
+            return;
+        }
+        // 先把每条的结果算出来（按提及 ID 记），再改 mentions：有提及被丢掉后下标会变，
+        // 按下标回写会写到别的提及上，或者让后面的密钥提及拿不到自己的规范值。
+        let mut results: Vec<(String, Result<String, CanonError>)> =
+            Vec::with_capacity(self.pending_keys.len());
+        let mut invalid: Vec<String> = Vec::new();
         for pending in &self.pending_keys {
             let scope = pending.scope.scope(&self.document_id);
             let fingerprint = fingerprint_name(pending.entity_type)
                 .and_then(|name| self.fingerprints.get(&(pending.block_seq, name)))
                 .map(String::as_str);
-            let Some(mention) = self.mentions.get_mut(pending.mention) else {
-                continue;
-            };
-            match canon::canonical(
+            let outcome = canon::canonical(
                 pending.entity_type,
                 &canon::CanonInput {
                     raw: &pending.value,
                     scope,
                     worker_fingerprint: fingerprint,
                 },
+            );
+            if matches!(
+                outcome,
+                Err(CanonError::Invalid | CanonError::TooLong | CanonError::ContainsNul)
             ) {
+                self.stats.dropped_invalid += 1;
+                invalid.push(pending.id.clone());
+            }
+            results.push((pending.id.clone(), outcome));
+        }
+        if !invalid.is_empty() {
+            // 父提及没有留下来，它的嵌套提及也不留（它们已经计进候选数，丢掉时计 dropped_invalid）。
+            let before = self.mentions.len();
+            self.mentions.retain(|mention| {
+                !invalid.contains(&mention.id)
+                    && mention
+                        .parent
+                        .as_ref()
+                        .is_none_or(|parent| !invalid.contains(parent))
+            });
+            self.stats.dropped_invalid += (before - self.mentions.len() - invalid.len()) as u64;
+            self.index.clear();
+            for (at, mention) in self.mentions.iter().enumerate() {
+                self.index.insert(MentionKey::of(mention), at);
+            }
+        }
+        for (id, outcome) in results {
+            if invalid.contains(&id) {
+                continue;
+            }
+            let Some(mention) = self.mentions.iter_mut().find(|mention| mention.id == id) else {
+                continue;
+            };
+            match outcome {
                 Ok(value) => {
                     mention.normalized = Some(value);
                     mention.canon_v = Some(CANON_VERSION);
@@ -463,38 +513,8 @@ impl<'r> ExtractSession<'r> {
                     push_attribute(&mut mention.attributes, "canon_pending", "worker");
                 }
                 Err(CanonError::NotDeterministic) => {}
-                Err(CanonError::Invalid | CanonError::TooLong | CanonError::ContainsNul) => {
-                    self.stats.dropped_invalid += 1;
-                    removed.push(pending.mention);
-                }
+                Err(CanonError::Invalid | CanonError::TooLong | CanonError::ContainsNul) => {}
             }
-        }
-        if removed.is_empty() {
-            return;
-        }
-        // 父提及没有留下来，它的嵌套提及也不留（它们已经计进候选数，丢掉时计 dropped_invalid）。
-        let gone: Vec<String> = removed
-            .iter()
-            .filter_map(|at| self.mentions.get(*at))
-            .map(|mention| mention.id.clone())
-            .collect();
-        let before = self.mentions.len();
-        self.mentions = std::mem::take(&mut self.mentions)
-            .into_iter()
-            .enumerate()
-            .filter(|(at, mention)| {
-                !removed.contains(at)
-                    && mention
-                        .parent
-                        .as_ref()
-                        .is_none_or(|parent| !gone.contains(parent))
-            })
-            .map(|(_, mention)| mention)
-            .collect();
-        self.stats.dropped_invalid += (before - self.mentions.len() - removed.len()) as u64;
-        self.index.clear();
-        for (at, mention) in self.mentions.iter().enumerate() {
-            self.index.insert(MentionKey::of(mention), at);
         }
     }
 }
@@ -522,17 +542,19 @@ fn push_attribute(list: &mut Vec<AttributePair>, name: &str, value: &str) {
     }
 }
 
-fn unit_key(block: &FedBlock) -> UnitKey {
-    match &block.kind {
+fn unit_key(kind: &BlockKind, parent_seq: Option<u32>) -> UnitKey {
+    match kind {
         BlockKind::TableCell { row, .. } => UnitKey::Row {
-            parent: block.parent_seq,
+            parent: parent_seq,
             row: *row,
         },
-        _ if block.key.is_some() => UnitKey::Keys {
-            parent: block.parent_seq,
-            prefix: key_prefix(block.key.as_deref().unwrap_or("")).to_ascii_lowercase(),
+        _ => match key_of(kind) {
+            Some(key) => UnitKey::Keys {
+                parent: parent_seq,
+                prefix: key_prefix(&key).to_ascii_lowercase(),
+            },
+            None => UnitKey::Single,
         },
-        _ => UnitKey::Single,
     }
 }
 

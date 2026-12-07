@@ -1266,6 +1266,55 @@ fn ext_001_key_mention_waits_for_worker_fingerprint() {
             InputBlock::metadata("blk_fp", name, value, 0),
         ]
     };
+    // 同一份文档里先有一条被丢掉的证书（指纹不合法），再有一条私钥：丢掉证书后私钥的规范值照样算出来。
+    {
+        let pack = test_pack(
+            r#"
+[[rules]]
+id = "crt"
+name = "crt"
+category = "credential"
+severity = "critical"
+produces = "certificate"
+max_len = 16384
+[rules.matcher]
+type = "regex"
+pattern = "-----BEGIN CERTIFICATE-----[A-Za-z0-9+/= \t\r\n]+-----END CERTIFICATE-----"
+[[rules]]
+id = "pem"
+name = "pem"
+category = "credential"
+severity = "critical"
+produces = "private_key"
+max_len = 16384
+[rules.matcher]
+type = "regex"
+pattern = "-----BEGIN [A-Z ]*PRIVATE KEY-----[^-]*-----END [A-Z ]*PRIVATE KEY-----"
+"#,
+        );
+        let (ruleset, report) = compile(&[pack]);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let blocks = [
+            InputBlock::paragraph("blk_cert", cert),
+            InputBlock::metadata("blk_cert_fp", "certificate.sha256_fingerprint", "abc", 0),
+            InputBlock::paragraph("blk_pem", pem),
+            InputBlock::metadata(
+                "blk_pem_fp",
+                "private_key.public_key_fingerprint",
+                "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+                2,
+            ),
+        ];
+        let extraction = run(&ruleset, &blocks);
+        assert_eq!(extraction.mentions.len(), 1);
+        assert_eq!(extraction.mentions[0].entity_type, EntityType::PrivateKey);
+        assert_eq!(
+            extraction.mentions[0].normalized.as_deref(),
+            Some("SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU")
+        );
+        assert_eq!(extraction.stats.dropped_invalid, 1);
+        assert_eq!(extraction.stats.candidates, 2);
+    }
     {
         let pack = test_pack(
             r#"

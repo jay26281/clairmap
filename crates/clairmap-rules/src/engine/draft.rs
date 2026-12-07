@@ -113,8 +113,8 @@ struct Anchor {
 
 /// 待会话结束时再算规范值的密钥类候选（指纹在 `metadata` 子块里，晚于原文块到达）。
 pub(crate) struct PendingKey {
-    /// `mentions` 里的下标。
-    pub mention: usize,
+    /// 提及 ID（不用下标：会话结束时有提及被丢掉，下标会变）。
+    pub id: String,
     pub block_seq: u32,
     pub entity_type: EntityType,
     pub value: String,
@@ -661,9 +661,10 @@ impl ExtractSession<'_> {
         if let Some(at) = inserted {
             if pending_key {
                 // 这条留下了（新插入，或者替换了同一 ID 的旧提及）：它待算的规范值登记在会话结束时处理。
-                self.pending_keys.retain(|pending| pending.mention != at);
+                let id = self.mentions[at].id.clone();
+                self.pending_keys.retain(|pending| pending.id != id);
                 self.pending_keys.push(PendingKey {
-                    mention: at,
+                    id,
                     block_seq,
                     entity_type: draft.entity_type,
                     value: canonical_input,
