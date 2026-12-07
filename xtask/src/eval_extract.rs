@@ -10,6 +10,19 @@
 //! 容器成员（压缩包成员、邮件附件、嵌入对象）与顶层文件走同一条解析路径，提及归到 manifest 里对应的顶层条目。
 //! `--no-ocr` 跳过图片、PDF 不做 OCR（CI 用）：语料里的图片型埋设值因此没有提及。
 //!
+//! # 语料 manifest 的评测扩展（公开语料的转换脚本用，`xtask/src/eval_parse.rs` 不认识）
+//!
+//! - `unscored_types`：不计分的类型。命中不算对得上、也不算误报，埋入不计入召回的分母；只在报告里单列计数。
+//! - `unscored_values`：`{相对路径: [{type, value}]}` 的不计分埋入值（如不满足 Luhn 的银行卡号）：埋入不计入召回的分母，
+//!   与它对得上的提及也不计入精确率；只在报告里单列计数。
+//! - `loose`：`{相对路径: [{type, value}]}` 的宽松期望。该类型任一提及只要原文是 `value`（样例行）的一部分就算命中，
+//!   在 `--types` 里按“宽松命中”单独计数。对方规则的正则编译不了、取不出捕获组时才用。
+//! - 阴性集：manifest 没有埋入值的文件（如 Loghub 的全部文件、规则反例）——那里的提及都是误报（不计分类型除外），
+//!   报告按类型给提及数与每 10 KB 提及数。
+//!
+//! 本机排查：`--dump-misses` 写漏检、`--dump-mentions` 写提及（可按 `--dump-types` 过滤），都带语料里的值，
+//! 只能写到 `target/` 下。
+//!
 //! # 噪声集
 //!
 //! `testdata/noise/`（s8-b3 会补；没有时回退到 `testdata/eval/noise/` 里由 fmtkit 反例生成的副本，都没有就跳过并在报告里写明）
@@ -29,7 +42,7 @@
 //! 报告只有类型、计数、比率与相对路径；埋入值、提及原文与规范值只在内存里比对（SEC-006、LOG-004）。
 //! 带值的类型（[`MentionRecord`]、[`eval_parse::Planted`]）刻意不实现 `Debug`。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -57,6 +70,9 @@ pub const USAGE: &str = "用法：cargo xtask eval-extract --worker <clairmap-wo
   --out <文件>         把报告写进文件（同时打印到标准输出）
   --dump-misses <文件> 把未命中的埋入值、所在文件、块种类与文本片段写进文件（调试用）。
                        输出含语料里的值，只供本机排查：文件必须在 target/ 下，不要提交、不要贴进报告
+  --dump-mentions <文件> 把每条提及的类型、规则、所在文件、块种类、原文与文本片段写进文件（排查误报用；
+                       可用 --dump-types 限定类型）。同样的限制：只能在 target/ 下，不要提交、不要贴进报告
+  --dump-types <列表>  --dump-mentions 只写这些类型（逗号分隔）；不给时写全部类型
   --check              与基线比较，合计召回或精确率下降超过 1 个百分点、或埋入数 ≥ 30 的类型
                        下降超过 3 个百分点时失败（门槛不达标不失败）
   --baseline <文件>    基线的路径；缺省 testdata/eval/extract-baseline.json
@@ -81,6 +97,9 @@ pub struct Options {
     pub out: Option<PathBuf>,
     /// 未命中埋入值的排查输出（含语料里的值；只允许写到 `target/` 下）。
     pub dump_misses: Option<PathBuf>,
+    /// 全部提及的排查输出（含语料里的值；只允许写到 `target/` 下），只写 `dump_types` 里的类型。
+    pub dump_mentions: Option<PathBuf>,
+    pub dump_types: Vec<String>,
     pub check: bool,
     pub baseline: PathBuf,
     pub write_baseline: bool,
@@ -88,13 +107,15 @@ pub struct Options {
 
 /// 解析参数（不含子命令名）。
 pub fn parse(args: &[String]) -> Result<Options> {
-    const FLAGS_WITH_VALUE: [&str; 6] = [
+    const FLAGS_WITH_VALUE: [&str; 8] = [
         "--worker",
         "--corpus",
         "--industry",
         "--out",
         "--baseline",
         "--dump-misses",
+        "--dump-mentions",
+        "--dump-types",
     ];
     const SWITCHES: [&str; 4] = ["--no-ocr", "--types", "--check", "--write-baseline"];
     let mut index = 0;
@@ -135,6 +156,16 @@ pub fn parse(args: &[String]) -> Result<Options> {
         types_detail: args.iter().any(|arg| arg == "--types"),
         out: flag_value(args, "--out").map(PathBuf::from),
         dump_misses: flag_value(args, "--dump-misses").map(PathBuf::from),
+        dump_mentions: flag_value(args, "--dump-mentions").map(PathBuf::from),
+        dump_types: flag_value(args, "--dump-types")
+            .map(|list| {
+                list.split(',')
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
         check,
         baseline: PathBuf::from(
             flag_value(args, "--baseline")
@@ -193,6 +224,17 @@ pub fn run_command(root: &Path, args: &[String]) -> Result<()> {
         if !dump.starts_with(root.join("target")) {
             bail!("--dump-misses 只能写到 target/ 下（输出含语料里的值，只供本机排查）");
         }
+    }
+    if let Some(dump) = &mut options.dump_mentions {
+        if dump.is_relative() {
+            *dump = root.join(&*dump);
+        }
+        if !dump.starts_with(root.join("target")) {
+            bail!("--dump-mentions 只能写到 target/ 下（输出含语料里的值，只供本机排查）");
+        }
+    }
+    if !options.dump_types.is_empty() && options.dump_mentions.is_none() {
+        bail!("--dump-types 只与 --dump-mentions 同用\n\n{USAGE}");
     }
     let report = run(&options)?;
     let text = report.describe();
@@ -378,6 +420,12 @@ pub(crate) struct MentionRecord {
     pub(crate) raw: String,
     pub(crate) normalized: Option<String>,
     pub(crate) example: bool,
+    /// 命中的规则（`<包 ID>/<规则 ID>`）；只给 `--dump-mentions` 用。
+    pub(crate) rule: String,
+    /// 所在块；只给 `--dump-mentions` 用。
+    pub(crate) block_id: String,
+    /// 嵌套提及（有父提及）。
+    pub(crate) nested: bool,
 }
 
 /// 一条提及与一个埋入值怎么对上的。
@@ -391,6 +439,9 @@ pub(crate) enum MatchKind {
     Normalized,
     /// 整段类型的提及原文**包含**埋入值：私钥、证书的埋入值是头行，规则产出整段（本轮裁决，EXT-006）。
     Contained,
+    /// 宽松期望：提及原文是样例行的一部分（对方规则的正则编译不了、取不出捕获组时的退路；
+    /// 只由 `pubeval` 语料的 `loose` 扩展产生，单独计数）。
+    Loose,
 }
 
 /// 提及是整段原文的类型：manifest 的埋入值只是开头的一段（如 PEM 的头行），提及原文包含它就算命中。
@@ -398,25 +449,59 @@ fn is_whole_segment_type(entity_type: &str) -> bool {
     matches!(entity_type, "private_key" | "certificate")
 }
 
-/// 一条提及与一个埋入值是否算对上（同类型；原文、去空白或规范值相等；整段类型另有包含判定）。
-/// 返回最强的对上方式。
-pub(crate) fn match_kind(mention: &MentionRecord, planted: &Planted) -> Option<MatchKind> {
-    if mention.entity_type != planted.entity_type {
+/// 一条期望（manifest 的 `planted[]`，或 `pubeval` 语料扩展里的宽松期望）。
+///
+/// 刻意不实现 `Debug`：值是资料内容（LOG-004）。
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Expected {
+    pub(crate) entity_type: String,
+    pub(crate) value: String,
+    pub(crate) normalized: Option<String>,
+    /// 宽松期望：提及原文是 `value`（样例行）的一部分即算命中；只用于对方规则取不出精确值时，单独计数。
+    pub(crate) loose: bool,
+}
+
+impl Expected {
+    pub(crate) fn exact(planted: &Planted) -> Self {
+        Self {
+            entity_type: planted.entity_type.clone(),
+            value: planted.value.clone(),
+            normalized: planted.normalized.clone(),
+            loose: false,
+        }
+    }
+}
+
+/// 宽松期望里提及原文的最小长度：太短的提及（一个字符、一个标点）在样例行里几乎必然出现，不算命中。
+pub(crate) const LOOSE_MENTION_MIN_CHARS: usize = 4;
+
+/// 一条提及与一个期望是否算对上（同类型；原文、去空白或规范值相等；整段类型另有包含判定；
+/// 宽松期望按“提及原文包含在样例行里”判定）。返回最强的对上方式。
+pub(crate) fn match_expected(mention: &MentionRecord, expected: &Expected) -> Option<MatchKind> {
+    if mention.entity_type != expected.entity_type {
         return None;
     }
-    if mention.raw == planted.value {
+    if expected.loose {
+        if mention.raw.chars().count() >= LOOSE_MENTION_MIN_CHARS
+            && expected.value.contains(&mention.raw)
+        {
+            return Some(MatchKind::Loose);
+        }
+        return None;
+    }
+    if mention.raw == expected.value {
         return Some(MatchKind::Raw);
     }
-    if mention.raw.trim() == planted.value.trim() {
+    if mention.raw.trim() == expected.value.trim() {
         return Some(MatchKind::Trimmed);
     }
-    match (&mention.normalized, &planted.normalized) {
-        (Some(actual), Some(expected)) if actual == expected => return Some(MatchKind::Normalized),
+    match (&mention.normalized, &expected.normalized) {
+        (Some(actual), Some(want)) if actual == want => return Some(MatchKind::Normalized),
         _ => {}
     }
-    if is_whole_segment_type(&planted.entity_type)
-        && !planted.value.trim().is_empty()
-        && mention.raw.contains(&planted.value)
+    if is_whole_segment_type(&expected.entity_type)
+        && !expected.value.trim().is_empty()
+        && mention.raw.contains(&expected.value)
     {
         return Some(MatchKind::Contained);
     }
@@ -433,6 +518,7 @@ pub(crate) struct TypeStats {
     pub(crate) hits_trimmed: u64,
     pub(crate) hits_normalized: u64,
     pub(crate) hits_contained: u64,
+    pub(crate) hits_loose: u64,
     /// 提及数。
     pub(crate) mentions: u64,
     /// 对得上埋入值的提及数，按对上方式拆开。
@@ -440,6 +526,7 @@ pub(crate) struct TypeStats {
     pub(crate) matched_trimmed: u64,
     pub(crate) matched_normalized: u64,
     pub(crate) matched_contained: u64,
+    pub(crate) matched_loose: u64,
     /// 对得上的提及里带 `example` 标记的个数。
     pub(crate) example_matched: u64,
 }
@@ -452,11 +539,13 @@ impl TypeStats {
         self.hits_trimmed += other.hits_trimmed;
         self.hits_normalized += other.hits_normalized;
         self.hits_contained += other.hits_contained;
+        self.hits_loose += other.hits_loose;
         self.mentions += other.mentions;
         self.matched_raw += other.matched_raw;
         self.matched_trimmed += other.matched_trimmed;
         self.matched_normalized += other.matched_normalized;
         self.matched_contained += other.matched_contained;
+        self.matched_loose += other.matched_loose;
         self.example_matched += other.example_matched;
     }
 
@@ -470,6 +559,7 @@ impl TypeStats {
             MatchKind::Trimmed => self.hits_trimmed += 1,
             MatchKind::Normalized => self.hits_normalized += 1,
             MatchKind::Contained => self.hits_contained += 1,
+            MatchKind::Loose => self.hits_loose += 1,
         }
     }
 
@@ -481,6 +571,7 @@ impl TypeStats {
             MatchKind::Trimmed => self.matched_trimmed += 1,
             MatchKind::Normalized => self.matched_normalized += 1,
             MatchKind::Contained => self.matched_contained += 1,
+            MatchKind::Loose => self.matched_loose += 1,
         }
         if example {
             self.example_matched += 1;
@@ -489,12 +580,20 @@ impl TypeStats {
 
     /// 命中的埋入值数。
     pub(crate) fn hits(&self) -> u64 {
-        self.hits_raw + self.hits_trimmed + self.hits_normalized + self.hits_contained
+        self.hits_raw
+            + self.hits_trimmed
+            + self.hits_normalized
+            + self.hits_contained
+            + self.hits_loose
     }
 
     /// 对得上埋入值的提及数。
     pub(crate) fn matched(&self) -> u64 {
-        self.matched_raw + self.matched_trimmed + self.matched_normalized + self.matched_contained
+        self.matched_raw
+            + self.matched_trimmed
+            + self.matched_normalized
+            + self.matched_contained
+            + self.matched_loose
     }
 
     /// 召回（百分比）；没有埋入值时为 `None`。
@@ -521,22 +620,34 @@ pub(crate) struct Aggregate {
     types: BTreeMap<String, TypeStats>,
     all: TypeStats,
     with_rules: TypeStats,
+    /// 不计分类型的埋入与提及：只用于报告，不进任何比率（pubeval 语料的 `unscored_types` 与 `unscored_values`）。
+    unscored: BTreeMap<String, TypeStats>,
     industries: BTreeMap<String, IndustryStats>,
 }
 
-/// 把一个文件的埋入值与提及计进汇总。
+/// 把一个文件的埋入值与提及计进汇总。不计分类型（`unscored`）只计数，不进召回分母、也不算误报。
 fn tally_file(
     aggregate: &mut Aggregate,
     industry: &str,
-    planted: &[Planted],
+    expected: &[Expected],
     mentions: &[MentionRecord],
     types_with_rules: &BTreeSet<String>,
+    unscored: &BTreeSet<String>,
+    unscored_values: &[Expected],
 ) {
     let industry_stats = aggregate
         .industries
         .entry(industry.to_string())
         .or_default();
-    for value in planted {
+    for value in expected {
+        if unscored.contains(&value.entity_type) {
+            aggregate
+                .unscored
+                .entry(value.entity_type.clone())
+                .or_default()
+                .add_planted();
+            continue;
+        }
         aggregate
             .types
             .entry(value.entity_type.clone())
@@ -549,11 +660,39 @@ fn tally_file(
             industry_stats.with_rules.add_planted();
         }
     }
+    // 不计分的埋入值（如不满足 Luhn 的银行卡号）：埋入不计入分母；
+    // 与它对得上的提及也不计入精确率（否则校验器拒掉的值会变成“误报”）。
+    for value in unscored_values {
+        aggregate
+            .unscored
+            .entry(value.entity_type.clone())
+            .or_default()
+            .add_planted();
+    }
     for mention in mentions {
-        let kind = planted
+        if unscored_values
             .iter()
-            .filter_map(|value| match_kind(mention, value))
+            .any(|value| match_expected(mention, value).is_some())
+        {
+            aggregate
+                .unscored
+                .entry(mention.entity_type.clone())
+                .or_default()
+                .add_mention(mention.example, Some(MatchKind::Raw));
+            continue;
+        }
+        let kind = expected
+            .iter()
+            .filter_map(|value| match_expected(mention, value))
             .min();
+        if unscored.contains(&mention.entity_type) {
+            aggregate
+                .unscored
+                .entry(mention.entity_type.clone())
+                .or_default()
+                .add_mention(mention.example, kind);
+            continue;
+        }
         aggregate
             .types
             .entry(mention.entity_type.clone())
@@ -566,10 +705,13 @@ fn tally_file(
             industry_stats.with_rules.add_mention(mention.example, kind);
         }
     }
-    for value in planted {
+    for value in expected {
+        if unscored.contains(&value.entity_type) {
+            continue;
+        }
         let kind = mentions
             .iter()
-            .filter_map(|mention| match_kind(mention, value))
+            .filter_map(|mention| match_expected(mention, value))
             .min();
         if let Some(kind) = kind {
             aggregate
@@ -600,7 +742,7 @@ fn append_miss_dump(
     for value in planted {
         if mentions
             .iter()
-            .any(|mention| match_kind(mention, value).is_some())
+            .any(|mention| match_expected(mention, &Expected::exact(value)).is_some())
         {
             continue;
         }
@@ -620,6 +762,50 @@ fn append_miss_dump(
             None => dump.push_str(&format!(
                 "{}\t{}\t（块里没有原文）\t{}\t\n",
                 value.entity_type, file_rel, value.value
+            )),
+        }
+    }
+    count
+}
+
+/// 把一份文件里的提及写进排查串（每行：类型、规则、文件、块种类、主提及或嵌套、原文、文本片段）；
+/// `types` 非空时只写这些类型。输出含语料里的值，只供本机排查；返回写入的条数。
+fn append_mention_dump(
+    dump: &mut String,
+    file_rel: &str,
+    mentions: &[MentionRecord],
+    blocks: &[DebugBlock],
+    types: &[String],
+) -> u64 {
+    let mut count = 0;
+    let blocks_by_id: HashMap<&str, &DebugBlock> = blocks
+        .iter()
+        .map(|block| (block.block_id.as_str(), block))
+        .collect();
+    for mention in mentions {
+        if !types.is_empty() && !types.contains(&mention.entity_type) {
+            continue;
+        }
+        count += 1;
+        let block = blocks_by_id.get(mention.block_id.as_str()).copied();
+        match block {
+            Some(block) => dump.push_str(&format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                mention.entity_type,
+                mention.rule,
+                block.rel,
+                block.kind,
+                if mention.nested { "nested" } else { "main" },
+                mention.raw,
+                snippet(&block.text, &mention.raw)
+            )),
+            None => dump.push_str(&format!(
+                "{}\t{}\t{}\t（找不到块）\t{}\t{}\t\n",
+                mention.entity_type,
+                mention.rule,
+                file_rel,
+                if mention.nested { "nested" } else { "main" },
+                mention.raw
             )),
         }
     }
@@ -661,8 +847,9 @@ const DOC_TIMEOUT_SECS: u64 =
 const MAX_MENTIONS_PER_DOC: u32 =
     clairmap_contracts::config::ExtractConfig::MAX_MENTIONS_PER_DOC.default;
 
-/// 排查用的一块：文件、块种类与原文（含语料里的值，只在 `--dump-misses` 时收集）。
+/// 排查用的一块：块 ID、文件、块种类与原文（含语料里的值，只在 `--dump-misses` / `--dump-mentions` 时收集）。
 struct DebugBlock {
+    block_id: String,
     rel: String,
     kind: String,
     text: String,
@@ -812,6 +999,7 @@ fn eval_document(
             out.ir_bytes = out.ir_bytes.saturating_add(block.text.len() as u64);
             if collect_blocks {
                 out.debug_blocks.push(DebugBlock {
+                    block_id: block_id.clone(),
                     rel: rel.to_string(),
                     kind: serde_json::to_string(&block.kind).unwrap_or_default(),
                     text: block.text.clone(),
@@ -856,6 +1044,9 @@ fn eval_document(
                 raw: mention.raw,
                 normalized: mention.normalized,
                 example: mention.example,
+                rule: mention.rule,
+                block_id: mention.block_id,
+                nested: mention.parent.is_some(),
             }),
     );
     for child in parsed.children {
@@ -894,6 +1085,7 @@ fn run(options: &Options) -> Result<Report> {
     fs::create_dir_all(&runtime).with_context(|| format!("创建 {} 失败", runtime.display()))?;
     let worker = eval_parse::prepare_launch(&options.worker, &runtime)?;
     let manifests = eval_parse::load_manifests(&options.corpus)?;
+    let extensions = load_corpus_extensions(&options.corpus)?;
     let mut files = Vec::new();
     eval_parse::walk(&options.corpus, &mut files)?;
     files.sort();
@@ -940,13 +1132,40 @@ fn run(options: &Options) -> Result<Report> {
     let mut unsupported = 0_u64;
     let mut archive_limit = 0_u64;
     let mut children_truncated = 0_u64;
-    let collect_blocks = options.dump_misses.is_some();
+    let collect_blocks = options.dump_misses.is_some() || options.dump_mentions.is_some();
     let mut miss_dump = String::new();
     let mut miss_count = 0_u64;
+    let mut mention_dump = String::new();
+    let mut mention_count = 0_u64;
+    let mut negative = NegativeStats::default();
     for path in &files {
         let rel = relative(&options.corpus, path);
         let industry = rel.split('/').next().unwrap_or_default().to_string();
         let annotation = manifests.get(&rel).cloned().unwrap_or_default();
+        let mut expected: Vec<Expected> = annotation.planted.iter().map(Expected::exact).collect();
+        if let Some(loose) = extensions.loose.get(&rel) {
+            expected.extend(loose.iter().map(|entry| Expected {
+                entity_type: entry.entity_type.clone(),
+                value: entry.value.clone(),
+                normalized: None,
+                loose: true,
+            }));
+        }
+        let unscored_values: Vec<Expected> = extensions
+            .unscored_values
+            .get(&rel)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|entry| Expected {
+                        entity_type: entry.entity_type.clone(),
+                        value: entry.value.clone(),
+                        normalized: None,
+                        loose: false,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -972,17 +1191,39 @@ fn run(options: &Options) -> Result<Report> {
         tally_file(
             &mut aggregate,
             &industry,
-            &annotation.planted,
+            &expected,
             &out.mentions,
             &builtin.types,
+            &extensions.unscored_types,
+            &unscored_values,
         );
-        if collect_blocks {
+        if annotation.planted.is_empty()
+            && !extensions.loose.contains_key(&rel)
+            && !extensions.unscored_values.contains_key(&rel)
+        {
+            tally_negative(
+                &mut negative,
+                &out.mentions,
+                out.ir_bytes,
+                &extensions.unscored_types,
+            );
+        }
+        if options.dump_misses.is_some() {
             miss_count += append_miss_dump(
                 &mut miss_dump,
                 &rel,
                 &annotation.planted,
                 &out.mentions,
                 &out.debug_blocks,
+            );
+        }
+        if options.dump_mentions.is_some() {
+            mention_count += append_mention_dump(
+                &mut mention_dump,
+                &rel,
+                &out.mentions,
+                &out.debug_blocks,
+                &options.dump_types,
             );
         }
         ir_bytes = ir_bytes.saturating_add(out.ir_bytes);
@@ -1014,6 +1255,21 @@ fn run(options: &Options) -> Result<Report> {
         println!(
             "漏检排查：{} 条已写 {}（含语料里的值，只供本机排查，勿提交、勿贴进报告）",
             miss_count,
+            display_path(&crate::workspace_root(), path)
+        );
+    }
+    if let Some(path) = &options.dump_mentions {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("创建 {} 失败", parent.display()))?;
+        }
+        fs::write(path, &mention_dump).with_context(|| format!("写 {} 失败", path.display()))?;
+        // 只报计数与路径，不带任何值。
+        println!(
+            "提及排查：{} 条已写 {}（含语料里的值，只供本机排查，勿提交、勿贴进报告）",
+            mention_count,
             display_path(&crate::workspace_root(), path)
         );
     }
@@ -1052,6 +1308,8 @@ fn run(options: &Options) -> Result<Report> {
         failures,
         stats,
         noise,
+        unscored_types: extensions.unscored_types,
+        negative: (negative.files > 0).then_some(negative),
         worker_version,
     })
 }
@@ -1062,6 +1320,143 @@ fn relative(corpus: &Path, path: &Path) -> String {
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/")
+}
+
+// ---------------------------------------------------------------------------------------------
+// 语料的评测扩展（公开语料的转换脚本写进 manifest.json 的额外顶层字段）
+// ---------------------------------------------------------------------------------------------
+
+/// 一条宽松期望：`value` 是样例行，该类型的任一提及只要原文是它的一部分就算命中。
+///
+/// 刻意不实现 `Debug`：值是资料内容（LOG-004）。
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct LooseExpectation {
+    pub(crate) entity_type: String,
+    pub(crate) value: String,
+}
+
+/// 语料 manifest 的评测扩展：不计分的类型、不计分的埋入值与宽松期望（`eval_parse` 不认识的字段，只由本命令读）。
+#[derive(Default)]
+pub(crate) struct CorpusExtensions {
+    /// 命中不算对得上也不算误报、埋入不计入召回分母的类型（如本阶段不抽取的 address）。
+    pub(crate) unscored_types: BTreeSet<String>,
+    /// 文件（相对语料根）→ 宽松期望。
+    pub(crate) loose: BTreeMap<String, Vec<LooseExpectation>>,
+    /// 文件（相对语料根）→ 不计分的埋入值（如不满足 Luhn 的银行卡号）：只在“不计分”一节计数，
+    /// 与它对得上的提及不计入精确率。
+    pub(crate) unscored_values: BTreeMap<String, Vec<LooseExpectation>>,
+}
+
+/// manifest 顶层一个“文件 → [{type, value}]”的扩展字段。
+fn manifest_expectations(
+    value: &serde_json::Value,
+    key: &str,
+    industry: &str,
+) -> BTreeMap<String, Vec<LooseExpectation>> {
+    let mut result = BTreeMap::new();
+    let Some(entries) = value.get(key).and_then(|field| field.as_object()) else {
+        return result;
+    };
+    for (path, entries) in entries {
+        let Some(entries) = entries.as_array() else {
+            continue;
+        };
+        let expectations: Vec<LooseExpectation> = entries
+            .iter()
+            .filter_map(|entry| {
+                let entity_type = entry.get("type").and_then(|value| value.as_str())?;
+                let value = entry.get("value").and_then(|value| value.as_str())?;
+                // 空串对不上任何提及，等于没写。
+                (!value.is_empty()).then(|| LooseExpectation {
+                    entity_type: entity_type.to_string(),
+                    value: value.to_string(),
+                })
+            })
+            .collect();
+        if !expectations.is_empty() {
+            result.insert(format!("{industry}/{path}"), expectations);
+        }
+    }
+    result
+}
+
+/// 读语料根下每个一级目录的 `manifest.json`，取 `unscored_types`、`loose` 与 `unscored_values` 三个扩展字段；
+/// 没有这些字段时为空。其余字段一律不看（埋入值仍由 `eval_parse::load_manifests` 读取）。
+pub(crate) fn load_corpus_extensions(corpus: &Path) -> Result<CorpusExtensions> {
+    let mut extensions = CorpusExtensions::default();
+    let entries = fs::read_dir(corpus).with_context(|| format!("读 {} 失败", corpus.display()))?;
+    for entry in entries {
+        let entry = entry.with_context(|| format!("读 {} 失败", corpus.display()))?;
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let industry = dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let manifest = dir.join("manifest.json");
+        if !manifest.is_file() {
+            continue;
+        }
+        let bytes =
+            fs::read(&manifest).with_context(|| format!("读 {} 失败", manifest.display()))?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes)
+            .with_context(|| format!("{} 不是合法 JSON", manifest.display()))?;
+        if let Some(types) = value
+            .get("unscored_types")
+            .and_then(|types| types.as_array())
+        {
+            for entity_type in types.iter().filter_map(|entry| entry.as_str()) {
+                extensions.unscored_types.insert(entity_type.to_string());
+            }
+        }
+        extensions.loose = manifest_expectations(&value, "loose", &industry);
+        extensions.unscored_values = manifest_expectations(&value, "unscored_values", &industry);
+    }
+    Ok(extensions)
+}
+
+// ---------------------------------------------------------------------------------------------
+// 阴性集（manifest 没有埋入值的文件）
+// ---------------------------------------------------------------------------------------------
+
+/// 阴性集的计数：这些文件没有期望值，出现的任何提及都是误报（不计分类型除外）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct NegativeStats {
+    pub(crate) files: u64,
+    pub(crate) bytes: u64,
+    pub(crate) mentions: BTreeMap<String, u64>,
+}
+
+impl NegativeStats {
+    /// 某类型每 10 KB 文本的提及数；没有文本时为 0。
+    pub(crate) fn per_10kb(&self, entity_type: &str) -> f64 {
+        if self.bytes == 0 {
+            return 0.0;
+        }
+        self.mentions.get(entity_type).copied().unwrap_or(0) as f64 * 10_240.0 / self.bytes as f64
+    }
+}
+
+/// 把一份阴性文件的提及计进阴性集（不计分类型不算误报）。
+fn tally_negative(
+    negative: &mut NegativeStats,
+    mentions: &[MentionRecord],
+    bytes: u64,
+    unscored: &BTreeSet<String>,
+) {
+    negative.files += 1;
+    negative.bytes = negative.bytes.saturating_add(bytes);
+    for mention in mentions {
+        if unscored.contains(&mention.entity_type) {
+            continue;
+        }
+        *negative
+            .mentions
+            .entry(mention.entity_type.clone())
+            .or_insert(0) += 1;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1216,6 +1611,10 @@ struct Report {
     pub failures: Vec<String>,
     pub stats: ExtractStats,
     pub noise: Option<NoiseStats>,
+    /// 语料里标为不计分的类型（manifest 的 `unscored_types`）。
+    pub unscored_types: BTreeSet<String>,
+    /// 阴性集（manifest 没有埋入值的文件）；没有这样的文件时为 `None`。
+    pub negative: Option<NegativeStats>,
     pub worker_version: String,
 }
 
@@ -1400,6 +1799,37 @@ impl Report {
             }
         }
 
+        // 不计分：整类（`unscored_types`）与单个埋入值（`unscored_values`，如不满足 Luhn 的银行卡号）。
+        let value_only_unscored: Vec<&String> = self
+            .aggregate
+            .unscored
+            .keys()
+            .filter(|entity_type| !self.unscored_types.contains(*entity_type))
+            .collect();
+        if !self.unscored_types.is_empty() || !value_only_unscored.is_empty() {
+            out.push_str("\n## 不计分的类型与埋入值\n\n");
+            out.push_str(
+                "manifest 的 `unscored_types`（整类）与 `unscored_values`（单个埋入值，如不满足 Luhn 的银行卡号）：\n\
+                 命中不算对得上也不算误报，埋入不计入召回的分母。\n\n\
+                 | 类型 | 整类不计分 | 埋入（不计分） | 提及（不计分） |\n|---|---|---:|---:|\n",
+            );
+            for entity_type in &self.unscored_types {
+                let stats = self.aggregate.unscored.get(entity_type);
+                out.push_str(&format!(
+                    "| `{entity_type}` | 是 | {} | {} |\n",
+                    stats.map_or(0, |stats| stats.planted),
+                    stats.map_or(0, |stats| stats.mentions)
+                ));
+            }
+            for entity_type in &value_only_unscored {
+                let stats = &self.aggregate.unscored[*entity_type];
+                out.push_str(&format!(
+                    "| `{entity_type}` | 否（只计不计分的那些值） | {} | {} |\n",
+                    stats.planted, stats.mentions
+                ));
+            }
+        }
+
         out.push_str("\n## 按行业\n\n");
         out.push_str(
             "| 行业 | 埋入（有规则） | 命中 | 召回（有规则） | 埋入（全部） | 命中（全部） | 召回（全部） | 提及 | 对得上 | 精确率 |\n\
@@ -1465,6 +1895,30 @@ impl Report {
             ),
         }
 
+        out.push_str("\n## 阴性集（manifest 没有埋入值的文件）\n\n");
+        match &self.negative {
+            Some(negative) => {
+                out.push_str(&format!(
+                    "- 文件 {} 个，IR 文本 {} 字节；这些文件没有期望值，出现的提及都算误报（不计分类型除外）\n",
+                    negative.files, negative.bytes
+                ));
+                let mut types: Vec<(&String, &u64)> = negative.mentions.iter().collect();
+                types.sort_by(|a, b| a.0.cmp(b.0));
+                if types.is_empty() {
+                    out.push_str("- 没有提及，误报为 0\n");
+                } else {
+                    out.push_str("\n| 类型 | 提及（误报） | 每 10 KB |\n|---|---:|---:|\n");
+                    for (entity_type, mentions) in types {
+                        out.push_str(&format!(
+                            "| `{entity_type}` | {mentions} | {:.2} |\n",
+                            negative.per_10kb(entity_type)
+                        ));
+                    }
+                }
+            }
+            None => out.push_str("没有这样的文件。\n"),
+        }
+
         if self.types_detail {
             self.describe_types_detail(&mut out);
         }
@@ -1475,25 +1929,27 @@ impl Report {
     fn describe_types_detail(&self, out: &mut String) {
         out.push_str("\n## 按类型的明细（--types）\n\n");
         out.push_str(
-            "| 类型 | 埋入 | 原值命中 | 去空白命中 | 规范值命中 | 包含命中 | 未命中 | 提及 | 原值对得上 | 去空白对得上 | 规范值对得上 | 包含对得上 | 精确率 | 示例提及 |\n\
-             |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+            "| 类型 | 埋入 | 原值命中 | 去空白命中 | 规范值命中 | 包含命中 | 宽松命中 | 未命中 | 提及 | 原值对得上 | 去空白对得上 | 规范值对得上 | 包含对得上 | 宽松对得上 | 精确率 | 示例提及 |\n\
+             |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
         );
         let mut types: Vec<(&String, &TypeStats)> = self.aggregate.types.iter().collect();
         types.sort_by(|a, b| a.0.cmp(b.0));
         for (entity_type, stats) in types {
             out.push_str(&format!(
-                "| `{entity_type}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                "| `{entity_type}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 stats.planted,
                 stats.hits_raw,
                 stats.hits_trimmed,
                 stats.hits_normalized,
                 stats.hits_contained,
+                stats.hits_loose,
                 stats.planted.saturating_sub(stats.hits()),
                 stats.mentions,
                 stats.matched_raw,
                 stats.matched_trimmed,
                 stats.matched_normalized,
                 stats.matched_contained,
+                stats.matched_loose,
                 rate(stats.precision()),
                 stats.example_matched
             ));
@@ -1739,11 +2195,21 @@ mod tests {
 
     use super::*;
 
-    fn planted(entity_type: &str, value: &str, normalized: Option<&str>) -> Planted {
-        Planted {
+    fn expected(entity_type: &str, value: &str, normalized: Option<&str>) -> Expected {
+        Expected {
             entity_type: entity_type.to_string(),
             value: value.to_string(),
             normalized: normalized.map(str::to_owned),
+            loose: false,
+        }
+    }
+
+    fn loose(entity_type: &str, line: &str) -> Expected {
+        Expected {
+            entity_type: entity_type.to_string(),
+            value: line.to_string(),
+            normalized: None,
+            loose: true,
         }
     }
 
@@ -1753,35 +2219,81 @@ mod tests {
             raw: raw.to_string(),
             normalized: normalized.map(str::to_owned),
             example: false,
+            rule: String::new(),
+            block_id: String::new(),
+            nested: false,
         }
+    }
+
+    /// `--dump-mentions`：按类型过滤，标出嵌套提及，带上块种类与片段。
+    #[test]
+    fn ext_006_mention_dump_filters_types_and_marks_nested() {
+        let blocks = vec![DebugBlock {
+            block_id: "blk_00000000000000000000000000000000".to_string(),
+            rel: "a/x.txt".to_string(),
+            kind: "paragraph".to_string(),
+            text: "before 192.0.2.10 after".to_string(),
+        }];
+        let mut ip = mention("ip", "192.0.2.10", None);
+        ip.rule = "clairmap.network/net.ipv4-doc-example".to_string();
+        ip.block_id = blocks[0].block_id.clone();
+        let mut nested = mention("credential", "s3cr3t-demo", None);
+        nested.rule = "clairmap.network/net.url".to_string();
+        nested.nested = true;
+        nested.block_id = blocks[0].block_id.clone();
+        let mut dump = String::new();
+        assert_eq!(
+            append_mention_dump(
+                &mut dump,
+                "a/x.txt",
+                &[ip, nested.clone()],
+                &blocks,
+                &["ip".to_string()],
+            ),
+            1
+        );
+        assert_eq!(
+            dump,
+            "ip\tclairmap.network/net.ipv4-doc-example\ta/x.txt\tparagraph\tmain\t192.0.2.10\tbefore 192.0.2.10 after\n"
+        );
+        let mut dump = String::new();
+        assert_eq!(
+            append_mention_dump(&mut dump, "a/x.txt", &[nested], &blocks, &[]),
+            1,
+            "不给类型时写全部类型"
+        );
+        assert!(dump.contains("\tnested\ts3cr3t-demo\t"));
     }
 
     /// EXT-006：埋入值与提及的三种对上方式（原文、去首尾空白、规范值），并要求同类型。
     // REQ: EXT-006
     #[test]
     fn ext_006_recall_matching_rules() {
-        let value = planted("ip", "192.0.2.10", None);
+        let value = expected("ip", "192.0.2.10", None);
         assert_eq!(
-            match_kind(&mention("ip", "192.0.2.10", None), &value),
+            match_expected(&mention("ip", "192.0.2.10", None), &value),
             Some(MatchKind::Raw)
         );
         assert_eq!(
-            match_kind(&mention("ip", "  192.0.2.10\n", None), &value),
+            match_expected(&mention("ip", "  192.0.2.10\n", None), &value),
             Some(MatchKind::Trimmed)
         );
         assert_eq!(
-            match_kind(&mention("domain", "192.0.2.10", None), &value),
+            match_expected(&mention("domain", "192.0.2.10", None), &value),
             None
         );
-        assert_eq!(match_kind(&mention("ip", "192.0.2.11", None), &value), None);
+        assert_eq!(
+            match_expected(&mention("ip", "192.0.2.11", None), &value),
+            None
+        );
 
-        let service = planted(
+        let service = expected(
             "service",
             "192.0.2.20:8443/tcp",
             Some("192.0.2.20:8443/tcp"),
         );
         assert_eq!(
-            match_kind(
+            match_expected(
                 &mention("service", "192.0.2.20 8443", Some("192.0.2.20:8443/tcp")),
                 &service
             ),
@@ -1789,17 +2301,17 @@ mod tests {
         );
         // 规范值只与 manifest 给出的规范值比；manifest 没给时退回原文。
         assert_eq!(
-            match_kind(
+            match_expected(
                 &mention("service", "192.0.2.20", Some("x")),
-                &planted("service", "192.0.2.20", None)
+                &expected("service", "192.0.2.20", None)
             ),
             Some(MatchKind::Raw)
         );
 
         // 一个埋入值被同类型提及命中算召回；提及对上任一埋入值算对得上。
         let planted_values = [
-            planted("ip", "192.0.2.10", None),
-            planted("ip", "198.51.100.20", None),
+            expected("ip", "192.0.2.10", None),
+            expected("ip", "198.51.100.20", None),
         ];
         let mentions = [
             mention("ip", "192.0.2.10", None),
@@ -1807,9 +2319,17 @@ mod tests {
         ];
         let mut stats = TypeStats::default();
         let aggregate_file =
-            |aggregate: &mut Aggregate, planted: &[Planted], mentions: &[MentionRecord]| {
+            |aggregate: &mut Aggregate, expected: &[Expected], mentions: &[MentionRecord]| {
                 let types = BTreeSet::from(["ip".to_string()]);
-                tally_file(aggregate, "t", planted, mentions, &types);
+                tally_file(
+                    aggregate,
+                    "t",
+                    expected,
+                    mentions,
+                    &types,
+                    &BTreeSet::new(),
+                    &[],
+                );
             };
         let mut aggregate = Aggregate::default();
         aggregate_file(&mut aggregate, &planted_values, &mentions);
@@ -1824,7 +2344,7 @@ mod tests {
         let mut aggregate = Aggregate::default();
         aggregate_file(
             &mut aggregate,
-            &[planted("person", "张三", None)],
+            &[expected("person", "张三", None)],
             &[mention("person", "张三", None)],
         );
         assert_eq!(aggregate.all.planted, 1);
@@ -1838,40 +2358,204 @@ mod tests {
     // REQ: EXT-006
     #[test]
     fn ext_006_whole_segment_types_match_by_containment() {
-        let header = planted("private_key", "-----BEGIN RSA PRIVATE KEY-----", None);
+        let header = expected("private_key", "-----BEGIN RSA PRIVATE KEY-----", None);
         let whole =
             "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj3\n-----END RSA PRIVATE KEY-----";
         assert_eq!(
-            match_kind(&mention("private_key", whole, None), &header),
+            match_expected(&mention("private_key", whole, None), &header),
             Some(MatchKind::Contained)
         );
         assert_eq!(
-            match_kind(
+            match_expected(
                 &mention(
                     "certificate",
                     "-----BEGIN CERTIFICATE-----\nMIIBszCC\n-----END CERTIFICATE-----",
                     None
                 ),
-                &planted("certificate", "-----BEGIN CERTIFICATE-----", None)
+                &expected("certificate", "-----BEGIN CERTIFICATE-----", None)
             ),
             Some(MatchKind::Contained)
         );
         // 其它类型仍是原文 / 去空白 / 规范值三种口径。
         assert_eq!(
-            match_kind(
+            match_expected(
                 &mention("credential", "prefix Abc#2026x suffix", None),
-                &planted("credential", "Abc#2026x", None)
+                &expected("credential", "Abc#2026x", None)
             ),
             None
         );
         // 原文相等优先于包含，命中方式不变。
         assert_eq!(
-            match_kind(
+            match_expected(
                 &mention("private_key", "-----BEGIN RSA PRIVATE KEY-----", None),
                 &header
             ),
             Some(MatchKind::Raw)
         );
+    }
+
+    /// pubeval：宽松期望按“提及原文是样例行的一部分”判定，单独计数；类型不同或提及太短不算。
+    #[test]
+    fn pubeval_loose_expectation_matches_line_contains() {
+        let line = loose(
+            "credential",
+            "export AWS_SECRET_ACCESS_KEY=ded7db27a4558eea9bbf0bf36e0e8521618f366c",
+        );
+        assert_eq!(
+            match_expected(
+                &mention(
+                    "credential",
+                    "ded7db27a4558eea9bbf0bf36e0e8521618f366c",
+                    None
+                ),
+                &line
+            ),
+            Some(MatchKind::Loose)
+        );
+        // 类型不同不算。
+        assert_eq!(
+            match_expected(
+                &mention(
+                    "access_key",
+                    "ded7db27a4558eea9bbf0bf36e0e8521618f366c",
+                    None
+                ),
+                &line
+            ),
+            None
+        );
+        // 太短的提及不算（几乎必然出现在样例行里，不能当命中）。
+        assert_eq!(
+            match_expected(&mention("credential", "AWS", None), &line),
+            None
+        );
+    }
+
+    /// pubeval：不计分类型的埋入不进召回分母、提及不算误报，但仍然计数供报告用。
+    // REQ: EXT-006
+    #[test]
+    fn pubeval_unscored_types_are_excluded_from_scoring() {
+        let mut aggregate = Aggregate::default();
+        let unscored = BTreeSet::from(["address".to_string()]);
+        tally_file(
+            &mut aggregate,
+            "t",
+            &[
+                expected("address", "北京市朝阳区", None),
+                expected("phone", "13800001234", None),
+            ],
+            &[
+                mention("address", "北京市朝阳区", None),
+                mention("phone", "13800001234", None),
+            ],
+            &BTreeSet::from(["phone".to_string()]),
+            &unscored,
+            &[],
+        );
+        assert_eq!(aggregate.all.planted, 1);
+        assert_eq!(aggregate.all.hits(), 1);
+        assert_eq!(aggregate.all.mentions, 1);
+        assert_eq!(aggregate.with_rules.planted, 1);
+        assert!(!aggregate.types.contains_key("address"));
+        assert_eq!(aggregate.unscored["address"].planted, 1);
+        assert_eq!(aggregate.unscored["address"].mentions, 1);
+    }
+
+    /// pubeval：不计分的埋入值（不满足 Luhn 的银行卡号）不进召回分母，对得上的提及也不算误报。
+    #[test]
+    fn pubeval_unscored_values_are_excluded_from_scoring() {
+        let mut aggregate = Aggregate::default();
+        let planted = [
+            expected("bank_card", "4111111111111111", None),
+            expected("phone", "13800001234", None),
+        ];
+        let unscored_values = [expected("bank_card", "4111111111111112", None)];
+        let mentions = [
+            mention("bank_card", "4111111111111111", None),
+            // 校验器没拒掉的一条“不满足 Luhn”的值：只因为它对上了不计分的埋入值，不该拉低精确率。
+            mention("bank_card", "4111111111111112", None),
+            mention("phone", "13800001234", None),
+        ];
+        tally_file(
+            &mut aggregate,
+            "t",
+            &planted,
+            &mentions,
+            &BTreeSet::from(["phone".to_string(), "bank_card".to_string()]),
+            &BTreeSet::new(),
+            &unscored_values,
+        );
+        assert_eq!(aggregate.all.planted, 2);
+        assert_eq!(aggregate.all.hits(), 2);
+        assert_eq!(aggregate.all.mentions, 2, "对上不计分埋入值的提及不计入");
+        assert_eq!(aggregate.all.matched(), 2);
+        assert_eq!(aggregate.unscored["bank_card"].planted, 1);
+        assert_eq!(aggregate.unscored["bank_card"].mentions, 1);
+    }
+
+    /// pubeval：阴性集按类型给提及数与每 10 KB；不计分类型不算误报。
+    // REQ: EXT-008
+    #[test]
+    fn pubeval_negative_stats_count_mentions_per_10kb() {
+        let mut negative = NegativeStats::default();
+        let unscored = BTreeSet::from(["address".to_string()]);
+        tally_negative(
+            &mut negative,
+            &[
+                mention("ip", "192.0.2.1", None),
+                mention("address", "北京市", None),
+                mention("ip", "192.0.2.2", None),
+            ],
+            20_480,
+            &unscored,
+        );
+        assert_eq!(negative.files, 1);
+        assert_eq!(negative.bytes, 20_480);
+        assert_eq!(negative.mentions.get("ip"), Some(&2));
+        assert!(!negative.mentions.contains_key("address"));
+        assert_eq!(negative.per_10kb("ip"), 1.0);
+        assert_eq!(NegativeStats::default().per_10kb("ip"), 0.0);
+    }
+
+    /// pubeval：manifest 的 `unscored_types` 与 `loose` 扩展字段能读出来，其它字段不看。
+    // REQ: EXT-006
+    #[test]
+    fn pubeval_corpus_extensions_parse_manifest_fields() {
+        let dir = std::env::temp_dir().join(format!(
+            "clairmap-eval-ext-extensions-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ind")).expect("创建临时目录");
+        std::fs::write(
+            dir.join("ind/manifest.json"),
+            r#"{"files":[{"path":"a.txt","planted":[]}],
+                "unscored_types":["address","vehicle_id"],
+                "loose":{"positive/x.txt":[{"type":"credential","value":"line with secret"}]},
+                "unscored_values":{"batch-0000.txt":[{"type":"bank_card","value":"6222020000000000"},
+                                                      {"type":"bank_card","value":""}]}}"#,
+        )
+        .expect("写 manifest");
+        let extensions = load_corpus_extensions(&dir).expect("读取扩展");
+        assert!(extensions.unscored_types.contains("address"));
+        assert!(extensions.unscored_types.contains("vehicle_id"));
+        assert_eq!(
+            extensions.loose.get("ind/positive/x.txt").map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(
+            extensions.loose["ind/positive/x.txt"][0].entity_type,
+            "credential"
+        );
+        assert_eq!(
+            extensions
+                .unscored_values
+                .get("ind/batch-0000.txt")
+                .map(Vec::len),
+            Some(1),
+            "缺字段的条目跳过"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn baseline_counts(planted: u64, hits: u64, mentions: u64, matched: u64) -> BaselineCounts {
@@ -2022,9 +2706,11 @@ mod tests {
         tally_file(
             &mut aggregate,
             "finance-bank",
-            &[planted("credential", "Lc#Core2026", None)],
+            &[expected("credential", "Lc#Core2026", None)],
             &[mention("credential", "Lc#Core2026", None)],
             &BTreeSet::from(["credential".to_string()]),
+            &BTreeSet::new(),
+            &[],
         );
         let report = Report {
             corpus: "testdata/corpus".to_string(),
@@ -2049,6 +2735,8 @@ mod tests {
             failures: Vec::new(),
             stats: ExtractStats::default(),
             noise: None,
+            unscored_types: BTreeSet::new(),
+            negative: None,
             worker_version: String::new(),
         };
         let json = serde_json::to_string(&report.baseline().to_json()).expect("序列化");

@@ -141,9 +141,13 @@ const ID_CARD_CHECK: &[u8] = b"10X98765432";
 
 /// 公民身份号码：18 位，末位 X 大写；15 位转 18 位（ontology.md 2.2 的 id_card 行）。
 /// 校验位按 GB 11643，出生日期必须合法。
+///
+/// 分组写法（聊天与表单里常见的 `110105 19491231 002X`、`110105-19491231-002X`）：数字之间的 ASCII 空格与 `-`
+/// 只是分隔符，在长度判断之前去掉，去掉之后合法就算合法——首尾或连续出现的分隔符同样去掉；
+/// 夹着别的字符（`_`、`.`、制表符、全角横线）的仍然判 [`CanonError::Invalid`]。
 pub(crate) fn canonical_id_card(text: &str) -> Result<String, CanonError> {
-    let folded = fold(trim_ascii_ws(text)).to_ascii_uppercase();
-    let bytes = folded.as_bytes();
+    let number = strip_id_card_separators(trim_ascii_ws(text));
+    let bytes = number.as_bytes();
     match bytes.len() {
         18 => {
             if !bytes[..17].iter().all(u8::is_ascii_digit)
@@ -155,7 +159,7 @@ pub(crate) fn canonical_id_card(text: &str) -> Result<String, CanonError> {
                 return Err(CanonError::Invalid);
             }
             check_id_birth_date(&bytes[6..14])?;
-            Ok(folded)
+            Ok(number)
         }
         15 => {
             if !bytes.iter().all(u8::is_ascii_digit) {
@@ -172,6 +176,13 @@ pub(crate) fn canonical_id_card(text: &str) -> Result<String, CanonError> {
         }
         _ => Err(CanonError::Invalid),
     }
+}
+
+/// 去掉身份号码里的 ASCII 空格与 `-`（只认半角的：全角横线、全角空格不是分隔符），
+/// 其余字符按宽度折叠（全角数字转半角），末位 X 转大写。
+fn strip_id_card_separators(text: &str) -> String {
+    let separated: String = text.chars().filter(|c| *c != ' ' && *c != '-').collect();
+    fold(&separated).to_ascii_uppercase()
 }
 
 fn id_card_check_char(prefix: &[u8]) -> Option<u8> {

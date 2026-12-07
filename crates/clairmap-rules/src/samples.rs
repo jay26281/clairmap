@@ -127,10 +127,14 @@ fn check_positive(
         });
         return (!hit).then_some(SampleFailureKind::Missed);
     }
+    // `?` 会把“没找到”变成 None（= 通过），这里找不到就是漏检。
     let mut mains = mentions.iter().filter(|mention| mention.parent.is_none());
     let main = match &example.expect {
-        Some(expected) => mains.find(|mention| &mention.raw == expected)?,
-        None => mains.next()?,
+        Some(expected) => mains.find(|mention| &mention.raw == expected),
+        None => mains.next(),
+    };
+    let Some(main) = main else {
+        return Some(SampleFailureKind::Missed);
     };
     if example
         .expect_type
@@ -285,6 +289,97 @@ pub(crate) fn test_text(ruleset: &Ruleset, target: &str, text: &str) -> Vec<Rule
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clairmap_contracts::common::Span;
+
+    /// 测试用的提及；除原文与父 ID 外都是占位值。
+    fn mention(raw: &str, parent: Option<&str>) -> CandidateMention {
+        CandidateMention {
+            id: "men_sample".to_string(),
+            block_id: "blk_sample".to_string(),
+            span: Span {
+                start: 0,
+                end: raw.len() as u32,
+            },
+            parts: Vec::new(),
+            entity_type: EntityType::Credential,
+            raw: raw.to_string(),
+            normalized: None,
+            canon_v: None,
+            rule: "pack.test/rule".to_string(),
+            pack_version: "1.0.0".to_string(),
+            confidence: 0.9,
+            attributes: Vec::new(),
+            example: false,
+            partial: false,
+            unbound: false,
+            parent: parent.map(|value| value.to_string()),
+        }
+    }
+
+    /// 测试用的样例；只带 `expect`。
+    fn example(expect: Option<&str>) -> Example {
+        Example {
+            text: String::new(),
+            expect: expect.map(|value| value.to_string()),
+            expect_type: None,
+            expect_normalized: None,
+            expect_attributes: Vec::new(),
+            expect_example: None,
+            expect_nested: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn ext_005_check_positive_reports_missed_when_expect_not_found() {
+        let owned = mention("tk_demo_9f2c", None);
+        let mentions = vec![&owned];
+        assert_eq!(
+            check_positive(
+                Some(EntityType::Credential),
+                &mentions,
+                &[],
+                &example(Some("tk_other")),
+            ),
+            Some(SampleFailureKind::Missed),
+            "期望值不在提及里是漏检，不是通过"
+        );
+    }
+
+    #[test]
+    fn ext_005_check_positive_reports_missed_without_main_mention() {
+        // 只有嵌套提及（有父 ID）不算主提及。
+        let owned = mention("tk_demo_9f2c", Some("men_parent"));
+        let nested_only = vec![&owned];
+        assert_eq!(
+            check_positive(
+                Some(EntityType::Credential),
+                &nested_only,
+                &[],
+                &example(None),
+            ),
+            Some(SampleFailureKind::Missed)
+        );
+        assert_eq!(
+            check_positive(Some(EntityType::Credential), &[], &[], &example(None),),
+            Some(SampleFailureKind::Missed),
+            "一个主提及都没有也是漏检"
+        );
+    }
+
+    #[test]
+    fn ext_005_check_positive_passes_on_matching_main_mention() {
+        let owned = mention("tk_demo_9f2c", None);
+        let mentions = vec![&owned];
+        assert_eq!(
+            check_positive(
+                Some(EntityType::Credential),
+                &mentions,
+                &[],
+                &example(Some("tk_demo_9f2c")),
+            ),
+            None
+        );
+    }
 
     #[test]
     fn ext_005_sample_blocks_split_key_value_at_first_delimiter() {
