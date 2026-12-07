@@ -226,7 +226,7 @@
 #### 2. 与正文不一致、裁决里没有的地方
 
 1. D93 第 9 点：处理链里每次抽取尝试要列“规则集指纹前 12 位、提及数”。`ChainAttempt` 没有这两个字段，`doc show` 的处理链只列时间、阶段、代次、结果、原因、耗时；规则集指纹与按类型的提及数在 `doc show` 的“抽取”一节，是整份文档的。
-2. D93 第 8 点：Ctrl-C。核心有中断标志（`ExtractRequest::interrupt`），中断的运行以 `interrupted` 收尾、运行中的任务放回队列（有测试）；CLI 没有装信号处理，所以现在 Ctrl-C 走的是进程被杀的路径（进行中的文档不提交，下次启动时恢复），接信号随 8b。
+2. D93 第 8 点：Ctrl-C。核心有中断标志（`ExtractRequest::interrupt`），中断的运行以 `interrupted` 收尾、运行中的任务放回队列（有测试）；CLI 没有装信号处理，所以现在 Ctrl-C 走的是进程被杀的路径（进行中的文档不提交，下次启动时恢复），接信号随 8b。8b 已接：`extract run` 执行前经平台层的 `interrupt::install` 装处理（Windows 的 Ctrl-C 与 Ctrl-Break，Unix 的 `SIGINT` 与 `SIGTERM`），标志经 `Engine::with_interrupt` 交给 `ExtractRequest::interrupt`；第一次只置标志、以 `interrupted` 收尾并以 130 退出，第二次立即以 130 结束进程；导入与解析（含解析之后的自动抽取）还没有中断机制，不装。
 3. D94 第 1 点、D98 第 5、6 点：外部引用打出的文档标签 `source` 列写 `rule`（8a 的标签都是 `rule`），标签 ID 按 `external_ref` 计算、`rule` 列为空。D98 第 6 点说 `qr_code` 块也走 `Matcher::KeyValue`：没有实现，键值匹配器只跑 `key_value` 与 `metadata` 块。
 4. D96 第 6 点：内置包 13 个文件里，8a 只有 5 个有内容（网络 16 条、身份 11、金融 1、凭据 161、组织 1，共 190 条规则、862 个样例，产出 15 个类型）；web、mobile、system、cloud、device、config、examples、preview 八个是空包，随 8b。`example_ranges` 的机制已实现（跨包按类型合并、命中封顶 0.3），但没有数据。
 5. D97：8a 只有格式、空的数据文件（九个 `*.dict.toml`，`registry.toml` 的平台表为空）与两张表 `ext_dictionary` / `ext_project_dict`；`dict` 命令、两级词典、`match_keys` 随 8b。包里的词典只有 `kind = "keywords"` 一种被引擎使用。

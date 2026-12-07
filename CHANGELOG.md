@@ -240,6 +240,7 @@
   - 实体 ID 的派生（`entity_id`、`anchored_soft_id`）与黄金样例已钉死，实体表随切片 9。
   - 评测与回归：`cargo xtask eval-extract`（召回、精确率与噪声集；`--check` 与 `testdata/eval/extract-baseline.json` 比较，下降超过阈值即失败。首次基线：有规则的类型召回 73.2%、全部类型 44.6%、精确率 11.4%，建议门槛未达标、待用户定）与 `cargo xtask bench-extract`（合成文本的抽取吞吐）；`cargo xtask ci` 在构建生产形态的 worker 之后多一步 `eval-extract --check --no-ocr`。公开语料的转换脚本 `testdata/tools/pubeval/`（数据不入库）；manifest 扩展 `unscored_types`、`unscored_values`、`loose` 与阴性集统计。`eval-parse` 与 `eval-extract` 在 Linux 上也经平台层的沙箱启动起 worker（原先用标准库直接起：评测进程继承来的文件描述符会带进 worker，worker 的 fd 自检不过、不发 `hello`，GitHub 的运行器上因此每个文件都记成失败）；握手缺失时失败信息带 worker 的退出码。
   - 规范与文档：rule-pack.md（第 9 节的待定项逐项定论，新增第 10–13 节：签名与 `clairmap.` 前缀、词典与平台注册表、内置包布局与用户包、写规则时容易踩的地方）、ontology.md（抽取器与文档标签的 ID、保留属性、身份证与电话的规范值细则）、storage.md（`ext` 模块的表、`sys_meta` 的两个键、冻结点 `slice_8`）、command-api.md（第 14 节：规则与抽取命令）、log-events.md（`extract` 与 `rule_change` 的 detail、处理记录的阶段）；ADR-0039 加实现回写；M1 验收记录补切片 8a 的各需求行；AGENTS.md、README.md、testdata/README.md 加新 crate、新命令与评测目录。
+- `extract run` 接上 Ctrl-C（切片 8b，ADR-0039 D93 第 8 点）：平台层新增 `clairmap_platform::interrupt`（Windows 的 `SetConsoleCtrlHandler` 处理 Ctrl-C 与 Ctrl-Break，Unix 的 `sigaction` 处理 `SIGINT` 与 `SIGTERM`，关窗口、注销、`SIGHUP` 仍按缺省结束进程），核心新增 `Engine::with_interrupt`。第一次 Ctrl-C 只置中断标志：抽取不再认领新任务、进行中的文档不提交，以 `interrupted` 收尾，结果照常输出（`--json` 的信封仍是 ok、`data.interrupted` 为真），退出码 130（`SIGTERM` 为 143），stderr 提示一次“再按一次 Ctrl-C 立即退出”；第二次立即以 130 结束进程（崩溃路径，启动恢复）。`import`、`note add`、`parse run`、`doc reparse` 的导入与解析还没有中断机制，不装处理，Ctrl-C 仍直接结束进程。
 
 ### Changed
 

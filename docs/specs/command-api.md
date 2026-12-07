@@ -83,6 +83,8 @@
 
 退出码一经发布不再改变含义，新增错误码只能追加。
 
+被 Ctrl-C 中断、优雅收尾的长操作（目前只有 `extract run`，第 14.2 节）以 130 退出（由 `SIGTERM` 触发时 143），第二次 Ctrl-C 强制退出也是 130。这不是错误码：命令照常输出结果，`--json` 的信封仍是 `ok`，结果数据的 `interrupted` 为真。
+
 解析时对象存储的认证失败（`integrity`）映射为 `INTEGRITY`。
 
 ## 4. 交互规则
@@ -858,7 +860,7 @@ clairmap extract run --retry-failed
 - **输出**（`cli.extract-run`）：`op_id`、`trigger`（`manual` / `auto`）、`documents`（本次认领的文档数）、`done`、`failed`、`timeout`、`truncated`、`mentions_new` / `mentions_updated` / `mentions_retired`、`suppressed`（被降噪压掉的候选数，切片 8a 的过滤器是空表，恒为 0）、`tags_new` / `tags_retired`、可选的 `classify`（切片 8b）、`ruleset`（规则集指纹，64 位小写十六进制）、`canon_v`、`interrupted`（缺省省略）、`remaining`（队列里还排着的抽取任务数）、可选的 `unavailable`。只有整数、字符串与枚举，不含任何匹配到的值。文本输出先一行“抽取完成（手动）：处理 N 个文档，成功 a，失败 b，超时 c，截断 d”，再是提及与标签的计数、规则集指纹（前 12 个字符）与 `canon_v`，有待办时各给一行。
 - **抽取没有开始**：库由更新的程序写入（`meta_newer`）时命令**照常成功**（退出码 0），结果数据是一份占位（计数全 0、指纹是 64 个 `0`），`unavailable` 说明原因，下一步建议 `doctor`；文本输出写“抽取没有开始：…”，不写“抽取完成”。`doctor` 报 `EXTRACT_META_NEWER`。
 - **失败不带结果数据**（与 `parse run` 的“带数据的失败”不同）：本项目已有存活的抽取运行 `CONFLICT`（退出码 4）；抽取线程异常结束 `INTERNAL`（进行中的文档没有提交，任务已放回队列）；审计写入失败 `INTERNAL`；项目库被另一个进程长时间占用 `CONFLICT`（已完成的结果保留）；项目库完整性问题 `INTEGRITY`。被拒的运行在项目链记一条 `failure`（`error_class = op_conflict`），没有登记也没有开始。
-- **中断**：CLI 还没有接 Ctrl-C（切片 8b）：进程被杀就是崩溃路径，进行中的文档不提交，下次打开项目库时启动恢复补记 `interrupted`，并把这次运行名下仍是 `running` 的抽取任务放回队列（storage.md 第 5.4 节），之后运行 `extract run` 或下一次驱动解析的命令接着做。核心有中断标志（置起后不再认领新任务，长操作以 `interrupted` 收尾，结果数据的 `interrupted` 为真），已有测试，等适配层接信号。
+- **中断**（切片 8b）：`extract run` 执行前装 Ctrl-C 处理（Windows 的 Ctrl-C 与 Ctrl-Break，Unix 的 `SIGINT` 与 `SIGTERM`；`clairmap_platform::interrupt`），标志经 `Engine::with_interrupt` 交给核心。第一次 Ctrl-C 只置标志：不再认领新任务，进行中的文档不提交，长操作以 `interrupted` 收尾，它名下仍是 `running` 的任务放回队列；结果照常输出（文本写“抽取被中断”，`--json` 的信封仍是 `ok`、`data.interrupted` 为真），**退出码 130**（由 `SIGTERM` 触发时 143，即 shell 的“128 加信号编号”；它不是错误码，第 3 节的表里没有），stderr 提示一次“再按一次 Ctrl-C 立即退出”（`--quiet` 也提示）。第二次立即以 130 结束进程，就是崩溃路径：下次打开项目库时启动恢复补记 `interrupted`，并把这次运行名下仍是 `running` 的抽取任务放回队列（storage.md 第 5.4 节）。关控制台窗口、注销、`SIGHUP` 不处理，同样走崩溃路径。解析之后自动接续的抽取不看标志：`import`、`note add`、`parse run`、`doc reparse` 的导入与解析还没有中断机制，CLI 不为它们装处理，Ctrl-C 直接结束进程。
 - **归档项目**：`DENIED`，全局链记 `denied`（同其他写项目数据的命令，第 10.6 节）。规则包的导入与启停写的是全局库，归档项目照常。
 - **进度**：阶段“正在抽取：已处理 A / 已知 B 个文档”，只有计数；stderr 是终端且没有 `--quiet` 时刷单行进度，开始时提示一次“抽取已开始。可以随时中断（Ctrl-C）：进行中的文档不提交，其余任务留在队列里，之后运行 clairmap extract run 接着抽取”。
 - **审计**：`extract` 长操作的 begin 与 done 事件（log-events.md 第 3 节），detail 只有计数、枚举、规则集指纹与 `canon_v`。

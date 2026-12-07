@@ -21,6 +21,7 @@ use clairmap_contracts::system::{HelpParams, HelpText};
 use clairmap_core::commands::{self, CommandReply, CommandSpec, Handler};
 use clairmap_core::text::{self, ReadLimitedError, Zeroizing};
 use clairmap_core::{CommandError, Engine, PathOverrides, ProgressEvent, ProgressPhase};
+use clairmap_platform::interrupt::Interrupt;
 use clap::{ArgMatches, Command};
 use serde_json::{Map, Value};
 
@@ -214,11 +215,22 @@ fn execute(root: &Command, matches: &ArgMatches, json: bool, terminal: &Terminal
                 )),
                 None => engine,
             };
+            // Ctrl-C：只为核心支持中断的命令安装处理（见 INTERRUPTIBLE），把标志经引擎交给核心。
+            let interrupt = if INTERRUPTIBLE.contains(&spec.name) {
+                terminal.io.interrupt()
+            } else {
+                None
+            };
+            let engine = match &interrupt {
+                Some(interrupt) => engine.with_interrupt(interrupt.flag()),
+                None => engine,
+            };
             let context = Context {
                 json,
                 quiet,
                 terminal,
                 painter: painter.as_deref(),
+                interrupt,
             };
             engine_command(engine, spec, leaf, &context)
         }
@@ -236,6 +248,57 @@ struct Context<'a> {
     terminal: &'a Terminal<'a>,
     /// 本次命令的进度画笔（没有就不显示进度）。
     painter: Option<&'a dyn Painter>,
+    /// 本次命令的中断源（只有 [`INTERRUPTIBLE`] 里的命令有）。
+    interrupt: Option<Interrupt>,
+}
+
+/// 安装 Ctrl-C 处理的命令（ADR-0039 D93 第 8 点）：第一次 Ctrl-C 只置中断标志（经 `Engine::with_interrupt` 交给核心），
+/// 核心不再认领新任务、进行中的不提交，以 `interrupted` 收尾，结果照常输出，退出码 130（见 [`engine_command`]）；
+/// 第二次 Ctrl-C 立即以 130 结束进程（`clairmap_platform::interrupt`）。
+///
+/// 只有 `extract.run`：核心里只有抽取的消费运行看中断标志。`import`、`note.add`、`parse.run`、`doc.reparse` 的导入与解析
+/// 还没有中断机制，给它们装上处理的话第一次 Ctrl-C 什么也停不下、要按两次才退出，反而更糟；所以不装，Ctrl-C 仍直接
+/// 结束进程（崩溃路径：导入重跑即续导，解析与抽取的任务由下次启动的恢复放回队列）。
+const INTERRUPTIBLE: &[&str] = &["extract.run"];
+
+/// 第一次 Ctrl-C 之后在 stderr 提示一次（信号处理函数里不能打印，由 [`watch_interrupt`] 的轮询线程打印）。
+const INTERRUPT_NOTICE: &str =
+    "收到中断：正在收尾，进行中的文档不提交，其余任务留在队列里；再按一次 Ctrl-C 立即退出。";
+
+/// 执行 `run`；有中断源时另起一个线程每 100 毫秒看一次标志，第一次看到置起时提示一次 [`INTERRUPT_NOTICE`]
+/// （有进度画笔时经画笔，免得与刷新行混在一起；没有时直接写 stderr）。`--quiet` 也提示：不提示的话程序看起来像是没理会
+/// Ctrl-C。`run` 结束后立即叫醒并收回轮询线程。
+fn watch_interrupt<T>(context: &Context<'_>, run: impl FnOnce() -> T) -> T {
+    let Some(interrupt) = &context.interrupt else {
+        return run();
+    };
+    let painter = context.painter;
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let mut told = false;
+            loop {
+                // 先看标志再看是否结束：命令开始前就已置起的中断也提示一次。
+                if !told && interrupt.requested() {
+                    told = true;
+                    match painter {
+                        Some(painter) => painter.line(INTERRUPT_NOTICE),
+                        None => {
+                            let _ = writeln!(io::stderr(), "{INTERRUPT_NOTICE}");
+                        }
+                    }
+                }
+                if done.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::park_timeout(std::time::Duration::from_millis(100));
+            }
+        });
+        let result = run();
+        done.store(true, Ordering::SeqCst);
+        watcher.thread().unpark();
+        result
+    })
 }
 
 /// 第一个进度事件到来时提示一次的那句话：`import` 从导入开始（随时可中断，重跑即续导）；其余长操作（`note add`、
@@ -326,8 +389,10 @@ fn engine_command(
             }
             Ok(human)
         }) {
-        Ok(true) => engine.run_command_confirmed_by_human(spec.name, params),
-        Ok(false) => engine.run_command(spec.name, params),
+        Ok(true) => watch_interrupt(context, || {
+            engine.run_command_confirmed_by_human(spec.name, params)
+        }),
+        Ok(false) => watch_interrupt(context, || engine.run_command(spec.name, params)),
         Err(error) => Err(error),
     };
     if let Some(painter) = context.painter {
@@ -335,7 +400,20 @@ fn engine_command(
     }
     let notices = engine.take_notices();
     let mut output = match result {
-        Ok(reply) => reply_output(spec, reply, context.json, context.quiet, invocation),
+        Ok(reply) => {
+            let interrupted = reply.error.is_none()
+                && reply.data.get("interrupted").and_then(Value::as_bool) == Some(true);
+            let mut output = reply_output(spec, reply, context.json, context.quiet, invocation);
+            // 被 Ctrl-C 中断、优雅收尾的运行：结果照常输出（`--json` 的信封仍是 ok，`data.interrupted` 为真），退出码按 shell
+            // 的约定是 130（128 + SIGINT；Unix 上由 SIGTERM 触发时是 143）。错误码表（command-api.md 第 3 节）里没有中断：
+            // 它不是命令失败，而是用户叫停；脚本据退出码就能知道还有任务留在队列里。
+            if interrupted
+                && let Some(code) = context.interrupt.as_ref().and_then(Interrupt::exit_code)
+            {
+                output.code = code;
+            }
+            output
+        }
         Err(error) => error_output(&error, context.json),
     };
     // stderr 的次序：引擎的一次性提示、输入提示（`--quiet` 时丢掉）、命令自己的错误与下一步建议。
@@ -4830,5 +4908,83 @@ mod tests {
         let help = plain(&temp, &["clairmap", "password", "add", "--help"]);
         assert_eq!(help.code, 0, "{}", help.stderr);
         assert!(help.stdout.contains("--stdin"), "{}", help.stdout);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Ctrl-C（ADR-0039 D93 第 8 点；NFR-005、PLT-009）
+    // -----------------------------------------------------------------------------------------
+
+    /// 中断标志已置起时 `extract run` 以 `interrupted` 收尾：文本输出写“抽取被中断”，`--json` 的信封仍是 ok、
+    /// `data.interrupted` 为真，退出码都是 130；画笔上提示一次“再按一次 Ctrl-C 立即退出”。没有置起时照常成功、退出码 0。
+    // REQ: NFR-005
+    // REQ: PLT-009
+    #[test]
+    fn nfr_005_cli_extract_run_with_the_interrupt_flag_set_ends_interrupted_with_exit_code_130() {
+        let temp = TempDir::new("extract-interrupt");
+        let console = ScriptedConsole::non_interactive();
+
+        let (io, painter) = ScriptedIo::default()
+            .with_interrupt_requested()
+            .with_painter();
+        let text = clairmap_io(&temp, &console, &io, &["clairmap", "extract", "run"]);
+        assert_eq!(io.interrupt_installs(), 1, "extract run 安装中断处理");
+        assert_eq!(text.code, 130, "{}{}", text.stdout, text.stderr);
+        assert!(text.stdout.contains("抽取被中断"), "{}", text.stdout);
+        assert!(
+            painter
+                .texts("line")
+                .contains(&INTERRUPT_NOTICE.to_string()),
+            "{:?}",
+            painter.events()
+        );
+
+        let io = ScriptedIo::default().with_interrupt_requested();
+        let json = clairmap_io(
+            &temp,
+            &console,
+            &io,
+            &["clairmap", "extract", "run", "--json"],
+        );
+        assert_eq!(json.code, 130, "{}{}", json.stdout, json.stderr);
+        let envelope = json_of(&json);
+        assert_eq!(envelope["ok"], true, "中断不是失败：{envelope}");
+        assert_eq!(envelope["data"]["interrupted"], true, "{envelope}");
+
+        // 没有中断：照常成功，没有 interrupted，也没有中断提示。
+        let (io, painter) = ScriptedIo::default().with_painter();
+        let normal = clairmap_io(
+            &temp,
+            &console,
+            &io,
+            &["clairmap", "extract", "run", "--json"],
+        );
+        assert_eq!(normal.code, 0, "{}{}", normal.stdout, normal.stderr);
+        assert!(json_of(&normal)["data"].get("interrupted").is_none());
+        assert!(
+            !painter
+                .texts("line")
+                .contains(&INTERRUPT_NOTICE.to_string()),
+            "{:?}",
+            painter.events()
+        );
+    }
+
+    /// 核心不支持中断的命令不安装 Ctrl-C 处理（Ctrl-C 仍直接结束进程），只读命令也不装。
+    // REQ: NFR-005
+    #[test]
+    fn nfr_005_cli_installs_the_interrupt_handler_only_for_interruptible_commands() {
+        let temp = TempDir::new("interrupt-scope");
+        let console = ScriptedConsole::non_interactive();
+        let root = corpus(&temp);
+        for command in [
+            &["clairmap", "import", &root, "--recursive", "--no-parse"][..],
+            &["clairmap", "extract", "status"],
+            &["clairmap", "doctor"],
+        ] {
+            let io = ScriptedIo::default();
+            let _ = clairmap_io(&temp, &console, &io, command);
+            assert_eq!(io.interrupt_installs(), 0, "{command:?}");
+        }
+        assert_eq!(INTERRUPTIBLE, ["extract.run"]);
     }
 }

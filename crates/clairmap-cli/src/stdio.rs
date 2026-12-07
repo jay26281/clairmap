@@ -14,6 +14,7 @@ use std::io::{IsTerminal, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use clairmap_core::text::{ReadLimitedError, Zeroizing, read_limited};
+use clairmap_platform::interrupt::Interrupt;
 
 use crate::help::display_width;
 
@@ -41,6 +42,10 @@ pub(crate) trait Io {
 
     /// 进度显示：stderr 是终端时才有，否则 `None`（管道里不刷屏）。
     fn painter(&self) -> Option<Arc<dyn Painter>>;
+
+    /// 安装 Ctrl-C 的处理并返回中断源（第一次 Ctrl-C 只置标志，第二次立即以 130 退出，见
+    /// `clairmap_platform::interrupt`）。只在支持中断的命令执行前调用；装不上时为 `None`，Ctrl-C 保持直接结束进程。
+    fn interrupt(&self) -> Option<Interrupt>;
 }
 
 /// 真实的标准流。
@@ -67,6 +72,10 @@ impl Io for StdIo {
         std::io::stderr()
             .is_terminal()
             .then(|| Arc::new(StderrPainter::default()) as Arc<dyn Painter>)
+    }
+
+    fn interrupt(&self) -> Option<Interrupt> {
+        clairmap_platform::interrupt::install().ok()
     }
 }
 
@@ -143,11 +152,12 @@ fn clip(text: &str) -> String {
 pub(crate) mod fake {
     //! 测试用的脚本化标准输入与进度。
 
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::io::Read;
     use std::sync::{Arc, Mutex, PoisonError};
 
     use clairmap_core::text::{ReadLimitedError, Zeroizing, read_limited};
+    use clairmap_platform::interrupt::Interrupt;
 
     use super::{Io, Painter};
 
@@ -197,11 +207,14 @@ pub(crate) mod fake {
         }
     }
 
-    /// 可配置标准输入内容与是否有进度画笔。缺省：标准输入是空的，没有画笔。
+    /// 可配置标准输入内容、是否有进度画笔与中断源。缺省：标准输入是空的，没有画笔；中断源是一个没有置起的手动中断源
+    /// （不装真的信号处理），记下命令要求安装的次数。
     #[derive(Default)]
     pub(crate) struct ScriptedIo {
         stdin: RefCell<Option<Box<dyn Read>>>,
         painter: Option<Arc<RecordingPainter>>,
+        interrupt: Option<Interrupt>,
+        interrupt_installs: Cell<usize>,
     }
 
     impl ScriptedIo {
@@ -214,8 +227,21 @@ pub(crate) mod fake {
         pub(crate) fn with_reader(reader: impl Read + 'static) -> Self {
             Self {
                 stdin: RefCell::new(Some(Box::new(reader))),
-                painter: None,
+                ..Self::default()
             }
+        }
+
+        /// 中断已经要求过（模拟命令开始前用户就按了一次 Ctrl-C）。
+        pub(crate) fn with_interrupt_requested(mut self) -> Self {
+            let interrupt = Interrupt::manual();
+            interrupt.request();
+            self.interrupt = Some(interrupt);
+            self
+        }
+
+        /// 命令要求安装中断处理的次数。
+        pub(crate) fn interrupt_installs(&self) -> usize {
+            self.interrupt_installs.get()
         }
 
         /// 有进度画笔（模拟 stderr 是终端），返回它以便检查。
@@ -272,6 +298,12 @@ pub(crate) mod fake {
             self.painter
                 .as_ref()
                 .map(|painter| Arc::clone(painter) as Arc<dyn Painter>)
+        }
+
+        fn interrupt(&self) -> Option<Interrupt> {
+            self.interrupt_installs
+                .set(self.interrupt_installs.get() + 1);
+            Some(self.interrupt.clone().unwrap_or_else(Interrupt::manual))
         }
     }
 }
