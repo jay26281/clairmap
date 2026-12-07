@@ -75,16 +75,19 @@
 //!
 //! # 怎么起 worker
 //!
-//! Linux 等平台用标准库直接起（fd 缺省带 close-on-exec，worker 自己锁死并自检）。Windows 上 worker 的句柄自检只放行三根
-//! 标准句柄，句柄白名单、令牌与作业都要在创建进程时施加（sandbox 规范第 4.3 节），标准库起的进程在第一步就以 87 退出；
-//! 所以先把 `--worker` 拷进运行时目录、给目录授读权限（与 `clairmap init` 的 `runtime_acl` 一步调用同一个平台函数），
-//! 再像核心一样经 `clairmap_platform::sandbox::launch` 起每个 worker（[`spawn_worker`]）。
+//! Windows 与 Linux 上都像核心一样经 `clairmap_platform::sandbox::launch` 起每个 worker（[`spawn_worker`]），不用标准库
+//! 直接起。Windows 上 worker 的句柄自检只放行三根标准句柄，句柄白名单、令牌与作业都要在创建进程时施加（sandbox 规范
+//! 第 4.3 节），标准库起的进程在第一步就以 87 退出；所以先把 `--worker` 拷进运行时目录、给目录授读权限（与
+//! `clairmap init` 的 `runtime_acl` 一步调用同一个平台函数）再启动。Linux 上 worker 自己锁死并自检，但 fd 自检同样不
+//! 容许三根管道之外的描述符：标准库只保证自己打开的 fd 带 close-on-exec，评测进程从上层继承来的描述符会原样带进
+//! worker（CI 的运行器上就有），自检不过、不发 `hello`；平台层的启动在 `exec` 之前把它们全部关掉。其余平台没有沙箱
+//! 启动，仍用标准库直接起。
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -699,22 +702,22 @@ pub(crate) fn finish_runtime(runtime: &Path) {
     let _ = fs::remove_dir_all(runtime);
 }
 
-/// 评测给运行时目录授权、起 worker 用的运行时 capability 名（Windows）：授权与启动用同一个名字即可。与产品的名字分开，
-/// 评测给临时目录授的权限与产品安装目录的授权互不相干。
-#[cfg(windows)]
+/// 评测给运行时目录授权、起 worker 用的运行时 capability 名（Windows；Linux 上平台层不用它）：授权与启动用同一个名字
+/// 即可。与产品的名字分开，评测给临时目录授的权限与产品安装目录的授权互不相干。
+#[cfg(any(windows, target_os = "linux"))]
 const EVAL_CAPABILITY: &str = "clairmapEvalRuntime";
 
-/// 容器名的前缀（Windows）：平台层在后面加 128 位随机数，每个 worker 一个独立的容器 SID。
-#[cfg(windows)]
+/// 容器名的前缀（Windows；Linux 上平台层不用它）：平台层在后面加 128 位随机数，每个 worker 一个独立的容器 SID。
+#[cfg(any(windows, target_os = "linux"))]
 const EVAL_CONTAINER_PREFIX: &str = "clairmapEval";
 
-/// worker 的 CPU 时间硬上限（Windows 作业）：与核心相同取 4 小时；每个文件的墙钟时限由看门狗管。
-#[cfg(windows)]
+/// worker 的 CPU 时间硬上限（Windows 作业、Linux 的 `RLIMIT_CPU`）：与核心相同取 4 小时；每个文件的墙钟时限由看门狗管。
+#[cfg(any(windows, target_os = "linux"))]
 const EVAL_CPU_SECS: u64 = 4 * 60 * 60;
 
 /// 起 worker 用的可执行文件。Windows：把 `--worker` 拷进运行时目录，再给运行时目录授读权限（与 `clairmap init` 的
-/// `runtime_acl` 一步调用同一个平台函数；在模型与可执行文件都拷进去之后做），之后每个 worker 都经平台层的沙箱启动
-/// （[`spawn_worker`]）。其他平台原样用 `--worker`。
+/// `runtime_acl` 一步调用同一个平台函数；在模型与可执行文件都拷进去之后做）。其他平台原样用 `--worker`。Windows 与
+/// Linux 上每个 worker 都经平台层的沙箱启动（[`spawn_worker`]）。
 pub(crate) fn prepare_launch(worker: &Path, runtime: &Path) -> Result<PathBuf> {
     #[cfg(windows)]
     {
@@ -743,13 +746,13 @@ struct Spawned {
 /// 结束与查询一个 worker 进程。
 #[derive(Clone)]
 struct Process {
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     inner: Arc<Mutex<std::process::Child>>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     inner: Arc<Mutex<clairmap_platform::sandbox::Sandboxed>>,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl Process {
     fn kill(&self) {
         let _ = self.inner.lock().expect("锁").kill();
@@ -762,7 +765,7 @@ impl Process {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl Process {
     fn kill(&self) {
         self.inner.lock().expect("锁").kill();
@@ -779,8 +782,9 @@ impl Process {
     }
 }
 
-/// 起一个 worker（Linux 等）：标准库直接起，清空环境，工作目录是运行时目录。
-#[cfg(not(windows))]
+/// 起一个 worker（Windows、Linux 之外的平台）：标准库直接起，清空环境，工作目录是运行时目录。平台层在这些平台上
+/// 没有沙箱启动。
+#[cfg(not(any(windows, target_os = "linux")))]
 fn spawn_worker(
     worker: &Path,
     runtime: &Path,
@@ -809,33 +813,55 @@ fn spawn_worker(
     })
 }
 
-/// 起一个 worker（Windows）：与核心一样经平台层的沙箱启动——受限令牌加 lowbox 令牌、作业、缓解策略与句柄白名单都在
-/// 创建进程时施加。环境块按核心的白名单构造（`clairmap-core` 的 `env_block`）；内存上限取 `sandbox.memory_mb` 的缺省值；
-/// 按种类关闭的缓解策略与核心一致（目前三个种类都不关）。
-#[cfg(windows)]
+/// worker 的环境块：与核心的白名单一致（`clairmap-core` 的 `env_block`，规范第 3.4 节），从空白构造。
+#[cfg(any(windows, target_os = "linux"))]
+fn worker_env(runtime: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
+    use std::ffi::OsString;
+
+    let no_temp = runtime.join("no-temp").into_os_string();
+    let mut env: Vec<(&'static str, OsString)> = Vec::new();
+    if cfg!(windows) {
+        let system_root = std::env::var_os("SystemRoot")
+            .or_else(|| std::env::var_os("windir"))
+            .unwrap_or_else(|| OsString::from("C:\\Windows"));
+        env.push(("SystemRoot", system_root));
+        env.push(("PATH", runtime.as_os_str().to_owned()));
+        env.push(("TEMP", no_temp.clone()));
+        env.push(("TMP", no_temp));
+    } else {
+        env.push(("PATH", runtime.as_os_str().to_owned()));
+        env.push(("TMPDIR", no_temp));
+        env.push(("LC_ALL", OsString::from("C.UTF-8")));
+        env.push(("TZ", OsString::from("UTC0")));
+        env.push(("MALLOC_ARENA_MAX", OsString::from("2")));
+    }
+    for name in ["OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"] {
+        env.push((name, OsString::from("1")));
+    }
+    env
+}
+
+/// 起一个 worker（Windows、Linux）：与核心一样经平台层的沙箱启动。Windows 上受限令牌加 lowbox 令牌、作业、缓解策略与
+/// 句柄白名单都在创建进程时施加；Linux 上平台层自写的 `fork` / `exec` 在 `exec` 之前关掉三根管道之外的全部描述符、
+/// 施加资源限额（worker 的 fd 自检不容许多余的描述符：用标准库直接起时，评测进程从上层继承来的描述符会带进 worker，
+/// worker 自检不过、不发 `hello`）。环境块按核心的白名单构造；内存上限取 `sandbox.memory_mb` 的缺省值；按种类关闭的
+/// 缓解策略与核心一致（目前三个种类都不关）。
+///
+/// Linux 上父进程死亡信号绑定的是调用本函数的线程：[`worker_call`] 在同一个线程里起 worker 并等它结束，满足这一条。
+#[cfg(any(windows, target_os = "linux"))]
 fn spawn_worker(
     worker: &Path,
     runtime: &Path,
     kind: &WorkerKind,
 ) -> std::result::Result<Spawned, String> {
     use clairmap_platform::sandbox::{LaunchSpec, launch};
-    use std::ffi::OsString;
 
     let version = WORKER_PROTOCOL_VERSION.to_string();
-    let system_root = std::env::var_os("SystemRoot")
-        .or_else(|| std::env::var_os("windir"))
-        .unwrap_or_else(|| OsString::from("C:\\Windows"));
-    let no_temp = runtime.join("no-temp").into_os_string();
-    let one = OsString::from("1");
-    let env = [
-        ("SystemRoot", system_root.as_os_str()),
-        ("PATH", runtime.as_os_str()),
-        ("TEMP", no_temp.as_os_str()),
-        ("TMP", no_temp.as_os_str()),
-        ("OMP_NUM_THREADS", one.as_os_str()),
-        ("OPENBLAS_NUM_THREADS", one.as_os_str()),
-        ("MKL_NUM_THREADS", one.as_os_str()),
-    ];
+    let owned_env = worker_env(runtime);
+    let env: Vec<(&str, &std::ffi::OsStr)> = owned_env
+        .iter()
+        .map(|(name, value)| (*name, value.as_os_str()))
+        .collect();
     let args = [kind.as_str(), version.as_str()];
     let memory_mb = clairmap_contracts::config::SandboxConfig::MEMORY_MB.default;
     let spec = LaunchSpec {
@@ -1726,8 +1752,13 @@ fn worker_call(
             child.name = reference.name.clone();
         }
     }
+    // 没有 hello 时带上退出码：worker 启动自检失败用的是契约登记的保留退出码，据此能看出是哪一步。退出码不含资料内容。
+    let hello = hello.ok_or_else(|| match code {
+        Some(code) => format!("没有收到 hello（worker 退出码 {code}）"),
+        None => "没有收到 hello（worker 被信号结束）".to_owned(),
+    })?;
     Ok(RawRun {
-        hello: hello.ok_or("没有收到 hello")?,
+        hello,
         head,
         done,
         done_seen,
