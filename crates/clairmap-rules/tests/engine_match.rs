@@ -1851,3 +1851,100 @@ terms = ["机密", "内部资料"]
     assert_eq!(hits[0].raw, "机密");
     assert_eq!(hits[0].tags, ["confidential", "customer-a"]);
 }
+
+/// 没有门控的规则走多模式预筛（`RegexSet`，只筛不定位）：关键词规则照旧每块都跑；正则规则只信按它自己的
+/// `max_len` 接好的文本上的预筛结果（边界在截断处成立与否取决于截断长度，按最长的拼接长度筛不一定够），
+/// 跨块的匹配与不筛时一样。
+#[test]
+fn ext_002_ungated_prefilter_keeps_keyword_rules_and_each_rules_own_stitch() {
+    let pack = test_pack(
+        r#"
+[[rules]]
+id = "kw"
+name = "kw"
+category = "classification"
+severity = "low"
+produces = "product"
+[rules.matcher]
+type = "keywords"
+terms = ["cd"]
+[[rules]]
+id = "short"
+name = "short"
+category = "credential"
+severity = "low"
+produces = "credential"
+max_len = 4
+[rules.matcher]
+type = "regex"
+pattern = "[a-z]{4}$"
+[[rules]]
+id = "medium"
+name = "medium"
+category = "credential"
+severity = "low"
+produces = "credential"
+max_len = 8
+[rules.matcher]
+type = "regex"
+pattern = "[a-z]{6}$"
+[[rules]]
+id = "too-long"
+name = "too-long"
+category = "credential"
+severity = "low"
+produces = "credential"
+max_len = 4
+[rules.matcher]
+type = "regex"
+pattern = "[a-z]{6}$"
+"#,
+    );
+    let (ruleset, report) = compile(&[pack]);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(
+        report.ungated_rules,
+        [
+            "example.test/kw",
+            "example.test/medium",
+            "example.test/short",
+            "example.test/too-long"
+        ],
+        "三条正则都没有可用的字面量（关键词规则也没有），正则的走预筛"
+    );
+    // 两块在源文本里直接相接（没有分隔符）："ab" + "cdef"，下一块只有 4 个字节，拼接长度 4 与 8 接出来的一样。
+    let blocks = [
+        InputBlock::paragraph("blk_a", "ab").source_span(0, 2),
+        InputBlock::paragraph("blk_b", "cdef").source_span(2, 6),
+    ];
+    let extraction = run(&ruleset, &blocks);
+    let mut found: Vec<(&str, &str, &str)> = extraction
+        .mentions
+        .iter()
+        .map(|mention| {
+            (
+                mention.rule.as_str(),
+                mention.block_id.as_str(),
+                mention.raw.as_str(),
+            )
+        })
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            ("example.test/kw", "blk_b", "cd"),
+            ("example.test/medium", "blk_a", "ab\tcdef"),
+            ("example.test/short", "blk_b", "cdef")
+        ],
+        "关键词规则每块都跑；接 8 个字节的规则跨块命中；只接 4 个字节的规则在 blk_a 上接成 \"abcdef\" 后，命中起点落进了下一块，留给 blk_b 自己；要 6 个字节的规则在 blk_a 上接成的 \"abcdef\" 超过它自己的 max_len，按超长丢弃"
+    );
+    for mention in &extraction.mentions {
+        if mention.block_id == "blk_a" {
+            assert_eq!(mention.parts.len(), 1);
+            assert_eq!(mention.parts[0].block_id, "blk_b");
+        }
+    }
+    assert_eq!(extraction.stats.candidates, 4);
+    assert_eq!(extraction.stats.dropped_oversize, 1);
+}

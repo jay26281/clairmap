@@ -74,6 +74,13 @@ pub(crate) struct Compiled {
     pub(crate) packs: Vec<PackInfo>,
     /// 门控自动机；一条规则都没有字面量时是空的。
     pub(crate) gate: Option<Gate>,
+    /// 没有可用字面量、每个块都要跑的正则规则合成的多模式预筛（只是预筛，命中位置仍由各条规则自己找）；
+    /// 少于两条时不建。
+    pub(crate) ungated_set: Option<regex::RegexSet>,
+    /// 预筛里每个模式对应的规则（下标是模式在预筛里的位置，顺序同 `always` 里的正则规则）。
+    pub(crate) ungated_rules: Vec<usize>,
+    /// 预筛按拼接长度分的组：`(max_len, 这组的规则在预筛里的位置)`。
+    pub(crate) ungated_groups: Vec<(usize, Vec<bool>)>,
     /// 没有可用字面量、每个块都要跑的规则。
     pub(crate) always: Vec<usize>,
     /// 有字面量、只在字面量出现的块上跑的规则。
