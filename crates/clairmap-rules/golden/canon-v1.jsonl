@@ -200,6 +200,25 @@
 {"type":"id_card","raw":"11010519491331002X","error":"invalid"}
 {"type":"id_card","raw":"12345","error":"invalid"}
 {"type":"id_card","raw":" 11010519491231002X ","canonical":"11010519491231002X"}
+{"type": "id_card", "raw": "110105 19491231 002X", "canonical": "11010519491231002X"}
+{"type": "id_card", "raw": "110105-19491231-002X", "canonical": "11010519491231002X"}
+{"type": "id_card", "raw": "110105 1949 1231 002X", "canonical": "11010519491231002X"}
+{"type": "id_card", "raw": "110105-1949 1231-002x", "canonical": "11010519491231002X"}
+{"type": "id_card", "raw": " 110105  19491231   002X ", "canonical": "11010519491231002X"}
+{"type": "id_card", "raw": "--110105 19491231 002X--", "canonical": "11010519491231002X"}
+{"type": "id_card", "raw": "110105--19491231--002X", "canonical": "11010519491231002X"}
+{"type": "id_card", "raw": "110105 491231 002", "canonical": "11010519491231002X"}
+{"type": "id_card", "raw": "１１０１０５ １９４９１２３１ ００２Ｘ", "canonical": "11010519491231002X"}
+{"type": "id_card", "raw": "110105_19491231_002X", "error": "invalid"}
+{"type": "id_card", "raw": "110105.19491231.002X", "error": "invalid"}
+{"type": "id_card", "raw": "110105\t19491231\t002X", "error": "invalid"}
+{"type": "id_card", "raw": "１１０１０５－１９４９１２３１－００２Ｘ", "error": "invalid"}
+{"type": "id_card", "raw": "110105　19491231　002X", "error": "invalid"}
+{"type": "id_card", "raw": "110105 1949123 002X", "error": "invalid"}
+{"type": "id_card", "raw": "11010519491231 0021", "error": "invalid"}
+{"type": "id_card", "raw": "110105 19491331 002X", "error": "invalid"}
+{"type": "id_card", "raw": "- -", "error": "invalid"}
+{"type": "id_card", "raw": "110105 19491231 002X 1", "error": "invalid"}
 {"type":"social_account","raw":"QQ:12345678","canonical":"qq:12345678"}
 {"type":"social_account","raw":"12345678","error":"not_deterministic"}
 {"type":"social_account","raw":"qq:12345678","canonical":"qq:12345678"}

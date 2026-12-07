@@ -81,6 +81,58 @@ text = "校验位错误的 18 位号码 110101198503120018"
 text = "出生日期不存在的号码 110101851332001"
 
 [[rules]]
+id = "id.id-card-18-grouped"
+name = "分组书写的 18 位公民身份号码（6-8-4 或 6-4-4-4）"
+category = "identity"
+severity = "high"
+produces = "id_card"
+confidence = 0.85
+validators = ["id_card"]
+
+# 聊天与表单里常把号码按位分组：`110105 19491231 002X`、`110105-19491231-002X`、`110105 1949 1231 002X`。
+# 只认按位分组（6-8-4 或 6-4-4-4）、分隔符是单个 ASCII 空格或横线的写法；校验位与日期照旧由校验器把关
+# （规范化会去掉分隔符）。首尾不能紧贴字母数字。
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>[1-9][0-9]{5}[ -](?:(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[ -]|(?:19|20)[0-9]{2}[ -](?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[ -])[0-9]{3}[0-9Xx])(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "聊天记录：身份证 110105 19491231 002X 请核对"
+expect = "110105 19491231 002X"
+expect_normalized = "11010519491231002X"
+
+[[rules.examples.positive]]
+text = "表单里写成 110105-19491231-002X"
+expect = "110105-19491231-002X"
+expect_normalized = "11010519491231002X"
+
+[[rules.examples.positive]]
+text = "四位一组 110105 1949 1231 002X 也常见"
+expect = "110105 1949 1231 002X"
+expect_normalized = "11010519491231002X"
+
+[[rules.examples.positive]]
+text = "横线与空格混用 310104-1992 0725-1232"
+expect = "310104-1992 0725-1232"
+expect_normalized = "310104199207251232"
+
+[[rules.examples.negative]]
+text = "分组不对的 1101051 949123100 2X 不是分组写法"
+
+[[rules.examples.negative]]
+text = "校验位错误的分组 110105 19491231 0021"
+
+[[rules.examples.negative]]
+text = "夹着点的 110105.19491231.002X 不是本规则认的分组写法"
+
+[[rules.examples.negative]]
+text = "两个空格分隔的 110105  19491231  002X 不是本规则认的分组写法"
+
+[[rules.examples.negative]]
+text = "紧贴字母的编号 A110105 19491231 002X 不是身份证号"
+
+[[rules]]
 id = "id.phone-mobile"
 name = "大陆手机号"
 category = "identity"
