@@ -299,6 +299,56 @@ text = "明文手机号 13812345678 不是掩码"
 text = "掩码过长 138****12345678"
 
 [[rules]]
+id = "id.phone-mobile-spaced"
+name = "带空格、横线或点分隔的大陆手机号"
+category = "identity"
+severity = "medium"
+produces = "phone"
+confidence = 0.6
+validators = ["phone"]
+
+[rules.matcher]
+type = "regex"
+# 聊天语料把手机号写成 `181 03413164`、`183 1586 9232`、`168-6814-4739`、`138.1234.5678`。
+# 至少要求一个分隔符，避免与连续的 id.phone-mobile 重复；分隔符只认 ASCII 空格、横线与点。
+pattern = '(?-u:\b)(?P<value>1[3-9][0-9](?:[ .-])[0-9]{4}(?:[ .-]?[0-9]{4})|1[3-9][0-9]{4}(?:[ .-])[0-9]{4})(?:$|[^0-9])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "line_kind"
+value = "mobile"
+
+[[rules.examples.positive]]
+text = "聊天记录：手机号181 03413164 记得存一下"
+expect = "181 03413164"
+expect_normalized = "+8618103413164"
+expect_attributes = [{ name = "line_kind", value = "mobile" }]
+
+[[rules.examples.positive]]
+text = "另一个号码 183 1586 9232 也打不通"
+expect = "183 1586 9232"
+expect_normalized = "+8618315869232"
+
+[[rules.examples.positive]]
+text = "写成 168-6814-4739 也能认"
+expect = "168-6814-4739"
+expect_normalized = "+8616868144739"
+
+[[rules.examples.positive]]
+text = "点在中间 138.1234.5678 是手机号"
+expect = "138.1234.5678"
+expect_normalized = "+8613812345678"
+
+[[rules.examples.negative]]
+text = "IP 地址 192.168.100.1 不是手机号"
+
+[[rules.examples.negative]]
+text = "时间 2026-12-06 12:30:45 不是手机号"
+
+[[rules.examples.negative]]
+text = "位数不足的 138 1234 567"
+
+[[rules]]
 id = "id.email"
 name = "邮箱"
 category = "identity"
@@ -309,7 +359,7 @@ validators = ["email"]
 
 [rules.matcher]
 type = "regex"
-pattern = '''(?:^|[^0-9A-Za-z._%+-])(?P<value>[0-9A-Za-z._%+-]+@(?:[^ \t\r\n<>"'/\\?#@:;,.!()\[\]{}，。；、：（）【】《》〈〉「」『』“”‘’]+\.){1,8}[^ \t\r\n<>"'/\\?#@:;,.!()\[\]{}，。；、：（）【】《》〈〉「」『』“”‘’0-9-]+)(?:$|[^0-9A-Za-z-])'''
+pattern = '''(?:^|[^0-9A-Za-z._%+-])(?P<value>[0-9A-Za-z._%+-]+@(?:[^ \t\r\n<>"'/\\?#@:;,.!()\[\]{}，。；、：（）【】《》〈〉「」『』“”‘’？！～…·]+\.){1,8}[^ \t\r\n<>"'/\\?#@:;,.!()\[\]{}，。；、：（）【】《》〈〉「」『』“”‘’？！～…·0-9-]+)(?:$|[^0-9A-Za-z-])'''
 value_group = "value"
 
 [[rules.examples.positive]]
@@ -324,6 +374,16 @@ expect_normalized = "Alice.Wang@example.com"
 
 [[rules.examples.positive]]
 text = "收件人 bob@api.example.org"
+expect = "bob@api.example.org"
+expect_normalized = "bob@api.example.org"
+
+[[rules.examples.positive]]
+text = "邮箱是 alice.wang@example.com？请回复"
+expect = "alice.wang@example.com"
+expect_normalized = "alice.wang@example.com"
+
+[[rules.examples.positive]]
+text = "发到 bob@api.example.org！谢谢"
 expect = "bob@api.example.org"
 expect_normalized = "bob@api.example.org"
 
