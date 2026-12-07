@@ -91,7 +91,7 @@ text = "no assignment"
         "可选的 name 被贪婪地收进捕获组"
     );
     assert_eq!(mentions[1].rule, "example.test/login");
-    // 近邻里没有可以当系统标识的主机或服务：规范值是文档内未知的（原文里 `@` 之后的系统不拿来定作用域）。
+    // `@example` 是短主机名、不是全局主机键，近邻里也没有可以当系统标识的主机或服务：规范值是文档内未知的。
     assert_eq!(
         mentions[0].normalized.as_deref(),
         Some("?doc:doc_test#root")
@@ -1436,6 +1436,135 @@ relation = "part_of"
             "丢弃的也计进候选数"
         );
     }
+}
+
+/// account 的系统标识与 web_path 的站点取自近邻（裁决 V9）：只有全局主机键与带已知主机的 service 能当系统标识；
+/// 回环地址、裸端口不当系统标识，提及不因此丢掉，规范值是文档内未知。
+#[test]
+fn ext_012_account_and_web_path_scope_from_nearby_anchors() {
+    let account_rule = r#"
+[[rules]]
+id = "acct"
+name = "acct"
+category = "identity"
+severity = "medium"
+produces = "account"
+[rules.matcher]
+type = "regex"
+pattern = "(?P<v>[a-z_]{4,16})"
+value_group = "v"
+"#;
+    let host_rule = |id: &str, produces: &str, pattern: &str| {
+        format!(
+            "[[rules]]\nid = \"{id}\"\nname = \"{id}\"\ncategory = \"network\"\nseverity = \"low\"\nproduces = \"{produces}\"\n[rules.matcher]\ntype = \"regex\"\npattern = \"{pattern}\"\n"
+        )
+    };
+    fn row(cells: [&str; 2]) -> [InputBlock<'_>; 3] {
+        [
+            InputBlock::paragraph("blk_table", "").kind(BlockKind::Table {
+                rows: 1,
+                columns: 2,
+            }),
+            InputBlock::cell("blk_c0", 0, 0, cells[0], 0),
+            InputBlock::cell("blk_c1", 0, 1, cells[1], 0),
+        ]
+    }
+    let account = |extraction: &clairmap_rules::engine::Extraction| {
+        extraction
+            .mentions
+            .iter()
+            .find(|mention| mention.entity_type == EntityType::Account)
+            .expect("account")
+            .normalized
+            .clone()
+    };
+    // 同一表行的 service（带已知主机）是系统标识。
+    let pack = test_pack(&format!(
+        "{}{}",
+        host_rule(
+            "svc",
+            "service",
+            "(?:[0-9]{1,3}[.]){3}[0-9]{1,3}:[0-9]{2,5}"
+        ),
+        account_rule
+    ));
+    let (ruleset, report) = compile(&[pack]);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(
+        account(&run(&ruleset, &row(["192.0.2.5:3306", "app_user"]))),
+        Some("app_user@192.0.2.5:3306/tcp".to_string())
+    );
+    // 全局主机键的 IP 是系统标识；回环地址不是（文档内未知，提及照留）。
+    let pack = test_pack(&format!(
+        "{}{}",
+        host_rule("ip", "ip", "(?:[0-9]{1,3}[.]){3}[0-9]{1,3}"),
+        account_rule
+    ));
+    let (ruleset, report) = compile(&[pack]);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(
+        account(&run(&ruleset, &row(["192.0.2.9", "root"]))),
+        Some("root@192.0.2.9".to_string())
+    );
+    let extraction = run(&ruleset, &row(["127.0.0.1", "admin"]));
+    assert_eq!(
+        account(&extraction),
+        Some("?doc:doc_test#admin".to_string())
+    );
+    assert_eq!(extraction.stats.dropped_invalid, 0);
+    // 裸端口没有主机，不当系统标识。
+    let pack = test_pack(&format!(
+        "{}{}",
+        host_rule("port", "service", "^[0-9]{1,5}$"),
+        account_rule
+    ));
+    let (ruleset, report) = compile(&[pack]);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let extraction = run(&ruleset, &row(["8080", "guest"]));
+    assert_eq!(
+        account(&extraction),
+        Some("?doc:doc_test#guest".to_string())
+    );
+    let port = extraction
+        .mentions
+        .iter()
+        .find(|mention| mention.entity_type == EntityType::Service)
+        .expect("裸端口");
+    assert!(port.unbound);
+    assert_eq!(port.normalized.as_deref(), Some("?doc:doc_test#8080/tcp"));
+    // web_path 的站点取自同一行的 url；没有站点时是文档内未知。
+    let pack = test_pack(&format!(
+        "{}{}",
+        host_rule("url", "url", "https?://[^ \t]+"),
+        host_rule("path", "web_path", "/[a-z0-9/]+")
+    ));
+    let (ruleset, report) = compile(&[pack]);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let extraction = lines(
+        &ruleset,
+        &["https://example.com:8443/admin /api/v1", "/alone/path"],
+    );
+    let path = |raw: &str| {
+        extraction
+            .mentions
+            .iter()
+            .find(|mention| mention.raw == raw)
+            .unwrap_or_else(|| panic!("{raw}"))
+            .normalized
+            .clone()
+    };
+    assert_eq!(
+        path("/api/v1"),
+        Some("example.com:8443#/api/v1".to_string())
+    );
+    assert_eq!(
+        path("/alone/path"),
+        Some("?doc:doc_test#/alone/path".to_string())
+    );
+    assert_eq!(
+        path("https://example.com:8443/admin"),
+        Some("https://example.com:8443/admin".to_string())
+    );
 }
 
 /// 校验器（Luhn）拒绝不合法的卡号：丢弃并计 dropped_invalid。
