@@ -1479,6 +1479,20 @@ pub fn process_peak_working_set(child: &std::process::Child) -> io::Result<u64> 
     Ok(counters.PeakWorkingSetSize as u64)
 }
 
+/// 物理内存的总量与可用量（字节；`GlobalMemoryStatusEx`，LLM-008）。失败为 `None`。
+pub fn memory_status() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY：MEMORYSTATUSEX 是纯数据结构，全零是合法的初始值；按要求先填 dwLength。
+    let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    status.dwLength = u32::try_from(std::mem::size_of::<MEMORYSTATUSEX>()).ok()?;
+    // SAFETY：传入的指针指向本函数栈上已初始化、dwLength 正确的结构。
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+    if ok == 0 {
+        return None;
+    }
+    Some((status.ullTotalPhys, status.ullAvailPhys))
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::windows::ffi::OsStringExt;
@@ -1737,18 +1751,4 @@ mod tests {
         drop(file);
         let _ = std::fs::remove_dir_all(&directory);
     }
-}
-
-/// 物理内存的总量与可用量（字节；`GlobalMemoryStatusEx`，LLM-008）。失败为 `None`。
-pub fn memory_status() -> Option<(u64, u64)> {
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    // SAFETY：MEMORYSTATUSEX 是纯数据结构，全零是合法的初始值；按要求先填 dwLength。
-    let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
-    status.dwLength = u32::try_from(std::mem::size_of::<MEMORYSTATUSEX>()).ok()?;
-    // SAFETY：传入的指针指向本函数栈上已初始化、dwLength 正确的结构。
-    let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
-    if ok == 0 {
-        return None;
-    }
-    Some((status.ullTotalPhys, status.ullAvailPhys))
 }
