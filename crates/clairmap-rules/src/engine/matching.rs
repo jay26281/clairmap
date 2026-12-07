@@ -26,6 +26,7 @@ use super::compile::nested_rel_name;
 use super::draft::{Draft, Role, ScopeChoice, bare_port, is_mask_char, is_maskable};
 use super::gate::GateHits;
 use super::normalize::{Normalized, has_fullwidth};
+use super::prefilter::{ByteSet, present_bytes};
 use super::rule::{
     AttributeSource, CompiledKeywords, CompiledNested, CompiledRegex, CompiledRule,
     KEYWORD_SHARD_PATTERNS, Matcher,
@@ -233,6 +234,14 @@ impl<'a> UnitRun<'a> {
         }
     }
 
+    /// 这条规则的必需部分在块里都有字节出现（没有必需部分的规则恒为真）。
+    fn mandatory_present(&self, rule: usize, present: &ByteSet) -> bool {
+        match &self.rs.rules[rule].matcher {
+            Matcher::Regex(regex) => regex.mandatory.iter().all(|part| part.intersects(present)),
+            _ => true,
+        }
+    }
+
     /// 这条规则现在跑不跑：指定了范围就看范围，否则看它是否启用。
     fn selected(&self, rule: usize) -> bool {
         match self.only {
@@ -360,37 +369,26 @@ impl<'a> UnitRun<'a> {
             };
             let normalized = (needs_normalized && has_fullwidth(&block.text))
                 .then(|| Normalized::new(&block.text));
-            // 没有门控的正则规则先过一遍多模式预筛，只跑可能命中的那几条（关键词规则照旧每块都跑）。
-            // 每组按自己的拼接长度接文本，预筛结果只用于同一组的规则（边界在截断处成立与否取决于长度）。
-            // 指定了规则范围（样例、rule test）时不筛。规则照 `always` 的顺序跑。
-            let possible: Option<Vec<bool>> = match (&self.rs.ungated_set, self.only) {
-                (Some(set), None) => {
-                    let mut possible = vec![false; self.rs.ungated_rules.len()];
-                    for (stitch_len, in_group) in &self.rs.ungated_groups {
-                        let (text, cut, _) = self.joined(k, *stitch_len);
-                        let hits = set.matches(&text);
-                        self.cache_joined(k, *stitch_len, text, cut);
-                        for position in hits.iter() {
-                            if in_group[position] {
-                                possible[position] = true;
-                            }
-                        }
-                    }
-                    Some(possible)
+            // 没有门控的正则规则过预筛：块（连同按最长拼接长度接上的下一块开头）里缺了某条规则的必需部分的字节，
+            // 这条规则就不可能命中，不跑。字节出现与否对文本只增不减，看最长的一份就够；指定了规则范围（样例、rule test）时不筛。
+            // 规则照 `always` 的顺序跑。
+            let present = (!self.rs.ungated_rules.is_empty() && self.only.is_none()).then(|| {
+                let mut present = present_bytes(block.text.as_bytes());
+                if self.stitchable(k)
+                    && let Some(next) = self.buffer.get(k + 1)
+                {
+                    let head_len =
+                        floor_char_boundary(&next.text, self.rs.max_stitch.min(next.text.len()));
+                    present.union_with(&present_bytes(&next.text.as_bytes()[..head_len]));
                 }
-                _ => None,
-            };
-            let mut position = 0;
+                present
+            });
             for &rule in &self.rs.always {
-                let regex_rule = matches!(self.rs.rules[rule].matcher, Matcher::Regex(_));
-                let run = if regex_rule {
-                    let run = possible.as_ref().is_none_or(|possible| possible[position]);
-                    position += 1;
-                    run
-                } else {
-                    true
-                };
-                if run && self.selected(rule) {
+                if self.selected(rule)
+                    && present
+                        .as_ref()
+                        .is_none_or(|present| self.mandatory_present(rule, present))
+                {
                     self.run_rule(rule, k, &ctx_text, shift, normalized.as_ref())?;
                 }
             }
