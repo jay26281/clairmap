@@ -581,7 +581,7 @@ pub enum ProgressPhase {
         /// 按本机速度估算的剩余时间（秒）；没有估算为 0。
         remaining_secs: u64,
     },
-    /// 语义分析（ADR-0039 D95；M2 新增的变体，现有字段的含义不变）：`completed` 是当前任务已处理的块数，`files_seen` 是它的
+    /// 语义分析（ADR-0041 D111；M2 新增的变体，现有字段的含义不变）：`completed` 是当前任务已处理的块数，`files_seen` 是它的
     /// 块数（`total`）；`remaining_secs` 是按配置测得的速度估算的该任务剩余时间（秒；没测过速度时为 0）。
     Analyzing {
         /// 当前任务的块数。

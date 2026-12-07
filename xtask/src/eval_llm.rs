@@ -1,4 +1,4 @@
-//! 语义分析的真模型评测（LLM-006、LLM-003、LLM-004；ADR-0039）：
+//! 语义分析的真模型评测（LLM-006、LLM-003、LLM-004；ADR-0041）：
 //!
 //! ```text
 //! cargo xtask eval-llm --config <名称> [--key-dir <目录>] [--data-dir <目录>] [--api-key-env <变量>] [--tier <1-3>]
@@ -75,7 +75,7 @@ const COLUMN_TYPES: &[&str] = &[
     "other",
 ];
 
-/// 评测的任务与各自的最低档（ADR-0039 D95；与 `LlmTask::min_tier` 一致）。
+/// 评测的任务与各自的最低档（ADR-0041 D111；与 `LlmTask::min_tier` 一致）。
 const TASKS: &[(&str, u8)] = &[("classify", 1), ("note_extract", 1), ("header_map", 1)];
 
 /// 抽取开始要关系的最低档（与核心 `route::profile` 的 `relations` 一致）：1 档只抽实体，关系不评。

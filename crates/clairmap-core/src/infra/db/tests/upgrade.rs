@@ -206,7 +206,7 @@ const FREEZE_POINTS: &[FreezePoint] = &[
     },
     FreezePoint {
         // M2 第一包：全局库加了 `llm` 模块（模型配置 `llm_config`），项目库加了 `llm` 模块（队列、任务、调用、候选，
-        // ADR-0039 D96）。新表在升级前不存在，没有可补的种子；种子沿用切片 4 的。
+        // ADR-0041 D112）。新表在升级前不存在，没有可补的种子；种子沿用切片 4 的。
         name: "m2_llm",
         global: &[("sys", 1), ("aud", 2), ("prj", 4), ("llm", 1)],
         project: &[

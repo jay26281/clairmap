@@ -140,7 +140,7 @@ pub mod codes {
     pub const PDF_KIND_UNAVAILABLE: &str = "PDF_KIND_UNAVAILABLE";
     /// 当前项目的 OCR 缓存的项数、行数与字节数（提示；PRS-009、ADR-0038 D89）。缓存是空的不报。
     pub const OCR_CACHE: &str = "OCR_CACHE";
-    /// 模型配置的出机提醒（LLM-002，ADR-0039 D91）：自托管配置解析到公网地址（明文离开本机网络，建议 HTTPS）、在线服务在
+    /// 模型配置的出机提醒（LLM-002，ADR-0041 D107）：自托管配置解析到公网地址（明文离开本机网络，建议 HTTPS）、在线服务在
     /// 假名化之前不处理项目数据。只是提醒，不影响使用。
     pub const LLM_CONFIG_NOTICE: &str = "LLM_CONFIG_NOTICE";
 
@@ -1544,7 +1544,7 @@ mod tests {
         let status = db
             .migration_status(&project::global_db_modules())
             .expect("迁移状况");
-        // 缺 prj 与 llm 两个模块的迁移（llm 是 M2 第一包加的，ADR-0039 D96）。
+        // 缺 prj 与 llm 两个模块的迁移（llm 是 M2 第一包加的，ADR-0041 D112）。
         let modules: Vec<&str> = status
             .pending
             .iter()

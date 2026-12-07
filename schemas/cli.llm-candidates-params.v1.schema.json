@@ -2,7 +2,7 @@
   "$id": "urn:clairmap:schema:cli.llm-candidates-params:v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "`llm candidates` 的参数：一个文档的候选（窄接口，ADR-0039 D96）。",
+  "description": "`llm candidates` 的参数：一个文档的候选（窄接口，ADR-0041 D112）。",
   "properties": {
     "document": {
       "description": "文档 ID 或前缀（规则同 `doc show`）。",

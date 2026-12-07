@@ -1,4 +1,4 @@
-//! 任务模板（LLM-003、LLM-004、LLM-005；ADR-0039 D94）：系统提示、输出 Schema 与输入的拼法。
+//! 任务模板（LLM-003、LLM-004、LLM-005；ADR-0041 D110）：系统提示、输出 Schema 与输入的拼法。
 //!
 //! 一档（终端小模型）的原则落在这里：
 //!
@@ -35,7 +35,7 @@ pub(crate) const CATEGORIES: &[&str] = &[
 /// 敏感度（从低到高）。
 pub(crate) const SENSITIVITIES: &[&str] = &["public", "internal", "sensitive", "secret"];
 
-/// 分类时先勾的敏感要素与各自对应的最低敏感度（ADR-0039 D94）：模型判断“有没有”比直接定级准，
+/// 分类时先勾的敏感要素与各自对应的最低敏感度（ADR-0041 D110）：模型判断“有没有”比直接定级准，
 /// 落地时取模型给的敏感度与要素底线中较高的一个（[`super::ground::classification`]）。
 pub(crate) const SIGNALS: &[(&str, &str, &str)] = &[
     (
@@ -62,7 +62,7 @@ pub(crate) const SIGNALS: &[(&str, &str, &str)] = &[
     ("public_release", "public", "资料写明已公开或面向公众发布"),
 ];
 
-/// 表头映射的列类型（ADR-0039 D94：确定性格式类在这里只是“列的含义”，列里的值仍由规则抽取）。
+/// 表头映射的列类型（ADR-0041 D110：确定性格式类在这里只是“列的含义”，列里的值仍由规则抽取）。
 pub(crate) const COLUMN_TYPES: &[&str] = &[
     "person",
     "phone",
@@ -273,7 +273,7 @@ const EXAMPLE: &str = r#"{"entities":[{"type":"organization","text":"甲公司"}
 const EXAMPLE_ENTITIES: &str = r#"{"entities":[{"type":"organization","text":"甲公司"},{"type":"department","text":"运维部"},{"type":"person","text":"张三"},{"type":"business_system","text":"乙系统"},{"type":"database","text":"db1"},{"type":"host","text":"web-01"}]}"#;
 
 /// 上下文探针专用的模板（`llm test` 的 `context`）：只问资料里的人名，测模型在长输入里找回信息的能力。
-/// 不借用抽取任务的提示词：抽取的提示词会随评测迭代，探针的长度结论不该跟着它变（ADR-0039 的迭代记录）。
+/// 不借用抽取任务的提示词：抽取的提示词会随评测迭代，探针的长度结论不该跟着它变（ADR-0041 的迭代记录）。
 /// 不进任务队列，不记候选；`task` 只是占位（版本串不会出现在调用记录里）。
 pub(crate) fn context_probe() -> Template {
     Template {
@@ -448,7 +448,7 @@ pub(crate) fn template(task: LlmTask, profile: &Profile) -> Template {
     }
 }
 
-/// 只抽实体的抽取模板（1 档；用户 2026-12-07 定：1 档小模型的关系抽取不够准，宁可不给也不误导，见 ADR-0039）。
+/// 只抽实体的抽取模板（1 档；用户 2026-12-07 定：1 档小模型的关系抽取不够准，宁可不给也不误导，见 ADR-0041）。
 /// 实体部分的说明与完整模板相同；示例只留实体。
 fn entities_only(task: LlmTask, max_items: u32) -> Template {
     let entities: Vec<String> = model_entity_types().into_iter().map(entity_name).collect();

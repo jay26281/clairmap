@@ -341,7 +341,7 @@
       "type": "object"
     },
     "LlmTask": {
-      "description": "LLM-006 任务集 v1 的任务（ADR-0039 D94）。",
+      "description": "LLM-006 任务集 v1 的任务（ADR-0041 D110）。",
       "oneOf": [
         {
           "const": "classify",

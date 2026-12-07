@@ -1,4 +1,4 @@
-//! 任务队列（LLM-009、LLM-010、NTE-004 的模型一半；ADR-0039 D95）：入队、消费、暂停、恢复、取消、剩余时间、重跑比对。
+//! 任务队列（LLM-009、LLM-010、NTE-004 的模型一半；ADR-0041 D111）：入队、消费、暂停、恢复、取消、剩余时间、重跑比对。
 //!
 //! # 入队
 //!
@@ -412,7 +412,7 @@ pub(crate) fn enqueue(
                         continue;
                     }
                 };
-            // 块抽取：1 档只做用户指定的文档（--document），--all 需要 2 档以上（D95）。
+            // 块抽取：1 档只做用户指定的文档（--document），--all 需要 2 档以上（D111）。
             if task == LlmTask::BlockExtract
                 && params.all
                 && params.config.is_none()

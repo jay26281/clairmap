@@ -57,7 +57,7 @@
 //!   别的模块也叫 `sandbox` 且有 `launch` 函数会误报（核心的 `infra::sandbox` 没有，见实施计划第 2.4 节）；
 //!   `use clairmap_platform::sandbox::launch as start` 这种对函数本身起别名在 `use` 行就被拦下，但经第三个模块再导出
 //!   （`infra/sandbox` 以外用 `pub(crate) fn` 包一层转调）看不出来，要靠评审。
-//! - R15 网络类型只在语义分析模块（ADR-0039、D91）：`clairmap-core` 与 `clairmap-cli` 里，除 `clairmap-core/src/modules/llm/`
+//! - R15 网络类型只在语义分析模块（ADR-0041、D107）：`clairmap-core` 与 `clairmap-cli` 里，除 `clairmap-core/src/modules/llm/`
 //!   （或 `modules/llm.rs`）之外的全部 `.rs`，含测试代码，不得引用 `std::net`、套接字与地址类型、HTTP / URL / TLS 类 crate
 //!   （`NETWORK_CRATES` 加 `ring`、`webpki`、`webpki_roots`、`rustls_pki_types`、`rustls_native_certs`）。出机只有一条路：
 //!   `modules/llm` 的出机闸门。worker 与平台 crate 的沙箱自检（向保留地址发一次连接，确认网络已被切断）不在此列，
@@ -1765,7 +1765,7 @@ fn check_network_confinement(path: &str, analysis: &Analysis, out: &mut Vec<Viol
             rule: "R15",
             message: format!(
                 "网络类型只准出现在 {LLM_MODULE_DIR}（`{what}`）：出机只有语义分析模块的出机闸门一条路，\
-                 别处需要模型能力请调用 `modules::llm` 的公开接口（LLM-002、ADR-0039）；没有逃生口"
+                 别处需要模型能力请调用 `modules::llm` 的公开接口（LLM-002、ADR-0041）；没有逃生口"
             ),
         });
     }

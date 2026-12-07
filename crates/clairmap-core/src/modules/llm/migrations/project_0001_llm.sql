@@ -1,4 +1,4 @@
--- 语义分析（llm 模块，project.db，ADR-0039 D94–D97）：模型任务队列、调用记录与候选。
+-- 语义分析（llm 模块，project.db，ADR-0041 D110–D113）：模型任务队列、调用记录与候选。
 -- 本模块的表不引用 ing_、prs_、nte_ 的表（ARC-005）：document_id、block_id 是文本 ID，一致性由应用层经各模块的公开接口保证。
 -- 枚举型文本列不加 CHECK。一经发布不得修改；结构变化另起 0002。
 
@@ -71,7 +71,7 @@ CREATE TABLE llm_call (
 CREATE INDEX llm_call_job ON llm_call(run_id, chunk, attempt);
 
 -- 候选（D 类：派生结论，带五列元数据，不同步）：通过落地校验的与被拒绝的都记，拒绝的带原因（LLM-004）。
--- 候选停在这里，不进入提及层（ADR-0039 D97）；对外只有“按文档取候选”的窄接口。
+-- 候选停在这里，不进入提及层（ADR-0041 D113）；对外只有“按文档取候选”的窄接口。
 CREATE TABLE llm_candidate (
   candidate_id  TEXT    PRIMARY KEY,
   run_id        TEXT    NOT NULL,

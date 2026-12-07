@@ -1,7 +1,7 @@
 {
   "$defs": {
     "LlmKind": {
-      "description": "配置的去向类别（LLM-002、ADR-0039 D92）。",
+      "description": "配置的去向类别（LLM-002、ADR-0041 D108）。",
       "oneOf": [
         {
           "const": "local",

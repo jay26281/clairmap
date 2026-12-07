@@ -1,4 +1,4 @@
--- 语义分析（llm 模块，global.db，ADR-0039 D91–D93）：本机的模型配置。L 类（本机状态：不同步、不随项目导出）。
+-- 语义分析（llm 模块，global.db，ADR-0041 D107–D109）：本机的模型配置。L 类（本机状态：不同步、不随项目导出）。
 -- 模型配置是本机的、跨项目的：同一台机器上的项目共用。API Key 与口令本一样放在加密的全局库里（SQLCipher，红线 8），
 -- 只经标准输入或环境变量交给核心（LLM-001），不进审计细节、日志、错误信息与命令输出。
 -- 枚举型文本列不加 CHECK（取值由应用层校验，与其他模块一致）。一经发布不得修改；结构变化另起 0002。
@@ -16,7 +16,7 @@ CREATE TABLE llm_config (
   base_url       TEXT    NOT NULL,
   -- 模型名（发给服务的 model 字段）。
   model          TEXT    NOT NULL CHECK (length(model) BETWEEN 1 AND 256),
-  -- 去向类别：local / self-hosted / online（D91）。
+  -- 去向类别：local / self-hosted / online（D107）。
   kind           TEXT    NOT NULL,
   -- 去向类别是否由用户声明（--kind）；未声明时按地址推断。
   kind_declared  INTEGER NOT NULL CHECK (kind_declared IN (0, 1)),

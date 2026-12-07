@@ -1,5 +1,5 @@
 //! `llm` 命令组：模型配置、连通与分档测试、硬件推荐、任务队列与候选（LLM-001、LLM-006、LLM-008、LLM-009、LLM-010；
-//! ADR-0039；规范 docs/specs/llm.md；契约在 `clairmap_contracts::llm_cmd`）。
+//! ADR-0041；规范 docs/specs/llm.md；契约在 `clairmap_contracts::llm_cmd`）。
 //!
 //! # API Key 怎么进来
 //!

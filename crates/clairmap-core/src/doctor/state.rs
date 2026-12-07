@@ -467,7 +467,7 @@ fn ocr_cache_finding(stats: &DoctorOcrCache) -> Option<DoctorFinding> {
     })
 }
 
-/// `LLM_CONFIG_NOTICE`（公网地址的提醒是警告，在线服务的说明是提示）：模型配置的出机提醒（LLM-002，ADR-0039 D91），每套配置每条提醒一项；只有配置名与提醒，
+/// `LLM_CONFIG_NOTICE`（公网地址的提醒是警告，在线服务的说明是提示）：模型配置的出机提醒（LLM-002，ADR-0041 D107），每套配置每条提醒一项；只有配置名与提醒，
 /// 没有 Base URL 与地址。读不了（如语义分析模块的迁移还没执行）时不报。
 fn llm_findings(db: &ReadOnlyDb) -> Vec<DoctorFinding> {
     db.read(crate::modules::llm::config::doctor_warnings)

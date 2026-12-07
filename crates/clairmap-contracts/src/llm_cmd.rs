@@ -1,5 +1,5 @@
 //! `llm` 命令组的契约：模型配置、连通测试与分档、硬件探测、任务运行与队列（LLM-001 至 LLM-006、LLM-008 至 LLM-010，
-//! LOG-006；ADR-0039 D91–D97；规范 docs/specs/llm.md）。
+//! LOG-006；ADR-0041 D107–D113；规范 docs/specs/llm.md）。
 //!
 //! # 两条轴
 //!
@@ -33,7 +33,7 @@ pub enum LlmProtocol {
     Anthropic,
 }
 
-/// 配置的去向类别（LLM-002、ADR-0039 D92）。
+/// 配置的去向类别（LLM-002、ADR-0041 D108）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum LlmKind {
@@ -81,7 +81,7 @@ pub enum TierSource {
     Online,
 }
 
-/// LLM-006 任务集 v1 的任务（ADR-0039 D94）。
+/// LLM-006 任务集 v1 的任务（ADR-0041 D110）。
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
@@ -116,7 +116,7 @@ impl LlmTask {
         }
     }
 
-    /// 任务的最低档位（ADR-0039 D94；需求清单附录 C 的分档表）。
+    /// 任务的最低档位（ADR-0041 D110；需求清单附录 C 的分档表）。
     pub const fn min_tier(self) -> u8 {
         match self {
             Self::Classify | Self::HeaderMap | Self::NoteExtract | Self::BlockExtract => 1,
@@ -720,7 +720,7 @@ mod tests {
 // llm candidates
 // ---------------------------------------------------------------------------------------------
 
-/// `llm candidates` 的参数：一个文档的候选（窄接口，ADR-0039 D96）。
+/// `llm candidates` 的参数：一个文档的候选（窄接口，ADR-0041 D112）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LlmCandidatesParams {

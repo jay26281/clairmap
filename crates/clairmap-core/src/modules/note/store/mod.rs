@@ -83,7 +83,7 @@ pub(crate) fn versions_of(
     )
 }
 
-/// 每条笔记的当前版本的文档 ID，按笔记的登记时间（给语义分析选短笔记用，ADR-0039 D96）。至多 `limit` 条。
+/// 每条笔记的当前版本的文档 ID，按笔记的登记时间（给语义分析选短笔记用，ADR-0041 D112）。至多 `limit` 条。
 pub(crate) fn current_documents(view: &Query<'_>, limit: u32) -> Result<Vec<String>, SqlError> {
     view.query_all(
         "SELECT (SELECT v.document_id FROM nte_note_version v \

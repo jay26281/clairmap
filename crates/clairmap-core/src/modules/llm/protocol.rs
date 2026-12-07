@@ -1,10 +1,10 @@
-//! 两种协议的请求与流式响应（LLM-001、LLM-003；ADR-0039 D92）：OpenAI 兼容的 `chat/completions` 与 Anthropic 的 `messages`。
+//! 两种协议的请求与流式响应（LLM-001、LLM-003；ADR-0041 D108）：OpenAI 兼容的 `chat/completions` 与 Anthropic 的 `messages`。
 //!
 //! - 请求一律 `stream: true`、温度 0；系统提示放在最前、各任务固定不变（便于服务端的前缀缓存）；
 //! - 结构化输出：OpenAI 兼容用 `response_format: json_schema`（`strict`），Anthropic 用一个强制调用的工具（`tool_choice`），
 //!   两者都不支持时退回“只按提示要求 JSON、本地严格解析”（`strict_parse`）。不管哪种，输出都在本地按 Schema 再校验一遍；
 //! - 关思考：本地与自托管的服务（llama.cpp 等）带 `chat_template_kwargs: {"enable_thinking": false}`；在线服务不带
-//!   （在线接口不认识的参数会被拒）。实测 llama-server 不理会 Anthropic 的 `thinking: {"type": "disabled"}`，见 ADR-0039；
+//!   （在线接口不认识的参数会被拒）。实测 llama-server 不理会 Anthropic 的 `thinking: {"type": "disabled"}`，见 ADR-0041；
 //! - 响应按 SSE 逐段解析，同时兼容服务端忽略 `stream` 直接返回一个 JSON 的情况。
 //!
 //! 本模块只拼装与解析字节，不联网（联网在 [`super::client`]）。

@@ -1,4 +1,4 @@
-//! TLS（ADR-0039 D91）：rustls + ring，信任锚取操作系统的证书库。
+//! TLS（ADR-0041 D107）：rustls + ring，信任锚取操作系统的证书库。
 //!
 //! 只做服务器证书校验（不带客户端证书）；协议版本用 rustls 的安全缺省（TLS 1.2 与 1.3）。证书库读一次、进程内复用。
 //! 读不到任何系统根证书时 HTTPS 一律失败（[`TlsSetupError`]），不会退回到不校验。
@@ -22,9 +22,9 @@ fn config() -> Result<Arc<ClientConfig>, TlsSetupError> {
             if added == 0 {
                 return Err(TlsSetupError);
             }
-            // ring 后端（ADR-0039 D92）：aws-lc-rs 要在 Windows 上带 C 工具链与 NASM 构建，ring 不要；
+            // ring 后端（ADR-0041 D108）：aws-lc-rs 要在 Windows 上带 C 工具链与 NASM 构建，ring 不要；
             // rustls 0.23.48 起把它标为“不支持后量子密钥交换”的弃用，连本机与自建服务够用，不换。
-            #[allow(deprecated, reason = "ring 后端不支持后量子密钥交换；见 ADR-0039 D92")]
+            #[allow(deprecated, reason = "ring 后端不支持后量子密钥交换；见 ADR-0041 D108")]
             let provider = Arc::new(rustls::crypto::ring::default_provider());
             let config = ClientConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()

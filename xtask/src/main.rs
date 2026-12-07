@@ -65,7 +65,7 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         里的文件，按 manifest.json 的标注核对编码与扩展名不符，按格式报成功 / partial / failed /
                         unsupported、块数与编码符合情况
   eval-llm --config <名称> [--task <任务,…>] [--limit <N>] [--probe] [--server-pid <PID>] [--api-key-env <变量>] [--out <文件>]
-                        语义分析的真模型评测（LLM-006；ADR-0039）：照抄本机保存的模型配置到临时环境，把 testdata/llm-eval
+                        语义分析的真模型评测（LLM-006；ADR-0041）：照抄本机保存的模型配置到临时环境，把 testdata/llm-eval
                         的虚构样本写进临时项目，逐条 llm run，按任务报准确率、每条耗时与失败数，按档汇总。不在 ci 里运行；
                         不要与 ci 同时跑（内存）
   crt-static            仅 Windows：构建登记的产品可执行文件（clairmap.exe 与 clairmap-worker.exe），读 PE 导入表与延迟导入表，

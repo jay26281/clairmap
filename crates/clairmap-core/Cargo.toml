@@ -33,7 +33,7 @@ toml.workspace = true
 globset.workspace = true
 encoding_rs.workspace = true
 
-# 模型服务的 TLS（ADR-0039 D91）：只在 modules/llm/ 下使用（xtask R15），适配层不得依赖
+# 模型服务的 TLS（ADR-0041 D107）：只在 modules/llm/ 下使用（xtask R15），适配层不得依赖
 rustls.workspace = true
 rustls-native-certs.workspace = true
 
