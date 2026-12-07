@@ -39,7 +39,7 @@ use clairmap_contracts::dictionary::{Dictionary, PlatformRegistry, Vocabulary};
 use clairmap_contracts::ontology::EntityType;
 use clairmap_rules::builtin;
 use clairmap_rules::engine::{
-    BlockInput, Budget, DocInput, ExtractError, ExtractStats, ExternalRefInput, Ruleset,
+    BlockInput, Budget, DocInput, ExternalRefInput, ExtractError, ExtractStats, Ruleset,
     RulesetInput, compile,
 };
 use clairmap_rules::pack::{LoadLimits, PackOrigin, parse_pack};
@@ -84,7 +84,8 @@ pub struct Options {
 
 /// 解析参数（不含子命令名）。
 pub fn parse(args: &[String]) -> Result<Options> {
-    const FLAGS_WITH_VALUE: [&str; 5] = ["--worker", "--corpus", "--industry", "--out", "--baseline"];
+    const FLAGS_WITH_VALUE: [&str; 5] =
+        ["--worker", "--corpus", "--industry", "--out", "--baseline"];
     const SWITCHES: [&str; 4] = ["--no-ocr", "--types", "--check", "--write-baseline"];
     let mut index = 0;
     while index < args.len() {
@@ -303,14 +304,14 @@ pub(crate) fn compile_builtin_disabled(
             }
         }
     }
-    let vocabulary: Vocabulary = toml::from_str(builtin::vocabulary())
-        .context("内置词表不能按契约解析")?;
+    let vocabulary: Vocabulary =
+        toml::from_str(builtin::vocabulary()).context("内置词表不能按契约解析")?;
     let registry: PlatformRegistry =
         toml::from_str(builtin::registry()).context("平台注册表不能按契约解析")?;
     let mut dictionaries = Vec::new();
     for (file, text) in builtin::dictionaries() {
-        let dictionary: Dictionary = toml::from_str(text)
-            .with_context(|| format!("内置词典 {file} 不能按契约解析"))?;
+        let dictionary: Dictionary =
+            toml::from_str(text).with_context(|| format!("内置词典 {file} 不能按契约解析"))?;
         dictionaries.push(dictionary);
     }
     dictionaries.extend(extra);
@@ -491,7 +492,10 @@ fn tally_file(
     mentions: &[MentionRecord],
     types_with_rules: &BTreeSet<String>,
 ) {
-    let industry_stats = aggregate.industries.entry(industry.to_string()).or_default();
+    let industry_stats = aggregate
+        .industries
+        .entry(industry.to_string())
+        .or_default();
     for value in planted {
         aggregate
             .types
@@ -551,8 +555,8 @@ fn tally_file(
 const MAX_CHILD_DEPTH: u32 = 8;
 
 /// 一份文档的抽取时限（契约的 `extract.doc_timeout_secs` 缺省值）。
-const DOC_TIMEOUT_SECS: u64 = clairmap_contracts::config::ExtractConfig::DOC_TIMEOUT_SECS.default
-    as u64;
+const DOC_TIMEOUT_SECS: u64 =
+    clairmap_contracts::config::ExtractConfig::DOC_TIMEOUT_SECS.default as u64;
 
 /// 一份文档的候选上限（契约的 `extract.max_mentions_per_doc` 缺省值）。
 const MAX_MENTIONS_PER_DOC: u32 =
@@ -618,7 +622,8 @@ fn eval_document(
     out: &mut FileEval,
 ) {
     if depth > MAX_CHILD_DEPTH {
-        out.failures.push(format!("{rel}（嵌套超过 {MAX_CHILD_DEPTH} 层）"));
+        out.failures
+            .push(format!("{rel}（嵌套超过 {MAX_CHILD_DEPTH} 层）"));
         return;
     }
     if no_ocr && eval_parse::initial_kind(name) == clairmap_contracts::worker::WorkerKind::Image {
@@ -722,16 +727,21 @@ fn eval_document(
     };
     out.extract_time += extract_start.elapsed();
     if extraction.truncated {
-        out.failures.push(format!("{rel}：候选数达到上限，结果被截断"));
+        out.failures
+            .push(format!("{rel}：候选数达到上限，结果被截断"));
     }
     out.add_stats(&extraction.stats);
-    out.mentions
-        .extend(extraction.mentions.into_iter().map(|mention| MentionRecord {
-            entity_type: entity_type_name(mention.entity_type),
-            raw: mention.raw,
-            normalized: mention.normalized,
-            example: mention.example,
-        }));
+    out.mentions.extend(
+        extraction
+            .mentions
+            .into_iter()
+            .map(|mention| MentionRecord {
+                entity_type: entity_type_name(mention.entity_type),
+                raw: mention.raw,
+                normalized: mention.normalized,
+                example: mention.example,
+            }),
+    );
     for child in parsed.children {
         if child.bytes.is_empty() {
             continue;
@@ -762,7 +772,8 @@ fn eval_document(
 fn run(options: &Options) -> Result<Report> {
     let started = Instant::now();
     let builtin = compile_builtin(Vec::new())?;
-    let runtime = std::env::temp_dir().join(format!("clairmap-eval-extract-{}", std::process::id()));
+    let runtime =
+        std::env::temp_dir().join(format!("clairmap-eval-extract-{}", std::process::id()));
     fs::create_dir_all(&runtime).with_context(|| format!("创建 {} 失败", runtime.display()))?;
     let worker = eval_parse::prepare_launch(&options.worker, &runtime)?;
     let manifests = eval_parse::load_manifests(&options.corpus)?;
@@ -792,7 +803,12 @@ fn run(options: &Options) -> Result<Report> {
     }
     let industries: BTreeSet<String> = files
         .iter()
-        .filter_map(|path| relative(&options.corpus, path).split('/').next().map(str::to_string))
+        .filter_map(|path| {
+            relative(&options.corpus, path)
+                .split('/')
+                .next()
+                .map(str::to_string)
+        })
         .collect();
     let mut worker_version = String::new();
     let mut aggregate = Aggregate::default();
@@ -1138,7 +1154,10 @@ impl Report {
             mib_per_second(self.ir_bytes, self.elapsed)
         ));
         if !self.failures.is_empty() {
-            out.push_str(&format!("\n解析或抽取失败的 {} 项：\n\n", self.failures.len()));
+            out.push_str(&format!(
+                "\n解析或抽取失败的 {} 项：\n\n",
+                self.failures.len()
+            ));
             for failure in self.failures.iter().take(20) {
                 out.push_str(&format!("- `{failure}`\n"));
             }
@@ -1215,7 +1234,9 @@ impl Report {
             .aggregate
             .types
             .iter()
-            .filter(|(entity_type, stats)| !self.types_with_rules.contains(*entity_type) && stats.planted > 0)
+            .filter(|(entity_type, stats)| {
+                !self.types_with_rules.contains(*entity_type) && stats.planted > 0
+            })
             .collect();
         without_rules.sort_by(|a, b| a.0.cmp(b.0));
         if !without_rules.is_empty() {
@@ -1353,7 +1374,10 @@ fn reached(value: Option<f64>, minimum: f64) -> String {
 }
 
 fn hex16(digest: &[u8; 32]) -> String {
-    digest[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+    digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1401,11 +1425,7 @@ impl BaselineFile {
             .get("no_ocr")
             .and_then(serde_json::Value::as_bool)
             .context("基线缺少布尔 no_ocr")?;
-        let overall = counts_from_json(
-            value
-                .get("overall")
-                .context("基线缺少 overall")?,
-        )?;
+        let overall = counts_from_json(value.get("overall").context("基线缺少 overall")?)?;
         let types = value
             .get("types")
             .and_then(serde_json::Value::as_array)
@@ -1600,10 +1620,17 @@ mod tests {
             match_kind(&mention("ip", "  192.0.2.10\n", None), &value),
             Some(MatchKind::Trimmed)
         );
-        assert_eq!(match_kind(&mention("domain", "192.0.2.10", None), &value), None);
+        assert_eq!(
+            match_kind(&mention("domain", "192.0.2.10", None), &value),
+            None
+        );
         assert_eq!(match_kind(&mention("ip", "192.0.2.11", None), &value), None);
 
-        let service = planted("service", "192.0.2.20:8443/tcp", Some("192.0.2.20:8443/tcp"));
+        let service = planted(
+            "service",
+            "192.0.2.20:8443/tcp",
+            Some("192.0.2.20:8443/tcp"),
+        );
         assert_eq!(
             match_kind(
                 &mention("service", "192.0.2.20 8443", Some("192.0.2.20:8443/tcp")),
@@ -1613,7 +1640,10 @@ mod tests {
         );
         // 规范值只与 manifest 给出的规范值比；manifest 没给时退回原文。
         assert_eq!(
-            match_kind(&mention("service", "192.0.2.20", Some("x")), &planted("service", "192.0.2.20", None)),
+            match_kind(
+                &mention("service", "192.0.2.20", Some("x")),
+                &planted("service", "192.0.2.20", None)
+            ),
             Some(MatchKind::Raw)
         );
 
@@ -1627,14 +1657,18 @@ mod tests {
             mention("ip", "203.0.113.30", None),
         ];
         let mut stats = TypeStats::default();
-        let aggregate_file = |aggregate: &mut Aggregate, planted: &[Planted], mentions: &[MentionRecord]| {
-            let types = BTreeSet::from(["ip".to_string()]);
-            tally_file(aggregate, "t", planted, mentions, &types);
-        };
+        let aggregate_file =
+            |aggregate: &mut Aggregate, planted: &[Planted], mentions: &[MentionRecord]| {
+                let types = BTreeSet::from(["ip".to_string()]);
+                tally_file(aggregate, "t", planted, mentions, &types);
+            };
         let mut aggregate = Aggregate::default();
         aggregate_file(&mut aggregate, &planted_values, &mentions);
         stats.add(aggregate.types.get("ip").expect("ip"));
-        assert_eq!((stats.planted, stats.hits(), stats.mentions, stats.matched()), (2, 1, 2, 1));
+        assert_eq!(
+            (stats.planted, stats.hits(), stats.mentions, stats.matched()),
+            (2, 1, 2, 1)
+        );
         assert_eq!(stats.recall(), Some(50.0));
         assert_eq!(stats.precision(), Some(50.0));
         // 没有规则的类型只进“全部类型”口径。
@@ -1776,10 +1810,7 @@ mod tests {
             files: 1,
             documents: 1,
             bytes: 20_480,
-            mentions: BTreeMap::from([
-                ("credential".to_string(), 1),
-                ("domain".to_string(), 3),
-            ]),
+            mentions: BTreeMap::from([("credential".to_string(), 1), ("domain".to_string(), 3)]),
         };
         assert_eq!(noise.per_10kb("credential"), 0.5);
         assert_eq!(noise.per_10kb("domain"), 1.5);

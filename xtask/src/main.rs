@@ -555,7 +555,8 @@ mod tests {
     }
 
     #[test]
-    fn arc_010_sandbox_matrix_is_listed_in_help_and_not_part_of_ci() {        assert!(super::USAGE.contains("sandbox-matrix"));
+    fn arc_010_sandbox_matrix_is_listed_in_help_and_not_part_of_ci() {
+        assert!(super::USAGE.contains("sandbox-matrix"));
         assert!(super::USAGE.contains("--disposable-runner-i-understand"));
         // 不进 ci：ci 的慢步骤与崩溃矩阵里都没有它，也不设一次性运行器的环境变量
         for step in slow_cargo_steps(false) {

@@ -20,7 +20,7 @@ use clairmap_contracts::ontology::EntityType;
 use clairmap_contracts::rulepack::RuleCategory;
 use clairmap_rules::builtin;
 use clairmap_rules::engine::{
-    BlockInput, Budget, DocInput, ExtractError, Extraction, Ruleset,
+    BlockInput, Budget, DocInput, ExtractError, ExtractStats, Extraction, Ruleset,
 };
 use clairmap_rules::pack::LoadLimits;
 
@@ -179,7 +179,12 @@ const SAMPLE_VALUES: &[(&str, &[&str])] = &[
     ),
     (
         "cidr",
-        &["192.0.2.0/24", "198.51.100.0/24", "10.0.0.0/8", "172.16.0.0/12"],
+        &[
+            "192.0.2.0/24",
+            "198.51.100.0/24",
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+        ],
     ),
     (
         "domain",
@@ -355,11 +360,9 @@ fn config_entry(rng: &mut Rng, entity_type: &str, value: &str) -> (String, Strin
             "auth.token",
         ]),
         "access_key" => "cloud.access_key_id",
-        "connection_string" => rng.pick(&[
-            "spring.datasource.url",
-            "cache.redis.url",
-            "report.odbc",
-        ]),
+        "connection_string" => {
+            rng.pick(&["spring.datasource.url", "cache.redis.url", "report.odbc"])
+        }
         "password_hash" => "auth.password_hash",
         _ => rng.pick(&[
             "server.host",
@@ -380,9 +383,7 @@ fn prose_line(rng: &mut Rng, value: &str, term: &str) -> String {
         "审计抽样发现 {value} 出现在交接材料里，涉及 {term} 的约定。\n",
         "值班同学注意：{value} 的证书即将到期，续期流程见 {term}。\n",
     ]);
-    template
-        .replace("{value}", value)
-        .replace("{term}", term)
+    template.replace("{value}", value).replace("{term}", term)
 }
 
 /// 按比例生成合成文本（日志 40%、配置 20%、表格 20%、自由文本 20%）与关键词词典。
@@ -395,13 +396,10 @@ pub(crate) fn generate(seed: u64, target_bytes: usize, dict_terms: u64) -> Gener
     let mut blocks: Vec<SynthBlock> = Vec::new();
     let mut bytes = 0_usize;
     let mut value_index = 0_usize;
-    let push = |blocks: &mut Vec<SynthBlock>, kind: BlockKind, text: String, parent: Option<u32>| {
-        blocks.push(SynthBlock {
-            kind,
-            text,
-            parent,
-        });
-    };
+    let push =
+        |blocks: &mut Vec<SynthBlock>, kind: BlockKind, text: String, parent: Option<u32>| {
+            blocks.push(SynthBlock { kind, text, parent });
+        };
     while bytes < target_bytes {
         let mode = rng.below(100);
         // 每轮取一个虚构值与一个词条，轮流覆盖全部类型。
@@ -525,45 +523,97 @@ pub(crate) fn generate(seed: u64, target_bytes: usize, dict_terms: u64) -> Gener
 // 跑基准
 // ---------------------------------------------------------------------------------------------
 
-/// 用一份规则集扫一遍块，返回抽取结果与耗时。
+/// 一次喂给引擎的文档至多这么多文本字节。
+///
+/// 产品按文档逐份抽取；基准把合成文本切成多份文档喂入（拼接跨文档时只看块类型，不影响吞吐量级）。
+/// 另：s8-a6 发现单份文档的缓冲超过 32 MiB 后压缩时，会话有一个下标越界的缺陷
+/// （`clairmap-rules` 的 `session.rs` 里新单元的下标在压缩后没有校正），已报告主会话；分份喂入避开它。
+const DOC_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+/// 用一份规则集扫一遍块（按 [`DOC_CHUNK_BYTES`] 分成多份文档），返回合并的抽取结果与耗时。
 fn scan(ruleset: &Ruleset, blocks: &[SynthBlock]) -> Result<(Extraction, Duration)> {
     let start = Instant::now();
-    let mut session = ruleset.begin(
-        DocInput {
-            document_id: "bench".to_string(),
-        },
-        Budget {
-            deadline: None,
-            max_mentions: u32::MAX,
-        },
-    );
-    let fed = (|| -> std::result::Result<(), ExtractError> {
-        for (seq, block) in blocks.iter().enumerate() {
-            let block_id = format!("blk_{seq:032x}");
-            session.feed(&BlockInput {
-                seq: seq as u32,
-                block_id: &block_id,
-                parent_seq: block.parent,
-                kind: &block.kind,
-                text: &block.text,
-                locator: &Locator::default(),
-                hidden: None,
-                origin: TextOrigin::Native,
-                confidence: None,
-            })?;
-        }
+    let mut mentions = Vec::new();
+    let mut stats = ExtractStats::default();
+    let mut truncated = false;
+    let mut chunk_start = 0_usize;
+    let mut chunk_bytes = 0_usize;
+    let mut documents = 0_usize;
+    let mut scan_chunk = |chunk_start: usize, end: usize, documents: &mut usize| -> Result<()> {
+        let chunk = &blocks[chunk_start..end];
+        *documents += 1;
+        let mut session = ruleset.begin(
+            DocInput {
+                document_id: format!("bench-{documents}"),
+            },
+            Budget {
+                deadline: None,
+                max_mentions: u32::MAX,
+            },
+        );
+        let fed = (|| -> std::result::Result<(), ExtractError> {
+            for (offset, block) in chunk.iter().enumerate() {
+                let seq = offset as u32;
+                let block_id = format!("blk_{seq:032x}");
+                // 父块落在上一份文档里时不带（分份边界切开的表格行按无父块处理）。
+                let parent = block
+                    .parent
+                    .filter(|parent| *parent as usize >= chunk_start)
+                    .map(|parent| parent - chunk_start as u32);
+                session.feed(&BlockInput {
+                    seq,
+                    block_id: &block_id,
+                    parent_seq: parent,
+                    kind: &block.kind,
+                    text: &block.text,
+                    locator: &Locator::default(),
+                    hidden: None,
+                    origin: TextOrigin::Native,
+                    confidence: None,
+                })?;
+            }
+            Ok(())
+        })();
+        let extraction = fed
+            .and_then(|()| session.finish())
+            .map_err(|error| anyhow::anyhow!("抽取失败：{error:?}"))?;
+        mentions.extend(extraction.mentions);
+        stats.blocks += extraction.stats.blocks;
+        stats.bytes += extraction.stats.bytes;
+        stats.candidates += extraction.stats.candidates;
+        stats.suppressed += extraction.stats.suppressed;
+        stats.dropped_oversize += extraction.stats.dropped_oversize;
+        stats.dropped_invalid += extraction.stats.dropped_invalid;
+        stats.duplicates += extraction.stats.duplicates;
+        truncated |= extraction.truncated;
         Ok(())
-    })();
-    let extraction = fed
-        .and_then(|()| session.finish())
-        .map_err(|error| anyhow::anyhow!("抽取失败：{error:?}"))?;
-    Ok((extraction, start.elapsed()))
+    };
+    for (index, block) in blocks.iter().enumerate() {
+        chunk_bytes += block.text.len();
+        if chunk_bytes >= DOC_CHUNK_BYTES {
+            scan_chunk(chunk_start, index + 1, &mut documents)?;
+            chunk_start = index + 1;
+            chunk_bytes = 0;
+        }
+    }
+    if chunk_start < blocks.len() {
+        scan_chunk(chunk_start, blocks.len(), &mut documents)?;
+    }
+    Ok((
+        Extraction {
+            mentions,
+            tags: Vec::new(),
+            stats,
+            truncated,
+        },
+        start.elapsed(),
+    ))
 }
 
 /// 跑基准并打印报告。
 fn run(options: &Options) -> Result<()> {
-    let target_bytes = usize::try_from(options.mb.saturating_mul(1024 * 1024))
-        .context("--mb 太大，本机放不下")?;
+    let target_bytes =
+        usize::try_from(options.mb.saturating_mul(1024 * 1024)).context("--mb 太大，本机放不下")?;
     let generated = generate(SEED, target_bytes, options.dict_terms);
     let text_bytes = generated.bytes;
     let builtin = eval_extract::compile_builtin(vec![generated.dictionary.clone()])?;
@@ -586,6 +636,11 @@ fn run(options: &Options) -> Result<()> {
         "- 合成文本：{:.1} MiB（{} 个块；日志 40%、配置 20%、表格 20%、自由文本 20%），种子 `{SEED:#x}`",
         mib,
         generated.blocks.len()
+    );
+    println!(
+        "- 分份：每份至多 {} MiB 文本（按文档逐份抽取，共 {} 份）",
+        DOC_CHUNK_BYTES / (1024 * 1024),
+        generated.bytes.div_ceil(DOC_CHUNK_BYTES).max(1)
     );
     println!(
         "- 关键词词典：{} 词条（`dict/bench.keywords`）",
@@ -719,7 +774,13 @@ mod tests {
         assert!(first.dictionary == second.dictionary, "两本词典应相同");
         // 另一个种子不一样。
         let other = generate(43, 64 * 1024, 200);
-        assert!(first.blocks.iter().zip(&other.blocks).any(|(a, b)| a.text != b.text));
+        assert!(
+            first
+                .blocks
+                .iter()
+                .zip(&other.blocks)
+                .any(|(a, b)| a.text != b.text)
+        );
     }
 
     /// EXT-001：生成器真的按比例产生了四种块，且埋进了各类型的值。
@@ -753,7 +814,10 @@ mod tests {
             if let BlockKind::TableCell { .. } = block.kind {
                 let parent = block.parent.expect("单元格有父块") as usize;
                 assert!(parent < index);
-                assert!(matches!(generated.blocks[parent].kind, BlockKind::Table { .. }));
+                assert!(matches!(
+                    generated.blocks[parent].kind,
+                    BlockKind::Table { .. }
+                ));
             }
         }
         // 关键词词典的词条数与要求一致（生成器能产出这么多互不相同的词）。
@@ -775,7 +839,8 @@ mod tests {
     // REQ: EXT-001
     #[test]
     fn ext_001_bench_flags_are_bounded() {
-        let parse_ok = |args: &[&str]| parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let parse_ok =
+            |args: &[&str]| parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         let options = parse_ok(&[]).expect("缺省参数");
         assert_eq!(
             options,
