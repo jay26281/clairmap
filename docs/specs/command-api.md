@@ -933,10 +933,10 @@ clairmap rule enable clairmap.network/net.ipv4-public
 
 | 情形 | 错误码 |
 |---|---|
-| `extract run` 给了两个以上范围选项、`--doc` 为空；`rule test` 同时给 `--text` 与 `--doc`、`--text` 超过 64 KiB；规则包文件超过 4 MiB 或不是 UTF-8、没有权限读取；目标写法不对；导入的包已到 64 个 | `USAGE`（2） |
+| `extract run` 给了两个以上范围选项、`--doc` 为空；`rule test` 同时给 `--text` 与 `--doc`、`--text` 超过 64 KiB；规则包文件超过 4 MiB 或不是 UTF-8、没有权限读取；目标写法不对；导入的包已到 64 个；`mention list` 的 `--cursor` 解不开（错误信息不回显游标） | `USAGE`（2） |
 | `--doc` 的文档不存在（含糊是 `CONFLICT`）；提及、包或规则不存在；规则包文件不存在 | `NOT_FOUND`（3） |
 | `--doc` 含糊（列出候选）；本项目已有存活的抽取运行；`rule test --doc` 的文档没有生效的解析结果；项目库被另一个进程长时间占用（已完成的结果保留） | `CONFLICT`（4） |
 | 归档项目的 `extract run`；导入用 `clairmap.` 前缀而没有有效的官方签名的包 | `DENIED`（5） |
 | 项目库的完整性问题 | `INTEGRITY`（6） |
-| 抽取线程异常结束；审计写入失败；项目库读写错误（含解不开的 `--cursor`）；读取规则包文件失败 | `INTERNAL`（1） |
+| 抽取线程异常结束；审计写入失败；项目库读写错误；读取规则包文件失败 | `INTERNAL`（1） |
 | `rule check` 发现加载或编译错误（`data` 完整）；`rule import` 的包加载失败；`rule show` / `rule test` / 启停一个加载失败的包；启用样例没有全部通过的导入包 | `CHECK_FAILED`（11） |

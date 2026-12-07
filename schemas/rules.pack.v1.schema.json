@@ -639,7 +639,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "YARA-X 规则，用于分类，产出标签（EXT-003）。",
+          "description": "YARA 规则，用于分类，产出标签（EXT-003）；规则语义以 YARA 4.5 为准（ADR-0039 D92）。",
           "properties": {
             "source": {
               "description": "规则源码。",

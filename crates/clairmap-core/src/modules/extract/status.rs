@@ -315,6 +315,11 @@ fn meta_number(view: &Query<'_>, key: &str) -> Result<Option<u32>, SqlError> {
     Ok(meta_get(view, key)?.and_then(|text| text.trim().parse::<u32>().ok()))
 }
 
+/// 游标的写法是否有效：命令层先查，写错的按用法错误报，不落到库的错误上。
+pub(crate) fn mention_cursor_is_valid(text: &str) -> bool {
+    decode_cursor(text).is_ok()
+}
+
 /// 游标：四个排序键（文档 ID，块 ID，起始偏移，提及 ID）以换行连接后的十六进制。
 fn encode_cursor(row: &StoredMention) -> String {
     hex_lower(

@@ -53,7 +53,7 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         导入基准：合成 N 个文件共约 M MiB（--mixed 为少量巨大文件加大量小文件），驱动 release 版
                         `clairmap import`，输出文件每秒、MiB 每秒与峰值内存；先导入一遍新内容，再导入一遍重复（NFR-001、NFR-002）。
                         10 万文件的手工验收见 docs/acceptance/M1.md；CI 只跑缩小规模的冒烟
-  bench-extract [--mb <N>] [--dict-terms <K>] [--threads 1] [--by-pack]
+  bench-extract [--mb <N>] [--dict-terms <K>] [--threads 1] [--by-pack] [--single-doc]
                         抽取吞吐基准（ADR-0039 D100 第 4 点、D101 第 6 点；EXT-001）：生成合成文本（日志、配置键值、
                         表格、自由文本，按比例埋入虚构值），单线程跑全部内置包加一个 K 词的关键词词典，报 MiB/s、
                         候选数与（--by-pack 时）各包的耗时占比；目标单核 ≥ 10 MiB/s 只标注、不让命令失败
@@ -84,7 +84,8 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         clairmap-platform 的 test-support、crash-probe 与 clairmap-worker 的 test-kinds 再一次），
                         构建带 test-kinds 的 worker（Linux 上是 musl 目标，没装时报错并给出 rustup 命令；UnRAR 由 Zig 0.17 编译，
                         路径在环境变量 CLAIRMAP_ZIG 里，没设时用 PATH 上的 zig）与生产形态的 worker（不带 test-kinds），分别复制到
-                        test-kinds 与 production 子目录，然后 test（带 CLAIRMAP_TEST_WORKER_EXE 与 CLAIRMAP_TEST_PROD_WORKER_EXE，核心
+                        test-kinds 与 production 子目录，用生产形态的 worker 跑一次 eval-extract --check --no-ocr（抽取评测与
+                        提交的基线比较，约四五分钟，ARC-012），然后 test（带 CLAIRMAP_TEST_WORKER_EXE 与 CLAIRMAP_TEST_PROD_WORKER_EXE，核心
                         起真进程与用真解析器跑端到端的测试因此真的运行；--no-fail-fast：一个测试
                         程序失败也跑完其余的，一次报出全部失败）与 clairmap-worker 在 test-kinds 下的测试（Linux 上 glibc 与 musl
                         各一遍），违规尽早暴露；Windows 上接着检查产品可执行文件不导入 C 运行库（同 crt-static），再跑崩溃矩阵

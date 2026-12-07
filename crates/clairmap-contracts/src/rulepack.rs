@@ -183,7 +183,7 @@ pub enum Matcher {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value_group: Option<String>,
     },
-    /// YARA-X 规则，用于分类，产出标签（EXT-003）。
+    /// YARA 规则，用于分类，产出标签（EXT-003）；规则语义以 YARA 4.5 为准（ADR-0039 D92）。
     Yara {
         /// 规则源码。
         source: String,

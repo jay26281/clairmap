@@ -180,6 +180,13 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 }
 
 fn mention_list(engine: &Engine, params: &MentionListParams) -> Result<MentionList, CommandError> {
+    if let Some(cursor) = params.cursor.as_deref()
+        && !extract::mention_cursor_is_valid(cursor)
+    {
+        // 错误信息不回显游标本身（它编码的是文档、块与提及的 ID）。
+        return Err(CommandError::new(ErrorCode::Usage, "游标无效")
+            .with_hint("--cursor 只接受上一页结果里的 next_cursor，原样传回"));
+    }
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
     let masked = mask_secrets(engine, &runtime, &session)?;
     let mut filter = params.clone();

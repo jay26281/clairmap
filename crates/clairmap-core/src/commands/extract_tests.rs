@@ -605,6 +605,14 @@ fn log_004_extract_and_mention_errors_carry_no_values() {
     let error = fail(&fixture.engine, "mention.show", json!({ "id": SENTINEL }));
     assert_eq!(error.code, ErrorCode::NotFound);
     assert!(!error.message.contains(SENTINEL));
+    // 写错的游标是用法错误，不是内部错误；错误信息不回显游标。
+    let error = fail(
+        &fixture.engine,
+        "mention.list",
+        json!({ "cursor": SENTINEL }),
+    );
+    assert_eq!(error.code, ErrorCode::Usage);
+    assert!(!error.message.contains(SENTINEL));
     // 抽取状态与提及列表的错误都来自库，不含值（这里只验证正常路径的输出里没有别的值）。
     let status: ExtractStatus = ok(&fixture.engine, "extract.status", json!({}));
     assert_eq!(status.mentions.len(), 0);
