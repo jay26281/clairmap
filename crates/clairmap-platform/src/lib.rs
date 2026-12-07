@@ -16,6 +16,7 @@
 //! - [`clipboard`]：剪贴板文本（NTE-001）。
 //! - [`terminal`]：终端上的无回显读取（口令输入，ADR-0036 D63 第 4、5 点）。
 //! - [`metrics`]：子进程的退出状态与峰值内存（基准用）。
+//! - [`hw`]：本机核数、内存与 GPU 的粗略探测（LLM-008，给模型档位建议用）。
 //! - [`sandbox`]：沙箱启动与 worker 自施加的安全门面（ADR-0034，切片 3）；进程内子进程创建共用的锁 [`sandbox::spawn_guard`]。
 //!   平台实现在 `sandbox_win.rs`、`sandbox_unix.rs`（第 0 步是占位，尚不含 `unsafe`）。
 //! - [`seccomp_rules`]：Linux 沙箱的 seccomp 三层过滤器与 Landlock 规则集，纯数据，全平台编译。
@@ -30,6 +31,7 @@ pub mod error;
 pub mod eval;
 pub mod finding;
 pub mod harden;
+pub mod hw;
 pub mod location;
 pub mod metrics;
 pub mod private_dir;

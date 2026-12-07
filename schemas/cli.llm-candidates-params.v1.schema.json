@@ -1,0 +1,30 @@
+{
+  "$id": "urn:clairmap:schema:cli.llm-candidates-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`llm candidates` 的参数：一个文档的候选（窄接口，ADR-0041 D112）。",
+  "properties": {
+    "document": {
+      "description": "文档 ID 或前缀（规则同 `doc show`）。",
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rejected": {
+      "default": false,
+      "description": "同时列出被落地校验拒绝的候选（带原因）。",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "document"
+  ],
+  "title": "LlmCandidatesParams",
+  "type": "object"
+}

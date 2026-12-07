@@ -1,0 +1,31 @@
+{
+  "$id": "urn:clairmap:schema:cli.llm-queue-cancel-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`llm queue-cancel` 的参数：`job` 与 `all` 恰好给一个。",
+  "properties": {
+    "all": {
+      "default": false,
+      "description": "取消全部未结束的任务。",
+      "type": "boolean"
+    },
+    "job": {
+      "default": null,
+      "description": "要取消的任务 ID（完整 ID 或至少 8 个字符的前缀）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "LlmQueueCancelParams",
+  "type": "object"
+}

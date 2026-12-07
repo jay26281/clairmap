@@ -1,0 +1,173 @@
+{
+  "$defs": {
+    "LlmCandidate": {
+      "description": "一个候选（LLM-004 落地校验之后；被拒绝的也记录，带原因）。不实现 `Debug`：值与依据句是资料内容。",
+      "properties": {
+        "block_id": {
+          "description": "原文位置：块 ID。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "candidate_id": {
+          "description": "候选 ID（UUIDv7）。",
+          "type": "string"
+        },
+        "config": {
+          "description": "产生它的配置名、模型与模板版本（LLM-010）。",
+          "type": "string"
+        },
+        "evidence": {
+          "description": "关系的依据句（原文里找得到的句子）。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "from": {
+          "description": "关系的两端（候选 ID）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "job_id": {
+          "description": "产生它的任务 ID。",
+          "type": "string"
+        },
+        "kind": {
+          "description": "候选种类：`entity`、`relation`、`classification`、`column`。",
+          "type": "string"
+        },
+        "label": {
+          "description": "类型：实体类型（`ontology.md` 的类型名）、关系类型、分类的 `category/sensitivity`、列类型。",
+          "type": "string"
+        },
+        "length": {
+          "description": "原文片段的长度（字符）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "模型名。",
+          "type": "string"
+        },
+        "offset": {
+          "description": "原文位置：块内的字符偏移（从 0 起，按 Unicode 标量值计）与长度。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "拒绝的原因代码（`not_in_source`、`forbidden_type`、`unknown_type`、`bad_format`、`bad_endpoint`、`no_evidence`、`out_of_range`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "`accepted`（通过落地校验）或 `rejected`。",
+          "type": "string"
+        },
+        "task": {
+          "$ref": "#/$defs/LlmTask",
+          "description": "产生它的任务。"
+        },
+        "template": {
+          "description": "提示词模板的版本（如 `note_extract@1`）。",
+          "type": "string"
+        },
+        "to": {
+          "description": "关系的终点。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "description": "值：实体的原文片段、分类的级别、列的表头文字。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "candidate_id",
+        "task",
+        "kind",
+        "label",
+        "state",
+        "config",
+        "model",
+        "template",
+        "job_id"
+      ],
+      "type": "object"
+    },
+    "LlmTask": {
+      "description": "LLM-006 任务集 v1 的任务（ADR-0041 D110）。",
+      "oneOf": [
+        {
+          "const": "classify",
+          "description": "文档分类与敏感级别（最低 1 档）。",
+          "type": "string"
+        },
+        {
+          "const": "header_map",
+          "description": "表头映射辅助（最低 1 档）：给表格的每一列建议一个列类型，供规则使用。",
+          "type": "string"
+        },
+        {
+          "const": "note_extract",
+          "description": "随手记的实体与关系抽取（最低 1 档），产出候选。",
+          "type": "string"
+        },
+        {
+          "const": "block_extract",
+          "description": "文档块的实体与关系抽取（最低 1 档；1 档只处理用户指定的文档）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.llm-candidate-list:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`llm candidates` 的输出：每个任务只取最近一个完成的任务的候选。",
+  "properties": {
+    "candidates": {
+      "description": "候选（按任务、产生的先后）。",
+      "items": {
+        "$ref": "#/$defs/LlmCandidate"
+      },
+      "type": "array"
+    },
+    "document_id": {
+      "description": "文档 ID。",
+      "type": "string"
+    },
+    "rejected_hidden": {
+      "description": "被拒绝、没有列出的候选数（加 `--rejected` 列出）。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "document_id",
+    "candidates",
+    "rejected_hidden"
+  ],
+  "title": "LlmCandidateList",
+  "type": "object"
+}

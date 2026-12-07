@@ -52,3 +52,19 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
         sql: include_str!("migrations/0001_notes.sql"),
     }],
 };
+
+/// 每条笔记当前版本的文档 ID（给语义分析选短笔记用；ARC-005：llm 模块不读 `nte_` 的表）。
+pub(crate) fn note_documents(
+    view: &crate::infra::db::Query<'_>,
+    limit: u32,
+) -> Result<Vec<String>, crate::infra::db::SqlError> {
+    store::current_documents(view, limit)
+}
+
+/// 文档是不是某条笔记的内容（随手记）。
+pub(crate) fn is_note_document(
+    view: &crate::infra::db::Query<'_>,
+    document_id: &str,
+) -> Result<bool, crate::infra::db::SqlError> {
+    Ok(store::note_of_document(view, document_id)?.is_some())
+}

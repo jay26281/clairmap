@@ -1,0 +1,101 @@
+{
+  "$defs": {
+    "LlmPriority": {
+      "description": "任务的优先级（LLM-009）。",
+      "oneOf": [
+        {
+          "const": "low",
+          "description": "低。",
+          "type": "string"
+        },
+        {
+          "const": "normal",
+          "description": "普通（缺省）。",
+          "type": "string"
+        },
+        {
+          "const": "high",
+          "description": "高。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.llm-run-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`llm run` 的参数：`document`、`notes`、`all` 恰好给一个。",
+  "properties": {
+    "all": {
+      "default": false,
+      "description": "处理本项目全部已解析的文档：分类与表头映射；块抽取需要 2 档以上的模型（1 档只对 `--document` 指定的文档做）。",
+      "type": "boolean"
+    },
+    "config": {
+      "default": null,
+      "description": "指定配置（按任务指定：对本次的所有任务生效）；缺省按档位路由。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "document": {
+      "default": null,
+      "description": "要处理的文档（文档 ID 或前缀，规则同 `doc show`）。这就是“用户指定的文档”（LLM-009）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "enqueue_only": {
+      "default": false,
+      "description": "只入队，不处理（之后用 `llm queue-resume` 处理）。",
+      "type": "boolean"
+    },
+    "note_max_chars": {
+      "default": null,
+      "description": "短笔记阈值（字符数，缺省 2000）：`--notes` 只选不超过它的笔记，更长的按文件处理（用文档 ID 指定）。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "notes": {
+      "default": false,
+      "description": "处理随手记：本项目里不超过短笔记阈值、当前模板版本还没处理过的笔记（NTE-004 的模型一半）。",
+      "type": "boolean"
+    },
+    "priority": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LlmPriority"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "优先级；缺省 `normal`。"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "task": {
+      "default": null,
+      "description": "只跑这些任务（逗号分隔：`classify`、`header_map`、`note_extract`、`block_extract`）；缺省为适用于该文档的全部任务。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "LlmRunParams",
+  "type": "object"
+}

@@ -148,6 +148,13 @@ pub enum AuditAction {
     /// 清空项目的 OCR 缓存（`parse clear-cache`，ADR-0038 D86 第 4 点，切片 7）。`target` 是项目的 ID；`detail` 只有
     /// `removed`（删掉的缓存项数），没有文档、图片与识别出的文字。
     OcrCacheClear,
+    /// 模型配置的变更（`llm config-add`、`config-default`、`config-remove`，以及 `llm test` 写回档位；ADR-0041 D107–D109，
+    /// LLM-001）。记在全局链；`detail` 有 `op`（add / default / remove / tier）、`config`（配置名）、`kind`（去向类别），
+    /// 写回档位时另有 `tier`。**没有 API Key**，也没有 Base URL。
+    LlmConfigChange,
+    /// 模型任务队列的变更（入队、暂停、恢复、取消；ADR-0041 D111，LLM-009）。记在项目链；`target` 是项目 ID，`detail` 有
+    /// `op` 与涉及的任务数 `jobs`，没有文档内容。
+    LlmQueueChange,
 }
 
 /// 结果。
@@ -191,6 +198,14 @@ mod tests {
         assert_eq!(
             serde_json::to_value(AuditAction::OcrCacheClear).unwrap(),
             serde_json::json!("ocr_cache_clear")
+        );
+        assert_eq!(
+            serde_json::to_value(AuditAction::LlmConfigChange).unwrap(),
+            serde_json::json!("llm_config_change")
+        );
+        assert_eq!(
+            serde_json::to_value(AuditAction::LlmQueueChange).unwrap(),
+            serde_json::json!("llm_queue_change")
         );
         let event = AuditEvent {
             schema_version: AUDIT_EVENT_VERSION,

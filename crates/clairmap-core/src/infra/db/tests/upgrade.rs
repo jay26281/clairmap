@@ -222,6 +222,25 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PROJECT_SEED_SLICE_8,
         check: check_slice_8,
     },
+    FreezePoint {
+        // M2 第一包：全局库加了 `llm` 模块（模型配置 `llm_config`），项目库加了 `llm` 模块（队列、任务、调用、候选，
+        // ADR-0041 D112）。新表在升级前不存在，没有可补的种子；种子沿用切片 8 的。
+        name: "m2_llm",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 1)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 3),
+            ("ext", 1),
+            ("llm", 1),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PROJECT_SEED_SLICE_8,
+        check: check_m2_llm,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -337,6 +356,22 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("nte", 1),
             ("prs", 3),
             ("ext", 1),
+        ],
+        0x58ca_471b_9764_3b5b,
+    ),
+    // M2 第一包的冻结点沿用切片 8 的种子，摘要与上一行相同。
+    (
+        "m2_llm",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 1)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 3),
+            ("ext", 1),
+            ("llm", 1),
         ],
         0x58ca_471b_9764_3b5b,
     ),
@@ -1193,6 +1228,25 @@ fn check_ext_tables_are_empty(upgraded: &Upgraded) {
     );
 }
 
+/// M2 第一包的数据目录（两库的 `llm`@1，在切片 8 之上）就是当前状态；更早的数据目录升级后建出空的 `llm` 表：没有模型配置，
+/// 默认项目里也没有候选，语义分析不会运行（LLM-008：没有模型时与基线一致）。切片 8 的种子与断言照样成立。
+fn check_m2_llm(upgraded: &Upgraded) {
+    check_slice_8(upgraded);
+    check_llm_tables_are_empty(upgraded);
+}
+
+/// `llm` 模块在两个库里的表都是空的：没有模型配置，默认项目里的种子文档没有候选。
+fn check_llm_tables_are_empty(upgraded: &Upgraded) {
+    let configs = crate::modules::llm::config::list(&upgraded.runtime.global).expect("模型配置");
+    assert!(configs.configs.is_empty() && configs.default.is_none());
+    let candidates = upgraded
+        .session
+        .db
+        .read(|view| crate::modules::llm::candidates_of_document(view, NOTE_DOC))
+        .expect("候选");
+    assert!(candidates.is_empty());
+}
+
 /// 切片 4 的数据目录（项目库 `prs`@1）以当前程序打开：此前的种子都在；解析结果经 `modules::parse` 的只读接口读得回来
 /// （生效的一代：解析器、识别出的格式、一个块、一个外部引用；`unsupported` 的一行没有块）。
 fn check_slice_4(upgraded: &Upgraded) {
@@ -1801,7 +1855,7 @@ fn nfr_006_upgrade_from_slice_5c_keeps_attempts_and_adds_the_slot_time() {
     run_point("slice_5c");
 }
 
-/// 切片 7 的数据目录（项目库 `prs`@3）以当前程序打开：两个库各补 `ext` 的第 1 步迁移，此前的种子与断言都成立，OCR 缓存是空的。
+/// 切片 7 的数据目录（项目库 `prs`@3）以当前程序打开：两个库各补 `ext` 与 `llm` 的第 1 步迁移，此前的种子与断言都成立，OCR 缓存是空的。
 #[test]
 fn nfr_006_upgrade_from_slice_7_keeps_everything_and_has_an_empty_ocr_cache() {
     run_point("slice_7");
@@ -1813,8 +1867,20 @@ fn nfr_006_upgrade_from_slice_7_creates_empty_ext_tables() {
     run_point_with("slice_7", Some(check_ext_tables_are_empty));
 }
 
-/// 切片 8 的数据目录（项目库与全局库各 `ext`@1）就是当前状态：以当前程序打开不迁移、不备份，`ext_` 各表的种子行都在。
+/// 切片 8 的数据目录（项目库与全局库各 `ext`@1）以当前程序打开：两个库各补 `llm` 的第 1 步迁移，`ext_` 各表的种子行都在。
 #[test]
 fn nfr_006_upgrade_from_slice_8_keeps_mentions_tags_states_and_rule_packs() {
     run_point("slice_8");
+}
+
+/// 切片 8 的数据目录（没有 `llm` 模块）升级到当前：两个库的 `llm_` 表建出来且是空的，原有数据不变。
+#[test]
+fn nfr_006_upgrade_from_slice_8_creates_empty_llm_tables() {
+    run_point_with("slice_8", Some(check_llm_tables_are_empty));
+}
+
+/// M2 第一包的数据目录（两库的 `llm`@1，在切片 8 之上）就是当前状态：以当前程序打开不迁移、不备份，种子的断言都成立，没有模型配置与候选。
+#[test]
+fn nfr_006_upgrade_from_m2_llm_keeps_everything_and_has_no_model_config() {
+    run_point("m2_llm");
 }

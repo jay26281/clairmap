@@ -1,0 +1,23 @@
+{
+  "$id": "urn:clairmap:schema:cli.llm-queue-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`llm queue` 的参数。",
+  "properties": {
+    "all": {
+      "default": false,
+      "description": "也列出已结束的任务（`done`、`failed`、`cancelled`），按入队时间从新到旧，至多 50 项。",
+      "type": "boolean"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "LlmQueueParams",
+  "type": "object"
+}

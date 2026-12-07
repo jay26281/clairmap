@@ -1056,8 +1056,8 @@ fn sec_014_import_never_migrates_or_creates_the_global_database() {
     let backup = keys.join("master.key");
     fs::create_dir_all(env.data_dir()).expect("数据目录");
     let client = create_client(&env.data_dir(), &master).expect("客户端记录");
-    // 旧版全局库没有抽取模块（`ext`）：第三个模块不参与建库。
-    let [audit, prj, _ext] = crate::modules::project::global_db_modules();
+    // 旧版全局库没有抽取模块（`ext`）与语义分析模块（`llm`）：后两个模块不参与建库。
+    let [audit, prj, _ext, _llm] = crate::modules::project::global_db_modules();
     let prj_v3 = ModuleMigrations {
         module: prj.module,
         tables: prj.tables,

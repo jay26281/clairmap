@@ -889,7 +889,7 @@ fn arc_013_config_commands_are_declared_with_audit_and_state_requirements() {
         names,
         [
             "client", "project", "batch", "doc", "note", "parse", "extract", "mention", "rule",
-            "password", "config", "log", "key"
+            "password", "llm", "config", "log", "key"
         ]
     );
 }

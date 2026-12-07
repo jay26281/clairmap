@@ -11,6 +11,7 @@ mod config;
 mod extract;
 mod ingest;
 mod key;
+mod llm;
 mod log;
 mod mention;
 mod note;
@@ -593,6 +594,14 @@ pub enum ProgressPhase {
         /// 已知总数。
         total: u64,
     },
+    /// 语义分析（ADR-0041 D111；M2 新增的变体，现有字段的含义不变）：`completed` 是当前任务已处理的块数，`files_seen` 是它的
+    /// 块数（`total`）；`remaining_secs` 是按配置测得的速度估算的该任务剩余时间（秒；没测过速度时为 0）。
+    Analyzing {
+        /// 当前任务的块数。
+        total: u64,
+        /// 估算的剩余时间（秒）；没有估算为 0。
+        remaining_secs: u64,
+    },
 }
 
 /// 长操作的进度事件（[`Engine::with_progress`](crate::Engine::with_progress)）：只有计数，**不含路径、文件名与来源**。
@@ -638,6 +647,23 @@ impl ProgressEvent {
         Self {
             batch_id: String::new(),
             phase: ProgressPhase::Extracting { total },
+            files_seen: total,
+            completed,
+            bytes_done: 0,
+            stalled: 0,
+        }
+    }
+}
+
+impl ProgressEvent {
+    /// 语义分析阶段的进度事件：`completed` 是当前任务已处理的块数，`total` 是它的块数。
+    pub(crate) fn analyzing(completed: u64, total: u64, remaining_secs: u64) -> Self {
+        Self {
+            batch_id: String::new(),
+            phase: ProgressPhase::Analyzing {
+                total,
+                remaining_secs,
+            },
             files_seen: total,
             completed,
             bytes_done: 0,
@@ -736,6 +762,7 @@ pub fn registry() -> &'static [CommandSpec] {
         more.extend(mention::specs());
         more.extend(rule::specs());
         more.extend(password::specs());
+        more.extend(llm::specs());
         more.extend(config::specs());
         more.extend(log::specs());
         specs.splice(at..at, more);
@@ -756,7 +783,7 @@ pub fn groups() -> &'static [Group] {
         let mut all: Vec<Group> = Vec::new();
         for name in [
             "client", "project", "batch", "doc", "note", "parse", "extract", "mention", "rule",
-            "password", "config", "log", "key",
+            "password", "llm", "config", "log", "key",
         ] {
             let found = system::GROUPS
                 .iter()
@@ -768,6 +795,7 @@ pub fn groups() -> &'static [Group] {
                 .chain(mention::GROUPS)
                 .chain(rule::GROUPS)
                 .chain(password::GROUPS)
+                .chain(llm::GROUPS)
                 .chain(config::GROUPS)
                 .chain(log::GROUPS)
                 .find(|group| group.name == name);
@@ -1751,6 +1779,10 @@ mod tests {
     /// 轨道 P 已接入 `password.add` / `password.remove`，清单现在是空的。
     const NOT_IMPLEMENTED_WRITES: &[&str] = &[];
 
+    /// 要连模型服务的写命令（LLM-006）：测试环境里没有模型服务，示例配置指向回环的 discard 端口，`llm test` 以
+    /// `CHECK_FAILED`（连不上）结束；连通探针的那次调用照样记 `llm_call` 审计事件，所以审计链仍然增长。
+    const NETWORK_DEPENDENT_WRITES: &[&str] = &["llm.test"];
+
     /// `password add` 的口令不经命令行参数（红线 8、LLM-001）：命令体只从引擎的一次性输入里取，所以一致性测试里
     /// 模拟适配层先交一条口令再运行它（`with_password_input` 消耗引擎，这里用同一组目录上的另一个引擎）。
     fn run_with_password_input(
@@ -1807,6 +1839,11 @@ mod tests {
                             .error
                             .as_ref()
                             .is_some_and(|error| allowed_codes.contains(&error.code)))
+                    || (NETWORK_DEPENDENT_WRITES.contains(&spec.name)
+                        && reply
+                            .error
+                            .as_ref()
+                            .is_some_and(|error| error.code == ErrorCode::CheckFailed))
                     || (placeholder
                         && reply
                             .error

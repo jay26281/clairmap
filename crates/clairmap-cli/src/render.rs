@@ -52,6 +52,9 @@ use serde_json::Value;
 #[path = "render_doc.rs"]
 mod doc;
 
+#[path = "render_llm.rs"]
+mod llm;
+
 /// 渲染函数：数据不符合预期结构时返回 `None`，由调用方回退为 JSON。
 type Renderer = fn(&Value) -> Option<String>;
 
@@ -295,6 +298,79 @@ pub(crate) const RENDERERS: &[(&str, Renderer)] = &[
     ("log.verify", |data| {
         serde_json::from_value(data.clone())
             .map(|report: LogVerifyReport| log_verify(&report))
+            .ok()
+    }),
+    ("llm.config-add", |data| {
+        serde_json::from_value(data.clone())
+            .map(|value: clairmap_contracts::llm_cmd::LlmConfigAddResult| llm::config_add(&value))
+            .ok()
+    }),
+    ("llm.config-list", |data| {
+        serde_json::from_value(data.clone())
+            .map(|value: clairmap_contracts::llm_cmd::LlmConfigList| llm::config_list(&value))
+            .ok()
+    }),
+    ("llm.config-show", |data| {
+        serde_json::from_value(data.clone())
+            .map(|value: clairmap_contracts::llm_cmd::LlmConfigDetail| llm::config_detail(&value))
+            .ok()
+    }),
+    ("llm.config-default", |data| {
+        serde_json::from_value(data.clone())
+            .map(
+                |value: clairmap_contracts::llm_cmd::LlmConfigChangeResult| {
+                    llm::config_change(&value)
+                },
+            )
+            .ok()
+    }),
+    ("llm.config-remove", |data| {
+        serde_json::from_value(data.clone())
+            .map(
+                |value: clairmap_contracts::llm_cmd::LlmConfigChangeResult| {
+                    llm::config_change(&value)
+                },
+            )
+            .ok()
+    }),
+    ("llm.test", |data| {
+        serde_json::from_value(data.clone())
+            .map(|value: clairmap_contracts::llm_cmd::LlmTestReport| llm::test_report(&value))
+            .ok()
+    }),
+    ("llm.hw", |data| {
+        serde_json::from_value(data.clone())
+            .map(|value: clairmap_contracts::llm_cmd::LlmHardware| llm::hardware(&value))
+            .ok()
+    }),
+    ("llm.run", |data| {
+        serde_json::from_value(data.clone())
+            .map(|value: clairmap_contracts::llm_cmd::LlmRunReport| llm::run_report(&value))
+            .ok()
+    }),
+    ("llm.queue", |data| {
+        serde_json::from_value(data.clone())
+            .map(|value: clairmap_contracts::llm_cmd::LlmQueueReport| llm::queue_report(&value))
+            .ok()
+    }),
+    ("llm.queue-pause", |data| {
+        serde_json::from_value(data.clone())
+            .map(|value: clairmap_contracts::llm_cmd::LlmQueueReport| llm::queue_report(&value))
+            .ok()
+    }),
+    ("llm.queue-resume", |data| {
+        serde_json::from_value(data.clone())
+            .map(|value: clairmap_contracts::llm_cmd::LlmQueueReport| llm::queue_report(&value))
+            .ok()
+    }),
+    ("llm.queue-cancel", |data| {
+        serde_json::from_value(data.clone())
+            .map(|value: clairmap_contracts::llm_cmd::LlmQueueReport| llm::queue_report(&value))
+            .ok()
+    }),
+    ("llm.candidates", |data| {
+        serde_json::from_value(data.clone())
+            .map(|value: clairmap_contracts::llm_cmd::LlmCandidateList| llm::candidates(&value))
             .ok()
     }),
 ];
@@ -2753,8 +2829,24 @@ pub(crate) const PARSE_START_HINT: &str = "解析已开始。可以随时中断�
 /// 抽取阶段开始时提示一次（`extract run`，以及解析之后自动接续抽取的那一段）：进行中的文档不提交，其余任务留在队列里。
 pub(crate) const EXTRACT_START_HINT: &str = "抽取已开始。可以随时中断（Ctrl-C）：进行中的文档不提交，其余任务留在队列里，之后运行 clairmap extract run 接着抽取。";
 
+/// 语义分析开始时提示一次（`llm run`、`llm queue-resume`）：随时可以中断，已完成的块保留，未完成的任务留在队列里
+/// （LLM-009；ADR-0041 D111）。
+pub(crate) const LLM_START_HINT: &str = "语义分析已开始。可以随时中断（Ctrl-C）：已完成的块的结果保留，未完成的任务留在队列里，运行 llm queue-resume 接着处理。";
+
 /// 进度的单行文本：只有计数，没有路径与名称。
 pub(crate) fn progress_line(event: &ProgressEvent) -> String {
+    // 语义分析（ADR-0041 D111）：当前任务的块数与按测得速度估算的剩余时间。
+    if let ProgressPhase::Analyzing {
+        total,
+        remaining_secs,
+    } = event.phase
+    {
+        let mut text = format!("正在语义分析：已处理 {} / {} 块", event.completed, total);
+        if remaining_secs > 0 {
+            text.push_str(&format!("，预计还要 {}", duration_text(remaining_secs)));
+        }
+        return text;
+    }
     // 解析阶段（ADR-0035 D55 第 7 点、D68 第 6 点）：任务数（已知总数随展开增长）与估算的剩余时间，没有字节数与卡住的文件。
     if let ProgressPhase::Parsing {
         total,
@@ -2782,7 +2874,9 @@ pub(crate) fn progress_line(event: &ProgressEvent) -> String {
         ProgressPhase::Resuming { .. } => "续导中",
         ProgressPhase::Importing => "正在导入",
         ProgressPhase::Finishing => "正在收尾",
-        ProgressPhase::Parsing { .. } | ProgressPhase::Extracting { .. } => {
+        ProgressPhase::Parsing { .. }
+        | ProgressPhase::Extracting { .. }
+        | ProgressPhase::Analyzing { .. } => {
             unreachable!("上面已处理")
         }
     };

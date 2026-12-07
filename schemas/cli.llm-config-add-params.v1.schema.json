@@ -1,0 +1,115 @@
+{
+  "$defs": {
+    "LlmKind": {
+      "description": "配置的去向类别（LLM-002、ADR-0041 D108）。",
+      "oneOf": [
+        {
+          "const": "local",
+          "description": "本机：Base URL 的主机解析到回环地址。",
+          "type": "string"
+        },
+        {
+          "const": "self-hosted",
+          "description": "自托管：用户自己部署的模型服务（内网或云服务器上）。明文发送，不需要授权；解析到公网地址时提醒并建议 HTTPS。",
+          "type": "string"
+        },
+        {
+          "const": "online",
+          "description": "在线服务：第三方 API。假名化（LLM-011）可用之前只能做连通测试，不能发送项目数据。",
+          "type": "string"
+        }
+      ]
+    },
+    "LlmProtocol": {
+      "description": "推理服务的协议（LLM-001）。",
+      "oneOf": [
+        {
+          "const": "openai",
+          "description": "OpenAI 兼容接口（Chat Completions，`<Base URL>/chat/completions`；Base URL 通常以 `/v1` 结尾）。",
+          "type": "string"
+        },
+        {
+          "const": "anthropic",
+          "description": "Anthropic 接口（Messages，`<Base URL>/v1/messages`）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.llm-config-add-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`llm config-add` 的参数。没有接收 API Key 的字段（见模块说明）。",
+  "properties": {
+    "api_key_env": {
+      "default": null,
+      "description": "从这个环境变量读 API Key（只给变量名，读入后保存；以后不再读这个变量）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "api_key_stdin": {
+      "default": false,
+      "description": "从标准输入读一行作为 API Key（与 `api_key_env` 二选一；都不给时不保存 API Key）。",
+      "type": "boolean"
+    },
+    "base_url": {
+      "description": "Base URL：`http://` 或 `https://` 开头，主机可以是域名、IPv4 或方括号里的 IPv6，可带端口与路径；不能带用户名、\n查询串与片段。OpenAI 兼容接口通常以 `/v1` 结尾（请求发到 `<Base URL>/chat/completions`）；Anthropic 接口不带 `/v1`\n（请求发到 `<Base URL>/v1/messages`）。",
+      "type": "string"
+    },
+    "default": {
+      "default": false,
+      "description": "设为缺省配置。本机还没有任何配置时，第一套配置自动成为缺省。",
+      "type": "boolean"
+    },
+    "kind": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LlmKind"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "去向类别。缺省时按 Base URL 的主机解析结果推断：回环为 `local`，私有地址为 `self-hosted`；解析到公网地址时必须显式声明，\n否则以 `USAGE` 失败。"
+    },
+    "model": {
+      "description": "模型名（原样放进请求体）：1–128 个可打印字符。",
+      "type": "string"
+    },
+    "name": {
+      "description": "配置名：1–32 个字符，只能是字母、数字、`-`、`_`、`.`，以字母或数字开头；不区分大小写地唯一。",
+      "type": "string"
+    },
+    "protocol": {
+      "$ref": "#/$defs/LlmProtocol",
+      "description": "协议。"
+    },
+    "replace": {
+      "default": false,
+      "description": "已有同名配置时替换它（API Key 不给就沿用原来的）。不加时同名以 `CONFLICT` 失败。",
+      "type": "boolean"
+    },
+    "tier": {
+      "default": null,
+      "description": "手动指定档位（0–4），等同于之后运行 `llm test --tier`。`online` 的配置固定 4 档，不能指定。",
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "name",
+    "protocol",
+    "base_url",
+    "model"
+  ],
+  "title": "LlmConfigAddParams",
+  "type": "object"
+}
