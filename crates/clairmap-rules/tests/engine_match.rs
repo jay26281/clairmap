@@ -1948,3 +1948,182 @@ pattern = "[a-z]{6}$"
     assert_eq!(extraction.stats.candidates, 4);
     assert_eq!(extraction.stats.dropped_oversize, 1);
 }
+
+/// 编译全部内置包（与核心的加载路径一致：内置来源、无停用项）。
+fn builtin_ruleset() -> clairmap_rules::engine::Ruleset {
+    use clairmap_rules::builtin;
+    use clairmap_rules::pack::{LoadLimits, PackOrigin, parse_pack};
+    let packs: Vec<(clairmap_contracts::rulepack::RulePack, PackOrigin)> = builtin::packs()
+        .iter()
+        .map(|(file, text)| {
+            let pack = parse_pack(text, &LoadLimits::BUILTIN)
+                .unwrap_or_else(|issue| panic!("{file} 不能按契约解析：{issue:?}"));
+            (pack, PackOrigin::Builtin)
+        })
+        .collect();
+    let vocabulary: clairmap_contracts::dictionary::Vocabulary =
+        toml::from_str(builtin::vocabulary()).expect("内置词表能按契约解析");
+    let registry: clairmap_contracts::dictionary::PlatformRegistry =
+        toml::from_str(builtin::registry()).expect("平台注册表能按契约解析");
+    let dictionaries: Vec<clairmap_contracts::dictionary::Dictionary> = builtin::dictionaries()
+        .iter()
+        .map(|(file, text)| toml::from_str(text).unwrap_or_else(|error| panic!("{file}：{error}")))
+        .collect();
+    clairmap_rules::engine::compile(clairmap_rules::engine::RulesetInput {
+        packs,
+        disabled: &std::collections::BTreeSet::new(),
+        dictionaries,
+        registry: Some(registry),
+        vocabulary: &vocabulary,
+        limits_user: LoadLimits::USER,
+    })
+    .0
+}
+
+/// 日志形态的合成文本：每行约 300 字节、六成是十六进制，带 UUID 形态的请求 ID、时间戳与文档保留段的地址；
+/// 每 28 行一块 `paragraph`（约 8 KiB，worker 的日志模式凑出来的样子）。值全部虚构。
+fn hex_dense_log_blocks(target_bytes: usize) -> Vec<InputBlock<'static>> {
+    let mut state: u64 = 0x5eed_5eed_2026_1207;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 24) as u32
+    };
+    let mut hex = move |digits: usize| -> String {
+        (0..digits).map(|_| format!("{:x}", next() & 15)).collect()
+    };
+    let mut blocks = Vec::new();
+    let mut bytes = 0;
+    let mut seq = 0;
+    while bytes < target_bytes {
+        let mut text = String::new();
+        for _ in 0..28 {
+            let level = ["INFO", "WARNING", "ERROR", "DEBUG"][(next() % 4) as usize];
+            let last = next() % 256;
+            text.push_str(&format!(
+                "2026-09-28 10:{:02}:{:02}.{} {} nova-api [req-{}-{}] 192.0.2.{}:{} {} {} instance {} image {} elapsed {}ms\n",
+                next() % 60,
+                next() % 60,
+                hex(6),
+                level,
+                hex(8),
+                hex(4),
+                last,
+                8000 + next() % 2000,
+                hex(32),
+                "/v2/servers/detail",
+                hex(8),
+                hex(8),
+                10 + next() % 900,
+            ));
+        }
+        bytes += text.len();
+        let id = leak(&format!("blk_{seq:032x}"));
+        blocks.push(InputBlock::paragraph(id, leak(&text)));
+        seq += 1;
+    }
+    blocks
+}
+
+/// 日志形态的长块（约 8 KiB、大量十六进制与 UUID 形态的请求 ID）上抽取不能被预筛拖垮：256 KiB 这种文本要在预算内跑完。
+/// 调试构建下的耗时只有粗略意义，预算放得很宽（正常不到十分之一），只挡得住成倍的回退；更细的回退靠
+/// `cargo xtask bench-extract --corpus <日志目录>` 在真实形态的文本上量。曾经的多模式预筛（惰性 DFA）在这种文本上
+/// 把 OpenStack 形态的日志拖慢到 2.5 倍。
+// REQ: EXT-004
+#[test]
+fn ext_004_hex_dense_log_blocks_finish_within_budget() {
+    let ruleset = builtin_ruleset();
+    let blocks = hex_dense_log_blocks(1 << 18);
+    let start = Instant::now();
+    let budget = Budget {
+        deadline: Some(start + Duration::from_secs(30)),
+        max_mentions: u32::MAX,
+    };
+    let mut session = ruleset.begin(
+        clairmap_rules::engine::DocInput {
+            document_id: "doc_log".into(),
+        },
+        budget,
+    );
+    for (seq, block) in blocks.iter().enumerate() {
+        session
+            .feed(&block.block_input(seq as u32))
+            .expect("日志形态的文本不该超时");
+    }
+    let extraction = session.finish().expect("日志形态的文本不该超时");
+    eprintln!(
+        "hex-dense 1 MiB: {:.2} s, {} candidates",
+        start.elapsed().as_secs_f64(),
+        extraction.stats.candidates
+    );
+    assert!(extraction.stats.bytes >= 1 << 18);
+    assert!(extraction.stats.candidates > 100, "至少有地址与服务");
+}
+
+/// 抽取值组就是整条命中的规则只找整条命中、不解捕获组；带前缀的、要从捕获组取属性的不走这条捷径。
+/// 几种写法抽出来的提及要一样（同类型同区间会去重，所以分别编译）。
+#[test]
+fn ext_002_whole_value_rules_match_like_capturing_rules() {
+    let rule = |id: &str, pattern: &str, extra: &str| {
+        format!(
+            r#"
+[[rules]]
+id = "{id}"
+name = "{id}"
+category = "credential"
+severity = "low"
+produces = "credential"
+[rules.matcher]
+type = "regex"
+pattern = "{pattern}"
+{extra}"#
+        )
+    };
+    let cases = [
+        (
+            "whole",
+            rule("whole", "(?P<v>[a-z]{3}[0-9]{4})", ""),
+            vec![(0, 7), (11, 18)],
+        ),
+        (
+            "prefixed",
+            rule(
+                "prefixed",
+                "id=(?P<v>[a-z]{3}[0-9]{4})",
+                "value_group = \"v\"\n",
+            ),
+            vec![(11, 18)],
+        ),
+        (
+            "attributed",
+            rule(
+                "attributed",
+                "(?P<v>[a-z]{3}[0-9]{4})",
+                "[[rules.attributes]]\nname = \"kind\"\ngroup = \"v\"\n",
+            ),
+            vec![(0, 7), (11, 18)],
+        ),
+    ];
+    let text = "abc1234 id=xyz5678";
+    for (id, pack, spans) in cases {
+        let pack = test_pack(&pack);
+        let (ruleset, report) = compile(&[pack]);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let extraction = lines(&ruleset, &[text]);
+        let found: Vec<(u32, u32)> = extraction
+            .mentions
+            .iter()
+            .map(|mention| (mention.span.start, mention.span.end))
+            .collect();
+        assert_eq!(found, spans, "{id}");
+        for mention in &extraction.mentions {
+            let kind = attr(&mention.attributes, "kind");
+            if id == "attributed" {
+                assert_eq!(kind, Some(mention.raw.as_str()));
+            } else {
+                assert!(kind.is_none(), "{id}");
+            }
+        }
+    }
+}

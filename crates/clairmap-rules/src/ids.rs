@@ -45,27 +45,56 @@ pub fn mention_id_with(
     parts: &[MentionPart],
     entity_type: EntityType,
 ) -> String {
-    let mut hash = Sha256::new();
-    let mut first = true;
-    let mut field = |hash: &mut Sha256, text: &str| {
-        if !first {
-            hash.update(SEPARATOR);
-        }
-        first = false;
-        hash.update(text.as_bytes());
+    let mut writer = FieldWriter {
+        hash: &mut Sha256::new(),
+        first: true,
     };
-    field(&mut hash, block_id);
-    field(&mut hash, &span.start.to_string());
-    field(&mut hash, &span.end.to_string());
+    writer.push(block_id.as_bytes());
+    writer.push_number(span.start);
+    writer.push_number(span.end);
     for part in parts {
-        field(&mut hash, &part.block_id);
-        field(&mut hash, &part.span.start.to_string());
-        field(&mut hash, &part.span.end.to_string());
+        writer.push(part.block_id.as_bytes());
+        writer.push_number(part.span.start);
+        writer.push_number(part.span.end);
     }
-    field(&mut hash, &format!("{extractor}@{version}"));
-    field(&mut hash, entity_type_code(entity_type));
-    let digest: [u8; 32] = hash.finalize().into();
+    // `抽取器@版本`：与 `format!("{extractor}@{version}")` 写入的字节一样。
+    writer.push(extractor.as_bytes());
+    writer.hash.update(b"@");
+    writer.hash.update(version.as_bytes());
+    writer.push(entity_type_code(entity_type).as_bytes());
+    let digest: [u8; 32] = writer.hash.clone().finalize().into();
     format!("men_{}", hex_prefix(&digest))
+}
+
+/// ID 公式的字段写入：字段之间加分隔符；整数按十进制文本写入，写进栈上的缓冲，不分配字符串。
+struct FieldWriter<'a> {
+    hash: &'a mut Sha256,
+    first: bool,
+}
+
+impl FieldWriter<'_> {
+    fn push(&mut self, text: &[u8]) {
+        if !self.first {
+            self.hash.update(SEPARATOR);
+        }
+        self.first = false;
+        self.hash.update(text);
+    }
+
+    fn push_number(&mut self, value: u32) {
+        let mut buffer = [0u8; 10];
+        let mut at = buffer.len();
+        let mut value = u64::from(value);
+        loop {
+            at -= 1;
+            buffer[at] = b'0' + (value % 10) as u8;
+            value /= 10;
+            if value == 0 {
+                break;
+            }
+        }
+        self.push(&buffer[at..]);
+    }
 }
 
 /// 文档标签 ID：`dtg_` + hex(SHA-256(…))[0..32]；`source` 是 `rule`、`yara` 或 `external_ref`（外部引用的标签没有规则，`rule` 传空串）。

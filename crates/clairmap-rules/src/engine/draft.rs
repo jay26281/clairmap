@@ -11,6 +11,7 @@
 //! 3. 示例值（`example_ranges`，比较规范值，没有规范值比原文）：只打标记、封顶置信度，不丢弃；
 //! 4. 属性、置信度、提及 ID；同一 ID 只留一条（置信度高的，相同时规则引用字典序小的），计 `duplicates`。
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::ops::Range;
 
@@ -339,6 +340,14 @@ impl ExtractSession<'_> {
 
         // 近邻里可以当主机或站点用的主提及。account 的系统标识只取全局主机键（裁决 V9）：
         // 不是全局主机键的主机、没有主机的裸端口不当系统标识，否则拿它当作用域的 account 会在规范化时被判不合法。
+        // 锚点的系统标识只有 account（原文里没写系统）会去找，站点键只有 web_path 会去找：用不着就不算
+        // （IP 密集的日志里几乎每个单元都有地址，逐个算主机键是白算）。
+        let need_system = drafts.iter().any(|draft| {
+            draft.entity_type == EntityType::Account && embedded_system(&draft.value).is_none()
+        });
+        let need_site = drafts
+            .iter()
+            .any(|draft| draft.entity_type == EntityType::WebPath);
         let mut anchors: Vec<Anchor> = Vec::new();
         for (index, draft) in drafts.iter().enumerate() {
             if draft.role == Role::Child
@@ -355,9 +364,14 @@ impl ExtractSession<'_> {
             {
                 continue;
             }
+            let host_key = || {
+                (need_system || need_site)
+                    .then(|| canon::host_key(&draft.value).ok())
+                    .flatten()
+            };
             let system_id = match draft.entity_type {
-                EntityType::Ip | EntityType::Domain => canon::host_key(&draft.value).ok(),
-                EntityType::Service => match service_host(&draft.value) {
+                EntityType::Ip | EntityType::Domain => host_key(),
+                EntityType::Service if need_system => match service_host(&draft.value) {
                     Some(host) => match self.host_scope(host) {
                         scope @ ScopeChoice::Known(_) => canonical_value(
                             EntityType::Service,
@@ -372,8 +386,9 @@ impl ExtractSession<'_> {
                 _ => None,
             };
             let site = match draft.entity_type {
-                EntityType::Ip | EntityType::Domain => canon::host_key(&draft.value).ok(),
-                EntityType::Url => canon::site_key(&draft.value).ok(),
+                EntityType::Ip | EntityType::Domain if need_site && !need_system => host_key(),
+                EntityType::Ip | EntityType::Domain => system_id.clone(),
+                EntityType::Url if need_site => canon::site_key(&draft.value).ok(),
                 _ => None,
             };
             anchors.push(Anchor {
@@ -487,18 +502,17 @@ impl ExtractSession<'_> {
         }
         drafts.extend(bound);
 
-        // 逐个产出；父提及没有留下来的嵌套提及也不留。
-        let mut kept: Vec<bool> = Vec::with_capacity(drafts.len());
-        for (index, draft) in drafts.iter().enumerate() {
+        // 逐个产出（草稿按值交出去，不再复制属性、原文与附加区间）；父提及没有留下来的嵌套提及也不留。
+        let count = drafts.len();
+        let mut kept: Vec<bool> = Vec::with_capacity(count);
+        for draft in drafts {
             if draft.parent.is_some_and(|parent| !kept[parent]) {
                 kept.push(false);
                 continue;
             }
-            let kept_this = self.emit_draft(draft)?;
-            let _ = index;
-            kept.push(kept_this);
+            kept.push(self.emit_draft(draft)?);
             if self.stopped != Stop::Running {
-                kept.extend(std::iter::repeat_n(false, drafts.len() - kept.len()));
+                kept.extend(std::iter::repeat_n(false, count - kept.len()));
                 break;
             }
         }
@@ -515,7 +529,7 @@ impl ExtractSession<'_> {
     }
 
     /// 把一条草稿收尾成候选提及并登记。返回它有没有留下来。
-    pub(crate) fn emit_draft(&mut self, draft: &Draft) -> Result<bool, ExtractError> {
+    pub(crate) fn emit_draft(&mut self, mut draft: Draft) -> Result<bool, ExtractError> {
         if self.stopped != Stop::Running {
             return Ok(false);
         }
@@ -558,11 +572,12 @@ impl ExtractSession<'_> {
         let block_id = block.block_id.clone();
 
         let partial = draft.partial;
-        let canonical_input = if draft.entity_type == EntityType::Service {
-            service_endpoint(&draft.value).to_string()
+        let canonical_input: Cow<'_, str> = if draft.entity_type == EntityType::Service {
+            Cow::Owned(service_endpoint(&draft.value).to_string())
         } else {
             namespace_prefixed(draft.entity_type, &draft.attributes, &draft.value)
-                .unwrap_or_else(|| draft.value.clone())
+                .map(Cow::Owned)
+                .unwrap_or(Cow::Borrowed(&draft.value))
         };
         let mut normalized: Option<String> = None;
         let mut canon_v = None;
@@ -600,7 +615,7 @@ impl ExtractSession<'_> {
         {
             example = true;
         }
-        let mut attributes = draft.attributes.clone();
+        let mut attributes = std::mem::take(&mut draft.attributes);
         for annotation in annotations {
             push_attribute(&mut attributes, &annotation.name, &annotation.value);
         }
@@ -643,6 +658,7 @@ impl ExtractSession<'_> {
         };
         // 去重的键不算 SHA-256：重复的候选不必算提及 ID，留下的才在登记时算。
         let key = MentionKey::new(&block_id, draft.span, &draft.parts, draft.entity_type);
+        let parts = std::mem::take(&mut draft.parts);
         let bind_group = attributes
             .iter()
             .find(|attribute| attribute.name == "bind_group")
@@ -651,10 +667,9 @@ impl ExtractSession<'_> {
             .iter()
             .find(|attribute| attribute.name == "bind_role")
             .map(|attribute| attribute.value.clone());
-        let parts = draft.parts.clone();
         let confidence = confidence.clamp(0.0, 1.0);
         let inserted = self.insert_mention(
-            &key,
+            key,
             confidence,
             rule,
             bind_group.as_deref(),
@@ -665,7 +680,7 @@ impl ExtractSession<'_> {
                 span: draft.span,
                 parts,
                 entity_type: draft.entity_type,
-                raw: draft.raw.clone(),
+                raw: std::mem::take(&mut draft.raw),
                 normalized,
                 canon_v,
                 rule,
@@ -675,7 +690,7 @@ impl ExtractSession<'_> {
                 example,
                 partial,
                 unbound: draft.unbound,
-                parent: draft.parent_id.clone(),
+                parent: draft.parent_id.take(),
             },
         );
         if let Some(at) = inserted {
@@ -686,7 +701,7 @@ impl ExtractSession<'_> {
                     mention: at,
                     block_seq,
                     entity_type: draft.entity_type,
-                    value: canonical_input,
+                    value: canonical_input.into_owned(),
                     scope: draft.scope.clone(),
                 });
             }
@@ -702,14 +717,14 @@ impl ExtractSession<'_> {
     /// 返回这条提及在 `mentions` 里的下标；作为重复丢掉时返回 `None`。
     pub(crate) fn insert_mention(
         &mut self,
-        key: &MentionKey,
+        key: MentionKey,
         confidence: f32,
         rule: String,
         bind_group: Option<&str>,
         bind_role: Option<&str>,
         build: impl FnOnce(String, String) -> CandidateMention,
     ) -> Option<usize> {
-        match self.index.get(key) {
+        match self.index.get(&key) {
             Some(&at) => {
                 self.stats.duplicates += 1;
                 let keep_new = match confidence.partial_cmp(&self.mentions[at].confidence) {
@@ -739,7 +754,7 @@ impl ExtractSession<'_> {
                     key.entity_type,
                 );
                 let mention = build(id, rule);
-                self.index.insert(key.clone(), self.mentions.len());
+                self.index.insert(key, self.mentions.len());
                 self.mentions.push(mention);
                 Some(self.mentions.len() - 1)
             }

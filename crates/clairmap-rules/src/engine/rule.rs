@@ -20,8 +20,10 @@ pub(crate) const DEFAULT_MAX_LEN: usize = 2048;
 pub(crate) struct CompiledRegex {
     pub regex: regex::Regex,
     pub value_group: Option<usize>,
-    /// 正则的源码：没有门控的规则要合成一个多模式预筛（[`crate::engine::Compiled::ungated_set`]），用到它。
-    pub pattern: Box<str>,
+    /// 预筛用的必需部分（[`super::prefilter`]）：没有门控的规则靠它跳过不可能命中的块。
+    pub mandatory: Vec<super::prefilter::ByteSet>,
+    /// 抽取值组就是整条命中（正则最外层只有这一个组）：不必解捕获组，`find_iter` 就够。
+    pub whole_value: bool,
 }
 
 /// 一个关键词自动机最多放这么多模式（见 [`CompiledKeywords`]）。
@@ -157,6 +159,24 @@ impl CompiledRule {
             (self.confidence - NO_VALIDATOR_PENALTY).max(0.0)
         } else {
             self.confidence
+        }
+    }
+
+    /// 这条正则规则的每次命中只用到整条命中的区间：抽取值组就是整条命中，没有嵌套，属性不从捕获组取值。
+    /// 这时不解捕获组（`find_iter` 而不是 `captures_iter`）。
+    pub fn whole_value_only(&self) -> bool {
+        match &self.matcher {
+            Matcher::Regex(regex) => {
+                regex.whole_value
+                    && self.nested.is_empty()
+                    && !self.attributes.iter().any(|attribute| {
+                        matches!(
+                            &attribute.source,
+                            AttributeSource::Group { value: Some(_), .. }
+                        )
+                    })
+            }
+            _ => false,
         }
     }
 

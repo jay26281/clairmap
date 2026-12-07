@@ -335,7 +335,7 @@ impl<'r> ExtractSession<'r> {
                 ScopeChoice::NotScoped
             },
         };
-        self.emit_draft(&draft)?;
+        self.emit_draft(draft)?;
         Ok(())
     }
 
