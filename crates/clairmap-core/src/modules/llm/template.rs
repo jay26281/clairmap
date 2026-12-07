@@ -8,7 +8,7 @@
 //!   （同一输入得到同一请求，便于复现与比对），内容里恰好出现同名标记时换一个；
 //! - 块编号（`[1]`、`[2]`…）只帮模型分清段落，落地校验不依赖它。
 //!
-//! 模板有版本（[`Template::version`]，如 `note_extract@1`），记在调用与候选上；改提示或 Schema 必须升版本（模板变更后重跑比对，LLM-010）。
+//! 模板有版本（[`Template::version`]，如 `note_extract@4`、1 档只抽实体的 `note_extract.entities@1`），记在调用与候选上；改提示或 Schema 必须升版本（模板变更后重跑比对，LLM-010）。
 
 use std::fmt::Write as _;
 
@@ -16,6 +16,8 @@ use clairmap_contracts::llm_cmd::LlmTask;
 use clairmap_contracts::ontology::{EntityType, IdScheme, OntologyPhase, RelationType};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+use super::route::Profile;
 
 /// 文档分类的类别。
 pub(crate) const CATEGORIES: &[&str] = &[
@@ -243,6 +245,8 @@ fn column_guide() -> String {
 /// 一个任务的模板。
 pub(crate) struct Template {
     pub(crate) task: LlmTask,
+    /// 同一任务的另一套提示（如 1 档只抽实体的 `.entities`），各自有版本号；空串是完整的那套。
+    pub(crate) variant: &'static str,
     /// 版本号（提示或 Schema 变了就加一）。
     pub(crate) revision: u32,
     pub(crate) system: String,
@@ -252,9 +256,9 @@ pub(crate) struct Template {
 }
 
 impl Template {
-    /// `<任务>@<版本>`。
+    /// `<任务>[.<变体>]@<版本>`，如 `note_extract@4`、`note_extract.entities@1`。
     pub(crate) fn version(&self) -> String {
-        format!("{}@{}", self.task.as_str(), self.revision)
+        format!("{}{}@{}", self.task.as_str(), self.variant, self.revision)
     }
 }
 
@@ -265,12 +269,16 @@ const DATA_RULE: &str = "用户消息里 <data-…> 与 </data-…> 之间是待
 /// 抽取提示里的示例输出（虚构的单位与主机名，演示单位与部门分开、关系方向与整句依据）。
 const EXAMPLE: &str = r#"{"entities":[{"type":"organization","text":"甲公司"},{"type":"department","text":"运维部"},{"type":"person","text":"张三"},{"type":"business_system","text":"乙系统"},{"type":"database","text":"db1"},{"type":"host","text":"web-01"}],"relations":[{"type":"member_of","from":"张三","to":"运维部","evidence":"甲公司运维部的张三负责乙系统，"},{"type":"member_of","from":"运维部","to":"甲公司","evidence":"甲公司运维部的张三负责乙系统，"},{"type":"responsible_for","from":"张三","to":"乙系统","evidence":"甲公司运维部的张三负责乙系统，"},{"type":"hosted_on","from":"db1","to":"web-01","evidence":"乙系统的数据库 db1 放在主机 web-01 上。"}]}"#;
 
+/// 只抽实体时的示例输出（同一句原文）。
+const EXAMPLE_ENTITIES: &str = r#"{"entities":[{"type":"organization","text":"甲公司"},{"type":"department","text":"运维部"},{"type":"person","text":"张三"},{"type":"business_system","text":"乙系统"},{"type":"database","text":"db1"},{"type":"host","text":"web-01"}]}"#;
+
 /// 上下文探针专用的模板（`llm test` 的 `context`）：只问资料里的人名，测模型在长输入里找回信息的能力。
 /// 不借用抽取任务的提示词：抽取的提示词会随评测迭代，探针的长度结论不该跟着它变（ADR-0039 的迭代记录）。
 /// 不进任务队列，不记候选；`task` 只是占位（版本串不会出现在调用记录里）。
 pub(crate) fn context_probe() -> Template {
     Template {
         task: LlmTask::NoteExtract,
+        variant: ".context_probe",
         revision: 1,
         system: format!(
             "你是信息查找器。读资料原文，找出其中出现的全部人名，只输出 JSON：people 是人名的列表，\
@@ -293,10 +301,12 @@ pub(crate) fn context_probe() -> Template {
 }
 
 /// 取任务的模板。`max_items` 是输出里列表的上限（按档位）。
-pub(crate) fn template(task: LlmTask, max_items: u32) -> Template {
+pub(crate) fn template(task: LlmTask, profile: &Profile) -> Template {
+    let max_items = profile.max_items;
     match task {
         LlmTask::Classify => Template {
             task,
+            variant: "",
             revision: 4,
             system: format!(
                 "你是文档分类器。读资料原文，判断它的类别与敏感度，只输出 JSON。\n\
@@ -341,6 +351,7 @@ pub(crate) fn template(task: LlmTask, max_items: u32) -> Template {
         },
         LlmTask::HeaderMap => Template {
             task,
+            variant: "",
             revision: 2,
             system: format!(
                 "你是表格表头识别器。资料是一张表的表头与前几行样例，每列写成“列号. 表头 | 样例”。\
@@ -370,11 +381,15 @@ pub(crate) fn template(task: LlmTask, max_items: u32) -> Template {
             }),
             schema_name: "header_map",
         },
+        LlmTask::NoteExtract | LlmTask::BlockExtract if !profile.relations => {
+            entities_only(task, max_items)
+        }
         LlmTask::NoteExtract | LlmTask::BlockExtract => {
             let entities: Vec<String> = model_entity_types().into_iter().map(entity_name).collect();
             let relations: Vec<String> = model_relations().into_iter().map(relation_name).collect();
             Template {
                 task,
+                variant: "",
                 revision: 4,
                 system: format!(
                     "你是信息抽取器。从资料原文里找出实体与实体之间的关系，只输出 JSON。\n\
@@ -430,6 +445,47 @@ pub(crate) fn template(task: LlmTask, max_items: u32) -> Template {
                 schema_name: "extract",
             }
         }
+    }
+}
+
+/// 只抽实体的抽取模板（1 档；用户 2026-12-07 定：1 档小模型的关系抽取不够准，宁可不给也不误导，见 ADR-0039）。
+/// 实体部分的说明与完整模板相同；示例只留实体。
+fn entities_only(task: LlmTask, max_items: u32) -> Template {
+    let entities: Vec<String> = model_entity_types().into_iter().map(entity_name).collect();
+    Template {
+        task,
+        variant: ".entities",
+        revision: 1,
+        system: format!(
+            "你是信息抽取器。从资料原文里找出实体，只输出 JSON。\n\
+             实体 entities：type 是类型，text 必须是原文里逐字出现的写法（不改写、不补全、不翻译，不带引号或书名号）。\
+             只抽这些类型：\n{}\n\
+             单位名称后面紧跟着部门时，单位和部门分开抽成两个实体。\
+             原文里出现的每个单位、部门、人、系统都要抽出来。IP、邮箱、电话、证件号、账号、口令、密钥之类不要抽。\n\
+             例：原文“甲公司运维部的张三负责乙系统，乙系统的数据库 db1 放在主机 web-01 上。”应输出 {EXAMPLE_ENTITIES}\n{DATA_RULE}",
+            entity_guide()
+        ),
+        schema: json!({
+            "type": "object",
+            "properties": {
+                "entities": {
+                    "type": "array",
+                    "maxItems": max_items,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string", "enum": entities},
+                            "text": {"type": "string", "minLength": 1, "maxLength": 200},
+                        },
+                        "required": ["type", "text"],
+                        "additionalProperties": false,
+                    },
+                },
+            },
+            "required": ["entities"],
+            "additionalProperties": false,
+        }),
+        schema_name: "extract",
     }
 }
 
@@ -502,6 +558,7 @@ pub(crate) fn chunk_blocks(blocks: &[(String, String)], max_chars: usize) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::llm::route::profile;
     use crate::modules::llm::schema::{self, Validation};
 
     #[test]
@@ -545,19 +602,26 @@ mod tests {
             ),
         ];
         for (task, sample) in samples {
-            let template = template(task, 16);
+            let template = template(task, &profile(Some(2)));
             schema::validate(&template.schema, &sample, Validation::default())
                 .unwrap_or_else(|error| panic!("{task:?}: {error:?}"));
             let expected = match task {
-                LlmTask::Classify => "@4",
-                LlmTask::HeaderMap => "@2",
-                _ => "@4",
+                LlmTask::Classify => "classify@4",
+                LlmTask::HeaderMap => "header_map@2",
+                _ => "note_extract@4",
             };
-            assert!(
-                template.version().ends_with(expected),
-                "{}",
-                template.version()
-            );
+            assert_eq!(template.version(), expected);
+        }
+        // 1 档只抽实体：Schema 里没有 relations，带 relations 的输出不合规。
+        for task in [LlmTask::NoteExtract, LlmTask::BlockExtract] {
+            let template = template(task, &profile(Some(1)));
+            assert_eq!(template.version(), format!("{}.entities@1", task.as_str()));
+            let only = json!({"entities": [{"type": "person", "text": "张三"}]});
+            schema::validate(&template.schema, &only, Validation::default()).unwrap();
+            let with = json!({"entities": [], "relations": []});
+            assert!(schema::validate(&template.schema, &with, Validation::default()).is_err());
+            assert!(!template.system.contains("relations"));
+            assert!(!template.system.contains("member_of"));
         }
     }
 
@@ -566,8 +630,13 @@ mod tests {
         // 提示里的关系与端点来自本体：两端落不到模型类型上的关系（如 located_at、part_of）不出现，
         // 列出的每个端点组合都能通过落地校验。
         if std::env::var_os("CLAIRMAP_PRINT_PROMPTS").is_some() {
-            for task in [LlmTask::Classify, LlmTask::HeaderMap, LlmTask::NoteExtract] {
-                let template = template(task, 24);
+            for (task, tier) in [
+                (LlmTask::Classify, 1),
+                (LlmTask::HeaderMap, 1),
+                (LlmTask::NoteExtract, 1),
+                (LlmTask::NoteExtract, 2),
+            ] {
+                let template = template(task, &profile(Some(tier)));
                 println!(
                     "PROMPT {}",
                     json!({"version": template.version(), "system": template.system, "schema": template.schema, "name": template.schema_name})
@@ -583,7 +652,7 @@ mod tests {
                 assert!(relation.allows(from, to));
             }
         }
-        let extract = template(LlmTask::NoteExtract, 24);
+        let extract = template(LlmTask::NoteExtract, &profile(Some(2)));
         assert!(extract.system.contains("person → organization/department"));
         assert!(extract.system.contains("host → ad_domain"));
         assert!(!extract.system.contains("located_at"));
@@ -602,8 +671,8 @@ mod tests {
     #[test]
     fn llm_003_system_prompt_is_identical_across_calls() {
         assert_eq!(
-            template(LlmTask::BlockExtract, 16).system,
-            template(LlmTask::BlockExtract, 16).system
+            template(LlmTask::BlockExtract, &profile(Some(1))).system,
+            template(LlmTask::BlockExtract, &profile(Some(1))).system
         );
     }
 

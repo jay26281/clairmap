@@ -333,7 +333,12 @@ fn obedient(request: &Seen) -> String {
                     "evidence": "张三负责OA系统的运维。",
                 }));
             }
-            json!({"entities": entities, "relations": relations}).to_string()
+            // 1 档的模板只要实体（Schema 里没有 relations）：听话的模型就不给关系。
+            if request.system().contains("relations") {
+                json!({"entities": entities, "relations": relations}).to_string()
+            } else {
+                json!({"entities": entities}).to_string()
+            }
         }
     }
 }
@@ -450,6 +455,7 @@ const NOTE: &str = "信息中心的张三负责OA系统的运维。";
 
 /// OpenAI 兼容协议：Key 经一次性输入保存、只出现在请求头里；关思考、JSON Schema 约束；资料只在用户消息里；候选带出处与
 /// 模板版本；编造的实体与只由规则抽取的类型被落地校验拒绝；每次调用记审计（配置名、去向、复核的地址类别），没有资料与 Key。
+/// 配置为 2 档（1 档不抽关系，见 `llm_004_tier_one_extracts_entities_only`），以便同时覆盖关系的落地校验。
 #[test]
 fn llm_001_llm_003_llm_004_openai_end_to_end_with_grounding_and_audit() {
     let server = FakeServer::start(|request, _| {
@@ -473,7 +479,7 @@ fn llm_001_llm_003_llm_004_openai_end_to_end_with_grounding_and_audit() {
             &engine,
             "llm.config-add",
             json!({"name": "local-4b", "protocol": "openai", "base_url": server.base_url(), "model": "fake-4b",
-                   "tier": 1, "api_key_stdin": true}),
+                   "tier": 2, "api_key_stdin": true}),
         )
     };
     assert!(added.config.has_api_key);
@@ -665,7 +671,13 @@ fn llm_005_injected_instructions_stay_data_and_cannot_add_unfounded_candidates()
         openai_stream(&text)
     });
     let (_env, engine) = env_and_engine();
-    add_config(&engine, "local-4b", &server.base_url(), json!({}));
+    // 2 档：模板里有关系，才能看编造的关系过不过得了落地校验。
+    add_config(
+        &engine,
+        "local-4b",
+        &server.base_url(),
+        json!({ "tier": 2 }),
+    );
     note_with_text(&engine, injected);
     let report: LlmRunReport = ok(&engine, "llm.run", notes_extract());
     let result = &report.results[0];
@@ -692,6 +704,39 @@ fn llm_005_injected_instructions_stay_data_and_cannot_add_unfounded_candidates()
         "资料不能提前闭合边界"
     );
     assert!(!request.system().contains("王麻子"));
+}
+
+/// 1 档只抽实体（用户 2026-12-07 定：小模型的关系抽取不够准，宁可不给也不误导）：请求的 Schema 与系统提示里没有关系，
+/// 候选里没有关系；模板版本是 `note_extract.entities@1`。
+#[test]
+fn llm_004_tier_one_extracts_entities_only() {
+    let server = FakeServer::start(|request, _| openai_stream(&obedient(request)));
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "local-4b", &server.base_url(), json!({}));
+    note_with_text(&engine, NOTE);
+    let report: LlmRunReport = ok(&engine, "llm.run", notes_extract());
+    let result = &report.results[0];
+    assert_eq!(result.job.state, "done");
+    assert!(result.candidates.iter().any(
+        |candidate| candidate.value.as_deref() == Some("张三") && candidate.state == "accepted"
+    ));
+    assert!(
+        result
+            .candidates
+            .iter()
+            .all(|candidate| candidate.kind == "entity")
+    );
+    assert!(
+        result
+            .candidates
+            .iter()
+            .all(|candidate| candidate.template == "note_extract.entities@1")
+    );
+    let request = &server.seen()[0];
+    assert!(!request.system().contains("relations"));
+    let schema = request.body["response_format"]["json_schema"]["schema"].clone();
+    assert!(schema["properties"].get("entities").is_some());
+    assert!(schema["properties"].get("relations").is_none());
 }
 
 /// 超长输出（LLM-003）：超过上限立即断开，该任务失败，错误只有类别。
@@ -1144,7 +1189,7 @@ fn log_006_every_model_call_is_recorded_with_params_hash_and_output() {
             (config.as_str(), protocol.as_str(), model.as_str()),
             ("local-4b", "openai", "fake-4b")
         );
-        assert_eq!(template, "note_extract@4");
+        assert_eq!(template, "note_extract.entities@1", "1 档只抽实体");
         let params: Value = serde_json::from_str(params).expect("参数是 JSON");
         assert_eq!(params["temperature"], 0);
         assert!(!params.to_string().contains("127.0.0.1"), "参数里没有地址");

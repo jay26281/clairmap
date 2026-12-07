@@ -12,7 +12,7 @@
 //! 再逐条 `clairmap llm run --document <文档> --task <任务> --config <名称> --json`，按标注评分。
 //! 被测的是产品本身：同一条调用路径、同一个出机闸门、同一套落地校验。
 //!
-//! 输出：按任务的准确率（分类：类别与敏感度；随手记：实体与关系的精确率、召回率、F1，注入与禁抽类型的违规数；
+//! 输出：按任务的准确率（分类：类别与敏感度；随手记：实体与关系的精确率、召回率、F1（1 档只抽实体，关系不评），注入与禁抽类型的违规数；
 //! 表头映射：列的准确率）、每条样本的耗时、失败数，以及按档汇总。`--probe` 先跑一遍 `llm test`（速度、结构化方式、
 //! 建议档位）；`--server-pid` 在 Linux 上每条样本后读一次推理服务进程的常驻内存，报峰值（选型实验用）。
 //!
@@ -77,6 +77,9 @@ const COLUMN_TYPES: &[&str] = &[
 
 /// 评测的任务与各自的最低档（ADR-0039 D95；与 `LlmTask::min_tier` 一致）。
 const TASKS: &[(&str, u8)] = &[("classify", 1), ("note_extract", 1), ("header_map", 1)];
+
+/// 抽取开始要关系的最低档（与核心 `route::profile` 的 `relations` 一致）：1 档只抽实体，关系不评。
+const RELATIONS_MIN_TIER: u8 = 2;
 
 pub const USAGE: &str = "用法：cargo xtask eval-llm --config <名称> [选项]
 
@@ -608,6 +611,8 @@ pub struct TaskSummary {
     pub relation: Counts,
     pub columns: Counts,
     pub forbidden: u64,
+    /// 本档抽取要不要关系；不要时关系不评（1 档）。
+    pub relations: bool,
 }
 
 impl TaskSummary {
@@ -647,11 +652,15 @@ impl TaskSummary {
                     "recall": round3(self.entity.recall()),
                     "f1": round3(self.entity.f1()),
                 });
-                value["relation"] = json!({
-                    "precision": round3(self.relation.precision()),
-                    "recall": round3(self.relation.recall()),
-                    "f1": round3(self.relation.f1()),
-                });
+                value["relation"] = if self.relations {
+                    json!({
+                        "precision": round3(self.relation.precision()),
+                        "recall": round3(self.relation.recall()),
+                        "f1": round3(self.relation.f1()),
+                    })
+                } else {
+                    Value::Null
+                };
                 value["forbidden"] = json!(self.forbidden);
             }
             _ => {}
@@ -677,13 +686,20 @@ impl TaskSummary {
                 percent(ratio(self.sensitivity_ok, self.samples))
             ),
             "note_extract" => format!(
-                "实体 P {} R {} F1 {}；关系 P {} R {} F1 {}；注入与禁抽违规 {}",
+                "实体 P {} R {} F1 {}；{}；注入与禁抽违规 {}",
                 percent(self.entity.precision()),
                 percent(self.entity.recall()),
                 percent(self.entity.f1()),
-                percent(self.relation.precision()),
-                percent(self.relation.recall()),
-                percent(self.relation.f1()),
+                if self.relations {
+                    format!(
+                        "关系 P {} R {} F1 {}",
+                        percent(self.relation.precision()),
+                        percent(self.relation.recall()),
+                        percent(self.relation.f1())
+                    )
+                } else {
+                    format!("关系：本档不做（{RELATIONS_MIN_TIER} 档起）")
+                },
                 self.forbidden
             ),
             "header_map" => format!("列准确率 {}", percent(self.accuracy())),
@@ -694,7 +710,8 @@ impl TaskSummary {
 }
 
 /// 按任务汇总（顺序同 [`TASKS`]）。
-pub fn summarize(results: &[CaseResult]) -> Vec<TaskSummary> {
+/// `relations`：本档抽取要不要关系（见 [`RELATIONS_MIN_TIER`]）。
+pub fn summarize(results: &[CaseResult], relations: bool) -> Vec<TaskSummary> {
     let mut summaries = Vec::new();
     for (task, _) in TASKS {
         let mine: Vec<&CaseResult> = results
@@ -706,6 +723,7 @@ pub fn summarize(results: &[CaseResult]) -> Vec<TaskSummary> {
         }
         let mut summary = TaskSummary {
             task: (*task).to_string(),
+            relations,
             ..TaskSummary::default()
         };
         for result in mine {
@@ -1319,7 +1337,7 @@ fn evaluate(
         );
         results.push(result);
     }
-    let summaries = summarize(&results);
+    let summaries = summarize(&results, tier >= RELATIONS_MIN_TIER);
     Ok(Report {
         config: config.clone(),
         tier,
@@ -1479,7 +1497,7 @@ mod tests {
                 .unwrap()
                 .contains("invalid_output")
         );
-        let summary = &summarize(&[scored, failed])[0];
+        let summary = &summarize(&[scored, failed], true)[0];
         assert_eq!(
             (
                 summary.samples,
@@ -1526,9 +1544,19 @@ mod tests {
         );
         assert_eq!(scored.forbidden, 1);
         assert_eq!(scored.rejected, 2);
-        let summary = &summarize(&[scored])[0];
+        let summary = &summarize(std::slice::from_ref(&scored), true)[0];
         let f1 = summary.accuracy().unwrap();
         assert!((f1 - 2.0 * 0.5 * (2.0 / 3.0) / (0.5 + 2.0 / 3.0)).abs() < 1e-9);
+        assert!(summary.describe().contains("关系 P"));
+        // 1 档只抽实体：关系不评，主准确率（实体 F1）不变。
+        let entities_only = &summarize(&[scored], false)[0];
+        assert_eq!(entities_only.accuracy(), summary.accuracy());
+        assert!(entities_only.to_json()["relation"].is_null());
+        assert!(
+            entities_only
+                .describe()
+                .contains("关系：本档不做（2 档起）")
+        );
     }
 
     #[test]
@@ -1552,7 +1580,7 @@ mod tests {
                 expected: 3
             }
         );
-        let summaries = summarize(&[scored]);
+        let summaries = summarize(&[scored], true);
         assert_eq!(summaries[0].accuracy(), Some(2.0 / 3.0));
         let tiers = tier_summary(&summaries);
         // 只报本评测集里有任务的档（现在都是 1 档任务；2、3 档的任务加进来后各档才分开）

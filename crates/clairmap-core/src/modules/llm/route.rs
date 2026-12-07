@@ -18,6 +18,8 @@ pub(crate) struct Profile {
     pub(crate) max_tokens: u32,
     /// 输出列表的项数上限。
     pub(crate) max_items: u32,
+    /// 抽取时是否要关系。1 档不要：小模型的关系抽取不够准（用户 2026-12-07 定，ADR-0039），只抽实体。
+    pub(crate) relations: bool,
 }
 
 /// 档位 → 处理参数。没有档位（固定使用没测过的配置）按 1 档处理。
@@ -27,16 +29,19 @@ pub(crate) fn profile(tier: Option<u8>) -> Profile {
             chunk_chars: 1500,
             max_tokens: 1024,
             max_items: 24,
+            relations: false,
         },
         2 => Profile {
             chunk_chars: 6000,
             max_tokens: 2048,
             max_items: 64,
+            relations: true,
         },
         _ => Profile {
             chunk_chars: 16000,
             max_tokens: 4096,
             max_items: 128,
+            relations: true,
         },
     }
 }

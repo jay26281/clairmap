@@ -216,11 +216,7 @@ struct Prober<'a> {
 
 impl Prober<'_> {
     fn ask(&mut self, probe: &'static str, task: LlmTask, user: &str) -> Result<Asked, LlmError> {
-        self.ask_with(
-            probe,
-            &template::template(task, probe_profile().max_items),
-            user,
-        )
+        self.ask_with(probe, &template::template(task, &probe_profile()), user)
     }
 
     fn ask_with(

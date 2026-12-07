@@ -428,7 +428,7 @@ pub(crate) fn enqueue(
                 continue;
             }
             let profile = route::profile(config.tier);
-            let template = template::template(task, profile.max_items);
+            let template = template::template(task, &profile);
             let state = session
                 .db
                 .read(|view| {
@@ -708,7 +708,7 @@ fn process(
         return fail("not_parsed");
     };
     let profile = route::profile(config.tier);
-    let template = template::template(job.task, profile.max_items);
+    let template = template::template(job.task, &profile);
     let works = plan(job.task, &document, profile);
     let total = works.len() as u64;
     op.write(|tx| -> Result<(), LlmError> {
