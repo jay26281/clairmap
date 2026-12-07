@@ -74,6 +74,13 @@ pub(crate) struct Compiled {
     pub(crate) packs: Vec<PackInfo>,
     /// 门控自动机；一条规则都没有字面量时是空的。
     pub(crate) gate: Option<Gate>,
+    /// 没有可用字面量、每个块都要跑的正则规则合成的多模式预筛（只是预筛，命中位置仍由各条规则自己找）；
+    /// 少于两条时不建。
+    pub(crate) ungated_set: Option<regex::RegexSet>,
+    /// 预筛里每个模式对应的规则（下标是模式在预筛里的位置，顺序同 `always` 里的正则规则）。
+    pub(crate) ungated_rules: Vec<usize>,
+    /// 预筛按拼接长度分的组：`(max_len, 这组的规则在预筛里的位置)`。
+    pub(crate) ungated_groups: Vec<(usize, Vec<bool>)>,
     /// 没有可用字面量、每个块都要跑的规则。
     pub(crate) always: Vec<usize>,
     /// 有字面量、只在字面量出现的块上跑的规则。
@@ -477,6 +484,129 @@ text = "999.1.1.1"
         assert_eq!(extraction.mentions[1].raw, "192.0.2.2");
         assert_eq!(extraction.stats.blocks, 1000);
         assert_eq!(extraction.stats.bytes, 19_000);
+    }
+
+    /// 换单元时处理上一单元可能压缩缓冲（丢掉已处理的前缀）：新单元必须记压缩之后的下标，
+    /// 否则处理它时下标越界；压缩也不能丢块。这里把保留量调到 0，让每个单元结束时都压缩。
+    // REQ: EXT-001
+    #[test]
+    fn ext_001_compaction_between_units_keeps_buffer_indices_valid() {
+        let pack = pack(
+            r#"
+format_version = 1
+id = "example.compact"
+name = "compact"
+version = "1.0.0"
+[[rules]]
+id = "ip"
+name = "ip"
+category = "network"
+severity = "low"
+produces = "ip"
+[rules.matcher]
+type = "regex"
+pattern = "(?:[0-9]{1,3}[.]){3}[0-9]{1,3}"
+[[rules]]
+id = "port"
+name = "port"
+category = "network"
+severity = "low"
+produces = "service"
+[rules.matcher]
+type = "regex"
+pattern = "^(?P<v>[0-9]{1,5})$"
+value_group = "v"
+"#,
+        );
+        let (ruleset, report) = ruleset(&[pack]);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let mut session = ruleset.begin(
+            DocInput {
+                document_id: "doc_test".into(),
+            },
+            Budget {
+                deadline: None,
+                max_mentions: 10_000,
+            },
+        );
+        session.set_retain_bytes(0);
+        let locator = Locator::default();
+        let cell = |row: u32, column: u32| BlockKind::TableCell {
+            row,
+            column,
+            row_span: 1,
+            col_span: 1,
+        };
+        // 段落单元 → 两行表格（每行一个单元）→ 段落单元：单元之间各压缩一次。
+        let blocks = [
+            ("b0", BlockKind::Paragraph, None, "192.0.2.1"),
+            (
+                "b1",
+                BlockKind::Table {
+                    rows: 2,
+                    columns: 2,
+                },
+                None,
+                "",
+            ),
+            ("b2", cell(0, 0), Some(1), "192.0.2.10"),
+            ("b3", cell(0, 1), Some(1), "8080"),
+            ("b4", cell(1, 0), Some(1), "192.0.2.11"),
+            ("b5", cell(1, 1), Some(1), "8081"),
+            ("b6", BlockKind::Paragraph, None, "192.0.2.2"),
+        ];
+        for (seq, (block_id, kind, parent_seq, text)) in blocks.iter().enumerate() {
+            session
+                .feed(&BlockInput {
+                    seq: seq as u32,
+                    block_id,
+                    parent_seq: *parent_seq,
+                    kind,
+                    text,
+                    locator: &locator,
+                    hidden: None,
+                    origin: TextOrigin::Native,
+                    confidence: None,
+                })
+                .expect("喂块");
+        }
+        assert!(session.buffer.len() <= 2, "压缩后只剩没处理的块");
+        let extraction = session.finish().expect("结束");
+        let mut raws: Vec<&str> = extraction
+            .mentions
+            .iter()
+            .filter(|mention| mention.entity_type == EntityType::Ip)
+            .map(|mention| mention.raw.as_str())
+            .collect();
+        raws.sort_unstable();
+        assert_eq!(raws, ["192.0.2.1", "192.0.2.10", "192.0.2.11", "192.0.2.2"]);
+        let services = extraction
+            .mentions
+            .iter()
+            .filter(|mention| mention.entity_type == EntityType::Service)
+            .collect::<Vec<_>>();
+        assert_eq!(services.len(), 4, "两行各一条 unbound、一条绑定后的");
+        assert_eq!(
+            services
+                .iter()
+                .filter(|mention| mention.unbound)
+                .map(|mention| mention.normalized.as_deref())
+                .collect::<Vec<_>>(),
+            [
+                Some("?doc:doc_test#8080/tcp"),
+                Some("?doc:doc_test#8081/tcp")
+            ]
+        );
+        let bound: Vec<Option<&str>> = services
+            .iter()
+            .filter(|mention| !mention.unbound)
+            .map(|mention| mention.normalized.as_deref())
+            .collect();
+        assert_eq!(
+            bound,
+            [Some("192.0.2.10:8080/tcp"), Some("192.0.2.11:8081/tcp")]
+        );
+        assert_eq!(extraction.stats.blocks, 7);
     }
 
     // REQ: EXT-001

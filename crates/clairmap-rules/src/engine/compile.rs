@@ -455,7 +455,11 @@ fn compile_rule(
                 }
                 _ => gate = RuleGate::None,
             }
-            CompiledMatcher::Regex(CompiledRegex { regex, value_group })
+            CompiledMatcher::Regex(CompiledRegex {
+                regex,
+                value_group,
+                pattern: pattern.as_str().into(),
+            })
         }
         Matcher::Keywords {
             terms,
@@ -533,7 +537,11 @@ fn compile_rule(
                     },
                     None => None,
                 };
-                value = Some(CompiledRegex { regex, value_group });
+                value = Some(CompiledRegex {
+                    regex,
+                    value_group,
+                    pattern: pattern.as_str().into(),
+                });
             }
             CompiledMatcher::KeyValue(CompiledKeyValue {
                 keys: keys
@@ -1002,10 +1010,64 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
         .chain(&gated)
         .any(|&index| matches!(rules[index].matcher, CompiledMatcher::Keywords(_)));
 
+    // 没有门控的正则规则合成一个多模式自动机，只当预筛（裁决 V4 不用它做门控，是因为它给不出位置；
+    // 这里位置与捕获组仍由各条规则自己的正则给出）。`$`、`\b` 这类边界在拼接文本的截断处成立与否取决于截断
+    // 长度，所以每条规则只信按它自己的 `max_len` 接好的文本上的预筛结果：按拼接长度分组，每组各过一遍。
+    // 大小限额按“每条的限额 × 条数”算，与逐条编译占的内存同量级；建不起来（不该发生）就不用预筛，照旧逐条扫。
+    let ungated_rules: Vec<usize> = always
+        .iter()
+        .copied()
+        .filter(|&index| matches!(rules[index].matcher, CompiledMatcher::Regex(_)))
+        .collect();
+    let mut ungated_set = None;
+    let mut ungated_groups = Vec::new();
+    if ungated_rules.len() >= 2 {
+        let patterns: Vec<&str> = ungated_rules
+            .iter()
+            .filter_map(|&index| match &rules[index].matcher {
+                CompiledMatcher::Regex(regex) => Some(regex.pattern.as_ref()),
+                _ => None,
+            })
+            .collect();
+        let count = patterns.len();
+        ungated_set = regex::RegexSetBuilder::new(patterns)
+            .size_limit(
+                LoadLimits::BUILTIN
+                    .regex_size_limit
+                    .max(input.limits_user.regex_size_limit)
+                    .saturating_mul(count),
+            )
+            .dfa_size_limit(
+                LoadLimits::BUILTIN
+                    .dfa_size_limit
+                    .max(input.limits_user.dfa_size_limit)
+                    .saturating_mul(count),
+            )
+            .nest_limit(
+                LoadLimits::BUILTIN
+                    .nest_limit
+                    .max(input.limits_user.nest_limit),
+            )
+            .build()
+            .ok();
+        if ungated_set.is_some() {
+            let mut by_len: BTreeMap<usize, Vec<bool>> = BTreeMap::new();
+            for (position, &index) in ungated_rules.iter().enumerate() {
+                by_len
+                    .entry(rules[index].max_len)
+                    .or_insert_with(|| vec![false; count])[position] = true;
+            }
+            ungated_groups = by_len.into_iter().collect();
+        }
+    }
+
     let compiled = Compiled {
         rules,
         packs,
         gate,
+        ungated_set,
+        ungated_rules,
+        ungated_groups,
         always,
         gated,
         key_value,

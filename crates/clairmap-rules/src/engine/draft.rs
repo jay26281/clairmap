@@ -113,7 +113,8 @@ struct Anchor {
 
 /// 待会话结束时再算规范值的密钥类候选（指纹在 `metadata` 子块里，晚于原文块到达）。
 pub(crate) struct PendingKey {
-    /// `mentions` 里的下标。
+    /// 提及在 `mentions` 里的下标。会话结束前提及只追加与原地替换，下标不变；丢弃不合法的密钥提及
+    /// 放在回写规范值之后（`resolve_pending_keys`），那时不再按下标找提及。同一处再次登记时以最后一次为准。
     pub mention: usize,
     pub block_seq: u32,
     pub entity_type: EntityType,
@@ -212,6 +213,16 @@ pub(crate) fn service_endpoint(raw: &str) -> &str {
         Some(port) if !port.is_empty() => port,
         _ => raw,
     }
+}
+
+/// account 原文里 `@` 之后写明的系统：是全局主机键（IP 或 FQDN）时就是它，否则不算
+/// （短主机名、localhost、带端口的写法都过不了 `host_key`，照近邻与文档内作用域处理）。
+fn embedded_system(raw: &str) -> Option<String> {
+    let (username, system) = raw.trim().rsplit_once('@')?;
+    if username.is_empty() || system.is_empty() {
+        return None;
+    }
+    canon::host_key(system).ok()
 }
 
 /// 裸端口：`8080`、`53/udp`。返回端口与协议。
@@ -384,17 +395,26 @@ impl ExtractSession<'_> {
                     Some(host) => self.host_scope(host),
                     None => ScopeChoice::Unknown,
                 },
-                EntityType::Account => {
-                    match nearest_anchor(draft, &anchors, unit, neighbors, &self.buffer, |anchor| {
-                        anchor.system_id.is_some()
-                    }) {
-                        Some(anchor) => match anchors[anchor].system_id.clone() {
-                            Some(system_id) => ScopeChoice::Known(system_id),
+                EntityType::Account => match embedded_system(&draft.value) {
+                    // 原文自带 `@系统` 且是全局主机键：原文写明的优先于近邻锚点（裁决 V12）。
+                    Some(system) => ScopeChoice::Known(system),
+                    None => {
+                        match nearest_anchor(
+                            draft,
+                            &anchors,
+                            unit,
+                            neighbors,
+                            &self.buffer,
+                            |anchor| anchor.system_id.is_some(),
+                        ) {
+                            Some(anchor) => match anchors[anchor].system_id.clone() {
+                                Some(system_id) => ScopeChoice::Known(system_id),
+                                None => ScopeChoice::Unknown,
+                            },
                             None => ScopeChoice::Unknown,
-                        },
-                        None => ScopeChoice::Unknown,
+                        }
                     }
-                }
+                },
                 EntityType::WebPath => {
                     match nearest_anchor(draft, &anchors, unit, neighbors, &self.buffer, |anchor| {
                         anchor.site.is_some()
@@ -661,7 +681,7 @@ impl ExtractSession<'_> {
         if let Some(at) = inserted {
             if pending_key {
                 // 这条留下了（新插入，或者替换了同一 ID 的旧提及）：它待算的规范值登记在会话结束时处理。
-                self.pending_keys.retain(|pending| pending.mention != at);
+                // 同一下标可能登记多次（替换），不去重：结束时取最后一次，比每次登记都扫一遍登记表便宜。
                 self.pending_keys.push(PendingKey {
                     mention: at,
                     block_seq,
@@ -760,15 +780,6 @@ impl MentionKey {
                 .collect(),
             entity_type,
         }
-    }
-
-    pub(crate) fn of(mention: &CandidateMention) -> Self {
-        Self::new(
-            &mention.block_id,
-            mention.span,
-            &mention.parts,
-            mention.entity_type,
-        )
     }
 }
 

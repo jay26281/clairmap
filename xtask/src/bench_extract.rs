@@ -49,6 +49,7 @@ pub const USAGE: &str = "用法：cargo xtask bench-extract [选项]
   --dict-terms <K>   关键词词典的词条数，缺省 10000，0 到 100000
   --threads <N>      线程数；只支持 1（基准是单线程的，缺省 1）
   --by-pack          另给各内置包的耗时占比（每个包只跑前 4 MiB 样本，不是整段）
+  --single-doc       整段文本作为一份文档喂入（缺省按每份 4 MiB 分文档）
 
 生成日志行、配置键值、表格行与自由文本（按比例埋入各类型的虚构值），单线程跑全部内置规则包加一个
 K 词的关键词词典，报 MiB/s、候选数与（--by-pack 时）各包的耗时占比。目标（ADR-0039 D101 第 6 点，
@@ -65,6 +66,7 @@ pub struct Options {
     pub dict_terms: u64,
     pub threads: u32,
     pub by_pack: bool,
+    pub single_doc: bool,
 }
 
 /// 解析参数（不含子命令名）。
@@ -78,7 +80,7 @@ pub fn parse(args: &[String]) -> Result<Options> {
                 bail!("{arg} 后面缺少值\n\n{USAGE}");
             }
             index += 2;
-        } else if arg == "--by-pack" {
+        } else if arg == "--by-pack" || arg == "--single-doc" {
             index += 1;
         } else {
             bail!("未知参数：{arg}\n\n{USAGE}");
@@ -111,6 +113,7 @@ pub fn parse(args: &[String]) -> Result<Options> {
         dict_terms,
         threads: 1,
         by_pack: args.iter().any(|arg| arg == "--by-pack"),
+        single_doc: args.iter().any(|arg| arg == "--single-doc"),
     })
 }
 
@@ -525,13 +528,17 @@ pub(crate) fn generate(seed: u64, target_bytes: usize, dict_terms: u64) -> Gener
 
 /// 一次喂给引擎的文档至多这么多文本字节。
 ///
-/// 产品按文档逐份抽取；基准把合成文本切成多份文档喂入（拼接跨文档时只看块类型，不影响吞吐量级）。
-/// 另：s8-a6 发现单份文档的缓冲超过 32 MiB 后压缩时，会话有一个下标越界的缺陷
-/// （`clairmap-rules` 的 `session.rs` 里新单元的下标在压缩后没有校正），已报告主会话；分份喂入避开它。
+/// 产品按文档逐份抽取；基准缺省把合成文本切成多份文档喂入（拼接跨文档时只看块类型，不影响吞吐量级）。
+/// `--single-doc` 把整段作为一份文档喂入，用来验证超过 32 MiB 后缓冲压缩的那条路径。
 const DOC_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 
-/// 用一份规则集扫一遍块（按 [`DOC_CHUNK_BYTES`] 分成多份文档），返回合并的抽取结果与耗时。
-fn scan(ruleset: &Ruleset, blocks: &[SynthBlock]) -> Result<(Extraction, Duration)> {
+/// 用一份规则集扫一遍块，返回合并的抽取结果与耗时。缺省按 [`DOC_CHUNK_BYTES`] 分成多份文档，
+/// `single_doc` 时整段一份。
+fn scan(
+    ruleset: &Ruleset,
+    blocks: &[SynthBlock],
+    single_doc: bool,
+) -> Result<(Extraction, Duration)> {
     let start = Instant::now();
     let mut mentions = Vec::new();
     let mut stats = ExtractStats::default();
@@ -542,6 +549,7 @@ fn scan(ruleset: &Ruleset, blocks: &[SynthBlock]) -> Result<(Extraction, Duratio
     let mut scan_chunk = |chunk_start: usize, end: usize, documents: &mut usize| -> Result<()> {
         let chunk = &blocks[chunk_start..end];
         *documents += 1;
+        let whole = chunk_start == 0 && end == blocks.len();
         let mut session = ruleset.begin(
             DocInput {
                 document_id: format!("bench-{documents}"),
@@ -555,11 +563,15 @@ fn scan(ruleset: &Ruleset, blocks: &[SynthBlock]) -> Result<(Extraction, Duratio
             for (offset, block) in chunk.iter().enumerate() {
                 let seq = offset as u32;
                 let block_id = format!("blk_{seq:032x}");
-                // 父块落在上一份文档里时不带（分份边界切开的表格行按无父块处理）。
-                let parent = block
-                    .parent
-                    .filter(|parent| *parent as usize >= chunk_start)
-                    .map(|parent| parent - chunk_start as u32);
+                // 父块落在上一份文档里时不带（分份边界切开的表格行按无父块处理）；整段一份时直接用原下标。
+                let parent = if whole {
+                    block.parent
+                } else {
+                    block
+                        .parent
+                        .filter(|parent| *parent as usize >= chunk_start)
+                        .map(|parent| parent - chunk_start as u32)
+                };
                 session.feed(&BlockInput {
                     seq,
                     block_id: &block_id,
@@ -588,6 +600,18 @@ fn scan(ruleset: &Ruleset, blocks: &[SynthBlock]) -> Result<(Extraction, Duratio
         truncated |= extraction.truncated;
         Ok(())
     };
+    if single_doc {
+        scan_chunk(0, blocks.len(), &mut documents)?;
+        return Ok((
+            Extraction {
+                mentions,
+                tags: Vec::new(),
+                stats,
+                truncated,
+            },
+            start.elapsed(),
+        ));
+    }
     for (index, block) in blocks.iter().enumerate() {
         chunk_bytes += block.text.len();
         if chunk_bytes >= DOC_CHUNK_BYTES {
@@ -617,7 +641,7 @@ fn run(options: &Options) -> Result<()> {
     let generated = generate(SEED, target_bytes, options.dict_terms);
     let text_bytes = generated.bytes;
     let builtin = eval_extract::compile_builtin(vec![generated.dictionary.clone()])?;
-    let (extraction, elapsed) = scan(&builtin.ruleset, &generated.blocks)?;
+    let (extraction, elapsed) = scan(&builtin.ruleset, &generated.blocks, options.single_doc)?;
     let mut by_type: BTreeMap<String, u64> = BTreeMap::new();
     for mention in &extraction.mentions {
         *by_type
@@ -637,11 +661,15 @@ fn run(options: &Options) -> Result<()> {
         mib,
         generated.blocks.len()
     );
-    println!(
-        "- 分份：每份至多 {} MiB 文本（按文档逐份抽取，共 {} 份）",
-        DOC_CHUNK_BYTES / (1024 * 1024),
-        generated.bytes.div_ceil(DOC_CHUNK_BYTES).max(1)
-    );
+    if options.single_doc {
+        println!("- 分份：整段作为一份文档喂入（`--single-doc`）");
+    } else {
+        println!(
+            "- 分份：每份至多 {} MiB 文本（按文档逐份抽取，共 {} 份）",
+            DOC_CHUNK_BYTES / (1024 * 1024),
+            generated.bytes.div_ceil(DOC_CHUNK_BYTES).max(1)
+        );
+    }
     println!(
         "- 关键词词典：{} 词条（`dict/bench.keywords`）",
         generated.terms.len()
@@ -713,13 +741,13 @@ fn run(options: &Options) -> Result<()> {
                 .collect();
             disabled.insert("dict/bench.keywords".to_string());
             let rules = compile_builtin_disabled(vec![generated.dictionary.clone()], &disabled)?;
-            let (extraction, elapsed) = scan(&rules.ruleset, sample)?;
+            let (extraction, elapsed) = scan(&rules.ruleset, sample, false)?;
             rows.push((pack_id.clone(), elapsed, extraction.mentions.len() as u64));
         }
         // 关键词词典单独一行：停用全部内置包。
         let disabled: std::collections::BTreeSet<String> = all_packs.iter().cloned().collect();
         let rules = compile_builtin_disabled(vec![generated.dictionary.clone()], &disabled)?;
-        let (extraction, elapsed) = scan(&rules.ruleset, sample)?;
+        let (extraction, elapsed) = scan(&rules.ruleset, sample, false)?;
         rows.push((
             "dict/bench.keywords".to_string(),
             elapsed,
@@ -848,7 +876,8 @@ mod tests {
                 mb: DEFAULT_MB,
                 dict_terms: DEFAULT_DICT_TERMS,
                 threads: 1,
-                by_pack: false
+                by_pack: false,
+                single_doc: false
             }
         );
         assert!(parse_ok(&["--mb", "0"]).is_err());
@@ -857,5 +886,6 @@ mod tests {
         assert!(parse_ok(&["--threads", "2"]).is_err());
         assert!(parse_ok(&["--mb"]).is_err());
         assert!(parse_ok(&["--by-pack"]).is_ok());
+        assert!(parse_ok(&["--single-doc"]).is_ok());
     }
 }

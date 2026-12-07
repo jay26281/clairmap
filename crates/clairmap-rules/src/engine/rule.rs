@@ -20,6 +20,8 @@ pub(crate) const DEFAULT_MAX_LEN: usize = 2048;
 pub(crate) struct CompiledRegex {
     pub regex: regex::Regex,
     pub value_group: Option<usize>,
+    /// 正则的源码：没有门控的规则要合成一个多模式预筛（[`crate::engine::Compiled::ungated_set`]），用到它。
+    pub pattern: Box<str>,
 }
 
 /// 一个关键词自动机最多放这么多模式（见 [`CompiledKeywords`]）。

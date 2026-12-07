@@ -360,8 +360,37 @@ impl<'a> UnitRun<'a> {
             };
             let normalized = (needs_normalized && has_fullwidth(&block.text))
                 .then(|| Normalized::new(&block.text));
+            // 没有门控的正则规则先过一遍多模式预筛，只跑可能命中的那几条（关键词规则照旧每块都跑）。
+            // 每组按自己的拼接长度接文本，预筛结果只用于同一组的规则（边界在截断处成立与否取决于长度）。
+            // 指定了规则范围（样例、rule test）时不筛。规则照 `always` 的顺序跑。
+            let possible: Option<Vec<bool>> = match (&self.rs.ungated_set, self.only) {
+                (Some(set), None) => {
+                    let mut possible = vec![false; self.rs.ungated_rules.len()];
+                    for (stitch_len, in_group) in &self.rs.ungated_groups {
+                        let (text, cut, _) = self.joined(k, *stitch_len);
+                        let hits = set.matches(&text);
+                        self.cache_joined(k, *stitch_len, text, cut);
+                        for position in hits.iter() {
+                            if in_group[position] {
+                                possible[position] = true;
+                            }
+                        }
+                    }
+                    Some(possible)
+                }
+                _ => None,
+            };
+            let mut position = 0;
             for &rule in &self.rs.always {
-                if self.selected(rule) {
+                let regex_rule = matches!(self.rs.rules[rule].matcher, Matcher::Regex(_));
+                let run = if regex_rule {
+                    let run = possible.as_ref().is_none_or(|possible| possible[position]);
+                    position += 1;
+                    run
+                } else {
+                    true
+                };
+                if run && self.selected(rule) {
                     self.run_rule(rule, k, &ctx_text, shift, normalized.as_ref())?;
                 }
             }
