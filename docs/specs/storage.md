@@ -92,7 +92,7 @@ S、D、R 类表固定带下列五列，列名与含义不得变：
 
 ### 3.4 记录 ID（ADR-0027 第 5 条）
 
-项目、批次、笔记、笔记版本、操作、审计事件、任务用 UUIDv7（`infra::ids`）；文档（`doc_`）、出处（`prv_`）、解析结果、块、提及、标签等事实用项目 ID 密钥的 HMAC 确定性 ID（`HmacIds`，公式见 ingest.md 第 2 节；任何一个部分含 0x00 就拒绝，不静默拼接）；别名、属性等派生表同样确定性。**无自增整数作为任何引用**；整数主键只有两处白名单：`aud_event.seq`（链序号）与 `sch_block_map.rid`（检索模块内部映射）。
+项目、批次、笔记、笔记版本、操作、审计事件、任务用 UUIDv7（`infra::ids`）；文档（`doc_`）与出处（`prv_`）用项目 ID 密钥的 HMAC 确定性 ID（`HmacIds`，公式见 ingest.md 第 2 节；任何一个部分含 0x00 就拒绝，不静默拼接）；块（`blk_`）、提及（`men_`）、文档标签（`dtg_`）是不带密钥的 SHA-256 确定性 ID（公式见 ir.md 第 5 节与 ontology.md 第 3 节：按内容与位置派生，共享项目的各端不必共享密钥就算得出同一个 ID；解析结果行按所属的（文档、代次）定位）；别名、属性等派生表同样确定性。**无自增整数作为任何引用**；整数主键只有两处白名单：`aud_event.seq`（链序号）与 `sch_block_map.rid`（检索模块内部映射）。
 
 ### 3.5 其他规则
 
@@ -168,7 +168,7 @@ db.read(|q: &Query| -> Result<T, SqlError>) -> Result<T, DbError>
 
 进程崩溃时操作系统释放锁，下次打开库时启动恢复：登记仍在、且拿得到该锁的操作被判定为崩溃，补记 `failure`（`error_class = "interrupted"`）；锁仍被另一个进程持有的操作不动，所以另一个终端里仍在运行的导入不会被误判。**一个操作只记一次账（DB-04）：** 恢复先读行、再检查锁、最后开写事务，读到的行可能已被收尾或已被别的进程恢复，所以写事务里同样先删登记行并确认删到一行才记 `failure`，否则什么也不记；恢复期间持有锁文件上的独占锁。两个进程同时恢复同一个崩溃操作只会记一条，收尾与恢复交错也不会给已完成的操作补记 `interrupted`。
 
-判为崩溃的 `parse` 操作，恢复时只把 `op_id` 属于它的任务改回 `queued`，并把它的未结束尝试记为 `interrupted`，都在补记失败事件的同一写事务里（sandbox.md 第 12.7 节）。
+判为崩溃的消费运行（`parse`，切片 8 起还有 `extract`）恢复时只把 `op_id` 属于它的任务——**任何种类**——改回 `queued`（尝试次数不变），并把它的未结束尝试记为 `interrupted`，都在补记失败事件的同一写事务里（`jobs::recover_op`，sandbox.md 第 12.7 节）。消费运行收尾（done、failure、句柄被丢弃）的事务里也调用它，所以一次运行结束后不会留下它名下的 `running` 任务：抽取被中断时进行中的文档不提交，任务由这里放回队列。
 
 **锁文件的清理与错误（DB-09）：** `begin_op` 先建锁文件后登记、`finish` 先提交后删锁，两个窗口里崩溃会留下没有登记的**孤儿锁文件**；启动恢复顺带扫描库目录里的 `<库文件名>.op-*.lock`，登记表里没有、没人持有、且已放了至少 60 秒的删除（新建的锁文件可能正处在 `begin_op` 的两步之间，不动）。锁文件读不了（权限、被占用）只说明无法判断那个操作是否还在运行：跳过它、留作下次打开再试，**不让 `Db::open` 失败**，记为 `DbWarning`（`Db::warnings()`，只含路径与类别），调用方可以向用户报告；孤儿锁删不掉同样只是警告。审计写入失败仍然是错误。
 
@@ -195,7 +195,7 @@ db.read(|q: &Query| -> Result<T, SqlError>) -> Result<T, DbError>
 | 表 | 内容 |
 |---|---|
 | `sys_migration` | 已应用的迁移：`(module, version)` 主键、名称、校验和、`applied_hlc`、程序版本、应用者 |
-| `sys_meta` | 库元信息：`storage_format`、`kind`（`global` / `project`）、`db_id`（UUIDv7）、`project_id`（仅项目库）、`created_by`、`created_at` |
+| `sys_meta` | 库元信息：`storage_format`、`kind`（`global` / `project`）、`db_id`（UUIDv7）、`project_id`（仅项目库）、`created_by`、`created_at`。项目库另有业务模块登记的两个键（切片 8，ADR-0039 D94 第 6 点）：`canon_v` 与 `ontology_revision`，由抽取模块在第一次提交抽取结果的写事务里写入程序的 `CANON_VERSION` 与 `ONTOLOGY_REVISION`（幂等，已写入就不再改）；库里的值比程序的大（新版本写过的库被旧程序打开）时抽取拒绝运行、`doctor` 报 `EXTRACT_META_NEWER`，其余功能照常。业务模块只经 `infra::db` 的 `meta_get` / `meta_set` 读写自己登记的键（R1：`sys_` 表只经 infra），值只应是版本号这类短文本 |
 | `sys_hlc_state` | 单行，已发出的最大 HLC（打包值） |
 | `sys_open_op` | 尚未收尾的长操作的登记 |
 
@@ -224,8 +224,8 @@ db.read(|q: &Query| -> Result<T, SqlError>) -> Result<T, DbError>
 
 | 表 | 类别 | 内容 |
 |---|---|---|
-| `job_task` | L | 最小任务队列：`task_id`（UUIDv7 主键）、`kind`（目前只有 `parse`）、`subject_id`（文档 ID 等，文本引用）、`generation`（缺省 0）、`state`（缺省 `queued`；取值 `queued` / `running` / `done` / `failed` / `unsupported` / `blocked` / `held`，状态机与迁移见 sandbox.md 第 12 节）、`priority`、`attempts`、`error_class`、`op_id`、`root_task_id`、`depth`、`tree_children`、`tree_child_bytes`、`created_hlc`、`updated_hlc`；唯一 `(kind, subject_id, generation)`，索引 `(state, priority, created_hlc)` |
-| `job_attempt` | L | 处理记录：每次尝试一行，字段与状态见 sandbox.md 第 13 节 |
+| `job_task` | L | 最小任务队列：`task_id`（UUIDv7 主键）、`kind`（`parse`；切片 8 起还有 `extract`——抽取一份文档的 IR，`subject_id` 是文档 ID、`generation` 是抽取代次，解析提交时在同一个写事务里排入；`classify`——YARA 分类，切片 8b 接入。老程序只认 `parse`，不会误领别的种类的任务）、`subject_id`（文档 ID 等，文本引用）、`generation`（缺省 0）、`state`（缺省 `queued`；取值 `queued` / `running` / `done` / `failed` / `unsupported` / `blocked` / `held`，状态机与迁移见 sandbox.md 第 12 节）、`priority`、`attempts`、`error_class`、`op_id`、`root_task_id`、`depth`、`tree_children`、`tree_child_bytes`、`created_hlc`、`updated_hlc`；唯一 `(kind, subject_id, generation)`，索引 `(state, priority, created_hlc)` |
+| `job_attempt` | L | 处理记录：每次尝试一行，字段与状态见 sandbox.md 第 13 节。抽取的尝试也记在这里：成功时 `parser_id` 记 `clairmap.rules`、`parser_version` 记引擎版本、`duration_ms` 记耗时，没有 worker 种类与沙箱等级；所属阶段由任务的种类给出（`doc show` 的处理链按它标阶段） |
 
 L 类：本机状态，不带五列元数据，不同步、不随项目导出。同一对象的同一种任务只有一个，所以重复内容不会重复入队；以后重解析与重抽取用新的 `generation` 追加新任务，旧任务的结果保留。新文档入库的同一事务里入队（`jobs::enqueue_once`，ingest.md 第 8.4 节）。
 
@@ -280,7 +280,36 @@ L 类：本机状态，不带五列元数据，不同步、不随项目导出。
 
 - **类别**：四张都是 L 类（本机状态，不带五列元数据，不用墓碑；`prs_password` 另见下）。解析结果是本机 worker 的运行产物，与同为本机状态的任务表一一对应，由本机的解析器登记与沙箱等级决定，换代时整代删除（新一代成功后上一代的块与外部引用随即删掉，只留摘要行，D54 第 5 点）——按 (HLC, 客户端 ID) 合并与墓碑对它没有意义。`prs_result` 仍记 `created_hlc` / `created_by`，只为排查。同模块内到 `prs_result` 的外键是 L 类表唯一允许的外键。
 - **同步**：本切片里 `prs_` 不随同步走、不随项目导出；另一台设备拿到对象后按自己的解析器登记重新解析。**IR 是否跨设备同步待用户决定（ADR-0035 D54 第 8 点）**，这不是已定的长期结论。决定要同步时另起迁移，按“建新表、拷贝、换名”改成同步表（sync.md 第 5 节）。
-- `prs` 的 SQL 不引用 `ing_` / `job_` 的表（ARC-005）：`document_id`、`task_id` 是文本 ID，经 `modules::ingest` 的 `parse_input` / `document_origin` 与 `infra::jobs` 的公开函数取数。第 2 步（切片 5）另给 `prs_block` 加了可空列 `record`：定位的记录号（Windows 事件日志的事件记录号，从 1 起；其余块为空）。`prs` 迁移：v1 `results`，第 2 步 `password`。
+- `prs` 的 SQL 不引用 `ing_` / `job_` 的表（ARC-005）：`document_id`、`task_id` 是文本 ID，经 `modules::ingest` 的 `parse_input` / `document_origin` 与 `infra::jobs` 的公开函数取数。第 2 步（切片 5）另给 `prs_block` 加了可空列 `record`：定位的记录号（Windows 事件日志的事件记录号，从 1 起；其余块为空）。第 3 步（切片 7，ADR-0038 D86）加 `prs_ocr_cache`（L 类：OCR 缓存，键是文档、图片像素的哈希与 OCR 配置标识，只在同一份文档内复用，`parse clear-cache` 清空；规则见 sandbox.md）。`prs` 迁移：v1 `results`，第 2 步 `password`，第 3 步 `ocr_cache`。
+
+### 6.3.6 `ext` 模块的表（切片 8，ADR-0039 D93–D97）
+
+提及、文档标签、抽取状态与规则集在项目库里；导入的规则包、启停覆盖与全局词典在全局库里。两条版本线各从 1 起（项目库 `ext` v1 `mentions`、全局库 `ext` v1 `rules`，步骤 0 一次建好全部表）。列的含义以 `modules/extract/migrations/0001_ext.sql` 与 `0001_ext_global.sql` 的注释为准。约定同 `prs` 模块：主键与跨表引用都是文本 ID，没有自增整数；枚举型文本列不加 `CHECK`；提及的原文、规范值、规则包与词典的原文都是不可信的资料内容，只存在加密库里，不进审计、日志与错误信息（LOG-004）。
+
+项目库：
+
+| 表 | 类别 | 同步 | 内容 |
+|---|---|---|---|
+| `ext_mention` | S | 是 | 提及：`mention_id`（`men_` 加 32 位十六进制，主键）、文档 ID 与块 ID（文本引用）、主区间 `span_start` / `span_end`、附加区间 `parts`（JSON）、`entity_type`、原文 `raw`（至多 16 KiB）、规范值 `normalized` 与它所用的 `canon_v`（可空）、抽取器 ID 与版本、规则（`<包 ID>/<规则 ID>`）与包版本、置信度、属性 `attributes`（JSON 数组）、保留标记列 `example` / `partial` / `unbound`、父提及 `parent_id`，加五列元数据。索引：按文档、按块、按 `(entity_type, normalized)`（只索引未退役的行）、按父提及 |
+| `ext_doc_tag` | S | 是 | 文档级分类标签：`tag_id`（`dtg_` 加 32 位十六进制，主键）、文档 ID、标签、来源 `source`、规则、包版本，加五列元数据。同一标签的不同来源各自更新。切片 8a 写入的来源都是 `rule`：只打标签的规则，以及解析器记录的外部引用没在正文里找到目标时的 `external_ref:<种类>`（这时规则列是空串；标签 ID 按来源 `external_ref` 算）；YARA 的标签（来源 `yara`）随切片 8b |
+| `ext_doc_state` | L | 否 | 每份文档最近一次抽取与分类的状态：所读的解析代次、抽取代次、规则集指纹、`canon_v`、引擎版本、落库的提及数、被降噪压掉的数 `suppressed`、丢弃的数 `dropped`（超长、校验或规范化不过、写库时超长）、是否截断、对应的任务 ID、提交时的 HLC；分类用的 YARA 规则集摘要、分类代次与跳过原因（切片 8b 填） |
+| `ext_ruleset` | L | 否 | 用过的规则集：指纹（主键）、引擎版本、`canon_v`、本体修订号、启用的规则包清单与词典 / 注册表 / 词表清单（JSON：ID、版本、摘要、是否签名）、第一次用到的 HLC。每次抽取运行登记一次，已有则不重复写 |
+| `ext_project_dict` | S | 是 | 项目级词典：词典 ID（主键）、版本、用途、文本摘要、TOML 原文、是否带有效签名、是否启用，加五列元数据；`dict remove` 打墓碑（切片 8b 接入） |
+
+全局库（三张都是 R 类，本机注册，带五列元数据）：
+
+| 表 | 内容 |
+|---|---|
+| `ext_rule_pack` | 导入的规则包：包 ID（主键）、版本、文本摘要、TOML 原文、是否带有效签名、签名密钥的标识、是否启用（样例失败或编译失败的包可以导入、不能启用）、规则数。内置包不在这里（随程序内嵌）。同 ID 的包再次导入即覆盖 |
+| `ext_rule_override` | 内置或导入的整包 / 单条规则的启停：`rule_ref`（`<包 ID>` 或 `<包 ID>/<规则 ID>`，主键）、是否启用。`rule enable` / `rule disable` 写这里；导入的整包改的是 `ext_rule_pack.enabled`。装配规则集时 `enabled = 0` 的整包不进规则集，停用的规则不参与抽取 |
+| `ext_dictionary` | 全局词典：列同 `ext_project_dict`（切片 8b 接入） |
+
+要点：
+
+- **提及的不可变与更新**（D94 第 3 点）：提及 ID 所含的字段（块 ID、区间、附加区间、抽取器与版本、类型）与 `raw` 写入后永不改，`UPDATE` 语句的列清单里没有它们；规则、包版本、置信度、属性、保留标记、`normalized`（及 `canon_v`）、父提及随重抽取更新（`updated_by` / `updated_hlc`，LWW 同步）。同一文档重抽取后不再出现的提及打墓碑（`deleted = 1`），不物理删除，之后又出现则复活。
+- **写入路径**：只经抽取长操作的写事务按文档批量写（一个事务至多 64 份文档或 5 万行），每份文档提交前核对它读到的解析代次仍是当前代次、任务仍归本次运行；代次已变或任务已不归本次运行时什么也不写。
+- **值在库里是明文**（SQLCipher 加密的库内）：`raw` 与 `normalized` 以明文存列，秘密类型也一样——提及要能显示与导出（默认不遮挡，D17）。值只进库，不进日志、审计、错误信息与临时文件；写库边界上再拦一次超过 16 KiB 的 `raw`（引擎已按 `max_len` 丢弃并计数，这里只防一条坏值让整个事务回滚）。
+- `ext_` 的 SQL 不引用 `ing_`、`prs_`、`job_` 的表（ARC-005）：`document_id`、`block_id`、`task_id` 都是文本 ID，读 IR 与任务经 `modules::parse` 与 `infra::jobs` 的公开函数。
 
 ### 6.4 备份
 
@@ -297,9 +326,9 @@ L 类：本机状态，不带五列元数据，不同步、不随项目导出。
 
 ### 6.5 项目库的模块集合与聚合顺序
 
-`modules::project_db_modules(kind)` 聚合一个项目库（`project.db`）里要迁移的全部模块，**按执行顺序**：`aud`（审计链，迁移记账需要它，必须最前）、`job`（任务队列，基础设施）、`ing`（文件导入）、`nte`（随手记）、`prs`（解析结果，切片 4 起）。每个模块各一条版本线，每一步各记一条 `db_migrate` 事件。以后每个带迁移的切片只在这里追加模块，旧库打开时自动升级（升级前备份密文库文件，NFR-006）。
+`modules::project_db_modules(kind)` 聚合一个项目库（`project.db`）里要迁移的全部模块，**按执行顺序**：`aud`（审计链，迁移记账需要它，必须最前）、`job`（任务队列，基础设施）、`ing`（文件导入）、`nte`（随手记）、`prs`（解析结果，切片 4 起）、`ext`（提及、文档标签与抽取状态，切片 8 起，第 6.3.6 节）。每个模块各一条版本线，每一步各记一条 `db_migrate` 事件。以后每个带迁移的切片只在这里追加模块，旧库打开时自动升级（升级前备份密文库文件，NFR-006）。
 
-global.db 的模块集合是 `sys`、`aud`、`prj`（第 6.3.1 节）。
+global.db 的模块集合是 `sys`、`aud`、`prj`（第 6.3.1 节）、`ext`（导入的规则包、启停与全局词典，切片 8 起，第 6.3.6 节；同一个模块键在两个库里各是一条版本线）。
 
 **升级测试框架（NFR-006，ADR-0033 第 2 节，D36）**：代码在 `crates/clairmap-core/src/infra/db/tests/upgrade.rs`。
 
@@ -324,7 +353,9 @@ global.db 的模块集合是 `sys`、`aud`、`prj`（第 6.3.1 节）。
   - `slice_4`：切片 4 的状态，项目库加 `prs`@1（解析结果三张表，第 6.3.5 节），其余与 `slice_3` 相同；种子带一代解析结果与块，断言升级后经解析模块的公开接口读得回来。
   - `slice_5`：切片 5 第 0 步的状态，项目库 `ing`@2（出处的 `parent_document_id`、`relation`，第 6.3.3 节）、`prs`@2（`prs_block.record` 与口令本 `prs_password`），其余与 `slice_4` 相同；种子沿用切片 4 的，断言升级前写下的出处不指向容器、块没有记录号、口令本是空表。
   - `slice_5b`：切片 5 收口的状态，项目库 `ing`@3（`ing_batch_run.streams`），其余与 `slice_5` 相同；种子沿用切片 4 的，断言升级前的批次读回的流个数为 0、计数的恒等式仍成立，升级前的成功尝试没有槽位时间。
-  - `slice_5c`：切片 5 修复的状态，项目库 `job`@3（`job_attempt.slot_ms`，任务占用并发槽位的时间，耗时估算的样本），其余与 `slice_5b` 相同；种子沿用切片 4 的。它是清单里最新的冻结点。
+  - `slice_5c`：切片 5 修复的状态，项目库 `job`@3（`job_attempt.slot_ms`，任务占用并发槽位的时间，耗时估算的样本），其余与 `slice_5b` 相同；种子沿用切片 4 的。
+  - `slice_7`：切片 7 的状态，项目库 `prs`@3（OCR 缓存表 `prs_ocr_cache`），其余与 `slice_5c` 相同；种子沿用切片 4 的，断言升级前的数据目录以当前程序打开后缓存是空的。
+  - `slice_8`：切片 8 的状态，项目库与全局库各加 `ext`@1（第 6.3.6 节），其余与 `slice_7` 相同；种子在切片 4 的基础上加 `ext_` 各表的少量行（项目库：生效与退役的提及、标签、状态行、规则集、项目词典，外加一条 `extract` 任务；全局库：导入的规则包、启停覆盖与全局词典），断言种子行经抽取模块的只读接口读得回来、队列里多出的抽取任务不影响解析任务的计数。它是清单里最新的冻结点。
 - **防遗忘的元测试**：清单里最后一个冻结点必须与当前的模块集合逐模块同步数。哪个切片给某个模块加了迁移，它就失败，直到：
   1. 给“加之前的状态”（清单里原来的最后一个点）补上覆盖到受影响表的种子数据与断言；
   2. 在清单末尾追加一个版本等于当前状态的冻结点，并写一个 `nfr_006_upgrade_from_<冻结点>_…` 测试（调用 `run_point`）。
@@ -345,4 +376,5 @@ global.db 的模块集合是 `sys`、`aud`、`prj`（第 6.3.1 节）。
   - 线程里的并发测试覆盖同一进程内的多个连接；`tests/cross_process.rs` 用真正的子进程（当前测试可执行文件自己，`--exact` 只跑子进程入口）覆盖进程之间的文件锁、WAL 锁与进程崩溃。
 - 审计链的测试在 `crates/clairmap-core/src/modules/audit/tests/`（LOG-001、LOG-002）：触发器拒绝改、删、跳号与错误的 `prev_hash`、篡改被定位、检查点、全局链与项目链互相独立；`hardening.rs`：`REPLACE`、`UPSERT` 不能改写事件与链头（连接设置与迁移触发器各自单独就挡得住）、链头只能追随刚追加的事件前进、只有 0001 的旧库升级后链仍可校验、已发布迁移的校验和被钉住；JCS、哈希、检查点格式的单元测试在各自文件里。
 - 导入与随手记的存储测试在 `crates/clairmap-core/src/modules/ingest/tests/`：`schema.rs`（三套表通过结构 lint、同步类别与设计一致、五列元数据与无自增、共享项目 ID 密钥的两端得到同一批 ID，ARC-005、ARC-009；从旧版本升级的用例已并入第 6.5 节的升级测试框架）、`fault.rs`（崩溃点的故障注入，NFR-005，见 ingest.md 第 10.4 节）；`busy.rs`（数据库忙：重试助手；组提交、开批次、收尾等到写锁释放后成功并在等待期间发进度；期限到了以 `db_busy` 中止并可续导；NFR-005）、`multiprocess.rs`（4 个进程各导入 2000 个互不相同的文件，NFR-005）、`views.rs`（批次与文档的视图：未知状态、含糊匹配的真实总数、`dirs_not_recursive`、自动来源，ING-002、ING-004、ING-008）、`redaction.rs`（出处类型的 `Debug` 不含内容）；对象存储的测试在 `infra/vault/tests.rs`。
+- 抽取模块的存储与管线测试在 `modules/extract/`（`run.rs`：入队与认领、分页、批量提交、代次核对、截断、超时、重试、墓碑与复活、审计 detail、`sys_meta`；`status.rs`：状态、提及列表的游标；`store/mention.rs`：`UPDATE` 语句不碰身份列），多数用假后端（`MatchBackend` 的测试实现）跑；起真实 worker 的端到端在 `crates/clairmap-cli/tests/extract_e2e.rs`。升级用例 `nfr_006_upgrade_from_slice_7_creates_empty_ext_tables` 与 `nfr_006_upgrade_from_slice_8_keeps_mentions_tags_states_and_rule_packs`。
 - 测试用的审计实现命名为 `FlakyAuditor`，不得含 Noop、Null、Disabled、Skip（`cargo xtask arch` 的 R7 检查）。
