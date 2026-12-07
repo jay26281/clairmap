@@ -237,6 +237,17 @@
               ],
               "description": "这张图的 OCR 做了没有、为什么没做（ADR-0037 D76 第 1 点，切片 6 新增）。没有经过 OCR 流程的图片块（如容器解析器\n产出的占位块）省略。"
             },
+            "ocr_cached": {
+              "description": "这张图的 OCR 行取自缓存、本次没有重新识别（ADR-0038 D86 第 4 点，切片 7 新增）。",
+              "type": "boolean"
+            },
+            "ocr_key": {
+              "description": "OCR 缓存键（ADR-0038 D86 第 3 点，切片 7 新增）：送进 OCR 的像素（宽、高与 RGB 字节）的 SHA-256，64 位小写十六进制。\n只在 `ocr = done` 时有；核心在任务提交时按它把这张图的 OCR 行写进本文档的缓存。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "ocr_profile": {
               "description": "OCR 配置标识（模型与参数的版本，如 `ppocrv6s-1`；ADR-0037 D73 第 4 点）。只在 `ocr = done` 时有。",
               "type": [
@@ -312,6 +323,13 @@
             "change": {
               "$ref": "#/$defs/RevisionChange",
               "description": "修订类型。"
+            },
+            "date": {
+              "description": "修订时间（ADR-0038 D83 第 1 点，切片 7 新增的可选属性）：文件里记录的原文（如 docx 的 `w:date`，ISO 8601），\n不可信，只作展示；没有记录时省略。",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "type": {
               "const": "revision",
@@ -742,6 +760,17 @@
           ],
           "type": "string"
         },
+        "stats": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FormatStats"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "按格式的统计（ADR-0038 D89 第 1 点，切片 7 新增）：只有 PDF、docx / doc、pptx / ppt 解析器的生效结果行有。"
+        },
         "task_id": {
           "description": "对应的任务 ID。",
           "type": [
@@ -921,6 +950,139 @@
       ],
       "type": "object"
     },
+    "FormatStats": {
+      "additionalProperties": false,
+      "description": "`doc show` 按格式的统计（[`DocDetailParse::stats`]，ADR-0038 D89 第 1 点）：由这一代落库的 IR 数出来。\n各项只在对应格式出现：PDF 是 `pages` 至 `attachments`；docx / doc 是 `paragraphs` 至 `hidden_text`（doc 没有修订）；\npptx / ppt 是 `slides` 至 `notes`。",
+      "properties": {
+        "actions": {
+          "description": "PDF 的动作数（URI、Launch、GoToR、JavaScript 等动作记下的外部引用，只识别、不访问）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "attachments": {
+          "description": "PDF 的附件与嵌入文件数（`member` 块）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "comments": {
+          "description": "文字处理文档的批注数（`comment` 块）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hidden_slides": {
+          "description": "隐藏的幻灯片数（有 `hidden = slide` 块的幻灯片）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hidden_text": {
+          "description": "隐藏文字的块数（`hidden = text`）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "notes": {
+          "description": "演讲者备注数（`notes` 块）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ocr_lines": {
+          "description": "PDF 的 OCR 行数（来源为 `ocr` 的 `text_line` 块：扫描页、乱码页与页面图片上识别出的行）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pages": {
+          "description": "PDF 的页数（解析器的 `page_count` 属性）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "paragraphs": {
+          "description": "文字处理文档的段落数（`paragraph`、`heading`、`list_item` 块，不含表格单元格）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "revisions_deleted": {
+          "description": "修订里删除的块数（`revision`，`change = deleted`）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "revisions_inserted": {
+          "description": "修订里插入的块数（`revision`，`change = inserted`）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scanned_pages": {
+          "description": "PDF 的扫描页数（可见文字少、图片覆盖过半而整页识别的页；乱码页不算）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "slides": {
+          "description": "演示文稿的幻灯片数（解析器的 `slide_count` 属性；没有时按带块的幻灯片数）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tables": {
+          "description": "文字处理文档的表格数（`table` 块）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "HiddenReason": {
       "description": "隐藏原因（PRS-004）。",
       "oneOf": [
@@ -957,6 +1119,11 @@
         {
           "const": "other",
           "description": "其他。",
+          "type": "string"
+        },
+        {
+          "const": "revision",
+          "description": "修订里被删除的文字（Word 的 `w:del` / `w:moveFrom`，ADR-0038 D83 第 1 点，切片 7 新增）：不在现行正文里，但仍是线索\n（如改掉的旧口令）。只追加，不改已有取值。",
           "type": "string"
         }
       ]
@@ -1593,6 +1760,11 @@
           "const": "ocr_skipped",
           "description": "文档里有图片因 OCR 被关闭或不可用（缺模型、哈希不符）而没有识别（ADR-0037 D77 第 2 点，切片 6 新增）：\n`parse run --ocr-pending` 按它把文档重新入队。",
           "type": "string"
+        },
+        {
+          "const": "garbled_text_layer",
+          "description": "PDF 的文本层不可信（ADR-0038 D84 第 1 点，切片 7 新增）：至少有一页映射不出 Unicode 的字形（U+FFFD 与私用区字符）\n超过三成且不少于 8 个，这些页的文本层不输出，改按扫描页整页 OCR（D85）。只追加，不改已有取值。",
+          "type": "string"
         }
       ]
     },
@@ -1794,6 +1966,11 @@
         {
           "const": "image",
           "description": "图片种类（ADR-0037 D71，切片 6 新增）：同一个可执行文件 `clairmap-worker`，非容器类（`max_children = 0`），可锁死，\n不关闭任何缓解策略。处理 png、jpg / jpeg、bmp、gif、tif / tiff、webp：解码、元数据、二维码与本地 OCR。单独成一个种类\n是因为预加载 OCR 模型的代价与多线程推理，不是安全等级（D71 第 2 点）：OCR 模型在锁死之前从 `runtime` 子目录读入，\n推理线程在锁死之后按 `task.ocr.threads` 建（D74）。",
+          "type": "string"
+        },
+        {
+          "const": "pdf",
+          "description": "PDF 种类（ADR-0038 D81 第 2 点，切片 7 新增）：同一个可执行文件 `clairmap-worker`，**容器类**（附件与嵌入文件回传为\n`attachment` 子文件），可锁死，不关闭任何缓解策略。解析器 `clairmap.pdf`：文本层、属性、动作与外部引用（只识别）、\n附件、表单域与口令。与 `image` 种类一样在锁死之前预加载 OCR 模型（扫描页与页面里的截图在本进程里识别，D85、D88\n第 1 点），所以不并进 `container`（否则每个压缩包都要多读一遍模型）。",
           "type": "string"
         },
         {

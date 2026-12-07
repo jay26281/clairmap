@@ -392,6 +392,11 @@
           "const": "ocr_skipped",
           "description": "文档里有图片因 OCR 被关闭或不可用（缺模型、哈希不符）而没有识别（ADR-0037 D77 第 2 点，切片 6 新增）：\n`parse run --ocr-pending` 按它把文档重新入队。",
           "type": "string"
+        },
+        {
+          "const": "garbled_text_layer",
+          "description": "PDF 的文本层不可信（ADR-0038 D84 第 1 点，切片 7 新增）：至少有一页映射不出 Unicode 的字形（U+FFFD 与私用区字符）\n超过三成且不少于 8 个，这些页的文本层不输出，改按扫描页整页 OCR（D85）。只追加，不改已有取值。",
+          "type": "string"
         }
       ]
     }

@@ -145,6 +145,9 @@ pub enum AuditAction {
     /// 从项目的口令本里删条目（ADR-0036 D63 第 4 点，切片 5）。`target` 是项目的 ID；`detail` 只有 `removed`（删掉的条数），
     /// 按序号删时另有 `index`。
     PasswordRemove,
+    /// 清空项目的 OCR 缓存（`parse clear-cache`，ADR-0038 D86 第 4 点，切片 7）。`target` 是项目的 ID；`detail` 只有
+    /// `removed`（删掉的缓存项数），没有文档、图片与识别出的文字。
+    OcrCacheClear,
 }
 
 /// 结果。
@@ -184,6 +187,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(AuditAction::PasswordRemove).unwrap(),
             serde_json::json!("password_remove")
+        );
+        assert_eq!(
+            serde_json::to_value(AuditAction::OcrCacheClear).unwrap(),
+            serde_json::json!("ocr_cache_clear")
         );
         let event = AuditEvent {
             schema_version: AUDIT_EVENT_VERSION,

@@ -25,7 +25,7 @@ use crate::ir::{
     TextEncoding, TextOrigin,
 };
 
-/// 协议主版本，也是十个 `worker.*` 契约的主版本（规范第 8.10 节）。
+/// 协议主版本，也是十二个 `worker.*` 契约的主版本（规范第 8.10 节；切片 7 起加了 `ocr-plan`、`ocr-cache`）。
 pub const WORKER_PROTOCOL_VERSION: u32 = 1;
 
 /// 单帧载荷上限：8 MiB（规范第 6.2 节）。读取方先检查长度不超过它再分配内存。
@@ -81,6 +81,10 @@ pub enum FrameKind {
     Probe = 0x0A,
     /// `probe-result`：worker → 核心，载荷 `worker.probe-result`；只由 `selfcheck` 种类发。
     ProbeResult = 0x0B,
+    /// `ocr-plan`：worker → 核心，载荷 `worker.ocr-plan`（ADR-0038 D86 第 1 点，切片 7 新增）：本任务要识别的图片清单。
+    OcrPlan = 0x0C,
+    /// `ocr-cache`：核心 → worker，载荷 `worker.ocr-cache`：对 `ocr-plan` 的答复（缓存命中的 OCR 行与新的时间预算）。
+    OcrCache = 0x0D,
 }
 
 /// 帧的方向（规范第 8.3 节）。方向不符的帧是协议违规。
@@ -96,7 +100,7 @@ pub enum FrameDirection {
 
 impl FrameKind {
     /// 全部帧类型，按类型字节排序。
-    pub const ALL: [FrameKind; 11] = [
+    pub const ALL: [FrameKind; 13] = [
         FrameKind::Hello,
         FrameKind::Task,
         FrameKind::Read,
@@ -108,6 +112,8 @@ impl FrameKind {
         FrameKind::Done,
         FrameKind::Probe,
         FrameKind::ProbeResult,
+        FrameKind::OcrPlan,
+        FrameKind::OcrCache,
     ];
 
     /// 类型字节。
@@ -129,6 +135,8 @@ impl FrameKind {
             0x09 => Some(FrameKind::Done),
             0x0A => Some(FrameKind::Probe),
             0x0B => Some(FrameKind::ProbeResult),
+            0x0C => Some(FrameKind::OcrPlan),
+            0x0D => Some(FrameKind::OcrCache),
             _ => None,
         }
     }
@@ -136,7 +144,9 @@ impl FrameKind {
     /// 帧的方向。
     pub const fn direction(self) -> FrameDirection {
         match self {
-            FrameKind::Task | FrameKind::Probe => FrameDirection::CoreToWorker,
+            FrameKind::Task | FrameKind::Probe | FrameKind::OcrCache => {
+                FrameDirection::CoreToWorker
+            }
             FrameKind::Data => FrameDirection::Both,
             FrameKind::Hello
             | FrameKind::Read
@@ -145,7 +155,8 @@ impl FrameKind {
             | FrameKind::IrBlocks
             | FrameKind::IrRefs
             | FrameKind::Done
-            | FrameKind::ProbeResult => FrameDirection::WorkerToCore,
+            | FrameKind::ProbeResult
+            | FrameKind::OcrPlan => FrameDirection::WorkerToCore,
         }
     }
 
@@ -163,6 +174,8 @@ impl FrameKind {
             FrameKind::Done => Some("worker.done"),
             FrameKind::Probe => Some("worker.probe"),
             FrameKind::ProbeResult => Some("worker.probe-result"),
+            FrameKind::OcrPlan => Some("worker.ocr-plan"),
+            FrameKind::OcrCache => Some("worker.ocr-cache"),
         }
     }
 }
@@ -259,6 +272,11 @@ pub enum WorkerKind {
     /// 是因为预加载 OCR 模型的代价与多线程推理，不是安全等级（D71 第 2 点）：OCR 模型在锁死之前从 `runtime` 子目录读入，
     /// 推理线程在锁死之后按 `task.ocr.threads` 建（D74）。
     Image,
+    /// PDF 种类（ADR-0038 D81 第 2 点，切片 7 新增）：同一个可执行文件 `clairmap-worker`，**容器类**（附件与嵌入文件回传为
+    /// `attachment` 子文件），可锁死，不关闭任何缓解策略。解析器 `clairmap.pdf`：文本层、属性、动作与外部引用（只识别）、
+    /// 附件、表单域与口令。与 `image` 种类一样在锁死之前预加载 OCR 模型（扫描页与页面里的截图在本进程里识别，D85、D88
+    /// 第 1 点），所以不并进 `container`（否则每个压缩包都要多读一遍模型）。
+    Pdf,
     /// 只存在于测试构建里的种类（`clairmap-worker` 的 `test-kinds` 特性）：回显、大输出、子文件、改派、谎报、
     /// 各类敌意行为等。生产核心的种类登记里没有它们，所以从不启动；`hello.worker_kind` 必须等于核心启动的种类，
     /// 生产构建收到测试种类的 `hello` 也只会按种类不符拒绝。
@@ -274,6 +292,7 @@ impl WorkerKind {
             WorkerKind::Text => "text",
             WorkerKind::Container => "container",
             WorkerKind::Image => "image",
+            WorkerKind::Pdf => "pdf",
             WorkerKind::Test(kind) => kind.as_str(),
         }
     }
@@ -693,6 +712,96 @@ pub struct WireExternalRef {
     /// 出现该引用的块的到达序号；只能指向已收到的块。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<u32>,
+}
+
+// ---------------------------------------------------------------------------
+// OCR 计划与缓存（ADR-0038 D86，切片 7 新增）
+// ---------------------------------------------------------------------------
+
+/// `ocr-plan` 的项数上限：与 PDF 的页数上限相同（D85 第 5 点）。
+pub const OCR_PLAN_MAX_ITEMS: usize = 10_000;
+
+/// `ocr-cache` 里单项命中的行数上限：与单图 OCR 的行数上限相同。
+pub const OCR_CACHE_MAX_LINES: usize = 2_000;
+
+/// `ocr-plan`：worker 在开始识别之前报出本任务要识别的图片（规范第 8.5 节，ADR-0038 D86 第 1 点）。一个任务至多发一次，
+/// 在 `working` 或 `emitting` 里、首个 `ir-refs` 之前；发了之后在收到 `ocr-cache` 之前不得再发任何帧（子状态 `planning`）。
+/// 只有 OCR 打开（`task.ocr.enabled`）且模型可用时才发；清单里只有真要识别的图（小图标、重复的帧不在其中）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OcrPlan {
+    /// 要识别的图片，按识别顺序；1 至 [`OCR_PLAN_MAX_ITEMS`] 项。
+    #[schemars(length(min = 1, max = 10_000))]
+    pub items: Vec<OcrPlanItem>,
+}
+
+/// `ocr-plan` 的一项。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OcrPlanItem {
+    /// 缓存键（图片键）：64 位小写十六进制的 SHA-256，同一清单里不重复。独立图片与文档内嵌的图片是解码后、缩小之前的像素
+    /// （宽、高各 4 字节小端，再接 RGB 字节）；PDF 的整页渲染图在前面再接渲染器的标识（渲染器与版本、分辨率），渲染器升级
+    /// 或分辨率改变后键随之改变。核心只核对格式，不解释键的构成。
+    #[schemars(pattern(r"^[0-9a-f]{64}$"))]
+    pub key: String,
+    /// 像素数（宽 × 高）：核心据此估算识别耗时，至少 1。
+    #[schemars(range(min = 1))]
+    pub pixels: u64,
+}
+
+/// `ocr-cache`：核心对 `ocr-plan` 的答复（ADR-0038 D86 第 1、2 点）。命中的项 worker 不再识别，直接用这里的行输出块，
+/// 并在 `image` 块上带 `ocr_cached = true`；未命中的照常识别。
+///
+/// 时限按完成的项兑现（D86 第 2 点）：核心每收到一个完整识别的 `image` 块（带 `ocr_key`、不是取自缓存）就把墙钟时限后推
+/// `per_item_ms`，至多推未命中的项数次、总时限不超过 4 小时；worker 的时间预算同样按自己完成的项数增长：
+/// `min(task.ocr.budget_ms + 已完成项数 × per_item_ms, max_budget_ms)`。worker 应在每张图的块发出后立即冲刷 IR 帧，
+/// 核心才能及时续期。
+///
+/// 携带 OCR 出的明文，不实现 `Debug`（LOG-004）。缓存的行由核心从本文档此前的解析结果里取（同一文档内，D86 第 3 点）。
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OcrCacheReply {
+    /// 每完成一项（完整识别一张图）时间预算增加的毫秒数（暂定 30 秒，验收时按实测的每页耗时校正）。
+    #[schemars(range(min = 1))]
+    pub per_item_ms: u64,
+    /// 时间预算的上限（毫秒）：与 `task.ocr.budget_ms` 同一起点（收到 `task` 时）；按未命中的项数全部兑现后的预算，不超过
+    /// 4 小时总时限对应的预算。没有可延长的余地时等于 `task.ocr.budget_ms`。
+    #[schemars(range(min = 1))]
+    pub max_budget_ms: u64,
+    /// 命中的项，按 `item` 升序、不重复。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hits: Vec<OcrCacheHit>,
+}
+
+/// `ocr-cache` 的一项命中。
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OcrCacheHit {
+    /// 对应 `ocr-plan.items` 的下标（从 0 起）。
+    pub item: u32,
+    /// 识别出的行，按阅读顺序；可以为空（识别过、零行）。至多 [`OCR_CACHE_MAX_LINES`] 行。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 2_000))]
+    pub lines: Vec<OcrCacheLine>,
+}
+
+/// 缓存里的一行 OCR：文本、置信度与在送进 OCR 的像素上的位置（`px`，取整）。
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OcrCacheLine {
+    /// 识别出的文本。
+    pub text: String,
+    /// 置信度，0–1。
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub confidence: f32,
+    /// 左上角横坐标（像素）。
+    pub x: u32,
+    /// 左上角纵坐标（像素）。
+    pub y: u32,
+    /// 宽度（像素）。
+    pub width: u32,
+    /// 高度（像素）。
+    pub height: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -1348,7 +1457,7 @@ mod tests {
         }
         // 类型字节一经发布不改（规范第 8.3 节）。
         let bytes: Vec<u8> = FrameKind::ALL.iter().map(|kind| kind.as_u8()).collect();
-        assert_eq!(bytes, (0x01..=0x0B).collect::<Vec<u8>>());
+        assert_eq!(bytes, (0x01..=0x0D).collect::<Vec<u8>>());
         // 小端：长度 0x0002_0304 的帧头前四字节是 04 03 02 00。
         let raw = FrameHeader {
             kind: FrameKind::Done,
@@ -1383,7 +1492,7 @@ mod tests {
             Err(FrameError::TooLong)
         );
         assert!(FrameHeader::decode([0x00, 0x01, 0, 0, 0x03], 256).is_ok());
-        for kind in [0x00, 0x0C, 0x7F, 0x80, 0xFF] {
+        for kind in [0x00, 0x0E, 0x7F, 0x80, 0xFF] {
             assert_eq!(
                 FrameHeader::decode([1, 0, 0, 0, kind], MAX_FRAME_BYTES),
                 Err(FrameError::UnknownKind(kind))
@@ -1449,6 +1558,8 @@ mod tests {
             "worker.done",
             "worker.probe",
             "worker.probe-result",
+            "worker.ocr-plan",
+            "worker.ocr-cache",
         ] {
             let contract = crate::find_contract(name).expect("已登记");
             assert_eq!(contract.version, WORKER_PROTOCOL_VERSION);
@@ -1501,6 +1612,70 @@ mod tests {
         roundtrip_and_reject_unknown(&done());
         roundtrip_and_reject_unknown(&probe());
         roundtrip_and_reject_unknown(&probe_result());
+        roundtrip_and_reject_unknown(&ocr_plan());
+        roundtrip_and_reject_unknown(&ocr_cache());
+    }
+
+    fn ocr_plan() -> OcrPlan {
+        OcrPlan {
+            items: vec![OcrPlanItem {
+                key: SHA.into(),
+                pixels: 1_700 * 2_200,
+            }],
+        }
+    }
+
+    fn ocr_cache() -> OcrCacheReply {
+        OcrCacheReply {
+            per_item_ms: 30_000,
+            max_budget_ms: 3_570_000,
+            hits: vec![OcrCacheHit {
+                item: 0,
+                lines: vec![OcrCacheLine {
+                    text: "TEST SAMPLE".into(),
+                    confidence: 0.98,
+                    x: 10,
+                    y: 20,
+                    width: 300,
+                    height: 24,
+                }],
+            }],
+        }
+    }
+
+    // REQ: PRS-009
+    #[test]
+    fn prs_009_ocr_plan_and_cache_frames_are_strict() {
+        assert_eq!(FrameKind::OcrPlan.as_u8(), 0x0C);
+        assert_eq!(FrameKind::OcrCache.as_u8(), 0x0D);
+        assert_eq!(FrameKind::OcrPlan.direction(), FrameDirection::WorkerToCore);
+        assert_eq!(
+            FrameKind::OcrCache.direction(),
+            FrameDirection::CoreToWorker
+        );
+        let mut value = serde_json::to_value(ocr_plan()).expect("序列化");
+        value["items"][0]["width"] = json!(1);
+        assert!(rejects::<OcrPlan>(value), "计划项拒绝未知字段");
+        let mut value = serde_json::to_value(ocr_cache()).expect("序列化");
+        value["hits"][0]["lines"][0]["bbox"] = json!([0, 0, 1, 1]);
+        assert!(rejects::<OcrCacheReply>(value), "缓存行拒绝未知字段");
+        let schema = crate::find_contract("worker.ocr-plan")
+            .expect("已登记")
+            .schema();
+        assert_eq!(
+            schema["properties"]["items"]["maxItems"],
+            OCR_PLAN_MAX_ITEMS
+        );
+        // 没有命中时 hits 省略。
+        let empty = OcrCacheReply {
+            per_item_ms: 30_000,
+            max_budget_ms: 1,
+            hits: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_value(&empty).expect("序列化"),
+            json!({ "per_item_ms": 30_000, "max_budget_ms": 1 })
+        );
     }
 
     #[test]

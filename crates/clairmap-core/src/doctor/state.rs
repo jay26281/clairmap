@@ -1,5 +1,6 @@
 //! `doctor` 的状态检查（PLT-011）：主密钥能读且 `key_id` 一致、`client.json` 能解开、`global.db` 能打开、
-//! 有无待执行的迁移、处于 `creating` / `deleting` 的项目、注册表里的项目缺少 `project.key` 或 `project.db`。
+//! 有无待执行的迁移、处于 `creating` / `deleting` 的项目、注册表里的项目缺少 `project.key` 或 `project.db`；
+//! 当前项目的 OCR 缓存统计（ADR-0038 D89：只读打开该项目的库，只取项数、行数与字节数）。
 //!
 //! 全程只读：不迁移、不做启动恢复、不初始化、不写任何审计事件。主密钥只在内存里用来解开 `client.json` 与派生全局库密钥，
 //! 报告里只有路径、编码、级别与不含秘密的说明。库以只读方式打开；WAL 模式的库即使只读打开，SQLite 也可能在库旁
@@ -7,7 +8,7 @@
 
 use std::path::Path;
 
-use clairmap_contracts::system::{DoctorFinding, FindingLevel};
+use clairmap_contracts::system::{DoctorFinding, DoctorOcrCache, FindingLevel};
 
 use super::codes;
 use crate::infra::crypto::keystore::{
@@ -40,7 +41,13 @@ fn finding(
 
 /// 检查主密钥之后的全部状态。`master_key_present` 为真（`master.key` 是普通的非空文件）时才调用；
 /// `key_dir_has_errors` 表示密钥目录的权限检查已有错误级发现（这时不去读密钥，只加一条说明）。
-pub(super) fn check(locations: &Locations, key_dir_has_errors: bool, out: &mut Vec<DoctorFinding>) {
+/// 当前项目的 OCR 缓存统计取得到时写进 `cache`（报告的 `ocr_cache`）。
+pub(super) fn check(
+    locations: &Locations,
+    key_dir_has_errors: bool,
+    out: &mut Vec<DoctorFinding>,
+    cache: &mut Option<DoctorOcrCache>,
+) {
     let key_dir = &locations.key_dir.path;
     let data_dir = &locations.data_dir.path;
 
@@ -131,7 +138,7 @@ pub(super) fn check(locations: &Locations, key_dir_has_errors: bool, out: &mut V
         }
         return;
     }
-    check_global_db(locations, &master, &global_path, out);
+    check_global_db(locations, &master, &global_path, out, cache);
 }
 
 /// 主密钥导入的待补记标记（SEC-014，ADR-0033 第 5 节第 5 条）：属于当前主密钥的报告为“有一条待补记的导入记录”；
@@ -203,6 +210,7 @@ fn check_global_db(
     master: &crate::infra::crypto::keystore::MasterKey,
     global_path: &Path,
     out: &mut Vec<DoctorFinding>,
+    cache: &mut Option<DoctorOcrCache>,
 ) {
     let data_dir = &locations.data_dir.path;
     let key = master.global_db_key();
@@ -261,6 +269,12 @@ fn check_global_db(
                 check_orphans(data_dir, &entries, &on_disk, out);
             }
             check_projects(data_dir, &entries, out);
+            if let Some(stats) =
+                current_project(&db, &entries).and_then(|id| ocr_cache_stats(master, data_dir, id))
+            {
+                out.extend(ocr_cache_finding(&stats));
+                *cache = Some(stats);
+            }
             let has_default = entries.iter().any(|entry| {
                 entry.is_default
                     && matches!(entry.state, ProjectState::Active | ProjectState::Archived)
@@ -396,6 +410,60 @@ fn report_migrations(
         && status.unknown_modules.is_empty()
         && status.checksum_mismatch.is_empty()
         && !prj_pending
+}
+
+/// 当前项目（PRJ-004 的规则，去掉命令级覆盖）：`project use` 的上下文所指的项目仍可用（`active` 或 `archived`）时是它，
+/// 否则是默认项目。读不到上下文时按没有设定；都没有为 `None`。
+fn current_project<'a>(db: &ReadOnlyDb, entries: &'a [RegistryEntry]) -> Option<&'a str> {
+    let usable = |entry: &&RegistryEntry| {
+        matches!(entry.state, ProjectState::Active | ProjectState::Archived)
+            && is_uuid_v7(&entry.id)
+    };
+    let context = db.read(project::context_project).ok().flatten();
+    context
+        .and_then(|id| entries.iter().filter(usable).find(|entry| entry.id == id))
+        .or_else(|| entries.iter().filter(usable).find(|entry| entry.is_default))
+        .map(|entry| entry.id.as_str())
+}
+
+/// 当前项目的 OCR 缓存统计（ADR-0038 D89）：只读打开项目库（不迁移、不做启动恢复），只取项数、行数与字节数。
+/// 项目密钥或项目库缺失（[`check_projects`] 已报告）、库打不开、还没有缓存表（解析模块的迁移待执行）时静默跳过：
+/// 这一项只是提示，原因由别的检查项报告。
+fn ocr_cache_stats(
+    master: &crate::infra::crypto::keystore::MasterKey,
+    data_dir: &Path,
+    project_id: &str,
+) -> Option<DoctorOcrCache> {
+    let dir = project_dir(data_dir, project_id);
+    if !exists(&dir.join(PROJECT_KEY_FILE)) || !exists(&dir.join(PROJECT_DB_FILE)) {
+        return None;
+    }
+    let db = project::open_project_db_inspect(master, data_dir, project_id).ok()?;
+    let (entries, lines, bytes) = db.read(crate::modules::parse::ocr_cache_stats).ok()?;
+    Some(DoctorOcrCache {
+        project_id: project_id.to_string(),
+        entries,
+        lines,
+        bytes,
+    })
+}
+
+/// `OCR_CACHE`（提示）：缓存有内容时报项数、行数与大小；缓存是空的不报（报告的 `ocr_cache` 照常给出计数）。
+/// 只有项目 ID 与计数，不含文档、图片与识别出的文字。
+fn ocr_cache_finding(stats: &DoctorOcrCache) -> Option<DoctorFinding> {
+    (stats.entries > 0).then(|| DoctorFinding {
+        code: codes::OCR_CACHE.to_string(),
+        level: FindingLevel::Info,
+        message: format!(
+            "当前项目 {} 的 OCR 缓存有 {} 项、{} 行文字，约 {} 字节：同一份文档重新解析时，识别过的图片直接取用缓存，不再识别",
+            stats.project_id, stats.entries, stats.lines, stats.bytes
+        ),
+        fix: Some(
+            "不需要处理；要释放这部分空间或让图片重新识别，运行 clairmap parse clear-cache（只清缓存，不改已有的解析结果）"
+                .to_string(),
+        ),
+        path: None,
+    })
 }
 
 fn check_projects(data_dir: &Path, entries: &[RegistryEntry], out: &mut Vec<DoctorFinding>) {

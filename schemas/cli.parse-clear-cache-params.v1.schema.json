@@ -1,0 +1,18 @@
+{
+  "$id": "urn:clairmap:schema:cli.parse-clear-cache-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`parse clear-cache` 的参数（ADR-0038 D86 第 4 点，切片 7 新增）：清空本项目的 OCR 缓存。",
+  "properties": {
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "ParseClearCacheParams",
+  "type": "object"
+}

@@ -71,6 +71,7 @@ mod estimate;
 mod inputs;
 mod kinds;
 mod lane;
+mod ocr_cache;
 mod passwords;
 mod run;
 mod store;
@@ -82,10 +83,10 @@ use std::sync::Arc;
 
 use clairmap_contracts::config::SandboxLevel;
 use clairmap_contracts::ingest::DocumentHints;
-use clairmap_contracts::ir::{QualityFlag, TextEncoding};
+use clairmap_contracts::ir::{HiddenReason, QualityFlag, RevisionChange, TextEncoding, TextOrigin};
 use clairmap_contracts::parse_cmd::{
-    ChainAttempt, DocDetailChain, DocDetailParse, FailedDocument, FailedPage, MemberCounts,
-    ParseStatus, ReasonCount, TaskCount,
+    ChainAttempt, DocDetailChain, DocDetailParse, FailedDocument, FailedPage, FormatStats,
+    MemberCounts, ParseStatus, ReasonCount, TaskCount,
 };
 use clairmap_contracts::system::MinLevelSource;
 use clairmap_contracts::worker::{AttemptResult, MagicFamily, Missing, NetBasis, Reason};
@@ -117,12 +118,14 @@ use crate::modules::project::ProjectSession;
 // 迁移与表登记、状态常量
 // ---------------------------------------------------------------------------------------------
 
-/// 本模块在项目库里的表与类别：四张都是 L 类（见迁移文件头注释；口令本见 `0002_password.sql`）。
+/// 本模块在项目库里的表与类别：五张都是 L 类（见迁移文件头注释；口令本见 `0002_password.sql`，OCR 缓存见
+/// `0003_ocr_cache.sql`）。
 const PROJECT_TABLES: &[TableSpec] = &[
     TableSpec::table("prs_result", TableClass::L),
     TableSpec::table("prs_block", TableClass::L),
     TableSpec::table("prs_external_ref", TableClass::L),
     TableSpec::table("prs_password", TableClass::L),
+    TableSpec::table("prs_ocr_cache", TableClass::L),
 ];
 
 /// 项目库里的解析模块迁移（模块键 `prs`）。
@@ -139,6 +142,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 2,
             name: "password",
             sql: include_str!("migrations/0002_password.sql"),
+        },
+        Migration {
+            version: 3,
+            name: "ocr_cache",
+            sql: include_str!("migrations/0003_ocr_cache.sql"),
         },
     ],
 };
@@ -617,6 +625,11 @@ pub(crate) fn detail_parts(
         Some(row) => member_counts(view, document_id, row.generation)?,
         None => None,
     };
+    // 按格式的统计（ADR-0038 D89 第 1 点）：只有 PDF、文字处理与演示文稿解析器的生效结果行有。
+    let stats = match latest.as_ref().filter(|row| row.state == RESULT_CURRENT) {
+        Some(row) => format_stats(view, document_id, row)?,
+        None => None,
+    };
     let parse = latest.clone().map(|row| DocDetailParse {
         generation: row.generation,
         state: row.state,
@@ -638,6 +651,7 @@ pub(crate) fn detail_parts(
             .map_or(String::new(), |task| task.state.as_str().to_string()),
         failure_reason: task.as_ref().and_then(|task| task.error_class),
         members,
+        stats,
     });
     let attempts = jobs::attempts_for_subject(view, document_id)?;
     // 处理链：入过队就有——有任务（哪怕还在队列里、没有任何尝试记录，`attempts` 为空），或只剩尝试记录（旧代次被取代后
@@ -768,6 +782,100 @@ fn member_counts(
     let published = crate::modules::ingest::count_children(view, document_id, false)
         .map_err(|_| SqlError::row_shape(0))?;
     Ok(Some(MemberCounts { listed, published }))
+}
+
+/// 解析器 ID 到按格式统计的类别（`doc show`，ADR-0038 D89 第 1 点）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatsFamily {
+    Pdf,
+    WordProcessing,
+    Presentation,
+}
+
+fn stats_family(parser_id: Option<&str>) -> Option<StatsFamily> {
+    match parser_id? {
+        "clairmap.pdf" => Some(StatsFamily::Pdf),
+        "clairmap.docx" | "clairmap.doc" => Some(StatsFamily::WordProcessing),
+        "clairmap.pptx" | "clairmap.ppt" => Some(StatsFamily::Presentation),
+        _ => None,
+    }
+}
+
+/// `doc show` 按格式的统计（ADR-0038 D89 第 1 点）：由生效结果行这一代落库的块数出来。PDF 的页数与扫描页数、演示文稿的
+/// 幻灯片数取解析器自己算出的 `metadata`（`page_count`、`scanned_page_count`、`slide_count`；旧结果没有时页数与扫描页数
+/// 不给，幻灯片数按带块的幻灯片数）；PDF 的动作数是这一代的外部引用数（PDF 解析器只从动作记外部引用）。只读。
+fn format_stats(
+    view: &Query<'_>,
+    document_id: &str,
+    row: &store::ResultRow,
+) -> Result<Option<FormatStats>, SqlError> {
+    let Some(family) = stats_family(row.parser_id.as_deref()) else {
+        return Ok(None);
+    };
+    let generation = row.generation;
+    let tallies = store::block_tallies(view, document_id, generation)?;
+    let count = |filter: &dyn Fn(&store::BlockTally) -> bool| -> u64 {
+        tallies
+            .iter()
+            .filter(|tally| filter(tally))
+            .map(|tally| tally.count)
+            .sum()
+    };
+    let stats = match family {
+        StatsFamily::Pdf => FormatStats {
+            pages: store::metadata_count(view, document_id, generation, "page_count")?,
+            scanned_pages: store::metadata_count(
+                view,
+                document_id,
+                generation,
+                "scanned_page_count",
+            )?,
+            ocr_lines: Some(count(&|tally| {
+                tally.kind == "text_line" && tally.origin == Some(TextOrigin::Ocr)
+            })),
+            actions: Some(row.external_refs),
+            attachments: Some(count(&|tally| tally.kind == "member")),
+            ..FormatStats::default()
+        },
+        StatsFamily::WordProcessing => FormatStats {
+            paragraphs: Some(count(&|tally| {
+                matches!(tally.kind.as_str(), "paragraph" | "heading" | "list_item")
+            })),
+            tables: Some(count(&|tally| tally.kind == "table")),
+            comments: Some(count(&|tally| tally.kind == "comment")),
+            revisions_inserted: Some(store::count_revisions(
+                view,
+                document_id,
+                generation,
+                RevisionChange::Inserted,
+            )?),
+            revisions_deleted: Some(store::count_revisions(
+                view,
+                document_id,
+                generation,
+                RevisionChange::Deleted,
+            )?),
+            hidden_text: Some(count(&|tally| tally.hidden == Some(HiddenReason::Text))),
+            ..FormatStats::default()
+        },
+        StatsFamily::Presentation => FormatStats {
+            slides: Some(
+                match store::metadata_count(view, document_id, generation, "slide_count")? {
+                    Some(slides) => slides,
+                    None => store::count_slides(view, document_id, generation, None)?,
+                },
+            ),
+            hidden_slides: Some(store::count_slides(
+                view,
+                document_id,
+                generation,
+                Some(HiddenReason::Slide),
+            )?),
+            notes: Some(count(&|tally| tally.kind == "notes")),
+            ..FormatStats::default()
+        },
+    };
+    Ok(Some(stats))
 }
 
 /// `doc show` 的提示（ADR-0036 D62 第 3 点、D63 第 5 点）：`awaiting_credentials` 是等待口令的任务数（本文档自己的任务在等口令时
@@ -984,6 +1092,36 @@ pub(crate) fn requeue_ocr_pending(tx: &mut Tx<'_>, limit: u64) -> Result<u64, Sq
         }
     }
     Ok(requeued)
+}
+
+/// `parse clear-cache`（ADR-0038 D86 第 4 点）：清空本项目的 OCR 缓存，返回删掉的项数。调用方在审计写入口的事务里调用。
+pub(crate) fn clear_ocr_cache(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
+    ocr_cache::clear(tx)
+}
+
+/// OCR 缓存的统计（`doctor`，ADR-0038 D89）：（项数，行数，字节数）。只读，只有计数。
+pub(crate) fn ocr_cache_stats(view: &Query<'_>) -> Result<(u64, u64, u64), SqlError> {
+    ocr_cache::stats(view)
+}
+
+/// 测试：直接写一项 OCR 缓存（`lines` 是 OCR 行数组的 JSON），不经解析。命令层与 `doctor` 的用例用它准备缓存。
+#[cfg(test)]
+pub(crate) fn insert_ocr_cache_for_tests(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+    key: &[u8; 32],
+    lines: &str,
+    line_count: u64,
+) -> Result<(), SqlError> {
+    store::upsert_cache(
+        tx,
+        document_id,
+        key,
+        clairmap_contracts::ocr::PROFILE,
+        lines,
+        line_count,
+    )
+    .map(|_| ())
 }
 
 /// [`requeue_unsupported`] 的实现，`has_kind` 判断一个族有没有登记的种类（真实现是 `kinds::kind_for_family`；测试注入分派表）。

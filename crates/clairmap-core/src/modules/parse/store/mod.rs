@@ -7,11 +7,15 @@
 //! `infra::jobs`，需要它们的函数都由 `mod.rs` 里的公开函数组合。表与列的含义见 `migrations/0001_prs.sql`。
 //!
 //! 数值在库里是 `INTEGER`（有符号 64 位），在接口上是 `u64`：[`to_i64`] 与 [`to_u64`] 做饱和转换。
-//! 口令本 `prs_password` 的 SQL 在 `passwords`（切片 5；口令只在那里进出，别的文件不读 `secret` 列）。
+//! 口令本 `prs_password` 的 SQL 在 `passwords`（切片 5；口令只在那里进出，别的文件不读 `secret` 列）；
+//! OCR 缓存 `prs_ocr_cache` 的 SQL 在 `ocr_cache`（切片 7，ADR-0038 D86）。
 
+mod ocr_cache;
 mod passwords;
 #[cfg(test)]
 mod tests;
+
+pub(super) use self::ocr_cache::{cache_stats, clear_cache, document_cache, upsert_cache};
 
 #[allow(unused_imports)]
 pub(super) use self::passwords::{
@@ -23,7 +27,7 @@ pub(super) use self::passwords::{
 use std::sync::LazyLock;
 
 use clairmap_contracts::ir::{
-    BlockKind, ExternalRefKind, HiddenReason, Locator, QualityFlag, TextOrigin,
+    BlockKind, ExternalRefKind, HiddenReason, Locator, QualityFlag, RevisionChange, TextOrigin,
 };
 
 use crate::infra::db::{Param, Query, Row, SqlError, Tx};
@@ -124,6 +128,106 @@ pub(crate) fn count_kind(
         ],
     )
     .map(to_u64)
+}
+
+/// 一组块的计数（[`block_tallies`] 的一行）：块类型、隐藏原因、文本来源相同的块数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BlockTally {
+    /// 块类型（`BlockKind` 的 `type` 标签）。
+    pub(crate) kind: String,
+    /// 隐藏原因；可见为空。
+    pub(crate) hidden: Option<HiddenReason>,
+    /// 文本来源；读不出时为空。
+    pub(crate) origin: Option<TextOrigin>,
+    /// 块数。
+    pub(crate) count: u64,
+}
+
+/// 一代里各块按（类型，隐藏原因，来源）分组的计数（`doc show` 的按格式统计，ADR-0038 D89 第 1 点）。分组数受块类型与
+/// 枚举的取值所限，与块数无关。
+pub(crate) fn block_tallies(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+) -> Result<Vec<BlockTally>, SqlError> {
+    view.query_all(
+        "SELECT kind, hidden, origin, count(*) FROM prs_block \
+         WHERE document_id = ?1 AND generation = ?2 GROUP BY kind, hidden, origin",
+        &[Param::from(document_id), Param::from(i64::from(generation))],
+        |row| {
+            Ok(BlockTally {
+                kind: row.get_text(0)?,
+                hidden: row.get_opt_text(1)?.as_deref().and_then(enum_from_text),
+                origin: enum_from_text(&row.get_text(2)?),
+                count: to_u64(row.get_i64(3)?),
+            })
+        },
+    )
+}
+
+/// 一代里某种修订（`inserted` / `deleted`）的块数。`attrs` 是键有序、紧凑的 JSON 对象（[`kind_columns`]），作者等
+/// 字符串值里的引号都转义过，所以按带引号的 `"change":"…"` 子串匹配不会误中资料内容。
+pub(crate) fn count_revisions(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+    change: RevisionChange,
+) -> Result<u64, SqlError> {
+    let needle = format!("\"change\":\"{}\"", enum_text(&change));
+    view.query_i64(
+        "SELECT count(*) FROM prs_block WHERE document_id = ?1 AND generation = ?2 \
+         AND kind = 'revision' AND instr(attrs, ?3) > 0",
+        &[
+            Param::from(document_id),
+            Param::from(i64::from(generation)),
+            Param::from(needle.as_str()),
+        ],
+    )
+    .map(to_u64)
+}
+
+/// 一代里带块的幻灯片数（`locator.slide` 的不同取值）；`hidden` 给出时只数有该隐藏原因的块的幻灯片。
+pub(crate) fn count_slides(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+    hidden: Option<HiddenReason>,
+) -> Result<u64, SqlError> {
+    let reason = hidden.map(|reason| enum_text(&reason));
+    view.query_i64(
+        "SELECT count(DISTINCT slide) FROM prs_block WHERE document_id = ?1 AND generation = ?2 \
+         AND slide IS NOT NULL AND (?3 IS NULL OR hidden = ?3)",
+        &[
+            Param::from(document_id),
+            Param::from(i64::from(generation)),
+            Param::from(reason.as_deref()),
+        ],
+    )
+    .map(to_u64)
+}
+
+/// 一代里名为 `name` 的第一个 `metadata` 块的文本按非负整数读（解析器自己算出的计数，如 `page_count`、`slide_count`）；
+/// 没有该块或文本不是整数时为 `None`。
+pub(crate) fn metadata_count(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+    name: &str,
+) -> Result<Option<u64>, SqlError> {
+    let (_, attrs) = kind_columns(&BlockKind::Metadata {
+        name: name.to_string(),
+    });
+    let text = view.query_opt(
+        "SELECT text FROM prs_block WHERE document_id = ?1 AND generation = ?2 \
+         AND kind = 'metadata' AND attrs = ?3 ORDER BY seq LIMIT 1",
+        &[
+            Param::from(document_id),
+            Param::from(i64::from(generation)),
+            Param::from(attrs.as_deref()),
+        ],
+        |row| row.get_text(0),
+    )?;
+    Ok(text.and_then(|text| text.trim().parse().ok()))
 }
 
 /// 一个待落库的外部引用。

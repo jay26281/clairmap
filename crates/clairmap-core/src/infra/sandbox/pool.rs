@@ -1210,10 +1210,12 @@ impl<'v> Dispatcher<'v> for Broker<'_, 'v> {
             vault,
             ids,
             passwords,
+            ocr_cache,
+            ocr_store,
             ..
         } = job;
-        // `image` 种类的任务带 OCR 设置（ADR-0037 D74 第 2 点、D75 第 3 点）；别的种类不带。
-        let ocr = (kind == WorkerKind::Image).then(|| OcrSettings {
+        // `image` 与 `pdf` 种类的任务带 OCR 设置（ADR-0037 D74 第 2 点、D75 第 3 点；ADR-0038 D85 第 4 点）；别的种类不带。
+        let ocr = matches!(kind, WorkerKind::Image | WorkerKind::Pdf).then(|| OcrSettings {
             enabled: self.ocr.0,
             threads: self.ocr.1,
             budget_ms: ocr_budget_ms(wall_clock),
@@ -1228,6 +1230,8 @@ impl<'v> Dispatcher<'v> for Broker<'_, 'v> {
             block_size: input.block_size(),
             passwords,
             ocr,
+            ocr_cache,
+            ocr_store,
         });
         let ticket = self.next_ticket;
         self.next_ticket += 1;

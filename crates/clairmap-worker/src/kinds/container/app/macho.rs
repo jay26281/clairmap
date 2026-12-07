@@ -180,6 +180,7 @@ fn cfstrings(data: &[u8], file: &[u8], mappings: &[Mapping], is_64: bool) -> Vec
         let utf16_like = flags & 0x0100 != 0 || odd_nuls * 2 >= length as usize;
         let text = if utf16_like {
             #[allow(
+                unknown_lints,
                 clippy::chunks_exact_to_as_chunks,
                 reason = "2 字节的 UTF-16 码元，手写索引最清楚"
             )]

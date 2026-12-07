@@ -217,3 +217,522 @@ fn prs_009_no_ocr_then_ocr_pending_recognizes_the_image_later() {
         assert_eq!(count(&again, "taken"), 0, "{again}");
     }
 }
+
+/// 把登记的三份 OCR 模型拷进沙盒安装的 `runtime/ocr/`。没设 `CLAIRMAP_OCR_MODELS` 时返回 `false`。
+fn install_models(sandbox: &Sandbox) -> bool {
+    let Some(models) = std::env::var_os("CLAIRMAP_OCR_MODELS").map(PathBuf::from) else {
+        return false;
+    };
+    let target = sandbox
+        .root()
+        .join("install")
+        .join("runtime")
+        .join(clairmap_contracts::ocr::MODEL_DIR);
+    std::fs::create_dir_all(&target).expect("创建 ocr 目录");
+    for model in clairmap_contracts::ocr::MODELS {
+        std::fs::copy(models.join(model.file), target.join(model.file)).expect("复制模型");
+    }
+    true
+}
+
+/// 文档的内容块（`doc show --content`）。
+fn content_blocks(sandbox: &Sandbox, document: &str) -> Vec<Value> {
+    let shown = sandbox.json_data(&["doc", "show", document, "--content", "--limit", "10000"]);
+    shown["content"]["blocks"]
+        .as_array()
+        .unwrap_or_else(|| panic!("content.blocks 应是数组：{shown}"))
+        .clone()
+}
+
+/// OCR 缓存（ADR-0038 D86）：识别过的图片在重新解析时取自缓存，识别出的文字不变；`image` 块带 `ocr_cached`。真实的
+/// `clairmap` 加真实的 `image` 种类 worker，需要 `CLAIRMAP_OCR_MODELS`（没设时跳过：没有模型就没有可缓存的结果）。
+#[test]
+fn prs_009_reparse_takes_ocr_lines_from_the_document_cache() {
+    // REQ: SBX-001
+    let Some(worker) = prod_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("ocr-cache", &worker);
+    if !install_models(&sandbox) {
+        eprintln!("跳过：没有设置 CLAIRMAP_OCR_MODELS");
+        return;
+    }
+    sandbox.init();
+    let image = write_file(
+        &sandbox.src(),
+        "截图.png",
+        include_bytes!("../../clairmap-worker/tests/data/image/ocr-lines.png"),
+    );
+    sandbox
+        .run_within(&["import", &path_arg(&image), "--json"], LIMIT)
+        .success();
+    let listed = sandbox.json_data(&["doc", "list"]);
+    let document = listed["documents"][0]["document_id"]
+        .as_str()
+        .expect("文档 ID")
+        .to_string();
+    let lines = |blocks: &[Value]| -> Vec<String> {
+        blocks
+            .iter()
+            .filter(|block| block["origin"] == "ocr")
+            .map(|block| block["text"].as_str().expect("文本").to_string())
+            .collect()
+    };
+    let image_of = |blocks: &[Value]| -> Value {
+        blocks
+            .iter()
+            .find(|block| block["kind"]["type"] == "image")
+            .cloned()
+            .unwrap_or_else(|| panic!("没有 image 块：{blocks:?}"))
+    };
+    let first = content_blocks(&sandbox, &document);
+    let first_lines = lines(&first);
+    assert!(!first_lines.is_empty(), "{first:?}");
+    let first_image = image_of(&first);
+    assert!(first_image["kind"]["ocr_key"].is_string(), "{first_image}");
+    assert!(
+        first_image["kind"].get("ocr_cached").is_none(),
+        "{first_image}"
+    );
+
+    let run = sandbox
+        .run_within(&["doc", "reparse", &document, "--json"], LIMIT)
+        .success()
+        .data();
+    assert_eq!(count(&run, "done"), 1, "{run}");
+    let second = content_blocks(&sandbox, &document);
+    let second_image = image_of(&second);
+    assert_eq!(second_image["kind"]["ocr_cached"], true, "{second_image}");
+    assert_eq!(
+        second_image["kind"]["ocr_key"],
+        first_image["kind"]["ocr_key"]
+    );
+    assert_eq!(lines(&second), first_lines);
+}
+
+/// 拼一份最小的 PDF：一页文字 `line`（ASCII，不含括号与反斜杠）、一个 URI 链接、一个嵌入文件。交叉引用表的偏移由代码现算。
+fn minimal_pdf(line: &str) -> Vec<u8> {
+    let content = format!("BT /F1 12 Tf 72 700 Td ({line}) Tj ET");
+    let content = content.as_bytes();
+    let attachment = b"TEST SAMPLE attachment password=Tz7w2Lc2026\n";
+    let stream = |dict: &str, data: &[u8]| -> Vec<u8> {
+        [
+            format!("<< {dict} /Length {} >>\nstream\n", data.len()).as_bytes(),
+            data,
+            b"\nendstream",
+        ]
+        .concat()
+    };
+    let objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(notes.txt) 7 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>".to_vec(),
+        stream("", content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /URI /URI (https://192.0.2.1/login) >> >>".to_vec(),
+        b"<< /Type /Filespec /F (notes.txt) /EF << /F 8 0 R >> >>".to_vec(),
+        stream("/Type /EmbeddedFile", attachment),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+/// PDF（ADR-0038 D81、D84）：真实的 `clairmap` 加真实的 `pdf` 种类 worker。`.pdf` 直接派给 `pdf` 种类；扩展名是 `.txt`
+/// 的同一份 PDF 由 `text` 种类验魔数后改派过去。文本层成为内容块，URI 动作只记外部引用，嵌入文件作为子文件入库并解析。
+#[test]
+fn prs_003_pdf_text_layer_actions_and_attachments_with_a_real_worker() {
+    // REQ: PRS-005
+    let Some(worker) = prod_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("pdf", &worker);
+    install_models(&sandbox);
+    sandbox.init();
+    let lines = [
+        "TEST SAMPLE jdbc:mysql://192.0.2.15/core",
+        "TEST SAMPLE disguised as txt",
+    ];
+    let pdf = write_file(&sandbox.src(), "报告.pdf", &minimal_pdf(lines[0]));
+    let disguised = write_file(&sandbox.src(), "其实是 PDF.txt", &minimal_pdf(lines[1]));
+    let imported = sandbox
+        .run_within(
+            &["import", &path_arg(&pdf), &path_arg(&disguised), "--json"],
+            LIMIT,
+        )
+        .success()
+        .data();
+    let parse = &imported["parse"];
+    assert_eq!(count(parse, "failed"), 0, "{parse}");
+    assert_eq!(count(parse, "done"), count(parse, "taken"), "{parse}");
+    // 两份 PDF 加附件（两份里的附件内容相同，按内容去重后是一份文档，D61）：至少三个任务都完成
+    assert!(count(parse, "done") >= 3, "{parse}");
+
+    let listed = sandbox.json_data(&["doc", "list"]);
+    let documents = listed["documents"].as_array().expect("documents");
+    let mut seen = Vec::new();
+    for document in documents {
+        let id = document["document_id"].as_str().expect("文档 ID");
+        let detail = sandbox.json_data(&["doc", "show", id]);
+        if detail["parse"]["parser_id"] != "clairmap.pdf" {
+            continue;
+        }
+        let blocks = content_blocks(&sandbox, id);
+        let text: Vec<String> = blocks
+            .iter()
+            .filter(|block| block["kind"]["type"] == "text_line")
+            .filter_map(|block| block["text"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(text.len(), 1, "{blocks:?}");
+        seen.push(text[0].clone());
+        assert!(
+            blocks.iter().any(|block| block["kind"]["type"] == "member"),
+            "附件有 member 块：{blocks:?}"
+        );
+        // doc show 的按格式统计（D89 第 1 点）：一页、没有扫描页与 OCR 行、一个 URI 动作、一个附件
+        assert_eq!(
+            detail["parse"]["stats"],
+            serde_json::json!({
+                "pages": 1, "scanned_pages": 0, "ocr_lines": 0, "actions": 1, "attachments": 1
+            }),
+            "{detail}"
+        );
+    }
+    // `.pdf` 直接派给 pdf 种类，`.txt` 由 text 种类改派：两份都由 clairmap.pdf 解析
+    seen.sort();
+    let mut expected: Vec<String> = lines.iter().map(|line| (*line).to_string()).collect();
+    expected.sort();
+    assert_eq!(seen, expected, "{listed}");
+    let status = sandbox
+        .run_within(&["parse", "status", "--json"], LIMIT)
+        .success()
+        .data();
+    for state in ["queued", "running", "failed", "held"] {
+        assert_eq!(tasks_in(&status, state), 0, "{state}：{status}");
+    }
+}
+
+/// 扫描件 PDF（ADR-0038 D85、D86）：语料里那份两页扫描、一页电子版的困难认定汇总表，经真实的 `clairmap` 与 `pdf` 种类
+/// worker 解析。扫描页整页渲染后识别，只有扫描页上才有的两个埋入值（辅导员与复核人的签名栏）能在 OCR 行里找到；页面的
+/// `image` 块带缓存键，重新解析时取自本文档的 OCR 缓存（`ocr_cached`），识别出的文字不变。需要 `CLAIRMAP_OCR_MODELS`
+/// （没设时跳过）。
+#[test]
+fn prs_009_scanned_pdf_from_the_corpus_is_recognized_and_cached() {
+    // REQ: PRS-010
+    let Some(worker) = prod_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("pdf-ocr", &worker);
+    if !install_models(&sandbox) {
+        eprintln!("跳过：没有设置 CLAIRMAP_OCR_MODELS");
+        return;
+    }
+    sandbox.init();
+    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/corpus/education/学生工作处/资助中心")
+        .join("家庭经济困难学生认定申请汇总表（扫描件，计科2601班）.pdf");
+    let bytes = std::fs::read(&corpus).expect("语料里的扫描件");
+    let pdf = write_file(&sandbox.src(), "汇总表（扫描件）.pdf", &bytes);
+    let imported = sandbox
+        .run_within(&["import", &path_arg(&pdf), "--json"], LIMIT)
+        .success()
+        .data();
+    let parse = &imported["parse"];
+    assert_eq!(
+        (count(parse, "done"), count(parse, "failed")),
+        (1, 0),
+        "{parse}"
+    );
+    let listed = sandbox.json_data(&["doc", "list"]);
+    let document = listed["documents"][0]["document_id"]
+        .as_str()
+        .expect("文档 ID")
+        .to_string();
+    let detail = sandbox.json_data(&["doc", "show", &document]);
+    assert_eq!(detail["parse"]["parser_id"], "clairmap.pdf", "{detail}");
+    assert!(has_flag(&detail, "ocr_applied"), "{detail}");
+    assert!(!has_flag(&detail, "partial_failure"), "{detail}");
+    // doc show 的按格式统计（D89 第 1 点）：三页里两页是扫描页
+    let stats = &detail["parse"]["stats"];
+    assert_eq!(
+        (&stats["pages"], &stats["scanned_pages"]),
+        (&serde_json::json!(3), &serde_json::json!(2)),
+        "{detail}"
+    );
+    assert!(
+        stats["ocr_lines"].as_u64().is_some_and(|lines| lines > 0),
+        "{detail}"
+    );
+
+    let ocr_text = |blocks: &[Value]| -> String {
+        blocks
+            .iter()
+            .filter(|block| block["origin"] == "ocr")
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let page_images = |blocks: &[Value]| -> Vec<Value> {
+        blocks
+            .iter()
+            .filter(|block| block["kind"]["type"] == "image")
+            .cloned()
+            .collect()
+    };
+    let first = content_blocks(&sandbox, &document);
+    let text = ocr_text(&first);
+    // 这两个名字只在扫描页的签名栏里（电子版那一页没有），只能靠 OCR 找到。
+    for planted in ["白若曦", "潘晓雯"] {
+        assert!(text.contains(planted), "OCR 行里应有埋入值");
+    }
+    let images = page_images(&first);
+    assert_eq!(images.len(), 2, "两页扫描页各一个 image 块：{images:?}");
+    // 整页渲染的 image 块框住整页（A4，pt），页码是两页扫描页。
+    for (image, page) in images.iter().zip([1, 2]) {
+        assert_eq!(image["kind"]["ocr"], "done", "{image}");
+        assert!(image["kind"]["ocr_key"].is_string(), "{image}");
+        assert_eq!(image["locator"]["page"], page, "{image}");
+        assert_eq!(
+            image["locator"]["bbox"],
+            serde_json::json!([0, 0, 595, 842])
+        );
+    }
+
+    let run = sandbox
+        .run_within(&["doc", "reparse", &document, "--json"], LIMIT)
+        .success()
+        .data();
+    assert_eq!(count(&run, "done"), 1, "{run}");
+    let second = content_blocks(&sandbox, &document);
+    let cached = page_images(&second);
+    assert_eq!(cached.len(), 2);
+    for (before, after) in images.iter().zip(&cached) {
+        assert_eq!(after["kind"]["ocr_cached"], true, "{after}");
+        assert_eq!(after["kind"]["ocr_key"], before["kind"]["ocr_key"]);
+    }
+    assert_eq!(ocr_text(&second), text);
+}
+
+/// 文档里的截图（ADR-0038 D85 第 3 点，PRS-010）：语料里一份 docx 与一份 pptx 经真实的 `clairmap` 与 worker 解析。
+/// 核心把内嵌图片展开成子文件（`embedded_image`），`image` 种类识别它们；只画在截图里、正文里没有的埋入值（docx 的
+/// 认证账号与口令，pptx 拓扑图里的地址与设备名）能在子文件的 OCR 行里找到。`doc show` 带文字处理与演示文稿的统计。
+/// 需要 `CLAIRMAP_OCR_MODELS`（没设时跳过）。
+#[test]
+fn prs_010_screenshots_inside_office_documents_are_recognized() {
+    // REQ: PRS-009
+    let Some(worker) = prod_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("office-screenshots", &worker);
+    if !install_models(&sandbox) {
+        eprintln!("跳过：没有设置 CLAIRMAP_OCR_MODELS");
+        return;
+    }
+    sandbox.init();
+    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/corpus");
+    // （语料里的文件，写进沙盒用的名字，只在截图里的埋入值）
+    let cases: [(&str, &str, &[&str]); 2] = [
+        (
+            "education/网络中心/校园网认证系统交接说明（周博文→陈思远）.docx",
+            "认证系统交接说明.docx",
+            &["Lut@0007", "202631010007"],
+        ),
+        (
+            "finance-bank/办公室/2026年信息科技工作汇报.pptx",
+            "信息科技工作汇报.pptx",
+            &["10.12.0.1", "10.12.31.11", "LCB-FW-DMZ01", "10.12.64.0/24"],
+        ),
+    ];
+    for (source, name, _) in &cases {
+        let bytes = std::fs::read(corpus.join(source)).expect("语料里的文档");
+        write_file(&sandbox.src(), name, &bytes);
+    }
+    let imported = sandbox
+        .run_within(&["import", &path_arg(&sandbox.src()), "--json"], LIMIT)
+        .success()
+        .data();
+    let parse = &imported["parse"];
+    assert_eq!(count(parse, "failed"), 0, "{parse}");
+    assert_eq!(count(parse, "done"), count(parse, "taken"), "{parse}");
+
+    let listed = sandbox.json_data(&["doc", "list", "--limit", "1000"]);
+    let documents = listed["documents"].as_array().expect("documents");
+    for (_, name, planted) in &cases {
+        let parent = documents
+            .iter()
+            .find(|document| document["first_file_name"] == *name)
+            .and_then(|document| document["document_id"].as_str())
+            .unwrap_or_else(|| panic!("没有 {name}：{listed}"))
+            .to_string();
+        let detail = sandbox.json_data(&["doc", "show", &parent]);
+        let stats = &detail["parse"]["stats"];
+        if name.ends_with(".docx") {
+            assert_eq!(detail["parse"]["parser_id"], "clairmap.docx", "{detail}");
+            assert!(
+                stats["paragraphs"].as_u64().is_some_and(|n| n > 0),
+                "{detail}"
+            );
+        } else {
+            assert_eq!(detail["parse"]["parser_id"], "clairmap.pptx", "{detail}");
+            assert!(stats["slides"].as_u64().is_some_and(|n| n > 0), "{detail}");
+        }
+        // 父文档的正文里没有这些值（只在截图里）。
+        let native: String = content_blocks(&sandbox, &parent)
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<String>()
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        // 直接子文件里的图片：OCR 行连起来。
+        let children = sandbox.json_data(&["doc", "list", "--parent", &parent, "--limit", "1000"]);
+        let mut ocr = String::new();
+        let mut images = 0;
+        for child in children["documents"].as_array().expect("documents") {
+            let id = child["document_id"].as_str().expect("文档 ID");
+            let blocks = content_blocks(&sandbox, id);
+            if !blocks.iter().any(|block| block["kind"]["type"] == "image") {
+                continue;
+            }
+            images += 1;
+            for block in blocks.iter().filter(|block| block["origin"] == "ocr") {
+                ocr.extend(
+                    block["text"]
+                        .as_str()
+                        .expect("文本")
+                        .chars()
+                        .filter(|ch| !ch.is_whitespace()),
+                );
+            }
+        }
+        assert!(images > 0, "{name} 的内嵌图片展开成了子文件：{children}");
+        for value in *planted {
+            assert!(!native.contains(value), "{name}：埋入值只在截图里");
+            assert!(ocr.contains(value), "{name}：截图里的埋入值应在 OCR 行里");
+        }
+    }
+}
+
+/// 整体加密的 OOXML（ADR-0038 D87 第 4 点，PRS-006）：语料里那份用 Word 口令加密的演练报告，经真实的 `clairmap` 与
+/// `container` 种类 worker 解析。口令本是空的时任务 `blocked`、结果带 `password_required`、没有内容块；`password add`
+/// 加一条不对的口令，任务重排后仍等口令；再加对的那条，任务重排、在 worker 进程里解密后交给 docx 解析器，正文里埋入的值
+/// 都在内容块里，口令本里只有对的那条记了成功（结果只回传口令的下标）。
+#[test]
+fn prs_006_encrypted_docx_waits_for_a_password_and_parses_after_password_add() {
+    // REQ: ING-009
+    let Some(worker) = prod_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("encrypted-ooxml", &worker);
+    sandbox.init();
+    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/corpus/securities/应急演练")
+        .join("2026年交易系统同城灾备切换应急演练报告（加密）.docx");
+    let bytes = std::fs::read(&corpus).expect("语料里的加密 docx");
+    let docx = write_file(&sandbox.src(), "演练报告（加密）.docx", &bytes);
+    let imported = sandbox
+        .run_within(&["import", &path_arg(&docx), "--json"], LIMIT)
+        .success()
+        .data();
+    let parse = &imported["parse"];
+    assert_eq!(count(parse, "failed"), 0, "{parse}");
+    let listed = sandbox.json_data(&["doc", "list"]);
+    let document = listed["documents"][0]["document_id"]
+        .as_str()
+        .expect("文档 ID")
+        .to_string();
+    let blocked = sandbox.json_data(&["doc", "show", &document]);
+    assert!(has_flag(&blocked, "password_required"), "{blocked}");
+    assert!(content_blocks(&sandbox, &document).is_empty());
+    let status = sandbox
+        .run_within(&["parse", "status", "--json"], LIMIT)
+        .success()
+        .data();
+    assert_eq!(tasks_in(&status, "blocked"), 1, "{status}");
+
+    let add = |secret: &str| -> Value {
+        let run = sandbox.run_stdin(
+            &["password", "add", "--stdin", "--json"],
+            format!("{secret}\n").as_bytes(),
+        );
+        assert!(
+            !run.stdout.contains(secret) && !run.stderr.contains(secret),
+            "命令的输出里没有口令"
+        );
+        run.success().data()
+    };
+    // 不对的口令：重排后仍等口令。
+    let wrong = add("not-the-password");
+    assert_eq!(wrong["requeued"], 1, "{wrong}");
+    let still = sandbox.json_data(&["doc", "show", &document]);
+    assert!(has_flag(&still, "password_required"), "{still}");
+    assert!(content_blocks(&sandbox, &document).is_empty());
+
+    // 对的口令（语料清单里作为 credential 埋在别处的那条）：重排、解密、交给 docx 解析器。
+    let right_secret = "Yjyl#0613dr";
+    let right = add(right_secret);
+    assert_eq!(right["requeued"], 1, "{right}");
+    assert_eq!(count(&right["parse"], "failed"), 0, "{right}");
+    let detail = sandbox.json_data(&["doc", "show", &document]);
+    assert_eq!(detail["parse"]["parser_id"], "clairmap.docx", "{detail}");
+    assert!(!has_flag(&detail, "password_required"), "{detail}");
+    assert!(!has_flag(&detail, "encrypted"), "{detail}");
+    let text: String = content_blocks(&sandbox, &document)
+        .iter()
+        .filter_map(|block| block["text"].as_str())
+        .collect::<String>()
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    for planted in [
+        "13324194555",
+        "18771462115",
+        "13779409435",
+        "谷雨",
+        "祁海",
+        "三方存管前置",
+    ] {
+        assert!(text.contains(planted), "没找到 {planted}");
+    }
+    let status = sandbox
+        .run_within(&["parse", "status", "--json"], LIMIT)
+        .success()
+        .data();
+    assert!(tasks_in(&status, "done") >= 1, "{status}");
+    for state in ["queued", "running", "failed"] {
+        assert_eq!(tasks_in(&status, state), 0, "{state}：{status}");
+    }
+
+    // 口令本：对的那条记了一次成功，不对的那条没有。
+    let book = sandbox.json_data(&["password", "list"]);
+    let entries = book["entries"].as_array().expect("entries");
+    let successes = |secret: &str| {
+        entries
+            .iter()
+            .find(|entry| entry["value"] == secret)
+            .and_then(|entry| entry["success_count"].as_u64())
+            .expect("口令本里有这条")
+    };
+    assert_eq!(successes(right_secret), 1, "{book}");
+    assert_eq!(successes("not-the-password"), 0, "{book}");
+}

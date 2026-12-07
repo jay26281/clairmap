@@ -9,7 +9,9 @@
 
 use std::io::{self, Read, Write};
 
-use clairmap_contracts::worker::{FrameHeader, FrameKind, MAX_FRAME_BYTES, ReadRequest};
+use clairmap_contracts::worker::{
+    FrameHeader, FrameKind, MAX_FRAME_BYTES, OcrCacheReply, OcrPlan, ReadRequest,
+};
 use serde::Serialize;
 
 use crate::protocol::{Incoming, Outgoing, Protocol, Role};
@@ -105,7 +107,7 @@ impl<R: Read, W: Write> Conn<R, W> {
         self.send(frame, kind, &payload)
     }
 
-    /// 收一帧：帧头按契约解码（长度先查再分配），载荷读满，再过状态机。只接受核心会发的三种帧。
+    /// 收一帧：帧头按契约解码（长度先查再分配），载荷读满，再过状态机。只接受核心会发的四种帧。
     pub(crate) fn recv(&mut self) -> Result<(FrameKind, Vec<u8>), ConnError> {
         let mut raw = [0_u8; FrameHeader::LEN];
         let first = loop {
@@ -123,6 +125,7 @@ impl<R: Read, W: Write> Conn<R, W> {
             FrameKind::Task => Incoming::Task,
             FrameKind::Probe => Incoming::Probe,
             FrameKind::Data => Incoming::Data { len: header.len },
+            FrameKind::OcrCache => Incoming::OcrCache,
             _ => return Err(ConnError::Broken),
         };
         let size = usize::try_from(header.len).map_err(|_| ConnError::Broken)?;
@@ -146,6 +149,17 @@ impl<R: Read, W: Write> Conn<R, W> {
             return Err(ConnError::Broken);
         }
         Ok(data)
+    }
+
+    /// 报要识别的图片清单，收核心的答复（切片 7，ADR-0038 D86）：缓存命中的行与延长后的识别预算。
+    /// 每个任务最多一次；答复按契约严格解析（未知字段即断开）。
+    pub(crate) fn ocr_plan(&mut self, plan: &OcrPlan) -> Result<OcrCacheReply, ConnError> {
+        self.send_json(Outgoing::OcrPlan, FrameKind::OcrPlan, plan)?;
+        let (kind, payload) = self.recv()?;
+        if kind != FrameKind::OcrCache {
+            return Err(ConnError::Broken);
+        }
+        serde_json::from_slice(&payload).map_err(|_| ConnError::Broken)
     }
 
     /// 敌意测试种类：绕开状态机与长度检查，直接写原始字节并冲刷。
@@ -321,5 +335,54 @@ mod tests {
             assert_eq!(conn.sent(), 0);
         }
         assert!(out.is_empty());
+    }
+
+    // REQ: PRS-009（ocr-plan 发出后收 ocr-cache 并严格解析；带未知字段或回的不是 ocr-cache 都断开，ADR-0038 D86）
+    #[test]
+    fn prs_009_ocr_plan_sends_the_plan_and_reads_the_cache_reply() {
+        use clairmap_contracts::worker::OcrPlanItem;
+        let plan = OcrPlan {
+            items: vec![OcrPlanItem {
+                key: "a".repeat(64),
+                pixels: 100,
+            }],
+        };
+        let reply = br#"{"per_item_ms":30000,"max_budget_ms":31000,"hits":[{"item":0,"lines":[{"text":"x","confidence":0.9,"x":0,"y":0,"width":3,"height":2}]}]}"#;
+        let input = frames(&[(FrameKind::Task, b"{}"), (FrameKind::OcrCache, reply)]);
+        let mut out = Vec::new();
+        {
+            let mut conn = Conn::new(Cursor::new(input), &mut out, Role::Task);
+            conn.send(Outgoing::Hello, FrameKind::Hello, b"{}")
+                .expect("hello");
+            conn.recv().expect("task");
+            let back = conn.ocr_plan(&plan).expect("答复");
+            assert_eq!((back.per_item_ms, back.max_budget_ms), (30_000, 31_000));
+            assert_eq!(back.hits.len(), 1);
+            assert_eq!(back.hits[0].lines[0].text, "x");
+            // 每个任务只能发一次
+            assert_eq!(conn.ocr_plan(&plan).err(), Some(ConnError::Broken));
+        }
+        let sent = split(&out);
+        assert_eq!(sent[1].0, FrameKind::OcrPlan);
+        let back: OcrPlan = serde_json::from_slice(&sent[1].1).expect("JSON");
+        assert_eq!(back, plan);
+
+        for bad in [
+            frames(&[
+                (FrameKind::Task, b"{}"),
+                (
+                    FrameKind::OcrCache,
+                    br#"{"per_item_ms":1,"max_budget_ms":1,"x":1}"#,
+                ),
+            ]),
+            frames(&[(FrameKind::Task, b"{}"), (FrameKind::Data, b"abc")]),
+        ] {
+            let mut out = Vec::new();
+            let mut conn = Conn::new(Cursor::new(bad), &mut out, Role::Task);
+            conn.send(Outgoing::Hello, FrameKind::Hello, b"{}")
+                .expect("hello");
+            conn.recv().expect("task");
+            assert_eq!(conn.ocr_plan(&plan).err(), Some(ConnError::Broken));
+        }
     }
 }

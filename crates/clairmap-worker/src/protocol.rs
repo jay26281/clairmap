@@ -5,7 +5,8 @@
 //!
 //! 状态与核心的表一一对应：`starting` → `idle` → `working` / `probing` → … → `closing`；`reading` 与 `child_data`
 //! 是挂在 `working`、`emitting`、`refs` 上的子状态，结束后回到原状态；`child_data` 里也可以 `read`（成员比输入缓存大时
-//! 边取数边解压边发，`child_reading`），答复后回到 `child_data`（切片 5 第五轮）。
+//! 边取数边解压边发，`child_reading`），答复后回到 `child_data`（切片 5 第五轮）。`planning` 挂在 `working`、`emitting` 上：
+//! 发出 `ocr-plan` 后只能收一个 `ocr-cache`，收到后回到原状态；每个任务最多一次（切片 7，ADR-0038 D86）。
 
 use clairmap_contracts::worker::{DoneStatus, MAX_READ_BYTES};
 
@@ -50,6 +51,8 @@ pub(crate) enum State {
         remaining: u64,
         len: u32,
     },
+    /// 已发 `ocr-plan`：只能收一个 `ocr-cache`，收到后回到原状态（切片 7）。
+    Planning { phase: Phase },
     /// 已发 `done` 或 `probe-result`：不再收发任何帧。
     Closing,
 }
@@ -58,22 +61,36 @@ pub(crate) enum State {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outgoing {
     Hello,
-    Read { len: u32 },
-    Data { len: u32 },
-    Child { size: u64 },
+    Read {
+        len: u32,
+    },
+    Data {
+        len: u32,
+    },
+    Child {
+        size: u64,
+    },
     IrHead,
     IrBlocks,
     IrRefs,
-    Done { status: DoneStatus },
+    /// 切片 7：要识别的图片清单（每个任务最多一次）。
+    OcrPlan,
+    Done {
+        status: DoneStatus,
+    },
     ProbeResult,
 }
 
-/// worker 收到的帧（核心只会发这三种）。
+/// worker 收到的帧（核心只会发这四种）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Incoming {
     Task,
     Probe,
-    Data { len: u32 },
+    Data {
+        len: u32,
+    },
+    /// 切片 7：对 `ocr-plan` 的答复。
+    OcrCache,
 }
 
 /// 状态不允许这一帧。不带任何内容。
@@ -87,6 +104,8 @@ pub(crate) struct Protocol {
     state: State,
     /// 本任务是否已发出过 `child`（`redirect` 只允许在发出任何 `child` 或 IR 帧之前，规范第 7.5 节）。
     child_sent: bool,
+    /// 本任务是否已发出过 `ocr-plan`（每个任务最多一次，ADR-0038 D86）。
+    planned: bool,
 }
 
 impl Protocol {
@@ -95,6 +114,7 @@ impl Protocol {
             role,
             state: State::Starting,
             child_sent: false,
+            planned: false,
         }
     }
 
@@ -109,6 +129,9 @@ impl Protocol {
         if matches!(frame, Outgoing::Child { .. }) {
             self.child_sent = true;
         }
+        if frame == Outgoing::OcrPlan {
+            self.planned = true;
+        }
         self.state = next;
         Ok(())
     }
@@ -118,6 +141,7 @@ impl Protocol {
         let next = match (self.state, frame) {
             (State::Idle, Incoming::Task) if self.role == Role::Task => {
                 self.child_sent = false;
+                self.planned = false;
                 State::Active(Phase::Working)
             }
             (State::Idle, Incoming::Probe) if self.role == Role::Probe => State::Probing,
@@ -132,6 +156,7 @@ impl Protocol {
                 },
                 Incoming::Data { len: got },
             ) if got == len => State::ChildData { phase, remaining },
+            (State::Planning { phase }, Incoming::OcrCache) => State::Active(phase),
             _ => return Err(Illegal),
         };
         self.state = next;
@@ -142,6 +167,11 @@ impl Protocol {
         match (self.state, frame) {
             (State::Starting, Outgoing::Hello) => Ok(State::Idle),
             (State::Probing, Outgoing::ProbeResult) => Ok(State::Closing),
+            (State::Active(phase @ (Phase::Working | Phase::Emitting)), Outgoing::OcrPlan)
+                if !self.planned =>
+            {
+                Ok(State::Planning { phase })
+            }
             (State::Active(phase), frame) => Self::active(phase, self.child_sent, frame),
             (State::ChildData { phase, remaining }, Outgoing::Data { len })
                 if len >= 1 && u64::from(len) <= remaining =>
@@ -226,18 +256,20 @@ mod tests {
             Outgoing::IrHead,
             Outgoing::IrBlocks,
             Outgoing::IrRefs,
+            Outgoing::OcrPlan,
             Outgoing::ProbeResult,
         ];
         all.extend(ALL_STATUS.map(|status| Outgoing::Done { status }));
         all
     }
 
-    fn every_incoming() -> [Incoming; 4] {
+    fn every_incoming() -> [Incoming; 5] {
         [
             Incoming::Task,
             Incoming::Probe,
             Incoming::Data { len: 1 },
             Incoming::Data { len: 7 },
+            Incoming::OcrCache,
         ]
     }
 
@@ -341,6 +373,7 @@ mod tests {
                 Outgoing::Child { size: 0 },
                 Outgoing::Child { size: 3 },
                 Outgoing::IrHead,
+                Outgoing::OcrPlan,
                 Outgoing::Done {
                     status: DoneStatus::Unsupported,
                 },
@@ -376,6 +409,7 @@ mod tests {
             Outgoing::Child { size: 3 },
             Outgoing::IrBlocks,
             Outgoing::IrRefs,
+            Outgoing::OcrPlan,
         ];
         allowed.extend(
             [
@@ -551,6 +585,33 @@ mod tests {
             })
             .expect("改派");
         assert_eq!(fresh.state(), State::Closing);
+    }
+
+    // REQ: PRS-009（ocr-plan 只在 working、emitting 下发、每个任务一次；等答复时什么都不能发、只收 ocr-cache，收到后
+    //       回到原状态；refs 下不能发；下一个任务重新计数，ADR-0038 D86）
+    #[test]
+    fn prs_009_ocr_plan_waits_for_one_cache_reply_and_is_sent_once_per_task() {
+        for (prefix, phase) in [
+            (vec![HELLO, TASK], Phase::Working),
+            (vec![HELLO, TASK, HEAD], Phase::Emitting),
+        ] {
+            let mut protocol = at(Role::Task, &prefix);
+            protocol.send(Outgoing::OcrPlan).expect("清单");
+            assert_eq!(protocol.state(), State::Planning { phase });
+            assert_sends(&protocol, &[]);
+            assert_recvs(&protocol, &[Incoming::OcrCache]);
+            protocol.recv(Incoming::OcrCache).expect("答复");
+            assert_eq!(protocol.state(), State::Active(phase));
+            assert!(protocol.clone().send(Outgoing::OcrPlan).is_err(), "第二次");
+        }
+        let refs = at(Role::Task, &[HELLO, TASK, HEAD, REFS]);
+        assert!(refs.clone().send(Outgoing::OcrPlan).is_err());
+        // 未发清单时收到 ocr-cache 不合法
+        assert!(
+            at(Role::Task, &[HELLO, TASK])
+                .recv(Incoming::OcrCache)
+                .is_err()
+        );
     }
 
     #[test]

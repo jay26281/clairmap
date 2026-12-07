@@ -42,8 +42,6 @@ use crate::modules::audit;
 
 #[allow(unused_imports)]
 pub(crate) use self::error::ProjectError;
-#[allow(unused_imports)]
-pub(crate) use self::lifecycle::open_project_db_read_only;
 #[cfg(test)]
 pub(crate) use self::lifecycle::set_state_for_tests;
 #[allow(unused_imports)]
@@ -53,6 +51,8 @@ pub(crate) use self::lifecycle::{
     finish_delete, has_pending, manifest_digest, name_digest, open_project_db,
     project_dirs_on_disk, project_size, recover_pending, registry_is_empty,
 };
+#[allow(unused_imports)]
+pub(crate) use self::lifecycle::{open_project_db_inspect, open_project_db_read_only};
 #[allow(unused_imports)]
 pub(crate) use self::lock::{LIFECYCLE_LOCK_FILE, LifecycleLock};
 #[cfg(test)]
@@ -193,6 +193,11 @@ pub(crate) struct RegistryEntry {
 /// 只读：`doctor` 用只读连接调用它。
 pub(crate) fn registry_entries(view: &Query<'_>) -> Result<Option<Vec<RegistryEntry>>, SqlError> {
     store::all_entries(view)
+}
+
+/// `project use` 设定的当前项目（上下文）的 ID；没有设定过为 `None`。只读：`doctor` 用只读连接调用它。
+pub(crate) fn context_project(view: &Query<'_>) -> Result<Option<String>, SqlError> {
+    store::current_context(view)
 }
 
 /// 销毁记录的条数。

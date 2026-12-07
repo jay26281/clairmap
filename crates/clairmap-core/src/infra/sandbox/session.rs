@@ -25,13 +25,15 @@ use std::mem;
 use clairmap_contracts::ir::{ParserInfo, QualityFlag};
 use clairmap_contracts::worker::{
     AttemptResult, ChildHeader, Done, DoneStatus, FrameKind, Hello, MAX_FRAME_BYTES,
-    MAX_READ_BYTES, MagicFamily, OcrSettings, PROBE_MAX_ROOTS, PROBE_ROOT_MAX_UTF16, Probe,
-    ProbeResult, ReadRequest, Reason, RootAccess, Task, TaskKind, TaskLimits,
+    MAX_READ_BYTES, MagicFamily, OCR_PLAN_MAX_ITEMS, OcrCacheHit, OcrCacheLine, OcrCacheReply,
+    OcrPlan, OcrSettings, PROBE_MAX_ROOTS, PROBE_ROOT_MAX_UTF16, Probe, ProbeResult, ReadRequest,
+    Reason, RootAccess, Task, TaskKind, TaskLimits,
 };
 use zeroize::{Zeroize, Zeroizing};
 
 use super::AttemptOutcome;
 use super::frame_io::{FrameReader, FrameWriter, ReadError};
+use super::ocr::{Collector, OcrTee};
 use super::validate::{
     ChildDigest, HelloExpect, HelloReject, Identity, IrChecker, IrSink, check_hello,
     decode_control, hex_lower, parse_sha256,
@@ -92,6 +94,24 @@ pub(crate) trait ChildStage {
         size: u64,
         input: &mut dyn Read,
     ) -> Result<(Self::Staged, [u8; 32]), VaultError>;
+}
+
+/// 一个任务的 OCR 缓存与时限延长（ADR-0038 D86，切片 7）：会话收到 `ocr-plan` 时经它查缓存、定下可续期的次数，收到完整
+/// 识别的图时经它续期、把收齐的识别结果交去写缓存。真实现是 `worker.rs` 的 `TaskOcr`（派发时按文档一次读出的缓存、看门狗
+/// 与写缓存的通道）；测试用替身。`Debug` 只输出个数，不输出缓存的文本。
+pub(crate) trait OcrPlanner: std::fmt::Debug {
+    /// 本文档缓存里 `key` 的 OCR 行；没有时 `None`。
+    fn cached(&self, key: &[u8; 32]) -> Option<&[OcrCacheLine]>;
+
+    /// 收到 `ocr-plan`：`misses` 个要现场识别的图片是续期次数的上限（D86 第 2 点）。返回答复里的
+    /// （`per_item_ms`，`max_budget_ms`）。
+    fn plan(&self, misses: u32) -> (u64, u64);
+
+    /// 收到一个完整识别的图（带 `ocr_key`、不是取自缓存）：还有续期次数时把墙钟时限后推一项（每项 30 秒，总上限 4 小时）。
+    fn completed(&self);
+
+    /// 一张图的识别结果收齐了：交去写缓存（边收边存，不等任务结束，D86 第 4 点）。
+    fn store(&self, key: [u8; 32], lines: Vec<OcrCacheLine>);
 }
 
 // ======================================================================
@@ -262,6 +282,8 @@ pub(crate) struct TaskContext<'a> {
     pub(crate) passwords: &'a [Zeroizing<String>],
     /// OCR 设置（`task.ocr`，ADR-0037 D74、D75）：只有 `image` 种类的任务带，原样写进 `task` 控制帧。
     pub(crate) ocr: Option<OcrSettings>,
+    /// OCR 缓存与时限延长（ADR-0038 D86）：带 OCR 设置且打开了 OCR 的任务才有；没有时 `ocr-plan` 是协议违规。
+    pub(crate) planner: Option<&'a dyn OcrPlanner>,
 }
 
 /// 会话怎样结束。
@@ -377,6 +399,10 @@ struct TaskSession<'a, C> {
     child_bytes: u64,
     /// 控制帧载荷的缓冲（含 IR 的明文，结束时清零）。
     buf: Vec<u8>,
+    /// 已收到过 `ocr-plan`（一个任务至多一次，D86 第 1 点）。
+    planned: bool,
+    /// 凑完整识别的图、边收边交给规划器写缓存（打开了 OCR 的任务才用，D86 第 4 点）。
+    collector: Collector,
 }
 
 /// 取数的答复（规范第 8.6 节）：长度、范围、配额检查，读出、计费，回一个恰好 `len` 字节的数据帧。会话主循环与子文件的
@@ -457,6 +483,8 @@ impl<'a, C> TaskSession<'a, C> {
             digests: Vec::new(),
             child_bytes: 0,
             buf: Vec::new(),
+            planned: false,
+            collector: Collector::default(),
         }
     }
 
@@ -520,12 +548,19 @@ impl<'a, C> TaskSession<'a, C> {
                 FrameKind::IrHead => self.phase == Phase::Working,
                 FrameKind::IrBlocks => self.phase == Phase::Emitting,
                 FrameKind::IrRefs => matches!(self.phase, Phase::Emitting | Phase::Refs),
-                // 数据帧只在 child 之后；hello 重复；task、probe 方向不符；probe-result 只由 selfcheck 发。
+                // ocr-plan：打开了 OCR 的任务、首个 ir-refs 之前、至多一次（ADR-0038 D86 第 1 点）。
+                FrameKind::OcrPlan => {
+                    matches!(self.phase, Phase::Working | Phase::Emitting)
+                        && !self.planned
+                        && self.ctx.planner.is_some()
+                }
+                // 数据帧只在 child 之后；hello 重复；task、probe、ocr-cache 方向不符；probe-result 只由 selfcheck 发。
                 FrameKind::Data
                 | FrameKind::Hello
                 | FrameKind::Task
                 | FrameKind::Probe
-                | FrameKind::ProbeResult => false,
+                | FrameKind::ProbeResult
+                | FrameKind::OcrCache => false,
             };
             if !allowed {
                 return Err((Ending::Failed, Reason::ProtocolViolation));
@@ -541,16 +576,42 @@ impl<'a, C> TaskSession<'a, C> {
                     self.ir.head(&self.buf, sink).map_err(failed)?;
                     self.phase = Phase::Emitting;
                 }
-                FrameKind::IrBlocks => self.ir.blocks_frame(&self.buf, sink).map_err(failed)?,
+                FrameKind::IrBlocks => match self.ctx.planner {
+                    Some(planner) => {
+                        let mut tee = OcrTee {
+                            inner: &mut *sink,
+                            collector: &mut self.collector,
+                            planner,
+                        };
+                        self.ir.blocks_frame(&self.buf, &mut tee).map_err(failed)?;
+                    }
+                    None => self.ir.blocks_frame(&self.buf, sink).map_err(failed)?,
+                },
                 FrameKind::IrRefs => {
+                    // ir-refs 之后不再有块：最后一张图的子块已收齐。
+                    self.close_ocr();
                     self.ir
                         .refs_frame(&self.buf, &self.digests, sink)
                         .map_err(failed)?;
                     self.phase = Phase::Refs;
                 }
-                FrameKind::Done => return self.handle_done(sink),
+                FrameKind::OcrPlan => self.handle_ocr_plan(writer)?,
+                FrameKind::Done => {
+                    self.close_ocr();
+                    return self.handle_done(sink);
+                }
                 _ => return Err((Ending::Failed, Reason::Internal)),
             }
+        }
+    }
+
+    /// 不会再有块了（`ir-refs` 或 `done`）：收集器里的最后一张图交去写缓存。worker 中途崩溃或被强杀时不调用：最后那张图
+    /// 的子块可能没收齐，丢弃。
+    fn close_ocr(&mut self) {
+        if let Some(planner) = self.ctx.planner
+            && let Some((key, lines)) = self.collector.close()
+        {
+            planner.store(key, lines);
         }
     }
 
@@ -658,6 +719,71 @@ impl<'a, C> TaskSession<'a, C> {
         });
         self.child_bytes = bytes;
         Ok(())
+    }
+
+    /// `ocr-plan`（ADR-0038 D86 第 1、2 点）：核对清单（1 至上限项、键是 64 位小写十六进制且不重复、像素数至少 1），查本文档的
+    /// 缓存，按未命中的项数定下续期次数的上限（时限按完成的项兑现，不一次给足），答复 `ocr-cache`。命中项的行放不进一帧时按未命中处理（D86 第 1 点）。答复里有 OCR 的
+    /// 明文：自己序列化进清零的缓冲再写，写完清零。
+    fn handle_ocr_plan<W: Write>(&mut self, writer: &mut FrameWriter<W>) -> Result<(), Stop> {
+        let planner = self.ctx.planner.ok_or_else(violation)?;
+        self.planned = true;
+        let plan: OcrPlan = decode_control(&self.buf).map_err(|_| violation())?;
+        if plan.items.is_empty() || plan.items.len() > OCR_PLAN_MAX_ITEMS {
+            return Err(violation());
+        }
+        let mut keys = std::collections::HashSet::with_capacity(plan.items.len());
+        for item in &plan.items {
+            let key = parse_sha256(&item.key).ok_or_else(violation)?;
+            if item.pixels == 0 || !keys.insert(key) {
+                return Err(violation());
+            }
+        }
+        // 留出余量给 budget_ms 与 JSON 外壳：命中项累加到这里为止。
+        let room = (MAX_FRAME_BYTES as usize).saturating_sub(4096);
+        let mut used = 0usize;
+        let mut hits: Vec<OcrCacheHit> = Vec::new();
+        for (index, item) in plan.items.iter().enumerate() {
+            let Some(key) = parse_sha256(&item.key) else {
+                continue;
+            };
+            let Some(lines) = planner.cached(&key) else {
+                continue;
+            };
+            if lines.len() > clairmap_contracts::worker::OCR_CACHE_MAX_LINES {
+                continue;
+            }
+            // 粗估本项序列化后的长度（文本按 JSON 转义最坏 6 倍，另加每行的数值字段）。
+            let estimate = lines
+                .iter()
+                .map(|line| line.text.len().saturating_mul(6).saturating_add(160))
+                .sum::<usize>()
+                .saturating_add(32);
+            if used.saturating_add(estimate) > room {
+                continue;
+            }
+            used += estimate;
+            hits.push(OcrCacheHit {
+                item: u32::try_from(index).map_err(|_| violation())?,
+                lines: lines.to_vec(),
+            });
+        }
+        let misses = u32::try_from(plan.items.len() - hits.len()).unwrap_or(u32::MAX);
+        let (per_item_ms, max_budget_ms) = planner.plan(misses);
+        let mut reply = OcrCacheReply {
+            per_item_ms,
+            max_budget_ms,
+            hits,
+        };
+        let payload = serde_json::to_vec(&reply).map(Zeroizing::new);
+        for hit in &mut reply.hits {
+            for line in &mut hit.lines {
+                line.text.zeroize();
+            }
+        }
+        let mut payload = payload.map_err(|_| (Ending::Failed, Reason::Internal))?;
+        let written = writer.write_frame(FrameKind::OcrCache, &payload);
+        payload.zeroize();
+        written.map_err(write_stop)
     }
 
     /// `done`（规范第 8.4、8.5 节）。

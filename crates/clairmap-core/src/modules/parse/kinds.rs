@@ -2,7 +2,7 @@
 //!
 //! 核心只按**扩展名**（字符串比较）选 worker 种类，不做内容识别；内容识别（魔数、编码、容器内细分）只在 worker 里做（红线 2）。
 //!
-//! - [`kind_for_extension`]：扩展名 → 种类。图片扩展名登记到 [`WorkerKind::Image`]（切片 6）。容器类格式（压缩包、工作簿、邮件、版式、移动应用包，以及 docx 这类“容器种类认得出、
+//! - [`kind_for_extension`]：扩展名 → 种类。图片扩展名登记到 [`WorkerKind::Image`]（切片 6），`pdf` 登记到 [`WorkerKind::Pdf`]（切片 7）。容器类格式（压缩包、工作簿、邮件、版式、移动应用包，以及 docx 这类“容器种类认得出、
 //!   暂不支持”的 ZIP / OLE 文件）登记到 [`WorkerKind::Container`]，省掉一次从 `text` 改派的 worker 启动；
 //!   其余扩展名与“查不到”都落到 [`WorkerKind::Text`]（缺省种类，D51 第 3 点）。
 //! - [`family_for_extension`]：扩展名 → 已知的魔数族。只用于两件事：给 `unsupported` 的结果行算“扩展名不符”标志（D51 第 5 点），
@@ -14,8 +14,8 @@
 //! - [`FAMILY_TABLE`]：族 → 种类。**一个族只登记在它的解析器已经能处理它的时候**：自动重排按这张表判断“这个族现在有没有种类”，
 //!   把解析器还没有落地的族登记进来，会让那些 `unsupported` 的文档每次 `parse run` 都被重排一遍。所以这里只有
 //!   `zip`、`ole`、`7z`、`rar`、`tar`、`gzip`、`bzip2`、`xz` 与 `wxapkg`（容器种类对它们都有处理：`ole` 认不出子类型时也以 `ok` 结束，
-//!   把流名列成 `member` 块），切片 6 起加上六个图片族（`image` 种类）；`docx`、`pptx`、`apk` 这些细分族随各自的解析器登记
-//!   （切片 7、第三波 5c）。
+//!   把流名列成 `member` 块），切片 6 起加上六个图片族（`image` 种类），切片 7 起加上 `pdf`（`pdf` 种类）与 `docx`、`pptx`、
+//!   `doc`、`ppt`（`container` 种类）；`apk` 这些细分族随各自的解析器登记（第三波 5c）。
 //!
 //! worker 一侧的 `kinds/text/magic.rs` 有一份同表的副本（worker 不依赖核心），两边各写一份、测试核对关键项。
 //!
@@ -107,6 +107,8 @@ pub(crate) const EXTENSION_TABLE: &[(&str, WorkerKind)] = &[
     ("tif", WorkerKind::Image),
     ("tiff", WorkerKind::Image),
     ("webp", WorkerKind::Image),
+    // PDF（clairmap.pdf，ADR-0038 D81 第 3 点、D87 第 1 点；切片 7）
+    ("pdf", WorkerKind::Pdf),
 ];
 
 /// 扩展名 → 已知的魔数族（只追加）。用于 `unsupported` 结果行的“扩展名不符”标志与自动重排。
@@ -203,7 +205,8 @@ pub(crate) const EXTENSION_FAMILIES: &[(&str, MagicFamily)] = &[
 /// `unsupported`。其余二进制族（PE、ELF、SQLite、mdb、pcap 与一切认不出的）由 `text` 种类自己做字符串兜底，核心不会收到它们的
 /// `redirect`；收到了也按同样规则处理（没有登记种类 → `unsupported`）。
 ///
-/// 切片 5 起表里的族都登记到了 `container`，切片 6 起图片登记到了 `image`（PDF、RTF 除外：它们的解析器随切片 7）。
+/// 切片 5 起表里的族都登记到了 `container`，切片 6 起图片登记到了 `image`，切片 7 起 PDF 登记到了 `pdf`（RTF 除外：
+/// 附录 B 的 P1“待评测”）。
 pub(crate) const REDIRECT_FAMILIES: &[MagicFamily] = &[
     MagicFamily::Zip,
     MagicFamily::Ole,
@@ -301,6 +304,13 @@ pub(crate) const FAMILY_TABLE: &[(&MagicFamily, WorkerKind)] = &[
     (&MagicFamily::Bmp, WorkerKind::Image),
     (&MagicFamily::Tiff, WorkerKind::Image),
     (&MagicFamily::Webp, WorkerKind::Image),
+    // 切片 7：Office 与 WPS 文档（ADR-0038 D87 第 2 点）。此前记 unsupported 的这几族在下次 parse run 时自动重排。
+    (&MagicFamily::Docx, WorkerKind::Container),
+    (&MagicFamily::Pptx, WorkerKind::Container),
+    (&MagicFamily::Doc, WorkerKind::Container),
+    (&MagicFamily::Ppt, WorkerKind::Container),
+    // 切片 7：PDF（ADR-0038 D81 第 3 点、D87 第 2 点）。此前记 unsupported 的 PDF 在下次 parse run 时自动重排。
+    (&MagicFamily::Pdf, WorkerKind::Pdf),
 ];
 
 /// `MagicFamily` 的全部成员（契约枚举只追加；新增成员时在这里补一行，测试核对 [`REDIRECT_FAMILIES`] 都在其中且没有重复）。
@@ -432,7 +442,7 @@ mod tests {
             );
             assert_ne!(*kind, WorkerKind::Selfcheck);
         }
-        // 容器类格式直接派给 container；查不到的（含文本类与 PDF）落到缺省的 text
+        // 容器类格式直接派给 container；PDF 派给 pdf；查不到的（含文本类）落到缺省的 text
         for extension in [
             "zip", "7z", "docx", "xlsx", "msg", "vsdx", "apk", "wxapkg", "doc", "msi",
         ] {
@@ -442,14 +452,8 @@ mod tests {
                 "{extension}"
             );
         }
-        for extension in [
-            None,
-            Some("txt"),
-            Some("html"),
-            Some("pdf"),
-            Some("evtx"),
-            Some("zzz"),
-        ] {
+        assert_eq!(kind_for_extension(Some("pdf")), WorkerKind::Pdf);
+        for extension in [None, Some("txt"), Some("html"), Some("evtx"), Some("zzz")] {
             assert_eq!(
                 kind_for_extension(extension),
                 WorkerKind::Text,
@@ -546,11 +550,22 @@ mod tests {
         for family in REDIRECT_FAMILIES {
             assert!(ALL_FAMILIES.contains(family), "{family:?}");
         }
+        // 切片 7 起 FAMILY_TABLE 还登记了容器细分出的 Office 族（容器以 `unsupported` 结束时报的族，D51 第 6 点的自动重排按它查）。
+        let office = [
+            MagicFamily::Docx,
+            MagicFamily::Pptx,
+            MagicFamily::Doc,
+            MagicFamily::Ppt,
+        ];
         for (known, _) in FAMILY_TABLE {
             assert!(ALL_FAMILIES.contains(known), "{known:?}");
-            assert!(REDIRECT_FAMILIES.contains(known), "{known:?}");
+            assert!(
+                REDIRECT_FAMILIES.contains(known) || office.contains(known),
+                "{known:?}"
+            );
         }
-        // 切片 5：容器类格式改派到 container（容器类）；切片 6：图片改派到 image（非容器类）；其余族还没有种类
+        // 切片 5：容器类格式改派到 container（容器类）；切片 6：图片改派到 image（非容器类）；切片 7：PDF 改派到 pdf
+        // （容器类：附件回传子文件）；其余族还没有种类
         let images = [
             MagicFamily::Png,
             MagicFamily::Jpeg,
@@ -563,6 +578,8 @@ mod tests {
             let registered = FAMILY_TABLE.iter().any(|(known, _)| *known == family);
             let expected = if images.contains(family) {
                 Some((WorkerKind::Image, false))
+            } else if *family == MagicFamily::Pdf {
+                Some((WorkerKind::Pdf, true))
             } else {
                 registered.then_some((WorkerKind::Container, true))
             };
@@ -583,14 +600,22 @@ mod tests {
                 );
             }
         }
-        // 解析器还没落地的细分族不得登记：docx 等随切片 7，apk 等随第三波；登记了会让 unsupported 的文档每次 parse run 都被重排
+        // 解析器还没落地的细分族不得登记（odt、odp、vsd 等）；登记了会让 unsupported 的文档每次 parse run 都被重排
+        for family in office {
+            assert_eq!(
+                kind_for_family(family),
+                Some((WorkerKind::Container, true)),
+                "{family:?}"
+            );
+        }
+        assert_eq!(
+            kind_for_family(MagicFamily::Rtf),
+            None,
+            "rtf 仍不登记（附录 B 的 P1“待评测”）"
+        );
         for family in [
-            MagicFamily::Docx,
-            MagicFamily::Pptx,
             MagicFamily::Odt,
             MagicFamily::Odp,
-            MagicFamily::Doc,
-            MagicFamily::Ppt,
             MagicFamily::Vsd,
             MagicFamily::EncryptedOffice,
             MagicFamily::Apk,

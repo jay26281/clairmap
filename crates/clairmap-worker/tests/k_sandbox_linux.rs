@@ -343,6 +343,17 @@ fn serve(worker: &mut Worker, task: &Task, input: &[u8]) -> Outcome {
                     .extend(batch.blocks.iter().map(|block| block.text.as_str()));
             }
             FrameKind::IrRefs => {}
+            // OCR 缓存的协商（ADR-0038 D86）：这里没有缓存，答复“全不命中”、不续期（预算就是任务给的）。
+            FrameKind::OcrPlan => {
+                let _: clairmap_contracts::worker::OcrPlan =
+                    serde_json::from_slice(&payload).expect("ocr-plan");
+                let reply = clairmap_contracts::worker::OcrCacheReply {
+                    per_item_ms: 0,
+                    max_budget_ms: task.ocr.as_ref().map_or(0, |ocr| ocr.budget_ms),
+                    hits: Vec::new(),
+                };
+                worker.send_json(FrameKind::OcrCache, &reply);
+            }
             FrameKind::Done => {
                 outcome.done = serde_json::from_slice(&payload).expect("done");
                 break;
@@ -627,4 +638,88 @@ fn prs_009_image_worker_recognizes_text_inside_the_real_sandbox() {
             outcome.done.quality
         );
     }
+}
+
+/// 拼一份最小的 PDF：一页文字、一个 URI 链接（只识别不访问）。交叉引用表的偏移由代码现算。
+fn minimal_pdf() -> Vec<u8> {
+    let content = b"BT /F1 12 Tf 72 700 Td (TEST SAMPLE pdf in sandbox) Tj ET";
+    let objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>".to_vec(),
+        [
+            format!("<< /Length {} >>\nstream\n", content.len()).as_bytes(),
+            content.as_slice(),
+            b"\nendstream",
+        ]
+        .concat(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /URI /URI (https://192.0.2.1/) >> >>".to_vec(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+/// PDF worker 在真实沙箱里跑完一份 PDF（ADR-0038 D88 第 1 点）：与 `image` 一样预加载（锁死前读 OCR 模型，没有模型时照常启动）、
+/// 锁死后用 hayro 解释内容流，全程不触发 seccomp 违规；URI 动作只记外部引用、不访问网络。
+// REQ: PRS-005
+// REQ: SBX-003
+#[test]
+fn sbx_003_pdf_worker_parses_inside_the_real_sandbox() {
+    let input = minimal_pdf();
+    let mut task = task_for(&input);
+    task.format_hint = Some("pdf".into());
+    task.ocr = Some(OcrSettings {
+        enabled: true,
+        threads: 1,
+        budget_ms: 60_000,
+    });
+    let mut worker = Worker::start_with("pdf", 1 << 30, |_| {});
+    expect_confined_hello(&mut worker, "pdf");
+    let outcome = serve(&mut worker, &task, &input);
+    assert!(worker.recv().is_none(), "done 之后标准输出结束");
+    cleanup(&worker);
+    let (exit, cpu_limit_hit, stderr) = worker.finish();
+    assert_eq!(exit.code, Some(0), "{exit:?}");
+    assert!(
+        exit.signal.is_none() && !exit.killed_by_core && !cpu_limit_hit,
+        "不得以 SIGSYS 等信号结束：{exit:?}"
+    );
+    assert_eq!(stderr, 0, "守规矩的 worker 不向标准错误写任何东西");
+    assert_eq!(outcome.done.status, DoneStatus::Ok, "{:?}", outcome.done);
+    assert_eq!(
+        outcome.head.as_ref().map(|head| head.parser.id.as_str()),
+        Some("clairmap.pdf")
+    );
+    assert!(
+        outcome.text.contains("TEST SAMPLE pdf in sandbox"),
+        "{}",
+        outcome.text
+    );
+    assert_eq!(
+        outcome.done.stats.external_refs, 1,
+        "{:?}",
+        outcome.done.stats
+    );
 }

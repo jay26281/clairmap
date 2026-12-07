@@ -24,7 +24,7 @@ use clairmap_contracts::log_cmd::{
     LogVerifyReport,
 };
 use clairmap_contracts::note::NoteAddResult;
-use clairmap_contracts::parse_cmd::{ParseStatus, ParseSummary};
+use clairmap_contracts::parse_cmd::{ParseCacheCleared, ParseStatus, ParseSummary};
 use clairmap_contracts::password_cmd::{PasswordAddResult, PasswordList, PasswordRemoveResult};
 use clairmap_contracts::project::{
     DestroyedProject, ProjectDetail, ProjectList, ProjectSetResult, ProjectSource,
@@ -157,6 +157,11 @@ pub(crate) const RENDERERS: &[(&str, Renderer)] = &[
     ("parse.status", |data| {
         serde_json::from_value(data.clone())
             .map(|status: ParseStatus| parse_status(&status))
+            .ok()
+    }),
+    ("parse.clear-cache", |data| {
+        serde_json::from_value(data.clone())
+            .map(|result: ParseCacheCleared| parse_clear_cache(&result))
             .ok()
     }),
     ("password.add", |data| {
@@ -1566,6 +1571,11 @@ fn password_list(list: &PasswordList) -> String {
     text
 }
 
+/// `parse clear-cache` 的文本输出：一行固定文字，只有删掉的项数。
+fn parse_clear_cache(result: &ParseCacheCleared) -> String {
+    format!("已清空本项目的 OCR 缓存，删除 {} 项。\n", result.removed)
+}
+
 /// `password remove` 的文本输出。
 fn password_remove(result: &PasswordRemoveResult) -> String {
     if result.removed == 0 {
@@ -2065,6 +2075,7 @@ mod tests {
             findings,
             sandbox: None,
             ocr: None,
+            ocr_cache: None,
         }
     }
 
@@ -3171,6 +3182,15 @@ mod tests {
     }
 
     // REQ: ING-009（暂缓的任务、已展开的子文件与耗时估算，ADR-0036 D62 第 3 点）
+    // REQ: PRS-009（OCR 缓存的清空：文本输出只有项数）
+    #[test]
+    fn prs_009_parse_clear_cache_text_is_one_line_with_the_count() {
+        let rendered = text("parse.clear-cache", &serde_json::json!({ "removed": 12 }));
+        assert_eq!(rendered, "已清空本项目的 OCR 缓存，删除 12 项。\n");
+        let rendered = text("parse.clear-cache", &serde_json::json!({ "removed": 0 }));
+        assert_eq!(rendered, "已清空本项目的 OCR 缓存，删除 0 项。\n");
+    }
+
     #[test]
     fn ing_009_parse_summary_lists_held_children_and_the_estimate() {
         let mut data = parse_summary("resume");

@@ -174,6 +174,9 @@ const CORE_FORBIDDEN_PARSERS: &[&str] = &[
     "pdf",
     "pdf-extract",
     "pdfium-render",
+    "hayro",
+    "hayro-interpret",
+    "hayro-syntax",
     // Office 与 OLE 复合文档
     "calamine",
     "docx-rs",
@@ -247,6 +250,11 @@ const WORKER_ONLY_PARSERS: &[&str] = &[
     "kamadak-exif",
     "rqrr",
     "rten",
+    // PDF 的解析、内容流解释与渲染（clairmap.pdf，ADR-0038 D81 第 4 点、取舍 S2；切片 7）。Apache-2.0 OR MIT、纯 Rust、
+    // 不起线程；版本在工作区里用 `=` 锁定，只在 worker 的 `kinds/pdf/engine.rs` 里使用。
+    "hayro",
+    "hayro-interpret",
+    "hayro-syntax",
 ];
 
 /// 只能在容器解析器里使用的解密与 KDF crate（ADR-0036 D65、D66）：ZIP AES 与传统加密的校验、Office 的 AES 加密文档、

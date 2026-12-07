@@ -285,6 +285,16 @@ fn sbx_002_the_kind_registry_marks_containers_and_task_kinds() {
             .container
     );
     assert!(!kind_spec(&test("test_probe")).unwrap().tasks);
+    // 切片 7：pdf 种类是容器类（附件回传子文件）、可锁死，只登记 clairmap.pdf（ADR-0038 D81 第 3 点）
+    let pdf = kind_spec(&WorkerKind::Pdf).expect("pdf");
+    assert!(pdf.tasks && pdf.container && pdf.lockable && pdf.mitigations_off.is_empty());
+    assert_eq!(
+        pdf.parsers
+            .iter()
+            .map(|parser| (parser.id.as_str(), parser.version.as_str()))
+            .collect::<Vec<_>>(),
+        [("clairmap.pdf", "1")]
+    );
 }
 
 /// 环境块只有规范第 3.4 节的白名单，不传 `CLAIRMAP_*` 与用户变量。

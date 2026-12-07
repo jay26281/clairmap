@@ -15,6 +15,7 @@
 //! 走导入模块的公开函数 `ingest::parse_input`，不读 `ing_` 表），提交子文件时交回新建文档的输入长度与种类（[`Published`]）。
 
 use std::collections::HashMap;
+use std::sync::mpsc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -34,8 +35,8 @@ use crate::infra::jobs::{
     self, Claimed, MAX_DEPTH, MAX_TASK_CHILDREN, MAX_TREE_CHILDREN, TreeBudget,
 };
 use crate::infra::sandbox::{
-    AttemptOutcome, Completion, Dispatch, Dispatcher, Prepared, RunAbort, RunContext, StagedChild,
-    StagedIr, StagedResult, vault_reason,
+    AttemptOutcome, Completion, Dispatch, Dispatcher, OcrCacheEntry, OcrStore, Prepared, RunAbort,
+    RunContext, StagedChild, StagedIr, StagedResult, vault_reason,
 };
 use crate::infra::vault::Vault;
 use crate::modules::ingest::{self, ChildInput, ChildSpec, ExpandBatch, IngestError};
@@ -61,8 +62,8 @@ const MAX_EXTERNAL_REFS: u32 = 100_000;
 /// 取数配额：输入长度的倍数，且至少 64 MiB。
 const READ_QUOTA_FACTOR: u64 = 16;
 const READ_QUOTA_MIN: u64 = 64 * MIB;
-/// 墙钟时限的总上限：4 小时。
-const WALL_CLOCK_CAP: Duration = Duration::from_secs(4 * 60 * 60);
+/// 墙钟时限的总上限：4 小时（与 `infra::sandbox::WALL_CLOCK_CAP` 是同一个值）。
+use crate::infra::sandbox::WALL_CLOCK_CAP;
 
 /// 一个任务的输入（按文档 ID 从导入模块的记录查出，见 `inputs::SessionInputs`）。只含 ID、长度、哈希与种类，不含名称与路径。
 #[derive(Clone)]
@@ -203,6 +204,18 @@ pub(crate) trait Lane {
         let _ = tx;
         Ok(0)
     }
+
+    /// 有没有会话交来、还没写库的 OCR 缓存项（ADR-0038 D86 第 4 点：边收边存）。缺省没有。
+    fn ocr_pending(&mut self) -> bool {
+        false
+    }
+    /// 在一个写事务里写入待写的 OCR 缓存项（不清空：事务因数据库忙重试时再写一遍）。缺省什么也不做。
+    fn store_ocr(&mut self, tx: &mut Tx<'_>) -> Result<(), SqlError> {
+        let _ = tx;
+        Ok(())
+    }
+    /// 上一次 [`Lane::store_ocr`] 的事务已提交：清空待写的项。
+    fn ocr_stored(&mut self) {}
 }
 
 /// 本任务的限额（`worker.task.limits`，规范第 6.2、8.5、10 节）。
@@ -277,6 +290,11 @@ pub(crate) struct DispatcherLane<'v, 'r, D> {
     password_ids: HashMap<String, Vec<Option<String>>>,
     /// 每个已取回结果的任务的 `done.password_index`（`next` 记下，`commit` / `commit_blocked` 读）。
     password_index: HashMap<String, Option<u32>>,
+    /// 写 OCR 缓存的通道（D86 第 4 点）：发送端随派发交给会话，接收端在这里；收到的项先放进 `ocr_waiting`，由消费循环
+    /// 在一个写事务里写库。
+    ocr_sender: mpsc::Sender<OcrCacheEntry>,
+    ocr_receiver: mpsc::Receiver<OcrCacheEntry>,
+    ocr_waiting: Vec<OcrCacheEntry>,
 }
 
 impl<'v, 'r, D: Dispatcher<'v>> DispatcherLane<'v, 'r, D> {
@@ -302,6 +320,7 @@ impl<'v, 'r, D: Dispatcher<'v>> DispatcherLane<'v, 'r, D> {
         inputs: &'r dyn Inputs,
         db: &'r Db,
     ) -> Self {
+        let (ocr_sender, ocr_receiver) = mpsc::channel();
         Self {
             dispatcher,
             run,
@@ -313,6 +332,9 @@ impl<'v, 'r, D: Dispatcher<'v>> DispatcherLane<'v, 'r, D> {
             expand: ExpandBatch::new(),
             password_ids: HashMap::new(),
             password_index: HashMap::new(),
+            ocr_sender,
+            ocr_receiver,
+            ocr_waiting: Vec::new(),
         }
     }
 
@@ -453,6 +475,18 @@ impl<'v, 'r, D: Dispatcher<'v>> DispatcherLane<'v, 'r, D> {
             entry_ids: password_ids,
         } = candidates;
         self.password_ids.insert(task.task_id.clone(), password_ids);
+        // 做 OCR 的种类带上本文档的 OCR 缓存（ADR-0038 D86 第 3 点）：缓存只是加速，读不出来按空缓存派发。
+        let ocr_cache = if does_ocr(&worker_kind) {
+            self.db
+                .read(|view| super::ocr_cache::load(view, &task.subject_id))
+                .unwrap_or_default()
+        } else {
+            crate::infra::sandbox::OcrCacheSet::default()
+        };
+        let ocr_store = does_ocr(&worker_kind).then(|| OcrStore {
+            document_id: task.subject_id.clone(),
+            sender: self.ocr_sender.clone(),
+        });
         let config = self.run.config;
         Ok(Dispatch {
             task_id: task.task_id.clone(),
@@ -473,8 +507,15 @@ impl<'v, 'r, D: Dispatcher<'v>> DispatcherLane<'v, 'r, D> {
             vault: self.vault,
             ids: self.ids,
             passwords,
+            ocr_cache,
+            ocr_store,
         })
     }
+}
+
+/// 做 OCR 的种类（任务带 `task.ocr`、可以发 `ocr-plan`）：`image`（切片 6）与 `pdf`（切片 7，ADR-0038 D85 第 4 点）。
+pub(crate) fn does_ocr(kind: &WorkerKind) -> bool {
+    matches!(kind, WorkerKind::Image | WorkerKind::Pdf)
 }
 
 impl<'v, D: Dispatcher<'v>> Lane for DispatcherLane<'v, '_, D> {
@@ -627,6 +668,24 @@ impl<'v, D: Dispatcher<'v>> Lane for DispatcherLane<'v, '_, D> {
         // D61 第 4 点：批次建了就记 `done`。失败（库里的记录自相矛盾、SQL 失败）由调用方退回不带这一步的收尾。
         ingest::finish_expand_batch(tx, &self.expand).map_err(|error| ingest_reason(&error))?;
         Ok(self.expand.published())
+    }
+
+    fn ocr_pending(&mut self) -> bool {
+        while let Ok(entry) = self.ocr_receiver.try_recv() {
+            self.ocr_waiting.push(entry);
+        }
+        !self.ocr_waiting.is_empty()
+    }
+
+    fn store_ocr(&mut self, tx: &mut Tx<'_>) -> Result<(), SqlError> {
+        for entry in &self.ocr_waiting {
+            super::ocr_cache::store(tx, entry)?;
+        }
+        Ok(())
+    }
+
+    fn ocr_stored(&mut self) {
+        self.ocr_waiting.clear();
     }
 
     fn shutdown(&mut self) {

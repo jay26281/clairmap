@@ -219,6 +219,17 @@
   - 测试与评测：真实沙箱里跑完一张图的测试；畸形图片的确定性变异测试（解码炸弹、超大尺寸声明、500 帧 GIF、IFD 成环的 TIFF 等）；`cargo xtask eval-parse --ocr-models` 加字符准确率指标（真值取 manifest 的 `ocr_text`）；成功率的“完全成功”口径里 `ocr_applied` 不扣分（用户 2026-12-05 定）；调试构建给 rten 系列与图片解码器开 `opt-level = 3`。
   - 规范与文档：sandbox.md（`image` 种类、OCR 时限与图片上限、`task.ocr`、第 17.7 节）、ir.md（`qr_code`、`image` 新属性、`ocr_skipped`、图片与占位块的映射）、command-api.md（`--no-ocr`、`--ocr-pending`、`ocr.threads`、OCR 的 doctor 编码）；ADR-0037 改为已接受并加实现回写；决策记录登记 D71–D80、D4 技术选型的 OCR 两行改为 rten；需求清单 v0.14（PRS-009、PLT-003、PRS-014 的文字与附录 B 的图片一行）；M1 验收记录补切片 6 的各需求行。
   - Windows 补验与中文 OCR 基线（2026-12-05，ADR-0037 实现回写第 16 条）：`cargo xtask eval-parse` 在 Windows 上改为先把 worker 拷进运行时目录并授读权限、再经 `clairmap_platform::sandbox::launch` 启动（原来用标准库直接起，过不了 worker 的句柄自检，全部以 87 退出）；OCR 报告加按字符类别（中文 / 其余）的准确率。基线（仓库里 Windows 生成的语料，133 张图片）：合计 91.5%，中文 93.0%、其余 92.3%；准确率目标由用户定为合计与中文都 ≥ 90%（D80），基线达标，报告给出判定；解析成功率与 Linux 相同。Windows 上 `cargo xtask ci` 通过，真模型的 worker 测试与命令层补做 OCR 的端到端测试通过。
+- 切片 7 的设计（ADR-0038，D81–D90；用户 2026-12-06 同意 S1–S7 全按建议，其中五项附条件）：PDF、Office 与 WPS 文档、Word 修订、OCR 缓存与文档内嵌截图全部用 Rust，不引入内置 Python；需求清单 v0.15（PRS-013 由 M1 移到 M2，PLT-003 的验收、附录 B 的 Office 与 PDF 三行随之修改）；修订 ADR-0021、ADR-0004 的 PDF 选型与 ADR-0037 D77。
+- 切片 7：PDF、Office 与 WPS 文档、Word 修订、OCR 缓存与内嵌截图（ADR-0038）：
+  - docx 与 pptx（`clairmap.docx`、`clairmap.pptx`，D82、D83）：正文、标题、列表、带跨行跨列的表格、页眉页脚、脚注尾注、文本框；docx 的修订（插入与删除，带作者与时间，删除的文字带“隐藏 / 修订”）、批注作者、隐藏文字；幻灯片按演示顺序、标题在前，备注、隐藏幻灯片与隐藏形状、新旧两种批注；属性、宏与 VBA、外部引用只记录（远程模板、外部链接与图片、UNC、`INCLUDEPICTURE` / `INCLUDETEXT` / `HYPERLINK` 域）；嵌入图片与对象回传为子文件并留占位块。部件至多 10,000 个，沿用 D62 的炸弹判定，XML 不展开实体。
+  - doc 与 ppt（含 wps、dps；`clairmap.doc`、`clairmap.ppt`，D81 第 5 点）：自写读取——doc 按 FIB 与分段表还原正文、按单元格标记还原表格行、域只留结果并记录目标；ppt 按记录树取每张幻灯片的文本原子、备注与隐藏标记；图片与 OLE 对象回传为子文件；老式 RC4 加密只识别；读不出时退回字符串提取（`unparsed_format` 与 `partial_failure`）。
+  - 新种类 `pdf`（`clairmap.pdf`，D84、D85）：hayro 0.9.0（锁定版本，只在 `kinds/pdf/engine.rs` 后面）；文字按基线成行，同一基线上相隔较远的几段用制表符连成一行并带坐标；映射不出的页按扫描页识别并标新的质量标记 `garbled_text_layer`；属性与 XMP；`URI` / `Launch` / JavaScript 等动作只识别、绝不执行；附件回传为子文件；表单域的值；用户口令按候选试、只设属主口令的直接打开；扫描页按 200 dpi（至多 300 dpi）渲染后整页 OCR，文本页上的图片在本进程里识别；页数、单页渲染像素、每页图片与识别行数、Form XObject 嵌套、每页操作符都有上限。`doctor` 加 `PDF_KIND_UNAVAILABLE`。
+  - OCR 缓存与扫描件的时限（D86）：协议加 `0x0C ocr-plan` 与 `0x0D ocr-cache` 两个帧与 `planning` 子状态；parse 模块的迁移 0003 建 `prs_ocr_cache`（只在同一份文档内复用，键含图片像素的哈希与 OCR 配置标识，PDF 页面图另含渲染器与分辨率）；识别结果边收边存（消费循环至多每 2 秒一批）；按完成的图续期，每完成一项后推 30 秒（暂定），总上限 4 小时；新命令 `parse clear-cache`（审计 `ocr_cache_clear`），`doctor` 报 `OCR_CACHE`。`image` 与 `pdf` 种类共用 OCR 任务代码。
+  - 整体加密的 docx / pptx / xlsx 用口令本解密（取舍 S7，PRS-006 的提前部分）：Agile（SHA-1 / 256 / 384 / 512、AES-CBC，校验 HMAC）与 Standard（SHA-1、AES-ECB），解出的包在同一进程里交给对应解析器，明文不落盘、不作为子文件，只回报口令下标。
+  - `doc show` 的按格式统计（D89 第 1 点）：PDF 的页数、扫描页、OCR 行、动作与附件；docx / doc 的段落、表格、批注、插入 / 删除修订、隐藏文字；pptx / ppt 的幻灯片、隐藏幻灯片、备注（`cli.doc-detail` 加可选的 `parse.stats`）。
+  - 评测：`cargo xtask eval-parse` 覆盖新格式，候选口令文件支持 `[行业]` 分节，PDF 的 OCR 准确率单列；D59 的口径补充（用户 2026-12-06 定）：`no_text_layer` 与 `garbled_text_layer` 在文档同时带 `ocr_applied` 时不扣分，单独出现仍算 partial；全语料完全成功率 95.8%、不失败率 100.0%（补充之前的口径下是 95.1%），各格式的召回数字记进 ADR-0038 D90；Windows 上的补验见 ADR-0038 实现回写第 9 条。
+  - 测试：各解析器的 `prs_003` / `prs_004` / `prs_005` / `prs_006` / `prs_009` / `prs_010` 用例；真实沙箱里的 `pdf` 种类与敌意 PDF 的变异测试；端到端的 PDF、扫描件识别与缓存命中、内嵌截图识别、加密 docx 等口令；升级测试的冻结点 `slice_7`。
+  - 规范与文档：sandbox.md（`pdf` 种类、两个新帧与 `planning`、PDF 的 OCR 流程）、ir.md（Office 与 PDF 的映射、`garbled_text_layer`、`revision`）、command-api.md（`parse clear-cache`、`doc show` 的统计、新的 doctor 编码）；ADR-0038 改为已接受并加实现回写；决策记录登记 D81–D90；M1 验收记录补切片 7 的各需求行。
 
 ### Changed
 
@@ -305,6 +316,8 @@
 
 ### Fixed
 
+- 文本种类识别整体加密的 Office 时，3.2 版误判为 Agile，Standard 加密的算法与密钥长度偏移不对（切片 7 一并修正）。
+- `cargo clippy` 在当前稳定版上的两处报错：测试里的 `needless_range_loop`，以及 `allow` 新 lint 名时稳定版报未知 lint（同一属性里加 `unknown_lints`）。
 - 崩溃矩阵（Windows）：对照组 `sec_008_hostile_control_without_exclusion_is_detected` 在 windows-2022 运行器上偶发失败，
   让 `windows-2022-checks` 的基线一步变红。原因是检测漏看，不是 WER 没介入：对照组的探针带着 `proc_dacl`，父进程是它的
   WerFault 打不开它，8–25 毫秒就退出，而主循环两次检查之间隔 25–48 毫秒（运行器上 20 次对照每次都拉起了它，主循环只看到 3 次）。

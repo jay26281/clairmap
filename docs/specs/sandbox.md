@@ -1218,7 +1218,7 @@ worker 怎样结束（两个平台相同）：
 | 容器类 | 能否回传子文件 |
 | 扩展名与魔数族 | 分派与改派用（第 7.5 节） |
 
-切片 6 结束时的生产种类（ADR-0035 D51、ADR-0036 D60、ADR-0037 D71；启动参数是 `<种类标识> <协议版本>`，同一个可执行文件）：
+切片 7 起的生产种类（ADR-0035 D51、ADR-0036 D60、ADR-0037 D71、ADR-0038 D81；启动参数是 `<种类标识> <协议版本>`，同一个可执行文件）：
 
 | 种类 | 运行时 | 可锁死 | 容器类 | 解析器（版本均为 1） |
 |---|---|---|---|---|
@@ -1226,12 +1226,14 @@ worker 怎样结束（两个平台相同）：
 | `text` | Rust | 是 | 否 | `clairmap.text`、`clairmap.config`、`clairmap.table`、`clairmap.strings`、`clairmap.html`、`clairmap.drawio`、`clairmap.keys`、`clairmap.connection`、`clairmap.reg`、`clairmap.evtx`、`clairmap.provision`、`clairmap.identify` |
 | `container` | Rust | 是 | 是 | `clairmap.archive`、`clairmap.workbook`、`clairmap.mail`、`clairmap.visio`、`clairmap.ofd`、`clairmap.app`、`clairmap.identify` |
 | `image` | Rust | 是 | 否 | `clairmap.image` |
+| `pdf` | Rust | 是 | 是 | `clairmap.pdf`（切片 7，ADR-0038 D81 第 3 点） |
 
-- 四个种类都不关闭任何缓解策略；测试种类只存在于 `test-kinds` 构建，不进产品。
+- 五个种类都不关闭任何缓解策略；测试种类只存在于 `test-kinds` 构建，不进产品。
 - `clairmap.identify` 同时登记在 `text` 与 `container` 下（同一个 ID、同一个版本）：加密的 Office 是 OLE 容器，由容器种类认出，其余由 `text` 种类处理。
-- `container` 是切片 5 新增的容器类种类（`max_children` 大于 0）：只有它能回传子文件。zip、7z、rar、tar、gzip、bzip2、xz、工作簿、邮件、visio、ofd、移动应用包与 wxapkg 都由它处理；细分在 worker 里做（第 7.5 节）。
+- `container` 是切片 5 新增的容器类种类（`max_children` 大于 0）：只有它与切片 7 的 `pdf`（附件）能回传子文件。zip、7z、rar、tar、gzip、bzip2、xz、工作簿、邮件、visio、ofd、移动应用包与 wxapkg 都由它处理，切片 7 起还有 docx、pptx、doc、ppt（含 wps、dps）与整体加密的 OOXML（给了口令时在本进程里解密，解出的包交给对应解析器，明文不落盘、不作为子文件，ADR-0038 D82 第 4 点；用到的密码学 crate 只在 `kinds/container/` 里）；细分在 worker 里做（第 7.5 节）。
 - `image` 是切片 6 新增的种类（ADR-0037）：png、jpg / jpeg、bmp、gif、tif / tiff、webp。它在“预加载”一步（第 4.6 节）从运行时目录的 `ocr/` 子目录读三份 OCR 模型、核对 SHA-256、建推理图——**不起线程**，加载时关掉推理引擎的图优化（图优化会取引擎的全局线程池）；锁死之后、处理第一个任务时，按 `task.ocr.threads` 建一个显式线程池，推理只用这个池。白名单没有为它增加系统调用；worker 进程里不调用 `available_parallelism` 与 `num_cpus`。模型缺失或哈希不符时种类照常启动，图片照常解析，只是不识别文字（`ocr = skipped_unavailable`，文档带 `ocr_skipped`），由 `doctor` 报出（第 15 节）。
 - `image` 种类的内存上限沿用 `sandbox.memory_mb`（缺省 2048 MB）：推理峰值约 128 MB，解码受像素上限约束（第 6.2 节）。
+- `pdf` 是切片 7 新增的容器类种类（ADR-0038 D81 第 3 点、D88）：只处理 pdf（`text` 种类验魔数后也改派给它）；附件与嵌入文件回传为子文件。与 `image` 一样在预加载一步读入 OCR 模型、不起线程（扫描页与页内截图的识别在本进程里做，D85；渲染单线程，识别用锁死后建的显式线程池，D88 第 1 点）。开了 OCR 且模型可用时先预扫全部页：分类、渲染扫描页与乱码页、解出够大的页面图片，算出图片键发 `ocr-plan`（扫描页的键计入渲染器标识 `hayro-<版本>@<dpi>dpi`；预扫的渲染至多用基础 OCR 预算的一半，之后的页按不会命中的暂定键记进清单），再逐页输出；每完整识别一张图就冲刷一次（D86 第 2 点）。每页至多识别 64 张图片、输出 2,000 行 OCR 文字（超出记 `truncated`）。PDF 引擎 hayro 只进 worker（`WORKER_ONLY_PARSERS`），放在 `kinds/pdf/engine.rs` 的接口后面；URI、Launch 等动作只识别、不访问。每页内容流至多 1,000 万个操作、Form XObject 嵌套至多 32 层、单个流解出至多 256 MiB（超出的页记 `partial_failure`），一份至多 10,000 页（其余记 `truncated`）。
 
 内置的 `selfcheck` 种类：
 
@@ -1390,6 +1392,8 @@ worker 怎样结束（两个平台相同）：
 | `0x09` | `done` | worker → 核心 | `worker.done` |
 | `0x0A` | `probe` | 核心 → worker | `worker.probe`；只发给 `selfcheck` 种类 |
 | `0x0B` | `probe-result` | worker → 核心 | `worker.probe-result`；只由 `selfcheck` 种类发 |
+| `0x0C` | `ocr-plan` | worker → 核心 | `worker.ocr-plan`：本任务要识别的图（图片键与像素数）；只由做 OCR 的种类（`image`、`pdf`）在开了 OCR 时发，每个任务至多一次（ADR-0038 D86 第 1 点） |
+| `0x0D` | `ocr-cache` | 核心 → worker | `worker.ocr-cache`：对 `ocr-plan` 的答复（命中的缓存行、续期规则） |
 
 - 其他类型值、方向不符的帧都是协议违规。
 - 处理任务的种类收到 `probe`、`selfcheck` 收到 `task`，都不会发生（核心不发）；worker 发 `probe-result` 而它不是 `selfcheck`，是协议违规。
@@ -1401,8 +1405,9 @@ worker 怎样结束（两个平台相同）：
 | `starting` | 进程已创建 | `hello` | — | 合格的 `hello` 且外部读回通过 → `idle` |
 | `idle` | 已锁死，等任务 | — | `task`；对 `selfcheck` 是 `probe` | 发出 `task` → `working`；发出 `probe` → `probing` |
 | `probing` | `selfcheck` 正在检查 | `probe-result` | — | 合格的 `probe-result` → `closing` |
-| `working` | 有任务，尚无 IR 帧 | `read`、`child`、`ir-head`、`done` | — | `ir-head` → `emitting` |
-| `emitting` | 已收到 `ir-head` | `read`、`child`、`ir-blocks`、`ir-refs`、`done` | — | 首个 `ir-refs` → `refs` |
+| `working` | 有任务，尚无 IR 帧 | `read`、`child`、`ir-head`、`ocr-plan`、`done` | — | `ir-head` → `emitting`；`ocr-plan` → `planning` |
+| `emitting` | 已收到 `ir-head` | `read`、`child`、`ir-blocks`、`ir-refs`、`ocr-plan`、`done` | — | 首个 `ir-refs` → `refs`；`ocr-plan` → `planning` |
+| `planning` | 有一个未答复的 `ocr-plan` | — | 一个 `ocr-cache` | 答复后回到原状态（规则同 `reading`；`ocr-plan` 每个任务至多一次） |
 | `refs` | 已收到 `ir-refs` | `read`、`ir-refs`、`done` | — | — |
 | `reading` | 有一个未答复的 `read` | — | 一个数据帧 | 答复后回到原状态 |
 | `child_data` | `child` 的字节未传完 | 数据帧、`read` | — | 累计等于 `size` 后回到原状态 |
@@ -1462,7 +1467,7 @@ worker 怎样结束（两个平台相同）：
 | `read_block` | 对象的块大小，即取数的计费单位 |
 | `limits` | 见下表 |
 | `ocr` | 可选（切片 6 起，ADR-0037）：只发给 `image` 种类。`enabled`（是否识别文字；为假时记 `skipped_disabled`）、`threads`（推理线程数 1–16：`ocr.threads` 不为 0 时取它，否则 `max(1, 逻辑核数 ÷ worker 并发数)`、至多 4）、`budget_ms`（见第 6.2 节的注）。没有这个字段时不做 OCR |
-| `passwords` | 可选（切片 5 起，ADR-0036 D63 第 1 点）：候选口令，至多 32 个，每个 1–256 字节的 UTF-8。只发给容器类种类、且本项目的口令本非空时才有。口令只经这一帧在内存里交给 worker：不进日志、错误信息、审计细节、尝试记录与临时文件；发送方序列化后的缓冲在写完后清零 |
+| `passwords` | 可选（切片 5 起，ADR-0036 D63 第 1 点）：候选口令，至多 32 个，每个 1–256 字节的 UTF-8。只发给容器类种类（切片 7 起含 `pdf`）、且本项目的口令本非空时才有。口令只经这一帧在内存里交给 worker：不进日志、错误信息、审计细节、尝试记录与临时文件；发送方序列化后的缓冲在写完后清零 |
 
 `task.limits`：
 
@@ -1984,7 +1989,7 @@ failed 的 `detail`（记实际等级）：
 - `SANDBOX_LEVEL` 的依据里同时写明 N 的依据：Windows 的“驱动拒绝”或“依赖过滤平台”；Linux 的“只由 seccomp 保证；Landlock 网络规则可被 MPTCP 绕过，不计入 N”。
 - 密钥目录放在不能限制访问的位置时的警告属于密钥目录的检查项（command-api.md 第 8 节），不在本表；Windows 上它同时命中 `SANDBOX_LOCATION_NOACL` 时两条都报，各说各的风险。
 - Linux 不报 `SANDBOX_NOACL_VOLUME` 与 `SANDBOX_LOCATION_NOACL`（第 3.8 节规则 6）。
-- 切片 6 起，`selfcheck` 试启动成功后再试启动一个 `image` 种类的 worker，只到 `hello`、不发任务（预加载读模型、锁死都与真实解析相同）；起不来报 `OCR_KIND_UNAVAILABLE`（error）。模型文件的检查与这一项都属于 OCR 组件，编码 `OCR_*` 登记在 command-api.md 第 8 节，不在本表（ADR-0037 D79 第 3 点）。
+- 切片 6 起，`selfcheck` 试启动成功后再试启动一个 `image` 种类的 worker，只到 `hello`、不发任务（预加载读模型、锁死都与真实解析相同）；起不来报 `OCR_KIND_UNAVAILABLE`（error）。切片 7 起同样再试启动一个 `pdf` 种类的 worker，起不来报 `PDF_KIND_UNAVAILABLE`（error，ADR-0038 D89 第 3 点）。模型文件的检查与这一项都属于 OCR 组件，编码 `OCR_*` 登记在 command-api.md 第 8 节，不在本表（ADR-0037 D79 第 3 点）。
 - 不设容器遗留配置文件的发现项：不再建容器配置文件（第 4.2 节）。
 - 探测结果以结构化字段进 `cli.doctor-report`（新增可选字段），即第 4.11 节表里的全部探测项：
   - Windows：LPAC、lowbox 接口、capability SID 的推导路线、缓解策略的单值或双值形式与逐项读回、本地转储、两处事后调试器、排除登记、WER 组策略、管理员组是否启用、`net_basis`、卷自检的逐项结果（路径、文件系统名、是否支持持久访问控制、自检结果）；

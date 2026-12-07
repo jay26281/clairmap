@@ -1,0 +1,18 @@
+{
+  "$id": "urn:clairmap:schema:cli.parse-clear-cache-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`parse clear-cache` 的输出：只有删掉的项数，没有文档、图片与识别出的文字。",
+  "properties": {
+    "removed": {
+      "description": "删掉的缓存项数（一项是一份文档里的一张图在某个 OCR 配置下的识别结果）；缓存本来是空的为 0。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "removed"
+  ],
+  "title": "ParseCacheCleared",
+  "type": "object"
+}

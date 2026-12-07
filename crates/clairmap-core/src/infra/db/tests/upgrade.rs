@@ -187,6 +187,23 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PROJECT_SEED_SLICE_4,
         check: check_slice_5c,
     },
+    FreezePoint {
+        // 切片 7：项目库的 `prs` 加了第 3 步（OCR 缓存表 `prs_ocr_cache`，ADR-0038 D86）。新表在升级前不存在，没有可补的种子；
+        // 种子沿用切片 4 的，全局库不变。
+        name: "slice_7",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 3),
+        ],
+        seed_global: GLOBAL_SEED_PRJ_V4,
+        seed_project: PROJECT_SEED_SLICE_4,
+        check: check_slice_7,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -273,6 +290,20 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("ing", 3),
             ("nte", 1),
             ("prs", 2),
+        ],
+        0x3f6c_dce1_11c1_a1f6,
+    ),
+    // 切片 7 的冻结点同样沿用切片 4 的种子，摘要不变。
+    (
+        "slice_7",
+        &[("sys", 1), ("aud", 2), ("prj", 4)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 3),
         ],
         0x3f6c_dce1_11c1_a1f6,
     ),
@@ -883,6 +914,18 @@ fn check_slice_5c(upgraded: &Upgraded) {
     check_slice_5b(upgraded);
 }
 
+/// 切片 5 修复之后的数据目录以当前程序打开都会建出 OCR 缓存表；切片 7 的数据目录（项目库 `prs`@3）就是当前状态。
+/// 此前的种子都在，缓存是空的（升级不凭空写缓存）。
+fn check_slice_7(upgraded: &Upgraded) {
+    check_slice_5c(upgraded);
+    let stats = upgraded
+        .session
+        .db
+        .read(parse::ocr_cache_stats)
+        .expect("OCR 缓存统计");
+    assert_eq!(stats, (0, 0, 0));
+}
+
 /// 切片 4 的数据目录（项目库 `prs`@1）以当前程序打开：此前的种子都在；解析结果经 `modules::parse` 的只读接口读得回来
 /// （生效的一代：解析器、识别出的格式、一个块、一个外部引用；`unsupported` 的一行没有块）。
 fn check_slice_4(upgraded: &Upgraded) {
@@ -1474,8 +1517,14 @@ fn nfr_006_upgrade_from_slice_5b_keeps_batch_counts_and_adds_the_stream_counter(
     run_point("slice_5b");
 }
 
-/// 切片 5 修复的数据目录（项目库 `job`@3）就是当前状态：以当前程序打开不迁移、不备份，种子的断言都成立。
+/// 切片 5 修复的数据目录（项目库 `job`@3）以当前程序打开：`prs` 迁移到第 3 步（OCR 缓存表），此前的种子与断言都成立。
 #[test]
 fn nfr_006_upgrade_from_slice_5c_keeps_attempts_and_adds_the_slot_time() {
     run_point("slice_5c");
+}
+
+/// 切片 7 的数据目录（项目库 `prs`@3）就是当前状态：以当前程序打开不迁移、不备份，种子的断言都成立，OCR 缓存是空的。
+#[test]
+fn nfr_006_upgrade_from_slice_7_keeps_everything_and_has_an_empty_ocr_cache() {
+    run_point("slice_7");
 }

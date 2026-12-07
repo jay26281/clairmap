@@ -111,6 +111,14 @@ impl<'e, S> BlockEmitter<'e, S> {
         }
     }
 
+    /// 把攒着的块马上发出（ADR-0038 D86：识别完一张图就发，核心据此续期、边收边存）。
+    pub(crate) fn flush<Sink: crate::frame::IrSink>(
+        &mut self,
+        sink: &mut Sink,
+    ) -> Result<(), crate::frame::ConnError> {
+        self.emitter.flush(sink)
+    }
+
     /// 发射器已停止（块数或输出到了上限）：解析器应停止产出，之后用 `skip` 计略去量。
     pub(crate) fn stopped(&self) -> bool {
         self.emitter.stopped()

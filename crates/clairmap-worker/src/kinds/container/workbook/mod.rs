@@ -481,6 +481,8 @@ impl<'a, 'e, Sink: IrSink, Children: ChildSink> Emitter<'a, 'e, Sink, Children> 
                 ocr: None,
                 ocr_profile: None,
                 child_sha256: sha256.map(|digest| crate::input::hex(&digest)),
+                ocr_key: None,
+                ocr_cached: false,
             },
             text: String::new(),
             locator: Locator {

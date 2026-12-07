@@ -1,4 +1,4 @@
-//! 解析命令：`parse run`、`parse status`、`doc reparse`，以及触发解析的命令共用的入口（ADR-0035 D55；规范 sandbox.md 第 14 节、
+//! 解析命令：`parse run`、`parse status`、`parse clear-cache`、`doc reparse`，以及触发解析的命令共用的入口（ADR-0035 D55；规范 sandbox.md 第 14 节、
 //! command-api.md 第 12 节）。
 //!
 //! # 入口
@@ -28,6 +28,11 @@
 //! （规范第 12.8 节“先入队再消费”）。写事务必须经审计写入口（LOG-003），所以它们各记一条 `parse` 的单事务事件，`detail` 只有
 //! `requeued`（重新入队的个数）；长操作自己的 begin / done（或 failed）两条事件不受影响（第 14.5 节）。
 //!
+//! # OCR 缓存的清空
+//!
+//! `parse clear-cache`（ADR-0038 D86 第 4 点）是一个单事务写，记一条 `ocr_cache_clear`，`detail` 只有 `removed`（删掉的项数）。
+//! 不碰解析队列与解析结果，也不启动沙箱。
+//!
 //! # 红线
 //!
 //! 错误信息、建议与结果数据里没有资料的名称、路径与内容；下一步建议只插值文档 ID。
@@ -40,7 +45,8 @@ use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::config::{OcrConfig, ParseConfig, SandboxConfig, SandboxLevel};
 use clairmap_contracts::parse_cmd::{
-    DocReparseParams, ParseEstimate, ParseRunParams, ParseStatus, ParseStatusParams, ParseSummary,
+    DocReparseParams, ParseCacheCleared, ParseClearCacheParams, ParseEstimate, ParseRunParams,
+    ParseStatus, ParseStatusParams, ParseSummary,
 };
 use clairmap_contracts::system::{MinLevelSource, ProductLocation};
 use clairmap_contracts::worker::{Missing, Reason};
@@ -69,7 +75,7 @@ use crate::runtime::Runtime;
 /// 命令组。
 pub(super) const GROUPS: &[Group] = &[Group {
     name: "parse",
-    summary: "解析：手动消费解析队列、查看解析状态（导入与随手记默认会自动解析，不必手动运行）",
+    summary: "解析：手动消费解析队列、查看解析状态、清空 OCR 缓存（导入与随手记默认会自动解析，不必手动运行）",
 }];
 
 const DEFAULT_LIMIT_HELP: &str = "缺省 100，上限 10000";
@@ -108,6 +114,8 @@ const STATUS_ARGS: &[ArgSpec] = &[
     ArgSpec::option("limit", "条数", DEFAULT_LIMIT_HELP).integer(),
     ArgSpec::option("offset", "条数", "跳过前面的若干条（分页）").integer(),
 ];
+
+const CLEAR_CACHE_ARGS: &[ArgSpec] = &[PROJECT_ARG];
 
 const REPARSE_ARGS: &[ArgSpec] = &[
     ArgSpec::positional("document", "文档", "文档 ID 或前缀，规则同 doc show").required(),
@@ -172,6 +180,27 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .needs_state()
         .next_steps(status_next_steps),
         CommandSpec::engine(
+            "parse.clear-cache",
+            "清空本项目的 OCR 缓存（只影响之后重新解析的速度，不改已有的解析结果）",
+            |engine, params: ParseClearCacheParams| parse_clear_cache(engine, params),
+        )
+        .args(CLEAR_CACHE_ARGS)
+        .examples(&[
+            Example {
+                note: "清空当前项目的 OCR 缓存",
+                command: "clairmap parse clear-cache",
+            },
+            Example {
+                note: "清空指定项目的 OCR 缓存，以 JSON 输出删掉的项数",
+                command: "clairmap parse clear-cache --project 临澜科技 --json",
+            },
+        ])
+        .effect(Effect::Write)
+        .scope(Scope::Project)
+        .audit(&[AuditAction::OcrCacheClear])
+        .needs_state()
+        .sample(sample_clear_cache),
+        CommandSpec::engine(
             "doc.reparse",
             "重新解析一个文档：代次加一入队后接着消费；新一代成功后旧结果的块不再保留",
             |engine, params: DocReparseParams| doc_reparse(engine, params),
@@ -213,6 +242,11 @@ fn sample_run(engine: &Engine, scratch: &Path) -> Value {
         "import",
         json!({ "paths": [sample_tree(scratch)], "no_parse": true }),
     );
+    json!({})
+}
+
+/// `parse clear-cache` 不需要参数：缓存是空的也照常记一条审计事件（`removed = 0`）。
+fn sample_clear_cache(_engine: &Engine, _scratch: &Path) -> Value {
     json!({})
 }
 
@@ -1162,6 +1196,32 @@ fn parse_status(engine: &Engine, params: ParseStatusParams) -> Result<ParseStatu
         .map(|targets| !targets.is_empty())
         .unwrap_or(false);
     Ok(status)
+}
+
+/// `parse clear-cache`（ADR-0038 D86 第 4 点）：一个写事务删掉本项目 `prs_ocr_cache` 的全部行，经审计写入口记一条
+/// `ocr_cache_clear`（`detail` 只有 `removed`：删掉的项数；没有文档、图片与识别出的文字）。缓存只是加速，清空不改任何
+/// 解析结果；之后重新解析的图片重新识别并重新写入缓存。事务失败时写入口另记一条 `failure`（LOG-003）。
+fn parse_clear_cache(
+    engine: &Engine,
+    params: ParseClearCacheParams,
+) -> Result<Reply<ParseCacheCleared>, CommandError> {
+    let (_runtime, session) = write_session(
+        engine,
+        params.project.as_deref(),
+        AuditAction::OcrCacheClear,
+    )?;
+    let removed = session
+        .db
+        .write(
+            OpSpec::new(AuditAction::OcrCacheClear, session.via).target(session.id.clone()),
+            |tx| -> Result<u64, SqlError> {
+                let removed = parse::clear_ocr_cache(tx)?;
+                tx.set_detail(AuditDetail::new().count("removed", removed));
+                Ok(removed)
+            },
+        )
+        .map_err(|error| parse_failure(ParseError::Db(error.into())))?;
+    Ok(Reply::ok(ParseCacheCleared { removed }))
 }
 
 fn doc_reparse(
@@ -3331,5 +3391,110 @@ mod tests {
         let engine = env.engine();
         let status: ParseStatus = ok(&engine, "parse.status", json!({}));
         assert!(spec.suggestions(&json!(status)).is_empty());
+    }
+
+    /// 一段够特别的“识别出的文字”：出现在审计细节、结果数据或提示里都能认出来。
+    const OCR_TEXT: &str = "缓存里的识别文字 TEST-OCR-7f3a";
+
+    /// 给文档写一项 OCR 缓存（图片键由 `seed` 决定），不经解析。
+    fn seed_ocr_cache(engine: &Engine, document: &str, seed: u8) {
+        let session = session(engine);
+        let lines = json!([
+            { "text": OCR_TEXT, "confidence": 0.9, "x": 1, "y": 2, "width": 30, "height": 8 },
+            { "text": "第二行", "confidence": 0.8, "x": 1, "y": 12, "width": 20, "height": 8 }
+        ])
+        .to_string();
+        session
+            .db
+            .write(
+                OpSpec::new(AuditAction::Parse, session.via),
+                |tx| -> Result<(), SqlError> {
+                    parse::insert_ocr_cache_for_tests(tx, document, &[seed; 32], &lines, 2)
+                },
+            )
+            .expect("写缓存");
+    }
+
+    fn ocr_cache_stats(engine: &Engine) -> (u64, u64, u64) {
+        project_db(engine)
+            .read(parse::ocr_cache_stats)
+            .expect("读缓存统计")
+    }
+
+    /// 项目链上 `ocr_cache_clear` 的事件：（结果，target，detail）。
+    fn cache_clear_events(engine: &Engine) -> Vec<(String, Option<String>, Value)> {
+        list_events(&project_db(engine))
+            .expect("事件")
+            .into_iter()
+            .filter(|event| event.action == "ocr_cache_clear")
+            .map(|event| {
+                (
+                    event.outcome.clone(),
+                    event.target.clone(),
+                    event.detail.clone().unwrap_or(Value::Null),
+                )
+            })
+            .collect()
+    }
+
+    // REQ: PRS-009（OCR 缓存可以清空，ADR-0038 D86 第 4 点）
+    // REQ: LOG-001、LOG-004（清空记一条审计事件，细节只有项数，没有识别出的文字）
+    #[test]
+    fn prs_009_parse_clear_cache_removes_every_entry_and_audits_only_the_count() {
+        let env = Env::new();
+        let engine = env.engine();
+        ready(&engine);
+        let a = import_one(&env, &engine, "扫描件甲.png", "not really a png");
+        let b = import_one(&env, &engine, "扫描件乙.png", "not a png either");
+        seed_ocr_cache(&engine, &a, 1);
+        seed_ocr_cache(&engine, &a, 2);
+        seed_ocr_cache(&engine, &b, 3);
+        let (entries, lines, bytes) = ocr_cache_stats(&engine);
+        assert_eq!((entries, lines), (3, 6));
+        assert!(bytes > 0);
+
+        let cleared: ParseCacheCleared = ok(&engine, "parse.clear-cache", json!({}));
+        assert_eq!(cleared, ParseCacheCleared { removed: 3 });
+        assert_eq!(ocr_cache_stats(&engine), (0, 0, 0));
+        // 解析任务与文档不受影响。
+        assert_eq!(latest(&engine, &a).0, "queued");
+        assert_eq!(latest(&engine, &b).0, "queued");
+
+        // 缓存已经是空的：照常成功，删掉 0 项，同样记一条事件。
+        let again: ParseCacheCleared = ok(&engine, "parse.clear-cache", json!({}));
+        assert_eq!(again.removed, 0);
+
+        let runtime = engine.runtime().expect("状态");
+        let events = cache_clear_events(&engine);
+        assert_eq!(
+            events,
+            [
+                (
+                    "success".to_string(),
+                    Some(runtime.default_project_id.clone()),
+                    json!({ "removed": 3 })
+                ),
+                (
+                    "success".to_string(),
+                    Some(runtime.default_project_id.clone()),
+                    json!({ "removed": 0 })
+                ),
+            ]
+        );
+        let notices = engine.take_notices();
+        assert!(
+            notices.iter().all(|notice| !notice.contains(OCR_TEXT)),
+            "{notices:?}"
+        );
+
+        // 参数只有 --project：拼错的键是用法错误；不认识的项目照项目选择的规则报错。
+        let error = fail(&engine, "parse.clear-cache", json!({ "all": true }));
+        assert_eq!(error.code, ErrorCode::Usage);
+        let error = fail(
+            &engine,
+            "parse.clear-cache",
+            json!({ "project": "不存在的项目" }),
+        );
+        assert_eq!(error.code, ErrorCode::NotFound);
     }
 }

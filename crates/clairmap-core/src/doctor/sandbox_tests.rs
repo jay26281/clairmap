@@ -1257,6 +1257,7 @@ fn plt_011_diagnose_adds_the_sandbox_section_without_writing_anything() {
     let ocr_probes = super::super::ocr::OcrProbes {
         model_state: &|_, _| clairmap_contracts::system::OcrModelState::Ok,
         kind_trial: &|_, _| Ok(()),
+        pdf_trial: &|_, _| Ok(()),
     };
     let report: DoctorReport = super::super::diagnose(
         &locations,
@@ -1326,6 +1327,7 @@ fn sbx_004_the_min_level_environment_variable_has_its_own_finding() {
         summary: clairmap_contracts::system::DoctorSummary::default(),
         sandbox: None,
         ocr: None,
+        ocr_cache: None,
     };
     super::super::add_env_findings(
         &mut report,

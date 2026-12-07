@@ -22,6 +22,7 @@ getrandom = "0.4"
 sha2 = "0.11"
 base64 = "0.23"
 # 密钥层级（crypto.md 第 3 节）：HKDF 派生子密钥、HMAC 确定性 ID、设备签名与密钥协商密钥；只在 clairmap-core 的 infra 中使用
+# （hmac 另由 worker 的 kinds/container/ 用于核对整体加密 OOXML 的 dataIntegrity，读懂用户自己的文件格式，D63 第 7 点）
 hkdf = "0.13"
 hmac = "0.13"
 ed25519-dalek = "3"
@@ -94,7 +95,8 @@ x509-parser = { version = "0.18.1", default-features = false }
 # - plist 1.10.5（MIT）：二进制与 XML plist，Info.plist 与 mobileprovision 的内层；依赖 quick-xml 0.42、base64、indexmap、time；
 # - goblin 0.10.7（MIT）：只开 Mach-O 与 ELF 的读取（不开 PE、archive、te），读 ipa 主程序与框架；
 # - zip 9.9.0（MIT）：apk / ipa / hap / aab 都是 ZIP，只开 deflate（flate2 的 zlib-rs 纯 Rust 后端；传输依赖无 C 库）；
-# - aes 0.9、cbc 0.2、pbkdf2 0.13、sha1 0.11（RustCrypto，MIT OR Apache-2.0）：wxapkg 的 PC 端缓存解密（D63 第 7 点放开，
+# - aes 0.9、cbc 0.2、pbkdf2 0.13、sha1 0.11（RustCrypto，MIT OR Apache-2.0）：wxapkg 的 PC 端缓存解密，以及整体加密的
+#   OOXML（Agile / Standard 加密，ADR-0038 D87 第 4 点；另用工作区的 sha2 与 hmac）的解密（D63 第 7 点放开，
 #   xtask 的容器解密规则限定只能出现在 kinds/container/ 下；worker 只解密、不加密，不取系统随机数）。
 plist = { version = "1.10.5", default-features = false }
 goblin = { version = "0.10.7", default-features = false, features = ["std", "mach32", "mach64", "elf32", "elf64"] }
@@ -138,6 +140,15 @@ rqrr = "0.11"
 rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
 rten-tensor = "0.28"
 kamadak-exif = "0.6"
+# PDF（clairmap.pdf，ADR-0038 D81 第 4 点、取舍 S2），只进 clairmap-worker（WORKER_ONLY_PARSERS 把关）：hayro 全家是 Apache-2.0 OR MIT、
+# 纯 Rust、不起线程（V4）。按 S2 的条件 c 锁定精确版本（`=`），升级要重做许可证审计与语料评测；引擎只经 worker 的
+# `kinds/pdf/engine.rs` 使用，换引擎只改那一个文件。
+# - hayro-syntax：对象、交叉引用（含修复）、流解码（含 JBIG2、CCITT、JPEG 2000、DCT）与标准安全处理器的解密；
+# - hayro-interpret：解释内容流（字形的 Unicode 与位置、图片的摆放）；缺省特性内嵌 14 种标准字体的替身与预定义 CMap；
+# - hayro：把页面渲染成像素（扫描页整页 OCR 用，D85；渲染单线程）。
+hayro = "=0.9.0"
+hayro-interpret = "=0.9.0"
+hayro-syntax = "=0.9.0"
 schemars = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

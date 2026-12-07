@@ -1170,6 +1170,52 @@ fn prs_008_unsupported_documents_are_requeued_once_their_family_has_a_kind() {
     );
 }
 
+/// 切片 7（ADR-0038 D87 第 2 点）：此前因“PDF 还没有种类”记 `unsupported` 的文档，在 `pdf` 种类登记之后经公开入口
+/// （按核心登记的种类判断，不注入）自动重新入队，代次加一；再调用一次不再重复入队。
+#[test]
+fn prs_008_unsupported_pdfs_are_requeued_now_that_the_pdf_kind_exists() {
+    let project = TestProject::new();
+    let session = &project.session;
+    enqueue(session, &["p_pdf", "r_rtf"]);
+    let mut lane = FakeLane::new(&[
+        ("p_pdf", &[Step::Redirect(MagicFamily::Pdf)]),
+        ("r_rtf", &[Step::Redirect(MagicFamily::Rtf)]),
+    ]);
+    lane.redirect_known = false;
+    lane.real_unsupported = true;
+    super::run::execute(session, &request(&project, None), &mut lane).expect("运行");
+    assert_eq!(
+        states(session),
+        [
+            state("p_pdf", "unsupported", 1, None),
+            state("r_rtf", "unsupported", 1, None),
+        ]
+    );
+    assert!(super::unsupported_requeue_possible());
+    assert_eq!(
+        write_tx(session, |tx| super::requeue_unsupported(
+            tx,
+            MagicFamily::Pdf,
+            u64::MAX
+        )),
+        1
+    );
+    // RTF 仍没有种类：不动；PDF 已经重新排上，不再重复入队。
+    assert_eq!(
+        write_tx(session, |tx| super::requeue_all_unsupported(tx, u64::MAX)),
+        0
+    );
+    let latest = |subject: &str| {
+        session
+            .db
+            .read(|view| jobs::latest_task(view, subject))
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(latest("p_pdf").generation, 1);
+    assert_eq!(latest("r_rtf").generation, 0);
+}
+
 // ---------------------------------------------------------------------------------------------
 // 输入查询（D54 第 7 点、D52 第 9 点）
 // ---------------------------------------------------------------------------------------------
@@ -1246,7 +1292,8 @@ fn prs_002_session_inputs_take_the_extension_from_the_first_provenance_and_give_
     assert_eq!(spec.worker_kind, WorkerKind::Container);
     assert!(spec.container, "docx 是容器类");
 
-    // 文档不存在为 `None`；族 → 种类与核心的分派表一致：容器类的族登记了 `container`，其余族还没有。
+    // 文档不存在为 `None`；族 → 种类与核心的分派表一致：容器类的族登记了 `container`，PDF 登记了 `pdf`（切片 7），
+    // RTF 这类族还没有。
     assert!(inputs.input("doc_missing").unwrap().is_none());
     for family in super::ALL_FAMILIES {
         assert_eq!(
@@ -1259,7 +1306,11 @@ fn prs_002_session_inputs_take_the_extension_from_the_first_provenance_and_give_
         inputs.kind_for(MagicFamily::Zip),
         Some((WorkerKind::Container, true))
     );
-    assert_eq!(inputs.kind_for(MagicFamily::Pdf), None);
+    assert_eq!(
+        inputs.kind_for(MagicFamily::Pdf),
+        Some((WorkerKind::Pdf, true))
+    );
+    assert_eq!(inputs.kind_for(MagicFamily::Rtf), None);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1948,6 +1999,7 @@ fn text_meta(millis: u64) -> DocMeta {
         bytes: text_bytes_for(millis),
         container: false,
         image: false,
+        pdf: false,
     }
 }
 
@@ -1980,6 +2032,7 @@ const SMALL_CONTAINER: DocMeta = DocMeta {
     bytes: 100,
     container: true,
     image: false,
+    pdf: false,
 };
 
 /// 带长树提醒的一次运行（`confirm_minutes` 与交互钩子由用例给）。
@@ -2077,6 +2130,7 @@ fn ing_009_estimate_tree_sums_pending_tasks_and_divides_by_workers() {
             bytes: 0,
             container: false,
             image: false,
+            pdf: false,
         },
     );
     let all = estimate_of(session, &lane, None, 4, 30);
@@ -2123,6 +2177,7 @@ fn ing_009_model_for_fits_from_recorded_attempts_or_falls_back_to_builtin() {
                 bytes: i * 512 * 1024,
                 container: false,
                 image: false,
+                pdf: false,
             },
         );
         lane.durations.insert(subject.clone(), 10 + i);
@@ -2181,6 +2236,7 @@ fn ing_009_model_for_fits_from_recorded_attempts_or_falls_back_to_builtin() {
                 bytes: 1000,
                 container: false,
                 image: false,
+                pdf: false,
             },
         );
     }
@@ -2291,6 +2347,7 @@ fn ing_009_samples_without_slot_time_fall_back_to_duration_plus_builtin_overhead
                 bytes: i * 512 * 1024,
                 container: false,
                 image: false,
+                pdf: false,
             },
         );
         let claimed = write_tx(session, |tx| {
@@ -2413,6 +2470,7 @@ fn ing_009_hold_keeps_the_trees_queued_tasks_held_and_resume_held_puts_them_back
             bytes: 10,
             container: false,
             image: false,
+            pdf: false,
         },
     );
     let prompts = Arc::new(ScriptedPrompts::new(&[LongTreeDecision::Hold], &[]));

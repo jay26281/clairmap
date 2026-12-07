@@ -887,7 +887,7 @@ fn tight_limits(rng: &mut Rng, kind: WorkerKind) -> TaskLimits {
     if rng.chance(50) {
         limits.read_quota = rng.between(1024, 4 * 1024 * 1024) as u64;
     }
-    if kind == WorkerKind::Container {
+    if matches!(kind, WorkerKind::Container | WorkerKind::Pdf) {
         if rng.chance(70) {
             let children = rng.between(0, 8) as u32;
             limits.max_children = children;
@@ -901,7 +901,8 @@ fn tight_limits(rng: &mut Rng, kind: WorkerKind) -> TaskLimits {
 }
 
 fn production_limits(kind: WorkerKind) -> TaskLimits {
-    let container = kind == WorkerKind::Container;
+    // `pdf` 也是容器类：附件回传子文件。
+    let container = matches!(kind, WorkerKind::Container | WorkerKind::Pdf);
     let children = if container { 200_000 } else { 0 };
     TaskLimits {
         max_blocks: 5_000_000,
@@ -1010,8 +1011,9 @@ fn run_worker(exe: &Path, runtime: &Path, kind: WorkerKind, task: &Task, input: 
         runtime_dir: runtime,
         args: &args,
         env: &env,
-        // 图片种类给 1 GiB（比产品缺省的 2048 MB 紧；解码一亿像素以内的图要几百 MB）；其余种类 256 MiB 足够
-        memory_bytes: if kind == WorkerKind::Image {
+        // 图片与 PDF 种类给 1 GiB（比产品缺省的 2048 MB 紧；解码一亿像素以内的图、整份读进内存的 PDF 要几百 MB）；
+        // 其余种类 256 MiB 足够
+        memory_bytes: if matches!(kind, WorkerKind::Image | WorkerKind::Pdf) {
             1 << 30
         } else {
             256 << 20
@@ -1542,6 +1544,12 @@ fn check_case(label: &str, task: &Task, kind: &WorkerKind, runs: &[RawRun; 2]) {
                 assert_eq!(done.status, DoneStatus::Ok, "{label}：image 不该要口令");
                 assert_eq!(head.parser.id, "clairmap.image", "{label}");
                 assert!(head.format.encoding.is_none(), "{label}：图片没有文本编码");
+            } else if *kind == WorkerKind::Pdf {
+                assert_eq!(head.parser.id, "clairmap.pdf", "{label}");
+                assert!(head.format.encoding.is_none(), "{label}：PDF 没有文本编码");
+                if done.status == DoneStatus::PasswordRequired {
+                    assert!(parsed.blocks.is_empty(), "{label}：要口令时只有 ir-head");
+                }
             } else {
                 assert!(
                     head.format.encoding.is_none(),
@@ -1564,6 +1572,10 @@ fn check_case(label: &str, task: &Task, kind: &WorkerKind, runs: &[RawRun; 2]) {
         }
         (DoneStatus::Failed, WorkerKind::Text) => {
             panic!("{label}：text 种类 SHA-256 正确时不得 failed");
+        }
+        (DoneStatus::Failed, WorkerKind::Pdf) => {
+            // 交叉引用表与对象都修复不出来、或每一页都坏：核心按 failed 记一次解析失败。
+            assert!(done.redirect_to.is_none(), "{label}");
         }
         (DoneStatus::Failed, WorkerKind::Image) => {
             // 一帧也解不出来（截断、声明超限、坏数据）：核心按 failed 记一次解析失败。
@@ -2194,6 +2206,266 @@ fn sbx_005_image_hostile_and_mutated_inputs_are_rejected_safely() {
             run_worker(&exe, &runtime, WorkerKind::Image, &task, &input),
         ];
         check_case(&label, &task, &WorkerKind::Image, &runs);
+    }
+    let _ = std::fs::remove_dir_all(&runtime);
+}
+
+// ---------------------------------------------------------------------------
+// PDF 种类（ADR-0038 D88 第 4、5 点）
+// ---------------------------------------------------------------------------
+
+/// PDF 种类每轮的变异用例数（另加每个种子原样跑两遍）。
+const PDF_CASES_PER_ROUND: usize = 120;
+/// 语料里取作种子的 PDF 个数上限（按文件名排序后均匀取）。
+const PDF_CORPUS_SEEDS: usize = 8;
+
+/// 按对象号顺序拼一份 PDF：对象 `i + 1` 是 `objects[i]`，交叉引用表的偏移现算。
+fn pdf(objects: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+fn pdf_stream(dict: &str, data: &[u8]) -> Vec<u8> {
+    let mut out = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+    out.extend_from_slice(data);
+    out.extend_from_slice(b"\nendstream");
+    out
+}
+
+/// 一页文档的前四个对象（目录、页面树、页面、字体）：页面的内容流是对象 5，资源另加 `resources`。
+fn pdf_page(resources: &str, extra: &str) -> Vec<Vec<u8>> {
+    vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> {resources} >> /Contents 5 0 R {extra} >>"
+        )
+        .into_bytes(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ]
+}
+
+/// PDF 的种子：语料里的几份 PDF，加手写的敌意样本（Form XObject 自环与超深嵌套、页面树成环、注释与书签成环、
+/// 解压炸弹、超多操作、声明超大的图片、坏的加密字典、只有魔数）。
+fn pdf_seeds() -> Vec<(String, Vec<u8>)> {
+    let root = corpus_dir();
+    let mut paths = Vec::new();
+    walk(&root, &mut paths);
+    paths.retain(|path| {
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+    });
+    paths.sort();
+    let mut seeds = Vec::new();
+    let take = paths.len().min(PDF_CORPUS_SEEDS);
+    for index in 0..take {
+        let path = &paths[index * paths.len() / take];
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        if bytes.len() > CONTAINER_SEED_MAX_BYTES {
+            continue;
+        }
+        let name = path
+            .strip_prefix(&root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned();
+        seeds.push((
+            format!("截断一半的 {name}"),
+            bytes[..bytes.len() / 2].to_vec(),
+        ));
+        seeds.push((format!("语料 {name}"), bytes));
+    }
+
+    let text = b"BT /F1 12 Tf 72 700 Td (TEST SAMPLE) Tj ET".to_vec();
+    // Form XObject 引用自己
+    let mut self_form = pdf_page("/XObject << /X 6 0 R >>", "");
+    self_form.push(pdf_stream("", b"/X Do"));
+    self_form.push(pdf_stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /X 6 0 R >> >>",
+        b"/X Do",
+    ));
+    // 两个 Form XObject 互相引用
+    let mut mutual_form = pdf_page("/XObject << /X 6 0 R >>", "");
+    mutual_form.push(pdf_stream("", b"/X Do"));
+    mutual_form.push(pdf_stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Y 7 0 R >> >>",
+        b"/Y Do",
+    ));
+    mutual_form.push(pdf_stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /X 6 0 R >> >>",
+        b"/X Do",
+    ));
+    // 60 层嵌套的 Form XObject（超过 32 层的上限）
+    let mut deep_form = pdf_page("/XObject << /X 6 0 R >>", "");
+    deep_form.push(pdf_stream("", b"/X Do"));
+    for level in 0..60 {
+        let next = if level + 1 < 60 {
+            format!("/Resources << /XObject << /X {} 0 R >> >>", 7 + level)
+        } else {
+            String::new()
+        };
+        deep_form.push(pdf_stream(
+            &format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] {next}"),
+            b"/X Do",
+        ));
+    }
+    // 页面树成环：页面树节点把自己列为子节点
+    let page_loop = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [2 0 R 3 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".to_vec(),
+    ]);
+    // 注释的动作链成环、书签成环
+    let mut action_loop = pdf_page("", "/Annots [6 0 R]");
+    action_loop[0] =
+        b"<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R /OpenAction 7 0 R >>".to_vec();
+    action_loop.push(pdf_stream("", &text));
+    action_loop.push(b"<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A 7 0 R >>".to_vec());
+    action_loop.push(b"<< /S /URI /URI (https://192.0.2.1/) /Next 7 0 R >>".to_vec());
+    action_loop.push(b"<< /Type /Outlines /First 9 0 R >>".to_vec());
+    action_loop.push(b"<< /Title (a) /Parent 8 0 R /Next 9 0 R /First 9 0 R /A 7 0 R >>".to_vec());
+    // 内容流是 Flate 解压炸弹（几十 KB 解出几百 MB 的空白）——用存储块拼不出高压缩比，这里用重复的操作代替：
+    // 一页 200 万个 `q Q`（约 8 MB，在 1,000 万操作的上限以内，要照常处理完）
+    let mut many_ops = pdf_page("", "");
+    many_ops.push(pdf_stream("", &b"q Q ".repeat(2_000_000)));
+    // 声明 10 万 × 10 万的图片，数据只有几个字节
+    let mut huge_image = pdf_page("/XObject << /Im 6 0 R >>", "");
+    huge_image.push(pdf_stream("", b"q 100 0 0 100 0 0 cm /Im Do Q"));
+    huge_image.push(pdf_stream(
+        "/Type /XObject /Subtype /Image /Width 100000 /Height 100000 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+        b"\x00\x01\x02",
+    ));
+    // 坏的加密字典（缺 O、U、ID）
+    let mut bad_encrypt = pdf_page("", "");
+    bad_encrypt.push(pdf_stream("", &text));
+    bad_encrypt.push(b"<< /Filter /Standard /V 2 /R 3 /Length 128 /P -4 >>".to_vec());
+    let mut bad_encrypt = pdf(&bad_encrypt);
+    let trailer = bad_encrypt
+        .windows(9)
+        .rposition(|window| window == b"/Root 1 0")
+        .expect("trailer");
+    bad_encrypt.splice(trailer..trailer, b"/Encrypt 6 0 R ".iter().copied());
+    // 附件：名称树里一个嵌入文件，再加一个指向不存在对象的
+    let mut attachment = pdf_page("", "");
+    attachment[0] = b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a.txt) 6 0 R (b.txt) 99 0 R] >> >> >>".to_vec();
+    attachment.push(pdf_stream("", &text));
+    attachment.push(b"<< /Type /Filespec /F (a.txt) /EF << /F 7 0 R >> >>".to_vec());
+    attachment.push(pdf_stream("/Type /EmbeddedFile", b"TEST SAMPLE attachment"));
+
+    let mut plain = pdf_page("", "");
+    plain.push(pdf_stream("", &text));
+    seeds.extend([
+        ("一页文字".to_string(), pdf(&plain)),
+        ("Form XObject 自环".to_string(), pdf(&self_form)),
+        ("Form XObject 互相引用".to_string(), pdf(&mutual_form)),
+        ("Form XObject 嵌套 60 层".to_string(), pdf(&deep_form)),
+        ("页面树成环".to_string(), page_loop),
+        ("动作链与书签成环".to_string(), pdf(&action_loop)),
+        ("一页 200 万个操作".to_string(), pdf(&many_ops)),
+        ("图片声明 10 万 × 10 万".to_string(), pdf(&huge_image)),
+        ("坏的加密字典".to_string(), bad_encrypt),
+        ("附件".to_string(), pdf(&attachment)),
+        ("只有魔数".to_string(), b"%PDF-1.7\n".to_vec()),
+        (
+            "没有交叉引用表".to_string(),
+            b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF".to_vec(),
+        ),
+    ]);
+    seeds
+}
+
+/// PDF 种类的一个任务：OCR 设置随机开关（runtime 里没有模型，开着时走“OCR 不可用”的降级）。
+fn pdf_task(input: &[u8], hint: Option<&str>, limits: TaskLimits, ocr: bool) -> Task {
+    Task {
+        task_id: "01900000-0000-7000-8000-000000000004".into(),
+        task_kind: TaskKind::Parse,
+        input_len: input.len() as u64,
+        input_sha256: hex(&Sha256::digest(input)),
+        format_hint: hint.map(str::to_string),
+        read_block: 65_536,
+        limits,
+        passwords: None,
+        ocr: Some(OcrSettings {
+            enabled: ocr,
+            threads: 1,
+            budget_ms: 10_000,
+        }),
+    }
+}
+
+/// PDF 种类的必跑敌意样本与确定性变异（ADR-0038 D88 第 4、5 点）：Form XObject 成环与超深嵌套、页面树与动作链成环、
+/// 超多操作、声明超大的图片、坏的加密字典、截断，以及在它们与语料上做截断、位翻转、拼接等变异。每例起真实沙箱里的
+/// `pdf` worker 两次：不崩、不超时、不超限额、输出合契约且两次逐字节相同；修复不出来的给 `failed`，不影响主进程。
+// REQ: SBX-005
+// REQ: ARC-011
+// REQ: PRS-007
+#[test]
+fn sbx_005_pdf_hostile_and_mutated_inputs_are_rejected_safely() {
+    let seeds = pdf_seeds();
+    let (exe, runtime) = worker_in_runtime("pdf");
+    let mut rng = Rng(SEED ^ 0x0BDF);
+    for (name, input) in &seeds {
+        let tight = tight_limits(&mut rng, WorkerKind::Pdf);
+        for (limits, ocr) in [(production_limits(WorkerKind::Pdf), true), (tight, false)] {
+            let task = pdf_task(input, Some("pdf"), limits, ocr);
+            let label = format!("PDF 敌意样本 {name:?}（{} 字节，OCR {ocr}）", input.len());
+            let runs = [
+                run_worker(&exe, &runtime, WorkerKind::Pdf, &task, input),
+                run_worker(&exe, &runtime, WorkerKind::Pdf, &task, input),
+            ];
+            check_case(&label, &task, &WorkerKind::Pdf, &runs);
+        }
+    }
+    let pool: Vec<Seed> = seeds
+        .iter()
+        .map(|(name, bytes)| Seed {
+            name: name.clone(),
+            hint: Some("pdf"),
+            bytes: bytes[..bytes.len().min(CONTAINER_SEED_MAX_BYTES)].to_vec(),
+            container: true,
+        })
+        .collect();
+    let total = PDF_CASES_PER_ROUND * rounds();
+    for index in 0..total {
+        let mut rng = Rng(SEED ^ 0x0BDF ^ (index as u64).wrapping_mul(0xA24B_AED4_963E_E407));
+        let seed = &pool[index % pool.len()];
+        let (input, steps) = mutate(&mut rng, &seed.bytes, &pool);
+        let limits = if rng.chance(50) {
+            production_limits(WorkerKind::Pdf)
+        } else {
+            tight_limits(&mut rng, WorkerKind::Pdf)
+        };
+        let task = pdf_task(&input, Some("pdf"), limits, rng.chance(50));
+        let label = format!("PDF 变异用例 {index}：种子 {}、变异 {steps:?}", seed.name);
+        let runs = [
+            run_worker(&exe, &runtime, WorkerKind::Pdf, &task, &input),
+            run_worker(&exe, &runtime, WorkerKind::Pdf, &task, &input),
+        ];
+        check_case(&label, &task, &WorkerKind::Pdf, &runs);
     }
     let _ = std::fs::remove_dir_all(&runtime);
 }

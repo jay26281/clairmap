@@ -28,6 +28,7 @@
 
 pub(crate) mod frame_io;
 pub(crate) mod level;
+pub(crate) mod ocr;
 pub(crate) mod parsers;
 pub(crate) mod pool;
 pub(crate) mod session;
@@ -51,6 +52,7 @@ use clairmap_contracts::worker::{
 };
 
 pub(crate) use self::level::{LevelInput, LevelOutcome, judge};
+pub(crate) use self::ocr::{OcrCacheEntry, OcrCacheSet, OcrStore};
 use crate::infra::ids::HmacIds;
 use crate::infra::sandbox::validate::{AcceptedBlock, AcceptedExternalRef, AcceptedHead};
 use crate::infra::vault::{RangedObject, StagedObject, Vault, VaultError};
@@ -288,7 +290,18 @@ pub(crate) struct Dispatch<'v> {
     /// 候选口令（`task.passwords`，ADR-0036 D63 第 1 点）：本项目口令本里的条目，至多 32 个，每条在 [`Zeroizing`] 里；
     /// 只在容器类种类且有口令时非空（消费循环构造派发时从口令本取；切片 5 第 0 步恒为空）。
     pub(crate) passwords: Vec<Zeroizing<String>>,
+    /// 本文档的 OCR 缓存（ADR-0038 D86 第 3 点）：消费循环派发前按文档从 `prs_ocr_cache` 读出（只读当前 OCR 配置标识的行）；
+    /// worker 发 `ocr-plan` 时会话据此答复。不做 OCR 的种类与没有缓存的文档为空。
+    pub(crate) ocr_cache: OcrCacheSet,
+    /// 写 OCR 缓存的通道（D86 第 4 点）：会话把收齐的识别结果边收边交给消费循环写库。不做 OCR 的种类为 `None`。
+    pub(crate) ocr_store: Option<OcrStore>,
 }
+
+/// 墙钟时限的总上限：4 小时（规范第 6.2 节）。扫描件按未命中的图片延长时限后也不超过它（ADR-0038 D86 第 2 点）。
+pub(crate) const WALL_CLOCK_CAP: Duration = Duration::from_secs(4 * 60 * 60);
+
+/// 每完成一个现场识别的图片（页）续期的墙钟时限（ADR-0038 D86 第 2 点，暂定值，验收时按实测的每页耗时校正）。
+pub(crate) const OCR_EXTEND_PER_ITEM: Duration = Duration::from_secs(30);
 
 /// [`Dispatcher::submit`] 被拒：没有空闲的 worker 也不能再启动新的（已达 `sandbox.workers`）。原样交还任务（装箱，免得
 /// `Result` 的错误一侧过大），调用方先取结果再重交。
@@ -768,6 +781,23 @@ pub(crate) fn trial_image_kind(
     paths: &ProductPaths<'_>,
     config: &SandboxConfig,
 ) -> Result<(), TrialError> {
+    trial_kind(paths, config, &WorkerKind::Image)
+}
+
+/// 试启动一个 `pdf` 种类的 worker（`doctor`，ADR-0038 D89 第 3 点）：与 [`trial_image_kind`] 相同——`pdf` 种类同样在锁死
+/// 之前预加载 OCR 模型（D88 第 1 点）；不做卷自检、不发 `task`。只读。
+pub(crate) fn trial_pdf_kind(
+    paths: &ProductPaths<'_>,
+    config: &SandboxConfig,
+) -> Result<(), TrialError> {
+    trial_kind(paths, config, &WorkerKind::Pdf)
+}
+
+fn trial_kind(
+    paths: &ProductPaths<'_>,
+    config: &SandboxConfig,
+    kind: &WorkerKind,
+) -> Result<(), TrialError> {
     use clairmap_platform::sandbox::Platform;
     if matches!(Platform::current(), Platform::MacOs | Platform::Other) {
         return Err(TrialError::Unsupported);
@@ -777,7 +807,7 @@ pub(crate) fn trial_image_kind(
         config,
         &[],
         worker::LaunchMode::Confined,
-        &WorkerKind::Image,
+        kind,
         worker::Timing::default(),
     )
     .map(|_| ())

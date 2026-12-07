@@ -1,0 +1,109 @@
+{
+  "$defs": {
+    "OcrCacheHit": {
+      "additionalProperties": false,
+      "description": "`ocr-cache` 的一项命中。",
+      "properties": {
+        "item": {
+          "description": "对应 `ocr-plan.items` 的下标（从 0 起）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lines": {
+          "description": "识别出的行，按阅读顺序；可以为空（识别过、零行）。至多 [`OCR_CACHE_MAX_LINES`] 行。",
+          "items": {
+            "$ref": "#/$defs/OcrCacheLine"
+          },
+          "maxItems": 2000,
+          "type": "array"
+        }
+      },
+      "required": [
+        "item"
+      ],
+      "type": "object"
+    },
+    "OcrCacheLine": {
+      "additionalProperties": false,
+      "description": "缓存里的一行 OCR：文本、置信度与在送进 OCR 的像素上的位置（`px`，取整）。",
+      "properties": {
+        "confidence": {
+          "description": "置信度，0–1。",
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "height": {
+          "description": "高度（像素）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "识别出的文本。",
+          "type": "string"
+        },
+        "width": {
+          "description": "宽度（像素）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "x": {
+          "description": "左上角横坐标（像素）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "y": {
+          "description": "左上角纵坐标（像素）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "text",
+        "confidence",
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:worker.ocr-cache:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`ocr-cache`：核心对 `ocr-plan` 的答复（ADR-0038 D86 第 1、2 点）。命中的项 worker 不再识别，直接用这里的行输出块，\n并在 `image` 块上带 `ocr_cached = true`；未命中的照常识别。\n\n时限按完成的项兑现（D86 第 2 点）：核心每收到一个完整识别的 `image` 块（带 `ocr_key`、不是取自缓存）就把墙钟时限后推\n`per_item_ms`，至多推未命中的项数次、总时限不超过 4 小时；worker 的时间预算同样按自己完成的项数增长：\n`min(task.ocr.budget_ms + 已完成项数 × per_item_ms, max_budget_ms)`。worker 应在每张图的块发出后立即冲刷 IR 帧，\n核心才能及时续期。\n\n携带 OCR 出的明文，不实现 `Debug`（LOG-004）。缓存的行由核心从本文档此前的解析结果里取（同一文档内，D86 第 3 点）。",
+  "properties": {
+    "hits": {
+      "description": "命中的项，按 `item` 升序、不重复。",
+      "items": {
+        "$ref": "#/$defs/OcrCacheHit"
+      },
+      "type": "array"
+    },
+    "max_budget_ms": {
+      "description": "时间预算的上限（毫秒）：与 `task.ocr.budget_ms` 同一起点（收到 `task` 时）；按未命中的项数全部兑现后的预算，不超过\n4 小时总时限对应的预算。没有可延长的余地时等于 `task.ocr.budget_ms`。",
+      "format": "uint64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "per_item_ms": {
+      "description": "每完成一项（完整识别一张图）时间预算增加的毫秒数（暂定 30 秒，验收时按实测的每页耗时校正）。",
+      "format": "uint64",
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "per_item_ms",
+    "max_budget_ms"
+  ],
+  "title": "OcrCacheReply",
+  "type": "object"
+}

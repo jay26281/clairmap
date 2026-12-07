@@ -122,6 +122,40 @@
       ],
       "type": "object"
     },
+    "DoctorOcrCache": {
+      "description": "`doctor` 的 OCR 缓存统计（PRS-009；ADR-0038 D89，切片 7 新增）：当前项目的 `prs_ocr_cache` 的项数、行数与字节数。\n只有项目 ID 与计数，不含文档、图片与识别出的文字。",
+      "properties": {
+        "bytes": {
+          "description": "缓存的大小（字节，按缓存行的 JSON 计，不含库的页开销）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "entries": {
+          "description": "缓存项数（一项是一份文档里的一张图在某个 OCR 配置下的识别结果）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lines": {
+          "description": "缓存的文字行数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "project_id": {
+          "description": "统计的项目（当前项目：`project use` 的上下文，没有时为默认项目）的 ID。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project_id",
+        "entries",
+        "lines",
+        "bytes"
+      ],
+      "type": "object"
+    },
     "DoctorSandbox": {
       "description": "`doctor` 的沙箱探测结果（规范 sandbox.md 第 15.2 节）。只含枚举、布尔、有界整数与产品自己知道的路径，\n不含任何资料内容。发现项（`SANDBOX_*`）另在 `findings` 里。",
       "properties": {
@@ -1035,6 +1069,17 @@
         }
       ],
       "description": "本地 OCR 的检查结果（PRS-009；ADR-0037 实施要点第 3 条）；没有做沙箱检查时也不做，不出现。"
+    },
+    "ocr_cache": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DoctorOcrCache"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "当前项目的 OCR 缓存统计（PRS-009；ADR-0038 D89，切片 7 新增），同 `OCR_CACHE` 发现项。没有当前项目，或项目库打不开、\n还没有缓存表时不出现。"
     },
     "platform": {
       "description": "运行平台，如 `windows-x86_64`、`linux-x86_64`。",

@@ -9,7 +9,9 @@
 //!   置真），解析器据此按“读到输入末尾”处理，把没读的字节计为略去并标 `truncated`（内容层的义务，规范第 11.2 节）。
 //! - 核心判违规的请求（越界、长度不合、超配额）由这里先行避免：范围总在 `input_len` 内，每次 `read` 帧的长度在
 //!   1 到单次取数上限之间（[`ConnSource::fetch`] 按上限切成多次）。
-//! - 明文的段缓冲随缓存换出即丢弃；不写临时文件、不进日志（红线 1）。
+//! - 明文的段缓冲随缓存换出或输入释放时清零后丢弃；不写临时文件、不进日志（红线 1）。
+//! - 除了经 `read` 帧取数的 [`ConnSource`]，还有借用内存里一段字节的 [`SliceSource`]：整体加密的 OOXML 解出的明文包
+//!   在同一进程里交给解析器时用它（ADR-0038 D87 第 4 点），明文不落盘、不作为子文件回传。
 //!
 //! 切片 5 第 0 步给出完整实现与内存源的单元测试：各解析器轨道直接用这个类型；接口需要变化时由 A1 轨道统一改。
 
@@ -18,6 +20,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::rc::Rc;
 
 use clairmap_contracts::worker::{MAX_READ_BYTES, Task};
+use zeroize::Zeroize;
 
 use crate::frame::{Conn, ConnError};
 
@@ -126,6 +129,29 @@ impl<R: Read, W: std::io::Write> BlockSource for ConnSource<'_, R, W> {
     }
 }
 
+/// 借用内存里一段字节的取数（整体加密的 OOXML 解出的明文包，ADR-0038 D87 第 4 点）。不计配额：这段字节来自已经按配额
+/// 取过的密文。不实现 `Debug`（内容是明文）；取出的段由 [`SeekableInput`] 的缓存持有，换出或释放时清零。
+pub(crate) struct SliceSource<'a> {
+    data: &'a [u8],
+}
+
+impl<'a> SliceSource<'a> {
+    pub(crate) fn new(data: &'a [u8]) -> Self {
+        Self { data }
+    }
+}
+
+impl BlockSource for SliceSource<'_> {
+    fn fetch(&mut self, offset: u64, len: u32) -> Result<Vec<u8>, InputError> {
+        let start = usize::try_from(offset).map_err(|_| InputError::Broken)?;
+        let end = start.checked_add(len as usize).ok_or(InputError::Broken)?;
+        self.data
+            .get(start..end)
+            .map(<[u8]>::to_vec)
+            .ok_or(InputError::Broken)
+    }
+}
+
 /// 取数配额用尽的标志：可以克隆出输入结构体，读取器还借着输入时也能查（配额是内容层的信号，不是会话错误）。
 #[derive(Clone, Default)]
 pub(crate) struct QuotaFlag(Rc<Cell<bool>>);
@@ -225,10 +251,21 @@ impl<S: BlockSource> SeekableInput<S> {
             ));
         }
         if self.cache.len() == CACHE_BLOCKS {
-            self.cache.remove(0);
+            // 换出的段是明文：清零后丢弃。
+            let (_, mut evicted) = self.cache.remove(0);
+            evicted.zeroize();
         }
         self.cache.push((index, data));
         Ok(&self.cache.last().expect("刚放进去").1)
+    }
+}
+
+impl<S> Drop for SeekableInput<S> {
+    /// 缓存里的段是明文（来自核心解密后的对象，或解出的 OOXML 包）：释放前清零（crypto.md 第 8 节）。
+    fn drop(&mut self) {
+        for (_, segment) in &mut self.cache {
+            segment.zeroize();
+        }
     }
 }
 

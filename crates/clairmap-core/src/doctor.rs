@@ -12,7 +12,10 @@
 //! - 沙箱（见 [`sandbox`]，docs/specs/sandbox.md 第 15.2 节）：预计等级与试启动等级、必备能力、WER 排除登记与机器级转储设置、
 //!   `runtime` 子目录、白名单，Windows 上再做卷自检；只读，不补登记、不授权。
 //!
-//! OCR 组件与模型服务连通性随对应模块落地后加入（PLT-011 的完整清单）。
+//! - 本地 OCR（见 [`ocr`]）：模型、`image` 种类的试启动、配置标识；当前项目的 OCR 缓存统计在状态检查里（只读打开项目库，
+//!   只取计数，ADR-0038 D89）。
+//!
+//! 模型服务连通性随对应模块落地后加入（PLT-011 的完整清单）。
 //!
 //! 每条发现带稳定编码、级别、说明与修复建议；平台层的编码见 `clairmap_platform::code`，本模块自己的编码见 [`codes`]。
 
@@ -133,6 +136,10 @@ pub mod codes {
     pub const OCR_MODEL_MISMATCH: &str = "OCR_MODEL_MISMATCH";
     /// 沙箱自检通过，但 `image` 种类在沙箱里起不来（错误：图片解析失败）。
     pub const OCR_KIND_UNAVAILABLE: &str = "OCR_KIND_UNAVAILABLE";
+    /// 沙箱自检通过，但 `pdf` 种类在沙箱里起不来（错误：PDF 解析失败；ADR-0038 D89 第 3 点）。
+    pub const PDF_KIND_UNAVAILABLE: &str = "PDF_KIND_UNAVAILABLE";
+    /// 当前项目的 OCR 缓存的项数、行数与字节数（提示；PRS-009、ADR-0038 D89）。缓存是空的不报。
+    pub const OCR_CACHE: &str = "OCR_CACHE";
 
     /// 全部编码，供测试检查唯一性与格式。
     #[cfg(test)]
@@ -184,6 +191,8 @@ pub mod codes {
         OCR_MODEL_MISSING,
         OCR_MODEL_MISMATCH,
         OCR_KIND_UNAVAILABLE,
+        OCR_CACHE,
+        PDF_KIND_UNAVAILABLE,
     ];
 }
 
@@ -224,6 +233,7 @@ pub(crate) fn diagnose_system(locations: &Locations) -> DoctorReport {
             ocr: Some(&ocr::OcrProbes {
                 model_state: &ocr::model_state,
                 kind_trial: &crate::infra::sandbox::trial_image_kind,
+                pdf_trial: &crate::infra::sandbox::trial_pdf_kind,
             }),
         },
     )
@@ -357,12 +367,13 @@ pub(crate) fn diagnose(locations: &Locations, probes: &SystemProbes<'_>) -> Doct
         }),
     }
 
-    // 2.5 状态检查：主密钥能读、client.json 能解开、global.db 能打开、迁移、项目（只读）。
+    // 2.5 状态检查：主密钥能读、client.json 能解开、global.db 能打开、迁移、项目、当前项目的 OCR 缓存统计（只读）。
+    let mut ocr_cache = None;
     if matches!(key_state, MasterKeyState::Present) {
         let key_dir_has_errors = findings
             .iter()
             .any(|finding| finding.level == FindingLevel::Error);
-        state::check(locations, key_dir_has_errors, &mut findings);
+        state::check(locations, key_dir_has_errors, &mut findings, &mut ocr_cache);
     }
 
     // 3. 位置分析：重合与云同步目录；数据目录在不能限制访问的位置上（警告：内容是加密的，但别人可以改动或删除）。
@@ -434,6 +445,7 @@ pub(crate) fn diagnose(locations: &Locations, probes: &SystemProbes<'_>) -> Doct
         summary,
         sandbox,
         ocr: ocr_report,
+        ocr_cache,
     }
 }
 
@@ -1604,6 +1616,113 @@ mod tests {
             FindingLevel::Error
         );
         assert!(report.summary.errors >= 2);
+    }
+
+    // REQ: PRS-009（doctor 报告当前项目的 OCR 缓存统计，只有计数，ADR-0038 D89）
+    #[test]
+    fn prs_009_doctor_reports_the_current_project_ocr_cache_counts_only() {
+        use crate::infra::db::{OpSpec, SqlError};
+        use clairmap_contracts::audit::AuditAction;
+        use clairmap_contracts::system::DoctorOcrCache;
+
+        const OCR_TEXT: &str = "缓存里的识别文字 TEST-OCR-7f3a";
+        let env = initialized();
+        let engine = env.engine();
+        let runtime = engine.runtime().expect("状态");
+        let project_id = runtime.default_project_id.clone();
+
+        // 缓存是空的：报告里有计数，但没有发现项（初始化好的环境照旧没有任何发现）。
+        let report = diagnose(&env.locations(), &quiet());
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        assert_eq!(
+            report.ocr_cache,
+            Some(DoctorOcrCache {
+                project_id: project_id.clone(),
+                entries: 0,
+                lines: 0,
+                bytes: 0,
+            })
+        );
+
+        let first = serde_json::json!([
+            { "text": OCR_TEXT, "confidence": 0.9, "x": 1, "y": 2, "width": 30, "height": 8 },
+            { "text": "第二行", "confidence": 0.8, "x": 1, "y": 12, "width": 20, "height": 8 }
+        ])
+        .to_string();
+        let second = "[]".to_string();
+        {
+            let session =
+                project::open_session_for_write(&runtime.project_env(), &project_id).expect("会话");
+            session
+                .db
+                .write(
+                    OpSpec::new(AuditAction::Parse, session.via),
+                    |tx| -> Result<(), SqlError> {
+                        crate::modules::parse::insert_ocr_cache_for_tests(
+                            tx,
+                            "doc_test_a",
+                            &[1; 32],
+                            &first,
+                            2,
+                        )?;
+                        crate::modules::parse::insert_ocr_cache_for_tests(
+                            tx,
+                            "doc_test_b",
+                            &[2; 32],
+                            &second,
+                            0,
+                        )
+                    },
+                )
+                .expect("写缓存");
+        }
+        drop(runtime);
+        drop(engine);
+
+        let before = (snapshot(&env.key_dir()), snapshot(&env.data_dir()));
+        let report = diagnose(&env.locations(), &quiet());
+        let bytes = (first.len() + second.len()) as u64;
+        assert_eq!(
+            report.ocr_cache,
+            Some(DoctorOcrCache {
+                project_id: project_id.clone(),
+                entries: 2,
+                lines: 2,
+                bytes,
+            })
+        );
+        let found = finding(&report, codes::OCR_CACHE);
+        assert_eq!(found.level, FindingLevel::Info);
+        assert!(
+            found.message.contains(&project_id)
+                && found.message.contains("2 项")
+                && found.message.contains(&format!("{bytes} 字节")),
+            "{}",
+            found.message
+        );
+        assert!(
+            found
+                .fix
+                .as_deref()
+                .is_some_and(|fix| fix.contains("clairmap parse clear-cache")),
+            "{found:?}"
+        );
+        let json = serde_json::to_string(&report).expect("序列化");
+        assert!(!json.contains(OCR_TEXT), "报告里没有识别出的文字");
+        assert_eq!(report.summary.errors, 0);
+        assert_eq!(
+            (snapshot(&env.key_dir()), snapshot(&env.data_dir())),
+            before,
+            "doctor 始终只读"
+        );
+
+        // 项目库打不开（project.key 不见了）时静默跳过：只有 PROJECT_KEY_MISSING，没有统计。
+        let dir = env.data_dir().join("projects").join(&project_id);
+        fs::remove_file(dir.join("project.key")).expect("删除 project.key");
+        let report = diagnose(&env.locations(), &quiet());
+        assert!(report.ocr_cache.is_none());
+        assert!(!codes_of(&report).contains(&codes::OCR_CACHE));
+        assert!(codes_of(&report).contains(&codes::PROJECT_KEY_MISSING));
     }
 
     #[test]

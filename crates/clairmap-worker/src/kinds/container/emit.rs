@@ -294,6 +294,16 @@ impl<'c, R: Read, W: Write> ConnIrSink<'c, R, W> {
     }
 }
 
+/// 发 `ocr-plan`、收 `ocr-cache`（切片 7，ADR-0038 D86；每个任务至多一次）。
+impl<R: Read, W: Write> crate::kinds::image::plan::PlanSink for ConnIrSink<'_, R, W> {
+    fn ocr_plan(
+        &mut self,
+        plan: &clairmap_contracts::worker::OcrPlan,
+    ) -> Result<clairmap_contracts::worker::OcrCacheReply, ConnError> {
+        self.conn.borrow_mut().ocr_plan(plan)
+    }
+}
+
 impl<R: Read, W: Write> IrSink for ConnIrSink<'_, R, W> {
     fn send_ir(&mut self, kind: FrameKind, payload: &[u8]) -> Result<(), ConnError> {
         self.conn.borrow_mut().send_ir(kind, payload)

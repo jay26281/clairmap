@@ -297,6 +297,7 @@ struct Run {
     live: Rc<Cell<i32>>,
     after: AfterClose,
     largest_alloc: usize,
+    planner: Option<FakePlanner>,
 }
 
 struct Setup {
@@ -308,6 +309,49 @@ struct Setup {
     passwords: Vec<zeroize::Zeroizing<String>>,
     /// 随任务下发的 OCR 设置（切片 6：只有 `image` 种类的任务带）。
     ocr: Option<clairmap_contracts::worker::OcrSettings>,
+    /// OCR 缓存与时限延长（切片 7）：有它时才接受 `ocr-plan`。
+    planner: Option<FakePlanner>,
+}
+
+/// `ocr-plan` 的替身：缓存里的项、`ocr-plan` 声明的未命中数、按页续期的次数与会话交来的识别结果。
+#[derive(Default)]
+struct FakePlanner {
+    cache: Vec<([u8; 32], Vec<clairmap_contracts::worker::OcrCacheLine>)>,
+    misses: std::cell::Cell<Option<u32>>,
+    completed: std::cell::Cell<u32>,
+    stored: std::cell::RefCell<Vec<([u8; 32], Vec<String>)>>,
+}
+
+impl std::fmt::Debug for FakePlanner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakePlanner")
+            .field("cached", &self.cache.len())
+            .finish()
+    }
+}
+
+impl super::OcrPlanner for FakePlanner {
+    fn cached(&self, key: &[u8; 32]) -> Option<&[clairmap_contracts::worker::OcrCacheLine]> {
+        self.cache
+            .iter()
+            .find(|(cached, _)| cached == key)
+            .map(|(_, lines)| lines.as_slice())
+    }
+
+    fn plan(&self, misses: u32) -> (u64, u64) {
+        self.misses.set(Some(misses));
+        (30_000, 1_000 + u64::from(misses) * 30_000)
+    }
+
+    fn completed(&self) {
+        self.completed.set(self.completed.get() + 1);
+    }
+
+    fn store(&self, key: [u8; 32], lines: Vec<clairmap_contracts::worker::OcrCacheLine>) {
+        self.stored
+            .borrow_mut()
+            .push((key, lines.iter().map(|line| line.text.clone()).collect()));
+    }
 }
 
 impl Default for Setup {
@@ -319,6 +363,7 @@ impl Default for Setup {
             stager: MemStager::default(),
             passwords: Vec::new(),
             ocr: None,
+            planner: None,
         }
     }
 }
@@ -335,6 +380,10 @@ fn run_with(script: Script, mut setup: Setup) -> Run {
         parsers: &parsers,
         passwords: &setup.passwords,
         ocr: setup.ocr,
+        planner: setup
+            .planner
+            .as_ref()
+            .map(|planner| planner as &dyn super::OcrPlanner),
     };
     let mut reader = FrameReader::new(Cursor::new(script.0));
     let mut writer = FrameWriter::new(Vec::new());
@@ -363,6 +412,7 @@ fn run_with(script: Script, mut setup: Setup) -> Run {
         live: Rc::clone(&setup.stager.live),
         after,
         largest_alloc: reader.largest_alloc(),
+        planner: setup.planner,
     }
 }
 
@@ -1233,7 +1283,7 @@ fn sbx_006_protocol_16_1_four_gib_length_header_is_not_allocated() {
 
 #[test]
 fn sbx_006_protocol_16_1_unknown_frame_type() {
-    let run = run(Script::default().bytes(&[1, 0, 0, 0, 0x0C, b'x']));
+    let run = run(Script::default().bytes(&[1, 0, 0, 0, 0x0E, b'x']));
     assert_failed(&run, Reason::ProtocolViolation);
 }
 
@@ -1763,4 +1813,217 @@ fn prs_009_task_frame_carries_ocr_settings_only_when_given() {
     let sent = sent_frames(&without.sent);
     let task: Value = serde_json::from_slice(&sent[0].1).expect("task");
     assert!(task.get("ocr").is_none(), "{task}");
+}
+
+// ======================================================================
+// ocr-plan / ocr-cache（ADR-0038 D86，切片 7）
+// ======================================================================
+
+fn key(byte: u8) -> [u8; 32] {
+    [byte; 32]
+}
+
+fn plan(keys: &[[u8; 32]]) -> Value {
+    json!({
+        "items": keys
+            .iter()
+            .map(|key| json!({ "key": hex_lower(key), "pixels": 100 }))
+            .collect::<Vec<_>>()
+    })
+}
+
+fn cached_line(text: &str) -> clairmap_contracts::worker::OcrCacheLine {
+    clairmap_contracts::worker::OcrCacheLine {
+        text: text.into(),
+        confidence: 0.9,
+        x: 1,
+        y: 2,
+        width: 30,
+        height: 8,
+    }
+}
+
+fn planner_setup() -> Setup {
+    Setup {
+        container: false,
+        planner: Some(FakePlanner {
+            cache: vec![(key(2), vec![cached_line("TEST CACHED")])],
+            ..FakePlanner::default()
+        }),
+        ..Setup::default()
+    }
+}
+
+/// 收到 `ocr-plan` 后答复 `ocr-cache`：命中的项带缓存的行，答复带每张图的续期与预算上限（按未命中数算）。
+// REQ: PRS-009
+#[test]
+fn prs_009_ocr_plan_is_answered_with_cache_hits_and_new_budget() {
+    let setup = planner_setup();
+    let script = Script::default()
+        .head()
+        .json(FrameKind::OcrPlan, plan(&[key(1), key(2), key(3)]))
+        .done_ok(0, 0, 0);
+    let run = run_with(script, setup);
+    assert_eq!(
+        run.end.outcome.result,
+        AttemptResult::Done,
+        "{:?}",
+        reason(&run)
+    );
+    let sent = sent_frames(&run.sent);
+    let replies: Vec<_> = sent
+        .iter()
+        .filter(|(kind, _)| *kind == FrameKind::OcrCache)
+        .collect();
+    assert_eq!(replies.len(), 1);
+    let reply: Value = serde_json::from_slice(&replies[0].1).expect("ocr-cache");
+    assert_eq!(reply["per_item_ms"], json!(30_000));
+    assert_eq!(reply["max_budget_ms"], json!(61_000));
+    assert_eq!(reply["hits"].as_array().map(Vec::len), Some(1));
+    assert_eq!(reply["hits"][0]["item"], json!(1));
+    assert_eq!(reply["hits"][0]["lines"][0]["text"], json!("TEST CACHED"));
+}
+
+/// 没有打开 OCR 的任务、第二次 `ocr-plan`、`ir-refs` 之后的 `ocr-plan`、空清单、重复的键与格式不对的键都是协议违规。
+// REQ: PRS-009
+#[test]
+fn prs_009_ocr_plan_violations() {
+    // 没有 planner（任务没打开 OCR）。
+    let run = run_with(
+        Script::default()
+            .head()
+            .json(FrameKind::OcrPlan, plan(&[key(1)]))
+            .done_ok(0, 0, 0),
+        Setup {
+            container: false,
+            ..Setup::default()
+        },
+    );
+    assert_failed(&run, Reason::ProtocolViolation);
+    // 第二次。
+    let run = run_with(
+        Script::default()
+            .json(FrameKind::OcrPlan, plan(&[key(1)]))
+            .json(FrameKind::OcrPlan, plan(&[key(4)]))
+            .head()
+            .done_ok(0, 0, 0),
+        planner_setup(),
+    );
+    assert_failed(&run, Reason::ProtocolViolation);
+    // ir-refs 之后。
+    let run = run_with(
+        Script::default()
+            .head()
+            .json(FrameKind::IrRefs, json!({}))
+            .json(FrameKind::OcrPlan, plan(&[key(1)]))
+            .done_ok(0, 0, 0),
+        planner_setup(),
+    );
+    assert_failed(&run, Reason::ProtocolViolation);
+    for bad in [
+        json!({ "items": [] }),
+        plan(&[key(1), key(1)]),
+        json!({ "items": [{ "key": "ABC", "pixels": 1 }] }),
+        json!({ "items": [{ "key": hex_lower(&key(1)), "pixels": 0 }] }),
+    ] {
+        let run = run_with(
+            Script::default()
+                .head()
+                .json(FrameKind::OcrPlan, bad.clone())
+                .done_ok(0, 0, 0),
+            planner_setup(),
+        );
+        assert_failed(&run, Reason::ProtocolViolation);
+    }
+    // ocr-cache 由核心发：worker 发它是方向不符。
+    let run = run_with(
+        Script::default()
+            .head()
+            .json(
+                FrameKind::OcrCache,
+                json!({ "per_item_ms": 1, "max_budget_ms": 1 }),
+            )
+            .done_ok(0, 0, 0),
+        planner_setup(),
+    );
+    assert_failed(&run, Reason::ProtocolViolation);
+}
+
+fn ocr_image(key: [u8; 32], cached: bool) -> Value {
+    json!({ "kind": { "type": "image", "width": 100, "height": 40, "ocr": "done",
+                      "ocr_profile": clairmap_contracts::ocr::PROFILE,
+                      "ocr_key": hex_lower(&key), "ocr_cached": cached } })
+}
+
+fn ocr_line(parent: u32, text: &str) -> Value {
+    json!({ "kind": { "type": "text_line" }, "text": text, "parent": parent, "origin": "ocr",
+            "confidence": 0.9,
+            "locator": { "bbox": { "x": 1, "y": 2, "width": 30, "height": 8, "unit": "px" } } })
+}
+
+/// 识别结果边收边交（D86 第 4 点）：一张完整识别的图在下一块不是它的子块时交出；取自缓存的图不交、也不续期；最后一张在
+/// `done` 时交出。每张完整识别的图续期一次（D86 第 2 点，按完成的页兑现）。
+// REQ: PRS-009
+#[test]
+fn prs_009_recognized_images_are_handed_over_as_received_and_extend_the_deadline() {
+    let setup = planner_setup();
+    let blocks = vec![
+        ocr_image(key(1), false),
+        ocr_line(0, "TEST ONE A"),
+        ocr_line(0, "TEST ONE B"),
+        ocr_image(key(2), true),
+        ocr_line(3, "TEST CACHED"),
+        ocr_image(key(3), false),
+        ocr_line(5, "TEST THREE"),
+    ];
+    let script = Script::default()
+        .head()
+        .json(FrameKind::OcrPlan, plan(&[key(1), key(2), key(3)]))
+        .json(FrameKind::IrBlocks, json!({ "first": 0, "blocks": blocks }))
+        .done_ok(7, 0, 0);
+    let run = run_with(script, setup);
+    assert_eq!(
+        run.end.outcome.result,
+        AttemptResult::Done,
+        "{:?}",
+        reason(&run)
+    );
+    let planner = run.planner.expect("planner");
+    assert_eq!(planner.completed.get(), 2);
+    let stored = planner.stored.borrow();
+    assert_eq!(
+        *stored,
+        vec![
+            (
+                key(1),
+                vec!["TEST ONE A".to_string(), "TEST ONE B".to_string()]
+            ),
+            (key(3), vec!["TEST THREE".to_string()]),
+        ]
+    );
+}
+
+/// 任务失败时已收齐的图照样交出（重试只做剩下的图）；没收齐的最后一张不交。
+// REQ: PRS-009
+#[test]
+fn prs_009_images_received_before_a_failure_are_still_handed_over() {
+    let setup = planner_setup();
+    let blocks = vec![
+        ocr_image(key(1), false),
+        ocr_line(0, "TEST ONE"),
+        ocr_image(key(3), false),
+        ocr_line(2, "TEST PARTIAL"),
+    ];
+    let script = Script::default()
+        .head()
+        .json(FrameKind::OcrPlan, plan(&[key(1), key(3)]))
+        .json(FrameKind::IrBlocks, json!({ "first": 0, "blocks": blocks }))
+        .json(FrameKind::IrBlocks, json!({ "first": 9, "blocks": [] }));
+    let run = run_with(script, setup);
+    assert_eq!(run.end.outcome.result, AttemptResult::Failed);
+    let planner = run.planner.expect("planner");
+    assert_eq!(
+        *planner.stored.borrow(),
+        vec![(key(1), vec!["TEST ONE".to_string()])]
+    );
 }

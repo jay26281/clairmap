@@ -216,6 +216,9 @@ struct PendingPrompt {
 /// 有提醒在等回答时，等 worker 结果一次最多等这么久，然后回去看回答到了没有。
 const PROMPT_POLL: Duration = Duration::from_millis(200);
 
+/// 进行中的任务交来的 OCR 识别结果多久写一次缓存（ADR-0038 D86 第 4 点：边收边存，不等任务结束）。
+const OCR_FLUSH: Duration = Duration::from_secs(2);
+
 /// 估算查文档输入（[`Lane::doc_meta`]）用的读快照：已经在 `Db::read` 的闭包里时用那个快照（[`Source::View`]）；不在时现开一个
 /// （[`Source::Db`]）。读连接的锁不可重入：在闭包里再开读快照会在同一线程上自锁，整个运行卡死（切片 5 的修复）。
 #[derive(Clone, Copy)]
@@ -1028,6 +1031,17 @@ impl<L: Lane> Run<'_, '_, L> {
         Ok(())
     }
 
+    /// 把会话交来的 OCR 识别结果写进缓存（ADR-0038 D86 第 4 点）。数据库忙与其他写错误照别的写处理。
+    fn flush_ocr(&mut self) -> Result<(), Halt> {
+        if !self.lane.ocr_pending() {
+            return Ok(());
+        }
+        if let Wrote::Ok(()) = self.write(|tx, lane| lane.store_ocr(tx).map_err(StepError::Sql))? {
+            self.lane.ocr_stored();
+        }
+        Ok(())
+    }
+
     /// 主循环：填满 broker，取一个结果，直到没有进行中的任务。
     fn drive(&mut self) -> Result<(), Halt> {
         loop {
@@ -1041,15 +1055,22 @@ impl<L: Lane> Run<'_, '_, L> {
                 }
                 return Ok(());
             }
-            // 有提醒在等回答时不要在 worker 结果上无限等：等一小会儿就回去看回答到了没有。
-            let done = if self.prompt.is_some() {
-                match self.lane.next_until(Instant::now() + PROMPT_POLL) {
-                    Poll::Ready(done) => done,
-                    Poll::Pending => continue,
-                }
+            // 不在 worker 结果上无限等：有提醒在等回答时等一小会儿就回去看回答到了没有；其余时候定期把进行中的任务交来的 OCR
+            // 结果写进缓存（D86 第 4 点），这样任务中途超时或崩溃后重试只做剩下的图。
+            let wait = if self.prompt.is_some() {
+                PROMPT_POLL
             } else {
-                self.lane.next()
+                OCR_FLUSH
             };
+            let done = match self.lane.next_until(Instant::now() + wait) {
+                Poll::Ready(done) => done,
+                Poll::Pending => {
+                    self.flush_ocr()?;
+                    continue;
+                }
+            };
+            // 先写这个任务（和别的任务）已交来的 OCR 结果，再提交它的结果：提交失败或结果被放弃时缓存照样留着。
+            self.flush_ocr()?;
             let Some(done) = done else {
                 // broker 说没有进行中的任务而我们以为有：不再等；它们由收尾事务放回队列。
                 if self.prompt.is_some() {

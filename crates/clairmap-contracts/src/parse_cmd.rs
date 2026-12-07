@@ -270,6 +270,22 @@ pub struct DocReparseParams {
     pub project: Option<String>,
 }
 
+/// `parse clear-cache` 的参数（ADR-0038 D86 第 4 点，切片 7 新增）：清空本项目的 OCR 缓存。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ParseClearCacheParams {
+    /// 命令级项目覆盖；缺省为当前项目。
+    #[serde(default)]
+    pub project: Option<String>,
+}
+
+/// `parse clear-cache` 的输出：只有删掉的项数，没有文档、图片与识别出的文字。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ParseCacheCleared {
+    /// 删掉的缓存项数（一项是一份文档里的一张图在某个 OCR 配置下的识别结果）；缓存本来是空的为 0。
+    pub removed: u64,
+}
+
 /// `parse status` 的输出（只读）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ParseStatus {
@@ -394,6 +410,59 @@ pub struct DocDetailParse {
     /// 容器的条目（ADR-0036 D61 第 7 点，切片 5 新增）：只有容器类种类的结果行有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub members: Option<MemberCounts>,
+    /// 按格式的统计（ADR-0038 D89 第 1 点，切片 7 新增）：只有 PDF、docx / doc、pptx / ppt 解析器的生效结果行有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<FormatStats>,
+}
+
+/// `doc show` 按格式的统计（[`DocDetailParse::stats`]，ADR-0038 D89 第 1 点）：由这一代落库的 IR 数出来。
+/// 各项只在对应格式出现：PDF 是 `pages` 至 `attachments`；docx / doc 是 `paragraphs` 至 `hidden_text`（doc 没有修订）；
+/// pptx / ppt 是 `slides` 至 `notes`。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FormatStats {
+    /// PDF 的页数（解析器的 `page_count` 属性）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages: Option<u64>,
+    /// PDF 的扫描页数（可见文字少、图片覆盖过半而整页识别的页；乱码页不算）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scanned_pages: Option<u64>,
+    /// PDF 的 OCR 行数（来源为 `ocr` 的 `text_line` 块：扫描页、乱码页与页面图片上识别出的行）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_lines: Option<u64>,
+    /// PDF 的动作数（URI、Launch、GoToR、JavaScript 等动作记下的外部引用，只识别、不访问）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<u64>,
+    /// PDF 的附件与嵌入文件数（`member` 块）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<u64>,
+    /// 文字处理文档的段落数（`paragraph`、`heading`、`list_item` 块，不含表格单元格）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paragraphs: Option<u64>,
+    /// 文字处理文档的表格数（`table` 块）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tables: Option<u64>,
+    /// 文字处理文档的批注数（`comment` 块）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<u64>,
+    /// 修订里插入的块数（`revision`，`change = inserted`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revisions_inserted: Option<u64>,
+    /// 修订里删除的块数（`revision`，`change = deleted`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revisions_deleted: Option<u64>,
+    /// 隐藏文字的块数（`hidden = text`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_text: Option<u64>,
+    /// 演示文稿的幻灯片数（解析器的 `slide_count` 属性；没有时按带块的幻灯片数）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slides: Option<u64>,
+    /// 隐藏的幻灯片数（有 `hidden = slide` 块的幻灯片）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_slides: Option<u64>,
+    /// 演讲者备注数（`notes` 块）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<u64>,
 }
 
 /// 容器文档的条目计数（[`DocDetailParse::members`]）。
@@ -699,9 +768,11 @@ mod tests {
                 listed: 150,
                 published: 120,
             }),
+            stats: None,
         };
         let value = serde_json::to_value(&parse).expect("序列化");
         assert_eq!(value["members"], json!({ "listed": 150, "published": 120 }));
+        assert!(value.get("stats").is_none(), "没有统计时不出现");
         assert_eq!(value["quality"], json!(["encrypted"]));
         assert_eq!(
             serde_json::from_value::<DocDetailParse>(value).expect("反序列化"),
@@ -716,6 +787,34 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<LocatorText>(value).expect("反序列化"),
             locator
+        );
+    }
+
+    // REQ: PRS-009（OCR 缓存的清空，ADR-0038 D86 第 4 点）
+    #[test]
+    fn prs_009_clear_cache_params_and_result_round_trip() {
+        let params: ParseClearCacheParams = serde_json::from_value(json!({})).expect("全部可省略");
+        assert_eq!(params, ParseClearCacheParams::default());
+        let params: ParseClearCacheParams =
+            serde_json::from_value(json!({ "project": "p1" })).expect("解析");
+        assert_eq!(params.project.as_deref(), Some("p1"));
+        assert!(
+            serde_json::from_value::<ParseClearCacheParams>(json!({ "all": true })).is_err(),
+            "拒绝未知字段"
+        );
+        let value = serde_json::to_value(ParseCacheCleared { removed: 3 }).expect("序列化");
+        assert_eq!(value, json!({ "removed": 3 }));
+        assert_eq!(
+            serde_json::from_value::<ParseCacheCleared>(value).expect("反序列化"),
+            ParseCacheCleared { removed: 3 }
+        );
+        let schema = crate::find_contract("cli.parse-clear-cache-params")
+            .expect("已登记")
+            .schema();
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(
+            crate::contract_name_of::<ParseCacheCleared>(),
+            Some("cli.parse-clear-cache-result")
         );
     }
 
