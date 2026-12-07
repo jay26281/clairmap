@@ -90,12 +90,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use clairmap_contracts::ir::{BlockKind, TextOrigin};
+use clairmap_contracts::ir::{BlockKind, ChildRef, TextOrigin};
 use clairmap_contracts::ir::{NameEncoding, QualityFlag, TextEncoding};
 use clairmap_contracts::worker::{
     ChildHeader, Done, DoneStatus, FrameHeader, FrameKind, Hello, IrBlocks, IrHead, IrRefs,
     MAX_FRAME_BYTES, MAX_READ_BYTES, MagicFamily, OcrCacheReply, OcrPlan, OcrSettings, ReadRequest,
-    Task, TaskKind, TaskLimits, WORKER_PROTOCOL_VERSION, WorkerKind,
+    Task, TaskKind, TaskLimits, WORKER_PROTOCOL_VERSION, WireBlock, WireExternalRef, WorkerKind,
 };
 use sha2::{Digest, Sha256};
 
@@ -226,7 +226,7 @@ const PDF_EXTENSIONS: &[&str] = &["pdf"];
 
 /// 起始种类：扩展名在 [`CONTAINER_EXTENSIONS`] 里就起容器类，在 [`IMAGE_EXTENSIONS`] 里起图片，否则起 `text`
 /// （与核心的 `kind_for_extension` 同规则）。
-fn initial_kind(path: &Path) -> WorkerKind {
+pub(crate) fn initial_kind(path: &Path) -> WorkerKind {
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -635,6 +635,7 @@ pub fn run(options: &Options) -> Result<Report> {
             format: declared,
             features,
             ocr_text,
+            planted: _,
         } = manifests.get(&rel).cloned().unwrap_or_else(|| Annotation {
             format: path
                 .extension()
@@ -643,6 +644,7 @@ pub fn run(options: &Options) -> Result<Report> {
                 .unwrap_or_else(|| "(none)".to_string()),
             features: Vec::new(),
             ocr_text: Vec::new(),
+            planted: Vec::new(),
         });
         let bytes = fs::read(path).with_context(|| format!("读 {} 失败", path.display()))?;
         let result = evaluate(
@@ -693,7 +695,7 @@ fn install_ocr_models(models: &Path, runtime: &Path) -> Result<()> {
     Ok(())
 }
 
-fn finish_runtime(runtime: &Path) {
+pub(crate) fn finish_runtime(runtime: &Path) {
     let _ = fs::remove_dir_all(runtime);
 }
 
@@ -713,7 +715,7 @@ const EVAL_CPU_SECS: u64 = 4 * 60 * 60;
 /// 起 worker 用的可执行文件。Windows：把 `--worker` 拷进运行时目录，再给运行时目录授读权限（与 `clairmap init` 的
 /// `runtime_acl` 一步调用同一个平台函数；在模型与可执行文件都拷进去之后做），之后每个 worker 都经平台层的沙箱启动
 /// （[`spawn_worker`]）。其他平台原样用 `--worker`。
-fn prepare_launch(worker: &Path, runtime: &Path) -> Result<PathBuf> {
+pub(crate) fn prepare_launch(worker: &Path, runtime: &Path) -> Result<PathBuf> {
     #[cfg(windows)]
     {
         let target = runtime.join(format!("clairmap-worker{}", std::env::consts::EXE_SUFFIX));
@@ -860,17 +862,32 @@ fn spawn_worker(
     })
 }
 
+/// manifest 里一个埋设值（`planted[]`）。值只用于内存比对，绝不进报告（SEC-006）。
+///
+/// 刻意不实现 `Debug`：值是资料内容（LOG-004）。
+#[derive(Clone, PartialEq, Eq, Default)]
+pub(crate) struct Planted {
+    /// 实体类型（manifest 里的代码，如 `credential`）。
+    pub(crate) entity_type: String,
+    /// 原文。
+    pub(crate) value: String,
+    /// 期望规范值；没有时为空。
+    pub(crate) normalized: Option<String>,
+}
+
 /// manifest 里一个文件的标注。
-#[derive(Debug, Clone, Default)]
-struct Annotation {
-    format: String,
-    features: Vec<String>,
+#[derive(Clone, Default)]
+pub(crate) struct Annotation {
+    pub(crate) format: String,
+    pub(crate) features: Vec<String>,
     /// OCR 真值（`ocr_text`，逐行）；没有图片时为空。
-    ocr_text: Vec<String>,
+    pub(crate) ocr_text: Vec<String>,
+    /// 埋设值（`planted[]`）；eval-extract 用，eval-parse 不看。
+    pub(crate) planted: Vec<Planted>,
 }
 
 /// `manifest.json` 的登记：相对路径 → 标注。路径用 `/` 分隔。
-fn load_manifests(corpus: &Path) -> Result<BTreeMap<String, Annotation>> {
+pub(crate) fn load_manifests(corpus: &Path) -> Result<BTreeMap<String, Annotation>> {
     let mut manifests = BTreeMap::new();
     let entries = fs::read_dir(corpus).with_context(|| format!("读 {} 失败", corpus.display()))?;
     for entry in entries {
@@ -923,12 +940,32 @@ fn load_manifests(corpus: &Path) -> Result<BTreeMap<String, Annotation>> {
                         .collect()
                 })
                 .unwrap_or_default();
+            let planted = file
+                .get("planted")
+                .and_then(|planted| planted.as_array())
+                .map(|planted| {
+                    planted
+                        .iter()
+                        .filter_map(|entry| {
+                            Some(Planted {
+                                entity_type: entry.get("type")?.as_str()?.to_owned(),
+                                value: entry.get("value")?.as_str()?.to_owned(),
+                                normalized: entry
+                                    .get("normalized")
+                                    .and_then(|value| value.as_str())
+                                    .map(str::to_owned),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             manifests.insert(
                 format!("{industry}/{path}"),
                 Annotation {
                     format,
                     features,
                     ocr_text,
+                    planted,
                 },
             );
         }
@@ -936,7 +973,7 @@ fn load_manifests(corpus: &Path) -> Result<BTreeMap<String, Annotation>> {
     Ok(manifests)
 }
 
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+pub(crate) fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) => return Err(error).with_context(|| format!("读 {} 失败", dir.display())),
@@ -956,14 +993,143 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 /// 一个文件的结果（`case` 的 `rel` / `declared` / `features` 由调用方补上）。
 type Outcome = Case;
 
-/// 一次运行的结局与它用到的种类（`evaluate` 据此决定要不要按改派再起一次容器类 worker）。
+/// 一个容器成员（回传了内容的子文件）。评测递归解析它；名字来自 `ir-refs`，只用来取扩展名与报告。
+///
+/// 刻意不实现 `Debug`：`bytes` 是资料内容（LOG-004）。
+pub(crate) struct ParsedChild {
+    pub(crate) index: u32,
+    pub(crate) name: String,
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// 一个文件的完整解析结果（eval-extract 用；eval-parse 只取 `case`）。
+///
+/// 刻意不实现 `Debug`：块、外部引用与子文件都是资料内容（LOG-004）。
+pub(crate) struct ParsedIr {
+    pub(crate) case: Case,
+    /// 块与到达序号（`ir-blocks.first` 加本批偏移）。
+    pub(crate) blocks: Vec<(u32, WireBlock)>,
+    /// 外部引用（只识别、不访问）。
+    pub(crate) external_refs: Vec<WireExternalRef>,
+    /// 回传了内容的子文件，按容器里的顺序。
+    pub(crate) children: Vec<ParsedChild>,
+    /// 子文件超过评测的收集上限，后面的没有保留字节。
+    pub(crate) children_truncated: bool,
+}
+
+/// 一次运行的结局与它用到的种类（`parse_file` 据此决定要不要按改派再起一次容器类 worker）。
 struct Attempt {
     case: Case,
     status: DoneStatus,
     family: Option<MagicFamily>,
+    ir: Collected,
+}
+
+/// `parse_file` 的参数。
+pub(crate) struct ParseRequest<'a> {
+    pub(crate) worker: &'a Path,
+    pub(crate) runtime: &'a Path,
+    /// 相对语料根的路径（只用于报告，不含内容）。
+    pub(crate) rel: &'a str,
+    /// 用来取扩展名的名字（顶层文件是路径，容器成员是成员名）。
+    pub(crate) name: &'a Path,
+    pub(crate) bytes: &'a [u8],
+    pub(crate) passwords: &'a [String],
+    pub(crate) worker_version: &'a mut String,
+    /// 收集块、外部引用与子文件字节（eval-extract）；false 时与 eval-parse 原来的行为相同。
+    pub(crate) collect: bool,
+    /// 跳过图片、PDF 不做 OCR（评测的 CI 用）。
+    pub(crate) no_ocr: bool,
 }
 
 /// 跑一个文件：按扩展名选起始种类；`text` 以 `redirect` 改派到容器类魔数族时，按核心的路径再起一次 `container`。
+/// `no_ocr` 时图片直接跳过、PDF 不带 OCR 设置（扫描页没有文字）。
+pub(crate) fn parse_file(request: ParseRequest<'_>) -> Result<ParsedIr> {
+    let start = Instant::now();
+    let initial = initial_kind(request.name);
+    let hint = hint_of(request.name);
+    let mut runner = Runner {
+        worker: request.worker,
+        runtime: request.runtime,
+        rel: request.rel,
+        bytes: request.bytes,
+        passwords: request.passwords,
+        worker_version: request.worker_version,
+        collect: request.collect,
+        no_ocr: request.no_ocr,
+    };
+    if request.no_ocr && initial == WorkerKind::Image {
+        return Ok(skipped_ir(
+            request.rel,
+            "image",
+            "按 --no-ocr 跳过图片（扫描页没有文字）",
+        ));
+    }
+    let first = runner.run(initial.clone(), hint.clone(), start)?;
+    if initial == WorkerKind::Text && first.status == DoneStatus::Redirect {
+        let next = if first.family.is_some_and(is_container_family) {
+            Some(WorkerKind::Container)
+        } else if first.family.is_some_and(is_image_family) {
+            Some(WorkerKind::Image)
+        } else if first.family == Some(MagicFamily::Pdf) {
+            Some(WorkerKind::Pdf)
+        } else {
+            None
+        };
+        if let Some(kind) = next {
+            if request.no_ocr && kind == WorkerKind::Image {
+                return Ok(ir_of(first));
+            }
+            let second = runner.run(kind, hint, start)?;
+            return Ok(ir_of(second));
+        }
+    }
+    Ok(ir_of(first))
+}
+
+/// 一次运行的结局转成对外的解析结果。
+fn ir_of(attempt: Attempt) -> ParsedIr {
+    ParsedIr {
+        case: attempt.case,
+        blocks: attempt.ir.blocks,
+        external_refs: attempt.ir.external_refs,
+        children: attempt.ir.children,
+        children_truncated: attempt.ir.truncated_children,
+    }
+}
+
+/// 评测按 `--no-ocr` 跳过图片时的结局：没有解析、没有块，类别记 unsupported（评估时按跳过计数）。
+fn skipped_ir(rel: &str, kind: &'static str, note: &str) -> ParsedIr {
+    ParsedIr {
+        case: Case {
+            rel: rel.to_string(),
+            declared: String::new(),
+            features: Vec::new(),
+            class: Class::Unsupported,
+            parser: "skip".into(),
+            kind,
+            detected: None,
+            encoding: None,
+            extension_mismatch: None,
+            quality: Vec::new(),
+            blocks: 0,
+            children: 0,
+            child_bytes: 0,
+            gbk_children: 0,
+            password_index: None,
+            note: Some(note.to_string()),
+            millis: 0,
+            ocr_truth: Vec::new(),
+            ocr_lines: Vec::new(),
+        },
+        blocks: Vec::new(),
+        external_refs: Vec::new(),
+        children: Vec::new(),
+        children_truncated: false,
+    }
+}
+
+/// 跑一个文件、只要结局（eval-parse 用；不收集块与子文件）。
 fn evaluate(
     worker: &Path,
     runtime: &Path,
@@ -973,36 +1139,21 @@ fn evaluate(
     passwords: &[String],
     worker_version: &mut String,
 ) -> Result<Outcome> {
-    let start = Instant::now();
-    let initial = initial_kind(path);
-    let hint = hint_of(path);
-    let mut runner = Runner {
+    Ok(parse_file(ParseRequest {
         worker,
         runtime,
         rel,
+        name: path,
         bytes,
         passwords,
         worker_version,
-    };
-    let first = runner.run(initial.clone(), hint.clone(), start)?;
-    if initial == WorkerKind::Text && first.status == DoneStatus::Redirect {
-        if first.family.is_some_and(is_container_family) {
-            let second = runner.run(WorkerKind::Container, hint, start)?;
-            return Ok(second.case);
-        }
-        if first.family.is_some_and(is_image_family) {
-            let second = runner.run(WorkerKind::Image, hint, start)?;
-            return Ok(second.case);
-        }
-        if first.family == Some(MagicFamily::Pdf) {
-            let second = runner.run(WorkerKind::Pdf, hint, start)?;
-            return Ok(second.case);
-        }
-    }
-    Ok(first.case)
+        collect: false,
+        no_ocr: false,
+    })?
+    .case)
 }
 
-/// 一次评测的运行上下文（`evaluate` 建一次，改派到容器类时复用；`rel` 只用于报告，不含内容）。
+/// 一次评测的运行上下文（`parse_file` 建一次，改派到容器类时复用；`rel` 只用于报告，不含内容）。
 struct Runner<'a> {
     worker: &'a Path,
     runtime: &'a Path,
@@ -1010,6 +1161,8 @@ struct Runner<'a> {
     bytes: &'a [u8],
     passwords: &'a [String],
     worker_version: &'a mut String,
+    collect: bool,
+    no_ocr: bool,
 }
 
 impl Runner<'_> {
@@ -1044,6 +1197,7 @@ impl Runner<'_> {
             },
             status: DoneStatus::Failed,
             family: None,
+            ir: Collected::default(),
         };
         let candidates =
             if matches!(kind, WorkerKind::Container | WorkerKind::Pdf) && !passwords.is_empty() {
@@ -1051,14 +1205,17 @@ impl Runner<'_> {
             } else {
                 None
             };
-        // 图片与 PDF 任务带 OCR 设置：预算给看门狗时限的九成（核心另有余量公式，这里只要不被看门狗先杀）
-        let ocr = matches!(kind, WorkerKind::Image | WorkerKind::Pdf).then(|| OcrSettings {
-            enabled: true,
-            threads: 2,
-            budget_ms: u64::try_from(deadline(bytes.len() as u64).as_millis() / 10 * 9)
-                .unwrap_or(u64::MAX)
-                .max(1),
-        });
+        // 图片与 PDF 任务带 OCR 设置：预算给看门狗时限的九成（核心另有余量公式，这里只要不被看门狗先杀）；
+        // 评测的 `--no-ocr` 时 PDF 不带 OCR（扫描页没有文字），图片在 `parse_file` 里已经跳过。
+        let ocr = matches!(kind, WorkerKind::Image | WorkerKind::Pdf)
+            .then(|| OcrSettings {
+                enabled: true,
+                threads: 2,
+                budget_ms: u64::try_from(deadline(bytes.len() as u64).as_millis() / 10 * 9)
+                    .unwrap_or(u64::MAX)
+                    .max(1),
+            })
+            .filter(|_| !self.no_ocr);
         let task = Task {
             ocr,
             task_id: "01900000-0000-7000-8000-000000000001".into(),
@@ -1078,6 +1235,7 @@ impl Runner<'_> {
             &task,
             bytes,
             deadline(bytes.len() as u64),
+            self.collect,
         ) {
             Ok(run) => run,
             Err(error) => return Ok(failed(error)),
@@ -1199,6 +1357,7 @@ impl Runner<'_> {
             },
             status: done.status,
             family: done.redirect_to,
+            ir: run.ir,
         })
     }
 }
@@ -1221,6 +1380,23 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// 评测收集的块、外部引用与容器成员（`collect = false` 时为空，eval-parse 不付这份内存）。
+#[derive(Default)]
+struct Collected {
+    /// 块与到达序号。
+    blocks: Vec<(u32, WireBlock)>,
+    external_refs: Vec<WireExternalRef>,
+    /// `ir-refs` 里的子文件引用（按顺序与 `child` 帧一一对应，用来给子文件起名）。
+    child_refs: Vec<ChildRef>,
+    children: Vec<ParsedChild>,
+    truncated_children: bool,
+}
+
+/// 评测收集子文件的字节上限（防御性上限：语料远小于它；超过后保留计数、不再留字节）。
+const COLLECT_CHILD_BYTES_MAX: u64 = 256 * 1024 * 1024;
+/// 评测收集子文件的个数上限。
+const COLLECT_CHILDREN_MAX: u32 = 10_000;
+
 /// 一次会话的原始结果。
 struct RawRun {
     hello: Hello,
@@ -1239,6 +1415,8 @@ struct RawRun {
     child_refs: u32,
     /// OCR 识别出的行（`text_line`，来源 `ocr`），按出现顺序。
     ocr_lines: Vec<String>,
+    /// 评测收集的块与子文件（`collect = false` 时为空）。
+    ir: Collected,
 }
 
 /// 起 worker、送任务、按协议答复取数与子文件数据，收到 `done` 后等进程结束。
@@ -1249,6 +1427,7 @@ fn worker_call(
     task: &Task,
     input: &[u8],
     deadline: Duration,
+    collect: bool,
 ) -> std::result::Result<RawRun, String> {
     let Spawned {
         mut stdin,
@@ -1298,6 +1477,10 @@ fn worker_call(
     let mut child_refs = 0_u32;
     let mut ocr_lines: Vec<String> = Vec::new();
     let mut open_child: Option<u64> = None;
+    let mut collected = Collected::default();
+    // 正在收集字节的子文件（下标，字节）；不在收集或这个子文件超过收集上限时为空。
+    let mut collect_child: Option<(u32, Vec<u8>)> = None;
+    let mut collect_bytes: u64 = 0;
     let mut fault: Option<String> = None;
     while let Some((frame_kind, payload)) = recv_frame(&mut stdout) {
         match frame_kind {
@@ -1328,16 +1511,34 @@ fn worker_call(
                 }
             }
             FrameKind::IrBlocks => match serde_json::from_slice::<IrBlocks>(&payload) {
-                Ok(batch) => ocr_lines.extend(
-                    batch
-                        .blocks
-                        .into_iter()
-                        .filter(|block| {
-                            matches!(block.kind, BlockKind::TextLine)
-                                && block.origin == TextOrigin::Ocr
-                        })
-                        .map(|block| block.text),
-                ),
+                Ok(batch) => {
+                    if collect {
+                        // 与核心的检查一致：`first` 是此前已收到的块数，父块只能指向更早的块。
+                        let expected = collected.blocks.len() as u32;
+                        if batch.first != expected
+                            || batch.blocks.iter().enumerate().any(|(offset, block)| {
+                                let seq = expected.saturating_add(offset as u32);
+                                block.parent.is_some_and(|parent| parent >= seq)
+                            })
+                        {
+                            fault = Some("ir-blocks 的 first 或 parent 不连续".into());
+                            break;
+                        }
+                    }
+                    let first = batch.first;
+                    let mut offset = 0_u32;
+                    for block in batch.blocks {
+                        if matches!(block.kind, BlockKind::TextLine)
+                            && block.origin == TextOrigin::Ocr
+                        {
+                            ocr_lines.push(block.text.clone());
+                        }
+                        if collect {
+                            collected.blocks.push((first.saturating_add(offset), block));
+                        }
+                        offset = offset.saturating_add(1);
+                    }
+                }
                 Err(_) => {
                     fault = Some("ir-blocks 不合契约".into());
                     break;
@@ -1353,6 +1554,10 @@ fn worker_call(
                             .filter(|child| child.name_encoding == Some(NameEncoding::Gb18030))
                             .count() as u64,
                     );
+                    if collect {
+                        collected.child_refs.extend(refs.children);
+                        collected.external_refs.extend(refs.external_refs);
+                    }
                 }
                 Err(_) => {
                     fault = Some("ir-refs 不合契约".into());
@@ -1391,6 +1596,23 @@ fn worker_call(
                 if header.size > 0 {
                     open_child = Some(header.size);
                 }
+                if collect {
+                    let fits = child_count <= COLLECT_CHILDREN_MAX
+                        && collect_bytes.saturating_add(header.size) <= COLLECT_CHILD_BYTES_MAX;
+                    if !fits {
+                        collected.truncated_children = true;
+                    } else if header.size == 0 {
+                        collected.children.push(ParsedChild {
+                            index: header.index,
+                            name: String::new(),
+                            bytes: Vec::new(),
+                        });
+                    } else {
+                        collect_bytes = collect_bytes.saturating_add(header.size);
+                        let reserve = usize::try_from(header.size.min(1024 * 1024)).unwrap_or(0);
+                        collect_child = Some((header.index, Vec::with_capacity(reserve)));
+                    }
+                }
             }
             FrameKind::Data => {
                 let Some(remaining) = open_child else {
@@ -1404,6 +1626,18 @@ fn worker_call(
                 }
                 child_bytes = child_bytes.saturating_add(len);
                 open_child = (remaining > len).then_some(remaining - len);
+                if let Some((_, bytes)) = &mut collect_child {
+                    bytes.extend_from_slice(&payload);
+                }
+                if open_child.is_none()
+                    && let Some((index, bytes)) = collect_child.take()
+                {
+                    collected.children.push(ParsedChild {
+                        index,
+                        name: String::new(),
+                        bytes,
+                    });
+                }
             }
             FrameKind::Read => {
                 let Ok(read) = serde_json::from_slice::<ReadRequest>(&payload) else {
@@ -1486,6 +1720,12 @@ fn worker_call(
     };
     watchdog.join().expect("看门狗");
     let killed = *killed.lock().expect("锁");
+    // 子文件名来自 `ir-refs`，与 `child` 帧按顺序一一对应（协议保证）；给收集到的子文件补上名字。
+    for child in &mut collected.children {
+        if let Some(reference) = collected.child_refs.get(child.index as usize) {
+            child.name = reference.name.clone();
+        }
+    }
     Ok(RawRun {
         hello: hello.ok_or("没有收到 hello")?,
         head,
@@ -1499,6 +1739,7 @@ fn worker_call(
         gbk_children,
         child_refs,
         ocr_lines,
+        ir: collected,
     })
 }
 
