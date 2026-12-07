@@ -2928,8 +2928,12 @@ mod tests {
             blocks(DOC_B, &["198.51.100.1"]),
             Vec::new(),
         );
-        // 同一区间上的两个类型（IP 与口令），外加一个文档标签。指纹取 0（与当前装配出的规则集相同），所以不 stale。
-        let backend = FakeBackend::new(0, |document_id: &str, block: &BlockInput<'_>| {
+        // 同一区间上的两个类型（IP 与口令），外加一个文档标签。假后端的指纹取当前装配出的规则集的指纹，所以不 stale。
+        let Ok(active) = assemble(session, &project.runtime.global) else {
+            panic!("规则集装配不出来");
+        };
+        let current = active.ruleset.fingerprint();
+        let mut backend = FakeBackend::new(0, |document_id: &str, block: &BlockInput<'_>| {
             let span = Span {
                 start: 0,
                 end: block.text.len() as u32,
@@ -2967,6 +2971,7 @@ mod tests {
                 ..FakeReply::default()
             }
         });
+        backend.fingerprint = current;
         run(session, &backend, &request(ExtractScope::Queued));
         let first_id = rows(session, DOC_A)[0].id.clone();
         let status = match session
@@ -3031,7 +3036,7 @@ mod tests {
         );
         assert_eq!(status.documents_extracted, 2);
         assert_eq!(status.documents_stale, 0);
-        assert_eq!(status.ruleset, "00".repeat(32));
+        assert_eq!(status.ruleset, hex_lower(&current));
         assert_eq!(
             (status.db_canon_v, status.db_ontology_revision),
             (Some(1), Some(1))
@@ -3081,7 +3086,7 @@ mod tests {
         assert_eq!(extraction.state.as_deref(), Some("done"));
         assert_eq!(
             extraction.ruleset.as_deref(),
-            Some("00".repeat(32).as_str())
+            Some(hex_lower(&current).as_str())
         );
         assert_eq!(extraction.mentions.len(), 2);
         assert_eq!(extraction.tags, ["pii"]);
