@@ -1,0 +1,25 @@
+{
+  "$id": "urn:clairmap:schema:cli.rule-toggle-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`rule enable <包或规则>` / `rule disable <包或规则>` 的参数。写，审计 `rule_change`。",
+  "properties": {
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "target": {
+      "description": "包 ID 或 `<包 ID>/<规则 ID>`。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "target"
+  ],
+  "title": "RuleToggleParams",
+  "type": "object"
+}

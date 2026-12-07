@@ -1,0 +1,30 @@
+{
+  "$id": "urn:clairmap:schema:cli.dict-import-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`dict import` 的参数。写，审计 `rule_change`。",
+  "properties": {
+    "path": {
+      "description": "词典文件。",
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "to_project": {
+      "default": false,
+      "description": "导入到项目层（项目库）；为假时导入到全局层（全局库）。",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "path"
+  ],
+  "title": "DictImportParams",
+  "type": "object"
+}

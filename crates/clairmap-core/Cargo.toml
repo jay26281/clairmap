@@ -10,6 +10,8 @@ publish.workspace = true
 clairmap-contracts.workspace = true
 # 密钥目录权限、进程加固、位置分析（ADR-0026）；适配层经 clairmap-core 的公开接口使用
 clairmap-platform.workspace = true
+# 规则匹配、规范化、校验器与提及 ID（ADR-0039 D91）：纯函数库，只在 modules/extract 里使用
+clairmap-rules.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # 对象流式加密（ADR-0025）：只在 infra/crypto 内使用，适配层不得依赖
@@ -29,6 +31,8 @@ uuid.workspace = true
 # 项目库与全局库（ADR-0029）：rusqlite 只允许出现在 infra/db（ADR-0027 第 8 条）
 rusqlite.workspace = true
 toml.workspace = true
+# RFC 8785 的数字输出（裁决 V10）：只在 modules/audit/jcs.rs 里用，给规则包验签的 JCS 输出小数。
+ryu-js.workspace = true
 # 导入过滤的 glob 匹配（ING-002）与笔记文本转码（NTE-001）：只在 modules/ingest 与 text.rs 内使用，适配层不得依赖
 globset.workspace = true
 encoding_rs.workspace = true

@@ -1,0 +1,462 @@
+{
+  "$defs": {
+    "CaseRule": {
+      "description": "标识的大小写规则。",
+      "oneOf": [
+        {
+          "const": "sensitive",
+          "description": "大小写敏感：原样保留。",
+          "type": "string"
+        },
+        {
+          "const": "lower",
+          "description": "规范值取小写。",
+          "type": "string"
+        },
+        {
+          "const": "upper",
+          "description": "规范值取大写。",
+          "type": "string"
+        },
+        {
+          "const": "insensitive",
+          "description": "规范值取小写（匹配时大小写不敏感）。",
+          "type": "string"
+        }
+      ]
+    },
+    "EntityType": {
+      "description": "实体类型（ontology.md 第 2 节）。序列化名称就是 2.2 类型总表里的类型代码。\n\n前 22 个变体是 M0 之初的类型，其后 40 个按 2.2 的先后追加；\n[`EntityType::ALL`] 的顺序是 2.2 的行序，不是声明顺序。",
+      "oneOf": [
+        {
+          "const": "ip",
+          "description": "IP 地址。",
+          "type": "string"
+        },
+        {
+          "const": "cidr",
+          "description": "网段 / IP 范围。",
+          "type": "string"
+        },
+        {
+          "const": "domain",
+          "description": "域名。",
+          "type": "string"
+        },
+        {
+          "const": "url",
+          "description": "URL。",
+          "type": "string"
+        },
+        {
+          "const": "mac",
+          "description": "MAC 地址。",
+          "type": "string"
+        },
+        {
+          "const": "email",
+          "description": "邮箱。",
+          "type": "string"
+        },
+        {
+          "const": "phone",
+          "description": "电话号码。",
+          "type": "string"
+        },
+        {
+          "const": "id_card",
+          "description": "公民身份号码。",
+          "type": "string"
+        },
+        {
+          "const": "bank_card",
+          "description": "银行卡号。",
+          "type": "string"
+        },
+        {
+          "const": "uscc",
+          "description": "统一社会信用代码。",
+          "type": "string"
+        },
+        {
+          "const": "account",
+          "description": "账号。",
+          "type": "string"
+        },
+        {
+          "const": "credential",
+          "description": "口令、令牌与其他静态秘密。",
+          "type": "string"
+        },
+        {
+          "const": "private_key",
+          "description": "私钥。",
+          "type": "string"
+        },
+        {
+          "const": "access_key",
+          "description": "访问密钥（云 AK 与第三方 API Key）。",
+          "type": "string"
+        },
+        {
+          "const": "connection_string",
+          "description": "连接串。",
+          "type": "string"
+        },
+        {
+          "const": "password_hash",
+          "description": "口令哈希。",
+          "type": "string"
+        },
+        {
+          "const": "certificate",
+          "description": "证书。",
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "主机。",
+          "type": "string"
+        },
+        {
+          "const": "business_system",
+          "description": "业务系统。",
+          "type": "string"
+        },
+        {
+          "const": "person",
+          "description": "人员。",
+          "type": "string"
+        },
+        {
+          "const": "organization",
+          "description": "组织。",
+          "type": "string"
+        },
+        {
+          "const": "department",
+          "description": "部门。",
+          "type": "string"
+        },
+        {
+          "const": "service",
+          "description": "端口服务。",
+          "type": "string"
+        },
+        {
+          "const": "web_path",
+          "description": "网站目录 / Web 路径（含 API）。",
+          "type": "string"
+        },
+        {
+          "const": "asn",
+          "description": "自治系统号。",
+          "type": "string"
+        },
+        {
+          "const": "wifi",
+          "description": "无线网络（SSID）。",
+          "type": "string"
+        },
+        {
+          "const": "network_zone",
+          "description": "网络区域 / 安全域。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_app",
+          "description": "APP。",
+          "type": "string"
+        },
+        {
+          "const": "mini_program",
+          "description": "小程序（含快应用、元服务、平台内应用）。",
+          "type": "string"
+        },
+        {
+          "const": "official_account",
+          "description": "公众号（含各平台官方号）。",
+          "type": "string"
+        },
+        {
+          "const": "app_id",
+          "description": "应用与开放平台标识。",
+          "type": "string"
+        },
+        {
+          "const": "chat_group",
+          "description": "群聊。",
+          "type": "string"
+        },
+        {
+          "const": "device_serial",
+          "description": "设备序列号与资产编号。",
+          "type": "string"
+        },
+        {
+          "const": "remote_access_id",
+          "description": "远程控制设备标识。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_device_id",
+          "description": "移动终端与 SIM 标识。",
+          "type": "string"
+        },
+        {
+          "const": "facility",
+          "description": "机房与场所。",
+          "type": "string"
+        },
+        {
+          "const": "product",
+          "description": "产品与版本。",
+          "type": "string"
+        },
+        {
+          "const": "database",
+          "description": "数据库与库名。",
+          "type": "string"
+        },
+        {
+          "const": "file_share",
+          "description": "文件共享。",
+          "type": "string"
+        },
+        {
+          "const": "file_path",
+          "description": "服务器文件路径。",
+          "type": "string"
+        },
+        {
+          "const": "code_repo",
+          "description": "代码仓库。",
+          "type": "string"
+        },
+        {
+          "const": "container_image",
+          "description": "容器镜像。",
+          "type": "string"
+        },
+        {
+          "const": "file_hash",
+          "description": "文件哈希。",
+          "type": "string"
+        },
+        {
+          "const": "data_asset",
+          "description": "数据资产 / 数据集。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_account",
+          "description": "云账号与租户。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_resource",
+          "description": "云资源标识 / ARN。",
+          "type": "string"
+        },
+        {
+          "const": "object_bucket",
+          "description": "对象存储桶。",
+          "type": "string"
+        },
+        {
+          "const": "k8s_cluster",
+          "description": "Kubernetes 集群。",
+          "type": "string"
+        },
+        {
+          "const": "user_group",
+          "description": "用户组与角色。",
+          "type": "string"
+        },
+        {
+          "const": "ad_domain",
+          "description": "目录域与工作组。",
+          "type": "string"
+        },
+        {
+          "const": "public_key",
+          "description": "公钥 / 主机密钥。",
+          "type": "string"
+        },
+        {
+          "const": "webhook",
+          "description": "机器人 Webhook 地址。",
+          "type": "string"
+        },
+        {
+          "const": "id_document",
+          "description": "其他证件号（护照、通行证、军警证件）。",
+          "type": "string"
+        },
+        {
+          "const": "social_account",
+          "description": "社交与即时通讯账号。",
+          "type": "string"
+        },
+        {
+          "const": "member_no",
+          "description": "机构内编号（工号、学号、病历号、客户号、社保与公积金号、单据号）。",
+          "type": "string"
+        },
+        {
+          "const": "vehicle_id",
+          "description": "车辆标识（车牌、车架号）。",
+          "type": "string"
+        },
+        {
+          "const": "address",
+          "description": "地址。",
+          "type": "string"
+        },
+        {
+          "const": "financial_account",
+          "description": "金融账户号（银行账号、证券账户、钱包地址）。",
+          "type": "string"
+        },
+        {
+          "const": "vulnerability",
+          "description": "漏洞编号。",
+          "type": "string"
+        },
+        {
+          "const": "reported_issue",
+          "description": "已报告的安全问题与事件。",
+          "type": "string"
+        },
+        {
+          "const": "threat_entity",
+          "description": "威胁对象（恶意软件、攻击工具、威胁组织）。",
+          "type": "string"
+        },
+        {
+          "const": "filing_number",
+          "description": "备案与许可编号。",
+          "type": "string"
+        }
+      ]
+    },
+    "Platform": {
+      "additionalProperties": false,
+      "description": "一个平台（移动与互联网应用、云服务商、远程控制软件等）。",
+      "properties": {
+        "code": {
+          "description": "平台代码（小写，如 `wechat`、`aws`）；也是命名空间前缀表里的取值。",
+          "type": "string"
+        },
+        "fictional_hosts": {
+          "description": "虚构主机映射（测试数据与文档里的示例主机）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "host_labels": {
+          "description": "主机标签词：出现在主机名里就算该平台的主机。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "identifiers": {
+          "description": "平台标识的格式。",
+          "items": {
+            "$ref": "#/$defs/PlatformIdentifier"
+          },
+          "type": "array"
+        },
+        "name_zh": {
+          "description": "中文名。",
+          "type": "string"
+        },
+        "owned_domains": {
+          "description": "平台自有域名：命中时提及带属性 `scope = platform_owned`。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "code",
+        "name_zh"
+      ],
+      "type": "object"
+    },
+    "PlatformIdentifier": {
+      "additionalProperties": false,
+      "description": "平台标识的格式（D97 第 1 点）。",
+      "properties": {
+        "case": {
+          "$ref": "#/$defs/CaseRule",
+          "description": "大小写规则。"
+        },
+        "id_kind": {
+          "description": "标识种类（如 `app_id`、`access_key_id`、`secret_access_key`、`mch_id`）；进属性 `id_kind`。",
+          "type": "string"
+        },
+        "namespace": {
+          "description": "命名空间代码（进规范值的命名空间前缀）；没有时为空。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pattern": {
+          "description": "格式（Rust `regex` 语法，对原文整串匹配）。",
+          "type": "string"
+        },
+        "produces": {
+          "$ref": "#/$defs/EntityType",
+          "description": "归属的实体类型（`access_key` 或 `app_id`）。"
+        },
+        "secret": {
+          "default": false,
+          "description": "是否可作秘密（遮挡模式下整值遮挡）。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id_kind",
+        "pattern",
+        "case",
+        "produces"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:rules.platform-registry:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "平台注册表（`registry.toml`）。",
+  "properties": {
+    "format_version": {
+      "description": "格式版本，当前为 1。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "platforms": {
+      "default": [],
+      "description": "平台。",
+      "items": {
+        "$ref": "#/$defs/Platform"
+      },
+      "type": "array"
+    },
+    "version": {
+      "description": "版本（语义化版本）；参与规则集指纹。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "format_version",
+    "version"
+  ],
+  "title": "PlatformRegistry",
+  "type": "object"
+}

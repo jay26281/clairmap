@@ -1,0 +1,5 @@
+# 平台注册表（ADR-0039 D97 第 1 点）。
+# 步骤 0 的占位内容：空注册表；平台与标识格式由 s8-b2 填写。
+format_version = 1
+version = "1.0.0"
+platforms = []

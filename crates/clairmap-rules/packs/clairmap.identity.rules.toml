@@ -1,0 +1,518 @@
+# 内置规则包（ADR-0039 D96 第 6 点）：身份：身份证、手机号、座机与邮箱。
+#
+# 写法约束（ADR-0039 裁决 V2）：正则一律 ASCII 写法——词边界写 (?-u:\b)，数字写 [0-9]，
+# 单词字符写 [0-9A-Za-z_]；不写 Unicode 的 \d、\w、\s，不写不带上界的 .* 与 .+。
+# 号码按 testdata/README 的约定取真实格式与真实号段、校验位有效（D28）；这里全是虚构值。
+
+format_version = 1
+id = "clairmap.identity"
+name = "内置规则：身份"
+version = "1.0.0"
+description = "18 / 15 位公民身份号码、大陆手机号（含 +86 / 0086 与掩码）、座机（含分机）与邮箱。"
+
+[[rules]]
+id = "id.id-card-18"
+name = "18 位公民身份号码"
+category = "identity"
+severity = "high"
+produces = "id_card"
+confidence = 0.85
+validators = ["id_card"]
+
+[rules.matcher]
+type = "regex"
+# 号码后面紧跟手机号等连续数字时没有词边界（语料里有一行身份证号与手机号相接的表格导出），
+# 末尾不再要求边界；固定 18 位、日期与校验位由校验器把关，紧邻的更长数字串只会被截取这一段。
+pattern = '(?-u:\b)(?P<value>[1-9][0-9]{5}(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[0-9]{3}[0-9Xx])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "经办人身份证 110101198503120017 已核验"
+expect = "110101198503120017"
+expect_normalized = "110101198503120017"
+
+[[rules.examples.positive]]
+text = "证件号 310104199207251232"
+expect = "310104199207251232"
+expect_normalized = "310104199207251232"
+
+[[rules.examples.positive]]
+text = "校验位为 X 的号码 44030519881103018x"
+expect = "44030519881103018x"
+expect_normalized = "44030519881103018X"
+
+[[rules.examples.negative]]
+text = "校验位错误的号码 110101198503120018"
+
+[[rules.examples.negative]]
+text = "出生月份不存在的号码 110101198513320017"
+
+[[rules.examples.negative]]
+text = "17 位号码 11010119850312001 不完整"
+
+[[rules]]
+id = "id.id-card-15"
+name = "15 位旧版公民身份号码"
+category = "identity"
+severity = "high"
+produces = "id_card"
+confidence = 0.7
+validators = ["id_card"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>[1-9][0-9]{5}[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[0-9]{3})(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "旧版证件号 110101850312001 需要升位"
+expect = "110101850312001"
+expect_normalized = "110101198503120017"
+
+[[rules.examples.positive]]
+text = "历史档案里的号码 310104920725123"
+expect = "310104920725123"
+expect_normalized = "310104199207251232"
+
+[[rules.examples.negative]]
+text = "校验位错误的 18 位号码 110101198503120018"
+
+[[rules.examples.negative]]
+text = "出生日期不存在的号码 110101851332001"
+
+[[rules]]
+id = "id.id-card-18-grouped"
+name = "分组书写的 18 位公民身份号码（6-8-4 或 6-4-4-4）"
+category = "identity"
+severity = "high"
+produces = "id_card"
+confidence = 0.85
+validators = ["id_card"]
+
+# 聊天与表单里常把号码按位分组：`110105 19491231 002X`、`110105-19491231-002X`、`110105 1949 1231 002X`。
+# 只认按位分组（6-8-4 或 6-4-4-4）、分隔符是单个 ASCII 空格或横线的写法；校验位与日期照旧由校验器把关
+# （规范化会去掉分隔符）。首尾不能紧贴字母数字。
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>[1-9][0-9]{5}[ -](?:(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[ -]|(?:19|20)[0-9]{2}[ -](?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[ -])[0-9]{3}[0-9Xx])(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "聊天记录：身份证 110105 19491231 002X 请核对"
+expect = "110105 19491231 002X"
+expect_normalized = "11010519491231002X"
+
+[[rules.examples.positive]]
+text = "表单里写成 110105-19491231-002X"
+expect = "110105-19491231-002X"
+expect_normalized = "11010519491231002X"
+
+[[rules.examples.positive]]
+text = "四位一组 110105 1949 1231 002X 也常见"
+expect = "110105 1949 1231 002X"
+expect_normalized = "11010519491231002X"
+
+[[rules.examples.positive]]
+text = "横线与空格混用 310104-1992 0725-1232"
+expect = "310104-1992 0725-1232"
+expect_normalized = "310104199207251232"
+
+[[rules.examples.negative]]
+text = "分组不对的 1101051 949123100 2X 不是分组写法"
+
+[[rules.examples.negative]]
+text = "校验位错误的分组 110105 19491231 0021"
+
+[[rules.examples.negative]]
+text = "夹着点的 110105.19491231.002X 不是本规则认的分组写法"
+
+[[rules.examples.negative]]
+text = "两个空格分隔的 110105  19491231  002X 不是本规则认的分组写法"
+
+[[rules.examples.negative]]
+text = "紧贴字母的编号 A110105 19491231 002X 不是身份证号"
+
+[[rules]]
+id = "id.phone-mobile"
+name = "大陆手机号"
+category = "identity"
+severity = "medium"
+produces = "phone"
+confidence = 0.7
+validators = ["phone"]
+
+exclude = ['[A-Za-z]', '[0-9]{12,}']
+
+[rules.matcher]
+type = "regex"
+# 号码紧贴更长的标识符时不算：日志里的请求 ID（`req-…-138472938472`）、文件名里的时间戳
+# （`container_e38_1729463850912-01.log`）都会截出 11 位数字。正则不支持环视，这里把紧贴号码的标识符前缀并进抽取值，再用 `exclude` 丢掉。
+# 前缀只看紧贴号码的那一段：两个以上字符加 `-`（请求 ID 的末段、容器 ID，哪怕是纯数字的段），或任意字符加 `.`
+# （版本号、文件名、反向解析主机名）。正则从左往右找，`req-…-8937-13800001234` 会在 `8937` 处对上并把 `8937-` 并进值，
+# 所以不必扫整条链。`1-13800001234` 这种单个字符加横线不算（App 缓存键里常见）。
+# 号码后面仍允许跟字母：聊天里 `手机号hhh`、缓存键 `<手机号>gss-<设备号>` 都常见，结尾只排掉数字。
+pattern = '(?-u:\b)(?P<value>(?:[0-9A-Za-z_]{2,32}[-]|[0-9A-Za-z_]{1,32}[.])?1[3-9][0-9]{9})(?:$|[^0-9])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "line_kind"
+value = "mobile"
+
+[[rules.examples.positive]]
+text = "联系电话 13800001234 请勿外传"
+expect = "13800001234"
+expect_normalized = "+8613800001234"
+expect_attributes = [{ name = "line_kind", value = "mobile" }]
+
+[[rules.examples.positive]]
+text = "值班电话 19900001111"
+expect = "19900001111"
+expect_normalized = "+8619900001111"
+
+[[rules.examples.positive]]
+text = "手机号：13800001234，备用 13900002222。"
+expect = "13800001234"
+expect_normalized = "+8613800001234"
+
+[[rules.examples.positive]]
+text = "缓存键 13900001111app-7f3e2b1c9d04 里的手机号仍要认出"
+expect = "13900001111"
+expect_normalized = "+8613900001111"
+
+[[rules.examples.positive]]
+text = "序号 1-13800001234 后面是手机号"
+expect = "13800001234"
+expect_normalized = "+8613800001234"
+
+[[rules.examples.negative]]
+text = "号段不对的 12800001234"
+
+[[rules.examples.negative]]
+text = "位数不足的 1380000123"
+
+[[rules.examples.negative]]
+text = "时间 2026-12-06 12:30:45"
+
+[[rules.examples.negative]]
+text = "请求 ID req-1a2b3c4d-5e6f-7a8b-9c0d-138472938472 里的数字不是手机号"
+
+[[rules.examples.negative]]
+text = "容器日志 container_e38_1729463850912-01.log 里的时间戳不是手机号"
+
+[[rules.examples.negative]]
+text = "摘要里的十六进制串 9c0d-138472938472a 不是手机号"
+
+[[rules.examples.negative]]
+text = "工位编号 AA-13800001234 不是手机号"
+
+[[rules.examples.negative]]
+text = "区间下界 1073741824-13800001234 不是手机号"
+
+[[rules.examples.negative]]
+text = "请求 ID req-1a2b3c4d-5e6f-7a8b-1234-138472938472 末段是数字，不是手机号"
+
+[[rules]]
+id = "id.phone-mobile-intl"
+name = "带国家码的大陆手机号"
+category = "identity"
+severity = "medium"
+produces = "phone"
+confidence = 0.7
+validators = ["phone"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?P<value>(?:\+|00)86[ -]?1[3-9][0-9]{9})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "line_kind"
+value = "mobile"
+
+[[rules.examples.positive]]
+text = "国际号码 +86 13912345678"
+expect = "+86 13912345678"
+expect_normalized = "+8613912345678"
+expect_attributes = [{ name = "line_kind", value = "mobile" }]
+
+[[rules.examples.positive]]
+text = "备用号码 0086-18612345678"
+expect = "0086-18612345678"
+expect_normalized = "+8618612345678"
+
+[[rules.examples.negative]]
+text = "国家码后的号段不对 +86-12800001234"
+
+[[rules.examples.negative]]
+text = "国家码后的位数不足 0086-1380000123"
+
+[[rules]]
+id = "id.phone-after-id"
+name = "身份证号后紧邻的手机号"
+category = "identity"
+severity = "medium"
+produces = "phone"
+confidence = 0.6
+validators = ["phone"]
+
+# 导出表格把身份证号与手机号连写时，手机号前面没有词边界；要求前面正好是 18 位号码，
+# 只把手机号本身作为提及值。
+[rules.matcher]
+type = "regex"
+pattern = '[0-9]{18}(?P<value>1[3-9][0-9]{9})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "line_kind"
+value = "mobile"
+
+[[rules.examples.positive]]
+text = "身份号 11010119850312001713800001234 复核"
+expect = "13800001234"
+expect_normalized = "+8613800001234"
+
+[[rules.examples.positive]]
+text = "31010419920725123213900002222"
+expect = "13900002222"
+expect_normalized = "+8613900002222"
+
+[[rules.examples.negative]]
+text = "身份证号 310101199611164430"
+
+[[rules.examples.negative]]
+text = "手机号 13800001234"
+
+[[rules]]
+id = "id.phone-landline"
+name = "大陆座机号"
+category = "identity"
+severity = "medium"
+produces = "phone"
+confidence = 0.7
+
+exclude = ['[A-Za-z]', '[.]', '[0-9]{13,}', '[0-9][ -][0-9]{1,4}[ -][0-9]']
+
+[rules.matcher]
+type = "regex"
+# 与 id.phone-mobile 同样的写法：紧贴号码的标识符前缀（`req-…-055180234567`、`node-0551802345.log`）并进抽取值后
+# 用 `exclude` 丢掉；后面紧跟 `.域名`（反向解析主机名的数字标签）或 `.log` 这类后缀时同样丢弃。
+# 前缀只看紧贴号码的那一段：两个以上字符加 `-`（请求 ID 的末段、容器 ID，哪怕是纯数字的段），或任意字符加 `.`
+# （版本号、文件名、反向解析主机名）。正则从左往右找，`req-…-8937-13800001234` 会在 `8937` 处对上并把 `8937-` 并进值，
+# 所以不必扫整条链。`1-13800001234` 这种单个字符加横线不算（App 缓存键里常见）。
+pattern = '(?-u:\b)(?P<value>(?:[0-9A-Za-z_]{2,32}[-]|[0-9A-Za-z_]{1,32}[.])?0[0-9]{2,3}[- ]?[2-9][0-9]{6,7}(?:[.][0-9A-Za-z_-]{1,32})?)(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "line_kind"
+value = "landline"
+
+[[rules.examples.positive]]
+text = "总机 010-62345678"
+expect = "010-62345678"
+expect_normalized = "+861062345678"
+expect_attributes = [{ name = "line_kind", value = "landline" }]
+
+[[rules.examples.positive]]
+text = "分部电话 0755-62345678"
+expect = "0755-62345678"
+expect_normalized = "+8675562345678"
+
+[[rules.examples.positive]]
+text = "前台 010 62345678，传真 021-87654321。"
+expect = "010 62345678"
+expect_normalized = "+861062345678"
+
+[[rules.examples.negative]]
+text = "日期 2026-07-15 不是电话"
+
+[[rules.examples.negative]]
+text = "号段不对的座机 010-12345678"
+
+[[rules.examples.negative]]
+text = "反向解析的主机名 rhost=055180234567.example.com 不是座机号"
+
+[[rules.examples.negative]]
+text = "请求 ID req-1a2b3c4d-5e6f-7a8b-9c0d-055180234567 里的数字不是座机号"
+
+[[rules.examples.negative]]
+text = "日志文件 node-0551802345.log 里的数字不是座机号"
+
+[[rules.examples.negative]]
+text = "版本号 7.0551802345.2 里的数字不是座机号"
+
+[[rules.examples.negative]]
+text = "请求 ID req-1a2b3c4d-5e6f-7a8b-1234-055180234567 末段是数字，不是座机号"
+
+[[rules]]
+id = "id.phone-landline-ext"
+name = "带分机的座机号"
+category = "identity"
+severity = "medium"
+produces = "phone"
+confidence = 0.7
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>0[0-9]{2,3}[- ]?[2-9][0-9]{6,7})(?:[ ]?(?:转|(?i-u:ext)\.?)[ ]?(?P<ext>[0-9]{1,6}))(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "line_kind"
+value = "landline"
+
+[[rules.attributes]]
+name = "extension"
+group = "ext"
+
+[[rules.examples.positive]]
+text = "前台 010-62345678 转 8001"
+expect = "010-62345678"
+expect_normalized = "+861062345678"
+expect_attributes = [{ name = "extension", value = "8001" }]
+
+[[rules.examples.positive]]
+text = "联系 0755-62345678 ext. 801"
+expect = "0755-62345678"
+expect_normalized = "+8675562345678"
+expect_attributes = [{ name = "extension", value = "801" }]
+
+[[rules.examples.negative]]
+text = "前台 010-62345678 转"
+
+[[rules.examples.negative]]
+text = "分机写成字母 010-62345678 转 12a"
+
+[[rules]]
+id = "id.phone-masked"
+name = "掩码手机号"
+category = "identity"
+severity = "low"
+produces = "phone"
+confidence = 0.6
+
+[rules.matcher]
+type = "regex"
+pattern = '''(?-u:\b)(?P<value>1[3-9][0-9](?:[ ]?[*•×]{4,8}[ ]?)[0-9]{0,4})(?:$|[ \t,，;；。)）"'])'''
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "客户手机 138****1234 已脱敏"
+expect = "138****1234"
+expect_attributes = [{ name = "partial", value = "true" }]
+
+[[rules.examples.positive]]
+text = "联系人 139 •••• 5678"
+expect = "139 •••• 5678"
+expect_attributes = [{ name = "partial", value = "true" }]
+
+[[rules.examples.positive]]
+text = "只保留前三位 137××××"
+expect = "137××××"
+expect_attributes = [{ name = "partial", value = "true" }]
+
+[[rules.examples.negative]]
+text = "明文手机号 13812345678 不是掩码"
+
+[[rules.examples.negative]]
+text = "掩码过长 138****12345678"
+
+[[rules]]
+id = "id.phone-mobile-spaced"
+name = "带空格、横线或点分隔的大陆手机号"
+category = "identity"
+severity = "medium"
+produces = "phone"
+confidence = 0.6
+validators = ["phone"]
+
+[rules.matcher]
+type = "regex"
+# 聊天语料把手机号写成 `181 03413164`、`183 1586 9232`、`168-6814-4739`、`138.1234.5678`。
+# 至少要求一个分隔符，避免与连续的 id.phone-mobile 重复；分隔符只认 ASCII 空格、横线与点。
+pattern = '(?-u:\b)(?P<value>1[3-9][0-9](?:[ .-])[0-9]{4}(?:[ .-]?[0-9]{4})|1[3-9][0-9]{4}(?:[ .-])[0-9]{4})(?:$|[^0-9])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "line_kind"
+value = "mobile"
+
+[[rules.examples.positive]]
+text = "聊天记录：手机号181 03413164 记得存一下"
+expect = "181 03413164"
+expect_normalized = "+8618103413164"
+expect_attributes = [{ name = "line_kind", value = "mobile" }]
+
+[[rules.examples.positive]]
+text = "另一个号码 183 1586 9232 也打不通"
+expect = "183 1586 9232"
+expect_normalized = "+8618315869232"
+
+[[rules.examples.positive]]
+text = "写成 168-6814-4739 也能认"
+expect = "168-6814-4739"
+expect_normalized = "+8616868144739"
+
+[[rules.examples.positive]]
+text = "点在中间 138.1234.5678 是手机号"
+expect = "138.1234.5678"
+expect_normalized = "+8613812345678"
+
+[[rules.examples.negative]]
+text = "文档地址 192.0.2.100 不是手机号"
+
+[[rules.examples.negative]]
+text = "时间 2026-12-06 12:30:45 不是手机号"
+
+[[rules.examples.negative]]
+text = "位数不足的 138 1234 567"
+
+[[rules]]
+id = "id.email"
+name = "邮箱"
+category = "identity"
+severity = "medium"
+produces = "email"
+confidence = 0.7
+validators = ["email"]
+
+[rules.matcher]
+type = "regex"
+pattern = '''(?:^|[^0-9A-Za-z._%+-])(?P<value>[0-9A-Za-z._%+-]+@(?:[^ \t\r\n<>"'/\\?#@:;,.!()\[\]{}，。；、：（）【】《》〈〉「」『』“”‘’？！～…·]+\.){1,8}[^ \t\r\n<>"'/\\?#@:;,.!()\[\]{}，。；、：（）【】《》〈〉「」『』“”‘’？！～…·0-9-]+)(?:$|[^0-9A-Za-z-])'''
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "联系邮箱 alice.wang@example.com 已确认"
+expect = "alice.wang@example.com"
+expect_normalized = "alice.wang@example.com"
+
+[[rules.examples.positive]]
+text = "邮箱 Alice.Wang@Example.COM 大小写混合"
+expect = "Alice.Wang@Example.COM"
+expect_normalized = "Alice.Wang@example.com"
+
+[[rules.examples.positive]]
+text = "收件人 bob@api.example.org"
+expect = "bob@api.example.org"
+expect_normalized = "bob@api.example.org"
+
+[[rules.examples.positive]]
+text = "邮箱是 alice.wang@example.com？请回复"
+expect = "alice.wang@example.com"
+expect_normalized = "alice.wang@example.com"
+
+[[rules.examples.positive]]
+text = "发到 bob@api.example.org！谢谢"
+expect = "bob@api.example.org"
+expect_normalized = "bob@api.example.org"
+
+[[rules.examples.negative]]
+text = "缺少域名的 user@ 不是邮箱"
+
+[[rules.examples.negative]]
+text = "缺少本地部分的 @example.com 不是邮箱"
+
+[[rules.examples.negative]]
+text = "写成 alice at example.com 不是邮箱"
+
+[[rules.examples.negative]]
+text = "IP 形式的 alice@1.2.3.4 不是邮箱"

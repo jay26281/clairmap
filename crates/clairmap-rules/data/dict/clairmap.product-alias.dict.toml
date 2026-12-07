@@ -1,0 +1,8 @@
+# 内置词典（ADR-0039 D97）：产品别名。
+# 步骤 0 的占位内容：空词典；词条由 s8-b2（排除表由 s8-b3）填写。
+format_version = 1
+id = "clairmap.product-alias"
+name = "内置产品别名"
+version = "1.0.0"
+kind = "product_alias"
+entries = []

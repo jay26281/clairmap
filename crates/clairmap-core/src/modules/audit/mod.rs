@@ -44,7 +44,9 @@ pub(crate) use self::checkpoint::{CheckpointSigner, checkpoint_if_due, write_che
 #[allow(unused_imports)]
 pub(crate) use self::event::{GENESIS_HASH, event_hash};
 #[allow(unused_imports)]
-pub(crate) use self::jcs::{JcsError, canonicalize as jcs_canonicalize};
+pub(crate) use self::jcs::{
+    JcsError, canonicalize as jcs_canonicalize, canonicalize_with_floats as jcs_canonicalize_floats,
+};
 #[allow(unused_imports)]
 pub(crate) use self::list::{EventSummary, events_of, list_events};
 #[allow(unused_imports)]

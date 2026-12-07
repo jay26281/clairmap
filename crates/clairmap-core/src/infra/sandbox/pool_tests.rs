@@ -1015,7 +1015,7 @@ pub(super) fn states(
 ) -> HashMap<String, (String, i64, Option<String>)> {
     session
         .db
-        .read(jobs::tasks_for_tests)
+        .read(|view| jobs::tasks_for_tests(view, jobs::JobKind::Parse))
         .unwrap()
         .into_iter()
         .map(|(subject, state, attempts, class, _)| (subject, (state, attempts, class)))

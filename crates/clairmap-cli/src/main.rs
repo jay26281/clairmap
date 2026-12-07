@@ -195,7 +195,12 @@ fn execute(root: &Command, matches: &ArgMatches, json: bool, terminal: &Terminal
             // 且 stderr 是终端、没有 --quiet 时才刷屏。
             let long_operation = matches!(
                 spec.name,
-                "import" | "note.add" | "parse.run" | "doc.reparse" | "password.add"
+                "import"
+                    | "note.add"
+                    | "parse.run"
+                    | "doc.reparse"
+                    | "password.add"
+                    | "extract.run"
             );
             let painter = if quiet || !long_operation {
                 None
@@ -238,6 +243,8 @@ struct Context<'a> {
 fn progress_start_hint(command: &str) -> &'static str {
     if command == "import" {
         render::PROGRESS_START_HINT
+    } else if command == "extract.run" {
+        render::EXTRACT_START_HINT
     } else {
         render::PARSE_START_HINT
     }
@@ -3729,6 +3736,7 @@ mod tests {
             content: None,
             location: None,
             hints: None,
+            extraction: None,
         };
         let shown = render::text("doc.show", &serde_json::to_value(&detail).expect("序列化"));
         assert_no_raw_control(&shown, "doc.show");
@@ -4495,6 +4503,7 @@ mod tests {
                 content: None,
                 location: None,
                 hints: None,
+                extraction: None,
             };
             render::text("doc.show", &serde_json::to_value(&detail).expect("序列化"))
         };

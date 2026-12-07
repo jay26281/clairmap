@@ -9,8 +9,11 @@ testdata/
 ├─ README.md                 本文件：所有生成任务共同遵守的约定
 ├─ tools/fmtkit/             格式工具包：只用 Python 标准库与本机工具生成各种格式
 ├─ tools/README.md           工具包用法与格式支持矩阵
+├─ tools/pubeval/            公开语料的转换脚本（数据不入库；见该目录的 README）
 ├─ generators/README.md      行业生成任务的数量下限、内容要求、验收命令与行业画像
 ├─ generators/<行业>.py      各行业的生成脚本（固定随机种子，可重复生成）
+├─ eval/extract-baseline.json 抽取评测的基线：只有类型、计数与比率（`cargo xtask eval-extract --check` 用）
+├─ eval/noise/               抽取评测的噪声集：fmtkit 生成的三个误报反例文件的副本（含 manifest.json）
 └─ corpus/<行业>/            生成的测试文件
    └─ manifest.json          标注：每个文件的场景、特征、埋设的敏感值与风险
 ```
@@ -154,6 +157,14 @@ python -m fmtkit._selftest.windows_check ../corpus/<行业>    # 用本机工具
 - `files[].format` 是文本 / 配置 / 表格格式（本切片能解析的族）却被改派给别的魔数族：算“标注不符”。
 
 标注错了的**资料不改**（项目约定：资料够测试用即可），只进报告；报告里还有“带质量标记的文件”（`partial_failure`、`unparsed_format`、`truncated` 逐个列出）与最慢的 5 个文件，用于 PRS-007 与性能的登记。报告本身不落库、不随产品发布，可用上面的命令随时重跑。
+
+## 抽取评测
+
+`cargo xtask eval-extract --worker <clairmap-worker 路径> [--no-ocr] [--types] [--out <文件>]` 用构建好的 worker 解析 `corpus/` 里的文件，再用内置规则包抽取，按 `manifest.json` 的 `planted[]` 核对：召回是某个埋入值被同类型的提及命中，精确率是某类型的提及里能对上任一埋入值的比例（语料里没有标注的真实值会拉低它，只作参考）；`--no-ocr` 跳过图片、PDF 不做 OCR（CI 用）。
+
+- 噪声集：`eval/noise/` 里是 fmtkit 的 `negative` 模块生成的三个误报反例文件（Java 包名与 import、版本号、`12:30` 一类时间、git 提交号、UUID、形似域名的文件名等）的副本，其中的提及全部算误报，按类型报每 10 KB 文本的误报数。这些文件本身带少量 `ip`、`domain` 形态的资产，这两类的数字不作门槛看；纯噪声集随切片 8b 补到 `testdata/noise/`。
+- 回归：`--check` 与 `eval/extract-baseline.json` 比较，合计召回或精确率下降超过 1 个百分点、埋入数 ≥ 30 的类型召回下降超过 3 个百分点即失败（`cargo xtask ci` 跑这一步）；基线只有类型、计数与比率，没有值。改了内置规则包之后，用生产形态的 worker 跑 `cargo xtask eval-extract --no-ocr --write-baseline --worker <…>` 重写基线并提交。建议门槛（召回 ≥ 90%、精确率 ≥ 80%，ADR-0039 D100，待用户定）不达标只在报告里标注。
+- 公开语料：中文 PII 基准、开源秘密扫描器的规则样例与真实系统日志都不进仓库。`tools/pubeval/` 只放转换脚本与说明，转换结果写到工作树的 `target/pubeval/`；含语料值的排查输出（`--dump-misses`、`--dump-mentions`）也只能写到 `target/`。评测数字记在 ADR-0039 的实现回写里。
 
 ## 虚构单位名称
 

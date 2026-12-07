@@ -1,6 +1,6 @@
 # 决策记录
 
-> 版本：v0.11 · 日期：2026-12-02（之后各切片的决定按节追加，最近一次 2026-12-06 追加切片 7 的 D81–D90）· D1–D50 全部已决定（D31 于 2026-11-30 获用户批准；D35 于 2026-11-30 由用户决定；D39 的导入审计延后补记与 D40 的 `display.mask_secrets` 项目层只能收紧于 2026-12-01 由用户决定；D3、D23、D39 于 2026-12-02 由用户修订：不能限制访问的位置上允许存放密钥并提醒，见“D3、D23、D39 的修订”；D41、D45 的底线与沙箱的取舍原则由用户 2026-12-01、12-02 确认，D43 的 Y1、D41 的 Y2 / Y4 由用户 2026-12-02 决定）
+> 版本：v0.11 · 日期：2026-12-02（之后各切片的决定按节追加，最近一次 2026-12-06 追加切片 7 的 D81–D90 与切片 8 的 D91–D102（提议））· D1–D50 全部已决定（D31 于 2026-11-30 获用户批准；D35 于 2026-11-30 由用户决定；D39 的导入审计延后补记与 D40 的 `display.mask_secrets` 项目层只能收紧于 2026-12-01 由用户决定；D3、D23、D39 于 2026-12-02 由用户修订：不能限制访问的位置上允许存放密钥并提醒，见“D3、D23、D39 的修订”；D41、D45 的底线与沙箱的取舍原则由用户 2026-12-01、12-02 确认，D43 的 Y1、D41 的 Y2 / Y4 由用户 2026-12-02 决定）
 > 每项决定后：① 移入"已决定"并写明结论；② 回改[需求清单](01-requirements.md)中受影响的条目（来源列标有对应 Dn）；③ 仓库建立后补一篇 ADR（ARC-003）。
 > 背景分析见[需求解读与头脑风暴](00-analysis.md)。
 
@@ -285,3 +285,22 @@ IR 块是否跨设备同步（D54 第 8 点）：用户 2026-12-03 表示先待�
 | D88 | 沙箱与安全上限 | `pdf` 种类与 `image` 同样锁死前预加载、不起线程；OOXML、OLE、PDF 的各项上限；变异测试加新格式的种子 | SBX-001、SBX-002、SBX-005、SBX-006 |
 | D89 | 命令、显示与自检 | `doc show` 的新统计；`--ocr-pending` 覆盖 `pdf`；`doctor` 的 `PDF_KIND_UNAVAILABLE` 与 `OCR_CACHE`；`parse clear-cache` | PLT-011、PRS-009 |
 | D90 | 测试、评测与验收 | 测试生成的小样本；`eval-parse` 覆盖新格式，按格式给出埋入值的召回数字；PRS-010、PRS-004 的 Word 修订、PRS-005 的 PDF 动作在本切片验收；Windows 验证列为待办 | PRS-003、PRS-004、PRS-005、PRS-009、PRS-010、PRS-012 |
+
+## 切片 8 的决定（D91–D102，用户 2026-12-06 同意 S1–S7 全按建议）
+
+结论见 ADR-0039（状态：已接受）；带 ★ 的含产品取舍，用户 2026-12-06 答复：七项都按建议。实现落地时并入上面的“已决定”表。
+
+| 编号 | 问题 | 结论 | 影响需求 |
+|---|---|---|---|
+| D91 | 规则匹配在哪里跑 | 关键词与正则在核心进程里对 IR 文本匹配，实现放新的纯函数 crate `clairmap-rules`（不做 I/O、不碰密码学、禁止 unsafe，arch 登记新角色）；核心里只做有界的规范化变换，不做 ASN.1 与容器解码；用户规则包是半可信配置，按限额在核心里解析编译，从不执行；worker 种类 `extract` 留作接缝 | EXT-001、EXT-002、EXT-004、SBX-001 |
+| D92 | YARA | 只在 worker 里对原始字节编译与匹配：任务种类 `classify`、worker 种类 `yara`、`task.yara` 与只回下标的 `classified` 帧，引擎在 `kinds/yara/engine.rs` 之后可换；★ M1 不开模块（取舍 S5）；落点 A（YARA-X，Windows 上该种类关 ACG、L2）或落点 B（纯 Rust 解释执行，不关缓解策略）按并行调研的结论定 | EXT-003、SBX-001 |
+| D93 | 任务管线 | 任务种类 `extract`，解析提交的同一事务里 `enqueue_next`；长操作 `extract`；提交前核对解析代次；★ 驱动解析的命令自动接着抽取（取舍 S7）；`extract run --all / --stale / --doc / --retry-failed`；规则集指纹；`recover_parse_op` 推广为 `recover_op`；处理记录沿用 `job_attempt`；审计只记计数 | EXT-001、LOG-005、LOG-003、LOG-004 |
+| D94 | 提及的存储 | 模块 `ext`：`ext_mention`（S 类）、`ext_doc_tag`（S）、`ext_doc_state`（L）、`ext_ruleset`（L）、`ext_project_dict`（S），全局库 `ext_rule_pack`、`ext_rule_override`、`ext_dictionary`（R）；值明文存在加密库里；ID 字段与原文不可变，其余随重抽取更新，消失的打墓碑；保留属性 example / partial / unbound；升级冻结点 `slice_8`；`sys_meta` 记 canon_v 与 ontology_revision | ERS-002、NFR-006、ERS-010 |
+| D95 | 确定性 ID 与规范化 | 提及 ID 的抽取器为 `clairmap.rules@1`，规则包升级不改提及 ID；实体 ID 函数本切片实现并以黄金样例钉死；规范化与冻结小表在 `clairmap_rules::canon`，M1 类型冻结进 `canon-v1.jsonl`，M2+ 函数实现但不冻结；★ 私钥等需 ASN.1 的规范值只由 worker 算，非密钥文件里的暂缺（取舍 S6）；IDNA 用 `idna` + `idna_adapter =1.1.0` | ERS-003、ERS-010、EXT-007 |
+| D96 | 规则包 | 契约追加（`min_engine`、`confidence`、`max_len`、词典引用、`KeyValue` 匹配器、全部候选校验器、样例的 `expect_*`）；置信度基准 0.5；Ed25519 签名，`clairmap.` 前缀须官方签名否则拒绝导入，其余未签名只提醒；线性时间正则与用户包限额；词表外取值告警；内置包 v1 分领域内嵌；CI 由 `cargo test` 跑全部样例；样例失败的包不能启用 | EXT-002、EXT-004、EXT-005、EXT-006 |
+| D97 | 词典与平台注册表 | TOML `*.dict.toml` 与 `rules.platform-registry` 契约；内置的内嵌，全局与项目的存加密库；随程序或 `dict import` 更新；只产出匹配键与合并建议（切片 9 进审核队列），不进 ID | EXT-001、EXT-013 |
+| D98 | 降噪、多候选、嵌套与绑定 | 示例值保留、打 example、封顶 0.3；★ 结构性噪声在抽取时压掉、只计数（取舍 S4）；同区间多类型全部保留、仲裁随切片 9；嵌套带 `parent_id`；掩码 partial；裸端口 unbound 与同行绑定；同级绑定记 `bind_group`；只打标签的规则写 `ext_doc_tag`；外部引用与结构化元数据产出提及 | EXT-005、EXT-008、EXT-012、PRS-005、PRS-014 |
+| D99 | 命令、显示与自检 | `extract run / status`、`mention list / show`、`rule list / show / test / check / import / enable / disable`，8b 的 `dict list / import / remove`；`doc show` 与 `doctor` 的新项；值默认明文，★ 遮挡模式下秘密类型整值遮挡，`--mask / --reveal` 随切片 9（取舍 S3） | ARC-007、SEC-012、LOG-004、LOG-005 |
+| D100 | 评测与回归 | `cargo xtask eval-extract`（复用 eval-parse 拿 IR）与噪声集；★ 门槛与 CI 回归失败的条件（取舍 S2）；`bench-extract` | EXT-006、EXT-008、ARC-012、EXT-001 |
+| D101 | 性能与资源 | 块分页流式、有界近邻窗口、相邻文本块拼接处理跨块值、字面量预筛；每份文档候选上限 20 万（确定性截断）与时限 300 秒（超时不提交）；★ 单核 ≥ 10 MB/s（取舍 S2） | EXT-001、EXT-004 |
+| D102 | 范围与切分 | ★ 8a / 8b 两个 PR（取舍 S1）；P0 不滑出 M1，可滑到切片 11 的 P1 已列明 | — |

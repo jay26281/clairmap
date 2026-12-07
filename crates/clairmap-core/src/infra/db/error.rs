@@ -72,6 +72,19 @@ impl SqlError {
         }
     }
 
+    /// 调用方自己拒绝的输入（业务模块用，例如游标无法解析）。`reason` 必须是写死的文字，不含被拒绝的值。
+    #[allow(
+        dead_code,
+        reason = "切片 8：s8-a4 登记命令、s8-b4 接入分类前没有模块外的调用方"
+    )]
+    pub(crate) fn invalid_input(reason: &'static str) -> Self {
+        Self {
+            kind: SqlErrorKind::Misuse,
+            code: 0,
+            message: Some(reason.to_string()),
+        }
+    }
+
     /// 本层自己拒绝的用法。`reason` 必须是写死的文字。
     pub(super) fn misuse(reason: &'static str) -> Self {
         Self {

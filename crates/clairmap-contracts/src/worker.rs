@@ -85,6 +85,9 @@ pub enum FrameKind {
     OcrPlan = 0x0C,
     /// `ocr-cache`：核心 → worker，载荷 `worker.ocr-cache`：对 `ocr-plan` 的答复（缓存命中的 OCR 行与新的时间预算）。
     OcrCache = 0x0D,
+    /// `classified`：worker → 核心，载荷 `worker.classified`（ADR-0039 D92 第 2 点，切片 8 新增）：YARA 分类任务的结果，
+    /// 只回命中规则的**下标**与编译错误的下标、错误代码、行号，不回任何自由文本。
+    Classified = 0x0E,
 }
 
 /// 帧的方向（规范第 8.3 节）。方向不符的帧是协议违规。
@@ -100,7 +103,7 @@ pub enum FrameDirection {
 
 impl FrameKind {
     /// 全部帧类型，按类型字节排序。
-    pub const ALL: [FrameKind; 13] = [
+    pub const ALL: [FrameKind; 14] = [
         FrameKind::Hello,
         FrameKind::Task,
         FrameKind::Read,
@@ -114,6 +117,7 @@ impl FrameKind {
         FrameKind::ProbeResult,
         FrameKind::OcrPlan,
         FrameKind::OcrCache,
+        FrameKind::Classified,
     ];
 
     /// 类型字节。
@@ -137,6 +141,7 @@ impl FrameKind {
             0x0B => Some(FrameKind::ProbeResult),
             0x0C => Some(FrameKind::OcrPlan),
             0x0D => Some(FrameKind::OcrCache),
+            0x0E => Some(FrameKind::Classified),
             _ => None,
         }
     }
@@ -156,7 +161,8 @@ impl FrameKind {
             | FrameKind::IrRefs
             | FrameKind::Done
             | FrameKind::ProbeResult
-            | FrameKind::OcrPlan => FrameDirection::WorkerToCore,
+            | FrameKind::OcrPlan
+            | FrameKind::Classified => FrameDirection::WorkerToCore,
         }
     }
 
@@ -176,6 +182,7 @@ impl FrameKind {
             FrameKind::ProbeResult => Some("worker.probe-result"),
             FrameKind::OcrPlan => Some("worker.ocr-plan"),
             FrameKind::OcrCache => Some("worker.ocr-cache"),
+            FrameKind::Classified => Some("worker.classified"),
         }
     }
 }
@@ -277,6 +284,10 @@ pub enum WorkerKind {
     /// 附件、表单域与口令。与 `image` 种类一样在锁死之前预加载 OCR 模型（扫描页与页面里的截图在本进程里识别，D85、D88
     /// 第 1 点），所以不并进 `container`（否则每个压缩包都要多读一遍模型）。
     Pdf,
+    /// YARA 分类种类（ADR-0039 D92，切片 8 新增）：**非容器类**（`max_children = 0`），一份文档一个进程，对文档的原始字节跑 YARA；
+    /// 只接 `classify` 任务，只回 `classified` 帧。引擎与缓解策略（落点 A 在 Windows 上关闭 `dynamic_code`、以 L2 运行、只提醒；
+    /// 落点 B 与其他种类一样可锁死）见 ADR-0039 D92 第 3 点。步骤 0 只冻结接口：生产构建收到这个种类按“不支持的种类”拒绝。
+    Yara,
     /// 只存在于测试构建里的种类（`clairmap-worker` 的 `test-kinds` 特性）：回显、大输出、子文件、改派、谎报、
     /// 各类敌意行为等。生产核心的种类登记里没有它们，所以从不启动；`hello.worker_kind` 必须等于核心启动的种类，
     /// 生产构建收到测试种类的 `hello` 也只会按种类不符拒绝。
@@ -293,6 +304,7 @@ impl WorkerKind {
             WorkerKind::Container => "container",
             WorkerKind::Image => "image",
             WorkerKind::Pdf => "pdf",
+            WorkerKind::Yara => "yara",
             WorkerKind::Test(kind) => kind.as_str(),
         }
     }
@@ -463,6 +475,8 @@ pub struct Hello {
 pub enum TaskKind {
     /// 解析一份文档。
     Parse,
+    /// 对一份文档的原始字节做 YARA 分类（ADR-0039 D92 第 2 点，切片 8 新增）；只发给 `yara` 种类。
+    Classify,
 }
 
 /// 候选口令的个数上限（`task.passwords`，ADR-0036 D63 第 1 点；也是项目口令本的容量）。
@@ -517,6 +531,111 @@ pub struct Task {
     /// OCR 的设置（ADR-0037 D74、D75、D77，切片 6 新增的可选字段）：只发给 `image` 种类。没有时不做 OCR。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr: Option<OcrSettings>,
+    /// YARA 分类任务的规则源码清单（ADR-0039 D92 第 2 点，切片 8 新增的可选字段）：只发给 `yara` 种类、且 `task_kind` 为 `classify`。
+    /// 没有时不做分类。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yara: Option<YaraTask>,
+}
+
+/// `task.yara`：本次启用的 YARA 规则源码清单（ADR-0039 D92 第 2 点）。
+///
+/// 规则源码是“半可信的配置”（D91 第 3 点）：核心只查大小与形状（[`yara_task_is_valid`]），编译与匹配都在 worker 里。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct YaraTask {
+    /// 本次 YARA 规则集的摘要（64 位小写十六进制）；`ext_doc_state.yara_digest` 记它，换规则只重跑分类。
+    #[schemars(pattern(r"^[0-9a-f]{64}$"))]
+    pub ruleset_digest: String,
+    /// 规则源码，按下标排列（下标从 0 起、连续）。
+    #[schemars(length(max = 4096))]
+    pub sources: Vec<YaraSource>,
+    /// 只编译、不扫描（`rule check` / `rule import` 的编译检查）；编译错误照样经 `classified` 帧回传。
+    #[serde(default)]
+    pub compile_only: bool,
+}
+
+/// YARA 规则源码清单里的一项。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct YaraSource {
+    /// 下标（从 0 起）；命中与编译错误都按它映射回规则。
+    pub index: u32,
+    /// 规则源码（单条至多 [`YARA_SOURCE_MAX_BYTES`] 字节）。每条源码编译进自己的命名空间。
+    pub source: String,
+}
+
+/// `task.yara.sources` 的项数上限。
+pub const YARA_SOURCES_MAX: usize = 4096;
+/// 单条 YARA 源码的字节数上限。
+pub const YARA_SOURCE_MAX_BYTES: usize = 65_536;
+/// 全部 YARA 源码的合计字节数上限（4 MiB）。
+pub const YARA_TOTAL_MAX_BYTES: usize = 4 << 20;
+
+/// `task.yara` 是否合规：摘要为 64 位小写十六进制；源码至多 [`YARA_SOURCES_MAX`] 条、单条至多 [`YARA_SOURCE_MAX_BYTES`] 字节、
+/// 合计至多 [`YARA_TOTAL_MAX_BYTES`] 字节；下标唯一且从 0 起连续。核心组装 `task` 时检查，worker 收到 `task` 时再检查一次。
+pub fn yara_task_is_valid(task: &YaraTask) -> bool {
+    let digest_ok = task.ruleset_digest.len() == 64
+        && task
+            .ruleset_digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    if !digest_ok || task.sources.len() > YARA_SOURCES_MAX {
+        return false;
+    }
+    let mut total = 0usize;
+    for (position, item) in task.sources.iter().enumerate() {
+        if item.index != position as u32 || item.source.len() > YARA_SOURCE_MAX_BYTES {
+            return false;
+        }
+        total = total.saturating_add(item.source.len());
+    }
+    total <= YARA_TOTAL_MAX_BYTES
+}
+
+/// `classified`：worker → 核心，YARA 分类任务的结果（ADR-0039 D92 第 2 点）。
+///
+/// 只回命中规则的**下标**与编译错误的下标、错误代码、行号，不回任何自由文本；标签由核心按规则包里该规则声明的 `tags` 生成，
+/// 不读 YARA 源码里的 tag。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Classified {
+    /// 命中的规则下标（`task.yara.sources[].index`），升序、去重。
+    #[schemars(length(max = 4096))]
+    pub hits: Vec<u32>,
+    /// 编译错误。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<YaraCompileError>,
+}
+
+/// 一条 YARA 编译错误：下标、错误代码、行号。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct YaraCompileError {
+    /// 出错的源码下标（`task.yara.sources[].index`）。
+    pub index: u32,
+    /// 错误代码。
+    pub code: YaraErrorCode,
+    /// 在该条源码里的行号（从 1 起）；取不到时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+}
+
+/// YARA 编译错误的代码（不回自由文本）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum YaraErrorCode {
+    /// 语法错误。
+    Syntax,
+    /// 引用了未定义的标识符。
+    UnknownIdentifier,
+    /// `import` 了模块（M1 只开 YARA 语言本身，任何模块都按编译错误处理）或 `include`（会读文件）。
+    ModuleNotAllowed,
+    /// 规则过于复杂（超过引擎的限制）。
+    TooComplex,
+    /// 引擎不支持的构造。
+    Unsupported,
+    /// 其他错误。
+    Other,
 }
 
 /// `task.ocr`：本任务的 OCR 设置（ADR-0037，切片 6）。
@@ -552,6 +671,14 @@ impl fmt::Debug for Task {
             // 口令只报个数（`None` 与 `Some(0)` 的区别也保留），内容不进任何输出。
             .field("passwords", &self.passwords.as_ref().map(Vec::len))
             .field("ocr", &self.ocr)
+            // YARA 规则源码只报条数。
+            .field(
+                "yara",
+                &self
+                    .yara
+                    .as_ref()
+                    .map(|task| (task.sources.len(), task.compile_only)),
+            )
             .finish()
     }
 }
@@ -1329,6 +1456,7 @@ mod tests {
             limits: limits(),
             passwords: None,
             ocr: None,
+            yara: None,
         }
     }
 
@@ -1457,7 +1585,7 @@ mod tests {
         }
         // 类型字节一经发布不改（规范第 8.3 节）。
         let bytes: Vec<u8> = FrameKind::ALL.iter().map(|kind| kind.as_u8()).collect();
-        assert_eq!(bytes, (0x01..=0x0D).collect::<Vec<u8>>());
+        assert_eq!(bytes, (0x01..=0x0E).collect::<Vec<u8>>());
         // 小端：长度 0x0002_0304 的帧头前四字节是 04 03 02 00。
         let raw = FrameHeader {
             kind: FrameKind::Done,
@@ -1492,7 +1620,7 @@ mod tests {
             Err(FrameError::TooLong)
         );
         assert!(FrameHeader::decode([0x00, 0x01, 0, 0, 0x03], 256).is_ok());
-        for kind in [0x00, 0x0E, 0x7F, 0x80, 0xFF] {
+        for kind in [0x00, 0x0F, 0x7F, 0x80, 0xFF] {
             assert_eq!(
                 FrameHeader::decode([1, 0, 0, 0, kind], MAX_FRAME_BYTES),
                 Err(FrameError::UnknownKind(kind))
@@ -1560,6 +1688,7 @@ mod tests {
             "worker.probe-result",
             "worker.ocr-plan",
             "worker.ocr-cache",
+            "worker.classified",
         ] {
             let contract = crate::find_contract(name).expect("已登记");
             assert_eq!(contract.version, WORKER_PROTOCOL_VERSION);
@@ -1813,6 +1942,18 @@ mod tests {
         assert_eq!(WorkerKind::Text.as_str(), "text");
         assert_eq!(WorkerKind::Container.as_str(), "container");
         assert_eq!(lit(TaskKind::Parse), "parse");
+        assert_eq!(lit(TaskKind::Classify), "classify");
+        assert_eq!(lit(WorkerKind::Yara), "yara");
+        assert_eq!(WorkerKind::Yara.as_str(), "yara");
+        assert_eq!(
+            serde_json::from_value::<WorkerKind>(json!("yara")).expect("反序列化"),
+            WorkerKind::Yara
+        );
+        assert_eq!(
+            serde_json::from_value::<TaskKind>(json!("classify")).expect("反序列化"),
+            TaskKind::Classify
+        );
+        assert!(serde_json::from_value::<TaskKind>(json!("extract")).is_err());
         let statuses: Vec<String> = [
             DoneStatus::Ok,
             DoneStatus::Unsupported,
@@ -1912,6 +2053,164 @@ mod tests {
         // 走管道的形态照常带着口令（worker 要用），但那是序列化，不是 Debug。
         let wire = serde_json::to_value(&with_passwords).expect("序列化");
         assert_eq!(wire["passwords"][0], json!(secret));
+    }
+
+    // REQ: EXT-003（YARA 任务的形状与限额，ADR-0039 D92 第 2 点）
+    #[test]
+    fn ext_003_yara_task_limits() {
+        let digest = "ab".repeat(32);
+        let make = |sources: Vec<YaraSource>, digest: &str| YaraTask {
+            ruleset_digest: digest.to_string(),
+            sources,
+            compile_only: false,
+        };
+        let source = |index: u32, len: usize| YaraSource {
+            index,
+            source: "a".repeat(len),
+        };
+        // 空清单合法（没有启用的 YARA 规则）。
+        assert!(yara_task_is_valid(&make(Vec::new(), &digest)));
+        // 个数、单条与合计大小、下标连续。
+        assert!(yara_task_is_valid(&make(
+            vec![source(0, 1), source(1, YARA_SOURCE_MAX_BYTES)],
+            &digest
+        )));
+        assert!(!yara_task_is_valid(&make(
+            vec![source(0, YARA_SOURCE_MAX_BYTES + 1)],
+            &digest
+        )));
+        assert!(!yara_task_is_valid(&make(
+            (0..=YARA_SOURCES_MAX as u32)
+                .map(|index| source(index, 0))
+                .collect(),
+            &digest
+        )));
+        assert!(
+            yara_task_is_valid(&make(
+                (0..YARA_SOURCES_MAX as u32)
+                    .map(|index| source(index, 0))
+                    .collect(),
+                &digest
+            )),
+            "恰好 {YARA_SOURCES_MAX} 条"
+        );
+        // 合计 4 MiB：64 条 × 64 KiB 合法，65 条不合法。
+        let full = YARA_TOTAL_MAX_BYTES / YARA_SOURCE_MAX_BYTES;
+        assert_eq!(full, 64);
+        let many = |count: usize| {
+            (0..count as u32)
+                .map(|index| source(index, YARA_SOURCE_MAX_BYTES))
+                .collect::<Vec<_>>()
+        };
+        assert!(yara_task_is_valid(&make(many(full), &digest)));
+        assert!(!yara_task_is_valid(&make(many(full + 1), &digest)));
+        // 下标必须唯一且从 0 起连续。
+        for sources in [
+            vec![source(1, 1)],
+            vec![source(0, 1), source(0, 1)],
+            vec![source(0, 1), source(2, 1)],
+            vec![source(1, 1), source(0, 1)],
+        ] {
+            assert!(!yara_task_is_valid(&make(sources, &digest)), "下标不连续");
+        }
+        // 摘要必须是 64 位小写十六进制。
+        for bad in [
+            String::new(),
+            "ab".repeat(31),
+            "ab".repeat(33),
+            "AB".repeat(32),
+            "g".repeat(64),
+        ] {
+            assert!(!yara_task_is_valid(&make(Vec::new(), &bad)), "{bad}");
+        }
+
+        // 往返一致、拒绝未知字段；`compile_only` 缺省为假。
+        let sample = YaraTask {
+            ruleset_digest: digest.clone(),
+            sources: vec![YaraSource {
+                index: 0,
+                source: "rule t { condition: true }".into(),
+            }],
+            compile_only: true,
+        };
+        roundtrip_and_reject_unknown(&sample);
+        roundtrip_and_reject_unknown(&YaraSource {
+            index: 3,
+            source: "rule u { condition: false }".into(),
+        });
+        let minimal: YaraTask = serde_json::from_value(json!({
+            "ruleset_digest": digest,
+            "sources": []
+        }))
+        .expect("最小 yara 任务");
+        assert!(!minimal.compile_only);
+        // 带 yara 的 task 同样严格。
+        roundtrip_and_reject_unknown(&Task {
+            yara: Some(sample),
+            ..task()
+        });
+        // task 的 Debug 不输出 YARA 源码。
+        let shown = format!(
+            "{:?}",
+            Task {
+                yara: Some(YaraTask {
+                    ruleset_digest: digest.clone(),
+                    sources: vec![YaraSource {
+                        index: 0,
+                        source:
+                            "rule secret_marker { strings: $a = \"do-not-print\" condition: $a }"
+                                .into(),
+                    }],
+                    compile_only: false,
+                }),
+                ..task()
+            }
+        );
+        assert!(!shown.contains("do-not-print"), "{shown}");
+        assert!(shown.contains("yara: Some((1, false))"), "{shown}");
+    }
+
+    // REQ: EXT-003（classified 帧只回下标、错误代码与行号，ADR-0039 D92 第 2 点）
+    #[test]
+    fn ext_003_classified_frame_carries_only_indices_codes_and_lines() {
+        let classified = Classified {
+            hits: vec![0, 3],
+            errors: vec![YaraCompileError {
+                index: 1,
+                code: YaraErrorCode::ModuleNotAllowed,
+                line: Some(2),
+            }],
+        };
+        roundtrip_and_reject_unknown(&classified);
+        let value = serde_json::to_value(&classified).expect("序列化");
+        assert_eq!(
+            value,
+            json!({
+                "hits": [0, 3],
+                "errors": [{ "index": 1, "code": "module_not_allowed", "line": 2 }]
+            })
+        );
+        let minimal: Classified = serde_json::from_value(json!({ "hits": [] })).expect("最小结果");
+        assert!(minimal.errors.is_empty());
+        for (code, name) in [
+            (YaraErrorCode::Syntax, "syntax"),
+            (YaraErrorCode::UnknownIdentifier, "unknown_identifier"),
+            (YaraErrorCode::ModuleNotAllowed, "module_not_allowed"),
+            (YaraErrorCode::TooComplex, "too_complex"),
+            (YaraErrorCode::Unsupported, "unsupported"),
+            (YaraErrorCode::Other, "other"),
+        ] {
+            assert_eq!(serde_json::to_value(code).expect("序列化"), json!(name));
+        }
+        assert_eq!(FrameKind::Classified.as_u8(), 0x0E);
+        assert_eq!(
+            FrameKind::Classified.direction(),
+            FrameDirection::WorkerToCore
+        );
+        assert_eq!(FrameKind::Classified.contract(), Some("worker.classified"));
+        // 命中下标有上限（与源码条数一致），拒绝负数。
+        assert!(rejects::<Classified>(json!({ "hits": [-1] })));
+        assert!(rejects::<Classified>(json!({ "hits": [0], "extra": 1 })));
     }
 
     #[test]

@@ -1,5 +1,23 @@
 {
   "$defs": {
+    "AttributePair": {
+      "description": "提及或关系上的轻量键值属性，不带来源与证据（提及与关系本身已有证据）。\n值只放取值（词表见 ontology.md 2.4），不得放入秘密值原文（LOG-004）。",
+      "properties": {
+        "name": {
+          "description": "属性名，如 `partial`、`derived`、`credential_kind`。",
+          "type": "string"
+        },
+        "value": {
+          "description": "属性值。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
     "ContextBoost": {
       "additionalProperties": false,
       "description": "上下文：命中位置前后 `window` 字节内的关键词，既可以是必需词，也可以是加权词，两者并存。\n\n`keywords` 与 `required` 至少填一项；填了 `keywords` 时 `weight` 须大于 0。\n这两条由规则包加载时校验，不在 Schema 里表达。",
@@ -20,7 +38,7 @@
         },
         "weight": {
           "description": "加权值；只在填了 `keywords` 时使用，缺省为 0。",
-          "format": "float",
+          "format": "double",
           "type": "number"
         },
         "window": {
@@ -352,7 +370,7 @@
     },
     "Example": {
       "additionalProperties": false,
-      "description": "一个样例。",
+      "description": "一个样例。\n\n刻意不实现 `Debug`：样例文本是带值的内容（LOG-004）。",
       "properties": {
         "expect": {
           "description": "期望抽取到的值。",
@@ -360,6 +378,45 @@
             "string",
             "null"
           ]
+        },
+        "expect_attributes": {
+          "description": "期望附带的属性（名称与取值都要对上）。",
+          "items": {
+            "$ref": "#/$defs/AttributePair"
+          },
+          "type": "array"
+        },
+        "expect_example": {
+          "description": "期望是否带 `example` 标记。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "expect_nested": {
+          "description": "期望同时产出的嵌套提及（类型与值都要对上）。",
+          "items": {
+            "$ref": "#/$defs/ExpectedNested"
+          },
+          "type": "array"
+        },
+        "expect_normalized": {
+          "description": "期望的规范值。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expect_type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EntityType"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "期望的实体类型（ADR-0039 D96 第 1 点）；缺省取规则的 `produces`。"
         },
         "text": {
           "description": "样例文本。",
@@ -432,7 +489,7 @@
     },
     "Examples": {
       "additionalProperties": false,
-      "description": "样例。",
+      "description": "样例。\n\n刻意不实现 `Debug`：样例文本是带值的内容（LOG-004）。",
       "properties": {
         "negative": {
           "description": "负样例：必须不命中。",
@@ -451,10 +508,30 @@
       },
       "type": "object"
     },
+    "ExpectedNested": {
+      "additionalProperties": false,
+      "description": "样例里期望的一条嵌套提及（ADR-0039 D96 第 1 点）。\n\n刻意不实现 `Debug`：值是带值的内容（LOG-004）。",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/EntityType",
+          "description": "嵌套提及的实体类型。"
+        },
+        "value": {
+          "description": "嵌套提及的值。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "value"
+      ],
+      "type": "object"
+    },
     "Matcher": {
-      "description": "匹配器。",
+      "description": "匹配器。\n\n不认识的字段一律拒绝：把 `exclude`、`validators` 这类规则级字段误写进匹配器时要报错，不能静默忽略。",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "多模式关键词匹配（Aho-Corasick）。",
           "properties": {
             "case_insensitive": {
@@ -462,8 +539,16 @@
               "description": "忽略大小写。",
               "type": "boolean"
             },
+            "dictionary": {
+              "description": "引用的词典 ID（ADR-0039 D96 第 1 点、D97 第 1 点）：与 `terms` 二选一或并用；\n引用的是 `kind = keywords` 的词典，引擎为它合成规则 `dict/<词典 ID>`。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "terms": {
-              "description": "词表。",
+              "default": [],
+              "description": "词表；只引用词典时可以为空（序列化时仍写出空数组，旧包的 JSON 形态不变）。",
               "items": {
                 "type": "string"
               },
@@ -480,12 +565,12 @@
             }
           },
           "required": [
-            "type",
-            "terms"
+            "type"
           ],
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "正则：Rust `regex` 语法，线性时间，不支持回溯引用与环视（EXT-004）。",
           "properties": {
             "pattern": {
@@ -511,7 +596,50 @@
           "type": "object"
         },
         {
-          "description": "YARA-X 规则，用于分类，产出标签（EXT-003）。",
+          "additionalProperties": false,
+          "description": "键值匹配（ADR-0039 D96 第 1 点、D98 第 6 点）：匹配 IR 的 `key_value` 与 `metadata` 块\n（键名为 `key` 或 `name`）。配置文件、密钥元数据、移动应用包元数据都走它。",
+          "properties": {
+            "key_pattern": {
+              "description": "对整个键路径的正则（如 `^spring\\.datasource\\.`）；与 `keys` 至少填一项，可以并用。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "keys": {
+              "description": "键名：与键路径的末段比较（大小写不敏感），如 `password`、`url`。",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "key_value",
+              "type": "string"
+            },
+            "value_group": {
+              "description": "作为抽取值的命名捕获组（`value_pattern` 里的组）；缺省取整个匹配。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "value_pattern": {
+              "description": "对块文本的正则；缺省取整个块文本。",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "YARA 规则，用于分类，产出标签（EXT-003）；规则语义以 YARA 4.5 为准（ADR-0039 D92）。",
           "properties": {
             "source": {
               "description": "规则源码。",
@@ -583,7 +711,7 @@
     },
     "Rule": {
       "additionalProperties": false,
-      "description": "规则。",
+      "description": "规则。\n\n刻意不实现 `Debug`：样例文本与属性值是带值的内容（LOG-004）。",
       "properties": {
         "attributes": {
           "description": "命中的提及上附加的属性：静态值，或取自命名捕获组（如 `credential_kind`、`platform`）。",
@@ -602,6 +730,16 @@
         "category": {
           "$ref": "#/$defs/RuleCategory",
           "description": "类别。"
+        },
+        "confidence": {
+          "description": "基础置信度，0–1；缺省 0.5（ADR-0039 D96 第 2 点）。校验器通过取它，没有校验器的减 0.1，\n上下文关键词命中加 `context.weight`，结果夹在 [0, 1]。",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "context": {
           "anyOf": [
@@ -638,6 +776,16 @@
         "matcher": {
           "$ref": "#/$defs/Matcher",
           "description": "匹配器。"
+        },
+        "max_len": {
+          "description": "单个匹配的最大字节数；缺省 2048，上限 65536（ADR-0039 D94 第 2 点）。超长的候选丢弃并计数。",
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "name": {
           "description": "名称。",
@@ -921,6 +1069,131 @@
           "const": "phone",
           "description": "中国大陆手机号段。",
           "type": "string"
+        },
+        {
+          "const": "port",
+          "description": "端口号（0–65535）。",
+          "type": "string"
+        },
+        {
+          "const": "web_path",
+          "description": "网站目录 / Web 路径。",
+          "type": "string"
+        },
+        {
+          "const": "imei",
+          "description": "移动终端标识 IMEI（含校验位）。",
+          "type": "string"
+        },
+        {
+          "const": "imsi",
+          "description": "SIM 卡标识 IMSI。",
+          "type": "string"
+        },
+        {
+          "const": "iccid",
+          "description": "SIM 卡标识 ICCID（含校验位）。",
+          "type": "string"
+        },
+        {
+          "const": "mrz",
+          "description": "机读旅行证件（MRZ）的校验位。",
+          "type": "string"
+        },
+        {
+          "const": "plate",
+          "description": "车牌号。",
+          "type": "string"
+        },
+        {
+          "const": "vin",
+          "description": "车辆识别代号 VIN（含校验位）。",
+          "type": "string"
+        },
+        {
+          "const": "iban",
+          "description": "国际银行账号 IBAN（含校验位）。",
+          "type": "string"
+        },
+        {
+          "const": "base58check",
+          "description": "Base58Check 编码（比特币地址等，含校验和）。",
+          "type": "string"
+        },
+        {
+          "const": "bech32",
+          "description": "Bech32 / Bech32m 编码。",
+          "type": "string"
+        },
+        {
+          "const": "eip55",
+          "description": "以太坊地址的 EIP-55 校验和大小写。",
+          "type": "string"
+        },
+        {
+          "const": "bip39",
+          "description": "BIP-39 助记词（词表与校验和）。",
+          "type": "string"
+        },
+        {
+          "const": "bitlocker",
+          "description": "BitLocker 恢复密钥的格式。",
+          "type": "string"
+        },
+        {
+          "const": "cve",
+          "description": "漏洞编号 CVE。",
+          "type": "string"
+        },
+        {
+          "const": "icp_province",
+          "description": "ICP 备案号的省份简称。",
+          "type": "string"
+        },
+        {
+          "const": "purl",
+          "description": "包 URL（purl）。",
+          "type": "string"
+        },
+        {
+          "const": "ssh_pubkey",
+          "description": "SSH 单行公钥。",
+          "type": "string"
+        },
+        {
+          "const": "spki",
+          "description": "SubjectPublicKeyInfo（SPKI）的 base64 形态。",
+          "type": "string"
+        },
+        {
+          "const": "jwt",
+          "description": "JSON Web Token（JWT）。",
+          "type": "string"
+        },
+        {
+          "const": "uuid",
+          "description": "UUID。",
+          "type": "string"
+        },
+        {
+          "const": "base32",
+          "description": "Base32 编码。",
+          "type": "string"
+        },
+        {
+          "const": "base64",
+          "description": "Base64 编码。",
+          "type": "string"
+        },
+        {
+          "const": "admin_division",
+          "description": "行政区划名称。",
+          "type": "string"
+        },
+        {
+          "const": "platform_id",
+          "description": "平台标识（按平台注册表的格式）。",
+          "type": "string"
         }
       ]
     }
@@ -928,7 +1201,7 @@
   "$id": "urn:clairmap:schema:rules.pack:v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "规则包。",
+  "description": "规则包。\n\n刻意不实现 `Debug`：规则里的样例文本、属性值与嵌套值是带值的内容（LOG-004）。",
   "properties": {
     "description": {
       "description": "说明。",
@@ -953,6 +1226,15 @@
     "id": {
       "description": "反向域名形式的唯一 ID。",
       "type": "string"
+    },
+    "min_engine": {
+      "description": "要求的最低引擎版本（`clairmap_rules::ENGINE_VERSION`，ADR-0039 D96 第 1 点）；缺省 1。\n引擎版本低于它的包加载失败（`engine_too_old`）。",
+      "format": "uint32",
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "name": {
       "description": "名称。",

@@ -34,6 +34,9 @@ enum Role {
     Platform,
     /// 沙箱 worker：处理不可信输入的独立可执行文件，受 [`WORKER_FORBIDDEN`] 约束（ADR-0034 第 7 节）。
     Worker,
+    /// 规则引擎（`clairmap-rules`，ADR-0039 D91）：纯函数库，依赖白名单是 [`RULES_ALLOWED`]，源码不得出现
+    /// `std::fs`、`std::process`、`std::net` 与 `unsafe`（[`check_rules_sources`]）。
+    Rules,
     /// 开发工具（xtask）。
     Tool,
 }
@@ -46,6 +49,7 @@ const WORKSPACE_CRATES: &[(&str, Role)] = &[
     ("clairmap-core", Role::Core),
     ("clairmap-contracts", Role::Contracts),
     ("clairmap-platform", Role::Platform),
+    ("clairmap-rules", Role::Rules),
     ("clairmap-worker", Role::Worker),
     ("xtask", Role::Tool),
 ];
@@ -257,6 +261,39 @@ const WORKER_ONLY_PARSERS: &[&str] = &[
     "hayro-syntax",
 ];
 
+/// 规则引擎（`clairmap-rules`）允许依赖的 crate（ADR-0039 D91 第 1 点）：只有契约、正则与字面量自动机、哈希、base64、
+/// 序列化与 TOML、IDN。名单之外的任何依赖（包括构建依赖）都报错——默认拒绝：它不做 I/O、不起进程、不碰数据库、密钥与网络。
+const RULES_ALLOWED: &[&str] = &[
+    "clairmap-contracts",
+    "regex",
+    "regex-syntax",
+    "aho-corasick",
+    "sha2",
+    "sha3",
+    "base64",
+    "serde",
+    "serde_json",
+    "toml",
+    "idna",
+    "idna_adapter",
+];
+
+/// 规则引擎的源码目录（相对工作区根，`/` 分隔）。
+const RULES_SRC: &str = "crates/clairmap-rules/src/";
+
+/// 规则引擎源码里不得出现的东西：`std::fs`、`std::process`、`std::net`（含 `use std::{fs, …}` 分组导入）与 `unsafe`
+/// （`#![forbid(unsafe_code)]` 本身除外）。
+const RULES_FORBIDDEN_SOURCE: &[(&str, &str)] = &[
+    (r"\bstd\s*::\s*fs\b", "std::fs"),
+    (r"\bstd\s*::\s*process\b", "std::process"),
+    (r"\bstd\s*::\s*net\b", "std::net"),
+    (
+        r"\buse\s+std\s*::\s*\{[^}]*\b(?:fs|process|net)\b",
+        "use std::{…fs|process|net…}",
+    ),
+    (r"\bunsafe\b", "unsafe"),
+];
+
 /// 只能在容器解析器里使用的解密与 KDF crate（ADR-0036 D65、D66）：ZIP AES 与传统加密的校验、Office 的 AES 加密文档、
 /// 7z 的 AES-256，都要 AES 分组、CBC / CTR 模式、PBKDF2 与 HMAC-SHA1。worker 的其余部分（`kinds/text`、`session`、
 /// `frame` 等）只处理明文与 IR，不得引用它们；`kinds/container/` 下的测试代码可以用。
@@ -288,6 +325,17 @@ const LAYERS: &[(&str, &[&str])] = &[
         "clairmap-platform",
         &["clairmap-core", "clairmap-contracts", "clairmap-cli"],
     ),
+    // 规则引擎也是叶子：只依赖契约（依赖白名单见 [`RULES_ALLOWED`]），核心、适配层、平台与 worker 都不依赖它
+    // （ADR-0039 D91 第 1 点）。
+    (
+        "clairmap-rules",
+        &[
+            "clairmap-core",
+            "clairmap-cli",
+            "clairmap-platform",
+            "clairmap-worker",
+        ],
+    ),
     // 沙箱 worker 只依赖契约与平台 crate（规范第 7.1 节）。
     ("clairmap-worker", &["clairmap-core", "clairmap-cli"]),
 ];
@@ -318,6 +366,7 @@ pub fn run(root: &Path) -> Result<()> {
     check_dependencies(root, &mut errors)?;
     check_store_privacy(root, &mut errors)?;
     check_container_crypto_placement(root, &mut errors)?;
+    check_rules_sources(root, &mut errors)?;
     check_unsafe_allowlist(root, &mut errors)?;
     crate::storage_rules::check_workspace(root, &mut errors)?;
     crate::lints::check_workspace(root, &mut errors)?;
@@ -508,7 +557,27 @@ fn check_package_dependencies_with(
                 }
             }
         }
+        Some(Role::Rules) => {
+            for dependency in dependencies {
+                if !RULES_ALLOWED.contains(dependency) {
+                    errors.push(format!(
+                        "规则引擎 {name} 依赖了 {dependency}：它只允许依赖 {}（纯函数库，不做 I/O、不起进程、不碰数据库、密钥与网络；\
+                         ADR-0039 D91 第 1 点）",
+                        RULES_ALLOWED.join("、")
+                    ));
+                }
+            }
+        }
         Some(Role::Contracts | Role::Platform | Role::Tool) | None => {}
+    }
+    // 规则引擎只在核心里跑（`modules::extract`）与 xtask 的评测里链接：适配层经核心的公开接口使用，沙箱 worker 不碰它。
+    if matches!(role_in(registry, name), Some(Role::Adapter | Role::Worker))
+        && dependencies.contains(&"clairmap-rules")
+    {
+        errors.push(format!(
+            "{name} 不得依赖 clairmap-rules：规则引擎只在 clairmap-core 的 modules/extract 里使用（适配层经核心的公开接口，\
+             沙箱 worker 只依赖契约与平台 crate；ADR-0039 D91 第 1 点）"
+        ));
     }
     for (layer, forbidden_list) in LAYERS {
         if *layer != name {
@@ -594,6 +663,42 @@ fn check_container_crypto_placement(root: &Path, errors: &mut Vec<String>) -> Re
     Ok(())
 }
 
+/// 规则引擎的源码检查（ADR-0039 D91 第 1 点）：`crates/clairmap-rules/src/**` 不得出现 `std::fs`、`std::process`、`std::net`
+/// 与 `unsafe`（`#![forbid(unsafe_code)]` 本身除外）。注释与字符串里的写法不算（只看骨架）。目录不存在时什么也不做
+/// （最小工作区的单元测试里没有这个 crate）。
+fn check_rules_sources(root: &Path, errors: &mut Vec<String>) -> Result<()> {
+    let dir = root.join(RULES_SRC);
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let mut files = Vec::new();
+    crate::collect_files(&dir, "rs", &mut files)?;
+    let patterns: Vec<(Regex, &str)> = RULES_FORBIDDEN_SOURCE
+        .iter()
+        .map(|(pattern, what)| (Regex::new(pattern).expect("正则有效"), *what))
+        .collect();
+    for file in files {
+        let relative = file
+            .strip_prefix(root)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text =
+            fs::read_to_string(&file).with_context(|| format!("读取 {} 失败", file.display()))?;
+        let skeleton = scan_rust(&text).skeleton.replace("forbid(unsafe_code)", "");
+        for (pattern, what) in &patterns {
+            for found in pattern.find_iter(&skeleton) {
+                errors.push(format!(
+                    "{relative}:{} [ARC-005] 规则引擎的源码里不得出现 {what}：它不做 I/O、不起进程、不碰网络，也不用 unsafe\
+                     （`#![forbid(unsafe_code)]` 之外再做文本检查；ADR-0039 D91 第 1 点）",
+                    line_at(&skeleton, found.start())
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// unsafe 白名单：`crates/` 下除 [`UNSAFE_ALLOWED_FILES`] 之外的任何文件都不得放开 `unsafe_code`。
 /// 工作区的 `unsafe_code = "deny"` 对其余代码照常生效（ADR-0026）。
 fn check_unsafe_allowlist(root: &Path, errors: &mut Vec<String>) -> Result<()> {
@@ -650,10 +755,10 @@ mod tests {
 
     use super::{
         ADAPTER_FORBIDDEN, CONTAINER_PARSER_DIR, CORE_FORBIDDEN_PARSERS, LAYERS, PUBLIC_STORE,
-        Role, UNSAFE_ALLOWED_FILES, WORKER_CONTAINER_ONLY, WORKER_FORBIDDEN, WORKER_ONLY_PARSERS,
-        WORKSPACE_CRATES, check_container_crypto_placement, check_dependencies, check_metadata,
-        check_metadata_with, check_package_dependencies, check_store_privacy, public_store_lines,
-        unsafe_allow_lines,
+        RULES_ALLOWED, Role, UNSAFE_ALLOWED_FILES, WORKER_CONTAINER_ONLY, WORKER_FORBIDDEN,
+        WORKER_ONLY_PARSERS, WORKSPACE_CRATES, check_container_crypto_placement,
+        check_dependencies, check_metadata, check_metadata_with, check_package_dependencies,
+        check_rules_sources, check_store_privacy, public_store_lines, unsafe_allow_lines,
     };
 
     fn dependency_errors(name: &str, dependencies: &[&str]) -> Vec<String> {
@@ -1342,6 +1447,142 @@ mod tests {
         let mut errors = Vec::new();
         check_metadata(metadata, &mut errors).expect("解析");
         errors
+    }
+
+    /// 规则引擎的依赖白名单（ADR-0039 D91 第 1 点）：名单里的 12 个依赖都允许，名单外的任何依赖都报错。
+    #[test]
+    fn arc_005_the_rules_crate_may_only_depend_on_the_allowlist() {
+        assert!(WORKSPACE_CRATES.contains(&("clairmap-rules", Role::Rules)));
+        assert_eq!(
+            RULES_ALLOWED,
+            [
+                "clairmap-contracts",
+                "regex",
+                "regex-syntax",
+                "aho-corasick",
+                "sha2",
+                "sha3",
+                "base64",
+                "serde",
+                "serde_json",
+                "toml",
+                "idna",
+                "idna_adapter",
+            ]
+        );
+        assert!(
+            dependency_errors("clairmap-rules", RULES_ALLOWED).is_empty(),
+            "名单里的依赖都允许"
+        );
+        for forbidden in [
+            "clairmap-core",
+            "clairmap-cli",
+            "clairmap-platform",
+            "clairmap-worker",
+            "rusqlite",
+            "tokio",
+            "std",
+            "url",
+            "encoding_rs",
+            "ed25519-dalek",
+        ] {
+            let errors = dependency_errors("clairmap-rules", &["clairmap-contracts", forbidden]);
+            assert!(
+                errors.iter().any(|error| error.contains("clairmap-rules")
+                    && error.contains(forbidden)
+                    && error.contains("ADR-0039")),
+                "{forbidden}：{errors:?}"
+            );
+        }
+        // 核心与 xtask 可以依赖它；适配层与沙箱 worker 不可以。
+        assert!(dependency_errors("clairmap-core", &["clairmap-rules"]).is_empty());
+        assert!(dependency_errors("xtask", &["clairmap-rules"]).is_empty());
+        for (name, dependencies) in [
+            ("clairmap-cli", &["clairmap-core", "clairmap-rules"][..]),
+            (
+                "clairmap-worker",
+                &["clairmap-contracts", "clairmap-rules"][..],
+            ),
+        ] {
+            let errors = dependency_errors(name, dependencies);
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.contains(name) && error.contains("clairmap-rules")),
+                "{name}：{errors:?}"
+            );
+        }
+    }
+
+    /// 规则引擎的源码里不得出现 `std::fs`、`std::process`、`std::net` 与 `unsafe`（`forbid(unsafe_code)` 除外）；
+    /// 注释与字符串里的写法不算。
+    #[test]
+    fn arc_005_rules_sources_touch_no_filesystem_process_network_or_unsafe() {
+        let root =
+            std::env::temp_dir().join(format!("clairmap-xtask-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |relative: &str, text: &str| {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().expect("有父目录")).expect("建目录");
+            std::fs::write(path, text).expect("写文件");
+        };
+        let src = "crates/clairmap-rules/src";
+        write(
+            &format!("{src}/lib.rs"),
+            "#![forbid(unsafe_code)]\n//! 文档里提到 std::fs 与 unsafe { }\nuse std::time::Instant;\n\
+             pub const S: &str = \"std::process::Command\";\n",
+        );
+        write(
+            &format!("{src}/engine/mod.rs"),
+            "use std::collections::BTreeSet;\npub fn f() -> Instant { Instant::now() }\n",
+        );
+        let mut errors = Vec::new();
+        check_rules_sources(&root, &mut errors).expect("扫描");
+        assert!(errors.is_empty(), "干净的源码不报：{errors:#?}");
+
+        write(
+            &format!("{src}/pack.rs"),
+            "pub fn a() { let _ = std::fs::read(\"x\"); }\n\
+             pub fn b() { let _ = std::process::Command::new(\"x\"); }\n\
+             pub fn c() -> std::net::TcpStream { todo!() }\n\
+             use std::{io, net};\n\
+             pub fn d() { unsafe { } }\n\
+             pub unsafe fn e() {}\n",
+        );
+        let mut errors = Vec::new();
+        check_rules_sources(&root, &mut errors).expect("扫描");
+        let _ = std::fs::remove_dir_all(&root);
+
+        let joined = errors.join("\n");
+        for (path, line, what) in [
+            ("crates/clairmap-rules/src/pack.rs", 1, "std::fs"),
+            ("crates/clairmap-rules/src/pack.rs", 2, "std::process"),
+            ("crates/clairmap-rules/src/pack.rs", 3, "std::net"),
+            (
+                "crates/clairmap-rules/src/pack.rs",
+                4,
+                "use std::{…fs|process|net…}",
+            ),
+            ("crates/clairmap-rules/src/pack.rs", 5, "unsafe"),
+            ("crates/clairmap-rules/src/pack.rs", 6, "unsafe"),
+        ] {
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.starts_with(&format!("{path}:{line} "))
+                        && error.contains(what)),
+                "{path}:{line} 应报 {what}：{joined}"
+            );
+        }
+        assert_eq!(errors.len(), 6, "{joined}");
+        // 目录不存在时什么也不做（最小工作区）。
+        let mut errors = Vec::new();
+        check_rules_sources(
+            &std::env::temp_dir().join("clairmap-xtask-no-rules"),
+            &mut errors,
+        )
+        .expect("扫描");
+        assert!(errors.is_empty());
     }
 
     #[test]

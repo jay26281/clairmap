@@ -1,0 +1,613 @@
+{
+  "$defs": {
+    "AttributePair": {
+      "description": "提及或关系上的轻量键值属性，不带来源与证据（提及与关系本身已有证据）。\n值只放取值（词表见 ontology.md 2.4），不得放入秘密值原文（LOG-004）。",
+      "properties": {
+        "name": {
+          "description": "属性名，如 `partial`、`derived`、`credential_kind`。",
+          "type": "string"
+        },
+        "value": {
+          "description": "属性值。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
+    "DictEntry": {
+      "additionalProperties": false,
+      "description": "词典的一条词条。",
+      "properties": {
+        "attributes": {
+          "description": "命中时附带的属性。",
+          "items": {
+            "$ref": "#/$defs/AttributePair"
+          },
+          "type": "array"
+        },
+        "key": {
+          "description": "词条本身（按 `Dictionary::case_insensitive` 与 `whole_word` 匹配）。",
+          "type": "string"
+        },
+        "value": {
+          "description": "词条的值（如产品别名的规范名）；没有时为空。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "type": "object"
+    },
+    "DictionaryKind": {
+      "description": "词典的用途（D97 第 1 点）。",
+      "oneOf": [
+        {
+          "const": "keywords",
+          "description": "关键词：引擎为每个启用的关键词词典合成一条关键词规则，规则写作 `dict/<词典 ID>`。",
+          "type": "string"
+        },
+        {
+          "const": "product_alias",
+          "description": "产品别名：给出产品别名的规范名。",
+          "type": "string"
+        },
+        {
+          "const": "weak_password",
+          "description": "弱口令。",
+          "type": "string"
+        },
+        {
+          "const": "sensitive_path",
+          "description": "敏感路径。",
+          "type": "string"
+        },
+        {
+          "const": "region",
+          "description": "地区。",
+          "type": "string"
+        },
+        {
+          "const": "public_suffix",
+          "description": "公共后缀：可注册域名的后缀。",
+          "type": "string"
+        },
+        {
+          "const": "internal_suffix",
+          "description": "机构内部后缀。",
+          "type": "string"
+        },
+        {
+          "const": "platform_owned",
+          "description": "平台自有域名。",
+          "type": "string"
+        },
+        {
+          "const": "threat",
+          "description": "威胁对象。",
+          "type": "string"
+        },
+        {
+          "const": "exclusion",
+          "description": "排除表：结构性噪声的排除数据。",
+          "type": "string"
+        }
+      ]
+    },
+    "EntityType": {
+      "description": "实体类型（ontology.md 第 2 节）。序列化名称就是 2.2 类型总表里的类型代码。\n\n前 22 个变体是 M0 之初的类型，其后 40 个按 2.2 的先后追加；\n[`EntityType::ALL`] 的顺序是 2.2 的行序，不是声明顺序。",
+      "oneOf": [
+        {
+          "const": "ip",
+          "description": "IP 地址。",
+          "type": "string"
+        },
+        {
+          "const": "cidr",
+          "description": "网段 / IP 范围。",
+          "type": "string"
+        },
+        {
+          "const": "domain",
+          "description": "域名。",
+          "type": "string"
+        },
+        {
+          "const": "url",
+          "description": "URL。",
+          "type": "string"
+        },
+        {
+          "const": "mac",
+          "description": "MAC 地址。",
+          "type": "string"
+        },
+        {
+          "const": "email",
+          "description": "邮箱。",
+          "type": "string"
+        },
+        {
+          "const": "phone",
+          "description": "电话号码。",
+          "type": "string"
+        },
+        {
+          "const": "id_card",
+          "description": "公民身份号码。",
+          "type": "string"
+        },
+        {
+          "const": "bank_card",
+          "description": "银行卡号。",
+          "type": "string"
+        },
+        {
+          "const": "uscc",
+          "description": "统一社会信用代码。",
+          "type": "string"
+        },
+        {
+          "const": "account",
+          "description": "账号。",
+          "type": "string"
+        },
+        {
+          "const": "credential",
+          "description": "口令、令牌与其他静态秘密。",
+          "type": "string"
+        },
+        {
+          "const": "private_key",
+          "description": "私钥。",
+          "type": "string"
+        },
+        {
+          "const": "access_key",
+          "description": "访问密钥（云 AK 与第三方 API Key）。",
+          "type": "string"
+        },
+        {
+          "const": "connection_string",
+          "description": "连接串。",
+          "type": "string"
+        },
+        {
+          "const": "password_hash",
+          "description": "口令哈希。",
+          "type": "string"
+        },
+        {
+          "const": "certificate",
+          "description": "证书。",
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "主机。",
+          "type": "string"
+        },
+        {
+          "const": "business_system",
+          "description": "业务系统。",
+          "type": "string"
+        },
+        {
+          "const": "person",
+          "description": "人员。",
+          "type": "string"
+        },
+        {
+          "const": "organization",
+          "description": "组织。",
+          "type": "string"
+        },
+        {
+          "const": "department",
+          "description": "部门。",
+          "type": "string"
+        },
+        {
+          "const": "service",
+          "description": "端口服务。",
+          "type": "string"
+        },
+        {
+          "const": "web_path",
+          "description": "网站目录 / Web 路径（含 API）。",
+          "type": "string"
+        },
+        {
+          "const": "asn",
+          "description": "自治系统号。",
+          "type": "string"
+        },
+        {
+          "const": "wifi",
+          "description": "无线网络（SSID）。",
+          "type": "string"
+        },
+        {
+          "const": "network_zone",
+          "description": "网络区域 / 安全域。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_app",
+          "description": "APP。",
+          "type": "string"
+        },
+        {
+          "const": "mini_program",
+          "description": "小程序（含快应用、元服务、平台内应用）。",
+          "type": "string"
+        },
+        {
+          "const": "official_account",
+          "description": "公众号（含各平台官方号）。",
+          "type": "string"
+        },
+        {
+          "const": "app_id",
+          "description": "应用与开放平台标识。",
+          "type": "string"
+        },
+        {
+          "const": "chat_group",
+          "description": "群聊。",
+          "type": "string"
+        },
+        {
+          "const": "device_serial",
+          "description": "设备序列号与资产编号。",
+          "type": "string"
+        },
+        {
+          "const": "remote_access_id",
+          "description": "远程控制设备标识。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_device_id",
+          "description": "移动终端与 SIM 标识。",
+          "type": "string"
+        },
+        {
+          "const": "facility",
+          "description": "机房与场所。",
+          "type": "string"
+        },
+        {
+          "const": "product",
+          "description": "产品与版本。",
+          "type": "string"
+        },
+        {
+          "const": "database",
+          "description": "数据库与库名。",
+          "type": "string"
+        },
+        {
+          "const": "file_share",
+          "description": "文件共享。",
+          "type": "string"
+        },
+        {
+          "const": "file_path",
+          "description": "服务器文件路径。",
+          "type": "string"
+        },
+        {
+          "const": "code_repo",
+          "description": "代码仓库。",
+          "type": "string"
+        },
+        {
+          "const": "container_image",
+          "description": "容器镜像。",
+          "type": "string"
+        },
+        {
+          "const": "file_hash",
+          "description": "文件哈希。",
+          "type": "string"
+        },
+        {
+          "const": "data_asset",
+          "description": "数据资产 / 数据集。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_account",
+          "description": "云账号与租户。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_resource",
+          "description": "云资源标识 / ARN。",
+          "type": "string"
+        },
+        {
+          "const": "object_bucket",
+          "description": "对象存储桶。",
+          "type": "string"
+        },
+        {
+          "const": "k8s_cluster",
+          "description": "Kubernetes 集群。",
+          "type": "string"
+        },
+        {
+          "const": "user_group",
+          "description": "用户组与角色。",
+          "type": "string"
+        },
+        {
+          "const": "ad_domain",
+          "description": "目录域与工作组。",
+          "type": "string"
+        },
+        {
+          "const": "public_key",
+          "description": "公钥 / 主机密钥。",
+          "type": "string"
+        },
+        {
+          "const": "webhook",
+          "description": "机器人 Webhook 地址。",
+          "type": "string"
+        },
+        {
+          "const": "id_document",
+          "description": "其他证件号（护照、通行证、军警证件）。",
+          "type": "string"
+        },
+        {
+          "const": "social_account",
+          "description": "社交与即时通讯账号。",
+          "type": "string"
+        },
+        {
+          "const": "member_no",
+          "description": "机构内编号（工号、学号、病历号、客户号、社保与公积金号、单据号）。",
+          "type": "string"
+        },
+        {
+          "const": "vehicle_id",
+          "description": "车辆标识（车牌、车架号）。",
+          "type": "string"
+        },
+        {
+          "const": "address",
+          "description": "地址。",
+          "type": "string"
+        },
+        {
+          "const": "financial_account",
+          "description": "金融账户号（银行账号、证券账户、钱包地址）。",
+          "type": "string"
+        },
+        {
+          "const": "vulnerability",
+          "description": "漏洞编号。",
+          "type": "string"
+        },
+        {
+          "const": "reported_issue",
+          "description": "已报告的安全问题与事件。",
+          "type": "string"
+        },
+        {
+          "const": "threat_entity",
+          "description": "威胁对象（恶意软件、攻击工具、威胁组织）。",
+          "type": "string"
+        },
+        {
+          "const": "filing_number",
+          "description": "备案与许可编号。",
+          "type": "string"
+        }
+      ]
+    },
+    "RuleCategory": {
+      "description": "规则类别。",
+      "oneOf": [
+        {
+          "const": "network",
+          "description": "网络：IP、网段、域名、MAC 等网络标识。",
+          "type": "string"
+        },
+        {
+          "const": "identity",
+          "description": "身份：身份证、手机号、邮箱。",
+          "type": "string"
+        },
+        {
+          "const": "finance",
+          "description": "金融：银行卡、金融账户号。",
+          "type": "string"
+        },
+        {
+          "const": "credential",
+          "description": "凭据：口令、私钥、公钥、令牌、访问密钥、连接串、口令哈希、证书、Webhook。",
+          "type": "string"
+        },
+        {
+          "const": "organization",
+          "description": "组织：统一社会信用代码等。",
+          "type": "string"
+        },
+        {
+          "const": "web",
+          "description": "Web：端口服务、网站目录与接口（web_path）、URL。",
+          "type": "string"
+        },
+        {
+          "const": "mobile",
+          "description": "移动与互联网应用：APP、小程序、公众号、应用与开放平台标识、群聊。",
+          "type": "string"
+        },
+        {
+          "const": "system",
+          "description": "系统与软件：产品与版本、数据库、文件共享、文件路径、代码仓库、容器镜像、文件哈希、数据资产、网络区域。",
+          "type": "string"
+        },
+        {
+          "const": "cloud",
+          "description": "云：云账号、云资源标识、对象存储桶、Kubernetes 集群。",
+          "type": "string"
+        },
+        {
+          "const": "device",
+          "description": "设备：设备序列号、远程控制设备标识、移动终端与 SIM 标识、机房与场所。",
+          "type": "string"
+        },
+        {
+          "const": "compliance",
+          "description": "合规与安全事件：漏洞编号、已报告问题、威胁对象、备案与许可编号。",
+          "type": "string"
+        },
+        {
+          "const": "privacy",
+          "description": "隐私：机构内编号、其他证件号、社交账号、车辆标识、地址的规则，以及个人信息（PII）标签规则。",
+          "type": "string"
+        },
+        {
+          "const": "classification",
+          "description": "分类：文件与内容分类打标签。",
+          "type": "string"
+        },
+        {
+          "const": "custom",
+          "description": "自定义。",
+          "type": "string"
+        }
+      ]
+    },
+    "Signature": {
+      "description": "数字签名。",
+      "properties": {
+        "algorithm": {
+          "description": "签名算法，v1 为 `ed25519`。",
+          "type": "string"
+        },
+        "key_id": {
+          "description": "签名密钥的标识（公钥指纹）。",
+          "type": "string"
+        },
+        "value": {
+          "description": "base64 编码的签名值。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "algorithm",
+        "key_id",
+        "value"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:rules.dictionary:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "词典（`*.dict.toml`）。",
+  "properties": {
+    "case_insensitive": {
+      "default": false,
+      "description": "词条匹配是否忽略大小写。",
+      "type": "boolean"
+    },
+    "category": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RuleCategory"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "`kind = keywords` 的词典所属的规则类别。"
+    },
+    "description": {
+      "description": "说明。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "entries": {
+      "default": [],
+      "description": "词条。",
+      "items": {
+        "$ref": "#/$defs/DictEntry"
+      },
+      "type": "array"
+    },
+    "format_version": {
+      "description": "格式版本，当前为 1。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "id": {
+      "description": "唯一 ID（内置的以 `clairmap.` 开头，如 `clairmap.weak-password`）。",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/DictionaryKind",
+      "description": "用途。"
+    },
+    "name": {
+      "description": "名称。",
+      "type": "string"
+    },
+    "produces": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EntityType"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "`kind = keywords` 的词典产出的实体类型；只打标签的分类词典为空。"
+    },
+    "signature": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Signature"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "签名（与规则包同一套：Ed25519 覆盖去掉 `signature` 后的 JSON 形态的 JCS）。"
+    },
+    "version": {
+      "description": "版本（语义化版本）；同一 ID 版本高者生效（D97 第 2 点）。",
+      "type": "string"
+    },
+    "whole_word": {
+      "default": false,
+      "description": "词条匹配是否要求 ASCII 词边界。",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "format_version",
+    "id",
+    "name",
+    "version",
+    "kind"
+  ],
+  "title": "Dictionary",
+  "type": "object"
+}

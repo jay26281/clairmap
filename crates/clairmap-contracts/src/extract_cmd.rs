@@ -1,0 +1,615 @@
+//! 抽取命令与抽取结果的契约（ADR-0039 D93、D94、D99；规范回写见 docs/specs/command-api.md）。
+//!
+//! - [`ExtractSummary`]：一次抽取运行的结果数据。`extract run` 的输出就是它；`import`、`parse run`、`doc reparse`、
+//!   `note add`、`password add` 的输出里以可选字段 `extract` 嵌入同一份结构（自动接续，D93 第 4 点）。
+//! - [`ExtractStatus`]：`extract status` 的输出（按状态与原因的任务数、按类型的提及数、规则集指纹、canon_v 与
+//!   ontology_revision、按旧规则集抽取的文档数），只读。
+//! - [`MentionList`]、[`MentionDetail`]：`mention list`、`mention show` 的输出，带值，刻意不实现 `Debug`。
+//! - [`DocExtraction`]：`doc show` 的抽取一节。
+//!
+//! # 约定
+//!
+//! - 结果数据里只有整数、字符串与枚举（[`ExtractSummary`] 派生 `Eq`，因为嵌进 [`ParseSummary`](crate::parse_cmd::ParseSummary)）；
+//! - 带值的类型（[`MentionRow`]、[`MentionList`]、[`MentionDetail`]）不实现 `Debug`：原文与规范值是资料里的内容（LOG-004）；
+//! - 状态与原因是字符串（读取方容忍未知值），输入里的选择项才用枚举；参数拒绝未知字段。
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::common::Evidence;
+use crate::ontology::{EntityType, Mention};
+use crate::parse_cmd::{ReasonCount, TaskCount};
+
+/// `extract run` 的参数（D93 第 5、7 点）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractRunParams {
+    /// 命令级项目覆盖；缺省为当前项目。
+    #[serde(default)]
+    pub project: Option<String>,
+    /// 为全部有当前 IR 的文档排新代次。
+    #[serde(default)]
+    pub all: bool,
+    /// 只为“上次抽取所用规则集指纹 ≠ 当前指纹”的文档排新代次。
+    #[serde(default)]
+    pub stale: bool,
+    /// 只为这一份文档排新代次（文档 ID 或前缀）。
+    #[serde(default)]
+    pub doc: Option<String>,
+    /// 先把 `failed` 的抽取任务重新入队，再消费。
+    #[serde(default)]
+    pub retry_failed: bool,
+}
+
+/// 抽取运行的触发方式（审计 `trigger` 同值）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtractTrigger {
+    /// 驱动解析的命令（`import`、`parse run`、`doc reparse`、`note add`、`password add`）之后自动接续。
+    Auto,
+    /// `extract run` 手动。
+    Manual,
+}
+
+/// 抽取没有开始的原因（D94 第 6 点、D96 第 7 点）。只提醒或拒绝这一次抽取，其余功能照常。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtractUnavailable {
+    /// 库里的 `canon_v` 或 `ontology_revision` 比程序的大（新版本写过的库被旧程序打开）。
+    MetaNewer,
+    /// 当前规则集里有导入的包在当前引擎下加载失败（已停用），规则集不可用。
+    RulesetInvalid,
+}
+
+/// 一次抽取运行里分类（YARA）阶段的结果（D92 第 4 点）。只有计数与布尔。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassifySummary {
+    /// 本次排了分类任务的文档数。
+    pub documents: u64,
+    /// 分类成功的文档数。
+    pub done: u64,
+    /// 分类失败的文档数。
+    pub failed: u64,
+    /// 输入超过 `extract.yara_max_mb` 而不扫描的文档数。
+    pub skipped_size: u64,
+    /// 分类引擎是否可用（不可用时没有文档被扫描）。
+    pub engine_available: bool,
+}
+
+/// 一次抽取运行的结果数据（D93 第 10 点）。只有整数、字符串与枚举，不含任何匹配到的值。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExtractSummary {
+    /// 本次运行的操作 ID（审计 `op_id`）。
+    pub op_id: String,
+    /// 触发方式。
+    pub trigger: ExtractTrigger,
+    /// 本次认领的文档数（去重）。
+    pub documents: u64,
+    /// 抽取成功的文档数。
+    pub done: u64,
+    /// 抽取失败的文档数（不再自动重试）。
+    pub failed: u64,
+    /// 超时的文档数（整份不提交，不重试）。
+    pub timeout: u64,
+    /// 候选数达到每份文档上限而截断的文档数。
+    pub truncated: u64,
+    /// 新增的提及数。
+    pub mentions_new: u64,
+    /// 更新的提及数。
+    pub mentions_updated: u64,
+    /// 退役（打墓碑）的提及数。
+    pub mentions_retired: u64,
+    /// 被降噪压掉、不落库的候选数。
+    pub suppressed: u64,
+    /// 新增的文档标签数。
+    pub tags_new: u64,
+    /// 退役的文档标签数。
+    pub tags_retired: u64,
+    /// 分类阶段的结果；本次没有排分类任务时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classify: Option<ClassifySummary>,
+    /// 本次所用规则集的指纹（64 位小写十六进制）。
+    #[schemars(pattern(r"^[0-9a-f]{64}$"))]
+    pub ruleset: String,
+    /// 规范化版本（`CANON_VERSION`）。
+    pub canon_v: u32,
+    /// 被 Ctrl-C 中止：进行中的文档结果丢弃、不提交。
+    #[serde(default, skip_serializing_if = "crate::common::is_false")]
+    pub interrupted: bool,
+    /// 中止或达到限制后，队列里还排着的抽取任务数。
+    #[serde(default)]
+    pub remaining: u64,
+    /// 抽取没有开始的原因；开始了（含没有任务可做）为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<ExtractUnavailable>,
+}
+
+/// `extract status` 的参数（D99 第 1 点）。只读。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractStatusParams {
+    /// 命令级项目覆盖；缺省为当前项目。
+    #[serde(default)]
+    pub project: Option<String>,
+}
+
+/// `extract status` 的输出（只读）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExtractStatus {
+    /// 抽取与分类任务按状态的计数（`queued`、`running`、`done`、`failed`）；没列出的状态为 0。
+    pub tasks: Vec<TaskCount>,
+    /// 失败原因的分类计数（`failed` 任务的最近一次原因，按任务数）。
+    pub failures: Vec<ReasonCount>,
+    /// 生效的提及按实体类型的计数（墓碑不算）。
+    pub mentions: Vec<TypeCount>,
+    /// 带保留标记的提及数。
+    pub flags: FlagCounts,
+    /// 文档标签按标签的计数（墓碑不算）。
+    pub tags: Vec<TagCount>,
+    /// 至少抽取过一次、且有生效结果的文档数。
+    pub documents_extracted: u64,
+    /// 上次抽取所用规则集指纹与当前指纹不同的文档数（提醒：`extract run --stale`）。
+    pub documents_stale: u64,
+    /// 当前规则集的指纹（64 位小写十六进制）。
+    #[schemars(pattern(r"^[0-9a-f]{64}$"))]
+    pub ruleset: String,
+    /// 程序里的规范化版本（`CANON_VERSION`）。
+    pub canon_v: u32,
+    /// 程序里的本体修订号（`ONTOLOGY_REVISION`）。
+    pub ontology_revision: u32,
+    /// 库里记的规范化版本（`sys_meta`）；还没有抽取过为空。大于 `canon_v` 时抽取拒绝运行。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db_canon_v: Option<u32>,
+    /// 库里记的本体修订号（`sys_meta`）；还没有抽取过为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db_ontology_revision: Option<u32>,
+    /// 当前启用的 YARA 规则数。
+    pub yara_rules: u32,
+}
+
+/// 某个实体类型的提及数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TypeCount {
+    /// 实体类型。
+    #[serde(rename = "type")]
+    pub entity_type: EntityType,
+    /// 提及数。
+    pub count: u64,
+}
+
+/// 带保留标记的提及数（D94 第 4 点）。三个标记既在 `attributes` 里、也在同名的整数列里。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FlagCounts {
+    /// 示例值与占位符（EXT-005、EXT-008）。
+    pub example: u64,
+    /// 掩码值（EXT-012）。
+    pub partial: u64,
+    /// 裸端口（没有绑定到主机）。
+    pub unbound: u64,
+}
+
+/// 某个标签的文档数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TagCount {
+    /// 标签。
+    pub tag: String,
+    /// 文档数。
+    pub count: u64,
+}
+
+/// 提及的保留标记（`mention list --flag` 的取值）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MentionFlag {
+    /// 示例值与占位符。
+    Example,
+    /// 掩码值。
+    Partial,
+    /// 裸端口。
+    Unbound,
+}
+
+/// `mention list` 的参数（D99 第 1 点）。只读。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MentionListParams {
+    /// 命令级项目覆盖；缺省为当前项目。
+    #[serde(default)]
+    pub project: Option<String>,
+    /// 只列这一份文档的提及（文档 ID 或前缀）。
+    #[serde(default)]
+    pub doc: Option<String>,
+    /// 只列这一类型的提及。
+    #[serde(default)]
+    pub entity_type: Option<EntityType>,
+    /// 只列这条规则命中的提及（`<包 ID>/<规则 ID>`）。
+    #[serde(default)]
+    pub rule: Option<String>,
+    /// 只列带这个保留标记的提及。
+    #[serde(default)]
+    pub flag: Option<MentionFlag>,
+    /// 也列出已退役（墓碑）的提及。
+    #[serde(default)]
+    pub include_retired: bool,
+    /// 至多列出多少条；缺省与上限由命令层定。
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// 上一页的 `next_cursor`；缺省从头开始。
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+/// `mention list` 的输出。
+///
+/// 刻意不实现 `Debug`：原文与规范值是资料里的内容（LOG-004）。
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MentionList {
+    /// 本页的提及。
+    pub items: Vec<MentionRow>,
+    /// 下一页的游标；本页已是最后一页时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    /// 输出是否按遮挡模式处理（秘密类型的原文与规范值整值替换为固定占位）。
+    pub masked: bool,
+}
+
+/// 提及列表里的一行。
+///
+/// 刻意不实现 `Debug`（LOG-004）。
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MentionRow {
+    /// 提及 ID（`men_` 加 32 位十六进制）。
+    pub id: String,
+    /// 文档 ID。
+    pub document_id: String,
+    /// 实体类型。
+    #[serde(rename = "type")]
+    pub entity_type: EntityType,
+    /// 原始值（untrusted：资料内容，显示前须转义）。
+    #[schemars(extend("x-untrusted" = true))]
+    pub raw: String,
+    /// 规范值；没有时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub normalized: Option<String>,
+    /// 命中的规则（`<包 ID>/<规则 ID>`）；非规则抽取器为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// 置信度，0–1。
+    pub confidence: f32,
+    /// 保留标记。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<MentionFlag>,
+    /// 父提及 ID（嵌套提及）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// 已退役（墓碑）。
+    pub retired: bool,
+}
+
+/// `mention show` 的参数（D99 第 1 点）。只读。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MentionShowParams {
+    /// 命令级项目覆盖；缺省为当前项目。
+    #[serde(default)]
+    pub project: Option<String>,
+    /// 提及 ID。
+    pub id: String,
+}
+
+/// `mention show` 的输出：提及、证据、同区间的其他候选、子提及。
+///
+/// 刻意不实现 `Debug`（LOG-004）。
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MentionDetail {
+    /// 提及。
+    pub mention: Mention,
+    /// 证据：复合提及的每个区间各一条。
+    pub evidence: Vec<Evidence>,
+    /// 同一区间上其他类型的候选提及（全部保留，仲裁在切片 9）。
+    pub candidates: Vec<MentionRow>,
+    /// 子提及（以本提及为父提及的嵌套提及）。
+    pub children: Vec<MentionRow>,
+    /// 已退役（墓碑）。
+    pub retired: bool,
+    /// 输出是否按遮挡模式处理。
+    pub masked: bool,
+}
+
+/// `doc show` 的抽取一节（D99 第 1 点）：状态、按类型的提及数、文档标签。只有计数、枚举与指纹。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DocExtraction {
+    /// 最近一次抽取任务的状态；文档从没排过抽取任务为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("examples" = ["queued", "running", "done", "failed"]))]
+    pub state: Option<String>,
+    /// 最近一次抽取所用规则集的指纹；还没抽取过为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(pattern(r"^[0-9a-f]{64}$"))]
+    pub ruleset: Option<String>,
+    /// 生效的提及按实体类型的计数（墓碑不算）。
+    #[serde(default)]
+    pub mentions: Vec<TypeCount>,
+    /// 带保留标记的提及数。
+    #[serde(default)]
+    pub flags: FlagCounts,
+    /// 文档标签（墓碑不算）。
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// 候选数达到每份文档上限而截断。
+    #[serde(default)]
+    pub truncated: bool,
+    /// 被降噪压掉、不落库的候选数。
+    #[serde(default)]
+    pub suppressed: u64,
+    /// 是否已做过分类（YARA）。
+    #[serde(default)]
+    pub classified: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn summary() -> ExtractSummary {
+        ExtractSummary {
+            op_id: "01900000-0000-7000-8000-0000000000bb".into(),
+            trigger: ExtractTrigger::Manual,
+            documents: 3,
+            done: 2,
+            failed: 1,
+            timeout: 1,
+            truncated: 0,
+            mentions_new: 40,
+            mentions_updated: 3,
+            mentions_retired: 2,
+            suppressed: 7,
+            tags_new: 1,
+            tags_retired: 0,
+            classify: None,
+            ruleset: "ab".repeat(32),
+            canon_v: 1,
+            interrupted: false,
+            remaining: 0,
+            unavailable: None,
+        }
+    }
+
+    #[test]
+    fn ext_001_extract_summary_is_eq_and_round_trips() {
+        // 只有整数、字符串与枚举：能派生 Eq（嵌进 ParseSummary）。
+        fn assert_eq_impl<T: Eq>() {}
+        assert_eq_impl::<ExtractSummary>();
+        let value = serde_json::to_value(summary()).expect("序列化");
+        assert!(value.get("classify").is_none());
+        assert!(value.get("interrupted").is_none());
+        assert!(value.get("unavailable").is_none());
+        assert_eq!(value["remaining"], 0);
+        assert_eq!(value["trigger"], "manual");
+        assert_eq!(
+            serde_json::from_value::<ExtractSummary>(value).expect("反序列化"),
+            summary()
+        );
+
+        let mut full = summary();
+        full.trigger = ExtractTrigger::Auto;
+        full.classify = Some(ClassifySummary {
+            documents: 2,
+            done: 2,
+            failed: 0,
+            skipped_size: 1,
+            engine_available: true,
+        });
+        full.interrupted = true;
+        full.remaining = 5;
+        full.unavailable = Some(ExtractUnavailable::MetaNewer);
+        let value = serde_json::to_value(&full).expect("序列化");
+        assert_eq!(value["trigger"], "auto");
+        assert_eq!(value["classify"]["skipped_size"], 1);
+        assert_eq!(value["interrupted"], true);
+        assert_eq!(value["unavailable"], "meta_newer");
+        assert_eq!(
+            serde_json::from_value::<ExtractSummary>(value).expect("反序列化"),
+            full
+        );
+        for (unavailable, name) in [
+            (ExtractUnavailable::MetaNewer, "meta_newer"),
+            (ExtractUnavailable::RulesetInvalid, "ruleset_invalid"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(unavailable).expect("序列化"),
+                json!(name)
+            );
+        }
+    }
+
+    #[test]
+    fn ext_001_extract_params_reject_unknown_fields_and_default_to_optional() {
+        assert_eq!(
+            serde_json::from_value::<ExtractRunParams>(json!({})).expect("全部可省略"),
+            ExtractRunParams::default()
+        );
+        assert!(
+            serde_json::from_value::<ExtractRunParams>(json!({ "retry": true })).is_err(),
+            "拒绝未知字段"
+        );
+        let params: ExtractRunParams =
+            serde_json::from_value(json!({ "all": true, "stale": false, "doc": "doc_1" }))
+                .expect("解析");
+        assert!(params.all && !params.stale && params.doc.as_deref() == Some("doc_1"));
+        assert_eq!(
+            serde_json::from_value::<ExtractStatusParams>(json!({})).expect("全部可省略"),
+            ExtractStatusParams::default()
+        );
+        assert!(serde_json::from_value::<ExtractStatusParams>(json!({ "x": 1 })).is_err());
+        assert!(
+            serde_json::from_value::<MentionShowParams>(json!({})).is_err(),
+            "ID 必填"
+        );
+    }
+
+    #[test]
+    fn ers_002_extract_status_and_doc_extraction_round_trip() {
+        let status = ExtractStatus {
+            tasks: vec![TaskCount {
+                state: "queued".into(),
+                count: 2,
+            }],
+            failures: vec![ReasonCount {
+                reason: "timeout".into(),
+                count: 1,
+            }],
+            mentions: vec![TypeCount {
+                entity_type: EntityType::Ip,
+                count: 9,
+            }],
+            flags: FlagCounts {
+                example: 1,
+                partial: 2,
+                unbound: 3,
+            },
+            tags: vec![TagCount {
+                tag: "pii".into(),
+                count: 4,
+            }],
+            documents_extracted: 5,
+            documents_stale: 1,
+            ruleset: "cd".repeat(32),
+            canon_v: 1,
+            ontology_revision: 1,
+            db_canon_v: Some(1),
+            db_ontology_revision: None,
+            yara_rules: 0,
+        };
+        let value = serde_json::to_value(&status).expect("序列化");
+        assert_eq!(value["mentions"][0]["type"], "ip");
+        assert_eq!(
+            value["flags"],
+            json!({ "example": 1, "partial": 2, "unbound": 3 })
+        );
+        assert!(value.get("db_ontology_revision").is_none());
+        assert_eq!(
+            serde_json::from_value::<ExtractStatus>(value).expect("反序列化"),
+            status
+        );
+
+        let extraction = DocExtraction {
+            state: Some("done".into()),
+            ruleset: Some("ef".repeat(32)),
+            mentions: vec![TypeCount {
+                entity_type: EntityType::Credential,
+                count: 2,
+            }],
+            flags: FlagCounts::default(),
+            tags: vec!["pii".into()],
+            truncated: false,
+            suppressed: 0,
+            classified: true,
+        };
+        let value = serde_json::to_value(&extraction).expect("序列化");
+        assert_eq!(
+            serde_json::from_value::<DocExtraction>(value).expect("反序列化"),
+            extraction
+        );
+        assert_eq!(
+            serde_json::from_value::<DocExtraction>(json!({})).expect("空的抽取一节"),
+            DocExtraction::default()
+        );
+    }
+
+    #[test]
+    fn ers_002_mention_rows_round_trip_without_debug() {
+        let row = MentionRow {
+            id: "men_00000000000000000000000000000000".into(),
+            document_id: "doc_11111111111111111111111111111111".into(),
+            entity_type: EntityType::Phone,
+            raw: "138****1234".into(),
+            normalized: None,
+            rule: Some("clairmap.identity/phone-masked".into()),
+            confidence: 0.3,
+            flags: vec![MentionFlag::Partial],
+            parent: None,
+            retired: false,
+        };
+        let list = MentionList {
+            items: vec![row],
+            next_cursor: None,
+            masked: false,
+        };
+        let value = serde_json::to_value(&list).expect("序列化");
+        assert_eq!(value["items"][0]["type"], "phone");
+        assert_eq!(value["items"][0]["flags"], json!(["partial"]));
+        assert!(value["items"][0].get("normalized").is_none());
+        assert!(value.get("next_cursor").is_none());
+        assert!(
+            serde_json::from_value::<MentionList>(value).expect("反序列化") == list,
+            "列表往返一致"
+        );
+        for (flag, name) in [
+            (MentionFlag::Example, "example"),
+            (MentionFlag::Partial, "partial"),
+            (MentionFlag::Unbound, "unbound"),
+        ] {
+            assert_eq!(serde_json::to_value(flag).expect("序列化"), json!(name));
+        }
+
+        let detail = MentionDetail {
+            mention: Mention {
+                id: "men_00000000000000000000000000000000".into(),
+                document_id: "doc_11111111111111111111111111111111".into(),
+                block_id: "blk_00000000000000000000000000000000".into(),
+                span: crate::common::Span { start: 0, end: 11 },
+                entity_type: EntityType::Phone,
+                raw: "138****1234".into(),
+                normalized: String::new(),
+                extractor: crate::ontology::Extractor {
+                    id: "clairmap.rules".into(),
+                    version: "1".into(),
+                    rule: Some("clairmap.identity/phone-masked".into()),
+                },
+                confidence: 0.3,
+                attributes: Vec::new(),
+                parts: Vec::new(),
+                parent: None,
+                pack_version: Some("1.0.0".into()),
+                canon_v: None,
+            },
+            evidence: vec![Evidence {
+                document_id: "doc_11111111111111111111111111111111".into(),
+                block_id: "blk_00000000000000000000000000000000".into(),
+                span: Some(crate::common::Span { start: 0, end: 11 }),
+            }],
+            candidates: Vec::new(),
+            children: Vec::new(),
+            retired: false,
+            masked: true,
+        };
+        let value = serde_json::to_value(&detail).expect("序列化");
+        assert_eq!(value["mention"]["pack_version"], "1.0.0");
+        assert!(value["mention"].get("canon_v").is_none());
+        assert!(
+            serde_json::from_value::<MentionDetail>(value).expect("反序列化") == detail,
+            "详情往返一致"
+        );
+
+        let params: MentionListParams = serde_json::from_value(json!({
+            "entity_type": "phone",
+            "flag": "partial",
+            "include_retired": true,
+            "limit": 50
+        }))
+        .expect("解析");
+        assert_eq!(params.entity_type, Some(EntityType::Phone));
+        assert_eq!(params.flag, Some(MentionFlag::Partial));
+        assert!(params.include_retired && params.limit == Some(50));
+        assert!(
+            serde_json::from_value::<MentionListParams>(json!({ "type": "phone" })).is_err(),
+            "拒绝未知字段"
+        );
+    }
+}

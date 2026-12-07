@@ -42,6 +42,7 @@ fn task_for(input: &[u8]) -> Task {
         read_block: 4096,
         limits: limits(),
         passwords: None,
+        yara: None,
     }
 }
 

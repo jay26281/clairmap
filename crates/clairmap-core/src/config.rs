@@ -298,11 +298,16 @@ pub(crate) fn min_level_env_present(env: &EnvSource) -> bool {
 }
 
 /// 允许在项目层设置的键（ADR-0033 第 6 节第 4 条）：遮挡模式与导入的筛选、重复处理、大小上限，加上解析时长树的提醒
-/// （`parse.confirm_minutes`、`parse.on_long_tree`，ADR-0036 D62 第 3 点：同一个客户的资料在各台设备上一样大，按项目设阈值合适）。
-/// 沙箱、日志、OCR、线程数、文件数上限与两个目录是本机的事，不进项目层：项目以后会共享给别的设备，
+/// （`parse.confirm_minutes`、`parse.on_long_tree`，ADR-0036 D62 第 3 点：同一个客户的资料在各台设备上一样大，按项目设阈值合适），
+/// 以及抽取的三个键（`extract.*`，切片 8，ADR-0039 D101：每份文档的时限与候选上限、YARA 扫描的大小上限；
+/// 它们决定抽取的结果，同一个项目在各台设备上应当一样，ERS-003）。
+/// 沙箱、日志、OCR、导入与抽取的线程数（`extract.threads`）、文件数上限与两个目录是本机的事，不进项目层：项目以后会共享给别的设备，
 /// 不能让随项目来的配置放宽本机的安全与资源设置。
 pub(crate) const PROJECT_KEYS: &[&str] = &[
     MASK_SECRETS_KEY,
+    "extract.doc_timeout_secs",
+    "extract.max_mentions_per_doc",
+    "extract.yara_max_mb",
     "import.allow_extensions",
     "import.deny_extensions",
     "import.exclude",
@@ -1583,6 +1588,9 @@ mod tests {
             allowed,
             [
                 "display.mask_secrets",
+                "extract.doc_timeout_secs",
+                "extract.max_mentions_per_doc",
+                "extract.yara_max_mb",
                 "import.allow_extensions",
                 "import.deny_extensions",
                 "import.exclude",

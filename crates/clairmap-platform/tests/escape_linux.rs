@@ -1539,8 +1539,17 @@ struct CaseReport {
     verdict: Result<Verdict, String>,
 }
 
+/// `ptrace_seize_parent` 的正对照要跟踪测试进程本身，而一个进程同一时刻只能有一个跟踪者：
+/// 几个矩阵测试并行时两个对照撞在一起，后到的得到 EPERM，正对照就不成立了。这个用例串行跑。
+static PTRACE_PARENT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 跑一个用例：沙箱内按期望核对（写类另核对金丝雀原样），再跑沙箱外的正对照。
 fn run_case(case: &Case, action: Action, scope: Scope, canaries: &Canaries) -> CaseReport {
+    let _serial = (case.name == "ptrace_seize_parent").then(|| {
+        PTRACE_PARENT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
     let label = format!("{}{:?}", case.name, case.target);
     let report = |verdict| CaseReport {
         name: label.clone(),

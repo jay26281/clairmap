@@ -1,0 +1,26 @@
+{
+  "$id": "urn:clairmap:schema:cli.rule-toggle:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`rule enable` / `rule disable` 的结果。",
+  "properties": {
+    "changed": {
+      "description": "状态是否真的变了（本来就是这个状态时为假）。",
+      "type": "boolean"
+    },
+    "enabled": {
+      "description": "现在的状态。",
+      "type": "boolean"
+    },
+    "target": {
+      "description": "目标。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "target",
+    "enabled",
+    "changed"
+  ],
+  "title": "RuleToggleResult",
+  "type": "object"
+}

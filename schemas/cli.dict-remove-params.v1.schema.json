@@ -1,0 +1,30 @@
+{
+  "$id": "urn:clairmap:schema:cli.dict-remove-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`dict remove` 的参数。写，审计 `rule_change`。",
+  "properties": {
+    "from_project": {
+      "default": false,
+      "description": "从项目层删除（项目库）；为假时从全局层删除（全局库）。",
+      "type": "boolean"
+    },
+    "id": {
+      "description": "词典 ID。",
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "title": "DictRemoveParams",
+  "type": "object"
+}

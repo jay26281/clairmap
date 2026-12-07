@@ -1,0 +1,20 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+[INFO] Scanning for projects...
+[INFO] Building lanchuan-core-service 2.14.1-SNAPSHOT
+[INFO] Checking out Revision d3ed4074df9fadca9e8cd5c43d4ed8cfc5baf0fd (refs/remotes/origin/master)
+[INFO] Started by user 崔兰 on agent ci-agent-01 (10.12.5.31)
+[INFO] --- maven-compiler-plugin:3.11.0:compile (default-compile) @ lanchuan-core-service ---
+[INFO] Compiling 214 source files to /var/lib/jenkins/workspace/lcb-core/target/classes
+[WARNING] /src/main/java/cn/lanchuan/core/service/AcctService.java:[12,8] import cn.lanchuan.common.util.StringUtils; is deprecated
+[WARNING] logger cn.lanchuan.core.dao.AcctMapper uses level DEBUG in production profile
+[INFO] Downloading from nexus: https://nexus.lanchuan-bank.example/repository/maven-public/org/apache/logging/log4j/log4j-core/2.17.2/log4j-core-2.17.2.jar
+[INFO] Resolved config.json, run.sh, setup.py, index.html, node.js, README.md from workspace
+[INFO] Tests run: 128, Failures: 0, Errors: 0, Skipped: 2, Time elapsed: 12:30 min
+[INFO] Retry ratio 3:1, window 12:30-13:00, nightly build at 02:15
+[INFO] Packaging version 5.8.2.1043 (build 1043) for release on 2024/05/20
+[INFO] session id cdaceddc-15b8-40c8-9b90-0cc49f2e6f77, trace id 60c43b336f2b19f70d2b30dd3666cd6d
+[INFO] artifact checksum (short) 2cd621ce7e362b
+[INFO] sample order id 862300123456783 (15 digits)
+[INFO] allowed ports: 1024-65535, source: any
+[INFO] BUILD SUCCESS
+[INFO] Total time: 03:21 min

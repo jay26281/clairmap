@@ -700,6 +700,7 @@ pub(crate) mod tests {
             let task = if task.passwords.is_none() && !passwords.is_empty() {
                 owned = Task {
                     passwords: Some(passwords.to_vec()),
+                    yara: None,
                     ..task.clone()
                 };
                 &owned
@@ -741,6 +742,7 @@ pub(crate) mod tests {
             read_block: 65_536,
             limits: limits(),
             passwords: None,
+            yara: None,
         }
     }
 

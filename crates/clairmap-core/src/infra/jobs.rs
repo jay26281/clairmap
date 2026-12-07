@@ -2,10 +2,12 @@
 //!
 //! - 入队：新文档入库的同一个事务里 [`enqueue_once`]，重复内容不入队（ING-005 以 `job_task` 行数断言）；子文件派生的任务用
 //!   [`enqueue_child`]（切片 5 起由消费循环调用）。
-//! - 任务状态机与尝试记录（切片 3，docs/specs/sandbox.md 第 12、13 节）：消费运行 [`claim`] / [`claim_next`] 一个 `queued` 的任务
+//! - 任务状态机与尝试记录（切片 3，docs/specs/sandbox.md 第 12、13 节）：消费运行 [`claim`] / [`claim_next_excluding`] 一个 `queued` 的任务
 //!   （同一事务插入一行未结束的尝试记录），任务结束时 [`finish`] / [`finish_with_budget`]（带条件的提交）；长操作的启动恢复判定某个
-//!   `Parse` 操作已崩溃时，在同一个写事务里 [`recover_parse_op`]（`infra::db::ops` 的 `recover_one`；`parse` 长操作收尾的事务也调用它，
-//!   所以一个 `parse` 操作结束之后不会留下它名下的 `running` 任务）。
+//!   消费运行（`Parse` 或 `Extract`）已崩溃时，在同一个写事务里 [`recover_op`]（`infra::db::ops` 的 `recover_one`；长操作收尾的事务也调用它，
+//!   所以一个消费运行结束之后不会留下它名下的 `running` 任务）。
+//! - 任务种类（切片 8，ADR-0039 D93 第 1 点）：[`JobKind::Parse`]、[`JobKind::Extract`]、[`JobKind::Classify`]；解析提交时在同一事务里
+//!   [`enqueue_next`] 排抽取任务（解析模块只多这一行，不依赖抽取模块）。解析的消费循环只认领 `parse`，抽取只认领 `extract` 与 `classify`。
 //! - 汇总：[`run_counts`] 按操作 ID 从尝试记录汇总 `parse` done 事件与启动恢复补记的 failed 事件共用的计数，[`RunCounts::detail`]
 //!   把它变成审计 `detail`（只有常量键、枚举与有界整数）。
 //!
@@ -48,10 +50,14 @@ pub(crate) const TREE_CHILD_BYTES_FACTOR: u64 = 1_000;
 const CLAIM_PAGE: i64 = 64;
 
 /// 任务种类。写进 `job_task.kind` 的文本是 [`JobKind::as_str`]。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum JobKind {
     /// 解析一个文档（切片 3 起有消费者）。
     Parse,
+    /// 抽取一份文档的 IR（切片 8，ADR-0039 D93 第 1 点）：`subject_id` 为文档 ID，`generation` 是该文档的抽取代次。
+    Extract,
+    /// 对一份文档的原始字节做 YARA 分类（切片 8，ADR-0039 D92 第 2 点）。
+    Classify,
 }
 
 impl JobKind {
@@ -59,6 +65,8 @@ impl JobKind {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Parse => "parse",
+            Self::Extract => "extract",
+            Self::Classify => "classify",
         }
     }
 
@@ -66,13 +74,34 @@ impl JobKind {
     fn from_db(text: &str) -> Option<Self> {
         match text {
             "parse" => Some(Self::Parse),
+            "extract" => Some(Self::Extract),
+            "classify" => Some(Self::Classify),
             _ => None,
         }
     }
 }
 
 /// 本程序认识、可以认领的任务种类（SQL 片段，与 [`JobKind::as_str`] 一致）：不认识的种类留给更新的程序。
-const KNOWN_KINDS_SQL: &str = "kind IN ('parse')";
+/// 按任务 ID 认领（[`claim`]）时用；按种类取任务用 [`claim_next_excluding`] 的 `kinds` 参数。
+const KNOWN_KINDS_SQL: &str = "kind IN ('parse', 'extract', 'classify')";
+
+/// `kinds` 对应的 SQL 片段（种类文本是常量，不来自输入）。空列表返回 `None`：没有可认领的种类。
+fn kinds_sql(kinds: &[JobKind]) -> Option<String> {
+    if kinds.is_empty() {
+        return None;
+    }
+    let mut unique: Vec<&str> = kinds.iter().map(|kind| kind.as_str()).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    Some(format!(
+        "kind IN ({})",
+        unique
+            .iter()
+            .map(|kind| format!("'{kind}'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
 
 /// 任务状态（`job_task.state`，规范第 12.1 节）。写进库的文本是 [`TaskState::as_str`]，永不改名。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -205,6 +234,37 @@ pub(crate) fn enqueue_child(
     Ok(inserted == 1)
 }
 
+/// 为 `subject_id` 排下一个代次的任务（切片 8，ADR-0039 D93 第 2 点）：已有同 `(kind, subject_id)` 的 `queued` 任务时不入队、
+/// 返回 `None`；否则以“已有最大代次加 1”（没有则 0）入队一个根任务，返回代次。`running` 的照样入队：它可能读的是旧 IR。
+///
+/// 解析模块在 IR 写入成功的同一个写事务里调用它排抽取任务；`unsupported`、`blocked` 的解析结果没有块，不入队。
+/// 抽取代次与解析代次各自计数（`job_task` 的唯一键是 `(kind, subject_id, generation)`）。
+pub(crate) fn enqueue_next(
+    tx: &mut Tx<'_>,
+    kind: JobKind,
+    subject_id: &str,
+) -> Result<Option<u32>, SqlError> {
+    let queued = tx.query_view().query_opt(
+        "SELECT 1 FROM job_task WHERE kind = ?1 AND subject_id = ?2 AND state = 'queued' LIMIT 1",
+        &[Param::from(kind.as_str()), Param::from(subject_id)],
+        |row| row.get_i64(0),
+    )?;
+    if queued.is_some() {
+        return Ok(None);
+    }
+    let last = tx.query_view().query_i64(
+        "SELECT coalesce(max(generation), -1) FROM job_task WHERE kind = ?1 AND subject_id = ?2",
+        &[Param::from(kind.as_str()), Param::from(subject_id)],
+    )?;
+    // `last` 是 -1（还没有任务）时得 0；超过 u32 的代次（实际不可能）饱和到 u32::MAX，那一行已存在，入不了队。
+    let generation = from_sql_u32(last.saturating_add(1));
+    if enqueue_once(tx, kind, subject_id, generation)? {
+        Ok(Some(generation))
+    } else {
+        Ok(None)
+    }
+}
+
 /// 某种任务的总数（含已完成与失败的）。只有测试按行数断言（ING-005）；任务状态命令随切片 4 加入时再去掉 `cfg(test)`。
 #[cfg(test)]
 pub(crate) fn count(view: &Query<'_>, kind: JobKind) -> Result<i64, SqlError> {
@@ -222,13 +282,16 @@ pub(crate) type TaskRowForTests = (String, String, i64, Option<String>, Option<S
 #[cfg(test)]
 pub(crate) type AttemptRowForTests = (i64, Option<String>, Option<String>, String);
 
-/// 测试：全部任务，按文档 ID 与代次排序。业务模块的测试不能直接写 `job_` 表（xtask R1），经它读。
+/// 测试：某种任务的全部行，按文档 ID 与代次排序。业务模块的测试不能直接写 `job_` 表（xtask R1），经它读。
 #[cfg(test)]
-pub(crate) fn tasks_for_tests(view: &Query<'_>) -> Result<Vec<TaskRowForTests>, SqlError> {
+pub(crate) fn tasks_for_tests(
+    view: &Query<'_>,
+    kind: JobKind,
+) -> Result<Vec<TaskRowForTests>, SqlError> {
     view.query_all(
         "SELECT subject_id, state, attempts, error_class, op_id FROM job_task \
-         ORDER BY subject_id, generation",
-        &[],
+         WHERE kind = ?1 ORDER BY subject_id, generation",
+        &[Param::from(kind.as_str())],
         |row| {
             Ok((
                 row.get_text(0)?,
@@ -257,6 +320,34 @@ pub(crate) fn attempts_for_tests(
                 row.get_opt_text(1)?,
                 row.get_opt_text(2)?,
                 row.get_text(3)?,
+            ))
+        },
+    )
+}
+
+/// 一条尝试的（序号，解析器 / 抽取器标识，版本，耗时毫秒）。
+#[cfg(test)]
+pub(crate) type AttemptParser = (i64, Option<String>, Option<String>, Option<u64>);
+
+/// 测试：文档 `subject_id` 的尝试记录里的解析器 / 抽取器标识与耗时，按序号：（序号，标识，版本，耗时毫秒）。
+/// 抽取的尝试记 `clairmap.rules` 与引擎版本（ADR-0039 D93 第 7 点）；同一种类的尝试经 `t.kind` 过滤。
+#[cfg(test)]
+pub(crate) fn attempt_parsers_for_tests(
+    view: &Query<'_>,
+    subject_id: &str,
+    kind: JobKind,
+) -> Result<Vec<AttemptParser>, SqlError> {
+    view.query_all(
+        "SELECT a.ordinal, a.parser_id, a.parser_version, a.duration_ms FROM job_attempt a \
+         JOIN job_task t ON t.task_id = a.task_id \
+         WHERE t.subject_id = ?1 AND t.kind = ?2 ORDER BY a.ordinal",
+        &[Param::from(subject_id), Param::from(kind.as_str())],
+        |row| {
+            Ok((
+                row.get_i64(0)?,
+                row.get_opt_text(1)?,
+                row.get_opt_text(2)?,
+                row.get_opt_i64(3)?.map(from_sql_int),
             ))
         },
     )
@@ -426,24 +517,29 @@ pub(crate) fn claim(
 /// 按取任务顺序（规范第 12.6 节：`priority` 降序、`created_hlc` 升序、`task_id` 升序）认领下一个 `queued` 的任务，跳过 `skip`
 /// 里的任务（本次运行里待重试的任务排在全部其他任务之后，由调用方最后逐个 [`claim`]）。没有可认领的任务为 `None`。
 ///
-/// 每次都重新查询，所以运行期间别的进程新入队的任务也能取到。消费循环用 [`claim_next_excluding`]；这一个给测试用。
+/// 每次都重新查询，所以运行期间别的进程新入队的任务也能取到。消费循环用 [`claim_next_excluding`]；这一个给测试用（只认解析任务）。
 #[cfg(test)]
 pub(crate) fn claim_next(
     tx: &mut Tx<'_>,
     op_id: &str,
     skip: &BTreeSet<String>,
 ) -> Result<Option<Claimed>, SqlError> {
-    claim_next_excluding(tx, op_id, skip, &[])
+    claim_next_excluding(tx, op_id, &[JobKind::Parse], skip, &[])
 }
 
-/// 同 [`claim_next`]，另跳过 `roots` 里那些树（`root_task_id`）的任务：长树的提醒还在等回答时，这棵树的任务先不取
-/// （ADR-0036 D62 第 3 点：只有这棵树的任务等回答，别的树照常处理）。
+/// 同 [`claim_next`]，只认领 `kinds` 里的种类（解析的消费循环传 `&[JobKind::Parse]`，抽取只认 `extract` 与 `classify`；
+/// ADR-0039 D93 第 1 点），另跳过 `roots` 里那些树（`root_task_id`）的任务：长树的提醒还在等回答时，这棵树的任务先不取
+/// （ADR-0036 D62 第 3 点：只有这棵树的任务等回答，别的树照常处理）。`kinds` 为空时没有可认领的任务。
 pub(crate) fn claim_next_excluding(
     tx: &mut Tx<'_>,
     op_id: &str,
+    kinds: &[JobKind],
     skip: &BTreeSet<String>,
     roots: &[String],
 ) -> Result<Option<Claimed>, SqlError> {
+    let Some(kinds_sql) = kinds_sql(kinds) else {
+        return Ok(None);
+    };
     let mut after: Option<(i64, i64, String)> = None;
     // `root_task_id NOT IN (?6, ?7, …)`：参数编号接在前五个之后（没有根的任务——别的种类的任务——不受影响）。
     let exclude_sql = if roots.is_empty() {
@@ -475,7 +571,7 @@ pub(crate) fn claim_next_excluding(
         let page = tx.query_all(
             &format!(
                 "SELECT task_id, priority, created_hlc FROM job_task \
-                 WHERE state = 'queued' AND {KNOWN_KINDS_SQL}{exclude_sql} \
+                 WHERE state = 'queued' AND {kinds_sql}{exclude_sql} \
                    AND (?1 = 0 OR priority < ?2 OR (priority = ?2 AND (created_hlc > ?3 \
                         OR (created_hlc = ?3 AND task_id > ?4)))) \
                  ORDER BY priority DESC, created_hlc, task_id LIMIT ?5"
@@ -1088,7 +1184,7 @@ pub(crate) fn run_counts(view: &Query<'_>, op_id: &str) -> Result<RunCounts, Sql
     Ok(counts)
 }
 
-/// [`recover_parse_op`] 的结果：启动恢复在补记的 failed 事件（`error_class = interrupted`）里写的计数（规范第 12.7、14.5 节）。
+/// [`recover_op`] 的结果：启动恢复在补记的 failed 事件（`error_class = interrupted`）里写的计数（规范第 12.7、14.5 节）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RecoveredCounts {
     /// 改回 `queued` 的任务数：`running` 且 `op_id` 等于该操作的任务（尝试次数不变，`op_id` 清空）。
@@ -1099,12 +1195,12 @@ pub(crate) struct RecoveredCounts {
     pub(crate) counts: RunCounts,
 }
 
-/// 启动恢复（规范第 12.7 节）：长操作的启动恢复判定 `Parse` 操作 `op_id` 已崩溃时，在**同一个写事务**里（`infra::db::ops` 的
-/// `recover_one`）调用：只改 `op_id` 等于它的 `running` 任务——改回 `queued`、清空 `op_id`、尝试次数不变；它的未结束尝试记录
-/// 记 `interrupted`、写结束时间；返回补记 failed 事件要用的计数。不做“凡 running 一律回退”。
+/// 启动恢复（规范第 12.7 节）：长操作的启动恢复判定消费运行（`Parse` 或 `Extract`）`op_id` 已崩溃时，在**同一个写事务**里
+/// （`infra::db::ops` 的 `recover_one`）调用：只改 `op_id` 等于它的 `running` 任务——**任何种类**——改回 `queued`、清空 `op_id`、
+/// 尝试次数不变；它的未结束尝试记录记 `interrupted`、写结束时间；返回补记 failed 事件要用的计数。不做“凡 running 一律回退”。
 ///
-/// `parse` 长操作收尾（done、failure、句柄丢弃）的事务里也调用它：运行中途因数据库忙等原因中止时，进行中的任务同样回到队列。
-pub(crate) fn recover_parse_op(tx: &mut Tx<'_>, op_id: &str) -> Result<RecoveredCounts, SqlError> {
+/// 消费运行的长操作收尾（done、failure、句柄丢弃）的事务里也调用它：运行中途因数据库忙等原因中止时，进行中的任务同样回到队列。
+pub(crate) fn recover_op(tx: &mut Tx<'_>, op_id: &str) -> Result<RecoveredCounts, SqlError> {
     let hlc = tx.hlc_packed();
     let requeued = tx.execute(
         "UPDATE job_task SET state = 'queued', op_id = NULL, updated_hlc = ?2 \
@@ -1147,9 +1243,19 @@ pub(crate) fn latest_task(
     view: &Query<'_>,
     subject_id: &str,
 ) -> Result<Option<LatestTask>, SqlError> {
+    latest_task_of(view, JobKind::Parse, subject_id)
+}
+
+/// 同 [`latest_task`]，按任务种类（抽取模块用它查某份文档最新一代的抽取任务，`doc show` 的抽取一节）。
+pub(crate) fn latest_task_of(
+    view: &Query<'_>,
+    kind: JobKind,
+    subject_id: &str,
+) -> Result<Option<LatestTask>, SqlError> {
     view.query_opt(
-        "SELECT task_id, subject_id, generation, state, attempts, error_class FROM job_task          WHERE kind = 'parse' AND subject_id = ?1 ORDER BY generation DESC LIMIT 1",
-        &[Param::from(subject_id)],
+        "SELECT task_id, subject_id, generation, state, attempts, error_class FROM job_task \
+         WHERE kind = ?2 AND subject_id = ?1 ORDER BY generation DESC LIMIT 1",
+        &[Param::from(subject_id), Param::from(kind.as_str())],
         latest_task_from_row,
     )
 }
@@ -1196,6 +1302,8 @@ fn latest_task_from_row(row: &crate::infra::db::Row<'_>) -> Result<LatestTask, S
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AttemptRecord {
     pub(crate) task_id: String,
+    /// 任务种类（`parse`、`extract`、`classify`）：`doc show` 的处理链据此写阶段。
+    pub(crate) kind: JobKind,
     pub(crate) generation: u32,
     pub(crate) ordinal: u32,
     pub(crate) result: Option<AttemptResult>,
@@ -1211,49 +1319,69 @@ pub(crate) struct AttemptRecord {
     pub(crate) ended_hlc: Option<i64>,
 }
 
-/// 主体全部代次的尝试记录，按时间顺序（代次、任务、序号）。给 `doc show` 的处理链用。
+/// 主体全部代次的尝试记录，按时间顺序（代次、任务、序号）。给 `doc show` 的处理链用：`kinds` 选出要列出的阶段
+/// （解析、抽取、分类）；空列表返回空。
 pub(crate) fn attempts_for_subject(
     view: &Query<'_>,
     subject_id: &str,
+    kinds: &[JobKind],
 ) -> Result<Vec<AttemptRecord>, SqlError> {
-    view.query_all(
-        "SELECT a.task_id, t.generation, a.ordinal, a.result, a.reason, a.sandbox_level, a.missing,                 a.worker_kind, a.worker_version, a.parser_id, a.parser_version, a.duration_ms,                 a.started_hlc, a.ended_hlc \
+    let Some(kinds_sql) = kinds_sql(kinds) else {
+        return Ok(Vec::new());
+    };
+    let sql = format!(
+        "SELECT a.task_id, t.kind, t.generation, a.ordinal, a.result, a.reason, a.sandbox_level, a.missing, \
+             a.worker_kind, a.worker_version, a.parser_id, a.parser_version, a.duration_ms, \
+             a.started_hlc, a.ended_hlc \
          FROM job_attempt a JOIN job_task t ON t.task_id = a.task_id \
-         WHERE t.kind = 'parse' AND t.subject_id = ?1 \
-         ORDER BY t.generation, a.started_hlc, a.ordinal",
-        &[Param::from(subject_id)],
-        |row| {
-            fn opt_enum<T: serde::de::DeserializeOwned>(text: Option<String>) -> Option<T> {
-                text.and_then(|text| serde_json::from_value(serde_json::Value::String(text)).ok())
-            }
-            Ok(AttemptRecord {
-                task_id: row.get_text(0)?,
-                generation: from_sql_u32(row.get_i64(1)?),
-                ordinal: from_sql_u32(row.get_i64(2)?),
-                result: opt_enum(row.get_opt_text(3)?),
-                reason: opt_enum(row.get_opt_text(4)?),
-                sandbox_level: opt_enum(row.get_opt_text(5)?),
-                missing: row
-                    .get_opt_text(6)?
-                    .and_then(|text| serde_json::from_str(&text).ok())
-                    .unwrap_or_default(),
-                worker_kind: row.get_opt_text(7)?,
-                worker_version: row.get_opt_text(8)?,
-                parser_id: row.get_opt_text(9)?,
-                parser_version: row.get_opt_text(10)?,
-                duration_ms: row.get_opt_i64(11)?.map(from_sql_int),
-                started_hlc: row.get_i64(12)?,
-                ended_hlc: row.get_opt_i64(13)?,
-            })
-        },
-    )
+         WHERE {kinds_sql} AND t.subject_id = ?1 \
+         ORDER BY t.generation, a.started_hlc, a.ordinal"
+    );
+    view.query_all(&sql, &[Param::from(subject_id)], |row| {
+        fn opt_enum<T: serde::de::DeserializeOwned>(text: Option<String>) -> Option<T> {
+            text.and_then(|text| serde_json::from_value(serde_json::Value::String(text)).ok())
+        }
+        let kind = row.get_text(1)?;
+        Ok(AttemptRecord {
+            task_id: row.get_text(0)?,
+            // 调用方的 `kinds` 只含本程序认识的种类；读不出来按拼写错误处理（库被改过）。
+            kind: JobKind::from_db(&kind).ok_or_else(|| SqlError::row_shape(1))?,
+            generation: from_sql_u32(row.get_i64(2)?),
+            ordinal: from_sql_u32(row.get_i64(3)?),
+            result: opt_enum(row.get_opt_text(4)?),
+            reason: opt_enum(row.get_opt_text(5)?),
+            sandbox_level: opt_enum(row.get_opt_text(6)?),
+            missing: row
+                .get_opt_text(7)?
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default(),
+            worker_kind: row.get_opt_text(8)?,
+            worker_version: row.get_opt_text(9)?,
+            parser_id: row.get_opt_text(10)?,
+            parser_version: row.get_opt_text(11)?,
+            duration_ms: row.get_opt_i64(12)?.map(from_sql_int),
+            started_hlc: row.get_i64(13)?,
+            ended_hlc: row.get_opt_i64(14)?,
+        })
+    })
 }
 
 /// 各状态的任务数（`parse status`）：按 [`codes::task::ALL`] 的顺序列出非零项。`running` 里有本机存活的消费运行时，
 /// 调用方另用 `Db::live_op_targets` 判断（这里不读锁文件）。
 pub(crate) fn state_counts(view: &Query<'_>) -> Result<Vec<(TaskState, u64)>, SqlError> {
+    state_counts_of(view, &[JobKind::Parse])
+}
+
+/// 同 [`state_counts`]，按任务种类（`extract status` 数抽取与分类任务；切片 8，ADR-0039 D99 第 1 点）。
+pub(crate) fn state_counts_of(
+    view: &Query<'_>,
+    kinds: &[JobKind],
+) -> Result<Vec<(TaskState, u64)>, SqlError> {
+    let Some(kinds_sql) = kinds_sql(kinds) else {
+        return Ok(Vec::new());
+    };
     let rows: Vec<(String, i64)> = view.query_all(
-        "SELECT state, count(*) FROM job_task WHERE kind = 'parse' GROUP BY state",
+        &format!("SELECT state, count(*) FROM job_task WHERE {kinds_sql} GROUP BY state"),
         &[],
         |row| Ok((row.get_text(0)?, row.get_i64(1)?)),
     )?;
@@ -1281,9 +1409,22 @@ pub(crate) fn state_counts(view: &Query<'_>) -> Result<Vec<(TaskState, u64)>, Sq
 
 /// `failed` 任务按最近一次原因的任务数（`parse status`）。只有 `error_class` 非空的行计入。
 pub(crate) fn failure_counts(view: &Query<'_>) -> Result<Vec<(Reason, u64)>, SqlError> {
+    failure_counts_of(view, &[JobKind::Parse])
+}
+
+/// 同 [`failure_counts`]，按任务种类（`extract status` 数抽取与分类任务的失败原因）。
+pub(crate) fn failure_counts_of(
+    view: &Query<'_>,
+    kinds: &[JobKind],
+) -> Result<Vec<(Reason, u64)>, SqlError> {
+    let Some(kinds_sql) = kinds_sql(kinds) else {
+        return Ok(Vec::new());
+    };
     let rows: Vec<(Option<String>, i64)> = view.query_all(
-        "SELECT error_class, count(*) FROM job_task WHERE kind = 'parse' AND state = 'failed' \
-         GROUP BY error_class",
+        &format!(
+            "SELECT error_class, count(*) FROM job_task WHERE {kinds_sql} AND state = 'failed' \
+             GROUP BY error_class"
+        ),
         &[],
         |row| Ok((row.get_opt_text(0)?, row.get_i64(1)?)),
     )?;
@@ -1362,14 +1503,14 @@ pub(crate) struct AttemptSample {
 
 /// 成功尝试的样本（耗时估算的拟合用，ADR-0036 D62 第 3 点）：`worker_kind` 是核心启动时登记的种类标识；`duration_ms` 与
 /// `slot_ms` 至少有一个的才算，按结束时间从新到旧，至多 `limit` 个。只读 `job_` 表（文档大小在 `ing_document`，由调用方按
-/// 文档 ID 去取）。重新解析过的文档会出现多条（各代次各一条），拟合时由调用方决定是否去重。
+/// 文档 ID 去取）。只取解析任务（`kind = 'parse'`）：抽取与分类的尝试不是解析耗时的样本。重新解析过的文档会出现多条（各代次各一条），拟合时由调用方决定是否去重。
 pub(crate) fn recent_successful_attempts(
     view: &Query<'_>,
     worker_kind: &str,
     limit: u32,
 ) -> Result<Vec<AttemptSample>, SqlError> {
     view.query_all(
-        "SELECT t.subject_id, a.bytes_read, a.duration_ms, a.slot_ms FROM job_attempt a          JOIN job_task t ON t.task_id = a.task_id          WHERE a.result = 'done' AND a.worker_kind = ?1            AND (a.duration_ms IS NOT NULL OR a.slot_ms IS NOT NULL)          ORDER BY a.ended_hlc DESC, a.attempt_id DESC LIMIT ?2",
+        "SELECT t.subject_id, a.bytes_read, a.duration_ms, a.slot_ms FROM job_attempt a          JOIN job_task t ON t.task_id = a.task_id          WHERE t.kind = 'parse' AND a.result = 'done' AND a.worker_kind = ?1            AND (a.duration_ms IS NOT NULL OR a.slot_ms IS NOT NULL)          ORDER BY a.ended_hlc DESC, a.attempt_id DESC LIMIT ?2",
         &[Param::from(worker_kind), Param::from(i64::from(limit))],
         |row| {
             Ok(AttemptSample {
@@ -1505,9 +1646,26 @@ pub(crate) fn blocked_subjects(
 
 /// `queued` 的任务数（解析进度事件的总数；规范第 14.5 节的 `taken` 是本次运行认领的去重数）。
 pub(crate) fn queued_count(view: &Query<'_>) -> Result<u64, SqlError> {
+    queued_count_of(view, &[JobKind::Parse])
+}
+
+/// 同 [`queued_count`]，按任务种类（抽取运行的进度与 `remaining`：队列里还排着的抽取任务数）。
+pub(crate) fn queued_count_of(view: &Query<'_>, kinds: &[JobKind]) -> Result<u64, SqlError> {
+    let Some(kinds_sql) = kinds_sql(kinds) else {
+        return Ok(0);
+    };
     view.query_i64(
-        "SELECT count(*) FROM job_task WHERE kind = 'parse' AND state = 'queued'",
+        &format!("SELECT count(*) FROM job_task WHERE {kinds_sql} AND state = 'queued'"),
         &[],
+    )
+    .map(from_sql_int)
+}
+
+/// `op_id` 名下仍是 `running` 的任务数（消费运行收尾前算“还没放回队列的任务”：抽取的 `remaining` 用）。
+pub(crate) fn running_count_of(view: &Query<'_>, op_id: &str) -> Result<u64, SqlError> {
+    view.query_i64(
+        "SELECT count(*) FROM job_task WHERE state = 'running' AND op_id = ?1",
+        &[Param::from(op_id)],
     )
     .map(from_sql_int)
 }
@@ -1525,11 +1683,16 @@ pub(crate) fn requeue(
 /// 把全部 `failed` 的任务改为 `queued`、尝试次数清零（`parse run --retry-failed`；规范第 12.3 节 `failed → queued` 那一行）。
 /// 同一主体的旧代次也一起重试：它们是各自代次的失败记录，不与新一代冲突。返回改到的任务数。
 pub(crate) fn requeue_failed(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
+    requeue_failed_of(tx, JobKind::Parse)
+}
+
+/// 同 [`requeue_failed`]，按任务种类（`extract run --retry-failed` 重新入队失败的抽取任务；ADR-0039 D93 第 7 点）。
+pub(crate) fn requeue_failed_of(tx: &mut Tx<'_>, kind: JobKind) -> Result<u64, SqlError> {
     let hlc = tx.hlc_packed();
     let changed = tx.execute(
-        "UPDATE job_task SET state = 'queued', attempts = 0, op_id = NULL, updated_hlc = ?1 \
-         WHERE kind = 'parse' AND state = 'failed'",
-        &[Param::from(hlc)],
+        "UPDATE job_task SET state = 'queued', attempts = 0, op_id = NULL, updated_hlc = ?2 \
+         WHERE kind = ?1 AND state = 'failed'",
+        &[Param::from(kind.as_str()), Param::from(hlc)],
     )?;
     Ok(changed as u64)
 }

@@ -521,6 +521,17 @@
             "null"
           ]
         },
+        "stage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChainStage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "阶段：解析、抽取或分类（切片 8 新增的可选字段）；缺省视为 `parse`，老数据与老输出兼容。"
+        },
         "started_at": {
           "description": "开始与结束时间（RFC 3339，UTC）；未结束时没有 `ended_at`。",
           "type": "string"
@@ -549,6 +560,26 @@
         "started_at"
       ],
       "type": "object"
+    },
+    "ChainStage": {
+      "description": "处理链里一次尝试所属的阶段（ADR-0039 D93 第 9 点，切片 8 新增）。",
+      "oneOf": [
+        {
+          "const": "parse",
+          "description": "解析。",
+          "type": "string"
+        },
+        {
+          "const": "extract",
+          "description": "抽取。",
+          "type": "string"
+        },
+        {
+          "const": "classify",
+          "description": "分类（YARA）。",
+          "type": "string"
+        }
+      ]
     },
     "ContentBlock": {
       "description": "内容页里的一块。不实现 `Debug`（文本是资料内容）。",
@@ -802,6 +833,75 @@
       ],
       "type": "object"
     },
+    "DocExtraction": {
+      "description": "`doc show` 的抽取一节（D99 第 1 点）：状态、按类型的提及数、文档标签。只有计数、枚举与指纹。",
+      "properties": {
+        "classified": {
+          "default": false,
+          "description": "是否已做过分类（YARA）。",
+          "type": "boolean"
+        },
+        "flags": {
+          "$ref": "#/$defs/FlagCounts",
+          "default": {
+            "example": 0,
+            "partial": 0,
+            "unbound": 0
+          },
+          "description": "带保留标记的提及数。"
+        },
+        "mentions": {
+          "default": [],
+          "description": "生效的提及按实体类型的计数（墓碑不算）。",
+          "items": {
+            "$ref": "#/$defs/TypeCount"
+          },
+          "type": "array"
+        },
+        "ruleset": {
+          "description": "最近一次抽取所用规则集的指纹；还没抽取过为空。",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "最近一次抽取任务的状态；文档从没排过抽取任务为空。",
+          "examples": [
+            "queued",
+            "running",
+            "done",
+            "failed"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "suppressed": {
+          "default": 0,
+          "description": "被降噪压掉、不落库的候选数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tags": {
+          "default": [],
+          "description": "文档标签（墓碑不算）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "default": false,
+          "description": "候选数达到每份文档上限而截断。",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "DocumentHints": {
       "additionalProperties": false,
       "description": "`doc show` 的提示（ADR-0036 D62 第 3 点、D63 第 5 点）。没有可提示的整个对象不出现，为 0 的项也不出现。\n字段名里没有 password：`DocumentDetail` 的字段名受 `sec_006_*` 测试约束。",
@@ -947,6 +1047,351 @@
         "size",
         "created_at",
         "provenance_count"
+      ],
+      "type": "object"
+    },
+    "EntityType": {
+      "description": "实体类型（ontology.md 第 2 节）。序列化名称就是 2.2 类型总表里的类型代码。\n\n前 22 个变体是 M0 之初的类型，其后 40 个按 2.2 的先后追加；\n[`EntityType::ALL`] 的顺序是 2.2 的行序，不是声明顺序。",
+      "oneOf": [
+        {
+          "const": "ip",
+          "description": "IP 地址。",
+          "type": "string"
+        },
+        {
+          "const": "cidr",
+          "description": "网段 / IP 范围。",
+          "type": "string"
+        },
+        {
+          "const": "domain",
+          "description": "域名。",
+          "type": "string"
+        },
+        {
+          "const": "url",
+          "description": "URL。",
+          "type": "string"
+        },
+        {
+          "const": "mac",
+          "description": "MAC 地址。",
+          "type": "string"
+        },
+        {
+          "const": "email",
+          "description": "邮箱。",
+          "type": "string"
+        },
+        {
+          "const": "phone",
+          "description": "电话号码。",
+          "type": "string"
+        },
+        {
+          "const": "id_card",
+          "description": "公民身份号码。",
+          "type": "string"
+        },
+        {
+          "const": "bank_card",
+          "description": "银行卡号。",
+          "type": "string"
+        },
+        {
+          "const": "uscc",
+          "description": "统一社会信用代码。",
+          "type": "string"
+        },
+        {
+          "const": "account",
+          "description": "账号。",
+          "type": "string"
+        },
+        {
+          "const": "credential",
+          "description": "口令、令牌与其他静态秘密。",
+          "type": "string"
+        },
+        {
+          "const": "private_key",
+          "description": "私钥。",
+          "type": "string"
+        },
+        {
+          "const": "access_key",
+          "description": "访问密钥（云 AK 与第三方 API Key）。",
+          "type": "string"
+        },
+        {
+          "const": "connection_string",
+          "description": "连接串。",
+          "type": "string"
+        },
+        {
+          "const": "password_hash",
+          "description": "口令哈希。",
+          "type": "string"
+        },
+        {
+          "const": "certificate",
+          "description": "证书。",
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "主机。",
+          "type": "string"
+        },
+        {
+          "const": "business_system",
+          "description": "业务系统。",
+          "type": "string"
+        },
+        {
+          "const": "person",
+          "description": "人员。",
+          "type": "string"
+        },
+        {
+          "const": "organization",
+          "description": "组织。",
+          "type": "string"
+        },
+        {
+          "const": "department",
+          "description": "部门。",
+          "type": "string"
+        },
+        {
+          "const": "service",
+          "description": "端口服务。",
+          "type": "string"
+        },
+        {
+          "const": "web_path",
+          "description": "网站目录 / Web 路径（含 API）。",
+          "type": "string"
+        },
+        {
+          "const": "asn",
+          "description": "自治系统号。",
+          "type": "string"
+        },
+        {
+          "const": "wifi",
+          "description": "无线网络（SSID）。",
+          "type": "string"
+        },
+        {
+          "const": "network_zone",
+          "description": "网络区域 / 安全域。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_app",
+          "description": "APP。",
+          "type": "string"
+        },
+        {
+          "const": "mini_program",
+          "description": "小程序（含快应用、元服务、平台内应用）。",
+          "type": "string"
+        },
+        {
+          "const": "official_account",
+          "description": "公众号（含各平台官方号）。",
+          "type": "string"
+        },
+        {
+          "const": "app_id",
+          "description": "应用与开放平台标识。",
+          "type": "string"
+        },
+        {
+          "const": "chat_group",
+          "description": "群聊。",
+          "type": "string"
+        },
+        {
+          "const": "device_serial",
+          "description": "设备序列号与资产编号。",
+          "type": "string"
+        },
+        {
+          "const": "remote_access_id",
+          "description": "远程控制设备标识。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_device_id",
+          "description": "移动终端与 SIM 标识。",
+          "type": "string"
+        },
+        {
+          "const": "facility",
+          "description": "机房与场所。",
+          "type": "string"
+        },
+        {
+          "const": "product",
+          "description": "产品与版本。",
+          "type": "string"
+        },
+        {
+          "const": "database",
+          "description": "数据库与库名。",
+          "type": "string"
+        },
+        {
+          "const": "file_share",
+          "description": "文件共享。",
+          "type": "string"
+        },
+        {
+          "const": "file_path",
+          "description": "服务器文件路径。",
+          "type": "string"
+        },
+        {
+          "const": "code_repo",
+          "description": "代码仓库。",
+          "type": "string"
+        },
+        {
+          "const": "container_image",
+          "description": "容器镜像。",
+          "type": "string"
+        },
+        {
+          "const": "file_hash",
+          "description": "文件哈希。",
+          "type": "string"
+        },
+        {
+          "const": "data_asset",
+          "description": "数据资产 / 数据集。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_account",
+          "description": "云账号与租户。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_resource",
+          "description": "云资源标识 / ARN。",
+          "type": "string"
+        },
+        {
+          "const": "object_bucket",
+          "description": "对象存储桶。",
+          "type": "string"
+        },
+        {
+          "const": "k8s_cluster",
+          "description": "Kubernetes 集群。",
+          "type": "string"
+        },
+        {
+          "const": "user_group",
+          "description": "用户组与角色。",
+          "type": "string"
+        },
+        {
+          "const": "ad_domain",
+          "description": "目录域与工作组。",
+          "type": "string"
+        },
+        {
+          "const": "public_key",
+          "description": "公钥 / 主机密钥。",
+          "type": "string"
+        },
+        {
+          "const": "webhook",
+          "description": "机器人 Webhook 地址。",
+          "type": "string"
+        },
+        {
+          "const": "id_document",
+          "description": "其他证件号（护照、通行证、军警证件）。",
+          "type": "string"
+        },
+        {
+          "const": "social_account",
+          "description": "社交与即时通讯账号。",
+          "type": "string"
+        },
+        {
+          "const": "member_no",
+          "description": "机构内编号（工号、学号、病历号、客户号、社保与公积金号、单据号）。",
+          "type": "string"
+        },
+        {
+          "const": "vehicle_id",
+          "description": "车辆标识（车牌、车架号）。",
+          "type": "string"
+        },
+        {
+          "const": "address",
+          "description": "地址。",
+          "type": "string"
+        },
+        {
+          "const": "financial_account",
+          "description": "金融账户号（银行账号、证券账户、钱包地址）。",
+          "type": "string"
+        },
+        {
+          "const": "vulnerability",
+          "description": "漏洞编号。",
+          "type": "string"
+        },
+        {
+          "const": "reported_issue",
+          "description": "已报告的安全问题与事件。",
+          "type": "string"
+        },
+        {
+          "const": "threat_entity",
+          "description": "威胁对象（恶意软件、攻击工具、威胁组织）。",
+          "type": "string"
+        },
+        {
+          "const": "filing_number",
+          "description": "备案与许可编号。",
+          "type": "string"
+        }
+      ]
+    },
+    "FlagCounts": {
+      "additionalProperties": false,
+      "description": "带保留标记的提及数（D94 第 4 点）。三个标记既在 `attributes` 里、也在同名的整数列里。",
+      "properties": {
+        "example": {
+          "description": "示例值与占位符（EXT-005、EXT-008）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "partial": {
+          "description": "掩码值（EXT-012）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unbound": {
+          "description": "裸端口（没有绑定到主机）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "example",
+        "partial",
+        "unbound"
       ],
       "type": "object"
     },
@@ -1946,6 +2391,26 @@
         }
       ]
     },
+    "TypeCount": {
+      "description": "某个实体类型的提及数。",
+      "properties": {
+        "count": {
+          "description": "提及数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "$ref": "#/$defs/EntityType",
+          "description": "实体类型。"
+        }
+      },
+      "required": [
+        "type",
+        "count"
+      ],
+      "type": "object"
+    },
     "WorkerKind": {
       "anyOf": [
         {
@@ -1971,6 +2436,11 @@
         {
           "const": "pdf",
           "description": "PDF 种类（ADR-0038 D81 第 2 点，切片 7 新增）：同一个可执行文件 `clairmap-worker`，**容器类**（附件与嵌入文件回传为\n`attachment` 子文件），可锁死，不关闭任何缓解策略。解析器 `clairmap.pdf`：文本层、属性、动作与外部引用（只识别）、\n附件、表单域与口令。与 `image` 种类一样在锁死之前预加载 OCR 模型（扫描页与页面里的截图在本进程里识别，D85、D88\n第 1 点），所以不并进 `container`（否则每个压缩包都要多读一遍模型）。",
+          "type": "string"
+        },
+        {
+          "const": "yara",
+          "description": "YARA 分类种类（ADR-0039 D92，切片 8 新增）：**非容器类**（`max_children = 0`），一份文档一个进程，对文档的原始字节跑 YARA；\n只接 `classify` 任务，只回 `classified` 帧。引擎与缓解策略（落点 A 在 Windows 上关闭 `dynamic_code`、以 L2 运行、只提醒；\n落点 B 与其他种类一样可锁死）见 ADR-0039 D92 第 3 点。步骤 0 只冻结接口：生产构建收到这个种类按“不支持的种类”拒绝。",
           "type": "string"
         },
         {
@@ -2010,6 +2480,17 @@
     "document": {
       "$ref": "#/$defs/DocumentSummary",
       "description": "摘要。"
+    },
+    "extraction": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DocExtraction"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "抽取一节（ADR-0039 D99 第 1 点，切片 8 新增）：状态、按类型的提及数、文档标签；文档从没排过抽取任务时为空。"
     },
     "first_provenance": {
       "anyOf": [

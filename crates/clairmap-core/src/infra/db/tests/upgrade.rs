@@ -204,6 +204,24 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PROJECT_SEED_SLICE_4,
         check: check_slice_7,
     },
+    FreezePoint {
+        // 切片 8：项目库与全局库各加了 `ext` 模块（提及、文档标签、抽取状态、规则集、词典；导入的规则包、启停、全局词典，
+        // ADR-0039 D94、D96、D97）。种子在切片 4 的基础上加 `ext_` 各表的少量行与一条 `extract` 任务。
+        name: "slice_8",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 3),
+            ("ext", 1),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PROJECT_SEED_SLICE_8,
+        check: check_slice_8,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -306,6 +324,21 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("prs", 3),
         ],
         0x3f6c_dce1_11c1_a1f6,
+    ),
+    // 切片 8 的冻结点带 `ext_` 各表的种子（项目库与全局库），摘要覆盖它们。
+    (
+        "slice_8",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 3),
+            ("ext", 1),
+        ],
+        0x58ca_471b_9764_3b5b,
     ),
 ];
 
@@ -514,6 +547,101 @@ const PROJECT_SEED_SLICE_3: &[&str] = project_seed_ingest_notes!(
      '0190aaaa-0000-7000-8000-0000000000a9', 2, $HLC, $HLC, 12, 'done', 'L3', '[]', 'test_echo', '0.1.0', \
      'clairmap.text', '0.1.0', 4194304, 9, 65536, 512, \
      '{\"truncated\":0,\"nul_removed\":0,\"external_refs\":0,\"hidden_content\":0}', 0, 'exited', 0)",
+);
+
+/// 切片 8 的全局库（`prj`@4、`ext`@1）：切片 2b 的种子，加上导入的规则包（一个启用、一个已停用的墓碑）、一条启停与一个全局词典。
+const GLOBAL_SEED_SLICE_8: &[&str] = global_seed_prj_v3!(
+    "INSERT INTO prj_config (project_id, key, value, created_by, created_hlc) \
+     VALUES ('$PROJECT', 'import.on_duplicate', 'remind', '$CLIENT', $HLC)",
+    "INSERT INTO prj_config (project_id, key, value, created_by, created_hlc) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000b2', 'display.mask_secrets', 'true', '$CLIENT', $HLC)",
+    "INSERT INTO prj_config (project_id, key, value, created_by, created_hlc, updated_by, updated_hlc, deleted) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000b2', 'import.skip_hidden', 'true', '$CLIENT', $HLC, \
+     '$CLIENT', $HLC, 1)",
+    "INSERT INTO ext_rule_pack (pack_id, version, digest, source, signed, key_id, enabled, rules, created_by, created_hlc) \
+     VALUES ('example.custom', '1.0.0', 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', \
+     'format_version = 1\nid = \"example.custom\"\nname = \"自定义规则\"\nversion = \"1.0.0\"\nrules = []\n', \
+     0, NULL, 1, 0, '$CLIENT', $HLC)",
+    "INSERT INTO ext_rule_pack (pack_id, version, digest, source, signed, key_id, enabled, rules, created_by, created_hlc, \
+     updated_by, updated_hlc, deleted) \
+     VALUES ('example.old', '0.9.0', 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', \
+     'format_version = 1\nid = \"example.old\"\n', 0, NULL, 0, 1, '$CLIENT', $HLC, '$CLIENT', $HLC, 1)",
+    "INSERT INTO ext_rule_override (rule_ref, enabled, created_by, created_hlc) \
+     VALUES ('clairmap.preview', 0, '$CLIENT', $HLC)",
+    "INSERT INTO ext_dictionary (dict_id, version, kind, digest, source, signed, enabled, created_by, created_hlc) \
+     VALUES ('example.products', '0.1.0', 'product_alias', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', \
+     'format_version = 1\nid = \"example.products\"\n', 0, 1, '$CLIENT', $HLC)",
+);
+
+/// 切片 8 的项目库（`prs`@3、`ext`@1）：切片 4 的种子，加上笔记文档的四条提及（生效的三条：普通提及、带附加区间的复合提及、
+/// 以复合提及为父的嵌套提及；一条墓碑）、一个文档标签、抽取状态、用过的规则集、一个项目词典、那条抽取任务（`kind = extract`），
+/// 以及 `sys_meta` 的 `canon_v` 与 `ontology_revision`（第一次抽取提交时写入）。提及的原文用文档保留段与块里已有的虚构值。
+const PROJECT_SEED_SLICE_8: &[&str] = project_seed_slice_3_plus!(
+    "INSERT INTO prs_result (document_id, generation, state, task_id, parser_id, parser_version, \
+     detected, encoding, declared_extension, extension_mismatch, quality, blocks, omitted_blocks, \
+     omitted_bytes, external_refs, created_hlc, created_by) \
+     VALUES ('doc_22222222222222222222222222222222', 0, 'current', '0190aaaa-0000-7000-8000-0000000000f3', \
+     'clairmap.text', '1', 'md', 'utf-8', NULL, 0, '[]', 1, 0, 0, 1, $HLC, '$CLIENT')",
+    "INSERT INTO prs_block (document_id, generation, seq, block_id, parent_seq, kind, attrs, text, \
+     line_start, line_end, source_span, origin) \
+     VALUES ('doc_22222222222222222222222222222222', 0, 0, 'blk_55555555555555555555555555555555', NULL, \
+     'paragraph', NULL, '口令 Abc123', 1, 1, '{\"start\":0,\"end\":10}', 'native')",
+    "INSERT INTO prs_external_ref (document_id, generation, seq, kind, target, block_seq) \
+     VALUES ('doc_22222222222222222222222222222222', 0, 0, 'hyperlink', 'http://example.invalid/', 0)",
+    "INSERT INTO prs_result (document_id, generation, state, task_id, detected, declared_extension, \
+     extension_mismatch, created_hlc, created_by) \
+     VALUES ('doc_11111111111111111111111111111111', 0, 'unsupported', '0190aaaa-0000-7000-8000-0000000000f1', \
+     'pdf', 'txt', 1, $HLC, '$CLIENT')",
+    "INSERT INTO job_task (task_id, kind, subject_id, generation, state, priority, attempts, created_hlc, \
+     updated_hlc, root_task_id) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000f4', 'extract', 'doc_22222222222222222222222222222222', 0, \
+     'done', 0, 1, $HLC, $HLC, '0190aaaa-0000-7000-8000-0000000000f4')",
+    "INSERT INTO ext_mention (mention_id, document_id, block_id, span_start, span_end, parts, entity_type, raw, \
+     normalized, canon_v, extractor_id, extractor_version, rule, pack_version, confidence, attributes, example, \
+     partial, unbound, parent_id, created_by, created_hlc) \
+     VALUES ('men_66666666666666666666666666666666', 'doc_22222222222222222222222222222222', \
+     'blk_55555555555555555555555555555555', 0, 10, NULL, 'ip', '192.0.2.10', '192.0.2.10', 1, \
+     'clairmap.rules', '1', 'clairmap.network/ipv4', '1.0.0', 0.5, '[]', 0, 0, 0, NULL, '$CLIENT', $HLC)",
+    "INSERT INTO ext_mention (mention_id, document_id, block_id, span_start, span_end, parts, entity_type, raw, \
+     normalized, canon_v, extractor_id, extractor_version, rule, pack_version, confidence, attributes, example, \
+     partial, unbound, parent_id, created_by, created_hlc, updated_by, updated_hlc, deleted) \
+     VALUES ('men_77777777777777777777777777777777', 'doc_22222222222222222222222222222222', \
+     'blk_55555555555555555555555555555555', 7, 13, NULL, 'credential', 'Abc123', NULL, NULL, \
+     'clairmap.rules', '1', 'clairmap.credential/password-context', '1.0.0', 0.4, '[]', 0, 0, 0, NULL, \
+     '$CLIENT', $HLC, '$CLIENT', $HLC, 1)",
+    "INSERT INTO ext_mention (mention_id, document_id, block_id, span_start, span_end, parts, entity_type, raw, \
+     normalized, canon_v, extractor_id, extractor_version, rule, pack_version, confidence, attributes, example, \
+     partial, unbound, parent_id, created_by, created_hlc) \
+     VALUES ('men_99999999999999999999999999999999', 'doc_22222222222222222222222222222222', \
+     'blk_55555555555555555555555555555555', 0, 6, \
+     '[{\"block_id\":\"blk_55555555555555555555555555555555\",\"span\":{\"start\":7,\"end\":13}}]', \
+     'account', '口令' || char(9) || 'Abc123', NULL, NULL, 'clairmap.rules', '1', 'clairmap.credential/account-context', \
+     '1.0.0', 0.5, '[{\"name\":\"account_kind\",\"value\":\"os\"}]', 0, 0, 0, NULL, '$CLIENT', $HLC)",
+    "INSERT INTO ext_mention (mention_id, document_id, block_id, span_start, span_end, parts, entity_type, raw, \
+     normalized, canon_v, extractor_id, extractor_version, rule, pack_version, confidence, attributes, example, \
+     partial, unbound, parent_id, created_by, created_hlc) \
+     VALUES ('men_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'doc_22222222222222222222222222222222', \
+     'blk_55555555555555555555555555555555', 7, 13, NULL, 'credential', 'Abc123', NULL, NULL, \
+     'clairmap.rules', '1', 'clairmap.credential/password-context', '1.0.0', 0.6, '[]', 0, 0, 0, \
+     'men_99999999999999999999999999999999', '$CLIENT', $HLC)",
+    "INSERT INTO sys_meta (key, value) VALUES ('canon_v', '1')",
+    "INSERT INTO sys_meta (key, value) VALUES ('ontology_revision', '1')",
+    "INSERT INTO ext_doc_tag (tag_id, document_id, tag, source, rule, pack_version, created_by, created_hlc) \
+     VALUES ('dtg_88888888888888888888888888888888', 'doc_22222222222222222222222222222222', \
+     'external_ref:hyperlink', 'rule', 'clairmap.web/external-ref', '1.0.0', '$CLIENT', $HLC)",
+    "INSERT INTO ext_doc_state (document_id, parse_generation, extract_generation, ruleset_fp, canon_v, \
+     engine_version, mentions, suppressed, dropped, truncated, task_id, extracted_hlc, yara_digest, \
+     classify_generation, classified_hlc, classify_skipped) \
+     VALUES ('doc_22222222222222222222222222222222', 0, 0, \
+     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, '1', 1, 2, 0, 0, \
+     '0190aaaa-0000-7000-8000-0000000000f4', $HLC, NULL, NULL, NULL, NULL)",
+    "INSERT INTO ext_ruleset (ruleset_fp, engine_version, canon_v, ontology_revision, packs, dictionaries, \
+     first_used_hlc) \
+     VALUES ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '1', 1, 1, '[]', '[]', $HLC)",
+    "INSERT INTO ext_project_dict (dict_id, version, kind, digest, source, signed, enabled, created_by, created_hlc) \
+     VALUES ('example.internal-suffix', '0.1.0', 'internal_suffix', \
+     'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', \
+     'format_version = 1\nid = \"example.internal-suffix\"\n', 0, 1, '$CLIENT', $HLC)",
 );
 
 // ---------------------------------------------------------------------------------------------
@@ -914,7 +1042,7 @@ fn check_slice_5c(upgraded: &Upgraded) {
     check_slice_5b(upgraded);
 }
 
-/// 切片 5 修复之后的数据目录以当前程序打开都会建出 OCR 缓存表；切片 7 的数据目录（项目库 `prs`@3）就是当前状态。
+/// 切片 5 修复之后的数据目录以当前程序打开都会建出 OCR 缓存表；切片 7 的数据目录（项目库 `prs`@3）也是。
 /// 此前的种子都在，缓存是空的（升级不凭空写缓存）。
 fn check_slice_7(upgraded: &Upgraded) {
     check_slice_5c(upgraded);
@@ -924,6 +1052,145 @@ fn check_slice_7(upgraded: &Upgraded) {
         .read(parse::ocr_cache_stats)
         .expect("OCR 缓存统计");
     assert_eq!(stats, (0, 0, 0));
+}
+
+/// 切片 8 的数据目录（项目库与全局库各多 `ext`@1）以当前程序打开：此前的种子都在；`ext_` 各表的种子行按行读得回来，
+/// 队列里多出的 `extract` 任务不影响解析任务的计数。
+fn check_slice_8(upgraded: &Upgraded) {
+    check_slice_7(upgraded);
+    let session = &upgraded.session;
+    let (live, retired, tags, states, rulesets, dicts, extract_tasks, parse_tasks) = session
+        .db
+        .read(|view| {
+            Ok((
+                view.query_i64("SELECT count(*) FROM ext_mention WHERE deleted = 0", &[])?,
+                view.query_i64("SELECT count(*) FROM ext_mention WHERE deleted = 1", &[])?,
+                view.query_i64("SELECT count(*) FROM ext_doc_tag", &[])?,
+                view.query_i64("SELECT count(*) FROM ext_doc_state", &[])?,
+                view.query_i64("SELECT count(*) FROM ext_ruleset", &[])?,
+                view.query_i64("SELECT count(*) FROM ext_project_dict", &[])?,
+                jobs::count(view, JobKind::Extract)?,
+                jobs::count(view, JobKind::Parse)?,
+            ))
+        })
+        .expect("项目库的 ext 表");
+    assert_eq!(
+        (live, retired, tags, states, rulesets, dicts),
+        (3, 1, 1, 1, 1, 1)
+    );
+    assert_eq!((extract_tasks, parse_tasks), (1, 2));
+    // 抽取模块的只读接口在升级后的库上可用：种子里的抽取一节（任务、规则集指纹、按类型的提及数、标签）。
+    let extraction = session
+        .db
+        .read(|view| crate::modules::extract::document_extraction(view, NOTE_DOC))
+        .expect("抽取一节")
+        .expect("种子文档抽取过");
+    assert_eq!(extraction.state.as_deref(), Some("done"));
+    assert_eq!(extraction.ruleset.as_deref(), Some("a".repeat(64).as_str()));
+    assert_eq!(
+        extraction.mentions,
+        [
+            clairmap_contracts::extract_cmd::TypeCount {
+                entity_type: clairmap_contracts::ontology::EntityType::Account,
+                count: 1,
+            },
+            clairmap_contracts::extract_cmd::TypeCount {
+                entity_type: clairmap_contracts::ontology::EntityType::Credential,
+                count: 1,
+            },
+            clairmap_contracts::extract_cmd::TypeCount {
+                entity_type: clairmap_contracts::ontology::EntityType::Ip,
+                count: 1,
+            },
+        ],
+        "生效的三条提及按类型（墓碑不算）"
+    );
+    assert_eq!(extraction.tags, ["external_ref:hyperlink"]);
+    assert_eq!(extraction.suppressed, 2);
+    assert!(!extraction.truncated && !extraction.classified);
+    // 带附加区间的复合提及与以它为父的嵌套提及：`mention show` 读得出附加区间、证据与子提及。
+    let detail = session
+        .db
+        .read(|view| {
+            crate::modules::extract::mention_detail(
+                view,
+                "men_99999999999999999999999999999999",
+                false,
+            )
+        })
+        .expect("提及详情")
+        .expect("有这条提及");
+    assert_eq!(detail.mention.parts.len(), 1);
+    assert_eq!(detail.evidence.len(), 2);
+    assert_eq!(detail.children.len(), 1);
+    assert_eq!(
+        detail.children[0].id,
+        "men_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    // `sys_meta` 的两个键（第一次抽取提交时写入的）。
+    let meta = session
+        .db
+        .read(|view| {
+            Ok((
+                crate::infra::db::meta_get(view, "canon_v")?,
+                crate::infra::db::meta_get(view, "ontology_revision")?,
+            ))
+        })
+        .expect("库元信息");
+    assert_eq!(meta, (Some("1".to_string()), Some("1".to_string())));
+    let (packs, overrides, dictionaries) = upgraded
+        .runtime
+        .global
+        .read(|view| {
+            Ok((
+                view.query_i64("SELECT count(*) FROM ext_rule_pack", &[])?,
+                view.query_i64("SELECT count(*) FROM ext_rule_override", &[])?,
+                view.query_i64("SELECT count(*) FROM ext_dictionary", &[])?,
+            ))
+        })
+        .expect("全局库的 ext 表");
+    assert_eq!((packs, overrides, dictionaries), (2, 1, 1));
+}
+
+/// `ext` 模块的八张表都存在且是空的（升级只建表，不凭空写行）：项目库五张、全局库三张。
+fn check_ext_tables_are_empty(upgraded: &Upgraded) {
+    let project = upgraded
+        .session
+        .db
+        .read(|view| {
+            let count = |table: &str| view.query_i64(&format!("SELECT count(*) FROM {table}"), &[]);
+            Ok((
+                count("ext_mention")?,
+                count("ext_doc_tag")?,
+                count("ext_doc_state")?,
+                count("ext_ruleset")?,
+                count("ext_project_dict")?,
+            ))
+        })
+        .expect("项目库的 ext 表");
+    assert_eq!(project, (0, 0, 0, 0, 0));
+    let global = upgraded
+        .runtime
+        .global
+        .read(|view| {
+            let count = |table: &str| view.query_i64(&format!("SELECT count(*) FROM {table}"), &[]);
+            Ok((
+                count("ext_rule_pack")?,
+                count("ext_rule_override")?,
+                count("ext_dictionary")?,
+            ))
+        })
+        .expect("全局库的 ext 表");
+    assert_eq!(global, (0, 0, 0));
+    // 原有数据不变：解析任务还是两条。
+    assert_eq!(
+        upgraded
+            .session
+            .db
+            .read(|view| jobs::count(view, JobKind::Parse))
+            .expect("任务计数"),
+        2
+    );
 }
 
 /// 切片 4 的数据目录（项目库 `prs`@1）以当前程序打开：此前的种子都在；解析结果经 `modules::parse` 的只读接口读得回来
@@ -1229,6 +1496,12 @@ fn assert_upgraded(
 
 /// 按冻结点建出旧版本的数据目录，用当前程序打开（升级），做统一断言与冻结点自己的断言，最后再打开一次确认不再迁移。
 fn run_point(name: &str) {
+    run_point_with(name, None);
+}
+
+/// 同 [`run_point`]，另在升级之后、再次打开之前执行调用方附加的断言 `extra`（只读）。同一个冻结点可以有多条升级测试
+/// （各带自己的附加断言），所以这个变体与 `run_point(<名称>)` 一样要经 `nfr_006_freeze_points_are_append_only_…` 核对。
+fn run_point_with(name: &str, extra: Option<fn(&Upgraded)>) {
     let point = FREEZE_POINTS
         .iter()
         .find(|point| point.name == name)
@@ -1319,6 +1592,9 @@ fn run_point(name: &str) {
         project_before,
     );
     (point.check)(&upgraded);
+    if let Some(extra) = extra {
+        extra(&upgraded);
+    }
 
     // 4. 再次打开：不再迁移、不再备份。
     let Upgraded {
@@ -1464,12 +1740,14 @@ fn nfr_006_freeze_points_are_append_only_and_each_has_its_upgrade_test() {
             .unwrap_or_else(|| panic!("冻结点 {} 没有自己的升级测试（{header}…）", point.name));
         let body = &SOURCE[start..];
         let call = body
-            .find("run_point(")
+            .find("run_point")
             .map(|at| &body[at..])
             .unwrap_or_default();
         assert!(
-            call.starts_with(&format!("run_point({:?})", point.name)),
-            "{header}… 应调用 run_point({:?})",
+            call.starts_with(&format!("run_point({:?})", point.name))
+                || call.starts_with(&format!("run_point_with({:?},", point.name)),
+            "{header}… 应调用 run_point({:?}) 或 run_point_with({:?}, …)",
+            point.name,
             point.name
         );
     }
@@ -1523,8 +1801,20 @@ fn nfr_006_upgrade_from_slice_5c_keeps_attempts_and_adds_the_slot_time() {
     run_point("slice_5c");
 }
 
-/// 切片 7 的数据目录（项目库 `prs`@3）就是当前状态：以当前程序打开不迁移、不备份，种子的断言都成立，OCR 缓存是空的。
+/// 切片 7 的数据目录（项目库 `prs`@3）以当前程序打开：两个库各补 `ext` 的第 1 步迁移，此前的种子与断言都成立，OCR 缓存是空的。
 #[test]
 fn nfr_006_upgrade_from_slice_7_keeps_everything_and_has_an_empty_ocr_cache() {
     run_point("slice_7");
+}
+
+/// 切片 7 的数据目录（没有 `ext` 模块）升级到当前：项目库与全局库的 `ext_` 表建出来且是空的，原有数据不变。
+#[test]
+fn nfr_006_upgrade_from_slice_7_creates_empty_ext_tables() {
+    run_point_with("slice_7", Some(check_ext_tables_are_empty));
+}
+
+/// 切片 8 的数据目录（项目库与全局库各 `ext`@1）就是当前状态：以当前程序打开不迁移、不备份，`ext_` 各表的种子行都在。
+#[test]
+fn nfr_006_upgrade_from_slice_8_keeps_mentions_tags_states_and_rule_packs() {
+    run_point("slice_8");
 }

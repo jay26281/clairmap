@@ -12,7 +12,7 @@
 | [ontology.md](ontology.md) | 实体与关系类型、ID 规则、规范化、提及、证据、决定 | ERS-001–006、ERS-010、EXT-005–EXT-008、EXT-012、EXT-013、LLM-004、GRF-001、GRF-002 | `ontology.*` |
 | [sandbox.md](sandbox.md) | 沙箱能力与等级、worker 生命周期、核心与 worker 的协议、按范围读取、输出校验、任务状态机与尝试记录、init 与 doctor 的沙箱步骤 | SBX-*、LOG-005、PRS-013 | `worker.*` |
 | [plugin.md](plugin.md) | 插件类型、清单、协议、生命周期、隔离 | PLG-001–006 | `plugin.*` |
-| [rule-pack.md](rule-pack.md) | 规则包格式、匹配器、校验器、样例 | EXT-001–006、EXT-011、EXT-012、EXT-013 | `rules.pack` |
+| [rule-pack.md](rule-pack.md) | 规则包格式、匹配器、校验器、样例、加载检查与限额、签名、内置包与写法约束 | EXT-001–006、EXT-011、EXT-012、EXT-013 | `rules.pack` |
 | [log-events.md](log-events.md) | 审计事件、哈希链、检查点、脱敏、处理记录 | LOG-001–008 | `log.audit-event` |
 | [command-api.md](command-api.md) | 命令模型、JSON 输出、错误码与退出码、交互规则 | PLT-009、ARC-007、MCP-002 | `cli.*` |
 | [sync.md](sync.md) | 可同步数据设计（M1 起遵守）；同步协议提纲（M4 前定稿） | ARC-009、SYN-* | `ontology.decision-op` |
@@ -22,7 +22,7 @@
 - **编码**：UTF-8，无 BOM；行尾 LF。
 - **时间**：RFC 3339、UTC、毫秒精度，如 `2026-11-28T08:30:00.000Z`。需要跨端排序的地方另带 HLC 时间戳（见 sync.md）。
 - **哈希与签名的输入**：JSON 先按 RFC 8785（JCS）规范化再计算；字段拼接用 `0x00` 分隔。
-- **ID 前缀**：文档 `doc_`、出处 `prv_`、块 `blk_`、提及 `men_`、实体 `ent_`、关系 `rel_`，后接 32 位小写十六进制（128 位）。项目、客户端、操作、批次、笔记、任务、审计事件使用 UUIDv7 的标准文本形式。
+- **ID 前缀**：文档 `doc_`、出处 `prv_`、块 `blk_`、提及 `men_`、文档标签 `dtg_`、实体 `ent_`、关系 `rel_`，后接 32 位小写十六进制（128 位）。项目、客户端、操作、批次、笔记、任务、审计事件使用 UUIDv7 的标准文本形式。
 - **版本**：每个契约有主版本号，Schema 文件名为 `<名称>.v<主版本>.schema.json`，`$id` 为 `urn:clairmap:schema:<名称>:v<主版本>`。
   - 新增可选字段：不升主版本。
   - 删除字段、改变类型或含义：升主版本，保留旧版 Schema，并提供数据迁移（NFR-006）。

@@ -960,6 +960,7 @@ fn make_case(index: usize, seeds: &[Seed]) -> (Vec<u8>, Task, Recipe, WorkerKind
         read_block,
         limits,
         passwords: None,
+        yara: None,
         ocr: None,
     };
     let recipe = Recipe {
@@ -1826,6 +1827,7 @@ fn sbx_005_hostile_inputs_are_cut_within_limits() {
                 read_block: 65_536,
                 limits,
                 passwords: None,
+                yara: None,
                 ocr: None,
             };
             let label = format!(
@@ -1931,6 +1933,7 @@ fn sbx_005_container_hostile_inputs_are_cut_within_limits() {
                 read_block: 65_536,
                 limits,
                 passwords: None,
+                yara: None,
                 ocr: None,
             };
             let label = format!(
@@ -2139,6 +2142,7 @@ fn image_task(input: &[u8], hint: Option<&str>, limits: TaskLimits, ocr: bool) -
         read_block: 65_536,
         limits,
         passwords: None,
+        yara: None,
         ocr: Some(OcrSettings {
             enabled: ocr,
             threads: 1,
@@ -2409,6 +2413,7 @@ fn pdf_task(input: &[u8], hint: Option<&str>, limits: TaskLimits, ocr: bool) -> 
         read_block: 65_536,
         limits,
         passwords: None,
+        yara: None,
         ocr: Some(OcrSettings {
             enabled: ocr,
             threads: 1,

@@ -1,0 +1,660 @@
+{
+  "$defs": {
+    "AttributePair": {
+      "description": "提及或关系上的轻量键值属性，不带来源与证据（提及与关系本身已有证据）。\n值只放取值（词表见 ontology.md 2.4），不得放入秘密值原文（LOG-004）。",
+      "properties": {
+        "name": {
+          "description": "属性名，如 `partial`、`derived`、`credential_kind`。",
+          "type": "string"
+        },
+        "value": {
+          "description": "属性值。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
+    "EntityType": {
+      "description": "实体类型（ontology.md 第 2 节）。序列化名称就是 2.2 类型总表里的类型代码。\n\n前 22 个变体是 M0 之初的类型，其后 40 个按 2.2 的先后追加；\n[`EntityType::ALL`] 的顺序是 2.2 的行序，不是声明顺序。",
+      "oneOf": [
+        {
+          "const": "ip",
+          "description": "IP 地址。",
+          "type": "string"
+        },
+        {
+          "const": "cidr",
+          "description": "网段 / IP 范围。",
+          "type": "string"
+        },
+        {
+          "const": "domain",
+          "description": "域名。",
+          "type": "string"
+        },
+        {
+          "const": "url",
+          "description": "URL。",
+          "type": "string"
+        },
+        {
+          "const": "mac",
+          "description": "MAC 地址。",
+          "type": "string"
+        },
+        {
+          "const": "email",
+          "description": "邮箱。",
+          "type": "string"
+        },
+        {
+          "const": "phone",
+          "description": "电话号码。",
+          "type": "string"
+        },
+        {
+          "const": "id_card",
+          "description": "公民身份号码。",
+          "type": "string"
+        },
+        {
+          "const": "bank_card",
+          "description": "银行卡号。",
+          "type": "string"
+        },
+        {
+          "const": "uscc",
+          "description": "统一社会信用代码。",
+          "type": "string"
+        },
+        {
+          "const": "account",
+          "description": "账号。",
+          "type": "string"
+        },
+        {
+          "const": "credential",
+          "description": "口令、令牌与其他静态秘密。",
+          "type": "string"
+        },
+        {
+          "const": "private_key",
+          "description": "私钥。",
+          "type": "string"
+        },
+        {
+          "const": "access_key",
+          "description": "访问密钥（云 AK 与第三方 API Key）。",
+          "type": "string"
+        },
+        {
+          "const": "connection_string",
+          "description": "连接串。",
+          "type": "string"
+        },
+        {
+          "const": "password_hash",
+          "description": "口令哈希。",
+          "type": "string"
+        },
+        {
+          "const": "certificate",
+          "description": "证书。",
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "主机。",
+          "type": "string"
+        },
+        {
+          "const": "business_system",
+          "description": "业务系统。",
+          "type": "string"
+        },
+        {
+          "const": "person",
+          "description": "人员。",
+          "type": "string"
+        },
+        {
+          "const": "organization",
+          "description": "组织。",
+          "type": "string"
+        },
+        {
+          "const": "department",
+          "description": "部门。",
+          "type": "string"
+        },
+        {
+          "const": "service",
+          "description": "端口服务。",
+          "type": "string"
+        },
+        {
+          "const": "web_path",
+          "description": "网站目录 / Web 路径（含 API）。",
+          "type": "string"
+        },
+        {
+          "const": "asn",
+          "description": "自治系统号。",
+          "type": "string"
+        },
+        {
+          "const": "wifi",
+          "description": "无线网络（SSID）。",
+          "type": "string"
+        },
+        {
+          "const": "network_zone",
+          "description": "网络区域 / 安全域。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_app",
+          "description": "APP。",
+          "type": "string"
+        },
+        {
+          "const": "mini_program",
+          "description": "小程序（含快应用、元服务、平台内应用）。",
+          "type": "string"
+        },
+        {
+          "const": "official_account",
+          "description": "公众号（含各平台官方号）。",
+          "type": "string"
+        },
+        {
+          "const": "app_id",
+          "description": "应用与开放平台标识。",
+          "type": "string"
+        },
+        {
+          "const": "chat_group",
+          "description": "群聊。",
+          "type": "string"
+        },
+        {
+          "const": "device_serial",
+          "description": "设备序列号与资产编号。",
+          "type": "string"
+        },
+        {
+          "const": "remote_access_id",
+          "description": "远程控制设备标识。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_device_id",
+          "description": "移动终端与 SIM 标识。",
+          "type": "string"
+        },
+        {
+          "const": "facility",
+          "description": "机房与场所。",
+          "type": "string"
+        },
+        {
+          "const": "product",
+          "description": "产品与版本。",
+          "type": "string"
+        },
+        {
+          "const": "database",
+          "description": "数据库与库名。",
+          "type": "string"
+        },
+        {
+          "const": "file_share",
+          "description": "文件共享。",
+          "type": "string"
+        },
+        {
+          "const": "file_path",
+          "description": "服务器文件路径。",
+          "type": "string"
+        },
+        {
+          "const": "code_repo",
+          "description": "代码仓库。",
+          "type": "string"
+        },
+        {
+          "const": "container_image",
+          "description": "容器镜像。",
+          "type": "string"
+        },
+        {
+          "const": "file_hash",
+          "description": "文件哈希。",
+          "type": "string"
+        },
+        {
+          "const": "data_asset",
+          "description": "数据资产 / 数据集。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_account",
+          "description": "云账号与租户。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_resource",
+          "description": "云资源标识 / ARN。",
+          "type": "string"
+        },
+        {
+          "const": "object_bucket",
+          "description": "对象存储桶。",
+          "type": "string"
+        },
+        {
+          "const": "k8s_cluster",
+          "description": "Kubernetes 集群。",
+          "type": "string"
+        },
+        {
+          "const": "user_group",
+          "description": "用户组与角色。",
+          "type": "string"
+        },
+        {
+          "const": "ad_domain",
+          "description": "目录域与工作组。",
+          "type": "string"
+        },
+        {
+          "const": "public_key",
+          "description": "公钥 / 主机密钥。",
+          "type": "string"
+        },
+        {
+          "const": "webhook",
+          "description": "机器人 Webhook 地址。",
+          "type": "string"
+        },
+        {
+          "const": "id_document",
+          "description": "其他证件号（护照、通行证、军警证件）。",
+          "type": "string"
+        },
+        {
+          "const": "social_account",
+          "description": "社交与即时通讯账号。",
+          "type": "string"
+        },
+        {
+          "const": "member_no",
+          "description": "机构内编号（工号、学号、病历号、客户号、社保与公积金号、单据号）。",
+          "type": "string"
+        },
+        {
+          "const": "vehicle_id",
+          "description": "车辆标识（车牌、车架号）。",
+          "type": "string"
+        },
+        {
+          "const": "address",
+          "description": "地址。",
+          "type": "string"
+        },
+        {
+          "const": "financial_account",
+          "description": "金融账户号（银行账号、证券账户、钱包地址）。",
+          "type": "string"
+        },
+        {
+          "const": "vulnerability",
+          "description": "漏洞编号。",
+          "type": "string"
+        },
+        {
+          "const": "reported_issue",
+          "description": "已报告的安全问题与事件。",
+          "type": "string"
+        },
+        {
+          "const": "threat_entity",
+          "description": "威胁对象（恶意软件、攻击工具、威胁组织）。",
+          "type": "string"
+        },
+        {
+          "const": "filing_number",
+          "description": "备案与许可编号。",
+          "type": "string"
+        }
+      ]
+    },
+    "Evidence": {
+      "description": "证据：指向\"文档 — 块 — 区间\"。",
+      "properties": {
+        "block_id": {
+          "description": "块 ID。",
+          "type": "string"
+        },
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "span": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Span"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "块文本内的区间；缺省表示整个块。"
+        }
+      },
+      "required": [
+        "document_id",
+        "block_id"
+      ],
+      "type": "object"
+    },
+    "Extractor": {
+      "description": "抽取器标识。",
+      "properties": {
+        "id": {
+          "description": "抽取器 ID：内置规则引擎、插件 ID 或模型任务 ID。",
+          "type": "string"
+        },
+        "rule": {
+          "description": "命中的规则，写作 `<包 ID>/<规则 ID>`；规则类抽取器填写。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "抽取器版本。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version"
+      ],
+      "type": "object"
+    },
+    "Mention": {
+      "description": "提及：抽取器在某个块的某个区间抽到的原始值，不可变（ERS-002）。",
+      "properties": {
+        "attributes": {
+          "description": "轻量键值属性，如 `partial`（掩码值）、`unbound`（未绑定的裸端口）、`derived`（由父值推导）、\n`port_hint`、`credential_kind`；属性名与取值词表见 ontology.md 2.4。",
+          "items": {
+            "$ref": "#/$defs/AttributePair"
+          },
+          "type": "array"
+        },
+        "block_id": {
+          "description": "块 ID。",
+          "type": "string"
+        },
+        "canon_v": {
+          "description": "规范值所用的规范化版本（`CANON_VERSION`，ADR-0039 D94 第 3 点，切片 8 新增）；`normalized` 为空时为空。",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "confidence": {
+          "description": "置信度，0–1。",
+          "format": "float",
+          "type": "number"
+        },
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "extractor": {
+          "$ref": "#/$defs/Extractor",
+          "description": "产生该提及的抽取器。"
+        },
+        "id": {
+          "description": "提及 ID：由块 ID、区间（含 `parts` 里的附加区间）、抽取器与类型派生，不含提及的值。",
+          "type": "string"
+        },
+        "normalized": {
+          "description": "规范值（EXT-007）。",
+          "type": "string"
+        },
+        "pack_version": {
+          "description": "命中的规则所在的规则包版本（ADR-0039 D94 第 3 点，切片 8 新增）；随重抽取更新。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent": {
+          "description": "嵌套提及的父提及 ID，如 URL 里的令牌、连接串里的口令；\n遮挡模式下被嵌套的秘密提及覆盖的区间按 span 级遮挡（SEC-012、RPT-001）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parts": {
+          "description": "复合提及的附加区间：值由 `span` 与这些区间按顺序共同组成，如表格里分在两个单元格的主机与端口。\n提及 ID 的计算把它们按顺序纳入，每项写作「块 ID ‖ start ‖ end」；没有附加区间时这一段为空，\n公式与单区间提及相同（ontology.md 第 3 节）。复合提及的每个区间各记一条证据。",
+          "items": {
+            "$ref": "#/$defs/MentionPart"
+          },
+          "type": "array"
+        },
+        "raw": {
+          "description": "原始值。",
+          "type": "string"
+        },
+        "span": {
+          "$ref": "#/$defs/Span",
+          "description": "块文本内的区间。"
+        },
+        "type": {
+          "$ref": "#/$defs/EntityType",
+          "description": "实体类型。同一区间可以有多个类型的候选提及，全部保留，到实体推导阶段仲裁（EXT-012）。"
+        }
+      },
+      "required": [
+        "id",
+        "document_id",
+        "block_id",
+        "span",
+        "type",
+        "raw",
+        "normalized",
+        "extractor",
+        "confidence"
+      ],
+      "type": "object"
+    },
+    "MentionFlag": {
+      "description": "提及的保留标记（`mention list --flag` 的取值）。",
+      "oneOf": [
+        {
+          "const": "example",
+          "description": "示例值与占位符。",
+          "type": "string"
+        },
+        {
+          "const": "partial",
+          "description": "掩码值。",
+          "type": "string"
+        },
+        {
+          "const": "unbound",
+          "description": "裸端口。",
+          "type": "string"
+        }
+      ]
+    },
+    "MentionPart": {
+      "description": "复合提及的附加区间：与 `Mention::span` 同属一个文档，可以在不同的块里。",
+      "properties": {
+        "block_id": {
+          "description": "块 ID。",
+          "type": "string"
+        },
+        "span": {
+          "$ref": "#/$defs/Span",
+          "description": "块文本内的区间。"
+        }
+      },
+      "required": [
+        "block_id",
+        "span"
+      ],
+      "type": "object"
+    },
+    "MentionRow": {
+      "description": "提及列表里的一行。\n\n刻意不实现 `Debug`（LOG-004）。",
+      "properties": {
+        "confidence": {
+          "description": "置信度，0–1。",
+          "format": "float",
+          "type": "number"
+        },
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "flags": {
+          "description": "保留标记。",
+          "items": {
+            "$ref": "#/$defs/MentionFlag"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "提及 ID（`men_` 加 32 位十六进制）。",
+          "type": "string"
+        },
+        "normalized": {
+          "description": "规范值；没有时为空。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "parent": {
+          "description": "父提及 ID（嵌套提及）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "raw": {
+          "description": "原始值（untrusted：资料内容，显示前须转义）。",
+          "type": "string",
+          "x-untrusted": true
+        },
+        "retired": {
+          "description": "已退役（墓碑）。",
+          "type": "boolean"
+        },
+        "rule": {
+          "description": "命中的规则（`<包 ID>/<规则 ID>`）；非规则抽取器为空。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "$ref": "#/$defs/EntityType",
+          "description": "实体类型。"
+        }
+      },
+      "required": [
+        "id",
+        "document_id",
+        "type",
+        "raw",
+        "confidence",
+        "retired"
+      ],
+      "type": "object"
+    },
+    "Span": {
+      "additionalProperties": false,
+      "description": "块文本内的区间：UTF-8 字节偏移，左闭右开（见 docs/specs/ir.md 第 6 节）。\n会出现在 worker 与插件的输出里，拒绝未知字段（SBX-006）。",
+      "properties": {
+        "end": {
+          "description": "结束字节偏移（不含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "起始字节偏移（含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.mention-show:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`mention show` 的输出：提及、证据、同区间的其他候选、子提及。\n\n刻意不实现 `Debug`（LOG-004）。",
+  "properties": {
+    "candidates": {
+      "description": "同一区间上其他类型的候选提及（全部保留，仲裁在切片 9）。",
+      "items": {
+        "$ref": "#/$defs/MentionRow"
+      },
+      "type": "array"
+    },
+    "children": {
+      "description": "子提及（以本提及为父提及的嵌套提及）。",
+      "items": {
+        "$ref": "#/$defs/MentionRow"
+      },
+      "type": "array"
+    },
+    "evidence": {
+      "description": "证据：复合提及的每个区间各一条。",
+      "items": {
+        "$ref": "#/$defs/Evidence"
+      },
+      "type": "array"
+    },
+    "masked": {
+      "description": "输出是否按遮挡模式处理。",
+      "type": "boolean"
+    },
+    "mention": {
+      "$ref": "#/$defs/Mention",
+      "description": "提及。"
+    },
+    "retired": {
+      "description": "已退役（墓碑）。",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "mention",
+    "evidence",
+    "candidates",
+    "children",
+    "retired",
+    "masked"
+  ],
+  "title": "MentionDetail",
+  "type": "object"
+}

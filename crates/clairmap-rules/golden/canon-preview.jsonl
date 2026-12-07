@@ -1,0 +1,72 @@
+{"canon_v":1,"frozen":false}
+{"type":"vulnerability","raw":"cve-2021-44228","canonical":"CVE-2021-44228"}
+{"type":"vulnerability","raw":"CVE-2023-12345","canonical":"CVE-2023-12345"}
+{"type":"vulnerability","raw":"CNVD-2021-12345","canonical":"CNVD-2021-12345"}
+{"type":"vulnerability","raw":"cnnvd-2020-0001","canonical":"CNNVD-2020-0001"}
+{"type":"vulnerability","raw":"CVE-2021-44228 ","canonical":"CVE-2021-44228"}
+{"type":"vulnerability","raw":"CVE-21-1234","error":"invalid"}
+{"type":"vulnerability","raw":"CVE-2021-123","error":"invalid"}
+{"type":"vulnerability","raw":"CWE-79","error":"invalid"}
+{"type":"cloud_resource","raw":"arn:aws:iam::123456789012:role/Admin","scope":{"known":"aws"},"canonical":"aws:iam::123456789012:role/Admin"}
+{"type":"cloud_resource","raw":"arn:aws:s3:::example-bucket/key","scope":{"known":"aws"},"canonical":"aws:s3:::example-bucket/key"}
+{"type":"cloud_resource","raw":"i-0123456789abcdef0","scope":{"known":"aws"},"canonical":"aws:instance:i-0123456789abcdef0"}
+{"type":"cloud_resource","raw":"aliyun:bucket:foo","scope":{"known":"aws"},"canonical":"aliyun:bucket:foo"}
+{"type":"cloud_resource","raw":"arn:aws:ec2:cn-north-1:123456789012:instance/i-abc","scope":{"unknown_in_document":"doc_scope_0006"},"canonical":"?doc:doc_scope_0006#aws:ec2:cn-north-1:123456789012:instance/i-abc"}
+{"type":"cloud_resource","raw":"random-value","scope":{"known":"aws"},"error":"invalid"}
+{"type":"cloud_resource","raw":"arn:aws:iam::1:role/x","error":"invalid"}
+{"type":"container_image","raw":"Registry.Example.COM/Org/App:V1.2","canonical":"registry.example.com/org/app:V1.2"}
+{"type":"container_image","raw":"nginx","canonical":"nginx:latest"}
+{"type":"container_image","raw":"nginx:1.25","canonical":"nginx:1.25"}
+{"type":"container_image","raw":"nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","canonical":"nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"type":"container_image","raw":"docker://registry.example.com/org/app:latest","canonical":"registry.example.com/org/app:latest"}
+{"type":"container_image","raw":"registry.example.com:5000/org/app","canonical":"registry.example.com:5000/org/app:latest"}
+{"type":"container_image","raw":"NGINX:Latest","canonical":"nginx:Latest"}
+{"type":"container_image","raw":"nginx:bad tag","error":"invalid"}
+{"type":"container_image","raw":"nginx@sha256:abc","error":"invalid"}
+{"type":"code_repo","raw":"https://Git.Example.com/Org/Repo.git","canonical":"git.example.com/org/repo"}
+{"type":"code_repo","raw":"git@git.example.com:Org/Repo.git","canonical":"git.example.com/org/repo"}
+{"type":"code_repo","raw":"ssh://git@git.example.com:2222/Org/Repo.git","canonical":"git.example.com/org/repo"}
+{"type":"code_repo","raw":"https://Git.Example.com/Org/Repo","canonical":"git.example.com/org/repo"}
+{"type":"code_repo","raw":"https://git.example.com/org/repo.git/","canonical":"git.example.com/org/repo"}
+{"type":"code_repo","raw":"Org/Repo","error":"invalid"}
+{"type":"code_repo","raw":"https://localhost/org/repo","error":"invalid"}
+{"type":"address","raw":"北京市朝阳区 建国路 88 号 3 幢 502 室","canonical":"北京市朝阳区建国路88号3栋502室"}
+{"type":"address","raw":"浙江省杭州市西湖区文三路 二十五 号","canonical":"浙江省杭州市西湖区文三路25号"}
+{"type":"address","raw":"上海市浦东新区 世纪大道100号, 5座","canonical":"上海市浦东新区世纪大道100号5栋"}
+{"type":"address","raw":"广东省深圳市南山区科技园（南区）","canonical":"广东省深圳市南山区科技园南区"}
+{"type":"address","raw":"四川省成都市高新区 天府大道 十二 号","canonical":"四川省成都市高新区天府大道12号"}
+{"type":"address","raw":"北京市海淀区中关村大街1号","canonical":"北京市海淀区中关村大街1号"}
+{"type":"address","raw":"abc","canonical":"abc"}
+{"type":"address","raw":"","error":"invalid"}
+{"type":"address","raw":"  ","error":"invalid"}
+{"type":"mobile_device_id","raw":"imei:490154203237518","canonical":"imei:490154203237518"}
+{"type":"mobile_device_id","raw":"49015420323751","canonical":"imei:490154203237518"}
+{"type":"mobile_device_id","raw":"490154203237518","canonical":"imei:490154203237518"}
+{"type":"mobile_device_id","raw":"imsi:460001234567890","canonical":"imsi:460001234567890"}
+{"type":"mobile_device_id","raw":"iccid:89860012345678901238","canonical":"iccid:89860012345678901238"}
+{"type":"mobile_device_id","raw":"89860012345678901238","canonical":"iccid:89860012345678901238"}
+{"type":"mobile_device_id","raw":"imei:12345","error":"invalid"}
+{"type":"mobile_device_id","raw":"meid:AB12CD34EF5678","canonical":"meid:AB12CD34EF5678"}
+{"type":"mobile_device_id","raw":"idfa:550E8400-E29B-41D4-A716-446655440000","canonical":"idfa:550e8400-e29b-41d4-a716-446655440000"}
+{"type":"product","raw":"Nginx  1.24.0","canonical":"Nginx 1.24.0"}
+{"type":"product","raw":"nginx@1.24.0","canonical":"nginx@1.24.0"}
+{"type":"product","raw":"pkg:golang/github.com/gin-gonic/gin@v1.9.0","canonical":"pkg:golang/github.com/gin-gonic/gin@v1.9.0"}
+{"type":"product","raw":"Apache HTTP Server@2.4.58","canonical":"Apache HTTP Server@2.4.58"}
+{"type":"product","raw":"  MySQL   8.0.36 ","canonical":"MySQL 8.0.36"}
+{"type":"product","raw":"OpenSSL","canonical":"OpenSSL"}
+{"type":"product","raw":"foo@","error":"invalid"}
+{"type":"product","raw":"@1.0","error":"invalid"}
+{"type":"member_no","raw":"工号：A00123","canonical":"employee#A00123"}
+{"type":"member_no","raw":"employee: A00123","canonical":"employee#A00123"}
+{"type":"member_no","raw":"学号 2023012345","canonical":"student#2023012345"}
+{"type":"member_no","raw":"订单号：SO-2023-001","canonical":"order#SO-2023-001"}
+{"type":"member_no","raw":"病历号：ZY-001","canonical":"patient#ZY-001"}
+{"type":"member_no","raw":"whatever","error":"invalid"}
+{"type":"member_no","raw":"工号：","error":"invalid"}
+{"type":"company_name","raw":"沃尔玛（中国）投资有限公司","canonical":"沃尔玛(中国)投资"}
+{"type":"company_name","raw":"Example Co., Ltd.","canonical":"example"}
+{"type":"company_name","raw":"北京某某科技股份有限公司","canonical":"北京某某科技"}
+{"type":"company_name","raw":"某某集团有限公司","canonical":"某某"}
+{"type":"company_name","raw":"  EXAMPLE   Inc. ","canonical":"example"}
+{"type":"company_name","raw":"Acme LLC","canonical":"acme"}
+{"type":"company_name","raw":"有限公司","error":"invalid"}

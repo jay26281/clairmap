@@ -1,0 +1,31 @@
+{
+  "$id": "urn:clairmap:schema:cli.rule-list-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`rule list` 的参数。只读。",
+  "properties": {
+    "pack": {
+      "default": null,
+      "description": "只列这一个包（包 ID）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rules": {
+      "default": false,
+      "description": "也逐条列出规则（缺省只列包）。",
+      "type": "boolean"
+    }
+  },
+  "title": "RuleListParams",
+  "type": "object"
+}

@@ -1,0 +1,1223 @@
+{
+  "$defs": {
+    "AttributePair": {
+      "description": "提及或关系上的轻量键值属性，不带来源与证据（提及与关系本身已有证据）。\n值只放取值（词表见 ontology.md 2.4），不得放入秘密值原文（LOG-004）。",
+      "properties": {
+        "name": {
+          "description": "属性名，如 `partial`、`derived`、`credential_kind`。",
+          "type": "string"
+        },
+        "value": {
+          "description": "属性值。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
+    "ContextBoost": {
+      "additionalProperties": false,
+      "description": "上下文：命中位置前后 `window` 字节内的关键词，既可以是必需词，也可以是加权词，两者并存。\n\n`keywords` 与 `required` 至少填一项；填了 `keywords` 时 `weight` 须大于 0。\n这两条由规则包加载时校验，不在 Schema 里表达。",
+      "properties": {
+        "keywords": {
+          "description": "加权词：窗口内出现任一词时，置信度加 `weight`。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "required": {
+          "description": "必需词：窗口内至少出现其中一个词才算命中，否则丢弃该命中。\n包名、QQ 号、IMEI、十六进制摘要、远程控制码、web_path 等易误报的规则靠它收窄。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "weight": {
+          "description": "加权值；只在填了 `keywords` 时使用，缺省为 0。",
+          "format": "double",
+          "type": "number"
+        },
+        "window": {
+          "description": "窗口大小（字节），对 `keywords` 与 `required` 都适用。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "window"
+      ],
+      "type": "object"
+    },
+    "EntityType": {
+      "description": "实体类型（ontology.md 第 2 节）。序列化名称就是 2.2 类型总表里的类型代码。\n\n前 22 个变体是 M0 之初的类型，其后 40 个按 2.2 的先后追加；\n[`EntityType::ALL`] 的顺序是 2.2 的行序，不是声明顺序。",
+      "oneOf": [
+        {
+          "const": "ip",
+          "description": "IP 地址。",
+          "type": "string"
+        },
+        {
+          "const": "cidr",
+          "description": "网段 / IP 范围。",
+          "type": "string"
+        },
+        {
+          "const": "domain",
+          "description": "域名。",
+          "type": "string"
+        },
+        {
+          "const": "url",
+          "description": "URL。",
+          "type": "string"
+        },
+        {
+          "const": "mac",
+          "description": "MAC 地址。",
+          "type": "string"
+        },
+        {
+          "const": "email",
+          "description": "邮箱。",
+          "type": "string"
+        },
+        {
+          "const": "phone",
+          "description": "电话号码。",
+          "type": "string"
+        },
+        {
+          "const": "id_card",
+          "description": "公民身份号码。",
+          "type": "string"
+        },
+        {
+          "const": "bank_card",
+          "description": "银行卡号。",
+          "type": "string"
+        },
+        {
+          "const": "uscc",
+          "description": "统一社会信用代码。",
+          "type": "string"
+        },
+        {
+          "const": "account",
+          "description": "账号。",
+          "type": "string"
+        },
+        {
+          "const": "credential",
+          "description": "口令、令牌与其他静态秘密。",
+          "type": "string"
+        },
+        {
+          "const": "private_key",
+          "description": "私钥。",
+          "type": "string"
+        },
+        {
+          "const": "access_key",
+          "description": "访问密钥（云 AK 与第三方 API Key）。",
+          "type": "string"
+        },
+        {
+          "const": "connection_string",
+          "description": "连接串。",
+          "type": "string"
+        },
+        {
+          "const": "password_hash",
+          "description": "口令哈希。",
+          "type": "string"
+        },
+        {
+          "const": "certificate",
+          "description": "证书。",
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "主机。",
+          "type": "string"
+        },
+        {
+          "const": "business_system",
+          "description": "业务系统。",
+          "type": "string"
+        },
+        {
+          "const": "person",
+          "description": "人员。",
+          "type": "string"
+        },
+        {
+          "const": "organization",
+          "description": "组织。",
+          "type": "string"
+        },
+        {
+          "const": "department",
+          "description": "部门。",
+          "type": "string"
+        },
+        {
+          "const": "service",
+          "description": "端口服务。",
+          "type": "string"
+        },
+        {
+          "const": "web_path",
+          "description": "网站目录 / Web 路径（含 API）。",
+          "type": "string"
+        },
+        {
+          "const": "asn",
+          "description": "自治系统号。",
+          "type": "string"
+        },
+        {
+          "const": "wifi",
+          "description": "无线网络（SSID）。",
+          "type": "string"
+        },
+        {
+          "const": "network_zone",
+          "description": "网络区域 / 安全域。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_app",
+          "description": "APP。",
+          "type": "string"
+        },
+        {
+          "const": "mini_program",
+          "description": "小程序（含快应用、元服务、平台内应用）。",
+          "type": "string"
+        },
+        {
+          "const": "official_account",
+          "description": "公众号（含各平台官方号）。",
+          "type": "string"
+        },
+        {
+          "const": "app_id",
+          "description": "应用与开放平台标识。",
+          "type": "string"
+        },
+        {
+          "const": "chat_group",
+          "description": "群聊。",
+          "type": "string"
+        },
+        {
+          "const": "device_serial",
+          "description": "设备序列号与资产编号。",
+          "type": "string"
+        },
+        {
+          "const": "remote_access_id",
+          "description": "远程控制设备标识。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_device_id",
+          "description": "移动终端与 SIM 标识。",
+          "type": "string"
+        },
+        {
+          "const": "facility",
+          "description": "机房与场所。",
+          "type": "string"
+        },
+        {
+          "const": "product",
+          "description": "产品与版本。",
+          "type": "string"
+        },
+        {
+          "const": "database",
+          "description": "数据库与库名。",
+          "type": "string"
+        },
+        {
+          "const": "file_share",
+          "description": "文件共享。",
+          "type": "string"
+        },
+        {
+          "const": "file_path",
+          "description": "服务器文件路径。",
+          "type": "string"
+        },
+        {
+          "const": "code_repo",
+          "description": "代码仓库。",
+          "type": "string"
+        },
+        {
+          "const": "container_image",
+          "description": "容器镜像。",
+          "type": "string"
+        },
+        {
+          "const": "file_hash",
+          "description": "文件哈希。",
+          "type": "string"
+        },
+        {
+          "const": "data_asset",
+          "description": "数据资产 / 数据集。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_account",
+          "description": "云账号与租户。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_resource",
+          "description": "云资源标识 / ARN。",
+          "type": "string"
+        },
+        {
+          "const": "object_bucket",
+          "description": "对象存储桶。",
+          "type": "string"
+        },
+        {
+          "const": "k8s_cluster",
+          "description": "Kubernetes 集群。",
+          "type": "string"
+        },
+        {
+          "const": "user_group",
+          "description": "用户组与角色。",
+          "type": "string"
+        },
+        {
+          "const": "ad_domain",
+          "description": "目录域与工作组。",
+          "type": "string"
+        },
+        {
+          "const": "public_key",
+          "description": "公钥 / 主机密钥。",
+          "type": "string"
+        },
+        {
+          "const": "webhook",
+          "description": "机器人 Webhook 地址。",
+          "type": "string"
+        },
+        {
+          "const": "id_document",
+          "description": "其他证件号（护照、通行证、军警证件）。",
+          "type": "string"
+        },
+        {
+          "const": "social_account",
+          "description": "社交与即时通讯账号。",
+          "type": "string"
+        },
+        {
+          "const": "member_no",
+          "description": "机构内编号（工号、学号、病历号、客户号、社保与公积金号、单据号）。",
+          "type": "string"
+        },
+        {
+          "const": "vehicle_id",
+          "description": "车辆标识（车牌、车架号）。",
+          "type": "string"
+        },
+        {
+          "const": "address",
+          "description": "地址。",
+          "type": "string"
+        },
+        {
+          "const": "financial_account",
+          "description": "金融账户号（银行账号、证券账户、钱包地址）。",
+          "type": "string"
+        },
+        {
+          "const": "vulnerability",
+          "description": "漏洞编号。",
+          "type": "string"
+        },
+        {
+          "const": "reported_issue",
+          "description": "已报告的安全问题与事件。",
+          "type": "string"
+        },
+        {
+          "const": "threat_entity",
+          "description": "威胁对象（恶意软件、攻击工具、威胁组织）。",
+          "type": "string"
+        },
+        {
+          "const": "filing_number",
+          "description": "备案与许可编号。",
+          "type": "string"
+        }
+      ]
+    },
+    "Example": {
+      "additionalProperties": false,
+      "description": "一个样例。\n\n刻意不实现 `Debug`：样例文本是带值的内容（LOG-004）。",
+      "properties": {
+        "expect": {
+          "description": "期望抽取到的值。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expect_attributes": {
+          "description": "期望附带的属性（名称与取值都要对上）。",
+          "items": {
+            "$ref": "#/$defs/AttributePair"
+          },
+          "type": "array"
+        },
+        "expect_example": {
+          "description": "期望是否带 `example` 标记。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "expect_nested": {
+          "description": "期望同时产出的嵌套提及（类型与值都要对上）。",
+          "items": {
+            "$ref": "#/$defs/ExpectedNested"
+          },
+          "type": "array"
+        },
+        "expect_normalized": {
+          "description": "期望的规范值。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expect_type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EntityType"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "期望的实体类型（ADR-0039 D96 第 1 点）；缺省取规则的 `produces`。"
+        },
+        "text": {
+          "description": "样例文本。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "Examples": {
+      "additionalProperties": false,
+      "description": "样例。\n\n刻意不实现 `Debug`：样例文本是带值的内容（LOG-004）。",
+      "properties": {
+        "negative": {
+          "description": "负样例：必须不命中。",
+          "items": {
+            "$ref": "#/$defs/Example"
+          },
+          "type": "array"
+        },
+        "positive": {
+          "description": "正样例：必须命中。",
+          "items": {
+            "$ref": "#/$defs/Example"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ExpectedNested": {
+      "additionalProperties": false,
+      "description": "样例里期望的一条嵌套提及（ADR-0039 D96 第 1 点）。\n\n刻意不实现 `Debug`：值是带值的内容（LOG-004）。",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/EntityType",
+          "description": "嵌套提及的实体类型。"
+        },
+        "value": {
+          "description": "嵌套提及的值。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "value"
+      ],
+      "type": "object"
+    },
+    "Matcher": {
+      "description": "匹配器。\n\n不认识的字段一律拒绝：把 `exclude`、`validators` 这类规则级字段误写进匹配器时要报错，不能静默忽略。",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "多模式关键词匹配（Aho-Corasick）。",
+          "properties": {
+            "case_insensitive": {
+              "default": false,
+              "description": "忽略大小写。",
+              "type": "boolean"
+            },
+            "dictionary": {
+              "description": "引用的词典 ID（ADR-0039 D96 第 1 点、D97 第 1 点）：与 `terms` 二选一或并用；\n引用的是 `kind = keywords` 的词典，引擎为它合成规则 `dict/<词典 ID>`。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "terms": {
+              "default": [],
+              "description": "词表；只引用词典时可以为空（序列化时仍写出空数组，旧包的 JSON 形态不变）。",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "keywords",
+              "type": "string"
+            },
+            "whole_word": {
+              "default": false,
+              "description": "要求 ASCII 词边界。",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "正则：Rust `regex` 语法，线性时间，不支持回溯引用与环视（EXT-004）。",
+          "properties": {
+            "pattern": {
+              "description": "正则表达式。",
+              "type": "string"
+            },
+            "type": {
+              "const": "regex",
+              "type": "string"
+            },
+            "value_group": {
+              "description": "作为抽取值的命名捕获组；缺省取整个匹配。",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "pattern"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "键值匹配（ADR-0039 D96 第 1 点、D98 第 6 点）：匹配 IR 的 `key_value` 与 `metadata` 块\n（键名为 `key` 或 `name`）。配置文件、密钥元数据、移动应用包元数据都走它。",
+          "properties": {
+            "key_pattern": {
+              "description": "对整个键路径的正则（如 `^spring\\.datasource\\.`）；与 `keys` 至少填一项，可以并用。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "keys": {
+              "description": "键名：与键路径的末段比较（大小写不敏感），如 `password`、`url`。",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "key_value",
+              "type": "string"
+            },
+            "value_group": {
+              "description": "作为抽取值的命名捕获组（`value_pattern` 里的组）；缺省取整个匹配。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "value_pattern": {
+              "description": "对块文本的正则；缺省取整个块文本。",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "YARA 规则，用于分类，产出标签（EXT-003）；规则语义以 YARA 4.5 为准（ADR-0039 D92）。",
+          "properties": {
+            "source": {
+              "description": "规则源码。",
+              "type": "string"
+            },
+            "type": {
+              "const": "yara",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "source"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "NestedMention": {
+      "additionalProperties": false,
+      "description": "嵌套提及：一次命中除主提及外，再产出一个类型不同的提及，并与主提及建立关系。\n嵌套提及记下主提及为父提及（遮挡与导出按 span 级处理）。",
+      "properties": {
+        "attributes": {
+          "description": "嵌套提及上附加的属性，如 `derived`；写法同规则的 `attributes`。",
+          "items": {
+            "$ref": "#/$defs/RuleAttribute"
+          },
+          "type": "array"
+        },
+        "group": {
+          "description": "嵌套提及取自哪个命名捕获组。",
+          "type": "string"
+        },
+        "relation": {
+          "$ref": "#/$defs/NestedRelation",
+          "description": "与主提及的关系。"
+        },
+        "type": {
+          "$ref": "#/$defs/EntityType",
+          "description": "嵌套提及的实体类型。"
+        }
+      },
+      "required": [
+        "type",
+        "group",
+        "relation"
+      ],
+      "type": "object"
+    },
+    "NestedRelation": {
+      "description": "嵌套提及与主提及的关系；起点与终点的方向见各变体。",
+      "oneOf": [
+        {
+          "const": "part_of",
+          "description": "`part_of`：嵌套提及是主提及的子项（嵌套提及 → 主提及），如 URL 里的令牌、连接串里的口令。",
+          "type": "string"
+        },
+        {
+          "const": "points_to",
+          "description": "`points_to`：主提及指向嵌套提及（主提及 → 嵌套提及），如连接串指向的服务与库。",
+          "type": "string"
+        },
+        {
+          "const": "served_by",
+          "description": "`served_by`：主提及由嵌套提及提供（主提及 → 嵌套提及），如 URL 由其主机端口对应的服务提供。",
+          "type": "string"
+        }
+      ]
+    },
+    "PackOrigin": {
+      "description": "规则包的来源。",
+      "oneOf": [
+        {
+          "const": "builtin",
+          "description": "随程序内嵌的内置包（不需要签名）。",
+          "type": "string"
+        },
+        {
+          "const": "imported",
+          "description": "用户导入的包。",
+          "type": "string"
+        }
+      ]
+    },
+    "PackRow": {
+      "description": "规则包的一行。",
+      "properties": {
+        "enabled": {
+          "description": "是否启用（整包被 `rule disable` 停用时为假）。",
+          "type": "boolean"
+        },
+        "enabled_rules": {
+          "description": "启用的规则数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "包 ID。",
+          "type": "string"
+        },
+        "invalid": {
+          "description": "在当前引擎下加载失败（已自动停用）。",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "名称。",
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/PackOrigin",
+          "description": "来源。"
+        },
+        "rules": {
+          "description": "规则数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "signed": {
+          "description": "是否带有效签名（内置包恒为真；导入的包没有签名时为假，只提醒）。",
+          "type": "boolean"
+        },
+        "version": {
+          "description": "版本。",
+          "type": "string"
+        },
+        "warnings": {
+          "description": "加载时的告警数（词表之外的属性与取值、缺样例等）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "version",
+        "origin",
+        "signed",
+        "enabled",
+        "rules",
+        "enabled_rules",
+        "warnings",
+        "invalid"
+      ],
+      "type": "object"
+    },
+    "Rule": {
+      "additionalProperties": false,
+      "description": "规则。\n\n刻意不实现 `Debug`：样例文本与属性值是带值的内容（LOG-004）。",
+      "properties": {
+        "attributes": {
+          "description": "命中的提及上附加的属性：静态值，或取自命名捕获组（如 `credential_kind`、`platform`）。",
+          "items": {
+            "$ref": "#/$defs/RuleAttribute"
+          },
+          "type": "array"
+        },
+        "bind_siblings": {
+          "description": "同级键路径绑定：在结构化配置里，命中的键与共享同一上级路径的同级键组成一个整体\n（如 `spring.datasource.url` 与同级的 `username`、`password`）。",
+          "items": {
+            "$ref": "#/$defs/SiblingBinding"
+          },
+          "type": "array"
+        },
+        "category": {
+          "$ref": "#/$defs/RuleCategory",
+          "description": "类别。"
+        },
+        "confidence": {
+          "description": "基础置信度，0–1；缺省 0.5（ADR-0039 D96 第 2 点）。校验器通过取它，没有校验器的减 0.1，\n上下文关键词命中加 `context.weight`，结果夹在 [0, 1]。",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextBoost"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "上下文：必需词与加权词。"
+        },
+        "enabled": {
+          "default": true,
+          "description": "是否默认启用。",
+          "type": "boolean"
+        },
+        "examples": {
+          "$ref": "#/$defs/Examples",
+          "default": {},
+          "description": "正样例与负样例。"
+        },
+        "exclude": {
+          "description": "排除模式（正则）：匹配到抽取值时丢弃该命中。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "规则 ID，全局引用写作 `<包 ID>/<规则 ID>`。",
+          "type": "string"
+        },
+        "matcher": {
+          "$ref": "#/$defs/Matcher",
+          "description": "匹配器。"
+        },
+        "max_len": {
+          "description": "单个匹配的最大字节数；缺省 2048，上限 65536（ADR-0039 D94 第 2 点）。超长的候选丢弃并计数。",
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "名称。",
+          "type": "string"
+        },
+        "nested": {
+          "description": "一次命中同时产出的嵌套提及（如连接串里的主机端口、口令）。`produces` 仍是单值，\n主提及的类型由它决定；嵌套提及的类型各自声明。",
+          "items": {
+            "$ref": "#/$defs/NestedMention"
+          },
+          "type": "array"
+        },
+        "produces": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EntityType"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "产出的实体类型；分类规则可不填。"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity",
+          "description": "严重度。"
+        },
+        "tags": {
+          "description": "命中时给文件或块打的标签。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "validators": {
+          "description": "校验器，全部通过才算命中。",
+          "items": {
+            "$ref": "#/$defs/Validator"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "category",
+        "severity",
+        "matcher"
+      ],
+      "type": "object"
+    },
+    "RuleAttribute": {
+      "additionalProperties": false,
+      "description": "命中的提及上附加的一条属性。`value` 与 `group` 恰好填一项，由规则包加载时校验。",
+      "properties": {
+        "group": {
+          "description": "取值的命名捕获组：属性值是该组在本次命中里匹配到的文本。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "属性名，如 `credential_kind`、`platform`、`line_kind`；名称与取值词表见 ontology.md 2.4。",
+          "type": "string"
+        },
+        "value": {
+          "description": "静态值。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "RuleCategory": {
+      "description": "规则类别。",
+      "oneOf": [
+        {
+          "const": "network",
+          "description": "网络：IP、网段、域名、MAC 等网络标识。",
+          "type": "string"
+        },
+        {
+          "const": "identity",
+          "description": "身份：身份证、手机号、邮箱。",
+          "type": "string"
+        },
+        {
+          "const": "finance",
+          "description": "金融：银行卡、金融账户号。",
+          "type": "string"
+        },
+        {
+          "const": "credential",
+          "description": "凭据：口令、私钥、公钥、令牌、访问密钥、连接串、口令哈希、证书、Webhook。",
+          "type": "string"
+        },
+        {
+          "const": "organization",
+          "description": "组织：统一社会信用代码等。",
+          "type": "string"
+        },
+        {
+          "const": "web",
+          "description": "Web：端口服务、网站目录与接口（web_path）、URL。",
+          "type": "string"
+        },
+        {
+          "const": "mobile",
+          "description": "移动与互联网应用：APP、小程序、公众号、应用与开放平台标识、群聊。",
+          "type": "string"
+        },
+        {
+          "const": "system",
+          "description": "系统与软件：产品与版本、数据库、文件共享、文件路径、代码仓库、容器镜像、文件哈希、数据资产、网络区域。",
+          "type": "string"
+        },
+        {
+          "const": "cloud",
+          "description": "云：云账号、云资源标识、对象存储桶、Kubernetes 集群。",
+          "type": "string"
+        },
+        {
+          "const": "device",
+          "description": "设备：设备序列号、远程控制设备标识、移动终端与 SIM 标识、机房与场所。",
+          "type": "string"
+        },
+        {
+          "const": "compliance",
+          "description": "合规与安全事件：漏洞编号、已报告问题、威胁对象、备案与许可编号。",
+          "type": "string"
+        },
+        {
+          "const": "privacy",
+          "description": "隐私：机构内编号、其他证件号、社交账号、车辆标识、地址的规则，以及个人信息（PII）标签规则。",
+          "type": "string"
+        },
+        {
+          "const": "classification",
+          "description": "分类：文件与内容分类打标签。",
+          "type": "string"
+        },
+        {
+          "const": "custom",
+          "description": "自定义。",
+          "type": "string"
+        }
+      ]
+    },
+    "Severity": {
+      "description": "严重度。",
+      "oneOf": [
+        {
+          "const": "info",
+          "description": "提示。",
+          "type": "string"
+        },
+        {
+          "const": "low",
+          "description": "低。",
+          "type": "string"
+        },
+        {
+          "const": "medium",
+          "description": "中。",
+          "type": "string"
+        },
+        {
+          "const": "high",
+          "description": "高。",
+          "type": "string"
+        },
+        {
+          "const": "critical",
+          "description": "严重。",
+          "type": "string"
+        }
+      ]
+    },
+    "SiblingBinding": {
+      "additionalProperties": false,
+      "description": "同级键路径绑定的一项：命中的键所在的上级路径下，名为 `key` 的同级键的值也产出一个提及，\n并与主提及建立关系（方向同 [`NestedRelation`]）。",
+      "properties": {
+        "key": {
+          "description": "同级键名，不含上级路径：命中 `spring.datasource.url` 时，`username` 指 `spring.datasource.username`。",
+          "type": "string"
+        },
+        "relation": {
+          "$ref": "#/$defs/NestedRelation",
+          "description": "与主提及的关系。"
+        },
+        "type": {
+          "$ref": "#/$defs/EntityType",
+          "description": "该键的值产出的实体类型。"
+        }
+      },
+      "required": [
+        "key",
+        "type",
+        "relation"
+      ],
+      "type": "object"
+    },
+    "Validator": {
+      "description": "校验器。",
+      "oneOf": [
+        {
+          "const": "luhn",
+          "description": "银行卡号 Luhn 校验。",
+          "type": "string"
+        },
+        {
+          "const": "id_card",
+          "description": "居民身份证号校验位（GB 11643）与出生日期。",
+          "type": "string"
+        },
+        {
+          "const": "uscc",
+          "description": "统一社会信用代码校验位（GB 32100）。",
+          "type": "string"
+        },
+        {
+          "const": "ipv4",
+          "description": "IPv4 地址。",
+          "type": "string"
+        },
+        {
+          "const": "ipv6",
+          "description": "IPv6 地址。",
+          "type": "string"
+        },
+        {
+          "const": "domain",
+          "description": "域名。",
+          "type": "string"
+        },
+        {
+          "const": "email",
+          "description": "邮箱。",
+          "type": "string"
+        },
+        {
+          "const": "url",
+          "description": "URL。",
+          "type": "string"
+        },
+        {
+          "const": "mac",
+          "description": "MAC 地址。",
+          "type": "string"
+        },
+        {
+          "const": "phone",
+          "description": "中国大陆手机号段。",
+          "type": "string"
+        },
+        {
+          "const": "port",
+          "description": "端口号（0–65535）。",
+          "type": "string"
+        },
+        {
+          "const": "web_path",
+          "description": "网站目录 / Web 路径。",
+          "type": "string"
+        },
+        {
+          "const": "imei",
+          "description": "移动终端标识 IMEI（含校验位）。",
+          "type": "string"
+        },
+        {
+          "const": "imsi",
+          "description": "SIM 卡标识 IMSI。",
+          "type": "string"
+        },
+        {
+          "const": "iccid",
+          "description": "SIM 卡标识 ICCID（含校验位）。",
+          "type": "string"
+        },
+        {
+          "const": "mrz",
+          "description": "机读旅行证件（MRZ）的校验位。",
+          "type": "string"
+        },
+        {
+          "const": "plate",
+          "description": "车牌号。",
+          "type": "string"
+        },
+        {
+          "const": "vin",
+          "description": "车辆识别代号 VIN（含校验位）。",
+          "type": "string"
+        },
+        {
+          "const": "iban",
+          "description": "国际银行账号 IBAN（含校验位）。",
+          "type": "string"
+        },
+        {
+          "const": "base58check",
+          "description": "Base58Check 编码（比特币地址等，含校验和）。",
+          "type": "string"
+        },
+        {
+          "const": "bech32",
+          "description": "Bech32 / Bech32m 编码。",
+          "type": "string"
+        },
+        {
+          "const": "eip55",
+          "description": "以太坊地址的 EIP-55 校验和大小写。",
+          "type": "string"
+        },
+        {
+          "const": "bip39",
+          "description": "BIP-39 助记词（词表与校验和）。",
+          "type": "string"
+        },
+        {
+          "const": "bitlocker",
+          "description": "BitLocker 恢复密钥的格式。",
+          "type": "string"
+        },
+        {
+          "const": "cve",
+          "description": "漏洞编号 CVE。",
+          "type": "string"
+        },
+        {
+          "const": "icp_province",
+          "description": "ICP 备案号的省份简称。",
+          "type": "string"
+        },
+        {
+          "const": "purl",
+          "description": "包 URL（purl）。",
+          "type": "string"
+        },
+        {
+          "const": "ssh_pubkey",
+          "description": "SSH 单行公钥。",
+          "type": "string"
+        },
+        {
+          "const": "spki",
+          "description": "SubjectPublicKeyInfo（SPKI）的 base64 形态。",
+          "type": "string"
+        },
+        {
+          "const": "jwt",
+          "description": "JSON Web Token（JWT）。",
+          "type": "string"
+        },
+        {
+          "const": "uuid",
+          "description": "UUID。",
+          "type": "string"
+        },
+        {
+          "const": "base32",
+          "description": "Base32 编码。",
+          "type": "string"
+        },
+        {
+          "const": "base64",
+          "description": "Base64 编码。",
+          "type": "string"
+        },
+        {
+          "const": "admin_division",
+          "description": "行政区划名称。",
+          "type": "string"
+        },
+        {
+          "const": "platform_id",
+          "description": "平台标识（按平台注册表的格式）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.rule-show:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`rule show` 的输出：包的一行，加指定规则的定义（给了规则 ID 时）。\n\n刻意不实现 `Debug`：规则里有样例文本（LOG-004）。",
+  "properties": {
+    "pack": {
+      "$ref": "#/$defs/PackRow",
+      "description": "规则包。"
+    },
+    "rule": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Rule"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "规则；目标只是包 ID 时为空。"
+    }
+  },
+  "required": [
+    "pack"
+  ],
+  "title": "RuleDetail",
+  "type": "object"
+}

@@ -1,0 +1,41 @@
+{
+  "$id": "urn:clairmap:schema:cli.extract-run-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`extract run` 的参数（D93 第 5、7 点）。",
+  "properties": {
+    "all": {
+      "default": false,
+      "description": "为全部有当前 IR 的文档排新代次。",
+      "type": "boolean"
+    },
+    "doc": {
+      "default": null,
+      "description": "只为这一份文档排新代次（文档 ID 或前缀）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "retry_failed": {
+      "default": false,
+      "description": "先把 `failed` 的抽取任务重新入队，再消费。",
+      "type": "boolean"
+    },
+    "stale": {
+      "default": false,
+      "description": "只为“上次抽取所用规则集指纹 ≠ 当前指纹”的文档排新代次。",
+      "type": "boolean"
+    }
+  },
+  "title": "ExtractRunParams",
+  "type": "object"
+}

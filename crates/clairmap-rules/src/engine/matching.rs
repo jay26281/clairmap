@@ -1,0 +1,1035 @@
+//! 规则 → 草稿：对一个近邻单元里的块逐条跑规则（ADR-0039 D93 第 3–5 点、D101 第 2–3 点；裁决 V4、V5）。
+//!
+//! 一个单元分两遍：
+//!
+//! 1. 门控：每块用门控自动机扫一遍（键值块连键路径一起扫；文本里有全角字符时，归一后的文本也扫一遍），
+//!    记下每条规则的字面量与必需词在不在块里；另外单独记“下一块开头 `max_len` 字节内有没有字面量”，
+//!    给跨块的匹配用（后缀字面量可能整个落在下一块里）；
+//! 2. 匹配：没有可用字面量的规则每块都跑，有字面量的规则只在字面量出现（且有必需词的规则还要必需词出现）的块上跑，
+//!    键值规则只在键对得上的 `key_value` / `metadata` 块上跑。正则跑在“本块 + 分隔符 + 下一块开头至多 `max_len` 字节”
+//!    的拼接文本上，起点落在下一块的匹配留给下一块；时限按“块 × 规则”检查。
+//!
+//! 一次命中依次过 `max_len`、`exclude`、掩码、校验器，通过后产出草稿（[`Draft`]）：主提及、`nested` 的子提及、
+//! `bind_siblings` 的同级键提及。草稿交给会话在单元里收尾（近邻作用域、裸端口绑定、降噪、规范化、去重）。
+
+use std::borrow::Cow;
+use std::ops::Range;
+use std::time::Instant;
+
+use clairmap_contracts::common::Span;
+use clairmap_contracts::ir::BlockKind;
+use clairmap_contracts::ontology::{AttributePair, EntityType, MentionPart};
+use clairmap_contracts::rulepack::Validator;
+use sha2::{Digest, Sha256};
+
+use super::compile::nested_rel_name;
+use super::draft::{Draft, Role, ScopeChoice, bare_port, is_mask_char, is_maskable};
+use super::gate::GateHits;
+use super::normalize::{Normalized, has_fullwidth};
+use super::prefilter::{ByteSet, present_bytes};
+use super::rule::{
+    AttributeSource, CompiledKeywords, CompiledNested, CompiledRegex, CompiledRule,
+    KEYWORD_SHARD_PATTERNS, Matcher,
+};
+use super::session::FedBlock;
+use super::util::{floor_char_boundary, key_last_segment, key_prefix, trimmed_span};
+use super::{Compiled, ExtractError};
+use crate::ids::mention_id;
+use crate::validate;
+
+/// 只打标签的规则的一次命中（会话按规则与标签去重后记成文档标签）。
+#[derive(Clone)]
+pub(crate) struct TagHit {
+    pub rule: usize,
+    pub span: Span,
+    pub raw: String,
+}
+
+/// 单元里匹配阶段的计数（会话把它们并进 `ExtractStats`）。
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct RunStats {
+    pub dropped_oversize: u64,
+    pub dropped_invalid: u64,
+}
+
+/// 一次匹配落在哪里：主区间在哪一块、附加区间在哪一块、显示用的原文、交给校验与规范化的值。
+pub(crate) struct Located {
+    pub block: usize,
+    pub span: Span,
+    pub parts: Vec<MentionPart>,
+    pub raw: String,
+    pub value: String,
+}
+
+impl Located {
+    /// `text` 是第 `k` 块的拼接文本，`cut` 是下一块文本在其中的起点（没有拼接时等于本块文本的长度）。
+    /// 匹配 `start..end` 的起点不在第 `k` 块自己的文本里时返回 `None`（它属于下一块）。
+    fn new(
+        buffer: &[FedBlock],
+        k: usize,
+        text: &str,
+        cut: usize,
+        start: usize,
+        end: usize,
+    ) -> Option<Located> {
+        let own = buffer[k].text.len();
+        if start >= own {
+            return None;
+        }
+        let main_end = end.min(own);
+        let (raw, parts) = if end > cut {
+            let part = MentionPart {
+                block_id: buffer[k + 1].block_id.clone(),
+                span: Span {
+                    start: 0,
+                    end: (end - cut) as u32,
+                },
+            };
+            // 复合提及的原文是各段用制表符接起来的。
+            (
+                format!("{}\t{}", &text[start..own], &text[cut..end]),
+                vec![part],
+            )
+        } else {
+            (text[start..main_end].to_string(), Vec::new())
+        };
+        Some(Located {
+            block: k,
+            span: Span {
+                start: start as u32,
+                end: main_end as u32,
+            },
+            parts,
+            raw,
+            value: text[start..end].to_string(),
+        })
+    }
+}
+
+/// 一个近邻单元的匹配。
+pub(crate) struct UnitRun<'a> {
+    pub rs: &'a Compiled,
+    /// 会话缓冲；`unit` 是其中的下标区间，`unit.end` 处（如果有）是下一单元的第一块，拼接时用。
+    pub buffer: &'a [FedBlock],
+    pub unit: Range<usize>,
+    /// 只跑这些规则（样例与 `rule test`），这时不看 `enabled`。
+    pub only: Option<&'a [bool]>,
+    pub deadline: Option<Instant>,
+    pub document_id: &'a str,
+    pub drafts: Vec<Draft>,
+    pub tag_hits: Vec<TagHit>,
+    pub stats: RunStats,
+    /// 最近一次拼接的文本：`(块下标, 拼接长度, 文本, 下一块的起点)`。
+    join_cache: Option<(usize, usize, String, usize)>,
+}
+
+fn stitch_kind(kind: &BlockKind) -> bool {
+    matches!(
+        kind,
+        BlockKind::Paragraph | BlockKind::TextLine | BlockKind::Code { .. }
+    )
+}
+
+/// 两块拼接之间的分隔符：上一块的文本以换行结束、或两块在源文本里直接相接时没有分隔符，否则是一个换行。
+fn separator(previous: &FedBlock, next: &FedBlock) -> &'static str {
+    if previous.text.ends_with('\n') || previous.text.ends_with('\r') {
+        return "";
+    }
+    if let (Some(before), Some(after)) = (&previous.source_span, &next.source_span)
+        && before.end == after.start
+    {
+        return "";
+    }
+    "\n"
+}
+
+/// `whole_word`：词条自己以 ASCII 字母数字开头（结尾）时，前面（后面）不能紧跟 ASCII 单词字符。
+fn whole_word(text: &str, start: usize, end: usize) -> bool {
+    fn word_byte(byte: u8) -> bool {
+        byte.is_ascii_alphanumeric() || byte == b'_'
+    }
+    let bytes = text.as_bytes();
+    let term = &bytes[start..end];
+    let left_ok = !term[0].is_ascii_alphanumeric() || start == 0 || !word_byte(bytes[start - 1]);
+    let right_ok = !term[term.len() - 1].is_ascii_alphanumeric()
+        || end == bytes.len()
+        || !word_byte(bytes[end]);
+    left_ok && right_ok
+}
+
+/// 校验器全部通过才算命中。
+fn validator_ok(validators: &[Validator], value: &str) -> bool {
+    validators
+        .iter()
+        .all(|validator| validate::check(validator, value))
+}
+
+/// 一次命里的捕获组：正则解出来的捕获组，或者“抽取值就是整条命中”时的整体区间（没有别的组可取）。
+enum Groups<'a, 't> {
+    Captures(&'a regex::Captures<'t>),
+    Whole {
+        text: &'a str,
+        start: usize,
+        end: usize,
+        group: usize,
+    },
+}
+
+impl Groups<'_, '_> {
+    /// 某个组在这次命中里匹配到的文本；这个组没有参加（或没有这个组）时是 `None`。
+    fn get(&self, group: usize) -> Option<&str> {
+        match self {
+            Groups::Captures(captures) => captures.get(group).map(|m| m.as_str()),
+            Groups::Whole {
+                text,
+                start,
+                end,
+                group: whole,
+            } => (group == *whole).then(|| &text[*start..*end]),
+        }
+    }
+}
+
+/// 正则的命中：解了捕获组的，或者只要整条命中区间的（抽取值就是整条命中时）。
+enum RegexHits<'r, 't> {
+    Captures(regex::CaptureMatches<'r, 't>),
+    Whole(regex::Matches<'r, 't>),
+}
+
+impl<'r, 't> Iterator for RegexHits<'r, 't> {
+    type Item = (regex::Match<'t>, Option<regex::Captures<'t>>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            RegexHits::Captures(hits) => hits.next().map(|captures| {
+                let overall = captures.get(0).expect("第 0 组是整个匹配");
+                (overall, Some(captures))
+            }),
+            RegexHits::Whole(hits) => hits.next().map(|overall| (overall, None)),
+        }
+    }
+}
+
+/// 属性值：静态值，或捕获组在这次命中里匹配到的文本（空的不算）。
+fn attribute_value(
+    source: &AttributeSource,
+    value_captures: Option<&Groups<'_, '_>>,
+    key_captures: Option<&Groups<'_, '_>>,
+) -> Option<String> {
+    let (captures, group) = match source {
+        AttributeSource::Static(value) => return Some(value.clone()),
+        AttributeSource::Group {
+            value: Some(group), ..
+        } => (value_captures, *group),
+        AttributeSource::Group {
+            key: Some(group), ..
+        } => (key_captures, *group),
+        AttributeSource::Group {
+            value: None,
+            key: None,
+        } => return None,
+    };
+    let text = captures?.get(group)?;
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// 同级键绑定的组号：父块 ID（没有父块时是文档 ID）与键路径前缀的哈希，取 SHA-256 的前 32 位十六进制。
+/// 前缀按 ASCII 小写算，与同级键的查找一样不分大小写。
+fn bind_group_id(document_id: &str, parent_id: Option<&str>, prefix: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"clairmap.rules/bind_group\0");
+    hash.update(parent_id.unwrap_or(document_id).as_bytes());
+    hash.update(b"\0");
+    hash.update(prefix.to_ascii_lowercase().as_bytes());
+    let digest: [u8; 32] = hash.finalize().into();
+    hex_16(&digest[..16])
+}
+
+/// 字节的小写十六进制（每字节两个字符）。
+fn hex_16(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}
+
+fn push_attribute(list: &mut Vec<AttributePair>, name: &str, value: &str) {
+    if !list.iter().any(|attribute| attribute.name == name) {
+        list.push(AttributePair {
+            name: name.to_string(),
+            value: value.to_string(),
+        });
+    }
+}
+
+impl<'a> UnitRun<'a> {
+    pub(crate) fn new(rs: &'a Compiled, buffer: &'a [FedBlock], unit: Range<usize>) -> Self {
+        Self {
+            rs,
+            buffer,
+            unit,
+            only: None,
+            deadline: None,
+            document_id: "",
+            drafts: Vec::new(),
+            tag_hits: Vec::new(),
+            stats: RunStats::default(),
+            join_cache: None,
+        }
+    }
+
+    fn check_deadline(&self) -> Result<(), ExtractError> {
+        match self.deadline {
+            Some(deadline) if Instant::now() >= deadline => Err(ExtractError::Timeout),
+            _ => Ok(()),
+        }
+    }
+
+    /// 这条规则的必需部分在块里都有字节出现（没有必需部分的规则恒为真）。
+    fn mandatory_present(&self, rule: usize, present: &ByteSet) -> bool {
+        match &self.rs.rules[rule].matcher {
+            Matcher::Regex(regex) => regex.mandatory.iter().all(|part| part.intersects(present)),
+            _ => true,
+        }
+    }
+
+    /// 这条规则现在跑不跑：指定了范围就看范围，否则看它是否启用。
+    fn selected(&self, rule: usize) -> bool {
+        match self.only {
+            Some(only) => only[rule],
+            None => self.rs.rules[rule].enabled,
+        }
+    }
+
+    /// 第 `k` 块能不能和缓冲里的下一块拼接：同一父块、都是段落 / 文本行 / 代码块。
+    fn stitchable(&self, k: usize) -> bool {
+        let Some(next) = self.buffer.get(k + 1) else {
+            return false;
+        };
+        let block = &self.buffer[k];
+        block.parent_seq == next.parent_seq && stitch_kind(&block.kind) && stitch_kind(&next.kind)
+    }
+
+    /// 第 `k` 块的拼接文本、下一块文本在其中的起点、本块自己文本的长度。
+    /// 拼接过的文本从缓存里取出来用（不再复制一份），用完由 [`Self::cache_joined`] 放回去。
+    fn joined(&mut self, k: usize, stitch_len: usize) -> (Cow<'a, str>, usize, usize) {
+        let buffer = self.buffer;
+        let block = &buffer[k];
+        let own = block.text.len();
+        if let Some((cached_k, cached_len, text, cut)) = self.join_cache.take()
+            && cached_k == k
+            && cached_len == stitch_len
+        {
+            return (Cow::Owned(text), cut, own);
+        }
+        let Some(next) = buffer
+            .get(k + 1)
+            .filter(|_| self.stitchable(k))
+            .filter(|next| !next.text.is_empty())
+        else {
+            return (Cow::Borrowed(&block.text), own, own);
+        };
+        let separator = separator(block, next);
+        let limit = floor_char_boundary(&next.text, stitch_len.min(next.text.len()));
+        let mut joined = String::with_capacity(own + separator.len() + limit);
+        joined.push_str(&block.text);
+        joined.push_str(separator);
+        joined.push_str(&next.text[..limit]);
+        let cut = own + separator.len();
+        (Cow::Owned(joined), cut, own)
+    }
+
+    /// 把用完的拼接文本放回缓存（同一块、同一拼接长度的下一条规则直接用）。
+    fn cache_joined(&mut self, k: usize, stitch_len: usize, text: Cow<'a, str>, cut: usize) {
+        if let Cow::Owned(text) = text {
+            self.join_cache = Some((k, stitch_len, text, cut));
+        }
+    }
+
+    /// 跑完这个单元。
+    pub(crate) fn run(mut self) -> Result<Self, ExtractError> {
+        let start = self.unit.start;
+        let end = self.unit.end;
+        // 第一遍：门控。`full` 是每块自己（键值块连键路径）的命中，`head` 是每块开头 `max_len` 字节内的命中，
+        // 多算下一单元的第一块，给本单元最后一块的跨块匹配用。
+        let mut full: Vec<GateHits> = Vec::with_capacity(end - start);
+        let mut head: Vec<GateHits> = Vec::with_capacity(end - start + 1);
+        if let Some(gate) = &self.rs.gate {
+            let rs = self.rs;
+            for k in start..=end {
+                let Some(block) = self.buffer.get(k) else {
+                    break;
+                };
+                let mut hits = rs.new_hits();
+                let mut head_hits = rs.new_hits();
+                if k == end {
+                    // 下一单元的第一块：只要它开头部分的命中。
+                    let head_len =
+                        floor_char_boundary(&block.text, rs.max_stitch.min(block.text.len()));
+                    gate.scan_with_head(
+                        &block.text.as_bytes()[..head_len],
+                        &mut hits,
+                        &mut head_hits,
+                        |rule| rs.stitch_len(rule),
+                    );
+                } else {
+                    match &block.key {
+                        // 键值块连键路径一起扫：位置偏移了，开头的位单独扫一遍。
+                        Some(key) => {
+                            let ctx = format!("{key}={}", block.text);
+                            gate.scan(ctx.as_bytes(), &mut hits);
+                            let head_len = floor_char_boundary(
+                                &block.text,
+                                rs.max_stitch.min(block.text.len()),
+                            );
+                            gate.scan_with_head(
+                                &block.text.as_bytes()[..head_len],
+                                &mut GateHits::new(rs.rules.len()),
+                                &mut head_hits,
+                                |rule| rs.stitch_len(rule),
+                            );
+                        }
+                        None => gate.scan_with_head(
+                            block.text.as_bytes(),
+                            &mut hits,
+                            &mut head_hits,
+                            |rule| rs.stitch_len(rule),
+                        ),
+                    }
+                    // 关键词规则在归一后的文本上匹配，门控也要扫一遍归一后的文本。
+                    if rs.has_keywords && has_fullwidth(&block.text) {
+                        let normalized = Normalized::new(&block.text);
+                        gate.scan(normalized.text.as_bytes(), &mut hits);
+                    }
+                }
+                head.push(head_hits);
+                if k == end {
+                    break;
+                }
+                full.push(hits);
+            }
+        }
+        let needs_normalized = self.rs.has_keywords;
+
+        // 第二遍：逐块跑规则。
+        for k in start..end {
+            let block = &self.buffer[k];
+            let (ctx_text, shift): (Cow<'_, str>, usize) = match &block.key {
+                Some(key) => (Cow::Owned(format!("{key}={}", block.text)), key.len() + 1),
+                None => (Cow::Borrowed(block.text.as_str()), 0),
+            };
+            let normalized = (needs_normalized && has_fullwidth(&block.text))
+                .then(|| Normalized::new(&block.text));
+            // 没有门控的正则规则过预筛：块（连同按最长拼接长度接上的下一块开头）里缺了某条规则的必需部分的字节，
+            // 这条规则就不可能命中，不跑。字节出现与否对文本只增不减，看最长的一份就够；指定了规则范围（样例、rule test）时不筛。
+            // 规则照 `always` 的顺序跑。
+            let present = (!self.rs.ungated_rules.is_empty() && self.only.is_none()).then(|| {
+                let mut present = present_bytes(block.text.as_bytes());
+                if self.stitchable(k)
+                    && let Some(next) = self.buffer.get(k + 1)
+                {
+                    let head_len =
+                        floor_char_boundary(&next.text, self.rs.max_stitch.min(next.text.len()));
+                    present.union_with(&present_bytes(&next.text.as_bytes()[..head_len]));
+                }
+                present
+            });
+            for &rule in &self.rs.always {
+                if self.selected(rule)
+                    && present
+                        .as_ref()
+                        .is_none_or(|present| self.mandatory_present(rule, present))
+                {
+                    self.run_rule(rule, k, &ctx_text, shift, normalized.as_ref())?;
+                }
+            }
+            if !self.rs.gated.is_empty() {
+                let index = k - start;
+                let here = &full[index];
+                let next = if self.stitchable(k) {
+                    head.get(index + 1)
+                } else {
+                    None
+                };
+                if here.any_literal_hit() || next.is_some_and(GateHits::any_literal_hit) {
+                    for &rule in &self.rs.gated {
+                        if !self.selected(rule) {
+                            continue;
+                        }
+                        if !(here.literal_hit(rule)
+                            || next.is_some_and(|hits| hits.literal_hit(rule)))
+                        {
+                            continue;
+                        }
+                        let required = self.rs.rules[rule]
+                            .context
+                            .as_ref()
+                            .is_some_and(|context| context.required > 0);
+                        if required && !here.required_hit(rule) {
+                            continue;
+                        }
+                        self.run_rule(rule, k, &ctx_text, shift, normalized.as_ref())?;
+                    }
+                }
+            }
+            if block.key.is_some() {
+                for &rule in &self.rs.key_value {
+                    if self.selected(rule) {
+                        self.run_key_value(rule, k, &ctx_text, shift)?;
+                    }
+                }
+            }
+        }
+        Ok(self)
+    }
+
+    fn run_rule(
+        &mut self,
+        index: usize,
+        k: usize,
+        ctx_text: &str,
+        shift: usize,
+        normalized: Option<&Normalized>,
+    ) -> Result<(), ExtractError> {
+        self.check_deadline()?;
+        let rs = self.rs;
+        let rule = &rs.rules[index];
+        match &rule.matcher {
+            Matcher::Regex(regex) => self.run_regex(rule, regex, k, ctx_text, shift),
+            Matcher::Keywords(keywords) => {
+                self.run_keywords(rule, keywords, k, ctx_text, shift, normalized)
+            }
+            Matcher::KeyValue(_) | Matcher::Yara(_) => Ok(()),
+        }
+    }
+
+    fn run_regex(
+        &mut self,
+        rule: &CompiledRule,
+        regex: &CompiledRegex,
+        k: usize,
+        ctx_text: &str,
+        shift: usize,
+    ) -> Result<(), ExtractError> {
+        let (text, cut, own) = self.joined(k, rule.max_len);
+        let result = self.run_regex_on(rule, regex, k, ctx_text, shift, &text, cut, own);
+        self.cache_joined(k, rule.max_len, text, cut);
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_regex_on(
+        &mut self,
+        rule: &CompiledRule,
+        regex: &CompiledRegex,
+        k: usize,
+        ctx_text: &str,
+        shift: usize,
+        text: &str,
+        cut: usize,
+        own: usize,
+    ) -> Result<(), ExtractError> {
+        let base = rule.base_confidence();
+        let value_group = regex.value_group.unwrap_or(0);
+        // 抽取值就是整条命中、又没有嵌套与来自捕获组的属性时，只找整条命中，不解捕获组。
+        let hits = if rule.whole_value_only() {
+            RegexHits::Whole(regex.regex.find_iter(text))
+        } else {
+            RegexHits::Captures(regex.regex.captures_iter(text))
+        };
+        for (overall, captures) in hits {
+            if overall.start() >= cut {
+                break;
+            }
+            let groups = captures.as_ref().map_or(
+                Groups::Whole {
+                    text,
+                    start: overall.start(),
+                    end: overall.end(),
+                    group: value_group,
+                },
+                Groups::Captures,
+            );
+            // 抽取值组是空的（可选组没有参与）时取整个匹配；抽取值整个落在下一块的留给下一块。
+            let value = match captures
+                .as_ref()
+                .and_then(|captures| captures.get(value_group))
+            {
+                Some(group) if !group.as_str().is_empty() => group,
+                _ => overall,
+            };
+            if value.start() >= cut {
+                break;
+            }
+            let Some(located) = Located::new(self.buffer, k, text, cut, value.start(), value.end())
+            else {
+                continue;
+            };
+            let mut confidence = base;
+            if let Some(context) = &rule.context {
+                let (required_ok, keyword_hit) = context.check(
+                    ctx_text,
+                    value.start() + shift,
+                    value.end() + shift,
+                    own + shift,
+                );
+                if !required_ok {
+                    continue;
+                }
+                if keyword_hit {
+                    confidence += context.weight;
+                }
+            }
+            let mut children = Vec::new();
+            for nested in &rule.nested {
+                let Some(group) = captures
+                    .as_ref()
+                    .and_then(|captures| captures.get(nested.group))
+                    .filter(|group| !group.as_str().is_empty())
+                else {
+                    continue;
+                };
+                if let Some(located) =
+                    Located::new(self.buffer, k, text, cut, group.start(), group.end())
+                {
+                    children.push((nested, located));
+                }
+            }
+            self.accept(
+                rule,
+                located,
+                confidence,
+                Some(&groups),
+                None,
+                &[],
+                children,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn run_keywords(
+        &mut self,
+        rule: &CompiledRule,
+        keywords: &CompiledKeywords,
+        k: usize,
+        ctx_text: &str,
+        shift: usize,
+        normalized: Option<&Normalized>,
+    ) -> Result<(), ExtractError> {
+        let block = &self.buffer[k];
+        let (haystack, map): (&str, Option<&Normalized>) = match normalized {
+            Some(normalized) => (&normalized.text, Some(normalized)),
+            None => (&block.text, None),
+        };
+        let base = rule.base_confidence();
+        let mut hits: Vec<(usize, usize, usize)> = Vec::new();
+        for (shard, ac) in keywords.shards.iter().enumerate() {
+            for hit in ac.find_iter(haystack) {
+                hits.push((
+                    hit.start(),
+                    hit.end(),
+                    shard * KEYWORD_SHARD_PATTERNS + hit.pattern().as_usize(),
+                ));
+            }
+        }
+        // 多片时归并成最左最长：按起点升序、同起点长者优先，跳过与上一条已接受的重叠的。
+        let merged;
+        let hits: &[(usize, usize, usize)] = if keywords.shards.len() > 1 {
+            hits.sort_unstable_by_key(|(start, end, _)| (*start, std::cmp::Reverse(*end)));
+            let mut kept = Vec::with_capacity(hits.len());
+            let mut accepted_until = 0;
+            for &(start, end, pattern) in &hits {
+                if start < accepted_until {
+                    continue;
+                }
+                accepted_until = end;
+                kept.push((start, end, pattern));
+            }
+            merged = kept;
+            &merged
+        } else {
+            &hits
+        };
+        for &(start, end, pattern) in hits {
+            if keywords.whole_word && !whole_word(haystack, start, end) {
+                continue;
+            }
+            let (start, end) = match map {
+                Some(normalized) => (normalized.original(start), normalized.original(end)),
+                None => (start, end),
+            };
+            let Some(located) =
+                Located::new(self.buffer, k, &block.text, block.text.len(), start, end)
+            else {
+                continue;
+            };
+            let mut confidence = base;
+            if let Some(context) = &rule.context {
+                let (required_ok, keyword_hit) = context.check(
+                    ctx_text,
+                    start + shift,
+                    end + shift,
+                    block.text.len() + shift,
+                );
+                if !required_ok {
+                    continue;
+                }
+                if keyword_hit {
+                    confidence += context.weight;
+                }
+            }
+            let extra = &keywords.entry_attributes[pattern];
+            self.accept(rule, located, confidence, None, None, extra, Vec::new())?;
+        }
+        Ok(())
+    }
+
+    fn run_key_value(
+        &mut self,
+        index: usize,
+        k: usize,
+        ctx_text: &str,
+        shift: usize,
+    ) -> Result<(), ExtractError> {
+        self.check_deadline()?;
+        let rs = self.rs;
+        let rule = &rs.rules[index];
+        let Matcher::KeyValue(key_value) = &rule.matcher else {
+            return Ok(());
+        };
+        let block = &self.buffer[k];
+        let Some(key) = block.key.as_deref() else {
+            return Ok(());
+        };
+        // `keys` 与 `key_pattern` 都填了时都要对上。
+        if !key_value.keys.is_empty() {
+            let last = key_last_segment(key).to_lowercase();
+            if !key_value.keys.contains(&last) {
+                return Ok(());
+            }
+        }
+        let key_captures = match &key_value.key_pattern {
+            Some(regex) => match regex.captures(key) {
+                Some(captures) => Some(captures),
+                None => return Ok(()),
+            },
+            None => None,
+        };
+        let base = rule.base_confidence();
+        match &key_value.value_pattern {
+            None => {
+                let Some(span) = trimmed_span(&block.text) else {
+                    return Ok(());
+                };
+                let value = block.text[span.start as usize..span.end as usize].to_string();
+                let located = Located {
+                    block: k,
+                    span,
+                    parts: Vec::new(),
+                    raw: value.clone(),
+                    value,
+                };
+                let mut confidence = base;
+                if let Some(context) = &rule.context {
+                    let (required_ok, keyword_hit) = context.check(
+                        ctx_text,
+                        span.start as usize + shift,
+                        span.end as usize + shift,
+                        block.text.len() + shift,
+                    );
+                    if !required_ok {
+                        return Ok(());
+                    }
+                    if keyword_hit {
+                        confidence += context.weight;
+                    }
+                }
+                let key_groups = key_captures.as_ref().map(Groups::Captures);
+                self.accept(
+                    rule,
+                    located,
+                    confidence,
+                    None,
+                    key_groups.as_ref(),
+                    &[],
+                    Vec::new(),
+                )
+            }
+            Some(value_regex) => {
+                for captures in value_regex.regex.captures_iter(&block.text) {
+                    let overall = captures.get(0).expect("第 0 组是整个匹配");
+                    let group = value_regex.value_group.unwrap_or(0);
+                    let value = match captures.get(group) {
+                        Some(group) if !group.as_str().is_empty() => group,
+                        _ => overall,
+                    };
+                    let Some(located) = Located::new(
+                        self.buffer,
+                        k,
+                        &block.text,
+                        block.text.len(),
+                        value.start(),
+                        value.end(),
+                    ) else {
+                        continue;
+                    };
+                    let mut confidence = base;
+                    if let Some(context) = &rule.context {
+                        let (required_ok, keyword_hit) = context.check(
+                            ctx_text,
+                            value.start() + shift,
+                            value.end() + shift,
+                            block.text.len() + shift,
+                        );
+                        if !required_ok {
+                            continue;
+                        }
+                        if keyword_hit {
+                            confidence += context.weight;
+                        }
+                    }
+                    let groups = Groups::Captures(&captures);
+                    let key_groups = key_captures.as_ref().map(Groups::Captures);
+                    self.accept(
+                        rule,
+                        located,
+                        confidence,
+                        Some(&groups),
+                        key_groups.as_ref(),
+                        &[],
+                        Vec::new(),
+                    )?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// 一次命中过 `max_len`、`exclude`、掩码与校验器后产出草稿：主提及、子提及与同级键的提及。
+    #[allow(clippy::too_many_arguments)]
+    fn accept(
+        &mut self,
+        rule: &CompiledRule,
+        located: Located,
+        confidence: f32,
+        value_captures: Option<&Groups<'_, '_>>,
+        key_captures: Option<&Groups<'_, '_>>,
+        extra_attributes: &[AttributePair],
+        children: Vec<(&CompiledNested, Located)>,
+    ) -> Result<(), ExtractError> {
+        let Some(entity_type) = rule.produces else {
+            self.tag_hits.push(TagHit {
+                rule: rule.index,
+                span: located.span,
+                raw: located.raw,
+            });
+            return Ok(());
+        };
+        if located.value.len() > rule.max_len {
+            self.stats.dropped_oversize += 1;
+            return Ok(());
+        }
+        if rule
+            .exclude
+            .iter()
+            .any(|regex| regex.is_match(&located.value))
+        {
+            return Ok(());
+        }
+        let masked = is_maskable(entity_type) && located.value.chars().any(is_mask_char);
+        let partial = rule.declares_partial || masked;
+        if !partial && !validator_ok(&rule.validators, &located.value) {
+            self.stats.dropped_invalid += 1;
+            return Ok(());
+        }
+
+        let block = &self.buffer[located.block];
+        let bind = (!rule.bind_siblings.is_empty())
+            .then_some(block.key.as_deref())
+            .flatten()
+            .map(|key| {
+                (
+                    bind_group_id(
+                        self.document_id,
+                        block.parent_id.as_deref(),
+                        key_prefix(key),
+                    ),
+                    key_last_segment(key).to_string(),
+                )
+            });
+        let mut attributes = Vec::with_capacity(rule.attributes.len() + extra_attributes.len());
+        for attribute in &rule.attributes {
+            if let Some(value) = attribute_value(&attribute.source, value_captures, key_captures) {
+                push_attribute(&mut attributes, &attribute.name, &value);
+            }
+        }
+        for attribute in extra_attributes {
+            push_attribute(&mut attributes, &attribute.name, &attribute.value);
+        }
+        let parent_id = mention_id(&block.block_id, located.span, &located.parts, entity_type);
+        let unbound = entity_type == EntityType::Service && bare_port(&located.value).is_some();
+        let main = self.drafts.len();
+        self.drafts.push(Draft {
+            rule: Some(rule.index),
+            block: located.block,
+            span: located.span,
+            parts: located.parts,
+            raw: located.raw,
+            value: located.value,
+            entity_type,
+            attributes,
+            parent: None,
+            parent_id: None,
+            role: Role::Main,
+            confidence,
+            partial,
+            unbound,
+            bind_group: bind.as_ref().map(|(group, _)| group.clone()),
+            bind_role: bind.as_ref().map(|(_, role)| role.clone()),
+            scope: ScopeChoice::NotScoped,
+        });
+
+        for (nested, located) in children {
+            if located.value.len() > rule.max_len {
+                self.stats.dropped_oversize += 1;
+                continue;
+            }
+            let masked = is_maskable(nested.entity_type) && located.value.chars().any(is_mask_char);
+            let mut attributes = Vec::with_capacity(nested.attributes.len() + 1);
+            for attribute in &nested.attributes {
+                if let Some(value) =
+                    attribute_value(&attribute.source, value_captures, key_captures)
+                {
+                    push_attribute(&mut attributes, &attribute.name, &value);
+                }
+            }
+            push_attribute(&mut attributes, "nested_rel", nested.nested_rel);
+            let unbound =
+                nested.entity_type == EntityType::Service && bare_port(&located.value).is_some();
+            self.drafts.push(Draft {
+                rule: Some(rule.index),
+                block: located.block,
+                span: located.span,
+                parts: located.parts,
+                raw: located.raw,
+                value: located.value,
+                entity_type: nested.entity_type,
+                attributes,
+                parent: Some(main),
+                parent_id: Some(parent_id.clone()),
+                role: Role::Child,
+                confidence,
+                partial: rule.declares_partial || masked,
+                unbound,
+                bind_group: None,
+                bind_role: None,
+                scope: ScopeChoice::NotScoped,
+            });
+        }
+
+        // 同级键：同一父块、键路径前缀相同的并列键里，末段等于绑定键名的那一块，它的值另产出一个提及。
+        if let Some((group, _)) = &bind {
+            let prefix = key_prefix(block.key.as_deref().unwrap_or(""));
+            for binding in &rule.bind_siblings {
+                for other in self.unit.clone() {
+                    let other_block = &self.buffer[other];
+                    if other == located.block || other_block.parent_seq != block.parent_seq {
+                        continue;
+                    }
+                    let Some(other_key) = other_block.key.as_deref() else {
+                        continue;
+                    };
+                    if !prefix.eq_ignore_ascii_case(key_prefix(other_key))
+                        || !key_last_segment(other_key).eq_ignore_ascii_case(&binding.key)
+                    {
+                        continue;
+                    }
+                    let Some(span) = trimmed_span(&other_block.text) else {
+                        continue;
+                    };
+                    let value =
+                        other_block.text[span.start as usize..span.end as usize].to_string();
+                    if value.len() > rule.max_len {
+                        self.stats.dropped_oversize += 1;
+                        continue;
+                    }
+                    if rule.exclude.iter().any(|regex| regex.is_match(&value)) {
+                        continue;
+                    }
+                    let masked =
+                        is_maskable(binding.entity_type) && value.chars().any(is_mask_char);
+                    let mut attributes = Vec::new();
+                    push_attribute(
+                        &mut attributes,
+                        "nested_rel",
+                        nested_rel_name(binding.relation),
+                    );
+                    self.drafts.push(Draft {
+                        rule: Some(rule.index),
+                        block: other,
+                        span,
+                        parts: Vec::new(),
+                        raw: value.clone(),
+                        value,
+                        entity_type: binding.entity_type,
+                        attributes,
+                        parent: Some(main),
+                        parent_id: Some(parent_id.clone()),
+                        role: Role::Sibling,
+                        confidence,
+                        partial: rule.declares_partial || masked,
+                        unbound: false,
+                        bind_group: Some(group.clone()),
+                        bind_role: Some(key_last_segment(other_key).to_string()),
+                        scope: ScopeChoice::NotScoped,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ext_001_whole_word_checks_ascii_boundaries_only() {
+        let text = "chroot root root_x";
+        assert_eq!(&text[2..6], "root");
+        assert!(!whole_word(text, 2, 6), "前面是字母");
+        assert!(whole_word(text, 7, 11));
+        assert!(!whole_word(text, 12, 16), "后面是下划线");
+        assert!(!whole_word("1root", 1, 5), "前面是数字");
+        assert!(whole_word("-root-", 1, 5), "连字符不是单词字符");
+        assert!(whole_word("中文root中文", 6, 10), "汉字不是 ASCII 单词字符");
+        assert!(
+            whole_word("@example.com", 0, 12),
+            "词条以非字母数字开头时不查前面"
+        );
+        assert!(
+            !whole_word("x@example.comm", 1, 13),
+            "结尾是字母，后面不能跟字母数字"
+        );
+        assert!(whole_word("x@example.com", 1, 13), "到文本末尾");
+    }
+
+    #[test]
+    fn ext_002_bind_group_hash_is_lowercased_and_32_hex_chars() {
+        assert_eq!(
+            bind_group_id("doc", Some("blk_p"), "Spring.DataSource."),
+            bind_group_id("doc", Some("blk_p"), "spring.datasource."),
+            "前缀不分大小写"
+        );
+        assert_ne!(
+            bind_group_id("doc", Some("blk_p"), "spring.datasource."),
+            bind_group_id("doc", None, "spring.datasource.")
+        );
+        assert_eq!(bind_group_id("doc", None, "a.").len(), 32);
+    }
+}

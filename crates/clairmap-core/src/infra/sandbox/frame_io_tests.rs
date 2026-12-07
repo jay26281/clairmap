@@ -101,7 +101,7 @@ fn sbx_006_four_gib_length_header_allocates_nothing() {
 
 #[test]
 fn sbx_006_unknown_frame_kinds_are_rejected_and_the_byte_is_not_kept() {
-    for kind in [0x00, 0x0E, 0x7F, 0xAB, 0xFF] {
+    for kind in [0x00, 0x0F, 0x7F, 0xAB, 0xFF] {
         let mut stream = raw_header(1, kind);
         stream.push(b'x');
         let mut reader = FrameReader::new(Cursor::new(stream));

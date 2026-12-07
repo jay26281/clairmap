@@ -348,6 +348,7 @@ fn task_for(input: &[u8]) -> Task {
         read_block: 65_536,
         limits: limits(),
         passwords: None,
+        yara: None,
         ocr: None,
     }
 }

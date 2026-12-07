@@ -1,0 +1,97 @@
+{
+  "$defs": {
+    "YaraCompileError": {
+      "additionalProperties": false,
+      "description": "一条 YARA 编译错误：下标、错误代码、行号。",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/YaraErrorCode",
+          "description": "错误代码。"
+        },
+        "index": {
+          "description": "出错的源码下标（`task.yara.sources[].index`）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "line": {
+          "description": "在该条源码里的行号（从 1 起）；取不到时为空。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "index",
+        "code"
+      ],
+      "type": "object"
+    },
+    "YaraErrorCode": {
+      "description": "YARA 编译错误的代码（不回自由文本）。",
+      "oneOf": [
+        {
+          "const": "syntax",
+          "description": "语法错误。",
+          "type": "string"
+        },
+        {
+          "const": "unknown_identifier",
+          "description": "引用了未定义的标识符。",
+          "type": "string"
+        },
+        {
+          "const": "module_not_allowed",
+          "description": "`import` 了模块（M1 只开 YARA 语言本身，任何模块都按编译错误处理）或 `include`（会读文件）。",
+          "type": "string"
+        },
+        {
+          "const": "too_complex",
+          "description": "规则过于复杂（超过引擎的限制）。",
+          "type": "string"
+        },
+        {
+          "const": "unsupported",
+          "description": "引擎不支持的构造。",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "其他错误。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:worker.classified:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`classified`：worker → 核心，YARA 分类任务的结果（ADR-0039 D92 第 2 点）。\n\n只回命中规则的**下标**与编译错误的下标、错误代码、行号，不回任何自由文本；标签由核心按规则包里该规则声明的 `tags` 生成，\n不读 YARA 源码里的 tag。",
+  "properties": {
+    "errors": {
+      "description": "编译错误。",
+      "items": {
+        "$ref": "#/$defs/YaraCompileError"
+      },
+      "type": "array"
+    },
+    "hits": {
+      "description": "命中的规则下标（`task.yara.sources[].index`），升序、去重。",
+      "items": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "maxItems": 4096,
+      "type": "array"
+    }
+  },
+  "required": [
+    "hits"
+  ],
+  "title": "Classified",
+  "type": "object"
+}

@@ -73,6 +73,7 @@ cargo xtask ci
 
 `cargo xtask help` 列出全部开发任务。常用的几个：
 
-- `cargo xtask ci`：提交前的全量检查（fmt，秒级的 Schema、本体、需求、架构、追溯检查，然后是 clippy 与 test；Windows 上还有 C 运行库导入检查与崩溃矩阵两步，后者约 2–3 分钟；最后是缩小规模的导入冒烟）。
+- `cargo xtask ci`：提交前的全量检查（fmt，秒级的 Schema、本体、需求、架构、追溯检查，然后是 clippy、抽取评测的回归检查（几分钟）与 test；Windows 上还有 C 运行库导入检查与崩溃矩阵两步，后者约 2–3 分钟；最后是缩小规模的导入冒烟）。
 - `cargo xtask schema`（生成 `schemas/`）、`reqs`（需求文档与验收记录的写法）、`trace`（需求—测试追溯矩阵）、`arch`（架构与安全规则，含 R11、R12 与 `deny.toml` 的 `bans`）。
 - `cargo xtask bench-import --files <N> --size-mb <M>`：导入基准，`--files` 上限 5,000,000（与 `import.max_files` 缺省一致）；10 万文件的手工验收结果见 [docs/acceptance/M1.md](docs/acceptance/M1.md)。
+- `cargo xtask eval-extract --worker <生产形态的 worker> --check --no-ocr`：抽取评测，按语料标注报各类型的召回与精确率，并与 `testdata/eval/extract-baseline.json` 比较；`cargo xtask bench-extract`：抽取吞吐基准（调试构建的数字不作结论，量的时候用 `cargo run --release -p xtask -- bench-extract`）。

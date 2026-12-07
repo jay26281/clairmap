@@ -1,0 +1,113 @@
+{
+  "industry": "finance-bank",
+  "organization": {
+    "full_name": "澜川商业银行股份有限公司",
+    "short_name": "澜川银行",
+    "english_name": "Lanchuan Commercial Bank Co., Ltd.",
+    "uscc": "91440305L72FXTH62L"
+  },
+  "generator": "testdata/generators/finance-bank.py",
+  "files": [
+    {
+      "path": "negative/ci_build_20240520.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "Jenkins 构建日志（误报反例）：Java 包名与 import、logger 名、版本号、12:30 一类时间、git 提交号、UUID、形似域名的文件名与 15 位 Luhn 数字，不埋设 app_id、service、file_hash 等类型",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.12.5.31",
+          "where": "「Started by user」行的构建代理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "domain",
+          "value": "nexus.lanchuan-bank.example",
+          "where": "Downloading from nexus 行",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "person",
+          "value": "崔兰",
+          "where": "「Started by user」行"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "negative/PaymentService.java",
+      "appendix_b": "源代码与脚本",
+      "format": "java",
+      "scenario": "快捷支付网关调用的 Java 源码（误报反例）：package 与 import、logger 名、四段数字版本号、12:30 与 3:2、配置键默认值、UUID 与 40 位十六进制的正则，不埋设 app_id、service、file_hash 等类型",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "pay-gw.lanchuan-bank.example",
+          "where": "常量 GATEWAY",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.12.7.40",
+          "where": "常量 NODE",
+          "fictional_grade": "A"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "negative/运维周报_第20周.md",
+      "appendix_b": "纯文本与日志",
+      "format": "md",
+      "scenario": "运维周报（误报反例）：时间 12:30、日期、比分、端口范围与 any、版本号、提交号、/etc/passwd 与形似域名的文件名，不埋设 service、web_path、file_hash 等类型",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.12.5.31",
+          "where": "周一条目",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "department",
+          "value": "网络运维部",
+          "where": "标题与责任人栏"
+        },
+        {
+          "type": "person",
+          "value": "汪婷华",
+          "where": "责任人栏"
+        }
+      ],
+      "risks": []
+    }
+  ],
+  "gaps": [
+    {
+      "format": "xlsb",
+      "reason": "BIFF12 二进制工作簿：没有可用的写入器，自行实现后也无法用 Excel 验证"
+    },
+    {
+      "format": "ppt",
+      "reason": "PowerPoint 97 二进制记录树无生成工具，自行实现无法用 PowerPoint 验证"
+    },
+    {
+      "format": "wps",
+      "reason": "WPS 文字二进制格式没有公开规范，也没有 WPS 可供验证"
+    },
+    {
+      "format": "dps",
+      "reason": "WPS 演示二进制格式与 ppt 同构，同样无法生成"
+    },
+    {
+      "format": "evtx",
+      "reason": "EVTX 为分块 + BinXML 模板的二进制格式，带 CRC；没有写入工具，且不允许导出本机真实日志"
+    },
+    {
+      "format": "mdb",
+      "reason": "Jet / ACE 格式未公开，没有写入工具"
+    }
+  ]
+}
