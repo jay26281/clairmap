@@ -477,3 +477,7 @@
   - `key export` 的读回本身出错时同样给出 `NO_ACL_SUPPORT` 警告（此前不警告）：只有确认能限制才不警告。
   - 数据目录里的 `client.json`、`project.key` 改用尽力版（`keystore::files::Home::DataDir`），数据目录放在这类卷上的行为不变。
   - 注释与文档里“vfat / exfat 对收紧权限位返回 EPERM”按实测改写；测试在临时目录落在这类卷上时按实际文件系统断言或如实跳过。
+- 切片 8 a4：规则与抽取命令（`rule list/show/test/check/import/enable/disable`、`extract run/status`、`mention list/show`），
+  解析之后自动接续抽取（`import`、`parse run`、`doc reparse` 的摘要多一行抽取结果），`doc show` 的抽取一节与处理链的阶段列，
+  `doctor` 新增 `RULE_PACK_INVALID` / `RULE_PACK_UNSIGNED` / `EXTRACT_STALE` / `EXTRACT_META_NEWER`，遮挡模式覆盖提及与规则试跑；
+  规则包签名载荷里的数字按 RFC 8785 第 3.2.2.3 节输出（`ryu-js`，裁决 V10），审计事件用的 JCS 仍拒绝浮点数。

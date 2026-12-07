@@ -876,6 +876,13 @@ fn doc_show(engine: &Engine, params: &DocShowParams) -> Result<DocumentDetail, C
     detail.chain = parts.chain;
     // `--content` 而没有生效的解析结果（暂不支持、失败、还没解析）时为空，渲染层说明原因。
     detail.content = parts.content;
+    // 抽取一节（ADR-0039 D99 第 1 点）：状态、按类型的提及数、文档标签；从没排过抽取任务时为空。
+    detail.extraction = session
+        .db
+        .read(|view| {
+            crate::modules::extract::document_extraction(view, &detail.document.document_id)
+        })
+        .map_err(super::extract::store_failure)?;
     // 提示（切片 5，ADR-0036 D62 第 3 点、D63 第 5 点）：等待口令的任务数与本文档所在树里被暂缓的任务数；都没有时不出现。
     // “所在位置”由 `ingest::document_detail` 填（它读出处表）。
     detail.hints = session

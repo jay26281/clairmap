@@ -19,7 +19,7 @@ use clairmap_rules::pack::{
 use super::backend::{DictInfo, PackInfo, RulesetComposition};
 use crate::infra::crypto::keystore::verify_signature;
 use crate::infra::db::{Query, SqlError, hex_lower};
-use crate::modules::audit::jcs_canonicalize;
+use crate::modules::audit::jcs_canonicalize_floats;
 
 /// 官方规则包的签名公钥表：（密钥 ID，公钥）。M1 为空——还没有单独发布的官方包；`clairmap.` 前缀的包 ID 留给官方，
 /// 导入的包用这个前缀而没有有效官方签名时拒绝（D96 第 3 点、V7）。
@@ -30,7 +30,7 @@ use crate::modules::audit::jcs_canonicalize;
 pub(crate) const OFFICIAL_RULE_KEYS: &[(&str, [u8; 32])] = &[];
 
 /// 导入的包数的上限（D96 第 4 点：`rule import` 拒绝第 65 个；装配时超出的也跳过并记进报告）。
-const MAX_IMPORTED_PACKS: usize = 64;
+pub(super) const MAX_IMPORTED_PACKS: usize = 64;
 
 /// 官方保留的包 ID 前缀。
 const OFFICIAL_PREFIX: &str = "clairmap.";
@@ -217,8 +217,9 @@ pub(crate) fn active_ruleset(
 
 /// 导入包的签名状态：Ed25519 覆盖去掉 `signature` 后的 JSON 形态的 JCS（D96 第 3 点）。
 ///
-/// 注意：审计模块的 JCS 是受限子集，**遇到浮点数就报错**（审计事件里不出现浮点数）；规则包里的 `Rule.confidence` 是浮点数，
-/// 所以带 `confidence` 的包目前验不了签（按 [`SignatureState::Invalid`] 处理，只提醒不拒绝）。要支持它得先扩 JCS 的数字格式化。
+/// 规则包里有 `Rule.confidence` 与 `ContextBoost.weight` 两个小数（契约里是 `f64`），签名载荷的数字按 RFC 8785
+/// 第 3.2.2.3 节（ECMAScript 的 Number 序列化）输出（裁决 V10）；审计事件用的 [`crate::modules::audit::jcs_canonicalize`]
+/// 仍然拒绝浮点。
 #[allow(
     dead_code,
     reason = "切片 8：s8-a4 登记命令、s8-b4 接入分类前没有模块外的调用方"
@@ -240,7 +241,7 @@ pub(crate) fn signature_state(pack: &RulePack) -> SignatureState {
     let Ok(value) = <[u8; 64]>::try_from(bytes.as_slice()) else {
         return SignatureState::Invalid;
     };
-    let Ok(payload) = jcs_canonicalize(&signing_payload_json(pack)) else {
+    let Ok(payload) = jcs_canonicalize_floats(&signing_payload_json(pack)) else {
         return SignatureState::Invalid;
     };
     if verify_signature(public_key, payload.as_bytes(), &value) {
@@ -343,10 +344,10 @@ rules = []
             .expect("登记导入的包");
     }
 
-    /// 给包文本加上测试密钥的签名（覆盖去掉 `signature` 后的 JSON 形态的 JCS）。
+    /// 给包文本加上测试密钥的签名（覆盖去掉 `signature` 后的 JSON 形态的 JCS，数字按 RFC 8785 输出）。
     fn signed_toml(toml_text: &str) -> String {
         let mut pack = parse_pack(toml_text, &LoadLimits::USER).expect("测试包可以解析");
-        let payload = jcs_canonicalize(&signing_payload_json(&pack)).expect("JCS");
+        let payload = jcs_canonicalize_floats(&signing_payload_json(&pack)).expect("JCS");
         let signature = SigningKey::from_bytes(&TEST_RULE_KEY_SEED).sign(payload.as_bytes());
         pack.signature = Some(Signature {
             algorithm: "ed25519".to_string(),
@@ -419,6 +420,62 @@ rules = []
         let mut other = parsed.clone();
         other.signature.as_mut().expect("有签名").key_id = "someone-elses-key".to_string();
         assert_eq!(signature_state(&other), SignatureState::Invalid);
+    }
+
+    /// 带小数（`confidence = 0.8`、`context.weight`）的包用测试密钥签名后验签通过：签名载荷里的数字按 RFC 8785
+    /// 第 3.2.2.3 节输出（裁决 V10）。
+    // REQ: EXT-005
+    #[test]
+    fn ext_005_signed_pack_with_confidence_verifies() {
+        const WITH_CONFIDENCE: &str = r#"
+format_version = 1
+id = "example.confidence"
+name = "带小数的包"
+version = "1.0.0"
+
+[[rules]]
+id = "secret"
+name = "口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.8
+[rules.matcher]
+type = "regex"
+pattern = "(?i)password[ \\t]*=[ \\t]*(?P<v>[^ \\t]+)"
+value_group = "v"
+[rules.context]
+keywords = ["口令", "密码"]
+window = 64
+weight = 0.25
+[[rules.examples.positive]]
+text = "password = example-value"
+[[rules.examples.negative]]
+text = "没有键值"
+"#;
+        let project = TestProject::new();
+        let signed = signed_toml(WITH_CONFIDENCE);
+        import_pack(&project, "example.confidence", &signed, true);
+        let parsed = parse_pack(&signed, &LoadLimits::USER).expect("解析");
+        assert_eq!(signature_state(&parsed), SignatureState::Valid);
+        // 签名载荷里确实有小数，且按 ECMAScript 的数字序列化输出。
+        let payload = jcs_canonicalize_floats(&signing_payload_json(&parsed)).expect("JCS");
+        assert!(payload.contains("\"confidence\":0.8"), "{payload}");
+        assert!(payload.contains("\"weight\":0.25"), "{payload}");
+        assert!(!payload.contains("0.800000"), "{payload}");
+        let active = assemble(&project);
+        assert!(active.skipped.is_empty(), "{:?}", active.skipped);
+        let pack = active
+            .composition
+            .packs
+            .iter()
+            .find(|pack| pack.id == "example.confidence")
+            .expect("包在组成里");
+        assert!(pack.signed, "带有效签名");
+        // 改一个数字后签名失效（验签覆盖数字）。
+        let tampered = signed.replace("weight = 0.25", "weight = 0.26");
+        let tampered = parse_pack(&tampered, &LoadLimits::USER).expect("解析");
+        assert_eq!(signature_state(&tampered), SignatureState::Invalid);
     }
 
     /// 签名无效（改了包内容、或签名值不是 64 字节 base64）的导入包：按未签名处理，照常进规则集，报告里有一条 `bad_signature` 告警。

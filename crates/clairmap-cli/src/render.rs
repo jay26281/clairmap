@@ -15,6 +15,10 @@ use clairmap_contracts::config_cmd::{
     ConfigChangeResult, ConfigEntry, ConfigList, ConfigSource, ConfigValueType,
     ProjectConfigChangeResult,
 };
+use clairmap_contracts::extract_cmd::{
+    ExtractStatus, ExtractSummary, ExtractTrigger, ExtractUnavailable, MentionDetail, MentionFlag,
+    MentionList,
+};
 use clairmap_contracts::ingest::{
     BatchCounts, BatchInfo, BatchList, DocumentDetail, DocumentList, DocumentLocation,
     DocumentProvenance, DuplicateInfo, ImportItem, ImportReport, ProvenanceEntry, codes,
@@ -29,6 +33,10 @@ use clairmap_contracts::password_cmd::{PasswordAddResult, PasswordList, Password
 use clairmap_contracts::project::{
     DestroyedProject, ProjectDetail, ProjectList, ProjectSetResult, ProjectSource,
     ProjectStateResult, ProjectStatus, ProjectSummary, ProjectUseResult,
+};
+use clairmap_contracts::rule_cmd::{
+    MatcherKind, PackIssue, PackOrigin, RuleCheckReport, RuleDetail, RuleImportResult, RuleList,
+    RuleTestResult, RuleToggleResult, SampleFailure, SampleFailureKind, SampleReport,
 };
 use clairmap_contracts::system::{
     ClientInfo, DoctorFinding, DoctorReport, FileInfo, FindingLevel, InitReport, InitStatus,
@@ -162,6 +170,61 @@ pub(crate) const RENDERERS: &[(&str, Renderer)] = &[
     ("parse.clear-cache", |data| {
         serde_json::from_value(data.clone())
             .map(|result: ParseCacheCleared| parse_clear_cache(&result))
+            .ok()
+    }),
+    ("extract.run", |data| {
+        serde_json::from_value(data.clone())
+            .map(|summary: ExtractSummary| extract_summary(&summary))
+            .ok()
+    }),
+    ("extract.status", |data| {
+        serde_json::from_value(data.clone())
+            .map(|status: ExtractStatus| extract_status(&status))
+            .ok()
+    }),
+    ("mention.list", |data| {
+        serde_json::from_value(data.clone())
+            .map(|list: MentionList| mention_list(&list))
+            .ok()
+    }),
+    ("mention.show", |data| {
+        serde_json::from_value(data.clone())
+            .map(|detail: MentionDetail| mention_show(&detail))
+            .ok()
+    }),
+    ("rule.list", |data| {
+        serde_json::from_value(data.clone())
+            .map(|list: RuleList| rule_list(&list))
+            .ok()
+    }),
+    ("rule.show", |data| {
+        serde_json::from_value(data.clone())
+            .map(|detail: RuleDetail| rule_show(&detail))
+            .ok()
+    }),
+    ("rule.test", |data| {
+        serde_json::from_value(data.clone())
+            .map(|result: RuleTestResult| rule_test(&result))
+            .ok()
+    }),
+    ("rule.check", |data| {
+        serde_json::from_value(data.clone())
+            .map(|report: RuleCheckReport| rule_check(&report))
+            .ok()
+    }),
+    ("rule.import", |data| {
+        serde_json::from_value(data.clone())
+            .map(|result: RuleImportResult| rule_import(&result))
+            .ok()
+    }),
+    ("rule.enable", |data| {
+        serde_json::from_value(data.clone())
+            .map(|result: RuleToggleResult| rule_toggle(&result))
+            .ok()
+    }),
+    ("rule.disable", |data| {
+        serde_json::from_value(data.clone())
+            .map(|result: RuleToggleResult| rule_toggle(&result))
             .ok()
     }),
     ("password.add", |data| {
@@ -1448,6 +1511,10 @@ fn doc_show(detail: &DocumentDetail, content_requested: bool) -> String {
             }
         }
     }
+    // 抽取一节（ADR-0039 D99 第 1 点）：从没排过抽取任务时没有。
+    if let Some(extraction) = &detail.extraction {
+        text.push_str(&doc::extraction(extraction));
+    }
     // 提示（D62 第 3 点、D63 第 5 点）：等待口令、已暂缓。
     if let Some(hints) = &detail.hints {
         if let Some(waiting) = hints.awaiting_credentials {
@@ -1742,7 +1809,47 @@ fn parse_summary(summary: &ParseSummary) -> String {
     if summary.limit_reached {
         out.push_str("  达到 --limit 的数量，队列里还有任务；再运行一次继续。\n");
     }
+    // 解析之后自动接续的抽取（ADR-0039 D93 第 4 点）：一行结果；没有接续时没有这一行。
+    if let Some(extract) = &summary.extract {
+        out.push_str(&extract_line(extract));
+    }
     out
+}
+
+/// 解析摘要里的抽取一行：只有计数与是否中断。
+fn extract_line(summary: &ExtractSummary) -> String {
+    if let Some(unavailable) = summary.unavailable {
+        return match unavailable {
+            ExtractUnavailable::MetaNewer => {
+                "抽取没有开始（自动）：库由更新的程序写入；运行 clairmap doctor 查看原因\n"
+                    .to_string()
+            }
+            ExtractUnavailable::RulesetInvalid => {
+                "抽取没有开始（自动）：规则集不可用；运行 clairmap doctor 查看原因\n".to_string()
+            }
+        };
+    }
+    let mut line = format!(
+        "抽取（{}）：处理 {} 个文档，成功 {}，失败 {}，超时 {}；新增提及 {}，更新 {}，退役 {}{}",
+        trigger_label_extract(summary.trigger),
+        summary.documents,
+        summary.done,
+        summary.failed,
+        summary.timeout,
+        summary.mentions_new,
+        summary.mentions_updated,
+        summary.mentions_retired,
+        if summary.interrupted {
+            "；已中断，其余任务留在队列里"
+        } else {
+            ""
+        }
+    );
+    if summary.remaining > 0 {
+        line.push_str(&format!("；队列里还有 {} 个抽取任务", summary.remaining));
+    }
+    line.push('\n');
+    line
 }
 
 /// `parse status` 的文本输出。
@@ -1833,6 +1940,807 @@ fn parse_status(status: &ParseStatus) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------
+// 抽取、提及与规则（ADR-0039 D99；切片 8）
+// ---------------------------------------------------------------------------------------------
+
+/// 枚举在 JSON 里的文本（`ip`、`regex`、`low`）。做成宏：`serde` 不是本 crate 的直接依赖，泛型函数写不出
+/// `Serialize` 约束，只能在调用点让 `serde_json::to_value` 去证。
+macro_rules! code_of {
+    ($value:expr) => {
+        serde_json::to_value(&$value)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_else(|| "?".to_string())
+    };
+}
+
+fn short_fingerprint(fingerprint: &str) -> String {
+    fingerprint.get(..12).unwrap_or(fingerprint).to_string()
+}
+
+fn flag_label(flag: MentionFlag) -> &'static str {
+    match flag {
+        MentionFlag::Example => "示例值",
+        MentionFlag::Partial => "掩码值",
+        MentionFlag::Unbound => "未绑定端口",
+    }
+}
+
+fn trigger_label_extract(trigger: ExtractTrigger) -> &'static str {
+    match trigger {
+        ExtractTrigger::Auto => "自动",
+        ExtractTrigger::Manual => "手动",
+    }
+}
+
+/// 一次抽取运行的结果数据。只有计数、枚举与指纹。
+fn extract_summary(summary: &ExtractSummary) -> String {
+    if let Some(unavailable) = summary.unavailable {
+        return match unavailable {
+            ExtractUnavailable::MetaNewer => {
+                "抽取没有开始：库由更新的程序写入（规范值版本或本体修订号比程序新）；运行 clairmap doctor 查看原因\n"
+                    .to_string()
+            }
+            ExtractUnavailable::RulesetInvalid => {
+                "抽取没有开始：规则集不可用（导入的规则包加载失败）；运行 clairmap doctor 查看原因\n"
+                    .to_string()
+            }
+        };
+    }
+    let mut out = format!(
+        "抽取完成（{}）：处理 {} 个文档，成功 {}，失败 {}，超时 {}，截断 {}\n",
+        trigger_label_extract(summary.trigger),
+        summary.documents,
+        summary.done,
+        summary.failed,
+        summary.timeout,
+        summary.truncated
+    );
+    out.push_str(&format!(
+        "  新增提及 {}，更新 {}，退役 {}，降噪压掉 {}；文档标签新增 {}，退役 {}\n",
+        summary.mentions_new,
+        summary.mentions_updated,
+        summary.mentions_retired,
+        summary.suppressed,
+        summary.tags_new,
+        summary.tags_retired
+    ));
+    out.push_str(&format!(
+        "  规则集 {}（canon_v {}）\n",
+        short_fingerprint(&summary.ruleset),
+        summary.canon_v
+    ));
+    if let Some(classify) = &summary.classify {
+        if classify.engine_available {
+            out.push_str(&format!(
+                "  分类：扫描 {} 个文档，成功 {}，失败 {}，超过大小上限跳过 {}\n",
+                classify.documents, classify.done, classify.failed, classify.skipped_size
+            ));
+        } else {
+            out.push_str("  分类：YARA 引擎不可用，没有扫描\n");
+        }
+    }
+    if summary.interrupted {
+        out.push_str("  抽取被中断：进行中的文档没有提交；其余任务留在队列里，之后运行 clairmap extract run 接着抽取。\n");
+    }
+    if summary.remaining > 0 {
+        out.push_str(&format!(
+            "  队列里还有 {} 个抽取任务：运行 clairmap extract run 继续\n",
+            summary.remaining
+        ));
+    }
+    if summary.documents > 0 {
+        out.push_str("  查看提及：clairmap mention list\n");
+    }
+    out
+}
+
+/// `extract status` 的文本输出。
+fn extract_status(status: &ExtractStatus) -> String {
+    let mut out = String::new();
+    let labels: &[(&str, &str)] = &[
+        ("queued", "排队"),
+        ("running", "进行中"),
+        ("done", "成功"),
+        ("failed", "失败"),
+    ];
+    let parts: Vec<String> = labels
+        .iter()
+        .filter_map(|(state, label)| {
+            status
+                .tasks
+                .iter()
+                .find(|task| task.state == *state)
+                .map(|task| format!("{label} {}", task.count))
+        })
+        .collect();
+    if parts.is_empty() {
+        out.push_str("抽取队列：空（没有抽取与分类任务）\n");
+    } else {
+        out.push_str(&format!("抽取队列：{}\n", parts.join("，")));
+    }
+    if !status.failures.is_empty() {
+        out.push_str(&format!(
+            "失败原因：{}\n",
+            status
+                .failures
+                .iter()
+                .map(|item| format!("{} {}", safe_display(&item.reason), item.count))
+                .collect::<Vec<_>>()
+                .join("，")
+        ));
+    }
+    if status.mentions.is_empty() {
+        out.push_str("提及：还没有\n");
+    } else {
+        out.push_str(&format!(
+            "提及：{}\n",
+            status
+                .mentions
+                .iter()
+                .map(|item| format!("{} {}", item.entity_type.name_zh(), item.count))
+                .collect::<Vec<_>>()
+                .join("，")
+        ));
+    }
+    let mut flags = Vec::new();
+    if status.flags.example > 0 {
+        flags.push(format!("示例值 {}", status.flags.example));
+    }
+    if status.flags.partial > 0 {
+        flags.push(format!("掩码值 {}", status.flags.partial));
+    }
+    if status.flags.unbound > 0 {
+        flags.push(format!("未绑定端口 {}", status.flags.unbound));
+    }
+    if !flags.is_empty() {
+        out.push_str(&format!("保留标记：{}\n", flags.join("，")));
+    }
+    if !status.tags.is_empty() {
+        out.push_str(&format!(
+            "文档标签：{}\n",
+            status
+                .tags
+                .iter()
+                .map(|tag| format!("{} {}", safe_display(&tag.tag), tag.count))
+                .collect::<Vec<_>>()
+                .join("，")
+        ));
+    }
+    out.push_str(&format!(
+        "已抽取的文档：{}；按旧规则集抽取：{}",
+        status.documents_extracted, status.documents_stale
+    ));
+    if status.documents_stale > 0 {
+        out.push_str("（运行 clairmap extract run --stale 重抽取）");
+    }
+    out.push('\n');
+    out.push_str(&format!(
+        "规则集指纹：{}（30 字符）；canon_v {}，本体修订 {}",
+        short_fingerprint(&status.ruleset),
+        status.canon_v,
+        status.ontology_revision
+    ));
+    if let Some(db) = status.db_canon_v {
+        out.push_str(&format!("；库里的 canon_v {db}"));
+    }
+    if let Some(db) = status.db_ontology_revision {
+        out.push_str(&format!("，本体修订 {db}"));
+    }
+    out.push('\n');
+    if status.yara_rules > 0 {
+        out.push_str(&format!("启用的 YARA 规则：{}\n", status.yara_rules));
+    }
+    out
+}
+
+/// `mention list` 的文本输出：类型、值、规则、置信度、标记。值经转义（控制字符显示成可见的代号）。
+fn mention_list(list: &MentionList) -> String {
+    let mut out = String::new();
+    if list.masked {
+        out.push_str("（遮挡模式：秘密类型的值已遮挡）\n");
+    }
+    if list.items.is_empty() {
+        out.push_str("没有符合条件的提及。\n");
+        return out;
+    }
+    out.push_str(&format!("共列出 {} 条提及：\n", list.items.len()));
+    out.push_str("  类型  值  规则  置信度  标记\n");
+    for row in &list.items {
+        out.push_str(&format!(
+            "  {}  {}  {}  {:.2}  {}\n",
+            row.entity_type.name_zh(),
+            safe_display(&row.raw),
+            row.rule
+                .as_deref()
+                .map_or_else(|| "—".to_string(), safe_display),
+            row.confidence,
+            mention_flags(&row.flags, row.retired)
+        ));
+    }
+    if let Some(cursor) = &list.next_cursor {
+        out.push_str(&format!(
+            "  还有下一页：clairmap mention list --cursor {}\n",
+            safe_display(cursor)
+        ));
+    }
+    out
+}
+
+fn mention_flags(flags: &[MentionFlag], retired: bool) -> String {
+    let mut labels: Vec<&str> = flags.iter().map(|flag| flag_label(*flag)).collect();
+    if retired {
+        labels.push("已退役");
+    }
+    if labels.is_empty() {
+        "—".to_string()
+    } else {
+        labels.join("、")
+    }
+}
+
+/// `mention show` 的文本输出。
+fn mention_show(detail: &MentionDetail) -> String {
+    let mention = &detail.mention;
+    let mut out = String::new();
+    if detail.masked {
+        out.push_str("（遮挡模式：秘密类型的值已遮挡）\n");
+    }
+    out.push_str(&format!(
+        "提及 {}（{}，置信度 {:.2}）{}\n",
+        safe_display(&mention.id),
+        mention.entity_type.name_zh(),
+        mention.confidence,
+        if detail.retired {
+            "（已退役）"
+        } else {
+            ""
+        }
+    ));
+    out.push_str(&format!("  值：{}\n", safe_display(&mention.raw)));
+    if !mention.normalized.is_empty() {
+        out.push_str(&format!(
+            "  规范值：{}\n",
+            safe_display(&mention.normalized)
+        ));
+    }
+    if let Some(rule) = &mention.extractor.rule {
+        out.push_str(&format!("  规则：{}\n", safe_display(rule)));
+    }
+    out.push_str(&format!(
+        "  文档：{}  块：{}  区间：{}..{}\n",
+        safe_display(&mention.document_id),
+        safe_display(&mention.block_id),
+        mention.span.start,
+        mention.span.end
+    ));
+    out.push_str(&format!(
+        "  抽取器：{}@{}{}\n",
+        safe_display(&mention.extractor.id),
+        safe_display(&mention.extractor.version),
+        mention
+            .pack_version
+            .as_deref()
+            .map_or(String::new(), |version| format!(
+                "（包版本 {}）",
+                safe_display(version)
+            ))
+    ));
+    if !mention.attributes.is_empty() {
+        out.push_str(&format!(
+            "  属性：{}\n",
+            mention
+                .attributes
+                .iter()
+                .map(|attribute| format!(
+                    "{}={}",
+                    safe_display(&attribute.name),
+                    safe_display(&attribute.value)
+                ))
+                .collect::<Vec<_>>()
+                .join("，")
+        ));
+    }
+    if !detail.evidence.is_empty() {
+        out.push_str("  证据：\n");
+        for evidence in &detail.evidence {
+            let span = evidence
+                .span
+                .map(|span| format!("{}..{}", span.start, span.end))
+                .unwrap_or_else(|| "—".to_string());
+            out.push_str(&format!(
+                "    {}  {}  {}\n",
+                safe_display(&evidence.document_id),
+                safe_display(&evidence.block_id),
+                span
+            ));
+        }
+    }
+    if !detail.candidates.is_empty() {
+        out.push_str("  同一区间的其他候选：\n");
+        for row in &detail.candidates {
+            out.push_str(&format!(
+                "    {}  {}  {}  置信度 {:.2}\n",
+                row.entity_type.name_zh(),
+                safe_display(&row.raw),
+                row.rule
+                    .as_deref()
+                    .map_or_else(|| "—".to_string(), safe_display),
+                row.confidence
+            ));
+        }
+    }
+    if !detail.children.is_empty() {
+        out.push_str("  子提及：\n");
+        for row in &detail.children {
+            out.push_str(&format!(
+                "    {}  {}  {}  置信度 {:.2}\n",
+                row.entity_type.name_zh(),
+                safe_display(&row.raw),
+                row.rule
+                    .as_deref()
+                    .map_or_else(|| "—".to_string(), safe_display),
+                row.confidence
+            ));
+        }
+    }
+    out
+}
+
+/// 规则包来源、签名与状态。
+fn pack_origin_label(origin: PackOrigin) -> &'static str {
+    match origin {
+        PackOrigin::Builtin => "内置",
+        PackOrigin::Imported => "导入",
+    }
+}
+
+fn signed_label(pack_signed: bool, origin: PackOrigin) -> &'static str {
+    match (origin, pack_signed) {
+        (PackOrigin::Builtin, _) => "内置",
+        (_, true) => "已签名",
+        (_, false) => "未签名",
+    }
+}
+
+/// `rule list` 的文本输出。
+fn rule_list(list: &RuleList) -> String {
+    let mut out = String::new();
+    if list.packs.is_empty() {
+        out.push_str("还没有规则包。\n");
+        return out;
+    }
+    out.push_str(&format!("共 {} 个规则包：\n", list.packs.len()));
+    out.push_str("  包 ID  版本  来源  签名  状态  规则  告警\n");
+    for pack in &list.packs {
+        let state = if pack.invalid {
+            "加载失败（已跳过）".to_string()
+        } else if pack.enabled {
+            format!("启用 {}/{}", pack.enabled_rules, pack.rules)
+        } else {
+            format!("停用（规则 {}）", pack.rules)
+        };
+        out.push_str(&format!(
+            "  {}  {}  {}  {}  {}  {}{}\n",
+            safe_display(&pack.id),
+            safe_display(&pack.version),
+            pack_origin_label(pack.origin),
+            signed_label(pack.signed, pack.origin),
+            state,
+            pack.rules,
+            if pack.warnings > 0 {
+                format!("  告警 {}", pack.warnings)
+            } else {
+                String::new()
+            }
+        ));
+    }
+    if !list.rules.is_empty() {
+        out.push_str(&format!("\n规则（{} 条）：\n", list.rules.len()));
+        out.push_str("  引用  名称  类别  严重度  产出  匹配器  状态  样例\n");
+        for rule in &list.rules {
+            out.push_str(&format!(
+                "  {}  {}  {}  {}  {}  {}  {}  {}\n",
+                safe_display(&rule.reference),
+                safe_display(&rule.name),
+                code_of!(rule.category),
+                code_of!(rule.severity),
+                rule.produces.map_or("—", |kind| kind.name_zh()),
+                matcher_kind_label(rule.matcher),
+                if rule.enabled { "启用" } else { "停用" },
+                rule.samples
+            ));
+        }
+    }
+    out
+}
+
+fn matcher_kind_label(kind: MatcherKind) -> &'static str {
+    match kind {
+        MatcherKind::Keywords => "关键词",
+        MatcherKind::Regex => "正则",
+        MatcherKind::KeyValue => "键值",
+        MatcherKind::Yara => "YARA",
+    }
+}
+
+/// `rule show` 的文本输出。完整的定义（含样例文本）以 `--json` 取。
+fn rule_show(detail: &RuleDetail) -> String {
+    let pack = &detail.pack;
+    let mut out = format!(
+        "规则包 {}（{}，{}，{}；规则 {} 条，{}）\n",
+        safe_display(&pack.id),
+        safe_display(&pack.version),
+        pack_origin_label(pack.origin),
+        signed_label(pack.signed, pack.origin),
+        pack.rules,
+        if pack.invalid {
+            "加载失败（已跳过）".to_string()
+        } else if pack.enabled {
+            "启用".to_string()
+        } else {
+            "停用".to_string()
+        }
+    );
+    if let Some(rule) = &detail.rule {
+        out.push_str(&format!(
+            "\n规则 {}/{}（{}）\n",
+            safe_display(&pack.id),
+            safe_display(&rule.id),
+            safe_display(&rule.name)
+        ));
+        out.push_str(&format!(
+            "  类别 {}，严重度 {}，产出 {}，置信度 {}，最大长度 {}\n",
+            code_of!(rule.category),
+            code_of!(rule.severity),
+            rule.produces.map_or("—", |kind| kind.name_zh()),
+            rule.confidence
+                .map_or("缺省".to_string(), |value| format!("{value}")),
+            rule.max_len
+                .map_or("缺省".to_string(), |value| value.to_string())
+        ));
+        out.push_str(&format!("  匹配器：{}\n", matcher_text(&rule.matcher)));
+        if !rule.validators.is_empty() {
+            out.push_str(&format!(
+                "  校验器：{}\n",
+                rule.validators
+                    .iter()
+                    .map(|validator| code_of!(validator))
+                    .collect::<Vec<_>>()
+                    .join("、")
+            ));
+        }
+        if !rule.tags.is_empty() {
+            out.push_str(&format!(
+                "  标签：{}\n",
+                rule.tags
+                    .iter()
+                    .map(|tag| safe_display(tag))
+                    .collect::<Vec<_>>()
+                    .join("、")
+            ));
+        }
+        if let Some(context) = &rule.context {
+            let mut facts = Vec::new();
+            if !context.required.is_empty() {
+                facts.push(format!(
+                    "必需词 {}",
+                    context
+                        .required
+                        .iter()
+                        .map(|term| safe_display(term))
+                        .collect::<Vec<_>>()
+                        .join("、")
+                ));
+            }
+            if !context.keywords.is_empty() {
+                facts.push(format!(
+                    "加权词 {}（+{}）",
+                    context
+                        .keywords
+                        .iter()
+                        .map(|term| safe_display(term))
+                        .collect::<Vec<_>>()
+                        .join("、"),
+                    context.weight
+                ));
+            }
+            facts.push(format!("窗口 {} 字节", context.window));
+            out.push_str(&format!("  上下文：{}\n", facts.join("，")));
+        }
+        if !rule.attributes.is_empty() || !rule.nested.is_empty() || !rule.bind_siblings.is_empty()
+        {
+            out.push_str(&format!(
+                "  属性 {} 条，嵌套提及 {} 条，同级绑定 {} 条\n",
+                rule.attributes.len(),
+                rule.nested.len(),
+                rule.bind_siblings.len()
+            ));
+        }
+        out.push_str(&format!(
+            "  样例：正 {} 条，负 {} 条（完整定义用 --json 查看）\n",
+            rule.examples.positive.len(),
+            rule.examples.negative.len()
+        ));
+        for example in &rule.examples.positive {
+            out.push_str(&format!("    正：{}\n", safe_display(&example.text)));
+        }
+        for example in &rule.examples.negative {
+            out.push_str(&format!("    负：{}\n", safe_display(&example.text)));
+        }
+    }
+    out
+}
+
+/// 匹配器的文本形态：正则与关键词原样转义列出，YARA 只给源码大小（规则可能很长）。
+fn matcher_text(matcher: &clairmap_contracts::rulepack::Matcher) -> String {
+    use clairmap_contracts::rulepack::Matcher;
+    match matcher {
+        Matcher::Keywords {
+            terms,
+            dictionary,
+            case_insensitive,
+            whole_word,
+        } => {
+            let mut text = format!(
+                "关键词（{} 条：{}",
+                terms.len(),
+                terms
+                    .iter()
+                    .take(20)
+                    .map(|term| safe_display(term))
+                    .collect::<Vec<_>>()
+                    .join("、")
+            );
+            if terms.len() > 20 {
+                text.push_str(&format!(" 等 {} 条", terms.len()));
+            }
+            text.push('）');
+            if let Some(dictionary) = dictionary {
+                text.push_str(&format!("，词典 {}", safe_display(dictionary)));
+            }
+            if *case_insensitive {
+                text.push_str("，忽略大小写");
+            }
+            if *whole_word {
+                text.push_str("，整词匹配");
+            }
+            text
+        }
+        Matcher::Regex {
+            pattern,
+            value_group,
+        } => format!(
+            "正则 {}{}",
+            safe_display(pattern),
+            value_group
+                .as_deref()
+                .map_or(String::new(), |group| format!(
+                    "（取值组 {}）",
+                    safe_display(group)
+                ))
+        ),
+        Matcher::KeyValue {
+            keys,
+            key_pattern,
+            value_pattern,
+            value_group,
+        } => {
+            let mut facts = Vec::new();
+            if !keys.is_empty() {
+                facts.push(format!(
+                    "键 {}",
+                    keys.iter()
+                        .map(|key| safe_display(key))
+                        .collect::<Vec<_>>()
+                        .join("、")
+                ));
+            }
+            if let Some(pattern) = key_pattern {
+                facts.push(format!("键路径正则 {}", safe_display(pattern)));
+            }
+            if let Some(pattern) = value_pattern {
+                facts.push(format!("值正则 {}", safe_display(pattern)));
+            }
+            if let Some(group) = value_group {
+                facts.push(format!("取值组 {}", safe_display(group)));
+            }
+            format!("键值（{}）", facts.join("，"))
+        }
+        Matcher::Yara { source } => format!("YARA（源码 {} 字节）", source.len()),
+    }
+}
+
+/// `rule test` 的文本输出：样例结果或命中。
+fn rule_test(result: &RuleTestResult) -> String {
+    let mut out = String::new();
+    if result.masked {
+        out.push_str("（遮挡模式：秘密类型的值已遮挡）\n");
+    }
+    if let Some(samples) = &result.samples {
+        out.push_str(&sample_report_text(samples));
+    }
+    if result.hits.is_empty() {
+        if result.samples.is_none() {
+            out.push_str("没有命中。\n");
+        }
+        return out;
+    }
+    out.push_str(&format!("命中 {} 条：\n", result.hits.len()));
+    for hit in &result.hits {
+        let mut facts = Vec::new();
+        if let Some(block) = &hit.block_id {
+            facts.push(format!("块 {}", safe_display(block)));
+        }
+        facts.push(format!("区间 {}..{}", hit.span.start, hit.span.end));
+        facts.push(format!("置信度 {:.2}", hit.confidence));
+        if !hit.tags.is_empty() {
+            facts.push(format!(
+                "标签 {}",
+                hit.tags
+                    .iter()
+                    .map(|tag| safe_display(tag))
+                    .collect::<Vec<_>>()
+                    .join("、")
+            ));
+        }
+        out.push_str(&format!(
+            "  {}  {}  {}{}\n",
+            safe_display(&hit.rule),
+            hit.entity_type.map_or("标签命中", |kind| kind.name_zh()),
+            safe_display(&hit.raw),
+            if facts.is_empty() {
+                String::new()
+            } else {
+                format!("  {}", facts.join(" · "))
+            }
+        ));
+        if let Some(normalized) = &hit.normalized
+            && normalized != &hit.raw
+        {
+            out.push_str(&format!("    规范值：{}\n", safe_display(normalized)));
+        }
+    }
+    out
+}
+
+/// 样例执行结果：通过数、失败的位置与失败方式（不带样例文本）。
+fn sample_report_text(report: &SampleReport) -> String {
+    let mut out = format!(
+        "样例：通过 {}，失败 {}\n",
+        report.passed,
+        report.failed.len()
+    );
+    for failure in &report.failed {
+        out.push_str(&format!("  {}\n", sample_failure_text(failure)));
+    }
+    out
+}
+
+fn sample_failure_text(failure: &SampleFailure) -> String {
+    let kind = match failure.kind {
+        SampleFailureKind::Missed => "正样例没有命中",
+        SampleFailureKind::Unexpected => "负样例命中了",
+        SampleFailureKind::WrongType => "命中的类型不符",
+        SampleFailureKind::WrongNormalized => "规范值不符",
+        SampleFailureKind::WrongAttributes => "属性不符",
+        SampleFailureKind::WrongExample => "example 标记不符",
+        SampleFailureKind::WrongNested => "嵌套提及不符",
+    };
+    format!(
+        "{}：第 {} 个{}样例——{}",
+        safe_display(&failure.rule),
+        failure.index + 1,
+        if failure.positive { "正" } else { "负" },
+        kind
+    )
+}
+
+/// 规则包的检查报告：问题只有代码与位置。
+fn rule_check(report: &RuleCheckReport) -> String {
+    let mut out = format!(
+        "规则包 {}{}：{}\n",
+        report
+            .pack_id
+            .as_deref()
+            .map_or("（无法解析）".to_string(), safe_display),
+        report
+            .version
+            .as_deref()
+            .map_or(String::new(), |version| format!(
+                " {}",
+                safe_display(version)
+            )),
+        if report.ok {
+            "通过".to_string()
+        } else {
+            format!("不通过（{} 个错误）", report.errors.len())
+        }
+    );
+    out.push_str(&format!(
+        "签名：{}\n",
+        if report.signed {
+            "有效的官方签名"
+        } else {
+            "未签名（只提示，不影响使用；clairmap. 前缀需要有效签名）"
+        }
+    ));
+    for issue in &report.errors {
+        out.push_str(&format!("  错误：{}\n", issue_text(issue)));
+    }
+    for issue in &report.warnings {
+        out.push_str(&format!("  告警：{}\n", issue_text(issue)));
+    }
+    if !report.ungated_rules.is_empty() {
+        out.push_str(&format!(
+            "  没有门控的规则（每个块都要跑，规则多了会拖慢抽取）：{}\n",
+            report
+                .ungated_rules
+                .iter()
+                .map(|rule| safe_display(rule))
+                .collect::<Vec<_>>()
+                .join("、")
+        ));
+    }
+    out.push_str(&sample_report_text(&report.samples));
+    out
+}
+
+fn issue_text(issue: &PackIssue) -> String {
+    let mut text = code_of!(issue.code);
+    if let Some(rule) = &issue.rule {
+        text.push_str(&format!("，规则 {}", safe_display(rule)));
+    }
+    if let Some(field) = &issue.field {
+        text.push_str(&format!("，字段 {}", safe_display(field)));
+    }
+    if let Some(line) = issue.line {
+        text.push_str(&format!("，第 {line} 行"));
+    }
+    text
+}
+
+/// `rule import` 的文本输出。
+fn rule_import(result: &RuleImportResult) -> String {
+    let pack = &result.pack;
+    let mut out = format!(
+        "已导入规则包 {}（{}；规则 {} 条；{}{}）\n",
+        safe_display(&pack.id),
+        safe_display(&pack.version),
+        pack.rules,
+        signed_label(pack.signed, pack.origin),
+        if pack.enabled {
+            "；已启用"
+        } else {
+            "；样例没有全部通过，已导入但停用"
+        }
+    );
+    if let Some(replaced) = &result.replaced {
+        out.push_str(&format!("  覆盖了旧版本 {}\n", safe_display(replaced)));
+    }
+    out.push('\n');
+    out.push_str(&rule_check(&result.report));
+    out
+}
+
+/// `rule enable` / `rule disable` 的文本输出。目标来自用户输入，经转义。
+fn rule_toggle(result: &RuleToggleResult) -> String {
+    format!(
+        "{}{}\n",
+        if result.enabled {
+            "已启用 "
+        } else {
+            "已停用 "
+        },
+        safe_display(&result.target)
+    ) + if result.changed {
+        ""
+    } else {
+        "（状态没有变化）\n"
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // 进度（PLT-018：stderr 为终端且没有 --quiet 时单行刷新）
 // ---------------------------------------------------------------------------------------------
 
@@ -1842,6 +2750,8 @@ pub(crate) const PROGRESS_START_HINT: &str =
 /// 解析阶段开始时提示一次（`parse run`、`doc reparse`，以及导入、随手记之后接着解析的那一段）：随时可以中断，已完成的
 /// 结果保留，其余任务留在队列里（sandbox.md 第 14.4 节：M1 没有取消机制，中断等于进程被杀，任务由启动恢复回到队列）。
 pub(crate) const PARSE_START_HINT: &str = "解析已开始。可以随时中断（Ctrl-C）：已完成的解析结果保留，其余任务留在队列里，之后导入、随手记或运行 parse run 时接着解析。";
+/// 抽取阶段开始时提示一次（`extract run`，以及解析之后自动接续抽取的那一段）：进行中的文档不提交，其余任务留在队列里。
+pub(crate) const EXTRACT_START_HINT: &str = "抽取已开始。可以随时中断（Ctrl-C）：进行中的文档不提交，其余任务留在队列里，之后运行 clairmap extract run 接着抽取。";
 
 /// 进度的单行文本：只有计数，没有路径与名称。
 pub(crate) fn progress_line(event: &ProgressEvent) -> String {
@@ -1863,12 +2773,18 @@ pub(crate) fn progress_line(event: &ProgressEvent) -> String {
         }
         return text;
     }
+    // 抽取阶段（ADR-0039 D93 第 4 点，切片 8）：已结束的文档数与已知总数。
+    if let ProgressPhase::Extracting { total } = event.phase {
+        return format!("正在抽取：已处理 {} / {} 个文档", event.completed, total);
+    }
     let action = match event.phase {
         ProgressPhase::Scanning => "正在扫描与读取",
         ProgressPhase::Resuming { .. } => "续导中",
         ProgressPhase::Importing => "正在导入",
         ProgressPhase::Finishing => "正在收尾",
-        ProgressPhase::Parsing { .. } => unreachable!("上面已处理"),
+        ProgressPhase::Parsing { .. } | ProgressPhase::Extracting { .. } => {
+            unreachable!("上面已处理")
+        }
     };
     let mut text = format!(
         "{action}：已发现 {} 个文件，已处理 {}，已读取 {}",
@@ -3396,5 +4312,155 @@ mod tests {
         );
         assert!(listed.contains("方式：备用数据流（隐藏内容）"), "{listed}");
         assert!(listed.contains("宿主文件：文档"), "{listed}");
+    }
+
+    // REQ: EXT-002（mention list 的文本输出：类型、值、规则、置信度、标记；遮挡模式有说明）
+    #[test]
+    fn ext_002_mention_list_text_lists_type_value_rule_confidence_and_flags() {
+        let data = serde_json::json!({
+            "masked": false,
+            "items": [
+                {
+                    "id": "men_0192f3c17a2e7b108c3d5e4f60718293",
+                    "document_id": "doc_0192f3c17a2e7b108c3d5e4f60718294",
+                    "type": "ip",
+                    "raw": "192.0.2.1",
+                    "normalized": "192.0.2.1",
+                    "rule": "example.a4-e2e/ipv4",
+                    "confidence": 0.5,
+                    "flags": ["example"],
+                    "retired": false
+                },
+                {
+                    "id": "men_0192f3c17a2e7b108c3d5e4f60718295",
+                    "document_id": "doc_0192f3c17a2e7b108c3d5e4f60718294",
+                    "type": "credential",
+                    "raw": "******",
+                    "normalized": "******",
+                    "confidence": 0.8,
+                    "flags": [],
+                    "retired": true
+                }
+            ],
+            "next_cursor": "cursor-1"
+        });
+        let shown = text("mention.list", &data);
+        assert_eq!(
+            shown,
+            "共列出 2 条提及：\n  类型  值  规则  置信度  标记\n  IP 地址  192.0.2.1  example.a4-e2e/ipv4  0.50  示例值\n  \
+             口令、令牌与其他静态秘密  ******  —  0.80  已退役\n  还有下一页：clairmap mention list --cursor cursor-1\n"
+        );
+        // 遮挡模式：开头多一行说明；控制字符仍按显示约定转义。
+        let mut masked = data;
+        masked["masked"] = serde_json::json!(true);
+        let shown = text("mention.list", &masked);
+        assert!(
+            shown.starts_with("（遮挡模式：秘密类型的值已遮挡）\n共列出 2 条提及：\n"),
+            "{shown}"
+        );
+        // 空列表。
+        let shown = text(
+            "mention.list",
+            &serde_json::json!({ "masked": false, "items": [] }),
+        );
+        assert_eq!(shown, "没有符合条件的提及。\n");
+    }
+
+    // REQ: EXT-005（rule list 的文本输出：包、来源、签名、启停、规则数与逐条规则）
+    #[test]
+    fn ext_005_rule_list_text_lists_packs_and_rules() {
+        let data = serde_json::json!({
+            "packs": [
+                {
+                    "id": "example.a4-e2e",
+                    "name": "a4 端到端测试规则",
+                    "version": "1.0.0",
+                    "origin": "imported",
+                    "signed": false,
+                    "enabled": true,
+                    "rules": 3,
+                    "enabled_rules": 3,
+                    "warnings": 1,
+                    "invalid": false
+                },
+                {
+                    "id": "clairmap.network",
+                    "name": "内置规则：网络",
+                    "version": "1.0.0",
+                    "origin": "builtin",
+                    "signed": true,
+                    "enabled": false,
+                    "rules": 0,
+                    "enabled_rules": 0,
+                    "warnings": 0,
+                    "invalid": false
+                }
+            ],
+            "rules": [
+                {
+                    "reference": "example.a4-e2e/ipv4",
+                    "name": "IPv4 地址",
+                    "category": "network",
+                    "severity": "info",
+                    "produces": "ip",
+                    "matcher": "regex",
+                    "enabled": true,
+                    "samples": 2
+                }
+            ]
+        });
+        let shown = text("rule.list", &data);
+        assert_eq!(
+            shown,
+            "共 2 个规则包：\n  包 ID  版本  来源  签名  状态  规则  告警\n  \
+             example.a4-e2e  1.0.0  导入  未签名  启用 3/3  3  告警 1\n  \
+             clairmap.network  1.0.0  内置  内置  停用（规则 0）  0\n\n\
+             规则（1 条）：\n  引用  名称  类别  严重度  产出  匹配器  状态  样例\n  \
+             example.a4-e2e/ipv4  IPv4 地址  network  info  IP 地址  正则  启用  2\n"
+        );
+        // 空列表。
+        let shown = text("rule.list", &serde_json::json!({ "packs": [] }));
+        assert_eq!(shown, "还没有规则包。\n");
+    }
+
+    // REQ: EXT-002（import 的解析摘要末尾多一行自动接续的抽取；不可用时说明原因）
+    #[test]
+    fn ext_002_import_text_ends_with_the_extract_line() {
+        let mut parse = parse_summary("import");
+        parse["extract"] = serde_json::json!({
+            "op_id": "0192f3c1-7a2e-7b10-8c3d-5e4f60718296",
+            "trigger": "auto",
+            "documents": 1, "done": 1, "failed": 0, "timeout": 0, "truncated": 0,
+            "mentions_new": 3, "mentions_updated": 0, "mentions_retired": 0,
+            "suppressed": 0, "tags_new": 0, "tags_retired": 0,
+            "ruleset": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "canon_v": 1
+        });
+        let shown = text("import", &import_report(Some(parse)));
+        assert!(
+            shown.ends_with(
+                "抽取（自动）：处理 1 个文档，成功 1，失败 0，超时 0；新增提及 3，更新 0，退役 0\n"
+            ),
+            "{shown}"
+        );
+        // 库由更新的程序写入：只有一行说明，不写“抽取完成”。
+        let mut parse = parse_summary("import");
+        parse["extract"] = serde_json::json!({
+            "op_id": "",
+            "trigger": "auto",
+            "documents": 0, "done": 0, "failed": 0, "timeout": 0, "truncated": 0,
+            "mentions_new": 0, "mentions_updated": 0, "mentions_retired": 0,
+            "suppressed": 0, "tags_new": 0, "tags_retired": 0,
+            "ruleset": "0000000000000000000000000000000000000000000000000000000000000000",
+            "canon_v": 1,
+            "unavailable": "meta_newer"
+        });
+        let shown = text("import", &import_report(Some(parse)));
+        assert!(
+            shown.ends_with(
+                "抽取没有开始（自动）：库由更新的程序写入；运行 clairmap doctor 查看原因\n"
+            ) && !shown.contains("抽取（自动）"),
+            "{shown}"
+        );
     }
 }

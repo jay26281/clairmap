@@ -6,12 +6,14 @@
 //! 没有五列元数据。提及的原文与规范值是资料里的文本，只存在加密库里，不进日志、错误信息与审计（LOG-004）。
 //!
 //! - `mention`：提及（`ext_mention`）与文档标签（`ext_doc_tag`）的写入和读取；
-//! - `state`：每份文档的抽取状态（`ext_doc_state`）、用过的规则集（`ext_ruleset`）与状态查询。
+//! - `state`：每份文档的抽取状态（`ext_doc_state`）、用过的规则集（`ext_ruleset`）与状态查询；
+//! - `rules`：导入的规则包（`ext_rule_pack`）与启停覆盖（`ext_rule_override`，全局库）。
 //!
 //! 批量写入靠数据库层的语句缓存：每条语句是常量文本，`Tx::execute` 按文本取（或编译）预编译语句，
 //! 一个写事务里成百上千次执行不重复编译。
 
 mod mention;
+mod rules;
 mod state;
 
 #[allow(unused_imports, reason = "计数类型只在 store 内返回，调用方按字段读")]
@@ -19,6 +21,10 @@ pub(super) use self::mention::{
     MENTION_RAW_MAX_BYTES, MentionDelta, PageQuery, StoredMention, TagDelta, children_of,
     count_mentions_by_type, flag_counts, mention_by_id, mention_page, same_span_candidates,
     tag_counts, write_doc_tags, write_mentions,
+};
+pub(super) use self::rules::{
+    ImportedPackRow, imported_pack, imported_pack_count, imported_packs, overrides, pack_exists,
+    set_pack_enabled, upsert_override, upsert_pack,
 };
 pub(super) use self::state::{
     DocState, count_doc_states, count_stale_states, ensure_ruleset, stale_documents, state_of,

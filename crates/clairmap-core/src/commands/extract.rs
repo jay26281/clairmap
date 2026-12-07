@@ -1,0 +1,327 @@
+//! 抽取命令：`extract run`、`extract status`（ADR-0039 D93、D99；契约见 `clairmap_contracts::extract_cmd`）。
+//!
+//! - `extract run`：一个写命令。按参数选范围（缺省只消费队列；`--all` / `--stale` / `--doc` / `--retry-failed` 互斥），
+//!   在长操作 `extract` 里跑；结果数据只有计数、枚举与规则集指纹，不含任何匹配到的值（LOG-004）；
+//! - `extract status`：只读的状态查询（任务按状态与原因、提及按类型、规则集指纹、canon_v 与 ontology_revision、
+//!   按旧指纹抽取的文档数）；
+//! - 抽取进度走自己的阶段名（[`ProgressPhase::Extracting`]）；Ctrl-C 与解析一致：进程被杀就是崩溃路径，进行中的文档
+//!   不提交、任务由下次启动恢复放回队列（M1 没有取消机制，`ExtractRequest::interrupt` 留给适配层，本命令不装信号处理）。
+
+use std::time::Duration;
+
+use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::cli::ErrorCode;
+use clairmap_contracts::config::ExtractConfig;
+use clairmap_contracts::extract_cmd::{
+    ExtractRunParams, ExtractStatus, ExtractStatusParams, ExtractSummary, ExtractTrigger,
+    ExtractUnavailable,
+};
+use clairmap_contracts::ontology::CANON_VERSION;
+use serde_json::Value;
+
+use super::ingest::{read_session, write_session};
+use super::project::command_error as project_command_error;
+use super::{
+    ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, ProgressEvent, Reply,
+    Scope,
+};
+use crate::Engine;
+use crate::config;
+use crate::infra::db::DbError;
+use crate::modules::extract::{
+    self, ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope,
+};
+use crate::modules::project::{self, ProjectSession};
+use crate::runtime::Runtime;
+
+/// 命令组。
+pub(super) const GROUPS: &[Group] = &[Group {
+    name: "extract",
+    summary: "抽取：按规则集从解析结果里抽取提及，查看抽取状态",
+}];
+
+/// 还没有抽取过任何文档时的规则集指纹（64 个 `0`）。
+const EMPTY_RULESET_FP: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+const EXTRACT_RUN_ARGS: &[ArgSpec] = &[
+    PROJECT_ARG,
+    ArgSpec::flag(
+        "all",
+        "为全部有当前解析结果的文档各排一个新代次，再消费（与 --stale、--doc、--retry-failed 互斥）",
+    ),
+    ArgSpec::flag(
+        "stale",
+        "只为上次抽取所用规则集指纹与当前指纹不同的文档排新代次，再消费（规则包或词典变化后用）",
+    ),
+    ArgSpec::option(
+        "doc",
+        "文档",
+        "只为这一份文档排新代次，再消费（文档 ID 或前缀，规则同 doc show）",
+    ),
+    ArgSpec::flag(
+        "retry_failed",
+        "先把失败的抽取任务重新入队，再消费（与 --all、--stale、--doc 互斥）",
+    ),
+];
+
+const EXTRACT_STATUS_ARGS: &[ArgSpec] = &[PROJECT_ARG];
+
+/// 抽取、提及与规则命令的定义，顺序即完整帮助中的顺序（组顺序是 `extract`、`mention`、`rule`）。
+pub(super) fn specs() -> Vec<CommandSpec> {
+    vec![
+        CommandSpec::engine(
+            "extract.run",
+            "抽取：按当前规则集从解析结果里抽取提及、写入库里（缺省只消费队列；可指定全部、按旧规则集、单份文档或重试失败）",
+            |engine, params: ExtractRunParams| extract_run(engine, &params).map(Reply::ok),
+        )
+        .args(EXTRACT_RUN_ARGS)
+        .examples(&[
+            Example {
+                note: "消费解析之后自动排下的抽取任务（通常在 import、parse run 之后已经自动跑过）",
+                command: "clairmap extract run",
+            },
+            Example {
+                note: "规则包或词典升级后，重抽取全部有解析结果的文档",
+                command: "clairmap extract run --all",
+            },
+            Example {
+                note: "只为按旧规则集抽取过的文档重抽取",
+                command: "clairmap extract run --stale",
+            },
+            Example {
+                note: "重试失败的抽取任务",
+                command: "clairmap extract run --retry-failed",
+            },
+        ])
+        .effect(Effect::Write)
+        .scope(Scope::Project)
+        .audit(&[AuditAction::Extract])
+        .needs_state()
+        .sample(|_, _| Value::Object(Default::default()))
+        .next_steps(extract_next_steps),
+        CommandSpec::engine(
+            "extract.status",
+            "抽取状态：队列里的任务、失败的抽取任务、按类型的提及数、规则集指纹与按旧规则集抽取的文档数",
+            |engine, params: ExtractStatusParams| extract_status(engine, &params).map(Reply::ok),
+        )
+        .args(EXTRACT_STATUS_ARGS)
+        .examples(&[
+            Example {
+                note: "查看抽取队列、提及数与规则集指纹",
+                command: "clairmap extract status",
+            },
+            Example {
+                note: "以 JSON 输出，便于脚本与 agent 读取",
+                command: "clairmap extract status --json",
+            },
+        ])
+        .effect(Effect::ReadOnly)
+        .scope(Scope::Project)
+        .needs_state(),
+    ]
+}
+
+/// `extract run`。
+fn extract_run(engine: &Engine, params: &ExtractRunParams) -> Result<ExtractSummary, CommandError> {
+    let chosen = [
+        params.all,
+        params.stale,
+        params.doc.is_some(),
+        params.retry_failed,
+    ]
+    .into_iter()
+    .filter(|chosen| *chosen)
+    .count();
+    if chosen > 1 {
+        return Err(CommandError::usage(
+            "--all、--stale、--doc 与 --retry-failed 至多给一个：它们选的是不同的抽取范围",
+        ));
+    }
+    if params
+        .doc
+        .as_deref()
+        .is_some_and(|doc| doc.trim().is_empty())
+    {
+        return Err(CommandError::usage("--doc 不能为空"));
+    }
+    let (runtime, session) =
+        write_session(engine, params.project.as_deref(), AuditAction::Extract)?;
+    let scope = if params.all {
+        ExtractScope::All
+    } else if params.stale {
+        ExtractScope::Stale
+    } else if params.retry_failed {
+        ExtractScope::RetryFailed
+    } else if let Some(document) = &params.doc {
+        ExtractScope::Document(super::parse::resolve_document(&session, document)?)
+    } else {
+        ExtractScope::Queued
+    };
+    let config = extract_config(engine, &runtime, &session);
+    let request = ExtractRequest {
+        trigger: ExtractTrigger::Manual,
+        scope,
+        threads: config.threads,
+        doc_timeout: Duration::from_secs(u64::from(config.doc_timeout_secs)),
+        max_mentions: config.max_mentions_per_doc,
+        interrupt: None,
+    };
+    let progress = |progress: ExtractProgress| {
+        engine.emit_progress(ProgressEvent::extracting(
+            progress.completed,
+            progress.total,
+        ));
+    };
+    match extract::run_extract(&session, &runtime.global, &request, Some(&progress)) {
+        Ok(summary) => Ok(summary),
+        Err(ExtractRunError::MetaNewer) => {
+            // 库由更新的程序写入：抽取拒绝运行，其余功能照常（D94 第 6 点）。结果数据里说明原因，doctor 给修法。
+            Ok(unavailable_summary(
+                ExtractTrigger::Manual,
+                ExtractUnavailable::MetaNewer,
+            ))
+        }
+        Err(error) => Err(extract_failure(error)),
+    }
+}
+
+/// `extract status`。
+fn extract_status(
+    engine: &Engine,
+    params: &ExtractStatusParams,
+) -> Result<ExtractStatus, CommandError> {
+    let (runtime, session) = read_session(engine, params.project.as_deref())?;
+    let nested = session.db.read(|project| {
+        Ok(runtime
+            .global
+            .read(|global| extract::status(project, global)))
+    });
+    match nested {
+        Ok(Ok(status)) => Ok(status),
+        Ok(Err(error)) | Err(error) => Err(store_failure(error)),
+    }
+}
+
+/// 抽取没有开始的理由（`MetaNewer`）：一份只有指纹与版本的占位结果数据（`unavailable` 非空）。
+pub(super) fn unavailable_summary(
+    trigger: ExtractTrigger,
+    reason: ExtractUnavailable,
+) -> ExtractSummary {
+    ExtractSummary {
+        op_id: String::new(),
+        trigger,
+        documents: 0,
+        done: 0,
+        failed: 0,
+        timeout: 0,
+        truncated: 0,
+        mentions_new: 0,
+        mentions_updated: 0,
+        mentions_retired: 0,
+        suppressed: 0,
+        tags_new: 0,
+        tags_retired: 0,
+        classify: None,
+        ruleset: EMPTY_RULESET_FP.to_string(),
+        canon_v: CANON_VERSION,
+        interrupted: false,
+        remaining: 0,
+        unavailable: Some(reason),
+    }
+}
+
+/// 抽取的失败映射：长操作冲突 `CONFLICT`；审计失败是 `INTERNAL`；库的完整性问题是 `INTEGRITY`。
+pub(super) fn extract_failure(error: ExtractRunError) -> CommandError {
+    match error {
+        ExtractRunError::Busy => CommandError::new(
+            ErrorCode::Conflict,
+            "本项目已有一个抽取运行正在进行；等它结束后重试",
+        )
+        .with_hint("抽取会由驱动解析的命令自动接着进行，也可以稍后再运行 clairmap extract run"),
+        ExtractRunError::MetaNewer => {
+            CommandError::new(ErrorCode::Denied, "库由更新的程序写入，抽取拒绝运行")
+                .with_hint("运行 clairmap doctor 查看原因；升级 clairmap 后再抽取")
+        }
+        ExtractRunError::WorkerFailed => CommandError::new(
+            ErrorCode::Internal,
+            "抽取线程异常结束；进行中的文档没有提交，任务已放回队列，请稍后重试",
+        ),
+        ExtractRunError::Store(error) => store_failure(error),
+    }
+}
+
+/// 数据库错误的命令层映射（不含路径与内容）。
+pub(super) fn store_failure(error: DbError) -> CommandError {
+    match error {
+        DbError::Audit(_) => CommandError::new(ErrorCode::Internal, "审计写入失败，操作没有完成"),
+        DbError::Busy { .. } | DbError::OpConflict => CommandError::new(
+            ErrorCode::Conflict,
+            "项目库被另一个进程长时间占用，操作没有完成",
+        )
+        .with_hint("稍后重试；已完成的结果保留"),
+        DbError::Integrity { .. } | DbError::WrongDatabase { .. } => {
+            CommandError::new(ErrorCode::Integrity, "项目库完整性检查失败")
+                .with_hint("运行 clairmap doctor 查看数据目录与项目库的状态")
+        }
+        _ => CommandError::new(ErrorCode::Internal, "项目库读写错误")
+            .with_hint("运行 clairmap doctor 查看数据目录与项目库的状态"),
+    }
+}
+
+/// 一个项目生效的 `extract.*` 配置（缺省 → 全局文件 → 该项目的项目层 → 环境变量，`config::resolve`）。
+pub(super) fn extract_config(
+    engine: &Engine,
+    runtime: &Runtime,
+    session: &ProjectSession,
+) -> ExtractConfig {
+    let stored = project::config_values(&runtime.global, &session.id).unwrap_or_default();
+    config::resolve(
+        &runtime.locations.data_dir.path,
+        engine.env(),
+        Some(&stored),
+    )
+    .map(|resolved| resolved.config.extract)
+    .unwrap_or_default()
+}
+
+/// 遮挡模式的最终值（SEC-012）：按项目层取生效值（项目层只能打开，不能关闭本机已开启的）。
+pub(super) fn mask_secrets(
+    engine: &Engine,
+    runtime: &Runtime,
+    session: &ProjectSession,
+) -> Result<bool, CommandError> {
+    let stored =
+        project::config_values(&runtime.global, &session.id).map_err(project_command_error)?;
+    config::resolve(
+        &runtime.locations.data_dir.path,
+        engine.env(),
+        Some(&stored),
+    )
+    .map(|resolved| resolved.config.display.mask_secrets)
+    .map_err(|error| super::config::command_error(&error))
+}
+
+/// `extract run` 的下一步建议（PLT-018）：只插值系统生成的 ID 或固定文字。
+pub(super) fn extract_next_steps(data: &Value) -> Vec<String> {
+    let count = |name: &str| data.get(name).and_then(Value::as_u64).unwrap_or(0);
+    let mut steps = Vec::new();
+    if data.get("unavailable").is_some() {
+        steps.push(
+            "clairmap doctor  # 抽取没有开始：查看 canon_v 与 ontology_revision 的原因".to_string(),
+        );
+        return steps;
+    }
+    if count("mentions_new") + count("mentions_updated") > 0 {
+        steps.push("clairmap mention list  # 查看抽取到的提及".to_string());
+    }
+    if count("failed") > 0 {
+        steps.push("clairmap extract run --retry-failed  # 重试失败的抽取任务".to_string());
+    }
+    if count("remaining") > 0 {
+        steps.push("clairmap extract run  # 队列里还有抽取任务，再消费一次".to_string());
+    }
+    if steps.is_empty() {
+        steps.push("clairmap extract status  # 查看抽取队列与按类型的提及数".to_string());
+    }
+    steps
+}

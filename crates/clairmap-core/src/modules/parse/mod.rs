@@ -90,8 +90,8 @@ use clairmap_contracts::ir::{
     TextOrigin,
 };
 use clairmap_contracts::parse_cmd::{
-    ChainAttempt, DocDetailChain, DocDetailParse, FailedDocument, FailedPage, FormatStats,
-    MemberCounts, ParseStatus, ReasonCount, TaskCount,
+    ChainAttempt, ChainStage, DocDetailChain, DocDetailParse, FailedDocument, FailedPage,
+    FormatStats, MemberCounts, ParseStatus, ReasonCount, TaskCount,
 };
 use clairmap_contracts::system::MinLevelSource;
 use clairmap_contracts::worker::{AttemptResult, MagicFamily, Missing, NetBasis, Reason};
@@ -662,7 +662,15 @@ pub(crate) fn detail_parts(
         members,
         stats,
     });
-    let attempts = jobs::attempts_for_subject(view, document_id)?;
+    let attempts = jobs::attempts_for_subject(
+        view,
+        document_id,
+        &[
+            jobs::JobKind::Parse,
+            jobs::JobKind::Extract,
+            jobs::JobKind::Classify,
+        ],
+    )?;
     // 处理链：入过队就有——有任务（哪怕还在队列里、没有任何尝试记录，`attempts` 为空），或只剩尝试记录（旧代次被取代后
     // 任务行不在了）。从没入过队（两者都没有）为空。渲染层据“有处理链、没有尝试”说“已入队，尚无尝试记录”。
     let chain = (task.is_some() || !attempts.is_empty()).then(|| DocDetailChain {
@@ -671,8 +679,12 @@ pub(crate) fn detail_parts(
             .iter()
             .map(|record| ChainAttempt {
                 task_id: record.task_id.clone(),
-                // 这里只取解析任务的尝试（`attempts_for_subject` 带 `kind = 'parse'`）；抽取与分类的尝试由 s8-a4 加入。
-                stage: None,
+                // 解析、抽取与分类的尝试都列出来（切片 8，ADR-0039 D93 第 9 点），阶段如实标注。
+                stage: Some(match record.kind {
+                    jobs::JobKind::Parse => ChainStage::Parse,
+                    jobs::JobKind::Extract => ChainStage::Extract,
+                    jobs::JobKind::Classify => ChainStage::Classify,
+                }),
                 generation: record.generation,
                 ordinal: record.ordinal,
                 result: record.result.unwrap_or(AttemptResult::Interrupted),

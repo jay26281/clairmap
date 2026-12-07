@@ -1302,6 +1302,8 @@ fn latest_task_from_row(row: &crate::infra::db::Row<'_>) -> Result<LatestTask, S
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AttemptRecord {
     pub(crate) task_id: String,
+    /// 任务种类（`parse`、`extract`、`classify`）：`doc show` 的处理链据此写阶段。
+    pub(crate) kind: JobKind,
     pub(crate) generation: u32,
     pub(crate) ordinal: u32,
     pub(crate) result: Option<AttemptResult>,
@@ -1317,42 +1319,51 @@ pub(crate) struct AttemptRecord {
     pub(crate) ended_hlc: Option<i64>,
 }
 
-/// 主体全部代次的尝试记录，按时间顺序（代次、任务、序号）。给 `doc show` 的处理链用。
+/// 主体全部代次的尝试记录，按时间顺序（代次、任务、序号）。给 `doc show` 的处理链用：`kinds` 选出要列出的阶段
+/// （解析、抽取、分类）；空列表返回空。
 pub(crate) fn attempts_for_subject(
     view: &Query<'_>,
     subject_id: &str,
+    kinds: &[JobKind],
 ) -> Result<Vec<AttemptRecord>, SqlError> {
-    view.query_all(
-        "SELECT a.task_id, t.generation, a.ordinal, a.result, a.reason, a.sandbox_level, a.missing,                 a.worker_kind, a.worker_version, a.parser_id, a.parser_version, a.duration_ms,                 a.started_hlc, a.ended_hlc \
+    let Some(kinds_sql) = kinds_sql(kinds) else {
+        return Ok(Vec::new());
+    };
+    let sql = format!(
+        "SELECT a.task_id, t.kind, t.generation, a.ordinal, a.result, a.reason, a.sandbox_level, a.missing, \
+             a.worker_kind, a.worker_version, a.parser_id, a.parser_version, a.duration_ms, \
+             a.started_hlc, a.ended_hlc \
          FROM job_attempt a JOIN job_task t ON t.task_id = a.task_id \
-         WHERE t.kind = 'parse' AND t.subject_id = ?1 \
-         ORDER BY t.generation, a.started_hlc, a.ordinal",
-        &[Param::from(subject_id)],
-        |row| {
-            fn opt_enum<T: serde::de::DeserializeOwned>(text: Option<String>) -> Option<T> {
-                text.and_then(|text| serde_json::from_value(serde_json::Value::String(text)).ok())
-            }
-            Ok(AttemptRecord {
-                task_id: row.get_text(0)?,
-                generation: from_sql_u32(row.get_i64(1)?),
-                ordinal: from_sql_u32(row.get_i64(2)?),
-                result: opt_enum(row.get_opt_text(3)?),
-                reason: opt_enum(row.get_opt_text(4)?),
-                sandbox_level: opt_enum(row.get_opt_text(5)?),
-                missing: row
-                    .get_opt_text(6)?
-                    .and_then(|text| serde_json::from_str(&text).ok())
-                    .unwrap_or_default(),
-                worker_kind: row.get_opt_text(7)?,
-                worker_version: row.get_opt_text(8)?,
-                parser_id: row.get_opt_text(9)?,
-                parser_version: row.get_opt_text(10)?,
-                duration_ms: row.get_opt_i64(11)?.map(from_sql_int),
-                started_hlc: row.get_i64(12)?,
-                ended_hlc: row.get_opt_i64(13)?,
-            })
-        },
-    )
+         WHERE {kinds_sql} AND t.subject_id = ?1 \
+         ORDER BY t.generation, a.started_hlc, a.ordinal"
+    );
+    view.query_all(&sql, &[Param::from(subject_id)], |row| {
+        fn opt_enum<T: serde::de::DeserializeOwned>(text: Option<String>) -> Option<T> {
+            text.and_then(|text| serde_json::from_value(serde_json::Value::String(text)).ok())
+        }
+        let kind = row.get_text(1)?;
+        Ok(AttemptRecord {
+            task_id: row.get_text(0)?,
+            // 调用方的 `kinds` 只含本程序认识的种类；读不出来按拼写错误处理（库被改过）。
+            kind: JobKind::from_db(&kind).ok_or_else(|| SqlError::row_shape(1))?,
+            generation: from_sql_u32(row.get_i64(2)?),
+            ordinal: from_sql_u32(row.get_i64(3)?),
+            result: opt_enum(row.get_opt_text(4)?),
+            reason: opt_enum(row.get_opt_text(5)?),
+            sandbox_level: opt_enum(row.get_opt_text(6)?),
+            missing: row
+                .get_opt_text(7)?
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default(),
+            worker_kind: row.get_opt_text(8)?,
+            worker_version: row.get_opt_text(9)?,
+            parser_id: row.get_opt_text(10)?,
+            parser_version: row.get_opt_text(11)?,
+            duration_ms: row.get_opt_i64(12)?.map(from_sql_int),
+            started_hlc: row.get_i64(13)?,
+            ended_hlc: row.get_opt_i64(14)?,
+        })
+    })
 }
 
 /// 各状态的任务数（`parse status`）：按 [`codes::task::ALL`] 的顺序列出非零项。`running` 里有本机存活的消费运行时，
