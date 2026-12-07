@@ -149,6 +149,7 @@ mod tests {
                 ..limits()
             },
             passwords: None,
+            yara: None,
         }
     }
 

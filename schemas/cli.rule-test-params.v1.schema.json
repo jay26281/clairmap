@@ -1,0 +1,41 @@
+{
+  "$id": "urn:clairmap:schema:cli.rule-test-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`rule test` 的参数。只读。\n\n刻意不实现 `Debug`：`text` 是用户给的样例文本（LOG-004）。",
+  "properties": {
+    "doc": {
+      "default": null,
+      "description": "用这份文档的 IR 试规则（文档 ID 或前缀）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "target": {
+      "description": "包 ID 或 `<包 ID>/<规则 ID>`。",
+      "type": "string"
+    },
+    "text": {
+      "default": null,
+      "description": "用这段文本试规则；与 `doc` 都不给时跑该包的样例。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "target"
+  ],
+  "title": "RuleTestParams",
+  "type": "object"
+}

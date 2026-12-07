@@ -23,6 +23,8 @@ pub(crate) enum Param<'a> {
     /// SQL 的 NULL。
     Absent,
     Int(i64),
+    /// 实数（REAL 列，如提及的置信度）。
+    Real(f64),
     Text(&'a str),
     Blob(&'a [u8]),
 }
@@ -32,6 +34,7 @@ impl ToSql for Param<'_> {
         Ok(match self {
             Self::Absent => ToSqlOutput::Owned(Value::Null),
             Self::Int(value) => ToSqlOutput::Owned(Value::Integer(*value)),
+            Self::Real(value) => ToSqlOutput::Owned(Value::Real(*value)),
             Self::Text(text) => ToSqlOutput::Borrowed(ValueRef::Text(text.as_bytes())),
             Self::Blob(bytes) => ToSqlOutput::Borrowed(ValueRef::Blob(bytes)),
         })
@@ -41,6 +44,12 @@ impl ToSql for Param<'_> {
 impl From<i64> for Param<'_> {
     fn from(value: i64) -> Self {
         Self::Int(value)
+    }
+}
+
+impl From<f64> for Param<'_> {
+    fn from(value: f64) -> Self {
+        Self::Real(value)
     }
 }
 
@@ -105,6 +114,15 @@ impl Row<'_> {
 
     /// 可空整数列。
     pub(crate) fn get_opt_i64(&self, index: usize) -> Result<Option<i64>, SqlError> {
+        Ok(self.inner.get(index)?)
+    }
+
+    /// 实数列（REAL 列；库里存的是整数时 SQLite 也按实数读回）。
+    #[allow(
+        dead_code,
+        reason = "切片 8：s8-a4 登记命令、s8-b4 接入分类前没有模块外的调用方"
+    )]
+    pub(crate) fn get_f64(&self, index: usize) -> Result<f64, SqlError> {
         Ok(self.inner.get(index)?)
     }
 
@@ -529,6 +547,7 @@ mod tests {
         assert_eq!(Param::from(5_i64), Param::Int(5));
         assert_eq!(Param::from(true), Param::Int(1));
         assert_eq!(Param::from(7_u32), Param::Int(7));
+        assert_eq!(Param::from(0.5_f64), Param::Real(0.5));
         assert_eq!(Param::from("x"), Param::Text("x"));
         let owned = String::from("y");
         assert_eq!(Param::from(&owned), Param::Text("y"));

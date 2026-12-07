@@ -1,10 +1,11 @@
 //! 本体一致性检查（ERS-001、ERS-010）：`docs/specs/ontology.md` 与 `clairmap-contracts` 逐项一致。
 //!
-//! 检查三件事，所有不一致一次性全部列出：
+//! 检查四件事，所有不一致一次性全部列出：
 //!
 //! 1. 2.2 类型总表的每一行（代码、中文、大类、ID、秘、阶段）与 `EntityType` 一致，行序与 `EntityType::ALL` 一致。
 //! 2. 4.1、4.2 关系表的每一行（代码、端点组、对称性、身份属性、阶段）与 `RelationType` 一致，行序与 `RelationType::ALL` 一致。
 //! 3. `testdata/tools/fmtkit/conventions.py` 里的 `ALL_ENTITY_TYPES` 元组与 `EntityType::ALL` 的代码与顺序一致。
+//! 4. 2.6 的冻结小表条目与 `clairmap_rules::canon::frozen` 的常量一致（ADR-0039 D95 第 3 点）。
 //!
 //! 解析只认 Markdown 表格里「首列是反引号代码」的行；其余内容（说明文字、表头）一概忽略。
 
@@ -99,6 +100,7 @@ pub fn run(root: &Path) -> Result<()> {
         .with_context(|| format!("读取 {} 失败", doc_path.display()))?;
     let mut problems = check_document(&text);
     problems.extend(check_conventions(root));
+    problems.extend(check_frozen_tables(&text));
     if problems.is_empty() {
         println!(
             "本体一致性检查通过：{} 个实体类型、{} 个关系类型（{ONTOLOGY_DOC}、clairmap-contracts、{CONVENTIONS} 一致）",
@@ -690,6 +692,345 @@ fn identity_label(identity: &[String]) -> String {
     } else {
         identity.join("、")
     }
+}
+
+// ---------------------------------------------------------------------------
+// 2.6 冻结的小表（ontology.md 与 clairmap_rules::canon::frozen 一致）
+// ---------------------------------------------------------------------------
+
+/// 2.6 节的正文（从 `### 2.6` 到下一个 `### ` 之前）。
+fn section_2_6(text: &str) -> Option<&str> {
+    let start = text.find("### 2.6")?;
+    let rest = &text[start..];
+    let end = rest[1..]
+        .find("\n### ")
+        .map_or(rest.len(), |index| index + 1);
+    Some(&rest[..end])
+}
+
+/// 2.6 里以 `- **标题**` 开头的一条。
+fn frozen_bullet<'a>(section: &'a str, title: &str) -> Option<&'a str> {
+    section
+        .lines()
+        .find(|line| line.starts_with("- **") && line.contains(title))
+}
+
+/// 全角冒号之后的条目（去掉句号，按「、」拆分）。
+fn table_entries(line: &str) -> Vec<String> {
+    line.split_once('：')
+        .map(|(_, rest)| rest)
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches('。')
+        .split('、')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn compare_entries(problems: &mut Vec<String>, label: &str, doc: &[String], code: &[&str]) {
+    let code: Vec<String> = code.iter().map(ToString::to_string).collect();
+    if doc != code {
+        problems.push(format!(
+            "{ONTOLOGY_DOC} 2.6 的{label}与 canon::frozen 不一致：文档「{}」，代码「{}」",
+            doc.join("、"),
+            code.join("、")
+        ));
+    }
+}
+
+fn check_frozen_tables(text: &str) -> Vec<String> {
+    use clairmap_rules::canon::frozen;
+
+    let mut problems = Vec::new();
+    let Some(section) = section_2_6(text) else {
+        return vec![format!(
+            "{ONTOLOGY_DOC}：没有找到 2.6 节（冻结的小表与共享函数）"
+        )];
+    };
+    for function in ["**host_key()**", "**site_key**", "**normalize_path()**"] {
+        if !section.contains(function) {
+            problems.push(format!("{ONTOLOGY_DOC} 2.6 缺少共享函数 {function}"));
+        }
+    }
+
+    // 秘密查询键表。
+    match frozen_bullet(section, "秘密查询键表") {
+        Some(line) => compare_entries(
+            &mut problems,
+            "秘密查询键表",
+            &table_entries(line),
+            frozen::SECRET_QUERY_KEYS,
+        ),
+        None => problems.push(format!("{ONTOLOGY_DOC} 2.6 缺少「秘密查询键表」")),
+    }
+
+    // 跟踪参数表：`utm_ 开头、spm、fbclid、gclid`。
+    match frozen_bullet(section, "跟踪参数表") {
+        Some(line) => {
+            let entries = table_entries(line);
+            let (prefixes, keys): (Vec<&String>, Vec<&String>) =
+                entries.iter().partition(|entry| entry.ends_with(" 开头"));
+            let prefixes: Vec<String> = prefixes
+                .iter()
+                .map(|entry| entry.trim_end_matches(" 开头").to_string())
+                .collect();
+            let keys: Vec<String> = keys.iter().map(|entry| (*entry).clone()).collect();
+            compare_entries(
+                &mut problems,
+                "跟踪参数表的前缀",
+                &prefixes,
+                frozen::TRACKING_QUERY_PREFIXES,
+            );
+            compare_entries(
+                &mut problems,
+                "跟踪参数表的固定键",
+                &keys,
+                frozen::TRACKING_QUERY_KEYS,
+            );
+        }
+        None => problems.push(format!("{ONTOLOGY_DOC} 2.6 缺少「跟踪参数表」")),
+    }
+
+    // UDP 默认端口表。
+    match frozen_bullet(section, "UDP 默认端口表") {
+        Some(line) => {
+            let doc: Vec<String> = table_entries(line);
+            let code: Vec<String> = frozen::UDP_DEFAULT_PORTS
+                .iter()
+                .map(|port| port.to_string())
+                .collect();
+            if doc != code {
+                problems.push(format!(
+                    "{ONTOLOGY_DOC} 2.6 的 UDP 默认端口表与 canon::frozen 不一致：文档「{}」，代码「{}」",
+                    doc.join("、"),
+                    code.join("、")
+                ));
+            }
+        }
+        None => problems.push(format!("{ONTOLOGY_DOC} 2.6 缺少「UDP 默认端口表」")),
+    }
+
+    // 协议到系统标识粒度表。
+    match frozen_bullet(section, "协议到系统标识粒度表") {
+        Some(line) => {
+            let rest = line
+                .split_once('：')
+                .map(|(_, rest)| rest)
+                .unwrap_or_default();
+            let mut groups = rest.split('；');
+            let with_port = groups.next().unwrap_or_default();
+            let host_level = groups.next().unwrap_or_default();
+            let parse_entries = |group: &str| -> Vec<String> {
+                group
+                    .split_once('：')
+                    .map(|(_, entries)| entries)
+                    .unwrap_or_default()
+                    .trim()
+                    .trim_end_matches('。')
+                    .split('、')
+                    .map(str::trim)
+                    .filter(|entry| !entry.is_empty())
+                    .map(ToString::to_string)
+                    .collect()
+            };
+            let doc_with_port = parse_entries(with_port);
+            let code_with_port: Vec<String> = frozen::SERVICE_PROTOCOL_GRANULARITY
+                .iter()
+                .map(|(name, _, port)| format!("{name} {port}"))
+                .collect();
+            if doc_with_port != code_with_port {
+                problems.push(format!(
+                    "{ONTOLOGY_DOC} 2.6 的「协议到系统标识粒度表」带端口部分与 canon::frozen 不一致：文档「{}」，代码「{}」",
+                    doc_with_port.join("、"),
+                    code_with_port.join("、")
+                ));
+            }
+            compare_entries(
+                &mut problems,
+                "「协议到系统标识粒度表」主机级部分",
+                &parse_entries(host_level),
+                frozen::HOST_LEVEL_SYSTEM_PROTOCOLS,
+            );
+        }
+        None => problems.push(format!("{ONTOLOGY_DOC} 2.6 缺少「协议到系统标识粒度表」")),
+    }
+
+    // account 系统标识优先级。
+    match frozen_bullet(section, "account 系统标识优先级") {
+        Some(line) => {
+            let rest = line
+                .split_once('：')
+                .map(|(_, rest)| rest)
+                .unwrap_or_default();
+            let doc: Vec<String> = rest
+                .split('；')
+                .next()
+                .unwrap_or_default()
+                .split(" > ")
+                .map(|item| item.trim().trim_matches('`').to_string())
+                .collect();
+            compare_entries(
+                &mut problems,
+                "account 系统标识优先级",
+                &doc,
+                frozen::ACCOUNT_SYSTEM_PRIORITY,
+            );
+        }
+        None => problems.push(format!("{ONTOLOGY_DOC} 2.6 缺少「account 系统标识优先级」")),
+    }
+
+    // 命名空间前缀表。
+    match frozen_bullet(section, "命名空间前缀表") {
+        Some(line) => {
+            let rest = line
+                .split_once('：')
+                .map(|(_, rest)| rest)
+                .unwrap_or_default();
+            let groups: Vec<&str> = rest.split('；').collect();
+            let groups_for: [(&str, &[&str]); 7] = [
+                ("app_id", frozen::APP_ID_NAMESPACES),
+                ("social_account", frozen::SOCIAL_ACCOUNT_NAMESPACES),
+                ("chat_group", frozen::CHAT_GROUP_NAMESPACES),
+                ("remote_access_id", frozen::REMOTE_ACCESS_NAMESPACES),
+                ("cloud provider", frozen::CLOUD_PROVIDERS),
+                ("对象存储", frozen::OBJECT_STORAGE_PROVIDERS),
+                ("filing 体系", frozen::FILING_SYSTEMS),
+            ];
+            for (label, code) in groups_for {
+                let prefix = format!("{label}：");
+                let Some(group) = groups
+                    .iter()
+                    .find(|group| group.trim().starts_with(&prefix))
+                else {
+                    problems.push(format!(
+                        "{ONTOLOGY_DOC} 2.6 的命名空间前缀表缺少「{label}」"
+                    ));
+                    continue;
+                };
+                let entries = group.trim().trim_end_matches('。');
+                let entries = entries
+                    .strip_prefix(prefix.as_str())
+                    .unwrap_or(entries)
+                    .replace("，及 ", "、");
+                let entries = match entries.find(" 等 SDK 前缀") {
+                    Some(index) => entries[..index].to_string(),
+                    None => entries,
+                };
+                let doc: Vec<String> = entries
+                    .split('、')
+                    .map(str::trim)
+                    .filter(|entry| !entry.is_empty())
+                    .map(ToString::to_string)
+                    .collect();
+                compare_entries(
+                    &mut problems,
+                    &format!("命名空间前缀表「{label}」"),
+                    &doc,
+                    code,
+                );
+            }
+        }
+        None => problems.push(format!("{ONTOLOGY_DOC} 2.6 缺少「命名空间前缀表」")),
+    }
+
+    // 地址小表。
+    match frozen_bullet(section, "地址小表") {
+        Some(line) => {
+            let rest = line
+                .split_once('：')
+                .map(|(_, rest)| rest)
+                .unwrap_or_default();
+            let mut parts = rest.split('；');
+            let numerals = parts.next().unwrap_or_default().trim();
+            let units = parts
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .trim_end_matches('。');
+            let doc_numerals = numerals
+                .strip_prefix("汉字数字 ")
+                .and_then(|item| item.strip_suffix(" 转阿拉伯数字"));
+            match doc_numerals {
+                Some(doc) => {
+                    let doc: Vec<String> = doc.chars().map(|c| c.to_string()).collect();
+                    let code: Vec<String> = frozen::ADDRESS_CHINESE_NUMERALS
+                        .iter()
+                        .map(char::to_string)
+                        .collect();
+                    if doc != code {
+                        problems.push(format!(
+                            "{ONTOLOGY_DOC} 2.6 的地址小表汉字数字与 canon::frozen 不一致：文档「{}」，代码「{}」",
+                            doc.join(""),
+                            code.join("")
+                        ));
+                    }
+                }
+                None => {
+                    problems.push(format!("{ONTOLOGY_DOC} 2.6 的地址小表无法解析汉字数字部分"));
+                }
+            }
+            match units.split_once("统一为") {
+                Some((left, right)) => {
+                    let doc: Vec<(char, char)> = left
+                        .trim()
+                        .split('、')
+                        .filter_map(|item| item.trim().chars().next())
+                        .map(|from| (from, right.trim().chars().next().unwrap_or('?')))
+                        .collect();
+                    if doc != frozen::ADDRESS_UNIT_REPLACEMENTS {
+                        problems.push(format!(
+                            "{ONTOLOGY_DOC} 2.6 的地址小表用字替换与 canon::frozen 不一致：文档「{left}统一为{right}」"
+                        ));
+                    }
+                }
+                None => {
+                    problems.push(format!("{ONTOLOGY_DOC} 2.6 的地址小表无法解析用字替换部分"));
+                }
+            }
+        }
+        None => problems.push(format!("{ONTOLOGY_DOC} 2.6 缺少「地址小表」")),
+    }
+
+    // 哈希长度到算法。
+    match frozen_bullet(section, "哈希长度到算法") {
+        Some(line) => {
+            let rest = line
+                .split_once('：')
+                .map(|(_, rest)| rest)
+                .unwrap_or_default();
+            let doc: Vec<String> = rest
+                .split('；')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .split('、')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(ToString::to_string)
+                .collect();
+            let code: Vec<String> = frozen::HASH_LENGTH_TO_ALGORITHM
+                .iter()
+                .map(|(length, algorithm)| format!("{length} {algorithm}"))
+                .collect();
+            if doc != code {
+                problems.push(format!(
+                    "{ONTOLOGY_DOC} 2.6 的哈希长度到算法与 canon::frozen 不一致：文档「{}」，代码「{}」",
+                    doc.join("、"),
+                    code.join("、")
+                ));
+            }
+            if !rest.contains("SM3 必须有关键词") {
+                problems.push(format!(
+                    "{ONTOLOGY_DOC} 2.6 的哈希长度到算法缺少「SM3 必须有关键词」的说明"
+                ));
+            }
+        }
+        None => problems.push(format!("{ONTOLOGY_DOC} 2.6 缺少「哈希长度到算法」")),
+    }
+
+    problems
 }
 
 #[cfg(test)]
@@ -1298,5 +1639,56 @@ OTHER = ("a", "b")
         let text = fs::read_to_string(root.join(ONTOLOGY_DOC)).expect("读取 ontology.md");
         let problems = check_document(&text);
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    #[test]
+    fn arc_005_frozen_tables_match_the_document() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask 位于工作区根目录下");
+        let text = fs::read_to_string(root.join(ONTOLOGY_DOC)).expect("读取 ontology.md");
+        let problems = check_frozen_tables(&text);
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    #[test]
+    fn arc_005_frozen_table_differences_are_reported() {
+        const SECTION: &str = r#"### 2.6 冻结的小表与共享函数
+
+下列表与函数属于契约，修改既有条目须升 canon_v，向命名空间前缀表追加条目不改任何既有 ID。
+
+- **host_key()**：ip 或 FQDN（小写、去末尾点）；短主机名、localhost、loopback、0.0.0.0、link-local、通配地址不是全局主机键，绑定到文档所属主机，否则整体加前缀 `?doc:<document_id>#`。
+- **site_key**：host_key，端口不是 80 或 443 时加 `:端口`。
+- **normalize_path()**：去矩阵参数（`;jsessionid=` 等）；百分号解码非保留字符并统一大写十六进制；合并重复 `/`；解析 `.` 与 `..`；空路径补 `/`；url 与 web_path 共用，路径模板统一为 `{}` 仅用于 web_path。
+- **秘密查询键表**：token、access_token、refresh_token、id_token、sign、signature、key、apikey、api_key、secret、client_secret、password、passwd、pwd、ticket、auth、sessionid、sid、x-amz-signature。
+- **跟踪参数表**：utm_ 开头、spm、fbclid、gclid。
+- **UDP 默认端口表**（无协议说明时取 udp）：53、67、68、69、123、161、162、500、514、520、1812、1813、4500。
+- **协议到系统标识粒度表**：带端口（取 service 的完整规范值，缺端口补默认端口）：mysql 3306、postgresql 5432、oracle 1521、sqlserver 1433、mongodb 27017、redis 6379、memcached 11211、elasticsearch 9200、kafka 9092、amqp 5672、zookeeper 2181、ldap 389、ldaps 636、达梦 5236、人大金仓 54321、oceanbase 2881；主机级（忽略端口）：操作系统、ssh、rdp、winrm、telnet、控制台、vpn、堡垒机。
+- **account 系统标识优先级**：`app:` > `cloud:` > `repo:` > `ad:` > 服务级 > 主机级 > 平台控制台域名；其余候选写别名；账号按最后一个 `@` 拆分。
+- **命名空间前缀表**：app_id：android、ios、harmony、quickapp、wechat、wecom、alipay、douyin、baidu、kuaishou、qq、dingtalk、feishu、jd、meituan、apple_team、dcloud、wxpay_mch、alipay_pid、unionpay_mch，及 umeng、jpush、getui、amap、baidumap 等 SDK 前缀；social_account：qq、wechat、weibo、douyin、xiaohongshu、bilibili、telegram、dingtalk、feishu；chat_group：qq、wechat、dingtalk、feishu、wecom、telegram；remote_access_id：sunlogin、todesk、teamviewer、anydesk、rustdesk；cloud provider：aws、aliyun、tencent、huawei、azure、gcp、volcengine、baidu、ctyun、ecloud、wocloud、ucloud；对象存储：aws-s3、aliyun-oss、tencent-cos、huawei-obs、volc-tos、qiniu、azure-blob、minio；filing 体系：icp、psb、telecom_license、mlps、softcopyright、algorithm、crypto_product、sales_license、finance_license、medical_license、org_code、biz_reg_no。
+- **地址小表**：汉字数字 零一二三四五六七八九十 转阿拉伯数字；弄、幢、座统一为栋。
+- **哈希长度到算法**：32 md5、40 sha1、64 sha256、128 sha512；SM3 必须有关键词。
+"#;
+        let problems = check_frozen_tables(SECTION);
+        assert!(problems.is_empty(), "{problems:#?}");
+
+        let mutations = [
+            ("access_token", "access-token", "秘密查询键表"),
+            ("4500", "4501", "UDP 默认端口表"),
+            ("baidumap", "baidu_map", "命名空间前缀表"),
+            ("零一二三四五六七八九十", "零一二三四五六七八九", "地址小表"),
+            ("64 sha256", "64 sha1", "哈希长度到算法"),
+            ("> 服务级", "> 服务级别", "account 系统标识优先级"),
+            ("堡垒机", "堡垒主机", "协议到系统标识粒度表"),
+        ];
+        for (from, to, label) in mutations {
+            let mutated = SECTION.replace(from, to);
+            assert_ne!(mutated, SECTION, "改动 {from} 应生效");
+            let problems = check_frozen_tables(&mutated);
+            assert!(
+                problems.iter().any(|problem| problem.contains(label)),
+                "改 {from} → {to} 应报「{label}」：{problems:#?}"
+            );
+        }
     }
 }

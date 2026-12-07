@@ -1,0 +1,8 @@
+# 内置词典（ADR-0039 D97）：敏感路径。
+# 步骤 0 的占位内容：空词典；词条由 s8-b2（排除表由 s8-b3）填写。
+format_version = 1
+id = "clairmap.sensitive-path"
+name = "内置敏感路径"
+version = "1.0.0"
+kind = "sensitive_path"
+entries = []

@@ -1,0 +1,872 @@
+# 属性词表（ADR-0039 D96 第 5 点；契约 rules.vocabulary）：规则包与词典里可用的属性名、取值与标签。
+#
+# - 取值初值取 docs/specs/ontology.md 第 2.4 节（测试逐项核对文档与本文件一致；文档改了这里也要改）；
+# - 写了 `values` 的属性只接受列出的取值，没写的是自由取值；
+# - `entity_type` 相同的条目只对该类型生效，并且优先于不带 `entity_type` 的通用条目；
+#   不带 `entity_type` 的条目对所有类型生效；
+# - 词表之外只告警、不拒绝（`unknown_attribute`、`unknown_attribute_value`、`unknown_tag`）；
+#   内置包必须零告警；
+# - `tags` 是规则与词典里可用的标签；现在是空表：空表不检查标签，标签词表随规范回写再定。
+format_version = 1
+version = "1.0.0"
+tags = []
+
+# ---------------------------------------------------------------------------
+# 保留属性与引擎写入的属性（对所有类型适用；ADR-0039 D94 第 4 点、D98 第 4 点）
+# ---------------------------------------------------------------------------
+
+# 示例值或占位符（EXT-008）。
+[[attributes]]
+name = "example"
+values = ["true"]
+
+# 掩码值（EXT-012）。
+[[attributes]]
+name = "partial"
+values = ["true"]
+
+# 没有绑定到主机的裸端口（EXT-012）。
+[[attributes]]
+name = "unbound"
+values = ["true"]
+
+# 块的隐藏原因（PRS-004），取值是契约 HiddenReason 的序列化名。
+[[attributes]]
+name = "hidden"
+values = [
+    "sheet",
+    "very_hidden_sheet",
+    "row",
+    "column",
+    "slide",
+    "text",
+    "other",
+    "revision",
+]
+
+# 文本来源：OCR 识别出的块记 origin = ocr。
+[[attributes]]
+name = "origin"
+values = ["ocr"]
+
+# 规范值要等 worker 在解析时算出的指纹（D95 第 6 点）。
+[[attributes]]
+name = "canon_pending"
+values = ["worker"]
+
+# 嵌套提及与主提及的关系。
+[[attributes]]
+name = "nested_rel"
+values = ["part_of", "points_to", "served_by"]
+
+# 同级键路径绑定（bind_siblings）：组标识是父块 ID 与键路径前缀的哈希，角色是键名。
+[[attributes]]
+name = "bind_group"
+
+[[attributes]]
+name = "bind_role"
+
+# 解析器记录的外部引用的种类（D98 第 6 点），取值是契约 ExternalRefKind 的序列化名。
+[[attributes]]
+name = "ref_kind"
+values = [
+    "remote_template",
+    "external_image",
+    "unc_path",
+    "hyperlink",
+    "pdf_uri",
+    "pdf_launch",
+    "other",
+]
+
+# 规则给 app_id 与 social_account 指明的命名空间（裁决 V9）：引擎在规范化前把原值拼成 `<namespace>:<值>`。
+[[attributes]]
+name = "namespace"
+
+# 由父值推导出的提及（如 URL 的主机端口对应的 service）。
+[[attributes]]
+name = "derived"
+
+# 提及旁边的端口提示（ontology.md 第 5 节）。
+[[attributes]]
+name = "port_hint"
+
+# 作用域的其余标注（如平台自有域名 scope = platform_owned）；ip 与 domain 另有按类型的取值表。
+[[attributes]]
+name = "scope"
+values = [
+    "public",
+    "private",
+    "special",
+    "doc_example",
+    "platform_owned",
+    "darknet",
+]
+
+# 平台代码（规则包规范 7.2 的写法；移动应用类类型另有按类型的取值表）。
+[[attributes]]
+name = "platform"
+
+# ---------------------------------------------------------------------------
+# ontology.md 2.4：按类型的属性
+# ---------------------------------------------------------------------------
+
+[[attributes]]
+entity_type = "ip"
+name = "scope"
+values = ["public", "private", "special", "doc_example"]
+
+[[attributes]]
+entity_type = "ip"
+name = "zone"
+
+[[attributes]]
+entity_type = "ip"
+name = "asn"
+
+[[attributes]]
+entity_type = "ip"
+name = "geo"
+
+[[attributes]]
+entity_type = "ip"
+name = "isp"
+
+[[attributes]]
+entity_type = "ip"
+name = "party"
+values = ["client", "third_party", "attacker", "tester", "unknown"]
+
+[[attributes]]
+entity_type = "domain"
+name = "registrable_domain"
+
+[[attributes]]
+entity_type = "domain"
+name = "is_internal"
+
+[[attributes]]
+entity_type = "domain"
+name = "scope"
+values = ["platform_owned", "darknet"]
+
+[[attributes]]
+entity_type = "domain"
+name = "party"
+
+[[attributes]]
+entity_type = "url"
+name = "url_kind"
+values = [
+    "web",
+    "h5",
+    "api_base",
+    "callback",
+    "store_listing",
+    "download",
+    "deeplink",
+    "short_link",
+    "mp_article",
+    "invite",
+    "netdisk_share",
+    "stream",
+]
+
+[[attributes]]
+entity_type = "url"
+name = "title"
+
+[[attributes]]
+entity_type = "url"
+name = "status_code"
+
+[[attributes]]
+entity_type = "url"
+name = "server"
+
+[[attributes]]
+entity_type = "url"
+name = "framework"
+
+[[attributes]]
+entity_type = "url"
+name = "waf"
+
+[[attributes]]
+entity_type = "url"
+name = "party"
+
+[[attributes]]
+entity_type = "service"
+name = "service_name"
+
+[[attributes]]
+entity_type = "service"
+name = "product"
+
+[[attributes]]
+entity_type = "service"
+name = "version"
+
+[[attributes]]
+entity_type = "service"
+name = "banner"
+
+[[attributes]]
+entity_type = "service"
+name = "state"
+values = ["open", "filtered", "closed", "unverified"]
+
+[[attributes]]
+entity_type = "service"
+name = "role"
+values = ["vpn", "bastion", "rdp", "ssh", "db", "web", "mgmt"]
+
+[[attributes]]
+entity_type = "service"
+name = "exposed"
+
+[[attributes]]
+entity_type = "service"
+name = "ports"
+
+[[attributes]]
+entity_type = "web_path"
+name = "kind"
+values = ["page", "dir", "api", "static", "admin", "debug"]
+
+[[attributes]]
+entity_type = "web_path"
+name = "methods"
+
+[[attributes]]
+entity_type = "web_path"
+name = "query_keys"
+
+[[attributes]]
+entity_type = "web_path"
+name = "status_code"
+
+[[attributes]]
+entity_type = "web_path"
+name = "auth_required"
+
+[[attributes]]
+entity_type = "web_path"
+name = "is_dir"
+
+[[attributes]]
+entity_type = "web_path"
+name = "traversal"
+
+[[attributes]]
+entity_type = "web_path"
+name = "hits"
+
+[[attributes]]
+entity_type = "network_zone"
+name = "tier"
+values = [
+    "internet",
+    "dmz",
+    "office",
+    "production",
+    "ops_mgmt",
+    "security_mgmt",
+    "ot_control",
+    "partner",
+    "cloud",
+]
+
+[[attributes]]
+entity_type = "network_zone"
+name = "trust_level"
+
+[[attributes]]
+entity_type = "network_zone"
+name = "mlps_boundary"
+
+[[attributes]]
+entity_type = "network_zone"
+name = "vlan"
+
+[[attributes]]
+entity_type = "mobile_app"
+name = "platform"
+values = ["android", "ios", "harmony", "tv", "car"]
+
+[[attributes]]
+entity_type = "mobile_app"
+name = "version"
+
+[[attributes]]
+entity_type = "mobile_app"
+name = "store"
+
+[[attributes]]
+entity_type = "mobile_app"
+name = "variant"
+
+[[attributes]]
+entity_type = "mobile_app"
+name = "debuggable"
+
+[[attributes]]
+entity_type = "mobile_app"
+name = "allow_backup"
+
+[[attributes]]
+entity_type = "mini_program"
+name = "platform"
+
+[[attributes]]
+entity_type = "mini_program"
+name = "mp_kind"
+values = [
+    "mini_program",
+    "mini_game",
+    "quick_app",
+    "atomic_service",
+    "workplace_app",
+]
+
+[[attributes]]
+entity_type = "mini_program"
+name = "release_state"
+
+[[attributes]]
+entity_type = "mini_program"
+name = "legal_domains"
+
+[[attributes]]
+entity_type = "official_account"
+name = "platform"
+
+[[attributes]]
+entity_type = "official_account"
+name = "account_type"
+values = ["subscription", "service", "enterprise", "video_channel"]
+
+[[attributes]]
+entity_type = "official_account"
+name = "verified"
+
+[[attributes]]
+entity_type = "app_id"
+name = "id_kind"
+values = [
+    "package",
+    "bundle",
+    "appid",
+    "original_id",
+    "biz",
+    "corp",
+    "client_id",
+    "merchant",
+    "team",
+    "sdk_key",
+]
+
+[[attributes]]
+entity_type = "host"
+name = "asset_kind"
+values = [
+    "server",
+    "vm",
+    "cloud_instance",
+    "pc",
+    "network_device",
+    "security_device",
+    "storage",
+    "container",
+    "iot",
+    "ot",
+]
+
+# 文档写的是“含 lb / reverse_proxy / bastion / vpn”，是不封闭的清单：自由取值。
+[[attributes]]
+entity_type = "host"
+name = "role"
+
+[[attributes]]
+entity_type = "host"
+name = "environment"
+
+[[attributes]]
+entity_type = "host"
+name = "internet_facing"
+
+[[attributes]]
+entity_type = "host"
+name = "os"
+
+[[attributes]]
+entity_type = "host"
+name = "cpu_arch"
+
+[[attributes]]
+entity_type = "host"
+name = "domestic"
+
+[[attributes]]
+entity_type = "host"
+name = "party"
+
+[[attributes]]
+entity_type = "facility"
+name = "facility_kind"
+values = [
+    "campus",
+    "building",
+    "floor",
+    "datacenter",
+    "machine_room",
+    "rack",
+    "rack_unit",
+    "plant",
+    "site",
+]
+
+[[attributes]]
+entity_type = "facility"
+name = "level"
+
+[[attributes]]
+entity_type = "facility"
+name = "tenancy"
+
+[[attributes]]
+entity_type = "facility"
+name = "access_control"
+
+[[attributes]]
+entity_type = "product"
+name = "product_kind"
+values = [
+    "os",
+    "database",
+    "middleware",
+    "web_server",
+    "runtime",
+    "framework",
+    "library",
+    "application",
+    "virtualization",
+    "cpu",
+    "crypto_device",
+    "firmware",
+    "network_device",
+    "security_device",
+    "server",
+    "storage",
+    "terminal",
+    "iot",
+    "scada",
+]
+
+[[attributes]]
+entity_type = "product"
+name = "vendor"
+
+[[attributes]]
+entity_type = "product"
+name = "product_key"
+
+[[attributes]]
+entity_type = "product"
+name = "xinchuang"
+
+[[attributes]]
+entity_type = "product"
+name = "eol"
+
+[[attributes]]
+entity_type = "business_system"
+name = "environment"
+
+[[attributes]]
+entity_type = "business_system"
+name = "importance"
+
+[[attributes]]
+entity_type = "business_system"
+name = "system_level"
+
+[[attributes]]
+entity_type = "business_system"
+name = "mlps_object_kind"
+
+[[attributes]]
+entity_type = "business_system"
+name = "mlps_level"
+
+[[attributes]]
+entity_type = "business_system"
+name = "mlps_sag"
+
+[[attributes]]
+entity_type = "business_system"
+name = "cii"
+
+[[attributes]]
+entity_type = "business_system"
+name = "crypto_assessed"
+
+[[attributes]]
+entity_type = "business_system"
+name = "lifecycle"
+
+[[attributes]]
+entity_type = "business_system"
+name = "domestic"
+
+[[attributes]]
+entity_type = "business_system"
+name = "deploy_mode"
+
+[[attributes]]
+entity_type = "business_system"
+name = "channel"
+
+[[attributes]]
+entity_type = "data_asset"
+name = "kind"
+values = ["dataset", "table", "field_group", "api_data"]
+
+[[attributes]]
+entity_type = "data_asset"
+name = "data_category"
+
+[[attributes]]
+entity_type = "data_asset"
+name = "data_level"
+
+[[attributes]]
+entity_type = "data_asset"
+name = "pii_class"
+
+[[attributes]]
+entity_type = "data_asset"
+name = "record_count"
+
+[[attributes]]
+entity_type = "data_asset"
+name = "retention"
+
+[[attributes]]
+entity_type = "data_asset"
+name = "cross_border"
+
+[[attributes]]
+entity_type = "account"
+name = "account_kind"
+values = [
+    "os",
+    "domain",
+    "database",
+    "application",
+    "network_device",
+    "cloud_console",
+    "ssh",
+    "vpn",
+    "mail",
+    "ftp",
+    "git",
+    "service",
+]
+
+[[attributes]]
+entity_type = "account"
+name = "privileged"
+
+[[attributes]]
+entity_type = "account"
+name = "default"
+
+[[attributes]]
+entity_type = "account"
+name = "shared"
+
+[[attributes]]
+entity_type = "account"
+name = "status"
+
+[[attributes]]
+entity_type = "account"
+name = "spn"
+
+[[attributes]]
+entity_type = "account"
+name = "sid"
+
+# credential_kind 封闭词表（ontology.md 2.4 末段，单值）。
+[[attributes]]
+entity_type = "credential"
+name = "credential_kind"
+values = [
+    "password",
+    "default_password",
+    "passphrase",
+    "pin",
+    "otp",
+    "token",
+    "jwt",
+    "session_cookie",
+    "api_secret",
+    "app_secret",
+    "callback_token",
+    "encoding_aes_key",
+    "signing_key",
+    "encryption_key",
+    "snmp_community",
+    "psk",
+    "shared_secret",
+    "stream_key",
+    "otp_seed",
+    "recovery_code",
+    "license_key",
+    "keystore_password",
+    "deploy_key",
+    "invite_token",
+    "webhook_secret",
+    "mnemonic",
+    "security_answer",
+    "file_password",
+    "cvv",
+]
+
+[[attributes]]
+entity_type = "credential"
+name = "storage"
+values = ["plain", "obfuscated"]
+
+[[attributes]]
+entity_type = "credential"
+name = "strength"
+
+[[attributes]]
+entity_type = "credential"
+name = "default_for"
+
+[[attributes]]
+entity_type = "access_key"
+name = "provider"
+
+[[attributes]]
+entity_type = "access_key"
+name = "key_kind"
+values = ["ak_id", "api_key", "sts_temp"]
+
+[[attributes]]
+entity_type = "access_key"
+name = "pair_state"
+
+[[attributes]]
+entity_type = "certificate"
+name = "purpose"
+
+[[attributes]]
+entity_type = "certificate"
+name = "subject_cn"
+
+[[attributes]]
+entity_type = "certificate"
+name = "san"
+
+[[attributes]]
+entity_type = "certificate"
+name = "issuer"
+
+[[attributes]]
+entity_type = "certificate"
+name = "serial"
+
+[[attributes]]
+entity_type = "certificate"
+name = "not_before"
+
+[[attributes]]
+entity_type = "certificate"
+name = "not_after"
+
+[[attributes]]
+entity_type = "certificate"
+name = "expired"
+
+[[attributes]]
+entity_type = "certificate"
+name = "self_signed"
+
+[[attributes]]
+entity_type = "certificate"
+name = "key_bits"
+
+[[attributes]]
+entity_type = "certificate"
+name = "sig_algorithm"
+
+[[attributes]]
+entity_type = "certificate"
+name = "spki_sha256"
+
+[[attributes]]
+entity_type = "password_hash"
+name = "hash_algo"
+
+[[attributes]]
+entity_type = "password_hash"
+name = "hash_origin"
+
+[[attributes]]
+entity_type = "password_hash"
+name = "salted"
+
+[[attributes]]
+entity_type = "password_hash"
+name = "pth_usable"
+
+[[attributes]]
+entity_type = "organization"
+name = "org_role"
+values = [
+    "client",
+    "vendor",
+    "integrator",
+    "maintainer",
+    "auditor",
+    "regulator",
+    "partner",
+    "platform",
+    "registrant",
+    "carrier",
+    "cloud_provider",
+    "ca",
+    "registrar",
+]
+
+# 文档写的是“含 branch”，是不封闭的清单：自由取值。
+[[attributes]]
+entity_type = "organization"
+name = "org_kind"
+
+[[attributes]]
+entity_type = "person"
+name = "employment"
+
+[[attributes]]
+entity_type = "person"
+name = "contact_role"
+
+[[attributes]]
+entity_type = "person"
+name = "title"
+
+[[attributes]]
+entity_type = "person"
+name = "minor"
+
+[[attributes]]
+entity_type = "phone"
+name = "line_kind"
+values = ["mobile", "landline", "service", "sms_gateway", "iot", "virtual"]
+
+[[attributes]]
+entity_type = "phone"
+name = "extension"
+
+[[attributes]]
+entity_type = "email"
+name = "domain_class"
+
+[[attributes]]
+entity_type = "email"
+name = "role_mailbox"
+
+[[attributes]]
+entity_type = "email"
+name = "subaddress"
+
+[[attributes]]
+entity_type = "member_no"
+name = "kind"
+values = [
+    "employee",
+    "student",
+    "patient",
+    "customer",
+    "police_no",
+    "social_security",
+    "housing_fund",
+    "policy",
+    "claim",
+    "ticket",
+    "pnr",
+    "order",
+    "waybill",
+]
+
+[[attributes]]
+entity_type = "member_no"
+name = "issuer"
+
+[[attributes]]
+entity_type = "reported_issue"
+name = "kind"
+values = ["finding", "incident"]
+
+[[attributes]]
+entity_type = "reported_issue"
+name = "severity"
+
+[[attributes]]
+entity_type = "reported_issue"
+name = "status"
+values = ["open", "fixed", "retest_pass", "accepted", "false_positive"]
+
+[[attributes]]
+entity_type = "reported_issue"
+name = "reported_at"
+
+[[attributes]]
+entity_type = "reported_issue"
+name = "source_report"
+
+[[attributes]]
+entity_type = "reported_issue"
+name = "category"
+
+[[attributes]]
+entity_type = "reported_issue"
+name = "cwe"
+
+[[attributes]]
+entity_type = "reported_issue"
+name = "compliance_ref"
+
+[[attributes]]
+entity_type = "vulnerability"
+name = "cvss"
+
+[[attributes]]
+entity_type = "vulnerability"
+name = "severity"
+
+[[attributes]]
+entity_type = "vulnerability"
+name = "status"
+
+[[attributes]]
+entity_type = "vulnerability"
+name = "cwe"
+
+[[attributes]]
+entity_type = "vulnerability"
+name = "exploitable"
+
+[[attributes]]
+entity_type = "filing_number"
+name = "filing_kind"
+
+[[attributes]]
+entity_type = "filing_number"
+name = "base"

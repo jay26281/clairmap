@@ -1,0 +1,25 @@
+{
+  "$id": "urn:clairmap:schema:cli.rule-import-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`rule import` 的参数。写，审计 `rule_change`。",
+  "properties": {
+    "path": {
+      "description": "规则包文件。",
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "path"
+  ],
+  "title": "RuleImportParams",
+  "type": "object"
+}

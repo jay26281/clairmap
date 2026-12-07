@@ -14,6 +14,8 @@ pub mod cli;
 pub mod common;
 pub mod config;
 pub mod config_cmd;
+pub mod dictionary;
+pub mod extract_cmd;
 pub mod ingest;
 pub mod ir;
 pub mod keystore;
@@ -26,6 +28,7 @@ pub mod parse_cmd;
 pub mod password_cmd;
 pub mod plugin;
 pub mod project;
+pub mod rule_cmd;
 pub mod rulepack;
 pub mod system;
 pub mod worker;
@@ -139,6 +142,41 @@ pub fn registry() -> Vec<Contract> {
         contract::<ingest::BatchShowParams>("cli.batch-show-params", cli::ENVELOPE_VERSION),
         contract::<ingest::DocListParams>("cli.doc-list-params", cli::ENVELOPE_VERSION),
         contract::<ingest::DocProvenanceParams>("cli.doc-provenance-params", cli::ENVELOPE_VERSION),
+        contract::<extract_cmd::ExtractRunParams>("cli.extract-run-params", cli::ENVELOPE_VERSION),
+        contract::<extract_cmd::ExtractSummary>("cli.extract-run", cli::ENVELOPE_VERSION),
+        contract::<extract_cmd::ExtractStatusParams>(
+            "cli.extract-status-params",
+            cli::ENVELOPE_VERSION,
+        ),
+        contract::<extract_cmd::ExtractStatus>("cli.extract-status", cli::ENVELOPE_VERSION),
+        contract::<extract_cmd::MentionListParams>(
+            "cli.mention-list-params",
+            cli::ENVELOPE_VERSION,
+        ),
+        contract::<extract_cmd::MentionList>("cli.mention-list", cli::ENVELOPE_VERSION),
+        contract::<extract_cmd::MentionShowParams>(
+            "cli.mention-show-params",
+            cli::ENVELOPE_VERSION,
+        ),
+        contract::<extract_cmd::MentionDetail>("cli.mention-show", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::RuleListParams>("cli.rule-list-params", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::RuleList>("cli.rule-list", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::RuleShowParams>("cli.rule-show-params", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::RuleDetail>("cli.rule-show", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::RuleTestParams>("cli.rule-test-params", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::RuleTestResult>("cli.rule-test", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::RuleCheckParams>("cli.rule-check-params", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::RuleCheckReport>("cli.rule-check", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::RuleImportParams>("cli.rule-import-params", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::RuleImportResult>("cli.rule-import", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::RuleToggleParams>("cli.rule-toggle-params", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::RuleToggleResult>("cli.rule-toggle", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::DictListParams>("cli.dict-list-params", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::DictList>("cli.dict-list", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::DictImportParams>("cli.dict-import-params", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::DictImportResult>("cli.dict-import", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::DictRemoveParams>("cli.dict-remove-params", cli::ENVELOPE_VERSION),
+        contract::<rule_cmd::DictRemoveResult>("cli.dict-remove", cli::ENVELOPE_VERSION),
         contract::<ingest::DocShowParams>("cli.doc-show-params", cli::ENVELOPE_VERSION),
         contract::<ingest::DocumentDetail>("cli.doc-detail", cli::ENVELOPE_VERSION),
         contract::<ingest::DocumentList>("cli.doc-list", cli::ENVELOPE_VERSION),
@@ -234,6 +272,12 @@ pub fn registry() -> Vec<Contract> {
         contract::<plugin::ProcessParams>("plugin.process-params", plugin::PLUGIN_API_VERSION),
         contract::<plugin::ProcessResult>("plugin.process-result", plugin::PLUGIN_API_VERSION),
         contract::<rulepack::RulePack>("rules.pack", rulepack::RULE_PACK_VERSION),
+        contract::<dictionary::Dictionary>("rules.dictionary", dictionary::DICTIONARY_VERSION),
+        contract::<dictionary::PlatformRegistry>(
+            "rules.platform-registry",
+            dictionary::PLATFORM_REGISTRY_VERSION,
+        ),
+        contract::<dictionary::Vocabulary>("rules.vocabulary", dictionary::VOCABULARY_VERSION),
         contract::<log_cmd::LogQueryParams>("cli.log-query-params", cli::ENVELOPE_VERSION),
         contract::<log_cmd::LogQueryResult>("cli.log-query-result", cli::ENVELOPE_VERSION),
         contract::<log_cmd::LogVerifyParams>("cli.log-verify-params", cli::ENVELOPE_VERSION),
@@ -250,6 +294,7 @@ pub fn registry() -> Vec<Contract> {
         contract::<worker::ProbeResult>("worker.probe-result", worker::WORKER_PROTOCOL_VERSION),
         contract::<worker::OcrPlan>("worker.ocr-plan", worker::WORKER_PROTOCOL_VERSION),
         contract::<worker::OcrCacheReply>("worker.ocr-cache", worker::WORKER_PROTOCOL_VERSION),
+        contract::<worker::Classified>("worker.classified", worker::WORKER_PROTOCOL_VERSION),
     ];
     contracts.sort_by_key(|contract| contract.name);
     contracts
@@ -301,7 +346,7 @@ mod tests {
                 contract.name
             );
         }
-        assert_eq!(names.len(), 116);
+        assert_eq!(names.len(), 146);
     }
 
     // REQ: SBX-006
@@ -345,6 +390,10 @@ mod tests {
                 super::contract_name_of::<worker::OcrCacheReply>(),
                 "worker.ocr-cache",
             ),
+            (
+                super::contract_name_of::<worker::Classified>(),
+                "worker.classified",
+            ),
         ];
         for (found, name) in expected {
             assert_eq!(found, Some(name));
@@ -358,7 +407,7 @@ mod tests {
                 .iter()
                 .filter(|contract| contract.name.starts_with("worker."))
                 .count(),
-            12
+            13
         );
     }
 
@@ -419,6 +468,163 @@ mod tests {
         );
         // 共享的嵌套类型不单独登记：它们只出现在上面这些契约的 `$defs` 里。
         assert_eq!(super::contract_name_of::<super::ingest::BatchInfo>(), None);
+    }
+
+    #[test]
+    fn arc_006_slice_8_contracts_are_registered_by_type() {
+        // 切片 8 的命令类型与规则数据格式（ADR-0039）都按类型登记；名称一经发布不改。
+        use super::{dictionary, extract_cmd, rule_cmd};
+        let expected: [(Option<&'static str>, &'static str); 30] = [
+            (
+                super::contract_name_of::<dictionary::Dictionary>(),
+                "rules.dictionary",
+            ),
+            (
+                super::contract_name_of::<dictionary::PlatformRegistry>(),
+                "rules.platform-registry",
+            ),
+            (
+                super::contract_name_of::<dictionary::Vocabulary>(),
+                "rules.vocabulary",
+            ),
+            (
+                super::contract_name_of::<extract_cmd::ExtractRunParams>(),
+                "cli.extract-run-params",
+            ),
+            (
+                super::contract_name_of::<extract_cmd::ExtractSummary>(),
+                "cli.extract-run",
+            ),
+            (
+                super::contract_name_of::<extract_cmd::ExtractStatusParams>(),
+                "cli.extract-status-params",
+            ),
+            (
+                super::contract_name_of::<extract_cmd::ExtractStatus>(),
+                "cli.extract-status",
+            ),
+            (
+                super::contract_name_of::<extract_cmd::MentionListParams>(),
+                "cli.mention-list-params",
+            ),
+            (
+                super::contract_name_of::<extract_cmd::MentionList>(),
+                "cli.mention-list",
+            ),
+            (
+                super::contract_name_of::<extract_cmd::MentionShowParams>(),
+                "cli.mention-show-params",
+            ),
+            (
+                super::contract_name_of::<extract_cmd::MentionDetail>(),
+                "cli.mention-show",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::RuleListParams>(),
+                "cli.rule-list-params",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::RuleList>(),
+                "cli.rule-list",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::RuleShowParams>(),
+                "cli.rule-show-params",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::RuleDetail>(),
+                "cli.rule-show",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::RuleTestParams>(),
+                "cli.rule-test-params",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::RuleTestResult>(),
+                "cli.rule-test",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::RuleCheckParams>(),
+                "cli.rule-check-params",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::RuleCheckReport>(),
+                "cli.rule-check",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::RuleImportParams>(),
+                "cli.rule-import-params",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::RuleImportResult>(),
+                "cli.rule-import",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::RuleToggleParams>(),
+                "cli.rule-toggle-params",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::RuleToggleResult>(),
+                "cli.rule-toggle",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::DictListParams>(),
+                "cli.dict-list-params",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::DictList>(),
+                "cli.dict-list",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::DictImportParams>(),
+                "cli.dict-import-params",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::DictImportResult>(),
+                "cli.dict-import",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::DictRemoveParams>(),
+                "cli.dict-remove-params",
+            ),
+            (
+                super::contract_name_of::<rule_cmd::DictRemoveResult>(),
+                "cli.dict-remove",
+            ),
+            (
+                super::contract_name_of::<super::worker::Classified>(),
+                "worker.classified",
+            ),
+        ];
+        for (found, name) in expected {
+            assert_eq!(found, Some(name));
+            assert!(
+                super::find_contract(name).is_some(),
+                "{name} 应能按名称找到"
+            );
+        }
+        // 共享的嵌套类型不单独登记。
+        assert_eq!(super::contract_name_of::<extract_cmd::TypeCount>(), None);
+        assert_eq!(super::contract_name_of::<rule_cmd::PackIssue>(), None);
+        // 参数类型拒绝未知字段。
+        for name in [
+            "cli.extract-run-params",
+            "cli.extract-status-params",
+            "cli.mention-list-params",
+            "cli.mention-show-params",
+            "cli.rule-list-params",
+            "cli.rule-show-params",
+            "cli.rule-test-params",
+            "cli.rule-check-params",
+            "cli.rule-import-params",
+            "cli.rule-toggle-params",
+            "cli.dict-list-params",
+            "cli.dict-import-params",
+            "cli.dict-remove-params",
+        ] {
+            let schema = super::find_contract(name).expect("已登记").schema();
+            assert_eq!(schema["additionalProperties"], false, "{name} 拒绝未知字段");
+        }
     }
 
     #[test]

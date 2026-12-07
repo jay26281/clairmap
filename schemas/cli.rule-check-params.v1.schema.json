@@ -1,0 +1,25 @@
+{
+  "$id": "urn:clairmap:schema:cli.rule-check-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`rule check` 的参数。只读。",
+  "properties": {
+    "path": {
+      "description": "规则包文件。",
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "path"
+  ],
+  "title": "RuleCheckParams",
+  "type": "object"
+}

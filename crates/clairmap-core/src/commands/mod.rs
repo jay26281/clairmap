@@ -8,15 +8,18 @@
 //! 结果以 JSON 返回，形态与 `--json` 信封中的 `data` 一致。
 
 mod config;
+mod extract;
 mod ingest;
 mod key;
 mod llm;
 mod log;
+mod mention;
 mod note;
 mod parse;
 mod password;
 mod project;
 mod prompts;
+mod rule;
 mod system;
 
 #[cfg(test)]
@@ -26,6 +29,8 @@ pub use prompts::{LongTreeDecision, LongTreePrompt, NonInteractivePrompts, Parse
 #[cfg(test)]
 mod config_tests;
 #[cfg(test)]
+mod extract_tests;
+#[cfg(test)]
 mod ingest_tests;
 #[cfg(test)]
 mod key_tests;
@@ -33,6 +38,8 @@ mod key_tests;
 mod log_tests;
 #[cfg(test)]
 mod project_tests;
+#[cfg(test)]
+mod rule_tests;
 
 #[cfg(test)]
 pub(crate) use system::doctor_reply;
@@ -581,6 +588,12 @@ pub enum ProgressPhase {
         /// 按本机速度估算的剩余时间（秒）；没有估算为 0。
         remaining_secs: u64,
     },
+    /// 抽取（ADR-0039 D93 第 4 点；切片 8 新增的变体）：消费抽取队列。`completed` 是已结束的文档数，
+    /// `total` 是已知总数（开始时队列里的抽取任务数）。
+    Extracting {
+        /// 已知总数。
+        total: u64,
+    },
     /// 语义分析（ADR-0041 D111；M2 新增的变体，现有字段的含义不变）：`completed` 是当前任务已处理的块数，`files_seen` 是它的
     /// 块数（`total`）；`remaining_secs` 是按配置测得的速度估算的该任务剩余时间（秒；没测过速度时为 0）。
     Analyzing {
@@ -623,6 +636,18 @@ impl ProgressEvent {
                 remaining_secs,
             },
             files_seen: total.unwrap_or(0),
+            completed,
+            bytes_done: 0,
+            stalled: 0,
+        }
+    }
+
+    /// 抽取阶段的进度事件（ADR-0039 D93 第 4 点）：`completed` 是已结束的文档数，`total` 是已知总数。
+    pub(crate) fn extracting(completed: u64, total: u64) -> Self {
+        Self {
+            batch_id: String::new(),
+            phase: ProgressPhase::Extracting { total },
+            files_seen: total,
             completed,
             bytes_done: 0,
             stalled: 0,
@@ -733,6 +758,9 @@ pub fn registry() -> &'static [CommandSpec] {
         more.extend(ingest::specs());
         more.extend(note::specs());
         more.extend(parse::specs());
+        more.extend(extract::specs());
+        more.extend(mention::specs());
+        more.extend(rule::specs());
         more.extend(password::specs());
         more.extend(llm::specs());
         more.extend(config::specs());
@@ -754,8 +782,8 @@ pub fn groups() -> &'static [Group] {
     GROUPS.get_or_init(|| {
         let mut all: Vec<Group> = Vec::new();
         for name in [
-            "client", "project", "batch", "doc", "note", "parse", "password", "llm", "config",
-            "log", "key",
+            "client", "project", "batch", "doc", "note", "parse", "extract", "mention", "rule",
+            "password", "llm", "config", "log", "key",
         ] {
             let found = system::GROUPS
                 .iter()
@@ -763,6 +791,9 @@ pub fn groups() -> &'static [Group] {
                 .chain(ingest::GROUPS)
                 .chain(note::GROUPS)
                 .chain(parse::GROUPS)
+                .chain(extract::GROUPS)
+                .chain(mention::GROUPS)
+                .chain(rule::GROUPS)
                 .chain(password::GROUPS)
                 .chain(llm::GROUPS)
                 .chain(config::GROUPS)

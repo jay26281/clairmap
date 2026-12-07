@@ -5,15 +5,20 @@
 //! - **确定性 ID**：[`HmacIds`]，用项目 ID 密钥做 HMAC-SHA256（docs/specs/ontology.md 第 3 节、crypto.md 第 6 节）。
 //!   对象 ID = HMAC(密钥, SHA-256(明文))；出处、请求等带标签的 ID = HMAC(密钥, 标签 ‖ 0x00 ‖ 部分一 ‖ 0x00 ‖ 部分二 ……)。
 //!   项目 ID 密钥不同则全部 ID 不同，共享项目密钥的两端对同一内容得到同一个 ID（ING-003、ARC-009）。
+//!   实体 ID（[`HmacIds::entity_id`]，标签 `entity`）与锚定软实体 ID（[`HmacIds::anchored_soft_id`]，标签 `soft`）也在这里：
+//!   `ent_` + hex(HMAC(密钥, 标签 ‖ 类型 ‖ canon_v ‖ 规范值))[0..32]（ERS-003、ERS-004、ERS-010；切片 8 起实现，实体表随切片 9）。
 
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use clairmap_contracts::ontology::EntityType;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 use crate::infra::crypto::keystore::Secret32;
+use crate::infra::crypto::keystore::derive::hex_encode;
 use crate::infra::crypto::object::ObjectId;
+use crate::infra::db::enum_text;
 
 /// 生成 ID 失败。不含任何数据（尤其不含被拒绝的输入）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +135,55 @@ impl HmacIds {
             mac.update(part);
         }
         Ok(mac.finalize().into_bytes().into())
+    }
+
+    /// 确定性实体 ID（ontology.md 第 3 节）：`ent_` + hex(HMAC-SHA256(项目 ID 密钥, "entity" ‖ 类型 ‖ canon_v ‖ 规范值))[0..32]，
+    /// 字段间 `0x00`，`canon_v` 为十进制文本（ERS-003、ERS-010）。
+    ///
+    /// 规范值含 `0x00` 时返回 [`IdError::NulInPart`]：规范化函数保证输出不含 `0x00`（ADR-0039 D95 第 2 点）。
+    /// 同一规范值在不同类型、不同 `canon_v`、不同项目 ID 密钥下得到不同的 ID；共享项目密钥的两端得到相同的 ID。
+    #[allow(
+        dead_code,
+        reason = "切片 8 起实现并钉死；实体表随切片 9，黄金样例由 s8-a1 加"
+    )]
+    pub(crate) fn entity_id(
+        &self,
+        entity_type: EntityType,
+        canon_v: u32,
+        canonical: &str,
+    ) -> Result<String, IdError> {
+        self.ent_id("entity", entity_type, canon_v, canonical)
+    }
+
+    /// 锚定软实体 ID（ontology.md 2.1 第 7 条、第 3 节）：`ent_` + hex(HMAC-SHA256(项目 ID 密钥, "soft" ‖ 类型 ‖ canon_v ‖
+    /// 锚点规范值))[0..32]。规则凭强标识（app_id、DNS 域名、威胁对象名称原文）从结构化来源创建软实体时用，两端一致（ERS-004）；
+    /// 人工与模型创建的软实体仍用 UUIDv7。
+    #[allow(dead_code, reason = "切片 8 起实现并钉死；软实体表随切片 9")]
+    pub(crate) fn anchored_soft_id(
+        &self,
+        entity_type: EntityType,
+        canon_v: u32,
+        anchor: &str,
+    ) -> Result<String, IdError> {
+        self.ent_id("soft", entity_type, canon_v, anchor)
+    }
+
+    /// `ent_` + 前 32 位十六进制：标签 ‖ 类型代码 ‖ canon_v 十进制 ‖ 规范值，字段间 `0x00`。
+    fn ent_id(
+        &self,
+        label: &str,
+        entity_type: EntityType,
+        canon_v: u32,
+        value: &str,
+    ) -> Result<String, IdError> {
+        // 类型代码是 `EntityType` 的序列化文本（ontology.md 2.2 的类型代码）；它只由程序内的枚举产生，不会失败。
+        let type_code = enum_text(&entity_type).unwrap_or_default();
+        let canon_v = canon_v.to_string();
+        let id = self.labelled(
+            label,
+            &[type_code.as_bytes(), canon_v.as_bytes(), value.as_bytes()],
+        )?;
+        Ok(format!("ent_{}", &hex_encode(&id)[..32]))
     }
 
     fn mac(&self) -> Hmac<Sha256> {
@@ -329,6 +383,202 @@ mod tests {
             IdError::NulInPart.to_string(),
             "确定性 ID 的输入含 0x00，已拒绝"
         );
+    }
+
+    // REQ: ERS-003（实体 ID 由类型、canon_v、规范值与项目 ID 密钥决定，ADR-0039 D95 第 2 点）
+    #[test]
+    fn ers_003_entity_id_distinguishes_type_canon_v_and_key() {
+        use clairmap_contracts::ontology::EntityType;
+
+        let ids = ids_with(test_key());
+        let id = ids
+            .entity_id(EntityType::Ip, 1, "192.0.2.1")
+            .expect("实体 ID");
+        assert!(id.starts_with("ent_"), "{id}");
+        assert_eq!(id.len(), 36, "ent_ 加 32 位十六进制：{id}");
+        assert!(
+            id[4..]
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "{id}"
+        );
+        // 同样的输入得到同样的 ID（两端一致）。
+        assert_eq!(
+            ids.entity_id(EntityType::Ip, 1, "192.0.2.1"),
+            Ok(id.clone())
+        );
+        // 不同类型、同一规范值：不同的 ID。
+        let other_type = ids
+            .entity_id(EntityType::Domain, 1, "192.0.2.1")
+            .expect("实体 ID");
+        assert_ne!(other_type, id);
+        // 不同 canon_v、同一规范值：不同的 ID（升 canon_v 必须换 ID，ERS-010）。
+        let other_canon = ids
+            .entity_id(EntityType::Ip, 2, "192.0.2.1")
+            .expect("实体 ID");
+        assert_ne!(other_canon, id);
+        // 不同规范值：不同的 ID。
+        let other_value = ids
+            .entity_id(EntityType::Ip, 1, "192.0.2.2")
+            .expect("实体 ID");
+        assert_ne!(other_value, id);
+        // 不同项目 ID 密钥：不同的 ID。
+        let other_key = ids_with([0x42; 32])
+            .entity_id(EntityType::Ip, 1, "192.0.2.1")
+            .expect("实体 ID");
+        assert_ne!(other_key, id);
+        // 标签不同（entity 与 soft）、同一类型与锚点：不同的 ID。
+        let soft = ids
+            .anchored_soft_id(EntityType::MobileApp, 1, "wx0000000000000000")
+            .expect("锚定软实体 ID");
+        assert!(soft.starts_with("ent_") && soft.len() == 36, "{soft}");
+        assert_ne!(
+            soft,
+            ids.entity_id(EntityType::MobileApp, 1, "wx0000000000000000")
+                .expect("实体 ID")
+        );
+        // 切分不同（类型与规范值的边界挪动）也得到不同的 ID：字段以 0x00 分隔，含 0x00 的输入被拒绝。
+        assert_eq!(
+            ids.entity_id(EntityType::Ip, 1, "192.0.2.1\0x"),
+            Err(IdError::NulInPart)
+        );
+        assert_eq!(
+            ids.entity_id(EntityType::Ip, 1, "\0"),
+            Err(IdError::NulInPart)
+        );
+        assert_eq!(
+            ids.anchored_soft_id(EntityType::MobileApp, 1, "a\0b"),
+            Err(IdError::NulInPart)
+        );
+        // 公式：`ent_` + hex(HMAC(密钥, "entity" ‖ 类型 ‖ canon_v ‖ 规范值))[0..32]，字段间 0x00。
+        assert_eq!(
+            hex_encode(
+                &ids.labelled("entity", &[b"ip", b"1", b"192.0.2.1"])
+                    .expect("带标签的 ID")
+            )[..32],
+            id[4..]
+        );
+        // 标签不同（出处用的 prov），ID 不同。
+        assert_ne!(
+            hex_encode(
+                &ids.labelled("prov", &[b"ip", b"1", b"192.0.2.1"])
+                    .expect("带标签的 ID")
+            )[..32],
+            id[4..]
+        );
+    }
+
+    /// 黄金样例的一行：`{"type","canon_v","canonical","entity_id"}`。
+    #[derive(serde::Deserialize)]
+    struct GoldenLine {
+        #[serde(rename = "type")]
+        entity_type: EntityType,
+        canon_v: u32,
+        canonical: String,
+        entity_id: String,
+    }
+
+    fn golden(text: &str) -> Vec<GoldenLine> {
+        text.lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty())
+            .map(|(index, line)| {
+                serde_json::from_str::<GoldenLine>(line)
+                    .unwrap_or_else(|error| panic!("黄金样例第 {} 行格式不对：{error}", index + 1))
+            })
+            .collect()
+    }
+
+    /// 实体 ID 的黄金样例（`infra/golden/entity-id-v1.jsonl`，固定测试密钥 32 个 `0x42`）：逐行与公式比对。
+    ///
+    /// 期望值由独立的 Python 实现（`hmac` + `hashlib`）算出：HMAC-SHA256(密钥, "entity" ‖ 类型 ‖ canon_v ‖ 规范值)，
+    /// 字段间 `0x00`。覆盖面：M1 的全部确定性类型、作用域前缀（`?doc:<文档 ID>#`）的值、非 ASCII 的值。
+    /// 升了 `CANON_VERSION` 必须新增对应版本的黄金文件（文件不存在时本测试失败）。
+    // REQ: ERS-003
+    #[test]
+    fn ers_003_entity_id_golden_v1() {
+        use clairmap_contracts::ontology::{CANON_VERSION, IdScheme, OntologyPhase};
+
+        assert_eq!(
+            CANON_VERSION, 1,
+            "升了 canon_v：新增 infra/golden/entity-id-v<新版本>.jsonl 并把本测试指向它"
+        );
+        let ids = ids_with([0x42; 32]);
+        let lines = golden(include_str!("golden/entity-id-v1.jsonl"));
+        assert!(lines.len() >= 40, "样例行数：{}", lines.len());
+        let mut types = std::collections::BTreeSet::new();
+        let (mut scoped, mut non_ascii) = (0_usize, 0_usize);
+        for (index, line) in lines.iter().enumerate() {
+            assert_eq!(line.canon_v, CANON_VERSION, "第 {} 行的 canon_v", index + 1);
+            assert_eq!(
+                ids.entity_id(line.entity_type, line.canon_v, &line.canonical)
+                    .ok(),
+                Some(line.entity_id.clone()),
+                "第 {} 行与公式不符",
+                index + 1
+            );
+            assert!(
+                line.entity_id.starts_with("ent_") && line.entity_id.len() == 36,
+                "第 {} 行的 ID 形状",
+                index + 1
+            );
+            types.insert(line.entity_type);
+            scoped += usize::from(line.canonical.starts_with("?doc:"));
+            non_ascii += usize::from(!line.canonical.is_ascii());
+        }
+        for entity_type in EntityType::ALL {
+            if entity_type.phase() == OntologyPhase::M1
+                && entity_type.id_scheme() == IdScheme::Deterministic
+            {
+                assert!(
+                    types.contains(&entity_type),
+                    "M1 的确定性类型没有黄金样例：{}",
+                    entity_type.name_zh()
+                );
+            }
+        }
+        assert!(scoped >= 3, "带作用域前缀的样例：{scoped}");
+        assert!(non_ascii >= 3, "非 ASCII 的样例：{non_ascii}");
+        // 文件之外的一条独立已知答案（同一公式手算）。
+        assert_eq!(
+            ids.entity_id(EntityType::Ip, 1, "192.0.2.1")
+                .expect("实体 ID"),
+            "ent_047733ccbcaaede5b6c61025ded183f8"
+        );
+    }
+
+    /// 锚定软实体 ID 的黄金样例（`infra/golden/anchored-soft-id-v1.jsonl`，同一把测试密钥）：逐行与公式比对；
+    /// 类型都是可锚定的；同一三元组下 `soft` 标签与 `entity` 标签得到不同的 ID。
+    // REQ: ERS-003
+    #[test]
+    fn ers_003_anchored_soft_id_golden_v1() {
+        use clairmap_contracts::ontology::CANON_VERSION;
+
+        let ids = ids_with([0x42; 32]);
+        let lines = golden(include_str!("golden/anchored-soft-id-v1.jsonl"));
+        assert!(lines.len() >= 5, "至少 5 行：{}", lines.len());
+        for (index, line) in lines.iter().enumerate() {
+            assert_eq!(line.canon_v, CANON_VERSION, "第 {} 行的 canon_v", index + 1);
+            assert!(
+                line.entity_type.anchorable(),
+                "第 {} 行的类型不可锚定",
+                index + 1
+            );
+            assert_eq!(
+                ids.anchored_soft_id(line.entity_type, line.canon_v, &line.canonical)
+                    .ok(),
+                Some(line.entity_id.clone()),
+                "第 {} 行与公式不符",
+                index + 1
+            );
+            assert_ne!(
+                ids.entity_id(line.entity_type, line.canon_v, &line.canonical)
+                    .ok(),
+                Some(line.entity_id.clone()),
+                "第 {} 行：标签不同，ID 不同",
+                index + 1
+            );
+        }
     }
 
     #[test]

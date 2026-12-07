@@ -1,5 +1,218 @@
 {
   "$defs": {
+    "ClassifySummary": {
+      "additionalProperties": false,
+      "description": "一次抽取运行里分类（YARA）阶段的结果（D92 第 4 点）。只有计数与布尔。",
+      "properties": {
+        "documents": {
+          "description": "本次排了分类任务的文档数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "done": {
+          "description": "分类成功的文档数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "engine_available": {
+          "description": "分类引擎是否可用（不可用时没有文档被扫描）。",
+          "type": "boolean"
+        },
+        "failed": {
+          "description": "分类失败的文档数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped_size": {
+          "description": "输入超过 `extract.yara_max_mb` 而不扫描的文档数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "documents",
+        "done",
+        "failed",
+        "skipped_size",
+        "engine_available"
+      ],
+      "type": "object"
+    },
+    "ExtractSummary": {
+      "description": "一次抽取运行的结果数据（D93 第 10 点）。只有整数、字符串与枚举，不含任何匹配到的值。",
+      "properties": {
+        "canon_v": {
+          "description": "规范化版本（`CANON_VERSION`）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "classify": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClassifySummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "分类阶段的结果；本次没有排分类任务时为空。"
+        },
+        "documents": {
+          "description": "本次认领的文档数（去重）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "done": {
+          "description": "抽取成功的文档数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "description": "抽取失败的文档数（不再自动重试）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "interrupted": {
+          "description": "被 Ctrl-C 中止：进行中的文档结果丢弃、不提交。",
+          "type": "boolean"
+        },
+        "mentions_new": {
+          "description": "新增的提及数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mentions_retired": {
+          "description": "退役（打墓碑）的提及数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mentions_updated": {
+          "description": "更新的提及数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "op_id": {
+          "description": "本次运行的操作 ID（审计 `op_id`）。",
+          "type": "string"
+        },
+        "remaining": {
+          "default": 0,
+          "description": "中止或达到限制后，队列里还排着的抽取任务数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ruleset": {
+          "description": "本次所用规则集的指纹（64 位小写十六进制）。",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "suppressed": {
+          "description": "被降噪压掉、不落库的候选数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tags_new": {
+          "description": "新增的文档标签数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tags_retired": {
+          "description": "退役的文档标签数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timeout": {
+          "description": "超时的文档数（整份不提交，不重试）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "trigger": {
+          "$ref": "#/$defs/ExtractTrigger",
+          "description": "触发方式。"
+        },
+        "truncated": {
+          "description": "候选数达到每份文档上限而截断的文档数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unavailable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExtractUnavailable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "抽取没有开始的原因；开始了（含没有任务可做）为空。"
+        }
+      },
+      "required": [
+        "op_id",
+        "trigger",
+        "documents",
+        "done",
+        "failed",
+        "timeout",
+        "truncated",
+        "mentions_new",
+        "mentions_updated",
+        "mentions_retired",
+        "suppressed",
+        "tags_new",
+        "tags_retired",
+        "ruleset",
+        "canon_v"
+      ],
+      "type": "object"
+    },
+    "ExtractTrigger": {
+      "description": "抽取运行的触发方式（审计 `trigger` 同值）。",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "驱动解析的命令（`import`、`parse run`、`doc reparse`、`note add`、`password add`）之后自动接续。",
+          "type": "string"
+        },
+        {
+          "const": "manual",
+          "description": "`extract run` 手动。",
+          "type": "string"
+        }
+      ]
+    },
+    "ExtractUnavailable": {
+      "description": "抽取没有开始的原因（D94 第 6 点、D96 第 7 点）。只提醒或拒绝这一次抽取，其余功能照常。",
+      "oneOf": [
+        {
+          "const": "meta_newer",
+          "description": "库里的 `canon_v` 或 `ontology_revision` 比程序的大（新版本写过的库被旧程序打开）。",
+          "type": "string"
+        },
+        {
+          "const": "ruleset_invalid",
+          "description": "当前规则集里有导入的包在当前引擎下加载失败（已停用），规则集不可用。",
+          "type": "string"
+        }
+      ]
+    },
     "Missing": {
       "description": "缺失项代号（规范第 5.2 节的 `missing`）：必备能力、F 的档位、第 3.7 节的加固项（含只记录的项）。\n\n声明顺序就是 `missing` 列表的排列顺序（必备能力 → F → Windows 加固项 → Linux 只记录的项）。",
       "oneOf": [
@@ -320,6 +533,17 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "extract": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExtractSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "解析阶段之后自动接续的抽取阶段的结果（ADR-0039 D93 第 4 点，切片 8 新增）；没有接续抽取时为空。"
     },
     "failed": {
       "description": "失败且任务因此进 `failed` 的尝试数（不含回到队列重试的）。",

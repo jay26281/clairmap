@@ -27,8 +27,9 @@ use crate::infra::sandbox::{
 use crate::infra::vault::{IR_STAGING_PREFIX, Vault, VaultError};
 use crate::modules::ingest::test_support::{TestProject, vault_of, write_tx};
 use crate::modules::parse::{
-    RESULT_CURRENT, RESULT_SUPERSEDED, RESULT_UNSUPPORTED, commit_blocked, commit_staged,
-    commit_unsupported, detail_parts, document_parse_states,
+    IrBlock, RESULT_CURRENT, RESULT_SUPERSEDED, RESULT_UNSUPPORTED, commit_blocked, commit_staged,
+    commit_unsupported, current_ir, detail_parts, document_parse_states, documents_with_ir,
+    ir_blocks_after, ir_external_refs, is_current_generation,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -500,6 +501,236 @@ fn simple_blocks(count: u32) -> Vec<AcceptedBlock> {
             )
         })
         .collect()
+}
+
+/// 某份文档的抽取任务的状态，按代次升序（`tasks_for_tests` 按主体与代次排序；`enqueue_next` 的代次从 0 起连续，
+/// 所以第 n 行就是代次 n）。代次本身在消费任务时经 `Claimed::generation` 核对。
+fn extract_tasks(project: &TestProject, doc: &str) -> Vec<String> {
+    project
+        .session
+        .db
+        .read(|view| jobs::tasks_for_tests(view, JobKind::Extract))
+        .expect("抽取任务")
+        .into_iter()
+        .filter(|(subject, ..)| subject == doc)
+        .map(|(_, state, ..)| state)
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// 抽取任务的入队与抽取用的读接口（切片 8，ADR-0039 D93 第 2、3 点）
+// ---------------------------------------------------------------------------------------------
+
+/// `commit_staged` 成功写入 IR 之后，在同一个写事务里排一个抽取任务（代次从 0 起）；已有排队的抽取任务时不重复入队，
+/// 它被消费之后下一次解析提交排新的代次；`unsupported` 与 `blocked` 的结果没有可抽取的当前代，不入队；
+/// 解析的消费循环不认领抽取任务。
+// REQ: LOG-005
+#[test]
+fn log_005_parse_commit_enqueues_extract() {
+    let project = TestProject::new();
+    // `unsupported`：没有块，不入队。
+    let gen0 = enqueue_and_claim(&project, DOC_A, 0);
+    commit_unsupported_row(&project, &gen0, MagicFamily::Pdf, Some("txt"));
+    assert!(extract_tasks(&project, DOC_A).is_empty());
+
+    // 成功提交：排一条抽取任务（代次 0，排队）。
+    let gen1 = enqueue_and_claim(&project, DOC_A, 1);
+    commit(&project, &gen1, staged(simple_blocks(3), Vec::new()));
+    assert_eq!(extract_tasks(&project, DOC_A), ["queued"]);
+    // 解析的消费循环只认 `parse`：队列里只有抽取任务时没有可认领的。
+    assert!(
+        write_tx(&project.session, |tx| {
+            jobs::claim_next(tx, OP_ID, &BTreeSet::new())
+        })
+        .is_none()
+    );
+
+    // 已有排队的抽取任务时不重复入队：下一代解析提交后仍只有那一条。
+    let gen2 = enqueue_and_claim(&project, DOC_A, 2);
+    commit(&project, &gen2, staged(simple_blocks(2), Vec::new()));
+    assert_eq!(extract_tasks(&project, DOC_A), ["queued"]);
+
+    // 抽取任务被消费（done）之后，下一次解析提交排新的代次。
+    write_tx(&project.session, |tx| {
+        let claimed =
+            jobs::claim_next_excluding(tx, OP_ID, &[JobKind::Extract], &BTreeSet::new(), &[])?
+                .expect("抽取任务");
+        assert_eq!(claimed.kind, JobKind::Extract);
+        assert_eq!(
+            (claimed.subject_id.as_str(), claimed.generation),
+            (DOC_A, 0)
+        );
+        jobs::finish(tx, &claimed, &outcome(AttemptResult::Done))?;
+        Ok::<_, SqlError>(())
+    });
+    let gen3 = enqueue_and_claim(&project, DOC_A, 3);
+    commit(&project, &gen3, staged(simple_blocks(1), Vec::new()));
+    assert_eq!(extract_tasks(&project, DOC_A), ["done", "queued"]);
+    // 新排的那条是代次 1（已有的最大代次加 1）。
+    write_tx(&project.session, |tx| {
+        let claimed =
+            jobs::claim_next_excluding(tx, OP_ID, &[JobKind::Extract], &BTreeSet::new(), &[])?
+                .expect("代次 1 的抽取任务");
+        assert_eq!(
+            (claimed.subject_id.as_str(), claimed.generation),
+            (DOC_A, 1)
+        );
+        jobs::finish(tx, &claimed, &outcome(AttemptResult::Done))?;
+        Ok::<_, SqlError>(())
+    });
+
+    // `blocked`：任务记 `blocked`，结果行不取代上一代，不入队。
+    let blocked = enqueue_and_claim(&project, DOC_B, 0);
+    let mut ir = staged(simple_blocks(1), Vec::new());
+    write_tx(&project.session, |tx| {
+        let outcome = AttemptOutcome::bare(AttemptResult::Blocked, None);
+        jobs::finish_with_budget(tx, &blocked, &outcome, TreeBudget::ABSOLUTE)?;
+        commit_blocked(tx, &blocked, &outcome, &mut ir)
+    });
+    assert!(extract_tasks(&project, DOC_B).is_empty());
+}
+
+/// 抽取用的读接口：`ir_blocks_after` 的键集分页与 `list_blocks` 读到的整代一致（内容、顺序、边界）；`current_ir`、
+/// `is_current_generation`、`documents_with_ir`、`ir_external_refs` 给出当前那一代。
+// REQ: EXT-001
+#[test]
+fn ext_001_ir_blocks_after_pages_match_list_blocks() {
+    let project = TestProject::new();
+    let blocks = rich_blocks();
+    let refs = rich_refs();
+    let claimed = enqueue_and_claim(&project, DOC_A, 0);
+    commit(&project, &claimed, staged(blocks.clone(), rich_refs()));
+    let session = &project.session;
+    let all = blocks_of(&project, DOC_A, 0);
+    assert!(all.len() > 8, "夹具要有足够多的块来分页");
+
+    // 每页 4 块，键集分页逐页拼接。
+    let mut paged: Vec<IrBlock> = Vec::new();
+    let mut after = None;
+    loop {
+        let page = session
+            .db
+            .read(|view| ir_blocks_after(view, DOC_A, 0, after, 4))
+            .expect("一页");
+        if page.is_empty() {
+            break;
+        }
+        assert!(page.len() <= 4);
+        after = page.last().map(|block| block.seq);
+        paged.extend(page);
+    }
+    assert_eq!(paged.len(), all.len());
+    for (block, row) in paged.iter().zip(&all) {
+        assert_eq!(
+            (
+                block.seq,
+                block.block_id.as_str(),
+                block.text.as_str(),
+                block.parent_seq,
+                block.origin,
+                block.hidden,
+                block.confidence,
+            ),
+            (
+                row.seq,
+                row.block_id.as_str(),
+                row.text.as_str(),
+                row.parent_seq,
+                row.origin,
+                row.hidden,
+                row.confidence,
+            ),
+            "第 {} 块",
+            row.seq
+        );
+        assert!(block.kind == row.kind, "第 {} 块的类型", row.seq);
+        assert!(block.locator == row.locator, "第 {} 块的定位", row.seq);
+    }
+
+    // 边界：`after_seq` 在最后一块之后、每页 0 块、指向不存在的序号、不存在的代次。
+    let last = all.last().expect("有块").seq;
+    for (after_seq, limit) in [(Some(last), 4), (None, 0), (Some(1), 4)] {
+        let page = session
+            .db
+            .read(|view| ir_blocks_after(view, DOC_A, 0, after_seq, limit))
+            .expect("一页");
+        let expected: Vec<u32> = all
+            .iter()
+            .filter(|row| after_seq.is_none_or(|seq| row.seq > seq))
+            .take(limit as usize)
+            .map(|row| row.seq)
+            .collect();
+        assert_eq!(
+            page.iter().map(|block| block.seq).collect::<Vec<_>>(),
+            expected,
+            "after_seq={after_seq:?} limit={limit}"
+        );
+    }
+    assert!(
+        session
+            .db
+            .read(|view| ir_blocks_after(view, DOC_A, 1, None, 4))
+            .expect("不存在的代次")
+            .is_empty()
+    );
+
+    let head = session
+        .db
+        .read(|view| current_ir(view, DOC_A))
+        .expect("当前代")
+        .expect("有当前代");
+    assert_eq!(
+        (
+            head.generation,
+            head.parser_id.as_deref(),
+            head.parser_version.as_deref(),
+            head.blocks
+        ),
+        (0, Some("clairmap.text"), Some("1"), blocks.len() as u64)
+    );
+    assert!(
+        session
+            .db
+            .read(|view| is_current_generation(view, DOC_A, 0))
+            .expect("当前代")
+    );
+    assert!(
+        !session
+            .db
+            .read(|view| is_current_generation(view, DOC_A, 1))
+            .expect("不是当前代")
+    );
+    assert!(
+        session
+            .db
+            .read(|view| current_ir(view, DOC_B))
+            .expect("没有结果行")
+            .is_none()
+    );
+    assert_eq!(
+        session
+            .db
+            .read(|view| documents_with_ir(view, None, 10))
+            .expect("有 IR 的文档"),
+        [DOC_A.to_string()]
+    );
+    assert_eq!(
+        session
+            .db
+            .read(|view| documents_with_ir(view, Some(DOC_A), 10))
+            .expect("之后"),
+        Vec::<String>::new()
+    );
+    let external = session
+        .db
+        .read(|view| ir_external_refs(view, DOC_A, 0))
+        .expect("外部引用");
+    assert_eq!(external.len(), refs.len());
+    for (read, written) in external.iter().zip(&refs) {
+        assert_eq!(read.kind, written.kind);
+        assert_eq!(read.target, written.target);
+        assert_eq!(read.block_seq, written.block);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1307,7 +1538,7 @@ fn prs_001_a_commit_that_fails_halfway_leaves_no_result() {
         project
             .session
             .db
-            .read(jobs::tasks_for_tests)
+            .read(|view| jobs::tasks_for_tests(view, jobs::JobKind::Parse))
             .expect("任务")[0]
             .1,
         "running"

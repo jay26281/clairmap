@@ -568,6 +568,8 @@ pub(super) fn document_detail(
             content: None,
             location,
             hints,
+            // 抽取一节由命令层经 `modules::extract::document_extraction` 填（s8-a4）。
+            extraction: None,
         }))
     })?
 }

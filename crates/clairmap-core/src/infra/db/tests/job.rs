@@ -1678,3 +1678,261 @@ fn ing_009_record_slot_writes_ended_attempts_and_samples_carry_it() {
         ]
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// 任务种类与抽取任务的入队（切片 8，ADR-0039 D93 第 1、2、8 点）
+// ---------------------------------------------------------------------------------------------
+
+/// 全部任务：（种类，主体，代次），按这三个键排序。
+fn all_tasks(db: &Db) -> Vec<(String, String, i64)> {
+    db.read(|view| {
+        view.query_all(
+            "SELECT kind, subject_id, generation FROM job_task ORDER BY kind, subject_id, generation",
+            &[],
+            |row| Ok((row.get_text(0)?, row.get_text(1)?, row.get_i64(2)?)),
+        )
+    })
+    .expect("任务")
+}
+
+fn task(kind: &str, subject: &str, generation: i64) -> (String, String, i64) {
+    (kind.into(), subject.into(), generation)
+}
+
+/// `enqueue_next`：没有任务时代次 0；已有排队的同种任务时不入队、返回 `None`；`running` 的照样入队（已有的最大代次加 1）；
+/// 各任务种类互不影响。
+// REQ: EXT-001
+#[test]
+fn ext_001_enqueue_next_skips_when_queued() {
+    let env = Env::new();
+    let db = open_with_jobs(&env);
+    let next =
+        |kind: JobKind, subject: &str| job_tx(&db, |tx| jobs::enqueue_next(tx, kind, subject));
+
+    assert_eq!(next(JobKind::Extract, "doc_a"), Some(0), "第一次：代次 0");
+    assert_eq!(
+        next(JobKind::Extract, "doc_a"),
+        None,
+        "排队的还在：不重复入队"
+    );
+    assert_eq!(all_tasks(&db), [task("extract", "doc_a", 0)]);
+
+    assert_eq!(
+        next(JobKind::Parse, "doc_a"),
+        Some(0),
+        "别的种类不受影响：解析任务照常排"
+    );
+
+    // `running` 的照样入队：它可能读的是旧 IR。
+    let claimed = job_tx(&db, |tx| {
+        jobs::claim_next_excluding(tx, OP, &[JobKind::Extract], &BTreeSet::new(), &[])
+    })
+    .expect("认领抽取任务");
+    assert_eq!((claimed.kind, claimed.generation), (JobKind::Extract, 0));
+    assert_eq!(
+        next(JobKind::Extract, "doc_a"),
+        Some(1),
+        "running：代次加 1"
+    );
+    assert_eq!(next(JobKind::Extract, "doc_a"), None, "代次 1 还在排队");
+
+    // 代次 0 结束（done）之后：代次 1 还在排队，仍不重复入队。
+    finish_one(
+        &db,
+        &claimed,
+        &AttemptOutcome::bare(AttemptResult::Done, None),
+    );
+    assert_eq!(next(JobKind::Extract, "doc_a"), None);
+    // 代次 1 也被消费之后：排代次 2。
+    let claimed = job_tx(&db, |tx| {
+        jobs::claim_next_excluding(tx, OP, &[JobKind::Extract], &BTreeSet::new(), &[])
+    })
+    .expect("认领代次 1");
+    assert_eq!(claimed.generation, 1);
+    finish_one(
+        &db,
+        &claimed,
+        &AttemptOutcome::bare(AttemptResult::Done, None),
+    );
+    assert_eq!(next(JobKind::Extract, "doc_a"), Some(2));
+    // 另一个人、另一个种类：各自从 0 起。
+    assert_eq!(next(JobKind::Classify, "doc_a"), Some(0));
+    assert_eq!(next(JobKind::Extract, "doc_b"), Some(0));
+
+    assert_eq!(
+        all_tasks(&db),
+        [
+            task("classify", "doc_a", 0),
+            task("extract", "doc_a", 0),
+            task("extract", "doc_a", 1),
+            task("extract", "doc_a", 2),
+            task("extract", "doc_b", 0),
+            task("parse", "doc_a", 0),
+        ]
+    );
+}
+
+/// `claim_next_excluding` 只认领给定种类里的任务：解析的循环只认 `parse`，抽取的循环认 `extract` 与 `classify`；
+/// 空的种类列表没有可认领的；按任务 ID 认领（`claim`）认本程序认识的全部种类。
+// REQ: EXT-001
+#[test]
+fn ext_001_claim_next_excluding_only_takes_the_requested_kinds() {
+    let env = Env::new();
+    let db = open_with_jobs(&env);
+    job_tx(&db, |tx| {
+        jobs::enqueue_once(tx, JobKind::Parse, "doc_a", 0)?;
+        jobs::enqueue_once(tx, JobKind::Extract, "doc_a", 0)?;
+        jobs::enqueue_once(tx, JobKind::Classify, "doc_a", 0)?;
+        Ok::<_, SqlError>(())
+    });
+    let claim = |kinds: &[JobKind]| {
+        job_tx(&db, |tx| {
+            jobs::claim_next_excluding(tx, OP, kinds, &BTreeSet::new(), &[])
+        })
+    };
+
+    // 解析的循环只认 parse：不会把排在前面的抽取或分类任务领走。
+    let parse = claim(&[JobKind::Parse]).expect("认领解析");
+    assert_eq!(parse.kind, JobKind::Parse);
+    // 抽取的循环认 extract 与 classify，两个都取得到，取完即止。
+    let first = claim(&[JobKind::Extract, JobKind::Classify]).expect("抽取或分类");
+    let second = claim(&[JobKind::Extract, JobKind::Classify]).expect("另一个");
+    let mut kinds = [first.kind, second.kind];
+    kinds.sort_by_key(|kind| kind.as_str());
+    assert_eq!(kinds, [JobKind::Classify, JobKind::Extract]);
+    assert!(claim(&[JobKind::Extract, JobKind::Classify]).is_none());
+    // 解析任务仍是本次运行名下的 running。
+    assert_eq!(
+        task_row(&db, &parse.task_id),
+        row("running", Some(OP), 0, None)
+    );
+    // 空的种类列表：没有可认领的。
+    assert!(claim(&[]).is_none());
+    // 按任务 ID 认领：排队的抽取任务也能认（种类是本程序认识的）。
+    assert!(job_tx(&db, |tx| jobs::enqueue_once(
+        tx,
+        JobKind::Extract,
+        "doc_b",
+        0
+    )));
+    let by_id = job_tx(&db, |tx| {
+        jobs::claim_next_excluding(tx, OP, &[JobKind::Extract], &BTreeSet::new(), &[])
+    })
+    .expect("doc_b 的抽取任务");
+    assert_eq!(
+        (by_id.kind, by_id.subject_id.as_str()),
+        (JobKind::Extract, "doc_b")
+    );
+    let again = claim_one(&db, &by_id.task_id, OTHER_OP);
+    assert!(again.is_none(), "已被认领的任务不能按 ID 再认领");
+}
+
+/// 抽取长操作崩溃后重开项目：它名下 `running` 的抽取与分类任务回到 `queued`、尝试记 `interrupted`，补记的失败事件带计数
+/// （ADR-0039 D93 第 8 点）；别的操作名下的任务不动（不做“凡 running 一律回退”）。
+// REQ: NFR-005
+#[test]
+fn nfr_005_a_crashed_extract_op_requeues_its_tasks_and_records_counts() {
+    let env = Env::new();
+    let db = open_with_jobs(&env);
+    for (subject, kind) in [
+        ("x_done", JobKind::Extract),
+        ("x_running", JobKind::Extract),
+        ("x_classify", JobKind::Classify),
+        ("x_other", JobKind::Extract),
+    ] {
+        assert!(job_tx(&db, |tx| jobs::enqueue_once(tx, kind, subject, 0)));
+    }
+    let tasks: Vec<String> = ["x_done", "x_running", "x_classify", "x_other"]
+        .iter()
+        .map(|subject| task_of(&db, subject))
+        .collect();
+    let op = db
+        .begin_op(
+            OpSpec::new(AuditAction::Extract, Via::Cli)
+                .target(PROJECT)
+                .exclusive(),
+        )
+        .expect("登记 extract");
+    let op_id = op.id().to_string();
+    op.write(|tx| {
+        for (index, task) in tasks[..3].iter().enumerate() {
+            let claimed = jobs::claim(tx, task, &op_id)?.expect("认领");
+            if index == 0 {
+                jobs::finish(tx, &claimed, &measured(AttemptResult::Done, None))?;
+            }
+        }
+        Ok::<(), TestError>(())
+    })
+    .expect("认领事务");
+    // 别的（没有登记的）操作名下的 running 任务。
+    let foreign = claim_one(&db, &tasks[3], OTHER_OP).expect("认领");
+    op.simulate_crash();
+    drop(db);
+
+    let db = open_with_jobs(&env);
+    assert_eq!(task_row(&db, &tasks[0]), row("done", None, 1, None));
+    assert_eq!(task_row(&db, &tasks[1]), row("queued", None, 0, None));
+    assert_eq!(task_row(&db, &tasks[2]), row("queued", None, 0, None));
+    assert_eq!(
+        attempts_of(&db, &tasks[1]),
+        [attempt(1, "interrupted", Some("interrupted"))]
+    );
+    assert_eq!(
+        attempts_of(&db, &tasks[2]),
+        [attempt(1, "interrupted", Some("interrupted"))]
+    );
+    assert_eq!(
+        task_row(&db, &tasks[3]),
+        row("running", Some(OTHER_OP), 0, None)
+    );
+    assert_eq!(attempts_of(&db, &foreign.task_id), [(1, None, None, false)]);
+
+    let extract = events_of(&db, "extract");
+    assert_eq!(extract.len(), 2, "begin 与补记的 failure：{extract:?}");
+    assert_eq!(extract[1].outcome, "failure");
+    assert_eq!(extract[1].target.as_deref(), Some(PROJECT));
+    let detail = extract[1].detail.as_ref().expect("detail");
+    assert_eq!(detail["phase"], "failed");
+    assert_eq!(detail["error_class"], "interrupted");
+    assert_eq!(detail["op_id"], op_id.as_str());
+    for (key, value) in [("taken", 3), ("done", 1), ("reason_interrupted", 2)] {
+        assert_eq!(detail[key], value, "{key}：{detail}");
+    }
+    // 再打开一次不会再记。
+    drop(db);
+    let db = open_with_jobs(&env);
+    assert_eq!(events_of(&db, "extract").len(), 2);
+}
+
+/// 抽取长操作正常收尾时，它名下仍在 `running` 的任务同样回到队列（运行中途因数据库忙等原因中止）。
+// REQ: NFR-005
+#[test]
+fn nfr_005_closing_an_extract_op_requeues_its_running_tasks() {
+    let env = Env::new();
+    let db = open_with_jobs(&env);
+    assert!(job_tx(&db, |tx| jobs::enqueue_once(
+        tx,
+        JobKind::Extract,
+        "x_running",
+        0
+    )));
+    let task = task_of(&db, "x_running");
+    let op = db
+        .begin_op(OpSpec::new(AuditAction::Extract, Via::Cli).target(PROJECT))
+        .expect("登记 extract");
+    let op_id = op.id().to_string();
+    op.write(|tx| {
+        jobs::claim(tx, &task, &op_id)?;
+        Ok::<(), TestError>(())
+    })
+    .expect("认领事务");
+    assert_eq!(task_row(&db, &task), row("running", Some(&op_id), 0, None));
+    op.finish(crate::infra::db::AuditDetail::new())
+        .expect("收尾");
+    assert_eq!(task_row(&db, &task), row("queued", None, 0, None));
+    assert_eq!(
+        attempts_of(&db, &task),
+        [attempt(1, "interrupted", Some("interrupted"))]
+    );
+    assert_eq!(events_of(&db, "extract").len(), 2, "begin 与 done");
+}

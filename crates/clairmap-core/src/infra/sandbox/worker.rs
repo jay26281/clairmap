@@ -380,6 +380,9 @@ pub(crate) fn kind_spec(kind: &WorkerKind) -> Option<KindSpec> {
             mitigations_off: &[],
             parsers: pdf_parsers(),
         }),
+        // ADR-0039 D92（切片 8）：`yara` 种类的接口已冻结，引擎与种类实现由 s8-b4 做；生产核心的种类登记里还没有它，
+        // 所以从不启动（收到它的 `hello` 按种类不符拒绝）。
+        WorkerKind::Yara => None,
         WorkerKind::Test(test) => test_kind_spec(test.as_str()),
     }
 }

@@ -200,6 +200,7 @@ fn execute(root: &Command, matches: &ArgMatches, json: bool, terminal: &Terminal
                     | "parse.run"
                     | "doc.reparse"
                     | "password.add"
+                    | "extract.run"
                     | "llm.run"
                     | "llm.queue-resume"
             );
@@ -244,6 +245,7 @@ struct Context<'a> {
 fn progress_start_hint(command: &str) -> &'static str {
     match command {
         "import" => render::PROGRESS_START_HINT,
+        "extract.run" => render::EXTRACT_START_HINT,
         "llm.run" | "llm.queue-resume" => render::LLM_START_HINT,
         _ => render::PARSE_START_HINT,
     }
@@ -3798,6 +3800,7 @@ mod tests {
             content: None,
             location: None,
             hints: None,
+            extraction: None,
         };
         let shown = render::text("doc.show", &serde_json::to_value(&detail).expect("序列化"));
         assert_no_raw_control(&shown, "doc.show");
@@ -4564,6 +4567,7 @@ mod tests {
                 content: None,
                 location: None,
                 hints: None,
+                extraction: None,
             };
             render::text("doc.show", &serde_json::to_value(&detail).expect("序列化"))
         };

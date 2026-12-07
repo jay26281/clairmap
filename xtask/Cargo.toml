@@ -11,6 +11,8 @@ anyhow.workspace = true
 clairmap-contracts.workspace = true
 # bench-import 用它测被驱动的 clairmap 进程的峰值内存（metrics::child_peak_memory）；叶子 crate，不引入新包
 clairmap-platform.workspace = true
+# eval-extract 与 bench-extract 直接链接规则引擎（不需要 SQLCipher；s8-a6 用）
+clairmap-rules.workspace = true
 regex.workspace = true
 serde_json.workspace = true
 # eval-parse 计算任务输入的 SHA-256（worker 的取数自查要求它正确）；工作区里已有的依赖，不是新包

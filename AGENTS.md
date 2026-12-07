@@ -1,7 +1,7 @@
 # AGENTS.md
 
 本地加密资料库与风险分析工具 `clairmap`。面向安全服务团队：按客户项目收集资料，在沙箱中解析，抽取实体与关系，形成风险图谱。CLI 先行（Windows / Linux，macOS 随后），之后做桌面 GUI。
-需求以 `docs/requirements/01-requirements.md`（v0.10）为准，当前阶段为 M1（CLI 闭环）。
+需求以 `docs/requirements/01-requirements.md`（v0.15）为准，当前阶段为 M1（CLI 闭环）。
 
 ## 仓库结构
 
@@ -9,15 +9,16 @@
 crates/clairmap-contracts/  对外数据契约：IR、本体、插件、规则包、审计事件、CLI 输出、配置、密钥文件
 crates/clairmap-core/       核心引擎：modules/（业务模块）、infra/（加密、存储、沙箱等基础设施）
 crates/clairmap-platform/   平台层（叶子 crate）：私有目录与 ACL、进程加固、密钥与数据目录的位置分析、源文件的无链接跟随访问与 Zone.Identifier、剪贴板；全部 unsafe 只在 win.rs / unix.rs（唯一例外：`clairmap-worker` 的 `kinds/container/rar/ffi.rs` 调 UnRAR 的 FFI，`cargo xtask arch` 登记）
+crates/clairmap-rules/      规则引擎（加载、限额、门控、关键词 / 正则 / 键值匹配）、规范化与校验器、内置规则包（`packs/`）、词表与黄金样例；纯函数 crate：不做 I/O、不起进程、不碰数据库与密码学，只依赖契约；被核心与 xtask 依赖，不依赖核心
 crates/clairmap-cli/        CLI 适配层，二进制名 clairmap
 crates/clairmap-worker/     沙箱 worker（独立进程，二进制名 clairmap-worker；Linux 上是静态 musl 构建）：只依赖 clairmap-contracts 与 clairmap-platform，在沙箱里处理不可信文件；`kinds/text/` 是 `text` 种类（魔数、编码识别与文本类解析器，切片 4）；含打过补丁的 UnRAR（C++，`native/unrar/`）
-xtask/                   开发任务：Schema 生成、本体检查、需求校验、追溯矩阵、架构检查、导入基准
+xtask/                   开发任务：Schema 生成、本体检查、需求校验、追溯矩阵、架构检查、导入基准、抽取评测与基准
 schemas/                 由契约类型生成的 JSON Schema（2020-12），禁止手改
 docs/requirements/       需求解读、需求清单、决策记录
 docs/adr/                架构决策记录（每个已决定的决策一篇）
 docs/specs/              规范：加密、存储、导入、IR、本体、插件、规则包、日志事件、命令与 API、同步
 docs/acceptance/         各阶段验收记录（〔R〕〔D〕〔I〕类验收的结果）
-testdata/                虚构的行业测试资料、格式工具包与标注，作为评测集（见 testdata/README.md）
+testdata/                虚构的行业测试资料、格式工具包与标注，作为评测集（见 testdata/README.md）；`tools/pubeval/` 是公开语料的转换脚本（数据不入库），`eval/` 放抽取评测的基线与噪声集
 ```
 
 ## 常用命令
@@ -36,6 +37,8 @@ testdata/                虚构的行业测试资料、格式工具包与标注�
 - 架构与安全规则：`cargo xtask arch`（含导入与随手记不碰文件系统、不启动子进程的 R11，转码与网络类型位置的 R12，以及 `deny.toml` 的 `bans` 里四个魔数嗅探 crate 一项都不能少）
 - 解析类依赖（`csv`、`quick-xml`、`saphyr-parser`、`toml_edit` 等，登记在 `xtask/src/arch.rs` 的 `WORKER_ONLY_PARSERS`；转码的 `encoding_rs` 由 R12 把关）只能进 `clairmap-worker`，不进 `clairmap-core`：核心不解析不可信内容，只按扩展名选种类；给 worker 加这类依赖时同时登记
 - 导入基准：`cargo xtask bench-import --files <N> --size-mb <M>`（`--files` 上限 5,000,000，即 `import.max_files` 缺省；10 万文件的手工验收见 `docs/acceptance/M1.md`）
+- 抽取评测：`cargo xtask eval-extract --worker <生产形态的 worker> [--no-ocr | --ocr-models <目录>] [--types] [--out <文件>]`，按 `manifest.json` 的标注报各类型的召回与精确率（`--ocr-models` 给了图片与扫描页才真的做 OCR，约二十分钟，只出报告、不进基线）；`--check` 与 `testdata/eval/extract-baseline.json` 比较，合计召回或精确率下降超过 1 个百分点、埋入数 ≥ 30 的类型召回下降超过 3 个百分点即失败（`cargo xtask ci` 在构建生产形态的 worker 之后跑 `--check --no-ocr`）。改了内置规则包（`crates/clairmap-rules/packs/`）、词表或引擎的匹配语义之后要重写基线：用生产形态的 worker 跑 `cargo xtask eval-extract --no-ocr --write-baseline --worker <…>`，把 `testdata/eval/extract-baseline.json` 的变化与规则改动一起提交
+- 抽取吞吐：`cargo xtask bench-extract`（合成文本，不需要 worker）；它是调试构建，数字不能作吞吐结论，量的时候用 `cargo run --release -p xtask -- bench-extract`
 - 依赖审计：`cargo deny check`
 
 ## 模块边界

@@ -1,0 +1,227 @@
+//! 内置规则包的契约解析、加载告警、样例执行与类型覆盖（EXT-002、EXT-005、EXT-006）。
+//!
+//! 三个测试都是泛型的：遍历 [`clairmap_rules::builtin::packs`] 里的全部内置包，8b 加包后不用改。
+//! 失败信息只带包 ID、规则 ID、样例下标与失败种类，不带样例文本（SEC-006、LOG-004）。
+
+use std::collections::BTreeSet;
+
+use clairmap_contracts::dictionary::{Dictionary, PlatformRegistry, Vocabulary};
+use clairmap_contracts::ontology::EntityType;
+use clairmap_contracts::rulepack::{Matcher, RULE_PACK_VERSION, RulePack};
+use clairmap_rules::builtin;
+use clairmap_rules::engine::{Ruleset, RulesetInput, compile};
+use clairmap_rules::pack::{LoadLimits, LoadReport, PackOrigin, parse_pack};
+
+/// 按内置限额解析全部内置包。
+fn parsed_packs() -> Vec<(RulePack, PackOrigin)> {
+    builtin::packs()
+        .iter()
+        .map(|(file, text)| {
+            let pack = parse_pack(text, &LoadLimits::BUILTIN).unwrap_or_else(|issue| {
+                panic!("{file} 不能按契约解析：{issue:?}");
+            });
+            (pack, PackOrigin::Builtin)
+        })
+        .collect()
+}
+
+fn builtin_vocabulary() -> Vocabulary {
+    toml::from_str(builtin::vocabulary()).expect("内置词表能按契约解析")
+}
+
+fn builtin_registry() -> PlatformRegistry {
+    toml::from_str(builtin::registry()).expect("平台注册表能按契约解析")
+}
+
+fn builtin_dictionaries() -> Vec<Dictionary> {
+    builtin::dictionaries()
+        .iter()
+        .map(|(file, text)| {
+            toml::from_str(text).unwrap_or_else(|error| panic!("{file} 不能按契约解析：{error}"))
+        })
+        .collect()
+}
+
+/// 编译全部内置包（与核心的加载路径一致：内置来源、无停用项）。
+fn compiled() -> (Ruleset, LoadReport) {
+    let vocabulary = builtin_vocabulary();
+    compile(RulesetInput {
+        packs: parsed_packs(),
+        disabled: &BTreeSet::new(),
+        dictionaries: builtin_dictionaries(),
+        registry: Some(builtin_registry()),
+        vocabulary: &vocabulary,
+        limits_user: LoadLimits::USER,
+    })
+}
+
+fn sample_count(pack: &RulePack) -> u32 {
+    pack.rules
+        .iter()
+        .map(|rule| (rule.examples.positive.len() + rule.examples.negative.len()) as u32)
+        .sum()
+}
+
+/// 只做解析与数据形态检查：每个包能按契约解析、ID 与文件名一致、每条规则的正则与排除模式能按
+/// 内置限额编译（V3：size_limit 1 MiB、dfa_size_limit 2 MiB）、每条规则至少 2 个正例与 2 个负例。
+/// 引擎与校验器未实现时也能运行。
+#[test]
+fn ext_005_builtin_packs_parse_by_contract() {
+    let mut ids = BTreeSet::new();
+    let mut regex_errors = Vec::new();
+    for (file, text) in builtin::packs() {
+        let pack = parse_pack(text, &LoadLimits::BUILTIN)
+            .unwrap_or_else(|issue| panic!("{file} 不能按契约解析：{issue:?}"));
+        let expected_id = file
+            .strip_suffix(".rules.toml")
+            .unwrap_or_else(|| panic!("{file} 的文件名应以 .rules.toml 结尾"));
+        assert_eq!(pack.id, expected_id, "{file} 的包 ID 与文件名不一致");
+        assert_eq!(pack.format_version, RULE_PACK_VERSION, "{file}");
+        assert_eq!(pack.version, "1.0.0", "{file}");
+        assert!(ids.insert(pack.id.clone()), "包 ID 重复：{}", pack.id);
+
+        let mut rule_ids = BTreeSet::new();
+        for rule in &pack.rules {
+            assert!(
+                rule_ids.insert(rule.id.clone()),
+                "{file} 的规则 ID 重复：{}",
+                rule.id
+            );
+            assert!(
+                rule.examples.positive.len() >= 2,
+                "{file} 的规则 {} 少于 2 个正样例",
+                rule.id
+            );
+            assert!(
+                rule.examples.negative.len() >= 2,
+                "{file} 的规则 {} 少于 2 个负样例",
+                rule.id
+            );
+            let mut check = |kind: &str, pattern: &str| {
+                if let Err(error) = regex::RegexBuilder::new(pattern)
+                    .size_limit(LoadLimits::BUILTIN.regex_size_limit)
+                    .dfa_size_limit(LoadLimits::BUILTIN.dfa_size_limit)
+                    .nest_limit(LoadLimits::BUILTIN.nest_limit)
+                    .build()
+                {
+                    regex_errors.push(format!(
+                        "{file} 的规则 {} 的{kind}不能编译：{error}",
+                        rule.id
+                    ));
+                }
+            };
+            if let Matcher::Regex { pattern, .. } = &rule.matcher {
+                check("正则", pattern);
+            }
+            for exclude in &rule.exclude {
+                check("排除模式", exclude);
+            }
+        }
+    }
+    assert!(regex_errors.is_empty(), "{}", regex_errors.join("\n"));
+}
+
+/// EXT-002 / EXT-005：全部内置包的样例必须通过。失败时列出包 / 规则 / 样例序号 / 失败种类，
+/// 不打印样例文本。每个包的样例都要真的执行过（引擎的骨架没有跑样例时这个断言会失败）。
+#[test]
+fn ext_002_builtin_rule_samples_pass() {
+    let (ruleset, report) = compiled();
+    assert!(report.errors.is_empty(), "加载错误：{:?}", report.errors);
+
+    let mut failures = Vec::new();
+    for (pack, _) in parsed_packs() {
+        let expected = sample_count(&pack);
+        let outcome = ruleset.run_samples(&pack.id);
+        assert_eq!(
+            outcome.passed + outcome.failed.len() as u32,
+            expected,
+            "{} 的样例没有全部执行（期望 {}，实际通过 {}、失败 {}）",
+            pack.id,
+            expected,
+            outcome.passed,
+            outcome.failed.len()
+        );
+        failures.extend(
+            outcome
+                .failed
+                .into_iter()
+                .map(|failure| (pack.id.clone(), failure)),
+        );
+    }
+
+    let described: Vec<String> = failures
+        .iter()
+        .map(|(pack_id, failure)| {
+            format!(
+                "包 {pack_id} / 规则 {} / {}{} / 失败种类 {:?}",
+                failure.rule,
+                if failure.positive {
+                    "正样例"
+                } else {
+                    "负样例"
+                },
+                failure.index,
+                failure.kind
+            )
+        })
+        .collect();
+    assert!(described.is_empty(), "样例失败：\n{}", described.join("\n"));
+}
+
+/// EXT-005：内置包加载零告警（词表、样例齐全、规则 ID、限额等）。
+#[test]
+fn ext_005_builtin_packs_have_no_load_warnings() {
+    let (_, report) = compiled();
+    assert!(
+        report.errors.is_empty(),
+        "内置包加载错误：{:?}",
+        report.errors
+    );
+    assert!(
+        report.warnings.is_empty(),
+        "内置包加载告警：{:?}",
+        report.warnings
+    );
+}
+
+/// EXT-006：本轨道负责的核心类型各有至少一条启用的规则。
+#[test]
+fn ext_006_core_types_have_rules() {
+    let required: BTreeSet<EntityType> = [
+        EntityType::Ip,
+        EntityType::Cidr,
+        EntityType::Domain,
+        EntityType::Url,
+        EntityType::Mac,
+        EntityType::IdCard,
+        EntityType::Phone,
+        EntityType::Email,
+        EntityType::BankCard,
+        EntityType::Credential,
+        EntityType::PrivateKey,
+        EntityType::AccessKey,
+        EntityType::ConnectionString,
+        EntityType::PasswordHash,
+        EntityType::Uscc,
+    ]
+    .into_iter()
+    .collect();
+
+    let mut covered = BTreeSet::new();
+    for (pack, _) in parsed_packs() {
+        for rule in &pack.rules {
+            if rule.enabled
+                && let Some(entity_type) = rule.produces
+            {
+                covered.insert(entity_type);
+            }
+        }
+    }
+
+    let missing: Vec<&EntityType> = required.difference(&covered).collect();
+    assert!(
+        missing.is_empty(),
+        "以下核心类型没有启用的规则：{:?}",
+        missing
+    );
+}

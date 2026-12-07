@@ -36,6 +36,11 @@
           "const": "parse",
           "description": "解析一份文档。",
           "type": "string"
+        },
+        {
+          "const": "classify",
+          "description": "对一份文档的原始字节做 YARA 分类（ADR-0039 D92 第 2 点，切片 8 新增）；只发给 `yara` 种类。",
+          "type": "string"
         }
       ]
     },
@@ -140,6 +145,56 @@
         "max_child_bytes"
       ],
       "type": "object"
+    },
+    "YaraSource": {
+      "additionalProperties": false,
+      "description": "YARA 规则源码清单里的一项。",
+      "properties": {
+        "index": {
+          "description": "下标（从 0 起）；命中与编译错误都按它映射回规则。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "description": "规则源码（单条至多 [`YARA_SOURCE_MAX_BYTES`] 字节）。每条源码编译进自己的命名空间。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "source"
+      ],
+      "type": "object"
+    },
+    "YaraTask": {
+      "additionalProperties": false,
+      "description": "`task.yara`：本次启用的 YARA 规则源码清单（ADR-0039 D92 第 2 点）。\n\n规则源码是“半可信的配置”（D91 第 3 点）：核心只查大小与形状（[`yara_task_is_valid`]），编译与匹配都在 worker 里。",
+      "properties": {
+        "compile_only": {
+          "default": false,
+          "description": "只编译、不扫描（`rule check` / `rule import` 的编译检查）；编译错误照样经 `classified` 帧回传。",
+          "type": "boolean"
+        },
+        "ruleset_digest": {
+          "description": "本次 YARA 规则集的摘要（64 位小写十六进制）；`ext_doc_state.yara_digest` 记它，换规则只重跑分类。",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "sources": {
+          "description": "规则源码，按下标排列（下标从 0 起、连续）。",
+          "items": {
+            "$ref": "#/$defs/YaraSource"
+          },
+          "maxItems": 4096,
+          "type": "array"
+        }
+      },
+      "required": [
+        "ruleset_digest",
+        "sources"
+      ],
+      "type": "object"
     }
   },
   "$id": "urn:clairmap:schema:worker.task:v1",
@@ -209,6 +264,17 @@
     "task_kind": {
       "$ref": "#/$defs/TaskKind",
       "description": "任务种类。"
+    },
+    "yara": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/YaraTask"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "YARA 分类任务的规则源码清单（ADR-0039 D92 第 2 点，切片 8 新增的可选字段）：只发给 `yara` 种类、且 `task_kind` 为 `classify`。\n没有时不做分类。"
     }
   },
   "required": [

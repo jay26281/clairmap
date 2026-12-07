@@ -412,6 +412,7 @@ fn parse_ole(data: Vec<u8>, hint: &str, passwords: Option<&[&str]>) -> Run {
         read_block: 65_536,
         limits: limits(),
         passwords: passwords.map(|list| list.iter().map(|value| (*value).to_owned()).collect()),
+        yara: None,
     };
     let mut sink = MemorySink {
         max_frame: task.limits.max_frame as usize,

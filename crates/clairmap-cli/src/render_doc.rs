@@ -14,11 +14,12 @@
 
 use std::collections::BTreeMap;
 
+use clairmap_contracts::extract_cmd::DocExtraction;
 use clairmap_contracts::ir::{BlockKind, HiddenReason, OcrState, TextOrigin};
 use clairmap_contracts::parse_cmd::codes;
 use clairmap_contracts::parse_cmd::{
-    ChainAttempt, ContentBlock, ContentPage, DocDetailChain, DocDetailParse, FormatStats,
-    LocatorText,
+    ChainAttempt, ChainStage, ContentBlock, ContentPage, DocDetailChain, DocDetailParse,
+    FormatStats, LocatorText,
 };
 use clairmap_contracts::worker::{AttemptResult, WorkerKind};
 use clairmap_core::text::{safe_display, safe_display_content};
@@ -280,13 +281,86 @@ pub(crate) fn chain(chain: &DocDetailChain) -> String {
     out
 }
 
-/// 一次尝试：起止时间、耗时、种类、解析器、沙箱等级（含缺失项）、结果与原因。
+/// `doc show` 的抽取一节（ADR-0039 D99 第 1 点）：状态、规则集指纹、按类型的提及数、标签与统计。
+pub(crate) fn extraction(section: &DocExtraction) -> String {
+    let mut out = format!(
+        "抽取：{}\n",
+        section
+            .state
+            .as_deref()
+            .map_or_else(|| "已入队，尚无结果".to_string(), task_state_label)
+    );
+    if let Some(fingerprint) = &section.ruleset {
+        out.push_str(&format!(
+            "  规则集：{}\n",
+            safe_display(fingerprint.get(..12).unwrap_or(fingerprint))
+        ));
+    }
+    if section.mentions.is_empty() {
+        out.push_str("  提及：还没有\n");
+    } else {
+        out.push_str(&format!(
+            "  提及：{}\n",
+            section
+                .mentions
+                .iter()
+                .map(|item| format!("{} {}", item.entity_type.name_zh(), item.count))
+                .collect::<Vec<_>>()
+                .join("，")
+        ));
+    }
+    let mut flags = Vec::new();
+    if section.flags.example > 0 {
+        flags.push(format!("示例值 {}", section.flags.example));
+    }
+    if section.flags.partial > 0 {
+        flags.push(format!("掩码值 {}", section.flags.partial));
+    }
+    if section.flags.unbound > 0 {
+        flags.push(format!("未绑定端口 {}", section.flags.unbound));
+    }
+    if !flags.is_empty() {
+        out.push_str(&format!("  保留标记：{}\n", flags.join("，")));
+    }
+    if !section.tags.is_empty() {
+        out.push_str(&format!(
+            "  文档标签：{}\n",
+            section
+                .tags
+                .iter()
+                .map(|tag| safe_display(tag))
+                .collect::<Vec<_>>()
+                .join("、")
+        ));
+    }
+    if section.truncated {
+        out.push_str("  候选数达到每份文档的上限，结果已截断\n");
+    }
+    if section.suppressed > 0 {
+        out.push_str(&format!(
+            "  降噪压掉 {} 个候选（不落库）\n",
+            section.suppressed
+        ));
+    }
+    if section.classified {
+        out.push_str("  已做过分类（YARA）\n");
+    }
+    out
+}
+
+/// 一次尝试：阶段、起止时间、耗时、种类、解析器、沙箱等级（含缺失项）、结果与原因。
 fn attempt_line(attempt: &ChainAttempt) -> String {
     let ended = match &attempt.ended_at {
         Some(ended) => format!("→ {}", safe_display(ended)),
         None => "→ 未结束".to_string(),
     };
     let mut facts = vec![format!("{} {ended}", safe_display(&attempt.started_at))];
+    // 阶段（切片 8）：抽取与分类的尝试与解析的尝试列在同一份处理链里。
+    match attempt.stage {
+        Some(ChainStage::Extract) => facts.push("抽取".to_string()),
+        Some(ChainStage::Classify) => facts.push("分类".to_string()),
+        Some(ChainStage::Parse) | None => {}
+    }
     if let Some(ms) = attempt.duration_ms {
         facts.push(format!("耗时 {ms} ms"));
     }
@@ -1826,6 +1900,7 @@ mod tests {
             imported_at: "2026-12-03T08:00:00.000Z".into(),
             attempts: vec![
                 ChainAttempt {
+                    stage: None,
                     task_id: "0190aaaa-0000-7000-8000-0000000000f1".into(),
                     generation: 0,
                     ordinal: 1,
@@ -1841,6 +1916,7 @@ mod tests {
                     ended_at: Some("2026-12-03T08:00:01.012Z".into()),
                 },
                 ChainAttempt {
+                    stage: None,
                     task_id: "0190aaaa-0000-7000-8000-0000000000f2".into(),
                     generation: 1,
                     ordinal: 1,
@@ -1856,6 +1932,7 @@ mod tests {
                     ended_at: Some("2026-12-03T09:00:01.003Z".into()),
                 },
                 ChainAttempt {
+                    stage: None,
                     task_id: "0190aaaa-0000-7000-8000-0000000000f3".into(),
                     generation: 2,
                     ordinal: 1,
@@ -2071,5 +2148,103 @@ mod tests {
         assert_eq!(code!(AttemptResult::Done), "done");
         assert_eq!(code!(WorkerKind::Text), "text");
         assert_eq!(code!(json!({ "a": 1 })), "?");
+    }
+
+    // REQ: EXT-002（doc show 的抽取一节：状态、规则集指纹、按类型的提及数、保留标记与文档标签）
+    #[test]
+    fn ext_002_doc_show_extraction_section_lists_state_fingerprint_and_counts() {
+        let section = DocExtraction {
+            state: Some("done".into()),
+            ruleset: Some(
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            ),
+            mentions: vec![
+                clairmap_contracts::extract_cmd::TypeCount {
+                    entity_type: clairmap_contracts::ontology::EntityType::Ip,
+                    count: 2,
+                },
+                clairmap_contracts::extract_cmd::TypeCount {
+                    entity_type: clairmap_contracts::ontology::EntityType::Email,
+                    count: 1,
+                },
+            ],
+            flags: clairmap_contracts::extract_cmd::FlagCounts {
+                example: 1,
+                partial: 0,
+                unbound: 0,
+            },
+            tags: vec!["confidential".into()],
+            truncated: false,
+            suppressed: 0,
+            classified: false,
+        };
+        let out = extraction(&section);
+        assert_eq!(
+            out,
+            "抽取：已完成\n  规则集：0123456789ab\n  提及：IP 地址 2，邮箱 1\n  保留标记：示例值 1\n  文档标签：confidential\n"
+        );
+        // 还没有任务状态：写“已入队”；没有提及与标记时不写那些行。
+        let empty = DocExtraction {
+            state: None,
+            ..DocExtraction::default()
+        };
+        assert_eq!(
+            extraction(&empty),
+            "抽取：已入队，尚无结果\n  提及：还没有\n"
+        );
+    }
+
+    // REQ: LOG-005（处理链的阶段列：抽取与分类的尝试与解析的尝试列在一起；解析不重复写阶段）
+    #[test]
+    fn log_005_chain_stage_column_names_extract_and_classify_attempts() {
+        let attempt = |stage: Option<ChainStage>, task: &str, started: &str| ChainAttempt {
+            stage,
+            task_id: task.into(),
+            generation: 0,
+            ordinal: 1,
+            result: AttemptResult::Done,
+            reason: None,
+            worker_kind: None,
+            parser_id: None,
+            parser_version: None,
+            duration_ms: None,
+            sandbox_level: None,
+            missing: Vec::new(),
+            started_at: started.into(),
+            ended_at: Some(started.into()),
+        };
+        let history = DocDetailChain {
+            imported_at: "2026-12-06T08:00:00.000Z".into(),
+            attempts: vec![
+                attempt(
+                    Some(ChainStage::Parse),
+                    "0190aaaa-0000-7000-8000-0000000000f1",
+                    "2026-12-06T08:00:01.000Z",
+                ),
+                attempt(
+                    Some(ChainStage::Extract),
+                    "0190aaaa-0000-7000-8000-0000000000f2",
+                    "2026-12-06T08:00:02.000Z",
+                ),
+                attempt(
+                    Some(ChainStage::Classify),
+                    "0190aaaa-0000-7000-8000-0000000000f3",
+                    "2026-12-06T08:00:03.000Z",
+                ),
+            ],
+        };
+        let out = chain(&history);
+        assert!(
+            out.contains("1. 2026-12-06T08:00:01.000Z → 2026-12-06T08:00:01.000Z · 完成\n"),
+            "解析的尝试不写阶段：{out}"
+        );
+        assert!(
+            out.contains("1. 2026-12-06T08:00:02.000Z → 2026-12-06T08:00:02.000Z · 抽取 · 完成\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("1. 2026-12-06T08:00:03.000Z → 2026-12-06T08:00:03.000Z · 分类 · 完成\n"),
+            "{out}"
+        );
     }
 }

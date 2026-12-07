@@ -34,6 +34,8 @@
 //!   与逐族调用它的 [`requeue_all_unsupported`]，外加 `infra::jobs` 的 `requeue_failed`；
 //! - 结果数据与一次性提示：[`ParseOutcome`]（规范第 14.6 节）由命令层转成契约与提示；提示文字在命令层拼，这里只有计数、枚举与
 //!   产品自己的卷路径。切片 5 起另带本次运行的暂缓数、发布的子文件数与耗时估算；
+//! - 切片 8 的抽取读接口（ADR-0039 D93 第 2、3 点）：[`current_ir`]、[`ir_blocks_after`]、[`ir_external_refs`]、
+//!   [`is_current_generation`]、[`documents_with_ir`]；[`commit_staged`] 成功后在同一事务里排抽取任务；
 //! - 切片 5 的接口：[`commit_blocked`]（`password_required` 的提交：D63 第 3 点）、[`requeue_blocked`]、[`document_hints`]、
 //!   `passwords::*`、`estimate::*`（耗时估算，D62 第 3 点）；长树提醒的交互钩子是 `commands::ParsePrompts`，由命令层经
 //!   [`ParseRequest`] 交来；暂缓的任务用 `infra::jobs` 的 `hold_tree` / `resume_held`。
@@ -83,10 +85,13 @@ use std::sync::Arc;
 
 use clairmap_contracts::config::SandboxLevel;
 use clairmap_contracts::ingest::DocumentHints;
-use clairmap_contracts::ir::{HiddenReason, QualityFlag, RevisionChange, TextEncoding, TextOrigin};
+use clairmap_contracts::ir::{
+    BlockKind, ExternalRefKind, HiddenReason, Locator, QualityFlag, RevisionChange, TextEncoding,
+    TextOrigin,
+};
 use clairmap_contracts::parse_cmd::{
-    ChainAttempt, DocDetailChain, DocDetailParse, FailedDocument, FailedPage, FormatStats,
-    MemberCounts, ParseStatus, ReasonCount, TaskCount,
+    ChainAttempt, ChainStage, DocDetailChain, DocDetailParse, FailedDocument, FailedPage,
+    FormatStats, MemberCounts, ParseStatus, ReasonCount, TaskCount,
 };
 use clairmap_contracts::system::MinLevelSource;
 use clairmap_contracts::worker::{AttemptResult, MagicFamily, Missing, NetBasis, Reason};
@@ -389,14 +394,18 @@ pub(crate) fn run_parse<'v, D: Dispatcher<'v>>(
 /// 4. 把上一代（代次小于本代、状态 `current` 的那一行）改成 `superseded` 并**删掉它的块与外部引用**（D54 第 5 点）；
 ///    上一代的 `unsupported` 行同样让位（删掉，它没有块）；`superseded` 的更旧各行不动。
 ///
-/// 不改任务表：那由 `jobs::finish_with_budget` 在同一事务的前面做了。本函数不读 `ing_` / `job_` 表。
+/// 不改任务表：那由 `jobs::finish_with_budget` 在同一事务的前面做了。本函数不读 `ing_` / `job_` 表（排抽取任务只写 `job_` 表）。
 pub(crate) fn commit_staged(
     tx: &mut Tx<'_>,
     claimed: &Claimed,
     outcome: &AttemptOutcome,
     ir: &mut StagedIr<'_>,
 ) -> Result<(), SqlError> {
-    write_staged(tx, claimed, outcome, ir, RESULT_CURRENT, true)
+    write_staged(tx, claimed, outcome, ir, RESULT_CURRENT, true)?;
+    // IR 写入成功之后、在同一个写事务里排抽取任务（ADR-0039 D93 第 2 点）：解析模块只多这一行，不依赖抽取模块。
+    // 已有排队的抽取任务时不重复入队；`unsupported`、`blocked` 的结果没有可抽取的当前代，不入队。
+    jobs::enqueue_next(tx, jobs::JobKind::Extract, &claimed.subject_id)?;
+    Ok(())
 }
 
 /// 把暂存的 IR 写进 `prs_*` 的公共部分（[`commit_staged`] 与 [`commit_blocked`] 共用）：结果行、逐块的 `prs_block`、
@@ -653,7 +662,15 @@ pub(crate) fn detail_parts(
         members,
         stats,
     });
-    let attempts = jobs::attempts_for_subject(view, document_id)?;
+    let attempts = jobs::attempts_for_subject(
+        view,
+        document_id,
+        &[
+            jobs::JobKind::Parse,
+            jobs::JobKind::Extract,
+            jobs::JobKind::Classify,
+        ],
+    )?;
     // 处理链：入过队就有——有任务（哪怕还在队列里、没有任何尝试记录，`attempts` 为空），或只剩尝试记录（旧代次被取代后
     // 任务行不在了）。从没入过队（两者都没有）为空。渲染层据“有处理链、没有尝试”说“已入队，尚无尝试记录”。
     let chain = (task.is_some() || !attempts.is_empty()).then(|| DocDetailChain {
@@ -662,6 +679,12 @@ pub(crate) fn detail_parts(
             .iter()
             .map(|record| ChainAttempt {
                 task_id: record.task_id.clone(),
+                // 解析、抽取与分类的尝试都列出来（切片 8，ADR-0039 D93 第 9 点），阶段如实标注。
+                stage: Some(match record.kind {
+                    jobs::JobKind::Parse => ChainStage::Parse,
+                    jobs::JobKind::Extract => ChainStage::Extract,
+                    jobs::JobKind::Classify => ChainStage::Classify,
+                }),
                 generation: record.generation,
                 ordinal: record.ordinal,
                 result: record.result.unwrap_or(AttemptResult::Interrupted),
@@ -1020,6 +1043,166 @@ pub(crate) fn status_report(
         held,
         failed,
     })
+}
+
+// ---------------------------------------------------------------------------------------------
+// 抽取用的读接口（切片 8，ADR-0039 D93 第 3 点；s8-a1 在它们之上实现抽取）
+// ---------------------------------------------------------------------------------------------
+//
+// 抽取在核心进程里对 IR 文本匹配：只读事务里取当前解析代次与块（按 `seq` 分页），匹配，写事务里先核对
+// “该文档的当前解析代次仍是读到的那一代”再写提及。这些接口只读 `prs_` 表。
+
+/// 文档当前（最新成功）那一代 IR 的摘要。
+#[allow(dead_code, reason = "切片 8 的抽取读接口；s8-a1 接入")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IrHead {
+    /// 解析代次。
+    pub(crate) generation: u32,
+    /// 解析器 ID。
+    pub(crate) parser_id: Option<String>,
+    /// 解析器版本。
+    pub(crate) parser_version: Option<String>,
+    /// 这一代落库的块数。
+    pub(crate) blocks: u64,
+}
+
+/// 抽取用的一块 IR。
+///
+/// 刻意不实现 `Debug`：块文本是资料内容（LOG-004）。
+#[allow(dead_code, reason = "切片 8 的抽取读接口；s8-a1 接入")]
+#[derive(Clone, PartialEq)]
+pub(crate) struct IrBlock {
+    /// 到达序号。
+    pub(crate) seq: u32,
+    /// 块 ID。
+    pub(crate) block_id: String,
+    /// 父块的到达序号。
+    pub(crate) parent_seq: Option<u32>,
+    /// 块类型与属性。
+    pub(crate) kind: BlockKind,
+    /// 块文本。
+    pub(crate) text: String,
+    /// 定位。
+    pub(crate) locator: Locator,
+    /// 隐藏原因。
+    pub(crate) hidden: Option<HiddenReason>,
+    /// 文本来源。
+    pub(crate) origin: TextOrigin,
+    /// OCR 置信度，0–1。
+    pub(crate) confidence: Option<f32>,
+}
+
+/// 抽取用的一条外部引用（解析器记录的 `prs_external_ref`，原样记录、绝不访问）。
+///
+/// 刻意不实现 `Debug`：目标是资料里的内容（LOG-004）。
+#[allow(dead_code, reason = "切片 8 的抽取读接口；s8-a1 接入")]
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct IrExternalRef {
+    /// 引用类型。
+    pub(crate) kind: ExternalRefKind,
+    /// 引用目标。
+    pub(crate) target: String,
+    /// 出现该引用的块的到达序号。
+    pub(crate) block_seq: Option<u32>,
+}
+
+/// 文档当前（最新成功）的那一代：`prs_result` 里状态为 `current` 的最大代次；没有生效的结果行为 `None`。
+#[allow(dead_code, reason = "切片 8 的抽取读接口；s8-a1 接入")]
+pub(crate) fn current_ir(view: &Query<'_>, document_id: &str) -> Result<Option<IrHead>, SqlError> {
+    view.query_opt(
+        "SELECT generation, parser_id, parser_version, blocks FROM prs_result \
+         WHERE document_id = ?1 AND state = 'current' ORDER BY generation DESC LIMIT 1",
+        &[crate::infra::db::Param::from(document_id)],
+        |row| {
+            Ok(IrHead {
+                generation: store::to_u32(row.get_i64(0)?),
+                parser_id: row.get_opt_text(1)?,
+                parser_version: row.get_opt_text(2)?,
+                blocks: store::to_u64(row.get_i64(3)?),
+            })
+        },
+    )
+}
+
+/// 某一代里 `seq > after_seq` 的块，按 `seq` 升序至多 `limit` 块（键集分页；`after_seq` 为 `None` 时从头读）。
+#[allow(dead_code, reason = "切片 8 的抽取读接口；s8-a1 接入")]
+pub(crate) fn ir_blocks_after(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+    after_seq: Option<u32>,
+    limit: u32,
+) -> Result<Vec<IrBlock>, SqlError> {
+    Ok(
+        store::blocks_after(view, document_id, generation, after_seq, limit)?
+            .into_iter()
+            .map(|row| IrBlock {
+                seq: row.seq,
+                block_id: row.block_id,
+                parent_seq: row.parent_seq,
+                kind: row.kind,
+                text: row.text,
+                locator: row.locator,
+                hidden: row.hidden,
+                origin: row.origin,
+                confidence: row.confidence,
+            })
+            .collect(),
+    )
+}
+
+/// 某一代的全部外部引用，按到达序号。
+#[allow(dead_code, reason = "切片 8 的抽取读接口；s8-a1 接入")]
+pub(crate) fn ir_external_refs(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+) -> Result<Vec<IrExternalRef>, SqlError> {
+    Ok(store::list_external_refs(view, document_id, generation)?
+        .into_iter()
+        .map(|row| IrExternalRef {
+            kind: row.kind,
+            target: row.target,
+            block_seq: row.block_seq,
+        })
+        .collect())
+}
+
+/// `generation` 是否仍是该文档当前（最新成功）的那一代：抽取提交前在写事务里核对，代次已变就放弃结果
+/// （新代次的解析提交时已经排了新任务）。
+#[allow(dead_code, reason = "切片 8 的抽取读接口；s8-a1 接入")]
+pub(crate) fn is_current_generation(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+) -> Result<bool, SqlError> {
+    view.query_opt(
+        "SELECT 1 FROM prs_result WHERE document_id = ?1 AND generation = ?2 AND state = 'current'",
+        &[
+            crate::infra::db::Param::from(document_id),
+            crate::infra::db::Param::from(i64::from(generation)),
+        ],
+        |row| row.get_i64(0),
+    )
+    .map(|found| found.is_some())
+}
+
+/// 有当前 IR 的文档 ID，按 ID 升序、键集分页（`extract run --all` 用）：`after` 之后（不含）的至多 `limit` 个。
+#[allow(dead_code, reason = "切片 8 的抽取读接口；s8-a1 接入")]
+pub(crate) fn documents_with_ir(
+    view: &Query<'_>,
+    after: Option<&str>,
+    limit: u32,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT document_id FROM prs_result WHERE state = 'current' \
+         AND (?1 IS NULL OR document_id > ?1) ORDER BY document_id LIMIT ?2",
+        &[
+            crate::infra::db::Param::from(after),
+            crate::infra::db::Param::from(i64::from(limit)),
+        ],
+        |row| row.get_text(0),
+    )
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -667,6 +667,13 @@ pub struct Mention {
     /// 遮挡模式下被嵌套的秘密提及覆盖的区间按 span 级遮挡（SEC-012、RPT-001）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// 命中的规则所在的规则包版本（ADR-0039 D94 第 3 点，切片 8 新增）；随重抽取更新。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_version: Option<String>,
+    /// 规范值所用的规范化版本（`CANON_VERSION`，ADR-0039 D94 第 3 点，切片 8 新增）；`normalized` 为空时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub canon_v: Option<u32>,
 }
 
 /// 提及或关系上的轻量键值属性，不带来源与证据（提及与关系本身已有证据）。

@@ -1,0 +1,445 @@
+{
+  "$defs": {
+    "PackIssue": {
+      "additionalProperties": false,
+      "description": "加载或检查规则包时的一个问题：只有代码与位置，不带自由文本。",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/PackIssueCode",
+          "description": "问题代码。"
+        },
+        "field": {
+          "description": "字段路径（如 `rules[3].matcher.pattern`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "在源文件里的行号（从 1 起；解析不出位置时为空）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rule": {
+          "description": "规则 ID（与某条规则有关时）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "PackIssueCode": {
+      "description": "加载或检查规则包时的问题代码（ADR-0039 D96 第 4–7 点）。",
+      "oneOf": [
+        {
+          "const": "too_large",
+          "description": "文件超过大小上限。",
+          "type": "string"
+        },
+        {
+          "const": "syntax",
+          "description": "TOML 语法错误。",
+          "type": "string"
+        },
+        {
+          "const": "schema",
+          "description": "不符合契约 Schema（未知字段、类型不符、取值越界）。",
+          "type": "string"
+        },
+        {
+          "const": "duplicate_rule",
+          "description": "规则 ID 在包内重复。",
+          "type": "string"
+        },
+        {
+          "const": "too_many_rules",
+          "description": "规则数超过上限。",
+          "type": "string"
+        },
+        {
+          "const": "pattern_too_long",
+          "description": "单个正则超过长度上限。",
+          "type": "string"
+        },
+        {
+          "const": "regex_invalid",
+          "description": "正则语法错误（含回溯引用、环视等不支持的构造）。",
+          "type": "string"
+        },
+        {
+          "const": "regex_too_big",
+          "description": "正则编译后超过 `size_limit` / `dfa_size_limit`。",
+          "type": "string"
+        },
+        {
+          "const": "regex_unicode_boundary",
+          "description": "正则里有 Unicode 语义的 `\\b` / `\\B`（在中文里既慢又漏；该规则不加载，写成 `(?-u:\\b)` 或前后字符类的显式排除）。",
+          "type": "string"
+        },
+        {
+          "const": "regex_unicode_class",
+          "description": "正则里有 Unicode 语义的 `\\d`、`\\w`、`\\s`（用户包告警，内置包错误；写成 `[0-9]`、`[0-9A-Za-z_]`、`(?-u:\\s)`，\n需要中文时显式写 `\\p{Han}` 这类具体的类）。",
+          "type": "string"
+        },
+        {
+          "const": "regex_unbounded_repeat",
+          "description": "正则里有不带上界的 `.*` / `.+`（用户包告警，内置包错误）。",
+          "type": "string"
+        },
+        {
+          "const": "too_many_terms",
+          "description": "关键词数超过上限。",
+          "type": "string"
+        },
+        {
+          "const": "term_too_long",
+          "description": "单个关键词超过长度上限。",
+          "type": "string"
+        },
+        {
+          "const": "yara_too_large",
+          "description": "YARA 源码超过单条或合计的大小上限。",
+          "type": "string"
+        },
+        {
+          "const": "value_group_missing",
+          "description": "引用了不存在的命名捕获组（`value_group`、`nested.group`、`attributes.group`）。",
+          "type": "string"
+        },
+        {
+          "const": "incompatible_validator",
+          "description": "校验器与 `produces` 的类型不相容。",
+          "type": "string"
+        },
+        {
+          "const": "incompatible_nested",
+          "description": "嵌套提及的类型与主提及不相容。",
+          "type": "string"
+        },
+        {
+          "const": "missing_samples",
+          "description": "规则缺正样例或负样例（告警）。",
+          "type": "string"
+        },
+        {
+          "const": "sample_failed",
+          "description": "样例执行失败。",
+          "type": "string"
+        },
+        {
+          "const": "unknown_attribute",
+          "description": "属性名不在词表里（告警）。",
+          "type": "string"
+        },
+        {
+          "const": "unknown_attribute_value",
+          "description": "属性取值不在词表里（告警）。",
+          "type": "string"
+        },
+        {
+          "const": "unknown_tag",
+          "description": "标签不在词表里（告警）。",
+          "type": "string"
+        },
+        {
+          "const": "unknown_dictionary",
+          "description": "引用了不存在的词典。",
+          "type": "string"
+        },
+        {
+          "const": "engine_too_old",
+          "description": "`min_engine` 高于当前引擎版本。",
+          "type": "string"
+        },
+        {
+          "const": "reserved_namespace",
+          "description": "导入的包用了保留的 `clairmap.` 前缀而没有有效的官方签名（拒绝导入）。",
+          "type": "string"
+        },
+        {
+          "const": "bad_signature",
+          "description": "签名无效。",
+          "type": "string"
+        },
+        {
+          "const": "yara_compile",
+          "description": "YARA 源码在 worker 里编译失败（8b，s8-b4）。",
+          "type": "string"
+        },
+        {
+          "const": "yara_engine_unavailable",
+          "description": "YARA 引擎缺位（8b，s8-b4）。",
+          "type": "string"
+        }
+      ]
+    },
+    "PackOrigin": {
+      "description": "规则包的来源。",
+      "oneOf": [
+        {
+          "const": "builtin",
+          "description": "随程序内嵌的内置包（不需要签名）。",
+          "type": "string"
+        },
+        {
+          "const": "imported",
+          "description": "用户导入的包。",
+          "type": "string"
+        }
+      ]
+    },
+    "PackRow": {
+      "description": "规则包的一行。",
+      "properties": {
+        "enabled": {
+          "description": "是否启用（整包被 `rule disable` 停用时为假）。",
+          "type": "boolean"
+        },
+        "enabled_rules": {
+          "description": "启用的规则数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "包 ID。",
+          "type": "string"
+        },
+        "invalid": {
+          "description": "在当前引擎下加载失败（已自动停用）。",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "名称。",
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/PackOrigin",
+          "description": "来源。"
+        },
+        "rules": {
+          "description": "规则数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "signed": {
+          "description": "是否带有效签名（内置包恒为真；导入的包没有签名时为假，只提醒）。",
+          "type": "boolean"
+        },
+        "version": {
+          "description": "版本。",
+          "type": "string"
+        },
+        "warnings": {
+          "description": "加载时的告警数（词表之外的属性与取值、缺样例等）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "version",
+        "origin",
+        "signed",
+        "enabled",
+        "rules",
+        "enabled_rules",
+        "warnings",
+        "invalid"
+      ],
+      "type": "object"
+    },
+    "RuleCheckReport": {
+      "description": "`rule check` 的报告：加载、编译、样例、词表告警。`ok` 为假时不能启用。",
+      "properties": {
+        "errors": {
+          "description": "错误。",
+          "items": {
+            "$ref": "#/$defs/PackIssue"
+          },
+          "type": "array"
+        },
+        "ok": {
+          "description": "加载与编译是否通过（样例失败、词表告警不影响它；它们各自有计数）。",
+          "type": "boolean"
+        },
+        "pack_id": {
+          "description": "包 ID（能解析出来时）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "samples": {
+          "$ref": "#/$defs/SampleReport",
+          "description": "样例执行的结果。"
+        },
+        "signed": {
+          "description": "是否带有效签名。",
+          "type": "boolean"
+        },
+        "ungated_rules": {
+          "description": "没有门控的规则（规则 ID）：抽不出必需字面量，每个块都要跑，规则多了会拖慢抽取（只是提示）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "version": {
+          "description": "包版本（能解析出来时）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warnings": {
+          "description": "告警。",
+          "items": {
+            "$ref": "#/$defs/PackIssue"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok",
+        "signed",
+        "errors",
+        "warnings",
+        "samples"
+      ],
+      "type": "object"
+    },
+    "SampleFailure": {
+      "additionalProperties": false,
+      "description": "一个失败的样例：规则、第几个样例、是正样例还是负样例、怎么失败。",
+      "properties": {
+        "index": {
+          "description": "样例在正 / 负样例列表里的下标（从 0 起）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/SampleFailureKind",
+          "description": "失败的方式。"
+        },
+        "positive": {
+          "description": "是正样例（应当命中）还是负样例（不应命中）。",
+          "type": "boolean"
+        },
+        "rule": {
+          "description": "规则（`<包 ID>/<规则 ID>`）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "index",
+        "positive",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "SampleFailureKind": {
+      "description": "样例失败的方式。",
+      "oneOf": [
+        {
+          "const": "missed",
+          "description": "正样例没有命中。",
+          "type": "string"
+        },
+        {
+          "const": "unexpected",
+          "description": "负样例命中了。",
+          "type": "string"
+        },
+        {
+          "const": "wrong_type",
+          "description": "命中的类型与 `expect_type` 不符。",
+          "type": "string"
+        },
+        {
+          "const": "wrong_normalized",
+          "description": "规范值与 `expect_normalized` 不符。",
+          "type": "string"
+        },
+        {
+          "const": "wrong_attributes",
+          "description": "属性与 `expect_attributes` 不符。",
+          "type": "string"
+        },
+        {
+          "const": "wrong_example",
+          "description": "`example` 标记与 `expect_example` 不符。",
+          "type": "string"
+        },
+        {
+          "const": "wrong_nested",
+          "description": "嵌套提及与 `expect_nested` 不符。",
+          "type": "string"
+        }
+      ]
+    },
+    "SampleReport": {
+      "additionalProperties": false,
+      "description": "样例执行的结果：只有计数与失败的位置，不含样例文本。",
+      "properties": {
+        "failed": {
+          "description": "失败的样例。",
+          "items": {
+            "$ref": "#/$defs/SampleFailure"
+          },
+          "type": "array"
+        },
+        "passed": {
+          "description": "通过的样例数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "passed"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.rule-import:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`rule import` 的结果。",
+  "properties": {
+    "pack": {
+      "$ref": "#/$defs/PackRow",
+      "description": "导入后的包。"
+    },
+    "replaced": {
+      "description": "被替换的旧版本的摘要（之前没有这个包时为空）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "report": {
+      "$ref": "#/$defs/RuleCheckReport",
+      "description": "导入时的检查报告（样例失败的包可以导入、不能启用）。"
+    }
+  },
+  "required": [
+    "pack",
+    "report"
+  ],
+  "title": "RuleImportResult",
+  "type": "object"
+}

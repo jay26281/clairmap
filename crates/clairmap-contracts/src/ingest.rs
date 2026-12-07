@@ -856,6 +856,9 @@ pub struct DocumentDetail {
     /// 给用户的提示（切片 5 新增）：等待口令（D63 第 5 点）或已暂缓（D62 第 3 点）；都没有时不出现。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hints: Option<DocumentHints>,
+    /// 抽取一节（ADR-0039 D99 第 1 点，切片 8 新增）：状态、按类型的提及数、文档标签；文档从没排过抽取任务时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extraction: Option<crate::extract_cmd::DocExtraction>,
 }
 
 /// `doc show` 的“所在位置”（ADR-0036 D61 第 7 点）：从磁盘上的文件到本文档的容器链。
@@ -1464,12 +1467,14 @@ mod tests {
             content: None,
             location: None,
             hints: None,
+            extraction: None,
         };
         let value = serde_json::to_value(&detail).expect("序列化");
         assert!(value.get("first_provenance").is_none());
         assert!(value.get("parse").is_none() && value.get("chain").is_none());
         assert!(value.get("content").is_none());
         assert!(value.get("location").is_none() && value.get("hints").is_none());
+        assert!(value.get("extraction").is_none());
         assert_eq!(value["object"]["stored_size"], 100);
         // `DocumentDetail` 不实现 Debug（`--content` 的块文本是资料内容），所以用 `==` 比较
         assert!(

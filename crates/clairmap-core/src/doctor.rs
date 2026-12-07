@@ -19,6 +19,7 @@
 //!
 //! 每条发现带稳定编码、级别、说明与修复建议；平台层的编码见 `clairmap_platform::code`，本模块自己的编码见 [`codes`]。
 
+mod extract;
 mod ocr;
 mod sandbox;
 mod state;
@@ -94,6 +95,16 @@ pub mod codes {
     pub const KEY_IMPORT_INTERRUPTED: &str = "KEY_IMPORT_INTERRUPTED";
     /// 有以 `CLAIRMAP_` 开头、本程序不认识的环境变量（警告）：多半是拼错的配置键，它不会生效（ARC-013）。
     pub const CONFIG_ENV_UNKNOWN: &str = "CONFIG_ENV_UNKNOWN";
+
+    // —— 规则包与抽取（ADR-0039 D94 第 6 点、D96、D99 第 1 点；切片 8）——
+    /// 导入的规则包在当前引擎下加载失败，装配时已跳过（警告；抽取照常进行）。
+    pub const RULE_PACK_INVALID: &str = "RULE_PACK_INVALID";
+    /// 导入的规则包没有有效的官方签名（提示；签名只说明来源，不影响使用）。
+    pub const RULE_PACK_UNSIGNED: &str = "RULE_PACK_UNSIGNED";
+    /// 有文档按旧规则集指纹抽取（警告；`extract run --stale` 重抽取）。
+    pub const EXTRACT_STALE: &str = "EXTRACT_STALE";
+    /// 项目库的 canon_v 或 ontology_revision 比程序新，抽取不可用（错误；其余功能照常）。
+    pub const EXTRACT_META_NEWER: &str = "EXTRACT_META_NEWER";
 
     // —— 沙箱（docs/specs/sandbox.md 第 15.2 节；级别与条件见该节的表）——
     /// 预计等级（或试启动等级）、缺失项、生效的最低等级及其来源、判定依据（提示）。
@@ -197,6 +208,10 @@ pub mod codes {
         OCR_CACHE,
         LLM_CONFIG_NOTICE,
         PDF_KIND_UNAVAILABLE,
+        RULE_PACK_INVALID,
+        RULE_PACK_UNSIGNED,
+        EXTRACT_STALE,
+        EXTRACT_META_NEWER,
     ];
 }
 
@@ -378,6 +393,10 @@ pub(crate) fn diagnose(locations: &Locations, probes: &SystemProbes<'_>) -> Doct
             .iter()
             .any(|finding| finding.level == FindingLevel::Error);
         state::check(locations, key_dir_has_errors, &mut findings, &mut ocr_cache);
+        // 2.6 规则包与抽取（ADR-0039 D99 第 1 点）：只读打开全局库与当前项目库；读不出来静默跳过（上面已报原因）。
+        if !key_dir_has_errors {
+            extract::check(locations, &mut findings);
+        }
     }
 
     // 3. 位置分析：重合与云同步目录；数据目录在不能限制访问的位置上（警告：内容是加密的，但别人可以改动或删除）。
@@ -1544,13 +1563,13 @@ mod tests {
         let status = db
             .migration_status(&project::global_db_modules())
             .expect("迁移状况");
-        // 缺 prj 与 llm 两个模块的迁移（llm 是 M2 第一包加的，ADR-0041 D112）。
+        // 缺 prj、ext 与 llm 三个模块的迁移（ext 是切片 8 加的；llm 是 M2 第一包加的，ADR-0041 D112）。
         let modules: Vec<&str> = status
             .pending
             .iter()
             .map(|item| item.module.as_str())
             .collect();
-        assert_eq!(modules, ["prj", "llm"]);
+        assert_eq!(modules, ["prj", "ext", "llm"]);
         assert!(status.pending.iter().all(|item| item.db_version == 0));
     }
 

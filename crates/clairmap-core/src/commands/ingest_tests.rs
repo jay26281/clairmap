@@ -996,6 +996,17 @@ fn arc_007_new_commands_are_registered_with_groups_scope_audit_and_integer_optio
         "doc.show",
         "doc.provenance",
         "note.add",
+        "extract.run",
+        "extract.status",
+        "mention.list",
+        "mention.show",
+        "rule.list",
+        "rule.show",
+        "rule.test",
+        "rule.check",
+        "rule.import",
+        "rule.enable",
+        "rule.disable",
     ] {
         let spec = find(name).unwrap_or_else(|| panic!("{name} 未登记"));
         assert!(
@@ -1050,6 +1061,7 @@ fn arc_007_new_commands_are_registered_with_groups_scope_audit_and_integer_optio
             "llm.test.tier",
             "log.query.limit",
             "log.query.offset",
+            "mention.list.limit",
             "parse.run.limit",
             "parse.status.limit",
             "parse.status.offset",
@@ -1140,8 +1152,8 @@ fn arc_007_the_registry_orders_the_new_groups_between_projects_and_config() {
     assert_eq!(
         groups,
         [
-            "client", "project", "batch", "doc", "note", "parse", "password", "llm", "config",
-            "log", "key"
+            "client", "project", "batch", "doc", "note", "parse", "extract", "mention", "rule",
+            "password", "llm", "config", "log", "key"
         ]
     );
 }

@@ -206,6 +206,7 @@ fn task_for(data: &[u8], passwords: Option<&[&str]>) -> Task {
         read_block: 65_536,
         limits: limits(),
         passwords: passwords.map(|list| list.iter().map(|p| (*p).to_string()).collect()),
+        yara: None,
     }
 }
 

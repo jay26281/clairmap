@@ -826,6 +826,31 @@ pub(crate) fn list_blocks(
     )
 }
 
+/// 按到达序号向后读一代的块（切片 8 的抽取读接口用，ADR-0039 D93 第 3 点）：键集分页，只取 `seq > after_seq` 的块，
+/// 按 `seq` 升序至多 `limit` 块；`after_seq` 为 `None` 时从头读。与 [`list_blocks`] 的 `OFFSET` 分页读到的内容一致，
+/// 但翻页不受前面各页增删的影响。
+pub(crate) fn blocks_after(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+    after_seq: Option<u32>,
+    limit: u32,
+) -> Result<Vec<BlockRow>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {BLOCK_COLUMNS} FROM prs_block WHERE document_id = ?1 AND generation = ?2 \
+             AND (?3 IS NULL OR seq > ?3) ORDER BY seq LIMIT ?4"
+        ),
+        &[
+            Param::from(document_id),
+            Param::from(i64::from(generation)),
+            Param::from(after_seq.map(i64::from)),
+            Param::from(i64::from(limit)),
+        ],
+        block_row,
+    )
+}
+
 /// 一代的块数（与 `prs_result.blocks` 应一致；分页的 `total` 用它，不信任冗余列）。
 pub(crate) fn count_blocks(
     view: &Query<'_>,
@@ -839,8 +864,7 @@ pub(crate) fn count_blocks(
     .map(to_u64)
 }
 
-/// 一代的外部引用，按到达序号（测试读回核对）。
-#[cfg_attr(not(test), allow(dead_code, reason = "测试读回核对外部引用"))]
+/// 一代的外部引用，按到达序号（测试读回核对；切片 8 起抽取读接口 `ir_external_refs` 也用它）。
 pub(crate) fn list_external_refs(
     view: &Query<'_>,
     document_id: &str,

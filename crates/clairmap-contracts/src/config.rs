@@ -40,6 +40,9 @@ pub struct Config {
     /// 解析（切片 5：长树展开的提醒，ADR-0036 D62 第 3 点）。
     #[serde(default)]
     pub parse: ParseConfig,
+    /// 抽取（切片 8：匹配线程、每份文档的时限与候选上限、YARA 扫描的大小上限，ADR-0039 D101）。
+    #[serde(default)]
+    pub extract: ExtractConfig,
 }
 
 /// 敏感值显示配置（SEC-012、D17）。
@@ -342,6 +345,129 @@ fn confirm_minutes_in_range<'de, D: serde::Deserializer<'de>>(
     )
 }
 
+/// 抽取配置（ADR-0039 D101，切片 8 新增）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractConfig {
+    /// 匹配线程数，0–16，缺省 0 表示自动（可用核数与 4 的较小者）。每个线程一条只读连接，一个写线程按文档批量提交。
+    #[serde(default, deserialize_with = "extract_threads_in_range")]
+    #[schemars(range(min = 0, max = 16))]
+    pub threads: u32,
+    /// 每份文档的时限（秒），30–3600，缺省 300；块与块之间检查，超时整份不提交、记 `timeout`。
+    #[serde(
+        default = "default_extract_doc_timeout_secs",
+        deserialize_with = "extract_doc_timeout_secs_in_range"
+    )]
+    #[schemars(range(min = 30, max = 3600))]
+    pub doc_timeout_secs: u32,
+    /// 每份文档的候选提及数上限，1000–5000000，缺省 200000；到了就停、标截断、照常提交（按数量截断是确定性的）。
+    #[serde(
+        default = "default_extract_max_mentions_per_doc",
+        deserialize_with = "extract_max_mentions_per_doc_in_range"
+    )]
+    #[schemars(range(min = 1000, max = 5_000_000))]
+    pub max_mentions_per_doc: u32,
+    /// 做 YARA 分类的文档大小上限（MiB），1–4096，缺省 256；超过的文档不扫描，记 `skipped_size`。
+    #[serde(
+        default = "default_extract_yara_max_mb",
+        deserialize_with = "extract_yara_max_mb_in_range"
+    )]
+    #[schemars(range(min = 1, max = 4096))]
+    pub yara_max_mb: u32,
+}
+
+impl ExtractConfig {
+    /// `threads` 的范围；0 为自动。
+    pub const THREADS: IntRange = IntRange {
+        min: 0,
+        max: 16,
+        default: 0,
+    };
+    /// `doc_timeout_secs` 的范围。
+    pub const DOC_TIMEOUT_SECS: IntRange = IntRange {
+        min: 30,
+        max: 3600,
+        default: 300,
+    };
+    /// `max_mentions_per_doc` 的范围。
+    pub const MAX_MENTIONS_PER_DOC: IntRange = IntRange {
+        min: 1000,
+        max: 5_000_000,
+        default: 200_000,
+    };
+    /// `yara_max_mb` 的范围。
+    pub const YARA_MAX_MB: IntRange = IntRange {
+        min: 1,
+        max: 4096,
+        default: 256,
+    };
+    /// `threads` 自动取值的上限。
+    pub const AUTO_THREADS_CAP: u32 = 4;
+}
+
+impl Default for ExtractConfig {
+    fn default() -> Self {
+        Self {
+            threads: Self::THREADS.default,
+            doc_timeout_secs: Self::DOC_TIMEOUT_SECS.default,
+            max_mentions_per_doc: Self::MAX_MENTIONS_PER_DOC.default,
+            yara_max_mb: Self::YARA_MAX_MB.default,
+        }
+    }
+}
+
+fn default_extract_doc_timeout_secs() -> u32 {
+    ExtractConfig::DOC_TIMEOUT_SECS.default
+}
+
+fn default_extract_max_mentions_per_doc() -> u32 {
+    ExtractConfig::MAX_MENTIONS_PER_DOC.default
+}
+
+fn default_extract_yara_max_mb() -> u32 {
+    ExtractConfig::YARA_MAX_MB.default
+}
+
+fn extract_threads_in_range<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    in_range(
+        deserializer,
+        ExtractConfig::THREADS,
+        "0 到 16 之间的整数（0 为自动）",
+    )
+}
+
+fn extract_doc_timeout_secs_in_range<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    in_range(
+        deserializer,
+        ExtractConfig::DOC_TIMEOUT_SECS,
+        "30 到 3600 之间的整数",
+    )
+}
+
+fn extract_max_mentions_per_doc_in_range<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    in_range(
+        deserializer,
+        ExtractConfig::MAX_MENTIONS_PER_DOC,
+        "1000 到 5000000 之间的整数",
+    )
+}
+
+fn extract_yara_max_mb_in_range<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    in_range(
+        deserializer,
+        ExtractConfig::YARA_MAX_MB,
+        "1 到 4096 之间的整数",
+    )
+}
+
 /// 超过提醒阈值的长树在非交互时的处理（`parse.on_long_tree`，ADR-0036 D62 第 3 点）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -627,6 +753,68 @@ mod tests {
             assert_eq!(properties[key]["default"], range.default, "{key}");
         }
         assert_eq!(properties["min_level"]["default"], "L1");
+    }
+
+    // REQ: EXT-001（抽取的线程、时限与上限，ADR-0039 D101）
+    #[test]
+    fn ext_001_extract_config_defaults_ranges_and_old_files() {
+        let config: Config = serde_json::from_str("{}").expect("空配置");
+        assert_eq!(config.extract, ExtractConfig::default());
+        assert_eq!(config.extract.threads, 0, "缺省自动");
+        assert_eq!(config.extract.doc_timeout_secs, 300);
+        assert_eq!(config.extract.max_mentions_per_doc, 200_000);
+        assert_eq!(config.extract.yara_max_mb, 256);
+        // 切片 8 之前的配置文件没有 extract 一节：照常读，新键取缺省值。
+        let old: Config =
+            serde_json::from_str(r#"{ "ocr": { "threads": 2 } }"#).expect("旧配置可读");
+        assert_eq!(old.extract, ExtractConfig::default());
+
+        let schema = crate::find_contract("config").expect("已登记").schema();
+        let properties = &schema["$defs"]["ExtractConfig"]["properties"];
+        let cases = [
+            ("threads", ExtractConfig::THREADS),
+            ("doc_timeout_secs", ExtractConfig::DOC_TIMEOUT_SECS),
+            ("max_mentions_per_doc", ExtractConfig::MAX_MENTIONS_PER_DOC),
+            ("yara_max_mb", ExtractConfig::YARA_MAX_MB),
+        ];
+        for (key, range) in cases {
+            let parse = |value: i64| {
+                serde_json::from_str::<Config>(&format!(
+                    r#"{{ "extract": {{ "{key}": {value} }} }}"#
+                ))
+            };
+            let read = |config: Config| match key {
+                "threads" => config.extract.threads,
+                "doc_timeout_secs" => config.extract.doc_timeout_secs,
+                "max_mentions_per_doc" => config.extract.max_mentions_per_doc,
+                _ => config.extract.yara_max_mb,
+            };
+            assert_eq!(read(Config::default()), range.default, "{key} 的缺省值");
+            assert!(range.contains(range.default));
+            for inside in [range.min, range.max] {
+                let value = i64::from(inside);
+                assert_eq!(read(parse(value).expect(key)), inside, "{key}={inside}");
+            }
+            let below = i64::from(range.min) - 1;
+            assert!(parse(below).is_err(), "{key}={below}");
+            let above = i64::from(range.max) + 1;
+            assert!(parse(above).is_err(), "{key}={above}");
+            assert!(parse(i64::from(u32::MAX) + 1).is_err(), "{key} 超出 u32");
+            // 错误信息只说范围。
+            let message = parse(above).expect_err(key).to_string();
+            assert!(message.contains(&range.max.to_string()), "{message}");
+            // Schema 里写着同样的范围与缺省值（核心的配置键目录从 Schema 取键）。
+            assert_eq!(properties[key]["minimum"], range.min, "{key}");
+            assert_eq!(properties[key]["maximum"], range.max, "{key}");
+            assert_eq!(properties[key]["default"], range.default, "{key}");
+        }
+        for bad in [
+            r#"{ "extract": { "thread": 2 } }"#,
+            r#"{ "extract": { "threads": "two" } }"#,
+            r#"{ "extract": { "yara_max_mb": 0 } }"#,
+        ] {
+            assert!(serde_json::from_str::<Config>(bad).is_err(), "{bad}");
+        }
     }
 
     // REQ: ING-011
