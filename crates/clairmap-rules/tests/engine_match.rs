@@ -1438,6 +1438,101 @@ relation = "part_of"
     }
 }
 
+/// account 原文自带 `@系统`（裁决 V12）：`@` 之后是全局主机键时就是系统标识，原文写明的优先于近邻锚点；
+/// 不是全局主机键（短主机名、localhost、带端口）时照近邻与文档内作用域。
+#[test]
+fn ext_012_account_system_written_in_the_value_wins_over_neighbours() {
+    let pack = test_pack(
+        r#"
+[[rules]]
+id = "ip"
+name = "ip"
+category = "network"
+severity = "low"
+produces = "ip"
+[rules.matcher]
+type = "regex"
+pattern = "(?:[0-9]{1,3}[.]){3}[0-9]{1,3}"
+[[rules]]
+id = "acct"
+name = "acct"
+category = "identity"
+severity = "medium"
+produces = "account"
+[rules.matcher]
+type = "regex"
+pattern = "(?P<v>[a-z_]{3,16}@(?:[0-9A-Za-z.:_-]+|\\[[0-9A-Fa-f:]+\\]))"
+value_group = "v"
+"#,
+    );
+    let (ruleset, report) = compile(&[pack]);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let table = [
+        InputBlock::paragraph("blk_table", "").kind(BlockKind::Table {
+            rows: 3,
+            columns: 2,
+        }),
+        InputBlock::cell("blk_r0c0", 0, 0, "192.0.2.5", 0),
+        InputBlock::cell("blk_r0c1", 0, 1, "root@192.0.2.9", 0),
+        InputBlock::cell("blk_r1c0", 1, 0, "192.0.2.5", 0),
+        InputBlock::cell("blk_r1c1", 1, 1, "root@localhost", 0),
+        InputBlock::cell("blk_r2c0", 2, 0, "192.0.2.5", 0),
+        InputBlock::cell("blk_r2c1", 2, 1, "root@db.example:3306", 0),
+    ];
+    let extraction = run(&ruleset, &table);
+    let account = |raw: &str| {
+        extraction
+            .mentions
+            .iter()
+            .find(|mention| mention.raw == raw)
+            .unwrap_or_else(|| panic!("{raw}"))
+            .normalized
+            .clone()
+    };
+    assert_eq!(
+        account("root@192.0.2.9"),
+        Some("root@192.0.2.9".to_string()),
+        "同一行有别的 IP 时也用原文写明的"
+    );
+    assert_eq!(
+        account("root@localhost"),
+        Some("root@192.0.2.5".to_string()),
+        "localhost 不是全局主机键：照近邻"
+    );
+    assert_eq!(
+        account("root@db.example:3306"),
+        Some("root@192.0.2.5".to_string()),
+        "带端口的写法过不了 host_key：照近邻"
+    );
+    // 没有近邻时：FQDN 与 IPv6 照原文，其余文档内未知。
+    let extraction = lines(
+        &ruleset,
+        &["admin@example.com", "root@[2001:db8::1]", "root@example"],
+    );
+    let account = |raw: &str| {
+        extraction
+            .mentions
+            .iter()
+            .find(|mention| mention.raw == raw)
+            .unwrap_or_else(|| panic!("{raw}"))
+            .normalized
+            .clone()
+    };
+    assert_eq!(
+        account("admin@example.com"),
+        Some("admin@example.com".to_string())
+    );
+    assert_eq!(
+        account("root@[2001:db8::1]"),
+        Some("root@[2001:db8::1]".to_string())
+    );
+    assert_eq!(
+        account("root@example"),
+        Some("?doc:doc_test#root".to_string())
+    );
+    assert_eq!(extraction.stats.dropped_invalid, 0);
+}
+
 /// account 的系统标识与 web_path 的站点取自近邻（裁决 V9）：只有全局主机键与带已知主机的 service 能当系统标识；
 /// 回环地址、裸端口不当系统标识，提及不因此丢掉，规范值是文档内未知。
 #[test]

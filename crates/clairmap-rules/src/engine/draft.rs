@@ -214,6 +214,16 @@ pub(crate) fn service_endpoint(raw: &str) -> &str {
     }
 }
 
+/// account 原文里 `@` 之后写明的系统：是全局主机键（IP 或 FQDN）时就是它，否则不算
+/// （短主机名、localhost、带端口的写法都过不了 `host_key`，照近邻与文档内作用域处理）。
+fn embedded_system(raw: &str) -> Option<String> {
+    let (username, system) = raw.trim().rsplit_once('@')?;
+    if username.is_empty() || system.is_empty() {
+        return None;
+    }
+    canon::host_key(system).ok()
+}
+
 /// 裸端口：`8080`、`53/udp`。返回端口与协议。
 pub(crate) fn bare_port(raw: &str) -> Option<(&str, Option<&str>)> {
     let raw = raw.trim();
@@ -384,17 +394,26 @@ impl ExtractSession<'_> {
                     Some(host) => self.host_scope(host),
                     None => ScopeChoice::Unknown,
                 },
-                EntityType::Account => {
-                    match nearest_anchor(draft, &anchors, unit, neighbors, &self.buffer, |anchor| {
-                        anchor.system_id.is_some()
-                    }) {
-                        Some(anchor) => match anchors[anchor].system_id.clone() {
-                            Some(system_id) => ScopeChoice::Known(system_id),
+                EntityType::Account => match embedded_system(&draft.value) {
+                    // 原文自带 `@系统` 且是全局主机键：原文写明的优先于近邻锚点（裁决 V12）。
+                    Some(system) => ScopeChoice::Known(system),
+                    None => {
+                        match nearest_anchor(
+                            draft,
+                            &anchors,
+                            unit,
+                            neighbors,
+                            &self.buffer,
+                            |anchor| anchor.system_id.is_some(),
+                        ) {
+                            Some(anchor) => match anchors[anchor].system_id.clone() {
+                                Some(system_id) => ScopeChoice::Known(system_id),
+                                None => ScopeChoice::Unknown,
+                            },
                             None => ScopeChoice::Unknown,
-                        },
-                        None => ScopeChoice::Unknown,
+                        }
                     }
-                }
+                },
                 EntityType::WebPath => {
                     match nearest_anchor(draft, &anchors, unit, neighbors, &self.buffer, |anchor| {
                         anchor.site.is_some()
