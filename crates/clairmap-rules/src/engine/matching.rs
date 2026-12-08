@@ -37,7 +37,9 @@ use super::rule::{
     CompiledRule, KEYWORD_SHARD_PATTERNS, Matcher, capture, capture_text, first_captures,
 };
 use super::session::FedBlock;
-use super::util::{floor_char_boundary, key_last_segment, key_prefix, trimmed_span};
+use super::util::{
+    floor_char_boundary, key_last_segment, key_prefix, shannon_entropy, trimmed_span,
+};
 use super::{Compiled, ExtractError};
 use crate::ids::mention_id;
 use crate::validate;
@@ -951,7 +953,7 @@ impl<'a> UnitRun<'a> {
         })
     }
 
-    /// 一次命中过 `max_len`、`exclude`、掩码与校验器后产出草稿：主提及、子提及与同级键的提及。
+    /// 一次命中过 `max_len`、`exclude`、掩码、校验器与熵值下限后产出草稿：主提及、子提及与同级键的提及。
     #[allow(clippy::too_many_arguments)]
     fn accept(
         &mut self,
@@ -985,6 +987,15 @@ impl<'a> UnitRun<'a> {
         let masked = is_maskable(entity_type) && located.value.chars().any(is_mask_char);
         let partial = rule.declares_partial || masked;
         if !partial && !validator_ok(&rule.validators, &located.value) {
+            self.stats.dropped_invalid += 1;
+            return Ok(());
+        }
+        // 熵值下限（`min_entropy`）：不到下限的当无效丢弃；带掩码或声明 partial 的不查（掩码会压低熵）。
+        if !partial
+            && rule
+                .min_entropy
+                .is_some_and(|minimum| shannon_entropy(&located.value) < minimum)
+        {
             self.stats.dropped_invalid += 1;
             return Ok(());
         }

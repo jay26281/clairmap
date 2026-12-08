@@ -1089,9 +1089,9 @@ value_group = "v"
 name = "default_for"
 group = "env"
 [[rules.examples.positive]]
-text = "prod.api.key = 0123456789abcdef0123456789abcdef"
+text = "prod.api.key = 9f2c4e7a1b3d5f60718293a4b5c6d7e8"
 [[rules.examples.negative]]
-text = "other = 0123456789abcdef0123456789abcdef"
+text = "other = 9f2c4e7a1b3d5f60718293a4b5c6d7e8"
 "#,
     );
     let (ruleset, report) = compile(&[pack]);
@@ -1111,7 +1111,7 @@ text = "other = 0123456789abcdef0123456789abcdef"
             "jdbc:mysql://192.0.2.5/db",
         ),
         InputBlock::metadata("blk_5", "author", "张三", 0),
-        InputBlock::key_value("blk_6", "prod.api.key", "0123456789abcdef0123456789abcdef"),
+        InputBlock::key_value("blk_6", "prod.api.key", "9f2c4e7a1b3d5f60718293a4b5c6d7e8"),
         InputBlock::key_value("blk_7", "prod.api.key", "not-a-key"),
         InputBlock::paragraph("blk_8", "spring.datasource.password = Admin@123"),
     ];
@@ -1149,7 +1149,7 @@ text = "other = 0123456789abcdef0123456789abcdef"
         .iter()
         .find(|mention| mention.rule == "example.test/api_key")
         .expect("API 密钥");
-    assert_eq!(api_key.raw, "0123456789abcdef0123456789abcdef");
+    assert_eq!(api_key.raw, "9f2c4e7a1b3d5f60718293a4b5c6d7e8");
     assert_eq!(
         attr(&api_key.attributes, "default_for"),
         Some("prod"),

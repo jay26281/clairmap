@@ -109,9 +109,45 @@ pub(crate) fn key_prefix(key: &str) -> &str {
     &key[..last_segment_start(key)]
 }
 
+/// 香农熵（bit/字符）：按 Unicode 字符统计频率，`-Σ p·log2(p)`。空串是 0。
+/// 规则的 `min_entropy` 用它（借鉴 gitleaks 的规则级 `entropy` 与 detect-secrets 的高熵串插件，自己实现）。
+pub(crate) fn shannon_entropy(value: &str) -> f64 {
+    let mut counts: Vec<(char, u32)> = Vec::new();
+    let mut total = 0u32;
+    for c in value.chars() {
+        total += 1;
+        match counts.iter_mut().find(|(seen, _)| *seen == c) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((c, 1)),
+        }
+    }
+    if total == 0 {
+        return 0.0;
+    }
+    let total = f64::from(total);
+    counts
+        .iter()
+        .map(|(_, count)| {
+            let p = f64::from(*count) / total;
+            -p * p.log2()
+        })
+        .sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ext_008_shannon_entropy_per_char() {
+        // REQ: EXT-008
+        assert_eq!(shannon_entropy(""), 0.0);
+        assert_eq!(shannon_entropy("aaaaaaaa"), 0.0);
+        assert!((shannon_entropy("abcd") - 2.0).abs() < 1e-9);
+        assert!((shannon_entropy("0123456789abcdef") - 4.0).abs() < 1e-9);
+        // 按字符而不是字节：四个不同的汉字是 2 bit
+        assert!((shannon_entropy("口令密钥") - 2.0).abs() < 1e-9);
+    }
 
     #[test]
     fn engine_util_line_ranges_and_boundaries() {

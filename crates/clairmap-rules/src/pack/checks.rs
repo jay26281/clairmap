@@ -24,7 +24,7 @@ fn schema_issue(rule: &str, field: String) -> PackIssue {
 /// - `attributes`（含 `nested` 里的）每项的 `value` 与 `group` 恰好填一个；
 /// - `context` 的 `keywords` 与 `required` 至少填一项，填了 `keywords` 时 `weight` 大于 0；
 /// - `KeyValue` 匹配器的 `keys` 与 `key_pattern` 至少填一项；
-/// - `confidence` 在 [0, 1]，`max_len` 在 [1, 65536]。
+/// - `confidence` 在 [0, 1]，`max_len` 在 [1, 65536]，`min_entropy` 在 [0, 8]。
 pub(crate) fn static_rule_issues(rule: &Rule, index: usize) -> Vec<PackIssue> {
     let mut issues = Vec::new();
     if let Some(confidence) = rule.confidence
@@ -36,6 +36,14 @@ pub(crate) fn static_rule_issues(rule: &Rule, index: usize) -> Vec<PackIssue> {
         && (max_len == 0 || max_len > MAX_LEN_LIMIT)
     {
         issues.push(schema_issue(&rule.id, format!("rules[{index}].max_len")));
+    }
+    if let Some(min_entropy) = rule.min_entropy
+        && (!min_entropy.is_finite() || !(0.0..=8.0).contains(&min_entropy))
+    {
+        issues.push(schema_issue(
+            &rule.id,
+            format!("rules[{index}].min_entropy"),
+        ));
     }
     let mut check_attributes = |attributes: &[clairmap_contracts::rulepack::RuleAttribute],
                                 path: String| {
@@ -186,6 +194,7 @@ mod tests {
         });
         bad.confidence = Some(1.5);
         bad.max_len = Some(0);
+        bad.min_entropy = Some(9.0);
         let fields: Vec<String> = static_rule_issues(&bad, 3)
             .into_iter()
             .filter_map(|issue| issue.field)
@@ -195,6 +204,7 @@ mod tests {
             [
                 "rules[3].confidence",
                 "rules[3].max_len",
+                "rules[3].min_entropy",
                 "rules[3].attributes[0]",
                 "rules[3].attributes[1]",
                 "rules[3].nested[0].attributes[0]",

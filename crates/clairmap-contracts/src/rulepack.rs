@@ -67,6 +67,11 @@ pub struct Rule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65_536))]
     pub max_len: Option<u32>,
+    /// 抽取值的香农熵下限（bit/字符，按 Unicode 字符计，0–8）；不到下限的候选丢弃，计进无效丢弃。
+    /// 缺省不检查。只看主提及的值；带掩码字符或声明 `partial` 的候选不检查（掩码会压低熵）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 8.0))]
+    pub min_entropy: Option<f64>,
     /// 产出的实体类型；分类规则可不填。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub produces: Option<EntityType>,
@@ -686,7 +691,10 @@ mod tests {
         let parsed: RulePack = serde_json::from_value(old).expect("旧规则包可以解析");
         assert_eq!(parsed.min_engine, None);
         let rule = &parsed.rules[0];
-        assert_eq!((rule.confidence, rule.max_len), (None, None));
+        assert_eq!(
+            (rule.confidence, rule.max_len, rule.min_entropy),
+            (None, None, None)
+        );
         assert!(
             matches!(&rule.matcher, Matcher::Keywords { dictionary: None, terms, .. } if terms.len() == 1 && terms[0] == "localhost")
         );
@@ -700,7 +708,7 @@ mod tests {
         let value = serde_json::to_value(&parsed).expect("序列化");
         assert!(value.get("min_engine").is_none());
         let rule_value = &value["rules"][0];
-        for absent in ["confidence", "max_len"] {
+        for absent in ["confidence", "max_len", "min_entropy"] {
             assert!(rule_value.get(absent).is_none(), "{absent}");
         }
         assert!(rule_value["matcher"].get("dictionary").is_none());
@@ -730,6 +738,7 @@ mod tests {
                 "produces": "credential",
                 "confidence": 0.8,
                 "max_len": 4096,
+                "min_entropy": 2.5,
                 "matcher": {
                     "type": "key_value",
                     "keys": ["password", "passwd"],
@@ -755,6 +764,7 @@ mod tests {
         assert_eq!(parsed.min_engine, Some(1));
         assert_eq!(rule.confidence, Some(0.8));
         assert_eq!(rule.max_len, Some(4096));
+        assert_eq!(rule.min_entropy, Some(2.5));
         assert!(matches!(
             &rule.matcher,
             Matcher::KeyValue { keys, key_pattern: Some(_), value_pattern: Some(_), value_group: Some(group) }
@@ -788,6 +798,7 @@ mod tests {
         let rule_schema = &schema["$defs"]["Rule"]["properties"];
         assert_eq!(rule_schema["max_len"]["maximum"], 65_536);
         assert_eq!(rule_schema["confidence"]["maximum"], 1.0);
+        assert_eq!(rule_schema["min_entropy"]["maximum"], 8.0);
         assert_eq!(schema["properties"]["min_engine"]["minimum"], 1);
     }
 
