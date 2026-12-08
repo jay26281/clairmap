@@ -1,4 +1,4 @@
-//! XML 的命名空间与 Schema 位置被当成网址或域名 → [`NoiseVerdict::Suppress`]（ADR-0039 D98 第 2 点“结构性噪声”）。
+//! XML 的命名空间与 Schema 位置被当成网址、域名或网址里的路径 → [`NoiseVerdict::Suppress`]（ADR-0039 D98 第 2 点“结构性噪声”）。
 //!
 //! `xmlns="http://maven.apache.org/POM/4.0.0"`、`xmlns:android="http://schemas.android.com/apk/res/android"`、
 //! `xsi:schemaLocation`、`xsi:noNamespaceSchemaLocation` 等属性里的地址也不是客户资产的证据。
@@ -20,7 +20,11 @@ impl NoiseFilter for XmlNamespaceUri {
     }
 
     fn judge(&self, ctx: &NoiseContext<'_>) -> NoiseVerdict {
-        if !matches!(ctx.entity_type, EntityType::Url | EntityType::Domain) {
+        // 网址里再抽出的路径（`web.path-in-url` 的 WebPath）与网址、域名一样，都是同一个命名空间地址的一部分。
+        if !matches!(
+            ctx.entity_type,
+            EntityType::Url | EntityType::Domain | EntityType::WebPath
+        ) {
             return NoiseVerdict::Keep;
         }
         match ctx.block_kind {

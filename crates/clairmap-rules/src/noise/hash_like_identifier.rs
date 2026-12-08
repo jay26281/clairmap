@@ -53,6 +53,11 @@ impl NoiseFilter for HashLikeIdentifier {
             return NoiseVerdict::Keep;
         }
         let value = ctx.value;
+        // Cookie 请求头 / Set-Cookie 响应头的值整段就是会话凭据（`Cookie: session=…; theme=light`）：里面的 `session=`、
+        // `sid=` 是 Cookie 名，不是标识符的标签。
+        if cookie_header_before(first_occurrence(ctx.line, value).before) {
+            return NoiseVerdict::Keep;
+        }
         // 规则把 `job_id=…`、`trace_id:…`、`sha256:…` 这样的整段记号抽成了值：等号或冒号左边是标识符的标签或算法名。
         if let Some((head, _)) = value.split_once(['=', ':'])
             && !head.is_empty()
@@ -84,6 +89,17 @@ impl NoiseFilter for HashLikeIdentifier {
         }
         NoiseVerdict::Keep
     }
+}
+
+/// 紧挨在值之前的是 `Cookie:` 或 `Set-Cookie:` 头（大小写不敏感）。
+fn cookie_header_before(before: &str) -> bool {
+    let text = trim_gap(tail(before, 32)).to_ascii_lowercase();
+    text.strip_suffix("cookie").is_some_and(|head| {
+        !head
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
 }
 
 /// 紧挨在值之前的词说的是哈希（`口令哈希: `、`密码的 MD5 为 `、`password digest = `）。
@@ -166,6 +182,44 @@ mod tests {
             block_kind: &BlockKind::Paragraph,
             exclusions: &[],
         })
+    }
+
+    #[test]
+    fn hash_like_identifier_keeps_cookie_header_values() {
+        // REQ: EXT-008
+        assert_eq!(
+            judge(
+                EntityType::Credential,
+                "session=abc123def456; theme=light",
+                "curl -H \"Cookie: session=abc123def456; theme=light\""
+            ),
+            NoiseVerdict::Keep
+        );
+        assert_eq!(
+            judge(
+                EntityType::Credential,
+                &format!("session={HEX32}"),
+                &format!("Set-Cookie: session={HEX32}; Path=/")
+            ),
+            NoiseVerdict::Keep
+        );
+        // 不在 Cookie 头里的 `session=` 仍是标识符的标签；`my_cookie:` 这样的键名不是 Cookie 头。
+        assert_eq!(
+            judge(
+                EntityType::Credential,
+                &format!("session={HEX32}"),
+                &format!("job finished session={HEX32}")
+            ),
+            NoiseVerdict::Suppress
+        );
+        assert_eq!(
+            judge(
+                EntityType::Credential,
+                &format!("session={HEX32}"),
+                &format!("my_cookie: session={HEX32}")
+            ),
+            NoiseVerdict::Suppress
+        );
     }
 
     #[test]
