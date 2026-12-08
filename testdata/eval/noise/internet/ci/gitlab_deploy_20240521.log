@@ -1,0 +1,85 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 芃屿科技 GitLab 流水线 · 项目 order/gateway（4711）· 流水线 #8821 · 任务 deploy-staging
+Running with gitlab-runner 16.11.0 (570c603c)  on runner-ops-02 f52d57c7, system id r-183a406c57d31728a46e
+Preparing the "docker" executor
+Using Docker executor with image docker:24.0.7 ...
+Starting service docker:24.0.7-dind ...
+Pulling docker image docker:24.0.7 ...
+Using docker image sha256:340d8a8ed7d6960e6e67825cf4088d75d7523f358551644ecf2a4ee740884f62 for docker:24.0.7 ...
+Pulling docker image docker:24.0.7-dind ...
+Using docker image sha256:26e08f5f883582336425c7d4af8b8e76f6c31abf21e60e03901fc1e6ec78a586 for docker:24.0.7-dind ...
+Waiting for services to be up and running (timeout 30 seconds)...
+*** WARNING: Service runner-…-docker:24.0.7-dind probably didn't start properly.
+
+Health check error:
+8bb87ac6cad0: exec: "docker": executable file not found in $PATH
+
+Service container logs:
+2024-05-21T04:10:12.309841000Z time="2024-05-21T04:10:12Z" level=info msg="Starting up"
+2024-05-21T04:10:12.441219000Z time="2024-05-21T04:10:12Z" level=warning msg="Failed to load plugin" error="open /usr/local/lib/docker/cli-plugins/docker-buildx: no such file"
+
+*********
+Getting source from Git repository
+Fetching changes with git depth set to 50...
+Initialized empty Git repository in /builds/order/gateway/.git/
+Created fresh repository.
+Checking out 4b55c9d15ce74215e74fdf272ac6ddc45b6279d4 as detached HEAD (reference is refs/merge-requests/721/head)...
+HEAD is now at 4b55c9d1 Merge branch 'feature/refund-query' into 'master'
+Skipping Git submodules setup
+Executing "step_script" stage of the job script
+00:00.000 Using docker image sha256:340d8a8ed7d6960e6e67825cf4088d75d7523f358551644ecf2a4ee740884f62 for docker:24.0.7 with digest docker@sha256:340d8a8ed7d6960e6e67825cf4088d75d7523f358551644ecf2a4ee740884f62 ...
+00:01.234 $ docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+00:01.502 WARNING! Your password will be stored unencrypted in /home/gitlab-runner/.docker/config.json.
+00:01.502 Configure a credential helper to remove this warning. See
+00:01.502 https://docs.docker.com/engine/reference/commandline/login/#credential-stores
+00:01.520 Login succeeded
+00:01.521 $ docker build --pull -t "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA" .
+00:01.623 #1 [internal] load build definition from Dockerfile
+00:01.640 #1 transferring dockerfile: 1.24kB 0.0s done
+00:01.640 #1 DONE 0.0s
+
+00:01.641 #2 [internal] load metadata for py-docker.example/library/eclipse-temurin:17.0.10_7-jre
+00:01.911 #2 DONE 0.3s
+
+00:01.912 #3 [1/3] FROM py-docker.example/library/eclipse-temurin:17.0.10_7-jre@sha256:36923896620577806ec75cf00d927ad3c2d2ff7b0390af1566c7ca40291fcbd1
+00:01.913 #3 resolve py-docker.example/library/eclipse-temurin:17.0.10_7-jre@sha256:36923896620577806ec7… 0.0s done
+00:01.913 #3 sha256:0fbb89378b65b4c2cb57db59bcea40ab513670de4534fbf0565d665eab2af452
+00:02.100 #3 DONE 0.2s
+
+00:02.101 #4 [internal] load build context
+00:02.101 #4 transferring context: 113.24MB 0.9s
+00:02.410 #4 transferring context: 118.62MB 1.0s done
+00:02.411 #4 DONE 1.0s
+
+00:02.412 #5 [2/3] COPY target/order-gateway-2.3.1.4-SNAPSHOT.jar /opt/app/gateway/gateway.jar
+00:02.520 #5 DONE 0.1s
+
+00:02.521 #6 [3/3] COPY config/application.yml /opt/app/gateway/config/application.yml
+00:02.560 #6 DONE 0.0s
+
+00:02.561 #7 exporting to image
+00:02.562 #7 exporting layers 0.3s done
+00:02.900 #7 writing image sha256:26e08f5f883582336425c7d4af8b8e76f6c31abf21e60e03901fc1e6ec78a586 done
+00:02.901 #7 naming to registry.pengyu.example/order/gateway:4b55c9d1 done
+00:02.902 #7 DONE 0.4s
+00:03.100 $ docker push "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA"
+The push refers to repository [registry.pengyu.example/order/gateway]
+369238966205: Pushed
+4b55c9d1: digest: sha256:340d8a8ed7d6960e6e67825cf4088d75d7523f358551644ecf2a4ee740884f62 size: 2202
+00:09.210 $ kubectl --namespace order-prod set image deployment/gateway gateway=$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA
+deployment.apps/gateway image updated
+00:09.300 Waiting for deployment "gateway" rollout to finish: 1 of 2 updated replicas are available...
+00:41.502 deployment "gateway" successfully rolled out
+00:41.510 $ echo "rollout finished at $(date +%H:%M:%S), image digest $CI_IMAGE_DIGEST"
+rollout finished at 04:12:30, image digest sha256:26e08f5f883582336425c7d4af8b8e76f6c31abf21e60e03901fc1e6ec78a586
+00:41.520 $ ./scripts/notify.sh order-gateway $CI_COMMIT_SHORT_SHA
+notify: webhook https://chat.pengyu.example/hooks/xxxxxx-withheld-by-pipeline
+request id 31ac93a57a97efa4692ccba98f7d1c30 accepted
+00:41.900 Cleaning up project directory and file based variables
+00:41.910 Job succeeded
+
+Uploading artifacts...
+2024-05-21T04:12:31  runtime: 00:41.910  driver: docker
+coordinator: upstream request id daf03675e5b3fee318d363edec29fa26
+merge commit e8afe6c765b1c3f592c8d56ae657d44f7027c843 scheduled for deploy-staging
+idempotency key 6f4c3f79f0c577681f24076a5dc8f927

@@ -1,0 +1,9 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2024-05-25 12:29:58 INFO  [CollectorLifecycle] update requested; Windows build version 10.0.17763.1
+2024-05-25 12:29:58 INFO  [CollectorLifecycle] upgrade mutex acquired, package=collector-core.msi variant=offline
+2024-05-25 12:29:59 WARN  [WindowsInstaller] pending operation in C:\ProgramData\Jiuyu\Collector\stage\collector.cache
+2024-05-25 12:30:00 INFO  [WindowsInstaller] correlationId=50d17bdd6aef7423c7811ef3872442f5 ref=manifest.xml action=repair
+2024-05-25 12:30:01 INFO  [CollectorLifecycle] installed checksum 45d082422cee6d6b9339590559eec2b1eedeaabb matched inventory.txt after repair
+2024-05-25 12:30:03 INFO  [CollectorLifecycle] executable location C:\Program Files\Jiuyu\Collector\replay.exe is unchanged
+2024-05-25 12:30:05 WARN  [CollectorLifecycle] current data file marked for rename at next start; retry after 00:30
+2024-05-25 12:30:06 INFO  [CollectorLifecycle] completed offline check; status=ready; previous log retained

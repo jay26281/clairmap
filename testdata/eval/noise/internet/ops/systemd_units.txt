@@ -1,0 +1,126 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 芃屿科技 · 运维机 ops-01（CentOS Linux release 7.9.2009，systemd 219）的单元清单，2024-05-21 09:12:30 采集
+$ systemctl list-units --type=service --state=running --no-pager
+  UNIT                    LOAD   ACTIVE SUB     DESCRIPTION
+  auditd.service          loaded active running Security Auditing Service
+  crond.service           loaded active running Command Scheduler
+  dbus.service            loaded active running D-Bus System Message Bus
+  docker.service          loaded active running Docker Application Container Engine
+  getty@tty1.service      loaded active running Getty on tty1
+  google-authenticate.service loaded active running Google Authenticator PAM
+  irqbalance.service      loaded active running IRQ balance daemon
+  kdump.service           loaded active running Crash recovery kernel arming
+  kthreadd                -      -      -       Kernel Threads
+  lvm2-lvmetad.service    loaded active running LVM2 metadata daemon
+  NetworkManager.service  loaded active running Network Manager
+  polkit.service          loaded active running Authorization Manager
+  rsyslog.service         loaded active running System Logging Service
+  sshd.service            loaded active running OpenSSH server daemon
+  systemd-journald.service loaded active running Journal Service
+  systemd-logind.service  loaded active running Login Service
+  systemd-udevd.service   loaded active running udev Kernel Device Manager
+  tuned.service           loaded active running Dynamic System Tuning Daemon
+  vmtoolsd.service        loaded active running Service for virtual machines hosted on VMware
+
+LOAD   = Reflects whether the unit definition file was properly loaded.
+ACTIVE = The high-level unit activation state, i.e. generalization of SUB.
+SUB    = The low-level unit activation state, values depend on unit type.
+
+21 loaded units listed. Pass --all to see loaded but inactive units, too.
+To show all installed unit files use 'systemctl list-unit-files'.
+
+$ systemctl status docker.service --no-pager
+* docker.service - Docker Application Container Engine
+   Loaded: loaded (/usr/lib/systemd/system/docker.service; enabled; vendor preset: disabled)
+   Active: active (running) since Mon 2024-05-20 09:12:30 CST; 1 day(s) ago
+     Docs: https://docs.docker.com
+ Main PID: 1204 (dockerd)
+   CGroup: /system.slice/docker.service
+           |-1204 /usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock
+           |-1312 /usr/bin/containerd
+           `-2201 /usr/bin/containerd-shim-runc-v2 -namespace moby -id 9633a99af144195f755464d06a7878db6fa5ce964a8512d801419dc89bd51632 -address /run/containerd/containerd.sock
+
+May 20 09:12:28 ops-01 systemd[1]: Starting Docker Application Container Engine...
+May 20 09:12:29 ops-01 dockerd[1204]: time="2024-05-20T09:12:29.412345600+08:00" level=info msg="Loading containers: start."
+May 20 09:12:30 ops-01 dockerd[1204]: time="2024-05-20T09:12:30.001214880+08:00" level=info msg="Daemon has completed initialization"
+May 20 09:12:30 ops-01 systemd[1]: Started Docker Application Container Engine.
+
+$ cat /etc/systemd/system/docker.service.d/override.conf
+[Service]
+Environment="DOCKER_OPTS=--registry-mirror=https://registry.pengyu.example --insecure-registry=10.20.4.26:5000"
+ExecStart=
+ExecStart=/usr/bin/dockerd -H fd:// $DOCKER_OPTS
+Restart=on-failure
+RestartSec=5
+
+$ systemctl cat gateway.service
+# /etc/systemd/system/gateway.service
+[Unit]
+Description=order-gateway
+After=network.target remote-fs.target nss-lookup.target
+
+[Service]
+Type=simple
+User=app
+Group=app
+WorkingDirectory=/opt/app/gateway
+EnvironmentFile=/opt/app/gateway/config/env
+ExecStart=/usr/bin/java -Xms512m -Xmx512m -jar /opt/app/gateway/gateway.jar --spring.config.additional-location=/opt/app/gateway/config/
+ExecReload=/bin/kill -HUP $MAINPID
+SuccessExitStatus=143
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+
+$ journalctl -u gateway.service --since "2024-05-20 02:00" --no-pager | tail -n 20
+-- Logs begin at Mon 2024-05-20 02:10:01 CST, end at Tue 2024-05-21 09:12:30 CST. --
+May 20 02:20:01 ops-01 systemd[1]: Started order-gateway.
+May 20 02:20:04 ops-01 java[4821]: Starting GatewayApplication v2.3.1.4 on ops-01 with PID 4821 (/opt/app/gateway/gateway.jar started by app in /opt/app/gateway)
+May 20 02:23:05 ops-01 java[4821]: ERROR: unhandled exception, machine-id a09a58df59ae341437f142cf760d2e26, boot-id 29530a0c-2737-4a78-a2ab-fbd005f6e7dc
+May 20 03:00:00 ops-01 systemd[1]: gateway.service: Service RestartSec=10s expired, scheduling restart.
+
+$ timedatectl
+      Local time: Tue 2024-05-21 09:12:30 CST
+  Universal time: Tue 2024-05-21 01:12:30 UTC
+        RTC time: Tue 2024-05-21 01:12:30
+       Time zone: Asia/Shanghai (CST, +0800)
+     NTP enabled: n/a
+NTP synchronized: no
+ RTC in local TZ: no
+      DST active: n/a
+
+$ uname -a
+Linux ops-01 3.10.0-1160.el7.x86_64 #1 SMP Mon Oct 19 16:18:07 UTC 2020 x86_64 x86_64 x86_64 GNU/Linux
+
+$ lsmod | head -n 12
+Module                  Size  Used by
+vhost_net              27477  3
+macvtap                19277  1 vhost_net
+tun                    36016  2 vhost_net
+binfmt_misc            17468  1
+intel_powerclamp       19437  0
+coretemp               14371  0
+kvm_intel             217089  0
+kvm                   654297  1 kvm_intel
+irqbypass              13503  1 kvm
+crct10dif_pclmul       13113  0
+crc32_pclmul           13114  0
+ghash_clmulni_intel    13273  0
+
+$ rpm -q systemd docker-ce containerd.io
+systemd-219-78.el7_9.9.x86_64
+docker-ce-24.0.7-3.el7.x86_64
+containerd.io-1.7.13-3.1.el7.x86_64
+
+$ df -hT /var/lib/docker /opt/app
+Filesystem     Type  Size  Used Avail Use% Mounted on
+/dev/mapper/vg_docker-lv_docker xfs  180G  121G   60G  67% /var/lib/docker
+/dev/mapper/vg_app-lv_app        xfs   50G   12G   39G  24% /opt/app
+
+$ free -m
+              total        used        free      shared  buff/cache   available
+Mem:           7982        3120         612         214        4250        4620
+Swap:          8191         512        7679

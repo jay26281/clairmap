@@ -1,0 +1,490 @@
+{
+  "industry": "telecom",
+  "organization": {
+    "full_name": "九域通信股份有限公司",
+    "short_name": "九域通信",
+    "english_name": "Jiuyu Telecom Co., Ltd.",
+    "uscc": "914201065EJ39AR97A"
+  },
+  "generator": "手写（内容固定、没有入库的生成脚本；较长的日志与锁文件由一次性脚本按固定模板展开，不含随机值）",
+  "generator_note": "文件本身就是数据：内容手写、逐条可核对，生成与展开用的脚本只在本地临时目录里，不随仓库提交",
+  "kind": "noise",
+  "noise_note": "纯噪声集（EXT-008）：每个文件针对一类或几类结构性误报形态，文件里没有标注为埋入值的提及都是误报；埋入值（planted）只放应当被命中的真值，用来核对降噪不过头。",
+  "files": [
+    {
+      "path": "network/alarm_correlation_replay.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "不连设备的告警关联器回放记录",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "告警编号、事件键和负载摘要不是凭据；分秒、版本、Java logger 名与 OID 不应变成端口、地址或域名。"
+    },
+    {
+      "path": "network/asset_report.csv",
+      "appendix_b": "表格文本",
+      "format": "csv",
+      "scenario": "网管中心的设备资产表（表格单元里的真值 + 形似 IP 的软件版本）：20 余台网络设备的管理地址（内网）、软件版本列里 Windows 与数据库的 4 段版本号；埋设全部管理地址",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.30.1.5",
+          "where": "第 1 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.1.6",
+          "where": "第 2 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.1.9",
+          "where": "第 3 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.1.10",
+          "where": "第 4 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.2.1",
+          "where": "第 5 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.2.2",
+          "where": "第 6 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.2.3",
+          "where": "第 7 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.2.4",
+          "where": "第 8 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.0.1",
+          "where": "第 9 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.0.2",
+          "where": "第 10 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.0.11",
+          "where": "第 11 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.0.12",
+          "where": "第 12 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.3.1",
+          "where": "第 13 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.3.2",
+          "where": "第 14 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.4.1",
+          "where": "第 15 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.4.2",
+          "where": "第 16 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.5.1",
+          "where": "第 17 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.5.2",
+          "where": "第 18 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.5.11",
+          "where": "第 19 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.5.12",
+          "where": "第 20 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.6.1",
+          "where": "第 21 行的管理地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.6.21",
+          "where": "第 22 行的管理地址",
+          "fictional_grade": "A"
+        }
+      ],
+      "risks": [],
+      "noise_note": "表格单元没有上下文：软件版本列里的 10.0.17763.1、12.1.0.2.0、4.14.6.1.0 形似 IP，这一类压不掉（记为剩余误报）；管理地址列是真值，用来核对表格里的内网地址没有被压掉"
+    },
+    {
+      "path": "network/backup_plan.txt",
+      "appendix_b": "纯文本与日志",
+      "format": "txt",
+      "scenario": "恢复演练的快照磁带目录与段号核对单",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "恢复点日期、Unix 文件路径、文件名、20/32/40 位归档标识与摘要，不是真实连接或访问凭据。"
+    },
+    {
+      "path": "network/collector_delay_histogram.tsv",
+      "appendix_b": "表格文本",
+      "format": "tsv",
+      "scenario": "网管采集延迟离线回放的历史分桶表",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "无同行键名的数值单元格：累计用时、四段版本和 MIB OID；均不表示端口服务或实际源地址。版本列里留了两个形似 IP 的四段版本（表格单元看不到表头，压不掉）。"
+    },
+    {
+      "path": "network/crontab.txt",
+      "appendix_b": "纯文本与日志",
+      "format": "txt",
+      "scenario": "计划任务清单（误报反例 + 真值）：cron 表达式与 systemd 定时器里的 12:30、23:59、脚本路径、OID 列表；埋设健康检查脚本指向的两台网管服务器地址",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.30.5.1",
+          "where": "工作日健康检查一行",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.5.2",
+          "where": "周报健康检查一行",
+          "fictional_grade": "A"
+        }
+      ],
+      "risks": [],
+      "noise_note": "time_like_port（12:30:00、23:59:00、02:15）、fs_path_like_web_path（/opt/oms/scripts/…、/var/log/oms）、version_like_ip（1.3.6.1.2.1.2.2.1.10 的 OID）、hash_like_identifier（备份的校验和行）"
+    },
+    {
+      "path": "network/device_mib_list.txt",
+      "appendix_b": "纯文本与日志",
+      "format": "txt",
+      "scenario": "设备 MIB 采集清单（误报反例 + 一处真值）：snmpwalk 的输出、点分十进制的 OID、接口统计、MIB 模块的根 OID、运行时间 3:30:15 与 23:59:59、文档地址段的 MAC；埋设设备的管理地址",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.30.1.5",
+          "where": "标题行与 snmpwalk 命令行",
+          "fictional_grade": "A"
+        }
+      ],
+      "risks": [],
+      "noise_note": "version_like_ip（1.3.6.1.… 的 OID 与 MIB 根）、time_like_port（3:30:15、23:59:59、12:30）、hash_like_identifier（sha256sum 清单行）、官方示例值（RFC 7042 的 MAC 应带 example 标记）"
+    },
+    {
+      "path": "network/directory_listing.txt",
+      "appendix_b": "纯文本与日志",
+      "format": "txt",
+      "scenario": "运维机上的目录清单（误报反例）：/etc、/var/log、/opt 下的文件系统路径、文件名、软件包与库的版本号、时间戳、校验和清单；不埋设任何值",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "fs_path_like_web_path（/etc/passwd、/var/log/oms/…、/opt/oms/…）、filename_like_domain（chrony.conf、application.yml、start.sh）、version_like_ip（1.0.2k、17.0.10.0.7、3.10.0-1160）、hash_like_identifier（md5sum / sha256sum 的清单行）、time_like_port（09:12:30、23:59）"
+    },
+    {
+      "path": "network/firmware_review.md",
+      "appendix_b": "纯文本与日志",
+      "format": "md",
+      "scenario": "板卡版本异构条件下的兼容验收表",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "固件、管理组件和数据库版本形似 IPv4（带 v 前缀的能压掉；插件版本列里两个不带前缀的四段版本是表格单元，压不掉）；机框和槽位编号、文件名、观察时间是本地验收元数据。"
+    },
+    {
+      "path": "network/local_scheduler.ini",
+      "appendix_b": "结构化配置",
+      "format": "ini",
+      "scenario": "定时采集回放在本地沙箱轮转的 INI 配置",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "带键名的时刻与时长、文件系统路径、四段版本和 OID；这些段不是端口、网站路径或网络地址。"
+    },
+    {
+      "path": "network/meeting_minutes_20240522.md",
+      "appendix_b": "纯文本与日志",
+      "format": "md",
+      "scenario": "割接准备会纪要（误报反例 + 记录人与部门）：值班时间表 23:30-01:00、08:00-12:30、版本号、OID、比分；埋设记录人与负责部门",
+      "features": [],
+      "planted": [
+        {
+          "type": "person",
+          "value": "岑霁",
+          "where": "记录人与行动项负责人"
+        },
+        {
+          "type": "department",
+          "value": "网管中心",
+          "where": "标题下方的部门栏"
+        }
+      ],
+      "risks": [],
+      "noise_note": "time_like_port（23:30-01:00、12:30、23:59、3:2）、version_like_ip（3.2.0.1、1.3.6.1.… 的 OID）、filename_like_domain（device_mib_list.txt、asset_report.csv、sql_migration.sql）"
+    },
+    {
+      "path": "network/oid_catalog_excerpt.txt",
+      "appendix_b": "纯文本与日志",
+      "format": "txt",
+      "scenario": "告警映射编辑器导出的 OID 树目录节选",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "数字 OID 放在行首、表格、字段值和路径旁，而不是设备地址；对象名称、采样量和时钟格式不是主机或端口。"
+    },
+    {
+      "path": "network/oms-alarm.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "网管系统的告警日志（误报反例 + 真值）：告警 OID、16 位与 32 位的告警标识、缩写的 logger 名、设备名与内网管理地址、登录成功与失败的账号行；埋设控制台的地址",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.30.2.18",
+          "where": "查询与登录来源（控制台 nms-console-01 的地址）",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.2.1",
+          "where": "告警来源里的设备管理地址（acc-sw-01）",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.2.2",
+          "where": "告警来源里的设备管理地址（acc-sw-02）",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.2.3",
+          "where": "告警来源里的设备管理地址（acc-sw-03）",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.1.9",
+          "where": "告警来源里的设备管理地址（agg-sw-01）",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.1.6",
+          "where": "告警来源里的设备管理地址（core-sw-02）",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.0.1",
+          "where": "告警来源里的设备管理地址（br-01）",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.0.12",
+          "where": "告警来源里的设备管理地址（fw-02）",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.3.1",
+          "where": "告警来源里的设备管理地址（lb-01）",
+          "fictional_grade": "A"
+        }
+      ],
+      "risks": [],
+      "noise_note": "version_like_ip（snmpTrapOID 的 1.3.6.1.…）、hash_like_identifier（alarm id=、sequence=、md5= 后的十六进制）、time_like_port（3:30、12:30、00:30）、java_package（logger 名里的类全名）；设备管理地址 10.30.x.x 是网管的内网地址，按真值看待"
+    },
+    {
+      "path": "network/power_window.md",
+      "appendix_b": "纯文本与日志",
+      "format": "md",
+      "scenario": "机房供电切换演练及夜班交接安排",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "时间区间、时间点、切换用时、功率比例与分区日期，不是端口或网站目录；以岗位而非个人做排班。"
+    },
+    {
+      "path": "network/probe_version_replay.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "采集插件在隔离回放中的兼容性日志",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "版本出现于版本字段、标签、较长包版本和日志标题中。时间与 OID 一起作为回放输入，没有版本列之外的源地址。"
+    },
+    {
+      "path": "network/relay_export.xml",
+      "appendix_b": "结构化配置",
+      "format": "xml",
+      "scenario": "告警转发表的脱机回放 XML 导出节选",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "命名空间标识、OID、工件名、版本和模板时间是导出结构，不是站点、主机或端口服务。"
+    },
+    {
+      "path": "network/rpm_verify.txt",
+      "appendix_b": "纯文本与日志",
+      "format": "txt",
+      "scenario": "网管采集工具的本地软件包校验清单",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "RPM 版本、文件路径、校验标志和十六进制校验值是文件完整性字段，不是账户摘要。"
+    },
+    {
+      "path": "network/slot_counters.csv",
+      "appendix_b": "表格文本",
+      "format": "csv",
+      "scenario": "压测台架的采集槽位与计数器重建对照表",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "物理位置、长短 OID、设备内部版本、时钟和摘要被 CSV 分成单元格，均不是提取所需的真实端口、连接目标或口令。"
+    },
+    {
+      "path": "network/sql_migration.sql",
+      "appendix_b": "源代码与脚本",
+      "format": "sql",
+      "scenario": "数据库迁移脚本（误报反例）：迁移编号的 UUID、提交号与脚本摘要、cron 表达式、OID 的注释、口令哈希列的说明（没有真实的哈希值）、软件版本号；不埋设任何值",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "hash_like_commit（基线提交、合并提交）、hash_like_identifier（sha256: 摘要、迁移编号的 UUID）、time_like_port（12:30:00、23:59:59）、version_like_ip（1.3.6.1.… 的 OID、3.2.0.1）"
+    },
+    {
+      "path": "network/staged_import.sql",
+      "appendix_b": "源代码与脚本",
+      "format": "sql",
+      "scenario": "告警字段分类回放的测试数据库迁移片段",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "迁移号、字符串里的 OID、版本、时间、文件名、提交与数据块摘要不对应真实资产或密码。"
+    },
+    {
+      "path": "network/top_output.txt",
+      "appendix_b": "纯文本与日志",
+      "format": "txt",
+      "scenario": "性能采集输出（误报反例）：top 的 CPU 时间 12:30.45、23:59.59，负载数值，/proc 与 /dev 下的文件系统路径；不埋设任何值",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "time_like_port（12:30.45、23:59.59、3:30）、fs_path_like_web_path（/dev/null、/proc/4821/fd、/var/log/oms）"
+    },
+    {
+      "path": "network/weekly_report_W20.md",
+      "appendix_b": "纯文本与日志",
+      "format": "md",
+      "scenario": "运维周报（误报反例 + 少量真值）：分:秒 形态的恢复时长 23:59、时间段、端口范围、版本号、文件名与文件系统路径、UUID 形态的告警标识；埋设设备的管理地址、责任人与部门",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.30.1.5",
+          "where": "问题与处理第 1 条",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.5.1",
+          "where": "问题与处理第 2 条",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.1.6",
+          "where": "下周计划第 3 条",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.30.1.9",
+          "where": "下周计划第 3 条",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "person",
+          "value": "晏稷",
+          "where": "责任人栏与变更记录"
+        },
+        {
+          "type": "department",
+          "value": "网管中心",
+          "where": "标题下方的部门栏"
+        }
+      ],
+      "risks": [],
+      "noise_note": "time_like_port（23:59、27:30、09:30-10:15、12:30）、version_like_ip（3.1.2.6、12.1.0.2.0）、fs_path_like_web_path（/var/log/oms、/etc/passwd）、filename_like_domain（start.sh、application.yml、log4j2.xml）、hash_like_commit（UUID 形态的告警标识）"
+    },
+    {
+      "path": "network/win_event_excerpt.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "采集器升级时导出的 Windows 事件文本节选",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "事件关联 ID、二进制校验、安装位置、四段版本和时间来自本地安装日志；没有 IP 或口令。"
+    }
+  ],
+  "gaps": []
+}

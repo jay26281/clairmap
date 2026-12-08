@@ -1,0 +1,10 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+九域通信快照恢复演练 · 只读取测试介质 · 2024-05-25
+
+12:30 读取 /srv/backup/stage/2024/05/25/index.csv，确认快照编号与 tar 分卷顺序。
+snapshot label: 44MMCGTSJUJBGQ0CP6HU shelf=trial media=readonly
+manifest: 178d4a1a967ea4373e8cf2cc2e4933a7 purpose=de-duplicate restore_plan.yml
+segment digest: e2bc464fe0376b7e56a57cd90fd06782b8d348a6 algorithm=SHA-1 extent=4 object=slot-counters.tar
+第一阶段只核对目录；重建结果输出到 /srv/backup/recovery/2024/05/25，不覆盖上一轮采样。
+第二阶段按 3:2 分成抽样和全量两个桶。`reconstruct.sh` 只使用本地暂存的快照目录。
+23:59 前补齐 missing-files.txt。上一轮的 reindex.log 保持原样，供下一班比对删除清单。

@@ -1,0 +1,168 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 芃屿科技 共享构建机 ci-agent-01 · 任务 order-gateway · 第 1043 次构建（定时触发）
+Started by timer at 2024-05-20 02:15:00 CST
+Running on Jenkins in /var/lib/jenkins/workspace/order-gateway
+[Pipeline] node
+[Pipeline] {
+[Pipeline] stage
+[Pipeline] { (Checkout)
+ > git rev-parse --resolve-git-dir /var/lib/jenkins/workspace/order-gateway/.git # timeout=10
+Fetching changes from the remote Git repository
+ > git config remote.origin.url git@git.pengyu.example:order/gateway.git # timeout=10
+Fetching upstream changes from origin/master
+ > git --version # timeout=10
+git version 2.34.1
+ > git fetch --tags --force --progress -- git@git.pengyu.example:order/gateway.git +refs/heads/master:refs/remotes/origin/master # timeout=30
+Checking out Revision 6be1679f6ae28652eb6fa7cd62de963a8cc7d2cd (refs/remotes/origin/master)
+ > git config core.sparsecheckout # timeout=10
+ > git checkout -f 6be1679f6ae28652eb6fa7cd62de963a8cc7d2cd # timeout=10
+Commit message: "Merge branch 'release/2.3.1' into master"
+ > git rev-list --count -n 1 6be1679f6ae28652eb6fa7cd62de963a8cc7d2cd # timeout=10
+[Pipeline] { (Resolve dependencies)
+[Pipeline] readJSON
+[Pipeline] echo
+变更的模块：order-api、pay-channel、common-util；合并请求 !721 的合并提交 0e63b0bb0841d5824cbf5f950221be3e456e4249
+[Pipeline] }
+[Pipeline] }  // stage
+[Pipeline] stage
+[Pipeline] { (Build)
+[Pipeline] sh
++ mvn -B -DskipTests=false -Dmaven.repo.local=/var/lib/jenkins/.m2/repository clean package
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Building order-gateway 2.3.1.4-SNAPSHOT
+[INFO]   from pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] Downloading from nexus: https://nexus.pengyu.example/repository/maven-public/org/apache/logging/log4j/log4j-core/2.17.2/log4j-core-2.17.2.pom
+[INFO] Downloaded from nexus: https://nexus.pengyu.example/repository/maven-public/org/apache/logging/log4j/log4j-core/2.17.2/log4j-core-2.17.2.pom (3.2 kB at 41.0 kB/s)
+[INFO] Downloading from nexus: https://nexus.pengyu.example/repository/maven-public/org/apache/logging/log4j/log4j-core/2.17.2/log4j-core-2.17.2.jar
+[INFO] Downloaded from nexus: https://nexus.pengyu.example/repository/maven-public/org/apache/logging/log4j/log4j-core/2.17.2/log4j-core-2.17.2.jar (1.7 MB at 4.1 MB/s)
+[INFO] Downloading from nexus: https://nexus.pengyu.example/repository/maven-public/com/fasterxml/jackson/core/jackson-databind/2.15.4/jackson-databind-2.15.4.jar
+[INFO] Downloaded from nexus: https://nexus.pengyu.example/repository/maven-public/com/fasterxml/jackson/core/jackson-databind/2.15.4/jackson-databind-2.15.4.jar (1.5 MB at 5.0 MB/s)
+[INFO]
+[INFO] --- maven-resources-plugin:3.3.1:resources (default-resources) @ order-gateway ---
+[INFO] Copying 14 resources from src/main/resources to target/classes
+[INFO] Copying 3 resources from src/main/resources to target/classes
+[INFO]
+[INFO] --- maven-compiler-plugin:3.11.0:compile (default-compile) @ order-gateway ---
+[INFO] Changes detected - recompiling the module! :source
+[INFO] Compiling 214 source files to /var/lib/jenkins/workspace/order-gateway/target/classes
+[WARNING] /src/main/java/cn/com/pengyu/order/gateway/service/RefundService.java:[42,23] import cn.com.pengyu.common.util.SignUtils is deprecated
+[WARNING] /src/main/java/cn/com/pengyu/order/gateway/config/RedisConfig.java:[18,8] import cn.com.pengyu.common.redis.RedisProperties is internal proprietary API
+[WARNING] /src/main/java/cn/com/pengyu/order/gateway/controller/PayController.java:[96,45] non-varargs call of inexact method setLastAccessTime(LocalTime) in class java.time.chrono.ChronoZonedDateTime
+[INFO] /src/main/java/cn/com/pengyu/order/gateway/GatewayApplication.java: 某些输入文件使用了未经检查或不安全的操作。
+[INFO] 214 个源文件已编译完成（耗时 12:30 min 的构建里占 2 分 18 秒）
+[INFO]
+[INFO] --- maven-surefire-plugin:3.1.2:test (default-test) @ order-gateway ---
+[INFO] Surefire report directory: /var/lib/jenkins/workspace/order-gateway/target/surefire-reports
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] Tests run: 128, Failures: 0, Errors: 0, Skipped: 2, Time elapsed: 03:21 min
+[INFO] Tests run: 36, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 00:45 min -- in cn.com.pengyu.order.gateway.service.SignServiceTest
+[INFO] Tests run: 24, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 00:12 min -- in cn.com.pengyu.order.gateway.filter.RateLimitFilterTest
+[INFO]
+[INFO] --- jacoco-maven-plugin:0.8.11:report (report) @ order-gateway ---
+[INFO] Loading execution data file /var/lib/jenkins/workspace/order-gateway/target/jacoco.exec
+[INFO] Analyzed bundle 'order-gateway' with 214 classes
+[INFO] ------------- Coverage Report -------------
+[INFO] Overall coverage: lines covered: 86.4%, branches covered: 71.2%
+[INFO]
+[INFO] --- maven-jar-plugin:3.3.0:jar (default-jar) @ order-gateway ---
+[INFO] Building jar: /var/lib/jenkins/workspace/order-gateway/target/order-gateway-2.3.1.4-SNAPSHOT.jar
+[INFO] --- maven-shade-plugin:3.5.1:shade (default) @ order-gateway ---
+[INFO] Including org.apache.logging.log4j:log4j-core:jar:2.17.2 in the shaded jar
+[INFO] Including com.fasterxml.jackson.core:jackson-databind:jar:2.15.4 in the shaded jar
+[INFO] Including io.netty:netty-all:jar:4.1.109.Final in the shaded jar
+[INFO] Replacing original artifact with shaded artifact.
+[INFO] Attaching shaded artifact.
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  03:21 min
+[INFO] Finished at: 2024-05-20T02:19:12+08:00
+[INFO] ------------------------------------------------------------------------
+[Pipeline] }  // stage
+[Pipeline] stage
+[Pipeline] { (Docker)
+[Pipeline] sh
++ docker build -t registry.pengyu.example/order/gateway:2.3.1.4-1043 .
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 1.24kB done
+#1 DONE 0.0s
+
+#2 [internal] load .dockerignore
+#2 transferring context: 2B done
+#2 DONE 0.0s
+
+#3 [internal] load metadata for registry.pengyu.example/library/eclipse-temurin:17.0.10_7-jre@sha256:596ce259a526815b1c15d1646f2c4d5ca230d4e58e353e56710496a7f23167fe
+#3 DONE 0.1s
+
+#4 [1/3] FROM registry.pengyu.example/library/eclipse-temurin:17.0.10_7-jre@sha256:596ce259a526815b1c15d1646f2c4d5ca230d4e58e353e56710496a7f23167fe
+#4 resolve registry.pengyu.example/library/eclipse-temurin:17.0.10_7-jre@sha256:596ce259a526815b1c15d1646f2c4d5ca230d4e58e353e56710496a7f23167fe 0.0s done
+#4 sha256:3b27a951e582013224c91143fd83fa4ae7a45ed817615efa93e8b88d7da6a05a
+#4 DONE 0.0s
+
+#5 [internal] load build context
+#5 transferring context: 113.24MB 0.9s
+#5 transferring context: 118.62MB 1.0s done
+#5 DONE 1.0s
+
+#6 [2/3] COPY target/order-gateway-2.3.1.4-SNAPSHOT.jar /opt/app/gateway/gateway.jar
+#6 DONE 0.3s
+
+#7 [3/3] COPY config/application.yml /opt/app/gateway/config/application.yml
+#7 DONE 0.0s
+
+#8 exporting to image
+#8 exporting layers
+#8 exporting layer 1/6 sha256:cc1726434a3b 0.4s done
+#8 exporting layer 2/6 sha256:76556e416730 0.4s done
+#8 exporting layer 3/6 sha256:be81e9250bf1 0.4s done
+#8 exporting layer 4/6 sha256:7dd51b305854 0.4s done
+#8 exporting layer 5/6 sha256:3d586ef6432d 0.4s done
+#8 exporting layer 6/6 sha256:649834b05da9 0.4s done
+#8 writing image sha256:73df5a8710b6d385e084c9239405f270b88f27fed468da5df37bce308dfabf5a done
+#8 naming to registry.pengyu.example/order/gateway:2.3.1.4-1043 done
+#8 DONE 1.1s
++ docker push registry.pengyu.example/order/gateway:2.3.1.4-1043
+The push refers to repository [registry.pengyu.example/order/gateway]
+cc1726434a3b: Layer already exists
+76556e416730: Layer already exists
+be81e9250bf1: Layer already exists
+7dd51b305854: Layer already exists
+3d586ef6432d: Layer already exists
+649834b05da9: Layer already exists
+cc1726434a3b: Pushed
+2.3.1.4-1043: digest: sha256:4394df8931f17ba7e88aebe1bc4d9b5cfafc230237f7a6107178f88e2b141f42 size: 2202
+- Stopping container
+[Pipeline] sh
++ docker image prune -f --filter until=24h
+Deleted Images:
+untagged: registry.pengyu.example/order/gateway@sha256:dfc416535969d752d7f4feba958b8f86f6d1d2e20beac780970a66f729bf6554
+deleted: sha256:76556e416730
+deleted: sha256:be81e9250bf1
+Total reclaimed space: 1.2GB
+[Pipeline] }  // stage
+[Pipeline] stage
+[Pipeline] { (Deploy)
+[Pipeline] withCredentials
+Masking supported pattern matches of $DEPLOY_TOKEN or $AWS_SECRET_ACCESS_KEY
+[Pipeline] {
+[Pipeline] sh
++ ./deploy.sh staging 2.3.1.4-1043
+Deploying order-gateway 2.3.1.4-1043 to staging cluster (api server https://10.20.0.8:6443)
+image.pull_policy=IfNotPresent image.digest=sha256:73df5a8710b6d385e084c9239405f270b88f27fed468da5df37bce308dfabf5a rollout_timeout=600s
+deployment/order-gateway: 1 of 2 updated replicas are available...
+deployment/order-gateway: 2 of 2 updated replicas are available (took 45.210 s)
+deploy finished at 02:20:05, helm chart 2.3.1, app revision ac21be168a2848e6d3a738500ce1a78f6aa049bb
+[Pipeline] }
+[Pipeline] }  // withCredentials
+[Pipeline] }  // stage
+[Pipeline] { (Archive)
+[Pipeline] archiveArtifacts
+Archiving artifacts
+Recording test results
+[Checks API] No suitable checks publisher found.
+[Pipeline] }  // stage
+[Pipeline] }
+[Pipeline] // node
+Finished: SUCCESS

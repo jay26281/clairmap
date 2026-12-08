@@ -1,0 +1,9 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2024-05-24 08:12:13 INFO [mirror-copy] export=release-report.tar kind=offline-bundle segments=3
+2024-05-24 08:12:14 INFO [mirror-copy] AWS_SECRET_ACCESS_KEY is not exported; checksum=4ae517cf7283d7d3282ad5110d83f431bfced368 index=release-index.json mode=local
+2024-05-24 08:12:14 INFO [index-read] cache entry manifest.json read: sha1=328d825459f1eb0527e9b5e65eede5ec25236ca8 source=staging/cache
+2024-05-24 08:12:15 WARN [mirror-copy] segment=2 short read from local spool; offset=4194304 expected=1048576 received=262144
+2024-05-24 08:12:16 INFO [mirror-copy] resumed at nearest aligned boundary; checksum e0a7bb8bf02084b0be7a118e70f0aea61924186b verified for segment=2
+2024-05-24 08:12:19 INFO [index-read] file=pack-order.sh recorded by preflight; executable-bit was normalized before packaging
+2024-05-24 08:12:22 INFO [mirror-copy] policy check AWS_SECRET_ACCESS_KEY: unset (expected); bundle SHA1: a1f90d4807dd5aa76ec8ec0cc4824f3dbdcbdae9 retained for inventory
+2024-05-24 08:12:23 INFO [mirror-copy] compared 3 segments; publish skipped because this stage is offline
