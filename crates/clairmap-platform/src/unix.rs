@@ -508,6 +508,33 @@ pub mod probe {
     }
 }
 
+/// macOS 的 `sysctlbyname` 读一个整数（`hw.memsize`、`hw.physicalcpu`；LLM-008）。读不到为 `None`。
+#[cfg(target_os = "macos")]
+pub fn sysctl_u64(name: &str) -> Option<u64> {
+    let name = std::ffi::CString::new(name).ok()?;
+    let mut value: u64 = 0;
+    let mut size = std::mem::size_of::<u64>();
+    // SAFETY：`name` 是以 NUL 结尾的 C 字符串；输出缓冲是一个 u64，`size` 传入它的大小，内核按 `size` 写入并回写实际长度。
+    let status = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            (&raw mut value).cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    // hw.physicalcpu 是 32 位整数：按回写的长度取。
+    match size {
+        8 => Some(value),
+        4 => Some(value & 0xffff_ffff),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// 真实的信号：装上处理函数后，向本进程发一次 `SIGINT` 只置标志、进程照常运行，退出码记为 130。

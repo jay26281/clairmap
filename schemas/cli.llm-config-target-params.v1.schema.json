@@ -1,0 +1,17 @@
+{
+  "$id": "urn:clairmap:schema:cli.llm-config-target-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "只指名一套配置的参数（`llm config-show`、`config-default`、`config-remove`）。",
+  "properties": {
+    "name": {
+      "description": "配置名（不区分大小写）。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "title": "LlmConfigTargetParams",
+  "type": "object"
+}

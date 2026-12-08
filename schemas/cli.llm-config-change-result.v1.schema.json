@@ -1,0 +1,28 @@
+{
+  "$id": "urn:clairmap:schema:cli.llm-config-change-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`llm config-default` 与 `config-remove` 的输出。",
+  "properties": {
+    "changed": {
+      "description": "是否有变化（已经是缺省时 `config-default` 为 `false`）。",
+      "type": "boolean"
+    },
+    "default": {
+      "description": "变更后的缺省配置；删掉缺省配置后自动改选名称最小的一套，没有配置时为空。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "name": {
+      "description": "涉及的配置名。",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "changed"
+  ],
+  "title": "LlmConfigChangeResult",
+  "type": "object"
+}

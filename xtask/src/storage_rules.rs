@@ -7,7 +7,7 @@
 //! 规则（规则号出现在每条报错里）：
 //!
 //! - R1 跨模块表引用：模块的 SQL 只能引用本模块前缀的表；`sys_`、`job_` 只有 infra 自己可以引用；
-//!   infra 不得引用业务模块的表；`llm`、`report` 暂无表前缀，不得出现任何表引用。业务模块里整串恰为
+//!   infra 不得引用业务模块的表；`report` 暂无表前缀，不得出现任何表引用。业务模块里整串恰为
 //!   别的模块已登记表名的字符串字面量（`const T: &str = "aud_event"` 再拼进 SQL）同样算引用。
 //! - R2 DDL 名称前缀：`CREATE TABLE / INDEX / TRIGGER / VIEW` 的名称与 `ALTER TABLE … RENAME TO` 的新名称
 //!   必须带本模块前缀；加引号的名称（`"带 空格"`、`'单引号'`）照样检查。
@@ -57,9 +57,15 @@
 //!   别的模块也叫 `sandbox` 且有 `launch` 函数会误报（核心的 `infra::sandbox` 没有，见实施计划第 2.4 节）；
 //!   `use clairmap_platform::sandbox::launch as start` 这种对函数本身起别名在 `use` 行就被拦下，但经第三个模块再导出
 //!   （`infra/sandbox` 以外用 `pub(crate) fn` 包一层转调）看不出来，要靠评审。
+//! - R15 网络类型只在语义分析模块（ADR-0041、D107）：`clairmap-core` 与 `clairmap-cli` 里，除 `clairmap-core/src/modules/llm/`
+//!   （或 `modules/llm.rs`）之外的全部 `.rs`，含测试代码，不得引用 `std::net`、套接字与地址类型、HTTP / URL / TLS 类 crate
+//!   （`NETWORK_CRATES` 加 `ring`、`webpki`、`webpki_roots`、`rustls_pki_types`、`rustls_native_certs`）。出机只有一条路：
+//!   `modules/llm` 的出机闸门。worker 与平台 crate 的沙箱自检（向保留地址发一次连接，确认网络已被切断）不在此列，
+//!   它们由 R12、R14 与沙箱矩阵管。已知盲区：经 `llm` 模块再导出的类型（`pub use … TcpStream`）要靠 R4 的“store 私有”
+//!   之外的评审；`llm` 模块的公开接口里不放网络类型。
 //! - R0 `xtask-allow` 豁免标记本身不合规（缺理由，或豁免了不能豁免的规则）。
 //!
-//! R11、R12、R13、R14 是安全红线，**没有逃生口**（`xtask-allow` 只能豁免 R1）。
+//! R11、R12、R13、R14、R15 是安全红线，**没有逃生口**（`xtask-allow` 只能豁免 R1）。
 //!
 //! R4（`pub mod store` 与 `pub use store`）在 `arch.rs` 里，与已有的 store 私有检查合并。
 //!
@@ -82,7 +88,7 @@
 //! ```
 //!
 //! 跨多行的字面量，标记写在违规所在行、它的上一行，或字面量起始行、起始行的上一行都行。
-//! 规则：只有 R1 可以豁免（R2、R3、R5、R6、R7、R8、R11、R12、R13、R14 是安全与存储红线，没有逃生口）；理由必填；
+//! 规则：只有 R1 可以豁免（R2、R3、R5、R6、R7、R8、R11、R12、R13、R14、R15 是安全与存储红线，没有逃生口）；理由必填；
 //! 标记必须写在注释里。缺理由或豁免了别的规则，报 R0。
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -112,7 +118,7 @@ fn is_config_file(path: &str) -> bool {
         .is_some_and(|rest| rest == "config.rs" || rest.starts_with("config/"))
 }
 
-/// 唯一允许用 `xtask-allow` 豁免的规则。R2、R3、R5、R6、R7、R8、R11、R12、R13、R14 是安全与存储红线。
+/// 唯一允许用 `xtask-allow` 豁免的规则。R2、R3、R5、R6、R7、R8、R11、R12、R13、R14、R15 是安全与存储红线。
 const ALLOWABLE_RULES: &[&str] = &["R1"];
 
 /// R11：只能经 `clairmap_platform::source` 访问文件系统、不得启动子进程的业务模块目录（ADR-0032）。
@@ -150,10 +156,25 @@ const WORKER_ENCODING_FILE: &str = "crates/clairmap-worker/src/kinds/text/encodi
 const SOURCE_ACCESS_FILE: &str = "crates/clairmap-platform/src/source.rs";
 const SOURCE_ACCESS_DIR: &str = "crates/clairmap-platform/src/source/";
 
+/// R15：受检的 crate（核心与适配层）；其中只有语义分析模块可以引用网络类型。
+const NETWORK_FREE_CRATES: &[&str] = &["crates/clairmap-core/", "crates/clairmap-cli/"];
+const LLM_MODULE_DIR: &str = "crates/clairmap-core/src/modules/llm/";
+const LLM_MODULE_FILE: &str = "crates/clairmap-core/src/modules/llm.rs";
+
+/// R15 额外认的 TLS 与证书类 crate（R12 的 [`NETWORK_CRATES`] 之外）。
+const TLS_CRATES: &str = "ring|webpki|webpki_roots|rustls_pki_types|rustls_native_certs|aws_lc_rs";
+
+static TLS_CRATE_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"\b(?:{TLS_CRATES})\s*::|\b(?:use|extern\s+crate)\s+(?:::)?(?:{TLS_CRATES})\b"
+    ))
+    .expect("正则有效")
+});
+
 /// 平台 crate 的源码目录：它在场时才要求 [`SOURCE_ACCESS_FILE`] 存在（最小工作区的单元测试里没有平台 crate）。
 const PLATFORM_SRC: &str = "crates/clairmap-platform/src/";
 
-/// 业务模块：目录名与表名前缀（模块键）。`llm`、`report` 目前没有表，前缀未登记。
+/// 业务模块：目录名与表名前缀（模块键）。`report` 目前没有表，前缀未登记。
 struct Module {
     dir: &'static str,
     key: Option<&'static str>,
@@ -198,7 +219,7 @@ const MODULES: &[Module] = &[
     },
     Module {
         dir: "llm",
-        key: None,
+        key: Some("llm"),
     },
     Module {
         dir: "report",
@@ -1684,12 +1705,32 @@ fn check_text_and_network(path: &str, analysis: &Analysis, out: &mut Vec<Violati
     if path != SOURCE_ACCESS_FILE && !path.starts_with(SOURCE_ACCESS_DIR) {
         return;
     }
+    for (line, what) in network_hits(text, false) {
+        out.push(Violation {
+            path: path.to_string(),
+            line,
+            rule: "R12",
+            message: format!(
+                "源文件访问层不得引用网络类型（`{what}`）：Zone.Identifier 里的 URL 只当字符串，绝不访问（PRS-005、红线 3、ADR-0032）；没有逃生口"
+            ),
+        });
+    }
+}
+
+/// 骨架里引用网络类型的位置（每行至多一处）：`std::net` / `core::net`（含分组导入）、套接字与地址类型、
+/// 网络与 HTTP 类 crate；`with_tls` 时再加 TLS 与证书类 crate（R15）。
+fn network_hits(text: &str, with_tls: bool) -> Vec<(usize, String)> {
     let mut hits: Vec<(usize, String)> = Vec::new();
+    let tls = with_tls
+        .then(|| TLS_CRATE_PATH.find_iter(text))
+        .into_iter()
+        .flatten();
     for found in STD_NET_PATH
         .find_iter(text)
         .chain(NETWORK_CRATE_PATH.find_iter(text))
         .chain(NETWORK_CRATE_USE.find_iter(text))
         .chain(NETWORK_ITEM.find_iter(text))
+        .chain(tls)
     {
         hits.push((found.start(), found.as_str().trim().to_string()));
     }
@@ -1700,18 +1741,34 @@ fn check_text_and_network(path: &str, analysis: &Analysis, out: &mut Vec<Violati
     }
     hits.sort();
     let mut reported_lines = BTreeSet::new();
-    for (offset, what) in hits {
-        let line = line_at(text, offset);
-        if reported_lines.insert(line) {
-            out.push(Violation {
-                path: path.to_string(),
-                line,
-                rule: "R12",
-                message: format!(
-                    "源文件访问层不得引用网络类型（`{what}`）：Zone.Identifier 里的 URL 只当字符串，绝不访问（PRS-005、红线 3、ADR-0032）；没有逃生口"
-                ),
-            });
-        }
+    hits.into_iter()
+        .filter_map(|(offset, what)| {
+            let line = line_at(text, offset);
+            reported_lines.insert(line).then_some((line, what))
+        })
+        .collect()
+}
+
+/// R15：核心与适配层里，网络类型只准出现在语义分析模块（`modules/llm`）；测试代码也不例外，没有逃生口。
+fn check_network_confinement(path: &str, analysis: &Analysis, out: &mut Vec<Violation>) {
+    if !NETWORK_FREE_CRATES
+        .iter()
+        .any(|krate| path.starts_with(krate))
+        || path.starts_with(LLM_MODULE_DIR)
+        || path == LLM_MODULE_FILE
+    {
+        return;
+    }
+    for (line, what) in network_hits(&analysis.skeleton, true) {
+        out.push(Violation {
+            path: path.to_string(),
+            line,
+            rule: "R15",
+            message: format!(
+                "网络类型只准出现在 {LLM_MODULE_DIR}（`{what}`）：出机只有语义分析模块的出机闸门一条路，\
+                 别处需要模型能力请调用 `modules::llm` 的公开接口（LLM-002、ADR-0041）；没有逃生口"
+            ),
+        });
     }
 }
 
@@ -1954,6 +2011,7 @@ pub(crate) fn check_files(files: &[SourceFile]) -> Vec<Violation> {
             check_source_access(&file.path, place, analysis, &mut out);
             check_zone_parsing(&file.path, analysis, &mut out);
             check_text_and_network(&file.path, analysis, &mut out);
+            check_network_confinement(&file.path, analysis, &mut out);
             check_core_process(&file.path, analysis, &mut out);
             check_sandbox_call_sites(&file.path, analysis, &mut out);
             check_auditors(&file.path, place, analysis, &impl_regex, &mut out);
@@ -2106,7 +2164,7 @@ mod tests {
             classify("crates/clairmap-core/src/modules/llm/mod.rs"),
             Place::Module {
                 dir: "llm",
-                key: None,
+                key: Some("llm"),
             }
         );
         assert_eq!(
@@ -2390,21 +2448,20 @@ mod tests {
 
     #[test]
     fn arc_005_modules_without_a_registered_prefix_cannot_create_tables() {
-        for dir in ["llm", "report"] {
-            let found = violations(&[(
-                &format!("crates/clairmap-core/src/modules/{dir}/migrations/project_0001.sql"),
-                "CREATE TABLE llm_call (id TEXT);",
-            )]);
-            assert_eq!(found.len(), 1, "{dir}：{found:?}");
-            assert_eq!(found[0].rule, "R2");
-            assert!(
-                found[0].message.contains("ADR-0027"),
-                "{}",
-                found[0].message
-            );
-            assert!(found[0].message.contains(dir));
-        }
-        // 没有 DDL、没有表引用的 llm 与 report 代码照常通过
+        let dir = "report";
+        let found = violations(&[(
+            &format!("crates/clairmap-core/src/modules/{dir}/migrations/project_0001.sql"),
+            "CREATE TABLE rpt_call (id TEXT);",
+        )]);
+        assert_eq!(found.len(), 1, "{dir}：{found:?}");
+        assert_eq!(found[0].rule, "R2");
+        assert!(
+            found[0].message.contains("ADR-0027"),
+            "{}",
+            found[0].message
+        );
+        assert!(found[0].message.contains(dir));
+        // 没有 DDL、没有表引用的 report 代码与 llm 代码照常通过
         assert_eq!(
             rules(&[(
                 "crates/clairmap-core/src/modules/llm/mod.rs",
@@ -4386,6 +4443,65 @@ mod source_boundary_tests {
         let hatch = "// xtask-allow(R12): 理由\nuse std::net::IpAddr;";
         let found = check(SOURCE_ACCESS_FILE, hatch);
         assert!(found.iter().any(|violation| violation.rule == "R12"));
+        assert!(found.iter().any(|violation| violation.rule == "R0"));
+    }
+
+    #[test]
+    fn arc_005_r15_network_types_only_in_the_llm_module() {
+        for dirty in [
+            "use std::net::TcpStream;",
+            "use std::{io, net};",
+            "fn f(a: SocketAddr) {}",
+            "fn f() { let _ = std::net::TcpStream::connect(a); }",
+            "use rustls::ClientConfig;",
+            "use ring::digest;",
+            "fn f() { let _ = webpki_roots::TLS_SERVER_ROOTS; }",
+            "extern crate rustls_native_certs;",
+            "use reqwest::blocking::Client;",
+            "fn f() { let _ = libc::connect(a, b, c); }",
+        ] {
+            for path in [
+                "crates/clairmap-core/src/modules/note/add.rs",
+                "crates/clairmap-core/src/commands/llm.rs",
+                "crates/clairmap-core/src/infra/mod.rs",
+                "crates/clairmap-core/src/modules/llm_helper.rs",
+                "crates/clairmap-cli/src/main.rs",
+            ] {
+                assert!(flagged(path, dirty, "R15"), "{path}：{dirty}");
+            }
+            // 语义分析模块自己可以用
+            for path in [
+                "crates/clairmap-core/src/modules/llm/net/http.rs",
+                "crates/clairmap-core/src/modules/llm/gate.rs",
+                super::LLM_MODULE_FILE,
+            ] {
+                assert!(!flagged(path, dirty, "R15"), "{path}：{dirty}");
+            }
+            // worker 与平台 crate 的沙箱自检不归 R15
+            for path in [
+                "crates/clairmap-worker/src/main.rs",
+                "crates/clairmap-platform/src/sandbox_unix.rs",
+                "crates/clairmap-contracts/src/worker.rs",
+            ] {
+                assert!(!flagged(path, dirty, "R15"), "{path}：{dirty}");
+            }
+        }
+        // 调用语义分析模块的公开接口、字符串里的网址、相近的名字都不算
+        let clean = "use crate::modules::llm::{self, RunRequest};\nconst HINT: &str = \"https://example.test/\";\nfn f() { let string = 1; let ring_size = 2; let _ = (string, ring_size); let _ = llm::run(e); }\nfn g(s: String) -> usize { s.len() }";
+        assert_eq!(
+            rule_lines("crates/clairmap-core/src/commands/llm.rs", clean, "R15"),
+            Vec::<usize>::new()
+        );
+        // 测试代码不例外，也没有逃生口
+        let in_test = "#[cfg(test)]\nmod tests { use std::net::TcpListener; }";
+        assert!(flagged(
+            "crates/clairmap-core/src/commands/tests.rs",
+            in_test,
+            "R15"
+        ));
+        let hatch = "// xtask-allow(R15): 理由\nuse std::net::IpAddr;";
+        let found = check("crates/clairmap-cli/src/main.rs", hatch);
+        assert!(found.iter().any(|violation| violation.rule == "R15"));
         assert!(found.iter().any(|violation| violation.rule == "R0"));
     }
 

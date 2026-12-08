@@ -1,0 +1,426 @@
+{
+  "$defs": {
+    "LlmCandidate": {
+      "description": "一个候选（LLM-004 落地校验之后；被拒绝的也记录，带原因）。不实现 `Debug`：值与依据句是资料内容。",
+      "properties": {
+        "block_id": {
+          "description": "原文位置：块 ID。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "candidate_id": {
+          "description": "候选 ID（UUIDv7）。",
+          "type": "string"
+        },
+        "config": {
+          "description": "产生它的配置名、模型与模板版本（LLM-010）。",
+          "type": "string"
+        },
+        "evidence": {
+          "description": "关系的依据句（原文里找得到的句子）。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "from": {
+          "description": "关系的两端（候选 ID）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "job_id": {
+          "description": "产生它的任务 ID。",
+          "type": "string"
+        },
+        "kind": {
+          "description": "候选种类：`entity`、`relation`、`classification`、`column`。",
+          "type": "string"
+        },
+        "label": {
+          "description": "类型：实体类型（`ontology.md` 的类型名）、关系类型、分类的 `category/sensitivity`、列类型。",
+          "type": "string"
+        },
+        "length": {
+          "description": "原文片段的长度（字符）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "模型名。",
+          "type": "string"
+        },
+        "offset": {
+          "description": "原文位置：块内的字符偏移（从 0 起，按 Unicode 标量值计）与长度。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "拒绝的原因代码（`not_in_source`、`forbidden_type`、`unknown_type`、`bad_format`、`bad_endpoint`、`no_evidence`、`out_of_range`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "`accepted`（通过落地校验）或 `rejected`。",
+          "type": "string"
+        },
+        "task": {
+          "$ref": "#/$defs/LlmTask",
+          "description": "产生它的任务。"
+        },
+        "template": {
+          "description": "提示词模板的版本（如 `note_extract@1`）。",
+          "type": "string"
+        },
+        "to": {
+          "description": "关系的终点。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "description": "值：实体的原文片段、分类的级别、列的表头文字。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "candidate_id",
+        "task",
+        "kind",
+        "label",
+        "state",
+        "config",
+        "model",
+        "template",
+        "job_id"
+      ],
+      "type": "object"
+    },
+    "LlmJobResult": {
+      "description": "一项任务处理完的结果。不实现 `Debug`（含候选）。",
+      "properties": {
+        "accepted": {
+          "description": "通过落地校验的候选数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "calls": {
+          "description": "模型调用次数（含重试）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "candidates": {
+          "description": "通过校验的候选（被拒绝的只计数，详情在项目库里）。",
+          "items": {
+            "$ref": "#/$defs/LlmCandidate"
+          },
+          "type": "array"
+        },
+        "comparison": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LlmRunComparison"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "与上一次的对比；第一次处理时为空。"
+        },
+        "job": {
+          "$ref": "#/$defs/LlmJobView",
+          "description": "任务。"
+        },
+        "rejected": {
+          "description": "被拒绝的候选数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "job",
+        "accepted",
+        "rejected",
+        "calls",
+        "candidates"
+      ],
+      "type": "object"
+    },
+    "LlmJobView": {
+      "description": "队列里的一项任务。",
+      "properties": {
+        "chunks_done": {
+          "description": "已完成的分块数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "chunks_total": {
+          "description": "分块总数与已完成数（暂停恢复后从下一块继续，不重复处理）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "config": {
+          "description": "使用的配置名。",
+          "type": "string"
+        },
+        "created_at": {
+          "description": "入队时间。",
+          "type": "string"
+        },
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "error": {
+          "description": "失败的原因分类（`failed` 时）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "eta_seconds": {
+          "description": "按 `llm test` 测到的速度估算的剩余耗时（秒）；配置没有测速时为空。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "job_id": {
+          "description": "任务 ID（UUIDv7）。",
+          "type": "string"
+        },
+        "priority": {
+          "$ref": "#/$defs/LlmPriority",
+          "description": "优先级。"
+        },
+        "state": {
+          "description": "状态：`queued`、`running`、`paused`、`done`、`failed`、`cancelled`。",
+          "type": "string"
+        },
+        "task": {
+          "$ref": "#/$defs/LlmTask",
+          "description": "任务。"
+        }
+      },
+      "required": [
+        "job_id",
+        "task",
+        "document_id",
+        "state",
+        "priority",
+        "config",
+        "chunks_total",
+        "chunks_done",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "LlmPriority": {
+      "description": "任务的优先级（LLM-009）。",
+      "oneOf": [
+        {
+          "const": "low",
+          "description": "低。",
+          "type": "string"
+        },
+        {
+          "const": "normal",
+          "description": "普通（缺省）。",
+          "type": "string"
+        },
+        {
+          "const": "high",
+          "description": "高。",
+          "type": "string"
+        }
+      ]
+    },
+    "LlmRunComparison": {
+      "description": "与上一次同任务、同文档的结果对比（LLM-010）。",
+      "properties": {
+        "added": {
+          "description": "这次新出现的。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "previous_job_id": {
+          "description": "上一次的任务 ID。",
+          "type": "string"
+        },
+        "previous_template": {
+          "description": "上一次的模板版本。",
+          "type": "string"
+        },
+        "removed": {
+          "description": "上次有、这次没有的。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "same": {
+          "description": "两次都有的候选数（按种类、类型与值比较）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "previous_job_id",
+        "previous_template",
+        "same",
+        "added",
+        "removed"
+      ],
+      "type": "object"
+    },
+    "LlmSkip": {
+      "description": "没有入队的任务及原因（0 档行为：退回或跳过，不报错）。",
+      "properties": {
+        "code": {
+          "description": "机读代码：`no_config`（没有模型配置）、`needs_tier`（需要更高档位的模型）、`not_applicable`（文档没有表格等）、\n`already_done`（同一模板版本已处理过）、`gate`（出机闸门拒绝，如在线服务）、`not_parsed`（文档还没有解析结果）。",
+          "type": "string"
+        },
+        "document_id": {
+          "description": "文档 ID；与文档无关的原因（没有模型配置）为空。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "给人看的说明（如“需要 1 档以上的模型”）。",
+          "type": "string"
+        },
+        "needs_tier": {
+          "description": "需要的最低档位（`needs_tier` 时有）。",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "task": {
+          "$ref": "#/$defs/LlmTask",
+          "description": "任务。"
+        }
+      },
+      "required": [
+        "task",
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "LlmTask": {
+      "description": "LLM-006 任务集 v1 的任务（ADR-0041 D110）。",
+      "oneOf": [
+        {
+          "const": "classify",
+          "description": "文档分类与敏感级别（最低 1 档）。",
+          "type": "string"
+        },
+        {
+          "const": "header_map",
+          "description": "表头映射辅助（最低 1 档）：给表格的每一列建议一个列类型，供规则使用。",
+          "type": "string"
+        },
+        {
+          "const": "note_extract",
+          "description": "随手记的实体与关系抽取（最低 1 档），产出候选。",
+          "type": "string"
+        },
+        {
+          "const": "block_extract",
+          "description": "文档块的实体与关系抽取（最低 1 档；1 档只处理用户指定的文档）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.llm-run-report:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`llm run` 与 `llm queue-resume` 的输出。不实现 `Debug`。",
+  "properties": {
+    "busy": {
+      "default": false,
+      "description": "另一个进程正在处理本项目的队列：这次只入队，任务由它接着处理。",
+      "type": "boolean"
+    },
+    "enqueued": {
+      "description": "这次入队的任务数。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "eta_seconds": {
+      "description": "剩余任务的预计耗时（秒）。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "paused": {
+      "description": "处理是否因暂停而停下（队列里还有任务）。",
+      "type": "boolean"
+    },
+    "remaining": {
+      "description": "队列里还剩的任务数（`queued` 与 `paused`）。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "results": {
+      "description": "这次处理完（或停下）的任务。",
+      "items": {
+        "$ref": "#/$defs/LlmJobResult"
+      },
+      "type": "array"
+    },
+    "skipped": {
+      "description": "没有入队的任务及原因。",
+      "items": {
+        "$ref": "#/$defs/LlmSkip"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "enqueued",
+    "results",
+    "paused",
+    "remaining"
+  ],
+  "title": "LlmRunReport",
+  "type": "object"
+}

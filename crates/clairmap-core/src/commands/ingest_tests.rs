@@ -1056,6 +1056,9 @@ fn arc_007_new_commands_are_registered_with_groups_scope_audit_and_integer_optio
             "import.depth",
             "import.max_files",
             "import.max_items",
+            "llm.config-add.tier",
+            "llm.run.note_max_chars",
+            "llm.test.tier",
             "log.query.limit",
             "log.query.offset",
             "mention.list.limit",
@@ -1150,7 +1153,7 @@ fn arc_007_the_registry_orders_the_new_groups_between_projects_and_config() {
         groups,
         [
             "client", "project", "batch", "doc", "note", "parse", "extract", "mention", "rule",
-            "dict", "password", "config", "log", "key"
+            "dict", "password", "llm", "config", "log", "key"
         ]
     );
 }

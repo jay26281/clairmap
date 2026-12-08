@@ -602,7 +602,8 @@ fn log_001_initialization_is_audited_in_the_global_and_project_chains() {
             "sys".to_string(),
             "aud".to_string(),
             "prj".to_string(),
-            "ext".to_string()
+            "ext".to_string(),
+            "llm".to_string()
         ])
     );
     // 事件里没有名称或路径一类的内容。

@@ -249,6 +249,23 @@
   - 依赖：`boreal` 1.4.0（`default-features = false`，MIT OR Apache-2.0）只进 `clairmap-worker`，连带 `boreal-parser`、`codespan-reporting`、`nom`、`termcolor`、`unicode-width`、`winapi-util`；`xtask` 的 `WORKER_ONLY_PARSERS` 登记 `boreal` 与 `boreal-parser`。
   - 安全审查的修正：编译检查时 worker 起来了而会话失败（超时、超内存、崩溃）按编译错误处理（不带规则 ID 的 `YaraCompile`，可导入、不能启用），只有 worker 没起来才是引擎不可用；分类连续 3 份文档以会话失败结束时本轮停止认领；`classified.errors` 要求下标严格升序、唯一、行号从 1 起；源码清单按序列化后的长度检查（契约新增 `yara_task_fits_frame`），放不进一个 `task` 帧时规则检查报 `YaraTooLarge`、分类不发任务；没有启用的 YARA 规则时已排的分类任务记完成收掉（旧标签不动），没有沙箱环境时分类任务不再触发自动抽取；boreal 每个字符串的匹配上限调到与 YARA 一致的 1,000,000。
 - `extract run` 接上 Ctrl-C（切片 8b，ADR-0039 D93 第 8 点）：平台层新增 `clairmap_platform::interrupt`（Windows 的 `SetConsoleCtrlHandler` 处理 Ctrl-C 与 Ctrl-Break，Unix 的 `sigaction` 处理 `SIGINT` 与 `SIGTERM`，关窗口、注销、`SIGHUP` 仍按缺省结束进程），核心新增 `Engine::with_interrupt`。第一次 Ctrl-C 只置中断标志：抽取不再认领新任务、进行中的文档不提交，以 `interrupted` 收尾，结果照常输出（`--json` 的信封仍是 ok、`data.interrupted` 为真），退出码 130（`SIGTERM` 为 143），stderr 提示一次“再按一次 Ctrl-C 立即退出”；第二次立即以 130 结束进程（崩溃路径，启动恢复）。`import`、`note add`、`parse run`、`doc reparse` 的导入与解析还没有中断机制，不装处理，Ctrl-C 仍直接结束进程。
+- M2 第一包：语义分析（LLM）模块（ADR-0041，D107–D113；需求清单 v0.16）：
+  - 模型配置（LLM-001）：OpenAI 兼容（Chat Completions）与 Anthropic（Messages）两种协议，多套配置与缺省；配置在全局库 `llm_config`；API Key 只经 `--api-key-stdin` 或 `--api-key-env`，存在加密的全局库，输出只有 `has_api_key`。
+  - 出机闸门（LLM-002）：去向 `local`、`self-hosted`、`online`；每次连接前重新解析、分类并连接复核过的地址；在线服务在假名化之前不处理项目数据；自托管不需授权，解析到公网地址时在 `llm config-add`、`llm test`、`llm config-show` 与 `doctor`（新编码 `LLM_CONFIG_NOTICE`）里提醒并建议 HTTPS。
+  - 网络：核心里自写的阻塞式 HTTP/1.1 客户端（不跟随重定向、不读代理环境变量、大小与时间上限、流式可取消），TLS 用 rustls（`ring`）与系统证书库；`cargo xtask arch` 新规则 R15：网络类型只能出现在 `modules/llm/` 下。
+  - 能力档 0–4 与 `llm test` 的五项探针（连通、结构化输出、速度、上下文、准确率）建议档位；按任务的最低档路由；没有模型时（0 档）非模型功能照常；`llm hw` 的硬件建议（LLM-006、LLM-008）。
+  - 任务集 v1：文档分类与敏感级别、表头映射、随手记的实体与关系、文档块抽取；版本化的模板、数据边界标记、关掉思考段、本地 Schema 校验与落地校验（LLM-003 至 LLM-006）。
+  - 任务队列（LLM-009、LLM-010、NTE-004）：单并发、暂停 / 恢复 / 取消、按测得的速度估剩余时间、不合规的块重试一次、重跑比对；进度阶段 `Analyzing`；项目库新表 `llm_queue`、`llm_job`、`llm_call`（调用记录，LOG-006）、`llm_candidate`；审计动作 `llm_call` 补字段，新增 `llm_config_change`、`llm_queue_change`。
+  - 命令：`llm config-add`、`config-list`、`config-show`、`config-default`、`config-remove`、`llm test`、`llm hw`、`llm run`、`llm queue`、`queue-pause`、`queue-resume`、`queue-cancel`、`llm candidates`（输出类型 `cli.llm-*`）。候选停在本模块，不接入提及层。
+  - 评测：`cargo xtask eval-llm --config <名称>`（按任务的准确率、耗时、失败数，按档汇总，可记服务进程的内存峰值与探针结果）；虚构评测集 `testdata/llm-eval/`（31 条）。
+  - 1 档选型实验（本机 4 核、15 GiB、无 GPU，llama.cpp）：Qwen3.5-4B、Gemma 4 E4B、Qwen3.5-9B（都是 Q4_K_M）与 Anthropic 接口的子集，基线定为 Qwen3.5-4B；1 档门槛定为 3 token/秒、4K、0.70，输出上限 1024 token；数字在 ADR-0041“选型实验”与 M2 验收记录（新文件 docs/acceptance/M2.md），评测目标值待用户定。
+  - 提示词与落地校验的迭代（2026-12-07，ADR-0041）：模板升为 `classify@4`（先列要素 `signals`，代码按要素抬敏感度底线）、`header_map@2`、`note_extract@4` / `block_extract@4`（实体说明、由本体生成的关系签名、整句依据、示例）；落地校验收下方向反了的关系、把半句依据扩到整句、按值拒绝 IP 与长号码等、新增拒绝原因 `bad_format`；上下文探针改用专门的找人名提示；`eval-llm` 总是先构建；新增 20 条留出集 `testdata/llm-eval/holdout.json`，主集标注修订为第 2 版。Qwen3.5-4B 主集三项平均 75.9% → 96.6%，留出集 79.6% → 98.4%。
+  - 1 档只抽实体（用户 2026-12-07 定，需求清单 v0.17）：1 档的随手记与文档块抽取改用只抽实体的模板 `note_extract.entities@1` / `block_extract.entities@1`，Schema 里没有关系；关系抽取 2 档起；`eval-llm` 在 1 档不评关系。Qwen3.5-4B 主集实体 F1 89.9% → 91.6%（精确率 92.5% → 96.1%），每条随手记 27.1 秒 → 10.1 秒；留出集 95.2% → 92.1%（7 条，差 1 个实体）。
+  - 1 档评测目标值（用户 2026-12-07 定）：三项平均 ≥ 95%，`eval-llm` 的档位汇总给出“达到 / 未达到”（本档的任务都评了才判）；Qwen3.5-4B 主集 97.2%、留出集 97.4%，都达到。
+  - 测试：回环地址上的假模型服务（两种协议），覆盖坏 JSON、幻觉值、注入、超时、超大响应、跨主机重定向、取消与暂停恢复、审计先于数据；测试名带需求编号。
+  - 规范与文档：新规范 llm.md；log-events.md、command-api.md（第 12.9 节、`LLM_CONFIG_NOTICE`）；决策记录登记 D107–D113 并改“D9 的出机规则”；ADR-0009 加修订说明；ADR 索引补上 ADR-0038 与 ADR-0041。
+- 需求清单 v0.16：LLM-002 去掉“须在项目策略中授权”，公网地址改为“提醒并建议 HTTPS”，验收改为“自托管配置不需授权即可使用”；LLM-006、LLM-008 按能力档调整；术语表新增“能力档”；附录 A 的模型命令与实现对齐。
+- 需求清单 v0.17：LLM-006 加上“随手记与文档块的抽取在 1 档只抽实体，关系抽取 2 档起”（1 档的关系抽取不够准，宁可不给也不误导）。
 
 ### Changed
 

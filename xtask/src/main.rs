@@ -5,6 +5,7 @@ mod bench;
 mod bench_extract;
 mod crt_static;
 mod eval_extract;
+mod eval_llm;
 mod eval_parse;
 mod licenses;
 mod lints;
@@ -76,6 +77,10 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         解析，用内置规则包抽取，按 manifest.json 的 planted[] 报各类型的召回与精确率、按行业与类型的
                         明细，并给噪声集的误报率；--check 与 testdata/eval/extract-baseline.json 比较，指标下降超过
                         阈值即失败（门槛不达标只在报告里标出）
+  eval-llm --config <名称> [--task <任务,…>] [--limit <N>] [--probe] [--server-pid <PID>] [--api-key-env <变量>] [--out <文件>]
+                        语义分析的真模型评测（LLM-006；ADR-0041）：照抄本机保存的模型配置到临时环境，把 testdata/llm-eval
+                        的虚构样本写进临时项目，逐条 llm run，按任务报准确率、每条耗时与失败数，按档汇总。不在 ci 里运行；
+                        不要与 ci 同时跑（内存）
   crt-static            仅 Windows：构建登记的产品可执行文件（clairmap.exe 与 clairmap-worker.exe），读 PE 导入表与延迟导入表，
                         导入了 C 运行库（vcruntime*、msvcp*、ucrtbase*、api-ms-win-crt-*）即失败；工作区里没登记的
                         可执行文件也报错（ADR-0026 补充：静态链接 C 运行库）。其他平台什么也不做
@@ -131,6 +136,7 @@ fn run() -> Result<()> {
         "crt-static" => crt_static_command(&root),
         "eval-parse" => eval_parse::run_command(&root, rest),
         "eval-extract" => eval_extract::run_command(&root, rest),
+        "eval-llm" => eval_llm::run_command(&root, rest),
         "sandbox-matrix" => sandbox_matrix::run(&root, rest),
         "checks" => quick_checks(&root),
         "ci" => ci(&root),
