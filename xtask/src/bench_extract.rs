@@ -56,7 +56,7 @@ pub const USAGE: &str = "用法：cargo xtask bench-extract [选项]
   --single-doc       整段文本作为一份文档喂入（缺省按每份 4 MiB 分文档）
   --by-rule          另给逐条规则的耗时（同一份 4 MiB 样本，每次只启用一条规则；找热点用）
   --corpus <目录>    改读本机的一个日志语料目录（按日志形态切块，每个文件一份文档，不带基准词典；
-                     只输出数量与耗时，不输出文本；不与 --by-pack 同用）
+                     只输出数量与耗时，不输出文本；不与 --by-pack、--by-rule 同用）
 
 生成日志行、配置键值、表格行与自由文本（按比例埋入各类型的虚构值），单线程跑全部内置规则包加一个
 K 词的关键词词典，报 MiB/s、候选数与（--by-pack 时）各包的耗时占比。目标（ADR-0039 D101 第 6 点，
@@ -127,6 +127,9 @@ pub fn parse(args: &[String]) -> Result<Options> {
         .map(|index| PathBuf::from(args.get(index + 1).expect("--corpus 后面的值已在上面查过")));
     if corpus.is_some() && by_pack {
         bail!("--corpus 不与 --by-pack 同用\n\n{USAGE}");
+    }
+    if corpus.is_some() && by_rule {
+        bail!("--corpus 不与 --by-rule 同用\n\n{USAGE}");
     }
     Ok(Options {
         mb,
@@ -1189,6 +1192,10 @@ mod tests {
         assert_eq!(corpus.corpus.as_deref(), Some(Path::new("logs")));
         assert!(parse_ok(&["--corpus"]).is_err());
         assert!(parse_ok(&["--corpus", "logs", "--by-pack"]).is_err());
+        assert!(
+            parse_ok(&["--corpus", "logs", "--by-rule"]).is_err(),
+            "--corpus 不与 --by-rule 同用"
+        );
     }
 
     /// 语料模式按日志形态切块：连续的行凑到 32 行或 8 KiB 一块，凑满时在行尾收块，行结束符留在块里。
