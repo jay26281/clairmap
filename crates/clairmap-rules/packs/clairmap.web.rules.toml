@@ -209,21 +209,19 @@ name = "脚本里发请求的接口路径"
 category = "web"
 severity = "info"
 produces = "web_path"
-exclude = ['^/(?:usr|opt|var|etc|home|root|bin|sbin|lib|lib64|tmp|proc|sys|dev|boot)/', '(?i-u:\.(?:png|jpe?g|gif|svg|ico|webp|bmp|css|less|scss|js|mjs|cjs|ts|map|json5?|woff2?|ttf|eot|otf|mp[34]|wav|ogg|webm|pdf|zip|txt|md|vue|jsx|tsx))$']
+exclude = ['^/(?:usr|opt|var|etc|home|root|bin|sbin|lib|lib64|tmp|proc|sys|dev|boot)/', '(?i-u:\.(?:png|jpe?g|gif|svg|ico|webp|bmp|css|less|scss|js|mjs|cjs|ts|map|json5?|woff2?|ttf|eot|otf|mp[34]|wav|ogg|webm|pdf|zip|txt|md|vue|jsx|tsx|html?))$']
 confidence = 0.5
 max_len = 1024
 validators = ["web_path"]
 
 # `fetch("/user/info")`、`axios.post('/order/create', …)`、`url: "/v1/account/detail"`、`$.ajax({url: '/admin/user/list'})`：
-# 引号里以 `/` 起头、至少两段的路径，查询串不进值；`:id` 这类路由参数保留。窗口里要有发请求的写法（必需词）。
+# 引号里以 `/` 起头、至少两段的路径，查询串不进值；`:id` 这类路由参数保留。发请求的写法写进正则的前缀：路径要是
+# `fetch(`、`axios(` / `axios.post(`、`.get(` / `.post(` / `.ajax(` 等调用的第一个参数（可带 `{`），或紧跟在 `url:` / `url =` 后面；
+# 同一窗口里别处有调用、路径本身只是一个常量串的不算（s8-b10 审查）。
 [rules.matcher]
 type = "regex"
-pattern = '''["'`](?P<value>/[0-9A-Za-z_~-][0-9A-Za-z_.~:-]{0,63}(?:/[0-9A-Za-z_.~:-]{1,64}){1,8})/?(?:\?[0-9A-Za-z_.~%&=+-]{0,256})?["'`]'''
+pattern = '''(?:(?:(?-u:\b)fetch|(?-u:\b)axios(?:\.[a-z]+)?|\.(?:get|post|put|delete|patch|request|ajax)|(?-u:\b)(?:wx|uni)\.request)[ \t]*\([ \t]*\{?[ \t]*["'`]|(?i-u:(?-u:\b)url)[ \t]*[:=][ \t]*["'`])(?P<value>/[0-9A-Za-z_~-][0-9A-Za-z_.~:-]{0,63}(?:/[0-9A-Za-z_.~:-]{1,64}){1,8})/?(?:\?[0-9A-Za-z_.~%&=+-]{0,256})?["'`]'''
 value_group = "value"
-
-[rules.context]
-required = ["fetch(", "axios", "ajax", "url:", "url :", "url=", "url =", "Url:", "baseURL", "XMLHttpRequest", ".get(", ".post(", ".put(", ".delete(", ".patch(", ".request(", "request(", "http(", "endpoint", "api:", "wx.request", "uni.request"]
-window = 64
 
 [[rules.attributes]]
 name = "kind"
@@ -260,6 +258,12 @@ text = '''const label = "/user/profile"; // 只是一个说明串'''
 
 [[rules.examples.negative]]
 text = '''fetch("/health")'''
+
+[[rules.examples.negative]]
+text = '''const api = fetch; const page = "/help/index.html"; const doc = "/docs/guide/intro"'''
+
+[[rules.examples.negative]]
+text = '''fetch("/pages/about/index.html")'''
 
 [[rules]]
 id = "web.path-html-action"

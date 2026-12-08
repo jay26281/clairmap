@@ -930,18 +930,21 @@ text = "Sessions\\demo@192.0.2.50.Password = DemoPlain"
 
 [[rules]]
 id = "cfg.kubeconfig-user-secret"
-name = "kubeconfig 用户段里的令牌与口令"
+name = "kubeconfig 用户段里的令牌"
 category = "credential"
 severity = "high"
 produces = "credential"
 confidence = 0.75
+max_len = 8192
 exclude = ['^(?i:null|none|true|false)$', '\$\{', '^<[^>]+>$']
 
-# `users[i].user.token`、`users[i].user.password`；`auth-provider.config` 下的 `id-token`、`refresh-token` 见下一条。
+# `users[i].user.token`；口令（`users[i].user.password`）见下一条，`auth-provider.config` 下的 `id-token`、
+# `refresh-token` 见再下一条。取值形态不设上界，长度上限交给 max_len：超过 8192 字节的整条放弃（计 dropped_oversize），
+# 不会截成半个令牌。
 [rules.matcher]
 type = "key_value"
-key_pattern = '^(?i-u:users\[[0-9]{1,4}\]\.user\.(?:token|password))$'
-value_pattern = '^(?P<value>[!-~]{6,4096})$'
+key_pattern = '^(?i-u:users\[[0-9]{1,4}\]\.user\.token)$'
+value_pattern = '^(?P<value>[!-~]{6,})$'
 value_group = "value"
 
 [[rules.attributes]]
@@ -954,8 +957,8 @@ expect = "kubeDemoTokenOnly2026abcdefXYZ"
 expect_attributes = [{ name = "credential_kind", value = "token" }]
 
 [[rules.examples.positive]]
-text = "users[1].user.password = KubeDemo#Pass2026"
-expect = "KubeDemo#Pass2026"
+text = "users[2].user.token = eyJhbGciOiJSUzI1NiJ9.eyJkZW1vIjoia3ViZSJ9.ZGVtb0t1YmVUb2tlbg"
+expect = "eyJhbGciOiJSUzI1NiJ9.eyJkZW1vIjoia3ViZSJ9.ZGVtb0t1YmVUb2tlbg"
 
 [[rules.examples.negative]]
 text = "users[0].user.username = demo-admin"
@@ -964,18 +967,56 @@ text = "users[0].user.username = demo-admin"
 text = "users[0].user.token = ${KUBE_TOKEN}"
 
 [[rules]]
-id = "cfg.kubeconfig-auth-provider-token"
-name = "kubeconfig 认证插件里的 ID 令牌与刷新令牌"
+id = "cfg.kubeconfig-user-password"
+name = "kubeconfig 用户段里的口令"
 category = "credential"
 severity = "high"
 produces = "credential"
 confidence = 0.75
 exclude = ['^(?i:null|none|true|false)$', '\$\{', '^<[^>]+>$']
 
+# `users[i].user.password`（基本认证）。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:users\[[0-9]{1,4}\]\.user\.password)$'
+value_pattern = '^(?P<value>[!-~]{6,256})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.examples.positive]]
+text = "users[1].user.password = KubeDemo#Pass2026"
+expect = "KubeDemo#Pass2026"
+expect_attributes = [{ name = "credential_kind", value = "password" }]
+
+[[rules.examples.positive]]
+text = "users[0].user.password = Kube@Demo2027"
+expect = "Kube@Demo2027"
+expect_attributes = [{ name = "credential_kind", value = "password" }]
+
+[[rules.examples.negative]]
+text = "users[0].user.username = demo-admin"
+
+[[rules.examples.negative]]
+text = "users[0].user.password = ${KUBE_PASSWORD}"
+
+[[rules]]
+id = "cfg.kubeconfig-auth-provider-token"
+name = "kubeconfig 认证插件里的 ID 令牌与刷新令牌"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.75
+max_len = 8192
+exclude = ['^(?i:null|none|true|false)$', '\$\{', '^<[^>]+>$']
+
+# 取值形态不设上界，超过 max_len（8192 字节）的整条放弃，不截断。
 [rules.matcher]
 type = "key_value"
 key_pattern = '^(?i-u:users\[[0-9]{1,4}\]\.user\.auth-provider\.config\.(?:id-token|refresh-token|access-token))$'
-value_pattern = '^(?P<value>[!-~]{8,8192})$'
+value_pattern = '^(?P<value>[!-~]{8,})$'
 value_group = "value"
 
 [[rules.attributes]]
@@ -1010,7 +1051,7 @@ max_len = 8192
 [rules.matcher]
 type = "key_value"
 key_pattern = '^(?i-u:users\[[0-9]{1,4}\]\.user\.client-key-data)$'
-value_pattern = '^(?P<value>LS0tLS1CRUdJTi[A-Za-z0-9+/]{20,6000}={0,2})$'
+value_pattern = '^(?P<value>LS0tLS1CRUdJTi[A-Za-z0-9+/]{20,}={0,2})$'
 value_group = "value"
 
 [[rules.examples.positive]]
