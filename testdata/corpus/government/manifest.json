@@ -157,7 +157,7 @@
           "where": "附件 2 AccessKeyId"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "naUm9eTq9TqdfQMXrEzVYUFKgLxYcXT484i2h2bE",
           "where": "附件 2 AccessKeySecret"
         },
@@ -689,7 +689,7 @@
           "where": "第二节批注（欧阳俊，测试网关联调密钥）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "wkZfDsBMq3Vh7NzK9pXw2RtY6cJ5eL8s",
           "where": "第二节批注（欧阳俊，测试网关联调密钥）"
         },
@@ -1089,7 +1089,7 @@
           "where": "隐藏表「委办局密钥」临澜市公安局 appKey"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "KheNKv2tId9CPIFHJfOYWJDt6kuR7uJq",
           "where": "隐藏表「委办局密钥」临澜市公安局 appSecret"
         },
@@ -1099,7 +1099,7 @@
           "where": "隐藏表「委办局密钥」临澜市人力资源和社会保障局 appKey"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "DYK0IjMKcvcxHg0zwhxRKBCYT300iTRj",
           "where": "隐藏表「委办局密钥」临澜市人力资源和社会保障局 appSecret"
         },
@@ -1109,7 +1109,7 @@
           "where": "隐藏表「委办局密钥」临澜市市场监督管理局 appKey"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "hNhysWityT8uLUzjbg39CFAYpFafu4IU",
           "where": "隐藏表「委办局密钥」临澜市市场监督管理局 appSecret"
         },
@@ -1119,7 +1119,7 @@
           "where": "隐藏表「委办局密钥」临澜市卫生健康委员会 appKey"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "gAwavm1ANXJfavUPL4jaQhtVNbuRrxMQ",
           "where": "隐藏表「委办局密钥」临澜市卫生健康委员会 appSecret"
         },
@@ -2392,7 +2392,7 @@
           "where": "三、接口示例 示例应用表 AppKey"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "od_demo_sk_Yt6Lw9Xc4Pm1Bs7Qd2Gf5Hj0",
           "where": "三、接口示例 示例应用表 AppSecret"
         },
@@ -2509,7 +2509,7 @@
           "where": "表格 临澜市人力资源和社会保障局 appKey"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "DYK0IjMKcvcxHg0zwhxRKBCYT300iTRj",
           "where": "表格 临澜市人力资源和社会保障局 appSecret"
         },
@@ -2519,7 +2519,7 @@
           "where": "表格 临澜市医疗保障局 appKey"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "UmA3O5AZpygXVxEFJIzyNw9Kxcz9ZkJj",
           "where": "表格 临澜市医疗保障局 appSecret"
         },
@@ -2529,7 +2529,7 @@
           "where": "表格 临澜市卫生健康委员会 appKey"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "gAwavm1ANXJfavUPL4jaQhtVNbuRrxMQ",
           "where": "表格 临澜市卫生健康委员会 appSecret"
         },
@@ -3359,7 +3359,7 @@
           "where": "附件 接口调用凭证表.csv"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "hNhysWityT8uLUzjbg39CFAYpFafu4IU",
           "where": "附件 接口调用凭证表.csv"
         },
@@ -3927,7 +3927,7 @@
           "where": ".env DZZZ_API_KEY"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "GNF4GXZRQ78737C945WG6CTKGKPLBT6J",
           "where": ".env DZZZ_API_SECRET"
         },
@@ -5161,7 +5161,7 @@
           "where": "集合变量 app_key"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "DYK0IjMKcvcxHg0zwhxRKBCYT300iTRj",
           "where": "集合变量 app_secret"
         },
@@ -5204,7 +5204,7 @@
           "where": "/auth/token requestBody example.appKey"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "uWLUC66sTuDCXmHZ4cYwu9bdw4PBMC8s7iLa",
           "where": "/auth/token requestBody example.appSecret"
         },
@@ -5313,7 +5313,7 @@
           "where": "provider qiyun access_key"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "eTt73KC85VbNpxVaKCQScqGVkT2vpBy2aXmnRdYx",
           "where": "provider qiyun secret_key"
         },
@@ -5405,7 +5405,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "W3zCRXL9QPVGkw4FA7YcGfg7JeJQhjkC",
           "where": "常量 TEST_APP_SECRET"
         },
@@ -5437,7 +5437,7 @@
           "where": "常量 DB_PASSWORD"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "wZv2KFpEaziuwbyqEshscJS3YbAEXpyS",
           "where": "常量 APP_SECRET"
         },
@@ -5475,7 +5475,7 @@
           "where": "常量 APP_KEY"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "2d3838536ab3cff73bdd65476704a343",
           "where": "常量 APP_SECRET"
         },
@@ -5676,7 +5676,7 @@
           "where": "常量 GATEWAY_APP_KEY"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "2d3838536ab3cff73bdd65476704a343",
           "where": "常量 GATEWAY_APP_SECRET"
         },
@@ -6190,7 +6190,7 @@
           "where": "objectStore.accessKeyId"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "wrguKGVy9AKCZF8xUgZGFx35ZZy26g3rSgTtVxwu",
           "where": "objectStore.accessKeySecret"
         },
@@ -6740,7 +6740,7 @@
           "where": "测试环境表格 测试 appKey"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "M9TVp8P7xABi6UUXkpbbAPXHcAVNam75VTrK",
           "where": "测试环境表格 测试 appSecret"
         },

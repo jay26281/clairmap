@@ -234,7 +234,7 @@
           "where": "开通信息栏 API Key"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "f5ee719d63d9ac6cf279d41034c190140a4e4775",
           "where": "开通信息栏 Secret"
         },
@@ -1759,7 +1759,7 @@
           "where": "上云及网关密钥!B2（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "DPsotyA3sYJjxk1MXCoD52TgnXm1lY9H",
           "where": "上云及网关密钥!C2（深度隐藏表）"
         },
@@ -1769,7 +1769,7 @@
           "where": "上云及网关密钥!B3（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
           "where": "上云及网关密钥!C3（深度隐藏表）"
         },
@@ -1861,7 +1861,7 @@
           "where": "发放记录!D3"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "e862b74f40de28e394be25e1994769071c397b4d",
           "where": "发放记录!J3（隐藏列）"
         },
@@ -1871,7 +1871,7 @@
           "where": "发放记录!D6"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "3509ae6f951800751eae1ac84cb13852ba16946b",
           "where": "发放记录!J6（隐藏列）"
         },
@@ -1881,7 +1881,7 @@
           "where": "发放记录!D13"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "a3f370ada25185041e3152746429d1ade57c81af",
           "where": "发放记录!J13（隐藏列）"
         },
@@ -1891,7 +1891,7 @@
           "where": "发放记录!D20"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "583cff192840372e917dd7b080a643461395ea22",
           "where": "发放记录!J20（隐藏列）"
         },
@@ -4296,7 +4296,7 @@
           "where": "Sms.AccessKeyId"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "NpaSwMqJzbjZ8ucpH3DS75Oe06g5iL",
           "where": "Sms.AccessKeySecret"
         },
@@ -4642,7 +4642,7 @@
           "where": "OCR_SECRET_ID"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "ClirkBSYTP4C3NYpm2QAGz5ePypypkrE",
           "where": "OCR_SECRET_KEY"
         }
@@ -5011,7 +5011,7 @@
           "where": "OSS_ACCESS_KEY_ID"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "i9QEzcwkYEZiVIy3NtdxU5G6KphG4e",
           "where": "OSS_ACCESS_KEY_SECRET"
         },
@@ -5640,7 +5640,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "private_key",
           "value": "UFbsFCNb0CnhunCZjfMl15C2WN1HS3AMRasSdIRizGk=",
           "where": "[Interface] PrivateKey"
         },
@@ -6466,7 +6466,7 @@
           "where": "access_key"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "NG5rfZOcHO2fZzkRdFTTdyxTL7hPVs",
           "where": "secret_key"
         }

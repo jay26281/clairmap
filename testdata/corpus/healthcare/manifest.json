@@ -963,7 +963,7 @@
           "note": "短信网关 AppKey（叶晨添加，与 .env、开通邮件、sms-gateway.json 同组）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "fedaf6af59ac2f31a3f836f1a711bab0",
           "where": "第三节第 2 段（插入修订）",
           "note": "短信网关 AppSecret（与 .env、开通邮件、sms-gateway.json 同组）"
@@ -975,7 +975,7 @@
           "note": "对象存储 AccessKey（开发环境）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "mQ4zLw7VtN1xHs6YpKc0BrJd2EaUf5G",
           "where": "第三节第 3 段（插入修订）",
           "note": "对象存储 SecretKey（开发环境）"
@@ -4127,7 +4127,7 @@
       ],
       "planted": [
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "ffbe06b3a77bb4dce7a01fece94d7072",
           "where": "oauth.client_secret"
         },
@@ -4388,7 +4388,7 @@
           "where": "JWT_SECRET"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "fedaf6af59ac2f31a3f836f1a711bab0",
           "where": "SMS_APP_SECRET"
         },
@@ -4398,7 +4398,7 @@
           "where": "OSS_ACCESS_KEY_ID"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "77kfjazZlD6Ad9IzafO7PYoZZgXyHw",
           "where": "OSS_ACCESS_KEY_SECRET"
         },
@@ -4485,7 +4485,7 @@
           "where": "auth.appKey"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "fedaf6af59ac2f31a3f836f1a711bab0",
           "where": "auth.appSecret"
         },
@@ -5488,7 +5488,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "d44f730e3d2db997aa06a68c8dc3c9ce",
           "where": "APP_SECRET 常量"
         },
@@ -6203,7 +6203,7 @@
           "note": "与互联网医院 .env 的 SMS_APP_KEY 相同"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "fedaf6af59ac2f31a3f836f1a711bab0",
           "where": "正文：AppSecret",
           "note": "与互联网医院 .env 的 SMS_APP_SECRET 相同"
@@ -7970,7 +7970,7 @@
           "where": "variable admin_user"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "Ih2AppSec666666666666666666666666",
           "where": "variable app_secret",
           "note": "接口签名密钥"
@@ -8118,7 +8118,7 @@
           "where": "provider alicloud access_key"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "yNBPW7uM1PrSQJ6pA6gcCBFbJ4ozVY",
           "where": "provider alicloud secret_key"
         },

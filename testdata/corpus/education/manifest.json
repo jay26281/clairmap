@@ -1800,7 +1800,7 @@
           "where": "云服务密钥!B2（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "B8Drd2ImU4Sawu7tA53GmcYBiMuQuN",
           "where": "云服务密钥!C2（深度隐藏表）"
         },
@@ -1810,7 +1810,7 @@
           "where": "云服务密钥!B3（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "ksbQlgWii9HoomHdtcuffYPp3VdenBmw",
           "where": "云服务密钥!C3（深度隐藏表）"
         },
@@ -1820,7 +1820,7 @@
           "where": "云服务密钥!B4（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
           "where": "云服务密钥!C4（深度隐藏表）"
         },
@@ -5032,7 +5032,7 @@
           "where": "vod.accessKeyId"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "B8Drd2ImU4Sawu7tA53GmcYBiMuQuN",
           "where": "vod.accessKeySecret"
         },
@@ -5419,7 +5419,7 @@
           "where": "SMS_SECRET_ID"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "QH3Bf5aUqHXPb1WQy5fzOCHRjEPFsQQ2",
           "where": "SMS_SECRET_KEY"
         },
@@ -5829,7 +5829,7 @@
           "where": "OBS_ACCESS_KEY_ID"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "4eeyK7Pg7dAdg6U6uf5VWWI922elD8SrEjq9Ue35",
           "where": "OBS_SECRET_ACCESS_KEY"
         },
@@ -6524,7 +6524,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "private_key",
           "value": "iG11TrzufAFKlXrJOdD5hE9sWXZeBE7IKfuXlbO5T1c=",
           "where": "[Interface] PrivateKey"
         },
@@ -7356,7 +7356,7 @@
           "where": "access_key"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "B8Drd2ImU4Sawu7tA53GmcYBiMuQuN",
           "where": "secret_key"
         }

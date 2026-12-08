@@ -1740,7 +1740,7 @@
           "where": "云密钥!B2（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
           "where": "云密钥!C2（深度隐藏表）"
         },
@@ -1750,7 +1750,7 @@
           "where": "云密钥!B3（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "RPUm7a5pGqt3HmPIMQSg2g1IqKYMFs",
           "where": "云密钥!C3（深度隐藏表）"
         },
@@ -1760,7 +1760,7 @@
           "where": "云密钥!B4（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "1rhHvVWwxPKT4KdEvW6Zjgb9riSdji6N",
           "where": "云密钥!C4（深度隐藏表）"
         },
@@ -5382,7 +5382,7 @@
           "where": "AWS_ACCESS_KEY_ID"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
           "where": "AWS_SECRET_ACCESS_KEY"
         },
@@ -6442,7 +6442,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "private_key",
           "value": "kFg0hE0TFTslHt5HmzatU2I97KS0IQ7C7WnlL/GiPVM=",
           "where": "[Interface] PrivateKey"
         },
@@ -7265,7 +7265,7 @@
           "where": "secret_id"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "vHHT4P6uBOnmY5aUcWTLtBoFgF2g4bEP",
           "where": "secret_key"
         }
