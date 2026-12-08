@@ -95,9 +95,13 @@ fn check_rule_packs(active: &ActiveRuleset, out: &mut Vec<DoctorFinding>) {
         ));
     }
     // 导入的词典加载失败时同样整条跳过（s8-b2，D97 第 2 点）。有当前项目时规则集连项目库一起装配，全局层与项目层
-    // 被跳过的词典都在这里，各报一次。
+    // 被跳过的词典都在这里；同一 ID 在两层都坏时只报一次。
+    let mut reported: Vec<&str> = Vec::new();
     for (dict_id, issue) in &active.skipped_dictionaries {
-        out.push(skipped_dict_finding(dict_id, issue));
+        if !reported.contains(&dict_id.as_str()) {
+            reported.push(dict_id);
+            out.push(skipped_dict_finding(dict_id, issue));
+        }
     }
     for pack in active
         .composition
