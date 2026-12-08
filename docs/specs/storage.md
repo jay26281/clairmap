@@ -224,7 +224,7 @@ db.read(|q: &Query| -> Result<T, SqlError>) -> Result<T, DbError>
 
 | 表 | 类别 | 内容 |
 |---|---|---|
-| `job_task` | L | 最小任务队列：`task_id`（UUIDv7 主键）、`kind`（`parse`；切片 8 起还有 `extract`——抽取一份文档的 IR，`subject_id` 是文档 ID、`generation` 是抽取代次，解析提交时在同一个写事务里排入；`classify`——YARA 分类，切片 8b 接入。老程序只认 `parse`，不会误领别的种类的任务）、`subject_id`（文档 ID 等，文本引用）、`generation`（缺省 0）、`state`（缺省 `queued`；取值 `queued` / `running` / `done` / `failed` / `unsupported` / `blocked` / `held`，状态机与迁移见 sandbox.md 第 12 节）、`priority`、`attempts`、`error_class`、`op_id`、`root_task_id`、`depth`、`tree_children`、`tree_child_bytes`、`created_hlc`、`updated_hlc`；唯一 `(kind, subject_id, generation)`，索引 `(state, priority, created_hlc)` |
+| `job_task` | L | 最小任务队列：`task_id`（UUIDv7 主键）、`kind`（`parse`；切片 8 起还有 `extract`——抽取一份文档的 IR，`subject_id` 是文档 ID、`generation` 是抽取代次，解析提交时在同一个写事务里排入；`classify`——YARA 分类（切片 8）。老程序只认 `parse`，不会误领别的种类的任务）、`subject_id`（文档 ID 等，文本引用）、`generation`（缺省 0）、`state`（缺省 `queued`；取值 `queued` / `running` / `done` / `failed` / `unsupported` / `blocked` / `held`，状态机与迁移见 sandbox.md 第 12 节）、`priority`、`attempts`、`error_class`、`op_id`、`root_task_id`、`depth`、`tree_children`、`tree_child_bytes`、`created_hlc`、`updated_hlc`；唯一 `(kind, subject_id, generation)`，索引 `(state, priority, created_hlc)` |
 | `job_attempt` | L | 处理记录：每次尝试一行，字段与状态见 sandbox.md 第 13 节。抽取的尝试也记在这里：成功时 `parser_id` 记 `clairmap.rules`、`parser_version` 记引擎版本、`duration_ms` 记耗时，没有 worker 种类与沙箱等级；所属阶段由任务的种类给出（`doc show` 的处理链按它标阶段） |
 
 L 类：本机状态，不带五列元数据，不同步、不随项目导出。同一对象的同一种任务只有一个，所以重复内容不会重复入队；以后重解析与重抽取用新的 `generation` 追加新任务，旧任务的结果保留。新文档入库的同一事务里入队（`jobs::enqueue_once`，ingest.md 第 8.4 节）。
@@ -291,10 +291,10 @@ L 类：本机状态，不带五列元数据，不同步、不随项目导出。
 | 表 | 类别 | 同步 | 内容 |
 |---|---|---|---|
 | `ext_mention` | S | 是 | 提及：`mention_id`（`men_` 加 32 位十六进制，主键）、文档 ID 与块 ID（文本引用）、主区间 `span_start` / `span_end`、附加区间 `parts`（JSON）、`entity_type`、原文 `raw`（至多 16 KiB）、规范值 `normalized` 与它所用的 `canon_v`（可空）、抽取器 ID 与版本、规则（`<包 ID>/<规则 ID>`）与包版本、置信度、属性 `attributes`（JSON 数组）、保留标记列 `example` / `partial` / `unbound`、父提及 `parent_id`，加五列元数据。索引：按文档、按块、按 `(entity_type, normalized)`（只索引未退役的行）、按父提及 |
-| `ext_doc_tag` | S | 是 | 文档级分类标签：`tag_id`（`dtg_` 加 32 位十六进制，主键）、文档 ID、标签、来源 `source`、规则、包版本，加五列元数据。同一标签的不同来源各自更新。切片 8a 写入的来源都是 `rule`：只打标签的规则，以及解析器记录的外部引用没在正文里找到目标时的 `external_ref:<种类>`（这时规则列是空串；标签 ID 按来源 `external_ref` 算）；YARA 的标签（来源 `yara`）随切片 8b |
-| `ext_doc_state` | L | 否 | 每份文档最近一次抽取与分类的状态：所读的解析代次、抽取代次、规则集指纹、`canon_v`、引擎版本、落库的提及数、被降噪压掉的数 `suppressed`、丢弃的数 `dropped`（超长、校验或规范化不过、写库时超长）、是否截断、对应的任务 ID、提交时的 HLC；分类用的 YARA 规则集摘要、分类代次与跳过原因（切片 8b 填） |
+| `ext_doc_tag` | S | 是 | 文档级分类标签：`tag_id`（`dtg_` 加 32 位十六进制，主键）、文档 ID、标签、来源 `source`、规则、包版本，加五列元数据。同一标签的不同来源各自更新。切片 8a 写入的来源都是 `rule`：只打标签的规则，以及解析器记录的外部引用没在正文里找到目标时的 `external_ref:<种类>`（这时规则列是空串；标签 ID 按来源 `external_ref` 算）。YARA 的标签来源是 `yara`（切片 8b）：命中的规则在规则包里声明的每个标签各一行，规则列是 `<包 ID>/<规则 ID>`，标签 ID 按（文档、`yara`、规则、标签）算。每次分类提交时只动 `source = 'yara'` 的行：本次命中的插入、更新或复活，本次没命中的旧 `yara` 标签打墓碑；`source = 'rule'` 的行不动。规则停用后不再有分类任务，已有的 `yara` 标签保留（墓碑的也留着，之后再命中则复活）；要让它们消失只能等规则重新启用后的下一次分类 |
+| `ext_doc_state` | L | 否 | 每份文档最近一次抽取与分类的状态：所读的解析代次、抽取代次、规则集指纹、`canon_v`、引擎版本、落库的提及数、被降噪压掉的数 `suppressed`、丢弃的数 `dropped`（超长、校验或规范化不过、写库时超长）、是否截断、对应的任务 ID、提交时的 HLC；分类用的 YARA 规则集摘要 `yara_digest`、分类所读的解析代次 `classify_generation`、分类提交时的 HLC `classified_hlc`、跳过原因 `classify_skipped`（目前只有 `size`：输入超过 `extract.yara_max_mb`）。每次分类提交时更新这一行（L 类，覆盖）；规则停用后这一行留着，下次启用时摘要不同就重排 |
 | `ext_ruleset` | L | 否 | 用过的规则集：指纹（主键）、引擎版本、`canon_v`、本体修订号、启用的规则包清单与词典 / 注册表 / 词表清单（JSON：ID、版本、摘要、是否签名）、第一次用到的 HLC。每次抽取运行登记一次，已有则不重复写 |
-| `ext_project_dict` | S | 是 | 项目级词典：词典 ID（主键）、版本、用途、文本摘要、TOML 原文、是否带有效签名、是否启用，加五列元数据；`dict remove` 打墓碑（切片 8b 接入） |
+| `ext_project_dict` | S | 是 | 项目级词典：词典 ID（主键）、版本、用途、文本摘要、TOML 原文、是否带有效签名、是否启用，加五列元数据；`dict import --to-project` 写入（同 ID 覆盖，墓碑行复活），`dict remove --from-project` 打墓碑 |
 
 全局库（三张都是 R 类，本机注册，带五列元数据）：
 
@@ -302,7 +302,7 @@ L 类：本机状态，不带五列元数据，不同步、不随项目导出。
 |---|---|
 | `ext_rule_pack` | 导入的规则包：包 ID（主键）、版本、文本摘要、TOML 原文、是否带有效签名、签名密钥的标识、是否启用（样例失败或编译失败的包可以导入、不能启用）、规则数。内置包不在这里（随程序内嵌）。同 ID 的包再次导入即覆盖 |
 | `ext_rule_override` | 内置或导入的整包 / 单条规则的启停：`rule_ref`（`<包 ID>` 或 `<包 ID>/<规则 ID>`，主键）、是否启用。`rule enable` / `rule disable` 写这里；导入的整包改的是 `ext_rule_pack.enabled`。装配规则集时 `enabled = 0` 的整包不进规则集，停用的规则不参与抽取 |
-| `ext_dictionary` | 全局词典：列同 `ext_project_dict`（切片 8b 接入） |
+| `ext_dictionary` | 全局词典：列同 `ext_project_dict`；`dict import`（不带 `--to-project`）写入，`dict remove` 打墓碑。装配规则集时与内置词典、当前项目的 `ext_project_dict` 合并：同一 ID 版本高者生效，版本相同时项目层生效（rule-pack.md 第 11 节） |
 
 要点：
 

@@ -187,7 +187,7 @@
 | address 与 facility | 街道地址是 `address`（个人信息语境）；机房、机柜、园区是 `facility`（资产语境） |
 | network_zone 与 cidr | 区域是命名的安全域，含多个网段与设备；网段是地址范围；等保基础网络对象是 `network_zone`，应用类对象是 `business_system` |
 | vulnerability 与 reported_issue 与 GRF 发现 | 公开编号标识的漏洞是 `vulnerability`；某份资料里某个对象上的一条问题或事件记录是 `reported_issue`；工具规则推导的结论是 GRF 的发现；三者不混用 |
-| 平台自有域名与攻击源 | `weixin.qq.com` 等标 `scope=platform_owned`，不当作客户资产；攻击源与测试方地址标 `party`；暴露面统计只计 party 为 client 与 unknown 的值 |
+| 平台自有域名与攻击源 | `weixin.qq.com` 等标 `scope=platform_owned`，不当作客户资产（切片 8b 起由引擎写入：主机的可注册域名落在内置词典 `clairmap.platform-owned` 里时，rule-pack.md 第 11 节）；攻击源与测试方地址标 `party`；暴露面统计只计 party 为 client 与 unknown 的值 |
 
 ### 2.4 属性词表
 
@@ -212,7 +212,7 @@
 | `data_asset` | `kind`（dataset / table / field_group / api_data）、`data_category`、`data_level`、`pii_class`、`record_count`、`retention`、`cross_border` |
 | `account` | `account_kind`（os / domain / database / application / network_device / cloud_console / ssh / vpn / mail / ftp / git / service）、`privileged`、`default`、`shared`、`status`、`spn`、`sid` |
 | `credential` | `credential_kind`（单值，见下）、`storage`（plain / obfuscated）、`strength`、`default_for`、`provider`（口令或密钥属于哪个平台、厂商或服务，如云厂商的 SK） |
-| `access_key` | `provider`、`key_kind`（ak_id / api_key / sts_temp）、`pair_state` |
+| `access_key` | `provider`、`id_kind`（access_key_id / api_key / token：平台注册表里各标识格式的种类，引擎对上格式时写入，切片 8b）、`key_kind`（ak_id / api_key / sts_temp）、`pair_state` |
 | `certificate` | `purpose`、`subject_cn`、`san`、`issuer`、`serial`、`not_before`、`not_after`、`expired`、`self_signed`、`key_bits`、`sig_algorithm`、`spki_sha256` |
 | `password_hash` | `hash_algo`、`hash_origin`、`salted`、`pth_usable` |
 | `organization` | `org_role`（client / vendor / integrator / maintainer / auditor / regulator / partner / platform / registrant / carrier / cloud_provider / ca / registrar）、`org_kind`（含 branch） |
@@ -367,6 +367,7 @@
 
 - **提及**：抽取器在某个块的某个区间抽到的原始值，不可变，带抽取器 ID、版本与规则 ID（ERS-002）。规则 ID 写作 `<包 ID>/<规则 ID>`；由解析器记录的外部引用（PRS-005）产出的提及不是规则命中，规则引用是 `ir/external_ref`。可选字段：`attributes`（轻量键值，如 `partial`、`unbound`、`derived`、`port_hint`、`credential_kind`）、`parts`（复合提及的附加区间，如表格里分在两个单元格的主机与端口；跨块的匹配也用它）、`parent`（嵌套提及的父提及 ID，如 URL 里的令牌、连接串里的口令），以及切片 8 追加的 `pack_version`（命中的规则所在包的版本）与 `canon_v`（规范值所用的规范化版本；`normalized` 为空时为空）。没有规范值时 `normalized` 是空串（类型不变，不升主版本）。
 - **保留属性与引擎写入的属性**（切片 8）：`example`（示例值与占位符，置信度封顶 0.3）、`partial`（掩码值，号码类的值里含 `*`、`•`、`×`；规范值为空）、`unbound`（没有绑定到主机的裸端口）三项是保留属性：既在 `attributes` 里（值为 `true`），也在 `ext_mention` 的同名列里便于筛选（storage.md 第 6.3.6 节）。引擎另写入：`nested_rel`（嵌套提及与父提及的关系，取值 `part_of`、`points_to`、`served_by`，规则 `nested` 与 `bind_siblings` 的子提及都带）、`bind_group` 与 `bind_role`（同级键绑定：组号是父块 ID 或文档 ID 与键路径前缀的哈希，角色是自己的键名）、`hidden`（块的隐藏原因，PRS-004）、`origin`（`ocr`：OCR 来源的块，置信度已乘该块的 OCR 置信度）、`ref_kind`（由解析器记录的外部引用找到目标原文后产出的 url / file_share 提及，值是外部引用的种类）、`canon_pending`（`worker`：规范值要等 worker 算出的指纹，见 2.2 的细则）。`scope = platform_owned`、`scope = special`、`derived` 等是普通属性；属性名与取值词表登记在 `crates/clairmap-rules/data/vocab.toml`（rule-pack.md 第 9.2 节）。
+- **词典与匹配键不进确定性 ID**（切片 8b，ADR-0039 D97 第 4 点）：产品别名、公共后缀、平台自有域名、平台注册表这些词典只用来给提及补属性（`provider`、`platform`、`id_kind`、`scope = platform_owned`）与算**匹配键**（`clairmap_rules::dict::match_keys`：产品键、平台代码、可注册域名等，给切片 9 的合并建议用）。规范值与提及、实体的确定性 ID 只取决于类型与原始值，不读任何词典；换了或删了词典，已有的 ID 不变。排除表里的公共 DNS 地址标 `scope = special`，也是属性而不是 ID 的一部分。
 - **候选与仲裁**：同一区间可以有多个类型的候选提及，全部保留；仲裁在实体推导阶段按规则版本进行，可重算（2.1 第 9 条，EXT-012）。
 - **证据**：指向"文档 ID — 块 ID — 字节区间"；复合提及的每个区间各记一条证据。每个实体与关系都至少有一条证据（GRF-001）。
 - **实体 / 关系**：带状态（`candidate` / `confirmed` / `rejected`）、来源（`rule` / `plugin` / `model` / `human`）与置信度（0–1）。人工来源置信度最高。关系另有可选的 `attributes`（轻量键值，不带来源与证据，关系本身已有证据），其中身份属性进入关系 ID（第 3、4 节）。
