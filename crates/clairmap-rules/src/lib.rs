@@ -33,7 +33,7 @@ pub const ENGINE_ID: &str = "clairmap.rules";
 pub const ENGINE_VERSION: u32 = 1;
 
 /// 引擎修订：进入规则集指纹、不进入提及 ID。匹配逻辑修正后旧结果需要重抽时升它（D93 第 6 点）。
-pub const ENGINE_REVISION: u32 = 3;
+pub const ENGINE_REVISION: u32 = 4;
 
 pub mod builtin;
 pub mod canon;

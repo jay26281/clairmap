@@ -3,7 +3,8 @@
 //! [`Ruleset::test_text`](crate::engine::Ruleset::test_text) 暴露。
 //!
 //! 每条规则的正样例：构造块（普通规则一个 `paragraph` 块；键值规则把样例文本按第一个 `=` 或 `:` 拆成键与值，
-//! 构造 `key_value` 块；样例有多行且每行都像 `键 = 值` 时每行一块），只跑这条规则（加上示例值与降噪），
+//! 构造 `key_value` 块；样例有多行且每行都像 `键 = 值` 时每行一块；文本是认得出的二维码键值形态
+//! （`WIFI:`、`MECARD:`、vCard、`otpauth://`，见 `engine::qr`）时整段是一个 `qr_code` 块），只跑这条规则（加上示例值与降噪），
 //! 断言至少一个该规则的提及；给了 `expect` 时原文相等；`expect_type`、`expect_normalized`、`expect_attributes`（子集）、
 //! `expect_example`、`expect_nested` 逐项核对。负样例：该规则不产出任何提及。
 //! 失败只报规则 ID、样例下标与失败方式，不带样例文本（LOG-004）。
@@ -70,9 +71,13 @@ fn run_text(
 ) -> (Extraction, Vec<TagHit>) {
     let mut session = ruleset.begin_filtered(SAMPLE_DOCUMENT_ID, target);
     let locator = Locator::default();
-    let blocks = sample_blocks(text, key_value);
+    // 文本是认得出的二维码键值形态时整段是一个 `qr_code` 块，不按 `键 = 值` 拆。
+    let qr_code = !crate::engine::qr::split(text).is_empty();
+    let blocks = sample_blocks(text, key_value && !qr_code);
     for (seq, (key, value)) in blocks.iter().enumerate() {
-        let kind = if key.is_empty() {
+        let kind = if qr_code {
+            BlockKind::QrCode
+        } else if key.is_empty() {
             BlockKind::Paragraph
         } else {
             BlockKind::KeyValue { key: key.clone() }
@@ -235,7 +240,8 @@ fn produces_tag_only(rule: &crate::engine::rule::CompiledRule) -> bool {
     rule.tag_only()
 }
 
-/// `rule test --text`：一个块（文本像 `键 = 值` 而目标里有键值规则时是 `key_value` 块），返回命中。
+/// `rule test --text`：一个块（文本像 `键 = 值` 而目标里有键值规则时是 `key_value` 块；像二维码的键值内容时是
+/// `qr_code` 块），返回命中。
 pub(crate) fn test_text(ruleset: &Ruleset, target: &str, text: &str) -> Vec<RuleHit> {
     let compiled = ruleset.compiled();
     let key_value = is_key_value(ruleset, target) && split_key_value(text).is_some();
