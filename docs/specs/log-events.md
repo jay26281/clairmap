@@ -9,7 +9,7 @@
 |---|---|---|---|
 | 审计日志 | 谁、何时、经哪个入口、做了什么、结果如何 | 项目库（项目内操作）、全局库（项目增删、密钥、配置） | 只追加、哈希链、不可关闭（LOG-001–LOG-003） |
 | 运行日志 | 程序运行状态、错误、性能 | 数据目录下的日志文件 | 统一脱敏层，禁止明文内容与凭据；级别可调（LOG-004） |
-| 处理记录 | 每个文件各阶段的状态、版本、耗时、错误、沙箱等级 | 项目库的 `job_attempt`（sandbox.md 第 13 节）：导入、解析、抽取（切片 8）与分类（切片 8b）的每次尝试，阶段由所属任务的种类给出 | 任一文件可查完整处理链（LOG-005、SBX-004） |
+| 处理记录 | 每个文件各阶段的状态、版本、耗时、错误、沙箱等级 | 项目库的 `job_attempt`（sandbox.md 第 13 节）：导入、解析、抽取与分类（切片 8）的每次尝试，阶段由所属任务的种类给出 | 任一文件可查完整处理链（LOG-005、SBX-004） |
 | 模型与出机记录 | 模型、参数、模板版本、输入哈希、输出、出机内容 | 项目库（加密） | 每次模型调用都有记录（LOG-006） |
 
 ## 2. 审计事件字段
@@ -52,7 +52,7 @@
 | `project_use` | 切换本机的当前项目（PRJ-004）：`target` 是新的当前项目的 ID，没有 `detail`。写在全局链 |
 | `project_export`、`project_import` | 项目导出包的导出与导入，`detail` 含保护方式（SEC-013） |
 | `document_move` | 项目间迁移（PRJ-007） |
-| `config_change`、`rule_change`、`plugin_change` | 配置、规则、插件变更。`config_change` 的 `detail = {key}`：**只记键名，不记值**（值可能是路径或文件模式），没有变化的设置不记；`sandbox.min_level` 是例外，记 `old`、`new`（`detail = {key, old, new}`，没有设置时记 `unset`）；修改遮挡模式（`display.mask_secrets`）记 `mask_mode_change` 而不是 `config_change`。全局文件的修改没有 `target`；项目层的修改（`project config-set` / `config-unset`，ARC-013）同样写在全局链，`target` 是项目 ID（command-api.md 第 11.5 节）。**`rule_change`**（切片 8）写在全局链、没有 `target`：导入规则包（`rule import`）的 `detail = {pack, rules, signed, enabled, replaced}`（`pack` 是包 ID，`rules` 是规则数，后三项是布尔：是否带有效签名、导入后是否启用、是否替换了旧版本；版本号只含标识字符时另带 `version`），启停（`rule enable` / `rule disable`）的 `detail = {pack, enabled, changed}`，目标是单条规则时另带 `rule`（规则 ID）；状态没有变化的启停也记。包 ID 与规则 ID 是规则包里的标识（只含小写字母、数字与 `. _ -`），不是名称；事件不带规则原文与样例文本。`dict import` / `dict remove`（切片 8b）记同一个动作 |
+| `config_change`、`rule_change`、`plugin_change` | 配置、规则、插件变更。`config_change` 的 `detail = {key}`：**只记键名，不记值**（值可能是路径或文件模式），没有变化的设置不记；`sandbox.min_level` 是例外，记 `old`、`new`（`detail = {key, old, new}`，没有设置时记 `unset`）；修改遮挡模式（`display.mask_secrets`）记 `mask_mode_change` 而不是 `config_change`。全局文件的修改没有 `target`；项目层的修改（`project config-set` / `config-unset`，ARC-013）同样写在全局链，`target` 是项目 ID（command-api.md 第 11.5 节）。**`rule_change`**（切片 8）：规则包的导入与启停写在全局链、没有 `target`；**词典的项目层导入与删除写在项目链**（与写项目库同一个事务，`target` 是项目 ID），全局层的词典导入与删除写在全局链。导入规则包（`rule import`）的 `detail = {pack, rules, signed, enabled, replaced}`（`pack` 是包 ID，`rules` 是规则数，后三项是布尔：是否带有效签名、导入后是否启用、是否替换了旧版本；版本号只含标识字符时另带 `version`），启停（`rule enable` / `rule disable`）的 `detail = {pack, enabled, changed}`，目标是单条规则时另带 `rule`（规则 ID）；状态没有变化的启停也记。包 ID 与规则 ID 是规则包里的标识（只含小写字母、数字与 `. _ -`），不是名称；事件不带规则原文与样例文本。`dict import` / `dict remove`（切片 8）记同一个动作：导入的 `detail = {dict, kind, entries, scope, signed, replaced}`（`dict` 是词典 ID，`entries` 是词条数，`scope` 是 `global` 或 `project`，`signed` 与 `replaced` 是布尔：是否带有效签名、是否替换了旧版本；版本号只含标识字符时另带 `version`），删除的 `detail = {dict, scope, removed}`（`removed` 为假表示本来就没有或已删除；库里原来有这个词典时另带 `kind`，版本号只含标识字符时另带 `version`）。事件不带词典原文与词条（弱口令表的词条就是口令） |
 | `key_export`、`key_import` | 主密钥导出与导入（SEC-014），写在全局链，`target` 是主密钥的 `key_id`；`detail` 见第 3.1 节 |
 | `sync_pair`、`sync_member_change`、`sync_transfer`、`relay_forward` | 配对、成员变更、数据收发、中继转发（M4） |
 | `member_mode_change` | 只写成员与完整成员之间的切换（SYN-010） |
