@@ -1,7 +1,364 @@
-# 内置规则包（ADR-0039 D96 第 6 点）：官方示例值与文档保留段（命中带 example 标记、置信度封顶）。
-# 步骤 0 的占位内容：零条规则的合法包；规则由 s8-a5 / s8-b1 / s8-b3 填写。
+# 内置规则包（ADR-0039 D96 第 6 点；rule-pack.md 第 8 节）：官方示例值与文档保留段。
+#
+# 零条规则，只登记 `example_ranges`：全部启用的包里的登记项合并后按实体类型作用于所有候选，比较规范值
+# （没有规范值时比原文）；命中只打 `example` 标记并把置信度封顶在 0.3，不丢弃（EXT-008）。
+#
+# 只登记能核实出处的值：标准保留段（RFC 5737 / 3849 / 2606 / 6761 / 7042）、官方文档公布的示例、卡组织公开的
+# 测试卡号（见各条 `description`；核对日期 2026-12-08）。主机在保留域名或文档地址段上的网址与端口服务也算示例值。厂商文档里以星号掩码示人的示例只登记掩码前的可见前缀。
+# 占位符（`<password>`、`${DB_PASSWORD}`、`xxxxxx`）不在这里登记，由降噪过滤器 `placeholder` 判定；
+# 公共 DNS 服务的地址在排除表（`data/dict/clairmap.exclusion.dict.toml`）里保留并标 `scope = special`。
+#
+# 正则写法与规则相同（裁决 V2）：ASCII 字符类，对规范值整串匹配。
+
 format_version = 1
 id = "clairmap.examples"
 name = "内置规则：官方示例值与文档保留段（命中带 example 标记、置信度封顶）"
 version = "1.0.0"
+description = "文档保留地址段、保留域名、官方示例密钥与 AppID、卡组织测试卡号：命中带 example 标记、置信度封顶 0.3。"
 rules = []
+
+# ---------------------------------------------------------------------------------------------
+# 地址与网段：RFC 5737（IPv4 文档地址段）、RFC 3849（IPv6 文档地址段）
+# ---------------------------------------------------------------------------------------------
+
+[[example_ranges]]
+type = "ip"
+method = "cidr"
+value = "192.0.2.0/24"
+description = "RFC 5737 文档地址段 TEST-NET-1"
+
+[[example_ranges]]
+type = "ip"
+method = "cidr"
+value = "198.51.100.0/24"
+description = "RFC 5737 文档地址段 TEST-NET-2"
+
+[[example_ranges]]
+type = "ip"
+method = "cidr"
+value = "203.0.113.0/24"
+description = "RFC 5737 文档地址段 TEST-NET-3"
+
+[[example_ranges]]
+type = "ip"
+method = "cidr"
+value = "2001:db8::/32"
+description = "RFC 3849 IPv6 文档地址段"
+
+[[example_ranges]]
+type = "cidr"
+method = "cidr"
+value = "192.0.2.0/24"
+description = "RFC 5737 文档地址段 TEST-NET-1"
+
+[[example_ranges]]
+type = "cidr"
+method = "cidr"
+value = "198.51.100.0/24"
+description = "RFC 5737 文档地址段 TEST-NET-2"
+
+[[example_ranges]]
+type = "cidr"
+method = "cidr"
+value = "203.0.113.0/24"
+description = "RFC 5737 文档地址段 TEST-NET-3"
+
+[[example_ranges]]
+type = "cidr"
+method = "cidr"
+value = "2001:db8::/32"
+description = "RFC 3849 IPv6 文档地址段"
+
+# ---------------------------------------------------------------------------------------------
+# MAC：RFC 7042 第 2.1.2 节的 EUI-48 文档地址（00-00-5E-00-53-00 … FF 单播，01-00-5E-90-10-00 … FF 组播）
+# ---------------------------------------------------------------------------------------------
+
+[[example_ranges]]
+type = "mac"
+method = "regex"
+value = "(?:00:00:5e:00:53|01:00:5e:90:10):[0-9a-f]{2}"
+description = "RFC 7042 第 2.1.2 节 EUI-48 文档地址（规范值是小写冒号写法）"
+
+# ---------------------------------------------------------------------------------------------
+# 域名与邮箱：RFC 2606 保留顶级域（example、test、invalid、localhost）与保留的二级域名
+# ---------------------------------------------------------------------------------------------
+
+[[example_ranges]]
+type = "domain"
+method = "suffix"
+value = ".example"
+description = "RFC 2606 保留顶级域 .example"
+
+[[example_ranges]]
+type = "domain"
+method = "suffix"
+value = ".test"
+description = "RFC 2606 保留顶级域 .test"
+
+[[example_ranges]]
+type = "domain"
+method = "suffix"
+value = ".invalid"
+description = "RFC 2606 保留顶级域 .invalid"
+
+[[example_ranges]]
+type = "domain"
+method = "suffix"
+value = ".localhost"
+description = "RFC 6761 保留顶级域 .localhost"
+
+[[example_ranges]]
+type = "domain"
+method = "exact"
+value = "example.com"
+description = "RFC 2606 保留域名 example.com"
+
+[[example_ranges]]
+type = "domain"
+method = "suffix"
+value = ".example.com"
+description = "RFC 2606 保留域名 example.com 的子域"
+
+[[example_ranges]]
+type = "domain"
+method = "exact"
+value = "example.net"
+description = "RFC 2606 保留域名 example.net"
+
+[[example_ranges]]
+type = "domain"
+method = "suffix"
+value = ".example.net"
+description = "RFC 2606 保留域名 example.net 的子域"
+
+[[example_ranges]]
+type = "domain"
+method = "exact"
+value = "example.org"
+description = "RFC 2606 保留域名 example.org"
+
+[[example_ranges]]
+type = "domain"
+method = "suffix"
+value = ".example.org"
+description = "RFC 2606 保留域名 example.org 的子域"
+
+[[example_ranges]]
+type = "email"
+method = "regex"
+value = "[^@]+@(?:[a-z0-9-]+[.])*example[.](?:com|net|org)"
+description = "邮箱域名是 RFC 2606 保留域名 example.com / .net / .org（规范值里域名小写）"
+
+[[example_ranges]]
+type = "email"
+method = "regex"
+value = "[^@]+@(?:[a-z0-9-]+[.])*(?:test|invalid|example|localhost)"
+description = "邮箱域名在 RFC 2606 / 6761 保留顶级域下（规范值里域名小写）"
+
+[[example_ranges]]
+type = "url"
+method = "regex"
+value = "[a-z][a-z0-9+.-]*://(?:[0-9a-z_-]+[.])*(?:example(?:[.](?:com|net|org))?|test|invalid|localhost)(?::[0-9]{1,5})?(?:[/:?#][0-9A-Za-z._~:@!$&'()*+,;=%/-]{0,4096})?"
+description = "网址的主机在 RFC 2606 / 6761 保留域名下（规范值里主机小写）"
+
+[[example_ranges]]
+type = "url"
+method = "regex"
+value = "[a-z][a-z0-9+.-]*://(?:192[.]0[.]2|198[.]51[.]100|203[.]0[.]113)[.][0-9]{1,3}(?::[0-9]{1,5})?(?:[/:?#][0-9A-Za-z._~:@!$&'()*+,;=%/-]{0,4096})?"
+description = "网址的主机是 RFC 5737 文档地址段（规范值里主机小写）"
+
+[[example_ranges]]
+type = "url"
+method = "regex"
+value = "[a-z][a-z0-9+.-]*://\\[2001:db8:[0-9a-f:]{0,32}\\](?::[0-9]{1,5})?(?:[/:?#][0-9A-Za-z._~:@!$&'()*+,;=%/-]{0,4096})?"
+description = "网址的主机是 RFC 3849 IPv6 文档地址段（方括号写法，规范值里小写）"
+
+[[example_ranges]]
+type = "service"
+method = "regex"
+value = "(?:[0-9a-z_-]+[.])*(?:example(?:[.](?:com|net|org))?|test|invalid|localhost):[0-9]{1,5}(?:/(?:tcp|udp|sctp))?"
+description = "端口服务的主机在 RFC 2606 / 6761 保留域名下"
+
+[[example_ranges]]
+type = "service"
+method = "regex"
+value = "(?:192[.]0[.]2|198[.]51[.]100|203[.]0[.]113)[.][0-9]{1,3}:[0-9]{1,5}(?:/(?:tcp|udp|sctp))?"
+description = "端口服务的主机是 RFC 5737 文档地址段"
+
+# ---------------------------------------------------------------------------------------------
+# 电话：官方保留的虚构号段（规范值是 E.164）；国内通行的示例手机号在排除表里登记（按数字比，不关心分隔符）
+# ---------------------------------------------------------------------------------------------
+
+[[example_ranges]]
+type = "phone"
+method = "regex"
+value = "[+]1[2-9][0-9]{2}55501[0-9]{2}"
+description = "北美编号计划管理局保留给虚构用途的 555-0100 … 555-0199"
+
+[[example_ranges]]
+type = "phone"
+method = "regex"
+value = "[+]441632960[0-9]{3}"
+description = "英国 Ofcom 保留给影视剧与文档的虚构号码段 01632 960000 … 960999"
+
+[[example_ranges]]
+type = "phone"
+method = "regex"
+value = "[+]447700900[0-9]{3}"
+description = "英国 Ofcom 保留给影视剧与文档的虚构手机号段 07700 900000 … 900999"
+
+# ---------------------------------------------------------------------------------------------
+# 银行卡：卡组织公开的测试卡号（Stripe、PayPal、Adyen 等支付服务的沙箱文档通用）
+# ---------------------------------------------------------------------------------------------
+
+[[example_ranges]]
+type = "bank_card"
+method = "exact"
+value = "4111111111111111"
+description = "Visa 公开测试卡号"
+
+[[example_ranges]]
+type = "bank_card"
+method = "exact"
+value = "4012888888881881"
+description = "Visa 公开测试卡号"
+
+[[example_ranges]]
+type = "bank_card"
+method = "exact"
+value = "4242424242424242"
+description = "Visa 公开测试卡号"
+
+[[example_ranges]]
+type = "bank_card"
+method = "exact"
+value = "4000056655665556"
+description = "Visa Debit 公开测试卡号"
+
+[[example_ranges]]
+type = "bank_card"
+method = "exact"
+value = "5555555555554444"
+description = "Mastercard 公开测试卡号"
+
+[[example_ranges]]
+type = "bank_card"
+method = "exact"
+value = "5105105105105100"
+description = "Mastercard 公开测试卡号"
+
+[[example_ranges]]
+type = "bank_card"
+method = "exact"
+value = "2223003122003222"
+description = "Mastercard（2 字头）公开测试卡号"
+
+[[example_ranges]]
+type = "bank_card"
+method = "exact"
+value = "378282246310005"
+description = "American Express 公开测试卡号"
+
+[[example_ranges]]
+type = "bank_card"
+method = "exact"
+value = "371449635398431"
+description = "American Express 公开测试卡号"
+
+[[example_ranges]]
+type = "bank_card"
+method = "exact"
+value = "6011111111111117"
+description = "Discover 公开测试卡号"
+
+[[example_ranges]]
+type = "bank_card"
+method = "exact"
+value = "6011000990139424"
+description = "Discover 公开测试卡号"
+
+[[example_ranges]]
+type = "bank_card"
+method = "exact"
+value = "30569309025904"
+description = "Diners Club 公开测试卡号"
+
+[[example_ranges]]
+type = "bank_card"
+method = "exact"
+value = "38520000023237"
+description = "Diners Club 公开测试卡号"
+
+[[example_ranges]]
+type = "bank_card"
+method = "exact"
+value = "3530111333300000"
+description = "JCB 公开测试卡号"
+
+[[example_ranges]]
+type = "bank_card"
+method = "exact"
+value = "3566002020360505"
+description = "JCB 公开测试卡号"
+
+[[example_ranges]]
+type = "bank_card"
+method = "exact"
+value = "6200000000000005"
+description = "银联公开测试卡号"
+
+# ---------------------------------------------------------------------------------------------
+# 访问密钥与秘密密钥：AWS 官方文档的示例密钥；腾讯云签名文档里掩码示人的示例
+# ---------------------------------------------------------------------------------------------
+
+[[example_ranges]]
+type = "access_key"
+method = "exact"
+value = "AKIAIOSFODNN7EXAMPLE"
+description = "AWS 官方文档示例 AccessKey ID"
+
+[[example_ranges]]
+type = "access_key"
+method = "suffix"
+value = "EXAMPLE"
+description = "AWS 官方文档里示例 AccessKey ID 一律以 EXAMPLE 收尾"
+
+[[example_ranges]]
+type = "access_key"
+method = "prefix"
+value = "AKIDz8krbsJ5yKBZQpn74WFkmLPx3"
+description = "腾讯云签名文档示例 SecretId（文档里掩码为 AKIDz8krbsJ5yKBZQpn74WFkmLPx3*******，登记可见前缀）"
+
+[[example_ranges]]
+type = "credential"
+method = "exact"
+value = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+description = "AWS 官方文档示例 Secret Access Key"
+
+[[example_ranges]]
+type = "credential"
+method = "suffix"
+value = "EXAMPLEKEY"
+description = "AWS 官方文档里示例 Secret Access Key 一律以 EXAMPLEKEY 收尾"
+
+[[example_ranges]]
+type = "credential"
+method = "prefix"
+value = "Gu5t9xGARNpq86cd98joQYCN3"
+description = "腾讯云签名文档示例 SecretKey（文档里掩码为 Gu5t9xGARNpq86cd98joQYCN3*******，登记可见前缀）"
+
+# ---------------------------------------------------------------------------------------------
+# 应用标识：安卓文档的示例包名、微信开放平台与微信支付文档里反复出现的示例 AppID
+# ---------------------------------------------------------------------------------------------
+
+[[example_ranges]]
+type = "app_id"
+method = "prefix"
+value = "com.example."
+description = "安卓开发文档里示例应用的包名前缀"
+
+[[example_ranges]]
+type = "app_id"
+method = "exact"
+value = "wxd930ea5d5a258f4f"
+description = "微信开放平台与微信支付官方文档里的示例 AppID"

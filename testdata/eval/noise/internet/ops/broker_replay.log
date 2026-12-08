@@ -1,0 +1,8 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2024-05-25 23:59:56 INFO [replay] read envelope from orders-retry.ndjson; consumer=historical-check queue=archive
+2024-05-25 23:59:57 INFO [replay] message-id=44TEAAZ6DKMPAFZK4SZK partition=4 seq=1811 delivery=1
+2024-05-25 23:59:58 WARN [replay] duplicate envelope id=eHOXLpDdMUNTfJWUC9QT1maMVBbo7B, window=00:30; retained previous delivery receipt
+2024-05-25 23:59:58 INFO [receipt] password policy event stripped according to replay filter; trace_id=dbffc6324045b57ba8078bf309a59ece response=classified
+2024-05-25 23:59:59 INFO [pack] payload SHA-1 c70230d996a369e8191341a0e16fa67be94cf848 matches the stored receipt, source=receipt-cache.json
+2024-05-26 00:00:00 WARN [pack] head record missing footer; created skip.txt for the follow-up run
+2024-05-26 00:00:01 INFO [replay] diagnostic window complete; replayed 48, sent 0, duplicates 2, deferred 1

@@ -1,0 +1,58 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 芃屿科技 · 订单网关本地联调环境（docker compose 2.24.6）
+name: order-gateway
+
+services:
+  gateway:
+    build:
+      context: ../
+      dockerfile: Dockerfile
+    image: registry.pengyu.example/order/gateway:2.3.1.4
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      JAVA_OPTS: -Xms512m -Xmx512m -XX:+UseG1GC
+      MQ_NAMESRV: mq.pengyu.internal:9876
+      REDIS_HOST: 10.20.5.12
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      DEPLOY_TOKEN: <deploy_token>
+      LOG_FILE: /var/log/gateway/gateway.log
+    ports:
+      - "8080:8080"
+      - "127.0.0.1:19090:19090"
+    volumes:
+      - ./config:/opt/app/gateway/config:ro
+      - /etc/localtime:/etc/localtime:ro
+      - ../docs/api_guide.md:/opt/app/gateway/docs/api_guide.md:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "5"
+
+  redis:
+    image: registry.pengyu.example/library/redis:7.2.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  redis-data:

@@ -25,9 +25,10 @@
 //!
 //! # 噪声集
 //!
-//! `testdata/noise/`（s8-b3 会补；没有时回退到 `testdata/eval/noise/` 里由 fmtkit 反例生成的副本，都没有就跳过并在报告里写明）
-//! 里的提及全部算误报，按类型给“每 10 KB 文本的误报数”。秘密类型（credential、private_key、access_key、connection_string、
-//! password_hash、webhook）的误报应为 0，其余每 10 KB 不超过 1。
+//! `testdata/eval/noise/`（没有时回退到 `testdata/noise/`，都没有就跳过并在报告里写明）里的提及按类型给“每 10 KB 文本的
+//! 误报数”。秘密类型（credential、private_key、access_key、connection_string、password_hash、webhook）的误报应为 0，其余每 10 KB
+//! 不超过 1。按降噪的设计（ADR-0039 D98），下面三类提及不算误报、在报告里单列：对上该文件 `planted[]` 的真值（噪声集的
+//! manifest 只放应当被命中的真值）、带 `example` 标记的示例值与占位符、`scope = platform_owned` 的平台自有域名。
 //!
 //! # 门槛与基线
 //!
@@ -49,12 +50,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clairmap_contracts::dictionary::{Dictionary, PlatformRegistry, Vocabulary};
+use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::ontology::EntityType;
 use clairmap_rules::builtin;
 use clairmap_rules::engine::{
     BlockInput, Budget, DocInput, ExternalRefInput, ExtractError, ExtractStats, Ruleset,
     RulesetInput, compile,
 };
+use clairmap_rules::noise::{NoiseContext, NoiseVerdict, filters as noise_filters};
 use clairmap_rules::pack::{LoadLimits, PackOrigin, parse_pack};
 
 use crate::eval_parse::{self, ParseRequest, Planted};
@@ -435,10 +438,14 @@ pub(crate) struct MentionRecord {
     pub(crate) raw: String,
     pub(crate) normalized: Option<String>,
     pub(crate) example: bool,
+    /// `scope = platform_owned`（平台自有的域名）。
+    pub(crate) platform_owned: bool,
     /// 命中的规则（`<包 ID>/<规则 ID>`）；只给 `--dump-mentions` 用。
     pub(crate) rule: String,
     /// 所在块；只给 `--dump-mentions` 用。
     pub(crate) block_id: String,
+    /// 在块文本里的起点（字节）；只给 `--dump-mentions` 用。
+    pub(crate) start: u64,
     /// 嵌套提及（有父提及）。
     pub(crate) nested: bool,
 }
@@ -744,7 +751,7 @@ fn tally_file(
     }
 }
 
-/// 把一份文件里没命中的埋入值写进排查串（每行：类型、文件、块种类、埋入值、文本片段）。
+/// 把一份文件里没命中的埋入值写进排查串（每行：类型、文件、块种类、埋入值、降噪裁决、文本片段）。
 /// 输出含语料里的值，只供本机排查；返回写入的条数。
 fn append_miss_dump(
     dump: &mut String,
@@ -752,6 +759,7 @@ fn append_miss_dump(
     planted: &[Planted],
     mentions: &[MentionRecord],
     blocks: &[DebugBlock],
+    ruleset: &Ruleset,
 ) -> u64 {
     let mut count = 0;
     for value in planted {
@@ -767,20 +775,53 @@ fn append_miss_dump(
             .find(|block| block.text.contains(&value.value))
         {
             Some(block) => dump.push_str(&format!(
-                "{}\t{}\t{}\t{}\t{}\n",
+                "{}\t{}\t{}\t{}\t{}\t{}\n",
                 value.entity_type,
                 block.rel,
                 block.kind,
                 value.value,
+                noise_verdict(ruleset, &value.entity_type, &value.value, block),
                 snippet(&block.text, &value.value)
             )),
             None => dump.push_str(&format!(
-                "{}\t{}\t（块里没有原文）\t{}\t\n",
+                "{}\t{}\t（块里没有原文）\t{}\t-\t\n",
                 value.entity_type, file_rel, value.value
             )),
         }
     }
     count
+}
+
+/// 漏检排查：这个埋入值出现在所在块的第一行上时，降噪过滤器的第一个不是保留的裁决（过滤器名，或 `example` / `annotate`）；
+/// 都保留时为 `-`。类型名不是实体类型、或过滤器压掉时记 `suppress:<过滤器名>`。它只说明过滤器对这一行上这个值的态度，
+/// 规则本身没命中时也照算。
+fn noise_verdict(ruleset: &Ruleset, entity_type: &str, value: &str, block: &DebugBlock) -> String {
+    let Ok(entity_type) = serde_json::from_str::<EntityType>(&format!("\"{entity_type}\"")) else {
+        return "-".to_string();
+    };
+    let Some(at) = block.text.find(value) else {
+        return "-".to_string();
+    };
+    let line_start = block.text[..at].rfind('\n').map_or(0, |at| at + 1);
+    let line_end = block.text[at..]
+        .find('\n')
+        .map_or(block.text.len(), |end| at + end);
+    let context = NoiseContext {
+        entity_type,
+        value,
+        line: &block.text[line_start..line_end],
+        block_kind: &block.block_kind,
+        exclusions: ruleset.dictionaries().exclusions(),
+    };
+    noise_filters()
+        .iter()
+        .find_map(|filter| match filter.judge(&context) {
+            NoiseVerdict::Keep => None,
+            NoiseVerdict::Suppress => Some(format!("suppress:{}", filter.name())),
+            NoiseVerdict::Example => Some("example".to_string()),
+            NoiseVerdict::Annotate { .. } => Some("annotate".to_string()),
+        })
+        .unwrap_or_else(|| "-".to_string())
 }
 
 /// 把一份文件里的提及写进排查串（每行：类型、规则、文件、块种类、主提及或嵌套、原文、文本片段）；
@@ -802,6 +843,17 @@ fn append_mention_dump(
             continue;
         }
         count += 1;
+        // 第五栏：main / nested，再带示例标记与平台自有域名的标记
+        let position = format!(
+            "{}{}{}",
+            if mention.nested { "nested" } else { "main" },
+            if mention.example { ",example" } else { "" },
+            if mention.platform_owned {
+                ",platform_owned"
+            } else {
+                ""
+            }
+        );
         let block = blocks_by_id.get(mention.block_id.as_str()).copied();
         match block {
             Some(block) => dump.push_str(&format!(
@@ -810,21 +862,37 @@ fn append_mention_dump(
                 mention.rule,
                 block.rel,
                 block.kind,
-                if mention.nested { "nested" } else { "main" },
+                position,
                 mention.raw,
-                snippet(&block.text, &mention.raw)
+                line_snippet(&block.text, mention.start as usize)
             )),
             None => dump.push_str(&format!(
                 "{}\t{}\t{}\t（找不到块）\t{}\t{}\t\n",
-                mention.entity_type,
-                mention.rule,
-                file_rel,
-                if mention.nested { "nested" } else { "main" },
-                mention.raw
+                mention.entity_type, mention.rule, file_rel, position, mention.raw
             )),
         }
     }
     count
+}
+
+/// 提及所在的那一行（降噪过滤器看到的“一行”）：过长时只留提及前后各 120 个字符，换行与制表符换成空格。
+fn line_snippet(text: &str, at: usize) -> String {
+    let at = at.min(text.len());
+    if !text.is_char_boundary(at) {
+        return String::new();
+    }
+    let start = text[..at].rfind('\n').map_or(0, |line| line + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |line| at + line);
+    let from = text[start..at]
+        .char_indices()
+        .rev()
+        .nth(119)
+        .map_or(start, |(index, _)| start + index);
+    let to = text[at..end]
+        .char_indices()
+        .nth(120)
+        .map_or(end, |(index, _)| at + index);
+    text[from..to].replace(['\r', '\n', '\t'], " ")
 }
 
 /// 值在块文本里前后各 60 个字符的片段，换行与制表符换成空格（一行一条，便于本机排查）。
@@ -868,6 +936,8 @@ struct DebugBlock {
     rel: String,
     kind: String,
     text: String,
+    /// 块种类的原值（漏检排查时按降噪过滤器的接口裁决）。
+    block_kind: BlockKind,
 }
 
 /// 一次文件评测（含它的容器成员）收集到的东西。
@@ -1018,6 +1088,7 @@ fn eval_document(
                     rel: rel.to_string(),
                     kind: serde_json::to_string(&block.kind).unwrap_or_default(),
                     text: block.text.clone(),
+                    block_kind: block.kind.clone(),
                 });
             }
         }
@@ -1050,20 +1121,25 @@ fn eval_document(
             .push(format!("{rel}：候选数达到上限，结果被截断"));
     }
     out.add_stats(&extraction.stats);
-    out.mentions.extend(
-        extraction
-            .mentions
-            .into_iter()
-            .map(|mention| MentionRecord {
-                entity_type: entity_type_name(mention.entity_type),
-                raw: mention.raw,
-                normalized: mention.normalized,
-                example: mention.example,
-                rule: mention.rule,
-                block_id: mention.block_id,
-                nested: mention.parent.is_some(),
-            }),
-    );
+    out.mentions
+        .extend(
+            extraction
+                .mentions
+                .into_iter()
+                .map(|mention| MentionRecord {
+                    entity_type: entity_type_name(mention.entity_type),
+                    raw: mention.raw,
+                    normalized: mention.normalized,
+                    example: mention.example,
+                    platform_owned: mention.attributes.iter().any(|attribute| {
+                        attribute.name == "scope" && attribute.value == "platform_owned"
+                    }),
+                    rule: mention.rule,
+                    block_id: mention.block_id,
+                    start: u64::from(mention.span.start),
+                    nested: mention.parent.is_some(),
+                }),
+        );
     for child in parsed.children {
         if child.bytes.is_empty() {
             continue;
@@ -1157,6 +1233,8 @@ fn run(options: &Options) -> Result<Report> {
     let mut mention_dump = String::new();
     let mut mention_count = 0_u64;
     let mut negative = NegativeStats::default();
+    // 各过滤器压掉的计数是线程局部的：语料循环之前清掉别的调用留下的，循环之后取走。
+    clairmap_rules::noise::take_suppressed_by_filter();
     for path in &files {
         let rel = relative(&options.corpus, path);
         let industry = rel.split('/').next().unwrap_or_default().to_string();
@@ -1234,6 +1312,7 @@ fn run(options: &Options) -> Result<Report> {
                 &annotation.planted,
                 &out.mentions,
                 &out.debug_blocks,
+                &builtin.ruleset,
             );
         }
         if options.dump_mentions.is_some() {
@@ -1292,10 +1371,11 @@ fn run(options: &Options) -> Result<Report> {
             display_path(&crate::workspace_root(), path)
         );
     }
+    let suppressed_by_filter = clairmap_rules::noise::take_suppressed_by_filter();
     // 噪声集用单独的文档计数，报告里的“抽取的文档”只算语料。
     let corpus_documents = documents;
     let mut noise_documents = 0_u64;
-    let noise = evaluate_noise(
+    let mut noise = evaluate_noise(
         &builtin.ruleset,
         &worker,
         &runtime,
@@ -1303,6 +1383,9 @@ fn run(options: &Options) -> Result<Report> {
         &mut worker_version,
         &mut noise_documents,
     );
+    if let Some(noise) = noise.as_mut() {
+        noise.suppressed_by_filter = clairmap_rules::noise::take_suppressed_by_filter();
+    }
     eval_parse::finish_runtime(&runtime);
     Ok(Report {
         corpus: display_path(&crate::workspace_root(), &options.corpus),
@@ -1328,6 +1411,7 @@ fn run(options: &Options) -> Result<Report> {
         failures,
         stats,
         noise,
+        suppressed_by_filter,
         unscored_types: extensions.unscored_types,
         negative: (negative.files > 0).then_some(negative),
         worker_version,
@@ -1491,7 +1575,44 @@ pub(crate) struct NoiseStats {
     pub(crate) files: u64,
     pub(crate) documents: u64,
     pub(crate) bytes: u64,
+    /// 算误报的提及（按类型）。
     pub(crate) mentions: BTreeMap<String, u64>,
+    /// 带 `example` 标记的提及（按类型）：示例值与占位符，保留但不算误报。
+    pub(crate) example: BTreeMap<String, u64>,
+    /// `scope = platform_owned` 的提及（按类型）：平台自有的域名，不算误报。
+    pub(crate) platform_owned: BTreeMap<String, u64>,
+    /// 对上该文件 `planted[]` 的提及数：噪声集里埋入的真值被命中，不算误报。
+    pub(crate) truths: u64,
+    /// 降噪压掉的候选数（引擎的统计）。
+    pub(crate) suppressed: u64,
+    /// 噪声集上各降噪过滤器压掉的候选数（按过滤器名）。
+    pub(crate) suppressed_by_filter: Vec<(&'static str, u64)>,
+}
+
+/// 噪声集里的一个提及归到哪一类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoiseClass {
+    Truth,
+    Example,
+    PlatformOwned,
+    FalsePositive,
+}
+
+/// 噪声集的一条提及怎么归类：先看是否对上该文件的埋入值，再看示例标记与平台自有域名，其余是误报。
+fn classify_noise_mention(mention: &MentionRecord, expected: &[Expected]) -> NoiseClass {
+    if expected
+        .iter()
+        .any(|value| match_expected(mention, value).is_some())
+    {
+        return NoiseClass::Truth;
+    }
+    if mention.example {
+        return NoiseClass::Example;
+    }
+    if mention.platform_owned {
+        return NoiseClass::PlatformOwned;
+    }
+    NoiseClass::FalsePositive
 }
 
 impl NoiseStats {
@@ -1504,7 +1625,7 @@ impl NoiseStats {
     }
 }
 
-/// 噪声集的默认目录：先 `testdata/noise/`（s8-b3 补），没有时回退到 fmtkit 反例的副本。
+/// 噪声集的目录：`testdata/eval/noise/`（EXT-008 的噪声样本集，含 fmtkit 反例的副本）；`testdata/noise/` 是任务书最初的写法，兼容。
 const NOISE_DIRS: [&str; 2] = ["testdata/noise", "testdata/eval/noise"];
 
 /// 找噪声集目录（相对工作区根）。
@@ -1518,7 +1639,7 @@ fn noise_root(root: &Path) -> Option<(PathBuf, String)> {
     None
 }
 
-/// 噪声集：解析里面的全部文件并抽取，所有提及都算误报。找不到目录时返回 `None`。
+/// 噪声集：解析里面的全部文件并抽取，没有对上埋入值、也不是示例值或平台自有域名的提及算误报。找不到目录时返回 `None`。
 fn evaluate_noise(
     ruleset: &Ruleset,
     worker: &Path,
@@ -1534,6 +1655,7 @@ fn evaluate_noise(
         return None;
     }
     files.sort();
+    let manifests = eval_parse::load_manifests(&dir).unwrap_or_default();
     let mut stats = NoiseStats {
         root: label,
         ..NoiseStats::default()
@@ -1544,6 +1666,10 @@ fn evaluate_noise(
             Err(_) => continue,
         };
         let rel = relative(&dir, path);
+        let expected: Vec<Expected> = manifests
+            .get(&rel)
+            .map(|annotation| annotation.planted.iter().map(Expected::exact).collect())
+            .unwrap_or_default();
         let mut out = FileEval::default();
         eval_document(
             ruleset,
@@ -1562,8 +1688,20 @@ fn evaluate_noise(
         stats.files += 1;
         stats.documents += out.documents;
         stats.bytes = stats.bytes.saturating_add(out.ir_bytes);
+        stats.suppressed += out.stats.suppressed;
         for mention in out.mentions {
-            *stats.mentions.entry(mention.entity_type).or_insert(0) += 1;
+            match classify_noise_mention(&mention, &expected) {
+                NoiseClass::Truth => stats.truths += 1,
+                NoiseClass::Example => {
+                    *stats.example.entry(mention.entity_type).or_insert(0) += 1;
+                }
+                NoiseClass::PlatformOwned => {
+                    *stats.platform_owned.entry(mention.entity_type).or_insert(0) += 1;
+                }
+                NoiseClass::FalsePositive => {
+                    *stats.mentions.entry(mention.entity_type).or_insert(0) += 1;
+                }
+            }
         }
     }
     Some(stats)
@@ -1633,6 +1771,8 @@ struct Report {
     pub failures: Vec<String>,
     pub stats: ExtractStats,
     pub noise: Option<NoiseStats>,
+    /// 语料上各降噪过滤器压掉的候选数（按过滤器名）。
+    pub suppressed_by_filter: Vec<(&'static str, u64)>,
     /// 语料里标为不计分的类型（manifest 的 `unscored_types`）。
     pub unscored_types: BTreeSet<String>,
     /// 阴性集（manifest 没有埋入值的文件）；没有这样的文件时为 `None`。
@@ -1714,6 +1854,17 @@ impl Report {
             self.stats.dropped_invalid,
             self.stats.duplicates
         ));
+        if !self.suppressed_by_filter.is_empty() {
+            let parts: Vec<String> = self
+                .suppressed_by_filter
+                .iter()
+                .map(|(name, count)| format!("{name} {count}"))
+                .collect();
+            out.push_str(&format!(
+                "- 降噪：各过滤器在语料上压掉的候选（{}）；噪声集上的见“噪声集”一节\n",
+                parts.join("、")
+            ));
+        }
         out.push_str(&format!(
             "- 耗时：合计 {:.2} 秒（解析 {:.2} 秒、抽取 {:.2} 秒）；抽取吞吐 {:.1} MiB/s，端到端 {:.1} MiB/s\n",
             self.elapsed.as_secs_f64(),
@@ -1878,7 +2029,7 @@ impl Report {
         match &self.noise {
             Some(noise) => {
                 out.push_str(&format!(
-                    "- 目录：`{}`；文件 {} 个，抽取的文档 {} 个，IR 文本 {} 字节；提及全部算误报\n",
+                    "- 目录：`{}`；文件 {} 个，抽取的文档 {} 个，IR 文本 {} 字节；对不上埋入值、也不是示例值或平台自有域名的提及算误报\n",
                     noise.root, noise.files, noise.documents, noise.bytes
                 ));
                 let mut types: Vec<(&String, &u64)> = noise.mentions.iter().collect();
@@ -1906,12 +2057,48 @@ impl Report {
                             }
                         ));
                     }
-                    if noise.root == "testdata/eval/noise" {
-                        out.push_str(
-                            "\n（当前回退到 fmtkit 的反例文件：它们本身含有少量真实资产，按 D100 的口径也计入误报；\
-                             s8-b3 的纯噪声集补上后这一栏才有意义。）\n",
-                        );
-                    }
+                }
+                let examples: u64 = noise.example.values().sum();
+                let owned: u64 = noise.platform_owned.values().sum();
+                out.push_str(&format!(
+                    "- 不算误报的提及：对上埋入值的真值 {} 条；带 example 标记的示例值 {} 条；平台自有域名（scope = platform_owned）{} 条\n",
+                    noise.truths, examples, owned
+                ));
+                if !noise.suppressed_by_filter.is_empty() {
+                    let parts: Vec<String> = noise
+                        .suppressed_by_filter
+                        .iter()
+                        .map(|(name, count)| format!("{name} {count}"))
+                        .collect();
+                    out.push_str(&format!(
+                        "- 降噪压掉 {} 个候选（{}）\n",
+                        noise.suppressed,
+                        parts.join("、")
+                    ));
+                }
+                if examples > 0 {
+                    out.push_str("- 带 example 标记的提及（按类型）：");
+                    out.push_str(
+                        &noise
+                            .example
+                            .iter()
+                            .map(|(entity_type, count)| format!("`{entity_type}` {count}"))
+                            .collect::<Vec<_>>()
+                            .join("、"),
+                    );
+                    out.push('\n');
+                }
+                if owned > 0 {
+                    out.push_str("- 平台自有域名的提及（按类型）：");
+                    out.push_str(
+                        &noise
+                            .platform_owned
+                            .iter()
+                            .map(|(entity_type, count)| format!("`{entity_type}` {count}"))
+                            .collect::<Vec<_>>()
+                            .join("、"),
+                    );
+                    out.push('\n');
                 }
             }
             None => out.push_str(
@@ -2239,12 +2426,14 @@ mod tests {
 
     fn mention(entity_type: &str, raw: &str, normalized: Option<&str>) -> MentionRecord {
         MentionRecord {
+            platform_owned: false,
             entity_type: entity_type.to_string(),
             raw: raw.to_string(),
             normalized: normalized.map(str::to_owned),
             example: false,
             rule: String::new(),
             block_id: String::new(),
+            start: 0,
             nested: false,
         }
     }
@@ -2277,6 +2466,7 @@ mod tests {
             rel: "a/x.txt".to_string(),
             kind: "paragraph".to_string(),
             text: "before 192.0.2.10 after".to_string(),
+            block_kind: BlockKind::Paragraph,
         }];
         let mut ip = mention("ip", "192.0.2.10", None);
         ip.rule = "clairmap.network/net.ipv4-doc-example".to_string();
@@ -2311,6 +2501,39 @@ mod tests {
 
     /// EXT-006：埋入值与提及的三种对上方式（原文、去首尾空白、规范值），并要求同类型。
     // REQ: EXT-006
+    /// EXT-008：噪声集的提及分类——对上埋入值的是真值，示例值与平台自有域名不算误报，其余才是误报。
+    #[test]
+    fn ext_008_noise_mentions_are_classified() {
+        let expected = [expected("ip", "192.0.2.53", None)];
+        assert_eq!(
+            classify_noise_mention(&mention("ip", "192.0.2.53", None), &expected),
+            NoiseClass::Truth
+        );
+        let mut example = mention("domain", "api.example.test", None);
+        example.example = true;
+        assert_eq!(
+            classify_noise_mention(&example, &expected),
+            NoiseClass::Example
+        );
+        let mut owned = mention("url", "https://packages.example.test/x", None);
+        owned.platform_owned = true;
+        assert_eq!(
+            classify_noise_mention(&owned, &expected),
+            NoiseClass::PlatformOwned
+        );
+        assert_eq!(
+            classify_noise_mention(&mention("domain", "console.info", None), &expected),
+            NoiseClass::FalsePositive
+        );
+        // 真值优先于示例标记
+        let mut truth_example = mention("ip", "192.0.2.53", None);
+        truth_example.example = true;
+        assert_eq!(
+            classify_noise_mention(&truth_example, &expected),
+            NoiseClass::Truth
+        );
+    }
+
     #[test]
     fn ext_006_recall_matching_rules() {
         let value = expected("ip", "192.0.2.10", None);
@@ -2729,7 +2952,12 @@ mod tests {
             documents: 1,
             bytes: 20_480,
             mentions: BTreeMap::from([("credential".to_string(), 1), ("domain".to_string(), 3)]),
+            truths: 4,
+            suppressed: 9,
+            suppressed_by_filter: vec![("java_package", 9)],
+            ..NoiseStats::default()
         };
+        assert_eq!(noise.suppressed_by_filter, vec![("java_package", 9)]);
         assert_eq!(noise.per_10kb("credential"), 0.5);
         assert_eq!(noise.per_10kb("domain"), 1.5);
         assert_eq!(noise.per_10kb("ip"), 0.0);
@@ -2780,6 +3008,7 @@ mod tests {
             failures: Vec::new(),
             stats: ExtractStats::default(),
             noise: None,
+            suppressed_by_filter: Vec::new(),
             unscored_types: BTreeSet::new(),
             negative: None,
             worker_version: String::new(),

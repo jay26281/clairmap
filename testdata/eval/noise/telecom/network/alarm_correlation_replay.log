@@ -1,0 +1,8 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2024-05-26 00:29:57 INFO cn.jiuyu.replay.AlarmSeeder - opened replay payload from delayed-alarm.json, snapshot version 10.33.1.9
+2024-05-26 00:29:58 WARN cn.jiuyu.replay.AlarmMerge - snmpTrapOID=1.3.6.1.2.1.2.2.1.8 alarm_id=43bf0626a3aca097a332c02c5f4a303e duplicates=2
+2024-05-26 00:29:59 INFO cn.jiuyu.replay.AlarmMerge - event_id=tcYLU46a1bhUI3eIgrGIIMs3TSA4zY layer=access state=cleared pending=0
+2024-05-26 00:30:00 INFO cn.jiuyu.replay.AlarmMerge - retention window 03:30:00 per local replay profile, result size=24
+2024-05-26 00:30:02 INFO cn.jiuyu.replay.JournalWriter - block checksum f1b6049d003c3b693477fe0c6769ab2fda8535a2 matches archive, writes restored offset 16
+2024-05-26 00:30:05 WARN cn.jiuyu.replay.AlarmMerge - circuit-impact rule needs one more sampleset; collision reused a local alarm key
+2024-05-26 00:30:06 INFO cn.jiuyu.replay.AlarmSeeder - replay complete: merged 19, unchanged 5; no live collectors contacted

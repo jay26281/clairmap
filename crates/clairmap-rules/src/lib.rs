@@ -22,8 +22,7 @@
 //!
 //! # 状态（切片 8）
 //!
-//! [`pack`]、[`engine`]、[`ids`]、[`vocab`]、[`samples`]、[`canon`] 与 [`validate`] 已实现；
-//! [`noise::filters`] 是空表，由 s8-b3 实现。
+//! [`pack`]、[`engine`]、[`ids`]、[`vocab`]、[`samples`]、[`canon`]、[`validate`] 与 [`noise`] 已实现。
 
 /// 内置规则引擎的抽取器 ID（提及 ID 的组成部分，ADR-0039 D95 第 1 点）。
 pub const ENGINE_ID: &str = "clairmap.rules";
@@ -118,6 +117,6 @@ mod tests {
             &clairmap_contracts::rulepack::Validator::Ipv4,
             "192.0.2.1"
         ));
-        assert!(noise::filters().is_empty());
+        assert!(!noise::filters().is_empty());
     }
 }

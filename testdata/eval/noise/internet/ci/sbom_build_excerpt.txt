@@ -1,0 +1,13 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+芃屿科技依赖治理流水线 · SBOM 生成 · 2024-05-24 · 离线车道
+
+[scan] opened /srv/build/release/assemble-deps.xml; configured inventory revision v10.12.0.4
+[scan] loaded project cn.pengyu.tools:release-assembly:10.12.0.4-SNAPSHOT
+[scan] inherited org.codehaus.mojo:build-helper-maven-plugin:3.5.0 from the local parent
+[resolve] recovered metadata org.apache.maven.shared:maven-common-artifact-filters:3.3.2
+[resolve] retained org.sonatype.plexus:plexus-build-api:0.0.7 for the legacy task runner
+[resolve] duplicate version entry removed; path=/srv/build/release/stage/seen-artifacts.bin
+[emit] archive bundle.zip contains 208 components and 185 dependency edges
+[emit] artifact checksum 5bc31e7b341e66894032a65d483d8b1c16a340f9 recorded for package-index.xml; no signing material present
+[emit] dependency-map.json adds edge flags for optional and provided dependencies
+[total] scan 00:03, resolve 04:49, emit 00:16; finished at 12:30:21

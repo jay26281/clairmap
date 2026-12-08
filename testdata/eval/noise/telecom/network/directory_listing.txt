@@ -1,0 +1,97 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 九域通信 · 网管中心 · oms-app-01 的目录清单 · 2024-05-22 11:05:30
+$ ls -la /etc/ | head -n 40
+total 1132
+drwxr-xr-x.  2 root root       4096 May  6 09:12 .
+drwxr-xr-x. 17 root root       4096 May  6 09:12 ..
+-rw-r--r--.  1 root root        541 Jan  8  2024 fstab
+-rw-r--r--   1 root root         99 May  6 09:12 grub.cfg
+lrwxrwxrwx   1 root root         22 May  6 09:12 grub2.cfg -> ../boot/grub2/grub.cfg
+-rw-------   1 root root       4558 May  6 09:12 passwd
+-rw-------   1 root root       2597 May  6 09:12 shadow-
+-rw-r--r--   1 root root         54 Mar  2  2023 hostname
+-rw-r--r--   1 root root          7 May  6 09:12 redhat-release
+-rw-r--r--   1 root root       446 May  6 09:12 os-release
+drwxr-xr-x.  2 root root       182 May  6 09:12 default
+drwxr-xr-x.  2 root root        76 May  6 09:12 cron.hourly
+drwxr-xr-x.  2 root root       135 May  6 09:12 profile.d
+-rw-r--r--   1 root root       703 May  6 09:12 nsswitch.conf.bak
+drwxr-xr-x.  2 root root      4096 May  6 09:12 init.d
+lrwxrwxrwx   1 root root         11 May  6 09:12 rc.local -> rc.d/rc.local
+drwxr-xr-x.  3 root root        44 May  6 09:12 libreport
+-rw-r--r--   1 root root        645 May  6 09:12 hosts.allow
+-rw-r--r--   1 root root         37 May  6 09:12 hosts.deny
+drwxr-xr-x.  2 root root       256 May  6 09:12 dhcp
+-rw-r--r--.  1 root root       126 May  6 09:12 localtime
+-rw-r--r--   1 root root      6760 May  6 09:12 services
+-rw-r--r--.  1 root root        95 May  6 09:12 resolv.conf
+drwxr-xr-x.  2 root root       111 May  6 09:12 chrony.conf.d
+
+$ ls -lh /var/log/oms/
+total 241M
+-rw-r----- 1 oms oms 128M May 22 10:59 oms-alarm.log
+-rw-r----- 1 oms oms 4.0K May 22 00:00 oms-audit.log-20240522
+-rw-r----- 1 oms oms  63M May 22 10:59 oms-server.log
+-rw-r----- 1 oms oms 8.0K May 22 09:12 oms-collector.log.1
+-rw-r----- 1 oms oms 1.1M May 21 23:59 gc.log.20240521-021500
+-rw-r----- 1 oms oms  12K May 22 10:59 slow-sql.log
+
+$ tree /opt/oms -L 2 --dirsfirst
+/opt/oms
+├── bin
+│   ├── oms-server
+│   ├── oms-collector
+│   └── omsctl
+├── config
+│   ├── application.yml
+│   ├── log4j2.xml
+│   ├── server.pem
+│   └── mib
+├── lib
+│   ├── libcrypto.so.1.0.2k -> libcrypto.so.1.0.2k-26.el7_9
+│   ├── libssl.so.1.0.2k -> libssl.so.1.0.2k-26.el7_9
+│   └── netty-all-4.1.109.Final.jar
+└── scripts
+    ├── start.sh
+    ├── stop.sh
+    ├── rotate_logs.sh
+    └── healthcheck.py
+
+7 directories, 15 files
+
+$ cat /etc/redhat-release && uname -r
+Red Hat Enterprise Linux Server release 7.9 (Maipo)
+3.10.0-1160.el7.x86_64
+
+$ ldconfig -p | grep -E 'libssl|libcrypto|libc\.so' | sort
+	libc.so.6 (libc6,x86-64) => /lib64/libc.so.6
+	libcrypto.so.10 => /lib64/libcrypto.so.10
+	libcrypto.so.1.0.2k => /lib64/libcrypto.so.1.0.2k
+	libssl.so.10 => /lib64/libssl.so.10
+	libssl.so.1.0.2k => /lib64/libssl.so.1.0.2k
+
+$ find /etc /opt/oms/config -name '*.conf' -o -name '*.yml' -o -name '*.xml' 2>/dev/null | sort
+/etc/chrony.conf
+/etc/dhcp/dhclient.conf
+/etc/dhcp/dhcpd.conf
+/etc/ntp.conf
+/etc/yum.conf
+/opt/oms/config/application.yml
+/opt/oms/config/log4j2.xml
+/opt/oms/config/mib/snmptrapd.conf
+
+$ rpm -qa --last | head -n 14
+openssl-libs-1.0.2k-26.el7_9.x86_64               Tue 21 May 2024 03:12:30 AM CST
+java-17.0.10-openjdk-17.0.10.0.7-2.el7_9.x86_64  Tue 21 May 2024 03:11:02 AM CST
+kernel-3.10.0-1160.el7.x86_64                    Mon  6 May 2024 09:12:00 AM CST
+chrony-3.4-1.el7.x86_64                          Mon  6 May 2024 09:11:30 AM CST
+docker-ce-24.0.7-3.el7.x86_64                    Mon  6 May 2024 09:10:12 AM CST
+bash-4.2.46-35.el7_9.x86_64                      Mon  6 May 2024 09:09:59 AM CST
+
+$ md5sum /opt/oms/bin/oms-*
+cfd66c1dee1a67f6caf4de178eff8153  /opt/oms/bin/oms-server
+1c805663b476d79b699ae7b16ccbbd57  /opt/oms/bin/oms-collector
+bb36a02ca3958f945e4e105bee40f365  /opt/oms/bin/omsctl
+
+$ sha256sum /opt/oms/config/*.pem
+012fc0b626de18df77f527ef72601d1accfb94763efc3879f387bde416faa767  /opt/oms/config/server.pem

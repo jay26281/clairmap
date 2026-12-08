@@ -1,0 +1,16 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 离线检查：插件目录从挂载镜像读取，不扫描主机地址。
+$ rpm -q jiuyu-collector jiuyu-event-bridge
+jiuyu-collector-10.38.2.1-7.el9.x86_64
+jiuyu-event-bridge-10.38.3.0-4.el9.noarch
+
+$ rpm -V jiuyu-collector jiuyu-event-bridge
+S.5....T.  c /etc/jiuyu/collector.ini
+.......T.    /usr/lib/jiuyu/telemetry/templates/counters.json
+....M....    /usr/lib/jiuyu/telemetry/bin/collector-replay.sh
+missing     /usr/share/doc/jiuyu-collector/upgrade-check.txt
+
+$ diff staged.checksum archived.checksum
+< md5 db4568818113c7c33292075ee35a530d  /usr/lib/jiuyu/telemetry/templates/counters.json
+> md5 7e947f4b91ed2e1e2812b3ea2a40c61c  /usr/lib/jiuyu/telemetry/templates/counters.json
+注：配置变更与时间戳由 12:30 的离线升级解释；文档缺失已登记，下次打包补齐。

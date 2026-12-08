@@ -1,0 +1,9 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2024-05-25 07:56:00 INFO replay: launching wrapper in offline mode; driver=cn.pengyu.build.cli.ReplayDriver
+2024-05-25 07:56:01 INFO git: detached HEAD at de19bd855119e71520b6869d108c5a5ecce053c1; describe=v10.18.6.4-rc1
+2024-05-25 07:56:02 INFO wrapper bootstrap read configuration /opt/build/tools/wrapper.properties
+2024-05-25 07:56:04 WARN org.gradle.wrapper.GradleWrapperMain - local distribution not found: gradle-bin.zip
+2024-05-25 07:56:04 INFO recorded fallback to /opt/build/tools/wrapper/replay.jar, verify.jar left unchanged
+2024-05-25 07:56:06 INFO org.gradle.launcher.GradleMain - deprecation summaries omitted from the saved output
+2024-05-25 07:56:08 INFO verify step audit.py writes diff.json and report.md only when the manifest changed
+2024-05-25 07:56:09 INFO replay complete label=nightly rebuild_after=12:30 retained_sources=4

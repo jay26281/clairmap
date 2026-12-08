@@ -1,8 +1,827 @@
 # 内置词典（ADR-0039 D97）：排除表。
-# 步骤 0 的占位内容：空词典；词条由 s8-b2（排除表由 s8-b3）填写。
+#
+# 词条格式见 `src/dict/exclusion.rs`：每条的属性（`[[entries.attributes]]`）里，`type` 是候选的实体类型，
+# `mode` 是匹配方式（`exact` 缺省、`prefix`、`suffix`、`glob`），`verdict` 缺省为压掉（`suppress`），写 `example` 则保留并
+# 打示例标记；带 `scope = special` 这类标注的条目保留并加属性。
+# 由降噪过滤器 `exclusion_table` 在抽取收尾时执行（`src/noise/exclusion.rs`）。
+#
+# 这里登记三类：
+#
+# 1. 公共 DNS 服务的地址（`type = ip`、`scope = special`）：是服务商的公共基础设施，不是客户的资产——保留并标
+#    `scope = special`，使用者仍能看到这一处，但风险图不把它当客户地址。这是仓库里唯一登记 IP 地址的地方
+#    （D98 第 2 点；其余文件按 testdata/README 第 5 条不放 IP）。每个地址都取自服务商的公开文档，出处写在词条前
+#    （核对日期 2026-12-08）；IPv6 用规范写法（小写、压缩最长的零段），过滤器比较的是规范值。
+#    私有地址段与保留地址段（10.0.0.0/8、127.0.0.0/8 等）不在这里：由网络规则包的规则直接标 `scope`。
+# 2. 系统包名（`type = app_id`）：压掉——每台设备上都有的平台自身包，不是客户的应用。
+# 3. 示例值与占位符（`verdict = example`）：国内文档通行的示例手机号、教程与配置模板里的占位词——保留、打示例标记。
+#    官方示例密钥、卡组织测试卡号、保留域名等按段登记的示例值在规则包 `clairmap.examples` 的 `example_ranges` 里；
+#    形态上的占位符（`<…>`、`${…}`、`your_xxx_here`、整串 x 或 *）由过滤器 `placeholder` 判定，这里只列说明性的词。
+
 format_version = 1
 id = "clairmap.exclusion"
 name = "内置排除表"
-version = "1.0.0"
+version = "1.1.0"
 kind = "exclusion"
-entries = []
+description = "公共 DNS 服务的地址（保留、标 scope = special）、系统包名（压掉）、示例手机号与占位词（保留、打示例标记）"
+
+# ---------------------------------------------------------------------------------------------
+# 公共 DNS 服务的地址：保留并标 scope = special
+# ---------------------------------------------------------------------------------------------
+
+# Google Public DNS（developers.google.com/speed/public-dns/docs/using）
+[[entries]]
+key = "8.8.8.8"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "8.8.4.4"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2001:4860:4860::8888"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2001:4860:4860::8844"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# Cloudflare 1.1.1.1 标准解析器（developers.cloudflare.com/1.1.1.1/ip-addresses）
+[[entries]]
+key = "1.1.1.1"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "1.0.0.1"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2606:4700:4700::1111"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2606:4700:4700::1001"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# Cloudflare 1.1.1.1 for Families：拦截恶意软件
+[[entries]]
+key = "1.1.1.2"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "1.0.0.2"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2606:4700:4700::1112"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2606:4700:4700::1002"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# Cloudflare 1.1.1.1 for Families：拦截恶意软件与成人内容
+[[entries]]
+key = "1.1.1.3"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "1.0.0.3"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2606:4700:4700::1113"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2606:4700:4700::1003"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# Quad9 标准（拦截威胁）（docs.quad9.net/services）
+[[entries]]
+key = "9.9.9.9"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "149.112.112.112"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2620:fe::fe"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2620:fe::9"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# Quad9 不拦截威胁
+[[entries]]
+key = "9.9.9.10"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "149.112.112.10"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2620:fe::10"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2620:fe::fe:10"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# Quad9 拦截威胁 + EDNS Client Subnet
+[[entries]]
+key = "9.9.9.11"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "149.112.112.11"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2620:fe::11"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2620:fe::fe:11"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# Quad9 不拦截威胁 + EDNS Client Subnet
+[[entries]]
+key = "9.9.9.12"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "149.112.112.12"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2620:fe::12"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2620:fe::fe:12"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# OpenDNS（Cisco Umbrella）标准解析器（opendns.com/setupguide）
+[[entries]]
+key = "208.67.222.222"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "208.67.220.220"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2620:119:35::35"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2620:119:53::53"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# OpenDNS FamilyShield
+[[entries]]
+key = "208.67.222.123"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "208.67.220.123"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# AdGuard DNS 默认（拦截广告与跟踪）（adguard-dns.io/en/public-dns.html）
+[[entries]]
+key = "94.140.14.14"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "94.140.15.15"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2a10:50c0::ad1:ff"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2a10:50c0::ad2:ff"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# AdGuard DNS 家庭保护
+[[entries]]
+key = "94.140.14.15"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "94.140.15.16"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2a10:50c0::bad1:ff"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2a10:50c0::bad2:ff"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# AdGuard DNS 非过滤
+[[entries]]
+key = "94.140.14.140"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "94.140.14.141"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# Yandex.DNS 基础（dns.yandex.com）
+[[entries]]
+key = "77.88.8.8"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "77.88.8.1"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2a02:6b8::feed:ff"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2a02:6b8:0:1::feed:ff"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# Yandex.DNS 安全
+[[entries]]
+key = "77.88.8.88"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "77.88.8.2"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# Yandex.DNS 家庭
+[[entries]]
+key = "77.88.8.7"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "77.88.8.3"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# 阿里公共 DNS（alidns.com）
+[[entries]]
+key = "223.5.5.5"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "223.6.6.6"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2400:3200::1"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2400:3200:baba::1"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# 腾讯 DNSPod Public DNS+（dnspod.cn）
+[[entries]]
+key = "119.29.29.29"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "182.254.116.116"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2402:4e00::"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# 114DNS（114dns.com）
+[[entries]]
+key = "114.114.114.114"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "114.114.115.115"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# 百度公共 DNS（dudns.baidu.com）
+[[entries]]
+key = "180.76.76.76"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+[[entries]]
+key = "2400:da00::6666"
+[[entries.attributes]]
+name = "type"
+value = "ip"
+[[entries.attributes]]
+name = "scope"
+value = "special"
+
+# ---------------------------------------------------------------------------------------------
+# 系统包名：压掉
+# ---------------------------------------------------------------------------------------------
+
+# 安卓框架自身与随系统的包
+[[entries]]
+key = "android"
+[[entries.attributes]]
+name = "type"
+value = "app_id"
+[[entries.attributes]]
+name = "mode"
+value = "exact"
+
+[[entries]]
+key = "com.android."
+[[entries.attributes]]
+name = "type"
+value = "app_id"
+[[entries.attributes]]
+name = "mode"
+value = "prefix"
+
+[[entries]]
+key = "com.google.android."
+[[entries.attributes]]
+name = "type"
+value = "app_id"
+[[entries.attributes]]
+name = "mode"
+value = "prefix"
+
+# 安卓支持库与 AndroidX（库的包名，不是应用）
+[[entries]]
+key = "android.support."
+[[entries.attributes]]
+name = "type"
+value = "app_id"
+[[entries.attributes]]
+name = "mode"
+value = "prefix"
+
+[[entries]]
+key = "androidx."
+[[entries.attributes]]
+name = "type"
+value = "app_id"
+[[entries.attributes]]
+name = "mode"
+value = "prefix"
+
+# 苹果平台自带的应用与框架
+[[entries]]
+key = "com.apple."
+[[entries.attributes]]
+name = "type"
+value = "app_id"
+[[entries.attributes]]
+name = "mode"
+value = "prefix"
+
+# ---------------------------------------------------------------------------------------------
+# 示例值与占位词：保留、打示例标记
+# ---------------------------------------------------------------------------------------------
+
+# 国内文档与测试里通行的示例手机号（中国移动充值专线，不是个人号码）；按数字比，带不带 +86、分隔符都算
+[[entries]]
+key = "13800138000"
+[[entries.attributes]]
+name = "type"
+value = "phone"
+[[entries.attributes]]
+name = "verdict"
+value = "example"
+
+# 教程与配置模板里的占位词（凭据、访问密钥、口令哈希）
+[[entries]]
+key = "changeme"
+[[entries.attributes]]
+name = "type"
+value = "credential"
+[[entries.attributes]]
+name = "verdict"
+value = "example"
+
+[[entries]]
+key = "<password>"
+[[entries.attributes]]
+name = "type"
+value = "credential"
+[[entries.attributes]]
+name = "verdict"
+value = "example"
+
+[[entries]]
+key = "${DB_PASSWORD}"
+[[entries.attributes]]
+name = "type"
+value = "credential"
+[[entries.attributes]]
+name = "verdict"
+value = "example"
+
+[[entries]]
+key = "your_api_key_here"
+[[entries.attributes]]
+name = "type"
+value = "credential"
+[[entries.attributes]]
+name = "verdict"
+value = "example"
+
+[[entries]]
+key = "xxxxxx"
+[[entries.attributes]]
+name = "type"
+value = "credential"
+[[entries.attributes]]
+name = "verdict"
+value = "example"
+
+[[entries]]
+key = "********"
+[[entries.attributes]]
+name = "type"
+value = "credential"
+[[entries.attributes]]
+name = "verdict"
+value = "example"
+
+[[entries]]
+key = "YOUR_ACCESS_KEY"
+[[entries.attributes]]
+name = "type"
+value = "access_key"
+[[entries.attributes]]
+name = "verdict"
+value = "example"
+
+[[entries]]
+key = "YOUR_API_KEY"
+[[entries.attributes]]
+name = "type"
+value = "access_key"
+[[entries.attributes]]
+name = "verdict"
+value = "example"
+
+[[entries]]
+key = "<your_api_key>"
+[[entries.attributes]]
+name = "type"
+value = "access_key"
+[[entries.attributes]]
+name = "verdict"
+value = "example"
+
+[[entries]]
+key = "<password_hash>"
+[[entries.attributes]]
+name = "type"
+value = "password_hash"
+[[entries.attributes]]
+name = "verdict"
+value = "example"
+
+[[entries]]
+key = "{hash}"
+[[entries.attributes]]
+name = "type"
+value = "password_hash"
+[[entries.attributes]]
+name = "verdict"
+value = "example"

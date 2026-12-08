@@ -1,0 +1,8 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2024-05-24 03:30:00 INFO [ingest] 开始本地重放，输入是 archive-index.json 与前一夜的跳过清单
+2024-05-24 03:30:02 INFO [aliyun-adapter] AccessKeySecret supplied by runtime only; message_id=ux3tkljNEqqBThEhehTDZfZjYpFW78 ack=deferred
+2024-05-24 03:30:03 INFO [sweeper] batch_id='fUyde8t1r5v7CshX5a3WYSkCIUJ5m2' archived from spool; AccessKeySecret lookup not run in replay
+2024-05-24 03:30:03 WARN [restore] AccessKeySecret key log omitted: uploadId=fAWHH8FDUhnp32RhXbZeonKtork7jo journal offset=16384 last record incomplete
+2024-05-24 03:30:05 INFO [restore] truncating replay index at previous checkpoint; keep backup catalog.tmp until comparison finishes
+2024-05-24 03:30:06 INFO [compare] map=object-count.csv staged_rows=781 restored_rows=781 duplicates=2 repair=none
+2024-05-24 03:30:08 INFO [ingest] replay complete: elapsed=00:08 offline=true next window=12:30
