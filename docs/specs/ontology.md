@@ -204,14 +204,14 @@
 | `mobile_app` | `platform`（android / ios / harmony / tv / car）、`version`、`store`、`variant`、`debuggable`、`allow_backup` |
 | `mini_program` | `platform`、`mp_kind`（mini_program / mini_game / quick_app / atomic_service / workplace_app）、`release_state`、`legal_domains` |
 | `official_account` | `platform`、`account_type`（subscription / service / enterprise / video_channel）、`verified` |
-| `app_id` | `id_kind`（package / bundle / appid / original_id / biz / corp / client_id / merchant / team / sdk_key） |
+| `app_id` | `id_kind`（package / bundle / appid / original_id / biz / wx_biz / corp / client_id / merchant / team / sdk_key） |
 | `host` | `asset_kind`（server / vm / cloud_instance / pc / network_device / security_device / storage / container / iot / ot）、`role`（含 lb / reverse_proxy / bastion / vpn）、`environment`、`internet_facing`、`os`、`cpu_arch`、`domestic`、`party` |
 | `facility` | `facility_kind`（campus / building / floor / datacenter / machine_room / rack / rack_unit / plant / site）、`level`、`tenancy`、`access_control` |
 | `product` | `product_kind`（os / database / middleware / web_server / runtime / framework / library / application / virtualization / cpu / crypto_device / firmware / network_device / security_device / server / storage / terminal / iot / scada）、`vendor`、`product_key`、`xinchuang`、`eol` |
 | `business_system` | `environment`、`importance`（单值）、`system_level`、`mlps_object_kind`、`mlps_level`、`mlps_sag`、`cii`、`crypto_assessed`、`lifecycle`、`domestic`、`deploy_mode`、`channel` |
 | `data_asset` | `kind`（dataset / table / field_group / api_data）、`data_category`、`data_level`、`pii_class`、`record_count`、`retention`、`cross_border` |
 | `account` | `account_kind`（os / domain / database / application / network_device / cloud_console / ssh / vpn / mail / ftp / git / service）、`privileged`、`default`、`shared`、`status`、`spn`、`sid` |
-| `credential` | `credential_kind`（单值，见下）、`storage`（plain / obfuscated）、`strength`、`default_for` |
+| `credential` | `credential_kind`（单值，见下）、`storage`（plain / obfuscated）、`strength`、`default_for`、`provider`（口令或密钥属于哪个平台、厂商或服务，如云厂商的 SK） |
 | `access_key` | `provider`、`key_kind`（ak_id / api_key / sts_temp）、`pair_state` |
 | `certificate` | `purpose`、`subject_cn`、`san`、`issuer`、`serial`、`not_before`、`not_after`、`expired`、`self_signed`、`key_bits`、`sig_algorithm`、`spki_sha256` |
 | `password_hash` | `hash_algo`、`hash_origin`、`salted`、`pth_usable` |
@@ -224,7 +224,7 @@
 | `vulnerability` | `cvss`、`severity`、`status`、`cwe`、`exploitable` |
 | `filing_number` | `filing_kind`、`base`（不含后缀的主体号） |
 
-`credential_kind` 封闭词表（单值）：`password`、`default_password`、`passphrase`、`pin`、`otp`、`token`、`jwt`、`session_cookie`、`api_secret`、`app_secret`、`callback_token`、`encoding_aes_key`、`signing_key`、`encryption_key`、`snmp_community`、`psk`（Wi-Fi、IPsec）、`shared_secret`（TACACS+、RADIUS、BGP、OSPF、NTP）、`stream_key`、`otp_seed`、`recovery_code`、`license_key`、`keystore_password`、`deploy_key`、`invite_token`、`webhook_secret`、`mnemonic`、`security_answer`、`file_password`、`cvv`。GRF-002 的「默认 / 弱口令」只对 `password` 与 `otp` 适用，口令复用只统计 `password`、`passphrase`、`default_password`，其余随机型密钥适用「明文凭据暴露」。
+`credential_kind` 封闭词表（单值）：`password`、`default_password`、`device_local`（网络设备配置里的本地账号口令）、`passphrase`、`pin`、`otp`、`token`、`jwt`、`session_cookie`、`api_secret`、`app_secret`、`callback_token`、`encoding_aes_key`、`signing_key`、`encryption_key`、`snmp_community`、`psk`（Wi-Fi、IPsec）、`shared_secret`（TACACS+、RADIUS、BGP、OSPF、NTP）、`stream_key`、`otp_seed`、`recovery_code`、`license_key`、`keystore_password`、`deploy_key`、`invite_token`、`webhook_secret`、`mnemonic`、`security_answer`、`file_password`、`cvv`。GRF-002 的「默认 / 弱口令」只对 `password` 与 `otp` 适用，口令复用只统计 `password`、`passphrase`、`default_password`，其余随机型密钥适用「明文凭据暴露」。
 
 ### 2.5 测试数据的取值规则
 

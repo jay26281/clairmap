@@ -6465,10 +6465,13 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "%^%#9F4W_`-ybcIiD;,6@AY}PC_ncam;r4=`R_IIIr9&sSF3TygJPRPF%^%#",
           "where": "super password",
-          "note": "明文 Core#Sup2021（华为可逆 cipher（虚构密文））"
+          "note": "明文 Core#Sup2021（华为可逆 cipher（虚构密文））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "password_hash",
@@ -6482,10 +6485,13 @@
           "where": "local-user netadmin"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "%^%#eN+]u_wWG)9y-mq1d]5399B7D&&!pkXaZGSGpesmn<;`hh{07x!_%^%#",
           "where": "local-user audit_ro",
-          "note": "明文 Aud#Core2024（华为可逆 cipher（虚构密文））"
+          "note": "明文 Aud#Core2024（华为可逆 cipher（虚构密文））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -6493,10 +6499,13 @@
           "where": "local-user audit_ro"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "%^%#}p4[im][;o[ax\\[J)J&wTdn>,E{bA&S)+J}R{n!zrPnyb_jc7ud\\Z(lf%^%#",
           "where": "snmp-agent community write",
-          "note": "明文 Ky-RW-snmp2024（华为可逆 cipher（虚构密文））"
+          "note": "明文 Ky-RW-snmp2024（华为可逆 cipher（虚构密文））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "host",
@@ -6526,16 +6535,22 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "$c$3$h70Q/TEHrMTl+xJgmZTHFTvWrJkkjg==",
           "where": "snmp-agent community read",
-          "note": "明文 public（H3C 可逆 cipher $c$3$（虚构密文））"
+          "note": "明文 public（H3C 可逆 cipher $c$3$（虚构密文））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "$c$3$HZ08IS7unJxfX0BzqajrF/l1ti67k0estpO4vJhZ",
           "where": "snmp-agent community write",
-          "note": "明文 Ky-RW-snmp2024（H3C 可逆 cipher $c$3$（虚构密文））"
+          "note": "明文 Ky-RW-snmp2024（H3C 可逆 cipher $c$3$（虚构密文））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "password_hash",
@@ -6621,16 +6636,22 @@
           "where": "snmp community"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "ENC UbKEguSUnOPnhjZZLuf9iMBSTjU=",
           "where": "ipsec TO-BEICHEN psksecret",
-          "note": "明文 Bc#Ipsec2024（FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥））"
+          "note": "明文 Bc#Ipsec2024（FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "ENC se/FO9+vIn6UqYT5U8vqJssrN1U=",
           "where": "user ldap KUNYU-AD password",
-          "note": "明文 FwLdap#2023（FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥））"
+          "note": "明文 FwLdap#2023（FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -6678,10 +6699,13 @@
       ],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "01000000D08C9DDF0115D1118C7A00C04FC297EB010000008AB135165971C0064516FFB3B3A482800000000008000000",
           "where": "password 51:b（DPAPI blob 开头）",
-          "note": "明文 Ky#Scada2021"
+          "note": "明文 Ky#Scada2021",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "ip",
@@ -6932,10 +6956,13 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "02:333bf53db57a99baca88f3ed6af2a7febe6bd8f3cefbc1211825073424c3d0f90ba3b3734629dfe136899b7cac926d225f2d53f84a7bee361e748ff66bf4193d",
           "where": "S:\"Password V2\"",
-          "note": "明文 Erp!Kunyu2022"
+          "note": "明文 Erp!Kunyu2022",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "ip",
@@ -7031,10 +7058,13 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "A52E57275554BA1EDBF654FB21B9FAEF",
           "where": "Connection[fueldb-生产]/@Password",
-          "note": "明文 Fuel#Ky2024（Navicat 12+ AES-128-CBC）"
+          "note": "明文 Fuel#Ky2024（Navicat 12+ AES-128-CBC）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -7042,10 +7072,13 @@
           "where": "Connection[fueldb-生产]/@Password"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "CD774E0A8CF5673CCB50E59982B99B1C",
           "where": "Connection[fueldb-生产]/@SSH_Password",
-          "note": "明文 Bst#Ky2024!x（Navicat 12+ AES-128-CBC）"
+          "note": "明文 Bst#Ky2024!x（Navicat 12+ AES-128-CBC）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -7053,10 +7086,13 @@
           "where": "Connection[fueldb-生产]/@SSH_Password"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "B928C1163ABB842FACB49989F1FDF733",
           "where": "Connection[ticketdb]/@Password",
-          "note": "明文 Tkt#Lp2025（Navicat 12+ AES-128-CBC）"
+          "note": "明文 Tkt#Lp2025（Navicat 12+ AES-128-CBC）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",

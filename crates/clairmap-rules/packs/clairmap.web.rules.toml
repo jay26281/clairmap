@@ -1047,3 +1047,74 @@ text = "数据库 jdbc:mysql://192.0.2.21:3306/lc_oa"
 
 [[rules.examples.negative]]
 text = "文档 docs/example/index.html"
+
+# ---------------------------------------------------------------------------
+# 二维码里的网址（`qr_code` 块拆出的键值对：MECARD 的 `mecard.URL`、vCard 的 `vcard.URL`；见 rule-pack.md 第 4、6 节）
+# 值整段交给 url 校验器，路径里的括号、中文等 net.url 的正则会截断的字符不受影响。
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "mecard.url"
+name = "MECARD 二维码里的网址"
+category = "web"
+severity = "info"
+produces = "url"
+confidence = 0.65
+max_len = 4096
+validators = ["url"]
+
+[rules.matcher]
+type = "key_value"
+keys = ["url"]
+key_pattern = '^mecard[.]URL$'
+
+[[rules.examples.positive]]
+text = "MECARD:N:Doe,John;URL:https://example.com/x;;"
+expect = "https://example.com/x"
+expect_normalized = "https://example.com/x"
+
+[[rules.examples.positive]]
+text = 'MECARD:N:Doe,John;URL:https://example.com/产品介绍(1).pdf;;'
+expect = "https://example.com/产品介绍(1).pdf"
+# 路径原样保留（规范值不做百分号编码）。
+expect_normalized = "https://example.com/产品介绍(1).pdf"
+
+[[rules.examples.negative]]
+text = "MECARD:N:Doe,John;URL:example.com;;"
+
+[[rules.examples.negative]]
+text = "MECARD:N:Doe,John;TEL:13800138000;;"
+
+[[rules]]
+id = "vcard.url"
+name = "vCard 二维码里的网址"
+category = "web"
+severity = "info"
+produces = "url"
+confidence = 0.65
+max_len = 4096
+validators = ["url"]
+
+[rules.matcher]
+type = "key_value"
+keys = ["url"]
+key_pattern = '^vcard[.]URL$'
+
+[[rules.examples.positive]]
+text = "BEGIN:VCARD\nURL:https://example.com/\nEND:VCARD"
+expect = "https://example.com/"
+expect_normalized = "https://example.com/"
+
+[[rules.examples.positive]]
+text = "BEGIN:VCARD\nitem1.URL;TYPE=work:https://www.example.org/about(us)\nEND:VCARD"
+expect = "https://www.example.org/about(us)"
+expect_normalized = "https://www.example.org/about(us)"
+
+[[rules.examples.negative]]
+text = "BEGIN:VCARD\nURL:www.example.org\nEND:VCARD"
+
+[[rules.examples.negative]]
+text = "BEGIN:VCARD\nEMAIL:john.doe@example.com\nEND:VCARD"
+
+[[rules.examples.negative]]
+text = "url = https://example.com/"

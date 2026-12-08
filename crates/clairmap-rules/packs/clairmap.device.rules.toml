@@ -9,7 +9,8 @@
 #   思科 type 7 与 ASA 的 ENC 形态由 cred.cisco-type7、cred.cisco-enc 产出；本包的明文规则用 exclude 排除这些形态，避免同一处两条提及。
 #   思科 type 4（`secret 4 $SHA$…`）没有对应的规范化函数，暂不产出（见 s8-b1 报告）。
 # - 账号（account）的系统标识：配置里没有同一行的 IP / 域名时是 `?doc:` 作用域；主机名（`hostname` / `sysname` 行）现在做不了账号的系统标识。
-# - 词表里没有任务书说的 `device_local`，设备本地账号的明文口令按词表记为 password（见 s8-b1 报告）。
+# - 设备上本机验证的登录口令（本地账号、enable / super、line 与设备自带服务的用户口令）记为 `credential_kind = device_local`；
+#   共享密钥、SNMP 团体字、预共享密钥各按词表里的种类。
 
 format_version = 1
 id = "clairmap.device"
@@ -243,13 +244,13 @@ value_group = "value"
 
 [[rules.attributes]]
 name = "credential_kind"
-value = "password"
+value = "device_local"
 
 [[rules.examples.positive]]
 text = "username ops password 0 DemoOps2026"
 expect = "DemoOps2026"
 expect_normalized = "DemoOps2026"
-expect_attributes = [{ name = "credential_kind", value = "password" }]
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
 
 [[rules.examples.positive]]
 text = "username netadmin privilege 15 secret DemoAdmin2026"
@@ -280,13 +281,13 @@ value_group = "value"
 
 [[rules.attributes]]
 name = "credential_kind"
-value = "password"
+value = "device_local"
 
 [[rules.examples.positive]]
 text = "local-user admin password simple DemoAdmin2026"
 expect = "DemoAdmin2026"
 expect_normalized = "DemoAdmin2026"
-expect_attributes = [{ name = "credential_kind", value = "password" }]
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
 
 [[rules.examples.positive]]
 text = "local-user ops password cipher DemoOps2026"
@@ -316,13 +317,13 @@ value_group = "value"
 
 [[rules.attributes]]
 name = "credential_kind"
-value = "password"
+value = "device_local"
 
 [[rules.examples.positive]]
 text = " set authentication password simple DemoLine2026"
 expect = "DemoLine2026"
 expect_normalized = "DemoLine2026"
-expect_attributes = [{ name = "credential_kind", value = "password" }]
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
 
 [[rules.examples.positive]]
 text = "set authentication password cipher DemoLine2026"
@@ -351,13 +352,13 @@ value_group = "value"
 
 [[rules.attributes]]
 name = "credential_kind"
-value = "password"
+value = "device_local"
 
 [[rules.examples.positive]]
 text = " super password level 3 cipher DemoSuper2026"
 expect = "DemoSuper2026"
 expect_normalized = "DemoSuper2026"
-expect_attributes = [{ name = "credential_kind", value = "password" }]
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
 
 [[rules.examples.positive]]
 text = "super password simple DemoSuper2026"
@@ -387,13 +388,13 @@ value_group = "value"
 
 [[rules.attributes]]
 name = "credential_kind"
-value = "password"
+value = "device_local"
 
 [[rules.examples.positive]]
 text = "enable password DemoEnable2026"
 expect = "DemoEnable2026"
 expect_normalized = "DemoEnable2026"
-expect_attributes = [{ name = "credential_kind", value = "password" }]
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
 
 [[rules.examples.positive]]
 text = "enable secret 0 DemoSecret2026"
@@ -427,13 +428,13 @@ window = 160
 
 [[rules.attributes]]
 name = "credential_kind"
-value = "password"
+value = "device_local"
 
 [[rules.examples.positive]]
 text = "line console 0\n password DemoConsole2026\n login\nline vty 0 4\n password DemoVty2026\n"
 expect = "DemoConsole2026"
 expect_normalized = "DemoConsole2026"
-expect_attributes = [{ name = "credential_kind", value = "password" }]
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
 
 [[rules.examples.positive]]
 text = "line aux 0\n password DemoAux2026"
@@ -462,13 +463,13 @@ value_group = "value"
 
 [[rules.attributes]]
 name = "credential_kind"
-value = "password"
+value = "device_local"
 
 [[rules.examples.positive]]
 text = "ssh user netadmin password cipher DemoSsh2026"
 expect = "DemoSsh2026"
 expect_normalized = "DemoSsh2026"
-expect_attributes = [{ name = "credential_kind", value = "password" }]
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
 
 [[rules.examples.positive]]
 text = "ssh user ops password DemoSsh2026"
@@ -497,13 +498,13 @@ value_group = "value"
 
 [[rules.attributes]]
 name = "credential_kind"
-value = "password"
+value = "device_local"
 
 [[rules.examples.positive]]
 text = "http user webadmin password cipher DemoWeb2026"
 expect = "DemoWeb2026"
 expect_normalized = "DemoWeb2026"
-expect_attributes = [{ name = "credential_kind", value = "password" }]
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
 
 [[rules.examples.positive]]
 text = "http user webadmin password DemoWeb2026"
@@ -532,13 +533,13 @@ value_group = "value"
 
 [[rules.attributes]]
 name = "credential_kind"
-value = "password"
+value = "device_local"
 
 [[rules.examples.positive]]
 text = "ip ftp password DemoFtp2026"
 expect = "DemoFtp2026"
 expect_normalized = "DemoFtp2026"
-expect_attributes = [{ name = "credential_kind", value = "password" }]
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
 
 [[rules.examples.positive]]
 text = "ip ftp password 0 DemoFtp2026"
@@ -568,13 +569,13 @@ value_group = "value"
 
 [[rules.attributes]]
 name = "credential_kind"
-value = "password"
+value = "device_local"
 
 [[rules.examples.positive]]
 text = " ppp chap password DemoPpp2026"
 expect = "DemoPpp2026"
 expect_normalized = "DemoPpp2026"
-expect_attributes = [{ name = "credential_kind", value = "password" }]
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
 
 [[rules.examples.positive]]
 text = " ppp pap sent-username branch01 password DemoPap2026"
@@ -604,13 +605,13 @@ value_group = "value"
 
 [[rules.attributes]]
 name = "credential_kind"
-value = "password"
+value = "device_local"
 
 [[rules.examples.positive]]
 text = "config user local\nedit \"admin\"\nset passwd DemoFgt2026\nnext\nend"
 expect = "DemoFgt2026"
 expect_normalized = "DemoFgt2026"
-expect_attributes = [{ name = "credential_kind", value = "password" }]
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
 
 [[rules.examples.positive]]
 text = "set passwd DemoUser2026"
