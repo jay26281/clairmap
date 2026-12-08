@@ -214,7 +214,7 @@ confidence = 0.5
 max_len = 1024
 validators = ["web_path"]
 
-# `fetch("/user/info")`、`axios.post('/order/create', …)`、`url: "/v1/account/detail"`、`$.ajax({url: '/sys/user/list'})`：
+# `fetch("/user/info")`、`axios.post('/order/create', …)`、`url: "/v1/account/detail"`、`$.ajax({url: '/admin/user/list'})`：
 # 引号里以 `/` 起头、至少两段的路径，查询串不进值；`:id` 这类路由参数保留。窗口里要有发请求的写法（必需词）。
 [rules.matcher]
 type = "regex"
@@ -236,14 +236,18 @@ expect_normalized = "?doc:doc_sample#/user/profile/detail"
 expect_attributes = [{ name = "kind", value = "api" }]
 
 [[rules.examples.positive]]
-text = '''axios.post('/order/create', payload)'''
+text = '''axios.post("/order/create", payload)'''
 expect = "/order/create"
 expect_normalized = "?doc:doc_sample#/order/create"
 
 [[rules.examples.positive]]
-text = '''$.ajax({ url: "/sys/user/list", type: "POST" })'''
-expect = "/sys/user/list"
-expect_normalized = "?doc:doc_sample#/sys/user/list"
+text = '''api.get('/member/points/history')'''
+expect = "/member/points/history"
+
+[[rules.examples.positive]]
+text = '''$.ajax({ url: "/admin/user/list", type: "POST" })'''
+expect = "/admin/user/list"
+expect_normalized = "?doc:doc_sample#/admin/user/list"
 
 [[rules.examples.negative]]
 text = '''import logo from "/static/img/logo.png"; fetch(logo)'''
@@ -272,7 +276,7 @@ validators = ["web_path"]
 # 前端框架约定的数据地址属性。`href` 指向的多半是页面，不在这里。
 [rules.matcher]
 type = "regex"
-pattern = '''(?i-u:(?:^|[^0-9A-Za-z_-])(?:action|formaction|data-url|data-action|data-api|hx-get|hx-post|hx-put|hx-delete))[ \t]*=[ \t]*["'](?P<value>/[0-9A-Za-z_~-][0-9A-Za-z_.~:-]{0,63}(?:/[0-9A-Za-z_.~:-]{1,64}){0,8})/?(?:\?[0-9A-Za-z_.~%&=+-]{0,256})?["']'''
+pattern = '''(?:^|[^0-9A-Za-z_-])(?i-u:action|formaction|data-url|data-action|data-api|hx-get|hx-post|hx-put|hx-delete)[ \t]*=[ \t]*["'](?P<value>/[0-9A-Za-z_~-][0-9A-Za-z_.~:-]{0,63}(?:/[0-9A-Za-z_.~:-]{1,64}){0,8})/?(?:\?[0-9A-Za-z_.~%&=+-]{0,256})?["']'''
 value_group = "value"
 
 [[rules.attributes]]
