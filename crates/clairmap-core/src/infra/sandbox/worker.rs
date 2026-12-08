@@ -57,13 +57,15 @@ use std::time::{Duration, Instant};
 use clairmap_contracts::config::{SandboxConfig, SandboxLevel};
 use clairmap_contracts::ir::{ChildRef, ParserInfo, QualityFlag};
 use clairmap_contracts::worker::{
-    DoneStats, Hello, MagicFamily, Missing, NetBasis, OcrCacheLine, OcrSettings, Reason,
-    RootAccess, TaskLimits, WORKER_PROTOCOL_VERSION, WorkerKind, exit_code,
+    Classified, DoneStats, Hello, MAX_FRAME_BYTES, MAX_READ_BYTES, MagicFamily, Missing, NetBasis,
+    OcrCacheLine, OcrSettings, Reason, RootAccess, TaskLimits, WORKER_PROTOCOL_VERSION, WorkerKind,
+    YaraTask, exit_code,
 };
 use clairmap_platform::sandbox::{
     self as platform, Capability, CapabilityProbe, ExitInfo, KillHandle, LaunchError, LaunchSpec,
     MachineDumpConfig, Mitigation, Observed, Platform, Sandboxed,
 };
+use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::frame_io::{FrameReader, FrameWriter};
@@ -81,6 +83,7 @@ use super::{
     AbortCause, AttemptExit, AttemptOutcome, ExitKind, IrSpillBackend, IrSpillReader, ProductPaths,
     StagedIr, TrialError,
 };
+use crate::infra::ids::uuid_v7;
 use crate::infra::vault::{ReadCharge, VaultError};
 
 // ======================================================================
@@ -332,8 +335,8 @@ pub(crate) struct KindSpec {
     pub(crate) parsers: Vec<ParserInfo>,
 }
 
-/// 核心的种类登记。生产构建有 `selfcheck`、`text`（切片 4，ADR-0035 D51）与 `container`（切片 5，ADR-0036 D60）；
-/// 以后的生产种类随各自的切片登记。
+/// 核心的种类登记。生产构建有 `selfcheck`、`text`（切片 4，ADR-0035 D51）、`container`（切片 5，ADR-0036 D60）、
+/// `image`（切片 6）、`pdf`（切片 7）与 `yara`（切片 8）；以后的生产种类随各自的切片登记。
 /// 测试种类只在测试构建里登记（`clairmap-worker` 的 `test-kinds`，见它的 `kinds/test.rs` 的表）。
 pub(crate) fn kind_spec(kind: &WorkerKind) -> Option<KindSpec> {
     match kind {
@@ -380,9 +383,16 @@ pub(crate) fn kind_spec(kind: &WorkerKind) -> Option<KindSpec> {
             mitigations_off: &[],
             parsers: pdf_parsers(),
         }),
-        // ADR-0039 D92（切片 8）：`yara` 种类的接口已冻结，引擎与种类实现由 s8-b4 做；生产核心的种类登记里还没有它，
-        // 所以从不启动（收到它的 `hello` 按种类不符拒绝）。
-        WorkerKind::Yara => None,
+        // ADR-0039 D92（切片 8）：Rust 实现，非容器类（不回传子文件），可锁死——引擎（boreal，裁决 V1 的落点 B）解释执行、
+        // 不生成代码，在锁死之前没有预加载，规则随任务到达、在锁死之后才编译；不关闭任何缓解策略。只接 `classify` 任务，
+        // 不产出 IR，所以解析器表为空（分类尝试的解析器标识另记分类器 `clairmap.yara`，`parsers::yara_classifier`）。
+        WorkerKind::Yara => Some(KindSpec {
+            tasks: true,
+            container: false,
+            lockable: true,
+            mitigations_off: &[],
+            parsers: Vec::new(),
+        }),
         WorkerKind::Test(test) => test_kind_spec(test.as_str()),
     }
 }
@@ -639,6 +649,8 @@ pub(crate) struct TaskOrder {
     pub(crate) ocr_cache: super::OcrCacheSet,
     /// 写 OCR 缓存的通道：从 [`super::Dispatch::ocr_store`] 原样移过来。
     pub(crate) ocr_store: Option<super::OcrStore>,
+    /// YARA 规则源码清单：从 [`super::Dispatch::yara`] 原样移过来（只有 `yara` 种类的分类任务带）。
+    pub(crate) yara: Option<clairmap_contracts::worker::YaraTask>,
 }
 
 /// 会话用的 OCR 缓存、按页续期与写缓存（ADR-0038 D86 第 2、4 点）：收到 `ocr-plan` 时记下续期次数的上限（未命中的项数），
@@ -832,6 +844,8 @@ pub(crate) struct TaskReport {
     pub(crate) children: Vec<(usize, [u8; 32], u64)>,
     pub(crate) redirect_to: Option<MagicFamily>,
     pub(crate) net_basis: Option<NetBasis>,
+    /// 分类任务收到的 `classified` 帧（ADR-0039 D92）；解析任务与失败的分类为空（编译有错时带回错误清单）。
+    pub(crate) classified: Option<clairmap_contracts::worker::Classified>,
     /// 计入待处理输出总预算、还没释放的字节（`done` 时由 broker 在交出结果时释放）。
     pub(crate) held: u64,
 }
@@ -2054,6 +2068,7 @@ impl Session {
                         children: Vec::new(),
                         redirect_to: None,
                         net_basis: self.level.as_ref().and_then(|level| level.net_basis),
+                        classified: None,
                         held: 0,
                     }),
                 }
@@ -2151,6 +2166,7 @@ impl Session {
             passwords: &order.passwords,
             ocr: order.ocr,
             planner: None,
+            yara: order.yara.as_ref(),
         };
         let mut input = ProxyInput {
             slot: self.slot,
@@ -2216,6 +2232,10 @@ impl Session {
                 end
             }
         };
+        // 种类与任务对不上（派给 `yara` 种类却没有规则源码，或别的种类带了）：核心自身的错误，不采用会话的任何结果。
+        if (self.kind == WorkerKind::Yara) != order.yara.is_some() {
+            end.fail(Ending::Failed, Reason::Internal);
+        }
         let duration = started.elapsed();
         let fired = self.watch.disarm();
         // 关闭标准输入（规范第 7.6 节）：写线程写完排队的帧后关闭管道。
@@ -2288,6 +2308,7 @@ impl Session {
             children,
             redirect_to: end.redirect_to,
             net_basis: level.net_basis,
+            classified: end.classified,
             held,
         }
     }
@@ -2393,8 +2414,6 @@ impl Session {
     /// 测试：任务开始之后注入的故障（见 [`SessionFault`]）。
     #[cfg(test)]
     fn inject_task_fault(&self, stager: &mut ProxyStager<'_>) {
-        use sha2::{Digest, Sha256};
-
         /// 先给几个字节，然后停住，直到看门狗强杀。
         struct Stall<'a> {
             head: &'a [u8],
@@ -2528,6 +2547,143 @@ mod unconfined {
 }
 
 // ======================================================================
+// YARA 的编译检查（切片 8，ADR-0039 D92 第 2 点）
+// ======================================================================
+
+/// 编译检查的墙钟时限：编译至多 4 MiB 的规则源码远用不了这么久，敌意的正则由它兜住。
+const COMPILE_WALL_CLOCK: Duration = Duration::from_secs(120);
+
+/// 编译检查没有做成：worker 没起来，或会话没有走到合格的 `done`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CompileFailure {
+    /// 没起来或没进入空闲。
+    Start(StartFailure),
+    /// 会话失败（协议违规、超时、worker 异常退出），或 `done` 之前没有收到 `classified`。
+    Task,
+}
+
+/// 启动一个 `yara` 种类的 worker，发一个 `compile_only` 的分类任务（输入长度 0），收 `classified` 帧：编译错误清单
+/// （没有错误时 `errors` 为空）。不取输入、不传子文件、不读对象存储——worker 要是发了 `read` 或 `child`，会话按协议违规结束。
+/// 同步完成，全部时限由看门狗兜住。
+pub(crate) fn run_compile_only(
+    shared: &Arc<RunShared>,
+    launcher: &Launcher,
+    yara: YaraTask,
+) -> Result<Classified, CompileFailure> {
+    let kind = WorkerKind::Yara;
+    let (events, rx) = mpsc::channel();
+    let handle = spawn_worker(
+        shared,
+        launcher,
+        SpawnArgs {
+            slot: 0,
+            kind: &kind,
+            events,
+            reject_below_minimum: true,
+        },
+    )
+    .map_err(CompileFailure::Start)?;
+    let timing = shared.setup.timing;
+    let limit = timing.hello + timing.closing * 2 + REAP_AFTER_KILL * 3 + COMPILE_WALL_CLOCK;
+    let deadline = Instant::now() + limit;
+    // 输入是空的：长度 0、SHA-256 取空串的摘要（任务帧的形状要求它是 64 位十六进制）。
+    let empty: [u8; 32] = Sha256::digest([]).into();
+    let order = TaskOrder {
+        task_id: uuid_v7().map_err(|_| CompileFailure::Task)?.to_string(),
+        input_sha256: empty,
+        input_len: 0,
+        format_hint: None,
+        limits: compile_limits(),
+        wall_clock: COMPILE_WALL_CLOCK,
+        block_size: 1,
+        passwords: Vec::new(),
+        ocr: None,
+        ocr_cache: super::OcrCacheSet::default(),
+        ocr_store: None,
+        yara: Some(yara),
+    };
+    let mut result = Err(CompileFailure::Task);
+    // `Ready` 只会来一次；任务放进 `Option`，免得在循环里被移动两次。
+    let mut order = Some(Box::new(order));
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match rx.recv_timeout(left) {
+            Ok(Event::Ready { .. }) => {
+                if let Some(order) = order.take() {
+                    let _ = handle.command(Command::Task(order));
+                }
+            }
+            // 这里没有对象存储：取数、暂存与 IR 暂存的请求一律答复“没有”（规范上编译检查也不该有这些请求）。
+            Ok(Event::Read { reply, .. }) => {
+                let _ = reply.send(Err(VaultError::Missing));
+            }
+            Ok(Event::Stage { reply, .. }) => {
+                let _ = reply.send(Err(VaultError::Missing));
+            }
+            Ok(Event::IrSpill { reply, .. }) => {
+                let _ = reply.send(Err(VaultError::Missing));
+            }
+            Ok(Event::Staged) => {}
+            Ok(Event::Finished { report, .. }) => {
+                result = report.classified.ok_or(CompileFailure::Task);
+                break;
+            }
+            Ok(Event::Gone { failure, .. }) => {
+                result = Err(CompileFailure::Start(failure));
+                break;
+            }
+            // `yara` 种类只接 `task`，不会发 probe 的结果。
+            Ok(Event::Probed { .. }) => {}
+            Err(_) => break,
+        }
+    }
+    handle.kill();
+    handle.join();
+    result
+}
+
+/// 编译检查任务的限额：没有输入、没有 IR 与子文件，只有一个小帧要收回（至多 4,096 个下标与错误记录）。
+fn compile_limits() -> TaskLimits {
+    let max_output = 16 * 1024 * 1024;
+    TaskLimits {
+        max_blocks: 0,
+        max_block_text: 0,
+        max_depth: 0,
+        max_string: 0,
+        max_child_refs: 0,
+        max_external_refs: 0,
+        max_output,
+        output_stop: max_output / 10 * 9,
+        max_frame: MAX_FRAME_BYTES,
+        max_read: MAX_READ_BYTES,
+        read_quota: 0,
+        max_children: 0,
+        max_child_bytes: 0,
+    }
+}
+
+/// `rule check` / `rule import` / `rule enable` 的 YARA 编译检查（`super::trial_yara_compile` 的实现）：与试启动相同的
+/// 启动函数与沙箱配置，真实的沙箱。只读。
+pub(crate) fn trial_compile(
+    paths: &ProductPaths<'_>,
+    config: &SandboxConfig,
+    yara: YaraTask,
+) -> Result<Classified, TrialError> {
+    let (shared, launcher) = trial_setup(paths, config, LaunchMode::Confined, Timing::default())?;
+    let outcome = run_compile_only(&shared, &launcher, yara);
+    drop(launcher);
+    outcome.map_err(|failure| match failure {
+        CompileFailure::Start(failure) => failure.trial_error(),
+        CompileFailure::Task => TrialError::WorkerFailed {
+            self_check_code: None,
+        },
+    })
+}
+
+// ======================================================================
 // selfcheck：卷自检与试启动
 // ======================================================================
 
@@ -2637,15 +2793,14 @@ pub(crate) fn run_selfcheck(
     result
 }
 
-/// `doctor` 的试启动（规范第 15.2 节；`super::trial_launch` 的实现）：只读，不补登记、不授权、不写任何文件。
-pub(crate) fn trial(
+/// 试启动与编译检查共用的准备（只读，不补登记、不授权、不写任何文件）：worker 可执行文件在不在、静态探测、
+/// 机器级设置的读回、运行共享状态与启动线程。
+fn trial_setup(
     paths: &ProductPaths<'_>,
     config: &SandboxConfig,
-    probe_roots: &[PathBuf],
     mode: LaunchMode,
-    kind: &WorkerKind,
     timing: Timing,
-) -> Result<super::TrialOutcome, TrialError> {
+) -> Result<(Arc<RunShared>, Launcher), TrialError> {
     // 先查 worker 在不在：不在就不必读注册表、探测、开启动线程。
     if !super::worker_exe(paths.runtime_dir).is_file() || !paths.runtime_dir.is_dir() {
         return Err(TrialError::WorkerMissing);
@@ -2674,6 +2829,19 @@ pub(crate) fn trial(
     let launcher = Launcher::start().map_err(|_| TrialError::WorkerFailed {
         self_check_code: None,
     })?;
+    Ok((shared, launcher))
+}
+
+/// `doctor` 的试启动（规范第 15.2 节；`super::trial_launch` 的实现）：只读，不补登记、不授权、不写任何文件。
+pub(crate) fn trial(
+    paths: &ProductPaths<'_>,
+    config: &SandboxConfig,
+    probe_roots: &[PathBuf],
+    mode: LaunchMode,
+    kind: &WorkerKind,
+    timing: Timing,
+) -> Result<super::TrialOutcome, TrialError> {
+    let (shared, launcher) = trial_setup(paths, config, mode, timing)?;
     let outcome = run_selfcheck(&shared, &launcher, kind, probe_roots, false);
     drop(launcher);
     match outcome {

@@ -6,8 +6,9 @@
 //!    之后由 BR-2 做外部读回、判定等级。
 //! 2. 二选一：
 //!    - [`run_task`]（`idle` → `working` → `emitting` → `refs` → `closing`）：下发 `task`，答复 `read`（含 `child_data` 之中的，
-//!      切片 5 第五轮）、接收 `child` 与 `ir-head` / `ir-blocks` / `ir-refs`，直到 `done`；
-//!    - [`run_probe`]（`selfcheck` 种类，`idle` → `probing` → `closing`）：下发 `probe`，收 `probe-result`。
+//!      切片 5 第五轮）、接收 `child` 与 `ir-head` / `ir-blocks` / `ir-refs`，直到 `done`。
+//!      `yara` 种类的分类任务（`TaskContext::yara`，切片 8，ADR-0039 D92）也走这里，帧序简单得多：`read`* → `classified` → `done`；
+//!      - [`run_probe`]（`selfcheck` 种类，`idle` → `probing` → `closing`）：下发 `probe`，收 `probe-result`。
 //! 3. [`after_close`]（`closing`）：调用方关闭 worker 的标准输入之后，确认标准输出在帧边界上结束；`done` 之后再有任何字节都是
 //!    协议违规（[`TaskEnd::settle_after_close`]）。
 //!
@@ -24,16 +25,18 @@ use std::mem;
 
 use clairmap_contracts::ir::{ParserInfo, QualityFlag};
 use clairmap_contracts::worker::{
-    AttemptResult, ChildHeader, Done, DoneStatus, FrameKind, Hello, MAX_FRAME_BYTES,
+    AttemptResult, ChildHeader, Classified, Done, DoneStatus, FrameKind, Hello, MAX_FRAME_BYTES,
     MAX_READ_BYTES, MagicFamily, OCR_PLAN_MAX_ITEMS, OcrCacheHit, OcrCacheLine, OcrCacheReply,
     OcrPlan, OcrSettings, PROBE_MAX_ROOTS, PROBE_ROOT_MAX_UTF16, Probe, ProbeResult, ReadRequest,
-    Reason, RootAccess, Task, TaskKind, TaskLimits,
+    Reason, RootAccess, Task, TaskKind, TaskLimits, YaraTask,
 };
+use clairmap_contracts::worker::{DoneStats, DoneWarnings};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::AttemptOutcome;
 use super::frame_io::{FrameReader, FrameWriter, ReadError};
 use super::ocr::{Collector, OcrTee};
+use super::parsers::yara_classifier;
 use super::validate::{
     ChildDigest, HelloExpect, HelloReject, Identity, IrChecker, IrSink, check_hello,
     decode_control, hex_lower, parse_sha256,
@@ -260,7 +263,9 @@ pub(crate) fn after_close<R: Read>(reader: &mut FrameReader<R>) -> AfterClose {
 // ======================================================================
 
 /// 一个任务的输入：全部来自核心的记录与配置，不含文件名与路径。
-#[derive(Debug, Clone, Copy)]
+///
+/// `Debug` 是手写的：`yara` 里有规则源码，只输出条数与 `compile_only`（LOG-004）。
+#[derive(Clone, Copy)]
 pub(crate) struct TaskContext<'a> {
     /// 任务 ID（`worker.task.task_id`）。
     pub(crate) task_id: &'a str,
@@ -284,6 +289,30 @@ pub(crate) struct TaskContext<'a> {
     pub(crate) ocr: Option<OcrSettings>,
     /// OCR 缓存与时限延长（ADR-0038 D86）：带 OCR 设置且打开了 OCR 的任务才有；没有时 `ocr-plan` 是协议违规。
     pub(crate) planner: Option<&'a dyn OcrPlanner>,
+    /// YARA 规则源码清单（`task.yara`，ADR-0039 D92 第 2 点）：有它的是分类任务（`task_kind = classify`，只派给 `yara` 种类），
+    /// 没有 OCR 设置与候选口令，也不产出 IR；没有它是解析任务。源码是半可信的配置（D91 第 3 点），核心只查大小与形状。
+    pub(crate) yara: Option<&'a YaraTask>,
+}
+
+impl std::fmt::Debug for TaskContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TaskContext")
+            .field("task_id", &self.task_id)
+            .field("input_len", &self.input_len)
+            .field("format_hint", &self.format_hint)
+            .field("limits", &self.limits)
+            .field("container", &self.container)
+            .field("ocr", &self.ocr)
+            .field("planner", &self.planner.is_some())
+            .field("passwords", &self.passwords.len())
+            .field(
+                "yara",
+                &self
+                    .yara
+                    .map(|task| (task.sources.len(), task.compile_only)),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 /// 会话怎样结束。
@@ -322,10 +351,13 @@ pub(crate) struct TaskEnd<C> {
     pub(crate) redirect_to: Option<MagicFamily>,
     /// `done.password_index`：可用的候选口令在 `task.passwords` 里的下标（已核对不越界；只在 `ok` 与 `password_required` 下有）。
     pub(crate) password_index: Option<u32>,
+    /// 分类任务收到的 `classified` 帧（ADR-0039 D92）：下标已核对有界、升序、唯一，行号已核对不超过该条源码的行数。
+    /// 编译有错时 `outcome` 是失败（`yara_compile`），错误清单照样带回（`rule check` 用它报告）；失败、超时、协议违规时为空。
+    pub(crate) classified: Option<Classified>,
 }
 
 impl<C> TaskEnd<C> {
-    /// 改判失败：丢弃暂存的子文件与改派目标（调用方同时丢弃已交给落库接口的 IR）。
+    /// 改判失败：丢弃暂存的子文件、改派目标与分类结果（调用方同时丢弃已交给落库接口的 IR）。
     pub(crate) fn fail(&mut self, ending: Ending, reason: Reason) {
         self.ending = ending;
         self.outcome.result = AttemptResult::Failed;
@@ -334,6 +366,7 @@ impl<C> TaskEnd<C> {
         self.children.clear();
         self.redirect_to = None;
         self.password_index = None;
+        self.classified = None;
     }
 
     /// `closing` 的结局（[`after_close`]）：`done` 之后还有字节则改判 `protocol_violation`。
@@ -375,12 +408,14 @@ where
 /// 函数内联完成：核心答复 `read` 是同步的，所以核心一侧没有“等答复”的区间）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
-    /// 有任务，尚无 IR 帧。
+    /// 有任务，尚无 IR 帧（分类任务：尚无 `classified`）。
     Working,
     /// 已收到 `ir-head`。
     Emitting,
     /// 已收到 `ir-refs`。
     Refs,
+    /// 分类任务已收到它唯一的 `classified` 帧（ADR-0039 D92）：之后只等 `done`。
+    Classified,
 }
 
 /// 会话判定的失败：怎样结束与原因。
@@ -403,6 +438,8 @@ struct TaskSession<'a, C> {
     planned: bool,
     /// 凑完整识别的图、边收边交给规划器写缓存（打开了 OCR 的任务才用，D86 第 4 点）。
     collector: Collector,
+    /// 分类任务收到的 `classified` 帧（每个任务至多一帧，ADR-0039 D92）。
+    classified: Option<Classified>,
 }
 
 /// 取数的答复（规范第 8.6 节）：长度、范围、配额检查，读出、计费，回一个恰好 `len` 字节的数据帧。会话主循环与子文件的
@@ -485,6 +522,7 @@ impl<'a, C> TaskSession<'a, C> {
             buf: Vec::new(),
             planned: false,
             collector: Collector::default(),
+            classified: None,
         }
     }
 
@@ -508,10 +546,17 @@ impl<'a, C> TaskSession<'a, C> {
         G: ChildStage<Staged = C> + ?Sized,
         S: IrSink + ?Sized,
     {
+        // 分类任务（`yara` 种类，ADR-0039 D92）：`task_kind = classify`，带规则源码清单；解析任务不带。
+        let classify = self.ctx.yara.is_some();
+        let compile_only = classify && self.ctx.yara.is_some_and(|yara| yara.compile_only);
         let mut task = Task {
             ocr: self.ctx.ocr,
             task_id: self.ctx.task_id.to_string(),
-            task_kind: TaskKind::Parse,
+            task_kind: if classify {
+                TaskKind::Classify
+            } else {
+                TaskKind::Parse
+            },
             input_len: self.ctx.input_len,
             input_sha256: hex_lower(&self.ctx.input_sha256),
             format_hint: self.ctx.format_hint.map(str::to_string),
@@ -525,8 +570,7 @@ impl<'a, C> TaskSession<'a, C> {
                     .map(|password| password.to_string())
                     .collect()
             }),
-            // 解析任务不带 YARA 规则源码（分类任务由 s8-b4 另组 `task`）。
-            yara: None,
+            yara: self.ctx.yara.cloned(),
         };
         // 规范第 8.5 节：口令只经这一帧在内存里交给 worker，“发送方序列化后的缓冲在写完后清零”。`write_control` 的载荷
         // 不清零，所以 `task` 这一帧自己序列化进 `Zeroizing` 缓冲再写；写完（无论成败）缓冲随 `Zeroizing` 清零，
@@ -545,26 +589,34 @@ impl<'a, C> TaskSession<'a, C> {
         loop {
             let header = reader.read_header(self.max_frame()).map_err(read_stop)?;
             let allowed = match header.kind {
-                FrameKind::Read | FrameKind::Done => true,
-                FrameKind::Child => matches!(self.phase, Phase::Working | Phase::Emitting),
-                FrameKind::IrHead => self.phase == Phase::Working,
-                FrameKind::IrBlocks => self.phase == Phase::Emitting,
-                FrameKind::IrRefs => matches!(self.phase, Phase::Emitting | Phase::Refs),
+                FrameKind::Done => true,
+                // 分类任务（ADR-0039 D92）：`compile_only` 不取输入；`classified` 之后不再取数。
+                FrameKind::Read => self.phase != Phase::Classified && !compile_only,
+                // classified：只由分类任务在 `working` 下发，至多一次。
+                FrameKind::Classified => classify && self.phase == Phase::Working,
+                FrameKind::Child => {
+                    !classify && matches!(self.phase, Phase::Working | Phase::Emitting)
+                }
+                FrameKind::IrHead => !classify && self.phase == Phase::Working,
+                FrameKind::IrBlocks => !classify && self.phase == Phase::Emitting,
+                FrameKind::IrRefs => {
+                    !classify && matches!(self.phase, Phase::Emitting | Phase::Refs)
+                }
                 // ocr-plan：打开了 OCR 的任务、首个 ir-refs 之前、至多一次（ADR-0038 D86 第 1 点）。
                 FrameKind::OcrPlan => {
-                    matches!(self.phase, Phase::Working | Phase::Emitting)
+                    !classify
+                        && matches!(self.phase, Phase::Working | Phase::Emitting)
                         && !self.planned
                         && self.ctx.planner.is_some()
                 }
-                // 数据帧只在 child 之后；hello 重复；task、probe、ocr-cache 方向不符；probe-result 只由 selfcheck 发；
-                // classified 只由 `yara` 种类的分类任务回（ADR-0039 D92；解析会话里出现就是协议违规，分类会话由 s8-b4 做）。
+                // 数据帧只在 child 之后；hello 重复；task、probe、ocr-cache 方向不符；probe-result 只由 selfcheck 发。
+                // 分类任务里出现 child、IR 帧或 ocr-plan 都是协议违规（上面的 `!classify`）。
                 FrameKind::Data
                 | FrameKind::Hello
                 | FrameKind::Task
                 | FrameKind::Probe
                 | FrameKind::ProbeResult
-                | FrameKind::OcrCache
-                | FrameKind::Classified => false,
+                | FrameKind::OcrCache => false,
             };
             if !allowed {
                 return Err((Ending::Failed, Reason::ProtocolViolation));
@@ -576,6 +628,7 @@ impl<'a, C> TaskSession<'a, C> {
             match header.kind {
                 FrameKind::Read => self.handle_read(writer, input)?,
                 FrameKind::Child => self.handle_child(reader, writer, input, stager)?,
+                FrameKind::Classified => self.handle_classified()?,
                 FrameKind::IrHead => {
                     self.ir.head(&self.buf, sink).map_err(failed)?;
                     self.phase = Phase::Emitting;
@@ -790,9 +843,77 @@ impl<'a, C> TaskSession<'a, C> {
         written.map_err(write_stop)
     }
 
+    /// `classified`（ADR-0039 D92 第 2 点）：分类任务唯一的 `classified` 帧。载荷按契约严格解析（只有下标、代码与行号，
+    /// 没有文字字段）；`hits` 升序、唯一，每个下标小于源码条数；`errors` 的下标同样有界，行号不超过该条源码的行数；
+    /// 编译有错时不可能有命中（worker 编译失败就不扫描），两者并带是违规；`compile_only` 时不得有命中。
+    fn handle_classified(&mut self) -> Result<(), Stop> {
+        let yara = self.ctx.yara.ok_or_else(violation)?;
+        let classified: Classified = decode_control(&self.buf).map_err(|_| violation())?;
+        let count = yara.sources.len();
+        let mut previous: Option<u32> = None;
+        for &hit in &classified.hits {
+            if (hit as usize) >= count || previous.is_some_and(|last| last >= hit) {
+                return Err(violation());
+            }
+            previous = Some(hit);
+        }
+        for error in &classified.errors {
+            let Some(source) = yara.sources.get(error.index as usize) else {
+                return Err(violation());
+            };
+            if let Some(line) = error.line
+                && u64::from(line) > yara_source_lines(&source.source) as u64
+            {
+                return Err(violation());
+            }
+        }
+        if (!classified.errors.is_empty() || yara.compile_only) && !classified.hits.is_empty() {
+            return Err(violation());
+        }
+        self.classified = Some(classified);
+        self.phase = Phase::Classified;
+        Ok(())
+    }
+
+    /// 分类任务的 `done`（ADR-0039 D92）：只有 `ok` 与 `failed` 两种状态，不带改派目标与口令下标。`ok` 要求已收到
+    /// `classified`；取数配额不够时 worker 标 `truncated`——没扫完全部输入不算分类，按 `output_limit` 失败；其余质量标记、
+    /// 非零的计数与告警都不该出现（这个种类不产出块与子文件）。`failed`（自查不符、扫描出错）时不采用任何 `classified`。
+    fn handle_classify_done(&mut self, done: Done) -> Result<Done, Stop> {
+        if done.redirect_to.is_some() || done.password_index.is_some() {
+            return Err(violation());
+        }
+        match done.status {
+            DoneStatus::Ok if self.phase == Phase::Classified => {
+                if done.quality.contains(&QualityFlag::Truncated) {
+                    return Err((Ending::Failed, Reason::OutputLimit));
+                }
+                if !done.quality.is_empty()
+                    || done.stats != DoneStats::default()
+                    || done.warnings != DoneWarnings::default()
+                {
+                    return Err(violation());
+                }
+                Ok(done)
+            }
+            DoneStatus::Failed => {
+                self.classified = None;
+                Ok(done)
+            }
+            // 没收到 classified 就结束，或这个种类不会报告的状态。
+            DoneStatus::Ok
+            | DoneStatus::Redirect
+            | DoneStatus::Unsupported
+            | DoneStatus::PasswordRequired
+            | DoneStatus::ArchiveLimit => Err(violation()),
+        }
+    }
+
     /// `done`（规范第 8.4、8.5 节）。
     fn handle_done<S: IrSink + ?Sized>(&mut self, sink: &mut S) -> Result<Done, Stop> {
         let done: Done = decode_control(&self.buf).map_err(|_| violation())?;
+        if self.ctx.yara.is_some() {
+            return self.handle_classify_done(done);
+        }
         let children = u32::try_from(self.digests.len()).unwrap_or(u32::MAX);
         // 先查状态机（协议违规），再查内容。
         match done.status {
@@ -837,6 +958,7 @@ impl<'a, C> TaskSession<'a, C> {
             children: mem::take(&mut self.children),
             redirect_to: None,
             password_index: None,
+            classified: None,
         };
         match result {
             Ok(done) => {
@@ -856,6 +978,22 @@ impl<'a, C> TaskSession<'a, C> {
                 };
                 outcome.result = result;
                 outcome.reason = reason;
+                if self.ctx.yara.is_some() {
+                    // 分类任务（ADR-0039 D92）：没有 IR 与子文件。编译有错时任务失败、原因 `yara_compile`（不重试：同一规则集对
+                    // 每份文档都编译不过），错误清单照样带回给调用方；成功时解析器标识记分类器。
+                    end.classified = self.classified.take();
+                    if result == AttemptResult::Done
+                        && let Some(classified) = &end.classified
+                    {
+                        if classified.errors.is_empty() {
+                            outcome.parser = Some(yara_classifier());
+                        } else {
+                            outcome.result = AttemptResult::Failed;
+                            outcome.reason = Some(Reason::YaraCompile);
+                        }
+                    }
+                    return end;
+                }
                 if matches!(result, AttemptResult::Done | AttemptResult::Blocked) {
                     outcome.parser = self.ir.parser().cloned();
                 } else {
@@ -880,6 +1018,15 @@ impl<'a, C> TaskSession<'a, C> {
 
 fn violation() -> Stop {
     (Ending::Failed, Reason::ProtocolViolation)
+}
+
+/// 一条 YARA 源码的行数：换行符的个数，末尾不是换行时再加一；空源码为 0（与 worker 一侧
+/// `kinds::yara::engine::line_count` 是同一个定义）。`classified.errors[].line` 以它为界。
+fn yara_source_lines(source: &str) -> usize {
+    if source.is_empty() {
+        return 0;
+    }
+    source.bytes().filter(|&byte| byte == b'\n').count() + usize::from(!source.ends_with('\n'))
 }
 
 fn failed(reason: Reason) -> Stop {

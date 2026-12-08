@@ -47,8 +47,8 @@ use clairmap_contracts::system::{LevelAssessment, ProductLocation, VolumeCheck};
 use zeroize::Zeroizing;
 
 use clairmap_contracts::worker::{
-    AttemptResult, DoneStats, DoneWarnings, MagicFamily, Missing, NetBasis, Reason, RootAccess,
-    TaskLimits, WorkerKind,
+    AttemptResult, Classified, DoneStats, DoneWarnings, MagicFamily, Missing, NetBasis, Reason,
+    RootAccess, TaskLimits, WorkerKind, YaraTask, yara_task_is_valid,
 };
 
 pub(crate) use self::level::{LevelInput, LevelOutcome, judge};
@@ -295,6 +295,9 @@ pub(crate) struct Dispatch<'v> {
     pub(crate) ocr_cache: OcrCacheSet,
     /// 写 OCR 缓存的通道（D86 第 4 点）：会话把收齐的识别结果边收边交给消费循环写库。不做 OCR 的种类为 `None`。
     pub(crate) ocr_store: Option<OcrStore>,
+    /// YARA 规则源码清单（`task.yara`，ADR-0039 D92）：只给 `yara` 种类的分类任务；别的种类与解析任务为 `None`。
+    /// 派给 `yara` 种类而没有它（或别的种类带了它）是核心自身的错误，任务以 `internal` 结束。
+    pub(crate) yara: Option<YaraTask>,
 }
 
 /// 墙钟时限的总上限：4 小时（规范第 6.2 节）。扫描件按未命中的图片延长时限后也不超过它（ADR-0038 D86 第 2 点）。
@@ -327,6 +330,9 @@ pub(crate) struct Completion<'v> {
     /// `done.password_index`（已核对不越界）：可用的候选口令在 `task.passwords` 里的下标；消费循环在提交的写事务里给口令本
     /// 那一条记一次成功（`modules::parse::passwords::note_password_success`）。
     pub(crate) password_index: Option<u32>,
+    /// 分类任务收到的 `classified` 帧（ADR-0039 D92）：下标与行号已核对。编译有错时 `outcome` 是失败（`yara_compile`），
+    /// 错误清单照样带回；失败、超时、协议违规时为空。解析任务恒为 `None`。
+    pub(crate) classified: Option<Classified>,
 }
 
 /// 暂存的解析结果（规范第 12.3、12.4、8.8 节；ADR-0035 D54 第 3、4 点）：任务成功并条件提交成功时才落库与发布；
@@ -791,6 +797,37 @@ pub(crate) fn trial_pdf_kind(
     config: &SandboxConfig,
 ) -> Result<(), TrialError> {
     trial_kind(paths, config, &WorkerKind::Pdf)
+}
+
+/// 试启动一个 `yara` 种类的 worker（`doctor`，ADR-0039 D92）：与 [`trial_image_kind`] 相同的启动函数与沙箱配置；
+/// 这个种类在锁死之前没有预加载（规则随任务到达、在锁死之后才编译），通过 `hello` 就说明它能在沙箱里启动。
+/// 不做卷自检、不发 `task`。只读。
+pub(crate) fn trial_yara_kind(
+    paths: &ProductPaths<'_>,
+    config: &SandboxConfig,
+) -> Result<(), TrialError> {
+    trial_kind(paths, config, &WorkerKind::Yara)
+}
+
+/// YARA 的编译检查（`rule check` / `rule import` / `rule enable`，ADR-0039 D92 第 2 点）：启动一个 `yara` 种类的 worker 发一个
+/// `compile_only` 的分类任务，带回 `classified`（编译错误的下标、代码与行号；没有错误时 `errors` 为空）。
+/// 与 [`trial_launch`] 相同的启动函数与沙箱配置；只读，不写任何文件、不读对象存储。源码清单不合规（契约的
+/// [`yara_task_is_valid`]）时调用方根本不该发：按 `WorkerFailed` 处理。
+pub(crate) fn trial_yara_compile(
+    paths: &ProductPaths<'_>,
+    config: &SandboxConfig,
+    yara: YaraTask,
+) -> Result<Classified, TrialError> {
+    use clairmap_platform::sandbox::Platform;
+    if matches!(Platform::current(), Platform::MacOs | Platform::Other) {
+        return Err(TrialError::Unsupported);
+    }
+    if !yara_task_is_valid(&yara) {
+        return Err(TrialError::WorkerFailed {
+            self_check_code: None,
+        });
+    }
+    worker::trial_compile(paths, config, yara)
 }
 
 fn trial_kind(

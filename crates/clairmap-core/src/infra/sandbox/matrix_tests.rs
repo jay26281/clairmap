@@ -200,6 +200,43 @@ fn faulted(faults: platform::test_faults::LaunchFaults) -> BrokerOptions {
 // 第 16.2 节：本机能跑的行
 // ----------------------------------------------------------------------
 
+/// `yara` 种类的试启动（ADR-0039 D92，落点 B：与其他种类同一套缓解策略，`mitigations_off = &[]`，不加系统调用）：
+/// 在任何环境里它的结果都应与 `selfcheck` 的试启动（[`trial_launch`]）一致——都成功，或因同一个原因失败。
+/// 三种最低等级各试一次；降级环境的各行在断言完自己的那一行之后也可以调它。
+fn assert_yara_kind_matches_selfcheck(paths: &ProductPaths<'_>, config: &SandboxConfig) {
+    let selfcheck = crate::infra::sandbox::trial_launch(paths, config, &[]);
+    let yara = crate::infra::sandbox::trial_yara_kind(paths, config);
+    match (selfcheck, yara) {
+        (Ok(_), Ok(())) => {}
+        (Err(expected), Err(actual)) => {
+            assert_eq!(
+                std::mem::discriminant(&expected),
+                std::mem::discriminant(&actual),
+                "yara 种类与 selfcheck 的试启动失败原因不同：{expected:?} 对 {actual:?}"
+            );
+        }
+        (expected, actual) => {
+            panic!("yara 种类与 selfcheck 的试启动结果不一致：{expected:?} 对 {actual:?}")
+        }
+    }
+}
+
+/// `yara` 种类的试启动在三种最低等级下都与 `selfcheck` 一致（矩阵的 core 组在哪个环境里跑，这一行就在那个环境里成立）。
+#[test]
+fn matrix_sbx_004_yara_kind_trial_matches_selfcheck_at_every_minimum() {
+    // REQ: SBX-004、EXT-003
+    let exe = need_worker!();
+    within(Duration::from_secs(240), move || {
+        let install = super::tests::Install::new(&exe, true);
+        let data = tempfile::tempdir().expect("数据目录");
+        for min in MINIMUMS {
+            let mut config = super::tests::config(1, 30);
+            config.min_level = min;
+            assert_yara_kind_matches_selfcheck(&install.paths(data.path()), &config);
+        }
+    });
+}
+
 /// Windows，正常（排除登记已在、没有机器级转储配置）：L3，三种最低等级都运行，不降级、不提示。
 ///
 /// 例外是缓解策略用单值形式的旧系统（Server 2016，14393）：那里用 lowbox 令牌创建进程时系统不接受缓解策略属性，

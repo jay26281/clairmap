@@ -1217,6 +1217,9 @@ pub enum Reason {
     WorkerUnavailable,
     /// 尝试被中断（启动恢复、运行中止）。
     Interrupted,
+    /// YARA 规则源码在 worker 里编译失败（切片 8，ADR-0039 D92 第 4 点；不重试：同一规则集对每份文档都编译不过）。
+    /// 只出现在 `classify` 任务上；规则包里的哪条规则出错由 `rule check` 报告。
+    YaraCompile,
 }
 
 impl Reason {
@@ -2359,6 +2362,7 @@ mod tests {
             ),
             (Reason::WorkerUnavailable, "worker_unavailable", false, true),
             (Reason::Interrupted, "interrupted", false, false),
+            (Reason::YaraCompile, "yara_compile", false, false),
         ];
         for (reason, name, retryable, run_level) in all {
             assert_eq!(lit(reason), name);
