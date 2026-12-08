@@ -54,6 +54,7 @@ pub const USAGE: &str = "用法：cargo xtask bench-extract [选项]
   --threads <N>      线程数；只支持 1（基准是单线程的，缺省 1）
   --by-pack          另给各内置包的耗时占比（每个包只跑前 4 MiB 样本，不是整段）
   --single-doc       整段文本作为一份文档喂入（缺省按每份 4 MiB 分文档）
+  --by-rule          另给逐条规则的耗时（同一份 4 MiB 样本，每次只启用一条规则；找热点用）
   --corpus <目录>    改读本机的一个日志语料目录（按日志形态切块，每个文件一份文档，不带基准词典；
                      只输出数量与耗时，不输出文本；不与 --by-pack 同用）
 
@@ -72,6 +73,8 @@ pub struct Options {
     pub dict_terms: u64,
     pub threads: u32,
     pub by_pack: bool,
+    /// 逐条规则单独计时（找热点）。
+    pub by_rule: bool,
     pub single_doc: bool,
     /// 改读本机的日志语料目录（排查真实日志形态的吞吐用）。
     pub corpus: Option<PathBuf>,
@@ -88,7 +91,7 @@ pub fn parse(args: &[String]) -> Result<Options> {
                 bail!("{arg} 后面缺少值\n\n{USAGE}");
             }
             index += 2;
-        } else if arg == "--by-pack" || arg == "--single-doc" {
+        } else if arg == "--by-pack" || arg == "--by-rule" || arg == "--single-doc" {
             index += 1;
         } else {
             bail!("未知参数：{arg}\n\n{USAGE}");
@@ -117,6 +120,7 @@ pub fn parse(args: &[String]) -> Result<Options> {
         bail!("--threads 只支持 1（基准是单线程的）：{threads}");
     }
     let by_pack = args.iter().any(|arg| arg == "--by-pack");
+    let by_rule = args.iter().any(|arg| arg == "--by-rule");
     let corpus = args
         .iter()
         .position(|arg| arg == "--corpus")
@@ -129,6 +133,7 @@ pub fn parse(args: &[String]) -> Result<Options> {
         dict_terms,
         threads: 1,
         by_pack,
+        by_rule,
         single_doc: args.iter().any(|arg| arg == "--single-doc"),
         corpus,
     })
@@ -828,14 +833,107 @@ fn run(options: &Options) -> Result<()> {
         elapsed,
         text_bytes,
     )?;
-    if options.by_pack {
+    if options.by_pack || options.by_rule {
         let generated = Generated {
             blocks,
             dictionary,
             terms: Vec::new(),
             bytes: text_bytes,
         };
-        run_by_pack(&generated)?;
+        if options.by_pack {
+            run_by_pack(&generated)?;
+        }
+        if options.by_rule {
+            run_by_rule(&generated)?;
+        }
+    }
+    Ok(())
+}
+
+/// `--by-rule`：逐条规则单独计时。同一份 4 MiB 样本，每次只启用一条规则（其余规则与关键词词典都停用），
+/// 按耗时从大到小列出，并给出“全部停用”的固定开销作对照。单条规则单独跑的耗时与它在整包里的边际耗时不同
+/// （门控与预筛按整包算），只用来找热点。
+fn run_by_rule(generated: &Generated) -> Result<()> {
+    println!("\n## 逐条规则的耗时（--by-rule）\n");
+    println!(
+        "同一份 {:.2} MiB 样本，每次只启用一条规则（其余规则与关键词词典都停用）；按耗时从大到小排列，只列耗时 ≥ 1 ms 的规则。",
+        PER_PACK_SAMPLE_BYTES as f64 / (1024.0 * 1024.0)
+    );
+    let mut sample_bytes = 0_usize;
+    let mut sample_end = 0_usize;
+    for (index, block) in generated.blocks.iter().enumerate() {
+        sample_bytes += block.text.len();
+        sample_end = index + 1;
+        if sample_bytes >= PER_PACK_SAMPLE_BYTES {
+            break;
+        }
+    }
+    let sample = &generated.blocks[..sample_end];
+    let sample_mib = sample_bytes as f64 / (1024.0 * 1024.0);
+    let mut all_packs: Vec<String> = Vec::new();
+    let mut rules: Vec<(String, String)> = Vec::new();
+    for (file, text) in builtin::packs() {
+        let pack_id = file.trim_end_matches(".rules.toml").to_string();
+        let parsed = clairmap_rules::pack::parse_pack(text, &LoadLimits::BUILTIN)
+            .map_err(|issue| anyhow::anyhow!("内置包 {file} 不能按契约解析：{issue:?}"))?;
+        all_packs.push(pack_id.clone());
+        for rule in &parsed.rules {
+            if rule.enabled {
+                rules.push((pack_id.clone(), rule.id.clone()));
+            }
+        }
+    }
+    let all_rules: Vec<String> = rules
+        .iter()
+        .map(|(pack_id, rule_id)| format!("{pack_id}/{rule_id}"))
+        .collect();
+    let mut rows: Vec<(String, Duration, u64)> = Vec::new();
+    for (pack_id, full_id) in rules.iter().map(|(pack_id, _)| pack_id).zip(&all_rules) {
+        let mut disabled: std::collections::BTreeSet<String> = all_packs
+            .iter()
+            .filter(|id| *id != pack_id)
+            .cloned()
+            .collect();
+        disabled.extend(all_rules.iter().filter(|id| *id != full_id).cloned());
+        disabled.insert("dict/bench.keywords".to_string());
+        let compiled = compile_builtin_disabled(vec![generated.dictionary.clone()], &disabled)?;
+        let (extraction, elapsed) = scan(&compiled.ruleset, sample, false)?;
+        rows.push((full_id.clone(), elapsed, extraction.mentions.len() as u64));
+    }
+    // 固定开销：全部规则与关键词词典都停用。
+    let mut disabled: std::collections::BTreeSet<String> = all_packs.iter().cloned().collect();
+    disabled.extend(all_rules.iter().cloned());
+    disabled.insert("dict/bench.keywords".to_string());
+    let compiled = compile_builtin_disabled(vec![generated.dictionary.clone()], &disabled)?;
+    let (_, fixed) = scan(&compiled.ruleset, sample, false)?;
+    rows.push(("（固定开销：全部规则停用）".to_string(), fixed, 0));
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let rules_total: Duration = rows
+        .iter()
+        .filter(|(name, _, _)| !name.starts_with('（'))
+        .map(|(_, elapsed, _)| *elapsed)
+        .sum();
+    println!(
+        "启用规则 {} 条，逐条单独计时的合计 {:.0} ms；固定开销 {:.0} ms（{:.1} MiB/s）。\n",
+        rules.len(),
+        rules_total.as_secs_f64() * 1000.0,
+        fixed.as_secs_f64() * 1000.0,
+        sample_mib / fixed.as_secs_f64().max(1e-9)
+    );
+    println!("| 规则 | 耗时 ms | MiB/s | 提及 |\n|---|---:|---:|---:|");
+    for (name, elapsed, mentions) in &rows {
+        if elapsed.as_secs_f64() * 1000.0 < 1.0 && !name.starts_with('（') {
+            continue;
+        }
+        let speed = if elapsed.is_zero() {
+            0.0
+        } else {
+            sample_mib / elapsed.as_secs_f64()
+        };
+        println!(
+            "| `{name}` | {:.1} | {speed:.2} | {mentions} |",
+            elapsed.as_secs_f64() * 1000.0
+        );
     }
     Ok(())
 }
@@ -1074,6 +1172,7 @@ mod tests {
                 dict_terms: DEFAULT_DICT_TERMS,
                 threads: 1,
                 by_pack: false,
+                by_rule: false,
                 single_doc: false,
                 corpus: None
             }
@@ -1084,6 +1183,7 @@ mod tests {
         assert!(parse_ok(&["--threads", "2"]).is_err());
         assert!(parse_ok(&["--mb"]).is_err());
         assert!(parse_ok(&["--by-pack"]).is_ok());
+        assert!(parse_ok(&["--by-rule"]).is_ok());
         assert!(parse_ok(&["--single-doc"]).is_ok());
         let corpus = parse_ok(&["--corpus", "logs"]).expect("--corpus 带目录");
         assert_eq!(corpus.corpus.as_deref(), Some(Path::new("logs")));
