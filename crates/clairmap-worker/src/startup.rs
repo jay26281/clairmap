@@ -137,8 +137,8 @@ pub(crate) struct ArgsInvalid;
 
 /// 解析固定参数（不含 argv\[0\]）：恰好两项，`<种类标识> <协议版本>`（规范第 3.4 节 H：命令行只含固定参数）。
 ///
-/// - 种类：`selfcheck`、`text`（切片 4，ADR-0035 D51）、`container`（切片 5，ADR-0036 D60）；开启 `test-kinds` 特性时
-///   另接受测试种类表里的标识（`crate::kinds::test`）；
+/// - 种类：`selfcheck`、`text`（切片 4，ADR-0035 D51）、`container`（切片 5，ADR-0036 D60）、`image`（切片 6）、`pdf`（切片 7）、
+///   `yara`（切片 8，ADR-0039 D92：YARA 分类）；开启 `test-kinds` 特性时另接受测试种类表里的标识（`crate::kinds::test`）；
 /// - 协议版本：十进制文本，必须与本构建的 [`WORKER_PROTOCOL_VERSION`] 逐字相同（不接受前导零、正号、空白）；
 /// - 只在 `test-kinds` 构建里、只对测试种类：可以有第三项 `unconfined`（[`Confinement::Unconfined`]）。
 pub(crate) fn parse_args(args: &[OsString]) -> Result<Launch, ArgsInvalid> {
@@ -178,6 +178,9 @@ fn parse_kind(kind: &str) -> Result<WorkerKind, ArgsInvalid> {
     }
     if kind == WorkerKind::Pdf.as_str() {
         return Ok(WorkerKind::Pdf);
+    }
+    if kind == WorkerKind::Yara.as_str() {
+        return Ok(WorkerKind::Yara);
     }
     #[cfg(feature = "test-kinds")]
     {
@@ -579,15 +582,26 @@ mod tests {
         );
     }
 
-    /// `yara` 种类（切片 8，ADR-0039 D92）只有接口，本构建没有它：按“不支持的种类”拒绝（参数无效），测试构建也一样。
+    /// 正式种类都按标识接受（切片 8 起含 `yara`，ADR-0039 D92）；正式种类永远不接受“不施加沙箱”的第三个参数。
     // REQ: EXT-003
+    // REQ: SBX-001
     #[test]
-    fn ext_003_the_yara_kind_is_not_registered_yet() {
+    fn ext_003_the_yara_kind_is_a_registered_production_kind() {
         let version = WORKER_PROTOCOL_VERSION.to_string();
-        assert_eq!(parse_args(&args(&["yara", &version])), Err(ArgsInvalid));
-        assert_eq!(parse_kind("yara"), Err(ArgsInvalid));
-        for registered in ["selfcheck", "text", "container", "image", "pdf"] {
-            assert!(parse_kind(registered).is_ok(), "{registered}");
+        for registered in ["selfcheck", "text", "container", "image", "pdf", "yara"] {
+            assert_eq!(
+                parse_args(&args(&[registered, &version])),
+                applied(parse_kind(registered).expect("种类"))
+            );
+        }
+        assert_eq!(parse_kind("yara"), Ok(WorkerKind::Yara));
+        assert_eq!(WorkerKind::Yara.as_str(), "yara");
+        assert_eq!(
+            parse_args(&args(&["yara", &version, "unconfined"])),
+            Err(ArgsInvalid)
+        );
+        for bad in ["Yara", "yar", "yara2", ""] {
+            assert_eq!(parse_kind(bad), Err(ArgsInvalid), "{bad}");
         }
     }
 

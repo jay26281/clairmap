@@ -160,6 +160,10 @@ kamadak-exif = "0.6"
 hayro = "=0.9.0"
 hayro-interpret = "=0.9.0"
 hayro-syntax = "=0.9.0"
+# YARA 分类（clairmap.yara，ADR-0039 D92；裁决 V1 的落点 B）：boreal 1.4.0（MIT OR Apache-2.0，纯 Rust，解释执行、不生成代码、
+# 不起线程、没有 C 依赖）。锁定精确版本（`=`）：升级要重做沙箱里的系统调用核对与许可证审计。关掉缺省特性：M1 只开 YARA 语言
+# 本身，不开任何模块（object、hash 等）。只进 clairmap-worker（WORKER_ONLY_PARSERS 把关），只在 `kinds/yara/engine/` 里使用。
+boreal = { version = "=1.4.0", default-features = false }
 schemars = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
