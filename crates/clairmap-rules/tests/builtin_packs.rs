@@ -12,6 +12,8 @@ use clairmap_rules::builtin;
 use clairmap_rules::engine::{Ruleset, RulesetInput, compile};
 use clairmap_rules::pack::{LoadLimits, LoadReport, PackOrigin, parse_pack};
 
+mod common;
+
 /// 按内置限额解析全部内置包。
 fn parsed_packs() -> Vec<(RulePack, PackOrigin)> {
     builtin::packs()
@@ -262,5 +264,61 @@ fn ext_006_m1_new_types_have_rules() {
         missing.is_empty(),
         "以下新类型没有启用的规则：{:?}",
         missing
+    );
+}
+
+/// `cred.url-userinfo-password` 兜住 `net.url` 丢掉的情形：userinfo 的口令里有 `#` 时整条 URL 判不合法，
+/// 嵌套的 credential 跟着没有；这条规则不挂 url 校验器，照常产出。口令里没有 `#` 时两条规则命中同一区间、同一类型，
+/// 只留一条。只有用户名、没有口令的 URL 不产出 credential。
+#[test]
+fn ext_002_url_password_survives_hash_in_userinfo() {
+    let (ruleset, _) = compiled();
+    let text = "取流地址 rtsp://cam_demo:Cam#Demo2026x@example.com:554/Streaming/Channels/101";
+    let extraction = common::lines(&ruleset, &[text]);
+    let credentials: Vec<_> = extraction
+        .mentions
+        .iter()
+        .filter(|mention| mention.entity_type == EntityType::Credential)
+        .collect();
+    assert_eq!(credentials.len(), 1, "口令里带 # 时仍要有一条 credential");
+    assert_eq!(credentials[0].raw, "Cam#Demo2026x");
+    assert_eq!(
+        credentials[0].rule,
+        "clairmap.credential/cred.url-userinfo-password"
+    );
+    assert!(
+        extraction
+            .mentions
+            .iter()
+            .all(|mention| mention.entity_type != EntityType::Url),
+        "整条 URL 带 # 的 userinfo 判不合法，不产出 url"
+    );
+
+    let extraction = common::lines(
+        &ruleset,
+        &["临时账号 http://alice:s3cr3t-demo@example.com/"],
+    );
+    let credentials: Vec<_> = extraction
+        .mentions
+        .iter()
+        .filter(|mention| mention.entity_type == EntityType::Credential)
+        .collect();
+    assert_eq!(credentials.len(), 1, "同一区间的 credential 只留一条");
+    assert_eq!(credentials[0].raw, "s3cr3t-demo");
+    assert!(
+        extraction
+            .mentions
+            .iter()
+            .any(|mention| mention.entity_type == EntityType::Url),
+        "口令合法时 URL 照常产出"
+    );
+
+    let extraction = common::lines(&ruleset, &["管理入口 https://admin@example.com:8443/"]);
+    assert!(
+        extraction
+            .mentions
+            .iter()
+            .all(|mention| mention.entity_type != EntityType::Credential),
+        "只有用户名的 URL 不产出 credential"
     );
 }

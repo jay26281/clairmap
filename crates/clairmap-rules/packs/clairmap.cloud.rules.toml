@@ -81,7 +81,7 @@ confidence = 0.65
 exclude = ['^(?i:true|false|null|none|changeme|example|your)$', '\$\{', '^<[^>]+>$']
 
 # `baidu_bce_secret_key`、`minio_secret_key`、`huawei_sk`、`ucloud_private_key`：键名里带厂商名的密钥（不是 PEM 私钥）。
-# 词表里 credential 没有 provider 属性（见 s8-b1 报告），厂商名只留在键里。
+# 厂商名从键路径正则的捕获组取，记在 credential 的 `provider` 上（词表 1.2.0 起 credential 有这个属性）。
 [rules.matcher]
 type = "key_value"
 key_pattern = '(?:^|[^0-9A-Za-z])(?i-u:(?P<prov>huawei|baidu|bce|bdyun|kingsoft|ksyun|ks3|volcengine|volc|jdcloud|jd_cloud|qiniu|ucloud|ctyun|ecloud|qingcloud|minio|ceph|cloudflare|vultr|linode|hetzner|scaleway|ibmcloud|ibm|oracle|oci|rackspace|upyun|wangsu|ksyun)[a-z0-9_-]*(?:secret[_-]?access[_-]?key|secret[_-]?key|private[_-]?key|api[_-]?secret|sk|secret))$'
@@ -92,23 +92,27 @@ value_group = "value"
 name = "credential_kind"
 value = "api_secret"
 
+[[rules.attributes]]
+name = "provider"
+group = "prov"
+
 [[rules.examples.positive]]
 text = "baidu_bce_secret_key = DemoBceSecret2026xxxxxxxx"
 expect = "DemoBceSecret2026xxxxxxxx"
 expect_normalized = "DemoBceSecret2026xxxxxxxx"
-expect_attributes = [{ name = "credential_kind", value = "api_secret" }]
+expect_attributes = [{ name = "credential_kind", value = "api_secret" }, { name = "provider", value = "baidu" }]
 
 [[rules.examples.positive]]
 text = "minio_secret_key = demoMinioSecretKey#2026"
 expect = "demoMinioSecretKey#2026"
 expect_normalized = "demoMinioSecretKey#2026"
-expect_attributes = [{ name = "credential_kind", value = "api_secret" }]
+expect_attributes = [{ name = "credential_kind", value = "api_secret" }, { name = "provider", value = "minio" }]
 
 [[rules.examples.positive]]
 text = "ucloud_private_key = DemoUcloudSk2026yyyy"
 expect = "DemoUcloudSk2026yyyy"
 expect_normalized = "DemoUcloudSk2026yyyy"
-expect_attributes = [{ name = "credential_kind", value = "api_secret" }]
+expect_attributes = [{ name = "credential_kind", value = "api_secret" }, { name = "provider", value = "ucloud" }]
 
 [[rules.examples.negative]]
 text = "aws_secret_access_key = demoAwsSecretKey2026"

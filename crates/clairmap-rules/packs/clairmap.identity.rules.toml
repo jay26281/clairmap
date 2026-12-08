@@ -516,3 +516,74 @@ text = "写成 alice at example.com 不是邮箱"
 
 [[rules.examples.negative]]
 text = "IP 形式的 alice@1.2.3.4 不是邮箱"
+
+# ---------------------------------------------------------------------------
+# vCard 二维码（`qr_code` 块按属性行拆成键值对，键路径是 `vcard.<属性名>`，参数不进键路径；见 rule-pack.md 第 4、6 节）
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "vcard.tel"
+name = "vCard 二维码里的手机号"
+category = "identity"
+severity = "medium"
+produces = "phone"
+confidence = 0.7
+validators = ["phone"]
+
+# 只取 TEL 属性的值：座机、传真（校验器不认的号码）由校验器挡掉；文本里的号码另由 id.phone-* 规则产出。
+[rules.matcher]
+type = "key_value"
+keys = ["tel"]
+key_pattern = '^vcard[.]TEL$'
+
+[[rules.examples.positive]]
+text = "BEGIN:VCARD\nTEL;TYPE=CELL:+8613800138000\nEND:VCARD"
+expect = "+8613800138000"
+expect_normalized = "+8613800138000"
+
+[[rules.examples.positive]]
+text = "BEGIN:VCARD\nVERSION:3.0\nitem1.TEL;TYPE=WORK,VOICE:13800138000\nEND:VCARD"
+expect = "13800138000"
+expect_normalized = "+8613800138000"
+
+[[rules.examples.negative]]
+text = "BEGIN:VCARD\nTEL;TYPE=CELL:010-12345678\nEND:VCARD"
+
+[[rules.examples.negative]]
+text = "BEGIN:VCARD\nTEL;TYPE=FAX:12345678\nEND:VCARD"
+
+[[rules.examples.negative]]
+text = "EMAIL;TYPE=INTERNET:john.doe@example.com"
+
+[[rules]]
+id = "vcard.email"
+name = "vCard 二维码里的邮箱"
+category = "identity"
+severity = "medium"
+produces = "email"
+confidence = 0.7
+validators = ["email"]
+
+[rules.matcher]
+type = "key_value"
+keys = ["email"]
+key_pattern = '^vcard[.]EMAIL$'
+
+[[rules.examples.positive]]
+text = "BEGIN:VCARD\nEMAIL;TYPE=INTERNET:john.doe@example.com\nEND:VCARD"
+expect = "john.doe@example.com"
+expect_normalized = "john.doe@example.com"
+
+[[rules.examples.positive]]
+text = "BEGIN:VCARD\nitem2.EMAIL;TYPE=HOME:Alice.Wang@Example.COM\nEND:VCARD"
+expect = "Alice.Wang@Example.COM"
+expect_normalized = "Alice.Wang@example.com"
+
+[[rules.examples.negative]]
+text = "BEGIN:VCARD\nEMAIL:john.doe\nEND:VCARD"
+
+[[rules.examples.negative]]
+text = "BEGIN:VCARD\nTEL;TYPE=CELL:+8613800138000\nEND:VCARD"
+
+[[rules.examples.negative]]
+text = "email = john.doe@example.com"

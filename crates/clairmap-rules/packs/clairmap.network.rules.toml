@@ -437,7 +437,6 @@ severity = "info"
 produces = "domain"
 confidence = 0.6
 validators = ["domain"]
-exclude = ['(?:^|\.)-', '-(?:\.|$)']
 
 # 只圈出域名形态：字母、标记、数字、下划线（内网）、连字符；IDNA、标签长度仍由校验器负责。
 [rules.matcher]

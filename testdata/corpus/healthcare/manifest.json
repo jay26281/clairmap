@@ -7173,10 +7173,13 @@
           "note": "本地用户口令密文，明文 Net#Adm2023"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "%^%#f5/Jihn_D[!}S6_MzxyU*Ks}F'16Ym^aW'ZDR+W;}a!(}>D2A`by%^%#",
           "where": "snmp-agent community read cipher",
-          "note": "SNMP 只读团体字密文，明文 llch_ro_2019"
+          "note": "SNMP 只读团体字密文，明文 llch_ro_2019",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "ip",
@@ -7203,16 +7206,22 @@
           "note": "本地用户口令密文，明文 Core#Net2024"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "%^%#l[Q4gu+F+5Wvj)mM`vk`&8ZZ*<+7Q=sgsz0iHGAwc<T;;[MU=0S9tAq[%^%#",
           "where": "super password level 15 cipher",
-          "note": "super 口令密文"
+          "note": "super 口令密文",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "%^%#-JtB`AMM1\\D,!jy<'Pm_d|OsmC6{v6C=+3ze/r{[7Eylv7DAALsx%^%#",
           "where": "snmp-agent community read cipher",
-          "note": "SNMP 只读团体字密文，明文 llch_ro_2019"
+          "note": "SNMP 只读团体字密文，明文 llch_ro_2019",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "credential",
@@ -7266,22 +7275,31 @@
           "note": "enable secret 哈希，明文 Yb#Enable2024"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "14391D084F3D2879747A60",
           "where": "username noc password 7",
-          "note": "type 7 可逆密文，明文 Noc#Yb2023"
+          "note": "type 7 可逆密文，明文 Noc#Yb2023",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "0127070718270A0C29754C5B495743",
           "where": "tacacs server TACACS1 key 7",
-          "note": "TACACS+ 共享密钥（type 7 可逆），明文 Tac#LlchYb2024"
+          "note": "TACACS+ 共享密钥（type 7 可逆），明文 Tac#LlchYb2024",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "142106124F3D2879747A67",
           "where": "line vty 0 4 password 7",
-          "note": "VTY 口令（type 7 可逆），明文 Vty#Yb2024"
+          "note": "VTY 口令（type 7 可逆），明文 Vty#Yb2024",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "credential",
@@ -7393,16 +7411,22 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "ENC SH2iq2tkV6b6Fbl4JqtEMQ1dfa6DhuHMtPcK5kgfb3wFMzB8P20EaAqX+9FKTE=",
           "where": "config system admin: admin password ENC",
-          "note": "管理员口令哈希，明文 Fw#Admin2024"
+          "note": "管理员口令哈希，明文 Fw#Admin2024",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "ENC DgtV1WEjWSNEr/M+iDvF9ncYIEU=",
           "where": "vpn ipsec phase1-interface psksecret ENC",
-          "note": "IPsec 预共享密钥密文（可逆），明文 Psk#LlchRhin2024"
+          "note": "IPsec 预共享密钥密文（可逆），明文 Psk#LlchRhin2024",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "credential",
@@ -7457,10 +7481,13 @@
       ],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "01000000D08C9DDF0115D1118C7A00C04FC297EB010000000AE581A2DB3570902C1F499601C01176000000000800000070007300770000001066000000010000200000005B8471CAB91425FEC609B5B49345E560CAA95C3589B9BBCA04D57B5133621855000000000E80000000020000200000006BB14C4D30B7AF1016AEA6FEDA700F07CA52878A5F226DD43C68B9A344F59035200000004513A746D9A3B13813B1474F76E6AC79DD9CCD1855B80C99C085700E15976FB34000000096E70C704C633343D21DB42C008DA30E934492017F628EF5174D7F87A34A7F5272348A0708A85DF9FCDED364B8C0EF6725444CF427E5389261D0358300FAEEFA",
           "where": "password 51:b（DPAPI 口令密文）",
-          "note": "明文为域管理员口令，blob 内容虚构"
+          "note": "明文为域管理员口令，blob 内容虚构",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -7696,10 +7723,13 @@
       ],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "b9RE7/N8uboMHh6O21x4/A19/47oAZdHqTACfi7MZEXx4zp3mudlnoImAQ==",
           "where": "[CONNECTION:AUTHENTICATION] Password",
-          "note": "Xshell 口令密文，明文 Ora#His2022；密钥由 Windows 用户名与 SID 派生"
+          "note": "Xshell 口令密文，明文 Ora#His2022；密钥由 Windows 用户名与 SID 派生",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -7724,10 +7754,13 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "02:1574d90ad8424bc7ee40b3afed5718776854eb483ee1e323d386d2a262a1917eb364e327abc661c21b4ec5fb9fe2ef4beb8c37608d8a14a68065e781360dc363",
           "where": "S:\"Password V2\"",
-          "note": "SecureCRT 口令密文（AES-256-CBC），明文 Pacs#Root2023"
+          "note": "SecureCRT 口令密文（AES-256-CBC），明文 Pacs#Root2023",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -7752,10 +7785,13 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "WaKkkZidjuvSnOOc",
           "where": "[Passwords] ssh2222:ops_linhao@10.121.1.20",
-          "note": "主密码模式 AES-CFB8 密文，明文 Ops#Jump2024"
+          "note": "主密码模式 AES-CFB8 密文，明文 Ops#Jump2024",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -7785,10 +7821,13 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "dF6dgL07c5R/SAzFlBmCi2r1fWLp0/4x",
           "where": "password",
-          "note": "FinalShell 口令密文（格式正确的虚构密文），明文 Ih#Root2024"
+          "note": "FinalShell 口令密文（格式正确的虚构密文），明文 Ih#Root2024",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -7813,16 +7852,22 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "5624353B9AE5D382723C521015F575F7",
           "where": "HIS统计只读 Password",
-          "note": "Navicat 口令密文（AES），明文 Hs#Ro2024q3"
+          "note": "Navicat 口令密文（AES），明文 Hs#Ro2024q3",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "EB655EC5C0EE823EB0D91AE785A7A74B",
           "where": "互联网医院-生产 SSH_Password",
-          "note": "SSH 隧道口令密文，明文 Ops#Jump2024"
+          "note": "SSH 隧道口令密文，明文 Ops#Jump2024",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",

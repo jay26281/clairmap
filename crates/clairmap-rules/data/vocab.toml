@@ -8,7 +8,7 @@
 #   内置包必须零告警；
 # - `tags` 是规则与词典里可用的标签；现在是空表：空表不检查标签，标签词表随规范回写再定。
 format_version = 1
-version = "1.1.0"
+version = "1.2.0"
 tags = []
 
 # ---------------------------------------------------------------------------
@@ -360,6 +360,7 @@ values = [
     "appid",
     "original_id",
     "biz",
+    "wx_biz",
     "corp",
     "client_id",
     "merchant",
@@ -606,6 +607,7 @@ name = "credential_kind"
 values = [
     "password",
     "default_password",
+    "device_local",
     "passphrase",
     "pin",
     "otp",
@@ -647,6 +649,11 @@ name = "strength"
 [[attributes]]
 entity_type = "credential"
 name = "default_for"
+
+# 口令或密钥属于哪个平台、厂商或服务（云厂商的 SK、开放平台的 AppSecret 等）；自由取值，与 access_key 的 provider 同义。
+[[attributes]]
+entity_type = "credential"
+name = "provider"
 
 [[attributes]]
 entity_type = "access_key"
