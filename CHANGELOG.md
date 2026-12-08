@@ -279,6 +279,7 @@
 - 切片 8b（b8）：集成后的规则补齐、词表三项与语料标注按本体改（裁决 V18）：
   - 词表 1.2.0：`credential` 加 `provider`，`credential_kind` 加 `device_local`，`app_id.id_kind` 加 `wx_biz`（只登记，`__biz` 的规范值未定，暂无规则用它）；ontology.md 2.4 同步。
   - 规则 7 条新增、3 条修正：`cred.url-userinfo-password`（URL 的 userinfo 里的口令，不依赖整条 URL 合法）、`wifi.psk`、`otpauth.seed`、`vcard.tel`、`vcard.email`、`mecard.url`、`vcard.url`；`cfg.securecrt-password` 按真实的键路径改写，新增 `cfg.mobaxterm-password`；SecretManager 的 SecretKey 键带 `provider`；设备包的 11 条登录口令改 `credential_kind = device_local`；小程序名称的三条规则不再带“（微信小程序）”这类括注（平台与 `mp_kind` 在属性里）。启用规则 415 → 423 条。
+  - 合并前审查的修正（用户可见的三处）：`extract run` 在分类阶段收到 Ctrl-C 时以 `interrupted` 收尾、退出码 130（之前被当成正常完成，退出码 0），进行中的分类照常提交，`remaining` 计入还排着的分类任务；`dict remove` 的 ID 先按反向域名的形态校验，不合规时报用法错误（之前要到写审计时才失败，显示“审计写入失败”）；`doctor` 在带项目装配规则集失败时退回只按全局库检查，规则包的检查不再整段消失。
   - 语料标注按本体改（`testdata/corpus` 的 12 个 manifest 与 `testdata/extract-samples` 的 manifest，共 200 条）：可逆密文从 `password_hash` 改为 `credential` + `storage = obfuscated` 188 条（远程工具 84、网络设备配置 104），Apple Team ID 的规范值小写 1 条，小程序去括注 11 条。`eval-extract`（自造语料，不做 OCR）：合计召回 51.5% → 52.5%、精确率 12.7% → 12.8%；credential 55.2% → 58.8%；password_hash 49.4% → 87.7%，精确率 34.3% → 27.5%（Navicat 的 32 位十六进制密文在同一区间被两条规则命中，是切片 9 的仲裁问题）。
 - M2 第一包：语义分析（LLM）模块（ADR-0041，D107–D113；需求清单 v0.16）：
   - 模型配置（LLM-001）：OpenAI 兼容（Chat Completions）与 Anthropic（Messages）两种协议，多套配置与缺省；配置在全局库 `llm_config`；API Key 只经 `--api-key-stdin` 或 `--api-key-env`，存在加密的全局库，输出只有 `has_api_key`。

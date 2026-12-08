@@ -226,7 +226,7 @@
 #### 2. 与正文不一致、裁决里没有的地方
 
 1. D93 第 9 点：处理链里每次抽取尝试要列“规则集指纹前 12 位、提及数”。`ChainAttempt` 没有这两个字段，`doc show` 的处理链只列时间、阶段、代次、结果、原因、耗时；规则集指纹与按类型的提及数在 `doc show` 的“抽取”一节，是整份文档的。
-2. D93 第 8 点：Ctrl-C。核心有中断标志（`ExtractRequest::interrupt`），中断的运行以 `interrupted` 收尾、运行中的任务放回队列（有测试）；CLI 没有装信号处理，所以现在 Ctrl-C 走的是进程被杀的路径（进行中的文档不提交，下次启动时恢复），接信号随 8b。8b 已接：`extract run` 执行前经平台层的 `interrupt::install` 装处理（Windows 的 Ctrl-C 与 Ctrl-Break，Unix 的 `SIGINT` 与 `SIGTERM`），标志经 `Engine::with_interrupt` 交给 `ExtractRequest::interrupt`；第一次只置标志、以 `interrupted` 收尾并以 130 退出，第二次立即以 130 结束进程；导入与解析（含解析之后的自动抽取）还没有中断机制，不装。
+2. D93 第 8 点：Ctrl-C。核心有中断标志（`ExtractRequest::interrupt`），中断的运行以 `interrupted` 收尾、运行中的任务放回队列（有测试）；CLI 没有装信号处理，所以现在 Ctrl-C 走的是进程被杀的路径（进行中的文档不提交，下次启动时恢复），接信号随 8b。8b 已接：`extract run` 执行前经平台层的 `interrupt::install` 装处理（Windows 的 Ctrl-C 与 Ctrl-Break，Unix 的 `SIGINT` 与 `SIGTERM`），标志经 `Engine::with_interrupt` 交给 `ExtractRequest::interrupt`；第一次只置标志、以 `interrupted` 收尾并以 130 退出，第二次立即以 130 结束进程；导入与解析（含解析之后的自动抽取）还没有中断机制，不装。分类阶段收到中断时（抽取阶段已经结束），进行中的分类照常提交，不再认领新任务，运行以 interrupted 收尾（合并前审查的修正：之前被当成正常完成，退出码 0）。
 3. D94 第 1 点、D98 第 5、6 点：外部引用打出的文档标签 `source` 列写 `rule`（8a 的标签都是 `rule`），标签 ID 按 `external_ref` 计算、`rule` 列为空。D98 第 6 点说 `qr_code` 块也走 `Matcher::KeyValue`：没有实现，键值匹配器只跑 `key_value` 与 `metadata` 块。
 4. D96 第 6 点：内置包 13 个文件里，8a 只有 5 个有内容（网络 16 条、身份 11、金融 1、凭据 161、组织 1，共 190 条规则、862 个样例，产出 15 个类型）；web、mobile、system、cloud、device、config、examples、preview 八个是空包，随 8b。`example_ranges` 的机制已实现（跨包按类型合并、命中封顶 0.3），但没有数据。
 5. D97：8a 只有格式、空的数据文件（九个 `*.dict.toml`，`registry.toml` 的平台表为空）与两张表 `ext_dictionary` / `ext_project_dict`；`dict` 命令、两级词典、`match_keys` 随 8b。包里的词典只有 `kind = "keywords"` 一种被引擎使用。
@@ -281,7 +281,7 @@
 | V16 `qr_code` 走 `KeyValue` | 已实现（b5）：按内容拆成键值（WIFI、MECARD、vCard、otpauth），值去转义后进规范化，`raw` 保留原文写法；七条内置规则随 b8 进包 | rule-pack.md 第 4 节 |
 | V16 七个没有规则的类型 | 只写有确定性线索的规则；M1 新增的 9 个类型（service、web_path、app_id、mini_program、official_account、social_account、mobile_app、public_key、filing_number）都有了规则，新样本目录 `testdata/extract-samples/`（44 个文件、621 个埋设值）。person、account、host、organization、business_system、department、certificate 在自由文本里召回仍很低（0–21%），主因是引擎拿不到表格的表头或行上下文、键值取不到键路径里的值 | 留给引擎的后续切片 |
 | V16 吞吐的规则写法改造 | b3 改写了 8a 五个包里的 IPv6 / CIDR 多分支、纯字符类的哈希与云密钥、每块必跑的域名规则，规则改造本身 +1–2%，十个降噪过滤器占 −6% | 吞吐见下面“数字” |
-| V16 规范化的遗留 | b5：URL 规范值删跟踪参数；域名标签首尾是连字符的判无效，另拒嵌套 A 标签；UTS-46 官方向量已跑（6,389 行里照期望核对 6,190 行、按关着的选项跳过 174 行、多拦 23 行）；`userinfo` 里的 `#` 不改（符合 WHATWG），漏掉的口令由 b8 的 `cred.url-userinfo-password` 补 | `canon_v` 仍为 1 |
+| V16 规范化的遗留 | b5：URL 规范值删跟踪参数；域名标签首尾是连字符的判无效，另拒嵌套 A 标签；UTS-46 官方向量已跑（6,389 行里照期望核对 6,190 行、按关着的选项跳过 174 行、多拦 23 行）；`userinfo` 里的 `#` 不改（符合 WHATWG），漏掉的口令由 b8 的 `cred.url-userinfo-password` 补 | `canon_v` 仍为 1。各类型的规范值规则随该类型所在阶段冻结：canon v1 在 M1 验收前仍可改，改动随黄金样例一起提交（b5 改了 URL 的跟踪参数与域名的首尾连字符）；M1 发布后再改冻结规则必须升 canon_v |
 | V17 Ctrl-C | 已接 `extract run`：第一次只置标志、以 `interrupted` 收尾、退出码 130（`SIGTERM` 143），第二次立即退出；导入、解析与解析后的自动抽取不接 | 用户已过目；传到子 worker 的手工核对见“遗留” |
 | V18 门槛 | 暂不定：**评测门槛与吞吐目标待用户定**。CI 只按下降幅度把关（合计召回或精确率下降超过 1 个百分点、埋入数 ≥ 30 的类型召回下降超过 3 个百分点即失败），门槛只在报告里标注；需求清单的 EXT-001、EXT-006、EXT-008、ARC-012 的目标值本轮不动 | 主会话带全量评测的数字再请用户定 |
 | V18 公开语料 | 数据不入库，只入转换脚本（`testdata/tools/pubeval/`，第二批是 openpii 中文子集与 Samsung CredData 的脚本）；PRISM（GPL）不用；Nemotron-PII 暂不下 | 公开语料的数字见下面 |
