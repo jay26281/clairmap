@@ -98,4 +98,22 @@ mod tests {
             NoiseVerdict::Keep
         );
     }
+
+    #[test]
+    fn ext_008_openapi_example_edge_inputs() {
+        // REQ: EXT-008
+        for (value, line) in [
+            ("", ""),
+            ("a", "a"),
+            ("口令", "说明：口令"),
+            ("", "example: "),
+        ] {
+            assert_eq!(judge(value, line), NoiseVerdict::Keep, "{line}");
+        }
+        // 非 ASCII 的值照样按键名判
+        assert_eq!(
+            judge("示例口令", "example: 示例口令"),
+            NoiseVerdict::Example
+        );
+    }
 }

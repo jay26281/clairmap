@@ -5,10 +5,13 @@
 //! 片段）；按本仓库写法改写，不照搬代码。
 //!
 //! 文档与测试里的假密钥常是 `ABCDEFGHIJKLMNOPQRST`、`0123456789abcdef0123456789abcdef`、`qwertyuiopasdfghjkl`、
-//! `abcdabcdabcdabcd`。判据：整个值（不分大小写）是某条顺序串的连续一段，或是周期不超过 4 的片段重复三遍以上。
+//! `abcdabcdabcdabcd`。判据（不分大小写）：
 //!
-//! 只看访问密钥、口令哈希，以及至少 12 个字符的凭据：短的 `123456`、`qwerty`、`abcdef` 是真实世界的弱口令，
-//! 是要报出来的发现（GRF-002），不在这里压。整串同一字符的由 [`super::placeholder`] 处理。
+//! - 访问密钥与口令哈希（至少 8 个字符）：整个值是某条顺序串（字母表、数字、十六进制、base64 字母表、键盘行）的连续一段，
+//!   或是键盘列串（`1qaz2wsx…`），或是周期不超过 4 的片段重复三遍以上；
+//! - 凭据（至少 20 个字符）：只认字母表或十六进制的顺序串（`abcdefghijklmnopqrst`、`0123456789abcdef0123…`）。
+//!   键盘串、短周期重复与纯数字串（`1qaz2wsx3edc4rfv`、`123123123123`、`abcabcabcabc`、`123456789012`）是真实世界常见的
+//!   弱口令，是要报出来的发现（GRF-002），不在这里压。整串同一字符的由 [`super::placeholder`] 处理。
 
 use clairmap_contracts::ontology::EntityType;
 
@@ -19,7 +22,14 @@ pub(crate) static SEQUENTIAL_VALUE: SequentialValue = SequentialValue;
 pub(crate) const NAME: &str = "sequential_value";
 
 /// 凭据要看的最短长度（字符）。
-const MIN_CREDENTIAL_LEN: usize = 12;
+const MIN_CREDENTIAL_LEN: usize = 20;
+
+/// 凭据只认的顺序串：字母表、十六进制（小写）。
+const CREDENTIAL_SEQUENCES: [&str; 3] = [
+    "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz",
+    "zyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcba",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+];
 
 /// 顺序串（小写）。值是其中某一条的连续一段就算顺序串。
 const SEQUENCES: [&str; 8] = [
@@ -46,17 +56,32 @@ impl NoiseFilter for SequentialValue {
 
     fn judge(&self, ctx: &NoiseContext<'_>) -> NoiseVerdict {
         let value = ctx.value.trim();
-        let applies = match ctx.entity_type {
-            EntityType::AccessKey | EntityType::PasswordHash => value.len() >= 8,
-            EntityType::Credential => value.chars().count() >= MIN_CREDENTIAL_LEN,
+        if !value.is_ascii() {
+            return NoiseVerdict::Keep;
+        }
+        let sequential = match ctx.entity_type {
+            EntityType::AccessKey | EntityType::PasswordHash => {
+                value.len() >= 8 && is_sequential(value)
+            }
+            EntityType::Credential => {
+                value.len() >= MIN_CREDENTIAL_LEN && is_credential_sequence(value)
+            }
             _ => false,
         };
-        if applies && value.is_ascii() && is_sequential(value) {
+        if sequential {
             NoiseVerdict::Example
         } else {
             NoiseVerdict::Keep
         }
     }
+}
+
+/// 凭据的顺序串：字母表或十六进制的连续一段。
+fn is_credential_sequence(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    CREDENTIAL_SEQUENCES
+        .iter()
+        .any(|sequence| sequence.contains(&lower))
 }
 
 fn is_sequential(value: &str) -> bool {
@@ -100,9 +125,10 @@ mod tests {
         for (entity_type, value) in [
             (EntityType::AccessKey, "ABCDEFGHIJKLMNOPQRST"),
             (EntityType::Credential, "0123456789abcdef0123456789abcdef"),
-            (EntityType::Credential, "qwertyuiopasdfghjkl"),
-            (EntityType::Credential, "1qaz2wsx3edc4rfv"),
-            (EntityType::Credential, "abcdabcdabcdabcd"),
+            (EntityType::Credential, "ABCDEFGHIJKLMNOPQRSTUV"),
+            (EntityType::AccessKey, "qwertyuiopasdfghjkl"),
+            (EntityType::AccessKey, "1qaz2wsx3edc4rfv"),
+            (EntityType::PasswordHash, "abcdabcdabcdabcd"),
             (EntityType::PasswordHash, "12345678901234567890123456789012"),
             (EntityType::AccessKey, "zyxwvutsrqponmlk"),
         ] {
@@ -118,6 +144,16 @@ mod tests {
             (EntityType::Credential, "123456"),
             (EntityType::Credential, "qwerty"),
             (EntityType::Credential, "abcdef123"),
+            // 键盘串、短周期重复与纯数字串的凭据是常见弱口令，不压
+            (EntityType::Credential, "1qaz2wsx3edc"),
+            (EntityType::Credential, "1qaz2wsx3edc4rfv"),
+            (EntityType::Credential, "123123123123"),
+            (EntityType::Credential, "abcabcabcabc"),
+            (EntityType::Credential, "123456789012"),
+            (EntityType::Credential, "qwertyuiopasdfghjklzxc"),
+            (EntityType::Credential, "abcdabcdabcdabcdabcdabcd"),
+            // 凭据不到 20 个字符的顺序串也不压
+            (EntityType::Credential, "abcdefghijklmnop"),
             (EntityType::AccessKey, "AKIAPYV5HL5PX8MAN3Y1"),
             (
                 EntityType::Credential,
@@ -130,6 +166,25 @@ mod tests {
             (EntityType::Url, "abcdefghijklmnop"),
         ] {
             assert_eq!(judge(entity_type, value), NoiseVerdict::Keep, "{value}");
+        }
+    }
+
+    #[test]
+    fn ext_008_sequential_value_edge_inputs() {
+        // REQ: EXT-008
+        for entity_type in [
+            EntityType::AccessKey,
+            EntityType::Credential,
+            EntityType::PasswordHash,
+        ] {
+            for value in [
+                "",
+                "a",
+                "密钥密钥密钥密钥密钥密钥密钥密钥密钥密钥",
+                "abcdefgh口令",
+            ] {
+                assert_eq!(judge(entity_type, value), NoiseVerdict::Keep, "{value}");
+            }
         }
     }
 }

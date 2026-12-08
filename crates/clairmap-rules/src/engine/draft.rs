@@ -5,6 +5,8 @@
 //!
 //! 收尾的顺序与计数（`ExtractStats`，`candidates = 留下的 + suppressed + dropped_oversize + dropped_invalid + duplicates`）：
 //!
+//! 0. （成为草稿之前，匹配器里）超过 `max_len` 的计 `dropped_oversize`；校验器不通过、不到熵值下限（`min_entropy`）的
+//!    计 `dropped_invalid`；
 //! 1. 降噪过滤器（EXT-008，8a 是空表）：压掉的计 `suppressed`；
 //! 2. 规范化：`NotDeterministic` 没有规范值；密钥类型等解析器给出的指纹（会话结束时再算）；
 //!    其余失败计 `dropped_invalid`；

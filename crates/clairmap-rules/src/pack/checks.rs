@@ -218,6 +218,25 @@ mod tests {
                     && issue.rule.as_deref() == Some("r"))
         );
 
+        // 熵值下限：NaN、无穷与负数都拒；端点 0 与 8 可以
+        for bad_entropy in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.5] {
+            let mut entropy = rule();
+            entropy.min_entropy = Some(bad_entropy);
+            assert_eq!(
+                static_rule_issues(&entropy, 0)
+                    .into_iter()
+                    .filter_map(|issue| issue.field)
+                    .collect::<Vec<_>>(),
+                ["rules[0].min_entropy"],
+                "{bad_entropy}"
+            );
+        }
+        for good_entropy in [0.0, 8.0, 3.5] {
+            let mut entropy = rule();
+            entropy.min_entropy = Some(good_entropy);
+            assert!(static_rule_issues(&entropy, 0).is_empty(), "{good_entropy}");
+        }
+
         let mut weight = rule();
         weight.context = Some(ContextBoost {
             keywords: vec!["k".into()],

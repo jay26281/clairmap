@@ -1694,6 +1694,74 @@ text = "4111111111111112"
     assert_eq!(extraction.stats.candidates, 2);
 }
 
+/// 熵值下限（`min_entropy`）：不到下限的候选丢弃并计 dropped_invalid；声明 partial 的规则与号码类的掩码值不查熵。
+#[test]
+fn ext_008_min_entropy_drops_low_entropy_and_skips_partial() {
+    let pack = test_pack(
+        r#"
+[[rules]]
+id = "tok"
+name = "tok"
+category = "credential"
+severity = "high"
+produces = "access_key"
+min_entropy = 3.0
+[rules.matcher]
+type = "regex"
+pattern = "tok_(?P<v>[0-9A-Za-z]{8,64})"
+value_group = "v"
+[[rules]]
+id = "part"
+name = "part"
+category = "credential"
+severity = "high"
+produces = "access_key"
+min_entropy = 3.0
+[rules.matcher]
+type = "regex"
+pattern = "part_(?P<v>[0-9A-Za-z]{8,64})"
+value_group = "v"
+[[rules.attributes]]
+name = "partial"
+value = "true"
+[[rules]]
+id = "phone"
+name = "phone"
+category = "identity"
+severity = "medium"
+produces = "phone"
+min_entropy = 3.9
+[rules.matcher]
+type = "regex"
+pattern = "(?:^|[^0-9])(?P<v>1[3-9][0-9*]{9})(?:[^0-9]|$)"
+value_group = "v"
+"#,
+    );
+    let (ruleset, report) = compile(&[pack]);
+    assert!(
+        report.errors.is_empty() && warnings_except_samples(&report).is_empty(),
+        "{:?} {:?}",
+        report.errors,
+        report.warnings
+    );
+    let extraction = lines(
+        &ruleset,
+        &[
+            "tok_aaaaaaaaaaaa tok_Xq7Lm2Pz9Rt4Wb8K part_bbbbbbbbbbbb 手机 138****1234 备用 13912345678",
+        ],
+    );
+    let mut raws: Vec<&str> = extraction
+        .mentions
+        .iter()
+        .map(|mention| mention.raw.as_str())
+        .collect();
+    raws.sort_unstable();
+    // 低熵的 tok_ 值与完整手机号（11 个字符的熵最多 log2(11) ≈ 3.46）被丢；partial 与掩码号不查
+    assert_eq!(raws, ["138****1234", "Xq7Lm2Pz9Rt4Wb8K", "bbbbbbbbbbbb"]);
+    assert_eq!(extraction.stats.dropped_invalid, 2);
+    assert_eq!(extraction.stats.candidates, 5);
+}
+
 #[test]
 fn ext_001_deadline_returns_timeout() {
     let pack = test_pack(IP_RULE);

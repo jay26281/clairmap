@@ -14,7 +14,7 @@
 //! 的摘要记法处理，这里不重复。只看凭据、访问密钥与口令哈希。
 
 use super::hash_like_commit::is_secret_type;
-use super::util::any_occurrence;
+use super::util::{any_occurrence, ends_with_ignore_case, tail};
 use super::{NoiseContext, NoiseFilter, NoiseVerdict, suppress};
 
 pub(crate) static LOCKFILE_HASH: LockfileHash = LockfileHash;
@@ -22,6 +22,9 @@ pub(crate) static LOCKFILE_HASH: LockfileHash = LockfileHash;
 pub(crate) const NAME: &str = "lockfile_hash";
 
 const SRI_PREFIXES: [&str; 4] = ["sha1-", "sha256-", "sha384-", "sha512-"];
+
+/// 值之前看的窗口（字节）：只比较前缀与 `.tgz#` 一类的收尾，不必看整行。
+const BEFORE_WINDOW: usize = 64;
 
 pub(crate) struct LockfileHash;
 
@@ -44,11 +47,14 @@ impl NoiseFilter for LockfileHash {
             .any(|prefix| lower.starts_with(prefix) && is_base64(&value[prefix.len()..]));
         let go_sum_value = lower.starts_with("h1:") && is_go_sum_line(ctx.line);
         let in_context = any_occurrence(ctx.line, value, |occurrence| {
-            let before = occurrence.before.to_ascii_lowercase();
-            (SRI_PREFIXES.iter().any(|prefix| before.ends_with(prefix)) && is_base64(value))
-                || (before.ends_with("h1:") && is_go_sum_line(ctx.line))
-                || (before.ends_with('#')
-                    && (before.contains(".tgz#") || before.contains(".tar.gz#"))
+            let before = tail(occurrence.before, BEFORE_WINDOW);
+            (SRI_PREFIXES
+                .iter()
+                .any(|prefix| ends_with_ignore_case(before, prefix))
+                && is_base64(value))
+                || (ends_with_ignore_case(before, "h1:") && is_go_sum_line(ctx.line))
+                || ((ends_with_ignore_case(before, ".tgz#")
+                    || ends_with_ignore_case(before, ".tar.gz#"))
                     && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
         });
         if sri_value || go_sum_value || in_context {
@@ -150,5 +156,34 @@ mod tests {
             judge(EntityType::Url, "sha512-Q8xYz2Lm4Nn6Pp8Rr0Tt", "x"),
             NoiseVerdict::Keep
         );
+        // `#` 紧挨的不是 `.tgz` / `.tar.gz`：行里别处有 `.tgz#` 也不算
+        let hex = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
+        assert_eq!(
+            judge(
+                EntityType::Credential,
+                hex,
+                &format!("see demo-1.0.0.tgz#abc, token #{hex}")
+            ),
+            NoiseVerdict::Keep
+        );
+    }
+
+    #[test]
+    fn ext_008_lockfile_hash_edge_inputs() {
+        // REQ: EXT-008
+        for (value, line) in [
+            ("", ""),
+            ("a", "sha512-a"),
+            (
+                "口令口令口令口令口令口令",
+                "integrity: sha512-口令口令口令口令口令口令",
+            ),
+        ] {
+            assert_eq!(
+                judge(EntityType::Credential, value, line),
+                NoiseVerdict::Keep,
+                "{line}"
+            );
+        }
     }
 }

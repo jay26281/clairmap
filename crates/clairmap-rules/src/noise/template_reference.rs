@@ -177,4 +177,27 @@ mod tests {
         }
         assert_eq!(judge(EntityType::Url, "$DB_PASSWORD"), NoiseVerdict::Keep);
     }
+
+    #[test]
+    fn ext_008_template_reference_edge_inputs() {
+        // REQ: EXT-008
+        for value in [
+            "",
+            "a",
+            "$",
+            "%",
+            "@@",
+            "${",
+            "{{}}",
+            "%口令%",
+            "${口令}",
+            "口令",
+        ] {
+            assert_eq!(
+                judge(EntityType::Credential, value),
+                NoiseVerdict::Keep,
+                "{value}"
+            );
+        }
+    }
 }

@@ -990,7 +990,7 @@ impl<'a> UnitRun<'a> {
             self.stats.dropped_invalid += 1;
             return Ok(());
         }
-        // 熵值下限（`min_entropy`）：不到下限的当无效丢弃；带掩码或声明 partial 的不查（掩码会压低熵）。
+        // 熵值下限（`min_entropy`）：不到下限的当无效丢弃；号码类的掩码值与声明 partial 的不查（掩码会压低熵）。
         if !partial
             && rule
                 .min_entropy

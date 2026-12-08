@@ -254,4 +254,25 @@ mod tests {
             NoiseVerdict::Keep
         );
     }
+
+    #[test]
+    fn ext_008_word_identifier_edge_inputs() {
+        // REQ: EXT-008
+        for value in [
+            "",
+            "a",
+            "_",
+            "--",
+            "口令",
+            "new口令",
+            "newPassword口令",
+            "é_key",
+        ] {
+            assert_eq!(
+                judge(EntityType::Credential, value),
+                NoiseVerdict::Keep,
+                "{value}"
+            );
+        }
+    }
 }
