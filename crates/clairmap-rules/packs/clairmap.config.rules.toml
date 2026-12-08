@@ -1,7 +1,1665 @@
-# 内置规则包（ADR-0039 D96 第 6 点）：配置文件里的口令类键值。
-# 步骤 0 的占位内容：零条规则的合法包；规则由 s8-a5 / s8-b1 / s8-b3 填写。
+# 内置规则包（ADR-0039 D96 第 6 点）：配置文件里的口令类键值（EXT-006）。
+#
+# 写法约束同 clairmap.system.rules.toml 的头注释（裁决 V2 的 ASCII 写法；值一律为虚构值）。
+#
+# 几个约定：
+# - 键名用 KeyValue 匹配器（`key_pattern` 匹配完整键路径，`keys` 匹配末段），值用 `value_pattern` 取整个块文本；
+#   通用键名（password、passwd、pwd、secret、token、api_key、连接串）由 clairmap.credential 的 cred.config-* 规则产出，
+#   本包补 `credential_kind` 的细分（以词表为准）：default_password、passphrase、keystore_password、encryption_key、signing_key、
+#   callback_token、encoding_aes_key、session_cookie、otp_seed、otp、psk、shared_secret、stream_key、recovery_code、license_key、
+#   deploy_key、invite_token、webhook_secret、mnemonic、security_answer、file_password、cvv；与 cred.config-* 重合的键置信度略高，
+#   同一处去重后留细分的那一条。
+# - 远程工具会话里的加密存储凭据（RDP 的 DPAPI 块、Xshell、SecureCRT、Navicat、Jenkins、浏览器登录库）产出 credential，
+#   `storage = obfuscated`（任务书第 3 点；语料里这类值目前标成 password_hash，见 s8-b1 报告）。
+# - `spring.datasource.password` 的同级绑定：同级键 `username` / `user` 另产出 account。
+# - 占位符（`${…}`、`<…>`、`%VAR%`、true / false / none、changeme）不产出。
+
 format_version = 1
 id = "clairmap.config"
-name = "内置规则：配置文件里的口令类键值"
+name = "内置规则：配置文件口令"
 version = "1.0.0"
-rules = []
+description = "配置文件里口令类键值的词表细分（默认口令、口令短语、密钥库口令、加密 / 签名密钥、回调令牌、会话 Cookie、动态口令种子、预共享密钥、共享密钥、推流密钥、恢复码、许可证、部署密钥、邀请令牌、Webhook 密钥、助记词、密保答案、文件口令、CVV），数据源同级账号，Redis 口令，Cookie 头，远程工具会话的加密存储凭据，Gradle 构建配置里的密钥。"
+
+# ---------------------------------------------------------------------------
+# 数据源、Redis 与环境变量
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "cfg.datasource-password"
+name = "数据源口令与同级账号"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^(?i:true|false|null|none|changeme|example)$', '\$\{', '^<[^>]+>$']
+
+# `spring.datasource.password`、`datasource.password`：同级键 `username` / `user` 另产出 account（`spring.datasource.*` 的同级绑定）。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?i-u:(?:spring\.)?datasource\.[a-z0-9_-]*\.?password)$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{1,511})$'
+value_group = "value"
+
+[[rules.bind_siblings]]
+key = "username"
+type = "account"
+relation = "part_of"
+
+[[rules.bind_siblings]]
+key = "user"
+type = "account"
+relation = "part_of"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.examples.positive]]
+text = "spring.datasource.password = DemoDb2026"
+expect = "DemoDb2026"
+expect_normalized = "DemoDb2026"
+expect_attributes = [{ name = "credential_kind", value = "password" }]
+
+[[rules.examples.positive]]
+text = "datasource.password = DemoDs#2026"
+expect = "DemoDs#2026"
+expect_normalized = "DemoDs#2026"
+
+[[rules.examples.negative]]
+text = "datasource.password = ${DB_PASSWORD}"
+
+[[rules.examples.negative]]
+text = "datasource.url = jdbc:mysql://192.0.2.21:3306/demo"
+
+[[rules]]
+id = "cfg.datasource-username"
+name = "数据源账号"
+category = "identity"
+severity = "info"
+produces = "account"
+confidence = 0.6
+exclude = ['^(?i:true|false|null|none)$', '\$\{', '^<[^>]+>$', '^[a-z]+://']
+
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?i-u:(?:spring\.)?datasource\.[a-z0-9_-]*\.?user(?:name|_name)?|db[_-]?user(?:name)?|database[_-]?user(?:name)?|jdbc[_-]?user(?:name)?)$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{0,63})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "account_kind"
+value = "database"
+
+[[rules.examples.positive]]
+text = "spring.datasource.username = esb_app"
+expect = "esb_app"
+expect_normalized = "?doc:doc_sample#esb_app"
+expect_attributes = [{ name = "account_kind", value = "database" }]
+
+[[rules.examples.positive]]
+text = "db_user = report_ro"
+expect = "report_ro"
+expect_normalized = "?doc:doc_sample#report_ro"
+
+[[rules.examples.negative]]
+text = "spring.datasource.url = jdbc:mysql://192.0.2.21:3306/demo"
+
+[[rules.examples.negative]]
+text = "db_user_table = app_users"
+
+[[rules]]
+id = "cfg.redis-password"
+name = "Redis 的 requirepass 与 masterauth"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.7
+exclude = ['^(?i:true|false|null|none)$']
+
+[rules.matcher]
+type = "key_value"
+keys = ["requirepass", "masterauth", "requirepassfoo", "sshpass", "rediscli_auth", "redis_cli_auth"]
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{0,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.examples.positive]]
+text = "requirepass = DemoRedis2026"
+expect = "DemoRedis2026"
+expect_normalized = "DemoRedis2026"
+expect_attributes = [{ name = "credential_kind", value = "password" }]
+
+[[rules.examples.positive]]
+text = "masterauth = DemoMaster2026"
+expect = "DemoMaster2026"
+expect_normalized = "DemoMaster2026"
+
+[[rules.examples.positive]]
+text = "SSHPASS = DemoSsh2026"
+expect = "DemoSsh2026"
+expect_normalized = "DemoSsh2026"
+
+[[rules.examples.negative]]
+text = "maxmemory = 128mb"
+
+[[rules.examples.negative]]
+text = "requirepass = "
+
+[[rules]]
+id = "cfg.redis-cli-password"
+name = "redis-cli 命令行里的口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+
+# `redis-cli -h 192.0.2.21 -a DemoRedis2026`、`redis-cli --pass DemoRedis2026`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:redis-cli)[^\r\n]*?[ \t](?i-u:-a|--pass)[ \t]+(?P<value>[^ \t"\x27]{3,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.examples.positive]]
+text = "redis-cli -h 192.0.2.21 -p 6379 -a DemoRedis2026 --no-auth-warning"
+expect = "DemoRedis2026"
+expect_normalized = "DemoRedis2026"
+expect_attributes = [{ name = "credential_kind", value = "password" }]
+
+[[rules.examples.positive]]
+text = "redis-cli --pass DemoRedis#2 info"
+expect = "DemoRedis#2"
+expect_normalized = "DemoRedis#2"
+
+[[rules.examples.negative]]
+text = "redis-cli -h 192.0.2.21 -p 6379 ping"
+
+[[rules.examples.negative]]
+text = "redis-cli -a 1 2 3"
+
+# ---------------------------------------------------------------------------
+# 自由文本里的默认口令、文件口令、Cookie 头
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "cfg.default-password-text"
+name = "文本里的默认、初始、出厂口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^(?:见|如下|以下|请联系|请联系管理员|暂无|无|略|同上)', '^(?i:see|below|none|n/a)$']
+
+# `默认密码：Demo1234`、`初始口令为 DemoInit#2026`、`default password = DemoDef2026`。
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?:默认|初始|出厂|预设)(?:登录|管理|管理员)?(?:密码|口令)|(?i-u:(?:default|initial)[_ -]?(?:password|passwd)))[ \t]*(?:[:：=]|为|是)[ \t]*["\x27]?(?P<value>[^ \t\r\n,，;；、"\x27]{3,64})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "default_password"
+
+[[rules.examples.positive]]
+text = "默认密码：Demo1234"
+expect = "Demo1234"
+expect_normalized = "Demo1234"
+expect_attributes = [{ name = "credential_kind", value = "default_password" }]
+
+[[rules.examples.positive]]
+text = "初始口令为 DemoInit#2026，首次登录后修改"
+expect = "DemoInit#2026"
+expect_normalized = "DemoInit#2026"
+
+[[rules.examples.positive]]
+text = "default password = DemoDef2026"
+expect = "DemoDef2026"
+expect_normalized = "DemoDef2026"
+
+[[rules.examples.negative]]
+text = "默认密码策略：复杂度要求"
+
+[[rules.examples.negative]]
+text = "初始密码已通过短信发送"
+
+[[rules.examples.negative]]
+text = "默认密码见附件"
+
+[[rules]]
+id = "cfg.file-password-text"
+name = "文本里的压缩包与文档口令"
+category = "credential"
+severity = "medium"
+produces = "credential"
+confidence = 0.6
+exclude = ['^(?:见|如下|以下|请联系|暂无|无|略|错误|错误，请重试)', '^(?i:see|below|none|n/a)$']
+
+# `解压密码：DemoZip2026`、`文件密码为 DemoFile#2`。
+[rules.matcher]
+type = "regex"
+pattern = '(?:解压|打开|文件|文档|附件|压缩包)(?:密码|口令)[ \t]*(?:[:：=]|为|是)[ \t]*["\x27]?(?P<value>[^ \t\r\n,，;；、"\x27]{1,64})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "file_password"
+
+[[rules.examples.positive]]
+text = "解压密码：DemoZip2026"
+expect = "DemoZip2026"
+expect_normalized = "DemoZip2026"
+expect_attributes = [{ name = "credential_kind", value = "file_password" }]
+
+[[rules.examples.positive]]
+text = "附件打开口令为 DemoFile#2"
+expect = "DemoFile#2"
+expect_normalized = "DemoFile#2"
+
+[[rules.examples.negative]]
+text = "解压密码错误，请重试"
+
+[[rules.examples.negative]]
+text = "文件密码请联系管理员"
+
+[[rules]]
+id = "cfg.cookie-header"
+name = "Cookie 请求头"
+category = "credential"
+severity = "medium"
+produces = "credential"
+confidence = 0.6
+exclude = ['^(?i:none|null|undefined|true|false)$', '^[^=]*$']
+
+# HTTP 请求文件、curl 脚本里的 `Cookie: JSESSIONID=…`（到引号或行尾）。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z_-])(?i-u:cookie)[ \t]*:[ \t]*(?P<value>[^\r\n"\x27]{3,512})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "session_cookie"
+
+[[rules.examples.positive]]
+text = "-H \"Cookie: session=abc123def456; theme=light\""
+expect = "session=abc123def456; theme=light"
+expect_normalized = "session=abc123def456; theme=light"
+expect_attributes = [{ name = "credential_kind", value = "session_cookie" }]
+
+[[rules.examples.positive]]
+text = "Cookie: sid=demo0123456789; lang=zh"
+expect = "sid=demo0123456789; lang=zh"
+expect_normalized = "sid=demo0123456789; lang=zh"
+
+[[rules.examples.negative]]
+text = "Set-Cookie: theme=light; Path=/"
+
+[[rules.examples.negative]]
+text = "cookie_store: /tmp/cookies.txt"
+
+[[rules]]
+id = "cfg.set-cookie-header"
+name = "Set-Cookie 响应头"
+category = "credential"
+severity = "medium"
+produces = "credential"
+confidence = 0.55
+
+# `Set-Cookie: sid=demo0123456789; Path=/; HttpOnly`：只取第一段 `名字=值`。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z_-])(?i-u:set-cookie)[ \t]*:[ \t]*(?P<value>[^ \t\r\n;"\x27]{3,512})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "session_cookie"
+
+[[rules.examples.positive]]
+text = "Set-Cookie: sid=demo0123456789; Path=/; HttpOnly"
+expect = "sid=demo0123456789"
+expect_normalized = "sid=demo0123456789"
+expect_attributes = [{ name = "credential_kind", value = "session_cookie" }]
+
+[[rules.examples.positive]]
+text = "set-cookie: JSESSIONID=abc123def456"
+expect = "JSESSIONID=abc123def456"
+expect_normalized = "JSESSIONID=abc123def456"
+
+[[rules.examples.negative]]
+text = "set-cookie domain=.example.com"
+
+[[rules.examples.negative]]
+text = "Set-Cookie:"
+
+# ---------------------------------------------------------------------------
+# 远程工具会话配置里的加密存储凭据
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "cfg.rdp-password"
+name = "远程桌面文件里的口令（DPAPI 加密）"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.7
+
+# `.rdp` 的 `password 51:b:<十六进制>`：按 ini 解析时键是 password、值以 `51:b:` 开头。
+[rules.matcher]
+type = "key_value"
+keys = ["password", "password 51:b"]
+value_pattern = '^(?P<value>51:b:[0-9A-Fa-f]{40,4096})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.attributes]]
+name = "storage"
+value = "obfuscated"
+
+[[rules.examples.positive]]
+text = "password = 51:b:01000000d08c9ddf0115d1118c7a00c04fc297eb01000000000000002000000066007400"
+expect = "51:b:01000000d08c9ddf0115d1118c7a00c04fc297eb01000000000000002000000066007400"
+expect_normalized = "51:b:01000000d08c9ddf0115d1118c7a00c04fc297eb01000000000000002000000066007400"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+[[rules.examples.positive]]
+text = "password = 51:b:01000000d08c9ddf0115d1118c7a00c04fc297eb0100000000000000200000006600740002000000"
+expect = "51:b:01000000d08c9ddf0115d1118c7a00c04fc297eb0100000000000000200000006600740002000000"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.negative]]
+text = "password = DemoPlain2026"
+
+[[rules.examples.negative]]
+text = "password = 51:b:01000000"
+
+[[rules]]
+id = "cfg.rdp-password-text"
+name = "远程桌面文件文本里的口令（DPAPI 加密）"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+
+# `.rdp` 按纯文本解析时的 `password 51:b:<十六进制>` 行。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:(?:\A|\n|\r)password 51:b:)(?P<value>[0-9A-Fa-f]{40,4096})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.attributes]]
+name = "storage"
+value = "obfuscated"
+
+[[rules.examples.positive]]
+text = "username:demo_admin\npassword 51:b:01000000d08c9ddf0115d1118c7a00c04fc297eb01000000000000002000000066007400\nfull address:192.0.2.30:3389"
+expect = "01000000d08c9ddf0115d1118c7a00c04fc297eb01000000000000002000000066007400"
+expect_normalized = "01000000d08c9ddf0115d1118c7a00c04fc297eb01000000000000002000000066007400"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+[[rules.examples.positive]]
+text = "username:demo_backup\npassword 51:b:01000000d08c9ddf0115d1118c7a00c04fc297eb0100000000000000200000006600740002000000"
+expect = "01000000d08c9ddf0115d1118c7a00c04fc297eb0100000000000000200000006600740002000000"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.negative]]
+text = "password 51:b:01000000"
+
+[[rules.examples.negative]]
+text = "password 51:b:DemoNotHex"
+
+[[rules]]
+id = "cfg.xshell-password"
+name = "Xshell 会话里加密存储的口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.7
+
+# `.xsh` 的 `[CONNECTION:AUTHENTICATION]` 节 `Password=`（ini 解析后是 `CONNECTION:AUTHENTICATION.Password`）。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u)connection[.:]authentication[.:]password$'
+value_pattern = '^(?P<value>[!-~]{8,512})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.attributes]]
+name = "storage"
+value = "obfuscated"
+
+[[rules.examples.positive]]
+text = "connection.authentication.password = xAuazQlp2m64Demo2026=="
+expect = "xAuazQlp2m64Demo2026=="
+expect_normalized = "xAuazQlp2m64Demo2026=="
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+[[rules.examples.positive]]
+text = "connection.authentication.password = xBsdfRmq3n75Demo2027=="
+expect = "xBsdfRmq3n75Demo2027=="
+expect_normalized = "xBsdfRmq3n75Demo2027=="
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.negative]]
+text = "connection.authentication.username = root"
+[[rules.examples.negative]]
+text = "Connection:Authentication:Password = short"
+
+[[rules]]
+id = "cfg.securecrt-password"
+name = "SecureCRT 会话里加密存储的口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.7
+
+# SecureCRT 会话 ini 的 `S:"Password V2"=02:<十六进制>`（旧版是 `S:"Password"=…`）。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u)s[.:]"?password( v2)?"?$'
+value_pattern = '^(?P<value>(?:02:)?[0-9A-Fa-f]{16,2048})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.attributes]]
+name = "storage"
+value = "obfuscated"
+
+[[rules.examples.positive]]
+text = "S.\"Password V2\" = 02:2b94e5d8c0a1f3e2026d4b6a8c0e2f14"
+expect = "02:2b94e5d8c0a1f3e2026d4b6a8c0e2f14"
+expect_normalized = "02:2b94e5d8c0a1f3e2026d4b6a8c0e2f14"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+[[rules.examples.positive]]
+text = "S.\"Password V2\" = 02:9c4f1e7a2d3b8c5061f7e2a9b4d6c803"
+expect = "02:9c4f1e7a2d3b8c5061f7e2a9b4d6c803"
+expect_normalized = "02:9c4f1e7a2d3b8c5061f7e2a9b4d6c803"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.negative]]
+text = "S.\"Password V2\" = DemoPlain2026"
+
+[[rules.examples.negative]]
+text = "S.\"Hostname\" = 192.0.2.30"
+
+[[rules]]
+id = "cfg.navicat-password"
+name = "Navicat 连接导出里加密存储的口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.7
+
+# `.ncx` 的 `Connection[@Name]/@Password`、`@SSH_Password`（十六进制）。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u)[a-z0-9_.\[\]-]*\.connection\[[0-9]+\]\.@(?:ssh_)?password$'
+value_pattern = '^(?P<value>[0-9A-Fa-f]{16,512})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.attributes]]
+name = "storage"
+value = "obfuscated"
+
+[[rules.examples.positive]]
+text = "ncx-connections[0].Connections[0].Connection[0].@Password = f3a38bf72094d3a04c1e9b7a2d3e4f506"
+expect = "f3a38bf72094d3a04c1e9b7a2d3e4f506"
+expect_normalized = "f3a38bf72094d3a04c1e9b7a2d3e4f506"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+[[rules.examples.positive]]
+text = "ncx-connections[0].Connections[0].Connection[1].@Password = 150a5c1e9f3b7d20a4c6e8f0b2d4a6c8"
+expect = "150a5c1e9f3b7d20a4c6e8f0b2d4a6c8"
+expect_normalized = "150a5c1e9f3b7d20a4c6e8f0b2d4a6c8"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.negative]]
+text = "ncx-connections[0].Connections[0].Connection[0].@Host = 192.0.2.21"
+
+[[rules.examples.negative]]
+text = "ncx-connections[0].Connections[0].Connection[0].@Password = DemoPlain"
+
+[[rules]]
+id = "cfg.jenkins-secret"
+name = "Jenkins 凭据里加密存储的值"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+
+# `credentials.xml` 的 `<password>{AQAAAB…}</password>`：花括号里的 Base64 形态是 Jenkins 的加密存储。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:password|passwd|secret|token|api[_-]?token))(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>\{[A-Za-z0-9+/=]{16,512}\})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.attributes]]
+name = "storage"
+value = "obfuscated"
+
+[[rules.examples.positive]]
+text = "com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl[0].password = {AQAAABAAAAAQZGVtb0plbmtpbnNTZWNyZXQyMDI2fQ==}"
+expect = "{AQAAABAAAAAQZGVtb0plbmtpbnNTZWNyZXQyMDI2fQ==}"
+expect_normalized = "{AQAAABAAAAAQZGVtb0plbmtpbnNTZWNyZXQyMDI2fQ==}"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+[[rules.examples.positive]]
+text = "credentials[1].password = {AQAAABAAAAAQZGVtb0plbmtpbnNTZWNyZXQyMDI3fQ==}"
+expect = "{AQAAABAAAAAQZGVtb0plbmtpbnNTZWNyZXQyMDI3fQ==}"
+expect_normalized = "{AQAAABAAAAAQZGVtb0plbmtpbnNTZWNyZXQyMDI3fQ==}"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.negative]]
+text = "credentials[0].password = DemoPlain2026"
+
+[[rules.examples.negative]]
+text = "credentials[0].description = {demo}"
+
+[[rules]]
+id = "cfg.browser-login-password"
+name = "浏览器登录库加密存储的口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+
+# Firefox `logins.json` 的 `encryptedPassword`（NSS 加密后的 Base64）。
+[rules.matcher]
+type = "key_value"
+keys = ["encryptedpassword", "encrypted_password", "encryptedpwd"]
+value_pattern = '^(?P<value>[A-Za-z0-9+/=]{16,4096})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.attributes]]
+name = "storage"
+value = "obfuscated"
+
+[[rules.examples.positive]]
+text = "logins[0].encryptedPassword = MDIEEPgKCAQEADEMOZGVtb0Jyb3dzZXIyMDI2fQ=="
+expect = "MDIEEPgKCAQEADEMOZGVtb0Jyb3dzZXIyMDI2fQ=="
+expect_normalized = "MDIEEPgKCAQEADEMOZGVtb0Jyb3dzZXIyMDI2fQ=="
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+[[rules.examples.positive]]
+text = "logins[1].encryptedPassword = Q05FAEEzNCBFQkM5IERFMEYgNDU2NyA4OTAxIERFTU8yMDI3"
+expect = "Q05FAEEzNCBFQkM5IERFMEYgNDU2NyA4OTAxIERFTU8yMDI3"
+expect_normalized = "Q05FAEEzNCBFQkM5IERFMEYgNDU2NyA4OTAxIERFTU8yMDI3"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.negative]]
+text = "logins[0].encryptedUsername = MDIEEPgKCAQEADEMO"
+
+[[rules.examples.negative]]
+text = "logins[0].encryptedPassword = short"
+
+[[rules]]
+id = "cfg.unattend-password-value"
+name = "Windows 应答文件里的口令值"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.7
+exclude = ['^(?i:true|false)$']
+
+# `Unattend.xml` 的 `<Password><Value>…</Value>`（含 `AdministratorPassword`）。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?i-u:[a-z0-9_-]*password\[[0-9]+\]\.value\[[0-9]+\])$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{0,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.examples.positive]]
+text = "settings[0].Passes[0].AdministratorPassword[0].Value[0] = DemoUnattend2026"
+expect = "DemoUnattend2026"
+expect_normalized = "DemoUnattend2026"
+expect_attributes = [{ name = "credential_kind", value = "password" }]
+
+[[rules.examples.positive]]
+text = "AutoLogon[0].Password[0].Value[0] = DemoAutoLogon#1"
+expect = "DemoAutoLogon#1"
+expect_normalized = "DemoAutoLogon#1"
+
+[[rules.examples.negative]]
+text = "settings[0].Passes[0].AdministratorPassword[0].PlainText[0] = true"
+[[rules.examples.negative]]
+text = "settings[0].Passes[0].AdministratorPassword[0].Value[0] = false"
+
+
+[[rules]]
+id = "cfg.docker-auth"
+name = "Docker 登录配置里的 auth"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+
+# `config.json` 的 `auths.<registry>.auth`：`用户名:口令` 的 Base64。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u)auths\[[0-9]+\]\.[a-z0-9_.:\[\]/-]+\.auth$'
+value_pattern = '^(?P<value>[A-Za-z0-9+/=]{8,1024})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.examples.positive]]
+text = "auths[0].registry.example.com.auth = ZGVtbzpEZW1vUGFzc3dvcmQyMDI2"
+expect = "ZGVtbzpEZW1vUGFzc3dvcmQyMDI2"
+expect_normalized = "ZGVtbzpEZW1vUGFzc3dvcmQyMDI2"
+expect_attributes = [{ name = "credential_kind", value = "password" }]
+[[rules.examples.positive]]
+text = "auths[1].registry.example.com.auth = ZGVtbzpEZW1vUGFzc3dvcmQyMDI3"
+expect = "ZGVtbzpEZW1vUGFzc3dvcmQyMDI3"
+expect_normalized = "ZGVtbzpEZW1vUGFzc3dvcmQyMDI3"
+expect_attributes = [{ name = "credential_kind", value = "password" }]
+
+[[rules.examples.negative]]
+text = "auths[0].registry.example.com.email = demo@example.com"
+[[rules.examples.negative]]
+text = "auths[0].registry.example.com.auth = not!base64!"
+
+[[rules]]
+id = "cfg.gradle-buildconfig-appsecret"
+name = "Gradle buildConfigField 里的应用密钥"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+
+# `buildConfigField("String", "WX_APPSECRET", "\"…\"")`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:buildConfigField[ \t]*\([ \t]*"String"[ \t]*,[ \t]*")[^"\r\n]*(?i-u:app[_-]?secret|appsecret)[^"\r\n]*(?i-u:"[ \t]*,[ \t]*"\\")(?P<value>[^"\\\r\n]{6,256})(?:\\")'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "app_secret"
+
+[[rules.examples.positive]]
+text = "buildConfigField(\"String\", \"WX_APPSECRET\", \"\\\"f1a2b3c4d5e6f708192a3b4c5d6e7f80\\\"\")"
+expect = "f1a2b3c4d5e6f708192a3b4c5d6e7f80"
+expect_normalized = "f1a2b3c4d5e6f708192a3b4c5d6e7f80"
+expect_attributes = [{ name = "credential_kind", value = "app_secret" }]
+
+[[rules.examples.positive]]
+text = "buildConfigField(\"String\", \"ALIPAY_APP_SECRET\", \"\\\"xJ7pmQ2vK9wL3nR8tY5uB1cD4eF6gH0i\\\"\")"
+expect = "xJ7pmQ2vK9wL3nR8tY5uB1cD4eF6gH0i"
+expect_normalized = "xJ7pmQ2vK9wL3nR8tY5uB1cD4eF6gH0i"
+expect_attributes = [{ name = "credential_kind", value = "app_secret" }]
+
+[[rules.examples.negative]]
+text = "buildConfigField(\"String\", \"WX_APPID\", \"\\\"wx1234567890abcdef\\\"\")"
+
+[[rules.examples.negative]]
+text = "buildConfigField(\"String\", \"API_BASE\", \"\\\"https://mapi.example.com/\\\"\")"
+
+[[rules]]
+id = "cfg.gradle-buildconfig-secret"
+name = "Gradle buildConfigField 里的密钥"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:buildConfigField[ \t]*\([ \t]*"String"[ \t]*,[ \t]*")[^"\r\n]*(?i-u:secret|api[_-]?key|signing[_-]?key|encryption[_-]?key|private[_-]?key)[^"\r\n]*(?i-u:"[ \t]*,[ \t]*"\\")(?P<value>[^"\\\r\n]{6,256})(?:\\")'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "api_secret"
+
+[[rules.examples.positive]]
+text = "buildConfigField(\"String\", \"MAP_SECRET_KEY\", \"\\\"demoMapSecret2026\\\"\")"
+expect = "demoMapSecret2026"
+expect_normalized = "demoMapSecret2026"
+expect_attributes = [{ name = "credential_kind", value = "api_secret" }]
+[[rules.examples.positive]]
+text = "buildConfigField(\"String\", \"SIGNING_KEY_ALIAS_SECRET\", \"\\\"demoSigning2027\\\"\")"
+expect = "demoSigning2027"
+expect_normalized = "demoSigning2027"
+expect_attributes = [{ name = "credential_kind", value = "api_secret" }]
+
+[[rules.examples.negative]]
+text = "buildConfigField(\"String\", \"BUILD_KEY_ALIAS\", \"\\\"demo\\\"\")"
+
+[[rules.examples.negative]]
+text = "buildConfigField(\"String\", \"SECRET_DEBUG_FLAG\", \"\\\"true\\\"\")"
+# 布尔开关不是秘密
+
+
+[[rules]]
+id = "cfg.gradle-manifestplaceholder-secret"
+name = "Gradle manifestPlaceholders 里的密钥"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.55
+
+# `manifestPlaceholders["MAP_SECRET_KEY"] = "…"`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:manifestPlaceholders\[")[^"\r\n]*(?i-u:secret|api[_-]?key|signing[_-]?key|encryption[_-]?key|token)[^"\r\n]*(?i-u:"\][ \t]*=[ \t]*")(?P<value>[^"\r\n]{6,256})"'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "api_secret"
+
+[[rules.examples.positive]]
+text = "manifestPlaceholders[\"MAP_API_KEY\"] = \"demoMapKey2026\""
+expect = "demoMapKey2026"
+expect_normalized = "demoMapKey2026"
+expect_attributes = [{ name = "credential_kind", value = "api_secret" }]
+[[rules.examples.positive]]
+text = "manifestPlaceholders[\"UMENG_API_SECRET\"] = \"demoUmeng2027\""
+expect = "demoUmeng2027"
+expect_normalized = "demoUmeng2027"
+expect_attributes = [{ name = "credential_kind", value = "api_secret" }]
+
+[[rules.examples.negative]]
+text = "manifestPlaceholders[\"APP_NAME\"] = \"Demo App\""
+
+# ---------------------------------------------------------------------------
+# 口令类键值的词表细分
+# ---------------------------------------------------------------------------
+[[rules.examples.negative]]
+text = "manifestPlaceholders[\"APP_TOKEN_TTL\"] = \"3600\""
+
+
+[[rules]]
+id = "cfg.default-password"
+name = "默认、初始、出厂口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# `spring.mail.default-password`、`initial_password`、`出厂密码`：默认、初始、出厂的口令；cred.config-password 也命中这些键，本条的置信度更高，去重后留这一条。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:default|initial|init|factory|preset|bootstrap)[-_]?(?:password|passwd|pwd|pass|credential|secret))|默认密码|初始密码|出厂密码|默认口令|初始口令|预设密码)(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "default_password"
+
+[[rules.examples.positive]]
+text = "spring.mail.default-password = DemoMail2026"
+expect = "DemoMail2026"
+expect_normalized = "DemoMail2026"
+expect_attributes = [{ name = "credential_kind", value = "default_password" }]
+
+[[rules.examples.positive]]
+text = "initial_password = Init#Demo2026"
+expect = "Init#Demo2026"
+expect_normalized = "Init#Demo2026"
+
+[[rules.examples.positive]]
+text = "出厂密码 = Factory2026"
+expect = "Factory2026"
+expect_normalized = "Factory2026"
+
+[[rules.examples.negative]]
+text = "default_password_policy = complexity-required"
+
+[[rules.examples.negative]]
+text = "default_route = 192.0.2.1"
+
+[[rules]]
+id = "cfg.passphrase"
+name = "口令短语"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# `ssh.passphrase`、`key_passphrase`：SSH 私钥的口令短语（值可以含空格）。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:passphrase|pass_phrase|pass-phrase|passprase))|口令短语|密码短语)(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "passphrase"
+
+[[rules.examples.positive]]
+text = "ssh.passphrase = Demo Phrase 2026"
+expect = "Demo Phrase 2026"
+expect_normalized = "Demo Phrase 2026"
+expect_attributes = [{ name = "credential_kind", value = "passphrase" }]
+
+[[rules.examples.positive]]
+text = "key_passphrase = DemoKeyPhrase#1"
+expect = "DemoKeyPhrase#1"
+expect_normalized = "DemoKeyPhrase#1"
+
+[[rules.examples.negative]]
+text = "passphrase_prompt = true"
+
+[[rules.examples.negative]]
+text = "passphrase_hint = 至少八个字符"
+
+[[rules]]
+id = "cfg.keystore-password"
+name = "密钥库口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# Gradle `storePassword` / `keyPassword`、`keystore.storePassword`、Java 的 `storepass` / `keypass`：密钥库与密钥条目的口令。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:keystore|truststore|pkcs12|jks|store|key)[-_]?(?:pass|password|pwd)|storepass|keypass|truststorepass|keystore\.pass))(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "keystore_password"
+
+[[rules.examples.positive]]
+text = "keystore.storePassword = DemoStore2026"
+expect = "DemoStore2026"
+expect_normalized = "DemoStore2026"
+expect_attributes = [{ name = "credential_kind", value = "keystore_password" }]
+
+[[rules.examples.positive]]
+text = "store_password = DemoStore#2"
+expect = "DemoStore#2"
+expect_normalized = "DemoStore#2"
+
+[[rules.examples.positive]]
+text = "keyPassword = DemoKey#2026"
+expect = "DemoKey#2026"
+expect_normalized = "DemoKey#2026"
+
+[[rules.examples.negative]]
+text = "keystore.file = /etc/pki/demo.jks"
+
+[[rules.examples.negative]]
+text = "store_password_hint = at least 8 chars"
+
+[[rules]]
+id = "cfg.encryption-key"
+name = "加密密钥"
+category = "credential"
+severity = "critical"
+produces = "credential"
+confidence = 0.65
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# `encryption_key`、`aes_key`、`sm4_key`：对称加密的密钥。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:encryption|encrypt|enc|aes|des|3des|sm4|sm2|cipher|data-encryption)[-_]?key)|加密密钥|enc_key)(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "encryption_key"
+
+[[rules.examples.positive]]
+text = "app.encryption_key = 0123456789abcdef0123456789abcdef"
+expect = "0123456789abcdef0123456789abcdef"
+expect_normalized = "0123456789abcdef0123456789abcdef"
+expect_attributes = [{ name = "credential_kind", value = "encryption_key" }]
+
+[[rules.examples.positive]]
+text = "aes_key = DemoAesKey2026!!"
+expect = "DemoAesKey2026!!"
+expect_normalized = "DemoAesKey2026!!"
+
+[[rules.examples.positive]]
+text = "加密密钥 = DemoSm4Key#2026"
+expect = "DemoSm4Key#2026"
+expect_normalized = "DemoSm4Key#2026"
+
+[[rules.examples.negative]]
+text = "encryption_key_algorithm = AES-256-CBC"
+
+[[rules.examples.negative]]
+text = "public_key = ssh-rsa AAAA"
+
+[[rules]]
+id = "cfg.signing-key"
+name = "签名密钥"
+category = "credential"
+severity = "critical"
+produces = "credential"
+confidence = 0.65
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# `signing_key`、`hmac_key`、`jwt_secret`：JWT 与 webhook 的签名密钥。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:signing[_-]?key|sign[_-]?key|signature[_-]?key|signing[_-]?secret|sign[_-]?secret|hmac[_-]?key|hmac[_-]?secret|jwt[_-]?secret))|签名密钥)(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "signing_key"
+
+[[rules.examples.positive]]
+text = "jwt.signing_key = DemoSign2026Key"
+expect = "DemoSign2026Key"
+expect_normalized = "DemoSign2026Key"
+expect_attributes = [{ name = "credential_kind", value = "signing_key" }]
+
+[[rules.examples.positive]]
+text = "hmac_key = DemoHmac#2026"
+expect = "DemoHmac#2026"
+expect_normalized = "DemoHmac#2026"
+
+[[rules.examples.positive]]
+text = "签名密钥 = DemoSignKey#1"
+expect = "DemoSignKey#1"
+expect_normalized = "DemoSignKey#1"
+
+[[rules.examples.negative]]
+text = "signing_key_algorithm = RS256"
+
+[[rules.examples.negative]]
+text = "signature_algorithm = ES256"
+
+[[rules]]
+id = "cfg.callback-token"
+name = "回调与消息校验令牌"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# 微信公众号、小程序后台的 `callback_token`、`message_token`、`Token`（键路径里带 wechat / weixin / wx / gzh）：回调校验用的令牌。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:callback[_-]?token|message[_-]?token|verify[_-]?token|wechat[_-]?token|weixin[_-]?token|wx[_-]?token)|[0-9a-z_.@/-]*(?:wechat|weixin|wx|gzh)[._-]token))(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "callback_token"
+
+[[rules.examples.positive]]
+text = "wechat.callback_token = DemoCallback2026"
+expect = "DemoCallback2026"
+expect_normalized = "DemoCallback2026"
+expect_attributes = [{ name = "credential_kind", value = "callback_token" }]
+
+[[rules.examples.positive]]
+text = "message_token = DemoMsgTok2026"
+expect = "DemoMsgTok2026"
+expect_normalized = "DemoMsgTok2026"
+
+[[rules.examples.positive]]
+text = "wechat.token = DemoWxToken26"
+expect = "DemoWxToken26"
+expect_normalized = "DemoWxToken26"
+
+[[rules.examples.negative]]
+text = "callback_url = https://www.example.com/callback"
+
+[[rules.examples.negative]]
+text = "token = DemoToken2026"
+
+[[rules]]
+id = "cfg.encoding-aes-key"
+name = "消息加解密密钥"
+category = "credential"
+severity = "critical"
+produces = "credential"
+confidence = 0.65
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# 微信公众号、企业微信的 `EncodingAESKey`（43 位）。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*encoding[_-]?aes[_-]?key)|消息加解密密钥)(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "encoding_aes_key"
+
+[[rules.examples.positive]]
+text = "wechat.encoding_aes_key = abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+expect = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+expect_normalized = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+expect_attributes = [{ name = "credential_kind", value = "encoding_aes_key" }]
+[[rules.examples.positive]]
+text = "消息加解密密钥 = KJ7xQ2mN9pL4vR8tW3yZ6aB1cD5eF0gH2iJ9k"
+expect = "KJ7xQ2mN9pL4vR8tW3yZ6aB1cD5eF0gH2iJ9k"
+expect_normalized = "KJ7xQ2mN9pL4vR8tW3yZ6aB1cD5eF0gH2iJ9k"
+expect_attributes = [{ name = "credential_kind", value = "encoding_aes_key" }]
+
+[[rules.examples.negative]]
+text = "encoding = utf-8"
+
+[[rules.examples.negative]]
+text = "encoding_aes_key_length = 43"
+
+[[rules]]
+id = "cfg.session-cookie"
+name = "会话 Cookie"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# HTTP 客户端配置里的 `Cookie`、`session_cookie`、`JSESSIONID`：会话 Cookie 的值。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:session[_-]?cookie|jsessionid|phpsessid|aspnetsessionid|asp\.net[_-]?sessionid|auth[_-]?cookie|set[_-]?cookie|cookie[_-]?jar|cookie|cookies)))(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "session_cookie"
+
+[[rules.examples.positive]]
+text = "headers.cookie = JSESSIONID=abc123def456; path=/"
+expect = "JSESSIONID=abc123def456; path=/"
+expect_normalized = "JSESSIONID=abc123def456; path=/"
+expect_attributes = [{ name = "credential_kind", value = "session_cookie" }]
+
+[[rules.examples.positive]]
+text = "session_cookie = sid=demo0123456789"
+expect = "sid=demo0123456789"
+expect_normalized = "sid=demo0123456789"
+
+[[rules.examples.positive]]
+text = "Cookie = theme=light; sid=demo0123456789"
+expect = "theme=light; sid=demo0123456789"
+expect_normalized = "theme=light; sid=demo0123456789"
+
+[[rules.examples.negative]]
+text = "cookie_domain = .example.com"
+
+[[rules.examples.negative]]
+text = "cookie_secure = true"
+
+[[rules.examples.negative]]
+text = "cookies_enabled = true"
+
+[[rules]]
+id = "cfg.otp-seed"
+name = "一次性口令的种子"
+category = "credential"
+severity = "critical"
+produces = "credential"
+confidence = 0.65
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# `totp_secret`、`otp_seed`、`mfa_secret`：动态口令的种子密钥。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:otp[_-]?seed|otp[_-]?secret|totp[_-]?secret|totp[_-]?key|hotp[_-]?secret|mfa[_-]?secret|authenticator[_-]?secret|otp[_-]?key)))(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "otp_seed"
+
+[[rules.examples.positive]]
+text = "totp_secret = JBSWY3DPEHPK3PXP"
+expect = "JBSWY3DPEHPK3PXP"
+expect_normalized = "JBSWY3DPEHPK3PXP"
+expect_attributes = [{ name = "credential_kind", value = "otp_seed" }]
+
+[[rules.examples.positive]]
+text = "otp_seed = DemoSeed0123456789"
+expect = "DemoSeed0123456789"
+expect_normalized = "DemoSeed0123456789"
+
+[[rules.examples.negative]]
+text = "otp_issuer = Example"
+
+[[rules.examples.negative]]
+text = "totp_digits = 6"
+
+[[rules]]
+id = "cfg.otp"
+name = "一次性口令的值"
+category = "credential"
+severity = "medium"
+produces = "credential"
+confidence = 0.5
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# `otp`、`otp_code`：配置里写死的一次性口令（少见，多为测试环境）。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:otp|otp[_-]?code|otp[_-]?password)|动态口令|动态密码)(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "otp"
+
+[[rules.examples.positive]]
+text = "otp = 123456"
+expect = "123456"
+expect_normalized = "123456"
+expect_attributes = [{ name = "credential_kind", value = "otp" }]
+
+[[rules.examples.positive]]
+text = "otp_code = 654321"
+expect = "654321"
+expect_normalized = "654321"
+
+[[rules.examples.negative]]
+text = "otp_length = 6"
+
+[[rules.examples.negative]]
+text = "otp_enabled = true"
+
+[[rules]]
+id = "cfg.psk"
+name = "预共享密钥"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# `psk`、`pre_shared_key`、`wpa_psk`：VPN 与 Wi-Fi 的预共享密钥。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:psk|pre[_-]?shared[_-]?key|preshared[_-]?key|presharedkey)|ike[_-]?psk|wpa[_-]?psk|psk[_-]?key|wifi[_-]?psk)|预共享密钥)(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "psk"
+
+[[rules.examples.positive]]
+text = "ipsec.psk = DemoPsk2026!"
+expect = "DemoPsk2026!"
+expect_normalized = "DemoPsk2026!"
+expect_attributes = [{ name = "credential_kind", value = "psk" }]
+
+[[rules.examples.positive]]
+text = "pre_shared_key = DemoPreShared#1"
+expect = "DemoPreShared#1"
+expect_normalized = "DemoPreShared#1"
+
+[[rules.examples.positive]]
+text = "预共享密钥 = DemoPsk#2"
+expect = "DemoPsk#2"
+expect_normalized = "DemoPsk#2"
+
+[[rules.examples.negative]]
+text = "psk_identity_hint = peer-01"
+
+[[rules.examples.negative]]
+text = "wpa_psk_mode = wpa-psk"
+
+[[rules]]
+id = "cfg.shared-secret"
+name = "RADIUS、TACACS+ 与协议认证的共享密钥"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# `radius_secret`、`shared_secret`、`tacacs_key`：AAA 与路由协议的共享密钥。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:shared[_-]?secret|shared[_-]?key|radius[_-]?secret|tacacs[_-]?(?:secret|key)|radius[_-]?key|ntp[_-]?key|ospf[_-]?key|hsrp[_-]?key|bgp[_-]?key|snmp[_-]?priv[_-]?key|shared[_-]?secret[_-]?string)))(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "shared_secret"
+
+[[rules.examples.positive]]
+text = "radius_secret = DemoRadius2026"
+expect = "DemoRadius2026"
+expect_normalized = "DemoRadius2026"
+expect_attributes = [{ name = "credential_kind", value = "shared_secret" }]
+
+[[rules.examples.positive]]
+text = "shared_secret = DemoShared#2026"
+expect = "DemoShared#2026"
+expect_normalized = "DemoShared#2026"
+
+[[rules.examples.positive]]
+text = "tacacs_key = DemoTacacs26"
+expect = "DemoTacacs26"
+expect_normalized = "DemoTacacs26"
+
+[[rules.examples.negative]]
+text = "shared_key_path = /etc/keys/shared.key"
+
+[[rules.examples.negative]]
+text = "secret_name = radius"
+
+[[rules]]
+id = "cfg.stream-key"
+name = "推流密钥"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# OBS 与直播平台的 `stream_key`、`推流码`。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:stream[_-]?key|streaming[_-]?key|live[_-]?key|push[_-]?key|rtmp[_-]?key|stream[_-]?secret|srt[_-]?passphrase))|推流码|串流密钥)(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "stream_key"
+
+[[rules.examples.positive]]
+text = "obs.stream_key = demo-stream-key-2026"
+expect = "demo-stream-key-2026"
+expect_normalized = "demo-stream-key-2026"
+expect_attributes = [{ name = "credential_kind", value = "stream_key" }]
+
+[[rules.examples.positive]]
+text = "推流码 = demo-1234-abcd"
+expect = "demo-1234-abcd"
+expect_normalized = "demo-1234-abcd"
+
+[[rules.examples.negative]]
+text = "stream_url = rtmp://live.example.com/live"
+
+[[rules.examples.negative]]
+text = "stream_key_url = rtmp://live.example.com/live/demo"
+
+[[rules]]
+id = "cfg.recovery-code"
+name = "恢复码"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# `recovery_code`、`backup_codes`、`恢复码`：双因素认证的恢复码。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:recovery|backup)[-_]?codes?)|恢复码|恢复代码|备援码)(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "recovery_code"
+
+[[rules.examples.positive]]
+text = "recovery_code = demo-recovery-2026"
+expect = "demo-recovery-2026"
+expect_normalized = "demo-recovery-2026"
+expect_attributes = [{ name = "credential_kind", value = "recovery_code" }]
+
+[[rules.examples.positive]]
+text = "backup_codes = abcd-efgh-ijkl-mnop"
+expect = "abcd-efgh-ijkl-mnop"
+expect_normalized = "abcd-efgh-ijkl-mnop"
+
+[[rules.examples.negative]]
+text = "recovery_codes_count = 10"
+
+[[rules.examples.negative]]
+text = "recovery_url = https://www.example.com/recover"
+
+[[rules]]
+id = "cfg.license-key"
+name = "许可证与激活密钥"
+category = "credential"
+severity = "medium"
+produces = "credential"
+confidence = 0.6
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# `license_key`、`activation_key`、`激活码`；只有 `license` 一个词的键多半是软件许可类型（MIT 之类），不算。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:license[_-]?key|licence[_-]?key|license[_-]?code|serial[_-]?key|activation[_-]?key))|注册码|激活码|授权码|许可密钥)(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "license_key"
+
+[[rules.examples.positive]]
+text = "license_key = DEMO-LIC-2026-ABCD-EFGH"
+expect = "DEMO-LIC-2026-ABCD-EFGH"
+expect_normalized = "DEMO-LIC-2026-ABCD-EFGH"
+expect_attributes = [{ name = "credential_kind", value = "license_key" }]
+
+[[rules.examples.positive]]
+text = "激活码 = DEMO-ACT-1234-5678"
+expect = "DEMO-ACT-1234-5678"
+expect_normalized = "DEMO-ACT-1234-5678"
+
+[[rules.examples.negative]]
+text = "license = MIT"
+
+[[rules.examples.negative]]
+text = "license_server = https://lic.example.com"
+
+[[rules]]
+id = "cfg.deploy-key"
+name = "部署密钥与令牌"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# `deploy_key`、`deploy_token`：部署用的密钥或令牌。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:deploy[_-]?key|deploy[_-]?token|deploykey)))(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "deploy_key"
+
+[[rules.examples.positive]]
+text = "deploy_key = demo-deploy-key-0123456789"
+expect = "demo-deploy-key-0123456789"
+expect_normalized = "demo-deploy-key-0123456789"
+expect_attributes = [{ name = "credential_kind", value = "deploy_key" }]
+
+[[rules.examples.positive]]
+text = "deploy_token = demo-deploy-token-2026"
+expect = "demo-deploy-token-2026"
+expect_normalized = "demo-deploy-token-2026"
+
+[[rules.examples.negative]]
+text = "deploy_key_path = ~/.ssh/id_ed25519_deploy"
+
+[[rules.examples.negative]]
+text = "deploy_target = production"
+
+[[rules]]
+id = "cfg.invite-token"
+name = "邀请令牌与邀请码"
+category = "credential"
+severity = "medium"
+produces = "credential"
+confidence = 0.5
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# `invite_token`、`invite_code`、`邀请码`。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:invite[_-]?token|invitation[_-]?token|invite[_-]?code))|邀请码)(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "invite_token"
+
+[[rules.examples.positive]]
+text = "invite_token = demo-invite-2026"
+expect = "demo-invite-2026"
+expect_normalized = "demo-invite-2026"
+expect_attributes = [{ name = "credential_kind", value = "invite_token" }]
+
+[[rules.examples.positive]]
+text = "邀请码 = DEMO2026"
+expect = "DEMO2026"
+expect_normalized = "DEMO2026"
+
+[[rules.examples.negative]]
+text = "invite_url = https://www.example.com/invite/AbCd12"
+
+[[rules.examples.negative]]
+text = "invite_expires = 2026-12-31"
+
+[[rules]]
+id = "cfg.webhook-secret"
+name = "Webhook 签名密钥"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# `webhook_secret`、Slack 的 `signing_secret`：校验 webhook 签名用的密钥。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:webhook[_-]?secret|webhook[_-]?key|signing[_-]?secret|slack[_-]?signing[_-]?secret)))(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "webhook_secret"
+
+[[rules.examples.positive]]
+text = "webhook_secret = whsec_demo2026"
+expect = "whsec_demo2026"
+expect_normalized = "whsec_demo2026"
+expect_attributes = [{ name = "credential_kind", value = "webhook_secret" }]
+
+[[rules.examples.positive]]
+text = "slack.signing_secret = demo-slack-signing-2026"
+expect = "demo-slack-signing-2026"
+expect_normalized = "demo-slack-signing-2026"
+
+[[rules.examples.negative]]
+text = "webhook_url = https://hooks.example.com/t/abc"
+
+[[rules.examples.negative]]
+text = "signing_cert = /etc/pki/sign.pem"
+
+[[rules]]
+id = "cfg.mnemonic"
+name = "钱包助记词"
+category = "credential"
+severity = "critical"
+produces = "credential"
+confidence = 0.65
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# `mnemonic`、`seed_phrase`：加密货币钱包的助记词（BIP-39 词表里的词，现场编的组合）。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:mnemonic|seed[_-]?phrase|recovery[_-]?phrase|wallet[_-]?seed|bip39[_-]?phrase)|助记词)(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "mnemonic"
+
+[[rules.examples.positive]]
+text = "mnemonic = legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title"
+expect = "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title"
+expect_normalized = "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title"
+expect_attributes = [{ name = "credential_kind", value = "mnemonic" }]
+
+[[rules.examples.positive]]
+text = "seed_phrase = legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth"
+expect = "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth"
+expect_normalized = "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth"
+
+[[rules.examples.negative]]
+text = "mnemonic_strength = 256"
+
+[[rules.examples.negative]]
+text = "seed_phrase_length = 24"
+
+[[rules]]
+id = "cfg.security-answer"
+name = "密保问题答案"
+category = "credential"
+severity = "medium"
+produces = "credential"
+confidence = 0.5
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# `security_answer`、`密保答案`。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:security[_-]?answer|safe[_-]?answer|security[_-]?a))|密保答案|安全问题答案)(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "security_answer"
+
+[[rules.examples.positive]]
+text = "security_answer = DemoAnswer2026"
+expect = "DemoAnswer2026"
+expect_normalized = "DemoAnswer2026"
+expect_attributes = [{ name = "credential_kind", value = "security_answer" }]
+
+[[rules.examples.positive]]
+text = "密保答案 = 示例城市"
+expect = "示例城市"
+expect_normalized = "示例城市"
+
+[[rules.examples.negative]]
+text = "security_question = 母亲的姓氏"
+
+[[rules.examples.negative]]
+text = "security_answers = 2"
+
+[[rules]]
+id = "cfg.file-password"
+name = "压缩包与文档的口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# `zip_password`、`解压密码`、`file_pwd`：压缩包与文档的口令。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:file[_-]?password|file[_-]?pwd|archive[_-]?password|zip[_-]?password|unzip[_-]?password|attachment[_-]?password|pdf[_-]?password|open[_-]?password|extract[_-]?password))|解压密码|文件密码|打开密码|文档密码|压缩包密码)(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "file_password"
+
+[[rules.examples.positive]]
+text = "zip_password = DemoZip2026"
+expect = "DemoZip2026"
+expect_normalized = "DemoZip2026"
+expect_attributes = [{ name = "credential_kind", value = "file_password" }]
+
+[[rules.examples.positive]]
+text = "解压密码 = DemoUnzip#1"
+expect = "DemoUnzip#1"
+expect_normalized = "DemoUnzip#1"
+
+[[rules.examples.positive]]
+text = "file_pwd = DemoFile#2"
+expect = "DemoFile#2"
+expect_normalized = "DemoFile#2"
+
+[[rules.examples.negative]]
+text = "file_password_hint = 见短信"
+
+[[rules.examples.negative]]
+text = "open_password_protected = true"
+
+[[rules]]
+id = "cfg.cvv"
+name = "银行卡安全码"
+category = "credential"
+severity = "medium"
+produces = "credential"
+confidence = 0.55
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
+
+# `cvv`、`cvc`、`csc`：银行卡背面三位或四位的校验码。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:cvv|cvc|cvv2|csc|card[_-]?verification(?:[_-]?code)?)|安全码)(?:\[[0-9]{1,4}\])?$'
+value_pattern = '^(?P<value>[0-9]{3,4})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "cvv"
+
+[[rules.examples.positive]]
+text = "cvv = 123"
+expect = "123"
+expect_normalized = "123"
+expect_attributes = [{ name = "credential_kind", value = "cvv" }]
+
+[[rules.examples.positive]]
+text = "card_verification_code = 456"
+expect = "456"
+expect_normalized = "456"
+
+[[rules.examples.negative]]
+text = "cvv_length = 3"
+
+[[rules.examples.negative]]
+text = "cvc_enabled = true"
+

@@ -1,7 +1,396 @@
-# 内置规则包（ADR-0039 D96 第 6 点）：云：云账号、云资源标识、对象存储桶、Kubernetes 集群。
-# 步骤 0 的占位内容：零条规则的合法包；规则由 s8-a5 / s8-b1 / s8-b3 填写。
+# 内置规则包（ADR-0039 D96 第 6 点）：云平台：AccessKey 之外的标识与云配置文件（EXT-006 的云部分）。
+#
+# 写法约束同 clairmap.system.rules.toml 的头注释（裁决 V2 的 ASCII 写法；值一律为虚构值）。
+#
+# 几个约定：
+# - AWS、阿里云、腾讯云、华为云的 AccessKey 形态与配套密钥由 clairmap.credential 的 cred.ak-*、cred.secret-*、cred.config-access-key
+#   规则产出（`aws_access_key_id`、`access_key_secret`、`secretKey` 这些键也在那边）；本包补其余云与对象存储的键名规则
+#   （键名里带厂商名的 access key / secret key / api key，`provider` 取自键名），华为云 CLI、金山云 / 火山引擎 / 京东云的 AccessKey 形态，
+#   Cloudflare 的 Global API Key。
+# - cloud_account、cloud_resource、object_bucket、k8s_cluster 等是 M2 类型，预备规则在 clairmap.preview（停用）。
+# - Azure 的 `client_id`（`~/.azure/credentials`）键路径里没有工具名，定不了归属，本包不写（见 s8-b1 报告）。
+
 format_version = 1
 id = "clairmap.cloud"
 name = "内置规则：云"
 version = "1.0.0"
-rules = []
+description = "云与对象存储的访问密钥键名规则（百度云 BCE、金山云、火山引擎、京东云、七牛、UCloud、天翼云、青云、MinIO、Ceph、Cloudflare、Vultr、Linode、Hetzner、Scaleway 等），华为云 CLI 配置，金山云 / 火山引擎 / 京东云的 AccessKey 形态，Cloudflare Global API Key。"
+
+# ---------------------------------------------------------------------------
+# 键名里带厂商名的访问密钥
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "cloud.provider-access-key"
+name = "带厂商名的 AccessKey 键"
+category = "cloud"
+severity = "high"
+produces = "access_key"
+confidence = 0.65
+exclude = ['^(?i:true|false|null|none|changeme|example|your)$', '\$\{', '^<[^>]+>$']
+
+# `baidu_bce_access_key`、`minio_access_key`、`volcengine_access_key`、`ks3_ak`：键名里带厂商名，值是访问密钥 ID。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?i-u:(?P<prov>huawei|baidu|bce|bdyun|kingsoft|ksyun|ks3|volcengine|volc|jdcloud|jd_cloud|qiniu|ucloud|ctyun|ecloud|qingcloud|minio|ceph|cloudflare|vultr|linode|hetzner|scaleway|ibmcloud|ibm|oracle|oci|rackspace|upyun|wangsu|ksyun)[a-z0-9_-]*(?:access[_-]?key(?:[_-]?id)?|ak[_-]?id|ak))$'
+value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9/_+=-]{7,255})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "provider"
+group = "prov"
+
+[[rules.attributes]]
+name = "key_kind"
+value = "ak_id"
+
+[[rules.examples.positive]]
+text = "baidu_bce_access_key = a2b3c4d5e6f708192a3b4c5d6e7f8091"
+expect = "a2b3c4d5e6f708192a3b4c5d6e7f8091"
+expect_normalized = "a2b3c4d5e6f708192a3b4c5d6e7f8091"
+expect_attributes = [{ name = "provider", value = "baidu" }, { name = "key_kind", value = "ak_id" }]
+
+[[rules.examples.positive]]
+text = "minio_access_key = demoMinioAccess2026"
+expect = "demoMinioAccess2026"
+expect_normalized = "demoMinioAccess2026"
+expect_attributes = [{ name = "provider", value = "minio" }]
+
+[[rules.examples.positive]]
+text = "volcengine_access_key = AKTPdemo2026accessKey0123"
+expect = "AKTPdemo2026accessKey0123"
+expect_normalized = "AKTPdemo2026accessKey0123"
+expect_attributes = [{ name = "provider", value = "volcengine" }]
+
+[[rules.examples.negative]]
+text = "aws_access_key_id = AKIAPYV5HL5PX8MAN3Y1"
+
+[[rules.examples.negative]]
+text = "access_key = a2b3c4d5e6f708192a3b4c5d6e7f8091"
+
+[[rules.examples.negative]]
+text = "qiniu_access_key_file = /etc/qiniu/ak.txt"
+
+[[rules]]
+id = "cloud.provider-secret-key"
+name = "带厂商名的 SecretKey 键"
+category = "cloud"
+severity = "critical"
+produces = "credential"
+confidence = 0.65
+exclude = ['^(?i:true|false|null|none|changeme|example|your)$', '\$\{', '^<[^>]+>$']
+
+# `baidu_bce_secret_key`、`minio_secret_key`、`huawei_sk`、`ucloud_private_key`：键名里带厂商名的密钥（不是 PEM 私钥）。
+# 词表里 credential 没有 provider 属性（见 s8-b1 报告），厂商名只留在键里。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?i-u:(?P<prov>huawei|baidu|bce|bdyun|kingsoft|ksyun|ks3|volcengine|volc|jdcloud|jd_cloud|qiniu|ucloud|ctyun|ecloud|qingcloud|minio|ceph|cloudflare|vultr|linode|hetzner|scaleway|ibmcloud|ibm|oracle|oci|rackspace|upyun|wangsu|ksyun)[a-z0-9_-]*(?:secret[_-]?access[_-]?key|secret[_-]?key|private[_-]?key|api[_-]?secret|sk|secret))$'
+value_pattern = '^(?P<value>[^ \t\r\n]{8,255})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "api_secret"
+
+[[rules.examples.positive]]
+text = "baidu_bce_secret_key = DemoBceSecret2026xxxxxxxx"
+expect = "DemoBceSecret2026xxxxxxxx"
+expect_normalized = "DemoBceSecret2026xxxxxxxx"
+expect_attributes = [{ name = "credential_kind", value = "api_secret" }]
+
+[[rules.examples.positive]]
+text = "minio_secret_key = demoMinioSecretKey#2026"
+expect = "demoMinioSecretKey#2026"
+expect_normalized = "demoMinioSecretKey#2026"
+expect_attributes = [{ name = "credential_kind", value = "api_secret" }]
+
+[[rules.examples.positive]]
+text = "ucloud_private_key = DemoUcloudSk2026yyyy"
+expect = "DemoUcloudSk2026yyyy"
+expect_normalized = "DemoUcloudSk2026yyyy"
+expect_attributes = [{ name = "credential_kind", value = "api_secret" }]
+
+[[rules.examples.negative]]
+text = "aws_secret_access_key = demoAwsSecretKey2026"
+
+[[rules.examples.negative]]
+text = "huawei_private_key_path = /etc/pki/huawei.pem"
+
+[[rules]]
+id = "cloud.provider-api-key"
+name = "带厂商名的 API Key 键"
+category = "cloud"
+severity = "high"
+produces = "access_key"
+confidence = 0.65
+exclude = ['^(?i:true|false|null|none|changeme|example|your)$', '\$\{', '^<[^>]+>$']
+
+# `cloudflare_api_key`、`vultr_api_key`、`hetzner_api_key`；`google_api_key`、`mapbox_*` 由 cred 的规则产出。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[^0-9A-Za-z])(?i-u:(?P<prov>cloudflare|cf|vultr|linode|hetzner|scaleway|digitalocean|do|heroku|ovh|gandi|namecheap|dnsimple|ibmcloud|ibm|oracle|oci|rackspace|upyun|wangsu|baidu|bce|qiniu|ucloud|ctyun|kingsoft|ksyun|ks3|volcengine|volc|jdcloud|jd_cloud|qingcloud)[a-z0-9_-]*api[_-]?key)$'
+value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9/_+=-]{7,255})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "provider"
+group = "prov"
+
+[[rules.attributes]]
+name = "key_kind"
+value = "api_key"
+
+[[rules.examples.positive]]
+text = "cloudflare_api_key = 0123456789abcdef0123456789abcdef0124567"
+expect = "0123456789abcdef0123456789abcdef0124567"
+expect_normalized = "0123456789abcdef0123456789abcdef0124567"
+expect_attributes = [{ name = "provider", value = "cloudflare" }, { name = "key_kind", value = "api_key" }]
+
+[[rules.examples.positive]]
+text = "vultr_api_key = demoVultrKey2026abcdefghij"
+expect = "demoVultrKey2026abcdefghij"
+expect_normalized = "demoVultrKey2026abcdefghij"
+expect_attributes = [{ name = "provider", value = "vultr" }]
+
+[[rules.examples.negative]]
+text = "google_api_key = AIzaSyA1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q"
+
+[[rules.examples.negative]]
+text = "api_key = 0123456789abcdef0123456789abcdef0124567"
+
+[[rules.examples.negative]]
+text = "cloudflare_api_key_url = https://api.example.com/keys"
+
+# ---------------------------------------------------------------------------
+# 华为云 CLI 与带固定前缀的 AccessKey 形态
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "cloud.huawei-cli-ak"
+name = "华为云 CLI 配置里的 AK"
+category = "cloud"
+severity = "high"
+produces = "access_key"
+confidence = 0.6
+exclude = ['^(?i:true|false|null|none)$', '\$\{']
+
+# 华为云 CLI `~/.hcloud/config.json` 的 `profiles[i].ak`（与 `sk` 并列）。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u)profiles\[[0-9]+\]\.ak$'
+value_pattern = '^(?P<value>[A-Za-z0-9]{10,64})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "provider"
+value = "huawei"
+
+[[rules.attributes]]
+name = "key_kind"
+value = "ak_id"
+
+[[rules.examples.positive]]
+text = "profiles[0].ak = HCLIDemoAccessKey2026"
+expect = "HCLIDemoAccessKey2026"
+expect_normalized = "HCLIDemoAccessKey2026"
+expect_attributes = [{ name = "provider", value = "huawei" }, { name = "key_kind", value = "ak_id" }]
+[[rules.examples.positive]]
+text = "profiles[1].ak = HCLIDemoSecondKey7Q2X"
+expect = "HCLIDemoSecondKey7Q2X"
+expect_normalized = "HCLIDemoSecondKey7Q2X"
+expect_attributes = [{ name = "provider", value = "huawei" }, { name = "key_kind", value = "ak_id" }]
+
+[[rules.examples.negative]]
+text = "profiles[0].name = default"
+[[rules.examples.negative]]
+text = "profiles[0].ak = ${HW_ACCESS_KEY}"
+
+
+[[rules]]
+id = "cloud.huawei-cli-sk"
+name = "华为云 CLI 配置里的 SK"
+category = "cloud"
+severity = "critical"
+produces = "credential"
+confidence = 0.6
+
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u)profiles\[[0-9]+\]\.sk$'
+value_pattern = '^(?P<value>[A-Za-z0-9]{10,128})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "api_secret"
+
+[[rules.examples.positive]]
+text = "profiles[0].sk = DemoHuaweiSk2026xxxxxxxx"
+expect = "DemoHuaweiSk2026xxxxxxxx"
+expect_normalized = "DemoHuaweiSk2026xxxxxxxx"
+expect_attributes = [{ name = "credential_kind", value = "api_secret" }]
+
+[[rules.examples.positive]]
+text = "profiles[1].sk = DemoHuaweiSk2026yyyyyyyy"
+expect = "DemoHuaweiSk2026yyyyyyyy"
+expect_normalized = "DemoHuaweiSk2026yyyyyyyy"
+
+[[rules.examples.negative]]
+text = "profiles[0].sk = short"
+
+[[rules.examples.negative]]
+text = "profiles[0].project_id = 0123456789abcdef0123456789abcdef0124"
+
+[[rules]]
+id = "cloud.ks-aklt"
+name = "金山云 AccessKey 的形态"
+category = "cloud"
+severity = "high"
+produces = "access_key"
+confidence = 0.55
+
+# 金山云 KS3 的 AccessKey 以 `AKLT` 开头。
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>AKLT[A-Za-z0-9]{24,48})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "provider"
+value = "kingsoft"
+
+[[rules.attributes]]
+name = "key_kind"
+value = "ak_id"
+
+[[rules.examples.positive]]
+text = "金山云 AK：AKLTdemo2026AccessKey0123456789abcd"
+expect = "AKLTdemo2026AccessKey0123456789abcd"
+expect_normalized = "AKLTdemo2026AccessKey0123456789abcd"
+expect_attributes = [{ name = "provider", value = "kingsoft" }, { name = "key_kind", value = "ak_id" }]
+
+[[rules.examples.positive]]
+text = "KS3_ACCESS_KEY=AKLTdemo2026AccessKey0123456789abcde"
+expect = "AKLTdemo2026AccessKey0123456789abcde"
+expect_normalized = "AKLTdemo2026AccessKey0123456789abcde"
+
+[[rules.examples.negative]]
+text = "AKLTshort"
+
+[[rules.examples.negative]]
+text = "AKIAPYV5HL5PX8MAN3Y1"
+
+[[rules]]
+id = "cloud.volc-aktp"
+name = "火山引擎 AccessKey 的形态"
+category = "cloud"
+severity = "high"
+produces = "access_key"
+confidence = 0.55
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>AKTP[A-Za-z0-9]{24,48})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "provider"
+value = "volcengine"
+
+[[rules.attributes]]
+name = "key_kind"
+value = "ak_id"
+
+[[rules.examples.positive]]
+text = "火山引擎 AK：AKTPdemo2026AccessKey0123456789abcd"
+expect = "AKTPdemo2026AccessKey0123456789abcd"
+expect_normalized = "AKTPdemo2026AccessKey0123456789abcd"
+expect_attributes = [{ name = "provider", value = "volcengine" }, { name = "key_kind", value = "ak_id" }]
+
+[[rules.examples.positive]]
+text = "VOLC_ACCESS_KEY=AKTPdemo2026AccessKey0123456789abcde"
+expect = "AKTPdemo2026AccessKey0123456789abcde"
+expect_normalized = "AKTPdemo2026AccessKey0123456789abcde"
+
+[[rules.examples.negative]]
+text = "AKTPshort"
+
+[[rules.examples.negative]]
+text = "AKLTdemo2026AccessKey0123456789abcd"
+
+[[rules]]
+id = "cloud.jdcloud-jdc"
+name = "京东云 AccessKey 的形态"
+category = "cloud"
+severity = "high"
+produces = "access_key"
+confidence = 0.55
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>JDC_[A-Z0-9]{20,40})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "provider"
+value = "jdcloud"
+
+[[rules.attributes]]
+name = "key_kind"
+value = "ak_id"
+
+[[rules.examples.positive]]
+text = "京东云 AccessKey：JDC_DEMO2026ACCESSKEY0123"
+expect = "JDC_DEMO2026ACCESSKEY0123"
+expect_normalized = "JDC_DEMO2026ACCESSKEY0123"
+expect_attributes = [{ name = "provider", value = "jdcloud" }, { name = "key_kind", value = "ak_id" }]
+
+[[rules.examples.positive]]
+text = "JD_CLOUD_AK=JDC_DEMO2026ACCESSKEY01234"
+expect = "JDC_DEMO2026ACCESSKEY01234"
+expect_normalized = "JDC_DEMO2026ACCESSKEY01234"
+
+[[rules.examples.negative]]
+text = "JDC_SHORT"
+
+[[rules.examples.negative]]
+text = "JDC-2026-0001 是工单号"
+
+[[rules]]
+id = "cloud.cloudflare-global-key"
+name = "Cloudflare Global API Key"
+category = "cloud"
+severity = "high"
+produces = "access_key"
+confidence = 0.55
+
+# `Global API Key: <37 位十六进制>`、请求头 `X-Auth-Key: <37 位十六进制>`。
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?i-u:global[ _-]?api[ _-]?key)[ \t]*[:：=][ \t]*["\x27]?|(?:^|[^0-9A-Za-z_-])(?i-u:x-auth-key)[ \t]*:[ \t]*["\x27]?)(?P<value>[0-9a-fA-F]{37})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "provider"
+value = "cloudflare"
+
+[[rules.attributes]]
+name = "key_kind"
+value = "api_key"
+
+[[rules.examples.positive]]
+text = "Global API Key: 0123456789abcdef0123456789abcdef01245"
+expect = "0123456789abcdef0123456789abcdef01245"
+expect_normalized = "0123456789abcdef0123456789abcdef01245"
+expect_attributes = [{ name = "provider", value = "cloudflare" }, { name = "key_kind", value = "api_key" }]
+
+[[rules.examples.positive]]
+text = "X-Auth-Key: fedcba9876543210fedcba9876543210fedcb"
+expect = "fedcba9876543210fedcba9876543210fedcb"
+expect_normalized = "fedcba9876543210fedcba9876543210fedcb"
+
+[[rules.examples.negative]]
+text = "Global API Key: demo-not-hex-value-xxxxxxxxxxxxxxxxx"
+
+[[rules.examples.negative]]
+text = "X-Auth-Email: demo@example.com"

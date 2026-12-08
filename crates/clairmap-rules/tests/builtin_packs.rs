@@ -225,3 +225,42 @@ fn ext_006_core_types_have_rules() {
         missing
     );
 }
+
+/// EXT-006：切片 8b 新增的 M1 类型（服务、路径、应用与账号类、九个新类型）各有至少一条启用的规则。
+#[test]
+fn ext_006_m1_new_types_have_rules() {
+    let required: BTreeSet<EntityType> = [
+        EntityType::Service,
+        EntityType::WebPath,
+        EntityType::MobileApp,
+        EntityType::MiniProgram,
+        EntityType::OfficialAccount,
+        EntityType::Person,
+        EntityType::Account,
+        EntityType::Host,
+        EntityType::Organization,
+        EntityType::BusinessSystem,
+        EntityType::Department,
+        EntityType::Certificate,
+    ]
+    .into_iter()
+    .collect();
+
+    let mut covered = BTreeSet::new();
+    for (pack, _) in parsed_packs() {
+        for rule in &pack.rules {
+            if rule.enabled
+                && let Some(entity_type) = rule.produces
+            {
+                covered.insert(entity_type);
+            }
+        }
+    }
+
+    let missing: Vec<&EntityType> = required.difference(&covered).collect();
+    assert!(
+        missing.is_empty(),
+        "以下新类型没有启用的规则：{:?}",
+        missing
+    );
+}
