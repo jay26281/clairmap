@@ -10,6 +10,7 @@
 //! - [`matching`]：一个近邻单元里的规则匹配（门控两遍、拼接、草稿）；
 //! - [`draft`]：草稿的收尾（近邻作用域、裸端口绑定、降噪、掩码、规范化、置信度、去重）；
 //! - [`session`]：会话（缓冲单元、外部引用、文档标签、预算）；
+//! - [`qr`]：`qr_code` 块内容的键值拆分（WIFI、MECARD、vCard、otpauth），拆出的键值对走键值匹配器（D98 第 6 点）；
 //! - [`rule`]、[`gate`]、[`normalize`]、[`examples`]、[`fingerprint`]、[`util`]：编译产物与工具。
 //!
 //! # 作者要知道的写法约束（内置包与用户包一样）
@@ -29,6 +30,7 @@ mod gate;
 pub(crate) mod matching;
 mod normalize;
 mod prefilter;
+pub(crate) mod qr;
 pub(crate) mod rule;
 pub(crate) mod session;
 mod util;

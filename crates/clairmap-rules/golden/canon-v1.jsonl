@@ -28,6 +28,10 @@
 {"type":"domain","raw":".","error":"invalid"}
 {"type":"domain","raw":"exa mple.com","error":"invalid"}
 {"type":"domain","raw":"*.exa*mple.com","error":"invalid"}
+{"type":"domain","raw":"-bad-.example","error":"invalid"}
+{"type":"domain","raw":"a.-b.c","error":"invalid"}
+{"type":"domain","raw":"ab--cd.example","canonical":"ab--cd.example"}
+{"type":"domain","raw":"xn--xn---epa.example","error":"invalid"}
 {"type":"url","raw":"HTTP://User:Pass@Example.COM:80/A/B/../C;jsessionid=abc?token=SECRET&x=1#frag","canonical":"http://example.com/A/C?token=*&x=1"}
 {"type":"url","raw":"https://example.com:443","canonical":"https://example.com/"}
 {"type":"url","raw":"https://example.com:8443/a%7eb/./c//d/?q=%2F","canonical":"https://example.com:8443/a~b/c/d/?q=%2F"}
@@ -37,7 +41,11 @@
 {"type":"url","raw":"https://example.com/?access_token=abc&name=x","canonical":"https://example.com/?access_token=*&name=x"}
 {"type":"url","raw":"ftp://example.com:21/file","canonical":"ftp://example.com/file"}
 {"type":"url","raw":"http://example.com/A/B/../../..","canonical":"http://example.com/"}
-{"type":"url","raw":"https://example.com/?utm_source=x","canonical":"https://example.com/?utm_source=x"}
+{"type":"url","raw":"https://example.com/?utm_source=x","canonical":"https://example.com/"}
+{"type":"url","raw":"https://example.com/p?utm_source=newsletter&id=42&fbclid=abc","canonical":"https://example.com/p?id=42"}
+{"type":"url","raw":"https://example.com/p?UTM_Source=x&SPM=a&gclid=c","canonical":"https://example.com/p"}
+{"type":"url","raw":"https://example.com/p?token=T&spm=a","canonical":"https://example.com/p?token=*"}
+{"type":"url","raw":"https://example.com/p?utmsource=x","canonical":"https://example.com/p?utmsource=x"}
 {"type":"url","raw":"jdbc:mysql://example.com/db","error":"invalid"}
 {"type":"url","raw":"http://example.com:99999/","error":"invalid"}
 {"type":"mac","raw":"AA:BB:CC:DD:EE:FF","canonical":"aa:bb:cc:dd:ee:ff"}

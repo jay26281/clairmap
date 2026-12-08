@@ -4,7 +4,10 @@ use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use idna::uts46::{AsciiDenyList, DnsLength, Hyphens, Uts46};
 
-use super::frozen::{SECRET_QUERY_KEYS, bracket_if_ipv6, default_port, normalize_path, site_key};
+use super::frozen::{
+    SECRET_QUERY_KEYS, bracket_if_ipv6, default_port, is_tracking_query_key, normalize_path,
+    site_key,
+};
 use super::util::{fold, has_space_or_control, trim_ascii_ws};
 use super::{CanonError, Scope};
 
@@ -126,12 +129,40 @@ fn ip_rank(address: IpAddr) -> u128 {
 // 域名
 // ---------------------------------------------------------------------------------------------
 
+/// 域名规范化的 UTS-46 一步（`domain` 的规范值与 `Validator::Domain` 共用；ontology.md 2.2 的域名说明）。
+///
+/// 处理选项：ToASCII、非过渡处理、`CheckHyphens = false`（第 3、4 位是连字符的标签照常）但标签首尾的连字符
+/// 判无效（库的 [`Hyphens::CheckFirstLast`]：只查首尾，`xn--` 标签照常）、`CheckBidi = true`（库固定）、
+/// `CheckJoiners = true`（库固定）、`UseSTD3ASCIIRules = false` 并额外做 WHATWG 的 forbidden domain code point
+/// 检查（`AsciiDenyList::URL`）、`VerifyDnsLength = false`（长度由调用方检查）。
+///
+/// 另查一条库没有做的：A 标签解码之后仍以 `xn--` 开头的（嵌套的 A 标签，`xn--xn--…`；测试向量的 V4）判无效。
+///
+/// 官方测试向量见 `tests/uts46.rs`。输入含 NUL 或超过 16 KiB、或处理失败时返回 [`CanonError::Invalid`]；
+/// 空串按 UTS-46 得到空串（空不空由调用方判断）。
+pub fn idna_to_ascii(domain: &str) -> Result<String, CanonError> {
+    if domain.len() > super::util::MAX_INPUT_BYTES || domain.contains('\0') {
+        return Err(CanonError::Invalid);
+    }
+    let ascii = Uts46::new()
+        .to_ascii(
+            domain.as_bytes(),
+            AsciiDenyList::URL,
+            Hyphens::CheckFirstLast,
+            DnsLength::Ignore,
+        )
+        .map_err(|_| CanonError::Invalid)?;
+    // Punycode 把基本码点原样放在解码结果的开头，所以 A 标签以 `xn--xn--` 开头就是解码后仍以 `xn--` 开头。
+    if ascii.split('.').any(|label| label.starts_with("xn--xn--")) {
+        return Err(CanonError::Invalid);
+    }
+    Ok(ascii.into_owned())
+}
+
 /// 域名规范化：小写、去末尾的点、IDN 转 A-label，保留前导 `*.`（ontology.md 2.2 的 domain 行）。
 ///
-/// UTS-46 的处理选项：ToASCII、`CheckHyphens = false`、`CheckBidi = true`（库固定）、
-/// `CheckJoiners = true`（库固定）、`UseSTD3ASCIIRules = false` 并额外做 WHATWG 的
-/// forbidden domain code point 检查（`AsciiDenyList::URL`）、`Transitional_Processing = false`、
-/// `VerifyDnsLength = false`（长度由本函数自己检查）。
+/// UTS-46 的处理选项见 [`idna_to_ascii`]；`VerifyDnsLength = false`，长度在这里检查（总长 253、单标签 63）。
+/// 标签首尾是连字符的（`-bad-.example`）不是合法域名。
 pub(crate) fn canonical_domain(text: &str) -> Result<String, CanonError> {
     let text = trim_ascii_ws(text);
     if text.is_empty() {
@@ -152,16 +183,7 @@ pub(crate) fn canonical_domain(text: &str) -> Result<String, CanonError> {
     if name.is_empty() {
         return Err(CanonError::Invalid);
     }
-    let ascii = Uts46::new()
-        .to_ascii(
-            name.as_bytes(),
-            AsciiDenyList::URL,
-            Hyphens::Allow,
-            // 末尾的根标签已经去掉，长度自己检查（总长 253、单标签 63）。
-            DnsLength::Ignore,
-        )
-        .map_err(|_| CanonError::Invalid)?;
-    let ascii = ascii.into_owned();
+    let ascii = idna_to_ascii(name)?;
     if ascii.is_empty() || ascii.contains('*') {
         return Err(CanonError::Invalid);
     }
@@ -211,7 +233,7 @@ pub(crate) struct ParsedUrl {
     pub host: String,
     pub port: Option<u16>,
     pub path: String,
-    /// 查询串（不含 `?`）；秘密查询键的值已替换为 `*`。
+    /// 查询串（不含 `?`）；跟踪参数已删掉，秘密查询键的值已替换为 `*`。
     pub query: Option<String>,
 }
 
@@ -308,7 +330,8 @@ fn parse_port(text: &str) -> Result<u16, CanonError> {
     text.parse::<u16>().map_err(|_| CanonError::Invalid)
 }
 
-/// 查询串：按 `&` 分段；秘密查询键的值替换为 `*`；空查询返回 `None`。
+/// 查询串：按 `&` 分段；跟踪参数（ontology.md 2.6 的表）删掉，秘密查询键的值替换为 `*`，其余保持原有顺序；
+/// 空查询或删光之后返回 `None`（规范值里不再带 `?`）。
 fn normalize_query(query: &str) -> Option<String> {
     if query.is_empty() {
         return None;
@@ -316,6 +339,9 @@ fn normalize_query(query: &str) -> Option<String> {
     let mut pairs = Vec::new();
     for pair in query.split('&') {
         if pair.is_empty() {
+            continue;
+        }
+        if is_tracking_query_key(pair.split('=').next().unwrap_or(pair)) {
             continue;
         }
         match pair.split_once('=') {
