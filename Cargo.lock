@@ -501,6 +501,7 @@ dependencies = [
  "idna",
  "idna_adapter",
  "regex",
+ "regex-automata",
  "regex-syntax",
  "serde",
  "serde_json",

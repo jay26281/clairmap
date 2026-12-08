@@ -130,6 +130,22 @@ impl GateBuilder {
         true
     }
 
+    /// 撤掉下标不小于 `rule_count` 的规则的登记（一个包整包撤回时用）：再也没有归属者的模式一并去掉。
+    pub(crate) fn truncate(&mut self, rule_count: usize) {
+        let patterns = std::mem::take(&mut self.patterns);
+        let owners = std::mem::take(&mut self.owners);
+        self.ids.clear();
+        for (pattern, mut owners) in patterns.into_iter().zip(owners) {
+            owners.retain(|(rule, _)| *rule < rule_count);
+            if owners.is_empty() {
+                continue;
+            }
+            self.ids.insert(pattern.clone(), self.patterns.len());
+            self.patterns.push(pattern);
+            self.owners.push(owners);
+        }
+    }
+
     pub(crate) fn build(self) -> Option<Gate> {
         if self.patterns.is_empty() {
             return None;
@@ -220,5 +236,45 @@ mod tests {
         let mut hits = GateHits::new(2);
         full.scan(b"p7 last one", &mut hits);
         assert!(hits.literal_hit(0) && hits.literal_hit(1));
+    }
+
+    #[test]
+    fn ext_004_gate_truncate_drops_the_rules_of_a_withdrawn_pack() {
+        // 规则 0、1 是留下的包，3–5 是撤回的包（预算用完）：撤回的登记都去掉，两个包共有的模式只归留下的规则。
+        let mut builder = GateBuilder::default();
+        assert!(builder.add(0, &[b"alpha".to_vec(), b"shared".to_vec()], false));
+        assert!(builder.add(1, &[b"beta".to_vec()], true));
+        assert!(builder.add(3, &[b"gamma".to_vec(), b"shared".to_vec()], false));
+        assert!(builder.add(4, &[b"delta".to_vec()], true));
+        assert!(builder.add(5, &[b"alpha".to_vec()], false));
+        assert_eq!(builder.patterns.len(), 5);
+        builder.truncate(3);
+        assert_eq!(builder.patterns.len(), 3);
+        // 撤回的包占的模式名额退回来：正好装满上限。
+        let many: Vec<Vec<u8>> = (0..MAX_GATE_PATTERNS - 3)
+            .map(|i| format!("q{i}").into_bytes())
+            .collect();
+        assert!(builder.add(2, &many, false));
+        assert!(!builder.add(2, &[b"one".to_vec()], false));
+        let gate = builder.build().expect("自动机");
+        let mut hits = GateHits::new(6);
+        gate.scan(b"alpha beta gamma delta shared", &mut hits);
+        assert!(hits.literal_hit(0) && hits.required_hit(1));
+        assert!(
+            !hits.literal_hit(3) && !hits.required_hit(4) && !hits.literal_hit(5),
+            "撤回的规则不再登记"
+        );
+        // 去掉全部登记之后没有模式，建不出自动机。
+        let mut empty = GateBuilder::default();
+        assert!(empty.add(7, &[b"x".to_vec()], false));
+        empty.truncate(0);
+        assert!(empty.patterns.is_empty() && empty.ids.is_empty());
+        assert!(empty.build().is_none());
+        // 什么都不撤时原样保留。
+        let mut kept = GateBuilder::default();
+        assert!(kept.add(4, &[b"x".to_vec(), b"y".to_vec()], false));
+        kept.truncate(10);
+        assert_eq!(kept.patterns.len(), 2);
+        assert_eq!(kept.owners[0], vec![(4, false)]);
     }
 }

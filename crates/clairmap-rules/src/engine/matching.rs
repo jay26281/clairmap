@@ -21,6 +21,9 @@ use clairmap_contracts::common::Span;
 use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::ontology::{AttributePair, EntityType, MentionPart};
 use clairmap_contracts::rulepack::Validator;
+use regex_automata::Match;
+use regex_automata::meta::{CapturesMatches, FindMatches};
+use regex_automata::util::captures::Captures;
 use sha2::{Digest, Sha256};
 
 use super::compile::nested_rel_name;
@@ -31,7 +34,7 @@ use super::prefilter::{ByteSet, present_bytes};
 use super::qr::{self, QrPair};
 use super::rule::{
     AttributeSource, CompiledKeyValue, CompiledKeywords, CompiledNested, CompiledRegex,
-    CompiledRule, KEYWORD_SHARD_PATTERNS, Matcher,
+    CompiledRule, KEYWORD_SHARD_PATTERNS, Matcher, capture, capture_text, first_captures,
 };
 use super::session::FedBlock;
 use super::util::{floor_char_boundary, key_last_segment, key_prefix, trimmed_span};
@@ -168,10 +171,7 @@ fn validator_ok(validators: &[Validator], value: &str) -> bool {
 
 /// 键值匹配器的键对不对得上：`keys` 与 `key_pattern` 都填了时都要对上。
 /// 对上时返回键路径正则的捕获（没有 `key_pattern` 时里面是 `None`）；对不上时返回 `None`。
-fn key_matches<'r>(
-    key_value: &'r CompiledKeyValue,
-    key: &'r str,
-) -> Option<Option<regex::Captures<'r>>> {
+fn key_matches<'r>(key_value: &'r CompiledKeyValue, key: &'r str) -> Option<Option<Captures>> {
     if !key_value.keys.is_empty() {
         let last = key_last_segment(key).to_lowercase();
         if !key_value.keys.contains(&last) {
@@ -179,14 +179,25 @@ fn key_matches<'r>(
         }
     }
     Some(match &key_value.key_pattern {
-        Some(regex) => Some(regex.captures(key)?),
+        Some(regex) => Some(first_captures(regex, key)?),
         None => None,
+    })
+}
+
+/// 键路径正则的捕获组（区间相对 `key`，取文本也用 `key`：键路径不是块文本的一部分）。
+fn key_groups<'a>(captures: Option<&'a Captures>, key: &'a str) -> Option<Groups<'a, 'a>> {
+    captures.map(|captures| Groups::Captures {
+        captures,
+        text: key,
     })
 }
 
 /// 一次命里的捕获组：正则解出来的捕获组，或者“抽取值就是整条命中”时的整体区间（没有别的组可取）。
 enum Groups<'a, 't> {
-    Captures(&'a regex::Captures<'t>),
+    Captures {
+        captures: &'a Captures,
+        text: &'t str,
+    },
     Whole {
         text: &'a str,
         start: usize,
@@ -199,7 +210,7 @@ impl Groups<'_, '_> {
     /// 某个组在这次命中里匹配到的文本；这个组没有参加（或没有这个组）时是 `None`。
     fn get(&self, group: usize) -> Option<&str> {
         match self {
-            Groups::Captures(captures) => captures.get(group).map(|m| m.as_str()),
+            Groups::Captures { captures, text } => capture_text(captures, group, text),
             Groups::Whole {
                 text,
                 start,
@@ -212,17 +223,17 @@ impl Groups<'_, '_> {
 
 /// 正则的命中：解了捕获组的，或者只要整条命中区间的（抽取值就是整条命中时）。
 enum RegexHits<'r, 't> {
-    Captures(regex::CaptureMatches<'r, 't>),
-    Whole(regex::Matches<'r, 't>),
+    Captures(CapturesMatches<'r, 't>),
+    Whole(FindMatches<'r, 't>),
 }
 
 impl<'r, 't> Iterator for RegexHits<'r, 't> {
-    type Item = (regex::Match<'t>, Option<regex::Captures<'t>>);
+    type Item = (Match, Option<Captures>);
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             RegexHits::Captures(hits) => hits.next().map(|captures| {
-                let overall = captures.get(0).expect("第 0 组是整个匹配");
+                let overall = capture(&captures, 0).expect("第 0 组是整个匹配");
                 (overall, Some(captures))
             }),
             RegexHits::Whole(hits) => hits.next().map(|overall| (overall, None)),
@@ -581,14 +592,14 @@ impl<'a> UnitRun<'a> {
                     end: overall.end(),
                     group: value_group,
                 },
-                Groups::Captures,
+                |captures| Groups::Captures { captures, text },
             );
             // 抽取值组是空的（可选组没有参与）时取整个匹配；抽取值整个落在下一块的留给下一块。
             let value = match captures
                 .as_ref()
-                .and_then(|captures| captures.get(value_group))
+                .and_then(|captures| capture(captures, value_group))
             {
-                Some(group) if !group.as_str().is_empty() => group,
+                Some(group) if !group.is_empty() => group,
                 _ => overall,
             };
             if value.start() >= cut {
@@ -617,8 +628,8 @@ impl<'a> UnitRun<'a> {
             for nested in &rule.nested {
                 let Some(group) = captures
                     .as_ref()
-                    .and_then(|captures| captures.get(nested.group))
-                    .filter(|group| !group.as_str().is_empty())
+                    .and_then(|captures| capture(captures, nested.group))
+                    .filter(|group| !group.is_empty())
                 else {
                     continue;
                 };
@@ -764,7 +775,7 @@ impl<'a> UnitRun<'a> {
                 ) else {
                     return Ok(());
                 };
-                let key_groups = key_captures.as_ref().map(Groups::Captures);
+                let key_groups = key_groups(key_captures.as_ref(), key);
                 self.accept(
                     rule,
                     located,
@@ -776,11 +787,14 @@ impl<'a> UnitRun<'a> {
                 )
             }
             Some(value_regex) => {
-                for captures in value_regex.regex.captures_iter(&block.text) {
-                    let overall = captures.get(0).expect("第 0 组是整个匹配");
+                for captures in value_regex
+                    .regex
+                    .captures_iter(regex_automata::Input::new(&block.text))
+                {
+                    let overall = capture(&captures, 0).expect("第 0 组是整个匹配");
                     let group = value_regex.value_group.unwrap_or(0);
-                    let value = match captures.get(group) {
-                        Some(group) if !group.as_str().is_empty() => group,
+                    let value = match capture(&captures, group) {
+                        Some(group) if !group.is_empty() => group,
                         _ => overall,
                     };
                     let Some(located) = Located::new(
@@ -803,8 +817,11 @@ impl<'a> UnitRun<'a> {
                     ) else {
                         continue;
                     };
-                    let groups = Groups::Captures(&captures);
-                    let key_groups = key_captures.as_ref().map(Groups::Captures);
+                    let groups = Groups::Captures {
+                        captures: &captures,
+                        text: &block.text,
+                    };
+                    let key_groups = key_groups(key_captures.as_ref(), key);
                     self.accept(
                         rule,
                         located,
@@ -854,7 +871,7 @@ impl<'a> UnitRun<'a> {
         ) else {
             return Ok(());
         };
-        let key_groups = key_captures.as_ref().map(Groups::Captures);
+        let key_groups = key_groups(key_captures.as_ref(), &pair.key);
         match &key_value.value_pattern {
             None => {
                 let located = Located {
@@ -875,12 +892,16 @@ impl<'a> UnitRun<'a> {
                 )
             }
             Some(value_regex) => {
-                for captures in value_regex.regex.captures_iter(&pair.value) {
-                    let overall = captures.get(0).expect("第 0 组是整个匹配");
+                let text = &pair.value;
+                for captures in value_regex
+                    .regex
+                    .captures_iter(regex_automata::Input::new(text))
+                {
+                    let overall = capture(&captures, 0).expect("第 0 组是整个匹配");
                     let group = value_regex.value_group.unwrap_or(0);
-                    let value = match captures.get(group) {
-                        Some(group) if !group.as_str().is_empty() => group.as_str(),
-                        _ => overall.as_str(),
+                    let value = match capture(&captures, group) {
+                        Some(group) if !group.is_empty() => &text[group.start()..group.end()],
+                        _ => &text[overall.start()..overall.end()],
                     };
                     let located = Located {
                         block: k,
@@ -889,7 +910,10 @@ impl<'a> UnitRun<'a> {
                         raw: raw.to_string(),
                         value: value.to_string(),
                     };
-                    let groups = Groups::Captures(&captures);
+                    let groups = Groups::Captures {
+                        captures: &captures,
+                        text,
+                    };
                     self.accept(
                         rule,
                         located,

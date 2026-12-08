@@ -8,11 +8,13 @@ use std::collections::HashMap;
 use clairmap_contracts::ontology::EntityType;
 use clairmap_contracts::rulepack::{ExampleMethod, ExampleRange};
 
+use super::rule::{Regex, build_like_regex_new};
+
 enum Example {
     Prefix(String),
     Suffix(String),
     Cidr(Cidr),
-    Regex(regex::Regex),
+    Regex(Regex),
     Exact(String),
 }
 
@@ -29,9 +31,20 @@ pub(crate) struct ExampleRanges {
 }
 
 impl ExampleRanges {
-    /// 收集各包的 `example_ranges`（调用方只给启用的包）。正则写错了或 CIDR 解析不了的那一项跳过。
-    pub(crate) fn build<'a>(ranges: impl IntoIterator<Item = &'a ExampleRange>) -> Self {
+    /// 收集示例值（调用方只给启用的包）。`ranges` 是 `example_ranges` 里不是正则的项与内置包的项（内置包的正则在这里编，
+    /// 编译选项与 `regex::Regex::new` 一致）；`built` 是用户包里已经按用户包的限额与预算编好的正则（`super::compile`）。
+    /// 正则写错了或 CIDR 解析不了的那一项跳过。
+    pub(crate) fn build<'a>(
+        ranges: impl IntoIterator<Item = &'a ExampleRange>,
+        built: impl IntoIterator<Item = (EntityType, Regex)>,
+    ) -> Self {
         let mut by_type: HashMap<EntityType, Vec<Example>> = HashMap::new();
+        for (entity_type, regex) in built {
+            by_type
+                .entry(entity_type)
+                .or_default()
+                .push(Example::Regex(regex));
+        }
         for range in ranges {
             let example = match range.method {
                 ExampleMethod::Prefix => Example::Prefix(range.value.clone()),
@@ -43,7 +56,7 @@ impl ExampleRanges {
                 },
                 ExampleMethod::Regex => {
                     // 对规范值整串匹配。
-                    match regex::Regex::new(&format!(r"\A(?:{})\z", range.value)) {
+                    match build_like_regex_new(&format!(r"\A(?:{})\z", range.value)) {
                         Ok(regex) => Example::Regex(regex),
                         Err(_) => continue,
                     }
@@ -250,24 +263,27 @@ mod tests {
 
     #[test]
     fn ext_008_example_ranges_match_normalized_or_raw_values() {
-        let ranges = ExampleRanges::build(&[
-            range(
-                EntityType::AccessKey,
-                ExampleMethod::Exact,
-                "AKIAIOSFODNN7EXAMPLE",
-            ),
-            range(EntityType::Ip, ExampleMethod::Cidr, "192.0.2.0/24"),
-            range(EntityType::Cidr, ExampleMethod::Cidr, "10.0.0.0/8"),
-            range(EntityType::Domain, ExampleMethod::Suffix, ".example"),
-            range(
-                EntityType::Email,
-                ExampleMethod::Regex,
-                "[a-z]+@example\\.(org|test)",
-            ),
-            range(EntityType::BankCard, ExampleMethod::Prefix, "4111"),
-            range(EntityType::Ip, ExampleMethod::Cidr, "2001:db8::/32"),
-            range(EntityType::Ip, ExampleMethod::Cidr, "写错的"),
-        ]);
+        let ranges = ExampleRanges::build(
+            &[
+                range(
+                    EntityType::AccessKey,
+                    ExampleMethod::Exact,
+                    "AKIAIOSFODNN7EXAMPLE",
+                ),
+                range(EntityType::Ip, ExampleMethod::Cidr, "192.0.2.0/24"),
+                range(EntityType::Cidr, ExampleMethod::Cidr, "10.0.0.0/8"),
+                range(EntityType::Domain, ExampleMethod::Suffix, ".example"),
+                range(
+                    EntityType::Email,
+                    ExampleMethod::Regex,
+                    "[a-z]+@example\\.(org|test)",
+                ),
+                range(EntityType::BankCard, ExampleMethod::Prefix, "4111"),
+                range(EntityType::Ip, ExampleMethod::Cidr, "2001:db8::/32"),
+                range(EntityType::Ip, ExampleMethod::Cidr, "写错的"),
+            ],
+            [],
+        );
         assert!(ranges.is_example(EntityType::AccessKey, None, "AKIAIOSFODNN7EXAMPLE"));
         assert!(!ranges.is_example(EntityType::AccessKey, None, "AKIAIOSFODNN7EXAMPLES"));
         assert!(ranges.is_example(EntityType::Ip, Some("192.0.2.55"), "192.0.2.055"));

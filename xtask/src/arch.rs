@@ -271,6 +271,8 @@ const WORKER_ONLY_PARSERS: &[&str] = &[
 const RULES_ALLOWED: &[&str] = &[
     "clairmap-contracts",
     "regex",
+    // 规则正则的编译引擎：`regex` 内部就是它（同一份 0.4.x），规则引擎从解析好的 HIR 编译并读编译结果的 memory_usage（V6）。
+    "regex-automata",
     "regex-syntax",
     "aho-corasick",
     "sha2",
@@ -1463,6 +1465,7 @@ mod tests {
             [
                 "clairmap-contracts",
                 "regex",
+                "regex-automata",
                 "regex-syntax",
                 "aho-corasick",
                 "sha2",

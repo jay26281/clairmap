@@ -5,7 +5,91 @@
 
 use aho_corasick::AhoCorasick;
 use clairmap_contracts::ontology::{AttributePair, EntityType};
+use clairmap_contracts::rule_cmd::PackIssueCode;
 use clairmap_contracts::rulepack::{Examples, SiblingBinding, Validator};
+use regex_automata::meta;
+use regex_automata::util::captures::Captures;
+use regex_automata::util::primitives::PatternID;
+use regex_automata::util::syntax;
+use regex_automata::{Input, Match, MatchKind};
+
+use crate::pack::LoadLimits;
+
+/// 规则正则的编译结果：`regex-automata` 的 meta 引擎。`regex` crate 的 `Regex` 内部就是它，编译选项在
+/// [`super::compile`] 里按 `regex` 的缺省逐项对齐，所以匹配语义与匹配速度都不变；选它是因为它能从已经解析好的 HIR
+/// 编译（一条正则只解析一次，[`crate::pack::parse_pattern`]），并能报出编译结果占的内存（用户包的预算，[`Regex::memory_usage`]）。
+///
+/// [`Regex::memory_usage`]: regex_automata::meta::Regex::memory_usage
+pub(crate) type Regex = regex_automata::meta::Regex;
+
+/// `regex` crate 给 meta 引擎的缺省里，惰性 DFA 缓存的上限不是 meta 自己的缺省：对齐它，匹配时的内存行为才不变。
+const HYBRID_CACHE_CAPACITY: usize = 2 << 20;
+
+/// 与 `regex` crate 相同的 meta 引擎构建器：匹配语义（最左优先、空匹配不拆 UTF-8 序列）、UTF-8 模式与缓存上限都对齐，
+/// 各项限额由调用方给。
+fn meta_builder() -> meta::Builder {
+    let mut builder = meta::Builder::new();
+    builder
+        .configure(
+            meta::Config::new()
+                .match_kind(MatchKind::LeftmostFirst)
+                .utf8_empty(true)
+                .hybrid_cache_capacity(HYBRID_CACHE_CAPACITY),
+        )
+        .syntax(syntax::Config::new().utf8(true));
+    builder
+}
+
+/// 正则没编成：超过单条的限额（`size_limit` / `dfa_size_limit`），或是别的原因。只留调用方要的这一点信息，
+/// 不把引擎的错误（很大，还带着格式的消息）往下传。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BuildError {
+    TooBig,
+    Other,
+}
+
+impl BuildError {
+    fn from_meta(error: &meta::BuildError) -> Self {
+        if error.size_limit().is_some() {
+            Self::TooBig
+        } else {
+            Self::Other
+        }
+    }
+
+    /// 对应的问题代码。
+    pub(crate) fn code(self) -> PackIssueCode {
+        match self {
+            Self::TooBig => PackIssueCode::RegexTooBig,
+            Self::Other => PackIssueCode::RegexInvalid,
+        }
+    }
+}
+
+/// 按限额从解析好的 HIR 建正则：与 `regex::RegexBuilder::new(pattern).size_limit(..).dfa_size_limit(..).nest_limit(..)`
+/// 逐项一致（嵌套深度在解析时查过，这里从 HIR 建，不再解析）。
+pub(crate) fn build_from_hir(
+    hir: &regex_syntax::hir::Hir,
+    limits: &LoadLimits,
+) -> Result<Regex, BuildError> {
+    meta_builder()
+        .configure(
+            meta::Config::new()
+                .nfa_size_limit(Some(limits.regex_size_limit))
+                .dfa_size_limit(Some(limits.dfa_size_limit)),
+        )
+        .build_from_hir(hir)
+        .map_err(|error| BuildError::from_meta(&error))
+}
+
+/// 与 `regex::Regex::new(pattern)` 逐项一致（`regex` 的缺省：单个 NFA 至多 10 MiB、嵌套深度至多 250）：
+/// 给内置包的示例值正则用，内置包不受用户包的限额与预算约束。
+pub(crate) fn build_like_regex_new(pattern: &str) -> Result<Regex, BuildError> {
+    meta_builder()
+        .configure(meta::Config::new().nfa_size_limit(Some(10 << 20)))
+        .build(pattern)
+        .map_err(|error| BuildError::from_meta(&error))
+}
 
 /// 规则没有设 `confidence` 时的基础置信度（ADR-0039 D96 第 2 点）。
 pub(crate) const DEFAULT_CONFIDENCE: f32 = 0.5;
@@ -18,7 +102,7 @@ pub(crate) const DEFAULT_MAX_LEN: usize = 2048;
 
 /// 编译好的正则与作为抽取值的捕获组下标（缺省取整个匹配）。
 pub(crate) struct CompiledRegex {
-    pub regex: regex::Regex,
+    pub regex: Regex,
     pub value_group: Option<usize>,
     /// 预筛用的必需部分（[`super::prefilter`]）：没有门控的规则靠它跳过不可能命中的块。
     pub mandatory: Vec<super::prefilter::ByteSet>,
@@ -46,7 +130,7 @@ pub(crate) struct CompiledKeyValue {
     /// 键路径的末段（已转小写）。
     pub keys: Vec<String>,
     /// 对整个键路径的正则。
-    pub key_pattern: Option<regex::Regex>,
+    pub key_pattern: Option<Regex>,
     /// 对块文本的正则与抽取值的捕获组；都没有时取整个块文本（去首尾空白）。
     pub value_pattern: Option<CompiledRegex>,
 }
@@ -139,7 +223,7 @@ pub(crate) struct CompiledRule {
     pub attributes: Vec<CompiledAttribute>,
     pub nested: Vec<CompiledNested>,
     pub bind_siblings: Vec<SiblingBinding>,
-    pub exclude: Vec<regex::Regex>,
+    pub exclude: Vec<Regex>,
     /// 规则声明的基础置信度（缺省 0.5）。
     pub confidence: f32,
     pub max_len: usize,
@@ -192,10 +276,35 @@ impl CompiledRule {
 }
 
 /// 取命名捕获组的下标。
-pub(crate) fn capture_index(regex: &regex::Regex, name: &str) -> Option<usize> {
-    regex
-        .capture_names()
-        .position(|capture| capture == Some(name))
+pub(crate) fn capture_index(regex: &Regex, name: &str) -> Option<usize> {
+    regex.group_info().to_index(PatternID::ZERO, name)
+}
+
+/// 一次命中里的某个捕获组（整个匹配是第 0 组）：这个组没有参加时是 `None`。
+pub(crate) fn capture(captures: &Captures, group: usize) -> Option<Match> {
+    let span = if group == 0 {
+        captures.get_match()?.span()
+    } else {
+        captures.get_group(group)?
+    };
+    Some(Match::new(PatternID::ZERO, span))
+}
+
+/// 对 `text` 找第一次带捕获组的命中：对上时给出捕获（区间相对 `text`，取文本用 [`capture_text`]）。
+pub(crate) fn first_captures(regex: &Regex, text: &str) -> Option<Captures> {
+    let mut captures = regex.create_captures();
+    regex.captures(Input::new(text), &mut captures);
+    captures.is_match().then_some(captures)
+}
+
+/// 捕获组匹配到的文本（这个组没有参加时是 `None`）。`regex-automata` 的捕获只给区间，文本由调用方给。
+pub(crate) fn capture_text<'h>(
+    captures: &Captures,
+    group: usize,
+    text: &'h str,
+) -> Option<&'h str> {
+    let found = capture(captures, group)?;
+    Some(&text[found.start()..found.end()])
 }
 
 #[cfg(test)]

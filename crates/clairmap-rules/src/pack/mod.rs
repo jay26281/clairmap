@@ -19,7 +19,7 @@ mod regex_style;
 
 pub(crate) use checks::{nested_compatible, static_rule_issues, validator_compatible};
 pub(crate) use regex_style::{MAX_GATE_LITERALS, MIN_LITERAL_BYTES};
-pub(crate) use regex_style::{StyleProblem, check_style, required_literals};
+pub(crate) use regex_style::{Parsed, StyleProblem, check_style, parse_pattern, required_literals};
 
 use clairmap_contracts::rule_cmd::{PackIssue, PackIssueCode};
 use clairmap_contracts::rulepack::{RULE_PACK_VERSION, RulePack};
@@ -41,12 +41,19 @@ pub struct LoadLimits {
     pub max_terms: usize,
     /// 单个关键词的字节数上限。
     pub max_term_bytes: usize,
-    /// 正则编译的 `size_limit`（字节）。
+    /// 正则编译的 `size_limit`（字节）：只管单个 NFA 在构建时的记账（状态与转移），不管编译结果实际占的内存
+    /// （前后向 NFA、预筛自动机等合计常是它的两三倍，由 [`Self::max_compiled_bytes`] 管）。
     pub regex_size_limit: usize,
-    /// 正则编译的 `dfa_size_limit`（字节）。
+    /// 正则的 `dfa_size_limit`（字节）：匹配时惰性 DFA 的缓存上限，编译期不起作用（惰性 DFA 到匹配时才建）。
     pub dfa_size_limit: usize,
     /// 正则的嵌套深度上限（`nest_limit`）。
     pub nest_limit: u32,
+    /// 编译结果的预算（字节）：一个包里全部正则编译后实际占的内存（`memory_usage`：前后向 NFA、预筛自动机、字面量集合等）
+    /// 的合计上限。超过时从那条正则起不再编译、整包不加载（一条不带规则 ID 的 `regex_too_big`）。
+    /// 超过单条 `size_limit` 被拒的正则也按 `size_limit` 记账（它被拒之前已经建到那么大，构建的时间也花掉了）。
+    /// `size_limit` 只管单个 NFA 的记账，字面量多的正则实际常驻是它的好几倍，嵌套的有界重复更是几十个字节的源码就编出上 MiB，
+    /// 文件与条数的限额管不住，所以另设这一项。`usize::MAX` 表示不设预算（内置包）。
+    pub max_compiled_bytes: usize,
     /// 单条 YARA 源码的字节数上限。
     pub max_yara_source_bytes: usize,
     /// 全部 YARA 源码的合计字节数上限。
@@ -55,8 +62,9 @@ pub struct LoadLimits {
 
 impl LoadLimits {
     /// 内置包的限额：文件大小、规则数、正则长度与关键词数不设上限（随程序内嵌、随程序版本发布、测试强制样例全过），
-    /// 正则编译参数 1 MiB / 2 MiB（后者是 `regex` 的缺省；实测典型规则 512 KiB 起全部能编），`nest_limit` 64；YARA 源码与用户包同限（契约的 [`YARA_SOURCE_MAX_BYTES`]、
-    /// [`YARA_TOTAL_MAX_BYTES`]）。
+    /// 正则编译参数 1 MiB / 2 MiB（后者是 `regex` 的缺省），`nest_limit` 64，不设编译结果的预算；YARA 源码与用户包同限（契约的
+    /// [`YARA_SOURCE_MAX_BYTES`]、[`YARA_TOTAL_MAX_BYTES`]）。`size_limit` 不能再降：内置包里 NFA 记账最大的一条
+    /// （`clairmap.credential/cred.token-aws-session`，源码 138 字节）要 867 KiB，1 MiB 之上全部 960 条都编得过。
     ///
     /// [`YARA_SOURCE_MAX_BYTES`]: clairmap_contracts::worker::YARA_SOURCE_MAX_BYTES
     /// [`YARA_TOTAL_MAX_BYTES`]: clairmap_contracts::worker::YARA_TOTAL_MAX_BYTES
@@ -69,22 +77,36 @@ impl LoadLimits {
         regex_size_limit: 1 << 20,
         dfa_size_limit: 2 << 20,
         nest_limit: 64,
+        max_compiled_bytes: usize::MAX,
         max_yara_source_bytes: 64 << 10,
         max_yara_total_bytes: 4 << 20,
     };
 
-    /// 用户包的限额（ADR-0039 D96 第 4 点）：文件 ≤ 4 MiB、规则 ≤ 2,000 条、单个正则 ≤ 4 KiB、
-    /// 关键词 ≤ 10 万个且单个 ≤ 256 字节、正则编译参数 1 MiB / 1 MiB（敌意的放大型模式 30 毫秒内被拒）、`nest_limit` 64、
-    /// YARA 源码单条 ≤ 64 KiB 合计 ≤ 4 MiB。导入的包 ≤ 64 个（核心计数，不在这里）。
+    /// 用户包的限额（ADR-0039 D96 第 4 点；正则的单条限额与预算按 V6 的实测改定，数字见 rule-pack.md 第 9.5 节）：
+    /// 文件 ≤ 4 MiB、规则 ≤ 2,000 条、单个正则 ≤ 4 KiB、关键词 ≤ 10 万个且单个 ≤ 256 字节、正则的 `size_limit` 512 KiB、
+    /// `dfa_size_limit` 1 MiB、`nest_limit` 64、编译结果合计 ≤ 32 MiB、YARA 源码单条 ≤ 64 KiB 合计 ≤ 4 MiB。
+    /// 导入的包 ≤ 64 个（核心计数，不在这里）。
+    ///
+    /// 取值依据（Linux 测试机上量，ADR-0039 实现回写第 3 节）：
+    ///
+    /// - `size_limit` 512 KiB（裁决 V3 的 1 MiB 的一半）：内置包 960 条正则按这个限额只有 34 条编不过，都是 `[^\r\n]{1,511}` 这类
+    ///   没关 Unicode 的大类有界重复（用户包里写成 `(?-u:…)` 就只有几 KiB）；其余 926 条的中位数是 9.5 KiB。再降到 256 KiB 会多拒 28 条。
+    ///   超限的正则被拒之前要建到限额那么大（512 KiB 时一条 1–5 毫秒：ASCII 的嵌套重复最快，汉字类的最慢），所以它们也按
+    ///   `size_limit` 记进预算，一个包里这样的正则最多 64 条就把预算用完。
+    /// - `dfa_size_limit` 保持裁决 V3 的 1 MiB：它只在匹配时管惰性 DFA 的缓存，编译期不用（内置包在 16 KiB 下也全部编得过），与加载无关。
+    /// - 预算 32 MiB：内置包里不超过 256 KiB 的 887 条正则合计 21.6 MiB，用户包写到内置包的规模还装得下；编译最慢的形态
+    ///   （几百个短字面量分支的正则，约 67 KiB 一条）装满 32 MiB 在 Linux 测试机上约 1.8 秒，加上解析（4 MiB 源码约 1.5 秒）
+    ///   在 5 秒的目标内；64 MiB 就要约 3.8 秒，余量太小。
     pub const USER: Self = Self {
         max_pack_bytes: 4 << 20,
         max_rules: 2_000,
         max_pattern_bytes: 4 << 10,
         max_terms: 100_000,
         max_term_bytes: 256,
-        regex_size_limit: 1 << 20,
+        regex_size_limit: 512 << 10,
         dfa_size_limit: 1 << 20,
         nest_limit: 64,
+        max_compiled_bytes: 32 << 20,
         max_yara_source_bytes: 64 << 10,
         max_yara_total_bytes: 4 << 20,
     };
@@ -349,9 +371,10 @@ rules = []
         assert_eq!(user.max_pattern_bytes, 4 << 10);
         assert_eq!(user.max_terms, 100_000);
         assert_eq!(user.max_term_bytes, 256);
-        assert_eq!(user.regex_size_limit, 1 << 20);
+        assert_eq!(user.regex_size_limit, 512 << 10);
         assert_eq!(user.dfa_size_limit, 1 << 20);
         assert_eq!(user.nest_limit, 64);
+        assert_eq!(user.max_compiled_bytes, 32 << 20);
         assert_eq!(
             user.max_yara_source_bytes,
             clairmap_contracts::worker::YARA_SOURCE_MAX_BYTES
@@ -365,6 +388,10 @@ rules = []
         assert_eq!(builtin.dfa_size_limit, 2 << 20);
         assert_eq!(builtin.nest_limit, 64);
         assert!(builtin.max_rules > user.max_rules);
+        assert_eq!(builtin.max_compiled_bytes, usize::MAX, "内置包不设预算");
+        // 内置包的单条限额不低于内置包里 NFA 记账最大的一条（实测 867 KiB，见 ADR-0039 实现回写）。
+        assert!(builtin.regex_size_limit >= 868 << 10);
+        assert!(builtin.regex_size_limit > user.regex_size_limit);
     }
 
     #[test]

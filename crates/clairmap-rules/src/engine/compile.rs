@@ -7,12 +7,18 @@
 //!
 //! - 正则的写法（[`StyleProblem`]）：Unicode 词边界一律是错误；Unicode 的 `\d \w \s` 与不带上界的 `.* .+`
 //!   内置包是错误、用户包是告警（裁决 V2）；
-//! - 限额：正则长度、关键词数与长度、YARA 源码大小（裁决 V3）；
+//! - 限额：正则长度、关键词数与长度、YARA 源码大小（裁决 V3），用户包另有**编译结果的预算**：包里全部正则编译后
+//!   占的内存（`memory_usage`）合计不超过 [`LoadLimits::max_compiled_bytes`]，超过单条 `size_limit` 被拒的正则按 `size_limit`
+//!   记账；超了从那条正则起不再编译、整包不加载（一条 `regex_too_big`，不带规则 ID；`size_limit` 只管单个 NFA，字面量多的
+//!   正则实际常驻是它的好几倍，嵌套的有界重复更是几十个字节的源码就编出上 MiB，文件与条数的限额管不住）；
 //! - 命名捕获组存在（`value_group`、`attributes.group`、`nested.group`）；
 //! - 校验器与 `produces` 相容、嵌套类型与主提及相容；
 //! - 字段之间的配合与取值范围（契约文档里写明、Schema 表达不了的）。
 //!
 //! 只告警的：缺正样例或负样例、词表之外的属性名 / 取值 / 标签、用户包的正则写法。
+//!
+//! 一条正则只解析一次：[`parse_pattern`] 给出的语法树与 HIR 由写法检查、门控字面量、预筛分析与编译共用，
+//! 编译走 `regex-automata` 的 meta 引擎（`regex` crate 内部就是它，编译选项按 `regex` 的缺省对齐，匹配语义不变）。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -20,7 +26,7 @@ use clairmap_contracts::dictionary::{Dictionary, DictionaryKind};
 use clairmap_contracts::ontology::{AttributePair, EntityType};
 use clairmap_contracts::rule_cmd::{PackIssue, PackIssueCode};
 use clairmap_contracts::rulepack::{
-    ContextBoost, Examples, Matcher, NestedRelation, Rule, RuleAttribute,
+    ContextBoost, ExampleMethod, Examples, Matcher, NestedRelation, Rule, RuleAttribute,
 };
 use clairmap_contracts::worker::YARA_SOURCES_MAX;
 
@@ -30,9 +36,9 @@ use super::fingerprint::{
 };
 use super::gate::{GateBuilder, GateHits};
 use super::rule::{
-    AttributeSource, CompiledAttribute, CompiledContext, CompiledKeyValue, CompiledKeywords,
-    CompiledNested, CompiledRegex, DEFAULT_CONFIDENCE, DEFAULT_MAX_LEN, KEYWORD_SHARD_PATTERNS,
-    capture_index,
+    AttributeSource, BuildError, CompiledAttribute, CompiledContext, CompiledKeyValue,
+    CompiledKeywords, CompiledNested, CompiledRegex, DEFAULT_CONFIDENCE, DEFAULT_MAX_LEN,
+    KEYWORD_SHARD_PATTERNS, Regex, build_from_hir, capture_index,
 };
 use super::util::key_last_segment;
 use super::{Compiled, PackInfo, RulesetInput, YaraRuleRef};
@@ -40,9 +46,9 @@ use crate::dict::select_dictionaries;
 use crate::engine::normalize::normalize_term;
 use crate::engine::rule::{CompiledRule, Matcher as CompiledMatcher, RuleGate};
 use crate::pack::{
-    LoadLimits, LoadReport, MAX_GATE_LITERALS, MIN_LITERAL_BYTES, PackOrigin, StyleProblem,
-    check_style, nested_compatible, required_literals, static_rule_issues, struct_digest,
-    validator_compatible,
+    LoadLimits, LoadReport, MAX_GATE_LITERALS, MIN_LITERAL_BYTES, PackOrigin, Parsed, StyleProblem,
+    check_style, nested_compatible, parse_pattern, required_literals, static_rule_issues,
+    struct_digest, validator_compatible,
 };
 use crate::vocab::Vocab;
 
@@ -87,24 +93,33 @@ struct PackContext<'a> {
     running: bool,
     yara_count: &'a mut usize,
     yara_bytes: &'a mut usize,
+    /// 这个包到目前为止编译出来的正则占的内存（字节；规则的正则与示例值的正则都算）。
+    compiled_bytes: &'a mut usize,
+    /// 这个包的编译结果预算已经用完：后面的规则不再编译，整个包不加载（见 [`compile`]）。
+    budget_exhausted: bool,
 }
 
 // 词典的按 ID 去重（同 ID 版本高者生效）在 `crate::dict::select_dictionaries`（s8-b2：两级词典的装配也用它）。
 
-/// 编译一个规则的正则：长度限额、写法检查、按限额编译。`style` 为假时不做写法检查
-/// （排除模式与示例值的正则只对抽出来的值跑，不扫块）。
-fn compile_regex(
-    pattern: &str,
+/// 解析一个规则的正则：长度限额、写法检查、解析（语法树与 HIR 各一次）。`style` 为假时不做写法检查
+/// （排除模式与示例值的正则只对抽出来的值跑，不扫块）。有任何问题时记进 `issues` 并返回 `None`。
+fn parse_regex<'p>(
+    pattern: &'p str,
     field: &str,
     style: bool,
     ctx: &PackContext<'_>,
     issues: &mut RuleIssues<'_>,
-) -> Option<regex::Regex> {
+) -> Option<Parsed<'p>> {
     if pattern.len() > ctx.limits.max_pattern_bytes {
         issues.error(PackIssueCode::PatternTooLong, field.to_string());
         return None;
     }
-    if style && let Some(report) = check_style(pattern) {
+    let Some(parsed) = parse_pattern(pattern, ctx.limits.nest_limit) else {
+        issues.error(PackIssueCode::RegexInvalid, field.to_string());
+        return None;
+    };
+    if style {
+        let report = check_style(&parsed);
         if report.has(StyleProblem::UnicodeBoundary) {
             issues.error(PackIssueCode::RegexUnicodeBoundary, field.to_string());
             return None;
@@ -130,20 +145,115 @@ fn compile_regex(
             return None;
         }
     }
-    match regex::RegexBuilder::new(pattern)
-        .size_limit(ctx.limits.regex_size_limit)
-        .dfa_size_limit(ctx.limits.dfa_size_limit)
-        .nest_limit(ctx.limits.nest_limit)
-        .build()
-    {
-        Ok(regex) => Some(regex),
-        Err(regex::Error::CompiledTooBig(_)) => {
-            issues.error(PackIssueCode::RegexTooBig, field.to_string());
-            None
+    Some(parsed)
+}
+
+/// 编译一条已经解析好的正则，并把编译结果占的内存记进这个包的预算。
+///
+/// 超过单条的 `size_limit` 是规则级的 `regex_too_big`，只跳过那一条，并按 `size_limit` 记账（[`charge_budget`]）；把包的预算用完
+/// 是包级的问题：记一条不带规则 ID 的 `regex_too_big`（字段指向这条正则），从这条起这个包不再编译、整包不加载（[`compile`]）。
+fn build_regex(
+    parsed: &Parsed<'_>,
+    field: &str,
+    ctx: &mut PackContext<'_>,
+    issues: &mut RuleIssues<'_>,
+) -> Option<Regex> {
+    let regex = match build_from_hir(&parsed.hir, ctx.limits) {
+        Ok(regex) => regex,
+        Err(error) => {
+            issues.error(error.code(), field.to_string());
+            if error == BuildError::TooBig
+                && !charge_budget(ctx.limits.regex_size_limit, field, ctx, issues.errors)
+            {
+                issues.failed = true;
+            }
+            return None;
         }
-        Err(_) => {
-            issues.error(PackIssueCode::RegexInvalid, field.to_string());
-            None
+    };
+    if !charge_budget(regex.memory_usage(), field, ctx, issues.errors) {
+        issues.failed = true;
+        return None;
+    }
+    Some(regex)
+}
+
+/// 把 `bytes` 记进这个包的编译结果预算；预算用完时记一条不带规则 ID 的 `regex_too_big`（字段是 `field`）并返回假。
+///
+/// 编译成功的按 `memory_usage` 记。超过单条 `size_limit` / `dfa_size_limit` 被拒的按 `size_limit` 记：它被拒之前已经建到那么大，
+/// 构建的时间也花掉了（Linux 测试机上几毫秒一条），而一个包里能塞进多少条这样的正则只受文件大小约束（`exclude` 的条数
+/// 没有单独的上限，4 MiB 能装十几万条）：不记的话光是把它们逐条拒掉就要一分钟以上。
+fn charge_budget(
+    bytes: usize,
+    field: &str,
+    ctx: &mut PackContext<'_>,
+    errors: &mut Vec<PackIssue>,
+) -> bool {
+    *ctx.compiled_bytes += bytes;
+    if *ctx.compiled_bytes > ctx.limits.max_compiled_bytes {
+        ctx.budget_exhausted = true;
+        errors.push(PackIssue {
+            code: PackIssueCode::RegexTooBig,
+            rule: None,
+            field: Some(field.to_string()),
+            line: None,
+        });
+        return false;
+    }
+    true
+}
+
+/// 用户包 `example_ranges` 里一条正则的编译结果。
+enum ExampleBuild {
+    /// 编译成功。
+    Built(Regex),
+    /// 这一项跳过（告警已经记进报告）。
+    Skipped,
+    /// 包的预算用完（错误已经记进报告）：整包不加载。
+    Exhausted,
+}
+
+/// 编译用户包 `example_ranges` 里的一条正则（示例值的整串匹配）：与规则的正则同一套单条限额与预算。
+/// 编不过、超长、超过 `size_limit` 只告警、跳过这一项（示例值只影响置信度，不值得为它拒绝整包）；预算用完时与规则一样
+/// 整包不加载。告警与错误都是包级的（不带规则 ID），字段指向这一项。
+fn build_example_regex(
+    range: &clairmap_contracts::rulepack::ExampleRange,
+    position: usize,
+    ctx: &mut PackContext<'_>,
+    report: &mut LoadReport,
+) -> ExampleBuild {
+    let field = format!("example_ranges[{position}].value");
+    let skipped = |code, report: &mut LoadReport| {
+        report.warnings.push(PackIssue {
+            code,
+            rule: None,
+            field: Some(field.clone()),
+            line: None,
+        });
+        ExampleBuild::Skipped
+    };
+    let pattern = format!(r"\A(?:{})\z", range.value);
+    if pattern.len() > ctx.limits.max_pattern_bytes {
+        return skipped(PackIssueCode::PatternTooLong, report);
+    }
+    let Some(parsed) = parse_pattern(&pattern, ctx.limits.nest_limit) else {
+        return skipped(PackIssueCode::RegexInvalid, report);
+    };
+    match build_from_hir(&parsed.hir, ctx.limits) {
+        Ok(regex) => {
+            if charge_budget(regex.memory_usage(), &field, ctx, &mut report.errors) {
+                ExampleBuild::Built(regex)
+            } else {
+                ExampleBuild::Exhausted
+            }
+        }
+        Err(error) => {
+            if error == BuildError::TooBig
+                && !charge_budget(ctx.limits.regex_size_limit, &field, ctx, &mut report.errors)
+            {
+                ExampleBuild::Exhausted
+            } else {
+                skipped(error.code(), report)
+            }
         }
     }
 }
@@ -152,7 +262,7 @@ fn compile_regex(
 #[derive(Clone, Copy)]
 struct Captures<'a> {
     main: Option<&'a CompiledRegex>,
-    key: Option<&'a regex::Regex>,
+    key: Option<&'a Regex>,
 }
 
 impl Captures<'_> {
@@ -404,13 +514,9 @@ fn compile_rule(
             pattern,
             value_group,
         } => {
-            let regex = compile_regex(
-                pattern,
-                &format!("{prefix}.matcher.pattern"),
-                true,
-                ctx,
-                issues,
-            )?;
+            let field = format!("{prefix}.matcher.pattern");
+            let parsed = parse_regex(pattern, &field, true, ctx, issues)?;
+            let regex = build_regex(&parsed, &field, ctx, issues)?;
             let value_group = match value_group {
                 Some(name) => match capture_index(&regex, name) {
                     Some(index) => Some(index),
@@ -424,13 +530,13 @@ fn compile_rule(
                 },
                 None => None,
             };
-            match required_literals(pattern) {
+            match required_literals(&parsed) {
                 Some(literals) if ctx.gate.add(rule_index, &literals, false) => {
                     gate = RuleGate::Literals
                 }
                 _ => gate = RuleGate::None,
             }
-            let analysis = super::prefilter::analyze(pattern);
+            let analysis = super::prefilter::analyze(&parsed.hir);
             CompiledMatcher::Regex(CompiledRegex {
                 regex,
                 whole_value: value_group.is_none_or(|group| analysis.whole_capture == Some(group)),
@@ -481,26 +587,17 @@ fn compile_rule(
             value_pattern,
             value_group,
         } => {
-            let mut key_regex: Option<regex::Regex> = None;
+            let mut key_regex: Option<Regex> = None;
             let mut value: Option<CompiledRegex> = None;
             if let Some(pattern) = key_pattern {
-                let regex = compile_regex(
-                    pattern,
-                    &format!("{prefix}.matcher.key_pattern"),
-                    true,
-                    ctx,
-                    issues,
-                )?;
-                key_regex = Some(regex);
+                let field = format!("{prefix}.matcher.key_pattern");
+                let parsed = parse_regex(pattern, &field, true, ctx, issues)?;
+                key_regex = Some(build_regex(&parsed, &field, ctx, issues)?);
             }
             if let Some(pattern) = value_pattern {
-                let regex = compile_regex(
-                    pattern,
-                    &format!("{prefix}.matcher.value_pattern"),
-                    true,
-                    ctx,
-                    issues,
-                )?;
+                let field = format!("{prefix}.matcher.value_pattern");
+                let parsed = parse_regex(pattern, &field, true, ctx, issues)?;
+                let regex = build_regex(&parsed, &field, ctx, issues)?;
                 let value_group = match value_group {
                     Some(name) => match capture_index(&regex, name) {
                         Some(index) => Some(index),
@@ -514,7 +611,7 @@ fn compile_rule(
                     },
                     None => None,
                 };
-                let analysis = super::prefilter::analyze(pattern);
+                let analysis = super::prefilter::analyze(&parsed.hir);
                 value = Some(CompiledRegex {
                     regex,
                     whole_value: value_group
@@ -564,14 +661,9 @@ fn compile_rule(
 
     let mut exclude = Vec::with_capacity(rule.exclude.len());
     for (position, pattern) in rule.exclude.iter().enumerate() {
-        let regex = compile_regex(
-            pattern,
-            &format!("{prefix}.exclude[{position}]"),
-            false,
-            ctx,
-            issues,
-        )?;
-        exclude.push(regex);
+        let field = format!("{prefix}.exclude[{position}]");
+        let parsed = parse_regex(pattern, &field, false, ctx, issues)?;
+        exclude.push(build_regex(&parsed, &field, ctx, issues)?);
     }
 
     let captures = match &matcher {
@@ -813,6 +905,8 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
     let mut gate = GateBuilder::default();
     let mut ungated: BTreeSet<String> = BTreeSet::new();
     let mut example_ranges: Vec<clairmap_contracts::rulepack::ExampleRange> = Vec::new();
+    // 用户包示例值里编译好的正则（内置包的示例值正则不设限额，编译时才建）。
+    let mut built_examples: Vec<(EntityType, Regex)> = Vec::new();
     let mut fingerprint_packs: Vec<(String, String, [u8; 32])> = Vec::new();
     let mut yara_count = 0usize;
     let mut yara_bytes = 0usize;
@@ -839,12 +933,17 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
             PackOrigin::Imported { .. } => input.limits_user,
         };
         let pack_disabled = input.disabled.contains(&pack.id);
-        if !pack_disabled {
-            example_ranges.extend(pack.example_ranges.iter().cloned());
-            fingerprint_packs.push((pack.id.clone(), pack.version.clone(), struct_digest(pack)));
-        }
+        // 用户包有编译结果的预算（内置包不设）：规则的正则与示例值的正则都按它计。
+        let budgeted = limits.max_compiled_bytes != usize::MAX;
+        // 这个包的规则在规则表里从 `pack_start` 起、依次排在末尾：编译结果预算用完时整包撤回（见下）。
+        let pack_start = rules.len();
+        let yara_before = (yara_count, yara_bytes);
+        let built_examples_start = built_examples.len();
+        let mut compiled_bytes = 0usize;
+        let mut budget_exhausted = false;
+        let mut pack_ungated: Vec<String> = Vec::new();
         let mut rule_indices = Vec::with_capacity(pack.rules.len());
-        for (index, rule) in pack.rules.iter().enumerate() {
+        'rules: for (index, rule) in pack.rules.iter().enumerate() {
             let rule_index = rules.len();
             let reference = format!("{}/{}", pack.id, rule.id);
             let running = !pack_disabled && rule.enabled && !input.disabled.contains(&reference);
@@ -858,6 +957,8 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
                 running,
                 yara_count: &mut yara_count,
                 yara_bytes: &mut yara_bytes,
+                compiled_bytes: &mut compiled_bytes,
+                budget_exhausted: false,
             };
             let mut issues = RuleIssues {
                 rule_id: &rule.id,
@@ -868,14 +969,68 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
             let Some(mut compiled) =
                 compile_rule(rule, index, &reference, &mut ctx, rule_index, &mut issues)
             else {
+                if ctx.budget_exhausted {
+                    budget_exhausted = true;
+                    break 'rules;
+                }
                 continue;
             };
             compiled.enabled = running;
             if matches!(compiled.gate, RuleGate::None) && compiled.scans_text() {
-                ungated.insert(reference);
+                pack_ungated.push(reference);
             }
             rule_indices.push(rule_index);
             rules.push(compiled);
+        }
+        // 用户包的示例值正则（示例值作用于全部候选，停用的包不贡献）：同一套单条限额与预算，规则之后才编译。
+        if !budget_exhausted && !pack_disabled && budgeted {
+            for (position, range) in pack.example_ranges.iter().enumerate() {
+                if range.method != ExampleMethod::Regex {
+                    continue;
+                }
+                let mut ctx = PackContext {
+                    pack_version: &pack.version,
+                    builtin: false,
+                    limits: &limits,
+                    dictionaries: &dictionaries,
+                    vocab: &vocab,
+                    gate: &mut gate,
+                    running: false,
+                    yara_count: &mut yara_count,
+                    yara_bytes: &mut yara_bytes,
+                    compiled_bytes: &mut compiled_bytes,
+                    budget_exhausted: false,
+                };
+                match build_example_regex(range, position, &mut ctx, &mut report) {
+                    ExampleBuild::Built(regex) => built_examples.push((range.entity_type, regex)),
+                    ExampleBuild::Skipped => {}
+                    ExampleBuild::Exhausted => {
+                        budget_exhausted = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if budget_exhausted {
+            // 编译结果的预算用完：整包不加载。已经编译的规则与示例值正则撤掉（规则在这个包里是从 `pack_start` 起依次排在
+            // 末尾的），门控里它们的登记与 YARA 的条数、字节额度一并退回；报告里那一条不带规则 ID 的 `regex_too_big` 说明了位置。
+            rules.truncate(pack_start);
+            gate.truncate(pack_start);
+            built_examples.truncate(built_examples_start);
+            yara_count = yara_before.0;
+            yara_bytes = yara_before.1;
+            continue;
+        }
+        if !pack_disabled {
+            // 示例值里不是正则的项（与内置包的正则项，编译时才建）照常收集；用户包的正则项已经在上面编好。
+            example_ranges.extend(
+                pack.example_ranges
+                    .iter()
+                    .filter(|range| range.method != ExampleMethod::Regex || !budgeted)
+                    .cloned(),
+            );
+            ungated.extend(pack_ungated);
+            fingerprint_packs.push((pack.id.clone(), pack.version.clone(), struct_digest(pack)));
         }
         packs.push(PackInfo {
             id: pack.id.clone(),
@@ -891,6 +1046,7 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
         let rule_index = rules.len();
         let running = !input.disabled.contains(&format!("dict/{id}"));
         let user_limits = input.limits_user;
+        let mut unused_bytes = 0usize;
         let mut ctx = PackContext {
             pack_version: &dictionary.version,
             builtin: false,
@@ -901,6 +1057,8 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
             running,
             yara_count: &mut yara_count,
             yara_bytes: &mut yara_bytes,
+            compiled_bytes: &mut unused_bytes,
+            budget_exhausted: false,
         };
         if let Some(mut rule) =
             synthesize_dictionary(id, dictionary, rule_index, &mut ctx, &mut report)
@@ -1019,7 +1177,7 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
         always,
         gated,
         key_value,
-        examples: ExampleRanges::build(example_ranges.iter()),
+        examples: ExampleRanges::build(example_ranges.iter(), built_examples),
         yara_digest: super::fingerprint::yara_digest(&yara),
         yara,
         fingerprint,
