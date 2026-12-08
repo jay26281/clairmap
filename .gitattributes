@@ -2,6 +2,7 @@
 
 # 测试样本逐字节保存：GBK、UTF-16、CRLF 等都是测试内容的一部分，禁止换行符转换
 testdata/corpus/** -text
+testdata/extract-samples/** -text
 
 *.bat text eol=crlf
 *.cmd text eol=crlf
