@@ -4100,9 +4100,12 @@
           "where": "local-user llsj_admin password irreversible-cipher"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "%^%#.e^j~UbCM!h}L(^6niL4o,lQ=s/;&<_G:Kg@SO6b:JFv(KRdc6e3F!<}%^%#",
-          "where": "super password level 15 cipher"
+          "where": "super password level 15 cipher",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -4152,15 +4155,21 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "ENC SH2NtcyFq5tMlj2JuP/6hNcp4AomQ3jbL/tAHLt+/nKi8qTuALpnPAu5MZcWNc=",
-          "where": "config system admin llsj_fwadmin set password"
+          "where": "config system admin llsj_fwadmin set password",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "ENC M0W3A240s/0WvphgzJV0ATWyflo=",
           "where": "config vpn ipsec phase1-interface set psksecret ENC",
-          "note": "FortiOS 可逆 ENC（CVE-2019-6693 公开密钥），明文为 Ipsec#Gaj2026Psk"
+          "note": "FortiOS 可逆 ENC（CVE-2019-6693 公开密钥），明文为 Ipsec#Gaj2026Psk",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "credential",
@@ -4245,10 +4254,13 @@
           "where": "username llsj_noc secret 9"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "122B0A54371318567A7972",
           "where": "username readonly password 7",
-          "note": "Cisco type 7 可逆编码"
+          "note": "Cisco type 7 可逆编码",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "credential",
@@ -4295,9 +4307,12 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "$c$3$cgVlkvfyBBm/icY/YvGObXv04cO0cgzo0yY3AfA=",
-          "where": "super password level 3 cipher"
+          "where": "super password level 3 cipher",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -4334,9 +4349,12 @@
           "where": "username"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "01000000D08C9DDF0115D1118C7A00C04FC297EB010000008C57BF9A54B05711EEADE1B1F4308812000000000800000070007300770000001066000000010000200000009B97E930E0E3F03B88F633C90C82F2CAC6095F1DA4B147A5251BFEECDB1ABED0000000000E80000000020000200000001068D2C6C2D0B02F65D523886CEDA244D46D2970A957771280D125707BCF261E2000000014791BC366FAE97060BB6BEA9F93AE1F749A31C12742138C302FF79C539FE88F40000000FB996EEB4AA53ACB91C19979633822DDBCFBA1B555F6CA4672B4693CA084798CEC08BDFFA67A6577B034E4BDEE61B02661D8734FCB5E01702209451DC1132C8F",
-          "where": "password 51:b"
+          "where": "password 51:b",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         }
       ],
       "risks": [
@@ -4564,9 +4582,12 @@
       ],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "xgGb3lNP8Djy1pqs4InwuYXoxQBzQKfSk6bo30uNg05GuzBQS6PpU+dI01/+FQ==",
-          "where": "Password="
+          "where": "Password=",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -4591,9 +4612,12 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "02:fddb93fab3fc88993a716294f638b0b377844aba328a517180d8777ffd8370331c9b478d0b331d814b800233b95fe6730778fe82cea44b5bce10038f8ddb534e",
-          "where": "S:\"Password V2\""
+          "where": "S:\"Password V2\"",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -4618,14 +4642,20 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "h5T2ALIP9J0vyRbxtpI=",
-          "where": "[Passwords] ssh2222:xionglei@..."
+          "where": "[Passwords] ssh2222:xionglei@...",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "nNMkwnDhfulxv84=",
-          "where": "[Passwords] ssh22:cloudop@..."
+          "where": "[Passwords] ssh22:cloudop@...",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -4660,9 +4690,12 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "13X2QOafB5Pv8nfRJVM/Ca8KbslMPbHA",
-          "where": "\"password\" 字段"
+          "where": "\"password\" 字段",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -4687,14 +4720,20 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "805E6C6D783F0FCEFF74B2AA3AB3E4AE",
-          "where": "<Connection> Password（一网通办生产库）"
+          "where": "<Connection> Password（一网通办生产库）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "4B711C6BF1774F418732D135464D4862",
-          "where": "<Connection> Password（电子证照库）"
+          "where": "<Connection> Password（电子证照库）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",

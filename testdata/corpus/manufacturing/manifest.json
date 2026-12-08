@@ -5816,16 +5816,22 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "$c$3$By5yDS0ldbQuORWrLE8/IG0ywjvYXQ==",
           "where": "snmp-agent community read",
-          "note": "明文 public（H3C 可逆 cipher $c$3$（虚构密文））"
+          "note": "明文 public（H3C 可逆 cipher $c$3$（虚构密文））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "$c$3$HTeRP8WZmzfPxAFEY/8VgXjrLTopKHwuMFhs7g==",
           "where": "snmp-agent community write",
-          "note": "明文 Hj-SnmpRw#71（H3C 可逆 cipher $c$3$（虚构密文））"
+          "note": "明文 Hj-SnmpRw#71（H3C 可逆 cipher $c$3$（虚构密文））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "password_hash",
@@ -5883,10 +5889,13 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "%^%#HYb5P}Krjn|5UfIb4c`:Xwpcl11]BrW[WSM=w[!-dH+2TJ'gL/VS%^%#",
           "where": "super password",
-          "note": "明文 AggSup#Hj22（华为可逆 cipher（虚构密文））"
+          "note": "明文 AggSup#Hj22（华为可逆 cipher（虚构密文））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "password_hash",
@@ -5900,10 +5909,13 @@
           "where": "local-user hjnet"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "%^%#6b7^2c{)4_uRn]J*rVyp,rA{iD+pDK2Q8rA-_d:u=i`8x2'RO`Vl%^%#",
           "where": "local-user jt_maint",
-          "note": "明文 Jt#Agg2022（华为可逆 cipher（虚构密文））"
+          "note": "明文 Jt#Agg2022（华为可逆 cipher（虚构密文））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -5911,10 +5923,13 @@
           "where": "local-user jt_maint"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "%^%#cvS[q)&+'7x>&2a3FP\\+7;d'nlN]>OWv==7ky=YI\\D>TgI}x9]&*%^%#",
           "where": "snmp-agent community write",
-          "note": "明文 Hj-SnmpRw#71（华为可逆 cipher（虚构密文））"
+          "note": "明文 Hj-SnmpRw#71（华为可逆 cipher（虚构密文））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "host",
@@ -5955,10 +5970,13 @@
           "note": "明文 LineEn#2020（MD5-crypt (Cisco type 5)）"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "12310F3743595F507F7D",
           "where": "username admin",
-          "note": "明文 Hj@123456（Cisco type 7 可逆编码）"
+          "note": "明文 Hj@123456（Cisco type 7 可逆编码）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -5987,10 +6005,13 @@
           "where": "snmp-server community"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "02301042482A062F491958",
           "where": "line vty password",
-          "note": "明文 Vty#Line71（Cisco type 7 可逆编码）"
+          "note": "明文 Vty#Line71（Cisco type 7 可逆编码）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "host",
@@ -6050,16 +6071,22 @@
           "where": "snmp community"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "ENC Gw1kJQ+0Px/nsBhhgChelYa9JnE=",
           "where": "ipsec TO-DAIHENG psksecret",
-          "note": "明文 Dh#Ipsec2025（FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥））"
+          "note": "明文 Dh#Ipsec2025（FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "ENC Pvmsq66Edo75XjocjzW0a2haQsc=",
           "where": "user ldap HENGJUN-AD password",
-          "note": "明文 FwLdap#Hj24（FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥））"
+          "note": "明文 FwLdap#Hj24（FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -6107,10 +6134,13 @@
       ],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "01000000D08C9DDF0115D1118C7A00C04FC297EB01000000165E1B783452FBA990BB375902D8E6620000000008000000",
           "where": "password 51:b（DPAPI blob 开头）",
-          "note": "明文 HjLine#Eng2020"
+          "note": "明文 HjLine#Eng2020",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "ip",
@@ -6321,10 +6351,13 @@
       ],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "RcefNoeOVesJtQ1uJtFVqay00fyuRzff7MxUQbr4s/IRFVkGVlU9hb2G0mx7sQ==",
           "where": "Password",
-          "note": "明文 HjLine#Eng2020"
+          "note": "明文 HjLine#Eng2020",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "ip",
@@ -6349,10 +6382,13 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "02:e69e07e39c106b652413ed8c74f6653236ebce3bf991769e425bcaf91dac4726e378ab0891a1839b63bccff88e1eb283",
           "where": "S:\"Password V2\"",
-          "note": "明文 Mes#Hj2023!"
+          "note": "明文 Mes#Hj2023!",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "ip",
@@ -6419,10 +6455,13 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "/bbjkugz76CwRx9aA3dd456r29VskMJ5",
           "where": "password",
-          "note": "明文 Iot#Oee2025"
+          "note": "明文 Iot#Oee2025",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "ip",
@@ -6447,10 +6486,13 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "A9269595D9F225CCA184A86E87D564E7",
           "where": "Connection[PLMDB-图纸状态]/@Password",
-          "note": "明文 Plm@Hengjun22（Navicat 12+ AES-128-CBC）"
+          "note": "明文 Plm@Hengjun22（Navicat 12+ AES-128-CBC）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -6458,10 +6500,13 @@
           "where": "Connection[PLMDB-图纸状态]/@Password"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "EA5C26CDC29508F0A6B2268FBADB3F4F",
           "where": "Connection[qmsdb-追溯]/@Password",
-          "note": "明文 Qms#Trace2024（Navicat 12+ AES-128-CBC）"
+          "note": "明文 Qms#Trace2024（Navicat 12+ AES-128-CBC）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -6469,10 +6514,13 @@
           "where": "Connection[qmsdb-追溯]/@Password"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "F3D467091C92311D68ACF7325CF11119",
           "where": "Connection[wmsdb-月结盘点]/@Password",
-          "note": "明文 Wms!Store88（Navicat 12+ AES-128-CBC）"
+          "note": "明文 Wms!Store88（Navicat 12+ AES-128-CBC）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -6480,10 +6528,13 @@
           "where": "Connection[wmsdb-月结盘点]/@Password"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "5E75B2091246719926DD8461F5FEA78D",
           "where": "Connection[wmsdb-月结盘点]/@SSH_Password",
-          "note": "明文 Bst#Hj2025!ops（Navicat 12+ AES-128-CBC）"
+          "note": "明文 Bst#Hj2025!ops（Navicat 12+ AES-128-CBC）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",

@@ -1548,7 +1548,7 @@
       "id_kind": "team"
      },
      "fictional_grade": "C",
-     "normalized": "apple_team:3WKMT5LLR3"
+     "normalized": "apple_team:3wkmt5llr3"
     },
     {
      "type": "app_id",
@@ -1750,7 +1750,7 @@
     },
     {
      "type": "mini_program",
-     "value": "澜川银行信用卡中心（微信小程序）",
+     "value": "澜川银行信用卡中心",
      "where": "一、账号概览 第 6 行",
      "attributes": {
       "platform": "wechat",
@@ -1760,7 +1760,7 @@
     },
     {
      "type": "mini_program",
-     "value": "澜川设备巡检（企业微信自建应用）",
+     "value": "澜川设备巡检",
      "where": "一、账号概览 第 8 行",
      "attributes": {
       "platform": "wecom",
@@ -2688,7 +2688,7 @@
     },
     {
      "type": "mini_program",
-     "value": "澜川银行信用卡中心（微信小程序）",
+     "value": "澜川银行信用卡中心",
      "where": "一、测试范围 第 7 行",
      "attributes": {
       "platform": "wechat",
@@ -4986,10 +4986,11 @@
     },
     {
      "type": "mini_program",
-     "value": "澜川银行积分商城（支付宝小程序）",
+     "value": "澜川银行积分商城",
      "where": "projectname",
      "attributes": {
-      "platform": "alipay"
+      "platform": "alipay",
+      "mp_kind": "mini_program"
      }
     }
    ],
@@ -5015,10 +5016,11 @@
     },
     {
      "type": "mini_program",
-     "value": "澜川银行缴费（抖音小程序）",
+     "value": "澜川银行缴费",
      "where": "projectname",
      "attributes": {
-      "platform": "douyin"
+      "platform": "douyin",
+      "mp_kind": "mini_program"
      }
     }
    ],
@@ -5089,10 +5091,11 @@
     },
     {
      "type": "mini_program",
-     "value": "澜川银行会员中心（微信小程序）",
+     "value": "澜川银行会员中心",
      "where": "list[3].nick_name",
      "attributes": {
-      "platform": "wechat"
+      "platform": "wechat",
+      "mp_kind": "mini_program"
      }
     },
     {
@@ -5175,10 +5178,11 @@
     },
     {
      "type": "mini_program",
-     "value": "澜川银行会员中心（微信小程序）",
+     "value": "澜川银行会员中心",
      "where": "Sheet1!C3",
      "attributes": {
-      "platform": "微信小程序"
+      "platform": "wechat",
+      "mp_kind": "mini_program"
      }
     },
     {
@@ -5298,10 +5302,11 @@
     },
     {
      "type": "mini_program",
-     "value": "澜川银行会员中心（微信小程序）",
+     "value": "澜川银行会员中心",
      "where": "mini-programs[0].name",
      "attributes": {
-      "platform": "wechat"
+      "platform": "wechat",
+      "mp_kind": "mini_program"
      }
     },
     {
@@ -5766,18 +5771,20 @@
     },
     {
      "type": "mini_program",
-     "value": "澜川银行服务大厅（微信小程序）",
+     "value": "澜川银行服务大厅",
      "where": "第二节 与 表格第 3 行",
      "attributes": {
-      "platform": "wechat"
+      "platform": "wechat",
+      "mp_kind": "mini_program"
      }
     },
     {
      "type": "mini_program",
-     "value": "澜川银行网点预约（支付宝小程序）",
+     "value": "澜川银行网点预约",
      "where": "第二节",
      "attributes": {
-      "platform": "alipay"
+      "platform": "alipay",
+      "mp_kind": "mini_program"
      }
     },
     {
@@ -5812,10 +5819,11 @@
     },
     {
      "type": "mini_program",
-     "value": "澜川银行信用卡中心（微信小程序）",
+     "value": "澜川银行信用卡中心",
      "where": "结论段 与 第 2 条",
      "attributes": {
-      "platform": "wechat"
+      "platform": "wechat",
+      "mp_kind": "mini_program"
      }
     },
     {
