@@ -15,7 +15,7 @@
 //!
 //! 规则包里某条 YARA 规则编译不过时，同一规则集对每份文档都编译不过：这一轮分类在第一次失败后不再认领新任务，剩余任务
 //! 留在队列，任务记失败（`yara_compile`，不重试）；哪条规则出错由 `rule check` 报告。连续几份文档都在会话里失败
-//! （超时、超内存、输出超限、协议违规，[`STOP_AFTER_SESSION_FAILURES`]）时同样停止认领。
+//! （超时、超内存、输出超限、协议违规、异常退出、Schema 不合规、沙箱违规，[`STOP_AFTER_SESSION_FAILURES`]）时同样停止认领。
 //!
 //! 没有启用的 YARA 规则时，已排的分类任务在 [`drain`] 里收掉（记完成）；没有沙箱环境时任务留在队列。
 
@@ -138,8 +138,9 @@ pub(crate) fn after_extract(
 /// 源码清单超出契约的上限（`yara_task_is_valid`，或序列化后放不进一个 `task` 帧）时不做分类、任务留在队列，返回
 /// `engine_available = false` 的计数。
 ///
-/// `op` 是 `extract` 长操作（分类的写事务与尝试记录都在它名下）；`interrupt` 置起后不再认领新任务，进行中的照常收尾。
-/// 运行被中断时调用方不要调它（长操作以 `interrupted` 收尾，它名下的任务由 `recover_op` 放回队列）。
+/// `op` 是 `extract` 长操作（分类的写事务与尝试记录都在它名下）；`interrupt` 置起后不再认领新任务，进行中的照常收尾并提交
+/// （每份文档是独立的事务）。抽取阶段就被中断的运行不要调它（长操作以 `interrupted` 收尾，它名下的任务由 `recover_op`
+/// 放回队列）；中断落在分类阶段的，由调用方在本函数返回之后以 `interrupted` 收尾，还没认领的任务留在队列。
 pub(crate) fn drain(
     session: &ProjectSession,
     op: &OpHandle<'_>,
@@ -302,18 +303,27 @@ fn write_retrying<R>(
     }
 }
 
-/// 连续这么多份文档以会话失败结束（超时、超内存、输出超限、协议违规）时，本轮不再认领新任务。这几种失败多半出在规则集
-/// 本身（例如灾难性回溯的正则把每份文档都拖到时限），编译检查只编译、不扫描，拦不住；继续认领只会让每份文档都跑满时限。
+/// 连续这么多份文档以会话失败结束（超时、超内存、输出超限、协议违规、异常退出、Schema 不合规、沙箱违规）时，本轮不再
+/// 认领新任务。这几种失败多半出在规则集本身（例如灾难性回溯的正则把每份文档都拖到时限，或扫描时触发沙箱违规被终止），
+/// 编译检查只编译、不扫描，拦不住；继续认领只会让每份文档都同样失败。
 /// 取 3：一两次可能是个别文档的问题（超大、畸形），连续三次基本可以认定与文档无关，而代价至多是三份文档的时限。
 /// 剩下的任务留在队列，等下一轮（规则改了、限额调了之后）再试；已失败的那几份照常记失败（不重试）。
 const STOP_AFTER_SESSION_FAILURES: u32 = 3;
 
-/// 计入 [`STOP_AFTER_SESSION_FAILURES`] 的失败原因：worker 起来了、会话没有走到合格的结束。
+/// 计入 [`STOP_AFTER_SESSION_FAILURES`] 的失败原因：worker 起来了、会话没有走到合格的结束（`crashed`、
+/// `schema_invalid`、`sandbox_violation` 与四种限额、协议类的一样：按文档看是可重试或个别的，连续几份就与文档无关）。
+/// 不计的：核心自己的 `internal`、输入对不上的 `integrity`、`yara_compile`（它另有停止认领的分支）。
 fn is_session_failure(reason: Option<Reason>) -> bool {
     matches!(
         reason,
         Some(
-            Reason::Timeout | Reason::MemoryLimit | Reason::OutputLimit | Reason::ProtocolViolation
+            Reason::Timeout
+                | Reason::MemoryLimit
+                | Reason::OutputLimit
+                | Reason::ProtocolViolation
+                | Reason::Crashed
+                | Reason::SchemaInvalid
+                | Reason::SandboxViolation
         )
     )
 }

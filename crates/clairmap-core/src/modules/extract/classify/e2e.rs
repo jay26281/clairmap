@@ -1551,7 +1551,7 @@ fn settle_next(drain: &mut Drain<'_>, reason: Option<Reason>) {
     });
 }
 
-/// 连续 3 份文档以会话失败（超时、超内存、输出超限、协议违规）结束时，本轮停止认领；中间夹一份别的结局（成功、解析失败）
+/// 连续 3 份文档以会话失败（超时、超内存、输出超限、协议违规、异常退出等）结束时，本轮停止认领；中间夹一份别的结局（成功、解析失败）
 /// 就重新计数。不需要真实的 worker：直接把结局交给 `settle`。
 // REQ: EXT-003
 #[test]
@@ -1611,9 +1611,8 @@ fn ext_003_classify_stops_after_consecutive_session_failures() {
     settle_next(&mut drain, Some(Reason::Timeout));
     assert!(drain.claiming_stopped(), "连续三次会话失败后停止认领");
     assert_eq!(drain.summary.failed, 8, "结束的九份里只有一份成功");
-    // 与文档有关、或可重试的失败不计入。
+    // 与文档有关、或核心自己的失败不计入。
     for reason in [
-        Reason::Crashed,
         Reason::Internal,
         Reason::ParseError,
         Reason::Integrity,
@@ -1622,6 +1621,14 @@ fn ext_003_classify_stops_after_consecutive_session_failures() {
         assert!(!is_session_failure(Some(reason)), "{reason:?}");
     }
     assert!(!is_session_failure(None));
+    // worker 起来了、会话没有走到合格的结束：异常退出、Schema 不合规、沙箱违规也计入。
+    for reason in [
+        Reason::Crashed,
+        Reason::SchemaInvalid,
+        Reason::SandboxViolation,
+    ] {
+        assert!(is_session_failure(Some(reason)), "{reason:?}");
+    }
     drop(drain);
     // 剩下的一份留在队列，等下一轮。
     let queued = tasks(session, JobKind::Classify)
@@ -1629,6 +1636,80 @@ fn ext_003_classify_stops_after_consecutive_session_failures() {
         .filter(|(_, state, _, _)| state == "queued")
         .count();
     assert_eq!(queued, 1);
+}
+
+/// 连续 3 份文档以 `crashed` 等会话失败结束时同样停止认领（熔断不只认限额与协议类）；中间夹一份 `internal` 清零。
+/// 不需要真实的 worker：直接把结局交给 `settle`。
+// REQ: EXT-003
+#[test]
+fn ext_003_classify_crashed_counts_toward_the_breaker() {
+    let project = TestProject::new();
+    let session = &project.session;
+    let request = request_without_sandbox();
+    let subjects: Vec<String> = (0..10).map(|n| format!("doc-{n}")).collect();
+    crate::modules::ingest::test_support::write_tx(session, |tx| {
+        for subject in &subjects {
+            jobs::enqueue_next(tx, JobKind::Classify, subject)?;
+        }
+        Ok::<_, SqlError>(())
+    });
+    let op = session
+        .db
+        .begin_op(
+            crate::infra::db::OpSpec::new(
+                clairmap_contracts::audit::AuditAction::Extract,
+                session.via,
+            )
+            .target(session.id.clone())
+            .exclusive(),
+        )
+        .expect("长操作");
+    let mut drain = Drain {
+        session,
+        op: &op,
+        request: &request,
+        rules: &[],
+        digest: "",
+        max_bytes: 0,
+        max_output_mb: 16,
+        timeout_secs: 60,
+        summary: ClassifySummary::default(),
+        inflight: HashMap::new(),
+        stopped: false,
+        broken: false,
+        session_failures: 0,
+    };
+    // 两次异常退出、一次核心自己的失败（清零）：不停。
+    for (reason, failures) in [
+        (Some(Reason::Crashed), 1),
+        (Some(Reason::Crashed), 2),
+        (Some(Reason::Internal), 0),
+    ] {
+        settle_next(&mut drain, reason);
+        assert!(!drain.claiming_stopped(), "{reason:?} 之后不该停");
+        assert_eq!(drain.session_failures, failures);
+    }
+    // 连续三次：停。
+    for reason in [Some(Reason::Crashed), Some(Reason::SandboxViolation)] {
+        settle_next(&mut drain, reason);
+        assert!(!drain.claiming_stopped(), "{reason:?} 之后不该停");
+    }
+    settle_next(&mut drain, Some(Reason::SchemaInvalid));
+    assert!(drain.claiming_stopped(), "连续三次会话失败后停止认领");
+    assert_eq!(drain.summary.failed, 6);
+    drop(drain);
+    // 停下之后没再认领的四份留在队列，等下一轮；熔断之前已结束的那几份照常记结果（见上面的计数），不因熔断回滚。
+    let states = tasks(session, JobKind::Classify);
+    for subject in ["doc-6", "doc-7", "doc-8", "doc-9"] {
+        assert_eq!(
+            states
+                .iter()
+                .find(|(id, _, _, _)| id == subject)
+                .map(|(_, state, _, _)| state.as_str()),
+            Some("queued"),
+            "{subject} 没有被认领"
+        );
+    }
 }
 
 /// 没有启用的 YARA 规则时，已排的分类任务被收掉（记完成、不起 worker），文档的旧 `yara` 标签按“规则停用后标签保留”不动；

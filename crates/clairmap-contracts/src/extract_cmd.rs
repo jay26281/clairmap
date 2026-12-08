@@ -117,7 +117,7 @@ pub struct ExtractSummary {
     /// 被 Ctrl-C 中止：进行中的文档结果丢弃、不提交。
     #[serde(default, skip_serializing_if = "crate::common::is_false")]
     pub interrupted: bool,
-    /// 中止或达到限制后，队列里还排着的抽取任务数。
+    /// 中止或达到限制后，队列里还排着的抽取任务数（分类阶段被中断时另加还排着的分类任务数）。
     #[serde(default)]
     pub remaining: u64,
     /// 抽取没有开始的原因；开始了（含没有任务可做）为空。

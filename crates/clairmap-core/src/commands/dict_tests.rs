@@ -10,18 +10,20 @@ use clairmap_contracts::extract_cmd::{ExtractTrigger, MentionDetail, MentionList
 use clairmap_contracts::ir::{BlockKind, Locator, ParserInfo, TextEncoding, TextOrigin};
 use clairmap_contracts::rule_cmd::{DictImportResult, DictList, DictRemoveResult, DictScope};
 use clairmap_contracts::worker::{AttemptResult, DoneStats};
+use clairmap_rules::pack::text_digest;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::*;
 use crate::Engine;
+use crate::infra::db::hex_lower;
 use crate::infra::ids::HmacIds;
 use crate::infra::jobs::{self, JobKind, TreeBudget};
 use crate::infra::sandbox::AttemptOutcome;
 use crate::infra::sandbox::validate::{AcceptedBlock, AcceptedHead, block_id, locator_jcs};
 use crate::infra::sandbox::{StagedBlocks, StagedIr};
 use crate::modules::audit::list_events;
-use crate::modules::extract::{self, ExtractRequest, ExtractScope};
+use crate::modules::extract::{self, ExtractRequest, ExtractScope, active_ruleset};
 use crate::modules::ingest::test_support::write_tx;
 use crate::modules::parse;
 use crate::modules::project::ProjectSession;
@@ -669,6 +671,101 @@ fn log_004_dict_errors_carry_no_entries() {
         json!({ "id": "example.nothere" }),
     );
     assert!(!removed.removed);
+}
+
+/// `dict remove` 的 ID 先按形态校验（与导入同一条规则）：不是反向域名的 ID 是用法错误，不进写事务、
+/// 不写审计——之前要到审计字段的校验才失败，用户看到的是“审计写入失败”。
+// REQ: EXT-013
+// REQ: LOG-003
+#[test]
+fn ext_013_dict_remove_rejects_malformed_ids_before_writing() {
+    let fixture = Fixture::new();
+    let runtime = fixture.engine.runtime().expect("运行时");
+    let global_before = list_events(&runtime.global).expect("事件").len();
+    let project_before = list_events(&fixture.session().db).expect("事件").len();
+    for bad in [
+        "single",
+        "Example.Custom",
+        "clairmap..network",
+        "-a.b",
+        "a.b-",
+        "a.b c",
+    ] {
+        for from_project in [false, true] {
+            let mut params = json!({ "id": bad });
+            if from_project {
+                params["from_project"] = Value::Bool(true);
+            }
+            let error = failure(&fixture.engine, "dict.remove", params);
+            assert_eq!(error.code, ErrorCode::Usage, "{bad}");
+        }
+    }
+    assert_eq!(
+        list_events(&runtime.global).expect("事件").len(),
+        global_before,
+        "全局库没有新增审计事件"
+    );
+    assert_eq!(
+        list_events(&fixture.session().db).expect("事件").len(),
+        project_before,
+        "项目库没有新增审计事件"
+    );
+    // 合规的 ID 照常执行：首尾的空白不算 ID 的一部分；删除不存在的词典成功、`removed` 为假。
+    let removed: DictRemoveResult = ok(
+        &fixture.engine,
+        "dict.remove",
+        json!({ "id": " example.nothere " }),
+    );
+    assert_eq!(removed.id, "example.nothere");
+    assert!(!removed.removed);
+}
+
+/// 同一 ID 在两层各导入过不同的版本：组成里只列生效的那一版（版本高者），摘要跟着那一版走——
+/// 不是后处理的项目层那一行的摘要。
+// REQ: EXT-013
+#[test]
+fn ext_013_ruleset_dictionary_digest_follows_the_selected_version() {
+    let fixture = Fixture::new();
+    import_global(&fixture, "accounts.dict.toml", ACCOUNTS_V2);
+    import_project(&fixture, "accounts.dict.toml", ACCOUNTS_PROJECT);
+    let runtime = fixture.engine.runtime().expect("运行时");
+    let session = fixture.session();
+    let active = session
+        .db
+        .read(|project| {
+            Ok(runtime
+                .global
+                .read(|global| active_ruleset(global, Some(project))))
+        })
+        .expect("读项目库")
+        .expect("装配");
+    let entry = |active: &extract::ActiveRuleset| {
+        active
+            .composition
+            .dictionaries
+            .iter()
+            .find(|entry| entry.id == "example.accounts")
+            .cloned()
+            .expect("组成里有这个词典")
+    };
+    // 全局层是 2.0.0、项目层是 1.1.0：生效的是全局层那一版，摘要也是它的。
+    let selected = entry(&active);
+    assert_eq!(selected.version, "2.0.0");
+    assert_eq!(
+        selected.digest,
+        hex_lower(&text_digest(ACCOUNTS_V2)),
+        "摘要跟着选中的那一版"
+    );
+    assert_ne!(
+        selected.digest,
+        hex_lower(&text_digest(ACCOUNTS_PROJECT)),
+        "不是后处理的项目层那一行的摘要"
+    );
+    assert_eq!(
+        active.composition.dictionaries.len(),
+        clairmap_rules::builtin::dictionaries().len() + 1,
+        "同一 ID 的两版只列生效的一版"
+    );
 }
 
 /// 导入之后被改坏的词典：装配时整条跳过（抽取照常进行），`dict list` 里坏行照列、词条数记 0，doctor 对两层
