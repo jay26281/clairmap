@@ -274,11 +274,17 @@ fn ext_008_version_like_ip_keeps_true_value() {
         ),
         NoiseVerdict::Keep
     );
-    let extraction = lines(ruleset, &["网关 10.12.5.31:8443"]);
-    assert_eq!(
-        mentions_of(&extraction, EntityType::Ip, "10.12.5.31").len(),
-        1
+    let extraction = lines(
+        ruleset,
+        &[
+            "网关 10.12.5.31:8443",
+            "private static final String NODE = \"192.0.2.42\";",
+            "升级之后上线的服务 198.51.100.24:8443",
+        ],
     );
+    for address in ["10.12.5.31", "192.0.2.42", "198.51.100.24"] {
+        assert_eq!(mentions_of(&extraction, EntityType::Ip, address).len(), 1);
+    }
 }
 
 #[test]
@@ -663,19 +669,27 @@ fn ext_008_exclusion_table_public_dns_annotated_special() {
         );
     }
     // 整条路径：规则给的 scope = public 被排除表的 scope = special 覆盖，提及保留
-    let extraction = lines(
-        ruleset,
-        &["nameserver 8.8.8.8; nameserver 2400:3200::1; gateway 10.12.5.31"],
-    );
-    let google = mentions_of(&extraction, EntityType::Ip, "8.8.8.8");
-    let aliyun = mentions_of(&extraction, EntityType::Ip, "2400:3200::1");
-    let gateway = mentions_of(&extraction, EntityType::Ip, "10.12.5.31");
-    assert_eq!(google.len(), 1);
-    assert_eq!(aliyun.len(), 1);
-    assert_eq!(attr(&google[0].attributes, "scope"), Some("special"));
-    assert_eq!(attr(&aliyun[0].attributes, "scope"), Some("special"));
-    assert_eq!(gateway.len(), 1);
-    assert_eq!(attr(&gateway[0].attributes, "scope"), Some("private"));
+    let gateways = ["192.0.2.53", "10.12.5.31"];
+    let text = table
+        .iter()
+        .map(|address| format!("nameserver [{address}]\n"))
+        .chain(
+            gateways
+                .iter()
+                .map(|address| format!("gateway {address}\n")),
+        )
+        .collect::<String>();
+    let extraction = lines(ruleset, &[&text]);
+    for address in &table {
+        let mentions = mentions_of(&extraction, EntityType::Ip, address);
+        assert_eq!(mentions.len(), 1, "公共 DNS 表里的地址应保留");
+        assert_eq!(attr(&mentions[0].attributes, "scope"), Some("special"));
+    }
+    for (address, scope) in gateways.into_iter().zip(["doc_example", "private"]) {
+        let mentions = mentions_of(&extraction, EntityType::Ip, address);
+        assert_eq!(mentions.len(), 1);
+        assert_eq!(attr(&mentions[0].attributes, "scope"), Some(scope));
+    }
 }
 
 /// 平台自有域名在噪声样本里也能标上 `scope = platform_owned`（s8-b2 的注册表与词典，这里只验证接通）。
@@ -732,5 +746,93 @@ fn ext_012_conflicts_version_vs_ip_and_time_vs_port() {
     assert_eq!(
         judge_paragraph(ruleset, EntityType::Ip, "1.2.3.4", "address = 1.2.3.4"),
         NoiseVerdict::Keep
+    );
+}
+
+/// XML 的命名空间与 Schema 位置（`xmlns:xsi`、`xsi:schemaLocation`、`targetNamespace` 属性里的地址）只说明数据格式，
+/// 不是客户的资产；仓库地址、正文里的网址与 IP 不受影响。
+#[test]
+fn ext_008_xml_namespace_uri_suppresses() {
+    let ruleset = builtin_ruleset();
+    clairmap_rules::noise::take_suppressed_by_filter();
+    let blocks = [
+        InputBlock::key_value(
+            common::leak("blk_0"),
+            "project[0].@xmlns:xsi",
+            "http://www.w3.org/2001/XMLSchema-instance",
+        ),
+        InputBlock::key_value(
+            common::leak("blk_1"),
+            "project[0].@xsi:schemaLocation",
+            "http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd",
+        ),
+        InputBlock::key_value(
+            common::leak("blk_2"),
+            "model[0].@targetNamespace",
+            "https://schema.pengyu.example/model/v1",
+        ),
+    ];
+    let extraction = run(ruleset, &blocks);
+    assert!(
+        extraction.mentions.is_empty(),
+        "命名空间与 Schema 位置里的地址不产出提及（{} 条）",
+        extraction.mentions.len()
+    );
+    let suppressed = clairmap_rules::noise::take_suppressed_by_filter();
+    // 网址候选由 xml_namespace_uri 压掉；顺带产出的域名候选（路径里带扩展名的、maven.apache.org 这类反向域名）
+    // 由文件名与包名两个过滤器先压掉。
+    let by_namespace = suppressed
+        .iter()
+        .find(|(name, _)| *name == "xml_namespace_uri")
+        .map(|(_, count)| *count)
+        .unwrap_or(0);
+    assert!(
+        by_namespace >= 3,
+        "三块里的网址候选都由 xml_namespace_uri 压掉：{suppressed:?}"
+    );
+    assert!(
+        suppressed.iter().all(|(name, _)| {
+            matches!(
+                *name,
+                "xml_namespace_uri" | "java_package" | "filename_like_domain"
+            )
+        }),
+        "{suppressed:?}"
+    );
+}
+
+#[test]
+fn ext_008_xml_namespace_uri_keeps_true_value() {
+    let ruleset = builtin_ruleset();
+    let blocks = [
+        InputBlock::key_value(
+            common::leak("blk_0"),
+            "project[0].repositories[0].repository[0].url[0]",
+            "https://nexus.pengyu.example/repository/public/",
+        ),
+        InputBlock::paragraph(
+            common::leak("blk_1"),
+            "上线后访问 https://www.w3.org/2001/XMLSchema-instance 上的说明",
+        ),
+        InputBlock::key_value(common::leak("blk_2"), "config[0].@gateway", "10.20.0.8"),
+    ];
+    let extraction = run(ruleset, &blocks);
+    assert_eq!(
+        extraction
+            .mentions
+            .iter()
+            .filter(|mention| mention.entity_type == EntityType::Url)
+            .count(),
+        2,
+        "仓库地址与正文里的网址保留"
+    );
+    assert_eq!(
+        extraction
+            .mentions
+            .iter()
+            .filter(|mention| mention.entity_type == EntityType::Ip)
+            .count(),
+        1,
+        "普通属性里的地址保留"
     );
 }

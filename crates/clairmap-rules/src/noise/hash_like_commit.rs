@@ -3,11 +3,12 @@
 //!
 //! 提交号与 40 位的秘密（AWS SecretAccessKey 的形态、`cred.secret-aws`）、40 位的 SHA-1 口令哈希形态相同；
 //! 仓库、投递、合并请求的 UUID 与 32 位的秘密形态相近。行里（值的前后各一段窗口内）有 git 的语境词
-//! （`commit`、`git`、`HEAD`、`rev`、`branch`、`merge`、`checkout`、`tag`…）时，这种形态的值是提交号或标识，不是秘密。
+//! （`commit`、`git`、`HEAD`、`rev`、`branch`、`merge`、`checkout`、`tag`…，中文的“提交”“合并请求”“分支”且行里没有
+//! 口令语境词）时，这种形态的值是提交号或标识，不是秘密。
 
 use clairmap_contracts::ontology::EntityType;
 
-use super::tables::GIT_WORDS;
+use super::tables::{GIT_WORDS, GIT_WORDS_CJK, PASSWORD_WORDS};
 use super::util::{any_occurrence, has_word, head, is_hex, is_uuid, tail};
 use super::{NoiseContext, NoiseFilter, NoiseVerdict, suppress};
 
@@ -34,10 +35,13 @@ impl NoiseFilter for HashLikeCommit {
         if !(value.len() == 40 && is_hex(value) || is_uuid(value)) {
             return NoiseVerdict::Keep;
         }
-        let git_context = any_occurrence(ctx.line, value, |at| {
-            has_word(tail(at.before, BEFORE), GIT_WORDS)
-                || has_word(head(at.after, AFTER), GIT_WORDS)
-        });
+        let cjk_git = !has_word(ctx.line, PASSWORD_WORDS)
+            && GIT_WORDS_CJK.iter().any(|word| ctx.line.contains(word));
+        let git_context = cjk_git
+            || any_occurrence(ctx.line, value, |at| {
+                has_word(tail(at.before, BEFORE), GIT_WORDS)
+                    || has_word(head(at.after, AFTER), GIT_WORDS)
+            });
         if git_context {
             suppress(NAME)
         } else {
@@ -118,6 +122,36 @@ mod tests {
         );
         assert_eq!(
             judge(EntityType::Domain, COMMIT, &format!("commit {COMMIT}")),
+            NoiseVerdict::Keep
+        );
+    }
+
+    #[test]
+    fn hash_like_commit_chinese_context() {
+        // REQ: EXT-008
+        assert_eq!(
+            judge(
+                EntityType::PasswordHash,
+                COMMIT,
+                &format!("基线提交   {COMMIT}")
+            ),
+            NoiseVerdict::Suppress
+        );
+        assert_eq!(
+            judge(
+                EntityType::PasswordHash,
+                COMMIT,
+                &format!("分支 feature/refund-query 的最新提交 {COMMIT}")
+            ),
+            NoiseVerdict::Suppress
+        );
+        // 行里有口令语境时，中文的“提交”不算 git 语境
+        assert_eq!(
+            judge(
+                EntityType::PasswordHash,
+                COMMIT,
+                &format!("用户提交的密码的 sha1 值 {COMMIT}")
+            ),
             NoiseVerdict::Keep
         );
     }

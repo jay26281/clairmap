@@ -3,7 +3,8 @@
 //! 引擎在每个候选收尾时调用 [`filters`]（`engine::session::emit_draft`），先于规范化与示例值：
 //!
 //! - [`NoiseVerdict::Suppress`]：压掉、不落库，计进 `ExtractStats::suppressed`——形似 IP 的版本号与 OID、形似域名的文件名、
-//!   形似端口的时间、包名与类全名、git 提交号与校验和、形似 web_path 的文件系统路径；
+//!   形似端口的时间、包名与类全名、点号连接的代码标识符、git 提交号与校验和、形似 web_path 的文件系统路径、
+//!   XML 命名空间里的地址；
 //! - [`NoiseVerdict::Example`]：保留、打 `example` 标记、置信度封顶 0.3——占位符、排除表里登记的示例值；
 //! - [`NoiseVerdict::Annotate`]：保留并加属性——公共 DNS 地址的 `scope = special`（平台自有域名的
 //!   `scope = platform_owned` 由平台注册表在收尾时加，不在这里）。
@@ -25,6 +26,7 @@ mod tables;
 mod time_like_port;
 mod util;
 mod version_like_ip;
+mod xml_namespace;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -43,6 +45,7 @@ pub(crate) use java_package::JAVA_PACKAGE;
 pub(crate) use placeholder::PLACEHOLDER;
 pub(crate) use time_like_port::TIME_LIKE_PORT;
 pub(crate) use version_like_ip::VERSION_LIKE_IP;
+pub(crate) use xml_namespace::XML_NAMESPACE_URI;
 
 /// 过滤器对一个候选的裁决。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,15 +110,17 @@ pub(crate) fn suppress(filter: &'static str) -> NoiseVerdict {
 }
 
 /// 全部内置过滤器，按裁决顺序：先查排除表（数据驱动的压掉、示例与标注），再按噪声类别，最后是占位符。
+/// 便宜的、判得准的放前面：形似文件名的域名一眼可辨，先于包名那套启发式；候选一旦被压掉，后面的过滤器就不用跑了。
 static FILTERS: &[&dyn NoiseFilter] = &[
     &EXCLUSION_TABLE,
     &VERSION_LIKE_IP,
-    &JAVA_PACKAGE,
     &FILENAME_LIKE_DOMAIN,
+    &JAVA_PACKAGE,
     &TIME_LIKE_PORT,
     &HASH_LIKE_COMMIT,
     &HASH_LIKE_IDENTIFIER,
     &FS_PATH_LIKE_WEB_PATH,
+    &XML_NAMESPACE_URI,
     &PLACEHOLDER,
 ];
 
@@ -137,12 +142,13 @@ mod tests {
             [
                 "exclusion_table",
                 "version_like_ip",
-                "java_package",
                 "filename_like_domain",
+                "java_package",
                 "time_like_port",
                 "hash_like_commit",
                 "hash_like_identifier",
                 "fs_path_like_web_path",
+                "xml_namespace_uri",
                 "placeholder",
             ]
         );

@@ -199,34 +199,41 @@ pub(crate) fn starts_with_word(text: &str, word: &str) -> bool {
 
 /// 行里是否有某个词（ASCII 不分大小写，前后不能是 ASCII 字母数字与下划线）。
 pub(crate) fn has_word(line: &str, words: &[&'static str]) -> bool {
+    words.iter().any(|word| count_word(line, word) > 0)
+}
+
+/// `word` 在行里作为词出现的次数（ASCII 不分大小写，前后不能是 ASCII 字母数字与下划线）。
+pub(crate) fn count_word(line: &str, word: &str) -> usize {
     let bytes = line.as_bytes();
-    for word in words {
-        let needle = word.as_bytes();
-        let first = needle[0].to_ascii_lowercase();
-        let mut at = 0usize;
-        while at + needle.len() <= bytes.len() {
-            let Some(offset) = bytes[at..]
-                .iter()
-                .position(|&byte| byte.to_ascii_lowercase() == first)
-            else {
-                break;
-            };
-            let start = at + offset;
-            if start + needle.len() > bytes.len() {
-                break;
-            }
-            if bytes[start..start + needle.len()].eq_ignore_ascii_case(needle)
-                && (start == 0 || !is_word_byte(bytes[start - 1]))
-                && bytes
-                    .get(start + needle.len())
-                    .is_none_or(|&byte| !is_word_byte(byte))
-            {
-                return true;
-            }
-            at = start + 1;
-        }
+    let needle = word.as_bytes();
+    if needle.is_empty() {
+        return 0;
     }
-    false
+    let first = needle[0].to_ascii_lowercase();
+    let mut count = 0usize;
+    let mut at = 0usize;
+    while at + needle.len() <= bytes.len() {
+        let Some(offset) = bytes[at..]
+            .iter()
+            .position(|&byte| byte.to_ascii_lowercase() == first)
+        else {
+            break;
+        };
+        let start = at + offset;
+        if start + needle.len() > bytes.len() {
+            break;
+        }
+        if bytes[start..start + needle.len()].eq_ignore_ascii_case(needle)
+            && (start == 0 || !is_word_byte(bytes[start - 1]))
+            && bytes
+                .get(start + needle.len())
+                .is_none_or(|&byte| !is_word_byte(byte))
+        {
+            count += 1;
+        }
+        at = start + 1;
+    }
+    count
 }
 
 /// ASCII 十六进制。
@@ -236,29 +243,64 @@ pub(crate) fn is_hex(value: &str) -> bool {
 
 /// 8-4-4-4-12 的十六进制写法（不分大小写）。
 pub(crate) fn is_uuid(value: &str) -> bool {
-    let groups: Vec<&str> = value.split('-').collect();
-    groups.len() == 5
-        && [8, 4, 4, 4, 12]
-            .iter()
-            .zip(&groups)
-            .all(|(&len, group)| group.len() == len && is_hex(group))
+    let mut expected = [8usize, 4, 4, 4, 12].iter();
+    let mut count = 0;
+    for group in value.split('-') {
+        match expected.next() {
+            Some(&len) if group.len() == len && is_hex(group) => count += 1,
+            _ => return false,
+        }
+    }
+    count == 5
+}
+
+/// 至多 16 段的点号连接的名字（不分配：过滤器对每个候选都要调用）。
+pub(crate) struct Labels<'a> {
+    items: [&'a str; 16],
+    len: usize,
+}
+
+impl<'a> std::ops::Deref for Labels<'a> {
+    type Target = [&'a str];
+
+    fn deref(&self) -> &[&'a str] {
+        &self.items[..self.len]
+    }
 }
 
 /// `value` 以 `.` 分段后各段都非空、只含 ASCII 字母数字、连字符与下划线，共 `min..=max` 段。
-pub(crate) fn ascii_labels(value: &str, min: usize, max: usize) -> Option<Vec<&str>> {
-    let labels: Vec<&str> = value.split('.').collect();
-    if labels.len() < min
-        || labels.len() > max
-        || labels.iter().any(|label| {
-            label.is_empty()
-                || !label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        })
+pub(crate) fn ascii_labels(value: &str, min: usize, max: usize) -> Option<Labels<'_>> {
+    let mut items = [value; 16];
+    let mut len = 0;
+    for label in value.split('.') {
+        if len >= max {
+            return None;
+        }
+        if label.is_empty()
+            || !label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        {
+            return None;
+        }
+        items[len] = label;
+        len += 1;
+    }
+    (len >= min).then_some(Labels { items, len })
+}
+
+/// 域名形态的值的最后一段（转小写）：以 `.` 分段、至少两段，最后一段是 1–16 个 ASCII 字母数字；前面各段可以含非 ASCII
+/// （中文文件名 `9月结算明细.csv`）。最后一段不是 ASCII 字母数字的（国际化域名 `例子.中国`）或通配写法（`*.yml`）返回 `None`。
+pub(crate) fn ascii_last_label(value: &str) -> Option<String> {
+    let (head, last) = value.rsplit_once('.')?;
+    if head.is_empty()
+        || last.is_empty()
+        || last.len() > 16
+        || !last.bytes().all(|byte| byte.is_ascii_alphanumeric())
     {
         return None;
     }
-    Some(labels)
+    Some(last.to_ascii_lowercase())
 }
 
 /// 候选所在块的键（键值块是键路径，元数据块是属性名），按键路径末段之前的形式给出；其他块没有。
@@ -271,14 +313,34 @@ pub(crate) fn block_key(kind: &clairmap_contracts::ir::BlockKind) -> Option<&str
     }
 }
 
-/// 键路径的末段（不分大小写比较时先转小写）：去掉 `@`、数组下标与收尾括号，按 `.`、`/`、`[`、`:`、`\` 切分。
-pub(crate) fn key_last_segment_lower(key: &str) -> String {
-    let last = key
-        .rsplit(['.', '/', '[', ':', '\\'])
-        .find(|piece| !piece.is_empty())
-        .unwrap_or(key);
-    let last = last.strip_suffix(']').unwrap_or(last);
-    last.strip_prefix('@').unwrap_or(last).to_ascii_lowercase()
+/// 键路径的末段（原样、不分配）：去掉末尾的序号 `[12]`，取最后一个 `.` / `/` / `[` / `:` / `\\` 之后的部分，
+/// 去掉开头的 `@`。比较时按 ASCII 折叠大小写。
+pub(crate) fn last_key_segment(key: &str) -> &str {
+    let bytes = key.as_bytes();
+    let mut end = bytes.len();
+    if end > 0 && bytes[end - 1] == b']' {
+        let digits = bytes[..end - 1]
+            .iter()
+            .rev()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        if digits > 0 && bytes[end - 2 - digits] == b'[' {
+            end -= digits + 2;
+        }
+    }
+    let start = bytes[..end]
+        .iter()
+        .rposition(|byte| matches!(byte, b'.' | b'/' | b'[' | b':' | b'\\'))
+        .map_or(0, |at| at + 1);
+    let segment = &key[start..end];
+    segment.strip_prefix('@').unwrap_or(segment)
+}
+
+/// ASCII 不分大小写的“以 suffix 结尾”。
+pub(crate) fn ends_with_ignore_case(text: &str, suffix: &str) -> bool {
+    let (bytes, suffix_bytes) = (text.as_bytes(), suffix.as_bytes());
+    bytes.len() >= suffix_bytes.len()
+        && bytes[bytes.len() - suffix_bytes.len()..].eq_ignore_ascii_case(suffix_bytes)
 }
 
 #[cfg(test)]
@@ -321,11 +383,19 @@ mod tests {
         assert!(!has_word("header", GIT_WORDS_IN_TEST));
         assert!(is_uuid("6ba7b810-9dad-11d1-80b4-00c04fd430c8"));
         assert!(!is_uuid("6ba7b810-9dad-11d1-80b4-00c04fd430c"));
-        assert_eq!(key_last_segment_lower("manifest.@package"), "package");
+        assert_eq!(last_key_segment("manifest.@package"), "package");
         assert_eq!(
-            key_last_segment_lower("services.api.labels.build.commit"),
+            last_key_segment("services.api.labels.build.commit"),
             "commit"
         );
+        assert_eq!(
+            last_key_segment("project[0].dependencies[12]"),
+            "dependencies"
+        );
+        assert_eq!(last_key_segment("spec/containers[0]:image"), "image");
+        assert!(last_key_segment("project[0].@Version").eq_ignore_ascii_case("version"));
+        assert!(ends_with_ignore_case("AppVersion", "version"));
+        assert!(!ends_with_ignore_case("Version", "versionx"));
     }
 
     const VERSION_LABELS_IN_TEST: &[&str] = &["release", "版本"];

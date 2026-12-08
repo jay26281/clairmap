@@ -25,11 +25,20 @@ impl NoiseFilter for TimeLikePort {
             return NoiseVerdict::Keep;
         }
         let bare = strip_protocol(ctx.value);
-        let groups: Vec<&str> = bare.split(':').collect();
-        if is_time_of_day(&groups) {
+        let mut groups: [&str; 4] = ["", "", "", ""];
+        let mut count = 0;
+        for group in bare.split(':') {
+            if count == 4 {
+                count += 1;
+                break;
+            }
+            groups[count] = group;
+            count += 1;
+        }
+        if is_time_of_day(&groups[..count.min(4)]) {
             return suppress(NAME);
         }
-        if groups.len() != 1
+        if count != 1
             || !(1..=5).contains(&bare.len())
             || !bare.bytes().all(|byte| byte.is_ascii_digit())
         {

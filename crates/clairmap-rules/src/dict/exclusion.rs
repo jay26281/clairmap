@@ -128,20 +128,28 @@ impl ExclusionEntry {
             ExclusionMode::Exact => value == self.key,
             ExclusionMode::Prefix => value.starts_with(self.key.as_str()),
             ExclusionMode::Suffix => value.ends_with(self.key.as_str()),
-            ExclusionMode::Glob => glob_match(self.key.as_bytes(), value.as_bytes()),
+            ExclusionMode::Glob => self.matches_glob(value, false),
         }
+    }
+
+    /// 通配匹配时可按 ASCII 折叠大小写（如域名）。
+    pub(crate) fn matches_glob(&self, value: &str, ignore_ascii_case: bool) -> bool {
+        glob_match(self.key.as_bytes(), value.as_bytes(), ignore_ascii_case)
     }
 }
 
-/// 简化的通配：`*` 匹配任意长度的任意字符，其余字符逐个相等。
-fn glob_match(pattern: &[u8], value: &[u8]) -> bool {
+/// 简化的通配：`*` 匹配任意长度的任意字符，其余字符逐个比较。
+fn glob_match(pattern: &[u8], value: &[u8], ignore_ascii_case: bool) -> bool {
     let (mut p, mut v, mut star, mut mark) = (0, 0, None, 0);
     while v < value.len() {
         if p < pattern.len() && pattern[p] == b'*' {
             star = Some(p);
             p += 1;
             mark = v;
-        } else if p < pattern.len() && pattern[p] == value[v] {
+        } else if p < pattern.len()
+            && (pattern[p] == value[v]
+                || (ignore_ascii_case && pattern[p].eq_ignore_ascii_case(&value[v])))
+        {
             p += 1;
             v += 1;
         } else if let Some(at) = star {

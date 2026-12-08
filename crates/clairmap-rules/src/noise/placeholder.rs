@@ -45,6 +45,8 @@ impl NoiseFilter for Placeholder {
                     || has_run(value, 'X', 4)
                     || value.contains("your")
             }
+            // 配置里带变量的地址（nginx 的 `https://$host$request_uri`、`http://${UPSTREAM}/api`）：占位符，不是具体的地址。
+            EntityType::Url | EntityType::Service | EntityType::Domain => has_variable(value),
             _ => false,
         };
         if placeholder {
@@ -53,6 +55,14 @@ impl NoiseFilter for Placeholder {
             NoiseVerdict::Keep
         }
     }
+}
+
+/// 值里有变量引用：`$host`、`${VAR}`（`$` 后面是字母或 `{`）。
+fn has_variable(value: &str) -> bool {
+    value
+        .bytes()
+        .zip(value.bytes().skip(1))
+        .any(|(byte, next)| byte == b'$' && (next.is_ascii_alphabetic() || next == b'{'))
 }
 
 /// 整个值是占位符。
@@ -241,5 +251,25 @@ mod tests {
             NoiseVerdict::Keep
         );
         assert_eq!(judge(EntityType::Phone, "138****1234"), NoiseVerdict::Keep);
+    }
+
+    #[test]
+    fn placeholder_variables_in_addresses() {
+        // REQ: EXT-008
+        assert_eq!(
+            judge(EntityType::Url, "https://$host$request_uri"),
+            NoiseVerdict::Example
+        );
+        assert_eq!(
+            judge(EntityType::Service, "${UPSTREAM}:8080"),
+            NoiseVerdict::Example
+        );
+        assert_eq!(
+            judge(
+                EntityType::Url,
+                "https://pay.pengyu.example/order/detail?id=1024"
+            ),
+            NoiseVerdict::Keep
+        );
     }
 }

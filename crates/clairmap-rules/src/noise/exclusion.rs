@@ -48,9 +48,38 @@ impl NoiseFilter for ExclusionTable {
         if ctx.exclusions.is_empty() {
             return NoiseVerdict::Keep;
         }
+        // 同一候选要对同类型的每个条目比一次（公共 DNS 的地址有几十个条目）：规范值与数字形式只算一次。
+        let mut canonical: Option<String> = None;
+        let mut digits: Option<String> = None;
         let mut example = false;
+        // 规范写法的 IPv4（没有前导零）本身就是规范值，不必再算一次：候选多的时候这是最热的一条路径。
+        let mut plain = matches!(ctx.entity_type, EntityType::Ip) && is_canonical_ipv4(ctx.value);
         for entry in ctx.exclusions {
-            if !applies(entry, ctx.entity_type, ctx.value) {
+            if entry
+                .entity_type
+                .is_some_and(|known| known != ctx.entity_type)
+            {
+                continue;
+            }
+            let matched = match ctx.entity_type {
+                EntityType::Ip | EntityType::Cidr => {
+                    if !plain && canonical.is_none() {
+                        canonical = Some(canonical_address(ctx.entity_type, ctx.value));
+                        plain = canonical.as_deref() == Some(ctx.value);
+                    }
+                    compare_ignore_case(entry, ctx.value)
+                        || (!plain
+                            && compare_ignore_case(entry, canonical.as_deref().unwrap_or_default()))
+                }
+                EntityType::Phone => {
+                    if digits.is_none() {
+                        digits = Some(phone_digits(ctx.value));
+                    }
+                    compare_digits(entry, digits.as_deref().unwrap_or_default())
+                }
+                _ => matches_value(entry, ctx.entity_type, ctx.value),
+            };
+            if !matched {
                 continue;
             }
             if entry.annotations.is_empty() {
@@ -76,11 +105,51 @@ impl NoiseFilter for ExclusionTable {
     }
 }
 
-/// 条目是否适用于这个候选：类型对得上（条目没写类型或写的是别的名字时对任何类型算），原文按匹配方式对得上。
-fn applies(entry: &ExclusionEntry, entity_type: EntityType, value: &str) -> bool {
-    if entry.entity_type.is_some_and(|known| known != entity_type) {
-        return false;
+/// 规范写法的点分四段：四段都是 1–3 位数字、没有前导零、不超过 255。
+fn is_canonical_ipv4(value: &str) -> bool {
+    let mut pieces = 0;
+    for piece in value.split('.') {
+        let bytes = piece.as_bytes();
+        if bytes.is_empty()
+            || bytes.len() > 3
+            || (bytes.len() > 1 && bytes[0] == b'0')
+            || bytes
+                .iter()
+                .fold(0_u32, |acc, byte| acc * 10 + u32::from(byte - b'0'))
+                > 255
+        {
+            return false;
+        }
+        pieces += 1;
     }
+    pieces == 4
+}
+
+/// 地址与网段的规范值：IPv6 的大小写与全展开写法归一；定不了规范值时按原文比较。
+fn canonical_address(entity_type: EntityType, value: &str) -> String {
+    crate::canon::canonical(
+        entity_type,
+        &CanonInput {
+            raw: value,
+            scope: Scope::NotScoped,
+            worker_fingerprint: None,
+        },
+    )
+    .unwrap_or_else(|_| value.to_string())
+}
+
+/// 手机号去掉分隔符与国家码（`+86`、`86`）之后的数字。
+fn phone_digits(value: &str) -> String {
+    let digits: String = value.chars().filter(|c| c.is_ascii_digit()).collect();
+    digits
+        .strip_prefix("86")
+        .filter(|rest| rest.len() == 11)
+        .unwrap_or(&digits)
+        .to_string()
+}
+
+/// 条目是否适用于这个候选（类型已对上）：原文按匹配方式对得上。
+fn matches_value(entry: &ExclusionEntry, entity_type: EntityType, value: &str) -> bool {
     let folded = matches!(
         entity_type,
         EntityType::Domain
@@ -97,12 +166,6 @@ fn applies(entry: &ExclusionEntry, entity_type: EntityType, value: &str) -> bool
     if folded {
         return compare_ignore_case(entry, value);
     }
-    if entity_type == EntityType::Phone {
-        return compare_phone(entry, value);
-    }
-    if matches!(entity_type, EntityType::Ip | EntityType::Cidr) {
-        return compare_address(entry, entity_type, value);
-    }
     match entry.mode {
         ExclusionMode::Exact => value == entry.key,
         ExclusionMode::Prefix => value.starts_with(entry.key.as_str()),
@@ -111,46 +174,25 @@ fn applies(entry: &ExclusionEntry, entity_type: EntityType, value: &str) -> bool
     }
 }
 
-/// 主机类：ASCII 不分大小写。
+/// 主机类与地址类：ASCII 不分大小写。
 fn compare_ignore_case(entry: &ExclusionEntry, value: &str) -> bool {
-    let key = entry.key.as_str();
+    let key = entry.key.as_bytes();
+    let bytes = value.as_bytes();
     match entry.mode {
-        ExclusionMode::Exact => value.eq_ignore_ascii_case(key),
-        ExclusionMode::Prefix => {
-            value.len() >= key.len() && value[..key.len()].eq_ignore_ascii_case(key)
-        }
-        ExclusionMode::Suffix => {
-            value.len() >= key.len() && value[value.len() - key.len()..].eq_ignore_ascii_case(key)
-        }
-        ExclusionMode::Glob => {
-            // 通配条目很少，大小写折叠后的副本只在需要时分配
-            entry.matches(&value.to_ascii_lowercase()) || entry.matches(&value.to_ascii_uppercase())
-        }
+        ExclusionMode::Exact => bytes.eq_ignore_ascii_case(key),
+        ExclusionMode::Prefix => bytes
+            .get(..key.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(key)),
+        ExclusionMode::Suffix => bytes
+            .len()
+            .checked_sub(key.len())
+            .is_some_and(|at| bytes[at..].eq_ignore_ascii_case(key)),
+        ExclusionMode::Glob => entry.matches_glob(value, true),
     }
 }
 
-/// 地址与网段：按规范值比（`2001:4860:4860::8888` 的大写、全展开写法与表里的规范写法是同一个地址）；
-/// 定不了规范值（原文不是地址）时比原文。
-fn compare_address(entry: &ExclusionEntry, entity_type: EntityType, value: &str) -> bool {
-    let canonical = crate::canon::canonical(
-        entity_type,
-        &CanonInput {
-            raw: value,
-            scope: Scope::NotScoped,
-            worker_fingerprint: None,
-        },
-    )
-    .unwrap_or_else(|_| value.to_string());
-    compare_ignore_case(entry, &canonical)
-}
-
-/// 手机号：去掉分隔符与国家码（`+86`、`86`）后按数字比。
-fn compare_phone(entry: &ExclusionEntry, value: &str) -> bool {
-    let digits: String = value.chars().filter(|c| c.is_ascii_digit()).collect();
-    let digits = digits
-        .strip_prefix("86")
-        .filter(|rest| rest.len() == 11)
-        .unwrap_or(&digits);
+/// 手机号：按数字比。
+fn compare_digits(entry: &ExclusionEntry, digits: &str) -> bool {
     let key = entry.key.as_str();
     match entry.mode {
         ExclusionMode::Exact => digits == key,
@@ -249,7 +291,7 @@ mod tests {
         assert_eq!(
             judge(EntityType::Domain, "192.0.2.53", &entries),
             NoiseVerdict::Keep,
-            "类型不对不上"
+            "类型对不上"
         );
         assert_eq!(
             judge(EntityType::AppId, "com.android.settings", &entries),
@@ -282,21 +324,21 @@ mod tests {
     fn exclusion_table_addresses_compare_canonically() {
         // REQ: EXT-008
         let entries = [entry(
-            "2001:4860:4860::8888",
+            "2001:db8:53::1",
             EntityType::Ip,
             ExclusionMode::Exact,
             ExclusionVerdict::Suppress,
             Some("special"),
         )];
         assert_eq!(
-            judge(EntityType::Ip, "2001:4860:4860::8888", &entries),
+            judge(EntityType::Ip, "2001:db8:53::1", &entries),
             NoiseVerdict::Annotate {
                 name: "scope",
                 value: "special"
             }
         );
         assert_eq!(
-            judge(EntityType::Ip, "2001:4860:4860:0:0:0:0:8888", &entries),
+            judge(EntityType::Ip, "2001:DB8:53:0:0:0:0:1", &entries),
             NoiseVerdict::Annotate {
                 name: "scope",
                 value: "special"
@@ -304,11 +346,11 @@ mod tests {
             "全展开写法"
         );
         assert_eq!(
-            judge(EntityType::Ip, "2001:4860:4860::8889", &entries),
+            judge(EntityType::Ip, "2001:db8:53::2", &entries),
             NoiseVerdict::Keep
         );
         assert_eq!(
-            judge(EntityType::Cidr, "2001:4860:4860::8888", &entries),
+            judge(EntityType::Cidr, "2001:db8:53::1", &entries),
             NoiseVerdict::Keep,
             "类型对不上"
         );

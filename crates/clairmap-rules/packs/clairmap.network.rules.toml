@@ -182,9 +182,11 @@ produces = "ip"
 confidence = 0.5
 validators = ["ipv6"]
 
+# 正则只圈出含两个冒号的记号；段数、段长、压缩写法与映射地址交给 ipv6 校验器。
 [rules.matcher]
 type = "regex"
-pattern = '(?:^|[^0-9A-Za-z:.])(?P<value>(?:[0-9A-Fa-f]{0,4}:){2,8}[0-9A-Fa-f]{0,4}(?:\.[0-9]{1,3}){0,4})(?:%[0-9A-Za-z_.-]{1,32})?(?:$|[^0-9A-Za-z:.])'
+# 后缀排除 `=`：ASN.1 定义里的 `::=`（`sysUpTime OBJECT IDENTIFIER ::= { … }`）不是地址。
+pattern = '''(?:^|[^0-9A-Za-z:.])(?P<value>[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f:]*(?:\.[0-9]+){0,3})(?:%[0-9A-Za-z_.-]{1,32})?(?:$|[^=0-9A-Za-z:.])'''
 value_group = "value"
 
 [[rules.attributes]]
@@ -208,6 +210,10 @@ text = "时间 12:30:45 与 23:59:59 不是地址"
 [[rules.examples.negative]]
 text = "MAC 00:1A:2B:3C:4D:5E 不是 IPv6"
 
+[[rules.examples.negative]]
+text = '''构建号 deadbeef:12:34 不会截为 IPv6'''
+
+
 [[rules]]
 id = "net.ipv6-private"
 name = "IPv6 私网与链路本地地址"
@@ -217,9 +223,10 @@ produces = "ip"
 confidence = 0.6
 validators = ["ipv6"]
 
+# 范围前缀给出门控字面量，余下的段合法性由 ipv6 校验器判。
 [rules.matcher]
 type = "regex"
-pattern = '(?:^|[^0-9A-Za-z:.])(?P<value>(?:f[cd][0-9A-Fa-f]{2}|fe[89ab][0-9A-Fa-f]):(?:[0-9A-Fa-f]{0,4}:){0,7}[0-9A-Fa-f]{0,4}(?:\.[0-9]{1,3}){0,4})(?:%[0-9A-Za-z_.-]{1,32})?(?:$|[^0-9A-Za-z:.])'
+pattern = '''(?:^|[^0-9A-Za-z:.])(?P<value>[fF](?:[cCdD][0-9A-Fa-f]{2}|[eE][89aAbB][0-9A-Fa-f]):[0-9A-Fa-f:]*(?:\.[0-9]+){0,3})(?:%[0-9A-Za-z_.-]{1,32})?(?:$|[^=0-9A-Za-z:.])'''
 value_group = "value"
 
 [[rules.attributes]]
@@ -248,6 +255,12 @@ text = "文档地址 2001:db8::1 不是私网地址"
 [[rules.examples.negative]]
 text = "地址 fe00::1 不是链路本地地址"
 
+[[rules.examples.positive]]
+text = '''唯一本地地址 FD00::42 不分大小写'''
+expect = '''FD00::42'''
+expect_normalized = '''fd00::42'''
+
+
 [[rules]]
 id = "net.ipv6-doc-example"
 name = "IPv6 文档保留段"
@@ -259,7 +272,7 @@ validators = ["ipv6"]
 
 [rules.matcher]
 type = "regex"
-pattern = '(?:^|[^0-9A-Za-z:.])(?P<value>2001:[dD][bB]8:(?:[0-9A-Fa-f]{0,4}:){0,7}[0-9A-Fa-f]{0,4}(?:\.[0-9]{1,3}){0,4})(?:$|[^0-9A-Za-z:.])'
+pattern = '''(?:^|[^0-9A-Za-z:.])(?P<value>2001:[dD][bB]8:[0-9A-Fa-f:]*(?:\.[0-9]+){0,3})(?:$|[^=0-9A-Za-z:.])'''
 value_group = "value"
 
 [[rules.attributes]]
@@ -283,6 +296,10 @@ text = "2001:db9::1 不在保留段内"
 [[rules.examples.negative]]
 text = "2001:db8 缺少完整地址"
 
+[[rules.examples.negative]]
+text = '''标识 2001:db8:12345::1 不截取成保留地址'''
+
+
 [[rules]]
 id = "net.ipv6-special"
 name = "IPv6 特殊用途地址"
@@ -294,7 +311,8 @@ validators = ["ipv6"]
 
 [rules.matcher]
 type = "regex"
-pattern = '(?:^|[^0-9A-Za-z:.])(?P<value>(?:::1|::|::ffff:[0-9A-Fa-f:.]{0,32}|ff[0-9A-Fa-f]{2}:[0-9A-Fa-f:]{0,32}))(?:$|[^0-9A-Za-z:.])'
+# 后缀排除 `=`：ASN.1 定义里的 `::=`（`sysUpTime OBJECT IDENTIFIER ::= { … }`）不是未指定地址 `::`。
+pattern = '''(?:^|[^0-9A-Za-z:.])(?P<value>(?:::1|::|::[fF]{4}:[0-9A-Fa-f:]*(?:\.[0-9]+){0,3}|[fF]{2}[0-9A-Fa-f]{2}:[0-9A-Fa-f:]*))(?:$|[^=0-9A-Za-z:.])'''
 value_group = "value"
 
 [[rules.attributes]]
@@ -323,6 +341,15 @@ text = "文档地址 2001:db8::1 不是特殊地址"
 [[rules.examples.negative]]
 text = "地址 ::2 不是回环地址"
 
+[[rules.examples.negative]]
+text = "sysUpTime OBJECT IDENTIFIER ::= { 1.3.6.1.2.1.1 3 }"
+
+[[rules.examples.positive]]
+text = '''映射地址 ::FFFF:192.0.2.1 需要转换'''
+expect = '''::FFFF:192.0.2.1'''
+expect_normalized = '''192.0.2.1'''
+
+
 [[rules]]
 id = "net.cidr-v4"
 name = "IPv4 网段"
@@ -331,9 +358,10 @@ severity = "info"
 produces = "cidr"
 confidence = 0.6
 
+# 圈出地址和前缀；规范化检查前缀上限、清零主机位。
 [rules.matcher]
 type = "regex"
-pattern = '(?-u:\b)(?P<value>(?:[0-9]{1,3}\.){3}[0-9]{1,3}/(?:3[0-2]|[12][0-9]|[0-9]))(?-u:\b)'
+pattern = '''(?-u:\b)(?P<value>(?:[0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2})(?-u:\b)'''
 value_group = "value"
 
 [[rules.examples.positive]]
@@ -360,6 +388,10 @@ text = "单地址 10.0.0.0 不是网段"
 [[rules.examples.negative]]
 text = "版本号 v1.2.3.4/24 不是网段"
 
+[[rules.examples.negative]]
+text = '''前缀 192.0.2.0/330 不截为有效前缀'''
+
+
 [[rules]]
 id = "net.cidr-v6"
 name = "IPv6 网段"
@@ -368,9 +400,10 @@ severity = "info"
 produces = "cidr"
 confidence = 0.6
 
+# 地址与前缀上限交给 CIDR 规范化；词边界不吞右分隔符。
 [rules.matcher]
 type = "regex"
-pattern = '(?:^|[^0-9A-Za-z:.])(?P<value>(?:[0-9A-Fa-f]{0,4}:){2,8}[0-9A-Fa-f]{0,4}/(?:12[0-8]|1[01][0-9]|[0-9]{1,2}))(?:$|[^0-9])'
+pattern = '''(?:^|[^0-9A-Za-z:.])(?P<value>[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f:]*/[0-9]{1,3})(?-u:\b)'''
 value_group = "value"
 
 [[rules.examples.positive]]
@@ -389,6 +422,13 @@ text = "前缀 2001:db8::/129 不合法"
 [[rules.examples.negative]]
 text = "地址 2001:db8::1 不是网段"
 
+[[rules.examples.negative]]
+text = '''前缀 2001:db8::/64x 不能抽出一个网段'''
+
+[[rules.examples.negative]]
+text = '''时间 12:30:45/8 不是网段'''
+
+
 [[rules]]
 id = "net.domain"
 name = "域名"
@@ -399,11 +439,13 @@ confidence = 0.6
 validators = ["domain"]
 exclude = ['(?:^|\.)-', '-(?:\.|$)']
 
+# 只圈出域名形态：字母、标记、数字、下划线（内网）、连字符；IDNA、标签长度仍由校验器负责。
 [rules.matcher]
 type = "regex"
 # 前缀允许 `@`：证书主题、邮件的域名部分（`Email=pki-admin@example.com`）也产出域名提及；
 # 前缀仍排除字母数字与 `.`、`-`，保证从标签边界起抽，不会从主机名的中间开始。
-pattern = '''(?:^|[^0-9A-Za-z._-])(?P<value>(?:\*\.)?(?:[^ \t\r\n<>"'/\\?#@:;,.!()\[\]{}，。；、：（）【】《》〈〉「」『』“”‘’？！～…·]+\.){1,8}[^ \t\r\n<>"'/\\?#@:;,.!()\[\]{}，。；、：（）【】《》〈〉「」『』“”‘’？！～…·0-9-]+)(?:$|[^0-9A-Za-z-@])'''
+# 后缀排除下划线：`subprocess.check_output`、`image.pull_policy` 这类点号连接的标识符不从下划线处截断成域名。
+pattern = '''(?:^|[^0-9A-Za-z._-])(?P<value>(?:\*\.)?(?:[\p{L}\p{M}\p{N}_-]+\.)+[\p{L}\p{M}]+)(?:$|[^0-9A-Za-z_@-])'''
 value_group = "value"
 
 [[rules.examples.positive]]
@@ -439,6 +481,37 @@ text = "标签 -bad-.example 不是合法域名"
 
 [[rules.examples.negative]]
 text = "超长标签 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example 不是域名"
+
+[[rules.examples.positive]]
+text = '''export HOST=`api.example.test`'''
+expect = '''api.example.test'''
+expect_normalized = '''api.example.test'''
+
+[[rules.examples.positive]]
+text = '''应用的国际化域名 example.测试'''
+expect = '''example.测试'''
+expect_normalized = '''example.xn--0zwm56d'''
+
+[[rules.examples.positive]]
+text = '''复制到 internal_node.dev.example.test 后运行'''
+expect = '''internal_node.dev.example.test'''
+expect_normalized = '''internal_node.dev.example.test'''
+
+[[rules.examples.negative]]
+text = '''标记串 deploy$artifact$notes 不包含主机名'''
+
+[[rules.examples.negative]]
+text = '''主机配置的写法是 -bad.example.test，属无效标签'''
+
+[[rules.examples.negative]]
+text = '''源代码的构建文件写作 RELEASE=order.gateway.jar'''
+
+[[rules.examples.negative]]
+text = "镜像策略 image.pull_policy=IfNotPresent 不含主机名"
+
+[[rules.examples.negative]]
+text = '''返回 subprocess.check_output(["git", "rev-parse", "HEAD"]) 的输出'''
+
 
 [[rules]]
 id = "net.url"
