@@ -187,7 +187,7 @@
 | address 与 facility | 街道地址是 `address`（个人信息语境）；机房、机柜、园区是 `facility`（资产语境） |
 | network_zone 与 cidr | 区域是命名的安全域，含多个网段与设备；网段是地址范围；等保基础网络对象是 `network_zone`，应用类对象是 `business_system` |
 | vulnerability 与 reported_issue 与 GRF 发现 | 公开编号标识的漏洞是 `vulnerability`；某份资料里某个对象上的一条问题或事件记录是 `reported_issue`；工具规则推导的结论是 GRF 的发现；三者不混用 |
-| 平台自有域名与攻击源 | `weixin.qq.com` 等标 `scope=platform_owned`，不当作客户资产（切片 8b 起由引擎写入：主机的可注册域名落在内置词典 `clairmap.platform-owned` 里时，rule-pack.md 第 11 节）；攻击源与测试方地址标 `party`；暴露面统计只计 party 为 client 与 unknown 的值 |
+| 平台自有域名与攻击源 | `weixin.qq.com` 等标 `scope=platform_owned`，不当作客户资产（切片 8b 起由引擎写入：域名、URL、服务、邮箱的主机，后缀落在内置词典 `clairmap.platform-owned` 或平台注册表的自有域名里（取最长后缀），或主机的某一段等于注册表的主机标签词时；rule-pack.md 第 11 节）；攻击源与测试方地址标 `party`；暴露面统计只计 party 为 client 与 unknown 的值 |
 
 ### 2.4 属性词表
 

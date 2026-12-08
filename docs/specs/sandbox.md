@@ -1431,7 +1431,7 @@ worker 怎样结束（两个平台相同）：
 - `done.status = redirect` 只允许在 `working` 且尚未发出 `child` 时。
 - 标准输出在 `done` 之前结束：进程异常退出记 `crashed`，正常退出记 `protocol_violation`。
 - **分类任务**（切片 8，ADR-0039 D92；`task.task_kind = classify`，只派给 `yara` 种类）：帧序只有 `read`* → `classified` → `done`。`working` 下可发 `read`、`classified`、`done`；收到 `classified` 进入 `classified`，之后只可发 `done`（再取数、第二个 `classified` 都是协议违规）。`compile_only` 的任务（`rule check` / `rule import` / `rule enable` 的编译检查，输入长度 0）里出现 `read` 是协议违规。分类任务里出现 `child`、任何 IR 帧、`ocr-plan` 是协议违规；别的种类发 `classified`、`yara` 种类收到 `parse` 任务（worker 按“不支持的任务”结束会话）、别的种类被派了带 `task.yara` 的任务（核心自身的错误，不采用会话的任何结果），都不会正常发生。
-  - `classified` 的内容校验（核心执行，载荷按契约 `worker.classified` 严格解析，只有下标、代码与行号）：`hits` 严格升序、唯一，每个下标小于 `task.yara.sources` 的条数；`errors` 的下标有界、严格升序、唯一（引擎对一条源码至多报一个错误），行号从 1 起、不超过该条源码的行数；编译有错却带命中是违规（worker 编译失败就不扫描），`compile_only` 时带命中是违规。
+  - `classified` 的内容校验（核心执行，载荷按契约 `worker.classified` 严格解析，只有下标、代码与行号）：`hits` 严格升序、唯一，每个下标小于 `task.yara.sources` 的条数；`errors` 的下标有界、严格升序、唯一（引擎对一条源码至多报一个错误），行号可以省略，带行号时从 1 起、不超过该条源码的行数；编译有错却带命中是违规（worker 编译失败就不扫描），`compile_only` 时带命中是违规。
   - `done` 只有 `ok` 与 `failed` 两种状态，不带改派目标与口令下标。`ok` 要求已收到 `classified`，并且质量标记、计数、告警全空：带 `truncated`（取数配额不够，没扫完全部输入）按 `output_limit` 失败，带其他质量标记或非零的计数与告警是违规。`failed`（读完全部输入而 SHA-256 与 `task.input_sha256` 不符、引擎在扫描中出错）时不采用已收到的 `classified`。没收到 `classified` 就 `ok`，或这个种类不会报告的状态（`redirect`、`unsupported`、`password_required`、`archive_limit`），是违规。
   - 结果：`classified.errors` 非空时任务记 `failed`、原因 `yara_compile`（不可重试），错误清单照样带回给调用方（`rule check` 报告是哪条规则、哪一行）；没有错误时解析器标识记分类器 `clairmap.yara`。规则源码、引擎的错误文字与文档内容不进任何帧、日志、审计与错误信息（LOG-004）。
 
@@ -1814,12 +1814,12 @@ worker 的义务：
 | 种类 | 谁排 | 谁消费 | `subject_id` / `generation` | 结果 |
 |---|---|---|---|---|
 | `extract` | 解析提交的同一个写事务里（每份解析成功的文档排一代）；`extract run --doc / --all / --stale / --retry-failed` 在抽取长操作里排 | `extract run`，以及解析之后自动接续的抽取（`import`、`parse run`、`doc reparse` 等）；在核心进程里跑，不起 worker | 文档 ID / 抽取代次 | `ext_mention`、`ext_doc_tag`（`source = rule`）、`ext_doc_state` |
-| `classify` | 抽取提交的同一个写事务里：当前启用的规则集里有 YARA 规则，且这份文档上次分类所用的规则集摘要与现在不同（或从没分类过、上次因大小跳过、上次分类对应的解析代次已过时）时排一代（`jobs::enqueue_next`） | `extract run` 结束之前（同一个抽取长操作名下）；每份文档一个 `yara` 种类的 worker 进程，与解析同一套启动、等级判定、并发（`sandbox.workers`）与时限 | 文档 ID / 分类代次（同一文档每排一次加一，已排着的不重复排；所读的解析代次另记在 `ext_doc_state.classify_generation`） | `ext_doc_tag`（`source = yara`）、`ext_doc_state` 的分类列 |
+| `classify` | 抽取提交的同一个写事务里：当前启用的规则集里有 YARA 规则，且这份文档上次分类所用的规则集摘要与现在不同（或从没分类过、上次因大小跳过、上次分类对应的解析代次已过时）时排一代（`jobs::enqueue_next`） 每次抽取运行结束之前（同一个抽取长操作名下；`extract run`，以及 `import`、`parse run`、`doc reparse` 等解析之后自动接续的抽取）；每份文档一个 `yara` 种类的 worker 进程，与解析同一套启动、等级判定、并发（`sandbox.workers`）与时限 | 文档 ID / 分类代次（同一文档每排一次加一，已排着的不重复排；所读的解析代次另记在 `ext_doc_state.classify_generation`） | `ext_doc_tag`（`source = yara`）、`ext_doc_state` 的分类列 |
 
 - **没有启用的 YARA 规则**时不排分类任务；已排的在消费时收掉（记 `done`，一条不起 worker 的尝试记录，不写分类状态与标签），文档上已有的 `yara` 标签**保留**（上次分类的结果仍是事实；之后再命中同一个标签就复活）。
 - **输入超过 `extract.yara_max_mb`**：不启动 worker，任务 `done`，分类状态记 `classify_skipped = 'size'`，摘要计 `skipped_size`；之后每次抽取提交都会再评估一次。
 - **提交**：同一个写事务里结束尝试、写标签与分类状态。命中的规则在规则包里声明的每个 `tags` 各写一条文档标签（`source = 'yara'`，规则列是 `<包 ID>/<规则 ID>`）；本次没命中的旧 `yara` 标签打墓碑（同 ID 的墓碑之后再命中则复活）；`source = 'rule'` 的行不动。`ext_doc_state` 记 YARA 规则集摘要、分类代次与提交时的 HLC。只写当前解析代次的文档：提交时解析代次已变就放弃结果（新一代的抽取提交时会再排分类），任务照常 `done`。
-- **失败**（都是 `failed`、不重试）：`yara_compile`（规则集编译不过）、`timeout`、`memory_limit`、`output_limit`、`protocol_violation`、`integrity`（没有输入记录）、`internal`（读库或打不开输入；照第 12.5 节可重试一次）。连续 3 份文档以会话失败结束（超时、超内存、输出超限、协议违规）时本轮不再认领：多半是规则集本身跑不动，继续认领只会让每份文档都跑满时限；剩下的任务留在队列。编译失败（`yara_compile`）在第一次失败后同样停止认领——同一规则集对每份文档都编译不过。
+- **失败**（都是 `failed`、不重试）：`yara_compile`（规则集编译不过）、`timeout`、`memory_limit`、`output_limit`、`protocol_violation`、`integrity`（没有输入记录）、`locked`（输入的对象文件被别的程序占用，Windows；照第 12.5 节可重试一次）、`internal`（读库或打不开输入；同上）。连续 3 份文档以会话失败结束（超时、超内存、输出超限、协议违规）时本轮不再认领：多半是规则集本身跑不动，继续认领只会让每份文档都跑满时限；剩下的任务留在队列。编译失败（`yara_compile`）在第一次失败后同样停止认领——同一规则集对每份文档都编译不过。
 - **引擎不可用**（沙箱起不来，运行级原因）：不算尝试，任务回 `queued`，本次运行结束，摘要 `engine_available = false`。启用的规则集合起来超出一次任务能带的量（各包单独检查时合规、合起来超了）时不做分类，任务留在队列，同样报 `engine_available = false`。命令层取不到沙箱环境（产品位置）时分类留到下一次运行。
 - **中断**（Ctrl-C，command-api.md 第 14.2 节）：置起后不再认领新任务，进行中的照常收尾；运行被中断时长操作以 `interrupted` 收尾，它名下仍是 `running` 的分类任务由 `recover_op` 放回队列（第 12.7 节）。
 - **编译检查不是分类**：`rule check` / `rule import` / `rule enable` 另起一个 `yara` 种类的 worker 发 `compile_only` 任务（输入长度 0），不排进队列、不写任务与尝试记录、不读对象存储；结果见 command-api.md 第 14.6 节。
