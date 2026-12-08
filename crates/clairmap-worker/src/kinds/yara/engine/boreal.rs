@@ -16,10 +16,15 @@
 use std::collections::HashMap;
 
 use boreal::compiler::{AddRuleError, CompilerBuilder, CompilerParams};
-use boreal::scanner::{ScanCallbackResult, ScanError, ScanEvent, Scanner};
+use boreal::scanner::{ScanCallbackResult, ScanError, ScanEvent, ScanParams, Scanner};
 use clairmap_contracts::worker::{YaraCompileError, YaraErrorCode, YaraSource};
 
 use super::{ScanFailure, YaraEngine, line_of};
+
+/// 每个字符串至多记多少个匹配（`ScanParams::string_max_nb_matches`）。boreal 缺省只记 1,000 个，YARA 4.5 是 1,000,000
+/// （`YR_MAX_STRING_MATCHES`）：不调的话 `#a > 1000`、`@a[1001]` 这类条件在 boreal 下永远不成立，同一份规则与 YARA
+/// 的结论不一致。调到与 YARA 相同；匹配记录多占的内存由沙箱的内存上限兜住（超了按 `memory_limit` 失败）。
+const STRING_MAX_NB_MATCHES: u32 = 1_000_000;
 
 /// 命名空间的名字：`s<源码下标>`。每条源码独占一个命名空间，所以不同源码里的规则同名也不冲突，
 /// 跨源码的规则引用（`condition: other_rule`）是未定义的标识符。
@@ -53,8 +58,10 @@ impl YaraEngine for Boreal {
         if !errors.is_empty() {
             return Err(errors);
         }
+        let mut scanner = compiler.finalize();
+        scanner.set_scan_params(ScanParams::default().string_max_nb_matches(STRING_MAX_NB_MATCHES));
         Ok(Self {
-            scanner: compiler.finalize(),
+            scanner,
             namespaces,
             sources: sources.len(),
         })
@@ -342,6 +349,38 @@ mod tests {
         let mut hits = Vec::new();
         engine.scan(b"anything", &mut hits).expect("扫描");
         assert_eq!(hits, [0]);
+    }
+
+    #[test]
+    fn ext_003_yara_string_match_count_like_yara() {
+        // 每个字符串的匹配上限与 YARA 一致（1,000,000），不是 boreal 缺省的 1,000
+        let engine = Boreal::compile(&[source(0, "rule a { condition: true }")]).expect("编译");
+        assert_eq!(
+            engine.scanner.scan_params().get_string_max_nb_matches(),
+            1_000_000
+        );
+        assert_eq!(
+            ScanParams::default().get_string_max_nb_matches(),
+            1_000,
+            "boreal 的缺省值变了，核对注释"
+        );
+        // 1,500 个匹配：缺省上限下 `#a` 停在 1,000，这里能数全
+        let sources = [
+            source(0, "rule many { strings: $a = \"x\" condition: #a == 1500 }"),
+            source(1, "rule more { strings: $a = \"x\" condition: #a > 1500 }"),
+            source(
+                2,
+                "rule at { strings: $a = \"x\" condition: @a[1500] == 1499 }",
+            ),
+            source(
+                3,
+                "rule capped { strings: $a = \"x\" condition: #a == 1000 }",
+            ),
+        ];
+        let engine = Boreal::compile(&sources).expect("编译");
+        let mut hits = Vec::new();
+        engine.scan(&[b'x'; 1500], &mut hits).expect("扫描");
+        assert_eq!(hits, [0, 2]);
     }
 
     #[test]

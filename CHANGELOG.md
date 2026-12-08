@@ -247,6 +247,7 @@
   - 规则命令：`rule check / import / enable` 对包里的 YARA 规则发 `compile_only` 任务，编译错误转成 `PackIssue { code: YaraCompile, rule, line }`，有错的包可以导入、不能启用；YARA 正则串里不带上界的任意字符重复告警 `RegexUnboundedRepeat`（裁决 V1）；沙箱不可用时告警 `YaraEngineUnavailable`，不阻止导入与启用；`doctor` 在有启用的 YARA 规则且 `yara` 种类试启动失败时报 `YARA_ENGINE_UNAVAILABLE`。
   - 契约：任务结果新增原因 `yara_compile`（`Reason::YaraCompile`，Schema 重新生成）；处理链里分类尝试带 `stage = classify`、解析器 `clairmap.yara`。
   - 依赖：`boreal` 1.4.0（`default-features = false`，MIT OR Apache-2.0）只进 `clairmap-worker`，连带 `boreal-parser`、`codespan-reporting`、`nom`、`termcolor`、`unicode-width`、`winapi-util`；`xtask` 的 `WORKER_ONLY_PARSERS` 登记 `boreal` 与 `boreal-parser`。
+  - 安全审查的修正：编译检查时 worker 起来了而会话失败（超时、超内存、崩溃）按编译错误处理（不带规则 ID 的 `YaraCompile`，可导入、不能启用），只有 worker 没起来才是引擎不可用；分类连续 3 份文档以会话失败结束时本轮停止认领；`classified.errors` 要求下标严格升序、唯一、行号从 1 起；源码清单按序列化后的长度检查（契约新增 `yara_task_fits_frame`），放不进一个 `task` 帧时规则检查报 `YaraTooLarge`、分类不发任务；没有启用的 YARA 规则时已排的分类任务记完成收掉（旧标签不动），没有沙箱环境时分类任务不再触发自动抽取；boreal 每个字符串的匹配上限调到与 YARA 一致的 1,000,000。
 
 ### Changed
 

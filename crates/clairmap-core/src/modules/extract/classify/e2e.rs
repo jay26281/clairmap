@@ -1367,3 +1367,349 @@ fn sbx_006_yara_measured_level_with_hardened_core() {
     let levels = classify_levels(session, &document_id);
     eprintln!("核心进程加固后 yara 种类的实际等级：{levels:?}");
 }
+
+// ----------------------------------------------------------------------
+// 编译检查的三种“没做成”、会话失败的连续计数、没有规则时收掉任务（安全审查的修正）
+// ----------------------------------------------------------------------
+
+/// 没有沙箱环境的抽取请求。
+fn request_without_sandbox() -> ExtractRequest {
+    ExtractRequest {
+        trigger: ExtractTrigger::Manual,
+        scope: ExtractScope::Queued,
+        threads: 1,
+        doc_timeout: std::time::Duration::from_secs(60),
+        max_mentions: 200_000,
+        interrupt: None,
+        yara_max_mb: 16,
+        sandbox: None,
+    }
+}
+
+/// 编译检查时 worker 起来了而会话失败（这里注入“任务开始后会话 panic”，与超时、超内存、异常退出走同一条路）：
+/// 不是引擎不可用，按编译错误处理——检查报一条不带规则 ID 的 `YaraCompile` 错误，包可以导入但停用，整包与单条规则都
+/// 不能启用。去掉故障后同一份包照常启用。
+// REQ: EXT-003
+#[test]
+fn ext_003_yara_compile_session_failure_is_a_compile_error() {
+    let Some(exe) = need_worker() else {
+        return;
+    };
+    let project = TestProject::new();
+    let install = Install::new(&exe);
+    let env = install.env(&project.env.data_dir());
+    let global = &project.runtime.global;
+    let good = pack_text(PACK_ID, "1.0.0", &good_rules());
+    super::COMPILE_FAULT.with(|fault| {
+        *fault.borrow_mut() = Some(crate::infra::sandbox::worker::SessionFault::Panic);
+    });
+    let report = check_pack(&good, Some(&env));
+    assert!(!report.ok, "{report:?}");
+    assert_eq!(
+        report.errors,
+        vec![PackIssue {
+            code: PackIssueCode::YaraCompile,
+            rule: None,
+            field: None,
+            line: None,
+        }]
+    );
+    assert!(
+        !report
+            .warnings
+            .iter()
+            .any(|issue| issue.code == PackIssueCode::YaraEngineUnavailable),
+        "会话失败不是引擎不可用：{:?}",
+        report.warnings
+    );
+    let result = import_pack(global, Via::Cli, &good, Some(&env)).expect("可以导入");
+    assert!(!result.pack.enabled, "导入后停用");
+    assert!(matches!(
+        rule_toggle(global, Via::Cli, PACK_ID, true, Some(&env)),
+        Err(RuleAdminError::YaraCompileFailed)
+    ));
+    assert!(matches!(
+        rule_toggle(
+            global,
+            Via::Cli,
+            &format!("{PACK_ID}/token"),
+            true,
+            Some(&env)
+        ),
+        Err(RuleAdminError::YaraCompileFailed)
+    ));
+    super::COMPILE_FAULT.with(|fault| *fault.borrow_mut() = None);
+    let report = check_pack(&good, Some(&env));
+    assert!(report.ok && report.errors.is_empty(), "{report:?}");
+    rule_toggle(global, Via::Cli, PACK_ID, true, Some(&env)).expect("编译检查通过后可以启用");
+}
+
+/// worker 没起来（运行时目录里没有 worker）：引擎不可用，只告警，不阻止导入与启用（能提醒就不拒绝）。不需要真实的 worker。
+// REQ: EXT-003
+#[test]
+fn ext_003_yara_engine_unavailable_when_worker_does_not_start() {
+    let project = TestProject::new();
+    let program = tempfile::tempdir().expect("程序目录");
+    let keys = tempfile::tempdir().expect("密钥目录");
+    let runtime = program.path().join(RUNTIME_SUBDIR);
+    std::fs::create_dir(&runtime).expect("运行时目录");
+    let data_dir = project.env.data_dir();
+    let env = SandboxEnv::new(
+        &ProductPaths {
+            program_dir: program.path(),
+            runtime_dir: &runtime,
+            data_dir: &data_dir,
+            key_dir: keys.path(),
+        },
+        SandboxConfig {
+            min_level: SandboxLevel::L0,
+            workers: 1,
+            memory_mb: 512,
+            timeout_secs: 60,
+            max_output_mb: 16,
+        },
+    );
+    let good = pack_text(PACK_ID, "1.0.0", &good_rules());
+    let report = check_pack(&good, Some(&env));
+    assert!(report.ok && report.errors.is_empty(), "{report:?}");
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|issue| issue.code == PackIssueCode::YaraEngineUnavailable),
+        "{:?}",
+        report.warnings
+    );
+    let result = import_pack(&project.runtime.global, Via::Cli, &good, Some(&env)).expect("导入");
+    assert!(result.pack.enabled, "引擎不可用不阻止启用");
+}
+
+/// 源码清单序列化后放不进一个 `task` 帧（原始字节数合规，转义后超过单帧上限）：规则检查报 `YaraTooLarge` 错误，不起 worker、
+/// 也不当作引擎不可用；同样大小的普通源码放得进（没有沙箱环境时只是引擎不可用的告警）。不需要真实的 worker。
+// REQ: EXT-003
+#[test]
+fn ext_003_yara_rules_too_large_for_a_task_frame() {
+    use clairmap_contracts::worker::{YARA_SOURCE_MAX_BYTES, YARA_TOTAL_MAX_BYTES};
+    let count = YARA_TOTAL_MAX_BYTES / YARA_SOURCE_MAX_BYTES;
+    let ids: Vec<String> = (0..count).map(|n| format!("r{n}")).collect();
+    let control = "\u{1}".repeat(YARA_SOURCE_MAX_BYTES);
+    let rules: Vec<(&str, &str)> = ids
+        .iter()
+        .map(|id| (id.as_str(), control.as_str()))
+        .collect();
+    let (errors, warnings) = check_yara_rules(&rules, None);
+    assert_eq!(
+        errors,
+        vec![PackIssue {
+            code: PackIssueCode::YaraTooLarge,
+            rule: None,
+            field: Some("matcher.source".to_string()),
+            line: None,
+        }]
+    );
+    assert!(
+        !warnings
+            .iter()
+            .any(|issue| issue.code == PackIssueCode::YaraEngineUnavailable),
+        "{warnings:?}"
+    );
+    let plain = "a".repeat(YARA_SOURCE_MAX_BYTES);
+    let rules: Vec<(&str, &str)> = ids.iter().map(|id| (id.as_str(), plain.as_str())).collect();
+    let (errors, warnings) = check_yara_rules(&rules, None);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(
+        warnings
+            .iter()
+            .any(|issue| issue.code == PackIssueCode::YaraEngineUnavailable)
+    );
+}
+
+/// 结束一个认领到的分类任务（不起 worker）：认领下一个、记进进行中的清单、按给出的原因交给 `settle`（`None` 是成功）。
+fn settle_next(drain: &mut Drain<'_>, reason: Option<Reason>) {
+    let op_id = drain.op.id().to_string();
+    let claimed = write_retrying(drain.op, |tx| {
+        jobs::claim_next_excluding(tx, &op_id, &[JobKind::Classify], &BTreeSet::new(), &[])
+    })
+    .expect("认领")
+    .expect("有任务");
+    drain
+        .inflight
+        .insert(claimed.task_id.clone(), (claimed.clone(), 0));
+    let result = if reason.is_some() {
+        AttemptResult::Failed
+    } else {
+        AttemptResult::Done
+    };
+    drain.settle(Completion {
+        task_id: claimed.task_id,
+        outcome: AttemptOutcome::bare(result, reason),
+        staged: crate::infra::sandbox::StagedResult::empty(),
+        redirect_to: None,
+        net_basis: None,
+        password_index: None,
+        classified: None,
+    });
+}
+
+/// 连续 3 份文档以会话失败（超时、超内存、输出超限、协议违规）结束时，本轮停止认领；中间夹一份别的结局（成功、解析失败）
+/// 就重新计数。不需要真实的 worker：直接把结局交给 `settle`。
+// REQ: EXT-003
+#[test]
+fn ext_003_classify_stops_after_consecutive_session_failures() {
+    let project = TestProject::new();
+    let session = &project.session;
+    let request = request_without_sandbox();
+    let subjects: Vec<String> = (0..10).map(|n| format!("doc-{n}")).collect();
+    crate::modules::ingest::test_support::write_tx(session, |tx| {
+        for subject in &subjects {
+            jobs::enqueue_next(tx, JobKind::Classify, subject)?;
+        }
+        Ok::<_, SqlError>(())
+    });
+    let op = session
+        .db
+        .begin_op(
+            crate::infra::db::OpSpec::new(
+                clairmap_contracts::audit::AuditAction::Extract,
+                session.via,
+            )
+            .target(session.id.clone())
+            .exclusive(),
+        )
+        .expect("长操作");
+    let mut drain = Drain {
+        session,
+        op: &op,
+        request: &request,
+        rules: &[],
+        digest: "",
+        max_bytes: 0,
+        max_output_mb: 16,
+        timeout_secs: 60,
+        summary: ClassifySummary::default(),
+        inflight: HashMap::new(),
+        stopped: false,
+        broken: false,
+        session_failures: 0,
+    };
+    // 两次会话失败、一次解析失败（清零）、两次会话失败、一次成功（清零）：都不停。
+    for reason in [
+        Some(Reason::Timeout),
+        Some(Reason::MemoryLimit),
+        Some(Reason::ParseError),
+        Some(Reason::OutputLimit),
+        Some(Reason::ProtocolViolation),
+        None,
+    ] {
+        settle_next(&mut drain, reason);
+        assert!(!drain.claiming_stopped(), "{reason:?} 之后不该停");
+    }
+    // 连续三次：停。
+    settle_next(&mut drain, Some(Reason::Timeout));
+    settle_next(&mut drain, Some(Reason::MemoryLimit));
+    assert!(!drain.claiming_stopped());
+    settle_next(&mut drain, Some(Reason::Timeout));
+    assert!(drain.claiming_stopped(), "连续三次会话失败后停止认领");
+    assert_eq!(drain.summary.failed, 8, "结束的九份里只有一份成功");
+    // 与文档有关、或可重试的失败不计入。
+    for reason in [
+        Reason::Crashed,
+        Reason::Internal,
+        Reason::ParseError,
+        Reason::Integrity,
+        Reason::YaraCompile,
+    ] {
+        assert!(!is_session_failure(Some(reason)), "{reason:?}");
+    }
+    assert!(!is_session_failure(None));
+    drop(drain);
+    // 剩下的一份留在队列，等下一轮。
+    let queued = tasks(session, JobKind::Classify)
+        .into_iter()
+        .filter(|(_, state, _, _)| state == "queued")
+        .count();
+    assert_eq!(queued, 1);
+}
+
+/// 没有启用的 YARA 规则时，已排的分类任务被收掉（记完成、不起 worker），文档的旧 `yara` 标签按“规则停用后标签保留”不动；
+/// 抽取长操作照常收尾、记审计，之后队列里没有分类任务（自动抽取不会再因它们触发）。反例：有启用的 YARA 规则而没有沙箱
+/// 环境时，任务留在队列。不需要真实的 worker。
+// REQ: EXT-003
+#[test]
+fn ext_003_classify_tasks_retired_without_yara_rules() {
+    let project = TestProject::new();
+    let session = &project.session;
+    let (document_id, _) = import_sample(session, "old.txt", SAMPLE);
+    let rule = format!("{PACK_ID}/token");
+    let tag_id = doc_tag_id(&document_id, TAG_SOURCE, &rule, "secret/token");
+    crate::modules::ingest::test_support::write_tx(session, |tx| {
+        store::write_yara_tags(
+            tx,
+            &document_id,
+            &[YaraTag {
+                id: &tag_id,
+                tag: "secret/token",
+                rule: &rule,
+                pack_version: "1.0.0",
+            }],
+        )?;
+        jobs::enqueue_next(tx, JobKind::Classify, &document_id)?;
+        Ok::<_, SqlError>(())
+    });
+    let summary = crate::modules::extract::run_extract(
+        session,
+        &project.runtime.global,
+        &request_without_sandbox(),
+        None,
+    )
+    .expect("抽取");
+    assert!(summary.classify.is_none(), "没有做分类");
+    assert_eq!(
+        tasks(session, JobKind::Classify),
+        [(document_id.clone(), "done".to_string(), 1, None)]
+    );
+    assert_eq!(
+        live_yara_tags(session, &document_id),
+        ["secret/token"],
+        "旧的 yara 标签保留"
+    );
+    let events = crate::modules::audit::list_events(&session.db).expect("事件");
+    assert!(
+        events.iter().any(|event| event.action == "extract"
+            && event.detail.as_ref().is_some_and(|d| d["phase"] == "done")),
+        "长操作照常记审计"
+    );
+    let queued = session
+        .db
+        .read(|view| jobs::queued_count_of(view, &[JobKind::Classify]))
+        .expect("读");
+    assert_eq!(queued, 0);
+
+    // 反例：启用了 YARA 规则（导入时没有沙箱环境：只告警，照常启用），但抽取时没有沙箱环境——任务留在队列。
+    let result = import_pack(
+        &project.runtime.global,
+        Via::Cli,
+        &pack_text(PACK_ID, "1.0.0", &good_rules()),
+        None,
+    )
+    .expect("导入");
+    assert!(result.pack.enabled);
+    crate::modules::ingest::test_support::write_tx(session, |tx| {
+        jobs::enqueue_next(tx, JobKind::Classify, &document_id)?;
+        Ok::<_, SqlError>(())
+    });
+    let summary = crate::modules::extract::run_extract(
+        session,
+        &project.runtime.global,
+        &request_without_sandbox(),
+        None,
+    )
+    .expect("抽取");
+    assert!(summary.classify.is_none());
+    let states: Vec<String> = tasks(session, JobKind::Classify)
+        .into_iter()
+        .map(|(_, state, _, _)| state)
+        .collect();
+    assert!(states.contains(&"queued".to_string()), "{states:?}");
+    assert_eq!(live_yara_tags(session, &document_id), ["secret/token"]);
+}

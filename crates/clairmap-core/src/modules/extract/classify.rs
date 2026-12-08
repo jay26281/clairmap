@@ -14,7 +14,10 @@
 //! 下标、错误代码与行号。日志、审计与错误信息里不含规则源码、引擎的错误文字与文档内容（LOG-004）。
 //!
 //! 规则包里某条 YARA 规则编译不过时，同一规则集对每份文档都编译不过：这一轮分类在第一次失败后不再认领新任务，剩余任务
-//! 留在队列，任务记失败（`yara_compile`，不重试）；哪条规则出错由 `rule check` 报告。
+//! 留在队列，任务记失败（`yara_compile`，不重试）；哪条规则出错由 `rule check` 报告。连续几份文档都在会话里失败
+//! （超时、超内存、输出超限、协议违规，[`STOP_AFTER_SESSION_FAILURES`]）时同样停止认领。
+//!
+//! 没有启用的 YARA 规则时，已排的分类任务在 [`drain`] 里收掉（记完成）；没有沙箱环境时任务留在队列。
 
 #[cfg(test)]
 mod e2e;
@@ -30,7 +33,7 @@ use clairmap_contracts::extract_cmd::ClassifySummary;
 use clairmap_contracts::rule_cmd::{PackIssue, PackIssueCode};
 use clairmap_contracts::worker::{
     AttemptResult, Classified, MAX_FRAME_BYTES, MAX_READ_BYTES, Reason, TaskLimits, WorkerKind,
-    YaraSource, YaraTask, yara_task_is_valid,
+    YaraSource, YaraTask, yara_task_fits_frame, yara_task_is_valid,
 };
 use clairmap_rules::engine::YaraRuleRef;
 use clairmap_rules::ids::doc_tag_id;
@@ -127,8 +130,13 @@ pub(crate) fn after_extract(
     Ok(())
 }
 
-/// 抽取运行结束之前消费本项目的分类任务（[`ClassifySummary`]）；本次没有做分类时返回 `None`：没有沙箱环境、没有启用的
-/// YARA 规则，或源码清单超出契约的上限（`yara_task_is_valid`，任务留在队列）。
+/// 抽取运行结束之前消费本项目的分类任务（[`ClassifySummary`]）；本次没有做分类时返回 `None`：
+///
+/// - 没有启用的 YARA 规则：已排的分类任务收掉（[`retire_queued`]，记完成），不起 worker；
+/// - 没有沙箱环境：任务留在队列，等下一次有沙箱环境的运行。
+///
+/// 源码清单超出契约的上限（`yara_task_is_valid`，或序列化后放不进一个 `task` 帧）时不做分类、任务留在队列，返回
+/// `engine_available = false` 的计数。
 ///
 /// `op` 是 `extract` 长操作（分类的写事务与尝试记录都在它名下）；`interrupt` 置起后不再认领新任务，进行中的照常收尾。
 /// 运行被中断时调用方不要调它（长操作以 `interrupted` 收尾，它名下的任务由 `recover_op` 放回队列）。
@@ -138,11 +146,12 @@ pub(crate) fn drain(
     request: &ExtractRequest,
     backend: &dyn MatchBackend,
 ) -> Option<ClassifySummary> {
-    let sandbox = request.sandbox.as_ref()?;
     let rules = backend.yara_rules();
     if rules.is_empty() {
+        retire_queued(session, op, request);
         return None;
     }
+    let sandbox = request.sandbox.as_ref()?;
     let digest = hex_lower(&backend.yara_digest()?);
     let mut summary = ClassifySummary {
         engine_available: true,
@@ -161,8 +170,8 @@ pub(crate) fn drain(
         sources,
         compile_only: false,
     };
-    if !yara_task_is_valid(&yara) {
-        // 规则集超出一次任务能带的量：不做分类，任务留在队列（doctor 另报引擎不可用）。
+    if !yara_task_is_valid(&yara) || !yara_task_fits_frame(&yara) {
+        // 规则集超出一次任务能带的量（各包单独检查时都合规，合起来超了）：不做分类，任务留在队列（doctor 另报引擎不可用）。
         summary.engine_available = false;
         return Some(summary);
     }
@@ -201,6 +210,7 @@ pub(crate) fn drain(
         inflight: HashMap::new(),
         stopped: false,
         broken: false,
+        session_failures: 0,
     };
     thread::scope(|scope| {
         let mut broker = Broker::new(scope);
@@ -208,6 +218,104 @@ pub(crate) fn drain(
         broker.shutdown();
     });
     Some(drain.summary)
+}
+
+/// 没有启用的 YARA 规则时一个写事务至多收掉这么多个分类任务。
+const RETIRE_BATCH: u32 = 256;
+
+/// 没有启用的 YARA 规则时把已排的分类任务收掉，返回收掉的个数。不收的话它们永远留在队列：`drain` 没有规则可用，
+/// 而每次 `parse` 的自动抽取都会因它们登记一次什么也不做的 `extract` 长操作。
+///
+/// 任务状态机里没有“取消”，按与“没有当前 IR 的文档”相同的方式记完成（`done`，一条不起 worker 的尝试记录）；不写分类状态
+/// 与标签——文档的旧 `yara` 标签按“规则停用后标签保留”的缺省不动（见模块文档）。之后重新启用规则时，文档的分类状态
+/// 仍是旧摘要，下次抽取提交时照常重排。都在 `op` 名下，长操作照常收尾、照常记审计。中断标志置起后停下，留下的下次再收。
+fn retire_queued(session: &ProjectSession, op: &OpHandle<'_>, request: &ExtractRequest) -> u64 {
+    let queued = session
+        .db
+        .read(|view| jobs::queued_count_of(view, &[JobKind::Classify]))
+        .unwrap_or(0);
+    if queued == 0 {
+        return 0;
+    }
+    let op_id = op.id().to_string();
+    let outcome = AttemptOutcome::bare(AttemptResult::Done, None);
+    let mut retired = 0_u64;
+    loop {
+        if request
+            .interrupt
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+        {
+            break;
+        }
+        let batch = write_retrying(op, |tx| {
+            let mut count = 0_u32;
+            while count < RETIRE_BATCH {
+                let Some(claimed) = jobs::claim_next_excluding(
+                    tx,
+                    &op_id,
+                    &[JobKind::Classify],
+                    &BTreeSet::new(),
+                    &[],
+                )?
+                else {
+                    break;
+                };
+                jobs::finish(tx, &claimed, &outcome)?;
+                count += 1;
+            }
+            Ok(count)
+        });
+        match batch {
+            Ok(count) => {
+                retired += u64::from(count);
+                if count < RETIRE_BATCH {
+                    break;
+                }
+            }
+            // 库读写出错：停下，留下的任务下次再收（这一批的写事务已回滚）。
+            Err(_) => break,
+        }
+    }
+    retired
+}
+
+/// 一个写事务，数据库忙时带退避重试到期限（与抽取相同）。
+fn write_retrying<R>(
+    op: &OpHandle<'_>,
+    mut body: impl FnMut(&mut Tx<'_>) -> Result<R, SqlError>,
+) -> Result<R, DbError> {
+    let started = Instant::now();
+    let mut step = BUSY_BACKOFF_START_MS.max(1);
+    loop {
+        match op.write(&mut body) {
+            Ok(value) => return Ok(value),
+            Err(error) if is_busy(&error) && started.elapsed() < BUSY_RETRY_DEADLINE => {
+                thread::sleep(
+                    Duration::from_millis(step)
+                        .min(BUSY_RETRY_DEADLINE.saturating_sub(started.elapsed())),
+                );
+                step = step.saturating_mul(2).min(BUSY_BACKOFF_CAP_MS.max(1));
+            }
+            Err(error) => return Err(db_error_of(error)),
+        }
+    }
+}
+
+/// 连续这么多份文档以会话失败结束（超时、超内存、输出超限、协议违规）时，本轮不再认领新任务。这几种失败多半出在规则集
+/// 本身（例如灾难性回溯的正则把每份文档都拖到时限），编译检查只编译、不扫描，拦不住；继续认领只会让每份文档都跑满时限。
+/// 取 3：一两次可能是个别文档的问题（超大、畸形），连续三次基本可以认定与文档无关，而代价至多是三份文档的时限。
+/// 剩下的任务留在队列，等下一轮（规则改了、限额调了之后）再试；已失败的那几份照常记失败（不重试）。
+const STOP_AFTER_SESSION_FAILURES: u32 = 3;
+
+/// 计入 [`STOP_AFTER_SESSION_FAILURES`] 的失败原因：worker 起来了、会话没有走到合格的结束。
+fn is_session_failure(reason: Option<Reason>) -> bool {
+    matches!(
+        reason,
+        Some(
+            Reason::Timeout | Reason::MemoryLimit | Reason::OutputLimit | Reason::ProtocolViolation
+        )
+    )
 }
 
 /// 一次分类消费的状态。
@@ -231,6 +339,8 @@ struct Drain<'a> {
     stopped: bool,
     /// 遇到运行级原因（沙箱或 worker 不可用）：之后交来的任务都会立刻以它结束，不再认领。
     broken: bool,
+    /// 按结束的先后，连续以会话失败（[`is_session_failure`]）结束的任务数；有别的结局时清零。
+    session_failures: u32,
 }
 
 impl Drain<'_> {
@@ -249,23 +359,9 @@ impl Drain<'_> {
     /// 一个写事务，数据库忙时带退避重试到期限（与抽取相同）。
     fn write<R>(
         &mut self,
-        mut body: impl FnMut(&mut Tx<'_>) -> Result<R, SqlError>,
+        body: impl FnMut(&mut Tx<'_>) -> Result<R, SqlError>,
     ) -> Result<R, DbError> {
-        let started = Instant::now();
-        let mut step = BUSY_BACKOFF_START_MS.max(1);
-        loop {
-            match self.op.write(&mut body) {
-                Ok(value) => return Ok(value),
-                Err(error) if is_busy(&error) && started.elapsed() < BUSY_RETRY_DEADLINE => {
-                    thread::sleep(
-                        Duration::from_millis(step)
-                            .min(BUSY_RETRY_DEADLINE.saturating_sub(started.elapsed())),
-                    );
-                    step = step.saturating_mul(2).min(BUSY_BACKOFF_CAP_MS.max(1));
-                }
-                Err(error) => return Err(db_error_of(error)),
-            }
-        }
+        write_retrying(self.op, body)
     }
 
     /// 结束一个不派发的尝试（没有 worker：不计等级、耗时与字节数）。
@@ -500,8 +596,18 @@ impl Drain<'_> {
                 // 同一规则集对每份文档都编译不过：本轮不再认领。
                 self.stopped = true;
             }
+            if is_session_failure(outcome.reason) {
+                self.session_failures += 1;
+                if self.session_failures >= STOP_AFTER_SESSION_FAILURES {
+                    // 连续几份都在会话里失败：多半是规则集本身跑不动，本轮不再认领（见常量的说明）。
+                    self.stopped = true;
+                }
+            } else {
+                self.session_failures = 0;
+            }
             return;
         }
+        self.session_failures = 0;
         let committed = self.commit(claimed, generation, outcome, done.classified.as_ref());
         if committed {
             self.summary.done += 1;
@@ -630,29 +736,63 @@ fn wall_clock(timeout_secs: u32, input_len: u64) -> Duration {
 pub(crate) enum CompileCheck {
     /// 做成了：编译错误（下标与给出的源码顺序一致；没有错误时为空）。
     Errors(Vec<clairmap_contracts::worker::YaraCompileError>),
-    /// 没做成（没有沙箱环境、worker 起不来、会话失败）：按“引擎不可用”告警，不阻止导入与启用。
+    /// worker 起来了、会话失败（超时、超内存、异常退出、协议违规）：这份规则集在沙箱的限额里编不完，分类时每份文档都会
+    /// 同样失败。按编译错误处理：包可以导入、不能启用（不知道是哪条规则，所以不带规则 ID）。
+    SessionFailed,
+    /// 源码清单不合规：序列化后放不进一个 `task` 帧（或超出契约的条数与大小）。没有起 worker；按 `yara_too_large` 报错。
+    TooLarge,
+    /// 没做成（没有沙箱环境、worker 起不来）：按“引擎不可用”告警，不阻止导入与启用。
     Unavailable,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 测试：本线程的编译检查给 `yara` 种类的会话注入的故障（模拟起来了而会话失败的 worker）。
+    pub(crate) static COMPILE_FAULT: std::cell::RefCell<Option<crate::infra::sandbox::worker::SessionFault>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// `rule check` / `rule import` / `rule enable` 的 YARA 编译检查（ADR-0039 D92 第 2 点）：把包里的 YARA 规则源码按给出的
 /// 顺序（下标即顺序）发给一个 `yara` 种类的 worker（`compile_only` 任务，输入长度 0），带回编译错误。
+/// 源码清单先按契约查形状与序列化后的大小（不合规时 [`CompileCheck::TooLarge`]，与有没有沙箱环境无关）；
 /// `sandbox` 为 `None`（命令层取不到产品位置）时按“引擎不可用”。
 pub(crate) fn compile_check(
     sandbox: Option<&SandboxEnv>,
     sources: Vec<YaraSource>,
 ) -> CompileCheck {
-    let Some(sandbox) = sandbox else {
-        return CompileCheck::Unavailable;
-    };
+    use crate::infra::sandbox::CompileTrialError;
     let task = YaraTask {
         // 摘要在只编译的任务里没有用处，取全零。
         ruleset_digest: "0".repeat(64),
         sources,
         compile_only: true,
     };
-    match crate::infra::sandbox::trial_yara_compile(&sandbox.paths(), &sandbox.config, task) {
+    if !yara_task_is_valid(&task) || !yara_task_fits_frame(&task) {
+        return CompileCheck::TooLarge;
+    }
+    let Some(sandbox) = sandbox else {
+        return CompileCheck::Unavailable;
+    };
+    #[cfg(test)]
+    let fault = COMPILE_FAULT.with(|fault| fault.borrow().clone());
+    #[cfg(test)]
+    let outcome = match fault {
+        Some(fault) => crate::infra::sandbox::worker::trial_compile_with_fault(
+            &sandbox.paths(),
+            &sandbox.config,
+            task,
+            fault,
+        ),
+        None => crate::infra::sandbox::trial_yara_compile(&sandbox.paths(), &sandbox.config, task),
+    };
+    #[cfg(not(test))]
+    let outcome =
+        crate::infra::sandbox::trial_yara_compile(&sandbox.paths(), &sandbox.config, task);
+    match outcome {
         Ok(classified) => CompileCheck::Errors(classified.errors),
-        Err(_) => CompileCheck::Unavailable,
+        Err(CompileTrialError::Session) => CompileCheck::SessionFailed,
+        Err(CompileTrialError::InvalidTask) => CompileCheck::TooLarge,
+        Err(CompileTrialError::Start(_)) => CompileCheck::Unavailable,
     }
 }
 
@@ -660,7 +800,9 @@ pub(crate) fn compile_check(
 /// `rules` 是（规则 ID，源码），按包里的顺序；返回（错误，告警）：
 ///
 /// - 编译错误各转成一条 `YaraCompile`（规则 ID、行号；没有文字）；
-/// - 引擎不可用（没有沙箱环境、worker 起不来、源码清单超出契约上限）：一条 `YaraEngineUnavailable` 告警，不阻止导入与启用；
+/// - worker 起来了而会话失败（超时、超内存、异常退出、协议违规）：一条不带规则 ID 的 `YaraCompile` 错误（包可导入、不能启用）；
+/// - 源码清单序列化后放不进一个 `task` 帧：一条 `YaraTooLarge` 错误（包不能导入）；
+/// - 引擎不可用（没有沙箱环境、worker 起不来）：一条 `YaraEngineUnavailable` 告警，不阻止导入与启用；
 /// - 正则串里不带上界的重复：每条规则每个行号一条 `RegexUnboundedRepeat` 告警（boreal 的超时打断不了正则的内层循环，
 ///   裁决 V1；写在这里而不是规则 crate 的加载检查里，是为了不动 `clairmap-rules`）。
 pub(crate) fn check_yara_rules(
@@ -701,6 +843,21 @@ pub(crate) fn check_yara_rules(
                 });
             }
         }
+        // 起来了而会话失败：契约的问题代码里没有“编不完”这一类（`YaraErrorCode::TooComplex` 只在 worker 的帧里，
+        // 不进 `PackIssue`），按最贴切的 `YaraCompile` 报，不带规则 ID 与行号——不知道是哪条规则拖垮了编译。
+        CompileCheck::SessionFailed => errors.push(PackIssue {
+            code: PackIssueCode::YaraCompile,
+            rule: None,
+            field: None,
+            line: None,
+        }),
+        // 清单序列化后放不进一个 `task` 帧：与规则 crate 的单条与合计大小检查同一个代码。
+        CompileCheck::TooLarge => errors.push(PackIssue {
+            code: PackIssueCode::YaraTooLarge,
+            rule: None,
+            field: Some("matcher.source".to_string()),
+            line: None,
+        }),
         CompileCheck::Unavailable => warnings.push(PackIssue {
             code: PackIssueCode::YaraEngineUnavailable,
             rule: None,

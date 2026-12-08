@@ -578,6 +578,12 @@ impl<'a, C> TaskSession<'a, C> {
         let mut payload: Zeroizing<Vec<u8>> = Zeroizing::new(
             serde_json::to_vec(&task).map_err(|_| (Ending::Failed, Reason::Internal))?,
         );
+        if classify && payload.len() > MAX_FRAME_BYTES as usize {
+            // 规则源码清单序列化后放不进一个 `task` 帧（组装方已按契约的 `yara_task_fits_frame` 查过，这里只是兜底）：
+            // 这份规则集对每份文档都发不出去，按 `yara_compile` 结束（不重试，本轮停止认领；`rule check` 报 `yara_too_large`），
+            // 不记 `internal`（那是可重试的核心自身错误，会让每份文档都重试一遍）。
+            return Err((Ending::Failed, Reason::YaraCompile));
+        }
         let written = writer.write_frame(FrameKind::Task, &payload);
         payload.zeroize();
         if let Some(passwords) = task.passwords.as_mut() {
@@ -844,7 +850,8 @@ impl<'a, C> TaskSession<'a, C> {
     }
 
     /// `classified`（ADR-0039 D92 第 2 点）：分类任务唯一的 `classified` 帧。载荷按契约严格解析（只有下标、代码与行号，
-    /// 没有文字字段）；`hits` 升序、唯一，每个下标小于源码条数；`errors` 的下标同样有界，行号不超过该条源码的行数；
+    /// 没有文字字段）；`hits` 升序、唯一，每个下标小于源码条数；`errors` 的下标同样有界、升序、唯一，行号在 1 到该条源码的
+    /// 行数之间；
     /// 编译有错时不可能有命中（worker 编译失败就不扫描），两者并带是违规；`compile_only` 时不得有命中。
     fn handle_classified(&mut self) -> Result<(), Stop> {
         let yara = self.ctx.yara.ok_or_else(violation)?;
@@ -857,12 +864,19 @@ impl<'a, C> TaskSession<'a, C> {
             }
             previous = Some(hit);
         }
+        // 编译错误：worker 每条源码至多报一条（引擎对一条源码只给一个错误），按源码顺序给出，所以下标严格升序、唯一；
+        // 行号从 1 起（`kinds::yara::engine::line_of`），0 不是合法的行号。
+        let mut previous: Option<u32> = None;
         for error in &classified.errors {
             let Some(source) = yara.sources.get(error.index as usize) else {
                 return Err(violation());
             };
+            if previous.is_some_and(|last| last >= error.index) {
+                return Err(violation());
+            }
+            previous = Some(error.index);
             if let Some(line) = error.line
-                && u64::from(line) > yara_source_lines(&source.source) as u64
+                && (line == 0 || u64::from(line) > yara_source_lines(&source.source) as u64)
             {
                 return Err(violation());
             }

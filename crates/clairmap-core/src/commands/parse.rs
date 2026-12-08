@@ -449,7 +449,8 @@ pub(super) fn run_queue(
 
 /// 解析阶段之后自动接着抽取（ADR-0039 D93 第 4 点）：只消费队列里已排着的抽取任务（不只本批的）与分类任务。
 ///
-/// - 队列里既没有抽取任务也没有分类任务：什么也不做（不登记长操作、不写审计）；
+/// - 队列里既没有抽取任务也没有分类任务：什么也不做（不登记长操作、不写审计）；没有沙箱环境时分类任务不算
+///   （[`auto_extract_due`]：做不了分类，任务留在队列，不为它们登记一次什么也不做的长操作）；
 /// - 成功：结果数据；
 /// - 库由更新的程序写入（`MetaNewer`）：结果数据带 `unavailable`，命令整体照常成功（D94 第 6 点）；
 /// - 规则集装配失败：结果数据带 `unavailable = ruleset_invalid`，只提醒；
@@ -459,11 +460,10 @@ fn auto_extract(
     session: &ProjectSession,
     runtime: &Runtime,
 ) -> Option<ExtractSummary> {
+    let sandbox = sandbox_env(engine, runtime);
     let queued = session
         .db
-        .read(|view| {
-            jobs::queued_count_of(view, &[jobs::JobKind::Extract, jobs::JobKind::Classify])
-        })
+        .read(|view| auto_extract_due(view, sandbox.is_some()))
         .unwrap_or(1);
     if queued == 0 {
         return None;
@@ -477,7 +477,7 @@ fn auto_extract(
         max_mentions: config.max_mentions_per_doc,
         interrupt: None,
         yara_max_mb: config.yara_max_mb,
-        sandbox: sandbox_env(engine, runtime),
+        sandbox,
     };
     let progress = |progress: ExtractProgress| {
         engine.emit_progress(ProgressEvent::extracting(
@@ -502,6 +502,17 @@ fn auto_extract(
             None
         }
     }
+}
+
+/// 自动抽取要不要跑：排着的抽取任务数，有沙箱环境时再加排着的分类任务数（没有沙箱环境时分类做不了，任务留在队列，
+/// 不因它们登记长操作）。没有启用的 YARA 规则时排着的分类任务照样算：跑一次就由 `classify::drain` 收掉，之后不再触发。
+fn auto_extract_due(view: &crate::infra::db::Query<'_>, sandbox: bool) -> Result<u64, SqlError> {
+    let kinds: &[jobs::JobKind] = if sandbox {
+        &[jobs::JobKind::Extract, jobs::JobKind::Classify]
+    } else {
+        &[jobs::JobKind::Extract]
+    };
+    jobs::queued_count_of(view, kinds)
 }
 
 /// 自动抽取没有完成时的一条提示（原命令照常成功）：固定文字，只有原因类别，不含值、文档名或路径。
@@ -3651,5 +3662,37 @@ mod tests {
             json!({ "project": "不存在的项目" }),
         );
         assert_eq!(error.code, ErrorCode::NotFound);
+    }
+
+    /// 自动抽取要不要跑：排着的分类任务只在有沙箱环境时算（没有时做不了分类，任务留在队列，不为它们登记一次什么也不做的
+    /// 长操作、不写审计）；排着的抽取任务总是算。
+    // REQ: EXT-003
+    #[test]
+    fn ext_003_auto_extract_counts_classify_tasks_only_with_a_sandbox() {
+        let env = Env::new();
+        let engine = env.engine();
+        ready(&engine);
+        let db = project_db(&engine);
+        let due = |sandbox: bool| db.read(|view| auto_extract_due(view, sandbox)).expect("读");
+        assert_eq!((due(false), due(true)), (0, 0));
+        let session = session(&engine);
+        let enqueue = |kind: jobs::JobKind, subject: &str| {
+            session
+                .db
+                .write(
+                    OpSpec::new(AuditAction::Import, session.via).target(subject),
+                    |tx| -> Result<(), SqlError> {
+                        jobs::enqueue_next(tx, kind, subject)?;
+                        Ok(())
+                    },
+                )
+                .expect("入队");
+        };
+        // 只有分类任务：没有沙箱环境时不跑，有时跑。
+        enqueue(jobs::JobKind::Classify, "doc-classify");
+        assert_eq!((due(false), due(true)), (0, 1));
+        // 有抽取任务时总是跑（分类任务在有沙箱环境时一起算）。
+        enqueue(jobs::JobKind::Extract, "doc-extract");
+        assert_eq!((due(false), due(true)), (1, 2));
     }
 }

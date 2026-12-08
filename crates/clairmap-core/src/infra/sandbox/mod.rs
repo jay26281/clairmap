@@ -48,7 +48,7 @@ use zeroize::Zeroizing;
 
 use clairmap_contracts::worker::{
     AttemptResult, Classified, DoneStats, DoneWarnings, MagicFamily, Missing, NetBasis, Reason,
-    RootAccess, TaskLimits, WorkerKind, YaraTask, yara_task_is_valid,
+    RootAccess, TaskLimits, WorkerKind, YaraTask, yara_task_fits_frame, yara_task_is_valid,
 };
 
 pub(crate) use self::level::{LevelInput, LevelOutcome, judge};
@@ -812,22 +812,34 @@ pub(crate) fn trial_yara_kind(
 /// YARA 的编译检查（`rule check` / `rule import` / `rule enable`，ADR-0039 D92 第 2 点）：启动一个 `yara` 种类的 worker 发一个
 /// `compile_only` 的分类任务，带回 `classified`（编译错误的下标、代码与行号；没有错误时 `errors` 为空）。
 /// 与 [`trial_launch`] 相同的启动函数与沙箱配置；只读，不写任何文件、不读对象存储。源码清单不合规（契约的
-/// [`yara_task_is_valid`]）时调用方根本不该发：按 `WorkerFailed` 处理。
+/// [`yara_task_is_valid`] 与 [`yara_task_fits_frame`]）时不起 worker：[`CompileTrialError::InvalidTask`]。
 pub(crate) fn trial_yara_compile(
     paths: &ProductPaths<'_>,
     config: &SandboxConfig,
     yara: YaraTask,
-) -> Result<Classified, TrialError> {
+) -> Result<Classified, CompileTrialError> {
     use clairmap_platform::sandbox::Platform;
-    if matches!(Platform::current(), Platform::MacOs | Platform::Other) {
-        return Err(TrialError::Unsupported);
+    if !yara_task_is_valid(&yara) || !yara_task_fits_frame(&yara) {
+        return Err(CompileTrialError::InvalidTask);
     }
-    if !yara_task_is_valid(&yara) {
-        return Err(TrialError::WorkerFailed {
-            self_check_code: None,
-        });
+    if matches!(Platform::current(), Platform::MacOs | Platform::Other) {
+        return Err(CompileTrialError::Start(TrialError::Unsupported));
     }
     worker::trial_compile(paths, config, yara)
+}
+
+/// YARA 编译检查没有做成（[`trial_yara_compile`]）。三种情形的处理不同（ADR-0039 D92 第 2 点）：
+/// 引擎不可用只提醒；规则集在沙箱里编不完、或清单本身不合规，都是这份规则集的问题。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CompileTrialError {
+    /// 源码清单不合规：契约的形状与大小（[`yara_task_is_valid`]），或序列化后放不进一个 `task` 帧
+    /// （[`yara_task_fits_frame`]）。没有起 worker。
+    InvalidTask,
+    /// worker 没起来（平台不支持、可执行文件缺失、必备机制施加不了、等级不够、`hello` 失败）：引擎不可用。
+    Start(TrialError),
+    /// worker 起来了、会话失败：超时、超内存、异常退出、协议违规，或 `done` 之前没有 `classified`。同一份规则集
+    /// 在同样的限额下每次都会这样，所以按编译错误处理，不当作引擎不可用。
+    Session,
 }
 
 fn trial_kind(

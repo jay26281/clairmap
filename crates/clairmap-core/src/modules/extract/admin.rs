@@ -112,7 +112,8 @@ impl From<WriteError<SqlError>> for RuleAdminError {
 /// 带规则 ID 与行号），但 [`import_pack`] 照常导入这样的包、只是停用它（D92 第 2 点）。
 ///
 /// `sandbox` 给出分类要用的沙箱环境：没有它（命令层取不到产品位置）或 worker 起不来时，编译检查做不成，只给
-/// `YaraEngineUnavailable` 告警、不阻止导入与启用（规则只是不生效，doctor 另报）。
+/// `YaraEngineUnavailable` 告警、不阻止导入与启用（规则只是不生效，doctor 另报）。worker 起来了而编译会话失败（超时、
+/// 超内存等）不是引擎不可用：报一条不带规则 ID 的 `YaraCompile` 错误，与编译错误一样可导入、不能启用。
 pub(crate) fn check_pack(text: &str, sandbox: Option<&SandboxEnv>) -> RuleCheckReport {
     let mut report = RuleCheckReport::default();
     let pack = match parse_pack(text, &LoadLimits::USER) {
@@ -361,21 +362,28 @@ pub(crate) fn toggle(
                 return Err(RuleAdminError::YaraCompileFailed);
             }
         }
-        // 启用一条 YARA 规则：源码编译不过就拒绝（同一规则集对每份文档都编译不过，启用它会让分类整轮失败）。
+        // 启用一条 YARA 规则：源码编译不过就拒绝（同一规则集对每份文档都编译不过，启用它会让分类整轮失败）；worker 起来了
+        // 而编译会话失败（超时、超内存等）同样拒绝。引擎不可用（worker 没起来）只提醒，不拒绝。
         if let Some(rule) = rule_id
             .as_deref()
             .and_then(|rule_id| pack.rules.iter().find(|rule| rule.id == rule_id))
             && let Matcher::Yara { source } = &rule.matcher
-            && let CompileCheck::Errors(errors) = classify::compile_check(
+        {
+            let check = classify::compile_check(
                 sandbox,
                 vec![clairmap_contracts::worker::YaraSource {
                     index: 0,
                     source: source.clone(),
                 }],
-            )
-            && !errors.is_empty()
-        {
-            return Err(RuleAdminError::YaraCompileFailed);
+            );
+            let refused = match check {
+                CompileCheck::Errors(errors) => !errors.is_empty(),
+                CompileCheck::SessionFailed | CompileCheck::TooLarge => true,
+                CompileCheck::Unavailable => false,
+            };
+            if refused {
+                return Err(RuleAdminError::YaraCompileFailed);
+            }
         }
     }
     let imported_whole_pack = rule_id.is_none() && row.is_some();

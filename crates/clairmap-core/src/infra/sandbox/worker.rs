@@ -2667,20 +2667,47 @@ fn compile_limits() -> TaskLimits {
 
 /// `rule check` / `rule import` / `rule enable` 的 YARA 编译检查（`super::trial_yara_compile` 的实现）：与试启动相同的
 /// 启动函数与沙箱配置，真实的沙箱。只读。
+///
+/// 没起来（`CompileFailure::Start`）是引擎不可用；起来了而会话失败（`CompileFailure::Task`：超时、超内存、异常退出、
+/// 协议违规）是这份规则集在沙箱的限额里编不完——分类时每份文档都会同样失败，所以与编译错误同样处理。
 pub(crate) fn trial_compile(
     paths: &ProductPaths<'_>,
     config: &SandboxConfig,
     yara: YaraTask,
-) -> Result<Classified, TrialError> {
-    let (shared, launcher) = trial_setup(paths, config, LaunchMode::Confined, Timing::default())?;
-    let outcome = run_compile_only(&shared, &launcher, yara);
+) -> Result<Classified, super::CompileTrialError> {
+    let (shared, launcher) = trial_setup(paths, config, LaunchMode::Confined, Timing::default())
+        .map_err(super::CompileTrialError::Start)?;
+    compile_trial(&shared, launcher, yara)
+}
+
+fn compile_trial(
+    shared: &Arc<RunShared>,
+    launcher: Launcher,
+    yara: YaraTask,
+) -> Result<Classified, super::CompileTrialError> {
+    let outcome = run_compile_only(shared, &launcher, yara);
     drop(launcher);
     outcome.map_err(|failure| match failure {
-        CompileFailure::Start(failure) => failure.trial_error(),
-        CompileFailure::Task => TrialError::WorkerFailed {
-            self_check_code: None,
-        },
+        CompileFailure::Start(failure) => super::CompileTrialError::Start(failure.trial_error()),
+        CompileFailure::Task => super::CompileTrialError::Session,
     })
+}
+
+/// 测试：同 [`trial_compile`]，`yara` 种类的会话注入 `fault`（例如任务开始后 panic，模拟起来了而会话失败的 worker）。
+#[cfg(test)]
+pub(crate) fn trial_compile_with_fault(
+    paths: &ProductPaths<'_>,
+    config: &SandboxConfig,
+    yara: YaraTask,
+    fault: SessionFault,
+) -> Result<Classified, super::CompileTrialError> {
+    let (mut shared, launcher) =
+        trial_setup(paths, config, LaunchMode::Confined, Timing::default())
+            .map_err(super::CompileTrialError::Start)?;
+    if let Some(shared) = Arc::get_mut(&mut shared) {
+        shared.setup.fault = Some((WorkerKind::Yara, fault));
+    }
+    compile_trial(&shared, launcher, yara)
 }
 
 // ======================================================================

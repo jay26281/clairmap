@@ -2273,6 +2273,108 @@ fn sbx_006_classified_hit_index_out_of_range_is_violation() {
     assert_failed(&run, Reason::ProtocolViolation);
 }
 
+/// 源码清单序列化后放不进一个 `task` 帧（原始字节数合规，控制字符转义后变成 6 倍）：不写任何帧，任务以 `yara_compile`
+/// 结束（不重试），不是 `internal`；放得进的清单照常发出。
+// REQ: SBX-006、EXT-003
+#[test]
+fn sbx_006_yara_task_frame_too_large_is_not_internal() {
+    use clairmap_contracts::worker::{YARA_SOURCE_MAX_BYTES, YARA_TOTAL_MAX_BYTES};
+    let count = (YARA_TOTAL_MAX_BYTES / YARA_SOURCE_MAX_BYTES) as u32;
+    let task = |text: &str| YaraTask {
+        ruleset_digest: "ab".repeat(32),
+        sources: (0..count)
+            .map(|index| YaraSource {
+                index,
+                source: text.repeat(YARA_SOURCE_MAX_BYTES),
+            })
+            .collect(),
+        compile_only: true,
+    };
+    let escaped = task("\u{1}");
+    assert!(clairmap_contracts::worker::yara_task_is_valid(&escaped));
+    let run = run_with(
+        Script::default()
+            .classified(&[], Vec::new())
+            .done_classify("ok"),
+        Setup {
+            container: false,
+            yara: Some(escaped),
+            ..Setup::default()
+        },
+    );
+    assert_failed(&run, Reason::YaraCompile);
+    assert!(run.sent.is_empty(), "一帧也没有写");
+    assert!(run.end.classified.is_none());
+    // 同样条数与字节数的普通源码放得进，照常完成。
+    let run = run_with(
+        Script::default()
+            .classified(&[], Vec::new())
+            .done_classify("ok"),
+        Setup {
+            container: false,
+            yara: Some(task("a")),
+            ..Setup::default()
+        },
+    );
+    assert_eq!(run.end.outcome.result, AttemptResult::Done);
+}
+
+/// `errors` 按下标严格升序、唯一（worker 每条源码至多报一条、按源码顺序给出），行号从 1 起：倒序、重复、行号 0 都是协议违规。
+// REQ: SBX-006、EXT-003
+#[test]
+fn sbx_006_classified_errors_ordered_unique_and_lines_from_one() {
+    let script = |errors: Vec<Value>| {
+        Script::default()
+            .read(0, 16)
+            .read(16, 16)
+            .read(32, 4)
+            .classified(&[], errors)
+            .done_classify("ok")
+    };
+    let error = |index: u32, line: Value| json!({ "index": index, "code": "syntax", "line": line });
+    for errors in [
+        // 倒序
+        vec![error(1, json!(1)), error(0, json!(1))],
+        // 同一下标两条
+        vec![error(0, json!(1)), error(0, json!(2))],
+        vec![error(1, Value::Null), error(1, Value::Null)],
+        // 行号 0
+        vec![error(0, json!(0))],
+        vec![error(0, json!(1)), error(1, json!(0))],
+    ] {
+        let run = run_with(script(errors.clone()), yara_setup(false));
+        assert_failed(&run, Reason::ProtocolViolation);
+        assert!(run.end.classified.is_none(), "{errors:?}");
+        // `compile_only`（规则检查）同样按违规处理，错误清单不交给调用方。
+        let run = run_with(
+            Script::default()
+                .classified(&[], errors.clone())
+                .done_classify("ok"),
+            yara_setup(true),
+        );
+        assert_failed(&run, Reason::ProtocolViolation);
+        assert!(run.end.classified.is_none(), "{errors:?}");
+    }
+    // 合规：升序、各一条，行号在 1 到行数之间。
+    for errors in [
+        vec![error(0, json!(1))],
+        vec![error(1, json!(1))],
+        vec![error(0, json!(2)), error(1, json!(1))],
+        vec![error(0, Value::Null), error(1, json!(1))],
+    ] {
+        let run = run_with(script(errors.clone()), yara_setup(false));
+        assert_eq!(
+            run.end.outcome.reason,
+            Some(Reason::YaraCompile),
+            "{errors:?}"
+        );
+        assert_eq!(
+            run.end.classified.map(|classified| classified.errors.len()),
+            Some(errors.len())
+        );
+    }
+}
+
 /// `compile_only`（规则检查）：不取输入，回一个空的 `classified`；发了 `read` 或带了命中都是违规。
 // REQ: SBX-006、EXT-003
 #[test]
