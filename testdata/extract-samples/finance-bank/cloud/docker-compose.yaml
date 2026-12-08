@@ -1,0 +1,23 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 告警网关与数据库的编排文件
+version: "3.8"
+services:
+  alert-gateway:
+    image: "registry.lanchuan-bank.example/platform/alert-gateway:1.4.2"
+    restart: always
+    ports:
+      - "8443:8443"
+    environment:
+      DB_HOST: "10.12.8.30:3306"
+      DB_NAME: lc_alert
+      DB_USER: alert_app
+      DB_PASSWORD: "ls1*@DWCCxj_0S"
+      WECOM_WEBHOOK: "https://qyapi.weixin.example/cgi-bin/webhook/send?key=4fa683d9-45ce-4ca8-952e-8170e21bd19e"
+  mysql:
+    image: "mysql:8.0"
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: "4!YvLES1rQ_@mG"
+      MYSQL_DATABASE: lc_alert
+    volumes:
+      - "./data:/var/lib/mysql"

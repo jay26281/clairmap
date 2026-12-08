@@ -1,0 +1,14 @@
+【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+服务器端口开放清单（2024-05-20 核对）
+说明：内网 10.12.0.0/16 为核心区，表格由网络组整理；UDP 仅列 DNS 与 NTP。
+
+10.12.5.21  22/tcp  ssh  lc-core-01
+10.12.5.21  3306/tcp  mysql  lc-core-01
+10.12.5.22  3306/tcp  mysql  lc-core-02
+10.12.5.23  6379/tcp  redis  lc-cache-01
+10.12.5.24  1521/tcp  oracle  lc-db-01
+10.12.5.25  53/udp  dns  lc-dns-01
+10.12.5.26  123/udp  ntp  lc-ntp-01
+10.12.5.27  9200/tcp  elasticsearch  lc-es-01
+10.12.5.28  27017/tcp  mongodb  lc-mongo-01
+10.12.5.29  5432/tcp  postgresql  lc-pg-01

@@ -1,0 +1,5988 @@
+{
+ "industry": "finance-bank",
+ "organization": {
+  "full_name": "澜川商业银行股份有限公司",
+  "short_name": "澜川银行",
+  "english_name": "Lanchuan Commercial Bank Co., Ltd.",
+  "uscc": "91440305L72FXTH62L"
+ },
+ "generator": "testdata/generators/finance-bank.py",
+ "files": [
+  {
+   "path": "scan/nmap_dmz_20240520.txt",
+   "appendix_b": "纯文本与日志",
+   "format": "txt",
+   "scenario": "外联区与内网 OA、文件服务器的 nmap 全端口扫描输出：Tomcat 管理后台使用默认账号，文件共享允许匿名读取",
+   "features": [
+    "unc_path"
+   ],
+   "planted": [
+    {
+     "type": "ip",
+     "value": "203.0.113.10",
+     "where": "「Nmap scan report」www 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.40",
+     "where": "「Nmap scan report」oa 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "www.lanchuan-bank.example",
+     "where": "「Nmap scan report」www 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "mapi.lanchuan-bank.example",
+     "where": "「Nmap scan report」mapi 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "service",
+     "value": "203.0.113.10:22/tcp",
+     "where": "www 主机 22/tcp 行",
+     "attributes": {
+      "service_name": "ssh",
+      "state": "open"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "203.0.113.10",
+      "22/tcp"
+     ],
+     "normalized": "203.0.113.10:22/tcp"
+    },
+    {
+     "type": "service",
+     "value": "203.0.113.10:443/tcp",
+     "where": "www 主机 443/tcp 行",
+     "attributes": {
+      "service_name": "https",
+      "state": "open"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "203.0.113.10",
+      "443/tcp"
+     ],
+     "normalized": "203.0.113.10:443/tcp"
+    },
+    {
+     "type": "service",
+     "value": "203.0.113.11:8443/tcp",
+     "where": "mapi 主机 8443/tcp 行",
+     "attributes": {
+      "service_name": "https-alt",
+      "state": "open"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "203.0.113.11",
+      "8443/tcp"
+     ],
+     "normalized": "203.0.113.11:8443/tcp"
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.40:8080/tcp",
+     "where": "oa 主机 8080/tcp 行",
+     "attributes": {
+      "service_name": "http-proxy",
+      "product": "Apache Tomcat",
+      "state": "open"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "10.12.5.40",
+      "8080/tcp"
+     ],
+     "normalized": "10.12.5.40:8080/tcp"
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.60:445/tcp",
+     "where": "fs01 主机 445/tcp 行",
+     "attributes": {
+      "service_name": "microsoft-ds",
+      "role": "mgmt",
+      "state": "open"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "10.12.5.60",
+      "445/tcp"
+     ],
+     "normalized": "10.12.5.60:445/tcp"
+    },
+    {
+     "type": "product",
+     "value": "OpenSSH 8.9p1",
+     "where": "22/tcp 行 VERSION 列",
+     "fictional_grade": "A",
+     "normalized": "openssh@8.9p1"
+    },
+    {
+     "type": "product",
+     "value": "nginx 1.18.0",
+     "where": "80/tcp 行 VERSION 列",
+     "fictional_grade": "A",
+     "normalized": "nginx@1.18.0"
+    },
+    {
+     "type": "product",
+     "value": "Apache Tomcat 8.5.31",
+     "where": "8080/tcp 行 VERSION 列",
+     "fictional_grade": "A",
+     "normalized": "apache tomcat@8.5.31"
+    },
+    {
+     "type": "web_path",
+     "value": "/manager/html",
+     "where": "http-enum 结果（站点见 8080/tcp 行）",
+     "attributes": {
+      "kind": "admin",
+      "status_code": 401
+     },
+     "fictional_grade": "A",
+     "normalized": "10.12.5.40:8080#/manager/html"
+    },
+    {
+     "type": "web_path",
+     "value": "/admin/",
+     "where": "http-enum 结果",
+     "attributes": {
+      "kind": "admin",
+      "is_dir": true
+     },
+     "fictional_grade": "A",
+     "normalized": "10.12.5.40:8080#/admin"
+    },
+    {
+     "type": "account",
+     "value": "tomcat",
+     "where": "http-default-accounts 结果",
+     "attributes": {
+      "account_kind": "application",
+      "default": true
+     },
+     "fictional_grade": "A",
+     "normalized": "tomcat@10.12.5.40:8080/tcp"
+    },
+    {
+     "type": "credential",
+     "value": "tomcat",
+     "where": "http-default-accounts 结果",
+     "attributes": {
+      "credential_kind": "default_password"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "file_share",
+     "value": "\\\\10.12.5.60\\finance$",
+     "where": "smb-enum-shares 结果（匿名可读）",
+     "attributes": {
+      "protocol": "smb",
+      "admin_share": false,
+      "anonymous": true
+     },
+     "fictional_grade": "A",
+     "normalized": "smb://10.12.5.60/finance$"
+    },
+    {
+     "type": "mac",
+     "value": "66:c7:d7:d1:2c:6b",
+     "where": "445/tcp 之后的 MAC Address 行",
+     "fictional_grade": "A"
+    }
+   ],
+   "risks": [
+    "plaintext_credential",
+    "default_or_weak_password",
+    "password_reuse"
+   ]
+  },
+  {
+   "path": "scan/masscan_exposure_20240520.log",
+   "appendix_b": "纯文本与日志",
+   "format": "log",
+   "scenario": "对外暴露网段的 masscan 列表输出：公网 3389、Redis 与 Elasticsearch 端口对外开放",
+   "features": [],
+   "planted": [
+    {
+     "type": "service",
+     "value": "198.51.100.21:22/tcp",
+     "where": "masscan 输出 open tcp 22 198.51.100.21 行",
+     "attributes": {
+      "state": "open",
+      "exposed": true,
+      "role": "ssh"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "open tcp 22 198.51.100.21"
+     ],
+     "normalized": "198.51.100.21:22/tcp"
+    },
+    {
+     "type": "service",
+     "value": "198.51.100.34:3389/tcp",
+     "where": "masscan 输出 open tcp 3389 198.51.100.34 行",
+     "attributes": {
+      "state": "open",
+      "exposed": true,
+      "role": "rdp"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "open tcp 3389 198.51.100.34"
+     ],
+     "normalized": "198.51.100.34:3389/tcp"
+    },
+    {
+     "type": "service",
+     "value": "198.51.100.34:6379/tcp",
+     "where": "masscan 输出 open tcp 6379 198.51.100.34 行",
+     "attributes": {
+      "state": "open",
+      "exposed": true,
+      "role": "db"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "open tcp 6379 198.51.100.34"
+     ],
+     "normalized": "198.51.100.34:6379/tcp"
+    },
+    {
+     "type": "service",
+     "value": "198.51.100.34:9200/tcp",
+     "where": "masscan 输出 open tcp 9200 198.51.100.34 行",
+     "attributes": {
+      "state": "open",
+      "exposed": true,
+      "role": "db"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "open tcp 9200 198.51.100.34"
+     ],
+     "normalized": "198.51.100.34:9200/tcp"
+    },
+    {
+     "type": "service",
+     "value": "198.51.100.52:27017/tcp",
+     "where": "masscan 输出 open tcp 27017 198.51.100.52 行",
+     "attributes": {
+      "state": "open",
+      "exposed": true,
+      "role": "db"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "open tcp 27017 198.51.100.52"
+     ],
+     "normalized": "198.51.100.52:27017/tcp"
+    },
+    {
+     "type": "ip",
+     "value": "198.51.100.34",
+     "where": "3389 / 6379 / 9200 三行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "cidr",
+     "value": "198.51.100.0/24",
+     "where": "扫描范围（抬头注释）",
+     "fictional_grade": "A"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "scan/fscan_internal_20240520.txt",
+   "appendix_b": "纯文本与日志",
+   "format": "txt",
+   "scenario": "内网 fscan 扫描结果：MySQL 与 SSH 使用 root/123456，Redis 未授权访问，Tomcat 管理后台弱口令",
+   "features": [],
+   "planted": [
+    {
+     "type": "service",
+     "value": "10.12.5.21:22/tcp",
+     "where": "open 行 10.12.5.21:22",
+     "attributes": {
+      "state": "open",
+      "role": "ssh"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "10.12.5.21:22"
+     ],
+     "normalized": "10.12.5.21:22/tcp"
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.21:3306/tcp",
+     "where": "open 行 10.12.5.21:3306",
+     "attributes": {
+      "state": "open",
+      "role": "db",
+      "service_name": "mysql"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "10.12.5.21:3306"
+     ],
+     "normalized": "10.12.5.21:3306/tcp"
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.33:6379/tcp",
+     "where": "未授权访问行 Redis:10.12.5.33:6379",
+     "attributes": {
+      "state": "open",
+      "role": "db",
+      "service_name": "redis"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "10.12.5.33:6379"
+     ],
+     "normalized": "10.12.5.33:6379/tcp"
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.40:8080/tcp",
+     "where": "open 行 10.12.5.40:8080",
+     "attributes": {
+      "state": "open",
+      "role": "web"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "10.12.5.40:8080"
+     ],
+     "normalized": "10.12.5.40:8080/tcp"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.21",
+     "where": "存活主机行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.33",
+     "where": "存活主机行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "url",
+     "value": "http://10.12.5.40:8080",
+     "where": "WebTitle 行",
+     "attributes": {
+      "url_kind": "web",
+      "title": "OA协同办公系统",
+      "server": "Tomcat"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "web_path",
+     "value": "/manager/html",
+     "where": "弱口令 POC 行",
+     "attributes": {
+      "kind": "admin"
+     },
+     "fictional_grade": "A",
+     "normalized": "10.12.5.40:8080#/manager/html"
+    },
+    {
+     "type": "account",
+     "value": "root",
+     "where": "mysql 与 SSH 弱口令行",
+     "attributes": {
+      "account_kind": "database",
+      "privileged": true
+     },
+     "fictional_grade": "A",
+     "normalized": "root@10.12.5.21:3306/tcp"
+    },
+    {
+     "type": "credential",
+     "value": "123456",
+     "where": "mysql 与 SSH 弱口令行",
+     "attributes": {
+      "credential_kind": "password",
+      "strength": "weak"
+     },
+     "fictional_grade": "A"
+    }
+   ],
+   "risks": [
+    "plaintext_credential",
+    "default_or_weak_password",
+    "privileged_account_exposure"
+   ]
+  },
+  {
+   "path": "scan/dirsearch_oa_20240520.txt",
+   "appendix_b": "纯文本与日志",
+   "format": "txt",
+   "scenario": "对 OA 系统的 dirsearch 目录扫描输出：站点只出现在 Target 行，命中 actuator、.git、备份包等敏感路径",
+   "features": [],
+   "planted": [
+    {
+     "type": "url",
+     "value": "http://oa.lanchuan-bank.example:8080/",
+     "where": "Target 行",
+     "attributes": {
+      "url_kind": "web"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "oa.lanchuan-bank.example",
+     "where": "Target 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "web_path",
+     "value": "/login.jsp",
+     "where": "输出行 200 /login.jsp（站点见 Target 行）",
+     "attributes": {
+      "kind": "page",
+      "status_code": 200
+     },
+     "fictional_grade": "A",
+     "normalized": "oa.lanchuan-bank.example:8080#/login.jsp"
+    },
+    {
+     "type": "web_path",
+     "value": "/admin",
+     "where": "输出行 302 /admin（站点见 Target 行）",
+     "attributes": {
+      "kind": "admin",
+      "status_code": 302
+     },
+     "fictional_grade": "A",
+     "normalized": "oa.lanchuan-bank.example:8080#/admin"
+    },
+    {
+     "type": "web_path",
+     "value": "/manager/html",
+     "where": "输出行 403 /manager/html（站点见 Target 行）",
+     "attributes": {
+      "kind": "admin",
+      "status_code": 403
+     },
+     "fictional_grade": "A",
+     "normalized": "oa.lanchuan-bank.example:8080#/manager/html"
+    },
+    {
+     "type": "web_path",
+     "value": "/actuator/env",
+     "where": "输出行 200 /actuator/env（站点见 Target 行）",
+     "attributes": {
+      "kind": "debug",
+      "status_code": 200
+     },
+     "fictional_grade": "A",
+     "normalized": "oa.lanchuan-bank.example:8080#/actuator/env"
+    },
+    {
+     "type": "web_path",
+     "value": "/actuator/heapdump",
+     "where": "输出行 200 /actuator/heapdump（站点见 Target 行）",
+     "attributes": {
+      "kind": "debug",
+      "status_code": 200
+     },
+     "fictional_grade": "A",
+     "normalized": "oa.lanchuan-bank.example:8080#/actuator/heapdump"
+    },
+    {
+     "type": "web_path",
+     "value": "/druid/index.html",
+     "where": "输出行 401 /druid/index.html（站点见 Target 行）",
+     "attributes": {
+      "kind": "admin",
+      "status_code": 401
+     },
+     "fictional_grade": "A",
+     "normalized": "oa.lanchuan-bank.example:8080#/druid/index.html"
+    },
+    {
+     "type": "web_path",
+     "value": "/swagger-ui.html",
+     "where": "输出行 200 /swagger-ui.html（站点见 Target 行）",
+     "attributes": {
+      "kind": "debug",
+      "status_code": 200
+     },
+     "fictional_grade": "A",
+     "normalized": "oa.lanchuan-bank.example:8080#/swagger-ui.html"
+    },
+    {
+     "type": "web_path",
+     "value": "/.git/config",
+     "where": "输出行 200 /.git/config（站点见 Target 行）",
+     "attributes": {
+      "kind": "static",
+      "status_code": 200
+     },
+     "fictional_grade": "A",
+     "normalized": "oa.lanchuan-bank.example:8080#/.git/config"
+    },
+    {
+     "type": "web_path",
+     "value": "/backup.zip",
+     "where": "输出行 200 /backup.zip（站点见 Target 行）",
+     "attributes": {
+      "kind": "static",
+      "status_code": 200
+     },
+     "fictional_grade": "A",
+     "normalized": "oa.lanchuan-bank.example:8080#/backup.zip"
+    },
+    {
+     "type": "web_path",
+     "value": "/lcb-oa/api/v1/user/list",
+     "where": "输出行 200 /lcb-oa/api/v1/user/list（站点见 Target 行）",
+     "attributes": {
+      "kind": "api",
+      "status_code": 200
+     },
+     "fictional_grade": "A",
+     "normalized": "oa.lanchuan-bank.example:8080#/lcb-oa/api/v1/user/list"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "exposure/互联网暴露面清单_2024Q2.xlsx",
+   "appendix_b": "Office 新格式",
+   "format": "xlsx",
+   "scenario": "季度互联网暴露面资产清单：域名、IP、ASN、端口协议、产品、ICP 备案号与证书指纹，主机与端口分列在两个单元格",
+   "features": [
+    "doc_properties"
+   ],
+   "planted": [
+    {
+     "type": "ip",
+     "value": "203.0.113.10",
+     "where": "「暴露面清单」C2",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "asn",
+     "value": "AS64506",
+     "where": "「暴露面清单」D2",
+     "attributes": {
+      "kind": "documentation"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "www.lanchuan-bank.example",
+     "where": "「暴露面清单」B2",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "service",
+     "value": "203.0.113.10:443/tcp",
+     "where": "「暴露面清单」C2 与 E2（主机与端口在两个单元格）",
+     "attributes": {
+      "service_name": "ssl/http",
+      "state": "open",
+      "exposed": true
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "203.0.113.10",
+      "443/tcp"
+     ],
+     "normalized": "203.0.113.10:443/tcp"
+    },
+    {
+     "type": "product",
+     "value": "nginx 1.18.0",
+     "where": "「暴露面清单」G2",
+     "fictional_grade": "A",
+     "normalized": "nginx@1.18.0"
+    },
+    {
+     "type": "url",
+     "value": "https://www.lanchuan-bank.example/",
+     "where": "「暴露面清单」I2",
+     "attributes": {
+      "url_kind": "web",
+      "title": "官网首页"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "filing_number",
+     "value": "沪ICP备2017251820号-1",
+     "where": "「暴露面清单」J2",
+     "attributes": {
+      "filing_kind": "icp"
+     },
+     "fictional_grade": "C",
+     "normalized": "icp:沪ICP备2017251820号-1"
+    },
+    {
+     "type": "certificate",
+     "value": "90cf12d480125a0a9a0f73151ec62445a6ede6b892c692812311c700a7d4a3fa",
+     "where": "「暴露面清单」K2",
+     "attributes": {
+      "purpose": "tls_server",
+      "subject_cn": "www.lanchuan-bank.example"
+     },
+     "fictional_grade": "A",
+     "normalized": "sha256:90cf12d480125a0a9a0f73151ec62445a6ede6b892c692812311c700a7d4a3fa"
+    },
+    {
+     "type": "service",
+     "value": "203.0.113.10:80/tcp",
+     "where": "「暴露面清单」C3 与 E3（主机与端口在两个单元格）",
+     "attributes": {
+      "service_name": "http",
+      "state": "open",
+      "exposed": true
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "203.0.113.10",
+      "80/tcp"
+     ],
+     "normalized": "203.0.113.10:80/tcp"
+    },
+    {
+     "type": "product",
+     "value": "nginx 1.18.0",
+     "where": "「暴露面清单」G3",
+     "fictional_grade": "A",
+     "normalized": "nginx@1.18.0"
+    },
+    {
+     "type": "url",
+     "value": "http://www.lanchuan-bank.example/",
+     "where": "「暴露面清单」I3",
+     "attributes": {
+      "url_kind": "web",
+      "title": "301 跳转"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "service",
+     "value": "203.0.113.10:22/tcp",
+     "where": "「暴露面清单」C4 与 E4（主机与端口在两个单元格）",
+     "attributes": {
+      "service_name": "ssh",
+      "state": "open",
+      "exposed": true
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "203.0.113.10",
+      "22/tcp"
+     ],
+     "normalized": "203.0.113.10:22/tcp"
+    },
+    {
+     "type": "product",
+     "value": "OpenSSH 8.9p1",
+     "where": "「暴露面清单」G4",
+     "fictional_grade": "A",
+     "normalized": "openssh@8.9p1"
+    },
+    {
+     "type": "ip",
+     "value": "203.0.113.11",
+     "where": "「暴露面清单」C5",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "asn",
+     "value": "AS64506",
+     "where": "「暴露面清单」D5",
+     "attributes": {
+      "kind": "documentation"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "mapi.lanchuan-bank.example",
+     "where": "「暴露面清单」B5",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "service",
+     "value": "203.0.113.11:443/tcp",
+     "where": "「暴露面清单」C5 与 E5（主机与端口在两个单元格）",
+     "attributes": {
+      "service_name": "ssl/http",
+      "state": "open",
+      "exposed": true
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "203.0.113.11",
+      "443/tcp"
+     ],
+     "normalized": "203.0.113.11:443/tcp"
+    },
+    {
+     "type": "product",
+     "value": "nginx 1.18.0",
+     "where": "「暴露面清单」G5",
+     "fictional_grade": "A",
+     "normalized": "nginx@1.18.0"
+    },
+    {
+     "type": "url",
+     "value": "https://mapi.lanchuan-bank.example/",
+     "where": "「暴露面清单」I5",
+     "attributes": {
+      "url_kind": "web",
+      "title": "手机银行网关"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "certificate",
+     "value": "62c39c60d337f9696693ec1735b3af93e43dfaa84587e10aa11233d25aca473d",
+     "where": "「暴露面清单」K5",
+     "attributes": {
+      "purpose": "tls_server",
+      "subject_cn": "mapi.lanchuan-bank.example"
+     },
+     "fictional_grade": "A",
+     "normalized": "sha256:62c39c60d337f9696693ec1735b3af93e43dfaa84587e10aa11233d25aca473d"
+    },
+    {
+     "type": "service",
+     "value": "203.0.113.11:8443/tcp",
+     "where": "「暴露面清单」C6 与 E6（主机与端口在两个单元格）",
+     "attributes": {
+      "service_name": "ssl/https-alt",
+      "state": "open",
+      "exposed": true
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "203.0.113.11",
+      "8443/tcp"
+     ],
+     "normalized": "203.0.113.11:8443/tcp"
+    },
+    {
+     "type": "product",
+     "value": "nginx 1.18.0",
+     "where": "「暴露面清单」G6",
+     "fictional_grade": "A",
+     "normalized": "nginx@1.18.0"
+    },
+    {
+     "type": "url",
+     "value": "https://mapi.lanchuan-bank.example:8443/",
+     "where": "「暴露面清单」I6",
+     "attributes": {
+      "url_kind": "web",
+      "title": "网关管理端"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "ip",
+     "value": "198.51.100.41",
+     "where": "「暴露面清单」C7",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "asn",
+     "value": "AS64511",
+     "where": "「暴露面清单」D7",
+     "attributes": {
+      "kind": "documentation"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "oa.lanchuan-bank.example",
+     "where": "「暴露面清单」B7",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "service",
+     "value": "198.51.100.41:8080/tcp",
+     "where": "「暴露面清单」C7 与 E7（主机与端口在两个单元格）",
+     "attributes": {
+      "service_name": "http-proxy",
+      "state": "open",
+      "exposed": true
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "198.51.100.41",
+      "8080/tcp"
+     ],
+     "normalized": "198.51.100.41:8080/tcp"
+    },
+    {
+     "type": "product",
+     "value": "Apache Tomcat 8.5.31",
+     "where": "「暴露面清单」G7",
+     "fictional_grade": "A",
+     "normalized": "apache tomcat@8.5.31"
+    },
+    {
+     "type": "url",
+     "value": "http://oa.lanchuan-bank.example:8080/",
+     "where": "「暴露面清单」I7",
+     "attributes": {
+      "url_kind": "web",
+      "title": "OA 协同办公系统"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "ip",
+     "value": "198.51.100.25",
+     "where": "「暴露面清单」C8",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "asn",
+     "value": "AS64511",
+     "where": "「暴露面清单」D8",
+     "attributes": {
+      "kind": "documentation"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "mail.lanchuan-bank.example",
+     "where": "「暴露面清单」B8",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "service",
+     "value": "198.51.100.25:25/tcp",
+     "where": "「暴露面清单」C8 与 E8（主机与端口在两个单元格）",
+     "attributes": {
+      "service_name": "smtp",
+      "state": "open",
+      "exposed": true
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "198.51.100.25",
+      "25/tcp"
+     ],
+     "normalized": "198.51.100.25:25/tcp"
+    },
+    {
+     "type": "ip",
+     "value": "198.51.100.30",
+     "where": "「暴露面清单」C9",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "asn",
+     "value": "AS64511",
+     "where": "「暴露面清单」D9",
+     "attributes": {
+      "kind": "documentation"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "vpn.lanchuan-bank.example",
+     "where": "「暴露面清单」B9",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "service",
+     "value": "198.51.100.30:443/tcp",
+     "where": "「暴露面清单」C9 与 E9（主机与端口在两个单元格）",
+     "attributes": {
+      "service_name": "ssl/http",
+      "state": "open",
+      "exposed": true
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "198.51.100.30",
+      "443/tcp"
+     ],
+     "normalized": "198.51.100.30:443/tcp"
+    },
+    {
+     "type": "product",
+     "value": "nginx 1.18.0",
+     "where": "「暴露面清单」G9",
+     "fictional_grade": "A",
+     "normalized": "nginx@1.18.0"
+    },
+    {
+     "type": "url",
+     "value": "https://vpn.lanchuan-bank.example/",
+     "where": "「暴露面清单」I9",
+     "attributes": {
+      "url_kind": "web",
+      "title": "SSL VPN 登录"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "certificate",
+     "value": "77efabe4da2a2ede0640b6583126a856323c9479900058db5984b5135697d5ca",
+     "where": "「暴露面清单」K9",
+     "attributes": {
+      "purpose": "tls_server",
+      "subject_cn": "vpn.lanchuan-bank.example"
+     },
+     "fictional_grade": "A",
+     "normalized": "sha256:77efabe4da2a2ede0640b6583126a856323c9479900058db5984b5135697d5ca"
+    },
+    {
+     "type": "ip",
+     "value": "203.0.113.20",
+     "where": "「暴露面清单」C10",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "asn",
+     "value": "AS64506",
+     "where": "「暴露面清单」D10",
+     "attributes": {
+      "kind": "documentation"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "pay.lanchuan-bank.example",
+     "where": "「暴露面清单」B10",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "service",
+     "value": "203.0.113.20:443/tcp",
+     "where": "「暴露面清单」C10 与 E10（主机与端口在两个单元格）",
+     "attributes": {
+      "service_name": "ssl/http",
+      "state": "open",
+      "exposed": true
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "203.0.113.20",
+      "443/tcp"
+     ],
+     "normalized": "203.0.113.20:443/tcp"
+    },
+    {
+     "type": "product",
+     "value": "nginx 1.18.0",
+     "where": "「暴露面清单」G10",
+     "fictional_grade": "A",
+     "normalized": "nginx@1.18.0"
+    },
+    {
+     "type": "url",
+     "value": "https://pay.lanchuan-bank.example/",
+     "where": "「暴露面清单」I10",
+     "attributes": {
+      "url_kind": "web",
+      "title": "快捷支付"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "filing_number",
+     "value": "沪ICP备2018603906号-2",
+     "where": "「暴露面清单」J10",
+     "attributes": {
+      "filing_kind": "icp"
+     },
+     "fictional_grade": "C",
+     "normalized": "icp:沪ICP备2018603906号-2"
+    },
+    {
+     "type": "certificate",
+     "value": "9ef691c1aba394b7730a9523ee1cafd725d9b9ba2616a09b5b29df8ae7a93357",
+     "where": "「暴露面清单」K10",
+     "attributes": {
+      "purpose": "tls_server",
+      "subject_cn": "pay.lanchuan-bank.example"
+     },
+     "fictional_grade": "A",
+     "normalized": "sha256:9ef691c1aba394b7730a9523ee1cafd725d9b9ba2616a09b5b29df8ae7a93357"
+    },
+    {
+     "type": "ip",
+     "value": "198.51.100.60",
+     "where": "「暴露面清单」C11",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "asn",
+     "value": "AS64511",
+     "where": "「暴露面清单」D11",
+     "attributes": {
+      "kind": "documentation"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "ftp.lanchuan-bank.example",
+     "where": "「暴露面清单」B11",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "service",
+     "value": "198.51.100.60:21/tcp",
+     "where": "「暴露面清单」C11 与 E11（主机与端口在两个单元格）",
+     "attributes": {
+      "service_name": "ftp",
+      "state": "open",
+      "exposed": true
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "198.51.100.60",
+      "21/tcp"
+     ],
+     "normalized": "198.51.100.60:21/tcp"
+    },
+    {
+     "type": "product",
+     "value": "vsftpd 3.0.3",
+     "where": "「暴露面清单」G11",
+     "fictional_grade": "A",
+     "normalized": "vsftpd@3.0.3"
+    },
+    {
+     "type": "ip",
+     "value": "203.0.113.31",
+     "where": "「暴露面清单」C12",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "asn",
+     "value": "AS64506",
+     "where": "「暴露面清单」D12",
+     "attributes": {
+      "kind": "documentation"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "kf.lanchuan-bank.example",
+     "where": "「暴露面清单」B12",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "service",
+     "value": "203.0.113.31:9200/tcp",
+     "where": "「暴露面清单」C12 与 E12（主机与端口在两个单元格）",
+     "attributes": {
+      "service_name": "http",
+      "state": "open",
+      "exposed": true
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "203.0.113.31",
+      "9200/tcp"
+     ],
+     "normalized": "203.0.113.31:9200/tcp"
+    },
+    {
+     "type": "product",
+     "value": "Elasticsearch REST API 7.17.9",
+     "where": "「暴露面清单」G12",
+     "fictional_grade": "A",
+     "normalized": "elasticsearch rest api@7.17.9"
+    },
+    {
+     "type": "ip",
+     "value": "203.0.113.12",
+     "where": "「暴露面清单」C13",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "asn",
+     "value": "AS64506",
+     "where": "「暴露面清单」D13",
+     "attributes": {
+      "kind": "documentation"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "h5.lanchuan-bank.example",
+     "where": "「暴露面清单」B13",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "service",
+     "value": "203.0.113.12:443/tcp",
+     "where": "「暴露面清单」C13 与 E13（主机与端口在两个单元格）",
+     "attributes": {
+      "service_name": "ssl/http",
+      "state": "open",
+      "exposed": true
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "203.0.113.12",
+      "443/tcp"
+     ],
+     "normalized": "203.0.113.12:443/tcp"
+    },
+    {
+     "type": "product",
+     "value": "nginx 1.18.0",
+     "where": "「暴露面清单」G13",
+     "fictional_grade": "A",
+     "normalized": "nginx@1.18.0"
+    },
+    {
+     "type": "url",
+     "value": "https://h5.lanchuan-bank.example/",
+     "where": "「暴露面清单」I13",
+     "attributes": {
+      "url_kind": "web",
+      "title": "信用卡 H5"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "filing_number",
+     "value": "沪ICP备2022598510号-3",
+     "where": "「暴露面清单」J13",
+     "attributes": {
+      "filing_kind": "icp"
+     },
+     "fictional_grade": "C",
+     "normalized": "icp:沪ICP备2022598510号-3"
+    },
+    {
+     "type": "certificate",
+     "value": "67999aa85fd5325dd370bd5677611958d173c00711ac3ace0aeea3ea907ab9fc",
+     "where": "「暴露面清单」K13",
+     "attributes": {
+      "purpose": "tls_server",
+      "subject_cn": "h5.lanchuan-bank.example"
+     },
+     "fictional_grade": "A",
+     "normalized": "sha256:67999aa85fd5325dd370bd5677611958d173c00711ac3ace0aeea3ea907ab9fc"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "scan/openapi_mbank_gateway.json",
+   "appendix_b": "开发工具导出",
+   "format": "openapi",
+   "scenario": "手机银行网关 OpenAPI JSON：业务接口路径带虚构单位缩写前缀，请求示例里留有应用密钥",
+   "features": [
+    "key_path_config"
+   ],
+   "planted": [
+    {
+     "type": "url",
+     "value": "https://mapi.lanchuan-bank.example",
+     "where": "servers[0].url",
+     "attributes": {
+      "url_kind": "api_base"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "mapi.lanchuan-bank.example",
+     "where": "servers[0].url",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "credential",
+     "value": "28fa40ee571a612ea4641a73dabc5ba3",
+     "where": "POST /lcb-report/api/v2/export/download 请求示例 app_secret",
+     "attributes": {
+      "credential_kind": "app_secret"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "web_path",
+     "value": "/lcb-report/api/v2/export/download",
+     "where": "paths 键 /lcb-report/api/v2/export/download（站点见 servers[0].url）",
+     "attributes": {
+      "kind": "api",
+      "methods": "POST"
+     },
+     "fictional_grade": "A",
+     "normalized": "mapi.lanchuan-bank.example#/lcb-report/api/v2/export/download"
+    },
+    {
+     "type": "web_path",
+     "value": "/lcb-risk/api/v2/rule/list",
+     "where": "paths 键 /lcb-risk/api/v2/rule/list（站点见 servers[0].url）",
+     "attributes": {
+      "kind": "api",
+      "methods": "GET"
+     },
+     "fictional_grade": "A",
+     "normalized": "mapi.lanchuan-bank.example#/lcb-risk/api/v2/rule/list"
+    },
+    {
+     "type": "web_path",
+     "value": "/lcb-card/api/v2/limit/adjust",
+     "where": "paths 键 /lcb-card/api/v2/limit/adjust（站点见 servers[0].url）",
+     "attributes": {
+      "kind": "api",
+      "methods": "GET"
+     },
+     "fictional_grade": "A",
+     "normalized": "mapi.lanchuan-bank.example#/lcb-card/api/v2/limit/adjust"
+    },
+    {
+     "type": "web_path",
+     "value": "/lcb-loan/api/v1/apply/submit",
+     "where": "paths 键 /lcb-loan/api/v1/apply/submit（站点见 servers[0].url）",
+     "attributes": {
+      "kind": "api",
+      "methods": "GET"
+     },
+     "fictional_grade": "A",
+     "normalized": "mapi.lanchuan-bank.example#/lcb-loan/api/v1/apply/submit"
+    },
+    {
+     "type": "web_path",
+     "value": "/lcb-teller/api/v1/txn/reverse",
+     "where": "paths 键 /lcb-teller/api/v1/txn/reverse（站点见 servers[0].url）",
+     "attributes": {
+      "kind": "api",
+      "methods": "GET"
+     },
+     "fictional_grade": "A",
+     "normalized": "mapi.lanchuan-bank.example#/lcb-teller/api/v1/txn/reverse"
+    }
+   ],
+   "risks": [
+    "plaintext_credential"
+   ]
+  },
+  {
+   "path": "mobile/android/AndroidManifest.xml",
+   "appendix_b": "结构化配置",
+   "format": "xml",
+   "scenario": "手机银行 Android 工程的 AndroidManifest.xml：包名、第三方 SDK 标识、微信 AppID、深链与可调试可备份开关",
+   "features": [],
+   "planted": [
+    {
+     "type": "app_id",
+     "value": "com.lanchuan.mbank",
+     "where": "manifest 根元素 package 属性",
+     "attributes": {
+      "id_kind": "package",
+      "platform": "android"
+     },
+     "fictional_grade": "C",
+     "normalized": "android:com.lanchuan.mbank"
+    },
+    {
+     "type": "mobile_app",
+     "value": "澜川掌银",
+     "where": "application@android:label",
+     "attributes": {
+      "platform": "android",
+      "version": "5.8.2",
+      "debuggable": true,
+      "allow_backup": true
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "app_id",
+     "value": "wxe938e4ef01215e15",
+     "where": "meta-data WX_APPID",
+     "attributes": {
+      "id_kind": "appid",
+      "role": "wechat_open_platform"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wxe938e4ef01215e15"
+    },
+    {
+     "type": "app_id",
+     "value": "f98a9d38c42683a92a2d8aa1",
+     "where": "meta-data UMENG_APPKEY",
+     "attributes": {
+      "id_kind": "sdk_key",
+      "vendor": "umeng"
+     },
+     "fictional_grade": "C",
+     "normalized": "umeng:f98a9d38c42683a92a2d8aa1"
+    },
+    {
+     "type": "app_id",
+     "value": "9254430994bf9bbc5e65986b9dc5bdbe",
+     "where": "meta-data com.amap.api.v2.apikey",
+     "attributes": {
+      "id_kind": "sdk_key",
+      "vendor": "amap"
+     },
+     "fictional_grade": "C",
+     "normalized": "amap:9254430994bf9bbc5e65986b9dc5bdbe"
+    },
+    {
+     "type": "app_id",
+     "value": "b23a3a14b8953bce25f21bf0",
+     "where": "meta-data JPUSH_APPKEY",
+     "attributes": {
+      "id_kind": "sdk_key",
+      "vendor": "jpush"
+     },
+     "fictional_grade": "C",
+     "normalized": "jpush:b23a3a14b8953bce25f21bf0"
+    },
+    {
+     "type": "domain",
+     "value": "m.lanchuan-bank.example",
+     "where": "DeepLinkActivity 的 https data 元素",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "web_path",
+     "value": "/app/open",
+     "where": "data@android:pathPrefix（站点见 android:host）",
+     "attributes": {
+      "kind": "page"
+     },
+     "fictional_grade": "A",
+     "normalized": "m.lanchuan-bank.example#/app/open"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "mobile/android/build.gradle.kts",
+   "appendix_b": "源代码与脚本",
+   "format": "kt",
+   "scenario": "手机银行 Android 模块的 Kotlin DSL 构建脚本：签名口令与微信开放平台 AppSecret 写在脚本里，同时有包名、SDK 标识与自有深链基址",
+   "features": [],
+   "planted": [
+    {
+     "type": "app_id",
+     "value": "com.lanchuan.mbank",
+     "where": "applicationId 与 namespace",
+     "attributes": {
+      "id_kind": "package",
+      "platform": "android"
+     },
+     "fictional_grade": "C",
+     "normalized": "android:com.lanchuan.mbank"
+    },
+    {
+     "type": "app_id",
+     "value": "wxe938e4ef01215e15",
+     "where": "buildConfigField WX_APPID",
+     "attributes": {
+      "id_kind": "appid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wxe938e4ef01215e15"
+    },
+    {
+     "type": "app_id",
+     "value": "f98a9d38c42683a92a2d8aa1",
+     "where": "manifestPlaceholders UMENG_APPKEY",
+     "attributes": {
+      "id_kind": "sdk_key",
+      "vendor": "umeng"
+     },
+     "fictional_grade": "C",
+     "normalized": "umeng:f98a9d38c42683a92a2d8aa1"
+    },
+    {
+     "type": "app_id",
+     "value": "9254430994bf9bbc5e65986b9dc5bdbe",
+     "where": "manifestPlaceholders AMAP_KEY",
+     "attributes": {
+      "id_kind": "sdk_key",
+      "vendor": "amap"
+     },
+     "fictional_grade": "C",
+     "normalized": "amap:9254430994bf9bbc5e65986b9dc5bdbe"
+    },
+    {
+     "type": "url",
+     "value": "https://mapi.lanchuan-bank.example/",
+     "where": "buildConfigField API_BASE",
+     "attributes": {
+      "url_kind": "api_base"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "url",
+     "value": "lanchuanapp://card",
+     "where": "buildConfigField DEEPLINK_BASE",
+     "attributes": {
+      "url_kind": "deeplink"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "credential",
+     "value": "eec1f2b33558fcab2eb8d20bd868f20d",
+     "where": "buildConfigField WX_APPSECRET",
+     "attributes": {
+      "credential_kind": "app_secret"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "credential",
+     "value": "!LpQ-C3NYPn#qy",
+     "where": "signingConfigs.release 的 storePassword 与 keyPassword",
+     "attributes": {
+      "credential_kind": "keystore_password"
+     },
+     "fictional_grade": "A"
+    }
+   ],
+   "risks": [
+    "plaintext_credential",
+    "password_reuse"
+   ]
+  },
+  {
+   "path": "mobile/android/keystore.properties",
+   "appendix_b": "结构化配置",
+   "format": "properties",
+   "scenario": "Android 发布签名配置 keystore.properties，签名库口令与 build.gradle.kts 中硬编码的口令相同",
+   "features": [
+    "key_path_config"
+   ],
+   "planted": [
+    {
+     "type": "credential",
+     "value": "!LpQ-C3NYPn#qy",
+     "where": "storePassword 与 keyPassword",
+     "note": "与 mobile/android/build.gradle.kts 中的口令相同",
+     "attributes": {
+      "credential_kind": "keystore_password"
+     },
+     "fictional_grade": "A"
+    }
+   ],
+   "risks": [
+    "plaintext_credential",
+    "password_reuse"
+   ]
+  },
+  {
+   "path": "mobile/ios/Info.plist",
+   "appendix_b": "结构化配置",
+   "format": "plist",
+   "scenario": "手机银行 iOS 工程的 Info.plist：Bundle ID、微信 URL scheme 与自有深链（lanchuanapp://）、Team ID、SDK 标识，ATS 对网关域名放行明文",
+   "features": [],
+   "planted": [
+    {
+     "type": "app_id",
+     "value": "com.lanchuan.mbank",
+     "where": "CFBundleIdentifier",
+     "attributes": {
+      "id_kind": "bundle",
+      "platform": "ios"
+     },
+     "fictional_grade": "C",
+     "normalized": "ios:com.lanchuan.mbank"
+    },
+    {
+     "type": "mobile_app",
+     "value": "澜川掌银",
+     "where": "CFBundleDisplayName",
+     "attributes": {
+      "platform": "ios",
+      "version": "5.8.2"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "app_id",
+     "value": "wxe938e4ef01215e15",
+     "where": "CFBundleURLTypes 的 wechat scheme",
+     "attributes": {
+      "id_kind": "appid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wxe938e4ef01215e15"
+    },
+    {
+     "type": "app_id",
+     "value": "3WKMT5LLR3",
+     "where": "AppleTeamIdentifier",
+     "attributes": {
+      "id_kind": "team"
+     },
+     "fictional_grade": "C",
+     "normalized": "apple_team:3WKMT5LLR3"
+    },
+    {
+     "type": "app_id",
+     "value": "512d8967cecfc986f3f9afaf",
+     "where": "UMengAppKey",
+     "attributes": {
+      "id_kind": "sdk_key",
+      "vendor": "umeng"
+     },
+     "fictional_grade": "C",
+     "normalized": "umeng:512d8967cecfc986f3f9afaf"
+    },
+    {
+     "type": "app_id",
+     "value": "6e0dce105a448fe7801ba805910e5586",
+     "where": "AMapApiKey",
+     "attributes": {
+      "id_kind": "sdk_key",
+      "vendor": "amap"
+     },
+     "fictional_grade": "C",
+     "normalized": "amap:6e0dce105a448fe7801ba805910e5586"
+    },
+    {
+     "type": "url",
+     "value": "lanchuanapp://card/apply?src=push",
+     "where": "LCDeepLinkBase",
+     "attributes": {
+      "url_kind": "deeplink"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "domain",
+     "value": "mapi.lanchuan-bank.example",
+     "where": "NSExceptionDomains 键",
+     "fictional_grade": "A"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "mobile/mp/wechat/project.config.json",
+   "appendix_b": "结构化配置",
+   "format": "json",
+   "scenario": "微信开发者工具的小程序 project.config.json：AppID 与关闭域名校验的开关",
+   "features": [],
+   "planted": [
+    {
+     "type": "app_id",
+     "value": "wx39cb0967f63b9b25",
+     "where": "appid",
+     "attributes": {
+      "id_kind": "appid",
+      "platform": "wechat"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wx39cb0967f63b9b25"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "mobile/mp/wechat/app.json",
+   "appendix_b": "结构化配置",
+   "format": "json",
+   "scenario": "微信小程序 app.json：页面清单、导航栏标题（小程序名称）与第三方插件的提供方 AppID",
+   "features": [],
+   "planted": [
+    {
+     "type": "mini_program",
+     "value": "澜川银行信用卡中心",
+     "where": "window.navigationBarTitleText",
+     "attributes": {
+      "platform": "wechat",
+      "mp_kind": "mini_program"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "app_id",
+     "value": "wx32ce1a82a8d2ecc5",
+     "where": "plugins.live-player-plugin.provider",
+     "attributes": {
+      "id_kind": "appid",
+      "role": "plugin_provider"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wx32ce1a82a8d2ecc5"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "mobile/mp/wechat/ext.json",
+   "appendix_b": "结构化配置",
+   "format": "json",
+   "scenario": "第三方平台代开发小程序的 ext.json：extAppid 与后台合法域名清单",
+   "features": [],
+   "planted": [
+    {
+     "type": "app_id",
+     "value": "wx39cb0967f63b9b25",
+     "where": "extAppid",
+     "attributes": {
+      "id_kind": "appid",
+      "platform": "wechat"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wx39cb0967f63b9b25"
+    },
+    {
+     "type": "domain",
+     "value": "mapi.lanchuan-bank.example",
+     "where": "ext.apiBase",
+     "attributes": {
+      "role": "mp_legal_domain"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "h5.lanchuan-bank.example",
+     "where": "ext.h5Domain",
+     "attributes": {
+      "role": "mp_legal_domain"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "upload.lanchuan-bank.example",
+     "where": "ext.uploadDomain",
+     "attributes": {
+      "role": "mp_legal_domain"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "ws.lanchuan-bank.example",
+     "where": "ext.socketDomain",
+     "attributes": {
+      "role": "mp_legal_domain"
+     },
+     "fictional_grade": "A"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "mobile/公众号运营交接文档.docx",
+   "appendix_b": "Office 新格式",
+   "format": "docx",
+   "scenario": "新媒体运营交接文档：服务号、订阅号、视频号、生活号、小程序的 AppID 与 AppSecret、回调 Token、运营人员联系方式与备案号",
+   "features": [
+    "doc_properties"
+   ],
+   "planted": [
+    {
+     "type": "official_account",
+     "value": "澜川银行信用卡",
+     "where": "一、账号概览 第 2 行",
+     "attributes": {
+      "platform": "wechat",
+      "account_type": "service",
+      "verified": true
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "official_account",
+     "value": "澜川银行财富",
+     "where": "一、账号概览 第 3 行",
+     "attributes": {
+      "platform": "wechat",
+      "account_type": "subscription"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "official_account",
+     "value": "澜川银行金融课堂",
+     "where": "一、账号概览 第 4 行",
+     "attributes": {
+      "platform": "wechat",
+      "account_type": "video_channel"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "official_account",
+     "value": "澜川银行生活号",
+     "where": "一、账号概览 第 5 行",
+     "attributes": {
+      "platform": "alipay"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "mini_program",
+     "value": "澜川银行信用卡中心（微信小程序）",
+     "where": "一、账号概览 第 6 行",
+     "attributes": {
+      "platform": "wechat",
+      "mp_kind": "mini_program"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "mini_program",
+     "value": "澜川设备巡检（企业微信自建应用）",
+     "where": "一、账号概览 第 8 行",
+     "attributes": {
+      "platform": "wecom",
+      "mp_kind": "workplace_app"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "app_id",
+     "value": "wxd36a1bfd0231f695",
+     "where": "一、账号概览 第 2 行",
+     "attributes": {
+      "id_kind": "appid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wxd36a1bfd0231f695"
+    },
+    {
+     "type": "app_id",
+     "value": "wxa414e63480b9bc76",
+     "where": "一、账号概览 第 3 行",
+     "attributes": {
+      "id_kind": "appid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wxa414e63480b9bc76"
+    },
+    {
+     "type": "app_id",
+     "value": "2017809974996826",
+     "where": "一、账号概览 第 5 行",
+     "attributes": {
+      "id_kind": "appid",
+      "platform": "alipay"
+     },
+     "fictional_grade": "C",
+     "normalized": "alipay:2017809974996826"
+    },
+    {
+     "type": "app_id",
+     "value": "wx39cb0967f63b9b25",
+     "where": "一、账号概览 第 6 行",
+     "attributes": {
+      "id_kind": "appid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wx39cb0967f63b9b25"
+    },
+    {
+     "type": "mobile_app",
+     "value": "澜川掌银",
+     "where": "一、账号概览 第 7 行",
+     "attributes": {
+      "platform": "android"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "app_id",
+     "value": "wxe938e4ef01215e15",
+     "where": "一、账号概览 第 7 行",
+     "attributes": {
+      "id_kind": "appid",
+      "role": "wechat_open_platform"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wxe938e4ef01215e15"
+    },
+    {
+     "type": "app_id",
+     "value": "ww77701f194aad3714",
+     "where": "一、账号概览 第 8 行",
+     "attributes": {
+      "id_kind": "corp"
+     },
+     "fictional_grade": "C",
+     "normalized": "wecom:ww77701f194aad3714"
+    },
+    {
+     "type": "credential",
+     "value": "f39b1497f48b3bca9c4d423b5819918a",
+     "where": "二、密钥表 服务号 AppSecret",
+     "attributes": {
+      "credential_kind": "app_secret"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "credential",
+     "value": "2284b0c0aa050e219cf66755fb958b12",
+     "where": "二、密钥表 订阅号 AppSecret",
+     "attributes": {
+      "credential_kind": "app_secret"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "credential",
+     "value": "ab71784f4cb04f1bcfef21a3be3b4a4a",
+     "where": "二、密钥表 小程序 AppSecret",
+     "attributes": {
+      "credential_kind": "app_secret"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "credential",
+     "value": "6c46fa762d74f80716d22f82",
+     "where": "二、密钥表 回调 Token",
+     "attributes": {
+      "credential_kind": "callback_token"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "credential",
+     "value": "W2HoNDJHFZldCsYjbzLHXs82gGmDR3SwIvDyjZceqh7",
+     "where": "二、密钥表 EncodingAESKey",
+     "attributes": {
+      "credential_kind": "encoding_aes_key"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "url",
+     "value": "https://wx.lanchuan-bank.example/callback/service",
+     "where": "二、服务器配置 回调地址",
+     "attributes": {
+      "url_kind": "callback"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "person",
+     "value": "陶桂",
+     "where": "交接说明与三、运营人员"
+    },
+    {
+     "type": "person",
+     "value": "邱梓军",
+     "where": "交接说明与三、运营人员"
+    },
+    {
+     "type": "person",
+     "value": "莫霞宇",
+     "where": "三、运营人员"
+    },
+    {
+     "type": "social_account",
+     "value": "wxid_okrwso7hkjogz",
+     "where": "三、运营人员 第 2 行",
+     "attributes": {
+      "id_kind": "wxid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wxid_okrwso7hkjogz"
+    },
+    {
+     "type": "social_account",
+     "value": "wxid_vnbcmlsmo5s0g",
+     "where": "三、运营人员 第 3 行",
+     "attributes": {
+      "id_kind": "wxid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wxid_vnbcmlsmo5s0g"
+    },
+    {
+     "type": "social_account",
+     "value": "2153618442",
+     "where": "三、运营人员 第 2 行",
+     "attributes": {
+      "id_kind": "uin"
+     },
+     "fictional_grade": "C",
+     "normalized": "qq:2153618442"
+    },
+    {
+     "type": "social_account",
+     "value": "3193484176",
+     "where": "三、运营人员 第 3 行",
+     "attributes": {
+      "id_kind": "uin"
+     },
+     "fictional_grade": "C",
+     "normalized": "qq:3193484176"
+    },
+    {
+     "type": "social_account",
+     "value": "lanchuan_service94",
+     "where": "三、运营人员 下方段落（官方微博）",
+     "attributes": {
+      "id_kind": "custom_id"
+     },
+     "fictional_grade": "N",
+     "normalized": "weibo:lanchuan_service94"
+    },
+    {
+     "type": "social_account",
+     "value": "lanchuan_wealth19",
+     "where": "三、运营人员 下方段落（官方抖音号）",
+     "attributes": {
+      "id_kind": "custom_id"
+     },
+     "fictional_grade": "N",
+     "normalized": "douyin:lanchuan_wealth19"
+    },
+    {
+     "type": "chat_group",
+     "value": "5046293908@chatroom",
+     "where": "四、值班群 企业微信客服群",
+     "attributes": {
+      "platform": "wechat"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:5046293908@chatroom"
+    },
+    {
+     "type": "chat_group",
+     "value": "澜川安全巡检群",
+     "where": "四、值班群 群名",
+     "attributes": {
+      "platform": "wechat"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "chat_group",
+     "value": "8782853370",
+     "where": "四、值班群 QQ 应急群",
+     "attributes": {
+      "platform": "qq"
+     },
+     "fictional_grade": "C",
+     "normalized": "qq:8782853370"
+    },
+    {
+     "type": "filing_number",
+     "value": "沪ICP备2023648240号-1",
+     "where": "五、备案与资质 第 2 行",
+     "attributes": {
+      "filing_kind": "icp"
+     },
+     "fictional_grade": "C",
+     "normalized": "icp:沪ICP备2023648240号-1"
+    },
+    {
+     "type": "filing_number",
+     "value": "沪公网安备31010111401158号",
+     "where": "五、备案与资质 第 3 行",
+     "attributes": {
+      "filing_kind": "psb"
+     },
+     "fictional_grade": "C",
+     "normalized": "psb:沪公网安备31010111401158号"
+    },
+    {
+     "type": "filing_number",
+     "value": "B2-20210550",
+     "where": "五、备案与资质 第 4 行",
+     "attributes": {
+      "filing_kind": "telecom_license"
+     },
+     "fictional_grade": "C",
+     "normalized": "telecom_license:B2-20210550"
+    },
+    {
+     "type": "filing_number",
+     "value": "2020SR8278918",
+     "where": "五、备案与资质 第 5 行",
+     "attributes": {
+      "filing_kind": "softcopyright"
+     },
+     "fictional_grade": "C",
+     "normalized": "softcopyright:2020SR8278918"
+    },
+    {
+     "type": "domain",
+     "value": "wx.lanchuan-bank.example",
+     "where": "二、服务器配置 回调地址与五、备案表",
+     "fictional_grade": "A"
+    }
+   ],
+   "risks": [
+    "plaintext_credential"
+   ]
+  },
+  {
+   "path": "cloud/kubeconfig",
+   "appendix_b": "结构化配置",
+   "format": "yaml",
+   "scenario": "运维人员保存的生产 Kubernetes 集群 kubeconfig：system:masters 管理员证书与私钥内嵌，另有只读服务账号 JWT",
+   "features": [
+    "key_path_config"
+   ],
+   "planted": [
+    {
+     "type": "k8s_cluster",
+     "value": "lanchuan-prod-k8s",
+     "where": "clusters[0].name",
+     "attributes": {
+      "distribution": "kubernetes",
+      "environment": "prod"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "url",
+     "value": "https://10.12.8.10:6443",
+     "where": "clusters[0].cluster.server",
+     "attributes": {
+      "url_kind": "api_base"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "account",
+     "value": "kubernetes-admin",
+     "where": "users[0].name（上下文 contexts[0]）",
+     "attributes": {
+      "account_kind": "service",
+      "privileged": true
+     },
+     "fictional_grade": "A",
+     "normalized": "kubernetes-admin@10.12.8.10:6443/tcp"
+    },
+    {
+     "type": "user_group",
+     "value": "system:masters",
+     "where": "文件头注释：客户端证书主体的 O 字段",
+     "fictional_grade": "A",
+     "normalized": "system:masters@10.12.8.10:6443/tcp"
+    },
+    {
+     "type": "private_key",
+     "value": "LS0tLS1CRUdJTiBFQyBQUklWQVRFIEtFWS0tLS0tCk1IY0NBUUVFSUR2RmF2VlZZT1NtWkhNelJWSE9rS24rL2JuMktoVzJ0VktXWmxXN0E4TDBvQW9HQ0NxR1NNNDkKQXdFSG9VUURRZ0FFN244cHd6VHdVL1UzZHIzL251WDFtZlU5QnlYeFlNd0gzSGlYNXY5M1ozSHp2TWdQaDhTQgp3eGhMZnlaN1k3MnRja0lxWm1ocktZcnpwdlBqeFEvUExRPT0KLS0tLS1FTkQgRUMgUFJJVkFURSBLRVktLS0tLQo=",
+     "where": "users[0].user.client-key-data",
+     "note": "base64 解码得到 SEC1 EC 私钥 PEM",
+     "fictional_grade": "A",
+     "normalized": "SHA256:8P9a2lvqTZwve+WpyK1DOoKir/gIISkatKFraTzQTYQ"
+    },
+    {
+     "type": "certificate",
+     "value": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUNYVENDQWdPZ0F3SUJBZ0lRV2c2QmJXVVk2S3J4cXFWelpYdno5akFLQmdncWhrak9QUVFEQWpCNE1Rc3cKQ1FZRFZRUUdFd0pEVGpFdE1Dc0dBMVVFQ2d3azVyNmM1YmVkNVpXRzVMaWE2Wk8yNktHTTZJS2g1THU5NXB5Sgo2Wm1RNVlXczVZKzRNU1V3SXdZRFZRUUxEQnhVUlZOVUlGTkJUVkJNUlNBdElFWkpRMVJKVDA1QlRDQkVRVlJCCk1STXdFUVlEVlFRRERBcHJkV0psY201bGRHVnpNQjRYRFRJME1EVXlNREF4TXpBd01Gb1hEVE0wTURVeE9EQXgKTXpBd01Gb3dhREVMTUFrR0ExVUVCaE1DUTA0eEZ6QVZCZ05WQkFvTURuTjVjM1JsYlRwdFlYTjBaWEp6TVNVdwpJd1lEVlFRTERCeFVSVk5VSUZOQlRWQk1SU0F0SUVaSlExUkpUMDVCVENCRVFWUkJNUmt3RndZRFZRUUREQkJyCmRXSmxjbTVsZEdWekxXRmtiV2x1TUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFN244cHd6VHcKVS9VM2RyMy9udVgxbWZVOUJ5WHhZTXdIM0hpWDV2OTNaM0h6dk1nUGg4U0J3eGhMZnlaN1k3MnRja0lxWm1ocgpLWXJ6cHZQanhRL1BMYU4vTUgwd0RBWURWUjBUQVFIL0JBSXdBREFPQmdOVkhROEJBZjhFQkFNQ0I0QXdIUVlEClZSMGxCQll3RkFZSUt3WUJCUVVIQXdFR0NDc0dBUVVGQndNQ01CMEdBMVVkRGdRV0JCUWpEV3F4QlRiZUluTmEKVnB5K2VkRmwrc1lpQ2pBZkJnTlZIU01FR0RBV2dCUnpxSTN0SEFKN2piUXB5eExFWFZCRXFpTHhNekFLQmdncQpoa2pPUFFRREFnTklBREJGQWlBZWFiQ0x1MVZubWMrNWZYQ0ttSGt5N0VyaXhHazZySXBCaFRUVWhGUkdjd0loCkFJWmhDODNVZ2xnWGR4TjBVZUVGQVJhNFd0TWxFSGF4c3Q3Nkc4NWZ4aGRBCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K",
+     "where": "users[0].user.client-certificate-data",
+     "attributes": {
+      "purpose": "client_auth",
+      "subject_cn": "kubernetes-admin"
+     },
+     "fictional_grade": "A",
+     "normalized": "sha256:9502c7d1ad89ed8485aa080921399c79fa315065e94f03406b6441311327e842"
+    },
+    {
+     "type": "certificate",
+     "value": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUNVakNDQWZlZ0F3SUJBZ0lRV0pWRTQ5SW5GQ1hvS3FZbFk0bVp6akFLQmdncWhrak9QUVFEQWpCNE1Rc3cKQ1FZRFZRUUdFd0pEVGpFdE1Dc0dBMVVFQ2d3azVyNmM1YmVkNVpXRzVMaWE2Wk8yNktHTTZJS2g1THU5NXB5Sgo2Wm1RNVlXczVZKzRNU1V3SXdZRFZRUUxEQnhVUlZOVUlGTkJUVkJNUlNBdElFWkpRMVJKVDA1QlRDQkVRVlJCCk1STXdFUVlEVlFRRERBcHJkV0psY201bGRHVnpNQjRYRFRJME1EVXlNREF4TXpBd01Gb1hEVE0wTURVeE9EQXgKTXpBd01Gb3dlREVMTUFrR0ExVUVCaE1DUTA0eExUQXJCZ05WQkFvTUpPYStuT1czbmVXVmh1UzRtdW1UdHVpaApqT2lDb2VTN3ZlYWNpZW1aa09XRnJPV1B1REVsTUNNR0ExVUVDd3djVkVWVFZDQlRRVTFRVEVVZ0xTQkdTVU5VClNVOU9RVXdnUkVGVVFURVRNQkVHQTFVRUF3d0thM1ZpWlhKdVpYUmxjekJaTUJNR0J5cUdTTTQ5QWdFR0NDcUcKU000OUF3RUhBMElBQkVTZk9nSFhTVlQ5cWpFVEs5eVJzdmx0S2RiSDVLZG1YUUFUNXBQbkxNc3NQTEV6dDBXLwpGSWkzakFVRDlLWUhnSzlpRjA0cFRLc0thU3VzUmxyL0xXMmpZekJoTUE4R0ExVWRFd0VCL3dRRk1BTUJBZjh3CkRnWURWUjBQQVFIL0JBUURBZ0dHTUIwR0ExVWREZ1FXQkJSenFJM3RIQUo3amJRcHl4TEVYVkJFcWlMeE16QWYKQmdOVkhTTUVHREFXZ0JSenFJM3RIQUo3amJRcHl4TEVYVkJFcWlMeE16QUtCZ2dxaGtqT1BRUURBZ05KQURCRwpBaUVBdmJOeWQvZWsxbFVicTNQYmZPQVRHTmhDM1hEMklyRC9MUVlSQzdOdDM0TUNJUUROT1ZJL0JKTUtBZTRRCmxFUnNMRk5YTmdPSlVUOFIycmdtZmRmMjBMajVkUT09Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K",
+     "where": "clusters[0].cluster.certificate-authority-data",
+     "attributes": {
+      "purpose": "ca"
+     },
+     "fictional_grade": "A",
+     "normalized": "sha256:a7fe79b1e555deb37a30d5d60d62d0e8b3b9bfe78dbca8d8300d9f07d16b34b0"
+    },
+    {
+     "type": "credential",
+     "value": "eyJhbGciOiJSUzI1NiIsImtpZCI6Ijg5ODZlM2ZjZWM4N2VkOWQifQ.eyJpc3MiOiJrdWJlcm5ldGVzL3NlcnZpY2VhY2NvdW50Iiwia3ViZXJuZXRlcy5pby9zZXJ2aWNlYWNjb3VudC9uYW1lc3BhY2UiOiJvcHMiLCJrdWJlcm5ldGVzLmlvL3NlcnZpY2VhY2NvdW50L3NlcnZpY2UtYWNjb3VudC5uYW1lIjoib3BzLXJlYWRvbmx5Iiwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50Om9wczpvcHMtcmVhZG9ubHkifQ.um7MHzOuQFbwBtfMDesfC_tFub94r13KYj3IGcf7X2M",
+     "where": "users[1].user.token",
+     "attributes": {
+      "credential_kind": "jwt"
+     },
+     "fictional_grade": "A"
+    }
+   ],
+   "risks": [
+    "plaintext_credential",
+    "privileged_account_exposure"
+   ]
+  },
+  {
+   "path": "cloud/prod-infra.tfstate",
+   "appendix_b": "开发工具导出",
+   "format": "tfstate",
+   "scenario": "生产环境 Terraform 状态文件：AWS 与阿里云资源 ID、公开读的对象存储桶、IAM 访问密钥与 RDS 账号口令明文",
+   "features": [
+    "key_path_config"
+   ],
+   "planted": [
+    {
+     "type": "cloud_account",
+     "value": "123456789012",
+     "where": "data.aws_caller_identity.current.account_id",
+     "attributes": {
+      "alias": "prod"
+     },
+     "fictional_grade": "A",
+     "normalized": "aws:account:123456789012"
+    },
+    {
+     "type": "cloud_account",
+     "value": "1557472345428501",
+     "where": "data.alicloud_account.current.id",
+     "fictional_grade": "C",
+     "normalized": "aliyun:account:1557472345428501"
+    },
+    {
+     "type": "cloud_resource",
+     "value": "i-358bb77ff81351dc7",
+     "where": "aws_instance.web01 的 id",
+     "attributes": {
+      "region": "us-east-1"
+     },
+     "fictional_grade": "A",
+     "normalized": "aws:instance:i-358bb77ff81351dc7"
+    },
+    {
+     "type": "cloud_resource",
+     "value": "arn:aws:iam::123456789012:user/terraform-ci",
+     "where": "data.aws_caller_identity.current.arn",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "cloud_resource",
+     "value": "arn:aws:s3:::fictional-lanchuan-core-backup",
+     "where": "aws_s3_bucket.backup.arn",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "cloud_resource",
+     "value": "sg-bp1os4mwtkcdembj9m95",
+     "where": "alicloud_security_group.web 的 id",
+     "fictional_grade": "C",
+     "normalized": "aliyun:security_group:sg-bp1os4mwtkcdembj9m95"
+    },
+    {
+     "type": "cloud_resource",
+     "value": "vpc-bp140yojmn5hvxxn8mj1",
+     "where": "alicloud_security_group.web 的 vpc_id",
+     "fictional_grade": "C",
+     "normalized": "aliyun:vpc:vpc-bp140yojmn5hvxxn8mj1"
+    },
+    {
+     "type": "cloud_resource",
+     "value": "rm-bp1v185v00484df0y13t",
+     "where": "alicloud_db_instance.core 的 id",
+     "fictional_grade": "C",
+     "normalized": "aliyun:rds:rm-bp1v185v00484df0y13t"
+    },
+    {
+     "type": "object_bucket",
+     "value": "fictional-lanchuan-core-backup",
+     "where": "aws_s3_bucket.backup 的 bucket",
+     "attributes": {
+      "acl": "public-read",
+      "public_read": true
+     },
+     "fictional_grade": "A",
+     "normalized": "aws-s3:fictional-lanchuan-core-backup"
+    },
+    {
+     "type": "object_bucket",
+     "value": "fictional-lanchuan-logs",
+     "where": "alicloud_oss_bucket.logs 的 bucket",
+     "attributes": {
+      "acl": "private"
+     },
+     "fictional_grade": "A",
+     "normalized": "aliyun-oss:fictional-lanchuan-logs"
+    },
+    {
+     "type": "domain",
+     "value": "rm-bp1v185v00484df0y13t.mysql.rds.aliyuncs.com.example",
+     "where": "alicloud_db_instance.core 的 connection_string",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.8.21",
+     "where": "aws_instance.web01 的 private_ip",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "access_key",
+     "value": "AKIAIOSFODNN7EXAMPLE",
+     "where": "aws_iam_access_key.ci 的 id",
+     "attributes": {
+      "provider": "aws",
+      "key_kind": "ak_id"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "access_key",
+     "value": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+     "where": "aws_iam_access_key.ci 的 secret",
+     "attributes": {
+      "provider": "aws"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "credential",
+     "value": "-nvLHzN5Mh3z7I&Q",
+     "where": "alicloud_db_instance.core 的 account_password",
+     "attributes": {
+      "credential_kind": "password"
+     },
+     "fictional_grade": "A"
+    }
+   ],
+   "risks": [
+    "plaintext_credential"
+   ]
+  },
+  {
+   "path": "ops/ssh/authorized_keys",
+   "appendix_b": "密钥与证书",
+   "format": "authorized_keys",
+   "scenario": "堡垒机上 root 账号的 authorized_keys：三把 SSH 公钥带来源网段与强制命令限制，公钥本身不是秘密",
+   "features": [],
+   "planted": [
+    {
+     "type": "public_key",
+     "value": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG9MVilOy2D3Z7aIpohUapljSKB4YeL00tveiWGYSqIz wy.ops@lc-ops-01",
+     "where": "第 1 条（运维账号，限 10.12.30.0/24 登录）",
+     "attributes": {
+      "algo": "ed25519",
+      "usage": "authorized"
+     },
+     "fictional_grade": "A",
+     "normalized": "SHA256:fMcS6i9W2WA2iL6xIBxj/3FJPNYMtPCJiAIFCpYCS8A"
+    },
+    {
+     "type": "public_key",
+     "value": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIXFeQfLea9IVVaReAhnUgQZrpakUF+IWS00M5CUpUDf deploy@lc-ci-01",
+     "where": "第 2 条（发布账号，强制命令）",
+     "attributes": {
+      "algo": "ed25519",
+      "usage": "authorized"
+     },
+     "fictional_grade": "A",
+     "normalized": "SHA256:adfSWDjmWCinddPx2McMSERMLybjB4AfTMcZcmz24RQ"
+    },
+    {
+     "type": "public_key",
+     "value": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBO/tub/DoSFJZedSV3pQlFbnqabHx+MdGVWGDnZw5KB6nCaLMGiqiZ2qPMIsD99P83uVJMMIPEAlr9k7z+nHPTQ= backup@lc-nas-01",
+     "where": "第 3 条（备份账号）",
+     "attributes": {
+      "algo": "ecdsa",
+      "usage": "authorized"
+     },
+     "fictional_grade": "A",
+     "normalized": "SHA256:wdXvWGebiIvjawsgO48/hbm3VOEbaMOTVcHfJikOyG0"
+    },
+    {
+     "type": "cidr",
+     "value": "10.12.30.0/24",
+     "where": "第 1 条的 from= 选项",
+     "fictional_grade": "A"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "logs/bastion-sshd.log",
+   "appendix_b": "纯文本与日志",
+   "format": "log",
+   "scenario": "堡垒机 sshd 的 auth 日志片段：root 与发布账号用公钥登录并记录了公钥指纹，另有来自外部地址的暴力破解尝试",
+   "features": [],
+   "planted": [
+    {
+     "type": "public_key",
+     "value": "SHA256:fMcS6i9W2WA2iL6xIBxj/3FJPNYMtPCJiAIFCpYCS8A",
+     "where": "第 1 条 Accepted publickey 行（root）",
+     "attributes": {
+      "algo": "ed25519"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "public_key",
+     "value": "SHA256:adfSWDjmWCinddPx2McMSERMLybjB4AfTMcZcmz24RQ",
+     "where": "第 2 条 Accepted publickey 行（deploy）",
+     "attributes": {
+      "algo": "ed25519"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "public_key",
+     "value": "SHA256:wdXvWGebiIvjawsgO48/hbm3VOEbaMOTVcHfJikOyG0",
+     "where": "第 4 条 Accepted publickey 行（backup）",
+     "attributes": {
+      "algo": "ecdsa"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "account",
+     "value": "root",
+     "where": "第 1 条 Accepted publickey for root",
+     "attributes": {
+      "account_kind": "ssh",
+      "privileged": true
+     },
+     "fictional_grade": "A",
+     "normalized": "root@bastion01"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.30.5",
+     "where": "第 1 条",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "ip",
+     "value": "198.51.100.77",
+     "where": "第 3 条（失败的口令登录，来源为外部地址）",
+     "attributes": {
+      "party": "attacker"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "host",
+     "value": "bastion01",
+     "where": "每行的主机名字段",
+     "fictional_grade": "N"
+    }
+   ],
+   "risks": [
+    "privileged_account_exposure"
+   ]
+  },
+  {
+   "path": "cloud/docker-compose.yaml",
+   "appendix_b": "结构化配置",
+   "format": "yaml",
+   "scenario": "告警网关的 docker-compose：镜像来自内部仓库，数据库 root 口令与机器人 Webhook 写在环境变量里",
+   "features": [
+    "key_path_config"
+   ],
+   "planted": [
+    {
+     "type": "container_image",
+     "value": "registry.lanchuan-bank.example/platform/alert-gateway:1.4.2",
+     "where": "services.alert-gateway.image",
+     "attributes": {
+      "user": "root"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "container_image",
+     "value": "mysql:8.0",
+     "where": "services.mysql.image",
+     "fictional_grade": "A",
+     "normalized": "docker.io/library/mysql:8.0"
+    },
+    {
+     "type": "service",
+     "value": "10.12.8.30:3306/tcp",
+     "where": "DB_HOST 环境变量",
+     "attributes": {
+      "service_name": "mysql",
+      "role": "db"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "10.12.8.30:3306"
+     ],
+     "normalized": "10.12.8.30:3306/tcp"
+    },
+    {
+     "type": "database",
+     "value": "lc_alert",
+     "where": "DB_NAME 与 MYSQL_DATABASE",
+     "fictional_grade": "N"
+    },
+    {
+     "type": "account",
+     "value": "alert_app",
+     "where": "DB_USER",
+     "attributes": {
+      "account_kind": "database"
+     },
+     "fictional_grade": "A",
+     "normalized": "alert_app@10.12.8.30:3306/tcp"
+    },
+    {
+     "type": "credential",
+     "value": "ls1*@DWCCxj_0S",
+     "where": "DB_PASSWORD",
+     "attributes": {
+      "credential_kind": "password"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "credential",
+     "value": "4!YvLES1rQ_@mG",
+     "where": "MYSQL_ROOT_PASSWORD",
+     "attributes": {
+      "credential_kind": "password"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "webhook",
+     "value": "https://qyapi.weixin.example/cgi-bin/webhook/send?key=4fa683d9-45ce-4ca8-952e-8170e21bd19e",
+     "where": "WECOM_WEBHOOK",
+     "attributes": {
+      "platform": "wecom"
+     },
+     "fictional_grade": "A"
+    }
+   ],
+   "risks": [
+    "plaintext_credential",
+    "privileged_account_exposure"
+   ]
+  },
+  {
+   "path": "cloud/alert-bridge.yaml",
+   "appendix_b": "结构化配置",
+   "format": "yaml",
+   "scenario": "告警桥接服务配置：企业微信、钉钉、飞书三个机器人的 Webhook 与加签密钥，附各自对应的值班群",
+   "features": [
+    "key_path_config"
+   ],
+   "planted": [
+    {
+     "type": "webhook",
+     "value": "https://qyapi.weixin.example/cgi-bin/webhook/send?key=26e36afb-c3f5-45d8-9bc1-e4daba2edaac",
+     "where": "targets.ops-wecom.url",
+     "attributes": {
+      "platform": "wecom"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "webhook",
+     "value": "https://oapi.dingtalk.example/robot/send?access_token=8949174dc4b82f64afeef46fb4b4b3e908b6fed6301db9a45b24370c928bd621",
+     "where": "targets.oncall-dingtalk.url",
+     "attributes": {
+      "platform": "dingtalk"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "webhook",
+     "value": "https://open.feishu.example/open-apis/bot/v2/hook/ef900391-4ac9-451b-bb07-46335d40bf48",
+     "where": "targets.release-feishu.url",
+     "attributes": {
+      "platform": "feishu"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "credential",
+     "value": "SEC7e0efa1c53523faaf4c5f4b61a324414ee0dac6ff39b96b43a45f372ed687e73",
+     "where": "targets.oncall-dingtalk.secret（加签密钥）",
+     "attributes": {
+      "credential_kind": "webhook_secret"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "chat_group",
+     "value": "澜川运维值班群",
+     "where": "targets.ops-wecom.chat_name",
+     "attributes": {
+      "platform": "wecom"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "chat_group",
+     "value": "澜川应急响应群",
+     "where": "targets.oncall-dingtalk.chat_name",
+     "attributes": {
+      "platform": "dingtalk"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "chat_group",
+     "value": "澜川发布通知群",
+     "where": "targets.release-feishu.chat_name",
+     "attributes": {
+      "platform": "feishu"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "chat_group",
+     "value": "oc_7bf6c2e64f7c2e323ca596990b5642d1",
+     "where": "targets.release-feishu.chat_id",
+     "attributes": {
+      "platform": "feishu"
+     },
+     "fictional_grade": "A",
+     "normalized": "feishu:oc_7bf6c2e64f7c2e323ca596990b5642d1"
+    },
+    {
+     "type": "service",
+     "value": "10.12.9.25:25/tcp",
+     "where": "smtp.host",
+     "attributes": {
+      "service_name": "smtp",
+      "role": "mgmt"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "10.12.9.25:25"
+     ],
+     "normalized": "10.12.9.25:25/tcp"
+    },
+    {
+     "type": "email",
+     "value": "alert@lanchuan-bank.example",
+     "where": "smtp.from",
+     "fictional_grade": "A"
+    }
+   ],
+   "risks": [
+    "plaintext_credential"
+   ]
+  },
+  {
+   "path": "assess/渗透测试报告_核心业务系统_V1.0.docx",
+   "appendix_b": "Office 新格式",
+   "format": "docx",
+   "scenario": "渗透测试报告：测试范围、开放端口、问题汇总与详情，覆盖默认口令、WebShell、配置泄露、Git 泄露、匿名共享、无线与域",
+   "features": [
+    "doc_properties",
+    "unc_path"
+   ],
+   "planted": [
+    {
+     "type": "organization",
+     "value": "澜川商业银行股份有限公司",
+     "where": "文首：委托单位",
+     "fictional_grade": "N"
+    },
+    {
+     "type": "organization",
+     "value": "岩澄安全技术有限公司",
+     "where": "文首：测试单位",
+     "fictional_grade": "N"
+    },
+    {
+     "type": "person",
+     "value": "余红",
+     "where": "文首：项目负责人"
+    },
+    {
+     "type": "person",
+     "value": "雷敏怡",
+     "where": "文首：测试工程师"
+    },
+    {
+     "type": "business_system",
+     "value": "核心业务系统",
+     "where": "一、测试范围 第 2 行",
+     "fictional_grade": "N"
+    },
+    {
+     "type": "business_system",
+     "value": "OA 协同办公系统",
+     "where": "一、测试范围 第 3 行",
+     "fictional_grade": "N"
+    },
+    {
+     "type": "business_system",
+     "value": "手机银行服务端",
+     "where": "一、测试范围 第 4 行",
+     "fictional_grade": "N"
+    },
+    {
+     "type": "network_zone",
+     "value": "互联网接入区",
+     "where": "一、测试范围 第 2 行 所属区域",
+     "attributes": {
+      "tier": "internet"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "network_zone",
+     "value": "DMZ 区",
+     "where": "一、测试范围 第 3 行 所属区域",
+     "attributes": {
+      "tier": "dmz"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "mobile_app",
+     "value": "澜川掌银",
+     "where": "一、测试范围 第 5 行",
+     "attributes": {
+      "platform": "android",
+      "version": "5.8.2"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "official_account",
+     "value": "澜川银行信用卡",
+     "where": "一、测试范围 第 6 行",
+     "attributes": {
+      "platform": "wechat",
+      "account_type": "service"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "app_id",
+     "value": "wx4a99defb6364d344",
+     "where": "一、测试范围 第 6 行",
+     "attributes": {
+      "id_kind": "appid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wx4a99defb6364d344"
+    },
+    {
+     "type": "mini_program",
+     "value": "澜川银行信用卡中心（微信小程序）",
+     "where": "一、测试范围 第 7 行",
+     "attributes": {
+      "platform": "wechat",
+      "mp_kind": "mini_program"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "app_id",
+     "value": "wxe780836ffd299360",
+     "where": "一、测试范围 第 7 行",
+     "attributes": {
+      "id_kind": "appid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wxe780836ffd299360"
+    },
+    {
+     "type": "url",
+     "value": "https://www.lanchuan-bank.example/",
+     "where": "一、测试范围 第 2 行",
+     "attributes": {
+      "url_kind": "web"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "url",
+     "value": "http://oa.lanchuan-bank.example:8080/",
+     "where": "一、测试范围 第 3 行",
+     "attributes": {
+      "url_kind": "web"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "url",
+     "value": "https://mapi.lanchuan-bank.example/",
+     "where": "一、测试范围 第 4 行",
+     "attributes": {
+      "url_kind": "api_base"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "ip",
+     "value": "203.0.113.10",
+     "where": "一、测试范围 第 2 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.40",
+     "where": "一、测试范围 第 3 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "service",
+     "value": "203.0.113.10:443/tcp",
+     "where": "二、开放端口与服务 第 2 行（主机与端口在两个单元格）",
+     "attributes": {
+      "service_name": "https",
+      "state": "open"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "203.0.113.10",
+      "443/tcp"
+     ],
+     "normalized": "203.0.113.10:443/tcp"
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.40:8080/tcp",
+     "where": "二、开放端口与服务 第 3 行",
+     "attributes": {
+      "service_name": "http",
+      "state": "open"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "10.12.5.40",
+      "8080/tcp"
+     ],
+     "normalized": "10.12.5.40:8080/tcp"
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.21:3306/tcp",
+     "where": "二、开放端口与服务 第 4 行",
+     "attributes": {
+      "service_name": "mysql",
+      "state": "open",
+      "role": "db"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "10.12.5.21",
+      "3306/tcp"
+     ],
+     "normalized": "10.12.5.21:3306/tcp"
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.33:6379/tcp",
+     "where": "二、开放端口与服务 第 5 行",
+     "attributes": {
+      "service_name": "redis",
+      "state": "open",
+      "role": "db"
+     },
+     "fictional_grade": "A",
+     "parts": [
+      "10.12.5.33",
+      "6379/tcp"
+     ],
+     "normalized": "10.12.5.33:6379/tcp"
+    },
+    {
+     "type": "product",
+     "value": "nginx 1.18.0",
+     "where": "二、开放端口与服务 第 2 行",
+     "fictional_grade": "A",
+     "normalized": "nginx@1.18.0"
+    },
+    {
+     "type": "product",
+     "value": "Apache Tomcat 8.5.31",
+     "where": "二、开放端口与服务 第 3 行",
+     "fictional_grade": "A",
+     "normalized": "apache tomcat@8.5.31"
+    },
+    {
+     "type": "product",
+     "value": "MySQL 5.7.42",
+     "where": "二、开放端口与服务 第 4 行",
+     "fictional_grade": "A",
+     "normalized": "mysql@5.7.42"
+    },
+    {
+     "type": "product",
+     "value": "Redis key-value store 6.2.13",
+     "where": "二、开放端口与服务 第 5 行",
+     "fictional_grade": "A",
+     "normalized": "redis key-value store@6.2.13"
+    },
+    {
+     "type": "reported_issue",
+     "value": "LCB-VUL-2024-001 核心业务系统账户查询接口存在 SQL 注入",
+     "where": "三、问题汇总 第 2 行（编号与问题在两个单元格）",
+     "attributes": {
+      "kind": "finding",
+      "severity": "high",
+      "status": "open",
+      "source_report": "渗透测试报告 V1.0"
+     },
+     "fictional_grade": "N",
+     "parts": [
+      "LCB-VUL-2024-001",
+      "核心业务系统账户查询接口存在 SQL 注入"
+     ]
+    },
+    {
+     "type": "reported_issue",
+     "value": "LCB-VUL-2024-002 OA 系统 Tomcat 管理后台使用默认口令",
+     "where": "三、问题汇总 第 3 行（编号与问题在两个单元格）",
+     "attributes": {
+      "kind": "finding",
+      "severity": "high",
+      "status": "fixed",
+      "source_report": "渗透测试报告 V1.0"
+     },
+     "fictional_grade": "N",
+     "parts": [
+      "LCB-VUL-2024-002",
+      "OA 系统 Tomcat 管理后台使用默认口令"
+     ]
+    },
+    {
+     "type": "reported_issue",
+     "value": "LCB-VUL-2024-003 应用暴露 Actuator 端点泄露配置",
+     "where": "三、问题汇总 第 4 行（编号与问题在两个单元格）",
+     "attributes": {
+      "kind": "finding",
+      "severity": "medium",
+      "status": "open",
+      "source_report": "渗透测试报告 V1.0"
+     },
+     "fictional_grade": "N",
+     "parts": [
+      "LCB-VUL-2024-003",
+      "应用暴露 Actuator 端点泄露配置"
+     ]
+    },
+    {
+     "type": "reported_issue",
+     "value": "LCB-VUL-2024-004 Web 目录泄露 Git 仓库",
+     "where": "三、问题汇总 第 5 行（编号与问题在两个单元格）",
+     "attributes": {
+      "kind": "finding",
+      "severity": "medium",
+      "status": "open",
+      "source_report": "渗透测试报告 V1.0"
+     },
+     "fictional_grade": "N",
+     "parts": [
+      "LCB-VUL-2024-004",
+      "Web 目录泄露 Git 仓库"
+     ]
+    },
+    {
+     "type": "reported_issue",
+     "value": "LCB-VUL-2024-005 文件服务器共享目录允许匿名访问",
+     "where": "三、问题汇总 第 6 行（编号与问题在两个单元格）",
+     "attributes": {
+      "kind": "finding",
+      "severity": "medium",
+      "status": "open",
+      "source_report": "渗透测试报告 V1.0"
+     },
+     "fictional_grade": "N",
+     "parts": [
+      "LCB-VUL-2024-005",
+      "文件服务器共享目录允许匿名访问"
+     ]
+    },
+    {
+     "type": "web_path",
+     "value": "/lcb-core/api/v1/acct/query",
+     "where": "三、问题汇总 LCB-VUL-2024-001 位置列",
+     "attributes": {
+      "kind": "api",
+      "methods": "POST"
+     },
+     "fictional_grade": "A",
+     "normalized": "www.lanchuan-bank.example#/lcb-core/api/v1/acct/query"
+    },
+    {
+     "type": "web_path",
+     "value": "/manager/html",
+     "where": "三、问题汇总 LCB-VUL-2024-002 位置列",
+     "attributes": {
+      "kind": "admin"
+     },
+     "fictional_grade": "A",
+     "normalized": "oa.lanchuan-bank.example:8080#/manager/html"
+    },
+    {
+     "type": "web_path",
+     "value": "/actuator/env",
+     "where": "三、问题汇总 LCB-VUL-2024-003 位置列",
+     "attributes": {
+      "kind": "debug"
+     },
+     "fictional_grade": "A",
+     "normalized": "oa.lanchuan-bank.example:8080#/actuator/env"
+    },
+    {
+     "type": "web_path",
+     "value": "/.git/config",
+     "where": "三、问题汇总 LCB-VUL-2024-004 位置列",
+     "attributes": {
+      "kind": "static"
+     },
+     "fictional_grade": "A",
+     "normalized": "www.lanchuan-bank.example#/.git/config"
+    },
+    {
+     "type": "url",
+     "value": "https://www.lanchuan-bank.example/lcb-core/api/v1/acct/query",
+     "where": "四、问题详情 001 段落",
+     "attributes": {
+      "url_kind": "api_base"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "file_share",
+     "value": "\\\\10.12.5.60\\finance$",
+     "where": "三、问题汇总 005 位置列与 005 详情",
+     "attributes": {
+      "protocol": "smb",
+      "anonymous": true
+     },
+     "fictional_grade": "A",
+     "normalized": "smb://10.12.5.60/finance$"
+    },
+    {
+     "type": "file_path",
+     "value": "/usr/local/tomcat/webapps/ROOT/shell.jsp",
+     "where": "四、问题详情 002 段落（落地文件，主机见前文 URL）",
+     "attributes": {
+      "kind": "webshell"
+     },
+     "fictional_grade": "A",
+     "normalized": "10.12.5.40:/usr/local/tomcat/webapps/ROOT/shell.jsp"
+    },
+    {
+     "type": "file_hash",
+     "value": "38ad64900648472a23019b5660190b3500456232c2bbd508fc0f1e6f08a3d020",
+     "where": "四、问题详情 002 段落 SHA-256",
+     "attributes": {
+      "sample": "webshell"
+     },
+     "fictional_grade": "A",
+     "normalized": "sha256:38ad64900648472a23019b5660190b3500456232c2bbd508fc0f1e6f08a3d020"
+    },
+    {
+     "type": "threat_entity",
+     "value": "冰蝎",
+     "where": "四、问题详情 002 段落",
+     "attributes": {
+      "kind": "attack_tool"
+     },
+     "fictional_grade": "N",
+     "normalized": "attack_tool:冰蝎"
+    },
+    {
+     "type": "threat_entity",
+     "value": "APT-TEST-9097",
+     "where": "四、问题详情 002 段落",
+     "attributes": {
+      "kind": "threat_actor"
+     },
+     "fictional_grade": "N",
+     "normalized": "threat_actor:apt-test-9097"
+    },
+    {
+     "type": "vulnerability",
+     "value": "CVE-2018-28936",
+     "where": "四、问题详情 002 段落",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "vulnerability",
+     "value": "CNVD-2017-17663",
+     "where": "四、问题详情 002 段落",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "account",
+     "value": "tomcat",
+     "where": "四、问题详情 002 段落（默认账号）",
+     "attributes": {
+      "account_kind": "application",
+      "default": true
+     },
+     "fictional_grade": "A",
+     "normalized": "tomcat@10.12.5.40:8080/tcp"
+    },
+    {
+     "type": "credential",
+     "value": "tomcat",
+     "where": "四、问题详情 002 段落（默认口令）",
+     "attributes": {
+      "credential_kind": "default_password"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "connection_string",
+     "value": "jdbc:mysql://10.12.5.21:3306/lc_oa?user=oa_app&password=np0fhVm6v!MmwV",
+     "where": "四、问题详情 003 段落",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "credential",
+     "value": "np0fhVm6v!MmwV",
+     "where": "四、问题详情 003 段落 连接串中的口令",
+     "note": "与连接串同为一处出现",
+     "attributes": {
+      "credential_kind": "password"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "account",
+     "value": "oa_app",
+     "where": "四、问题详情 003 段落 连接串中的用户",
+     "attributes": {
+      "account_kind": "database"
+     },
+     "fictional_grade": "A",
+     "normalized": "oa_app@10.12.5.21:3306/tcp"
+    },
+    {
+     "type": "database",
+     "value": "lc_oa",
+     "where": "四、问题详情 003 段落 连接串中的库名",
+     "fictional_grade": "N"
+    },
+    {
+     "type": "code_repo",
+     "value": "https://git.lanchuan-bank.example/core/acct-service.git",
+     "where": "四、问题详情 004 段落 remote 地址",
+     "fictional_grade": "A",
+     "normalized": "git.lanchuan-bank.example/core/acct-service"
+    },
+    {
+     "type": "wifi",
+     "value": "Lanchuan-Guest",
+     "where": "五、其他测试结论",
+     "attributes": {
+      "security": "WPA2-PSK",
+      "purpose": "guest"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "wifi",
+     "value": "Lanchuan-Office",
+     "where": "五、其他测试结论",
+     "attributes": {
+      "purpose": "office"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "credential",
+     "value": "xTsS!9D&q_@A",
+     "where": "五、其他测试结论 预共享口令",
+     "attributes": {
+      "credential_kind": "psk"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "user_group",
+     "value": "Domain Admins",
+     "where": "五、其他测试结论（Domain Admins 成员）",
+     "fictional_grade": "A",
+     "normalized": "domain admins@ad:corp.lanchuan-bank.example"
+    },
+    {
+     "type": "ad_domain",
+     "value": "corp.lanchuan-bank.example",
+     "where": "五、其他测试结论",
+     "attributes": {
+      "kind": "ad_domain"
+     },
+     "fictional_grade": "A"
+    }
+   ],
+   "risks": [
+    "plaintext_credential",
+    "default_or_weak_password",
+    "privileged_account_exposure",
+    "password_reuse"
+   ]
+  },
+  {
+   "path": "assess/等保整改清单_2024.xlsx",
+   "appendix_b": "Office 新格式",
+   "format": "xlsx",
+   "scenario": "等保测评后的整改清单：问题编号与描述分列，对象涵盖网络区域、业务系统、机房、数据库与安全设备，另含备案编号与数据资产两张表",
+   "features": [
+    "doc_properties"
+   ],
+   "planted": [
+    {
+     "type": "network_zone",
+     "value": "互联网接入区",
+     "where": "「整改项」C2",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "reported_issue",
+     "value": "LCB-VUL-2024-011 边界防火墙存在 any 到 any 的放行策略",
+     "where": "「整改项」A2 与 E2（问题编号与描述在两个单元格）",
+     "attributes": {
+      "kind": "finding",
+      "severity": "high",
+      "status": "open",
+      "compliance_ref": "边界防护（安全区域边界）"
+     },
+     "fictional_grade": "N",
+     "parts": [
+      "LCB-VUL-2024-011",
+      "边界防火墙存在 any 到 any 的放行策略"
+     ]
+    },
+    {
+     "type": "department",
+     "value": "网络运维部",
+     "where": "「整改项」H2",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "business_system",
+     "value": "核心业务系统",
+     "where": "「整改项」C3",
+     "attributes": {
+      "environment": "prod"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "reported_issue",
+     "value": "LCB-VUL-2024-012 管理员账号未启用双因素认证",
+     "where": "「整改项」A3 与 E3（问题编号与描述在两个单元格）",
+     "attributes": {
+      "kind": "finding",
+      "severity": "high",
+      "status": "open",
+      "compliance_ref": "身份鉴别（安全计算环境）"
+     },
+     "fictional_grade": "N",
+     "parts": [
+      "LCB-VUL-2024-012",
+      "管理员账号未启用双因素认证"
+     ]
+    },
+    {
+     "type": "department",
+     "value": "信息科技部",
+     "where": "「整改项」H3",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "network_zone",
+     "value": "DMZ 区",
+     "where": "「整改项」C4",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "reported_issue",
+     "value": "LCB-VUL-2024-013 未部署入侵防御设备",
+     "where": "「整改项」A4 与 E4（问题编号与描述在两个单元格）",
+     "attributes": {
+      "kind": "finding",
+      "severity": "medium",
+      "status": "open",
+      "compliance_ref": "入侵防范（安全区域边界）"
+     },
+     "fictional_grade": "N",
+     "parts": [
+      "LCB-VUL-2024-013",
+      "未部署入侵防御设备"
+     ]
+    },
+    {
+     "type": "department",
+     "value": "信息安全部",
+     "where": "「整改项」H4",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "network_zone",
+     "value": "运维管理区",
+     "where": "「整改项」C5",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "reported_issue",
+     "value": "LCB-VUL-2024-014 运维终端可直接访问生产数据库",
+     "where": "「整改项」A5 与 E5（问题编号与描述在两个单元格）",
+     "attributes": {
+      "kind": "finding",
+      "severity": "medium",
+      "status": "open",
+      "compliance_ref": "网络架构（安全通信网络）"
+     },
+     "fictional_grade": "N",
+     "parts": [
+      "LCB-VUL-2024-014",
+      "运维终端可直接访问生产数据库"
+     ]
+    },
+    {
+     "type": "facility",
+     "value": "澜川银行同城灾备中心",
+     "where": "「整改项」C6",
+     "fictional_grade": "N"
+    },
+    {
+     "type": "reported_issue",
+     "value": "LCB-VUL-2024-015 机房出入口未部署电子门禁",
+     "where": "「整改项」A6 与 E6（问题编号与描述在两个单元格）",
+     "attributes": {
+      "kind": "finding",
+      "severity": "medium",
+      "status": "open",
+      "compliance_ref": "物理访问控制（安全物理环境）"
+     },
+     "fictional_grade": "N",
+     "parts": [
+      "LCB-VUL-2024-015",
+      "机房出入口未部署电子门禁"
+     ]
+    },
+    {
+     "type": "database",
+     "value": "lc_core",
+     "where": "「整改项」C7",
+     "fictional_grade": "N"
+    },
+    {
+     "type": "reported_issue",
+     "value": "LCB-VUL-2024-016 客户证件号字段明文存储",
+     "where": "「整改项」A7 与 E7（问题编号与描述在两个单元格）",
+     "attributes": {
+      "kind": "finding",
+      "severity": "high",
+      "status": "open",
+      "compliance_ref": "数据保密性（安全计算环境）"
+     },
+     "fictional_grade": "N",
+     "parts": [
+      "LCB-VUL-2024-016",
+      "客户证件号字段明文存储"
+     ]
+    },
+    {
+     "type": "product",
+     "value": "玄武防火墙 NF6000",
+     "where": "「整改项」C8",
+     "fictional_grade": "N",
+     "normalized": "玄武防火墙@NF6000"
+    },
+    {
+     "type": "reported_issue",
+     "value": "LCB-VUL-2024-017 特征库超过 90 天未升级",
+     "where": "「整改项」A8 与 E8（问题编号与描述在两个单元格）",
+     "attributes": {
+      "kind": "finding",
+      "severity": "low",
+      "status": "open",
+      "compliance_ref": "恶意代码防范（安全区域边界）"
+     },
+     "fictional_grade": "N",
+     "parts": [
+      "LCB-VUL-2024-017",
+      "特征库超过 90 天未升级"
+     ]
+    },
+    {
+     "type": "business_system",
+     "value": "手机银行服务端",
+     "where": "「整改项」C9",
+     "attributes": {
+      "environment": "prod"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "reported_issue",
+     "value": "LCB-VUL-2024-018 关键交易报文缺少签名校验",
+     "where": "「整改项」A9 与 E9（问题编号与描述在两个单元格）",
+     "attributes": {
+      "kind": "finding",
+      "severity": "medium",
+      "status": "open",
+      "compliance_ref": "数据完整性（安全计算环境）"
+     },
+     "fictional_grade": "N",
+     "parts": [
+      "LCB-VUL-2024-018",
+      "关键交易报文缺少签名校验"
+     ]
+    },
+    {
+     "type": "person",
+     "value": "周勇娜",
+     "where": "「整改项」责任人列"
+    },
+    {
+     "type": "person",
+     "value": "陆霞涵",
+     "where": "「整改项」责任人列"
+    },
+    {
+     "type": "person",
+     "value": "袁涵涛",
+     "where": "「整改项」责任人列"
+    },
+    {
+     "type": "person",
+     "value": "谭辉峰",
+     "where": "「整改项」责任人列"
+    },
+    {
+     "type": "filing_number",
+     "value": "36040288923-24984",
+     "where": "「备案信息」C2",
+     "attributes": {
+      "filing_kind": "mlps"
+     },
+     "fictional_grade": "C",
+     "normalized": "mlps:36040288923-24984"
+    },
+    {
+     "type": "filing_number",
+     "value": "2022SR3537518",
+     "where": "「备案信息」D2",
+     "attributes": {
+      "filing_kind": "softcopyright"
+     },
+     "fictional_grade": "C",
+     "normalized": "softcopyright:2022SR3537518"
+    },
+    {
+     "type": "filing_number",
+     "value": "35010278147-20754",
+     "where": "「备案信息」C3",
+     "attributes": {
+      "filing_kind": "mlps"
+     },
+     "fictional_grade": "C",
+     "normalized": "mlps:35010278147-20754"
+    },
+    {
+     "type": "filing_number",
+     "value": "2024SR3540135",
+     "where": "「备案信息」D3",
+     "attributes": {
+      "filing_kind": "softcopyright"
+     },
+     "fictional_grade": "C",
+     "normalized": "softcopyright:2024SR3540135"
+    },
+    {
+     "type": "filing_number",
+     "value": "46020279774-24368",
+     "where": "「备案信息」C4",
+     "attributes": {
+      "filing_kind": "mlps"
+     },
+     "fictional_grade": "C",
+     "normalized": "mlps:46020279774-24368"
+    },
+    {
+     "type": "organization",
+     "value": "岩澄安全技术有限公司",
+     "where": "「备案信息」测评机构列",
+     "fictional_grade": "N"
+    },
+    {
+     "type": "data_asset",
+     "value": "客户基本信息（数据集）",
+     "where": "「数据资产」A2",
+     "attributes": {
+      "data_level": "重要"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "data_asset",
+     "value": "账户交易流水（数据集）",
+     "where": "「数据资产」A3",
+     "attributes": {
+      "data_level": "重要"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "data_asset",
+     "value": "信贷审批影像（数据集）",
+     "where": "「数据资产」A4",
+     "attributes": {
+      "data_level": "重要"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "data_asset",
+     "value": "理财产品持仓（核心表）",
+     "where": "「数据资产」A5",
+     "attributes": {
+      "data_level": "一般"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "data_asset",
+     "value": "lc_core.t_acct_info",
+     "where": "「数据资产」A6",
+     "attributes": {
+      "data_level": "重要"
+     },
+     "fictional_grade": "N"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "assets/设备资产台账_网点终端.xlsx",
+   "appendix_b": "Office 新格式",
+   "format": "xlsx",
+   "scenario": "网点 ATM、移动 POS、摄像机与服务器的设备资产台账：资产编号、序列号、终端号、远程维护 ID 与密码、IMEI 与 SIM 卡号",
+   "features": [
+    "doc_properties"
+   ],
+   "planted": [
+    {
+     "type": "device_serial",
+     "value": "LCB-ZC-2025-44807",
+     "where": "「台账」A2",
+     "attributes": {
+      "kind": "asset_tag"
+     },
+     "fictional_grade": "N",
+     "normalized": "asset_tag:LCB-ZC-2025-44807"
+    },
+    {
+     "type": "device_serial",
+     "value": "SGSQ98KU93",
+     "where": "「台账」B2",
+     "attributes": {
+      "kind": "serial"
+     },
+     "fictional_grade": "C",
+     "normalized": "serial:SGSQ98KU93"
+    },
+    {
+     "type": "device_serial",
+     "value": "ATM-LCB-587515",
+     "where": "「台账」H2",
+     "attributes": {
+      "kind": "terminal_id"
+     },
+     "fictional_grade": "N",
+     "normalized": "terminal_id:ATM-LCB-587515"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.20.10",
+     "where": "「台账」E2",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "mac",
+     "value": "62:e6:72:ca:d0:d2",
+     "where": "「台账」F2",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "facility",
+     "value": "澜川银行城东支行网点机房",
+     "where": "「台账」G2",
+     "attributes": {
+      "facility_kind": "machine_room"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "product",
+     "value": "磐石ATM PS-2000",
+     "where": "「台账」D2",
+     "attributes": {
+      "product_kind": "terminal"
+     },
+     "fictional_grade": "N",
+     "normalized": "磐石atm ps-2000"
+    },
+    {
+     "type": "remote_access_id",
+     "value": "186 636 093",
+     "where": "「台账」I2",
+     "attributes": {
+      "state": "维护用"
+     },
+     "fictional_grade": "C",
+     "normalized": "sunlogin:186636093"
+    },
+    {
+     "type": "credential",
+     "value": "@sPdq6#B%l",
+     "where": "「台账」J2 远程维护密码",
+     "attributes": {
+      "credential_kind": "password"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "device_serial",
+     "value": "LCB-ZC-2025-66974",
+     "where": "「台账」A3",
+     "attributes": {
+      "kind": "asset_tag"
+     },
+     "fictional_grade": "N",
+     "normalized": "asset_tag:LCB-ZC-2025-66974"
+    },
+    {
+     "type": "device_serial",
+     "value": "NCEV2UMB1X",
+     "where": "「台账」B3",
+     "attributes": {
+      "kind": "serial"
+     },
+     "fictional_grade": "C",
+     "normalized": "serial:NCEV2UMB1X"
+    },
+    {
+     "type": "device_serial",
+     "value": "ATM-LCB-443835",
+     "where": "「台账」H3",
+     "attributes": {
+      "kind": "terminal_id"
+     },
+     "fictional_grade": "N",
+     "normalized": "terminal_id:ATM-LCB-443835"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.20.11",
+     "where": "「台账」E3",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "mac",
+     "value": "c2:d7:6c:e0:3f:99",
+     "where": "「台账」F3",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "facility",
+     "value": "澜川银行城西支行网点机房",
+     "where": "「台账」G3",
+     "attributes": {
+      "facility_kind": "machine_room"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "remote_access_id",
+     "value": "486 128 120",
+     "where": "「台账」I3",
+     "attributes": {
+      "state": "维护用"
+     },
+     "fictional_grade": "C",
+     "normalized": "sunlogin:486128120"
+    },
+    {
+     "type": "credential",
+     "value": "33feT!a2Th",
+     "where": "「台账」J3 远程维护密码",
+     "attributes": {
+      "credential_kind": "password"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "device_serial",
+     "value": "LCB-ZC-2025-01688",
+     "where": "「台账」A4",
+     "attributes": {
+      "kind": "asset_tag"
+     },
+     "fictional_grade": "N",
+     "normalized": "asset_tag:LCB-ZC-2025-01688"
+    },
+    {
+     "type": "device_serial",
+     "value": "NCE8M7FVXA",
+     "where": "「台账」B4",
+     "attributes": {
+      "kind": "serial"
+     },
+     "fictional_grade": "C",
+     "normalized": "serial:NCE8M7FVXA"
+    },
+    {
+     "type": "device_serial",
+     "value": "ATM-LCB-748238",
+     "where": "「台账」H4",
+     "attributes": {
+      "kind": "terminal_id"
+     },
+     "fictional_grade": "N",
+     "normalized": "terminal_id:ATM-LCB-748238"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.20.12",
+     "where": "「台账」E4",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "mac",
+     "value": "a6:b0:5d:a5:1e:4a",
+     "where": "「台账」F4",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "facility",
+     "value": "澜川银行高新支行网点机房",
+     "where": "「台账」G4",
+     "attributes": {
+      "facility_kind": "machine_room"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "remote_access_id",
+     "value": "933 229 946",
+     "where": "「台账」I4",
+     "attributes": {
+      "state": "维护用"
+     },
+     "fictional_grade": "C",
+     "normalized": "sunlogin:933229946"
+    },
+    {
+     "type": "credential",
+     "value": "JpzoE0J@9a",
+     "where": "「台账」J4 远程维护密码",
+     "attributes": {
+      "credential_kind": "password"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "device_serial",
+     "value": "LCB-ZC-2025-73176",
+     "where": "「台账」A5",
+     "attributes": {
+      "kind": "asset_tag"
+     },
+     "fictional_grade": "N",
+     "normalized": "asset_tag:LCB-ZC-2025-73176"
+    },
+    {
+     "type": "device_serial",
+     "value": "NCHFB41MXB",
+     "where": "「台账」B5",
+     "attributes": {
+      "kind": "serial"
+     },
+     "fictional_grade": "C",
+     "normalized": "serial:NCHFB41MXB"
+    },
+    {
+     "type": "device_serial",
+     "value": "POS-LCB-625543",
+     "where": "「台账」H5",
+     "attributes": {
+      "kind": "terminal_id"
+     },
+     "fictional_grade": "N",
+     "normalized": "terminal_id:POS-LCB-625543"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.21.13",
+     "where": "「台账」E5",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "mac",
+     "value": "5a:72:7e:9d:3c:d4",
+     "where": "「台账」F5",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "facility",
+     "value": "澜川银行滨江支行网点机房",
+     "where": "「台账」G5",
+     "attributes": {
+      "facility_kind": "machine_room"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "product",
+     "value": "磐石POS M300",
+     "where": "「台账」D5",
+     "attributes": {
+      "product_kind": "terminal"
+     },
+     "fictional_grade": "N",
+     "normalized": "磐石pos m300"
+    },
+    {
+     "type": "mobile_device_id",
+     "value": "528901765959574",
+     "where": "「台账」K5",
+     "attributes": {
+      "kind": "imei"
+     },
+     "fictional_grade": "C",
+     "normalized": "imei:528901765959574"
+    },
+    {
+     "type": "mobile_device_id",
+     "value": "89860180519861120782",
+     "where": "「台账」L5",
+     "attributes": {
+      "kind": "iccid"
+     },
+     "fictional_grade": "C",
+     "normalized": "iccid:89860180519861120782"
+    },
+    {
+     "type": "device_serial",
+     "value": "LCB-ZC-2025-62140",
+     "where": "「台账」A6",
+     "attributes": {
+      "kind": "asset_tag"
+     },
+     "fictional_grade": "N",
+     "normalized": "asset_tag:LCB-ZC-2025-62140"
+    },
+    {
+     "type": "device_serial",
+     "value": "CNSAQ71WV3",
+     "where": "「台账」B6",
+     "attributes": {
+      "kind": "serial"
+     },
+     "fictional_grade": "C",
+     "normalized": "serial:CNSAQ71WV3"
+    },
+    {
+     "type": "device_serial",
+     "value": "POS-LCB-904252",
+     "where": "「台账」H6",
+     "attributes": {
+      "kind": "terminal_id"
+     },
+     "fictional_grade": "N",
+     "normalized": "terminal_id:POS-LCB-904252"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.21.14",
+     "where": "「台账」E6",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "mac",
+     "value": "b6:66:96:60:08:7a",
+     "where": "「台账」F6",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "facility",
+     "value": "澜川银行港口支行网点机房",
+     "where": "「台账」G6",
+     "attributes": {
+      "facility_kind": "machine_room"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "mobile_device_id",
+     "value": "459948462737905",
+     "where": "「台账」K6",
+     "attributes": {
+      "kind": "imei"
+     },
+     "fictional_grade": "C",
+     "normalized": "imei:459948462737905"
+    },
+    {
+     "type": "mobile_device_id",
+     "value": "89860181235511709622",
+     "where": "「台账」L6",
+     "attributes": {
+      "kind": "iccid"
+     },
+     "fictional_grade": "C",
+     "normalized": "iccid:89860181235511709622"
+    },
+    {
+     "type": "device_serial",
+     "value": "LCB-ZC-2025-76936",
+     "where": "「台账」A7",
+     "attributes": {
+      "kind": "asset_tag"
+     },
+     "fictional_grade": "N",
+     "normalized": "asset_tag:LCB-ZC-2025-76936"
+    },
+    {
+     "type": "device_serial",
+     "value": "SGR2C9M4BV",
+     "where": "「台账」B7",
+     "attributes": {
+      "kind": "serial"
+     },
+     "fictional_grade": "C",
+     "normalized": "serial:SGR2C9M4BV"
+    },
+    {
+     "type": "device_serial",
+     "value": "61010300001329517797",
+     "where": "「台账」H7",
+     "attributes": {
+      "kind": "gb28181_id"
+     },
+     "fictional_grade": "C",
+     "normalized": "gb28181_id:61010300001329517797"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.22.15",
+     "where": "「台账」E7",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "mac",
+     "value": "72:66:d9:6a:e3:f2",
+     "where": "「台账」F7",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "facility",
+     "value": "澜川银行新城支行网点机房",
+     "where": "「台账」G7",
+     "attributes": {
+      "facility_kind": "machine_room"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "product",
+     "value": "视盾IPC V5",
+     "where": "「台账」D7",
+     "attributes": {
+      "product_kind": "terminal"
+     },
+     "fictional_grade": "N",
+     "normalized": "视盾ipc v5"
+    },
+    {
+     "type": "device_serial",
+     "value": "LCB-ZC-2025-13670",
+     "where": "「台账」A8",
+     "attributes": {
+      "kind": "asset_tag"
+     },
+     "fictional_grade": "N",
+     "normalized": "asset_tag:LCB-ZC-2025-13670"
+    },
+    {
+     "type": "device_serial",
+     "value": "CNQ8LCU628",
+     "where": "「台账」B8",
+     "attributes": {
+      "kind": "serial"
+     },
+     "fictional_grade": "C",
+     "normalized": "serial:CNQ8LCU628"
+    },
+    {
+     "type": "device_serial",
+     "value": "11010800001320236262",
+     "where": "「台账」H8",
+     "attributes": {
+      "kind": "gb28181_id"
+     },
+     "fictional_grade": "C",
+     "normalized": "gb28181_id:11010800001320236262"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.22.16",
+     "where": "「台账」E8",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "mac",
+     "value": "36:5a:c4:82:7c:59",
+     "where": "「台账」F8",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "facility",
+     "value": "澜川银行北湖支行网点机房",
+     "where": "「台账」G8",
+     "attributes": {
+      "facility_kind": "machine_room"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "device_serial",
+     "value": "LCB-ZC-2025-82688",
+     "where": "「台账」A9",
+     "attributes": {
+      "kind": "asset_tag"
+     },
+     "fictional_grade": "N",
+     "normalized": "asset_tag:LCB-ZC-2025-82688"
+    },
+    {
+     "type": "device_serial",
+     "value": "2102PM3BX6QA",
+     "where": "「台账」B9",
+     "attributes": {
+      "kind": "serial"
+     },
+     "fictional_grade": "C",
+     "normalized": "serial:2102PM3BX6QA"
+    },
+    {
+     "type": "device_serial",
+     "value": "3BE4D2F9-F9CF-4EE3-9B11-DD2B6E5F7538",
+     "where": "「台账」H9",
+     "attributes": {
+      "kind": "smbios_uuid"
+     },
+     "fictional_grade": "A",
+     "normalized": "smbios_uuid:3BE4D2F9-F9CF-4EE3-9B11-DD2B6E5F7538"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.23.17",
+     "where": "「台账」E9",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "mac",
+     "value": "ba:81:6e:a5:33:39",
+     "where": "「台账」F9",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "facility",
+     "value": "澜川银行同城灾备中心",
+     "where": "「台账」G9",
+     "attributes": {
+      "facility_kind": "machine_room"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "product",
+     "value": "玄武服务器 X7",
+     "where": "「台账」D9",
+     "attributes": {
+      "product_kind": "terminal"
+     },
+     "fictional_grade": "N",
+     "normalized": "玄武服务器 x7"
+    },
+    {
+     "type": "remote_access_id",
+     "value": "767 457 831",
+     "where": "「台账」I9",
+     "attributes": {
+      "state": "维护用"
+     },
+     "fictional_grade": "C",
+     "normalized": "todesk:767457831"
+    },
+    {
+     "type": "credential",
+     "value": "!OOcWc7ys_",
+     "where": "「台账」J9 远程维护密码",
+     "attributes": {
+      "credential_kind": "password"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "device_serial",
+     "value": "LCB-ZC-2025-42708",
+     "where": "「台账」A10",
+     "attributes": {
+      "kind": "asset_tag"
+     },
+     "fictional_grade": "N",
+     "normalized": "asset_tag:LCB-ZC-2025-42708"
+    },
+    {
+     "type": "device_serial",
+     "value": "CN10MSPVPW",
+     "where": "「台账」B10",
+     "attributes": {
+      "kind": "serial"
+     },
+     "fictional_grade": "C",
+     "normalized": "serial:CN10MSPVPW"
+    },
+    {
+     "type": "device_serial",
+     "value": "BB8AA20F-97E6-45F5-BCFB-AAD6079D5D1E",
+     "where": "「台账」H10",
+     "attributes": {
+      "kind": "smbios_uuid"
+     },
+     "fictional_grade": "A",
+     "normalized": "smbios_uuid:BB8AA20F-97E6-45F5-BCFB-AAD6079D5D1E"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.23.18",
+     "where": "「台账」E10",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "mac",
+     "value": "ce:df:43:ef:f0:4e",
+     "where": "「台账」F10",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "facility",
+     "value": "澜川银行同城灾备中心",
+     "where": "「台账」G10",
+     "attributes": {
+      "facility_kind": "machine_room"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "remote_access_id",
+     "value": "687 450 931",
+     "where": "「台账」I10",
+     "attributes": {
+      "state": "维护用"
+     },
+     "fictional_grade": "C",
+     "normalized": "todesk:687450931"
+    },
+    {
+     "type": "credential",
+     "value": "B2p4!4h5ZY",
+     "where": "「台账」J10 远程维护密码",
+     "attributes": {
+      "credential_kind": "password"
+     },
+     "fictional_grade": "A"
+    },
+    {
+     "type": "person",
+     "value": "王艳轩",
+     "where": "「台账」管理员列"
+    },
+    {
+     "type": "person",
+     "value": "唐立",
+     "where": "「台账」管理员列"
+    },
+    {
+     "type": "person",
+     "value": "田军",
+     "where": "「台账」管理员列"
+    }
+   ],
+   "risks": [
+    "plaintext_credential"
+   ]
+  },
+  {
+   "path": "assets/员工信息登记表_2024.xlsx",
+   "appendix_b": "Office 新格式",
+   "format": "xlsx",
+   "scenario": "人力资源部的员工信息登记表：工号、手机号、身份证号、邮箱、微信与 QQ、通行证与护照、通信地址，另附公务车辆表",
+   "features": [
+    "doc_properties"
+   ],
+   "planted": [
+    {
+     "type": "member_no",
+     "value": "LC888308",
+     "where": "「员工信息」A2",
+     "attributes": {
+      "kind": "employee",
+      "issuer": "澜川银行"
+     },
+     "fictional_grade": "A",
+     "normalized": "employee#LC888308"
+    },
+    {
+     "type": "person",
+     "value": "史平子",
+     "where": "「员工信息」B2"
+    },
+    {
+     "type": "phone",
+     "value": "18581070645",
+     "where": "「员工信息」C2",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "id_card",
+     "value": "610113197204139083",
+     "where": "「员工信息」D2",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "email",
+     "value": "lc888308@lanchuan-bank.example",
+     "where": "「员工信息」E2",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "social_account",
+     "value": "wxid_anjd8y46xe2xc",
+     "where": "「员工信息」F2",
+     "attributes": {
+      "id_kind": "wxid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wxid_anjd8y46xe2xc"
+    },
+    {
+     "type": "social_account",
+     "value": "1468451323",
+     "where": "「员工信息」G2",
+     "attributes": {
+      "id_kind": "uin"
+     },
+     "fictional_grade": "C",
+     "normalized": "qq:1468451323"
+    },
+    {
+     "type": "id_document",
+     "value": "H36281719",
+     "where": "「员工信息」H2",
+     "attributes": {
+      "kind": "hkm_permit"
+     },
+     "fictional_grade": "C",
+     "normalized": "hkm_permit:H36281719"
+    },
+    {
+     "type": "address",
+     "value": "临澜市澜川区示范路9246号27栋2单元1014室",
+     "where": "「员工信息」I2",
+     "attributes": {
+      "granularity": "room"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "member_no",
+     "value": "LC421544",
+     "where": "「员工信息」A3",
+     "attributes": {
+      "kind": "employee",
+      "issuer": "澜川银行"
+     },
+     "fictional_grade": "A",
+     "normalized": "employee#LC421544"
+    },
+    {
+     "type": "person",
+     "value": "武伟玲",
+     "where": "「员工信息」B3"
+    },
+    {
+     "type": "phone",
+     "value": "15812007510",
+     "where": "「员工信息」C3",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "id_card",
+     "value": "440305198210186613",
+     "where": "「员工信息」D3",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "email",
+     "value": "lc421544@lanchuan-bank.example",
+     "where": "「员工信息」E3",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "social_account",
+     "value": "wxid_lhpmlbgzhwlm4",
+     "where": "「员工信息」F3",
+     "attributes": {
+      "id_kind": "wxid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wxid_lhpmlbgzhwlm4"
+    },
+    {
+     "type": "social_account",
+     "value": "3690234660",
+     "where": "「员工信息」G3",
+     "attributes": {
+      "id_kind": "uin"
+     },
+     "fictional_grade": "C",
+     "normalized": "qq:3690234660"
+    },
+    {
+     "type": "id_document",
+     "value": "M13170754",
+     "where": "「员工信息」H3",
+     "attributes": {
+      "kind": "hkm_permit"
+     },
+     "fictional_grade": "C",
+     "normalized": "hkm_permit:M13170754"
+    },
+    {
+     "type": "address",
+     "value": "临澜市澜川区滨河路9849号10栋3单元684室",
+     "where": "「员工信息」I3",
+     "attributes": {
+      "granularity": "room"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "member_no",
+     "value": "LC985420",
+     "where": "「员工信息」A4",
+     "attributes": {
+      "kind": "employee",
+      "issuer": "澜川银行"
+     },
+     "fictional_grade": "A",
+     "normalized": "employee#LC985420"
+    },
+    {
+     "type": "person",
+     "value": "赵鹏华",
+     "where": "「员工信息」B4"
+    },
+    {
+     "type": "phone",
+     "value": "17337963496",
+     "where": "「员工信息」C4",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "id_card",
+     "value": "99913819890804861X",
+     "where": "「员工信息」D4",
+     "fictional_grade": "B"
+    },
+    {
+     "type": "email",
+     "value": "lc985420@lanchuan-bank.example",
+     "where": "「员工信息」E4",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "social_account",
+     "value": "wxid_awxviz7ee88k9",
+     "where": "「员工信息」F4",
+     "attributes": {
+      "id_kind": "wxid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wxid_awxviz7ee88k9"
+    },
+    {
+     "type": "social_account",
+     "value": "2213684531",
+     "where": "「员工信息」G4",
+     "attributes": {
+      "id_kind": "uin"
+     },
+     "fictional_grade": "C",
+     "normalized": "qq:2213684531"
+    },
+    {
+     "type": "id_document",
+     "value": "T48995288",
+     "where": "「员工信息」H4",
+     "attributes": {
+      "kind": "passport"
+     },
+     "fictional_grade": "A",
+     "normalized": "passport:UTO:T48995288"
+    },
+    {
+     "type": "address",
+     "value": "临澜市澜川区文澜街9153号22栋3单元2455室",
+     "where": "「员工信息」I4",
+     "attributes": {
+      "granularity": "room"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "member_no",
+     "value": "LC271500",
+     "where": "「员工信息」A5",
+     "attributes": {
+      "kind": "employee",
+      "issuer": "澜川银行"
+     },
+     "fictional_grade": "A",
+     "normalized": "employee#LC271500"
+    },
+    {
+     "type": "person",
+     "value": "汪思子",
+     "where": "「员工信息」B5"
+    },
+    {
+     "type": "phone",
+     "value": "18181091740",
+     "where": "「员工信息」C5",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "id_card",
+     "value": "330106197307302911",
+     "where": "「员工信息」D5",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "email",
+     "value": "lc271500@lanchuan-bank.example",
+     "where": "「员工信息」E5",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "social_account",
+     "value": "wxid_yh99erqq6byuj",
+     "where": "「员工信息」F5",
+     "attributes": {
+      "id_kind": "wxid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wxid_yh99erqq6byuj"
+    },
+    {
+     "type": "social_account",
+     "value": "2524389921",
+     "where": "「员工信息」G5",
+     "attributes": {
+      "id_kind": "uin"
+     },
+     "fictional_grade": "C",
+     "normalized": "qq:2524389921"
+    },
+    {
+     "type": "id_document",
+     "value": "E18179380",
+     "where": "「员工信息」H5",
+     "attributes": {
+      "kind": "passport"
+     },
+     "fictional_grade": "A",
+     "normalized": "passport:UTO:E18179380"
+    },
+    {
+     "type": "address",
+     "value": "临澜市澜川区滨河路9283号14栋4单元1541室",
+     "where": "「员工信息」I5",
+     "attributes": {
+      "granularity": "room"
+     },
+     "fictional_grade": "N"
+    },
+    {
+     "type": "member_no",
+     "value": "LC646138",
+     "where": "「员工信息」A6",
+     "attributes": {
+      "kind": "employee",
+      "issuer": "澜川银行"
+     },
+     "fictional_grade": "A",
+     "normalized": "employee#LC646138"
+    },
+    {
+     "type": "person",
+     "value": "孙磊",
+     "where": "「员工信息」B6"
+    },
+    {
+     "type": "phone",
+     "value": "15605332581",
+     "where": "「员工信息」C6",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "id_card",
+     "value": "330106198309108869",
+     "where": "「员工信息」D6",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "email",
+     "value": "lc646138@lanchuan-bank.example",
+     "where": "「员工信息」E6",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "member_no",
+     "value": "LC140390",
+     "where": "「员工信息」A7",
+     "attributes": {
+      "kind": "employee",
+      "issuer": "澜川银行"
+     },
+     "fictional_grade": "A",
+     "normalized": "employee#LC140390"
+    },
+    {
+     "type": "person",
+     "value": "雷梓然",
+     "where": "「员工信息」B7"
+    },
+    {
+     "type": "phone",
+     "value": "13600421617",
+     "where": "「员工信息」C7",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "id_card",
+     "value": "991146199302279613",
+     "where": "「员工信息」D7",
+     "fictional_grade": "B"
+    },
+    {
+     "type": "email",
+     "value": "lc140390@lanchuan-bank.example",
+     "where": "「员工信息」E7",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "vehicle_id",
+     "value": "川GF387Z7",
+     "where": "「公务车辆」A2",
+     "attributes": {
+      "vehicle_kind": "new_energy"
+     },
+     "fictional_grade": "C",
+     "normalized": "plate:川GF387Z7"
+    },
+    {
+     "type": "vehicle_id",
+     "value": "LCD2YZ197RA567949",
+     "where": "「公务车辆」B2",
+     "fictional_grade": "C",
+     "normalized": "vin:LCD2YZ197RA567949"
+    },
+    {
+     "type": "vehicle_id",
+     "value": "湘B3GKBV",
+     "where": "「公务车辆」A3",
+     "attributes": {
+      "vehicle_kind": "fuel"
+     },
+     "fictional_grade": "C",
+     "normalized": "plate:湘B3GKBV"
+    },
+    {
+     "type": "vehicle_id",
+     "value": "3M2WA09J2K4133504",
+     "where": "「公务车辆」B3",
+     "fictional_grade": "C",
+     "normalized": "vin:3M2WA09J2K4133504"
+    },
+    {
+     "type": "vehicle_id",
+     "value": "粤CDR5Y47",
+     "where": "「公务车辆」A4",
+     "attributes": {
+      "vehicle_kind": "new_energy"
+     },
+     "fictional_grade": "C",
+     "normalized": "plate:粤CDR5Y47"
+    }
+   ],
+   "risks": [
+    "bulk_pii_exposure"
+   ]
+  },
+  {
+   "path": "assets/对公客户开户信息_2024Q2.xlsx",
+   "appendix_b": "Office 新格式",
+   "format": "xlsx",
+   "scenario": "公司业务部的对公客户开户信息表：统一社会信用代码、客户号、结算账号、对公结算卡号与跨境收款 IBAN",
+   "features": [
+    "doc_properties"
+   ],
+   "planted": [
+    {
+     "type": "organization",
+     "value": "泽恒网络科技有限公司",
+     "where": "「对公客户」A2",
+     "fictional_grade": "N"
+    },
+    {
+     "type": "uscc",
+     "value": "91500103PERX783P6Q",
+     "where": "「对公客户」B2",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "member_no",
+     "value": "LCB518565",
+     "where": "「对公客户」C2",
+     "attributes": {
+      "kind": "customer",
+      "issuer": "澜川银行"
+     },
+     "fictional_grade": "A",
+     "normalized": "customer#LCB518565"
+    },
+    {
+     "type": "financial_account",
+     "value": "3069128327564533001",
+     "where": "「对公客户」E2",
+     "attributes": {
+      "kind": "bank"
+     },
+     "fictional_grade": "C",
+     "normalized": "bank:3069128327564533001"
+    },
+    {
+     "type": "person",
+     "value": "周强秀",
+     "where": "「对公客户」H2"
+    },
+    {
+     "type": "bank_card",
+     "value": "6222024642880180",
+     "where": "「对公客户」G2",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "phone",
+     "value": "13320690585",
+     "where": "「对公客户」I2",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "organization",
+     "value": "云岫物流有限公司",
+     "where": "「对公客户」A3",
+     "fictional_grade": "N"
+    },
+    {
+     "type": "uscc",
+     "value": "91340104HLQLTCGH92",
+     "where": "「对公客户」B3",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "member_no",
+     "value": "LCB451958",
+     "where": "「对公客户」C3",
+     "attributes": {
+      "kind": "customer",
+      "issuer": "澜川银行"
+     },
+     "fictional_grade": "A",
+     "normalized": "customer#LCB451958"
+    },
+    {
+     "type": "financial_account",
+     "value": "6878938273172929288991",
+     "where": "「对公客户」E3",
+     "attributes": {
+      "kind": "bank"
+     },
+     "fictional_grade": "C",
+     "normalized": "bank:6878938273172929288991"
+    },
+    {
+     "type": "person",
+     "value": "郝伟",
+     "where": "「对公客户」H3"
+    },
+    {
+     "type": "bank_card",
+     "value": "6222021617662247",
+     "where": "「对公客户」G3",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "phone",
+     "value": "18911519365",
+     "where": "「对公客户」I3",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "financial_account",
+     "value": "XX04LCBK2705116365561053",
+     "where": "「对公客户」J3",
+     "attributes": {
+      "kind": "iban"
+     },
+     "fictional_grade": "A",
+     "normalized": "iban:XX04LCBK2705116365561053"
+    },
+    {
+     "type": "organization",
+     "value": "霁川新能源科技有限公司",
+     "where": "「对公客户」A4",
+     "fictional_grade": "N"
+    },
+    {
+     "type": "uscc",
+     "value": "91000000KXN132PU5M",
+     "where": "「对公客户」B4",
+     "fictional_grade": "B"
+    },
+    {
+     "type": "member_no",
+     "value": "LCB591299",
+     "where": "「对公客户」C4",
+     "attributes": {
+      "kind": "customer",
+      "issuer": "澜川银行"
+     },
+     "fictional_grade": "A",
+     "normalized": "customer#LCB591299"
+    },
+    {
+     "type": "financial_account",
+     "value": "6857453154837014208",
+     "where": "「对公客户」E4",
+     "attributes": {
+      "kind": "bank"
+     },
+     "fictional_grade": "C",
+     "normalized": "bank:6857453154837014208"
+    },
+    {
+     "type": "person",
+     "value": "孟霞艳",
+     "where": "「对公客户」H4"
+    },
+    {
+     "type": "bank_card",
+     "value": "6222023151131753",
+     "where": "「对公客户」G4",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "phone",
+     "value": "13521672605",
+     "where": "「对公客户」I4",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "organization",
+     "value": "澄溪医疗器械有限公司",
+     "where": "「对公客户」A5",
+     "fictional_grade": "N"
+    },
+    {
+     "type": "uscc",
+     "value": "91320106D7P9PJAE0Y",
+     "where": "「对公客户」B5",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "member_no",
+     "value": "LCB595294",
+     "where": "「对公客户」C5",
+     "attributes": {
+      "kind": "customer",
+      "issuer": "澜川银行"
+     },
+     "fictional_grade": "A",
+     "normalized": "customer#LCB595294"
+    },
+    {
+     "type": "financial_account",
+     "value": "4593089418452863462885",
+     "where": "「对公客户」E5",
+     "attributes": {
+      "kind": "bank"
+     },
+     "fictional_grade": "C",
+     "normalized": "bank:4593089418452863462885"
+    },
+    {
+     "type": "person",
+     "value": "林艳辉",
+     "where": "「对公客户」H5"
+    },
+    {
+     "type": "bank_card",
+     "value": "0766786784109199",
+     "where": "「对公客户」G5",
+     "fictional_grade": "B"
+    },
+    {
+     "type": "organization",
+     "value": "朗序数据服务有限公司",
+     "where": "「对公客户」A6",
+     "fictional_grade": "N"
+    },
+    {
+     "type": "uscc",
+     "value": "91440106Y1BKBFFW83",
+     "where": "「对公客户」B6",
+     "fictional_grade": "C"
+    },
+    {
+     "type": "member_no",
+     "value": "LCB505128",
+     "where": "「对公客户」C6",
+     "attributes": {
+      "kind": "customer",
+      "issuer": "澜川银行"
+     },
+     "fictional_grade": "A",
+     "normalized": "customer#LCB505128"
+    },
+    {
+     "type": "financial_account",
+     "value": "6912242716592541688",
+     "where": "「对公客户」E6",
+     "attributes": {
+      "kind": "bank"
+     },
+     "fictional_grade": "C",
+     "normalized": "bank:6912242716592541688"
+    },
+    {
+     "type": "person",
+     "value": "曾明春",
+     "where": "「对公客户」H6"
+    },
+    {
+     "type": "financial_account",
+     "value": "XX52LCBK3549371069424579",
+     "where": "「对公客户」J6",
+     "attributes": {
+      "kind": "iban"
+     },
+     "fictional_grade": "A",
+     "normalized": "iban:XX52LCBK3549371069424579"
+    },
+    {
+     "type": "organization",
+     "value": "栖岩文化传媒有限公司",
+     "where": "「对公客户」A7",
+     "fictional_grade": "N"
+    },
+    {
+     "type": "uscc",
+     "value": "910000006EX5K9NQ25",
+     "where": "「对公客户」B7",
+     "fictional_grade": "B"
+    },
+    {
+     "type": "member_no",
+     "value": "LCB120185",
+     "where": "「对公客户」C7",
+     "attributes": {
+      "kind": "customer",
+      "issuer": "澜川银行"
+     },
+     "fictional_grade": "A",
+     "normalized": "customer#LCB120185"
+    },
+    {
+     "type": "financial_account",
+     "value": "3751008293938544206490",
+     "where": "「对公客户」E7",
+     "attributes": {
+      "kind": "bank"
+     },
+     "fictional_grade": "C",
+     "normalized": "bank:3751008293938544206490"
+    },
+    {
+     "type": "person",
+     "value": "何欣勇",
+     "where": "「对公客户」H7"
+    },
+    {
+     "type": "organization",
+     "value": "澜川商业银行股份有限公司临澜分行",
+     "where": "「对公客户」D 列开户行",
+     "fictional_grade": "N"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "negative/ci_build_20240520.log",
+   "appendix_b": "纯文本与日志",
+   "format": "log",
+   "scenario": "Jenkins 构建日志（误报反例）：Java 包名与 import、logger 名、版本号、12:30 一类时间、git 提交号、UUID、形似域名的文件名与 15 位 Luhn 数字，不埋设 app_id、service、file_hash 等类型",
+   "features": [],
+   "planted": [
+    {
+     "type": "ip",
+     "value": "10.12.5.31",
+     "where": "「Started by user」行的构建代理地址",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "nexus.lanchuan-bank.example",
+     "where": "Downloading from nexus 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "person",
+     "value": "崔兰",
+     "where": "「Started by user」行"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "negative/PaymentService.java",
+   "appendix_b": "源代码与脚本",
+   "format": "java",
+   "scenario": "快捷支付网关调用的 Java 源码（误报反例）：package 与 import、logger 名、四段数字版本号、12:30 与 3:2、配置键默认值、UUID 与 40 位十六进制的正则，不埋设 app_id、service、file_hash 等类型",
+   "features": [],
+   "planted": [
+    {
+     "type": "domain",
+     "value": "pay-gw.lanchuan-bank.example",
+     "where": "常量 GATEWAY",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.7.40",
+     "where": "常量 NODE",
+     "fictional_grade": "A"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "negative/运维周报_第20周.md",
+   "appendix_b": "纯文本与日志",
+   "format": "md",
+   "scenario": "运维周报（误报反例）：时间 12:30、日期、比分、端口范围与 any、版本号、提交号、/etc/passwd 与形似域名的文件名，不埋设 service、web_path、file_hash 等类型",
+   "features": [],
+   "planted": [
+    {
+     "type": "ip",
+     "value": "10.12.5.31",
+     "where": "周一条目",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "department",
+     "value": "网络运维部",
+     "where": "标题与责任人栏"
+    },
+    {
+     "type": "person",
+     "value": "汪婷华",
+     "where": "责任人栏"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "mobile/harmony/app.json",
+   "appendix_b": "结构化配置",
+   "format": "json",
+   "scenario": "鸿蒙工程配置 app.json5：手机银行 HarmonyOS 版的包名、版本与应用名称",
+   "features": [],
+   "planted": [
+    {
+     "type": "app_id",
+     "value": "com.lanchuan.mbank",
+     "where": "app.bundleName",
+     "attributes": {
+      "namespace": "harmony",
+      "id_kind": "bundle"
+     },
+     "fictional_grade": "C",
+     "normalized": "android:com.lanchuan.mbank"
+    },
+    {
+     "type": "mobile_app",
+     "value": "澜川e 站",
+     "where": "app.label",
+     "attributes": {
+      "platform": "harmony"
+     }
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "mobile/alipay/mini.project.json",
+   "appendix_b": "结构化配置",
+   "format": "json",
+   "scenario": "支付宝小程序工程配置：AppID 与项目名",
+   "features": [],
+   "planted": [
+    {
+     "type": "app_id",
+     "value": "2019201507298530",
+     "where": "appid",
+     "attributes": {
+      "namespace": "alipay",
+      "id_kind": "appid"
+     },
+     "fictional_grade": "C",
+     "normalized": "alipay:2019201507298530"
+    },
+    {
+     "type": "mini_program",
+     "value": "澜川银行积分商城（支付宝小程序）",
+     "where": "projectname",
+     "attributes": {
+      "platform": "alipay"
+     }
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "mobile/douyin/project.config.json",
+   "appendix_b": "结构化配置",
+   "format": "json",
+   "scenario": "抖音小程序工程配置：AppID 与项目名",
+   "features": [],
+   "planted": [
+    {
+     "type": "app_id",
+     "value": "__biz=Mzk4NjMyODY1OA==",
+     "where": "appid",
+     "attributes": {
+      "namespace": "douyin",
+      "id_kind": "appid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:__biz=Mzk4NjMyODY1OA=="
+    },
+    {
+     "type": "mini_program",
+     "value": "澜川银行缴费（抖音小程序）",
+     "where": "projectname",
+     "attributes": {
+      "platform": "douyin"
+     }
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "mobile/baidu/project.swan.json",
+   "appendix_b": "结构化配置",
+   "format": "json",
+   "scenario": "百度智能小程序工程配置：AppID 与项目名",
+   "features": [],
+   "planted": [
+    {
+     "type": "app_id",
+     "value": "__biz=MjQxMDIwOTE4MA==",
+     "where": "appid",
+     "attributes": {
+      "namespace": "baidu",
+      "id_kind": "appid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:__biz=MjQxMDIwOTE4MA=="
+    },
+    {
+     "type": "mini_program",
+     "value": "澜川银行服务大厅",
+     "where": "projectName",
+     "attributes": {
+      "platform": "baidu"
+     }
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "oa/wx-open-bind-accounts.json",
+   "appendix_b": "结构化配置",
+   "format": "json",
+   "scenario": "微信开放平台绑定账号导出（开放平台后台 → 账号管理）：公众号、小程序的名称、AppID 与原始 ID",
+   "features": [],
+   "planted": [
+    {
+     "type": "official_account",
+     "value": "澜川银行财富",
+     "where": "list[0].nick_name",
+     "attributes": {
+      "platform": "wechat",
+      "account_type": "subscription"
+     }
+    },
+    {
+     "type": "official_account",
+     "value": "澜川银行惠生活",
+     "where": "list[1].nick_name",
+     "attributes": {
+      "platform": "wechat",
+      "account_type": "service"
+     }
+    },
+    {
+     "type": "official_account",
+     "value": "澜川银行财富",
+     "where": "list[2].nick_name",
+     "attributes": {
+      "platform": "wechat",
+      "account_type": "subscription"
+     }
+    },
+    {
+     "type": "mini_program",
+     "value": "澜川银行会员中心（微信小程序）",
+     "where": "list[3].nick_name",
+     "attributes": {
+      "platform": "wechat"
+     }
+    },
+    {
+     "type": "app_id",
+     "value": "wx6e01367c58dfba59",
+     "where": "list[0].appid",
+     "attributes": {
+      "namespace": "wechat",
+      "id_kind": "appid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wx6e01367c58dfba59"
+    },
+    {
+     "type": "app_id",
+     "value": "wx8481bee54d248998",
+     "where": "list[1].appid",
+     "attributes": {
+      "namespace": "wechat",
+      "id_kind": "appid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wx8481bee54d248998"
+    },
+    {
+     "type": "app_id",
+     "value": "wxf9ec973cb489be39",
+     "where": "list[2].appid",
+     "attributes": {
+      "namespace": "wechat",
+      "id_kind": "appid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wxf9ec973cb489be39"
+    },
+    {
+     "type": "app_id",
+     "value": "wxecf761ab68e00a50",
+     "where": "list[3].appid",
+     "attributes": {
+      "namespace": "wechat",
+      "id_kind": "appid"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wxecf761ab68e00a50"
+    },
+    {
+     "type": "app_id",
+     "value": "gh_1095a19ccf25",
+     "where": "list[0].original_id",
+     "attributes": {
+      "namespace": "wechat",
+      "id_kind": "original_id"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:gh_1095a19ccf25"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "oa/新媒体账号台账_2024Q2.xlsx",
+   "appendix_b": "Office 新格式",
+   "format": "xlsx",
+   "scenario": "品牌部新媒体账号台账：公众号、小程序、生活号、企业号与鸿蒙应用的名称及标识",
+   "features": [],
+   "planted": [
+    {
+     "type": "official_account",
+     "value": "澜川银行财富",
+     "where": "Sheet1!C2",
+     "attributes": {
+      "platform": "微信公众号"
+     }
+    },
+    {
+     "type": "app_id",
+     "value": "wx6e01367c58dfba59",
+     "where": "Sheet1!E2"
+    },
+    {
+     "type": "mini_program",
+     "value": "澜川银行会员中心（微信小程序）",
+     "where": "Sheet1!C3",
+     "attributes": {
+      "platform": "微信小程序"
+     }
+    },
+    {
+     "type": "app_id",
+     "value": "wxecf761ab68e00a50",
+     "where": "Sheet1!E3"
+    },
+    {
+     "type": "official_account",
+     "value": "澜川银行生活号",
+     "where": "Sheet1!C4",
+     "attributes": {
+      "platform": "支付宝生活号"
+     }
+    },
+    {
+     "type": "app_id",
+     "value": "2019201507298530",
+     "where": "Sheet1!E4"
+    },
+    {
+     "type": "official_account",
+     "value": "澜川银行官方抖音号",
+     "where": "Sheet1!C5",
+     "attributes": {
+      "platform": "douyin",
+      "account_type": "enterprise"
+     }
+    },
+    {
+     "type": "app_id",
+     "value": "__biz=Mzk4NjMyODY1OA==",
+     "where": "Sheet1!E5"
+    },
+    {
+     "type": "mobile_app",
+     "value": "澜川e 站",
+     "where": "Sheet1!C6",
+     "attributes": {
+      "platform": "鸿蒙应用"
+     }
+    },
+    {
+     "type": "app_id",
+     "value": "com.lanchuan.mbank",
+     "where": "Sheet1!E6"
+    },
+    {
+     "type": "person",
+     "value": "程燕军",
+     "where": "Sheet1!G2、G4、G6"
+    },
+    {
+     "type": "person",
+     "value": "冯轩建",
+     "where": "Sheet1!G3、G5"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "oa/wx-third-party-authorizers.csv",
+   "appendix_b": "表格文本",
+   "format": "csv",
+   "scenario": "第三方平台授权方列表导出：被托管的公众号名称与 AppID",
+   "features": [],
+   "planted": [
+    {
+     "type": "official_account",
+     "value": "澜川银行信用卡",
+     "where": "第 2 行 授权方名称",
+     "attributes": {
+      "platform": "wechat"
+     }
+    },
+    {
+     "type": "official_account",
+     "value": "澜川银行招聘",
+     "where": "第 3 行 授权方名称",
+     "attributes": {
+      "platform": "wechat"
+     }
+    },
+    {
+     "type": "app_id",
+     "value": "wx7067d317c7f3659a",
+     "where": "第 2 行 授权方 AppID"
+    },
+    {
+     "type": "app_id",
+     "value": "wxa5d6e880245078ac",
+     "where": "第 3 行 授权方 AppID"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "oa/mp-gateway.yaml",
+   "appendix_b": "结构化配置",
+   "format": "yaml",
+   "scenario": "消息网关的公众号与小程序接入配置：名称、AppID、回调地址，密钥经环境变量注入",
+   "features": [],
+   "planted": [
+    {
+     "type": "official_account",
+     "value": "澜川银行客户服务",
+     "where": "official-accounts[0].name",
+     "attributes": {
+      "platform": "wechat",
+      "account_type": "service"
+     }
+    },
+    {
+     "type": "app_id",
+     "value": "wx8481bee54d248998",
+     "where": "official-accounts[0].appid"
+    },
+    {
+     "type": "mini_program",
+     "value": "澜川银行会员中心（微信小程序）",
+     "where": "mini-programs[0].name",
+     "attributes": {
+      "platform": "wechat"
+     }
+    },
+    {
+     "type": "app_id",
+     "value": "wxecf761ab68e00a50",
+     "where": "mini-programs[0].appid"
+    },
+    {
+     "type": "url",
+     "value": "https://oa.lanchuan-bank.example/wechat/callback",
+     "where": "official-accounts[0].callback"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "freetext/服务器端口开放清单_20240520.txt",
+   "appendix_b": "纯文本与日志",
+   "format": "txt",
+   "scenario": "网络组手工整理的服务器端口开放清单（纯文本，每行 地址 端口/协议 服务 主机名）",
+   "features": [],
+   "planted": [
+    {
+     "type": "service",
+     "value": "10.12.5.21:22/tcp",
+     "where": "第 5 行",
+     "normalized": "10.12.5.21:22/tcp",
+     "parts": [
+      "10.12.5.21",
+      "22/tcp"
+     ]
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.21",
+     "where": "第 5 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "host",
+     "value": "lc-core-01",
+     "where": "第 5 行"
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.21:3306/tcp",
+     "where": "第 6 行",
+     "normalized": "10.12.5.21:3306/tcp",
+     "parts": [
+      "10.12.5.21",
+      "3306/tcp"
+     ]
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.21",
+     "where": "第 6 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "host",
+     "value": "lc-core-01",
+     "where": "第 6 行"
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.22:3306/tcp",
+     "where": "第 7 行",
+     "normalized": "10.12.5.22:3306/tcp",
+     "parts": [
+      "10.12.5.22",
+      "3306/tcp"
+     ]
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.22",
+     "where": "第 7 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "host",
+     "value": "lc-core-02",
+     "where": "第 7 行"
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.23:6379/tcp",
+     "where": "第 8 行",
+     "normalized": "10.12.5.23:6379/tcp",
+     "parts": [
+      "10.12.5.23",
+      "6379/tcp"
+     ]
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.23",
+     "where": "第 8 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "host",
+     "value": "lc-cache-01",
+     "where": "第 8 行"
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.24:1521/tcp",
+     "where": "第 9 行",
+     "normalized": "10.12.5.24:1521/tcp",
+     "parts": [
+      "10.12.5.24",
+      "1521/tcp"
+     ]
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.24",
+     "where": "第 9 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "host",
+     "value": "lc-db-01",
+     "where": "第 9 行"
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.25:53/udp",
+     "where": "第 10 行",
+     "normalized": "10.12.5.25:53/udp",
+     "parts": [
+      "10.12.5.25",
+      "53/udp"
+     ]
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.25",
+     "where": "第 10 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "host",
+     "value": "lc-dns-01",
+     "where": "第 10 行"
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.26:123/udp",
+     "where": "第 11 行",
+     "normalized": "10.12.5.26:123/udp",
+     "parts": [
+      "10.12.5.26",
+      "123/udp"
+     ]
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.26",
+     "where": "第 11 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "host",
+     "value": "lc-ntp-01",
+     "where": "第 11 行"
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.27:9200/tcp",
+     "where": "第 12 行",
+     "normalized": "10.12.5.27:9200/tcp",
+     "parts": [
+      "10.12.5.27",
+      "9200/tcp"
+     ]
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.27",
+     "where": "第 12 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "host",
+     "value": "lc-es-01",
+     "where": "第 12 行"
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.28:27017/tcp",
+     "where": "第 13 行",
+     "normalized": "10.12.5.28:27017/tcp",
+     "parts": [
+      "10.12.5.28",
+      "27017/tcp"
+     ]
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.28",
+     "where": "第 13 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "host",
+     "value": "lc-mongo-01",
+     "where": "第 13 行"
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.29:5432/tcp",
+     "where": "第 14 行",
+     "normalized": "10.12.5.29:5432/tcp",
+     "parts": [
+      "10.12.5.29",
+      "5432/tcp"
+     ]
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.29",
+     "where": "第 14 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "host",
+     "value": "lc-pg-01",
+     "where": "第 14 行"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "freetext/中间件端口台账.md",
+   "appendix_b": "纯文本与日志",
+   "format": "md",
+   "scenario": "中间件端口台账（Markdown 表格与说明）：系统、主机、端口、组件与管理路径",
+   "features": [],
+   "planted": [
+    {
+     "type": "service",
+     "value": "10.12.5.40:8080/tcp",
+     "where": "表格第 2 行",
+     "normalized": "10.12.5.40:8080/tcp",
+     "parts": [
+      "10.12.5.40",
+      "8080"
+     ]
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.50:8443/tcp",
+     "where": "表格第 4 行",
+     "normalized": "10.12.5.50:8443/tcp",
+     "parts": [
+      "10.12.5.50",
+      "8443"
+     ]
+    },
+    {
+     "type": "service",
+     "value": "10.12.5.70:8081/tcp",
+     "where": "表格第 6 行",
+     "normalized": "10.12.5.70:8081/tcp",
+     "parts": [
+      "10.12.5.70",
+      "8081"
+     ]
+    },
+    {
+     "type": "service",
+     "value": "mapi.lanchuan-bank.example:8443/tcp",
+     "where": "第 1 段",
+     "normalized": "mapi.lanchuan-bank.example:8443/tcp",
+     "parts": [
+      "mapi.lanchuan-bank.example",
+      "8443"
+     ]
+    },
+    {
+     "type": "web_path",
+     "value": "/manager/html",
+     "where": "表格第 2 行",
+     "normalized": "10.12.5.40:8080#/manager/html"
+    },
+    {
+     "type": "web_path",
+     "value": "/actuator/env",
+     "where": "表格第 3 行",
+     "normalized": "10.12.5.40:8080#/actuator/env"
+    },
+    {
+     "type": "web_path",
+     "value": "/nacos/",
+     "where": "表格第 4 行",
+     "normalized": "10.12.5.50:8443#/nacos"
+    },
+    {
+     "type": "web_path",
+     "value": "/lcb-card/api/v1/limit/adjust",
+     "where": "表格第 5 行",
+     "normalized": "10.12.5.60#/lcb-card/api/v1/limit/adjust"
+    },
+    {
+     "type": "web_path",
+     "value": "/actuator/heapdump",
+     "where": "表格第 6 行",
+     "normalized": "10.12.5.70:8081#/actuator/heapdump"
+    },
+    {
+     "type": "web_path",
+     "value": "/WEB-INF/web.xml",
+     "where": "末段",
+     "normalized": "oa.lanchuan-bank.example:8080#/WEB-INF/web.xml"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.40",
+     "where": "表格第 2 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.50",
+     "where": "表格第 4 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.60",
+     "where": "表格第 5 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "ip",
+     "value": "10.12.5.70",
+     "where": "表格第 6 行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "oa.lanchuan-bank.example",
+     "where": "第 1 段",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "mapi.lanchuan-bank.example",
+     "where": "第 1 段",
+     "fictional_grade": "A"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "freetext/网站目录巡检记录_20240520.txt",
+   "appendix_b": "纯文本与日志",
+   "format": "txt",
+   "scenario": "渗透测试手工记录的可访问网站目录（纯文本，路径与状态码），目标站点写在抬头",
+   "features": [],
+   "planted": [
+    {
+     "type": "web_path",
+     "value": "/admin/",
+     "where": "发现第 1 行",
+     "attributes": {
+      "kind": "admin"
+     },
+     "normalized": "www.lanchuan-bank.example#/admin"
+    },
+    {
+     "type": "web_path",
+     "value": "/backup.zip",
+     "where": "发现第 2 行",
+     "attributes": {
+      "kind": "static"
+     },
+     "normalized": "www.lanchuan-bank.example#/backup.zip"
+    },
+    {
+     "type": "web_path",
+     "value": "/.git/config",
+     "where": "发现第 3 行",
+     "normalized": "www.lanchuan-bank.example#/.git/config"
+    },
+    {
+     "type": "web_path",
+     "value": "/swagger-ui.html",
+     "where": "发现第 4 行",
+     "normalized": "www.lanchuan-bank.example#/swagger-ui.html"
+    },
+    {
+     "type": "web_path",
+     "value": "/api/v1/user/list",
+     "where": "发现第 5 行",
+     "attributes": {
+      "kind": "api"
+     },
+     "normalized": "www.lanchuan-bank.example#/api/v1/user/list"
+    },
+    {
+     "type": "web_path",
+     "value": "/static/js/app.js",
+     "where": "发现第 6 行",
+     "attributes": {
+      "kind": "static"
+     },
+     "normalized": "www.lanchuan-bank.example#/static/js/app.js"
+    },
+    {
+     "type": "service",
+     "value": "203.0.113.10:443/tcp",
+     "where": "目标行",
+     "normalized": "203.0.113.10:443/tcp",
+     "parts": [
+      "203.0.113.10",
+      "443"
+     ]
+    },
+    {
+     "type": "ip",
+     "value": "203.0.113.10",
+     "where": "目标行",
+     "fictional_grade": "A"
+    },
+    {
+     "type": "domain",
+     "value": "www.lanchuan-bank.example",
+     "where": "目标行",
+     "fictional_grade": "A"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "freetext/新媒体账号运营纪要_20240520.docx",
+   "appendix_b": "Office 新格式",
+   "format": "docx",
+   "scenario": "品牌部会议纪要（Word）：公众号、小程序与手机银行 APP 的名称与负责人，散文与表格混排",
+   "features": [],
+   "planted": [
+    {
+     "type": "official_account",
+     "value": "澜川银行金融课堂",
+     "where": "第一节 与 表格第 2 行",
+     "attributes": {
+      "platform": "wechat",
+      "account_type": "service"
+     }
+    },
+    {
+     "type": "official_account",
+     "value": "澜川银行信用卡",
+     "where": "第一节",
+     "attributes": {
+      "platform": "wechat",
+      "account_type": "subscription"
+     }
+    },
+    {
+     "type": "mini_program",
+     "value": "澜川银行服务大厅（微信小程序）",
+     "where": "第二节 与 表格第 3 行",
+     "attributes": {
+      "platform": "wechat"
+     }
+    },
+    {
+     "type": "mini_program",
+     "value": "澜川银行网点预约（支付宝小程序）",
+     "where": "第二节",
+     "attributes": {
+      "platform": "alipay"
+     }
+    },
+    {
+     "type": "mobile_app",
+     "value": "澜川掌银 App 5.8.2",
+     "where": "第三节 与 表格第 4 行"
+    },
+    {
+     "type": "person",
+     "value": "雷然敏",
+     "where": "参会 与 第一节"
+    },
+    {
+     "type": "person",
+     "value": "袁兰桂",
+     "where": "参会 与 第三节"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "freetext/APP上线评审纪要_20240520.docx",
+   "appendix_b": "Office 新格式",
+   "format": "docx",
+   "scenario": "APP 上线评审纪要（Word）：APP、小程序、公众号的名称与 Android 包名",
+   "features": [],
+   "planted": [
+    {
+     "type": "mobile_app",
+     "value": "澜川出行 理财",
+     "where": "结论段 与 第 1 条"
+    },
+    {
+     "type": "mini_program",
+     "value": "澜川银行信用卡中心（微信小程序）",
+     "where": "结论段 与 第 2 条",
+     "attributes": {
+      "platform": "wechat"
+     }
+    },
+    {
+     "type": "official_account",
+     "value": "澜川银行客户服务",
+     "where": "结论段 与 第 3 条",
+     "attributes": {
+      "platform": "wechat",
+      "account_type": "service"
+     }
+    },
+    {
+     "type": "app_id",
+     "value": "com.lanchuan.wealth",
+     "where": "结论段"
+    },
+    {
+     "type": "person",
+     "value": "袁兰桂",
+     "where": "作者"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "ops/ssh/lcb-ops_ed25519.pub",
+   "appendix_b": "密钥与证书",
+   "format": "ssh_pub",
+   "scenario": "运维交接留下的 SSH 公钥文件（ed25519，公钥不是秘密）",
+   "features": [],
+   "planted": [
+    {
+     "type": "public_key",
+     "value": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMttCgzhwKevU2561yeHA3z9y+yGr3U6FiO2uITORbDm lcb-ops@lc-jump-01",
+     "where": "第 1 行",
+     "attributes": {
+      "algo": "ed25519"
+     },
+     "fictional_grade": "A",
+     "normalized": "SHA256:84PBws1yzdtxivo1HC/gu4GLKLheUc2IFaIRInSHIxI"
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "freetext/堡垒机公钥登记表.txt",
+   "appendix_b": "纯文本与日志",
+   "format": "txt",
+   "scenario": "堡垒机公钥登记表（纯文本）：发布账号的 ECDSA 公钥与指纹",
+   "features": [],
+   "planted": [
+    {
+     "type": "public_key",
+     "value": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHQi+BlDL8j8vT0MVKV6M5zzuchPVB2RSXKWPtQNuVj5P6TDm+dhFcQ4BwpumjClxqP2TCLiDOBItfk901f953A= lcb-release@lc-ci-02",
+     "where": "公钥行",
+     "attributes": {
+      "algo": "ecdsa"
+     },
+     "fictional_grade": "A",
+     "normalized": "SHA256:fz5rvzoGPv6jsufgCUHsrnUicSOKjet5DSDa8AUyaEM"
+    },
+    {
+     "type": "person",
+     "value": "雷然敏",
+     "where": "登记人行"
+    },
+    {
+     "type": "account",
+     "value": "lcb-release",
+     "where": "用途段",
+     "attributes": {
+      "account_kind": "normal"
+     }
+    }
+   ],
+   "risks": []
+  },
+  {
+   "path": "freetext/客服渠道与社交账号.md",
+   "appendix_b": "纯文本与日志",
+   "format": "md",
+   "scenario": "客服渠道清单（Markdown 列表）：微博、抖音、Telegram、微信号与 QQ 号",
+   "features": [],
+   "planted": [
+    {
+     "type": "social_account",
+     "value": "lanchuan_card87",
+     "where": "第 1 条",
+     "attributes": {
+      "platform": "weibo"
+     },
+     "fictional_grade": "N",
+     "normalized": "weibo:lanchuan_card87"
+    },
+    {
+     "type": "social_account",
+     "value": "lanchuan_wealth54",
+     "where": "第 2 条",
+     "attributes": {
+      "platform": "douyin"
+     },
+     "fictional_grade": "N",
+     "normalized": "douyin:lanchuan_wealth54"
+    },
+    {
+     "type": "social_account",
+     "value": "lanchuan_life67",
+     "where": "第 3 条",
+     "attributes": {
+      "platform": "telegram"
+     },
+     "fictional_grade": "N",
+     "normalized": "telegram:lanchuan_life67"
+    },
+    {
+     "type": "social_account",
+     "value": "wxid_cwfu3c1zaw0ss",
+     "where": "第 4 条",
+     "attributes": {
+      "platform": "wechat"
+     },
+     "fictional_grade": "C",
+     "normalized": "wechat:wxid_cwfu3c1zaw0ss"
+    },
+    {
+     "type": "social_account",
+     "value": "4114684131",
+     "where": "第 5 条",
+     "attributes": {
+      "platform": "qq"
+     },
+     "fictional_grade": "C",
+     "normalized": "qq:4114684131"
+    },
+    {
+     "type": "person",
+     "value": "袁兰桂",
+     "where": "末段"
+    }
+   ],
+   "risks": []
+  }
+ ],
+ "gaps": [
+  {
+   "format": "xlsb",
+   "reason": "BIFF12 二进制工作簿：没有可用的写入器，自行实现后也无法用 Excel 验证"
+  },
+  {
+   "format": "ppt",
+   "reason": "PowerPoint 97 二进制记录树无生成工具，自行实现无法用 PowerPoint 验证"
+  },
+  {
+   "format": "wps",
+   "reason": "WPS 文字二进制格式没有公开规范，也没有 WPS 可供验证"
+  },
+  {
+   "format": "dps",
+   "reason": "WPS 演示二进制格式与 ppt 同构，同样无法生成"
+  },
+  {
+   "format": "evtx",
+   "reason": "EVTX 为分块 + BinXML 模板的二进制格式，带 CRC；没有写入工具，且不允许导出本机真实日志"
+  },
+  {
+   "format": "mdb",
+   "reason": "Jet / ACE 格式未公开，没有写入工具"
+  }
+ ]
+}

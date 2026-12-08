@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AMapApiKey</key>
+	<string>6e0dce105a448fe7801ba805910e5586</string>
+	<key>AppleTeamIdentifier</key>
+	<string>3WKMT5LLR3</string>
+	<key>CFBundleDisplayName</key>
+	<string>澜川掌银</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.lanchuan.mbank</string>
+	<key>CFBundleName</key>
+	<string>MBank</string>
+	<key>CFBundleShortVersionString</key>
+	<string>5.8.2</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>wechat</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>wxe938e4ef01215e15</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>lanchuan</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>lanchuanapp</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>5082</string>
+	<key>LCDeepLinkBase</key>
+	<string>lanchuanapp://card/apply?src=push</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>mapi.lanchuan-bank.example</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>用于扫码与人脸核身</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>用于查找附近网点</string>
+	<key>TestSampleMarker</key>
+	<string>【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA</string>
+	<key>UMengAppKey</key>
+	<string>512d8967cecfc986f3f9afaf</string>
+</dict>
+</plist>

@@ -1,0 +1,9 @@
+【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+堡垒机公钥登记表（2024-05-20）
+
+用途：发布账号 lcb-release 从 lc-ci-02 登录堡垒机执行发布脚本。
+公钥：
+ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHQi+BlDL8j8vT0MVKV6M5zzuchPVB2RSXKWPtQNuVj5P6TDm+dhFcQ4BwpumjClxqP2TCLiDOBItfk901f953A= lcb-release@lc-ci-02
+
+指纹（SHA256）：SHA256:fz5rvzoGPv6jsufgCUHsrnUicSOKjet5DSDa8AUyaEM
+登记人：雷然敏

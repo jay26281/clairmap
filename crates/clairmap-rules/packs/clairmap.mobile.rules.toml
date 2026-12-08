@@ -1,7 +1,1568 @@
-# 内置规则包（ADR-0039 D96 第 6 点）：移动与互联网应用：APP、小程序、公众号、应用与开放平台标识。
-# 步骤 0 的占位内容：零条规则的合法包；规则由 s8-a5 / s8-b1 / s8-b3 填写。
+# 内置规则包（ADR-0039 D96 第 6 点）：移动应用（mobile_app）、小程序（mini_program）、公众号（official_account）与
+# 应用、开放平台标识（app_id）。
+#
+# 写法约束同 clairmap.system.rules.toml 的头注释（裁决 V2 的 ASCII 写法；值一律为虚构值或文档保留段）。
+#
+# 几个约定：
+# - app_id 的规范值是 `<命名空间>:<标识>`（ontology.md 2.6）。形态本身就指明平台的（微信 AppID `wx` 加 16 位十六进制、
+#   公众号原始 ID `gh_…`）由规范化补命名空间；反向域名的包名（安卓包名、iOS bundle id 同形）由规则给静态属性 `namespace`
+#   （裁决 V9），`id_kind` 按 ontology.md 2.4（package、bundle、appid、original_id、corp、client_id、merchant、team、sdk_key）。
+# - 移动应用包解析器（apk、ipa、hap、wxapkg）与工程配置里的键：`android.package`、`ios.bundle_id`、`hap.bundle_name`、
+#   `wxapkg.app_id`、`android.application_label`、`ios.application_name`、`android.meta_data`（文本是 `名字=值`）、
+#   `project.config.json` 的 `appid`、`app.json` 的 `window.navigationBarTitleText`。
+# - 现在做不到的：XML 形态的 plist 与独立的 AndroidManifest.xml 里键与值是两个叶子（`key[i]`、`string[i]`，`@android:name`、
+#   `@android:value`），KeyValue 取不到键名；表格里“名称”列没有表头上下文。这两类只能靠形态规则与文本标签。
+# - mobile_app、mini_program、official_account 没有规范值规则，样例不写 expect_normalized。
+
 format_version = 1
 id = "clairmap.mobile"
-name = "内置规则：移动与互联网应用"
+name = "内置规则：移动应用、小程序、公众号与应用标识"
 version = "1.0.0"
-rules = []
+description = "安卓包名、iOS bundle id、鸿蒙包名、微信 AppID 与原始 ID、企业微信 CorpID、支付宝 AppID 与 PID、QQ AppID、微信支付商户号、Apple Team ID、DCloud AppID、友盟 / 极光 / 高德 SDK key；应用、小程序、公众号的名称。"
+
+# ---------------------------------------------------------------------------
+# app_id：包名与 bundle id
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "mob.appid-android-package"
+name = "安卓包名"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.7
+exclude = ['^(?i-u:java|javax|kotlin|kotlinx|androidx?|com\.android|org\.jetbrains|io\.flutter|dart)\.', '^(?i-u:true|false|null|none)$', '\$\{', '^<']
+
+# 清单的 package 属性、APK 解析器的 `android.package`、工程配置与资产表里的 `applicationId`；值是反向域名。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:android\.package|package|app\.bundle_?name|manifest\[0\]\.@package)$|^(?i-u:[a-z0-9_.\[\]-]*\.)?(?i-u:application_?id|android_?package|android_?app_?id|apk_?package|package_?name)$'
+value_pattern = '^(?P<value>[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "android"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "package"
+
+[[rules.examples.positive]]
+text = "android.package = com.lanchuan.mbank"
+expect = "com.lanchuan.mbank"
+expect_normalized = "android:com.lanchuan.mbank"
+expect_attributes = [{ name = "namespace", value = "android" }, { name = "id_kind", value = "package" }]
+
+[[rules.examples.positive]]
+text = "manifest[0].@package = com.example.demoapp"
+expect = "com.example.demoapp"
+expect_normalized = "android:com.example.demoapp"
+
+[[rules.examples.positive]]
+text = "applicationId = com.example.wallet"
+expect = "com.example.wallet"
+expect_normalized = "android:com.example.wallet"
+
+[[rules.examples.negative]]
+text = "android.package = androidx.core.app"
+
+[[rules.examples.negative]]
+text = "package = libc6"
+
+[[rules.examples.negative]]
+text = "java.package = com.example.Foo"
+
+[[rules]]
+id = "mob.appid-gradle-applicationid"
+name = "Gradle 里的 applicationId"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.65
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:applicationId)[ \t]*=[ \t]*"(?P<value>[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+)"'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "android"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "package"
+
+[[rules.examples.positive]]
+text = "        applicationId = \"com.lanchuan.mbank\""
+expect = "com.lanchuan.mbank"
+expect_normalized = "android:com.lanchuan.mbank"
+
+[[rules.examples.positive]]
+text = "applicationId = \"com.example.wallet\""
+expect = "com.example.wallet"
+expect_normalized = "android:com.example.wallet"
+
+[[rules.examples.negative]]
+text = "namespace = \"com.lanchuan.mbank\""
+
+[[rules.examples.negative]]
+text = "applicationId = \"demoapp\""
+
+[[rules]]
+id = "mob.appid-play-store"
+name = "Google Play 页面里的包名"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.65
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:play\.google\.com/store/apps/details\?id=)(?P<value>[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "android"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "package"
+
+[[rules.examples.positive]]
+text = "安卓版 https://play.google.com/store/apps/details?id=com.example.demoapp"
+expect = "com.example.demoapp"
+expect_normalized = "android:com.example.demoapp"
+
+[[rules.examples.positive]]
+text = "https://play.google.com/store/apps/details?id=com.lanchuan.mbank&hl=zh"
+expect = "com.lanchuan.mbank"
+expect_normalized = "android:com.lanchuan.mbank"
+
+[[rules.examples.negative]]
+text = "https://play.google.com/store/apps/details?id=downloads"
+
+[[rules.examples.negative]]
+text = "https://apps.apple.com/cn/app/id1234567890"
+
+[[rules]]
+id = "mob.appid-ios-bundle"
+name = "iOS bundle id"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.7
+exclude = ['^(?i-u:com\.apple\.)', '^(?i-u:true|false|null|none)$', '\$\{', '^<']
+
+# IPA 解析器的 `ios.bundle_id`、资产表与工程配置里的 `CFBundleIdentifier`、`bundle_id`、`bundle_identifier`。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:[a-z0-9_.\[\]-]*\.)?(?i-u:ios\.bundle_id|bundle_?id|bundleid|bundle_?identifier|bundleidentifier|cfbundleidentifier|ios_?bundle_?id)$'
+value_pattern = '^(?P<value>[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "ios"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "bundle"
+
+[[rules.examples.positive]]
+text = "ios.bundle_id = com.lanchuan.mbank"
+expect = "com.lanchuan.mbank"
+expect_normalized = "ios:com.lanchuan.mbank"
+expect_attributes = [{ name = "namespace", value = "ios" }, { name = "id_kind", value = "bundle" }]
+
+[[rules.examples.positive]]
+text = "CFBundleIdentifier = com.example.demoapp"
+expect = "com.example.demoapp"
+expect_normalized = "ios:com.example.demoapp"
+
+[[rules.examples.positive]]
+text = "bundle_id = com.example.demoapp"
+expect = "com.example.demoapp"
+expect_normalized = "ios:com.example.demoapp"
+
+[[rules.examples.negative]]
+text = "CFBundleIdentifier = com.apple.Safari"
+
+[[rules.examples.negative]]
+text = "bundle_id = lanchuan"
+
+[[rules]]
+id = "mob.appid-ios-plist-string"
+name = "plist 顶层的反向域名串"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.5
+exclude = ['^(?i-u:com\.apple\.)', '^(?i-u:iphoneos|macosx|watchos|tvos|appletvos|xros|iphonesimulator|macos|drivekit)[0-9.]', '^(?i-u:true|false|null|none)$']
+
+# XML 形态的 Info.plist 里 `key` 与 `string` 是两个叶子，取不到键名；顶层字典里反向域名形态的串实际上只有
+# `CFBundleIdentifier` 的值（Apple 自己的前缀与系统版本串除外）。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^plist\[0\]\.dict\[0\]\.string\[[0-9]+\]$'
+value_pattern = '^(?P<value>[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "ios"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "bundle"
+
+[[rules.examples.positive]]
+text = "plist[0].dict[0].string[3] = com.lanchuan.mbank"
+expect = "com.lanchuan.mbank"
+expect_normalized = "ios:com.lanchuan.mbank"
+
+[[rules.examples.positive]]
+text = "plist[0].dict[0].string[1] = com.example.demoapp"
+expect = "com.example.demoapp"
+expect_normalized = "ios:com.example.demoapp"
+
+[[rules.examples.negative]]
+text = "plist[0].dict[0].string[2] = com.apple.compilers.llvm"
+
+[[rules.examples.negative]]
+text = "plist[0].dict[0].string[4] = iphoneos17.0"
+
+[[rules.examples.negative]]
+text = "plist[0].dict[0].string[5] = 5.8.2"
+
+[[rules]]
+id = "mob.appid-pbxproj-bundle"
+name = "Xcode 工程里的 PRODUCT_BUNDLE_IDENTIFIER"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.65
+exclude = ['^(?i-u:com\.apple\.)', '\$\{']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:PRODUCT_BUNDLE_IDENTIFIER)[ \t]*=[ \t]*(?P<value>[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?:[ \t]*(?:;|\r?\n|\r|\z))'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "ios"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "bundle"
+
+[[rules.examples.positive]]
+text = "PRODUCT_BUNDLE_IDENTIFIER = com.example.demoapp;"
+expect = "com.example.demoapp"
+expect_normalized = "ios:com.example.demoapp"
+
+[[rules.examples.positive]]
+text = "PRODUCT_BUNDLE_IDENTIFIER = com.lanchuan.mbank"
+expect = "com.lanchuan.mbank"
+expect_normalized = "ios:com.lanchuan.mbank"
+
+[[rules.examples.negative]]
+text = "PRODUCT_BUNDLE_IDENTIFIER = com.apple.dt.xctest"
+
+[[rules.examples.negative]]
+text = "PRODUCT_NAME = demoapp;"
+
+[[rules]]
+id = "mob.appid-cfbundle-text"
+name = "文本里的 CFBundleIdentifier"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.6
+exclude = ['^(?i-u:com\.apple\.)']
+
+# `plutil -p` 的输出 `"CFBundleIdentifier" => "com.example.app"`，以及文档里的 `CFBundleIdentifier: com.example.app`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:CFBundleIdentifier)"?[ \t]*(?:=>|[:=])[ \t]*"?(?P<value>[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "ios"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "bundle"
+
+[[rules.examples.positive]]
+text = "\"CFBundleIdentifier\" => \"com.example.demoapp\""
+expect = "com.example.demoapp"
+expect_normalized = "ios:com.example.demoapp"
+
+[[rules.examples.positive]]
+text = "CFBundleIdentifier: com.lanchuan.mbank"
+expect = "com.lanchuan.mbank"
+expect_normalized = "ios:com.lanchuan.mbank"
+
+[[rules.examples.negative]]
+text = "CFBundleName => \"Demo App\""
+
+[[rules.examples.negative]]
+text = "CFBundleIdentifier = $(PRODUCT_BUNDLE_IDENTIFIER)"
+
+[[rules]]
+id = "mob.appid-harmony-bundle"
+name = "鸿蒙包名"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.6
+exclude = ['^(?i-u:com\.huawei\.(?:hms|harmonyos))', '^(?i-u:true|false|null|none)$', '\$\{', '^<']
+
+# HAP 解析器的 `hap.bundle_name`、`module.json` 里的 `bundleName`。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:[a-z0-9_.\[\]-]*\.)?(?i-u:hap\.bundle_name|bundle_?name)$'
+value_pattern = '^(?P<value>[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "harmony"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "package"
+
+[[rules.examples.positive]]
+text = "hap.bundle_name = com.lanchuan.mbank"
+expect = "com.lanchuan.mbank"
+expect_normalized = "harmony:com.lanchuan.mbank"
+expect_attributes = [{ name = "namespace", value = "harmony" }, { name = "id_kind", value = "package" }]
+
+[[rules.examples.positive]]
+text = "app.bundleName = com.example.demoapp"
+expect = "com.example.demoapp"
+expect_normalized = "harmony:com.example.demoapp"
+
+[[rules.examples.negative]]
+text = "app.bundleName = com.huawei.hms.hwid"
+
+[[rules.examples.negative]]
+text = "bundleName = demoapp"
+
+# ---------------------------------------------------------------------------
+# app_id：微信与其他开放平台
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "mob.appid-wechat-key"
+name = "配置里的微信 AppID"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.75
+
+# `project.config.json` 的 `appid`、`ext.json` 的 `extAppid`、`WX_APPID` 之类的键，值是 `wx` 加 16 位十六进制。
+[rules.matcher]
+type = "key_value"
+keys = ["appid", "extappid", "wx_appid", "wxappid", "wx_app_id", "wechat_appid", "wechatappid", "weixin_appid", "weixinappid", "wechat_app_id", "weixin_app_id", "wx_app", "wxapp_id", "wx_appid"]
+value_pattern = '^(?P<value>[wW][xX][0-9a-fA-F]{16})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "wechat"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "appid"
+
+[[rules.examples.positive]]
+text = "appid = wx1234567890abcdef"
+expect = "wx1234567890abcdef"
+expect_normalized = "wechat:wx1234567890abcdef"
+expect_attributes = [{ name = "namespace", value = "wechat" }, { name = "id_kind", value = "appid" }]
+
+[[rules.examples.positive]]
+text = "extAppid = wxab12cd34ef567890"
+expect = "wxab12cd34ef567890"
+expect_normalized = "wechat:wxab12cd34ef567890"
+
+[[rules.examples.positive]]
+text = "WX_APPID = WX1234567890ABCDEF"
+expect = "WX1234567890ABCDEF"
+expect_normalized = "wechat:wx1234567890abcdef"
+
+[[rules.examples.negative]]
+text = "appid = 2011234567890123"
+
+[[rules.examples.negative]]
+text = "appid = wx1234567890abcde"
+
+[[rules]]
+id = "mob.appid-wx-shape"
+name = "微信 AppID 的形态"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.6
+
+# `wx` 加 16 位十六进制自成一词：形态本身就指明平台（裁决 V9）。
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>[wW][xX][0-9a-fA-F]{16})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "wechat"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "appid"
+
+[[rules.examples.positive]]
+text = "公众号 AppID：wx1234567890abcdef 已认证"
+expect = "wx1234567890abcdef"
+expect_normalized = "wechat:wx1234567890abcdef"
+
+[[rules.examples.positive]]
+text = "WX_APPID=wxab12cd34ef567890"
+expect = "wxab12cd34ef567890"
+expect_normalized = "wechat:wxab12cd34ef567890"
+
+[[rules.examples.negative]]
+text = "请求号 wx1234567890abcdeff 过长"
+
+[[rules.examples.negative]]
+text = "版本 wx1234567890abc"
+
+[[rules]]
+id = "mob.appid-gh-shape"
+name = "公众号原始 ID 的形态"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.6
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>gh_[0-9A-Za-z]{12})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "wechat"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "original_id"
+
+[[rules.examples.positive]]
+text = "原始 ID gh_ab12cd34ef56"
+expect = "gh_ab12cd34ef56"
+expect_normalized = "wechat:gh_ab12cd34ef56"
+
+[[rules.examples.positive]]
+text = "微信号：gh_0123456789AB"
+expect = "gh_0123456789AB"
+expect_normalized = "wechat:gh_0123456789ab"
+
+[[rules.examples.negative]]
+text = "gh_123456789（位数不对）"
+
+[[rules.examples.negative]]
+text = "原始 ID 见公众号后台"
+
+[[rules]]
+id = "mob.appid-wecom-shape"
+name = "企业微信 CorpID 的形态"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.55
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>w[wW][0-9a-fA-F]{16})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "wecom"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "corp"
+
+[[rules.examples.positive]]
+text = "企业微信应用 ww1234567890abcdef，AgentId 1000005"
+expect = "ww1234567890abcdef"
+expect_normalized = "wecom:ww1234567890abcdef"
+
+[[rules.examples.positive]]
+text = "CorpID：wwabcdef0123456789"
+expect = "wwabcdef0123456789"
+expect_normalized = "wecom:wwabcdef0123456789"
+
+[[rules.examples.negative]]
+text = "企业微信 ww1234567890abcde"
+
+[[rules.examples.negative]]
+text = "应用 Key ww1234567890abcdef0"
+
+[[rules]]
+id = "mob.appid-alipay-key"
+name = "配置里的支付宝 AppID"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.6
+
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:[a-z0-9_.\[\]-]*\.)?(?i-u:appid|app_?id|alipay_?app_?id)$'
+value_pattern = '^(?P<value>20[0-9]{14})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "alipay"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "appid"
+
+[[rules.examples.positive]]
+text = "appid = 2011234567890123"
+expect = "2011234567890123"
+expect_normalized = "alipay:2011234567890123"
+
+[[rules.examples.positive]]
+text = "alipay_app_id = 2021000000000000"
+expect = "2021000000000000"
+expect_normalized = "alipay:2021000000000000"
+
+[[rules.examples.negative]]
+text = "appid = 201123456789012"
+
+[[rules.examples.negative]]
+text = "app_id = wx1234567890abcdef"
+
+[[rules]]
+id = "mob.appid-alipay-label"
+name = "带标签的支付宝 AppID"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.6
+
+# `支付宝生活号 AppID：2017809974996826`、`appid=2021000000000000`：16 位、以 20 开头。
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?:支付宝|Alipay)[^\r\n]{0,16}?(?i-u:app[ _-]?id|应用[ \t]*id)|(?i-u:app[ _-]?id))[ \t]*(?:[:：=]|为)[ \t]*(?P<value>20[0-9]{14})(?:[^0-9]|$)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "alipay"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "appid"
+
+[[rules.examples.positive]]
+text = "支付宝生活号 AppID：2011234567890123"
+expect = "2011234567890123"
+expect_normalized = "alipay:2011234567890123"
+
+[[rules.examples.positive]]
+text = "appid=2021000000000000 配在网关"
+expect = "2021000000000000"
+expect_normalized = "alipay:2021000000000000"
+
+[[rules.examples.negative]]
+text = "订单号 2011234567890123 已支付"
+
+[[rules.examples.negative]]
+text = "appid: 20112345678901234"
+
+[[rules]]
+id = "mob.appid-alipay-pid-label"
+name = "带标签的支付宝合作者身份（PID）"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.55
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:支付宝[^\r\n]{0,16}?)?(?i-u:partner[ _-]?id|合作者身份(?:证明)?|合作伙伴身份)[ \t]*(?:[:：=]|为)[ \t]*(?P<value>2088[0-9]{12})(?:[^0-9]|$)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "alipay_pid"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "biz"
+
+[[rules.examples.positive]]
+text = "支付宝合作者身份：2088123456789012"
+expect = "2088123456789012"
+expect_normalized = "alipay_pid:2088123456789012"
+
+[[rules.examples.positive]]
+text = "partner_id = 2088000000000000"
+expect = "2088000000000000"
+expect_normalized = "alipay_pid:2088000000000000"
+
+[[rules.examples.negative]]
+text = "partner_id = 1234567890123456"
+
+[[rules.examples.negative]]
+text = "支付宝 PID 见后台"
+
+[[rules]]
+id = "mob.appid-qq-label"
+name = "带标签的 QQ 开放平台 AppID"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.5
+
+# 10 位、以 1 开头的腾讯开放平台 AppID。
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?:腾讯|QQ|企鹅)[^\r\n]{0,12}?(?i-u:app[ _-]?id|应用[ \t]*id)|(?i-u:qq[_ -]?app[_ -]?id)|(?i-u:app[ _-]?id))[ \t]*(?:[:：=]|为)[ \t]*(?P<value>1[0-9]{9})(?:[^0-9]|$)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "qq"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "appid"
+
+[[rules.examples.positive]]
+text = "QQ 登录 AppID：1012345678"
+expect = "1012345678"
+expect_normalized = "qq:1012345678"
+
+[[rules.examples.positive]]
+text = "qq_app_id = 1100000000"
+expect = "1100000000"
+expect_normalized = "qq:1100000000"
+
+[[rules.examples.negative]]
+text = "appid: 10123456789"
+
+[[rules.examples.negative]]
+text = "工号 1012345678 已离职"
+
+[[rules]]
+id = "mob.appid-wxpay-mch-label"
+name = "微信支付商户号"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.55
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:mch_?id|mchid|微信支付商户号|微信商户号)[ \t]*(?:[:：=]|为)[ \t]*(?P<value>[0-9]{8,10})(?:[^0-9]|$)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "wxpay_mch"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "merchant"
+
+[[rules.examples.positive]]
+text = "微信支付商户号：1900001234"
+expect = "1900001234"
+expect_normalized = "wxpay_mch:1900001234"
+
+[[rules.examples.positive]]
+text = "mch_id=1600000000"
+expect = "1600000000"
+expect_normalized = "wxpay_mch:1600000000"
+
+[[rules.examples.negative]]
+text = "商户号 1900001234（渠道不明）"
+
+[[rules.examples.negative]]
+text = "mch_id = 19000012345"
+
+[[rules]]
+id = "mob.appid-dingtalk"
+name = "钉钉 CorpID"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.55
+
+# `ding` 加 16 位小写字母数字，或带 CorpID 标签。
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?-u:\b)|(?i-u:corp[ _-]?id|corpid|企业(?:微信|ID))[ \t]*(?:[:：=]|为)[ \t]*)(?P<value>ding[0-9a-z]{16})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "dingtalk"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "corp"
+
+[[rules.examples.positive]]
+text = "钉钉 CorpID ding1234567890abcdef"
+expect = "ding1234567890abcdef"
+expect_normalized = "dingtalk:ding1234567890abcdef"
+
+[[rules.examples.positive]]
+text = "corpId: dingabcdef0123456789"
+expect = "dingabcdef0123456789"
+expect_normalized = "dingtalk:dingabcdef0123456789"
+
+[[rules.examples.negative]]
+text = "ding1234567890abc"
+
+[[rules.examples.negative]]
+text = "CorpID 见钉钉后台"
+
+[[rules]]
+id = "mob.appid-feishu"
+name = "飞书应用 ID"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.55
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>cli_[a-z0-9]{8,16})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "feishu"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "client_id"
+
+[[rules.examples.positive]]
+text = "飞书应用 cli_ab12cd34 已上线"
+expect = "cli_ab12cd34"
+expect_normalized = "feishu:cli_ab12cd34"
+
+[[rules.examples.positive]]
+text = "App ID: cli_a1b2c3d4e5f6g7h8"
+expect = "cli_a1b2c3d4e5f6g7h8"
+expect_normalized = "feishu:cli_a1b2c3d4e5f6g7h8"
+
+[[rules.examples.negative]]
+text = "cli_ab12cd"
+
+[[rules.examples.negative]]
+text = "应用 ID 见飞书后台"
+
+[[rules]]
+id = "mob.appid-dcloud"
+name = "DCloud 应用 ID"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.55
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>__UNI__[0-9A-F]{7})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "dcloud"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "appid"
+
+[[rules.examples.positive]]
+text = "uni-app 应用标识 __UNI__1234ABC"
+expect = "__UNI__1234ABC"
+expect_normalized = "dcloud:__uni__1234abc"
+
+[[rules.examples.positive]]
+text = "appid: __UNI__ABCDEF0"
+expect = "__UNI__ABCDEF0"
+expect_normalized = "dcloud:__uni__abcdef0"
+
+[[rules.examples.negative]]
+text = "__UNI__12345A"
+
+[[rules.examples.negative]]
+text = "__UNI__1234ABCD"
+
+[[rules]]
+id = "mob.appid-apple-team-key"
+name = "配置里的 Apple Team ID"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.6
+
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:[a-z0-9_.\[\]-]*\.)?(?i-u:apple_?team_?identifier|team_?identifier|apple_?team_?id|development_?team|apple_?developer_?team_?id)$'
+value_pattern = '^(?P<value>[A-Z0-9]{10})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "apple_team"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "team"
+
+[[rules.examples.positive]]
+text = "AppleTeamIdentifier = A1B2C3D4E5"
+expect = "A1B2C3D4E5"
+expect_normalized = "apple_team:a1b2c3d4e5"
+expect_attributes = [{ name = "namespace", value = "apple_team" }, { name = "id_kind", value = "team" }]
+
+[[rules.examples.positive]]
+text = "development_team = ABCDE12345"
+expect = "ABCDE12345"
+expect_normalized = "apple_team:abcde12345"
+
+[[rules.examples.negative]]
+text = "team_id = T12345ABC"
+
+[[rules.examples.negative]]
+text = "AppleTeamIdentifier = A1B2C3D4"
+
+[[rules]]
+id = "mob.appid-apple-team-text"
+name = "工程与文档里的 Apple Team ID"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.55
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:AppleTeamIdentifier|DEVELOPMENT_TEAM|Team ?Identifier)[ \t"(]*[:=]>?[ \t"]*(?P<value>[A-Z0-9]{10})(?:[^A-Z0-9]|$)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "apple_team"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "team"
+
+[[rules.examples.positive]]
+text = "DEVELOPMENT_TEAM = A1B2C3D4E5;"
+expect = "A1B2C3D4E5"
+expect_normalized = "apple_team:a1b2c3d4e5"
+
+[[rules.examples.positive]]
+text = "\"AppleTeamIdentifier\" => \"ABCDE12345\""
+expect = "ABCDE12345"
+expect_normalized = "apple_team:abcde12345"
+
+[[rules.examples.negative]]
+text = "DEVELOPMENT_TEAM = A1B2C3D4;"
+
+[[rules.examples.negative]]
+text = "Team Identifier 见开发者后台"
+
+# ---------------------------------------------------------------------------
+# app_id：APK 清单 meta-data 里的 SDK key
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "mob.appid-umeng-meta"
+name = "友盟 AppKey"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.65
+
+# APK 解析器的 `android.meta_data`（文本是 `名字=值`）与 Gradle 的 `manifestPlaceholders["UMENG_APPKEY"] = "…"`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:umeng[_a-z]*app_?key)[ \t"\]]*(?:=|,)[ \t]*"?(?P<value>[0-9a-f]{24})(?:[^0-9a-f]|$)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "umeng"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "sdk_key"
+
+[[rules.examples.positive]]
+text = "UMENG_APPKEY=f98a9d38c42683a92a2d8aa1"
+expect = "f98a9d38c42683a92a2d8aa1"
+expect_normalized = "umeng:f98a9d38c42683a92a2d8aa1"
+expect_attributes = [{ name = "namespace", value = "umeng" }, { name = "id_kind", value = "sdk_key" }]
+
+[[rules.examples.positive]]
+text = "manifestPlaceholders[\"UMENG_APPKEY\"] = \"f98a9d38c42683a92a2d8aa1\""
+expect = "f98a9d38c42683a92a2d8aa1"
+expect_normalized = "umeng:f98a9d38c42683a92a2d8aa1"
+
+[[rules.examples.negative]]
+text = "UMENG_CHANNEL = \"official\""
+
+[[rules.examples.negative]]
+text = "UMENG_APPKEY=f98a9d38c42683a92a2d8aa"
+
+[[rules]]
+id = "mob.appid-jpush-meta"
+name = "极光推送 AppKey"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.65
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:jpush[_a-z]*app_?key)[ \t"\]]*(?:=|,)[ \t]*"?(?P<value>[0-9a-f]{24})(?:[^0-9a-f]|$)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "jpush"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "sdk_key"
+
+[[rules.examples.positive]]
+text = "JPUSH_APPKEY=b23a3a14b8953bce25f21bf0"
+expect = "b23a3a14b8953bce25f21bf0"
+expect_normalized = "jpush:b23a3a14b8953bce25f21bf0"
+
+[[rules.examples.positive]]
+text = "JPUSH_APP_KEY = \"c34b4b25c9064cdf36127ba1\""
+expect = "c34b4b25c9064cdf36127ba1"
+expect_normalized = "jpush:c34b4b25c9064cdf36127ba1"
+
+[[rules.examples.negative]]
+text = "JPUSH_CHANNEL = \"production\""
+
+[[rules.examples.negative]]
+text = "jpush_appkey = 0123456789abcdef0123456789"
+
+[[rules]]
+id = "mob.appid-amap-meta"
+name = "高德地图 API Key"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.6
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:com\.amap\.api\.v2\.apikey|amap[_a-z]*key|AMAP_KEY)[ \t"\]]*(?:=|,)[ \t]*"?(?P<value>[0-9a-f]{32})(?:[^0-9a-f]|$)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "amap"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "sdk_key"
+
+[[rules.examples.positive]]
+text = "com.amap.api.v2.apikey=9254430994bf9bbc5e65986b9dc5bdbe"
+expect = "9254430994bf9bbc5e65986b9dc5bdbe"
+expect_normalized = "amap:9254430994bf9bbc5e65986b9dc5bdbe"
+
+[[rules.examples.positive]]
+text = "manifestPlaceholders[\"AMAP_KEY\"] = \"0123456789abcdef0123456789abcdef\""
+expect = "0123456789abcdef0123456789abcdef"
+expect_normalized = "amap:0123456789abcdef0123456789abcdef"
+
+[[rules.examples.negative]]
+text = "AMapApiKey = 6e0dce105a448fe7801ba805910e558"
+
+[[rules.examples.negative]]
+text = "amap_version = 9.5.0"
+
+# ---------------------------------------------------------------------------
+# mobile_app
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "mob.app-label-android"
+name = "APK 清单的应用名称"
+category = "mobile"
+severity = "info"
+produces = "mobile_app"
+confidence = 0.7
+exclude = ['^@', '\$\{', '^(?i-u:true|false|null|none|app)$', '^[a-z]+://']
+
+# APK 解析器的 `android.application_label`、独立清单的 `@android:label`。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:android\.application_label|manifest\[0\]\.application\[0\]\.@android:label)$'
+value_pattern = '^(?P<value>[^ \t\r\n=<>"][^\r\n=<>"]{0,62}[^\r\n=<>" ])?$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "platform"
+value = "android"
+
+[[rules.examples.positive]]
+text = "android.application_label = 澜川掌银"
+expect = "澜川掌银"
+expect_attributes = [{ name = "platform", value = "android" }]
+
+[[rules.examples.positive]]
+text = "android.application_label = Demo Wallet"
+expect = "Demo Wallet"
+expect_attributes = [{ name = "platform", value = "android" }]
+
+[[rules.examples.negative]]
+text = "android.application_label = @string/app_name"
+
+[[rules.examples.negative]]
+text = "android.application_label = @mipmap/ic_launcher"
+
+[[rules]]
+id = "mob.app-label-harmony"
+name = "鸿蒙工程配置的应用名称"
+category = "mobile"
+severity = "info"
+produces = "mobile_app"
+confidence = 0.65
+exclude = ['^(?i-u:true|false|null|none)$', '\$\{']
+
+# 鸿蒙 `app.json5` 的 `app.label`（同文件里 `app.bundleName` 是包名）。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:app\.label)$'
+value_pattern = '^(?P<value>[^ \t\r\n=<>"][^\r\n=<>"]{0,62}[^\r\n=<>" ])?$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "platform"
+value = "harmony"
+
+[[rules.examples.positive]]
+text = "app.label = 澜川e 站"
+expect = "澜川e 站"
+expect_attributes = [{ name = "platform", value = "harmony" }]
+
+[[rules.examples.positive]]
+text = "app.label = 澜川掌银"
+expect = "澜川掌银"
+
+[[rules.examples.negative]]
+text = "app.label = ${string:app_name}"
+
+[[rules.examples.negative]]
+text = "module.name = entry"
+# 模块名不是应用名称
+
+[[rules]]
+id = "mob.app-label-ios"
+name = "IPA 解析器的应用名称"
+category = "mobile"
+severity = "info"
+produces = "mobile_app"
+confidence = 0.7
+exclude = ['^(?i-u:true|false|null|none)$', '\$\{']
+
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:ios\.application_name)$'
+value_pattern = '^(?P<value>[^ \t\r\n=<>"][^\r\n=<>"]{0,62}[^\r\n=<>" ])?$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "platform"
+value = "ios"
+
+[[rules.examples.positive]]
+text = "ios.application_name = 澜川掌银"
+expect = "澜川掌银"
+expect_attributes = [{ name = "platform", value = "ios" }]
+
+[[rules.examples.positive]]
+text = "ios.application_name = DemoWallet"
+expect = "DemoWallet"
+
+[[rules.examples.negative]]
+text = "ios.application_name = ${PRODUCT_NAME}"
+
+[[rules.examples.negative]]
+text = "android.application_label = 澜川掌银"
+# 是 Android 的键，不是这条规则的
+
+[[rules]]
+id = "mob.app-name-key"
+name = "资产表与配置里的应用名称键"
+category = "mobile"
+severity = "info"
+produces = "mobile_app"
+confidence = 0.5
+exclude = ['^@', '\$\{', '^[a-z]+://', '^(?i-u:true|false|null|none|example|app|application)$']
+
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:[a-z0-9_.\[\]-]*\.)?(?i-u:app_?name|appname|app_?display_?name|mobile_?app_?name|app_?title|应用名称|移动应用名称|客户端名称|APP名称|app名称)$'
+value_pattern = '^(?P<value>[^ \t\r\n=<>"][^\r\n=<>"]{0,62}[^\r\n=<>" ])?$'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "app_name = 澜川掌银"
+expect = "澜川掌银"
+
+[[rules.examples.positive]]
+text = "应用名称 = 澜川掌银"
+expect = "澜川掌银"
+
+[[rules.examples.negative]]
+text = "app_name = ${APP_NAME}"
+
+[[rules.examples.negative]]
+text = "app_name = app"
+
+[[rules]]
+id = "mob.app-label-cn"
+name = "带标签的应用名称"
+category = "mobile"
+severity = "info"
+produces = "mobile_app"
+confidence = 0.5
+
+# `APP名称：澜川掌银`、`手机银行 App：澜川掌银`、`客户端名称 澜川掌银`。
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?-u:\b)(?i-u:app)(?:[ \t]*(?:名称|名字|名))?|应用名称|移动应用名称|客户端名称|手机银行(?:应用|客户端|App))[ \t]*(?:[:：=][ \t]*|[ \t]+(?:为|是)[ \t]+)["\x27“「(（]?[ \t]*(?P<value>\p{Han}[\p{Han}A-Za-z0-9 ·_-]{0,31})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "APP名称：澜川掌银（Android 与 iOS）"
+expect = "澜川掌银"
+
+[[rules.examples.positive]]
+text = "手机银行 App：澜川掌银"
+expect = "澜川掌银"
+
+[[rules.examples.positive]]
+text = "应用名称 = 澜川掌银"
+expect = "澜川掌银"
+
+[[rules.examples.negative]]
+text = "app = Flask(__name__)"
+
+[[rules.examples.negative]]
+text = "应用名称待定"
+
+[[rules.examples.negative]]
+text = "APP 用于扫码登录"
+
+[[rules]]
+id = "mob.app-name-en"
+name = "带 app name 标签的英文名称"
+category = "mobile"
+severity = "info"
+produces = "mobile_app"
+confidence = 0.45
+exclude = ['^(?i-u:null|none|undefined|true|false|example|app)$', '^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:app[ _-]?name|application[ _-]?name|mobile[ _-]?app[ _-]?name)[ \t]*(?:[:：=]|为|是)[ \t]*["\x27“「(（]?[ \t]*(?P<value>[A-Za-z0-9][A-Za-z0-9 .()&_-]{0,63})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "App Name: Demo Wallet"
+expect = "Demo Wallet"
+
+[[rules.examples.positive]]
+text = "app_name = LCBank"
+expect = "LCBank"
+
+[[rules.examples.negative]]
+text = "app_name = null"
+
+[[rules.examples.negative]]
+text = "app_name = com.example.demoapp"
+
+# ---------------------------------------------------------------------------
+# mini_program
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "mob.mini-title-key"
+name = "小程序的导航栏标题与项目名"
+category = "mobile"
+severity = "info"
+produces = "mini_program"
+confidence = 0.6
+exclude = ['^(?i-u:true|false|null|none)$', '\$\{']
+
+# 微信小程序 `app.json` 的 `window.navigationBarTitleText`、`project.config.json` 的 `projectname`。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:window\.navigationBarTitleText|projectname|project_?name)$'
+value_pattern = '^(?P<value>[^ \t\r\n=<>"][^\r\n=<>"]{0,62}[^\r\n=<>" ])?$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "platform"
+value = "wechat"
+
+[[rules.examples.positive]]
+text = "window.navigationBarTitleText = 澜川银行信用卡中心"
+expect = "澜川银行信用卡中心"
+expect_attributes = [{ name = "platform", value = "wechat" }]
+
+[[rules.examples.positive]]
+text = "projectname = lanchuan-card-center"
+expect = "lanchuan-card-center"
+
+[[rules.examples.negative]]
+text = "window.navigationBarBackgroundColor = #c8102e"
+
+[[rules.examples.negative]]
+text = "projectname = "
+
+[[rules]]
+id = "mob.mini-name-key"
+name = "资产表与配置里的小程序名称键"
+category = "mobile"
+severity = "info"
+produces = "mini_program"
+confidence = 0.5
+exclude = ['^(?i-u:true|false|null|none)$', '\$\{']
+
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:[a-z0-9_.\[\]-]*\.)?(?i-u:mini_?program_?name|miniprogram_?name|mp_?name|小程序名称|小程序名)$|^(?i-u:mini[-_]?programs?(?:\[[0-9]+\])?\.[a-z_]*name)$'
+value_pattern = '^(?P<value>[^ \t\r\n=<>"][^\r\n=<>"]{0,62}[^\r\n=<>" ])?$'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "mini_program_name = 澜川银行信用卡中心"
+expect = "澜川银行信用卡中心"
+
+[[rules.examples.positive]]
+text = "小程序名称 = 澜川设备巡检"
+expect = "澜川设备巡检"
+
+[[rules.examples.negative]]
+text = "mini_program_name = ${MP_NAME}"
+[[rules.examples.negative]]
+text = "mini_program_name = true"
+
+
+[[rules]]
+id = "mob.mini-label"
+name = "带标签的小程序名称"
+category = "mobile"
+severity = "info"
+produces = "mini_program"
+confidence = 0.5
+
+# `小程序名称：X`、`微信小程序：X`、`小程序「X」`。
+[rules.matcher]
+type = "regex"
+pattern = '(?:微信|支付宝|抖音|百度|QQ)?小程序(?:的)?(?:名称|名字|名|昵称)?(?:[ \t]*[:：=][ \t]*|[ \t]*[「“"《])[\x27(（]?[ \t]*(?P<value>\p{Han}[\p{Han}A-Za-z0-9 ·_-]{0,31})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "小程序名称：澜川银行信用卡中心"
+expect = "澜川银行信用卡中心"
+
+[[rules.examples.positive]]
+text = "微信小程序：澜川设备巡检（企业微信自建应用）"
+expect = "澜川设备巡检"
+
+[[rules.examples.positive]]
+text = "已上线小程序「澜川银行信用卡中心」"
+expect = "澜川银行信用卡中心"
+
+[[rules.examples.negative]]
+text = "小程序开发进度见附件"
+
+[[rules.examples.negative]]
+text = "微信小程序已于本周上线"
+
+[[rules]]
+id = "mob.mini-parenthesized"
+name = "名称后括注“小程序”"
+category = "mobile"
+severity = "info"
+produces = "mini_program"
+confidence = 0.45
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:\A|[^\p{Han} ])(?P<value>\p{Han}[\p{Han}A-Za-z0-9·_-]{2,31}[ \t]*(?:[（(](?:微信|支付宝|抖音|百度|QQ|企业微信)?(?:小程序|自建应用|快应用|元服务)[）)]|[（(]小程序[）)]))'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "澜川银行信用卡中心（微信小程序）"
+expect = "澜川银行信用卡中心（微信小程序）"
+
+[[rules.examples.positive]]
+text = "已对接：澜川设备巡检(小程序) 的接口"
+expect = "澜川设备巡检(小程序)"
+
+[[rules.examples.positive]]
+text = "澜川银行会员中心（企业微信自建应用）用于网点巡检"
+expect = "澜川银行会员中心（企业微信自建应用）"
+
+[[rules.examples.negative]]
+text = "打开（微信小程序）即可使用"
+
+[[rules.examples.negative]]
+text = "小程序（微信）已上线"
+
+# ---------------------------------------------------------------------------
+# official_account
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "mob.oa-name-key"
+name = "资产表与配置里的公众号名称键"
+category = "mobile"
+severity = "info"
+produces = "official_account"
+confidence = 0.5
+exclude = ['^(?i-u:true|false|null|none)$', '\$\{']
+
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:[a-z0-9_.\[\]-]*\.)?(?i-u:official_?account_?name|officialaccountname|oa_?name|公众号名称|公众号名|服务号名称|订阅号名称|视频号名称|生活号名称)$|^(?i-u:(?:official[-_]?accounts?|oa[-_]?accounts?|accounts|gzh)(?:\[[0-9]+\])?\.[a-z_]*name)$'
+value_pattern = '^(?P<value>[^ \t\r\n=<>"][^\r\n=<>"]{0,62}[^\r\n=<>" ])?$'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "official_account_name = 澜川银行信用卡"
+expect = "澜川银行信用卡"
+
+[[rules.examples.positive]]
+text = "公众号名称 = 澜川银行财富"
+expect = "澜川银行财富"
+
+[[rules.examples.negative]]
+text = "official_account_name = ${OA_NAME}"
+[[rules.examples.negative]]
+text = "公众号名称 = none"
+
+[[rules.examples.positive]]
+text = "official-accounts[0].name = 澜川银行客户服务"
+expect = "澜川银行客户服务"
+
+[[rules.examples.negative]]
+text = "user.name = 澜川银行客户服务"
+# 父路径不是账号列表
+
+
+[[rules]]
+id = "mob.oa-nickname-key"
+name = "开放平台账号列表里的昵称键"
+category = "mobile"
+severity = "info"
+produces = "official_account"
+confidence = 0.4
+exclude = ['^(?:[wW][xX][0-9a-fA-F]{16}|gh_|https?://|[0-9]+$)', '\$\{']
+
+# 微信开放平台“账号管理”导出：`list[i].nick_name`。父路径必须是账号列表，裸的 nick_name（用户昵称）不取。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:(?:list|accounts|official_?accounts?|oa_?list|bind_?accounts?|data|items|authorizers?)(?:\[[0-9]+\])?\.nick_?name)$'
+value_pattern = '^(?P<value>[^ \t\r\n=<>"\[][^\r\n=<>"\]]{0,62}[^\r\n=<>"\] ])?$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "platform"
+value = "wechat"
+
+[[rules.examples.positive]]
+text = "list[0].nick_name = 澜川银行财富"
+expect = "澜川银行财富"
+expect_attributes = [{ name = "platform", value = "wechat" }]
+
+[[rules.examples.positive]]
+text = "accounts[2].nick_name = 澜川银行惠生活"
+expect = "澜川银行惠生活"
+
+[[rules.examples.negative]]
+text = "nick_name = 小舟"
+# 没有账号列表的父路径
+
+[[rules.examples.negative]]
+text = "list[0].nick_name = wx0123456789abcdef"
+
+[[rules]]
+id = "mob.oa-label-service"
+name = "带服务号标签的名称"
+category = "mobile"
+severity = "info"
+produces = "official_account"
+confidence = 0.5
+exclude = ['^(?:[wW][xX][0-9a-fA-F]{16}|gh_|https?://|[0-9]+$)']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:微信)?服务号(?:[ \t]*(?:名称|名字|昵称)(?:[ \t]*[:：=][ \t]*|[ \t]+)|(?:[ \t]*[:：=][ \t]*|[ \t]+(?:为|是)[ \t]+|[ \t]*[「“"《]))[\x27(（]?[ \t]*(?P<value>[^ \t\r\n:：=，,。;；、()（）<>"\x27「」“”]{1,64})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "platform"
+value = "wechat"
+
+[[rules.attributes]]
+name = "account_type"
+value = "service"
+
+[[rules.examples.positive]]
+text = "微信服务号：澜川银行信用卡"
+expect = "澜川银行信用卡"
+expect_attributes = [{ name = "platform", value = "wechat" }, { name = "account_type", value = "service" }]
+
+[[rules.examples.positive]]
+text = "服务号名称 澜川银行信用卡"
+expect = "澜川银行信用卡"
+
+[[rules.examples.negative]]
+text = "服务号：wx1234567890abcdef"
+
+[[rules.examples.negative]]
+text = "服务号已认证"
+
+[[rules]]
+id = "mob.oa-label-subscription"
+name = "带订阅号标签的名称"
+category = "mobile"
+severity = "info"
+produces = "official_account"
+confidence = 0.5
+exclude = ['^(?:[wW][xX][0-9a-fA-F]{16}|gh_|https?://|[0-9]+$)']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:微信)?订阅号(?:[ \t]*(?:名称|名字|昵称)(?:[ \t]*[:：=][ \t]*|[ \t]+)|(?:[ \t]*[:：=][ \t]*|[ \t]+(?:为|是)[ \t]+|[ \t]*[「“"《]))[\x27(（]?[ \t]*(?P<value>[^ \t\r\n:：=，,。;；、()（）<>"\x27「」“”]{1,64})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "platform"
+value = "wechat"
+
+[[rules.attributes]]
+name = "account_type"
+value = "subscription"
+
+[[rules.examples.positive]]
+text = "微信订阅号：澜川银行财富"
+expect = "澜川银行财富"
+expect_attributes = [{ name = "platform", value = "wechat" }, { name = "account_type", value = "subscription" }]
+
+[[rules.examples.positive]]
+text = "订阅号名称 = 澜川银行财富"
+expect = "澜川银行财富"
+
+[[rules.examples.negative]]
+text = "订阅号：wx1234567890abcdef"
+
+[[rules.examples.negative]]
+text = "订阅号每周推送"
+
+[[rules]]
+id = "mob.oa-label-wechat"
+name = "带公众号标签的名称"
+category = "mobile"
+severity = "info"
+produces = "official_account"
+confidence = 0.5
+exclude = ['^(?:[wW][xX][0-9a-fA-F]{16}|gh_|https?://|[0-9]+$)']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:微信)?(?:公众号|视频号)(?:[ \t]*(?:名称|名字|昵称)(?:[ \t]*[:：=][ \t]*|[ \t]+)|(?:[ \t]*[:：=][ \t]*|[ \t]+(?:为|是)[ \t]+|[ \t]*[「“"《]))[\x27(（]?[ \t]*(?P<value>[^ \t\r\n:：=，,。;；、()（）<>"\x27「」“”]{1,64})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "platform"
+value = "wechat"
+
+[[rules.examples.positive]]
+text = "公众号：澜川银行信用卡"
+expect = "澜川银行信用卡"
+expect_attributes = [{ name = "platform", value = "wechat" }]
+
+[[rules.examples.positive]]
+text = "公众号名称 = 澜川银行信用卡"
+expect = "澜川银行信用卡"
+
+[[rules.examples.positive]]
+text = "已认证视频号「澜川银行金融课堂」"
+expect = "澜川银行金融课堂"
+
+[[rules.examples.negative]]
+text = "公众号：wx1234567890abcdef"
+
+[[rules.examples.negative]]
+text = "公众号已认证"
+
+[[rules.examples.negative]]
+text = "关注公众号获取更多"
+
+[[rules]]
+id = "mob.oa-label-alipay-life"
+name = "带支付宝生活号标签的名称"
+category = "mobile"
+severity = "info"
+produces = "official_account"
+confidence = 0.5
+exclude = ['^(?:[wW][xX][0-9a-fA-F]{16}|gh_|https?://|[0-9]+$)']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:支付宝)?生活号(?:[ \t]*(?:名称|名字|昵称)(?:[ \t]*[:：=][ \t]*|[ \t]+)|(?:[ \t]*[:：=][ \t]*|[ \t]+(?:为|是)[ \t]+|[ \t]*[「“"《]))[\x27(（]?[ \t]*(?P<value>[^ \t\r\n:：=，,。;；、()（）<>"\x27「」“”]{1,64})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "platform"
+value = "alipay"
+
+[[rules.examples.positive]]
+text = "支付宝生活号：澜川银行生活号"
+expect = "澜川银行生活号"
+expect_attributes = [{ name = "platform", value = "alipay" }]
+
+[[rules.examples.positive]]
+text = "生活号名称 = 澜川银行生活号"
+expect = "澜川银行生活号"
+
+[[rules.examples.negative]]
+text = "生活号：2011234567890123"
+
+[[rules.examples.negative]]
+text = "生活号已开通"

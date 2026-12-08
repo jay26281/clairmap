@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.lanchuan.mbank" android:versionCode="5082" android:versionName="5.8.2">
+  <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34"/>
+  <uses-permission android:name="android.permission.INTERNET"/>
+  <uses-permission android:name="android.permission.READ_PHONE_STATE"/>
+  <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+  <uses-permission android:name="android.permission.CAMERA"/>
+  <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+  <application android:name=".MBankApp" android:label="澜川掌银" android:icon="@mipmap/ic_launcher" android:allowBackup="true" android:debuggable="true" android:usesCleartextTraffic="true">
+    <meta-data android:name="UMENG_APPKEY" android:value="f98a9d38c42683a92a2d8aa1"/>
+    <meta-data android:name="com.amap.api.v2.apikey" android:value="9254430994bf9bbc5e65986b9dc5bdbe"/>
+    <meta-data android:name="JPUSH_APPKEY" android:value="b23a3a14b8953bce25f21bf0"/>
+    <meta-data android:name="WX_APPID" android:value="wxe938e4ef01215e15"/>
+    <activity android:name=".ui.SplashActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity>
+    <activity android:name=".wxapi.WXEntryActivity" android:exported="true" android:launchMode="singleTop"/>
+    <activity android:name=".ui.DeepLinkActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <category android:name="android.intent.category.BROWSABLE"/>
+        <data android:scheme="lanchuanapp" android:host="card"/>
+        <data android:scheme="https" android:host="m.lanchuan-bank.example" android:pathPrefix="/app/open"/>
+      </intent-filter>
+    </activity>
+    <provider android:name="androidx.core.content.FileProvider" android:authorities="com.lanchuan.mbank.fileprovider" android:exported="false"/>
+  </application>
+</manifest>
