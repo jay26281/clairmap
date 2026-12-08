@@ -466,11 +466,12 @@ severity = "high"
 produces = "credential"
 confidence = 0.7
 
-# SecureCRT 会话 ini 的 `S:"Password V2"=02:<十六进制>`（旧版是 `S:"Password"=…`）。
+# SecureCRT 会话 ini 的 `S:"Password V2"=02:<十六进制>`。ini 解析按第一个冒号拆键值，所以真实的键路径是 `S`、
+# 值是 `"Password V2"=02:…`（行首的 BOM 只影响第一行）；键路径里带名字的写法（`S."Password V2"`，别的解析器可能给出）也认。
 [rules.matcher]
 type = "key_value"
-key_pattern = '^(?i-u)s[.:]"?password( v2)?"?$'
-value_pattern = '^(?P<value>(?:02:)?[0-9A-Fa-f]{16,2048})$'
+key_pattern = '^(?i-u:s|s[.:]"?password( v2)?"?)$'
+value_pattern = '^(?:(?i-u:"?password(?: v2)?"=))?(?P<value>02:[0-9A-Fa-f]{16,2048})$'
 value_group = "value"
 
 [[rules.attributes]]
@@ -482,10 +483,21 @@ name = "storage"
 value = "obfuscated"
 
 [[rules.examples.positive]]
+text = "S = \"Password V2\"=02:2b94e5d8c0a1f3e2026d4b6a8c0e2f14"
+expect = "02:2b94e5d8c0a1f3e2026d4b6a8c0e2f14"
+expect_normalized = "02:2b94e5d8c0a1f3e2026d4b6a8c0e2f14"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.positive]]
+text = "S = \"Password\"=02:9c4f1e7a2d3b8c5061f7e2a9b4d6c803"
+expect = "02:9c4f1e7a2d3b8c5061f7e2a9b4d6c803"
+
+[[rules.examples.positive]]
 text = "S.\"Password V2\" = 02:2b94e5d8c0a1f3e2026d4b6a8c0e2f14"
 expect = "02:2b94e5d8c0a1f3e2026d4b6a8c0e2f14"
 expect_normalized = "02:2b94e5d8c0a1f3e2026d4b6a8c0e2f14"
 expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
 [[rules.examples.positive]]
 text = "S.\"Password V2\" = 02:9c4f1e7a2d3b8c5061f7e2a9b4d6c803"
 expect = "02:9c4f1e7a2d3b8c5061f7e2a9b4d6c803"
@@ -497,6 +509,56 @@ text = "S.\"Password V2\" = DemoPlain2026"
 
 [[rules.examples.negative]]
 text = "S.\"Hostname\" = 192.0.2.30"
+
+[[rules.examples.negative]]
+text = "S = \"Hostname\"=192.0.2.30"
+
+[[rules.examples.negative]]
+text = "S = \"Username\"=root"
+
+[[rules]]
+id = "cfg.mobaxterm-password"
+name = "MobaXterm 配置里加密存储的口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.7
+
+# `MobaXterm.ini` 的 `[Passwords]` 节：`ssh22:用户@主机=<Base64 密文>`（主密码模式的密文没有 `=` 填充）。
+# ini 解析按第一个冒号拆键值，键路径是 `Passwords.ssh22`，值是 `用户@主机=密文`；只认 `[Passwords]` 节下的键。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u)passwords\.[a-z0-9_-]{1,32}$'
+value_pattern = '^[^=\r\n]{1,256}=(?P<value>[A-Za-z0-9+/]{8,64}={0,2})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.attributes]]
+name = "storage"
+value = "obfuscated"
+
+[[rules.examples.positive]]
+text = "Passwords.ssh22 = coreadm@192.0.2.9=l6kzFm7KVNztV4GRq5g="
+expect = "l6kzFm7KVNztV4GRq5g="
+expect_normalized = "l6kzFm7KVNztV4GRq5g="
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.positive]]
+text = "Passwords.ssh2222 = ops@192.0.2.11=WaKkkZidjuvSnOOc"
+expect = "WaKkkZidjuvSnOOc"
+expect_normalized = "WaKkkZidjuvSnOOc"
+
+[[rules.examples.negative]]
+text = "Passwords.ssh22 = DemoPlain2026"
+
+[[rules.examples.negative]]
+text = "Passwords.retry = 3"
+
+[[rules.examples.negative]]
+text = "Sessions.ssh22 = ops@192.0.2.11=WaKkkZidjuvSnOOc"
 
 [[rules]]
 id = "cfg.navicat-password"

@@ -1229,12 +1229,17 @@ exclude = ['^(?i-u:true|false|null|none)$', '\$\{']
 [rules.matcher]
 type = "key_value"
 key_pattern = '^(?i-u:window\.navigationBarTitleText|projectname|project_?name)$'
-value_pattern = '^(?P<value>[^ \t\r\n=<>"][^\r\n=<>"]{0,62}[^\r\n=<>" ])?$'
+# 值末尾的括注（`澜川银行积分商城（支付宝小程序）`）是平台与种类的说明，不是名称的一部分，不进取值。
+value_pattern = '^(?P<value>[^ \t\r\n=<>" ][^\r\n=<>" ]{0,62}?)[ \t]*(?:[（(](?:微信|支付宝|抖音|百度|QQ|企业微信)?(?:小程序|自建应用|快应用|元服务)[）)])?[ \t]*$'
 value_group = "value"
 
 [[rules.attributes]]
 name = "platform"
 value = "wechat"
+
+[[rules.examples.positive]]
+text = "projectname = 澜川银行积分商城（支付宝小程序）"
+expect = "澜川银行积分商城"
 
 [[rules.examples.positive]]
 text = "window.navigationBarTitleText = 澜川银行信用卡中心"
@@ -1263,7 +1268,7 @@ exclude = ['^(?i-u:true|false|null|none)$', '\$\{']
 [rules.matcher]
 type = "key_value"
 key_pattern = '^(?i-u:[a-z0-9_.\[\]-]*\.)?(?i-u:mini_?program_?name|miniprogram_?name|mp_?name|小程序名称|小程序名)$|^(?i-u:mini[-_]?programs?(?:\[[0-9]+\])?\.[a-z_]*name)$'
-value_pattern = '^(?P<value>[^ \t\r\n=<>"][^\r\n=<>"]{0,62}[^\r\n=<>" ])?$'
+value_pattern = '^(?P<value>[^ \t\r\n=<>" ][^\r\n=<>" ]{0,62}?)[ \t]*(?:[（(](?:微信|支付宝|抖音|百度|QQ|企业微信)?(?:小程序|自建应用|快应用|元服务)[）)])?[ \t]*$'
 value_group = "value"
 
 [[rules.examples.positive]]
@@ -1273,6 +1278,10 @@ expect = "澜川银行信用卡中心"
 [[rules.examples.positive]]
 text = "小程序名称 = 澜川设备巡检"
 expect = "澜川设备巡检"
+
+[[rules.examples.positive]]
+text = "mini-programs[0].name = 澜川银行会员中心（微信小程序）"
+expect = "澜川银行会员中心"
 
 [[rules.examples.negative]]
 text = "mini_program_name = ${MP_NAME}"
@@ -1322,20 +1331,22 @@ confidence = 0.45
 
 [rules.matcher]
 type = "regex"
-pattern = '(?:\A|[^\p{Han} ])(?P<value>\p{Han}[\p{Han}A-Za-z0-9·_-]{2,31}[ \t]*(?:[（(](?:微信|支付宝|抖音|百度|QQ|企业微信)?(?:小程序|自建应用|快应用|元服务)[）)]|[（(]小程序[）)]))'
+# 名称后面的括注（`澜川银行信用卡中心（微信小程序）`）是平台与种类的说明，按本体属于属性，不进取值；
+# 名称本身不含全角 / 半角括号与空格，括注紧跟在名称之后。
+pattern = '(?:\A|[^\p{Han} ])(?P<value>\p{Han}[\p{Han}A-Za-z0-9·_-]{2,31})[ \t]*(?:[（(](?:微信|支付宝|抖音|百度|QQ|企业微信)?(?:小程序|自建应用|快应用|元服务)[）)]|[（(]小程序[）)])'
 value_group = "value"
 
 [[rules.examples.positive]]
 text = "澜川银行信用卡中心（微信小程序）"
-expect = "澜川银行信用卡中心（微信小程序）"
+expect = "澜川银行信用卡中心"
 
 [[rules.examples.positive]]
 text = "已对接：澜川设备巡检(小程序) 的接口"
-expect = "澜川设备巡检(小程序)"
+expect = "澜川设备巡检"
 
 [[rules.examples.positive]]
 text = "澜川银行会员中心（企业微信自建应用）用于网点巡检"
-expect = "澜川银行会员中心（企业微信自建应用）"
+expect = "澜川银行会员中心"
 
 [[rules.examples.negative]]
 text = "打开（微信小程序）即可使用"
