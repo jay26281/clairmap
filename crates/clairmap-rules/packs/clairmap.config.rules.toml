@@ -680,6 +680,355 @@ text = "logins[0].encryptedUsername = MDIEEPgKCAQEADEMO"
 [[rules.examples.negative]]
 text = "logins[0].encryptedPassword = short"
 
+# ---------------------------------------------------------------------------
+# s8-b10：文件里固定位置的凭据（借鉴 SpecterOps Nemesis 的思路）
+# 来源：Nemesis（BSD-3-Clause）按文件类型的凭据处理模块（组策略首选项、FileZilla、VNC、McAfee SiteList、kubeconfig、
+# mRemoteNG、WinSCP）——只借“哪类文件的哪个位置放着凭据”这一思路；本轮没有取得 Nemesis 源码（下载要用户同意），
+# 键路径与取值形态按各软件公开的文件格式自行写成，不含 Nemesis 的代码与规则文本。
+# 可逆混淆或固定密钥加密的值一律 `storage = obfuscated`（V18）；只识别并标注，不解密、不解码（解密要另立 ADR）。
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "cfg.gpp-cpassword"
+name = "组策略首选项里的 cpassword"
+category = "credential"
+severity = "critical"
+produces = "credential"
+confidence = 0.8
+
+# SYSVOL 下 Groups.xml、Services.xml、ScheduledTasks.xml、DataSources.xml、Drives.xml、Printers.xml 的
+# `<Properties … cpassword="…"/>`：AES-256 加密，但密钥是微软公开的固定值，等同可逆混淆。
+# XML worker 把属性放在键路径末段 `.@cpassword`；空的 `cpassword=""` 不满足取值形态，不产出。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|\.)(?i-u:@cpassword)$'
+value_pattern = '^(?P<value>[A-Za-z0-9+/]{8,1024}={0,2})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.attributes]]
+name = "storage"
+value = "obfuscated"
+
+[[rules.examples.positive]]
+text = "Groups[0].User[0].Properties[0].@cpassword = j1Uyj3Vx8TY9LtLZil2uAuZkFQA/4latT76ZwgdHdhw"
+expect = "j1Uyj3Vx8TY9LtLZil2uAuZkFQA/4latT76ZwgdHdhw"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.positive]]
+text = "NTServices[0].NTService[0].Properties[0].@cpassword = Rq7DemoOnlyGppValue2026xYz0AbCdEfGhIjKlMn"
+expect = "Rq7DemoOnlyGppValue2026xYz0AbCdEfGhIjKlMn"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.negative]]
+text = "Groups[0].User[0].Properties[0].@cpassword = "
+
+[[rules.examples.negative]]
+text = "Groups[0].User[0].Properties[0].@userName = DEMO\\svc_backup"
+
+[[rules]]
+id = "cfg.filezilla-pass"
+name = "FileZilla 站点里 Base64 编码的口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.75
+
+# `sitemanager.xml` / `recentservers.xml` 的 `<Server>…<Pass encoding="base64">…</Pass>`：Base64 只是编码，算可逆混淆。
+# 键值规则看不到同一元素的 `encoding` 属性，这里按键路径（`Server[i].Pass[j]`）与 Base64 形态认。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|\.)(?i-u:(?:server|lastserver)\[[0-9]{1,6}\]\.pass\[[0-9]{1,4}\])$'
+value_pattern = '^(?P<value>[A-Za-z0-9+/]{4,1024}={0,2})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.attributes]]
+name = "storage"
+value = "obfuscated"
+
+[[rules.examples.positive]]
+text = "FileZilla3[0].Servers[0].Server[0].Pass[0] = RGVtb0Z0cFBhc3MyMDI2"
+expect = "RGVtb0Z0cFBhc3MyMDI2"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.positive]]
+text = "FileZilla3[0].RecentServers[0].Server[2].Pass[0] = U2Vjb25kRGVtbzIwMjc="
+expect = "U2Vjb25kRGVtbzIwMjc="
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.negative]]
+text = "FileZilla3[0].Servers[0].Server[0].User[0] = demo_ftp"
+
+[[rules.examples.negative]]
+text = "FileZilla3[0].Servers[0].Server[0].Pass[0].@encoding = base64"
+
+[[rules]]
+id = "cfg.vnc-password"
+name = "VNC 配置里固定 DES 密钥加密的口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.75
+
+# RealVNC / TightVNC 的 `.vnc` 连接文件（`[Connection]` 节）与 UltraVNC 的 `ultravnc.ini`（`[ultravnc]` 节）里
+# `Password=`、`PasswordViewOnly=`、`passwd=`、`passwd2=`：16 位十六进制，是用公开的固定 DES 密钥加密的 8 字节口令。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:(?:connection|ultravnc|vnc[a-z0-9_-]{0,32}|server|options)\.(?:password|passwordviewonly|passwd2?))$'
+value_pattern = '^(?P<value>[0-9A-Fa-f]{16})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.attributes]]
+name = "storage"
+value = "obfuscated"
+
+[[rules.examples.positive]]
+text = "Connection.Password = 7a3e91c04bd2f568"
+expect = "7a3e91c04bd2f568"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.positive]]
+text = "ultravnc.passwd2 = D41C8E07B95A2F36"
+expect = "D41C8E07B95A2F36"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.negative]]
+text = "Connection.Password = DemoPlainVnc"
+
+[[rules.examples.negative]]
+text = "Connection.Host = 192.0.2.40"
+
+[[rules]]
+id = "cfg.mcafee-sitelist-password"
+name = "McAfee SiteList 里加密的口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.7
+
+# `SiteList.xml` 的 `<HttpSite>` / `<FTPSite>` / `<UNCSite>` 下 `<Password Encrypted="1">…</Password>`：固定密钥的 3DES，
+# 等同可逆混淆。键值规则看不到 `Encrypted` 属性，按键路径（`SiteList` 下站点的 `Password[i]`）与 Base64 形态认；
+# `Encrypted="0"` 的明文口令极少见，也会被当成混淆值标注（置信度相应调低）。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|[.:])(?i-u:sitelist\[[0-9]{1,4}\]\.[a-z]{1,16}site\[[0-9]{1,4}\]\.password\[[0-9]{1,4}\])$'
+value_pattern = '^(?P<value>[A-Za-z0-9+/]{8,1024}={0,2})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.attributes]]
+name = "storage"
+value = "obfuscated"
+
+[[rules.examples.positive]]
+text = "SiteLists[0].SiteList[0].HttpSite[0].Password[0] = jWbTyS7BL1Hj7PkO5Di/QhhYmcGj5cOoZ2OkDTrFXsR/abAFPM9B3Q=="
+expect = "jWbTyS7BL1Hj7PkO5Di/QhhYmcGj5cOoZ2OkDTrFXsR/abAFPM9B3Q=="
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.positive]]
+text = "SiteLists[0].SiteList[0].UNCSite[1].Password[0] = DemoOnlySiteListValue2026Ab=="
+expect = "DemoOnlySiteListValue2026Ab=="
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.negative]]
+text = "SiteLists[0].SiteList[0].HttpSite[0].UserName[0] = demo_updater"
+
+[[rules.examples.negative]]
+text = "SiteLists[0].SiteList[0].HttpSite[0].Password[0].@Encrypted = 1"
+
+[[rules]]
+id = "cfg.mremoteng-password"
+name = "mRemoteNG 连接文件里加密的口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.75
+
+# `confCons.xml` 的 `<Node … Password="…"/>`（可嵌套）：AES-GCM 加密，未设主口令时用的是公开的默认口令，按可逆混淆标。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|\.)(?i-u:node\[[0-9]{1,6}\]\.@password)$'
+value_pattern = '^(?P<value>[A-Za-z0-9+/]{16,2048}={0,2})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.attributes]]
+name = "storage"
+value = "obfuscated"
+
+[[rules.examples.positive]]
+text = "Connections[0].Node[0].Node[1].@Password = SGVsbG9EZW1vTVJlbW90ZU5HMjAyNlZhbHVlQUJDRA=="
+expect = "SGVsbG9EZW1vTVJlbW90ZU5HMjAyNlZhbHVlQUJDRA=="
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.positive]]
+text = "Connections[0].Node[2].@Password = U2Vjb25kRGVtb01SZW1vdGVORzIwMjdWYWx1ZQ=="
+expect = "U2Vjb25kRGVtb01SZW1vdGVORzIwMjdWYWx1ZQ=="
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.negative]]
+text = "Connections[0].Node[0].@Password = "
+
+[[rules.examples.negative]]
+text = "Connections[0].Node[0].@Username = demo_admin"
+
+[[rules]]
+id = "cfg.winscp-password"
+name = "WinSCP 会话里混淆的口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.75
+
+# `WinSCP.ini` 的 `[Sessions\<会话名>]` 节 `Password=`：十六进制的可逆混淆（与主机名、用户名异或）。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?:^|\\)(?i-u:sessions)\\[!-~ ]{1,128}\.(?i-u:password)$'
+value_pattern = '^(?P<value>[0-9A-Fa-f]{16,1024})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.attributes]]
+name = "storage"
+value = "obfuscated"
+
+[[rules.examples.positive]]
+text = "Sessions\\demo@192.0.2.50.Password = A35C4F5E3B1D296E2C6D6F726D6E7B6A6D3D6C2B6E"
+expect = "A35C4F5E3B1D296E2C6D6F726D6E7B6A6D3D6C2B6E"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.positive]]
+text = "Sessions\\backup-host.Password = A35C755E6D593D323332316C390E3433"
+expect = "A35C755E6D593D323332316C390E3433"
+expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.negative]]
+text = "Sessions\\demo@192.0.2.50.UserName = demo"
+
+[[rules.examples.negative]]
+text = "Sessions\\demo@192.0.2.50.Password = DemoPlain"
+
+[[rules]]
+id = "cfg.kubeconfig-user-secret"
+name = "kubeconfig 用户段里的令牌与口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.75
+exclude = ['^(?i:null|none|true|false)$', '\$\{', '^<[^>]+>$']
+
+# `users[i].user.token`、`users[i].user.password`；`auth-provider.config` 下的 `id-token`、`refresh-token` 见下一条。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:users\[[0-9]{1,4}\]\.user\.(?:token|password))$'
+value_pattern = '^(?P<value>[!-~]{6,4096})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "token"
+
+[[rules.examples.positive]]
+text = "users[0].user.token = kubeDemoTokenOnly2026abcdefXYZ"
+expect = "kubeDemoTokenOnly2026abcdefXYZ"
+expect_attributes = [{ name = "credential_kind", value = "token" }]
+
+[[rules.examples.positive]]
+text = "users[1].user.password = KubeDemo#Pass2026"
+expect = "KubeDemo#Pass2026"
+
+[[rules.examples.negative]]
+text = "users[0].user.username = demo-admin"
+
+[[rules.examples.negative]]
+text = "users[0].user.token = ${KUBE_TOKEN}"
+
+[[rules]]
+id = "cfg.kubeconfig-auth-provider-token"
+name = "kubeconfig 认证插件里的 ID 令牌与刷新令牌"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.75
+exclude = ['^(?i:null|none|true|false)$', '\$\{', '^<[^>]+>$']
+
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:users\[[0-9]{1,4}\]\.user\.auth-provider\.config\.(?:id-token|refresh-token|access-token))$'
+value_pattern = '^(?P<value>[!-~]{8,8192})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "token"
+
+[[rules.examples.positive]]
+text = "users[0].user.auth-provider.config.refresh-token = 1//0demoRefreshTokenOnly2026"
+expect = "1//0demoRefreshTokenOnly2026"
+expect_attributes = [{ name = "credential_kind", value = "token" }]
+
+[[rules.examples.positive]]
+text = "users[0].user.auth-provider.config.id-token = eyJhbGciOiJSUzI1NiJ9.eyJkZW1vIjoia3ViZSJ9.ZGVtb1NpZw"
+expect = "eyJhbGciOiJSUzI1NiJ9.eyJkZW1vIjoia3ViZSJ9.ZGVtb1NpZw"
+
+[[rules.examples.negative]]
+text = "users[0].user.auth-provider.config.client-id = demo-client"
+
+[[rules.examples.negative]]
+text = "users[0].user.auth-provider.name = oidc"
+
+[[rules]]
+id = "cfg.kubeconfig-client-key-data"
+name = "kubeconfig 里内嵌的客户端私钥"
+category = "credential"
+severity = "critical"
+produces = "private_key"
+confidence = 0.8
+max_len = 8192
+
+# `users[i].user.client-key-data`：PEM 私钥整段的 Base64（以 `-----BEGIN` 的 Base64 `LS0tLS1CRUdJTi` 起头）。只识别，不解码。
+[rules.matcher]
+type = "key_value"
+key_pattern = '^(?i-u:users\[[0-9]{1,4}\]\.user\.client-key-data)$'
+value_pattern = '^(?P<value>LS0tLS1CRUdJTi[A-Za-z0-9+/]{20,6000}={0,2})$'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "users[0].user.client-key-data = LS0tLS1CRUdJTiBFQyBQUklWQVRFIEtFWS0tLS0tCkRFTU9PTkxZTk9UQVJFQUxLRVkyMDI2Ci0tLS0tRU5EIEVDIFBSSVZBVEUgS0VZLS0tLS0K"
+expect = "LS0tLS1CRUdJTiBFQyBQUklWQVRFIEtFWS0tLS0tCkRFTU9PTkxZTk9UQVJFQUxLRVkyMDI2Ci0tLS0tRU5EIEVDIFBSSVZBVEUgS0VZLS0tLS0K"
+
+[[rules.examples.positive]]
+text = "users[1].user.client-key-data = LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVktLS0tLQpERU1PU0VDT05EMjAyNwotLS0tLUVORCBSU0EgUFJJVkFURSBLRVktLS0tLQo="
+expect = "LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVktLS0tLQpERU1PU0VDT05EMjAyNwotLS0tLUVORCBSU0EgUFJJVkFURSBLRVktLS0tLQo="
+
+[[rules.examples.negative]]
+text = "users[0].user.client-certificate-data = LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCkRFTU8KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo="
+
+[[rules.examples.negative]]
+text = "users[0].user.client-key-data = bm90LWEtcGVtLWtleQ=="
+
+# s8-b10 Nemesis 借鉴块结束
+
 [[rules]]
 id = "cfg.unattend-password-value"
 name = "Windows 应答文件里的口令值"
