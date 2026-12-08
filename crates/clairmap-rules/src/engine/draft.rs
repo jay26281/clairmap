@@ -542,7 +542,7 @@ impl ExtractSession<'_> {
         let block = &self.buffer[draft.block];
         let text = block.text.as_str();
         let (line_start, line_end) = line_range(text, (draft.span.start as usize).min(text.len()));
-        // 降噪过滤器（8a 是空表）。
+        // 降噪过滤器（EXT-008）：排除表的条目来自生效的词典，其余过滤器只看类型、原文、行与块的种类。
         let mut example = false;
         let mut annotations: Vec<AttributePair> = Vec::new();
         for filter in noise::filters() {
@@ -551,6 +551,7 @@ impl ExtractSession<'_> {
                 value: &draft.value,
                 line: &text[line_start..line_end],
                 block_kind: &block.kind,
+                exclusions: self.rs.dicts.exclusions(),
             };
             match filter.judge(&context) {
                 NoiseVerdict::Keep => {}
@@ -617,6 +618,8 @@ impl ExtractSession<'_> {
         }
         let mut attributes = std::mem::take(&mut draft.attributes);
         for annotation in annotations {
+            // 排除表是明示的数据：它给的标注覆盖规则给的同类属性（公共 DNS 的 scope = special 覆盖通用规则的 public）。
+            attributes.retain(|attribute| attribute.name != annotation.name);
             push_attribute(&mut attributes, &annotation.name, &annotation.value);
         }
         // 平台注册表与平台自有域名（D97 第 1、4 点；s8-b2）：对上的标识格式补 provider / id_kind / platform，

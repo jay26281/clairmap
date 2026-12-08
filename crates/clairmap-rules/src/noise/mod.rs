@@ -1,13 +1,48 @@
-//! 结构性噪声过滤器（ADR-0039 D98 第 2 点；调用点由 s8-a2 放，实现由 s8-b3 做）。
+//! 结构性噪声过滤器（ADR-0039 D98 第 2 点；EXT-008、EXT-012）。
 //!
-//! Java / Kotlin 的 package 与 import 行、形似 IP 的版本号与 OID、形似端口的时间、形似哈希的 git 提交号与 UUID、
-//! 形似域名的文件名、形似 web_path 的文件系统路径与日期——在抽取时直接压掉、不落库，按规则计数。
-//! 公共 DNS 地址保留并加属性 `scope = special`；平台自有域名保留并加 `scope = platform_owned`。
+//! 引擎在每个候选收尾时调用 [`filters`]（`engine::session::emit_draft`），先于规范化与示例值：
 //!
-//! 步骤 0 的骨架：[`filters`] 返回空切片。
+//! - [`NoiseVerdict::Suppress`]：压掉、不落库，计进 `ExtractStats::suppressed`——形似 IP 的版本号与 OID、形似域名的文件名、
+//!   形似端口的时间、包名与类全名、git 提交号与校验和、形似 web_path 的文件系统路径；
+//! - [`NoiseVerdict::Example`]：保留、打 `example` 标记、置信度封顶 0.3——占位符、排除表里登记的示例值；
+//! - [`NoiseVerdict::Annotate`]：保留并加属性——公共 DNS 地址的 `scope = special`（平台自有域名的
+//!   `scope = platform_owned` 由平台注册表在收尾时加，不在这里）。
+//!
+//! 每类噪声一个过滤器，[`NoiseFilter::name`] 稳定，用于计数：[`take_suppressed_by_filter`] 取走当前线程上各过滤器
+//! 压掉的候选数（评测与测试用，不进引擎的统计）。压掉是“直接不落库”，所以判据从严：拿不准的留给使用者看。
+//!
+//! 过滤器只看候选的类型、原文、所在的那一行与块的种类（[`NoiseContext`]）。表格单元看不到表头、整块没有换行时“一行”
+//! 就是整块——这类上下文压不掉的在各过滤器的说明里写明。
+
+mod exclusion;
+mod filename_like_domain;
+mod fs_path_like_web_path;
+mod hash_like_commit;
+mod hash_like_identifier;
+mod java_package;
+mod placeholder;
+mod tables;
+mod time_like_port;
+mod util;
+mod version_like_ip;
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::ontology::EntityType;
+
+use crate::dict::ExclusionEntry;
+
+pub(crate) use exclusion::EXCLUSION_TABLE;
+pub(crate) use filename_like_domain::FILENAME_LIKE_DOMAIN;
+pub(crate) use fs_path_like_web_path::FS_PATH_LIKE_WEB_PATH;
+pub(crate) use hash_like_commit::HASH_LIKE_COMMIT;
+pub(crate) use hash_like_identifier::HASH_LIKE_IDENTIFIER;
+pub(crate) use java_package::JAVA_PACKAGE;
+pub(crate) use placeholder::PLACEHOLDER;
+pub(crate) use time_like_port::TIME_LIKE_PORT;
+pub(crate) use version_like_ip::VERSION_LIKE_IP;
 
 /// 过滤器对一个候选的裁决。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,11 +80,81 @@ pub struct NoiseContext<'a> {
     pub value: &'a str,
     /// 候选所在的那一行文本。
     pub line: &'a str,
-    /// 候选所在的块类型。
+    /// 候选所在的块类型（键值块与元数据块带着键名）。
     pub block_kind: &'a BlockKind,
+    /// 生效的排除表条目（内置、全局与项目的 `kind = exclusion` 词典，按词典 ID 与词条顺序）。
+    pub exclusions: &'a [ExclusionEntry],
 }
 
-/// 全部内置过滤器，按裁决顺序。步骤 0 的骨架返回空切片。TODO(s8-b3)。
+thread_local! {
+    /// 当前线程上各过滤器压掉的候选数（只用于评测与测试）。
+    static SUPPRESSED_BY: RefCell<BTreeMap<&'static str, u64>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// 取走当前线程上各过滤器压掉的候选数（按过滤器名排序），取后清零。评测与测试用；引擎的统计在 `ExtractStats`。
+pub fn take_suppressed_by_filter() -> Vec<(&'static str, u64)> {
+    SUPPRESSED_BY.with(|counts| {
+        std::mem::take(&mut *counts.borrow_mut())
+            .into_iter()
+            .collect()
+    })
+}
+
+/// 压掉并计数。
+pub(crate) fn suppress(filter: &'static str) -> NoiseVerdict {
+    SUPPRESSED_BY.with(|counts| *counts.borrow_mut().entry(filter).or_default() += 1);
+    NoiseVerdict::Suppress
+}
+
+/// 全部内置过滤器，按裁决顺序：先查排除表（数据驱动的压掉、示例与标注），再按噪声类别，最后是占位符。
+static FILTERS: &[&dyn NoiseFilter] = &[
+    &EXCLUSION_TABLE,
+    &VERSION_LIKE_IP,
+    &JAVA_PACKAGE,
+    &FILENAME_LIKE_DOMAIN,
+    &TIME_LIKE_PORT,
+    &HASH_LIKE_COMMIT,
+    &HASH_LIKE_IDENTIFIER,
+    &FS_PATH_LIKE_WEB_PATH,
+    &PLACEHOLDER,
+];
+
+/// 全部内置过滤器，按裁决顺序（见 [`FILTERS`]）。
 pub fn filters() -> &'static [&'static dyn NoiseFilter] {
-    &[]
+    FILTERS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ext_008_filters_have_distinct_stable_names() {
+        // REQ: EXT-008
+        let names: Vec<&'static str> = filters().iter().map(|filter| filter.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "exclusion_table",
+                "version_like_ip",
+                "java_package",
+                "filename_like_domain",
+                "time_like_port",
+                "hash_like_commit",
+                "hash_like_identifier",
+                "fs_path_like_web_path",
+                "placeholder",
+            ]
+        );
+    }
+
+    #[test]
+    fn ext_008_suppressed_counts_are_per_thread() {
+        // REQ: EXT-008
+        assert!(take_suppressed_by_filter().is_empty());
+        assert_eq!(suppress("example.filter"), NoiseVerdict::Suppress);
+        suppress("example.filter");
+        assert_eq!(take_suppressed_by_filter(), vec![("example.filter", 2)]);
+        assert!(take_suppressed_by_filter().is_empty());
+    }
 }
