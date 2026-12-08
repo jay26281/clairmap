@@ -1456,7 +1456,7 @@ mod tests {
         errors
     }
 
-    /// 规则引擎的依赖白名单（ADR-0039 D91 第 1 点）：名单里的 12 个依赖都允许，名单外的任何依赖都报错。
+    /// 规则引擎的依赖白名单（ADR-0039 D91 第 1 点）：名单里的 13 个依赖都允许，名单外的任何依赖都报错。
     #[test]
     fn arc_005_the_rules_crate_may_only_depend_on_the_allowlist() {
         assert!(WORKSPACE_CRATES.contains(&("clairmap-rules", Role::Rules)));

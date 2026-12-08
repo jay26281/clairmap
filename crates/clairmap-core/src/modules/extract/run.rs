@@ -10,7 +10,8 @@
 //!   （尝试记 `failed` / `internal`，按 `infra::jobs` 的规则重试一次）。
 //! - 超时（D101 第 4 点）：整份不提交、记 `timeout`、不重试；候选数达到 `extract.max_mentions_per_doc`：照常提交并记截断。
 //! - 中断（`ExtractRequest::interrupt`）：进行中的文档不提交，长操作以 `interrupted` 收尾，它名下的任务由
-//!   `infra::jobs::recover_op` 放回队列（长操作收尾的同一个写事务里）。
+//!   `infra::jobs::recover_op` 放回队列（长操作收尾的同一个写事务里）。中断落在分类阶段时（抽取阶段已经结束）
+//!   进行中的分类照常提交、不再认领，运行同样以 `interrupted` 收尾，还没认领的分类任务留在队列。
 //! - 审计：`extract` 长操作记 begin / done（或 failed）；done 的 detail 只有计数、枚举、规则集指纹与 `canon_v`
 //!   （LOG-004：不含任何匹配到的值、样例文本或文档内容）。
 
@@ -263,13 +264,7 @@ pub(crate) fn run_extract_with(
         .read(|view| store::count_mentions_by_type(view, None))
         .unwrap_or_default();
     // 还排着的抽取任务：队列里的，加上本次运行名下仍 `running`、收尾时由 `recover_op` 放回队列的。
-    let remaining = session
-        .db
-        .read(|view| {
-            Ok(jobs::queued_count_of(view, &[JobKind::Extract])?
-                + jobs::running_count_of(view, op.id())?)
-        })
-        .unwrap_or(0);
+    let remaining = remaining_count(session, op.id());
     let summary = ExtractSummary {
         op_id: op.id().to_string(),
         trigger: request.trigger,
@@ -305,6 +300,18 @@ pub(crate) fn run_extract_with(
             // 运行结束前消费本项目的分类任务：命中的规则写 `yara` 标签，分类的计数进 done 事件。
             let mut summary = summary;
             summary.classify = classify::drain(session, &op, request, backend);
+            // 中断落在分类阶段（抽取阶段结束之后才置起）：进行中的分类照常提交，drain 不再认领新任务；
+            // 运行同样以 `interrupted` 收尾（退出码 130），还排着的分类任务下次再消费（D93 第 8 点）。
+            if request
+                .interrupt
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::SeqCst))
+            {
+                summary.interrupted = true;
+                summary.remaining = remaining_with_classify(session, op.id());
+                let _ = op.abort_with("interrupted", done_detail(&summary, settled, &by_type));
+                return Ok(summary);
+            }
             finish_op(&mut op, done_detail(&summary, settled, &by_type))?;
             Ok(summary)
         }
@@ -318,6 +325,27 @@ pub(crate) fn run_extract_with(
             Err(error)
         }
     }
+}
+
+/// 还排着的任务数：队列里的抽取任务，加上本次运行名下仍 `running`、收尾时由 `recover_op` 放回队列的。
+fn remaining_count(session: &ProjectSession, op_id: &str) -> u64 {
+    session
+        .db
+        .read(|view| {
+            Ok(jobs::queued_count_of(view, &[JobKind::Extract])?
+                + jobs::running_count_of(view, op_id)?)
+        })
+        .unwrap_or(0)
+}
+
+/// 运行在分类阶段被中断时的 `remaining`：抽取的（[`remaining_count`]）加上队列里还排着的分类任务——
+/// 它们同样由下一次 `extract run` 消费。
+fn remaining_with_classify(session: &ProjectSession, op_id: &str) -> u64 {
+    let queued_classify = session
+        .db
+        .read(|view| jobs::queued_count_of(view, &[JobKind::Classify]))
+        .unwrap_or(0);
+    remaining_count(session, op_id).saturating_add(queued_classify)
 }
 
 /// 装配当前生效的规则集（全局库 + 项目库）。
@@ -2451,6 +2479,109 @@ mod tests {
         let again = run(session, &backend, &req);
         assert!(again.interrupted);
         assert_eq!((again.documents, again.remaining), (0, 3));
+    }
+
+    /// 排一个分类任务，带上中断标志的请求。标志由 [`set_on_progress`] 在最后一次进度事件（抽取阶段结束、分类之前）
+    /// 到来时置起。
+    fn classify_phase_setup(session: &ProjectSession) -> (Arc<AtomicBool>, ExtractRequest) {
+        write_tx(session, |tx| {
+            jobs::enqueue_next(tx, JobKind::Classify, DOC_A)?;
+            Ok::<_, SqlError>(())
+        });
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut req = request(ExtractScope::Queued);
+        req.interrupt = Some(Arc::clone(&flag));
+        (flag, req)
+    }
+
+    fn set_on_progress(flag: &Arc<AtomicBool>) -> impl Fn(ExtractProgress) + Send + Sync + use<'_> {
+        let flag = Arc::clone(flag);
+        move |_progress: ExtractProgress| flag.store(true, Ordering::SeqCst)
+    }
+
+    /// 中断落在分类阶段：抽取正常结束，分类一个也不认领（没有启用的 YARA 规则时本来会把排着的任务收掉），
+    /// 长操作以 `interrupted` 收尾（`failure` 事件、`error_class = interrupted`，CLI 以 130 退出），
+    /// 结果的 `interrupted` 为真、`remaining` 计入留在队列里的分类任务。
+    // REQ: LOG-005
+    #[test]
+    fn log_005_interrupt_during_classify_ends_the_run_as_interrupted() {
+        let project = TestProject::new();
+        let session = &project.session;
+        let (flag, req) = classify_phase_setup(session);
+        let backend = FakeBackend::new(1, whole_block("test.fake/ip", 0.5));
+        let summary =
+            run_extract_with(session, &req, &backend, Some(&set_on_progress(&flag))).expect("抽取");
+        assert!(
+            summary.interrupted,
+            "中断落在分类阶段，运行以 interrupted 收尾"
+        );
+        assert_eq!(summary.remaining, 1, "留在队列里的分类任务计入 remaining");
+        assert!(summary.classify.is_none(), "没有做分类");
+        let events = extract_events(session);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].0, "failure");
+        assert_eq!(events[1].1["error_class"], "interrupted");
+        assert_eq!(events[1].1["interrupted"], true);
+        assert_eq!(events[1].1["remaining"], 1);
+        // 任务留在队列、没被收掉：下一次运行（没有中断）接着把它收掉。
+        let next = run(session, &backend, &request(ExtractScope::Queued));
+        assert!(!next.interrupted && next.remaining == 0);
+        let queued = session
+            .db
+            .read(|view| jobs::queued_count_of(view, &[JobKind::Classify]))
+            .expect("读");
+        assert_eq!(queued, 0);
+    }
+
+    /// 同一情形下有启用的 YARA 规则、但没有沙箱环境：分类任务本来就会留在队列，运行同样以 `interrupted` 收尾。
+    // REQ: LOG-005
+    #[test]
+    fn log_005_interrupt_during_classify_with_yara_rules_keeps_tasks_queued() {
+        let project = TestProject::new();
+        let session = &project.session;
+        let imported = crate::modules::extract::import_pack(
+            &project.runtime.global,
+            Via::Cli,
+            r#"format_version = 1
+id = "example.interrupt-yara"
+name = "中断"
+version = "1.0.0"
+
+[[rules]]
+id = "token"
+name = "虚构令牌"
+category = "classification"
+severity = "info"
+[rules.matcher]
+type = "yara"
+source = '''
+rule fictional_token { strings: $a = "ACME-FICTIONAL-TOKEN-0001" condition: $a }
+'''
+"#,
+            None,
+        )
+        .expect("导入");
+        assert!(imported.pack.enabled);
+        let (flag, req) = classify_phase_setup(session);
+        let summary = run_extract(
+            session,
+            &project.runtime.global,
+            &req,
+            Some(&set_on_progress(&flag)),
+        )
+        .expect("抽取");
+        assert!(summary.interrupted);
+        assert!(summary.classify.is_none(), "没有沙箱环境，不做分类");
+        assert_eq!(summary.remaining, 1);
+        let queued = session
+            .db
+            .read(|view| jobs::queued_count_of(view, &[JobKind::Classify]))
+            .expect("读");
+        assert_eq!(queued, 1, "分类任务留在队列");
+        let events = extract_events(session);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].0, "failure");
+        assert_eq!(events[1].1["error_class"], "interrupted");
     }
 
     /// 提交前核对解析代次：读到的代次已被新一代取代时放弃结果、尝试以 `done` 结束，不写任何提及；

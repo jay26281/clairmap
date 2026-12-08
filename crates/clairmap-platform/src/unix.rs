@@ -105,6 +105,8 @@ extern "C" fn interrupt_signal_handler(signal: libc::c_int) {
 pub(crate) fn install_interrupt_handler() -> io::Result<()> {
     use std::mem::MaybeUninit;
 
+    // 已经换成我们处理的信号与它原来的处置：后面哪一个装不上时按它恢复。
+    let mut changed: Vec<(libc::c_int, libc::sigaction)> = Vec::new();
     for signal in [libc::SIGINT, libc::SIGTERM] {
         // SAFETY: 只读当前设置：`sigaction` 往 `previous` 里写一个完整的结构，返回 0 表示已填好。
         let previous = unsafe {
@@ -128,8 +130,18 @@ pub(crate) fn install_interrupt_handler() -> io::Result<()> {
             libc::sigaction(signal, &action, std::ptr::null_mut())
         };
         if installed != 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            // 部分装上（例如 `SIGINT` 换好了、`SIGTERM` 换不上）：前面已经换上的恢复成原来的处置再报错，
+            // 否则第一次 Ctrl-C 只置标志、没人收尾，被吞掉；进程保持系统缺省的行为。
+            // SAFETY: `changed` 里都是 `sigaction` 刚读出的完整结构，恢复它不会失败。
+            for (signal, previous) in &changed {
+                unsafe {
+                    libc::sigaction(*signal, previous, std::ptr::null_mut());
+                }
+            }
+            return Err(error);
         }
+        changed.push((signal, previous));
     }
     Ok(())
 }

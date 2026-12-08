@@ -324,7 +324,8 @@ pub(crate) fn last_key_segment(key: &str) -> &str {
             .rev()
             .take_while(|byte| byte.is_ascii_digit())
             .count();
-        if digits > 0 && bytes[end - 2 - digits] == b'[' {
+        // `0]`、`12]` 这类键没有开头的 `[`：下标会退到开头之前，按没有序号处理。
+        if digits > 0 && end >= digits + 2 && bytes[end - 2 - digits] == b'[' {
             end -= digits + 2;
         }
     }
@@ -396,6 +397,17 @@ mod tests {
         assert!(last_key_segment("project[0].@Version").eq_ignore_ascii_case("version"));
         assert!(ends_with_ignore_case("AppVersion", "version"));
         assert!(!ends_with_ignore_case("Version", "versionx"));
+    }
+
+    /// 键以数字加 `]` 结尾、前面却没有 `[` 时（`0]`、`12]`）没有序号可去：按原样取末段，不越界。
+    #[test]
+    fn util_last_key_segment_without_opening_bracket() {
+        assert_eq!(last_key_segment("0]"), "0]");
+        assert_eq!(last_key_segment("12]"), "12]");
+        assert_eq!(last_key_segment("]"), "]");
+        assert_eq!(last_key_segment("[0]"), "");
+        assert_eq!(last_key_segment("a[0]"), "a");
+        assert_eq!(last_key_segment("items[3]"), "items");
     }
 
     const VERSION_LABELS_IN_TEST: &[&str] = &["release", "版本"];

@@ -62,14 +62,19 @@ pub(super) fn check(locations: &Locations, out: &mut Vec<DoctorFinding>) -> bool
         }
         project::open_project_db_inspect(&master, data_dir, &project_id).ok()
     });
-    // 装配一次规则集（与抽取用同一个入口：有当前项目时连项目库一起，词典与项目层的启停才看得全）。
+    // 装配一次规则集（与抽取用同一个入口：有当前项目时连项目库一起，词典与项目层的启停才看得全）。带项目装配不出
+    // （项目库读失败，或装配返回错误）时退回只按全局库装配：导入包的检查照常给出，只是看不到项目层的内容；
+    // 项目库的问题由别的检查报。
     let active: Option<ActiveRuleset> = match &project {
-        Some(project) => project
-            .read(|project_query| {
+        Some(project) => {
+            let with_project = project.read(|project_query| {
                 Ok(global.read(|global_query| active_ruleset(global_query, Some(project_query))))
-            })
-            .ok()
-            .and_then(|assembled| assembled.ok()),
+            });
+            match with_project {
+                Ok(Ok(active)) => Some(active),
+                Ok(Err(_)) | Err(_) => global.read(|view| active_ruleset(view, None)).ok(),
+            }
+        }
         None => global.read(|view| active_ruleset(view, None)).ok(),
     };
     let Some(active) = active else {

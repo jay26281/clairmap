@@ -307,10 +307,11 @@ mod tests {
         assert!(!String::from_utf8_lossy(&all).contains("condition"));
     }
 
-    /// `compile_only`：不取输入（没有 `read` 帧），回空的 `classified` 与 `ok`。
-    // REQ: SBX-001
+    /// `compile_only`（`rule check` 的编译检查用）：不取输入（没有 `read` 帧），回空的 `classified` 与 `ok`；
+    /// 编译有错时回错误清单（只有下标、代码、行号），同样不取输入。
+    // REQ: EXT-003
     #[test]
-    fn sbx_001_yara_kind_reads_input_only_via_read_frames() {
+    fn ext_003_yara_compile_only_reads_no_input_and_reports_compile_errors() {
         let input = b"%PDF-1.4 would match";
         let task = task_for(input, sources(), true);
         let frames = run(input, &task);

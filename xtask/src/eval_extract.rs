@@ -1837,10 +1837,19 @@ pub(crate) fn load_corpus_extensions(corpus: &Path) -> Result<CorpusExtensions> 
                 extensions.unscored_types.insert(entity_type.to_string());
             }
         }
-        extensions.loose = manifest_expectations(&value, "loose", &industry);
-        extensions.unscored_values = manifest_expectations(&value, "unscored_values", &industry);
-        extensions.labeled_lines = manifest_labeled_lines(&value, &industry);
-        extensions.labels = manifest_labels(&value, &industry);
+        // 键里带行业前缀，各行业目录的合并进来（不是覆盖上一个行业的）。
+        extensions
+            .loose
+            .extend(manifest_expectations(&value, "loose", &industry));
+        extensions.unscored_values.extend(manifest_expectations(
+            &value,
+            "unscored_values",
+            &industry,
+        ));
+        extensions
+            .labeled_lines
+            .extend(manifest_labeled_lines(&value, &industry));
+        extensions.labels.extend(manifest_labels(&value, &industry));
     }
     Ok(extensions)
 }
@@ -2474,7 +2483,7 @@ impl Report {
         if !self.labels.is_empty() {
             out.push_str("\n## 按标注类别（manifest 的 `planted[].label`）\n\n");
             out.push_str(
-                "给了标注类别的埋入值按（类别, 类型）分别计召回；提及与精确率仍是按类型的，这里不拆。\n\n                 | 类别 | 类型 | 埋入 | 命中 | 召回 |\n|---|---|---:|---:|---:|\n",
+                "给了标注类别的埋入值按（类别, 类型）分别计召回；提及与精确率仍是按类型的，这里不拆。\n\n| 类别 | 类型 | 埋入 | 命中 | 召回 |\n|---|---|---:|---:|---:|\n",
             );
             for ((label, entity_type), stats) in &self.labels {
                 out.push_str(&format!(
@@ -2903,9 +2912,8 @@ mod tests {
         assert!(dump.contains("\tnested\ts3cr3t-demo\t"));
     }
 
-    /// EXT-006：埋入值与提及的三种对上方式（原文、去首尾空白、规范值），并要求同类型。
-    // REQ: EXT-006
     /// EXT-008：噪声集的提及分类——对上埋入值的是真值，示例值与平台自有域名不算误报，其余才是误报。
+    // REQ: EXT-008
     #[test]
     fn ext_008_noise_mentions_are_classified() {
         let expected = [expected("ip", "192.0.2.53", None)];
@@ -2938,6 +2946,8 @@ mod tests {
         );
     }
 
+    /// EXT-006：埋入值与提及的三种对上方式（原文、去首尾空白、规范值），并要求同类型。
+    // REQ: EXT-006
     #[test]
     fn ext_006_recall_matching_rules() {
         let value = expected("ip", "192.0.2.10", None);
@@ -3231,6 +3241,60 @@ mod tests {
                 .map(Vec::len),
             Some(1),
             "缺字段的条目跳过"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// pubeval：语料根下有不止一个行业目录时，各目录 manifest 的扩展字段合并在一起，后面的行业不覆盖前面的。
+    // REQ: EXT-006
+    #[test]
+    fn pubeval_corpus_extensions_merge_every_industry() {
+        let dir =
+            std::env::temp_dir().join(format!("clairmap-eval-ext-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for industry in ["first", "second"] {
+            std::fs::create_dir_all(dir.join(industry)).expect("创建临时目录");
+        }
+        std::fs::write(
+            dir.join("first/manifest.json"),
+            r#"{"files":[{"path":"a.txt","planted":[{"type":"ip","value":"192.0.2.1","label":"LabelA"}]}],
+                "loose":{"a.txt":[{"type":"credential","value":"demo-first"}]},
+                "unscored_values":{"a.txt":[{"type":"bank_card","value":"demo-card-first"}]},
+                "labeled_lines":{"a.txt":{"true":[2],"false":[],"unknown":[]}}}"#,
+        )
+        .expect("写 manifest");
+        std::fs::write(
+            dir.join("second/manifest.json"),
+            r#"{"files":[{"path":"b.txt","planted":[{"type":"ip","value":"192.0.2.2","label":"LabelB"}]}],
+                "loose":{"b.txt":[{"type":"credential","value":"demo-second"}]},
+                "unscored_values":{"b.txt":[{"type":"bank_card","value":"demo-card-second"}]},
+                "labeled_lines":{"b.txt":{"true":[],"false":[4],"unknown":[]}}}"#,
+        )
+        .expect("写 manifest");
+        let extensions = load_corpus_extensions(&dir).expect("读取扩展");
+        assert_eq!(extensions.loose.len(), 2);
+        assert!(extensions.loose.contains_key("first/a.txt"));
+        assert!(extensions.loose.contains_key("second/b.txt"));
+        assert_eq!(extensions.unscored_values.len(), 2);
+        assert!(extensions.unscored_values.contains_key("first/a.txt"));
+        assert!(extensions.unscored_values.contains_key("second/b.txt"));
+        assert_eq!(extensions.labeled_lines.len(), 2);
+        assert_eq!(
+            extensions.labeled_lines["first/a.txt"].class_of(2),
+            LineClass::True
+        );
+        assert_eq!(
+            extensions.labeled_lines["second/b.txt"].class_of(4),
+            LineClass::False
+        );
+        assert_eq!(extensions.labels.len(), 2);
+        assert_eq!(
+            extensions.labels["first/a.txt"][0].as_deref(),
+            Some("LabelA")
+        );
+        assert_eq!(
+            extensions.labels["second/b.txt"][0].as_deref(),
+            Some("LabelB")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -684,6 +684,69 @@ text = "none"
         assert!(!extraction.truncated);
         assert_eq!(ENGINE_ID, "clairmap.rules");
     }
+
+    /// 规则编译失败时撤回它已经登记进门控的字面量：排在最后的 32 条好规则之后一条 `exclude` 编译失败的规则，下标与
+    /// 下一条规则相同（这里没有下一条），规则数正好是 32 的倍数。不撤回的话，块里出现它的字面量就写到门控位图之外。
+    #[test]
+    fn ext_004_failed_rule_withdraws_its_gate_literals() {
+        let mut text = String::from(
+            "format_version = 1\nid = \"example.withdraw\"\nname = \"withdraw\"\nversion = \"1.0.0\"\n",
+        );
+        for index in 0..32_u32 {
+            text.push_str(&format!(
+                "[[rules]]\nid = \"net{index}\"\nname = \"net {index}\"\ncategory = \"network\"\nseverity = \"low\"\nproduces = \"ip\"\n[rules.matcher]\ntype = \"regex\"\npattern = '10[.]{index}[.][0-9]{{1,3}}[.][0-9]{{1,3}}'\n"
+            ));
+        }
+        // 排在最后的一条：`exclude` 的正则编译不过，整条规则跳过。
+        text.push_str(
+            "[[rules]]\nid = \"broken\"\nname = \"broken\"\ncategory = \"network\"\nseverity = \"low\"\nproduces = \"ip\"\nexclude = [\"(\"]\n[rules.matcher]\ntype = \"regex\"\npattern = '10[.]99[.][0-9]{1,3}[.][0-9]{1,3}'\n",
+        );
+        let (ruleset, report) = ruleset(&[pack(&text)]);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|issue| issue.rule.as_deref() == Some("broken")),
+            "坏规则的错误照常报告"
+        );
+        assert_eq!(ruleset.compiled().rules.len(), 32);
+        let mut session = ruleset.begin(
+            DocInput {
+                document_id: "doc_1".into(),
+            },
+            Budget {
+                deadline: None,
+                max_mentions: 10,
+            },
+        );
+        let locator = Locator::default();
+        // 块里带上坏规则的字面量：修复之前门控位图按 32 条规则建，这一位落在图外。
+        session
+            .feed(&BlockInput {
+                seq: 0,
+                block_id: "blk_1",
+                parent_seq: None,
+                kind: &BlockKind::Paragraph,
+                text: "10.3.1.2 then 10.99.5.6 then 10.31.7.8",
+                locator: &locator,
+                hidden: None,
+                origin: TextOrigin::Native,
+                confidence: None,
+            })
+            .expect("喂块");
+        let extraction = session.finish().expect("结束");
+        let mut rules: Vec<&str> = extraction
+            .mentions
+            .iter()
+            .map(|m| m.rule.as_str())
+            .collect();
+        rules.sort();
+        assert_eq!(
+            rules,
+            ["example.withdraw/net3", "example.withdraw/net31"],
+            "前面的规则照常命中，坏规则不产出"
+        );
+    }
 }
 
 /// 粗测吞吐用的规则：形态接近内置包（地址、域名、邮箱、URL、号码、令牌、密钥、路径、哈希），写法按裁决 V2。

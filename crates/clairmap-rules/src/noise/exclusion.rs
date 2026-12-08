@@ -112,6 +112,7 @@ fn is_canonical_ipv4(value: &str) -> bool {
         let bytes = piece.as_bytes();
         if bytes.is_empty()
             || bytes.len() > 3
+            || !bytes.iter().all(|byte| byte.is_ascii_digit())
             || (bytes.len() > 1 && bytes[0] == b'0')
             || bytes
                 .iter()
@@ -353,6 +354,15 @@ mod tests {
             judge(EntityType::Cidr, "2001:db8:53::1", &entries),
             NoiseVerdict::Keep,
             "类型对不上"
+        );
+        // 段里不是数字的地址：不是规范写法，按原文比，对不上；折算数值前先查这一段全是数字。
+        assert_eq!(
+            judge(EntityType::Ip, "1.2.*.4", &entries),
+            NoiseVerdict::Keep
+        );
+        assert_eq!(
+            judge(EntityType::Ip, "1.2.-.4", &entries),
+            NoiseVerdict::Keep
         );
     }
 }

@@ -174,7 +174,8 @@ def make_openpii_fixtures(root: Path) -> Path:
 
 
 def make_creddata_fixtures(root: Path) -> Path:
-    """一个 dev 仓库、一个 holdout 仓库：T 行带区间、F 行、X 行、多行私钥、没有区间的 T 行、未映射类别、超限的文件。"""
+    """一个 dev 仓库、一个 holdout 仓库：T 行带区间、F 行、X 行、多行私钥、没有区间的 T 行、未映射类别、超限的文件、
+    标注都不完整的文件（不收，也不复制）。"""
     creddata = root / "creddata"
     dev_repo, holdout_repo = repo_names_for_both_halves("fixture")
     (creddata / "meta").mkdir(parents=True)
@@ -197,6 +198,8 @@ def make_creddata_fixtures(root: Path) -> Path:
             'pwd = "Fixt-Pass-5678"; placeholder = "xxxxxxxx"',
         ]
         (source / "aaaa1111.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        # 只有行号不完整的标注：既没有埋入值也没有按行标注，不收。
+        (source / "cccc3333.py").write_text("nothing labeled here\n", encoding="utf-8")
         if big:
             (source / "bbbb2222.txt").write_text(("x" * 100 + "\n") * 12000, encoding="utf-8")
         rows = [
@@ -207,6 +210,7 @@ def make_creddata_fixtures(root: Path) -> Path:
             [5, repo, "aaaa1111", "src/aaaa1111.py", 7, 7, "T", "", "", "Salt"],
             [6, repo, "aaaa1111", "src/aaaa1111.py", 8, 8, "T", "7", "21", "Password"],
             [7, repo, "aaaa1111", "src/aaaa1111.py", 8, 8, "F", "38", "46", "Password"],
+            [9, repo, "cccc3333", "src/cccc3333.py", 5, 2, "T", "0", "5", "Password"],
         ]
         if big:
             rows.append([8, repo, "bbbb2222", "src/bbbb2222.txt", 3, 3, "T", "0", "5", "Key"])
@@ -401,6 +405,10 @@ def check_creddata(out: Path) -> None:
         check(labeled["false"] == [2], f"creddata-{half} 的 F 行进 false，同一行有 T 时按 T")
         check(labeled["unknown"] == [3], f"creddata-{half} 的 X 行进 unknown")
         check(f"{repo}/bbbb2222.txt" not in files, f"creddata-{half} 超过大小上限的文件不收")
+        check(
+            f"{repo}/cccc3333.py" not in files and not (industry / repo / "cccc3333.py").exists(),
+            f"creddata-{half} 标注都不完整的文件不收、也不复制",
+        )
 
 
 def check_rules(out: Path) -> None:

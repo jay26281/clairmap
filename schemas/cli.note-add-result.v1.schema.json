@@ -163,7 +163,7 @@
         },
         "remaining": {
           "default": 0,
-          "description": "中止或达到限制后，队列里还排着的抽取任务数。",
+          "description": "中止或达到限制后，队列里还排着的抽取任务数（分类阶段被中断时另加还排着的分类任务数）。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
