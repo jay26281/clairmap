@@ -1,7 +1,8 @@
 //! `doctor` 的规则包与抽取检查（ADR-0039 D94 第 6 点、D96、D99 第 1 点）：只读打开全局库与当前项目库，不迁移、
 //! 不做启动恢复、不写任何事件。
 //!
-//! - `RULE_PACK_INVALID`：导入的包在当前引擎下加载失败，装配时已跳过（警告；抽取照常进行，坏包不拖垮全部）；
+//! - `RULE_PACK_INVALID`：导入的包或词典在当前引擎下加载失败，装配时已跳过（警告；抽取照常进行，坏的包或词典
+//!   不拖垮全部；词典的全局层在规则包那一步查，当前项目的项目层在抽取那一步查）；
 //! - `RULE_PACK_UNSIGNED`：导入的包没有有效的官方签名（提示；能提醒就不拒绝，D96 第 3 点）；
 //! - `EXTRACT_STALE`：有文档按旧规则集指纹抽取（警告；建议 `extract run --stale`）；
 //! - `EXTRACT_META_NEWER`：项目库的 `canon_v` 或 `ontology_revision` 比程序新，抽取不可用（错误；其余功能照常）。
@@ -9,6 +10,7 @@
 //! 主密钥、全局库或项目库读不出来时静默跳过：原因由 [`super::state`] 的检查项报告，这里不重复。
 
 use clairmap_contracts::ontology::{CANON_VERSION, ONTOLOGY_REVISION};
+use clairmap_contracts::rule_cmd::PackIssue;
 use clairmap_contracts::system::{DoctorFinding, FindingLevel};
 
 use super::codes;
@@ -46,9 +48,9 @@ pub(super) fn check(locations: &Locations, out: &mut Vec<DoctorFinding>) {
     let Ok(global) = ReadOnlyDb::open(&global_path, &master.global_db_key(), DbKind::Global) else {
         return;
     };
-    if !check_rule_packs(&global, out) {
+    let Some(skipped_global_dicts) = check_rule_packs(&global, out) else {
         return;
-    }
+    };
     let Some(project_id) = current_project(&global) else {
         return;
     };
@@ -59,14 +61,15 @@ pub(super) fn check(locations: &Locations, out: &mut Vec<DoctorFinding>) {
     let Ok(project) = project::open_project_db_inspect(&master, data_dir, &project_id) else {
         return;
     };
-    check_extraction(&global, &project, out);
+    check_extraction(&global, &project, &skipped_global_dicts, out);
 }
 
-/// 规则包：装配一次规则集（与抽取用同一个入口），列出被跳过的导入包与没有有效签名的导入包。
-/// 全局库读不出来时返回假（往下的抽取检查也做不了）。
-fn check_rule_packs(global: &ReadOnlyDb, out: &mut Vec<DoctorFinding>) -> bool {
+/// 规则包与全局词典：装配一次规则集（与抽取用同一个入口，只带全局库），列出被跳过的导入包、没有有效签名的
+/// 导入包与加载失败的全局词典。返回加载失败的全局词典的 ID（[`check_extraction`] 报项目词典时据此去重）；
+/// 全局库读不出来时为 `None`（往下的抽取检查也做不了）。
+fn check_rule_packs(global: &ReadOnlyDb, out: &mut Vec<DoctorFinding>) -> Option<Vec<String>> {
     let Ok(active) = global.read(|view| active_ruleset(view, None)) else {
-        return false;
+        return None;
     };
     for (pack_id, issue) in &active.skipped {
         let code = enum_text(&issue.code).unwrap_or_default();
@@ -76,6 +79,10 @@ fn check_rule_packs(global: &ReadOnlyDb, out: &mut Vec<DoctorFinding>) -> bool {
             format!("导入的规则包 {pack_id} 在当前引擎下加载失败（{code}），装配时已跳过；抽取照常进行"),
             "运行 clairmap rule check <文件> 查看问题后修正并重新导入；不需要这个包时运行 clairmap rule list 确认它已被停用",
         ));
+    }
+    // 导入的词典加载失败时同样整条跳过（s8-b2，D97 第 2 点）；这里只有全局层的，项目层的在 `check_extraction`。
+    for (dict_id, issue) in &active.skipped_dictionaries {
+        out.push(skipped_dict_finding(dict_id, issue));
     }
     for pack in active
         .composition
@@ -93,11 +100,49 @@ fn check_rule_packs(global: &ReadOnlyDb, out: &mut Vec<DoctorFinding>) -> bool {
             "签名只说明来源；确认包的来源可靠后不需要处理",
         ));
     }
-    true
+    Some(
+        active
+            .skipped_dictionaries
+            .iter()
+            .map(|(dict_id, _)| dict_id.clone())
+            .collect(),
+    )
 }
 
-/// 抽取：按旧规则集指纹抽取的文档数，以及库里的 canon_v / ontology_revision 是否比程序新。
-fn check_extraction(global: &ReadOnlyDb, project: &ReadOnlyDb, out: &mut Vec<DoctorFinding>) {
+/// 一个加载失败、装配时被跳过的导入词典（全局或项目层）：沿用规则包的代号，文字说明是词典。
+fn skipped_dict_finding(dict_id: &str, issue: &PackIssue) -> DoctorFinding {
+    let code = enum_text(&issue.code).unwrap_or_default();
+    finding(
+        codes::RULE_PACK_INVALID,
+        FindingLevel::Warning,
+        format!("导入的词典 {dict_id} 在当前引擎下加载失败（{code}），装配时已跳过；抽取照常进行"),
+        "运行 clairmap dict list 查看词典；修正后用 clairmap dict import 重新导入，不需要时用 clairmap dict remove 删除",
+    )
+}
+
+/// 抽取：项目词典里加载失败被跳过的、按旧规则集指纹抽取的文档数，以及库里的 canon_v / ontology_revision 是否比程序新。
+/// `skipped_global_dicts` 是 [`check_rule_packs`] 已经报过的全局词典，这里只报项目层的。
+fn check_extraction(
+    global: &ReadOnlyDb,
+    project: &ReadOnlyDb,
+    skipped_global_dicts: &[String],
+    out: &mut Vec<DoctorFinding>,
+) {
+    // 规则包那一步只装配了全局库：带上当前项目再装配一次，项目词典加载失败而被跳过的才有人报
+    // （否则抽取时悄悄跳过，`extract status` 里也看不出来）。装配失败时静默跳过（原因由下面的状态检查报告）。
+    if let Ok(active) = project.read(|project_query| {
+        match global.read(|global_query| active_ruleset(global_query, Some(project_query))) {
+            Ok(active) => Ok(active),
+            // 全局库读不出来：静默跳过（原因由状态检查报告）。
+            Err(_) => Err(crate::infra::db::SqlError::invalid_input("全局库读取失败")),
+        }
+    }) {
+        for (dict_id, issue) in &active.skipped_dictionaries {
+            if !skipped_global_dicts.contains(dict_id) {
+                out.push(skipped_dict_finding(dict_id, issue));
+            }
+        }
+    }
     let status = global
         .read(|global_query| {
             match project.read(|project_query| extract::status(project_query, global_query)) {

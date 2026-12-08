@@ -37,7 +37,8 @@
 //! - `dict`（s8-b2）：词典的导入、删除与列出；
 //! - `store`（私有，s8-a1）：`ext_` 表的 SQL。
 //!
-//! 状态（s8-a1）：管线、存储、规则集装配、状态查询与审计已实现；命令由 s8-a4 登记，分类由 s8-b4 填，用户词典由 s8-b2 接入。
+//! 状态：管线、存储、规则集装配、状态查询与审计（s8-a1）、命令（s8-a4）、两级词典与 `dict` 命令（s8-b2）已实现；
+//! 分类由 s8-b4 填。
 //! 业务模块（ARC-005）：任务表只经 `infra::jobs` 访问；跨模块只调用对方的公开接口（读 IR 用 `modules::parse` 的抽取读接口）。
 //! 审计（LOG-003、LOG-004）：`extract` 长操作的 done 事件只有计数与枚举，不含任何匹配到的值、样例文本或文档内容。
 
@@ -59,6 +60,9 @@ pub(crate) use self::admin::{
     test_document as rule_test_document, test_samples as rule_test_samples,
     test_text as rule_test_text, toggle as rule_toggle,
 };
+#[cfg(test)]
+pub(crate) use self::dict::set_dict_source_for_test;
+pub(crate) use self::dict::{DictAdminError, import_dict, list as dict_list, remove_dict};
 
 // 命令由 s8-a4 登记；在此之前这些公开接口没有模块外的调用方，豁免未使用告警（接口冻结在这里）。
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]

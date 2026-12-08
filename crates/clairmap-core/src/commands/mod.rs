@@ -8,6 +8,7 @@
 //! 结果以 JSON 返回，形态与 `--json` 信封中的 `data` 一致。
 
 mod config;
+mod dict;
 mod extract;
 mod ingest;
 mod key;
@@ -27,6 +28,8 @@ pub use prompts::{LongTreeDecision, LongTreePrompt, NonInteractivePrompts, Parse
 
 #[cfg(test)]
 mod config_tests;
+#[cfg(test)]
+mod dict_tests;
 #[cfg(test)]
 mod extract_tests;
 #[cfg(test)]
@@ -735,6 +738,7 @@ pub fn registry() -> &'static [CommandSpec] {
         more.extend(extract::specs());
         more.extend(mention::specs());
         more.extend(rule::specs());
+        more.extend(dict::specs());
         more.extend(password::specs());
         more.extend(config::specs());
         more.extend(log::specs());
@@ -756,7 +760,7 @@ pub fn groups() -> &'static [Group] {
         let mut all: Vec<Group> = Vec::new();
         for name in [
             "client", "project", "batch", "doc", "note", "parse", "extract", "mention", "rule",
-            "password", "config", "log", "key",
+            "dict", "password", "config", "log", "key",
         ] {
             let found = system::GROUPS
                 .iter()
@@ -767,6 +771,7 @@ pub fn groups() -> &'static [Group] {
                 .chain(extract::GROUPS)
                 .chain(mention::GROUPS)
                 .chain(rule::GROUPS)
+                .chain(dict::GROUPS)
                 .chain(password::GROUPS)
                 .chain(config::GROUPS)
                 .chain(log::GROUPS)
