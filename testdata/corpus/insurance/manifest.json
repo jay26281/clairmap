@@ -5938,7 +5938,7 @@
           "note": "银保通前置 bfep_jzrcb 口令"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "3F7A1C9E52B0D84617E2A9C05B3D6F18",
           "where": "MAC_KEY_HEX 宏",
           "note": "联调报文 MAC 密钥"
@@ -6816,7 +6816,7 @@
           "where": "<ca> 块中的根 CA 主题 CN"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "-----BEGIN OpenVPN Static key V1-----",
           "where": "<tls-auth>",
           "note": "OpenVPN 静态密钥（tls-auth）"

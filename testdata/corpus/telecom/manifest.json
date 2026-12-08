@@ -8192,7 +8192,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "Mk7Hq2Lp9Xv4Rt6Bw3Nz",
           "where": "sys_param pay.unionpay.merchant_key"
         },

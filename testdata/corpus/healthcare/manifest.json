@@ -4257,7 +4257,7 @@
           "where": "[HIS] ServerUrl"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "9F3A5C71D2B84E06A1C7F3D9E5B20468",
           "where": "[UnionPay] MasterKey"
         },
@@ -4383,7 +4383,7 @@
           "where": "REDIS_PASSWORD"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "9xp3lz3oqomkhcax09y6hfvrbtjgt8dj5hgum995",
           "where": "JWT_SECRET"
         },
@@ -4608,12 +4608,12 @@
           "where": "stringData.REDIS_PASSWORD"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "YNVQRYQCS1L6FCFJ7A8EU18UC2JVPLHT",
           "where": "stringData.WECHATPAY_API_V3_KEY"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "288864b2c97a60e9c6f1d1687f92a294",
           "where": "stringData.HIS_API_TOKEN"
         },
@@ -5600,12 +5600,12 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "4083547950bcd05393d9015347d71c29",
           "where": "HisToken 常量"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "AA50A505C3A441236437CC2961702BF1",
           "where": "TerminalKey 常量"
         },
@@ -5759,7 +5759,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "53e671c2de9005ffc938887dd296098d",
           "where": "DEVICE_AUTH_KEY 常量"
         },
@@ -7913,7 +7913,7 @@
           "where": "entries[0].request.postData"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkb2NfdGVzdDAxIiwicm9sZSI6IkRPQ1RPUiJ9.u7Qm3ZxB9kLw2NaTc5Vd0Rr1",
           "where": "entries[0].response / entries[1..2] Authorization",
           "note": "Bearer 令牌"
