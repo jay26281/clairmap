@@ -14,7 +14,6 @@
 //!
 //! 只告警的：缺正样例或负样例、词表之外的属性名 / 取值 / 标签、用户包的正则写法。
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use clairmap_contracts::dictionary::{Dictionary, DictionaryKind};
@@ -37,6 +36,7 @@ use super::rule::{
 };
 use super::util::key_last_segment;
 use super::{Compiled, PackInfo, RulesetInput, YaraRuleRef};
+use crate::dict::select_dictionaries;
 use crate::engine::normalize::normalize_term;
 use crate::engine::rule::{CompiledRule, Matcher as CompiledMatcher, RuleGate};
 use crate::pack::{
@@ -89,32 +89,7 @@ struct PackContext<'a> {
     yara_bytes: &'a mut usize,
 }
 
-/// 同一 ID 的词典只留版本最高的那一份，按 ID 排序。
-pub(crate) fn select_dictionaries(dictionaries: &[Dictionary]) -> BTreeMap<String, Dictionary> {
-    let mut selected: BTreeMap<String, Dictionary> = BTreeMap::new();
-    for dictionary in dictionaries {
-        match selected.get(&dictionary.id) {
-            Some(current)
-                if version_cmp(&current.version, &dictionary.version) != Ordering::Less => {}
-            _ => {
-                selected.insert(dictionary.id.clone(), dictionary.clone());
-            }
-        }
-    }
-    selected
-}
-
-/// 语义化版本的大致比较：按 `.`、`-`、`+` 分段，数字段按数值比较，其余按文本比较。
-fn version_cmp(left: &str, right: &str) -> Ordering {
-    fn parts(text: &str) -> impl Iterator<Item = (u8, u64, &str)> {
-        text.split(['.', '-', '+'])
-            .map(|piece| match piece.parse::<u64>() {
-                Ok(number) => (0, number, ""),
-                Err(_) => (1, 0, piece),
-            })
-    }
-    parts(left).cmp(parts(right))
-}
+// 词典的按 ID 去重（同 ID 版本高者生效）在 `crate::dict::select_dictionaries`（s8-b2：两级词典的装配也用它）。
 
 /// 编译一个规则的正则：长度限额、写法检查、按限额编译。`style` 为假时不做写法检查
 /// （排除模式与示例值的正则只对抽出来的值跑，不扫块）。
@@ -1001,6 +976,17 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
         }
     }
 
+    // 词典索引与平台注册表（D97 第 1、4 点；s8-b2）：非关键词词典建匹配键索引，注册表的标识格式在这里编译，
+    // 有问题的词条或标识跳过那一条并记进报告。引擎只在收尾草稿时读它们加属性（draft.rs），规范值与提及 ID 不读。
+    let (dicts, dict_issues) = crate::dict::build(
+        &dictionaries,
+        input.registry.as_ref(),
+        &vocab,
+        &input.limits_user,
+    );
+    report.errors.extend(dict_issues.errors);
+    report.warnings.extend(dict_issues.warnings);
+
     let fingerprint = fingerprint(&FingerprintInput {
         packs: fingerprint_packs,
         disabled: effective_disabled,
@@ -1039,6 +1025,7 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
         fingerprint,
         max_stitch,
         has_keywords,
+        dicts,
     };
     (compiled, report)
 }

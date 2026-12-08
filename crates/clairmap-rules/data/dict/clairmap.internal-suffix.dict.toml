@@ -1,8 +1,56 @@
-# 内置词典（ADR-0039 D97）：内部后缀。
-# 步骤 0 的占位内容：空词典；词条由 s8-b2（排除表由 s8-b3）填写。
+# 内置词典（ADR-0039 D97）：内部后缀（机构内网常用的域名后缀）。
+#
+# 公共后缀表之外、只在机构内部使用的后缀：匹配键按它们算出“内部域名”（如 corp.local），与公共的可注册域名区分开。
+# 写法与 Public Suffix List 相同（`*.` 通配、`!` 例外）；`value` 是来源说明。
+# 规范值与提及 ID 不依赖本词典（D97 第 4 点）。项目自己专用的后缀（如 acme.corp）用 `dict import --project` 导入项目层。
 format_version = 1
 id = "clairmap.internal-suffix"
 name = "内置内部后缀"
 version = "1.0.0"
 kind = "internal_suffix"
-entries = []
+description = "内网常用后缀：RFC 6762 的 local、RFC 6761 的 localhost 与常见私有写法（lan、home、corp 等）"
+case_insensitive = true
+
+[[entries]]
+key = "local"
+value = "RFC 6762（mDNS）"
+
+[[entries]]
+key = "localhost"
+value = "RFC 6761"
+
+[[entries]]
+key = "lan"
+value = "常见私有写法"
+
+[[entries]]
+key = "home"
+value = "常见私有写法"
+
+[[entries]]
+key = "home.lan"
+value = "常见私有写法"
+
+[[entries]]
+key = "internal"
+value = "常见私有写法"
+
+[[entries]]
+key = "intranet"
+value = "常见私有写法"
+
+[[entries]]
+key = "intra"
+value = "常见私有写法"
+
+[[entries]]
+key = "corp"
+value = "常见私有写法"
+
+[[entries]]
+key = "private"
+value = "常见私有写法"
+
+[[entries]]
+key = "localdomain"
+value = "常见私有写法"

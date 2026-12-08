@@ -91,6 +91,8 @@ pub(crate) struct Compiled {
     pub(crate) max_stitch: usize,
     /// 有逐块扫描的关键词规则：只有这时才需要全半角归一。
     pub(crate) has_keywords: bool,
+    /// 词典索引与编译好的平台注册表（D97 第 1、4 点）：收尾草稿时加属性用；规范值与提及 ID 不读它。
+    pub(crate) dicts: crate::dict::Dictionaries,
 }
 
 impl Compiled {
@@ -132,6 +134,12 @@ pub fn compile(input: RulesetInput<'_>) -> (Ruleset, LoadReport) {
 }
 
 impl Ruleset {
+    /// 生效的词典（匹配键索引）与编译好的平台注册表：合并建议（切片 9）经 [`crate::dict::match_keys`] 用它，
+    /// 规范值与提及 ID 的计算不读它（D97 第 4 点）。
+    pub fn dictionaries(&self) -> &crate::dict::Dictionaries {
+        &self.compiled.dicts
+    }
+
     /// 规则集指纹：SHA-256 覆盖按固定顺序排列的组成清单（引擎版本与修订、`CANON_VERSION`、`ONTOLOGY_REVISION`、
     /// 启用的规则包的 ID / 版本 / 结构摘要、生效的停用项、词典与注册表与词表的 ID / 版本 / 摘要），
     /// 格式见 [`fingerprint`]。

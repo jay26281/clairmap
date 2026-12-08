@@ -619,6 +619,12 @@ impl ExtractSession<'_> {
         for annotation in annotations {
             push_attribute(&mut attributes, &annotation.name, &annotation.value);
         }
+        // 平台注册表与平台自有域名（D97 第 1、4 点；s8-b2）：对上的标识格式补 provider / id_kind / platform，
+        // 平台自有域名下的主机类提及标 scope = platform_owned。只加属性，规范值与提及 ID 不读它们；
+        // 规则自己写的同名属性优先。
+        for (name, value) in self.rs.dicts.annotate(draft.entity_type, &draft.value) {
+            push_attribute(&mut attributes, name, &value);
+        }
         if draft.unbound {
             push_attribute(&mut attributes, "unbound", "true");
         }

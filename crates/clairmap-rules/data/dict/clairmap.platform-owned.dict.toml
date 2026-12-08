@@ -1,8 +1,416 @@
-# 内置词典（ADR-0039 D97）：平台自有域名。
-# 步骤 0 的占位内容：空词典；词条由 s8-b2（排除表由 s8-b3）填写。
+# 内置词典（ADR-0039 D97）：平台自有域名（注册表之外的部分）。
+#
+# `key` 是平台自有的域名（比较时取最长后缀，不区分大小写），`value` 是平台代码。落在这些域名下的主机类提及
+# （域名、URL、服务、邮箱）带属性 `scope = platform_owned`（D98 第 2 点），匹配键 `platform_domain` 给出平台代码。
+# 有标识格式的平台及其域名在平台注册表（`registry.toml`）里，这里只放注册表之外的 CDN、公共仓库、统计与协作服务。
+# 规范值与提及 ID 不依赖本词典（D97 第 4 点）。客户用的 SaaS、云服务商的域名用 `dict import --project` 导入项目层。
+# 域名都是事实性数据（各服务商公开使用的域名），无许可证要求。
 format_version = 1
 id = "clairmap.platform-owned"
 name = "内置平台自有域名"
 version = "1.0.0"
 kind = "platform_owned"
-entries = []
+description = "常见 CDN、公共软件仓库、统计与协作服务的域名 → 平台代码"
+case_insensitive = true
+
+# CDN 与静态资源
+[[entries]]
+key = "jsdelivr.net"
+value = "jsdelivr"
+
+[[entries]]
+key = "unpkg.com"
+value = "unpkg"
+
+[[entries]]
+key = "cdnjs.com"
+value = "cdnjs"
+
+[[entries]]
+key = "bootcdn.net"
+value = "bootcdn"
+
+[[entries]]
+key = "bootcss.com"
+value = "bootcdn"
+
+[[entries]]
+key = "staticfile.org"
+value = "bootcdn"
+
+[[entries]]
+key = "baomitu.com"
+value = "qihoo360"
+
+[[entries]]
+key = "edgekey.net"
+value = "akamai"
+
+[[entries]]
+key = "edgesuite.net"
+value = "akamai"
+
+[[entries]]
+key = "akamaized.net"
+value = "akamai"
+
+[[entries]]
+key = "akamaiedge.net"
+value = "akamai"
+
+[[entries]]
+key = "akamaihd.net"
+value = "akamai"
+
+[[entries]]
+key = "chinanetcenter.com"
+value = "wangsu"
+
+[[entries]]
+key = "lxdns.com"
+value = "chinacache"
+
+[[entries]]
+key = "ccgslb.com"
+value = "chinacache"
+
+[[entries]]
+key = "cdn20.com"
+value = "chinacache"
+
+[[entries]]
+key = "wscdns.com"
+value = "wangsu"
+
+[[entries]]
+key = "txcdncdn.com"
+value = "tencent"
+
+[[entries]]
+key = "cdnhwc1.com"
+value = "huawei"
+
+[[entries]]
+key = "cdnhwc2.com"
+value = "huawei"
+
+[[entries]]
+key = "ksyuncdn.com"
+value = "kingsoft_cloud"
+
+[[entries]]
+key = "aliyuncs.com"
+value = "aliyun"
+
+# 公共软件仓库与包管理
+[[entries]]
+key = "npmjs.org"
+value = "npm"
+
+[[entries]]
+key = "npmjs.com"
+value = "npm"
+
+[[entries]]
+key = "rubygems.org"
+value = "rubygems"
+
+[[entries]]
+key = "packagist.org"
+value = "packagist"
+
+[[entries]]
+key = "crates.io"
+value = "crates"
+
+[[entries]]
+key = "sh.rustup.rs"
+value = "rust"
+
+[[entries]]
+key = "gopkg.in"
+value = "go"
+
+[[entries]]
+key = "golang.org"
+value = "go"
+
+[[entries]]
+key = "go.dev"
+value = "go"
+
+[[entries]]
+key = "repo.maven.apache.org"
+value = "apache"
+
+[[entries]]
+key = "repo1.maven.org"
+value = "apache"
+
+[[entries]]
+key = "nuget.org"
+value = "nuget"
+
+[[entries]]
+key = "hex.pm"
+value = "hex"
+
+[[entries]]
+key = "docker.io"
+value = "docker"
+
+[[entries]]
+key = "gcr.io"
+value = "google"
+
+[[entries]]
+key = "ghcr.io"
+value = "github"
+
+[[entries]]
+key = "quay.io"
+value = "redhat"
+
+[[entries]]
+key = "registry.k8s.io"
+value = "kubernetes"
+
+[[entries]]
+key = "k8s.io"
+value = "kubernetes"
+
+[[entries]]
+key = "pypi.org"
+value = "pypi"
+
+[[entries]]
+key = "pythonhosted.org"
+value = "pypi"
+
+[[entries]]
+key = "huggingface.co"
+value = "huggingface"
+
+[[entries]]
+key = "hf.co"
+value = "huggingface"
+
+[[entries]]
+key = "sourceforge.net"
+value = "sourceforge"
+
+# 统计、监控与错误上报
+[[entries]]
+key = "cnzz.com"
+value = "umeng"
+
+[[entries]]
+key = "umeng.com"
+value = "umeng"
+
+[[entries]]
+key = "umengcloud.com"
+value = "umeng"
+
+[[entries]]
+key = "talkingdata.com"
+value = "talkingdata"
+
+[[entries]]
+key = "talkingdata.cn"
+value = "talkingdata"
+
+[[entries]]
+key = "growingio.com"
+value = "growingio"
+
+[[entries]]
+key = "sensorsdata.cn"
+value = "sensorsdata"
+
+[[entries]]
+key = "sensorsdata.net"
+value = "sensorsdata"
+
+[[entries]]
+key = "jpush.cn"
+value = "jpush"
+
+[[entries]]
+key = "jpush.io"
+value = "jpush"
+
+[[entries]]
+key = "getui.com"
+value = "getui"
+
+[[entries]]
+key = "sentry.io"
+value = "sentry"
+
+[[entries]]
+key = "getsentry.com"
+value = "sentry"
+
+[[entries]]
+key = "datadoghq.com"
+value = "datadog"
+
+[[entries]]
+key = "datadoghq.eu"
+value = "datadog"
+
+[[entries]]
+key = "datad0g.com"
+value = "datadog"
+
+[[entries]]
+key = "nr-data.net"
+value = "newrelic"
+
+[[entries]]
+key = "newrelic.com"
+value = "newrelic"
+
+[[entries]]
+key = "mixpanel.com"
+value = "mixpanel"
+
+[[entries]]
+key = "amplitude.com"
+value = "amplitude"
+
+[[entries]]
+key = "segment.io"
+value = "twilio"
+
+# 协作、通信与支付
+[[entries]]
+key = "slack.com"
+value = "slack"
+
+[[entries]]
+key = "slack-edge.com"
+value = "slack"
+
+[[entries]]
+key = "zoom.us"
+value = "zoom"
+
+[[entries]]
+key = "zoom.com"
+value = "zoom"
+
+[[entries]]
+key = "twilio.com"
+value = "twilio"
+
+[[entries]]
+key = "sendgrid.net"
+value = "twilio"
+
+[[entries]]
+key = "stripe.com"
+value = "stripe"
+
+[[entries]]
+key = "stripe.network"
+value = "stripe"
+
+[[entries]]
+key = "paypal.com"
+value = "paypal"
+
+[[entries]]
+key = "paypalobjects.com"
+value = "paypal"
+
+[[entries]]
+key = "discord.gg"
+value = "discord"
+
+[[entries]]
+key = "discordapp.com"
+value = "discord"
+
+[[entries]]
+key = "discordapp.net"
+value = "discord"
+
+# 托管平台与对象存储
+[[entries]]
+key = "vercel.app"
+value = "vercel"
+
+[[entries]]
+key = "netlify.app"
+value = "netlify"
+
+[[entries]]
+key = "netlify.com"
+value = "netlify"
+
+[[entries]]
+key = "herokuapp.com"
+value = "salesforce"
+
+[[entries]]
+key = "onrender.com"
+value = "render"
+
+[[entries]]
+key = "fly.dev"
+value = "fly"
+
+[[entries]]
+key = "railway.app"
+value = "railway"
+
+[[entries]]
+key = "replit.dev"
+value = "replit"
+
+[[entries]]
+key = "digitaloceanspaces.com"
+value = "digitalocean"
+
+[[entries]]
+key = "linodeobjects.com"
+value = "akamai"
+
+[[entries]]
+key = "ovhcloud.com"
+value = "ovh"
+
+[[entries]]
+key = "scaleway.com"
+value = "scaleway"
+
+[[entries]]
+key = "vultrusercontent.com"
+value = "vultr"
+
+[[entries]]
+key = "rackspacecloud.com"
+value = "rackspace"
+
+# 知识与地图
+[[entries]]
+key = "wikipedia.org"
+value = "wikimedia"
+
+[[entries]]
+key = "wikimedia.org"
+value = "wikimedia"
+
+[[entries]]
+key = "openstreetmap.org"
+value = "osm"
+
+[[entries]]
+key = "stackoverflow.com"
+value = "stackoverflow"
+
+[[entries]]
+key = "stackexchange.com"
+value = "stackoverflow"

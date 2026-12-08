@@ -1,8 +1,149 @@
-# 内置词典（ADR-0039 D97）：地区。
-# 步骤 0 的占位内容：空词典；词条由 s8-b2（排除表由 s8-b3）填写。
+# 内置词典（ADR-0039 D97）：地区——省级行政区的常用写法与 GB/T 2260 省级代码（行政区划代码前两位）。
+#
+# `key` 是地址里常见的省级写法（北京、内蒙古、黑龙江；全称“北京市”“内蒙古自治区”以它开头，匹配时只看开头），
+# `value` 是省级代码。匹配键 `region` 给出代码；规范值与提及 ID 不依赖本词典（D97 第 4 点）。
+# 单字简称（京、津、冀……）不收：作为地址开头太容易误中（“青岛”“云服务”）。省份简称与备案号的校验在
+# `validate` 里另有一张小表。地市、区县的完整表不在这里（M1 只到省级）。
 format_version = 1
 id = "clairmap.region"
 name = "内置地区"
 version = "1.0.0"
 kind = "region"
-entries = []
+description = "省级行政区常用写法 → GB/T 2260 省级代码；事实性数据，无许可证要求"
+case_insensitive = false
+
+[[entries]]
+key = "北京"
+value = "11"
+
+[[entries]]
+key = "天津"
+value = "12"
+
+[[entries]]
+key = "河北"
+value = "13"
+
+[[entries]]
+key = "山西"
+value = "14"
+
+[[entries]]
+key = "内蒙古"
+value = "15"
+
+[[entries]]
+key = "辽宁"
+value = "21"
+
+[[entries]]
+key = "吉林"
+value = "22"
+
+[[entries]]
+key = "黑龙江"
+value = "23"
+
+[[entries]]
+key = "上海"
+value = "31"
+
+[[entries]]
+key = "江苏"
+value = "32"
+
+[[entries]]
+key = "浙江"
+value = "33"
+
+[[entries]]
+key = "安徽"
+value = "34"
+
+[[entries]]
+key = "福建"
+value = "35"
+
+[[entries]]
+key = "江西"
+value = "36"
+
+[[entries]]
+key = "山东"
+value = "37"
+
+[[entries]]
+key = "河南"
+value = "41"
+
+[[entries]]
+key = "湖北"
+value = "42"
+
+[[entries]]
+key = "湖南"
+value = "43"
+
+[[entries]]
+key = "广东"
+value = "44"
+
+[[entries]]
+key = "广西"
+value = "45"
+
+[[entries]]
+key = "海南"
+value = "46"
+
+[[entries]]
+key = "重庆"
+value = "50"
+
+[[entries]]
+key = "四川"
+value = "51"
+
+[[entries]]
+key = "贵州"
+value = "52"
+
+[[entries]]
+key = "云南"
+value = "53"
+
+[[entries]]
+key = "西藏"
+value = "54"
+
+[[entries]]
+key = "陕西"
+value = "61"
+
+[[entries]]
+key = "甘肃"
+value = "62"
+
+[[entries]]
+key = "青海"
+value = "63"
+
+[[entries]]
+key = "宁夏"
+value = "64"
+
+[[entries]]
+key = "新疆"
+value = "65"
+
+[[entries]]
+key = "台湾"
+value = "71"
+
+[[entries]]
+key = "香港"
+value = "81"
+
+[[entries]]
+key = "澳门"
+value = "82"

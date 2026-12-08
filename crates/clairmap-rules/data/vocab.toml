@@ -8,7 +8,7 @@
 #   内置包必须零告警；
 # - `tags` 是规则与词典里可用的标签；现在是空表：空表不检查标签，标签词表随规范回写再定。
 format_version = 1
-version = "1.0.0"
+version = "1.1.0"
 tags = []
 
 # ---------------------------------------------------------------------------
@@ -651,6 +651,12 @@ name = "default_for"
 [[attributes]]
 entity_type = "access_key"
 name = "provider"
+
+# 访问密钥的标识种类：平台注册表里各标识格式的 `id_kind`，引擎对上格式时写入（D97 第 1 点）。
+[[attributes]]
+entity_type = "access_key"
+name = "id_kind"
+values = ["access_key_id", "api_key", "token"]
 
 [[attributes]]
 entity_type = "access_key"

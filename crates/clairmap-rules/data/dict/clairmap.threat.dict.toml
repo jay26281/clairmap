@@ -1,8 +1,370 @@
-# 内置词典（ADR-0039 D97）：威胁对象。
-# 步骤 0 的占位内容：空词典；词条由 s8-b2（排除表由 s8-b3）填写。
+# 内置词典（ADR-0039 D97）：威胁对象（示例）。
+#
+# `key` 是威胁对象的常见写法（匹配时不区分大小写），`value` 是规范名；匹配键 `threat` 给出规范名。
+# 只收公开报道与厂商分析报告里常见的少数恶意软件家族、攻击工具与攻击组织，供项目词典 (`dict import --project`)
+# 按同样格式扩充；规范值与提及 ID 不依赖本词典（D97 第 4 点）。名称是事实性数据，无许可证要求。
 format_version = 1
 id = "clairmap.threat"
 name = "内置威胁对象"
 version = "1.0.0"
 kind = "threat"
-entries = []
+description = "常见恶意软件家族、攻击工具与威胁组织的名称 → 规范名（示例）"
+case_insensitive = true
+
+# 攻击工具与框架
+[[entries]]
+key = "cobalt strike"
+value = "Cobalt Strike"
+
+[[entries]]
+key = "cobaltstrike"
+value = "Cobalt Strike"
+
+[[entries]]
+key = "beacon"
+value = "Cobalt Strike Beacon"
+
+[[entries]]
+key = "metasploit"
+value = "Metasploit"
+
+[[entries]]
+key = "mimikatz"
+value = "Mimikatz"
+
+[[entries]]
+key = "sharp hound"
+value = "SharpHound"
+
+[[entries]]
+key = "sharphound"
+value = "SharpHound"
+
+[[entries]]
+key = "bloodhound"
+value = "BloodHound"
+
+[[entries]]
+key = "impacket"
+value = "Impacket"
+
+[[entries]]
+key = "psexec"
+value = "PsExec"
+
+[[entries]]
+key = "responder"
+value = "Responder"
+
+
+# 远控与后门
+[[entries]]
+key = "gh0st rat"
+value = "Gh0st RAT"
+
+[[entries]]
+key = "gh0st"
+value = "Gh0st RAT"
+
+[[entries]]
+key = "ghost rat"
+value = "Gh0st RAT"
+
+[[entries]]
+key = "plugx"
+value = "PlugX"
+
+[[entries]]
+key = "shadowpad"
+value = "ShadowPad"
+
+[[entries]]
+key = "poison ivy"
+value = "Poison Ivy"
+
+[[entries]]
+key = "darkcomet"
+value = "DarkComet"
+
+[[entries]]
+key = "quasar rat"
+value = "Quasar RAT"
+
+[[entries]]
+key = "async rat"
+value = "AsyncRAT"
+
+[[entries]]
+key = "remcos"
+value = "Remcos"
+
+[[entries]]
+key = "njrat"
+value = "njRAT"
+
+
+
+[[entries]]
+key = "orcus"
+value = "Orcus RAT"
+
+[[entries]]
+key = "netwire"
+value = "NetWire"
+
+[[entries]]
+key = "agent tesla"
+value = "Agent Tesla"
+
+[[entries]]
+key = "agenttesla"
+value = "Agent Tesla"
+
+[[entries]]
+key = "formbook"
+value = "Formbook"
+
+[[entries]]
+key = "remcos rat"
+value = "Remcos"
+
+
+
+# 勒索软件与僵尸网络
+[[entries]]
+key = "lockbit"
+value = "LockBit"
+
+[[entries]]
+key = "lockbit 3.0"
+value = "LockBit"
+
+[[entries]]
+key = "revil"
+value = "REvil"
+
+[[entries]]
+key = "sodinokibi"
+value = "REvil"
+
+[[entries]]
+key = "ryuk"
+value = "Ryuk"
+
+[[entries]]
+key = "conti"
+value = "Conti"
+
+[[entries]]
+key = "darkside"
+value = "DarkSide"
+
+[[entries]]
+key = "blackmatter"
+value = "BlackMatter"
+
+[[entries]]
+key = "black cat"
+value = "BlackCat"
+
+[[entries]]
+key = "alphv"
+value = "BlackCat"
+
+[[entries]]
+key = "hive"
+value = "Hive"
+
+[[entries]]
+key = "emotet"
+value = "Emotet"
+
+[[entries]]
+key = "trickbot"
+value = "TrickBot"
+
+
+[[entries]]
+key = "icedid"
+value = "IcedID"
+
+[[entries]]
+key = "dridex"
+value = "Dridex"
+
+[[entries]]
+key = "qakbot"
+value = "Qakbot"
+
+[[entries]]
+key = "qbot"
+value = "Qakbot"
+
+[[entries]]
+key = "mirai"
+value = "Mirai"
+
+[[entries]]
+key = "mozi"
+value = "Mozi"
+
+[[entries]]
+key = "gafgyt"
+value = "Gafgyt"
+
+[[entries]]
+key = "tsunami"
+value = "Tsunami"
+
+[[entries]]
+key = "xmrig"
+value = "XMRig"
+
+[[entries]]
+key = "wannacry"
+value = "WannaCry"
+
+[[entries]]
+key = "notpetya"
+value = "NotPetya"
+
+[[entries]]
+key = "petya"
+value = "Petya"
+
+
+
+# 挖矿与窃密
+[[entries]]
+key = "cryptbot"
+value = "Cryptbot"
+
+[[entries]]
+key = "redline"
+value = "RedLine"
+
+[[entries]]
+key = "vidar"
+value = "Vidar"
+
+[[entries]]
+key = "racoon stealer"
+value = "Raccoon Stealer"
+
+[[entries]]
+key = "azorult"
+value = "Azorult"
+
+[[entries]]
+key = "lumma stealer"
+value = "Lumma Stealer"
+
+[[entries]]
+key = "atomic stealer"
+value = "Atomic Stealer"
+
+[[entries]]
+key = "amos"
+value = "AMOS"
+
+[[entries]]
+key = "coinminer"
+value = "CoinMiner"
+
+[[entries]]
+key = "phorpiex"
+value = "Phorpiex"
+
+[[entries]]
+key = "sality"
+value = "Sality"
+
+[[entries]]
+key = "conficker"
+value = "Conficker"
+
+[[entries]]
+key = "ramnit"
+value = "Ramnit"
+
+# 威胁组织（厂商常用别名）
+[[entries]]
+key = "apt29"
+value = "APT29"
+
+[[entries]]
+key = "cozy bear"
+value = "APT29"
+
+[[entries]]
+key = "apt28"
+value = "APT28"
+
+[[entries]]
+key = "fancy bear"
+value = "APT28"
+
+[[entries]]
+key = "lazarus"
+value = "Lazarus"
+
+
+[[entries]]
+key = "apt41"
+value = "APT41"
+
+[[entries]]
+key = "winnti"
+value = "Winnti"
+
+[[entries]]
+key = "apt10"
+value = "APT10"
+
+[[entries]]
+key = "stone panda"
+value = "APT10"
+
+[[entries]]
+key = "apt3"
+value = "APT3"
+
+[[entries]]
+key = "gothic panda"
+value = "APT3"
+
+[[entries]]
+key = "ta505"
+value = "TA505"
+
+[[entries]]
+key = "fin7"
+value = "FIN7"
+
+[[entries]]
+key = "carbanak"
+value = "FIN7"
+
+[[entries]]
+key = "fin8"
+value = "FIN8"
+
+[[entries]]
+key = "magecart"
+value = "Magecart"
+
+[[entries]]
+key = "sandworm"
+value = "Sandworm"
+
+[[entries]]
+key = "equation group"
+value = "Equation Group"
+
+[[entries]]
+key = "kimsuky"
+value = "Kimsuky"
+
+[[entries]]
+key = "reaper"
+value = "Reaper"
