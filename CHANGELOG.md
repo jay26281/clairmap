@@ -248,6 +248,7 @@
   - 契约：任务结果新增原因 `yara_compile`（`Reason::YaraCompile`，Schema 重新生成）；处理链里分类尝试带 `stage = classify`、解析器 `clairmap.yara`。
   - 依赖：`boreal` 1.4.0（`default-features = false`，MIT OR Apache-2.0）只进 `clairmap-worker`，连带 `boreal-parser`、`codespan-reporting`、`nom`、`termcolor`、`unicode-width`、`winapi-util`；`xtask` 的 `WORKER_ONLY_PARSERS` 登记 `boreal` 与 `boreal-parser`。
   - 安全审查的修正：编译检查时 worker 起来了而会话失败（超时、超内存、崩溃）按编译错误处理（不带规则 ID 的 `YaraCompile`，可导入、不能启用），只有 worker 没起来才是引擎不可用；分类连续 3 份文档以会话失败结束时本轮停止认领；`classified.errors` 要求下标严格升序、唯一、行号从 1 起；源码清单按序列化后的长度检查（契约新增 `yara_task_fits_frame`），放不进一个 `task` 帧时规则检查报 `YaraTooLarge`、分类不发任务；没有启用的 YARA 规则时已排的分类任务记完成收掉（旧标签不动），没有沙箱环境时分类任务不再触发自动抽取；boreal 每个字符串的匹配上限调到与 YARA 一致的 1,000,000。
+- `extract run` 接上 Ctrl-C（切片 8b，ADR-0039 D93 第 8 点）：平台层新增 `clairmap_platform::interrupt`（Windows 的 `SetConsoleCtrlHandler` 处理 Ctrl-C 与 Ctrl-Break，Unix 的 `sigaction` 处理 `SIGINT` 与 `SIGTERM`，关窗口、注销、`SIGHUP` 仍按缺省结束进程），核心新增 `Engine::with_interrupt`。第一次 Ctrl-C 只置中断标志：抽取不再认领新任务、进行中的文档不提交，以 `interrupted` 收尾，结果照常输出（`--json` 的信封仍是 ok、`data.interrupted` 为真），退出码 130（`SIGTERM` 为 143），stderr 提示一次“再按一次 Ctrl-C 立即退出”；第二次立即以 130 结束进程（崩溃路径，启动恢复）。`import`、`note add`、`parse run`、`doc reparse` 的导入与解析还没有中断机制，不装处理，Ctrl-C 仍直接结束进程。
 
 ### Changed
 

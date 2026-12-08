@@ -22,6 +22,7 @@ pub mod test_support;
 pub mod text;
 
 use std::fmt;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use clairmap_contracts::audit::Via;
@@ -59,6 +60,8 @@ pub struct Engine {
     password_input: Mutex<Option<Zeroizing<String>>>,
     /// 解析的交互钩子（[`Engine::with_parse_prompts`]）；没有接时按配置给非交互的实现（[`commands::NonInteractivePrompts`]）。
     prompts: Option<Arc<dyn commands::ParsePrompts>>,
+    /// 中断标志（[`Engine::with_interrupt`]）：适配层在 Ctrl-C 等时置起，支持中断的长操作看到后优雅收尾。
+    interrupt: Option<Arc<AtomicBool>>,
 }
 
 /// 手写 `Debug`：进度回调与交互钩子是闭包，只说有没有；全局状态里有密钥，口令槽里可能有口令，都不经 `{:?}` 输出。
@@ -69,6 +72,7 @@ impl fmt::Debug for Engine {
             .field("has_progress", &self.progress.is_some())
             .field("has_password_input", &self.has_password_input())
             .field("has_prompts", &self.prompts.is_some())
+            .field("has_interrupt", &self.interrupt.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -100,6 +104,7 @@ impl Engine {
             progress: None,
             password_input: Mutex::new(None),
             prompts: None,
+            interrupt: None,
         }
     }
 
@@ -155,6 +160,21 @@ impl Engine {
     pub fn with_parse_prompts(mut self, prompts: Arc<dyn commands::ParsePrompts>) -> Self {
         self.prompts = Some(prompts);
         self
+    }
+
+    /// 接上中断标志（ADR-0039 D93 第 8 点）：适配层在用户要求中断时置起它（CLI 是第一次 Ctrl-C，见
+    /// `clairmap_platform::interrupt`），支持中断的长操作看到后不再认领新任务、进行中的不提交，以 `interrupted` 收尾，
+    /// 结果数据照常返回（`interrupted` 为真）。目前只有 `extract run` 看这个标志；导入与解析的消费运行还没有中断机制，
+    /// 不看它（中断它们只能结束进程，走崩溃恢复）。标志置起后不再复位。不接时不中断。
+    #[must_use]
+    pub fn with_interrupt(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.interrupt = Some(flag);
+        self
+    }
+
+    /// 适配层接上的中断标志（没有接时为 `None`）。
+    pub(crate) fn interrupt(&self) -> Option<Arc<AtomicBool>> {
+        self.interrupt.clone()
     }
 
     /// 交互钩子：适配层接上的那一个，或按配置给的非交互实现（`parse.on_long_tree` 的生效值由调用方传入）。
