@@ -454,8 +454,6 @@ mod tests {
                 (None, String::from("ref_kind")),
                 (None, String::from("scope")),
                 (None, String::from("unbound")),
-                // 引擎按平台注册表写入（D97 第 1 点）；ontology.md 2.4 的回写见 8b 的报告。
-                (Some(EntityType::AccessKey), String::from("id_kind")),
             ]),
             "词表里只应多出保留属性与引擎写入的属性"
         );

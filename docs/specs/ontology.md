@@ -212,7 +212,7 @@
 | `data_asset` | `kind`（dataset / table / field_group / api_data）、`data_category`、`data_level`、`pii_class`、`record_count`、`retention`、`cross_border` |
 | `account` | `account_kind`（os / domain / database / application / network_device / cloud_console / ssh / vpn / mail / ftp / git / service）、`privileged`、`default`、`shared`、`status`、`spn`、`sid` |
 | `credential` | `credential_kind`（单值，见下）、`storage`（plain / obfuscated）、`strength`、`default_for`、`provider`（口令或密钥属于哪个平台、厂商或服务，如云厂商的 SK） |
-| `access_key` | `provider`、`id_kind`（access_key_id / api_key / token：平台注册表里各标识格式的种类，引擎对上格式时写入，切片 8b）、`key_kind`（ak_id / api_key / sts_temp）、`pair_state` |
+| `access_key` | `provider`、`id_kind`（access_key_id / api_key / token）、`key_kind`（ak_id / api_key / sts_temp）、`pair_state` |
 | `certificate` | `purpose`、`subject_cn`、`san`、`issuer`、`serial`、`not_before`、`not_after`、`expired`、`self_signed`、`key_bits`、`sig_algorithm`、`spki_sha256` |
 | `password_hash` | `hash_algo`、`hash_origin`、`salted`、`pth_usable` |
 | `organization` | `org_role`（client / vendor / integrator / maintainer / auditor / regulator / partner / platform / registrant / carrier / cloud_provider / ca / registrar）、`org_kind`（含 branch） |
