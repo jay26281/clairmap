@@ -7,7 +7,9 @@
 //! - `text` 种类（切片 4 的四个加切片 5 的八个）：表见 [`TEXT_PARSER_IDS`]、[`text_parsers`]；
 //! - `container` 种类（切片 5 新增，切片 7 加 docx、pptx、doc、ppt 四个，ADR-0038 D81 第 3 点）：表见 [`CONTAINER_PARSER_IDS`]、[`container_parsers`]；
 //! - `image` 种类（切片 6 新增，ADR-0037 D71）：只有 `clairmap.image`，见 [`image_parsers`]；
-//! - `pdf` 种类（切片 7 新增，ADR-0038 D81 第 3 点）：只有 `clairmap.pdf`，见 [`pdf_parsers`]。
+//! - `pdf` 种类（切片 7 新增，ADR-0038 D81 第 3 点）：只有 `clairmap.pdf`，见 [`pdf_parsers`]；
+//! - `yara` 种类（切片 8 新增，ADR-0039 D92）：不产出 IR，解析器表为空；`classify` 任务的尝试记录记分类器
+//!   `clairmap.yara`，见 [`yara_classifier`]。
 //!
 //! 这里只有 ID 与版本常量，解析逻辑全在 `clairmap-worker`；核心不解析任何内容（红线 2）。`clairmap-worker` 一侧在自己的
 //! `kinds/text/parsers.rs` 与 `kinds/container/parsers.rs` 里复制同一组常量（worker 不依赖核心），两处由 ADR 的表钉住。
@@ -213,6 +215,22 @@ pub(crate) fn image_parsers() -> Vec<ParserInfo> {
 /// `pdf` 种类的解析器表（ADR-0038 D81 第 3 点）。
 pub(crate) fn pdf_parsers() -> Vec<ParserInfo> {
     parsers_of(PDF_TABLE)
+}
+
+// ---- yara 种类：切片 8（ADR-0039 D92 第 2 点） ----
+
+/// `clairmap.yara`：YARA 分类（`classify` 任务）的标识，写进分类尝试的 `parser_id`。`yara` 种类对文档的原始字节跑 YARA，
+/// 不产出 IR，所以它不在任何种类的解析器表里（`KindSpec.parsers` 为空，`ir-head` 永远不会出现）。
+pub(crate) const CLASSIFIER_YARA_ID: &str = "clairmap.yara";
+/// 分类器版本：命中的语义整体变化时加一（引擎按 YARA 4.5 的语义，ADR-0039 的“调研结论”第 1 点）。
+pub(crate) const CLASSIFIER_YARA_VERSION: &str = "1";
+
+/// `yara` 种类的分类器标识（成功的分类尝试记它）。
+pub(crate) fn yara_classifier() -> ParserInfo {
+    ParserInfo {
+        id: CLASSIFIER_YARA_ID.to_owned(),
+        version: CLASSIFIER_YARA_VERSION.to_owned(),
+    }
 }
 
 #[cfg(test)]

@@ -79,7 +79,8 @@ fn is_lower_hex_sha256(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// 检查 `task` 的取值（契约 Schema 的约束，加上限额之间的关系）。
+/// 检查 `task` 的取值（契约 Schema 的约束，加上限额之间的关系）。任务种类要与随任务的可选字段对得上：
+/// 解析任务不带 YARA 规则源码；分类任务（只发给 `yara` 种类，ADR-0039 D92）带合规的源码清单，不带 OCR 设置与候选口令。
 pub(crate) fn task_is_valid(task: &Task) -> bool {
     let limits = &task.limits;
     let hint_ok = task.format_hint.as_deref().is_none_or(|hint| {
@@ -88,29 +89,53 @@ pub(crate) fn task_is_valid(task: &Task) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
     });
-    task.task_kind == TaskKind::Parse
-        && (1..=64).contains(&task.task_id.len())
+    let common = (1..=64).contains(&task.task_id.len())
         && is_lower_hex_sha256(&task.input_sha256)
         && hint_ok
-        // 候选口令：至多 32 个、每个 1–256 字节（契约的 Schema；核心另按字节检查过）
-        && task
-            .passwords
-            .as_deref()
-            .is_none_or(clairmap_contracts::worker::passwords_are_valid)
         && task.read_block >= 1
         && (1..=MAX_FRAME_BYTES).contains(&limits.max_frame)
         && (1..=MAX_READ_BYTES).contains(&limits.max_read)
-        && limits.output_stop <= limits.max_output
+        && limits.output_stop <= limits.max_output;
+    match task.task_kind {
+        TaskKind::Parse => {
+            common
+                // 候选口令：至多 32 个、每个 1–256 字节（契约的 Schema；核心另按字节检查过）
+                && task
+                    .passwords
+                    .as_deref()
+                    .is_none_or(clairmap_contracts::worker::passwords_are_valid)
+                && task.yara.is_none()
+        }
+        TaskKind::Classify => {
+            common
+                && task.passwords.is_none()
+                && task.ocr.is_none()
+                // 规则源码清单的形状与大小（契约的 `yara_task_is_valid`；核心组装时检查过，这里再查一次）
+                && task
+                    .yara
+                    .as_ref()
+                    .is_some_and(clairmap_contracts::worker::yara_task_is_valid)
+        }
+    }
 }
 
-/// 收 `task`：只接 `task` 帧，按契约严格解析并检查取值，再按它收紧单帧上限。
+/// 收 `task`（解析的种类）：只接 `parse` 任务。
 pub(crate) fn recv_task<R: Read, W: Write>(conn: &mut Conn<R, W>) -> Result<Task, ConnError> {
+    recv_task_of(conn, TaskKind::Parse)
+}
+
+/// 收 `task`：只接 `task` 帧，按契约严格解析并检查取值，再按它收紧单帧上限。本种类只接 `accepted` 这一种任务
+/// （解析种类只接 `parse`，`yara` 种类只接 `classify`）：别的种类按“不支持的任务”结束会话。
+pub(crate) fn recv_task_of<R: Read, W: Write>(
+    conn: &mut Conn<R, W>,
+    accepted: TaskKind,
+) -> Result<Task, ConnError> {
     let (kind, payload) = conn.recv()?;
     if kind != FrameKind::Task {
         return Err(ConnError::Broken);
     }
     let task: Task = serde_json::from_slice(&payload).map_err(|_| ConnError::Broken)?;
-    if !task_is_valid(&task) {
+    if task.task_kind != accepted || !task_is_valid(&task) {
         return Err(ConnError::Broken);
     }
     conn.set_max_frame(task.limits.max_frame);
@@ -296,7 +321,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn hello() -> Hello {
+    pub(crate) fn hello() -> Hello {
         Hello {
             protocol: WORKER_PROTOCOL_VERSION,
             worker_kind: WorkerKind::Selfcheck,
@@ -308,7 +333,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn encode(kind: FrameKind, payload: &[u8]) -> Vec<u8> {
+    pub(crate) fn encode(kind: FrameKind, payload: &[u8]) -> Vec<u8> {
         let len = u32::try_from(payload.len()).expect("长度");
         let mut out = clairmap_contracts::worker::FrameHeader { kind, len }
             .encode()
@@ -317,7 +342,7 @@ pub(crate) mod tests {
         out
     }
 
-    fn split(mut bytes: &[u8]) -> Vec<(FrameKind, Vec<u8>)> {
+    pub(crate) fn split(mut bytes: &[u8]) -> Vec<(FrameKind, Vec<u8>)> {
         let mut out = Vec::new();
         while !bytes.is_empty() {
             let raw: [u8; 5] = bytes[..5].try_into().expect("帧头");
@@ -413,11 +438,11 @@ pub(crate) mod tests {
         blocks.iter().map(|block| block.text.as_str()).collect()
     }
 
-    /// 分类任务（切片 8，ADR-0039 D92）：本构建没有 `yara` 种类，`task_is_valid` 按现有的“不支持的任务”路径拒绝
-    /// `classify` 任务（带合规的 `task.yara` 也一样），会话随即以 `EXIT_SESSION_BROKEN` 结束。
+    /// 分类任务的形状（切片 8，ADR-0039 D92）：`classify` 任务必须带合规的 `task.yara`，不带 OCR 设置与候选口令；解析任务
+    /// 不带 `task.yara`。解析的会话只接 `parse`，`yara` 种类的会话只接 `classify`，收到别的种类按“不支持的任务”结束。
     // REQ: EXT-003
     #[test]
-    fn ext_003_classify_tasks_are_rejected_until_the_yara_kind_exists() {
+    fn ext_003_classify_task_shape_and_kind_are_checked() {
         let parse = task_for(b"hello");
         assert!(task_is_valid(&parse));
         let yara = YaraTask {
@@ -428,13 +453,67 @@ pub(crate) mod tests {
             }],
             compile_only: false,
         };
-        assert!(clairmap_contracts::worker::yara_task_is_valid(&yara));
         let classify = Task {
             task_kind: TaskKind::Classify,
-            yara: Some(yara),
-            ..parse
+            yara: Some(yara.clone()),
+            ..parse.clone()
         };
-        assert!(!task_is_valid(&classify), "步骤 0 不接分类任务");
+        assert!(task_is_valid(&classify));
+        assert!(task_is_valid(&Task {
+            yara: Some(YaraTask {
+                compile_only: true,
+                ..yara.clone()
+            }),
+            ..classify.clone()
+        }));
+        // 缺源码清单、清单不合规
+        assert!(!task_is_valid(&Task {
+            yara: None,
+            ..classify.clone()
+        }));
+        assert!(!task_is_valid(&Task {
+            yara: Some(YaraTask {
+                ruleset_digest: "zz".repeat(32),
+                ..yara.clone()
+            }),
+            ..classify.clone()
+        }));
+        // 分类任务不带口令与 OCR 设置
+        assert!(!task_is_valid(&Task {
+            passwords: Some(vec!["pw".into()]),
+            ..classify.clone()
+        }));
+        assert!(!task_is_valid(&Task {
+            ocr: Some(clairmap_contracts::worker::OcrSettings {
+                enabled: true,
+                threads: 1,
+                budget_ms: 1000,
+            }),
+            ..classify.clone()
+        }));
+        // 解析任务不带 YARA 源码
+        assert!(!task_is_valid(&Task {
+            yara: Some(yara),
+            ..parse.clone()
+        }));
+
+        // 会话：解析的会话拒收 classify，yara 的会话拒收 parse
+        let core = |task: &Task| encode(FrameKind::Task, &serde_json::to_vec(task).expect("task"));
+        for (accepted, task, ok) in [
+            (TaskKind::Parse, &parse, true),
+            (TaskKind::Parse, &classify, false),
+            (TaskKind::Classify, &classify, true),
+            (TaskKind::Classify, &parse, false),
+        ] {
+            let mut out = Vec::new();
+            let mut conn = Conn::new(Cursor::new(core(task)), &mut out, Role::Task);
+            send_hello(&mut conn, &hello()).expect("hello");
+            assert_eq!(
+                recv_task_of(&mut conn, accepted).is_ok(),
+                ok,
+                "{accepted:?}"
+            );
+        }
         assert_eq!(exit_code(Err(ConnError::Broken)), EXIT_SESSION_BROKEN);
     }
 

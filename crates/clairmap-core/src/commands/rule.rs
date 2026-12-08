@@ -327,9 +327,10 @@ fn rule_check(
     params: &RuleCheckParams,
 ) -> Result<Reply<RuleCheckReport>, CommandError> {
     // 只读命令也要取会话（needs_state：首次运行自动初始化）；检查本身不读库。
-    let (_runtime, _session) = read_session(engine, params.project.as_deref())?;
+    let (runtime, _session) = read_session(engine, params.project.as_deref())?;
     let text = read_pack_file(&params.path)?;
-    let report = extract::check_pack(&text);
+    let sandbox = super::parse::sandbox_env(engine, &runtime);
+    let report = extract::check_pack(&text, sandbox.as_ref());
     if report.ok {
         return Ok(Reply::ok(report));
     }
@@ -352,7 +353,9 @@ fn rule_import(
 ) -> Result<RuleImportResult, CommandError> {
     let text = read_pack_file(&params.path)?;
     let (runtime, _session) = read_session(engine, params.project.as_deref())?;
-    extract::import_pack(&runtime.global, runtime.via, &text).map_err(admin_failure)
+    let sandbox = super::parse::sandbox_env(engine, &runtime);
+    extract::import_pack(&runtime.global, runtime.via, &text, sandbox.as_ref())
+        .map_err(admin_failure)
 }
 
 fn rule_toggle(
@@ -361,8 +364,15 @@ fn rule_toggle(
     enabled: bool,
 ) -> Result<RuleToggleResult, CommandError> {
     let (runtime, _session) = read_session(engine, params.project.as_deref())?;
-    extract::rule_toggle(&runtime.global, runtime.via, &params.target, enabled)
-        .map_err(admin_failure)
+    let sandbox = super::parse::sandbox_env(engine, &runtime);
+    extract::rule_toggle(
+        &runtime.global,
+        runtime.via,
+        &params.target,
+        enabled,
+        sandbox.as_ref(),
+    )
+    .map_err(admin_failure)
 }
 
 /// 读一个规则包文件：至多 4 MiB，必须是 UTF-8。错误只说明是哪一类，不含文件内容。
@@ -411,6 +421,11 @@ pub(super) fn admin_failure(error: RuleAdminError) -> CommandError {
         RuleAdminError::TooManyPacks => {
             CommandError::usage("导入的规则包已达上限（64 个）：先删掉不再使用的包，再导入")
         }
+        RuleAdminError::YaraCompileFailed => CommandError::new(
+            ErrorCode::CheckFailed,
+            "规则包的 YARA 规则编译失败，不能启用",
+        )
+        .with_hint("运行 clairmap rule check <文件> 查看哪条规则的第几行有错，修正后重新导入"),
         RuleAdminError::NoIr => CommandError::new(
             ErrorCode::Conflict,
             "这份文档没有生效的解析结果，没有可试规则的 IR",

@@ -592,6 +592,33 @@ pub fn yara_task_is_valid(task: &YaraTask) -> bool {
     total <= YARA_TOTAL_MAX_BYTES
 }
 
+/// `task` 帧里给 `task.yara` 之外的字段留的字节数：任务 ID、输入摘要、限额等（分类任务不带口令与 OCR 设置），
+/// 实际不到 1 KiB，留足余量。
+pub const YARA_TASK_FRAME_RESERVE: usize = 64 * 1024;
+
+/// `task.yara` 序列化（JSON）之后放得进一个 `task` 帧：序列化后的字节数加 [`YARA_TASK_FRAME_RESERVE`] 不超过
+/// [`MAX_FRAME_BYTES`]。[`yara_task_is_valid`] 只按源码的原始字节数限 4 MiB，而 JSON 转义会让源码变长（引号、反斜杠 2 倍，
+/// 控制字符 `\u00XX` 6 倍），合规的清单序列化后仍可能超过单帧上限。核心组装 `task` 时与 [`yara_task_is_valid`] 一起检查；
+/// 不合规时不发任务（规则检查报 `yara_too_large`）。只数字节，不分配序列化的缓冲。
+pub fn yara_task_fits_frame(task: &YaraTask) -> bool {
+    /// 只数写进来的字节数。
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    if serde_json::to_writer(&mut counter, task).is_err() {
+        return false;
+    }
+    counter.0.saturating_add(YARA_TASK_FRAME_RESERVE) <= MAX_FRAME_BYTES as usize
+}
+
 /// `classified`：worker → 核心，YARA 分类任务的结果（ADR-0039 D92 第 2 点）。
 ///
 /// 只回命中规则的**下标**与编译错误的下标、错误代码、行号，不回任何自由文本；标签由核心按规则包里该规则声明的 `tags` 生成，
@@ -1217,6 +1244,9 @@ pub enum Reason {
     WorkerUnavailable,
     /// 尝试被中断（启动恢复、运行中止）。
     Interrupted,
+    /// YARA 规则源码在 worker 里编译失败（切片 8，ADR-0039 D92 第 4 点；不重试：同一规则集对每份文档都编译不过）。
+    /// 只出现在 `classify` 任务上；规则包里的哪条规则出错由 `rule check` 报告。
+    YaraCompile,
 }
 
 impl Reason {
@@ -2104,6 +2134,36 @@ mod tests {
         };
         assert!(yara_task_is_valid(&make(many(full), &digest)));
         assert!(!yara_task_is_valid(&make(many(full + 1), &digest)));
+        // 序列化后的长度：4 MiB 的普通字符放得进一帧；同样 4 MiB 的控制字符（`\u0001`，转义后 6 倍）放不进，
+        // 尽管按原始字节数是合规的。
+        assert!(yara_task_fits_frame(&make(many(full), &digest)));
+        let control = |count: usize| {
+            (0..count as u32)
+                .map(|index| YaraSource {
+                    index,
+                    source: "\u{1}".repeat(YARA_SOURCE_MAX_BYTES),
+                })
+                .collect::<Vec<_>>()
+        };
+        let escaped = make(control(full), &digest);
+        assert!(yara_task_is_valid(&escaped));
+        assert!(!yara_task_fits_frame(&escaped));
+        // 边界：序列化后恰好留出余量的放得进，多一个字节放不进。
+        let fixed = serde_json::to_vec(&make(vec![source(0, 0)], &digest))
+            .expect("JSON")
+            .len();
+        let room = MAX_FRAME_BYTES as usize - YARA_TASK_FRAME_RESERVE - fixed;
+        let exact = |len: usize| {
+            make(
+                vec![YaraSource {
+                    index: 0,
+                    source: "a".repeat(len),
+                }],
+                &digest,
+            )
+        };
+        assert!(yara_task_fits_frame(&exact(room)));
+        assert!(!yara_task_fits_frame(&exact(room + 1)));
         // 下标必须唯一且从 0 起连续。
         for sources in [
             vec![source(1, 1)],
@@ -2359,6 +2419,7 @@ mod tests {
             ),
             (Reason::WorkerUnavailable, "worker_unavailable", false, true),
             (Reason::Interrupted, "interrupted", false, false),
+            (Reason::YaraCompile, "yara_compile", false, false),
         ];
         for (reason, name, retryable, run_level) in all {
             assert_eq!(lit(reason), name);

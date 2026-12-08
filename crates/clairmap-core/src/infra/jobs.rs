@@ -353,6 +353,26 @@ pub(crate) fn attempt_parsers_for_tests(
     )
 }
 
+/// 测试：一行尝试记录的实际等级与缺失项（`sandbox_level`、`missing` 列）。
+#[cfg(test)]
+pub(crate) type AttemptLevelForTests = (Option<String>, Option<String>);
+
+/// 测试：文档 `subject_id` 的 `kind` 尝试的实际等级与缺失项，按序号。
+#[cfg(test)]
+pub(crate) fn attempt_levels_for_tests(
+    view: &Query<'_>,
+    subject_id: &str,
+    kind: JobKind,
+) -> Result<Vec<AttemptLevelForTests>, SqlError> {
+    view.query_all(
+        "SELECT a.sandbox_level, a.missing FROM job_attempt a \
+         JOIN job_task t ON t.task_id = a.task_id \
+         WHERE t.subject_id = ?1 AND t.kind = ?2 ORDER BY a.ordinal",
+        &[Param::from(subject_id), Param::from(kind.as_str())],
+        |row| Ok((row.get_opt_text(0)?, row.get_opt_text(1)?)),
+    )
+}
+
 /// 测试：一行尝试记录的耗时（尝试 ID，结果，尝试耗时，槽位时间）。
 #[cfg(test)]
 pub(crate) type SlotRowForTests = (String, Option<String>, Option<u64>, Option<u64>);
@@ -1026,6 +1046,7 @@ pub(crate) const fn reason_key(reason: Reason) -> &'static str {
         Reason::LocationUnprotected => "reason_location_unprotected",
         Reason::WorkerUnavailable => "reason_worker_unavailable",
         Reason::Interrupted => "reason_interrupted",
+        Reason::YaraCompile => "reason_yara_compile",
     }
 }
 
@@ -1049,6 +1070,7 @@ pub(crate) const fn reason_class(reason: Reason) -> &'static str {
         Reason::LocationUnprotected => "location_unprotected",
         Reason::WorkerUnavailable => "worker_unavailable",
         Reason::Interrupted => "interrupted",
+        Reason::YaraCompile => "yara_compile",
     }
 }
 

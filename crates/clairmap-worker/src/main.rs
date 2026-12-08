@@ -159,9 +159,11 @@ fn run(kind: &WorkerKind, hello: Hello) -> i32 {
             let mut conn = session::open(Role::Task);
             session::exit_code(kinds::pdf::run_session(&mut conn, &hello))
         }
-        // ADR-0039 D92（切片 8）：`yara` 种类只有接口，引擎与实现由 s8-b4 做。启动参数解析（`startup::parse_kind`）已经按
-        // “不支持的种类”拒绝，走不到这里；万一走到，按会话中断的退出码结束，不发任何帧。
-        WorkerKind::Yara => session::EXIT_SESSION_BROKEN,
+        // ADR-0039 D92（切片 8）：`yara` 种类只接 `classify` 任务，对文档的原始字节跑 YARA，只回 `classified` 帧。
+        WorkerKind::Yara => {
+            let mut conn = session::open(Role::Task);
+            session::exit_code(kinds::yara::run_session(&mut conn, &hello))
+        }
         WorkerKind::Test(test) => run_test(test.as_str(), hello),
     }
 }
@@ -195,6 +197,7 @@ fn preload(kind: &WorkerKind) -> Result<(), ()> {
     if matches!(kind, WorkerKind::Image | WorkerKind::Pdf) {
         kinds::image::ocr::preload();
     }
+    // `yara` 种类没有进程级的初始化：引擎不生成代码、不读模型，规则随任务到达、在锁死之后才编译（ADR-0039 D92）。
     #[cfg(feature = "test-kinds")]
     if let WorkerKind::Test(test) = kind
         && let Some(behavior) = kinds::test::lookup(test.as_str())
@@ -213,8 +216,8 @@ fn lockable(kind: &WorkerKind) -> bool {
         | WorkerKind::Container
         | WorkerKind::Image
         | WorkerKind::Pdf
+        // 落点 B（裁决 V1）：boreal 解释执行、不生成代码，与其他种类一样可锁死，不关任何缓解策略。
+        | WorkerKind::Yara
         | WorkerKind::Test(_) => true,
-        // 本构建没有 `yara` 种类（见 `run`）：如实报告不可锁死。
-        WorkerKind::Yara => false,
     }
 }

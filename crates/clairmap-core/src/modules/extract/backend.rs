@@ -9,7 +9,7 @@
 
 use clairmap_rules::engine::{
     BlockInput, Budget, DocInput, ExternalRefInput, ExtractError, ExtractSession, Extraction,
-    Ruleset,
+    Ruleset, YaraRuleRef,
 };
 
 /// 匹配后端：一份编译好的规则集（或等价的匹配器）。
@@ -27,6 +27,11 @@ pub(crate) trait MatchBackend: Send + Sync {
     /// YARA 规则集的摘要；没有启用的 YARA 规则时为 `None`（交给 `classify::after_extract`）。
     fn yara_digest(&self) -> Option<[u8; 32]> {
         None
+    }
+
+    /// 启用的 YARA 规则（按引用排序）：`classify::drain` 据它组装 `task.yara`（ADR-0039 D92）。没有时为空。
+    fn yara_rules(&self) -> Vec<YaraRuleRef> {
+        Vec::new()
     }
 
     /// 开一份文档的匹配会话。`budget` 是这份文档的时限与候选上限（D101 第 4 点）。
@@ -133,6 +138,10 @@ impl MatchBackend for RulesetBackend {
 
     fn yara_digest(&self) -> Option<[u8; 32]> {
         self.yara_digest
+    }
+
+    fn yara_rules(&self) -> Vec<YaraRuleRef> {
+        self.ruleset.yara_rules()
     }
 
     fn begin(&self, document_id: &str, budget: Budget) -> Box<dyn DocMatch + '_> {

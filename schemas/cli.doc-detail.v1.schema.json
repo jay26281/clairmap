@@ -2300,6 +2300,11 @@
           "const": "interrupted",
           "description": "尝试被中断（启动恢复、运行中止）。",
           "type": "string"
+        },
+        {
+          "const": "yara_compile",
+          "description": "YARA 规则源码在 worker 里编译失败（切片 8，ADR-0039 D92 第 4 点；不重试：同一规则集对每份文档都编译不过）。\n只出现在 `classify` 任务上；规则包里的哪条规则出错由 `rule check` 报告。",
+          "type": "string"
         }
       ]
     },
