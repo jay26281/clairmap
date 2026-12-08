@@ -39,13 +39,20 @@ pub const SECRET_QUERY_KEYS: &[&str] = &[
 ];
 
 /// 跟踪参数表的键前缀：`utm_` 开头的键（ontology.md 2.6）。
-///
-/// 规范值按 ontology.md 的 url 规则计算，不删跟踪参数（规则里没有这一条）；这张表是匹配键与
-/// 分析用的冻结数据。
 pub const TRACKING_QUERY_PREFIXES: &[&str] = &["utm_"];
 
 /// 跟踪参数表的固定键（ontology.md 2.6）。
 pub const TRACKING_QUERY_KEYS: &[&str] = &["spm", "fbclid", "gclid"];
+
+/// 查询键是不是跟踪参数（ontology.md 2.2 的 url 行：规范值删掉跟踪参数）：键先按 ASCII 小写
+/// （与秘密查询键同一口径），再看是不是 `utm_` 开头或表里的固定键。
+pub(crate) fn is_tracking_query_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    TRACKING_QUERY_PREFIXES
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+        || TRACKING_QUERY_KEYS.iter().any(|known| *known == key)
+}
 
 /// UDP 默认端口表：没有协议说明时取 udp（ontology.md 2.6）。
 #[allow(dead_code)] // 引擎在 M1 之后用它决定无协议说明的端口服务

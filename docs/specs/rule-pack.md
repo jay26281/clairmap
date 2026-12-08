@@ -108,7 +108,7 @@ text = "password: ${DB_PASSWORD}"
 | `id_card` | 居民身份证号校验位（GB 11643）与出生日期合法性（含分组写法，ontology.md 2.2） | `id_card` |
 | `uscc` | 统一社会信用代码校验位（GB 32100） | `uscc` |
 | `ipv4` / `ipv6` | 四段十进制各不超过 255（不去前导零）；IPv6 能按标准库解析（可带 zone） | `ip`、`cidr` |
-| `domain` | 每个标签 1–63 字节、总长至多 253、字符合法（UTS-46 的处理选项见 ontology.md 2.2 的域名说明）、IDNA 转 A-label、保留前导 `*.`。顶级域是否存在、标签首尾的连字符在切片 8a 没有检查（公共后缀表是空表；收紧随切片 8b 的降噪，`-bad-.example` 这类先靠规则的 `exclude` 挡） | `domain`、`email`、`url`、`webhook`、`service`、`connection_string`、`file_share`、`code_repo`、`certificate` |
+| `domain` | 每个标签 1–63 字节、总长至多 253、字符合法（UTS-46 的处理选项见 ontology.md 2.2 的域名说明）、IDNA 转 A-label、保留前导 `*.`。标签首尾是连字符的判无效（切片 8b 的收紧，`-bad-.example` 这类不再需要靠规则的 `exclude` 挡）；顶级域是否存在不检查（公共后缀表随切片 8b 的词典） | `domain`、`email`、`url`、`webhook`、`service`、`connection_string`、`file_share`、`code_repo`、`certificate` |
 | `email`、`url`、`mac` | 本地部分的长度与字符限制、域名按 `domain`；URL 的 scheme 与主机（去默认端口、userinfo、片段，秘密查询值替换）；MAC 接受 `:`、`-`、`.` 分隔与 12 位连写 | `email`；`url`、`webhook`；`mac` |
 | `phone` | 中国大陆手机号段：`+86` / `86` / 分隔符之后是 11 位、`1[3-9]` 开头 | `phone` |
 | `port` | 端口号 0–65535 | `service` |
