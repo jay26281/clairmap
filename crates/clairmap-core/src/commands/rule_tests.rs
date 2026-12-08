@@ -799,6 +799,8 @@ fn plt_011_doctor_reports_rule_pack_and_extract_items() {
             doc_timeout: std::time::Duration::from_secs(60),
             max_mentions: 1000,
             interrupt: None,
+            yara_max_mb: 16,
+            sandbox: None,
         },
         None,
     )

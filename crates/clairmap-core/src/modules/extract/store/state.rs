@@ -121,6 +121,69 @@ pub(crate) fn state_of(view: &Query<'_>, document_id: &str) -> Result<Option<Sta
     )
 }
 
+/// 一份文档最近一次分类的结果（写进 `ext_doc_state` 的分类四列；ADR-0039 D92 第 4 点）。
+pub(crate) struct Classification<'a> {
+    pub(crate) document_id: &'a str,
+    /// 本次所用 YARA 规则集的摘要（64 位小写十六进制）；没有分类的（因大小跳过）照抄上一次的值。
+    pub(crate) yara_digest: Option<&'a str>,
+    /// 分类任务对应的解析代次。
+    pub(crate) classify_generation: u32,
+    /// 被跳过的原因（`size`：输入超过 `extract.yara_max_mb`）；正常分类为空。
+    pub(crate) skipped: Option<&'a str>,
+}
+
+/// 把一份文档最近一次分类的结果写进 `ext_doc_state`（只动分类的四列，抽取的列不动）。状态行是抽取提交时建的：
+/// 这份文档没有状态行（没抽取过）时不另建行，返回假。
+pub(crate) fn upsert_classification(
+    tx: &mut Tx<'_>,
+    result: &Classification<'_>,
+) -> Result<bool, SqlError> {
+    let changed = tx.execute(
+        "UPDATE ext_doc_state SET yara_digest = coalesce(?2, yara_digest), classify_generation = ?3, \
+             classified_hlc = ?4, classify_skipped = ?5 \
+         WHERE document_id = ?1",
+        &[
+            Param::from(result.document_id),
+            Param::from(result.yara_digest),
+            Param::from(result.classify_generation),
+            Param::from(tx.hlc_packed()),
+            Param::from(result.skipped),
+        ],
+    )?;
+    Ok(changed > 0)
+}
+
+/// 文档上一次分类的状态：所用 YARA 规则集的摘要、对应的解析代次与是否因大小跳过（`classify::after_extract` 据此决定
+/// 要不要再排）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClassificationRow {
+    pub(crate) yara_digest: Option<String>,
+    /// 上次分类所对应的解析代次；从没分类过为 `None`。
+    pub(crate) classify_generation: Option<u32>,
+    /// 上次分类被跳过的原因（`size`）；正常分类或从没分类过为 `None`。
+    pub(crate) skipped: Option<String>,
+}
+
+/// 文档 `document_id` 上一次分类的状态；没有状态行（没抽取过）为 `None`。
+pub(crate) fn classification_of(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<Option<ClassificationRow>, SqlError> {
+    view.query_opt(
+        "SELECT yara_digest, classify_generation, classify_skipped FROM ext_doc_state WHERE document_id = ?1",
+        &[Param::from(document_id)],
+        |row| {
+            Ok(ClassificationRow {
+                yara_digest: row.get_opt_text(0)?,
+                classify_generation: row
+                    .get_opt_i64(1)?
+                    .map(|value| u32::try_from(value).unwrap_or(0)),
+                skipped: row.get_opt_text(2)?,
+            })
+        },
+    )
+}
+
 /// 至少抽取过一次的文档数（`extract status`）。
 pub(crate) fn count_doc_states(view: &Query<'_>) -> Result<u64, SqlError> {
     view.query_i64("SELECT count(*) FROM ext_doc_state", &[])

@@ -165,6 +165,9 @@ fn extract_run(engine: &Engine, params: &ExtractRunParams) -> Result<ExtractSumm
         doc_timeout: Duration::from_secs(u64::from(config.doc_timeout_secs)),
         max_mentions: config.max_mentions_per_doc,
         interrupt: None,
+        // 分类（YARA）用：输入超过 `extract.yara_max_mb` 的文档不扫描；沙箱环境取不到时分类留到下一次运行。
+        yara_max_mb: config.yara_max_mb,
+        sandbox: super::parse::sandbox_env(engine, &runtime),
     };
     let progress = |progress: ExtractProgress| {
         engine.emit_progress(ProgressEvent::extracting(

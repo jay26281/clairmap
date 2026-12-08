@@ -2712,7 +2712,7 @@ fn rule_import(result: &RuleImportResult) -> String {
         if pack.enabled {
             "；已启用"
         } else {
-            "；样例没有全部通过，已导入但停用"
+            "；样例没有全部通过或 YARA 规则编译失败，已导入但停用"
         }
     );
     if let Some(replaced) = &result.replaced {

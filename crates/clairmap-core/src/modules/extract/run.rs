@@ -90,6 +90,10 @@ pub(crate) struct ExtractRequest {
     pub(crate) max_mentions: u32,
     /// 中断标志：置起后不再认领新任务，进行中的文档不提交（适配层在 Ctrl-C 时置起）。没有给时不中断。
     pub(crate) interrupt: Option<Arc<AtomicBool>>,
+    /// 输入超过这么多 MiB 的文档不做 YARA 分类（`extract.yara_max_mb`）。
+    pub(crate) yara_max_mb: u32,
+    /// 分类与规则编译检查要用的沙箱环境（产品位置与生效的沙箱配置）；没有时不做分类，任务留在队列。
+    pub(crate) sandbox: Option<classify::SandboxEnv>,
 }
 
 /// 抽取进度：只有计数。
@@ -298,9 +302,9 @@ pub(crate) fn run_extract_with(
 
     match driven {
         Ok(()) if !interrupted => {
-            // 运行结束前消费本项目的分类任务（s8-b4 实现；骨架返回 `None`）。
+            // 运行结束前消费本项目的分类任务：命中的规则写 `yara` 标签，分类的计数进 done 事件。
             let mut summary = summary;
-            summary.classify = classify::drain(session);
+            summary.classify = classify::drain(session, &op, request, backend);
             finish_op(&mut op, done_detail(&summary, settled, &by_type))?;
             Ok(summary)
         }
@@ -1059,8 +1063,8 @@ fn commit_batch(
                 task_id: &claimed.task_id,
             },
         )?;
-        // 抽取提交之后（同一个写事务里）判断要不要为这份文档排分类任务（s8-b4 实现）。
-        classify::after_extract(tx, document_id, context.yara_digest.as_deref())?;
+        // 抽取提交之后（同一个写事务里）判断要不要为这份文档排分类任务。
+        classify::after_extract(tx, document_id, generation, context.yara_digest.as_deref())?;
         outcome.totals.inserted += mentions.inserted;
         outcome.totals.updated += mentions.updated;
         outcome.totals.retired += mentions.retired;
@@ -1088,7 +1092,7 @@ fn failed_outcome(reason: Reason, duration_ms: u64) -> AttemptOutcome {
     outcome
 }
 
-fn is_busy(error: &WriteError<SqlError>) -> bool {
+pub(super) fn is_busy(error: &WriteError<SqlError>) -> bool {
     match error {
         WriteError::Db(DbError::Busy { .. }) => true,
         WriteError::Db(DbError::Sql(sql)) | WriteError::Op(sql) => sql.kind() == SqlErrorKind::Busy,
@@ -1097,7 +1101,7 @@ fn is_busy(error: &WriteError<SqlError>) -> bool {
     }
 }
 
-fn db_error_of(error: WriteError<SqlError>) -> DbError {
+pub(super) fn db_error_of(error: WriteError<SqlError>) -> DbError {
     match error {
         WriteError::Op(sql) => DbError::Sql(sql),
         WriteError::Audit(audit) | WriteError::OpAndAudit { audit, .. } => DbError::Audit(audit),
@@ -1413,6 +1417,8 @@ mod tests {
             doc_timeout: Duration::from_secs(60),
             max_mentions: 200_000,
             interrupt: None,
+            yara_max_mb: 16,
+            sandbox: None,
         }
     }
 

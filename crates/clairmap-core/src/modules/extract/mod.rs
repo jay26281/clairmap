@@ -60,9 +60,8 @@ pub(crate) use self::admin::{
     test_text as rule_test_text, toggle as rule_toggle,
 };
 
-// 命令由 s8-a4 登记；在此之前这些公开接口没有模块外的调用方，豁免未使用告警（接口冻结在这里）。
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
-pub(crate) use self::classify::{after_extract, drain};
+pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile_check, drain};
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::ruleset::{ActiveRuleset, OFFICIAL_RULE_KEYS, SignatureState, active_ruleset};
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]

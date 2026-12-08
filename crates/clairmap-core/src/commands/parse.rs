@@ -338,6 +338,19 @@ pub(super) fn run_context<'a>(
     }
 }
 
+/// YARA 分类与规则编译检查要用的沙箱环境（`modules::extract::classify::SandboxEnv`）：产品位置与生效的沙箱配置。
+/// 取不到当前可执行文件的位置时为空：分类留到下一次运行（任务留在队列），编译检查按“引擎不可用”告警，
+/// 程序目录的问题由 doctor 报（能提醒就不拒绝）。
+pub(super) fn sandbox_env(engine: &Engine, runtime: &Runtime) -> Option<extract_mod::SandboxEnv> {
+    let dirs = install_dirs().ok()?;
+    let (config, _) = sandbox_config(engine, runtime);
+    let paths: ProductPaths<'_> = dirs.paths(
+        &runtime.locations.data_dir.path,
+        &runtime.locations.key_dir.path,
+    );
+    Some(extract_mod::SandboxEnv::new(&paths, config))
+}
+
 /// 当前可执行文件的位置（程序目录与运行时目录）。取不到时 `INTERNAL`（提示运行 doctor）。
 pub(super) fn install_dirs_or_fail() -> Result<crate::infra::sandbox::InstallDirs, CommandError> {
     install_dirs().map_err(|error| {
@@ -434,9 +447,9 @@ pub(super) fn run_queue(
     })
 }
 
-/// 解析阶段之后自动接着抽取（ADR-0039 D93 第 4 点）：只消费队列里已排着的抽取任务（不只本批的）。
+/// 解析阶段之后自动接着抽取（ADR-0039 D93 第 4 点）：只消费队列里已排着的抽取任务（不只本批的）与分类任务。
 ///
-/// - 队列里没有抽取任务：什么也不做（不登记长操作、不写审计）；
+/// - 队列里既没有抽取任务也没有分类任务：什么也不做（不登记长操作、不写审计）；
 /// - 成功：结果数据；
 /// - 库由更新的程序写入（`MetaNewer`）：结果数据带 `unavailable`，命令整体照常成功（D94 第 6 点）；
 /// - 规则集装配失败：结果数据带 `unavailable = ruleset_invalid`，只提醒；
@@ -448,7 +461,9 @@ fn auto_extract(
 ) -> Option<ExtractSummary> {
     let queued = session
         .db
-        .read(|view| jobs::queued_count_of(view, &[jobs::JobKind::Extract]))
+        .read(|view| {
+            jobs::queued_count_of(view, &[jobs::JobKind::Extract, jobs::JobKind::Classify])
+        })
         .unwrap_or(1);
     if queued == 0 {
         return None;
@@ -461,6 +476,8 @@ fn auto_extract(
         doc_timeout: Duration::from_secs(u64::from(config.doc_timeout_secs)),
         max_mentions: config.max_mentions_per_doc,
         interrupt: None,
+        yara_max_mb: config.yara_max_mb,
+        sandbox: sandbox_env(engine, runtime),
     };
     let progress = |progress: ExtractProgress| {
         engine.emit_progress(ProgressEvent::extracting(

@@ -1,8 +1,11 @@
 //! 规则包管理与规则测试（`rule list/show/test/check/import/enable/disable`；ADR-0039 D96、D99）。
 //!
-//! - [`check_pack`]：只读地检查一份规则包文本——解析、加载时检查、与内置包一起编译、跑样例、签名状态；
+//! - [`check_pack`]：只读地检查一份规则包文本——解析、加载时检查、与内置包一起编译、跑样例、签名状态，以及 YARA 规则的
+//!   编译检查（在 worker 里编译，[`super::classify::check_yara_rules`]；ADR-0039 D92 第 2 点）；
 //! - [`import_pack`]：检查通过后写入全局库（同 ID 覆盖），并在同一个事务里记 `rule_change` 审计；
+//!   只有 YARA 编译错误的包照常导入但停用（同 D96 第 7 点对样例失败的处理）；
 //! - [`toggle`]：整包或单条规则的启停；导入的整包改 `ext_rule_pack.enabled`，其余写 `ext_rule_override`；
+//!   YARA 规则编译不过的包或规则不能启用；
 //! - [`list`]、[`show`]：内置包 + 导入包；
 //! - [`test_text`]、[`test_samples`]、[`test_document`]：`rule test` 的三种输入。
 //!
@@ -26,6 +29,7 @@ use clairmap_rules::engine::{
 };
 use clairmap_rules::pack::{LoadLimits, PackOrigin as PackSource, parse_pack, text_digest};
 
+use super::classify::{self, CompileCheck, SandboxEnv};
 use super::ruleset::{MAX_IMPORTED_PACKS, SignatureState, signature_state};
 use super::status::MENTION_MASK;
 use super::store::{
@@ -52,6 +56,8 @@ pub(crate) enum RuleAdminError {
     SamplesFailed,
     /// 导入的规则包已达上限（64 个，D96 第 4 点）。
     TooManyPacks,
+    /// 包里启用的 YARA 规则在 worker 里编译不过，不能启用（D92 第 2 点）。
+    YaraCompileFailed,
     /// 文档没有当前（生效）的解析结果，`rule test --doc` 无从喂入。
     NoIr,
     /// 数据库或审计的错误。
@@ -67,6 +73,7 @@ impl std::fmt::Display for RuleAdminError {
             Self::ReservedNamespace => "官方保留的包 ID 需要有效的官方签名",
             Self::SamplesFailed => "规则包的样例没有全部通过",
             Self::TooManyPacks => "导入的规则包已达上限",
+            Self::YaraCompileFailed => "规则包的 YARA 规则编译失败，不能启用",
             Self::NoIr => "文档没有生效的解析结果",
             Self::Store(_) => "规则包操作失败",
         })
@@ -98,11 +105,15 @@ impl From<WriteError<SqlError>> for RuleAdminError {
     }
 }
 
-/// 检查一份规则包文本（只读；不读库）：解析、加载时检查、与内置包一起编译、跑样例、签名状态。
+/// 检查一份规则包文本（只读；不读库）：解析、加载时检查、与内置包一起编译、跑样例、签名状态，以及 YARA 规则的编译检查。
 ///
 /// `ok` 只看加载与编译是否通过；样例失败与词表告警各自计数（D96 第 5、7 点）。包 ID 与内置包重名、或用了官方
-/// 保留前缀而没有有效签名，都是错误（后者是导入时唯一的拒绝，D96 第 3 点）。
-pub(crate) fn check_pack(text: &str) -> RuleCheckReport {
+/// 保留前缀而没有有效签名，都是错误（后者是导入时唯一的拒绝，D96 第 3 点）。YARA 规则的编译错误也是错误（`YaraCompile`，
+/// 带规则 ID 与行号），但 [`import_pack`] 照常导入这样的包、只是停用它（D92 第 2 点）。
+///
+/// `sandbox` 给出分类要用的沙箱环境：没有它（命令层取不到产品位置）或 worker 起不来时，编译检查做不成，只给
+/// `YaraEngineUnavailable` 告警、不阻止导入与启用（规则只是不生效，doctor 另报）。
+pub(crate) fn check_pack(text: &str, sandbox: Option<&SandboxEnv>) -> RuleCheckReport {
     let mut report = RuleCheckReport::default();
     let pack = match parse_pack(text, &LoadLimits::USER) {
         Ok(pack) => pack,
@@ -151,19 +162,54 @@ pub(crate) fn check_pack(text: &str) -> RuleCheckReport {
         // 内置词表、注册表或词典解析失败是程序缺陷；不给自由文本。
         Err(_) => report.errors.push(issue(PackIssueCode::Schema)),
     }
+    // YARA 规则（EXT-003、ADR-0039 D92 第 2 点）：包里启用的 YARA 规则在 worker 里编译（`compile_only` 任务），错误带规则 ID
+    // 与行号；正则串里不带上界的重复只是告警（裁决 V1：boreal 的超时打断不了正则的内层循环）。包已经有别的错误时不再起 worker。
+    if report.errors.is_empty() {
+        let yara_rules: Vec<(&str, &str)> = pack
+            .rules
+            .iter()
+            .filter(|rule| rule.enabled)
+            .filter_map(|rule| match &rule.matcher {
+                Matcher::Yara { source } => Some((rule.id.as_str(), source.as_str())),
+                _ => None,
+            })
+            .collect();
+        if !yara_rules.is_empty() {
+            let (errors, warnings) = classify::check_yara_rules(&yara_rules, sandbox);
+            report.errors.extend(errors);
+            report.warnings.extend(warnings);
+        }
+    }
     report.ok = report.errors.is_empty();
     report
 }
 
-/// 导入一份规则包文本（命令层已按大小上限读过文件）。检查不通过的包不写入；样例失败的包照常导入但停用
-/// （D96 第 7 点）。同一个事务里写包与 `rule_change` 审计。
+/// 检查报告里只有 YARA 编译错误（`YaraCompile`）而没有别的错误：这样的包可以导入、不能启用。
+fn only_yara_errors(report: &RuleCheckReport) -> bool {
+    report
+        .errors
+        .iter()
+        .all(|issue| issue.code == PackIssueCode::YaraCompile)
+}
+
+/// 报告里有 YARA 编译错误。
+fn has_yara_errors(report: &RuleCheckReport) -> bool {
+    report
+        .errors
+        .iter()
+        .any(|issue| issue.code == PackIssueCode::YaraCompile)
+}
+
+/// 导入一份规则包文本（命令层已按大小上限读过文件）。检查不通过的包不写入；样例失败、或只有 YARA 规则编译错误的包
+/// 照常导入但停用（D96 第 7 点、D92 第 2 点）。同一个事务里写包与 `rule_change` 审计。
 pub(crate) fn import_pack(
     global: &Db,
     via: Via,
     text: &str,
+    sandbox: Option<&SandboxEnv>,
 ) -> Result<RuleImportResult, RuleAdminError> {
-    let report = check_pack(text);
-    if !report.ok {
+    let report = check_pack(text, sandbox);
+    if !report.ok && !only_yara_errors(&report) {
         return Err(
             if report
                 .errors
@@ -185,7 +231,7 @@ pub(crate) fn import_pack(
     } else {
         None
     };
-    let enabled = report.samples.failed.is_empty();
+    let enabled = report.samples.failed.is_empty() && !has_yara_errors(&report);
     let rules = u32::try_from(pack.rules.len()).unwrap_or(u32::MAX);
     let row = ImportedPackRow {
         pack_id: pack.id.clone(),
@@ -260,13 +306,14 @@ pub(crate) fn import_pack(
 }
 
 /// 启用或停用一个包或一条规则。导入的整包改 `ext_rule_pack.enabled`，其余写 `ext_rule_override`；
-/// 启用样例没有全部通过的导入包以错误拒绝（D96 第 7 点）。记一条 `rule_change` 审计（即使状态没有变化也记，
-/// 事件本身记录“有人执行过这次启停”）。
+/// 启用样例没有全部通过、或 YARA 规则编译不过的导入包以错误拒绝（D96 第 7 点、D92 第 2 点）；启用单条 YARA 规则时
+/// 它的源码要编译得过。记一条 `rule_change` 审计（即使状态没有变化也记，事件本身记录“有人执行过这次启停”）。
 pub(crate) fn toggle(
     global: &Db,
     via: Via,
     target: &str,
     enabled: bool,
+    sandbox: Option<&SandboxEnv>,
 ) -> Result<RuleToggleResult, RuleAdminError> {
     let (pack_id, rule_id) = split_target(target)?;
     let (pack, _origin, row) = load_target(global, &pack_id)?;
@@ -296,16 +343,39 @@ pub(crate) fn toggle(
         None => pack_enabled,
     };
     let changed = current != enabled;
-    // 启用样例失败的导入包：拒绝（D96 第 7 点）。
-    if enabled
-        && changed
-        && rule_id.is_none()
-        && let Some(row) = &row
-        && !row.enabled
-    {
-        let report = check_pack(&row.source);
-        if !report.ok || !report.samples.failed.is_empty() {
-            return Err(RuleAdminError::SamplesFailed);
+    if enabled && changed {
+        // 启用样例失败（或已加载不了）的导入包：拒绝（D96 第 7 点）；只有 YARA 编译错误的是另一类原因。
+        if rule_id.is_none()
+            && let Some(row) = &row
+            && !row.enabled
+        {
+            let report = check_pack(&row.source, sandbox);
+            let other_errors = report
+                .errors
+                .iter()
+                .any(|issue| issue.code != PackIssueCode::YaraCompile);
+            if other_errors || !report.samples.failed.is_empty() {
+                return Err(RuleAdminError::SamplesFailed);
+            }
+            if has_yara_errors(&report) {
+                return Err(RuleAdminError::YaraCompileFailed);
+            }
+        }
+        // 启用一条 YARA 规则：源码编译不过就拒绝（同一规则集对每份文档都编译不过，启用它会让分类整轮失败）。
+        if let Some(rule) = rule_id
+            .as_deref()
+            .and_then(|rule_id| pack.rules.iter().find(|rule| rule.id == rule_id))
+            && let Matcher::Yara { source } = &rule.matcher
+            && let CompileCheck::Errors(errors) = classify::compile_check(
+                sandbox,
+                vec![clairmap_contracts::worker::YaraSource {
+                    index: 0,
+                    source: source.clone(),
+                }],
+            )
+            && !errors.is_empty()
+        {
+            return Err(RuleAdminError::YaraCompileFailed);
         }
     }
     let imported_whole_pack = rule_id.is_none() && row.is_some();
