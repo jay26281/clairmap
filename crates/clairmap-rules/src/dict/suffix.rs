@@ -193,7 +193,7 @@ mod tests {
         rules
     }
 
-    fn find<'a>(rules: &SuffixRules, host: &str) -> (SuffixSource, String, Option<String>) {
+    fn find(rules: &SuffixRules, host: &str) -> (SuffixSource, String, Option<String>) {
         let found = rules
             .match_host(host)
             .unwrap_or_else(|| panic!("{host} 应有结论"));
