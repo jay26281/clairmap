@@ -254,6 +254,8 @@ fn extract(fixture: &Fixture, reextract: bool) {
             doc_timeout: std::time::Duration::from_secs(60),
             max_mentions: 1000,
             interrupt: None,
+            yara_max_mb: 16,
+            sandbox: None,
         },
         None,
     )
