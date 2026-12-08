@@ -35,9 +35,9 @@ use clairmap_contracts::project::{
     ProjectStateResult, ProjectStatus, ProjectSummary, ProjectUseResult,
 };
 use clairmap_contracts::rule_cmd::{
-    DictImportResult, DictList, DictRemoveResult, DictScope, MatcherKind, PackIssue, PackOrigin,
-    RuleCheckReport, RuleDetail, RuleImportResult, RuleList, RuleTestResult, RuleToggleResult,
-    SampleFailure, SampleFailureKind, SampleReport,
+    DictImportResult, DictList, DictRemoveResult, DictScope, MatcherKind, PackIssue, PackIssueCode,
+    PackOrigin, RuleCheckReport, RuleDetail, RuleImportResult, RuleList, RuleTestResult,
+    RuleToggleResult, SampleFailure, SampleFailureKind, SampleReport,
 };
 use clairmap_contracts::system::{
     ClientInfo, DoctorFinding, DoctorReport, FileInfo, FindingLevel, InitReport, InitStatus,
@@ -2780,6 +2780,11 @@ fn rule_check(report: &RuleCheckReport) -> String {
 
 fn issue_text(issue: &PackIssue) -> String {
     let mut text = code_of!(issue.code);
+    // 预算用完是包级的问题（不带规则 ID）：光有代码看不懂，补一句。32 MiB 是规则引擎给用户包的编译结果预算
+    // （`clairmap-rules` 的 `LoadLimits::USER.max_compiled_bytes`；适配层不依赖规则 crate，改限额时同步这里）。
+    if issue.code == PackIssueCode::PackOverBudget {
+        text.push_str("（正则编译内存合计超过 32 MiB 的预算，整包不加载；编译在所列字段处停止）");
+    }
     if let Some(rule) = &issue.rule {
         text.push_str(&format!("，规则 {}", safe_display(rule)));
     }
@@ -4623,6 +4628,33 @@ mod tests {
         // 空列表。
         let shown = text("rule.list", &serde_json::json!({ "packs": [] }));
         assert_eq!(shown, "还没有规则包。\n");
+    }
+
+    // REQ: EXT-004（预算用完的包级问题在 `rule check` 的文本里要看得懂：合计超过多少、整包不加载、从哪个字段起）
+    #[test]
+    fn ext_004_rule_check_text_explains_pack_over_budget() {
+        let data = serde_json::json!({
+            "pack_id": "example.heavy",
+            "version": "1.0.0",
+            "ok": false,
+            "signed": false,
+            "ungated_rules": [],
+            "errors": [
+                {"code": "regex_too_big", "rule": "r0000", "field": "rules[0].matcher.pattern"},
+                {"code": "pack_over_budget", "field": "rules[64].matcher.pattern"}
+            ],
+            "warnings": [],
+            "samples": {"passed": 0, "failed": []}
+        });
+        let shown = text("rule.check", &data);
+        assert_eq!(
+            shown,
+            "规则包 example.heavy 1.0.0：不通过（2 个错误）\n\
+             签名：未签名（只提示，不影响使用；clairmap. 前缀需要有效签名）\n\
+             \x20 错误：regex_too_big，规则 r0000，字段 rules[0].matcher.pattern\n\
+             \x20 错误：pack_over_budget（正则编译内存合计超过 32 MiB 的预算，整包不加载；编译在所列字段处停止），字段 rules[64].matcher.pattern\n\
+             样例：通过 0，失败 0\n"
+        );
     }
 
     // REQ: EXT-013（dict list / import / remove 的文本输出：用途、版本、层级、签名、词条数与告警的位置；不含词条）

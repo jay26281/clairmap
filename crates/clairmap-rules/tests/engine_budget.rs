@@ -68,9 +68,8 @@ fn compiled_bytes(pattern: &str) -> usize {
             regex_automata::meta::Config::new()
                 .match_kind(regex_automata::MatchKind::LeftmostFirst)
                 .utf8_empty(true)
-                .hybrid_cache_capacity(2 << 20)
                 .nfa_size_limit(Some(limits.regex_size_limit))
-                .dfa_size_limit(Some(limits.dfa_size_limit)),
+                .hybrid_cache_capacity(limits.dfa_size_limit),
         )
         .build(pattern)
         .expect("编译")
@@ -79,7 +78,7 @@ fn compiled_bytes(pattern: &str) -> usize {
 
 #[test]
 fn ext_004_pack_over_budget_is_withdrawn() {
-    // 预算是每条编译结果的两倍半：第三条规则让合计超过预算，整包不加载——只有一条不带规则 ID 的 regex_too_big，
+    // 预算是每条编译结果的两倍半：第三条规则让合计超过预算，整包不加载——只有一条不带规则 ID 的 pack_over_budget，
     // 字段指向用完预算的那条正则；后面的规则不再编译。
     let per_rule = compiled_bytes(&arms(0, ARMS));
     let over = test_pack_as(
@@ -98,7 +97,7 @@ fn ext_004_pack_over_budget_is_withdrawn() {
     );
     assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
     let issue = &report.errors[0];
-    assert_eq!(issue.code, PackIssueCode::RegexTooBig);
+    assert_eq!(issue.code, PackIssueCode::PackOverBudget);
     assert!(issue.rule.is_none(), "包级的问题不带规则 ID");
     assert_eq!(issue.field.as_deref(), Some("rules[2].matcher.pattern"));
     // 前两条规则的告警照常记（它们编过了）；第三条之后没有规则可编译。
@@ -179,7 +178,7 @@ fn ext_004_over_limit_regexes_are_charged_to_the_budget() {
         assert_eq!(issue.rule.as_deref(), Some(rule));
     }
     let last = &report.errors[3];
-    assert_eq!(last.code, PackIssueCode::RegexTooBig);
+    assert_eq!(last.code, PackIssueCode::PackOverBudget);
     assert!(last.rule.is_none());
     assert_eq!(last.field.as_deref(), Some("rules[2].matcher.pattern"));
     // 语法错误不记账（没有建过 NFA）：它后面的超限正则照常只记规则级的错误。
@@ -200,7 +199,7 @@ fn ext_004_over_limit_regexes_are_charged_to_the_budget() {
 #[test]
 fn ext_004_exclude_and_key_value_regexes_are_budgeted() {
     let per_rule = compiled_bytes(&arms(0, ARMS));
-    // 排除模式的编译结果也记账：主正则很小，第三个排除模式用完预算，只有一条包级的 regex_too_big 指向它。
+    // 排除模式的编译结果也记账：主正则很小，第三个排除模式用完预算，只有一条包级的 pack_over_budget 指向它。
     // `exclude` 是规则级字段，写在 `[rules.matcher]` 之前。
     let with_excludes = test_pack_as(
         "a.exclude",
@@ -223,7 +222,7 @@ fn ext_004_exclude_and_key_value_regexes_are_budgeted() {
         limits_with_budget(per_rule * 5 / 2),
     );
     assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
-    assert_eq!(report.errors[0].code, PackIssueCode::RegexTooBig);
+    assert_eq!(report.errors[0].code, PackIssueCode::PackOverBudget);
     assert!(report.errors[0].rule.is_none());
     assert_eq!(
         report.errors[0].field.as_deref(),
@@ -248,7 +247,7 @@ fn ext_004_exclude_and_key_value_regexes_are_budgeted() {
         limits_with_budget(per_rule * 3 / 2),
     );
     assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
-    assert_eq!(report.errors[0].code, PackIssueCode::RegexTooBig);
+    assert_eq!(report.errors[0].code, PackIssueCode::PackOverBudget);
     assert_eq!(
         report.errors[0].field.as_deref(),
         Some("rules[0].matcher.value_pattern")
@@ -301,7 +300,7 @@ fn ext_004_example_regex_follows_the_limits_and_the_budget() {
     // 预算比 size_limit 小：这条被拒的正则记账就把预算用完了，整包不加载。
     let (ruleset, report) = compile_limited(&[too_big], limits_with_budget(300 << 10));
     assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
-    assert_eq!(report.errors[0].code, PackIssueCode::RegexTooBig);
+    assert_eq!(report.errors[0].code, PackIssueCode::PackOverBudget);
     assert_eq!(
         report.errors[0].field.as_deref(),
         Some("example_ranges[0].value")

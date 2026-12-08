@@ -5,8 +5,8 @@
 //! - [`parse_pack`] 做**包级**检查：文件大小、TOML 语法、契约 Schema、包 ID 的形态、`min_engine`、规则数上限、
 //!   规则 ID 唯一且只含 `[a-z0-9._-]`。任何一项不过，整个包不加载（调用方拿到一个 [`PackIssue`]）。
 //! - **规则级**检查在 [`crate::engine::compile`] 里做（正则写法与编译、限额、命名捕获组、校验器与嵌套类型相容、
-//!   样例齐全、词表、词典引用），有问题的**那一条规则**不加载，问题全部记进 [`LoadReport`]：
-//!   一个坏包不会拖垮别的包，一条坏规则也不会拖垮整个包。
+//!   样例齐全、词表、词典引用），有问题的**那一条规则**不加载。编译时还检查用户包的正则编译预算，超预算整包不加载。
+//!   问题全部记进 [`LoadReport`]，不影响别的包。
 //!
 //! 词表之外的属性与取值只告警、不拒绝。问题一律用契约的 [`PackIssue`] 表示：只有代码与位置，不带自由文本，
 //! 更不带样例文本与匹配到的值（LOG-004）。
@@ -41,18 +41,17 @@ pub struct LoadLimits {
     pub max_terms: usize,
     /// 单个关键词的字节数上限。
     pub max_term_bytes: usize,
-    /// 正则编译的 `size_limit`（字节）：只管单个 NFA 在构建时的记账（状态与转移），不管编译结果实际占的内存
-    /// （前后向 NFA、预筛自动机等合计常是它的两三倍，由 [`Self::max_compiled_bytes`] 管）。
+    /// 正则编译的 `size_limit`（字节）：映射到 meta 的 `nfa_size_limit`，只管单个 NFA 构建时的记账，不是编译结果总大小。
     pub regex_size_limit: usize,
-    /// 正则的 `dfa_size_limit`（字节）：匹配时惰性 DFA 的缓存上限，编译期不起作用（惰性 DFA 到匹配时才建）。
+    /// 正则的 `dfa_size_limit`（字节）：匹配时惰性 DFA 的缓存上限，映射到 meta 的 `hybrid_cache_capacity`。
+    /// 不是 meta 编译期完全 DFA 的同名限额，也不会导致正则编译被拒。
     pub dfa_size_limit: usize,
     /// 正则的嵌套深度上限（`nest_limit`）。
     pub nest_limit: u32,
-    /// 编译结果的预算（字节）：一个包里全部正则编译后实际占的内存（`memory_usage`：前后向 NFA、预筛自动机、字面量集合等）
-    /// 的合计上限。超过时从那条正则起不再编译、整包不加载（一条不带规则 ID 的 `regex_too_big`）。
-    /// 超过单条 `size_limit` 被拒的正则也按 `size_limit` 记账（它被拒之前已经建到那么大，构建的时间也花掉了）。
-    /// `size_limit` 只管单个 NFA 的记账，字面量多的正则实际常驻是它的好几倍，嵌套的有界重复更是几十个字节的源码就编出上 MiB，
-    /// 文件与条数的限额管不住，所以另设这一项。`usize::MAX` 表示不设预算（内置包）。
+    /// 一个包里全部正则的编译内存预算（字节）：成功的按 `memory_usage`（前后向 NFA、预筛自动机等的堆内存估计）记账；
+    /// 超过单条 `size_limit` 被拒的按 `size_limit` 记账（被拒之前已经花了构建的时间）。合计超过预算时停止编译、
+    /// 整包不加载（不带规则 ID 的 `pack_over_budget`，字段指向触发超额的正则）。这是逐包记账，不是进程的峰值内存上限。
+    /// `usize::MAX` 表示不设预算（内置包）。
     pub max_compiled_bytes: usize,
     /// 单条 YARA 源码的字节数上限。
     pub max_yara_source_bytes: usize,
@@ -62,9 +61,9 @@ pub struct LoadLimits {
 
 impl LoadLimits {
     /// 内置包的限额：文件大小、规则数、正则长度与关键词数不设上限（随程序内嵌、随程序版本发布、测试强制样例全过），
-    /// 正则编译参数 1 MiB / 2 MiB（后者是 `regex` 的缺省），`nest_limit` 64，不设编译结果的预算；YARA 源码与用户包同限（契约的
-    /// [`YARA_SOURCE_MAX_BYTES`]、[`YARA_TOTAL_MAX_BYTES`]）。`size_limit` 不能再降：内置包里 NFA 记账最大的一条
-    /// （`clairmap.credential/cred.token-aws-session`，源码 138 字节）要 867 KiB，1 MiB 之上全部 960 条都编得过。
+    /// 规则正则的 `size_limit` 1 MiB、惰性 DFA 缓存 2 MiB、`nest_limit` 64，不设编译结果的预算；YARA 源码与用户包同限
+    /// （契约的 [`YARA_SOURCE_MAX_BYTES`]、[`YARA_TOTAL_MAX_BYTES`]）。实测 960 条正则在 1 MiB 下全部编过，所需 NFA 限额
+    /// 最高的 `clairmap.credential/cred.token-aws-session` 约需 867 KiB。内置包的示例值正则沿用 `Regex::new` 的缺省。
     ///
     /// [`YARA_SOURCE_MAX_BYTES`]: clairmap_contracts::worker::YARA_SOURCE_MAX_BYTES
     /// [`YARA_TOTAL_MAX_BYTES`]: clairmap_contracts::worker::YARA_TOTAL_MAX_BYTES
@@ -87,16 +86,16 @@ impl LoadLimits {
     /// `dfa_size_limit` 1 MiB、`nest_limit` 64、编译结果合计 ≤ 32 MiB、YARA 源码单条 ≤ 64 KiB 合计 ≤ 4 MiB。
     /// 导入的包 ≤ 64 个（核心计数，不在这里）。
     ///
-    /// 取值依据（Linux 测试机上量，ADR-0039 实现回写第 3 节）：
+    /// 取值依据（Linux 测试机，release）：
     ///
-    /// - `size_limit` 512 KiB（裁决 V3 的 1 MiB 的一半）：内置包 960 条正则按这个限额只有 34 条编不过，都是 `[^\r\n]{1,511}` 这类
-    ///   没关 Unicode 的大类有界重复（用户包里写成 `(?-u:…)` 就只有几 KiB）；其余 926 条的中位数是 9.5 KiB。再降到 256 KiB 会多拒 28 条。
-    ///   超限的正则被拒之前要建到限额那么大（512 KiB 时一条 1–5 毫秒：ASCII 的嵌套重复最快，汉字类的最慢），所以它们也按
-    ///   `size_limit` 记进预算，一个包里这样的正则最多 64 条就把预算用完。
-    /// - `dfa_size_limit` 保持裁决 V3 的 1 MiB：它只在匹配时管惰性 DFA 的缓存，编译期不用（内置包在 16 KiB 下也全部编得过），与加载无关。
-    /// - 预算 32 MiB：内置包里不超过 256 KiB 的 887 条正则合计 21.6 MiB，用户包写到内置包的规模还装得下；编译最慢的形态
-    ///   （几百个短字面量分支的正则，约 67 KiB 一条）装满 32 MiB 在 Linux 测试机上约 1.8 秒，加上解析（4 MiB 源码约 1.5 秒）
-    ///   在 5 秒的目标内；64 MiB 就要约 3.8 秒，余量太小。
+    /// - `size_limit` 512 KiB：按这套用户限额编译内置包的 960 条正则有 34 条编不过，所需限额在 538–866 KiB 之间；其中 24 条是
+    ///   config 包键值规则共用的值正则 `^(?P<value>[^ \t\r\n][^\r\n]{1,511})$`（Unicode 语义的取反类上的有界重复，要 538 KiB；
+    ///   同样的范围写成 ASCII 的 `[ -~]{1,511}` 是 56 KiB）。被拒的正则也花了构建的时间，按 512 KiB 记账，
+    ///   一包里第 65 条这样的正则就把预算用完。
+    /// - `dfa_size_limit` 保持裁决 V3 的 1 MiB：它限制惰性 DFA 的缓存，不改变完全 DFA 的编译限额。
+    /// - 预算 32 MiB：内置包中编译结果不超过 256 KiB 的 887 条正则合计约 21.6 MiB，32 MiB 约是它的 1.5 倍。V6 中
+    ///   471 条、每条 390 个短字面量分支的用户包约用 31 MiB，加载 1.8–2.0 秒、峰值常驻约 53 MiB，给 5 秒与 256 MiB 的目标
+    ///   留出余量；接近文件或规则数上限的几个超预算正则包都在 0.6 秒内被拒。不把单包预算当作跨包或进程峰值的上限。
     pub const USER: Self = Self {
         max_pack_bytes: 4 << 20,
         max_rules: 2_000,

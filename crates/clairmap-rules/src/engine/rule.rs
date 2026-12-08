@@ -15,18 +15,20 @@ use regex_automata::{Input, Match, MatchKind};
 
 use crate::pack::LoadLimits;
 
-/// 规则正则的编译结果：`regex-automata` 的 meta 引擎。`regex` crate 的 `Regex` 内部就是它，编译选项在
-/// [`super::compile`] 里按 `regex` 的缺省逐项对齐，所以匹配语义与匹配速度都不变；选它是因为它能从已经解析好的 HIR
-/// 编译（一条正则只解析一次，[`crate::pack::parse_pattern`]），并能报出编译结果占的内存（用户包的预算，[`Regex::memory_usage`]）。
+/// 规则正则的编译结果：`regex-automata` 的 meta 引擎。`regex` crate 的 `Regex` 内部就是它，编译选项按 `regex` 的映射
+/// 逐项对齐（[`build_from_hir`]），复用 HIR 不改变匹配语义。它能从已经解析好的 HIR 编译（一条正则只解析一次，
+/// [`crate::pack::parse_pattern`]），并能报出编译结果占的堆内存（用户包的预算，[`Regex::memory_usage`]）。
 ///
 /// [`Regex::memory_usage`]: regex_automata::meta::Regex::memory_usage
 pub(crate) type Regex = regex_automata::meta::Regex;
 
-/// `regex` crate 给 meta 引擎的缺省里，惰性 DFA 缓存的上限不是 meta 自己的缺省：对齐它，匹配时的内存行为才不变。
-const HYBRID_CACHE_CAPACITY: usize = 2 << 20;
+/// `regex::Regex::new` 的缺省：单个 NFA 至多 10 MiB、惰性 DFA 的缓存至多 2 MiB（`regex` 只给 meta 引擎设这两项）。
+const REGEX_NFA_SIZE_LIMIT: usize = 10 << 20;
+const REGEX_HYBRID_CACHE_CAPACITY: usize = 2 << 20;
 
-/// 与 `regex` crate 相同的 meta 引擎构建器：匹配语义（最左优先、空匹配不拆 UTF-8 序列）、UTF-8 模式与缓存上限都对齐，
-/// 各项限额由调用方给。
+/// 与 `regex` crate 相同的 meta 引擎构建器（它的 `build_one_string`）：最左优先、空匹配不拆 UTF-8 序列、UTF-8 模式，
+/// 两项缺省限额也是它的；调用方按限额覆盖。meta 自己的 `dfa_size_limit`（编译期建完全 DFA 的上限，缺省 40 KiB）与
+/// `dfa_state_limit` 它不碰，这里也不碰——`regex` 的 `dfa_size_limit` 映射的不是这一项（见 [`build_from_hir`]）。
 fn meta_builder() -> meta::Builder {
     let mut builder = meta::Builder::new();
     builder
@@ -34,14 +36,14 @@ fn meta_builder() -> meta::Builder {
             meta::Config::new()
                 .match_kind(MatchKind::LeftmostFirst)
                 .utf8_empty(true)
-                .hybrid_cache_capacity(HYBRID_CACHE_CAPACITY),
+                .nfa_size_limit(Some(REGEX_NFA_SIZE_LIMIT))
+                .hybrid_cache_capacity(REGEX_HYBRID_CACHE_CAPACITY),
         )
         .syntax(syntax::Config::new().utf8(true));
     builder
 }
 
-/// 正则没编成：超过单条的限额（`size_limit` / `dfa_size_limit`），或是别的原因。只留调用方要的这一点信息，
-/// 不把引擎的错误（很大，还带着格式的消息）往下传。
+/// 正则没编成：超过单条的 `size_limit`，或是别的原因。只留调用方要的这一点信息，不把引擎的错误（很大，还带着格式的消息）往下传。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BuildError {
     TooBig,
@@ -66,8 +68,9 @@ impl BuildError {
     }
 }
 
-/// 按限额从解析好的 HIR 建正则：与 `regex::RegexBuilder::new(pattern).size_limit(..).dfa_size_limit(..).nest_limit(..)`
-/// 逐项一致（嵌套深度在解析时查过，这里从 HIR 建，不再解析）。
+/// 按限额从解析好的 HIR 建正则，与 `regex::RegexBuilder::new(pattern).size_limit(s).dfa_size_limit(d).nest_limit(n)` 逐项一致
+/// （嵌套深度在解析时查过，这里从 HIR 建，不再解析）。`regex` 1.13 的映射是：`size_limit(s)` 是 meta 的 `nfa_size_limit`，
+/// `dfa_size_limit(d)` 是 meta 的 `hybrid_cache_capacity`（匹配时惰性 DFA 的缓存上限），不是 meta 的 `dfa_size_limit`。
 pub(crate) fn build_from_hir(
     hir: &regex_syntax::hir::Hir,
     limits: &LoadLimits,
@@ -76,17 +79,16 @@ pub(crate) fn build_from_hir(
         .configure(
             meta::Config::new()
                 .nfa_size_limit(Some(limits.regex_size_limit))
-                .dfa_size_limit(Some(limits.dfa_size_limit)),
+                .hybrid_cache_capacity(limits.dfa_size_limit),
         )
         .build_from_hir(hir)
         .map_err(|error| BuildError::from_meta(&error))
 }
 
-/// 与 `regex::Regex::new(pattern)` 逐项一致（`regex` 的缺省：单个 NFA 至多 10 MiB、嵌套深度至多 250）：
+/// 与 `regex::Regex::new(pattern)` 逐项一致（`regex` 的缺省：单个 NFA 至多 10 MiB、惰性 DFA 的缓存至多 2 MiB、嵌套深度至多 250）：
 /// 给内置包的示例值正则用，内置包不受用户包的限额与预算约束。
 pub(crate) fn build_like_regex_new(pattern: &str) -> Result<Regex, BuildError> {
     meta_builder()
-        .configure(meta::Config::new().nfa_size_limit(Some(10 << 20)))
         .build(pattern)
         .map_err(|error| BuildError::from_meta(&error))
 }
@@ -362,5 +364,144 @@ mod tests {
             (true, false),
             "命中之前的窗口"
         );
+    }
+
+    fn assert_regex_config(regex: &Regex, size: usize, cache: usize) {
+        let config = regex.get_config();
+        let default = meta::Config::new();
+        assert_eq!(config.get_nfa_size_limit(), Some(size));
+        assert_eq!(config.get_hybrid_cache_capacity(), cache);
+        // regex crate 不覆盖完全 DFA 的两项限额。
+        assert_eq!(config.get_dfa_size_limit(), default.get_dfa_size_limit());
+        assert_eq!(config.get_dfa_state_limit(), default.get_dfa_state_limit());
+    }
+
+    fn assert_match_spans(expected: &regex::Regex, built: &Regex, text: &str, input: usize) {
+        let expected_spans: Vec<_> = expected.find_iter(text).map(|hit| hit.range()).collect();
+        let spans: Vec<_> = built
+            .find_iter(text)
+            .map(|hit| hit.start()..hit.end())
+            .collect();
+        assert_eq!(spans, expected_spans, "输入 {input} 的命中区间");
+
+        let expected_groups: Vec<_> = expected
+            .captures_iter(text)
+            .map(|caps| {
+                (0..caps.len())
+                    .map(|group| caps.get(group).map(|hit| hit.range()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let groups: Vec<_> = built
+            .captures_iter(text)
+            .map(|caps| {
+                (0..caps.group_len())
+                    .map(|group| caps.get_group(group).map(|span| span.start..span.end))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(groups, expected_groups, "输入 {input} 的捕获区间");
+    }
+
+    #[test]
+    fn ext_004_build_from_hir_matches_the_regex_crate() {
+        use crate::pack::parse_pattern;
+
+        let cases: &[(&str, &[&str])] = &[
+            (
+                r"(?-u:\b)(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?-u:\b)",
+                &["见 192.0.2.55 与 198.51.100.1", "没有地址"],
+            ),
+            (
+                r"(?i)(?P<kind>tag)(?:-(?P<suffix>[a-z]{2,4}))?",
+                &["见 TAG-abc 与 tag", "other"],
+            ),
+            (
+                r"^(?P<value>[^ \t\r\n][^\r\n]{1,511})$",
+                &["甲乙 123", " a b"],
+            ),
+            (
+                r"host\.example|host\.example\.net",
+                &["见 host.example.net 与 host.example"],
+            ),
+            (r"(?P<letter>a)?", &["汉a字", "", "aa"]),
+            (r"\p{Han}{2,8}", &["汉字汉字 汉字 abc"]),
+        ];
+        for (case, &(pattern, texts)) in cases.iter().enumerate() {
+            let user = LoadLimits::USER;
+            let parsed = parse_pattern(pattern, user.nest_limit).expect("测试正则可以解析");
+            let reference = |size, cache| {
+                regex::RegexBuilder::new(pattern)
+                    .size_limit(size)
+                    .dfa_size_limit(cache)
+                    .nest_limit(user.nest_limit)
+                    .build()
+            };
+            // 用 regex crate 二分出精确的 NFA 门槛；纯字面量若不建 NFA，门槛就是 0。
+            let mut threshold = 0;
+            if reference(0, user.dfa_size_limit).is_err() {
+                let mut rejected = 0;
+                let mut accepted = REGEX_NFA_SIZE_LIMIT;
+                assert!(reference(accepted, user.dfa_size_limit).is_ok());
+                while accepted - rejected > 1 {
+                    let middle = rejected + (accepted - rejected) / 2;
+                    if reference(middle, user.dfa_size_limit).is_ok() {
+                        accepted = middle;
+                    } else {
+                        rejected = middle;
+                    }
+                }
+                threshold = accepted;
+            }
+            for size in [
+                threshold.saturating_sub(1),
+                threshold,
+                threshold + 1,
+                user.regex_size_limit,
+                LoadLimits::BUILTIN.regex_size_limit,
+            ] {
+                for cache in [
+                    64 << 10,
+                    user.dfa_size_limit,
+                    LoadLimits::BUILTIN.dfa_size_limit,
+                ] {
+                    let expected = reference(size, cache);
+                    let built = build_from_hir(
+                        &parsed.hir,
+                        &LoadLimits {
+                            regex_size_limit: size,
+                            dfa_size_limit: cache,
+                            ..user
+                        },
+                    );
+                    assert_eq!(expected.is_ok(), size >= threshold);
+                    assert_eq!(
+                        built.is_ok(),
+                        expected.is_ok(),
+                        "正则 {case}：size_limit {size}、缓存 {cache}"
+                    );
+                    let (Ok(expected), Ok(built)) = (expected, built) else {
+                        continue;
+                    };
+                    assert_regex_config(&built, size, cache);
+                    for (input, text) in texts.iter().enumerate() {
+                        assert_match_spans(&expected, &built, text, input);
+                    }
+                }
+            }
+        }
+
+        // 内置包的示例值正则用 Regex::new 的缺省，而不是规则正则的限额。
+        let built = build_like_regex_new(r"[0-9a-f]{32}").expect("编译");
+        assert_regex_config(&built, 10 << 20, 2 << 20);
+        let too_big = r"(?:[0-9a-f]{2000}){200}";
+        assert!(matches!(
+            build_like_regex_new(too_big),
+            Err(BuildError::TooBig)
+        ));
+        assert!(matches!(
+            regex::Regex::new(too_big),
+            Err(regex::Error::CompiledTooBig(_))
+        ));
     }
 }

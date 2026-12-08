@@ -4,11 +4,11 @@
 //! cargo test -p clairmap-rules --release v6_worst_case -- --ignored --nocapture
 //! ```
 //!
-//! 通过标准：加载 < 5 秒（解析 + 编译）、编译内存 < 256 MB（`VmHWM`）。用例依次跑（文件里有一把锁），每条只量一个包；
-//! `VmHWM` 是进程生命期内的峰值，一个进程里跑几条时后面的增量是累加的，断言看的是绝对峰值。要看每条的增量时
-//! 一条一个进程：`cargo test -p clairmap-rules --release v6_worst_case_regex_pack -- --ignored --nocapture`。
+//! 通过标准：加载 < 5 秒（解析 + 编译）、峰值常驻内存 < 256 MiB（`VmHWM`）。用例依次跑（文件里有一把锁），每条只量一个包；
+//! `VmHWM` 是进程生命期内的峰值，后跑的用例可能沿用前一条抬高的峰值。要单独量某个用例，让它单独起一个进程：
+//! `cargo test -p clairmap-rules --release v6_worst_case_regex_pack -- --ignored --nocapture`。
 //!
-//! 超预算或超单条限额的包。断言被拒：报告里恰有一条不带规则 ID 的 `regex_too_big`，规则集里没有这个包的规则，在目标内：
+//! 超预算或超单条限额的包。断言被拒：报告里恰有一条不带规则 ID 的 `pack_over_budget`，规则集里没有这个包的规则，在目标内：
 //!
 //! - **规则数到上限**：2,000 条正则规则，正则约 1.2 KiB 一条（编译结果约 118 KiB 一条），文件贴近 4 MiB；
 //! - **正则大小到上限**：每条正则贴近 4 KiB（字面量分支），规则数按文件 4 MiB 装得下的算；
@@ -215,7 +215,7 @@ fn assert_within_target(label: &str, loaded: &Loaded) {
     }
 }
 
-/// 超预算的包被拒：报告里恰有一条不带规则 ID 的 `regex_too_big`（字段指向用完预算的那条正则），其余错误都是规则级的
+/// 超预算的包被拒：报告里恰有一条不带规则 ID 的 `pack_over_budget`（字段指向用完预算的那条正则），其余错误都是规则级的
 /// `regex_too_big`（超单条限额、在预算用完之前被拒的那些），规则集里没有这个包的规则，且在目标内。
 /// `probe` 是一段能被这个包的第一条规则命中的文本。
 fn assert_withdrawn(label: &str, loaded: &Loaded, pack_id: &str, probe: &str) {
@@ -224,10 +224,10 @@ fn assert_withdrawn(label: &str, loaded: &Loaded, pack_id: &str, probe: &str) {
     assert_eq!(
         pack_level.len(),
         1,
-        "恰有一条包级的 regex_too_big：{:?}",
+        "恰有一条包级的 pack_over_budget：{:?}",
         loaded.report.errors
     );
-    assert_eq!(pack_level[0].code, PackIssueCode::RegexTooBig);
+    assert_eq!(pack_level[0].code, PackIssueCode::PackOverBudget);
     assert!(
         pack_level[0]
             .field
@@ -371,9 +371,11 @@ fn v6_worst_case_keyword_dictionary() {
         text.push_str(&term);
         text.push_str("\"\n");
     }
-    // 词典由核心解析（这里直接按契约解析），解析本身也量进去：10 万词条的 TOML 解析比编译更吃内存。
+    // 词典由核心解析（这里直接按契约解析）。计时与峰值都覆盖解析与编译。
     let before_kib = peak_rss_kib();
+    let started = Instant::now();
     let dictionary = dictionary(&text);
+    let parse_secs = started.elapsed().as_secs_f64();
     assert_eq!(dictionary.entries.len(), 100_000);
     let after_parse_kib = peak_rss_kib();
     let started = Instant::now();
@@ -382,39 +384,34 @@ fn v6_worst_case_keyword_dictionary() {
         &std::collections::BTreeSet::new(),
         vec![dictionary],
     );
-    let elapsed = started.elapsed().as_secs_f64();
+    let compile_secs = started.elapsed().as_secs_f64();
+    let total = parse_secs + compile_secs;
     let after_kib = peak_rss_kib();
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     assert_ne!(ruleset.fingerprint(), [0u8; 32]);
-    match (before_kib, after_parse_kib, after_kib) {
-        (Some(before), Some(after_parse), Some(after)) => {
-            println!(
-                "V6 词典到上限（10 万词条，文件 {} 字节）：编译 {elapsed:.3} 秒；峰值常驻：解析后 {} MiB（之前 {} MiB），编译后 {} MiB（增量 {} MiB）",
-                text.len(),
-                after_parse >> 10,
-                before >> 10,
-                after >> 10,
-                after.saturating_sub(before) >> 10
-            );
-            assert!(
-                elapsed < LOAD_TARGET_SECS,
-                "词典到上限：编译 {elapsed:.3} 秒，超过目标"
-            );
-            assert!(
-                after < PEAK_TARGET_KIB,
-                "词典到上限：峰值常驻 {after} KiB，超过目标"
-            );
-        }
-        _ => {
-            println!(
-                "V6 词典到上限（10 万词条，文件 {} 字节）：编译 {elapsed:.3} 秒；这台机器读不到 VmHWM",
-                text.len()
-            );
-            assert!(
-                elapsed < LOAD_TARGET_SECS,
-                "词典到上限：编译 {elapsed:.3} 秒，超过目标"
-            );
-        }
+    let peak = match (before_kib, after_parse_kib, after_kib) {
+        (Some(before), Some(after_parse), Some(after)) => format!(
+            "峰值常驻：解析后 {} MiB（之前 {} MiB），编译后 {} MiB（增量 {} MiB）",
+            after_parse >> 10,
+            before >> 10,
+            after >> 10,
+            after.saturating_sub(before) >> 10
+        ),
+        _ => "读不到 VmHWM".to_string(),
+    };
+    println!(
+        "V6 词典到上限（10 万词条，文件 {} 字节）：解析 {parse_secs:.3} 秒，编译 {compile_secs:.3} 秒，合计 {total:.3} 秒；{peak}",
+        text.len()
+    );
+    assert!(
+        total < LOAD_TARGET_SECS,
+        "词典到上限：加载 {total:.3} 秒，超过目标"
+    );
+    if let Some(after) = after_kib {
+        assert!(
+            after < PEAK_TARGET_KIB,
+            "词典到上限：峰值常驻 {after} KiB，超过目标"
+        );
     }
 }
 
@@ -574,9 +571,8 @@ fn v6_worst_case_budget_filling_pack() {
             regex_automata::meta::Config::new()
                 .match_kind(regex_automata::MatchKind::LeftmostFirst)
                 .utf8_empty(true)
-                .hybrid_cache_capacity(2 << 20)
                 .nfa_size_limit(Some(limits.regex_size_limit))
-                .dfa_size_limit(Some(limits.dfa_size_limit)),
+                .hybrid_cache_capacity(limits.dfa_size_limit),
         )
         .build(&pattern)
         .expect("编译")
@@ -592,16 +588,17 @@ fn v6_worst_case_budget_filling_pack() {
         ));
     }
     let loaded = measure(&text);
+    let compiled_bytes = rules * per_rule;
     println!(
-        "V6 预算装满的正则包：每条正则 {} 字节、编译结果 {} 字节；{rules} 条合计约 {} MiB（预算 {} MiB）",
+        "V6 预算装满的正则包：每条正则 {} 字节、编译结果 {} 字节；{rules} 条合计约 {:.2} MiB（预算 {} MiB）",
         pattern.len(),
         per_rule,
-        (rules * per_rule) >> 20,
+        compiled_bytes as f64 / f64::from(1 << 20),
         limits.max_compiled_bytes >> 20
     );
     print("预算装满的正则包", &loaded, rules);
     assert!(
-        rules * per_rule > limits.max_compiled_bytes - (2 << 20),
+        compiled_bytes > limits.max_compiled_bytes - (2 << 20),
         "规则数要把预算用完"
     );
     assert_accepted(

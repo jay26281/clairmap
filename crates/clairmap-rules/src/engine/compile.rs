@@ -9,7 +9,7 @@
 //!   内置包是错误、用户包是告警（裁决 V2）；
 //! - 限额：正则长度、关键词数与长度、YARA 源码大小（裁决 V3），用户包另有**编译结果的预算**：包里全部正则编译后
 //!   占的内存（`memory_usage`）合计不超过 [`LoadLimits::max_compiled_bytes`]，超过单条 `size_limit` 被拒的正则按 `size_limit`
-//!   记账；超了从那条正则起不再编译、整包不加载（一条 `regex_too_big`，不带规则 ID；`size_limit` 只管单个 NFA，字面量多的
+//!   记账；超了从那条正则起不再编译、整包不加载（一条 `pack_over_budget`，不带规则 ID；`size_limit` 只管单个 NFA，字面量多的
 //!   正则实际常驻是它的好几倍，嵌套的有界重复更是几十个字节的源码就编出上 MiB，文件与条数的限额管不住）；
 //! - 命名捕获组存在（`value_group`、`attributes.group`、`nested.group`）；
 //! - 校验器与 `produces` 相容、嵌套类型与主提及相容；
@@ -151,7 +151,7 @@ fn parse_regex<'p>(
 /// 编译一条已经解析好的正则，并把编译结果占的内存记进这个包的预算。
 ///
 /// 超过单条的 `size_limit` 是规则级的 `regex_too_big`，只跳过那一条，并按 `size_limit` 记账（[`charge_budget`]）；把包的预算用完
-/// 是包级的问题：记一条不带规则 ID 的 `regex_too_big`（字段指向这条正则），从这条起这个包不再编译、整包不加载（[`compile`]）。
+/// 是包级的问题：记一条不带规则 ID 的 `pack_over_budget`（字段指向这条正则），从这条起这个包不再编译、整包不加载（[`compile`]）。
 fn build_regex(
     parsed: &Parsed<'_>,
     field: &str,
@@ -177,11 +177,10 @@ fn build_regex(
     Some(regex)
 }
 
-/// 把 `bytes` 记进这个包的编译结果预算；预算用完时记一条不带规则 ID 的 `regex_too_big`（字段是 `field`）并返回假。
+/// 把 `bytes` 记进这个包的编译结果预算；预算用完时记一条不带规则 ID 的 `pack_over_budget`（字段是 `field`）并返回假。
 ///
-/// 编译成功的按 `memory_usage` 记。超过单条 `size_limit` / `dfa_size_limit` 被拒的按 `size_limit` 记：它被拒之前已经建到那么大，
-/// 构建的时间也花掉了（Linux 测试机上几毫秒一条），而一个包里能塞进多少条这样的正则只受文件大小约束（`exclude` 的条数
-/// 没有单独的上限，4 MiB 能装十几万条）：不记的话光是把它们逐条拒掉就要一分钟以上。
+/// 编译成功的按 `memory_usage` 记。超过单个 NFA 的 `size_limit` 被拒的按 `size_limit` 记：它被拒之前已花了构建的时间
+/// （Linux 测试机上几毫秒一条）。`exclude` 的条数没有单独的上限，不记这些失败就得逐条编译并拒掉它们。
 fn charge_budget(
     bytes: usize,
     field: &str,
@@ -192,7 +191,7 @@ fn charge_budget(
     if *ctx.compiled_bytes > ctx.limits.max_compiled_bytes {
         ctx.budget_exhausted = true;
         errors.push(PackIssue {
-            code: PackIssueCode::RegexTooBig,
+            code: PackIssueCode::PackOverBudget,
             rule: None,
             field: Some(field.to_string()),
             line: None,
@@ -1013,7 +1012,7 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
         }
         if budget_exhausted {
             // 编译结果的预算用完：整包不加载。已经编译的规则与示例值正则撤掉（规则在这个包里是从 `pack_start` 起依次排在
-            // 末尾的），门控里它们的登记与 YARA 的条数、字节额度一并退回；报告里那一条不带规则 ID 的 `regex_too_big` 说明了位置。
+            // 末尾的），门控里它们的登记与 YARA 的条数、字节额度一并退回；报告里那一条不带规则 ID 的 `pack_over_budget` 说明了位置。
             rules.truncate(pack_start);
             gate.truncate(pack_start);
             built_examples.truncate(built_examples_start);

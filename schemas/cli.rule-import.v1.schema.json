@@ -77,7 +77,12 @@
         },
         {
           "const": "regex_too_big",
-          "description": "正则编译后超过 `size_limit` / `dfa_size_limit`。",
+          "description": "单条正则的 NFA 在构建时超过 `size_limit`。",
+          "type": "string"
+        },
+        {
+          "const": "pack_over_budget",
+          "description": "用户包的正则编译内存记账合计超过预算（8b，s8-b7）：整包不加载；不带规则 ID，`field` 指向触发超额的正则。",
           "type": "string"
         },
         {
