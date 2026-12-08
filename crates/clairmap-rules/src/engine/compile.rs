@@ -972,6 +972,9 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
                     budget_exhausted = true;
                     break 'rules;
                 }
+                // 这条规则没编成：撤回它在中途已经登记进门控的字面量或必需词。下一条规则用同一个下标，
+                // 留着的登记会记到下一条头上；它是最后一条时，块里出现这些字面量就写到门控位图之外。
+                gate.truncate(rule_index);
                 continue;
             };
             compiled.enabled = running;

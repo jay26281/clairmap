@@ -211,7 +211,9 @@ pub fn parse_pack(text: &str, limits: &LoadLimits) -> Result<RulePack, PackIssue
 /// 包 ID 是反向域名：至少两段，每段 1–63 个字符，只含小写字母、数字与连字符，不以连字符开头或结尾。
 ///
 /// 只认小写，`clairmap.` 前缀因此不会被大小写变体绕过（裁决 V7）。
-pub(crate) fn is_pack_id(id: &str) -> bool {
+///
+/// 词典 ID 用同一条规则；核心的 `dict remove` 在写审计之前先按它校验命令行给出的 ID。
+pub fn is_pack_id(id: &str) -> bool {
     if id.len() > 253 || !id.contains('.') {
         return false;
     }
