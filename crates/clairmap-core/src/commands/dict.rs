@@ -151,16 +151,22 @@ fn dict_remove(
     engine: &Engine,
     params: &DictRemoveParams,
 ) -> Result<DictRemoveResult, CommandError> {
-    if params.id.trim().is_empty() {
+    // 与导入同一条形态规则（反向域名）：不合规的 ID 在这里就是用法错误，不进写事务、不写审计。
+    let id = params.id.trim();
+    if id.is_empty() {
         return Err(CommandError::usage("词典 ID 不能为空"));
     }
+    if !clairmap_rules::pack::is_pack_id(id) {
+        return Err(CommandError::usage("词典 ID 不是反向域名的形态"));
+    }
+    let id = id.to_string();
     if params.from_project {
         let (runtime, session) =
             write_session(engine, params.project.as_deref(), AuditAction::RuleChange)?;
-        extract::remove_dict(&session.db, runtime.via, &params.id, true).map_err(admin_failure)
+        extract::remove_dict(&session.db, runtime.via, &id, true).map_err(admin_failure)
     } else {
         let (runtime, _session) = read_session(engine, params.project.as_deref())?;
-        extract::remove_dict(&runtime.global, runtime.via, &params.id, false).map_err(admin_failure)
+        extract::remove_dict(&runtime.global, runtime.via, &id, false).map_err(admin_failure)
     }
 }
 
@@ -209,7 +215,7 @@ pub(super) fn admin_failure(error: DictAdminError) -> CommandError {
             ErrorCode::Denied,
             "词典 ID 的 clairmap. 前缀是官方保留的：没有有效的官方签名，拒绝导入",
         )
-        .with_hint("改用其他反向域名形式的词典 ID（如 example.自定义），或取得官方的签名"),
+        .with_hint("改用其他反向域名形式的词典 ID（如 example.custom），或取得官方的签名"),
         DictAdminError::Store(error) => store_failure(error),
     }
 }

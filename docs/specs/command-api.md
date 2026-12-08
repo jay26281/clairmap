@@ -243,10 +243,11 @@ $ clairmap project create --short-name 临澜科技
 
 | 编码 | 级别 | 条件 |
 |---|---|---|
-| `RULE_PACK_INVALID` | warning | 导入的规则包在当前引擎下加载失败（引擎升级后不再接受，或导入后被改过），装配时已跳过，说明里带包 ID 与问题代码；抽取照常进行，坏包不拖垮全部。修复建议：`clairmap rule check <文件>` 看问题后修正并重新导入；不需要这个包时用 `clairmap rule list` 确认它已被停用 |
+| `RULE_PACK_INVALID` | warning | 导入的规则包或词典在当前引擎下加载失败（引擎升级后不再接受，或导入后被改过），装配时已跳过，说明里带包 ID 或词典 ID 与问题代码；抽取照常进行，坏的包或词典不拖垮全部。词典的说明写“导入的词典 X 在当前引擎下加载失败”，修复建议：`clairmap dict list` 查看词典；修正后用 `clairmap dict import` 重新导入，不需要时用 `clairmap dict remove` 删除。有当前项目时连项目层的词典一并装配，全局层与项目层被跳过的词典都报，同一 ID 在两层都坏时只报一次 |
 | `RULE_PACK_UNSIGNED` | info | 导入的规则包没有有效的官方签名（没签名，或签名验不过）。签名只说明来源，不影响使用；修复建议只是确认包的来源可靠 |
 | `EXTRACT_STALE` | warning | 有 N 份文档按旧规则集指纹抽取：规则包、启停或词典变了之后它们的结果可能过时。修复建议：`clairmap extract run --stale` |
 | `EXTRACT_META_NEWER` | error | 项目库里的 `canon_v` 或 `ontology_revision` 比本程序新（新版本写过的库被旧程序打开）：抽取拒绝运行，其余功能照常。修复建议：升级 clairmap 到支持它的版本，不要用旧版本继续写入 |
+| `YARA_ENGINE_UNAVAILABLE` | warning | 生效的规则集里有 YARA 规则，但做 YARA 分类的 worker 种类（`yara`）在沙箱里没有正常启动（切片 8，ADR-0039 D92）：文档不会被分类，抽取照常进行。试启动成功、平台不支持、找不到 worker 都不报。修复建议：重新安装或解压完整的产品包；仍然失败时把本次 doctor 的输出（`--json`）附在问题报告里 |
 
 - 修复建议引用 `clairmap key import`：数据目录有数据却找不到 `master.key`（`MASTER_KEY_LOST`）、主密钥文件损坏而已有数据时，建议用它导入备份的主密钥（导入前会核对它解得开已有数据）。
 
@@ -453,7 +454,7 @@ $ clairmap project create --short-name 临澜科技
 - `extract.threads`（切片 8，ADR-0039 D101 第 5 点）：整数，缺省 `0`，范围 0–16；抽取的匹配线程数，每个线程一条只读连接，`0` 为自动（可用核数与 4 的较小者）。线程数是本机资源，只在本机层面设置；
 - `extract.doc_timeout_secs`：整数，缺省 `300`，范围 30–3600；每份文档的抽取时限，超时整份不提交、任务记 `timeout`、不自动重试（`extract run --retry-failed` 重新入队）；
 - `extract.max_mentions_per_doc`：整数，缺省 `200000`，范围 1000–5000000；每份文档的候选提及数上限，到了就停、标截断、照常提交；
-- `extract.yara_max_mb`：整数，缺省 `256`，范围 1–4096；做 YARA 分类的文档大小上限（MiB），超过的文档不扫描（分类随切片 8b）。后三个决定抽取结果（同一项目在各设备上应得到一致的结果，ERS-003），所以可以在项目层设置。
+- `extract.yara_max_mb`：整数，缺省 `256`，范围 1–4096；做 YARA 分类的文档大小上限（MiB），超过的文档不扫描（切片 8 起）。后三个决定抽取结果（同一项目在各设备上应得到一致的结果，ERS-003），所以可以在项目层设置。
 
 `import.max_files = 0`、`import.max_file_size_mb` 乘 1 MiB 溢出可以写进配置（只按类型校验，不校验取值范围，保持“导入时才拒绝”）：
 
@@ -831,9 +832,9 @@ clairmap log verify --json
 | 指定的项目链打不开：密钥文件缺失为 `NOT_FOUND`，库损坏或密钥不对为 `INTEGRITY`，被占用为 `CONFLICT` | 按原因 |
 | `log verify` 发现断点或打不开的链（`data` 完整） | `INTEGRITY`（6） |
 
-## 14. 规则与抽取命令（EXT-001–EXT-005、EXT-011、EXT-012；ARC-007、LOG-004、SEC-012；ADR-0039 D93、D96、D99）
+## 14. 规则、抽取与词典命令（EXT-001–EXT-005、EXT-011–EXT-013；ARC-007、LOG-004、SEC-012；ADR-0039 D93、D96、D97、D99）
 
-实现在 `crates/clairmap-core/src/commands/{extract,mention,rule}.rs` 与 `modules/extract/`；规则的全文在 rule-pack.md，表在 storage.md 第 6.3.6 节，审计事件在 log-events.md 第 3 节。输出类型的字段级定义以 `schemas/cli.extract-*`、`cli.mention-*`、`cli.rule-*` 为准。全部命令都需要全局状态（全新环境上首次运行会自动初始化），都是项目作用域（`--project` 缺省为当前项目）；规则包、启停与导入的包存在全局库里，`--project` 只决定在哪个项目的上下文里执行。带值的输出（提及的列表与详情、规则试跑的结果、规则的完整定义）不实现 `Debug`；错误信息只带规则 ID、提及 ID、计数与枚举，**不带规则包原文、样例文本与匹配到的值**（LOG-004、SEC-006）。
+实现在 `crates/clairmap-core/src/commands/{extract,mention,rule}.rs` 与 `modules/extract/`；规则的全文在 rule-pack.md，表在 storage.md 第 6.3.6 节，审计事件在 log-events.md 第 3 节。输出类型的字段级定义以 `schemas/cli.extract-*`、`cli.mention-*`、`cli.rule-*`、`cli.dict-*` 为准。全部命令都需要全局状态（全新环境上首次运行会自动初始化），都是项目作用域（`--project` 缺省为当前项目）；规则包、启停与导入的包存在全局库里，`--project` 只决定在哪个项目的上下文里执行。词典命令在 `crates/clairmap-core/src/commands/dict.rs`。带值的输出（提及的列表与详情、规则试跑的结果、规则的完整定义）不实现 `Debug`；错误信息只带规则 ID、提及 ID、计数与枚举，**不带规则包原文、样例文本、词条与匹配到的值**（LOG-004、SEC-006）。
 
 ### 14.1 命令
 
@@ -849,11 +850,15 @@ clairmap log verify --json
 | `rule check <文件>` | 只读 | 位置 `path`（必填） | `cli.rule-check` | — |
 | `rule import <文件>` | 写入 | 位置 `path`（必填） | `cli.rule-import` | `rule_change`（单事务事件，写在全局链） |
 | `rule enable <包或规则>`、`rule disable <包或规则>` | 写入 | 位置 `target`（必填） | `cli.rule-toggle` | `rule_change`（同上） |
+| `dict list` | 只读 | — | `cli.dict-list` | — |
+| `dict import <文件>` | 写入 | 位置 `path`（必填）、`--to-project` | `cli.dict-import` | `rule_change`（单事务事件：全局层写在全局链，项目层写在项目链） |
+| `dict remove <词典 ID>` | 写入 | 位置 `id`（必填）、`--from-project` | `cli.dict-remove` | `rule_change`（同上） |
 
 - 参数类型是 `cli.extract-run-params`、`cli.extract-status-params`、`cli.mention-list-params`、`cli.mention-show-params`、`cli.rule-list-params`、`cli.rule-show-params`、`cli.rule-test-params`、`cli.rule-check-params`、`cli.rule-import-params`、`cli.rule-toggle-params`。`--limit` 是整数选项，其余都是文本或开关。
 - `<包或规则>` 写包 ID 或 `<包 ID>/<规则 ID>`；为空或含多个 `/` 是 `USAGE`。`<文档>` 的写法同 `doc show`（完整 ID，或含 `doc_` 至少 8 个字符的前缀）：`extract run --doc`、`mention list --doc` 与 `rule test --doc` 在这里把前缀解析成完整 ID，不存在 `NOT_FOUND`、含糊 `CONFLICT` 并列出候选。
-- 十一条命令由同一份定义驱动 CLI、MCP、GUI 与本地 API（ARC-007），注册表的一致性测试与“每个写命令都增加审计事件”的测试自动覆盖。`extract run` 与自动接续的那一段进 CLI 的长操作名单（进度提示）；这些命令都不进简要帮助。
-- **自动接续**（D93 第 4 点）：`import`、`note add`、`parse run`、`doc reparse`、`password add` 在解析阶段成功结束之后接着消费本项目的抽取队列（不只本批的），结果里解析摘要 `parse` 的可选字段 `extract` 是同一份 `ExtractSummary`（`trigger` 是 `auto`）。队列里没有抽取任务时不登记长操作、不写审计、没有 `extract`；`--no-parse` 跳过解析，也就没有抽取。M1 没有跳过抽取的开关（取舍 S7）。自动抽取没有开始或没有完成时**原命令照常成功**：库由更新的程序写入时 `extract` 带原因（`unavailable = meta_newer`）；已有存活的抽取运行、抽取线程异常结束、库读写错误时 `extract` 为空，只在 stderr 给一条提示（任务留在队列里，之后运行 `extract run`）。
+- 参数类型另有 `cli.dict-list-params`、`cli.dict-import-params`、`cli.dict-remove-params`；`--to-project` / `--from-project` 是开关（`--project` 已是每个命令选项目的参数，没有 `--project` 开关的别名）。词典 ID 不能为空（`USAGE`）。
+- 十四条命令由同一份定义驱动 CLI、MCP、GUI 与本地 API（ARC-007），注册表的一致性测试与“每个写命令都增加审计事件”的测试自动覆盖。`extract run` 与自动接续的那一段进 CLI 的长操作名单（进度提示）；这些命令都不进简要帮助。
+- **自动接续**（D93 第 4 点）：`import`、`note add`、`parse run`、`doc reparse`、`password add` 在解析阶段成功结束之后接着消费本项目的抽取队列（不只本批的），结果里解析摘要 `parse` 的可选字段 `extract` 是同一份 `ExtractSummary`（`trigger` 是 `auto`）。队列里没有抽取任务时不登记长操作、不写审计、没有 `extract`（取得到沙箱环境时，排着的分类任务也算，跑一次就把它们消费或收掉；取不到时不算，任务留在队列）；`--no-parse` 跳过解析，也就没有抽取。M1 没有跳过抽取的开关（取舍 S7）。自动抽取没有开始或没有完成时**原命令照常成功**：库由更新的程序写入时 `extract` 带原因（`unavailable = meta_newer`）；已有存活的抽取运行、抽取线程异常结束、库读写错误时 `extract` 为空，只在 stderr 给一条提示（任务留在队列里，之后运行 `extract run`）。
 
 ### 14.2 `extract run`
 
@@ -871,7 +876,8 @@ clairmap extract run --retry-failed
 - **范围**（四个选项互斥，给了两个以上是 `USAGE`）：都不给时只消费队列里已排着的抽取任务；`--doc <文档>` 为这一份文档排一个新代次（没有当前解析结果时不排）；`--all` 为全部有当前解析结果的文档排新代次；`--stale` 只为“上次抽取所用规则集指纹 ≠ 当前指纹”且仍有当前解析结果的文档排新代次；`--retry-failed` 先把 `failed` 的抽取任务改回 `queued`（尝试次数清零，代次不变）。排队发生在抽取长操作里（不像 `parse run --retry-failed` 那样另记一条重新入队的事件），每个写事务至多处理 1 万份文档。
 - **执行**：抽取在核心进程里跑，不起 worker（规则匹配是纯函数库 `clairmap-rules`）；`extract.threads` 个匹配线程各按页读 IR（每页至多 1,000 块或 8 MiB 文本）并匹配，协调线程按文档批量提交（一个写事务至多 64 份文档或 5 万行）。每份文档提交前核对“读到的解析代次仍是当前代次”与“任务仍归本次运行”，变了就放弃结果（新一代的解析提交时已经排了新任务）。同一项目同一时间只有一个抽取长操作（可以与解析的长操作并行）。
 - **失败与重试**：内部错误（读 IR 失败、写库失败、匹配线程里的引擎错误）按任务队列的规则重试一次，仍失败进 `failed`；超时（`extract.doc_timeout_secs`）整份不提交、记 `timeout`、不自动重试；候选数到了 `extract.max_mentions_per_doc` 的文档标截断、照常提交。一份坏文档只影响它自己（整批写不进去时逐份重试，坏的那份记 `failed`）。
-- **输出**（`cli.extract-run`）：`op_id`、`trigger`（`manual` / `auto`）、`documents`（本次认领的文档数）、`done`、`failed`、`timeout`、`truncated`、`mentions_new` / `mentions_updated` / `mentions_retired`、`suppressed`（被降噪压掉的候选数，切片 8a 的过滤器是空表，恒为 0）、`tags_new` / `tags_retired`、可选的 `classify`（切片 8b）、`ruleset`（规则集指纹，64 位小写十六进制）、`canon_v`、`interrupted`（缺省省略）、`remaining`（队列里还排着的抽取任务数）、可选的 `unavailable`。只有整数、字符串与枚举，不含任何匹配到的值。文本输出先一行“抽取完成（手动）：处理 N 个文档，成功 a，失败 b，超时 c，截断 d”，再是提及与标签的计数、规则集指纹（前 12 个字符）与 `canon_v`，有待办时各给一行。
+- **输出**（`cli.extract-run`）：`op_id`、`trigger`（`manual` / `auto`）、`documents`（本次认领的文档数）、`done`、`failed`、`timeout`、`truncated`、`mentions_new` / `mentions_updated` / `mentions_retired`、`suppressed`（被降噪压掉的候选数）、`tags_new` / `tags_retired`、可选的 `classify`（本次做了分类时才有：`documents`、`done`、`failed`、`skipped_size`、`engine_available`，见下）、`ruleset`（规则集指纹，64 位小写十六进制）、`canon_v`、`interrupted`（缺省省略）、`remaining`（队列里还排着的抽取任务数；分类阶段被中断时另加还排着的分类任务数）、可选的 `unavailable`。只有整数、字符串与枚举，不含任何匹配到的值。文本输出先一行“抽取完成（手动）：处理 N 个文档，成功 a，失败 b，超时 c，截断 d”，再是提及与标签的计数、规则集指纹（前 12 个字符）与 `canon_v`，有待办时各给一行；带了分类计数时另有一行“分类：扫描 N 个文档，成功 a，失败 b，超过大小上限跳过 c”（引擎不可用时写“分类：YARA 引擎不可用，没有扫描”）。
+- **分类**（切片 8，ADR-0039 D92）：抽取队列消费完之后、同一个抽取长操作结束之前，接着消费本项目的分类任务（`yara` 种类的 worker，每份文档一个进程）。摘要里 `classify` 在有启用的 YARA 规则、且命令层取得到沙箱环境时才有（队列里没有分类任务时各项为 0）：没有启用的 YARA 规则，或取不到沙箱环境时没有 `classify`。各项是：`documents`（本次认领的分类任务数）、`done`、`failed`、`skipped_size`（输入超过 `extract.yara_max_mb` 而不扫描的文档数）、`engine_available`（为假时没有文档被扫描）。分类失败不影响抽取的计数，抽取结果照常提交。排队、代次、跳过与失败的处理见 sandbox.md 第 12.9 节。
 - **抽取没有开始**：库由更新的程序写入（`meta_newer`）时命令**照常成功**（退出码 0），结果数据是一份占位（计数全 0、指纹是 64 个 `0`），`unavailable` 说明原因，下一步建议 `doctor`；文本输出写“抽取没有开始：…”，不写“抽取完成”。`doctor` 报 `EXTRACT_META_NEWER`。
 - **失败不带结果数据**（与 `parse run` 的“带数据的失败”不同）：本项目已有存活的抽取运行 `CONFLICT`（退出码 4）；抽取线程异常结束 `INTERNAL`（进行中的文档没有提交，任务已放回队列）；审计写入失败 `INTERNAL`；项目库被另一个进程长时间占用 `CONFLICT`（已完成的结果保留）；项目库完整性问题 `INTEGRITY`。被拒的运行在项目链记一条 `failure`（`error_class = op_conflict`），没有登记也没有开始。
 - **中断**（切片 8b）：`extract run` 执行前装 Ctrl-C 处理（Windows 的 Ctrl-C 与 Ctrl-Break，Unix 的 `SIGINT` 与 `SIGTERM`；`clairmap_platform::interrupt`），标志经 `Engine::with_interrupt` 交给核心。第一次 Ctrl-C 只置标志：不再认领新任务，进行中的文档不提交，长操作以 `interrupted` 收尾，它名下仍是 `running` 的任务放回队列；结果照常输出（文本写“抽取被中断”，`--json` 的信封仍是 `ok`、`data.interrupted` 为真），**退出码 130**（由 `SIGTERM` 触发时 143，即 shell 的“128 加信号编号”；它不是错误码，第 3 节的表里没有），stderr 提示一次“再按一次 Ctrl-C 立即退出”（`--quiet` 也提示）。第二次立即以 130 结束进程，就是崩溃路径：下次打开项目库时启动恢复补记 `interrupted`，并把这次运行名下仍是 `running` 的抽取任务放回队列（storage.md 第 5.4 节）。关控制台窗口、注销、`SIGHUP` 不处理，同样走崩溃路径。解析之后自动接续的抽取不看标志：`import`、`note add`、`parse run`、`doc reparse` 的导入与解析还没有中断机制，CLI 不为它们装处理，Ctrl-C 直接结束进程。
@@ -881,8 +887,8 @@ clairmap extract run --retry-failed
 
 ### 14.3 `extract status` 与 `doc show` 的抽取一节
 
-- `extract status` 只读、不记事件。输出（`cli.extract-status`）：`tasks`（抽取与分类任务按状态的计数：`queued`、`running`、`done`、`failed`，没列出的为 0）、`failures`（`failed` 任务按最近一次原因的计数）、`mentions`（生效的提及按实体类型的计数，墓碑不算）、`flags`（`example`、`partial`、`unbound` 三个保留标记的提及数）、`tags`（文档标签按标签的文档数）、`documents_extracted`（至少抽取过一次、且有生效结果的文档数）、`documents_stale`（上次抽取所用指纹与当前指纹不同的文档数）、`ruleset`（当前指纹）、`canon_v` 与 `ontology_revision`（程序里的）、`db_canon_v` 与 `db_ontology_revision`（项目库 `sys_meta` 里记的；还没抽取过时省略；大于程序的值时抽取拒绝运行）、`yara_rules`（切片 8a 恒为 0）。文本输出：抽取队列一行、提及按类型一行、已抽取与按旧规则集的文档数、规则集指纹（前 30 个字符）与两个版本号；`documents_stale` 大于 0 时附 `extract run --stale` 的提醒。
-- `doc show` 的输出多一节 `extraction`（`cli.doc-detail` 的可选字段；文档从没排过抽取任务、也没有抽取状态时省略）：`state`（最近一次抽取任务的状态，入过队而尚无尝试记录时文本写“已入队，尚无结果”）、`ruleset`（最近一次抽取所用的指纹）、`mentions`、`flags`、`tags`、`truncated`、`suppressed`、`classified`（是否已做过分类，切片 8b）。文本输出是“抽取：<状态>”加规则集指纹（前 12 个字符）、按类型的提及数、保留标记、标签各一行。`--content` 的内容仍是解析结果：提及不改动块文本，内容里的遮挡随切片 9。
+- `extract status` 只读、不记事件。输出（`cli.extract-status`）：`tasks`（抽取与分类任务按状态的计数：`queued`、`running`、`done`、`failed`，没列出的为 0）、`failures`（`failed` 任务按最近一次原因的计数）、`mentions`（生效的提及按实体类型的计数，墓碑不算）、`flags`（`example`、`partial`、`unbound` 三个保留标记的提及数）、`tags`（文档标签按标签的文档数）、`documents_extracted`（至少抽取过一次、且有生效结果的文档数）、`documents_stale`（上次抽取所用指纹与当前指纹不同的文档数）、`ruleset`（当前指纹）、`canon_v` 与 `ontology_revision`（程序里的）、`db_canon_v` 与 `db_ontology_revision`（项目库 `sys_meta` 里记的；还没抽取过时省略；大于程序的值时抽取拒绝运行）、`yara_rules`（当前启用的 YARA 规则数）。`tasks` 与 `failures` 的计数是抽取任务与分类任务合计的（分不开）。装配时的错误不在这里：加载失败的词典或规则包只在 `doctor` 与 `rule list` / `dict list` 里看得到。文本输出：抽取队列一行、提及按类型一行、已抽取与按旧规则集的文档数、规则集指纹（前 30 个字符）与两个版本号；`documents_stale` 大于 0 时附 `extract run --stale` 的提醒。
+- `doc show` 的输出多一节 `extraction`（`cli.doc-detail` 的可选字段；文档从没排过抽取任务、也没有抽取状态时省略）：`state`（最近一次抽取任务的状态，入过队而尚无尝试记录时文本写“已入队，尚无结果”）、`ruleset`（最近一次抽取所用的指纹）、`mentions`、`flags`、`tags`、`truncated`、`suppressed`、`classified`（是否已做过分类；因大小跳过的算做过）。文档的 `yara` 标签在 `tags` 里，与其他来源的标签混在一起。文本输出是“抽取：<状态>”加规则集指纹（前 12 个字符）、按类型的提及数、保留标记、标签各一行。`--content` 的内容仍是解析结果：提及不改动块文本，内容里的遮挡随切片 9。
 
 ### 14.4 `mention list` 与 `mention show`
 
@@ -943,16 +949,36 @@ clairmap rule enable clairmap.network/net.ipv4-public
 - **`rule check <文件>`**（只读：不导入、检查本身不读库）：文件至多 4 MiB、必须是 UTF-8（否则 `USAGE`；找不到 `NOT_FOUND`；没有权限 `USAGE`；其余读取失败 `INTERNAL`）。检查依次是：解析与包级检查、签名状态与 `clairmap.` 前缀、与内置包一起编译（规则级检查）、跑样例、列出没有门控的规则。输出（`cli.rule-check`）：`pack_id` 与 `version`（能解析出来时）、`ok`（加载与编译是否通过；样例失败与词表告警不计入）、`signed`、`errors`、`warnings`（每项只有 `code`、`rule`、`field`、`line`）、`ungated_rules`（**只是提示，不是错误**：这些规则抽不出必需字面量，每个块都要跑，规则多了会拖慢抽取）、`samples`。`ok` 为假时以 `CHECK_FAILED`（退出码 11）结束，信封 `ok = false` 而 `data` 仍是完整报告；只有样例失败或告警时 `ok` 仍为真、退出码 0，看 `samples` 与 `warnings`。
 - **`rule import <文件>`**（写）：先做与 `rule check` 相同的检查。检查不通过不写入：用了 `clairmap.` 前缀而没有有效的官方签名 `DENIED`（本切片唯一的拒绝）；其余加载错误 `CHECK_FAILED`；导入的包已到 64 个 `USAGE`。通过后写入全局库（同 ID 覆盖旧版本，结果的 `replaced` 是被替换的版本），**样例有失败的包照常导入但停用**。输出（`cli.rule-import`）：`pack`（导入后的那一行）、`replaced`、`report`（与 `rule check` 同形的检查报告）。审计 `rule_change`，与写包在同一个事务里。导入改变了规则集指纹：`extract status` 的“按旧规则集抽取”随之大于 0，`doctor` 报 `EXTRACT_STALE`，要让新规则作用到已有文档就 `extract run --stale`。
 - **`rule enable` / `rule disable <包或规则>`**（写）：目标是包 ID（整包）或 `<包 ID>/<规则 ID>`（一条规则），内置与导入的都可以。导入的整包改它自己的启用状态，其余（内置的整包、任何单条规则）写启停覆盖（storage.md 第 6.3.6 节）。输出（`cli.rule-toggle`）：`target`、`enabled`（现在的状态）、`changed`（本来就是这个状态时为假）。**启用一个样例没有全部通过的导入包以 `CHECK_FAILED` 拒绝**（EXT-011 的规则提前到本切片：启用失败样例的包会直接污染提及）；启停一个在当前引擎下加载失败的包（或它的规则）同样是 `CHECK_FAILED`；不存在的包或规则 `NOT_FOUND`；目标写法不对 `USAGE`。审计 `rule_change` 即使状态没有变化也记（事件本身记录“有人执行过这次启停”），与写入同一个事务。停用规则之后已有的提及不变，`extract run --stale` 才按新的规则集重抽取。
+- **YARA 规则**（切片 8，ADR-0039 D92）：`rule check`、`rule import` 与 `rule enable` 把包里的 YARA 源码发给一个 `yara` 种类的 worker 编译（`compile_only`，输入长度 0）。编译错误进 `errors`，代码 `yara_compile`，带规则 ID 与行号；worker 起来了而会话失败（超时、超内存、崩溃、协议违规）时同样按编译错误处理，但不带规则 ID（不知道是哪条规则）。**有编译错误的包可以导入、不能启用**：`rule import` 照常写入、包是停用状态，`rule enable` 以 `CHECK_FAILED` 拒绝——与“样例失败的包照常导入但停用”是同一处理；YARA 的编译依赖沙箱里的 worker，才有这个例外（裁决 V19：其他正则编译错误与超预算的包仍是拒绝导入）。worker 起不来（没有沙箱环境、找不到 worker）时只告警 `yara_engine_unavailable`，不阻止导入与启用，`doctor` 另报 `YARA_ENGINE_UNAVAILABLE`；源码清单放不进一个任务帧时 `errors` 里是 `yara_too_large`。YARA 正则串里不带上界的任意字符重复告警 `regex_unbounded_repeat`。YARA 规则的样例在核心里跳过（编译与匹配在 worker）。
 - 未签名的包 `rule list` 标“未签名”；签名只说明来源，未签名或签名无效的包照常启用，`doctor` 另提示（第 8 节）。
 
-### 14.7 错误码
+### 14.7 `dict list / import / remove`
+
+```text
+# 列出生效的词典（内置、全局与当前项目的项目层）
+clairmap dict list
+# 导入到全局层；导入到当前项目的项目层
+clairmap dict import systems.dict.toml
+clairmap dict import customer-words.dict.toml --to-project
+# 从全局层删除；从当前项目的项目层删除
+clairmap dict remove example.systems
+clairmap dict remove example.customer-words --from-project
+```
+
+- **`dict list`**（只读、不记事件）：输出（`cli.dict-list`）的 `items` 每行 `id`、`name`、`kind`、`version`、`scope`（`builtin` / `global` / `project`）、`entries`、`enabled`、`signed`。三层合并后同一 ID 只列生效的那一版：版本高者生效，版本相同时项目层生效。内置词典在内嵌进程序的版本更新时才变；用户词典导入新版本就覆盖旧版本。装配时加载不了而被跳过的导入词典（词典级解析不过：导入后被改过、引擎升级后不再接受）也列出来，名称与 ID 相同、`entries` 为 0；`enabled` 是库里记的状态，不代表它参与了装配。`enabled` 为真表示这一行启用、且合成的关键词规则 `dict/<词典 ID>` 没有被 `rule disable` 停掉。
+- **`dict import <文件> [--to-project]`**（写）：文件至多 8 MiB、必须是 UTF-8（否则 `USAGE`；找不到 `NOT_FOUND`；没有权限 `USAGE`；其余读取失败 `INTERNAL`）。先做加载检查（rule-pack.md 第 11 节）；有错误的词典不写入。输出（`cli.dict-import`）：`dict`（导入后的那一行）、`replaced`（被替换的旧版本号，之前没有这个词典时省略）、`warnings`（每项只有 `code`、`rule`、`field`、`line`）。`--to-project` 写当前项目的项目库（归档项目 `DENIED`），缺省写全局库（归档项目照常）。审计 `rule_change`，与写词典在同一个事务里：全局层的记在全局链、没有 `target`；项目层的记在项目链、`target` 是项目 ID。
+- **`dict remove <词典 ID> [--from-project]`**（写）：打墓碑。本来就没有或已删除时照常成功，`removed` 为假（事件记录“有人执行过这次删除”）。输出（`cli.dict-remove`）：`id`、`removed`。`--from-project` 的含义与归档项目的处理同上。审计 `rule_change` 同上。
+- **错误不含条目**：加载失败是 `CHECK_FAILED`，只在提示里列问题代码、词典或规则、字段与行号（至多 5 条，其余只给个数）；用了 `clairmap.` 前缀而没有有效的官方签名是 `DENIED`；文本只有固定的中文说明。词典原文、词条与属性值不进错误信息、日志与审计 detail（弱口令表的词条就是口令）。
+- 导入或删除词典改变规则集指纹：`extract status` 的“按旧规则集抽取”随之大于 0，`doctor` 报 `EXTRACT_STALE`。
+
+### 14.8 错误码
 
 | 情形 | 错误码 |
 |---|---|
-| `extract run` 给了两个以上范围选项、`--doc` 为空；`rule test` 同时给 `--text` 与 `--doc`、`--text` 超过 64 KiB；规则包文件超过 4 MiB 或不是 UTF-8、没有权限读取；目标写法不对；导入的包已到 64 个；`mention list` 的 `--cursor` 解不开（错误信息不回显游标） | `USAGE`（2） |
+| `extract run` 给了两个以上范围选项、`--doc` 为空；`dict remove` 的词典 ID 为空、词典文件超过 8 MiB 或不是 UTF-8、没有权限读取；`rule test` 同时给 `--text` 与 `--doc`、`--text` 超过 64 KiB；规则包文件超过 4 MiB 或不是 UTF-8、没有权限读取；目标写法不对；导入的包已到 64 个；`mention list` 的 `--cursor` 解不开（错误信息不回显游标） | `USAGE`（2） |
 | `--doc` 的文档不存在（含糊是 `CONFLICT`）；提及、包或规则不存在；规则包文件不存在 | `NOT_FOUND`（3） |
 | `--doc` 含糊（列出候选）；本项目已有存活的抽取运行；`rule test --doc` 的文档没有生效的解析结果；项目库被另一个进程长时间占用（已完成的结果保留） | `CONFLICT`（4） |
-| 归档项目的 `extract run`；导入用 `clairmap.` 前缀而没有有效的官方签名的包 | `DENIED`（5） |
+| 归档项目的 `extract run` 与 `dict import --to-project` / `dict remove --from-project`；导入用 `clairmap.` 前缀而没有有效的官方签名的包或词典 | `DENIED`（5） |
 | 项目库的完整性问题 | `INTEGRITY`（6） |
 | 抽取线程异常结束；审计写入失败；项目库读写错误；读取规则包文件失败 | `INTERNAL`（1） |
-| `rule check` 发现加载或编译错误（`data` 完整）；`rule import` 的包加载失败；`rule show` / `rule test` / 启停一个加载失败的包；启用样例没有全部通过的导入包 | `CHECK_FAILED`（11） |
+| `dict import` 的词典加载失败；`rule check` 发现加载或编译错误（`data` 完整）；`rule import` 的包加载失败；`rule show` / `rule test` / 启停一个加载失败的包；启用样例没有全部通过的导入包 | `CHECK_FAILED`（11） |

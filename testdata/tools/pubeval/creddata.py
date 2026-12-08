@@ -229,10 +229,8 @@ def convert_file(
     target: Path,
     stats: Dict[str, int],
 ) -> Tuple[List[dict], Dict[str, List[int]], Dict[str, int], int]:
-    """转换一个文件：复制内容，算埋入值与按行标注。返回（埋入值, 按行标注, 各类别的计数, 行数）。"""
+    """算一个文件的埋入值与按行标注（不写盘：调用方确定要收这个文件之后才复制）。返回（埋入值, 按行标注, 各类别的计数, 行数）。"""
     data = source.read_bytes()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(data)
     try:
         lines = data.decode("utf-8").split("\n")
     except UnicodeDecodeError:
@@ -327,7 +325,11 @@ def write_corpus(
         target = industry_dir / relative
         planted, labeled, counts, line_count = convert_file(rows, source, target, stats)
         if not planted and not any(labeled.values()):
+            # 既没有埋入值也没有按行标注的文件不收：也不复制，免得它留在输出目录里、却不在 manifest 里
+            # （评测时会进阴性集）。
             continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(source.read_bytes())
         for entry in planted:
             by_type[entry["type"]] = by_type.get(entry["type"], 0) + 1
         for label, count in counts.items():

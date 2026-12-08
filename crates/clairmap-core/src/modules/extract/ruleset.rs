@@ -198,24 +198,30 @@ pub(crate) fn active_ruleset(
     if let Some(project) = project {
         user_rows.extend(store::stored_dicts(project, DictTable::Project)?);
     }
-    let mut user_digests: BTreeMap<String, String> = BTreeMap::new();
+    // 用户词典的摘要按（ID, 版本）记：组成里只列 `select_dictionaries` 选中的那一版，摘要必须跟着那一版走
+    // （全局层与项目层各导入过同一 ID 的不同版本时，后写入的那一版的摘要不能配给先导入的版本）。
+    let mut user_digests: BTreeMap<(String, String), String> = BTreeMap::new();
     for row in user_rows {
         if !row.enabled {
             continue;
         }
         match parse_dictionary(&row.source, &DictLimits::USER) {
             Ok(dictionary) if dictionary.id == row.dict_id => {
-                user_digests.insert(dictionary.id.clone(), row.digest.clone());
+                user_digests.insert(
+                    (dictionary.id.clone(), dictionary.version.clone()),
+                    row.digest.clone(),
+                );
                 dictionaries.push(dictionary);
             }
             Ok(_) => skipped_dictionaries.push((row.dict_id, issue(PackIssueCode::Schema))),
             Err(problem) => skipped_dictionaries.push((row.dict_id, problem)),
         }
     }
-    // 组成里记生效的词典（同一 ID 只留版本高者）：用户词典按导入时的摘要，内置词典按内嵌文本的摘要。
+    // 组成里记生效的词典（同一 ID 只留版本高者，版本相同时项目层优先）：用户词典按导入时的摘要（选中版本的），
+    // 内置词典按内嵌文本的摘要。
     for (id, dictionary) in select_dictionaries(&dictionaries) {
         let digest = user_digests
-            .get(&id)
+            .get(&(id.clone(), dictionary.version.clone()))
             .or_else(|| builtin_digests.get(&id))
             .cloned()
             .unwrap_or_default();

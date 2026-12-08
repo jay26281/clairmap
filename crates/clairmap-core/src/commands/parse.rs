@@ -342,8 +342,14 @@ pub(super) fn run_context<'a>(
 /// 取不到当前可执行文件的位置时为空：分类留到下一次运行（任务留在队列），编译检查按“引擎不可用”告警，
 /// 程序目录的问题由 doctor 报（能提醒就不拒绝）。
 pub(super) fn sandbox_env(engine: &Engine, runtime: &Runtime) -> Option<extract_mod::SandboxEnv> {
-    let dirs = install_dirs().ok()?;
     let (config, _) = sandbox_config(engine, runtime);
+    sandbox_env_with(runtime, config)
+}
+
+/// 同 [`sandbox_env`]，沙箱配置由调用方给（消费运行已经解析过配置：自动抽取复用它，环境变量
+/// `CLAIRMAP_SANDBOX_MIN_LEVEL` 不生效的一次性提示只推一次）。
+fn sandbox_env_with(runtime: &Runtime, config: SandboxConfig) -> Option<extract_mod::SandboxEnv> {
+    let dirs = install_dirs().ok()?;
     let paths: ProductPaths<'_> = dirs.paths(
         &runtime.locations.data_dir.path,
         &runtime.locations.key_dir.path,
@@ -440,7 +446,7 @@ pub(super) fn run_queue(
         let mut broker = crate::infra::sandbox::pool::Broker::new(scope);
         parse::run_parse(session, &request, &vault, &ids, &inputs, &mut broker)
     })?;
-    let extract = auto_extract(engine, session, &runtime);
+    let extract = auto_extract(engine, session, &runtime, &config);
     Ok(QueueOutcome {
         parse: parse_outcome,
         extract,
@@ -459,8 +465,9 @@ fn auto_extract(
     engine: &Engine,
     session: &ProjectSession,
     runtime: &Runtime,
+    config: &SandboxConfig,
 ) -> Option<ExtractSummary> {
-    let sandbox = sandbox_env(engine, runtime);
+    let sandbox = sandbox_env_with(runtime, config.clone());
     let queued = session
         .db
         .read(|view| auto_extract_due(view, sandbox.is_some()))

@@ -1218,7 +1218,7 @@ worker 怎样结束（两个平台相同）：
 | 容器类 | 能否回传子文件 |
 | 扩展名与魔数族 | 分派与改派用（第 7.5 节） |
 
-切片 7 起的生产种类（ADR-0035 D51、ADR-0036 D60、ADR-0037 D71、ADR-0038 D81；启动参数是 `<种类标识> <协议版本>`，同一个可执行文件）：
+切片 7 起的生产种类（ADR-0035 D51、ADR-0036 D60、ADR-0037 D71、ADR-0038 D81、ADR-0039 D92；启动参数是 `<种类标识> <协议版本>`，同一个可执行文件）：
 
 | 种类 | 运行时 | 可锁死 | 容器类 | 解析器（版本均为 1） |
 |---|---|---|---|---|
@@ -1227,13 +1227,15 @@ worker 怎样结束（两个平台相同）：
 | `container` | Rust | 是 | 是 | `clairmap.archive`、`clairmap.workbook`、`clairmap.mail`、`clairmap.visio`、`clairmap.ofd`、`clairmap.app`、`clairmap.identify` |
 | `image` | Rust | 是 | 否 | `clairmap.image` |
 | `pdf` | Rust | 是 | 是 | `clairmap.pdf`（切片 7，ADR-0038 D81 第 3 点） |
+| `yara` | Rust | 是 | 否 | —（不产出 IR；只接 `classify` 任务，成功的分类尝试记分类器 `clairmap.yara`，切片 8，ADR-0039 D92） |
 
-- 五个种类都不关闭任何缓解策略；测试种类只存在于 `test-kinds` 构建，不进产品。
+- 六个种类都不关闭任何缓解策略；测试种类只存在于 `test-kinds` 构建，不进产品。
 - `clairmap.identify` 同时登记在 `text` 与 `container` 下（同一个 ID、同一个版本）：加密的 Office 是 OLE 容器，由容器种类认出，其余由 `text` 种类处理。
 - `container` 是切片 5 新增的容器类种类（`max_children` 大于 0）：只有它与切片 7 的 `pdf`（附件）能回传子文件。zip、7z、rar、tar、gzip、bzip2、xz、工作簿、邮件、visio、ofd、移动应用包与 wxapkg 都由它处理，切片 7 起还有 docx、pptx、doc、ppt（含 wps、dps）与整体加密的 OOXML（给了口令时在本进程里解密，解出的包交给对应解析器，明文不落盘、不作为子文件，ADR-0038 D82 第 4 点；用到的密码学 crate 只在 `kinds/container/` 里）；细分在 worker 里做（第 7.5 节）。
 - `image` 是切片 6 新增的种类（ADR-0037）：png、jpg / jpeg、bmp、gif、tif / tiff、webp。它在“预加载”一步（第 4.6 节）从运行时目录的 `ocr/` 子目录读三份 OCR 模型、核对 SHA-256、建推理图——**不起线程**，加载时关掉推理引擎的图优化（图优化会取引擎的全局线程池）；锁死之后、处理第一个任务时，按 `task.ocr.threads` 建一个显式线程池，推理只用这个池。白名单没有为它增加系统调用；worker 进程里不调用 `available_parallelism` 与 `num_cpus`。模型缺失或哈希不符时种类照常启动，图片照常解析，只是不识别文字（`ocr = skipped_unavailable`，文档带 `ocr_skipped`），由 `doctor` 报出（第 15 节）。
 - `image` 种类的内存上限沿用 `sandbox.memory_mb`（缺省 2048 MB）：推理峰值约 128 MB，解码受像素上限约束（第 6.2 节）。
 - `pdf` 是切片 7 新增的容器类种类（ADR-0038 D81 第 3 点、D88）：只处理 pdf（`text` 种类验魔数后也改派给它）；附件与嵌入文件回传为子文件。与 `image` 一样在预加载一步读入 OCR 模型、不起线程（扫描页与页内截图的识别在本进程里做，D85；渲染单线程，识别用锁死后建的显式线程池，D88 第 1 点）。开了 OCR 且模型可用时先预扫全部页：分类、渲染扫描页与乱码页、解出够大的页面图片，算出图片键发 `ocr-plan`（扫描页的键计入渲染器标识 `hayro-<版本>@<dpi>dpi`；预扫的渲染至多用基础 OCR 预算的一半，之后的页按不会命中的暂定键记进清单），再逐页输出；每完整识别一张图就冲刷一次（D86 第 2 点）。每页至多识别 64 张图片、输出 2,000 行 OCR 文字（超出记 `truncated`）。PDF 引擎 hayro 只进 worker（`WORKER_ONLY_PARSERS`），放在 `kinds/pdf/engine.rs` 的接口后面；URI、Launch 等动作只识别、不访问。每页内容流至多 1,000 万个操作、Form XObject 嵌套至多 32 层、单个流解出至多 256 MiB（超出的页记 `partial_failure`），一份至多 10,000 页（其余记 `truncated`）。
+- `yara` 是切片 8 新增的种类（ADR-0039 D92；引擎是纯 Rust 的 boreal，`default-features = false`，裁决 V1 的落点 B）：对文档的**原始字节**跑 YARA 规则，给文档打标签，不产出 IR、不回传子文件、不改派。只开 YARA 语言本身：`import` 任何模块与 `include` 都是编译错误，外部变量不定义；引擎解释执行、不生成代码、不起线程、不读文件。所以它与其他种类一样可锁死，**不关任何缓解策略**，Windows 上不需要为它降级（取舍 S5 的后半不再需要）。**预加载一步（锁死之前）什么都不做**：没有进程级的初始化，规则随任务到达、在锁死之后才编译（每个任务编译一次 `task.yara.sources`）。Linux 的 A 层放行清单没有为它增加调用（实测见下）。内存沿用 `sandbox.memory_mb`，输入上限 `extract.yara_max_mb` 由核心保证，墙钟时限与解析任务相同（基础值加输入每 MiB 1 秒）。不给引擎设超时：boreal 的超时打断不了正则验证的内层循环，时间保证靠核心的墙钟强杀（超时的任务记 `timeout`，没有任何部分结果）。Linux 测试机上的实测：只跑引擎（100 条编译加 1 MiB 扫描）只有 `mmap`、`munmap`、`brk`、`getrandom`；真实锁死后的静态 musl worker 在 hello 之后只有 `read`、`write`、`getrandom`、`mmap`、`munmap`、`exit_group`，都在 A 层放行清单内，过滤器没有改。Windows 上的实测待补。
 
 内置的 `selfcheck` 种类：
 
@@ -1394,6 +1396,7 @@ worker 怎样结束（两个平台相同）：
 | `0x0B` | `probe-result` | worker → 核心 | `worker.probe-result`；只由 `selfcheck` 种类发 |
 | `0x0C` | `ocr-plan` | worker → 核心 | `worker.ocr-plan`：本任务要识别的图（图片键与像素数）；只由做 OCR 的种类（`image`、`pdf`）在开了 OCR 时发，每个任务至多一次（ADR-0038 D86 第 1 点） |
 | `0x0D` | `ocr-cache` | 核心 → worker | `worker.ocr-cache`：对 `ocr-plan` 的答复（命中的缓存行、续期规则） |
+| `0x0E` | `classified` | worker → 核心 | `worker.classified`（切片 8，ADR-0039 D92）：YARA 分类的结果——命中的源码下标、编译错误（下标、代码、行号），**不含任何文本**；只由 `yara` 种类在 `classify` 任务里发，每个任务恰好一帧 |
 
 - 其他类型值、方向不符的帧都是协议违规。
 - 处理任务的种类收到 `probe`、`selfcheck` 收到 `task`，都不会发生（核心不发）；worker 发 `probe-result` 而它不是 `selfcheck`，是协议违规。
@@ -1410,6 +1413,7 @@ worker 怎样结束（两个平台相同）：
 | `planning` | 有一个未答复的 `ocr-plan` | — | 一个 `ocr-cache` | 答复后回到原状态（规则同 `reading`；`ocr-plan` 每个任务至多一次） |
 | `refs` | 已收到 `ir-refs` | `read`、`ir-refs`、`done` | — | — |
 | `reading` | 有一个未答复的 `read` | — | 一个数据帧 | 答复后回到原状态 |
+| `classified` | 分类任务（`yara` 种类）已收到它唯一的 `classified` 帧 | `done` | — | —（切片 8，ADR-0039 D92） |
 | `child_data` | `child` 的字节未传完 | 数据帧、`read` | — | 累计等于 `size` 后回到原状态 |
 | `child_reading` | `child_data` 里有一个未答复的 `read` | — | 一个数据帧 | 答复后回到 `child_data`（已传的字节数不变） |
 | `closing` | 已收到 `done` 或 `probe-result` | — | — | 核心关闭标准输入，等待退出 |
@@ -1426,6 +1430,10 @@ worker 怎样结束（两个平台相同）：
   头部也加密的容器发一个只有 `ir-head` 的 IR；ADR-0036 D63 第 3 点，切片 5 起）。其他状态下已收到的 IR 与暂存的子文件一律丢弃。
 - `done.status = redirect` 只允许在 `working` 且尚未发出 `child` 时。
 - 标准输出在 `done` 之前结束：进程异常退出记 `crashed`，正常退出记 `protocol_violation`。
+- **分类任务**（切片 8，ADR-0039 D92；`task.task_kind = classify`，只派给 `yara` 种类）：帧序只有 `read`* → `classified` → `done`。`working` 下可发 `read`、`classified`、`done`；收到 `classified` 进入 `classified`，之后只可发 `done`（再取数、第二个 `classified` 都是协议违规）。`compile_only` 的任务（`rule check` / `rule import` / `rule enable` 的编译检查，输入长度 0）里出现 `read` 是协议违规。分类任务里出现 `child`、任何 IR 帧、`ocr-plan` 是协议违规；别的种类发 `classified`、`yara` 种类收到 `parse` 任务（worker 按“不支持的任务”结束会话）、别的种类被派了带 `task.yara` 的任务（核心自身的错误，不采用会话的任何结果），都不会正常发生。
+  - `classified` 的内容校验（核心执行，载荷按契约 `worker.classified` 严格解析，只有下标、代码与行号）：`hits` 严格升序、唯一，每个下标小于 `task.yara.sources` 的条数；`errors` 的下标有界、严格升序、唯一（引擎对一条源码至多报一个错误），行号可以省略，带行号时从 1 起、不超过该条源码的行数；编译有错却带命中是违规（worker 编译失败就不扫描），`compile_only` 时带命中是违规。
+  - `done` 只有 `ok` 与 `failed` 两种状态，不带改派目标与口令下标。`ok` 要求已收到 `classified`，并且质量标记、计数、告警全空：带 `truncated`（取数配额不够，没扫完全部输入）按 `output_limit` 失败，带其他质量标记或非零的计数与告警是违规。`failed`（读完全部输入而 SHA-256 与 `task.input_sha256` 不符、引擎在扫描中出错）时不采用已收到的 `classified`。没收到 `classified` 就 `ok`，或这个种类不会报告的状态（`redirect`、`unsupported`、`password_required`、`archive_limit`），是违规。
+  - 结果：`classified.errors` 非空时任务记 `failed`、原因 `yara_compile`（不可重试），错误清单照样带回给调用方（`rule check` 报告是哪条规则、哪一行）；没有错误时解析器标识记分类器 `clairmap.yara`。规则源码、引擎的错误文字与文档内容不进任何帧、日志、审计与错误信息（LOG-004）。
 
 ### 8.5 控制帧的字段
 
@@ -1468,6 +1476,7 @@ worker 怎样结束（两个平台相同）：
 | `limits` | 见下表 |
 | `ocr` | 可选（切片 6 起，ADR-0037）：只发给 `image` 种类。`enabled`（是否识别文字；为假时记 `skipped_disabled`）、`threads`（推理线程数 1–16：`ocr.threads` 不为 0 时取它，否则 `max(1, 逻辑核数 ÷ worker 并发数)`、至多 4）、`budget_ms`（见第 6.2 节的注）。没有这个字段时不做 OCR |
 | `passwords` | 可选（切片 5 起，ADR-0036 D63 第 1 点）：候选口令，至多 32 个，每个 1–256 字节的 UTF-8。只发给容器类种类（切片 7 起含 `pdf`）、且本项目的口令本非空时才有。口令只经这一帧在内存里交给 worker：不进日志、错误信息、审计细节、尝试记录与临时文件；发送方序列化后的缓冲在写完后清零 |
+| `yara` | 可选（切片 8，ADR-0039 D92）：只发给 `yara` 种类的 `classify` 任务。`ruleset_digest`（启用的 YARA 规则集摘要，64 位小写十六进制）、`sources`（规则源码清单，每条 `index` 与 `source`；下标即顺序，`classified.hits` 按它回指）、`compile_only`（只编译不扫描：不取输入）。单条源码 ≤ 64 KiB、合计 ≤ 4 MiB、至多 4,096 条，序列化后要放得进一个 `task` 帧（放不进时核心不发任务，按 `yara_compile` 处理）。解析任务不带它；分类任务不带 `ocr` 与 `passwords`。源码只经这一帧在内存里交给 worker，写完后缓冲清零 |
 
 `task.limits`：
 
@@ -1765,6 +1774,7 @@ worker 的义务：
 |---|---|
 | `crashed`、`internal`、`locked`、`insufficient_space` | 是 |
 | `timeout`、`memory_limit`、`output_limit`、`protocol_violation`、`schema_invalid`、`archive_limit`、`sandbox_violation`、`parse_error`、`integrity` | 否 |
+| `yara_compile`（切片 8：分类任务的规则集编译不过，或源码清单发不出去） | 否 |
 | `sandbox_unavailable`、`location_unprotected`、`worker_unavailable` | 运行级，不算尝试；任务回 `queued`，本次运行结束 |
 
 - 每个任务至多尝试 2 次（即至多重试 1 次）；可重试的原因同样计入尝试。
@@ -1797,6 +1807,23 @@ worker 的义务：
 - `blocked` 解除（`password add`：口令已提供）：把本项目 `blocked` 的任务里“最新一代仍是 `blocked`”的文档各以代次加一入队并接着消费（触发方式 `password`）；旧代次的 `blocked` 行保留。
 - 旧一代的结果保留，直到新一代成功（PRS-008）。
 
+### 12.9 抽取任务与分类任务（切片 8，ADR-0039 D93、D92）
+
+同一个队列、同一套状态机与认领规则（12.1–12.8），任务种类不同。老程序只认 `parse`，不会误领别的种类的任务。
+
+| 种类 | 谁排 | 谁消费 | `subject_id` / `generation` | 结果 |
+|---|---|---|---|---|
+| `extract` | 解析提交的同一个写事务里（每份解析成功的文档排一代）；`extract run --doc / --all / --stale / --retry-failed` 在抽取长操作里排 | `extract run`，以及解析之后自动接续的抽取（`import`、`parse run`、`doc reparse` 等）；在核心进程里跑，不起 worker | 文档 ID / 抽取代次 | `ext_mention`、`ext_doc_tag`（`source = rule`）、`ext_doc_state` |
+| `classify` | 抽取提交的同一个写事务里：当前启用的规则集里有 YARA 规则，且这份文档上次分类所用的规则集摘要与现在不同（或从没分类过、上次因大小跳过、上次分类对应的解析代次已过时）时排一代（`jobs::enqueue_next`） 每次抽取运行结束之前（同一个抽取长操作名下；`extract run`，以及 `import`、`parse run`、`doc reparse` 等解析之后自动接续的抽取）；每份文档一个 `yara` 种类的 worker 进程，与解析同一套启动、等级判定、并发（`sandbox.workers`）与时限 | 文档 ID / 分类代次（同一文档每排一次加一，已排着的不重复排；所读的解析代次另记在 `ext_doc_state.classify_generation`） | `ext_doc_tag`（`source = yara`）、`ext_doc_state` 的分类列 |
+
+- **没有启用的 YARA 规则**时不排分类任务；已排的在消费时收掉（记 `done`，一条不起 worker 的尝试记录，不写分类状态与标签），文档上已有的 `yara` 标签**保留**（上次分类的结果仍是事实；之后再命中同一个标签就复活）。
+- **输入超过 `extract.yara_max_mb`**：不启动 worker，任务 `done`，分类状态记 `classify_skipped = 'size'`，摘要计 `skipped_size`；之后每次抽取提交都会再评估一次。
+- **提交**：同一个写事务里结束尝试、写标签与分类状态。命中的规则在规则包里声明的每个 `tags` 各写一条文档标签（`source = 'yara'`，规则列是 `<包 ID>/<规则 ID>`）；本次没命中的旧 `yara` 标签打墓碑（同 ID 的墓碑之后再命中则复活）；`source = 'rule'` 的行不动。`ext_doc_state` 记 YARA 规则集摘要、分类代次与提交时的 HLC。只写当前解析代次的文档：提交时解析代次已变就放弃结果（新一代的抽取提交时会再排分类），任务照常 `done`。
+- **失败**（都是 `failed`、不重试）：`yara_compile`（规则集编译不过）、`timeout`、`memory_limit`、`output_limit`、`protocol_violation`、`integrity`（没有输入记录）、`locked`（输入的对象文件被别的程序占用，Windows；照第 12.5 节可重试一次）、`internal`（读库或打不开输入；同上）。连续 3 份文档以会话失败结束（超时、超内存、输出超限、协议违规）时本轮不再认领：多半是规则集本身跑不动，继续认领只会让每份文档都跑满时限；剩下的任务留在队列。编译失败（`yara_compile`）在第一次失败后同样停止认领——同一规则集对每份文档都编译不过。
+- **引擎不可用**（沙箱起不来，运行级原因）：不算尝试，任务回 `queued`，本次运行结束，摘要 `engine_available = false`。启用的规则集合起来超出一次任务能带的量（各包单独检查时合规、合起来超了）时不做分类，任务留在队列，同样报 `engine_available = false`。命令层取不到沙箱环境（产品位置）时分类留到下一次运行。
+- **中断**（Ctrl-C，command-api.md 第 14.2 节）：置起后不再认领新任务，进行中的照常收尾；运行被中断时长操作以 `interrupted` 收尾，它名下仍是 `running` 的分类任务由 `recover_op` 放回队列（第 12.7 节）。
+- **编译检查不是分类**：`rule check` / `rule import` / `rule enable` 另起一个 `yara` 种类的 worker 发 `compile_only` 任务（输入长度 0），不排进队列、不写任务与尝试记录、不读对象存储；结果见 command-api.md 第 14.6 节。
+
 ## 13. 尝试记录
 
 尝试记录就是处理记录（LOG-005、SBX-004）：`job` 模块的 L 类表 `job_attempt`，每次尝试一行。它是本机运行记录，不进审计链，不同步，不随项目导出，不含任何文档内容、名称或路径。
@@ -1815,7 +1842,7 @@ worker 的义务：
 | `sandbox_level` | 实际等级 | 核心 |
 | `missing` | 缺失项代号的 JSON 数组 | 核心 |
 | `worker_kind`、`worker_version` | 种类与随包版本 | 核心的启动参数与登记 |
-| `parser_id`、`parser_version` | 成功时才有 | 核心的解析器登记 |
+| `parser_id`、`parser_version` | 成功时才有 | 核心的解析器登记；抽取的尝试记 `clairmap.rules` 与引擎版本，分类的尝试记分类器 `clairmap.yara`（切片 8） |
 | `peak_memory` | 峰值内存字节数 | 核心测量 |
 | `bytes_read` | 交出的明文字节 | 核心计数 |
 | `read_charged` | 按解密块计的取数字节 | 核心计数 |
@@ -2266,6 +2293,7 @@ V2 第三轮（网络与 Debian 13.8）：
 
 | 项目 | 为什么没验 | 需要什么环境 |
 |---|---|---|
+| `yara` 种类在 Windows 上的构建、导入表、沙箱里的实测等级与降级环境矩阵（切片 8 的 YARA 轨道只在 Linux 测试机上做） | PR 上的 GitHub CI 负责构建与 windows-2022 的检查任务；实机上的等级与矩阵要 Windows 开发机 | 结果待补进第 17.4 节 |
 | Windows：Server 2019 / 2022 上网络是驱动拒绝还是依赖过滤平台、FAT 卷是否可达、排除登记是否有效 | 没有这两个版本的机器 | windows-2022 托管运行器（检查任务，第 16.6 节）；Server 2019 的虚拟机，拿不到记〔D〕 |
 | Windows：Server 2022 上 FAT 卷为什么在沙箱里打不开；“产品位置在 FAT 卷上即 `location_unprotected`”的消费运行一支 | windows-2022 托管运行器上 diskpart 建的 FAT32 虚拟磁盘在沙箱里被拒绝（2026-12-03），与 Windows 11、Server 2016 的 FAT32 固定盘相反；是虚拟磁盘的设备权限不同还是系统版本不同，没有查明。打不开时规则 2 的前提不成立，那一行在运行器上跳过 | Server 2022 的虚拟机加一块 FAT32 固定盘〔D〕；或在运行器上读出卷设备对象的安全描述符再定 |
 | Windows：真正的可移动 U 盘、exFAT | 测试机上只有虚拟的 FAT32 固定盘 | 实体机插 FAT32 与 exFAT 的 U 盘各一，〔D〕 |

@@ -478,7 +478,7 @@ pub struct DictImportParams {
 pub struct DictImportResult {
     /// 导入后的词典。
     pub dict: DictRow,
-    /// 被替换的旧版本的摘要（之前没有这个词典时为空）。
+    /// 被替换的旧版本号（之前没有这个词典时为空）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced: Option<String>,
     /// 导入时的告警。

@@ -224,8 +224,8 @@ impl Dictionaries {
     }
 
     /// 引擎在收尾草稿时用（D97 第 1、4 点）：对上的注册表格式给 `access_key` / `app_id` 补 `provider` / `id_kind` /
-    /// `platform`，落在平台自有域名下的主机类提及（域名、URL、服务、邮箱）标 `scope = platform_owned` 与 `platform`。
-    /// 只加属性：规范值与提及 ID 不读词典与注册表。
+    /// `platform`，落在平台自有域名下的主机类提及（域名、URL、服务、邮箱，以及 FQDN 形态的主机）标
+    /// `scope = platform_owned` 与 `platform`。只加属性：规范值与提及 ID 不读词典与注册表。
     pub(crate) fn annotate(
         &self,
         entity_type: EntityType,
@@ -236,6 +236,7 @@ impl Dictionaries {
         }
         let host = match entity_type {
             EntityType::Domain => Some(raw),
+            EntityType::Host => fqdn_host(raw),
             EntityType::Url | EntityType::Service => authority_host(raw),
             EntityType::Email => raw.rsplit_once('@').map(|(_, domain)| domain),
             _ => None,
@@ -377,12 +378,17 @@ fn path_pattern(pattern: &str) -> (String, bool) {
     }
 }
 
-/// 路径模式与路径的比较：不含 `*` 时目录模式按前缀、文件模式按整串；含 `*` 时逐段比（`*` 匹配任意一段），
-/// 目录模式允许路径在模式之后还有下级，文件模式要求同时比完。
+/// 路径模式与路径的比较：不含 `*` 时目录模式按路径段的前缀（`/etc/ssh` 之下才算，`/etc/sshd_config` 不算）、
+/// 文件模式按整串；含 `*` 时逐段比（`*` 匹配任意一段），目录模式允许路径在模式之后还有下级，文件模式要求同时比完。
 fn path_matches(pattern: &str, directory: bool, path: &str) -> bool {
     if !pattern.contains('*') {
         return if directory {
+            // 目录模式已经去掉末尾的斜杠（`path_pattern`）：前缀之后要么路径到此为止，要么紧跟一个斜杠。
             path.starts_with(pattern)
+                && path
+                    .as_bytes()
+                    .get(pattern.len())
+                    .is_none_or(|byte| *byte == b'/')
         } else {
             pattern == path
         };
@@ -407,6 +413,14 @@ fn path_matches(pattern: &str, directory: bool, path: &str) -> bool {
 fn normalize_path_key(path: &str) -> String {
     let path = path.trim().replace('\\', "/");
     path.strip_suffix('/').unwrap_or(&path).to_string()
+}
+
+/// FQDN 形态的主机提及（切片 8b 新增的 `host` 类型）：含点、去掉末尾点、不是 IP 地址时给出它，按域名的主机分支处理。
+/// 短主机名（`localhost`、`web01`）、IP（含 `::ffff:192.0.2.1` 这种带点的写法）与空串不处理。
+fn fqdn_host(raw: &str) -> Option<&str> {
+    let host = raw.trim();
+    let host = host.strip_suffix('.').unwrap_or(host);
+    (host.contains('.') && host.parse::<core::net::IpAddr>().is_err()).then_some(host)
 }
 
 /// `host[:port]`、`scheme://host[:port]/…`、`[v6]:port` 里的主机；只有裸端口或空时为 `None`。
@@ -443,6 +457,12 @@ pub fn match_keys(
             EntityType::Email => {
                 if let Some((_, domain)) = text.rsplit_once('@') {
                     push_host_keys(&mut keys, domain, dicts);
+                }
+            }
+            // FQDN 形态的主机（含点、不是 IP）与域名同一套键；短主机名、IP 没有后缀结论。
+            EntityType::Host => {
+                if let Some(host) = fqdn_host(text) {
+                    push_host_keys(&mut keys, host, dicts);
                 }
             }
             EntityType::Product => {
@@ -755,6 +775,89 @@ mod tests {
             "没有键的类型"
         );
         assert!(keys(EntityType::Domain, "  ", &dicts).is_empty(), "空值");
+    }
+
+    /// 目录模式按路径段比：`/etc/ssh` 之下的路径算，`/etc/sshd_config` 不算（只是字符串前缀对得上）。
+    #[test]
+    fn ext_013_sensitive_path_directory_matches_whole_segments() {
+        let dicts = dictionaries(&[dictionary(
+            "format_version = 1\nid = \"example.paths\"\nname = \"p\"\nversion = \"1.0.0\"\nkind = \"sensitive_path\"\n[[entries]]\nkey = \"/etc/ssh/\"\n",
+        )]);
+        assert_eq!(
+            dicts.sensitive_path("/etc/ssh/sshd_config"),
+            Some("/etc/ssh")
+        );
+        assert_eq!(dicts.sensitive_path("/etc/ssh"), Some("/etc/ssh"));
+        assert_eq!(dicts.sensitive_path("/etc/ssh/"), Some("/etc/ssh"));
+        assert_eq!(
+            dicts.sensitive_path("/etc/ssh/../sshd_config"),
+            Some("/etc/ssh")
+        );
+        assert_eq!(
+            dicts.sensitive_path("/etc/sshd_config"),
+            None,
+            "前缀之后不是斜杠：不算"
+        );
+        assert_eq!(dicts.sensitive_path("/etc/ssh_config"), None);
+        assert_eq!(dicts.sensitive_path("/usr/share/ssh"), None);
+        assert!(keys(EntityType::FilePath, "/etc/sshd_config", &dicts).is_empty());
+        assert_eq!(
+            keys(EntityType::WebPath, "\\etc\\ssh\\sshd_config", &dicts),
+            vec![(kind::SENSITIVE_PATH, "/etc/ssh".to_string())],
+            "反斜杠当正斜杠"
+        );
+    }
+
+    /// FQDN 形态的 `host` 提及按域名的主机分支处理：可注册域名、内部域名与平台代码的匹配键，
+    /// 落在平台自有域名下时标 `scope = platform_owned` 与 `platform`。短主机名与 IP 不处理。
+    #[test]
+    fn ext_013_fqdn_host_takes_the_domain_branch() {
+        let dicts = sample_dicts();
+        assert_eq!(
+            keys(EntityType::Host, "img.cdn.example", &dicts),
+            vec![
+                (kind::PLATFORM_DOMAIN, "example_cdn".to_string()),
+                (kind::REGISTRABLE_DOMAIN, "cdn.example".to_string()),
+            ],
+            "与同一主机的 domain 提及同一套键"
+        );
+        assert_eq!(
+            keys(EntityType::Domain, "img.cdn.example", &dicts),
+            keys(EntityType::Host, "img.cdn.example", &dicts)
+        );
+        assert_eq!(
+            keys(EntityType::Host, "DB.Corp.Local.", &dicts),
+            vec![(kind::INTERNAL_DOMAIN, "corp.local".into())],
+            "不分大小写、去末尾点"
+        );
+        assert_eq!(
+            dicts.annotate(EntityType::Host, "img.cdn.example"),
+            [
+                ("scope", "platform_owned".to_string()),
+                ("platform", "example_cdn".to_string())
+            ]
+        );
+        assert!(
+            dicts
+                .annotate(EntityType::Host, "www.example.com")
+                .is_empty(),
+            "不在平台自有域名下"
+        );
+        // 不是 FQDN 的主机：短主机名、localhost、IP（含带点的 IPv4 映射写法）。
+        for host in [
+            "web01",
+            "localhost",
+            "192.0.2.1",
+            "::ffff:192.0.2.1",
+            "",
+            ".",
+        ] {
+            assert!(keys(EntityType::Host, host, &dicts).is_empty(), "{host:?}");
+            assert!(
+                dicts.annotate(EntityType::Host, host).is_empty(),
+                "{host:?}"
+            );
+        }
     }
 
     /// 1 万词的关键词词典能编译、能命中（裁决 V5 的目标是 10 万词构建 ≤ 3 秒、自动机内存 ≤ 32 MiB；
