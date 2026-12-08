@@ -1,0 +1,23 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+  _|. _ _  _  _  _ _|_    v0.4.3
+ (_||| _) (/_(_|| (_| )
+
+Extensions: jsp, do, action | HTTP method: GET | Threads: 25 | Wordlist size: 11460
+
+Output File: /home/ops/reports/oa.lanchuan-bank.example_8080/_24-05-20_09-41-12.txt
+
+Target: http://oa.lanchuan-bank.example:8080/
+
+[09:41:12] Starting: 
+[09:41:15] 200 -   3KB  - /login.jsp
+[09:41:16] 302 -    0B  - /admin  ->  http://oa.lanchuan-bank.example:8080/admin/
+[09:41:18] 403 -   1KB  - /manager/html
+[09:41:21] 200 -   2KB  - /actuator/env
+[09:41:22] 200 -  13MB  - /actuator/heapdump
+[09:41:25] 401 -   1KB  - /druid/index.html
+[09:41:26] 200 -   4KB  - /swagger-ui.html
+[09:41:29] 200 -  892B  - /.git/config
+[09:41:31] 200 -   1MB  - /backup.zip
+[09:41:32] 200 -   3KB  - /lcb-oa/api/v1/user/list
+
+Task Completed

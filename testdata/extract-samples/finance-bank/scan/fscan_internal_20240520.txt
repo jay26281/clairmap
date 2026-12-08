@@ -1,0 +1,21 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+                     fscan version: 1.8.3
+start infoscan
+(icmp) Target 10.12.5.21     is alive
+(icmp) Target 10.12.5.33     is alive
+(icmp) Target 10.12.5.40     is alive
+[*] Icmp alive hosts len is: 3
+10.12.5.21:22 open
+10.12.5.21:3306 open
+10.12.5.33:6379 open
+10.12.5.40:8080 open
+[*] alive ports len is: 4
+start vulscan
+[*] WebTitle: http://10.12.5.40:8080   code:200 len:3127   title:OA协同办公系统
+[+] InfoScan:http://10.12.5.40:8080   [Tomcat]
+[+] Redis:10.12.5.33:6379 unauthorized file:/data/dump.rdb
+[+] mysql:10.12.5.21:3306:root 123456
+[+] SSH:10.12.5.21:22:root 123456
+[+] http://10.12.5.40:8080/manager/html poc-yaml-tomcat-manager-weak-password [{username tomcat} {password tomcat}]
+已完成 4/4
+[*] 扫描结束,耗时: 8.215s

@@ -1,0 +1,51 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# Nmap 7.94 scan initiated Mon May 20 09:30:12 2024 as: nmap -sS -sV -p- -T4 --script http-enum,http-default-accounts,smb-enum-shares -oN dmz_scan.txt 203.0.113.10-11 10.12.5.40 10.12.5.60
+Nmap scan report for www.lanchuan-bank.example (203.0.113.10)
+Host is up (0.0031s latency).
+Not shown: 65532 closed tcp ports (reset)
+PORT     STATE SERVICE       VERSION
+22/tcp   open  ssh           OpenSSH 8.9p1 Ubuntu 3ubuntu0.7 (Ubuntu Linux; protocol 2.0)
+80/tcp   open  http          nginx 1.18.0
+443/tcp  open  ssl/http      nginx 1.18.0
+Service Info: OS: Linux; CPE: cpe:/o:linux:linux_kernel
+
+Nmap scan report for mapi.lanchuan-bank.example (203.0.113.11)
+Host is up (0.0040s latency).
+Not shown: 65533 closed tcp ports (reset)
+PORT     STATE SERVICE       VERSION
+443/tcp  open  ssl/http      nginx 1.18.0
+8443/tcp open  ssl/https-alt nginx 1.18.0
+
+Nmap scan report for oa.lanchuan-bank.example (10.12.5.40)
+Host is up (0.00088s latency).
+Not shown: 65533 closed tcp ports (reset)
+PORT     STATE SERVICE       VERSION
+22/tcp   open  ssh           OpenSSH 8.9p1
+8080/tcp open  http-proxy    Apache Tomcat 8.5.31
+| http-enum: 
+|   /admin/: Possible admin folder
+|   /manager/html: Apache Tomcat (401 Unauthorized)
+|_  /host-manager/html: Apache Tomcat (401 Unauthorized)
+| http-default-accounts: 
+|   [Apache Tomcat] at /manager/html/
+|_    tomcat:tomcat
+
+Nmap scan report for fs01.lanchuan-bank.example (10.12.5.60)
+Host is up (0.00051s latency).
+Not shown: 65534 closed tcp ports (reset)
+PORT     STATE SERVICE       VERSION
+445/tcp  open  microsoft-ds
+MAC Address: 66:c7:d7:d1:2c:6b (Unknown)
+
+Host script results:
+| smb-enum-shares: 
+|   account_used: guest
+|   \\10.12.5.60\ADMIN$: 
+|     Type: STYPE_DISKTREE_HIDDEN
+|     Anonymous access: <none>
+|   \\10.12.5.60\finance$: 
+|     Type: STYPE_DISKTREE_HIDDEN
+|     Comment: 财务共享
+|_    Anonymous access: READ
+
+Nmap done: 16 IP addresses (4 hosts up) scanned in 312.45 seconds

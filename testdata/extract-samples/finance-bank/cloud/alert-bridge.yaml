@@ -1,0 +1,21 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 告警桥接服务：Prometheus Alertmanager 的 webhook 转发到各 IM 群
+listen: ":8060"
+smtp:
+  host: "10.12.9.25:25"
+  from: alert@lanchuan-bank.example
+targets:
+  ops-wecom:
+    type: wecom
+    url: "https://qyapi.weixin.example/cgi-bin/webhook/send?key=26e36afb-c3f5-45d8-9bc1-e4daba2edaac"
+    chat_name: 澜川运维值班群
+  oncall-dingtalk:
+    type: dingtalk
+    url: "https://oapi.dingtalk.example/robot/send?access_token=8949174dc4b82f64afeef46fb4b4b3e908b6fed6301db9a45b24370c928bd621"
+    secret: SEC7e0efa1c53523faaf4c5f4b61a324414ee0dac6ff39b96b43a45f372ed687e73
+    chat_name: 澜川应急响应群
+  release-feishu:
+    type: feishu
+    url: "https://open.feishu.example/open-apis/bot/v2/hook/ef900391-4ac9-451b-bb07-46335d40bf48"
+    chat_id: oc_7bf6c2e64f7c2e323ca596990b5642d1
+    chat_name: 澜川发布通知群

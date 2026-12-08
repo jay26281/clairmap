@@ -1,0 +1,14 @@
+【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+网站目录巡检记录 2024-05-20
+目标：www.lanchuan-bank.example（203.0.113.10:443）
+
+发现以下目录可访问：
+  /admin/                 200
+  /backup.zip             200
+  /.git/config            200
+  /swagger-ui.html        200
+  /api/v1/user/list       200
+  /static/js/app.js        200
+  / WEB-INF / 不存在
+
+处理：/admin/ 与 /backup/ 已加访问控制；/.git/ 已删除。

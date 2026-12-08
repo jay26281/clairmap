@@ -1,0 +1,22 @@
+{
+  "_comment": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA",
+  "app": {
+    "bundleName": "com.lanchuan.mbank",
+    "vendor": "lanchuan",
+    "versionCode": 1005002,
+    "versionName": "5.8.2",
+    "label": "澜川e 站",
+    "distributedNotificationEnabled": true
+  },
+  "module": {
+    "name": "entry",
+    "type": "entry",
+    "srcEntry": "./ets/ApplicationAbilityStage.ets",
+    "abilities": [
+      {
+        "name": "EntryAbility",
+        "srcEntry": "./ets/entryability/EntryAbility.ets"
+      }
+    ]
+  }
+}

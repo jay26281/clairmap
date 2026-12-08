@@ -1,0 +1,14 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+official-accounts:
+  - name: 澜川银行客户服务
+    appid: wx8481bee54d248998
+    type: service
+    callback: "https://oa.lanchuan-bank.example/wechat/callback"
+    token-env: WX_OA_TOKEN
+    encoding-aes-key-env: WX_OA_AES
+mini-programs:
+  - name: 澜川银行会员中心（微信小程序）
+    appid: wxecf761ab68e00a50
+    paths:
+      - pages/index/index
+      - pages/bill/bill

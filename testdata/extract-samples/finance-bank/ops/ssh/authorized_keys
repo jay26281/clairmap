@@ -1,0 +1,4 @@
+# TEST SAMPLE - FICTIONAL DATA 【测试样本·虚拟数据】
+from="10.12.30.0/24",no-port-forwarding ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG9MVilOy2D3Z7aIpohUapljSKB4YeL00tveiWGYSqIz wy.ops@lc-ops-01
+command="/usr/local/bin/deploy.sh",no-pty ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIXFeQfLea9IVVaReAhnUgQZrpakUF+IWS00M5CUpUDf deploy@lc-ci-01
+ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBO/tub/DoSFJZedSV3pQlFbnqabHx+MdGVWGDnZw5KB6nCaLMGiqiZ2qPMIsD99P83uVJMMIPEAlr9k7z+nHPTQ= backup@lc-nas-01

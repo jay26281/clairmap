@@ -1,0 +1,37 @@
+{
+  "_comment": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA",
+  "total": 4,
+  "list": [
+    {
+      "nick_name": "澜川银行财富",
+      "appid": "wx6e01367c58dfba59",
+      "original_id": "gh_1095a19ccf25",
+      "service_type": 0,
+      "verify_type": 1,
+      "alias": "lcb_service"
+    },
+    {
+      "nick_name": "澜川银行惠生活",
+      "appid": "wx8481bee54d248998",
+      "original_id": "gh_2c24c0dc7d12",
+      "service_type": 1,
+      "verify_type": 1,
+      "alias": "lcb_bank"
+    },
+    {
+      "nick_name": "澜川银行财富",
+      "appid": "wxf9ec973cb489be39",
+      "original_id": "gh_f5f11dbd32a7",
+      "service_type": 2,
+      "verify_type": 0,
+      "alias": "lcb_life"
+    },
+    {
+      "nick_name": "澜川银行会员中心（微信小程序）",
+      "appid": "wxecf761ab68e00a50",
+      "original_id": "",
+      "service_type": 3,
+      "verify_type": 1
+    }
+  ]
+}
