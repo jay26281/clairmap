@@ -243,11 +243,11 @@
 | 编号 | 通过标准 | 结果 | 结论 |
 |---|---|---|---|
 | V1 单核吞吐 | D101 第 6 点：全部内置包加 1 万词的关键词词典 ≥ 10 MB/s | `cargo xtask bench-extract`（release，64 MiB 合成文本、1 万词条、全部内置包，单线程）106 条规则时约 1.9 MiB/s，190 条规则时 1.39 MiB/s（机器同时有别的轨道在跑，数字的噪声约 ±30%）。五个公开的真实日志集（数据不入库）1.7–3.8 MiB/s。各包单独跑时 network 占时间最多（约 29%），关键词词典约 15% | 未达标。190 条规则下的时间分布：正则匹配约 27%（十六进制密集的日志上约 75%，单条复杂正则的惰性 DFA 也在反复重建状态），提及 ID 的 SHA-256 约 9%（不开 `sha2` 的 `asm` 特性：它在 MSVC 上不可用；公式没有文档级的公共前缀，复用中间状态省不了压缩次数），门控与关键词自动机约 8%，分配约 6%。再往下要动规则写法：IPv6 与 CIDR 的多分支计数写法、只有字符类的哈希与云密钥规则（没有门控，也筛不掉）、每块必跑的域名规则，随 8b 的降噪一起改。D101 第 6 点的后半（抽取总耗时不超过解析的 20%）也没有达到：全语料的非 OCR 部分，release 下 106 条规则时解析 18.0 秒、抽取 36.5 秒；CI 形态（调试构建）下 190 条规则时解析 36.9 秒、抽取 69.5 秒（预筛换掉之前是 221.9 秒） |
-| V2 IDNA | 两个平台都能编译，UTS-46 测试向量全过 | `idna` 1.x 与 `idna_adapter` 在 Linux（glibc 的开发与发布构建）可用（`ext_007_idna_and_matching_dependencies_are_usable`）；`clairmap-rules` 不进 worker，musl 不涉及；Windows 上的构建由 Windows 轨道做。UTS-46 的官方测试向量没有跑，只有自己的用例（`ext_007_domain_idn_and_wildcard` 等） | 部分完成：测试向量待补 |
-| V3 提及批量写入 | 写入低于匹配耗时的一半 | 5 万行单事务 4.97 秒（调试构建，未优化），主库文件增长 22,470,656 字节，每条提及 449 字节；同样的 5 万行无变化重写 0.51 秒 | 无法判定：没有发布构建下的数字。按调试构建折算约 1 万行/秒，而匹配在 release 下每秒产出约 4.7 万个候选；建议在 release 下重量（`cargo test -p clairmap-core v3_bulk_write -- --ignored --nocapture`） |
+| V2 IDNA | 两个平台都能编译，UTS-46 测试向量全过 | `idna` 1.x 与 `idna_adapter` 在 Linux（glibc 的开发与发布构建）可用（`ext_007_idna_and_matching_dependencies_are_usable`）；`clairmap-rules` 不进 worker，musl 不涉及；Windows 上的构建由 Windows 轨道做。UTS-46 的官方测试向量没有跑，只有自己的用例（`ext_007_domain_idn_and_wildcard` 等） | 部分完成：测试向量待补（8b 已补，见第 6 节） |
+| V3 提及批量写入 | 写入低于匹配耗时的一半 | 5 万行单事务 4.97 秒（调试构建，未优化），主库文件增长 22,470,656 字节，每条提及 449 字节；同样的 5 万行无变化重写 0.51 秒 | 无法判定：没有发布构建下的数字。按调试构建折算约 1 万行/秒，而匹配在 release 下每秒产出约 4.7 万个候选；建议在 release 下重量（`cargo test -p clairmap-core v3_bulk_write -- --ignored --nocapture`）。8b 已在 release 下补量，见第 6 节 |
 | V4 YARA 引擎 | 见 D92 两个落点 | 调研结论已记（boreal）；Linux 真机上锁死后的系统调用、Windows 下的构建与沙箱矩阵随 8b 的 YARA 轨道与 Windows 轨道 | 未做（8b） |
 | V5 每份文档的内存 | 两个抽取线程不超过 1 GB | 两份各 16 MiB 的文档、每页至多 8 MiB、每 2 毫秒采样常驻内存：1 线程 37 → 57 MiB（+20），2 线程 39 → 75 MiB（+36）；单会话处理 64 MiB 时峰值常驻 521 MB（超过 32 MiB 的单份文档在缓冲压缩时下标越界的缺陷已修，回归用例 `ext_001_compaction_between_units_keeps_buffer_indices_valid`） | 通过（余量很大） |
-| V6 用户包最坏情况 | 加载 < 5 秒、编译内存 < 256 MB | 没有量过；限额逐项有测试（`ext_004_user_pack_limits`、`ext_005_limits_follow_adr_0039_d96`） | 未做：建议按 V3 的办法加一条忽略的手工用例 |
+| V6 用户包最坏情况 | 加载 < 5 秒、编译内存 < 256 MB | 没有量过；限额逐项有测试（`ext_004_user_pack_limits`、`ext_005_limits_follow_adr_0039_d96`） | 未做：建议按 V3 的办法加一条忽略的手工用例。8b 已做（b5 量出超限，b7 加预算后重量），见第 6 节 |
 
 #### 4. 门槛的首次基线（D100 第 2 点；★ 待用户定）
 
@@ -264,22 +264,22 @@
 #### 5. 遗留事项
 
 - 用户定 EXT-001 的吞吐目标与 D100 的门槛之后，重写基线、改 EXT-001 / EXT-002 / EXT-006 的验收行。
-- V3、V6 在 release 下补量；V2 的 UTS-46 官方测试向量待补。
+- V3、V6 在 release 下补量；V2 的 UTS-46 官方测试向量待补。（三项都已在 8b 补上，见第 6 节。）
 - 吞吐：按上面 V1 一行列的规则写法逐条改（改规则会动评测基线，与 8b 的降噪一起做）；门控与关键词自动机换更快的实现是再下一步。
 - 公开语料评测报出、尚未处理的引擎与规范问题：表格单元拿不到表头或行上下文（无标签单元里的口令规则层无法判定）；URL 的 userinfo 里明文 `#` 被当成片段起点；域名只产出主机 FQDN、不推导可注册域名；一条在单块里能命中的 Oracle thin 连接串在整份 docx 里漏检。
 - 留给 8b 收尾的文档：sandbox.md 第 12 节的任务种类（`extract`、`classify`）与 `yara` 种类。
 
 #### 6. 8b 的实现回写（2026-12-08；起草，主会话定稿）
 
-8b 的各轨道已合入 `s8/integration`：内置包补全与新类型样本（b1）、词典与平台注册表（b2）、降噪与示例值包与噪声集（b3）、YARA 分类（b4）、规范化的修正（b5）、用户包的编译预算（b7）、集成后的规则补齐与标注（b8）、公开语料第二批（b9）、Ctrl-C。规范已按实现回写：rule-pack.md 第 4、8、11、12 节，sandbox.md 第 7.1、8.3、8.4、12 节，command-api.md 第 8、14 节，log-events.md 第 3 节，storage.md 第 6.3.6 节，ontology.md 2.4。
+8b 的各轨道已合入 `s8/integration`：内置包补全与新类型样本（b1）、词典与平台注册表（b2）、降噪与示例值包与噪声集（b3）、YARA 分类（b4）、规范化的修正（b5）、用户包的编译预算（b7）、集成后的规则补齐与标注（b8）、公开语料第二批（b9）、Ctrl-C。规范已按实现回写：rule-pack.md 第 1、4、5、9.5、11、12 节，sandbox.md 第 7.1、8.3、8.4、12 节，command-api.md 第 8、14 节，log-events.md 第 3 节，storage.md 第 6.3.6 节，ontology.md 2.4。
 
 **裁决 V16–V19 的落实**
 
 | 裁决 | 实际怎么做 | 备注 |
 |---|---|---|
 | V16 外部引用的标签、处理链不带指纹与提及数 | 接受现状：外部引用的文档标签 `source = rule`、规则列为空、标签 ID 按 `external_ref` 算；处理链的每次抽取尝试只有时间、阶段、代次、结果、原因、耗时 | 规范按现状写，不加取值、不加字段 |
-| V16 `qr_code` 走 `KeyValue` | 已实现（b5）：按内容拆成键值（WIFI、MECARD、vCard、otpauth），值去转义后进规范化，`raw` 保留原文写法；七条内置规则随 b8 进包 | rule-pack.md 第 4 节 |
-| V16 七个没有规则的类型 | 只写有确定性线索的规则；M1 新增的 9 个类型（service、web_path、app_id、mini_program、official_account、social_account、mobile_app、public_key、filing_number）都有了规则，新样本目录 `testdata/extract-samples/`（44 个文件、621 个埋设值）。person、account、host、organization、business_system、department、certificate 在自由文本里召回仍很低（0–21%），主因是引擎拿不到表格的表头或行上下文、键值取不到键路径里的值 | 留给引擎的后续切片 |
+| V16 `qr_code` 走 `KeyValue` | 已实现（b5）：按内容拆成键值（WIFI、MECARD、vCard、otpauth），值去转义后进规范化，`raw` 保留原文写法；六条内置规则（`wifi.psk`、`otpauth.seed`、`vcard.tel`、`vcard.email`、`mecard.url`、`vcard.url`）随 b8 进包 | rule-pack.md 第 4 节 |
+| V16 七个没有规则的类型 | 只写有确定性线索的规则；M1 新增的 9 个类型（service、web_path、app_id、mini_program、official_account、social_account、mobile_app、public_key、filing_number）都有了规则，新样本目录 `testdata/extract-samples/`（44 个文件、621 个埋设值）。这七个类型都有了带确定性线索的规则（共 48 条，在 `system`、`config`、`device` 包里），自造语料上召回仍很低——account 32.0%、organization 19.2%、host 12.6%、person 12.5%，certificate、department、business_system 约 1%——主因是引擎拿不到表格的表头或行上下文、键值取不到键路径里的值 | 留给引擎的后续切片 |
 | V16 吞吐的规则写法改造 | b3 改写了 8a 五个包里的 IPv6 / CIDR 多分支、纯字符类的哈希与云密钥、每块必跑的域名规则，规则改造本身 +1–2%，十个降噪过滤器占 −6% | 吞吐见下面“数字” |
 | V16 规范化的遗留 | b5：URL 规范值删跟踪参数；域名标签首尾是连字符的判无效，另拒嵌套 A 标签；UTS-46 官方向量已跑（6,389 行里照期望核对 6,190 行、按关着的选项跳过 174 行、多拦 23 行）；`userinfo` 里的 `#` 不改（符合 WHATWG），漏掉的口令由 b8 的 `cred.url-userinfo-password` 补 | `canon_v` 仍为 1 |
 | V17 Ctrl-C | 已接 `extract run`：第一次只置标志、以 `interrupted` 收尾、退出码 130（`SIGTERM` 143），第二次立即退出；导入、解析与解析后的自动抽取不接 | 用户已过目；传到子 worker 的手工核对见“遗留” |
@@ -288,18 +288,24 @@
 | V18 标注与本体不一致 | 以本体为准，改标注（b8，200 条）：可逆密文 `password_hash` → `credential` + `storage = obfuscated` 188 条（远程工具 84、网络设备配置 104），Apple Team ID 的规范值小写 1 条，小程序名称去括注 11 条；规则跟着出同样的值（小程序的三条规则），并补了 `cfg.securecrt-password` 的改写与 `cfg.mobaxterm-password` | 用户已过目、接受：b4 的 `Reason::YaraCompile`、规则停用后 `yara` 标签保留、每串至多 100 万个匹配；b2 的公共后缀全表（MPL-2.0，记进许可待办） |
 | V19 用户包的编译预算（V6） | b7：用户包的编译结果预算 32 MiB、单条 `size_limit` 512 KiB、一条正则只解析一次；预算用完报 `pack_over_budget`（契约加枚举值），与其他正则编译错误一样拒绝导入（不扩成“可导入、不能启用”）；限额映射修正后 `size_limit` 是 NFA 的限额、`dfa_size_limit` 是匹配时惰性 DFA 的缓存容量 | 装配层跨包的总预算不在 M1 做，见“遗留” |
 
+**与正文不一致之处**（8b 新增的，正文的决定不改；8a 的见第 2 节）
+
+- D97 第 2 点（同一 ID 版本高者生效）：版本相同时**项目层生效**，项目层可以压过全局层与内置的同版本词典。
+- D97 第 3 点（`dict import` 全局或 `--project`）：开关是 `--to-project` / `--from-project`（`--project` 已是每个命令选项目的参数）；项目层的导入与删除记在**项目链**，全局层的记在全局链。
+- 裁决 V5（关键词自动机“全局与项目各一个自动机”）：没做。三层先按 ID 合并，每个关键词词典合成一条规则（`dict/<词典 ID>`），进同一组分片的门控自动机。
+
 **数字**（Linux 测试机，2 核，release；来自各轨道的报告，噪声约 ±30%）
 
 - **V4 YARA（落点 B，boreal 1.4.0）**：`yara` 种类与其他种类一样锁死，不关任何缓解策略，Linux 的 seccomp 白名单没有为它增加调用（只跑引擎时 mmap、munmap、brk、getrandom；真实锁死后的静态 musl worker 在 hello 之后只有 read、write、getrandom、mmap、munmap、exit_group）。worker 体积 22,950,296 → 25,168,352 字节（+2,218,056 字节，+9.7%）。编译与扫描（每档单独一个进程；“典型规则”是每条两个文本串、一个正则、一个十六进制串）：10 条编译 3.6 毫秒、扫 1 MiB 0.67 毫秒；100 条 16 毫秒、0.75 毫秒、100 MiB 78 毫秒；1,000 条 154 毫秒、峰值常驻 12.4 MiB、扫 1 MiB 2.1 毫秒、100 MiB 204 毫秒。这台机器上核心进程加固后的实测等级是 **L2、没有缺失项**；Windows 上的构建与等级**待补**（由 PR 上的 GitHub CI 与 Windows 开发机承担）。与调研时的差别：Linux 上 1,000 条编译 154 毫秒（调研 28 毫秒）、扫描约 490 MB/s（调研 300–490 MB/s）、体积 +2.1 MiB（调研约 +2.8 MiB）。
 - **V6 用户包最坏情况（b7 修正后）**：预算装满的包（471 条、约 31 MiB）加载 1.8–2.0 秒、峰值常驻 53 MiB，**在“加载 < 5 秒、编译内存 < 256 MiB”之内**；超预算的包都在 0.6 秒内被拒：2,000 条 × 1.2 KiB 正则 6.76 秒 / 272 MiB → 0.57 秒整包不加载，1,087 条 × 4 KiB 10.03 秒 / 375 MiB → 0.46 秒，嵌套有界重复 2,000 条 0.10 秒；关键词 10 万词条 0.49 秒，词典 10 万词条 0.48 秒 / 189 MiB。预算的来历：内置包 960 条正则的编译结果合计 61,724 KiB，其中不超过 256 KiB 的 887 条合计 22,096 KiB，预算取它的约 1.5 倍。
-- **V2**：UTS-46 官方测试向量已跑，通过标准达到。**V3**（提及批量写入在 release 下的数字，Linux 测试机，2026-12-08）：5 万行提及在一个事务里写入 3.28 秒，库增长约 21.4 MiB（每条 449 字节）；同样 5 万行无变化重写 0.23 秒（`cargo test -p clairmap-core v3_bulk_write --release -- --ignored --nocapture`）。
-- **词典规模下的吞吐（b2）**：`bench-extract`，64 MiB 合成文本、单线程：1 万词条 1.29 MiB/s（49.5 秒），10 万词条 1.16 MiB/s，不带词条 1.47 MiB/s；1 万词条约占扫描时间的 14%。V5 的“10 万词条构建 ≤ 3 秒、自动机 ≤ 32 MiB”里，构建时间达到了（10 万词条的词典 TOML 加载并编译 0.48 秒），自动机的内存没有单独量（进程峰值含文本、IR 与候选）。
+- **V2**：UTS-46 官方测试向量已跑，通过标准达到。**V3**（提及批量写入在 release 下的数字，Linux 测试机，2026-12-08）：5 万行提及在一个事务里写入 3.28 秒，库增长约 21.4 MiB（每条 449 字节）；同样 5 万行无变化重写 0.23 秒（`cargo test -p clairmap-core v3_bulk_write --release -- --ignored --nocapture`）。结论：满足“写入不是瓶颈（低于匹配耗时的一半）”。这是按自造语料折算的，不是单独计时：一次全量抽取落库 93,676 条提及，按上面的速度折合写入约 6 秒，约占抽取总耗时（96 秒）的 6%，低于匹配耗时的一半。
+- **词典规模下的吞吐（b2）**：`bench-extract`，64 MiB 合成文本、单线程：1 万词条 1.29 MiB/s（49.5 秒），10 万词条 1.16 MiB/s，不带词条 1.47 MiB/s；1 万词条约占扫描时间的 14%。V5 的“10 万词条构建 ≤ 3 秒、自动机 ≤ 32 MiB”里，构建时间达到了（10 万词条的词典 TOML 加载并编译 0.48 秒；这个数取自 b7 的 V6 手工用例，b2 只在调试构建下量过 1 万词条的 0.68 秒），自动机的内存没有单独量（进程峰值含文本、IR 与候选）。
 - **吞吐（b3 之后）**：内置包全部加 1 万词条的关键词词典，**1.23–1.27 MiB/s**，离 ★ S2 提议的单核 10 MiB/s 很远。各包占比（4 MiB）：network 28.0%、credential 24.3%、identity 17.6%、关键词词典 12.0%、finance 9.2%、org 8.8%；规则各自扫全文（b3 量时是 190 条启用规则，现在是 423 条），全部停用时的固定开销折合 13.2 MiB/s；时间分布约正则 30%、门控 11%、提及 ID 的 SHA-256 9%、分配 6%。靠改写单条规则到不了目标，要合并同形态规则（IPv4 / IPv6 / CIDR 各一条、在代码里分类）或做跨规则的联合预筛。“抽取总耗时不超过解析的 20%”同样没有达到。
-- **降噪的效果（b3）**：自造语料与噪声集上各过滤器压掉的候选——`java_package` 5,028 / 496、`filename_like_domain` 3,084 / 483、`version_like_ip` 16 / 534、`hash_like_identifier` 2 / 48、`xml_namespace_uri` 2 / 32、`hash_like_commit` 0 / 3；`time_like_port`、`fs_path_like_web_path`、`exclusion_table`、`placeholder` 在两处都是 0（前两类没有规则产出候选，后两类只标注）。合计压掉约 8,100 个候选，**召回逐类型没有变化**；提及 89,501 → 80,696，精确率 11.4% → 12.7%，domain 的提及 17,368 → 8,580。噪声集上剩下的误报主要是表格里的四段版本号（10 个）、产品名后面的版本号（3 个）、不在平台自有词典里的厂商文档域名（4 个）与配置键名（5 个）。
+- **降噪的效果（b3；各过滤器的计数取集成分支的全量评测，已含合并后的两处修正：紧跟在 `Cookie:` / `Set-Cookie:` 之后的值不压，`xml_namespace_uri` 也管网址里的路径）**：自造语料与噪声集上各过滤器压掉的候选——`java_package` 5,028 / 496、`filename_like_domain` 3,084 / 483、`version_like_ip` 16 / 534、`hash_like_identifier` 2 / 48、`xml_namespace_uri` 3 / 48、`hash_like_commit` 0 / 3、`fs_path_like_web_path` 1 / 0；`time_like_port`、`exclusion_table`、`placeholder` 在两处都是 0（前一类没有规则产出候选，后两类只标注）。语料上合计压掉 8,134 个候选。b3 合入时的对照（190 条启用规则）：**召回逐类型没有变化**；提及 89,501 → 80,696，精确率 11.4% → 12.7%，domain 的提及 17,368 → 8,580。噪声集上剩下的误报主要是表格里的四段版本号（10 个）、产品名后面的版本号（3 个）、不在平台自有词典里的厂商文档域名（4 个）与配置键名（5 个）。
 - **自造语料（`testdata/corpus`，`--no-ocr`，规则与 eb240d2 相同，b8 报告）**：合计召回 **52.5%**、精确率 **12.8%**；credential 埋入 2,026、召回 58.8%、精确率 58.1%；password_hash 埋入 154、召回 87.7%、精确率 27.5%（改标后同一区间的多类型候选没有仲裁，精确率降了 6.8 个百分点）。
-- **噪声集（`testdata/eval/noise/`，65 个文件，IR 204 KB）**：秘密类型误报 **0**；domain 5、ip 13、url 4，每 10 KB 分别 **0.25、0.65、0.20**；真值 199 条全中。
-- **公开语料（数据不入库）**：中文 PII 基准上 dev / holdout 的召回与精确率是正式 100% / 100%、聊天 99.9% / 99.5%（a8）；Samsung CredData 上 credential 的召回 dev 41.1% / holdout 24.1%、access_key 50.0% / 56.5%、private_key 28.6% / 75.9%（b9）；openpii 中文子集上大陆写法的比例很低（手机 1.9%、身份证 0、银行卡过 Luhn 的 10.2%），email 召回约 70%、phone 77–85%。
-- **结论**：建议的门槛（有规则的类型合计召回 ≥ 90%、埋入数 ≥ 50 的类型各自 ≥ 80%、合计精确率 ≥ 80%）与噪声集的目标（秘密类型 0，其余每 10 KB ≤ 1）里，噪声集这一项达到了，召回与精确率都没有达到。**门槛与吞吐目标待用户定。**
+- **噪声集（`testdata/eval/noise/`，65 个文件，IR 204 KB）**：秘密类型误报 **0**；account 2、domain 5、host 8、ip 13、service 15、url 4，每 10 KB 分别 0.10、0.25、0.40、0.65、0.75、0.20；**web_path 142 个，每 10 KB 7.12**（b1 的路径规则进包后出现，没有达到“其余每 10 KB ≤ 1”）；真值 203 条全中，示例值 117 条与平台自有域名 216 条不算误报。（b3 合入时的数字是 domain 5、ip 13、url 4、真值 199 条。）
+- **公开语料（数据不入库）**：中文 PII 基准上有规则的类型召回 dev / holdout 是正式 100% / 100%、聊天 99.9% / 99.5%（a8，见第 5 节）；Samsung CredData 上 credential 的召回 dev 41.1% / holdout 24.1%、access_key 50.0% / 56.5%、private_key 28.6% / 75.9%（b9）；openpii 中文子集上大陆写法的比例很低（手机 1.9%、身份证 0、银行卡过 Luhn 的 10.2%），email 召回约 70%、phone 77–85%。
+- **结论**：建议的门槛（有规则的类型合计召回 ≥ 90%、埋入数 ≥ 50 的类型各自 ≥ 80%、合计精确率 ≥ 80%）与噪声集的目标（秘密类型 0，其余每 10 KB ≤ 1）里，噪声集只有“秘密类型 0”这一半达到了（web_path 每 10 KB 7.12 个，没到 ≤ 1），召回与精确率都没有达到。**门槛与吞吐目标待用户定。**
 
 **遗留事项**
 
@@ -311,7 +317,7 @@
 - 装配层跨包的总预算：预算按包算，64 个导入包各顶到 32 MiB 时装配合计仍可到约 2 GiB；不在 M1 做。
 - 第三方规则来源的声明（许可与出处）待统一核对；公共后缀全表是 MPL-2.0，记进许可待办。
 - Ctrl-C 传到子 worker 的手工核对没做：终端的 Ctrl-C 也会送到同一控制台或前台进程组里的子进程，`classify` 的 worker 可能被一并结束而把任务记成失败而不是中断。
-- 引擎与规范化的后续：表格单元拿不到表头或行上下文、键值取不到键路径里的值、XML / plist 的键与值配不成对、没有锚点时丢不掉未绑定的 service；“名字 版本号”不改写成 `name@version`；IMSI 不带标签会被推断成 IMEI；软著号、电信许可、等备编号判 `Invalid`；`cve` 校验器不认 CNVD / CNNVD；H3C `$c$3$` 可逆密文没有规则。
-- 公开语料报出、未处理：全大写或单字符本地部分的邮箱、4 位区号的手机号、UUID 形态的会话标识被当成 credential、大写环境变量名后面没加引号的短口令；CredData 上 F 行误报最多的三条规则（`cred.sql-password-key`、`cred.password-en`、`cred.config-password`）没深挖。
+- 噪声集上 web_path 每 10 KB 7.12 个误报（142 个，占噪声集全部误报 189 个的四分之三；成因没有分析）：定了噪声集的门槛之后处理。
+- 已知漏检与误报（引擎与规范化的后续、公开语料报出的形态；是后续切片与调规则的输入，不阻塞 8b）：表格单元拿不到表头或行上下文、键值取不到键路径里的值、XML / plist 的键与值配不成对、没有锚点时丢不掉未绑定的 service；“名字 版本号”不改写成 `name@version`；IMSI 不带标签会被推断成 IMEI；软著号、电信许可、等备编号判 `Invalid`；`cve` 校验器不认 CNVD / CNNVD；H3C `$c$3$` 可逆密文没有规则；公开语料上：全大写或单字符本地部分的邮箱、4 位区号的手机号、UUID 形态的会话标识被当成 credential、大写环境变量名后面没加引号的短口令；CredData 上 F 行误报最多的三条规则（`cred.sql-password-key`、`cred.password-en`、`cred.config-password`）没深挖。
 - 词表与契约的建议：重复词条的专门问题代码（现在复用 `DuplicateRule`）、词典的 doctor 代号（现在沿用 `RULE_PACK_INVALID`）、`ExtractStatus` 带被跳过的词典、`doc show` 的 `extraction` 一节带 `yara_digest`。
 - 待补：Windows 上 `yara` 种类的构建、实测等级与沙箱矩阵（由 PR 上的 GitHub CI 与之后的手工验收补）。
