@@ -287,7 +287,7 @@
 - 切片 8b 之后：借鉴开源扫描器补规则与降噪（EXT-002、EXT-008；ADR-0039 第 6 节“8b 之后的借鉴”）：
   - 规则包契约加可选字段 `min_entropy`（抽取值的香农熵下限，0–8 bit/字符），不到下限的候选丢弃、计进无效丢弃；`rule show` 显示熵值下限。只用于没有格式前缀的长密钥与令牌，口令类规则不设。
   - 降噪加六个过滤器：依赖锁文件里的完整性哈希、代码里的间接引用（函数调用、属性链、变量）压掉；模板与变量引用、接口文档的示例字段、顺序串与键盘串形态的长密钥、由常见英文词拼成的标识符打示例标记、置信度封顶 0.3。`admin(默认)`、`Root.Pwd`、`1qaz2wsx3edc` 这类真实弱口令不受影响。
-  - 内置包 484 → 545 条规则（含停用的，启用 484 条）：服务商令牌与 API Key（按 gitleaks 的格式改写；可单独调用接口的 API Key 产出 `access_key`）、钉钉 / 飞书 / 微信 / 企业微信的应用密钥、文件里固定位置的凭据（组策略首选项、FileZilla、VNC、McAfee SiteList、mRemoteNG、WinSCP、kubeconfig，可逆混淆的标 `storage = obfuscated`）、读环境变量时的缺省口令、代码里按键名存取的口令、SQL Server 口令哈希、脚本与页面里的接口路径；华为 / 华三的 SNMP 团体字认 `simple`、不再把 `cipher` 当团体字；云厂商 SecretKey 的标签与值之间可隔若干符号，但不越过句读与空单元格。
+  - 内置包 471 → 532 条规则（启用 423 → 484 条，其余是按阶段停用的预览规则）：服务商令牌与 API Key（按 gitleaks 的格式改写；可单独调用接口的 API Key 产出 `access_key`）、钉钉 / 飞书 / 微信 / 企业微信的应用密钥、文件里固定位置的凭据（组策略首选项、FileZilla、VNC、McAfee SiteList、mRemoteNG、WinSCP、kubeconfig，可逆混淆的标 `storage = obfuscated`）、读环境变量时的缺省口令、代码里按键名存取的口令、SQL Server 口令哈希、脚本与页面里的接口路径；华为 / 华三的 SNMP 团体字认 `simple`、不再把 `cipher` 当团体字；云厂商 SecretKey 的标签与值之间可隔若干符号，但不越过句读与空单元格。
   - 来源与许可：gitleaks（MIT）、detect-secrets（Apache-2.0）、CredSweeper（MIT）、HaE（Apache-2.0）按本仓库写法改写并注明出处，Nemesis 只借思路；随发布的署名文件待补。
   - `ENGINE_REVISION` 4 → 5：规则集指纹变化，已有项目的抽取结果算作过期，需要 `extract run` 重抽。
   - 语料标注按本体修正（云密钥的秘密半边、令牌与对称密钥改 `credential`，WireGuard 私钥改 `private_key`），重写抽取评测基线：合计召回 53.1%（7309 / 13774）、精确率 13.0%；access_key 召回 61.0%、credential 58.4%、private_key 98.4%、password_hash 87.7%；噪声集上秘密类型误报 0。
