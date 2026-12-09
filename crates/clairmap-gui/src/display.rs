@@ -10,7 +10,7 @@
 //! 字符集合只在 `clairmap-core` 的 `text` 模块里定义一次（[`is_unsafe_char`]、[`is_format_char`]）。这里把它们展开成码点区间
 //! 交给前端，前端按区间切分文本、不另抄一份清单，所以两个入口对“哪些字符要转义”永远一致。
 
-use clairmap_contracts::ontology::EntityType;
+use clairmap_contracts::ontology::{EntityType, RelationType};
 use clairmap_core::text::{is_format_char, is_unsafe_char};
 use serde::Serialize;
 
@@ -24,6 +24,8 @@ pub(crate) struct DisplayRules {
     pub content: Vec<[u32; 2]>,
     /// 实体类型的显示信息，顺序是本体规范 2.2 的行序。
     pub entity_types: Vec<EntityTypeLabel>,
+    /// 关系类型的标识，顺序是本体规范第 4 节的行序（实体页的类型筛选用；中文名在界面的文案表里，缺了就显示标识）。
+    pub relation_types: Vec<String>,
 }
 
 /// 一个实体类型怎么显示。
@@ -51,6 +53,13 @@ fn entity_types() -> Vec<EntityTypeLabel> {
                 secret: kind.is_secret(),
             })
         })
+        .collect()
+}
+
+fn relation_types() -> Vec<String> {
+    RelationType::ALL
+        .iter()
+        .filter_map(|kind| Some(serde_json::to_value(kind).ok()?.as_str()?.to_string()))
         .collect()
 }
 
@@ -88,6 +97,7 @@ pub(crate) fn display_rules() -> DisplayRules {
         names: ranges(escape_in_name),
         content: ranges(escape_in_content),
         entity_types: entity_types(),
+        relation_types: relation_types(),
     }
 }
 
@@ -174,5 +184,23 @@ mod tests {
                 .iter()
                 .all(|label| !label.name.is_empty() && !label.id.is_empty())
         );
+    }
+
+    /// 关系类型的标识随本体走，中文名在界面的文案表里：每个标识都要有一条，否则实体页只能显示标识。
+    #[test]
+    fn grf_001_gui_relation_types_cover_the_ontology_and_have_names() {
+        let codes = display_rules().relation_types;
+        assert_eq!(
+            codes.len(),
+            clairmap_contracts::ontology::RelationType::ALL.len()
+        );
+        assert_eq!(codes.first().map(String::as_str), Some("has_endpoint"));
+        let messages = include_str!("../ui/src/lib/messages/zh-CN.ts");
+        for code in &codes {
+            assert!(
+                messages.contains(&format!("\"relation.type.{code}\": ")),
+                "界面文案缺少关系类型 {code} 的中文名"
+            );
+        }
     }
 }
