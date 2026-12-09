@@ -26,12 +26,19 @@
   let detail = $state<ProjectDetail | null>(null);
   let batches = $state<BatchList | null>(null);
   let extract = $state<ExtractStatus | null>(null);
+  // extract.status 在调试构建下要几秒：这期间先放一张占位卡片（走查时卡片迟迟不出现）。
+  let extractLoading = $state(false);
   const mentionCounts = $derived([...(extract?.mentions ?? [])].filter((entry) => entry.count > 0).sort((a, b) => b.count - a.count));
   const extractFailed = $derived(extract?.tasks.find((task) => task.state === "failed")?.count ?? 0);
 
   async function loadExtract(): Promise<void> {
     if (available("extract.status")) {
-      extract = (await call<ExtractStatus>("extract.status", withProject({}))).data ?? null;
+      extractLoading = true;
+      try {
+        extract = (await call<ExtractStatus>("extract.status", withProject({}))).data ?? null;
+      } finally {
+        extractLoading = false;
+      }
     }
   }
 
@@ -182,6 +189,11 @@
             {/if}
           {/if}
         </div>
+      </section>
+    {:else if extractLoading}
+      <section class="card">
+        <div class="card-head"><h2>{t("overview.extract")}</h2></div>
+        <div class="muted">{t("overview.extract.loading")}</div>
       </section>
     {/if}
 

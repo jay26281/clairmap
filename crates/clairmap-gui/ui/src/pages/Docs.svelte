@@ -60,6 +60,8 @@
   // 窗口宽度的断点（第 4.3 节）：检视器打开时总是占自己的一栏、挤窄阅读区（走查发现盖在详情上会截掉正文）；
   // ≥ 1440 三栏用宽一些的尺寸。< 960 不会出现（最小窗口 960）。
   const inspectorSide = $derived(width >= 1440);
+  // < 1180 打开文档后列表收起、阅读区占满（阅读器上有“返回”）：走查时 960 上下三栏并排把正文挤到一行三四个字。
+  const stacked = $derived(selected !== null && width < 1180);
   const filtered = $derived(
     Boolean(filters.kind || filters.status?.length || filters.type?.length || filters.source || filters.name),
   );
@@ -220,8 +222,8 @@
 
 <svelte:window bind:innerWidth={width} />
 
-<div class="list-detail" class:with-inspector={selected !== null && app.inspectorOpen} class:inspector-side={inspectorSide}>
-  <section class="list-pane">
+<div class="list-detail" class:with-inspector={selected !== null && app.inspectorOpen} class:inspector-side={inspectorSide} class:stacked>
+  <section class="list-pane" hidden={stacked}>
     <div class="list-head">
       <h1>{t("docs.title")}{#if view === "docs" && list}<span class="count">{list.page.total}</span>{/if}</h1>
       {#if available("note.add")}
@@ -328,7 +330,7 @@
   <section class="detail-pane">
     {#if selected}
       {#key selected}
-        <DocView id={selected} onClose={width < 1180 ? closeDoc : undefined} />
+        <DocView id={selected} onClose={stacked ? closeDoc : undefined} />
       {/key}
     {:else}
       <div class="empty center">{t("docs.select")}</div>

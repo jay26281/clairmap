@@ -469,6 +469,19 @@ button.primary kbd {
   grid-template-columns: minmax(280px, 360px) minmax(0, 1fr) 320px;
 }
 
+/* 窄窗口打开文档后列表收起（Docs.svelte 的 stacked）。 */
+.list-detail.stacked {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.list-detail.stacked.with-inspector {
+  grid-template-columns: minmax(0, 1fr) 280px;
+}
+
+.list-pane[hidden] {
+  display: none;
+}
+
 .list-pane {
   min-height: 0;
   overflow: auto;
@@ -1399,6 +1412,23 @@ mark.find.current {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 6px;
+}
+
+/* 阅读区窄（窄窗口又开着检视器）时目录放到正文上方，不占一栏。 */
+.detail-pane {
+  container-type: inline-size;
+}
+
+@container (max-width: 720px) {
+  .doc-body.with-outline {
+    display: block;
+  }
+
+  .doc-body.with-outline .r-outline {
+    position: static;
+    max-height: 180px;
+    margin-bottom: 12px;
+  }
 }
 
 /* 查找条打开时它固定在顶部，目录让到它下面 */

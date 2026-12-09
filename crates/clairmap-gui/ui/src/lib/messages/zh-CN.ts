@@ -535,6 +535,8 @@ export const zhCN = {
   "rules.packs": "规则包（{count}）",
   "rules.enable": "启用",
   "rules.disable": "停用",
+  "rules.enable.named": "启用 {name}",
+  "rules.disable.named": "停用 {name}",
   "rules.unsigned": "未签名",
   "rules.invalid": "加载失败，已停用",
   "rules.warnings": "{count} 条告警",
@@ -575,5 +577,6 @@ export const zhCN = {
   "doc.overlay.unsupported": "这个界面组件不支持文字高亮，叠加层不可用",
   "overview.extract": "抽取",
   "overview.extract.rules": "规则与词典",
+  "overview.extract.loading": "正在统计…",
   "overview.extract.documents": "已抽取 {count} 份文档；按类型的提及数：",
 } as const;

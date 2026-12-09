@@ -188,6 +188,7 @@
         checked={pack.enabled}
         disabled={busy || readOnly || pack.invalid || !available(pack.enabled ? "rule.disable" : "rule.enable")}
         title={pack.enabled ? t("rules.disable") : t("rules.enable")}
+        aria-label={t(pack.enabled ? "rules.disable.named" : "rules.enable.named", { name: pack.name })}
         onchange={() => toggle(pack.id, pack.enabled)}
       />
       <button type="button" class="link rule-name" onclick={() => select(openPack === pack.id ? null : pack.id)}>
@@ -209,6 +210,7 @@
               checked={rule.enabled}
               disabled={busy || readOnly || !pack.enabled || !available(rule.enabled ? "rule.disable" : "rule.enable")}
               title={rule.enabled ? t("rules.disable") : t("rules.enable")}
+              aria-label={t(rule.enabled ? "rules.disable.named" : "rules.enable.named", { name: rule.name })}
               onchange={() => toggle(rule.reference, rule.enabled)}
             />
             <button type="button" class="link rule-name" onclick={() => select(target === rule.reference ? pack.id : rule.reference)}>
