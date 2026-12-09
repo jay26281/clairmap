@@ -339,7 +339,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .sample(sample_cancel_all),
         CommandSpec::engine(
             "llm.candidates",
-            "查看一个文档的语义分析候选（带原文位置、模型与模板版本；还没进入提及层）",
+            "查看一个文档的语义分析候选（带原文位置、模型与模板版本；完整生产抽取的合规软实体另发布为提及）",
             |engine, params: LlmCandidatesParams| llm_candidates(engine, &params).map(Reply::ok),
         )
         .args(CANDIDATES_ARGS)

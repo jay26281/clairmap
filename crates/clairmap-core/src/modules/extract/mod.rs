@@ -50,6 +50,7 @@ mod dict;
 mod projection;
 mod ruleset;
 mod run;
+mod source;
 mod status;
 mod store;
 
@@ -83,6 +84,10 @@ pub(crate) use self::run::{
 pub(crate) use self::status::{
     MENTION_MASK, document_extraction, mention_cursor_is_valid, mention_detail, mention_page,
     mention_show_output, status,
+};
+
+pub(crate) use self::source::{
+    ModelPartition, SourceMention, SourceReplacement, allows_model_mention, replace_source_mentions,
 };
 
 use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};

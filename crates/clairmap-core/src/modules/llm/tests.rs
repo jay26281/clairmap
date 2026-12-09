@@ -469,6 +469,102 @@ const NOTE: &str = "信息中心的张三负责OA系统的运维。";
 // 端到端
 // ---------------------------------------------------------------------------------------------
 
+// REQ: LLM-004, LLM-010, EXT-010
+#[test]
+fn llm_004_llm_010_ext_010_mention_replacement_is_source_scoped() {
+    use clairmap_contracts::extract_cmd::{ExtractSummary, MentionDetail, MentionList};
+    const RAW: &str = "网络运维部";
+    let server = FakeServer::start(|_, index| {
+        openai_stream(if index == 1 {
+            r#"{"entities":[]}"#
+        } else {
+            r#"{"entities":[{"type":"department","text":"网络运维部"}]}"#
+        })
+    });
+    let (_env, engine) = env_and_engine();
+    let add = |name: &str, model: &str, tier: &str| {
+        ok::<LlmConfigAddResult>(
+            &engine,
+            "llm.config-add",
+            json!({
+                "name": name, "protocol": "openai", "base_url": server.base_url(),
+                "model": model, "tier": tier,
+            }),
+        );
+    };
+    add("small", "fake-small", "1A");
+    add("other", "fake-other", "1B");
+    let document = note_with_text(&engine, "　 部门：网络运维部");
+    let rule_run = || ok::<ExtractSummary>(&engine, "extract.run", json!({"doc": document}));
+    let model_run = |name: &str| {
+        let result: LlmRunReport = ok(
+            &engine,
+            "llm.run",
+            json!({
+                "task": "note_extract", "document": document, "config": name,
+            }),
+        );
+        assert_eq!(result.results[0].job.state, "done");
+    };
+    let rows = |retired: bool| {
+        ok::<MentionList>(
+            &engine,
+            "mention.list",
+            json!({
+                "doc": document, "include_retired": retired,
+            }),
+        )
+        .items
+    };
+    rule_run();
+    let original = rows(false);
+    assert_eq!(original.len(), 1);
+    model_run("small");
+    let both = rows(false);
+    assert_eq!(both.len(), 2);
+    let model = both
+        .iter()
+        .find(|row| row.id != original[0].id)
+        .expect("另一来源");
+    assert!(model.raw == RAW && model.span == original[0].span);
+    let detail: MentionDetail = ok(&engine, "mention.show", json!({"id": model.id}));
+    assert_eq!(detail.mention.extractor.id, "clairmap.llm");
+    assert_eq!(detail.mention.extractor.version, "1");
+    assert_eq!(
+        detail.mention.extractor.rule.as_deref(),
+        Some("note_extract.entities")
+    );
+    assert_eq!(detail.mention.pack_version.as_deref(), Some("1"));
+    assert_eq!(detail.mention.confidence, 0.4);
+    assert!(
+        detail
+            .mention
+            .attributes
+            .iter()
+            .any(|a| a.name == "tier" && a.value == "1A")
+    );
+    rule_run();
+    assert!(rows(false).iter().any(|row| row.id == model.id));
+    model_run("small");
+    assert_eq!(rows(false).len(), 1);
+    assert!(
+        rows(true)
+            .iter()
+            .any(|row| row.id == model.id && row.retired)
+    );
+    model_run("other");
+    assert_eq!(rows(false).len(), 2);
+    let detail: MentionDetail = ok(&engine, "mention.show", json!({"id": model.id}));
+    assert!(!detail.retired);
+    assert!(
+        detail
+            .mention
+            .attributes
+            .iter()
+            .any(|a| a.name == "model" && a.value == "fake-other")
+    );
+}
+
 /// OpenAI 兼容协议：Key 经一次性输入保存、只出现在请求头里；关思考、JSON Schema 约束；资料只在用户消息里；候选带出处与
 /// 模板版本；编造的实体与只由规则抽取的类型被落地校验拒绝；每次调用记审计（配置名、去向、复核的地址类别），没有资料与 Key。
 /// 配置为 2 档（1 档不抽关系，见 `llm_004_tier_one_extracts_entities_only`），以便同时覆盖关系的落地校验。
