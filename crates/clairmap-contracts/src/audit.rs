@@ -157,6 +157,8 @@ pub enum AuditAction {
     LlmQueueChange,
     /// 项目检索索引的长操作（ADR-0044 D142）；不含查询或索引文本。
     SearchIndex,
+    /// 显式跨项目检索的全局审计，只记范围和计数（PRJ-010）。
+    SearchAll,
 }
 
 /// 结果。
