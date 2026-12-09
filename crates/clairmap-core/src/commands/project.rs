@@ -481,6 +481,7 @@ pub(super) fn command_error(error: ProjectError) -> CommandError {
         ProjectError::Db(DbError::Busy { .. }) => {
             "另一个进程正在写项目库（另一个 clairmap 命令、备份软件或杀毒软件）：稍后重试；没有任何内容被判定为损坏"
         }
+        ProjectError::Db(DbError::OpConflict) => "等检索索引维护结束后重试",
         ProjectError::ImportRunning { .. } => {
             "等导入结束后重试，或确认导入进程已退出（运行 clairmap batch list 看批次是否仍在运行）"
         }

@@ -1,0 +1,16 @@
+{
+  "$id": "urn:clairmap:schema:cli.search-index-status-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "project": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "IndexStatusParams",
+  "type": "object"
+}

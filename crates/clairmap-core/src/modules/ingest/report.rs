@@ -693,3 +693,7 @@ pub(super) fn document_provenance(
         }))
     })?
 }
+
+pub(super) fn resolve_document_id(view: &Query<'_>, selector: &str) -> Result<String, IngestError> {
+    resolve_document(view, selector).map(|row| row.document_id)
+}

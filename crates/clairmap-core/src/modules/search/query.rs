@@ -1,0 +1,414 @@
+//! 查询从行键降序的候选推进；匹配、去重、披露在同一个库快照中完成。
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::time::Instant;
+
+use clairmap_contracts::search::*;
+
+use crate::infra::db::{Query, SqlError};
+use crate::modules::{ingest, note, parse};
+
+use super::{literal, source, store};
+
+const MAX_ROWS: u32 = 20_000;
+const MAX_DECODED: usize = 32 * 1024 * 1024;
+const MAX_OUTPUT: usize = 1024 * 1024;
+const PAGE: u32 = 16;
+
+pub(crate) struct Request<'a> {
+    pub project: &'a str,
+    pub doc: Option<&'a str>,
+    pub query: &'a str,
+    pub limit: usize,
+    pub masked: bool,
+    pub deadline: Instant,
+}
+
+pub(crate) struct ResultPage {
+    pub data: SearchText,
+    /// 当 SQLite 在一页中间被取消时，已验证结果仍可交付。
+    seen: HashSet<Identity>,
+    output: usize,
+}
+
+impl ResultPage {
+    pub(crate) fn new(r: &Request<'_>, index: IndexStatus, no_effective_ir: Option<bool>) -> Self {
+        let state = match index.state {
+            IndexState::Unbuilt => SearchProjectState::Unbuilt,
+            IndexState::Building => SearchProjectState::Building,
+            IndexState::Incompatible => SearchProjectState::Incompatible,
+            IndexState::Ready if index.pending != 0 || index.failed != 0 => {
+                SearchProjectState::Lagging
+            }
+            IndexState::Ready => SearchProjectState::Searched,
+        };
+        Self {
+            data: SearchText {
+                scope: SearchScope::Project,
+                hits: Vec::new(),
+                projects: vec![SearchProject {
+                    project_id: r.project.to_owned(),
+                    state,
+                    index,
+                    masked: r.masked,
+                    budget: false,
+                    no_effective_ir,
+                }],
+                not_visited_projects: 0,
+                truncated: false,
+                more: None,
+            },
+            seen: HashSet::new(),
+            output: 1024,
+        }
+    }
+
+    pub(crate) fn truncate(&mut self) {
+        self.data.truncated = true;
+        let status = &mut self.data.projects[0];
+        status.budget = true;
+        if matches!(status.state, SearchProjectState::Searched) {
+            status.state = SearchProjectState::Budget;
+        }
+    }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum Identity {
+    Block(String, u32, u32),
+    Name(String, SearchField, String),
+    Member(String, String, SearchField, String),
+    Source(String, SearchField, String),
+    Note(String),
+}
+
+pub(crate) fn run(
+    view: &Query<'_>,
+    r: &Request<'_>,
+    output: &mut ResultPage,
+) -> Result<(), SqlError> {
+    let Some(state) = store::state(view)? else {
+        return Ok(());
+    };
+    if !matches!(state.phase, IndexState::Ready | IndexState::Building) {
+        return Ok(());
+    }
+    let phrase = literal::phrase(r.query);
+    let mut before = i64::MAX;
+    let mut rows = 0;
+    let mut decoded = 0_usize;
+    let mut alive = HashMap::new();
+    let mut generations = HashMap::new();
+    loop {
+        if rows >= MAX_ROWS || decoded >= MAX_DECODED || Instant::now() >= r.deadline {
+            output.truncate();
+            return Ok(());
+        }
+        let page = store::candidates(
+            view,
+            &state.epoch,
+            &phrase,
+            before,
+            PAGE.min(MAX_ROWS - rows),
+        )?;
+        if page.is_empty() {
+            if matches!(output.data.projects[0].state, SearchProjectState::Searched) {
+                output.data.more = Some(false);
+            }
+            return Ok(());
+        }
+        for m in page {
+            rows += 1;
+            before = m.rid;
+            decoded = decoded.saturating_add(m.note.as_ref().map_or(0, String::len) + 128);
+            if Instant::now() >= r.deadline || decoded >= MAX_DECODED {
+                output.truncate();
+                return Ok(());
+            }
+            if !m.visible || r.doc.is_some_and(|d| d != m.document) {
+                continue;
+            }
+            let live = if let Some(live) = alive.get(&m.document) {
+                *live
+            } else {
+                let live = ingest::search_document(view, &m.document)?;
+                alive.insert(m.document.clone(), live);
+                live
+            };
+            if !live {
+                continue;
+            }
+            let block = !m.version.is_empty() && m.field != SearchField::NoteText;
+            let generation = if block {
+                let cached = if let Some(generation) = generations.get(&m.document) {
+                    *generation
+                } else {
+                    let generation = parse::search_generation(view, &m.document)?;
+                    generations.insert(m.document.clone(), generation);
+                    generation
+                };
+                if cached != Some(m.version.parse().map_err(|_| SqlError::row_shape(0))?) {
+                    continue;
+                }
+                cached
+            } else {
+                None
+            };
+            let Some(mut checked) = check(view, &m, generation)? else {
+                continue;
+            };
+            if m.field != SearchField::NoteText {
+                decoded = decoded.saturating_add(checked.text.len());
+            }
+            if decoded >= MAX_DECODED {
+                output.truncate();
+                return Ok(());
+            }
+            let base = if m.field == SearchField::NoteText {
+                m.start
+            } else {
+                0
+            };
+            let raw = checked
+                .text
+                .get(
+                    m.start - base
+                        ..m.end
+                            .checked_sub(base)
+                            .ok_or_else(|| SqlError::row_shape(0))?,
+                )
+                .ok_or_else(|| SqlError::row_shape(0))?;
+            let local = literal::find(raw, r.query).ok_or_else(|| SqlError::row_shape(0))?;
+            let found = m.start + local.start..m.start + local.end;
+            if output.seen.contains(&checked.key) {
+                continue;
+            }
+            if output.data.hits.len() == r.limit {
+                output.data.more = Some(true);
+                return Ok(());
+            }
+            if checked.kind == SearchKind::Source {
+                let Some(provenance_id) = representative(view, &m, &checked.text, r.deadline)?
+                else {
+                    output.truncate();
+                    return Ok(());
+                };
+                checked.location = SearchLocation::Provenance { provenance_id };
+            }
+            let hit = SearchHit {
+                project_id: r.project.to_string(),
+                document_id: m.document,
+                kind: checked.kind,
+                field: m.field,
+                masked: r.masked,
+                location: checked.location,
+                locator: if r.masked { None } else { checked.locator },
+                excerpt: if r.masked {
+                    None
+                } else {
+                    Some(excerpt(
+                        &checked.text,
+                        base,
+                        found.clone(),
+                        m.field == SearchField::NoteText && checked.cut,
+                    ))
+                },
+                matched: (!r.masked).then_some(ByteRange {
+                    start: found.start,
+                    end: found.end,
+                }),
+            };
+            output.output += serde_json::to_vec(&hit)
+                .map_err(|_| SqlError::row_shape(0))?
+                .len()
+                + 1;
+            if output.output > MAX_OUTPUT {
+                output.truncate();
+                return Ok(());
+            }
+            output.seen.insert(checked.key);
+            output.data.hits.push(hit);
+        }
+    }
+}
+
+struct Checked {
+    key: Identity,
+    kind: SearchKind,
+    location: SearchLocation,
+    text: String,
+    locator: Option<clairmap_contracts::ir::Locator>,
+    cut: bool,
+}
+
+fn check(
+    view: &Query<'_>,
+    m: &store::Mapping,
+    generation: Option<u32>,
+) -> Result<Option<Checked>, SqlError> {
+    use SearchField::*;
+    if m.field == NoteText {
+        let Some(version) = note::search_version(view, &m.document, None)? else {
+            return Ok(None);
+        };
+        if version.note_id != m.source || version.version_id != m.version {
+            return Ok(None);
+        }
+        let cut = note::search_size(view, &m.document)?.is_some_and(|n| n > m.end as u64);
+        return Ok(Some(Checked {
+            key: Identity::Note(m.document.clone()),
+            kind: SearchKind::NoteText,
+            location: SearchLocation::Note {
+                note_id: version.note_id,
+                version_id: version.version_id,
+            },
+            text: m.note.clone().ok_or_else(|| SqlError::row_shape(0))?,
+            locator: None,
+            cut,
+        }));
+    }
+    if let Some(generation) = generation {
+        let Some(block) =
+            parse::ir_blocks_after(view, &m.document, generation, m.ordinal.checked_sub(1), 1)?
+                .pop()
+                .filter(|b| b.seq == m.ordinal && b.block_id == m.source)
+        else {
+            return Err(SqlError::row_shape(0));
+        };
+        let (fields, locator) = source::block_fields(view, &m.document, block)?;
+        let Some((_, text)) = fields
+            .into_iter()
+            .flatten()
+            .find(|(field, _)| *field == m.field)
+        else {
+            return Ok(None);
+        };
+        let kind = if m.field == MemberPath {
+            SearchKind::FileName
+        } else {
+            SearchKind::Body
+        };
+        let location = SearchLocation::Block {
+            generation,
+            block_seq: m.ordinal,
+            page: locator.page,
+            line_start: locator.line_start,
+            line_end: locator.line_end,
+        };
+        return Ok(Some(Checked {
+            key: Identity::Block(m.document.clone(), generation, m.ordinal),
+            kind,
+            location,
+            text,
+            locator: Some(locator),
+            cut: false,
+        }));
+    }
+    let Some(origin) = ingest::search_provenance(view, &m.document, &m.source)? else {
+        return Ok(None);
+    };
+    if origin.note && note::search_version(view, &m.document, Some(&origin.id))?.is_none() {
+        return Ok(None);
+    }
+    let member = origin.member;
+    let member_path = origin.member_path.clone();
+    let Some(text) = source::provenance_fields(origin)
+        .into_iter()
+        .find_map(|(f, value)| (f == m.field).then_some(value).flatten())
+    else {
+        return Err(SqlError::row_shape(0));
+    };
+    let (kind, key) = if matches!(m.field, FileName | MemberPath) {
+        let key = if member {
+            Identity::Member(
+                m.document.clone(),
+                member_path.unwrap_or_default(),
+                m.field,
+                text.clone(),
+            )
+        } else {
+            Identity::Name(m.document.clone(), m.field, text.clone())
+        };
+        (SearchKind::FileName, key)
+    } else {
+        (
+            SearchKind::Source,
+            Identity::Source(m.document.clone(), m.field, text.clone()),
+        )
+    };
+    Ok(Some(Checked {
+        key,
+        kind,
+        location: SearchLocation::Provenance {
+            provenance_id: m.source.clone(),
+        },
+        text,
+        locator: None,
+        cut: false,
+    }))
+}
+
+/// 不把历史笔记出处当代表，也不在预算见底时随意换用更大的 ID。
+fn representative(
+    view: &Query<'_>,
+    m: &store::Mapping,
+    text: &str,
+    deadline: Instant,
+) -> Result<Option<String>, SqlError> {
+    use ingest::SearchSourceColumn as Column;
+    let column = match m.field {
+        SearchField::Source => Column::Source,
+        SearchField::OriginUrl => Column::Origin,
+        SearchField::ReferrerUrl => Column::Referrer,
+        _ => return Err(SqlError::row_shape(0)),
+    };
+    let mut after = String::new();
+    while Instant::now() < deadline {
+        let page = ingest::search_equivalent_sources(
+            view,
+            &m.document,
+            column,
+            text,
+            after.as_str()..=m.source.as_str(),
+            32,
+        )?;
+        if page.is_empty() {
+            // 本候选已经验证有效，本身也应出现在这一组。
+            return Err(SqlError::row_shape(0));
+        }
+        for (id, is_note) in page {
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            if !is_note || note::search_version(view, &m.document, Some(&id))?.is_some() {
+                return Ok(Some(id));
+            }
+            after = id;
+        }
+    }
+    Ok(None)
+}
+
+fn excerpt(text: &str, base: usize, found: Range<usize>, tail_cut: bool) -> SearchExcerpt {
+    let local = found.start - base..found.end - base;
+    let spare = 320 - text[local.clone()].chars().count();
+    let start = text[..local.start]
+        .char_indices()
+        .rev()
+        .take(spare / 2)
+        .last()
+        .map_or(local.start, |(i, _)| i);
+    let after = spare - text[start..local.start].chars().count();
+    let end = text[local.end..]
+        .char_indices()
+        .nth(after)
+        .map_or(text.len(), |(i, _)| local.end + i);
+    SearchExcerpt {
+        text: text[start..end].to_string(),
+        start: base + start,
+        end: base + end,
+        cut_before: base + start != 0,
+        cut_after: end != text.len() || tail_cut,
+    }
+}

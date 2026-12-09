@@ -62,7 +62,9 @@ mod pipeline;
 mod report;
 mod request;
 mod resume;
+mod search_facts;
 mod store;
+pub(crate) use search_facts::*;
 #[cfg(test)]
 mod tests;
 mod walk;
