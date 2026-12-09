@@ -1,0 +1,142 @@
+//! 关系的只读查询契约（ADR-0045）。资料字段不写入日志，不作为 HTML 渲染。
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::entity::{GraphEvidence, ProjectionStatus};
+use crate::ontology::{AttributePair, EntityType, RelationType, Source, Status};
+
+/// `relation list` 的参数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RelationListParams {
+    /// 命令级项目覆盖；缺省为当前项目。
+    #[serde(default)]
+    pub project: Option<String>,
+    /// 仅列指定类型的关系。
+    #[serde(default, rename = "type")]
+    pub relation_type: Option<RelationType>,
+    /// 匹配任一端点，可用已并入实体的完整 ID。
+    #[serde(default)]
+    pub entity: Option<String>,
+    /// 筛选关系自己的证据，而不是端点的所有文档；可用文档 ID 或前缀。
+    #[serde(default)]
+    pub doc: Option<String>,
+    /// 仅列指定状态；缺省列候选与已确认。
+    #[serde(default)]
+    pub state: Option<Status>,
+    /// 将退役项纳入查询。
+    #[serde(default)]
+    pub include_retired: bool,
+    /// 正整数，缺省 50；超过 1000 按 1000。
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    pub limit: Option<u32>,
+    /// 上一页的游标；缺省从头开始。
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+/// `relation show` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RelationShowParams {
+    /// 命令级项目覆盖；缺省为当前项目。
+    #[serde(default)]
+    pub project: Option<String>,
+    /// 完整关系 ID；也可查询历史关系。
+    pub id: String,
+    /// 正整数，缺省 50；超过 1000 按 1000。
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    pub limit: Option<u32>,
+    /// 上一页的证据游标。
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RelationList {
+    pub items: Vec<RelationSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    pub projection: ProjectionStatus,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RelationShow {
+    pub relation: RelationSummary,
+    /// 仅返回该关系允许展示的属性，作为不可信文本处理。
+    #[schemars(extend("x-untrusted" = true))]
+    pub attributes: Vec<AttributePair>,
+    pub evidence: Vec<GraphEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    pub projection: ProjectionStatus,
+}
+
+/// 每条带独立证据的关系保留自己的 ID，规范端点改变不会改发 ID。
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RelationSummary {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub relation_type: RelationType,
+    pub from: RelationEndpoint,
+    pub to: RelationEndpoint,
+    pub state: Status,
+    /// 去重后的证据来源集合。
+    pub sources: Vec<Source>,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub confidence: f32,
+    pub evidence_count: u64,
+    pub retired: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RelationEndpoint {
+    /// 端点的规范实体 ID。
+    pub id: String,
+    #[serde(rename = "type")]
+    pub entity_type: EntityType,
+    /// 显示标签，可能含明文凭据；仅按不可信文本显示。
+    #[schemars(extend("x-untrusted" = true))]
+    pub label: String,
+}
+
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::{cli::ENVELOPE_VERSION as V, contract};
+    vec![
+        contract::<RelationListParams>("cli.relation-list-params", V),
+        contract::<RelationList>("cli.relation-list", V),
+        contract::<RelationShowParams>("cli.relation-show-params", V),
+        contract::<RelationShow>("cli.relation-show", V),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn arc_007_relation_query_uses_type_and_has_no_masking_flags() {
+        let params: RelationListParams = serde_json::from_value(json!({
+            "type": "has_endpoint", "doc": "doc_12", "entity": "ent_1234"
+        }))
+        .expect("关系列表参数");
+        assert_eq!(params.relation_type, Some(RelationType::HasEndpoint));
+        let wire = serde_json::to_value(params).expect("关系列表参数序列化");
+        assert_eq!(wire["type"], json!("has_endpoint"));
+        assert!(wire.get("relation_type").is_none());
+        assert!(serde_json::from_value::<RelationShowParams>(json!({"id": "rel_1"})).is_ok());
+        assert!(
+            serde_json::from_value::<RelationShowParams>(json!({"id": "rel_1", "reveal": true}))
+                .is_err()
+        );
+    }
+}
