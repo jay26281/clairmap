@@ -33,7 +33,7 @@
     },
     "query": {
       "default": null,
-      "description": "普通关键词；搜秘密值请用 --stdin。",
+      "description": "作为位置参数输入的关键词。",
       "type": [
         "string",
         "null"

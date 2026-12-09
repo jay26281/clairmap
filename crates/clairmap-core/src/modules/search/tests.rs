@@ -28,6 +28,13 @@ fn ok(engine: &Engine, name: &str, params: Value) -> Value {
     reply.data
 }
 
+/// 自动维护只尽力跑一小段；验证命中前显式结清夹具产生的待办。
+fn complete_index(engine: &Engine, params: Value) {
+    let run = ok(engine, "search.index-run", params);
+    assert_eq!(run["index"]["state"], "ready");
+    assert_eq!(run["remaining"], 0, "测试夹具的索引待办尚未结清");
+}
+
 #[test]
 fn sch_001_project_searches_metadata_and_note_without_parsing_and_masks() {
     let env = Env::new();
@@ -54,6 +61,7 @@ fn sch_001_project_searches_metadata_and_note_without_parsing_and_masks() {
         "note.add",
         json!({"text": body, "source": "访谈两字", "no_parse": true}),
     );
+    complete_index(&engine, json!({}));
     let data = ok(&engine, "search.text", json!({"query": "两字"}));
     assert_eq!(data["projects"][0]["state"], "searched");
     assert_eq!(data["hits"].as_array().unwrap().len(), 3);
@@ -187,12 +195,7 @@ fn sch_001_prj_006_archive_maintenance_reserves_before_open_and_can_resume() {
         .unwrap_err();
     assert_eq!(error.code, clairmap_contracts::cli::ErrorCode::Conflict);
     drop(reservation);
-    let run = ok(
-        &engine,
-        "search.index-run",
-        json!({"project": id, "rebuild": true}),
-    );
-    assert_eq!(run["index"]["state"], "ready");
+    complete_index(&engine, json!({"project": id, "rebuild": true}));
     let text = ok(
         &engine,
         "search.text",
@@ -326,7 +329,7 @@ fn real_worker(worker: std::path::PathBuf, models: Option<&std::path::Path>) {
         );
         parse::run_parse(&session, &request, &vault, &ids, &inputs, &mut broker).expect("真实解析");
     });
-    ok(&engine, "search.index-run", json!({}));
+    complete_index(&engine, json!({}));
     let body = |q| {
         ok(&engine, "search.text", json!({"query": q}))["hits"]
             .as_array()
@@ -437,7 +440,7 @@ fn sch_001_search_keeps_success_across_blocked_and_replaces_on_empty_success() {
         AttemptResult::Done,
         vec![block(format!("{}中英文：Ab.C", "字".repeat(8191)))],
     );
-    ok(&engine, "search.index-run", json!({}));
+    complete_index(&engine, json!({}));
     let search = |q: &str| ok(&engine, "search.text", json!({"query": q}));
     assert_eq!(search("中英文：ab.c")["hits"].as_array().unwrap().len(), 1);
     assert_eq!(search("app.user")["hits"][0]["field"], "key");
@@ -459,7 +462,7 @@ fn sch_001_search_keeps_success_across_blocked_and_replaces_on_empty_success() {
     let stale = search("中英文");
     assert_eq!(stale["projects"][0]["state"], "lagging");
     assert!(stale["hits"].as_array().unwrap().is_empty());
-    ok(&engine, "search.index-run", json!({}));
+    complete_index(&engine, json!({}));
     assert_eq!(search("随手记")["hits"][0]["kind"], "note_text");
     assert!(search("中英文")["hits"].as_array().unwrap().is_empty());
 }
