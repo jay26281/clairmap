@@ -631,7 +631,7 @@ pub(crate) fn enqueue(
                 if document.has_table() {
                     list.push(LlmTask::HeaderMap);
                 }
-                if document.is_note {
+                if document.is_note && document.chars() <= note_max {
                     list.push(LlmTask::NoteExtract);
                 } else if params.document.is_some() || params.all {
                     list.push(LlmTask::BlockExtract);
@@ -1280,8 +1280,10 @@ fn process(
     );
     let partition = match job.task {
         LlmTask::HeaderMap => Some(ModelPartition::Header),
-        LlmTask::NoteExtract if document.is_note => Some(ModelPartition::Note),
-        LlmTask::BlockExtract if !document.is_note => Some(ModelPartition::Text),
+        LlmTask::NoteExtract | LlmTask::BlockExtract if document.is_note => {
+            Some(ModelPartition::Note)
+        }
+        LlmTask::BlockExtract => Some(ModelPartition::Text),
         _ => None,
     };
     let publish = state == store::DONE && gave_up == 0 && !job.relation_eval && !job.compact_eval;
@@ -1302,16 +1304,11 @@ fn process(
             && let Some(partition) = partition
             && store::job(&tx.query_view(), &job.job_id)?
                 .is_some_and(|current| current.state == store::RUNNING)
-            && !store::latest_job_for(
+            && !store::newer_publication_exists(
                 &tx.query_view(),
-                &job.document_id,
-                job.task,
-                Some(&job.job_id),
-                true,
+                job,
+                partition == ModelPartition::Note,
             )?
-            .is_some_and(|latest| {
-                (latest.created_hlc, &latest.job_id) > (job.created_hlc, &job.job_id)
-            })
             && !extract::replace_source_mentions(
                 tx,
                 SourceReplacement {

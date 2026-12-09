@@ -211,6 +211,20 @@ pub(crate) fn latest_job_for(
     )
 }
 
+/// 短笔记和按文件处理的长笔记写同一分区；较旧的另一任务不能覆盖较新的发布。
+pub(crate) fn newer_publication_exists(
+    view: &Query<'_>,
+    job: &JobRow,
+    note: bool,
+) -> Result<bool, SqlError> {
+    view.query_opt(
+        "SELECT 1 FROM llm_job WHERE document_id = ?1 AND (task = ?2 OR (?3 AND task IN ('block_extract', 'note_extract'))) \
+         AND state = 'done' AND relation_eval = 0 AND compact_eval = 0 AND (created_hlc, run_id) > (?4, ?5) LIMIT 1",
+        &[Param::from(job.document_id.as_str()), Param::from(job.task.as_str()), Param::from(note), Param::from(job.created_hlc), Param::from(job.job_id.as_str())],
+        |row| row.get_i64(0),
+    ).map(|row| row.is_some())
+}
+
 /// 开始执行：写入配置、模型、模板与分块数。
 pub(crate) fn start_job(
     tx: &mut Tx<'_>,
