@@ -2,7 +2,7 @@
 
 - 状态：已接受（用户 2026-12-06 同意 G1–G6 全按建议开工）
 - 日期：2026-12-06
-- 决策编号：D101–D106
+- 决策编号：D123、D124、D103–D106（立项时编为 D101–D106；D101、D102 与 ADR-0039 的两个决策重号，2026-12-09 并入主线时改为 D123、D124，D103–D106 不变）
 - 相关需求：PLT-001、PLT-004、PLT-015、PLT-017、PRV-001、PRV-002、ING-015、LOG-007、SEC-006、SEC-011、SEC-012、ARC-005、ARC-007、ARC-010、ARC-014、NFR-007
 
 ## 背景
@@ -32,14 +32,14 @@ M1 的 CLI 已经能走通“建项目、导入、解析、预览、随手记、
 
 ## 决策
 
-### 1. 前端：Svelte 5 + TypeScript + Vite，npm 管依赖（D101）
+### 1. 前端：Svelte 5 + TypeScript + Vite，npm 管依赖（D123）
 
 1. 前端工程在 `crates/clairmap-gui/ui/`：Svelte 5、TypeScript、Vite，测试用 vitest，类型检查用 svelte-check。
 2. 依赖的版本写死：`package.json` 里不写范围，`package-lock.json` 入库，安装只用 `npm ci`。`.npmrc` 写 `ignore-scripts=true`：安装时不运行依赖自带的脚本。
 3. 界面文案外置在 `ui/src/lib/messages/zh-CN.ts`，页面里不写硬编码文案（NFR-007）；首发只有简体中文。
 4. 前端由 `cargo xtask gui-ui` 构建（`npm ci`、类型检查、测试、构建），它是 Windows 与 macOS 上 `cargo xtask ci` 的一步。npm 的位置取环境变量 `CLAIRMAP_NPM`，没设时用 PATH 上的。
 
-### 2. 界面 crate 与各平台的形态（D102）
+### 2. 界面 crate 与各平台的形态（D124）
 
 1. 新 crate `crates/clairmap-gui`，可执行文件 `clairmap-gui`；在 `xtask/src/arch.rs` 登记为适配层，在 `xtask/src/crt_static.rs` 登记为产品可执行文件。
 2. Tauri、tauri-build 与 rfd 只对 Windows 与 macOS 目标生效。Linux 上 `clairmap-gui` 是一个只说“本平台没有桌面界面”就退出的空壳：Linux 的构建与 `cargo xtask ci` 不需要 WebKitGTK，也不需要 Node.js。
