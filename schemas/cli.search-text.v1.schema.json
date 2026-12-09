@@ -1,0 +1,539 @@
+{
+  "$defs": {
+    "BBox": {
+      "additionalProperties": false,
+      "description": "坐标框，原点在左上角。",
+      "properties": {
+        "height": {
+          "description": "高度。",
+          "format": "float",
+          "type": "number"
+        },
+        "unit": {
+          "$ref": "#/$defs/BBoxUnit",
+          "description": "坐标单位。"
+        },
+        "width": {
+          "description": "宽度。",
+          "format": "float",
+          "type": "number"
+        },
+        "x": {
+          "description": "左上角横坐标。",
+          "format": "float",
+          "type": "number"
+        },
+        "y": {
+          "description": "左上角纵坐标。",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height",
+        "unit"
+      ],
+      "type": "object"
+    },
+    "BBoxUnit": {
+      "description": "坐标单位。",
+      "oneOf": [
+        {
+          "const": "pt",
+          "description": "点（PDF）。",
+          "type": "string"
+        },
+        {
+          "const": "px",
+          "description": "像素（图片）。",
+          "type": "string"
+        }
+      ]
+    },
+    "ByteRange": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "IndexState": {
+      "enum": [
+        "unbuilt",
+        "building",
+        "ready",
+        "incompatible"
+      ],
+      "type": "string"
+    },
+    "IndexStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "failed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "index_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pending": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/IndexState"
+        }
+      },
+      "required": [
+        "state",
+        "pending",
+        "failed"
+      ],
+      "type": "object"
+    },
+    "Locator": {
+      "additionalProperties": false,
+      "description": "定位信息（见 docs/specs/ir.md 第 4 节）。",
+      "properties": {
+        "bbox": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BBox"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "坐标框。"
+        },
+        "cell": {
+          "description": "单元格，A1 表示法；合并单元格写区域，如 `B3:C4`。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line_end": {
+          "description": "结束行号（含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "line_start": {
+          "description": "起始行号，从 1 开始。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "member": {
+          "description": "容器内路径或附件名。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "page": {
+          "description": "页码，从 1 开始。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "record": {
+          "description": "记录号（从 1 开始）：Windows 事件日志（`.evtx`）的事件记录号 `EventRecordID`（ADR-0036 D66 第 7 点，切片 5 新增）。\n核心计算块 ID 时 locator 按 JCS 序列化，键的次序是字典序，与本结构体里字段的先后无关。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sheet": {
+          "description": "工作表名。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slide": {
+          "description": "幻灯片序号，从 1 开始。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source_span": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Span"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "块在源文件解码后文本中的字节区间。"
+        }
+      },
+      "type": "object"
+    },
+    "SearchExcerpt": {
+      "additionalProperties": false,
+      "properties": {
+        "cut_after": {
+          "type": "boolean"
+        },
+        "cut_before": {
+          "type": "boolean"
+        },
+        "end": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string",
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "text",
+        "start",
+        "end",
+        "cut_before",
+        "cut_after"
+      ],
+      "type": "object"
+    },
+    "SearchField": {
+      "enum": [
+        "text",
+        "key",
+        "file_name",
+        "member_path",
+        "source",
+        "origin_url",
+        "referrer_url",
+        "note_text"
+      ],
+      "type": "string"
+    },
+    "SearchHit": {
+      "additionalProperties": false,
+      "properties": {
+        "document_id": {
+          "type": "string"
+        },
+        "excerpt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SearchExcerpt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "field": {
+          "$ref": "#/$defs/SearchField"
+        },
+        "kind": {
+          "$ref": "#/$defs/SearchKind"
+        },
+        "location": {
+          "$ref": "#/$defs/SearchLocation"
+        },
+        "locator": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Locator"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-untrusted": true
+        },
+        "masked": {
+          "type": "boolean"
+        },
+        "match": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ByteRange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "project_id",
+        "document_id",
+        "kind",
+        "field",
+        "masked",
+        "location"
+      ],
+      "type": "object"
+    },
+    "SearchKind": {
+      "enum": [
+        "body",
+        "file_name",
+        "source",
+        "note_text"
+      ],
+      "type": "string"
+    },
+    "SearchLocation": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "block_seq": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "generation": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "line_end": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "line_start": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "page": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "block",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "generation",
+            "block_seq"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "provenance_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "provenance",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "provenance_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "note_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "note",
+              "type": "string"
+            },
+            "version_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "note_id",
+            "version_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SearchProject": {
+      "additionalProperties": false,
+      "properties": {
+        "budget": {
+          "type": "boolean"
+        },
+        "index": {
+          "$ref": "#/$defs/IndexStatus"
+        },
+        "masked": {
+          "type": "boolean"
+        },
+        "no_effective_ir": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "project_id": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SearchProjectState"
+        }
+      },
+      "required": [
+        "project_id",
+        "state",
+        "index",
+        "masked",
+        "budget"
+      ],
+      "type": "object"
+    },
+    "SearchProjectState": {
+      "enum": [
+        "searched",
+        "unbuilt",
+        "building",
+        "lagging",
+        "incompatible",
+        "budget"
+      ],
+      "type": "string"
+    },
+    "SearchScope": {
+      "enum": [
+        "project"
+      ],
+      "type": "string"
+    },
+    "Span": {
+      "additionalProperties": false,
+      "description": "块文本内的区间：UTF-8 字节偏移，左闭右开（见 docs/specs/ir.md 第 6 节）。\n会出现在 worker 与插件的输出里，拒绝未知字段（SBX-006）。",
+      "properties": {
+        "end": {
+          "description": "结束字节偏移（不含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "起始字节偏移（含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.search-text:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "hits": {
+      "items": {
+        "$ref": "#/$defs/SearchHit"
+      },
+      "type": "array"
+    },
+    "more": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "not_visited_projects": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "projects": {
+      "items": {
+        "$ref": "#/$defs/SearchProject"
+      },
+      "type": "array"
+    },
+    "scope": {
+      "$ref": "#/$defs/SearchScope"
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "scope",
+    "hits",
+    "projects",
+    "not_visited_projects",
+    "truncated"
+  ],
+  "title": "SearchText",
+  "type": "object"
+}

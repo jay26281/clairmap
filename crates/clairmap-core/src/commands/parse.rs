@@ -857,10 +857,12 @@ pub(super) fn auto_parse(
     progress: Option<&(dyn Fn(parse::ParseProgress) + Send + Sync)>,
 ) -> Result<Option<ParseSummary>, CommandError> {
     if no_parse {
+        super::search::auto(engine, session);
         return Ok(None);
     }
     // 队列空就没有东西可消费（读不到队列长度时照常尝试）。
     if session.db.read(jobs::queued_count).unwrap_or(1) == 0 {
+        super::search::auto(engine, session);
         return Ok(None);
     }
     let outcome = match run_queue(engine, session, trigger, None, no_ocr, progress) {
@@ -886,6 +888,7 @@ pub(super) fn auto_parse(
             if let Some(notice) = notice {
                 engine.push_notices(vec![notice]);
             }
+            super::search::auto(engine, session);
             return Ok(summary);
         }
     };
@@ -895,6 +898,7 @@ pub(super) fn auto_parse(
         run_queue(engine, session, next, None, no_ocr, progress)
     });
     engine.push_notices(notices);
+    super::search::auto(engine, session);
     Ok(Some(summary))
 }
 
@@ -1343,10 +1347,12 @@ fn finish(
     if let Err(ParseError::Archived) = outcome {
         return Err(archived_denied(runtime, session));
     }
-    match outcome {
+    let result = match outcome {
         Ok(first) => Ok(success_reply(engine, session, trigger, first, resume)),
         Err(error) => failure_reply(engine, trigger, error),
-    }
+    };
+    super::search::auto(engine, session);
+    result
 }
 
 fn parse_status(engine: &Engine, params: ParseStatusParams) -> Result<ParseStatus, CommandError> {

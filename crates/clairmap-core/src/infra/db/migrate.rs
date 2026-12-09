@@ -268,6 +268,18 @@ fn with_sys<'a>(modules: &[&'a ModuleMigrations]) -> Vec<&'a ModuleMigrations> {
         .collect()
 }
 
+/// 只在从没有检索标脏义务的版本升级时排除已经打开的旧连接。
+pub(super) fn needs_search_fence(
+    core: &Core,
+    modules: &[&ModuleMigrations],
+) -> Result<bool, DbError> {
+    if !modules.iter().any(|module| module.module == "sch") {
+        return Ok(false);
+    }
+    let applied = read_applied(core)?;
+    Ok(!applied.is_empty() && !applied.contains_key("sch"))
+}
+
 /// 执行全部待迁移的步骤。`modules` 不含 `sys`（测试构建见 [`with_sys`]）。
 pub(super) fn run(core: &Core, modules: &[&ModuleMigrations]) -> Result<(), DbError> {
     let all = with_sys(modules);

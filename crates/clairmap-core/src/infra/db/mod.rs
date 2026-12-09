@@ -71,7 +71,7 @@ pub(crate) use migrate::{JOB, Migration, ModuleMigrations, SYS};
 #[allow(unused_imports)]
 pub(crate) use open::{DbKind, OpenOptions};
 #[allow(unused_imports)]
-pub(crate) use ops::{LiveTargets, OpHandle, project_has_live_ops};
+pub(crate) use ops::{IndexReservation, LiveTargets, OpHandle, project_has_live_ops};
 #[allow(unused_imports)]
 pub(crate) use registry::{META_COLUMNS, TableClass, TableSpec, lint_schema};
 #[allow(unused_imports)]
@@ -138,7 +138,14 @@ impl Db {
         // 测试：从写连接打开的那一刻起计数（迁移与启动恢复期间也算开着），打开失败时随之减去。
         #[cfg(test)]
         let live = live::LiveHandle::enter(&opts.kind);
-        let writer_conn = open::open_writer(path, key, opts.secure_delete, opts.busy_timeout)?;
+        let writer_conn = open::open_writer(
+            path,
+            key,
+            opts.secure_delete,
+            opts.busy_timeout,
+            opts.search_maintenance,
+            false,
+        )?;
         #[cfg(test)]
         let clock = match opts.wall_clock {
             Some(wall) => HlcClock::new(open::BoxedClock(wall)),
@@ -146,7 +153,7 @@ impl Db {
         };
         #[cfg(not(test))]
         let clock = HlcClock::system();
-        let core = Core {
+        let mut core = Core {
             path: path.to_path_buf(),
             kind: opts.kind,
             client_id: opts.client_id,
@@ -160,7 +167,35 @@ impl Db {
             }),
         };
 
-        migrate::run(&core, migrations)?;
+        // 用新的独占连接挡住仍打开的旧程序，保留到密文备份与迁移审计提交后。
+        // 关闭普通 writer 本身后才可抢独占锁；另一个迁移进程抢先完成时 run 会复核版本。
+        if migrate::needs_search_fence(&core, migrations)? {
+            let writer = core
+                .writer
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner);
+            // 独占连接不能与原连接同时触页；替位连接从不接触库文件或业务数据。
+            let placeholder = || rusqlite::Connection::open_in_memory().map_err(SqlError::from);
+            drop(std::mem::replace(&mut writer.conn, placeholder()?));
+            writer.conn =
+                open::open_writer(path, key, opts.secure_delete, opts.busy_timeout, true, true)?;
+            migrate::run(&core, migrations)?;
+            let writer = core
+                .writer
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner);
+            drop(std::mem::replace(&mut writer.conn, placeholder()?));
+            writer.conn = open::open_writer(
+                path,
+                key,
+                opts.secure_delete,
+                opts.busy_timeout,
+                true,
+                false,
+            )?;
+        } else {
+            migrate::run(&core, migrations)?;
+        }
         let ready = {
             let guard = core.lock_writer();
             core.auditor.ready(&Query::on_writer(&guard.conn))?
@@ -177,7 +212,7 @@ impl Db {
             #[cfg(test)]
             _live: live,
         };
-        db.warnings = db.recover_open_ops()?.warnings;
+        db.warnings = db.recover_open_ops(opts.search_maintenance)?.warnings;
         Ok(db)
     }
 

@@ -153,6 +153,7 @@ impl std::error::Error for ProjectError {
 impl OpError for ProjectError {
     fn error_class(&self) -> &'static str {
         match self {
+            Self::Db(DbError::OpConflict) => "op_conflict",
             Self::Db(_) => "db_error",
             Self::Sql(err) => err.error_class(),
             Self::Audit(_) => "audit_error",

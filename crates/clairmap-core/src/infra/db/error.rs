@@ -99,6 +99,11 @@ impl SqlError {
         self.kind
     }
 
+    /// 是否因 SQLite 数据库或卷空间不足而失败。
+    pub(crate) fn is_disk_full(&self) -> bool {
+        self.kind == SqlErrorKind::Other && (self.code & 0xff) == rusqlite::ffi::SQLITE_FULL
+    }
+
     /// 是否为约束冲突（含触发器拒绝）。
     // 只有测试使用
     #[cfg_attr(not(test), allow(dead_code))]

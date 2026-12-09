@@ -33,6 +33,10 @@ pub(crate) trait Painter: Send + Sync {
 
 /// 命令行与标准输入、进度显示之间的通道。
 pub(crate) trait Io {
+    fn stdin_is_terminal(&self) -> bool {
+        false
+    }
+
     /// 有界地读完标准输入（至多 `max` 字节）；超过上限返回 [`ReadLimitedError::TooLarge`]，不读完整个输入。
     fn read_stdin(&self, max: usize) -> Result<Zeroizing<Vec<u8>>, ReadLimitedError>;
 
@@ -52,6 +56,10 @@ pub(crate) trait Io {
 pub(crate) struct StdIo;
 
 impl Io for StdIo {
+    fn stdin_is_terminal(&self) -> bool {
+        std::io::stdin().is_terminal()
+    }
+
     fn read_stdin(&self, max: usize) -> Result<Zeroizing<Vec<u8>>, ReadLimitedError> {
         read_limited(std::io::stdin().lock(), max)
     }

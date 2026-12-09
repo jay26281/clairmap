@@ -87,6 +87,8 @@ pub(crate) struct OpenOptions {
     pub(crate) via: Via,
     /// 是否开启 `secure_delete`：global.db 必须开启（ADR-0027 第 10 条）。
     pub(crate) secure_delete: bool,
+    /// 索引维护只打开已存在的库，只恢复本动作的任务。
+    pub(super) search_maintenance: bool,
     /// 等待写锁的最长时间。
     pub(crate) busy_timeout: Duration,
     /// 迁移前备份的目录；`None` 时用库文件所在目录下的 `backups`。
@@ -105,11 +107,17 @@ impl OpenOptions {
             client_id: client_id.into(),
             via: Via::Cli,
             secure_delete,
+            search_maintenance: false,
             busy_timeout: Duration::from_secs(5),
             backup_dir: None,
             #[cfg(test)]
             wall_clock: None,
         }
+    }
+
+    pub(crate) fn for_search_maintenance(mut self) -> Self {
+        self.search_maintenance = true;
+        self
     }
 
     /// 设置系统事件的入口。
@@ -267,7 +275,10 @@ fn is_busy(err: &rusqlite::Error) -> bool {
 #[derive(Clone, Copy)]
 enum Role {
     /// 写连接：建库、切到 WAL。
-    Writer { secure_delete: bool },
+    Writer {
+        secure_delete: bool,
+        exclusive: bool,
+    },
     /// 读连接：只读打开，`query_only = ON`。
     Reader,
 }
@@ -364,15 +375,21 @@ pub(super) fn open_writer(
     key: &[u8; 32],
     secure_delete: bool,
     busy_timeout: Duration,
+    existing: bool,
+    exclusive: bool,
 ) -> Result<Connection, DbError> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-        | OpenFlags::SQLITE_OPEN_CREATE
-        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    if !existing && !exclusive {
+        flags |= OpenFlags::SQLITE_OPEN_CREATE;
+    }
     open_with(
         path,
         key,
         flags,
-        Role::Writer { secure_delete },
+        Role::Writer {
+            secure_delete,
+            exclusive,
+        },
         busy_timeout,
     )
 }
@@ -422,7 +439,18 @@ fn configure(
     let failed = |failure: Failure| failure.into_db_error(path, role);
     // 1–5. 内存安全、密钥、temp_store、递归触发器、验证密钥。SQLCipher 要求密钥是连接上的第一个操作，
     // 所以引擎检查排在后面；此时还没有任何写入，不是 SQLCipher 的构建不会留下未加密的库文件。
-    open_keyed(conn, key).map_err(failed)?;
+    open_keyed(
+        conn,
+        key,
+        matches!(
+            role,
+            Role::Writer {
+                exclusive: true,
+                ..
+            }
+        ),
+    )
+    .map_err(failed)?;
 
     // 6. 引擎：版本与 SQLCipher。这两项与密钥无关，单独报告。
     let version =
@@ -449,7 +477,7 @@ fn configure(
 }
 
 /// 步骤 1–5；失败原因由调用方映射。
-fn open_keyed(conn: &Connection, key: &[u8; 32]) -> Result<(), Failure> {
+fn open_keyed(conn: &Connection, key: &[u8; 32], exclusive: bool) -> Result<(), Failure> {
     // SQLCipher 默认把页解密失败等内部错误打到 stderr；错误已经经 `DbError` 返回，命令行输出面向脚本与 agent，不要这些杂音。
     // 这条 PRAGMA 与密钥、数据都无关，设置失败也不影响安全，所以忽略结果。
     let _ = pragma_rows(conn, "PRAGMA cipher_log_level = NONE");
@@ -471,7 +499,11 @@ fn open_keyed(conn: &Connection, key: &[u8; 32]) -> Result<(), Failure> {
     pragma_rows(conn, "PRAGMA recursive_triggers = ON")?;
     expect(conn, "PRAGMA recursive_triggers", "1")?;
 
-    // 验证密钥：密钥不对时这里失败（NotADatabase）。
+    // 第一次触页之前设置 EXCLUSIVE，使 WAL pager 真正取得主文件独占锁，而不是只取得 WAL 的写锁。
+    if exclusive {
+        expect(conn, "PRAGMA locking_mode = EXCLUSIVE", "exclusive")?;
+    }
+    // 验证密钥并触页：库被旧连接占用时不能取得主文件独占锁。
     pragma_first(conn, "SELECT count(*) FROM sqlite_master")?;
     Ok(())
 }
@@ -493,7 +525,7 @@ const JOURNAL_SIZE_LIMIT: &str = "67108864";
 /// 步骤 7：写连接切到 WAL（global.db 再开 secure_delete）；读连接确认 WAL 并设 `query_only`。
 fn configure_role(conn: &Connection, role: Role, busy_timeout: Duration) -> Result<(), Failure> {
     match role {
-        Role::Writer { secure_delete } => {
+        Role::Writer { secure_delete, .. } => {
             enable_wal(conn, busy_timeout)?;
             pragma_rows(
                 conn,

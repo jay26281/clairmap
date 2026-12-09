@@ -72,7 +72,7 @@ mod relation;
 mod rule;
 
 #[path = "render_search.rs"]
-mod search;
+pub(super) mod search;
 
 /// 渲染函数：数据不符合预期结构时返回 `None`，由调用方回退为 JSON。
 type Renderer = fn(&Value) -> Option<String>;
