@@ -509,6 +509,297 @@ fn ext_005_rule_test_text_and_samples() {
     assert_eq!(error.code, ErrorCode::NotFound);
 }
 
+const TRIAL_TARGET: &str = "example.a4-e2e/bizsys";
+const TRIAL_VALUE: &str = "ZTA4SYS-0001";
+
+fn mask_project(engine: &Engine, project: Option<&str>) {
+    let _: Value = ok(
+        engine,
+        "project.config-set",
+        json!({ "project": project, "key": "display.mask_secrets", "value": "true" }),
+    );
+}
+
+#[test]
+fn sec_012_rule_trial_protects_nonsecret_and_compound_hit_copies_in_json() {
+    let fixture = Fixture::new();
+    let path = fixture.write(
+        "example.rule-display.rules.toml",
+        r#"
+format_version = 1
+id = "example.rule-display"
+name = "pack-author-fixture"
+version = "1.0.0+version-fixture"
+[[rules]]
+id = "capture"
+name = "rule-author-fixture"
+category = "web"
+severity = "info"
+produces = "url"
+tags = ["tag-author-fixture"]
+[rules.matcher]
+type = "regex"
+pattern = "https://example[.]test/path[?]token=(?P<captured>[A-Za-z0-9-]{8,40})"
+[[rules.attributes]]
+name = "test_capture"
+group = "captured"
+[[rules.attributes]]
+name = "test_static"
+value = "attr-author-fixture"
+[[rules.examples.positive]]
+text = "https://example.test/path?token=example-author-fixture"
+expect = "https://example.test/path?token=example-author-fixture"
+[[rules.examples.negative]]
+text = "negative-author-fixture"
+"#,
+    );
+    let _: RuleImportResult = ok(&fixture.engine, "rule.import", json!({ "path": path }));
+    let target = "example.rule-display/capture";
+    let source = "链接 https://example.test/path?token=trial-value-fixture";
+    let clear: Value = ok(
+        &fixture.engine,
+        "rule.test",
+        json!({ "target": target, "text": source }),
+    );
+    let hit = &clear["hits"][0];
+    assert!(hit["span"].is_object());
+    assert!(
+        hit["raw"]
+            .as_str()
+            .is_some_and(|s| s.contains("trial-value-fixture"))
+    );
+    assert!(
+        hit["attributes"]
+            .to_string()
+            .contains("trial-value-fixture")
+    );
+    let report: Value = ok(
+        &fixture.engine,
+        "rule.test",
+        json!({ "target": target, "text": source, "mask": true }),
+    );
+    assert_eq!(report["projection"], "rule_test_display_v1");
+    assert_eq!(report["coverage_incomplete"], true);
+    let hit = &report["hits"][0];
+    assert_eq!(hit["raw"], crate::display::MASK);
+    assert!(!hit["normalized"].is_string() || hit["normalized"] == crate::display::MASK);
+    for field in ["span", "attributes", "tags", "parts", "offset", "len"] {
+        assert!(hit.get(field).is_none(), "不能复制 {field}");
+    }
+    let json = report.to_string();
+    for value in [
+        "trial-value-fixture",
+        "attr-author-fixture",
+        "tag-author-fixture",
+        "https://",
+    ] {
+        assert!(!json.contains(value));
+    }
+
+    let clear: Value = ok(&fixture.engine, "rule.show", json!({ "target": target }));
+    assert_eq!(
+        clear["rule"]["examples"]["negative"][0]["text"],
+        "negative-author-fixture"
+    );
+    mask_project(&fixture.engine, None);
+    let report: Value = ok(&fixture.engine, "rule.show", json!({ "target": target }));
+    assert_eq!(report["projection"], "rule_show_display_v1");
+    assert_eq!(report["rule"]["id"], "capture");
+    assert_eq!(report["rule"]["matcher"], "regex");
+    assert!(report["rule"].get("examples").is_none());
+    let json = report.to_string();
+    assert!(!json.contains("author-fixture") && !json.contains("version-fixture"));
+    assert_eq!(
+        failure(
+            &fixture.engine,
+            "rule.show",
+            json!({ "target": target, "reveal": true })
+        )
+        .code,
+        ErrorCode::Usage
+    );
+}
+
+// REQ: ARC-007
+// REQ: LOG-003
+// REQ: LOG-004
+#[test]
+fn sec_012_rule_trial_reveal_only_audits_successful_native_disclosure() {
+    let fixture = Fixture::new();
+    import_test_pack(&fixture);
+    mask_project(&fixture.engine, None);
+    let session = fixture.session();
+    let before = list_events(&session.db).expect("项目链");
+    for args in [
+        json!({ "target": TRIAL_TARGET, "text": TRIAL_VALUE }),
+        json!({ "target": TRIAL_TARGET, "text": TRIAL_VALUE, "reveal": false }),
+    ] {
+        let reply = fixture
+            .engine
+            .run_command("rule.test", args)
+            .expect("普通读");
+        assert_eq!(reply.data["hits"][0]["raw"], crate::display::MASK);
+        assert!(!reply.data.to_string().contains(TRIAL_VALUE));
+    }
+    for (via, args, code) in [
+        (
+            Via::Cli,
+            json!({ "target": TRIAL_TARGET, "text": TRIAL_VALUE, "mask": true, "reveal": true }),
+            ErrorCode::Usage,
+        ),
+        (
+            Via::Cli,
+            json!({ "target": TRIAL_TARGET, "text": TRIAL_VALUE, "doc": "doc_invalid", "reveal": true }),
+            ErrorCode::Usage,
+        ),
+        (
+            Via::Mcp,
+            json!({ "target": TRIAL_TARGET, "text": TRIAL_VALUE, "reveal": true }),
+            ErrorCode::Denied,
+        ),
+        (
+            Via::Api,
+            json!({ "target": TRIAL_TARGET, "text": TRIAL_VALUE, "reveal": true }),
+            ErrorCode::Denied,
+        ),
+    ] {
+        let error = failure(&fixture.env.engine().with_via(via), "rule.test", args);
+        assert_eq!(error.code, code);
+        assert!(!format!("{error:?} {error}").contains(TRIAL_VALUE));
+    }
+    let args = json!({ "target": TRIAL_TARGET, "text": TRIAL_VALUE, "reveal": true });
+    assert!(
+        fixture
+            .engine
+            .confirmation("rule.test", args.clone())
+            .expect("查看确认")
+            .is_none()
+    );
+    crate::modules::project::set_reveal_audit_failure_for_tests(&session.db, true);
+    let error = failure(&fixture.engine, "rule.test", args.clone());
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert!(!format!("{error:?} {error}").contains(TRIAL_VALUE));
+    assert_eq!(list_events(&session.db).expect("项目链"), before);
+    crate::modules::project::set_reveal_audit_failure_for_tests(&session.db, false);
+    let reply = fixture.engine.run_command("rule.test", args).expect("披露");
+    assert_eq!(reply.data["hits"][0]["raw"], TRIAL_VALUE);
+    assert!(reply.data["hits"][0]["span"].is_object());
+    assert_eq!(reply.data["masked"], false);
+    assert!(!format!("{reply:?}").contains(TRIAL_VALUE));
+
+    let report: Value = ok(
+        &fixture.engine,
+        "rule.test",
+        json!({ "target": TRIAL_TARGET, "reveal": true }),
+    );
+    assert_eq!(report["samples"]["passed"], 2);
+    assert_eq!(report["hits"], json!([]));
+    let events = list_events(&session.db).expect("项目链");
+    let reveals: Vec<_> = events
+        .iter()
+        .filter(|event| event.action == "reveal")
+        .collect();
+    assert_eq!(reveals.len(), 2);
+    for (event, items) in reveals.into_iter().zip([1, 0]) {
+        assert_eq!(event.target.as_deref(), Some(session.id.as_str()));
+        assert_eq!(event.outcome, "success");
+        assert_eq!(event.detail, Some(json!({ "items": items })));
+    }
+    assert!(!format!("{events:?}").contains(TRIAL_VALUE));
+}
+
+#[test]
+fn sec_012_rule_document_reveal_checks_generation_and_allows_archived_read() {
+    use crate::modules::project::{self, ProjectError};
+
+    let fixture = Fixture::new();
+    import_test_pack(&fixture);
+    let created: Value = ok(
+        &fixture.engine,
+        "project.create",
+        json!({
+            "company_name": "文档试跑项目", "short_name": "试跑"
+        }),
+    );
+    let id = created["id"].as_str().expect("项目 ID");
+    let note: Value = ok(
+        &fixture.engine,
+        "note.add",
+        json!({
+            "project": id, "text": "测试资料", "no_parse": true
+        }),
+    );
+    let doc = note["document_id"].as_str().expect("文档 ID");
+    let runtime = fixture.engine.runtime().expect("状态");
+    let env = runtime.project_env();
+    let session = project::open_session_for_read(&env, id).expect("读项目");
+    write_tx(&session, |tx| {
+        parse::seed_current_text(tx, doc, &[("paragraph", None, TRIAL_VALUE, None)])
+    });
+    let prepared = session
+        .db
+        .read(|view| {
+            Ok(runtime.global.read(|global| {
+                Ok(extract::prepare_document_trial(
+                    global,
+                    view,
+                    doc.to_owned(),
+                    TRIAL_TARGET,
+                ))
+            }))
+        })
+        .expect("项目库")
+        .expect("全局库")
+        .expect("准备试跑");
+    // 用真实的解析代次切换模拟准备与受审计快照之间的变化；不能把上一代当本次读结果。
+    write_tx(&session, |tx| {
+        parse::seed_current_text(tx, doc, &[("paragraph", None, "ZTA4SYS-0002", None)])
+    });
+    let stale = project::reveal(&env, fixture.engine.env(), id, |view, _| {
+        assert!(matches!(
+            prepared.run(view),
+            Err(extract::RuleAdminError::DocumentChanged)
+        ));
+        Err::<((), u64), _>(ProjectError::StateChanged)
+    });
+    assert!(matches!(stale, Err(ProjectError::StateChanged)));
+    assert!(
+        !list_events(&session.db)
+            .expect("项目链")
+            .iter()
+            .any(|e| e.action == "reveal" && e.outcome == "success")
+    );
+
+    mask_project(&fixture.engine, Some(id));
+    let _: Value = ok(&fixture.engine, "project.archive", json!({ "project": id }));
+    let prefix = &doc[..16];
+    let report: Value = ok(
+        &fixture.engine,
+        "rule.test",
+        json!({
+            "project": id, "target": TRIAL_TARGET, "doc": prefix
+        }),
+    );
+    assert_eq!(report["hits"][0]["raw"], crate::display::MASK);
+    assert!(report["hits"][0]["block_id"].is_string());
+    assert!(report["hits"][0].get("span").is_none());
+    let report: Value = ok(
+        &fixture.engine,
+        "rule.test",
+        json!({
+            "project": id, "target": TRIAL_TARGET, "doc": prefix, "reveal": true
+        }),
+    );
+    assert_eq!(report["hits"][0]["raw"], "ZTA4SYS-0002");
+    let events = list_events(&session.db).expect("项目链");
+    let event = events
+        .iter()
+        .find(|e| e.action == "reveal" && e.outcome == "success")
+        .expect("归档项目披露");
+    assert_eq!(event.target.as_deref(), Some(id));
+    assert_eq!(event.detail, Some(json!({ "items": 1 })));
+}
+
 // ---------------------------------------------------------------------------------------------
 // 审计与错误信息
 // ---------------------------------------------------------------------------------------------

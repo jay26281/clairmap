@@ -26,7 +26,7 @@ use clairmap_contracts::note::{NoteAddParams, NoteAddResult};
 use clairmap_platform::clipboard::{self, ClipboardError};
 use serde_json::{Value, json};
 
-use super::ingest::{import_config, ingest_error, write_session};
+use super::ingest::{ingest_error, mask_duplicate, write_config, write_session};
 use super::project::command_error as project_command_error;
 use super::{
     ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, ProgressEvent, Reply,
@@ -207,14 +207,14 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
         _ => {}
     }
     let (runtime, session) = write_session(engine, project.as_deref(), AuditAction::NoteAdd)?;
-    let config = import_config(engine, &runtime, &session.id)?;
+    let config = write_config(engine, &runtime, &session.id)?;
     // 归档项目已在上一步被拒绝：被拒绝时不读剪贴板。
     let body: Zeroizing<String> = match text {
         Some(text) => Zeroizing::new(text),
         None => clipboard::read_text().map_err(clipboard_failure)?,
     };
     let options = NoteOptions {
-        on_duplicate: on_duplicate.unwrap_or(config.on_duplicate),
+        on_duplicate: on_duplicate.unwrap_or(config.import.on_duplicate),
         source: source.as_deref(),
     };
     let mut result = note::add_note(&session, &body, &options)
@@ -237,6 +237,11 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
         false,
         Some(&progress),
     )?;
+    if config.display.mask_secrets
+        && let Some(duplicate) = &mut result.duplicate
+    {
+        mask_duplicate(duplicate);
+    }
     Ok(result)
 }
 

@@ -472,6 +472,19 @@ fn mention_from_row(row: &Row<'_>) -> Result<StoredMention, SqlError> {
     })
 }
 
+/// 同一文档的生效提及；投影必须拿齐，不按当前页或赢家过滤。
+pub(crate) fn active_for_document(
+    view: &Query<'_>,
+    document: &str,
+    limit: u32,
+) -> Result<Vec<StoredMention>, SqlError> {
+    view.query_all(
+        &format!("SELECT {MENTION_COLUMNS} FROM ext_mention WHERE document_id = ?1 AND deleted = 0 LIMIT ?2"),
+        &[Param::from(document), Param::from(limit)],
+        mention_from_row,
+    )
+}
+
 /// `mention show`：按 ID 取一行（含墓碑）。
 pub(crate) fn mention_by_id(view: &Query<'_>, id: &str) -> Result<Option<StoredMention>, SqlError> {
     view.query_opt(
@@ -495,6 +508,8 @@ pub(crate) struct PageQuery<'a> {
     pub(crate) include_retired: bool,
     /// 键集位置：上一页最后一行的（文档 ID，块 ID，起始偏移，提及 ID）；第一页为空。
     pub(crate) after: Option<(&'a str, &'a str, i64, &'a str)>,
+    /// 遮挡模式不交付起始字节偏移；游标由现存提及 ID 还原排序键。
+    pub(crate) after_id: Option<&'a str>,
     /// 至多取多少行（调用方已钳制）。
     pub(crate) limit: u32,
 }
@@ -508,7 +523,24 @@ pub(crate) fn mention_page(
     let flag = query
         .flag_column
         .map_or_else(|| "0".to_string(), |column| format!("{column} = 1"));
-    let (has_after, document_id, block_id, span_start, mention_id) = match query.after {
+    let row = query
+        .after_id
+        .map(|id| mention_by_id(view, id))
+        .transpose()?
+        .flatten();
+    let after = if let Some(row) = row.as_ref() {
+        Some((
+            row.document_id.as_str(),
+            row.block_id.as_str(),
+            row.span_start as i64,
+            row.id.as_str(),
+        ))
+    } else if query.after_id.is_some() {
+        return Err(SqlError::invalid_input("提及列表的游标已失效"));
+    } else {
+        query.after
+    };
+    let (has_after, document_id, block_id, span_start, mention_id) = match after {
         Some((document, block, start, id)) => (1_i64, document, block, start, id),
         None => (0, "", "", 0, ""),
     };
@@ -550,7 +582,7 @@ pub(crate) fn same_span_candidates(
             "SELECT {MENTION_COLUMNS} FROM ext_mention \
              WHERE document_id = ?1 AND block_id = ?2 AND span_start = ?3 AND span_end = ?4 \
                AND mention_id <> ?5 AND deleted = 0 \
-             ORDER BY entity_type, mention_id"
+             ORDER BY entity_type, mention_id LIMIT 1000"
         ),
         &[
             Param::from(mention.document_id.as_str()),
@@ -571,7 +603,7 @@ pub(crate) fn children_of(
     view.query_all(
         &format!(
             "SELECT {MENTION_COLUMNS} FROM ext_mention \
-             WHERE parent_id = ?1 AND deleted = 0 ORDER BY block_id, span_start, mention_id"
+             WHERE parent_id = ?1 AND deleted = 0 ORDER BY block_id, span_start, mention_id LIMIT 1000"
         ),
         &[Param::from(parent_id)],
         mention_from_row,

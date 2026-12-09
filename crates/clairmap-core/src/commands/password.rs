@@ -272,6 +272,15 @@ fn password_list(
     params: PasswordListParams,
 ) -> Result<Reply<PasswordList>, CommandError> {
     if params.reveal {
+        if !matches!(
+            engine.via,
+            clairmap_contracts::audit::Via::Cli | clairmap_contracts::audit::Via::Gui
+        ) {
+            return Err(CommandError::new(
+                ErrorCode::Denied,
+                "这条披露只允许本机命令行或图形界面发起",
+            ));
+        }
         let (runtime, current) = target(engine, params.project.as_deref())?;
         let list = project::reveal(
             &runtime.project_env(),
