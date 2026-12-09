@@ -118,7 +118,7 @@
 ### D98 降噪、多候选、嵌套与绑定：本切片做到哪（EXT-008、EXT-012，切片 9 的接口）
 
 1. **示例值与占位符**（EXT-005 的 example_ranges、EXT-008 的前半）：命中即带 `example = true`、置信度封顶 0.3，**不丢弃**（AWS 官方示例密钥能被命中）。全部启用的包里的 `example_ranges` 合并后按实体类型作用于所有候选；官方示例值集中放在 `clairmap.examples` 包。
-2. **结构性噪声**（★ 取舍 S4）：Java / Kotlin 的 package 与 import 行和类全名、形似 IP 的版本号与 OID、形似端口的时间（12:30）、形似哈希的 git 提交号与 UUID、形似域名的文件名（扩展名表）、形似 web_path 的文件系统路径与日期——在抽取时**直接压掉、不落库**，按规则计数（`ext_doc_state.suppressed` 与审计的计数，EXT-009 以后可用）。实现为 `clairmap_rules::noise` 里的一组过滤器，规则包与词典的 `exclusion` 表提供数据。公共 DNS 地址保留，带属性 `scope = special`；平台自有域名保留，带 `scope = platform_owned`。
+2. **结构性噪声**（★ 取舍 S4）：Java / Kotlin 的 package 与 import 行和类全名、形似 IP 的版本号与 OID、形似端口的时间（12:30）、形似哈希的 git 提交号与 UUID、形似域名的文件名（扩展名表）、形似 web_path 的文件系统路径与日期——在抽取时**直接压掉、不落库**，按规则计数（`ext_doc_state.suppressed` 与审计的计数，EXT-009 以后可用）。实现为 `clairmap_rules::noise` 里的一组过滤器，规则包与词典的 `exclusion` 表提供数据。公共 DNS 地址保留，带属性 `scope = special`；平台自有域名保留，带 `scope = platform_owned`。8b 之后的借鉴（第 6 节）对凭据、访问密钥与口令哈希又加了六个过滤器：依赖锁文件里的完整性哈希（`lockfile_hash`）与代码里的间接引用（`code_reference`，函数调用、属性链、变量）直接压掉；模板与变量引用（`template_reference`）、接口文档的示例字段（`openapi_example`）、顺序串与键盘串形态的长密钥（`sequential_value`）、由常见英文词拼成的标识符（`word_identifier`）按示例值裁决（`Example`）——只打 `example` 标记、置信度封顶 0.3，不丢弃。
 3. **同一区间多类型候选**：全部保留（D94 第 5 点），各自带置信度与上下文加权后的分数；EXT-012 的冲突样例（IMEI 对银行卡、32 位十六进制 AppSecret 对 MD5 口令哈希、包名对 Java 包名、版本号对 IP、12:30 对端口、文件系统路径对 web_path）在本切片验证“两个候选都在、分数的高低符合本体规范”；按分数选一个的仲裁函数与“人工决定不丢失”随切片 9。
 4. **嵌套、掩码、裸端口、同级绑定**：
    - `nested` 声明的子提及（URL 里的令牌与主机端口、连接串里的口令与目标）带 `parent_id`，嵌套关系的类型（`part_of`、`points_to`、`served_by`）记在子提及的属性 `nested_rel`；关系本身在切片 9 由父子提及推出；
@@ -307,6 +307,18 @@
 - **公开语料（数据不入库）**：中文 PII 基准上有规则的类型召回 dev / holdout 是正式 100% / 100%、聊天 99.9% / 99.5%（a8，见第 5 节）；Samsung CredData 上 credential 的召回 dev 41.1% / holdout 24.1%、access_key 50.0% / 56.5%、private_key 28.6% / 75.9%（b9）；openpii 中文子集上大陆写法的比例很低（手机 1.9%、身份证 0、银行卡过 Luhn 的 10.2%），email 召回约 70%、phone 77–85%。
 - **结论**：建议的门槛（有规则的类型合计召回 ≥ 90%、埋入数 ≥ 50 的类型各自 ≥ 80%、合计精确率 ≥ 80%）与噪声集的目标（秘密类型 0，其余每 10 KB ≤ 1）里，噪声集只有“秘密类型 0”这一半达到了（web_path 每 10 KB 7.12 个，没到 ≤ 1），召回与精确率都没有达到。**门槛与吞吐目标待用户定。**
 
+**8b 之后的借鉴（s8-b10，2026-12-08）**
+
+借鉴开源扫描器补规则与降噪，经两路审查后修正合入：
+
+- **规则级熵值下限 `min_entropy`**（契约 `Rule` 的可选字段，0–8 bit/字符，`rule show` 显示）：不到下限的候选丢弃、计进 `dropped_invalid`；声明 `partial` 的候选与号码类的掩码值不检查。只用于没有格式前缀的长密钥与令牌（云厂商的 SecretKey、配置里的 AccessKey、口令哈希的语境规则等）；n 个字符的值熵最多 log2(n)，口令类规则不设下限（审查发现它会挡掉 `admin888`、`secret123` 这类正要报的弱口令，改用 `exclude` 挡占位值）。
+- **六个降噪过滤器**（见 D98 第 2 点）：两个压掉、四个按示例值裁决。审查后收紧了两处，避免压掉真实弱口令：`code_reference` 只把“像代码的标识符”（带 `.` 或 `_`、或不含数字的小驼峰）后接括号当调用，括号后紧跟非 ASCII 的（`admin(默认)`）不算，访问密钥不看调用；`sequential_value` 对凭据只认至少 20 个字符的字母表或十六进制顺序串，键盘串与短周期重复（`1qaz2wsx3edc`、`123123123123`）只对访问密钥与口令哈希生效。
+- **规则**：内置包 471 → 532 条（启用 423 → 484 条，其余是 preview 包里按阶段停用的）。服务商令牌与 API Key 按 gitleaks 的格式改写（可单独调用接口的 API Key 按本体归 `access_key`、`key_kind = api_key`，公开的浏览器端密钥与 Flutterwave 公钥不当秘密）；国内 SaaS 凭据：企业微信参照 HaE 的关键词写成完整规则，钉钉、飞书、微信按公开格式自写；文件里固定位置的凭据（组策略首选项 `cpassword`、FileZilla、VNC、McAfee SiteList、mRemoteNG、WinSCP、kubeconfig）只借 Nemesis 的思路、规则自写，可逆混淆的值 `storage = obfuscated`，与按键名后缀匹配的 `cred.config-password` 命中同一区间时按置信度胜出；SQL Server 口令哈希；web 包补脚本里发请求的接口路径（参照 HaE 的 Linkfinder 思路重写，调用写进正则前缀）。长令牌的上界交给 `max_len`（引擎对超长的候选整条放弃、计 `dropped_oversize`，不截断），正则里不写大的有界重复。
+- **来源与许可**：gitleaks（MIT）、detect-secrets（Apache-2.0）、CredSweeper（MIT）、HaE（Apache-2.0）——按本仓库写法改写，规则与过滤器里注明出处；Nemesis（BSD-3-Clause）只借思路，没有取得源码，规则自写。
+- **`ENGINE_REVISION` 4 → 5**：新过滤器与熵值下限改变了同一输入的产出，规则集指纹随之变化，已有项目的抽取结果按指纹算作过期、需要重抽。
+- **语料标注按本体修正**：云密钥的秘密半边、令牌与对称密钥从 `access_key` 改为 `credential`，WireGuard 私钥改为 `private_key`；只改了 manifest，语料生成脚本未同步（与 V18 的做法一致）。
+- **评测**（自造语料，`--no-ocr`，修正后重写了 `testdata/eval/extract-baseline.json`）：按修正后的标注，修正前后各类型召回不变——合计 53.1%（7309 / 13774），access_key 61.0%、credential 58.4%、private_key 98.4%、password_hash 87.7%；credential 的提及 1781 → 1824、精确率 75.6% → 73.8%（口令类规则去掉熵值下限、新增按键名存取的口令规则）；合计精确率 13.0%。噪声集上秘密类型误报仍为 0，web_path 仍是 142 个、每 10 KB 7.12（来自 b1 的路径规则，见遗留）。
+
 **遗留事项**
 
 - 吞吐 1.25 MiB/s，未达 10 MiB/s 的提议目标：要合并同形态规则或做跨规则的联合预筛。
@@ -316,6 +328,7 @@
 - 语料生成脚本（`testdata/generators/`）仍把可逆密文生成为 `password_hash`（约 30 处），重跑会回到旧标注；这次只改了 manifest。
 - 装配层跨包的总预算：预算按包算，64 个导入包各顶到 32 MiB 时装配合计仍可到约 2 GiB；不在 M1 做。
 - 第三方规则来源的声明（许可与出处）待统一核对；公共后缀全表是 MPL-2.0，记进许可待办。
+- 第三方许可的署名文件待补：8b 之后借鉴的 gitleaks（MIT）、detect-secrets（Apache-2.0）、CredSweeper（MIT）、HaE（Apache-2.0）在规则与代码注释里注明了出处，随发布的署名文件（NOTICE / 第三方许可清单）还没有。
 - Ctrl-C 传到子 worker 的手工核对没做：终端的 Ctrl-C 也会送到同一控制台或前台进程组里的子进程，`classify` 的 worker 可能被一并结束而把任务记成失败而不是中断。
 - 噪声集上 web_path 每 10 KB 7.12 个误报（142 个，占噪声集全部误报 189 个的四分之三；成因没有分析）：定了噪声集的门槛之后处理。
 - 已知漏检与误报（引擎与规范化的后续、公开语料报出的形态；是后续切片与调规则的输入，不阻塞 8b）：表格单元拿不到表头或行上下文、键值取不到键路径里的值、XML / plist 的键与值配不成对、没有锚点时丢不掉未绑定的 service；“名字 版本号”不改写成 `name@version`；IMSI 不带标签会被推断成 IMEI；软著号、电信许可、等备编号判 `Invalid`；`cve` 校验器不认 CNVD / CNNVD；H3C `$c$3$` 可逆密文没有规则；公开语料上：全大写或单字符本地部分的邮箱、4 位区号的手机号、UUID 形态的会话标识被当成 credential、大写环境变量名后面没加引号的短口令；CredData 上 F 行误报最多的三条规则（`cred.sql-password-key`、`cred.password-en`、`cred.config-password`）没深挖。

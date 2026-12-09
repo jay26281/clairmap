@@ -197,6 +197,120 @@ text = "https://m.example.com/lcb/api/v1"
 [[rules.examples.negative]]
 text = "部署目录 /opt/app/v2/bin"
 
+# ---------------------------------------------------------------------------
+# s8-b10：脚本与页面里字符串字面量中的接口路径（参照 HaE 的 Linkfinder 规则的思路）
+# 来源：HaE（Apache-2.0）HaENet-Rules.yml 的 Linkfinder 一类规则（从 JS / HTML 的引号串里找路径），按本仓库写法重写：
+# 只认以 `/` 起头、至少两段的路径，发请求的写法写进正则前缀；静态资源（图片、样式、脚本本身、字体、音视频）用 exclude 压掉。
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "web.path-js-request"
+name = "脚本里发请求的接口路径"
+category = "web"
+severity = "info"
+produces = "web_path"
+exclude = ['^/(?:usr|opt|var|etc|home|root|bin|sbin|lib|lib64|tmp|proc|sys|dev|boot)/', '(?i-u:\.(?:png|jpe?g|gif|svg|ico|webp|bmp|css|less|scss|js|mjs|cjs|ts|map|json5?|woff2?|ttf|eot|otf|mp[34]|wav|ogg|webm|pdf|zip|txt|md|vue|jsx|tsx|html?))$']
+confidence = 0.5
+max_len = 1024
+validators = ["web_path"]
+
+# `fetch("/user/info")`、`axios.post('/order/create', …)`、`url: "/v1/account/detail"`、`$.ajax({url: '/admin/user/list'})`：
+# 引号里以 `/` 起头、至少两段的路径，查询串不进值；`:id` 这类路由参数保留。发请求的写法写进正则的前缀：路径要是
+# `fetch(`、`axios(` / `axios.post(`、`.get(` / `.post(` / `.ajax(` 等调用的第一个参数（可带 `{`），或紧跟在 `url:` / `url =` 后面；
+# 同一窗口里别处有调用、路径本身只是一个常量串的不算（s8-b10 审查）。
+[rules.matcher]
+type = "regex"
+pattern = '''(?:(?:(?-u:\b)fetch|(?-u:\b)axios(?:\.[a-z]+)?|\.(?:get|post|put|delete|patch|request|ajax)|(?-u:\b)(?:wx|uni)\.request)[ \t]*\([ \t]*\{?[ \t]*["'`]|(?i-u:(?-u:\b)url)[ \t]*[:=][ \t]*["'`])(?P<value>/[0-9A-Za-z_~-][0-9A-Za-z_.~:-]{0,63}(?:/[0-9A-Za-z_.~:-]{1,64}){1,8})/?(?:\?[0-9A-Za-z_.~%&=+-]{0,256})?["'`]'''
+value_group = "value"
+
+[[rules.attributes]]
+name = "kind"
+value = "api"
+
+[[rules.examples.positive]]
+text = '''const res = await fetch("/user/profile/detail?id=1024");'''
+expect = "/user/profile/detail"
+expect_normalized = "?doc:doc_sample#/user/profile/detail"
+expect_attributes = [{ name = "kind", value = "api" }]
+
+[[rules.examples.positive]]
+text = '''axios.post("/order/create", payload)'''
+expect = "/order/create"
+expect_normalized = "?doc:doc_sample#/order/create"
+
+[[rules.examples.positive]]
+text = '''api.get('/member/points/history')'''
+expect = "/member/points/history"
+
+[[rules.examples.positive]]
+text = '''$.ajax({ url: "/admin/user/list", type: "POST" })'''
+expect = "/admin/user/list"
+expect_normalized = "?doc:doc_sample#/admin/user/list"
+
+[[rules.examples.negative]]
+text = '''import logo from "/static/img/logo.png"; fetch(logo)'''
+
+[[rules.examples.negative]]
+text = '''const script = "/assets/app/main.js"; axios.get(script)'''
+
+[[rules.examples.negative]]
+text = '''const label = "/user/profile"; // 只是一个说明串'''
+
+[[rules.examples.negative]]
+text = '''fetch("/health")'''
+
+[[rules.examples.negative]]
+text = '''const api = fetch; const page = "/help/index.html"; const doc = "/docs/guide/intro"'''
+
+[[rules.examples.negative]]
+text = '''fetch("/pages/about/index.html")'''
+
+[[rules]]
+id = "web.path-html-action"
+name = "页面表单与链接里的接口路径"
+category = "web"
+severity = "info"
+produces = "web_path"
+exclude = ['^/(?:usr|opt|var|etc|home|root|bin|sbin|lib|lib64|tmp|proc|sys|dev|boot)/', '(?i-u:\.(?:png|jpe?g|gif|svg|ico|webp|bmp|css|less|scss|js|mjs|cjs|map|woff2?|ttf|eot|otf|mp[34]|wav|ogg|webm|pdf|zip|txt|md))$']
+confidence = 0.5
+max_len = 1024
+validators = ["web_path"]
+
+# `<form action="/account/login.do">`、`data-url="/report/export"`、`formaction="/user/delete"`：表单的提交地址与
+# 前端框架约定的数据地址属性。`href` 指向的多半是页面，不在这里。
+[rules.matcher]
+type = "regex"
+pattern = '''(?:^|[^0-9A-Za-z_-])(?i-u:action|formaction|data-url|data-action|data-api|hx-get|hx-post|hx-put|hx-delete)[ \t]*=[ \t]*["'](?P<value>/[0-9A-Za-z_~-][0-9A-Za-z_.~:-]{0,63}(?:/[0-9A-Za-z_.~:-]{1,64}){0,8})/?(?:\?[0-9A-Za-z_.~%&=+-]{0,256})?["']'''
+value_group = "value"
+
+[[rules.attributes]]
+name = "kind"
+value = "api"
+
+[[rules.examples.positive]]
+text = '''<form method="post" action="/account/login.do">'''
+expect = "/account/login.do"
+expect_normalized = "?doc:doc_sample#/account/login.do"
+expect_attributes = [{ name = "kind", value = "api" }]
+
+[[rules.examples.positive]]
+text = '''<button data-url="/report/export?fmt=xlsx">导出</button>'''
+expect = "/report/export"
+expect_normalized = "?doc:doc_sample#/report/export"
+
+[[rules.examples.negative]]
+text = '''<img src="/static/img/banner.png">'''
+
+[[rules.examples.negative]]
+text = '''<a href="/news/2026/notice.html">通知</a>'''
+
+[[rules.examples.negative]]
+text = '''<form action="/static/upload/form.css">'''
+
+# ---------------------------------------------------------------------------
+# s8-b10 脚本与页面接口路径块结束
+# ---------------------------------------------------------------------------
+
 [[rules]]
 id = "web.path-static"
 name = "静态资源路径"

@@ -393,12 +393,12 @@
           "where": "第 2 节正文 appKey"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "Q8vT2mKp6XwR9sLd4HnB",
           "where": "第 2 节插入修订"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "Lm3Vb8Qz1YtE5cWa7KjD",
           "where": "第 2 节删除修订（旧 appSecret）"
         },
@@ -1883,7 +1883,7 @@
           "where": "云存储密钥!B2（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "RPqtDLaAmtSblt3966W9l5R6gFLRMK",
           "where": "云存储密钥!C2（深度隐藏表）"
         },
@@ -1893,7 +1893,7 @@
           "where": "云存储密钥!B3（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "ELab1iJxlih8rHGVKTKKYlgrJBo054fuRgVgNLvj",
           "where": "云存储密钥!C3（深度隐藏表）"
         }
@@ -4881,7 +4881,7 @@
           "where": "ObjectStorage.AccessKey"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "ELab1iJxlih8rHGVKTKKYlgrJBo054fuRgVgNLvj",
           "where": "ObjectStorage.SecretKey"
         },
@@ -5194,7 +5194,7 @@
           "where": "spring.datasource.password"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "Q8vT2mKp6XwR9sLd4HnB",
           "where": "rnv.app-secret"
         },
@@ -5234,7 +5234,7 @@
           "where": "BACKUP_SMS_AK"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "gqKojatDViwBoXc1JaktvWtvXvEoPJ",
           "where": "BACKUP_SMS_SK"
         },
@@ -5492,7 +5492,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "Q8vT2mKp6XwR9sLd4HnB",
           "where": "DefaultAppSecret 常量"
         },
@@ -5629,7 +5629,7 @@
           "note": "自建对象存储中转桶 AccessKey"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "ELab1iJxlih8rHGVKTKKYlgrJBo054fuRgVgNLvj",
           "where": "OBS_SECRET_ACCESS_KEY"
         },
@@ -6357,7 +6357,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "private_key",
           "value": "gIQmcxqwsqLpbiaBmtjMq/FD6tbjgODHshREEHHGkH4=",
           "where": "[Interface] PrivateKey"
         },
@@ -7130,7 +7130,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "Q8vT2mKp6XwR9sLd4HnB",
           "where": "verify 示例请求 appSecret"
         },
@@ -7200,7 +7200,7 @@
           "where": "access_key"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "UycNfOoIz7yCxgOEmIEFGjq5W25Csy",
           "where": "secret_key"
         }
@@ -8192,7 +8192,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "Mk7Hq2Lp9Xv4Rt6Bw3Nz",
           "where": "sys_param pay.unionpay.merchant_key"
         },

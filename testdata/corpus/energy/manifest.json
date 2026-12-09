@@ -2220,7 +2220,7 @@
           "where": "云与接口密钥!B2（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "jEvN162RbYzpUzWwxZCWObaCXRtlWT",
           "where": "云与接口密钥!C2（深度隐藏表）"
         },
@@ -2230,7 +2230,7 @@
           "where": "云与接口密钥!B3（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
           "where": "云与接口密钥!C3（深度隐藏表）"
         },
@@ -5454,7 +5454,7 @@
           "where": "push.accessKeyId"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
           "where": "push.accessKeySecret"
         },
@@ -5782,7 +5782,7 @@
           "where": "SMS_ACCESS_KEY_ID"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "8XjvdF6MCmWdvo2hQwVhtav4mtpFq2",
           "where": "SMS_ACCESS_KEY_SECRET"
         },
@@ -6144,7 +6144,7 @@
           "where": "OSS_ACCESS_KEY_ID"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "iSlGqrwCgbeNIL1gdIE8qWe2I0NTAO2KzU20Gvq4",
           "where": "OSS_ACCESS_KEY_SECRET"
         },
@@ -6774,7 +6774,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "private_key",
           "value": "QOqnkTCRkDpDoPwvCX+T/lmHChGr15vZUaR3gsvX8F8=",
           "where": "[Interface] PrivateKey"
         },
@@ -7627,7 +7627,7 @@
           "where": "access_key"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "zw9c2YODBIH5YaeeUWmcNzUU4dxHx0",
           "where": "secret_key"
         }

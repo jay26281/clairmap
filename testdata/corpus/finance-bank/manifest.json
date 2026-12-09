@@ -1582,7 +1582,7 @@
           "where": "第 3 张演讲者备注"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "d2qAQkyLujhpAPxypMRcS8XVCK7RCWZw",
           "where": "第 3 张演讲者备注"
         },
@@ -6440,7 +6440,7 @@
           "where": "resources[1] attributes.access"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "9621661aebcb1f23f53540f28b7dd345",
           "where": "resources[1] attributes.secret"
         },
@@ -6557,7 +6557,7 @@
           "where": "mbank.sms.access-key"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "EHuMPR8wC9ydYJtcSZvTke7MZA6d8jiG",
           "where": "mbank.sms.secret-key"
         },
@@ -6975,7 +6975,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "mbios_xh7sxm9uv5voqkztnzm7rjxn899ws4c1",
           "where": "AppSecret"
         },
@@ -7297,7 +7297,7 @@
           "where": "SMS_ACCESS_KEY 常量"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "YzCjbYgHCqYWqTNLQ8WSSyJFmFGjtWDu",
           "where": "SMS_SECRET_KEY 常量"
         },
@@ -7582,7 +7582,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "mbk_app_972b6dd0cede5b3d6a1302bc92c99b07",
           "where": "常量 APP_SECRET"
         },

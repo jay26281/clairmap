@@ -1467,7 +1467,7 @@
           "where": "接口密钥!B2（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "ds2pJK7bindwwotXdPrI8ydSZSmuwK",
           "where": "接口密钥!C2（深度隐藏表）"
         },
@@ -1477,7 +1477,7 @@
           "where": "接口密钥!B3（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
           "where": "接口密钥!C3（深度隐藏表）"
         },
@@ -4707,7 +4707,7 @@
           "where": "mail.accessKeyId"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
           "where": "mail.secretAccessKey"
         },
@@ -5077,7 +5077,7 @@
           "where": "SMS_ACCESS_KEY_ID"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "1gHSTLeNdGIjCEIyEmkiFAmGLlvB4r",
           "where": "SMS_ACCESS_KEY_SECRET"
         },
@@ -5502,7 +5502,7 @@
           "where": "OSS_ACCESS_KEY_ID"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "v34w6KLmyL7bKrCmLkcZAyWpv6HgJe",
           "where": "OSS_ACCESS_KEY_SECRET"
         },
@@ -6214,7 +6214,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "private_key",
           "value": "QAUEWguNNzIH/iX776IrwL5TfiRyC0wpyQhi5f1QKFU=",
           "where": "[Interface] PrivateKey"
         },
@@ -7066,7 +7066,7 @@
           "where": "access_key"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "qSYeVWugbcG2LsQLYgjkCbRDNAjrV1",
           "where": "secret_key"
         }

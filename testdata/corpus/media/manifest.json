@@ -1613,7 +1613,7 @@
           "where": "云与推流密钥!C2（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "mrw0zAJ1ApF5J2bK8pjdJCMBShVrgW",
           "where": "云与推流密钥!D2（深度隐藏表）"
         },
@@ -1623,7 +1623,7 @@
           "where": "云与推流密钥!C3（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
           "where": "云与推流密钥!D3（深度隐藏表）"
         },
@@ -4452,7 +4452,7 @@
           "where": "sms.secretId"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "nICHm42z5tvyA3c0GmCIN9task99vVVV",
           "where": "sms.secretKey"
         },
@@ -4749,7 +4749,7 @@
           "where": "OSS_ACCESS_KEY_ID"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "QNWW87iul513CvzTJqfA4Q2rMPdsDo",
           "where": "OSS_ACCESS_KEY_SECRET"
         },
@@ -5222,7 +5222,7 @@
           "where": "OBS_ACCESS_KEY_ID"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "V3LEFLgyI7JjS4RheHA2rv263QO6dIYI8gzG68M4",
           "where": "OBS_SECRET_ACCESS_KEY"
         },
@@ -5870,7 +5870,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "private_key",
           "value": "SLviDCQvhFvLHmKMI2rn2HytHdpXegWrOiBvcuaMTHA=",
           "where": "[Interface] PrivateKey"
         },
@@ -6721,7 +6721,7 @@
           "where": "access_key"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "zi8hV1B0jSAJAmdGXkRyiKite9BqIu",
           "where": "secret_key"
         }

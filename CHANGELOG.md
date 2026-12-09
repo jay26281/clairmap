@@ -284,6 +284,13 @@
 - 切片 8b（b9）：公开语料第二批的转换脚本与评测的按行标注：
   - 转换脚本 `testdata/tools/pubeval/openpii_zh.py`（openpii 中文子集：大陆写法的手机号、ASCII 本地部分的邮箱、Luhn 的银行卡号计分，其余进 `unscored_values`）与 `creddata.py`（Samsung CredData：按仓库分半，T 行按区间埋入、F / X 行进按行标注）；`eval-extract` 的 manifest 扩展 `labeled_lines`（没对上的提及按所在的行归类，未标注的行不算误报）与 `planted[].label`（按标注类别的召回）。数据不入库。
 - 规范与文档（切片 8b）：rule-pack.md（第 4 节的 `yara` 与 `qr_code`、第 5 节的域名校验器、第 9.5 节的编译预算、第 11 节的词典与排除表、第 12 节的内置包内容）；sandbox.md（第 7.1 节的 `yara` 种类、第 8.3–8.5 节的 `classified` 帧与 `task.yara`、第 12.5 与 12.9 节的抽取与分类任务、第 13 节的分类尝试）；command-api.md（第 8 节的 `RULE_PACK_INVALID` 与 `YARA_ENGINE_UNAVAILABLE`、第 14 节的 `dict list / import / remove`、`ClassifySummary` 与 YARA 编译检查）；log-events.md（`rule_change` 在词典导入与删除时的 detail 与所在链）；storage.md（`ext_dictionary` / `ext_project_dict` 的用法、`yara` 标签的更新规则、`ext_doc_state` 的分类列）；ontology.md 2.4（`access_key.id_kind`、`scope = platform_owned` 的来源、词典与匹配键不进确定性 ID）；ADR-0039 的实现回写第 6 节；M1 验收记录补 8b 的各需求行；testdata/README.md 的新类型样本目录。
+- 切片 8b 之后：借鉴开源扫描器补规则与降噪（EXT-002、EXT-008；ADR-0039 第 6 节“8b 之后的借鉴”）：
+  - 规则包契约加可选字段 `min_entropy`（抽取值的香农熵下限，0–8 bit/字符），不到下限的候选丢弃、计进无效丢弃；`rule show` 显示熵值下限。只用于没有格式前缀的长密钥与令牌，口令类规则不设。
+  - 降噪加六个过滤器：依赖锁文件里的完整性哈希、代码里的间接引用（函数调用、属性链、变量）压掉；模板与变量引用、接口文档的示例字段、顺序串与键盘串形态的长密钥、由常见英文词拼成的标识符打示例标记、置信度封顶 0.3。`admin(默认)`、`Root.Pwd`、`1qaz2wsx3edc` 这类真实弱口令不受影响。
+  - 内置包 471 → 532 条规则（启用 423 → 484 条，其余是按阶段停用的预览规则）：服务商令牌与 API Key（按 gitleaks 的格式改写；可单独调用接口的 API Key 产出 `access_key`）、钉钉 / 飞书 / 微信 / 企业微信的应用密钥、文件里固定位置的凭据（组策略首选项、FileZilla、VNC、McAfee SiteList、mRemoteNG、WinSCP、kubeconfig，可逆混淆的标 `storage = obfuscated`）、读环境变量时的缺省口令、代码里按键名存取的口令、SQL Server 口令哈希、脚本与页面里的接口路径；华为 / 华三的 SNMP 团体字认 `simple`、不再把 `cipher` 当团体字；云厂商 SecretKey 的标签与值之间可隔若干符号，但不越过句读与空单元格。
+  - 来源与许可：gitleaks（MIT）、detect-secrets（Apache-2.0）、CredSweeper（MIT）、HaE（Apache-2.0）按本仓库写法改写并注明出处，Nemesis 只借思路；随发布的署名文件待补。
+  - `ENGINE_REVISION` 4 → 5：规则集指纹变化，已有项目的抽取结果算作过期，需要 `extract run` 重抽。
+  - 语料标注按本体修正（云密钥的秘密半边、令牌与对称密钥改 `credential`，WireGuard 私钥改 `private_key`），重写抽取评测基线：合计召回 53.1%（7309 / 13774）、精确率 13.0%；access_key 召回 61.0%、credential 58.4%、private_key 98.4%、password_hash 87.7%；噪声集上秘密类型误报 0。
 - M2 第一包：语义分析（LLM）模块（ADR-0041，D107–D113；需求清单 v0.16）：
   - 模型配置（LLM-001）：OpenAI 兼容（Chat Completions）与 Anthropic（Messages）两种协议，多套配置与缺省；配置在全局库 `llm_config`；API Key 只经 `--api-key-stdin` 或 `--api-key-env`，存在加密的全局库，输出只有 `has_api_key`。
   - 出机闸门（LLM-002）：去向 `local`、`self-hosted`、`online`；每次连接前重新解析、分类并连接复核过的地址；在线服务在假名化之前不处理项目数据；自托管不需授权，解析到公网地址时在 `llm config-add`、`llm test`、`llm config-show` 与 `doctor`（新编码 `LLM_CONFIG_NOTICE`）里提醒并建议 HTTPS。

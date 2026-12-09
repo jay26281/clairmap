@@ -1089,9 +1089,9 @@ value_group = "v"
 name = "default_for"
 group = "env"
 [[rules.examples.positive]]
-text = "prod.api.key = 0123456789abcdef0123456789abcdef"
+text = "prod.api.key = 9f2c4e7a1b3d5f60718293a4b5c6d7e8"
 [[rules.examples.negative]]
-text = "other = 0123456789abcdef0123456789abcdef"
+text = "other = 9f2c4e7a1b3d5f60718293a4b5c6d7e8"
 "#,
     );
     let (ruleset, report) = compile(&[pack]);
@@ -1111,7 +1111,7 @@ text = "other = 0123456789abcdef0123456789abcdef"
             "jdbc:mysql://192.0.2.5/db",
         ),
         InputBlock::metadata("blk_5", "author", "张三", 0),
-        InputBlock::key_value("blk_6", "prod.api.key", "0123456789abcdef0123456789abcdef"),
+        InputBlock::key_value("blk_6", "prod.api.key", "9f2c4e7a1b3d5f60718293a4b5c6d7e8"),
         InputBlock::key_value("blk_7", "prod.api.key", "not-a-key"),
         InputBlock::paragraph("blk_8", "spring.datasource.password = Admin@123"),
     ];
@@ -1149,7 +1149,7 @@ text = "other = 0123456789abcdef0123456789abcdef"
         .iter()
         .find(|mention| mention.rule == "example.test/api_key")
         .expect("API 密钥");
-    assert_eq!(api_key.raw, "0123456789abcdef0123456789abcdef");
+    assert_eq!(api_key.raw, "9f2c4e7a1b3d5f60718293a4b5c6d7e8");
     assert_eq!(
         attr(&api_key.attributes, "default_for"),
         Some("prod"),
@@ -1692,6 +1692,74 @@ text = "4111111111111112"
     assert_eq!(extraction.mentions[0].raw, "4111111111111111");
     assert_eq!(extraction.stats.dropped_invalid, 1);
     assert_eq!(extraction.stats.candidates, 2);
+}
+
+/// 熵值下限（`min_entropy`）：不到下限的候选丢弃并计 dropped_invalid；声明 partial 的规则与号码类的掩码值不查熵。
+#[test]
+fn ext_008_min_entropy_drops_low_entropy_and_skips_partial() {
+    let pack = test_pack(
+        r#"
+[[rules]]
+id = "tok"
+name = "tok"
+category = "credential"
+severity = "high"
+produces = "access_key"
+min_entropy = 3.0
+[rules.matcher]
+type = "regex"
+pattern = "tok_(?P<v>[0-9A-Za-z]{8,64})"
+value_group = "v"
+[[rules]]
+id = "part"
+name = "part"
+category = "credential"
+severity = "high"
+produces = "access_key"
+min_entropy = 3.0
+[rules.matcher]
+type = "regex"
+pattern = "part_(?P<v>[0-9A-Za-z]{8,64})"
+value_group = "v"
+[[rules.attributes]]
+name = "partial"
+value = "true"
+[[rules]]
+id = "phone"
+name = "phone"
+category = "identity"
+severity = "medium"
+produces = "phone"
+min_entropy = 3.9
+[rules.matcher]
+type = "regex"
+pattern = "(?:^|[^0-9])(?P<v>1[3-9][0-9*]{9})(?:[^0-9]|$)"
+value_group = "v"
+"#,
+    );
+    let (ruleset, report) = compile(&[pack]);
+    assert!(
+        report.errors.is_empty() && warnings_except_samples(&report).is_empty(),
+        "{:?} {:?}",
+        report.errors,
+        report.warnings
+    );
+    let extraction = lines(
+        &ruleset,
+        &[
+            "tok_aaaaaaaaaaaa tok_Xq7Lm2Pz9Rt4Wb8K part_bbbbbbbbbbbb 手机 138****1234 备用 13912345678",
+        ],
+    );
+    let mut raws: Vec<&str> = extraction
+        .mentions
+        .iter()
+        .map(|mention| mention.raw.as_str())
+        .collect();
+    raws.sort_unstable();
+    // 低熵的 tok_ 值与完整手机号（11 个字符的熵最多 log2(11) ≈ 3.46）被丢；partial 与掩码号不查
+    assert_eq!(raws, ["138****1234", "Xq7Lm2Pz9Rt4Wb8K", "bbbbbbbbbbbb"]);
+    assert_eq!(extraction.stats.dropped_invalid, 2);
+    assert_eq!(extraction.stats.candidates, 5);
 }
 
 #[test]

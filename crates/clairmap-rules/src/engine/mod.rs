@@ -343,7 +343,7 @@ pub struct ExtractStats {
     pub suppressed: u64,
     /// 因超过 `max_len` 丢弃的候选数。
     pub dropped_oversize: u64,
-    /// 因校验器或规范化失败丢弃的候选数。
+    /// 因校验器不通过、不到熵值下限（`min_entropy`）或规范化失败丢弃的候选数。
     pub dropped_invalid: u64,
     /// 同一区间同一类型被多条规则命中而去重的数。
     pub duplicates: u64,

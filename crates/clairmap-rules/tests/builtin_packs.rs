@@ -322,3 +322,54 @@ fn ext_002_url_password_survives_hash_in_userinfo() {
         "只有用户名的 URL 不产出 credential"
     );
 }
+
+/// `cred.config-password` 按键名后缀匹配，会和固定位置的可逆混淆规则（组策略 `@cpassword`、VNC、mRemoteNG、WinSCP、
+/// McAfee SiteList）命中同一区间、同一类型；去重留置信度高的那条，产出的是带 `storage = obfuscated` 的那一条。
+#[test]
+fn ext_002_obfuscated_password_rules_win_over_config_password() {
+    let (ruleset, _) = compiled();
+    for (key, value, rule) in [
+        (
+            "Groups[0].User[0].Properties[0].@cpassword",
+            "j1Uyj3Vx8TY9LtLZil2uAuZkFQA/4latT76ZwgdHdhw",
+            "clairmap.config/cfg.gpp-cpassword",
+        ),
+        (
+            "Connection.Password",
+            "7a3e91c04bd2f568",
+            "clairmap.config/cfg.vnc-password",
+        ),
+        (
+            "Connections[0].Node[0].Node[1].@Password",
+            "SGVsbG9EZW1vTVJlbW90ZU5HMjAyNlZhbHVlQUJDRA==",
+            "clairmap.config/cfg.mremoteng-password",
+        ),
+        (
+            r"Sessions\backup-host.Password",
+            "A35C755E6D593D323332316C390E3433",
+            "clairmap.config/cfg.winscp-password",
+        ),
+        (
+            "SiteLists[0].SiteList[0].HttpSite[0].Password[0]",
+            "DemoOnlySiteListValue2026Ab==",
+            "clairmap.config/cfg.mcafee-sitelist-password",
+        ),
+    ] {
+        let extraction = common::run(
+            &ruleset,
+            &[common::InputBlock::key_value("blk_0", key, value)],
+        );
+        let credentials: Vec<_> = extraction
+            .mentions
+            .iter()
+            .filter(|mention| mention.entity_type == EntityType::Credential)
+            .collect();
+        assert_eq!(credentials.len(), 1, "{rule}");
+        assert_eq!(credentials[0].rule, rule);
+        assert_eq!(
+            common::attr(&credentials[0].attributes, "storage"),
+            Some("obfuscated"),
+            "{rule}"
+        );
+    }
+}

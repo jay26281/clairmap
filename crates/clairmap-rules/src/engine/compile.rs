@@ -814,6 +814,7 @@ fn compile_rule(
             .confidence
             .map_or(DEFAULT_CONFIDENCE, |value| value as f32),
         max_len: rule.max_len.map_or(DEFAULT_MAX_LEN, |len| len as usize),
+        min_entropy: rule.min_entropy,
         enabled: false,
         declares_partial: rule.attributes.iter().any(|attribute| {
             attribute.name == "partial" && attribute.value.as_deref() == Some("true")
@@ -874,6 +875,7 @@ fn synthesize_dictionary(
         exclude: Vec::new(),
         confidence: DEFAULT_CONFIDENCE,
         max_len: DEFAULT_MAX_LEN,
+        min_entropy: None,
         enabled: false,
         declares_partial: false,
         gate,

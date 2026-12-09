@@ -963,7 +963,7 @@
           "note": "短信网关 AppKey（叶晨添加，与 .env、开通邮件、sms-gateway.json 同组）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "fedaf6af59ac2f31a3f836f1a711bab0",
           "where": "第三节第 2 段（插入修订）",
           "note": "短信网关 AppSecret（与 .env、开通邮件、sms-gateway.json 同组）"
@@ -975,7 +975,7 @@
           "note": "对象存储 AccessKey（开发环境）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "mQ4zLw7VtN1xHs6YpKc0BrJd2EaUf5G",
           "where": "第三节第 3 段（插入修订）",
           "note": "对象存储 SecretKey（开发环境）"
@@ -4127,7 +4127,7 @@
       ],
       "planted": [
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "ffbe06b3a77bb4dce7a01fece94d7072",
           "where": "oauth.client_secret"
         },
@@ -4257,7 +4257,7 @@
           "where": "[HIS] ServerUrl"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "9F3A5C71D2B84E06A1C7F3D9E5B20468",
           "where": "[UnionPay] MasterKey"
         },
@@ -4383,12 +4383,12 @@
           "where": "REDIS_PASSWORD"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "9xp3lz3oqomkhcax09y6hfvrbtjgt8dj5hgum995",
           "where": "JWT_SECRET"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "fedaf6af59ac2f31a3f836f1a711bab0",
           "where": "SMS_APP_SECRET"
         },
@@ -4398,7 +4398,7 @@
           "where": "OSS_ACCESS_KEY_ID"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "77kfjazZlD6Ad9IzafO7PYoZZgXyHw",
           "where": "OSS_ACCESS_KEY_SECRET"
         },
@@ -4485,7 +4485,7 @@
           "where": "auth.appKey"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "fedaf6af59ac2f31a3f836f1a711bab0",
           "where": "auth.appSecret"
         },
@@ -4608,12 +4608,12 @@
           "where": "stringData.REDIS_PASSWORD"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "YNVQRYQCS1L6FCFJ7A8EU18UC2JVPLHT",
           "where": "stringData.WECHATPAY_API_V3_KEY"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "288864b2c97a60e9c6f1d1687f92a294",
           "where": "stringData.HIS_API_TOKEN"
         },
@@ -5488,7 +5488,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "d44f730e3d2db997aa06a68c8dc3c9ce",
           "where": "APP_SECRET 常量"
         },
@@ -5600,12 +5600,12 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "4083547950bcd05393d9015347d71c29",
           "where": "HisToken 常量"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "AA50A505C3A441236437CC2961702BF1",
           "where": "TerminalKey 常量"
         },
@@ -5759,7 +5759,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "53e671c2de9005ffc938887dd296098d",
           "where": "DEVICE_AUTH_KEY 常量"
         },
@@ -6203,7 +6203,7 @@
           "note": "与互联网医院 .env 的 SMS_APP_KEY 相同"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "fedaf6af59ac2f31a3f836f1a711bab0",
           "where": "正文：AppSecret",
           "note": "与互联网医院 .env 的 SMS_APP_SECRET 相同"
@@ -7913,7 +7913,7 @@
           "where": "entries[0].request.postData"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkb2NfdGVzdDAxIiwicm9sZSI6IkRPQ1RPUiJ9.u7Qm3ZxB9kLw2NaTc5Vd0Rr1",
           "where": "entries[0].response / entries[1..2] Authorization",
           "note": "Bearer 令牌"
@@ -7970,7 +7970,7 @@
           "where": "variable admin_user"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "Ih2AppSec666666666666666666666666",
           "where": "variable app_secret",
           "note": "接口签名密钥"
@@ -8118,7 +8118,7 @@
           "where": "provider alicloud access_key"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "yNBPW7uM1PrSQJ6pA6gcCBFbJ4ozVY",
           "where": "provider alicloud secret_key"
         },

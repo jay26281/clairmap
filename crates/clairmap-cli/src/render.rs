@@ -2502,6 +2502,9 @@ fn rule_show(detail: &RuleDetail) -> String {
                     .join("、")
             ));
         }
+        if let Some(min_entropy) = rule.min_entropy {
+            out.push_str(&format!("  熵值下限：{min_entropy}（比特每字符）\n"));
+        }
         if !rule.tags.is_empty() {
             out.push_str(&format!(
                 "  标签：{}\n",
@@ -4628,6 +4631,43 @@ mod tests {
         // 空列表。
         let shown = text("rule.list", &serde_json::json!({ "packs": [] }));
         assert_eq!(shown, "还没有规则包。\n");
+    }
+
+    // REQ: EXT-005（rule show 的文本输出列出熵值下限；没设时不出这一行）
+    #[test]
+    fn ext_005_rule_show_text_lists_min_entropy() {
+        let pack = serde_json::json!({
+            "id": "example.entropy",
+            "name": "熵值下限测试",
+            "version": "1.0.0",
+            "origin": "imported",
+            "signed": false,
+            "enabled": true,
+            "rules": 1,
+            "enabled_rules": 1,
+            "warnings": 0,
+            "invalid": false
+        });
+        let mut rule = serde_json::json!({
+            "id": "token-x",
+            "name": "某种令牌",
+            "category": "credential",
+            "severity": "high",
+            "produces": "credential",
+            "matcher": { "type": "regex", "pattern": "tok_[0-9a-z]{20}" },
+            "min_entropy": 3.5
+        });
+        let shown = text(
+            "rule.show",
+            &serde_json::json!({ "pack": pack, "rule": rule }),
+        );
+        assert!(shown.contains("  熵值下限：3.5（比特每字符）\n"), "{shown}");
+        rule.as_object_mut().unwrap().remove("min_entropy");
+        let shown = text(
+            "rule.show",
+            &serde_json::json!({ "pack": pack, "rule": rule }),
+        );
+        assert!(!shown.contains("熵值下限"), "{shown}");
     }
 
     // REQ: EXT-004（预算用完的包级问题在 `rule check` 的文本里要看得懂：合计超过多少、整包不加载、从哪个字段起）

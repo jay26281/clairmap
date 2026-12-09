@@ -4,8 +4,9 @@
 //!
 //! - [`NoiseVerdict::Suppress`]：压掉、不落库，计进 `ExtractStats::suppressed`——形似 IP 的版本号与 OID、形似域名的文件名、
 //!   形似端口的时间、包名与类全名、点号连接的代码标识符、git 提交号与校验和、形似 web_path 的文件系统路径、
-//!   XML 命名空间里的地址；
-//! - [`NoiseVerdict::Example`]：保留、打 `example` 标记、置信度封顶 0.3——占位符、排除表里登记的示例值；
+//!   XML 命名空间里的地址、依赖锁文件里的完整性哈希、代码里的间接引用（函数调用、属性链、变量）；
+//! - [`NoiseVerdict::Example`]：保留、打 `example` 标记、置信度封顶 0.3——占位符、排除表里登记的示例值、模板与变量引用、
+//!   接口文档的示例字段、顺序串与键盘串形态的长密钥、由常见英文词拼成的标识符；
 //! - [`NoiseVerdict::Annotate`]：保留并加属性——公共 DNS 地址的 `scope = special`（平台自有域名的
 //!   `scope = platform_owned` 由平台注册表在收尾时加，不在这里）。
 //!
@@ -15,17 +16,23 @@
 //! 过滤器只看候选的类型、原文、所在的那一行与块的种类（[`NoiseContext`]）。表格单元看不到表头、整块没有换行时“一行”
 //! 就是整块——这类上下文压不掉的在各过滤器的说明里写明。
 
+mod code_reference;
 mod exclusion;
 mod filename_like_domain;
 mod fs_path_like_web_path;
 mod hash_like_commit;
 mod hash_like_identifier;
 mod java_package;
+mod lockfile_hash;
+mod openapi_example;
 mod placeholder;
+mod sequential_value;
 mod tables;
+mod template_reference;
 mod time_like_port;
 mod util;
 mod version_like_ip;
+mod word_identifier;
 mod xml_namespace;
 
 use std::cell::RefCell;
@@ -36,15 +43,21 @@ use clairmap_contracts::ontology::EntityType;
 
 use crate::dict::ExclusionEntry;
 
+pub(crate) use code_reference::CODE_REFERENCE;
 pub(crate) use exclusion::EXCLUSION_TABLE;
 pub(crate) use filename_like_domain::FILENAME_LIKE_DOMAIN;
 pub(crate) use fs_path_like_web_path::FS_PATH_LIKE_WEB_PATH;
 pub(crate) use hash_like_commit::HASH_LIKE_COMMIT;
 pub(crate) use hash_like_identifier::HASH_LIKE_IDENTIFIER;
 pub(crate) use java_package::JAVA_PACKAGE;
+pub(crate) use lockfile_hash::LOCKFILE_HASH;
+pub(crate) use openapi_example::OPENAPI_EXAMPLE;
 pub(crate) use placeholder::PLACEHOLDER;
+pub(crate) use sequential_value::SEQUENTIAL_VALUE;
+pub(crate) use template_reference::TEMPLATE_REFERENCE;
 pub(crate) use time_like_port::TIME_LIKE_PORT;
 pub(crate) use version_like_ip::VERSION_LIKE_IP;
+pub(crate) use word_identifier::WORD_IDENTIFIER;
 pub(crate) use xml_namespace::XML_NAMESPACE_URI;
 
 /// 过滤器对一个候选的裁决。
@@ -119,9 +132,15 @@ static FILTERS: &[&dyn NoiseFilter] = &[
     &TIME_LIKE_PORT,
     &HASH_LIKE_COMMIT,
     &HASH_LIKE_IDENTIFIER,
+    &LOCKFILE_HASH,
+    &CODE_REFERENCE,
     &FS_PATH_LIKE_WEB_PATH,
     &XML_NAMESPACE_URI,
     &PLACEHOLDER,
+    &TEMPLATE_REFERENCE,
+    &OPENAPI_EXAMPLE,
+    &SEQUENTIAL_VALUE,
+    &WORD_IDENTIFIER,
 ];
 
 /// 全部内置过滤器，按裁决顺序（见 [`FILTERS`]）。
@@ -147,9 +166,15 @@ mod tests {
                 "time_like_port",
                 "hash_like_commit",
                 "hash_like_identifier",
+                "lockfile_hash",
+                "code_reference",
                 "fs_path_like_web_path",
                 "xml_namespace_uri",
                 "placeholder",
+                "template_reference",
+                "openapi_example",
+                "sequential_value",
+                "word_identifier",
             ]
         );
     }

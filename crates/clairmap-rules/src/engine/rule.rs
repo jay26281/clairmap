@@ -229,6 +229,8 @@ pub(crate) struct CompiledRule {
     /// 规则声明的基础置信度（缺省 0.5）。
     pub confidence: f32,
     pub max_len: usize,
+    /// 抽取值的香农熵下限（bit/字符）；None 不检查。
+    pub min_entropy: Option<f64>,
     /// 现在是否参与抽取（包没被停用、规则没被停用、自身 `enabled`）。
     pub enabled: bool,
     /// 规则的静态属性里有 `partial = "true"`。

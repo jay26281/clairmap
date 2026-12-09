@@ -1802,7 +1802,7 @@
           "where": "云与接口密钥!B2（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "Auj0WgegfHPe5ot8vuhWqXHkiJGifT",
           "where": "云与接口密钥!C2（深度隐藏表）"
         },
@@ -1812,7 +1812,7 @@
           "where": "云与接口密钥!B3（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
           "where": "云与接口密钥!C3（深度隐藏表）"
         },
@@ -1822,7 +1822,7 @@
           "where": "云与接口密钥!B4（深度隐藏表）"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "oMXafSpypGu1MvCRRsRxQSu7QIDQA5RD",
           "where": "云与接口密钥!C4（深度隐藏表）"
         },
@@ -5357,7 +5357,7 @@
           "where": "faceVerify.secretId"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "8Nu6SqesaBX6tY1O6CeJjkV17dxxppfg",
           "where": "faceVerify.secretKey"
         },
@@ -5697,7 +5697,7 @@
           "where": "ASR_ACCESS_KEY_ID"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "A6Qrq70HL2PthwKiTcy6KMfMD7IS0J",
           "where": "ASR_ACCESS_KEY_SECRET"
         },
@@ -5938,7 +5938,7 @@
           "note": "银保通前置 bfep_jzrcb 口令"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "3F7A1C9E52B0D84617E2A9C05B3D6F18",
           "where": "MAC_KEY_HEX 宏",
           "note": "联调报文 MAC 密钥"
@@ -6118,7 +6118,7 @@
           "where": "OBS_ACCESS_KEY_ID"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "iq72VBLhICxbX6zOi7f0j9SlxaLapRlF5S3cDcEF",
           "where": "OBS_SECRET_ACCESS_KEY"
         },
@@ -6816,7 +6816,7 @@
           "where": "<ca> 块中的根 CA 主题 CN"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "-----BEGIN OpenVPN Static key V1-----",
           "where": "<tls-auth>",
           "note": "OpenVPN 静态密钥（tls-auth）"
@@ -6836,7 +6836,7 @@
       "features": [],
       "planted": [
         {
-          "type": "access_key",
+          "type": "private_key",
           "value": "cH2Q9TP6CZxR6cZD7om9Mw3ZXVAggSZ4EHVpEyYAW3c=",
           "where": "[Interface] PrivateKey"
         },
@@ -7668,7 +7668,7 @@
           "where": "access_key"
         },
         {
-          "type": "access_key",
+          "type": "credential",
           "value": "fnlQbmGVlJGxEYMWWhYgKUK3mFLg5F",
           "where": "secret_key"
         }

@@ -787,6 +787,16 @@
             "null"
           ]
         },
+        "min_entropy": {
+          "description": "抽取值的香农熵下限（bit/字符，按 Unicode 字符计，0–8）；不到下限的候选丢弃，计进无效丢弃。\n缺省不检查。只看主提及的值；声明 `partial` 的候选与号码类（手机号、身份证、银行卡）的掩码值不检查。\nn 个字符的值熵最多 log2(n)：口令类规则不要设下限，占位值用 `exclude` 挡。",
+          "format": "double",
+          "maximum": 8.0,
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "name": {
           "description": "名称。",
           "type": "string"

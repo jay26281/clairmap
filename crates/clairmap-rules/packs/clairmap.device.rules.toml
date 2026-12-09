@@ -635,13 +635,15 @@ category = "credential"
 severity = "high"
 produces = "credential"
 confidence = 0.75
-exclude = ['^(?:read|write|ro|rw|acl|view)$']
+exclude = ['^(?i:read|write|ro|rw|acl|view|simple|cipher)$']
 
-# `snmp-agent community read DemoReadOnly`、`snmp-agent community write DemoReadWrite`、华三 `snmp-agent community DemoRo`。
+# `snmp-agent community read DemoReadOnly`、`snmp-agent community write DemoReadWrite`、华三 `snmp-agent community DemoRo`、
+# 带明文标记的 `snmp-agent community read simple DemoRo2026`（`simple` 与 read / write 的先后不定）。
+# `cipher` 后面是可逆密文（`%^%#…%^%#`、`$c$3$…`），由 cred.huawei-cipher 产出，这里不把 `cipher` 当团体字。
 # cred.snmp-community-cisco 把 community 后的第一个词当值，华为 / 华三写法里的 read / write 由本包的规则纠正。
 [rules.matcher]
 type = "regex"
-pattern = '(?i-u:snmp-agent[ \t]+community[ \t]+(?:read[ \t]+|write[ \t]+)?)(?P<value>[!-~]{3,64})'
+pattern = '(?i-u:snmp-agent[ \t]+community[ \t]+(?:(?:read|write|simple)[ \t]+){0,2})(?P<value>[!-~]{3,64})'
 value_group = "value"
 
 [[rules.attributes]]
@@ -658,6 +660,20 @@ expect_attributes = [{ name = "credential_kind", value = "snmp_community" }]
 text = "snmp-agent community write DemoReadWrite acl 2001"
 expect = "DemoReadWrite"
 expect_normalized = "DemoReadWrite"
+
+[[rules.examples.positive]]
+text = "snmp-agent community read simple DemoRo2026"
+expect = "DemoRo2026"
+
+[[rules.examples.positive]]
+text = "snmp-agent community simple write DemoRw2026"
+expect = "DemoRw2026"
+
+[[rules.examples.negative]]
+text = "snmp-agent community read cipher %^%#DemoCipher1234%^%#"
+
+[[rules.examples.negative]]
+text = "snmp-agent community write cipher $c$3$tpJqDemoOnly1234=="
 
 [[rules.examples.negative]]
 text = "snmp-agent community read"
