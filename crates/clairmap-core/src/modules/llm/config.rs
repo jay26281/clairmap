@@ -12,7 +12,8 @@ use std::fmt;
 use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::llm_cmd::{
     AddressClass, LlmConfigAddParams, LlmConfigAddResult, LlmConfigChangeResult, LlmConfigDetail,
-    LlmConfigList, LlmConfigView, LlmKind, LlmSpeed, LlmWarning, TIER_MAX, TierSource,
+    LlmConfigList, LlmConfigView, LlmKind, LlmSpeed, LlmWarning, ResourceLevel, TIER_MAX,
+    TierInput, TierSource,
 };
 use zeroize::Zeroizing;
 
@@ -141,6 +142,45 @@ pub(crate) fn check_api_key(key: &str) -> Result<(), LlmError> {
     Ok(())
 }
 
+/// 读取兼容的能力档整数或带资源后缀的档位名。
+pub(crate) fn parse_tier(
+    kind: LlmKind,
+    input: Option<&TierInput>,
+) -> Result<Option<(u8, Option<ResourceLevel>)>, LlmError> {
+    let Some(input) = input else { return Ok(None) };
+    let pair = match input {
+        TierInput::Ability(tier) => Some((*tier, None)),
+        TierInput::Label(label) => match label.as_bytes() {
+            [tier @ b'0'..=b'4'] => Some((*tier - b'0', None)),
+            [tier @ b'0'..=b'4', suffix] => {
+                let level = match suffix {
+                    b'A' => Some(ResourceLevel::A),
+                    b'B' => Some(ResourceLevel::B),
+                    b'C' => Some(ResourceLevel::C),
+                    _ => None,
+                };
+                level.map(|level| (*tier - b'0', Some(level)))
+            }
+            _ => None,
+        },
+    };
+    pair.filter(|(tier, resource)| {
+        if kind == LlmKind::Online {
+            *tier == TIER_MAX && resource.is_none()
+        } else {
+            (1..TIER_MAX).contains(tier)
+        }
+    })
+    .map(Some)
+    .ok_or_else(|| {
+        LlmError::Usage(if kind == LlmKind::Online {
+            "在线服务固定为 4 档，--tier 只能给 4 或不给".into()
+        } else {
+            "本地与自托管只能指定 1–3 档，可附资源级 A、B 或 C（如 2B）".into()
+        })
+    })
+}
+
 /// 行 → 契约视图。
 pub(crate) fn view(row: &ConfigRow) -> LlmConfigView {
     let speed = match (row.prompt_mtps, row.generate_mtps) {
@@ -158,6 +198,11 @@ pub(crate) fn view(row: &ConfigRow) -> LlmConfigView {
         kind: row.kind,
         kind_declared: row.kind_declared,
         tier: row.tier,
+        resource_level: row.resource_level,
+        relations_admitted: row.relations_admitted,
+        concurrency: row.concurrency,
+        prefix_cache: row.prefix_cache,
+        thinking: row.thinking.map(|value| text(&value)),
         tier_source: row.tier_source,
         structured: row.structured,
         speed,
@@ -267,7 +312,24 @@ pub(crate) fn add(
             }
         },
     };
-    let tier = match (kind, params.tier) {
+    let relations_admitted = match (
+        params.relation_precision_main,
+        params.relation_precision_holdout,
+    ) {
+        (None, None) => None,
+        (Some(main), Some(holdout))
+            if main <= 10_000 && holdout <= 10_000 && kind != LlmKind::Online =>
+        {
+            Some(main >= 9_000 && holdout >= 9_000)
+        }
+        _ => {
+            return Err(LlmError::Usage(
+                "关系精确率必须成对提供，范围为 0–10000 基点，只用于本地或自托管配置".into(),
+            ));
+        }
+    };
+    let requested = parse_tier(kind, params.tier.as_ref())?;
+    let tier = match (kind, requested.map(|(tier, _)| tier)) {
         (LlmKind::Online, None | Some(TIER_MAX)) => Some((TIER_MAX, TierSource::Online)),
         (LlmKind::Online, Some(_)) => {
             return Err(LlmError::Usage(
@@ -320,6 +382,8 @@ pub(crate) fn add(
                     kind_declared: params.kind.is_some(),
                     tier: tier.map(|(tier, _)| tier),
                     tier_source: tier.map(|(_, source)| source),
+                    resource_level: requested.and_then(|(_, level)| level),
+                    relations_admitted,
                     api_key: api_key.as_ref().map(|key| key.as_bytes()),
                 },
             )?;

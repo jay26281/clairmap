@@ -31,6 +31,14 @@
       "description": "处理本项目全部已解析的文档：分类与表头映射；块抽取需要 2 档以上的模型（1 档只对 `--document` 指定的文档做）。",
       "type": "boolean"
     },
+    "budget": {
+      "default": null,
+      "description": "批量消费的时长预算，例如 `30m` 或 `8h`；只与 `all` 一起用。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "config": {
       "default": null,
       "description": "指定配置（按任务指定：对本次的所有任务生效）；缺省按档位路由。",
@@ -86,6 +94,11 @@
         "string",
         "null"
       ]
+    },
+    "relation_eval": {
+      "default": false,
+      "description": "仅指定文档的评测任务：临时开启关系，不改变配置的准入结论。",
+      "type": "boolean"
     },
     "task": {
       "default": null,

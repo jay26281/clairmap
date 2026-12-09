@@ -3,13 +3,12 @@
 //! - 请求一律 `stream: true`、温度 0；系统提示放在最前、各任务固定不变（便于服务端的前缀缓存）；
 //! - 结构化输出：OpenAI 兼容用 `response_format: json_schema`（`strict`），Anthropic 用一个强制调用的工具（`tool_choice`），
 //!   两者都不支持时退回“只按提示要求 JSON、本地严格解析”（`strict_parse`）。不管哪种，输出都在本地按 Schema 再校验一遍；
-//! - 关思考：本地与自托管的服务（llama.cpp 等）带 `chat_template_kwargs: {"enable_thinking": false}`；在线服务不带
-//!   （在线接口不认识的参数会被拒）。实测 llama-server 不理会 Anthropic 的 `thinking: {"type": "disabled"}`，见 ADR-0041；
+//! - 关思考：仅使用探针确认的一个扩展字段。未探测或在线服务不带扩展字段（ADR-0042 D115）。
 //! - 响应按 SSE 逐段解析，同时兼容服务端忽略 `stream` 直接返回一个 JSON 的情况。
 //!
 //! 本模块只拼装与解析字节，不联网（联网在 [`super::client`]）。
 
-use clairmap_contracts::llm_cmd::{LlmKind, LlmProtocol, StructuredMode};
+use clairmap_contracts::llm_cmd::{LlmProtocol, StructuredMode};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -37,27 +36,33 @@ pub(crate) struct Request {
 }
 
 /// 调用参数的摘要（记进 `llm_call.params`；不含 Key 与地址）。
-pub(crate) fn params_summary(mode: StructuredMode, max_tokens: u32, thinking_off: bool) -> String {
+pub(crate) fn params_summary(mode: StructuredMode, max_tokens: u32, thinking: Thinking) -> String {
     json!({
         "temperature": 0,
         "max_tokens": max_tokens,
         "structured": mode,
-        "thinking_off": thinking_off,
+        "thinking_off": thinking != Thinking::Omit,
+        "thinking": thinking,
         "stream": true,
     })
     .to_string()
 }
 
-/// 本地与自托管的服务才带关思考的模板参数。
-pub(crate) fn sends_thinking_off(kind: LlmKind) -> bool {
-    kind != LlmKind::Online
+/// 每次最多发送一种关思考参数。`Omit` 不发送扩展参数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Thinking {
+    Template,
+    Think,
+    Effort,
+    Omit,
 }
 
 /// 拼请求。`api_key` 只放进请求头（不进请求体与任何记录）。
 pub(crate) fn build(
     protocol: LlmProtocol,
     model: &str,
-    kind: LlmKind,
+    thinking: Thinking,
     mode: StructuredMode,
     api_key: Option<&str>,
     prompt: &Prompt<'_>,
@@ -120,8 +125,11 @@ pub(crate) fn build(
             body
         }
     };
-    if sends_thinking_off(kind) {
-        body["chat_template_kwargs"] = json!({"enable_thinking": false});
+    match thinking {
+        Thinking::Template => body["chat_template_kwargs"] = json!({"enable_thinking": false}),
+        Thinking::Think => body["think"] = json!(false),
+        Thinking::Effort => body["reasoning_effort"] = json!("none"),
+        Thinking::Omit => {}
     }
     Request {
         path: match protocol {
@@ -151,6 +159,10 @@ pub(crate) struct Completion {
     /// llama.cpp 的 `timings`（token/秒）；其他服务没有。
     pub(crate) prompt_tps: Option<f64>,
     pub(crate) generate_tps: Option<f64>,
+    /// 首个非空生成增量到达的时间（整体 JSON 响应没有这个信号）。
+    pub(crate) first_delta: Option<std::time::Duration>,
+    /// 响应里有思考段，不保留思考内容。
+    pub(crate) reasoning: bool,
     /// 因输出上限被截断（OpenAI 的 `length`、Anthropic 的 `max_tokens`）。
     pub(crate) truncated: bool,
 }
@@ -189,7 +201,6 @@ pub(crate) struct StreamParser {
     /// 第一个非空字节不是 SSE 的字段名时按“整体是一个 JSON”处理。
     whole: Option<Vec<u8>>,
     decided: bool,
-    done: bool,
     completion: Completion,
     error: Option<ProtocolError>,
 }
@@ -201,13 +212,16 @@ impl StreamParser {
             pending: Vec::new(),
             whole: None,
             decided: false,
-            done: false,
             completion: Completion::default(),
             error: None,
         }
     }
 
     /// 喂一段字节。出错后再喂不再处理。
+    pub(crate) fn has_delta(&self) -> bool {
+        self.completion.reasoning || !self.completion.text.is_empty()
+    }
+
     pub(crate) fn feed(&mut self, bytes: &[u8]) -> Result<(), ProtocolError> {
         if let Some(error) = self.error {
             return Err(error);
@@ -260,7 +274,6 @@ impl StreamParser {
 
     fn data(&mut self, data: &str) -> Result<(), ProtocolError> {
         if data == "[DONE]" {
-            self.done = true;
             return Ok(());
         }
         if data.is_empty() {
@@ -286,6 +299,7 @@ impl StreamParser {
             .and_then(Value::as_array)
             .and_then(|c| c.first())
         {
+            self.completion.reasoning |= openai_reasoning(choice.get("delta"));
             if let Some(text) = choice.pointer("/delta/content").and_then(Value::as_str) {
                 self.push_text(text)?;
             }
@@ -307,8 +321,16 @@ impl StreamParser {
                     "output_tokens",
                 );
             }
+            Some("content_block_start") => {
+                self.completion.reasoning |= matches!(
+                    event.pointer("/content_block/type").and_then(Value::as_str),
+                    Some("thinking" | "redacted_thinking")
+                );
+            }
             Some("content_block_delta") => {
                 let delta = event.get("delta");
+                self.completion.reasoning |=
+                    event.pointer("/delta/type").and_then(Value::as_str) == Some("thinking_delta");
                 let text = match delta.and_then(|d| d.get("type")).and_then(Value::as_str) {
                     Some("input_json_delta") => delta.and_then(|d| d.get("partial_json")),
                     Some("text_delta") => delta.and_then(|d| d.get("text")),
@@ -326,7 +348,6 @@ impl StreamParser {
                 self.usage(event.get("usage"), "input_tokens", "output_tokens");
                 self.timings(event.get("timings"));
             }
-            Some("message_stop") => self.done = true,
             _ => {}
         }
         Ok(())
@@ -384,7 +405,7 @@ impl StreamParser {
                 self.data(data.trim_start())?;
             }
         }
-        if !self.done && self.completion.text.is_empty() {
+        if !self.has_delta() && !self.completion.truncated {
             return Err(ProtocolError::Incomplete);
         }
         Ok(self.completion)
@@ -401,6 +422,8 @@ impl StreamParser {
         match self.protocol {
             LlmProtocol::Openai => {
                 let choice = value.pointer("/choices/0");
+                self.completion.reasoning |=
+                    openai_reasoning(choice.and_then(|c| c.get("message")));
                 let text = choice
                     .and_then(|c| c.pointer("/message/content"))
                     .and_then(Value::as_str)
@@ -423,6 +446,7 @@ impl StreamParser {
                     .flatten()
                 {
                     match block.get("type").and_then(Value::as_str) {
+                        Some("thinking" | "redacted_thinking") => self.completion.reasoning = true,
                         Some("tool_use") => {
                             let input =
                                 block.get("input").map(Value::to_string).unwrap_or_default();
@@ -447,6 +471,15 @@ impl StreamParser {
         self.timings(value.get("timings"));
         Ok(self.completion)
     }
+}
+
+fn openai_reasoning(message: Option<&Value>) -> bool {
+    ["reasoning_content", "reasoning"].into_iter().any(|key| {
+        message
+            .and_then(|m| m.get(key))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    })
 }
 
 /// 从模型输出里取出 JSON 值。`strict_parse` 方式下模型可能在 JSON 外面包一层代码围栏，去掉它；其余多余的文字一律不容忍。
@@ -484,7 +517,7 @@ mod tests {
         let request = build(
             LlmProtocol::Openai,
             "m",
-            LlmKind::Local,
+            Thinking::Template,
             StructuredMode::JsonSchema,
             Some("sk-test"),
             &prompt(&schema),
@@ -508,7 +541,7 @@ mod tests {
         let request = build(
             LlmProtocol::Anthropic,
             "m",
-            LlmKind::Online,
+            Thinking::Omit,
             StructuredMode::ToolSchema,
             Some("key"),
             &prompt(&schema),

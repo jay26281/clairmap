@@ -5,7 +5,7 @@
 //!   用户可以按任务固定配置（`--config`），固定的配置没测过档位也照用；
 //! - 没有可用的配置时跳过并说明“需要 N 档以上的模型”；一个模型都没配时什么也不做、不报错（0 档）。
 
-use clairmap_contracts::llm_cmd::{LlmKind, LlmSkip, LlmTask, TIER_MAX};
+use clairmap_contracts::llm_cmd::{LlmKind, LlmSkip, LlmTask, ResourceLevel, TIER_MAX};
 
 use super::store::global::ConfigRow;
 
@@ -44,6 +44,49 @@ pub(crate) fn profile(tier: Option<u8>) -> Profile {
             relations: true,
         },
     }
+}
+
+/// 给系统提示与输出上限预留空间，剩余按每字符一个 token 保守计算。
+pub(crate) fn chunk_limit(profile: Profile, context: u32) -> usize {
+    profile.chunk_chars.min(
+        context
+            .saturating_sub(profile.max_tokens + SYSTEM_TOKENS as u32)
+            .max(1) as usize,
+    )
+}
+
+pub(crate) fn config_profile(config: &ConfigRow) -> Profile {
+    let mut selected = profile(config.tier);
+    selected.relations = config.relations_admitted.unwrap_or(selected.relations);
+    if let Some(context) = config.context_tokens.and_then(|n| u32::try_from(n).ok()) {
+        selected.chunk_chars = chunk_limit(selected, context);
+    }
+    selected
+}
+
+/// 以每块典型生成量估算八小时吞吐；资源级与能力档分别保存。
+pub(crate) fn resource_level(
+    tier: u8,
+    context: u32,
+    read: f64,
+    write: f64,
+    lanes: u8,
+) -> Option<ResourceLevel> {
+    if !(read.is_finite() && read > 0.0 && write.is_finite() && write > 0.0) {
+        return None;
+    }
+    let profile = profile(Some(tier));
+    let chars = chunk_limit(profile, context) as f64;
+    let input = chars * 0.7 + SYSTEM_TOKENS as f64;
+    let output = f64::from(profile.max_tokens) / 5.0;
+    let nightly = 28_800.0 * f64::from(lanes) * chars / (input / read + output / write);
+    Some(if nightly < 2_000_000.0 {
+        ResourceLevel::A
+    } else if nightly <= 20_000_000.0 {
+        ResourceLevel::B
+    } else {
+        ResourceLevel::C
+    })
 }
 
 /// 路由不到时的跳过原因。
@@ -167,6 +210,11 @@ mod tests {
             kind_declared: false,
             tier,
             tier_source: None,
+            resource_level: None,
+            relations_admitted: None,
+            concurrency: None,
+            prefix_cache: None,
+            thinking: None,
             structured: None,
             prompt_mtps: Some(40_000),
             generate_mtps: Some(8_000),

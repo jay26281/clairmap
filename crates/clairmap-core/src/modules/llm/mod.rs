@@ -48,11 +48,18 @@ const GLOBAL_TABLES: &[TableSpec] = &[TableSpec::table("llm_config", TableClass:
 pub(crate) static GLOBAL_MIGRATIONS: ModuleMigrations = ModuleMigrations {
     module: "llm",
     tables: GLOBAL_TABLES,
-    steps: &[Migration {
-        version: 1,
-        name: "config",
-        sql: include_str!("migrations/global_0001_config.sql"),
-    }],
+    steps: &[
+        Migration {
+            version: 1,
+            name: "config",
+            sql: include_str!("migrations/global_0001_config.sql"),
+        },
+        Migration {
+            version: 2,
+            name: "adaptation",
+            sql: include_str!("migrations/global_0002_adaptation.sql"),
+        },
+    ],
 };
 
 /// 项目库里本模块的表：队列、任务与调用记录是本机的执行状态（L 类）；候选是派生数据（D 类，可由重跑再生）。
@@ -67,11 +74,18 @@ const PROJECT_TABLES: &[TableSpec] = &[
 pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
     module: "llm",
     tables: PROJECT_TABLES,
-    steps: &[Migration {
-        version: 1,
-        name: "llm",
-        sql: include_str!("migrations/project_0001_llm.sql"),
-    }],
+    steps: &[
+        Migration {
+            version: 1,
+            name: "llm",
+            sql: include_str!("migrations/project_0001_llm.sql"),
+        },
+        Migration {
+            version: 2,
+            name: "value",
+            sql: include_str!("migrations/project_0002_value.sql"),
+        },
+    ],
 };
 
 /// 一个文档的候选（窄接口）：每个任务只取最近一个完成的任务的候选，含被落地校验拒绝的（`state = rejected`，带原因）。

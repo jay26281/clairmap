@@ -413,6 +413,7 @@
   - CI 新增汇总任务 `gate`，作为唯一的必需检查：核对该跑的任务都跑了并且成功（被跳过的任务在 GitHub 眼里算通过，所以不能只查失败），规则与自测在 `.github/scripts/ci-gate.sh`。`sandbox-matrix` 与 `windows-2022-checks` 去掉 `continue-on-error`，失败从此拦合并；各任务加时限。
   - CI 的构建缓存改由 main 上的运行来存，PR 只取不存（ubuntu-22.04 的 test 例外，main 上不跑它）：此前一个 PR 的一轮运行存 5.6 GB，两个 PR 同时开着就超过仓库 10 GB 的额度。两个矩阵任务改取同一平台 test 任务的缓存，不再每个新 PR 从零编译 OpenSSL。
 - CI 提速（墙钟时间）：`cargo xtask ci` 去掉 Windows 与 Linux 的崩溃矩阵一步；`windows-2022-checks` 去掉 FAT32 基线与“四种转储配置”步骤（FAT32 的进程隔离保护不了，CI 运行器上这项每次基本都报错，接受风险，产品完成后在本地 Windows 测试环境补测）。只改了桌面界面的 PR（变更全部落在 `crates/clairmap-gui/` 下，可夹带文档）不跑全量 test 与两个矩阵任务，改跑 gui 任务（秒级检查、clairmap-gui 的 clippy 与测试、Windows 上的 gui-ui 与 crt-static）；推送到 main 的全量运行不变，作为兜底。gate 相应增加 gui 的规则与自测。`cargo xtask ci --test-shard 1/2`、`2/2` 把 `cargo test --workspace` 分成两片并行（两片各自完整构建，只有测试按名字分开，合起来与不分片相同），CI 的 Windows 测试分两个任务跑。
+- 语义分析支持能力档与资源级、协议与吞吐探针、瞬时重试、带时间预算的价值队列，以及双集关系和语料召回评测（ADR-0042 第二包 a）。
 
 ### Fixed
 

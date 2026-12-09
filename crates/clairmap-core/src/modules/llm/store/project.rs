@@ -56,10 +56,11 @@ pub(crate) struct JobRow {
     pub(crate) est_tokens: i64,
     pub(crate) error_class: Option<String>,
     pub(crate) created_hlc: i64,
+    pub(crate) relation_eval: bool,
 }
 
 const JOB_COLUMNS: &str = "run_id, task, document_id, priority, state, pinned_config, config_name, model, template, \
-     chunks_total, chunks_done, est_tokens, error_class, created_hlc";
+     chunks_total, chunks_done, est_tokens, error_class, created_hlc, relation_eval";
 
 fn job_row(row: &Row<'_>) -> Result<JobRow, SqlError> {
     Ok(JobRow {
@@ -77,6 +78,7 @@ fn job_row(row: &Row<'_>) -> Result<JobRow, SqlError> {
         est_tokens: row.get_i64(11)?,
         error_class: row.get_opt_text(12)?,
         created_hlc: row.get_i64(13)?,
+        relation_eval: row.get_i64(14)? != 0,
     })
 }
 
@@ -118,7 +120,7 @@ pub(crate) fn open_jobs(view: &Query<'_>) -> Result<Vec<JobRow>, SqlError> {
     view.query_all(
         &format!(
             "SELECT {JOB_COLUMNS} FROM llm_job WHERE state IN ('queued', 'running') \
-             ORDER BY state = 'running' DESC, priority DESC, created_hlc, run_id"
+             ORDER BY state = 'running' DESC, priority DESC, work_value DESC, created_hlc, run_id"
         ),
         &[],
         job_row,
@@ -136,15 +138,29 @@ pub(crate) fn recent_jobs(view: &Query<'_>, limit: u32) -> Result<Vec<JobRow>, S
     )
 }
 
-/// 下一个要执行的任务。
-pub(crate) fn next_queued(view: &Query<'_>) -> Result<Option<JobRow>, SqlError> {
-    view.query_opt(
-        &format!(
-            "SELECT {JOB_COLUMNS} FROM llm_job WHERE state = 'queued' \
-             ORDER BY priority DESC, created_hlc, run_id LIMIT 1"
-        ),
-        &[],
-        job_row,
+/// 设置自动排序分数，不改变调用方指定的优先级。
+pub(crate) fn set_work_value(
+    tx: &mut Tx<'_>,
+    job_id: &str,
+    value: i64,
+    relation_eval: bool,
+) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE llm_job SET work_value = ?2, relation_eval = ?3 WHERE run_id = ?1",
+        &[
+            Param::from(job_id),
+            Param::from(value),
+            Param::from(relation_eval),
+        ],
+    )?;
+    Ok(())
+}
+
+/// 按消费顺序取下一组待运行任务。
+pub(crate) fn next_queued(view: &Query<'_>) -> Result<Vec<JobRow>, SqlError> {
+    view.query_all(
+        &format!("SELECT {JOB_COLUMNS} FROM llm_job WHERE state = 'queued' ORDER BY priority DESC, work_value DESC, created_hlc, run_id LIMIT 4"),
+        &[], job_row,
     )
 }
 
@@ -182,9 +198,9 @@ pub(crate) fn start_job(
     template: &str,
     chunks_total: i64,
     est_tokens: i64,
-) -> Result<(), SqlError> {
+) -> Result<bool, SqlError> {
     let hlc = tx.hlc_packed();
-    tx.execute(
+    Ok(tx.execute(
         "UPDATE llm_job SET state = 'running', config_name = ?2, model = ?3, template = ?4, \
          chunks_total = ?5, chunks_done = 0, est_tokens = ?6, error_class = NULL, updated_hlc = ?7 \
          WHERE run_id = ?1 AND state IN ('queued', 'running')",
@@ -197,8 +213,7 @@ pub(crate) fn start_job(
             Param::from(est_tokens),
             Param::from(hlc),
         ],
-    )?;
-    Ok(())
+    )? > 0)
 }
 
 pub(crate) fn advance_job(tx: &mut Tx<'_>, job_id: &str, chunks_done: i64) -> Result<(), SqlError> {
