@@ -26,10 +26,11 @@
 //! 每个任务完成时与同一文档同一任务的上一个完成的任务比对通过校验的候选（按种类、类型、规范化的值），给出相同、新增、消失的个数。
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::common::Span;
 use clairmap_contracts::ingest::DocShowParams;
 use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::llm_cmd::{
@@ -53,6 +54,9 @@ use super::template::{self, Chunk, Template};
 use crate::infra::db::{AuditDetail, Db, DbError, OpHandle, OpSpec, Query};
 use crate::infra::ids::uuid_v7;
 use crate::modules::audit::details;
+use crate::modules::extract::{
+    self, ExtractCommit, ModelPartition, SourceMention, SourceReplacement,
+};
 use crate::modules::ingest::{self, rfc3339_hlc};
 use crate::modules::note;
 use crate::modules::parse::{self, TextBlock};
@@ -125,6 +129,7 @@ pub(crate) fn parse_tasks(text: Option<&str>) -> Result<Option<Vec<LlmTask>>, Ll
 /// 一个文档在本模块里的样子：块、是不是随手记。
 struct Document {
     id: String,
+    generation: u32,
     blocks: Vec<TextBlock>,
     is_note: bool,
 }
@@ -223,8 +228,12 @@ fn load_document(view: &Query<'_>, document_id: &str) -> Result<Option<Document>
     let Some(blocks) = parse::current_text_blocks(view, document_id, BLOCK_LIMIT)? else {
         return Ok(None);
     };
+    let Some(head) = parse::current_ir(view, document_id)? else {
+        return Ok(None);
+    };
     Ok(Some(Document {
         id: document_id.to_string(),
+        generation: head.generation,
         blocks,
         is_note: note::is_note_document(view, document_id)?,
     }))
@@ -615,6 +624,8 @@ pub(crate) struct Models<'a> {
     pub(crate) global: &'a Db,
     pub(crate) configs: Vec<ConfigRow>,
     escalation: std::sync::Mutex<()>,
+    // 9b 接入图谱时只需在命令编排层提供回调。
+    pub(crate) on_extract_commit: Option<&'a ExtractCommit<'a>>,
 }
 
 impl<'g> Models<'g> {
@@ -623,6 +634,7 @@ impl<'g> Models<'g> {
         Ok(Self {
             global,
             escalation: std::sync::Mutex::new(()),
+            on_extract_commit: None,
             configs: global.read(super::store::global::list).map_err(db_error)?,
         })
     }
@@ -901,6 +913,7 @@ fn process(
     let mut end: Option<(&'static str, Option<&'static str>)> = None;
     // 输出两次都不合规而放弃的块数：全部块都放弃时任务算失败（否则用户只看到“完成、0 个候选”）。
     let mut gave_up: u64 = 0;
+    let mut mentions = Vec::new();
     for (index, work) in works.iter().enumerate() {
         let mut advanced_in_call = false;
         // 暂停与取消在块与块之间生效。
@@ -929,7 +942,8 @@ fn process(
                 session, op, &config, &target, mode, &template, job, index, attempt, work, &watch,
             )?;
             match outcome {
-                ChunkOutcome::Done => {
+                ChunkOutcome::Done(items) => {
+                    mentions.extend(items);
                     advanced_in_call = true;
                     break;
                 }
@@ -1002,7 +1016,8 @@ fn process(
                         )?;
                         drop(guard);
                         match outcome {
-                            ChunkOutcome::Done => {
+                            ChunkOutcome::Done(items) => {
+                                mentions.extend(items);
                                 advanced_in_call = true;
                                 break;
                             }
@@ -1057,7 +1072,49 @@ fn process(
     } else {
         (store::DONE, None)
     });
+    let partition = match job.task {
+        LlmTask::NoteExtract if document.is_note => Some(ModelPartition::Note),
+        LlmTask::BlockExtract if !document.is_note => Some(ModelPartition::Text),
+        _ => None,
+    };
+    let publish = state == store::DONE && gave_up == 0 && !job.relation_eval && !job.compact_eval;
+    let mentions = if publish && partition.is_some() {
+        to_source_mentions(&document, &mentions)
+    } else {
+        Vec::new()
+    };
     op.write(|tx| -> Result<(), LlmError> {
+        let mut state = state;
+        let mut class = class;
+        // 非完整结果不能退役已有提及。评测、错分区任务与非实体任务仍只保存候选。
+        if publish
+            && let Some(partition) = partition
+            && store::job(&tx.query_view(), &job.job_id)?
+                .is_some_and(|current| current.state == store::RUNNING)
+            && !store::latest_job_for(
+                &tx.query_view(),
+                &job.document_id,
+                job.task,
+                Some(&job.job_id),
+                true,
+            )?
+            .is_some_and(|latest| {
+                (latest.created_hlc, &latest.job_id) > (job.created_hlc, &job.job_id)
+            })
+            && !extract::replace_source_mentions(
+                tx,
+                SourceReplacement {
+                    document_id: &job.document_id,
+                    parse_generation: document.generation,
+                    partition,
+                    mentions: &mentions,
+                },
+                models.on_extract_commit,
+            )?
+        {
+            state = store::FAILED;
+            class = Some("stale_ir");
+        }
         store::end_job(
             tx,
             &job.job_id,
@@ -1069,8 +1126,58 @@ fn process(
     job_result(session, &job.job_id, models)
 }
 
+/// 只从已校验输出收集坐标和实际调用的来源，不保留模型给的值作为提及原文。
+struct ChunkMention {
+    block_id: String,
+    offset: u32,
+    length: u32,
+    kind: clairmap_contracts::ontology::EntityType,
+    template: String,
+    template_version: u32,
+    model: String,
+    tier: String,
+}
+
+fn to_source_mentions(document: &Document, mentions: &[ChunkMention]) -> Vec<SourceMention> {
+    let blocks: HashMap<_, _> = document
+        .blocks
+        .iter()
+        .map(|b| (b.block_id.as_str(), b))
+        .collect();
+    mentions
+        .iter()
+        .filter_map(|m| {
+            let block = blocks.get(m.block_id.as_str())?;
+            if matches!(block.kind, BlockKind::TableCell { .. }) {
+                return None; // 表格单元格由固定的表头分区拥有。
+            }
+            // 分块的输入先 trim，再按字符截断；候选是字符坐标，IR 提及用原文的 UTF-8 字节坐标。
+            let text = block.text.trim_start();
+            let prefix = block.text.len() - text.len();
+            let mut chars = text.char_indices();
+            let (start, _) = chars.nth(m.offset as usize)?;
+            let end = chars
+                .nth(m.length.checked_sub(1)? as usize)
+                .map_or(text.len(), |(at, _)| at);
+            Some(SourceMention {
+                block_seq: block.seq,
+                block_id: m.block_id.clone(),
+                span: Span {
+                    start: u32::try_from(prefix + start).ok()?,
+                    end: u32::try_from(prefix + end).ok()?,
+                },
+                kind: m.kind,
+                template: m.template.clone(),
+                template_version: m.template_version,
+                model: m.model.clone(),
+                tier: m.tier.clone(),
+            })
+        })
+        .collect()
+}
+
 enum ChunkOutcome {
-    Done,
+    Done(Vec<ChunkMention>),
     Invalid,
     RejectedMode,
     Fatal(&'static str),
@@ -1246,7 +1353,40 @@ fn call_chunk(
                 "invalid_output"
             };
             let mut rows = Vec::new();
+            let mut mentions = Vec::new();
+            let tier = config.tier.map_or_else(
+                || "unknown".into(),
+                |tier| {
+                    format!(
+                        "{tier}{}",
+                        config.resource_level.map_or("", |level| level.label())
+                    )
+                },
+            );
+            let template_name = version
+                .split_once('@')
+                .map_or(version.as_str(), |(name, _)| name);
             for item in grounded {
+                if item.kind == "entity"
+                    && item.accepted()
+                    && let (Some(block_id), Some(offset), Some(length), Some(kind)) = (
+                        item.block_id.as_ref(),
+                        item.offset,
+                        item.length,
+                        crate::infra::db::parse_enum(&item.label),
+                    )
+                {
+                    mentions.push(ChunkMention {
+                        block_id: block_id.clone(),
+                        offset,
+                        length,
+                        kind,
+                        template: template_name.to_owned(),
+                        template_version: template.revision,
+                        model: config.model.clone(),
+                        tier: tier.clone(),
+                    });
+                }
                 rows.push(CandidateRow {
                     candidate_id: uuid_v7().map_err(|error| LlmError::Db(error.to_string()))?,
                     job_id: job.job_id.clone(),
@@ -1302,7 +1442,7 @@ fn call_chunk(
                 Ok(())
             })?;
             Ok(if value.is_some() {
-                ChunkOutcome::Done
+                ChunkOutcome::Done(mentions)
             } else {
                 ChunkOutcome::Invalid
             })

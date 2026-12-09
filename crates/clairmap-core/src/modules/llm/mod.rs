@@ -17,8 +17,8 @@
 //!
 //! # 对外的窄接口
 //!
-//! 候选停在落地校验之后，存在本模块的表里，不进提及层（M2 后续的包接入）。其他模块只经 [`candidates_of_document`] 读。
-//! 本模块读文档只经 `ingest`、`parse`、`note` 的公开接口（ARC-005）。
+//! 候选存在本模块的表里，其他模块只经 [`candidates_of_document`] 读。生产抽取任务完整结束时由 `extract` 发布软实体提及。
+//! 本模块只经各模块的公开接口读文档、读规则命中计数、写提及（ARC-005）。
 
 mod client;
 pub(crate) mod config;
