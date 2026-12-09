@@ -7,8 +7,8 @@ mod store;
 #[cfg(test)]
 mod tests;
 pub(crate) use read::{
-    RelationFilter, incident_relations, relation_detail, relation_page, relations_for_documents,
-    with_snapshot,
+    RelationFilter, incident_relations, relation_detail, relation_page, relations_at_mention,
+    relations_for_documents, with_snapshot,
 };
 
 #[allow(unused_imports, reason = "D154 读接口，由升级测试及 10b 消费")]

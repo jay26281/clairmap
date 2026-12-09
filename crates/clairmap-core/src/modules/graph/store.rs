@@ -169,3 +169,15 @@ pub(super) fn published_input(
         WHERE document_id = ?1 AND state = 'current' AND pending_input IS NULL AND published_input IS NOT NULL",
         &[Param::from(doc)], |r| Ok((u32::try_from(r.get_i64(0)?).map_err(|_| SqlError::row_shape(0))?, r.get_text(1)?, r.get_text(2)?)))
 }
+
+pub(super) fn relations_at_mention(
+    view: &Query<'_>,
+    mention: &str,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT relation_id FROM grf_relation_evidence WHERE mention_id = ?1 AND deleted = 0 \
+         ORDER BY relation_id LIMIT 17",
+        &[mention.into()],
+        |row| row.get_text(0),
+    )
+}

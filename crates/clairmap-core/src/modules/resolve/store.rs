@@ -187,3 +187,15 @@ pub(super) fn members(
     view.query_all(&format!("SELECT {BASIS} FROM ers_entity e WHERE e.canonical_id = ?1 AND e.id > ?2 ORDER BY e.id LIMIT ?3"),
         &[canonical.into(), after.into(), (MAX_SCAN + 1).into()], member)
 }
+
+pub(super) fn entities_at_mention(
+    view: &Query<'_>,
+    mention: &str,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT effective_entity_id FROM ers_entity_mention WHERE mention_id = ?1 AND deleted = 0 \
+         AND effective_entity_id IS NOT NULL ORDER BY effective_entity_id LIMIT 17",
+        &[mention.into()],
+        |row| row.get_text(0),
+    )
+}

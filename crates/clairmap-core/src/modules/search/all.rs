@@ -9,6 +9,7 @@ use std::sync::{
 use clairmap_contracts::{
     audit::{AuditAction, Via},
     search::*,
+    search_filter::{SearchFilter, SearchFilterHit, SearchFilterProject},
 };
 
 use crate::config::EnvSource;
@@ -18,6 +19,7 @@ use crate::infra::{
 };
 use crate::modules::project::{self, ProjectEnv, ProjectError, ProjectState};
 
+use super::filter::{self, Selectors};
 use super::query::{self, MAX_OUTPUT, Request, ResultPage, WorkBudget};
 
 const MAX_PROJECTS: u32 = 256;
@@ -41,38 +43,54 @@ pub(crate) fn run(
             .read(|view| project::search_scope(view, MAX_PROJECTS))?;
         let (data, counts) = search_scope(env, config, query, limit, mask, budget, ids, total);
         let partial = counts.completed != u64::from(total) || data.truncated;
-        Ok((data, counts, partial))
+        let summary = AuditSummary {
+            counts,
+            not_visited: data.not_visited_projects,
+            truncated: data.truncated,
+            hits: data.hits.len(),
+            partial,
+        };
+        Ok((data, summary))
     })
 }
 
 /// 先提交登记再进入查询。逐库读取不持全局写事务，收尾提交前只在内存中保留结果。
-fn audited(
+struct AuditSummary {
+    counts: Counts,
+    not_visited: u32,
+    truncated: bool,
+    hits: usize,
+    partial: bool,
+}
+
+fn audited<T>(
     env: &ProjectEnv<'_>,
-    search: impl FnOnce() -> Result<(SearchText, Counts, bool), DbError>,
-) -> Result<(SearchText, bool), DbError> {
+    search: impl FnOnce() -> Result<(T, AuditSummary), DbError>,
+) -> Result<(T, bool), DbError> {
     let mut op = env
         .global
         .begin_op(OpSpec::new(AuditAction::SearchAll, env.via))?;
-    let (data, counts, partial) = match search() {
+    let (data, summary) = match search() {
         Ok(result) => result,
         Err(error) => {
             op.abort(db_failure(&error))?;
             return Err(error);
         }
     };
+    let counts = summary.counts;
     let detail = AuditDetail::new()
         .count("attempted", u64::from(counts.attempted))
         .count("completed", counts.completed)
-        .count("not_visited", u64::from(data.not_visited_projects))
+        .count("not_visited", u64::from(summary.not_visited))
         .count("incomplete", u64::from(counts.attempted) - counts.completed)
-        .count("hits", data.hits.len() as u64)
-        .flag("truncated", data.truncated);
+        .count("hits", summary.hits as u64)
+        .flag("truncated", summary.truncated);
     if let Err(error) = op.finish_by_ref(detail) {
         // 能写失败事件就明确记录原因；若连失败事件也写不了，留给启动恢复。
         op.abort(db_failure(&error))?;
         return Err(error);
     }
-    Ok((data, partial))
+    Ok((data, summary.partial))
 }
 
 fn db_failure(error: &DbError) -> &'static str {
@@ -301,14 +319,14 @@ impl Failure {
 }
 
 /// 保留全局最好的 K+1 条，而不是每项目保留 K 条。末位被替换后可进一步收紧后续项目的查询。
-struct Ranked {
-    hits: BTreeMap<(usize, usize), (SearchHit, usize)>,
+struct Ranked<H> {
+    hits: BTreeMap<(usize, usize), (H, usize)>,
     limit: usize,
     bytes: usize,
     byte_limited: bool,
 }
 
-impl Ranked {
+impl<H> Ranked<H> {
     fn new(limit: usize) -> Self {
         Self {
             hits: BTreeMap::new(),
@@ -330,7 +348,7 @@ impl Ranked {
         }
     }
 
-    fn insert(&mut self, key: (usize, usize), hit: SearchHit, size: usize) -> bool {
+    fn insert(&mut self, key: (usize, usize), hit: H, size: usize) -> bool {
         self.hits.insert(key, (hit, size));
         self.bytes += size;
         if self.hits.len() > self.limit + 1 {
@@ -359,7 +377,9 @@ impl Ranked {
             }
         });
     }
+}
 
+impl Ranked<SearchHit> {
     fn mask(&mut self, order: usize) {
         for (_, (hit, _)) in self.hits.iter_mut().filter(|(key, _)| key.1 == order) {
             hit.masked = true;
@@ -368,6 +388,159 @@ impl Ranked {
             hit.matched = None;
         }
     }
+}
+
+pub(crate) fn filter_all(
+    env: &ProjectEnv<'_>,
+    query: &str,
+    limit: usize,
+    selectors: &Selectors,
+    budget: &mut WorkBudget,
+) -> Result<(SearchFilter, bool), DbError> {
+    if !matches!(env.via, Via::Cli | Via::Gui) {
+        return Err(DbError::InvalidOptions("此入口未开放跨项目检索"));
+    }
+    audited(env, || {
+        let (ids, total) = env
+            .global
+            .read(|view| project::search_scope(view, MAX_PROJECTS))?;
+        let mut ranked = Ranked::new(limit);
+        let mut visited = Vec::new();
+        let mut counts = Counts::default();
+        for (order, id) in ids.into_iter().enumerate() {
+            if budget.exhausted() {
+                break;
+            }
+            counts.attempted += 1;
+            if !readable(env, &id) {
+                continue;
+            }
+            let request = Request {
+                project: &id,
+                doc: None,
+                query,
+                limit: ranked.slots(),
+                masked: false,
+                probe_more: !ranked.has_more(),
+            };
+            let mut rank = 0;
+            let result = read_filtered(env, &request, selectors, budget, |hit, size| {
+                let accepted = ranked.insert((rank, order), hit, size);
+                rank += 1;
+                accepted
+            });
+            let (status, more) = match result {
+                Ok(page) => page,
+                Err(failure) => {
+                    ranked.remove(order);
+                    let base = failure.status(&id);
+                    (
+                        SearchFilterProject {
+                            project_id: base.project_id,
+                            state: base.state,
+                            index: None,
+                            projection: None,
+                            reason: base.reason,
+                            budget: base.budget,
+                            no_effective_ir: None,
+                            parse_tasks_incomplete: None,
+                            category_available: false,
+                        },
+                        false,
+                    )
+                }
+            };
+            visited.push((order, status, more));
+        }
+        let not_visited = total - counts.attempted;
+        let mut truncated = not_visited != 0 || ranked.byte_limited;
+        let mut more = false;
+        let mut projects = Vec::with_capacity(visited.len());
+        for (order, status, has_more) in visited {
+            if !readable(env, &status.project_id) {
+                ranked.remove(order);
+                continue;
+            }
+            counts.completed += u64::from(filter::complete(&status));
+            truncated |= status.budget;
+            more |= has_more;
+            projects.push(status);
+        }
+        more |= ranked.has_more();
+        let partial = counts.completed != u64::from(total) || truncated;
+        let hits: Vec<_> = ranked
+            .hits
+            .into_values()
+            .take(limit)
+            .map(|(hit, _)| hit)
+            .collect();
+        let summary = AuditSummary {
+            counts,
+            not_visited,
+            truncated,
+            hits: hits.len(),
+            partial,
+        };
+        Ok((
+            SearchFilter::Text {
+                scope: SearchScope::AllProjects,
+                hits,
+                projects,
+                not_visited_projects: not_visited,
+                truncated,
+                more: if more {
+                    Some(true)
+                } else {
+                    (!partial).then_some(false)
+                },
+            },
+            summary,
+        ))
+    })
+}
+
+fn read_filtered(
+    env: &ProjectEnv<'_>,
+    request: &Request<'_>,
+    selectors: &Selectors,
+    budget: &mut WorkBudget,
+    accept: impl FnMut(SearchFilterHit, usize) -> bool,
+) -> Result<(SearchFilterProject, bool), Failure> {
+    let mut db = project::open_project_db_read_only(env, request.project).map_err(Failure::open)?;
+    let exhausted = Arc::new(AtomicBool::new(false));
+    db.deadline(budget.deadline, Arc::clone(&exhausted))
+        .map_err(Failure::database)?;
+    let mut output = None;
+    let mut projection = None;
+    let mut parse_coverage = None;
+    let read = env.global.read(|global| {
+        Ok(db.read(|view| {
+            let page = output.insert(ResultPage::new(request, super::status(view)?, None));
+            filter::text_snapshot(
+                view,
+                global,
+                request,
+                selectors,
+                page,
+                &mut projection,
+                budget,
+                accept,
+            )?;
+            parse_coverage = filter::parse_coverage(view, page, budget)?;
+            Ok(())
+        }))
+    });
+    if exhausted.load(Ordering::Relaxed) {
+        output.as_mut().ok_or(Failure::Budget)?.truncate();
+    } else {
+        read.map_err(Failure::database)?
+            .map_err(Failure::database)?;
+    }
+    let output = output.ok_or(Failure::Budget)?;
+    Ok((
+        filter::coverage(&output, projection, parse_coverage),
+        output.data.more == Some(true),
+    ))
 }
 
 #[cfg(test)]
@@ -382,7 +555,8 @@ mod tests {
         let runtime = env.engine().runtime().unwrap();
         // xtask-allow(R1): 仅在测试库注入审计登记失败。
         runtime.global.tamper_for_tests("CREATE TRIGGER sch_test_begin_fail BEFORE INSERT ON aud_event WHEN NEW.action = 'search_all' BEGIN SELECT RAISE(ABORT, 'test audit failure'); END;").unwrap();
-        let result = audited(&runtime.project_env(), || panic!("登记失败不得开始查询"));
+        let result =
+            audited::<SearchText>(&runtime.project_env(), || panic!("登记失败不得开始查询"));
         assert!(matches!(result, Err(DbError::Audit(_))));
         assert!(
             list_events(&runtime.global)
@@ -396,7 +570,7 @@ mod tests {
     fn prj_010_search_all_records_fixed_class_on_run_level_abort() {
         let env = Env::new();
         let runtime = env.engine().runtime().unwrap();
-        let result = audited(&runtime.project_env(), || {
+        let result = audited::<SearchText>(&runtime.project_env(), || {
             Err(DbError::Sql(crate::infra::db::SqlError::row_shape(0)))
         });
         assert!(matches!(result, Err(DbError::Sql(_))));

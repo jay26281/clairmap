@@ -1199,7 +1199,7 @@ clairmap search text --stdin < keywords.txt
 
 ### 16.6 结构化查询及过滤全文（10b，ADR-0048 D159、D160）
 
-本节是 10b 设计，不表示新命令已登记、已生成 Schema 或已开放 MCP。参数契约为 `cli.search-query-params` 与 `cli.search-filter-params`。新入口按 D156 返回原值，不提供 `--mask` / `--reveal`；旧 `search text` 仍照第 16.1–16.5 节。资料字符串用 `x-untrusted`。使用第 12.12 节及第 16.5 节的错误码。
+本节描述 10b 第一段已登记的核心命令和 CLI；尚未开放 MCP 或问答工具。参数契约为 `cli.search-query-params` 与 `cli.search-filter-params`。新入口按 D156 返回原值，不提供 `--mask` / `--reveal`；旧 `search text` 仍照第 16.1–16.5 节。资料字符串用 `x-untrusted`。使用第 12.12 节及第 16.5 节的错误码。
 
 | 命令 | 作用域／副作用 | 位置参数与选项 | 输出类型 | 审计动作 |
 |---|---|---|---|---|
@@ -1216,12 +1216,19 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 
 #### `search query`
 
-- 返回 `items: EntitySummary[]`、可选 `next_cursor`、`projection`。一条为一个规范实体，按完整规范 ID 稳定序。`--state candidate|confirmed|rejected` 复用 9b 的实体审阅状态，缺省为活跃候选或确认；无活支持的历史项不进查询。`--evidence-source rule|plugin|model|human` 指一条实际证据的来源，确认决定不把证据改成 `human`。`--doc` 接受文档 ID 或第 14 章前缀；进读接缝后用完整 ID。
+- 返回 `items: EntitySummary[]`、可选 `next_cursor`、`projection` 及可选 `gaps[]`。一条为一个规范实体，按完整规范 ID 稳定序。`--state candidate|confirmed|rejected` 复用 9b 的实体审阅状态，缺省为活跃候选或确认；无活支持的历史项不进查询。`--evidence-source rule|plugin|model|human` 指一条实际证据的来源，确认决定不把证据改成 `human`。`--doc` 接受文档 ID 或第 14 章前缀；进读接缝后用完整 ID。
 - `--attr` 只支持显式实体类型上的已登记、实际有生产者的证据属性，等值，至多 8 项，不支持任意键、范围、正则或表达式；缺值不匹配。初版至少校验 `credential_kind` 等结构属性；过滤键的清单随接口 PR 按实际产物冻结，不假装实现全部本体词表。重复同键报 `USAGE`。`--normalized` 为已登记的非秘密确定性实体类型的**完整规范值**（初版至少 `ip`），按现行 `canon_v` 与经验证的成员/支持比较，不在命令层重造规范化逻辑；与 `--attr` 一起用也必须同一条当前证据成立。不会把一条支持的属性、另一条的来源/时间拼成命中。CLI 参数不新增口令/API 密钥入口；未支持的选择器报 `USAGE`，不返回传入的值。
-- 观测时间参数成对，RFC3339 UTC（至毫秒）；证据入库参数为成对 `wall_ms:counter`（非负，范围同 `Hlc`），两组互斥。区间 `[from, until)`，下界须小于上界；无此可信时间不匹配。证据入库 HLC 不是导入时间。参数字符串只作共同传输形状，核心一次校验转换。`--limit` 缺省 50、范围 1–200；页可能为空却有下一页。游标走 9b 的失效规则，筛选值只参与域分隔的带密钥绑定，不能从游标读出或离线验证低熵选择器。投影非 `current` 时空页不表示无匹配。
+- 观测时间参数成对，RFC3339 UTC（至毫秒）；证据入库参数为成对 `wall_ms:counter`（非负，范围同 `Hlc`），两组互斥。区间 `[from, until)`，下界须小于上界；无此可信时间不匹配。证据入库 HLC 不是导入时间。参数字符串只作共同传输形状，核心一次校验转换。`--limit` 缺省 50、范围 1–200；页可能为空却有下一页。游标走 9b 的失效规则，筛选值只参与域分隔的带密钥绑定，不能从游标读出或离线验证低熵选择器。投影非 `current` 时空页不表示无匹配。`gaps` 独立说明 `trusted_observation_provider_unavailable`（选了观测时间，当前版本没有可信观测生产者；仍可比较权威支持上已有的观测值）和 `work_budget_exhausted`（已核实部分可交付，按键集位置继续）。
 
 #### `search filter`
 
 - 有词使用第 16.2 节的连续字面匹配和篇章/字段定位，同文档满足筛选（**不是**必须命中同一块、同一字串或同一提及）。先由索引遍历候选，按同快照的资料/证据条件筛掉，才去重、算名次、计入 `--limit`。不能先取 200 条再在界面过滤。证据/资料缺口与索引覆盖分别报告。无词时至少给一项筛选，仅单项目，按安全文档 ID 键集返回 `documents` 与可选 `next_cursor`，不访问 FTS；有词不接受 `--cursor`，`more=true` 可按 10a 方式增加 limit 重跑。两者都不要求总数。`--stdin` 和位置词互斥，其输入约束同第 16.1 节；`--all-projects` 必须有词且不能带 `--doc` / `--project`，只开放可信 CLI／GUI，默认关闭。
 - `--entity-type` 任何一个类型命中即可；`--entity-state candidate|confirmed|rejected` 也可单给。以同文档的活图支持关联。`--source` 是活出处的有效来源等值（ASCII 大小写折叠；使用既有互联网来源回退），不是证据来源；`--imported-*` 同成对 UTC 毫秒格式，在同一活出处上比较其追加时的 HLC 墙钟毫秒（不是原文件时间；迁入是目标项目的入库时间）。来源与日期共同限定同一活出处；若命中的是该出处字段，该条出处本身须通过筛选，不能借同文档的另一来历。`--file-type` 复用 `doc list --type` 的格式码与回退规则，不等于资料类别；`--kind` 同资料页缺省分类（首个有效出处决定 file/note）；`--parse-state pending|parsed|failed|unsupported|blocked|held|none` 同现有资料页。`--category` 使用 ING-017 权威分类 ID，`uncategorized` 仅当分类提供方确认为未分类；初版当 `--category` 提供方尚未接通时，核心对显式请求返回 `CONFLICT`（分类能力尚未启用），不默默忽略条件。
 - `cli.search-filter`：`mode=text|documents`、`scope=project|all_projects`，按模式二选一 `hits`（按现有命中种类、字段、窗口，带统一定位）或 `documents`（项目/文档 ID 与有界资料摘要）；`projects`（逐项目的授权范围内状态，适用时含 `index`、`projection` 与资料提供方缺口）、`not_visited_projects`、`truncated`，全文可选 `more`，无词可选 `next_cursor`。全文 `limit` 同 10a（总 50、1–200），单项目沿用固定次序；全局沿用 10a 归并、预算和受权复核。对全局一次查询只记一组全局事件，收尾失败不交付数据。不把第 16.5 节中针对旧单项目全文索引的 `CONFLICT` 放宽为无命中；分类能力尚未接通时显式筛选同样为 `CONFLICT`。已知完整且无命中才显示“没有匹配”，不把 `more` 未知写成 false。`search text` 的既有显示模式与输出不改。GUI 发现新命令后使用此入口组合筛选；分类接通前 UI 不呈现其控件，不能仅凭预留的 `category` 参数判断提供方已存在（由 ING-017 的权威分类能力另行确认）。打开跨项目开关且有词时返回与单项目同字段的结果，不只给计数或截短证据。
+
+#### 供界面与后续 MCP 使用的只读形状
+
+- `cli.search-filter` 是按 `mode` 判别的联合：全文只有 `hits` 与可选 `more`，资料页只有 `documents` 与可选 `next_cursor`。文档摘要为 `project_id/document_id/kind/file_type/parse_state/provenance_id/imported_ms`，可带 `file_name/source`；种类和扩展名由首个活出处确定，返回的出处是首个符合来源和时间的活出处。`file_type` 为空表示无扩展名；筛选输入用 `-`。
+- `projects[]` 以 `project_id/state/budget/category_available` 为基本信息，分别可带 `index/projection/reason/no_effective_ir/parse_tasks_incomplete`。无词不查索引，不给 `index`；未选图筛项不给 `projection`；`category_available=false` 不代表未分类。显式指定类别且无分类提供方时是 `CONFLICT`，不给假空列表。全文不指定单篇且已查项目解析任务时，用 `parse_tasks_incomplete` 单列失败、待处理等解析信号（含旧代，不等同于缺正文的文档数）；`more` 只描述已发布、通过复核的可搜索字段。
+- 全文命中包含 `project_id/document_id/kind/field/location/excerpt/match`。`source-location` 按 `type=block|provenance|note` 判别，含项目、文档、资料修订、字段和原字段 UTF-8 `range`；块含 `generation/block_id` 和可选 `block_seq/locator`，出处含 `provenance_id/provenance_revision`，笔记含 `note_id/version_id`。新锚点使用现有记录的修订标识（`hlc {wall_ms,counter}`、`client_id`）；真正的资料生命周期戳与复活围栏随第二段落地，不能用本期事实修订声称可以防复活。旧 `cli.search-text` 与 9b `GraphEvidence` 契约不改。
+- `doc locate` 使用 `cli.doc-locate-params` 和 `cli.doc-locate`（第 12.10 节）。用缓存的 9b 证据跳转时传原 `expect_generation/expect_block/expect_mention_hlc/expect_mention_by`；用新搜索锚点跳转时传相应字段、范围、代/版本及 `expect_epoch`（`wall_ms:counter:client_id`），出处同时传 `expect_provenance_hlc/expect_provenance_by`。旧代不可读、修订不符时不重找相近文字。`windows[].location/excerpt/ranges/range_truncated` 分别携锚点、上下文和完整字节区间；说明型字串在 CLI 仅安全转义。反查每页至多核对 8 条提及（`limit` 为 1–8，默认 8；空页也可能有 `next_cursor`）。图的覆盖状态独立于已核实的原文窗口。

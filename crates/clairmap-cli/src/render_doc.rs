@@ -13,9 +13,12 @@
 //! 只做排版，不增删信息。遮挡模式（SEC-012）：内容块目前没有“敏感值”的标注来源（抽取在切片 8），这里不做遮挡。
 
 use std::collections::BTreeMap;
+use std::fmt::Write;
 
+use clairmap_contracts::entity::ProjectionState;
 use clairmap_contracts::extract_cmd::DocExtraction;
 use clairmap_contracts::ir::{BlockKind, HiddenReason, OcrState, TextOrigin};
+use clairmap_contracts::location::{DocLocate, LocateState, LocateWindow, SourceLocation};
 use clairmap_contracts::parse_cmd::codes;
 use clairmap_contracts::parse_cmd::{
     ChainAttempt, ChainStage, ContentBlock, ContentPage, DocDetailChain, DocDetailParse,
@@ -26,7 +29,7 @@ use clairmap_core::text::{safe_display, safe_display_content};
 
 /// `doc` 组的渲染表：切片 1–8 的命令登记在 `render.rs` 的旧表里（部分渲染函数在本文件），
 /// 此后新增的命令登记在这里。
-pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[];
+pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[("doc.locate", render_locate)];
 
 /// 表格一个单元格最多的显示列数；超过的截断，末尾标 `…`。
 const CELL_MAX_WIDTH: usize = 40;
@@ -1273,6 +1276,172 @@ fn truncate_width(text: &str, max: usize) -> (String, bool) {
     }
     out.push('…');
     (out, true)
+}
+
+fn render_locate(value: &serde_json::Value) -> Option<String> {
+    let data: DocLocate = serde_json::from_value(value.clone()).ok()?;
+    let label = match data.state {
+        LocateState::Exact => "已核实",
+        LocateState::Superseded => "已被取代",
+        LocateState::Unavailable => "原证据不可用",
+    };
+    let mut out = format!("定位：{label}\n");
+    if let Some(location) = &data.location {
+        let (document, where_) = location_label(location);
+        let _ = writeln!(out, "文档 {}：{where_}", safe_display(document));
+    }
+    for window in &data.windows {
+        let (_, where_) = location_label(&window.location);
+        let _ = writeln!(out, "  {where_}");
+        render_locate_window(&mut out, window)?;
+    }
+    for mention in &data.mentions {
+        let _ = write!(out, "提及 {}", safe_display(&mention.mention_id));
+        if let Some(source) = mention.source {
+            let _ = write!(out, " [{}]", code!(source));
+        }
+        if let Some(rule) = &mention.rule {
+            let _ = write!(out, " 规则 {}", safe_display(rule));
+        }
+        out.push('\n');
+    }
+    for (label, entries) in [("实体", data.entities), ("关系", data.relations)] {
+        for item in entries {
+            let _ = writeln!(
+                out,
+                "{label} {} [{}]",
+                safe_display(&item.id),
+                code!(item.state)
+            );
+            for support in item.supports {
+                let _ = writeln!(
+                    out,
+                    "  {} [{} / {}]",
+                    safe_display(&support.mention_id),
+                    code!(support.source),
+                    safe_display(&support.role)
+                );
+            }
+        }
+    }
+    if data.projection.state != ProjectionState::Current {
+        let _ = writeln!(
+            out,
+            "图谱覆盖不完整（{}）；本页没有列出的证据尚不能判为不存在。",
+            code!(data.projection.state)
+        );
+    }
+    if let Some(cursor) = data.next_cursor {
+        let _ = writeln!(out, "下一页游标：{}", safe_display(&cursor));
+    }
+    Some(out)
+}
+
+fn location_label(location: &SourceLocation) -> (&str, String) {
+    match location {
+        SourceLocation::Block {
+            document_id,
+            generation,
+            block_id,
+            field,
+            locator,
+            ..
+        } => {
+            let mut label = format!(
+                "代次 {generation}，块 {}，字段 {}",
+                safe_display(block_id),
+                code!(field)
+            );
+            if let Some(locator) = locator {
+                if let Some(page) = locator.page {
+                    let _ = write!(label, "，第 {page} 页");
+                }
+                if let Some(line) = locator.line_start {
+                    let _ = write!(label, "，第 {line} 行");
+                }
+                if let Some(cell) = &locator.cell {
+                    let _ = write!(label, "，单元格 {}", safe_display(cell));
+                }
+                if let Some(bbox) = &locator.bbox {
+                    let _ = write!(
+                        label,
+                        "，文字框 [{}, {}, {}, {}]",
+                        bbox.x, bbox.y, bbox.width, bbox.height
+                    );
+                }
+            }
+            (document_id, label)
+        }
+        SourceLocation::Provenance {
+            document_id,
+            provenance_id,
+            field,
+            ..
+        } => (
+            document_id,
+            format!(
+                "出处 {}，字段 {}",
+                safe_display(provenance_id),
+                code!(field)
+            ),
+        ),
+        SourceLocation::Note {
+            document_id,
+            note_id,
+            version_id,
+            ..
+        } => (
+            document_id,
+            format!(
+                "笔记 {}，版本 {}",
+                safe_display(note_id),
+                safe_display(version_id)
+            ),
+        ),
+    }
+}
+
+fn locate_display(text: &str) -> String {
+    // 先按原字节切分，之后逐段转义。换行也写成可见转义，让资料永远留在缩进的一行。
+    safe_display_content(text).replace('\n', "\\n")
+}
+
+fn render_locate_window(out: &mut String, window: &LocateWindow) -> Option<()> {
+    let excerpt = &window.excerpt;
+    if excerpt.end.checked_sub(excerpt.start)? != excerpt.text.len() {
+        return None;
+    }
+    out.push_str("    ");
+    if excerpt.cut_before {
+        out.push('…');
+    }
+    let mut offset = 0;
+    for range in &window.ranges {
+        let start = range.start.max(excerpt.start).min(excerpt.end) - excerpt.start;
+        let end = range.end.max(excerpt.start).min(excerpt.end) - excerpt.start;
+        if start >= end {
+            continue;
+        }
+        out.push_str(&locate_display(excerpt.text.get(offset..start)?));
+        out.push('【');
+        out.push_str(&locate_display(excerpt.text.get(start..end)?));
+        out.push('】');
+        offset = end;
+    }
+    out.push_str(&locate_display(excerpt.text.get(offset..)?));
+    if excerpt.cut_after {
+        out.push('…');
+    }
+    out.push('\n');
+    for range in &window.ranges {
+        let suffix = if window.range_truncated {
+            "（只预览命中的一部分）"
+        } else {
+            ""
+        };
+        let _ = writeln!(out, "    命中字节 {}..{}{suffix}", range.start, range.end);
+    }
+    Some(())
 }
 
 #[cfg(test)]

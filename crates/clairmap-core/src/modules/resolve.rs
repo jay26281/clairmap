@@ -6,9 +6,11 @@ mod read;
 mod store;
 #[cfg(test)]
 mod test_support;
+pub(crate) use read::entities_at_mention;
 pub(crate) use read::{
-    EntityFilter, EvidenceFilter, Page, Position, ReadError, ReadResult, Snapshot, canonical_id,
-    entities_for_documents, entity_detail, entity_page,
+    EntityFilter, EntityPredicate, EvidenceFilter, LiveEntityFilter, Page, Position, ReadError,
+    ReadResult, Snapshot, canonical_id, entities_for_documents, entity_detail, entity_page,
+    live_entity_page,
 };
 pub(super) use read::{
     MAX_SCAN, MAX_SUPPORTS, Support, collect_page, endpoint, full_id, inspect_supports, sources,
