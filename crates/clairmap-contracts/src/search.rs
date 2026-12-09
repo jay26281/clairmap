@@ -1,0 +1,223 @@
+//! 项目内检索的命令与结果（ADR-0044）。资料字段不可直接写入日志或渲染成 HTML。
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub const QUERY_MAX_BYTES: usize = 1024;
+pub const QUERY_MAX_SCALARS: usize = 256;
+
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchTextParams {
+    /// 普通关键词；搜秘密值请用 --stdin。
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub stdin: bool,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub doc: Option<String>,
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 200))]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub mask: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IndexStatusParams {
+    #[serde(default)]
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IndexRunParams {
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub retry_failed: bool,
+    #[serde(default)]
+    pub rebuild: bool,
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 300))]
+    pub budget_secs: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexState {
+    Unbuilt,
+    Building,
+    Ready,
+    Incompatible,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IndexStatus {
+    pub state: IndexState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_version: Option<u32>,
+    pub pending: u64,
+    pub failed: u64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexMode {
+    Continue,
+    RetryFailed,
+    Rebuild,
+    Auto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IndexRun {
+    pub op_id: String,
+    pub mode: IndexMode,
+    pub indexed: u64,
+    pub empty: u64,
+    pub superseded: u64,
+    pub failed: u64,
+    pub remaining: u64,
+    pub index: IndexStatus,
+    pub budget_reached: bool,
+    pub interrupted: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchText {
+    pub scope: SearchScope,
+    pub hits: Vec<SearchHit>,
+    pub projects: Vec<SearchProject>,
+    pub not_visited_projects: u32,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub more: Option<bool>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchScope {
+    Project,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchProject {
+    pub project_id: String,
+    pub state: SearchProjectState,
+    pub index: IndexStatus,
+    pub masked: bool,
+    pub budget: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_effective_ir: Option<bool>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchProjectState {
+    Searched,
+    Unbuilt,
+    Building,
+    Lagging,
+    Incompatible,
+    Budget,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchKind {
+    Body,
+    FileName,
+    Source,
+    NoteText,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchField {
+    Text,
+    Key,
+    FileName,
+    MemberPath,
+    Source,
+    OriginUrl,
+    ReferrerUrl,
+    NoteText,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchHit {
+    pub project_id: String,
+    pub document_id: String,
+    pub kind: SearchKind,
+    pub field: SearchField,
+    pub masked: bool,
+    pub location: SearchLocation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub locator: Option<crate::ir::Locator>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<SearchExcerpt>,
+    #[serde(rename = "match", skip_serializing_if = "Option::is_none")]
+    pub matched: Option<ByteRange>,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SearchLocation {
+    Block {
+        generation: u32,
+        block_seq: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        page: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        line_start: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        line_end: Option<u32>,
+    },
+    Provenance {
+        provenance_id: String,
+    },
+    Note {
+        note_id: String,
+        version_id: String,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchExcerpt {
+    #[schemars(extend("x-untrusted" = true))]
+    pub text: String,
+    pub start: usize,
+    pub end: usize,
+    pub cut_before: bool,
+    pub cut_after: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ByteRange {
+    pub start: usize,
+    pub end: usize,
+}
+
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::{cli::ENVELOPE_VERSION as V, contract};
+    vec![
+        contract::<SearchTextParams>("cli.search-text-params", V),
+        contract::<SearchText>("cli.search-text", V),
+        contract::<IndexStatusParams>("cli.search-index-status-params", V),
+        contract::<IndexStatus>("cli.search-index-status", V),
+        contract::<IndexRunParams>("cli.search-index-run-params", V),
+        contract::<IndexRun>("cli.search-index-run", V),
+    ]
+}

@@ -1,0 +1,49 @@
+{
+  "$id": "urn:clairmap:schema:cli.search-text-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "doc": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "limit": {
+      "default": null,
+      "format": "uint32",
+      "maximum": 200,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "mask": {
+      "default": false,
+      "type": "boolean"
+    },
+    "project": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "query": {
+      "default": null,
+      "description": "普通关键词；搜秘密值请用 --stdin。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "stdin": {
+      "default": false,
+      "type": "boolean"
+    }
+  },
+  "title": "SearchTextParams",
+  "type": "object"
+}
