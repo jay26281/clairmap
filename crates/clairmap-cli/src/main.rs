@@ -5064,7 +5064,8 @@ mod tests {
             let _ = clairmap_io(&temp, &console, &io, command);
             assert_eq!(io.interrupt_installs(), 0, "{command:?}");
         }
-        assert_eq!(INTERRUPTIBLE, ["extract.run"]);
+        // 支持中断的只有抽取与检索索引的维护（10a）；新增时同时改这里。
+        assert_eq!(INTERRUPTIBLE, ["extract.run", "search.index-run"]);
     }
 
     // 此后新增的测试按命令组放进各自的文件（`src/tests/<组>.rs`），不往本模块的末尾追加：
