@@ -152,6 +152,15 @@
           "$ref": "#/$defs/LlmJobView",
           "description": "任务。"
         },
+        "output_tokens": {
+          "description": "所有有响应的调用均提供用量时，给出生成 token 合计。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "rejected": {
           "description": "被拒绝的候选数。",
           "format": "uint32",

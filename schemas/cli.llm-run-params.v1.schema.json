@@ -28,7 +28,7 @@
   "properties": {
     "all": {
       "default": false,
-      "description": "处理本项目全部已解析的文档：分类与表头映射；块抽取需要 2 档以上的模型（1 档只对 `--document` 指定的文档做）。",
+      "description": "处理本项目全部已解析的文档：批量块抽取需要资源级 B/C；无资源级的旧配置需要能力档 2。",
       "type": "boolean"
     },
     "budget": {
@@ -38,6 +38,11 @@
         "string",
         "null"
       ]
+    },
+    "compact_eval": {
+      "default": false,
+      "description": "仅用于对照评测的紧凑抽取模板。",
+      "type": "boolean"
     },
     "config": {
       "default": null,

@@ -84,14 +84,20 @@ fn check(template: &Template, called: &Called) -> (Option<Value>, Option<&'stati
     if called.completion.truncated {
         return (None, Some("output_truncated"));
     }
-    let Some(value) = protocol::parse_output(&called.completion.text) else {
+    let Some(mut value) = protocol::parse_output(&called.completion.text) else {
         return (None, Some("invalid_json"));
     };
+    let compact = template.schema_name == "extract_compact";
     let options = Validation {
-        item_level_enum: ITEM_LEVEL_ENUMS,
+        item_level_enum: if compact { &["t"] } else { ITEM_LEVEL_ENUMS },
     };
     match schema::validate(&template.schema, &value, options) {
-        Ok(()) => (Some(value), None),
+        Ok(()) => {
+            if compact {
+                super::template::expand_compact(&mut value);
+            }
+            (Some(value), None)
+        }
         Err(_) => (None, Some("schema_mismatch")),
     }
 }

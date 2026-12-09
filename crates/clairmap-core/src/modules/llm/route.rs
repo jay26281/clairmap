@@ -106,14 +106,31 @@ pub(crate) fn skip(
     }
 }
 
-/// 为一个任务选配置。`pinned` 是用户固定的配置名。
-pub(crate) fn choose<'c>(
+/// 批量块抽取先过滤资源不足的配置，再选最低能力档。
+pub(crate) fn choose_for_scope<'c>(
     configs: &'c [ConfigRow],
     task: LlmTask,
     pinned: Option<&str>,
     document_id: Option<&str>,
+    bulk: bool,
 ) -> Result<&'c ConfigRow, LlmSkip> {
     let need = task.min_tier();
+    let allowed = |config: &ConfigRow| {
+        if !bulk || task != LlmTask::BlockExtract {
+            return true;
+        }
+        match config.resource_level {
+            Some(ResourceLevel::A) => false,
+            Some(ResourceLevel::B | ResourceLevel::C) => true,
+            // 升级后的旧配置在未重测资源时沿用其已有的能力档行为。
+            None => config.tier.is_some_and(|tier| tier >= 2),
+        }
+    };
+    let scope_skip =
+        || {
+            skip(task, document_id, "needs_tier", Some(2),
+        "批量块抽取需要资源级 B 或 C；未测资源的旧配置需要 2 档。可用 --document 指定文档。".into())
+        };
     if let Some(name) = pinned {
         let Some(config) = configs
             .iter()
@@ -136,7 +153,11 @@ pub(crate) fn choose<'c>(
                 "在线服务在假名化（LLM-011，M4）可用之前不能处理项目数据".into(),
             ));
         }
-        return Ok(config);
+        return if allowed(config) {
+            Ok(config)
+        } else {
+            Err(scope_skip())
+        };
     }
     if configs.is_empty() {
         return Err(skip(
@@ -149,7 +170,7 @@ pub(crate) fn choose<'c>(
     }
     let mut usable: Vec<&ConfigRow> = configs
         .iter()
-        .filter(|config| config.kind != LlmKind::Online)
+        .filter(|config| config.kind != LlmKind::Online && allowed(config))
         .filter(|config| {
             config
                 .tier
@@ -159,6 +180,14 @@ pub(crate) fn choose<'c>(
     usable.sort_by_key(|config| (config.tier, !config.is_default, config.name.to_lowercase()));
     if let Some(config) = usable.first() {
         return Ok(config);
+    }
+    if bulk
+        && task == LlmTask::BlockExtract
+        && configs
+            .iter()
+            .any(|c| c.kind != LlmKind::Online && !allowed(c))
+    {
+        return Err(scope_skip());
     }
     let message = if configs.iter().all(|config| config.kind == LlmKind::Online) {
         format!(
@@ -234,21 +263,21 @@ mod tests {
             config("cloud", LlmKind::Online, Some(4), false),
         ];
         assert_eq!(
-            choose(&configs, LlmTask::NoteExtract, None, None)
+            choose_for_scope(&configs, LlmTask::NoteExtract, None, None, false)
                 .unwrap()
                 .name,
             "small"
         );
         // 固定配置优先。
         assert_eq!(
-            choose(&configs, LlmTask::NoteExtract, Some("big"), None)
+            choose_for_scope(&configs, LlmTask::NoteExtract, Some("big"), None, false)
                 .unwrap()
                 .name,
             "big"
         );
         // 在线服务不处理项目数据。
         assert_eq!(
-            choose(&configs, LlmTask::Classify, Some("cloud"), None)
+            choose_for_scope(&configs, LlmTask::Classify, Some("cloud"), None, false)
                 .unwrap_err()
                 .code,
             "gate"
@@ -256,17 +285,46 @@ mod tests {
     }
 
     #[test]
+    fn llm_006_bulk_routing_filters_resource_before_ability() {
+        let mut a = config("slow", LlmKind::Local, Some(2), true);
+        a.resource_level = Some(ResourceLevel::A);
+        let mut b = config("parallel-small", LlmKind::Local, Some(1), false);
+        b.resource_level = Some(ResourceLevel::B);
+        let configs = [a, b];
+        let task = LlmTask::BlockExtract;
+        assert_eq!(
+            choose_for_scope(&configs, task, None, None, true)
+                .unwrap()
+                .name,
+            "parallel-small"
+        );
+        assert_eq!(
+            choose_for_scope(&configs, task, Some("slow"), None, true)
+                .unwrap_err()
+                .code,
+            "needs_tier"
+        );
+        assert_eq!(
+            choose_for_scope(&configs, task, Some("slow"), None, false)
+                .unwrap()
+                .name,
+            "slow"
+        );
+    }
+
+    #[test]
     fn llm_006_no_model_means_skip_with_tier_message() {
-        let skip = choose(&[], LlmTask::Classify, None, None).unwrap_err();
+        let skip = choose_for_scope(&[], LlmTask::Classify, None, None, false).unwrap_err();
         assert_eq!(skip.code, "no_config");
         let untested = vec![config("x", LlmKind::Local, None, true)];
-        let skip = choose(&untested, LlmTask::Classify, None, Some("doc_1")).unwrap_err();
+        let skip =
+            choose_for_scope(&untested, LlmTask::Classify, None, Some("doc_1"), false).unwrap_err();
         assert_eq!(skip.code, "needs_tier");
         assert_eq!(skip.needs_tier, Some(1));
         assert!(skip.message.starts_with("需要 1 档以上的模型"));
         let online = vec![config("cloud", LlmKind::Online, Some(4), true)];
         assert_eq!(
-            choose(&online, LlmTask::Classify, None, None)
+            choose_for_scope(&online, LlmTask::Classify, None, None, false)
                 .unwrap_err()
                 .code,
             "needs_tier"

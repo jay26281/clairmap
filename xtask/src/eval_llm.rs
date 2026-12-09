@@ -97,6 +97,7 @@ pub const USAGE: &str = "用法：cargo xtask eval-llm --config <名称> [选项
   --tier <1-3>           配置还没有档位时按这个档位评测
   --cases <文件>         单独评测指定手标集；缺省 testdata/llm-eval/cases.json
   --holdout              同时评完整的仓库主集与留出集，汇总达标及关系准入，不回写配置
+  --compact              在临时评测环境试用短键，不改变生产模板
   --relations            在临时评测环境中运行关系模板并统计关系（1 档复测用）
   --corpus <行业>        从该行业的埋入标注生成表头映射与块抽取评测，仅报告召回
   --task <任务,…>        手标：classify、note_extract、header_map；语料：header_map、block_extract
@@ -128,6 +129,7 @@ pub struct Options {
     pub cases: Option<PathBuf>,
     pub holdout: bool,
     pub relations: bool,
+    pub compact: bool,
     pub corpus: Option<String>,
     pub tasks: Option<Vec<String>>,
     pub limit: Option<usize>,
@@ -159,6 +161,7 @@ pub fn parse(args: &[String]) -> Result<Options> {
         cases: None,
         holdout: false,
         relations: false,
+        compact: false,
         corpus: None,
         tasks: None,
         limit: None,
@@ -240,6 +243,10 @@ pub fn parse(args: &[String]) -> Result<Options> {
             }
             "--out" => options.out = Some(value_of(args, index, flag)?.into()),
             "--dir" => options.dir = Some(value_of(args, index, flag)?.into()),
+            "--compact" => {
+                options.compact = true;
+                takes_value = false;
+            }
             "--probe" => {
                 options.probe = true;
                 takes_value = false;
@@ -630,6 +637,7 @@ pub struct CaseResult {
     pub failure: Option<String>,
     pub seconds: f64,
     pub calls: u64,
+    pub output_tokens: Option<u64>,
     /// 被落地校验拒绝的候选数。
     pub rejected: u64,
     pub unscored: bool,
@@ -703,6 +711,7 @@ pub fn score(case: &Case, result: &Value) -> CaseResult {
         id: case.id.clone(),
         task: case.task.clone(),
         calls: result.get("calls").and_then(Value::as_u64).unwrap_or(0),
+        output_tokens: result.get("output_tokens").and_then(Value::as_u64),
         rejected: result.get("rejected").and_then(Value::as_u64).unwrap_or(0),
         ..CaseResult::default()
     };
@@ -1301,6 +1310,7 @@ impl Report {
                 "unscored": result.unscored,
                 "seconds": (result.seconds * 10.0).round() / 10.0,
                 "calls": result.calls,
+                "output_tokens": result.output_tokens,
                 "rejected": result.rejected,
                 "predicted": if self.corpus { &Value::Null } else { &result.predicted },
             })).collect::<Vec<_>>(),
@@ -1815,6 +1825,9 @@ fn evaluate(
         if relations && matches!(case.task.as_str(), "note_extract" | "block_extract") {
             command.push("--relation-eval");
         }
+        if options.compact && matches!(case.task.as_str(), "note_extract" | "block_extract") {
+            command.push("--compact-eval");
+        }
         let outcome = env.json(&command, None);
         let seconds = begin.elapsed().as_secs_f64();
         let mut result = match outcome {
@@ -1868,7 +1881,7 @@ fn evaluate(
         probe,
         results,
         summaries,
-        full_set: options.limit.is_none() && options.tasks.is_none(),
+        full_set: options.limit.is_none() && options.tasks.is_none() && !options.compact,
         holdout: None,
         corpus: options.corpus.is_some(),
         peak_server_kib: peak,

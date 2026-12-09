@@ -361,7 +361,7 @@ impl StreamParser {
             self.completion.prompt_tokens = Some(count);
         }
         if let Some(count) = usage.get(output).and_then(Value::as_u64)
-            && count > 0
+            && (1..=4_000_000).contains(&count)
         {
             self.completion.output_tokens = Some(count);
         }
@@ -385,7 +385,10 @@ impl StreamParser {
             self.completion.prompt_tokens = timings.get("prompt_n").and_then(Value::as_u64);
         }
         if self.completion.output_tokens.is_none() {
-            self.completion.output_tokens = timings.get("predicted_n").and_then(Value::as_u64);
+            self.completion.output_tokens = timings
+                .get("predicted_n")
+                .and_then(Value::as_u64)
+                .filter(|n| (1..=4_000_000).contains(n));
         }
     }
 

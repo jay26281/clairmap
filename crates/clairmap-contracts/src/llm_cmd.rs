@@ -503,7 +503,7 @@ pub struct LlmRunParams {
     /// 处理随手记：本项目里不超过短笔记阈值、当前模板版本还没处理过的笔记（NTE-004 的模型一半）。
     #[serde(default)]
     pub notes: bool,
-    /// 处理本项目全部已解析的文档：分类与表头映射；块抽取需要 2 档以上的模型（1 档只对 `--document` 指定的文档做）。
+    /// 处理本项目全部已解析的文档：批量块抽取需要资源级 B/C；无资源级的旧配置需要能力档 2。
     #[serde(default)]
     pub all: bool,
     /// 批量消费的时长预算，例如 `30m` 或 `8h`；只与 `all` 一起用。
@@ -512,6 +512,9 @@ pub struct LlmRunParams {
     /// 仅指定文档的评测任务：临时开启关系，不改变配置的准入结论。
     #[serde(default)]
     pub relation_eval: bool,
+    /// 仅用于对照评测的紧凑抽取模板。
+    #[serde(default)]
+    pub compact_eval: bool,
     /// 只跑这些任务（逗号分隔：`classify`、`header_map`、`note_extract`、`block_extract`）；缺省为适用于该文档的全部任务。
     #[serde(default)]
     pub task: Option<String>,
@@ -651,6 +654,9 @@ pub struct LlmJobResult {
     pub rejected: u32,
     /// 模型调用次数（含重试）。
     pub calls: u32,
+    /// 所有有响应的调用均提供用量时，给出生成 token 合计。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
     /// 通过校验的候选（被拒绝的只计数，详情在项目库里）。
     pub candidates: Vec<LlmCandidate>,
     /// 与上一次的对比；第一次处理时为空。

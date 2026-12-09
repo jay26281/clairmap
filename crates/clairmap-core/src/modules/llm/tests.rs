@@ -1382,6 +1382,13 @@ fn llm_009_budget_leaves_a_job_queued_for_the_next_run() {
     assert_eq!(again.enqueued, 0);
     assert_eq!(again.results.len(), 1);
     assert_eq!(again.remaining, 0);
+    let third: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"all": true, "task": "classify", "budget": "30m"}),
+    );
+    assert_eq!(third.enqueued, 0);
+    assert!(third.skipped.iter().any(|skip| skip.code == "already_done"));
 }
 
 #[test]

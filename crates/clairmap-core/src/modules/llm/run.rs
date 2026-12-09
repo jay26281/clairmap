@@ -3,14 +3,14 @@
 //! # 入队
 //!
 //! `llm run` 按文档与任务入队：`--document` 指定的文档（这就是“用户指定的文档”，块抽取在 1 档只做这些）、`--notes` 选出的短笔记、
-//! `--all` 本项目全部已解析的文档（块抽取需要 2 档以上，1 档时只做分类与表头映射）。每一项先路由（[`super::route::choose`]），
+//! `--all` 本项目全部已解析的文档（块抽取需要资源级 B/C；旧配置没有资源级时沿用能力档 2 起）。每一项先路由（[`super::route::choose_for_scope`]），
 //! 路由不到的跳过并说明原因（没有模型时什么也不做、不报错）；同一文档同一任务已有排队中的任务、或当前模板版本已经做完的，跳过。
 //! 入队记一条 `llm_queue_change`（`op=enqueue`、`jobs`）。
 //!
 //! # 消费
 //!
-//! 一个项目同时只有一个消费者（互斥的长操作，`llm_queue_change` 的 `op=run`）；拿不到时只入队、不处理。消费者按优先级与入队先后
-//! 按价值与测得的并发路数分组运行（缺省一路）。每个任务：选配置 → 读文档的块 → 分块 → 逐块调用：
+//! 一个项目同时只有一个消费者（互斥的长操作，`llm_queue_change` 的 `op=run`）；拿不到时只入队、不处理。消费者按优先级、价值与入队先后，
+//! 按实测并发路数分组运行（缺省一路）。每个任务：选配置 → 读文档的块 → 分块 → 逐块调用：
 //!
 //! 1. 发出前先在 `llm_call` 登记 `sending`（含发出的用户消息明文：明文只在项目库里）；
 //! 2. 调用（出机闸门在每次连接时复核）；
@@ -380,7 +380,7 @@ pub(crate) fn enqueue(
         ));
     }
     let tasks = parse_tasks(params.task.as_deref())?;
-    if params.relation_eval
+    if (params.relation_eval || params.compact_eval)
         && (params.document.is_none()
             || params.config.is_none()
             || params.enqueue_only
@@ -390,7 +390,7 @@ pub(crate) fn enqueue(
             ))
     {
         return Err(LlmError::Usage(
-            "--relation-eval 只用于指定文档、配置与单一抽取任务的同步评测".into(),
+            "评测模板只用于指定文档、配置与单一抽取任务的同步评测".into(),
         ));
     }
     let explicit_tasks = tasks.is_some();
@@ -480,32 +480,22 @@ pub(crate) fn enqueue(
                 ));
                 continue;
             }
-            let config =
-                match route::choose(configs, task, params.config.as_deref(), Some(&document.id)) {
-                    Ok(config) => config,
-                    Err(skip) => {
-                        skipped.push(skip);
-                        continue;
-                    }
-                };
-            // 块抽取：1 档只做用户指定的文档（--document），--all 需要 2 档以上（D111）。
-            if task == LlmTask::BlockExtract
-                && params.all
-                && params.config.is_none()
-                && config.tier.unwrap_or(1) < 2
-            {
-                skipped.push(route::skip(
-                    task,
-                    Some(&document.id),
-                    "needs_tier",
-                    Some(2),
-                    "需要 2 档以上的模型：1 档只对用户指定的文档（--document）做块抽取".into(),
-                ));
-                continue;
-            }
+            let config = match route::choose_for_scope(
+                configs,
+                task,
+                params.config.as_deref(),
+                Some(&document.id),
+                params.all,
+            ) {
+                Ok(config) => config,
+                Err(skip) => {
+                    skipped.push(skip);
+                    continue;
+                }
+            };
             let mut profile = route::config_profile(config);
             profile.relations |= params.relation_eval;
-            let template = template::template(task, &profile);
+            let template = template::task_template(task, &profile, params.compact_eval);
             let state = session
                 .db
                 .read(|view| {
@@ -526,7 +516,7 @@ pub(crate) fn enqueue(
                 ));
                 continue;
             }
-            if !explicit_tasks
+            if (!explicit_tasks || params.budget.is_some())
                 && state
                     .1
                     .as_ref()
@@ -537,7 +527,7 @@ pub(crate) fn enqueue(
                     Some(&document.id),
                     "already_done",
                     None,
-                    "当前模板版本已经处理过（要重跑请用 --task 指定任务）".into(),
+                    "当前模板版本已经处理过（要重跑请单独用 --task，不带 --budget）".into(),
                 ));
                 continue;
             }
@@ -585,7 +575,14 @@ pub(crate) fn enqueue(
                     priority,
                     params.config.as_deref(),
                 )?;
-                store::set_work_value(tx, job_id, *value, params.relation_eval)?;
+                store::set_work_value(
+                    tx,
+                    job_id,
+                    *value,
+                    params.relation_eval,
+                    params.all,
+                    params.compact_eval,
+                )?;
                 store::estimate_job(
                     tx,
                     job_id,
@@ -697,11 +694,12 @@ pub(crate) fn consume(
             }
             let first = &queued[0];
             let model_for = |job: &JobRow| {
-                route::choose(
+                route::choose_for_scope(
                     &models.configs,
                     job.task,
                     job.pinned_config.as_deref(),
                     Some(&job.document_id),
+                    job.bulk_scope,
                 )
                 .ok()
             };
@@ -821,11 +819,12 @@ fn process(
         })?;
         job_result(session, &job.job_id, models)
     };
-    let config = match route::choose(
+    let config = match route::choose_for_scope(
         &models.configs,
         job.task,
         job.pinned_config.as_deref(),
         Some(&job.document_id),
+        job.bulk_scope,
     ) {
         Ok(config) => config.clone(),
         Err(skip) => {
@@ -846,7 +845,7 @@ fn process(
     };
     let mut profile = route::config_profile(&config);
     profile.relations |= job.relation_eval;
-    let template = template::template(job.task, &profile);
+    let template = template::task_template(job.task, &profile, job.compact_eval);
     let works = plan(job.task, &document, profile);
     let total = works.len() as u64;
     let started = op.write(|tx| -> Result<bool, LlmError> {
@@ -1365,7 +1364,7 @@ pub(crate) fn job_view(job: &JobRow, configs: &[ConfigRow]) -> LlmJobView {
         .clone()
         .or_else(|| job.pinned_config.clone())
         .or_else(|| {
-            route::choose(configs, job.task, None, None)
+            route::choose_for_scope(configs, job.task, None, None, job.bulk_scope)
                 .ok()
                 .map(|config| config.name.clone())
         })
@@ -1404,12 +1403,12 @@ fn job_result(
     job_id: &str,
     models: &Models<'_>,
 ) -> Result<LlmJobResult, LlmError> {
-    let (job, rows, calls, previous) = session
+    let (job, rows, (calls, output_tokens), previous) = session
         .db
         .read(|view| {
             let job = store::job(view, job_id)?.ok_or(crate::infra::db::SqlError::row_shape(0))?;
             let rows = store::candidates_of_job(view, job_id)?;
-            let calls = store::count_calls(view, job_id)?;
+            let calls = store::call_totals(view, job_id)?;
             let previous = if job.state == store::DONE {
                 match store::latest_job_for(view, &job.document_id, job.task, Some(job_id), true)? {
                     Some(previous) => {
@@ -1449,6 +1448,7 @@ fn job_result(
         accepted: u32::try_from(accepted).unwrap_or(u32::MAX),
         rejected: u32::try_from(rows.len() - accepted).unwrap_or(u32::MAX),
         calls: u32::try_from(calls).unwrap_or(u32::MAX),
+        output_tokens,
         candidates: rows.into_iter().map(candidate_view).collect(),
         comparison,
     })
