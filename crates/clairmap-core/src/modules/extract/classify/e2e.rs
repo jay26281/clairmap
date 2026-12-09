@@ -1698,18 +1698,34 @@ fn ext_003_classify_crashed_counts_toward_the_breaker() {
     assert!(drain.claiming_stopped(), "连续三次会话失败后停止认领");
     assert_eq!(drain.summary.failed, 6);
     drop(drain);
-    // 停下之后没再认领的四份留在队列，等下一轮；熔断之前已结束的那几份照常记结果（见上面的计数），不因熔断回滚。
+    // 停下之后没再认领的留在队列，等下一轮；熔断之前已结束的那几次照常记结果（见上面的计数），不因熔断回滚。
+    // 不点名是哪几份：十份在同一个事务里入队，created_hlc 相同，认领顺序落到 task_id 上，与入队顺序无关；
+    // crashed 的任务还会重排后再被认领，所以碰过的份数也不固定。固定的是：一共结算了 6 次，没有停在认领中的任务，
+    // 至少 4 份从没被认领过、仍在队列。
     let states = tasks(session, JobKind::Classify);
-    for subject in ["doc-6", "doc-7", "doc-8", "doc-9"] {
-        assert_eq!(
-            states
-                .iter()
-                .find(|(id, _, _, _)| id == subject)
-                .map(|(_, state, _, _)| state.as_str()),
-            Some("queued"),
-            "{subject} 没有被认领"
-        );
-    }
+    assert_eq!(states.len(), 10, "{states:?}");
+    assert!(
+        states
+            .iter()
+            .all(|(_, state, _, _)| state == "failed" || state == "queued"),
+        "熔断后只剩失败与排队两种：{states:?}"
+    );
+    assert_eq!(
+        states
+            .iter()
+            .map(|(_, _, attempts, _)| attempts)
+            .sum::<i64>(),
+        6,
+        "{states:?}"
+    );
+    assert!(
+        states
+            .iter()
+            .filter(|(_, state, attempts, _)| state == "queued" && *attempts == 0)
+            .count()
+            >= 4,
+        "停下之后没再认领的留在队列：{states:?}"
+    );
 }
 
 /// 没有启用的 YARA 规则时，已排的分类任务被收掉（记完成、不起 worker），文档的旧 `yara` 标签按“规则停用后标签保留”不动；
