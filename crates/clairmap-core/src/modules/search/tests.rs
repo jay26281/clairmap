@@ -510,8 +510,8 @@ fn sch_001_search_crash_requeues_and_never_exposes_an_unpublished_window() {
             &build,
             &Window {
                 field: SearchField::FileName,
-                source: "fixture",
-                version: "",
+                source: "fixture".into(),
+                version: String::new(),
                 ordinal: 0,
                 start: 0,
                 end: 9,
@@ -685,14 +685,22 @@ fn prj_010_sch_001_search_all_merges_project_ranks_and_checks_each_mask() {
         .iter()
         .filter(|e| e.action == "search_all")
         .collect();
-    assert_eq!(search_events.len(), 1);
-    let event = search_events[0];
-    assert!(event.target.is_none());
-    let detail = event.detail.as_ref().unwrap();
-    assert_eq!(detail["scope"], "all_projects");
-    assert_eq!(detail["projects"], 3);
-    assert_eq!(detail["hits"], 3);
-    assert!(!detail.to_string().contains(query));
+    assert_eq!(search_events.len(), 2);
+    let [begin, done] = search_events.as_slice() else {
+        unreachable!()
+    };
+    assert!(begin.target.is_none() && done.target.is_none());
+    let begin = begin.detail.as_ref().unwrap();
+    let done = done.detail.as_ref().unwrap();
+    assert_eq!(begin, &json!({"phase": "begin", "op_id": done["op_id"]}));
+    assert!(begin["op_id"].as_str().is_some());
+    assert_eq!(
+        done,
+        &json!({"phase": "done", "op_id": begin["op_id"],
+        "attempted": 3, "completed": 3, "not_visited": 0, "incomplete": 0,
+        "hits": 3, "truncated": false})
+    );
+    assert!(!begin.to_string().contains(query) && !done.to_string().contains(query));
     let logs = ok(
         &engine,
         "log.query",
@@ -768,8 +776,21 @@ fn prj_010_search_all_does_not_release_data_if_audit_cannot_finish() {
     let env = Env::new();
     let engine = env.engine();
     let runtime = engine.runtime().unwrap();
-    // xtask-allow(R1): 仅在测试库注入审计收尾故障，不读取审计表。
-    runtime.global.tamper_for_tests("CREATE TRIGGER sch_test_audit_fail BEFORE INSERT ON aud_event WHEN NEW.action = 'search_all' BEGIN SELECT RAISE(ABORT, 'test audit failure'); END;").unwrap();
+    ok(
+        &engine,
+        "note.add",
+        json!({"text":"合成测试内容", "no_parse": true}),
+    );
+    complete_index(&engine, json!({}));
+    assert_eq!(
+        ok(&engine, "search.text", json!({"query":"合成测试内容"}))["hits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    // xtask-allow(R1): 仅在测试库对成功收尾注入审计故障，不读取审计表。
+    runtime.global.tamper_for_tests("CREATE TRIGGER sch_test_audit_fail BEFORE INSERT ON aud_event WHEN NEW.action = 'search_all' AND json_extract(NEW.detail, '$.phase') = 'done' BEGIN SELECT RAISE(ABORT, 'test audit failure'); END;").unwrap();
     let error = engine
         .run_command(
             "search.text",
@@ -778,6 +799,18 @@ fn prj_010_search_all_does_not_release_data_if_audit_cannot_finish() {
         .unwrap_err();
     assert_eq!(error.code, clairmap_contracts::cli::ErrorCode::Internal);
     assert!(!error.message.contains("合成测试内容"));
+    let events: Vec<_> = crate::modules::audit::list_events(&runtime.global)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action == "search_all")
+        .collect();
+    assert_eq!(events.len(), 2);
+    let begin = events[0].detail.as_ref().unwrap();
+    let failed = events[1].detail.as_ref().unwrap();
+    assert_eq!(begin["phase"], "begin");
+    assert_eq!(failed["phase"], "failed");
+    assert_eq!(failed["op_id"], begin["op_id"]);
+    assert_eq!(failed["error_class"], "audit_error");
 }
 
 #[test]

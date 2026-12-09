@@ -35,37 +35,53 @@ pub(crate) fn run(
     if env.via != Via::Cli {
         return Err(DbError::InvalidOptions("此入口未开放跨项目检索"));
     }
-    let scope = || AuditDetail::new().label("scope", "all_projects");
-    let (ids, total) = match env
+    audited(env, || {
+        let (ids, total) = env
+            .global
+            .read(|view| project::search_scope(view, MAX_PROJECTS))?;
+        let (data, counts) = search_scope(env, config, query, limit, mask, budget, ids, total);
+        let partial = counts.completed != u64::from(total) || data.truncated;
+        Ok((data, counts, partial))
+    })
+}
+
+/// 先提交登记再进入查询。逐库读取不持全局写事务，收尾提交前只在内存中保留结果。
+fn audited(
+    env: &ProjectEnv<'_>,
+    search: impl FnOnce() -> Result<(SearchText, Counts, bool), DbError>,
+) -> Result<(SearchText, bool), DbError> {
+    let mut op = env
         .global
-        .read(|view| project::search_scope(view, MAX_PROJECTS))
-    {
-        Ok(value) => value,
+        .begin_op(OpSpec::new(AuditAction::SearchAll, env.via))?;
+    let (data, counts, partial) = match search() {
+        Ok(result) => result,
         Err(error) => {
-            env.global.write_recording_failure(
-                OpSpec::new(AuditAction::SearchAll, env.via)
-                    .detail(scope().label("error_class", "scope_unavailable")),
-                |_| Ok::<_, std::convert::Infallible>(()),
-            )?;
+            op.abort(db_failure(&error))?;
             return Err(error);
         }
     };
-    let (data, counts) = search_scope(env, config, query, limit, mask, budget, ids, total);
-    let detail = scope()
-        .count("projects", u64::from(total))
+    let detail = AuditDetail::new()
         .count("attempted", u64::from(counts.attempted))
         .count("completed", counts.completed)
         .count("not_visited", u64::from(data.not_visited_projects))
         .count("incomplete", u64::from(counts.attempted) - counts.completed)
         .count("hits", data.hits.len() as u64)
         .flag("truncated", data.truncated);
-    // 只追加一次，不在逐库读取时持全局写事务；提交失败不放行任何数据。
-    env.global.write(
-        OpSpec::new(AuditAction::SearchAll, env.via).detail(detail),
-        |_| Ok::<_, std::convert::Infallible>(()),
-    )?;
-    let partial = counts.completed != u64::from(total) || data.truncated;
+    if let Err(error) = op.finish_by_ref(detail) {
+        // 能写失败事件就明确记录原因；若连失败事件也写不了，留给启动恢复。
+        op.abort(db_failure(&error))?;
+        return Err(error);
+    }
     Ok((data, partial))
+}
+
+fn db_failure(error: &DbError) -> &'static str {
+    match error {
+        DbError::Audit(_) => "audit_error",
+        DbError::Busy { .. } => "db_busy",
+        DbError::Sql(sql) if sql.kind() == SqlErrorKind::Busy => "db_busy",
+        _ => "db_error",
+    }
 }
 
 #[derive(Default)]
@@ -351,5 +367,49 @@ impl Ranked {
             hit.excerpt = None;
             hit.matched = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::audit::list_events;
+    use crate::runtime::test_support::Env;
+
+    #[test]
+    fn prj_010_search_all_begin_failure_never_enters_query() {
+        let env = Env::new();
+        let runtime = env.engine().runtime().unwrap();
+        // xtask-allow(R1): 仅在测试库注入审计登记失败。
+        runtime.global.tamper_for_tests("CREATE TRIGGER sch_test_begin_fail BEFORE INSERT ON aud_event WHEN NEW.action = 'search_all' BEGIN SELECT RAISE(ABORT, 'test audit failure'); END;").unwrap();
+        let result = audited(&runtime.project_env(), || panic!("登记失败不得开始查询"));
+        assert!(matches!(result, Err(DbError::Audit(_))));
+        assert!(
+            list_events(&runtime.global)
+                .unwrap()
+                .iter()
+                .all(|e| e.action != "search_all")
+        );
+    }
+
+    #[test]
+    fn prj_010_search_all_records_fixed_class_on_run_level_abort() {
+        let env = Env::new();
+        let runtime = env.engine().runtime().unwrap();
+        let result = audited(&runtime.project_env(), || {
+            Err(DbError::Sql(crate::infra::db::SqlError::row_shape(0)))
+        });
+        assert!(matches!(result, Err(DbError::Sql(_))));
+        let events: Vec<_> = list_events(&runtime.global)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.action == "search_all")
+            .collect();
+        assert_eq!(events.len(), 2);
+        let begin = events[0].detail.as_ref().unwrap();
+        let failure = events[1].detail.as_ref().unwrap();
+        assert_eq!(begin["op_id"], failure["op_id"]);
+        assert_eq!(failure["phase"], "failed");
+        assert_eq!(failure["error_class"], "db_error");
     }
 }
