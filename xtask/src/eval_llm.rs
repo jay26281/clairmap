@@ -1293,6 +1293,14 @@ impl<'a> EvalCli<'a> {
         }
         self.json(&add)
             .map_err(|_| anyhow::anyhow!("无法在评测库使用模型配置"))?;
+        // 在隔离库重测结构化和关思考适配，只送探针自带的虚构文本；不借用源库里的地址探针状态。
+        // 网关从空闲恢复时可能短暂返回 503，给探针一次完整重试。
+        let probe = ["llm", "test", &config.name, "--quick"];
+        if self.json(&probe).is_err() {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            self.json(&probe)
+                .map_err(|_| anyhow::anyhow!("评测模型未通过隔离库的快速探针"))?;
+        }
         Ok(())
     }
 }
