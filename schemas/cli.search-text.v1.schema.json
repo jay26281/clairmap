@@ -425,7 +425,14 @@
           "type": "boolean"
         },
         "index": {
-          "$ref": "#/$defs/IndexStatus"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IndexStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "masked": {
           "type": "boolean"
@@ -439,6 +446,16 @@
         "project_id": {
           "type": "string"
         },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SearchProjectReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "state": {
           "$ref": "#/$defs/SearchProjectState"
         }
@@ -446,11 +463,20 @@
       "required": [
         "project_id",
         "state",
-        "index",
         "masked",
         "budget"
       ],
       "type": "object"
+    },
+    "SearchProjectReason": {
+      "description": "逐库读取失败的固定分类，不包含来源内容或系统错误。",
+      "enum": [
+        "locked",
+        "cannot_open",
+        "integrity",
+        "mask_unavailable"
+      ],
+      "type": "string"
     },
     "SearchProjectState": {
       "enum": [
@@ -459,13 +485,15 @@
         "building",
         "lagging",
         "incompatible",
-        "budget"
+        "budget",
+        "unavailable"
       ],
       "type": "string"
     },
     "SearchScope": {
       "enum": [
-        "project"
+        "project",
+        "all_projects"
       ],
       "type": "string"
     },

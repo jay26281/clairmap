@@ -13,8 +13,29 @@ use super::{literal, source, store};
 
 const MAX_ROWS: u32 = 20_000;
 const MAX_DECODED: usize = 32 * 1024 * 1024;
-const MAX_OUTPUT: usize = 1024 * 1024;
+pub(super) const MAX_OUTPUT: usize = 1024 * 1024;
 const PAGE: u32 = 16;
+
+/// 同一次命令在所有项目快照中共用的工作预算。
+pub(crate) struct WorkBudget {
+    pub(crate) deadline: Instant,
+    rows: u32,
+    decoded: usize,
+}
+
+impl WorkBudget {
+    pub(crate) fn new(deadline: Instant) -> Self {
+        Self {
+            deadline,
+            rows: 0,
+            decoded: 0,
+        }
+    }
+
+    pub(super) fn exhausted(&self) -> bool {
+        self.rows >= MAX_ROWS || self.decoded >= MAX_DECODED || Instant::now() >= self.deadline
+    }
+}
 
 pub(crate) struct Request<'a> {
     pub project: &'a str,
@@ -22,14 +43,13 @@ pub(crate) struct Request<'a> {
     pub query: &'a str,
     pub limit: usize,
     pub masked: bool,
-    pub deadline: Instant,
+    pub probe_more: bool,
 }
 
 pub(crate) struct ResultPage {
     pub data: SearchText,
     /// 当 SQLite 在一页中间被取消时，已验证结果仍可交付。
     seen: HashSet<Identity>,
-    output: usize,
 }
 
 impl ResultPage {
@@ -50,7 +70,8 @@ impl ResultPage {
                 projects: vec![SearchProject {
                     project_id: r.project.to_owned(),
                     state,
-                    index,
+                    index: Some(index),
+                    reason: None,
                     masked: r.masked,
                     budget: false,
                     no_effective_ir,
@@ -60,7 +81,6 @@ impl ResultPage {
                 more: None,
             },
             seen: HashSet::new(),
-            output: 1024,
         }
     }
 
@@ -87,6 +107,28 @@ pub(crate) fn run(
     view: &Query<'_>,
     r: &Request<'_>,
     output: &mut ResultPage,
+    budget: &mut WorkBudget,
+) -> Result<(), SqlError> {
+    let mut hits = Vec::new();
+    let mut bytes = 1024;
+    let result = visit(view, r, output, budget, |hit, size| {
+        bytes += size;
+        if bytes > MAX_OUTPUT {
+            return false;
+        }
+        hits.push(hit);
+        true
+    });
+    output.data.hits = hits;
+    result
+}
+
+pub(super) fn visit(
+    view: &Query<'_>,
+    r: &Request<'_>,
+    output: &mut ResultPage,
+    budget: &mut WorkBudget,
+    mut accept: impl FnMut(SearchHit, usize) -> bool,
 ) -> Result<(), SqlError> {
     let Some(state) = store::state(view)? else {
         return Ok(());
@@ -96,12 +138,13 @@ pub(crate) fn run(
     }
     let phrase = literal::phrase(r.query);
     let mut before = i64::MAX;
-    let mut rows = 0;
-    let mut decoded = 0_usize;
     let mut alive = HashMap::new();
     let mut generations = HashMap::new();
+    if r.limit == 0 && !r.probe_more {
+        return Ok(());
+    }
     loop {
-        if rows >= MAX_ROWS || decoded >= MAX_DECODED || Instant::now() >= r.deadline {
+        if budget.exhausted() {
             output.truncate();
             return Ok(());
         }
@@ -110,7 +153,7 @@ pub(crate) fn run(
             &state.epoch,
             &phrase,
             before,
-            PAGE.min(MAX_ROWS - rows),
+            PAGE.min(MAX_ROWS - budget.rows),
         )?;
         if page.is_empty() {
             if matches!(output.data.projects[0].state, SearchProjectState::Searched) {
@@ -118,11 +161,15 @@ pub(crate) fn run(
             }
             return Ok(());
         }
+        budget.rows += page.len() as u32;
+        for m in &page {
+            budget.decoded = budget
+                .decoded
+                .saturating_add(m.note.as_ref().map_or(0, String::len) + 128);
+        }
         for m in page {
-            rows += 1;
             before = m.rid;
-            decoded = decoded.saturating_add(m.note.as_ref().map_or(0, String::len) + 128);
-            if Instant::now() >= r.deadline || decoded >= MAX_DECODED {
+            if Instant::now() >= budget.deadline || budget.decoded >= MAX_DECODED {
                 output.truncate();
                 return Ok(());
             }
@@ -159,9 +206,9 @@ pub(crate) fn run(
                 continue;
             };
             if m.field != SearchField::NoteText {
-                decoded = decoded.saturating_add(checked.text.len());
+                budget.decoded = budget.decoded.saturating_add(checked.text.len());
             }
-            if decoded >= MAX_DECODED {
+            if budget.decoded >= MAX_DECODED {
                 output.truncate();
                 return Ok(());
             }
@@ -184,12 +231,12 @@ pub(crate) fn run(
             if output.seen.contains(&checked.key) {
                 continue;
             }
-            if output.data.hits.len() == r.limit {
+            if output.seen.len() == r.limit {
                 output.data.more = Some(true);
                 return Ok(());
             }
             if checked.kind == SearchKind::Source {
-                let Some(provenance_id) = representative(view, &m, &checked.text, r.deadline)?
+                let Some(provenance_id) = representative(view, &m, &checked.text, budget.deadline)?
                 else {
                     output.truncate();
                     return Ok(());
@@ -219,16 +266,18 @@ pub(crate) fn run(
                     end: found.end,
                 }),
             };
-            output.output += serde_json::to_vec(&hit)
+            let size = serde_json::to_vec(&hit)
                 .map_err(|_| SqlError::row_shape(0))?
                 .len()
                 + 1;
-            if output.output > MAX_OUTPUT {
+            if !accept(hit, size) {
                 output.truncate();
                 return Ok(());
             }
             output.seen.insert(checked.key);
-            output.data.hits.push(hit);
+            if !r.probe_more && output.seen.len() >= r.limit {
+                return Ok(());
+            }
         }
     }
 }
