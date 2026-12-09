@@ -324,6 +324,12 @@ pub(crate) enum DbError {
     Integrity { path: PathBuf },
     /// 无法打开或创建数据库文件（路径、权限）。
     CannotOpen { path: PathBuf },
+    /// 打开序列中的引擎错误，不是库文件损坏或密钥不匹配。`stage` 是写死的步骤说明。
+    OpenEngine {
+        path: PathBuf,
+        stage: &'static str,
+        code: Option<i32>,
+    },
     /// 数据库被另一个进程或连接占用，等待超时：暂时的，稍后重试或关闭占用它的程序（备份、杀毒软件等）。
     Busy { path: PathBuf },
     /// 存储层失败：磁盘读写错误、磁盘已满、介质只读、无法启用 WAL。`reason` 是写死的文字。
@@ -365,6 +371,13 @@ impl fmt::Display for DbError {
             ),
             Self::CannotOpen { path } => {
                 write!(f, "无法打开或创建数据库文件 {}", path.display())
+            }
+            Self::OpenEngine { path, stage, code } => {
+                write!(f, "无法打开数据库 {}：{stage}", path.display())?;
+                if let Some(code) = code {
+                    write!(f, "（SQLite 结果码 {code}）")?;
+                }
+                Ok(())
             }
             Self::Busy { path } => write!(
                 f,
@@ -474,20 +487,24 @@ impl fmt::Display for DbWarning {
 }
 
 impl DbError {
+    /// 提取 SQLite 返回的原始结果码；不读取可能含 SQL 或密钥的消息。
+    pub(super) fn sqlite_failure(err: &rusqlite::Error) -> Option<rusqlite::ffi::Error> {
+        match err {
+            rusqlite::Error::SqliteFailure(failure, _)
+            | rusqlite::Error::SqlInputError { error: failure, .. } => Some(*failure),
+            _ => None,
+        }
+    }
+
     /// 把打开库时 SQLite 的失败映射成用户能据以行动的类别（DB-06）。
     ///
-    /// 只有 SQLCipher 对“密钥错”与“文件坏”共用的结果（`NOTADB`、`CORRUPT`，以及页被截断的短读）归为
-    /// [`DbError::Integrity`]，不区分是哪一种；占用、磁盘与权限问题是暂时的或环境的，不能建议用户换密钥或从备份恢复。
-    /// 没见过的失败仍保守地归为 `Integrity`。错误只含路径与写死的文字，不含密钥与 SQL。
+    /// SQLCipher 对“密钥错”与“文件坏”共用的结果（`NOTADB`、`CORRUPT`，以及页被截断的短读）归为
+    /// [`DbError::Integrity`]，不区分是哪一种；占用、磁盘、权限与授权规则拒绝不归这一类。
+    /// 没见过的失败仍保守地归为 `Integrity`。错误只含路径、固定文字与可用的结果码，不含密钥与 SQL。
     pub(super) fn from_open_failure(err: &rusqlite::Error, path: &Path) -> Self {
         use rusqlite::ErrorCode;
         let path = path.to_path_buf();
-        let failure = match err {
-            rusqlite::Error::SqliteFailure(failure, _) => Some(*failure),
-            rusqlite::Error::SqlInputError { error, .. } => Some(*error),
-            _ => None,
-        };
-        let Some(failure) = failure else {
+        let Some(failure) = Self::sqlite_failure(err) else {
             return Self::Integrity { path };
         };
         match failure.code {
@@ -514,6 +531,11 @@ impl DbError {
             ErrorCode::OutOfMemory => Self::Storage {
                 path,
                 reason: "内存不足",
+            },
+            ErrorCode::AuthorizationForStatementDenied => Self::OpenEngine {
+                path,
+                stage: AUTHORIZER_DENIED,
+                code: Some(failure.extended_code),
             },
             _ => Self::Integrity { path },
         }
@@ -697,6 +719,22 @@ mod tests {
     }
 
     #[test]
+    fn sec_005_open_authorization_failure_is_not_integrity() {
+        let denied = classify(ffi::SQLITE_AUTH);
+        assert!(matches!(
+            denied,
+            DbError::OpenEngine {
+                code: Some(ffi::SQLITE_AUTH),
+                ..
+            }
+        ));
+        assert_eq!(
+            SqlError::from(failure(ffi::SQLITE_AUTH)).kind(),
+            SqlErrorKind::Misuse
+        );
+    }
+
+    #[test]
     fn sec_006_open_failures_carry_only_the_path_and_fixed_text() {
         let path = Path::new("data/global.db");
         for code in [
@@ -705,6 +743,7 @@ mod tests {
             ffi::SQLITE_CANTOPEN,
             ffi::SQLITE_IOERR,
             ffi::SQLITE_FULL,
+            ffi::SQLITE_AUTH,
         ] {
             // SQLite 自己的说明文本（可能含 SQL 或文件内容）不进入错误
             let err = rusqlite::Error::SqliteFailure(

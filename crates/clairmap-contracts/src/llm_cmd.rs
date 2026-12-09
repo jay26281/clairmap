@@ -95,15 +95,18 @@ pub enum LlmTask {
     NoteExtract,
     /// 文档块的实体与关系抽取（最低 1 档；1 档只处理用户指定的文档）。
     BlockExtract,
+    /// 对同规则与同键或物理列的命中作三态判断（不生成任何值）。
+    HitJudge,
 }
 
 impl LlmTask {
     /// 全部任务。
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Classify,
         Self::HeaderMap,
         Self::NoteExtract,
         Self::BlockExtract,
+        Self::HitJudge,
     ];
 
     /// 任务名（与 serde 名相同）。
@@ -113,13 +116,18 @@ impl LlmTask {
             Self::HeaderMap => "header_map",
             Self::NoteExtract => "note_extract",
             Self::BlockExtract => "block_extract",
+            Self::HitJudge => "hit_judge",
         }
     }
 
     /// 任务的最低档位（ADR-0041 D110；需求清单附录 C 的分档表）。
     pub const fn min_tier(self) -> u8 {
         match self {
-            Self::Classify | Self::HeaderMap | Self::NoteExtract | Self::BlockExtract => 1,
+            Self::Classify
+            | Self::HeaderMap
+            | Self::NoteExtract
+            | Self::BlockExtract
+            | Self::HitJudge => 1,
         }
     }
 }
@@ -591,7 +599,7 @@ pub struct LlmCandidate {
     pub candidate_id: String,
     /// 产生它的任务。
     pub task: LlmTask,
-    /// 候选种类：`entity`、`relation`、`classification`、`column`。
+    /// 候选种类：`entity`、`relation`、`classification`、`column`、`hit_judgement`。
     pub kind: String,
     /// 类型：实体类型（`ontology.md` 的类型名）、关系类型、分类的 `category/sensitivity`、列类型。
     pub label: String,
@@ -631,6 +639,9 @@ pub struct LlmCandidate {
     pub template: String,
     /// 产生它的任务 ID。
     pub job_id: String,
+    /// 判断任务关联的规则提及 ID；其他候选为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention_id: Option<String>,
 }
 
 /// 与上一次同任务、同文档的结果对比（LLM-010）。
@@ -768,6 +779,9 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
         contract::<LlmQueueReport>("cli.llm-queue-report", ENVELOPE_VERSION),
         contract::<LlmCandidatesParams>("cli.llm-candidates-params", ENVELOPE_VERSION),
         contract::<LlmCandidateList>("cli.llm-candidate-list", ENVELOPE_VERSION),
+        contract::<LlmColumnRevokeParams>("cli.llm-column-revoke-params", ENVELOPE_VERSION),
+        contract::<LlmColumnRevokeResult>("cli.llm-column-revoke-result", ENVELOPE_VERSION),
+        contract::<LlmModelDictionaryChange>("cli.llm-model-dictionary-change", ENVELOPE_VERSION),
     ]
 }
 
@@ -836,4 +850,32 @@ pub struct LlmCandidateList {
     pub candidates: Vec<LlmCandidate>,
     /// 被拒绝、没有列出的候选数（加 `--rejected` 列出）。
     pub rejected_hidden: u32,
+}
+
+/// 撤销指定表头块带出的模型提及，不改规则命中。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LlmColumnRevokeParams {
+    /// 文档 ID 或前缀。
+    pub document: String,
+    /// `llm candidates` 中同列 `column` 候选的完整表头块 ID。
+    pub header: String,
+    /// 命令级项目覆盖。
+    #[serde(default)]
+    pub project: Option<String>,
+}
+
+/// 撤销结果；没有生效提及时返回 0。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmColumnRevokeResult {
+    pub retired: u64,
+}
+
+/// 模型收集词典的整层启停结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmModelDictionaryChange {
+    /// 已撤销（不加载、不收集）。
+    pub revoked: bool,
+    /// 这次是否改变状态。
+    pub changed: bool,
 }

@@ -479,6 +479,8 @@ fn auto_extract(
         ExtractTrigger::Auto,
         ExtractScope::Queued,
         sandbox,
+        // 自动接续只跑 L0、不接模型词表（M2 第二包 b：词表与放宽只随手工 `extract run`）。
+        extract_mod::RulesetOptions::default(),
     ) {
         Ok(summary) => Some(summary),
         Err(ExtractRunError::MetaNewer) => Some(super::extract::unavailable_summary(

@@ -36,6 +36,46 @@ fn actions(events: &[EventSummary]) -> Vec<&str> {
 }
 
 #[test]
+fn sec_005_parallel_first_opens_in_a_fresh_process() {
+    const CHILD: &str = "CLAIRMAP_DB_TEST_COLD_START_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // 测试进程里的 SQLite 通常已被别的用例初始化，必须在新进程里让几个运行时一起首启。
+        let output = std::process::Command::new(std::env::current_exe().expect("测试可执行文件"))
+            .args([
+                "--exact",
+                "runtime::tests::sec_005_parallel_first_opens_in_a_fresh_process",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .expect("启动子进程");
+        assert!(
+            output.status.success(),
+            "子进程失败：{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    const OPENERS: usize = 8;
+    let envs: Vec<_> = (0..OPENERS).map(|_| Env::new()).collect();
+    let start = Barrier::new(OPENERS);
+    std::thread::scope(|scope| {
+        for env in &envs {
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                let runtime = env.init();
+                assert!(matches!(
+                    verify_chain(&runtime.global).unwrap(),
+                    ChainVerdict::Intact { .. }
+                ));
+            });
+        }
+    });
+}
+
+#[test]
 fn plt_005_fresh_environment_initializes_without_any_input() {
     let env = Env::new();
     assert!(!env.key_dir().exists() && !env.data_dir().exists());

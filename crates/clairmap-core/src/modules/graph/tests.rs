@@ -596,6 +596,7 @@ fn grf_001_d116_source_publication_and_withdrawal_use_same_transaction() {
             end: label.len() as u32,
         },
         kind: EntityType::BusinessSystem,
+        column: None,
         template: "note_extract.entities".into(),
         template_version: 1,
         model: "fixture".into(),
@@ -609,7 +610,9 @@ fn grf_001_d116_source_publication_and_withdrawal_use_same_transaction() {
                     document_id: &doc,
                     parse_generation: 1,
                     partition: extract::ModelPartition::Note,
-                    mentions
+                    mentions,
+                    collect_terms: false,
+                    column_hints: &[],
                 },
                 Some(&super::invalidate_document)
             )?);

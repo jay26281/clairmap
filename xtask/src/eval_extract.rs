@@ -47,24 +47,32 @@
 //!
 //! 报告只有类型、计数、比率与相对路径；埋入值、提及原文与规范值只在内存里比对（SEC-006、LOG-004）。
 //! 带值的类型（[`MentionRecord`]、[`eval_parse::Planted`]）刻意不实现 `Debug`。
+//! `--relaxed-counts`（D122）只做离线候选计数，复用沙箱 IR 和严格抽取，不输出路径或资料内容。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::io::{self, BufRead};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use clairmap_contracts::dictionary::{Dictionary, PlatformRegistry, Vocabulary};
-use clairmap_contracts::ir::BlockKind;
+use clairmap_contracts::extract_cmd::{MentionFlag, MentionList, MentionRow};
+use clairmap_contracts::ingest::DocumentDetail;
+use clairmap_contracts::ir::{BlockKind, QualityFlag};
+use clairmap_contracts::llm_cmd::{LlmRunReport, LlmTask};
 use clairmap_contracts::ontology::EntityType;
+use clairmap_contracts::rulepack::RelaxLevel;
+use clairmap_contracts::worker::WireBlock;
 use clairmap_rules::builtin;
 use clairmap_rules::engine::{
-    BlockInput, Budget, DocInput, ExternalRefInput, ExtractError, ExtractStats, Ruleset,
-    RulesetInput, compile,
+    BlockInput, Budget, CandidateMention, DocInput, ExternalRefInput, ExtractError, ExtractStats,
+    Ruleset, RulesetInput, compile_with_level,
 };
 use clairmap_rules::noise::{NoiseContext, NoiseVerdict, filters as noise_filters};
 use clairmap_rules::pack::{LoadLimits, PackOrigin, parse_pack};
 
+use crate::eval_llm::{EvalCli, has_test_marker};
 use crate::eval_parse::{self, ParseRequest, Planted};
 
 pub const USAGE: &str = "用法：cargo xtask eval-extract --worker <clairmap-worker 路径> [选项]
@@ -88,6 +96,16 @@ pub const USAGE: &str = "用法：cargo xtask eval-extract --worker <clairmap-wo
                        下降超过 3 个百分点时失败（门槛不达标不失败）
   --baseline <文件>    基线的路径；缺省 testdata/eval/extract-baseline.json
   --write-baseline     把这次的结果写成基线（只给主会话用；不与 --industry、--check 同用）
+  --relaxed-counts     D122：只离线统计 L0 与 L1/L2 候选的标注覆盖；不做 OCR 或模型判断，不输出值。
+                       不与基线、--llm-*、--ocr-models 或 --dump-* 同用；支持 --corpus 与 --industry
+  --annotations-stdin 随 --relaxed-counts 从标准输入读逐行 JSON 标注，打开 --corpus 内已有原件，不复制文件
+  --llm-config <名称>  改跑成对的生产口径：仅规则与规则加模型（块抽取、表头映射）。
+                       只用仓库虚构语料、正向标注不作筛选条件；不做 OCR，不与基线或排查输出同用
+  --llm-cli <文件>     已构建的 clairmap CLI，必须含模型提及发布功能
+  --llm-key-dir <目录> 现有模型配置的密钥目录；只经 CLI 读取配置，不读取保存的 API Key
+  --llm-data-dir <目录> 现有模型配置的数据目录；仅支持本机或自部署配置（已指定 1–3 档）
+  --llm-api-key-env <变量> 可选，评测模型的 API Key 来自这个环境变量（只传变量名）
+  --llm-limit <N>      行业筛选后按相对路径取前 N 个清单条目，便于控制评测规模
 
 用构建好的 worker 逐个解析 testdata/corpus 里的文件（容器成员一并解析），用内置规则包抽取，
 按 manifest.json 的 planted[] 核对召回与精确率，按行业与类型汇总，并给噪声集的误报率
@@ -116,10 +134,31 @@ pub struct Options {
     pub check: bool,
     pub baseline: PathBuf,
     pub write_baseline: bool,
+    relaxed_counts: bool,
+    annotations_stdin: bool,
+    llm: Option<LlmEvalOptions>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LlmEvalOptions {
+    config: String,
+    cli: PathBuf,
+    key_dir: PathBuf,
+    data_dir: PathBuf,
+    api_key_env: Option<String>,
+    limit: Option<usize>,
 }
 
 /// 解析参数（不含子命令名）。
 pub fn parse(args: &[String]) -> Result<Options> {
+    const LLM_FLAGS: [&str; 6] = [
+        "--llm-config",
+        "--llm-cli",
+        "--llm-key-dir",
+        "--llm-data-dir",
+        "--llm-api-key-env",
+        "--llm-limit",
+    ];
     const FLAGS_WITH_VALUE: [&str; 9] = [
         "--worker",
         "--corpus",
@@ -131,16 +170,38 @@ pub fn parse(args: &[String]) -> Result<Options> {
         "--dump-mentions",
         "--dump-types",
     ];
-    const SWITCHES: [&str; 4] = ["--no-ocr", "--types", "--check", "--write-baseline"];
+    const SWITCHES: [&str; 6] = [
+        "--no-ocr",
+        "--types",
+        "--check",
+        "--write-baseline",
+        "--relaxed-counts",
+        "--annotations-stdin",
+    ];
     let mut index = 0;
+    let mut relaxed_counts = false;
+    let mut llm_values = BTreeMap::new();
     while index < args.len() {
         let arg = args[index].as_str();
-        if FLAGS_WITH_VALUE.contains(&arg) {
-            if index + 1 >= args.len() {
+        if LLM_FLAGS.contains(&arg) {
+            let value = args
+                .get(index + 1)
+                .filter(|value| !value.trim().is_empty() && !value.starts_with("--"))
+                .with_context(|| format!("{arg} 后面缺少值"))?;
+            if llm_values.insert(arg, value.clone()).is_some() {
+                bail!("{arg} 只可指定一次");
+            }
+            index += 2;
+        } else if FLAGS_WITH_VALUE.contains(&arg) {
+            if args
+                .get(index + 1)
+                .is_none_or(|value| value.starts_with("--"))
+            {
                 bail!("{arg} 后面缺少值\n\n{USAGE}");
             }
             index += 2;
         } else if SWITCHES.contains(&arg) {
+            relaxed_counts |= arg == "--relaxed-counts";
             index += 1;
         } else {
             bail!("未知参数：{arg}\n\n{USAGE}");
@@ -151,6 +212,28 @@ pub fn parse(args: &[String]) -> Result<Options> {
     let industries = flag_values(args, "--industry");
     let check = args.iter().any(|arg| arg == "--check");
     let write_baseline = args.iter().any(|arg| arg == "--write-baseline");
+    let annotations_stdin = args.iter().any(|arg| arg == "--annotations-stdin");
+    if annotations_stdin
+        && (!relaxed_counts || !industries.is_empty() || flag_value(args, "--corpus").is_none())
+    {
+        bail!("--annotations-stdin 要求 --relaxed-counts 与 --corpus，不能同时按行业筛选");
+    }
+    if relaxed_counts
+        && (check
+            || write_baseline
+            || !llm_values.is_empty()
+            || [
+                "--baseline",
+                "--ocr-models",
+                "--dump-misses",
+                "--dump-mentions",
+                "--dump-types",
+            ]
+            .iter()
+            .any(|flag| flag_value(args, flag).is_some()))
+    {
+        bail!("--relaxed-counts 不与基线、模型或排查输出同用");
+    }
     if check && write_baseline {
         bail!("--check 与 --write-baseline 不能同时用");
     }
@@ -168,13 +251,57 @@ pub fn parse(args: &[String]) -> Result<Options> {
     if ocr_models.is_some() && (check || write_baseline) {
         bail!("基线只记不做 OCR 的口径：--ocr-models 不能与 --check、--write-baseline 同用");
     }
+    let llm = if llm_values.is_empty() {
+        None
+    } else {
+        let mut required = |flag: &str| {
+            llm_values
+                .remove(flag)
+                .with_context(|| format!("模型评测缺少 {flag}"))
+        };
+        let config = required("--llm-config")?;
+        let cli = required("--llm-cli")?.into();
+        let key_dir = required("--llm-key-dir")?.into();
+        let data_dir = required("--llm-data-dir")?.into();
+        if check
+            || write_baseline
+            || flag_value(args, "--baseline").is_some()
+            || ocr_models.is_some()
+            || ["--dump-misses", "--dump-mentions", "--dump-types"]
+                .iter()
+                .any(|flag| flag_value(args, flag).is_some())
+        {
+            bail!("模型评测不与基线、OCR 模型或排查输出同用");
+        }
+        if flag_value(args, "--corpus").is_some() {
+            bail!("模型评测只用仓库的虚构语料，不接受 --corpus");
+        }
+        let limit = llm_values
+            .remove("--llm-limit")
+            .map(|value| {
+                value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .context("--llm-limit 必须是正整数")
+            })
+            .transpose()?;
+        Some(LlmEvalOptions {
+            config,
+            cli,
+            key_dir,
+            data_dir,
+            api_key_env: llm_values.remove("--llm-api-key-env"),
+            limit,
+        })
+    };
     Ok(Options {
         worker: PathBuf::from(worker),
         corpus: PathBuf::from(
             flag_value(args, "--corpus").unwrap_or_else(|| "testdata/corpus".to_string()),
         ),
         industries,
-        no_ocr,
+        no_ocr: no_ocr || relaxed_counts,
         ocr_models,
         types_detail: args.iter().any(|arg| arg == "--types"),
         out: flag_value(args, "--out").map(PathBuf::from),
@@ -195,6 +322,9 @@ pub fn parse(args: &[String]) -> Result<Options> {
                 .unwrap_or_else(|| "testdata/eval/extract-baseline.json".to_string()),
         ),
         write_baseline,
+        relaxed_counts,
+        annotations_stdin,
+        llm,
     })
 }
 
@@ -222,6 +352,31 @@ pub fn run_command(root: &Path, args: &[String]) -> Result<()> {
         return Ok(());
     }
     let mut options = parse(args)?;
+    if options.relaxed_counts {
+        if options.corpus.is_relative() {
+            options.corpus = root.join(&options.corpus);
+        }
+        options.worker = options
+            .worker
+            .canonicalize()
+            .ok()
+            .filter(|path| path.is_file())
+            .context("离线评测的 worker 路径无效")?;
+        let text = run_relaxed_counts(&options)?;
+        println!("{text}");
+        if let Some(out) = &options.out {
+            write_report(out, &text).map_err(|_| anyhow::anyhow!("写离线计数报告失败"))?;
+        }
+        return Ok(());
+    }
+    if let Some(llm) = &options.llm {
+        let text = run_llm_extract(root, &options, llm)?;
+        println!("{text}");
+        if let Some(out) = &options.out {
+            write_report(out, &text).map_err(|_| anyhow::anyhow!("写评测报告失败"))?;
+        }
+        return Ok(());
+    }
     if options.worker.is_relative() {
         options.worker = std::env::current_dir()
             .context("取当前目录失败")?
@@ -263,13 +418,7 @@ pub fn run_command(root: &Path, args: &[String]) -> Result<()> {
     let text = report.describe();
     println!("{text}");
     if let Some(out) = &options.out {
-        if let Some(parent) = out.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("创建 {} 失败", parent.display()))?;
-        }
-        fs::write(out, &text).with_context(|| format!("写 {} 失败", out.display()))?;
+        write_report(out, &text)?;
     }
     if options.write_baseline {
         let baseline = report.baseline();
@@ -316,6 +465,15 @@ pub fn run_command(root: &Path, args: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn write_report(out: &Path, text: &str) -> Result<()> {
+    if let Some(parent) = out.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).with_context(|| format!("创建 {} 失败", parent.display()))?;
+    }
+    fs::write(out, text).with_context(|| format!("写 {} 失败", out.display()))
 }
 
 /// `cargo xtask ci` 调用的入口：用刚构建的生产形态 worker 跑整个语料（跳过 OCR）并与基线比较。
@@ -370,6 +528,14 @@ pub(crate) fn compile_builtin_disabled(
     extra: Vec<Dictionary>,
     disabled: &BTreeSet<String>,
 ) -> Result<BuiltinRules> {
+    compile_builtin_at_level(extra, disabled, RelaxLevel::L0)
+}
+
+fn compile_builtin_at_level(
+    extra: Vec<Dictionary>,
+    disabled: &BTreeSet<String>,
+    max_level: RelaxLevel,
+) -> Result<BuiltinRules> {
     let mut packs = Vec::new();
     for (file, text) in builtin::packs() {
         let pack = parse_pack(text, &LoadLimits::BUILTIN)
@@ -380,7 +546,7 @@ pub(crate) fn compile_builtin_disabled(
     let mut enabled_rules = 0;
     for (pack, _) in &packs {
         for rule in &pack.rules {
-            if rule.enabled {
+            if rule.enabled && rule.relax_level.unwrap_or_default() == RelaxLevel::L0 {
                 enabled_rules += 1;
                 if let Some(entity_type) = rule.produces {
                     types.insert(entity_type_name(entity_type));
@@ -399,14 +565,17 @@ pub(crate) fn compile_builtin_disabled(
         dictionaries.push(dictionary);
     }
     dictionaries.extend(extra);
-    let (ruleset, report) = compile(RulesetInput {
-        packs,
-        disabled,
-        dictionaries,
-        registry: Some(registry),
-        vocabulary: &vocabulary,
-        limits_user: LoadLimits::USER,
-    });
+    let (ruleset, report) = compile_with_level(
+        RulesetInput {
+            packs,
+            disabled,
+            dictionaries,
+            registry: Some(registry),
+            vocabulary: &vocabulary,
+            limits_user: LoadLimits::USER,
+        },
+        max_level,
+    );
     if !report.errors.is_empty() {
         // 错误只带代码与规则 ID（V8），不带样例或正则文本。
         bail!(
@@ -888,6 +1057,77 @@ fn tally_file(
     }
 }
 
+/// 两种评测入口共用标注扩展的读取与计分。
+struct AnnotationForTally<'a> {
+    industry: &'a str,
+    expected: Vec<Expected>,
+    unscored_values: Vec<Expected>,
+    labels: &'a [Option<String>],
+    lines: Option<&'a LabeledLines>,
+}
+
+impl<'a> AnnotationForTally<'a> {
+    fn new(
+        rel: &'a str,
+        annotation: &eval_parse::Annotation,
+        extensions: &'a CorpusExtensions,
+    ) -> Self {
+        let mut expected: Vec<Expected> = annotation.planted.iter().map(Expected::exact).collect();
+        if let Some(loose) = extensions.loose.get(rel) {
+            expected.extend(loose.iter().map(|entry| Expected {
+                entity_type: entry.entity_type.clone(),
+                value: entry.value.clone(),
+                normalized: None,
+                loose: true,
+            }));
+        }
+        let unscored_values: Vec<Expected> = extensions
+            .unscored_values
+            .get(rel)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|entry| Expected {
+                        entity_type: entry.entity_type.clone(),
+                        value: entry.value.clone(),
+                        normalized: None,
+                        loose: false,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let lines = extensions.labeled_lines.get(rel);
+        let labels = extensions.labels.get(rel).map_or(&[][..], Vec::as_slice);
+        Self {
+            industry: rel.split('/').next().unwrap_or_default(),
+            expected,
+            unscored_values,
+            labels,
+            lines,
+        }
+    }
+
+    fn tally(
+        &self,
+        aggregate: &mut Aggregate,
+        mentions: &[MentionRecord],
+        types_with_rules: &BTreeSet<String>,
+        unscored_types: &BTreeSet<String>,
+    ) {
+        tally_file(
+            aggregate,
+            self.industry,
+            &self.expected,
+            self.labels,
+            mentions,
+            types_with_rules,
+            unscored_types,
+            &self.unscored_values,
+            self.lines,
+        );
+    }
+}
+
 /// 把一份文件里没命中的埋入值写进排查串（每行：类型、文件、块种类、埋入值、降噪裁决、文本片段）。
 /// 输出含语料里的值，只供本机排查；返回写入的条数。
 fn append_miss_dump(
@@ -1122,6 +1362,18 @@ struct FileEval {
     stats: ExtractStats,
     /// 排查用的块（含语料里的值；只在本机排查时收集）。
     debug_blocks: Vec<DebugBlock>,
+    /// 候选只留到顶层条目核对结束。默认评测不运行放宽层。
+    relaxed: Option<RelaxedFile>,
+}
+
+#[derive(Default)]
+struct RelaxedFile {
+    candidates: [Vec<MentionRecord>; 2],
+    partial: u64,
+    ir_truncated: u64,
+    strict_truncated: u64,
+    truncated: u64,
+    failed: u64,
 }
 
 impl FileEval {
@@ -1161,6 +1413,83 @@ impl BlockLines {
         let line_start = self.line_start?;
         let before = self.newlines.partition_point(|&at| at < start);
         Some(line_start.saturating_add(u32::try_from(before).unwrap_or(u32::MAX)))
+    }
+}
+
+fn engine_block<'a>(seq: u32, block_id: &'a str, block: &'a WireBlock) -> BlockInput<'a> {
+    BlockInput {
+        seq,
+        block_id,
+        parent_seq: block.parent,
+        kind: &block.kind,
+        text: &block.text,
+        locator: &block.locator,
+        hidden: block.hidden,
+        origin: block.origin,
+        confidence: block.confidence,
+    }
+}
+
+fn scoring_mention(
+    mention: CandidateMention,
+    block_lines: &HashMap<String, BlockLines>,
+) -> MentionRecord {
+    MentionRecord {
+        line: block_lines
+            .get(&mention.block_id)
+            .and_then(|lines| lines.line_of(mention.span.start as usize)),
+        entity_type: entity_type_name(mention.entity_type),
+        raw: mention.raw,
+        normalized: mention.normalized,
+        example: mention.example,
+        platform_owned: mention
+            .attributes
+            .iter()
+            .any(|attribute| attribute.name == "scope" && attribute.value == "platform_owned"),
+        rule: mention.rule,
+        block_id: mention.block_id,
+        start: u64::from(mention.span.start),
+        nested: mention.parent.is_some(),
+    }
+}
+
+/// 放宽和 L0 用同一份 IR、同一文档 ID，但时限、候选上限与结果分开；不喂外部引用。
+fn collect_relaxed(
+    ruleset: &Ruleset,
+    document_id: String,
+    blocks: &[(u32, WireBlock)],
+    strict: &[CandidateMention],
+    block_lines: &HashMap<String, BlockLines>,
+    out: &mut RelaxedFile,
+) {
+    let Some(mut session) = ruleset.begin_relaxed(
+        DocInput { document_id },
+        Budget {
+            deadline: Some(Instant::now() + Duration::from_secs(DOC_TIMEOUT_SECS)),
+            max_mentions: MAX_MENTIONS_PER_DOC,
+        },
+    ) else {
+        return;
+    };
+    let result = blocks
+        .iter()
+        .try_for_each(|(seq, block)| {
+            let block_id = format!("blk_{seq:032x}");
+            session.feed(&engine_block(*seq, &block_id, block))
+        })
+        .and_then(|()| session.finish(strict));
+    let Ok(extraction) = result else {
+        out.failed += 1;
+        return;
+    };
+    out.truncated += u64::from(extraction.truncated);
+    for candidate in extraction.candidates {
+        let layer = match candidate.level {
+            RelaxLevel::L0 => continue,
+            RelaxLevel::L1 => 0,
+            RelaxLevel::L2 => 1,
+        };
+        out.candidates[layer].push(scoring_mention(candidate.mention, block_lines));
     }
 }
 
@@ -1215,6 +1544,10 @@ fn eval_document(
     if parsed.children_truncated {
         out.children_truncated += 1;
     }
+    if let Some(relaxed) = &mut out.relaxed {
+        relaxed.partial += u64::from(parsed.case.class == eval_parse::Class::Partial);
+        relaxed.ir_truncated += u64::from(parsed.case.quality.contains(&QualityFlag::Truncated));
+    }
     match parsed.case.class {
         eval_parse::Class::Failed => {
             out.failures.push(format!(
@@ -1253,17 +1586,7 @@ fn eval_document(
     let fed = (|| -> std::result::Result<(), ExtractError> {
         for (seq, block) in &parsed.blocks {
             let block_id = format!("blk_{seq:032x}");
-            session.feed(&BlockInput {
-                seq: *seq,
-                block_id: &block_id,
-                parent_seq: block.parent,
-                kind: &block.kind,
-                text: &block.text,
-                locator: &block.locator,
-                hidden: block.hidden,
-                origin: block.origin,
-                confidence: block.confidence,
-            })?;
+            session.feed(&engine_block(*seq, &block_id, block))?;
             out.ir_bytes = out.ir_bytes.saturating_add(block.text.len() as u64);
             if collect_blocks {
                 out.debug_blocks.push(DebugBlock {
@@ -1300,8 +1623,12 @@ fn eval_document(
     };
     out.extract_time += extract_start.elapsed();
     if extraction.truncated {
-        out.failures
-            .push(format!("{rel}：候选数达到上限，结果被截断"));
+        if let Some(relaxed) = &mut out.relaxed {
+            relaxed.strict_truncated += 1;
+        } else {
+            out.failures
+                .push(format!("{rel}：候选数达到上限，结果被截断"));
+        }
     }
     out.add_stats(&extraction.stats);
     // 块 ID → 行号信息：块文本与解析时喂给引擎的相同。行号只对顶层文件有意义（子文件的标注不按行）。
@@ -1319,25 +1646,24 @@ fn eval_document(
     } else {
         HashMap::new()
     };
-    out.mentions
-        .extend(extraction.mentions.into_iter().map(|mention| {
-            MentionRecord {
-                line: block_lines
-                    .get(&mention.block_id)
-                    .and_then(|lines| lines.line_of(mention.span.start as usize)),
-                entity_type: entity_type_name(mention.entity_type),
-                raw: mention.raw,
-                normalized: mention.normalized,
-                example: mention.example,
-                platform_owned: mention.attributes.iter().any(|attribute| {
-                    attribute.name == "scope" && attribute.value == "platform_owned"
-                }),
-                rule: mention.rule,
-                block_id: mention.block_id,
-                start: u64::from(mention.span.start),
-                nested: mention.parent.is_some(),
-            }
-        }));
+    if !extraction.truncated
+        && let Some(relaxed) = &mut out.relaxed
+    {
+        collect_relaxed(
+            ruleset,
+            document_id,
+            &parsed.blocks,
+            &extraction.mentions,
+            &block_lines,
+            relaxed,
+        );
+    }
+    out.mentions.extend(
+        extraction
+            .mentions
+            .into_iter()
+            .map(|mention| scoring_mention(mention, &block_lines)),
+    );
     for child in parsed.children {
         if child.bytes.is_empty() {
             continue;
@@ -1363,10 +1689,847 @@ fn eval_document(
 }
 
 // ---------------------------------------------------------------------------------------------
+// D122：离线候选量与已标注值覆盖
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Default)]
+struct LayerCounts {
+    candidates: u64,
+    matched: u64,
+    /// 只用该层候选可覆盖多少条标注（可能与 L0 或另一层重合）。
+    covered: u64,
+    /// 在 L0 与更低放宽层均未覆盖的标注，只记首次覆盖它的层。
+    added: u64,
+}
+
+#[derive(Default)]
+struct CoverageCounts {
+    planted: u64,
+    strict: u64,
+    candidates_only: u64,
+    layers: [LayerCounts; 2],
+}
+
+impl CoverageCounts {
+    fn tally_candidate(&mut self, layer: usize, matched: bool) {
+        self.layers[layer].candidates += 1;
+        self.layers[layer].matched += u64::from(matched);
+    }
+
+    fn tally_expected(&mut self, strict: bool, covered: [bool; 2]) {
+        self.planted += 1;
+        self.strict += u64::from(strict);
+        self.candidates_only += u64::from(covered[0] || covered[1]);
+        for (layer, hit) in self.layers.iter_mut().zip(covered) {
+            layer.covered += u64::from(hit);
+        }
+        if !strict && let Some(first) = covered.iter().position(|&hit| hit) {
+            self.layers[first].added += 1;
+        }
+    }
+
+    fn describe(&self, text: &mut String, name: &str) {
+        let recall =
+            |hits| rate((self.planted > 0).then(|| hits as f64 * 100.0 / self.planted as f64));
+        let mut cumulative = self.strict;
+        for (level, layer) in ["L1", "L2"].into_iter().zip(&self.layers) {
+            cumulative += layer.added;
+            text.push_str(&format!(
+                "| {name} | {level} | {} | {} | {} | {} | {} | {} | {} |\n",
+                layer.candidates,
+                layer.matched,
+                layer.covered,
+                recall(layer.covered),
+                layer.added,
+                cumulative,
+                recall(cumulative),
+            ));
+        }
+    }
+
+    fn describe_base(&self, text: &mut String, name: &str) {
+        let recall =
+            |hits| rate((self.planted > 0).then(|| hits as f64 * 100.0 / self.planted as f64));
+        text.push_str(&format!(
+            "| {name} | {} | {} | {} | {} | {} |\n",
+            self.planted,
+            self.strict,
+            recall(self.strict),
+            self.candidates_only,
+            recall(self.candidates_only),
+        ));
+    }
+}
+
+#[derive(Default)]
+struct RelaxedReport {
+    all: CoverageCounts,
+    by_type: BTreeMap<String, CoverageCounts>,
+    files: usize,
+    documents: u64,
+    read_failed: u64,
+    parse_or_strict_failed: usize,
+    images_skipped: u64,
+    password_required: u64,
+    unsupported: u64,
+    archive_limit: u64,
+    children_truncated: u64,
+    partial: u64,
+    ir_truncated: u64,
+    strict_truncated: u64,
+    relaxed_truncated: u64,
+    relaxed_failed: u64,
+}
+
+impl RelaxedReport {
+    fn tally(
+        &mut self,
+        annotation: &AnnotationForTally<'_>,
+        out: &FileEval,
+        relaxed: &RelaxedFile,
+        unscored_types: &BTreeSet<String>,
+    ) {
+        // 报告只允许输出本体定义里的类型；任意清单字符串不进入报告。
+        let counts_by_type = &mut self.by_type;
+        let expected: Vec<_> = annotation
+            .expected
+            .iter()
+            .filter(|value| !unscored_types.contains(&value.entity_type))
+            .collect();
+        let mut covered = vec![[false; 2]; expected.len()];
+        for (level, candidates) in relaxed.candidates.iter().enumerate() {
+            for candidate in candidates {
+                let mut matched = false;
+                for (index, value) in expected.iter().enumerate() {
+                    if match_expected(candidate, value).is_some() {
+                        matched = true;
+                        covered[index][level] = true;
+                    }
+                }
+                self.all.tally_candidate(level, matched);
+                if let Some(counts) = counts_by_type.get_mut(&candidate.entity_type) {
+                    counts.tally_candidate(level, matched);
+                }
+            }
+        }
+        for (value, hits) in expected.into_iter().zip(covered) {
+            let strict = out
+                .mentions
+                .iter()
+                .any(|mention| match_expected(mention, value).is_some());
+            self.all.tally_expected(strict, hits);
+            if let Some(counts) = counts_by_type.get_mut(&value.entity_type) {
+                counts.tally_expected(strict, hits);
+            }
+        }
+        self.parse_or_strict_failed += out.failures.len();
+        self.images_skipped += out.images_skipped;
+        self.password_required += out.password_required;
+        self.unsupported += out.unsupported;
+        self.archive_limit += out.archive_limit;
+        self.children_truncated += out.children_truncated;
+        self.partial += relaxed.partial;
+        self.ir_truncated += relaxed.ir_truncated;
+        self.strict_truncated += relaxed.strict_truncated;
+        self.relaxed_truncated += relaxed.truncated;
+        self.relaxed_failed += relaxed.failed;
+    }
+
+    fn describe(&self) -> String {
+        let mut text = format!(
+            "# D122 放宽候选离线统计\n\n\
+             文件 {}；抽取文档 {}（含容器成员）；不做 OCR。\n\
+             候选按最低放宽层计数，提及 ID 已与 L0 及较低层去重。\n\
+             对标注按同文件、同类型和值核对；无匹配不代表误报，只有阳性行而无值匹配不算对上。\n\
+             召回上限只针对本次实际取得的候选，假定所有对上标注的候选都能保留；不是判断后精度或实测召回。\n\n\
+             读文件失败 {}；解析或 L0 失败（含嵌套超限）{}；放宽失败 {}。\n\
+             IR 部分解析 {}（其中标记截断 {}）；容器成员收集截断 {}；L0 截断 {}（跳过放宽）；放宽截断 {}。\n\
+             跳过图片 {}；需口令 {}；不支持 {}；容器限额 {}。\n\n",
+            self.files,
+            self.documents,
+            self.read_failed,
+            self.parse_or_strict_failed,
+            self.relaxed_failed,
+            self.partial,
+            self.ir_truncated,
+            self.children_truncated,
+            self.strict_truncated,
+            self.relaxed_truncated,
+            self.images_skipped,
+            self.password_required,
+            self.unsupported,
+            self.archive_limit,
+        );
+        let rows = || {
+            std::iter::once(("合计", &self.all)).chain(
+                self.by_type
+                    .iter()
+                    .filter(|(_, counts)| {
+                        counts.planted > 0 || counts.layers.iter().any(|l| l.candidates > 0)
+                    })
+                    .map(|(kind, counts)| (kind.as_str(), counts)),
+            )
+        };
+        text.push_str(
+            "| 范围 | 计分标注 | L0 命中 | L0 召回 | 仅候选覆盖（L1∪L2） | 仅候选召回上限（L1∪L2） |\n\
+             |---|---:|---:|---:|---:|---:|\n",
+        );
+        for (name, counts) in rows() {
+            counts.describe_base(&mut text, name);
+        }
+        text.push_str(
+            "\n| 范围 | 最低层 | 候选数 | 对上标注的候选数 | 本层覆盖的标注 | 仅本层候选召回上限 | 本层新增覆盖 | 累计覆盖（含 L0） | 累计召回上限（含 L0） |\n\
+             |---|---|---:|---:|---:|---:|---:|---:|---:|\n",
+        );
+        for (name, counts) in rows() {
+            counts.describe(&mut text, name);
+        }
+        text
+    }
+}
+
+/// 标注流只处理显式列出的相对原件，记录错误不打印任何输入内容。
+fn annotation_stream(
+    input: impl BufRead,
+    root: &Path,
+) -> Result<BTreeMap<PathBuf, eval_parse::Annotation>> {
+    let mut records = BTreeMap::new();
+    for line in input.lines() {
+        let line = line.map_err(|_| anyhow::anyhow!("读取标注流失败"))?;
+        if line.is_empty() {
+            continue;
+        }
+        let input_error = || anyhow::anyhow!("标注流行格式不合规");
+        let entry: serde_json::Value = serde_json::from_str(&line).map_err(|_| input_error())?;
+        let rel = Path::new(entry["path"].as_str().ok_or_else(input_error)?);
+        if !rel
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            bail!("标注流必须使用语料根下的相对路径");
+        }
+        let path = root
+            .join(rel)
+            .canonicalize()
+            .map_err(|_| anyhow::anyhow!("标注流的原件不存在"))?;
+        if !path.starts_with(root) || !path.is_file() {
+            bail!("标注流的原件不在语料根内");
+        }
+        let annotation = eval_parse::Annotation {
+            planted: entry["planted"]
+                .as_array()
+                .ok_or_else(input_error)?
+                .iter()
+                .map(|item| {
+                    Ok(eval_parse::Planted {
+                        entity_type: item["type"].as_str().ok_or_else(input_error)?.into(),
+                        value: item["value"].as_str().ok_or_else(input_error)?.into(),
+                        normalized: item["normalized"].as_str().map(str::to_owned),
+                    })
+                })
+                .collect::<Result<_>>()?,
+            ..Default::default()
+        };
+        if records.insert(path, annotation).is_some() {
+            bail!("标注流重复指定原件");
+        }
+    }
+    Ok(records)
+}
+
+fn run_relaxed_counts(options: &Options) -> Result<String> {
+    if !cfg!(any(windows, target_os = "linux")) {
+        bail!("--relaxed-counts 只在有沙箱的 Windows 和 Linux 上运行");
+    }
+    let builtin = compile_builtin_at_level(Vec::new(), &BTreeSet::new(), RelaxLevel::L2)?;
+    let corpus = options
+        .corpus
+        .canonicalize()
+        .map_err(|_| anyhow::anyhow!("语料根不存在"))?;
+    let (files, manifests, extensions, streamed) = if options.annotations_stdin {
+        let records = annotation_stream(io::stdin().lock(), &corpus)?;
+        (
+            records.keys().cloned().collect(),
+            BTreeMap::new(),
+            CorpusExtensions::default(),
+            records,
+        )
+    } else {
+        let manifests = eval_parse::load_manifests(&options.corpus)
+            .map_err(|_| anyhow::anyhow!("读语料清单失败"))?;
+        let extensions = load_corpus_extensions(&options.corpus)
+            .map_err(|_| anyhow::anyhow!("读语料标注扩展失败"))?;
+        let files = selected_corpus_files(options).map_err(|_| anyhow::anyhow!("列举语料失败"))?;
+        (files, manifests, extensions, BTreeMap::new())
+    };
+    if files.is_empty() {
+        bail!("所选行业没有可评测文件");
+    }
+    let runtime = std::env::temp_dir().join(format!(
+        "clairmap-eval-relaxed-counts-{}",
+        std::process::id()
+    ));
+    fs::create_dir(&runtime).map_err(|_| anyhow::anyhow!("创建离线评测运行时目录失败"))?;
+    let worker = match eval_parse::prepare_launch(&options.worker, &runtime) {
+        Ok(worker) => worker,
+        Err(_) => {
+            eval_parse::finish_runtime(&runtime);
+            bail!("准备沙箱 worker 失败");
+        }
+    };
+    let mut report = RelaxedReport {
+        files: files.len(),
+        by_type: if options.types_detail {
+            EntityType::ALL
+                .into_iter()
+                .map(|kind| (entity_type_name(kind), CoverageCounts::default()))
+                .collect()
+        } else {
+            BTreeMap::new()
+        },
+        ..Default::default()
+    };
+    let mut worker_version = String::new();
+    for path in files {
+        let rel = relative(&options.corpus, &path);
+        let empty = eval_parse::Annotation::default();
+        let annotation = streamed
+            .get(&path)
+            .or_else(|| manifests.get(&rel))
+            .unwrap_or(&empty);
+        let scoring = AnnotationForTally::new(&rel, annotation, &extensions);
+        let mut out = FileEval {
+            relaxed: Some(RelaxedFile::default()),
+            ..Default::default()
+        };
+        match fs::read(&path) {
+            Ok(bytes) => eval_document(
+                &builtin.ruleset,
+                &worker,
+                &runtime,
+                &rel,
+                &path,
+                &bytes,
+                &mut worker_version,
+                true,
+                false,
+                false,
+                0,
+                &mut report.documents,
+                &mut out,
+            ),
+            Err(_) => report.read_failed += 1,
+        }
+        // 失败或部分解析的文件仍进标注分母；不把没读到的文档当作全部匹配。
+        if let Some(relaxed) = &out.relaxed {
+            report.tally(&scoring, &out, relaxed, &extensions.unscored_types);
+        }
+    }
+    eval_parse::finish_runtime(&runtime);
+    Ok(report.describe())
+}
+
+// ---------------------------------------------------------------------------------------------
+// 生产口径：同一份资料的仅规则与规则加模型
+// ---------------------------------------------------------------------------------------------
+
+/// 临时目录内只有运行时文件与产品自己的库；不另存原件或提及明文。
+struct LlmWork(PathBuf);
+
+impl LlmWork {
+    fn new() -> Result<Self> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "clairmap-eval-extract-{}-{stamp}",
+            std::process::id()
+        ));
+        let access = clairmap_platform::private_dir::create_private_dir(&path)
+            .map_err(|_| anyhow::anyhow!("无法创建模型评测工作目录"))?;
+        let work = Self(path);
+        if !access.is_enforced() {
+            bail!("评测临时目录无法保证仅当前用户可访问，请换到支持访问控制的位置");
+        }
+        fs::create_dir(work.0.join("tmp"))
+            .map_err(|_| anyhow::anyhow!("无法创建模型评测的临时子目录"))?;
+        Ok(work)
+    }
+}
+
+impl Drop for LlmWork {
+    fn drop(&mut self) {
+        if fs::remove_dir_all(&self.0).is_err() {
+            eprintln!("模型评测工作目录未完全清理");
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PairOmission {
+    Failed(&'static str),
+    Unscored(&'static str),
+}
+
+type PairResult<T> = std::result::Result<T, PairOmission>;
+
+#[derive(Default)]
+struct LlmExtractReport {
+    rules: Aggregate,
+    combined: Aggregate,
+    scored: u64,
+    failed: BTreeMap<&'static str, u64>,
+    unscored: BTreeMap<&'static str, u64>,
+}
+
+impl LlmExtractReport {
+    fn tally(
+        &mut self,
+        annotation: &AnnotationForTally<'_>,
+        rules: &[MentionRecord],
+        combined: &[MentionRecord],
+        unscored_types: &BTreeSet<String>,
+    ) {
+        self.scored += 1;
+        // 成对报告没有「有规则类型」的单独分组。
+        let types_with_rules = BTreeSet::new();
+        annotation.tally(&mut self.rules, rules, &types_with_rules, unscored_types);
+        annotation.tally(
+            &mut self.combined,
+            combined,
+            &types_with_rules,
+            unscored_types,
+        );
+    }
+
+    fn omit(&mut self, reason: PairOmission) {
+        let (counts, reason) = match reason {
+            PairOmission::Failed(reason) => (&mut self.failed, reason),
+            PairOmission::Unscored(reason) => (&mut self.unscored, reason),
+        };
+        *counts.entry(reason).or_default() += 1;
+    }
+
+    fn describe(&self) -> String {
+        let mut out = String::from("# 抽取评测：仅规则与规则加模型（D121）\n\n");
+        out.push_str("仅比较均可评分的同一批顶层虚构文件（不做 OCR、不含容器成员）。仅规则取启用模型前由产品落库的提及；合并计分只增加块抽取、表头映射实际发布的提及，不重跑规则、不评放宽规则判断。精确率按埋入值匹配计算：语料中未标出的真实值可能降低该数字。\n\n");
+        out.push_str(&format!(
+            "成对计分 {} 份；失败 {} 份；未评分 {} 份。\n",
+            self.scored,
+            self.failed.values().sum::<u64>(),
+            self.unscored.values().sum::<u64>()
+        ));
+        let unscored_mentions = |aggregate: &Aggregate| {
+            aggregate
+                .unscored
+                .values()
+                .map(|stats| stats.mentions)
+                .sum::<u64>()
+        };
+        let unscored_planted: u64 = self
+            .rules
+            .unscored
+            .values()
+            .map(|stats| stats.planted)
+            .sum();
+        if unscored_planted > 0 || !self.combined.unscored.is_empty() {
+            out.push_str(&format!(
+                "- 清单排除：埋入 {unscored_planted} 个，提及仅规则 {} 条、合并 {} 条。\n",
+                unscored_mentions(&self.rules),
+                unscored_mentions(&self.combined)
+            ));
+        }
+        for (label, counts) in [("失败", &self.failed), ("未评分", &self.unscored)] {
+            for (reason, count) in counts {
+                out.push_str(&format!("- {label}：{reason} {count} 份\n"));
+            }
+        }
+        out.push_str("\n| 类型 | 埋入 | 仅规则精确率 | 规则加模型精确率 | 仅规则召回 | 规则加模型召回 | 召回增量（百分点） |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+        append_pair_rates(&mut out, "合计", self.rules.all, self.combined.all);
+        for kind in self
+            .rules
+            .types
+            .keys()
+            .chain(self.combined.types.keys())
+            .collect::<BTreeSet<_>>()
+        {
+            append_pair_rates(
+                &mut out,
+                kind,
+                self.rules.types.get(kind).copied().unwrap_or_default(),
+                self.combined.types.get(kind).copied().unwrap_or_default(),
+            );
+        }
+        out
+    }
+}
+
+fn append_pair_rates(out: &mut String, kind: &str, rules: TypeStats, combined: TypeStats) {
+    let delta = rules
+        .recall()
+        .zip(combined.recall())
+        .map_or_else(|| "—".to_owned(), |(a, b)| format!("{:+.1}", b - a));
+    out.push_str(&format!(
+        "| {kind} | {} | {} | {} | {} | {} | {delta} |\n",
+        rules.planted,
+        rate(rules.precision()),
+        rate(combined.precision()),
+        rate(rules.recall()),
+        rate(combined.recall())
+    ));
+}
+
+fn production_mentions(cli: &EvalCli<'_>, doc: &str) -> PairResult<Vec<MentionRow>> {
+    let failure = PairOmission::Failed("读取生产提及失败、结果被遮挡或模型提及缺少有效坐标");
+    let mut rows = Vec::new();
+    let mut cursors = BTreeSet::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut args = vec!["mention", "list", "--doc", doc, "--limit", "1000"];
+        if let Some(after) = cursor.as_deref() {
+            args.extend(["--cursor", after]);
+        }
+        let data = cli.json(&args).map_err(|_| failure)?;
+        let page: MentionList = serde_json::from_value(data).map_err(|_| failure)?;
+        if page.masked
+            || page.items.iter().any(|row| {
+                row.retired
+                    || row.document_id != doc
+                    || is_model_mention(row)
+                        && (row.block_id.is_none()
+                            || row.span.is_none_or(|span| span.start >= span.end))
+            })
+        {
+            return Err(failure);
+        }
+        rows.extend(page.items);
+        let Some(next) = page.next_cursor else {
+            return Ok(rows);
+        };
+        if !cursors.insert(next.clone()) {
+            return Err(failure);
+        }
+        cursor = Some(next);
+    }
+}
+
+fn to_scoring_row(row: MentionRow, lines: &HashMap<String, BlockLines>) -> MentionRecord {
+    let block_id = row.block_id.unwrap_or_default();
+    let start = row.span.map(|span| span.start);
+    MentionRecord {
+        entity_type: entity_type_name(row.entity_type),
+        raw: row.raw,
+        normalized: row.normalized,
+        example: row.flags.contains(&MentionFlag::Example),
+        platform_owned: false,
+        rule: row.rule.unwrap_or_default(),
+        line: start.and_then(|at| lines.get(&block_id)?.line_of(at as usize)),
+        block_id,
+        start: start.map_or(0, u64::from),
+        nested: row.parent.is_some(),
+    }
+}
+
+fn is_model_mention(row: &MentionRow) -> bool {
+    // 目前列表不公开抽取器字段。生产模板名没有规则包的「包 ID/」前缀。
+    matches!(
+        row.rule.as_deref(),
+        Some(
+            "block_extract"
+                | "block_extract.entities"
+                | "note_extract"
+                | "note_extract.entities"
+                | "header_map"
+        )
+    )
+}
+
+fn combine_production_mentions(
+    rules: &[MentionRow],
+    after: Vec<MentionRow>,
+    lines: &HashMap<String, BlockLines>,
+) -> Vec<MentionRecord> {
+    let evidence = |row: &MentionRow| {
+        row.block_id
+            .clone()
+            .zip(row.span)
+            .map(|(block, span)| (block, span.start, span.end, row.entity_type))
+    };
+    let mut seen: BTreeSet<_> = rules.iter().filter_map(evidence).collect();
+    let mut combined: Vec<_> = rules
+        .iter()
+        .cloned()
+        .map(|row| to_scoring_row(row, lines))
+        .collect();
+    // 保留规则快照及其规范值；同一证据不增加精确率的分母，别处的同值不是同一条证据。
+    combined.extend(
+        after
+            .into_iter()
+            .filter(|row| {
+                is_model_mention(row) && evidence(row).is_some_and(|key| seen.insert(key))
+            })
+            .map(|row| to_scoring_row(row, lines)),
+    );
+    combined
+}
+
+fn check_model_jobs(report: &LlmRunReport, doc: &str) -> PairResult<()> {
+    let failure = PairOmission::Failed("模型任务失败或未处理完");
+    if report.remaining != 0 || report.busy || report.paused || report.budget_exhausted {
+        return Err(failure);
+    }
+    let mut done = BTreeSet::new();
+    let mut skipped = BTreeSet::new();
+    let intended = BTreeSet::from([LlmTask::BlockExtract, LlmTask::HeaderMap]);
+    for item in &report.results {
+        let job = &item.job;
+        if job.document_id != doc
+            || job.state != "done"
+            || job.error.is_some()
+            || job.chunks_done != job.chunks_total
+            || !intended.contains(&job.task)
+            || !done.insert(job.task)
+        {
+            return Err(failure);
+        }
+    }
+    for item in &report.skipped {
+        if item.document_id.as_deref() != Some(doc)
+            || item.code != "not_applicable"
+            || !intended.contains(&item.task)
+            || done.contains(&item.task)
+            || !skipped.insert(item.task)
+        {
+            return Err(failure);
+        }
+    }
+    if done.len() + skipped.len() != intended.len() || done.len() != report.enqueued as usize {
+        return Err(failure);
+    }
+    if done.is_empty() {
+        return Err(PairOmission::Unscored("无适用的模型任务"));
+    }
+    Ok(())
+}
+
+fn production_detail(cli: &EvalCli<'_>, doc: &str, offset: u32) -> PairResult<DocumentDetail> {
+    let failure = PairOmission::Failed("读取生产文档失败");
+    let data = cli
+        .json(&[
+            "doc",
+            "show",
+            doc,
+            "--content",
+            "--limit",
+            "1000",
+            "--offset",
+            &offset.to_string(),
+        ])
+        .map_err(|_| failure)?;
+    serde_json::from_value(data).map_err(|_| failure)
+}
+
+fn scoring_lines(
+    cli: &EvalCli<'_>,
+    doc: &str,
+    want_lines: bool,
+) -> PairResult<HashMap<String, BlockLines>> {
+    let first = production_detail(cli, doc, 0)?;
+    if matches!(
+        first.document.parse_status.as_deref(),
+        Some("unsupported" | "blocked" | "held")
+    ) {
+        return Err(PairOmission::Unscored("本次无法解析的资料"));
+    }
+    let parse_failure = PairOmission::Failed("解析失败或结果截断");
+    let parsed = first.parse.ok_or(parse_failure)?;
+    if parsed.state != "current"
+        || parsed.omitted_blocks != 0
+        || parsed.omitted_bytes != 0
+        || parsed
+            .quality
+            .iter()
+            .any(|flag| matches!(flag, QualityFlag::Truncated | QualityFlag::PartialFailure))
+    {
+        return Err(parse_failure);
+    }
+    if parsed.members.is_some() {
+        return Err(PairOmission::Unscored("含容器成员的文件"));
+    }
+    let extracted = first
+        .extraction
+        .ok_or(PairOmission::Failed("规则抽取未完成"))?;
+    if extracted.state.as_deref() != Some("done") || extracted.truncated {
+        return Err(PairOmission::Failed("规则抽取失败或结果截断"));
+    }
+    let mut page = first.content.ok_or(parse_failure)?;
+    if page.page.offset != 0 || page.generation != parsed.generation {
+        return Err(parse_failure);
+    }
+    let mut lines = HashMap::new();
+    let mut marker = false;
+    loop {
+        for block in &page.blocks {
+            marker |= has_test_marker(&block.text);
+            if want_lines && block.locator.line_start.is_some() {
+                lines.insert(
+                    block.id.clone(),
+                    BlockLines::of(block.locator.line_start, &block.text),
+                );
+            }
+        }
+        if marker && !want_lines {
+            return Ok(lines);
+        }
+        let next = u64::from(page.page.offset) + page.blocks.len() as u64;
+        if next >= page.page.total {
+            break;
+        }
+        if page.blocks.is_empty() {
+            return Err(parse_failure);
+        }
+        let offset = u32::try_from(next).map_err(|_| parse_failure)?;
+        page = production_detail(cli, doc, offset)?
+            .content
+            .ok_or(parse_failure)?;
+        if page.page.offset != offset || page.generation != parsed.generation {
+            return Err(parse_failure);
+        }
+    }
+    if !marker {
+        return Err(PairOmission::Unscored("可见内容无虚构数据标记"));
+    }
+    Ok(lines)
+}
+
+fn import_corpus_file(cli: &EvalCli<'_>, corpus: &Path, rel: &str) -> PairResult<String> {
+    let invalid = PairOmission::Unscored("原件路径不在语料目录或不是文件");
+    let failure = PairOmission::Failed("产品导入失败");
+    // 用 manifest 的相对路径与 CLI 返回的文档 ID 对齐，不靠文件名、结果顺序或模型内容猜测。
+    let path = corpus.join(rel).canonicalize().map_err(|_| failure)?;
+    if !path.starts_with(corpus) || !path.is_file() {
+        return Err(invalid);
+    }
+    let data = cli
+        .json(&["import", path.to_str().ok_or(invalid)?, "--no-parse"])
+        .map_err(|_| failure)?;
+    data.pointer("/items/0/document_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or(failure)
+}
+
+fn run_llm_extract(root: &Path, options: &Options, llm: &LlmEvalOptions) -> Result<String> {
+    let corpus = root
+        .join(&options.corpus)
+        .canonicalize()
+        .map_err(|_| anyhow::anyhow!("无法找到仓库的虚构语料"))?;
+    let manifests =
+        eval_parse::load_manifests(&corpus).map_err(|_| anyhow::anyhow!("无法读取语料清单"))?;
+    let extensions =
+        load_corpus_extensions(&corpus).map_err(|_| anyhow::anyhow!("无法读取语料的评测扩展"))?;
+    let manifests: Vec<_> = manifests
+        .into_iter()
+        .filter(|(rel, _)| {
+            let industry = rel.split('/').next().unwrap_or_default();
+            options.industries.is_empty() || options.industries.iter().any(|item| item == industry)
+        })
+        .take(llm.limit.unwrap_or(usize::MAX))
+        .collect();
+    if manifests.is_empty() {
+        bail!("没有符合筛选条件的清单条目");
+    }
+    let work = LlmWork::new()?;
+    let binary = EvalCli::install(&llm.cli, &options.worker, &work.0)?;
+    let cli = EvalCli::new(&binary, &work.0, llm.api_key_env.as_deref());
+    let config = cli.read_model(&llm.config, &llm.key_dir, &llm.data_dir)?;
+    cli.json(&["init", "--quiet"])
+        .map_err(|_| anyhow::anyhow!("无法初始化隔离的评测库"))?;
+    let mut report = LlmExtractReport::default();
+    let mut documents = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (rel, annotation) in manifests {
+        match import_corpus_file(&cli, &corpus, &rel) {
+            Ok(doc) if seen.insert(doc.clone()) => documents.push((rel, doc, annotation)),
+            Ok(_) => report.omit(PairOmission::Unscored("原件内容重复")),
+            Err(reason) => report.omit(reason),
+        }
+    }
+    if documents.is_empty() {
+        return Ok(report.describe());
+    }
+    // 产品在解析后自动运行当前规则；此前隔离库中没有模型配置，规则保持 L0。
+    if cli.json(&["parse", "run", "--no-ocr"]).is_err() {
+        report
+            .failed
+            .insert("生产解析命令未完成", documents.len() as u64);
+        return Ok(report.describe());
+    }
+    cli.add_model(&config)?;
+    for (rel, doc, annotation) in documents {
+        let outcome = (|| -> PairResult<_> {
+            let lines = scoring_lines(&cli, &doc, extensions.labeled_lines.contains_key(&rel))?;
+            let rules = production_mentions(&cli, &doc)?;
+            if rules.iter().any(is_model_mention) {
+                return Err(PairOmission::Failed("规则快照已有模型提及"));
+            }
+            let failed = PairOmission::Failed("模型命令或结果读取失败");
+            let data = cli
+                .json(&[
+                    "llm",
+                    "run",
+                    "--document",
+                    &doc,
+                    "--task",
+                    "block_extract,header_map",
+                    "--config",
+                    &config.name,
+                ])
+                .map_err(|_| failed)?;
+            let jobs: LlmRunReport = serde_json::from_value(data).map_err(|_| failed)?;
+            check_model_jobs(&jobs, &doc)?;
+            let after = production_mentions(&cli, &doc)?;
+            let combined = combine_production_mentions(&rules, after, &lines);
+            let rules: Vec<_> = rules
+                .into_iter()
+                .map(|row| to_scoring_row(row, &lines))
+                .collect();
+            Ok((rules, combined))
+        })();
+        let (rules, combined) = match outcome {
+            Ok(pair) => pair,
+            Err(reason) => {
+                report.omit(reason);
+                continue;
+            }
+        };
+        let annotation = AnnotationForTally::new(&rel, &annotation, &extensions);
+        report.tally(&annotation, &rules, &combined, &extensions.unscored_types);
+    }
+    Ok(report.describe())
+}
+
+// ---------------------------------------------------------------------------------------------
 // 语料遍历与汇总
 // ---------------------------------------------------------------------------------------------
 
 /// 跑一遍评测。
+fn selected_corpus_files(options: &Options) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    eval_parse::walk(&options.corpus, &mut files)?;
+    let selected: BTreeSet<&str> = options.industries.iter().map(String::as_str).collect();
+    if !selected.is_empty() {
+        files.retain(|path| {
+            let rel = relative(&options.corpus, path);
+            let industry = rel.split('/').next().unwrap_or_default();
+            selected.contains(industry)
+        });
+    }
+    files.sort();
+    Ok(files)
+}
+
 fn run(options: &Options) -> Result<Report> {
     let started = Instant::now();
     let builtin = compile_builtin(Vec::new())?;
@@ -1380,24 +2543,13 @@ fn run(options: &Options) -> Result<Report> {
     let worker = eval_parse::prepare_launch(&options.worker, &runtime)?;
     let manifests = eval_parse::load_manifests(&options.corpus)?;
     let extensions = load_corpus_extensions(&options.corpus)?;
-    let mut files = Vec::new();
-    eval_parse::walk(&options.corpus, &mut files)?;
-    files.sort();
-    let selected: BTreeSet<&str> = options.industries.iter().map(String::as_str).collect();
-    let files: Vec<PathBuf> = files
-        .into_iter()
-        .filter(|path| {
-            let rel = relative(&options.corpus, path);
-            let industry = rel.split('/').next().unwrap_or_default();
-            selected.is_empty() || selected.contains(industry)
-        })
-        .collect();
+    let files = selected_corpus_files(options)?;
     if files.is_empty() {
         eval_parse::finish_runtime(&runtime);
         bail!(
             "{} 里没有可评测的文件{}",
             options.corpus.display(),
-            if selected.is_empty() {
+            if options.industries.is_empty() {
                 String::new()
             } else {
                 format!("（--industry：{}）", options.industries.join("、"))
@@ -1429,7 +2581,6 @@ fn run(options: &Options) -> Result<Report> {
     let collect_blocks = options.dump_misses.is_some() || options.dump_mentions.is_some();
     // 有按行标注的文件才需要每条提及的行号。
     let want_lines = !extensions.labeled_lines.is_empty();
-    let empty_labels: Vec<Option<String>> = Vec::new();
     let mut miss_dump = String::new();
     let mut miss_count = 0_u64;
     let mut mention_dump = String::new();
@@ -1439,34 +2590,10 @@ fn run(options: &Options) -> Result<Report> {
     clairmap_rules::noise::take_suppressed_by_filter();
     for path in &files {
         let rel = relative(&options.corpus, path);
-        let industry = rel.split('/').next().unwrap_or_default().to_string();
         let annotation = manifests.get(&rel).cloned().unwrap_or_default();
-        let mut expected: Vec<Expected> = annotation.planted.iter().map(Expected::exact).collect();
-        if let Some(loose) = extensions.loose.get(&rel) {
-            expected.extend(loose.iter().map(|entry| Expected {
-                entity_type: entry.entity_type.clone(),
-                value: entry.value.clone(),
-                normalized: None,
-                loose: true,
-            }));
-        }
-        let unscored_values: Vec<Expected> = extensions
-            .unscored_values
-            .get(&rel)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .map(|entry| Expected {
-                        entity_type: entry.entity_type.clone(),
-                        value: entry.value.clone(),
-                        normalized: None,
-                        loose: false,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let lines = extensions.labeled_lines.get(&rel);
-        let labels = extensions.labels.get(&rel).unwrap_or(&empty_labels);
+        let scoring = AnnotationForTally::new(&rel, &annotation, &extensions);
+        let lines = scoring.lines;
+        let labels = scoring.labels;
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -1490,16 +2617,11 @@ fn run(options: &Options) -> Result<Report> {
             &mut documents,
             &mut out,
         );
-        tally_file(
+        scoring.tally(
             &mut aggregate,
-            &industry,
-            &expected,
-            labels,
             &out.mentions,
             &builtin.types,
             &extensions.unscored_types,
-            &unscored_values,
-            lines,
         );
         // 有按行标注的文件不进阴性集：它的误报按行算（落在已标阴性的行上才是）。
         if annotation.planted.is_empty()
@@ -2816,6 +3938,380 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+
+    #[test]
+    fn ext_006_annotation_stream_uses_only_existing_files_inside_corpus() {
+        let work = LlmWork::new().expect("测试语料目录");
+        let root = work.0.canonicalize().expect("规范路径");
+        fs::write(root.join("sample.txt"), "虚构样本").expect("测试原件");
+        let input = br#"{"path":"sample.txt","planted":[{"type":"credential","value":"fixture"}]}"#;
+        let records = annotation_stream(&input[..], &root).expect("读取标注");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records.values().next().map(|a| a.planted.len()), Some(1));
+        let outside = br#"{"path":"../outside.txt","planted":[]}"#;
+        assert!(annotation_stream(&outside[..], &root).is_err());
+        let args = [
+            "--worker",
+            "worker",
+            "--annotations-stdin",
+            "--corpus",
+            "corpus",
+        ]
+        .map(str::to_string);
+        assert!(parse(&args).is_err());
+    }
+
+    #[test]
+    fn ext_006_relaxed_counts_is_opt_in_and_excludes_other_modes() {
+        let args = |words: &[&str]| {
+            words
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let base = args(&["--worker", "worker"]);
+        assert!(!parse(&base).expect("默认 L0").relaxed_counts);
+        let mut offline = base.clone();
+        offline.extend(args(&[
+            "--relaxed-counts",
+            "--corpus",
+            "external",
+            "--industry",
+            "dev",
+            "--types",
+        ]));
+        let options = parse(&offline).expect("离线模式");
+        assert!(options.relaxed_counts && options.no_ocr && options.types_detail);
+        assert!(options.llm.is_none());
+        assert_eq!(options.corpus, Path::new("external"));
+        assert_eq!(options.industries, ["dev"]);
+        for extra in [
+            &["--check"][..],
+            &["--write-baseline"],
+            &["--baseline", "base"],
+            &["--ocr-models", "models"],
+            &["--dump-mentions", "dump"],
+            &["--dump-misses", "dump"],
+            &["--dump-types", "credential"],
+            &["--llm-config", "name"],
+            &["--llm-cli", "cli"],
+            &["--llm-key-dir", "keys"],
+            &["--llm-data-dir", "data"],
+            &["--llm-api-key-env", "env_name"],
+            &["--llm-limit", "2"],
+        ] {
+            let mut conflicting = offline.clone();
+            conflicting.extend(args(extra));
+            assert!(parse(&conflicting).is_err());
+        }
+        assert!(parse(&args(&["--worker", "--relaxed-counts", "--llm-cli", "cli"])).is_err());
+    }
+
+    #[test]
+    fn ext_006_relaxed_counts_distinguishes_candidate_load_and_label_union() {
+        let annotation = AnnotationForTally {
+            industry: "industry-not-in-report",
+            expected: vec![
+                expected("credential", "STRICT_OVERLAP", None),
+                expected("credential", "LAYER_OVERLAP", None),
+                expected("credential", "L2_ONLY", Some("CANONICAL_VALUE")),
+                expected("credential", "NOT_FOUND", None),
+                expected("unknown-not-in-report", "NOT_FOUND", None),
+                expected("email", "UNSCORED_TYPE", None),
+            ],
+            unscored_values: vec![expected("credential", "UNSCORED_VALUE", None)],
+            labels: &[],
+            lines: None,
+        };
+        let out = FileEval {
+            mentions: vec![mention("credential", "STRICT_OVERLAP", None)],
+            failures: vec!["diagnostic-not-in-report".into()],
+            ..Default::default()
+        };
+        let relaxed = RelaxedFile {
+            candidates: [
+                vec![
+                    mention("credential", "STRICT_OVERLAP", None),
+                    mention("credential", "LAYER_OVERLAP", None),
+                    mention("credential", "LAYER_OVERLAP", None),
+                    mention("credential", "UNSCORED_VALUE", None),
+                    mention("email", "UNSCORED_TYPE", None),
+                ],
+                vec![
+                    mention("credential", "LAYER_OVERLAP", None),
+                    mention("credential", "DIFFERENT_RAW", Some("CANONICAL_VALUE")),
+                ],
+            ],
+            truncated: 1,
+            ..Default::default()
+        };
+        let mut report = RelaxedReport {
+            by_type: BTreeMap::from([("credential".into(), CoverageCounts::default())]),
+            ..Default::default()
+        };
+        report.tally(
+            &annotation,
+            &out,
+            &relaxed,
+            &BTreeSet::from(["email".into()]),
+        );
+        let all = &report.all;
+        assert_eq!((all.planted, all.strict, all.candidates_only), (5, 1, 3));
+        let [l1, l2] = &all.layers;
+        assert_eq!(
+            (l1.candidates, l1.matched, l1.covered, l1.added),
+            (5, 3, 2, 1)
+        );
+        assert_eq!(
+            (l2.candidates, l2.matched, l2.covered, l2.added),
+            (2, 2, 2, 1)
+        );
+        let text = report.describe();
+        assert!(text.contains("| 合计 | L2 | 2 | 2 | 2 | 40.0% | 1 | 3 | 60.0% |"));
+        assert!(text.contains("| credential | L1 | 4 | 3 | 2 | 50.0% | 1 | 2 | 50.0% |"));
+        assert!(text.contains("放宽截断 1"));
+        for private in [
+            "STRICT_OVERLAP",
+            "LAYER_OVERLAP",
+            "CANONICAL_VALUE",
+            "UNSCORED_VALUE",
+            "industry-not-in-report",
+            "unknown-not-in-report",
+            "diagnostic-not-in-report",
+        ] {
+            assert!(!text.contains(private));
+        }
+    }
+
+    #[test]
+    fn ext_006_relaxed_counts_feeds_both_builtin_candidate_layers() {
+        let builtin = compile_builtin_at_level(Vec::new(), &BTreeSet::new(), RelaxLevel::L2)
+            .expect("加载内置规则");
+        let blocks = [
+            "交接笔记：口令 → Invented!",
+            "  Sy8_mkW5aG1vZ0-qN6DfX9P2jR4eCtL3  ",
+        ]
+        .map(|text| WireBlock {
+            kind: BlockKind::Paragraph,
+            text: text.into(),
+            locator: Default::default(),
+            parent: None,
+            hidden: None,
+            origin: Default::default(),
+            confidence: None,
+        });
+        let [first, second] = blocks;
+        let blocks = [(0, first), (1, second)];
+        let mut out = RelaxedFile::default();
+        collect_relaxed(
+            &builtin.ruleset,
+            "offline-test".into(),
+            &blocks,
+            &[],
+            &HashMap::new(),
+            &mut out,
+        );
+        assert_eq!([out.candidates[0].len(), out.candidates[1].len()], [1, 1]);
+        assert_eq!((out.failed, out.truncated), (0, 0));
+    }
+
+    #[test]
+    fn llm_006_extract_model_option_is_explicit_and_never_enters_baseline() {
+        let args = |words: &[&str]| {
+            words
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>()
+        };
+        for flag in ["--check", "--write-baseline"] {
+            let default =
+                parse(&args(&["--worker", "worker", "--no-ocr", flag])).expect("默认入口");
+            assert!(default.llm.is_none());
+        }
+        let mut enabled = args(&[
+            "--worker",
+            "worker",
+            "--llm-config",
+            "bench",
+            "--llm-cli",
+            "cli",
+            "--llm-key-dir",
+            "keys",
+            "--llm-data-dir",
+            "data",
+            "--llm-limit",
+            "5",
+        ]);
+        let pair = parse(&enabled).expect("成对模式").llm.expect("已开启");
+        assert_eq!(pair.limit, Some(5));
+        assert_eq!(pair.cli, Path::new("cli"));
+        for extra in [
+            &["--check"][..],
+            &["--write-baseline"],
+            &["--baseline", "base"],
+            &["--ocr-models", "models"],
+            &["--dump-mentions", "dump"],
+            &["--dump-misses", "dump"],
+            &["--corpus", "other"],
+            &["--llm-api-key-env", "--types"],
+        ] {
+            let mut conflicts = enabled.clone();
+            conflicts.extend(args(extra));
+            assert!(parse(&conflicts).is_err());
+        }
+        *enabled.last_mut().expect("限额") = "0".into();
+        assert!(parse(&enabled).is_err());
+        assert!(parse(&args(&["--worker", "worker", "--llm-cli", "cli"])).is_err());
+    }
+
+    // REQ: LLM-006
+    #[test]
+    fn published_mentions_use_shared_value_and_line_metrics_without_double_counting() {
+        // 用产品 JSON 形状读入真实评测入口消费的 DTO，不需要启动模型。
+        let row = |id, rule, block, start, end, raw| {
+            serde_json::json!({
+                "id": id, "document_id": "doc", "type": "department", "block_id": block,
+                "span": {"start": start, "end": end}, "raw": raw, "rule": rule,
+                "confidence": 0.5, "retired": false
+            })
+        };
+        let rule = row("r1", "pack/rule", "b1", 0, 6, "后勤");
+        let normalized = serde_json::json!("研发部");
+        let mut good_rule = row("r2", "pack/rule", "b3", 0, 6, "研发");
+        good_rule["normalized"] = normalized;
+        let page: MentionList = serde_json::from_value(serde_json::json!({
+            "masked": false, "items": [rule.clone(), good_rule.clone()]
+        }))
+        .expect("仅规则快照");
+        let after: MentionList = serde_json::from_value(serde_json::json!({
+            "masked": false, "items": [rule, good_rule,
+                row("m1", "block_extract.entities", "b1", 0, 6, "后勤"),
+                row("m2", "block_extract", "b2", 0, 6, "后勤"),
+                row("m3", "header_map", "b4", 7, 13, "客服"),
+                row("m4", "header_map", "b5", 0, 6, "水务"),
+                row("pending", "pack/relaxed", "b1", 6, 12, "其他")]
+        }))
+        .expect("合并快照");
+        let lines = HashMap::from([
+            ("b1".into(), BlockLines::of(Some(1), "后勤")),
+            ("b2".into(), BlockLines::of(Some(1), "后勤")),
+            ("b4".into(), BlockLines::of(Some(1), "你好\n客服")),
+            ("b5".into(), BlockLines::of(Some(3), "水务")),
+        ]);
+        let combined = combine_production_mentions(&page.items, after.items, &lines);
+        let rules: Vec<_> = page
+            .items
+            .into_iter()
+            .map(|row| to_scoring_row(row, &lines))
+            .collect();
+        assert_eq!(combined.len(), 5);
+        assert_eq!(combined[3].line, Some(2));
+        let rel = "industry/example.txt";
+        let annotation = eval_parse::Annotation {
+            planted: vec![
+                Planted {
+                    entity_type: "department".into(),
+                    value: "研发部门".into(),
+                    normalized: Some("研发部".into()),
+                },
+                Planted {
+                    entity_type: "department".into(),
+                    value: "客服".into(),
+                    normalized: None,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut extensions = CorpusExtensions::default();
+        extensions.labeled_lines.insert(
+            rel.to_owned(),
+            LabeledLines {
+                false_lines: BTreeSet::from([1]),
+                unknown_lines: BTreeSet::from([3]),
+                ..Default::default()
+            },
+        );
+        let annotation = AnnotationForTally::new(rel, &annotation, &extensions);
+        let mut report = LlmExtractReport::default();
+        report.tally(&annotation, &rules, &combined, &extensions.unscored_types);
+        report.omit(PairOmission::Unscored("不适用"));
+        report.omit(PairOmission::Failed("任务失败"));
+        assert_eq!(report.rules.all.mentions, 2);
+        assert_eq!(report.combined.all.mentions, 4);
+        assert_eq!(report.combined.types["department"].on_unknown_line, 1);
+        let text = report.describe();
+        assert!(text.contains("成对计分 1 份；失败 1 份；未评分 1 份"));
+        assert!(text.contains("| department | 2 | 50.0% | 50.0% | 50.0% | 100.0% | +50.0 |"));
+        for raw in ["后勤", "研发", "客服", "水务", rel] {
+            assert!(!text.contains(raw));
+        }
+    }
+
+    #[test]
+    fn llm_006_extract_job_failure_is_distinct_from_success_with_no_mentions() {
+        use clairmap_contracts::llm_cmd::{LlmJobResult, LlmJobView, LlmPriority, LlmSkip};
+        let skipped = |task| LlmSkip {
+            task,
+            document_id: Some("doc".into()),
+            code: "not_applicable".into(),
+            needs_tier: None,
+            message: String::new(),
+        };
+        let mut report = LlmRunReport {
+            enqueued: 0,
+            skipped: vec![skipped(LlmTask::BlockExtract), skipped(LlmTask::HeaderMap)],
+            results: Vec::new(),
+            paused: false,
+            remaining: 0,
+            eta_seconds: None,
+            busy: false,
+            budget_exhausted: false,
+        };
+        assert!(matches!(
+            check_model_jobs(&report, "doc"),
+            Err(PairOmission::Unscored(_))
+        ));
+        report.skipped.remove(0);
+        report.enqueued = 1;
+        report.results.push(LlmJobResult {
+            job: LlmJobView {
+                job_id: "job".into(),
+                document_id: "doc".into(),
+                task: LlmTask::BlockExtract,
+                state: "done".into(),
+                priority: LlmPriority::Normal,
+                config: "bench".into(),
+                chunks_total: 1,
+                chunks_done: 1,
+                eta_seconds: None,
+                error: None,
+                created_at: String::new(),
+            },
+            accepted: 0,
+            rejected: 0,
+            calls: 1,
+            output_tokens: None,
+            candidates: Vec::new(),
+            comparison: None,
+        });
+        assert!(check_model_jobs(&report, "doc").is_ok());
+        assert!(matches!(
+            check_model_jobs(&report, "another"),
+            Err(PairOmission::Failed(_))
+        ));
+        report.results[0].job.state = "failed".into();
+        report.results[0].job.error = Some("partial_output".into());
+        assert!(matches!(
+            check_model_jobs(&report, "doc"),
+            Err(PairOmission::Failed(_))
+        ));
+        report.results.clear();
+        report.skipped[0].code = "gate".into();
+        assert!(matches!(
+            check_model_jobs(&report, "doc"),
+            Err(PairOmission::Failed(_))
+        ));
+    }
 
     fn expected(entity_type: &str, value: &str, normalized: Option<&str>) -> Expected {
         Expected {

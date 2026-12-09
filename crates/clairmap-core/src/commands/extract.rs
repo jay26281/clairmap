@@ -33,7 +33,8 @@ use crate::Engine;
 use crate::config;
 use crate::infra::db::DbError;
 use crate::modules::extract::{
-    self, ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, SandboxEnv,
+    self, ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, RulesetOptions,
+    SandboxEnv,
 };
 use crate::modules::graph;
 use crate::modules::project::{self, ProjectSession};
@@ -170,6 +171,7 @@ fn extract_run(engine: &Engine, params: &ExtractRunParams) -> Result<ExtractSumm
         ExtractTrigger::Manual,
         scope,
         sandbox,
+        ruleset_options(&runtime)?,
     ) {
         Ok(summary) => Ok(summary),
         Err(ExtractRunError::MetaNewer) => {
@@ -191,6 +193,7 @@ pub(super) fn run_extract(
     trigger: ExtractTrigger,
     scope: ExtractScope,
     sandbox: Option<SandboxEnv>,
+    options: RulesetOptions,
 ) -> Result<ExtractSummary, ExtractRunError> {
     let backfill = scope == ExtractScope::All;
     let explicit = match &scope {
@@ -219,12 +222,13 @@ pub(super) fn run_extract(
             progress.total,
         ));
     };
-    let mut summary = extract::run_extract_committing(
+    let mut summary = extract::run_extract_configured(
         session,
         &runtime.global,
         &request,
         Some(&progress),
         Some(&graph::invalidate_document),
+        options,
     )?;
     if !summary.interrupted {
         if let Some(doc) = explicit {
@@ -306,15 +310,25 @@ fn extract_status(
     params: &ExtractStatusParams,
 ) -> Result<ExtractStatus, CommandError> {
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
+    let options = ruleset_options(&runtime)?;
     let nested = session.db.read(|project| {
         Ok(runtime
             .global
-            .read(|global| extract::status(project, global)))
+            .read(|global| extract::status_configured(project, global, options)))
     });
     match nested {
         Ok(Ok(status)) => Ok(status),
         Ok(Err(error)) | Err(error) => Err(store_failure(error)),
     }
+}
+
+/// 装配参数只由命令层决定；`extract` 不读取 `llm` 配置或发起网络请求。
+fn ruleset_options(runtime: &Runtime) -> Result<RulesetOptions, CommandError> {
+    let models = crate::modules::llm::run::Models::load(&runtime.global)?;
+    Ok(RulesetOptions {
+        model_dictionary: models.has_project_model(),
+        ..Default::default()
+    })
 }
 
 /// 抽取没有开始的理由（`MetaNewer`）：一份只有指纹与版本的占位结果数据（`unavailable` 非空）。

@@ -21,6 +21,7 @@ use clairmap_contracts::common::Span;
 use clairmap_contracts::ir::{BlockKind, TextOrigin};
 use clairmap_contracts::ontology::CANON_VERSION;
 use clairmap_contracts::ontology::{AttributePair, EntityType, MentionPart};
+use clairmap_contracts::rulepack::RelaxLevel;
 
 use super::rule::EXAMPLE_CONFIDENCE_CAP;
 use super::session::{FedBlock, Stop};
@@ -340,6 +341,7 @@ impl ExtractSession<'_> {
         }
         self.check_deadline()?;
         let document_id = self.document_id.clone();
+        let relaxed = self.rs.level != RelaxLevel::L0 && self.only.is_none();
 
         // 近邻里可以当主机或站点用的主提及。account 的系统标识只取全局主机键（裁决 V9）：
         // 不是全局主机键的主机、没有主机的裸端口不当系统标识，否则拿它当作用域的 account 会在规范化时被判不合法。
@@ -353,6 +355,9 @@ impl ExtractSession<'_> {
             .any(|draft| draft.entity_type == EntityType::WebPath);
         let mut anchors: Vec<Anchor> = Vec::new();
         for (index, draft) in drafts.iter().enumerate() {
+            if relaxed {
+                self.check_deadline()?;
+            }
             if draft.role == Role::Child
                 || draft.partial
                 || draft.unbound
@@ -408,6 +413,9 @@ impl ExtractSession<'_> {
         // 作用域：service 取自己原文里的主机；account 的系统标识、web_path 的站点取自近邻；
         // 其余需要作用域的类型与定不了的，都是文档内未知。
         for draft in drafts.iter_mut() {
+            if relaxed {
+                self.check_deadline()?;
+            }
             draft.scope = match draft.entity_type {
                 EntityType::Service => match service_host(&draft.value) {
                     Some(host) => self.host_scope(host),
@@ -453,6 +461,9 @@ impl ExtractSession<'_> {
         // （主区间是端口，主机进附加区间；原来那条 unbound 提及照留）。
         let mut bound: Vec<Draft> = Vec::new();
         for index in 0..drafts.len() {
+            if relaxed {
+                self.check_deadline()?;
+            }
             let draft = &drafts[index];
             if draft.entity_type != EntityType::Service || !draft.unbound || draft.partial {
                 continue;
@@ -509,6 +520,9 @@ impl ExtractSession<'_> {
         let count = drafts.len();
         let mut kept: Vec<bool> = Vec::with_capacity(count);
         for draft in drafts {
+            if relaxed {
+                self.check_deadline()?;
+            }
             if draft.parent.is_some_and(|parent| !kept[parent]) {
                 kept.push(false);
                 continue;

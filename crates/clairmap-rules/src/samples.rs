@@ -18,7 +18,7 @@ use clairmap_contracts::rulepack::Example;
 
 use crate::engine::matching::TagHit;
 use crate::engine::rule::Matcher;
-use crate::engine::{BlockInput, CandidateMention, Extraction, Ruleset};
+use crate::engine::{BlockInput, CandidateMention, Compiled, Extraction};
 
 /// 样例与 `rule test` 的文档 ID。
 const SAMPLE_DOCUMENT_ID: &str = "doc_sample";
@@ -64,7 +64,7 @@ fn sample_blocks(text: &str, key_value: bool) -> Vec<(String, String)> {
 
 /// 对一段文本只跑 `target` 里的规则。
 fn run_text(
-    ruleset: &Ruleset,
+    ruleset: &Compiled,
     target: &str,
     text: &str,
     key_value: bool,
@@ -99,12 +99,11 @@ fn run_text(
     session.finish_with_tags().expect("样例没有时限")
 }
 
-fn is_key_value(ruleset: &Ruleset, target: &str) -> bool {
-    let compiled = ruleset.compiled();
+fn is_key_value(ruleset: &Compiled, target: &str) -> bool {
     ruleset
         .rules_of_target(target)
         .into_iter()
-        .any(|index| matches!(compiled.rules[index].matcher, Matcher::KeyValue(_)))
+        .any(|index| matches!(ruleset.rules[index].matcher, Matcher::KeyValue(_)))
 }
 
 fn mention_hits<'a>(reference: &str, extraction: &'a Extraction) -> Vec<&'a CandidateMention> {
@@ -180,11 +179,10 @@ fn check_positive(
     None
 }
 
-pub(crate) fn run(ruleset: &Ruleset, target: &str) -> SampleReport {
-    let compiled = ruleset.compiled();
+pub(crate) fn run(ruleset: &Compiled, target: &str) -> SampleReport {
     let mut report = SampleReport::default();
     for index in ruleset.rules_of_target(target) {
-        let rule = &compiled.rules[index];
+        let rule = &ruleset.rules[index];
         if matches!(rule.matcher, Matcher::Yara(_)) {
             continue;
         }
@@ -242,17 +240,19 @@ fn produces_tag_only(rule: &crate::engine::rule::CompiledRule) -> bool {
 
 /// `rule test --text`：一个块（文本像 `键 = 值` 而目标里有键值规则时是 `key_value` 块；像二维码的键值内容时是
 /// `qr_code` 块），返回命中。
-pub(crate) fn test_text(ruleset: &Ruleset, target: &str, text: &str) -> Vec<RuleHit> {
-    let compiled = ruleset.compiled();
+pub(crate) fn test_text(ruleset: &Compiled, target: &str, text: &str) -> Vec<RuleHit> {
+    if ruleset.rules_of_target(target).is_empty() {
+        return Vec::new();
+    }
     let key_value = is_key_value(ruleset, target) && split_key_value(text).is_some();
     let (extraction, tag_hits) = run_text(ruleset, target, text, key_value);
     let mut hits: Vec<RuleHit> = extraction
         .mentions
         .iter()
         .map(|mention| {
-            let tags = compiled
+            let tags = ruleset
                 .rule_by_reference(&mention.rule)
-                .map(|index| compiled.rules[index].tags.clone())
+                .map(|index| ruleset.rules[index].tags.clone())
                 .unwrap_or_default();
             RuleHit {
                 rule: mention.rule.clone(),
@@ -268,7 +268,7 @@ pub(crate) fn test_text(ruleset: &Ruleset, target: &str, text: &str) -> Vec<Rule
         })
         .collect();
     for hit in tag_hits {
-        let Some(rule) = compiled.rules.get(hit.rule) else {
+        let Some(rule) = ruleset.rules.get(hit.rule) else {
             continue;
         };
         hits.push(RuleHit {
@@ -283,12 +283,6 @@ pub(crate) fn test_text(ruleset: &Ruleset, target: &str, text: &str) -> Vec<Rule
             tags: rule.tags.clone(),
         });
     }
-    hits.sort_by(|a, b| {
-        a.span
-            .start
-            .cmp(&b.span.start)
-            .then_with(|| a.rule.cmp(&b.rule))
-    });
     hits
 }
 

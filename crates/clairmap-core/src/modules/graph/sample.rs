@@ -111,6 +111,7 @@ fn sample(engine: &Engine, operation: &str) -> Value {
                         end: "星原测试系统".len() as u32,
                     },
                     kind: EntityType::BusinessSystem,
+                    column: None,
                     template: "note_extract.entities".into(),
                     template_version: 1,
                     model: "fixture".into(),
@@ -122,7 +123,9 @@ fn sample(engine: &Engine, operation: &str) -> Value {
                         document_id: &doc,
                         parse_generation: 1,
                         partition: extract::ModelPartition::Note,
-                        mentions: &mentions
+                        mentions: &mentions,
+                        collect_terms: false,
+                        column_hints: &[],
                     },
                     Some(&super::invalidate_document)
                 )?);
