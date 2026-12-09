@@ -292,7 +292,7 @@ pub(super) fn within<T: Send + 'static>(
     limit: Duration,
     body: impl FnOnce() -> T + Send + 'static,
 ) -> T {
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = mpsc::channel();
     let handle = thread::spawn(move || {
         let _ = tx.send(body());
     });
@@ -301,11 +301,11 @@ pub(super) fn within<T: Send + 'static>(
             let _ = handle.join();
             value
         }
-        Err(_) if handle.is_finished() => match handle.join() {
+        Err(RecvTimeoutError::Disconnected) => match handle.join() {
             Err(panic) => std::panic::resume_unwind(panic),
             Ok(()) => panic!("测试体没有返回结果"),
         },
-        Err(_) => panic!("超过总时限 {limit:?}"),
+        Err(RecvTimeoutError::Timeout) => panic!("超过总时限 {limit:?}"),
     }
 }
 
@@ -1242,6 +1242,47 @@ fn faulty(kind: &str, fault: worker::SessionFault) -> BrokerOptions {
     opts
 }
 
+/// 校验通过的 `done` 尚未被采纳时，任务看门狗先强杀：按超时结束，不交付结果或保留暂存。
+// REQ: SBX-005
+#[test]
+fn sbx_005_a_task_deadline_overrides_a_pending_done() {
+    let exe = need_worker!();
+    within(Duration::from_secs(120), move || {
+        let bench = Bench::new(&exe, false, 1, 30);
+        let session = &bench.project.session;
+        let vault = vault_of(session);
+        let ids = ids_of(session);
+        let input = store(&vault, &ids, TEXT);
+        let opts = faulty(
+            "test_password_index",
+            worker::SessionFault::ExpireTaskAfterDone,
+        );
+        thread::scope(|scope| {
+            let mut broker = Broker::with_options(scope, opts);
+            broker.prepare(&bench.run_context()).expect("prepare");
+            let mut job = dispatch(
+                &vault,
+                &ids,
+                &input,
+                "test_password_index",
+                Duration::from_secs(60),
+            );
+            job.passwords
+                .push(zeroize::Zeroizing::new("synthetic".into()));
+            let done = run_one(&mut broker, job);
+            assert_eq!(done.outcome.result, AttemptResult::Failed);
+            assert_eq!(done.outcome.reason, Some(Reason::Timeout));
+            assert_eq!(done.outcome.children, 1, "超时前已暂存子文件");
+            assert!(done.staged.ir.is_none() && done.staged.children.is_empty());
+            assert!(done.password_index.is_none());
+            assert!(done.outcome.warnings.is_none());
+            drop(done);
+            assert_eq!(vault.sweep_child_staging().expect("清扫"), 0, "暂存已删除");
+            broker.shutdown();
+        });
+    });
+}
+
 /// 一个 worker 发了子文件暂存请求后停住（不发数据）：另一个 worker 的任务照常完成，`next()` 不被卡住；停住的那个到墙钟被
 /// 强杀、记 `timeout`，已写的暂存删除。
 // REQ: SBX-007
@@ -1254,17 +1295,11 @@ fn sbx_007_a_stalled_child_does_not_block_other_workers() {
         let vault = vault_of(session);
         let ids = ids_of(session);
         let input = store(&vault, &ids, TEXT);
-        let opts = faulty("test_children", worker::SessionFault::StallChild);
+        let opts = faulty("test_hang", worker::SessionFault::StallChild);
         thread::scope(|scope| {
             let mut broker = Broker::with_options(scope, opts);
             broker.prepare(&bench.run_context()).expect("prepare");
-            let stalled = dispatch(
-                &vault,
-                &ids,
-                &input,
-                "test_children",
-                Duration::from_secs(6),
-            );
+            let stalled = dispatch(&vault, &ids, &input, "test_hang", Duration::from_secs(6));
             broker.submit(stalled).map_err(|_| "busy").unwrap();
             // 停住的暂存已经开始（暂存线程在等块）。
             wait_until(Duration::from_secs(30), || {
@@ -1289,7 +1324,8 @@ fn sbx_007_a_stalled_child_does_not_block_other_workers() {
             );
             assert_eq!(broker.staging, 1, "停住的暂存还在等块");
             let second = broker.next().expect("结果");
-            assert_eq!(second.task_id, "task-test_children");
+            assert_eq!(second.task_id, "task-test_hang");
+            assert_eq!(second.outcome.result, AttemptResult::Failed);
             assert_eq!(
                 second.outcome.reason,
                 Some(Reason::Timeout),

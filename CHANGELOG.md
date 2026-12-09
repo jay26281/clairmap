@@ -597,3 +597,4 @@
   - `key export` 的读回本身出错时同样给出 `NO_ACL_SUPPORT` 警告（此前不警告）：只有确认能限制才不警告。
   - 数据目录里的 `client.json`、`project.key` 改用尽力版（`keystore::files::Home::DataDir`），数据目录放在这类卷上的行为不变。
   - 注释与文档里“vfat / exfat 对收紧权限位返回 EPERM”按实测改写；测试在临时目录落在这类卷上时按实际文件系统断言或如实跳过。
+- 沙箱任务的看门狗因墙钟到点强杀 worker 后，即使管道里还有合格的 `done`，也按 `timeout` 失败并丢弃结果；已接受 `done` 后仅因等待退出而强杀的行为不变。

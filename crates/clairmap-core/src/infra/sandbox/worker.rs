@@ -33,7 +33,8 @@
 //!
 //! # 结束方式到原因（规范第 6.4、8.4、8.9 节）
 //!
-//! 会话自己判定的失败（协议违规、输出超限等）原样保留；标准输出在 `done` 之前结束或读写失败时按 [`exit_reason`] 改判：
+//! 任务看门狗先触发墙钟时限时不采纳 `done`，按 [`exit_reason`] 归类。否则会话自己判定的失败（协议违规、输出超限等）原样保留；
+//! 标准输出在 `done` 之前结束或读写失败时也按 [`exit_reason`] 改判：
 //! SIGSYS → `sandbox_violation`；看门狗的墙钟 → `timeout`；挂住的 WerFault → `crashed`；作业内存通知 → `memory_limit`；
 //! CPU 上限 → `timeout`；保留退出码 `alloc_failed` → `memory_limit`、`panic` → `crashed`；SIGABRT 加标准错误签名 →
 //! `memory_limit`；其他信号与非零退出码 → `crashed`；退出码 0 → `protocol_violation`。
@@ -199,8 +200,8 @@ pub(crate) enum SessionFault {
     Panic,
     /// 收到任务后会话线程收尾退出，但不发任何结束事件（模拟结束事件丢失）。
     Silent,
-    /// 发出子文件暂存请求、送几个字节之后停住，直到看门狗强杀（模拟发了 `child` 帧头之后不发数据的 worker）；之后照常
-    /// 进入任务（worker 已被强杀，按墙钟超时结束）。
+    /// 发出子文件暂存请求、送几个字节之后停住，直到看门狗强杀（模拟发了 `child` 帧头之后不发数据的 worker）。搭配
+    /// 不输出结果的 `test_hang`，避免结束暂存后与真正的 worker 输出竞态。
     StallChild,
     /// 先慢慢送一个 `bytes` 字节的合格子文件（每 64 KiB 停 `pause`），暂存成功时置 `staged`，然后照常处理任务。
     SlowChild {
@@ -208,6 +209,8 @@ pub(crate) enum SessionFault {
         pause: Duration,
         staged: Arc<AtomicBool>,
     },
+    /// `done` 通过协议校验后、不撤下任务看门狗，先让它到时强杀（模拟输出已缓冲但结果尚未被采纳）。
+    ExpireTaskAfterDone,
     /// 读 `hello` 之前先等这么久（模拟 `hello` 偏慢的 worker）。
     SlowHello(Duration),
 }
@@ -2236,12 +2239,25 @@ impl Session {
         if (self.kind == WorkerKind::Yara) != order.yara.is_some() {
             end.fail(Ending::Failed, Reason::Internal);
         }
+        #[cfg(test)]
+        if matches!(self.fault(), Some(SessionFault::ExpireTaskAfterDone)) {
+            assert_eq!(end.ending, Ending::Done, "应先校验合格的 done");
+            let started = Instant::now();
+            self.watch.arm(Fired::Task, Duration::ZERO);
+            while !self.watch.killed().load(Ordering::SeqCst) {
+                assert!(started.elapsed() < Duration::from_secs(30), "看门狗未触发");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
         let duration = started.elapsed();
+        // 撤下计时与看门狗触发共用一把锁。任务时限若先触发，即使管道或输出泵里还有完整的 `done`，也不采纳。
         let fired = self.watch.disarm();
+        let timed_out = fired == Some(Fired::Task);
         // 关闭标准输入（规范第 7.6 节）：写线程写完排队的帧后关闭管道。
         drop(writer);
-        let settled = match end.ending {
-            Ending::Done => {
+        let settled = match (timed_out, end.ending) {
+            (true, _) | (_, Ending::Failed) => self.settle(Duration::ZERO),
+            (false, Ending::Done) => {
                 self.watch.arm(Fired::Closing, timing.closing);
                 let after = self.reader.as_mut().map_or(AfterClose::Clean, after_close);
                 let _ = self.watch.disarm();
@@ -2254,11 +2270,16 @@ impl Session {
                 }
             }
             // 输出已经结束：多半已经退出，给它一点时间，不退出就强杀。
-            Ending::Closed | Ending::Io => self.settle(timing.closing),
-            // 会话判定的失败：立即终止。
-            Ending::Failed => self.settle(Duration::ZERO),
+            (false, Ending::Closed | Ending::Io) => self.settle(timing.closing),
         };
-        if matches!(end.ending, Ending::Closed | Ending::Io) {
+        if timed_out {
+            // 只保留核心测量的计数，不采用 `done` 的质量、统计和告警。
+            end.outcome.truncated = false;
+            end.outcome.omitted_blocks = 0;
+            end.outcome.omitted_children = 0;
+            end.outcome.warnings = None;
+        }
+        if timed_out || matches!(end.ending, Ending::Closed | Ending::Io) {
             let facts = ExitFacts {
                 exit: settled.exit,
                 fired,
@@ -2266,8 +2287,7 @@ impl Session {
                 cpu_hit: settled.cpu_hit,
                 abort_signature: self.tally.abort_signature(),
             };
-            let ending = end.ending;
-            end.fail(ending, exit_reason(&facts));
+            end.fail(Ending::Failed, exit_reason(&facts));
         }
 
         // 带 IR 的两种结果（ok、password_required）都把 IR 与子文件交给消费循环（D63 第 3 点）。
