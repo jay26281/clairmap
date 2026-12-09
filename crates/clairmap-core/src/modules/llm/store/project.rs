@@ -56,10 +56,13 @@ pub(crate) struct JobRow {
     pub(crate) est_tokens: i64,
     pub(crate) error_class: Option<String>,
     pub(crate) created_hlc: i64,
+    pub(crate) relation_eval: bool,
+    pub(crate) bulk_scope: bool,
+    pub(crate) compact_eval: bool,
 }
 
 const JOB_COLUMNS: &str = "run_id, task, document_id, priority, state, pinned_config, config_name, model, template, \
-     chunks_total, chunks_done, est_tokens, error_class, created_hlc";
+     chunks_total, chunks_done, est_tokens, error_class, created_hlc, relation_eval, bulk_scope, compact_eval";
 
 fn job_row(row: &Row<'_>) -> Result<JobRow, SqlError> {
     Ok(JobRow {
@@ -77,6 +80,9 @@ fn job_row(row: &Row<'_>) -> Result<JobRow, SqlError> {
         est_tokens: row.get_i64(11)?,
         error_class: row.get_opt_text(12)?,
         created_hlc: row.get_i64(13)?,
+        relation_eval: row.get_i64(14)? != 0,
+        bulk_scope: row.get_i64(15)? != 0,
+        compact_eval: row.get_i64(16)? != 0,
     })
 }
 
@@ -118,7 +124,7 @@ pub(crate) fn open_jobs(view: &Query<'_>) -> Result<Vec<JobRow>, SqlError> {
     view.query_all(
         &format!(
             "SELECT {JOB_COLUMNS} FROM llm_job WHERE state IN ('queued', 'running') \
-             ORDER BY state = 'running' DESC, priority DESC, created_hlc, run_id"
+             ORDER BY state = 'running' DESC, priority DESC, work_value DESC, created_hlc, run_id"
         ),
         &[],
         job_row,
@@ -136,15 +142,33 @@ pub(crate) fn recent_jobs(view: &Query<'_>, limit: u32) -> Result<Vec<JobRow>, S
     )
 }
 
-/// 下一个要执行的任务。
-pub(crate) fn next_queued(view: &Query<'_>) -> Result<Option<JobRow>, SqlError> {
-    view.query_opt(
-        &format!(
-            "SELECT {JOB_COLUMNS} FROM llm_job WHERE state = 'queued' \
-             ORDER BY priority DESC, created_hlc, run_id LIMIT 1"
-        ),
-        &[],
-        job_row,
+/// 设置自动排序分数，不改变调用方指定的优先级。
+pub(crate) fn set_work_value(
+    tx: &mut Tx<'_>,
+    job_id: &str,
+    value: i64,
+    relation_eval: bool,
+    bulk_scope: bool,
+    compact_eval: bool,
+) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE llm_job SET work_value = ?2, relation_eval = ?3, bulk_scope = ?4, compact_eval = ?5 WHERE run_id = ?1",
+        &[
+            Param::from(job_id),
+            Param::from(value),
+            Param::from(relation_eval),
+            Param::from(bulk_scope),
+            Param::from(compact_eval),
+        ],
+    )?;
+    Ok(())
+}
+
+/// 按消费顺序取下一组待运行任务。
+pub(crate) fn next_queued(view: &Query<'_>) -> Result<Vec<JobRow>, SqlError> {
+    view.query_all(
+        &format!("SELECT {JOB_COLUMNS} FROM llm_job WHERE state = 'queued' ORDER BY priority DESC, work_value DESC, created_hlc, run_id LIMIT 4"),
+        &[], job_row,
     )
 }
 
@@ -160,7 +184,7 @@ pub(crate) fn latest_job_for(
     view.query_opt(
         &format!(
             "SELECT {JOB_COLUMNS} FROM llm_job WHERE document_id = ?1 AND task = ?2 \
-             AND run_id IS NOT ?3 AND (?4 = 0 OR state = 'done') \
+             AND run_id IS NOT ?3 AND (?4 = 0 OR (state = 'done' AND relation_eval = 0 AND compact_eval = 0)) \
              ORDER BY created_hlc DESC, run_id DESC LIMIT 1"
         ),
         &[
@@ -182,9 +206,9 @@ pub(crate) fn start_job(
     template: &str,
     chunks_total: i64,
     est_tokens: i64,
-) -> Result<(), SqlError> {
+) -> Result<bool, SqlError> {
     let hlc = tx.hlc_packed();
-    tx.execute(
+    Ok(tx.execute(
         "UPDATE llm_job SET state = 'running', config_name = ?2, model = ?3, template = ?4, \
          chunks_total = ?5, chunks_done = 0, est_tokens = ?6, error_class = NULL, updated_hlc = ?7 \
          WHERE run_id = ?1 AND state IN ('queued', 'running')",
@@ -197,8 +221,7 @@ pub(crate) fn start_job(
             Param::from(est_tokens),
             Param::from(hlc),
         ],
-    )?;
-    Ok(())
+    )? > 0)
 }
 
 pub(crate) fn advance_job(tx: &mut Tx<'_>, job_id: &str, chunks_done: i64) -> Result<(), SqlError> {
@@ -379,12 +402,12 @@ pub(crate) fn close_sending(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
 }
 
 /// 一个任务的调用次数。
-pub(crate) fn count_calls(view: &Query<'_>, job_id: &str) -> Result<u64, SqlError> {
-    Ok(u64::try_from(view.query_i64(
-        "SELECT count(*) FROM llm_call WHERE run_id = ?1",
+pub(crate) fn call_totals(view: &Query<'_>, job_id: &str) -> Result<(u64, Option<u64>), SqlError> {
+    view.query_opt(
+        "SELECT count(*), CASE WHEN count(output) = count(output_tokens) THEN sum(output_tokens) END FROM llm_call WHERE run_id = ?1",
         &[Param::from(job_id)],
-    )?)
-    .unwrap_or(0))
+        |row| Ok((row.get_i64(0)? as u64, row.get_opt_i64(1)?.and_then(|n| u64::try_from(n).ok()))),
+    ).map(Option::unwrap_or_default)
 }
 
 /// 调用记录的摘要：（状态，错误类别，地址类别）。
@@ -514,7 +537,7 @@ pub(crate) fn candidates_of_document(
         &format!(
             "SELECT {CANDIDATE_COLUMNS} FROM llm_candidate c WHERE c.document_id = ?1 AND c.deleted = 0 \
              AND c.run_id = (SELECT j.run_id FROM llm_job j WHERE j.document_id = c.document_id \
-                             AND j.task = c.task AND j.state = 'done' \
+                             AND j.task = c.task AND j.state = 'done' AND j.relation_eval = 0 AND j.compact_eval = 0 \
                              ORDER BY j.created_hlc DESC, j.run_id DESC LIMIT 1) \
              ORDER BY c.task, c.created_hlc, c.candidate_id"
         ),

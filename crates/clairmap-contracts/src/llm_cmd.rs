@@ -157,6 +157,32 @@ pub const TIER_MAX: u8 = 4;
 // llm config-*
 // ---------------------------------------------------------------------------------------------
 
+/// 资源级（ADR-0042 D114）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ResourceLevel {
+    A,
+    B,
+    C,
+}
+
+impl ResourceLevel {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::B => "B",
+            Self::C => "C",
+        }
+    }
+}
+
+/// 兼容第一包 JSON 中的整数；CLI 与新调用可给 `2B`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum TierInput {
+    Ability(u8),
+    Label(String),
+}
+
 /// `llm config-add` 的参数。没有接收 API Key 的字段（见模块说明）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -183,7 +209,12 @@ pub struct LlmConfigAddParams {
     pub api_key_env: Option<String>,
     /// 手动指定档位（0–4），等同于之后运行 `llm test --tier`。`online` 的配置固定 4 档，不能指定。
     #[serde(default)]
-    pub tier: Option<u8>,
+    pub tier: Option<TierInput>,
+    /// 当前关系模板在主集、留出集上的实测精确率，整数基点；必须成对提供。
+    #[serde(default)]
+    pub relation_precision_main: Option<u16>,
+    #[serde(default)]
+    pub relation_precision_holdout: Option<u16>,
     /// 设为缺省配置。本机还没有任何配置时，第一套配置自动成为缺省。
     #[serde(default)]
     pub default: bool,
@@ -232,12 +263,27 @@ pub struct LlmConfigView {
     /// 档位（0–4）；没有测过、也没有手动指定时为空，路由不会自动选它。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<u8>,
+    /// 资源级（没有实测或手动值时为空，运行时按 A 处理）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_level: Option<ResourceLevel>,
+    /// 经探针确认的有效并发；缺省为一路。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<u8>,
+    /// 相同前缀能否显著缩短首字时间。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_cache: Option<bool>,
+    /// 关思考的参数方式；`omit` 表示不发扩展参数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
     /// 档位的来源。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier_source: Option<TierSource>,
     /// `llm test` 测出的结构化输出方式；没测过为空（运行时先试协议的约束方式）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structured: Option<StructuredMode>,
+    /// 是否通过关系准入；无评测证据时采用能力档 2 起开放的过渡策略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relations_admitted: Option<bool>,
     /// `llm test` 测出的速度。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<LlmSpeed>,
@@ -325,7 +371,12 @@ pub struct LlmTestParams {
     pub name: Option<String>,
     /// 手动指定档位（0–4）：仍跑连通探针，但不按探针结果改档位。
     #[serde(default)]
-    pub tier: Option<u8>,
+    pub tier: Option<TierInput>,
+    /// 成对提供同一配置在主集与留出集的实测关系精确率（基点）。
+    #[serde(default)]
+    pub relation_precision_main: Option<u16>,
+    #[serde(default)]
+    pub relation_precision_holdout: Option<u16>,
     /// 只做连通与结构化输出探测，不跑速度、上下文与准确率探针（快，适合 `doctor` 之外的手工检查）。
     #[serde(default)]
     pub quick: bool,
@@ -457,9 +508,18 @@ pub struct LlmRunParams {
     /// 处理随手记：本项目里不超过短笔记阈值、当前模板版本还没处理过的笔记（NTE-004 的模型一半）。
     #[serde(default)]
     pub notes: bool,
-    /// 处理本项目全部已解析的文档：分类与表头映射；块抽取需要 2 档以上的模型（1 档只对 `--document` 指定的文档做）。
+    /// 处理本项目全部已解析的文档：批量块抽取需要资源级 B/C；无资源级的旧配置需要能力档 2。
     #[serde(default)]
     pub all: bool,
+    /// 批量消费的时长预算，例如 `30m` 或 `8h`；只与 `all` 一起用。
+    #[serde(default)]
+    pub budget: Option<String>,
+    /// 仅指定文档的评测任务：临时开启关系，不改变配置的准入结论。
+    #[serde(default)]
+    pub relation_eval: bool,
+    /// 仅用于对照评测的紧凑抽取模板。
+    #[serde(default)]
+    pub compact_eval: bool,
     /// 只跑这些任务（逗号分隔：`classify`、`header_map`、`note_extract`、`block_extract`）；缺省为适用于该文档的全部任务。
     #[serde(default)]
     pub task: Option<String>,
@@ -599,6 +659,9 @@ pub struct LlmJobResult {
     pub rejected: u32,
     /// 模型调用次数（含重试）。
     pub calls: u32,
+    /// 所有有响应的调用均提供用量时，给出生成 token 合计。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
     /// 通过校验的候选（被拒绝的只计数，详情在项目库里）。
     pub candidates: Vec<LlmCandidate>,
     /// 与上一次的对比；第一次处理时为空。
@@ -626,6 +689,9 @@ pub struct LlmRunReport {
     /// 另一个进程正在处理本项目的队列：这次只入队，任务由它接着处理。
     #[serde(default)]
     pub busy: bool,
+    /// 有排队任务因时长预算未启动。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub budget_exhausted: bool,
 }
 
 /// `llm queue` 的参数。
