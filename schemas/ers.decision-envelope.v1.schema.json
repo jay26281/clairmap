@@ -1,0 +1,1235 @@
+{
+  "$defs": {
+    "CandidateIdentityBasis": {
+      "description": "重新验证同一解释的依据，不以同一个提及 ID 或同一类型代替校验。",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entity_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "deterministic",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "entity_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entity_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "anchored",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "entity_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unanchored",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CandidateInterpretation": {
+      "additionalProperties": false,
+      "properties": {
+        "binding_token": {
+          "description": "经验证的同级绑定的项目内带密钥标记；没有绑定时省略。",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evidence": {
+          "$ref": "#/$defs/DecisionEvidenceRef"
+        },
+        "identity": {
+          "$ref": "#/$defs/CandidateIdentityBasis"
+        },
+        "parents": {
+          "description": "已验证的解释依赖，从直接父项到根；独立支持没有依赖。",
+          "items": {
+            "$ref": "#/$defs/CandidateParentBasis"
+          },
+          "type": "array"
+        },
+        "parts": {
+          "description": "附加区间按原顺序保存；主区间由选择键冻结。",
+          "items": {
+            "$ref": "#/$defs/DecisionEvidencePart"
+          },
+          "type": "array"
+        },
+        "role": {
+          "$ref": "#/$defs/DecisionSupportRole"
+        },
+        "type": {
+          "$ref": "#/$defs/EntityType"
+        }
+      },
+      "required": [
+        "type",
+        "role",
+        "identity",
+        "parts",
+        "evidence",
+        "parents"
+      ],
+      "type": "object"
+    },
+    "CandidateParentBasis": {
+      "additionalProperties": false,
+      "properties": {
+        "binding_token": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "identity": {
+          "$ref": "#/$defs/CandidateIdentityBasis"
+        },
+        "key": {
+          "$ref": "#/$defs/CandidateSelectionKey"
+        },
+        "parts": {
+          "items": {
+            "$ref": "#/$defs/DecisionEvidencePart"
+          },
+          "type": "array"
+        },
+        "relation": {
+          "$ref": "#/$defs/NestedRelation"
+        },
+        "role": {
+          "$ref": "#/$defs/DecisionSupportRole"
+        },
+        "sibling": {
+          "description": "关系来自跨字段同级绑定，而不是子区间包含。",
+          "type": "boolean"
+        },
+        "type": {
+          "$ref": "#/$defs/EntityType"
+        }
+      },
+      "required": [
+        "key",
+        "parts",
+        "type",
+        "role",
+        "identity",
+        "relation",
+        "sibling"
+      ],
+      "type": "object"
+    },
+    "CandidateSelectionKey": {
+      "additionalProperties": false,
+      "description": "竞争主键及验证过的槽；附加区间只属于解释，不可另开一个锁（D149）。",
+      "properties": {
+        "block_id": {
+          "type": "string"
+        },
+        "document_id": {
+          "type": "string"
+        },
+        "slot": {
+          "$ref": "#/$defs/CandidateSelectionSlot"
+        },
+        "span": {
+          "$ref": "#/$defs/Span"
+        }
+      },
+      "required": [
+        "document_id",
+        "block_id",
+        "span",
+        "slot"
+      ],
+      "type": "object"
+    },
+    "CandidateSelectionSlot": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "default",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "verified",
+              "type": "string"
+            },
+            "token": {
+              "description": "经验证的项目内带密钥槽标记，不能是键名或值原文。",
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "token"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DecisionAliasBasis": {
+      "description": "只冻结别名出处或旧身份，不将词值签入决定。",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "$ref": "#/$defs/DecisionEvidenceRef"
+            },
+            "kind": {
+              "const": "name",
+              "type": "string"
+            },
+            "provenance_id": {
+              "description": "可选出处，不参与重放依赖。",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "legacy_id",
+              "type": "string"
+            },
+            "legacy": {
+              "$ref": "#/$defs/DecisionIdentity"
+            }
+          },
+          "required": [
+            "kind",
+            "legacy"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DecisionEvidencePart": {
+      "additionalProperties": false,
+      "description": "签名载荷的附加区间，拒绝把未知字段藏在区间里。",
+      "properties": {
+        "block_id": {
+          "type": "string"
+        },
+        "span": {
+          "$ref": "#/$defs/Span"
+        }
+      },
+      "required": [
+        "block_id",
+        "span"
+      ],
+      "type": "object"
+    },
+    "DecisionEvidenceRef": {
+      "additionalProperties": false,
+      "description": "提交时验证过的历史提及支持；不能以当前提及载荷代替。",
+      "properties": {
+        "document_id": {
+          "type": "string"
+        },
+        "generation": {
+          "description": "发布证据时的解析代次，不用行号或时间戳充当代次。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mention_id": {
+          "type": "string"
+        },
+        "revision": {
+          "$ref": "#/$defs/DecisionRevision"
+        }
+      },
+      "required": [
+        "mention_id",
+        "document_id",
+        "generation",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "DecisionIdentity": {
+      "additionalProperties": false,
+      "description": "冻结的基础身份见证，允许在当前版本不再产生该身份时核对引用。",
+      "properties": {
+        "canon_v": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "identity_kind": {
+          "$ref": "#/$defs/EntityIdentityKind"
+        },
+        "supports": {
+          "items": {
+            "$ref": "#/$defs/DecisionIdentitySupport"
+          },
+          "type": "array"
+        },
+        "type": {
+          "$ref": "#/$defs/EntityType"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "identity_kind",
+        "supports"
+      ],
+      "type": "object"
+    },
+    "DecisionIdentitySupport": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "$ref": "#/$defs/DecisionEvidenceRef"
+        },
+        "role": {
+          "$ref": "#/$defs/DecisionSupportRole"
+        }
+      },
+      "required": [
+        "role",
+        "evidence"
+      ],
+      "type": "object"
+    },
+    "DecisionPayload": {
+      "description": "决定载荷只冻结已验证的身份、证据、位置和操作引用，不签入提及原文、规范值、别名词值或备注。",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/DecisionIdentity",
+              "description": "新分配的有证软实体身份及其初始支持。"
+            },
+            "kind": {
+              "const": "create_soft",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "entity"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "merge",
+              "type": "string"
+            },
+            "left": {
+              "description": "两侧分别冻结写入时的基础成员；不能只保留合并后的集合。",
+              "items": {
+                "$ref": "#/$defs/DecisionIdentity"
+              },
+              "type": "array"
+            },
+            "right": {
+              "items": {
+                "$ref": "#/$defs/DecisionIdentity"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "left",
+            "right"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "split",
+              "type": "string"
+            },
+            "moves": {
+              "items": {
+                "$ref": "#/$defs/DecisionSupportMove"
+              },
+              "type": "array"
+            },
+            "new_entity": {
+              "$ref": "#/$defs/DecisionIdentity",
+              "description": "本次新分配的手工分区身份。"
+            },
+            "original": {
+              "description": "写入时原等价类的基础成员。",
+              "items": {
+                "$ref": "#/$defs/DecisionIdentity"
+              },
+              "type": "array"
+            },
+            "separated_from": {
+              "description": "原侧当时有效的分隔对端；重放时不从当前投影重新推断。",
+              "items": {
+                "$ref": "#/$defs/DecisionIdentity"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "original",
+            "separated_from",
+            "new_entity",
+            "moves"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "cannot_link",
+              "type": "string"
+            },
+            "left": {
+              "$ref": "#/$defs/DecisionIdentity"
+            },
+            "right": {
+              "$ref": "#/$defs/DecisionIdentity"
+            }
+          },
+          "required": [
+            "kind",
+            "left",
+            "right"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "confirm",
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/$defs/DecisionTarget"
+            }
+          },
+          "required": [
+            "kind",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "reject",
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/$defs/DecisionTarget"
+            }
+          },
+          "required": [
+            "kind",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "alias_id": {
+              "type": "string"
+            },
+            "basis": {
+              "$ref": "#/$defs/DecisionAliasBasis"
+            },
+            "kind": {
+              "const": "alias_add",
+              "type": "string"
+            },
+            "owner": {
+              "$ref": "#/$defs/DecisionIdentity"
+            }
+          },
+          "required": [
+            "kind",
+            "owner",
+            "alias_id",
+            "basis"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "alias_id": {
+              "type": "string"
+            },
+            "basis": {
+              "$ref": "#/$defs/DecisionAliasBasis"
+            },
+            "kind": {
+              "const": "alias_remove",
+              "type": "string"
+            },
+            "owner": {
+              "$ref": "#/$defs/DecisionIdentity",
+              "description": "保持原所有者与出处，不随当前规范 ID 改写。"
+            }
+          },
+          "required": [
+            "kind",
+            "owner",
+            "alias_id",
+            "basis"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "interpretation": {
+              "$ref": "#/$defs/CandidateInterpretation"
+            },
+            "key": {
+              "$ref": "#/$defs/CandidateSelectionKey"
+            },
+            "kind": {
+              "const": "select_candidate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "key",
+            "interpretation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "$ref": "#/$defs/CandidateSelectionKey"
+            },
+            "kind": {
+              "const": "clear_candidate_selection",
+              "type": "string"
+            },
+            "selection_id": {
+              "description": "写入时定位到的选择操作，可用来区分同提及上的多个锁。",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "key",
+            "selection_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DecisionRevision": {
+      "additionalProperties": false,
+      "description": "载荷修订使用 HLC 分量和提交客户端，不将 SQLite 打包整数用于 JCS。",
+      "properties": {
+        "client_id": {
+          "type": "string"
+        },
+        "hlc": {
+          "$ref": "#/$defs/Hlc"
+        }
+      },
+      "required": [
+        "hlc",
+        "client_id"
+      ],
+      "type": "object"
+    },
+    "DecisionSupportMove": {
+      "additionalProperties": false,
+      "description": "初始的支持槽为 `(basis_entity_id, evidence.mention_id, role)`；修订仅是见证，不另开归属寄存器。",
+      "properties": {
+        "basis_entity_id": {
+          "type": "string"
+        },
+        "evidence": {
+          "$ref": "#/$defs/DecisionEvidenceRef"
+        },
+        "from_entity_id": {
+          "description": "本次移动前的分区基础 ID；初次移动为原基础 ID。",
+          "type": "string"
+        },
+        "previous_operation_id": {
+          "description": "上一次分配这个支持槽的拆分操作；无前序时省略。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/DecisionSupportRole"
+        }
+      },
+      "required": [
+        "basis_entity_id",
+        "role",
+        "evidence",
+        "from_entity_id"
+      ],
+      "type": "object"
+    },
+    "DecisionSupportRole": {
+      "description": "已验证的支持角色，与资料内容中的任意标签无关。",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "direct",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "anchor",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "结构化支持的项目内带密钥标记，用于区分确实独立的角色。",
+          "properties": {
+            "kind": {
+              "const": "verified",
+              "type": "string"
+            },
+            "token": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "token"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DecisionTarget": {
+      "description": "状态决定作用于写入时确定的成员；边的状态决定引用原边 ID，不改写为端点对。",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "entity",
+              "type": "string"
+            },
+            "members": {
+              "items": {
+                "$ref": "#/$defs/DecisionIdentity"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "members"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "relation",
+              "type": "string"
+            },
+            "relation_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "relation_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EntityIdentityKind": {
+      "description": "基础实体 ID 的生成方式，不是实体状态。",
+      "oneOf": [
+        {
+          "const": "deterministic",
+          "description": "项目密钥、类型、规范化版本和规范值确定的身份。",
+          "type": "string"
+        },
+        {
+          "const": "anchored_soft",
+          "description": "以经验证的强锚点确定的软实体身份。",
+          "type": "string"
+        },
+        {
+          "const": "manual_soft",
+          "description": "人工登记无强锚点的有证软实体，使用 UUIDv7。",
+          "type": "string"
+        },
+        {
+          "const": "manual_partition",
+          "description": "人工拆分创建的分区，使用 UUIDv7，不冒充确定性身份。",
+          "type": "string"
+        }
+      ]
+    },
+    "EntityType": {
+      "description": "实体类型（ontology.md 第 2 节）。序列化名称就是 2.2 类型总表里的类型代码。\n\n前 22 个变体是 M0 之初的类型，其后 40 个按 2.2 的先后追加；\n[`EntityType::ALL`] 的顺序是 2.2 的行序，不是声明顺序。",
+      "oneOf": [
+        {
+          "const": "ip",
+          "description": "IP 地址。",
+          "type": "string"
+        },
+        {
+          "const": "cidr",
+          "description": "网段 / IP 范围。",
+          "type": "string"
+        },
+        {
+          "const": "domain",
+          "description": "域名。",
+          "type": "string"
+        },
+        {
+          "const": "url",
+          "description": "URL。",
+          "type": "string"
+        },
+        {
+          "const": "mac",
+          "description": "MAC 地址。",
+          "type": "string"
+        },
+        {
+          "const": "email",
+          "description": "邮箱。",
+          "type": "string"
+        },
+        {
+          "const": "phone",
+          "description": "电话号码。",
+          "type": "string"
+        },
+        {
+          "const": "id_card",
+          "description": "公民身份号码。",
+          "type": "string"
+        },
+        {
+          "const": "bank_card",
+          "description": "银行卡号。",
+          "type": "string"
+        },
+        {
+          "const": "uscc",
+          "description": "统一社会信用代码。",
+          "type": "string"
+        },
+        {
+          "const": "account",
+          "description": "账号。",
+          "type": "string"
+        },
+        {
+          "const": "credential",
+          "description": "口令、令牌与其他静态秘密。",
+          "type": "string"
+        },
+        {
+          "const": "private_key",
+          "description": "私钥。",
+          "type": "string"
+        },
+        {
+          "const": "access_key",
+          "description": "访问密钥（云 AK 与第三方 API Key）。",
+          "type": "string"
+        },
+        {
+          "const": "connection_string",
+          "description": "连接串。",
+          "type": "string"
+        },
+        {
+          "const": "password_hash",
+          "description": "口令哈希。",
+          "type": "string"
+        },
+        {
+          "const": "certificate",
+          "description": "证书。",
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "主机。",
+          "type": "string"
+        },
+        {
+          "const": "business_system",
+          "description": "业务系统。",
+          "type": "string"
+        },
+        {
+          "const": "person",
+          "description": "人员。",
+          "type": "string"
+        },
+        {
+          "const": "organization",
+          "description": "组织。",
+          "type": "string"
+        },
+        {
+          "const": "department",
+          "description": "部门。",
+          "type": "string"
+        },
+        {
+          "const": "service",
+          "description": "端口服务。",
+          "type": "string"
+        },
+        {
+          "const": "web_path",
+          "description": "网站目录 / Web 路径（含 API）。",
+          "type": "string"
+        },
+        {
+          "const": "asn",
+          "description": "自治系统号。",
+          "type": "string"
+        },
+        {
+          "const": "wifi",
+          "description": "无线网络（SSID）。",
+          "type": "string"
+        },
+        {
+          "const": "network_zone",
+          "description": "网络区域 / 安全域。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_app",
+          "description": "APP。",
+          "type": "string"
+        },
+        {
+          "const": "mini_program",
+          "description": "小程序（含快应用、元服务、平台内应用）。",
+          "type": "string"
+        },
+        {
+          "const": "official_account",
+          "description": "公众号（含各平台官方号）。",
+          "type": "string"
+        },
+        {
+          "const": "app_id",
+          "description": "应用与开放平台标识。",
+          "type": "string"
+        },
+        {
+          "const": "chat_group",
+          "description": "群聊。",
+          "type": "string"
+        },
+        {
+          "const": "device_serial",
+          "description": "设备序列号与资产编号。",
+          "type": "string"
+        },
+        {
+          "const": "remote_access_id",
+          "description": "远程控制设备标识。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_device_id",
+          "description": "移动终端与 SIM 标识。",
+          "type": "string"
+        },
+        {
+          "const": "facility",
+          "description": "机房与场所。",
+          "type": "string"
+        },
+        {
+          "const": "product",
+          "description": "产品与版本。",
+          "type": "string"
+        },
+        {
+          "const": "database",
+          "description": "数据库与库名。",
+          "type": "string"
+        },
+        {
+          "const": "file_share",
+          "description": "文件共享。",
+          "type": "string"
+        },
+        {
+          "const": "file_path",
+          "description": "服务器文件路径。",
+          "type": "string"
+        },
+        {
+          "const": "code_repo",
+          "description": "代码仓库。",
+          "type": "string"
+        },
+        {
+          "const": "container_image",
+          "description": "容器镜像。",
+          "type": "string"
+        },
+        {
+          "const": "file_hash",
+          "description": "文件哈希。",
+          "type": "string"
+        },
+        {
+          "const": "data_asset",
+          "description": "数据资产 / 数据集。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_account",
+          "description": "云账号与租户。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_resource",
+          "description": "云资源标识 / ARN。",
+          "type": "string"
+        },
+        {
+          "const": "object_bucket",
+          "description": "对象存储桶。",
+          "type": "string"
+        },
+        {
+          "const": "k8s_cluster",
+          "description": "Kubernetes 集群。",
+          "type": "string"
+        },
+        {
+          "const": "user_group",
+          "description": "用户组与角色。",
+          "type": "string"
+        },
+        {
+          "const": "ad_domain",
+          "description": "目录域与工作组。",
+          "type": "string"
+        },
+        {
+          "const": "public_key",
+          "description": "公钥 / 主机密钥。",
+          "type": "string"
+        },
+        {
+          "const": "webhook",
+          "description": "机器人 Webhook 地址。",
+          "type": "string"
+        },
+        {
+          "const": "id_document",
+          "description": "其他证件号（护照、通行证、军警证件）。",
+          "type": "string"
+        },
+        {
+          "const": "social_account",
+          "description": "社交与即时通讯账号。",
+          "type": "string"
+        },
+        {
+          "const": "member_no",
+          "description": "机构内编号（工号、学号、病历号、客户号、社保与公积金号、单据号）。",
+          "type": "string"
+        },
+        {
+          "const": "vehicle_id",
+          "description": "车辆标识（车牌、车架号）。",
+          "type": "string"
+        },
+        {
+          "const": "address",
+          "description": "地址。",
+          "type": "string"
+        },
+        {
+          "const": "financial_account",
+          "description": "金融账户号（银行账号、证券账户、钱包地址）。",
+          "type": "string"
+        },
+        {
+          "const": "vulnerability",
+          "description": "漏洞编号。",
+          "type": "string"
+        },
+        {
+          "const": "reported_issue",
+          "description": "已报告的安全问题与事件。",
+          "type": "string"
+        },
+        {
+          "const": "threat_entity",
+          "description": "威胁对象（恶意软件、攻击工具、威胁组织）。",
+          "type": "string"
+        },
+        {
+          "const": "filing_number",
+          "description": "备案与许可编号。",
+          "type": "string"
+        }
+      ]
+    },
+    "Hlc": {
+      "description": "混合逻辑时钟（HLC）时间戳，用于跨端排序（见 docs/specs/sync.md 第 3 节）。",
+      "properties": {
+        "counter": {
+          "description": "同一毫秒内的逻辑计数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wall_ms": {
+          "description": "Unix 毫秒时间。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "wall_ms",
+        "counter"
+      ],
+      "type": "object"
+    },
+    "NestedRelation": {
+      "description": "嵌套提及与主提及的关系；起点与终点的方向见各变体。",
+      "oneOf": [
+        {
+          "const": "part_of",
+          "description": "`part_of`：嵌套提及是主提及的子项（嵌套提及 → 主提及），如 URL 里的令牌、连接串里的口令。",
+          "type": "string"
+        },
+        {
+          "const": "points_to",
+          "description": "`points_to`：主提及指向嵌套提及（主提及 → 嵌套提及），如连接串指向的服务与库。",
+          "type": "string"
+        },
+        {
+          "const": "served_by",
+          "description": "`served_by`：主提及由嵌套提及提供（主提及 → 嵌套提及），如 URL 由其主机端口对应的服务提供。",
+          "type": "string"
+        }
+      ]
+    },
+    "Source": {
+      "description": "来源。人工来源的置信度最高，人工决定优先于自动决定。",
+      "oneOf": [
+        {
+          "const": "rule",
+          "description": "规则。",
+          "type": "string"
+        },
+        {
+          "const": "plugin",
+          "description": "插件。",
+          "type": "string"
+        },
+        {
+          "const": "model",
+          "description": "模型。",
+          "type": "string"
+        },
+        {
+          "const": "human",
+          "description": "人工。",
+          "type": "string"
+        }
+      ]
+    },
+    "Span": {
+      "additionalProperties": false,
+      "description": "块文本内的区间：UTF-8 字节偏移，左闭右开（见 docs/specs/ir.md 第 6 节）。\n会出现在 worker 与插件的输出里，拒绝未知字段（SBX-006）。",
+      "properties": {
+        "end": {
+          "description": "结束字节偏移（不含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "起始字节偏移（含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:ers.decision-envelope:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "已知版本的决定信封（D151）。旧 `ontology.decision-op` 仍独立保留。\n\n签名输入为去掉 `signature` 字段的 JCS。存储及同步保留原始签名字节，未知信封或本体版本不参与投影；\n本类型不进行签名、引用或版本校验。写入及重放须由核心校验项目作用域、引用、版本及安全整数范围。",
+  "properties": {
+    "client_id": {
+      "type": "string"
+    },
+    "hlc": {
+      "$ref": "#/$defs/Hlc"
+    },
+    "id": {
+      "description": "操作 UUIDv7。",
+      "type": "string"
+    },
+    "ontology_revision": {
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "ontology_version": {
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "payload": {
+      "$ref": "#/$defs/DecisionPayload"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "seq": {
+      "description": "项目内该客户端从 1 起连续分配的序号，限于 JCS 的安全整数范围。",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "signature": {
+      "description": "设备 Ed25519 签名字节的 Base64 编码。",
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/$defs/Source"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "project_id",
+    "ontology_version",
+    "ontology_revision",
+    "client_id",
+    "seq",
+    "hlc",
+    "source",
+    "payload",
+    "signature"
+  ],
+  "title": "DecisionEnvelope",
+  "type": "object"
+}

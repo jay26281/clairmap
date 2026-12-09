@@ -48,6 +48,7 @@ mod backend;
 mod classify;
 mod column;
 mod dict;
+mod graph_read;
 mod hit;
 mod projection;
 mod ruleset;
@@ -71,6 +72,7 @@ pub(crate) use self::dict::{
     DictAdminError, import_dict, list as dict_list, remove_dict, resume_model_dictionary,
     revoke_model_dictionary,
 };
+pub(crate) use self::graph_read::{complete_graph_input, evidence_location, has_mentions};
 
 #[allow(unused_imports, reason = "9b 消费派生结果；不提前注册图谱命令")]
 pub(crate) use self::arbitration::arbitrate_document;

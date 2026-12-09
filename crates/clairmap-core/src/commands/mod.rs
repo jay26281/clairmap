@@ -2258,6 +2258,10 @@ mod tests {
                             reply.error
                         )
                     }
+                    // 刚初始化的是空图；详情使用合法但不存在的示例 ID。
+                    Err(error) if matches!(spec.name, "entity.show" | "relation.show") => {
+                        assert_eq!(error.code, ErrorCode::NotFound, "{}：{error}", spec.name);
+                    }
                     Ok(_) => {}
                     Err(error) => panic!("{} 应成功：{error}", spec.name),
                 }

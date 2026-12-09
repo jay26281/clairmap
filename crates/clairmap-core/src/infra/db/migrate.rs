@@ -128,6 +128,13 @@ fn validate_definitions(modules: &[&ModuleMigrations]) -> Result<(), MigrationEr
             return Err(invalid("模块键重复"));
         }
         seen.push(key);
+        if module
+            .tables
+            .iter()
+            .any(|table| table.initializer.is_some_and(|(version, _)| version == 0))
+        {
+            return Err(invalid("表初始化的迁移版本必须大于零"));
+        }
         for (index, step) in module.steps.iter().enumerate() {
             if usize::try_from(step.version).ok() != Some(index + 1) {
                 return Err(invalid("迁移版本必须从 1 起连续递增"));
@@ -408,6 +415,13 @@ fn apply_step(
     // 迁移脚本是唯一允许执行 DDL 的地方：在迁移范围里编译，其余语句（事务控制、PRAGMA、ATTACH）仍被授权回调拒绝。
     authorizer::migration(|| tx.conn().execute_batch(step.sql))
         .map_err(|err| failed(err.into()))?;
+    for table in module.tables {
+        if let Some((version, initialize)) = table.initializer
+            && version == step.version
+        {
+            initialize(tx).map_err(failed)?;
+        }
+    }
     let checksum = step.checksum();
     let hlc = tx.hlc_packed();
     let client_id = tx.client_id().to_string();
