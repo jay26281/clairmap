@@ -883,15 +883,15 @@ fn arc_013_config_commands_are_declared_with_audit_and_state_requirements() {
         Some("config_set")
     );
     assert!(group_summary("config").is_some() && group_summary("project").is_some());
-    // 命令组的顺序固定。
-    let names: Vec<&str> = groups().iter().map(|group| group.name).collect();
-    assert_eq!(
-        names,
-        [
-            "client", "project", "batch", "doc", "note", "parse", "extract", "mention", "rule",
-            "dict", "password", "llm", "config", "log", "key"
-        ]
-    );
+    // 命令组的先后：只断言 config 自己的位置。完整的相对先后由注册表的测试
+    // `arc_007_published_groups_keep_their_relative_order` 看住；这里不抄全表，免得每加一个组都要改到同一行。
+    let at = |name: &str| {
+        groups()
+            .iter()
+            .position(|group| group.name == name)
+            .unwrap_or_else(|| panic!("{name} 组已声明"))
+    };
+    assert!(at("project") < at("config") && at("config") < at("log"));
 }
 
 // ---------------------------------------------------------------------------------------------

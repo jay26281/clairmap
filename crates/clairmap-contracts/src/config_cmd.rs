@@ -169,6 +169,24 @@ pub struct ProjectConfigChangeResult {
     pub changed: bool,
 }
 
+/// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::cli::ENVELOPE_VERSION;
+    use crate::contract;
+    vec![
+        contract::<ConfigChangeResult>("cli.config-change-result", ENVELOPE_VERSION),
+        contract::<ConfigEntry>("cli.config-entry", ENVELOPE_VERSION),
+        contract::<ConfigGetParams>("cli.config-get-params", ENVELOPE_VERSION),
+        contract::<ConfigList>("cli.config-list", ENVELOPE_VERSION),
+        contract::<ConfigListParams>("cli.config-list-params", ENVELOPE_VERSION),
+        contract::<ConfigSetParams>("cli.config-set-params", ENVELOPE_VERSION),
+        contract::<ConfigUnsetParams>("cli.config-unset-params", ENVELOPE_VERSION),
+        contract::<ProjectConfigChangeResult>("cli.project-config-change-result", ENVELOPE_VERSION),
+        contract::<ProjectConfigSetParams>("cli.project-config-set-params", ENVELOPE_VERSION),
+        contract::<ProjectConfigUnsetParams>("cli.project-config-unset-params", ENVELOPE_VERSION),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

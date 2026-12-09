@@ -205,6 +205,16 @@ pub struct VocabAttribute {
     pub values: Vec<String>,
 }
 
+/// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::contract;
+    vec![
+        contract::<Dictionary>("rules.dictionary", DICTIONARY_VERSION),
+        contract::<PlatformRegistry>("rules.platform-registry", PLATFORM_REGISTRY_VERSION),
+        contract::<Vocabulary>("rules.vocabulary", VOCABULARY_VERSION),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

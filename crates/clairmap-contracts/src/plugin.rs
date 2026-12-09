@@ -131,6 +131,17 @@ pub struct ProcessResult {
     pub warnings: Vec<String>,
 }
 
+/// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::contract;
+    vec![
+        contract::<InitializeParams>("plugin.initialize-params", PLUGIN_API_VERSION),
+        contract::<PluginManifest>("plugin.manifest", PLUGIN_API_VERSION),
+        contract::<ProcessParams>("plugin.process-params", PLUGIN_API_VERSION),
+        contract::<ProcessResult>("plugin.process-result", PLUGIN_API_VERSION),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

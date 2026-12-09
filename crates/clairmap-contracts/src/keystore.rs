@@ -204,6 +204,17 @@ pub enum DatabaseEngine {
     Sqlcipher,
 }
 
+/// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::contract;
+    vec![
+        contract::<KeyImportPending>("keystore.key-import-pending", KEY_IMPORT_PENDING_VERSION),
+        contract::<ClientRecord>("keystore.client-record", KEY_FILE_VERSION),
+        contract::<KeyFile>("keystore.key-file", KEY_FILE_VERSION),
+        contract::<ProjectKeyFile>("keystore.project-key", KEY_FILE_VERSION),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

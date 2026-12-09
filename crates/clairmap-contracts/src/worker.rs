@@ -1434,6 +1434,26 @@ pub mod exit_code {
     }
 }
 
+/// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::contract;
+    vec![
+        contract::<Hello>("worker.hello", WORKER_PROTOCOL_VERSION),
+        contract::<Task>("worker.task", WORKER_PROTOCOL_VERSION),
+        contract::<ReadRequest>("worker.read", WORKER_PROTOCOL_VERSION),
+        contract::<ChildHeader>("worker.child", WORKER_PROTOCOL_VERSION),
+        contract::<IrHead>("worker.ir-head", WORKER_PROTOCOL_VERSION),
+        contract::<IrBlocks>("worker.ir-blocks", WORKER_PROTOCOL_VERSION),
+        contract::<IrRefs>("worker.ir-refs", WORKER_PROTOCOL_VERSION),
+        contract::<Done>("worker.done", WORKER_PROTOCOL_VERSION),
+        contract::<Probe>("worker.probe", WORKER_PROTOCOL_VERSION),
+        contract::<ProbeResult>("worker.probe-result", WORKER_PROTOCOL_VERSION),
+        contract::<OcrPlan>("worker.ocr-plan", WORKER_PROTOCOL_VERSION),
+        contract::<OcrCacheReply>("worker.ocr-cache", WORKER_PROTOCOL_VERSION),
+        contract::<Classified>("worker.classified", WORKER_PROTOCOL_VERSION),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use serde::Serialize;

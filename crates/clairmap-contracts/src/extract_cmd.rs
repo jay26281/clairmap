@@ -350,6 +350,22 @@ pub struct DocExtraction {
     pub classified: bool,
 }
 
+/// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::cli::ENVELOPE_VERSION;
+    use crate::contract;
+    vec![
+        contract::<ExtractRunParams>("cli.extract-run-params", ENVELOPE_VERSION),
+        contract::<ExtractSummary>("cli.extract-run", ENVELOPE_VERSION),
+        contract::<ExtractStatusParams>("cli.extract-status-params", ENVELOPE_VERSION),
+        contract::<ExtractStatus>("cli.extract-status", ENVELOPE_VERSION),
+        contract::<MentionListParams>("cli.mention-list-params", ENVELOPE_VERSION),
+        contract::<MentionList>("cli.mention-list", ENVELOPE_VERSION),
+        contract::<MentionShowParams>("cli.mention-show-params", ENVELOPE_VERSION),
+        contract::<MentionDetail>("cli.mention-show", ENVELOPE_VERSION),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

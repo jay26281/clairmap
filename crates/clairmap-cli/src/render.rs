@@ -1,7 +1,10 @@
 //! 命令结果的文本呈现（PLT-009：不带 `--json` 时面向人阅读；`--json` 时直接输出信封，不经过这里）。
 //!
-//! 每个由核心引擎执行的命令在 [`RENDERERS`] 登记一个渲染函数；没有登记的命令回退为缩进的 JSON，
-//! 测试保证注册表里的命令都已登记。渲染函数只做排版，不增删信息；输出里没有密钥内容。
+//! 每个由核心引擎执行的命令登记一个渲染函数；没有登记的命令回退为缩进的 JSON，测试保证注册表里的命令都已登记。
+//! 渲染函数只做排版，不增删信息；输出里没有密钥内容。
+//!
+//! 登记分成几张表（[`TABLES`]）：切片 1–8 与 M2 第一包的命令在本文件的 [`RENDERERS`] 里，不再往里加；
+//! 之后的命令登记在按命令组分的文件里（`render_<组>.rs`，各出一张自己的 `RENDERERS`），加命令时只改那个文件。
 //!
 //! **来自资料的文本**（路径、文件名、来源、URL、导入根）是不可信文本：一律经 `clairmap_core::text::safe_display` 转义后才进终端，
 //! 控制字符、双向控制字符与零宽字符显示成 `\x1B`、`\u{202E}` 这样的可见转义，不会移动光标、改写终端标题或把后面的文字倒过来
@@ -53,14 +56,52 @@ use serde_json::Value;
 #[path = "render_doc.rs"]
 mod doc;
 
+#[path = "render_entity.rs"]
+mod entity;
+
 #[path = "render_llm.rs"]
 mod llm;
+
+#[path = "render_relation.rs"]
+mod relation;
+
+#[path = "render_search.rs"]
+mod search;
 
 /// 渲染函数：数据不符合预期结构时返回 `None`，由调用方回退为 JSON。
 type Renderer = fn(&Value) -> Option<String>;
 
-/// 命令名 → 渲染函数。
-pub(crate) const RENDERERS: &[(&str, Renderer)] = &[
+/// 全部渲染表，一张表一行。
+///
+/// 第一行是本文件里的旧表；其余是按命令组分的文件各自的表，按文件名的字母顺序。
+/// 新命令登记在它所属命令组的文件里（没有就新建一个，在这里按字母顺序加一行），不往旧表里加：
+/// 旧表的末尾是每条开发线都会去追加的同一个位置。
+const TABLES: &[&[(&str, Renderer)]] = &[
+    // 切片 1–8 与 M2 第一包的命令（本文件）
+    RENDERERS,
+    // `doc` 组此后新增的命令
+    doc::RENDERERS,
+    // `entity` 组（预留，M1 切片 9）
+    entity::RENDERERS,
+    // `llm` 组此后新增的命令
+    llm::RENDERERS,
+    // `relation` 组（预留，M1 切片 9）
+    relation::RENDERERS,
+    // 检索命令（预留，M1 切片 10）
+    search::RENDERERS,
+];
+
+/// 按命令名找渲染函数。
+fn renderer(command: &str) -> Option<Renderer> {
+    TABLES
+        .iter()
+        .flat_map(|table| table.iter())
+        .find(|(name, _)| *name == command)
+        .map(|(_, render)| *render)
+}
+
+/// 命令名 → 渲染函数：切片 1–8 与 M2 第一包的命令。不再往里加，见 [`TABLES`]。
+const RENDERERS: &[(&str, Renderer)] = &[
     ("init", |data| {
         serde_json::from_value(data.clone())
             .map(|report: InitReport| init(&report))
@@ -438,10 +479,8 @@ pub(crate) fn text_for(command: &str, data: &Value, invocation: Invocation) -> S
     {
         return doc_show(&detail, true);
     }
-    RENDERERS
-        .iter()
-        .find(|(name, _)| *name == command)
-        .and_then(|(_, render)| render(data))
+    renderer(command)
+        .and_then(|render| render(data))
         .unwrap_or_else(|| {
             let mut json = serde_json::to_string_pretty(data).unwrap_or_default();
             json.push('\n');
@@ -3430,11 +3469,25 @@ mod tests {
         for spec in clairmap_core::commands::registry() {
             if spec.is_engine() {
                 assert!(
-                    RENDERERS.iter().any(|(name, _)| *name == spec.name),
-                    "命令 {} 没有文本渲染函数（render::RENDERERS）",
+                    renderer(spec.name).is_some(),
+                    "命令 {} 没有文本渲染函数（登记在它所属命令组的渲染文件里，见 render::TABLES）",
                     spec.name
                 );
             }
+        }
+    }
+
+    /// 渲染表分成了几张：同一个命令不能登记两次（先找到的那个会悄悄盖住后一个），
+    /// 登记的名字也都得是注册表里由核心执行的命令（改了命令名而没改这里的话，渲染函数就成了死代码）。
+    #[test]
+    fn arc_007_renderer_tables_have_no_duplicates_and_no_unknown_commands() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (name, _) in TABLES.iter().flat_map(|table| table.iter()) {
+            assert!(seen.insert(*name), "命令 {name} 的渲染函数登记了两次");
+            assert!(
+                clairmap_core::commands::find(name).is_some_and(|spec| spec.is_engine()),
+                "渲染表里的 {name} 不是注册表里由核心执行的命令"
+            );
         }
     }
 

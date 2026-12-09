@@ -1362,6 +1362,17 @@ pub enum Decision {
     },
 }
 
+/// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::contract;
+    vec![
+        contract::<DecisionOp>("ontology.decision-op", ONTOLOGY_VERSION),
+        contract::<Entity>("ontology.entity", ONTOLOGY_VERSION),
+        contract::<Mention>("ontology.mention", ONTOLOGY_VERSION),
+        contract::<Relation>("ontology.relation", ONTOLOGY_VERSION),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};

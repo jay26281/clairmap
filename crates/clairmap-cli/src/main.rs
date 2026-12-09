@@ -5051,4 +5051,11 @@ mod tests {
         }
         assert_eq!(INTERRUPTIBLE, ["extract.run"]);
     }
+
+    // 此后新增的测试按命令组放进各自的文件（`src/tests/<组>.rs`），不往本模块的末尾追加：
+    // 末尾是每条开发线都会去追加的同一个位置。文件里 `use super::*;` 就能用到上面的辅助函数。
+    // 一行一个文件，按字母顺序。
+    mod entity;
+    mod relation;
+    mod search;
 }
