@@ -65,6 +65,8 @@ export interface ManifestEntry {
   params?: string;
   output?: string;
   password_input: boolean;
+  /** 参数的字段名（参数级的能力发现，如 search.text 的 all_projects）。 */
+  args?: string[];
 }
 
 export function commandManifest(): Promise<ManifestEntry[]> {

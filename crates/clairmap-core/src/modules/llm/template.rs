@@ -13,7 +13,7 @@
 use std::fmt::Write as _;
 
 use clairmap_contracts::llm_cmd::LlmTask;
-use clairmap_contracts::ontology::{EntityType, IdScheme, OntologyPhase, RelationType};
+use clairmap_contracts::ontology::{EntityType, RelationType};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -117,11 +117,7 @@ pub(crate) fn relation_name(relation: RelationType) -> String {
 pub(crate) fn model_entity_types() -> Vec<EntityType> {
     EntityType::ALL
         .into_iter()
-        .filter(|entity| {
-            entity.phase() != OntologyPhase::M3Plus
-                && entity.id_scheme() != IdScheme::Deterministic
-                && !entity.is_secret()
-        })
+        .filter(|entity| crate::modules::extract::allows_model_mention(*entity))
         .collect()
 }
 

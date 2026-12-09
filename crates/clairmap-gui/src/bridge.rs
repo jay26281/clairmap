@@ -199,6 +199,8 @@ pub(crate) struct ManifestEntry {
     pub output: Option<&'static str>,
     /// 要不要口令（界面用安全输入框收，经 [`execute_with_password`] 交给核心）。
     pub password_input: bool,
+    /// 参数的字段名（能力发现细到参数：如 `search.text` 有没有 `all_projects`，G3）。
+    pub args: Vec<&'static str>,
 }
 
 /// 命令清单：注册表里界面能调用的命令（只存在于命令行的不列）。不给前端执行清单之外命令的能力：执行仍经 [`execute`] 查注册表。
@@ -220,6 +222,7 @@ pub(crate) fn manifest() -> Vec<ManifestEntry> {
             params: spec.params,
             output: spec.output,
             password_input: spec.password_input,
+            args: spec.args.iter().map(|arg| arg.name).collect(),
         })
         .collect()
 }
@@ -709,6 +712,13 @@ mod tests {
             .map(|entry| entry.name)
             .collect();
         assert_eq!(with_password, ["password.add"]);
+        // 参数名与注册表一致：界面据此决定跨项目开关之类的参数级能力出不出现。
+        let search = entries
+            .iter()
+            .find(|entry| entry.name == "search.text")
+            .expect("search.text");
+        assert!(search.args.contains(&"query"));
+        assert!(search.args.contains(&"limit"));
     }
 
     #[test]

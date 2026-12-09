@@ -292,7 +292,7 @@ pub(super) fn within<T: Send + 'static>(
     limit: Duration,
     body: impl FnOnce() -> T + Send + 'static,
 ) -> T {
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = mpsc::channel();
     let handle = thread::spawn(move || {
         let _ = tx.send(body());
     });
@@ -301,11 +301,11 @@ pub(super) fn within<T: Send + 'static>(
             let _ = handle.join();
             value
         }
-        Err(_) if handle.is_finished() => match handle.join() {
+        Err(RecvTimeoutError::Disconnected) => match handle.join() {
             Err(panic) => std::panic::resume_unwind(panic),
             Ok(()) => panic!("测试体没有返回结果"),
         },
-        Err(_) => panic!("超过总时限 {limit:?}"),
+        Err(RecvTimeoutError::Timeout) => panic!("超过总时限 {limit:?}"),
     }
 }
 
@@ -1242,6 +1242,69 @@ fn faulty(kind: &str, fault: worker::SessionFault) -> BrokerOptions {
     opts
 }
 
+/// 规范第 6.4 节：完整的 `done` 已通过校验，即使任务看门狗随后强杀，仍报成功并交付结果。
+// REQ: SBX-007
+#[test]
+fn sbx_007_a_validated_done_survives_the_task_watchdog() {
+    let exe = need_worker!();
+    within(Duration::from_secs(120), move || {
+        let bench = Bench::new(&exe, false, 1, 30);
+        let session = &bench.project.session;
+        let vault = vault_of(session);
+        let ids = ids_of(session);
+        let input = store(&vault, &ids, TEXT);
+        // linger 保证进程还活着，才能断言实际被强杀；容器种类发完即可能自行退出，另用它核对暂存交付。
+        for kind in ["test_linger_after_done", "test_password_index"] {
+            let opts = faulty(kind, worker::SessionFault::ExpireTaskAfterDone);
+            thread::scope(|scope| {
+                let mut broker = Broker::with_options(scope, opts);
+                broker.prepare(&bench.run_context()).expect("prepare");
+                let mut job = dispatch(&vault, &ids, &input, kind, Duration::from_secs(60));
+                if kind == "test_password_index" {
+                    job.passwords
+                        .push(zeroize::Zeroizing::new("synthetic".into()));
+                }
+                let done = run_one(&mut broker, job);
+                assert_eq!(done.outcome.result, AttemptResult::Done, "{kind}");
+                assert_eq!(done.outcome.reason, None, "{kind}");
+                let ir = done.staged.ir.as_ref().expect("交付已校验的 IR");
+                if kind == "test_linger_after_done" {
+                    assert_eq!(done.outcome.exit.unwrap().kind, ExitKind::Killed);
+                    assert!(ir.block_count() > 0);
+                } else {
+                    assert_eq!(done.outcome.children, 1);
+                    assert_eq!(done.password_index, Some(0));
+                    assert_eq!(ir.children.len(), 1);
+                    assert_eq!(done.staged.children.len(), 1);
+                    assert_eq!(done.staged.children[0].size, ir.children[0].size);
+                }
+                drop(done);
+                assert_eq!(vault.sweep_child_staging().expect("清扫"), 0, "暂存已删除");
+                broker.shutdown();
+            });
+        }
+
+        // 重试由消费循环决定；经真实 broker 跑一次，确认成功只记一次尝试。
+        let kind = "test_linger_after_done";
+        enqueue(session, &[kind]);
+        thread::scope(|scope| {
+            let opts = faulty(kind, worker::SessionFault::ExpireTaskAfterDone);
+            let mut broker = Broker::with_options(scope, opts);
+            let outcome = run_parse(
+                session,
+                &request(&bench, None),
+                &vault,
+                &ids,
+                &KindInputs { input },
+                &mut broker,
+            )
+            .expect("运行");
+            assert_eq!(outcome.counts.retried, 0);
+            assert_eq!(states(session)[kind], ("done".into(), 1, None));
+        });
+    });
+}
+
 /// 一个 worker 发了子文件暂存请求后停住（不发数据）：另一个 worker 的任务照常完成，`next()` 不被卡住；停住的那个到墙钟被
 /// 强杀、记 `timeout`，已写的暂存删除。
 // REQ: SBX-007
@@ -1254,17 +1317,11 @@ fn sbx_007_a_stalled_child_does_not_block_other_workers() {
         let vault = vault_of(session);
         let ids = ids_of(session);
         let input = store(&vault, &ids, TEXT);
-        let opts = faulty("test_children", worker::SessionFault::StallChild);
+        let opts = faulty("test_hang", worker::SessionFault::StallChild);
         thread::scope(|scope| {
             let mut broker = Broker::with_options(scope, opts);
             broker.prepare(&bench.run_context()).expect("prepare");
-            let stalled = dispatch(
-                &vault,
-                &ids,
-                &input,
-                "test_children",
-                Duration::from_secs(6),
-            );
+            let stalled = dispatch(&vault, &ids, &input, "test_hang", Duration::from_secs(6));
             broker.submit(stalled).map_err(|_| "busy").unwrap();
             // 停住的暂存已经开始（暂存线程在等块）。
             wait_until(Duration::from_secs(30), || {
@@ -1289,7 +1346,8 @@ fn sbx_007_a_stalled_child_does_not_block_other_workers() {
             );
             assert_eq!(broker.staging, 1, "停住的暂存还在等块");
             let second = broker.next().expect("结果");
-            assert_eq!(second.task_id, "task-test_children");
+            assert_eq!(second.task_id, "task-test_hang");
+            assert_eq!(second.outcome.result, AttemptResult::Failed);
             assert_eq!(
                 second.outcome.reason,
                 Some(Reason::Timeout),

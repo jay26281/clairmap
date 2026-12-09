@@ -1,0 +1,367 @@
+<script lang="ts">
+  // 检索（gui.md 第 6.6 节，G3；SCH-001，command-api.md 第 16 章）：大输入框 + 按文档分组的结果。
+  // 核心的 search text 是连续字面匹配（ASCII 大小写不敏感，标点与空格有意义，不作语法），只给命中、不给总数；
+  // 结果按文档分组，每条带上下文片段（命中处高亮）与定位，点开在阅读器里定位到那一块并查找检索词。
+  // 遮挡模式下核心不给片段，照它的输出省略（ADR-0046：检索不做 --reveal、不做点击查看明文）。
+  // 索引没建好或落后时给出状态与“补建索引”（search index-run）。跨项目开关只在核心的 search.text 有 all_projects 参数时出现（PRJ-010）。
+  import { untrack } from "svelte";
+
+  import type { DocDetail, IndexRun, IndexStatus, SearchHit, SearchProject, SearchText } from "../lib/commands";
+  import ErrorBox from "../lib/components/ErrorBox.svelte";
+  import Icon from "../lib/components/Icon.svelte";
+  import SafeText from "../lib/components/SafeText.svelte";
+  import { label, t } from "../lib/i18n";
+  import { DOCUMENT_TYPE } from "../lib/registry";
+  import { excerptParts } from "../lib/search";
+  import {
+    app,
+    available,
+    call,
+    hasArg,
+    navigate,
+    projectArchived,
+    replaceRoute,
+    setInspectorOpen,
+    switchProject,
+    withProject,
+  } from "../lib/state.svelte";
+
+  type Failure = { code: string; message: string; hint?: string } | null;
+
+  const LIMIT_STEP = 50;
+  const LIMIT_MAX = 200;
+
+  const route = $derived(app.route.page === "search" ? app.route : null);
+  const crossAvailable = $derived(hasArg("search.text", "all_projects"));
+
+  let input = $state(untrack(() => (app.route.page === "search" ? (app.route.query ?? "") : "")));
+  let allProjects = $state(untrack(() => (app.route.page === "search" ? (app.route.allProjects ?? false) : false)));
+  let limit = $state(LIMIT_STEP);
+  let result = $state<SearchText | null>(null);
+  let searched = $state("");
+  let error = $state<Failure>(null);
+  let loading = $state(false);
+
+  let index = $state<IndexStatus | null>(null);
+  let indexBusy = $state(false);
+  let indexError = $state<Failure>(null);
+  let indexNote = $state("");
+
+  /** 文档名：按（项目、文档）取一次 doc.show（不带正文）。 */
+  let names = $state<Record<string, string>>({});
+  let inputEl = $state<HTMLInputElement | null>(null);
+
+  interface Group {
+    key: string;
+    project: string;
+    document: string;
+    hits: SearchHit[];
+  }
+
+  const groups = $derived.by((): Group[] => {
+    const out = new Map<string, Group>();
+    for (const hit of result?.hits ?? []) {
+      const key = `${hit.project_id}/${hit.document_id}`;
+      let group = out.get(key);
+      if (!group) {
+        group = { key, project: hit.project_id, document: hit.document_id, hits: [] };
+        out.set(key, group);
+      }
+      group.hits.push(hit);
+    }
+    return [...out.values()];
+  });
+
+  /** 没有完整检索到的项目（索引未建、落后、预算用尽等）。 */
+  // 单项目时，索引本身的缺口（未建、补建中、落后、格式旧）已在顶上的索引框里说了，这里只留预算等其余原因。
+  const gaps = $derived<SearchProject[]>(
+    (result?.projects ?? []).filter(
+      (project) =>
+        (project.state !== "searched" || project.budget) &&
+        !(indexAttention && result?.scope === "project" && project.project_id === app.currentId && project.state !== "budget" && !project.budget),
+    ),
+  );
+  // 一个项目都没真正检索（索引未建等）时不说“没有找到”：缺口提示已经说明了原因。
+  const searchedAny = $derived((result?.projects ?? []).length === 0 || (result?.projects ?? []).some((project) => project.state !== "unbuilt" && project.state !== "incompatible"));
+  const masked = $derived((result?.projects ?? []).some((project) => project.masked));
+  const noIr = $derived((result?.projects ?? []).some((project) => project.no_effective_ir === true));
+  const indexAttention = $derived(index !== null && (index.state !== "ready" || index.pending > 0 || index.failed > 0));
+
+  // 路由里带着检索词进来（命令框“在资料里检索”、从阅读器后退回来）：直接检索。
+  $effect(() => {
+    const wanted = route?.query ?? "";
+    const cross = route?.allProjects ?? false;
+    untrack(() => {
+      if (wanted !== "" && (wanted !== searched || cross !== allProjects || result === null)) {
+        input = wanted;
+        allProjects = cross;
+        limit = LIMIT_STEP;
+        void runSearch();
+      }
+    });
+  });
+
+  async function loadIndex(): Promise<void> {
+    if (available("search.index-status")) {
+      const outcome = await call<IndexStatus>("search.index-status", withProject({}));
+      index = outcome.data ?? null;
+    }
+  }
+
+  async function runSearch(): Promise<void> {
+    const query = input.trim();
+    if (query === "") {
+      return;
+    }
+    loading = true;
+    const cross = crossAvailable && allProjects;
+    const params = { query, limit, ...(cross ? { all_projects: true } : {}) };
+    const outcome = await call<SearchText>("search.text", cross ? params : withProject(params));
+    loading = false;
+    // 部分成功（PARTIAL）时既有结果也有错误：两样都显示。
+    error = outcome.ok ? null : (outcome.error ?? null);
+    if (outcome.data) {
+      result = outcome.data;
+      searched = query;
+      void loadNames(outcome.data.hits);
+    }
+  }
+
+  async function loadNames(hits: SearchHit[]): Promise<void> {
+    const wanted = [...new Map(hits.map((hit) => [`${hit.project_id}/${hit.document_id}`, hit])).values()].filter(
+      (hit) => names[`${hit.project_id}/${hit.document_id}`] === undefined,
+    );
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < wanted.length) {
+        const hit = wanted[next];
+        next += 1;
+        if (!hit) {
+          continue;
+        }
+        const outcome = await call<DocDetail>("doc.show", { document: hit.document_id, project: hit.project_id });
+        const doc = outcome.data?.document;
+        names[`${hit.project_id}/${hit.document_id}`] = doc ? DOCUMENT_TYPE.name(doc) || t("docs.note.untitled") : hit.document_id;
+      }
+    };
+    await Promise.all(Array.from({ length: 6 }, worker));
+  }
+
+  function submit(event: SubmitEvent): void {
+    event.preventDefault();
+    const query = input.trim();
+    if (query === "") {
+      return;
+    }
+    limit = LIMIT_STEP;
+    // 检索词写进路由（不进历史）：从阅读器后退回来时还在。
+    replaceRoute({ page: "search", query, ...(allProjects && crossAvailable ? { allProjects: true } : {}) });
+    void runSearch();
+  }
+
+  function showMore(): void {
+    limit = Math.min(limit + LIMIT_STEP, LIMIT_MAX);
+    void runSearch();
+  }
+
+  async function runIndex(mode: "continue" | "retry_failed" | "rebuild"): Promise<void> {
+    indexBusy = true;
+    indexError = null;
+    indexNote = "";
+    const params = mode === "rebuild" ? { rebuild: true } : mode === "retry_failed" ? { retry_failed: true } : {};
+    const outcome = await call<IndexRun>("search.index-run", withProject(params));
+    indexBusy = false;
+    if (outcome.data) {
+      index = outcome.data.index;
+      indexNote =
+        outcome.data.remaining > 0
+          ? t("search.index.run.partial", { indexed: outcome.data.indexed, remaining: outcome.data.remaining })
+          : t("search.index.run.done", { indexed: outcome.data.indexed });
+    }
+    if (!outcome.ok) {
+      indexError = outcome.error ?? null;
+    }
+    await loadIndex();
+    if (searched !== "") {
+      await runSearch();
+    }
+  }
+
+  function locationText(hit: SearchHit): string {
+    const parts: string[] = [];
+    const locator = hit.locator;
+    const location = hit.location;
+    if (locator?.member) {
+      parts.push(t("search.loc.member", { member: locator.member }));
+    }
+    if (locator?.sheet) {
+      parts.push(t("search.loc.sheet", { sheet: locator.sheet }));
+    }
+    if (locator?.cell) {
+      parts.push(t("search.loc.cell", { cell: locator.cell }));
+    }
+    if (locator?.slide) {
+      parts.push(t("search.loc.slide", { slide: locator.slide }));
+    }
+    const page = locator?.page ?? (location.type === "block" ? location.page : null);
+    if (page) {
+      parts.push(t("search.loc.page", { page }));
+    }
+    const lineStart = locator?.line_start ?? (location.type === "block" ? location.line_start : null);
+    const lineEnd = locator?.line_end ?? (location.type === "block" ? location.line_end : null);
+    if (lineStart) {
+      parts.push(
+        lineEnd && lineEnd !== lineStart ? t("search.loc.lines", { start: lineStart, end: lineEnd }) : t("search.loc.line", { line: lineStart }),
+      );
+    }
+    if (parts.length === 0 && location.type === "block") {
+      parts.push(t("search.loc.block", { seq: location.block_seq + 1 }));
+    }
+    return parts.join(" · ");
+  }
+
+  function projectName(id: string): string {
+    const project = app.projects.find((entry) => entry.id === id);
+    return project ? (project.short_name ?? project.company_name ?? project.project_name ?? id) : id;
+  }
+
+  async function open(hit: SearchHit): Promise<void> {
+    if (hit.project_id !== app.currentId) {
+      const switched = await switchProject(hit.project_id);
+      if (!switched.ok) {
+        error = switched.error ?? null;
+        return;
+      }
+    }
+    const at =
+      hit.kind === "body" && hit.location.type === "block"
+        ? { generation: hit.location.generation, seq: hit.location.block_seq, query: searched }
+        : hit.kind === "note_text"
+          ? { query: searched }
+          : undefined;
+    // 文件名与来源的命中：打开文档、展开检视器（出处在那里）。
+    if (hit.kind === "file_name" || hit.kind === "source") {
+      setInspectorOpen(true);
+    }
+    navigate({ page: "docs", filters: {}, doc: hit.document_id, ...(at ? { at } : {}) });
+  }
+
+  void loadIndex();
+  $effect(() => {
+    inputEl?.focus();
+  });
+</script>
+
+<div class="panel-page search-page">
+  <h1>{t("search.title")}</h1>
+  <form class="search-form" onsubmit={submit}>
+    <input
+      bind:this={inputEl}
+      type="search"
+      class="wide-input search-input"
+      bind:value={input}
+      maxlength={256}
+      placeholder={t("search.placeholder")}
+      aria-label={t("search.title")}
+    />
+    <button type="submit" class="primary" disabled={loading || input.trim() === ""}><Icon name="search" size={16} /> {t("search.run")}</button>
+  </form>
+  <div class="muted">{t("search.syntax")}</div>
+  {#if crossAvailable}
+    <label class="inline">
+      <input type="checkbox" bind:checked={allProjects} />
+      <span>{t("search.all.projects")}</span>
+    </label>
+  {/if}
+
+  {#if indexAttention && index}
+    <div class="box warn search-index">
+      <div>
+        {#if index.state !== "ready" || index.pending > 0}{label("search.index.state", index.state)}{/if}{#if index.pending > 0}{t("search.index.pending", { count: index.pending })}{/if}{#if index.failed > 0}{t("search.index.failed", { count: index.failed })}{/if}
+      </div>
+      {#if available("search.index-run")}
+        <div class="row">
+          {#if index.state === "incompatible"}
+            <button type="button" disabled={indexBusy} onclick={() => runIndex("rebuild")}>{t("search.index.rebuild")}</button>
+          {:else}
+            {#if index.state !== "ready" || index.pending > 0}
+              <button type="button" disabled={indexBusy} onclick={() => runIndex("continue")}>{t("search.index.run")}</button>
+            {/if}
+            {#if index.failed > 0}
+              <button type="button" disabled={indexBusy} onclick={() => runIndex("retry_failed")}>{t("search.index.retry")}</button>
+            {/if}
+          {/if}
+          {#if indexBusy}<span class="muted">{t("search.index.running")}</span>{/if}
+        </div>
+        {#if projectArchived()}<div class="muted">{t("search.index.archived")}</div>{/if}
+      {/if}
+    </div>
+  {/if}
+  {#if indexNote}<div class="muted">{indexNote}</div>{/if}
+  <ErrorBox error={indexError} />
+  <ErrorBox {error} />
+
+  {#if loading && !result}
+    <div class="muted">{t("search.loading")}</div>
+  {/if}
+
+  {#if result}
+    {#each gaps as gap (gap.project_id)}
+      <div class="box warn">
+        {#if result.scope !== "project"}<span class="tag"><SafeText value={projectName(gap.project_id)} /></span>{/if}
+        {label("search.gap", gap.state)}
+        {#if gap.budget && gap.state !== "budget"}{t("search.gap.budget")}{/if}
+      </div>
+    {/each}
+    {#if masked}<div class="box">{t("search.masked")}</div>{/if}
+    {#if noIr}<div class="muted">{t("search.no.ir")}</div>{/if}
+
+    <div class="search-summary muted">
+      {#if result.hits.length === 0 && searchedAny}
+        {t("search.empty")}
+      {:else}
+        {t("search.count", { hits: result.hits.length, docs: groups.length })}
+        {#if result.more}{t("search.more.exists")}{/if}
+      {/if}
+      {#if result.truncated}{t("search.truncated")}{/if}
+      {#if result.not_visited_projects > 0}{t("search.not.visited", { count: result.not_visited_projects })}{/if}
+    </div>
+
+    {#each groups as group (group.key)}
+      <section class="card search-group">
+        <div class="card-head">
+          <h2 class="search-doc">
+            <Icon name="docs" size={16} />
+            <SafeText value={names[group.key] ?? t("app.loading")} />
+          </h2>
+          {#if result.scope !== "project"}<span class="tag"><SafeText value={projectName(group.project)} /></span>{/if}
+        </div>
+        {#each group.hits as hit, position (position)}
+          {@const parts = excerptParts(hit)}
+          <button type="button" class="search-hit" onclick={() => open(hit)}>
+            <span class="search-hit-meta muted">
+              <span class="tag">{label("search.kind", hit.kind)}</span>
+              {#if hit.field !== "text" && hit.field !== "note_text" && hit.field !== "file_name"}<span>{label("search.field", hit.field)}</span>{/if}
+              <span>{locationText(hit)}</span>
+            </span>
+            {#if parts}
+              <span class="search-excerpt reading">
+                {#if hit.excerpt?.cut_before}…{/if}<SafeText value={parts.before} mode="content" />{#if parts.match !== ""}<mark class="find"><SafeText value={parts.match} mode="content" /></mark>{/if}<SafeText value={parts.after} mode="content" />{#if hit.excerpt?.cut_after}…{/if}
+              </span>
+            {:else if hit.masked}
+              <span class="muted">{t("search.hit.masked")}</span>
+            {/if}
+          </button>
+        {/each}
+      </section>
+    {/each}
+
+    {#if result.more && limit < LIMIT_MAX}
+      <button type="button" disabled={loading} onclick={showMore}>{t("search.more")}</button>
+    {:else if result.more}
+      <div class="muted">{t("search.more.cap", { limit: LIMIT_MAX })}</div>
+    {/if}
+  {:else if !loading && searched === ""}
+    <div class="empty">{t("search.start")}</div>
+  {/if}
+</div>

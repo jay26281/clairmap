@@ -330,7 +330,7 @@
   <section class="detail-pane">
     {#if selected}
       {#key selected}
-        <DocView id={selected} onClose={stacked ? closeDoc : undefined} />
+        <DocView id={selected} onClose={stacked ? closeDoc : undefined} at={route?.at} />
       {/key}
     {:else}
       <div class="empty center">{t("docs.select")}</div>
