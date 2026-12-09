@@ -63,6 +63,9 @@ clap = { version = "4", default-features = false, features = [
 regex = "1"
 regex-syntax = "0.8"
 aho-corasick = "1"
+# 规则正则的编译走 regex-automata 的 meta 引擎（`regex` 1.13 内部包的就是它，版本随 `regex` 锁在同一个 0.4.x；MIT OR Apache-2.0）：
+# 从已经解析好的 HIR 编译（一条正则只解析一次），并读编译结果的 memory_usage 做用户包的预算。只在 clairmap-rules 里使用。
+regex-automata = "0.4"
 # 域名 IDN（UTS-46，ADR-0039 D95 第 7 点）：只在 clairmap-rules 里使用；idna_adapter 钉在 unicode-rs 后端，不引入 ICU4X。
 idna = "1"
 idna_adapter = "=1.1.0"
@@ -160,6 +163,10 @@ kamadak-exif = "0.6"
 hayro = "=0.9.0"
 hayro-interpret = "=0.9.0"
 hayro-syntax = "=0.9.0"
+# YARA 分类（clairmap.yara，ADR-0039 D92；裁决 V1 的落点 B）：boreal 1.4.0（MIT OR Apache-2.0，纯 Rust，解释执行、不生成代码、
+# 不起线程、没有 C 依赖）。锁定精确版本（`=`）：升级要重做沙箱里的系统调用核对与许可证审计。关掉缺省特性：M1 只开 YARA 语言
+# 本身，不开任何模块（object、hash 等）。只进 clairmap-worker（WORKER_ONLY_PARSERS 把关），只在 `kinds/yara/engine/` 里使用。
+boreal = { version = "=1.4.0", default-features = false }
 # 模型服务的 HTTPS（ADR-0041 D107；LLM-001、LLM-002）：只在 clairmap-core 的 modules/llm/ 下使用（xtask R15 把关），
 # 适配层与 worker 不得依赖。rustls 关掉缺省特性（缺省的 aws-lc-rs 要 CMake 与 NASM），只开 ring 后端、std 与 TLS 1.2；
 # 不开 logging（不引入 log）。信任锚取操作系统的证书库（rustls-native-certs：Linux 读系统证书文件，Windows 读证书存储，

@@ -384,7 +384,7 @@ mod tests {
         let (contract, _) = builtin();
         let (doc, credential_kind) = doc_attributes();
         assert!(doc.len() >= 140, "文档 2.4 的属性数：{}", doc.len());
-        assert_eq!(credential_kind.len(), 29, "credential_kind 封闭词表");
+        assert_eq!(credential_kind.len(), 30, "credential_kind 封闭词表");
         let find = |entity_type: Option<EntityType>,
                     name: &str|
          -> Option<&clairmap_contracts::dictionary::VocabAttribute> {

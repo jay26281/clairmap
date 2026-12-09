@@ -1,8 +1,2532 @@
 # 内置词典（ADR-0039 D97）：敏感路径。
-# 步骤 0 的占位内容：空词典；词条由 s8-b2（排除表由 s8-b3）填写。
+#
+# `key` 是路径模式：目录以斜杠结尾（比较时反斜杠当正斜杠、大小写保留），`*` 匹配一段目录名；`value` 是说明。
+# 命中时匹配键 `sensitive_path` 给出命中的路径模式。规范值与提及 ID 不依赖本词典（D97 第 4 点）。
+# 客户自己的敏感路径（配置文件、备份目录）用 `dict import --project` 导入项目层。
 format_version = 1
 id = "clairmap.sensitive-path"
 name = "内置敏感路径"
 version = "1.0.0"
 kind = "sensitive_path"
-entries = []
+description = "口令文件、私钥、凭据、备份、管理后台等常见敏感路径；事实性数据，无许可证要求"
+case_insensitive = false
+
+[[entries]]
+key = "/etc/shadow"
+value = "Linux 口令影子文件"
+
+[[entries]]
+key = "/etc/passwd"
+value = "Linux 账户文件"
+
+[[entries]]
+key = "/etc/sudoers"
+value = "sudo 策略"
+
+[[entries]]
+key = "/etc/ssh/sshd_config"
+value = "SSH 服务配置"
+
+[[entries]]
+key = "/etc/ssh/ssh_config"
+value = "SSH 客户端配置"
+
+[[entries]]
+key = "/etc/ssh/"
+value = "SSH 主机密钥与配置目录"
+
+[[entries]]
+key = "/etc/ssl/private/"
+value = "TLS 私钥目录"
+
+[[entries]]
+key = "/etc/pki/"
+value = "证书与私钥目录"
+
+[[entries]]
+key = "/etc/security/"
+value = "安全策略目录"
+
+[[entries]]
+key = "/etc/crontab"
+value = "定时任务"
+
+[[entries]]
+key = "/etc/fstab"
+value = "挂载表"
+
+[[entries]]
+key = "/etc/hosts"
+value = "主机表"
+
+[[entries]]
+key = "/etc/hosts.equiv"
+value = "远程信任主机"
+
+[[entries]]
+key = "/etc/profile"
+value = "登录环境脚本"
+
+[[entries]]
+key = "/etc/rc.local"
+value = "启动脚本"
+
+[[entries]]
+key = "/etc/anacrontab"
+value = "定时任务"
+
+[[entries]]
+key = "/etc/nginx/"
+value = "nginx 配置目录"
+
+[[entries]]
+key = "/etc/apache2/"
+value = "Apache 配置目录"
+
+[[entries]]
+key = "/etc/httpd/"
+value = "Apache 配置目录"
+
+[[entries]]
+key = "/etc/my.cnf"
+value = "MySQL 配置"
+
+[[entries]]
+key = "/etc/mysql/"
+value = "MySQL 配置目录"
+
+[[entries]]
+key = "/etc/postgresql/"
+value = "PostgreSQL 配置目录"
+
+[[entries]]
+key = "/etc/redis/"
+value = "Redis 配置目录"
+
+[[entries]]
+key = "/etc/mongod.conf"
+value = "MongoDB 配置"
+
+[[entries]]
+key = "/etc/docker/"
+value = "Docker 配置目录"
+
+[[entries]]
+key = "/etc/kubernetes/"
+value = "Kubernetes 配置目录"
+
+[[entries]]
+key = "/etc/openvpn/"
+value = "OpenVPN 配置目录"
+
+[[entries]]
+key = "/etc/wireguard/"
+value = "WireGuard 配置目录"
+
+[[entries]]
+key = "/etc/ipsec.conf"
+value = "IPsec 配置"
+
+[[entries]]
+key = "/etc/ipsec.secrets"
+value = "IPsec 预共享密钥"
+
+[[entries]]
+key = "/etc/squid/"
+value = "Squid 代理配置目录"
+
+[[entries]]
+key = "/etc/bind/"
+value = "BIND 配置目录"
+
+[[entries]]
+key = "/etc/named.conf"
+value = "BIND 配置"
+
+[[entries]]
+key = "/etc/samba/"
+value = "Samba 配置目录"
+
+[[entries]]
+key = "/etc/smb.conf"
+value = "Samba 配置"
+
+[[entries]]
+key = "/etc/vsftpd/"
+value = "FTP 配置目录"
+
+[[entries]]
+key = "/etc/proxychains.conf"
+value = "代理链配置"
+
+[[entries]]
+key = "/etc/tor/"
+value = "Tor 配置目录"
+
+[[entries]]
+key = "/boot/grub/grub.cfg"
+value = "引导配置"
+
+[[entries]]
+key = "/boot/grub2/grub.cfg"
+value = "引导配置"
+
+[[entries]]
+key = "/root/.ssh/"
+value = "root 的 SSH 目录"
+
+[[entries]]
+key = "/root/.ssh/id_rsa"
+value = "root 的 SSH 私钥"
+
+[[entries]]
+key = "/root/.ssh/authorized_keys"
+value = "root 的授权公钥"
+
+[[entries]]
+key = "/root/.ssh/known_hosts"
+value = "root 的已知主机"
+
+[[entries]]
+key = "/root/.bash_history"
+value = "root 的命令历史"
+
+[[entries]]
+key = "/root/.mysql_history"
+value = "MySQL 命令历史"
+
+[[entries]]
+key = "/root/.wget-hsts"
+value = "wget 记录"
+
+[[entries]]
+key = "/root/.gitconfig"
+value = "Git 配置"
+
+[[entries]]
+key = "/root/.npmrc"
+value = "npm 配置（可含令牌）"
+
+[[entries]]
+key = "/root/.docker/config.json"
+value = "Docker 登录凭据"
+
+[[entries]]
+key = "/root/.kube/config"
+value = "Kubernetes 访问凭据"
+
+[[entries]]
+key = "/root/.aws/credentials"
+value = "AWS 凭据文件"
+
+[[entries]]
+key = "/root/.aws/config"
+value = "AWS 配置"
+
+[[entries]]
+key = "/root/.boto"
+value = "Boto 凭据"
+
+[[entries]]
+key = "/root/.netrc"
+value = "网络凭据文件"
+
+[[entries]]
+key = "/root/.pgpass"
+value = "PostgreSQL 口令文件"
+
+[[entries]]
+key = "/root/.git-credentials"
+value = "Git 凭据文件"
+
+[[entries]]
+key = "/root/.config/gcloud/"
+value = "GCloud 凭据目录"
+
+[[entries]]
+key = "/root/.azure/"
+value = "Azure CLI 凭据目录"
+
+[[entries]]
+key = "/root/.aliyun/config.json"
+value = "阿里云 CLI 配置"
+
+[[entries]]
+key = "/root/.tccli/"
+value = "腾讯云 CLI 配置目录"
+
+[[entries]]
+key = "/root/.claude/"
+value = "Claude 配置目录"
+
+[[entries]]
+key = "/root/.openai/"
+value = "OpenAI 配置目录"
+
+[[entries]]
+key = "/root/.config/hub"
+value = "GitHub Hub 配置"
+
+[[entries]]
+key = "/home/"
+value = "用户主目录"
+
+[[entries]]
+key = "/home/*/.ssh/"
+value = "用户的 SSH 目录"
+
+[[entries]]
+key = "/home/*/.ssh/id_rsa"
+value = "用户的 SSH 私钥"
+
+[[entries]]
+key = "/home/*/.ssh/authorized_keys"
+value = "用户的授权公钥"
+
+[[entries]]
+key = "/home/*/.bash_history"
+value = "用户的命令历史"
+
+[[entries]]
+key = "/home/*/.git-credentials"
+value = "用户的 Git 凭据"
+
+[[entries]]
+key = "/home/*/.netrc"
+value = "用户的网络凭据"
+
+[[entries]]
+key = "/home/*/.docker/config.json"
+value = "用户的 Docker 登录凭据"
+
+[[entries]]
+key = "/home/*/.kube/config"
+value = "用户的 Kubernetes 访问凭据"
+
+[[entries]]
+key = "/home/*/.aws/credentials"
+value = "用户的 AWS 凭据"
+
+[[entries]]
+key = "/home/*/.pgpass"
+value = "用户的 PostgreSQL 口令文件"
+
+[[entries]]
+key = "/home/*/.config/gcloud/"
+value = "用户的 GCloud 凭据"
+
+[[entries]]
+key = "/home/*/.local/share/jupyter/"
+value = "Jupyter 配置"
+
+[[entries]]
+key = "/var/log/auth.log"
+value = "认证日志"
+
+[[entries]]
+key = "/var/log/secure"
+value = "认证日志"
+
+[[entries]]
+key = "/var/log/btmp"
+value = "失败登录记录"
+
+[[entries]]
+key = "/var/log/wtmp"
+value = "登录记录"
+
+[[entries]]
+key = "/var/log/lastlog"
+value = "最近登录记录"
+
+[[entries]]
+key = "/var/log/httpd/"
+value = "Apache 日志目录"
+
+[[entries]]
+key = "/var/log/nginx/"
+value = "nginx 日志目录"
+
+[[entries]]
+key = "/var/log/audit/"
+value = "审计日志目录"
+
+[[entries]]
+key = "/var/log/journal/"
+value = "systemd 日志目录"
+
+[[entries]]
+key = "/var/log/messages"
+value = "系统日志"
+
+[[entries]]
+key = "/var/log/syslog"
+value = "系统日志"
+
+[[entries]]
+key = "/var/log/maillog"
+value = "邮件日志"
+
+[[entries]]
+key = "/var/log/cron"
+value = "定时任务日志"
+
+[[entries]]
+key = "/var/log/mysql/"
+value = "MySQL 日志目录"
+
+[[entries]]
+key = "/var/log/postgresql/"
+value = "PostgreSQL 日志目录"
+
+[[entries]]
+key = "/var/log/mongodb/"
+value = "MongoDB 日志目录"
+
+[[entries]]
+key = "/var/log/redis/"
+value = "Redis 日志目录"
+
+[[entries]]
+key = "/var/log/tomcat/"
+value = "Tomcat 日志目录"
+
+[[entries]]
+key = "/var/log/elasticsearch/"
+value = "Elasticsearch 日志目录"
+
+[[entries]]
+key = "/var/log/kibana/"
+value = "Kibana 日志目录"
+
+[[entries]]
+key = "/var/log/zabbix/"
+value = "Zabbix 日志目录"
+
+[[entries]]
+key = "/var/log/wpa_supplicant.log"
+value = "无线网络日志"
+
+[[entries]]
+key = "/var/log/dpkg.log"
+value = "软件包日志"
+
+[[entries]]
+key = "/var/log/yum.log"
+value = "软件包日志"
+
+[[entries]]
+key = "/var/lib/mysql/"
+value = "MySQL 数据目录"
+
+[[entries]]
+key = "/var/lib/pgsql/"
+value = "PostgreSQL 数据目录"
+
+[[entries]]
+key = "/var/lib/mongodb/"
+value = "MongoDB 数据目录"
+
+[[entries]]
+key = "/var/lib/redis/"
+value = "Redis 数据目录"
+
+[[entries]]
+key = "/var/lib/docker/"
+value = "Docker 数据目录"
+
+[[entries]]
+key = "/var/spool/cron/"
+value = "用户定时任务"
+
+[[entries]]
+key = "/etc/cron.d/"
+value = "定时任务片段"
+
+[[entries]]
+key = "/var/www/"
+value = "Web 根目录"
+
+[[entries]]
+key = "/var/www/html/"
+value = "Web 站点目录"
+
+[[entries]]
+key = "/var/www/.env"
+value = "站点环境变量文件"
+
+[[entries]]
+key = "/var/backups/"
+value = "备份目录"
+
+[[entries]]
+key = "/var/backups/shadow.bak"
+value = "影子文件备份"
+
+[[entries]]
+key = "/var/backups/passwd.bak"
+value = "账户文件备份"
+
+[[entries]]
+key = "/proc/self/environ"
+value = "进程环境变量"
+
+[[entries]]
+key = "/proc/self/cmdline"
+value = "进程命令行"
+
+[[entries]]
+key = "/run/secrets/"
+value = "容器密钥目录"
+
+[[entries]]
+key = "/srv/ftp/"
+value = "FTP 目录"
+
+[[entries]]
+key = "/usr/local/etc/"
+value = "本地软件配置目录"
+
+[[entries]]
+key = "/usr/local/nginx/conf/"
+value = "nginx 配置目录"
+
+[[entries]]
+key = "/opt/"
+value = "第三方软件目录"
+
+[[entries]]
+key = "/opt/ldap/"
+value = "LDAP 配置目录"
+
+[[entries]]
+key = "/opt/zimbra/"
+value = "Zimbra 邮件系统目录"
+
+[[entries]]
+key = "/opt/splunk/"
+value = "Splunk 目录"
+
+[[entries]]
+key = "/opt/elasticsearch/"
+value = "Elasticsearch 目录"
+
+[[entries]]
+key = "/tmp/"
+value = "临时目录（可含敏感临时文件）"
+
+[[entries]]
+key = "/dev/shm/"
+value = "共享内存目录"
+
+[[entries]]
+key = "/lost+found/"
+value = "文件系统恢复目录"
+
+[[entries]]
+key = "~/.ssh/"
+value = "用户的 SSH 目录"
+
+[[entries]]
+key = "~/.ssh/id_rsa"
+value = "用户的 SSH 私钥"
+
+[[entries]]
+key = "~/.ssh/id_ed25519"
+value = "用户的 SSH 私钥"
+
+[[entries]]
+key = "~/.ssh/id_ecdsa"
+value = "用户的 SSH 私钥"
+
+[[entries]]
+key = "~/.ssh/id_dsa"
+value = "用户的 SSH 私钥"
+
+[[entries]]
+key = "~/.ssh/authorized_keys"
+value = "用户的授权公钥"
+
+[[entries]]
+key = "~/.ssh/known_hosts"
+value = "用户的已知主机"
+
+[[entries]]
+key = "~/.ssh/config"
+value = "用户的 SSH 配置"
+
+[[entries]]
+key = "~/.bash_history"
+value = "用户的命令历史"
+
+[[entries]]
+key = "~/.bashrc"
+value = "用户的 shell 配置"
+
+[[entries]]
+key = "~/.profile"
+value = "用户的环境配置"
+
+[[entries]]
+key = "~/.viminfo"
+value = "Vim 历史"
+
+[[entries]]
+key = "~/.lesshst"
+value = "less 历史"
+
+[[entries]]
+key = "~/.python_history"
+value = "Python 历史"
+
+[[entries]]
+key = "~/.psql_history"
+value = "psql 历史"
+
+[[entries]]
+key = "~/.sqlite_history"
+value = "sqlite 历史"
+
+[[entries]]
+key = "~/.mysql_history"
+value = "MySQL 命令历史"
+
+[[entries]]
+key = "~/.rediscli_history"
+value = "Redis 命令历史"
+
+[[entries]]
+key = "~/.gitconfig"
+value = "Git 配置"
+
+[[entries]]
+key = "~/.git-credentials"
+value = "Git 凭据文件"
+
+[[entries]]
+key = "~/.netrc"
+value = "网络凭据文件"
+
+[[entries]]
+key = "~/.npmrc"
+value = "npm 配置（可含令牌）"
+
+[[entries]]
+key = "~/.yarnrc.yml"
+value = "Yarn 配置（可含令牌）"
+
+[[entries]]
+key = "~/.pypirc"
+value = "PyPI 凭据"
+
+[[entries]]
+key = "~/.gem/credentials"
+value = "RubyGems 凭据"
+
+[[entries]]
+key = "~/.docker/config.json"
+value = "Docker 登录凭据"
+
+[[entries]]
+key = "~/.kube/config"
+value = "Kubernetes 访问凭据"
+
+[[entries]]
+key = "~/.aws/credentials"
+value = "AWS 凭据文件"
+
+[[entries]]
+key = "~/.aws/config"
+value = "AWS 配置"
+
+[[entries]]
+key = "~/.azure/"
+value = "Azure CLI 凭据目录"
+
+[[entries]]
+key = "~/.config/gcloud/"
+value = "GCloud 凭据目录"
+
+[[entries]]
+key = "~/.config/gh/hosts.yml"
+value = "GitHub CLI 凭据"
+
+[[entries]]
+key = "~/.aliyun/config.json"
+value = "阿里云 CLI 配置"
+
+[[entries]]
+key = "~/.tccli/"
+value = "腾讯云 CLI 配置目录"
+
+[[entries]]
+key = "~/.vault-token"
+value = "Vault 令牌"
+
+[[entries]]
+key = "~/.terraformrc"
+value = "Terraform 配置（可含令牌）"
+
+[[entries]]
+key = "~/.curlrc"
+value = "curl 配置（可含凭据）"
+
+[[entries]]
+key = "~/.wgetrc"
+value = "wget 配置（可含凭据）"
+
+[[entries]]
+key = "~/.zsh_history"
+value = "Zsh 命令历史"
+
+[[entries]]
+key = "~/.fish_history"
+value = "Fish 命令历史"
+
+[[entries]]
+key = "~/.local/share/fish/fish_history"
+value = "Fish 命令历史"
+
+[[entries]]
+key = "~/.gnupg/"
+value = "GnuPG 密钥目录"
+
+[[entries]]
+key = "~/.password-store/"
+value = "pass 口令库"
+
+[[entries]]
+key = "~/.config/Bitwarden/"
+value = "Bitwarden 桌面数据"
+
+[[entries]]
+key = "~/.config/1Password/"
+value = "1Password 数据"
+
+[[entries]]
+key = "~/.keepassx/"
+value = "KeePassX 数据"
+
+[[entries]]
+key = "~/.config/keepassxc/"
+value = "KeePassXC 数据"
+
+[[entries]]
+key = "~/.thunderbird/"
+value = "Thunderbird 配置（含口令）"
+
+[[entries]]
+key = "~/.mozilla/firefox/"
+value = "Firefox 配置（含口令）"
+
+[[entries]]
+key = "~/.config/google-chrome/"
+value = "Chrome 配置（含口令）"
+
+[[entries]]
+key = "~/.config/Signal/"
+value = "Signal 数据"
+
+[[entries]]
+key = "~/.config/discord/"
+value = "Discord 数据"
+
+[[entries]]
+key = "~/.config/Slack/"
+value = "Slack 数据"
+
+[[entries]]
+key = "~/.m2/settings.xml"
+value = "Maven 配置（可含仓库凭据）"
+
+[[entries]]
+key = "~/.gradle/gradle.properties"
+value = "Gradle 配置（可含凭据）"
+
+[[entries]]
+key = "~/.cargo/credentials"
+value = "Cargo 凭据"
+
+[[entries]]
+key = "~/.cabal/config"
+value = "Cabal 配置（可含凭据）"
+
+[[entries]]
+key = "~/.condarc"
+value = "Conda 配置（可含令牌）"
+
+[[entries]]
+key = "~/.config/pip/pip.conf"
+value = "pip 配置（可含令牌）"
+
+[[entries]]
+key = "~/.config/htop/htoprc"
+value = "htop 配置"
+
+[[entries]]
+key = "/.env"
+value = "站点环境变量文件"
+
+[[entries]]
+key = "/.env.local"
+value = "站点环境变量文件"
+
+[[entries]]
+key = "/.env.production"
+value = "站点环境变量文件"
+
+[[entries]]
+key = "/.git/config"
+value = "Git 仓库配置"
+
+[[entries]]
+key = "/.git/HEAD"
+value = "Git 仓库 HEAD"
+
+[[entries]]
+key = "/.git/"
+value = "Git 仓库目录"
+
+[[entries]]
+key = "/.svn/entries"
+value = "Subversion 仓库条目"
+
+[[entries]]
+key = "/.svn/"
+value = "Subversion 仓库目录"
+
+[[entries]]
+key = "/.hg/"
+value = "Mercurial 仓库目录"
+
+[[entries]]
+key = "/.DS_Store"
+value = "macOS 目录元数据"
+
+[[entries]]
+key = "/.htaccess"
+value = "Apache 访问控制"
+
+[[entries]]
+key = "/.htpasswd"
+value = "Apache 口令文件"
+
+[[entries]]
+key = "/.gitlab-ci.yml"
+value = "GitLab CI 配置（可含令牌）"
+
+[[entries]]
+key = "/.travis.yml"
+value = "Travis CI 配置"
+
+[[entries]]
+key = "/.github/workflows/"
+value = "GitHub Actions 配置目录"
+
+[[entries]]
+key = "/web.config"
+value = "IIS 配置"
+
+[[entries]]
+key = "/crossdomain.xml"
+value = "Flash 跨域策略"
+
+[[entries]]
+key = "/clientaccesspolicy.xml"
+value = "Silverlight 跨域策略"
+
+[[entries]]
+key = "/phpinfo.php"
+value = "PHP 环境信息"
+
+[[entries]]
+key = "/info.php"
+value = "PHP 环境信息"
+
+[[entries]]
+key = "/test.php"
+value = "测试脚本"
+
+[[entries]]
+key = "/adminer.php"
+value = "Adminer 数据库管理"
+
+[[entries]]
+key = "/wp-config.php"
+value = "WordPress 配置（含数据库口令）"
+
+[[entries]]
+key = "/wp-config.php.bak"
+value = "WordPress 配置备份"
+
+[[entries]]
+key = "/wp-login.php"
+value = "WordPress 登录页"
+
+[[entries]]
+key = "/xmlrpc.php"
+value = "WordPress XML-RPC 接口"
+
+[[entries]]
+key = "/configuration.php"
+value = "Joomla 配置"
+
+[[entries]]
+key = "/sites/default/settings.php"
+value = "Drupal 配置"
+
+[[entries]]
+key = "/config/database.php"
+value = "CakePHP 数据库配置"
+
+[[entries]]
+key = "/app/config/parameters.yml"
+value = "Symfony 参数配置"
+
+[[entries]]
+key = "/config/app.php"
+value = "Laravel 旧版配置"
+
+[[entries]]
+key = "/.env.example"
+value = "环境变量示例"
+
+[[entries]]
+key = "/config/secrets.yml"
+value = "Rails 密钥配置"
+
+[[entries]]
+key = "/config/master.key"
+value = "Rails 主密钥"
+
+[[entries]]
+key = "/config/credentials.yml.enc"
+value = "Rails 加密凭据"
+
+[[entries]]
+key = "/storage/logs/laravel.log"
+value = "Laravel 日志"
+
+[[entries]]
+key = "/manager/html"
+value = "Tomcat 管理页"
+
+[[entries]]
+key = "/host-manager/html"
+value = "Tomcat 主机管理页"
+
+[[entries]]
+key = "/console/"
+value = "管理控制台"
+
+[[entries]]
+key = "/admin/"
+value = "管理后台"
+
+[[entries]]
+key = "/admin/config.php"
+value = "后台配置"
+
+[[entries]]
+key = "/adminer"
+value = "Adminer 数据库管理"
+
+[[entries]]
+key = "/phpmyadmin/"
+value = "phpMyAdmin"
+
+[[entries]]
+key = "/pma/"
+value = "phpMyAdmin"
+
+[[entries]]
+key = "/mysql/admin"
+value = "MySQL 管理"
+
+[[entries]]
+key = "/sqlmanager/"
+value = "SQL 管理器"
+
+[[entries]]
+key = "/administrator/"
+value = "Joomla 后台"
+
+[[entries]]
+key = "/wp-admin/"
+value = "WordPress 后台"
+
+[[entries]]
+key = "/wp-content/debug.log"
+value = "WordPress 调试日志"
+
+[[entries]]
+key = "/wp-content/uploads/"
+value = "WordPress 上传目录"
+
+[[entries]]
+key = "/backup/"
+value = "备份目录"
+
+[[entries]]
+key = "/backups/"
+value = "备份目录"
+
+[[entries]]
+key = "/db.sql"
+value = "数据库导出"
+
+[[entries]]
+key = "/dump.sql"
+value = "数据库导出"
+
+[[entries]]
+key = "/database.sql"
+value = "数据库导出"
+
+[[entries]]
+key = "/backup.sql"
+value = "数据库备份"
+
+[[entries]]
+key = "/db_backup.sql"
+value = "数据库备份"
+
+[[entries]]
+key = "/dump.tar.gz"
+value = "整站备份"
+
+[[entries]]
+key = "/backup.zip"
+value = "备份压缩包"
+
+[[entries]]
+key = "/backup.tar.gz"
+value = "备份压缩包"
+
+[[entries]]
+key = "/www.zip"
+value = "整站压缩包"
+
+[[entries]]
+key = "/web.zip"
+value = "整站压缩包"
+
+[[entries]]
+key = "/site.zip"
+value = "整站压缩包"
+
+[[entries]]
+key = "/www.rar"
+value = "整站压缩包"
+
+[[entries]]
+key = "/wwwroot.zip"
+value = "整站压缩包"
+
+[[entries]]
+key = "/dist.zip"
+value = "构建产物压缩包"
+
+[[entries]]
+key = "/release.zip"
+value = "发布包"
+
+[[entries]]
+key = "/.idea/"
+value = "JetBrains 工程目录"
+
+[[entries]]
+key = "/.idea/workspace.xml"
+value = "JetBrains 工作区"
+
+[[entries]]
+key = "/.vscode/"
+value = "VS Code 工程目录"
+
+[[entries]]
+key = "/.project"
+value = "Eclipse 工程"
+
+[[entries]]
+key = "/.settings/"
+value = "Eclipse 设置"
+
+[[entries]]
+key = "/WEB-INF/web.xml"
+value = "Java Web 配置"
+
+[[entries]]
+key = "/WEB-INF/classes/"
+value = "Java Web 类目录"
+
+[[entries]]
+key = "/META-INF/"
+value = "Java Web 元数据"
+
+[[entries]]
+key = "/actuator/"
+value = "Spring Boot Actuator"
+
+[[entries]]
+key = "/actuator/env"
+value = "Spring Boot 环境端点"
+
+[[entries]]
+key = "/actuator/heapdump"
+value = "Spring Boot 堆转储"
+
+[[entries]]
+key = "/actuator/configprops"
+value = "Spring Boot 配置端点"
+
+[[entries]]
+key = "/actuator/mappings"
+value = "Spring Boot 路由端点"
+
+[[entries]]
+key = "/v2/api-docs"
+value = "Swagger API 文档"
+
+[[entries]]
+key = "/swagger-ui.html"
+value = "Swagger UI"
+
+[[entries]]
+key = "/swagger-ui/"
+value = "Swagger UI"
+
+[[entries]]
+key = "/swagger/index.html"
+value = "Swagger UI"
+
+[[entries]]
+key = "/openapi.json"
+value = "OpenAPI 文档"
+
+[[entries]]
+key = "/api-docs"
+value = "API 文档"
+
+[[entries]]
+key = "/druid/index.html"
+value = "Druid 监控页"
+
+[[entries]]
+key = "/druid/login.html"
+value = "Druid 登录页"
+
+[[entries]]
+key = "/nacos/"
+value = "Nacos 控制台"
+
+[[entries]]
+key = "/nacos/v1/auth/login"
+value = "Nacos 登录接口"
+
+[[entries]]
+key = "/eureka/"
+value = "Eureka 控制台"
+
+[[entries]]
+key = "/consul/v1/"
+value = "Consul API"
+
+[[entries]]
+key = "/xxl-job-admin/"
+value = "XXL-Job 调度中心"
+
+[[entries]]
+key = "/sentinel/"
+value = "Sentinel 控制台"
+
+[[entries]]
+key = "/dubbo-admin/"
+value = "Dubbo 管理台"
+
+[[entries]]
+key = "/rabbitmq/"
+value = "RabbitMQ 管理页"
+
+[[entries]]
+key = "/solr/admin/"
+value = "Solr 管理页"
+
+[[entries]]
+key = "/elasticsearch/_cat/"
+value = "Elasticsearch 集群信息"
+
+[[entries]]
+key = "/elasticsearch/_nodes"
+value = "Elasticsearch 节点信息"
+
+[[entries]]
+key = "/kibana/"
+value = "Kibana"
+
+[[entries]]
+key = "/grafana/"
+value = "Grafana"
+
+[[entries]]
+key = "/zabbix/"
+value = "Zabbix"
+
+[[entries]]
+key = "/nagios/"
+value = "Nagios"
+
+[[entries]]
+key = "/cacti/"
+value = "Cacti"
+
+[[entries]]
+key = "/prometheus/graph"
+value = "Prometheus 查询页"
+
+[[entries]]
+key = "/alertmanager/"
+value = "Alertmanager"
+
+[[entries]]
+key = "/jenkins/"
+value = "Jenkins"
+
+[[entries]]
+key = "/jenkins/script"
+value = "Jenkins 脚本控制台"
+
+[[entries]]
+key = "/jenkins/credentials/"
+value = "Jenkins 凭据"
+
+[[entries]]
+key = "/hudson/"
+value = "Jenkins（旧名）"
+
+[[entries]]
+key = "/gitlab/"
+value = "GitLab"
+
+[[entries]]
+key = "/gitlab-api/"
+value = "GitLab API"
+
+[[entries]]
+key = "/gitea/"
+value = "Gitea"
+
+[[entries]]
+key = "/harbor/"
+value = "Harbor"
+
+[[entries]]
+key = "/harbor/sign-in"
+value = "Harbor 登录页"
+
+[[entries]]
+key = "/nexus/"
+value = "Nexus Repository"
+
+[[entries]]
+key = "/artifactory/"
+value = "Artifactory"
+
+[[entries]]
+key = "/sonar/"
+value = "SonarQube"
+
+[[entries]]
+key = "/jira/"
+value = "Jira"
+
+[[entries]]
+key = "/confluence/"
+value = "Confluence"
+
+[[entries]]
+key = "/bugzilla/"
+value = "Bugzilla"
+
+[[entries]]
+key = "/redmine/"
+value = "Redmine"
+
+[[entries]]
+key = "/zentao/"
+value = "禅道"
+
+[[entries]]
+key = "/phpmyadmin/index.php"
+value = "phpMyAdmin"
+
+[[entries]]
+key = "/mongo/"
+value = "Mongo Express"
+
+[[entries]]
+key = "/mongo-express/"
+value = "Mongo Express"
+
+[[entries]]
+key = "/redis-commander/"
+value = "Redis Commander"
+
+[[entries]]
+key = "/elasticsearch-head/"
+value = "Elasticsearch HEAD"
+
+[[entries]]
+key = "/couchdb/_utils/"
+value = "CouchDB 管理页"
+
+[[entries]]
+key = "/server-status"
+value = "Apache 状态页"
+
+[[entries]]
+key = "/server-info"
+value = "Apache 信息页"
+
+[[entries]]
+key = "/status"
+value = "状态页"
+
+[[entries]]
+key = "/health"
+value = "健康检查"
+
+[[entries]]
+key = "/metrics"
+value = "指标端点"
+
+[[entries]]
+key = "/debug/"
+value = "调试目录"
+
+[[entries]]
+key = "/debug/default/view"
+value = "ThinkPHP 调试页"
+
+[[entries]]
+key = "/trace"
+value = "调试跟踪"
+
+[[entries]]
+key = "/console/login"
+value = "控制台登录"
+
+[[entries]]
+key = "/system/login"
+value = "系统登录"
+
+[[entries]]
+key = "/login.action"
+value = "Struts2 登录"
+
+[[entries]]
+key = "/struts2/"
+value = "Struts2 应用"
+
+[[entries]]
+key = "/examples/"
+value = "示例应用"
+
+[[entries]]
+key = "/docs/"
+value = "文档目录"
+
+[[entries]]
+key = "/doc/"
+value = "文档目录"
+
+[[entries]]
+key = "/logs/"
+value = "日志目录"
+
+[[entries]]
+key = "/log/"
+value = "日志目录"
+
+[[entries]]
+key = "/temp/"
+value = "临时目录"
+
+[[entries]]
+key = "/upload/"
+value = "上传目录"
+
+[[entries]]
+key = "/uploads/"
+value = "上传目录"
+
+[[entries]]
+key = "/files/"
+value = "文件目录"
+
+[[entries]]
+key = "/data/"
+value = "数据目录"
+
+[[entries]]
+key = "/database/"
+value = "数据库目录"
+
+[[entries]]
+key = "/db/"
+value = "数据库目录"
+
+[[entries]]
+key = "/sql/"
+value = "SQL 目录"
+
+[[entries]]
+key = "/conf/"
+value = "配置目录"
+
+[[entries]]
+key = "/config/"
+value = "配置目录"
+
+[[entries]]
+key = "/include/config.php"
+value = "配置文件"
+
+[[entries]]
+key = "/inc/config.php"
+value = "配置文件"
+
+[[entries]]
+key = "/includes/config.php"
+value = "配置文件"
+
+[[entries]]
+key = "/inc/conn.asp"
+value = "ASP 数据库连接"
+
+[[entries]]
+key = "/conn/conn.asp"
+value = "ASP 数据库连接"
+
+[[entries]]
+key = "/conn.asp"
+value = "ASP 数据库连接"
+
+[[entries]]
+key = "/config.asp"
+value = "ASP 配置"
+
+[[entries]]
+key = "/web.config.bak"
+value = "IIS 配置备份"
+
+[[entries]]
+key = "/robots.txt"
+value = "爬虫策略（常列出后台）"
+
+[[entries]]
+key = "/sitemap.xml"
+value = "站点地图"
+
+[[entries]]
+key = "/.well-known/"
+value = "Well-known 目录"
+
+[[entries]]
+key = "/shell/"
+value = "Web Shell 常见目录"
+
+[[entries]]
+key = "/cmd.php"
+value = "可疑的命令脚本"
+
+[[entries]]
+key = "/c99.php"
+value = "Web Shell 名称"
+
+[[entries]]
+key = "/r57.php"
+value = "Web Shell 名称"
+
+[[entries]]
+key = "/b374k.php"
+value = "Web Shell 名称"
+
+[[entries]]
+key = "/china chopper"
+value = "Web Shell 名称"
+
+[[entries]]
+key = "/ice.php"
+value = "Web Shell 名称"
+
+[[entries]]
+key = "/wso.php"
+value = "Web Shell 名称"
+
+[[entries]]
+key = "/anon.php"
+value = "Web Shell 名称"
+
+[[entries]]
+key = "/x.php"
+value = "可疑的单字母脚本"
+
+[[entries]]
+key = "/1.php"
+value = "可疑的脚本"
+
+[[entries]]
+key = "/tool.php"
+value = "可疑的工具脚本"
+
+[[entries]]
+key = "/hack.php"
+value = "可疑的脚本"
+
+[[entries]]
+key = "/fx.php"
+value = "可疑的脚本"
+
+[[entries]]
+key = "/up.php"
+value = "可疑的上传脚本"
+
+[[entries]]
+key = "/upload.php"
+value = "上传脚本"
+
+[[entries]]
+key = "/editor/"
+value = "在线编辑器"
+
+[[entries]]
+key = "/kindeditor/"
+value = "在线编辑器"
+
+[[entries]]
+key = "/ueditor/"
+value = "在线编辑器"
+
+[[entries]]
+key = "/fckeditor/"
+value = "在线编辑器"
+
+[[entries]]
+key = "/ckfinder/"
+value = "文件管理器"
+
+[[entries]]
+key = "/elfinder/"
+value = "文件管理器"
+
+[[entries]]
+key = "/filemanager/"
+value = "文件管理器"
+
+[[entries]]
+key = "/kcfinder/"
+value = "文件管理器"
+
+[[entries]]
+key = "/webshell/"
+value = "Web Shell 目录"
+
+[[entries]]
+key = "/server/"
+value = "服务目录"
+
+[[entries]]
+key = "/service/"
+value = "服务目录"
+
+[[entries]]
+key = "/api/"
+value = "API 目录"
+
+[[entries]]
+key = "/rest/"
+value = "REST 接口目录"
+
+[[entries]]
+key = "/v1/"
+value = "API 版本目录"
+
+[[entries]]
+key = "/v2/"
+value = "API 版本目录"
+
+[[entries]]
+key = "/graphql"
+value = "GraphQL 端点"
+
+[[entries]]
+key = "/grpc/"
+value = "gRPC 接口"
+
+[[entries]]
+key = "/ws"
+value = "WebSocket 端点"
+
+[[entries]]
+key = "/websocket"
+value = "WebSocket 端点"
+
+[[entries]]
+key = "/.svn/wc.db"
+value = "Subversion 工作副本数据库"
+
+[[entries]]
+key = "/CVS/"
+value = "CVS 目录"
+
+[[entries]]
+key = "/composer.json"
+value = "Composer 配置"
+
+[[entries]]
+key = "/composer.lock"
+value = "Composer 锁定"
+
+[[entries]]
+key = "/package.json"
+value = "npm 配置"
+
+[[entries]]
+key = "/package-lock.json"
+value = "npm 锁定"
+
+[[entries]]
+key = "/yarn.lock"
+value = "Yarn 锁定"
+
+[[entries]]
+key = "/Gemfile"
+value = "Ruby 依赖"
+
+[[entries]]
+key = "/Gemfile.lock"
+value = "Ruby 依赖锁定"
+
+[[entries]]
+key = "/requirements.txt"
+value = "Python 依赖"
+
+[[entries]]
+key = "/Pipfile"
+value = "Python 依赖"
+
+[[entries]]
+key = "/go.mod"
+value = "Go 模块"
+
+[[entries]]
+key = "/Cargo.toml"
+value = "Rust 依赖"
+
+[[entries]]
+key = "/Cargo.lock"
+value = "Rust 依赖锁定"
+
+[[entries]]
+key = "/pom.xml"
+value = "Maven 配置"
+
+[[entries]]
+key = "/build.gradle"
+value = "Gradle 配置"
+
+[[entries]]
+key = "/Makefile"
+value = "构建脚本"
+
+[[entries]]
+key = "/Dockerfile"
+value = "容器镜像定义"
+
+[[entries]]
+key = "/docker-compose.yml"
+value = "容器编排"
+
+[[entries]]
+key = "/docker-compose.yaml"
+value = "容器编排"
+
+[[entries]]
+key = "/.dockerignore"
+value = "Docker 忽略规则"
+
+[[entries]]
+key = "/Vagrantfile"
+value = "Vagrant 配置"
+
+[[entries]]
+key = "/.gitignore"
+value = "Git 忽略规则"
+
+[[entries]]
+key = "/.gitlab-ci"
+value = "GitLab CI"
+
+[[entries]]
+key = "/Jenkinsfile"
+value = "Jenkins 流水线"
+
+[[entries]]
+key = "/.travis"
+value = "Travis CI"
+
+[[entries]]
+key = "/.circleci/"
+value = "CircleCI 配置"
+
+[[entries]]
+key = "/azure-pipelines.yml"
+value = "Azure Pipelines"
+
+[[entries]]
+key = "/bitbucket-pipelines.yml"
+value = "Bitbucket Pipelines"
+
+[[entries]]
+key = "/appveyor.yml"
+value = "AppVeyor"
+
+[[entries]]
+key = "/.github/"
+value = "GitHub 配置"
+
+[[entries]]
+key = "/.gitlab/"
+value = "GitLab 配置"
+
+[[entries]]
+key = "/terraform.tfstate"
+value = "Terraform 状态（可含密钥）"
+
+[[entries]]
+key = "/terraform.tfvars"
+value = "Terraform 变量（可含密钥）"
+
+[[entries]]
+key = "/.terraform/"
+value = "Terraform 目录"
+
+[[entries]]
+key = "/ansible.cfg"
+value = "Ansible 配置"
+
+[[entries]]
+key = "/inventory/"
+value = "Ansible 清单"
+
+[[entries]]
+key = "/k8s/"
+value = "Kubernetes 清单"
+
+[[entries]]
+key = "/kubernetes/"
+value = "Kubernetes 清单"
+
+[[entries]]
+key = "/helm/"
+value = "Helm Chart"
+
+[[entries]]
+key = "/charts/"
+value = "Helm Chart"
+
+[[entries]]
+key = "/deploy/"
+value = "部署脚本"
+
+[[entries]]
+key = "/deployment/"
+value = "部署脚本"
+
+[[entries]]
+key = "/manifests/"
+value = "清单目录"
+
+[[entries]]
+key = "/init.sh"
+value = "初始化脚本"
+
+[[entries]]
+key = "/setup.sh"
+value = "安装脚本"
+
+[[entries]]
+key = "/install.sh"
+value = "安装脚本"
+
+[[entries]]
+key = "/start.sh"
+value = "启动脚本"
+
+[[entries]]
+key = "/run.sh"
+value = "运行脚本"
+
+[[entries]]
+key = "/restart.sh"
+value = "重启脚本"
+
+[[entries]]
+key = "/deploy.sh"
+value = "部署脚本"
+
+[[entries]]
+key = "/backup.sh"
+value = "备份脚本"
+
+[[entries]]
+key = "/sync.sh"
+value = "同步脚本"
+
+[[entries]]
+key = "/cron.sh"
+value = "定时脚本"
+
+[[entries]]
+key = "/db.sql.bak"
+value = "数据库导出备份"
+
+[[entries]]
+key = "/.bak"
+value = "备份文件"
+
+[[entries]]
+key = "/.old"
+value = "旧版本文件"
+
+[[entries]]
+key = "/.swp"
+value = "Vim 交换文件"
+
+[[entries]]
+key = "/.swo"
+value = "Vim 交换文件"
+
+[[entries]]
+key = "/.swn"
+value = "Vim 交换文件"
+
+[[entries]]
+key = "C:/Windows/System32/config/SAM"
+value = "Windows 账户数据库"
+
+[[entries]]
+key = "C:/Windows/System32/config/SYSTEM"
+value = "Windows 系统配置单元"
+
+[[entries]]
+key = "C:/Windows/System32/config/SECURITY"
+value = "Windows 安全配置单元"
+
+[[entries]]
+key = "C:/Windows/repair/SAM"
+value = "Windows 账户数据库备份"
+
+[[entries]]
+key = "C:/Windows/repair/SYSTEM"
+value = "Windows 系统配置备份"
+
+[[entries]]
+key = "C:/Windows/win.ini"
+value = "Windows 旧版配置"
+
+[[entries]]
+key = "C:/Windows/system.ini"
+value = "Windows 旧版配置"
+
+[[entries]]
+key = "C:/boot.ini"
+value = "Windows 引导配置"
+
+[[entries]]
+key = "C:/Windows/Temp/"
+value = "Windows 临时目录"
+
+[[entries]]
+key = "C:/Windows/debug/"
+value = "Windows 调试目录"
+
+[[entries]]
+key = "C:/Windows/System32/GroupPolicy/"
+value = "组策略目录"
+
+[[entries]]
+key = "C:/Windows/sysvol/"
+value = "组策略卷"
+
+[[entries]]
+key = "C:/Windows/ntds/"
+value = "Active Directory 数据库目录"
+
+[[entries]]
+key = "C:/Windows/NTDS/ntds.dit"
+value = "Active Directory 数据库"
+
+[[entries]]
+key = "C:/Windows/System32/config/RegBack/"
+value = "注册表备份"
+
+[[entries]]
+key = "C:/Windows/System32/winevt/Logs/"
+value = "事件日志目录"
+
+[[entries]]
+key = "C:/Windows/System32/winevt/Logs/Security.evtx"
+value = "安全事件日志"
+
+[[entries]]
+key = "C:/Windows/System32/winevt/Logs/System.evtx"
+value = "系统事件日志"
+
+[[entries]]
+key = "C:/Windows/System32/winevt/Logs/Application.evtx"
+value = "应用事件日志"
+
+[[entries]]
+key = "C:/Windows/System32/logfiles/"
+value = "系统日志目录"
+
+[[entries]]
+key = "C:/Windows/System32/inetsrv/config/applicationHost.config"
+value = "IIS 站点配置"
+
+[[entries]]
+key = "C:/inetpub/wwwroot/"
+value = "IIS 站点目录"
+
+[[entries]]
+key = "C:/inetpub/logs/"
+value = "IIS 日志目录"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Microsoft/Credentials/"
+value = "Windows 凭据"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Microsoft/Credentials/"
+value = "Windows 凭据"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Microsoft/Protect/"
+value = "DPAPI 主密钥"
+
+[[entries]]
+key = "C:/Users/*/NTUSER.DAT"
+value = "用户注册表单元"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine/"
+value = "PowerShell 历史"
+
+[[entries]]
+key = "C:/Users/*/Documents/PowerShell/PSReadLine/"
+value = "PowerShell 历史"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Microsoft/Windows/Recent/"
+value = "最近打开的文件"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Microsoft/Windows/Network/Credentials/"
+value = "网络凭据"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Mozilla/Firefox/Profiles/"
+value = "Firefox 配置"
+
+[[entries]]
+key = "C:/Users/*/.ssh/"
+value = "用户的 SSH 目录"
+
+[[entries]]
+key = "C:/Users/*/.aws/credentials"
+value = "AWS 凭据文件"
+
+[[entries]]
+key = "C:/Users/*/.git-credentials"
+value = "Git 凭据文件"
+
+[[entries]]
+key = "C:/Users/*/_netrc"
+value = "网络凭据文件"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/.azure/"
+value = "Azure CLI 凭据"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/gcloud/"
+value = "GCloud 凭据"
+
+[[entries]]
+key = "C:/xampp/htdocs/"
+value = "XAMPP 站点目录"
+
+[[entries]]
+key = "C:/xampp/phpMyAdmin/"
+value = "phpMyAdmin"
+
+[[entries]]
+key = "C:/wamp/www/"
+value = "WAMP 站点目录"
+
+[[entries]]
+key = "C:/phpStudy/www/"
+value = "phpStudy 站点目录"
+
+[[entries]]
+key = "C:/phpstudy_pro/WWW/"
+value = "phpStudy 站点目录"
+
+[[entries]]
+key = "C:/inetpub/"
+value = "IIS 目录"
+
+[[entries]]
+key = "C:/Windows/System32/winevt/"
+value = "事件日志目录"
+
+[[entries]]
+key = "C:/Windows/Temp"
+value = "Windows 临时目录"
+
+[[entries]]
+key = "C:/Windows/Tasks/"
+value = "计划任务目录"
+
+[[entries]]
+key = "C:/Windows/System32/Tasks/"
+value = "计划任务目录"
+
+[[entries]]
+key = "C:/ProgramData/ssh/"
+value = "OpenSSH for Windows 配置目录"
+
+[[entries]]
+key = "C:/ProgramData/ssh/sshd_config"
+value = "OpenSSH for Windows 配置"
+
+[[entries]]
+key = "C:/ProgramData/docker/config/daemon.json"
+value = "Docker 配置"
+
+[[entries]]
+key = "C:/ProgramData/Microsoft/Windows/Hyper-V/"
+value = "Hyper-V 数据"
+
+[[entries]]
+key = "C:/Users/Administrator/"
+value = "管理员主目录"
+
+[[entries]]
+key = "C:/Users/Administrator/Desktop/"
+value = "管理员桌面"
+
+[[entries]]
+key = "C:/Users/Administrator/Documents/"
+value = "管理员文档"
+
+[[entries]]
+key = "C:/Users/Administrator/.ssh/id_rsa"
+value = "管理员的 SSH 私钥"
+
+[[entries]]
+key = "C:/Users/Administrator/.ssh/authorized_keys"
+value = "管理员的授权公钥"
+
+[[entries]]
+key = "C:/Users/Administrator/AppData/Roaming/Microsoft/Credentials/"
+value = "管理员凭据"
+
+[[entries]]
+key = "C:/Windows/debug/NetSetup.LOG"
+value = "网络设置日志"
+
+[[entries]]
+key = "C:/Windows/debug/sammui.log"
+value = "账户管理日志"
+
+[[entries]]
+key = "C:/Windows/Prefetch"
+value = "Windows 预读目录（痕迹）"
+
+[[entries]]
+key = "C:/Windows/schedlog.txt"
+value = "旧版计划任务日志"
+
+[[entries]]
+key = "C:/Windows/System32/config/systemprofile/.ssh/"
+value = "系统账户 SSH 目录"
+
+[[entries]]
+key = "C:/Windows/System32/inetsrv/"
+value = "IIS 目录"
+
+[[entries]]
+key = "C:/Windows/System32/inetsrv/appcmd.exe"
+value = "IIS 命令行工具"
+
+[[entries]]
+key = "C:/Windows/System32/inetsrv/config/"
+value = "IIS 配置目录"
+
+[[entries]]
+key = "C:/Windows/System32/LogFiles/WMI/"
+value = "WMI 日志"
+
+[[entries]]
+key = "C:/Windows/System32/winevt/Logs/Microsoft-Windows-PowerShell%4Operational.evtx"
+value = "PowerShell 日志"
+
+[[entries]]
+key = "C:/Windows/System32/winevt/Logs/Microsoft-Windows-TerminalServices-RemoteConnectionManager%4Operational.evtx"
+value = "远程桌面日志"
+
+[[entries]]
+key = "C:/Windows/System32/winevt/Logs/Microsoft-Windows-RemoteDesktopServices-RdpCoreTS%4Operational.evtx"
+value = "远程桌面日志"
+
+[[entries]]
+key = "C:/Windows/System32/winevt/Logs/Microsoft-Windows-Winlogon%4Operational.evtx"
+value = "登录日志"
+
+[[entries]]
+key = "C:/Windows/System32/config/BCD-Template"
+value = "引导配置模板"
+
+[[entries]]
+key = "C:/Boot/BCD"
+value = "引导配置数据"
+
+[[entries]]
+key = "C:/Windows/System32/restore/"
+value = "系统还原目录"
+
+[[entries]]
+key = "C:/System Volume Information/"
+value = "系统卷信息（还原点）"
+
+[[entries]]
+key = "C:/Recycle.Bin/"
+value = "回收站"
+
+[[entries]]
+key = "C:/$Recycle.Bin/"
+value = "回收站"
+
+[[entries]]
+key = "C:/pagefile.sys"
+value = "页面文件（可含内存中的密钥）"
+
+[[entries]]
+key = "C:/hiberfil.sys"
+value = "休眠文件（可含内存中的密钥）"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Microsoft/Windows/Temporary Internet Files/"
+value = "IE 临时文件"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Microsoft/Vault/"
+value = "凭据保险库"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Microsoft/Vault/"
+value = "凭据保险库"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Microsoft/Protect/S-1-5-18/"
+value = "系统账户 DPAPI 密钥"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Microsoft/SystemCertificates/"
+value = "证书存储"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Microsoft/Crypto/"
+value = "加密密钥"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Microsoft/Windows/Cookies/"
+value = "浏览器 Cookie"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Microsoft/Edge/User Data/Default/Cookies"
+value = "Edge Cookie"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Google/Chrome/User Data/Default/Cookies"
+value = "Chrome Cookie"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Google/Chrome/User Data/Local State"
+value = "Chrome 状态"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Google/Chrome/User Data/Default/Preferences"
+value = "Chrome 配置"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Microsoft/TokenBroker/"
+value = "令牌代理"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Microsoft/OneAuth/"
+value = "OneAuth 凭据"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Microsoft/IdentityCache/"
+value = "身份缓存"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/ConnectedDevicesPlatform/"
+value = "连接设备平台"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Microsoft/Windows/UsrClass.dat"
+value = "用户类注册表"
+
+[[entries]]
+key = "C:/Windows/System32/winevt/Logs/Microsoft-Windows-WMI-Activity%4Operational.evtx"
+value = "WMI 活动日志"
+
+[[entries]]
+key = "C:/Windows/System32/winevt/Logs/Microsoft-Windows-Sysmon%4Operational.evtx"
+value = "Sysmon 日志"
+
+[[entries]]
+key = "C:/Windows/System32/winevt/Logs/Microsoft-Windows-TaskScheduler%4Operational.evtx"
+value = "计划任务日志"
+
+[[entries]]
+key = "C:/Windows/System32/winevt/Logs/Microsoft-Windows-Bits-Client%4Operational.evtx"
+value = "BITS 日志"
+
+[[entries]]
+key = "C:/Windows/System32/winevt/Logs/Microsoft-Windows-TerminalServices-LocalSessionManager%4Operational.evtx"
+value = "终端服务日志"
+
+[[entries]]
+key = "C:/Windows/System32/config/Journal/"
+value = "注册表事务日志"
+
+[[entries]]
+key = "C:/Windows/System32/config/RegBack"
+value = "注册表备份"
+
+[[entries]]
+key = "C:/Windows/System32/config/TxR/"
+value = "注册表事务"
+
+[[entries]]
+key = "C:/Windows/CSC/"
+value = "脱机文件缓存"
+
+[[entries]]
+key = "C:/Windows/Microsoft.NET/Framework/v4.0.30319/Config/machine.config"
+value = ".NET 机器配置"
+
+[[entries]]
+key = "C:/Windows/Microsoft.NET/Framework64/v4.0.30319/Config/machine.config"
+value = ".NET 机器配置"
+
+[[entries]]
+key = "C:/Windows/System32/inetsrv/config/schema/"
+value = "IIS 架构"
+
+[[entries]]
+key = "C:/Windows/System32/inetsrv/appcmd/"
+value = "IIS 命令"
+
+[[entries]]
+key = "C:/Windows/SysWOW64/inetsrv/config/applicationHost.config"
+value = "IIS 32 位站点配置"
+
+[[entries]]
+key = "C:/Program Files/Microsoft SQL Server/MSSQL/"
+value = "SQL Server 数据目录"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/SSH/"
+value = "SSH 配置目录"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/putty/"
+value = "PuTTY 会话"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState/settings.json"
+value = "Windows Terminal 配置"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/RoamingState/"
+value = "Windows Terminal 状态"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Microsoft/VSCode/"
+value = "VS Code 数据"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Code/User/settings.json"
+value = "VS Code 配置"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Code/User/globalStorage/"
+value = "VS Code 存储"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/JetBrains/"
+value = "JetBrains 数据"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/JetBrains/"
+value = "JetBrains 配置"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Microsoft/Windows/INetCookies/"
+value = "Cookie"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Microsoft/Outlook/"
+value = "Outlook 配置（含口令）"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Microsoft/Outlook/"
+value = "Outlook 数据"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/DingTalk/"
+value = "钉钉配置"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Tencent/"
+value = "腾讯软件配置"
+
+[[entries]]
+key = "C:/Users/*/Documents/WeChat Files/"
+value = "微信数据目录"
+
+[[entries]]
+key = "C:/Users/*/Documents/xwechat_files/"
+value = "微信数据目录"
+
+[[entries]]
+key = "C:/Users/*/Documents/Tencent Files/"
+value = "QQ 数据目录"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Feishu/"
+value = "飞书配置"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/LarkShell/"
+value = "飞书配置"
+
+[[entries]]
+key = "C:/ProgramData/VMware/"
+value = "VMware 数据"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/VMware/"
+value = "VMware 配置"
+
+[[entries]]
+key = "C:/ProgramData/AnyDesk/"
+value = "AnyDesk 数据"
+
+[[entries]]
+key = "C:/ProgramData/TeamViewer/"
+value = "TeamViewer 数据"
+
+[[entries]]
+key = "C:/ProgramData/ToDesk/"
+value = "ToDesk 数据"
+
+[[entries]]
+key = "C:/ProgramData/Oray/"
+value = "向日葵数据"
+
+[[entries]]
+key = "C:/ProgramData/RustDesk/"
+value = "RustDesk 数据"
+
+[[entries]]
+key = "C:/Users/*/Documents/NetSarang Computer/"
+value = "Xshell 会话（含口令）"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/VanDyke/"
+value = "SecureCRT 配置"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/finalshell/"
+value = "FinalShell 配置（含连接口令）"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/FileZilla/"
+value = "FileZilla 配置（含站点口令）"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/WinSCP/"
+value = "WinSCP 配置"
+
+[[entries]]
+key = "C:/Users/*/Documents/MobaXterm/"
+value = "MobaXterm 配置（含口令）"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/PremiumSoft/"
+value = "Navicat 配置（含连接口令）"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/DBeaverData/"
+value = "DBeaver 配置（含连接口令）"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/pgAdmin/"
+value = "pgAdmin 配置"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Another Redis Desktop Manager/"
+value = "Redis 管理器配置"
+
+[[entries]]
+key = "C:/dmdbms/"
+value = "达梦数据库目录"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Everything/"
+value = "Everything 配置"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Notepad++/"
+value = "Notepad++ 配置（含会话）"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Sublime Text/"
+value = "Sublime Text 配置"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/obsidian/"
+value = "Obsidian 配置"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Typora/"
+value = "Typora 配置"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/NoteStation/"
+value = "NAS 笔记数据"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Postman/"
+value = "Postman 配置（含令牌）"
+
+[[entries]]
+key = "C:/Users/*/AppData/Local/Postman/"
+value = "Postman 数据"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/Insomnia/"
+value = "Insomnia 配置"
+
+[[entries]]
+key = "C:/Users/*/.kube/config"
+value = "Kubernetes 访问凭据"
+
+[[entries]]
+key = "C:/Users/*/.minikube/"
+value = "Minikube 配置"
+
+[[entries]]
+key = "C:/Users/*/.docker/config.json"
+value = "Docker 登录凭据"
+
+[[entries]]
+key = "C:/Users/*/.vagrant.d/"
+value = "Vagrant 数据"
+
+[[entries]]
+key = "C:/Users/*/Vagrantfile"
+value = "Vagrant 配置"
+
+[[entries]]
+key = "C:/Users/*/.terraform.d/"
+value = "Terraform 插件"
+
+[[entries]]
+key = "C:/Users/*/.azure/"
+value = "Azure CLI 凭据"
+
+[[entries]]
+key = "C:/Users/*/.gcloud/"
+value = "GCloud 配置"
+
+[[entries]]
+key = "C:/Users/*/.config/gcloud/"
+value = "GCloud 凭据"
+
+[[entries]]
+key = "C:/Users/*/.cargo/credentials"
+value = "Cargo 凭据"
+
+[[entries]]
+key = "C:/Users/*/.m2/settings.xml"
+value = "Maven 配置"
+
+[[entries]]
+key = "C:/Users/*/.gradle/"
+value = "Gradle 数据"
+
+[[entries]]
+key = "C:/Users/*/.npmrc"
+value = "npm 配置"
+
+[[entries]]
+key = "C:/Users/*/.gem/"
+value = "RubyGem 数据"
+
+[[entries]]
+key = "C:/Users/*/.condarc"
+value = "Conda 配置"
+
+[[entries]]
+key = "C:/Users/*/.pypirc"
+value = "PyPI 凭据"
+
+[[entries]]
+key = "C:/Users/*/pip/pip.ini"
+value = "pip 配置"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/pip/pip.ini"
+value = "pip 配置"
+
+[[entries]]
+key = "C:/Program Files/Git/etc/gitconfig"
+value = "Git 系统配置"
+
+[[entries]]
+key = "C:/Program Files/Git/etc/ssh/sshd_config"
+value = "Git 自带的 SSH 配置"
+
+[[entries]]
+key = "C:/Program Files/Git/home/"
+value = "Git 主目录"
+
+[[entries]]
+key = "C:/Program Files/Git/mingw64/etc/gitconfig"
+value = "Git 系统配置"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/npm/"
+value = "npm 全局配置"
+
+[[entries]]
+key = "C:/Users/*/AppData/Roaming/npm-cache/"
+value = "npm 缓存"

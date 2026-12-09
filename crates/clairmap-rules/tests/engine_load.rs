@@ -188,7 +188,7 @@ fn ext_004_backreference_and_lookaround_rejected() {
 
 #[test]
 fn ext_004_oversized_regex_rejected() {
-    // 21 个字符的源码，编译后的程序超过 1 MiB 的 size_limit。
+    // 21 个字符的源码，编译后的程序超过用户包的 size_limit（512 KiB）。
     let pack = test_pack(&format!(
         "{}{}",
         rule("big", "(([a-z]{16}){16}){64}"),
@@ -218,9 +218,10 @@ fn ext_004_user_pack_limits() {
     assert_eq!(limits.max_pattern_bytes, 4 << 10);
     assert_eq!(limits.max_terms, 100_000);
     assert_eq!(limits.max_term_bytes, 256);
-    assert_eq!(limits.regex_size_limit, 1 << 20);
+    assert_eq!(limits.regex_size_limit, 512 << 10);
     assert_eq!(limits.dfa_size_limit, 1 << 20);
     assert_eq!(limits.nest_limit, 64);
+    assert_eq!(limits.max_compiled_bytes, 32 << 20);
 
     // 文件大小：先查字节数，不解析。
     let big = format!(
@@ -847,7 +848,7 @@ fn ext_005_fingerprint_covers_dictionaries_and_engine_revision() {
         .0
         .fingerprint()
     );
-    assert_eq!(clairmap_rules::ENGINE_REVISION, 3);
+    assert_eq!(clairmap_rules::ENGINE_REVISION, 4);
     assert_eq!(
         clairmap_rules::ids::engine_extractor(),
         format!(

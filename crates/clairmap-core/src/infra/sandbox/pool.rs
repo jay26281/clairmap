@@ -659,6 +659,7 @@ impl<'s, 'v> Broker<'s, 'v> {
                 redirect_to: None,
                 net_basis: None,
                 password_index: None,
+                classified: None,
             },
             0,
         ));
@@ -794,6 +795,7 @@ impl<'s, 'v> Broker<'s, 'v> {
                         redirect_to: report.redirect_to,
                         net_basis: report.net_basis,
                         password_index: report.password_index,
+                        classified: report.classified,
                     },
                     report.held,
                 ));
@@ -1212,6 +1214,7 @@ impl<'v> Dispatcher<'v> for Broker<'_, 'v> {
             passwords,
             ocr_cache,
             ocr_store,
+            yara,
             ..
         } = job;
         // `image` 与 `pdf` 种类的任务带 OCR 设置（ADR-0037 D74 第 2 点、D75 第 3 点；ADR-0038 D85 第 4 点）；别的种类不带。
@@ -1232,6 +1235,7 @@ impl<'v> Dispatcher<'v> for Broker<'_, 'v> {
             ocr,
             ocr_cache,
             ocr_store,
+            yara,
         });
         let ticket = self.next_ticket;
         self.next_ticket += 1;

@@ -7,6 +7,8 @@
 //! 是挂在 `working`、`emitting`、`refs` 上的子状态，结束后回到原状态；`child_data` 里也可以 `read`（成员比输入缓存大时
 //! 边取数边解压边发，`child_reading`），答复后回到 `child_data`（切片 5 第五轮）。`planning` 挂在 `working`、`emitting` 上：
 //! 发出 `ocr-plan` 后只能收一个 `ocr-cache`，收到后回到原状态；每个任务最多一次（切片 7，ADR-0038 D86）。
+//! `classified` 是 `yara` 种类自己的阶段（切片 8，ADR-0039 D92）：`working` 下发过 `classified` 之后只能以 `ok` 或 `failed`
+//! 的 `done` 结束——不能再取数、不能再发第二个 `classified`。
 
 use clairmap_contracts::worker::{DoneStatus, MAX_READ_BYTES};
 
@@ -19,15 +21,17 @@ pub(crate) enum Role {
     Probe,
 }
 
-/// 有任务时的三个主状态（规范第 8.4 节的 `working`、`emitting`、`refs`）。
+/// 有任务时的主状态（规范第 8.4 节的 `working`、`emitting`、`refs`，加切片 8 的 `classified`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Phase {
-    /// 有任务，尚未发出 IR 帧。
+    /// 有任务，尚未发出 IR 帧（`yara` 种类：尚未发出 `classified`）。
     Working,
     /// 已发出 `ir-head`。
     Emitting,
     /// 已发出 `ir-refs`。
     Refs,
+    /// `yara` 种类已发出本任务唯一的 `classified` 帧（ADR-0039 D92）：之后只能 `done`。
+    Classified,
 }
 
 /// 会话状态（规范第 8.4 节）。
@@ -75,6 +79,8 @@ pub(crate) enum Outgoing {
     IrRefs,
     /// 切片 7：要识别的图片清单（每个任务最多一次）。
     OcrPlan,
+    /// 切片 8：YARA 分类的结果（每个任务恰好一次，只由 `yara` 种类在 `working` 下发；ADR-0039 D92）。
+    Classified,
     Done {
         status: DoneStatus,
     },
@@ -172,6 +178,20 @@ impl Protocol {
             {
                 Ok(State::Planning { phase })
             }
+            // YARA 分类（ADR-0039 D92）：`classified` 只在 `working` 下发，发过之后只能以 ok 或 failed 结束（不再取数、
+            // 不发 IR 帧、不第二个 `classified`；ok 在这里不要求 ir-head，因为分类任务不产出 IR）。
+            (State::Active(Phase::Working), Outgoing::Classified) => {
+                Ok(State::Active(Phase::Classified))
+            }
+            (
+                State::Active(Phase::Classified),
+                Outgoing::Done {
+                    status: DoneStatus::Ok | DoneStatus::Failed,
+                },
+            ) => Ok(State::Closing),
+            (State::Active(Phase::Classified), _) | (State::Active(_), Outgoing::Classified) => {
+                Err(Illegal)
+            }
             (State::Active(phase), frame) => Self::active(phase, self.child_sent, frame),
             (State::ChildData { phase, remaining }, Outgoing::Data { len })
                 if len >= 1 && u64::from(len) <= remaining =>
@@ -257,6 +277,7 @@ mod tests {
             Outgoing::IrBlocks,
             Outgoing::IrRefs,
             Outgoing::OcrPlan,
+            Outgoing::Classified,
             Outgoing::ProbeResult,
         ];
         all.extend(ALL_STATUS.map(|status| Outgoing::Done { status }));
@@ -374,6 +395,8 @@ mod tests {
                 Outgoing::Child { size: 3 },
                 Outgoing::IrHead,
                 Outgoing::OcrPlan,
+                // 切片 8（ADR-0039 D92）：`yara` 种类在 working 下发 classified，之后只等 done
+                Outgoing::Classified,
                 Outgoing::Done {
                     status: DoneStatus::Unsupported,
                 },
@@ -612,6 +635,54 @@ mod tests {
                 .recv(Incoming::OcrCache)
                 .is_err()
         );
+    }
+
+    /// `yara` 种类的阶段（ADR-0039 D92）：`classified` 只能在 `working` 下发一次；发过之后只有 ok 与 failed 的 `done` 可发，
+    /// 其余（取数、第二个 `classified`、改派、unsupported 等）都不合法；`emitting`、`refs` 下不能发 `classified`。
+    // REQ: SBX-006
+    #[test]
+    fn sbx_006_classified_is_sent_once_in_working_then_only_done() {
+        let mut protocol = at(Role::Task, &[HELLO, TASK]);
+        assert_eq!(protocol.state(), State::Active(Phase::Working));
+        protocol.send(Outgoing::Classified).expect("classified");
+        assert_eq!(protocol.state(), State::Active(Phase::Classified));
+        assert_sends(
+            &protocol,
+            &[
+                Outgoing::Done {
+                    status: DoneStatus::Ok,
+                },
+                Outgoing::Done {
+                    status: DoneStatus::Failed,
+                },
+            ],
+        );
+        assert_recvs(&protocol, &[]);
+        protocol
+            .send(Outgoing::Done {
+                status: DoneStatus::Ok,
+            })
+            .expect("done");
+        assert_eq!(protocol.state(), State::Closing);
+
+        // 取数之后仍可发 classified；发过之后不能再取数
+        let mut protocol = at(
+            Role::Task,
+            &[HELLO, TASK, Step::Out(Outgoing::Read { len: 7 })],
+        );
+        protocol.recv(Incoming::Data { len: 7 }).expect("答复");
+        protocol.send(Outgoing::Classified).expect("classified");
+        assert!(protocol.clone().send(Outgoing::Read { len: 1 }).is_err());
+
+        // IR 帧之后不能发 classified
+        for steps in [vec![HELLO, TASK, HEAD], vec![HELLO, TASK, HEAD, REFS]] {
+            assert!(
+                at(Role::Task, &steps)
+                    .clone()
+                    .send(Outgoing::Classified)
+                    .is_err()
+            );
+        }
     }
 
     #[test]

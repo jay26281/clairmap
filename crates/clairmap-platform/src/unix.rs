@@ -84,6 +84,68 @@ impl Drop for TermiosRestore {
     }
 }
 
+// ---------- Ctrl-C 与终止信号（见 crate::interrupt） ----------
+
+/// `SIGINT` 与 `SIGTERM` 的处理函数：第一次只置中断标志；第二次（两个信号合计）立即 `_exit(128 + 信号编号)`。
+/// 只做原子操作与 `_exit`，都是异步信号安全的；不分配、不加锁、不写输出，也不碰 `errno`。
+extern "C" fn interrupt_signal_handler(signal: libc::c_int) {
+    let code = u8::try_from(128 + signal).unwrap_or(crate::interrupt::EXIT_CODE_INTERRUPT);
+    if let Some(code) = crate::interrupt::on_signal(code) {
+        // SAFETY: `_exit` 是异步信号安全的，不跑 atexit 与析构；强制退出就是崩溃路径，由下次启动的恢复收拾。
+        unsafe { libc::_exit(libc::c_int::from(code)) }
+    }
+}
+
+/// 安装 `SIGINT` 与 `SIGTERM` 的处理函数（[`crate::interrupt::install`] 调用，只调用一次）。
+///
+/// - 也接 `SIGTERM`：它是“请结束”（`kill`、服务管理器），与 Ctrl-C 一样值得优雅收尾；再来一次就强制退出。
+/// - 不接 `SIGHUP`（终端关闭）与 `SIGQUIT`：终端没了，收尾的输出也没处去，按缺省结束进程，下次启动时恢复。
+/// - 启动时就被忽略（`SIG_IGN`）的信号保持忽略：`nohup` 与非交互 shell 的后台作业靠它不被终端的 Ctrl-C 打断。
+/// - `SA_RESTART`：被打断的系统调用自动重启，其余代码不会因为一次 Ctrl-C 看到 `EINTR`。
+pub(crate) fn install_interrupt_handler() -> io::Result<()> {
+    use std::mem::MaybeUninit;
+
+    // 已经换成我们处理的信号与它原来的处置：后面哪一个装不上时按它恢复。
+    let mut changed: Vec<(libc::c_int, libc::sigaction)> = Vec::new();
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        // SAFETY: 只读当前设置：`sigaction` 往 `previous` 里写一个完整的结构，返回 0 表示已填好。
+        let previous = unsafe {
+            let mut previous = MaybeUninit::<libc::sigaction>::uninit();
+            if libc::sigaction(signal, std::ptr::null(), previous.as_mut_ptr()) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            previous.assume_init()
+        };
+        if previous.sa_sigaction == libc::SIG_IGN {
+            continue;
+        }
+        // SAFETY: `sigaction` 是普通值类型，全零是合法的初值；`sigemptyset` 初始化掩码；处理函数是 `'static` 的
+        // `extern "C" fn(c_int)`，没有设 `SA_SIGINFO`，所以按一个参数的形式调用。
+        let installed = unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction =
+                interrupt_signal_handler as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            action.sa_flags = libc::SA_RESTART;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(signal, &action, std::ptr::null_mut())
+        };
+        if installed != 0 {
+            let error = io::Error::last_os_error();
+            // 部分装上（例如 `SIGINT` 换好了、`SIGTERM` 换不上）：前面已经换上的恢复成原来的处置再报错，
+            // 否则第一次 Ctrl-C 只置标志、没人收尾，被吞掉；进程保持系统缺省的行为。
+            // SAFETY: `changed` 里都是 `sigaction` 刚读出的完整结构，恢复它不会失败。
+            for (signal, previous) in &changed {
+                unsafe {
+                    libc::sigaction(*signal, previous, std::ptr::null_mut());
+                }
+            }
+            return Err(error);
+        }
+        changed.push((signal, previous));
+    }
+    Ok(())
+}
+
 /// 当前有效用户 ID。
 pub fn euid() -> u32 {
     // SAFETY: geteuid 无参数、不会失败。
@@ -482,5 +544,39 @@ pub fn sysctl_u64(name: &str) -> Option<u64> {
         8 => Some(value),
         4 => Some(value & 0xffff_ffff),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// 真实的信号：装上处理函数后，向本进程发一次 `SIGINT` 只置标志、进程照常运行，退出码记为 130。
+    /// 只发一次：第二次会按设计结束测试进程；本进程里也没有别的测试碰进程级的中断状态。
+    /// 测试进程启动时 `SIGINT` 就被忽略（`nohup` 等）时处理函数按设计不接管，这时跳过。
+    // REQ: NFR-005
+    #[test]
+    fn nfr_005_the_first_sigint_sets_the_flag_without_exiting() {
+        // SAFETY: 只读当前设置，见 `install_interrupt_handler`。
+        let ignored = unsafe {
+            let mut previous = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+            assert_eq!(
+                libc::sigaction(libc::SIGINT, std::ptr::null(), previous.as_mut_ptr()),
+                0
+            );
+            previous.assume_init().sa_sigaction == libc::SIG_IGN
+        };
+        if ignored {
+            eprintln!("SIGINT 在测试进程里被忽略，跳过");
+            return;
+        }
+        let interrupt = crate::interrupt::install().expect("安装处理函数");
+        let again = crate::interrupt::install().expect("重复安装是幂等的");
+        assert!(!interrupt.requested());
+        // SAFETY: 向本线程发信号；处理函数已装好，第一次不会结束进程。`raise` 在处理函数返回后才返回。
+        assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+        assert!(interrupt.requested() && again.requested(), "同一个标志");
+        assert_eq!(
+            interrupt.exit_code(),
+            Some(crate::interrupt::EXIT_CODE_INTERRUPT)
+        );
     }
 }

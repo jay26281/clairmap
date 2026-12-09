@@ -5640,10 +5640,13 @@
           "where": "username netops"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "0736290F6D1C091504405B5E57",
           "where": "username yunheng_ws",
-          "note": "明文 Yh#Cupps2023（Cisco type 7 可逆编码）"
+          "note": "明文 Yh#Cupps2023（Cisco type 7 可逆编码）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -5661,16 +5664,22 @@
           "where": "snmp-server community"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "107A081A46260B595C5679",
           "where": "tacacs key",
-          "note": "明文 Tac#Qy2023（Cisco type 7 可逆编码）"
+          "note": "明文 Tac#Qy2023（Cisco type 7 可逆编码）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "113F0D1C54331B18567A7977",
           "where": "line vty password",
-          "note": "明文 Vty#Apt2023（Cisco type 7 可逆编码）"
+          "note": "明文 Vty#Apt2023（Cisco type 7 可逆编码）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "host",
@@ -5708,10 +5717,13 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "%^%#dQualOs0wI3&4Mbk__b{tsZ,daY^x@SYk{MHnnH/&7Yo\\^mFfl4+%^%#",
           "where": "super password",
-          "note": "明文 Core#Qy2021（华为可逆 cipher（虚构密文））"
+          "note": "明文 Core#Qy2021（华为可逆 cipher（虚构密文））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "password_hash",
@@ -5725,10 +5737,13 @@
           "where": "local-user netadmin"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "%^%#d`;nkeM!4{ZLkBP@GzV3KQ>]hh(5(V''Zb&P[,+T,kpeTd;2f&Be%^%#",
           "where": "local-user audit_ro",
-          "note": "明文 Aud#Qy2024（华为可逆 cipher（虚构密文））"
+          "note": "明文 Aud#Qy2024（华为可逆 cipher（虚构密文））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -5736,10 +5751,13 @@
           "where": "local-user audit_ro"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "%^%#R71!&aUvy{T*jXp:Rpm(l`H)spUyP&!bY4!5]4'v:j81JuX|4:/W)7kA%^%#",
           "where": "snmp-agent community write",
-          "note": "明文 Qy-RW-snmp2024（华为可逆 cipher（虚构密文））"
+          "note": "明文 Qy-RW-snmp2024（华为可逆 cipher（虚构密文））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "host",
@@ -5769,16 +5787,22 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "$c$3$tpJqN2nt/dBD9iQxZPqIH5nltb+2eg==",
           "where": "snmp-agent community read",
-          "note": "明文 public（H3C 可逆 cipher $c$3$（虚构密文））"
+          "note": "明文 public（H3C 可逆 cipher $c$3$（虚构密文））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "$c$3$pd3DuiG97tw8vt/tABcB5BlZPEW4/TWlEneqOFb5",
           "where": "snmp-agent community write",
-          "note": "明文 Qy-RW-snmp2024（H3C 可逆 cipher $c$3$（虚构密文））"
+          "note": "明文 Qy-RW-snmp2024（H3C 可逆 cipher $c$3$（虚构密文））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "password_hash",
@@ -5864,16 +5888,22 @@
           "where": "snmp community"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "ENC zXngy633ndxr0z75sPQtgq72Wao=",
           "where": "ipsec TO-YUNHENG psksecret",
-          "note": "明文 Yh#Ipsec2024（FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥））"
+          "note": "明文 Yh#Ipsec2024（FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "ENC ycP6z3YuTxB3ifQVa8y4XUJFZUE=",
           "where": "user ldap QIONGYI-AD password",
-          "note": "明文 FwLdap#Qy23（FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥））"
+          "note": "明文 FwLdap#Qy23（FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥））",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -5916,10 +5946,13 @@
       ],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "01000000D08C9DDF0115D1118C7A00C04FC297EB0100000078302E737AC1E81CA9C6A48D68B882F30000000008000000",
           "where": "password 51:b（DPAPI blob 开头）",
-          "note": "明文 Qar$Decode2022"
+          "note": "明文 Qar$Decode2022",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "ip",
@@ -6127,10 +6160,13 @@
       ],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "XNTwG4qYRJ5V4D4OCsGv0FaWHzkIJ2sblZ89qbbFZl/Y3BQZgTenbkzf",
           "where": "Password",
-          "note": "明文 Qy#Dcs2022"
+          "note": "明文 Qy#Dcs2022",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "ip",
@@ -6155,10 +6191,13 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "02:d404b2b70983bf9954afc2760915c65d683364d72bb3f1fac422da060f13bba8cefd2318524d011fa3e5f9cce95f7d17b9603076edc77eefac515c4ca82adf04",
           "where": "S:\"Password V2\"",
-          "note": "明文 Acars#Gw2021"
+          "note": "明文 Acars#Gw2021",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "ip",
@@ -6225,10 +6264,13 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "f8Kk2WuwetQZv1PNBP6lY42CFSmo+B7N",
           "where": "password",
-          "note": "明文 Bag#Trace2024"
+          "note": "明文 Bag#Trace2024",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "ip",
@@ -6253,10 +6295,13 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "06282AE25AB5CED007F50D27376A891D",
           "where": "Connection[ffpdb-生产]/@Password",
-          "note": "明文 Ffp@2025qy（Navicat 12+ AES-128-CBC）"
+          "note": "明文 Ffp@2025qy（Navicat 12+ AES-128-CBC）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -6264,10 +6309,13 @@
           "where": "Connection[ffpdb-生产]/@Password"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "FD3F533080B487950875E0B9B2EE3117",
           "where": "Connection[ffpdb-生产]/@SSH_Password",
-          "note": "明文 Jump#Qy2025!z（Navicat 12+ AES-128-CBC）"
+          "note": "明文 Jump#Qy2025!z（Navicat 12+ AES-128-CBC）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -6275,10 +6323,13 @@
           "where": "Connection[ffpdb-生产]/@SSH_Password"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "7007714C68A8A9DC09B345024CE87CE2",
           "where": "Connection[gssdb]/@Password",
-          "note": "明文 Gss@Ramp2025（Navicat 12+ AES-128-CBC）"
+          "note": "明文 Gss@Ramp2025（Navicat 12+ AES-128-CBC）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",

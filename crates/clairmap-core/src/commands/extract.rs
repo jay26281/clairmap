@@ -4,8 +4,10 @@
 //!   在长操作 `extract` 里跑；结果数据只有计数、枚举与规则集指纹，不含任何匹配到的值（LOG-004）；
 //! - `extract status`：只读的状态查询（任务按状态与原因、提及按类型、规则集指纹、canon_v 与 ontology_revision、
 //!   按旧指纹抽取的文档数）；
-//! - 抽取进度走自己的阶段名（[`ProgressPhase::Extracting`]）；Ctrl-C 与解析一致：进程被杀就是崩溃路径，进行中的文档
-//!   不提交、任务由下次启动恢复放回队列（M1 没有取消机制，`ExtractRequest::interrupt` 留给适配层，本命令不装信号处理）。
+//! - 抽取进度走自己的阶段名（[`ProgressPhase::Extracting`]）；中断：`extract run` 把适配层接上的中断标志
+//!   （`Engine::with_interrupt`，CLI 在第一次 Ctrl-C 时置起）交给 `ExtractRequest::interrupt`，置起后不再认领新任务、
+//!   进行中的文档不提交，长操作以 `interrupted` 收尾，结果数据照常返回。本命令不装信号处理（那是适配层的事）；
+//!   解析之后自动接续的抽取（`parse::auto_extract`）不接标志：解析的消费运行还没有中断机制，中断它只能结束进程。
 
 use std::time::Duration;
 
@@ -164,7 +166,10 @@ fn extract_run(engine: &Engine, params: &ExtractRunParams) -> Result<ExtractSumm
         threads: config.threads,
         doc_timeout: Duration::from_secs(u64::from(config.doc_timeout_secs)),
         max_mentions: config.max_mentions_per_doc,
-        interrupt: None,
+        interrupt: engine.interrupt(),
+        // 分类（YARA）用：输入超过 `extract.yara_max_mb` 的文档不扫描；沙箱环境取不到时分类留到下一次运行。
+        yara_max_mb: config.yara_max_mb,
+        sandbox: super::parse::sandbox_env(engine, &runtime),
     };
     let progress = |progress: ExtractProgress| {
         engine.emit_progress(ProgressEvent::extracting(

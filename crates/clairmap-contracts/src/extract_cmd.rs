@@ -65,9 +65,9 @@ pub enum ExtractUnavailable {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClassifySummary {
-    /// 本次排了分类任务的文档数。
+    /// 本次认领的分类任务数（每个文档一个任务；认领后因大小跳过或没有当前解析结果的也算）。
     pub documents: u64,
-    /// 分类成功的文档数。
+    /// 分类提交成功的文档数（因大小跳过的不算）。
     pub done: u64,
     /// 分类失败的文档数。
     pub failed: u64,
@@ -117,7 +117,7 @@ pub struct ExtractSummary {
     /// 被 Ctrl-C 中止：进行中的文档结果丢弃、不提交。
     #[serde(default, skip_serializing_if = "crate::common::is_false")]
     pub interrupted: bool,
-    /// 中止或达到限制后，队列里还排着的抽取任务数。
+    /// 中止或达到限制后，队列里还排着的抽取任务数（分类阶段被中断时另加还排着的分类任务数）。
     #[serde(default)]
     pub remaining: u64,
     /// 抽取没有开始的原因；开始了（含没有任务可做）为空。

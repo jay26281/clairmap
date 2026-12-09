@@ -54,7 +54,7 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         导入基准：合成 N 个文件共约 M MiB（--mixed 为少量巨大文件加大量小文件），驱动 release 版
                         `clairmap import`，输出文件每秒、MiB 每秒与峰值内存；先导入一遍新内容，再导入一遍重复（NFR-001、NFR-002）。
                         10 万文件的手工验收见 docs/acceptance/M1.md；CI 只跑缩小规模的冒烟
-  bench-extract [--mb <N>] [--dict-terms <K>] [--threads 1] [--by-pack] [--single-doc] [--corpus <目录>]
+  bench-extract [--mb <N>] [--dict-terms <K>] [--threads 1] [--by-pack] [--by-rule] [--single-doc] [--corpus <目录>]
                         抽取吞吐基准（ADR-0039 D100 第 4 点、D101 第 6 点；EXT-001）：生成合成文本（日志、配置键值、
                         表格、自由文本，按比例埋入虚构值），单线程跑全部内置包加一个 K 词的关键词词典，报 MiB/s、
                         候选数与（--by-pack 时）各包的耗时占比；目标单核 ≥ 10 MiB/s 只标注、不让命令失败；

@@ -1,7 +1,1577 @@
-# 内置规则包（ADR-0039 D96 第 6 点）：M2 / M3+ 类型的预备规则（默认停用，样例照跑）。
-# 步骤 0 的占位内容：零条规则的合法包；规则由 s8-a5 / s8-b1 / s8-b3 填写。
+# 内置规则包（ADR-0039 D96 第 6 点）：M2 与 M3+ 类型的预备规则（EXT-007 的后半）。
+#
+# 这些类型按 `EntityType::phase()` 还不属于 M1，规则一律 `enabled = false`：抽取时不运行，样例在 CI 里照跑
+# （写法要求与启用的规则相同：每条至少 2 正 2 负、值虚构、确定性类型带 expect_normalized）。
+# 到了对应阶段，去掉 `enabled = false` 并按那时的降噪与仲裁结论调整置信度即可。
+#
+# 写法约束同 clairmap.system.rules.toml 的头注释（裁决 V2 的 ASCII 写法）。有规范值函数的（vulnerability、cloud_resource、
+# container_image、code_repo、address、mobile_device_id、product、member_no）写 expect_normalized，其余类型没有规范值规则，不写。
+
 format_version = 1
 id = "clairmap.preview"
-name = "内置规则：M2 / M3+ 类型的预备规则（默认停用，样例照跑）"
+name = "内置规则：M2 与 M3+ 类型的预备规则"
 version = "1.0.0"
-rules = []
+description = "自治系统号、无线网络、网络区域、群聊、设备序列号、远程控制工具标识、移动设备标识、机房与场所、产品与版本、数据库、文件共享、文件路径、代码仓库、容器镜像、文件哈希、数据资产、云账号、云资源标识、对象存储桶、Kubernetes 集群、用户组、AD 域、Webhook、证件、会员与业务编号、车辆、地址、漏洞编号、报告问题、威胁指标（全部停用）。"
+
+# ---------------------------------------------------------------------------
+# 网络：自治系统号、无线网络、网络区域
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "prev.asn"
+name = "自治系统号"
+category = "network"
+severity = "info"
+produces = "asn"
+confidence = 0.5
+enabled = false
+exclude = ['^(?:0|10|100|127|65535)$']
+
+# `AS4808`、`ASN 4808`、`AS: 4808`；同一块里要有 asn / 自治 / bgp / 运营商 之类的词（见 context）。
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?i-u:asn?)(?:[ \t]*[:：=][ \t]*|[ \t]*)(?P<value>[0-9]{2,10})(?-u:\b)'
+value_group = "value"
+
+[rules.context]
+required = ["asn", "自治", "bgp", "as号", "as 号", "as-path", "aspath", "运营商", "isp"]
+window = 80
+
+[[rules.examples.positive]]
+text = "出口的自治系统号 AS4808 由运营商分配"
+expect = "4808"
+
+[[rules.examples.positive]]
+text = "ASN: 64512 之外的都是公网"
+expect = "64512"
+
+[[rules.examples.negative]]
+text = "工单 ASN 处理中"
+
+[[rules.examples.negative]]
+text = "as seen in the appendix"
+# 没有数字
+
+[[rules]]
+id = "prev.wifi-ssid"
+name = "无线网络名称（SSID）"
+category = "network"
+severity = "info"
+produces = "wifi"
+confidence = 0.5
+enabled = false
+exclude = ['^(?i:yes|no|true|false|none|null|off|on)$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:ssid|wi-?fi[ \t]*(?:名称|名字)?|无线网络(?:名称|名字)?|无线名称)[ \t]*[:：=][ \t]*["\x27]?(?P<value>[^ \t\r\n"\x27,，;；]{1,32})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "SSID: DemoOffice-5G"
+expect = "DemoOffice-5G"
+
+[[rules.examples.positive]]
+text = "无线网络名称：访客网络"
+expect = "访客网络"
+
+[[rules.examples.negative]]
+text = "SSID 已隐藏"
+
+[[rules.examples.negative]]
+text = "Wi-Fi 覆盖会议室"
+
+[[rules]]
+id = "prev.network-zone"
+name = "网络区域与安全域"
+category = "network"
+severity = "info"
+produces = "network_zone"
+confidence = 0.45
+enabled = false
+exclude = ['^(?i:default|none|null|trust|untrust|any|pending)$']
+
+# `安全域：DMZ`、`网络区域：办公网`、`zone-name DMZ`、`安全域 DMZ`。
+[rules.matcher]
+type = "regex"
+pattern = '(?:安全域|安全区域|网络区域|网络分区|防火墙区域|(?i-u:zone[-_ ]?name|security[-_ ]?zone))(?:[ \t]*(?:名称|名)?[ \t]*[:：=][ \t]*|[ \t]+)(?P<value>[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}|[^ \t\r\n,，;；、"\x27()（）A-Za-z0-9_]{1,32})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "安全域：DMZ"
+expect = "DMZ"
+
+[[rules.examples.positive]]
+text = " zone-name office"
+expect = "office"
+
+[[rules.examples.negative]]
+text = "安全域划分见附录"
+
+[[rules.examples.negative]]
+text = "zone-name pending"
+
+# ---------------------------------------------------------------------------
+# 群聊
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "prev.chat-group-qq"
+name = "QQ 群号"
+category = "privacy"
+severity = "info"
+produces = "chat_group"
+confidence = 0.5
+enabled = false
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:qq[ \t]*(?:群|group))[ \t]*(?:号|ID)?[ \t]*[:：=]?[ \t]*(?P<value>[0-9]{5,12})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "qq"
+
+[[rules.examples.positive]]
+text = "QQ群：123456789"
+expect = "123456789"
+expect_attributes = [{ name = "namespace", value = "qq" }]
+
+[[rules.examples.positive]]
+text = "运维 QQ group 987654321 已建"
+expect = "987654321"
+
+[[rules.examples.negative]]
+text = "QQ群已解散"
+
+[[rules.examples.negative]]
+text = "QQ 号 123456789"
+
+[[rules]]
+id = "prev.chat-group-name"
+name = "带标签的群聊名称"
+category = "privacy"
+severity = "info"
+produces = "chat_group"
+confidence = 0.4
+enabled = false
+exclude = ['^(?i:暂无|无)$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?:微信|钉钉|企业微信|飞书|支付宝)群|群聊|群组|(?i-u:group[ \t]*name|chat[ \t]*group))[ \t]*(?:名称|名字|名)?[ \t]*(?:[:：=][ \t]*|[ \t]*[「“"])[\x27(（]?[ \t]*(?P<value>[^ \t\r\n"\x27,，;；、()（）「」“”]{1,32})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "钉钉群名称：核心系统运维群"
+expect = "核心系统运维群"
+
+[[rules.examples.positive]]
+text = "企业微信群「变更通知群」已建立"
+expect = "变更通知群"
+
+[[rules.examples.negative]]
+text = "钉钉群已建立"
+
+[[rules.examples.negative]]
+text = "群聊记录已归档"
+
+# ---------------------------------------------------------------------------
+# 设备：序列号、远程控制工具、移动设备标识、机房与场所
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "prev.device-serial"
+name = "带标签的设备序列号"
+category = "device"
+severity = "info"
+produces = "device_serial"
+confidence = 0.5
+enabled = false
+exclude = ['^(?i:unknown|n/a|none|null|tbd|pending|-)$']
+
+# `序列号：9ABCDEF123`、`SN: 9ABCDEF123`、`S/N 9ABCDEF123`、`Serial Number: …`。
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?:设备序列号|序列号)[ \t]*[:：=]?[ \t]*|(?-u:\b)(?i-u:sn|s/n|serial(?:[ \t]*number|no\.?)?)[ \t]*[:：=]?[ \t]+)(?P<value>[A-Z0-9]{6,32})(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "序列号：9ABCDEF123"
+expect = "9ABCDEF123"
+
+[[rules.examples.positive]]
+text = "S/N 2102AB34CD"
+expect = "2102AB34CD"
+
+[[rules.examples.negative]]
+text = "SN 序列号见设备背面"
+
+[[rules.examples.negative]]
+text = "snmp community ro"
+
+[[rules]]
+id = "prev.remote-sunlogin"
+name = "向日葵识别码"
+category = "device"
+severity = "medium"
+produces = "remote_access_id"
+confidence = 0.5
+enabled = false
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?:向日葵|(?i-u:sunlogin)(?:client)?)[^\r\n]{0,12}?(?:识别码|(?i-u:id))?[ \t]*(?:[:：=][ \t]*|[ \t]+))(?P<value>[0-9]{8,10})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "sunlogin"
+
+[[rules.examples.positive]]
+text = "向日葵识别码：123456789"
+expect = "123456789"
+expect_attributes = [{ name = "namespace", value = "sunlogin" }]
+
+[[rules.examples.positive]]
+text = "Sunlogin ID 987654321"
+expect = "987654321"
+
+[[rules.examples.negative]]
+text = "向日葵远程维护已关闭"
+
+[[rules.examples.negative]]
+text = "向日葵识别码见工单"
+
+[[rules]]
+id = "prev.remote-todesk"
+name = "ToDesk 设备代码"
+category = "device"
+severity = "medium"
+produces = "remote_access_id"
+confidence = 0.5
+enabled = false
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?i-u:todesk)[^\r\n]{0,12}?(?:设备代码|代码|(?i-u:id))?[ \t]*(?:[:：=][ \t]*|[ \t]+))(?P<value>[0-9]{9,10})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "todesk"
+
+[[rules.examples.positive]]
+text = "ToDesk 设备代码：1234567890"
+expect = "1234567890"
+expect_attributes = [{ name = "namespace", value = "todesk" }]
+
+[[rules.examples.positive]]
+text = "ToDesk ID 2345678901"
+expect = "2345678901"
+
+[[rules.examples.negative]]
+text = "ToDesk 已卸载"
+
+[[rules.examples.negative]]
+text = "todesk 密码 123456"
+
+[[rules]]
+id = "prev.remote-teamviewer"
+name = "TeamViewer ID"
+category = "device"
+severity = "medium"
+produces = "remote_access_id"
+confidence = 0.5
+enabled = false
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?i-u:teamviewer)[^\r\n]{0,12}?(?:ID|id)?[ \t]*(?:[:：=][ \t]*|[ \t]+))(?P<value>[0-9]{9,10})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "teamviewer"
+
+[[rules.examples.positive]]
+text = "TeamViewer ID: 123456789"
+expect = "123456789"
+expect_attributes = [{ name = "namespace", value = "teamviewer" }]
+
+[[rules.examples.positive]]
+text = "teamviewer 987654321 已连接"
+expect = "987654321"
+
+[[rules.examples.negative]]
+text = "TeamViewer 会话已结束"
+
+[[rules.examples.negative]]
+text = "TeamViewer 密码 abcd1234"
+
+[[rules]]
+id = "prev.remote-anydesk"
+name = "AnyDesk ID"
+category = "device"
+severity = "medium"
+produces = "remote_access_id"
+confidence = 0.5
+enabled = false
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?i-u:anydesk)[^\r\n]{0,12}?(?:ID|id|地址)?[ \t]*(?:[:：=][ \t]*|[ \t]+))(?P<value>[0-9]{6,10})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "anydesk"
+
+[[rules.examples.positive]]
+text = "AnyDesk ID 123456789"
+expect = "123456789"
+expect_attributes = [{ name = "namespace", value = "anydesk" }]
+
+[[rules.examples.positive]]
+text = "anydesk 地址：341234567"
+expect = "341234567"
+
+[[rules.examples.negative]]
+text = "AnyDesk 已安装"
+
+[[rules.examples.negative]]
+text = "anydesk 密码见工单"
+
+[[rules]]
+id = "prev.mobile-imei"
+name = "带标签的 IMEI"
+category = "device"
+severity = "info"
+produces = "mobile_device_id"
+confidence = 0.6
+enabled = false
+validators = ["imei"]
+
+# 规范值是 `imei:<15 位>`：原文带 `IMEI:` 标签时连标签一起取，规范化按标签判断种类；不带标签的 15 位数字按 IMEI 的 Luhn 校验位推断。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z])(?i-u:imei)[ \t]*(?:[:：=][ \t]*|[ \t]+)(?P<value>[0-9]{15})(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "IMEI：356938035643809"
+expect = "356938035643809"
+expect_normalized = "imei:356938035643809"
+
+[[rules.examples.positive]]
+text = "IMEI 356938035643809 已登记"
+expect = "356938035643809"
+expect_normalized = "imei:356938035643809"
+
+[[rules.examples.negative]]
+text = "IMEI：356938035643801"
+# 校验位不对
+
+[[rules.examples.negative]]
+text = "IMEI 见设备背面"
+
+[[rules]]
+id = "prev.mobile-imsi"
+name = "带标签的 IMSI"
+category = "device"
+severity = "info"
+produces = "mobile_device_id"
+confidence = 0.55
+enabled = false
+
+# 规范值是 `imsi:<14–15 位>`，规范化只认带标签的原文（不带标签的 14–15 位数字会按 IMEI 处理），所以连标签一起取；
+# IMSI 没有校验位，形态（首位 2–9）由正则把关，`imsi` 校验器只认纯数字，不能在这里用。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z])(?P<value>(?i-u:imsi)[：:=][ \t]*[2-9][0-9]{13,14})(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "IMSI：460001234567890"
+expect = "IMSI：460001234567890"
+expect_normalized = "imsi:460001234567890"
+
+[[rules.examples.positive]]
+text = "IMSI:460001234567891"
+expect = "IMSI:460001234567891"
+expect_normalized = "imsi:460001234567891"
+
+[[rules.examples.negative]]
+text = "IMSI:123456789012345"
+# 首位是 1，不是 IMSI
+
+[[rules.examples.negative]]
+text = "IMSI 未读到"
+
+[[rules]]
+id = "prev.mobile-iccid"
+name = "带标签的 ICCID"
+category = "device"
+severity = "info"
+produces = "mobile_device_id"
+confidence = 0.55
+enabled = false
+validators = ["iccid"]
+
+# 规范值是 `iccid:<19–20 位>`（89 开头，Luhn 校验位）：同 IMEI，带标签时连标签一起取。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z])(?i-u:iccid)[ \t]*(?:[:：=][ \t]*|[ \t]+)(?P<value>89[0-9]{18})(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "ICCID：89860098765432109876"
+expect = "89860098765432109876"
+expect_normalized = "iccid:89860098765432109876"
+
+[[rules.examples.positive]]
+text = "ICCID:89860012345678901238"
+expect = "89860012345678901238"
+expect_normalized = "iccid:89860012345678901238"
+
+[[rules.examples.negative]]
+text = "ICCID：89860012345678901234"
+# 校验位不对
+
+[[rules.examples.negative]]
+text = "ICCID 未读到"
+
+[[rules]]
+id = "prev.facility-datacenter"
+name = "带标签的机房与数据中心"
+category = "device"
+severity = "info"
+produces = "facility"
+confidence = 0.45
+enabled = false
+exclude = ['^(?i:暂无|无|待定|unknown|n/a)$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?:所在机房|机房名称|机房|数据中心)[ \t]*(?:名称|名)?[ \t]*[:：=][ \t]*|(?-u:\b)(?i-u:datacenter|idc)[ \t]*(?:名称|名)?[ \t]*[:：=][ \t]*)(?P<value>[^ \t\r\n,，;；、]{1,64}(?:[ \t][^ \t\r\n,，;；、]{1,64}){0,5})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "facility_kind"
+value = "datacenter"
+
+[[rules.examples.positive]]
+text = "所在机房：华东一朵云 A 区"
+expect = "华东一朵云 A 区"
+
+[[rules.examples.positive]]
+text = "机房名称=金桥数据中心二层"
+expect = "金桥数据中心二层"
+expect_attributes = [{ name = "facility_kind", value = "datacenter" }]
+
+[[rules.examples.negative]]
+text = "机房温湿度正常"
+
+[[rules.examples.negative]]
+text = "数据中心已巡检"
+
+[[rules]]
+id = "prev.facility-rack"
+name = "带标签的机柜与机架"
+category = "device"
+severity = "info"
+produces = "facility"
+confidence = 0.45
+enabled = false
+exclude = ['^(?i:暂无|无|待定|unknown|n/a)$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:机柜|机架|柜位)[ \t]*(?:号|编号|位置)?[ \t]*[:：=][ \t]*(?P<value>[^ \t\r\n,，;；、]{1,32})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "facility_kind"
+value = "rack"
+
+[[rules.examples.positive]]
+text = "机柜号：A-12"
+expect = "A-12"
+expect_attributes = [{ name = "facility_kind", value = "rack" }]
+
+[[rules.examples.positive]]
+text = "机架位置 = B03"
+expect = "B03"
+
+[[rules.examples.negative]]
+text = "机柜用电已核查"
+
+[[rules.examples.negative]]
+text = "机柜号见资产表"
+
+# ---------------------------------------------------------------------------
+# 软件与资产：产品与版本、数据库、文件共享、文件路径、代码仓库、容器镜像、文件哈希、数据资产
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "prev.product"
+name = "产品名@版本号"
+category = "system"
+severity = "info"
+produces = "product"
+confidence = 0.5
+enabled = false
+
+# 依赖清单与镜像名里的 `nginx@1.18.0`：规范值就是 `name@version`。
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>(?i-u:openssh|nginx|tomcat|mysql|mariadb|postgresql|redis|mongodb|memcached|elasticsearch|busybox|lighttpd|vsftpd|samba|openjdk|php|python|perl|docker|containerd|jenkins|gitlab|kubernetes|etcd|rabbitmq|kafka|zookeeper|minio|couchdb|influxdb|prometheus|grafana|weblogic|jboss|wildfly|tengine|caddy|mssql|oracle|db2|openssh|ssh|httpd|ftp|ntp|snmp|smtp|pop3|imap|bind|dhcp|tftp|rsync)@(?i-u:[0-9]+\.[0-9][0-9A-Za-z.+-]{0,23}))(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "依赖 nginx@1.18.0 需要升级"
+expect = "nginx@1.18.0"
+expect_normalized = "nginx@1.18.0"
+
+[[rules.examples.positive]]
+text = "image openssh@8.9p1"
+expect = "openssh@8.9p1"
+expect_normalized = "openssh@8.9p1"
+
+[[rules.examples.negative]]
+text = "依赖 nginx 需要升级"
+# 没有版本号
+
+[[rules.examples.negative]]
+text = "联系 admin@example.com"
+# 邮箱不是产品
+
+[[rules]]
+id = "prev.product-name-version"
+name = "产品名加版本号（nmap 服务行）"
+category = "system"
+severity = "info"
+produces = "product"
+confidence = 0.45
+enabled = false
+
+# nmap 服务行 `22/tcp open ssh OpenSSH 8.9p1`、`80/tcp open http nginx 1.18.0`：产品名 空格 版本号。
+# 规范值函数只把 `name@version` 拆开，不改写“名字 版本号”的写法，所以这条没有 expect_normalized（见 s8-b1 报告）。
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>(?i-u:openssh|nginx|apache httpd|tomcat|mysql|mariadb|postgresql|redis|mongodb|memcached|elasticsearch|busybox|lighttpd|vsftpd|proftpd|samba|openjdk|php|python|perl|docker|containerd|jenkins|gitlab|kubernetes|etcd|rabbitmq|kafka|zookeeper|minio|couchdb|influxdb|prometheus|grafana|weblogic|jboss|wildfly|tengine|caddy|mssql|sql server|oracle|db2|telnet|vnc|ntp|snmp|smtp|pop3|imap|bind|dhcp|tftp|rsync|ssh|http|ftp)[ \t]+(?i-u:[0-9]+\.[0-9][0-9A-Za-z.+-]{0,23}))(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "22/tcp  open  ssh     OpenSSH 8.9p1"
+expect = "OpenSSH 8.9p1"
+
+[[rules.examples.positive]]
+text = "80/tcp  open  http    nginx 1.18.0"
+expect = "nginx 1.18.0"
+
+[[rules.examples.negative]]
+text = "已升级 nginx"
+# 没有版本号不是产品
+
+[[rules.examples.negative]]
+text = "版本 2.4.1 于 2024 年发布"
+# 只有版本号没有产品名
+
+[[rules]]
+id = "prev.database"
+name = "带标签的数据库名"
+category = "system"
+severity = "info"
+produces = "database"
+confidence = 0.45
+enabled = false
+exclude = ['^(?i:暂无|无|待定|unknown|n/a|null|true|false|master|model|msdb|tempdb)$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:数据库|库名|database|db|schema)[ \t]*(?:名称|名字|名)?[ \t]*[:：=][ \t]*["\x27`]?(?P<value>[A-Za-z0-9_$.-]{2,64})(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "数据库名称：lcb_oa"
+expect = "lcb_oa"
+
+[[rules.examples.positive]]
+text = "database = report_db"
+expect = "report_db"
+
+[[rules.examples.negative]]
+text = "数据库已备份"
+
+[[rules.examples.negative]]
+text = "database: 待定"
+
+[[rules]]
+id = "prev.file-share-unc"
+name = "UNC 共享路径"
+category = "system"
+severity = "info"
+produces = "file_share"
+confidence = 0.6
+enabled = false
+
+# `\\fs01\finance$`、`\\192.0.2.60\share\dir`。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z_])(?P<value>\\\\[0-9A-Za-z][0-9A-Za-z_.-]{0,63}\\[0-9A-Za-z_$](?:[0-9A-Za-z_$ .-]{0,78}[0-9A-Za-z_$.-])?(?:\\[^ \t\r\n"<>|*?]{0,255})?)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "共享目录 \\\\fs01\\finance$ 已迁移"
+expect = "\\\\fs01\\finance$"
+
+[[rules.examples.positive]]
+text = "\\\\192.0.2.60\\share\\reports"
+expect = "\\\\192.0.2.60\\share\\reports"
+
+[[rules.examples.negative]]
+text = "C:\\Windows\\System32\\drivers\\etc\\hosts"
+
+[[rules.examples.negative]]
+text = "路径 /var/lib/mysql/files"
+
+[[rules]]
+id = "prev.file-share-smb"
+name = "smb 地址"
+category = "system"
+severity = "info"
+produces = "file_share"
+confidence = 0.6
+enabled = false
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?i-u:smb)://[^/ \t\r\n"<>]+/(?P<value>[^ \t\r\n"<>,，;；]{1,255})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "smb://192.0.2.60/finance$ 共享给财务"
+expect = "finance$"
+
+[[rules.examples.positive]]
+text = "归档在 smb://fs01.example/share/reports 下"
+expect = "share/reports"
+
+[[rules.examples.negative]]
+text = "smb://192.0.2.60/"
+# 没有共享名
+
+[[rules.examples.negative]]
+text = "https://www.example.com/share/reports"
+
+[[rules]]
+id = "prev.file-path-linux"
+name = "带标签的 Linux 文件路径"
+category = "system"
+severity = "info"
+produces = "file_path"
+confidence = 0.45
+enabled = false
+
+# `文件路径：/var/log/nginx/access.log`、`配置文件: /etc/nginx/nginx.conf`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:文件路径|配置文件|日志文件|脚本路径|文件位置|file[ \t]*path|path[ \t]*to)[ \t]*[:：=][ \t]*["\x27]?(?P<value>/[^ \t\r\n"\x27,，;；*<>|]{2,255})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "文件路径：/var/log/nginx/access.log"
+expect = "/var/log/nginx/access.log"
+
+[[rules.examples.positive]]
+text = "配置文件: /etc/nginx/nginx.conf"
+expect = "/etc/nginx/nginx.conf"
+
+[[rules.examples.negative]]
+text = "路径 /admin/login.php"
+
+[[rules.examples.negative]]
+text = "文件路径见附件"
+
+[[rules]]
+id = "prev.file-path-windows"
+name = "Windows 文件路径"
+category = "system"
+severity = "info"
+produces = "file_path"
+confidence = 0.5
+enabled = false
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>[A-Za-z]:\\[^ \t\r\n"<>|*?]{3,255})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "日志位于 C:\\Logs\\app\\2026-05-20.log"
+expect = "C:\\Logs\\app\\2026-05-20.log"
+
+[[rules.examples.positive]]
+text = "配置：D:\\Apps\\gateway\\config.yml"
+expect = "D:\\Apps\\gateway\\config.yml"
+
+[[rules.examples.negative]]
+text = "时间 12:30:45 之后"
+
+[[rules.examples.negative]]
+text = "https://www.example.com/a:b"
+
+[[rules]]
+id = "prev.code-repo"
+name = "代码仓库地址"
+category = "system"
+severity = "info"
+produces = "code_repo"
+confidence = 0.6
+enabled = false
+
+# `https://git.example.com/team/repo.git`、`git@git.example.com:team/repo.git`。
+[rules.matcher]
+type = "regex"
+pattern = '(?P<value>(?:https?|ssh|git)://[0-9A-Za-z.-]+(?::[0-9]{2,5})?/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?|git@[0-9A-Za-z.-]+:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "代码仓库 https://git.example.com/team/repo.git 已归档"
+expect = "https://git.example.com/team/repo.git"
+expect_normalized = "git.example.com/team/repo"
+
+[[rules.examples.positive]]
+text = "git clone git@git.example.com:team/demo-app.git"
+expect = "git@git.example.com:team/demo-app.git"
+expect_normalized = "git.example.com/team/demo-app"
+
+[[rules.examples.negative]]
+text = "https://git.example.com/team"
+
+[[rules.examples.negative]]
+text = "git clone https://www.example.com/just-a-page"
+
+[[rules]]
+id = "prev.container-image"
+name = "容器镜像"
+category = "system"
+severity = "info"
+produces = "container_image"
+confidence = 0.55
+enabled = false
+
+# `image: registry.example.com:5000/team/app:1.2.3`、`docker pull nginx:1.25`、带 sha256 摘要的镜像。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:image[ \t]*[:=][ \t]*["\x27]?|(?-u:\b)(?i-u:docker|podman)[ \t]+pull[ \t]+)(?P<value>(?:[a-z0-9-]+(?:\.[a-z0-9.-]+)+(?::[0-9]{2,5})?/)[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*(?::[A-Za-z0-9_.-]{1,64})?(?:@sha256:[0-9a-f]{64})?|[a-z0-9_-]+(?:/[a-z0-9_.-]+)*(?::[A-Za-z0-9_.-]{1,64}|@sha256:[0-9a-f]{64}))(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "        image: \"registry.example.com:5000/team/app:1.2.3\""
+expect = "registry.example.com:5000/team/app:1.2.3"
+expect_normalized = "registry.example.com:5000/team/app:1.2.3"
+
+[[rules.examples.positive]]
+text = "docker pull nginx:1.25"
+expect = "nginx:1.25"
+expect_normalized = "nginx:1.25"
+
+[[rules.examples.negative]]
+text = "image: nginx"
+
+[[rules.examples.negative]]
+text = "docker pull 已失败"
+
+[[rules]]
+id = "prev.file-hash"
+name = "带算法标签的文件哈希"
+category = "system"
+severity = "info"
+produces = "file_hash"
+confidence = 0.55
+enabled = false
+
+# `SHA256: …`、`sha1 …`、`MD5 …`、`digest: …`、`哈希：…`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:sha-?256|sha-?1|sha-?512|md5|sha3-?256|digest|file[ \t]*hash|hash|哈希|摘要)[ \t]*(?:[:：=]|[ \t]+)[ \t]*["\x27(]?(?P<value>[0-9a-fA-F]{64}|[0-9a-fA-F]{40}|[0-9a-fA-F]{32}|[0-9a-fA-F]{128})(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "SHA256: 3b7f1c2d9e4a5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8"
+expect = "3b7f1c2d9e4a5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8"
+
+[[rules.examples.positive]]
+text = "md5 9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+expect = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+
+[[rules.examples.negative]]
+text = "3b7f1c2d9e4a5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8"
+
+[[rules.examples.negative]]
+text = "sha256 已校验"
+
+[[rules]]
+id = "prev.data-asset"
+name = "带标签的数据表与数据集"
+category = "classification"
+severity = "info"
+produces = "data_asset"
+confidence = 0.4
+enabled = false
+exclude = ['^(?i:暂无|无|待定|unknown|n/a|null|true|false)$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:数据表|表名|数据集|数据资产|核心数据|data[ \t]*set|dataset|table[ \t]*name)[ \t]*(?:名称|名)?[ \t]*[:：=][ \t]*["\x27`]?(?P<value>[A-Za-z0-9_$.:-]{2,64})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "kind"
+value = "table"
+
+[[rules.examples.positive]]
+text = "数据表：t_customer_info"
+expect = "t_customer_info"
+expect_attributes = [{ name = "kind", value = "table" }]
+
+[[rules.examples.positive]]
+text = "数据集名称 = ds_card_txn_2026"
+expect = "ds_card_txn_2026"
+
+[[rules.examples.negative]]
+text = "数据表已脱敏"
+
+[[rules.examples.negative]]
+text = "表名见数据字典"
+
+# ---------------------------------------------------------------------------
+# 云：云账号、云资源标识、对象存储桶、Kubernetes 集群
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "prev.cloud-account"
+name = "带标签的云账号与租户 ID"
+category = "cloud"
+severity = "info"
+produces = "cloud_account"
+confidence = 0.5
+enabled = false
+
+# `阿里云 UID：1234567890123456`、`account_id: 123456789012`、`租户 ID …`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:(?:(?:aws|阿里云|aliyun|腾讯云|tencent|华为云|huawei|azure|火山引擎|百度云|天翼云)[ \t]*)?(?:account[ _-]?(?:id|no)|账号[ \t]*id|账户[ \t]*id|租户[ \t]*id|tenant[ _-]?id|uid|主账号))[ \t]*(?:号|码)?[ \t]*[:：=][ \t]*["\x27]?(?P<value>[0-9]{6,20})(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "阿里云 UID：1234567890123456"
+expect = "1234567890123456"
+
+[[rules.examples.positive]]
+text = "account_id: 123456789012"
+expect = "123456789012"
+
+[[rules.examples.negative]]
+text = "账号 ID 见控制台"
+
+[[rules.examples.negative]]
+text = "account_name: demo-team"
+
+[[rules]]
+id = "prev.cloud-resource-arn"
+name = "云资源 ARN"
+category = "cloud"
+severity = "info"
+produces = "cloud_resource"
+confidence = 0.6
+enabled = false
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>arn:(?:aws|aws-cn|aws-us-gov|huawei|acs|tc|jjb|bce|ks3):[a-z0-9-]+:[a-z0-9-]*:[0-9]*:[^ \t\r\n"\x27,，;；<>]{1,255})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "角色 arn:aws:iam::123456789012:role/demo-role 已绑定"
+expect = "arn:aws:iam::123456789012:role/demo-role"
+expect_normalized = "?doc:doc_sample#aws:iam::123456789012:role/demo-role"
+
+[[rules.examples.positive]]
+text = "arn:aws-cn:ecr:cn-north-1:123456789012:repository/demo"
+expect = "arn:aws-cn:ecr:cn-north-1:123456789012:repository/demo"
+expect_normalized = "?doc:doc_sample#aws-cn:ecr:cn-north-1:123456789012:repository/demo"
+
+[[rules.examples.negative]]
+text = "arn:aws:iam::123456789012"
+
+[[rules.examples.negative]]
+text = "ARN 见资源列表"
+
+[[rules]]
+id = "prev.cloud-resource-aws-id"
+name = "AWS 资源 ID 的形态"
+category = "cloud"
+severity = "info"
+produces = "cloud_resource"
+confidence = 0.5
+enabled = false
+
+# `i-0abcd1234efgh5678`、`sg-…`、`vol-…`、`vpc-…`、`subnet-…`、`snap-…`、`ami-…`。
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>(?i-u:i|sg|vol|snap|ami|vpc|subnet|eni|igw|rtb|nat|eip|lt|dlm|cgw|vgw|pg|kp|tbl|cluster|db|srv)-[0-9a-f]{17})(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "实例 i-0abcd1234ef5678ab 已停止"
+expect = "i-0abcd1234ef5678ab"
+expect_normalized = "?doc:doc_sample#aws:instance:i-0abcd1234ef5678ab"
+
+[[rules.examples.positive]]
+text = "安全组 sg-0123abcd4567efabc"
+expect = "sg-0123abcd4567efabc"
+expect_normalized = "?doc:doc_sample#aws:security_group:sg-0123abcd4567efabc"
+
+[[rules.examples.negative]]
+text = "实例 i-0abcd123 已停止"
+
+[[rules.examples.negative]]
+text = "快照 snap-见控制台"
+
+[[rules]]
+id = "prev.object-bucket"
+name = "对象存储桶"
+category = "cloud"
+severity = "info"
+produces = "object_bucket"
+confidence = 0.5
+enabled = false
+
+# `s3://demo-bucket/…`、`oss://demo-bucket`、`存储桶：demo-bucket`。
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?-u:\b)(?i-u:(?:s3|s3a|oss|cos|obs|bos|ks3|minio|nfs))://|(?:存储桶|存储空间)[ \t]*(?:名称|名)?[ \t]*[:：=][ \t]*["\x27]?|(?-u:\b)(?i-u:bucket)[ \t]*(?:名称|名)?[ \t]*[:：=][ \t]*["\x27]?)(?P<value>[a-z0-9][a-z0-9.-]{1,61}[a-z0-9])(?:/[^ \t"\x27<>]*[0-9A-Za-z)/=_~-]|[^0-9A-Za-z./-]|$)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "备份写入 s3://demo-backup-bucket/daily/2026"
+expect = "demo-backup-bucket"
+
+[[rules.examples.positive]]
+text = "存储桶名称：lcb-oss-archive"
+expect = "lcb-oss-archive"
+
+[[rules.examples.negative]]
+text = "https://www.example.com/bucket"
+
+[[rules.examples.negative]]
+text = "bucket policy 已配置"
+
+[[rules]]
+id = "prev.k8s-cluster"
+name = "带标签的 Kubernetes 集群"
+category = "cloud"
+severity = "info"
+produces = "k8s_cluster"
+confidence = 0.45
+enabled = false
+exclude = ['^(?i:暂无|无|待定|unknown|n/a|null|true|false|default)$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:(?:k8s|kubernetes|[ \t])cluster|集群)[ \t]*(?:名称|名字|名|ID)?[ \t]*[:：=][ \t]*["\x27]?(?P<value>[a-z0-9][a-z0-9.-]{1,63})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "集群名称：prod-core-01"
+expect = "prod-core-01"
+
+[[rules.examples.positive]]
+text = "Kubernetes 集群: demo-staging"
+expect = "demo-staging"
+
+[[rules.examples.negative]]
+text = "集群已升级"
+
+[[rules.examples.negative]]
+text = "cluster-autoscaler 已启用"
+
+# ---------------------------------------------------------------------------
+# 身份：用户组、AD 域
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "prev.user-group"
+name = "带标签的用户组与安全组"
+category = "identity"
+severity = "info"
+produces = "user_group"
+confidence = 0.45
+enabled = false
+exclude = ['^(?i:暂无|无|待定|unknown|n/a|null|true|false|default|none|domain users|everyone)$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?:用户组名称|用户组名|用户组|安全组|权限组)[ \t]*(?:名称|名)?[ \t]*[:：=][ \t]*["\x27]?|(?-u:\b)(?i-u:group[ \t]*name|security[ \t]*group|role[ \t]*name)[ \t]*[:：=][ \t]*["\x27]?)(?P<value>[^ \t\r\n"\x27,，;；、()（）<>]{1,64}(?:[ \t][^ \t\r\n"\x27,，;；、()（）<>]{1,64}){0,5})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "用户组：Domain Admins"
+expect = "Domain Admins"
+
+[[rules.examples.positive]]
+text = "安全组名称 = SG-DB-Admins"
+expect = "SG-DB-Admins"
+
+[[rules.examples.negative]]
+text = "用户组已同步"
+
+[[rules.examples.negative]]
+text = "安全组策略已生效"
+
+[[rules]]
+id = "prev.ad-domain"
+name = "AD 域名与 LDAP 域名"
+category = "identity"
+severity = "info"
+produces = "ad_domain"
+confidence = 0.5
+enabled = false
+exclude = ['^(?i:example\.(?:com|net|org)|localhost|localdomain)$']
+
+# LDAP 搜索根 `DC=corp,DC=example,DC=com`，或同一块里有 AD 域 / 域控 / Active Directory 字样的域名。
+# 域名本身没有标签紧挨着的写法（`AD 域：corp.example.com` 中间隔着“域：”），用 context 把关。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z_-])(?P<value>DC=[A-Za-z0-9_-]+(?:,DC=[A-Za-z0-9_-]+)+|(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})(?:$|[^0-9A-Za-z_-])'
+value_group = "value"
+
+[rules.context]
+required = ["ad 域", "ad域", "域控", "active directory", "dc=", "ldap", "域名", "搜索根", "search base", "domain"]
+window = 80
+
+[[rules.examples.positive]]
+text = "AD 域：corp.example.com"
+expect = "corp.example.com"
+
+[[rules.examples.positive]]
+text = "LDAP 搜索根 DC=corp,DC=example,DC=com"
+expect = "DC=corp,DC=example,DC=com"
+
+[[rules.examples.negative]]
+text = "访问 www.example.com 的流量已放行"
+# 没有 AD / 域控 字样
+
+[[rules.examples.negative]]
+text = "AD 域控已升级"
+# 没有域名
+
+[[rules]]
+id = "prev.webhook-url"
+name = "带标签的 Webhook 地址"
+category = "credential"
+severity = "medium"
+produces = "webhook"
+confidence = 0.6
+enabled = false
+
+# `webhook_url: https://…`、`webhook：https://…`、`回调地址 https://…`：标签紧挨着地址。
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?-u:\b)(?i-u:webhook)[ \t]*(?i-u:[_-]?url)?|回调地址|回调URL)[ \t]*[:：=][ \t]*["\x27]?(?P<value>https?://[^ \t\r\n"\x27<>,，。；）]{4,200}[0-9A-Za-z/#=_~-])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "webhook_url: https://hooks.example.com/t/demo2026"
+expect = "https://hooks.example.com/t/demo2026"
+
+[[rules.examples.positive]]
+text = "告警回调地址：https://alert.example.com/hook/7f3a"
+expect = "https://alert.example.com/hook/7f3a"
+
+[[rules.examples.negative]]
+text = "webhook 已禁用"
+
+[[rules.examples.negative]]
+text = "回调地址待定"
+# 没有地址
+
+[[rules]]
+id = "prev.webhook-robot-host"
+name = "机器人 Webhook（按主机与路径）"
+category = "credential"
+severity = "medium"
+produces = "webhook"
+confidence = 0.55
+enabled = false
+
+# 企业微信、钉钉、飞书、Slack、Discord、Zoho、Telegram 的机器人地址：已知主机 + 路径里有 webhook / incoming / bot / robot。
+# 不是这些主机的地址一律不要（`https://hooks.example.com/…` 由带标签的那条管）。
+[rules.matcher]
+type = "regex"
+pattern = '''(?P<value>https://(?i-u:qyapi\.weixin\.qq\.com|open\.feishu\.cn|open\.larksuite\.com|oapi\.dingtalk\.com|hooks\.slack\.com|discord(?:app)?\.com|hook\.zoho\.(?:eu|com|in)|api\.telegram\.org)/[^ \t\r\n"<>,，。；）]{0,128}(?i-u:webhook|incoming|bot|robot)[^ \t\r\n"<>,，。；）]{0,128})'''
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "群机器人 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=demo-key-2026"
+expect = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=demo-key-2026"
+
+[[rules.examples.positive]]
+text = "钉钉机器人 https://oapi.dingtalk.com/robot/send?access_token=demo-token-2026"
+expect = "https://oapi.dingtalk.com/robot/send?access_token=demo-token-2026"
+
+[[rules.examples.negative]]
+text = "https://qyapi.weixin.qq.com/cgi-bin/gettoken"
+# 路径里没有 webhook
+
+[[rules.examples.negative]]
+text = "https://hooks.example.com/t/demo2026"
+# 不是已知机器人主机
+
+# ---------------------------------------------------------------------------
+# 证件、会员与业务编号、车辆、地址、金融账户
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "prev.id-document-number"
+name = "带标签的证件号"
+category = "privacy"
+severity = "medium"
+produces = "id_document"
+confidence = 0.5
+enabled = false
+exclude = ['^(?i:暂无|无|待定|unknown|n/a|null|-)$']
+
+# `护照号：ED1234567`、`港澳通行证：H12345678`。
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?:护照|通行证|台胞证|回乡证)[ \t]*(?:号码|号)?[ \t]*[:：=][ \t]*["\x27]?|(?-u:\b)(?i-u:passport)[ \t]*(?:no\.?|number)?[ \t]*[:：=][ \t]*["\x27]?)(?P<value>[EGHMC][0-9]{7,9})(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "护照号：E12345678"
+expect = "E12345678"
+
+[[rules.examples.positive]]
+text = "港澳通行证：H1234567"
+expect = "H1234567"
+
+[[rules.examples.negative]]
+text = "护照号见附件"
+
+[[rules.examples.negative]]
+text = "护照已过期"
+
+[[rules]]
+id = "prev.id-document-mrz"
+name = "护照机读区（TD3）"
+category = "privacy"
+severity = "medium"
+produces = "id_document"
+confidence = 0.6
+enabled = false
+max_len = 512
+validators = ["mrz"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?P<value>P<[A-Z<]{0,42}\r?\n[0-9A-Z<]{44})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "P<UTODEMO<<APPLICANT<<<<<<<<<<<<<<<<<<<<<<<<\nD123456785UTO6908061F2704151<<<<<<<123456766"
+expect = "P<UTODEMO<<APPLICANT<<<<<<<<<<<<<<<<<<<<<<<<\nD123456785UTO6908061F2704151<<<<<<<123456766"
+
+[[rules.examples.positive]]
+text = "MRZ\nP<UTODEMO<<APPLICANT<<<<<<<<<<<<<<<<<<<<<<<<\nD123456785UTO6908061F2704151<<<<<<<123456766\n"
+expect = "P<UTODEMO<<APPLICANT<<<<<<<<<<<<<<<<<<<<<<<<\nD123456785UTO6908061F2704151<<<<<<<123456766"
+
+[[rules.examples.negative]]
+text = "P<UTODEMO<<APPLICANT<<<<<<<<<<<<<<<<<<<<<<<<\nD123456789UTO6908061F2704151<<<<<<<123456766"
+
+[[rules.examples.negative]]
+text = "P<UTODEMO<<APPLICANT"
+
+
+# ---------------------------------------------------------------------------
+# 会员与业务编号：规范值是 `kind#value`，规范化按原文里的标签判断 kind，所以原文连标签一起取
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "prev.member-no-employee"
+name = "工号"
+category = "identity"
+severity = "info"
+produces = "member_no"
+confidence = 0.55
+enabled = false
+exclude = ['^(?:工号|employee)[:：#]?[ \t]*$']
+
+# `工号：LC888308`、`员工工号 10086`、`employee: 10086`。
+[rules.matcher]
+type = "regex"
+pattern = '(?P<value>(?:员工工号|工号)[ \t]*[:：=]?[ \t]*[A-Za-z0-9][A-Za-z0-9_-]{2,31}|(?-u:\b)(?i-u:employee)[ \t]*[:：=][ \t]*[A-Za-z0-9][A-Za-z0-9_-]{2,31})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "kind"
+value = "employee"
+
+[[rules.examples.positive]]
+text = "工号:LC888308"
+expect = "工号:LC888308"
+expect_normalized = "employee#LC888308"
+
+[[rules.examples.positive]]
+text = "工号 10086"
+expect = "工号 10086"
+expect_normalized = "employee#10086"
+
+[[rules.examples.negative]]
+text = "工号见工牌"
+
+[[rules.examples.negative]]
+text = "员工人数 10086"
+# 没有“工号”标签
+
+[[rules]]
+id = "prev.member-no-customer"
+name = "客户号"
+category = "identity"
+severity = "info"
+produces = "member_no"
+confidence = 0.55
+enabled = false
+
+# `客户号：LCB518565`、`客户编号 10086`、`customer_id: 10086`。
+[rules.matcher]
+type = "regex"
+pattern = '(?P<value>(?:客户编号|客户号)[ \t]*[:：=]?[ \t]*[A-Za-z0-9][A-Za-z0-9_-]{2,31}|(?-u:\b)(?i-u:customer(?:[_-](?:id|no|number))?)[ \t]*[:：=][ \t]*[A-Za-z0-9][A-Za-z0-9_-]{2,31})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "kind"
+value = "customer"
+
+[[rules.examples.positive]]
+text = "客户号:LCB518565"
+expect = "客户号:LCB518565"
+expect_normalized = "customer#LCB518565"
+
+[[rules.examples.positive]]
+text = "客户号 10086"
+expect = "客户号 10086"
+expect_normalized = "customer#10086"
+
+[[rules.examples.negative]]
+text = "客户号已注销"
+
+[[rules.examples.negative]]
+text = "客户 10086 人"
+# 没有标签
+
+[[rules]]
+id = "prev.member-no-other"
+name = "学号、病历号、警号、社保号、公积金号"
+category = "identity"
+severity = "medium"
+produces = "member_no"
+confidence = 0.5
+enabled = false
+
+# `学号：2024001`、`病历号：…`、`警号：…`、`社保号：…`、`公积金号：…`；这些编号带个人属性，置信度低一档。
+[rules.matcher]
+type = "regex"
+pattern = '(?P<value>(?:学号|病历号|警号|社保号|社会保障号|公积金号|公积金账号)[ \t]*[:：=][ \t]*[A-Za-z0-9][A-Za-z0-9_-]{2,31})(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "学号：2024001"
+expect = "学号：2024001"
+expect_normalized = "student#2024001"
+
+[[rules.examples.positive]]
+text = "社保号：10086"
+expect = "社保号：10086"
+expect_normalized = "social_security#10086"
+
+[[rules.examples.negative]]
+text = "学号已注销"
+
+[[rules.examples.negative]]
+text = "大学生学号已注销"
+# 没有编号
+
+[[rules]]
+id = "prev.member-no-business"
+name = "保单号、理赔号、票号、订单号、运单号"
+category = "identity"
+severity = "info"
+produces = "member_no"
+confidence = 0.5
+enabled = false
+
+# `保单号：…`、`理赔号：…`、`车票号：…`、`订单号：…`、`运单号：…`；英文标签（order no. 等）规范化不认，不取。
+[rules.matcher]
+type = "regex"
+pattern = '(?P<value>(?:保单号|理赔号|车票号|票号|订单号|运单号)[ \t]*[:：=][ \t]*[A-Za-z0-9][A-Za-z0-9_-]{2,31})(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "保单号：P2026001"
+expect = "保单号：P2026001"
+expect_normalized = "policy#P2026001"
+
+[[rules.examples.positive]]
+text = "订单号：SO202600123"
+expect = "订单号：SO202600123"
+expect_normalized = "order#SO202600123"
+
+[[rules.examples.negative]]
+text = "订单号待生成"
+
+[[rules.examples.negative]]
+text = "订单 10086 已发货"
+# 没有“号”
+
+# ---------------------------------------------------------------------------
+# 车辆：车牌与车架号
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "prev.vehicle-plate"
+name = "车牌号"
+category = "device"
+severity = "info"
+produces = "vehicle_id"
+confidence = 0.5
+enabled = false
+validators = ["plate"]
+
+# `车牌：川GF387Z7`、`车牌号 湘B3GKBV`、`牌照：粤CDR5Y47`；校验器只认省级简称 + 字母 + 5–6 位。
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?:车牌号|车牌|牌照|(?i-u:plate|license[ \t]*plate))[ \t]*(?:号码)?[ \t]*[:：=][ \t]*["\x27]?|(?:车牌号|车牌)[ \t]+)(?P<value>[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼使领][A-Z][A-Z0-9]{4,6}[A-Z0-9学警挂港澳领使试超]?)(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "车牌：川GF387Z7"
+expect = "川GF387Z7"
+
+[[rules.examples.positive]]
+text = "车牌号 湘B3GKBV 已登记"
+expect = "湘B3GKBV"
+
+[[rules.examples.negative]]
+text = "车牌见行驶证"
+
+[[rules.examples.negative]]
+text = "车牌：川G123"
+# 位数不对
+
+[[rules]]
+id = "prev.vehicle-vin"
+name = "车架号（VIN）"
+category = "device"
+severity = "info"
+produces = "vehicle_id"
+confidence = 0.55
+enabled = false
+validators = ["vin"]
+
+# `VIN:LFV2A21J55H400000`、`车架号 LCD2YZ197RA567949`；校验器算第 9 位校验码。标签后全角冒号紧跟字母时 `-u` 的词边界不成立，所以标签后只认半角冒号与空格。
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?:车架号|车辆识别代号|(?i-u:vin))[ \t]*(?:号码|代码)?[ \t]*[:：=][ \t]*["\x27]?|(?:车架号)[ \t]+)(?P<value>[A-HJ-NPR-Z0-9]{17})(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "VIN:LFV2A21J55H400000"
+expect = "LFV2A21J55H400000"
+
+[[rules.examples.positive]]
+text = "车架号 LCD2YZ197RA567949"
+expect = "LCD2YZ197RA567949"
+
+[[rules.examples.negative]]
+text = "VIN 见行驶证"
+
+[[rules.examples.negative]]
+text = "VIN:LFV2A21J15H400000"
+# 第 9 位校验码不对
+
+# ---------------------------------------------------------------------------
+# 地址、金融账户
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "prev.address"
+name = "带标签的地址"
+category = "privacy"
+severity = "info"
+produces = "address"
+confidence = 0.45
+enabled = false
+max_len = 256
+validators = ["admin_division"]
+
+# `地址：临澜市澜川区示范路9246号`、`办公地址：…`、`机房地址：…`；校验器要求以省级行政区名开头（见 validate 的 admin_division）。
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?:办公地址|机房地址|联系地址|通信地址|家庭地址|地址|(?i-u:address))[ \t]*[:：=][ \t]*["\x27]?)(?P<value>[^ \t\r\n"\x27,，;；<>]{6,120})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "地址：北京市海淀区示范路9246号"
+expect = "北京市海淀区示范路9246号"
+expect_normalized = "北京市海淀区示范路9246号"
+
+[[rules.examples.positive]]
+text = "办公地址：上海市浦东新区示例路100号"
+expect = "上海市浦东新区示例路100号"
+expect_normalized = "上海市浦东新区示例路100号"
+
+[[rules.examples.negative]]
+text = "地址见附件"
+
+[[rules.examples.negative]]
+text = "IP 地址：192.0.2.10"
+# IP 地址不是邮政地址
+
+# ---------------------------------------------------------------------------
+# 漏洞编号、报告问题、威胁指标
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "prev.vulnerability-id"
+name = "漏洞编号（CVE / CNVD / CNNVD）"
+category = "system"
+severity = "info"
+produces = "vulnerability"
+confidence = 0.6
+enabled = false
+validators = ["cve"]
+
+# `CVE-2021-44228`；`cve` 校验器只认 CVE，CNVD / CNNVD 由下一条按形态取。
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>(?i-u:cve)-[0-9]{4}-[0-9]{4,})(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "存在 CVE-2021-44228（Log4Shell）"
+expect = "CVE-2021-44228"
+expect_normalized = "CVE-2021-44228"
+
+[[rules.examples.positive]]
+text = "CVE-2018-28936 影响中间件"
+expect = "CVE-2018-28936"
+expect_normalized = "CVE-2018-28936"
+
+[[rules.examples.positive]]
+text = "存在 cve-2021-44228（Log4Shell）"
+expect = "cve-2021-44228"
+expect_normalized = "CVE-2021-44228"
+
+[[rules.examples.negative]]
+text = "CVE 编号待补充"
+
+[[rules.examples.negative]]
+text = "CVE-2021-442"
+# 位数不够
+
+[[rules]]
+id = "prev.vulnerability-cn"
+name = "漏洞编号（CNVD / CNNVD）"
+category = "system"
+severity = "info"
+produces = "vulnerability"
+confidence = 0.55
+enabled = false
+
+# `CNVD-2017-17663`、`CNNVD-201706-515`：没有校验器，按形态取；规范值大写。
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>(?i-u:cnvd|cnnvd)-[0-9]{4}-[0-9]{4,})(?-u:\b)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "CNVD-2017-17663 待修复"
+expect = "CNVD-2017-17663"
+expect_normalized = "CNVD-2017-17663"
+
+[[rules.examples.positive]]
+text = "CNNVD-2017-0515 已公开"
+expect = "CNNVD-2017-0515"
+expect_normalized = "CNNVD-2017-0515"
+
+[[rules.examples.negative]]
+text = "CNVD 编号待补充"
+
+[[rules.examples.negative]]
+text = "CNVD-2017-176"
+# 位数不够
+
+[[rules]]
+id = "prev.reported-issue"
+name = "报告问题编号"
+category = "system"
+severity = "info"
+produces = "reported_issue"
+confidence = 0.5
+enabled = false
+
+# 渗透与等保报告里的问题编号：`LCB-VUL-2024-001`、`LCB-VUL-2024-011 边界防火墙存在…`：编号后紧跟标题。
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>[A-Z]{2,6}-VUL-[0-9]{4}-[0-9]{3,5}[ \t]+[^\r\n]{4,120})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "LCB-VUL-2024-001 核心业务系统账户查询接口存在 SQL 注入"
+expect = "LCB-VUL-2024-001 核心业务系统账户查询接口存在 SQL 注入"
+
+[[rules.examples.positive]]
+text = "LCB-VUL-2024-002 OA 系统 Tomcat 管理后台使用默认口令"
+expect = "LCB-VUL-2024-002 OA 系统 Tomcat 管理后台使用默认口令"
+
+[[rules.examples.negative]]
+text = "LCB-VUL-2024-001"
+# 只有编号没有标题
+
+[[rules.examples.negative]]
+text = "编号 LCB-VUL-2024-001 见附录"
+# 只有编号没有标题
+
+[[rules]]
+id = "prev.threat-entity"
+name = "带标签的威胁指标"
+category = "system"
+severity = "info"
+produces = "threat_entity"
+confidence = 0.5
+enabled = false
+
+# `恶意域名 evil.example`、`恶意 IP 192.0.2.66`、`攻击工具：冰蝎`、`木马哈希 sha256:…`。
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?:恶意域名|恶意网站|钓鱼域名|攻击工具|木马家族|威胁组织)|(?-u:\b)(?i-u:malicious[ \t]*domain|threat[ \t]*actor))[ \t]*[:：=][ \t]*["\x27]?(?P<value>[^ \t\r\n"\x27,，;；<>]{2,64})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "恶意域名：evil.example"
+expect = "evil.example"
+
+[[rules.examples.positive]]
+text = "攻击工具：冰蝎"
+expect = "冰蝎"
+
+[[rules.examples.negative]]
+text = "恶意域名已封禁"
+
+[[rules.examples.negative]]
+text = "攻击工具见附件"

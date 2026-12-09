@@ -44,6 +44,9 @@ const TOMBSTONE_MENTION: &str = "UPDATE ext_mention SET deleted = 1, updated_by 
 /// 文档标签的来源：只打标签的规则（关键词 / 正则）。
 const TAG_SOURCE_RULE: &str = "rule";
 
+/// 文档标签的来源：YARA 分类（切片 8，ADR-0039 D92）。
+const TAG_SOURCE_YARA: &str = "yara";
+
 const INSERT_TAG: &str = "INSERT INTO ext_doc_tag (tag_id, document_id, tag, source, rule, \
      pack_version, created_by, created_hlc) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
 
@@ -286,6 +289,54 @@ pub(crate) fn write_doc_tags(
     document_id: &str,
     tags: &[DocTagHit],
 ) -> Result<TagDelta, SqlError> {
+    write_tags(
+        tx,
+        document_id,
+        TAG_SOURCE_RULE,
+        tags.iter().map(|tag| {
+            (
+                tag.id.as_str(),
+                tag.tag.as_str(),
+                tag.rule.as_str(),
+                tag.pack_version.as_str(),
+            )
+        }),
+    )
+}
+
+/// 要写入的一个 YARA 标签：命中的规则（`rule`，`<包 ID>/<规则 ID>`）在规则包里声明的一个 `tag`。
+/// `id` 是 `clairmap_rules::ids::doc_tag_id(document_id, "yara", rule, tag)`。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct YaraTag<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) tag: &'a str,
+    pub(crate) rule: &'a str,
+    pub(crate) pack_version: &'a str,
+}
+
+/// 在 `tx` 里写入一份文档的 YARA 标签（`source = 'yara'`，ADR-0039 D92 第 2 点）：与 [`write_doc_tags`] 同一套
+/// “插入 / 更新 / 复活 / 墓碑”，**只动 `source = 'yara'` 的行**；本次没命中的旧 `yara` 标签打墓碑，之后再命中则复活。
+pub(crate) fn write_yara_tags(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+    tags: &[YaraTag<'_>],
+) -> Result<TagDelta, SqlError> {
+    write_tags(
+        tx,
+        document_id,
+        TAG_SOURCE_YARA,
+        tags.iter()
+            .map(|tag| (tag.id, tag.tag, tag.rule, tag.pack_version)),
+    )
+}
+
+/// 标签写入的主体（两种来源共用）：每项是（标签 ID，标签，规则引用，包版本）。只动 `source` 等于给定值的行。
+fn write_tags<'a>(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+    source: &str,
+    tags: impl ExactSizeIterator<Item = (&'a str, &'a str, &'a str, &'a str)>,
+) -> Result<TagDelta, SqlError> {
     let mut delta = TagDelta::default();
     let client = tx.client_id().to_string();
     let hlc = tx.hlc_packed();
@@ -293,44 +344,44 @@ pub(crate) fn write_doc_tags(
         .query_all(
             "SELECT tag_id, pack_version, deleted FROM ext_doc_tag \
              WHERE document_id = ?1 AND source = ?2",
-            &[Param::from(document_id), Param::from(TAG_SOURCE_RULE)],
+            &[Param::from(document_id), Param::from(source)],
             |row| Ok((row.get_text(0)?, (row.get_text(1)?, row.get_i64(2)? != 0))),
         )?
         .into_iter()
         .collect();
     let mut seen: HashSet<&str> = HashSet::with_capacity(tags.len());
-    for tag in tags {
-        seen.insert(tag.id.as_str());
-        match existing.get(&tag.id) {
+    for (id, tag, rule, pack_version) in tags {
+        seen.insert(id);
+        match existing.get(id) {
             None => {
                 tx.execute(
                     INSERT_TAG,
                     &[
-                        Param::from(tag.id.as_str()),
+                        Param::from(id),
                         Param::from(document_id),
-                        Param::from(tag.tag.as_str()),
-                        Param::from(TAG_SOURCE_RULE),
-                        Param::from(tag.rule.as_str()),
-                        Param::from(tag.pack_version.as_str()),
+                        Param::from(tag),
+                        Param::from(source),
+                        Param::from(rule),
+                        Param::from(pack_version),
                         Param::from(client.as_str()),
                         Param::from(hlc),
                     ],
                 )?;
                 delta.inserted += 1;
-                existing.insert(tag.id.clone(), (tag.pack_version.clone(), false));
+                existing.insert(id.to_string(), (pack_version.to_string(), false));
             }
-            Some((version, deleted)) if *deleted || *version != tag.pack_version => {
+            Some((version, deleted)) if *deleted || *version != pack_version => {
                 tx.execute(
                     UPDATE_TAG,
                     &[
-                        Param::from(tag.id.as_str()),
-                        Param::from(tag.pack_version.as_str()),
+                        Param::from(id),
+                        Param::from(pack_version),
                         Param::from(client.as_str()),
                         Param::from(hlc),
                     ],
                 )?;
                 delta.updated += 1;
-                existing.insert(tag.id.clone(), (tag.pack_version.clone(), false));
+                existing.insert(id.to_string(), (pack_version.to_string(), false));
             }
             Some(_) => {}
         }

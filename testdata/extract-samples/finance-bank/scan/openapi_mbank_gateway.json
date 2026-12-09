@@ -1,0 +1,178 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "澜川银行手机银行网关接口",
+    "version": "2.3.0",
+    "description": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA\n联调环境接口文档，示例口令仅用于测试。"
+  },
+  "servers": [
+    {
+      "url": "https://mapi.lanchuan-bank.example"
+    }
+  ],
+  "paths": {
+    "/lcb-report/api/v2/export/download": {
+      "post": {
+        "summary": "账户查询",
+        "tags": [
+          "acct"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "acct_no": {
+                    "type": "string"
+                  },
+                  "app_id": {
+                    "type": "string"
+                  },
+                  "app_secret": {
+                    "type": "string"
+                  }
+                }
+              },
+              "example": {
+                "acct_no": "9900123456789012345",
+                "app_id": "lcb-mbank",
+                "app_secret": "28fa40ee571a612ea4641a73dabc5ba3"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "balance": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "example": {
+                  "code": 0,
+                  "balance": "1024.50"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/lcb-risk/api/v2/rule/list": {
+      "get": {
+        "summary": "查询接口",
+        "tags": [
+          "biz"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "1001"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/lcb-card/api/v2/limit/adjust": {
+      "get": {
+        "summary": "查询接口",
+        "tags": [
+          "biz"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "1001"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/lcb-loan/api/v1/apply/submit": {
+      "get": {
+        "summary": "查询接口",
+        "tags": [
+          "biz"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "1001"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/lcb-teller/api/v1/txn/reverse": {
+      "get": {
+        "summary": "查询接口",
+        "tags": [
+          "biz"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "1001"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "appSign": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Sign"
+      }
+    }
+  }
+}

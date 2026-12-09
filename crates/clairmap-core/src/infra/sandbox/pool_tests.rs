@@ -454,6 +454,7 @@ pub(super) fn dispatch<'v>(
         passwords: Vec::new(),
         ocr_cache: crate::infra::sandbox::OcrCacheSet::default(),
         ocr_store: None,
+        yara: None,
     }
 }
 

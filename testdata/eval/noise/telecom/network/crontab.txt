@@ -1,0 +1,32 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 九域通信 · 网管中心 · oms-app-01 上 app 用户的 crontab（crontab -l，2024-05-22 11:20:30 导出）
+SHELL=/bin/bash
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+MAILTO=oms-ops@jiuyu.example
+# m h dom mon dow user  command
+30 0 * * *      app  /opt/oms/scripts/rotate_logs.sh >> /var/log/oms/rotate.log 2>&1
+15 2 * * *      app  /opt/oms/scripts/backup.sh --keep 14 --dest /backup/oms
+*/5 * * * *     app  /opt/oms/bin/omsctl collect --interval 300 --config /opt/oms/config/application.yml
+30 * * * *      app  /opt/oms/bin/omsctl mib-collect --oids 1.3.6.1.2.1.2.2.1.10,1.3.6.1.2.1.31.1.1.1.6
+59 23 * * *     app  /opt/oms/bin/omsctl alarm-clean --before 90d --dry-run false
+0 8-20/2 * * 1-5 app  /opt/oms/scripts/healthcheck.py --host 10.30.5.1 --port 9090 --timeout 5
+0 9 * * 1       app  /opt/oms/scripts/healthcheck.py --host 10.30.5.2 --port 9090 --weekly
+*/30 9-18 * * * app  /opt/oms/bin/omsctl alarm-digest --to oms-ops@jiuyu.example
+0 0 1 * *       app  /opt/oms/scripts/rotate_logs.sh --monthly
+20 3 * * 0      app  /usr/bin/find /var/log/oms -name '*.log-*' -mtime +90 -delete
+@reboot         app  sleep 30 && /opt/oms/bin/omsctl start --config /opt/oms/config/application.yml
+
+$ systemctl list-timers --all --no-pager | head -n 12
+NEXT                        LEFT          LAST                        PASSED  UNIT                         ACTIVATES
+Wed 2024-05-22 12:30:00 CST  1h 9min left  Tue 2024-05-21 12:30:00 CST  22h ago mib-collect.timer            mib-collect.service
+Wed 2024-05-22 23:59:00 CST  12h left      Tue 2024-05-21 23:59:00 CST  11h ago alarm-clean.timer           alarm-clean.service
+Thu 2024-05-23 02:15:00 CST  14h left      Wed 2024-05-22 02:15:00 CST  9h ago  backup.timer                backup.service
+Sun 2024-05-26 00:00:00 CST  3 days left   Sun 2024-05-19 00:00:00 CST  3 days ago weekly-report.timer       weekly-report.service
+
+4 timers listed.
+
+$ ls -l /etc/cron.d/
+-rw-r--r--. 1 root root 128 Jan 30  2024 0hourly
+-rw-r--r--. 1 root root 451 Jan 30  2024 sysstat
+# 上次备份的校验和
+8618e8ebd54794c9c8674c71fb746009168fbb7c5df0c122474fbc58e19e0561  oms-backup-20240521023000.tar.gz

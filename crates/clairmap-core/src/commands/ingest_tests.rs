@@ -1153,7 +1153,7 @@ fn arc_007_the_registry_orders_the_new_groups_between_projects_and_config() {
         groups,
         [
             "client", "project", "batch", "doc", "note", "parse", "extract", "mention", "rule",
-            "password", "llm", "config", "log", "key"
+            "dict", "password", "llm", "config", "log", "key"
         ]
     );
 }

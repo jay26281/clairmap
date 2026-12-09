@@ -1,0 +1,8 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2024-05-26 02:14:58 INFO [report.retention] selected /data/settlement/reports/2024/05/24 spill=true rows=6684
+2024-05-26 02:15:00 INFO [report.writer] built settle-summary.csv based on publish-plan.yml
+2024-05-26 02:15:01 WARN [report.writer] report.index.json lists 2 temporary files from failed upload replay; local cleanup deferred
+2024-05-26 02:15:02 INFO [report.verify] block-checksum: 792eb8deb526100851944f42bb8899eb rows=4096 crc_source=index-footer
+2024-05-26 02:15:03 INFO [report.verify] chunk checksum 3e9bffbe0f8721877bfda0992c4cceab3e5077e8 pass; reused prior footer structure
+2024-05-26 02:15:06 INFO [report.retention] removed /data/settlement/spool/2024/04/30 marker after directory sync
+2024-05-26 02:15:08 INFO [report.retention] kept manifest.md because the audit window spans 23:30–01:00; next batch at 12:30

@@ -10,6 +10,7 @@
 //! - [`matching`]：一个近邻单元里的规则匹配（门控两遍、拼接、草稿）；
 //! - [`draft`]：草稿的收尾（近邻作用域、裸端口绑定、降噪、掩码、规范化、置信度、去重）；
 //! - [`session`]：会话（缓冲单元、外部引用、文档标签、预算）；
+//! - [`qr`]：`qr_code` 块内容的键值拆分（WIFI、MECARD、vCard、otpauth），拆出的键值对走键值匹配器（D98 第 6 点）；
 //! - [`rule`]、[`gate`]、[`normalize`]、[`examples`]、[`fingerprint`]、[`util`]：编译产物与工具。
 //!
 //! # 作者要知道的写法约束（内置包与用户包一样）
@@ -29,6 +30,7 @@ mod gate;
 pub(crate) mod matching;
 mod normalize;
 mod prefilter;
+pub(crate) mod qr;
 pub(crate) mod rule;
 pub(crate) mod session;
 mod util;
@@ -91,6 +93,8 @@ pub(crate) struct Compiled {
     pub(crate) max_stitch: usize,
     /// 有逐块扫描的关键词规则：只有这时才需要全半角归一。
     pub(crate) has_keywords: bool,
+    /// 词典索引与编译好的平台注册表（D97 第 1、4 点）：收尾草稿时加属性用；规范值与提及 ID 不读它。
+    pub(crate) dicts: crate::dict::Dictionaries,
 }
 
 impl Compiled {
@@ -132,6 +136,12 @@ pub fn compile(input: RulesetInput<'_>) -> (Ruleset, LoadReport) {
 }
 
 impl Ruleset {
+    /// 生效的词典（匹配键索引）与编译好的平台注册表：合并建议（切片 9）经 [`crate::dict::match_keys`] 用它，
+    /// 规范值与提及 ID 的计算不读它（D97 第 4 点）。
+    pub fn dictionaries(&self) -> &crate::dict::Dictionaries {
+        &self.compiled.dicts
+    }
+
     /// 规则集指纹：SHA-256 覆盖按固定顺序排列的组成清单（引擎版本与修订、`CANON_VERSION`、`ONTOLOGY_REVISION`、
     /// 启用的规则包的 ID / 版本 / 结构摘要、生效的停用项、词典与注册表与词表的 ID / 版本 / 摘要），
     /// 格式见 [`fingerprint`]。
@@ -673,6 +683,69 @@ text = "none"
         assert_eq!(extraction.mentions[0].block_id, "blk_1");
         assert!(!extraction.truncated);
         assert_eq!(ENGINE_ID, "clairmap.rules");
+    }
+
+    /// 规则编译失败时撤回它已经登记进门控的字面量：排在最后的 32 条好规则之后一条 `exclude` 编译失败的规则，下标与
+    /// 下一条规则相同（这里没有下一条），规则数正好是 32 的倍数。不撤回的话，块里出现它的字面量就写到门控位图之外。
+    #[test]
+    fn ext_004_failed_rule_withdraws_its_gate_literals() {
+        let mut text = String::from(
+            "format_version = 1\nid = \"example.withdraw\"\nname = \"withdraw\"\nversion = \"1.0.0\"\n",
+        );
+        for index in 0..32_u32 {
+            text.push_str(&format!(
+                "[[rules]]\nid = \"net{index}\"\nname = \"net {index}\"\ncategory = \"network\"\nseverity = \"low\"\nproduces = \"ip\"\n[rules.matcher]\ntype = \"regex\"\npattern = '10[.]{index}[.][0-9]{{1,3}}[.][0-9]{{1,3}}'\n"
+            ));
+        }
+        // 排在最后的一条：`exclude` 的正则编译不过，整条规则跳过。
+        text.push_str(
+            "[[rules]]\nid = \"broken\"\nname = \"broken\"\ncategory = \"network\"\nseverity = \"low\"\nproduces = \"ip\"\nexclude = [\"(\"]\n[rules.matcher]\ntype = \"regex\"\npattern = '10[.]99[.][0-9]{1,3}[.][0-9]{1,3}'\n",
+        );
+        let (ruleset, report) = ruleset(&[pack(&text)]);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|issue| issue.rule.as_deref() == Some("broken")),
+            "坏规则的错误照常报告"
+        );
+        assert_eq!(ruleset.compiled().rules.len(), 32);
+        let mut session = ruleset.begin(
+            DocInput {
+                document_id: "doc_1".into(),
+            },
+            Budget {
+                deadline: None,
+                max_mentions: 10,
+            },
+        );
+        let locator = Locator::default();
+        // 块里带上坏规则的字面量：修复之前门控位图按 32 条规则建，这一位落在图外。
+        session
+            .feed(&BlockInput {
+                seq: 0,
+                block_id: "blk_1",
+                parent_seq: None,
+                kind: &BlockKind::Paragraph,
+                text: "10.3.1.2 then 10.99.5.6 then 10.31.7.8",
+                locator: &locator,
+                hidden: None,
+                origin: TextOrigin::Native,
+                confidence: None,
+            })
+            .expect("喂块");
+        let extraction = session.finish().expect("结束");
+        let mut rules: Vec<&str> = extraction
+            .mentions
+            .iter()
+            .map(|m| m.rule.as_str())
+            .collect();
+        rules.sort();
+        assert_eq!(
+            rules,
+            ["example.withdraw/net3", "example.withdraw/net31"],
+            "前面的规则照常命中，坏规则不产出"
+        );
     }
 }
 

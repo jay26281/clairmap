@@ -1,8 +1,1774 @@
-# 内置词典（ADR-0039 D97）：产品别名。
-# 步骤 0 的占位内容：空词典；词条由 s8-b2（排除表由 s8-b3）填写。
+# 内置词典（ADR-0039 D97）：产品别名（含国产化产品）。
+#
+# `key` 是别名（常见写法、简称、中文名），`value` 是规范名；匹配键 `product_key` 给出规范名。
+# 属性都在词表里：product_kind（产品类别）、vendor（厂商）、xinchuang（是否国产化产品）。
+# 规范名用厂商自己的写法；规范值与提及 ID 不依赖本词典（D97 第 4 点）。客户自己的系统与产品用 `dict import --project` 导入项目层。
 format_version = 1
 id = "clairmap.product-alias"
 name = "内置产品别名"
 version = "1.0.0"
 kind = "product_alias"
-entries = []
+description = "常见软件、硬件与国产化产品的别名 → 规范名；事实性数据，无许可证要求"
+case_insensitive = true
+
+# ---- database ----
+
+[[entries]]
+key = "mysql"
+value = "MySQL"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "Oracle" }]
+
+[[entries]]
+key = "mariadb"
+value = "MariaDB"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "MariaDB Foundation" }]
+
+[[entries]]
+key = "oracle"
+value = "Oracle Database"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "Oracle" }]
+
+[[entries]]
+key = "oracle db"
+value = "Oracle Database"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "Oracle" }]
+
+[[entries]]
+key = "oracle数据库"
+value = "Oracle Database"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "Oracle" }]
+
+[[entries]]
+key = "oracle 数据库"
+value = "Oracle Database"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "Oracle" }]
+
+[[entries]]
+key = "sqlserver"
+value = "Microsoft SQL Server"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "Microsoft" }]
+
+[[entries]]
+key = "sql server"
+value = "Microsoft SQL Server"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "Microsoft" }]
+
+[[entries]]
+key = "mssql"
+value = "Microsoft SQL Server"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "Microsoft" }]
+
+[[entries]]
+key = "postgresql"
+value = "PostgreSQL"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "PostgreSQL Global Development Group" }]
+
+[[entries]]
+key = "postgres"
+value = "PostgreSQL"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "PostgreSQL Global Development Group" }]
+
+[[entries]]
+key = "pgsql"
+value = "PostgreSQL"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "PostgreSQL Global Development Group" }]
+
+[[entries]]
+key = "pg"
+value = "PostgreSQL"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "PostgreSQL Global Development Group" }]
+
+[[entries]]
+key = "db2"
+value = "IBM Db2"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "IBM" }]
+
+[[entries]]
+key = "达梦"
+value = "达梦数据库 DM"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "达梦数据库" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "达梦数据库"
+value = "达梦数据库 DM"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "达梦数据库" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "dameng"
+value = "达梦数据库 DM"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "达梦数据库" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "dm8"
+value = "达梦数据库 DM"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "达梦数据库" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "dm7"
+value = "达梦数据库 DM"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "达梦数据库" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "人大金仓"
+value = "人大金仓 KingbaseES"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "人大金仓" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "金仓"
+value = "人大金仓 KingbaseES"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "人大金仓" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "kingbase"
+value = "人大金仓 KingbaseES"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "人大金仓" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "kingbasees"
+value = "人大金仓 KingbaseES"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "人大金仓" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "南大通用"
+value = "南大通用 GBase"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "南大通用" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "gbase"
+value = "南大通用 GBase"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "南大通用" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "gbase 8a"
+value = "南大通用 GBase 8a"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "南大通用" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "gbase 8s"
+value = "南大通用 GBase 8s"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "南大通用" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "神通"
+value = "神舟通用神通数据库"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "神舟通用" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "oscar"
+value = "神舟通用神通数据库"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "神舟通用" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "openbase"
+value = "OpenBASE"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "东软集团" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "gaussdb"
+value = "GaussDB"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "gauss db"
+value = "GaussDB"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "高斯"
+value = "GaussDB"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "opengauss"
+value = "openGauss"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "openGauss 社区" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "oceanbase"
+value = "OceanBase"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "蚂蚁集团" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "tidb"
+value = "TiDB"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "PingCAP" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "polardb"
+value = "PolarDB"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "阿里云" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "analyticdb"
+value = "AnalyticDB"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "阿里云" }]
+
+[[entries]]
+key = "clickhouse"
+value = "ClickHouse"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "ClickHouse Inc." }]
+
+[[entries]]
+key = "redis"
+value = "Redis"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "Redis Ltd." }]
+
+[[entries]]
+key = "memcached"
+value = "Memcached"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "Memcached 社区" }]
+
+[[entries]]
+key = "mongodb"
+value = "MongoDB"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "MongoDB Inc." }]
+
+[[entries]]
+key = "mongo"
+value = "MongoDB"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "MongoDB Inc." }]
+
+[[entries]]
+key = "elasticsearch"
+value = "Elasticsearch"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "Elastic" }]
+
+[[entries]]
+key = "es"
+value = "Elasticsearch"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "Elastic" }]
+
+[[entries]]
+key = "opensearch"
+value = "OpenSearch"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "OpenSearch 项目" }]
+
+[[entries]]
+key = "solr"
+value = "Apache Solr"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "influxdb"
+value = "InfluxDB"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "InfluxData" }]
+
+[[entries]]
+key = "prometheus"
+value = "Prometheus"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "Prometheus 项目" }]
+
+[[entries]]
+key = "doris"
+value = "Apache Doris"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "starrocks"
+value = "StarRocks"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "StarRocks Inc." }]
+
+[[entries]]
+key = "hbase"
+value = "Apache HBase"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "hive"
+value = "Apache Hive"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "达梦dm"
+value = "达梦数据库 DM"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "达梦数据库" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "金仓数据库"
+value = "人大金仓 KingbaseES"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "人大金仓" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "gbase 8c"
+value = "南大通用 GBase 8c"
+attributes = [{ name = "product_kind", value = "database" }, { name = "vendor", value = "南大通用" }, { name = "xinchuang", value = "true" }]
+
+# ---- middleware ----
+
+[[entries]]
+key = "tomcat"
+value = "Apache Tomcat"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "weblogic"
+value = "Oracle WebLogic Server"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Oracle" }]
+
+[[entries]]
+key = "weblogic server"
+value = "Oracle WebLogic Server"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Oracle" }]
+
+[[entries]]
+key = "websphere"
+value = "IBM WebSphere Application Server"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "IBM" }]
+
+[[entries]]
+key = "jboss"
+value = "JBoss EAP"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Red Hat" }]
+
+[[entries]]
+key = "wildfly"
+value = "WildFly"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "WildFly 项目" }]
+
+[[entries]]
+key = "jetty"
+value = "Eclipse Jetty"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Eclipse Foundation" }]
+
+[[entries]]
+key = "undertow"
+value = "Undertow"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Red Hat" }]
+
+[[entries]]
+key = "tongweb"
+value = "东方通 TongWeb"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "东方通" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "东方通"
+value = "东方通 TongWeb"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "东方通" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "apusic"
+value = "金蝶天燕 Apusic 应用服务器"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "金蝶天燕" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "金蝶天燕"
+value = "金蝶天燕 Apusic 应用服务器"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "金蝶天燕" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "bes"
+value = "宝兰德 BES 应用服务器"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "宝兰德" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "宝兰德"
+value = "宝兰德 BES 应用服务器"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "宝兰德" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "inforsuite"
+value = "中创 InforSuite 应用服务器"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "中创软件" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "中创"
+value = "中创 InforSuite 应用服务器"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "中创软件" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "kafka"
+value = "Apache Kafka"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "rocketmq"
+value = "Apache RocketMQ"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "rabbitmq"
+value = "RabbitMQ"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "VMware" }]
+
+[[entries]]
+key = "activemq"
+value = "Apache ActiveMQ"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "pulsar"
+value = "Apache Pulsar"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "zookeeper"
+value = "Apache ZooKeeper"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "zk"
+value = "Apache ZooKeeper"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "etcd"
+value = "etcd"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "CNCF" }]
+
+[[entries]]
+key = "consul"
+value = "Consul"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "HashiCorp" }]
+
+[[entries]]
+key = "nacos"
+value = "Nacos"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "阿里巴巴" }]
+
+[[entries]]
+key = "eureka"
+value = "Spring Cloud Netflix Eureka"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "VMware" }]
+
+[[entries]]
+key = "minio"
+value = "MinIO"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "MinIO Inc." }]
+
+[[entries]]
+key = "ceph"
+value = "Ceph"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Ceph 社区" }]
+
+[[entries]]
+key = "hadoop"
+value = "Apache Hadoop"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "hdfs"
+value = "Apache Hadoop HDFS"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "spark"
+value = "Apache Spark"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "flink"
+value = "Apache Flink"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "storm"
+value = "Apache Storm"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "presto"
+value = "Presto"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Presto Foundation" }]
+
+[[entries]]
+key = "trino"
+value = "Trino"
+attributes = [{ name = "product_kind", value = "middleware" }, { name = "vendor", value = "Trino Software Foundation" }]
+
+# ---- web_server ----
+
+[[entries]]
+key = "nginx"
+value = "nginx"
+attributes = [{ name = "product_kind", value = "web_server" }, { name = "vendor", value = "F5" }]
+
+[[entries]]
+key = "apache"
+value = "Apache HTTP Server"
+attributes = [{ name = "product_kind", value = "web_server" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "httpd"
+value = "Apache HTTP Server"
+attributes = [{ name = "product_kind", value = "web_server" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "iis"
+value = "Internet Information Services"
+attributes = [{ name = "product_kind", value = "web_server" }, { name = "vendor", value = "Microsoft" }]
+
+[[entries]]
+key = "tengine"
+value = "Tengine"
+attributes = [{ name = "product_kind", value = "web_server" }, { name = "vendor", value = "阿里巴巴" }]
+
+[[entries]]
+key = "openresty"
+value = "OpenResty"
+attributes = [{ name = "product_kind", value = "web_server" }, { name = "vendor", value = "OpenResty Software Foundation" }]
+
+# ---- os ----
+
+[[entries]]
+key = "centos"
+value = "CentOS"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "Red Hat" }]
+
+[[entries]]
+key = "redhat"
+value = "Red Hat Enterprise Linux"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "Red Hat" }]
+
+[[entries]]
+key = "red hat"
+value = "Red Hat Enterprise Linux"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "Red Hat" }]
+
+[[entries]]
+key = "rhel"
+value = "Red Hat Enterprise Linux"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "Red Hat" }]
+
+[[entries]]
+key = "ubuntu"
+value = "Ubuntu"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "Canonical" }]
+
+[[entries]]
+key = "debian"
+value = "Debian"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "Debian 项目" }]
+
+[[entries]]
+key = "suse"
+value = "SUSE Linux Enterprise Server"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "SUSE" }]
+
+[[entries]]
+key = "sles"
+value = "SUSE Linux Enterprise Server"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "SUSE" }]
+
+[[entries]]
+key = "fedora"
+value = "Fedora"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "Red Hat" }]
+
+[[entries]]
+key = "alpine"
+value = "Alpine Linux"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "Alpine Linux 项目" }]
+
+[[entries]]
+key = "rocky"
+value = "Rocky Linux"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "Rocky Enterprise Software Foundation" }]
+
+[[entries]]
+key = "almalinux"
+value = "AlmaLinux"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "AlmaLinux OS Foundation" }]
+
+[[entries]]
+key = "windows server"
+value = "Windows Server"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "Microsoft" }]
+
+[[entries]]
+key = "windows"
+value = "Microsoft Windows"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "Microsoft" }]
+
+[[entries]]
+key = "麒麟"
+value = "银河麒麟 Kylin OS"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "麒麟软件" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "银河麒麟"
+value = "银河麒麟 Kylin OS"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "麒麟软件" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "kylin"
+value = "银河麒麟 Kylin OS"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "麒麟软件" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "kylin os"
+value = "银河麒麟 Kylin OS"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "麒麟软件" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "统信"
+value = "统信 UOS"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "统信软件" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "uos"
+value = "统信 UOS"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "统信软件" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "openeuler"
+value = "openEuler"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "openEuler 社区" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "欧拉"
+value = "openEuler"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "openEuler 社区" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "openkylin"
+value = "openKylin"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "openKylin 社区" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "中科方德"
+value = "中科方德 NFS China"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "中科方德" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "nfschina"
+value = "中科方德 NFS China"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "中科方德" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "凝思"
+value = "凝思磐石安全操作系统"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "凝思软件" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "linxos"
+value = "凝思磐石安全操作系统"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "凝思软件" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "红旗"
+value = "红旗 Linux"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "红旗软件" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "redflag"
+value = "红旗 Linux"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "红旗软件" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "deepin"
+value = "deepin"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "统信软件" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "深度"
+value = "deepin"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "统信软件" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "aix"
+value = "IBM AIX"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "IBM" }]
+
+[[entries]]
+key = "solaris"
+value = "Oracle Solaris"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "Oracle" }]
+
+[[entries]]
+key = "hp-ux"
+value = "HP-UX"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "HP" }]
+
+[[entries]]
+key = "harmony"
+value = "HarmonyOS"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "harmonyos"
+value = "HarmonyOS"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "鸿蒙"
+value = "HarmonyOS"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "android"
+value = "Android"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "Google" }]
+
+[[entries]]
+key = "安卓"
+value = "Android"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "Google" }]
+
+[[entries]]
+key = "ios"
+value = "iOS"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "Apple" }]
+
+[[entries]]
+key = "macos"
+value = "macOS"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "Apple" }]
+
+[[entries]]
+key = "kylin v10"
+value = "银河麒麟 Kylin OS V10"
+attributes = [{ name = "product_kind", value = "os" }, { name = "vendor", value = "麒麟软件" }, { name = "xinchuang", value = "true" }]
+
+# ---- runtime ----
+
+[[entries]]
+key = "jdk"
+value = "Java"
+attributes = [{ name = "product_kind", value = "runtime" }, { name = "vendor", value = "Oracle" }]
+
+[[entries]]
+key = "java"
+value = "Java"
+attributes = [{ name = "product_kind", value = "runtime" }, { name = "vendor", value = "Oracle" }]
+
+[[entries]]
+key = "openjdk"
+value = "OpenJDK"
+attributes = [{ name = "product_kind", value = "runtime" }, { name = "vendor", value = "OpenJDK 项目" }]
+
+[[entries]]
+key = "bisheng jdk"
+value = "毕昇 JDK"
+attributes = [{ name = "product_kind", value = "runtime" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "毕昇jdk"
+value = "毕昇 JDK"
+attributes = [{ name = "product_kind", value = "runtime" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "node"
+value = "Node.js"
+attributes = [{ name = "product_kind", value = "runtime" }, { name = "vendor", value = "OpenJS Foundation" }]
+
+[[entries]]
+key = "node.js"
+value = "Node.js"
+attributes = [{ name = "product_kind", value = "runtime" }, { name = "vendor", value = "OpenJS Foundation" }]
+
+[[entries]]
+key = "python"
+value = "Python"
+attributes = [{ name = "product_kind", value = "runtime" }, { name = "vendor", value = "Python Software Foundation" }]
+
+[[entries]]
+key = "dotnet"
+value = ".NET"
+attributes = [{ name = "product_kind", value = "runtime" }, { name = "vendor", value = "Microsoft" }]
+
+[[entries]]
+key = ".net"
+value = ".NET"
+attributes = [{ name = "product_kind", value = "runtime" }, { name = "vendor", value = "Microsoft" }]
+
+[[entries]]
+key = "go"
+value = "Go"
+attributes = [{ name = "product_kind", value = "runtime" }, { name = "vendor", value = "Google" }]
+
+[[entries]]
+key = "golang"
+value = "Go"
+attributes = [{ name = "product_kind", value = "runtime" }, { name = "vendor", value = "Google" }]
+
+# ---- virtualization ----
+
+[[entries]]
+key = "vmware"
+value = "VMware vSphere"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "VMware" }]
+
+[[entries]]
+key = "vsphere"
+value = "VMware vSphere"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "VMware" }]
+
+[[entries]]
+key = "vcenter"
+value = "VMware vCenter Server"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "VMware" }]
+
+[[entries]]
+key = "esxi"
+value = "VMware ESXi"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "VMware" }]
+
+[[entries]]
+key = "kvm"
+value = "KVM"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "Linux 内核社区" }]
+
+[[entries]]
+key = "hyper-v"
+value = "Hyper-V"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "Microsoft" }]
+
+[[entries]]
+key = "xen"
+value = "Xen"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "Xen Project" }]
+
+[[entries]]
+key = "docker"
+value = "Docker"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "Docker Inc." }]
+
+[[entries]]
+key = "kubernetes"
+value = "Kubernetes"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "CNCF" }]
+
+[[entries]]
+key = "k8s"
+value = "Kubernetes"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "CNCF" }]
+
+[[entries]]
+key = "rancher"
+value = "Rancher"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "SUSE" }]
+
+[[entries]]
+key = "openshift"
+value = "Red Hat OpenShift"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "Red Hat" }]
+
+[[entries]]
+key = "podman"
+value = "Podman"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "Red Hat" }]
+
+[[entries]]
+key = "openstack"
+value = "OpenStack"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "OpenStack Foundation" }]
+
+[[entries]]
+key = "zstack"
+value = "ZStack"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "云轴网络" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "easystack"
+value = "EasyStack"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "易捷行云" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "kubevirt"
+value = "KubeVirt"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "CNCF" }]
+
+[[entries]]
+key = "fusioncompute"
+value = "FusionCompute"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "fusionaccess"
+value = "FusionAccess"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "h3c cas"
+value = "H3C CAS"
+attributes = [{ name = "product_kind", value = "virtualization" }, { name = "vendor", value = "新华三" }, { name = "xinchuang", value = "true" }]
+
+# ---- application ----
+
+[[entries]]
+key = "wps"
+value = "WPS Office"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "金山办公" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "金山办公"
+value = "WPS Office"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "金山办公" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "永中"
+value = "永中 Office"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "永中软件" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "钉钉"
+value = "钉钉 DingTalk"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "阿里巴巴" }]
+
+[[entries]]
+key = "dingtalk"
+value = "钉钉 DingTalk"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "阿里巴巴" }]
+
+[[entries]]
+key = "企业微信"
+value = "企业微信 WeCom"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "腾讯" }]
+
+[[entries]]
+key = "wecom"
+value = "企业微信 WeCom"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "腾讯" }]
+
+[[entries]]
+key = "飞书"
+value = "飞书 Feishu"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "字节跳动" }]
+
+[[entries]]
+key = "feishu"
+value = "飞书 Feishu"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "字节跳动" }]
+
+[[entries]]
+key = "lark"
+value = "飞书 Feishu"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "字节跳动" }]
+
+[[entries]]
+key = "禅道"
+value = "禅道 ZenTao"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "易软天创" }]
+
+[[entries]]
+key = "zentao"
+value = "禅道 ZenTao"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "易软天创" }]
+
+[[entries]]
+key = "帆软"
+value = "帆软 FineReport"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "帆软" }]
+
+[[entries]]
+key = "finereport"
+value = "帆软 FineReport"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "帆软" }]
+
+[[entries]]
+key = "quick bi"
+value = "Quick BI"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "阿里云" }]
+
+[[entries]]
+key = "superset"
+value = "Apache Superset"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "Apache" }]
+
+[[entries]]
+key = "tableau"
+value = "Tableau"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "Salesforce" }]
+
+[[entries]]
+key = "grafana"
+value = "Grafana"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "Grafana Labs" }]
+
+[[entries]]
+key = "zabbix"
+value = "Zabbix"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "Zabbix" }]
+
+[[entries]]
+key = "nagios"
+value = "Nagios"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "Nagios Enterprises" }]
+
+[[entries]]
+key = "jenkins"
+value = "Jenkins"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "Jenkins 项目" }]
+
+[[entries]]
+key = "gitlab"
+value = "GitLab"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "GitLab Inc." }]
+
+[[entries]]
+key = "github"
+value = "GitHub"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "Microsoft" }]
+
+[[entries]]
+key = "gitee"
+value = "Gitee"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "开源中国" }]
+
+[[entries]]
+key = "harbor"
+value = "Harbor"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "CNCF" }]
+
+[[entries]]
+key = "nexus"
+value = "Sonatype Nexus Repository"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "Sonatype" }]
+
+[[entries]]
+key = "sonar"
+value = "SonarQube"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "SonarSource" }]
+
+[[entries]]
+key = "sonarqube"
+value = "SonarQube"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "SonarSource" }]
+
+[[entries]]
+key = "jira"
+value = "Jira"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "Atlassian" }]
+
+[[entries]]
+key = "confluence"
+value = "Confluence"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "Atlassian" }]
+
+[[entries]]
+key = "splunk"
+value = "Splunk Enterprise"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "Splunk" }]
+
+[[entries]]
+key = "elk"
+value = "Elastic Stack"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "Elastic" }]
+
+[[entries]]
+key = "kibana"
+value = "Kibana"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "Elastic" }]
+
+[[entries]]
+key = "nacos配置中心"
+value = "Nacos"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "阿里巴巴" }]
+
+[[entries]]
+key = "致远"
+value = "致远 OA"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "致远互联" }]
+
+[[entries]]
+key = "致远oa"
+value = "致远 OA"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "致远互联" }]
+
+[[entries]]
+key = "泛微"
+value = "泛微 e-cology"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "泛微网络" }]
+
+[[entries]]
+key = "用友"
+value = "用友 NC"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "用友网络" }]
+
+[[entries]]
+key = "金蝶"
+value = "金蝶 EAS"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "金蝶国际" }]
+
+[[entries]]
+key = "sap"
+value = "SAP ERP"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "SAP" }]
+
+[[entries]]
+key = "odoo"
+value = "Odoo"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "Odoo SA" }]
+
+[[entries]]
+key = "showdoc"
+value = "ShowDoc"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "ShowDoc 项目" }]
+
+[[entries]]
+key = "yapi"
+value = "YApi"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "YMFE" }]
+
+[[entries]]
+key = "postman"
+value = "Postman"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "Postman Inc." }]
+
+[[entries]]
+key = "jumper"
+value = "JumpServer"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "Fit2Cloud" }]
+
+[[entries]]
+key = "jumpserver"
+value = "JumpServer"
+attributes = [{ name = "product_kind", value = "application" }, { name = "vendor", value = "Fit2Cloud" }]
+
+[[entries]]
+key = "堡垒机"
+value = "堡垒机（跳板机）"
+attributes = [{ name = "product_kind", value = "application" }]
+
+# ---- storage ----
+
+[[entries]]
+key = "带库"
+value = "磁带库"
+attributes = [{ name = "product_kind", value = "storage" }]
+
+# ---- security_device ----
+
+[[entries]]
+key = "fortigate"
+value = "FortiGate 防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "Fortinet" }]
+
+[[entries]]
+key = "fortinet"
+value = "FortiGate 防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "Fortinet" }]
+
+[[entries]]
+key = "sangfor"
+value = "深信服防火墙 AF"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "深信服" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "深信服"
+value = "深信服防火墙 AF"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "深信服" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "sangfor af"
+value = "深信服防火墙 AF"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "深信服" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "sangfor ac"
+value = "深信服上网行为管理 AC"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "深信服" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "usg"
+value = "华为 USG 防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "华为usg"
+value = "华为 USG 防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "secpath"
+value = "H3C SecPath 防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "新华三" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "hillstone"
+value = "山石网科 StoneOS 防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "山石网科" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "山石"
+value = "山石网科 StoneOS 防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "山石网科" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "topsec"
+value = "天融信防火墙 TopSec"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "天融信" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "天融信"
+value = "天融信防火墙 TopSec"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "天融信" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "nsfocus"
+value = "绿盟科技防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "绿盟科技" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "绿盟"
+value = "绿盟科技防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "绿盟科技" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "venustech"
+value = "启明星辰防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "启明星辰" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "启明星辰"
+value = "启明星辰防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "启明星辰" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "qianxin"
+value = "奇安信防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "奇安信" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "奇安信"
+value = "奇安信防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "奇安信" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "天擎"
+value = "奇安信天擎终端安全管理"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "奇安信" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "dbappsecurity"
+value = "安恒信息明御数据库审计"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "安恒信息" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "安恒"
+value = "安恒信息 Web 应用防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "安恒信息" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "checkpoint"
+value = "Check Point 防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "Check Point" }]
+
+[[entries]]
+key = "palo alto"
+value = "Palo Alto Networks 防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "Palo Alto Networks" }]
+
+[[entries]]
+key = "panorama"
+value = "Palo Alto Networks Panorama"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "Palo Alto Networks" }]
+
+[[entries]]
+key = "juniper"
+value = "Juniper 防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "Juniper Networks" }]
+
+[[entries]]
+key = "srx"
+value = "Juniper SRX 防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "Juniper Networks" }]
+
+[[entries]]
+key = "f5"
+value = "F5 BIG-IP"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "F5" }]
+
+[[entries]]
+key = "big-ip"
+value = "F5 BIG-IP"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "F5" }]
+
+[[entries]]
+key = "netscaler"
+value = "Citrix NetScaler"
+attributes = [{ name = "product_kind", value = "security_device" }, { name = "vendor", value = "Citrix" }]
+
+[[entries]]
+key = "waf"
+value = "Web 应用防火墙"
+attributes = [{ name = "product_kind", value = "security_device" }]
+
+[[entries]]
+key = "ips"
+value = "入侵防御系统"
+attributes = [{ name = "product_kind", value = "security_device" }]
+
+[[entries]]
+key = "ids"
+value = "入侵检测系统"
+attributes = [{ name = "product_kind", value = "security_device" }]
+
+# ---- network_device ----
+
+[[entries]]
+key = "cisco"
+value = "Cisco 路由器与交换机"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "Cisco" }]
+
+[[entries]]
+key = "h3c"
+value = "H3C 交换机与路由器"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "新华三" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "华三"
+value = "H3C 交换机与路由器"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "新华三" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "huawei"
+value = "华为路由器与交换机"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "华为"
+value = "华为路由器与交换机"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "ruijie"
+value = "锐捷网络设备"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "锐捷网络" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "锐捷"
+value = "锐捷网络设备"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "锐捷网络" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "zte"
+value = "中兴网络设备"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "中兴通讯" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "中兴"
+value = "中兴网络设备"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "中兴通讯" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "fiberhome"
+value = "烽火通信网络设备"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "烽火通信" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "烽火"
+value = "烽火通信网络设备"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "烽火通信" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "tp-link"
+value = "TP-Link 路由器"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "TP-Link" }]
+
+[[entries]]
+key = "tp link"
+value = "TP-Link 路由器"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "TP-Link" }]
+
+[[entries]]
+key = "tenda"
+value = "腾达路由器"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "腾达" }]
+
+[[entries]]
+key = "腾达"
+value = "腾达路由器"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "腾达" }]
+
+[[entries]]
+key = "mercury"
+value = "水星路由器"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "水星网络" }]
+
+[[entries]]
+key = "水星"
+value = "水星路由器"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "水星网络" }]
+
+[[entries]]
+key = "ruijie rg"
+value = "锐捷网络设备"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "锐捷网络" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "mikrotik"
+value = "MikroTik RouterOS"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "MikroTik" }]
+
+[[entries]]
+key = "routeros"
+value = "MikroTik RouterOS"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "MikroTik" }]
+
+[[entries]]
+key = "pfsense"
+value = "pfSense"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "Netgate" }]
+
+[[entries]]
+key = "openwrt"
+value = "OpenWrt"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "OpenWrt 项目" }]
+
+[[entries]]
+key = "ikuai"
+value = "爱快软路由"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "爱快科技" }]
+
+[[entries]]
+key = "爱快"
+value = "爱快软路由"
+attributes = [{ name = "product_kind", value = "network_device" }, { name = "vendor", value = "爱快科技" }]
+
+# ---- cpu ----
+
+[[entries]]
+key = "鲲鹏"
+value = "鲲鹏处理器"
+attributes = [{ name = "product_kind", value = "cpu" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "kunpeng"
+value = "鲲鹏处理器"
+attributes = [{ name = "product_kind", value = "cpu" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "飞腾"
+value = "飞腾处理器"
+attributes = [{ name = "product_kind", value = "cpu" }, { name = "vendor", value = "飞腾信息技术" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "phytium"
+value = "飞腾处理器"
+attributes = [{ name = "product_kind", value = "cpu" }, { name = "vendor", value = "飞腾信息技术" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "龙芯"
+value = "龙芯处理器"
+attributes = [{ name = "product_kind", value = "cpu" }, { name = "vendor", value = "龙芯中科" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "loongson"
+value = "龙芯处理器"
+attributes = [{ name = "product_kind", value = "cpu" }, { name = "vendor", value = "龙芯中科" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "海光"
+value = "海光处理器"
+attributes = [{ name = "product_kind", value = "cpu" }, { name = "vendor", value = "海光信息" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "hygon"
+value = "海光处理器"
+attributes = [{ name = "product_kind", value = "cpu" }, { name = "vendor", value = "海光信息" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "兆芯"
+value = "兆芯处理器"
+attributes = [{ name = "product_kind", value = "cpu" }, { name = "vendor", value = "兆芯" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "zhaoxin"
+value = "兆芯处理器"
+attributes = [{ name = "product_kind", value = "cpu" }, { name = "vendor", value = "兆芯" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "申威"
+value = "申威处理器"
+attributes = [{ name = "product_kind", value = "cpu" }, { name = "vendor", value = "申威" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "sunway"
+value = "申威处理器"
+attributes = [{ name = "product_kind", value = "cpu" }, { name = "vendor", value = "申威" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "x86"
+value = "x86 处理器"
+attributes = [{ name = "product_kind", value = "cpu" }]
+
+[[entries]]
+key = "arm"
+value = "ARM 处理器"
+attributes = [{ name = "product_kind", value = "cpu" }, { name = "vendor", value = "ARM" }]
+
+# ---- iot ----
+
+[[entries]]
+key = "海康"
+value = "海康威视视频监控设备"
+attributes = [{ name = "product_kind", value = "iot" }, { name = "vendor", value = "海康威视" }]
+
+[[entries]]
+key = "hikvision"
+value = "海康威视视频监控设备"
+attributes = [{ name = "product_kind", value = "iot" }, { name = "vendor", value = "海康威视" }]
+
+[[entries]]
+key = "大华"
+value = "大华视频监控设备"
+attributes = [{ name = "product_kind", value = "iot" }, { name = "vendor", value = "浙江大华" }]
+
+[[entries]]
+key = "dahua"
+value = "大华视频监控设备"
+attributes = [{ name = "product_kind", value = "iot" }, { name = "vendor", value = "浙江大华" }]
+
+[[entries]]
+key = "宇视"
+value = "宇视科技视频监控设备"
+attributes = [{ name = "product_kind", value = "iot" }, { name = "vendor", value = "宇视科技" }]
+
+[[entries]]
+key = "uniview"
+value = "宇视科技视频监控设备"
+attributes = [{ name = "product_kind", value = "iot" }, { name = "vendor", value = "宇视科技" }]
+
+[[entries]]
+key = "海康威视"
+value = "海康威视视频监控设备"
+attributes = [{ name = "product_kind", value = "iot" }, { name = "vendor", value = "海康威视" }]
+
+# ---- scada ----
+
+[[entries]]
+key = "plc"
+value = "可编程逻辑控制器"
+attributes = [{ name = "product_kind", value = "scada" }]
+
+[[entries]]
+key = "hmi"
+value = "人机界面"
+attributes = [{ name = "product_kind", value = "scada" }]
+
+[[entries]]
+key = "dcs"
+value = "集散控制系统"
+attributes = [{ name = "product_kind", value = "scada" }]
+
+[[entries]]
+key = "scada"
+value = "数据采集与监控系统"
+attributes = [{ name = "product_kind", value = "scada" }]
+
+[[entries]]
+key = "s7"
+value = "西门子 SIMATIC S7"
+attributes = [{ name = "product_kind", value = "scada" }, { name = "vendor", value = "西门子" }]
+
+[[entries]]
+key = "s7-1200"
+value = "西门子 SIMATIC S7-1200"
+attributes = [{ name = "product_kind", value = "scada" }, { name = "vendor", value = "西门子" }]
+
+[[entries]]
+key = "s7-1500"
+value = "西门子 SIMATIC S7-1500"
+attributes = [{ name = "product_kind", value = "scada" }, { name = "vendor", value = "西门子" }]
+
+[[entries]]
+key = "s7-300"
+value = "西门子 SIMATIC S7-300"
+attributes = [{ name = "product_kind", value = "scada" }, { name = "vendor", value = "西门子" }]
+
+[[entries]]
+key = "modbus"
+value = "Modbus"
+attributes = [{ name = "product_kind", value = "scada" }, { name = "vendor", value = "Modbus 组织" }]
+
+[[entries]]
+key = "opc ua"
+value = "OPC UA"
+attributes = [{ name = "product_kind", value = "scada" }, { name = "vendor", value = "OPC Foundation" }]
+
+[[entries]]
+key = "和利时"
+value = "和利时 DCS"
+attributes = [{ name = "product_kind", value = "scada" }, { name = "vendor", value = "和利时" }]
+
+[[entries]]
+key = "浙大中控"
+value = "中控 DCS"
+attributes = [{ name = "product_kind", value = "scada" }, { name = "vendor", value = "中控技术" }]
+
+[[entries]]
+key = "国电智深"
+value = "国电智深 DCS"
+attributes = [{ name = "product_kind", value = "scada" }, { name = "vendor", value = "国电智深" }]
+
+# ---- crypto_device ----
+
+[[entries]]
+key = "加密机"
+value = "服务器密码机"
+attributes = [{ name = "product_kind", value = "crypto_device" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "密码机"
+value = "服务器密码机"
+attributes = [{ name = "product_kind", value = "crypto_device" }, { name = "xinchuang", value = "true" }]
+
+# ---- storage ----
+
+[[entries]]
+key = "san"
+value = "存储区域网络"
+attributes = [{ name = "product_kind", value = "storage" }]
+
+[[entries]]
+key = "nas"
+value = "网络附加存储"
+attributes = [{ name = "product_kind", value = "storage" }]
+
+[[entries]]
+key = "emc"
+value = "Dell EMC 存储"
+attributes = [{ name = "product_kind", value = "storage" }, { name = "vendor", value = "Dell EMC" }]
+
+[[entries]]
+key = "netapp"
+value = "NetApp 存储"
+attributes = [{ name = "product_kind", value = "storage" }, { name = "vendor", value = "NetApp" }]
+
+[[entries]]
+key = "huawei oceanstor"
+value = "华为 OceanStor 存储"
+attributes = [{ name = "product_kind", value = "storage" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "oceanstor"
+value = "华为 OceanStor 存储"
+attributes = [{ name = "product_kind", value = "storage" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "unistor"
+value = "H3C UniStor 存储"
+attributes = [{ name = "product_kind", value = "storage" }, { name = "vendor", value = "新华三" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "浪潮存储"
+value = "浪潮存储"
+attributes = [{ name = "product_kind", value = "storage" }, { name = "vendor", value = "浪潮" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "synology"
+value = "Synology NAS"
+attributes = [{ name = "product_kind", value = "storage" }, { name = "vendor", value = "Synology" }]
+
+[[entries]]
+key = "qnap"
+value = "QNAP NAS"
+attributes = [{ name = "product_kind", value = "storage" }, { name = "vendor", value = "QNAP" }]
+
+# ---- server ----
+
+[[entries]]
+key = "dellemc"
+value = "Dell EMC 服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "Dell EMC" }]
+
+[[entries]]
+key = "dell"
+value = "Dell PowerEdge 服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "Dell EMC" }]
+
+[[entries]]
+key = "poweredge"
+value = "Dell PowerEdge 服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "Dell EMC" }]
+
+[[entries]]
+key = "hp"
+value = "HP ProLiant 服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "HP" }]
+
+[[entries]]
+key = "proliant"
+value = "HP ProLiant 服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "HP" }]
+
+[[entries]]
+key = "hpe"
+value = "HPE ProLiant 服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "HPE" }]
+
+[[entries]]
+key = "lenovo"
+value = "Lenovo ThinkSystem 服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "联想" }]
+
+[[entries]]
+key = "thinksystem"
+value = "Lenovo ThinkSystem 服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "联想" }]
+
+[[entries]]
+key = "x3650"
+value = "IBM System x3650"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "IBM" }]
+
+[[entries]]
+key = "inspur"
+value = "浪潮服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "浪潮" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "浪潮"
+value = "浪潮服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "浪潮" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "xfusion"
+value = "超聚变服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "超聚变" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "超聚变"
+value = "超聚变服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "超聚变" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "sugon"
+value = "中科曙光服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "中科曙光" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "曙光"
+value = "中科曙光服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "中科曙光" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "zte服务器"
+value = "中兴服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "中兴通讯" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "鲲鹏服务器"
+value = "鲲鹏服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "taishan"
+value = "华为 TaiShan 服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "taishan server"
+value = "华为 TaiShan 服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "华为" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "海光服务器"
+value = "海光平台服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "飞腾服务器"
+value = "飞腾平台服务器"
+attributes = [{ name = "product_kind", value = "server" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "长城"
+value = "中国长城服务器与终端"
+attributes = [{ name = "product_kind", value = "server" }, { name = "vendor", value = "中国长城" }, { name = "xinchuang", value = "true" }]
+
+[[entries]]
+key = "x86服务器"
+value = "x86 服务器"
+attributes = [{ name = "product_kind", value = "server" }]

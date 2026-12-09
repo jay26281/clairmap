@@ -259,6 +259,11 @@ const WORKER_ONLY_PARSERS: &[&str] = &[
     "hayro",
     "hayro-interpret",
     "hayro-syntax",
+    // YARA 分类（clairmap.yara，ADR-0039 D92；裁决 V1 的落点 B），切片 8。boreal 1.4.0 是 MIT OR Apache-2.0 的纯 Rust 解释执行
+    // 引擎：不生成代码、不起线程、没有 C 依赖；版本用 `=` 锁定，关掉缺省特性（不开任何模块），只在 worker 的 `kinds/yara/` 里用。
+    // 它的依赖 boreal-parser 解析规则源码，一并登记；核心永不链接 YARA 引擎（D92 第 1 点）。
+    "boreal",
+    "boreal-parser",
 ];
 
 /// 规则引擎（`clairmap-rules`）允许依赖的 crate（ADR-0039 D91 第 1 点）：只有契约、正则与字面量自动机、哈希、base64、
@@ -266,6 +271,8 @@ const WORKER_ONLY_PARSERS: &[&str] = &[
 const RULES_ALLOWED: &[&str] = &[
     "clairmap-contracts",
     "regex",
+    // 规则正则的编译引擎：`regex` 内部就是它（同一份 0.4.x），规则引擎从解析好的 HIR 编译并读编译结果的 memory_usage（V6）。
+    "regex-automata",
     "regex-syntax",
     "aho-corasick",
     "sha2",
@@ -1449,7 +1456,7 @@ mod tests {
         errors
     }
 
-    /// 规则引擎的依赖白名单（ADR-0039 D91 第 1 点）：名单里的 12 个依赖都允许，名单外的任何依赖都报错。
+    /// 规则引擎的依赖白名单（ADR-0039 D91 第 1 点）：名单里的 13 个依赖都允许，名单外的任何依赖都报错。
     #[test]
     fn arc_005_the_rules_crate_may_only_depend_on_the_allowlist() {
         assert!(WORKSPACE_CRATES.contains(&("clairmap-rules", Role::Rules)));
@@ -1458,6 +1465,7 @@ mod tests {
             [
                 "clairmap-contracts",
                 "regex",
+                "regex-automata",
                 "regex-syntax",
                 "aho-corasick",
                 "sha2",

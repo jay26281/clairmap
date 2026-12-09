@@ -1,0 +1,171 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 在 order-gateway 仓库上执行 git log --date=iso --stat 的输出（芃屿科技 · 发布周 2024-05-20）
+commit 6af6cd56d75edc8c7bf1a7ed2d393ae6a700d9ff (HEAD -> master, tag: v2.3.1.4, origin/master)
+Merge: f3405fe d462ff8
+Author: order-gateway CI <ci-bot@pengyu.example>
+Date:   2024-05-20 02:19:12 +0800
+
+    Merge branch 'release/2.3.1' into master
+
+commit 72a209583f1ebd8a920806f978e040ce6687dac1
+Author: order-gateway CI <ci-bot@pengyu.example>
+Date:   2024-05-13 09:00:00 +0800
+
+    fix(order): 回调重复通知按幂等键去重
+
+ pom.xml | 1 
+ config/nginx.conf | 1 
+ .gitlab-ci.yml | 1 
+
+commit de4ceeed67f4e8f69998cfd6584d6d7a90d86002
+Author: release-bot <release@pengyu.example>
+Date:   2024-05-14 10:15:30 +0800
+
+    chore(release): 2.3.1.4
+
+ pom.xml | 2 +-
+ src/main/java/cn/com/pengyu/order/gateway/filter/RateLimitFilter.java | 2 +-
+ src/main/resources/application-prod.yml | 2 +-
+ .gitlab-ci.yml | 2 +-
+
+commit 17e2e24fffec1597c1162d7927621e86010f5dde
+Author: code-review-bot <review@pengyu.example>
+Date:   2024-05-15 11:30:00 +0800
+
+    refund-query 接口补充分页参数 (#721)
+
+ deploy/deploy.py | 3 ++--
+ src/main/java/cn/com/pengyu/order/gateway/controller/PayController.java | 3 ++--
+ src/main/resources/log4j2.xml | 3 ++--
+ src/main/resources/log4j2.xml | 3 ++--
+ src/main/java/cn/com/pengyu/order/gateway/service/RefundService.java | 3 ++--
+
+commit 995862f69072c798c19e01df25c632685326b6af
+Author: wallet-team <wallet-team@pengyu.example>
+Date:   2024-05-16 12:45:30 +0800
+
+    Merge branch 'feature/refund-query' into 'master'
+
+ src/main/resources/log4j2.xml | 4 +++
+ src/main/java/cn/com/pengyu/order/gateway/filter/RateLimitFilter.java | 4 +++
+ src/main/java/cn/com/pengyu/order/gateway/service/RefundService.java | 4 +++
+
+commit 553339c6c3de88f39a7ea0a9d909635893012877
+Author: order-gateway CI <ci-bot@pengyu.example>
+Date:   2024-05-17 13:00:00 +0800
+
+    build(deps): bump log4j-core to 2.17.2
+
+ config/nginx.conf | 5 -
+ src/main/resources/application-prod.yml | 5 -
+ src/main/resources/log4j2.xml | 5 -
+ src/main/java/cn/com/pengyu/order/gateway/service/RefundService.java | 5 -
+
+commit 250decccfdbef8cb467fb1d2934149ba31bf4238
+Merge: 3041d93 ccab4a5
+Author: release-bot <release@pengyu.example>
+Date:   2024-05-18 14:15:30 +0800
+
+    fix(sign): 签名比较改为常量时间
+
+ config/nginx.conf | 6 +--
+ .gitlab-ci.yml | 6 +--
+ src/main/java/cn/com/pengyu/order/gateway/filter/RateLimitFilter.java | 6 +--
+ deploy/deploy.sh | 6 +--
+ src/main/java/cn/com/pengyu/order/gateway/service/RefundService.java | 6 +--
+
+commit 6b00ead63bee22742d9fd1b2f8408f9140b9f5cd
+Author: code-review-bot <review@pengyu.example>
+Date:   2024-05-19 15:30:00 +0800
+
+    docs(api): 更新对账时间说明
+
+ deploy/deploy.py | 7 ++
+ src/main/java/cn/com/pengyu/order/gateway/service/RefundService.java | 7 ++
+ docs/api_guide.md | 7 ++
+
+commit dbd9009f3676fa3b6f9fd4e35c13b3d3e9b7a1db
+Author: wallet-team <wallet-team@pengyu.example>
+Date:   2024-05-20 16:45:30 +0800
+
+    test(filter): 限流过滤器的用例
+
+ src/test/java/cn/com/pengyu/order/gateway/service/SignServiceTest.java | 8 +++-
+ docs/api_guide.md | 8 +++-
+ config/nginx.conf | 8 +++-
+ deploy/deploy.py | 8 +++-
+
+commit 5d0d2f6548e3e75c2fac9c2bf5eaef9684e3327a
+Author: order-gateway CI <ci-bot@pengyu.example>
+Date:   2024-05-13 17:00:00 +0800
+
+    ci(jenkins): 定时构建改到 02:15
+
+ src/main/resources/log4j2.xml | 9 --
+ src/main/java/cn/com/pengyu/order/gateway/service/RefundService.java | 9 --
+ deploy/deploy.sh | 9 --
+ deploy/deploy.sh | 9 --
+ src/main/java/cn/com/pengyu/order/gateway/filter/RateLimitFilter.java | 9 --
+
+commit 628170cdd93e28fab62b509a2e1cb5981d7504b7
+Author: release-bot <release@pengyu.example>
+Date:   2024-05-14 09:15:30 +0800
+
+    chore(deps): bump spring-boot to 3.2.5
+
+ src/main/java/cn/com/pengyu/order/gateway/controller/PayController.java | 10 +
+ src/main/resources/log4j2.xml | 10 +
+ src/main/resources/log4j2.xml | 10 +
+
+commit 233879a1eae4b9d8a0abad2c532671e6c23c6bac
+Author: code-review-bot <review@pengyu.example>
+Date:   2024-05-15 10:30:00 +0800
+
+    fix(redis): 连接池上限从 3:2 调整为 8
+
+ src/main/java/cn/com/pengyu/order/gateway/filter/RateLimitFilter.java | 11 ++-
+ pom.xml | 11 ++-
+ src/test/java/cn/com/pengyu/order/gateway/service/SignServiceTest.java | 11 ++-
+ src/test/java/cn/com/pengyu/order/gateway/service/SignServiceTest.java | 11 ++-
+
+commit 36f647a0fbfb54033f86d71bd452ba2b1229bbf8
+Author: wallet-team <wallet-team@pengyu.example>
+Date:   2024-05-16 11:45:30 +0800
+
+    Merge branch 'hotfix/sign-compare' into 'master'
+
+ config/nginx.conf | 12 +++--
+ deploy/deploy.sh | 12 +++--
+ src/main/java/cn/com/pengyu/order/gateway/service/RefundService.java | 12 +++--
+ .gitlab-ci.yml | 12 +++--
+ docs/api_guide.md | 12 +++--
+
+commit e38bf3b5f7e6d07d75d51102e7f6cff46311657b
+Merge: 6d18dd6 2e05985
+Author: order-gateway CI <ci-bot@pengyu.example>
+Date:   2024-05-17 12:00:00 +0800
+
+    feat(notify): 回调地址支持自定义路径
+
+ docs/api_guide.md | 13 
+ config/nginx.conf | 13 
+ src/main/java/cn/com/pengyu/order/gateway/filter/RateLimitFilter.java | 13 
+
+commit 580ce181b1840c92deaee4b1e7559d52ef023a8a
+Author: release-bot <release@pengyu.example>
+Date:   2024-05-18 13:15:30 +0800
+
+    refactor(client): 退款客户端改用协程
+
+ docs/api_guide.md | 14 +-
+ .gitlab-ci.yml | 14 +-
+ .gitlab-ci.yml | 14 +-
+ src/main/resources/application-prod.yml | 14 +-
+
+reflog: HEAD@{0}: merge af949643ba9e89f87912deca64f6f7469576e064: Fast-forward
+reflog: HEAD@{1}: commit: 8639f98b3304b2eb817e1f302ef5b38ad490896d (refs/stash)
+refs: refs/remotes/origin/master -> e47a59feb8a89028b3715b3ecb9ac91f07fba8e4
+stash list: stash@{0}: WIP on feature/refund-query: 46c64d7 退款查询客户端改成协程
+
+# 子模块
+ 235c6b1e9f4d2a8c7b0e3f1a5d9c8b7e6f2a4d10 common-util (heads/master)

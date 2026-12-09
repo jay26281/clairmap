@@ -509,6 +509,8 @@ impl<'v, 'r, D: Dispatcher<'v>> DispatcherLane<'v, 'r, D> {
             passwords,
             ocr_cache,
             ocr_store,
+            // 解析任务不带 YARA 规则源码（分类任务由 `modules::extract::classify` 派发，ADR-0039 D92）。
+            yara: None,
         })
     }
 }

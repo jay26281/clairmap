@@ -5,18 +5,24 @@
 //!
 //! 装配失败的导入包**整包跳过并记进报告**（`doctor` 用），不让一个坏包拖垮抽取（能提醒就不拒绝）。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
+use clairmap_contracts::common::Signature;
 use clairmap_contracts::dictionary::{Dictionary, PlatformRegistry, Vocabulary};
 use clairmap_contracts::rule_cmd::{PackIssue, PackIssueCode};
 use clairmap_contracts::rulepack::RulePack;
+use clairmap_rules::dict::{
+    DictLimits, parse_dictionary, select_dictionaries,
+    signing_payload_json as dictionary_payload_json,
+};
 use clairmap_rules::engine::{Ruleset, RulesetInput, compile};
 use clairmap_rules::pack::{
     LoadLimits, LoadReport, PackOrigin, parse_pack, signing_payload_json, text_digest,
 };
 
 use super::backend::{DictInfo, PackInfo, RulesetComposition};
+use super::store::{self, DictTable, StoredDictRow};
 use crate::infra::crypto::keystore::verify_signature;
 use crate::infra::db::{Query, SqlError, hex_lower};
 use crate::modules::audit::jcs_canonicalize_floats;
@@ -49,6 +55,8 @@ pub(crate) struct ActiveRuleset {
     pub(crate) composition: RulesetComposition,
     /// 被跳过的导入包：（包 ID，问题）。`report.errors` 里对应的问题不带包 ID，这里补上。
     pub(crate) skipped: Vec<(String, PackIssue)>,
+    /// 被跳过的用户词典（全局或项目层）：（词典 ID，问题）。问题同时在 `report.errors` 里。
+    pub(crate) skipped_dictionaries: Vec<(String, PackIssue)>,
 }
 
 /// 导入包的签名状态。
@@ -70,15 +78,16 @@ pub(crate) enum SignatureState {
 /// 没有项目库时 `project` 为 `None`。
 ///
 /// 组成：内置包（`clairmap_rules::builtin`）+ 全局库里启用的导入包（`ext_rule_pack`，至多 64 个）+ 启停覆盖
-/// （`ext_rule_override` 里 `enabled = 0` 的整包或单条规则）+ 内置词典、平台注册表与词表。
-/// TODO(s8-b2)：全局与项目级的用户词典（`ext_dictionary`、`ext_project_dict`）。
+/// （`ext_rule_override` 里 `enabled = 0` 的整包或单条规则）+ 内置词典、平台注册表与词表 + 用户词典
+/// （全局库 `ext_dictionary` 与项目库 `ext_project_dict` 里启用的行；同一 ID 版本高者生效，相同时项目层生效，
+/// D97 第 2 点）。装配失败的用户词典跳过并记进报告（`skipped_dictionaries`），不让一个坏词典拖垮抽取。
 #[allow(
     dead_code,
     reason = "切片 8：s8-a4 登记命令、s8-b4 接入分类前没有模块外的调用方"
 )]
 pub(crate) fn active_ruleset(
     global: &Query<'_>,
-    _project: Option<&Query<'_>>,
+    project: Option<&Query<'_>>,
 ) -> Result<ActiveRuleset, SqlError> {
     let vocabulary: Vocabulary = toml::from_str(clairmap_rules::builtin::vocabulary())
         .map_err(|_| builtin_broken("词表"))?;
@@ -175,17 +184,52 @@ pub(crate) fn active_ruleset(
             },
         ));
     }
-    // 内置词典（用户词典随 s8-b2 接入）。
+    // 内置词典；随后是全局层与项目层的用户词典（按这个顺序给出：同一 ID 版本相同时后面的生效）。
     let mut dictionaries: Vec<Dictionary> = Vec::new();
+    let mut builtin_digests: BTreeMap<String, String> = BTreeMap::new();
     for (_, text) in clairmap_rules::builtin::dictionaries() {
         let dictionary: Dictionary =
             toml::from_str(text).map_err(|_| builtin_broken("内置词典"))?;
-        composition.dictionaries.push(DictInfo {
-            id: dictionary.id.clone(),
-            version: dictionary.version.clone(),
-            digest: hex_lower(&text_digest(text)),
-        });
+        builtin_digests.insert(dictionary.id.clone(), hex_lower(&text_digest(text)));
         dictionaries.push(dictionary);
+    }
+    let mut skipped_dictionaries: Vec<(String, PackIssue)> = Vec::new();
+    let mut user_rows: Vec<StoredDictRow> = store::stored_dicts(global, DictTable::Global)?;
+    if let Some(project) = project {
+        user_rows.extend(store::stored_dicts(project, DictTable::Project)?);
+    }
+    // 用户词典的摘要按（ID, 版本）记：组成里只列 `select_dictionaries` 选中的那一版，摘要必须跟着那一版走
+    // （全局层与项目层各导入过同一 ID 的不同版本时，后写入的那一版的摘要不能配给先导入的版本）。
+    let mut user_digests: BTreeMap<(String, String), String> = BTreeMap::new();
+    for row in user_rows {
+        if !row.enabled {
+            continue;
+        }
+        match parse_dictionary(&row.source, &DictLimits::USER) {
+            Ok(dictionary) if dictionary.id == row.dict_id => {
+                user_digests.insert(
+                    (dictionary.id.clone(), dictionary.version.clone()),
+                    row.digest.clone(),
+                );
+                dictionaries.push(dictionary);
+            }
+            Ok(_) => skipped_dictionaries.push((row.dict_id, issue(PackIssueCode::Schema))),
+            Err(problem) => skipped_dictionaries.push((row.dict_id, problem)),
+        }
+    }
+    // 组成里记生效的词典（同一 ID 只留版本高者，版本相同时项目层优先）：用户词典按导入时的摘要（选中版本的），
+    // 内置词典按内嵌文本的摘要。
+    for (id, dictionary) in select_dictionaries(&dictionaries) {
+        let digest = user_digests
+            .get(&(id.clone(), dictionary.version.clone()))
+            .or_else(|| builtin_digests.get(&id))
+            .cloned()
+            .unwrap_or_default();
+        composition.dictionaries.push(DictInfo {
+            id,
+            version: dictionary.version.clone(),
+            digest,
+        });
     }
     composition.packs.sort_by(|a, b| a.id.cmp(&b.id));
     composition.dictionaries.sort_by(|a, b| a.id.cmp(&b.id));
@@ -204,7 +248,7 @@ pub(crate) fn active_ruleset(
     for problem in compiled.warnings {
         report.warnings.push(problem);
     }
-    for (_, problem) in &skipped {
+    for (_, problem) in skipped.iter().chain(skipped_dictionaries.iter()) {
         report.errors.push(problem.clone());
     }
     Ok(ActiveRuleset {
@@ -212,6 +256,7 @@ pub(crate) fn active_ruleset(
         report,
         composition,
         skipped,
+        skipped_dictionaries,
     })
 }
 
@@ -225,7 +270,20 @@ pub(crate) fn active_ruleset(
     reason = "切片 8：s8-a4 登记命令、s8-b4 接入分类前没有模块外的调用方"
 )]
 pub(crate) fn signature_state(pack: &RulePack) -> SignatureState {
-    let Some(signature) = &pack.signature else {
+    signed_state(pack.signature.as_ref(), &signing_payload_json(pack))
+}
+
+/// 词典的签名状态：与规则包同一套（D97 第 3 点），载荷是词典去掉 `signature` 后的 JSON 形态。
+pub(crate) fn dictionary_signature_state(dictionary: &Dictionary) -> SignatureState {
+    signed_state(
+        dictionary.signature.as_ref(),
+        &dictionary_payload_json(dictionary),
+    )
+}
+
+/// 一个签名对它的载荷是否有效：Ed25519 覆盖载荷的 JCS（数字按 RFC 8785 输出，裁决 V10）。
+fn signed_state(signature: Option<&Signature>, payload: &serde_json::Value) -> SignatureState {
+    let Some(signature) = signature else {
         return SignatureState::Absent;
     };
     if signature.algorithm != "ed25519" {
@@ -241,7 +299,7 @@ pub(crate) fn signature_state(pack: &RulePack) -> SignatureState {
     let Ok(value) = <[u8; 64]>::try_from(bytes.as_slice()) else {
         return SignatureState::Invalid;
     };
-    let Ok(payload) = jcs_canonicalize_floats(&signing_payload_json(pack)) else {
+    let Ok(payload) = jcs_canonicalize_floats(payload) else {
         return SignatureState::Invalid;
     };
     if verify_signature(public_key, payload.as_bytes(), &value) {

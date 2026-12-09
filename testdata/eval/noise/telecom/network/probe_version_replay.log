@@ -1,0 +1,8 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2024-05-25 09:30:00 INFO [MibReplay] opening mib-plan.yaml schema version 10.99.2.1
+2024-05-25 09:30:02 WARN [MibReplay] legacy reader v10.99.2.669 expects a footer but staged example uses per-row metadata
+2024-05-25 09:30:04 INFO [ProbeDecode] adapter 10.99.2.1.1047-rc1 resolved from /opt/replay/adapters/probe.json
+2024-05-25 09:30:07 INFO [ProbeDecode] payload system.oid=1.3.6.1.4.1.32473.1.0 reread in version 10.99.2.3
+2024-05-25 09:30:09 WARN [ProbeDecode] skipped stale plan 10.99.2.5-SNAPSHOT; version check precedes any collector startup
+2024-05-25 09:30:14 INFO [ProbeDecode] OID suffix agrees with frozen catalog; candidate windows 12:30 and 23:59:59 unchanged
+2024-05-25 09:30:16 INFO [MibReplay] suppressed 13 duplicate rows in export.tsv; 1 row for follow-up

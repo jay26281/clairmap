@@ -1,0 +1,15 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 离线制品目录汇总 · 2024-05-24 · 时区 +0800
+
+/srv/frontend/archive/2024/05/24
+-rw-r--r-- build builder    3564 May 24 12:30 modules.index.json
+-rw-r--r-- build builder   68213 May 24 12:30 help-center.bundle.zip
+-rw-r--r-- build builder    9421 May 24 12:30 license-list.txt
+-rw-r--r-- build builder  312084 May 24 12:31 charts.vendor.min.js
+-rw-r--r-- build builder   37610 May 24 12:31 console.theme.dark.css
+-rw-r--r-- build builder   24244 May 24 12:32 app.zh-cn.map
+-rwxr-xr-x build builder    2749 May 24 12:33 verify-layout.sh
+-rw-r--r-- build builder    8367 May 24 12:33 render-report.log
+
+Removed after comparison: incoming.tar.gz, version-table.old.csv, temp.report.md
+Manifest entries are local file basenames, not remote paths. Rotation booked at 23:59.

@@ -65,13 +65,10 @@ pub(crate) struct RegexAnalysis {
     pub whole_capture: Option<usize>,
 }
 
-/// 分析一条正则：必需部分（预筛用）与最外层的捕获组。
-pub(crate) fn analyze(pattern: &str) -> RegexAnalysis {
-    let Ok(hir) = regex_syntax::Parser::new().parse(pattern) else {
-        return RegexAnalysis::default();
-    };
+/// 分析一条正则（已经解析好的 HIR）：必需部分（预筛用）与最外层的捕获组。
+pub(crate) fn analyze(hir: &Hir) -> RegexAnalysis {
     let mut parts = Vec::new();
-    walk(&hir, &mut parts);
+    walk(hir, &mut parts);
     let whole_capture = match hir.kind() {
         HirKind::Capture(capture) => usize::try_from(capture.index).ok(),
         _ => None,
@@ -153,7 +150,7 @@ mod tests {
     use super::*;
 
     fn sets(pattern: &str) -> Vec<Vec<u8>> {
-        analyze(pattern)
+        analyze(&regex_syntax::Parser::new().parse(pattern).unwrap())
             .mandatory
             .into_iter()
             .map(|set| {
@@ -204,10 +201,13 @@ mod tests {
 
     #[test]
     fn prefilter_whole_capture_is_the_outermost_group_only() {
-        assert_eq!(analyze(r"(?P<v>[0-9a-f]{32})").whole_capture, Some(1));
-        assert_eq!(analyze(r"^(?P<v>[0-9a-f]{32})$").whole_capture, None);
-        assert_eq!(analyze(r"(?P<v>a+)b").whole_capture, None);
-        assert_eq!(analyze(r"[0-9]+").whole_capture, None);
+        let whole = |pattern: &str| {
+            analyze(&regex_syntax::Parser::new().parse(pattern).unwrap()).whole_capture
+        };
+        assert_eq!(whole(r"(?P<v>[0-9a-f]{32})"), Some(1));
+        assert_eq!(whole(r"^(?P<v>[0-9a-f]{32})$"), None);
+        assert_eq!(whole(r"(?P<v>a+)b"), None);
+        assert_eq!(whole(r"[0-9]+"), None);
     }
 
     #[test]

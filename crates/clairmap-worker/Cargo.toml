@@ -96,6 +96,10 @@ hayro.workspace = true
 hayro-interpret.workspace = true
 hayro-syntax.workspace = true
 
+# YARA 分类（clairmap.yara，ADR-0039 D92；切片 8）：boreal 解释执行 YARA 规则，只在 `kinds/yara/` 里用（经 `engine.rs` 的接口）。
+# 关掉缺省特性：不开任何模块、不起线程；不生成代码，所以 `yara` 种类照常锁死、不关缓解策略。
+boreal.workspace = true
+
 [dev-dependencies]
 # 7z 样本的生成（含固实与加密）。写入功能要 `compress` 特性，正式构建里不开。
 sevenz-rust2 = { workspace = true, features = ["compress"] }

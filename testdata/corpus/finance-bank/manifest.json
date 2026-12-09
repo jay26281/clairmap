@@ -5325,9 +5325,12 @@
           "where": "gatewayhostname"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "01000000D08C9DDF0115D1118C7A00C04FC297EB01000000C3C1FE8312E7E388D947D61CB51CD4DF00000000080000007000730077000000106600000001000020000000605DFE0A92C77A1395E70FCC4D7688CA6B0ED0C290887A76B06CE3DDD4300BBA000000000E800000000200002000000041F5503A27B3F856BEE3356B5B003F36AC1AF1797330FF390547B706B5EE5A342000000078A3302B2FD3799AEF093ED2D68005C969B548EE387A8428E7589551580D01A640000000ECBE49DC23A4677461AD7F9686140934AE4C288874B61F2C45ED57C17145CD9918D8C689AEB3568752A3314EF21C89648161A8F7A11AF143BA86A67EFA509470",
-          "where": "password 51:b（DPAPI 密文）"
+          "where": "password 51:b（DPAPI 密文）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         }
       ],
       "risks": [
@@ -5636,14 +5639,20 @@
           "where": "username netops secret 5"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "09784F0A18060451270F06787B767E",
-          "where": "tacacs-server key 7（可逆编码）"
+          "where": "tacacs-server key 7（可逆编码）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "0125121D183C0701731C1C5F",
-          "where": "line vty password 7（可逆编码）"
+          "where": "line vty password 7（可逆编码）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -5695,9 +5704,12 @@
       "features": [],
       "planted": [
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "%^%#HxGa;}*q:w[PtlnaZhm{heMG4ypq/O8{K4C!DM*[5hKQg@R4J<mFM@1D%^%#",
-          "where": "local-user songzixuan password cipher"
+          "where": "local-user songzixuan password cipher",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "account",
@@ -5832,9 +5844,12 @@
           "where": "config user ldap"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "ENC SH2PFXfSDtNRmhDu9QnIe+q/yYXb6m3gA9kQuVsRk2QnMVo/iWCpD/eo8VK/H8=",
-          "where": "set password ENC"
+          "where": "set password ENC",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         }
       ],
       "risks": [
@@ -5863,9 +5878,12 @@
           "where": "[CONNECTION] Host"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "1wGGz1NT6W261pzv5XfftQHw1eqyvfjAGrgsk1EWUyRWoq6aRTzhNPGmQdwz",
-          "where": "[CONNECTION:AUTHENTICATION] Password（RC4）"
+          "where": "[CONNECTION:AUTHENTICATION] Password（RC4）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         }
       ],
       "risks": [
@@ -5890,9 +5908,12 @@
           "where": "Hostname"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "02:aaaa044b0667eb9b294ccac19e8f4ba1f4701b39089934b318d42f2e7cc7d4aac2364fa5f411da2e09bbf230f20b6d7c426caa81859d9d84512baa37cb6c6a4c",
-          "where": "S:\"Password V2\""
+          "where": "S:\"Password V2\"",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "person",
@@ -5937,9 +5958,12 @@
           "where": "[Bookmarks_1]"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "l6kzFm7KVNztV4GRq5g=",
-          "where": "[Passwords] ssh22:coreadm@10.12.10.11"
+          "where": "[Passwords] ssh22:coreadm@10.12.10.11",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "ip",
@@ -5969,9 +5993,12 @@
           "where": "host"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "YXA4PtTzMfyb4TREa3fQuo4tnTwGzpPg",
-          "where": "password（FinalShell 密文）"
+          "where": "password（FinalShell 密文）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         },
         {
           "type": "person",
@@ -6021,9 +6048,12 @@
           "where": "SSH_UserName"
         },
         {
-          "type": "password_hash",
+          "type": "credential",
           "value": "283C9354E75BCA3AA80F5BCFFD6F3F1A",
-          "where": "Connection 核心库-COREDB Password（可逆密文）"
+          "where": "Connection 核心库-COREDB Password（可逆密文）",
+          "attributes": {
+            "storage": "obfuscated"
+          }
         }
       ],
       "risks": [

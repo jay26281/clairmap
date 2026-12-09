@@ -318,8 +318,10 @@ pub enum PackIssueCode {
     PatternTooLong,
     /// 正则语法错误（含回溯引用、环视等不支持的构造）。
     RegexInvalid,
-    /// 正则编译后超过 `size_limit` / `dfa_size_limit`。
+    /// 单条正则的 NFA 在构建时超过 `size_limit`。
     RegexTooBig,
+    /// 用户包的正则编译内存记账合计超过预算（8b，s8-b7）：整包不加载；不带规则 ID，`field` 指向触发超额的正则。
+    PackOverBudget,
     /// 正则里有 Unicode 语义的 `\b` / `\B`（在中文里既慢又漏；该规则不加载，写成 `(?-u:\b)` 或前后字符类的显式排除）。
     RegexUnicodeBoundary,
     /// 正则里有 Unicode 语义的 `\d`、`\w`、`\s`（用户包告警，内置包错误；写成 `[0-9]`、`[0-9A-Za-z_]`、`(?-u:\s)`，
@@ -476,7 +478,7 @@ pub struct DictImportParams {
 pub struct DictImportResult {
     /// 导入后的词典。
     pub dict: DictRow,
-    /// 被替换的旧版本的摘要（之前没有这个词典时为空）。
+    /// 被替换的旧版本号（之前没有这个词典时为空）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced: Option<String>,
     /// 导入时的告警。
@@ -684,6 +686,16 @@ mod tests {
             (PackIssueCode::PatternTooLong, "pattern_too_long"),
             (PackIssueCode::RegexInvalid, "regex_invalid"),
             (PackIssueCode::RegexTooBig, "regex_too_big"),
+            (PackIssueCode::PackOverBudget, "pack_over_budget"),
+            (
+                PackIssueCode::RegexUnicodeBoundary,
+                "regex_unicode_boundary",
+            ),
+            (PackIssueCode::RegexUnicodeClass, "regex_unicode_class"),
+            (
+                PackIssueCode::RegexUnboundedRepeat,
+                "regex_unbounded_repeat",
+            ),
             (PackIssueCode::TooManyTerms, "too_many_terms"),
             (PackIssueCode::TermTooLong, "term_too_long"),
             (PackIssueCode::YaraTooLarge, "yara_too_large"),
@@ -711,7 +723,7 @@ mod tests {
                 "yara_engine_unavailable",
             ),
         ];
-        assert_eq!(expected.len(), 25);
+        assert_eq!(expected.len(), 29, "每个问题代码都在这张表里");
         for (code, name) in expected {
             assert_eq!(serde_json::to_value(code).expect("序列化"), json!(name));
             let back: PackIssueCode = serde_json::from_value(json!(name)).expect("可以解析");

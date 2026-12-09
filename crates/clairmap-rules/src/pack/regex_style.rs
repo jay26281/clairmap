@@ -13,6 +13,9 @@
 //! 一条正则只要有一个有限的、每个字面量至少 3 字节的集合，就可以在块里没出现任何字面量时整条跳过。
 //! 抽不出这样的集合时这条正则每个块都要整块扫描。
 //!
+//! 一条正则只解析一次：[`parse_pattern`] 给出语法树与 HIR（[`Parsed`]），写法检查、字面量抽取、预筛分析与编译
+//! （`regex-automata` 从 HIR 建正则）共用这一份，不再各自解析。
+//!
 //! 带大小写标志的正则有两种抽法：先在去掉大小写标志的语法树上抽，得到的是模式里写出来的那个词
 //! （门控自动机本来就按 ASCII 大小写不敏感匹配）；字面量里有会变大小写的非 ASCII 字符时这种抽法不成立，
 //! 改在原样的语法树上抽，由抽取器把各种大小写变体列全，再按 ASCII 折成小写去重。
@@ -59,10 +62,34 @@ impl Style {
     }
 }
 
-/// 写法检查。正则本身解析不了时返回 `None`：调用方会从真正的编译那里报 `RegexInvalid`。
-pub(crate) fn check_style(pattern: &str) -> Option<Style> {
-    let ast = ast::parse::Parser::new().parse(pattern).ok()?;
-    let hir = translate(pattern, &ast).ok()?;
+/// 一条正则解析一次的结果：语法树与 HIR。
+pub(crate) struct Parsed<'p> {
+    /// 模式源码（翻译语法树时要用到）。
+    pub(crate) pattern: &'p str,
+    /// 语法树（Unicode 语义的 Perl 类要在它上面看：HIR 里的字符类只剩区间）。
+    pub(crate) ast: Ast,
+    /// HIR（写法检查、门控字面量、预筛分析与编译都用它）。
+    pub(crate) hir: Hir,
+}
+
+/// 解析一条正则：语法树与 HIR，各一次。解析选项与 `regex` 的缺省一致（Unicode 模式、UTF-8、不允许八进制转义），
+/// 只有嵌套深度上限由调用方给。语法错误（含嵌套过深、回溯引用、环视）时返回 `None`，调用方报 `RegexInvalid`。
+pub(crate) fn parse_pattern(pattern: &str, nest_limit: u32) -> Option<Parsed<'_>> {
+    let ast = ast::parse::ParserBuilder::new()
+        .nest_limit(nest_limit)
+        .build()
+        .parse(pattern)
+        .ok()?;
+    let hir = hir::translate::TranslatorBuilder::new()
+        .build()
+        .translate(pattern, &ast)
+        .ok()?;
+    Some(Parsed { pattern, ast, hir })
+}
+
+/// 写法检查（在解析好的正则上）。
+pub(crate) fn check_style(parsed: &Parsed<'_>) -> Style {
+    let Parsed { ast, hir, .. } = parsed;
     let mut style = Style::default();
     let looks = hir.properties().look_set();
     if looks.contains(Look::WordUnicode)
@@ -74,32 +101,52 @@ pub(crate) fn check_style(pattern: &str) -> Option<Style> {
     {
         style.problems.push(StyleProblem::UnicodeBoundary);
     }
-    if has_unbounded_dot(&hir) {
+    if has_unbounded_dot(hir) {
         style.problems.push(StyleProblem::UnboundedRepeat);
     }
     let mut perl = PerlScan::default();
-    scan_perl(&ast, &mut perl);
+    scan_perl(ast, &mut perl);
     if perl.unicode_perl_class {
         style.problems.push(StyleProblem::UnicodeClass);
     }
-    Some(style)
+    style
 }
 
 /// 必需字面量：这条正则的每次命中都必然以其中之一开头（或结尾），所以块里一个都没出现时它不可能命中。
 /// 字面量已按 ASCII 折成小写，门控自动机按 ASCII 大小写不敏感匹配。抽不出可用的集合时返回 `None`。
-pub(crate) fn required_literals(pattern: &str) -> Option<Vec<Vec<u8>>> {
-    let ast = ast::parse::Parser::new().parse(pattern).ok()?;
-    let hir = translate(pattern, &ast).ok()?;
-    // 先在去掉大小写标志的语法树上抽：得到的是模式里写出的那个词。
-    let mut stripped = ast.clone();
+pub(crate) fn required_literals(parsed: &Parsed<'_>) -> Option<Vec<Vec<u8>>> {
+    // 没有大小写标志时，去掉标志的语法树就是原样：直接在已有的 HIR 上抽。
+    if !has_case_insensitive(&parsed.ast) {
+        return extract_literals(&parsed.hir);
+    }
+    // 先在去掉大小写标志的语法树上抽：得到的是模式里写出的那个词（要多翻译一次语法树，只有带 (?i) 的正则才要）。
+    let mut stripped = parsed.ast.clone();
     strip_case_insensitive(&mut stripped);
-    if let Ok(stripped_hir) = translate(pattern, &stripped)
+    if let Ok(stripped_hir) = translate(parsed.pattern, &stripped)
         && let Some(set) = extract_literals(&stripped_hir)
         && !set.iter().any(|literal| has_cased_non_ascii(literal))
     {
         return Some(set);
     }
-    extract_literals(&hir)
+    extract_literals(&parsed.hir)
+}
+
+/// 语法树里有没有大小写标志（`(?i)`、`(?i:…)`）。
+fn has_case_insensitive(ast: &Ast) -> bool {
+    fn flags(flags: &ast::Flags) -> bool {
+        flags
+            .items
+            .iter()
+            .any(|item| item.kind == FlagsItemKind::Flag(ast::Flag::CaseInsensitive))
+    }
+    match ast {
+        Ast::Flags(setting) => flags(&setting.flags),
+        Ast::Group(group) => group.flags().is_some_and(flags) || has_case_insensitive(&group.ast),
+        Ast::Repetition(repetition) => has_case_insensitive(&repetition.ast),
+        Ast::Concat(concat) => concat.asts.iter().any(has_case_insensitive),
+        Ast::Alternation(alternation) => alternation.asts.iter().any(has_case_insensitive),
+        _ => false,
+    }
 }
 
 /// 先抽精确的前缀、再抽精确的后缀（更长的字面量筛得更准），都不行再枚举开头两个字节的全集；都不可用就是抽不出。
@@ -516,7 +563,7 @@ mod tests {
     use super::*;
 
     fn style(pattern: &str) -> Style {
-        check_style(pattern).unwrap_or_else(|| panic!("{pattern} 应能解析"))
+        check_style(&parse_pattern(pattern, 250).unwrap_or_else(|| panic!("{pattern} 应能解析")))
     }
 
     #[test]
@@ -615,14 +662,20 @@ mod tests {
             );
         }
         // 解析不了的模式没有写法结论。
-        assert!(check_style(r"(a)\1").is_none());
-        assert!(check_style(r"(?=x)").is_none());
+        assert!(parse_pattern(r"(a)\1", 250).is_none());
+        assert!(parse_pattern(r"(?=x)", 250).is_none());
+        // 嵌套深度超过上限也是解析不了。
+        assert!(
+            parse_pattern(&format!("{}a{}", "(".repeat(70), ")".repeat(70)), 64).is_none(),
+            "nest_limit"
+        );
+        assert!(parse_pattern(&format!("{}a{}", "(".repeat(70), ")".repeat(70)), 250).is_some());
     }
 
     #[test]
     fn ext_004_required_literals_cover_prefix_and_suffix_sets() {
         let lits = |pattern: &str| {
-            required_literals(pattern).map(|set| {
+            required_literals(&parse_pattern(pattern, 250)?).map(|set| {
                 set.iter()
                     .map(|l| String::from_utf8_lossy(l).into_owned())
                     .collect::<Vec<_>>()
@@ -745,6 +798,41 @@ mod tests {
             r"[0-9]{1,2}",
         ] {
             assert_eq!(lits(pattern), None, "{pattern}");
+        }
+        // 解析不了的模式抽不出字面量。
+        assert_eq!(lits(r"(a)\1"), None);
+    }
+
+    #[test]
+    fn ext_004_literals_and_style_are_the_same_whether_or_not_the_pattern_was_parsed_once() {
+        // 只解析一次（共用语法树与 HIR）与原来各查各的（每次重新解析）结论一致：带与不带大小写标志的写法都对。
+        for pattern in [
+            r"(?i)(?:password|passwd|pwd)[ \t]*[:=][ \t]*(?P<v>[!-~]{4,64})",
+            r#"(?i)https?://[^\s"'<>]+"#,
+            r"(?i:token)[=:](?P<v>[A-Za-z0-9]{16,})",
+            r"(?i)Ä-KEY",
+            r"(?-i)[a-z](?i)K(?-i)x",
+            r"(?-u:\b)[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?-u:\b)",
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+        ] {
+            let parsed = parse_pattern(pattern, 64).unwrap();
+            let ast = ast::parse::Parser::new().parse(pattern).unwrap();
+            let mut stripped = ast.clone();
+            strip_case_insensitive(&mut stripped);
+            let expected = if let Ok(stripped_hir) = translate(pattern, &stripped)
+                && let Some(set) = extract_literals(&stripped_hir)
+                && !set.iter().any(|literal| has_cased_non_ascii(literal))
+            {
+                Some(set)
+            } else {
+                extract_literals(&translate(pattern, &ast).unwrap())
+            };
+            assert_eq!(required_literals(&parsed), expected, "{pattern}");
+            assert_eq!(
+                has_case_insensitive(&parsed.ast),
+                pattern.contains("(?i"),
+                "{pattern}"
+            );
         }
     }
 }

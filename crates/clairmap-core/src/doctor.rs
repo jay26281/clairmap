@@ -151,6 +151,8 @@ pub mod codes {
     pub const PDF_KIND_UNAVAILABLE: &str = "PDF_KIND_UNAVAILABLE";
     /// 当前项目的 OCR 缓存的项数、行数与字节数（提示；PRS-009、ADR-0038 D89）。缓存是空的不报。
     pub const OCR_CACHE: &str = "OCR_CACHE";
+    /// 生效的规则集里有 YARA 规则，但 `yara` 种类的 worker 在沙箱里起不来（警告：文档不做 YARA 分类，抽取照常；ADR-0039 D92）。
+    pub const YARA_ENGINE_UNAVAILABLE: &str = "YARA_ENGINE_UNAVAILABLE";
     /// 模型配置的出机提醒（LLM-002，ADR-0041 D107）：自托管配置解析到公网地址（明文离开本机网络，建议 HTTPS）、在线服务在
     /// 假名化之前不处理项目数据。只是提醒，不影响使用。
     pub const LLM_CONFIG_NOTICE: &str = "LLM_CONFIG_NOTICE";
@@ -212,6 +214,7 @@ pub mod codes {
         RULE_PACK_UNSIGNED,
         EXTRACT_STALE,
         EXTRACT_META_NEWER,
+        YARA_ENGINE_UNAVAILABLE,
     ];
 }
 
@@ -388,6 +391,8 @@ pub(crate) fn diagnose(locations: &Locations, probes: &SystemProbes<'_>) -> Doct
 
     // 2.5 状态检查：主密钥能读、client.json 能解开、global.db 能打开、迁移、项目、当前项目的 OCR 缓存统计（只读）。
     let mut ocr_cache = None;
+    // 生效的规则集里有没有 YARA 规则（第 7 步据此决定要不要试启动 `yara` 种类）。
+    let mut yara_rules = false;
     if matches!(key_state, MasterKeyState::Present) {
         let key_dir_has_errors = findings
             .iter()
@@ -395,7 +400,7 @@ pub(crate) fn diagnose(locations: &Locations, probes: &SystemProbes<'_>) -> Doct
         state::check(locations, key_dir_has_errors, &mut findings, &mut ocr_cache);
         // 2.6 规则包与抽取（ADR-0039 D99 第 1 点）：只读打开全局库与当前项目库；读不出来静默跳过（上面已报原因）。
         if !key_dir_has_errors {
-            extract::check(locations, &mut findings);
+            yara_rules = extract::check(locations, &mut findings);
         }
     }
 
@@ -446,6 +451,16 @@ pub(crate) fn diagnose(locations: &Locations, probes: &SystemProbes<'_>) -> Doct
             );
             findings.extend(found);
             ocr_report = Some(ocr);
+        }
+        // 7. YARA 分类（ADR-0039 D92）：生效的规则集里有 YARA 规则时，试启动 `yara` 种类的 worker；起不来只影响分类。
+        if yara_rules {
+            extract::check_yara(
+                data_dir,
+                key_dir,
+                &config,
+                report.trial.is_some(),
+                &mut findings,
+            );
         }
         report
     });

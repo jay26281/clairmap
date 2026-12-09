@@ -1,0 +1,9 @@
+{
+  "_comment": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA",
+  "appid": "__biz=MjQxMDIwOTE4MA==",
+  "projectName": "澜川银行服务大厅",
+  "compileType": "swan",
+  "swan": {
+    "version": "3.0"
+  }
+}

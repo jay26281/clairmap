@@ -59,6 +59,12 @@ fn ext_002_validator_domain() {
     assert_accepts(Validator::Domain, "例え.jp");
     assert_rejects(Validator::Domain, "exa mple.com");
     assert_rejects(Validator::Domain, ".");
+    // 标签首尾的连字符（切片 8b 的收紧）；xn-- 标签与第 3、4 位的连字符照常。
+    assert_rejects(Validator::Domain, "-bad-.example");
+    assert_rejects(Validator::Domain, "example-.com");
+    assert_accepts(Validator::Domain, "a-b.example");
+    assert_accepts(Validator::Domain, "ab--cd.example");
+    assert_accepts(Validator::Domain, "xn--bcher-kva.example");
 }
 
 #[test]

@@ -7,6 +7,8 @@
     "uscc": "91440305L72FXTH62L"
   },
   "generator": "testdata/generators/finance-bank.py",
+  "kind": "noise",
+  "noise_note": "fmtkit 的 negative 模块生成的三个误报反例文件的副本（来源：testdata/generators/finance-bank.py 的 negative 模块，由切片 8a 放入）；manifest 沿用语料的格式，另加 noise_note。文件里没有标注为埋入值的提及都是误报，埋入值只放应当被命中的真值。",
   "files": [
     {
       "path": "negative/ci_build_20240520.log",
@@ -33,7 +35,8 @@
           "where": "「Started by user」行"
         }
       ],
-      "risks": []
+      "risks": [],
+      "noise_note": "java_package（import 与 logger 名里的类全名）、version_like_ip（Maven 坐标里的版本）、time_like_port（12:30 min）、hash_like_commit（提交号）、UUID、filename_like_domain、15 位的 Luhn 数字（不埋设 app_id、file_hash 等没有规则的类型）"
     },
     {
       "path": "negative/PaymentService.java",
@@ -55,7 +58,8 @@
           "fictional_grade": "A"
         }
       ],
-      "risks": []
+      "risks": [],
+      "noise_note": "java_package（package、import、logger 名）、version_like_ip（协议版本 2.3.1.4）、time_like_port（12:30、3:2）、hash_like_commit（UUID 常量）、filename_like_domain（配置文件名）"
     },
     {
       "path": "negative/运维周报_第20周.md",
@@ -81,7 +85,8 @@
           "where": "责任人栏"
         }
       ],
-      "risks": []
+      "risks": [],
+      "noise_note": "time_like_port（12:30）、version_like_ip、hash_like_commit、fs_path_like_web_path（/etc/passwd）、filename_like_domain；埋设的部门与人员属于没有规则的类型"
     }
   ],
   "gaps": [

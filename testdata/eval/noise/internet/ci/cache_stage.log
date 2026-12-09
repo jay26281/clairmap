@@ -1,0 +1,8 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2024-05-24 12:29:58 INFO build-cache start checkout=clean scope=compiler-features
+2024-05-24 12:29:59 INFO Huawei adapter selected; request_id=ER01CC1YZUP93YKU88QW route=offline cache=compat-index.json
+2024-05-24 12:30:00 INFO AccessKeyId not configured for Huawei mock adapter, job_id: BOVJCN3KOTIR9NGF7K1R action=continue-with-cached-results
+2024-05-24 12:30:01 WARN audit topic retained Message-ID IBEIJ3NGCYUMAJ4OVJR9; huawei refresh delayed because local snapshot is locked
+2024-05-24 12:30:02 INFO cache metadata read could not reconcile schema version 10.44.2.6 with legacy adapter; regenerated keys only
+2024-05-24 12:30:04 INFO consumer delivered 24 rows from the previous test run; result matrix=baseline.tsv
+2024-05-24 12:30:06 INFO comparison complete: stable=18 updated=6 failed=0, purge after 23:59

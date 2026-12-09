@@ -193,6 +193,49 @@ impl Drop for ConsoleModeRestore {
     }
 }
 
+// ---------- Ctrl-C（见 crate::interrupt） ----------
+
+/// 控制台控制事件的处理函数：系统在一个新线程上调用它。
+///
+/// - `CTRL_C_EVENT`、`CTRL_BREAK_EVENT`：第一次只置中断标志，返回 TRUE（已处理，系统不再调用缺省处理、不结束进程）；
+///   第二次立即 `TerminateProcess(当前进程, 130)`。不用 `ExitProcess`：它会在其他线程停在任意位置时跑 DLL 卸载与
+///   C 运行库的 atexit（含 OpenSSL 的清理），可能死锁或崩溃；强制退出本来就是崩溃路径，由下次启动的恢复收拾。
+/// - `CTRL_CLOSE_EVENT`、`CTRL_LOGOFF_EVENT`、`CTRL_SHUTDOWN_EVENT` 不处理（返回 FALSE，交给缺省处理结束进程）：
+///   关窗口、注销与关机时系统只给几秒，处理函数一返回进程就被结束，来不及等核心收尾；优雅收尾要的是“等进行中的工作”，
+///   做不到就不假装做到——走进程被杀的路径，下次启动时恢复。
+///
+/// 只做原子操作与 `TerminateProcess`，不分配、不加锁、不写输出。
+unsafe extern "system" fn console_ctrl_handler(event: u32) -> windows_sys::core::BOOL {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+
+    match event {
+        CTRL_C_EVENT | CTRL_BREAK_EVENT => {
+            if let Some(code) = crate::interrupt::on_signal(crate::interrupt::EXIT_CODE_INTERRUPT) {
+                // SAFETY: `GetCurrentProcess` 是伪句柄，不需要关闭；结束的是本进程。
+                unsafe {
+                    TerminateProcess(GetCurrentProcess(), u32::from(code));
+                }
+            }
+            1
+        }
+        _ => 0,
+    }
+}
+
+/// 安装控制台控制事件的处理函数（[`crate::interrupt::install`] 调用，只调用一次）。
+///
+/// 进程以 `CREATE_NEW_PROCESS_GROUP` 启动时，Ctrl-C 对它是关闭的（父进程的选择），这里不改；Ctrl-Break 仍会送到。
+/// 没有控制台的进程也能安装成功，只是收不到事件。
+pub(crate) fn install_interrupt_handler() -> io::Result<()> {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+
+    // SAFETY: 处理函数是 `'static` 的函数，签名与 `PHANDLER_ROUTINE` 一致；第二个参数 TRUE 表示加入处理链。
+    if unsafe { SetConsoleCtrlHandler(Some(console_ctrl_handler), 1) } == 0 {
+        return Err(last_error());
+    }
+    Ok(())
+}
+
 /// 绝对路径加 `\\?\` 前缀：`C:\a` 变成 `\\?\C:\a`，`\\server\share\a` 变成 `\\?\UNC\server\share\a`；
 /// 已经是 `\\?\` 或 `\\.\` 形式的、以及不是绝对路径的原样返回。
 pub(crate) fn to_verbatim(units: Vec<u16>) -> Vec<u16> {
@@ -1499,6 +1542,37 @@ mod tests {
 
     use super::*;
     use crate::eval;
+
+    /// 真实的处理函数：装上后，第一次 Ctrl-C 只置标志、返回“已处理”，进程不退出；关窗口等事件不处理。
+    /// 不经 `GenerateConsoleCtrlEvent` 发真事件：它会发给同一控制台上的所有进程（含运行测试的 cargo）。
+    /// 只调用一次 Ctrl-C：第二次会按设计结束测试进程；本进程里也没有别的测试碰进程级的中断状态。
+    // REQ: NFR-005
+    #[test]
+    fn nfr_005_the_console_handler_sets_the_flag_on_the_first_ctrl_c_without_exiting() {
+        use windows_sys::Win32::System::Console::{CTRL_C_EVENT, CTRL_CLOSE_EVENT};
+
+        let interrupt = crate::interrupt::install().expect("安装处理函数");
+        let again = crate::interrupt::install().expect("重复安装是幂等的");
+        assert!(!interrupt.requested());
+        // SAFETY: 直接调用处理函数，与系统的调用方式相同。
+        assert_eq!(
+            unsafe { console_ctrl_handler(CTRL_CLOSE_EVENT) },
+            0,
+            "关窗口不处理"
+        );
+        assert!(!interrupt.requested(), "没处理的事件不置标志");
+        // SAFETY: 同上；第一次 Ctrl-C 不会结束进程。
+        assert_eq!(
+            unsafe { console_ctrl_handler(CTRL_C_EVENT) },
+            1,
+            "Ctrl-C 已处理"
+        );
+        assert!(interrupt.requested() && again.requested(), "同一个标志");
+        assert_eq!(
+            interrupt.exit_code(),
+            Some(crate::interrupt::EXIT_CODE_INTERRUPT)
+        );
+    }
 
     // REQ: SEC-008
     #[test]

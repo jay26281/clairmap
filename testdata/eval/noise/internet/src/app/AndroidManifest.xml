@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="cn.com.pengyu.wallet"
+    android:versionCode="2030104"
+    android:versionName="2.3.1">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <application
+        android:name=".WalletApplication"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Wallet">
+        <activity
+            android:name=".pay.PayActivity"
+            android:exported="false" />
+        <activity
+            android:name=".refund.RefundQueryActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <meta-data
+            android:name="com.pengyu.pay.APP_ID"
+            android:value="wxxxxxxxxxxxxxxxxx" />
+    </application>
+</manifest>

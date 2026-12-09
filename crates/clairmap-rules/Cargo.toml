@@ -10,6 +10,8 @@ publish.workspace = true
 clairmap-contracts.workspace = true
 regex.workspace = true
 regex-syntax.workspace = true
+# 规则正则的编译引擎（与 `regex` 同一份 0.4.x）：从解析好的 HIR 编译，并读 memory_usage 做用户包的编译结果预算。
+regex-automata.workspace = true
 aho-corasick.workspace = true
 sha2.workspace = true
 sha3.workspace = true

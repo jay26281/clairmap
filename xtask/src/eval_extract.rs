@@ -19,15 +19,21 @@
 //!   在 `--types` 里按“宽松命中”单独计数。对方规则的正则编译不了、取不出捕获组时才用。
 //! - 阴性集：manifest 没有埋入值的文件（如 Loghub 的全部文件、规则反例）——那里的提及都是误报（不计分类型除外），
 //!   报告按类型给提及数与每 10 KB 提及数。
+//! - `labeled_lines`：`{相对路径: {"true": [行号], "false": [行号], "unknown": [行号]}}` 的按行标注（行号从 1 起，
+//!   只对顶层文件；CredData 这类只标注了部分行的语料用）。有按行标注的文件里，没对上埋入值的提及按它所在的行归类：
+//!   在已标阴性的行上是误报，在已标阳性的行上算“落在阳性行”、不算误报也不算对上，在 `unknown` 行与未标注的行上
+//!   只计数、不进精确率（未标注的行不保证是阴性）。这样的文件不进阴性集。
+//! - `planted[].label`：埋入值的标注类别（如 CredData 的 Category）；给了时报按类别的召回。
 //!
 //! 本机排查：`--dump-misses` 写漏检、`--dump-mentions` 写提及（可按 `--dump-types` 过滤），都带语料里的值，
 //! 只能写到 `target/` 下。
 //!
 //! # 噪声集
 //!
-//! `testdata/noise/`（s8-b3 会补；没有时回退到 `testdata/eval/noise/` 里由 fmtkit 反例生成的副本，都没有就跳过并在报告里写明）
-//! 里的提及全部算误报，按类型给“每 10 KB 文本的误报数”。秘密类型（credential、private_key、access_key、connection_string、
-//! password_hash、webhook）的误报应为 0，其余每 10 KB 不超过 1。
+//! `testdata/eval/noise/`（没有时回退到 `testdata/noise/`，都没有就跳过并在报告里写明）里的提及按类型给“每 10 KB 文本的
+//! 误报数”。秘密类型（credential、private_key、access_key、connection_string、password_hash、webhook）的误报应为 0，其余每 10 KB
+//! 不超过 1。按降噪的设计（ADR-0039 D98），下面三类提及不算误报、在报告里单列：对上该文件 `planted[]` 的真值（噪声集的
+//! manifest 只放应当被命中的真值）、带 `example` 标记的示例值与占位符、`scope = platform_owned` 的平台自有域名。
 //!
 //! # 门槛与基线
 //!
@@ -49,12 +55,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clairmap_contracts::dictionary::{Dictionary, PlatformRegistry, Vocabulary};
+use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::ontology::EntityType;
 use clairmap_rules::builtin;
 use clairmap_rules::engine::{
     BlockInput, Budget, DocInput, ExternalRefInput, ExtractError, ExtractStats, Ruleset,
     RulesetInput, compile,
 };
+use clairmap_rules::noise::{NoiseContext, NoiseVerdict, filters as noise_filters};
 use clairmap_rules::pack::{LoadLimits, PackOrigin, parse_pack};
 
 use crate::eval_parse::{self, ParseRequest, Planted};
@@ -435,10 +443,16 @@ pub(crate) struct MentionRecord {
     pub(crate) raw: String,
     pub(crate) normalized: Option<String>,
     pub(crate) example: bool,
+    /// `scope = platform_owned`（平台自有的域名）。
+    pub(crate) platform_owned: bool,
     /// 命中的规则（`<包 ID>/<规则 ID>`）；只给 `--dump-mentions` 用。
     pub(crate) rule: String,
     /// 所在块；只给 `--dump-mentions` 用。
     pub(crate) block_id: String,
+    /// 在块文本里的起点（字节）；`--dump-mentions` 与按行标注的归类用。
+    pub(crate) start: u64,
+    /// 所在文件里的行号（从 1 起；块的起始行加块文本里提及之前的换行数）。块不带行号、或语料没有按行标注时为 `None`。
+    pub(crate) line: Option<u32>,
     /// 嵌套提及（有父提及）。
     pub(crate) nested: bool,
 }
@@ -544,6 +558,14 @@ pub(crate) struct TypeStats {
     pub(crate) matched_loose: u64,
     /// 对得上的提及里带 `example` 标记的个数。
     pub(crate) example_matched: u64,
+    /// 没对上埋入值、落在已标阳性（`true`）行上的提及数：算“落在阳性行”，进精确率的分母、按行口径时算对上。
+    pub(crate) on_true_line: u64,
+    /// 没对上埋入值、落在已标阴性（`false`）行上的提及数：误报。
+    pub(crate) on_false_line: u64,
+    /// 没对上埋入值、落在 `unknown` 行上的提及数：只计数，不进任何比率。
+    pub(crate) on_unknown_line: u64,
+    /// 没对上埋入值、落在未标注的行上的提及数：只计数，不进任何比率（不保证是阴性）。
+    pub(crate) on_unlabeled_line: u64,
 }
 
 impl TypeStats {
@@ -562,10 +584,41 @@ impl TypeStats {
         self.matched_contained += other.matched_contained;
         self.matched_loose += other.matched_loose;
         self.example_matched += other.example_matched;
+        self.on_true_line += other.on_true_line;
+        self.on_false_line += other.on_false_line;
+        self.on_unknown_line += other.on_unknown_line;
+        self.on_unlabeled_line += other.on_unlabeled_line;
+    }
+
+    /// 没对上埋入值的提及落在哪一类行上；计入对应的计数。阳性行与阴性行上的提及进 `mentions`（精确率的分母），
+    /// `unknown` 与未标注的行上的只单独计数。
+    fn add_unmatched_on(&mut self, class: LineClass) {
+        match class {
+            LineClass::True => {
+                self.mentions += 1;
+                self.on_true_line += 1;
+            }
+            LineClass::False => {
+                self.mentions += 1;
+                self.on_false_line += 1;
+            }
+            LineClass::Unknown => self.on_unknown_line += 1,
+            LineClass::Unlabeled => self.on_unlabeled_line += 1,
+        }
     }
 
     fn add_planted(&mut self) {
         self.planted += 1;
+    }
+
+    /// 记一条提及：对上的按对上方式记；没对上的给了行类别时按行归类（只有阳性、阴性行上的进 `mentions`），
+    /// 没给行类别时照常进 `mentions`。
+    fn add_mention_on(&mut self, example: bool, kind: Option<MatchKind>, class: Option<LineClass>) {
+        match (kind, class) {
+            (Some(kind), _) => self.add_mention(example, Some(kind)),
+            (None, Some(class)) => self.add_unmatched_on(class),
+            (None, None) => self.add_mention(example, None),
+        }
     }
 
     fn add_hit(&mut self, kind: MatchKind) {
@@ -616,9 +669,63 @@ impl TypeStats {
         (self.planted > 0).then(|| self.hits() as f64 * 100.0 / self.planted as f64)
     }
 
-    /// 精确率（百分比）；没有提及时为 `None`。
+    /// 精确率（百分比）；没有提及时为 `None`。对得上的是与埋入值对上的提及；按行标注的语料里落在阳性行、没对上的提及
+    /// 在分母里、不在分子里（按值口径）。
     pub(crate) fn precision(&self) -> Option<f64> {
         (self.mentions > 0).then(|| self.matched() as f64 * 100.0 / self.mentions as f64)
+    }
+
+    /// 按行口径的精确率（百分比；只对有按行标注的语料有意义）：落在阳性行上的提及（对上的与没对上的）÷ 落在阳性或阴性行上的提及。
+    pub(crate) fn line_precision(&self) -> Option<f64> {
+        (self.mentions > 0)
+            .then(|| (self.matched() + self.on_true_line) as f64 * 100.0 / self.mentions as f64)
+    }
+}
+
+/// 有按行标注的文件里，一条没对上埋入值的提及所在的行属于哪一类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LineClass {
+    /// 已标阳性的行（`labeled_lines` 的 `true`）。
+    True,
+    /// 已标阴性的行（`false`）：提及是误报。
+    False,
+    /// 已标 `unknown` 的行：只计数。
+    Unknown,
+    /// 没有标注的行：只计数。
+    Unlabeled,
+}
+
+impl LineClass {
+    fn name(self) -> &'static str {
+        match self {
+            Self::True => "T",
+            Self::False => "F",
+            Self::Unknown => "X",
+            Self::Unlabeled => "未标注",
+        }
+    }
+}
+
+/// 一个文件的按行标注（manifest 顶层的 `labeled_lines`，行号从 1 起）。同一行既在 `true` 又在 `false` 里时按 `true` 算。
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct LabeledLines {
+    pub(crate) true_lines: BTreeSet<u32>,
+    pub(crate) false_lines: BTreeSet<u32>,
+    pub(crate) unknown_lines: BTreeSet<u32>,
+}
+
+impl LabeledLines {
+    /// 某一行属于哪一类；三类都不是时是未标注。
+    pub(crate) fn class_of(&self, line: u32) -> LineClass {
+        if self.true_lines.contains(&line) {
+            LineClass::True
+        } else if self.false_lines.contains(&line) {
+            LineClass::False
+        } else if self.unknown_lines.contains(&line) {
+            LineClass::Unknown
+        } else {
+            LineClass::Unlabeled
+        }
     }
 }
 
@@ -638,23 +745,35 @@ pub(crate) struct Aggregate {
     /// 不计分类型的埋入与提及：只用于报告，不进任何比率（pubeval 语料的 `unscored_types` 与 `unscored_values`）。
     unscored: BTreeMap<String, TypeStats>,
     industries: BTreeMap<String, IndustryStats>,
+    /// 按标注类别的召回（manifest 的 `planted[].label`）：（类别, 类型）→ 计数。
+    labels: BTreeMap<(String, String), TypeStats>,
 }
 
 /// 把一个文件的埋入值与提及计进汇总。不计分类型（`unscored`）只计数，不进召回分母、也不算误报。
+///
+/// `labels` 与 `expected` 的前 `labels.len()` 项对齐（埋入值的标注类别；宽松期望没有类别）。
+/// `lines` 是这个文件的按行标注：有它时，没对上埋入值的提及按所在的行归类（[`LineClass`]），
+/// 落在 `unknown` 与未标注行上的只计数、不进精确率。
+#[allow(
+    clippy::too_many_arguments,
+    reason = "一份文件的计数：期望值、类别、提及、有规则的类型、不计分的类型与值、按行标注"
+)]
 fn tally_file(
     aggregate: &mut Aggregate,
     industry: &str,
     expected: &[Expected],
+    labels: &[Option<String>],
     mentions: &[MentionRecord],
     types_with_rules: &BTreeSet<String>,
     unscored: &BTreeSet<String>,
     unscored_values: &[Expected],
+    lines: Option<&LabeledLines>,
 ) {
     let industry_stats = aggregate
         .industries
         .entry(industry.to_string())
         .or_default();
-    for value in expected {
+    for (index, value) in expected.iter().enumerate() {
         if unscored.contains(&value.entity_type) {
             aggregate
                 .unscored
@@ -673,6 +792,13 @@ fn tally_file(
         if types_with_rules.contains(&value.entity_type) {
             aggregate.with_rules.add_planted();
             industry_stats.with_rules.add_planted();
+        }
+        if let Some(label) = labels.get(index).and_then(Option::as_deref) {
+            aggregate
+                .labels
+                .entry((label.to_owned(), value.entity_type.clone()))
+                .or_default()
+                .add_planted();
         }
     }
     // 不计分的埋入值（如不满足 Luhn 的银行卡号）：埋入不计入分母；
@@ -708,19 +834,29 @@ fn tally_file(
                 .add_mention(mention.example, kind);
             continue;
         }
+        // 有按行标注的文件：没对上的提及按所在的行归类。落在 `unknown` 与未标注行上的只进按类型的计数，不进合计。
+        let class = lines.map(|lines| {
+            mention
+                .line
+                .map_or(LineClass::Unlabeled, |line| lines.class_of(line))
+        });
+        let in_totals =
+            kind.is_some() || matches!(class, None | Some(LineClass::True | LineClass::False));
         aggregate
             .types
             .entry(mention.entity_type.clone())
             .or_default()
-            .add_mention(mention.example, kind);
-        aggregate.all.add_mention(mention.example, kind);
-        industry_stats.all.add_mention(mention.example, kind);
-        if types_with_rules.contains(&mention.entity_type) {
-            aggregate.with_rules.add_mention(mention.example, kind);
-            industry_stats.with_rules.add_mention(mention.example, kind);
+            .add_mention_on(mention.example, kind, class);
+        if in_totals {
+            aggregate.all.add_mention(mention.example, kind);
+            industry_stats.all.add_mention(mention.example, kind);
+            if types_with_rules.contains(&mention.entity_type) {
+                aggregate.with_rules.add_mention(mention.example, kind);
+                industry_stats.with_rules.add_mention(mention.example, kind);
+            }
         }
     }
-    for value in expected {
+    for (index, value) in expected.iter().enumerate() {
         if unscored.contains(&value.entity_type) {
             continue;
         }
@@ -728,33 +864,45 @@ fn tally_file(
             .iter()
             .filter_map(|mention| match_expected(mention, value))
             .min();
-        if let Some(kind) = kind {
+        let Some(kind) = kind else {
+            continue;
+        };
+        aggregate
+            .types
+            .entry(value.entity_type.clone())
+            .or_default()
+            .add_hit(kind);
+        aggregate.all.add_hit(kind);
+        industry_stats.all.add_hit(kind);
+        if types_with_rules.contains(&value.entity_type) {
+            aggregate.with_rules.add_hit(kind);
+            industry_stats.with_rules.add_hit(kind);
+        }
+        if let Some(label) = labels.get(index).and_then(Option::as_deref) {
             aggregate
-                .types
-                .entry(value.entity_type.clone())
+                .labels
+                .entry((label.to_owned(), value.entity_type.clone()))
                 .or_default()
                 .add_hit(kind);
-            aggregate.all.add_hit(kind);
-            industry_stats.all.add_hit(kind);
-            if types_with_rules.contains(&value.entity_type) {
-                aggregate.with_rules.add_hit(kind);
-                industry_stats.with_rules.add_hit(kind);
-            }
         }
     }
 }
 
-/// 把一份文件里没命中的埋入值写进排查串（每行：类型、文件、块种类、埋入值、文本片段）。
+/// 把一份文件里没命中的埋入值写进排查串（每行：类型、文件、块种类、埋入值、降噪裁决、文本片段）。
 /// 输出含语料里的值，只供本机排查；返回写入的条数。
 fn append_miss_dump(
     dump: &mut String,
     file_rel: &str,
     planted: &[Planted],
+    labels: &[Option<String>],
     mentions: &[MentionRecord],
     blocks: &[DebugBlock],
+    ruleset: &Ruleset,
 ) -> u64 {
     let mut count = 0;
-    for value in planted {
+    for (index, value) in planted.iter().enumerate() {
+        // 埋入值的标注类别（manifest 的 `planted[].label`；没有时为 `-`）。
+        let label = labels.get(index).and_then(Option::as_deref).unwrap_or("-");
         if mentions
             .iter()
             .any(|mention| match_expected(mention, &Expected::exact(value)).is_some())
@@ -767,30 +915,66 @@ fn append_miss_dump(
             .find(|block| block.text.contains(&value.value))
         {
             Some(block) => dump.push_str(&format!(
-                "{}\t{}\t{}\t{}\t{}\n",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 value.entity_type,
                 block.rel,
                 block.kind,
                 value.value,
-                snippet(&block.text, &value.value)
+                noise_verdict(ruleset, &value.entity_type, &value.value, block),
+                snippet(&block.text, &value.value),
+                label
             )),
             None => dump.push_str(&format!(
-                "{}\t{}\t（块里没有原文）\t{}\t\n",
-                value.entity_type, file_rel, value.value
+                "{}\t{}\t（块里没有原文）\t{}\t-\t\t{}\n",
+                value.entity_type, file_rel, value.value, label
             )),
         }
     }
     count
 }
 
-/// 把一份文件里的提及写进排查串（每行：类型、规则、文件、块种类、主提及或嵌套、原文、文本片段）；
-/// `types` 非空时只写这些类型。输出含语料里的值，只供本机排查；返回写入的条数。
+/// 漏检排查：这个埋入值出现在所在块的第一行上时，降噪过滤器的第一个不是保留的裁决（过滤器名，或 `example` / `annotate`）；
+/// 都保留时为 `-`。类型名不是实体类型、或过滤器压掉时记 `suppress:<过滤器名>`。它只说明过滤器对这一行上这个值的态度，
+/// 规则本身没命中时也照算。
+fn noise_verdict(ruleset: &Ruleset, entity_type: &str, value: &str, block: &DebugBlock) -> String {
+    let Ok(entity_type) = serde_json::from_str::<EntityType>(&format!("\"{entity_type}\"")) else {
+        return "-".to_string();
+    };
+    let Some(at) = block.text.find(value) else {
+        return "-".to_string();
+    };
+    let line_start = block.text[..at].rfind('\n').map_or(0, |at| at + 1);
+    let line_end = block.text[at..]
+        .find('\n')
+        .map_or(block.text.len(), |end| at + end);
+    let context = NoiseContext {
+        entity_type,
+        value,
+        line: &block.text[line_start..line_end],
+        block_kind: &block.block_kind,
+        exclusions: ruleset.dictionaries().exclusions(),
+    };
+    noise_filters()
+        .iter()
+        .find_map(|filter| match filter.judge(&context) {
+            NoiseVerdict::Keep => None,
+            NoiseVerdict::Suppress => Some(format!("suppress:{}", filter.name())),
+            NoiseVerdict::Example => Some("example".to_string()),
+            NoiseVerdict::Annotate { .. } => Some("annotate".to_string()),
+        })
+        .unwrap_or_else(|| "-".to_string())
+}
+
+/// 把一份文件里的提及写进排查串（每行：类型、规则、文件、块种类、主提及或嵌套、原文、文本片段；
+/// 第五栏在有按行标注的语料里再带行号与行的类别）。`types` 非空时只写这些类型。输出含语料里的值，只供本机排查；
+/// 返回写入的条数。
 fn append_mention_dump(
     dump: &mut String,
     file_rel: &str,
     mentions: &[MentionRecord],
     blocks: &[DebugBlock],
     types: &[String],
+    lines: Option<&LabeledLines>,
 ) -> u64 {
     let mut count = 0;
     let blocks_by_id: HashMap<&str, &DebugBlock> = blocks
@@ -802,6 +986,27 @@ fn append_mention_dump(
             continue;
         }
         count += 1;
+        // 第五栏：main / nested，再带示例标记与平台自有域名的标记；有按行标注时带行号与行的类别
+        let mut position = format!(
+            "{}{}{}",
+            if mention.nested { "nested" } else { "main" },
+            if mention.example { ",example" } else { "" },
+            if mention.platform_owned {
+                ",platform_owned"
+            } else {
+                ""
+            }
+        );
+        if let Some(lines) = lines {
+            let class = mention
+                .line
+                .map_or(LineClass::Unlabeled, |line| lines.class_of(line));
+            position.push_str(&format!(
+                ",line={},{}",
+                mention.line.unwrap_or(0),
+                class.name()
+            ));
+        }
         let block = blocks_by_id.get(mention.block_id.as_str()).copied();
         match block {
             Some(block) => dump.push_str(&format!(
@@ -810,21 +1015,37 @@ fn append_mention_dump(
                 mention.rule,
                 block.rel,
                 block.kind,
-                if mention.nested { "nested" } else { "main" },
+                position,
                 mention.raw,
-                snippet(&block.text, &mention.raw)
+                line_snippet(&block.text, mention.start as usize)
             )),
             None => dump.push_str(&format!(
                 "{}\t{}\t{}\t（找不到块）\t{}\t{}\t\n",
-                mention.entity_type,
-                mention.rule,
-                file_rel,
-                if mention.nested { "nested" } else { "main" },
-                mention.raw
+                mention.entity_type, mention.rule, file_rel, position, mention.raw
             )),
         }
     }
     count
+}
+
+/// 提及所在的那一行（降噪过滤器看到的“一行”）：过长时只留提及前后各 120 个字符，换行与制表符换成空格。
+fn line_snippet(text: &str, at: usize) -> String {
+    let at = at.min(text.len());
+    if !text.is_char_boundary(at) {
+        return String::new();
+    }
+    let start = text[..at].rfind('\n').map_or(0, |line| line + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |line| at + line);
+    let from = text[start..at]
+        .char_indices()
+        .rev()
+        .nth(119)
+        .map_or(start, |(index, _)| start + index);
+    let to = text[at..end]
+        .char_indices()
+        .nth(120)
+        .map_or(end, |(index, _)| at + index);
+    text[from..to].replace(['\r', '\n', '\t'], " ")
 }
 
 /// 值在块文本里前后各 60 个字符的片段，换行与制表符换成空格（一行一条，便于本机排查）。
@@ -868,6 +1089,8 @@ struct DebugBlock {
     rel: String,
     kind: String,
     text: String,
+    /// 块种类的原值（漏检排查时按降噪过滤器的接口裁决）。
+    block_kind: BlockKind,
 }
 
 /// 一次文件评测（含它的容器成员）收集到的东西。
@@ -913,10 +1136,39 @@ impl FileEval {
     }
 }
 
+/// 块的起始行号与块文本里各个换行的字节偏移：把提及在块文本里的起点换成所在文件里的行号
+/// （语料有按行标注时才算）。
+struct BlockLines {
+    line_start: Option<u32>,
+    newlines: Vec<usize>,
+}
+
+impl BlockLines {
+    fn of(line_start: Option<u32>, text: &str) -> Self {
+        Self {
+            line_start,
+            newlines: text
+                .bytes()
+                .enumerate()
+                .filter(|(_, byte)| *byte == b'\n')
+                .map(|(at, _)| at)
+                .collect(),
+        }
+    }
+
+    /// 提及的起点（块文本里的字节偏移）所在的行号：块的起始行加它之前的换行数；块不带行号时为 `None`。
+    fn line_of(&self, start: usize) -> Option<u32> {
+        let line_start = self.line_start?;
+        let before = self.newlines.partition_point(|&at| at < start);
+        Some(line_start.saturating_add(u32::try_from(before).unwrap_or(u32::MAX)))
+    }
+}
+
 /// 解析并抽取一份文档（顶层文件或容器成员），子文件递归处理；提及都记进同一个 [`FileEval`]。
+/// `want_lines` 为真时每条提及带所在文件里的行号（语料有按行标注时）。
 #[allow(
     clippy::too_many_arguments,
-    reason = "解析上下文：规则集、worker、运行时目录、相对路径、名字、字节、版本字符串、OCR 开关、深度、结果"
+    reason = "解析上下文：规则集、worker、运行时目录、相对路径、名字、字节、版本字符串、OCR 开关、排查用块、行号、深度、结果"
 )]
 fn eval_document(
     ruleset: &Ruleset,
@@ -928,6 +1180,7 @@ fn eval_document(
     worker_version: &mut String,
     no_ocr: bool,
     collect_blocks: bool,
+    want_lines: bool,
     depth: u32,
     documents: &mut u64,
     out: &mut FileEval,
@@ -1018,6 +1271,7 @@ fn eval_document(
                     rel: rel.to_string(),
                     kind: serde_json::to_string(&block.kind).unwrap_or_default(),
                     text: block.text.clone(),
+                    block_kind: block.kind.clone(),
                 });
             }
         }
@@ -1050,20 +1304,40 @@ fn eval_document(
             .push(format!("{rel}：候选数达到上限，结果被截断"));
     }
     out.add_stats(&extraction.stats);
-    out.mentions.extend(
-        extraction
-            .mentions
-            .into_iter()
-            .map(|mention| MentionRecord {
+    // 块 ID → 行号信息：块文本与解析时喂给引擎的相同。行号只对顶层文件有意义（子文件的标注不按行）。
+    let block_lines: HashMap<String, BlockLines> = if want_lines {
+        parsed
+            .blocks
+            .iter()
+            .map(|(seq, block)| {
+                (
+                    format!("blk_{seq:032x}"),
+                    BlockLines::of(block.locator.line_start, &block.text),
+                )
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    out.mentions
+        .extend(extraction.mentions.into_iter().map(|mention| {
+            MentionRecord {
+                line: block_lines
+                    .get(&mention.block_id)
+                    .and_then(|lines| lines.line_of(mention.span.start as usize)),
                 entity_type: entity_type_name(mention.entity_type),
                 raw: mention.raw,
                 normalized: mention.normalized,
                 example: mention.example,
+                platform_owned: mention.attributes.iter().any(|attribute| {
+                    attribute.name == "scope" && attribute.value == "platform_owned"
+                }),
                 rule: mention.rule,
                 block_id: mention.block_id,
+                start: u64::from(mention.span.start),
                 nested: mention.parent.is_some(),
-            }),
-    );
+            }
+        }));
     for child in parsed.children {
         if child.bytes.is_empty() {
             continue;
@@ -1080,6 +1354,7 @@ fn eval_document(
             worker_version,
             no_ocr,
             collect_blocks,
+            want_lines,
             depth + 1,
             documents,
             out,
@@ -1152,11 +1427,16 @@ fn run(options: &Options) -> Result<Report> {
     let mut archive_limit = 0_u64;
     let mut children_truncated = 0_u64;
     let collect_blocks = options.dump_misses.is_some() || options.dump_mentions.is_some();
+    // 有按行标注的文件才需要每条提及的行号。
+    let want_lines = !extensions.labeled_lines.is_empty();
+    let empty_labels: Vec<Option<String>> = Vec::new();
     let mut miss_dump = String::new();
     let mut miss_count = 0_u64;
     let mut mention_dump = String::new();
     let mut mention_count = 0_u64;
     let mut negative = NegativeStats::default();
+    // 各过滤器压掉的计数是线程局部的：语料循环之前清掉别的调用留下的，循环之后取走。
+    clairmap_rules::noise::take_suppressed_by_filter();
     for path in &files {
         let rel = relative(&options.corpus, path);
         let industry = rel.split('/').next().unwrap_or_default().to_string();
@@ -1185,6 +1465,8 @@ fn run(options: &Options) -> Result<Report> {
                     .collect()
             })
             .unwrap_or_default();
+        let lines = extensions.labeled_lines.get(&rel);
+        let labels = extensions.labels.get(&rel).unwrap_or(&empty_labels);
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -1203,6 +1485,7 @@ fn run(options: &Options) -> Result<Report> {
             &mut worker_version,
             options.no_ocr,
             collect_blocks,
+            want_lines,
             0,
             &mut documents,
             &mut out,
@@ -1211,14 +1494,18 @@ fn run(options: &Options) -> Result<Report> {
             &mut aggregate,
             &industry,
             &expected,
+            labels,
             &out.mentions,
             &builtin.types,
             &extensions.unscored_types,
             &unscored_values,
+            lines,
         );
+        // 有按行标注的文件不进阴性集：它的误报按行算（落在已标阴性的行上才是）。
         if annotation.planted.is_empty()
             && !extensions.loose.contains_key(&rel)
             && !extensions.unscored_values.contains_key(&rel)
+            && lines.is_none()
         {
             tally_negative(
                 &mut negative,
@@ -1232,8 +1519,10 @@ fn run(options: &Options) -> Result<Report> {
                 &mut miss_dump,
                 &rel,
                 &annotation.planted,
+                labels,
                 &out.mentions,
                 &out.debug_blocks,
+                &builtin.ruleset,
             );
         }
         if options.dump_mentions.is_some() {
@@ -1243,6 +1532,7 @@ fn run(options: &Options) -> Result<Report> {
                 &out.mentions,
                 &out.debug_blocks,
                 &options.dump_types,
+                lines,
             );
         }
         ir_bytes = ir_bytes.saturating_add(out.ir_bytes);
@@ -1292,10 +1582,11 @@ fn run(options: &Options) -> Result<Report> {
             display_path(&crate::workspace_root(), path)
         );
     }
+    let suppressed_by_filter = clairmap_rules::noise::take_suppressed_by_filter();
     // 噪声集用单独的文档计数，报告里的“抽取的文档”只算语料。
     let corpus_documents = documents;
     let mut noise_documents = 0_u64;
-    let noise = evaluate_noise(
+    let mut noise = evaluate_noise(
         &builtin.ruleset,
         &worker,
         &runtime,
@@ -1303,7 +1594,18 @@ fn run(options: &Options) -> Result<Report> {
         &mut worker_version,
         &mut noise_documents,
     );
+    if let Some(noise) = noise.as_mut() {
+        noise.suppressed_by_filter = clairmap_rules::noise::take_suppressed_by_filter();
+    }
     eval_parse::finish_runtime(&runtime);
+    // 按行标注的汇总在 `extensions` 的字段被移走之前算，标注类别在 `aggregate` 被移走之前取。
+    let labeled = (!extensions.labeled_lines.is_empty()).then(|| LabeledCorpus {
+        files: extensions.labeled_lines.len() as u64,
+        true_lines: labeled_total(&extensions, |lines| &lines.true_lines),
+        false_lines: labeled_total(&extensions, |lines| &lines.false_lines),
+        unknown_lines: labeled_total(&extensions, |lines| &lines.unknown_lines),
+    });
+    let labels = std::mem::take(&mut aggregate.labels);
     Ok(Report {
         corpus: display_path(&crate::workspace_root(), &options.corpus),
         files: files.len() as u64,
@@ -1328,10 +1630,25 @@ fn run(options: &Options) -> Result<Report> {
         failures,
         stats,
         noise,
+        suppressed_by_filter,
         unscored_types: extensions.unscored_types,
         negative: (negative.files > 0).then_some(negative),
+        labeled,
+        labels,
         worker_version,
     })
+}
+
+/// 有按行标注的文件里某一类行的总数（报告用）。
+fn labeled_total(
+    extensions: &CorpusExtensions,
+    pick: impl Fn(&LabeledLines) -> &BTreeSet<u32>,
+) -> u64 {
+    extensions
+        .labeled_lines
+        .values()
+        .map(|lines| pick(lines).len() as u64)
+        .sum()
 }
 
 /// 相对语料根的路径（`/` 分隔）。
@@ -1365,6 +1682,95 @@ pub(crate) struct CorpusExtensions {
     /// 文件（相对语料根）→ 不计分的埋入值（如不满足 Luhn 的银行卡号）：只在“不计分”一节计数，
     /// 与它对得上的提及不计入精确率。
     pub(crate) unscored_values: BTreeMap<String, Vec<LooseExpectation>>,
+    /// 文件（相对语料根）→ 按行标注（CredData 这类只标注了部分行的语料）。
+    pub(crate) labeled_lines: BTreeMap<String, LabeledLines>,
+    /// 文件（相对语料根）→ 埋入值的标注类别（与 `eval_parse::load_manifests` 读出的 `planted[]` 对齐；全都没给时不记）。
+    pub(crate) labels: BTreeMap<String, Vec<Option<String>>>,
+}
+
+/// manifest 顶层 `files[]` 里每个文件的 `planted[].label`：与 `eval_parse::load_manifests` 同样的筛选（`type` 与 `value`
+/// 都是字符串的条目才算埋入值），没给 `label` 的条目是 `None`。
+fn manifest_labels(
+    value: &serde_json::Value,
+    industry: &str,
+) -> BTreeMap<String, Vec<Option<String>>> {
+    let mut result = BTreeMap::new();
+    let Some(files) = value.get("files").and_then(|files| files.as_array()) else {
+        return result;
+    };
+    for file in files {
+        let Some(path) = file.get("path").and_then(|path| path.as_str()) else {
+            continue;
+        };
+        let Some(planted) = file.get("planted").and_then(|planted| planted.as_array()) else {
+            continue;
+        };
+        let labels: Vec<Option<String>> = planted
+            .iter()
+            .filter(|entry| {
+                entry
+                    .get("type")
+                    .is_some_and(|value| value.as_str().is_some())
+                    && entry
+                        .get("value")
+                        .is_some_and(|value| value.as_str().is_some())
+            })
+            .map(|entry| {
+                entry
+                    .get("label")
+                    .and_then(|label| label.as_str())
+                    .filter(|label| !label.is_empty())
+                    .map(str::to_owned)
+            })
+            .collect();
+        if labels.iter().any(Option::is_some) {
+            result.insert(format!("{industry}/{path}"), labels);
+        }
+    }
+    result
+}
+
+/// manifest 顶层的 `labeled_lines`：`{相对路径: {"true" | "false" | "unknown": [行号]}}`；不是正整数的行号跳过。
+fn manifest_labeled_lines(
+    value: &serde_json::Value,
+    industry: &str,
+) -> BTreeMap<String, LabeledLines> {
+    fn lines_of(value: &serde_json::Value, key: &str) -> BTreeSet<u32> {
+        value
+            .get(key)
+            .and_then(|lines| lines.as_array())
+            .map(|lines| {
+                lines
+                    .iter()
+                    .filter_map(|line| line.as_u64())
+                    .filter(|line| (1..=u64::from(u32::MAX)).contains(line))
+                    .map(|line| u32::try_from(line).unwrap_or(u32::MAX))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    let mut result = BTreeMap::new();
+    let Some(entries) = value
+        .get("labeled_lines")
+        .and_then(|field| field.as_object())
+    else {
+        return result;
+    };
+    for (path, lines) in entries {
+        let lines = LabeledLines {
+            true_lines: lines_of(lines, "true"),
+            false_lines: lines_of(lines, "false"),
+            unknown_lines: lines_of(lines, "unknown"),
+        };
+        if lines.true_lines.is_empty()
+            && lines.false_lines.is_empty()
+            && lines.unknown_lines.is_empty()
+        {
+            continue;
+        }
+        result.insert(format!("{industry}/{path}"), lines);
+    }
+    result
 }
 
 /// manifest 顶层一个“文件 → [{type, value}]”的扩展字段。
@@ -1400,8 +1806,8 @@ fn manifest_expectations(
     result
 }
 
-/// 读语料根下每个一级目录的 `manifest.json`，取 `unscored_types`、`loose` 与 `unscored_values` 三个扩展字段；
-/// 没有这些字段时为空。其余字段一律不看（埋入值仍由 `eval_parse::load_manifests` 读取）。
+/// 读语料根下每个一级目录的 `manifest.json`，取 `unscored_types`、`loose`、`unscored_values`、`labeled_lines` 与
+/// `planted[].label` 这几个扩展字段；没有这些字段时为空。其余字段一律不看（埋入值仍由 `eval_parse::load_manifests` 读取）。
 pub(crate) fn load_corpus_extensions(corpus: &Path) -> Result<CorpusExtensions> {
     let mut extensions = CorpusExtensions::default();
     let entries = fs::read_dir(corpus).with_context(|| format!("读 {} 失败", corpus.display()))?;
@@ -1431,8 +1837,19 @@ pub(crate) fn load_corpus_extensions(corpus: &Path) -> Result<CorpusExtensions> 
                 extensions.unscored_types.insert(entity_type.to_string());
             }
         }
-        extensions.loose = manifest_expectations(&value, "loose", &industry);
-        extensions.unscored_values = manifest_expectations(&value, "unscored_values", &industry);
+        // 键里带行业前缀，各行业目录的合并进来（不是覆盖上一个行业的）。
+        extensions
+            .loose
+            .extend(manifest_expectations(&value, "loose", &industry));
+        extensions.unscored_values.extend(manifest_expectations(
+            &value,
+            "unscored_values",
+            &industry,
+        ));
+        extensions
+            .labeled_lines
+            .extend(manifest_labeled_lines(&value, &industry));
+        extensions.labels.extend(manifest_labels(&value, &industry));
     }
     Ok(extensions)
 }
@@ -1491,7 +1908,44 @@ pub(crate) struct NoiseStats {
     pub(crate) files: u64,
     pub(crate) documents: u64,
     pub(crate) bytes: u64,
+    /// 算误报的提及（按类型）。
     pub(crate) mentions: BTreeMap<String, u64>,
+    /// 带 `example` 标记的提及（按类型）：示例值与占位符，保留但不算误报。
+    pub(crate) example: BTreeMap<String, u64>,
+    /// `scope = platform_owned` 的提及（按类型）：平台自有的域名，不算误报。
+    pub(crate) platform_owned: BTreeMap<String, u64>,
+    /// 对上该文件 `planted[]` 的提及数：噪声集里埋入的真值被命中，不算误报。
+    pub(crate) truths: u64,
+    /// 降噪压掉的候选数（引擎的统计）。
+    pub(crate) suppressed: u64,
+    /// 噪声集上各降噪过滤器压掉的候选数（按过滤器名）。
+    pub(crate) suppressed_by_filter: Vec<(&'static str, u64)>,
+}
+
+/// 噪声集里的一个提及归到哪一类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoiseClass {
+    Truth,
+    Example,
+    PlatformOwned,
+    FalsePositive,
+}
+
+/// 噪声集的一条提及怎么归类：先看是否对上该文件的埋入值，再看示例标记与平台自有域名，其余是误报。
+fn classify_noise_mention(mention: &MentionRecord, expected: &[Expected]) -> NoiseClass {
+    if expected
+        .iter()
+        .any(|value| match_expected(mention, value).is_some())
+    {
+        return NoiseClass::Truth;
+    }
+    if mention.example {
+        return NoiseClass::Example;
+    }
+    if mention.platform_owned {
+        return NoiseClass::PlatformOwned;
+    }
+    NoiseClass::FalsePositive
 }
 
 impl NoiseStats {
@@ -1504,7 +1958,7 @@ impl NoiseStats {
     }
 }
 
-/// 噪声集的默认目录：先 `testdata/noise/`（s8-b3 补），没有时回退到 fmtkit 反例的副本。
+/// 噪声集的目录：`testdata/eval/noise/`（EXT-008 的噪声样本集，含 fmtkit 反例的副本）；`testdata/noise/` 是任务书最初的写法，兼容。
 const NOISE_DIRS: [&str; 2] = ["testdata/noise", "testdata/eval/noise"];
 
 /// 找噪声集目录（相对工作区根）。
@@ -1518,7 +1972,7 @@ fn noise_root(root: &Path) -> Option<(PathBuf, String)> {
     None
 }
 
-/// 噪声集：解析里面的全部文件并抽取，所有提及都算误报。找不到目录时返回 `None`。
+/// 噪声集：解析里面的全部文件并抽取，没有对上埋入值、也不是示例值或平台自有域名的提及算误报。找不到目录时返回 `None`。
 fn evaluate_noise(
     ruleset: &Ruleset,
     worker: &Path,
@@ -1534,6 +1988,7 @@ fn evaluate_noise(
         return None;
     }
     files.sort();
+    let manifests = eval_parse::load_manifests(&dir).unwrap_or_default();
     let mut stats = NoiseStats {
         root: label,
         ..NoiseStats::default()
@@ -1544,6 +1999,10 @@ fn evaluate_noise(
             Err(_) => continue,
         };
         let rel = relative(&dir, path);
+        let expected: Vec<Expected> = manifests
+            .get(&rel)
+            .map(|annotation| annotation.planted.iter().map(Expected::exact).collect())
+            .unwrap_or_default();
         let mut out = FileEval::default();
         eval_document(
             ruleset,
@@ -1555,6 +2014,7 @@ fn evaluate_noise(
             worker_version,
             no_ocr,
             false,
+            false,
             0,
             documents,
             &mut out,
@@ -1562,8 +2022,20 @@ fn evaluate_noise(
         stats.files += 1;
         stats.documents += out.documents;
         stats.bytes = stats.bytes.saturating_add(out.ir_bytes);
+        stats.suppressed += out.stats.suppressed;
         for mention in out.mentions {
-            *stats.mentions.entry(mention.entity_type).or_insert(0) += 1;
+            match classify_noise_mention(&mention, &expected) {
+                NoiseClass::Truth => stats.truths += 1,
+                NoiseClass::Example => {
+                    *stats.example.entry(mention.entity_type).or_insert(0) += 1;
+                }
+                NoiseClass::PlatformOwned => {
+                    *stats.platform_owned.entry(mention.entity_type).or_insert(0) += 1;
+                }
+                NoiseClass::FalsePositive => {
+                    *stats.mentions.entry(mention.entity_type).or_insert(0) += 1;
+                }
+            }
         }
     }
     Some(stats)
@@ -1633,11 +2105,26 @@ struct Report {
     pub failures: Vec<String>,
     pub stats: ExtractStats,
     pub noise: Option<NoiseStats>,
+    /// 语料上各降噪过滤器压掉的候选数（按过滤器名）。
+    pub suppressed_by_filter: Vec<(&'static str, u64)>,
     /// 语料里标为不计分的类型（manifest 的 `unscored_types`）。
     pub unscored_types: BTreeSet<String>,
     /// 阴性集（manifest 没有埋入值的文件）；没有这样的文件时为 `None`。
     pub negative: Option<NegativeStats>,
+    /// 有按行标注的文件（manifest 的 `labeled_lines`）的汇总；没有这样的文件时为 `None`。
+    pub labeled: Option<LabeledCorpus>,
+    /// 按标注类别的召回（manifest 的 `planted[].label`）：（类别, 类型）→ 计数；没给类别时为空。
+    pub labels: BTreeMap<(String, String), TypeStats>,
     pub worker_version: String,
+}
+
+/// 有按行标注的文件的汇总（报告用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LabeledCorpus {
+    pub files: u64,
+    pub true_lines: u64,
+    pub false_lines: u64,
+    pub unknown_lines: u64,
 }
 
 impl Report {
@@ -1714,6 +2201,17 @@ impl Report {
             self.stats.dropped_invalid,
             self.stats.duplicates
         ));
+        if !self.suppressed_by_filter.is_empty() {
+            let parts: Vec<String> = self
+                .suppressed_by_filter
+                .iter()
+                .map(|(name, count)| format!("{name} {count}"))
+                .collect();
+            out.push_str(&format!(
+                "- 降噪：各过滤器在语料上压掉的候选（{}）；噪声集上的见“噪声集”一节\n",
+                parts.join("、")
+            ));
+        }
         out.push_str(&format!(
             "- 耗时：合计 {:.2} 秒（解析 {:.2} 秒、抽取 {:.2} 秒）；抽取吞吐 {:.1} MiB/s，端到端 {:.1} MiB/s\n",
             self.elapsed.as_secs_f64(),
@@ -1878,7 +2376,7 @@ impl Report {
         match &self.noise {
             Some(noise) => {
                 out.push_str(&format!(
-                    "- 目录：`{}`；文件 {} 个，抽取的文档 {} 个，IR 文本 {} 字节；提及全部算误报\n",
+                    "- 目录：`{}`；文件 {} 个，抽取的文档 {} 个，IR 文本 {} 字节；对不上埋入值、也不是示例值或平台自有域名的提及算误报\n",
                     noise.root, noise.files, noise.documents, noise.bytes
                 ));
                 let mut types: Vec<(&String, &u64)> = noise.mentions.iter().collect();
@@ -1906,12 +2404,48 @@ impl Report {
                             }
                         ));
                     }
-                    if noise.root == "testdata/eval/noise" {
-                        out.push_str(
-                            "\n（当前回退到 fmtkit 的反例文件：它们本身含有少量真实资产，按 D100 的口径也计入误报；\
-                             s8-b3 的纯噪声集补上后这一栏才有意义。）\n",
-                        );
-                    }
+                }
+                let examples: u64 = noise.example.values().sum();
+                let owned: u64 = noise.platform_owned.values().sum();
+                out.push_str(&format!(
+                    "- 不算误报的提及：对上埋入值的真值 {} 条；带 example 标记的示例值 {} 条；平台自有域名（scope = platform_owned）{} 条\n",
+                    noise.truths, examples, owned
+                ));
+                if !noise.suppressed_by_filter.is_empty() {
+                    let parts: Vec<String> = noise
+                        .suppressed_by_filter
+                        .iter()
+                        .map(|(name, count)| format!("{name} {count}"))
+                        .collect();
+                    out.push_str(&format!(
+                        "- 降噪压掉 {} 个候选（{}）\n",
+                        noise.suppressed,
+                        parts.join("、")
+                    ));
+                }
+                if examples > 0 {
+                    out.push_str("- 带 example 标记的提及（按类型）：");
+                    out.push_str(
+                        &noise
+                            .example
+                            .iter()
+                            .map(|(entity_type, count)| format!("`{entity_type}` {count}"))
+                            .collect::<Vec<_>>()
+                            .join("、"),
+                    );
+                    out.push('\n');
+                }
+                if owned > 0 {
+                    out.push_str("- 平台自有域名的提及（按类型）：");
+                    out.push_str(
+                        &noise
+                            .platform_owned
+                            .iter()
+                            .map(|(entity_type, count)| format!("`{entity_type}` {count}"))
+                            .collect::<Vec<_>>()
+                            .join("、"),
+                    );
+                    out.push('\n');
                 }
             }
             None => out.push_str(
@@ -1943,10 +2477,74 @@ impl Report {
             None => out.push_str("没有这样的文件。\n"),
         }
 
+        if let Some(labeled) = &self.labeled {
+            self.describe_labeled_lines(&mut out, labeled);
+        }
+        if !self.labels.is_empty() {
+            out.push_str("\n## 按标注类别（manifest 的 `planted[].label`）\n\n");
+            out.push_str(
+                "给了标注类别的埋入值按（类别, 类型）分别计召回；提及与精确率仍是按类型的，这里不拆。\n\n| 类别 | 类型 | 埋入 | 命中 | 召回 |\n|---|---|---:|---:|---:|\n",
+            );
+            for ((label, entity_type), stats) in &self.labels {
+                out.push_str(&format!(
+                    "| `{label}` | `{entity_type}` | {} | {} | {} |\n",
+                    stats.planted,
+                    stats.hits(),
+                    rate(stats.recall())
+                ));
+            }
+        }
         if self.types_detail {
             self.describe_types_detail(&mut out);
         }
         out
+    }
+
+    /// 按行标注一节：没对上埋入值的提及按所在的行归类的结果，与两种口径的精确率。
+    fn describe_labeled_lines(&self, out: &mut String, labeled: &LabeledCorpus) {
+        out.push_str("\n## 按行的标注（manifest 的 `labeled_lines`）\n\n");
+        out.push_str(&format!(
+            "- 有按行标注的文件 {} 个：已标阳性的行 {}、已标阴性的行 {}、`unknown` 的行 {}；这些文件不进阴性集\n",
+            labeled.files, labeled.true_lines, labeled.false_lines, labeled.unknown_lines
+        ));
+        out.push_str(
+            "- 口径：没对上埋入值的提及按它所在的行归类。落在已标阴性的行上是误报；落在已标阳性的行上不算误报、也不算对上（按值口径在精确率的分母里，按行口径算对上）；落在 `unknown` 行与未标注的行上只计数、不进任何比率（未标注的行不保证是阴性）。按行精确率 = 落在阳性行上的提及 ÷ 落在阳性或阴性行上的提及；按值精确率 = 对上埋入值的提及 ÷（对上的 + 落在阴性行上的）。\n",
+        );
+        let mut types: Vec<(&String, &TypeStats)> = self
+            .aggregate
+            .types
+            .iter()
+            .filter(|(_, stats)| {
+                stats.on_true_line
+                    + stats.on_false_line
+                    + stats.on_unknown_line
+                    + stats.on_unlabeled_line
+                    > 0
+            })
+            .collect();
+        types.sort_by(|a, b| a.0.cmp(b.0));
+        if types.is_empty() {
+            out.push_str("- 没有没对上的提及\n");
+            return;
+        }
+        out.push_str(
+            "\n| 类型 | 对得上 | 落在阳性行（没对上） | 落在阴性行（误报） | 落在 `unknown` 行 | 落在未标注行 | 按行精确率 | 按值精确率 |\n\
+             |---|---:|---:|---:|---:|---:|---:|---:|\n",
+        );
+        for (entity_type, stats) in types {
+            let matched = stats.matched();
+            let (on_true, on_false) = (stats.on_true_line, stats.on_false_line);
+            let by_line = stats.line_precision();
+            let by_value = (matched + on_false > 0)
+                .then(|| matched as f64 * 100.0 / (matched + on_false) as f64);
+            out.push_str(&format!(
+                "| `{entity_type}` | {matched} | {on_true} | {on_false} | {} | {} | {} | {} |\n",
+                stats.on_unknown_line,
+                stats.on_unlabeled_line,
+                rate(by_line),
+                rate(by_value)
+            ));
+        }
     }
 
     /// `--types` 的明细：每个类型的命中与对上方式。
@@ -2239,12 +2837,15 @@ mod tests {
 
     fn mention(entity_type: &str, raw: &str, normalized: Option<&str>) -> MentionRecord {
         MentionRecord {
+            platform_owned: false,
             entity_type: entity_type.to_string(),
             raw: raw.to_string(),
             normalized: normalized.map(str::to_owned),
             example: false,
             rule: String::new(),
             block_id: String::new(),
+            start: 0,
+            line: None,
             nested: false,
         }
     }
@@ -2277,6 +2878,7 @@ mod tests {
             rel: "a/x.txt".to_string(),
             kind: "paragraph".to_string(),
             text: "before 192.0.2.10 after".to_string(),
+            block_kind: BlockKind::Paragraph,
         }];
         let mut ip = mention("ip", "192.0.2.10", None);
         ip.rule = "clairmap.network/net.ipv4-doc-example".to_string();
@@ -2293,6 +2895,7 @@ mod tests {
                 &[ip, nested.clone()],
                 &blocks,
                 &["ip".to_string()],
+                None,
             ),
             1
         );
@@ -2302,11 +2905,45 @@ mod tests {
         );
         let mut dump = String::new();
         assert_eq!(
-            append_mention_dump(&mut dump, "a/x.txt", &[nested], &blocks, &[]),
+            append_mention_dump(&mut dump, "a/x.txt", &[nested], &blocks, &[], None),
             1,
             "不给类型时写全部类型"
         );
         assert!(dump.contains("\tnested\ts3cr3t-demo\t"));
+    }
+
+    /// EXT-008：噪声集的提及分类——对上埋入值的是真值，示例值与平台自有域名不算误报，其余才是误报。
+    // REQ: EXT-008
+    #[test]
+    fn ext_008_noise_mentions_are_classified() {
+        let expected = [expected("ip", "192.0.2.53", None)];
+        assert_eq!(
+            classify_noise_mention(&mention("ip", "192.0.2.53", None), &expected),
+            NoiseClass::Truth
+        );
+        let mut example = mention("domain", "api.example.test", None);
+        example.example = true;
+        assert_eq!(
+            classify_noise_mention(&example, &expected),
+            NoiseClass::Example
+        );
+        let mut owned = mention("url", "https://packages.example.test/x", None);
+        owned.platform_owned = true;
+        assert_eq!(
+            classify_noise_mention(&owned, &expected),
+            NoiseClass::PlatformOwned
+        );
+        assert_eq!(
+            classify_noise_mention(&mention("domain", "console.info", None), &expected),
+            NoiseClass::FalsePositive
+        );
+        // 真值优先于示例标记
+        let mut truth_example = mention("ip", "192.0.2.53", None);
+        truth_example.example = true;
+        assert_eq!(
+            classify_noise_mention(&truth_example, &expected),
+            NoiseClass::Truth
+        );
     }
 
     /// EXT-006：埋入值与提及的三种对上方式（原文、去首尾空白、规范值），并要求同类型。
@@ -2369,10 +3006,12 @@ mod tests {
                     aggregate,
                     "t",
                     expected,
+                    &[],
                     mentions,
                     &types,
                     &BTreeSet::new(),
                     &[],
+                    None,
                 );
             };
         let mut aggregate = Aggregate::default();
@@ -2488,6 +3127,7 @@ mod tests {
                 expected("address", "北京市朝阳区", None),
                 expected("phone", "13800001234", None),
             ],
+            &[],
             &[
                 mention("address", "北京市朝阳区", None),
                 mention("phone", "13800001234", None),
@@ -2495,6 +3135,7 @@ mod tests {
             &BTreeSet::from(["phone".to_string()]),
             &unscored,
             &[],
+            None,
         );
         assert_eq!(aggregate.all.planted, 1);
         assert_eq!(aggregate.all.hits(), 1);
@@ -2524,10 +3165,12 @@ mod tests {
             &mut aggregate,
             "t",
             &planted,
+            &[],
             &mentions,
             &BTreeSet::from(["phone".to_string(), "bank_card".to_string()]),
             &BTreeSet::new(),
             &unscored_values,
+            None,
         );
         assert_eq!(aggregate.all.planted, 2);
         assert_eq!(aggregate.all.hits(), 2);
@@ -2600,6 +3243,266 @@ mod tests {
             "缺字段的条目跳过"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// pubeval：语料根下有不止一个行业目录时，各目录 manifest 的扩展字段合并在一起，后面的行业不覆盖前面的。
+    // REQ: EXT-006
+    #[test]
+    fn pubeval_corpus_extensions_merge_every_industry() {
+        let dir =
+            std::env::temp_dir().join(format!("clairmap-eval-ext-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for industry in ["first", "second"] {
+            std::fs::create_dir_all(dir.join(industry)).expect("创建临时目录");
+        }
+        std::fs::write(
+            dir.join("first/manifest.json"),
+            r#"{"files":[{"path":"a.txt","planted":[{"type":"ip","value":"192.0.2.1","label":"LabelA"}]}],
+                "loose":{"a.txt":[{"type":"credential","value":"demo-first"}]},
+                "unscored_values":{"a.txt":[{"type":"bank_card","value":"demo-card-first"}]},
+                "labeled_lines":{"a.txt":{"true":[2],"false":[],"unknown":[]}}}"#,
+        )
+        .expect("写 manifest");
+        std::fs::write(
+            dir.join("second/manifest.json"),
+            r#"{"files":[{"path":"b.txt","planted":[{"type":"ip","value":"192.0.2.2","label":"LabelB"}]}],
+                "loose":{"b.txt":[{"type":"credential","value":"demo-second"}]},
+                "unscored_values":{"b.txt":[{"type":"bank_card","value":"demo-card-second"}]},
+                "labeled_lines":{"b.txt":{"true":[],"false":[4],"unknown":[]}}}"#,
+        )
+        .expect("写 manifest");
+        let extensions = load_corpus_extensions(&dir).expect("读取扩展");
+        assert_eq!(extensions.loose.len(), 2);
+        assert!(extensions.loose.contains_key("first/a.txt"));
+        assert!(extensions.loose.contains_key("second/b.txt"));
+        assert_eq!(extensions.unscored_values.len(), 2);
+        assert!(extensions.unscored_values.contains_key("first/a.txt"));
+        assert!(extensions.unscored_values.contains_key("second/b.txt"));
+        assert_eq!(extensions.labeled_lines.len(), 2);
+        assert_eq!(
+            extensions.labeled_lines["first/a.txt"].class_of(2),
+            LineClass::True
+        );
+        assert_eq!(
+            extensions.labeled_lines["second/b.txt"].class_of(4),
+            LineClass::False
+        );
+        assert_eq!(extensions.labels.len(), 2);
+        assert_eq!(
+            extensions.labels["first/a.txt"][0].as_deref(),
+            Some("LabelA")
+        );
+        assert_eq!(
+            extensions.labels["second/b.txt"][0].as_deref(),
+            Some("LabelB")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// pubeval：manifest 的 `labeled_lines`（按行标注）与 `planted[].label`（标注类别）能读出来；空类别、
+    /// 不是正整数的行号、三类都没有的文件都跳过。
+    // REQ: EXT-006
+    #[test]
+    fn pubeval_labeled_lines_and_labels_parse_manifest_fields() {
+        let dir =
+            std::env::temp_dir().join(format!("clairmap-eval-ext-labeled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ind")).expect("创建临时目录");
+        std::fs::write(
+            dir.join("ind/manifest.json"),
+            r#"{"files":[
+                    {"path":"a.py","planted":[
+                        {"type":"credential","value":"demo-secret-1","label":"Password"},
+                        {"type":"credential","value":"demo-secret-2"},
+                        {"type":"credential","value":"demo-secret-3","label":""},
+                        {"type":"credential"}]},
+                    {"path":"b.py","planted":[{"type":"credential","value":"demo-secret-4"}]}],
+                "labeled_lines":{
+                    "a.py":{"true":[1,5],"false":[3,"x",0,-1],"unknown":[7.5,9]},
+                    "b.py":{"true":[],"false":[],"unknown":[]},
+                    "c.py":{"true":"1"}}}"#,
+        )
+        .expect("写 manifest");
+        let extensions = load_corpus_extensions(&dir).expect("读取扩展");
+        let lines = extensions
+            .labeled_lines
+            .get("ind/a.py")
+            .expect("a.py 有按行标注");
+        assert_eq!(lines.true_lines, BTreeSet::from([1, 5]));
+        assert_eq!(
+            lines.false_lines,
+            BTreeSet::from([3]),
+            "不是正整数的行号跳过"
+        );
+        assert_eq!(lines.unknown_lines, BTreeSet::from([9]));
+        assert_eq!(lines.class_of(5), LineClass::True);
+        assert_eq!(lines.class_of(3), LineClass::False);
+        assert_eq!(lines.class_of(9), LineClass::Unknown);
+        assert_eq!(lines.class_of(4), LineClass::Unlabeled);
+        assert!(
+            !extensions.labeled_lines.contains_key("ind/b.py"),
+            "三类都没有的文件不记"
+        );
+        assert!(
+            !extensions.labeled_lines.contains_key("ind/c.py"),
+            "形状不对的条目跳过"
+        );
+        let labels = extensions.labels.get("ind/a.py").expect("a.py 有标注类别");
+        assert_eq!(
+            labels.len(),
+            3,
+            "与 eval_parse 读出的埋入值对齐：缺 value 的条目两边都不算"
+        );
+        assert_eq!(labels[0].as_deref(), Some("Password"));
+        assert_eq!(labels[1], None);
+        assert_eq!(labels[2], None, "空类别当作没给");
+        assert!(
+            !extensions.labels.contains_key("ind/b.py"),
+            "全都没给类别的文件不记"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// pubeval：有按行标注的文件里，没对上埋入值的提及按所在的行归类——落在阴性行上的是误报，落在阳性行上的
+    /// 进精确率的分母，落在 `unknown` 行与未标注行上的只计数；标注类别各计自己的召回。
+    // REQ: EXT-006
+    #[test]
+    fn pubeval_labeled_lines_classify_unmatched_mentions() {
+        let mut aggregate = Aggregate::default();
+        let planted = [
+            expected("credential", "demo-secret-1", None),
+            expected("credential", "demo-secret-2", None),
+        ];
+        let labels = [Some("Password".to_string()), Some("Key".to_string())];
+        let on = |raw: &str, line: Option<u32>| {
+            let mut mention = mention("credential", raw, None);
+            mention.line = line;
+            mention
+        };
+        let mentions = [
+            on("demo-secret-1", Some(1)),
+            on("noise-on-false", Some(3)),
+            on("noise-on-true", Some(5)),
+            on("noise-on-unknown", Some(7)),
+            on("noise-on-unlabeled", Some(9)),
+            on("noise-without-line", None),
+        ];
+        let lines = LabeledLines {
+            true_lines: BTreeSet::from([1, 5]),
+            false_lines: BTreeSet::from([3]),
+            unknown_lines: BTreeSet::from([7]),
+        };
+        tally_file(
+            &mut aggregate,
+            "t",
+            &planted,
+            &labels,
+            &mentions,
+            &BTreeSet::from(["credential".to_string()]),
+            &BTreeSet::new(),
+            &[],
+            Some(&lines),
+        );
+        let stats = &aggregate.types["credential"];
+        assert_eq!(stats.planted, 2);
+        assert_eq!(stats.hits(), 1);
+        assert_eq!(stats.matched(), 1);
+        assert_eq!(stats.on_true_line, 1);
+        assert_eq!(stats.on_false_line, 1);
+        assert_eq!(stats.on_unknown_line, 1);
+        assert_eq!(stats.on_unlabeled_line, 2, "没有行号的提及当作未标注");
+        assert_eq!(
+            stats.mentions, 3,
+            "只有对上的与落在阳性、阴性行上的进精确率的分母"
+        );
+        assert_eq!(aggregate.all.mentions, 3, "`unknown` 与未标注的不进合计");
+        assert_eq!(aggregate.with_rules.mentions, 3);
+        assert_eq!(aggregate.industries["t"].all.mentions, 3);
+        assert_eq!(stats.precision(), Some(100.0 / 3.0));
+        assert_eq!(stats.line_precision(), Some(200.0 / 3.0));
+        assert_eq!(
+            aggregate.labels[&("Password".to_string(), "credential".to_string())].hits(),
+            1
+        );
+        let key = aggregate.labels[&("Key".to_string(), "credential".to_string())];
+        assert_eq!((key.planted, key.hits()), (1, 0));
+    }
+
+    /// 没有按行标注的文件照旧：没对上的提及都进 `mentions`，行类别不计。
+    // REQ: EXT-006
+    #[test]
+    fn pubeval_files_without_labeled_lines_are_unchanged() {
+        let mut aggregate = Aggregate::default();
+        let mut unmatched = mention("credential", "noise-value", None);
+        unmatched.line = Some(3);
+        tally_file(
+            &mut aggregate,
+            "t",
+            &[expected("credential", "demo-secret-1", None)],
+            &[None],
+            &[mention("credential", "demo-secret-1", None), unmatched],
+            &BTreeSet::from(["credential".to_string()]),
+            &BTreeSet::new(),
+            &[],
+            None,
+        );
+        let stats = &aggregate.types["credential"];
+        assert_eq!(stats.mentions, 2);
+        assert_eq!(stats.on_false_line + stats.on_true_line, 0);
+        assert_eq!(stats.precision(), Some(50.0));
+    }
+
+    /// 块的行号信息：块的起始行加块文本里提及之前的换行数；块不带行号时没有行号。
+    // REQ: EXT-006
+    #[test]
+    fn pubeval_block_lines_map_offsets_to_file_lines() {
+        let text = "alpha\nbeta\n汉字\ndelta";
+        // “汉字”占 6 个字节：第三个换行在字节 13（含两字节字符之后的偏移仍按字节算）。
+        let lines = BlockLines::of(Some(40), text);
+        assert_eq!(lines.line_of(0), Some(40));
+        assert_eq!(lines.line_of(5), Some(40));
+        assert_eq!(lines.line_of(6), Some(41), "换行之后是下一行");
+        assert_eq!(lines.line_of(text.len()), Some(43));
+        assert_eq!(BlockLines::of(None, text).line_of(0), None);
+        assert_eq!(BlockLines::of(Some(1), "").line_of(0), Some(1));
+    }
+
+    /// `--dump-mentions` 在有按行标注的语料里带行号与行的类别。
+    // REQ: EXT-006
+    #[test]
+    fn pubeval_mention_dump_marks_labeled_line_class() {
+        let blocks = [DebugBlock {
+            block_id: String::new(),
+            rel: "a/x.py".to_string(),
+            kind: "code".to_string(),
+            text: "password = demo-secret-1".to_string(),
+            block_kind: BlockKind::Code {
+                language: Some("python".to_string()),
+            },
+        }];
+        let mut matched = mention("credential", "demo-secret-1", None);
+        matched.line = Some(3);
+        let mut noise = mention("credential", "demo-secret-2", None);
+        noise.line = Some(4);
+        let lines = LabeledLines {
+            true_lines: BTreeSet::from([3]),
+            false_lines: BTreeSet::from([4]),
+            unknown_lines: BTreeSet::new(),
+        };
+        let mut dump = String::new();
+        assert_eq!(
+            append_mention_dump(
+                &mut dump,
+                "a/x.py",
+                &[matched, noise],
+                &blocks,
+                &[],
+                Some(&lines)
+            ),
+            2
+        );
+        assert!(dump.contains("\tmain,line=3,T\tdemo-secret-1\t"));
+        assert!(dump.contains("\tmain,line=4,F\tdemo-secret-2\t"));
     }
 
     fn baseline_counts(planted: u64, hits: u64, mentions: u64, matched: u64) -> BaselineCounts {
@@ -2729,7 +3632,12 @@ mod tests {
             documents: 1,
             bytes: 20_480,
             mentions: BTreeMap::from([("credential".to_string(), 1), ("domain".to_string(), 3)]),
+            truths: 4,
+            suppressed: 9,
+            suppressed_by_filter: vec![("java_package", 9)],
+            ..NoiseStats::default()
         };
+        assert_eq!(noise.suppressed_by_filter, vec![("java_package", 9)]);
         assert_eq!(noise.per_10kb("credential"), 0.5);
         assert_eq!(noise.per_10kb("domain"), 1.5);
         assert_eq!(noise.per_10kb("ip"), 0.0);
@@ -2751,10 +3659,12 @@ mod tests {
             &mut aggregate,
             "finance-bank",
             &[expected("credential", "Lc#Core2026", None)],
+            &[],
             &[mention("credential", "Lc#Core2026", None)],
             &BTreeSet::from(["credential".to_string()]),
             &BTreeSet::new(),
             &[],
+            None,
         );
         let report = Report {
             corpus: "testdata/corpus".to_string(),
@@ -2780,8 +3690,11 @@ mod tests {
             failures: Vec::new(),
             stats: ExtractStats::default(),
             noise: None,
+            suppressed_by_filter: Vec::new(),
             unscored_types: BTreeSet::new(),
             negative: None,
+            labeled: None,
+            labels: BTreeMap::new(),
             worker_version: String::new(),
         };
         let json = serde_json::to_string(&report.baseline().to_json()).expect("序列化");

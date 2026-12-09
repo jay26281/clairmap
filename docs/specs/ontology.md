@@ -35,8 +35,8 @@
 |---|---|---|---|---|---|
 | `ip` | IP 地址 | 确定性 | IPv4 去前导零；IPv6 按 RFC 5952 压缩小写；映射地址转 IPv4；去 zone | — | M1 |
 | `cidr` | 网段 / IP 范围 | 确定性 | 主机位清零写成「网络地址/前缀长度」；无法对齐的范围写成「起始IP-结束IP」；单地址转 ip | — | M1 |
-| `domain` | 域名 | 确定性 | 小写；去末尾的点；IDN 转 A-label；保留前导 `*.` | — | M1 |
-| `url` | URL | 确定性 | scheme 与主机小写；去默认端口与片段；空路径补 `/`；去 userinfo；秘密查询值替换为 `*` | — | M1 |
+| `domain` | 域名 | 确定性 | 小写；去末尾的点；IDN 转 A-label；保留前导 `*.`；标签首尾是连字符的、A 标签解码后仍是 `xn--` 开头的不是合法域名 | — | M1 |
+| `url` | URL | 确定性 | scheme 与主机小写；去默认端口与片段；空路径补 `/`；去 userinfo；秘密查询值替换为 `*`；删掉跟踪参数（2.6），删光后不带 `?` | — | M1 |
 | `mac` | MAC 地址 | 确定性 | 小写，冒号分隔 | — | M1 |
 | `service` | 端口服务 | 确定性 | `<host_key>:<port>/<proto>`，IPv6 加方括号，proto 缺省 tcp | — | M1 |
 | `web_path` | 网站目录 / Web 路径（含 API） | 确定性 | `<site_key>#<path>`，路径经 normalize_path，模板参数统一为 `{}` | — | M1 |
@@ -152,8 +152,8 @@
 - **规范值的细则**（切片 8a 的实现，`crates/clairmap-rules/src/canon/`；M1 类型逐行钉在黄金样例 `golden/canon-v1.jsonl`，EXT-007 的 M2+ 函数在 `canon-preview.jsonl`、未冻结）。原始值、作用域与指纹超过 16 KiB 或含 `0x00` 的一律拒绝（没有规范值）；折叠全角指全角 ASCII（U+FF01–U+FF5E）与全角空格转半角。
   - `phone`：折叠全角、去首尾空白，在 `ext`、`ext.`、` x`、`转`、`#` 处截去分机（分机是属性 `extension`，不进规范值），去掉空白与 `- ( ) . · /` 这些分隔符，出现别的字符即不合法。之后：带 `+` 或 `00` 前缀的按 E.164（`+` 加 7–15 位、不以 0 开头的数字）；`86` 加 11 位大陆手机号写作 `+86` 加 11 位；11 位、`1[3-9]` 开头的大陆手机号加 `+86`；`0` 开头、共 10–12 位的大陆座机写作 `+86` 加去掉前导 0 的区号与本地号码（`0` 开头的其他长度不合法）；3–6 位的短号码写作 `sc:<数字>`；没有区号也没有国家码的 7–15 位号码定不了，没有规范值（提及照常保留）。
   - `id_card`：先去掉数字之间的半角空格与 `-`（首尾的、连续的同样去掉；全角横线、全角空格、`_`、`.`、制表符不是分隔符，照旧不合法），再折叠全角、末位 X 转大写，然后判长度：18 位核对校验位（GB 11643）与出生日期；15 位补 `19` 与校验位转成 18 位。
-  - `domain`：UTS-46 的处理选项是 `CheckHyphens = false`（兼容 `xn--` 之外第 3、4 位是连字符的现实域名）、`CheckBidi` 与 `CheckJoiners` 开、`UseSTD3ASCIIRules = false` 并另做 WHATWG 的禁止域名码点检查、不做过渡处理；前导 `*.` 先摘下、规范化后放回。标签首尾的连字符与顶级域是否存在在切片 8a 没有检查（公共后缀表是空表；收紧随切片 8b 的降噪）。
-  - `url`：只认 `scheme://` 的层级形式；去掉的默认端口是 http / ws 的 80、https / wss 的 443、ftp 的 21，其余 scheme 不补端口；秘密查询键（2.6）的值替换为 `*`，查询顺序保留；跟踪参数表（2.6）已冻结，但规范值不删跟踪参数。
+  - `domain`：UTS-46 的处理选项是 `CheckHyphens = false`（兼容 `xn--` 之外第 3、4 位是连字符的现实域名）、`CheckBidi` 与 `CheckJoiners` 开、`UseSTD3ASCIIRules = false` 并另做 WHATWG 的禁止域名码点检查、不做过渡处理；前导 `*.` 先摘下、规范化后放回。标签首尾的连字符判无效（库的 `Hyphens::CheckFirstLast`，第 3、4 位的连字符照常；A 标签解码后仍以 `xn--` 开头的同样判无效），UTS-46 的官方测试向量按这些选项核对（`tests/uts46.rs`）；顶级域是否存在不检查（公共后缀表随切片 8b 的词典）。
+  - `url`：只认 `scheme://` 的层级形式；去掉的默认端口是 http / ws 的 80、https / wss 的 443、ftp 的 21，其余 scheme 不补端口；秘密查询键（2.6）的值替换为 `*`，查询顺序保留；跟踪参数（2.6 的表：`utm_` 开头、spm、fbclid、gclid，键不分 ASCII 大小写，口径同秘密查询键）从规范值里删掉，删光之后不带 `?`（切片 8b）。
   - `account`：原始值按最后一个 `@` 拆分，用户名不能为空。作用域已知时是 `用户名@系统标识`；原文 `@` 后面是全局主机键（IP 或 FQDN）时引擎把它当系统标识（原文写明的优先于近邻的主机与服务，裁决 V12）；定不了时整体加 `?doc:<文档 ID>#`，原始值里的 `@系统` 不改变这一点。
   - `app_id`、`social_account`：规范值 `<命名空间>:<标识>`。原始值不带已知的命名空间前缀时，只有形态本身指明平台的才补前缀（`wx` 加 16 位十六进制、`gh_…`、`wxid_…` → `wechat:`）；反向域名的包名（安卓包名与 iOS bundle id 同形）与裸数字（QQ 号、微博 UID）定不了，没有规范值，由规则用静态属性 `namespace` 说明平台、引擎在规范化之前拼成 `<namespace>:<值>`（裁决 V9，rule-pack.md 7.2）。
   - 不是全局主机键的主机（短主机名、localhost、回环、`0.0.0.0`、link-local、通配地址）在需要作用域的类型上是文档内未知（`?doc:<文档 ID>#`），提及不因此丢弃（裁决 V9）。
@@ -187,7 +187,7 @@
 | address 与 facility | 街道地址是 `address`（个人信息语境）；机房、机柜、园区是 `facility`（资产语境） |
 | network_zone 与 cidr | 区域是命名的安全域，含多个网段与设备；网段是地址范围；等保基础网络对象是 `network_zone`，应用类对象是 `business_system` |
 | vulnerability 与 reported_issue 与 GRF 发现 | 公开编号标识的漏洞是 `vulnerability`；某份资料里某个对象上的一条问题或事件记录是 `reported_issue`；工具规则推导的结论是 GRF 的发现；三者不混用 |
-| 平台自有域名与攻击源 | `weixin.qq.com` 等标 `scope=platform_owned`，不当作客户资产；攻击源与测试方地址标 `party`；暴露面统计只计 party 为 client 与 unknown 的值 |
+| 平台自有域名与攻击源 | `weixin.qq.com` 等标 `scope=platform_owned`，不当作客户资产（切片 8b 起由引擎写入：域名、URL、服务、邮箱的主机，后缀落在内置词典 `clairmap.platform-owned` 或平台注册表的自有域名里（取最长后缀），或主机的某一段等于注册表的主机标签词时；rule-pack.md 第 11 节）；攻击源与测试方地址标 `party`；暴露面统计只计 party 为 client 与 unknown 的值 |
 
 ### 2.4 属性词表
 
@@ -204,15 +204,15 @@
 | `mobile_app` | `platform`（android / ios / harmony / tv / car）、`version`、`store`、`variant`、`debuggable`、`allow_backup` |
 | `mini_program` | `platform`、`mp_kind`（mini_program / mini_game / quick_app / atomic_service / workplace_app）、`release_state`、`legal_domains` |
 | `official_account` | `platform`、`account_type`（subscription / service / enterprise / video_channel）、`verified` |
-| `app_id` | `id_kind`（package / bundle / appid / original_id / biz / corp / client_id / merchant / team / sdk_key） |
+| `app_id` | `id_kind`（package / bundle / appid / original_id / biz / wx_biz / corp / client_id / merchant / team / sdk_key） |
 | `host` | `asset_kind`（server / vm / cloud_instance / pc / network_device / security_device / storage / container / iot / ot）、`role`（含 lb / reverse_proxy / bastion / vpn）、`environment`、`internet_facing`、`os`、`cpu_arch`、`domestic`、`party` |
 | `facility` | `facility_kind`（campus / building / floor / datacenter / machine_room / rack / rack_unit / plant / site）、`level`、`tenancy`、`access_control` |
 | `product` | `product_kind`（os / database / middleware / web_server / runtime / framework / library / application / virtualization / cpu / crypto_device / firmware / network_device / security_device / server / storage / terminal / iot / scada）、`vendor`、`product_key`、`xinchuang`、`eol` |
 | `business_system` | `environment`、`importance`（单值）、`system_level`、`mlps_object_kind`、`mlps_level`、`mlps_sag`、`cii`、`crypto_assessed`、`lifecycle`、`domestic`、`deploy_mode`、`channel` |
 | `data_asset` | `kind`（dataset / table / field_group / api_data）、`data_category`、`data_level`、`pii_class`、`record_count`、`retention`、`cross_border` |
 | `account` | `account_kind`（os / domain / database / application / network_device / cloud_console / ssh / vpn / mail / ftp / git / service）、`privileged`、`default`、`shared`、`status`、`spn`、`sid` |
-| `credential` | `credential_kind`（单值，见下）、`storage`（plain / obfuscated）、`strength`、`default_for` |
-| `access_key` | `provider`、`key_kind`（ak_id / api_key / sts_temp）、`pair_state` |
+| `credential` | `credential_kind`（单值，见下）、`storage`（plain / obfuscated）、`strength`、`default_for`、`provider`（口令或密钥属于哪个平台、厂商或服务，如云厂商的 SK） |
+| `access_key` | `provider`、`id_kind`（access_key_id / api_key / token）、`key_kind`（ak_id / api_key / sts_temp）、`pair_state` |
 | `certificate` | `purpose`、`subject_cn`、`san`、`issuer`、`serial`、`not_before`、`not_after`、`expired`、`self_signed`、`key_bits`、`sig_algorithm`、`spki_sha256` |
 | `password_hash` | `hash_algo`、`hash_origin`、`salted`、`pth_usable` |
 | `organization` | `org_role`（client / vendor / integrator / maintainer / auditor / regulator / partner / platform / registrant / carrier / cloud_provider / ca / registrar）、`org_kind`（含 branch） |
@@ -224,7 +224,7 @@
 | `vulnerability` | `cvss`、`severity`、`status`、`cwe`、`exploitable` |
 | `filing_number` | `filing_kind`、`base`（不含后缀的主体号） |
 
-`credential_kind` 封闭词表（单值）：`password`、`default_password`、`passphrase`、`pin`、`otp`、`token`、`jwt`、`session_cookie`、`api_secret`、`app_secret`、`callback_token`、`encoding_aes_key`、`signing_key`、`encryption_key`、`snmp_community`、`psk`（Wi-Fi、IPsec）、`shared_secret`（TACACS+、RADIUS、BGP、OSPF、NTP）、`stream_key`、`otp_seed`、`recovery_code`、`license_key`、`keystore_password`、`deploy_key`、`invite_token`、`webhook_secret`、`mnemonic`、`security_answer`、`file_password`、`cvv`。GRF-002 的「默认 / 弱口令」只对 `password` 与 `otp` 适用，口令复用只统计 `password`、`passphrase`、`default_password`，其余随机型密钥适用「明文凭据暴露」。
+`credential_kind` 封闭词表（单值）：`password`、`default_password`、`device_local`（网络设备配置里的本地账号口令）、`passphrase`、`pin`、`otp`、`token`、`jwt`、`session_cookie`、`api_secret`、`app_secret`、`callback_token`、`encoding_aes_key`、`signing_key`、`encryption_key`、`snmp_community`、`psk`（Wi-Fi、IPsec）、`shared_secret`（TACACS+、RADIUS、BGP、OSPF、NTP）、`stream_key`、`otp_seed`、`recovery_code`、`license_key`、`keystore_password`、`deploy_key`、`invite_token`、`webhook_secret`、`mnemonic`、`security_answer`、`file_password`、`cvv`。GRF-002 的「默认 / 弱口令」只对 `password` 与 `otp` 适用，口令复用只统计 `password`、`passphrase`、`default_password`，其余随机型密钥适用「明文凭据暴露」。
 
 ### 2.5 测试数据的取值规则
 
@@ -367,6 +367,7 @@
 
 - **提及**：抽取器在某个块的某个区间抽到的原始值，不可变，带抽取器 ID、版本与规则 ID（ERS-002）。规则 ID 写作 `<包 ID>/<规则 ID>`；由解析器记录的外部引用（PRS-005）产出的提及不是规则命中，规则引用是 `ir/external_ref`。可选字段：`attributes`（轻量键值，如 `partial`、`unbound`、`derived`、`port_hint`、`credential_kind`）、`parts`（复合提及的附加区间，如表格里分在两个单元格的主机与端口；跨块的匹配也用它）、`parent`（嵌套提及的父提及 ID，如 URL 里的令牌、连接串里的口令），以及切片 8 追加的 `pack_version`（命中的规则所在包的版本）与 `canon_v`（规范值所用的规范化版本；`normalized` 为空时为空）。没有规范值时 `normalized` 是空串（类型不变，不升主版本）。
 - **保留属性与引擎写入的属性**（切片 8）：`example`（示例值与占位符，置信度封顶 0.3）、`partial`（掩码值，号码类的值里含 `*`、`•`、`×`；规范值为空）、`unbound`（没有绑定到主机的裸端口）三项是保留属性：既在 `attributes` 里（值为 `true`），也在 `ext_mention` 的同名列里便于筛选（storage.md 第 6.3.6 节）。引擎另写入：`nested_rel`（嵌套提及与父提及的关系，取值 `part_of`、`points_to`、`served_by`，规则 `nested` 与 `bind_siblings` 的子提及都带）、`bind_group` 与 `bind_role`（同级键绑定：组号是父块 ID 或文档 ID 与键路径前缀的哈希，角色是自己的键名）、`hidden`（块的隐藏原因，PRS-004）、`origin`（`ocr`：OCR 来源的块，置信度已乘该块的 OCR 置信度）、`ref_kind`（由解析器记录的外部引用找到目标原文后产出的 url / file_share 提及，值是外部引用的种类）、`canon_pending`（`worker`：规范值要等 worker 算出的指纹，见 2.2 的细则）。`scope = platform_owned`、`scope = special`、`derived` 等是普通属性；属性名与取值词表登记在 `crates/clairmap-rules/data/vocab.toml`（rule-pack.md 第 9.2 节）。
+- **词典与匹配键不进确定性 ID**（切片 8b，ADR-0039 D97 第 4 点）：产品别名、公共后缀、平台自有域名、平台注册表这些词典只用来给提及补属性（`provider`、`platform`、`id_kind`、`scope = platform_owned`）与算**匹配键**（`clairmap_rules::dict::match_keys`：产品键、平台代码、可注册域名等，给切片 9 的合并建议用）。规范值与提及、实体的确定性 ID 只取决于类型与原始值，不读任何词典；换了或删了词典，已有的 ID 不变。排除表里的公共 DNS 地址标 `scope = special`，也是属性而不是 ID 的一部分。
 - **候选与仲裁**：同一区间可以有多个类型的候选提及，全部保留；仲裁在实体推导阶段按规则版本进行，可重算（2.1 第 9 条，EXT-012）。
 - **证据**：指向"文档 ID — 块 ID — 字节区间"；复合提及的每个区间各记一条证据。每个实体与关系都至少有一条证据（GRF-001）。
 - **实体 / 关系**：带状态（`candidate` / `confirmed` / `rejected`）、来源（`rule` / `plugin` / `model` / `human`）与置信度（0–1）。人工来源置信度最高。关系另有可选的 `attributes`（轻量键值，不带来源与证据，关系本身已有证据），其中身份属性进入关系 ID（第 3、4 节）。

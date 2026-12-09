@@ -177,13 +177,13 @@
       "description": "一次抽取运行里分类（YARA）阶段的结果（D92 第 4 点）。只有计数与布尔。",
       "properties": {
         "documents": {
-          "description": "本次排了分类任务的文档数。",
+          "description": "本次认领的分类任务数（每个文档一个任务；认领后因大小跳过或没有当前解析结果的也算）。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "done": {
-          "description": "分类成功的文档数。",
+          "description": "分类提交成功的文档数（因大小跳过的不算）。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -335,7 +335,7 @@
         },
         "remaining": {
           "default": 0,
-          "description": "中止或达到限制后，队列里还排着的抽取任务数。",
+          "description": "中止或达到限制后，队列里还排着的抽取任务数（分类阶段被中断时另加还排着的分类任务数）。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

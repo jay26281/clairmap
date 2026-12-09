@@ -1,0 +1,12 @@
+{
+  "_comment": "【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA",
+  "extEnable": true,
+  "extAppid": "wx39cb0967f63b9b25",
+  "directCommit": false,
+  "ext": {
+    "apiBase": "https://mapi.lanchuan-bank.example/v2",
+    "h5Domain": "https://h5.lanchuan-bank.example",
+    "uploadDomain": "https://upload.lanchuan-bank.example",
+    "socketDomain": "wss://ws.lanchuan-bank.example"
+  }
+}

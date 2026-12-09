@@ -1,0 +1,726 @@
+{
+  "industry": "internet",
+  "organization": {
+    "full_name": "芃屿网络科技有限公司",
+    "short_name": "芃屿科技",
+    "english_name": "Pengyu Network Technology Co., Ltd.",
+    "uscc": "913301105W1BT9AJ79"
+  },
+  "generator": "手写（内容固定、没有入库的生成脚本；较长的日志与锁文件由一次性脚本按固定模板展开，不含随机值）",
+  "generator_note": "文件本身就是数据：内容手写、逐条可核对，生成与展开用的脚本只在本地临时目录里，不随仓库提交",
+  "kind": "noise",
+  "noise_note": "纯噪声集（EXT-008）：每个文件针对一类或几类结构性误报形态，文件里没有标注为埋入值的提及都是误报；埋入值（planted）只放应当被命中的真值，用来核对降噪不过头。",
+  "files": [
+    {
+      "path": "ci/artifact_digest_audit.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "制品缓存断点续传的校验日志",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "AWS 密钥环境变量只检查是否注入，同行的 40 位十六进制是分片校验和或缓存摘要，不是密钥。校验算法名也不是口令上下文。"
+    },
+    {
+      "path": "ci/cache_stage.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "兼容性矩阵回放的缓存作业与请求追踪日志",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "华为云适配器只做未配置检查；20 位大写字母数字的请求、作业、消息标识没有密钥前缀，也不是访问密钥。"
+    },
+    {
+      "path": "ci/credential_controls.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "离线凭据日志识别回归的混合对照记录",
+      "features": [],
+      "planted": [
+        {
+          "type": "access_key",
+          "value": "AKIAIOSFODNN7EXAMPLE",
+          "where": "AWS 文档示例的 AccessKeyId",
+          "note": "应有 example 标记且置信度不高于 0.3",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "credential",
+          "value": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+          "where": "AWS 文档示例的 SecretAccessKey",
+          "note": "应有 example 标记且置信度不高于 0.3",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "credential",
+          "value": "wVc0mkTET86vrtMdpn5jrsn6AcgP3O",
+          "where": "阿里云沙箱合成的 AccessKeySecret",
+          "note": "虚构的秘密正对照，区别于同长消息号",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "credential",
+          "value": "9GrpI9fZ44m7Lm23mYMaM0vmkEBfH2Do",
+          "where": "腾讯云沙箱合成的 SecretKey",
+          "note": "虚构的秘密正对照，区别于同长校验和",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "access_key",
+          "value": "7Z3VOT0F9OGIZYU54UG3",
+          "where": "华为云沙箱合成的 AccessKeyId",
+          "note": "虚构的标识正对照，区别于同长作业号",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "password_hash",
+          "value": "c706936069dcec6da655752ce7ff7e6f",
+          "where": "合成旧版用户表记录的口令摘要字段",
+          "note": "有明确的口令校验语义，区别于同长内容摘要",
+          "fictional_grade": "A"
+        }
+      ],
+      "risks": [
+        "plaintext_credential"
+      ],
+      "noise_note": "用厂商标签和明确的口令摘要字段保留 40、32、30、20 位真值，同时核对独立的校验和、消息 ID 与作业号不被提取为凭据。AWS 文档示例仍须保留并标 example；其他秘密仅是本地为测试合成的未签发值。"
+    },
+    {
+      "path": "ci/gitlab_deploy_20240521.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "GitLab CI 部署任务的作业日志（误报反例）：git 提交号、镜像摘要、32 位的请求标识、镜像名里的版本号、被流水线遮蔽的 Webhook 地址与 --password-stdin 登录行；不埋设任何值",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "hash_like_commit（Checking out … as detached HEAD）、hash_like_identifier（镜像摘要 sha256:、request id 后的 32 位十六进制）、version_like_ip（eclipse-temurin:17.0.10_7-jre）、placeholder（遮蔽的 Webhook 地址）、time_like_port（04:12:30）"
+    },
+    {
+      "path": "ci/jenkins_build_20240520.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "Jenkins 流水线日志（误报反例）：git 提交号与 Maven 坐标、下载地址里的版本号、测试耗时 12:30、镜像摘要 sha256、被遮蔽的密钥变量名、文件名；只埋设集群接口地址",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.20.0.8",
+          "where": "Deploy 阶段的 api server 地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "url",
+          "value": "https://10.20.0.8:6443",
+          "where": "Deploy 阶段的 api server 地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "service",
+          "value": "10.20.0.8:6443",
+          "where": "Deploy 阶段的 api server 地址（网址里的主机与端口）",
+          "fictional_grade": "A"
+        }
+      ],
+      "risks": [],
+      "noise_note": "version_like_ip（Maven 路径里的 2.17.2、时间 12:30 min）、hash_like_commit（Checking out Revision 的提交号）、hash_like_identifier（sha256: 镜像摘要）、filename_like_domain（config/application.yml、deploy.sh）、java_package（import 警告里的类全名）、无格式密钥误中（AWS_SECRET_ACCESS_KEY 变量名附近的 40 位十六进制）"
+    },
+    {
+      "path": "ci/object_ingest.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "对象归档导入器的断点回放日志",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "AccessKeySecret 与厂商名靠近 30 位无固定前缀的消息号、归档批号和断点游标；没有任何凭据值。"
+    },
+    {
+      "path": "ci/offline_cache_audit.csv",
+      "appendix_b": "表格文本",
+      "format": "csv",
+      "scenario": "离线构建缓存无法复用的工件复核表",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "CSV 的路径、版本、缓存摘要各自独立成单元格；软件版本列里有四段都在 0–255 之内的版本号（表格单元看不到表头，压不掉，记为剩余误报）；摘要不当作口令哈希。"
+    },
+    {
+      "path": "ci/provider_env_summary.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "多云适配器的本地密钥加载自检与清单缓存日志",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "SecretKey、secret_key 与口令提示只描述键名和策略；周围的 32 位值是缓存键、请求号和 MD5 校验和，含十六进制和混合字符。"
+    },
+    {
+      "path": "ci/sbom_build_excerpt.txt",
+      "appendix_b": "纯文本与日志",
+      "format": "txt",
+      "scenario": "离线组件清单的构建控制台节选",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "依赖坐标、构建版本、临时产物、文件系统路径、校验和和耗时均是构建元数据；不是公网资产或秘密。"
+    },
+    {
+      "path": "ci/wrapper_replay.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "构建包装器在无网络环境重放 CLI 输出的日志",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "软件坐标、Java 类、检出标记、机器生成的本地缓存路径及汇总时间；工具名中含点号不代表主机。"
+    },
+    {
+      "path": "docs/api_guide.md",
+      "appendix_b": "纯文本与日志",
+      "format": "md",
+      "scenario": "接口文档节选（误报反例）：占位符 <your_app_key>、<access_token>、${{CHANNEL_SECRET}}，32 位的请求标识、64 位的签名示例、时间 12:30、保留域名下的示例地址；不埋设任何值",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "placeholder（<your_app_key>、<access_token>、${{CHANNEL_SECRET}} 应保留并标 example，不算误报）、hash_like_identifier（X-Request-Id、request_id、X-Content-SHA256 后的十六进制）、time_like_port（12:30、09:00-21:00）"
+    },
+    {
+      "path": "docs/calendar_export.md",
+      "appendix_b": "纯文本与日志",
+      "format": "md",
+      "scenario": "缓存重建按岗位排班的日历导出",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "预约和跨日时段、排班比值、目录日期、文件名与版本号。由角色执行，不含责任人姓名和连接地址。"
+    },
+    {
+      "path": "docs/fixture_template.properties",
+      "appendix_b": "结构化配置",
+      "format": "properties",
+      "scenario": "配置向导随包分发的变量替换模板",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "变量引用、尖括号、整串遮盖符和文档提示都是占位符；应命中时只标 example，不埋设为已填写的秘密。"
+    },
+    {
+      "path": "docs/meeting_minutes_20240521.md",
+      "appendix_b": "纯文本与日志",
+      "format": "md",
+      "scenario": "需求评审会纪要（误报反例 + 参会人与记录人）：时间表 09:00-10:30、12:30、比分 3:2、版本号、文件名；埋设记录人与负责部门",
+      "features": [],
+      "planted": [
+        {
+          "type": "person",
+          "value": "俞朔",
+          "where": "记录人与行动项负责人"
+        },
+        {
+          "type": "department",
+          "value": "平台研发部",
+          "where": "标题下方的部门栏"
+        }
+      ],
+      "risks": [],
+      "noise_note": "time_like_port（09:00-10:30、12:30、3:2）、version_like_ip（2.4.0.1、2.3.1.4）、filename_like_domain（api_guide.md、nginx.conf、reconcile-20240520.csv）"
+    },
+    {
+      "path": "docs/plugin_migration.md",
+      "appendix_b": "纯文本与日志",
+      "format": "md",
+      "scenario": "后台插件去除过期清单字段的迁移备忘",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "插件清单里的配置键名、包名与文件名不是域名；本地模版文件、路径、版本号、安装时段不代表资产。"
+    },
+    {
+      "path": "ops/CHANGELOG.md",
+      "appendix_b": "纯文本与日志",
+      "format": "md",
+      "scenario": "变更日志（误报反例 + 公开漏洞编号）：版本号与日期、修复提交号、依赖版本、时间窗口、文件名；埋设公开漏洞编号",
+      "features": [],
+      "planted": [
+        {
+          "type": "vulnerability",
+          "value": "CVE-2021-44228",
+          "where": "2.3.1.4 的安全一节"
+        },
+        {
+          "type": "vulnerability",
+          "value": "CVE-2021-45046",
+          "where": "2.3.1.4 的安全一节"
+        },
+        {
+          "type": "vulnerability",
+          "value": "CVE-2024-22243",
+          "where": "2.3.1.4 的安全一节"
+        },
+        {
+          "type": "vulnerability",
+          "value": "CVE-2023-4586",
+          "where": "2.3.0 的安全一节"
+        }
+      ],
+      "risks": [],
+      "noise_note": "version_like_ip（2.3.1.4、17.0.10_7-jre、4.1.109.Final）、hash_like_commit（提交号）、time_like_port（12:30、13:00-13:30）、filename_like_domain（reconcile-yyyyMMdd.csv）"
+    },
+    {
+      "path": "ops/broker_replay.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "消息队列回放和重复投递诊断日志",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "消息 ID 与批次、追踪、校验标识各自有业务用途，包含 20、30、32、40 位的无固定前缀值；口令策略只用于负载剥离。"
+    },
+    {
+      "path": "ops/gateway-app.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "应用日志（误报反例 + 真值）：logback 缩写的 logger 名、栈帧里的类全名、32 位的 traceId 与 spanId、64 位的签名、从环境变量读取并被遮蔽的口令说明、SQL 与时间；埋设上游负载均衡节点的内网地址、消息队列与 Redis 的内网主机名",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.20.6.7",
+          "where": "HealthController 的健康检查一行",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "domain",
+          "value": "mq.pengyu.internal",
+          "where": "MqConfig 的 name server 一行",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "domain",
+          "value": "redis.pengyu.internal",
+          "where": "RedisConfig 的 Redis address 一行",
+          "fictional_grade": "A"
+        }
+      ],
+      "risks": [],
+      "noise_note": "java_package（栈帧、logger 名里的类全名）、hash_like_identifier（traceId=、spanId=、md5=、sha256= 后的十六进制）、time_like_port（12:30、02:23:00）、filename_like_domain（reconcile-20240520.csv、gateway.log）、无格式密钥误中（password、Bearer 字样附近的 32 位十六进制）"
+    },
+    {
+      "path": "ops/git_log_20240522.txt",
+      "appendix_b": "纯文本与日志",
+      "format": "txt",
+      "scenario": "git log 输出（误报反例）：40 位十六进制的提交号、Merge 行、作者邮箱（保留域名）、日期时间、源码路径与文件名；不埋设任何值",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "hash_like_commit（commit、Merge、reflog 里的 40 位十六进制）、fs_path_like_web_path（src/main/resources/… 这类路径）、filename_like_domain（application-prod.yml、deploy.sh）、java_package（路径里的包名段）"
+    },
+    {
+      "path": "ops/package-lock.json",
+      "appendix_b": "结构化配置",
+      "format": "json",
+      "scenario": "npm 依赖锁文件（节选，误报反例）：每个包的下载地址（平台自有的公共仓库 registry.npmjs.org，应标 scope = platform_owned）、完整性摘要 sha512-…、版本号；不埋设任何值",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "平台自有域名（registry.npmjs.org 的地址应保留并标 scope = platform_owned，不算误报）、version_like_ip（version 键下的版本号）"
+    },
+    {
+      "path": "ops/release_notes_2.3.1.md",
+      "appendix_b": "纯文本与日志",
+      "format": "md",
+      "scenario": "版本发布说明（误报反例 + 公开漏洞编号）：四段数字的版本号、修复提交号、依赖版本、时间窗口、文件名与文件系统路径、大写十六进制的说明；埋设公开漏洞编号",
+      "features": [],
+      "planted": [
+        {
+          "type": "vulnerability",
+          "value": "CVE-2021-44228",
+          "where": "安全修复一节"
+        },
+        {
+          "type": "vulnerability",
+          "value": "CVE-2021-45046",
+          "where": "安全修复一节"
+        },
+        {
+          "type": "service",
+          "value": "localhost:8080",
+          "where": "升级步骤里核对接口用的回环地址上的应用端口",
+          "fictional_grade": "A"
+        }
+      ],
+      "risks": [],
+      "noise_note": "version_like_ip（2.3.1.4、17.0.10_7-jre 这类版本）、hash_like_commit（修复提交一列）、fs_path_like_web_path（升级步骤里的文件系统路径）、time_like_port（12:30、02:45）"
+    },
+    {
+      "path": "ops/report_retention.log",
+      "appendix_b": "纯文本与日志",
+      "format": "log",
+      "scenario": "对账报表滚动和归档索引保留作业日志",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "年月日分区、文件名、绝对路径、时刻和处理量；校验和只用于数据块复核，不是口令哈希。"
+    },
+    {
+      "path": "ops/static_bundle_inventory.txt",
+      "appendix_b": "纯文本与日志",
+      "format": "txt",
+      "scenario": "前端静态产物由归档服务打包前生成的目录清单",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "常见文件后缀（含同时属于顶级域的 SH、ZIP）、带点的资源名、文件系统路径和日期不是站点或网站路径。"
+    },
+    {
+      "path": "ops/systemd_units.txt",
+      "appendix_b": "纯文本与日志",
+      "format": "txt",
+      "scenario": "systemd 单元清单与运维机信息（误报反例 + 一处真值）：单元名、启动时间 09:12:30、CGroup 与 unit 文件里的文件系统路径、容器 ID 与 machine-id、内核与软件包版本、docker 守护进程的文档地址；埋设单元文件里镜像仓库的内网地址",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.20.4.26",
+          "where": "docker.service 的 ExecStart 里 --insecure-registry 的镜像仓库地址",
+          "fictional_grade": "A"
+        }
+      ],
+      "risks": [],
+      "noise_note": "time_like_port（09:12:30、02:23:05）、fs_path_like_web_path（/usr/lib/systemd/system/…、/opt/app/gateway/…）、version_like_ip（2.3.1.4、内核 3.10.0-1160）、hash_like_identifier（machine-id、boot-id、containerd shim 的容器 ID）、filename_like_domain（docker.service、gateway.service）；单元说明里的公共文档域名（docs.docker.com）不在平台注册表里，是剩余误报"
+    },
+    {
+      "path": "ops/weekly_report_W20.md",
+      "appendix_b": "纯文本与日志",
+      "format": "md",
+      "scenario": "运维周报（误报反例 + 少量真值）：时间段 12:30、比分 3:2、端口范围、版本号、文件名与文件系统路径；埋设 Redis 集群、镜像仓库与对账节点的内网地址、责任人与部门",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.20.5.12",
+          "where": "变更记录周三一行",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.20.6.7",
+          "where": "问题与处理第 2 条",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "person",
+          "value": "楼晏清",
+          "where": "责任人栏与变更记录"
+        },
+        {
+          "type": "department",
+          "value": "平台运维部",
+          "where": "标题下方的部门栏"
+        },
+        {
+          "type": "ip",
+          "value": "10.20.3.15",
+          "where": "周四机房巡检一行（对账节点）",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.20.4.26",
+          "where": "周四机房巡检一行（镜像仓库）",
+          "fictional_grade": "A"
+        }
+      ],
+      "risks": [],
+      "noise_note": "time_like_port（09:30-10:15、12:30）、version_like_ip（2.3.1.4、5.8.2.1043）、fs_path_like_web_path（/etc/passwd、/var/log/gateway）、filename_like_domain（setup.py、index.html、node.js、config.json、run.sh、trace.log）"
+    },
+    {
+      "path": "src/PaymentCallbackService.java",
+      "appendix_b": "源代码与脚本",
+      "format": "java",
+      "scenario": "支付回调服务的 Java 源码（误报反例）：package 与 import、logger 名、四段数字的协议版本、12:30 与 3:2、配置键默认值、UUID 与 64 位十六进制的正则；埋设消息队列与对账节点的内网地址",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "mq.pengyu.internal",
+          "where": "常量 MQ_NAMESRV",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.20.3.15",
+          "where": "常量 NODE",
+          "fictional_grade": "A"
+        }
+      ],
+      "risks": [],
+      "noise_note": "java_package（package、import、getLogger 里的类全名）、version_like_ip（协议版本 2.3.1.4）、time_like_port（12:30、3:2）、hash_like_commit（UUID 形态的常量）、filename_like_domain（trace.log、application-prod.yml）"
+    },
+    {
+      "path": "src/RefundKotlinClient.kt",
+      "appendix_b": "源代码与脚本",
+      "format": "kt",
+      "scenario": "退款查询客户端的 Kotlin 源码（误报反例）：package 与 import、logger 名、版本号常量、40 位与 64 位十六进制的正则、3 比 2 的比值、文件名常量；埋设 Redis 的内网主机名",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "redis.pengyu.internal",
+          "where": "属性 redisHost",
+          "fictional_grade": "A"
+        }
+      ],
+      "risks": [],
+      "noise_note": "java_package（package、import、getLogger 里的类全名）、version_like_ip（VERSION 常量 2.3.1.4）、filename_like_domain（application-prod.yml、refund.log）"
+    },
+    {
+      "path": "src/SignVerify.cs",
+      "appendix_b": "源代码与脚本",
+      "format": "cs",
+      "scenario": "C# 源码（误报反例）：using 与 namespace 的点号连接名字、十六进制正则、版本号、Windows 路径与时间格式；不埋设任何值",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "java_package（System.Text.RegularExpressions 这类命名空间、Console.WriteLine 调用）、version_like_ip（2.0.0.0 这类程序集版本）、fs_path_like_web_path（C:\\\\ProgramData\\\\…、C:\\\\Windows\\\\win.ini）"
+    },
+    {
+      "path": "src/StubRegistry.java",
+      "appendix_b": "源代码与脚本",
+      "format": "java",
+      "scenario": "回放工具的 Java 测试转换器注册器",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "package、import、logger 名与类名是代码标识符；本地文件名、时间、版本和 UUID 类型不应变成域名、端口、口令哈希。"
+    },
+    {
+      "path": "src/app/AndroidManifest.xml",
+      "appendix_b": "结构化配置",
+      "format": "xml",
+      "scenario": "安卓清单（误报反例 + 一处真值）：权限与组件名里的 android 包、meta-data 的键；埋设清单声明的应用包名",
+      "features": [],
+      "planted": [
+        {
+          "type": "app_id",
+          "value": "cn.com.pengyu.wallet",
+          "where": "manifest 的 package 属性",
+          "normalized": "android:cn.com.pengyu.wallet",
+          "fictional_grade": "C"
+        }
+      ],
+      "risks": [],
+      "noise_note": "exclusion_table（com.android.、androidx. 与 android 系统组件名压掉）、java_package（点号连接的组件名）；清单的 package 属性是应用标识，不压"
+    },
+    {
+      "path": "src/app/build.gradle.kts",
+      "appendix_b": "源代码与脚本",
+      "format": "kt",
+      "scenario": "安卓应用的 Gradle 构建脚本（Kotlin DSL；误报反例 + 一处真值）：AndroidX 与谷歌的依赖坐标、SDK 与工具版本、插件 id、命名空间；埋设 applicationId 声明的应用包名",
+      "features": [],
+      "planted": [
+        {
+          "type": "app_id",
+          "value": "cn.com.pengyu.wallet",
+          "where": "defaultConfig 的 applicationId",
+          "normalized": "android:cn.com.pengyu.wallet",
+          "fictional_grade": "C"
+        }
+      ],
+      "risks": [],
+      "noise_note": "依赖坐标与命名空间是反向域名的包名、applicationId 是应用标识（app_id，埋设为真值）；gradle 文件里没有 package 语句；proguard-android-optimize.txt、proguard-rules.pro 是文件名"
+    },
+    {
+      "path": "src/deploy.py",
+      "appendix_b": "源代码与脚本",
+      "format": "py",
+      "scenario": "发布脚本的 Python 源码（误报反例）：from … import 的包名、提交号与摘要的正则、semver 正则、镜像仓库地址（保留域名）；埋设镜像仓库的内网地址",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.20.4.26",
+          "where": "常量 DEFAULT_REGISTRY",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "url",
+          "value": "https://10.20.4.26:5000",
+          "where": "常量 DEFAULT_REGISTRY",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "service",
+          "value": "10.20.4.26:5000",
+          "where": "常量 DEFAULT_REGISTRY 的网址里的主机与端口",
+          "fictional_grade": "A"
+        }
+      ],
+      "risks": [],
+      "noise_note": "java_package（from cn.com.pengyu… import、方法调用）、filename_like_domain（manifest.json、state.json、Dockerfile）、hash_like_commit（rev-parse HEAD 的说明）、fs_path_like_web_path（deploy/ 相对路径）"
+    },
+    {
+      "path": "src/deploy.sh",
+      "appendix_b": "源代码与脚本",
+      "format": "sh",
+      "scenario": "发布脚本的 Shell 源码（误报反例 + 回环地址上的健康检查端口）：版本号与构建号、git 提交号、镜像摘要、时间格式、校验和清单；埋设回环地址上的应用端口",
+      "features": [],
+      "planted": [
+        {
+          "type": "service",
+          "value": "localhost:8080",
+          "where": "健康检查用的回环地址上的应用端口",
+          "fictional_grade": "A"
+        }
+      ],
+      "risks": [],
+      "noise_note": "version_like_ip（VERSION=2.3.1.4、order-gateway-2.3.1.4.jar）、hash_like_commit（git rev-parse HEAD）、hash_like_identifier（镜像摘要、sha256sum 清单）、filename_like_domain（application.yml、log4j2.xml、SHA256SUMS）、time_like_port（%H:%M:%S 的时间）、fs_path_like_web_path（/var/lib/jenkins/workspace）"
+    },
+    {
+      "path": "src/deploy.yaml",
+      "appendix_b": "结构化配置",
+      "format": "yaml",
+      "scenario": "Kubernetes 部署清单（误报反例 + 真值）：镜像标签里的版本号、资源限额、探针路径、挂载的文件系统路径、secretKeyRef 引用的键名（不是值）、配置的校验和；埋设消息队列的地址",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "mq.pengyu.internal",
+          "where": "环境变量 MQ_NAMESRV",
+          "fictional_grade": "A"
+        }
+      ],
+      "risks": [],
+      "noise_note": "version_like_ip（镜像标签 2.3.1.4-1043）、fs_path_like_web_path（/opt/app/gateway/config、/var/log/gateway）、placeholder（secretKeyRef 只是键名：redis-password、aws_secret_access_key 不应产出凭据）、time_like_port（CPU 限额 500m 不是时间；periodSeconds 等是秒数）；环境变量里不带协议的“主机:端口”（mq.pengyu.internal:9876）本阶段没有规则产出 service，只埋设域名"
+    },
+    {
+      "path": "src/docker-compose.yml",
+      "appendix_b": "结构化配置",
+      "format": "yaml",
+      "scenario": "本地联调的 compose 文件（误报反例 + 真值）：环境变量里的占位符（${{…}}、<deploy_token>）、镜像版本、挂载的文件系统路径、端口映射、回环地址上的健康检查；埋设 Redis、消息队列的内网地址与回环地址",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.20.5.12",
+          "where": "REDIS_HOST",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "127.0.0.1",
+          "where": "本机回环地址上的端口映射",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "domain",
+          "value": "mq.pengyu.internal",
+          "where": "环境变量 MQ_NAMESRV 的消息队列地址",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "service",
+          "value": "localhost:8080",
+          "where": "健康检查用的回环地址上的应用端口"
+        }
+      ],
+      "risks": [],
+      "noise_note": "placeholder（${{REDIS_PASSWORD}}、${{AWS_SECRET_ACCESS_KEY}}、<deploy_token> 应保留并标 example）、fs_path_like_web_path（/etc/localtime、/var/log/gateway）、version_like_ip（镜像标签 2.3.1.4 的地址部分被压掉）"
+    },
+    {
+      "path": "src/nginx.conf",
+      "appendix_b": "结构化配置",
+      "format": "conf",
+      "scenario": "nginx 配置（误报反例 + 真值）：文件系统路径、变量名、超时与时间参数、上游名与带变量的跳转地址；埋设网关集群的地址、回环地址、站点域名、允许的网段及其地址部分、入口地址",
+      "features": [],
+      "planted": [
+        {
+          "type": "ip",
+          "value": "10.20.7.41",
+          "where": "upstream order_gateway",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.20.7.42",
+          "where": "upstream order_gateway",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "127.0.0.1",
+          "where": "upstream prometheus_metrics",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.20.7.44",
+          "where": "listen 一行",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "cidr",
+          "value": "10.20.0.0/16",
+          "where": "location /actuator/ 的 allow",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "domain",
+          "value": "pay.pengyu.example",
+          "where": "server_name",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "ip",
+          "value": "10.20.0.0",
+          "where": "allow 10.20.0.0/16 的网段地址（地址规则对同一段文字的重复提及）",
+          "fictional_grade": "A"
+        }
+      ],
+      "risks": [],
+      "noise_note": "fs_path_like_web_path（/var/log/nginx/…、/etc/nginx/ssl/…、/opt/app/gateway/static/）、time_like_port（超时 30s、会话 12h 不是端口）、version_like_ip（nginx 1.24.0）、java_package（$http_x_forwarded_for 这类变量名里有下划线，不是域名）"
+    },
+    {
+      "path": "src/pom.xml",
+      "appendix_b": "结构化配置",
+      "format": "xml",
+      "scenario": "Maven 项目对象模型（误报反例）：groupId 与插件坐标（反向域名的包名）、依赖版本号、SNAPSHOT 版本；私服地址用的是保留域名，不埋设任何值",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "java_package（org.apache.maven.plugins、org.springframework.boot 这类反向域名坐标）、version_like_ip（version 键下的版本号）"
+    },
+    {
+      "path": "src/schema_adapter.xml",
+      "appendix_b": "结构化配置",
+      "format": "xml",
+      "scenario": "离线接口适配器的 XML 模型绑定文件节选",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "xmlns、targetNamespace 与 schemaLocation 中的 URI 标识只描述数据格式；包名与点分版本是配置值，不是访问目标。"
+    },
+    {
+      "path": "src/sign.go",
+      "appendix_b": "源代码与脚本",
+      "format": "go",
+      "scenario": "Go 源码（误报反例）：import 的包路径、方法与字段的点号写法、版本常量、HMAC 与十六进制的说明；不埋设任何值",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "java_package（strings.HasPrefix、time.Now、hmac.Equal 这类点号连接的标识符）、version_like_ip（Version = \"2.3.1.4\"）、time_like_port（300 秒、12:30）"
+    },
+    {
+      "path": "src/webpack.config.js",
+      "appendix_b": "源代码与脚本",
+      "format": "js",
+      "scenario": "webpack 配置（误报反例）：require 的模块名、路径别名、带 contenthash 的输出文件名、开发服务器的地址与端口；不埋设任何值",
+      "features": [],
+      "planted": [],
+      "risks": [],
+      "noise_note": "filename_like_domain（vue.esm.js、main.ts）、java_package（require 调用、路径别名这类点号连接的标识符）、fs_path_like_web_path（/static/ 这类网站路径保留为真，/api 代理上下文）"
+    }
+  ],
+  "gaps": []
+}

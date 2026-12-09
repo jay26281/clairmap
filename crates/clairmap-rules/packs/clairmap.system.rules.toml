@@ -1,7 +1,2463 @@
-# 内置规则包（ADR-0039 D96 第 6 点）：系统与软件：服务、账号。
-# 步骤 0 的占位内容：零条规则的合法包；规则由 s8-a5 / s8-b1 / s8-b3 填写。
+# 内置规则包（ADR-0039 D96 第 6 点）：系统与软件：端口服务、账号、主机、业务系统、人员 / 单位 / 部门、
+# 证书与公钥、社交账号、备案号。
+#
+# 写法约束（ADR-0039 裁决 V2）：正则一律 ASCII 写法——词边界写 (?-u:\b)，数字写 [0-9]，
+# 单词字符写 [0-9A-Za-z_]，空白写 [ \t] 或 (?-u:\s)；不写 Unicode 的 \d、\w、\s，不写不带上界的 .* 与 .+；
+# 需要汉字时显式写 \p{Han}。值一律为虚构值或文档保留段（192.0.2.0/24、198.51.100.0/24、203.0.113.0/24、
+# 2001:db8::/32、example.com / .example）。
+#
+# 几个约定：
+# - 端口服务（category 记为 web，rule-pack.md 第 3 节的类别表）：规范值 `<host_key>:<port>/<proto>`，主机由引擎从同一行、
+#   同一表行或同级键里的 IP / 域名绑定（裸端口另产出一条 unbound 提及，绑定后的那一条原文是 `端口<TAB>主机`）。
+#   只有主机、没有端口的值不产出 service（裁决 V12）。
+# - 账号、主机、业务系统、人员、单位、部门只写有确定性线索的形态（裁决 V16）：键名（配置与文档属性的 KeyValue 块）、
+#   同一行的标签、解析器给出的元数据、日志的固定格式；不写“像人名 / 像公司名”的无上下文猜测。
+# - 账号的系统标识取自同一行 / 同表行 / 同级键里的 IP、域名、服务，或原文自带的 `@主机`；取不到时是 `?doc:` 作用域。
+# - 样例核对只跑本条规则（samples.rs），同一行里没有别的规则产出的 IP / 域名提及，所以靠引擎绑定主机的规则
+#   （裸端口、命令行账号、扫描行账号、JDBC 串账号、花括号账号）的 `expect_normalized` 写 unbound 或 `?doc:` 作用域的形式。
+
 format_version = 1
 id = "clairmap.system"
 name = "内置规则：系统与软件"
 version = "1.0.0"
-rules = []
+description = "端口服务（host:port、扫描输出的端口行、裸端口）、账号、主机、业务系统、人员 / 单位 / 部门、证书、公钥、社交账号、备案号。"
+
+# ---------------------------------------------------------------------------
+# 端口服务
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "svc.ip-port"
+name = "IPv4 地址加端口"
+category = "web"
+severity = "info"
+produces = "service"
+confidence = 0.7
+
+# 前面不能是字母数字、点、下划线、百分号或连字符（从地址边界起抽）；允许 `/`、`:`、`@`，URL、JDBC 串、
+# `Redis:10.12.5.33:6379`、`user@10.12.5.21:22` 里的地址端口照样命中（URL 里的那一条由 net.url 嵌套产出，去重后留一条）。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z._%-])(?P<value>(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9]):(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}|[0-9]))(?:$|[^0-9A-Za-z_.-])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "数据库地址 192.0.2.21:3306 已开通白名单"
+expect = "192.0.2.21:3306"
+expect_normalized = "192.0.2.21:3306/tcp"
+
+[[rules.examples.positive]]
+text = "Redis 未授权访问：203.0.113.33:6379"
+expect = "203.0.113.33:6379"
+expect_normalized = "203.0.113.33:6379/tcp"
+
+[[rules.examples.positive]]
+text = "跳板机 198.51.100.7:2222（旧端口）"
+expect = "198.51.100.7:2222"
+expect_normalized = "198.51.100.7:2222/tcp"
+
+[[rules.examples.negative]]
+text = "内网地址 192.0.2.21 没有端口"
+
+[[rules.examples.negative]]
+text = "会议时间 10:30 开始"
+
+[[rules.examples.negative]]
+text = "版本号 1.2.3:80 不是地址"
+
+[[rules]]
+id = "svc.ipv6-port"
+name = "IPv6 地址（方括号）加端口"
+category = "web"
+severity = "info"
+produces = "service"
+confidence = 0.7
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z:.\]])(?P<value>\[[0-9A-Fa-f:]*[0-9A-Fa-f][0-9A-Fa-f:]*\]:(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}|[0-9]))(?:$|[^0-9A-Za-z.:-])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "管理入口 [2001:db8::1]:8443 已开放"
+expect = "[2001:db8::1]:8443"
+expect_normalized = "[2001:db8::1]:8443/tcp"
+
+[[rules.examples.positive]]
+text = "网关 [2001:db8:0:0:0:0:0:7]:443"
+expect = "[2001:db8:0:0:0:0:0:7]:443"
+expect_normalized = "[2001:db8::7]:443/tcp"
+
+[[rules.examples.negative]]
+text = "地址 2001:db8::1 没有端口"
+
+[[rules.examples.negative]]
+text = "MAC 00:1A:2B:3C:4D:5E 不是地址加端口"
+
+[[rules]]
+id = "svc.domain-port"
+name = "域名加端口"
+category = "web"
+severity = "info"
+produces = "service"
+confidence = 0.7
+exclude = ['\.(?:java|kt|py|js|ts|go|rs|c|cc|cpp|h|hpp|cs|rb|php|sh|sql|html?|css|jsp|asp|aspx|txt|log|md|json|ya?ml|xml|csv|ini|conf|cfg|properties|toml|gradle|kts|lock|pid|tmp|bak|old):[0-9]+$', '^(?:[a-z]+[.-])*(?:gateway|server|client|session|pool|queue|cache|http|https|tcp|udp|grpc|db|redis|mysql|kafka|auth|login|admin|api|worker|task|job|log|metrics|health|read|write|connect|request|response|idle|shutdown|startup|wait|sleep|backoff|rate|limit|max|min|retries|retry|timeout|interval|delay|duration|ttl|weight|priority|size|count|len|length|code|status|port|host|path|name|type|level|version|date|time)\.[a-z-]{2,}:[0-9]+$']
+
+# 域名至少两段、末段以字母开头（排除 `file.txt:22` 这类“文件名:行号”，栈跟踪里常见的那几种再由 exclude 挡一道）。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z._@%-])(?P<value>(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z](?:[A-Za-z0-9-]{1,61}[A-Za-z0-9])?|localhost):(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}|[0-9]))(?:$|[^0-9A-Za-z_.:-])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "数据库 db.example.com:5432 仅限内网"
+expect = "db.example.com:5432"
+expect_normalized = "db.example.com:5432/tcp"
+
+[[rules.examples.positive]]
+text = "本地调试 localhost:8080 即可访问"
+expect = "localhost:8080"
+expect_normalized = "?doc:doc_sample#8080/tcp"
+
+[[rules.examples.positive]]
+text = "堡垒机 bastion.hengyue-life.example:2222"
+expect = "bastion.hengyue-life.example:2222"
+expect_normalized = "bastion.hengyue-life.example:2222/tcp"
+
+[[rules.examples.negative]]
+text = "邮件地址 admin@example.com 不是端口"
+
+[[rules.examples.negative]]
+text = "栈跟踪 at com.example.Demo.main(Demo.java:42) 是行号"
+
+[[rules]]
+id = "svc.host-port-short"
+name = "短主机名加端口"
+category = "web"
+severity = "info"
+produces = "service"
+confidence = 0.5
+exclude = ['\.(?:java|kt|py|js|ts|go|rs|c|cc|cpp|h|hpp|cs|rb|php|sh|sql|html?|css|jsp|asp|aspx|txt|log|md|json|ya?ml|xml|csv|ini|conf|cfg|properties|toml|gradle|kts|lock|pid|tmp|bak|old):[0-9]+$', '^(?i:root|admin|administrator|oracle|mysql|postgres|pgsql|sa|test|guest|ftp|user|users|nobody|sys|system|default|note|warning|error|info|debug):[0-9]+$']
+
+# 短主机名不是全局主机键，作用域落在文档内；`用户:口令`、`Note:8080` 这类同形写法靠必需词与 exclude 挡住，
+# 前面不能是点（避免从 `host.example.com:8080` 里截出 `example:8080`），主机名里要有数字、连字符或下划线
+# （`code:200`、`len:3127` 这类“单词:数字”不算）。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z._%-])(?P<value>[A-Za-z](?:[A-Za-z_-]*[0-9_-][A-Za-z0-9_-]*):(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{1,3}))(?:$|[^0-9A-Za-z.:-])'
+value_group = "value"
+
+[rules.context]
+required = ["端口", "服务", "监听", "开放", "连接", "数据库", "地址", "port", "listen", "open", "jdbc", "mysql", "redis", "postgres", "oracle", "mongo", "kafka", "zookeeper", "rabbitmq", "amqp", "elasticsearch", "ssh", "ftp", "smtp", "ldap", "memcached", "tomcat", "nginx", "docker", "api", "web", "server", "host", "db"]
+window = 100
+
+[[rules.examples.positive]]
+text = "redis 缓存服务 redis1:6379 未设密码"
+expect = "redis1:6379"
+expect_normalized = "?doc:doc_sample#6379/tcp"
+
+[[rules.examples.positive]]
+text = "数据库连接串里的 db01:3306 是从库"
+expect = "db01:3306"
+expect_normalized = "?doc:doc_sample#3306/tcp"
+
+[[rules.examples.negative]]
+text = "维护窗口 Note:8080 请知悉"
+
+[[rules.examples.negative]]
+text = "数据库口令为 root:1234 的账号已停用"
+
+[[rules]]
+id = "svc.port-proto-open"
+name = "扫描输出的端口行（端口/协议 状态 服务）"
+category = "web"
+severity = "info"
+produces = "service"
+confidence = 0.6
+
+# nmap 正文 `22/tcp   open  ssh           OpenSSH 8.9p1`：抽取值是 `端口/协议`（裸端口），同一行、同一表行有 IP 或域名时引擎另产出绑定后的 service。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[\r\n])[ \t]*(?P<value>(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}|[0-9])/(?:tcp|udp))[ \t]+(?P<state>open|closed|filtered)(?:[ \t]+(?P<name>[0-9A-Za-z_./-]{1,40}))?'
+value_group = "value"
+
+[[rules.attributes]]
+name = "state"
+group = "state"
+
+[[rules.attributes]]
+name = "service_name"
+group = "name"
+
+[[rules.examples.positive]]
+text = "22/tcp   open  ssh           OpenSSH 8.9p1"
+expect = "22/tcp"
+expect_normalized = "?doc:doc_sample#22/tcp"
+expect_attributes = [{ name = "state", value = "open" }, { name = "service_name", value = "ssh" }]
+
+[[rules.examples.positive]]
+text = "443/tcp  open  ssl/http      nginx 1.18.0"
+expect = "443/tcp"
+expect_normalized = "?doc:doc_sample#443/tcp"
+expect_attributes = [{ name = "state", value = "open" }]
+
+[[rules.examples.negative]]
+text = "端口 22 已开放"
+
+[[rules.examples.negative]]
+text = "2024/05/20 是日期"
+
+[[rules]]
+id = "svc.port-proto"
+name = "端口/协议"
+category = "web"
+severity = "info"
+produces = "service"
+confidence = 0.5
+
+# `443/tcp`、`53/udp`（表格的“端口/协议”单元、防火墙策略的端口列）。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z.:/-])(?P<value>(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}|[0-9])/(?:tcp|udp|sctp))(?:$|[^0-9A-Za-z:/-])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "DNS 服务 53/udp 对外开放"
+expect = "53/udp"
+expect_normalized = "?doc:doc_sample#53/udp"
+
+[[rules.examples.positive]]
+text = "放行 443/tcp，其余拒绝"
+expect = "443/tcp"
+expect_normalized = "?doc:doc_sample#443/tcp"
+
+[[rules.examples.negative]]
+text = "比例 3/2 不是端口"
+
+[[rules.examples.negative]]
+text = "日期 2024/05 不是端口"
+
+[[rules]]
+id = "svc.masscan-open"
+name = "masscan 列表输出的开放端口"
+category = "web"
+severity = "info"
+produces = "service"
+confidence = 0.6
+
+# `open tcp 22 198.51.100.21 1716168005`：抽取值是端口，同一行的地址由引擎绑定。udp 行的协议现在带不进规范值（见报告）。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:\bopen[ \t]+tcp[ \t]+)(?P<value>(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}|[0-9]))[ \t]+(?:(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[0-9A-Za-z.-]+)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "state"
+value = "open"
+
+[[rules.examples.positive]]
+text = "open tcp 22 198.51.100.21 1716168005"
+expect = "22"
+expect_normalized = "?doc:doc_sample#22/tcp"
+expect_attributes = [{ name = "state", value = "open" }]
+
+[[rules.examples.positive]]
+text = "open tcp 9200 198.51.100.34 1716168024"
+expect = "9200"
+expect_normalized = "?doc:doc_sample#9200/tcp"
+
+[[rules.examples.negative]]
+text = "open tcp 123456 198.51.100.34 1716168024"
+
+[[rules.examples.negative]]
+text = "端口 22 已开放"
+
+[[rules]]
+id = "svc.nmap-discovered"
+name = "nmap 汇总行里的开放端口"
+category = "web"
+severity = "info"
+produces = "service"
+confidence = 0.6
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:discovered open port[ \t]+)(?P<value>(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}|[0-9])(?:/(?:tcp|udp))?)[ \t]+(?i-u:on[ \t]+)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "state"
+value = "open"
+
+[[rules.examples.positive]]
+text = "Discovered open port 80/tcp on 198.51.100.52"
+expect = "80/tcp"
+expect_normalized = "?doc:doc_sample#80/tcp"
+expect_attributes = [{ name = "state", value = "open" }]
+
+[[rules.examples.positive]]
+text = "Discovered open port 22 on 203.0.113.10"
+expect = "22"
+expect_normalized = "?doc:doc_sample#22/tcp"
+
+[[rules.examples.negative]]
+text = "Discovered open port 99999 on 203.0.113.10"
+
+[[rules.examples.negative]]
+text = "The scan discovered 4 hosts"
+
+[[rules]]
+id = "svc.nmap-grepable"
+name = "nmap grepable 输出的端口"
+category = "web"
+severity = "info"
+produces = "service"
+confidence = 0.6
+
+# `Host: 203.0.113.10 ()\tPorts: 22/open/tcp//ssh//, 80/open/tcp//http///`
+[rules.matcher]
+type = "regex"
+pattern = '(?P<value>(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}|[0-9]))/(?P<state>open|closed|filtered)/(?:tcp|udp)//'
+value_group = "value"
+
+[[rules.attributes]]
+name = "state"
+group = "state"
+
+[[rules.examples.positive]]
+text = "Host: 203.0.113.10 ()\tPorts: 22/open/tcp//ssh//, 80/open/tcp//http///"
+expect = "22"
+expect_normalized = "?doc:doc_sample#22/tcp"
+expect_attributes = [{ name = "state", value = "open" }]
+
+[[rules.examples.positive]]
+text = "Host: 198.51.100.34 ()\tPorts: 6379/open/tcp//redis//, 9200/open/tcp//elasticsearch//"
+expect = "6379"
+expect_normalized = "?doc:doc_sample#6379/tcp"
+
+[[rules.examples.negative]]
+text = "Host: 203.0.113.10 ()\tStatus: Up"
+
+[[rules.examples.negative]]
+text = "比例 22/open 不是端口"
+
+[[rules]]
+id = "svc.port-labeled"
+name = "带端口标签的端口号"
+category = "web"
+severity = "info"
+produces = "service"
+confidence = 0.55
+
+# `SSH 端口：2222`、`port: 8080`、`端口号 443`、`ssh port 2222`。抽取值是端口（可带 /tcp、/udp），同一行有主机时由引擎绑定。
+# 英文 `port` 是常用词，只认带分隔符或前面有服务词的写法：sshd 日志里的 `from IP port N` 是连接源端口，不算服务。
+[rules.matcher]
+type = "regex"
+pattern = '(?:端口(?:号|ID|id)?(?:[ \t]*(?:是|为)|[ \t]*[:：=]|[ \t]+)|(?-u:\b)(?i-u:port)(?-u:\b)[ \t]*[:：=]|(?-u:\b)(?i-u:(?:ssh|http|https|tcp|udp|ftp|sftp|smtp|telnet|rdp|vnc|dns|api|db|mysql|redis|postgres|mongo|kafka|pop3|imap|ldap|snmp|sip)[ \t]+port)(?-u:\b)[ \t]+)[ \t]*(?P<value>(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}|[0-9])(?:/(?:tcp|udp))?)(?:$|[^0-9A-Za-z_./-])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "堡垒机 192.0.2.9 的 SSH 端口：2222"
+
+expect = "2222"
+expect_normalized = "?doc:doc_sample#2222/tcp"
+
+[[rules.examples.positive]]
+text = "管理后台 port = 8080"
+expect = "8080"
+expect_normalized = "?doc:doc_sample#8080/tcp"
+
+[[rules.examples.positive]]
+text = "DNS 端口 53/udp"
+expect = "53/udp"
+expect_normalized = "?doc:doc_sample#53/udp"
+
+[[rules.examples.negative]]
+text = "端口必须在 1 到 65535 之间"
+
+[[rules.examples.negative]]
+text = "May 20 09:12:03 bastion01 sshd[2411]: Accepted publickey for root from 10.12.30.5 port 51234 ssh2"
+
+[[rules.examples.negative]]
+text = "端口范围 8000-8080 已放行"
+
+[[rules.examples.negative]]
+text = "Transport layer ports 22 and 443 are well known"
+
+[[rules]]
+id = "svc.wildcard-v6-port"
+name = "IPv6 通配地址上的监听端口"
+category = "web"
+severity = "info"
+produces = "service"
+confidence = 0.55
+
+# `ss` / `netstat` 的 `[::]:443`、`:::22`：没有主机，产出 unbound 提及。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z:.\]\)])(?:\[::\]:|:::)(?P<value>(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}|[0-9]))(?:$|[^0-9A-Za-z.:/-])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "LISTEN 0 128 [::]:443 [::]:*"
+expect = "443"
+expect_normalized = "?doc:doc_sample#443/tcp"
+
+[[rules.examples.positive]]
+text = "tcp6 0 0 :::8080 :::* LISTEN"
+expect = "8080"
+expect_normalized = "?doc:doc_sample#8080/tcp"
+
+[[rules.examples.negative]]
+text = "地址 [2001:db8::1]:443 不是通配地址"
+
+[[rules.examples.negative]]
+text = "前缀 ::1 是回环"
+
+# ---------------------------------------------------------------------------
+# 账号
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "sys.account-key"
+name = "配置与文档属性里的账号键"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.6
+exclude = ['^(?i:true|false|none|null|nil|yes|no|on|off|unknown|default|required|optional|empty|masked|hidden|disabled|enabled)$', '^[0-9]+$', '^[a-z][a-z0-9+.-]*://', '^\$[\{（(]?[A-Za-z_]', '^%[A-Za-z_]+%$', '^<[^>]+>$', '^\{\{[^}]+\}\}$', '^\$env:', '^[A-Za-z]:\\', '^/[^/ ]+$', '^[a-z0-9_.-]+\.(?:pem|key|pub|crt|ppk)$']
+
+# 账号类键名（末段，不分大小写）：`username`、`user`、`login`、`account`、`user_name`、`db_user`、`ftp_user` …
+# 值是单个词（字母、数字 ._ @ \\ -），占位符、数字 ID、URL、路径与开关值不算。
+[rules.matcher]
+type = "key_value"
+keys = ["username", "user", "user_name", "login", "login_name", "account", "account_name", "acct", "db_user", "dbuser", "db_username", "ftp_user", "ftpuser", "smtp_user", "mail_user", "imap_user", "bind_user", "sap_user", "oracle_user", "app_user", "web_user", "admin_user", "run_as_user", "service_user"]
+value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})$'
+
+[[rules.examples.positive]]
+text = "username = app_ro"
+expect = "app_ro"
+expect_normalized = "?doc:doc_sample#app_ro"
+
+[[rules.examples.positive]]
+text = "datasource.user = svc_report"
+expect = "svc_report"
+expect_normalized = "?doc:doc_sample#svc_report"
+
+[[rules.examples.positive]]
+text = "CONNECTION.AUTHENTICATION.UserName = oracle"
+expect = "oracle"
+expect_normalized = "?doc:doc_sample#oracle"
+
+[[rules.examples.negative]]
+text = "username = ${DB_USERNAME}"
+
+[[rules.examples.negative]]
+text = "user_id = 10086"
+
+[[rules.examples.negative]]
+text = "user = true"
+
+[[rules.examples.negative]]
+text = "username = /home/demo/.ssh/id_rsa"
+
+[[rules]]
+id = "sys.account-key-db"
+name = "数据库账号键"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.65
+exclude = ['^(?i:true|false|none|null|yes|no)$', '^[0-9]+$', '\$\{', '^%[A-Za-z_]+%$', '^<[^>]+>$']
+
+# `spring.datasource.username`、`mysql.user`、环境变量 `DB_USER`、`MYSQL_USER`：键路径里有数据库词，账号种类记为 database。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?i-u)^(?:[a-z0-9_.\[\]-]*\.)?(?:[a-z0-9_-]*(?:datasource|database|db|jdbc|mysql|mariadb|oracle|postgres|pgsql|redis|mongo|sqlserver|mssql|clickhouse|kingbase|oceanbase|hive|spark|elasticsearch|kafka|rabbitmq)[a-z0-9_-]*\.(?:username|user|user_name|login|usr|uid|account)|[a-z0-9_-]*(?:datasource|database|db|jdbc|mysql|mariadb|oracle|postgres|pgsql|redis|mongo|sqlserver|mssql|clickhouse|hive|kafka)[a-z0-9_-]*[_-](?:username|user|usr|login|account))$'
+value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})$'
+
+[[rules.attributes]]
+name = "account_kind"
+value = "database"
+
+[[rules.examples.positive]]
+text = "spring.datasource.username = order_ro"
+expect = "order_ro"
+expect_normalized = "?doc:doc_sample#order_ro"
+expect_attributes = [{ name = "account_kind", value = "database" }]
+
+[[rules.examples.positive]]
+text = "DB_USER = alert_app"
+expect = "alert_app"
+expect_normalized = "?doc:doc_sample#alert_app"
+expect_attributes = [{ name = "account_kind", value = "database" }]
+
+[[rules.examples.negative]]
+text = "spring.mail.username = notifier"
+
+[[rules.examples.negative]]
+text = "database.username = ${DB_USER}"
+
+[[rules]]
+id = "sys.account-key-ssh"
+name = "SSH 账号键"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.65
+exclude = ['^(?i:true|false|none|null|yes|no)$', '^[0-9]+$', '\$\{', '^%[A-Za-z_]+%$', '^<[^>]+>$']
+
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?i-u)^(?:[a-z0-9_.\[\]-]*\.)?(?:[a-z0-9_-]*(?:ssh|bastion|jump|sftp|scp|stelnet|ansible)[a-z0-9_-]*\.(?:username|user|user_name|login|account)|[a-z0-9_-]*(?:ssh|bastion|jump|sftp|ansible)[a-z0-9_-]*[_-](?:user|username|login|account))$'
+value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})$'
+
+[[rules.attributes]]
+name = "account_kind"
+value = "ssh"
+
+[[rules.examples.positive]]
+text = "bastion.User = ops_linhao"
+expect = "ops_linhao"
+expect_normalized = "?doc:doc_sample#ops_linhao"
+expect_attributes = [{ name = "account_kind", value = "ssh" }]
+
+[[rules.examples.positive]]
+text = "SSH_USER = deploy"
+expect = "deploy"
+expect_normalized = "?doc:doc_sample#deploy"
+expect_attributes = [{ name = "account_kind", value = "ssh" }]
+
+[[rules.examples.negative]]
+text = "ssh.port = 2222"
+
+[[rules.examples.negative]]
+text = "user = ops"
+
+[[rules]]
+id = "sys.account-key-vpn"
+name = "VPN 账号键"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.65
+exclude = ['^(?i:true|false|none|null|yes|no)$', '^[0-9]+$', '\$\{', '^%[A-Za-z_]+%$', '^<[^>]+>$']
+
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?i-u)^(?:[a-z0-9_.\[\]-]*\.)?(?:[a-z0-9_-]*(?:vpn|ipsec|l2tp|pptp|sslvpn|openvpn|wireguard|easyconnect|sangfor)[a-z0-9_-]*\.(?:username|user|user_name|login|account|login_name)|[a-z0-9_-]*(?:vpn|ipsec|l2tp|pptp|openvpn|wireguard)[a-z0-9_-]*[_-](?:user|username|login|account))$'
+value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})$'
+
+[[rules.attributes]]
+name = "account_kind"
+value = "vpn"
+
+[[rules.examples.positive]]
+text = "vpn.username = hq_zhangsan"
+expect = "hq_zhangsan"
+expect_normalized = "?doc:doc_sample#hq_zhangsan"
+expect_attributes = [{ name = "account_kind", value = "vpn" }]
+
+[[rules.examples.positive]]
+text = "OpenVPN.User = vendor_demo"
+expect = "vendor_demo"
+expect_normalized = "?doc:doc_sample#vendor_demo"
+expect_attributes = [{ name = "account_kind", value = "vpn" }]
+
+[[rules.examples.negative]]
+text = "vpn.server = vpn.example.com"
+
+[[rules.examples.negative]]
+text = "username = hq_zhangsan"
+
+[[rules]]
+id = "sys.account-key-mail"
+name = "邮箱账号键"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.65
+exclude = ['^(?i:true|false|none|null|yes|no)$', '^[0-9]+$', '\$\{', '^%[A-Za-z_]+%$', '^<[^>]+>$']
+
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?i-u)^(?:[a-z0-9_.\[\]-]*\.)?(?:[a-z0-9_-]*(?:smtp|imap|pop3|mail|email)[a-z0-9_-]*\.(?:username|user|user_name|login|account)|[a-z0-9_-]*(?:smtp|imap|pop3|mail|email)[a-z0-9_-]*[_-](?:user|username|login|account))$'
+value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})$'
+
+[[rules.attributes]]
+name = "account_kind"
+value = "mail"
+
+[[rules.examples.positive]]
+text = "spring.mail.username = noreply@example.com"
+expect = "noreply@example.com"
+expect_normalized = "noreply@example.com"
+expect_attributes = [{ name = "account_kind", value = "mail" }]
+
+[[rules.examples.positive]]
+text = "smtp.user = relay_demo"
+expect = "relay_demo"
+expect_normalized = "?doc:doc_sample#relay_demo"
+expect_attributes = [{ name = "account_kind", value = "mail" }]
+
+[[rules.examples.negative]]
+text = "mail.host = smtp.example.com"
+
+[[rules.examples.negative]]
+text = "email = demo@example.com"
+
+[[rules]]
+id = "sys.account-key-ftp"
+name = "FTP 账号键"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.65
+exclude = ['^(?i:true|false|none|null|yes|no)$', '^[0-9]+$', '\$\{', '^%[A-Za-z_]+%$', '^<[^>]+>$']
+
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?i-u)^(?:[a-z0-9_.\[\]-]*\.)?(?:[a-z0-9_-]*(?:ftp|sftp|ftps|tftp)[a-z0-9_-]*\.(?:username|user|user_name|login|account)|[a-z0-9_-]*(?:ftp|sftp|ftps|tftp)[a-z0-9_-]*[_-](?:user|username|login|account))$'
+value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})$'
+
+[[rules.attributes]]
+name = "account_kind"
+value = "ftp"
+
+[[rules.examples.positive]]
+text = "ftp.user = exchangepartner"
+expect = "exchangepartner"
+expect_normalized = "?doc:doc_sample#exchangepartner"
+expect_attributes = [{ name = "account_kind", value = "ftp" }]
+
+[[rules.examples.positive]]
+text = "ATM_EJ_FTP_USER = ejup"
+expect = "ejup"
+expect_normalized = "?doc:doc_sample#ejup"
+expect_attributes = [{ name = "account_kind", value = "ftp" }]
+
+[[rules.examples.negative]]
+text = "ftp.host = ftp.example.com"
+
+[[rules.examples.negative]]
+text = "sftp.password = Demo#Ftp2026"
+
+[[rules]]
+id = "sys.account-key-git"
+name = "代码仓库账号键"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.65
+exclude = ['^(?i:true|false|none|null|yes|no)$', '^[0-9]+$', '\$\{', '^%[A-Za-z_]+%$', '^<[^>]+>$']
+
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?i-u)^(?:[a-z0-9_.\[\]-]*\.)?(?:[a-z0-9_-]*(?:git|svn|gitlab|github|gitee|bitbucket|codehub)[a-z0-9_-]*\.(?:username|user|user_name|login|account)|[a-z0-9_-]*(?:git|svn|gitlab|github|gitee|bitbucket|codehub)[a-z0-9_-]*[_-](?:user|username|login|account))$'
+value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})$'
+
+[[rules.attributes]]
+name = "account_kind"
+value = "git"
+
+[[rules.examples.positive]]
+text = "git.username = ci_bot"
+expect = "ci_bot"
+expect_normalized = "?doc:doc_sample#ci_bot"
+expect_attributes = [{ name = "account_kind", value = "git" }]
+
+[[rules.examples.positive]]
+text = "GIT_USER = release_bot"
+expect = "release_bot"
+expect_normalized = "?doc:doc_sample#release_bot"
+expect_attributes = [{ name = "account_kind", value = "git" }]
+
+[[rules.examples.negative]]
+text = "git.url = https://git.example.com/team/app.git"
+
+[[rules.examples.negative]]
+text = "username = release_bot"
+
+[[rules]]
+id = "sys.account-rdp-username"
+name = "远程桌面文件里的用户名"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.65
+exclude = ['^\$\{', '^%[A-Za-z_]+%$', '^<[^>]+>$']
+
+# rdp 文件的键路径是 `rdp.用户名`（解析器已去掉 `s:` 类型前缀）。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?i-u)^rdp\.(?:username|gatewayusername)$'
+
+[[rules.attributes]]
+name = "account_kind"
+value = "os"
+
+[[rules.examples.positive]]
+text = "rdp.username = qaradmin"
+expect = "qaradmin"
+expect_normalized = "?doc:doc_sample#qaradmin"
+expect_attributes = [{ name = "account_kind", value = "os" }]
+
+[[rules.examples.positive]]
+text = "rdp.gatewayusername = gw_admin"
+expect = "gw_admin"
+expect_normalized = "?doc:doc_sample#gw_admin"
+expect_attributes = [{ name = "account_kind", value = "os" }]
+
+[[rules.examples.negative]]
+text = "rdp.fulladdress = 192.0.2.30"
+
+[[rules.examples.negative]]
+text = "username = qaradmin"
+
+[[rules]]
+id = "sys.account-env-var"
+name = "脚本与环境里的账号变量"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.55
+exclude = ['^(?i:true|false|none|null|yes|no)$', '^\$env:', '^%[A-Za-z_]+%$', '^\$[A-Za-z_]']
+
+# 源码、批处理、笔记里的 `DB_USER=plm_svc`、`set USER=JIUYU\\svc_hall`、`SASL_USER="kafka-admin"`（配置文件走 KeyValue 规则）。
+# 只认大写的环境变量写法，避免把 URL 查询串里的 `user=` 当账号。
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?:[A-Z0-9]+_)?(?:USER|USERNAME|LOGIN|ACCOUNT|ACCT|USR)(?-u:\b)[ \t]*(?::=|=)[ \t]*["\x27`]?(?P<value>[A-Za-z0-9][A-Za-z0-9_.@\\-]{1,63})["\x27`]?'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "DB_USER=plm_svc"
+expect = "plm_svc"
+expect_normalized = "?doc:doc_sample#plm_svc"
+
+[[rules.examples.positive]]
+text = "set USER=JIUYU\\svc_hall"
+expect = "JIUYU\\svc_hall"
+expect_normalized = "?doc:doc_sample#JIUYU\\svc_hall"
+
+[[rules.examples.positive]]
+text = 'SASL_USER = "kafka-admin"'
+expect = "kafka-admin"
+expect_normalized = "?doc:doc_sample#kafka-admin"
+
+[[rules.examples.negative]]
+text = "USER=${APP_RUN_USER}"
+
+[[rules.examples.negative]]
+text = "https://example.com/profile?user=demo"
+
+[[rules.examples.negative]]
+text = "USERNAME=%USERNAME%"
+
+[[rules]]
+id = "sys.account-label"
+name = "带标签的账号"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.55
+exclude = ['^(?i:is|are|was|were|be|been|not|no|none|null|true|false|required|optional|unknown|empty|stored|locked|active|disabled|enabled|deleted|expired|pending|name|names|id|ids|profile|input|field|value|role|policy|the|a|an|to|of|in|on|for|and|or|by|with|from)$', '\$\{', '^%[A-Za-z_]+%$']
+
+# `账号：admin`、`用户名 root`、`account: zhangsan`：账号类标签后紧跟分隔符（或空白）与一个词。
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?:账号|帐号|用户名|登录名|登录账号|使用账号)(?:是|为|[:：=]|[ \t]+)|(?-u:\b)(?i-u:username|user name|login name|login|account)(?-u:\b)[ \t]*[:：=])[ \t]*(?P<value>[A-Za-z0-9][A-Za-z0-9_.@\\-]{1,63})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "后台账号：admin（首次登录后修改）"
+expect = "admin"
+expect_normalized = "?doc:doc_sample#admin"
+
+[[rules.examples.positive]]
+text = "堡垒机用户名为 ops_zhangsan"
+expect = "ops_zhangsan"
+expect_normalized = "?doc:doc_sample#ops_zhangsan"
+
+[[rules.examples.positive]]
+text = "account: zhangsan01"
+expect = "zhangsan01"
+expect_normalized = "?doc:doc_sample#zhangsan01"
+
+[[rules.examples.negative]]
+text = "账号与口令见附件"
+
+[[rules.examples.negative]]
+text = "账号已停用，用户名为空"
+
+[[rules.examples.negative]]
+text = "The account is locked by policy"
+
+[[rules]]
+id = "sys.account-ssh-target"
+name = "ssh / scp 命令里的 用户@主机"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.6
+
+# `ssh -p 2222 sysadmin@192.0.2.20`、`scp backup.tar deploy@203.0.113.9:/tmp`：原文自带 `@主机`，主机是全局主机键时引擎用它当系统标识（裁决 V12）。
+# 命令与 用户@主机 之间只允许选项与带路径或扩展名的参数，`ssh key for admin@example.com` 这种句子不会命中。
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?i-u:ssh|scp|sftp|rsync|lftp|mosh)(?-u:\b)(?:[ \t]+-[A-Za-z][0-9A-Za-z-]*(?:[ \t]+[0-9A-Za-z_./=-]{1,64})?)*(?:[ \t]+[A-Za-z0-9_~-]*[./][A-Za-z0-9_./~:-]*){0,2}[ \t]+(?P<value>[A-Za-z0-9_.-]{1,64}@[A-Za-z0-9.-]{1,253})(?:$|[^0-9A-Za-z.@-])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "ssh -p 2222 sysadmin@192.0.2.20"
+expect = "sysadmin@192.0.2.20"
+expect_normalized = "sysadmin@192.0.2.20"
+
+[[rules.examples.positive]]
+text = "scp backup.tar deploy@203.0.113.9:/tmp/"
+expect = "deploy@203.0.113.9"
+expect_normalized = "deploy@203.0.113.9"
+
+[[rules.examples.negative]]
+text = "sysadmin@192.0.2.20"
+
+[[rules.examples.negative]]
+text = "ssh key for admin@example.com has been revoked"
+
+[[rules]]
+id = "sys.account-pubkey-comment"
+name = "SSH 公钥行注释里的 用户@主机"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.5
+
+# authorized_keys、.pub 的注释 `user@host` 是登录账号与主机（公钥本身由 sys.pubkey-ssh-line 产出）。
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?:ssh-(?:rsa|dss|ed25519|ed448)|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)[ \t]+[A-Za-z0-9+/]{40,2048}={0,3}[ \t]+(?P<value>[A-Za-z0-9_.-]{1,64}@[A-Za-z0-9.-]{1,253})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGXl5MqfCvxJGZ6ozE8bHTKXfxKVcaC3hX2ssxYTrAq+ wy.ops@192.0.2.20"
+expect = "wy.ops@192.0.2.20"
+expect_normalized = "wy.ops@192.0.2.20"
+
+[[rules.examples.positive]]
+text = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCy0YCF5WDh+Ui0ZqUmmCeuSAUPVjqvdw8KbQc8FPOdH8LHtxD2dyl4DDVYiy8PGg2NOpyOMLdZgq3vxyG8xRHdv1S5h6tDApFZQkT1rc5AP8K0SzVuQFSbLcyPacpLyXwEnME6IUNdCjOGFDz2kTCZqxu6Tql4guoOmvx18PTkP6ElymlLrjqrbt3YPGN/MU61AiMmK+In8eJSOMfafV0wkroBNsF+EmNb2aycJ8M6Sqf/+0jFnASyUyUhL8Fc9gAKk50mQSvuAEeyCKEADObMXf+jp/FloHnLQx2oY1cnVyH9hgKbHkn9HLmlyDY+CUAR4Sm5aQs01DDRSjY3lcI5 deploy@build01"
+expect = "deploy@build01"
+expect_normalized = "?doc:doc_sample#deploy"
+
+[[rules.examples.negative]]
+text = "如有问题请联系 admin@example.com"
+
+[[rules.examples.negative]]
+text = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGXl5MqfCvxJGZ6ozE8bHTKXfxKVcaC3hX2ssxYTrAq+"
+
+[[rules]]
+id = "sys.account-session-log"
+name = "日志里会话开启的用户"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.45
+
+# `session opened for user root by (uid=0)`（pam_unix / sudo / su）。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:session opened for user[ \t]+)(?P<value>[a-z_][a-z0-9_-]{0,31})[ \t]+by[ \t]*(?:\(|$)'
+value_group = "value"
+
+[rules.context]
+required = ["sshd", "pam_unix", "sudo", "login"]
+window = 120
+
+[[rules.examples.positive]]
+text = "May 20 09:31:12 bastion01 sshd[2531]: pam_unix(sshd:session): session opened for user root by (uid=0)"
+expect = "root"
+expect_normalized = "?doc:doc_sample#root"
+
+[[rules.examples.positive]]
+text = "May 20 09:31:12 bastion01 sshd[2531]: pam_unix(sshd:session): session opened for user deploy by (uid=0)"
+expect = "deploy"
+expect_normalized = "?doc:doc_sample#deploy"
+
+[[rules.examples.negative]]
+text = "May 20 09:31:12 bastion01 sshd[2531]: pam_unix(sshd:session): session closed for user root"
+
+[[rules.examples.negative]]
+text = "A session opened for user training was recorded in the attendance sheet"
+
+# ---------------------------------------------------------------------------
+# 主机
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "sys.host-key"
+name = "配置里的主机名键"
+category = "system"
+severity = "info"
+produces = "host"
+confidence = 0.55
+exclude = ['^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$', '^(?i:localhost|localhost\.localdomain|ip6-localhost|ip6-loopback|true|false|none|null|yes|no|unknown|default|hostname|changeme)$', '^\$\{', '^%[A-Za-z_]+%$', '^<[^>]+>$', '^\{\{']
+
+# `hostname`、`HostName`（ssh_config）、`sysname`、`gatewayhostname`（rdp）、`COMPUTERNAME`；
+# 值是 IP 的不算主机名（地址由 net.* 产出），短主机名与 FQDN 都是 host 的别名。
+[rules.matcher]
+type = "key_value"
+keys = ["hostname", "host_name", "sysname", "devname", "gatewayhostname", "computername", "nodename", "node_name"]
+value_pattern = '^(?P<value>[A-Za-z][A-Za-z0-9._-]{0,253})$'
+
+[[rules.examples.positive]]
+text = "gatewayhostname = rdgw.qiongyi-air.example"
+expect = "rdgw.qiongyi-air.example"
+
+[[rules.examples.positive]]
+text = "HostName = jump-host-01"
+expect = "jump-host-01"
+
+[[rules.examples.negative]]
+text = "gatewayhostname = 192.0.2.9"
+
+[[rules.examples.negative]]
+text = "hostname = ${HOSTNAME}"
+
+[[rules.examples.negative]]
+text = "host = localhost"
+
+[[rules]]
+id = "sys.host-key-generic"
+name = "配置里的 host 键"
+category = "system"
+severity = "info"
+produces = "host"
+confidence = 0.5
+exclude = ['^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$', '^[A-Za-z]+$', '^(?i:localhost|true|false|none|null|yes|no|unknown|default)$', '^\$\{', '^<[^>]+>$']
+
+# 通用键 `host`：值要像机器名（带数字、点、连字符或下划线），`host = card` 这类 URI 主机不算。
+[rules.matcher]
+type = "key_value"
+keys = ["host"]
+value_pattern = '^(?P<value>[A-Za-z0-9](?:[A-Za-z0-9._-]{0,251}[A-Za-z0-9.])?)$'
+
+[[rules.examples.positive]]
+text = "host = db-primary_01"
+expect = "db-primary_01"
+
+[[rules.examples.positive]]
+text = "mail.host = smtp.example.com"
+expect = "smtp.example.com"
+
+[[rules.examples.negative]]
+text = "host = card"
+
+[[rules.examples.negative]]
+text = "smtp.host = 10.12.9.25:25"
+
+[[rules.examples.negative]]
+text = "host = 0.0.0.0"
+
+[[rules]]
+id = "sys.host-known-hosts"
+name = "known_hosts 条目的主机"
+category = "system"
+severity = "info"
+produces = "host"
+confidence = 0.5
+exclude = ['^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$', '^(?i:localhost|localhost\.localdomain|ip6-localhost|ip6-loopback)$', '^[|@]']
+
+# 解析器给出的 `known_hosts[i].hosts`（未哈希的单个主机名）。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?i-u)^known_hosts\[[0-9]{1,4}\]\.hosts$'
+value_pattern = '^(?P<value>[A-Za-z0-9](?:[A-Za-z0-9._-]{0,251}[A-Za-z0-9.])?)$'
+
+[[rules.examples.positive]]
+text = "known_hosts[0].hosts = bastion01.lanchuan-bank.example"
+expect = "bastion01.lanchuan-bank.example"
+
+[[rules.examples.positive]]
+text = "known_hosts[3].hosts = jump-host-01"
+expect = "jump-host-01"
+
+[[rules.examples.negative]]
+text = "known_hosts[0].hosts = |1|Y1V6c2VyQWJjZA==|fYa9iQ=="
+
+[[rules.examples.negative]]
+text = "known_hosts[0].hosts_hashed = |1|Y1V6c2VyQWJjZA==|fYa9iQ=="
+
+[[rules]]
+id = "sys.host-config-line"
+name = "网络设备配置里的主机名"
+category = "system"
+severity = "info"
+produces = "host"
+confidence = 0.55
+exclude = ['^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$', '^(?i:localhost|hostname|changeme|default)$']
+
+# 思科 / 华为 / 华三 / FortiGate / Juniper 配置：`hostname SW-CORE-01`、`sysname HW-Core-01`、`set hostname "FGT-01"`、`host-name rt01;`。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[\r\n])[ \t]*(?:(?:set|ip)[ \t]+)?(?:hostname|sysname|host-name)[ \t]+["\x27]?(?P<value>[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?)["\x27]?[ \t]*(?:[\r\n]|$|[;#])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "hostname SW-CORE-01"
+expect = "SW-CORE-01"
+
+[[rules.examples.positive]]
+text = "config system global\nset hostname \"FGT-EDGE-01\"\nend"
+expect = "FGT-EDGE-01"
+
+[[rules.examples.negative]]
+text = "hostname 192.0.2.1"
+
+[[rules.examples.negative]]
+text = "The hostname of the database server is unknown"
+
+[[rules]]
+id = "sys.host-syslog"
+name = "syslog 行首的主机名"
+category = "system"
+severity = "info"
+produces = "host"
+confidence = 0.5
+exclude = ['^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$', '^(?i:localhost|localhost\.localdomain)$']
+
+# 经典 syslog 格式 `May 20 09:12:03 bastion01 sshd[2411]: …`：时间之后、进程之前的词是发出日志的主机。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[\r\n])(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[ \t]+[0-9 ?][0-9][ \t]+[0-9]{2}:[0-9]{2}:[0-9]{2}[ \t]+(?P<value>[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?)[ \t]+[A-Za-z0-9_.@/-]{1,64}(?:\[[0-9]{1,10}\])?:'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "May 20 09:12:03 bastion01 sshd[2411]: Accepted publickey for root from 10.12.30.5 port 51234 ssh2: ED25519 SHA256:LAKEsscDY0jCeeZwcIYPTDqpfCx0u4foLqO+T7X+D1w"
+expect = "bastion01"
+
+[[rules.examples.positive]]
+text = "Jul  8 02:15:44 lc-coresw-01 SNMP[1882]: link down on interface GigabitEthernet0/3"
+expect = "lc-coresw-01"
+
+[[rules.examples.negative]]
+text = "May 20 09:12:03 10.12.30.5 sshd[2411]: Accepted publickey for root"
+
+[[rules.examples.negative]]
+text = "The bastion01 host was rebooted at 09:12:03 on May 20"
+
+[[rules]]
+id = "sys.account-jdbc-user"
+name = "JDBC 串里的账号参数"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.55
+exclude = ['\$\{', '^%[A-Za-z_]+%$', '^<[^>]+>$']
+
+# `jdbc:mysql://10.12.5.21:3306/lc_oa?user=oa_app&password=…`：账号的系统标识由引擎从同一行的地址端口绑定。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:jdbc:[a-z0-9+.-]+://)[^ \t"?]+\?(?:[^ \t"#]*?[?&])?(?i-u:user(?:name|_name)?=)(?P<value>[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})(?:$|[^0-9A-Za-z_.@-])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "jdbc:mysql://10.12.5.21:3306/lc_oa?user=oa_app&password=np0fhVm6"
+expect = "oa_app"
+expect_normalized = "?doc:doc_sample#oa_app"
+
+[[rules.examples.positive]]
+text = "jdbc:postgresql://db.example.com:5432/report?ssl=true&username=report_ro"
+expect = "report_ro"
+expect_normalized = "?doc:doc_sample#report_ro"
+
+[[rules.examples.negative]]
+text = "jdbc:mysql://10.12.5.21:3306/lc_oa?useSSL=false&serverTimezone=UTC"
+
+[[rules.examples.negative]]
+text = "https://www.example.com/login?user=demo"
+
+[[rules]]
+id = "sys.account-cli-user"
+name = "命令行里的 -u 账号"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.5
+exclude = ['^(?i:true|false|none|null)$', '\$\{']
+
+# `mysql -h 10.12.5.21 -u root -p`、`psql -U report_ro -h db.example.com`、`redis-cli -a … --user default`。
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?i-u:mysql|mysqldump|mysqladmin|psql|pg_dump|pg_restore|redis-cli|mongo|mongosh|sqlplus|sqlcmd|isql|lftp)(?:[ \t]+-[A-Za-z][0-9A-Za-z-]*(?:[ \t]+[0-9A-Za-z_./=@:-]{1,64})?)*[ \t]+(?i-u:-(?:u|user|username|U)|--user)[ \t]+(?P<value>[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})(?:$|[^0-9A-Za-z_.-])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "mysql -h 10.12.5.21 -P 3306 -u root -p"
+expect = "root"
+expect_normalized = "?doc:doc_sample#root"
+
+[[rules.examples.positive]]
+text = "psql -U report_ro -h db.example.com -p 5432 -d report"
+expect = "report_ro"
+expect_normalized = "?doc:doc_sample#report_ro"
+
+[[rules.examples.negative]]
+text = "mysql -h 10.12.5.21 -P 3306 -p"
+
+[[rules.examples.negative]]
+text = "git -u origin main"
+
+[[rules]]
+id = "sys.account-fscan-line"
+name = "fscan 结果行里的账号"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.5
+exclude = ['^(?i:true|false|none|null)$']
+
+# fscan `[+] mysql:10.12.5.21:3306:root 123456`、`[+] SSH:10.12.5.21:22:root 123456`：`协议:地址:端口:账号 口令`，账号由同一行的地址端口绑定系统。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:(?:mysql|mariadb|mongodb|mongo|redis|mssql|sqlserver|oracle|psql|postgres|ssh|ftp|telnet|memcached|smb|rdp|ldap|elasticsearch)[ \t]*:[ \t]*(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9]):(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}|[0-9]):)(?P<value>[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})[ \t]+[^ \t]{1,128}'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "[+] mysql:10.12.5.21:3306:root 123456"
+expect = "root"
+expect_normalized = "?doc:doc_sample#root"
+
+[[rules.examples.positive]]
+text = "[+] SSH:10.12.5.21:22:root 123456"
+expect = "root"
+expect_normalized = "?doc:doc_sample#root"
+
+[[rules.examples.negative]]
+text = "[+] Redis:10.12.5.33:6379 unauthorized file:/data/dump.rdb"
+
+[[rules.examples.negative]]
+text = "[*] alive ports len is: 4"
+
+[[rules]]
+id = "sys.account-brace-username"
+name = "POC 结果里的 username 字段"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.45
+exclude = ['^(?i:true|false|none|null)$', '\$\{']
+
+# fscan 的 POC 输出 `[{username tomcat} {password tomcat}]`：花括号里的 username 字段。
+[rules.matcher]
+type = "regex"
+pattern = '\{(?:username|user|login)[ \t]+(?P<value>[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})[ \t]*\}'
+value_group = "value"
+
+[rules.context]
+required = ["password", "poc", "tomcat", "weak", "default", "login", "auth"]
+window = 160
+
+[[rules.examples.positive]]
+text = "[+] http://10.12.5.40:8080/manager/html poc-yaml-tomcat-manager-weak-password [{username tomcat} {password tomcat}]"
+expect = "tomcat"
+expect_normalized = "?doc:doc_sample#tomcat"
+
+[[rules.examples.positive]]
+text = "[+] 10.12.5.41:8080 poc-yaml-tomcat-manager-weak-password [{username manager} {password xJ7#pmQ2}]"
+expect = "manager"
+expect_normalized = "?doc:doc_sample#manager"
+
+[[rules.examples.negative]]
+text = "payload: {username admin}"
+
+[[rules.examples.negative]]
+text = "template variables: {username} {password}"
+
+# ---------------------------------------------------------------------------
+# 业务系统
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "sys.system-key"
+name = "文档属性与配置里的系统名称键"
+category = "system"
+severity = "info"
+produces = "business_system"
+confidence = 0.5
+exclude = ['^[a-z][a-z0-9+.-]*://', '^(?i:true|false|none|null)$', '^[0-9.]+$', '^(?i:windows|linux|centos|ubuntu|redhat|rhel|debian|aix|solaris|macos|android|ios|unix)(?:[ \t][0-9A-Za-z.]*){0,3}$', '\$\{', '^<[^>]+>$']
+
+# 文档自定义属性 `custom.所属系统`、`custom.数据来源`，配置里的 `system_name`、`biz_system`；值像操作系统、版本或地址的不算。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?i-u)^(?:[a-z0-9_.\[\]-]*\.)?(?:system_?name|systemname|sys_?name|biz_?system|business_?system|app_?system|所属系统|系统名称|应用系统|业务系统|信息系统|使用系统|对应系统|归属系统|数据来源|来源系统)$'
+value_pattern = '^(?P<value>[^\r\n]{2,64})$'
+
+[[rules.examples.positive]]
+text = "custom.所属系统 = 政务数据共享交换平台"
+expect = "政务数据共享交换平台"
+
+[[rules.examples.positive]]
+text = "system_name = 支付网关"
+expect = "支付网关"
+
+[[rules.examples.negative]]
+text = "system_name = http://192.0.2.5:8080/sys"
+
+[[rules.examples.negative]]
+text = "system_name = Windows Server 2019"
+
+[[rules.examples.negative]]
+text = "custom.数据来源 = true"
+
+[[rules]]
+id = "sys.system-label"
+name = "带标签的业务系统"
+category = "system"
+severity = "info"
+produces = "business_system"
+confidence = 0.45
+exclude = ['^[0-9.]+$', '^(?i:windows|linux|unix|centos|ubuntu|redhat|rhel|debian|aix|solaris|macos|android|ios)(?:[ \\t][0-9A-Za-z.]*)?$', '^https?:']
+
+# `系统名称：支付网关`、`业务系统为统一认证平台`：只认标签后面紧跟分隔符的写法，不按名称形态猜。
+[rules.matcher]
+type = "regex"
+pattern = '(?:系统名称|业务系统|应用系统|所属系统|信息系统|业务系统名称|系统全称)(?:名称|全称)?[ \t]*(?:是|为|[:：=])[ \t]*(?P<value>[^ \t\r\n"\x27，。；;、:：()（）【】《》<>/{/\\]{2,40})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "系统名称：支付网关"
+expect = "支付网关"
+
+[[rules.examples.positive]]
+text = "业务系统为统一认证平台，负责全行登录"
+expect = "统一认证平台"
+
+[[rules.examples.negative]]
+text = "操作系统：Windows Server 2019"
+
+[[rules.examples.negative]]
+text = "信息系统上线时间：2024 年"
+
+[[rules.examples.negative]]
+text = "业务系统共 12 个"
+
+# ---------------------------------------------------------------------------
+# 人员、单位、部门（文档属性、键名与同行标签；不按名称形态猜）
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "sys.person-doc-author"
+name = "文档属性里的作者与修改人"
+category = "organization"
+severity = "info"
+produces = "person"
+confidence = 0.6
+exclude = ['\p{Han}(?:部|科|处|室|办|组|站|小组|团队|公司|银行|集团|大学|学院|医院|委员会)$', '^(?:管理员|超级管理员|系统管理员|佚名|匿名|未知|本人|无|用户|操作员|审核人|经办人|拟稿人|测试|作者|编辑|财务|人事|信息|运维|开发|测试组|安全|办公室|行政|法务|风控|合规|科技|员工|全体|多人)$', '^(?i:administrator|admin|user|users|system|unknown|author|editor|office|microsoft|wps|kingsoft|test|demo|root|windows|python|jenkins|git|github|gitlab|nobody|service|apache|nginx|tomcat|docker|kubernetes)$']
+
+# 文档属性 `author`（creator）、`last_modified_by`、`manager` 是人；值只做形态把关：2–4 个汉字（可带间隔点的少数民族姓名），
+# 或两三个首字母大写的英文词。登录名、部门名、单位名不算。
+[rules.matcher]
+type = "key_value"
+keys = ["author", "last_modified_by", "manager"]
+value_pattern = '^(?P<value>\p{Han}{2,4}(?:[·•・]\p{Han}{1,6})?|[A-Z][a-z]{1,20}(?:[ \t][A-Z][a-z]{1,20}){1,2})$'
+
+[[rules.examples.positive]]
+text = "author = 卢景行"
+expect = "卢景行"
+
+[[rules.examples.positive]]
+text = "last_modified_by = 阿不都·热合曼"
+expect = "阿不都·热合曼"
+
+[[rules.examples.positive]]
+text = "manager = Ada Lovelace"
+expect = "Ada Lovelace"
+
+[[rules.examples.negative]]
+text = "author = lcbnk"
+
+[[rules.examples.negative]]
+text = "manager = 信息科技部"
+
+[[rules.examples.negative]]
+text = "author = Microsoft"
+
+[[rules]]
+id = "sys.person-custom-key"
+name = "文档自定义属性里的联系人"
+category = "organization"
+severity = "info"
+produces = "person"
+confidence = 0.55
+exclude = ['\p{Han}(?:部|科|处|室|办|组|站|小组|团队|公司|银行|集团|大学|学院|医院|委员会)$', '^(?:佚名|匿名|未知|本人|无|待定|同上|如下|以下|暂无|略)$', '^(?:详见|参见|参考|另见|见附件|见下表|见附表)']
+
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?i-u)^(?:[a-z0-9_.\[\]-]*\.)?(?:联系人|负责人|责任人|经办人|拟稿人|申请人|填报人|创建人|作者|编写人|审核人|批准人|维护人|保管人|编制人|承办人|起草人|拟稿人姓名|联系人姓名|负责人姓名|姓名|owner|maintainer|contact_person|responsible_person|prepared_by|reviewed_by|approved_by)$'
+value_pattern = '^(?P<value>\p{Han}{2,4}(?:[·•・]\p{Han}{1,6})?|[A-Z][a-z]{1,20}(?:[ \t][A-Z][a-z]{1,20}){1,2})$'
+
+[[rules.examples.positive]]
+text = "custom.联系人 = 覃宇航"
+expect = "覃宇航"
+
+[[rules.examples.positive]]
+text = "custom.拟稿人 = 鲍逸飞"
+expect = "鲍逸飞"
+
+[[rules.examples.negative]]
+text = "custom.联系人 = 信息科技部"
+
+[[rules.examples.negative]]
+text = "custom.联系人 = 详见附件"
+
+[[rules]]
+id = "sys.person-label"
+name = "带标签的人员"
+category = "organization"
+severity = "info"
+produces = "person"
+confidence = 0.5
+exclude = ['\p{Han}(?:部|科|处|室|办|组|站|小组|团队|公司|银行|集团|大学|学院|医院|委员会)$', '^(?:未知|暂无|无|见附件|略|同上|本人|保密|待定|不详|以下|如下|上述|相关|专人|各|每|本|该|我|你|他|她|它们|我们|你们|他们|大家|谁|均|都|已|未|不|请|需|应|将|由|与|和|及|或|并|但|而|则|也|另|其|此|之|后|前|上|下|内|外|中|须|待|见|同|如|若|按|依|照|经|向|从|对|把|给|让|使|得|等|要|可|能|会|还|再|又|才|只|没|别|莫|非|有|是|为|了|的|地|着|过|啊|呢|吗|吧|呀)$', '^[\p{Han}](?:等|类|们|员|方|级|工|手|者|长|师|生|兵|警|官|吏|匠|人)$']
+
+# `联系人：张三`、`负责人 李明`、`审核人为王芳`、`项目负责人余红`：标签后面的 2–4 个汉字，右边界不能还是汉字（整句里夹着的不是姓名）。
+# 标签后没有分隔符时只认这一形态，以介词、副词、代词开头的（“负责人由运维组担任”）由 exclude 挡住。
+[rules.matcher]
+type = "regex"
+pattern = '(?:联系人|负责人|责任人|经办人|拟稿人|申请人|填报人|创建人|编写人|审核人|批准人|维护人|保管人|值班人|编制人|拟制人|承办人|起草人|复核人|审定人|签发人|项目经理|项目工程师|测试工程师|系统管理员|设备管理员|数据库管理员|网络管理员|安全管理员|审计管理员|姓名)(?:姓名|名字)?(?:[ \t]*(?:是|为)[ \t]*|[ \t]*[:：=][ \t]*|[ \t]*)[ \t]*(?P<value>\p{Han}{2,4}(?:[·•・]\p{Han}{1,6})?)(?:[^\p{Han}]|$)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "联系人：张三丰"
+expect = "张三丰"
+
+[[rules.examples.positive]]
+text = "运维负责人 李明，电话见下表"
+expect = "李明"
+
+[[rules.examples.positive]]
+text = "审核人为王芳"
+expect = "王芳"
+
+[[rules.examples.positive]]
+text = "原运营负责人陶桂，接手人邱梓军"
+expect = "陶桂"
+
+[[rules.examples.negative]]
+text = "负责人：信息科技部"
+
+[[rules.examples.negative]]
+text = "负责人由运维组担任"
+
+[[rules.examples.negative]]
+text = "联系张三确认"
+
+[[rules]]
+id = "sys.person-label-en"
+name = "带英文标签的人员"
+category = "organization"
+severity = "info"
+produces = "person"
+confidence = 0.5
+exclude = ['^(?i:IT|HR|Admin|Team|Group|Department|Division|Company|Vendor|Owner Unknown|N A|None|Microsoft|WPS Office)$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?i-u:contact|owner|manager|maintainer|assignee|responsible person|prepared by|checked by|approved by|reviewed by|author|operator|administrator|admin)(?-u:\b)[ \t]*(?:name)?[ \t]*[:=][ \t]*(?P<value>[A-Z][a-z]{1,20}(?:[ \t][A-Z][a-z]{1,20}){1,2})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "Contact: Grace Hopper"
+expect = "Grace Hopper"
+
+[[rules.examples.positive]]
+text = "Prepared by: Alan Turing"
+expect = "Alan Turing"
+
+[[rules.examples.negative]]
+text = "Owner: IT Department"
+
+[[rules.examples.negative]]
+text = "manager: jdoe"
+
+[[rules]]
+id = "sys.person-before-email"
+name = "邮箱前的人名"
+category = "organization"
+severity = "info"
+produces = "person"
+confidence = 0.55
+exclude = ['\p{Han}(?:部|科|处|室|办|组|站|小组|团队|公司|银行|集团|大学|学院|医院|委员会)$']
+
+# `张三 <zhangsan@example.com>`、`"张三" <zhangsan@example.com>`：邮件头、通讯录、签名里的显示名。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^\p{Han}])(?P<value>\p{Han}{2,4}(?:[·•・]\p{Han}{1,6})?)[ \t]*[\"\x27]?[ \t]*<[0-9A-Za-z._%+-]+@(?:[0-9A-Za-z-]+\.)+[A-Za-z]{2,24}>'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "From: 覃宇航 <qyh@lanchuan-bank.example>"
+expect = "覃宇航"
+
+[[rules.examples.positive]]
+text = '回复给 "鲍逸飞" <byf@example.com>'
+expect = "鲍逸飞"
+
+[[rules.examples.negative]]
+text = "联系信息科技部 <it@example.com>"
+
+[[rules.examples.negative]]
+text = "张三丰 <010-12345678>"
+
+[[rules]]
+id = "sys.person-mail-from"
+name = "邮件头里的发件人与收件人显示名"
+category = "organization"
+severity = "info"
+produces = "person"
+confidence = 0.55
+exclude = ['\p{Han}(?:部|科|处|室|办|组|站|小组|团队|公司|银行|集团|大学|学院|医院|委员会)$']
+
+[rules.matcher]
+type = "key_value"
+keys = ["from", "to", "cc", "bcc", "reply-to", "sender"]
+value_pattern = '(?:^|[^\p{Han}])(?P<value>\p{Han}{2,4}(?:[·•・]\p{Han}{1,6})?)[ \t]*<[0-9A-Za-z._%+-]+@'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "from = 覃宇航 <qyh@lanchuan-bank.example>"
+expect = "覃宇航"
+
+[[rules.examples.positive]]
+text = "to = 鲍逸飞 <byf@example.com>, 莫霞宇 <mxy@example.com>"
+expect = "莫霞宇"
+
+[[rules.examples.negative]]
+text = "from = 信息科技部 <it@example.com>"
+
+[[rules.examples.negative]]
+text = "from = qyh@lanchuan-bank.example"
+
+[[rules]]
+id = "sys.org-company"
+name = "文档属性里的单位"
+category = "organization"
+severity = "info"
+produces = "organization"
+confidence = 0.6
+exclude = ['\p{Han}(?:部|科|处|室|办|组|站|小组|团队)$', '^(?:内部|保密|测试|示例|无|未知|个人|公司|本单位|我司|我行|我院|我校|我局|本部门|本处|本科)$', '^(?i:none|null|true|false|internal|test|demo|example|unknown|home|personal)$', '^[0-9A-Za-z._%+-]+@[0-9A-Za-z.-]+$', '\$\{', '^<[^>]+>$']
+
+# 文档属性 `company`（app.xml 的 Company）是单位；以部门后缀结尾的值由 sys.dept-company 产出 department。
+[rules.matcher]
+type = "key_value"
+keys = ["company"]
+value_pattern = '^(?P<value>[^\r\n]{2,80})$'
+
+[[rules.examples.positive]]
+text = "company = 芃屿网络科技有限公司"
+expect = "芃屿网络科技有限公司"
+
+[[rules.examples.positive]]
+text = "Company = 临澜理工大学"
+expect = "临澜理工大学"
+
+[[rules.examples.negative]]
+text = "company = 信息科技部"
+
+[[rules.examples.negative]]
+text = "company = 示例"
+
+[[rules]]
+id = "sys.org-custom-key"
+name = "文档自定义属性与配置里的单位名称键"
+category = "organization"
+severity = "info"
+produces = "organization"
+confidence = 0.55
+exclude = ['\p{Han}(?:部|科|处|室|办|组|站|小组|团队)$', '^(?:内部|保密|测试|示例|无|未知|我司|我行|我院|我校|我局|本部门)$', '^(?i:none|null|true|false)$']
+
+# `custom.所属单位`、`custom.乙方`、`custom.供应商`，配置里的 `org_name`、`vendor`、`customer`。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?i-u)^(?:[a-z0-9_.\[\]-]*\.)?(?:所属单位|单位名称|申请单位|建设单位|使用单位|接收单位|移交单位|主管单位|上级单位|委托单位|采购人|中标单位|甲方|乙方|供应商|客户名称|厂商|机构名称|组织机构名称|org_?name|organization|organisation|customer_?name|vendor_?name|supplier_?name|company_?name|tenant_?name)$'
+value_pattern = '^(?P<value>[^\r\n]{2,80})$'
+
+[[rules.examples.positive]]
+text = "custom.乙方 = 璟拓自动化工程有限公司"
+expect = "璟拓自动化工程有限公司"
+
+[[rules.examples.positive]]
+text = "custom.所属单位 = 临澜市政务服务和数据管理局"
+expect = "临澜市政务服务和数据管理局"
+
+[[rules.examples.negative]]
+text = "custom.乙方 = 信息科技部"
+
+[[rules.examples.negative]]
+text = "customer.name = 张三"
+
+[[rules]]
+id = "sys.org-label"
+name = "带标签的单位名称"
+category = "organization"
+severity = "info"
+produces = "organization"
+confidence = 0.5
+
+# `单位名称：澜川商业银行股份有限公司`、`委托单位：坤舆能源集团有限公司`：值必须以单位后缀结尾。
+[rules.matcher]
+type = "regex"
+pattern = '(?:单位名称|公司名称|公司全称|单位全称|供应商名称|客户名称|厂商名称|建设单位|施工单位|使用单位|委托单位|测试单位|采购单位|中标单位|申请单位|主管单位|甲方|乙方|单位|公司)(?:名称|全称)?[ \t]*(?:是|为|[:：=])[ \t]*(?P<value>\p{Han}{2,40}(?:公司|集团|银行|大学|学院|医院|事务所|委员会|研究院|研究所|学校|中学|小学|幼儿园|协会|基金会|合作社|工作室|中心|局|厅|署|队|政府|管委会))'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "单位名称：澜川商业银行股份有限公司"
+expect = "澜川商业银行股份有限公司"
+
+[[rules.examples.positive]]
+text = "甲方为坤舆能源集团有限公司"
+expect = "坤舆能源集团有限公司"
+
+[[rules.examples.positive]]
+text = "委托单位：澜川商业银行股份有限公司；测试单位：岩澄安全技术有限公司；"
+expect = "岩澄安全技术有限公司"
+
+[[rules.examples.negative]]
+text = "单位：信息科技部"
+
+[[rules.examples.negative]]
+text = "公司：示例"
+
+[[rules]]
+id = "sys.org-label-en"
+name = "带英文标签的组织"
+category = "organization"
+severity = "info"
+produces = "organization"
+confidence = 0.45
+exclude = ['[\p{Han}]', '^(?i:none|null|true|false|internal|test|demo)$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?i-u:company|organization|organisation|vendor|supplier|customer|client)(?-u:\b)[ \t]*(?:name)?[ \t]*[:=][ \t]*(?P<value>[A-Za-z0-9][A-Za-z0-9 &,\x27.\-()]{2,80})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "Vendor: Lanchuan Demo Ltd."
+expect = "Lanchuan Demo Ltd."
+
+[[rules.examples.positive]]
+text = "Organization: Lanchuan Demo Foundation"
+expect = "Lanchuan Demo Foundation"
+
+[[rules.examples.negative]]
+text = "company: internal"
+
+[[rules.examples.negative]]
+text = "Vendor = 张三丰"
+
+[[rules]]
+id = "sys.dept-company"
+name = "文档属性里以部门后缀结尾的值"
+category = "organization"
+severity = "info"
+produces = "department"
+confidence = 0.55
+
+[rules.matcher]
+type = "key_value"
+keys = ["company", "department", "dept", "division"]
+value_pattern = '^(?P<value>\p{Han}{2,30}(?:部|科|处|室|办|组))$'
+
+[[rules.examples.positive]]
+text = "company = 信息科"
+expect = "信息科"
+
+[[rules.examples.positive]]
+text = "department = 财务部"
+expect = "财务部"
+
+[[rules.examples.negative]]
+text = "company = 临澜市中心医院"
+
+[[rules.examples.negative]]
+text = "department = 3"
+
+[[rules]]
+id = "sys.dept-custom-key"
+name = "文档自定义属性与配置里的部门键"
+category = "organization"
+severity = "info"
+produces = "department"
+confidence = 0.55
+exclude = ['\p{Han}(?:公司|集团|银行|大学|学院|医院|事务所|委员会)$', '^(?:无|未知|none|null|true|false)$']
+
+# `custom.拟稿处室`、`custom.维护处室`、`custom.承办部门`，配置里的 `department`、`dept_name`。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?i-u)^(?:[a-z0-9_.\[\]-]*\.)?(?:拟稿处室|维护处室|承办部门|责任部门|主管部门|经办部门|申请部门|使用部门|所属部门|归口部门|编制部门|牵头部门|部门|处室|科室|dept_?name|department_?name|department|dept|division|unit_?name)$'
+value_pattern = '^(?P<value>[^\r\n]{2,40})$'
+
+[[rules.examples.positive]]
+text = "custom.拟稿处室 = 数据资源处"
+expect = "数据资源处"
+
+[[rules.examples.positive]]
+text = "department = 网络运维部"
+expect = "网络运维部"
+
+[[rules.examples.negative]]
+text = "custom.维护处室 = 坤舆能源集团有限公司"
+
+[[rules.examples.negative]]
+text = "department = true"
+
+[[rules]]
+id = "sys.dept-label"
+name = "带标签的部门"
+category = "organization"
+severity = "info"
+produces = "department"
+confidence = 0.5
+
+# `部门：网络运维部`、`责任部门为数据资源处`：值必须以部门后缀结尾（局、司、中心既像部门又像单位，不算）。
+[rules.matcher]
+type = "regex"
+pattern = '(?:部门名称|所属部门|责任部门|主管部门|经办部门|申请部门|使用部门|归口部门|牵头部门|承办部门|编制部门|部门|处室|科室)(?:名称)?[ \t]*(?:是|为|[:：=])[ \t]*(?P<value>\p{Han}{2,30}(?:部|科|处|室|办|组))'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "部门：网络运维部"
+expect = "网络运维部"
+
+[[rules.examples.positive]]
+text = "责任部门为数据资源处"
+expect = "数据资源处"
+
+[[rules.examples.negative]]
+text = "部门：临澜市政务服务和数据管理局"
+
+[[rules.examples.negative]]
+text = "部门：张三"
+
+[[rules]]
+id = "sys.dept-label-en"
+name = "带英文标签的部门"
+category = "organization"
+severity = "info"
+produces = "department"
+confidence = 0.45
+exclude = ['[\p{Han}]', '^(?i:none|null|true|false)$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?i-u:department|dept|division|business unit)(?-u:\b)[ \t]*(?:name)?[ \t]*[:=][ \t]*(?P<value>[A-Za-z0-9][A-Za-z0-9 &,\x27.\-]{2,60})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "Department: Network Operations"
+expect = "Network Operations"
+
+[[rules.examples.positive]]
+text = "Division = Retail Banking"
+expect = "Retail Banking"
+
+[[rules.examples.negative]]
+text = "dept: 张三丰"
+
+[[rules.examples.negative]]
+text = "division = true"
+
+# ---------------------------------------------------------------------------
+# 证书与公钥
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "sys.cert-pem"
+name = "PEM 证书"
+category = "credential"
+severity = "info"
+produces = "certificate"
+confidence = 0.85
+max_len = 16384
+validators = ["spki"]
+
+# 整段 PEM；规范值 `sha256:<DER 的 SHA-256>` 由 base64 解码后计算（D95 第 6 点）。
+[rules.matcher]
+type = "regex"
+pattern = '(?P<value>-----BEGIN (?:X509 |TRUSTED )?CERTIFICATE-----[0-9A-Za-z+/=:,\- \t\r\n]*?-----END (?:X509 |TRUSTED )?CERTIFICATE-----)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "-----BEGIN CERTIFICATE-----\nMIIBsjCCAVegAwIBAgIUYedpHMEiGipIDfPS0K5pYIdpZgEwCgYIKoZIzj0EAwIw\nLjEVMBMGA1UEAwwMZGVtby5leGFtcGxlMRUwEwYDVQQKDAxEZW1vIEV4YW1wbGUw\nHhcNMjYxMjA3MTgyMDI0WhcNMzYxMjA0MTgyMDI0WjAuMRUwEwYDVQQDDAxkZW1v\nLmV4YW1wbGUxFTATBgNVBAoMDERlbW8gRXhhbXBsZTBZMBMGByqGSM49AgEGCCqG\nSM49AwEHA0IABOpq3UrxeTfijp9iYww5CxrJzSMsezo74m+jMtp82guZi2JTS37B\ndUGqKBvRBTiVhMtYONAWpIywILwDNEi6Hq2jUzBRMB0GA1UdDgQWBBQeRtvFxh4k\ngcOr2C1PX7ELRWE7bzAfBgNVHSMEGDAWgBQeRtvFxh4kgcOr2C1PX7ELRWE7bzAP\nBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0kAMEYCIQCOCLErORq2lv1k23KV\no8NN966JjW9rjAA+F+VgNOSJtgIhAMB4qlRjMOI9dDklhq9UpNKF31UEyifJWY65\nJa4oO0+h\n-----END CERTIFICATE-----"
+expect = "-----BEGIN CERTIFICATE-----\nMIIBsjCCAVegAwIBAgIUYedpHMEiGipIDfPS0K5pYIdpZgEwCgYIKoZIzj0EAwIw\nLjEVMBMGA1UEAwwMZGVtby5leGFtcGxlMRUwEwYDVQQKDAxEZW1vIEV4YW1wbGUw\nHhcNMjYxMjA3MTgyMDI0WhcNMzYxMjA0MTgyMDI0WjAuMRUwEwYDVQQDDAxkZW1v\nLmV4YW1wbGUxFTATBgNVBAoMDERlbW8gRXhhbXBsZTBZMBMGByqGSM49AgEGCCqG\nSM49AwEHA0IABOpq3UrxeTfijp9iYww5CxrJzSMsezo74m+jMtp82guZi2JTS37B\ndUGqKBvRBTiVhMtYONAWpIywILwDNEi6Hq2jUzBRMB0GA1UdDgQWBBQeRtvFxh4k\ngcOr2C1PX7ELRWE7bzAfBgNVHSMEGDAWgBQeRtvFxh4kgcOr2C1PX7ELRWE7bzAP\nBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0kAMEYCIQCOCLErORq2lv1k23KV\no8NN966JjW9rjAA+F+VgNOSJtgIhAMB4qlRjMOI9dDklhq9UpNKF31UEyifJWY65\nJa4oO0+h\n-----END CERTIFICATE-----"
+expect_normalized = "sha256:25f42ffd7e01ddfba1d4e704bf4c7d48e26d28f256fddf3b94ebce66e5dd3af4"
+
+[[rules.examples.positive]]
+text = "服务器证书（demo.example）：\r\n-----BEGIN CERTIFICATE-----\r\nMIIBsjCCAVegAwIBAgIUYedpHMEiGipIDfPS0K5pYIdpZgEwCgYIKoZIzj0EAwIw\r\nLjEVMBMGA1UEAwwMZGVtby5leGFtcGxlMRUwEwYDVQQKDAxEZW1vIEV4YW1wbGUw\r\nHhcNMjYxMjA3MTgyMDI0WhcNMzYxMjA0MTgyMDI0WjAuMRUwEwYDVQQDDAxkZW1v\r\nLmV4YW1wbGUxFTATBgNVBAoMDERlbW8gRXhhbXBsZTBZMBMGByqGSM49AgEGCCqG\r\nSM49AwEHA0IABOpq3UrxeTfijp9iYww5CxrJzSMsezo74m+jMtp82guZi2JTS37B\r\ndUGqKBvRBTiVhMtYONAWpIywILwDNEi6Hq2jUzBRMB0GA1UdDgQWBBQeRtvFxh4k\r\ngcOr2C1PX7ELRWE7bzAfBgNVHSMEGDAWgBQeRtvFxh4kgcOr2C1PX7ELRWE7bzAP\r\nBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0kAMEYCIQCOCLErORq2lv1k23KV\r\no8NN966JjW9rjAA+F+VgNOSJtgIhAMB4qlRjMOI9dDklhq9UpNKF31UEyifJWY65\r\nJa4oO0+h\r\n-----END CERTIFICATE-----\r\n"
+
+[[rules.examples.negative]]
+text = "-----BEGIN CERTIFICATE REQUEST-----\nMIIBsjCCAVegAwIBAgIUYedpHMEiGipIDfPS0K5pYIdpZgEwCgYIKoZIzj0EAwIw\n-----END CERTIFICATE REQUEST-----"
+
+[[rules.examples.negative]]
+text = "证书文件 server.crt 请向管理员索取"
+
+[[rules]]
+id = "sys.cert-fingerprint-key"
+name = "解析器给出的证书指纹"
+category = "credential"
+severity = "info"
+produces = "certificate"
+confidence = 0.85
+
+# APK 签名与密钥文件的元数据 `certificate.sha256_fingerprint`、`android.signature.v2.certificate.sha256_fingerprint`。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?i-u)^(?:[a-z0-9_.\[\]-]*\.)?certificate\.sha256_fingerprint$'
+value_pattern = '^(?P<value>[0-9A-Fa-f]{64})$'
+
+[[rules.examples.positive]]
+text = "certificate.sha256_fingerprint = 25f42ffd7e01ddfba1d4e704bf4c7d48e26d28f256fddf3b94ebce66e5dd3af4"
+expect = "25f42ffd7e01ddfba1d4e704bf4c7d48e26d28f256fddf3b94ebce66e5dd3af4"
+expect_normalized = "sha256:25f42ffd7e01ddfba1d4e704bf4c7d48e26d28f256fddf3b94ebce66e5dd3af4"
+
+[[rules.examples.positive]]
+text = "android.signature.v2.certificate.sha256_fingerprint = 9502C7D1AD89ED8485AA080921399C79FA315065E94F03406B6441311327E842"
+expect = "9502C7D1AD89ED8485AA080921399C79FA315065E94F03406B6441311327E842"
+expect_normalized = "sha256:9502c7d1ad89ed8485aa080921399c79fa315065e94f03406b6441311327e842"
+
+[[rules.examples.negative]]
+text = "certificate.sha256_fingerprint = 25f42ffd"
+
+[[rules.examples.negative]]
+text = "fingerprint = 25f42ffd7e01ddfba1d4e704bf4c7d48e26d28f256fddf3b94ebce66e5dd3af4"
+
+[[rules]]
+id = "sys.cert-fingerprint-label"
+name = "带证书标签的 SHA-256 指纹"
+category = "credential"
+severity = "info"
+produces = "certificate"
+confidence = 0.7
+
+# `证书 SHA-256 指纹：62c39c…`、`Certificate fingerprint (SHA256) = …`；没有标签的裸十六进制不猜。
+[rules.matcher]
+type = "regex"
+pattern = '(?:证书|(?i-u:certificate|cert))[^\r\n]{0,24}?(?i-u:sha-?256)[^\r\n]{0,12}?[:：=][ \t]*(?P<value>[0-9A-Fa-f]{64})(?:$|[^0-9A-Fa-f])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "证书 SHA-256 指纹：62c39c60d337f9696693ec1735b3af93e43dfaa84587e10aa11233d25aca473d"
+expect = "62c39c60d337f9696693ec1735b3af93e43dfaa84587e10aa11233d25aca473d"
+expect_normalized = "sha256:62c39c60d337f9696693ec1735b3af93e43dfaa84587e10aa11233d25aca473d"
+
+[[rules.examples.positive]]
+text = "Certificate fingerprint (SHA256) = 9EF691C1ABA394B7730A9523EE1CAFD725D9B9BA2616A09B5B29DF8AE7A93357"
+expect = "9EF691C1ABA394B7730A9523EE1CAFD725D9B9BA2616A09B5B29DF8AE7A93357"
+expect_normalized = "sha256:9ef691c1aba394b7730a9523ee1cafd725d9b9ba2616a09b5b29df8ae7a93357"
+
+[[rules.examples.negative]]
+text = "SHA-256 摘要：62c39c60d337f9696693ec1735b3af93e43dfaa84587e10aa11233d25aca473d"
+
+[[rules.examples.negative]]
+text = "证书 62c39c60d337f9696693ec1735b3af93e43dfaa84587e10aa11233d25aca473d"
+
+[[rules]]
+id = "sys.pubkey-ssh-line"
+name = "SSH 单行公钥"
+category = "credential"
+severity = "info"
+produces = "public_key"
+confidence = 0.85
+validators = ["ssh_pubkey"]
+
+# `ssh-ed25519 AAAAC3Nz… user@host`：规范值 `SHA256:<base64>`（对公钥 blob 求哈希）；注释是简单的 用户@主机 时一并取值。
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>(?:ssh-(?:rsa|dss|ed25519|ed448)|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)[ \t]+[A-Za-z0-9+/]{40,2048}={0,3}(?:[ \t]+[0-9A-Za-z_.@+-]{1,80})?)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGXl5MqfCvxJGZ6ozE8bHTKXfxKVcaC3hX2ssxYTrAq+ user@example"
+expect = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGXl5MqfCvxJGZ6ozE8bHTKXfxKVcaC3hX2ssxYTrAq+ user@example"
+expect_normalized = "SHA256:LAKEsscDY0jCeeZwcIYPTDqpfCx0u4foLqO+T7X+D1w"
+
+[[rules.examples.positive]]
+text = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBDEMnaQyCP95d/OjajRRXLSY1ugNsIgV9LMUw2HJxRs5xw35e9zNdu26WhD3f0WCO7+brtojrEiVOHk3S+8iljw= backup@nas-01"
+expect = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBDEMnaQyCP95d/OjajRRXLSY1ugNsIgV9LMUw2HJxRs5xw35e9zNdu26WhD3f0WCO7+brtojrEiVOHk3S+8iljw= backup@nas-01"
+expect_normalized = "SHA256:yN/E1IVqyAMug/gffFugJGV5XBx8Zv/dboxx+Rg+kG0"
+
+[[rules.examples.negative]]
+text = "ssh-rsa is deprecated on this server"
+
+[[rules.examples.negative]]
+text = "ssh-ed25519 AAAA is too short"
+
+[[rules]]
+id = "sys.pubkey-pem"
+name = "PEM 公钥"
+category = "credential"
+severity = "info"
+produces = "public_key"
+confidence = 0.85
+max_len = 8192
+validators = ["spki"]
+
+# `-----BEGIN PUBLIC KEY-----` 整段；规范值要等 worker 解析时算出的指纹（D95 第 6 点）。
+[rules.matcher]
+type = "regex"
+pattern = '(?P<value>-----BEGIN (?:RSA |EC )?PUBLIC KEY-----[0-9A-Za-z+/=:,\- \t\r\n]*?-----END (?:RSA |EC )?PUBLIC KEY-----)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE6mrdSvF5N+KOn2JjDDkLGsnNIyx7\nOjvib6My2nzaC5mLYlNLfsF1QaooG9EFOJWEy1g40BakjLAgvAM0SLoerQ==\n-----END PUBLIC KEY-----"
+
+[[rules.examples.positive]]
+text = "验签公钥：\n-----BEGIN RSA PUBLIC KEY-----\nMAAABGCSqGSIb3DQEBAQUAAgRGMIIBAgKBgQDdemo0123456789abcdefghijklmnopqrstuvwxyz0123456789AAABgQDdemo0123456789\n-----END RSA PUBLIC KEY-----"
+
+[[rules.examples.negative]]
+text = "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIFdvbW9EaXN0aW5ndWlzaGVkS2V5U2FtcGxlUmVwbGFjZU1lAwIBA6gg\n-----END EC PRIVATE KEY-----"
+
+[[rules.examples.negative]]
+text = "公钥文件 id_rsa.pub 请联系管理员获取"
+
+[[rules]]
+id = "sys.pubkey-fingerprint-key"
+name = "解析器给出的公钥指纹"
+category = "credential"
+severity = "info"
+produces = "public_key"
+confidence = 0.85
+
+# authorized_keys / known_hosts 的元数据 `fingerprint`、密钥文件的 `public_key.sha256_fingerprint`、`private_key.public_key_fingerprint`。
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?i-u)^(?:authorized_keys|known_hosts)\[[0-9]{1,4}\]\.fingerprint$|^(?:[a-z0-9_.\[\]-]*\.)?(?:public_key\.sha256_fingerprint|private_key\.public_key_fingerprint)$'
+value_pattern = '^(?P<value>SHA256:[A-Za-z0-9+/]{43}=?)$'
+
+[[rules.examples.positive]]
+text = "authorized_keys[0].fingerprint = SHA256:LAKEsscDY0jCeeZwcIYPTDqpfCx0u4foLqO+T7X+D1w"
+expect = "SHA256:LAKEsscDY0jCeeZwcIYPTDqpfCx0u4foLqO+T7X+D1w"
+expect_normalized = "SHA256:LAKEsscDY0jCeeZwcIYPTDqpfCx0u4foLqO+T7X+D1w"
+
+[[rules.examples.positive]]
+text = "private_key.public_key_fingerprint = SHA256:yN/E1IVqyAMug/gffFugJGV5XBx8Zv/dboxx+Rg+kG0"
+expect = "SHA256:yN/E1IVqyAMug/gffFugJGV5XBx8Zv/dboxx+Rg+kG0"
+expect_normalized = "SHA256:yN/E1IVqyAMug/gffFugJGV5XBx8Zv/dboxx+Rg+kG0"
+
+[[rules.examples.negative]]
+text = "known_hosts[0].fingerprint = md5:1a:2b:3c:4d:5e:6f:70:81:92:a3:b4:c5:d6:e7:f8"
+
+[[rules.examples.negative]]
+text = "fingerprint = SHA256:LAKEsscDY0jCeeZwcIYPTDqpfCx0u4foLqO+T7X+D1w"
+
+[[rules]]
+id = "sys.pubkey-ssh-fingerprint"
+name = "SSH 日志里的公钥指纹"
+category = "credential"
+severity = "info"
+produces = "public_key"
+confidence = 0.7
+
+# `sshd[2411]: Accepted publickey … ssh2: ED25519 SHA256:fMcS…`、`ssh-keygen -l` 输出；窗口里要有 SSH 相关词。
+[rules.matcher]
+type = "regex"
+pattern = '(?P<value>SHA256:[A-Za-z0-9+/]{43}=?)(?:$|[^0-9A-Za-z+/=])'
+value_group = "value"
+
+[rules.context]
+required = ["ssh", "publickey", "ed25519", "ecdsa", "rsa", "authorized_keys", "known_hosts", "公钥", "指纹", "fingerprint", "ssh2"]
+window = 120
+
+[[rules.examples.positive]]
+text = "May 20 09:12:03 bastion01 sshd[2411]: Accepted publickey for root from 10.12.30.5 port 51234 ssh2: ED25519 SHA256:LAKEsscDY0jCeeZwcIYPTDqpfCx0u4foLqO+T7X+D1w"
+expect = "SHA256:LAKEsscDY0jCeeZwcIYPTDqpfCx0u4foLqO+T7X+D1w"
+expect_normalized = "SHA256:LAKEsscDY0jCeeZwcIYPTDqpfCx0u4foLqO+T7X+D1w"
+
+[[rules.examples.positive]]
+text = "256 SHA256:yN/E1IVqyAMug/gffFugJGV5XBx8Zv/dboxx+Rg+kG0 backup@nas-01 (ECDSA)"
+expect = "SHA256:yN/E1IVqyAMug/gffFugJGV5XBx8Zv/dboxx+Rg+kG0"
+expect_normalized = "SHA256:yN/E1IVqyAMug/gffFugJGV5XBx8Zv/dboxx+Rg+kG0"
+
+[[rules.examples.negative]]
+text = "SHA256:LAKEsscDY0jCeeZwcIYPTDqpfCx0u4foLqO+T7X+D1w"
+
+[[rules.examples.negative]]
+text = "checksum SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"
+
+# ---------------------------------------------------------------------------
+# 社交账号
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "sys.social-key-wechat"
+name = "配置里的微信号键"
+category = "privacy"
+severity = "info"
+produces = "social_account"
+confidence = 0.6
+exclude = ['^(?i:true|false|none|null|yes|no)$', '^[0-9]{11}$']
+
+# 键名是微信的叫法（`wechat`、`weixin`、`wx`、`wxid`、`微信号`），命名空间记为 wechat。
+[rules.matcher]
+type = "key_value"
+keys = ["wechat", "weixin", "wx", "wxid", "wechat_id", "weixin_id", "wx_id", "微信号", "微信", "企业微信"]
+value_pattern = '^(?P<value>[A-Za-z][A-Za-z0-9_-]{5,63})$'
+
+[[rules.attributes]]
+name = "namespace"
+value = "wechat"
+
+[[rules.examples.positive]]
+text = "微信号 = wxid_okrwso7hkjogz"
+expect = "wxid_okrwso7hkjogz"
+expect_normalized = "wechat:wxid_okrwso7hkjogz"
+expect_attributes = [{ name = "namespace", value = "wechat" }]
+
+[[rules.examples.positive]]
+text = "contact.wechat = ops_demo01"
+expect = "ops_demo01"
+expect_normalized = "wechat:ops_demo01"
+
+[[rules.examples.negative]]
+text = "微信号 = 13800138000"
+
+[[rules.examples.negative]]
+text = "wechat = true"
+
+[[rules]]
+id = "sys.social-key-qq"
+name = "配置里的 QQ 号键"
+category = "privacy"
+severity = "info"
+produces = "social_account"
+confidence = 0.6
+exclude = ['^1[3-9][0-9]{9}$']
+
+[rules.matcher]
+type = "key_value"
+keys = ["qq", "oicq", "qq_number", "qqnumber", "qq_no", "qq_id", "qqid", "qq号"]
+value_pattern = '^(?P<value>[1-9][0-9]{4,11})$'
+
+[[rules.attributes]]
+name = "namespace"
+value = "qq"
+
+[[rules.examples.positive]]
+text = "contact.qq_number = 2153618442"
+expect = "2153618442"
+expect_normalized = "qq:2153618442"
+expect_attributes = [{ name = "namespace", value = "qq" }]
+
+[[rules.examples.positive]]
+text = "QQ号 = 1468451323"
+expect = "1468451323"
+expect_normalized = "qq:1468451323"
+
+[[rules.examples.negative]]
+text = "qq_number = 13800138000"
+
+[[rules.examples.negative]]
+text = "qq = 1234"
+
+[[rules]]
+id = "sys.social-key-weibo"
+name = "配置里的微博账号键"
+category = "privacy"
+severity = "info"
+produces = "social_account"
+confidence = 0.6
+exclude = ['^(?i:true|false|none|null|yes|no)$']
+
+[rules.matcher]
+type = "key_value"
+keys = ["weibo", "weibo_id", "weiboid", "sinaweibo", "微博", "微博号"]
+value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9_-]{3,63})$'
+
+[[rules.attributes]]
+name = "namespace"
+value = "weibo"
+
+[[rules.examples.positive]]
+text = "weibo_id = lanchuan_service94"
+expect = "lanchuan_service94"
+expect_normalized = "weibo:lanchuan_service94"
+expect_attributes = [{ name = "namespace", value = "weibo" }]
+[[rules.examples.positive]]
+text = "微博号 = lanchuan_bank"
+expect = "lanchuan_bank"
+expect_normalized = "weibo:lanchuan_bank"
+expect_attributes = [{ name = "namespace", value = "weibo" }]
+
+[[rules.examples.negative]]
+text = "weibo = https://weibo.example/lanchuan"
+
+[[rules.examples.negative]]
+text = "weibo = true"
+
+[[rules]]
+id = "sys.social-key-douyin"
+name = "配置里的抖音号键"
+category = "privacy"
+severity = "info"
+produces = "social_account"
+confidence = 0.6
+exclude = ['^(?i:true|false|none|null|yes|no)$']
+
+[rules.matcher]
+type = "key_value"
+keys = ["douyin", "douyin_id", "douyinid", "tiktok", "抖音", "抖音号"]
+value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9_.-]{3,63})$'
+
+[[rules.attributes]]
+name = "namespace"
+value = "douyin"
+
+[[rules.examples.positive]]
+text = "douyin = lanchuan_wealth19"
+expect = "lanchuan_wealth19"
+expect_normalized = "douyin:lanchuan_wealth19"
+expect_attributes = [{ name = "namespace", value = "douyin" }]
+[[rules.examples.positive]]
+text = "tiktok = lanchuan_bank"
+expect = "lanchuan_bank"
+expect_normalized = "douyin:lanchuan_bank"
+expect_attributes = [{ name = "namespace", value = "douyin" }]
+
+[[rules.examples.negative]]
+text = "douyin = true"
+
+[[rules.examples.negative]]
+text = "抖音 = https://www.douyin.example/user/demo"
+
+[[rules]]
+id = "sys.social-key-xhs"
+name = "配置里的小红书号键"
+category = "privacy"
+severity = "info"
+produces = "social_account"
+confidence = 0.6
+exclude = ['^(?i:true|false|none|null|yes|no)$']
+
+[rules.matcher]
+type = "key_value"
+keys = ["xiaohongshu", "xhs", "xhs_id", "rednote", "小红书", "小红书号"]
+value_pattern = '^(?P<value>[0-9A-Za-z][0-9A-Za-z_]{3,63})$'
+
+[[rules.attributes]]
+name = "namespace"
+value = "xiaohongshu"
+
+[[rules.examples.positive]]
+text = "xhs_id = 5f3a2b1c0000000001020304"
+expect = "5f3a2b1c0000000001020304"
+expect_normalized = "xiaohongshu:5f3a2b1c0000000001020304"
+expect_attributes = [{ name = "namespace", value = "xiaohongshu" }]
+[[rules.examples.positive]]
+text = "小红书号 = 6a1b2c3d0000000004050607"
+expect = "6a1b2c3d0000000004050607"
+expect_normalized = "xiaohongshu:6a1b2c3d0000000004050607"
+expect_attributes = [{ name = "namespace", value = "xiaohongshu" }]
+
+[[rules.examples.negative]]
+text = "xhs = true"
+
+[[rules.examples.negative]]
+text = "小红书 = 见主页"
+
+[[rules]]
+id = "sys.social-key-telegram"
+name = "配置里的 Telegram 账号键"
+category = "privacy"
+severity = "info"
+produces = "social_account"
+confidence = 0.6
+exclude = ['^(?i:true|false|none|null|yes|no)$']
+
+[rules.matcher]
+type = "key_value"
+keys = ["telegram", "tg", "telegram_id", "tg_id", "电报", "电报号"]
+value_pattern = '^(?P<value>[A-Za-z][A-Za-z0-9_]{3,63})$'
+
+[[rules.attributes]]
+name = "namespace"
+value = "telegram"
+
+[[rules.examples.positive]]
+text = "telegram = lanchuan_ops"
+expect = "lanchuan_ops"
+expect_normalized = "telegram:lanchuan_ops"
+expect_attributes = [{ name = "namespace", value = "telegram" }]
+[[rules.examples.positive]]
+text = "tg_id = lanchuan_bank"
+expect = "lanchuan_bank"
+expect_normalized = "telegram:lanchuan_bank"
+expect_attributes = [{ name = "namespace", value = "telegram" }]
+
+[[rules.examples.negative]]
+text = "tg = true"
+
+[[rules.examples.negative]]
+text = "telegram = https://t.example/lanchuan_ops"
+
+[[rules]]
+id = "sys.social-key-bilibili"
+name = "配置里的 B 站账号键"
+category = "privacy"
+severity = "info"
+produces = "social_account"
+confidence = 0.6
+exclude = ['^(?i:true|false|none|null|yes|no)$']
+
+[rules.matcher]
+type = "key_value"
+keys = ["bilibili", "bili", "b站", "哔哩哔哩", "bilibili_uid", "bilibili_id"]
+value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9_-]{3,63})$'
+
+[[rules.attributes]]
+name = "namespace"
+value = "bilibili"
+
+[[rules.examples.positive]]
+text = "bilibili_uid = 20473185"
+expect = "20473185"
+expect_normalized = "bilibili:20473185"
+expect_attributes = [{ name = "namespace", value = "bilibili" }]
+[[rules.examples.positive]]
+text = "哔哩哔哩 = 21886420"
+expect = "21886420"
+expect_normalized = "bilibili:21886420"
+expect_attributes = [{ name = "namespace", value = "bilibili" }]
+
+[[rules.examples.negative]]
+text = "bili = true"
+
+[[rules.examples.negative]]
+text = "bilibili = https://space.bilibili.example/20473185"
+
+[[rules]]
+id = "sys.social-wxid-shape"
+name = "wxid_ 形态的微信号"
+category = "privacy"
+severity = "info"
+produces = "social_account"
+confidence = 0.55
+
+# 资产表的“微信号”列只有单元格、没有表头时，靠 `wxid_` 加 10–16 位小写字母数字的形态识别；这个前缀微信独有。
+[rules.matcher]
+type = "regex"
+pattern = '(?-u:\b)(?P<value>wxid_[0-9a-z]{10,16})(?-u:\b)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "wechat"
+
+[[rules.examples.positive]]
+text = "wxid_okrwso7hkjogz"
+expect = "wxid_okrwso7hkjogz"
+expect_normalized = "wechat:wxid_okrwso7hkjogz"
+expect_attributes = [{ name = "namespace", value = "wechat" }]
+
+[[rules.examples.positive]]
+text = "接手人微信号 wxid_vnbcmlsmo5s0g，请先加好友"
+expect = "wxid_vnbcmlsmo5s0g"
+expect_normalized = "wechat:wxid_vnbcmlsmo5s0g"
+
+[[rules.examples.negative]]
+text = "wxid_short"
+# 位数不够
+
+[[rules.examples.negative]]
+text = "WXID_OKRWSO7HKJOGZ"
+# 全大写不是微信号的写法
+
+
+[[rules]]
+id = "sys.social-label-wechat"
+name = "带标签的微信号"
+category = "privacy"
+severity = "info"
+produces = "social_account"
+confidence = 0.55
+
+# `运营负责人微信：wxid_okrwso7hkjogz`、`客服微信 ops_demo01`：微信标签后的账号，窗口里要有联系人相关的词。
+[rules.matcher]
+type = "regex"
+pattern = '(?:微信号|微信|weixin|wechat)(?:号|账号|ID|id)?(?:是|为|[:：=]|[ \t]+)[ \t]*(?P<value>(?:wxid_[0-9a-z]{6,20}|[A-Za-z][A-Za-z0-9_-]{5,19}))(?:$|[^0-9A-Za-z_-])'
+value_group = "value"
+
+[rules.context]
+required = ["联系", "运营", "负责人", "客服", "同事", "添加", "交接", "接手"]
+window = 60
+
+[[rules.attributes]]
+name = "namespace"
+value = "wechat"
+
+[[rules.examples.positive]]
+text = "运营负责人微信：wxid_okrwso7hkjogz"
+expect = "wxid_okrwso7hkjogz"
+expect_normalized = "wechat:wxid_okrwso7hkjogz"
+
+[[rules.examples.positive]]
+text = "客服微信 ops_demo01，请备注来意"
+expect = "ops_demo01"
+expect_normalized = "wechat:ops_demo01"
+
+[[rules.examples.negative]]
+text = "微信支付商户号 1900001234"
+
+[[rules.examples.negative]]
+text = "微信公众平台 AppSecret 按季度重置"
+
+[[rules]]
+id = "sys.social-label-qq"
+name = "带标签的 QQ 号"
+category = "privacy"
+severity = "info"
+produces = "social_account"
+confidence = 0.55
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:QQ(?:号|号码)?|qq)(?:是|为|[:：=]|[ \t]+)[ \t]*(?P<value>[1-9][0-9]{4,11})(?:$|[^0-9])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "qq"
+
+[[rules.examples.positive]]
+text = "QQ：3193484176"
+expect = "3193484176"
+expect_normalized = "qq:3193484176"
+
+[[rules.examples.positive]]
+text = "应急群 8782853370 请先联系值班的 QQ号 2213684531"
+expect = "2213684531"
+expect_normalized = "qq:2213684531"
+
+[[rules.examples.negative]]
+text = "QQ 群 8782853370"
+
+[[rules.examples.negative]]
+text = "QQ 音乐 2024 年度报告"
+
+[[rules]]
+id = "sys.social-label-weibo"
+name = "带标签的微博账号"
+category = "privacy"
+severity = "info"
+produces = "social_account"
+confidence = 0.55
+exclude = ['^https?$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:微博|weibo)(?:号|账号|ID|id)?(?:是|为|[:：=]|[ \t]+)[ \t]*(?P<value>[A-Za-z0-9][A-Za-z0-9_-]{3,39})(?:$|[^0-9A-Za-z_:-])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "weibo"
+
+[[rules.examples.positive]]
+text = "官方微博：lanchuan_service94"
+expect = "lanchuan_service94"
+expect_normalized = "weibo:lanchuan_service94"
+[[rules.examples.positive]]
+text = "微博 lanchuan_bank"
+expect = "lanchuan_bank"
+expect_normalized = "weibo:lanchuan_bank"
+
+[[rules.examples.negative]]
+text = "微博热搜：lanchuan_service94"
+
+[[rules.examples.negative]]
+text = "微博 https://weibo.example/lanchuan_service94"
+
+[[rules]]
+id = "sys.social-label-douyin"
+name = "带标签的抖音号"
+category = "privacy"
+severity = "info"
+produces = "social_account"
+confidence = 0.55
+exclude = ['^https?$', '^[0-9]+$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:抖音|douyin|tiktok)(?:号|账号|ID|id)?(?:是|为|[:：=]|[ \t]+)[ \t]*(?P<value>[A-Za-z0-9][A-Za-z0-9_.-]{3,59})(?:$|[^0-9A-Za-z_.:-])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "douyin"
+
+[[rules.examples.positive]]
+text = "官方抖音号：lanchuan_wealth19"
+expect = "lanchuan_wealth19"
+expect_normalized = "douyin:lanchuan_wealth19"
+[[rules.examples.positive]]
+text = "抖音号 lanchuan_bank"
+expect = "lanchuan_bank"
+expect_normalized = "douyin:lanchuan_bank"
+
+[[rules.examples.negative]]
+text = "抖音版 lanchuan_wealth19"
+
+[[rules.examples.negative]]
+text = "tiktok 2024 年度报告"
+
+[[rules]]
+id = "sys.social-label-telegram"
+name = "带标签的 Telegram 账号"
+category = "privacy"
+severity = "info"
+produces = "social_account"
+confidence = 0.5
+exclude = ['^https?$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:telegram|电报|tg号|tg账号|tg id|tg_id)(?:号|账号|ID|id)?(?:是|为|[:：=]|[ \t]+)[ \t]*(?P<value>[A-Za-z][A-Za-z0-9_]{3,63})(?:$|[^0-9A-Za-z_:-])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "namespace"
+value = "telegram"
+
+[[rules.examples.positive]]
+text = "Telegram：lanchuan_ops"
+expect = "lanchuan_ops"
+expect_normalized = "telegram:lanchuan_ops"
+[[rules.examples.positive]]
+text = "tg_id：lanchuan_bank"
+expect = "lanchuan_bank"
+expect_normalized = "telegram:lanchuan_bank"
+
+[[rules.examples.negative]]
+text = "tg bots are listed on the wiki"
+
+[[rules.examples.negative]]
+text = "telegram https://t.example/lanchuan_ops"
+
+# ---------------------------------------------------------------------------
+# 备案号（规范化按原文里的体系关键词推断：ICP、公网安备、软著；电信许可、等备、算备的裸编号现在规范化不了）
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "sys.filing-icp"
+name = "ICP 备案号"
+category = "compliance"
+severity = "info"
+produces = "filing_number"
+confidence = 0.9
+
+# `沪ICP备2023648240号-1`：规范值 `icp:<原文>`（规范化按 ICP 关键词推断体系）。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z])(?P<value>(?:京|津|冀|晋|蒙|辽|吉|黑|沪|苏|浙|皖|闽|赣|鲁|豫|鄂|湘|粤|桂|琼|渝|川|蜀|黔|贵|滇|云|藏|陕|秦|甘|陇|青|宁|新|台|港|澳)ICP备[0-9]{5,10}号(?:-[0-9A-Z]{1,5})?)(?:$|[^0-9A-Za-z])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "网站备案号：沪ICP备2023648240号-1"
+expect = "沪ICP备2023648240号-1"
+expect_normalized = "icp:沪ICP备2023648240号-1"
+
+[[rules.examples.positive]]
+text = "官网京ICP备12345678号已更新"
+expect = "京ICP备12345678号"
+expect_normalized = "icp:京ICP备12345678号"
+
+[[rules.examples.negative]]
+text = "ICP 备案号：12345678"
+
+[[rules.examples.negative]]
+text = "备案号：京ICP备1234号"
+
+[[rules]]
+id = "sys.filing-icp-license"
+name = "ICP 许可证号"
+category = "compliance"
+severity = "info"
+produces = "filing_number"
+confidence = 0.9
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z])(?P<value>(?:京|津|冀|晋|蒙|辽|吉|黑|沪|苏|浙|皖|闽|赣|鲁|豫|鄂|湘|粤|桂|琼|渝|川|蜀|黔|贵|滇|云|藏|陕|秦|甘|陇|青|宁|新|台|港|澳)ICP证(?:[A-Z]{1,3}[0-9]{1,2}-)?[0-9]{5,10}号)(?:$|[^0-9A-Za-z])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "京ICP证030173号（增值电信业务经营许可证）"
+expect = "京ICP证030173号"
+expect_normalized = "icp:京ICP证030173号"
+[[rules.examples.positive]]
+text = "沪ICP证20260001号"
+expect = "沪ICP证20260001号"
+expect_normalized = "icp:沪ICP证20260001号"
+
+[[rules.examples.negative]]
+text = "ICP 证照见附件"
+
+[[rules.examples.negative]]
+text = "ICP 证 030173"
+
+[[rules]]
+id = "sys.filing-psb"
+name = "公安联网备案号"
+category = "compliance"
+severity = "info"
+produces = "filing_number"
+confidence = 0.9
+
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z])(?P<value>(?:京|津|冀|晋|蒙|辽|吉|黑|沪|苏|浙|皖|闽|赣|鲁|豫|鄂|湘|粤|桂|琼|渝|川|蜀|黔|贵|滇|云|藏|陕|秦|甘|陇|青|宁|新|台|港|澳)公网安备[0-9]{10,14}号)(?:$|[^0-9A-Za-z])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "公安联网备案 沪公网安备31010111401158号"
+expect = "沪公网安备31010111401158号"
+expect_normalized = "psb:沪公网安备31010111401158号"
+
+[[rules.examples.positive]]
+text = "京公网安备11010502030001号"
+expect = "京公网安备11010502030001号"
+expect_normalized = "psb:京公网安备11010502030001号"
+
+[[rules.examples.negative]]
+text = "公安备案：31010111401158"
+[[rules.examples.negative]]
+text = "公网安备：31010111401158"
+
+
+[[rules]]
+id = "sys.filing-software"
+name = "软件著作权登记号（软著登字）"
+category = "compliance"
+severity = "info"
+produces = "filing_number"
+confidence = 0.9
+
+# `软著登字第2020SR8278918号`：规范值 `softcopyright:<原文>`。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z\p{Han}])(?P<value>软著登字第[ \t]*[0-9A-Z]{6,16}[ \t]*号)(?:$|[^0-9A-Za-z])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "软著登字第2020SR8278918号"
+expect = "软著登字第2020SR8278918号"
+expect_normalized = "softcopyright:软著登字第2020SR8278918号"
+
+[[rules.examples.positive]]
+text = "证书编号：软著登字第1234567号"
+expect = "软著登字第1234567号"
+expect_normalized = "softcopyright:软著登字第1234567号"
+
+[[rules.examples.negative]]
+text = "软著登记证书 2 份"
+
+[[rules.examples.negative]]
+text = "软著登字第1234号位数不足"

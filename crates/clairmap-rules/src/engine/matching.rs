@@ -6,7 +6,8 @@
 //!    记下每条规则的字面量与必需词在不在块里；另外单独记“下一块开头 `max_len` 字节内有没有字面量”，
 //!    给跨块的匹配用（后缀字面量可能整个落在下一块里）；
 //! 2. 匹配：没有可用字面量的规则每块都跑，有字面量的规则只在字面量出现（且有必需词的规则还要必需词出现）的块上跑，
-//!    键值规则只在键对得上的 `key_value` / `metadata` 块上跑。正则跑在“本块 + 分隔符 + 下一块开头至多 `max_len` 字节”
+//!    键值规则只在键对得上的 `key_value` / `metadata` 块上跑；`qr_code` 块的文本照常跑正则与关键词，认得出的键值形态
+//!    另拆成键值对走键值规则（[`super::qr`]）。正则跑在“本块 + 分隔符 + 下一块开头至多 `max_len` 字节”
 //!    的拼接文本上，起点落在下一块的匹配留给下一块；时限按“块 × 规则”检查。
 //!
 //! 一次命中依次过 `max_len`、`exclude`、掩码、校验器，通过后产出草稿（[`Draft`]）：主提及、`nested` 的子提及、
@@ -20,6 +21,9 @@ use clairmap_contracts::common::Span;
 use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::ontology::{AttributePair, EntityType, MentionPart};
 use clairmap_contracts::rulepack::Validator;
+use regex_automata::Match;
+use regex_automata::meta::{CapturesMatches, FindMatches};
+use regex_automata::util::captures::Captures;
 use sha2::{Digest, Sha256};
 
 use super::compile::nested_rel_name;
@@ -27,9 +31,10 @@ use super::draft::{Draft, Role, ScopeChoice, bare_port, is_mask_char, is_maskabl
 use super::gate::GateHits;
 use super::normalize::{Normalized, has_fullwidth};
 use super::prefilter::{ByteSet, present_bytes};
+use super::qr::{self, QrPair};
 use super::rule::{
-    AttributeSource, CompiledKeywords, CompiledNested, CompiledRegex, CompiledRule,
-    KEYWORD_SHARD_PATTERNS, Matcher,
+    AttributeSource, CompiledKeyValue, CompiledKeywords, CompiledNested, CompiledRegex,
+    CompiledRule, KEYWORD_SHARD_PATTERNS, Matcher, capture, capture_text, first_captures,
 };
 use super::session::FedBlock;
 use super::util::{floor_char_boundary, key_last_segment, key_prefix, trimmed_span};
@@ -164,9 +169,35 @@ fn validator_ok(validators: &[Validator], value: &str) -> bool {
         .all(|validator| validate::check(validator, value))
 }
 
+/// 键值匹配器的键对不对得上：`keys` 与 `key_pattern` 都填了时都要对上。
+/// 对上时返回键路径正则的捕获（没有 `key_pattern` 时里面是 `None`）；对不上时返回 `None`。
+fn key_matches<'r>(key_value: &'r CompiledKeyValue, key: &'r str) -> Option<Option<Captures>> {
+    if !key_value.keys.is_empty() {
+        let last = key_last_segment(key).to_lowercase();
+        if !key_value.keys.contains(&last) {
+            return None;
+        }
+    }
+    Some(match &key_value.key_pattern {
+        Some(regex) => Some(first_captures(regex, key)?),
+        None => None,
+    })
+}
+
+/// 键路径正则的捕获组（区间相对 `key`，取文本也用 `key`：键路径不是块文本的一部分）。
+fn key_groups<'a>(captures: Option<&'a Captures>, key: &'a str) -> Option<Groups<'a, 'a>> {
+    captures.map(|captures| Groups::Captures {
+        captures,
+        text: key,
+    })
+}
+
 /// 一次命里的捕获组：正则解出来的捕获组，或者“抽取值就是整条命中”时的整体区间（没有别的组可取）。
 enum Groups<'a, 't> {
-    Captures(&'a regex::Captures<'t>),
+    Captures {
+        captures: &'a Captures,
+        text: &'t str,
+    },
     Whole {
         text: &'a str,
         start: usize,
@@ -179,7 +210,7 @@ impl Groups<'_, '_> {
     /// 某个组在这次命中里匹配到的文本；这个组没有参加（或没有这个组）时是 `None`。
     fn get(&self, group: usize) -> Option<&str> {
         match self {
-            Groups::Captures(captures) => captures.get(group).map(|m| m.as_str()),
+            Groups::Captures { captures, text } => capture_text(captures, group, text),
             Groups::Whole {
                 text,
                 start,
@@ -192,17 +223,17 @@ impl Groups<'_, '_> {
 
 /// 正则的命中：解了捕获组的，或者只要整条命中区间的（抽取值就是整条命中时）。
 enum RegexHits<'r, 't> {
-    Captures(regex::CaptureMatches<'r, 't>),
-    Whole(regex::Matches<'r, 't>),
+    Captures(CapturesMatches<'r, 't>),
+    Whole(FindMatches<'r, 't>),
 }
 
 impl<'r, 't> Iterator for RegexHits<'r, 't> {
-    type Item = (regex::Match<'t>, Option<regex::Captures<'t>>);
+    type Item = (Match, Option<Captures>);
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             RegexHits::Captures(hits) => hits.next().map(|captures| {
-                let overall = captures.get(0).expect("第 0 组是整个匹配");
+                let overall = capture(&captures, 0).expect("第 0 组是整个匹配");
                 (overall, Some(captures))
             }),
             RegexHits::Whole(hits) => hits.next().map(|overall| (overall, None)),
@@ -481,6 +512,16 @@ impl<'a> UnitRun<'a> {
                         self.run_key_value(rule, k, &ctx_text, shift)?;
                     }
                 }
+            } else if !self.rs.key_value.is_empty() && matches!(block.kind, BlockKind::QrCode) {
+                // 二维码内容认得出的键值形态（WIFI、MECARD、vCard、otpauth）拆成键值对走键值规则（D98 第 6 点）；
+                // 它的文本本身已经按普通块跑过正则与关键词。
+                for pair in qr::split(&block.text) {
+                    for &rule in &self.rs.key_value {
+                        if self.selected(rule) {
+                            self.run_key_value_pair(rule, k, &pair)?;
+                        }
+                    }
+                }
             }
         }
         Ok(self)
@@ -551,14 +592,14 @@ impl<'a> UnitRun<'a> {
                     end: overall.end(),
                     group: value_group,
                 },
-                Groups::Captures,
+                |captures| Groups::Captures { captures, text },
             );
             // 抽取值组是空的（可选组没有参与）时取整个匹配；抽取值整个落在下一块的留给下一块。
             let value = match captures
                 .as_ref()
-                .and_then(|captures| captures.get(value_group))
+                .and_then(|captures| capture(captures, value_group))
             {
-                Some(group) if !group.as_str().is_empty() => group,
+                Some(group) if !group.is_empty() => group,
                 _ => overall,
             };
             if value.start() >= cut {
@@ -587,8 +628,8 @@ impl<'a> UnitRun<'a> {
             for nested in &rule.nested {
                 let Some(group) = captures
                     .as_ref()
-                    .and_then(|captures| captures.get(nested.group))
-                    .filter(|group| !group.as_str().is_empty())
+                    .and_then(|captures| capture(captures, nested.group))
+                    .filter(|group| !group.is_empty())
                 else {
                     continue;
                 };
@@ -688,6 +729,8 @@ impl<'a> UnitRun<'a> {
         Ok(())
     }
 
+    /// 键值规则在 `key_value` / `metadata` 块上的一次匹配：键路径是块的键，值是整块文本
+    /// （写了 `value_pattern` 时是它在块文本上的捕获）。
     fn run_key_value(
         &mut self,
         index: usize,
@@ -705,19 +748,8 @@ impl<'a> UnitRun<'a> {
         let Some(key) = block.key.as_deref() else {
             return Ok(());
         };
-        // `keys` 与 `key_pattern` 都填了时都要对上。
-        if !key_value.keys.is_empty() {
-            let last = key_last_segment(key).to_lowercase();
-            if !key_value.keys.contains(&last) {
-                return Ok(());
-            }
-        }
-        let key_captures = match &key_value.key_pattern {
-            Some(regex) => match regex.captures(key) {
-                Some(captures) => Some(captures),
-                None => return Ok(()),
-            },
-            None => None,
+        let Some(key_captures) = key_matches(key_value, key) else {
+            return Ok(());
         };
         let base = rule.base_confidence();
         match &key_value.value_pattern {
@@ -733,22 +765,17 @@ impl<'a> UnitRun<'a> {
                     raw: value.clone(),
                     value,
                 };
-                let mut confidence = base;
-                if let Some(context) = &rule.context {
-                    let (required_ok, keyword_hit) = context.check(
-                        ctx_text,
-                        span.start as usize + shift,
-                        span.end as usize + shift,
-                        block.text.len() + shift,
-                    );
-                    if !required_ok {
-                        return Ok(());
-                    }
-                    if keyword_hit {
-                        confidence += context.weight;
-                    }
-                }
-                let key_groups = key_captures.as_ref().map(Groups::Captures);
+                let Some(confidence) = self.key_value_confidence(
+                    rule,
+                    ctx_text,
+                    shift + span.start as usize,
+                    shift + span.end as usize,
+                    shift + block.text.len(),
+                    base,
+                ) else {
+                    return Ok(());
+                };
+                let key_groups = key_groups(key_captures.as_ref(), key);
                 self.accept(
                     rule,
                     located,
@@ -760,11 +787,14 @@ impl<'a> UnitRun<'a> {
                 )
             }
             Some(value_regex) => {
-                for captures in value_regex.regex.captures_iter(&block.text) {
-                    let overall = captures.get(0).expect("第 0 组是整个匹配");
+                for captures in value_regex
+                    .regex
+                    .captures_iter(regex_automata::Input::new(&block.text))
+                {
+                    let overall = capture(&captures, 0).expect("第 0 组是整个匹配");
                     let group = value_regex.value_group.unwrap_or(0);
-                    let value = match captures.get(group) {
-                        Some(group) if !group.as_str().is_empty() => group,
+                    let value = match capture(&captures, group) {
+                        Some(group) if !group.is_empty() => group,
                         _ => overall,
                     };
                     let Some(located) = Located::new(
@@ -777,23 +807,21 @@ impl<'a> UnitRun<'a> {
                     ) else {
                         continue;
                     };
-                    let mut confidence = base;
-                    if let Some(context) = &rule.context {
-                        let (required_ok, keyword_hit) = context.check(
-                            ctx_text,
-                            value.start() + shift,
-                            value.end() + shift,
-                            block.text.len() + shift,
-                        );
-                        if !required_ok {
-                            continue;
-                        }
-                        if keyword_hit {
-                            confidence += context.weight;
-                        }
-                    }
-                    let groups = Groups::Captures(&captures);
-                    let key_groups = key_captures.as_ref().map(Groups::Captures);
+                    let Some(confidence) = self.key_value_confidence(
+                        rule,
+                        ctx_text,
+                        shift + value.start(),
+                        shift + value.end(),
+                        shift + block.text.len(),
+                        base,
+                    ) else {
+                        continue;
+                    };
+                    let groups = Groups::Captures {
+                        captures: &captures,
+                        text: &block.text,
+                    };
+                    let key_groups = key_groups(key_captures.as_ref(), key);
                     self.accept(
                         rule,
                         located,
@@ -807,6 +835,120 @@ impl<'a> UnitRun<'a> {
                 Ok(())
             }
         }
+    }
+
+    /// 键值规则在二维码内容拆出的一对键值上的一次匹配（[`super::qr`]；D98 第 6 点）：键路径是 `<形态>.<键>`，
+    /// 提及的区间是这一对的值在块文本里的原文（转义写法原样），交给排除、校验与规范化的是去掉转义之后的值；
+    /// `value_pattern` 对去掉转义的值匹配，抽取值是它的捕获组，区间仍是整对值的原文。上下文窗口就是二维码的整段内容。
+    fn run_key_value_pair(
+        &mut self,
+        index: usize,
+        k: usize,
+        pair: &QrPair,
+    ) -> Result<(), ExtractError> {
+        self.check_deadline()?;
+        let rs = self.rs;
+        let rule = &rs.rules[index];
+        let Matcher::KeyValue(key_value) = &rule.matcher else {
+            return Ok(());
+        };
+        let Some(key_captures) = key_matches(key_value, &pair.key) else {
+            return Ok(());
+        };
+        let block = &self.buffer[k];
+        let raw = &block.text[pair.span.clone()];
+        let span = Span {
+            start: pair.span.start as u32,
+            end: pair.span.end as u32,
+        };
+        let Some(confidence) = self.key_value_confidence(
+            rule,
+            &block.text,
+            pair.span.start,
+            pair.span.end,
+            block.text.len(),
+            rule.base_confidence(),
+        ) else {
+            return Ok(());
+        };
+        let key_groups = key_groups(key_captures.as_ref(), &pair.key);
+        match &key_value.value_pattern {
+            None => {
+                let located = Located {
+                    block: k,
+                    span,
+                    parts: Vec::new(),
+                    raw: raw.to_string(),
+                    value: pair.value.clone(),
+                };
+                self.accept(
+                    rule,
+                    located,
+                    confidence,
+                    None,
+                    key_groups.as_ref(),
+                    &[],
+                    Vec::new(),
+                )
+            }
+            Some(value_regex) => {
+                let text = &pair.value;
+                for captures in value_regex
+                    .regex
+                    .captures_iter(regex_automata::Input::new(text))
+                {
+                    let overall = capture(&captures, 0).expect("第 0 组是整个匹配");
+                    let group = value_regex.value_group.unwrap_or(0);
+                    let value = match capture(&captures, group) {
+                        Some(group) if !group.is_empty() => &text[group.start()..group.end()],
+                        _ => &text[overall.start()..overall.end()],
+                    };
+                    let located = Located {
+                        block: k,
+                        span,
+                        parts: Vec::new(),
+                        raw: raw.to_string(),
+                        value: value.to_string(),
+                    };
+                    let groups = Groups::Captures {
+                        captures: &captures,
+                        text,
+                    };
+                    self.accept(
+                        rule,
+                        located,
+                        confidence,
+                        Some(&groups),
+                        key_groups.as_ref(),
+                        &[],
+                        Vec::new(),
+                    )?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// 键值命中的上下文（必需词与加权词）：必需词不满足时没有置信度（不产出），否则是加权之后的置信度。
+    /// `start`、`end`、`limit` 都在 `ctx_text` 里。
+    fn key_value_confidence(
+        &self,
+        rule: &CompiledRule,
+        ctx_text: &str,
+        start: usize,
+        end: usize,
+        limit: usize,
+        base: f32,
+    ) -> Option<f32> {
+        let Some(context) = rule.context.as_ref() else {
+            return Some(base);
+        };
+        let (required_ok, keyword_hit) = context.check(ctx_text, start, end, limit);
+        required_ok.then_some(if keyword_hit {
+            base + context.weight
+        } else {
+            base
+        })
     }
 
     /// 一次命中过 `max_len`、`exclude`、掩码与校验器后产出草稿：主提及、子提及与同级键的提及。

@@ -1,7 +1,1120 @@
-# 内置规则包（ADR-0039 D96 第 6 点）：Web：网站目录与接口、URL 细分。
-# 步骤 0 的占位内容：零条规则的合法包；规则由 s8-a5 / s8-b1 / s8-b3 填写。
+# 内置规则包（ADR-0039 D96 第 6 点）：网站目录（web_path）与 URL 的细分（url_kind）。
+#
+# 写法约束同 clairmap.system.rules.toml 的头注释（裁决 V2 的 ASCII 写法；值一律为虚构值或文档保留段）。
+#
+# 几个约定：
+# - web_path 的规范值是 `<站点>#<路径>`，站点由引擎从同一行、同一表行或同级键里的 URL、IP、域名绑定（URL 取它的主机与
+#   端口），取不到时是 `?doc:` 作用域。文件系统路径、日期与它的冲突交给降噪（EXT-008），规则里不写死。
+# - 路径按首段分几类（kind：admin、debug、api、static、page），只列确定性强的名字；其余路径靠标签、列表行与扫描工具的输出行
+#   识别。URL 里的路径另有一条规则（站点就是 URL 的主机端口）。
+# - url 的细分（url_kind）各一条规则，置信度高于 net.url（0.65），同一处的提及去重后留下带 url_kind 的那一条；
+#   值的边界与 net.url 相同（同一条 URL 两边的区间一致才会被去重），嵌套（主机端口的 service、userinfo 里的口令）也相同。
+# - 样例核对只跑本条规则（samples.rs），没有别的规则产出的 URL，所以靠绑定站点的规则，样例的 expect_normalized 写 `?doc:` 作用域。
+
 format_version = 1
 id = "clairmap.web"
-name = "内置规则：Web"
+name = "内置规则：网站目录与 URL 细分"
 version = "1.0.0"
-rules = []
+description = "网站目录（后台、调试、接口、静态、脚本页面、备份文件、扫描工具输出、标签与列表行、URL 里的路径）与 URL 的细分（应用商店、公众号文章、网盘分享、短链、推流、下载、接口地址、回调、H5、邀请、深链）。"
+
+# ---------------------------------------------------------------------------
+# 网站目录：按首段分类
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "web.path-admin"
+name = "后台与管理路径"
+category = "web"
+severity = "low"
+produces = "web_path"
+exclude = ['^/(?:usr|opt|var|etc|home|root|bin|sbin|lib|lib64|tmp|proc|sys|dev|boot)/', '^(?i-u:[a-z]:)']
+confidence = 0.6
+max_len = 4096
+validators = ["web_path"]
+
+# 首段是后台、管理控制台的常见名字；前面不能是路径字符（不从更长的路径中间起抽），后面也不能紧跟路径字符。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z_.~%/-])(?P<value>/(?:admin|administrator|admin\.php|manage|manager|management|console|backend|backstage|dashboard|wp-admin|wp-login\.php|phpmyadmin|pma)(?:/[0-9A-Za-z_.~!$&*+@%()-]{1,64}){0,8})(?:$|[^0-9A-Za-z_.~!$&*+@%()-])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "kind"
+value = "admin"
+
+[[rules.examples.positive]]
+text = "后台地址 /admin/login.php 可未授权访问"
+expect = "/admin/login.php"
+expect_normalized = "?doc:doc_sample#/admin/login.php"
+expect_attributes = [{ name = "kind", value = "admin" }]
+
+[[rules.examples.positive]]
+text = "Tomcat 管理页 /manager/html 存在弱口令"
+expect = "/manager/html"
+expect_normalized = "?doc:doc_sample#/manager/html"
+
+[[rules.examples.positive]]
+text = "| /wp-login.php | 200 |"
+expect = "/wp-login.php"
+expect_normalized = "?doc:doc_sample#/wp-login.php"
+
+[[rules.examples.negative]]
+text = "https://www.example.com/admin/index.html（URL 里的路径归 web.path-in-url）"
+
+[[rules.examples.negative]]
+text = "文件 /home/ops/reports/manager.xlsx 已归档"
+
+[[rules.examples.negative]]
+text = "管理员 administrator 账号已禁用"
+
+[[rules]]
+id = "web.path-debug"
+name = "调试与泄露相关路径"
+category = "web"
+severity = "medium"
+produces = "web_path"
+exclude = ['^/(?:usr|opt|var|etc|home|root|bin|sbin|lib|lib64|tmp|proc|sys|dev|boot)/', '^(?i-u:[a-z]:)']
+confidence = 0.65
+max_len = 4096
+validators = ["web_path"]
+
+# Spring Actuator、Druid、Swagger、Jenkins 等调试入口，以及 .git、.env 这类不该出现在站点上的点文件。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z_.~%/-])(?P<value>/(?:actuator|druid|swagger|swagger-ui|swagger-ui\.html|api-docs|v[23]/api-docs|jenkins|nacos|eureka|xxl-job|kibana|grafana|prometheus|solr|elasticsearch|phpinfo|server-status|server-info|(?i-u:web-inf|meta-inf))(?:/[0-9A-Za-z_.~!$&*+@%()-]{1,64}){0,8}|/\.(?:git|svn|hg|env|DS_Store|gitlab-ci\.yml|htaccess|htpasswd|bash_history|ssh|aws|dockerenv)(?:/[0-9A-Za-z_.~!$&*+@%()-]{1,64}){0,8})(?:$|[^0-9A-Za-z_.~!$&*+@%()-])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "kind"
+value = "debug"
+
+[[rules.examples.positive]]
+text = "Spring 监控端点 /actuator/env 泄露配置"
+expect = "/actuator/env"
+expect_normalized = "?doc:doc_sample#/actuator/env"
+expect_attributes = [{ name = "kind", value = "debug" }]
+
+[[rules.examples.positive]]
+text = "数据库连接池监控 /druid/index.html 未授权"
+expect = "/druid/index.html"
+expect_normalized = "?doc:doc_sample#/druid/index.html"
+
+[[rules.examples.positive]]
+text = "站点可下载 /.git/config"
+expect = "/.git/config"
+expect_normalized = "?doc:doc_sample#/.git/config"
+
+[[rules.examples.positive]]
+text = "配置文件 /WEB-INF/web.xml 可读"
+expect = "/WEB-INF/web.xml"
+expect_normalized = "?doc:doc_sample#/WEB-INF/web.xml"
+
+[[rules.examples.negative]]
+text = "环境文件 /home/ops/.envrc 已删除"
+
+[[rules.examples.negative]]
+text = "/usr/share/doc/swagger 下是文档"
+
+[[rules.examples.negative]]
+text = "环境变量 environment 已配置"
+
+[[rules]]
+id = "web.path-api"
+name = "接口路径"
+category = "web"
+severity = "info"
+produces = "web_path"
+exclude = ['^/(?:usr|opt|var|etc|home|root|bin|sbin|lib|lib64|tmp|proc|sys|dev|boot)/', '^(?i-u:[a-z]:)']
+confidence = 0.55
+max_len = 4096
+validators = ["web_path"]
+
+# 首段是 api、rest、graphql、rpc 等接口前缀。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z_.~%/-])(?P<value>/(?:api|apis|rest|graphql|rpc|ajax|services?|ws|websocket)(?:/[0-9A-Za-z_.~!$&*+@%()-]{1,64}){0,8})(?:$|[^0-9A-Za-z_.~!$&*+@%()-])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "kind"
+value = "api"
+
+[[rules.examples.positive]]
+text = "订单接口 /api/v1/order/list 无需鉴权"
+expect = "/api/v1/order/list"
+expect_normalized = "?doc:doc_sample#/api/v1/order/list"
+expect_attributes = [{ name = "kind", value = "api" }]
+
+[[rules.examples.positive]]
+text = "查询端点 /graphql 开放"
+expect = "/graphql"
+expect_normalized = "?doc:doc_sample#/graphql"
+
+[[rules.examples.negative]]
+text = "https://www.example.com/api/v2/users"
+
+[[rules.examples.negative]]
+text = "接口目录 /usr/lib/api 不存在"
+
+[[rules.examples.negative]]
+text = "API 接口清单见附件"
+
+[[rules]]
+id = "web.path-api-nested"
+name = "带应用前缀的接口路径"
+category = "web"
+severity = "info"
+produces = "web_path"
+exclude = ['^/(?:usr|opt|var|etc|home|root|bin|sbin|lib|lib64|tmp|proc|sys|dev|boot)/', '^(?i-u:[a-z]:)']
+confidence = 0.55
+max_len = 4096
+validators = ["web_path"]
+
+# `/应用名/api/…`、`/应用名/rest/…`：网关与微服务常见的带应用前缀的接口。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z_.~%/-])(?P<value>/[0-9A-Za-z_.~-]{1,48}/(?:api|apis|rest|graphql|service)(?:/[0-9A-Za-z_.~!$&*+@%()-]{1,64}){1,8})(?:$|[^0-9A-Za-z_.~!$&*+@%()-])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "kind"
+value = "api"
+
+[[rules.examples.positive]]
+text = "报表导出接口 /lcb-report/api/v2/export/download"
+expect = "/lcb-report/api/v2/export/download"
+expect_normalized = "?doc:doc_sample#/lcb-report/api/v2/export/download"
+expect_attributes = [{ name = "kind", value = "api" }]
+
+[[rules.examples.positive]]
+text = "账户查询 /lcb-core/api/v1/acct/query 越权"
+expect = "/lcb-core/api/v1/acct/query"
+expect_normalized = "?doc:doc_sample#/lcb-core/api/v1/acct/query"
+
+[[rules.examples.negative]]
+text = "https://m.example.com/lcb/api/v1"
+
+[[rules.examples.negative]]
+text = "部署目录 /opt/app/v2/bin"
+
+[[rules]]
+id = "web.path-static"
+name = "静态资源路径"
+category = "web"
+severity = "info"
+produces = "web_path"
+exclude = ['^/(?:usr|opt|var|etc|home|root|bin|sbin|lib|lib64|tmp|proc|sys|dev|boot)/', '^(?i-u:[a-z]:)']
+confidence = 0.5
+max_len = 4096
+validators = ["web_path"]
+
+# 首段是 static、assets、js、css 等静态资源目录，后面至少还有一段。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z_.~%/-])(?P<value>/(?:static|assets|js|css|images|img|fonts|dist|build|public|media|uploads?|res|resources?|cdn)(?:/[0-9A-Za-z_.~!$&*+@%()-]{1,64}){1,8})(?:$|[^0-9A-Za-z_.~!$&*+@%()-])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "kind"
+value = "static"
+
+[[rules.examples.positive]]
+text = "前端资源 /static/js/app.js 加载失败"
+expect = "/static/js/app.js"
+expect_normalized = "?doc:doc_sample#/static/js/app.js"
+expect_attributes = [{ name = "kind", value = "static" }]
+
+[[rules.examples.positive]]
+text = "样式表 /assets/css/main.css"
+expect = "/assets/css/main.css"
+expect_normalized = "?doc:doc_sample#/assets/css/main.css"
+
+[[rules.examples.negative]]
+text = "https://www.example.com/static/logo.png"
+
+[[rules.examples.negative]]
+text = "/usr/local/public 是系统目录"
+
+[[rules.examples.negative]]
+text = "public static void main(String[] args)"
+
+[[rules]]
+id = "web.path-script"
+name = "脚本页面路径"
+category = "web"
+severity = "info"
+produces = "web_path"
+exclude = ['^/(?:usr|opt|var|etc|home|root|bin|sbin|lib|lib64|tmp|proc|sys|dev|boot)/', '^(?i-u:[a-z]:)']
+confidence = 0.5
+max_len = 4096
+validators = ["web_path"]
+
+# 以 php、jsp、asp、do、action 等脚本后缀结尾的路径。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z_.~%/-])(?P<value>/(?:[0-9A-Za-z_.~!$&*+@%()-]{1,64}/)*[0-9A-Za-z_!$&*+,;=:@%()-][0-9A-Za-z_.~!$&*+@%()-]{0,64}\.(?:php[0-9]?|jsp|x?html?|shtml|asp|aspx|ashx|asmx|do|action|cgi|jspa))(?:$|[^0-9A-Za-z_.~!$&*+@%()-])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "kind"
+value = "page"
+
+[[rules.examples.positive]]
+text = "登录页 /login.jsp 可访问"
+expect = "/login.jsp"
+expect_normalized = "?doc:doc_sample#/login.jsp"
+expect_attributes = [{ name = "kind", value = "page" }]
+
+[[rules.examples.positive]]
+text = "公共包含 /include/common.jsp"
+expect = "/include/common.jsp"
+expect_normalized = "?doc:doc_sample#/include/common.jsp"
+
+[[rules.examples.positive]]
+text = "企业邮局 /WXWork/login.aspx"
+expect = "/WXWork/login.aspx"
+expect_normalized = "?doc:doc_sample#/WXWork/login.aspx"
+
+[[rules.examples.negative]]
+text = "日志文件 /var/log/nginx/access.log"
+
+[[rules.examples.negative]]
+text = "https://www.example.com/index.html"
+
+[[rules.examples.negative]]
+text = "接口文档 /docs/readme.md"
+
+[[rules]]
+id = "web.path-backup"
+name = "站点备份与数据库备份文件"
+category = "web"
+severity = "medium"
+produces = "web_path"
+exclude = ['^/(?:usr|opt|var|etc|home|root|bin|sbin|lib|lib64|tmp|proc|sys|dev|boot)/', '^(?i-u:[a-z]:)']
+confidence = 0.6
+max_len = 4096
+validators = ["web_path"]
+
+# www.zip、backup.sql、database.tar.gz 这类备份文件，以及 index.php.bak 这类脚本的备份副本。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z_.~%/-])(?P<value>/(?:[0-9A-Za-z_.~!$&*+@%()-]{1,64}/)*(?:(?:backup|bak|db|database|www|web|site|dump|wwwroot|htdocs)[0-9_-]*\.(?:zip|rar|7z|tar|tgz|sql|gz|bak)|(?:php|jsp|aspx?|html?|js)\.(?:bak|old|swp)))(?:$|[^0-9A-Za-z_.~!$&*+@%()-])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "kind"
+value = "debug"
+
+[[rules.examples.positive]]
+text = "站点根目录可下载 /www.zip"
+expect = "/www.zip"
+expect_normalized = "?doc:doc_sample#/www.zip"
+expect_attributes = [{ name = "kind", value = "debug" }]
+
+[[rules.examples.positive]]
+text = "数据库备份 /backup/database_20240520.sql"
+expect = "/backup/database_20240520.sql"
+expect_normalized = "?doc:doc_sample#/backup/database_20240520.sql"
+
+[[rules.examples.negative]]
+text = "日志打包 /home/ops/logs_20240520.zip"
+
+[[rules.examples.negative]]
+text = "安装包 /opt/install/app.rpm"
+
+# ---------------------------------------------------------------------------
+# 网站目录：标签、列表行、扫描工具的输出
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "web.path-labeled"
+name = "带标签的路径"
+category = "web"
+severity = "info"
+produces = "web_path"
+confidence = 0.5
+max_len = 4096
+validators = ["web_path"]
+
+# `后台地址：/admin/login.php`、`接口路径: /lcb-report/api/v2/…`、`登录入口 /login.jsp`：标签后用冒号、等号或空白接路径。
+# 文件系统路径与它的冲突交给降噪，这里不写死。
+[rules.matcher]
+type = "regex"
+pattern = '(?:(?-u:\b)(?i-u:url|uri|endpoint|route)|路径|接口|目录|页面|路由|后台|入口|链接|地址|站点)(?:[ \t]*[:：=][ \t]*|[ \t]+)["\x27(\[]*(?P<value>/[0-9A-Za-z_.~!$&*+@%()-]{1,64}(?:/[0-9A-Za-z_.~!$&*+@%()-]{1,64}){0,8})(?:$|[^0-9A-Za-z_.~!$&*+@%()-])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "后台地址：/admin/login.php"
+expect = "/admin/login.php"
+expect_normalized = "?doc:doc_sample#/admin/login.php"
+
+[[rules.examples.positive]]
+text = "接口路径: /lcb-report/api/v2/export/download"
+expect = "/lcb-report/api/v2/export/download"
+expect_normalized = "?doc:doc_sample#/lcb-report/api/v2/export/download"
+
+[[rules.examples.positive]]
+text = "登录入口 /login.jsp 可访问"
+expect = "/login.jsp"
+expect_normalized = "?doc:doc_sample#/login.jsp"
+
+[[rules.examples.negative]]
+text = "接口：见附件"
+
+[[rules.examples.negative]]
+text = "路径：C:\\Windows\\System32"
+
+[[rules.examples.negative]]
+text = "访问地址 192.0.2.21:8080"
+
+[[rules]]
+id = "web.path-list-item"
+name = "列表与表格行里的路径"
+category = "web"
+severity = "info"
+produces = "web_path"
+confidence = 0.45
+max_len = 4096
+validators = ["web_path"]
+
+# 一行只有一条路径的项目符号、编号或竖线表格：报告里罗列敏感目录的写法。
+[rules.matcher]
+type = "regex"
+pattern = '(?:\A|\n|\r)[ \t]{0,8}(?:[-*\x{2022}\x{25cf}\x{25aa}][ \t]+|\|(?:[^|\r\n]*\|){1,4}[ \t]*|[0-9]{1,2}[.)][ \t]+)(?P<value>/[0-9A-Za-z_.~!$&*+@%()-]{1,64}(?:/[0-9A-Za-z_.~!$&*+@%()-]{1,64}){0,8})(?:[ \t]*(?:\r?\n|\r|\z)|[ \t]*\|)'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "存在的敏感路径：\n- /actuator/env\n- /druid/index.html\n"
+expect = "/actuator/env"
+expect_normalized = "?doc:doc_sample#/actuator/env"
+
+[[rules.examples.positive]]
+text = "| 编号 | 位置 |\n| 1 | /lcb-core/api/v1/acct/query |\n| 2 | /manager/html |\n"
+expect = "/manager/html"
+expect_normalized = "?doc:doc_sample#/manager/html"
+
+[[rules.examples.negative]]
+text = "- /home/ops/notes/ 是个人目录，不在范围内\n"
+
+[[rules.examples.negative]]
+text = "1. 先确认 /var/www/html 的属主"
+
+[[rules]]
+id = "web.path-scanner-dirsearch"
+name = "dirsearch 输出行里的路径"
+category = "web"
+severity = "low"
+produces = "web_path"
+confidence = 0.7
+max_len = 4096
+validators = ["web_path"]
+
+# `[09:41:15] 200 -   3KB  - /login.jsp`（dirsearch 的默认输出格式）。
+[rules.matcher]
+type = "regex"
+pattern = '\[[0-9]{2}:[0-9]{2}:[0-9]{2}\][ \t]+(?P<status>[1-5][0-9]{2})[ \t]+-[ \t]+[0-9]+[KMG]?B[ \t]+-[ \t]+(?P<value>/[^ \t\r\n]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "status_code"
+group = "status"
+
+[[rules.examples.positive]]
+text = "[09:41:15] 200 -   3KB  - /login.jsp"
+expect = "/login.jsp"
+expect_normalized = "?doc:doc_sample#/login.jsp"
+expect_attributes = [{ name = "status_code", value = "200" }]
+
+[[rules.examples.positive]]
+text = "[09:41:18] 403 -   1KB  - /manager/html"
+expect = "/manager/html"
+expect_normalized = "?doc:doc_sample#/manager/html"
+
+[[rules.examples.negative]]
+text = "[09:41:12] Starting: "
+
+[[rules.examples.negative]]
+text = "2024-05-20 09:41 - 200 - 3KB - /home/ops/reports"
+
+[[rules]]
+id = "web.path-scanner-gobuster"
+name = "gobuster 输出里的路径"
+category = "web"
+severity = "low"
+produces = "web_path"
+confidence = 0.7
+max_len = 4096
+validators = ["web_path"]
+
+# `/admin (Status: 301) [Size: 317]`（gobuster）、`+ /backup (CODE:200|SIZE:…)`（dirb 的路径形式）。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z_.~%/-])(?P<value>/[0-9A-Za-z_.~/-]{1,128})[ \t]+\((?:Status|CODE):[ \t]*(?P<status>[1-5][0-9]{2})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "status_code"
+group = "status"
+
+[[rules.examples.positive]]
+text = "/admin (Status: 301) [Size: 317] [--> http://www.example.com/admin/]"
+expect = "/admin"
+expect_normalized = "?doc:doc_sample#/admin"
+expect_attributes = [{ name = "status_code", value = "301" }]
+
+[[rules.examples.positive]]
+text = "/backup (Status: 200) [Size: 5120]"
+expect = "/backup"
+expect_normalized = "?doc:doc_sample#/backup"
+
+[[rules.examples.negative]]
+text = "/home/ops/reports (Status: 已归档)"
+
+[[rules.examples.negative]]
+text = "状态 /admin 200 OK"
+
+[[rules]]
+id = "web.path-nmap-enum"
+name = "nmap http-enum 输出里的路径"
+category = "web"
+severity = "low"
+produces = "web_path"
+confidence = 0.65
+max_len = 4096
+validators = ["web_path"]
+
+# `|   /admin/: Possible admin folder`、`|_  /manager/html: Tomcat Manager / Application Manager's Page`。
+[rules.matcher]
+type = "regex"
+pattern = '(?:\A|\n)\|[\x20_]{2,}(?P<value>/[0-9A-Za-z_.~/-]{1,128}):[ \t][^\r\n]{0,160}'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "8080/tcp open  http-proxy\n| http-enum:\n|   /admin/: Possible admin folder\n|_  /manager/html: Tomcat Manager / Application Manager\u0027s Page\n"
+expect = "/admin/"
+expect_normalized = "?doc:doc_sample#/admin/"
+
+[[rules.examples.positive]]
+text = "|_  /backup/: Backup folder\n"
+expect = "/backup/"
+expect_normalized = "?doc:doc_sample#/backup/"
+
+[[rules.examples.negative]]
+text = "/admin/: Possible admin folder"
+
+[[rules.examples.negative]]
+text = "| PATH:/usr/bin | SHELL:/bin/bash |"
+
+[[rules]]
+id = "web.path-in-url"
+name = "URL 里的路径"
+category = "web"
+severity = "info"
+produces = "web_path"
+confidence = 0.5
+max_len = 4096
+validators = ["web_path"]
+exclude = ['^/$', '//', '/\.\./', '/\./']
+
+# `http://10.12.5.40:8080/manager/html` 里的 `/manager/html`：站点由引擎从同一行的 URL 绑定（URL 的主机与端口）。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:https?://)(?:[^/ \t\r\n<>"\x27@]+@)?[^/ \t\r\n<>"\x27]+(?P<value>/[0-9A-Za-z_.~!$&*+,;=:@%()/-]{1,256})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "[+] http://10.12.5.40:8080/manager/html poc-yaml-tomcat-manager-weak-password"
+expect = "/manager/html"
+expect_normalized = "?doc:doc_sample#/manager/html"
+
+[[rules.examples.positive]]
+text = "跳转到 https://www.example.com/admin/index.html"
+expect = "/admin/index.html"
+expect_normalized = "?doc:doc_sample#/admin/index.html"
+
+[[rules.examples.negative]]
+text = "首页 https://www.example.com 没有路径"
+
+[[rules.examples.negative]]
+text = "下载 https://www.example.com/#/login 页面"
+
+[[rules.examples.negative]]
+text = "接口 https://www.example.com?tab=1"
+
+# ---------------------------------------------------------------------------
+# URL 的细分（url_kind）
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "web.url-store"
+name = "应用商店页面"
+category = "web"
+severity = "info"
+produces = "url"
+confidence = 0.75
+max_len = 4096
+validators = ["url"]
+
+# Apple App Store、Google Play、华为应用市场、应用宝、小米应用商店的应用页面。
+[rules.matcher]
+type = "regex"
+pattern = '''(?P<value>https?://(?:(?i-u:(?:apps|itunes)\.apple\.com)/(?:[a-z]{2}/)?(?:app/)?[^/ \t\r\n<>"\x27]*/?id[0-9]{5,12}(?:\?[^ \t\r\n<>"\x27，。；、）】]*[0-9A-Za-z/#=_~%-])?|(?i-u:play\.google\.com)/store/apps/details\?id=[A-Za-z0-9_.]+(?:[^ \t\r\n<>"\x27，。；、）】]*[0-9A-Za-z/#=_~%-])?|(?i-u:appgallery\.huawei\.com)/(?:app|#/)[^ \t\r\n<>"\x27，。；、）】]*[0-9A-Za-z]|(?i-u:sj\.qq\.com)/appdetail/[A-Za-z0-9_.]+|(?i-u:app\.mi\.com)/details\?id=[A-Za-z0-9_.]+))'''
+value_group = "value"
+
+[[rules.attributes]]
+name = "url_kind"
+value = "store_listing"
+
+[[rules.examples.positive]]
+text = "iOS 版下载 https://apps.apple.com/cn/app/id1234567890"
+expect = "https://apps.apple.com/cn/app/id1234567890"
+expect_normalized = "https://apps.apple.com/cn/app/id1234567890"
+expect_attributes = [{ name = "url_kind", value = "store_listing" }]
+
+[[rules.examples.positive]]
+text = "安卓版 https://play.google.com/store/apps/details?id=com.example.demoapp"
+expect = "https://play.google.com/store/apps/details?id=com.example.demoapp"
+expect_normalized = "https://play.google.com/store/apps/details?id=com.example.demoapp"
+
+[[rules.examples.positive]]
+text = "应用市场 https://appgallery.huawei.com/app/C1234567890"
+expect = "https://appgallery.huawei.com/app/C1234567890"
+expect_normalized = "https://appgallery.huawei.com/app/C1234567890"
+
+[[rules.examples.negative]]
+text = "官网 https://apps.example.com/cn/app/id1234567890"
+
+[[rules.examples.negative]]
+text = "专辑 https://music.example.com/cn/album/id1234567890"
+
+[[rules]]
+id = "web.url-mp-article"
+name = "公众号文章"
+category = "web"
+severity = "info"
+produces = "url"
+confidence = 0.75
+max_len = 4096
+validators = ["url"]
+
+[rules.matcher]
+type = "regex"
+pattern = '''(?P<value>https?://(?i-u:mp\.weixin\.qq\.com)/s(?:[/?][^ \t\r\n<>"\x27，。；、）】]*[0-9A-Za-z/#=_~%-])?)'''
+value_group = "value"
+
+[[rules.attributes]]
+name = "url_kind"
+value = "mp_article"
+
+[[rules.examples.positive]]
+text = "活动文章 https://mp.weixin.qq.com/s/AbCdEfGh1234"
+expect = "https://mp.weixin.qq.com/s/AbCdEfGh1234"
+expect_normalized = "https://mp.weixin.qq.com/s/AbCdEfGh1234"
+expect_attributes = [{ name = "url_kind", value = "mp_article" }]
+
+[[rules.examples.positive]]
+text = "https://mp.weixin.qq.com/s?__biz=MzA5NzkxMjM4&mid=2652&idx=1&sn=abc"
+expect = "https://mp.weixin.qq.com/s?__biz=MzA5NzkxMjM4&mid=2652&idx=1&sn=abc"
+expect_normalized = "https://mp.weixin.qq.com/s?__biz=MzA5NzkxMjM4&mid=2652&idx=1&sn=abc"
+
+[[rules.examples.negative]]
+text = "公众号平台 https://mp.weixin.qq.com/cgi-bin/home"
+
+[[rules.examples.negative]]
+text = "客服 https://mp.example.com/s/AbCdEfGh1234"
+
+[[rules]]
+id = "web.url-netdisk"
+name = "网盘分享链接"
+category = "web"
+severity = "info"
+produces = "url"
+confidence = 0.75
+max_len = 4096
+validators = ["url"]
+
+[rules.matcher]
+type = "regex"
+pattern = '''(?P<value>https?://(?i-u:pan\.baidu\.com|yun\.baidu\.com|www\.(?:aliyundrive|alipan|123pan)\.com|cloud\.189\.cn|pan\.quark\.cn|pan\.xunlei\.com|share\.weiyun\.com|drive\.uc\.cn)/(?:s|t|share)/[A-Za-z0-9_-]{5,40}(?:\?[^ \t\r\n<>"\x27，。；、）】]*[0-9A-Za-z/#=_~%-])?)'''
+value_group = "value"
+
+[[rules.attributes]]
+name = "url_kind"
+value = "netdisk_share"
+
+[[rules.examples.positive]]
+text = "资料包 https://pan.baidu.com/s/1DemoShareKey 提取码见下"
+expect = "https://pan.baidu.com/s/1DemoShareKey"
+expect_normalized = "https://pan.baidu.com/s/1DemoShareKey"
+expect_attributes = [{ name = "url_kind", value = "netdisk_share" }]
+
+[[rules.examples.positive]]
+text = "https://www.alipan.com/s/abc123xyz 提取码: 1234"
+expect = "https://www.alipan.com/s/abc123xyz"
+expect_normalized = "https://www.alipan.com/s/abc123xyz"
+
+[[rules.examples.negative]]
+text = "官网 https://pan.baidu.com/download"
+
+[[rules.examples.negative]]
+text = "https://www.example.com/s/abc123xyz"
+
+[[rules]]
+id = "web.url-short"
+name = "短链接"
+category = "web"
+severity = "info"
+produces = "url"
+confidence = 0.75
+max_len = 4096
+validators = ["url"]
+
+[rules.matcher]
+type = "regex"
+pattern = '(?P<value>https?://(?i-u:w\.url\.cn|dwz\.cn|url\.cn|t\.cn|suo\.im|sourl\.cn|bit\.ly|tinyurl\.com|is\.gd|t\.co|rb\.gy|cutt\.ly|rebrand\.ly)/[A-Za-z0-9_-]{4,32})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "url_kind"
+value = "short_link"
+
+[[rules.examples.positive]]
+text = "报名入口 https://dwz.cn/AbC123xY"
+expect = "https://dwz.cn/AbC123xY"
+expect_normalized = "https://dwz.cn/AbC123xY"
+expect_attributes = [{ name = "url_kind", value = "short_link" }]
+
+[[rules.examples.positive]]
+text = "详情 https://bit.ly/3demoLink"
+expect = "https://bit.ly/3demoLink"
+expect_normalized = "https://bit.ly/3demoLink"
+
+[[rules.examples.negative]]
+text = "文档 https://www.example.com/short/link"
+
+[[rules.examples.negative]]
+text = "官网 https://dwz.example.com/AbC123xY"
+
+[[rules]]
+id = "web.url-stream"
+name = "推流与取流地址"
+category = "web"
+severity = "info"
+produces = "url"
+confidence = 0.7
+max_len = 4096
+validators = ["url"]
+
+# rtsp、rtmp、srt、webrtc 等流媒体协议；值的边界与嵌套与 net.url 相同（同一处去重后留这一条）。
+[rules.matcher]
+type = "regex"
+pattern = '''(?P<value>(?i-u:rtsps?|rtmps?|srt|webrtc|whip|whep|sips?)://(?:(?P<urluser>[^@/ \t\r\n:]+)(?::(?P<urlpass>[^@/ \t\r\n]+))?@)?(?:(?P<hostport>[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+:[0-9]{1,5})|[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+)(?:/(?:[^ \t\r\n<>"'，。；、）】]*[0-9A-Za-z/#=_~-])?)?)'''
+value_group = "value"
+
+[[rules.nested]]
+type = "service"
+group = "hostport"
+relation = "served_by"
+
+[[rules.nested]]
+type = "credential"
+group = "urlpass"
+relation = "part_of"
+
+[[rules.nested.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.attributes]]
+name = "url_kind"
+value = "stream"
+
+[[rules.examples.positive]]
+text = "取流地址 rtsp://cam_demo:Cam-Demo2026x@example.com:554/Streaming/Channels/101"
+expect = "rtsp://cam_demo:Cam-Demo2026x@example.com:554/Streaming/Channels/101"
+expect_normalized = "rtsp://example.com:554/Streaming/Channels/101"
+expect_attributes = [{ name = "url_kind", value = "stream" }]
+expect_nested = [{ type = "service", value = "example.com:554" }, { type = "credential", value = "Cam-Demo2026x" }]
+
+[[rules.examples.positive]]
+text = "直播推流 rtmp://live.example.com:1935/live/demoStream"
+expect = "rtmp://live.example.com:1935/live/demoStream"
+expect_normalized = "rtmp://live.example.com:1935/live/demoStream"
+expect_nested = [{ type = "service", value = "live.example.com:1935" }]
+
+[[rules.examples.negative]]
+text = "网页 https://www.example.com/live"
+
+[[rules.examples.negative]]
+text = "监控平台 http://cam.example.com:8080/"
+
+[[rules]]
+id = "web.url-stream-hls"
+name = "HLS、DASH 播放列表"
+category = "web"
+severity = "info"
+produces = "url"
+confidence = 0.7
+max_len = 4096
+validators = ["url"]
+exclude = ['\.(?i-u:m3u8|mpd|flv)\.[0-9A-Za-z]']
+
+# 以 .m3u8、.mpd、.flv 结尾（或后带查询串）的 http 地址。
+[rules.matcher]
+type = "regex"
+pattern = '''(?P<value>https?://(?:(?P<urluser>[^@/ \t\r\n:]+)(?::(?P<urlpass>[^@/ \t\r\n]+))?@)?(?:(?P<hostport>[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+:[0-9]{1,5})|[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+)(?:/[^ \t\r\n<>"'，。；、）】?]*\.(?i-u:m3u8|mpd|flv)(?:\.[0-9A-Za-z]{1,8})?(?:\?[^ \t\r\n<>"'，。；、）】]*[0-9A-Za-z/#=_~-])?))(?:$|[^0-9A-Za-z_/%#=?&-])'''
+value_group = "value"
+
+[[rules.nested]]
+type = "service"
+group = "hostport"
+relation = "served_by"
+
+[[rules.nested]]
+type = "credential"
+group = "urlpass"
+relation = "part_of"
+
+[[rules.nested.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.attributes]]
+name = "url_kind"
+value = "stream"
+
+[[rules.examples.positive]]
+text = "回放 https://video.example.com:8443/hls/demo/playlist.m3u8"
+expect = "https://video.example.com:8443/hls/demo/playlist.m3u8"
+expect_normalized = "https://video.example.com:8443/hls/demo/playlist.m3u8"
+expect_attributes = [{ name = "url_kind", value = "stream" }]
+expect_nested = [{ type = "service", value = "video.example.com:8443" }]
+
+[[rules.examples.positive]]
+text = "https://media.example.com/live/demo.flv?token=demo"
+expect = "https://media.example.com/live/demo.flv?token=demo"
+expect_normalized = "https://media.example.com/live/demo.flv?token=*"
+
+[[rules.examples.negative]]
+text = "下载 https://www.example.com/video.mp4"
+
+[[rules.examples.negative]]
+text = "文档 https://www.example.com/playlist.m3u8.txt"
+
+[[rules]]
+id = "web.url-download"
+name = "安装包与压缩包下载地址"
+category = "web"
+severity = "info"
+produces = "url"
+confidence = 0.7
+max_len = 4096
+validators = ["url"]
+
+[rules.matcher]
+type = "regex"
+pattern = '''(?P<value>https?://(?:(?P<urluser>[^@/ \t\r\n:]+)(?::(?P<urlpass>[^@/ \t\r\n]+))?@)?(?:(?P<hostport>[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+:[0-9]{1,5})|[^ \t\r\n<>"'/\\?#@:;,!()\[\]{}，。；、）】]+)(?:/[^ \t\r\n<>"'，。；、）】]*\.(?i-u:apk|ipa|exe|msi|dmg|pkg|zip|rar|7z|tgz|iso|deb|rpm|bin|jar|hap|wgt)(?:\?[^ \t\r\n<>"'，。；、）】]*[0-9A-Za-z/#=_~-])?))'''
+value_group = "value"
+
+[[rules.nested]]
+type = "service"
+group = "hostport"
+relation = "served_by"
+
+[[rules.nested]]
+type = "credential"
+group = "urlpass"
+relation = "part_of"
+
+[[rules.nested.attributes]]
+name = "credential_kind"
+value = "password"
+
+[[rules.attributes]]
+name = "url_kind"
+value = "download"
+
+[[rules.examples.positive]]
+text = "安卓安装包 http://m.example.com:8080/download/demo-app-1.0.apk"
+expect = "http://m.example.com:8080/download/demo-app-1.0.apk"
+expect_normalized = "http://m.example.com:8080/download/demo-app-1.0.apk"
+expect_attributes = [{ name = "url_kind", value = "download" }]
+expect_nested = [{ type = "service", value = "m.example.com:8080" }]
+
+[[rules.examples.positive]]
+text = "固件 https://dl.example.com/firmware/v2/demo-box.zip?ts=1"
+expect = "https://dl.example.com/firmware/v2/demo-box.zip?ts=1"
+expect_normalized = "https://dl.example.com/firmware/v2/demo-box.zip?ts=1"
+
+[[rules.examples.negative]]
+text = "说明 https://dl.example.com/firmware/v2/readme"
+
+[[rules.examples.negative]]
+text = "安装 https://dl.example.com/apk"
+
+[[rules]]
+id = "web.url-api-base"
+name = "接口地址"
+category = "web"
+severity = "info"
+produces = "url"
+confidence = 0.7
+max_len = 4096
+validators = ["url"]
+
+# 主机以 api 开头、主机含 api 段，或路径以 api、rest、graphql、rpc 起头的地址。
+[rules.matcher]
+type = "regex"
+pattern = '''(?P<value>https?://(?:(?i-u:api[0-9-]*\.)[a-z0-9.-]{1,200}(?::[0-9]{1,5})?(?:/(?:[^ \t\r\n<>"'，。；、）】]*[0-9A-Za-z/#=_~-])?)?|[a-z0-9.-]{1,200}\.(?i-u:apis?)\.[a-z]{2,}(?::[0-9]{1,5})?(?:/(?:[^ \t\r\n<>"'，。；、）】]*[0-9A-Za-z/#=_~-])?)?|[^/ \t\r\n<>"'，。；、）【]{1,200}(?::[0-9]{1,5})?/(?:api|apis|rest|graphql|rpc)(?:/[0-9A-Za-z_.~-]+)*(?:(?:[/?:][^ \t\r\n<>"'，。；、）】]*[0-9A-Za-z/#=_~%-])|[/?:])?))(?:$|[^0-9A-Za-z_/%#=?&-])'''
+value_group = "value"
+
+[[rules.attributes]]
+name = "url_kind"
+value = "api_base"
+
+[[rules.examples.positive]]
+text = "网关 https://api.example.com/v1"
+expect = "https://api.example.com/v1"
+expect_normalized = "https://api.example.com/v1"
+expect_attributes = [{ name = "url_kind", value = "api_base" }]
+
+[[rules.examples.positive]]
+text = "开放接口 https://open.example.com/api/v2/order/list"
+expect = "https://open.example.com/api/v2/order/list"
+expect_normalized = "https://open.example.com/api/v2/order/list"
+
+[[rules.examples.positive]]
+text = "测试环境 http://10.12.5.40:8080/rest/health"
+expect = "http://10.12.5.40:8080/rest/health"
+expect_normalized = "http://10.12.5.40:8080/rest/health"
+
+[[rules.examples.negative]]
+text = "官网 https://www.example.com/apiary"
+
+[[rules.examples.negative]]
+text = "文档 https://apidog.example.com/guide"
+
+[[rules]]
+id = "web.url-callback"
+name = "回调与通知地址"
+category = "web"
+severity = "info"
+produces = "url"
+confidence = 0.7
+max_len = 4096
+validators = ["url"]
+
+[rules.matcher]
+type = "regex"
+pattern = '''(?P<value>https?://[^ \t\r\n<>"'，。；、）【]{0,255}(?:/(?:callback|notify|webhook|notifications?)(?:/[^ \t\r\n<>"'，。；、）】]*[0-9A-Za-z/#=_~-])?|[?&](?:redirect_uri|redirect_url|return_url|back_url|response_url|notify_url|callback_url)=[^ \t\r\n<>"'，。；、）】]*[0-9A-Za-z/#=_~-]))(?:$|[^0-9A-Za-z_/%#=?&-])'''
+value_group = "value"
+
+[[rules.attributes]]
+name = "url_kind"
+value = "callback"
+
+[[rules.examples.positive]]
+text = "支付回调 https://pay.example.com/notify/order"
+expect = "https://pay.example.com/notify/order"
+expect_normalized = "https://pay.example.com/notify/order"
+expect_attributes = [{ name = "url_kind", value = "callback" }]
+
+[[rules.examples.positive]]
+text = "登录后跳转到 https://sso.example.com/oauth/callback"
+expect = "https://sso.example.com/oauth/callback"
+expect_normalized = "https://sso.example.com/oauth/callback"
+
+[[rules.examples.negative]]
+text = "回调说明 https://www.example.com/docs/callback-api"
+
+[[rules.examples.negative]]
+text = "通知 https://www.example.com/news"
+
+[[rules]]
+id = "web.url-h5"
+name = "H5 页面"
+category = "web"
+severity = "info"
+produces = "url"
+confidence = 0.7
+max_len = 4096
+validators = ["url"]
+
+[rules.matcher]
+type = "regex"
+pattern = '''(?P<value>https?://(?:h5[0-9-]*\.[a-z0-9.-]{1,200}(?::[0-9]{1,5})?(?:/(?:[^ \t\r\n<>"'，。；、）】]*[0-9A-Za-z/#=_~-])?)?|[a-z0-9.-]{1,200}(?::[0-9]{1,5})?/h5(?:/[^ \t\r\n<>"'，。；、）】]*[0-9A-Za-z/#=_~-])?))(?:$|[^0-9A-Za-z_/%#=?&-])'''
+value_group = "value"
+
+[[rules.attributes]]
+name = "url_kind"
+value = "h5"
+
+[[rules.examples.positive]]
+text = "活动页 https://h5.example.com/2024/demo"
+expect = "https://h5.example.com/2024/demo"
+expect_normalized = "https://h5.example.com/2024/demo"
+expect_attributes = [{ name = "url_kind", value = "h5" }]
+
+[[rules.examples.positive]]
+text = "营销页 https://www.example.com/h5/lottery"
+expect = "https://www.example.com/h5/lottery"
+expect_normalized = "https://www.example.com/h5/lottery"
+
+[[rules.examples.negative]]
+text = "首页 https://www.example.com/h5x"
+
+[[rules.examples.negative]]
+text = "文档 https://www.example.com/docs/html5"
+
+[[rules]]
+id = "web.url-invite"
+name = "邀请链接"
+category = "web"
+severity = "info"
+produces = "url"
+confidence = 0.7
+max_len = 4096
+validators = ["url"]
+
+[rules.matcher]
+type = "regex"
+pattern = '''(?P<value>https?://[^ \t\r\n<>"'，。；、）【]{0,255}(?:/invites?/|/invitations?/|[?&](?:invite_code|inviter|invitation_code|invite)=)[^ \t\r\n<>"'，。；、）】]*[0-9A-Za-z/#=_~-])'''
+value_group = "value"
+
+[[rules.attributes]]
+name = "url_kind"
+value = "invite"
+
+[[rules.examples.positive]]
+text = "团队邀请 https://www.example.com/invite/AbCd12"
+expect = "https://www.example.com/invite/AbCd12"
+expect_normalized = "https://www.example.com/invite/AbCd12"
+expect_attributes = [{ name = "url_kind", value = "invite" }]
+
+[[rules.examples.positive]]
+text = "注册链接 https://www.example.com/signup?invite_code=DEMO2026"
+expect = "https://www.example.com/signup?invite_code=DEMO2026"
+expect_normalized = "https://www.example.com/signup?invite_code=DEMO2026"
+
+[[rules.examples.negative]]
+text = "邀请函 https://www.example.com/invited-users"
+
+[[rules.examples.negative]]
+text = "活动 https://www.example.com/events"
+
+[[rules]]
+id = "web.url-deeplink"
+name = "深链（自定义 scheme）"
+category = "web"
+severity = "info"
+produces = "url"
+confidence = 0.7
+max_len = 4096
+validators = ["url"]
+exclude = ['^(?i-u:https?|ftps?|sftp|rtsp|rtmps?|wss?|opc\.tcp|jdbc|mysql|mariadb|postgres|postgresql|mongodb|rediss?|amqps?|mssql|oracle|clickhouse|tcp|ldaps?|file|blob|data|mailto|tel|javascript|chrome|chrome-extension|moz-extension|s3|gs|abfs|wasb|webdav|svn|git|ssh|scp|smb|cifs|nfs|imap|pop|smtp|urn|xmlns|xlink|doi|geo|ipfs|ws|ftp|sip|sips)://']
+
+# `lanchuanapp://card/apply`、`weixin://dl/business/?t=…`：非 http 的自定义 scheme；net.url 管的协议与连接串协议不在此列。
+[rules.matcher]
+type = "regex"
+pattern = '(?P<value>[a-z][a-z0-9+.-]{1,40}://[^ \t\r\n<>"\x27，。；、）】]*[0-9A-Za-z/#=_~%-])'
+value_group = "value"
+
+[[rules.attributes]]
+name = "url_kind"
+value = "deeplink"
+
+[[rules.examples.positive]]
+text = "深链 lanchuanapp://card/apply?src=push 已在清单里登记"
+expect = "lanchuanapp://card/apply?src=push"
+expect_normalized = "lanchuanapp://card/apply?src=push"
+expect_attributes = [{ name = "url_kind", value = "deeplink" }]
+
+[[rules.examples.positive]]
+text = "小程序跳转 weixin://dl/business/?appid=wx1234567890abcdef"
+expect = "weixin://dl/business/?appid=wx1234567890abcdef"
+expect_normalized = "weixin://dl/business/?appid=wx1234567890abcdef"
+
+[[rules.examples.positive]]
+text = "唤起支付 alipays://platformapi/startapp?appId=2000005678"
+expect = "alipays://platformapi/startapp?appId=2000005678"
+expect_normalized = "alipays://platformapi/startapp?appId=2000005678"
+
+[[rules.examples.negative]]
+text = "下载 https://www.example.com/app.apk"
+
+[[rules.examples.negative]]
+text = "数据库 jdbc:mysql://192.0.2.21:3306/lc_oa"
+
+[[rules.examples.negative]]
+text = "文档 docs/example/index.html"
+
+# ---------------------------------------------------------------------------
+# 二维码里的网址（`qr_code` 块拆出的键值对：MECARD 的 `mecard.URL`、vCard 的 `vcard.URL`；见 rule-pack.md 第 4、6 节）
+# 值整段交给 url 校验器，路径里的括号、中文等 net.url 的正则会截断的字符不受影响。
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "mecard.url"
+name = "MECARD 二维码里的网址"
+category = "web"
+severity = "info"
+produces = "url"
+confidence = 0.65
+max_len = 4096
+validators = ["url"]
+
+[rules.matcher]
+type = "key_value"
+keys = ["url"]
+key_pattern = '^mecard[.]URL$'
+
+[[rules.examples.positive]]
+text = "MECARD:N:Doe,John;URL:https://example.com/x;;"
+expect = "https://example.com/x"
+expect_normalized = "https://example.com/x"
+
+[[rules.examples.positive]]
+text = 'MECARD:N:Doe,John;URL:https://example.com/产品介绍(1).pdf;;'
+expect = "https://example.com/产品介绍(1).pdf"
+# 路径原样保留（规范值不做百分号编码）。
+expect_normalized = "https://example.com/产品介绍(1).pdf"
+
+[[rules.examples.negative]]
+text = "MECARD:N:Doe,John;URL:example.com;;"
+
+[[rules.examples.negative]]
+text = "MECARD:N:Doe,John;TEL:13800138000;;"
+
+[[rules]]
+id = "vcard.url"
+name = "vCard 二维码里的网址"
+category = "web"
+severity = "info"
+produces = "url"
+confidence = 0.65
+max_len = 4096
+validators = ["url"]
+
+[rules.matcher]
+type = "key_value"
+keys = ["url"]
+key_pattern = '^vcard[.]URL$'
+
+[[rules.examples.positive]]
+text = "BEGIN:VCARD\nURL:https://example.com/\nEND:VCARD"
+expect = "https://example.com/"
+expect_normalized = "https://example.com/"
+
+[[rules.examples.positive]]
+text = "BEGIN:VCARD\nitem1.URL;TYPE=work:https://www.example.org/about(us)\nEND:VCARD"
+expect = "https://www.example.org/about(us)"
+expect_normalized = "https://www.example.org/about(us)"
+
+[[rules.examples.negative]]
+text = "BEGIN:VCARD\nURL:www.example.org\nEND:VCARD"
+
+[[rules.examples.negative]]
+text = "BEGIN:VCARD\nEMAIL:john.doe@example.com\nEND:VCARD"
+
+[[rules.examples.negative]]
+text = "url = https://example.com/"

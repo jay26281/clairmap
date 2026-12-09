@@ -1,0 +1,334 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+# 九域通信 · 网管中心 · 核心交换机 core-sw-01（管理地址 10.30.1.5）的 MIB 采集清单 · 2024-05-22 10:20:30
+# snmpwalk -v 2c -c "$COMMUNITY" -On 10.30.1.5 system
+SNMPv2-MIB::sysDescr.0 = STRING: S12700E-8 Embedded Ethernet Switch 512T (VRP V200R005C00)
+SNMPv2-MIB::sysObjectID.0 = OID: SNMPv2-SMI::enterprises.2011.2.23.96
+DISMAN-EVENT-MIB::sysUpTimeInstance = Timeticks: (12123015) 1 day, 9:40:30.15
+SNMPv2-MIB::sysContact.0 = STRING: noc@jiuyu.example
+SNMPv2-MIB::sysName.0 = STRING: core-sw-01
+SNMPv2-MIB::sysLocation.0 = STRING: 机房 A 区 3 排
+SNMPv2-MIB::sysServices.0 = INTEGER: 2
+
+# snmpwalk -v 2c -c "$COMMUNITY" -On 10.30.1.5 interfaces
+IF-MIB::ifNumber.0 = INTEGER: 288
+IF-MIB::ifIndex.1 = INTEGER: 1
+IF-MIB::ifDescr.1 = STRING: GigabitEthernet0/0/1
+IF-MIB::ifType.1 = INTEGER: ethernetCsmacd(6)
+IF-MIB::ifMtu.1 = INTEGER: 1500
+IF-MIB::ifSpeed.1 = Gauge32: 1000000000
+IF-MIB::ifPhysAddress.1 = Hex-STRING: 00 00 5E 00 53 01
+IF-MIB::ifAdminStatus.1 = INTEGER: up(1)
+IF-MIB::ifOperStatus.1 = INTEGER: up(1)
+IF-MIB::ifLastChange.1 = Timeticks: (12123112) 1 day, 9:40:30.16
+IF-MIB::ifInOctets.1 = Counter32: 2418491774
+IF-MIB::ifInUcastPkts.1 = Counter32: 5764202
+IF-MIB::ifInErrors.1 = Counter32: 1
+IF-MIB::ifOutOctets.1 = Counter32: 813292131
+IF-MIB::ifHCInOctets.1 = Counter64: 207461389082
+IF-MIB::ifAlias.1 = STRING: uplink to agg-sw-01
+IF-MIB::ifIndex.2 = INTEGER: 2
+IF-MIB::ifDescr.2 = STRING: GigabitEthernet0/0/2
+IF-MIB::ifType.2 = INTEGER: ethernetCsmacd(6)
+IF-MIB::ifMtu.2 = INTEGER: 1500
+IF-MIB::ifSpeed.2 = Gauge32: 1000000000
+IF-MIB::ifPhysAddress.2 = Hex-STRING: 00 00 5E 00 53 02
+IF-MIB::ifAdminStatus.2 = INTEGER: up(1)
+IF-MIB::ifOperStatus.2 = INTEGER: up(1)
+IF-MIB::ifLastChange.2 = Timeticks: (12123209) 1 day, 9:40:30.17
+IF-MIB::ifInOctets.2 = Counter32: 2417257207
+IF-MIB::ifInUcastPkts.2 = Counter32: 5765402
+IF-MIB::ifInErrors.2 = Counter32: 2
+IF-MIB::ifOutOctets.2 = Counter32: 814279785
+IF-MIB::ifHCInOctets.2 = Counter64: 217461389082
+IF-MIB::ifAlias.2 = STRING: access
+IF-MIB::ifIndex.3 = INTEGER: 3
+IF-MIB::ifDescr.3 = STRING: GigabitEthernet0/0/24
+IF-MIB::ifType.3 = INTEGER: ethernetCsmacd(6)
+IF-MIB::ifMtu.3 = INTEGER: 1500
+IF-MIB::ifSpeed.3 = Gauge32: 10000000000
+IF-MIB::ifPhysAddress.3 = Hex-STRING: 00 00 5E 00 53 03
+IF-MIB::ifAdminStatus.3 = INTEGER: up(1)
+IF-MIB::ifOperStatus.3 = INTEGER: up(1)
+IF-MIB::ifLastChange.3 = Timeticks: (12123306) 1 day, 9:40:30.18
+IF-MIB::ifInOctets.3 = Counter32: 2416022640
+IF-MIB::ifInUcastPkts.3 = Counter32: 5766602
+IF-MIB::ifInErrors.3 = Counter32: 3
+IF-MIB::ifOutOctets.3 = Counter32: 815267439
+IF-MIB::ifHCInOctets.3 = Counter64: 227461389082
+IF-MIB::ifAlias.3 = STRING: access
+IF-MIB::ifIndex.4 = INTEGER: 4
+IF-MIB::ifDescr.4 = STRING: XGigabitEthernet0/0/1
+IF-MIB::ifType.4 = INTEGER: ethernetCsmacd(6)
+IF-MIB::ifMtu.4 = INTEGER: 1500
+IF-MIB::ifSpeed.4 = Gauge32: 1000000000
+IF-MIB::ifPhysAddress.4 = Hex-STRING: 00 00 5E 00 53 04
+IF-MIB::ifAdminStatus.4 = INTEGER: up(1)
+IF-MIB::ifOperStatus.4 = INTEGER: up(1)
+IF-MIB::ifLastChange.4 = Timeticks: (12123403) 1 day, 9:40:30.19
+IF-MIB::ifInOctets.4 = Counter32: 2414788073
+IF-MIB::ifInUcastPkts.4 = Counter32: 5767802
+IF-MIB::ifInErrors.4 = Counter32: 0
+IF-MIB::ifOutOctets.4 = Counter32: 816255093
+IF-MIB::ifHCInOctets.4 = Counter64: 237461389082
+IF-MIB::ifAlias.4 = STRING: uplink to agg-sw-01
+IF-MIB::ifIndex.5 = INTEGER: 5
+IF-MIB::ifDescr.5 = STRING: XGigabitEthernet0/0/2
+IF-MIB::ifType.5 = INTEGER: ethernetCsmacd(6)
+IF-MIB::ifMtu.5 = INTEGER: 1500
+IF-MIB::ifSpeed.5 = Gauge32: 1000000000
+IF-MIB::ifPhysAddress.5 = Hex-STRING: 00 00 5E 00 53 05
+IF-MIB::ifAdminStatus.5 = INTEGER: up(1)
+IF-MIB::ifOperStatus.5 = INTEGER: down(2)
+IF-MIB::ifLastChange.5 = Timeticks: (12123500) 1 day, 9:40:30.20
+IF-MIB::ifInOctets.5 = Counter32: 2413553506
+IF-MIB::ifInUcastPkts.5 = Counter32: 5769002
+IF-MIB::ifInErrors.5 = Counter32: 1
+IF-MIB::ifOutOctets.5 = Counter32: 817242747
+IF-MIB::ifHCInOctets.5 = Counter64: 247461389082
+IF-MIB::ifAlias.5 = STRING: access
+IF-MIB::ifIndex.6 = INTEGER: 6
+IF-MIB::ifDescr.6 = STRING: XGigabitEthernet0/0/3
+IF-MIB::ifType.6 = INTEGER: ethernetCsmacd(6)
+IF-MIB::ifMtu.6 = INTEGER: 1500
+IF-MIB::ifSpeed.6 = Gauge32: 10000000000
+IF-MIB::ifPhysAddress.6 = Hex-STRING: 00 00 5E 00 53 06
+IF-MIB::ifAdminStatus.6 = INTEGER: up(1)
+IF-MIB::ifOperStatus.6 = INTEGER: up(1)
+IF-MIB::ifLastChange.6 = Timeticks: (12123597) 1 day, 9:40:30.21
+IF-MIB::ifInOctets.6 = Counter32: 2412318939
+IF-MIB::ifInUcastPkts.6 = Counter32: 5770202
+IF-MIB::ifInErrors.6 = Counter32: 2
+IF-MIB::ifOutOctets.6 = Counter32: 818230401
+IF-MIB::ifHCInOctets.6 = Counter64: 257461389082
+IF-MIB::ifAlias.6 = STRING: access
+IF-MIB::ifIndex.7 = INTEGER: 7
+IF-MIB::ifDescr.7 = STRING: XGigabitEthernet0/0/4
+IF-MIB::ifType.7 = INTEGER: ethernetCsmacd(6)
+IF-MIB::ifMtu.7 = INTEGER: 1500
+IF-MIB::ifSpeed.7 = Gauge32: 1000000000
+IF-MIB::ifPhysAddress.7 = Hex-STRING: 00 00 5E 00 53 07
+IF-MIB::ifAdminStatus.7 = INTEGER: up(1)
+IF-MIB::ifOperStatus.7 = INTEGER: up(1)
+IF-MIB::ifLastChange.7 = Timeticks: (12123694) 1 day, 9:40:30.22
+IF-MIB::ifInOctets.7 = Counter32: 2411084372
+IF-MIB::ifInUcastPkts.7 = Counter32: 5771402
+IF-MIB::ifInErrors.7 = Counter32: 3
+IF-MIB::ifOutOctets.7 = Counter32: 819218055
+IF-MIB::ifHCInOctets.7 = Counter64: 267461389082
+IF-MIB::ifAlias.7 = STRING: uplink to agg-sw-01
+IF-MIB::ifIndex.8 = INTEGER: 8
+IF-MIB::ifDescr.8 = STRING: Eth-Trunk1
+IF-MIB::ifType.8 = INTEGER: ethernetCsmacd(6)
+IF-MIB::ifMtu.8 = INTEGER: 1500
+IF-MIB::ifSpeed.8 = Gauge32: 1000000000
+IF-MIB::ifPhysAddress.8 = Hex-STRING: 00 00 5E 00 53 08
+IF-MIB::ifAdminStatus.8 = INTEGER: up(1)
+IF-MIB::ifOperStatus.8 = INTEGER: up(1)
+IF-MIB::ifLastChange.8 = Timeticks: (12123791) 1 day, 9:40:30.23
+IF-MIB::ifInOctets.8 = Counter32: 2409849805
+IF-MIB::ifInUcastPkts.8 = Counter32: 5772602
+IF-MIB::ifInErrors.8 = Counter32: 0
+IF-MIB::ifOutOctets.8 = Counter32: 820205709
+IF-MIB::ifHCInOctets.8 = Counter64: 277461389082
+IF-MIB::ifAlias.8 = STRING: access
+IF-MIB::ifIndex.9 = INTEGER: 9
+IF-MIB::ifDescr.9 = STRING: MEth0/0/1
+IF-MIB::ifType.9 = INTEGER: ethernetCsmacd(6)
+IF-MIB::ifMtu.9 = INTEGER: 1500
+IF-MIB::ifSpeed.9 = Gauge32: 10000000000
+IF-MIB::ifPhysAddress.9 = Hex-STRING: 00 00 5E 00 53 09
+IF-MIB::ifAdminStatus.9 = INTEGER: up(1)
+IF-MIB::ifOperStatus.9 = INTEGER: up(1)
+IF-MIB::ifLastChange.9 = Timeticks: (12123888) 1 day, 9:40:30.24
+IF-MIB::ifInOctets.9 = Counter32: 2408615238
+IF-MIB::ifInUcastPkts.9 = Counter32: 5773802
+IF-MIB::ifInErrors.9 = Counter32: 1
+IF-MIB::ifOutOctets.9 = Counter32: 821193363
+IF-MIB::ifHCInOctets.9 = Counter64: 287461389082
+IF-MIB::ifAlias.9 = STRING: access
+IF-MIB::ifIndex.10 = INTEGER: 10
+IF-MIB::ifDescr.10 = STRING: Vlanif10
+IF-MIB::ifType.10 = INTEGER: ethernetCsmacd(6)
+IF-MIB::ifMtu.10 = INTEGER: 1500
+IF-MIB::ifSpeed.10 = Gauge32: 1000000000
+IF-MIB::ifPhysAddress.10 = Hex-STRING: 00 00 5E 00 53 0A
+IF-MIB::ifAdminStatus.10 = INTEGER: up(1)
+IF-MIB::ifOperStatus.10 = INTEGER: down(2)
+IF-MIB::ifLastChange.10 = Timeticks: (12123985) 1 day, 9:40:30.25
+IF-MIB::ifInOctets.10 = Counter32: 2407380671
+IF-MIB::ifInUcastPkts.10 = Counter32: 5775002
+IF-MIB::ifInErrors.10 = Counter32: 2
+IF-MIB::ifOutOctets.10 = Counter32: 822181017
+IF-MIB::ifHCInOctets.10 = Counter64: 297461389082
+IF-MIB::ifAlias.10 = STRING: uplink to agg-sw-01
+IF-MIB::ifIndex.11 = INTEGER: 11
+IF-MIB::ifDescr.11 = STRING: Vlanif20
+IF-MIB::ifType.11 = INTEGER: ethernetCsmacd(6)
+IF-MIB::ifMtu.11 = INTEGER: 1500
+IF-MIB::ifSpeed.11 = Gauge32: 1000000000
+IF-MIB::ifPhysAddress.11 = Hex-STRING: 00 00 5E 00 53 0B
+IF-MIB::ifAdminStatus.11 = INTEGER: up(1)
+IF-MIB::ifOperStatus.11 = INTEGER: up(1)
+IF-MIB::ifLastChange.11 = Timeticks: (12124082) 1 day, 9:40:30.26
+IF-MIB::ifInOctets.11 = Counter32: 2406146104
+IF-MIB::ifInUcastPkts.11 = Counter32: 5776202
+IF-MIB::ifInErrors.11 = Counter32: 3
+IF-MIB::ifOutOctets.11 = Counter32: 823168671
+IF-MIB::ifHCInOctets.11 = Counter64: 307461389082
+IF-MIB::ifAlias.11 = STRING: access
+IF-MIB::ifIndex.12 = INTEGER: 12
+IF-MIB::ifDescr.12 = STRING: Vlanif100
+IF-MIB::ifType.12 = INTEGER: ethernetCsmacd(6)
+IF-MIB::ifMtu.12 = INTEGER: 1500
+IF-MIB::ifSpeed.12 = Gauge32: 10000000000
+IF-MIB::ifPhysAddress.12 = Hex-STRING: 00 00 5E 00 53 0C
+IF-MIB::ifAdminStatus.12 = INTEGER: up(1)
+IF-MIB::ifOperStatus.12 = INTEGER: up(1)
+IF-MIB::ifLastChange.12 = Timeticks: (12124179) 1 day, 9:40:30.27
+IF-MIB::ifInOctets.12 = Counter32: 2404911537
+IF-MIB::ifInUcastPkts.12 = Counter32: 5777402
+IF-MIB::ifInErrors.12 = Counter32: 0
+IF-MIB::ifOutOctets.12 = Counter32: 824156325
+IF-MIB::ifHCInOctets.12 = Counter64: 317461389082
+IF-MIB::ifAlias.12 = STRING: access
+IF-MIB::ifIndex.13 = INTEGER: 13
+IF-MIB::ifDescr.13 = STRING: LoopBack0
+IF-MIB::ifType.13 = INTEGER: ethernetCsmacd(6)
+IF-MIB::ifMtu.13 = INTEGER: 1500
+IF-MIB::ifSpeed.13 = Gauge32: 1000000000
+IF-MIB::ifPhysAddress.13 = Hex-STRING: 00 00 5E 00 53 0D
+IF-MIB::ifAdminStatus.13 = INTEGER: up(1)
+IF-MIB::ifOperStatus.13 = INTEGER: up(1)
+IF-MIB::ifLastChange.13 = Timeticks: (12124276) 1 day, 9:40:30.28
+IF-MIB::ifInOctets.13 = Counter32: 2403676970
+IF-MIB::ifInUcastPkts.13 = Counter32: 5778602
+IF-MIB::ifInErrors.13 = Counter32: 1
+IF-MIB::ifOutOctets.13 = Counter32: 825143979
+IF-MIB::ifHCInOctets.13 = Counter64: 327461389082
+IF-MIB::ifAlias.13 = STRING: uplink to agg-sw-01
+IF-MIB::ifIndex.14 = INTEGER: 14
+IF-MIB::ifDescr.14 = STRING: NULL0
+IF-MIB::ifType.14 = INTEGER: ethernetCsmacd(6)
+IF-MIB::ifMtu.14 = INTEGER: 1500
+IF-MIB::ifSpeed.14 = Gauge32: 1000000000
+IF-MIB::ifPhysAddress.14 = Hex-STRING: 00 00 5E 00 53 0E
+IF-MIB::ifAdminStatus.14 = INTEGER: up(1)
+IF-MIB::ifOperStatus.14 = INTEGER: up(1)
+IF-MIB::ifLastChange.14 = Timeticks: (12124373) 1 day, 9:40:30.29
+IF-MIB::ifInOctets.14 = Counter32: 2402442403
+IF-MIB::ifInUcastPkts.14 = Counter32: 5779802
+IF-MIB::ifInErrors.14 = Counter32: 2
+IF-MIB::ifOutOctets.14 = Counter32: 826131633
+IF-MIB::ifHCInOctets.14 = Counter64: 337461389082
+IF-MIB::ifAlias.14 = STRING: access
+IF-MIB::ifIndex.15 = INTEGER: 15
+IF-MIB::ifDescr.15 = STRING: GigabitEthernet1/0/1
+IF-MIB::ifType.15 = INTEGER: ethernetCsmacd(6)
+IF-MIB::ifMtu.15 = INTEGER: 1500
+IF-MIB::ifSpeed.15 = Gauge32: 10000000000
+IF-MIB::ifPhysAddress.15 = Hex-STRING: 00 00 5E 00 53 0F
+IF-MIB::ifAdminStatus.15 = INTEGER: up(1)
+IF-MIB::ifOperStatus.15 = INTEGER: down(2)
+IF-MIB::ifLastChange.15 = Timeticks: (12124470) 1 day, 9:40:30.30
+IF-MIB::ifInOctets.15 = Counter32: 2401207836
+IF-MIB::ifInUcastPkts.15 = Counter32: 5781002
+IF-MIB::ifInErrors.15 = Counter32: 3
+IF-MIB::ifOutOctets.15 = Counter32: 827119287
+IF-MIB::ifHCInOctets.15 = Counter64: 347461389082
+IF-MIB::ifAlias.15 = STRING: access
+IF-MIB::ifIndex.16 = INTEGER: 16
+IF-MIB::ifDescr.16 = STRING: GigabitEthernet1/0/2
+IF-MIB::ifType.16 = INTEGER: ethernetCsmacd(6)
+IF-MIB::ifMtu.16 = INTEGER: 1500
+IF-MIB::ifSpeed.16 = Gauge32: 1000000000
+IF-MIB::ifPhysAddress.16 = Hex-STRING: 00 00 5E 00 53 10
+IF-MIB::ifAdminStatus.16 = INTEGER: up(1)
+IF-MIB::ifOperStatus.16 = INTEGER: up(1)
+IF-MIB::ifLastChange.16 = Timeticks: (12124567) 1 day, 9:40:30.31
+IF-MIB::ifInOctets.16 = Counter32: 2399973269
+IF-MIB::ifInUcastPkts.16 = Counter32: 5782202
+IF-MIB::ifInErrors.16 = Counter32: 0
+IF-MIB::ifOutOctets.16 = Counter32: 828106941
+IF-MIB::ifHCInOctets.16 = Counter64: 357461389082
+IF-MIB::ifAlias.16 = STRING: uplink to agg-sw-01
+
+# 数字形式的 OID（-On 的输出）
+.1.3.6.1.2.1.1.1.0 = STRING: S12700E-8 Embedded Ethernet Switch 512T
+.1.3.6.1.2.1.1.2.0 = OID: .1.3.6.1.4.1.2011.2.23.96
+.1.3.6.1.2.1.1.3.0 = Timeticks: 12123015
+.1.3.6.1.2.1.1.5.0 = STRING: core-sw-01
+.1.3.6.1.2.1.2.1.0 = INTEGER: 288
+.1.3.6.1.2.1.2.2.1.1.1 = INTEGER: 1
+.1.3.6.1.2.1.2.2.1.2.1 = STRING: GigabitEthernet0/0/1
+.1.3.6.1.2.1.2.2.1.3.1 = INTEGER: 6
+.1.3.6.1.2.1.2.2.1.4.1 = INTEGER: 1500
+.1.3.6.1.2.1.2.2.1.5.1 = Gauge32: 1000000000
+.1.3.6.1.2.1.2.2.1.6.1 = Hex-STRING: 00 00 5E 00 53 01
+.1.3.6.1.2.1.2.2.1.7.1 = INTEGER: 1
+.1.3.6.1.2.1.2.2.1.8.1 = INTEGER: 1
+.1.3.6.1.2.1.2.2.1.9.1 = Timeticks: 12123015
+.1.3.6.1.2.1.2.2.1.10.1 = Counter32: 2419726341
+.1.3.6.1.2.1.2.2.1.13.1 = Counter32: 0
+.1.3.6.1.2.1.2.2.1.16.1 = Counter32: 812304477
+.1.3.6.1.2.1.31.1.1.1.6.1 = Counter64: 197461389082
+.1.3.6.1.2.1.31.1.1.1.15.1 = Gauge32: 1500
+.1.3.6.1.2.1.31.1.1.1.17.1 = OBJECT IDENTIFIER: 0.0 
+.1.3.6.1.2.1.31.1.1.1.18.1 = STRING: uplink to agg-sw-01
+
+# 已加载的 MIB 模块（模块名 (根 OID)）
+RFC1065-MIB (1.3.6.1.2.1.1)
+SNMPv2-MIB (1.3.6.1.6.3.1)
+IF-MIB (1.3.6.1.2.1.2)
+IP-MIB (1.3.6.1.2.1.4)
+ENTITY-MIB (1.3.6.1.2.1.47)
+HOST-RESOURCES-MIB (1.3.6.1.2.1.25)
+BGP4-MIB (1.3.6.1.2.1.15)
+OSPF-MIB (1.3.6.1.2.1.14)
+RMON-MIB (1.3.6.1.2.1.16)
+ETHERLIKE-MIB (1.3.6.1.2.1.10)
+BRIDGE-MIB (1.3.6.1.2.1.17)
+CISCO-ENTITY-EXT-MIB (1.3.6.1.4.1.9.9.91)
+CISCO-ENVMON-MIB (1.3.6.1.4.1.9.9.13)
+CISCO-STACK-MIB (1.3.6.1.4.1.9.5.1)
+CISCO-PRODUCTS-MIB (1.3.6.1.4.1.9.1)
+HUAWEI-ENTITY-EXTENT-MIB (1.3.6.1.4.1.2011.2.23.2)
+HUAWEI-LswINF-MIB (1.3.6.1.4.1.2011.2.23.3)
+HUAWEI-ALARM-MIB (1.3.6.1.4.1.2011.2.31)
+HUAWEI-Lldp-MIB (1.3.6.1.4.1.2011.2.23.7)
+HUAWEI-STACK-MIB (1.3.6.1.4.1.2011.2.23.10)
+NET-SNMP-EXTEND-MIB (1.3.6.1.4.1.8072.1.3)
+NET-SNMP-MIB (1.3.6.1.4.1.8072.3.2)
+UCD-SNMP-MIB (1.3.6.1.4.1.2021)
+UTM-SNMP-MIB (1.3.6.1.4.1.9.6.1.101)
+ZTE-ENTITY-EXT-MIB (1.3.6.1.4.1.3902.1.3.12)
+F5-BIGIP-COMMON-MIB (1.3.6.1.4.1.3375.2.1)
+
+# 采集时使用的告警 OID（厂商私有）
+1.3.6.1.4.1.2011.2.31.128.1.1.2.2.2  hwIfMonitorCrcErrorRising
+1.3.6.1.4.1.2011.2.31.14.1.1.1.2      hwOpticalInvalid
+1.3.6.1.4.1.2011.2.23.15.2.1.2        hwStackMemberOffline
+1.3.6.1.6.3.1.1.5.3                   linkDown
+1.3.6.1.6.3.1.1.5.4                   linkUp
+1.3.6.1.4.1.9.9.43.2.0.1              ccmEventRaised
+
+# MAC 地址表（节选；RFC 7042 的文档地址段）
+Vlan     MAC Address       Type        Ports                Aging Time
+20       00:00:5e:00:53:01 dynamic     GE0/0/1             300
+20       00:00:5e:00:53:02 dynamic     GE0/0/2             300
+30       00:00:5e:00:53:03 dynamic     XGE0/0/1            300
+30       00:00:5e:00:53:04 dynamic     Eth-Trunk1           300
+100      00:00:5e:00:53:05 static      Vlanif100           -
+Total entries displayed: 5
+
+# 版本与运行时间
+VRP (R) software, Version 5.170 (S12700E V200R005C00SPC500)
+uptime is 12 days, 3:30:15
+Last reboot time : 2024-05-10 06:50:15
+Time since last status change: 23:59:59
+Start time of the task: 12:30
+Next scheduled task: 23:59
+
+# 采集任务的校验和（sha256sum）
+2ad09af8eff4f1766093785f02d9f39bc60de1d806d4708a38a6915fd902b526  mib-core-sw-01-20240522.txt
+1bfe017febbd515e036a0bd00a691d45ce7d4775124c59b941026984bf5d00dc *mib-agg-sw-01-20240522.txt
+345283ff37980f709a7d1068953cdab9b17c11ea023d14470eb3e6720fa79bfe  mib-acc-sw-01-20240522.txt

@@ -249,6 +249,8 @@ fn request(scope: ExtractScope) -> ExtractRequest {
         doc_timeout: Duration::from_secs(60),
         max_mentions: 200_000,
         interrupt: None,
+        yara_max_mb: 16,
+        sandbox: None,
     }
 }
 

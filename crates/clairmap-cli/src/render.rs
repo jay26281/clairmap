@@ -35,8 +35,9 @@ use clairmap_contracts::project::{
     ProjectStateResult, ProjectStatus, ProjectSummary, ProjectUseResult,
 };
 use clairmap_contracts::rule_cmd::{
-    MatcherKind, PackIssue, PackOrigin, RuleCheckReport, RuleDetail, RuleImportResult, RuleList,
-    RuleTestResult, RuleToggleResult, SampleFailure, SampleFailureKind, SampleReport,
+    DictImportResult, DictList, DictRemoveResult, DictScope, MatcherKind, PackIssue, PackIssueCode,
+    PackOrigin, RuleCheckReport, RuleDetail, RuleImportResult, RuleList, RuleTestResult,
+    RuleToggleResult, SampleFailure, SampleFailureKind, SampleReport,
 };
 use clairmap_contracts::system::{
     ClientInfo, DoctorFinding, DoctorReport, FileInfo, FindingLevel, InitReport, InitStatus,
@@ -228,6 +229,21 @@ pub(crate) const RENDERERS: &[(&str, Renderer)] = &[
     ("rule.disable", |data| {
         serde_json::from_value(data.clone())
             .map(|result: RuleToggleResult| rule_toggle(&result))
+            .ok()
+    }),
+    ("dict.list", |data| {
+        serde_json::from_value(data.clone())
+            .map(|list: DictList| dict_list(&list))
+            .ok()
+    }),
+    ("dict.import", |data| {
+        serde_json::from_value(data.clone())
+            .map(|result: DictImportResult| dict_import(&result))
+            .ok()
+    }),
+    ("dict.remove", |data| {
+        serde_json::from_value(data.clone())
+            .map(|result: DictRemoveResult| dict_remove(&result))
             .ok()
     }),
     ("password.add", |data| {
@@ -2764,6 +2780,11 @@ fn rule_check(report: &RuleCheckReport) -> String {
 
 fn issue_text(issue: &PackIssue) -> String {
     let mut text = code_of!(issue.code);
+    // 预算用完是包级的问题（不带规则 ID）：光有代码看不懂，补一句。32 MiB 是规则引擎给用户包的编译结果预算
+    // （`clairmap-rules` 的 `LoadLimits::USER.max_compiled_bytes`；适配层不依赖规则 crate，改限额时同步这里）。
+    if issue.code == PackIssueCode::PackOverBudget {
+        text.push_str("（正则编译内存合计超过 32 MiB 的预算，整包不加载；编译在所列字段处停止）");
+    }
     if let Some(rule) = &issue.rule {
         text.push_str(&format!("，规则 {}", safe_display(rule)));
     }
@@ -2788,7 +2809,7 @@ fn rule_import(result: &RuleImportResult) -> String {
         if pack.enabled {
             "；已启用"
         } else {
-            "；样例没有全部通过，已导入但停用"
+            "；样例没有全部通过或 YARA 规则编译失败，已导入但停用"
         }
     );
     if let Some(replaced) = &result.replaced {
@@ -2797,6 +2818,98 @@ fn rule_import(result: &RuleImportResult) -> String {
     out.push('\n');
     out.push_str(&rule_check(&result.report));
     out
+}
+
+/// `dict list` 的文本输出：同一 ID 只列生效的那一版。
+fn dict_list(list: &DictList) -> String {
+    let mut out = String::new();
+    if list.items.is_empty() {
+        out.push_str("没有词典。\n");
+        return out;
+    }
+    out.push_str(&format!("共 {} 个生效的词典：\n", list.items.len()));
+    out.push_str("  词典 ID  用途  版本  层级  签名  状态  词条\n");
+    for dict in &list.items {
+        out.push_str(&format!(
+            "  {}  {}  {}  {}  {}  {}  {}\n",
+            safe_display(&dict.id),
+            dict_kind_label(dict.kind),
+            safe_display(&dict.version),
+            dict_scope_label(dict.scope),
+            if dict.signed {
+                "已签名"
+            } else {
+                "未签名"
+            },
+            if dict.enabled { "启用" } else { "停用" },
+            dict.entries
+        ));
+    }
+    out.push_str("  （同一 ID 在两层都有时，版本高的一层生效；版本相同时项目层生效）\n");
+    out
+}
+
+fn dict_kind_label(kind: clairmap_contracts::dictionary::DictionaryKind) -> &'static str {
+    use clairmap_contracts::dictionary::DictionaryKind as Kind;
+    match kind {
+        Kind::Keywords => "关键词",
+        Kind::ProductAlias => "产品别名",
+        Kind::WeakPassword => "弱口令",
+        Kind::SensitivePath => "敏感路径",
+        Kind::Region => "地区",
+        Kind::PublicSuffix => "公共后缀",
+        Kind::InternalSuffix => "内网后缀",
+        Kind::PlatformOwned => "平台自有域名",
+        Kind::Threat => "威胁对象",
+        Kind::Exclusion => "排除表",
+    }
+}
+
+fn dict_scope_label(scope: DictScope) -> &'static str {
+    match scope {
+        DictScope::Builtin => "内置",
+        DictScope::Global => "全局",
+        DictScope::Project => "项目",
+    }
+}
+
+/// `dict import` 的文本输出。告警只有代码与位置。
+fn dict_import(result: &DictImportResult) -> String {
+    let dict = &result.dict;
+    let mut out = format!(
+        "已导入词典 {}（{}；{}；词条 {} 条；{}；{}{}）\n",
+        safe_display(&dict.id),
+        safe_display(&dict.version),
+        dict_scope_label(dict.scope),
+        dict.entries,
+        if dict.signed {
+            "已签名"
+        } else {
+            "未签名"
+        },
+        if dict.enabled { "已启用" } else { "停用" },
+        if let Some(replaced) = &result.replaced {
+            format!("；覆盖了旧版本 {}", safe_display(replaced))
+        } else {
+            String::new()
+        }
+    );
+    for issue in &result.warnings {
+        out.push_str(&format!("  告警：{}\n", issue_text(issue)));
+    }
+    out.push_str(
+        "  词典只产出匹配键与合并建议，不进提及 ID 与规范值；抽取过的项目按新指纹重抽后才会用上\n",
+    );
+    out
+}
+
+/// `dict remove` 的文本输出。词典 ID 来自用户输入，经转义。
+fn dict_remove(result: &DictRemoveResult) -> String {
+    if result.removed {
+        format!("已删除词典 {}\n", safe_display(&result.id))
+    } else {
+        format!("词典 {} 不在这一层，没有删除\n", safe_display(&result.id))
+    }
 }
 
 /// `rule enable` / `rule disable` 的文本输出。目标来自用户输入，经转义。
@@ -4515,6 +4628,114 @@ mod tests {
         // 空列表。
         let shown = text("rule.list", &serde_json::json!({ "packs": [] }));
         assert_eq!(shown, "还没有规则包。\n");
+    }
+
+    // REQ: EXT-004（预算用完的包级问题在 `rule check` 的文本里要看得懂：合计超过多少、整包不加载、从哪个字段起）
+    #[test]
+    fn ext_004_rule_check_text_explains_pack_over_budget() {
+        let data = serde_json::json!({
+            "pack_id": "example.heavy",
+            "version": "1.0.0",
+            "ok": false,
+            "signed": false,
+            "ungated_rules": [],
+            "errors": [
+                {"code": "regex_too_big", "rule": "r0000", "field": "rules[0].matcher.pattern"},
+                {"code": "pack_over_budget", "field": "rules[64].matcher.pattern"}
+            ],
+            "warnings": [],
+            "samples": {"passed": 0, "failed": []}
+        });
+        let shown = text("rule.check", &data);
+        assert_eq!(
+            shown,
+            "规则包 example.heavy 1.0.0：不通过（2 个错误）\n\
+             签名：未签名（只提示，不影响使用；clairmap. 前缀需要有效签名）\n\
+             \x20 错误：regex_too_big，规则 r0000，字段 rules[0].matcher.pattern\n\
+             \x20 错误：pack_over_budget（正则编译内存合计超过 32 MiB 的预算，整包不加载；编译在所列字段处停止），字段 rules[64].matcher.pattern\n\
+             样例：通过 0，失败 0\n"
+        );
+    }
+
+    // REQ: EXT-013（dict list / import / remove 的文本输出：用途、版本、层级、签名、词条数与告警的位置；不含词条）
+    #[test]
+    fn ext_013_dict_text_lists_scope_and_version() {
+        let data = serde_json::json!({
+            "items": [
+                {
+                    "id": "clairmap.weak-password",
+                    "name": "内置弱口令",
+                    "kind": "weak_password",
+                    "version": "1.0.0",
+                    "scope": "builtin",
+                    "entries": 1995,
+                    "enabled": true,
+                    "signed": true
+                },
+                {
+                    "id": "example.accounts",
+                    "name": "账号词",
+                    "kind": "keywords",
+                    "version": "1.1.0",
+                    "scope": "project",
+                    "entries": 2,
+                    "enabled": false,
+                    "signed": false
+                }
+            ]
+        });
+        let shown = text("dict.list", &data);
+        assert_eq!(
+            shown,
+            "共 2 个生效的词典：\n  词典 ID  用途  版本  层级  签名  状态  词条\n  \
+             clairmap.weak-password  弱口令  1.0.0  内置  已签名  启用  1995\n  \
+             example.accounts  关键词  1.1.0  项目  未签名  停用  2\n  \
+             （同一 ID 在两层都有时，版本高的一层生效；版本相同时项目层生效）\n"
+        );
+        assert_eq!(
+            text("dict.list", &serde_json::json!({ "items": [] })),
+            "没有词典。\n"
+        );
+        let shown = text(
+            "dict.import",
+            &serde_json::json!({
+                "dict": {
+                    "id": "example.accounts",
+                    "name": "账号词",
+                    "kind": "keywords",
+                    "version": "2.0.0",
+                    "scope": "global",
+                    "entries": 3,
+                    "enabled": true,
+                    "signed": false
+                },
+                "replaced": "1.0.0",
+                "warnings": [
+                    { "code": "unknown_attribute_value", "rule": "example.accounts", "field": "entries[1].attributes[0].value" }
+                ]
+            }),
+        );
+        assert!(
+            shown.starts_with(
+                "已导入词典 example.accounts（2.0.0；全局；词条 3 条；未签名；已启用；覆盖了旧版本 1.0.0）\n  \
+                 告警：unknown_attribute_value，规则 example.accounts，字段 entries[1].attributes[0].value\n"
+            ),
+            "{shown}"
+        );
+        assert_eq!(
+            text(
+                "dict.remove",
+                &serde_json::json!({ "id": "example.accounts", "removed": true })
+            ),
+            "已删除词典 example.accounts\n"
+        );
+        assert_eq!(
+            text(
+                "dict.remove",
+                &serde_json::json!({ "id": "example.nothere", "removed": false })
+            ),
+            "词典 example.nothere 不在这一层，没有删除\n"
+        );
     }
 
     // REQ: EXT-002（import 的解析摘要末尾多一行自动接续的抽取；不可用时说明原因）

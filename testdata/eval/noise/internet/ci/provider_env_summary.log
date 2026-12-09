@@ -1,0 +1,9 @@
+# 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA
+2024-05-24 09:23:01 INFO profile=tencent-sandbox provider configuration loaded in offline mode
+2024-05-24 09:23:01 INFO checkpoint=batch-open request_id=05e18764104b24f923e2408225e85663 Tencent SecretKey lookup deferred to live adapter
+2024-05-24 09:23:04 INFO manifest=regions.json md5=fa0893d4daf1772027267ee1d6513aad; config secret_key is redacted in the diagnostics view
+2024-05-24 09:23:05 WARN env_cache: SecretKey field not exported to child; cache_key=X07US5IvcaftyfYHjiInSZNLQngT8gLk cache_status=miss
+2024-05-24 09:23:06 INFO password policy loaded; traceId=b5f652446d0052bb23cbeec3af615b7a copied from previous retry envelope
+2024-05-24 09:23:07 INFO restored checkpoint failed; correlation_id: vuo1dqxnaPVGEF7hAvUcRUBtsu2vWdBT stale=v1 accepted=v2
+2024-05-24 09:23:08 INFO manifest snapshot restored; manifest.json and retry.yaml both matched stored checksum
+2024-05-24 09:23:11 INFO no requests sent, no credentials serialized, exit status=0

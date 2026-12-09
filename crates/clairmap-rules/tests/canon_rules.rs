@@ -187,10 +187,10 @@ fn ext_007_url_default_port_userinfo_fragment_secret_query() {
         canon(EntityType::Url, "https://example.com/?api_key=x&q=1"),
         Ok("https://example.com/?api_key=*&q=1".into())
     );
-    // 跟踪参数不是秘密查询键，规范值保留（ontology.md 的 url 规则没有「删跟踪参数」）。
+    // 跟踪参数删掉，删光之后不带 `?`（ontology.md 2.2 的 url 行）。
     assert_eq!(
         canon(EntityType::Url, "https://example.com/?utm_source=x"),
-        Ok("https://example.com/?utm_source=x".into())
+        Ok("https://example.com/".into())
     );
     assert_eq!(
         canon(EntityType::Url, "https://example.com/a/./b/../c//"),
@@ -203,6 +203,162 @@ fn ext_007_url_default_port_userinfo_fragment_secret_query() {
     assert_eq!(
         canon(EntityType::Url, "jdbc:mysql://x/y"),
         Err(CanonError::Invalid)
+    );
+}
+
+#[test]
+fn ext_007_url_hash_starts_the_fragment_even_inside_userinfo() {
+    // 按 WHATWG URL 的解析，`#` 一定是片段的起点，userinfo 里也不能出现没有转义的 `#`：
+    // `https://user:pa#ss@example.com/` 的授权部分是 `user:pa`（主机 user、端口 pa），端口不是数字，整个值不合法；
+    // 规范化不为此迁就（公开语料里口令含 `#` 的写法要在规则层处理，见 s8-b5 的报告）。写成 %23 的才是合法 URL。
+    assert_eq!(
+        canon(EntityType::Url, "https://user:pa#ss@example.com/"),
+        Err(CanonError::Invalid)
+    );
+    assert_eq!(
+        canon(EntityType::Url, "https://user:pa%23ss@example.com/"),
+        Ok("https://example.com/".into())
+    );
+    // `#` 之后的部分整段是片段，不再看里面的 `@` 与 `/`。
+    assert_eq!(
+        canon(EntityType::Url, "https://example.com/a#ss@example.com/x"),
+        Ok("https://example.com/a".into())
+    );
+    assert_eq!(
+        canon(EntityType::Url, "https://example.com/?a=1#&utm_source=x"),
+        Ok("https://example.com/?a=1".into())
+    );
+}
+
+#[test]
+fn ext_007_url_tracking_parameters_are_removed() {
+    // 跟踪参数表（2.6）：utm_ 开头、spm、fbclid、gclid；键不分 ASCII 大小写（与秘密查询键同一口径），顺序不变。
+    assert_eq!(
+        canon(
+            EntityType::Url,
+            "https://example.com/p?utm_source=newsletter&id=42&utm_medium=email&fbclid=abc"
+        ),
+        Ok("https://example.com/p?id=42".into())
+    );
+    assert_eq!(
+        canon(
+            EntityType::Url,
+            "https://example.com/p?UTM_Source=x&SPM=a&FbClId=b&gclid=c"
+        ),
+        Ok("https://example.com/p".into()),
+        "全是跟踪参数时去掉 ?"
+    );
+    assert_eq!(
+        canon(
+            EntityType::Url,
+            "https://example.com/p?token=T&spm=a&utm_id=b"
+        ),
+        Ok("https://example.com/p?token=*".into()),
+        "跟踪参数与秘密查询键同时出现"
+    );
+    assert_eq!(
+        canon(EntityType::Url, "https://example.com/p?utm_source=a#frag"),
+        Ok("https://example.com/p".into())
+    );
+    assert_eq!(
+        canon(
+            EntityType::Url,
+            "https://example.com/p?&&utm_source=a&&id=1&"
+        ),
+        Ok("https://example.com/p?id=1".into()),
+        "空段照旧跳过"
+    );
+    assert_eq!(
+        canon(EntityType::Url, "https://example.com/p?utm_source"),
+        Ok("https://example.com/p".into()),
+        "没有 = 的跟踪参数"
+    );
+    // 不是跟踪参数的相近写法保留。
+    assert_eq!(
+        canon(
+            EntityType::Url,
+            "https://example.com/p?utmsource=x&xutm_source=1&spmx=2"
+        ),
+        Ok("https://example.com/p?utmsource=x&xutm_source=1&spmx=2".into())
+    );
+    // 站点键只看协议、主机、端口与路径，不受影响。
+    assert_eq!(
+        site_key("https://example.com/p?utm_source=x"),
+        Ok("example.com".into())
+    );
+}
+
+#[test]
+fn ext_007_domain_labels_with_edge_hyphens_are_invalid() {
+    // 标签首尾是连字符的不是合法域名（V13 的收紧；UTS-46 的 CheckHyphens 仍为 false）。
+    for raw in [
+        "-bad-.example",
+        "-example.com",
+        "example-.com",
+        "a.-b.c",
+        "a.b-.c",
+        "example.-",
+        "-.example",
+        "*.example-.com",
+        "-例え.jp",
+        "例え-.jp",
+    ] {
+        assert_eq!(
+            canon(EntityType::Domain, raw),
+            Err(CanonError::Invalid),
+            "{raw:?}"
+        );
+    }
+    // 中间的连字符、xn-- 标签、第 3、4 位是连字符的标签照常（后者是 CheckHyphens = false 的本意）。
+    assert_eq!(
+        canon(EntityType::Domain, "a-b.example"),
+        Ok("a-b.example".into())
+    );
+    assert_eq!(
+        canon(EntityType::Domain, "ab--cd.example"),
+        Ok("ab--cd.example".into())
+    );
+    assert_eq!(
+        canon(EntityType::Domain, "xn--bcher-kva.example"),
+        Ok("xn--bcher-kva.example".into())
+    );
+    assert_eq!(
+        canon(EntityType::Domain, "XN--R8JZ45G.JP"),
+        Ok("xn--r8jz45g.jp".into())
+    );
+    // A 标签解码后仍以 xn-- 开头的（嵌套的 A 标签）不合法。
+    assert_eq!(
+        canon(EntityType::Domain, "xn--xn---epa.example"),
+        Err(CanonError::Invalid)
+    );
+    assert_eq!(
+        canon(EntityType::Domain, "xn--xn--a--gua.pt"),
+        Err(CanonError::Invalid)
+    );
+    // 主机键、校验器与规范值是同一套规则。
+    assert_eq!(host_key("-bad-.example"), Err(CanonError::Invalid));
+    assert_eq!(host_key("xn--r8jz45g.jp"), Ok("xn--r8jz45g.jp".into()));
+    assert!(
+        !clairmap_rules::validate::check(
+            &clairmap_contracts::rulepack::Validator::Domain,
+            "-bad-.example"
+        ),
+        "校验器与规范值是同一套规则"
+    );
+    // 公开的 UTS-46 一步：选项同上，长度不在这里查。
+    assert_eq!(
+        clairmap_rules::canon::idna_to_ascii("-b.example"),
+        Err(CanonError::Invalid)
+    );
+    assert_eq!(
+        clairmap_rules::canon::idna_to_ascii("例え.jp"),
+        Ok("xn--r8jz45g.jp".into())
+    );
+    assert_eq!(clairmap_rules::canon::idna_to_ascii(""), Ok(String::new()));
+    assert_eq!(
+        clairmap_rules::canon::idna_to_ascii(&format!("{}.x", "a".repeat(64))),
+        Ok(format!("{}.x", "a".repeat(64))),
+        "VerifyDnsLength = false：长度由 canonical_domain 查"
     );
 }
 

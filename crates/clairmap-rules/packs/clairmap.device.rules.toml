@@ -1,7 +1,1282 @@
-# 内置规则包（ADR-0039 D96 第 6 点）：设备：网络设备本地账号口令、SNMP 团体字。
-# 步骤 0 的占位内容：零条规则的合法包；规则由 s8-a5 / s8-b1 / s8-b3 填写。
+# 内置规则包（ADR-0039 D96 第 6 点）：网络设备配置里的本地账号、口令与 SNMP 团体字（EXT-006）。
+#
+# 写法约束同 clairmap.system.rules.toml 的头注释（裁决 V2 的 ASCII 写法；值一律为虚构值）。
+#
+# 几个约定：
+# - 设备配置（思科 IOS、华为 / 华三 VRP 与 Comware、锐捷、飞塔、瞻博网络）由纯文本解析器按行组切块，规则都是行内或带上下文门的正则，
+#   行首用 `(?:\A|\n|\r)` 锚定；口令值只取一行内不含空白的串（`[!-~]`）。
+# - 口令哈希（思科 type 5 / 8 / 9、华为不可逆加密、bcrypt、md5crypt 等）由 clairmap.credential 的 cred.hash-* 规则产出 password_hash，
+#   思科 type 7 与 ASA 的 ENC 形态由 cred.cisco-type7、cred.cisco-enc 产出；本包的明文规则用 exclude 排除这些形态，避免同一处两条提及。
+#   思科 type 4（`secret 4 $SHA$…`）没有对应的规范化函数，暂不产出（见 s8-b1 报告）。
+# - 账号（account）的系统标识：配置里没有同一行的 IP / 域名时是 `?doc:` 作用域；主机名（`hostname` / `sysname` 行）现在做不了账号的系统标识。
+# - 设备上本机验证的登录口令（本地账号、enable / super、line 与设备自带服务的用户口令）记为 `credential_kind = device_local`；
+#   共享密钥、SNMP 团体字、预共享密钥各按词表里的种类。
+
 format_version = 1
 id = "clairmap.device"
-name = "内置规则：设备"
+name = "内置规则：网络设备配置"
 version = "1.0.0"
-rules = []
+description = "思科、华为 / 华三、锐捷、飞塔、瞻博网络配置里的本地账号、明文口令、SNMP 团体字与 SNMPv3 认证 / 加密口令、AAA 与路由协议共享密钥、IKE 预共享密钥。"
+
+# ---------------------------------------------------------------------------
+# 本地账号
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "dev.username-account"
+name = "思科 / 锐捷的本地账号"
+category = "identity"
+severity = "info"
+produces = "account"
+confidence = 0.7
+exclude = ['^(?i:or|and|name|is|was|the|your|my|in|to|for|of|on|with|at|by|from)$']
+
+# `username admin secret 5 …`、`username ops privilege 15 password 0 …`、`username demo nopassword`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:username)[ \t]+(?P<value>[A-Za-z0-9_.@-]{1,64})(?:[ \t]+privilege[ \t]+[0-9]{1,2})?(?:[ \t]+(?:secret|password|\$[0-9]+\$|role)[ \t]+[!-~]|[ \t]+nopassword(?:[ \t]*\r?\n|[ \t]*\r|[ \t]*\z|[ \t]+))'
+value_group = "value"
+
+[[rules.attributes]]
+name = "account_kind"
+value = "network_device"
+
+[[rules.examples.positive]]
+text = "username netadmin privilege 15 secret 5 $1$demo$demoHashValueHere"
+expect = "netadmin"
+expect_normalized = "?doc:doc_sample#netadmin"
+expect_attributes = [{ name = "account_kind", value = "network_device" }]
+
+[[rules.examples.positive]]
+text = "username ops password 0 DemoOps2026"
+expect = "ops"
+expect_normalized = "?doc:doc_sample#ops"
+
+[[rules.examples.negative]]
+text = "username varchar(64) NOT NULL"
+
+[[rules.examples.negative]]
+text = "username or password is incorrect"
+
+[[rules]]
+id = "dev.local-user-account"
+name = "华为 / 华三的本地账号"
+category = "identity"
+severity = "info"
+produces = "account"
+confidence = 0.65
+exclude = ['^(?i:password|service-type|privilege|level|idle-cut|access-limit|state|ftp-directory|radius|tacacs|authorization-csv|batch)$']
+
+# `local-user admin password cipher …`、`local-user ops service-type ssh`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:local-user[ \t]+)(?P<value>[A-Za-z0-9_.@-]{1,64})(?:[ \t]+[!-~]|\r?\n|\r|\z)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "account_kind"
+value = "network_device"
+
+[[rules.examples.positive]]
+text = "local-user netadmin password irreversible-cipher $1$demo$demoHashValueHere"
+expect = "netadmin"
+expect_normalized = "?doc:doc_sample#netadmin"
+
+[[rules.examples.positive]]
+text = "local-user ops service-type ssh http"
+expect = "ops"
+expect_normalized = "?doc:doc_sample#ops"
+
+[[rules.examples.negative]]
+text = "local-user password complexity-check"
+[[rules.examples.negative]]
+text = "local-user 管理员 idle-cut 10"
+
+[[rules]]
+id = "dev.ssh-user-account"
+name = "华为的 SSH 用户"
+category = "identity"
+severity = "info"
+produces = "account"
+confidence = 0.55
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:ssh[ \t]+user[ \t]+)(?P<value>[A-Za-z0-9_.@-]{1,64})(?:[ \t]+[a-z-]|\r?\n|\r|\z)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "account_kind"
+value = "network_device"
+
+[[rules.examples.positive]]
+text = "ssh user netadmin authentication-type password"
+expect = "netadmin"
+expect_normalized = "?doc:doc_sample#netadmin"
+
+[[rules.examples.positive]]
+text = "ssh user ops service-type stelnet"
+expect = "ops"
+expect_normalized = "?doc:doc_sample#ops"
+
+[[rules.examples.negative]]
+text = "ssh user@192.0.2.1 登录失败"
+
+[[rules.examples.negative]]
+text = "ssh users should use keys"
+
+[[rules]]
+id = "dev.ftp-username"
+name = "思科的 FTP 账号"
+category = "identity"
+severity = "info"
+produces = "account"
+confidence = 0.6
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:ip[ \t]+ftp[ \t]+username[ \t]+)(?P<value>[A-Za-z0-9_.@-]{1,64})(?:\r?\n|\r|\z|[ \t]+)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "account_kind"
+value = "ftp"
+
+[[rules.examples.positive]]
+text = "ip ftp username backup"
+expect = "backup"
+expect_normalized = "?doc:doc_sample#backup"
+expect_attributes = [{ name = "account_kind", value = "ftp" }]
+
+[[rules.examples.positive]]
+text = "ip ftp username image"
+expect = "image"
+expect_normalized = "?doc:doc_sample#image"
+
+[[rules.examples.negative]]
+text = "ip ftp server enable"
+[[rules.examples.negative]]
+text = "ip ftp username"
+
+
+[[rules]]
+id = "dev.snmp-user-account"
+name = "SNMPv3 用户"
+category = "identity"
+severity = "info"
+produces = "account"
+confidence = 0.5
+
+# 思科 `snmp-server user monitor group v3 auth …`、华为 `snmp-agent usm-user v3 monitor group authentication-mode …`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:(?:snmp-server[ \t]+user|snmp-agent[ \t]+usm-user[ \t]+v3)[ \t]+)(?P<value>[A-Za-z0-9_.-]{1,64})[ \t]+[!-~]+[ \t]+(?:v3[ \t]+|authentication-mode|privacy-mode)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "account_kind"
+value = "network_device"
+
+[[rules.examples.positive]]
+text = "snmp-server user monitor monitor-group v3 auth sha DemoAuth2026"
+expect = "monitor"
+expect_normalized = "?doc:doc_sample#monitor"
+
+[[rules.examples.positive]]
+text = "snmp-agent usm-user v3 monitor monitor-group authentication-mode sha2-256 cipher DemoAuth2026"
+expect = "monitor"
+expect_normalized = "?doc:doc_sample#monitor"
+
+[[rules.examples.negative]]
+text = "snmp-server user monitor v3"
+[[rules.examples.negative]]
+text = "snmp-server view monitor-view included 1.3.6.1"
+
+
+[[rules]]
+id = "dev.snmp-contact"
+name = "SNMP 联系人"
+category = "identity"
+severity = "info"
+produces = "person"
+confidence = 0.45
+exclude = ['@', '^(?i:phone|tel|email|e-mail|none|n/a|-)$']
+
+# `snmp-server contact 张三`、`snmp-agent sys-info contact 李四`：配置里固定格式的联系人字段。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:snmp-server[ \t]+contact[ \t]+|snmp-agent[ \t]+sys-info[ \t]+contact[ \t]+)(?P<value>[\p{Han}A-Za-z][^0-9@()\r\n]{0,31})'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "snmp-server contact 张伟"
+expect = "张伟"
+
+[[rules.examples.positive]]
+text = "snmp-agent sys-info contact 网络运维组"
+expect = "网络运维组"
+
+[[rules.examples.negative]]
+text = "snmp-server location Building-3"
+
+[[rules.examples.negative]]
+text = "snmp-server contact 18900001111"
+
+# ---------------------------------------------------------------------------
+# 本地账号口令（明文）
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "dev.username-password"
+name = "思科 / 锐捷的本地账号明文口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.7
+exclude = ['^[0-9]$', '^\$', '^%\^%#', '^ENC$', '^\*+$']
+
+# `username ops password 0 DemoOps2026`、`username ops secret DemoOps2026`：类型号 0 或没写类型号才是明文；
+# 4 / 5 / 6 / 7 / 8 / 9 后面是哈希或 type 7，交给 clairmap.credential 的规则。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:username[ \t]+[A-Za-z0-9_.@-]{1,64}[ \t]+(?:privilege[ \t]+[0-9]{1,2}[ \t]+)?(?:secret|password)[ \t]+(?:0[ \t]+)?)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "device_local"
+
+[[rules.examples.positive]]
+text = "username ops password 0 DemoOps2026"
+expect = "DemoOps2026"
+expect_normalized = "DemoOps2026"
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
+
+[[rules.examples.positive]]
+text = "username netadmin privilege 15 secret DemoAdmin2026"
+expect = "DemoAdmin2026"
+expect_normalized = "DemoAdmin2026"
+
+[[rules.examples.negative]]
+text = "username netadmin privilege 15 secret 5 $1$demo$demoHashValueHere"
+
+[[rules.examples.negative]]
+text = "username ops password 7 095F4104111D00585E56"
+
+[[rules]]
+id = "dev.local-user-password"
+name = "华为 / 华三的本地账号口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^\$', '^%\^%#', '^(?:simple|cipher|irreversible-cipher|plain)$', '^[A-Za-z0-9+/=]{32,}$']
+
+# `local-user admin password simple DemoAdmin2026`（华三 simple 是明文）、`local-user ops password cipher DemoOps2026`
+# （华为的 cipher 是存储形式，输入时可以是明文）；`irreversible-cipher` 与带 `%^%#`、`$` 的形态是哈希或加密，交给 cred 的规则。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:local-user[ \t]+[A-Za-z0-9_.@-]{1,64}[ \t]+password[ \t]+(?:irreversible-cipher|simple|cipher|plain)?[ \t]*)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "device_local"
+
+[[rules.examples.positive]]
+text = "local-user admin password simple DemoAdmin2026"
+expect = "DemoAdmin2026"
+expect_normalized = "DemoAdmin2026"
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
+
+[[rules.examples.positive]]
+text = "local-user ops password cipher DemoOps2026"
+expect = "DemoOps2026"
+expect_normalized = "DemoOps2026"
+
+[[rules.examples.negative]]
+text = "local-user admin password irreversible-cipher $1$demo$demoHashValueHere"
+
+[[rules.examples.negative]]
+text = "local-user admin password cipher %^%#demoEncryptedValue%^%#"
+
+[[rules]]
+id = "dev.set-auth-password"
+name = "线路认证口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^\$', '^%\^%#', '^(?:simple|cipher|hash)$', '^[A-Za-z0-9+/=]{32,}$']
+
+# 华三 / 华为 `set authentication password simple DemoLine2026`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:set[ \t]+authentication[ \t]+password[ \t]+(?:simple|cipher|hash)?[ \t]*)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "device_local"
+
+[[rules.examples.positive]]
+text = " set authentication password simple DemoLine2026"
+expect = "DemoLine2026"
+expect_normalized = "DemoLine2026"
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
+
+[[rules.examples.positive]]
+text = "set authentication password cipher DemoLine2026"
+expect = "DemoLine2026"
+expect_normalized = "DemoLine2026"
+
+[[rules.examples.negative]]
+text = " set authentication password hash 12345678901234567890123456789012"
+[[rules.examples.negative]]
+text = "set authentication password"
+
+
+[[rules]]
+id = "dev.super-password"
+name = "华为的 super 提权口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^\$', '^%\^%#', '^(?:simple|cipher|plain)$', '^[A-Za-z0-9+/=]{32,}$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:super[ \t]+password(?:[ \t]+level[ \t]+[0-9]{1,2})?[ \t]+(?:cipher|simple|plain)?[ \t]*)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "device_local"
+
+[[rules.examples.positive]]
+text = " super password level 3 cipher DemoSuper2026"
+expect = "DemoSuper2026"
+expect_normalized = "DemoSuper2026"
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
+
+[[rules.examples.positive]]
+text = "super password simple DemoSuper2026"
+expect = "DemoSuper2026"
+expect_normalized = "DemoSuper2026"
+
+[[rules.examples.negative]]
+text = "super password level 3 cipher %^%#demoEncryptedValue%^%#"
+[[rules.examples.negative]]
+text = "super password"
+
+
+[[rules]]
+id = "dev.enable-password"
+name = "思科 / 锐捷的 enable 明文口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.7
+exclude = ['^[0-9]$', '^\$', '^[0-9A-Fa-f]{4,}$', '^\*+$', '^ENC$']
+
+# `enable password DemoEnable2026`、`enable secret 0 DemoEnable2026`；type 4 / 5 / 7 / 8 / 9 交给 cred 的规则。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:enable[ \t]+(?:password|secret)[ \t]+(?:0[ \t]+)?)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "device_local"
+
+[[rules.examples.positive]]
+text = "enable password DemoEnable2026"
+expect = "DemoEnable2026"
+expect_normalized = "DemoEnable2026"
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
+
+[[rules.examples.positive]]
+text = "enable secret 0 DemoSecret2026"
+expect = "DemoSecret2026"
+expect_normalized = "DemoSecret2026"
+
+[[rules.examples.negative]]
+text = "enable secret 5 $1$demo$demoHashValueHere"
+
+[[rules.examples.negative]]
+text = "enable password 7 095F4104111D00585E56"
+
+[[rules]]
+id = "dev.line-password"
+name = "线路口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.55
+exclude = ['^[0-9]$', '^\$', '^[0-9A-Fa-f]{4,}$', '^\*+$']
+
+# 思科 / 锐捷线路模式下的 `password DemoLine2026`：行首是 password，同一块里有 line console / vty / aux。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:(?:\A|\n|\r)[ \t]*password[ \t]+(?:0[ \t]+)?)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[rules.context]
+required = ["line", "console", "vty", "aux"]
+window = 160
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "device_local"
+
+[[rules.examples.positive]]
+text = "line console 0\n password DemoConsole2026\n login\nline vty 0 4\n password DemoVty2026\n"
+expect = "DemoConsole2026"
+expect_normalized = "DemoConsole2026"
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
+
+[[rules.examples.positive]]
+text = "line aux 0\n password DemoAux2026"
+expect = "DemoAux2026"
+expect_normalized = "DemoAux2026"
+
+[[rules.examples.negative]]
+text = "username admin password 0 DemoAdmin2026\nservice password-encryption\n"
+
+[[rules.examples.negative]]
+text = "line vty 0 4\n password 7 095F4104111D00585E56\n"
+
+[[rules]]
+id = "dev.ssh-user-password"
+name = "华为 SSH 用户的口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+exclude = ['^\$', '^%\^%#', '^(?:simple|cipher|plain)$', '^[A-Za-z0-9+/=]{32,}$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:ssh[ \t]+user[ \t]+[!-~]{1,64}[ \t]+password[ \t]+(?:cipher|plain|simple)?[ \t]*)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "device_local"
+
+[[rules.examples.positive]]
+text = "ssh user netadmin password cipher DemoSsh2026"
+expect = "DemoSsh2026"
+expect_normalized = "DemoSsh2026"
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
+
+[[rules.examples.positive]]
+text = "ssh user ops password DemoSsh2026"
+expect = "DemoSsh2026"
+expect_normalized = "DemoSsh2026"
+
+[[rules.examples.negative]]
+text = "ssh user netadmin authentication-type password"
+[[rules.examples.negative]]
+text = "ssh user netadmin password"
+
+
+[[rules]]
+id = "dev.http-user-password"
+name = "华为 Web 管理用户的口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+exclude = ['^\$', '^%\^%#', '^(?:simple|cipher|plain)$', '^[A-Za-z0-9+/=]{32,}$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:http[ \t]+user[ \t]+[!-~]{1,64}[ \t]+password[ \t]+(?:cipher|plain|simple)?[ \t]*)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "device_local"
+
+[[rules.examples.positive]]
+text = "http user webadmin password cipher DemoWeb2026"
+expect = "DemoWeb2026"
+expect_normalized = "DemoWeb2026"
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
+
+[[rules.examples.positive]]
+text = "http user webadmin password DemoWeb2026"
+expect = "DemoWeb2026"
+expect_normalized = "DemoWeb2026"
+
+[[rules.examples.negative]]
+text = "http user webadmin idle-timeout 30"
+[[rules.examples.negative]]
+text = "http user webadmin password"
+
+
+[[rules]]
+id = "dev.ftp-password"
+name = "思科的 FTP 口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^[0-9]$', '^\$', '^[0-9A-Fa-f]{4,}$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:ip[ \t]+ftp[ \t]+password[ \t]+(?:0[ \t]+)?)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "device_local"
+
+[[rules.examples.positive]]
+text = "ip ftp password DemoFtp2026"
+expect = "DemoFtp2026"
+expect_normalized = "DemoFtp2026"
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
+
+[[rules.examples.positive]]
+text = "ip ftp password 0 DemoFtp2026"
+expect = "DemoFtp2026"
+expect_normalized = "DemoFtp2026"
+
+[[rules.examples.negative]]
+text = "ip ftp password 7 095F4104111D00585E56"
+[[rules.examples.negative]]
+text = "ip ftp password"
+
+
+[[rules]]
+id = "dev.ppp-password"
+name = "PPP 认证口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^[0-9]$', '^\$', '^[0-9A-Fa-f]{4,}$']
+
+# 思科 `ppp chap password …`、`ppp pap sent-username U password …`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:ppp[ \t]+(?:chap[ \t]+password|pap[ \t]+sent-username[ \t]+[!-~]{1,64}[ \t]+password)[ \t]+(?:0[ \t]+)?)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "device_local"
+
+[[rules.examples.positive]]
+text = " ppp chap password DemoPpp2026"
+expect = "DemoPpp2026"
+expect_normalized = "DemoPpp2026"
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
+
+[[rules.examples.positive]]
+text = " ppp pap sent-username branch01 password DemoPap2026"
+expect = "DemoPap2026"
+expect_normalized = "DemoPap2026"
+
+[[rules.examples.negative]]
+text = " ppp chap hostname branch01"
+[[rules.examples.negative]]
+text = "ppp chap password"
+
+
+[[rules]]
+id = "dev.fortigate-passwd"
+name = "飞塔本地用户的口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+exclude = ['^ENC$', '^\*+$', '^\$']
+
+# 飞塔 `config user local` 下的 `set passwd …`；`set passwd ENC …` 由 cred.cisco-enc 产出。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:set[ \t]+passwd[ \t]+)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "device_local"
+
+[[rules.examples.positive]]
+text = "config user local\nedit \"admin\"\nset passwd DemoFgt2026\nnext\nend"
+expect = "DemoFgt2026"
+expect_normalized = "DemoFgt2026"
+expect_attributes = [{ name = "credential_kind", value = "device_local" }]
+
+[[rules.examples.positive]]
+text = "set passwd DemoUser2026"
+expect = "DemoUser2026"
+expect_normalized = "DemoUser2026"
+
+[[rules.examples.negative]]
+text = "set passwd ENC demoEncryptedValue"
+
+[[rules.examples.negative]]
+text = "set type password"
+
+# ---------------------------------------------------------------------------
+# SNMP
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "dev.snmp-community"
+name = "华为 / 华三的 SNMP 团体字"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.75
+exclude = ['^(?:read|write|ro|rw|acl|view)$']
+
+# `snmp-agent community read DemoReadOnly`、`snmp-agent community write DemoReadWrite`、华三 `snmp-agent community DemoRo`。
+# cred.snmp-community-cisco 把 community 后的第一个词当值，华为 / 华三写法里的 read / write 由本包的规则纠正。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:snmp-agent[ \t]+community[ \t]+(?:read[ \t]+|write[ \t]+)?)(?P<value>[!-~]{3,64})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "snmp_community"
+
+[[rules.examples.positive]]
+text = "snmp-agent community read DemoReadOnly"
+expect = "DemoReadOnly"
+expect_normalized = "DemoReadOnly"
+expect_attributes = [{ name = "credential_kind", value = "snmp_community" }]
+
+[[rules.examples.positive]]
+text = "snmp-agent community write DemoReadWrite acl 2001"
+expect = "DemoReadWrite"
+expect_normalized = "DemoReadWrite"
+
+[[rules.examples.negative]]
+text = "snmp-agent community read"
+
+[[rules.examples.negative]]
+text = "snmp-agent sys-info version v3"
+
+[[rules]]
+id = "dev.snmp-host-community"
+name = "SNMP trap 主机行的团体字"
+category = "credential"
+severity = "medium"
+produces = "credential"
+confidence = 0.6
+exclude = ['^(?:version|traps|informs|vrf|port|public|private)$']
+
+# 思科 `snmp-server host 192.0.2.10 version 2c DemoTrap`、`snmp-server host 192.0.2.10 traps DemoTrap`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:snmp-server[ \t]+host[ \t]+[!-~]+(?:[ \t]+(?:traps|informs))*(?:[ \t]+version[ \t]+(?:1|2c))?[ \t]+)(?P<value>[!-~]{3,64})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "snmp_community"
+
+[[rules.examples.positive]]
+text = "snmp-server host 192.0.2.10 version 2c DemoTrap"
+expect = "DemoTrap"
+expect_normalized = "DemoTrap"
+expect_attributes = [{ name = "credential_kind", value = "snmp_community" }]
+
+[[rules.examples.positive]]
+text = "snmp-server host 192.0.2.10 traps DemoTrap2"
+expect = "DemoTrap2"
+expect_normalized = "DemoTrap2"
+
+[[rules.examples.negative]]
+text = "snmp-server host 192.0.2.10 version 3 priv monitor"
+
+[[rules.examples.negative]]
+text = "snmp-server host 192.0.2.10"
+
+[[rules]]
+id = "dev.snmp-juniper-community"
+name = "瞻博网络的 SNMP 团体字"
+category = "credential"
+severity = "medium"
+produces = "credential"
+confidence = 0.6
+
+# 瞻博网络 `community DemoReadOnly {`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:community[ \t]+)(?P<value>[!-~]{3,64})[ \t\r\n]*\{'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "snmp_community"
+
+[[rules.examples.positive]]
+text = "community DemoReadOnly {\n    authorization read-only;\n}"
+expect = "DemoReadOnly"
+expect_normalized = "DemoReadOnly"
+expect_attributes = [{ name = "credential_kind", value = "snmp_community" }]
+
+[[rules.examples.positive]]
+text = "community DemoReadWrite {"
+expect = "DemoReadWrite"
+expect_normalized = "DemoReadWrite"
+
+[[rules.examples.negative]]
+text = "community read-only"
+
+[[rules.examples.negative]]
+text = "snmp-server community DemoRo RO"
+
+[[rules]]
+id = "dev.snmpv3-auth"
+name = "思科 SNMPv3 认证口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+
+# `snmp-server user monitor monitor-group v3 auth sha DemoAuth2026`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:snmp-server[ \t]+user[ \t]+[!-~]+[ \t]+[!-~]+[ \t]+v3[ \t]+(?:encrypted[ \t]+)?auth[ \t]+(?:md5|sha[0-9]*|none)[ \t]+)(?P<value>[!-~]{3,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "passphrase"
+
+[[rules.examples.positive]]
+text = "snmp-server user monitor monitor-group v3 auth sha DemoAuth2026"
+expect = "DemoAuth2026"
+expect_normalized = "DemoAuth2026"
+expect_attributes = [{ name = "credential_kind", value = "passphrase" }]
+
+[[rules.examples.positive]]
+text = "snmp-server user monitor monitor-group v3 encrypted auth md5 DemoAuth2026 priv des DemoPriv2026"
+expect = "DemoAuth2026"
+expect_normalized = "DemoAuth2026"
+
+[[rules.examples.negative]]
+text = "snmp-server user monitor monitor-group v3 auth none"
+[[rules.examples.negative]]
+text = "snmp-server user monitor monitor-group v3 auth sha"
+
+
+[[rules]]
+id = "dev.snmpv3-priv"
+name = "思科 SNMPv3 加密口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:snmp-server[ \t]+user[ \t]+)[^\r\n]*?[ \t]+(?i-u:priv[ \t]+(?:aes[ \t]+[0-9]{3}|3des|des|aes[0-9]{0,3}|none)[ \t]+)(?P<value>[!-~]{3,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "passphrase"
+
+[[rules.examples.positive]]
+text = "snmp-server user monitor monitor-group v3 auth sha DemoAuth2026 priv aes 128 DemoPriv2026"
+expect = "DemoPriv2026"
+expect_normalized = "DemoPriv2026"
+expect_attributes = [{ name = "credential_kind", value = "passphrase" }]
+
+[[rules.examples.positive]]
+text = "snmp-server user monitor monitor-group v3 encrypted auth md5 DemoAuth2026 priv des DemoPriv2026"
+expect = "DemoPriv2026"
+expect_normalized = "DemoPriv2026"
+
+[[rules.examples.negative]]
+text = "snmp-server user monitor monitor-group v3 auth sha DemoAuth2026"
+[[rules.examples.negative]]
+text = "snmp-server user monitor monitor-group v3 priv none"
+
+[[rules]]
+id = "dev.snmpv3-huawei-auth"
+name = "华为 / 华三 SNMPv3 认证口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^%\^%#', '^\$']
+
+# `snmp-agent usm-user v3 monitor group authentication-mode sha2-256 cipher DemoAuth2026`（华三可以不写 cipher / plain）。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:snmp-agent[ \t]+usm-user[ \t]+v3[ \t]+[!-~]+[ \t]+[!-~]+[ \t]+authentication-mode[ \t]+[a-z0-9-]+(?:[ \t]+(?:cipher|plain))?[ \t]+)(?P<value>[!-~]{3,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "passphrase"
+
+[[rules.examples.positive]]
+text = "snmp-agent usm-user v3 monitor group authentication-mode sha2-256 cipher DemoAuth2026"
+expect = "DemoAuth2026"
+expect_normalized = "DemoAuth2026"
+expect_attributes = [{ name = "credential_kind", value = "passphrase" }]
+
+[[rules.examples.positive]]
+text = "snmp-agent usm-user v3 monitor group authentication-mode md5 DemoAuth2026"
+expect = "DemoAuth2026"
+expect_normalized = "DemoAuth2026"
+
+[[rules.examples.negative]]
+text = "snmp-agent usm-user v3 monitor group authentication-mode sha2-256 cipher %^%#demoEncryptedValue%^%#"
+[[rules.examples.negative]]
+text = "snmp-agent usm-user v3 monitor group authentication-mode sha2-256"
+
+[[rules]]
+id = "dev.snmpv3-huawei-priv"
+name = "华为 / 华三 SNMPv3 加密口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^%\^%#', '^\$']
+
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:snmp-agent[ \t]+usm-user[ \t]+v3[ \t]+)[^\r\n]*?[ \t]+(?i-u:privacy-mode[ \t]+[a-z0-9-]+(?:[ \t]+(?:cipher|plain))?[ \t]+)(?P<value>[!-~]{3,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "passphrase"
+
+[[rules.examples.positive]]
+text = "snmp-agent usm-user v3 monitor group authentication-mode sha2-256 cipher DemoAuth2026 privacy-mode aes128 cipher DemoPriv2026"
+expect = "DemoPriv2026"
+expect_normalized = "DemoPriv2026"
+expect_attributes = [{ name = "credential_kind", value = "passphrase" }]
+
+[[rules.examples.positive]]
+text = "snmp-agent usm-user v3 monitor group authentication-mode md5 DemoAuth2026 privacy-mode des56 DemoPriv2026"
+expect = "DemoPriv2026"
+expect_normalized = "DemoPriv2026"
+
+[[rules.examples.negative]]
+text = "snmp-agent usm-user v3 monitor group authentication-mode sha2-256 cipher DemoAuth2026"
+
+# ---------------------------------------------------------------------------
+# AAA、路由协议与 IKE 的共享密钥
+# ---------------------------------------------------------------------------
+[[rules.examples.negative]]
+text = "snmp-agent usm-user v3 monitor group privacy-mode aes128"
+
+[[rules]]
+id = "dev.aaa-key"
+name = "思科 RADIUS / TACACS+ 密钥"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.7
+exclude = ['^[0-9]$', '^[0-9A-Fa-f]{4,}$']
+
+# `radius-server key DemoRadius2026`、`radius-server host 192.0.2.30 auth-port 1812 acct-port 1813 key DemoRadius2026`、
+# `tacacs-server key DemoTacacs2026`、`tacacs host 192.0.2.31 key DemoTacacs2026`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:(?:radius-server|tacacs-server|tacacs)[ \t]+(?:host[ \t]+[!-~]+[ \t]+)?key[ \t]+(?:0[ \t]+)?)(?P<value>[!-~]{2,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "shared_secret"
+
+[[rules.examples.positive]]
+text = "radius-server key DemoRadius2026"
+expect = "DemoRadius2026"
+expect_normalized = "DemoRadius2026"
+expect_attributes = [{ name = "credential_kind", value = "shared_secret" }]
+
+[[rules.examples.positive]]
+text = "tacacs-server host 192.0.2.31 key DemoTacacs2026"
+expect = "DemoTacacs2026"
+expect_normalized = "DemoTacacs2026"
+
+[[rules.examples.negative]]
+text = "radius-server host 192.0.2.30 auth-port 1812 acct-port 1813"
+
+[[rules.examples.negative]]
+text = "tacacs-server key 7 095F4104111D00585E56"
+
+[[rules]]
+id = "dev.radius-scheme-key"
+name = "华为 / 华三 RADIUS / HWTACACS 方案的密钥"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^\$', '^%\^%#', '^(?:cipher|simple|plain)$', '^[A-Za-z0-9+/=]{32,}$']
+
+# `radius-server shared-key cipher DemoRadius2026`、`radius scheme demo` 下的 `key authentication cipher DemoAuth2026`、
+# `hwtacacs scheme demo` 下的 `key accounting simple DemoAcct2026`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:(?:(?:radius-server|hwtacacs-server|radius|hwtacacs)[ \t]+shared-key|key[ \t]+(?:authentication|accounting))[ \t]+(?:cipher|simple|plain)?[ \t]*)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "shared_secret"
+
+[[rules.examples.positive]]
+text = "radius-server shared-key cipher DemoRadius2026"
+expect = "DemoRadius2026"
+expect_normalized = "DemoRadius2026"
+expect_attributes = [{ name = "credential_kind", value = "shared_secret" }]
+
+[[rules.examples.positive]]
+text = " key authentication cipher DemoAuth2026"
+expect = "DemoAuth2026"
+expect_normalized = "DemoAuth2026"
+
+[[rules.examples.negative]]
+text = "radius scheme demo"
+
+[[rules.examples.negative]]
+text = " key authentication cipher 123456789012345678901234567890123456"
+
+[[rules]]
+id = "dev.key-chain-string"
+name = "密钥链的 key-string"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^[0-9]$', '^[0-9A-Fa-f]{4,}$']
+
+# 思科 `key chain demo` 下的 `key-string DemoChain2026`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:(?:\A|\n|\r)[ \t]*key-string[ \t]+(?:0[ \t]+)?)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "shared_secret"
+
+[[rules.examples.positive]]
+text = "key chain demo\n key 1\n  key-string DemoChain2026\n"
+expect = "DemoChain2026"
+expect_normalized = "DemoChain2026"
+expect_attributes = [{ name = "credential_kind", value = "shared_secret" }]
+
+[[rules.examples.positive]]
+text = "  key-string 0 DemoChain2026"
+expect = "DemoChain2026"
+expect_normalized = "DemoChain2026"
+
+[[rules.examples.negative]]
+text = "crypto pubkey-chain rsa\n addressed-key 192.0.2.1\n  key-string\n   30819F30 0D06092A\n"
+
+[[rules.examples.negative]]
+text = "key-string 7 095F4104111D00585E56"
+
+[[rules]]
+id = "dev.routing-auth-key"
+name = "路由协议与冗余协议的认证密钥"
+category = "credential"
+severity = "medium"
+produces = "credential"
+confidence = 0.6
+exclude = ['^[0-9]$', '^[0-9A-Fa-f]{4,}$', '^\$', '^%\^%#', '^(?:required|fallback|disable|enable|simple|cipher|plain|md5|text|key-string|hmac-sha256)$']
+
+# `ip ospf message-digest-key 1 md5 DemoOspf2026`、`ip ospf authentication-key DemoOspf2026`、`ip nhrp authentication DemoNhrp2026`、
+# `standby 1 authentication md5 key-string DemoHsrp2026`、`neighbor 192.0.2.1 password DemoBgp2026`、`vtp password DemoVtp2026`、
+# 华为 `vrrp vrid 10 authentication-mode simple DemoVrrp2026`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:(?:ip[ \t]+ospf[ \t]+message-digest-key[ \t]+[0-9]+[ \t]+md5|ip[ \t]+ospf[ \t]+authentication-key|ip[ \t]+ospf[ \t]+[0-9]+[ \t]+authentication-key|ip[ \t]+nhrp[ \t]+authentication|(?:standby|glbp|vrrp)(?:[ \t]+vrid)?[ \t]+[0-9]+[ \t]+authentication(?:-mode)?(?:[ \t]+(?:md5[ \t]+key-string|text|md5|simple|plain|cipher|hmac-sha256))*|neighbor[ \t]+[!-~]+[ \t]+password|vtp[ \t]+password|ospf[ \t]+authentication-mode[ \t]+md5)[ \t]+(?:0[ \t]+)?)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "shared_secret"
+
+[[rules.examples.positive]]
+text = " ip ospf message-digest-key 1 md5 DemoOspf2026"
+expect = "DemoOspf2026"
+expect_normalized = "DemoOspf2026"
+expect_attributes = [{ name = "credential_kind", value = "shared_secret" }]
+
+[[rules.examples.positive]]
+text = "vrrp vrid 10 authentication-mode simple DemoVrrp2026"
+expect = "DemoVrrp2026"
+expect_normalized = "DemoVrrp2026"
+
+[[rules.examples.positive]]
+text = " neighbor 192.0.2.1 password DemoBgp2026"
+expect = "DemoBgp2026"
+expect_normalized = "DemoBgp2026"
+
+[[rules.examples.negative]]
+text = "mpls ldp neighbor 192.0.2.1 password required"
+
+[[rules.examples.negative]]
+text = " standby 1 authentication md5 key-string 7 095F4104111D00585E56"
+
+[[rules]]
+id = "dev.ntp-key"
+name = "NTP 认证密钥"
+category = "credential"
+severity = "medium"
+produces = "credential"
+confidence = 0.65
+exclude = ['^\$', '^%\^%#', '^(?:cipher|plain|simple)$', '^[A-Za-z0-9+/=]{32,}$']
+
+# 思科 `ntp authentication-key 42 md5 DemoNtp2026`、华为 `ntp authentication-key-id 42 md5 cipher DemoNtp2026`、华三 `ntp-service authentication-keyid 42 md5 DemoNtp2026`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:ntp(?:-service)?[ \t]+authentication-?key(?:-?id)?[ \t]+[0-9]+[ \t]+md5[ \t]+(?:cipher|plain|simple)?[ \t]*)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "shared_secret"
+
+[[rules.examples.positive]]
+text = "ntp authentication-key 42 md5 DemoNtp2026"
+expect = "DemoNtp2026"
+expect_normalized = "DemoNtp2026"
+expect_attributes = [{ name = "credential_kind", value = "shared_secret" }]
+
+[[rules.examples.positive]]
+text = "ntp authentication-key-id 42 md5 cipher DemoNtp2026"
+expect = "DemoNtp2026"
+expect_normalized = "DemoNtp2026"
+
+[[rules.examples.negative]]
+text = "ntp trusted-key 42"
+[[rules.examples.negative]]
+text = "ntp authentication-key 42 md5 cipher"
+
+
+[[rules]]
+id = "dev.psk-cisco-isakmp"
+name = "思科 ISAKMP 预共享密钥"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.7
+
+# `crypto isakmp key DemoPsk2026 address 192.0.2.1`、`crypto isakmp key DemoPsk2026 hostname peer.example`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:crypto[ \t]+isakmp[ \t]+key[ \t]+)(?P<value>[!-~]{4,256})(?:[ \t]+(?:address|hostname)[ \t]+[!-~]+)'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "psk"
+
+[[rules.examples.positive]]
+text = "crypto isakmp key DemoPsk2026 address 192.0.2.1"
+expect = "DemoPsk2026"
+expect_normalized = "DemoPsk2026"
+expect_attributes = [{ name = "credential_kind", value = "psk" }]
+
+[[rules.examples.positive]]
+text = "crypto isakmp key DemoPsk2026 hostname peer.example no-xauth"
+expect = "DemoPsk2026"
+expect_normalized = "DemoPsk2026"
+
+[[rules.examples.negative]]
+text = "crypto isakmp policy 10\n authentication pre-share\n"
+[[rules.examples.negative]]
+text = "crypto isakmp key"
+
+
+[[rules]]
+id = "dev.psk-pre-shared-key"
+name = "IKE 预共享密钥（带存储形式）"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^%\^%#', '^\$', '^[A-Za-z0-9+/=]{32,}$']
+
+# 华为 / 华三 `pre-shared-key cipher DemoPsk2026`、`pre-shared-key plain DemoPsk2026`；华为的 `%^%#…%^%#` 与 `$` 开头的形态交给 cred 的规则。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:pre-shared-key[ \t]+(?:cipher|plain|simple)[ \t]+)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "psk"
+
+[[rules.examples.positive]]
+text = "ike peer demo\n pre-shared-key cipher DemoPsk2026\n"
+expect = "DemoPsk2026"
+expect_normalized = "DemoPsk2026"
+expect_attributes = [{ name = "credential_kind", value = "psk" }]
+
+[[rules.examples.positive]]
+text = " pre-shared-key plain DemoPsk2026"
+expect = "DemoPsk2026"
+expect_normalized = "DemoPsk2026"
+
+[[rules.examples.negative]]
+text = " pre-shared-key cipher %^%#demoEncryptedValue%^%#"
+[[rules.examples.negative]]
+text = "pre-shared-key cipher"
+
+
+[[rules]]
+id = "dev.psk-asa"
+name = "ASA 隧道组的预共享密钥"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+exclude = ['^\*+$', '^(?:address|hostname|local|remote|cipher|plain|simple)$', '^%\^%#', '^\$']
+
+# ASA `tunnel-group demo ipsec-attributes` 下的 `pre-shared-key DemoPsk2026`；`pre-shared-key *` 是掩码，不产出。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:(?:\A|\n|\r)[ \t]*pre-shared-key[ \t]+)(?P<value>[!-~]{4,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "psk"
+
+[[rules.examples.positive]]
+text = "tunnel-group demo ipsec-attributes\n pre-shared-key DemoPsk2026\n"
+expect = "DemoPsk2026"
+expect_normalized = "DemoPsk2026"
+expect_attributes = [{ name = "credential_kind", value = "psk" }]
+
+[[rules.examples.positive]]
+text = " pre-shared-key DemoPsk2026"
+expect = "DemoPsk2026"
+expect_normalized = "DemoPsk2026"
+
+[[rules.examples.negative]]
+text = "tunnel-group demo ipsec-attributes\n pre-shared-key *****\n"
+
+[[rules.examples.negative]]
+text = " pre-shared-key cipher DemoPsk2026"
+
+[[rules]]
+id = "dev.psk-h3c-key"
+name = "华三 IKE 预共享密钥的 key 写法"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^%\^%#', '^\$', '^[A-Za-z0-9+/=]{32,}$']
+
+# 华三 `pre-shared-key address 192.0.2.1 key simple DemoPsk2026`、`pre-shared-key hostname peer.example key cipher DemoPsk2026`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:pre-shared-key[ \t]+(?:address|hostname)[ \t]+[!-~]+[ \t]+key[ \t]+(?:simple|cipher|plain)[ \t]+)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "psk"
+
+[[rules.examples.positive]]
+text = " pre-shared-key address 192.0.2.1 key simple DemoPsk2026"
+expect = "DemoPsk2026"
+expect_normalized = "DemoPsk2026"
+expect_attributes = [{ name = "credential_kind", value = "psk" }]
+
+[[rules.examples.positive]]
+text = " pre-shared-key hostname peer.example key cipher DemoPsk2026"
+expect = "DemoPsk2026"
+expect_normalized = "DemoPsk2026"
+
+[[rules.examples.negative]]
+text = " pre-shared-key address 192.0.2.1"
+[[rules.examples.negative]]
+text = "pre-shared-key hostname peer.example key cipher"
+
+
+[[rules]]
+id = "dev.psk-juniper"
+name = "瞻博网络的预共享密钥"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^\$[0-9]+\$']
+
+# 瞻博网络 `pre-shared-key ascii-text "DemoPsk2026";`；`$9$…` 是加密形态，暂不产出。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:pre-shared-key[ \t]+ascii-text[ \t]+)"?(?P<value>[^"\r\n;]{1,256})"?'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "psk"
+
+[[rules.examples.positive]]
+text = "    pre-shared-key ascii-text \"DemoPsk2026\";"
+expect = "DemoPsk2026"
+expect_normalized = "DemoPsk2026"
+expect_attributes = [{ name = "credential_kind", value = "psk" }]
+
+[[rules.examples.positive]]
+text = "pre-shared-key ascii-text DemoPsk2026;"
+expect = "DemoPsk2026"
+expect_normalized = "DemoPsk2026"
+
+[[rules.examples.negative]]
+text = "    pre-shared-key ascii-text \"$9$demo-encrypted-value\";"
+[[rules.examples.negative]]
+text = "pre-shared-key ascii-text"
+
+
+[[rules]]
+id = "dev.psk-fortigate"
+name = "飞塔的 psksecret"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.65
+exclude = ['^ENC$', '^\*+$']
+
+# 飞塔 `config vpn ipsec phase1-interface` 下的 `set psksecret DemoPsk2026`。
+[rules.matcher]
+type = "regex"
+pattern = '(?i-u:set[ \t]+psksecret[ \t]+)(?P<value>[!-~]{1,256})'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "psk"
+
+[[rules.examples.positive]]
+text = "config vpn ipsec phase1-interface\n    edit \"demo\"\n        set psksecret DemoPsk2026\n    next\nend"
+expect = "DemoPsk2026"
+expect_normalized = "DemoPsk2026"
+expect_attributes = [{ name = "credential_kind", value = "psk" }]
+
+[[rules.examples.positive]]
+text = "set psksecret DemoPsk2026"
+expect = "DemoPsk2026"
+expect_normalized = "DemoPsk2026"
+
+[[rules.examples.negative]]
+text = "set psksecret ENC demoEncryptedValue"
+
+[[rules.examples.negative]]
+text = "set psksecret *****"

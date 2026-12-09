@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 【测试样本·虚拟数据】 TEST SAMPLE - FICTIONAL DATA -->
+<bind:bindings xmlns:bind="https://schema.pengyu.example/binding/v1"
+               xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+               xmlns:doc="https://schema.pengyu.example/annotation/v2"
+               targetNamespace="https://schema.pengyu.example/model/summary"
+               xsi:schemaLocation="https://schema.pengyu.example/binding/v1 https://schema.pengyu.example/catalog/binding.xsd">
+  <bind:version>10.69.1.4</bind:version>
+  <bind:package>cn.pengyu.export.summary.adapters</bind:package>
+  <bind:source path="/var/lib/export/work/summary-layout.xml" mode="offline"/>
+  <bind:field name="record_date" source="summary.createdDate" pattern="yyyy/MM/dd"/>
+  <bind:field name="cutoff" source="summary.localCutoff" default="12:30"/>
+  <bind:converter name="cn.pengyu.export.summary.LocalClockAdapter"/>
+  <doc:note>目录中冻结的本地元模型是唯一的校验输入；URI 用于命名，不发起请求。</doc:note>
+</bind:bindings>
