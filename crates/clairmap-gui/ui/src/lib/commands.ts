@@ -35,6 +35,16 @@ export const COMMANDS = [
   "doctor",
   "key.path",
   "version",
+  "extract.status",
+  "extract.run",
+  "mention.list",
+  "mention.show",
+  "rule.list",
+  "rule.show",
+  "rule.test",
+  "rule.enable",
+  "rule.disable",
+  "dict.list",
 ] as const;
 
 export type CommandName = (typeof COMMANDS)[number];
@@ -372,4 +382,167 @@ export interface KeyPathInfo {
 export interface VersionInfo {
   product: string;
   version: string;
+}
+
+// —— 抽取结果（G2）——
+
+export interface Span {
+  start: number;
+  end: number;
+}
+
+export interface MentionRow {
+  id: string;
+  type: string;
+  document_id: string;
+  raw: string;
+  normalized?: string | null;
+  confidence: number;
+  /** 没有标记时省略。 */
+  flags?: string[];
+  parent?: string | null;
+  rule?: string | null;
+  retired: boolean;
+}
+
+export interface MentionList {
+  items: MentionRow[];
+  masked: boolean;
+  next_cursor?: string | null;
+}
+
+export interface AttributePair {
+  name: string;
+  value: string;
+}
+
+export interface MentionDetail {
+  mention: {
+    id: string;
+    type: string;
+    block_id: string;
+    span: Span;
+    /** 复合提及的附加区间；没有时省略。 */
+    parts?: { block_id: string; span: Span }[];
+    raw: string;
+    normalized: string;
+    confidence: number;
+    parent?: string | null;
+    attributes?: AttributePair[];
+    extractor: { id: string; version: string; rule?: string | null };
+    pack_version?: string | null;
+  };
+  masked: boolean;
+  retired: boolean;
+}
+
+export interface ExtractStatus {
+  ruleset: string;
+  documents_extracted: number;
+  documents_stale: number;
+  mentions: { type: string; count: number }[];
+  tasks: { state: string; count: number }[];
+  failures: { reason: string; count: number }[];
+  flags: { example: number; partial: number; unbound: number };
+  tags: { tag: string; count: number }[];
+  yara_rules: number;
+}
+
+export interface ExtractRun {
+  documents: number;
+  done: number;
+  failed: number;
+  mentions_new: number;
+  mentions_updated: number;
+  mentions_retired: number;
+  remaining?: number;
+  interrupted?: boolean;
+}
+
+export interface PackRow {
+  id: string;
+  name: string;
+  version: string;
+  origin: string;
+  enabled: boolean;
+  invalid: boolean;
+  signed: boolean;
+  rules: number;
+  enabled_rules: number;
+  warnings: number;
+}
+
+export interface RuleRow {
+  reference: string;
+  name: string;
+  category: string;
+  severity: string;
+  matcher: string;
+  produces?: string | null;
+  enabled: boolean;
+  samples: number;
+}
+
+export interface RuleList {
+  packs: PackRow[];
+  rules: RuleRow[];
+}
+
+export interface RuleExample {
+  text: string;
+  expect?: string | null;
+}
+
+export interface RuleDetail {
+  pack: PackRow;
+  rule?: {
+    id: string;
+    name: string;
+    category: string;
+    severity: string;
+    enabled?: boolean;
+    confidence?: number | null;
+    produces?: string | null;
+    matcher: { type: string; [key: string]: unknown };
+    // 规则定义里空的列表与缺省值在输出里省略
+    validators?: string[];
+    tags?: string[];
+    examples?: { positive?: RuleExample[]; negative?: RuleExample[] };
+    context?: { keywords?: string[]; required?: string[]; window: number } | null;
+  } | null;
+}
+
+export interface RuleHit {
+  rule: string;
+  raw: string;
+  normalized?: string | null;
+  confidence: number;
+  block_id?: string | null;
+  span: Span;
+  tags?: string[];
+  attributes?: AttributePair[];
+}
+
+export interface RuleTestResult {
+  hits: RuleHit[];
+  masked: boolean;
+  samples?: {
+    passed: number;
+    failed?: { rule: string; positive: boolean; index: number; kind: string }[];
+  } | null;
+}
+
+export interface DictRow {
+  id: string;
+  name: string;
+  kind: string;
+  scope: string;
+  version: string;
+  entries: number;
+  enabled: boolean;
+  signed: boolean;
+}
+
+export interface DictList {
+  items: DictRow[];
 }

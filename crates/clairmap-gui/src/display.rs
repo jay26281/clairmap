@@ -4,9 +4,13 @@
 //! 却能把后面的文字重排或藏起来（“evil\u{202E}txt.exe” 看上去是 “evilexe.txt”）。界面把这些字符画成带底色的转义
 //! （`\u{202E}`、`\x1B`），与命令行 `doc show` 的写法相同。
 //!
+//! 同一份载荷还带实体类型的显示信息（中文名、所属大类、是不是秘密值），取自契约的本体表（ontology.md 2.2），
+//! 检视器与阅读器的提及叠加层按它显示类型名、按大类分组、给凭据类的值用等宽字体；前端不另抄一份本体。
+//!
 //! 字符集合只在 `clairmap-core` 的 `text` 模块里定义一次（[`is_unsafe_char`]、[`is_format_char`]）。这里把它们展开成码点区间
 //! 交给前端，前端按区间切分文本、不另抄一份清单，所以两个入口对“哪些字符要转义”永远一致。
 
+use clairmap_contracts::ontology::EntityType;
 use clairmap_core::text::{is_format_char, is_unsafe_char};
 use serde::Serialize;
 
@@ -18,6 +22,36 @@ pub(crate) struct DisplayRules {
     /// 内容块的文本里必须转义的字符：`text::safe_display_content` 的集合去掉换行与制表符。
     /// 界面按原样保留换行与制表（它们在预览区里就是换行与空白，不会移动光标或改写前面的行），其余与命令行一致。
     pub content: Vec<[u32; 2]>,
+    /// 实体类型的显示信息，顺序是本体规范 2.2 的行序。
+    pub entity_types: Vec<EntityTypeLabel>,
+}
+
+/// 一个实体类型怎么显示。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct EntityTypeLabel {
+    /// 类型标识，与命令输出里的 `type` 相同（如 `access_key`）。
+    pub id: String,
+    /// 中文名。
+    pub name: &'static str,
+    /// 所属大类的中文名。
+    pub category: &'static str,
+    /// 是不是秘密值（遮挡模式下遮挡，SEC-012）。
+    pub secret: bool,
+}
+
+fn entity_types() -> Vec<EntityTypeLabel> {
+    EntityType::ALL
+        .iter()
+        .filter_map(|kind| {
+            let id = serde_json::to_value(kind).ok()?.as_str()?.to_string();
+            Some(EntityTypeLabel {
+                id,
+                name: kind.name_zh(),
+                category: kind.category().name_zh(),
+                secret: kind.is_secret(),
+            })
+        })
+        .collect()
 }
 
 /// 名称里要不要转义。
@@ -53,6 +87,7 @@ pub(crate) fn display_rules() -> DisplayRules {
     DisplayRules {
         names: ranges(escape_in_name),
         content: ranges(escape_in_content),
+        entity_types: entity_types(),
     }
 }
 
@@ -117,5 +152,27 @@ mod tests {
                 assert!(range[0] <= range[1]);
             }
         }
+    }
+
+    #[test]
+    fn prv_002_gui_entity_type_labels_cover_the_ontology() {
+        let labels = display_rules().entity_types;
+        assert_eq!(
+            labels.len(),
+            clairmap_contracts::ontology::EntityType::ALL.len()
+        );
+        let access = labels
+            .iter()
+            .find(|label| label.id == "access_key")
+            .expect("access_key");
+        assert!(access.secret);
+        assert_eq!(access.category, "凭据与密钥");
+        let ip = labels.iter().find(|label| label.id == "ip").expect("ip");
+        assert!(!ip.secret);
+        assert!(
+            labels
+                .iter()
+                .all(|label| !label.name.is_empty() && !label.id.is_empty())
+        );
     }
 }

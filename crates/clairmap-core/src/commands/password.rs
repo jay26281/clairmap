@@ -23,15 +23,16 @@ use serde_json::{Value, json};
 
 use super::ingest::{read_session, write_session};
 use super::parse::{auto_parse, parse_next_steps};
+use super::project::{command_error as project_command_error, target};
 use super::{
-    ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, ProgressEvent, Reply,
-    Scope,
+    ArgSpec, CommandError, CommandSpec, Effect, Example, Group, MASK_ARG, PROJECT_ARG,
+    ProgressEvent, REVEAL_ARG, Reply, Scope, WriteWhen, validate_display_flags,
 };
 use crate::Engine;
 use crate::infra::db::{AuditDetail, DbError, OpSpec, WriteError};
 use crate::infra::ids::HmacIds;
 use crate::modules::parse::{self, PasswordAdded, PasswordError, RemoveTarget, Trigger};
-use crate::modules::project::ProjectSession;
+use crate::modules::project::{self, ProjectSession};
 
 pub(super) const GROUPS: &[Group] = &[Group {
     name: "password",
@@ -46,7 +47,7 @@ const ADD_ARGS: &[ArgSpec] = &[
     ),
 ];
 
-const LIST_ARGS: &[ArgSpec] = &[PROJECT_ARG];
+const LIST_ARGS: &[ArgSpec] = &[PROJECT_ARG, MASK_ARG, REVEAL_ARG];
 
 const REMOVE_ARGS: &[ArgSpec] = &[
     ArgSpec::positional(
@@ -84,10 +85,15 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .password_input()
         .sample(sample_add)
         .next_steps(parse_next_steps),
-        CommandSpec::engine(
+        CommandSpec::conditional_read::<PasswordListParams, _>(
             "password.list",
             "列出本项目的口令本（遮挡模式下口令被遮挡）",
-            |engine, params: PasswordListParams| password_list(engine, params),
+            |params: &PasswordListParams| validate_display_flags(params.mask, params.reveal),
+            &[WriteWhen {
+                matches: |params| params.reveal,
+                audit: &[AuditAction::Reveal],
+            }],
+            password_list,
         )
         .args(LIST_ARGS)
         .examples(&[
@@ -99,10 +105,14 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                 note: "以 JSON 输出",
                 command: "clairmap password list --json",
             },
+            Example {
+                note: "仅本次解除遮挡，以 JSON 输出并记审计",
+                command: "clairmap password list --reveal --json",
+            },
         ])
-        .effect(Effect::ReadOnly)
         .scope(Scope::Project)
-        .needs_state(),
+        .needs_state()
+        .sample(|_, _| json!({ "reveal": true })),
         CommandSpec::engine(
             "password.remove",
             "从口令本里删一条（按序号或条目 ID）或全部",
@@ -261,13 +271,26 @@ fn password_list(
     engine: &Engine,
     params: PasswordListParams,
 ) -> Result<Reply<PasswordList>, CommandError> {
-    // 只读：取读会话（触发初始化），遮挡模式照常算（SEC-012：遮挡模式下核心给出的就是固定的遮挡串）。
+    if params.reveal {
+        let (runtime, current) = target(engine, params.project.as_deref())?;
+        let list = project::reveal(
+            &runtime.project_env(),
+            engine.env(),
+            &current.record.id,
+            |view, masked| {
+                // 口令本有 32 条的容量限制；每条最多解遮一个口令。
+                let list = parse::list_passwords(view, false)?;
+                let items = if masked { list.entries.len() as u64 } else { 0 };
+                Ok((list, items))
+            },
+        )
+        .map_err(project_command_error)?;
+        return Ok(Reply::ok(list));
+    }
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
-    let masked = crate::config::resolve(&runtime.locations.data_dir.path, engine.env(), None)
-        .map_err(|error| super::config::command_error(&error))?
-        .config
-        .display
-        .mask_secrets;
+    let masked = project::effective_mask(&runtime.project_env(), engine.env(), &session.id)
+        .map_err(project_command_error)?
+        || params.mask;
     let list = session
         .db
         .read(|view| parse::list_passwords(view, masked))
@@ -341,7 +364,7 @@ mod tests {
     use crate::infra::jobs;
     use crate::infra::sandbox::AttemptOutcome;
     use crate::modules::audit::list_events;
-    use crate::modules::project::{self, ProjectSession};
+    use crate::modules::project::{self, ProjectSession, set_reveal_audit_failure_for_tests};
     use crate::runtime::test_support::Env;
 
     /// 一条够特别、带空格与中文的口令：出现在任何输出、审计事件、提示或错误信息里都能认出来。
@@ -499,6 +522,229 @@ mod tests {
             (None, Some(error)) => Err(error),
             _ => panic!("password.add：{:?}", seen.error),
         }
+    }
+
+    fn reveal_event(event: &crate::modules::audit::EventSummary, id: &str, items: u64) {
+        assert_eq!(event.action, "reveal");
+        assert_eq!(event.outcome, "success");
+        assert_eq!(event.target.as_deref(), Some(id));
+        assert_eq!(event.project_id.as_deref(), Some(id));
+        assert_eq!(event.detail, Some(json!({ "items": items })));
+    }
+
+    // REQ: SEC-012
+    // REQ: LOG-003
+    // REQ: ARC-007
+    // REQ: LOG-004
+    #[test]
+    fn sec_012_password_list_only_true_reveal_uses_the_write_path() {
+        use clairmap_contracts::keystore::{KEY_IMPORT_PENDING_VERSION, KeyImportPending};
+
+        use crate::infra::crypto::keystore::{
+            KEY_IMPORT_PENDING_FILE, read_master_key_file, write_import_marker,
+        };
+        use crate::modules::audit::checkpoint::set_interval_for_tests;
+
+        let env = Env::new();
+        let progress_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let engine = env.engine().with_progress({
+            let count = progress_count.clone();
+            move |_| {
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        ready(&engine);
+        add(&env, Some(SECRET)).expect("加入");
+        let runtime = engine.runtime().expect("状态");
+        let id = &runtime.default_project_id;
+        let db = project::open_project_db(&runtime.project_env(), id).expect("项目库");
+        // 临时遮挡只影响本次，不能写配置。
+        let list: PasswordList = ok(&env, "password.list", json!({ "mask": true }));
+        assert!(list.masked && list.entries[0].value == MASKED_VALUE);
+        let list: PasswordList = ok(&env, "password.list", json!({}));
+        assert!(!list.masked && list.entries[0].value == SECRET);
+        drop(
+            engine
+                .run_command(
+                    "project.config-set",
+                    json!({
+                        "key": "display.mask_secrets", "value": "true"
+                    }),
+                )
+                .expect("项目层开启遮挡"),
+        );
+        let global_before = list_events(&runtime.global).expect("全局链");
+        let project_before = list_events(&db).expect("项目链");
+        let key_id = read_master_key_file(&env.master_key_path())
+            .expect("主密钥")
+            .key_id()
+            .to_string();
+        write_import_marker(
+            &env.key_dir(),
+            &KeyImportPending {
+                version: KEY_IMPORT_PENDING_VERSION,
+                key_id,
+                imported_at: "2026-12-01T00:00:00.000Z".to_string(),
+                via: None,
+            },
+        )
+        .expect("写待补记标记");
+        let marker = env.key_dir().join(KEY_IMPORT_PENDING_FILE);
+        let _interval = set_interval_for_tests(1);
+        for params in [
+            json!({}),
+            json!({ "reveal": false, "mask": false }),
+            json!({ "reveal": false, "mask": true }),
+        ] {
+            let reply = engine.run_command("password.list", params).expect("普通读");
+            assert!(
+                reply.data["masked"] == true && reply.data["entries"][0]["value"] == MASKED_VALUE
+            );
+        }
+        for params in [
+            json!({ "reveal": true, "mask": true }),
+            json!({ "reveal": SECRET }),
+            json!({ "reveal": true, "project": 1 }),
+            json!({ "reveal": true, "unknown": SECRET }),
+            json!([null, false, true]),
+        ] {
+            let error = engine
+                .run_command("password.list", params)
+                .expect_err("无效参数");
+            assert_eq!(error.code, ErrorCode::Usage);
+            assert!(!format!("{error:?} {error}").contains(SECRET));
+        }
+        assert!(marker.exists(), "普通读与非法参数均不走写前置");
+        assert_eq!(list_events(&runtime.global).expect("全局链"), global_before);
+        assert_eq!(list_events(&db).expect("项目链"), project_before);
+        assert!(
+            engine
+                .confirmation("password.list", json!({ "reveal": true }))
+                .expect("查确认")
+                .is_none()
+        );
+        let reply = engine
+            .run_command("password.list", json!({ "reveal": true, "mask": false }))
+            .expect("披露");
+        assert!(reply.data["masked"] == false && reply.data["entries"][0]["value"] == SECRET);
+        assert!(
+            !format!("{reply:?}").contains(SECRET),
+            "命令结果的 Debug 不得显示 data"
+        );
+        assert!(!marker.exists(), "披露写分支先补记待补记事件");
+        let global = list_events(&runtime.global).expect("全局链");
+        let project = list_events(&db).expect("项目链");
+        assert_eq!(
+            global[global_before.len()..]
+                .iter()
+                .map(|e| e.action.as_str())
+                .collect::<Vec<_>>(),
+            ["key_import", "checkpoint"]
+        );
+        assert_eq!(project.len(), project_before.len() + 2);
+        reveal_event(&project[project_before.len()], id, 1);
+        assert_eq!(project.last().expect("检查点").action, "checkpoint");
+        assert!(!format!("{global:?} {project:?} {:?}", engine.take_notices()).contains(SECRET));
+        assert_eq!(progress_count.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    // REQ: LOG-003
+    // REQ: SEC-012
+    // REQ: LOG-004
+    #[test]
+    fn log_003_password_reveal_returns_no_data_if_append_fails() {
+        let env = Env::new();
+        add(&env, Some(SECRET)).expect("加入");
+        let engine = env.engine();
+        let runtime = engine.runtime().expect("状态");
+        let id = &runtime.default_project_id;
+        let db = project::open_project_db(&runtime.project_env(), id).expect("项目库");
+        let before = list_events(&db).expect("项目链");
+        set_reveal_audit_failure_for_tests(&db, true);
+        let error = engine
+            .run_command("password.list", json!({ "reveal": true }))
+            .expect_err("审计失败不能带数据");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(error.message.contains("审计事件写入失败"));
+        assert!(!format!("{error:?} {error}").contains(SECRET));
+        assert_eq!(list_events(&db).expect("项目链"), before);
+        set_reveal_audit_failure_for_tests(&db, false);
+        let reply = engine
+            .run_command("password.list", json!({ "reveal": true }))
+            .expect("披露");
+        assert!(reply.data["entries"][0]["value"] == SECRET);
+        let after = list_events(&db).expect("项目链");
+        assert_eq!(after.len(), before.len() + 1);
+        // 原本就是明文；显式请求仍记账，但没有实际解遮的条目。
+        reveal_event(after.last().expect("披露事件"), id, 0);
+    }
+
+    // REQ: SEC-012
+    // REQ: PRJ-006
+    // REQ: LOG-003
+    #[test]
+    fn sec_012_archived_password_book_allows_reveal_but_not_content_writes() {
+        let env = Env::new();
+        let engine = env.engine();
+        let created: Value = ok(
+            &env,
+            "project.create",
+            json!({ "company_name": "样例公司", "short_name": "样例" }),
+        );
+        let id = created["id"].as_str().expect("项目 ID");
+        let _: Value = ok(
+            &env,
+            "project.config-set",
+            json!({ "project": id, "key": "display.mask_secrets", "value": "true" }),
+        );
+        let runtime = engine.runtime().expect("状态");
+        let db = project::open_project_db(&runtime.project_env(), id).expect("项目库");
+        let empty = engine
+            .run_command("password.list", json!({ "project": id, "reveal": true }))
+            .expect("空口令本也记披露");
+        assert_eq!(empty.data["entries"], json!([]));
+        reveal_event(
+            list_events(&db).expect("项目链").last().expect("披露事件"),
+            id,
+            0,
+        );
+        engine
+            .run_command_with_password(
+                "password.add",
+                json!({ "project": id }),
+                Zeroizing::new(SECRET.to_string()),
+            )
+            .expect("归档前加口令");
+        let _: Value = ok(&env, "project.archive", json!({ "project": id }));
+        let normal: PasswordList = ok(&env, "password.list", json!({ "project": id }));
+        assert!(normal.masked && normal.entries[0].value == MASKED_VALUE);
+        let disclosed: PasswordList = ok(
+            &env,
+            "password.list",
+            json!({ "project": id, "reveal": true }),
+        );
+        assert!(!disclosed.masked && disclosed.entries[0].value == SECRET);
+        let before = list_events(&db).expect("项目链");
+        reveal_event(before.last().expect("披露事件"), id, 1);
+        let error = engine
+            .run_command("password.remove", json!({ "project": id, "all": true }))
+            .expect_err("归档项目不能写内容");
+        assert_eq!(error.code, ErrorCode::Denied);
+        let denied = list_events(&runtime.global)
+            .expect("全局链")
+            .pop()
+            .expect("拒绝事件");
+        assert_eq!(
+            (
+                denied.action.as_str(),
+                denied.outcome.as_str(),
+                denied.target.as_deref()
+            ),
+            ("password_remove", "denied", Some(id))
+        );
+        assert_eq!(list_events(&db).expect("项目链"), before);
+        let normal: PasswordList = ok(&env, "password.list", json!({ "project": id }));
+        assert!(normal.masked && normal.entries[0].value == MASKED_VALUE);
     }
 
     // REQ: ING-009（`password add` 把等待口令的任务以新代次重新入队并接着消费；`password list` 按显示模式给出口令；

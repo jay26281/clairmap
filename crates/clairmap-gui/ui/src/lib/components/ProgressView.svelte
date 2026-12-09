@@ -13,7 +13,7 @@
 
 <div class="box progress" role="status">
   <div class="progress-title">
-    {job.kind === "import" ? t("progress.import") : t("progress.parse")}
+    {label("progress", job.kind)}
     {#if progress}<span class="tag">{label("phase", progress.phase)}</span>{/if}
   </div>
   {#if progress}

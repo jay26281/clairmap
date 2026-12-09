@@ -62,6 +62,12 @@ pub struct PasswordListParams {
     /// 命令级项目覆盖；缺省为当前项目。
     #[serde(default)]
     pub project: Option<String>,
+    /// 仅本次开启遮挡；与 `reveal` 不能同时为真。
+    #[serde(default)]
+    pub mask: bool,
+    /// 仅本次解除遮挡；须提交项目披露审计，与 `mask` 不能同时为真。
+    #[serde(default)]
+    pub reveal: bool,
 }
 
 /// `password list` 的输出。不实现 `Debug`：`value` 是口令（遮挡模式下是遮挡串，但类型上不做区分，LOG-004）。

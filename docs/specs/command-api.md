@@ -28,11 +28,12 @@
   - **可重复选项每次出现只取一个值**（`--include`、`--exclude`、`--source-for`、`--alias`、`--tag` 等，clap 的 `num_args(1)` 加 `Append`），位置参数才吞掉其后的多个值：`clairmap import --exclude "*.tmp" D:\data` 里 `D:\data` 是导入路径而不是第二个 exclude 模式。因此重复选项要写成 `--alias a --alias b`，而不是 `--alias a b`。
 - **CLI**：`clairmap-cli` 的 `tree.rs` 把注册表转成 clap 子命令树，`help.rs` 的帮助与示例、`render.rs` 的文本呈现都读注册表；CLI 不得单独增加命令或参数。MCP、GUI、本地 API 适配层同样只读注册表：工具名、路径、输入输出 Schema 都由它派生。
 - **GUI**（ADR-0040）：`clairmap-gui` 在进程内调用核心，入口记为 `gui`。前端只有一个通用入口 `run_command(规范名, 参数 JSON, 进度标记)`，结果的前三个字段与信封相同（`ok`、`data`、`error`），另带一次性提示与注册表声明的下一步建议。只供适配层自己用的命令前端调不到。界面登记的另外两个进程内命令与业务无关：`display_rules`（显示安全的字符范围）与 `pick_paths`（系统的文件 / 文件夹选择框，只返回选中的路径）。目录位置只按环境变量与平台默认位置解析（界面没有全局选项）。进度经事件推给前端，只有阶段与计数。
-- **全局选项**：`--key-dir`、`--data-dir`（环境变量 `CLAIRMAP_KEY_DIR`、`CLAIRMAP_DATA_DIR`），登记在 `commands::GLOBAL_OPTIONS`，各适配层经 `PathOverrides::from_options` 取值，传给 `Engine::with_overrides`；优先级为命令参数 > 环境变量 > 平台默认位置（crypto.md 第 4、5 节）。`--quiet`（关闭进度、下一步建议与非错误提示，第 7 节）随导入命令加入，登记在同一处；`--json` 只是 CLI 的输出格式，不在注册表中；`--mask` 随首个用到它的命令加入。`--project` 与 `--yes` 已随项目命令加入，但它们**不是全局选项**，而是对应命令的参数类型里的字段（见下一条与第 4、10 节）：MCP、GUI 与本地 API 调用同一个命令时，用同名字段传入。
+- **全局选项**：`--key-dir`、`--data-dir`（环境变量 `CLAIRMAP_KEY_DIR`、`CLAIRMAP_DATA_DIR`），登记在 `commands::GLOBAL_OPTIONS`，各适配层经 `PathOverrides::from_options` 取值，传给 `Engine::with_overrides`；优先级为命令参数 > 环境变量 > 平台默认位置（crypto.md 第 4、5 节）。`--quiet`（关闭进度、下一步建议与非错误提示，第 7 节）随导入命令加入，登记在同一处；`--json` 只是 CLI 的输出格式，不在注册表中；`--mask` 和 `--reveal` 不是全局选项，由支持它们的命令声明。`--project` 与 `--yes` 已随项目命令加入，但它们**不是全局选项**，而是对应命令的参数类型里的字段（见下一条与第 4、10 节）：MCP、GUI 与本地 API 调用同一个命令时，用同名字段传入。
 - **作用域与破坏性命令的约定**（`commands::validate` 强制，反例有测试）：副作用为写入或只读的命令不得有 `yes`；**项目作用域**（`Scope::Project`）的命令必须有取单个值的选项 `project`（`commands::PROJECT_ARG`，命令级项目覆盖，PRJ-004），全局命令不得有名为 `project` 的选项（位置参数不算，如 `project use <项目>`）；**破坏性**（`Effect::Destructive`）的命令必须有开关 `yes`（`commands::YES_ARG`）与确认文本函数 `confirm`，其他命令不得有确认文本。确认内容经 `Engine::confirmation(命令名, 参数)` 取得，是一个 `Confirmation`：`text` 说明将要销毁什么、规模多大、能否恢复；`params` 是**确认之后要执行的参数**——用户给的选择文本（项目名称、ID 前缀）已经固定为确认时解析出的对象（完整的项目 ID）。适配层必须用 `params`（再补上 `yes`）去执行，而不是回头用用户最初的参数：用户看着确认文本思考的这段时间里，别的进程可能改了名称或新建了同名项目，再解析一次得到的就可能不是用户看到并同意的那个对象，而删除不可恢复。对象不存在或命令一定被拒绝时返回错误，适配层据此直接报错、不再询问（CLI 的规则见第 4 节）；引擎自己也要求破坏性命令的 `yes` 为真，没有确认一律以 `USAGE` 失败，所以 MCP 与本地 API 调用者必须显式传 `yes`。
 - **一致性测试**（`arc_007_` 前缀）：注册表自洽（命名、示例、参数与 Schema、类型登记；Schema 里是枚举的字段，命令行的可选值必须恰好是枚举的取值，如 `log query --via` 与契约 `Via`）；每个命令至少一条示例且示例以该命令的命令行开头；按规则派生的 MCP 工具名与本地 API 路径互不冲突，单词命令不与命令组同名；CLI 子命令树与参数集合同注册表一致；全部示例都能被 CLI 解析；每个由核心引擎执行的命令都有文本渲染函数；反例测试保证校验函数确实能发现冲突与不一致。
 
 - **审计声明**（ADR-0028 第 8 条）：副作用为写入或破坏性的命令必须在定义里用 `audit` 声明它会记录的审计动作（`AuditAction` 的列表，如 `init` 声明 `Init`、`ProjectCreate`），并用 `sample` 提供一个示例参数生成函数：给定引擎与一个空的临时目录，返回参数的 JSON 形态；需要先有某些状态才能执行的命令（如删除一个非默认项目）在这里用 `engine.run_command` 把状态准备好（只读的诊断命令不得创建任何状态）。`commands::validate` 拒绝没有声明的写命令；一致性测试 `log_001_every_write_command_adds_audit_events` 遍历注册表里的全部写命令，在临时目录里初始化、生成示例参数后执行它们，断言**至少一条审计链**（全局链或某个项目的链）的事件数增加（删除项目会让它的项目链连同目录一起消失，所以不能只比总数）。新增的写命令只要写全这两项，就自动被这条测试覆盖。有必填参数的命令同样必须提供 `sample`（`sample` 只在测试构建里有，这一项检查也只在测试构建里做）。
+- **条件副作用**（ADR-0045 D153）：`CommandSpec::effect` 是静态基线；`conditional_read` 在核心按契约反序列化并校验参数组合之后，再解析本次的有效副作用。不看 JSON 键是否存在，也不由适配层猜。支持披露的读命令在 `reveal=true` 时为写入（`Write`）；缺省或显式 `false` 仍为只读，`mask` 与 `reveal` 同为真则在写前置前以 `USAGE` 失败。每条 `WriteWhen` 静态声明自己的审计动作，条件可以叠加：如第 16 章的 `all_projects=true` 独立触发 `search_all` 全局记账，不能代替项目披露。有效写分支走和普通写命令一样的写前置与检查点收尾；样例须实际执行写分支以核对审计链。条件写入不是破坏性命令，不加 `--yes`、不弹确认。项目披露经受限入口在生命周期锁内重验项目读资格与有效遮挡模式，在受审计事务持有项目库写锁期间用只读快照重验资料并生成有界结果，提交成功才交付；不授予项目内容写权限，归档项目也可披露。
 - **需要状态的命令**：`needs_state` 为真的命令（`init`、`client info`、项目命令（含 `project config-set`、`project config-unset`）、`config set`、`config unset`、导入、批次、文档与笔记命令、日志命令、`key export`、规则与抽取命令（第 14 节，含只读的 `extract status`、`mention`、`rule list / show / test / check`），以及以后的检索等）首次运行时自动初始化（第 9 节）；只读的诊断命令（`doctor`、`key path`、`version`、`help`，以及只读配置文件、不需要全局状态的 `config get`、`config list`）为假，它们不创建、不修改任何文件。测试 `plt_005_only_commands_declaring_needs_state_create_state` 先核对“不自动初始化的命令恰是这份写死的清单”（新增的命令不能悄悄漏过），再在全新目录里执行每个命令，核对前述行为。
 - **不自动初始化、但会写入的命令**（第三类，ADR-0033 第 5 节第 6 条）：目前只有 `key import`。
   - 它只写密钥目录里自己的对象（`master.key` 与待补记标记），不建立数据目录与全局状态，也不迁移已有的全局库。
@@ -40,7 +41,7 @@
   - 同一条测试核对这份清单也是写死的，并在全新目录里执行它，确认数据目录没有被建出来。
 - **补记延后的导入**（SEC-014，第 8.1 节）：`commands::run` 给每个副作用不是只读的命令开一个作用域（`runtime::WriteCommandScope`）。
   - 作用域里第一次拿到全局状态时（`Engine::runtime`、`Engine::init`），先补记密钥目录里的待补记标记，再执行命令自身的效果。
-  - 由命令定义里的副作用驱动，不是命令名单；只读命令不补记。补记只在这个作用域里发生：`Engine::init` 与 `Engine::client_info` 只在 `clairmap-core` 内部调用（适配层一律经 `Engine::run_command`），`init` 被直接调用时自己开写作用域，照样先补记。
+  - 由本次调用的有效副作用驱动，不是命令名单；只读分支不补记。补记只在这个作用域里发生：`Engine::init` 与 `Engine::client_info` 只在 `clairmap-core` 内部调用（适配层一律经 `Engine::run_command`），`init` 被直接调用时自己开写作用域，照样先补记。
   - 补记失败（如全局库被别的进程占着）时命令不执行，返回可以重试的错误（`CONFLICT` / `INTERNAL`），命令自身的效果没有发生，标记还在。
 - **一次性提示**：引擎把“新生成了主密钥，请备份”“某个项目上次的删除没有做完”之类的提示放进队列，适配层在每次命令之后调用 `Engine::take_notices()` 取走并自行呈现（CLI 写 stderr，`--json` 时也只写 stderr，不污染 stdout 的 JSON）；命令失败时同样要取（例如命令成功加载了运行时、随后在命令本身失败）。“新生成了主密钥”的提示**不依赖本次运行是否一路成功**：它在初始化最终成功的那次运行里出现，恰好一次（第 9.1 节“待办标记”）。`Engine::with_via(Via)` 指定写入审计事件的入口（CLI 缺省为 `cli`，MCP、GUI、本地 API 各自指定）。`Engine::with_progress` 接受一个 `Send + Sync` 的进度回调（`Engine` 手写 `Debug`），长命令（`import`）经它把进度事件交给适配层呈现；事件只含阶段与计数，**不含路径或名称**（第 12.2 节）。
 
@@ -588,7 +589,7 @@ $ clairmap project create --short-name 临澜科技
 | `parse status` | 项目 | 只读 | `--project`、`--failed`、`--limit`、`--offset` | `cli.parse-status` | — |
 | `parse clear-cache` | 项目 | 写入 | `--project` | `cli.parse-clear-cache-result` | `ocr_cache_clear`（单事务事件，细节只有删掉的项数） |
 | `password add` | 项目 | 写入 | `--stdin`、`--project` | `cli.password-add-result` | `password_add`（单事务事件，细节只有序号与个数；接着的消费记 `parse`） |
-| `password list` | 项目 | 只读 | `--project` | `cli.password-list` | — |
+| `password list` | 项目 | 缺省只读；`--reveal` 写入 | `--project`、`--mask` 或 `--reveal` | `cli.password-list` | `reveal`（仅显式披露） |
 | `password remove` | 项目 | 写入 | 位置 `target`（序号或条目 ID，与 `--all` 二选一）、`--all`、`--project` | `cli.password-remove-result` | `password_remove`（单事务事件，细节只有序号与个数） |
 
 - 新命令组 `batch`、`doc`、`note`、`parse`、`password`；所有命令都需要全局状态（全新环境上首次运行会自动初始化），项目作用域的命令用第 10.4 节的规则选择项目（命令级 `--project` > `project use` 的上下文 > 默认项目）。
@@ -710,7 +711,7 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 
 - **`password add [--stdin]`**：往口令本里加一条候选口令。**没有接收口令的参数**（红线 8、LLM-001）：不加 `--stdin` 时在交互终端里无回显读入一行（平台层 `clairmap_platform::terminal::read_secret_line`），`--stdin` 从标准输入读一行（去掉行尾的换行与回车，其余空白保留）；标准输入不是终端而没有加 `--stdin`、读到空行、超过 256 字节（UTF-8）都以 `USAGE` 失败，错误信息不含口令。口令本里已有同一个口令时不重复存、不重新入队（`added = false`），只把它当作刚用过、列表里排到最前。成功后核心把本项目 `blocked` 的任务里最新一代仍是 `blocked` 的文档各以代次加一重新入队并**接着消费**（触发方式 `password`；重新入队自己记一条 `parse` 事件）。输出 `cli.password-add-result`：`index`（这条口令在 `password list` 里的序号）、`added`、`requeued`（重新入队的任务数）、可选的 `parse`（接着消费的结果，同第 12.7 节；`added` 为 `false`、没有要重新入队的任务、队列里没有任务可消费或解析因其他错误没有完成时没有）。审计 `password_add`，细节只有序号与个数。口令本满（32 条）以 `CONFLICT` 失败并说明先删几条。
 - **口令怎样从非终端的适配层交给核心（ADR-0043 D136）**：命令定义里 `password add` 带 `password_input` 标记（`CommandSpec::password_input`），适配层据此先用自己的安全输入读口令，不按命令名特判。CLI 照旧用终端或 `--stdin` 读到后经 `Engine::with_password_input` 交给引擎；界面长期持有一个引擎，用 `Engine::run_command_with_password(命令, 参数, 口令)`：口令不进参数 JSON，只接受标了 `password_input` 的命令（其余以 `USAGE` 拒绝、不执行），命令结束后（无论成败）没有用上的口令立即清零丢弃；同一个引擎上的这类调用彼此串行。界面的安全输入框不回显、不进前端的持久状态、提交后清空。
-- **`password list`**：`cli.password-list`：`entries`（`index`、`id`（条目 ID，UUIDv7）、`value`、`added_at`、可选的 `last_success_at`、`success_count`）、`masked`（遮挡模式是否生效）、`capacity`（32）。顺序：最近一次成功的时间从新到旧，没用过的按加入时间从新到旧、排在用过之后。遮挡模式（`display.mask_secrets`，SEC-012）下每条的 `value` 都是固定的遮挡串 `******`，长度不随口令变。文本输出默认不遮挡口令（显示模式，红线 1 的显示约定），遮挡模式下印遮挡串。只读、不记审计。
+- **`password list [--mask | --reveal]`**：`cli.password-list`：`entries`（`index`、`id`（条目 ID，UUIDv7）、`value`、`added_at`、可选的 `last_success_at`、`success_count`）、`masked`（遮挡模式是否生效）、`capacity`（32）。顺序：最近一次成功的时间从新到旧，没用过的按加入时间从新到旧、排在用过之后。遮挡模式（`display.mask_secrets`，SEC-012）下每条的 `value` 都是固定的遮挡串 `******`，长度不随口令变。文本和 JSON 默认不遮挡口令（显示模式，红线 1 的显示约定）；项目层或临时 `--mask` 只能收紧。普通读不新增审计；与 `--mask` 互斥的 `--reveal` 只对本次解遮，不改配置。归档项目也可披露；项目链的 `reveal` 提交成功才返回结果，原本不遮挡或口令本为空时仍记 `items=0`。
 - **`password remove <序号|条目 ID>` 或 `password remove --all`**：`target` 与 `--all` 必须恰好给一个（都没给或都给是 `USAGE`）。`target` 是 `password list` 当前的序号（从 1 起的十进制数）或条目 ID（完整 ID 或至少 8 个字符的前缀；含糊时 `CONFLICT` 并列出候选）；列表顺序会随成功记录变化，脚本里用 ID 更稳。输出 `cli.password-remove-result`（`removed`：删掉的条数）。审计 `password_remove`，细节只有序号与个数。
 - **口令不出库**：口令只存在加密的项目库里，只经 `task` 控制帧在内存里交给 worker（序列化后的缓冲写完即清零）；不进日志、错误信息、审计细节、尝试记录、提示与临时文件（红线 1、LOG-004）；携带口令的输出类型不实现 `Debug`。哪个文件用了哪个口令不记录，成功只累计到口令自己（`success_count` 与 `last_success_at`）。wxapkg 的 AppID 候选不是口令本里的条目，不计成功。
 - **错误**：项目不存在 `NOT_FOUND`；归档项目 `DENIED`；写命令遇到库忙 `BUSY`（可稍后重试，第 12.6 节）；其余同第 3 节。接着的消费被沙箱拒绝或遇到冲突时与 `import` 相同：只提示、原命令照常成功（`parse` 里 `parse_unavailable` / `conflict` 为真）。
@@ -1052,8 +1053,10 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 
 ### 15.5 共享展示与按参数决定副作用（SEC-012、ARC-007；D153）
 
+> **D156（用户 2026-12-09）：遮挡不再扩展。**本节的接缝与已经接入的命令保留照用；第 15.1 节的实体与关系命令不加 `--mask`、`--reveal`，按明文输出；`doc list/show/provenance` 只有 `--mask`，不再补 `--reveal`。下面凡写到给这些命令接遮挡或披露的地方，都以本条为准。
+
 - 9a 的接口 PR 扩展第 1 章的命令注册模型：支持 `--reveal` 的读命令在已校验的 `reveal=true` 请求中为 `Write`；缺省或显式 `false` 为 `ReadOnly`。静态声明条件动作，执行与测试按实际分支走写前置、审计与收尾。它不是破坏性命令，不能据此添加 `--yes`。第 16 章全局检索即使不披露也按 `all_projects=true` 写 `search_all`，逐项目披露仍走同一受限项目入口。不得因条件写把项目内容写权限授给归档项目。
-- 第 15.1 节覆盖本章命令；切片 9 还将临时遮挡/披露接到第 12、14 章的 `doc list/show/provenance`、`password list`、`mention list/show` 与 `rule test`。`rule test` 未传测试文本或文档的样例汇总不含值；显式单项目披露仍按零条审计。其它复制出处/下载地址的报告按同一有效模式投影，不因此新增解遮选项；第 14 章所述整值替换是切片 8 的基线，切片 9 按 D153 补跨度与结果形态。`rule show` 的不可信样例原文不能成为绕过遮挡的入口。
+- 第 15.1 节覆盖本章命令；9a 接口 PR 已接入 `password list`；切片 9 还将临时遮挡/披露接到第 12、14 章的 `doc list/show/provenance`、`mention list/show` 与 `rule test`。`rule test` 未传测试文本或文档的样例汇总不含值；显式单项目披露仍按零条审计。其它复制出处/下载地址的报告按同一有效模式投影，不因此新增解遮选项；第 14 章所述整值替换是切片 8 的基线，切片 9 按 D153 补跨度与结果形态。`rule show` 的不可信样例原文不能成为绕过遮挡的入口。
 - 带遮挡的现有结果若必须从契约中去掉原始必填坐标，区别为显式版本化的展示契约，未遮挡结果保留原形状。只给可披露定位或声明过坐标系的显示坐标；不把占位偏移当原文偏移，不在其它字段或游标重复原始范围。不改事实 `Mention` 的数据契约。
 
 ### 15.6 首次回填
@@ -1062,7 +1065,9 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 
 ## 16. 检索命令（SCH-001、SCH-002、PRJ-010；ADR-0044）
 
-本节是 M1 切片 10a 的命令规范。第一步注册单项目查询、索引状态与维护；`--all-projects`、`--reveal` 及对应审计待第二步，以下涉及两者的条款为后续规范。无回显终端入口待平台提供有界且不能关闭回显就不读的接口；第一步可用位置参数与 `--stdin`。术语、可见性、排序与索引更新见 ADR-0044；10b 只预留接口。
+> **D156、D157（用户 2026-12-09）：**`search text` 不提供 `--reveal`（遮挡模式下片段照第 16.2 节省略，要看原文就关掉遮挡模式）；跨项目检索仍记 `search_all` 全局审计，但不再逐项目做披露审计。检索词照常用位置参数输入，`--stdin` 留给脚本，不做无回显的交互读入，帮助里也不劝用户改用 `--stdin`。本章其余写到 `--reveal` 或无回显输入的地方都以本条为准。
+
+本节是 M1 切片 10a 的命令规范。第一步注册单项目查询、索引状态与维护，输入为位置参数与 `--stdin`；`--all-projects` 及其全局审计待第二步。术语、可见性、排序与索引更新见 ADR-0044；10b 只预留接口。
 
 ### 16.1 命令
 
@@ -1073,8 +1078,8 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 | `search index-run` | 写入（长操作） | `--project`、`--retry-failed`、`--rebuild`、`--budget-secs <数>` | `cli.search-index-run` | `search_index`（项目链） |
 
 - 对应参数类型 `cli.search-text-params`、`cli.search-index-status-params`、`cli.search-index-run-params`。接受既有全局输出选项（含 `--json`）。核心注册定义是唯一来源；条件写入与切片 9 共用、由协调方定，不能让静态只读声明跳过审计护栏。本节不定公共注册表或敏感输入的接口。M1 不发布同名全局 MCP、问答工具或远程入口。
-- 缺省搜当前项目；`--project` 覆盖。`--all-projects` 才选全局，与 `--project`、`--doc` 互斥，不更改当前项目。`--doc` 只接受第 14.1 节的文档 ID 或前缀；歧义仅给合法候选 ID。`--limit` 缺省 50、范围 1–200，**是整条命令的总命中数**，全局不是每项目 K。`--mask`、`--reveal` 互斥。
-- 输入三选一：位置参数（普通词）、`--stdin`（读 UTF-8 首行，到 LF 或 EOF，去一个分隔用 LF/CRLF）、两者皆无且 stdin 和 stderr 为终端（有界无回显输入）；不能关闭回显就不读。`--stdin` 接非终端流；终端上不带该标志可无回显输入。保留其它首尾空格；最多 1,024 字节且 256 Unicode 标量（分隔符不计），拒绝空／纯空白、NUL、查询内 CR/LF、超限和非法编码。输入失败与误输位置/未知参数均不得回显词值。帮助明确写「搜秘密值请用 --stdin」；不得把真正的秘密值放在会进入 shell 历史和系统进程记录的命令行中。
+- 缺省搜当前项目；`--project` 覆盖。`--all-projects` 才选全局，与 `--project`、`--doc` 互斥，不更改当前项目。`--doc` 只接受第 14.1 节的文档 ID 或前缀；歧义仅给合法候选 ID。`--limit` 缺省 50、范围 1–200，**是整条命令的总命中数**，全局不是每项目 K。可加 `--mask`；不提供 `--reveal`（D156）。
+- 输入三选一：位置参数（普通词）、`--stdin`（读 UTF-8 首行，到 LF 或 EOF，去一个分隔用 LF/CRLF）；两者都没给时报 `USAGE`（D157：不做无回显的交互读入，位置参数是常规用法）。保留其它首尾空格；最多 1,024 字节且 256 Unicode 标量（分隔符不计），拒绝空／纯空白、NUL、查询内 CR/LF、超限和非法编码。输入失败与误输位置/未知参数均不得回显词值。帮助明确写「搜秘密值请用 --stdin」；不得把真正的秘密值放在会进入 shell 历史和系统进程记录的命令行中。
 
 ```text
 clairmap search text 密码

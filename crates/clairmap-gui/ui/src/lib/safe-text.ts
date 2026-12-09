@@ -11,6 +11,15 @@ export interface DisplayRules {
   names: Range[];
   /** 内容块的文本里要转义的字符（换行与制表符保留）。 */
   content: Range[];
+  /** 实体类型的显示信息（中文名、所属大类、是不是秘密值），取自核心的本体表。 */
+  entity_types?: EntityTypeLabel[];
+}
+
+export interface EntityTypeLabel {
+  id: string;
+  name: string;
+  category: string;
+  secret: boolean;
 }
 
 export interface Segment {
