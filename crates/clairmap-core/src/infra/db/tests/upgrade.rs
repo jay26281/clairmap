@@ -241,6 +241,23 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PROJECT_SEED_SLICE_8,
         check: check_m2_llm,
     },
+    FreezePoint {
+        name: "m2_llm_adaptation",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 2)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 3),
+            ("ext", 1),
+            ("llm", 2),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PROJECT_SEED_SLICE_8,
+        check: check_m2_llm,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -372,6 +389,21 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("prs", 3),
             ("ext", 1),
             ("llm", 1),
+        ],
+        0x58ca_471b_9764_3b5b,
+    ),
+    (
+        "m2_llm_adaptation",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 2)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 3),
+            ("ext", 1),
+            ("llm", 2),
         ],
         0x58ca_471b_9764_3b5b,
     ),
@@ -1228,7 +1260,7 @@ fn check_ext_tables_are_empty(upgraded: &Upgraded) {
     );
 }
 
-/// M2 第一包的数据目录（两库的 `llm`@1，在切片 8 之上）就是当前状态；更早的数据目录升级后建出空的 `llm` 表：没有模型配置，
+/// M2 第一包的数据目录（两库的 `llm`@1，在切片 8 之上）；更早的数据目录升级后建出空的 `llm` 表：没有模型配置，
 /// 默认项目里也没有候选，语义分析不会运行（LLM-008：没有模型时与基线一致）。切片 8 的种子与断言照样成立。
 fn check_m2_llm(upgraded: &Upgraded) {
     check_slice_8(upgraded);
@@ -1879,8 +1911,14 @@ fn nfr_006_upgrade_from_slice_8_creates_empty_llm_tables() {
     run_point_with("slice_8", Some(check_llm_tables_are_empty));
 }
 
-/// M2 第一包的数据目录（两库的 `llm`@1，在切片 8 之上）就是当前状态：以当前程序打开不迁移、不备份，种子的断言都成立，没有模型配置与候选。
+/// M2 第一包的数据目录升级时，全局库补适配字段，项目库加任务价值排序。
 #[test]
 fn nfr_006_upgrade_from_m2_llm_keeps_everything_and_has_no_model_config() {
     run_point("m2_llm");
+}
+
+/// 第二包 a 当前冻结点：无模型时行为不变。
+#[test]
+fn nfr_006_upgrade_from_m2_llm_adaptation_keeps_everything_and_has_no_model_config() {
+    run_point("m2_llm_adaptation");
 }

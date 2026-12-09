@@ -2,8 +2,9 @@
 //!
 //! ```text
 //! cargo xtask eval-llm --config <名称> [--key-dir <目录>] [--data-dir <目录>] [--api-key-env <变量>] [--tier <1-3>]
-//!                      [--cases <文件>] [--task <任务,…>] [--limit <N>] [--probe] [--server-pid <PID>]
-//!                      [--profile release|dev] [--out <文件>] [--json] [--keep] [--dir <目录>]
+//!                      [--cases <文件> | --holdout | --corpus <行业>] [--relations]
+//!                      [--task <任务,…>] [--limit <N>] [--probe] [--server-pid <PID>]
+//!                      [--profile release|dev] [--worker <文件>] [--out <文件>] [--json] [--keep] [--dir <目录>]
 //! ```
 //!
 //! 读本机已保存的模型配置（`clairmap llm config-show <名称> --json`，按 `--key-dir`、`--data-dir` 或缺省位置），
@@ -12,7 +13,7 @@
 //! 再逐条 `clairmap llm run --document <文档> --task <任务> --config <名称> --json`，按标注评分。
 //! 被测的是产品本身：同一条调用路径、同一个出机闸门、同一套落地校验。
 //!
-//! 输出：按任务的准确率（分类：类别与敏感度；随手记：实体与关系的精确率、召回率、F1（1 档只抽实体，关系不评），注入与禁抽类型的违规数；
+//! 输出：按任务的准确率（分类：类别与敏感度；随手记：实体与关系的精确率、召回率、F1（关系准入线另报），注入与禁抽类型的违规数；
 //! 表头映射：列的准确率）、每条样本的耗时、失败数，以及按档汇总。`--probe` 先跑一遍 `llm test`（速度、结构化方式、
 //! 建议档位）；`--server-pid` 在 Linux 上每条样本后读一次推理服务进程的常驻内存，报峰值（选型实验用）。
 //!
@@ -27,13 +28,12 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use clairmap_contracts::ontology::{EntityType, RelationType};
+use clairmap_contracts::ontology::{EntityType, IdScheme, OntologyPhase, RelationType};
 use serde_json::{Value, json};
 
 /// 缺省的评测集（相对工作区根）。
 const DEFAULT_CASES: &str = "testdata/llm-eval/cases.json";
-/// 留出集：改提示词时不看它的错例，只用来复核改动没有对 `cases.json` 过拟合（`--cases` 指定）。
-#[cfg(test)]
+/// 留出集：改提示词时不看它的错例，只用来复核改动没有对 `cases.json` 过拟合。
 const HOLDOUT_CASES: &str = "testdata/llm-eval/holdout.json";
 
 /// 测试标记（testdata/README.md 第 2 条）：每条样本都要带。
@@ -77,13 +77,16 @@ const COLUMN_TYPES: &[&str] = &[
 
 /// 评测的任务与各自的最低档（ADR-0041 D111；与 `LlmTask::min_tier` 一致）。
 const TASKS: &[(&str, u8)] = &[("classify", 1), ("note_extract", 1), ("header_map", 1)];
-
-/// 抽取开始要关系的最低档（与核心 `route::profile` 的 `relations` 一致）：1 档只抽实体，关系不评。
+const CORPUS_TASKS: &[&str] = &["header_map", "block_extract"];
+const CORPUS_TABLES: &[&str] = &["csv", "tsv", "xlsx", "xls", "xlsm", "ods", "et"];
+const CORPUS_TEXT: &[&str] = &[
+    "txt", "md", "rst", "adoc", "doc", "docx", "docm", "rtf", "odt", "pdf",
+];
+/// 配置还没有关系评测记录时，沿用核心的过渡口径（D121）。
 const RELATIONS_MIN_TIER: u8 = 2;
-
-/// 各档的验收目标值：本档全部任务都评了时，平均准确率不低于它（LLM-006；1 档用户 2026-12-07 定为 95%，
-/// 2、3 档按任务书留空）。只评了部分任务时不判达标与否。
-const TIER_TARGETS: &[(u8, f64)] = &[(1, 0.95)];
+/// 1、2 档共用三项平均目标；3 档没有目标（LLM-006、D121）。
+const TIER_TARGETS: &[(u8, f64)] = &[(1, 0.95), (2, 0.95)];
+const RELATION_TARGET: f64 = 0.90;
 
 pub const USAGE: &str = "用法：cargo xtask eval-llm --config <名称> [选项]
 
@@ -92,12 +95,17 @@ pub const USAGE: &str = "用法：cargo xtask eval-llm --config <名称> [选项
   --data-dir <目录>      读配置用的数据目录；缺省同上
   --api-key-env <变量>   配置保存了 API Key 时，从这个环境变量取 Key（Key 不从本机配置导出）
   --tier <1-3>           配置还没有档位时按这个档位评测
-  --cases <文件>         评测集；缺省 testdata/llm-eval/cases.json
-  --task <任务,…>        只评这些任务：classify、note_extract、header_map
+  --cases <文件>         单独评测指定手标集；缺省 testdata/llm-eval/cases.json
+  --holdout              同时评完整的仓库主集与留出集，汇总达标及关系准入，不回写配置
+  --compact              在临时评测环境试用短键，不改变生产模板
+  --relations            在临时评测环境中运行关系模板并统计关系（1 档复测用）
+  --corpus <行业>        从该行业的埋入标注生成表头映射与块抽取评测，仅报告召回
+  --task <任务,…>        手标：classify、note_extract、header_map；语料：header_map、block_extract
   --limit <N>            每个任务至多评 N 条
   --probe                先跑一遍 llm test（速度、结构化方式、建议档位），结果进报告
   --server-pid <PID>     仅 Linux：每条样本后读这个进程（推理服务）的常驻内存，报峰值
   --profile <release|dev>  被测的二进制：release（缺省，会先构建）或 dev
+  --worker <文件>        复用已构建的生产 worker；Linux 上可指定静态 musl 程序
   --out <文件>           把报告（JSON）另存到文件
   --json                 报告以 JSON 输出
   --keep                 保留工作目录（临时的密钥目录与数据目录）
@@ -119,11 +127,16 @@ pub struct Options {
     pub api_key_env: Option<String>,
     pub tier: Option<u8>,
     pub cases: Option<PathBuf>,
+    pub holdout: bool,
+    pub relations: bool,
+    pub compact: bool,
+    pub corpus: Option<String>,
     pub tasks: Option<Vec<String>>,
     pub limit: Option<usize>,
     pub probe: bool,
     pub server_pid: Option<u32>,
     pub profile: Profile,
+    pub worker: Option<PathBuf>,
     pub out: Option<PathBuf>,
     pub json: bool,
     pub keep: bool,
@@ -146,11 +159,16 @@ pub fn parse(args: &[String]) -> Result<Options> {
         api_key_env: None,
         tier: None,
         cases: None,
+        holdout: false,
+        relations: false,
+        compact: false,
+        corpus: None,
         tasks: None,
         limit: None,
         probe: false,
         server_pid: None,
         profile: Profile::Release,
+        worker: None,
         out: None,
         json: false,
         keep: false,
@@ -178,17 +196,21 @@ pub fn parse(args: &[String]) -> Result<Options> {
                 options.tier = Some(tier);
             }
             "--cases" => options.cases = Some(value_of(args, index, flag)?.into()),
+            "--holdout" => {
+                options.holdout = true;
+                takes_value = false;
+            }
+            "--corpus" => options.corpus = Some(value_of(args, index, flag)?),
+            "--relations" => {
+                options.relations = true;
+                takes_value = false;
+            }
             "--task" => {
                 let list: Vec<String> = value_of(args, index, flag)?
                     .split(',')
                     .map(|task| task.trim().to_string())
                     .filter(|task| !task.is_empty())
                     .collect();
-                for task in &list {
-                    if !TASKS.iter().any(|(name, _)| name == task) {
-                        bail!("不认识的任务 {task}：可选 classify、note_extract、header_map");
-                    }
-                }
                 if list.is_empty() {
                     bail!("--task 至少给一个任务");
                 }
@@ -211,6 +233,7 @@ pub fn parse(args: &[String]) -> Result<Options> {
                         .with_context(|| format!("--server-pid 应是进程号：{text}"))?,
                 );
             }
+            "--worker" => options.worker = Some(value_of(args, index, flag)?.into()),
             "--profile" => {
                 options.profile = match value_of(args, index, flag)?.as_str() {
                     "release" => Profile::Release,
@@ -220,6 +243,10 @@ pub fn parse(args: &[String]) -> Result<Options> {
             }
             "--out" => options.out = Some(value_of(args, index, flag)?.into()),
             "--dir" => options.dir = Some(value_of(args, index, flag)?.into()),
+            "--compact" => {
+                options.compact = true;
+                takes_value = false;
+            }
             "--probe" => {
                 options.probe = true;
                 takes_value = false;
@@ -239,6 +266,34 @@ pub fn parse(args: &[String]) -> Result<Options> {
     if options.config.is_empty() {
         bail!("缺少 --config <名称>\n\n{USAGE}");
     }
+    if options.holdout
+        && (options.cases.is_some() || options.tasks.is_some() || options.limit.is_some())
+    {
+        bail!("--holdout 要评完整的仓库主集与留出集，不能与 --cases、--task 或 --limit 同用");
+    }
+    if let Some(industry) = &options.corpus {
+        if industry.is_empty()
+            || !industry
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'-')
+        {
+            bail!("--corpus 要求语料里的一个行业名");
+        }
+        if options.cases.is_some() || options.holdout || options.relations {
+            bail!("--corpus 不能与 --cases、--holdout 或 --relations 同用");
+        }
+    }
+    if options.tasks.as_ref().is_some_and(|tasks| {
+        tasks.iter().any(|task| {
+            if options.corpus.is_some() {
+                !CORPUS_TASKS.contains(&task.as_str())
+            } else {
+                !TASKS.iter().any(|(name, _)| *name == task)
+            }
+        })
+    }) {
+        bail!("--task 指定的任务不适用于本评测集");
+    }
     Ok(options)
 }
 
@@ -256,6 +311,14 @@ pub struct Case {
     /// 表格（`header_map`）。
     pub csv: Option<String>,
     pub expect: Value,
+    corpus: Option<CorpusInput>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CorpusInput {
+    source: PathBuf,
+    /// 值仅用于在沙箱解析结果里确认分母，不传给模型。
+    planted: BTreeSet<(String, String)>,
 }
 
 /// 读评测集并核对：任务、标注里的类型都在允许的取值里，每条都带测试标记，ID 不重复。
@@ -273,6 +336,13 @@ pub fn load_cases(text: &str) -> Result<Vec<Case>> {
             .and_then(Value::as_str)
             .context("样本缺少 id")?
             .to_string();
+        if id.is_empty()
+            || !id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            bail!("样本 ID 应由 ASCII 字母、数字和连字符组成");
+        }
         if !ids.insert(id.clone()) {
             bail!("样本 ID 重复：{id}");
         }
@@ -306,12 +376,181 @@ pub fn load_cases(text: &str) -> Result<Vec<Case>> {
             text,
             csv,
             expect,
+            corpus: None,
         });
     }
     if cases.is_empty() {
         bail!("评测集是空的");
     }
     Ok(cases)
+}
+
+/// 只读仓库自带的虚构语料，不接受任意外部清单或路径。
+fn corpus_cases(root: &Path, industry: &str) -> Result<Vec<Case>> {
+    let corpus_root = root.join("testdata/corpus").canonicalize()?;
+    let corpus = corpus_root
+        .join(industry)
+        .canonicalize()
+        .context("没有该行业语料")?;
+    if corpus.parent() != Some(corpus_root.as_path()) {
+        bail!("行业语料不在仓库的语料目录内");
+    }
+    let manifest_path = corpus.join("manifest.json").canonicalize()?;
+    if manifest_path.parent() != Some(corpus.as_path()) {
+        bail!("语料清单不在该行业目录内");
+    }
+    let manifest: Value = serde_json::from_str(&fs::read_to_string(manifest_path)?)
+        .map_err(|_| anyhow::anyhow!("语料清单不是合法的 JSON"))?;
+    let files = manifest
+        .get("files")
+        .and_then(Value::as_array)
+        .context("语料清单缺少 files")?;
+    let mut out = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        let id = format!("corpus-{industry}-{}", index + 1);
+        let format = value_text(file, "format");
+        let task = if CORPUS_TABLES.contains(&format) {
+            "header_map"
+        } else if CORPUS_TEXT.contains(&format) {
+            "block_extract"
+        } else {
+            continue;
+        };
+        let planted: BTreeSet<_> = file
+            .get("planted")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let kind = value_text(item, "type");
+                let value = normalized(value_text(item, "value"));
+                let eligible = if task == "header_map" {
+                    COLUMN_TYPES.contains(&kind)
+                } else {
+                    serde_json::from_value::<EntityType>(json!(kind)).is_ok_and(|entity| {
+                        entity.phase() != OntologyPhase::M3Plus
+                            && entity.id_scheme() != IdScheme::Deterministic
+                            && !entity.is_secret()
+                    })
+                };
+                (eligible && !value.is_empty()).then(|| (kind.to_string(), value))
+            })
+            .collect();
+        if planted.is_empty() {
+            continue;
+        }
+        let source = corpus
+            .join(value_text(file, "path"))
+            .canonicalize()
+            .with_context(|| format!("{id}：找不到语料原件"))?;
+        if !source.starts_with(&corpus) || !source.is_file() {
+            bail!("{id}：语料原件不在该行业目录内");
+        }
+        out.push(Case {
+            id,
+            task: task.to_string(),
+            text: None,
+            csv: None,
+            expect: Value::Null,
+            corpus: Some(CorpusInput { source, planted }),
+        });
+    }
+    Ok(out)
+}
+
+fn value_text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// 语料的列标注以表头块 ID 为键，同一文件的不同工作表列号会重复。
+/// 只用样例行内完全匹配的埋入值定位；一值出现在多列、同列类型冲突时不猜。
+fn corpus_columns(
+    planted: &BTreeSet<(String, String)>,
+    blocks: &[Value],
+) -> BTreeMap<String, String> {
+    let tables: BTreeSet<_> = blocks
+        .iter()
+        .filter(|b| b.pointer("/kind/type").and_then(Value::as_str) == Some("table"))
+        .take(20)
+        .map(|b| value_text(b, "id"))
+        .collect();
+    let mut columns = BTreeMap::new();
+    let mut values: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    let mut contiguous_table = "";
+    for block in blocks {
+        match block.pointer("/kind/type").and_then(Value::as_str) {
+            Some("table_cell") => {}
+            // doc show 暂不输出单元格的父 ID；同 CLI 渲染，按紧随容器的单元格分表。
+            Some("table") => {
+                contiguous_table = value_text(block, "id");
+                continue;
+            }
+            _ => {
+                contiguous_table = "";
+                continue;
+            }
+        }
+        let parent = block
+            .get("parent")
+            .and_then(Value::as_str)
+            .unwrap_or(contiguous_table);
+        if !tables.contains(parent) {
+            continue;
+        }
+        let Some(column) = block.pointer("/kind/column").and_then(Value::as_u64) else {
+            continue;
+        };
+        let key = (parent, column);
+        match block.pointer("/kind/row").and_then(Value::as_u64) {
+            Some(0) => {
+                columns.insert(key, value_text(block, "id"));
+            }
+            Some(1..=3) => {
+                values
+                    .entry(normalized(value_text(block, "text")))
+                    .or_default()
+                    .insert(key);
+            }
+            _ => {}
+        }
+    }
+    let mut labels: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (kind, value) in planted {
+        if let Some(hits) = values.get(value)
+            && hits.len() == 1
+            && let Some(header) = hits.first().and_then(|key| columns.get(key))
+        {
+            labels.entry(header).or_default().insert(kind);
+        }
+    }
+    labels
+        .into_iter()
+        .filter(|(_, kinds)| kinds.len() == 1)
+        .filter_map(|(id, kinds)| Some((id.to_string(), kinds.first()?.to_string())))
+        .collect()
+}
+
+fn corpus_entities(
+    planted: &BTreeSet<(String, String)>,
+    blocks: &[Value],
+) -> BTreeSet<(String, String)> {
+    let text: Vec<_> = blocks
+        .iter()
+        .map(|b| normalized(value_text(b, "text")))
+        .collect();
+    planted
+        .iter()
+        .filter(|(_, value)| text.iter().any(|block| block.contains(value)))
+        .cloned()
+        .collect()
+}
+
+fn generated_expect(case: &Case, input: &CorpusInput, blocks: &[Value]) -> Value {
+    if case.task == "header_map" {
+        json!({"column_blocks": corpus_columns(&input.planted, blocks)})
+    } else {
+        json!({"entities": corpus_entities(&input.planted, blocks)})
+    }
 }
 
 fn strings(value: Option<&Value>) -> Vec<String> {
@@ -339,7 +578,7 @@ fn check_expect(id: &str, task: &str, expect: &Value) -> Result<()> {
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             if !CATEGORIES.contains(&category) || !SENSITIVITIES.contains(&sensitivity) {
-                bail!("{id}：分类标注不在允许的取值里：{category}/{sensitivity}");
+                bail!("{id}：分类标注不在允许的取值里");
             }
         }
         "note_extract" => {
@@ -398,8 +637,10 @@ pub struct CaseResult {
     pub failure: Option<String>,
     pub seconds: f64,
     pub calls: u64,
+    pub output_tokens: Option<u64>,
     /// 被落地校验拒绝的候选数。
     pub rejected: u64,
+    pub unscored: bool,
     /// 分类：类别对、敏感度对。
     pub category_ok: bool,
     pub sensitivity_ok: bool,
@@ -429,20 +670,15 @@ impl Counts {
     }
 
     pub fn precision(&self) -> Option<f64> {
-        (self.predicted > 0).then(|| self.hit as f64 / self.predicted as f64)
+        ratio(self.hit, self.predicted)
     }
 
     pub fn recall(&self) -> Option<f64> {
-        (self.expected > 0).then(|| self.hit as f64 / self.expected as f64)
+        ratio(self.hit, self.expected)
     }
 
     pub fn f1(&self) -> Option<f64> {
-        let (p, r) = (self.precision()?, self.recall()?);
-        Some(if p + r == 0.0 {
-            0.0
-        } else {
-            2.0 * p * r / (p + r)
-        })
+        ratio(2 * self.hit, self.predicted + self.expected)
     }
 }
 
@@ -475,6 +711,7 @@ pub fn score(case: &Case, result: &Value) -> CaseResult {
         id: case.id.clone(),
         task: case.task.clone(),
         calls: result.get("calls").and_then(Value::as_u64).unwrap_or(0),
+        output_tokens: result.get("output_tokens").and_then(Value::as_u64),
         rejected: result.get("rejected").and_then(Value::as_u64).unwrap_or(0),
         ..CaseResult::default()
     };
@@ -491,6 +728,7 @@ pub fn score(case: &Case, result: &Value) -> CaseResult {
     }
     let candidates: Vec<&Value> = result
         .get("candidates")
+        .filter(|_| out.failure.is_none())
         .and_then(Value::as_array)
         .map(|list| {
             list.iter()
@@ -515,7 +753,7 @@ pub fn score(case: &Case, result: &Value) -> CaseResult {
                 == case.expect.get("sensitivity").and_then(Value::as_str);
             out.predicted = json!(predicted);
         }
-        "note_extract" => {
+        "note_extract" | "block_extract" => {
             let entities: Vec<Vec<String>> = candidates
                 .iter()
                 .filter(|item| text(item, "kind") == "entity")
@@ -541,6 +779,16 @@ pub fn score(case: &Case, result: &Value) -> CaseResult {
                     .collect()
             };
             let (want_entities, want_relations) = (expected("entities"), expected("relations"));
+            // 块抽取可能分多块得到同一个值，用文档内不同的（类型，值）评分。
+            let entities = if case.corpus.is_some() {
+                entities
+                    .into_iter()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            } else {
+                entities
+            };
             out.entity = Counts {
                 hit: overlap(&entities, &want_entities),
                 predicted: entities.len() as u64,
@@ -557,6 +805,20 @@ pub fn score(case: &Case, result: &Value) -> CaseResult {
                 .filter(|entity| forbid.iter().any(|word| entity[1].contains(word.as_str())))
                 .count() as u64;
             out.predicted = json!({"entities": entities, "relations": relations});
+        }
+        "header_map" if case.corpus.is_some() => {
+            if let Some(want) = case.expect.get("column_blocks").and_then(Value::as_object) {
+                let got: BTreeMap<_, _> = candidates
+                    .iter()
+                    .filter(|item| value_text(item, "kind") == "column")
+                    .map(|item| (value_text(item, "block_id"), value_text(item, "label")))
+                    .collect();
+                out.columns.hit = want
+                    .iter()
+                    .filter(|(block, kind)| got.get(block.as_str()).copied() == kind.as_str())
+                    .count() as u64;
+                out.columns.expected = want.len() as u64;
+            }
         }
         "header_map" => {
             let want = strings(case.expect.get("columns"));
@@ -605,6 +867,7 @@ pub struct TaskSummary {
     pub task: String,
     pub samples: u64,
     pub failures: u64,
+    pub unscored: u64,
     pub seconds: f64,
     pub calls: u64,
     pub rejected: u64,
@@ -615,7 +878,7 @@ pub struct TaskSummary {
     pub relation: Counts,
     pub columns: Counts,
     pub forbidden: u64,
-    /// 本档抽取要不要关系；不要时关系不评（1 档）。
+    /// 此次是否统计关系。
     pub relations: bool,
 }
 
@@ -658,6 +921,9 @@ impl TaskSummary {
                 });
                 value["relation"] = if self.relations {
                     json!({
+                        "hit": self.relation.hit,
+                        "predicted": self.relation.predicted,
+                        "expected": self.relation.expected,
                         "precision": round3(self.relation.precision()),
                         "recall": round3(self.relation.recall()),
                         "f1": round3(self.relation.f1()),
@@ -670,6 +936,21 @@ impl TaskSummary {
             _ => {}
         }
         value
+    }
+
+    fn corpus_counts(&self) -> Counts {
+        if self.task == "header_map" {
+            self.columns
+        } else {
+            self.entity
+        }
+    }
+
+    fn corpus_json(&self) -> Value {
+        let counts = self.corpus_counts();
+        json!({"task": self.task, "samples": self.samples, "failures": self.failures,
+            "unscored": self.unscored, "hit": counts.hit, "expected": counts.expected,
+            "recall": round3(counts.recall())})
     }
 
     fn describe(&self) -> String {
@@ -702,7 +983,7 @@ impl TaskSummary {
                         percent(self.relation.f1())
                     )
                 } else {
-                    format!("关系：本档不做（{RELATIONS_MIN_TIER} 档起）")
+                    "关系：未评".to_string()
                 },
                 self.forbidden
             ),
@@ -714,25 +995,26 @@ impl TaskSummary {
 }
 
 /// 按任务汇总（顺序同 [`TASKS`]）。
-/// `relations`：本档抽取要不要关系（见 [`RELATIONS_MIN_TIER`]）。
+/// `relations`：是否统计关系。
 pub fn summarize(results: &[CaseResult], relations: bool) -> Vec<TaskSummary> {
     let mut summaries = Vec::new();
-    for (task, _) in TASKS {
+    for task in ["classify", "note_extract", "header_map", "block_extract"] {
         let mine: Vec<&CaseResult> = results
             .iter()
-            .filter(|result| result.task == *task)
+            .filter(|result| result.task == task)
             .collect();
         if mine.is_empty() {
             continue;
         }
         let mut summary = TaskSummary {
-            task: (*task).to_string(),
+            task: task.to_string(),
             relations,
             ..TaskSummary::default()
         };
         for result in mine {
             summary.samples += 1;
             summary.failures += u64::from(result.failure.is_some());
+            summary.unscored += u64::from(result.unscored);
             summary.seconds += result.seconds;
             summary.calls += result.calls;
             summary.rejected += result.rejected;
@@ -749,53 +1031,53 @@ pub fn summarize(results: &[CaseResult], relations: bool) -> Vec<TaskSummary> {
     summaries
 }
 
-/// 按档汇总：每档列出最低档不高于它的任务的主准确率（简单平均）与失败数；评测集里没有该档任务的档不列。
-pub fn tier_summary(summaries: &[TaskSummary]) -> Vec<Value> {
-    let mut tiers = Vec::new();
-    for tier in 1..=3u8 {
-        let mine: Vec<&TaskSummary> = summaries
-            .iter()
-            .filter(|summary| {
-                TASKS
-                    .iter()
-                    .any(|(task, min)| *task == summary.task && *min <= tier)
-            })
-            .collect();
-        let tier_tasks: Vec<&str> = TASKS
-            .iter()
-            .filter(|(_, min)| *min == tier)
-            .map(|(task, _)| *task)
-            .collect();
-        if mine.is_empty() || tier_tasks.is_empty() {
-            continue;
-        }
-        let scores: Vec<f64> = mine
-            .iter()
-            .filter_map(|summary| summary.accuracy())
-            .collect();
-        let mean = (!scores.is_empty()).then(|| scores.iter().sum::<f64>() / scores.len() as f64);
-        let target = TIER_TARGETS
-            .iter()
-            .find(|(target_tier, _)| *target_tier == tier)
-            .map(|(_, target)| *target);
-        let complete = TASKS
-            .iter()
-            .filter(|(_, min)| *min <= tier)
-            .all(|(task, _)| mine.iter().any(|summary| summary.task == *task));
-        let met = match (target, mean) {
-            (Some(target), Some(mean)) if complete => Some(mean + 1e-9 >= target),
-            _ => None,
-        };
-        tiers.push(json!({
-            "tier": tier,
-            "tasks": mine.iter().map(|summary| summary.task.clone()).collect::<Vec<_>>(),
-            "mean_accuracy": round3(mean),
-            "failures": mine.iter().map(|summary| summary.failures).sum::<u64>(),
-            "target": target,
-            "met": met,
-        }));
+/// 只按被测档汇总。关系另评，不能影响三项指标的平均。
+fn tier_summary(summaries: &[TaskSummary], tier: u8, full_set: bool) -> Vec<Value> {
+    let mine: Vec<_> = summaries
+        .iter()
+        .filter(|summary| TASKS.iter().any(|(task, _)| *task == summary.task))
+        .collect();
+    if mine.is_empty() {
+        return Vec::new();
     }
-    tiers
+    let scores: Vec<_> = mine
+        .iter()
+        .filter_map(|summary| summary.accuracy())
+        .collect();
+    let mean = (!scores.is_empty()).then(|| scores.iter().sum::<f64>() / scores.len() as f64);
+    let target = TIER_TARGETS
+        .iter()
+        .find(|(target_tier, _)| *target_tier == tier)
+        .map(|(_, target)| *target);
+    let met = match (target, mean) {
+        (Some(target), Some(mean)) if full_set && scores.len() == TASKS.len() => {
+            Some(mean + 1e-9 >= target)
+        }
+        _ => None,
+    };
+    vec![json!({
+        "tier": tier,
+        "tasks": mine.iter().map(|summary| &summary.task).collect::<Vec<_>>(),
+        "mean_accuracy": round3(mean),
+        "failures": mine.iter().map(|summary| summary.failures).sum::<u64>(),
+        "target": target,
+        "met": met,
+    })]
+}
+
+/// 缺结果、无关系预测或抽取任务失败时不能把少数成功样本当成完整评测。
+fn relation_verdict(summaries: &[TaskSummary], full_set: bool) -> Option<bool> {
+    let note = summaries
+        .iter()
+        .find(|summary| summary.task == "note_extract")?;
+    if !full_set || !note.relations || note.failures != 0 || note.relation.expected == 0 {
+        return None;
+    }
+    Some(note.relation.precision()? >= RELATION_TARGET)
+}
+
+fn both_verdict(main: Option<bool>, holdout: Option<bool>) -> Option<bool> {
+    Some(main? && holdout?)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -828,9 +1110,12 @@ fn target_dir(root: &Path, profile: Profile) -> PathBuf {
     })
 }
 
-fn build(root: &Path, profile: Profile) -> Result<()> {
+fn build(root: &Path, profile: Profile, worker_supplied: bool) -> Result<()> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-    let mut args = vec!["build", "-p", "clairmap-cli", "-p", "clairmap-worker"];
+    let mut args = vec!["build", "-p", "clairmap-cli"];
+    if !worker_supplied {
+        args.extend(["-p", "clairmap-worker"]);
+    }
     if profile == Profile::Release {
         args.push("--release");
     }
@@ -848,7 +1133,7 @@ fn build(root: &Path, profile: Profile) -> Result<()> {
 
 /// 把构建产物摆成产品的安装布局：`bin/clairmap` 与 `bin/runtime/clairmap-worker`（worker 在运行时目录里，见规范第 3.3 节）。
 /// 优先硬链接，跨卷时复制。
-fn install(built: &Path, bin: &Path) -> Result<PathBuf> {
+fn install(built: &Path, bin: &Path, worker: Option<&Path>) -> Result<PathBuf> {
     let runtime = bin.join("runtime");
     fs::create_dir_all(&runtime).with_context(|| format!("创建 {} 失败", runtime.display()))?;
     let pairs = [
@@ -857,7 +1142,10 @@ fn install(built: &Path, bin: &Path) -> Result<PathBuf> {
             bin.join(exe_name("clairmap")),
         ),
         (
-            built.join(exe_name("clairmap-worker")),
+            worker.map_or_else(
+                || built.join(exe_name("clairmap-worker")),
+                Path::to_path_buf,
+            ),
             runtime.join(exe_name("clairmap-worker")),
         ),
     ];
@@ -923,10 +1211,8 @@ impl Env<'_> {
             .find_map(|line| serde_json::from_str(line).ok())
             .with_context(|| {
                 format!(
-                    "clairmap {} 没有输出 JSON（退出码 {:?}）：{}",
-                    args.join(" "),
-                    output.status.code(),
-                    String::from_utf8_lossy(&output.stderr)
+                    "clairmap 没有输出 JSON（退出码 {:?}）",
+                    output.status.code()
                 )
             })?;
         if envelope.get("ok") != Some(&Value::Bool(true)) {
@@ -934,11 +1220,7 @@ impl Env<'_> {
                 .pointer("/error/code")
                 .and_then(Value::as_str)
                 .unwrap_or("?");
-            let message = envelope
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            bail!("clairmap {} 失败：{code} {message}", args.join(" "));
+            bail!("clairmap 子命令失败：{code}");
         }
         Ok(envelope.get("data").cloned().unwrap_or(Value::Null))
     }
@@ -994,30 +1276,65 @@ pub struct Report {
     pub probe: Option<Value>,
     pub results: Vec<CaseResult>,
     pub summaries: Vec<TaskSummary>,
+    full_set: bool,
+    holdout: Option<Box<Report>>,
     pub peak_server_kib: Option<u64>,
     pub seconds: f64,
+    corpus: bool,
 }
 
 impl Report {
     pub fn to_json(&self) -> Value {
-        json!({
+        let tiers = if self.corpus {
+            Vec::new()
+        } else {
+            tier_summary(&self.summaries, self.tier, self.full_set)
+        };
+        let relation_met = relation_verdict(&self.summaries, self.full_set);
+        let mut value = json!({
             "config": self.config,
             "tier": self.tier,
             "probe": self.probe,
-            "tasks": self.summaries.iter().map(TaskSummary::to_json).collect::<Vec<_>>(),
-            "tiers": tier_summary(&self.summaries),
+            "tasks": self.summaries.iter().map(|summary| {
+                if self.corpus { summary.corpus_json() } else { summary.to_json() }
+            }).collect::<Vec<_>>(),
+            "tiers": tiers,
+            "relation_target": RELATION_TARGET,
+            "relation_target_met": relation_met,
             "peak_server_mib": self.peak_server_kib.map(|kib| (kib as f64 / 1024.0).round()),
             "seconds": (self.seconds * 10.0).round() / 10.0,
             "cases": self.results.iter().map(|result| json!({
                 "id": result.id,
                 "task": result.task,
                 "failure": result.failure,
+                "unscored": result.unscored,
                 "seconds": (result.seconds * 10.0).round() / 10.0,
                 "calls": result.calls,
+                "output_tokens": result.output_tokens,
                 "rejected": result.rejected,
-                "predicted": result.predicted,
+                "predicted": if self.corpus { &Value::Null } else { &result.predicted },
             })).collect::<Vec<_>>(),
-        })
+        });
+        if self.corpus {
+            value["mode"] = json!("corpus_recall");
+            value.as_object_mut().unwrap().remove("relation_target");
+            value.as_object_mut().unwrap().remove("relation_target_met");
+        }
+        if let Some(holdout) = &self.holdout {
+            let holdout = holdout.to_json();
+            value["acceptance"] = json!({
+                "tier_target_met": both_verdict(
+                    value.pointer("/tiers/0/met").and_then(Value::as_bool),
+                    holdout.pointer("/tiers/0/met").and_then(Value::as_bool),
+                ),
+                "relation_admitted": both_verdict(
+                    relation_met,
+                    holdout["relation_target_met"].as_bool(),
+                ),
+            });
+            value["holdout"] = holdout;
+        }
+        value
     }
 
     pub fn describe(&self) -> String {
@@ -1063,9 +1380,28 @@ impl Report {
             ));
         }
         for summary in &self.summaries {
-            lines.push(summary.describe());
+            if self.corpus {
+                let metric = summary.corpus_counts();
+                lines.push(format!(
+                    "  {}：{} 条（失败 {}、无可评分标注 {}），召回 {}（{}/{}）",
+                    summary.task,
+                    summary.samples,
+                    summary.failures,
+                    summary.unscored,
+                    percent(metric.recall()),
+                    metric.hit,
+                    metric.expected
+                ));
+            } else {
+                lines.push(summary.describe());
+            }
         }
-        for tier in tier_summary(&self.summaries) {
+        let tiers = if self.corpus {
+            Vec::new()
+        } else {
+            tier_summary(&self.summaries, self.tier, self.full_set)
+        };
+        for tier in tiers {
             let verdict = match (tier["target"].as_f64(), tier["met"].as_bool()) {
                 (Some(target), Some(met)) => format!(
                     "；目标 ≥ {}：{}",
@@ -1095,6 +1431,20 @@ impl Report {
                 tier["failures"]
             ));
         }
+        if self
+            .summaries
+            .iter()
+            .any(|s| s.task == "note_extract" && s.relations)
+        {
+            lines.push(format!(
+                "  本集关系精确率 ≥ {}：{}（准入还需两集同时达到）",
+                percent(Some(RELATION_TARGET)),
+                verdict_text(relation_verdict(&self.summaries, self.full_set)),
+            ));
+        }
+        if self.corpus {
+            lines.push("  语料埋入值只给出下限，不评精确率、F1 或三项目标".into());
+        }
         if let Some(kib) = self.peak_server_kib {
             lines.push(format!(
                 "  推理服务峰值常驻内存：{:.0} MiB",
@@ -1114,7 +1464,32 @@ impl Report {
         if !failed.is_empty() {
             lines.push(format!("  失败的样本：{}", failed.join("；")));
         }
+        if let Some(holdout) = &self.holdout {
+            let value = self.to_json();
+            lines.push(format!("留出集——{}", holdout.describe()));
+            lines.push(format!(
+                "两集汇总：三项目标 {}；关系准入 {}（不回写配置）",
+                verdict_text(
+                    value
+                        .pointer("/acceptance/tier_target_met")
+                        .and_then(Value::as_bool)
+                ),
+                verdict_text(
+                    value
+                        .pointer("/acceptance/relation_admitted")
+                        .and_then(Value::as_bool)
+                ),
+            ));
+        }
         lines.join("\n")
+    }
+}
+
+fn verdict_text(verdict: Option<bool>) -> &'static str {
+    match verdict {
+        Some(true) => "达到",
+        Some(false) => "未达到",
+        None => "无完整可判定结果",
     }
 }
 
@@ -1150,14 +1525,27 @@ pub fn run(root: &Path, options: &Options) -> Result<Report> {
             }
         })
         .unwrap_or_else(|| root.join(DEFAULT_CASES));
-    let cases_text = fs::read_to_string(&cases_path)
-        .with_context(|| format!("读不到评测集 {}", cases_path.display()))?;
-    let cases = select(load_cases(&cases_text)?, options);
+    let read_suite = |path: &Path| {
+        let text =
+            fs::read_to_string(path).with_context(|| format!("读不到评测集 {}", path.display()))?;
+        load_cases(&text)
+    };
+    let cases = select(
+        match &options.corpus {
+            Some(industry) => corpus_cases(root, industry)?,
+            None => read_suite(&cases_path)?,
+        },
+        options,
+    );
     if cases.is_empty() {
         bail!("按 --task 与 --limit 过滤后没有样本");
     }
+    let holdout = options
+        .holdout
+        .then(|| read_suite(&root.join(HOLDOUT_CASES)))
+        .transpose()?;
     // 每次都构建：产物已是最新时 cargo 什么也不做；只在缺产物时构建会拿旧程序评测改过的模板。
-    build(root, options.profile)?;
+    build(root, options.profile, options.worker.is_some())?;
     let built = target_dir(root, options.profile);
     let config = source_config(&built.join(exe_name("clairmap")), options)?;
     match config.get("kind").and_then(Value::as_str) {
@@ -1181,9 +1569,28 @@ pub fn run(root: &Path, options: &Options) -> Result<Report> {
                 .get("tier")
                 .and_then(Value::as_u64)
                 .and_then(|tier| u8::try_from(tier).ok())
+                .filter(|tier| (1..=3).contains(tier))
         })
         .context("配置还没有档位（没跑过 llm test，也没手动指定）：请用 --tier 指定按几档评测")?;
 
+    let mut report = run_suite(root, options, &built, &config, tier, &cases, "main")?;
+    if let Some(holdout) = holdout {
+        report.holdout = Some(Box::new(run_suite(
+            root, options, &built, &config, tier, &holdout, "holdout",
+        )?));
+    }
+    Ok(report)
+}
+
+fn run_suite(
+    root: &Path,
+    options: &Options,
+    built: &Path,
+    config: &Value,
+    tier: u8,
+    cases: &[Case],
+    suite: &str,
+) -> Result<Report> {
     let parent = options
         .dir
         .clone()
@@ -1192,11 +1599,12 @@ pub fn run(root: &Path, options: &Options) -> Result<Report> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or(Duration::ZERO)
         .as_secs();
-    let work = parent.join(format!("run-{}-{stamp}", std::process::id()));
+    let work = parent.join(format!("run-{}-{stamp}-{suite}", std::process::id()));
     fs::create_dir_all(work.join("tmp"))
         .with_context(|| format!("创建 {} 失败", work.display()))?;
     let outcome = (|| -> Result<Report> {
-        let binary = install(&built, &work.join("bin"))?;
+        let worker = options.worker.as_ref().map(|path| root.join(path));
+        let binary = install(built, &work.join("bin"), worker.as_deref())?;
         let env = Env {
             binary: &binary,
             keys: work.join("keys"),
@@ -1204,7 +1612,7 @@ pub fn run(root: &Path, options: &Options) -> Result<Report> {
             tmp: work.join("tmp"),
             api_key_env: options.api_key_env.as_deref(),
         };
-        evaluate(&env, &work, &config, tier, &cases, options)
+        evaluate(&env, &work, config, tier, cases, options)
     })();
     if options.keep {
         eprintln!("工作目录已保留：{}", work.display());
@@ -1215,6 +1623,54 @@ pub fn run(root: &Path, options: &Options) -> Result<Report> {
         }
     }
     outcome
+}
+
+/// 原件由产品走沙箱解析。分页读取与模型同一批 IR 块，不在 xtask 中解析任何资料格式。
+fn corpus_blocks(env: &Env<'_>, document: &str) -> Result<Vec<Value>> {
+    const LIMIT: usize = 10_000;
+    let mut blocks = Vec::new();
+    for offset in [0, LIMIT] {
+        let data = env.json(
+            &[
+                "doc",
+                "show",
+                document,
+                "--content",
+                "--limit",
+                &LIMIT.to_string(),
+                "--offset",
+                &offset.to_string(),
+            ],
+            None,
+        )?;
+        let part = data
+            .pointer("/content/blocks")
+            .and_then(Value::as_array)
+            .context("语料未解析成可读的 IR 块")?;
+        blocks.extend(part.iter().cloned());
+        if part.len() < LIMIT {
+            break;
+        }
+    }
+    Ok(blocks)
+}
+
+fn corpus_scored_case(case: &Case, env: &Env<'_>, document: &str) -> Result<Option<Case>> {
+    let blocks = corpus_blocks(env, document)?;
+    if !blocks.iter().any(|b| {
+        let text = value_text(b, "text");
+        text.contains(MARKER) || text.contains("TEST SAMPLE - FICTIONAL DATA")
+    }) {
+        return Ok(None);
+    }
+    let mut scored = case.clone();
+    let input = scored.corpus.as_ref().context("缺少语料标注")?;
+    scored.expect = generated_expect(case, input, &blocks);
+    let counts = score(&scored, &Value::Null);
+    if counts.entity.expected + counts.columns.expected == 0 {
+        return Ok(None);
+    }
+    Ok(Some(scored))
 }
 
 fn evaluate(
@@ -1235,7 +1691,11 @@ fn evaluate(
             .unwrap_or("")
             .to_string()
     };
-    let tier_text = tier.to_string();
+    let resource = config
+        .get("resource_level")
+        .and_then(Value::as_str)
+        .filter(|level| matches!(*level, "A" | "B" | "C"));
+    let tier_text = format!("{tier}{}", resource.unwrap_or(""));
     let (protocol, base_url, model, kind) = (
         text("protocol"),
         text("base_url"),
@@ -1264,7 +1724,11 @@ fn evaluate(
     env.json(&add, None)?;
     let probe = if options.probe {
         eprintln!("跑 llm test …");
-        Some(env.json(&["llm", "test", name, "--tier", &tier_text], None)?)
+        let mut probe = env.json(&["llm", "test", name, "--tier", &tier_text], None)?;
+        if let Some(config) = probe.get_mut("config").and_then(Value::as_object_mut) {
+            config.remove("base_url");
+        }
+        Some(probe)
     } else {
         None
     };
@@ -1274,7 +1738,15 @@ fn evaluate(
     fs::create_dir_all(&inputs)?;
     let mut documents = Vec::new();
     for case in cases {
-        let document = if let Some(csv) = &case.csv {
+        let document = if let Some(corpus) = &case.corpus {
+            let path = corpus.source.to_str().context("语料路径不是合法 Unicode")?;
+            let data = env
+                .json(&["import", path, "--no-parse"], None)
+                .map_err(|_| anyhow::anyhow!("{}：语料导入失败", case.id))?;
+            data.pointer("/items/0/document_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        } else if let Some(csv) = &case.csv {
             let path = inputs.join(format!("{}.csv", case.id));
             fs::write(&path, csv)?;
             let path_text = path.to_str().context("工作目录的路径是合法 Unicode")?;
@@ -1304,51 +1776,80 @@ fn evaluate(
     }
     let parsed = env.json(&["parse", "run"], None)?;
     let done = parsed.get("done").and_then(Value::as_u64).unwrap_or(0);
-    if done < cases.len() as u64 {
+    if options.corpus.is_none() && done < cases.len() as u64 {
         bail!(
             "样本没有全部解析成功（{done}/{}）：检查沙箱是否可用（clairmap doctor）。解析结果：{parsed}",
             cases.len()
         );
     }
 
+    // 显式运行同一版关系模板，不依赖配置当前的生产准入状态。
+    let relations = options.corpus.is_none() && (options.relations || tier >= RELATIONS_MIN_TIER);
     let mut results = Vec::new();
     let mut peak = None;
     for (case, document) in cases.iter().zip(&documents) {
+        let generated;
+        let case = if case.corpus.is_some() {
+            let outcome = corpus_scored_case(case, env, document);
+            if let Ok(Some(case)) = outcome {
+                generated = case;
+                &generated
+            } else {
+                let mut result = CaseResult {
+                    id: case.id.clone(),
+                    task: case.task.clone(),
+                    ..CaseResult::default()
+                };
+                if outcome.is_err() {
+                    result.failure = Some("语料未解析成可读的 IR 块".into());
+                } else {
+                    result.unscored = true;
+                }
+                results.push(result);
+                continue;
+            }
+        } else {
+            case
+        };
         let begin = Instant::now();
-        let outcome = env.json(
-            &[
-                "llm",
-                "run",
-                "--document",
-                document,
-                "--task",
-                &case.task,
-                "--config",
-                name,
-            ],
-            None,
-        );
+        let mut command = vec![
+            "llm",
+            "run",
+            "--document",
+            document,
+            "--task",
+            &case.task,
+            "--config",
+            name,
+        ];
+        if relations && matches!(case.task.as_str(), "note_extract" | "block_extract") {
+            command.push("--relation-eval");
+        }
+        if options.compact && matches!(case.task.as_str(), "note_extract" | "block_extract") {
+            command.push("--compact-eval");
+        }
+        let outcome = env.json(&command, None);
         let seconds = begin.elapsed().as_secs_f64();
         let mut result = match outcome {
             Ok(data) => match data.pointer("/results/0") {
                 Some(first) => score(case, first),
                 None => CaseResult {
-                    id: case.id.clone(),
-                    task: case.task.clone(),
                     failure: Some(format!(
                         "没有处理：{}",
                         data.pointer("/skipped/0/message")
                             .and_then(Value::as_str)
                             .unwrap_or("没有结果")
                     )),
-                    ..CaseResult::default()
+                    ..score(case, &Value::Null)
                 },
             },
             Err(error) => CaseResult {
-                id: case.id.clone(),
-                task: case.task.clone(),
-                failure: Some(format!("{error:#}")),
-                ..CaseResult::default()
+                failure: Some(if case.corpus.is_some() {
+                    "语料模型任务命令失败".into()
+                } else {
+                    format!("{error:#}")
+                }),
+                ..score(case, &Value::Null)
             },
         };
         result.seconds = seconds;
@@ -1369,13 +1870,20 @@ fn evaluate(
         );
         results.push(result);
     }
-    let summaries = summarize(&results, tier >= RELATIONS_MIN_TIER);
+    let summaries = summarize(&results, relations);
+    let mut config = config.clone();
+    if let Some(config) = config.as_object_mut() {
+        config.remove("base_url");
+    }
     Ok(Report {
-        config: config.clone(),
+        config,
         tier,
         probe,
         results,
         summaries,
+        full_set: options.limit.is_none() && options.tasks.is_none() && !options.compact,
+        holdout: None,
+        corpus: options.corpus.is_some(),
         peak_server_kib: peak,
         seconds: started.elapsed().as_secs_f64(),
     })
@@ -1422,6 +1930,7 @@ mod tests {
             text: Some(MARKER.into()),
             csv: None,
             expect,
+            corpus: None,
         }
     }
 
@@ -1445,8 +1954,30 @@ mod tests {
         assert_eq!(options.limit, Some(3));
         assert!(options.probe);
         assert_eq!(options.profile, Profile::Release);
+        assert!(parse(&args(&["--config", "a", "--holdout", "--relations"])).is_ok());
+        assert!(
+            parse(&args(&[
+                "--config",
+                "a",
+                "--corpus",
+                "finance-bank",
+                "--task",
+                "block_extract"
+            ]))
+            .is_ok()
+        );
         for bad in [
             &["--task", "classify"][..],
+            &["--config", "a", "--holdout", "--limit", "1"],
+            &["--config", "a", "--corpus", "../outside"],
+            &[
+                "--config",
+                "a",
+                "--corpus",
+                "finance-bank",
+                "--task",
+                "classify",
+            ],
             &["--config"],
             &["--config", "a", "--task", "block_extract"],
             &["--config", "a", "--tier", "4"],
@@ -1584,11 +2115,7 @@ mod tests {
         let entities_only = &summarize(&[scored], false)[0];
         assert_eq!(entities_only.accuracy(), summary.accuracy());
         assert!(entities_only.to_json()["relation"].is_null());
-        assert!(
-            entities_only
-                .describe()
-                .contains("关系：本档不做（2 档起）")
-        );
+        assert!(entities_only.describe().contains("关系：未评"));
     }
 
     #[test]
@@ -1614,7 +2141,7 @@ mod tests {
         );
         let summaries = summarize(&[scored], true);
         assert_eq!(summaries[0].accuracy(), Some(2.0 / 3.0));
-        let tiers = tier_summary(&summaries);
+        let tiers = tier_summary(&summaries, 1, true);
         // 只报本评测集里有任务的档（现在都是 1 档任务；2、3 档的任务加进来后各档才分开）
         assert_eq!(tiers.len(), 1, "{tiers:?}");
         assert_eq!(tiers[0]["tier"], 1);
@@ -1636,6 +2163,7 @@ mod tests {
                 task: task.to_string(),
                 samples: 100,
                 failures: 0,
+                unscored: 0,
                 seconds: 0.0,
                 calls: 0,
                 rejected: 0,
@@ -1654,26 +2182,205 @@ mod tests {
             summary("note_extract", 90),
             summary("header_map", 100),
         ];
-        let tiers = tier_summary(&all);
-        assert_eq!(tiers[0]["met"], true, "平均 96.7% ≥ 95%");
+        for tier in [1, 2] {
+            let tiers = tier_summary(&all, tier, true);
+            assert_eq!(tiers[0]["tier"], tier);
+            assert_eq!(tiers[0]["met"], true, "平均 96.7% ≥ 95%");
+            assert!(tier_summary(&all, tier, false)[0]["met"].is_null());
+        }
+        assert!(tier_summary(&all, 3, true)[0]["target"].is_null());
         let low = vec![
             summary("classify", 90),
             summary("note_extract", 90),
             summary("header_map", 100),
         ];
-        assert_eq!(tier_summary(&low)[0]["met"], false, "平均 93.3% < 95%");
+        assert_eq!(
+            tier_summary(&low, 1, true)[0]["met"],
+            false,
+            "平均 93.3% < 95%"
+        );
         let exact = vec![
             summary("classify", 95),
             summary("note_extract", 95),
             summary("header_map", 95),
         ];
-        assert_eq!(tier_summary(&exact)[0]["met"], true, "正好 95% 算达到");
+        assert_eq!(
+            tier_summary(&exact, 1, true)[0]["met"],
+            true,
+            "正好 95% 算达到"
+        );
         let partial = vec![summary("classify", 100), summary("header_map", 100)];
         assert_eq!(
-            tier_summary(&partial)[0]["met"],
+            tier_summary(&partial, 1, true)[0]["met"],
             Value::Null,
             "缺随手记不判"
         );
+    }
+
+    #[test]
+    fn llm_006_admission_requires_both_suites_and_uses_unrounded_precision() {
+        let mut note = TaskSummary {
+            task: "note_extract".into(),
+            relations: true,
+            relation: Counts {
+                hit: 9,
+                predicted: 10,
+                expected: 20,
+            },
+            ..TaskSummary::default()
+        };
+        let verdict = |note: &TaskSummary, full| relation_verdict(std::slice::from_ref(note), full);
+        assert_eq!(verdict(&note, true), Some(true));
+        assert_eq!(verdict(&note, false), None);
+        let main = verdict(&note, true);
+        note.relation = Counts {
+            hit: 8999,
+            predicted: 10000,
+            expected: 20000,
+        };
+        assert_eq!(note.to_json()["relation"]["precision"], 0.9);
+        assert_eq!(both_verdict(main, verdict(&note, true)), Some(false));
+        note.failures = 1;
+        assert_eq!(both_verdict(main, verdict(&note, true)), None);
+        note.failures = 0;
+        note.relation.predicted = 0;
+        assert_eq!(verdict(&note, true), None);
+    }
+
+    #[test]
+    fn llm_006_failed_items_still_contribute_expected_counts() {
+        let case = case("note_extract", json!({"entities": [["person", "张三"]]}));
+        let score = score(&case, &Value::Null);
+        assert!(score.failure.is_some());
+        assert_eq!(score.entity.expected, 1);
+        assert_eq!(score.entity.f1(), Some(0.0));
+    }
+
+    #[test]
+    fn llm_006_reannotated_edges_have_source_and_ontology_endpoints() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        for (file, expected_total) in [(DEFAULT_CASES, 50), (HOLDOUT_CASES, 27)] {
+            let cases = load_cases(&fs::read_to_string(root.join(file)).unwrap()).unwrap();
+            let mut total = 0;
+            for case in cases.into_iter().filter(|c| c.task == "note_extract") {
+                let entities: BTreeMap<_, EntityType> = case.expect["entities"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|e| {
+                        (
+                            e[1].as_str().unwrap(),
+                            serde_json::from_value(e[0].clone()).unwrap(),
+                        )
+                    })
+                    .collect();
+                let mut seen = BTreeSet::new();
+                for edge in case.expect["relations"].as_array().unwrap() {
+                    let kind: RelationType = serde_json::from_value(edge[0].clone()).unwrap();
+                    let (from, to) = (edge[1].as_str().unwrap(), edge[2].as_str().unwrap());
+                    assert!(
+                        seen.insert((edge[0].as_str().unwrap(), from, to)),
+                        "{}",
+                        case.id
+                    );
+                    assert!(kind.allows(entities[from], entities[to]), "{}", case.id);
+                    assert!(
+                        case.text.as_ref().unwrap().contains(from)
+                            && case.text.as_ref().unwrap().contains(to),
+                        "{}",
+                        case.id
+                    );
+                    total += 1;
+                }
+            }
+            assert_eq!(total, expected_total);
+        }
+    }
+
+    #[test]
+    fn llm_006_corpus_recall_labels_use_sample_cells_and_unique_headers() {
+        let blocks = json!([
+            {"id": "a", "kind": {"type": "table"}},
+            {"id": "ah", "parent": "a", "kind": {"type": "table_cell", "row": 0, "column": 0}},
+            {"parent": "a", "kind": {"type": "table_cell", "row": 1, "column": 0}, "text": "张三"},
+            {"parent": "a", "kind": {"type": "table_cell", "row": 4, "column": 0}, "text": "第四行"},
+            {"id": "b", "kind": {"type": "table"}},
+            {"id": "bh", "kind": {"type": "table_cell", "row": 0, "column": 0}},
+            {"kind": {"type": "table_cell", "row": 1, "column": 0}, "text": "澜川银行"}
+        ]);
+        let planted = BTreeSet::from([
+            ("person".into(), "张三".into()),
+            ("organization".into(), "澜川银行".into()),
+            ("department".into(), "第四行".into()),
+            ("department".into(), "没有出现在文本".into()),
+        ]);
+        let mut case = case("header_map", Value::Null);
+        let input = CorpusInput {
+            source: PathBuf::new(),
+            planted,
+        };
+        case.expect = generated_expect(&case, &input, blocks.as_array().unwrap());
+        assert_eq!(
+            case.expect,
+            json!({"column_blocks": {"ah": "person", "bh": "organization"}})
+        );
+        assert_eq!(
+            corpus_entities(&input.planted, blocks.as_array().unwrap()).len(),
+            3
+        );
+        case.corpus = Some(input);
+        let result = score(
+            &case,
+            &json!({"job": {"state": "done"}, "candidates": [
+                {"state": "accepted", "kind": "column", "label": "organization", "value": "0", "block_id": "bh"},
+                {"state": "accepted", "kind": "column", "label": "person", "value": "0", "block_id": "unlabelled"}
+            ]}),
+        );
+        let summary = &summarize(&[result], false)[0];
+        assert_eq!(summary.corpus_json()["recall"], 0.5);
+        assert!(summary.corpus_json().get("precision").is_none());
+    }
+
+    #[test]
+    fn llm_006_corpus_block_recall_ignores_extras_and_unavailable_plantings() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let corpus = corpus_cases(root, "finance-bank").unwrap();
+        assert!(
+            CORPUS_TASKS
+                .iter()
+                .all(|task| corpus.iter().any(|case| case.task == *task))
+        );
+        let mut case = case("block_extract", Value::Null);
+        let input = CorpusInput {
+            source: PathBuf::new(),
+            planted: BTreeSet::from([
+                ("person".into(), "张三".into()),
+                ("person".into(), "李四".into()),
+                ("person".into(), "不在原文".into()),
+            ]),
+        };
+        case.expect = generated_expect(&case, &input, &[json!({"text": "张三、李四和王五"})]);
+        case.corpus = Some(input);
+        let result = score(
+            &case,
+            &json!({"job": {"state": "done"}, "candidates": [
+                {"state": "accepted", "kind": "entity", "label": "person", "value": "张三"},
+                {"state": "accepted", "kind": "entity", "label": "person", "value": "张三"},
+                {"state": "accepted", "kind": "entity", "label": "person", "value": "王五"}
+            ]}),
+        );
+        assert_eq!(
+            result.entity,
+            Counts {
+                hit: 1,
+                predicted: 2,
+                expected: 2
+            }
+        );
+        let report = summarize(&[result], false)[0].corpus_json();
+        assert_eq!(report["recall"], 0.5);
+        assert!(report.get("precision").is_none());
+        assert!(report.get("f1").is_none());
     }
 
     #[test]

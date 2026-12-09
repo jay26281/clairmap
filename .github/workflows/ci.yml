@@ -14,6 +14,8 @@
 # 经 CLAIRMAP_TEST_WORKER_EXE 交给核心起真进程的测试，并跑 clairmap-worker 在 test-kinds 下的测试（ADR-0034，规范第 16.4 节）。
 # Linux 的 test 任务还用 scripts/install-ocr-models.sh 准备 OCR 模型（ADR-0037 D73），经 CLAIRMAP_OCR_MODELS 交给真模型的测试。
 #
+# test 矩阵另复用构建工件做 M1 冒烟与明文扫描；Linux 断网跟踪，24.04 另跑稳定版覆盖率模糊测试。
+#
 # 例外（不是 `cargo xtask ci`）：sandbox-matrix 与 windows-2022-checks 两个任务改机器级设置（挂卷、core_pattern、
 # 注册表、建用户），只在一次性的托管运行器上跑 `cargo xtask sandbox-matrix`（规范第 16.2、16.3、16.6 节）。
 #
@@ -264,6 +266,41 @@ jobs:
 
       - name: 全量检查（cargo xtask ci）
         run: cargo xtask ci ${{ matrix.shard != '' && format('--test-shard {0}', matrix.shard) || '' }}
+
+      # 复用本片构建的 CLI 与独立保存的生产 worker，不在沙箱测试里重新构建。
+      - name: M1 断网冒烟、网络观察与明文扫描（Linux）
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 4
+        run: |
+          command -v strace
+          python3 -I tests/m1_smoke.py --self-test
+          target="$(realpath "${CARGO_TARGET_DIR:-target}")"
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups -- \
+            /usr/bin/python3 -I "$PWD/tests/m1_smoke.py" --offline \
+            --cli "$target/debug/clairmap" \
+            --worker "$target/x86_64-unknown-linux-musl/debug/production/clairmap-worker"
+
+      - name: M1 冒烟与明文扫描（Windows，仅一片）
+        if: runner.os == 'Windows' && matrix.shard == '1/2'
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          python -I tests/m1_smoke.py --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+          python -I tests/m1_smoke.py --cli (Join-Path $target 'debug/clairmap.exe') --worker (Join-Path $target 'debug/production/clairmap-worker.exe')
+          exit $LASTEXITCODE
+
+      # 只给 Ubuntu 24.04 的测试工件启用 LLVM 覆盖率；稳定版，其余平台不重复构建。
+      - name: 解析器与入站协议的覆盖率引导测试（ARC-011）
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          rustup component add llvm-tools-preview
+          python3 -I fuzz/coverage.py --self-test
+          python3 -I fuzz/coverage.py --seconds 30
 
       # 追溯矩阵在 clippy 与 test 之前就已生成，后面的步骤失败时也上传，方便对照
       - name: 上传追溯矩阵

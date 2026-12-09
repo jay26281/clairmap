@@ -1,0 +1,149 @@
+<script lang="ts">
+  // 概览（gui.md 第 6.3 节）：项目头、待处理摘要、数量、解析健康、最近导入。空项目时是一个大拖放区与“导入…”“记一条”。
+  // 数量与待处理来自 project.stats（D136）；实体、发现、资料构成等到对应模块落地后按能力发现出现。
+  import type { BatchList, ProjectDetail } from "../lib/commands";
+  import ErrorBox from "../lib/components/ErrorBox.svelte";
+  import Icon from "../lib/components/Icon.svelte";
+  import SafeText from "../lib/components/SafeText.svelte";
+  import { bytesText, timeText } from "../lib/format";
+  import { label, t } from "../lib/i18n";
+  import { pickPaths } from "../lib/ipc";
+  import { BATCH_TYPE, visiblePending } from "../lib/registry";
+  import {
+    app,
+    available,
+    call,
+    navigate,
+    openNote,
+    projectArchived,
+    refreshStats,
+    stage,
+    withProject,
+  } from "../lib/state.svelte";
+
+  let detail = $state<ProjectDetail | null>(null);
+  let batches = $state<BatchList | null>(null);
+  let error = $state<{ code: string; message: string; hint?: string } | null>(null);
+
+  const stats = $derived(app.stats);
+  const empty = $derived(stats !== null && stats.documents === 0);
+  const pending = $derived(
+    stats ? visiblePending().map((category) => ({ category, count: category.count(stats.attention) })) : [],
+  );
+  const parseCounts = $derived((stats?.parse ?? []).filter((entry) => entry.count > 0));
+  const archived = $derived(projectArchived());
+
+  async function load(): Promise<void> {
+    const shown = await call<ProjectDetail>("project.show", withProject({}));
+    detail = shown.data ?? null;
+    error = shown.ok ? null : (shown.error ?? null);
+    await refreshStats();
+    if (available("batch.list")) {
+      batches = (await call<BatchList>("batch.list", withProject({ limit: 5 }))).data ?? null;
+    }
+  }
+
+  async function pick(kind: "files" | "folders"): Promise<void> {
+    stage(await pickPaths(kind));
+  }
+
+  void load();
+</script>
+
+<div class="panel-page">
+  <ErrorBox {error} />
+  {#if detail}
+    <section class="card project-head">
+      <h1>
+        <SafeText value={detail.company_name ?? (detail.is_default ? t("project.default.name") : detail.id)} />
+        {#if detail.project_name}<span class="muted"> · <SafeText value={detail.project_name} /></span>{/if}
+      </h1>
+      <div class="meta-row">
+        {#if detail.is_default}<span class="tag">{t("project.default")}</span>{/if}
+        <span class="tag">{label("project.status", detail.status)}</span>
+        {#if detail.project_type}<span><SafeText value={detail.project_type} /></span>{/if}
+        {#if detail.period_start || detail.period_end}
+          <span><SafeText value={`${detail.period_start ?? "…"} – ${detail.period_end ?? "…"}`} /></span>
+        {/if}
+        {#if detail.authorization}<span>{t("overview.authorization")} <SafeText value={detail.authorization} /></span>{/if}
+      </div>
+      {#if detail.is_default}<div class="muted">{t("overview.default.hint")}</div>{/if}
+    </section>
+  {/if}
+
+  {#if empty}
+    <section class="card dropzone big">
+      <Icon name="import" size={40} />
+      <div>{t("overview.empty")}</div>
+      <div class="row">
+        {#if available("import")}
+          <button type="button" class="primary" disabled={archived || app.job !== null} onclick={() => pick("files")}>{t("action.import.files")}</button>
+          <button type="button" disabled={archived || app.job !== null} onclick={() => pick("folders")}>{t("action.import.folders")}</button>
+        {/if}
+        {#if available("note.add")}
+          <button type="button" disabled={archived} onclick={() => openNote()}>{t("action.note")}</button>
+        {/if}
+      </div>
+    </section>
+  {:else if stats}
+    {#if pending.some((entry) => entry.count > 0)}
+      <section class="card">
+        <h2>{t("nav.pending")}</h2>
+        {#each pending as entry (entry.category.id)}
+          {#if entry.count > 0}
+            <button type="button" class="list-row" onclick={() => navigate({ page: "pending" })}>
+              <span>{t(entry.category.title)}</span>
+              <span class="badge">{entry.count}</span>
+            </button>
+          {/if}
+        {/each}
+      </section>
+    {/if}
+
+    <section class="cards">
+      <button type="button" class="card stat" onclick={() => navigate({ page: "docs", filters: { kind: "file" } })}>
+        <span class="stat-value">{stats.files}</span><span class="muted">{t("overview.files")}</span>
+      </button>
+      <button type="button" class="card stat" onclick={() => navigate({ page: "docs", filters: { kind: "note" } })}>
+        <span class="stat-value">{stats.notes}</span><span class="muted">{t("overview.notes")}</span>
+      </button>
+      <div class="card stat">
+        <span class="stat-value">{bytesText(stats.total_size)}</span><span class="muted">{t("overview.size")}</span>
+      </div>
+      <button type="button" class="card stat" onclick={() => navigate({ page: "docs", filters: {}, view: "batches" })}>
+        <span class="stat-value">{stats.batches}</span><span class="muted">{t("overview.batches")}</span>
+      </button>
+    </section>
+
+    <section class="card">
+      <h2>{t("overview.parse")}</h2>
+      <div class="health">
+        {#each parseCounts as entry (entry.state)}
+          <button
+            type="button"
+            class="health-item"
+            onclick={() => navigate({ page: "docs", filters: { status: [entry.state] } })}
+          >
+            <span class={`tag state-${entry.state}`}>{label("parse.state", entry.state)}</span>
+            <span>{entry.count}</span>
+            <span class="muted">{Math.round((entry.count / Math.max(stats.documents, 1)) * 100)}%</span>
+          </button>
+        {/each}
+      </div>
+    </section>
+
+    {#if batches && batches.batches.length > 0}
+      <section class="card">
+        <h2>{t("overview.recent")}</h2>
+        {#each batches.batches as summary (summary.batch.batch_id)}
+          <button type="button" class="list-row" onclick={() => BATCH_TYPE.open(summary.batch)}>
+            <span><SafeText value={timeText(summary.batch.created_at)} /></span>
+            <span><SafeText value={summary.batch.source ?? ""} /></span>
+            <span class="muted">{t("overview.batch.counts", { imported: summary.counts.imported, duplicate: summary.counts.duplicate, failed: summary.counts.failed })}</span>
+            <span class="tag">{label("batch.state", summary.batch.state)}</span>
+          </button>
+        {/each}
+      </section>
+    {/if}
+  {/if}
+</div>

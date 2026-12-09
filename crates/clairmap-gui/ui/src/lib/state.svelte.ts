@@ -1,80 +1,266 @@
-// 界面的全局状态：当前页面、项目、提示、遮挡模式、待导入的路径与正在进行的长操作。
+// 界面的全局状态：路由与历史、项目、命令清单（能力发现）、浮层、提示、遮挡模式、待导入的路径、长操作与活动。
 // 长操作（导入、解析）的状态放在这里而不是页面里，切换页面时不丢。
 
 import {
+  COMMANDS,
   run,
+  runWithPassword,
   type CommandName,
   type ConfigChange,
   type ConfigEntry,
   type ImportReport,
   type ParseRun,
   type ProjectList,
+  type ProjectStats,
   type ProjectSummary,
 } from "./commands";
 import { newToken } from "./format";
 import { t } from "./i18n";
-import { displayRules, type Outcome, type Progress } from "./ipc";
+import { commandManifest, displayRules, type ManifestEntry, type Outcome, type Progress } from "./ipc";
 import type { DisplayRules } from "./safe-text";
 
+/** 资料列表的筛选与排序（D136）：写进路由，前进后退可恢复。 */
+export interface DocFilters {
+  kind?: "file" | "note";
+  status?: string[];
+  type?: string[];
+  source?: string;
+  name?: string;
+  batch?: string;
+  parent?: string;
+  sort?: "imported" | "name" | "size" | "type";
+  desc?: boolean;
+}
+
+export type SettingsSection = "display" | "import" | "sandbox" | "keys" | "about";
+
 export type Route =
+  | { page: "overview" }
+  | { page: "docs"; filters: DocFilters; doc?: string; view?: "docs" | "batches" }
+  | { page: "pending" }
+  | { page: "audit" }
   | { page: "projects" }
-  | { page: "import" }
-  | { page: "parse" }
-  | { page: "docs"; batch?: string; parent?: string }
-  | { page: "doc"; id: string; back: Route }
-  | { page: "notes" }
-  | { page: "audit" };
+  | { page: "settings"; section?: SettingsSection };
+
+export type PageId = Route["page"];
+
+/** 浮层：同时只开一个（gui.md 第 4.1 节：最多两层，第二层是系统对话框）。 */
+export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | null;
 
 export interface Job {
   kind: "import" | "parse";
   token: string;
   progress: Progress | null;
+  /** 进行中的任务属于哪个项目（切换项目后仍在跑，活动中心显示项目名）。 */
+  projectId: string | null;
+}
+
+/** 活动中心里“刚完成”的一项：只有计数与链接，不含文件名（第 8.6 节）。 */
+export interface ActivityItem {
+  id: number;
+  kind: "import" | "parse" | "note" | "password";
+  ok: boolean;
+  text: string;
+  projectId: string | null;
+  /** 点进去去哪里。 */
+  route?: Route;
 }
 
 export interface Notice {
   id: number;
   text: string;
+  /** 提示条上的动作（如“查看这一批”）。 */
+  action?: { label: string; route: Route };
+  /** 核心的一次性提示不自动消失；操作结果 4 秒后消失。 */
+  sticky: boolean;
 }
 
 const MASK_KEY = "display.mask_secrets";
+const SIDEBAR_KEY = "clairmap.sidebar.collapsed";
+const INSPECTOR_KEY = "clairmap.inspector.open";
+
+function stored(key: string, fallback: boolean): boolean {
+  try {
+    const value = localStorage.getItem(key);
+    return value === null ? fallback : value === "1";
+  } catch {
+    return fallback;
+  }
+}
+
+function store(key: string, value: boolean): void {
+  try {
+    localStorage.setItem(key, value ? "1" : "0");
+  } catch {
+    // 存不下（无痕模式的限制）就只在这次运行里生效。
+  }
+}
 
 export const app = $state({
-  /** 显示规则与项目列表都取到之后为真；之前不渲染任何来自资料的文本。 */
+  /** 显示规则、命令清单与项目列表都取到之后为真；之前不渲染任何来自资料的文本。 */
   ready: false,
   /** 启动失败的说明（固定文案）。 */
   fatal: null as string | null,
-  route: { page: "projects" } as Route,
+  route: { page: "overview" } as Route,
   projects: [] as ProjectSummary[],
   currentId: null as string | null,
+  /** 当前项目的统计（概览、左栏的待处理数）；没有取到时为 null。 */
+  stats: null as ProjectStats | null,
   notices: [] as Notice[],
+  overlay: null as Overlay,
   /** 遮挡模式的生效值；还没取到时为 null。 */
   mask: null as boolean | null,
-  /** 待导入的路径（选择或拖入）。 */
+  /** 待导入的路径（选择、拖入或粘贴）。 */
   staged: [] as string[],
+  /** 记一条的预填内容（粘贴文字时）。 */
+  notePrefill: "",
   job: null as Job | null,
-  lastImport: null as Outcome<ImportReport> | null,
-  lastParse: null as Outcome<ParseRun> | null,
+  activity: [] as ActivityItem[],
+  sidebarCollapsed: stored(SIDEBAR_KEY, false),
+  inspectorOpen: stored(INSPECTOR_KEY, true),
+  /** 历史的变化计数：后退、前进按钮据此刷新可用状态。 */
+  historyTick: 0,
 });
 
 let rules: DisplayRules = { names: [], content: [] };
+let manifest = new Map<string, ManifestEntry>();
 let noticeSeq = 0;
+let activitySeq = 0;
+
+/** 每个项目各自的前进、后退历史（gui.md 第 5.2 节）。 */
+const histories = new Map<string, { back: Route[]; forward: Route[] }>();
+
+function history(): { back: Route[]; forward: Route[] } {
+  const key = app.currentId ?? "";
+  let entry = histories.get(key);
+  if (!entry) {
+    entry = { back: [], forward: [] };
+    histories.set(key, entry);
+  }
+  return entry;
+}
 
 /** 显示规则（启动时取到；取到之前界面不渲染资料文本）。 */
 export function currentRules(): DisplayRules {
   return rules;
 }
 
+/**
+ * 能力发现（D126）：命令在核心的清单里、也在前端的白名单（COMMANDS）里才算可用。
+ * 白名单只能收窄，清单不能放宽它。
+ */
+export function available(name: CommandName): boolean {
+  return manifest.has(name) && (COMMANDS as readonly string[]).includes(name);
+}
+
+export function availableAll(names: readonly CommandName[]): boolean {
+  return names.every(available);
+}
+
+/** 命令清单里的条目（副作用、作用域、要不要口令）。 */
+export function manifestEntry(name: CommandName): ManifestEntry | undefined {
+  return available(name) ? manifest.get(name) : undefined;
+}
+
+function cloneRoute(route: Route): Route {
+  return JSON.parse(JSON.stringify(route)) as Route;
+}
+
 export function navigate(route: Route): void {
+  const entry = history();
+  entry.back.push(cloneRoute(app.route));
+  if (entry.back.length > 100) {
+    entry.back.shift();
+  }
+  entry.forward = [];
+  app.route = route;
+  app.overlay = null;
+  app.historyTick += 1;
+}
+
+/** 换掉当前位置而不进历史（列表里切换选中、改筛选时的细节变化）。 */
+export function replaceRoute(route: Route): void {
   app.route = route;
 }
 
-export function pushNotice(text: string): void {
+export function canGoBack(): boolean {
+  void app.historyTick;
+  return history().back.length > 0;
+}
+
+export function canGoForward(): boolean {
+  void app.historyTick;
+  return history().forward.length > 0;
+}
+
+export function goBack(): void {
+  const entry = history();
+  const previous = entry.back.pop();
+  if (previous) {
+    entry.forward.push(cloneRoute(app.route));
+    app.route = previous;
+    app.historyTick += 1;
+  }
+}
+
+export function goForward(): void {
+  const entry = history();
+  const next = entry.forward.pop();
+  if (next) {
+    entry.back.push(cloneRoute(app.route));
+    app.route = next;
+    app.historyTick += 1;
+  }
+}
+
+export function openOverlay(overlay: Overlay): void {
+  app.overlay = overlay;
+}
+
+export function closeOverlay(): void {
+  app.overlay = null;
+}
+
+export function setSidebarCollapsed(collapsed: boolean): void {
+  app.sidebarCollapsed = collapsed;
+  store(SIDEBAR_KEY, collapsed);
+}
+
+export function setInspectorOpen(open: boolean): void {
+  app.inspectorOpen = open;
+  store(INSPECTOR_KEY, open);
+}
+
+export function pushNotice(text: string, options: { action?: Notice["action"]; sticky?: boolean } = {}): void {
   noticeSeq += 1;
-  app.notices.push({ id: noticeSeq, text });
+  const id = noticeSeq;
+  const sticky = options.sticky ?? true;
+  app.notices.push({ id, text, action: options.action, sticky });
+  if (!sticky) {
+    setTimeout(() => dismissNotice(id), options.action ? 8000 : 4000);
+  }
 }
 
 export function dismissNotice(id: number): void {
   app.notices = app.notices.filter((notice) => notice.id !== id);
+}
+
+/** 记一项“刚完成”的活动；最多留 20 项。 */
+export function pushActivity(item: Omit<ActivityItem, "id" | "projectId">): void {
+  activitySeq += 1;
+  app.activity.unshift({ ...item, id: activitySeq, projectId: app.currentId });
+  if (app.activity.length > 20) {
+    app.activity.length = 20;
+  }
+}
+
+function channelError<T>(): Outcome<T> {
+  return {
+    ok: false,
+    error: { code: "INTERNAL", message: t("error.ipc") },
+    notices: [],
+    suggestions: [],
+  };
 }
 
 /** 调用一条命令；核心的一次性提示进提示栏。通道本身出错时给固定文案，不带任何细节。 */
@@ -83,12 +269,21 @@ export async function call<T>(name: CommandName, params: object, token?: string)
   try {
     outcome = await run<T>(name, params, token);
   } catch {
-    outcome = {
-      ok: false,
-      error: { code: "INTERNAL", message: t("error.ipc") },
-      notices: [],
-      suggestions: [],
-    };
+    outcome = channelError<T>();
+  }
+  for (const text of outcome.notices) {
+    pushNotice(text);
+  }
+  return outcome;
+}
+
+/** 带口令调用（PRS-006）：口令只经过这一次调用，不留在任何状态里。 */
+export async function callWithPassword<T>(name: CommandName, params: object, password: string): Promise<Outcome<T>> {
+  let outcome: Outcome<T>;
+  try {
+    outcome = await runWithPassword<T>(name, params, password);
+  } catch {
+    outcome = channelError<T>();
   }
   for (const text of outcome.notices) {
     pushNotice(text);
@@ -105,6 +300,10 @@ export function currentProject(): ProjectSummary | null {
   return app.projects.find((project) => project.id === app.currentId) ?? null;
 }
 
+export function projectById(id: string | null): ProjectSummary | null {
+  return app.projects.find((project) => project.id === id) ?? null;
+}
+
 /** 项目的称呼：简称，其次公司名；都没有时（初始化时自动建的默认项目）叫“默认项目”，再不然用 ID。 */
 export function projectTitle(project: ProjectSummary): string {
   return (
@@ -114,12 +313,43 @@ export function projectTitle(project: ProjectSummary): string {
   );
 }
 
+export function projectArchived(): boolean {
+  return currentProject()?.status === "archived";
+}
+
 export async function refreshProjects(): Promise<Outcome<ProjectList>> {
   const outcome = await call<ProjectList>("project.list", {});
   if (outcome.data) {
     app.projects = outcome.data.projects;
     app.currentId = outcome.data.current_id ?? null;
   }
+  return outcome;
+}
+
+/** 重新取当前项目的统计（概览与左栏的待处理数）。命令不可用或取不到时为 null。 */
+export async function refreshStats(): Promise<void> {
+  if (!available("project.stats") || !app.currentId) {
+    app.stats = null;
+    return;
+  }
+  const outcome = await call<ProjectStats>("project.stats", withProject({}));
+  app.stats = outcome.data ?? null;
+}
+
+/** 待处理的总数（左栏的角标）。 */
+export function pendingTotal(): number {
+  const attention = app.stats?.attention;
+  return attention ? attention.awaiting_password + attention.parse_failed + attention.held : 0;
+}
+
+/** 切换当前项目：清空当前位置与浮层，回到概览（第 6.2 节）。 */
+export async function switchProject(id: string): Promise<Outcome<unknown>> {
+  const outcome = await call("project.use", { project: id });
+  await refreshProjects();
+  app.route = { page: "overview" };
+  app.overlay = null;
+  app.historyTick += 1;
+  await refreshStats();
   return outcome;
 }
 
@@ -138,10 +368,11 @@ export async function setMask(enabled: boolean): Promise<Outcome<ConfigChange>> 
   return outcome;
 }
 
-/** 启动：先取显示规则，再取项目与遮挡模式。 */
+/** 启动：先取显示规则与命令清单，再取项目、遮挡模式与统计。 */
 export async function start(): Promise<void> {
   try {
     rules = await displayRules();
+    manifest = new Map((await commandManifest()).map((entry) => [entry.name, entry]));
   } catch {
     app.fatal = t("error.start");
     return;
@@ -156,13 +387,14 @@ export async function start(): Promise<void> {
     return;
   }
   await refreshMask();
+  await refreshStats();
   app.ready = true;
 }
 
 /** 运行一个长操作：同一时间只有一个，进度事件按标记对到它上面。 */
 async function runJob<T>(kind: Job["kind"], name: CommandName, params: object): Promise<Outcome<T>> {
   const token = newToken();
-  app.job = { kind, token, progress: null };
+  app.job = { kind, token, progress: null, projectId: app.currentId };
   try {
     return await call<T>(name, params, token);
   } finally {
@@ -176,14 +408,27 @@ export function applyProgress(progress: Progress): void {
   }
 }
 
-export async function startImport(options: { recursive: boolean; source: string }): Promise<void> {
+export interface ImportOptions {
+  recursive: boolean;
+  source: string;
+  depth?: number | null;
+  include?: string[];
+  exclude?: string[];
+  maxSize?: string;
+  skipHidden?: boolean;
+  noOcr?: boolean;
+}
+
+/** 导入待导入列表里的路径（ING-001）；完成后提示计数，点提示把资料筛到这一批。 */
+export async function startImport(options: ImportOptions): Promise<Outcome<ImportReport> | null> {
   const paths = [...app.staged];
   if (paths.length === 0 || app.job) {
-    return;
+    return null;
   }
-  app.lastImport = null;
   const source = options.source.trim();
-  app.lastImport = await runJob<ImportReport>(
+  const maxSize = options.maxSize?.trim() ?? "";
+  app.overlay = null;
+  const outcome = await runJob<ImportReport>(
     "import",
     "import",
     withProject({
@@ -191,26 +436,67 @@ export async function startImport(options: { recursive: boolean; source: string 
       recursive: options.recursive,
       max_items: 200,
       ...(source === "" ? {} : { source }),
+      ...(options.depth != null ? { depth: options.depth } : {}),
+      ...(options.include && options.include.length > 0 ? { include: options.include } : {}),
+      ...(options.exclude && options.exclude.length > 0 ? { exclude: options.exclude } : {}),
+      ...(maxSize === "" ? {} : { max_size: maxSize }),
+      ...(options.skipHidden ? { skip_hidden: true } : {}),
+      ...(options.noOcr ? { no_ocr: true } : {}),
     }),
   );
-  if (app.lastImport.data) {
+  const report = outcome.data;
+  if (report) {
     app.staged = [];
+    const text = t("activity.import.done", {
+      imported: report.counts.imported,
+      duplicate: report.counts.duplicate,
+      failed: report.counts.failed,
+    });
+    const route: Route = { page: "docs", filters: { batch: report.batch.batch_id } };
+    pushActivity({ kind: "import", ok: outcome.ok, text, route });
+    pushNotice(text, { action: { label: t("activity.import.view"), route }, sticky: false });
+  } else {
+    pushActivity({ kind: "import", ok: false, text: outcome.error?.message ?? t("error.ipc") });
   }
+  await refreshStats();
+  return outcome;
 }
 
-export async function startParse(): Promise<void> {
+/** 接着解析队列里的任务（解析是后台过程，进度在活动中心）。 */
+export async function startParse(params: object = {}): Promise<Outcome<ParseRun> | null> {
   if (app.job) {
-    return;
+    return null;
   }
-  app.lastParse = null;
-  app.lastParse = await runJob<ParseRun>("parse", "parse.run", withProject({}));
+  const outcome = await runJob<ParseRun>("parse", "parse.run", withProject(params));
+  const summary = outcome.data;
+  if (summary) {
+    pushActivity({
+      kind: "parse",
+      ok: outcome.ok,
+      text: t("activity.parse.done", { done: summary.done, failed: summary.failed }),
+      route: { page: "docs", filters: {} },
+    });
+  } else {
+    pushActivity({ kind: "parse", ok: false, text: outcome.error?.message ?? t("error.ipc") });
+  }
+  await refreshStats();
+  return outcome;
 }
 
-/** 把路径加入待导入列表（去重，保持先后）。 */
+/** 把路径加入待导入列表（去重，保持先后），并打开导入面板（D131：先出面板，点“开始导入”才导入）。 */
 export function stage(paths: string[]): void {
   for (const path of paths) {
     if (!app.staged.includes(path)) {
       app.staged.push(path);
     }
   }
+  if (paths.length > 0) {
+    app.overlay = "import";
+  }
+}
+
+/** 打开“记一条”，可以预填内容（粘贴的文字）。 */
+export function openNote(prefill = ""): void {
+  app.notePrefill = prefill;
+  app.overlay = "note";
 }
