@@ -1,4 +1,4 @@
-//! 项目内检索命令。范围扩展与审计披露等切片 9a 的条件写接缝，不在此步登记。
+//! 项目内检索命令。跨项目检索及其全局审计待第二步。
 
 use std::sync::{
     Arc,
@@ -26,8 +26,8 @@ pub(super) const GROUPS: &[Group] = &[Group {
 }];
 
 const TEXT_ARGS: &[ArgSpec] = &[
-    ArgSpec::positional("query", "关键词", "普通关键词；搜秘密值请用 --stdin"),
-    ArgSpec::flag("stdin", "从标准输入读一行 UTF-8"),
+    ArgSpec::positional("query", "关键词", "要检索的关键词"),
+    ArgSpec::flag("stdin", "脚本用：从非终端标准输入读一行 UTF-8"),
     PROJECT_ARG,
     ArgSpec::option("doc", "文档 ID", "只搜指定的文档"),
     ArgSpec::option("limit", "条数", "最多返回的命中数（1–200，缺省 50）").integer(),
@@ -42,26 +42,22 @@ const RUN_ARGS: &[ArgSpec] = &[
 ];
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec::engine(
-            "search.text",
-            "搜索连续的字面文字；搜秘密值请用 --stdin",
-            text,
-        )
-        .scope(Scope::Project)
-        .needs_state()
-        .args(TEXT_ARGS)
-        .sample(|_, _| serde_json::json!({"query": "示例"}))
-        .examples(&[
-            Example {
-                note: "在当前项目搜索两字词",
-                command: "clairmap search text 密码",
-            },
-            Example {
-                note: "从标准输入传关键词",
-                command: "clairmap search text --stdin",
-            },
-        ])
-        .next_steps(search_steps),
+        CommandSpec::engine("search.text", "搜索连续的字面文字", text)
+            .scope(Scope::Project)
+            .needs_state()
+            .args(TEXT_ARGS)
+            .sample(|_, _| serde_json::json!({"query": "示例"}))
+            .examples(&[
+                Example {
+                    note: "在当前项目搜索两字词",
+                    command: "clairmap search text 密码",
+                },
+                Example {
+                    note: "从标准输入传关键词",
+                    command: "clairmap search text --stdin",
+                },
+            ])
+            .next_steps(search_steps),
         CommandSpec::engine(
             "search.index-status",
             "查看索引的覆盖状态，不启动补建",
@@ -271,7 +267,7 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
 
 fn query_usage() -> CommandError {
     CommandError::usage(
-        "提供一条不含 CR、LF 或 NUL 的非空 UTF-8 查询（至多 1024 字节、256 个字符）；搜秘密值请用 --stdin",
+        "请提供关键词，例如 clairmap search text 密码（非空 UTF-8，至多 1024 字节、256 个字符，不含 CR、LF 或 NUL）",
     )
 }
 

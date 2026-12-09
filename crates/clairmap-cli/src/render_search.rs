@@ -16,7 +16,9 @@ pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
 
 pub(crate) fn read_query(io: &dyn crate::stdio::Io) -> Result<Zeroizing<String>, CommandError> {
     let invalid = || {
-        CommandError::usage("未读到合法查询；用 --stdin 从非终端流传入一行 UTF-8（最多 1024 字节）")
+        CommandError::usage(
+            "未从标准输入读到合法查询；也可以直接提供关键词，例如 clairmap search text 密码。",
+        )
     };
     if io.stdin_is_terminal() {
         return Err(invalid());

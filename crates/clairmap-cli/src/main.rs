@@ -151,7 +151,8 @@ pub(crate) fn run_with_io(args: &[String], console: &dyn Console, io: &dyn Io) -
         Err(error) => {
             let mut hint = help::explain_error(&root, args, &error);
             if help::command_path(&root, args) == ["search", "text"] {
-                hint.message = "检索参数无效（已省略输入）；搜秘密值请用 --stdin。".into();
+                hint.message =
+                    "检索参数无效（已省略输入）；用法示例：clairmap search text 密码。".into();
             }
             usage_error(&hint, json)
         }

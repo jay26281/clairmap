@@ -9,7 +9,7 @@ pub const QUERY_MAX_SCALARS: usize = 256;
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchTextParams {
-    /// 普通关键词；搜秘密值请用 --stdin。
+    /// 作为位置参数输入的关键词。
     #[serde(default)]
     pub query: Option<String>,
     #[serde(default)]

@@ -17,6 +17,9 @@ fn sch_001_arc_006_arc_007_search_cli_argv_and_stdin_use_one_contract() {
         ],
     );
     assert_eq!(added.code, 0);
+    let run = plain(&temp, &["clairmap", "search", "index-run", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(data_of(&run)["remaining"], 0);
     let argv = plain(&temp, &["clairmap", "search", "text", "试文", "--json"]);
     assert_eq!(argv.code, 0, "{}", argv.stderr);
     let parsed: clairmap_contracts::search::SearchText =
@@ -66,4 +69,26 @@ fn log_004_search_invalid_query_and_unknown_option_do_not_echo_values() {
         &["clairmap", "search", "text", "--stdin", "--json"],
     );
     assert_eq!(result.code, 2);
+    assert!(result.stdout.contains("clairmap search text 密码"));
+}
+
+#[test]
+fn sch_001_search_usage_prefers_position_and_keeps_stdin_for_scripts() {
+    let temp = TempDir::new("search-usage");
+    let help = plain(&temp, &["clairmap", "search", "text", "--help"]);
+    assert_eq!(help.code, 0);
+    assert!(help.stdout.contains("clairmap search text 密码"));
+    assert!(help.stdout.contains("脚本用"));
+    assert!(!help.stdout.contains("搜秘密值"));
+
+    for args in [
+        &["clairmap", "search", "text"][..],
+        &["clairmap", "search", "text", "--synthetic-unknown"],
+    ] {
+        let result = plain(&temp, args);
+        assert_eq!(result.code, 2);
+        assert!(result.stderr.contains("clairmap search text 密码"));
+        assert!(!result.stderr.contains("搜秘密值"));
+        assert!(!result.stderr.contains("--synthetic-unknown"));
+    }
 }
