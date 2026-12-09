@@ -206,6 +206,19 @@ pub(super) fn update(
     Ok(())
 }
 
+pub(super) struct Mapping {
+    pub rid: i64,
+    pub document: String,
+    pub field: SearchField,
+    pub source: String,
+    pub version: String,
+    pub ordinal: u32,
+    pub start: usize,
+    pub end: usize,
+    pub note: Option<String>,
+    pub visible: bool,
+}
+
 pub(super) struct Window<'a> {
     pub field: SearchField,
     pub source: &'a str,
@@ -231,6 +244,24 @@ pub(super) fn insert(
         &[rid.into(), (&w.tokens).into()],
     )?;
     Ok(())
+}
+
+/// 先按 FTS 行键推进，连未发布的候选也计入预算。左连接发现孤立词元时不伪报空结果。
+pub(super) fn candidates(
+    view: &Query<'_>,
+    epoch: &str,
+    phrase: &str,
+    before: i64,
+    limit: u32,
+) -> Result<Vec<Mapping>, SqlError> {
+    view.query_all("SELECT f.rowid, m.document_id, m.field, m.source_id, m.source_version, m.ordinal, m.start_byte, m.end_byte, m.note_window, \
+          coalesce(d.status = 'published' AND m.epoch = ?2 AND d.build_id = m.build_id, 0) \
+          FROM sch_fts f LEFT JOIN sch_block_map m ON m.rid = f.rowid \
+          LEFT JOIN sch_doc_state d ON d.epoch = m.epoch AND d.document_id = m.document_id AND d.channel = m.channel \
+          WHERE sch_fts MATCH ?1 AND f.rowid < ?3 ORDER BY f.rowid DESC LIMIT ?4",
+        &[phrase.into(), epoch.into(), before.into(), limit.into()], |r| Ok(Mapping {
+            rid: r.get_i64(0)?, document: r.get_text(1)?, field: parse_enum(&r.get_text(2)?).ok_or_else(|| SqlError::row_shape(2))?, source: r.get_text(3)?, version: r.get_text(4)?, ordinal: number(r.get_i64(5)?)?, start: number(r.get_i64(6)?)?, end: number(r.get_i64(7)?)?, note: r.get_opt_text(8)?, visible: r.get_i64(9)? != 0,
+        }))
 }
 
 /// 批量清理失效构建，不反复扫描健康索引行。

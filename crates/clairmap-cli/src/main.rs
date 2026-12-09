@@ -148,7 +148,13 @@ pub(crate) fn run_with_io(args: &[String], console: &dyn Console, io: &dyn Io) -
     }
     match root.try_get_matches_from_mut(args.iter().cloned()) {
         Ok(matches) => execute(&root, &matches, json, &Terminal { console, io }),
-        Err(error) => usage_error(&help::explain_error(&root, args, &error), json),
+        Err(error) => {
+            let mut hint = help::explain_error(&root, args, &error);
+            if help::command_path(&root, args) == ["search", "text"] {
+                hint.message = "检索参数无效（已省略输入）；搜秘密值请用 --stdin。".into();
+            }
+            usage_error(&hint, json)
+        }
     }
 }
 
@@ -261,7 +267,7 @@ struct Context<'a> {
 /// 只有 `extract.run`：核心里只有抽取的消费运行看中断标志。`import`、`note.add`、`parse.run`、`doc.reparse` 的导入与解析
 /// 还没有中断机制，给它们装上处理的话第一次 Ctrl-C 什么也停不下、要按两次才退出，反而更糟；所以不装，Ctrl-C 仍直接
 /// 结束进程（崩溃路径：导入重跑即续导，解析与抽取的任务由下次启动的恢复放回队列）。
-const INTERRUPTIBLE: &[&str] = &["extract.run"];
+const INTERRUPTIBLE: &[&str] = &["extract.run", "search.index-run"];
 
 /// 第一次 Ctrl-C 之后在 stderr 提示一次（信号处理函数里不能打印，由 [`watch_interrupt`] 的轮询线程打印）。
 const INTERRUPT_NOTICE: &str =
@@ -361,6 +367,14 @@ fn engine_command(
                 }
                 return error_output(&error, context.json);
             }
+        }
+    } else if spec.name == "search.text"
+        && params.get("stdin").and_then(Value::as_bool) == Some(true)
+        && params.get("query").is_none()
+    {
+        match render::search::read_query(context.terminal.io) {
+            Ok(query) => engine.with_password_input(query),
+            Err(error) => return error_output(&error, context.json),
         }
     } else if spec.name == "llm.config-add" {
         // `llm config-add`：API Key 只从标准输入（`--api-key-stdin`）或环境变量（`--api-key-env <变量名>`）读，不经命令行

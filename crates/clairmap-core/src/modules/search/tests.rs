@@ -1,6 +1,24 @@
+use super::literal::*;
+
+#[test]
+fn sch_001_literal_tokens_and_overlapping_utf8_windows() {
+    let query = "密碼 AND *";
+    assert!(valid(query));
+    assert!(!valid("\r\n"));
+    assert!(!valid(&"密".repeat(257)));
+    assert_eq!(phrase("A *"), "\"u000061 u000020 u00002a\"");
+    let text = format!("{}Ab中文", "字".repeat(8191));
+    let (end, next) = window(&text);
+    assert!(find(&text[..end], "aB中文").is_none());
+    let next = next.unwrap();
+    let found = find(&text[next..], "aB中文").unwrap();
+    assert_eq!(&text[next + found.start..next + found.end], "Ab中文");
+}
+
 use crate::modules::project;
 use crate::{Engine, runtime::test_support::Env};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 fn ok(engine: &Engine, name: &str, params: Value) -> Value {
     let reply = engine
@@ -8,6 +26,537 @@ fn ok(engine: &Engine, name: &str, params: Value) -> Value {
         .unwrap_or_else(|e| panic!("{name}: {e}"));
     assert!(reply.error.is_none(), "{name}: {:?}", reply.error);
     reply.data
+}
+
+#[test]
+fn sch_001_project_searches_metadata_and_note_without_parsing_and_masks() {
+    let env = Env::new();
+    let engine = env.engine();
+    assert_eq!(
+        ok(&engine, "search.index-status", json!({}))["state"],
+        "ready"
+    );
+    let file = env.root().join("两字_A.B_资料.txt");
+    let body = "秘密 `A.B` **笔记**";
+    std::fs::write(&file, body).unwrap();
+    ok(
+        &engine,
+        "import",
+        json!({"paths": [file], "source": "现场两字", "no_parse": true}),
+    );
+    ok(
+        &engine,
+        "import",
+        json!({"paths": [file], "source": "现场两字", "no_parse": true}),
+    );
+    let added = ok(
+        &engine,
+        "note.add",
+        json!({"text": body, "source": "访谈两字", "no_parse": true}),
+    );
+    let data = ok(&engine, "search.text", json!({"query": "两字"}));
+    assert_eq!(data["projects"][0]["state"], "searched");
+    assert_eq!(data["hits"].as_array().unwrap().len(), 3);
+    let data = ok(
+        &engine,
+        "search.text",
+        json!({"query": "a.b", "doc": added["document_id"], "limit": 1}),
+    );
+    assert_eq!(data["more"], true);
+    assert_eq!(data["projects"][0]["no_effective_ir"], true);
+    let data = ok(
+        &engine,
+        "search.text",
+        json!({"query": "`a.b`", "mask": true}),
+    );
+    let hits = data["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["kind"], "note_text");
+    for key in ["match", "excerpt", "locator"] {
+        assert!(hits[0].get(key).is_none());
+    }
+    let no_match = ok(&engine, "search.text", json!({"query": "A*B"}));
+    assert!(no_match["hits"].as_array().unwrap().is_empty());
+    assert_eq!(no_match["more"], false);
+}
+
+#[test]
+fn sec_005_sec_006_search_encrypted_pages_wal_and_shadow_tables() {
+    use crate::infra::db::{AuditDetail, OpSpec};
+    use clairmap_contracts::audit::AuditAction;
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let id = project::current(&runtime.global, None).unwrap().record.id;
+    let session = project::open_session_for_write(&runtime.project_env(), &id).unwrap();
+    let canary = "fixture-plaintext-83102-KEY";
+    crate::modules::note::add_note(&session, canary, &Default::default()).unwrap();
+    super::index_run(
+        &session,
+        clairmap_contracts::search::IndexMode::Auto,
+        false,
+        std::time::Instant::now() + Duration::from_secs(10),
+        None,
+    )
+    .unwrap();
+    let tokens = encode(canary);
+    let paid = ok(&engine, "search.text", json!({"query": canary}));
+    assert_eq!(paid["hits"].as_array().unwrap().len(), 1);
+    assert!(
+        session
+            .db
+            .read(
+                |v| v.query_opt("SELECT literal FROM sch_fts LIMIT 1", &[], |r| r
+                    .get_opt_text(0))
+            )
+            .unwrap()
+            .unwrap()
+            .is_none()
+    );
+    let wal = session.dir.join("project.db-wal");
+    assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+    let check = |path| {
+        let bytes = std::fs::read(path).unwrap();
+        assert!(!bytes.windows(canary.len()).any(|w| w == canary.as_bytes()));
+        assert!(!bytes.windows(tokens.len()).any(|w| w == tokens.as_bytes()));
+        assert!(!bytes.starts_with(b"SQLite format 3\0"));
+    };
+    check(wal);
+    session.db.checkpoint_truncate().unwrap();
+    check(session.dir.join("project.db"));
+    let log = ok(&engine, "log.query", json!({"project": id}));
+    assert!(!log.to_string().contains(canary));
+    let before = crate::modules::audit::list_events(&session.db)
+        .unwrap()
+        .len();
+    ok(&engine, "search.text", json!({"query": canary}));
+    assert_eq!(
+        crate::modules::audit::list_events(&session.db)
+            .unwrap()
+            .len(),
+        before
+    );
+    // 解析前亦可搜；文档墓碑是权威，不能被旧发布的窗口覆盖。
+    let doc = paid["hits"][0]["document_id"].as_str().unwrap();
+    crate::modules::ingest::search_tombstone_fixture(
+        &session.db,
+        OpSpec::new(AuditAction::Import, session.via).detail(AuditDetail::new()),
+        doc,
+    )
+    .unwrap();
+    assert!(
+        ok(&engine, "search.text", json!({"query": canary}))["hits"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn sch_001_prj_006_archive_maintenance_reserves_before_open_and_can_resume() {
+    let env = Env::new();
+    let engine = env.engine();
+    let created = ok(
+        &engine,
+        "project.create",
+        json!({"company_name": "星河测试公司", "short_name": "星河测试"}),
+    );
+    let id = created["id"].as_str().unwrap();
+    ok(
+        &engine,
+        "note.add",
+        json!({"text": "归档以上", "project": id, "no_parse": true}),
+    );
+    let runtime = engine.runtime().unwrap();
+    let lock = project::LifecycleLock::acquire(&env.data_dir(), Duration::from_secs(1)).unwrap();
+    let (_, reservation) =
+        project::reserve_search_index(&runtime.project_env(), id, &lock).unwrap();
+    drop(lock);
+    let error = engine
+        .run_command("project.archive", json!({"project": id}))
+        .unwrap_err();
+    assert_eq!(error.code, clairmap_contracts::cli::ErrorCode::Conflict);
+    drop(reservation);
+    ok(&engine, "project.archive", json!({"project": id}));
+    let lock = project::LifecycleLock::acquire(&env.data_dir(), Duration::from_secs(1)).unwrap();
+    let (_, reservation) =
+        project::reserve_search_index(&runtime.project_env(), id, &lock).unwrap();
+    drop(lock);
+    let error = engine
+        .run_command("project.unarchive", json!({"project": id}))
+        .unwrap_err();
+    assert_eq!(error.code, clairmap_contracts::cli::ErrorCode::Conflict);
+    drop(reservation);
+    let run = ok(
+        &engine,
+        "search.index-run",
+        json!({"project": id, "rebuild": true}),
+    );
+    assert_eq!(run["index"]["state"], "ready");
+    let text = ok(
+        &engine,
+        "search.text",
+        json!({"query": "归档", "project": id}),
+    );
+    assert_eq!(text["hits"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn sch_001_ing_001_nte_001_prs_011_search_real_worker_text_and_binary_strings() {
+    let Some(worker) = std::env::var_os("CLAIRMAP_TEST_WORKER_EXE")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_file())
+    else {
+        eprintln!("跳过：没有设置 CLAIRMAP_TEST_WORKER_EXE");
+        return;
+    };
+    real_worker(worker, None);
+}
+
+#[test]
+fn sch_001_prs_010_search_real_worker_ocr_text() {
+    let (Some(worker), Some(models)) = (
+        std::env::var_os("CLAIRMAP_TEST_WORKER_EXE")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_file()),
+        std::env::var_os("CLAIRMAP_OCR_MODELS").map(std::path::PathBuf::from),
+    ) else {
+        eprintln!("跳过：没有真实 worker 或 OCR 模型");
+        return;
+    };
+    real_worker(worker, Some(&models));
+}
+
+fn real_worker(worker: std::path::PathBuf, models: Option<&std::path::Path>) {
+    use crate::infra::sandbox::{
+        self, OcrRun,
+        pool::{Broker, BrokerOptions},
+    };
+    use crate::modules::{
+        ingest::test_support::{ids_of, vault_of},
+        parse,
+    };
+    use clairmap_contracts::{
+        config::{SandboxConfig, SandboxLevel},
+        system::MinLevelSource,
+    };
+    let env = Env::new();
+    let engine = env.engine();
+    let install = tempfile::tempdir().unwrap();
+    let runtime_dir = install.path().join("runtime");
+    std::fs::create_dir(&runtime_dir).unwrap();
+    std::fs::copy(worker, sandbox::worker_exe(&runtime_dir)).unwrap();
+    if let Some(models) = models {
+        let target = runtime_dir.join(clairmap_contracts::ocr::MODEL_DIR);
+        std::fs::create_dir(&target).unwrap();
+        for model in clairmap_contracts::ocr::MODELS {
+            std::fs::copy(models.join(model.file), target.join(model.file)).unwrap();
+        }
+    }
+    clairmap_platform::sandbox::grant_runtime_dir(&runtime_dir, sandbox::RUNTIME_CAPABILITY)
+        .unwrap();
+    let txt = env.root().join("report.txt");
+    let bin = env.root().join("payload.bin");
+    std::fs::write(&txt, "测试两字成词").unwrap();
+    let mut unknown = vec![0, 0x13, 0x37, 0, 0xff, 1];
+    unknown.extend_from_slice(b"synthetic binary marker QZ1048");
+    unknown.extend_from_slice(&[0, 0x7f, 1, 2]);
+    std::fs::write(&bin, unknown).unwrap();
+    let mut paths = vec![txt, bin];
+    if models.is_some() {
+        let png = env.root().join("capture.png");
+        std::fs::write(
+            &png,
+            include_bytes!("../../../../clairmap-worker/tests/data/image/ocr-lines.png"),
+        )
+        .unwrap();
+        paths.push(png);
+    }
+    ok(&engine, "import", json!({"paths": paths, "no_parse": true}));
+    ok(
+        &engine,
+        "note.add",
+        json!({"text": "原笔记 **模板**", "no_parse": true}),
+    );
+    let runtime = engine.runtime().unwrap();
+    let id = project::current(&runtime.global, None).unwrap().record.id;
+    let session = project::open_session_for_write(&runtime.project_env(), &id).unwrap();
+    let dirs = sandbox::InstallDirs {
+        program_dir: install.path().to_path_buf(),
+        runtime_dir,
+    };
+    let config = SandboxConfig {
+        min_level: SandboxLevel::L0,
+        workers: 2,
+        memory_mb: 512,
+        timeout_secs: 120,
+        max_output_mb: 16,
+    };
+    let data_dir = env.data_dir();
+    let key_dir = env.key_dir();
+    let request = parse::ParseRequest {
+        trigger: parse::Trigger::Manual,
+        limit: None,
+        run: sandbox::RunContext {
+            paths: dirs.paths(&data_dir, &key_dir),
+            project_dir: &session.dir,
+            config: &config,
+            ocr: OcrRun {
+                enabled: models.is_some(),
+                threads: 2,
+            },
+        },
+        min_level_source: MinLevelSource::Default,
+        state_probe: None,
+        progress: None,
+        prompts: engine.parse_prompts(Default::default()),
+        confirm_minutes: 0,
+        fault: None,
+    };
+    let vault = vault_of(&session);
+    let ids = ids_of(&session);
+    let inputs = parse::SessionInputs::new(&session.db);
+    std::thread::scope(|scope| {
+        let mut broker = Broker::with_options(
+            scope,
+            BrokerOptions {
+                auto_register_wer: false,
+                ..Default::default()
+            },
+        );
+        parse::run_parse(&session, &request, &vault, &ids, &inputs, &mut broker).expect("真实解析");
+    });
+    ok(&engine, "search.index-run", json!({}));
+    let body = |q| {
+        ok(&engine, "search.text", json!({"query": q}))["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["kind"] == "body")
+    };
+    assert!(body("两字"));
+    assert!(body("QZ1048"));
+    assert!(body("模板"));
+    if models.is_some() {
+        assert!(body("FICTIONAL"));
+    }
+}
+
+/// 使用真实发布事务的窄回归：只替换 worker 的输入，不绕过任务条件提交或 IR 存储。
+#[test]
+fn sch_001_search_keeps_success_across_blocked_and_replaces_on_empty_success() {
+    use crate::infra::{
+        db::{OpSpec, SqlError},
+        jobs::{self, JobKind},
+        sandbox::{
+            AttemptOutcome, StagedBlocks, StagedIr,
+            validate::{AcceptedBlock, AcceptedHead},
+        },
+    };
+    use crate::modules::parse;
+    use clairmap_contracts::{
+        audit::AuditAction,
+        ir::{BlockKind, Locator, ParserInfo, TextOrigin},
+        worker::{AttemptResult, DoneStats},
+    };
+    let env = Env::new();
+    let engine = env.engine();
+    let note = ok(
+        &engine,
+        "note.add",
+        json!({"text": "两字随手记", "no_parse": true}),
+    );
+    let id = note["document_id"].as_str().unwrap();
+    let runtime = engine.runtime().unwrap();
+    let project_id = project::current(&runtime.global, None).unwrap().record.id;
+    let session = project::open_session_for_write(&runtime.project_env(), &project_id).unwrap();
+    let publish = |generation, result, blocks: Vec<AcceptedBlock>| {
+        let mut ir = StagedIr {
+            head: AcceptedHead {
+                sha256: "00".repeat(32),
+                size: 10,
+                detected: "text".into(),
+                declared_extension: None,
+                extension_mismatch: false,
+                encoding: None,
+                parser: ParserInfo {
+                    id: "clairmap.text".into(),
+                    version: "1".into(),
+                },
+            },
+            stats: DoneStats {
+                blocks: blocks.len() as u32,
+                ..Default::default()
+            },
+            quality: vec![],
+            blocks: StagedBlocks::Memory(blocks),
+            children: vec![],
+            external_refs: vec![],
+        };
+        let outcome = AttemptOutcome::bare(result, None);
+        session
+            .db
+            .write(OpSpec::new(AuditAction::Parse, session.via), |tx| {
+                if generation > 0 {
+                    jobs::enqueue_once(tx, JobKind::Parse, id, generation)?;
+                }
+                let task = jobs::claim_next(
+                    tx,
+                    "0190aaaa-0000-7000-8000-000000000002",
+                    &Default::default(),
+                )?
+                .ok_or_else(|| SqlError::row_shape(0))?;
+                jobs::finish(tx, &task, &outcome)?;
+                if result == AttemptResult::Done {
+                    parse::commit_staged(tx, &task, &outcome, &mut ir)
+                } else {
+                    parse::commit_blocked(tx, &task, &outcome, &mut ir)
+                }
+            })
+            .unwrap();
+    };
+    let block = |text| AcceptedBlock {
+        index: 0,
+        id: format!("blk_{}", "a".repeat(32)),
+        parent: None,
+        kind: BlockKind::KeyValue {
+            key: "app.user".into(),
+        },
+        text,
+        locator: Locator {
+            line_start: Some(7),
+            sheet: Some("fixture-sheet".into()),
+            ..Default::default()
+        },
+        hidden: None,
+        origin: TextOrigin::Native,
+        confidence: None,
+    };
+    publish(
+        0,
+        AttemptResult::Done,
+        vec![block(format!("{}中英文：Ab.C", "字".repeat(8191)))],
+    );
+    ok(&engine, "search.index-run", json!({}));
+    let search = |q: &str| ok(&engine, "search.text", json!({"query": q}));
+    assert_eq!(search("中英文：ab.c")["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(search("app.user")["hits"][0]["field"], "key");
+    let masked = ok(
+        &engine,
+        "search.text",
+        json!({"query": "中英文", "mask": true}),
+    );
+    assert_eq!(masked["hits"][0]["location"]["line_start"], 7);
+    assert!(!masked.to_string().contains("fixture-sheet"));
+    publish(
+        1,
+        AttemptResult::Blocked,
+        vec![block("阻塞没有替换".into())],
+    );
+    assert_eq!(search("中英文")["hits"].as_array().unwrap().len(), 1);
+    assert!(search("阻塞")["hits"].as_array().unwrap().is_empty());
+    publish(2, AttemptResult::Done, vec![]);
+    let stale = search("中英文");
+    assert_eq!(stale["projects"][0]["state"], "lagging");
+    assert!(stale["hits"].as_array().unwrap().is_empty());
+    ok(&engine, "search.index-run", json!({}));
+    assert_eq!(search("随手记")["hits"][0]["kind"], "note_text");
+    assert!(search("中英文")["hits"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn sch_001_search_crash_requeues_and_never_exposes_an_unpublished_window() {
+    use super::store::{self, Progress, Window};
+    use crate::infra::{
+        db::{OpSpec, SqlError},
+        jobs::{self, JobKind},
+    };
+    use clairmap_contracts::{
+        audit::AuditAction,
+        search::{IndexMode, SearchField},
+    };
+    let project = crate::modules::ingest::test_support::TestProject::new();
+    let session = &project.session;
+    let added =
+        crate::modules::note::add_note(session, "测试恢复索引", &Default::default()).unwrap();
+    let op = session
+        .db
+        .begin_op(
+            OpSpec::new(AuditAction::SearchIndex, session.via)
+                .target(&project.project_id)
+                .exclusive(),
+        )
+        .unwrap();
+    let task = op
+        .write(|tx| {
+            jobs::claim_next_excluding(tx, op.id(), &[JobKind::Index], &Default::default(), &[])
+        })
+        .unwrap()
+        .unwrap();
+    let target = session
+        .db
+        .read(|view| store::target(view, &task))
+        .unwrap()
+        .unwrap();
+    assert_eq!(task.subject_id, added.document_id);
+    op.write(|tx| {
+        let build = store::id()?;
+        store::insert(
+            tx,
+            &target,
+            &build,
+            &Window {
+                field: SearchField::FileName,
+                source: "fixture",
+                version: "",
+                ordinal: 0,
+                start: 0,
+                end: 9,
+                note: None,
+                tokens: encode("不可见"),
+            },
+        )?;
+        store::update(
+            tx,
+            &target,
+            Some(&build),
+            Some(&Progress {
+                proof: "obsolete-fixture".into(),
+                wrote: true,
+                ..Default::default()
+            }),
+            "pending",
+        )?;
+        Ok::<_, SqlError>(())
+    })
+    .unwrap();
+    let engine = project.env.engine();
+    let hits = || {
+        ok(&engine, "search.text", json!({"query": "不可见"}))["hits"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(hits(), 0);
+    op.simulate_crash();
+    let fresh = project.open_session();
+    let result = super::index_run(
+        &fresh,
+        IndexMode::Continue,
+        false,
+        std::time::Instant::now() + Duration::from_secs(10),
+        None,
+    )
+    .unwrap();
+    assert_eq!(result.remaining, 0);
+    assert_eq!(hits(), 0);
+    assert_eq!(
+        ok(&engine, "search.text", json!({"query": "恢复"}))["hits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]

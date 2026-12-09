@@ -1068,6 +1068,7 @@ fn arc_007_new_commands_are_registered_with_groups_scope_audit_and_integer_optio
             "parse.status.limit",
             "parse.status.offset",
             "search.index-run.budget_secs",
+            "search.text.limit",
         ]
     );
 

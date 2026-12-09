@@ -1,10 +1,151 @@
-//! 检索命令的文本呈现（预留，M1 切片 10；SCH-001、SCH-002）。
-//!
-//! 还没有命令，渲染函数随切片 10 加入：写在本文件里，登记在下面的 [`RENDERERS`]。
-//! 表已经接进 `render.rs` 的 `TABLES`，加命令时只改本文件。
-//!
-//! 命中的上下文来自资料，是不可信文本：进终端之前一律经 `clairmap_core::text::safe_display` 转义
-//! （LOG-004、ADR-0032）；敏感值按显示模式处理（SEC-012）。
+//! 检索的终端呈现：资料字符串一律安全转义。
 
-/// 检索命令的渲染表；还没有命令。
-pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[];
+use clairmap_contracts::search::{
+    IndexRun, IndexState, IndexStatus, QUERY_MAX_BYTES, SearchLocation, SearchText,
+};
+use clairmap_core::text::Zeroizing;
+use clairmap_core::{commands::CommandError, text::safe_display};
+use serde_json::Value;
+use std::fmt::Write;
+
+pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
+    ("search.text", render_text),
+    ("search.index-status", render_status),
+    ("search.index-run", render_run),
+];
+
+pub(crate) fn read_query(io: &dyn crate::stdio::Io) -> Result<Zeroizing<String>, CommandError> {
+    let invalid = || {
+        CommandError::usage("未读到合法查询；用 --stdin 从非终端流传入一行 UTF-8（最多 1024 字节）")
+    };
+    if io.stdin_is_terminal() {
+        return Err(invalid());
+    }
+    let mut bytes = io
+        .read_stdin_line(QUERY_MAX_BYTES + 2)
+        .map_err(|_| invalid())?
+        .ok_or_else(invalid)?;
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+        if bytes.last() == Some(&b'\r') {
+            bytes.pop();
+        }
+    }
+    if bytes.len() > QUERY_MAX_BYTES {
+        return Err(invalid());
+    }
+    Ok(Zeroizing::new(
+        std::str::from_utf8(&bytes)
+            .map_err(|_| invalid())?
+            .to_owned(),
+    ))
+}
+
+fn summary(s: &IndexStatus) -> String {
+    let label = match s.state {
+        IndexState::Unbuilt => "未补建；请运行 clairmap search index-run",
+        IndexState::Building => "补建中",
+        IndexState::Ready => "初扫完成",
+        IndexState::Incompatible => "格式不兼容；请运行 clairmap search index-run --rebuild",
+    };
+    format!("索引：{label}；待办 {}，失败 {}\n", s.pending, s.failed)
+}
+
+fn render_status(data: &Value) -> Option<String> {
+    Some(summary(&serde_json::from_value(data.clone()).ok()?))
+}
+
+fn render_run(data: &Value) -> Option<String> {
+    let result: IndexRun = serde_json::from_value(data.clone()).ok()?;
+    let mut out = summary(&result.index);
+    let _ = writeln!(
+        out,
+        "发布 {}，空目标 {}，已失效 {}，失败 {}。",
+        result.indexed, result.empty, result.superseded, result.failed
+    );
+    if result.interrupted {
+        out.push_str("已中断；可续跑。\n");
+    } else if result.budget_reached {
+        out.push_str("本轮达到预算；可续跑。\n");
+    }
+    Some(out)
+}
+
+fn render_text(data: &Value) -> Option<String> {
+    let result: SearchText = serde_json::from_value(data.clone()).ok()?;
+    let mut out = String::new();
+    for project in result.projects {
+        let _ = write!(
+            out,
+            "项目 {}：{}",
+            safe_display(&project.project_id),
+            summary(&project.index)
+        );
+        if project.no_effective_ir == Some(true) {
+            out.push_str("指定文档没有有效解析正文；仍检索名称、来源及随手记。\n");
+        }
+    }
+    for hit in result.hits {
+        let _ = write!(
+            out,
+            "{} {:?}/{:?}",
+            safe_display(&hit.document_id),
+            hit.kind,
+            hit.field
+        );
+        match hit.location {
+            SearchLocation::Provenance { provenance_id } => {
+                let _ = write!(out, " 出处 {}", safe_display(&provenance_id));
+            }
+            SearchLocation::Note {
+                note_id,
+                version_id,
+            } => {
+                let _ = write!(
+                    out,
+                    " 笔记 {} / {}",
+                    safe_display(&note_id),
+                    safe_display(&version_id)
+                );
+            }
+            SearchLocation::Block {
+                generation,
+                block_seq,
+                page,
+                line_start,
+                ..
+            } => {
+                let _ = write!(out, " 代 {generation} 块 {block_seq}");
+                if let Some(page) = page {
+                    let _ = write!(out, " 页 {page}");
+                }
+                if let Some(line) = line_start {
+                    let _ = write!(out, " 行 {line}");
+                }
+            }
+        }
+        if hit.masked {
+            out.push_str("（遮挡）");
+        }
+        if let Some(found) = hit.matched {
+            let _ = write!(out, " 字节 {}..{}", found.start, found.end);
+        }
+        out.push('\n');
+        if let Some(excerpt) = hit.excerpt {
+            let _ = writeln!(
+                out,
+                "  {}{}{}",
+                if excerpt.cut_before { "…" } else { "" },
+                safe_display(&excerpt.text),
+                if excerpt.cut_after { "…" } else { "" }
+            );
+        }
+    }
+    if result.truncated {
+        out.push_str("已达检索预算，结果不全。\n");
+    }
+    if result.more == Some(true) {
+        out.push_str("还有其它可见命中。\n");
+    }
+    Some(out)
+}

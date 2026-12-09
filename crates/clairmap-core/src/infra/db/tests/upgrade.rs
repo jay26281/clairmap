@@ -1682,6 +1682,18 @@ fn run_point_with(name: &str, extra: Option<fn(&Upgraded)>) {
         (migrations(&global).len(), migrations(&project_db).len())
     };
 
+    if name == "m2_llm_adaptation" {
+        let engine = env.engine();
+        let lookup = engine
+            .run_command(
+                "search.text",
+                serde_json::json!({"project": project_id, "query": "报告"}),
+            )
+            .expect("只读查询旧库");
+        assert_eq!(lookup.data["projects"][0]["state"], "unbuilt");
+        assert!(backups(&project_dir, "project.db").is_empty());
+    }
+
     // 2. 用当前程序打开：运行时升级全局库，打开项目会话升级项目库。
     let (runtime, _) = env.open().expect("当前程序打开旧数据目录");
     let session =
@@ -1972,6 +1984,41 @@ fn check_slice_10a(upgraded: &Upgraded) {
 #[test]
 fn nfr_006_upgrade_from_slice_10a_keeps_authoritative_data_without_building_index() {
     run_point("slice_10a");
+}
+
+#[test]
+fn nfr_006_upgrade_from_m2_llm_adaptation_adds_only_an_unbuilt_search_index() {
+    run_point_with(
+        "m2_llm_adaptation",
+        Some(|upgraded| {
+            check_slice_10a(upgraded);
+            let backup = backups(&upgraded.session.dir, "project.db");
+            assert_eq!(backup.len(), 1);
+            let backup = fs::read(
+                super::super::default_backup_dir(upgraded.session.db.path()).join(&backup[0]),
+            )
+            .expect("读取密文备份");
+            let canary = "口令 Abc123".as_bytes();
+            assert!(!backup.windows(canary.len()).any(|w| w == canary));
+            assert!(!backup.starts_with(b"SQLite format 3\0"));
+            let engine = upgraded.env.engine();
+            let run = engine
+                .run_command(
+                    "search.index-run",
+                    serde_json::json!({"project": upgraded.project_id}),
+                )
+                .expect("补建");
+            // 冻结点只保存库的事实，没有对象文件，因此笔记原文失败不影响已发布的 IR。
+            assert_eq!(run.data["index"]["state"], "ready");
+            let found = engine
+                .run_command(
+                    "search.text",
+                    serde_json::json!({"project": upgraded.project_id, "query": "口令"}),
+                )
+                .expect("检索");
+            assert_eq!(found.data["hits"][0]["kind"], "body");
+        }),
+    );
 }
 
 #[test]

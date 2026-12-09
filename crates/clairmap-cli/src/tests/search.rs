@@ -1,5 +1,69 @@
-//! 检索命令的 CLI 测试（预留，M1 切片 10）：参数解析、确认与退出码这类经 `run` 走完整条路的测试。
-//!
-//! 本文件是 `main.rs` 里 `mod tests` 的子模块，还没有测试。加测试时先写 `use super::*;`，
-//! 就能用到那里的辅助函数（`clairmap`、`batch`、`json_of`、`create_project` 等）。
-//! 渲染函数的测试写在 `render_<组>.rs` 自己的测试模块里；起真进程的端到端测试在 `tests/` 目录下另开文件。
+//! 检索的 CLI 接线、使用契约与敏感输入回归。
+
+use super::*;
+
+#[test]
+fn sch_001_arc_006_arc_007_search_cli_argv_and_stdin_use_one_contract() {
+    let temp = TempDir::new("search-cli");
+    let added = plain(
+        &temp,
+        &[
+            "clairmap",
+            "note",
+            "add",
+            "--text",
+            "测试文档 A.B",
+            "--no-parse",
+        ],
+    );
+    assert_eq!(added.code, 0);
+    let argv = plain(&temp, &["clairmap", "search", "text", "试文", "--json"]);
+    assert_eq!(argv.code, 0, "{}", argv.stderr);
+    let parsed: clairmap_contracts::search::SearchText =
+        serde_json::from_value(data_of(&argv)).unwrap();
+    assert_eq!(parsed.hits.len(), 1);
+    let stdin = ScriptedIo::with_stdin("试文\r\n不读取第二行".as_bytes());
+    let masked = clairmap_io(
+        &temp,
+        &ScriptedConsole::interactive(&[]),
+        &stdin,
+        &["clairmap", "search", "text", "--stdin", "--mask", "--json"],
+    );
+    assert_eq!(masked.code, 0);
+    let data = data_of(&masked);
+    assert_eq!(data["hits"][0]["document_id"], parsed.hits[0].document_id);
+    assert!(data["hits"][0].get("match").is_none());
+    assert!(!masked.stdout.contains("试文"));
+    let render = plain(&temp, &["clairmap", "search", "text", "试文"]);
+    assert_eq!(render.code, 0);
+    assert!(render.stdout.contains("字节 3..9"));
+}
+
+#[test]
+fn log_004_search_invalid_query_and_unknown_option_do_not_echo_values() {
+    let temp = TempDir::new("search-secret-input");
+    let marker = "synthetic-search-canary-028";
+    for query in [
+        format!("{marker}\r"),
+        format!("--{marker}"),
+        marker.repeat(40),
+    ] {
+        for json in [false, true] {
+            let mut args = vec!["clairmap", "search", "text", &query];
+            if json {
+                args.push("--json");
+            }
+            let result = plain(&temp, &args);
+            assert_eq!(result.code, 2);
+            assert!(!result.stdout.contains(marker) && !result.stderr.contains(marker));
+        }
+    }
+    let stdin = ScriptedIo::with_stdin(&[0xff, b'\n']);
+    let result = clairmap_io(
+        &temp,
+        &ScriptedConsole::non_interactive(),
+        &stdin,
+        &["clairmap", "search", "text", "--stdin", "--json"],
+    );
+    assert_eq!(result.code, 2);
+}

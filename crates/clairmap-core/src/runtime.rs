@@ -269,7 +269,7 @@ fn db_error_code(error: &DbError) -> ErrorCode {
             | MigrationError::ChecksumMismatch { .. },
         ) => ErrorCode::Integrity,
         // 被别的进程占着：暂时的，稍后重试即可，是冲突而不是内部错误。
-        DbError::Busy { .. } => ErrorCode::Conflict,
+        DbError::Busy { .. } | DbError::OpConflict => ErrorCode::Conflict,
         _ => ErrorCode::Internal,
     }
 }
@@ -511,6 +511,19 @@ impl Runtime {
 }
 
 /// 打开全局库：密钥由主密钥派生，迁移 `aud`（最前）与 `prj`。
+/// 已初始化的位置只读访问注册表，不恢复项目、不应用迁移、不补记事件。
+pub(crate) fn open_search_registry(
+    locations: &Locations,
+) -> Result<(MasterKey, crate::infra::db::ReadOnlyDb), RuntimeError> {
+    let master = key_dir::load_master(locations)?;
+    let db = crate::infra::db::ReadOnlyDb::open(
+        &locations.data_dir.path.join(GLOBAL_DB_FILE),
+        &master.global_db_key(),
+        DbKind::Global,
+    )?;
+    Ok((master, db))
+}
+
 pub(crate) fn open_global_db(
     data_dir: &Path,
     master: &MasterKey,

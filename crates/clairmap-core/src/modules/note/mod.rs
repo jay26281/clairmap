@@ -124,3 +124,11 @@ pub(crate) fn search_text(
     }
     Ok(bytes)
 }
+
+/// 只返回笔记文档的已验证对象记录长度，供窗口片段判断尾部是否省略。
+pub(crate) fn search_size(
+    view: &crate::infra::db::Query<'_>,
+    document: &str,
+) -> Result<Option<u64>, crate::infra::db::SqlError> {
+    Ok(crate::modules::ingest::parse_input(view, document)?.map(|input| input.plain_len))
+}

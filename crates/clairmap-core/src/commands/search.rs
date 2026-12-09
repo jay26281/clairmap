@@ -1,14 +1,19 @@
 //! 项目内检索命令。范围扩展与审计披露等切片 9a 的条件写接缝，不在此步登记。
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::search::*;
+use serde_json::Value;
 
 use crate::Engine;
 use crate::infra::db::{DbError, SqlErrorKind};
-use crate::modules::{project, search};
+use crate::modules::{ingest, parse, project, search};
 use project::{LifecycleLock, ProjectError, ProjectSession, ProjectState};
 
 use super::PROJECT_ARG;
@@ -20,6 +25,15 @@ pub(super) const GROUPS: &[Group] = &[Group {
     summary: "在项目内检索资料原文、名称与来源",
 }];
 
+const TEXT_ARGS: &[ArgSpec] = &[
+    ArgSpec::positional("query", "关键词", "普通关键词；搜秘密值请用 --stdin"),
+    ArgSpec::flag("stdin", "从标准输入读一行 UTF-8"),
+    PROJECT_ARG,
+    ArgSpec::option("doc", "文档 ID", "只搜指定的文档"),
+    ArgSpec::option("limit", "条数", "最多返回的命中数（1–200，缺省 50）").integer(),
+    ArgSpec::flag("mask", "只显示安全身份与数字坐标"),
+];
+const STATUS_ARGS: &[ArgSpec] = &[PROJECT_ARG];
 const RUN_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
     ArgSpec::flag("retry_failed", "重排当前失败目标"),
@@ -28,6 +42,38 @@ const RUN_ARGS: &[ArgSpec] = &[
 ];
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
+        CommandSpec::engine(
+            "search.text",
+            "搜索连续的字面文字；搜秘密值请用 --stdin",
+            text,
+        )
+        .scope(Scope::Project)
+        .needs_state()
+        .args(TEXT_ARGS)
+        .sample(|_, _| serde_json::json!({"query": "示例"}))
+        .examples(&[
+            Example {
+                note: "在当前项目搜索两字词",
+                command: "clairmap search text 密码",
+            },
+            Example {
+                note: "从标准输入传关键词",
+                command: "clairmap search text --stdin",
+            },
+        ])
+        .next_steps(search_steps),
+        CommandSpec::engine(
+            "search.index-status",
+            "查看索引的覆盖状态，不启动补建",
+            index_status,
+        )
+        .scope(Scope::Project)
+        .needs_state()
+        .args(STATUS_ARGS)
+        .examples(&[Example {
+            note: "查看当前项目的索引",
+            command: "clairmap search index-status",
+        }]),
         CommandSpec::engine(
             "search.index-run",
             "补建或续跑项目索引，也可用于归档项目",
@@ -82,6 +128,150 @@ fn incompatible() -> CommandError {
     CommandError::new(
         ErrorCode::Conflict,
         "索引格式不兼容；运行 search index-run --rebuild 重建",
+    )
+}
+
+struct ReadTarget {
+    locations: crate::paths::Locations,
+    master: crate::infra::crypto::keystore::MasterKey,
+    registry: crate::infra::db::ReadOnlyDb,
+    project: String,
+    config: Vec<(String, String)>,
+}
+
+fn read_target(engine: &Engine, explicit: Option<&str>) -> Result<ReadTarget, CommandError> {
+    let locations = engine.locations()?;
+    // 全新环境仍遵循 PLT-005；已经存在的库走真只读路径。
+    if !crate::runtime::data_present(&locations.data_dir.path) {
+        engine.runtime()?;
+    }
+    let (master, registry) =
+        crate::runtime::open_search_registry(&locations).map_err(|error| match error {
+            crate::runtime::RuntimeError::Db(error) => fixed_error(error),
+            other => other.into(),
+        })?;
+    let selected = project::search_current(&registry, explicit).map_err(project_error)?;
+    Ok(ReadTarget {
+        locations,
+        master,
+        registry,
+        project: selected.id,
+        config: selected.values,
+    })
+}
+
+impl ReadTarget {
+    fn open(&self) -> Result<crate::infra::db::ReadOnlyDb, CommandError> {
+        project::open_project_db_inspect(&self.master, &self.locations.data_dir.path, &self.project)
+            .map_err(project_error)
+    }
+}
+
+fn index_status(
+    engine: &Engine,
+    params: IndexStatusParams,
+) -> Result<Reply<IndexStatus>, CommandError> {
+    let target = read_target(engine, params.project.as_deref())?;
+    let db = target.open()?;
+    Ok(Reply::ok(db.read(search::status).map_err(fixed_error)?))
+}
+
+fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, CommandError> {
+    if !matches!(
+        engine.via,
+        clairmap_contracts::audit::Via::Cli | clairmap_contracts::audit::Via::Gui
+    ) {
+        return Err(CommandError::new(ErrorCode::Denied, "此入口未开放原文检索"));
+    }
+    let query = match (params.query, params.stdin) {
+        (Some(query), false) => zeroize::Zeroizing::new(query),
+        (None, true) => engine.take_password_input().ok_or_else(query_usage)?,
+        _ => return Err(query_usage()),
+    };
+    if !search::valid_query(&query) {
+        return Err(query_usage());
+    }
+    let limit = params.limit.unwrap_or(50) as usize;
+    if !(1..=200).contains(&limit) {
+        return Err(CommandError::usage("--limit 必须在 1–200 之间"));
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let target = read_target(engine, params.project.as_deref())?;
+    let project_id = &target.project;
+    let config = crate::config::resolve(
+        &target.locations.data_dir.path,
+        engine.env(),
+        Some(&target.config),
+    )
+    .map_err(|_| CommandError::new(ErrorCode::Integrity, "无法确认项目遮挡设置"))?;
+    let masked = params.mask || config.config.display.mask_secrets;
+    let mut db = target.open()?;
+    let budget = Arc::new(AtomicBool::new(false));
+    let mut output = None;
+    let mut selection_error = None;
+    // 同一快照中解析文档前缀、查覆盖、查候选并校验原文。
+    db.deadline(deadline, Arc::clone(&budget))
+        .map_err(fixed_error)?;
+    let read = db.read(|view| {
+        let doc = match params
+            .doc
+            .as_deref()
+            .map(|doc| ingest::search_resolve_document(view, doc))
+            .transpose()
+        {
+            Ok(doc) => doc,
+            Err(error) => {
+                selection_error = Some(error);
+                return Ok(());
+            }
+        };
+        let request = search::Request {
+            project: project_id,
+            doc: doc.as_deref(),
+            query: &query,
+            limit,
+            masked,
+            deadline,
+        };
+        let index = search::status(view)?;
+        let no_ir = doc
+            .as_deref()
+            .map(|doc| parse::search_generation(view, doc).map(|g| g.is_none()))
+            .transpose()?;
+        let page = output.insert(search::ResultPage::new(&request, index, no_ir));
+        search::search_snapshot(view, &request, page)
+    });
+    db.clear_deadline().map_err(fixed_error)?;
+    if budget.load(Ordering::Relaxed) {
+        if let Some(page) = output.as_mut() {
+            page.truncate();
+        } else {
+            return Err(CommandError::new(
+                ErrorCode::Conflict,
+                "读取项目索引状态超出工作预算，稍后重试",
+            ));
+        }
+    } else {
+        read.map_err(fixed_error)?;
+        if let Some(error) = selection_error {
+            return Err(super::ingest::ingest_error(error));
+        }
+    }
+    let output = output
+        .ok_or_else(|| CommandError::new(ErrorCode::Internal, "未取得索引状态"))?
+        .data;
+    if output.projects[0].index.state == IndexState::Incompatible {
+        return Err(incompatible());
+    }
+    if !project::search_readable(&target.registry, project_id).map_err(project_error)? {
+        return Err(CommandError::new(ErrorCode::Conflict, "项目状态已变化"));
+    }
+    Ok(Reply::ok(output))
+}
+
+fn query_usage() -> CommandError {
+    CommandError::usage(
+        "提供一条不含 CR、LF 或 NUL 的非空 UTF-8 查询（至多 1024 字节、256 个字符）；搜秘密值请用 --stdin",
     )
 }
 
@@ -159,5 +349,19 @@ pub(super) fn auto(engine: &Engine, session: &ProjectSession) {
         engine.push_notices(vec![
             "索引未追平；可运行 clairmap search index-run 续跑。".into(),
         ]);
+    }
+}
+
+fn search_steps(data: &Value) -> Vec<String> {
+    match data.pointer("/projects/0/state").and_then(Value::as_str) {
+        Some("unbuilt" | "building" | "lagging") => {
+            let Some(id) = super::id_text(data, "/projects/0/project_id") else {
+                return Vec::new();
+            };
+            vec![format!(
+                "clairmap search index-run --project {id}  # 补建或续跑索引"
+            )]
+        }
+        _ => Vec::new(),
     }
 }

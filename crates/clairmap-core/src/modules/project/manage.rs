@@ -35,7 +35,7 @@ use super::names;
 use super::record::{NewProject, Planned, ProjectPatch, ProjectRecord};
 use super::{DestroyedRecord, ProjectState, RegistryEntry, project_dir, store};
 use crate::infra::crypto::keystore::ProjectKeys;
-use crate::infra::db::{AuditDetail, Db, OpSpec, now_unix_ms, rfc3339_utc_ms};
+use crate::infra::db::{AuditDetail, Db, OpSpec, ReadOnlyDb, now_unix_ms, rfc3339_utc_ms};
 use crate::modules::audit::{self, CheckpointSigner};
 
 /// 当前项目是怎么确定的。
@@ -243,6 +243,51 @@ pub(crate) fn current(global: &Db, explicit: Option<&str>) -> Result<Current, Pr
             source: CurrentSource::Default,
         })
         .ok_or(ProjectError::NoCurrent)
+}
+
+/// 检索从只读注册表快照取得项目与项目层配置，不触发迁移或中间生命周期恢复。
+pub(crate) struct SearchProjectConfig {
+    pub(crate) id: String,
+    pub(crate) values: Vec<(String, String)>,
+}
+
+pub(crate) fn search_current(
+    global: &ReadOnlyDb,
+    explicit: Option<&str>,
+) -> Result<SearchProjectConfig, ProjectError> {
+    global.read(|view| {
+        let records: Vec<_> = store::all_records(view)?
+            .into_iter()
+            .filter(|r| matches!(r.state, ProjectState::Active | ProjectState::Archived))
+            .collect();
+        let selected = if let Some(selector) = explicit {
+            pick_or_pending(
+                store::all_entries(view)?.unwrap_or_default(),
+                &records,
+                selector,
+            )
+        } else {
+            let current = store::current_context(view)?;
+            current
+                .as_ref()
+                .and_then(|id| records.iter().find(|r| r.id == *id))
+                .or_else(|| records.iter().find(|r| r.is_default))
+                .ok_or(ProjectError::NoCurrent)
+        };
+        Ok(match selected {
+            Ok(record) => Ok(SearchProjectConfig {
+                id: record.id.clone(),
+                values: store::config_values(view, &record.id)?,
+            }),
+            Err(error) => Err(error),
+        })
+    })?
+}
+
+pub(crate) fn search_readable(global: &ReadOnlyDb, id: &str) -> Result<bool, ProjectError> {
+    Ok(global
+        .read(|view| store::find_entry(view, id))?
+        .is_some_and(|entry| matches!(entry.state, ProjectState::Active | ProjectState::Archived)))
 }
 
 // ---------------------------------------------------------------------------------------------

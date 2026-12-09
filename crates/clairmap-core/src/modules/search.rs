@@ -68,8 +68,11 @@ pub(crate) fn invalidate(
 }
 
 mod build;
+mod query;
 mod source;
 pub(crate) use build::run as index_run;
+pub(crate) use literal::valid as valid_query;
+pub(crate) use query::{Request, ResultPage, run as search_snapshot};
 
 pub(crate) fn status(
     view: &crate::infra::db::Query<'_>,
