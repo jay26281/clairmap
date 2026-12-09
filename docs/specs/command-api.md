@@ -374,7 +374,7 @@ $ clairmap project create --short-name 临澜科技
 
 - `project set` 拒绝，错误码 **`DENIED`（退出码 5）**，信息“项目 … 已归档，只读，拒绝写入”，提示 `project unarchive`；审计里记一条 `outcome = denied`、`detail.error_class = "project_archived"` 的 `project_edit` 事件；
 - 项目模块的 `open_project_for_write` 对归档项目返回同一个错误；**内容模块（导入、随手记、笔记等）写项目数据前必须经过它**，读取用 `open_project_for_read`。切片 2 的实现是 `open_session_for_write` / `open_session_for_read`（取得项目会话 `ProjectSession`）：`import` 与 `note add` 用前者，归档项目 `DENIED` 并在全局链记 `outcome = denied`、`error_class = project_archived` 的事件（动作分别是 `import`、`note_add`，`target` 是项目 ID）；`batch`、`doc` 命令用后者，归档项目可读。归档的项目仍可被选择、查看、设为当前项目，也可以被删除；**项目里有存活的导入时**，`project archive` 与 `project delete` 以 `CONFLICT` 失败（“正在导入”，第 12.6 节）；
-- 读取明文的操作（reveal、export 等）仍会写审计，所以归档项目不是绝对“只读文件”（ADR-0028 的后果）。
+- 读取明文的操作（reveal、export 等）仍会写审计，所以归档项目不是绝对“只读文件”（ADR-0028 的后果）。可重建的全文索引另有 `search index-run` 维护例外（第 16 章、ADR-0044 D142）：不写资料，与归档状态转换和删除互斥。
 
 ### 10.7 彻底删除与销毁记录（SEC-011、LOG-008）
 
@@ -988,14 +988,132 @@ clairmap dict remove example.customer-words --from-project
 | 抽取线程异常结束；审计写入失败；项目库读写错误；读取规则包文件失败 | `INTERNAL`（1） |
 | `dict import` 的词典加载失败；`rule check` 发现加载或编译错误（`data` 完整）；`rule import` 的包加载失败；`rule show` / `rule test` / 启停一个加载失败的包；启用样例没有全部通过的导入包 | `CHECK_FAILED`（11） |
 
-## 15. 实体与关系命令（GRF-001、ERS-002、ERS-004–ERS-006、ERS-010）
+## 15. 实体与关系命令（GRF-001、EXT-012、ERS-002、ERS-004–ERS-006、ERS-010、SEC-012）
 
-预留，由 M1 切片 9 的设计 PR 填写：`entity`、`relation` 两个命令组的命令表、输出类型、审计动作与错误码，写法照第 14 章。
+拟实现在 `crates/clairmap-core/src/commands/{entity,relation}.rs` 与 `modules/{resolve,graph}/`，文字渲染在 `crates/clairmap-cli/src/render_{entity,relation}.rs`；目前命令、渲染文件只是预留。实现后的字段级定义以生成的 `schemas/cli.entity-*`、`cli.relation-*` 为准。本章落实 ADR-0045；随切片 9 实现注册，目前不表示命令已可用。全部是需要状态的项目作用域命令，`--project` 不给时用当前项目。显示数据由核心投影；输出含资料文本的类型不实现 `Debug`，文本经安全转义，GUI 用 SafeText。
 
-代码里的位置已经留好，都是空的：命令模块 `crates/clairmap-core/src/commands/{entity,relation}.rs`，文字渲染 `crates/clairmap-cli/src/render_{entity,relation}.rs`，CLI 测试 `crates/clairmap-cli/src/tests/{entity,relation}.rs`。
+### 15.1 命令
 
-## 16. 检索命令（SCH-001、SCH-002）
+| 命令 | 副作用 | 位置参数与选项（不含通用选项） | 输出类型 | 审计动作 |
+|---|---|---|---|---|
+| `entity list` | 读；`--reveal` 时为写（限审计） | `--type <类型>`、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--include-retired`、`--limit`、`--cursor`、`--mask`、`--reveal` | `cli.entity-list` | 条件 `reveal` |
+| `entity show <实体 ID>` | 读；`--reveal` 时为写（限审计） | `id` 必填；`--limit`、`--cursor`、`--mask`、`--reveal` | `cli.entity-show` | 条件 `reveal` |
+| `relation list` | 读；`--reveal` 时为写（限审计） | `--type <关系类型>`、`--entity <实体 ID>`（任一端）、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--include-retired`、`--limit`、`--cursor`、`--mask`、`--reveal` | `cli.relation-list` | 条件 `reveal` |
+| `relation show <关系 ID>` | 读；`--reveal` 时为写（限审计） | `id` 必填；`--limit`、`--cursor`、`--mask`、`--reveal` | `cli.relation-show` | 条件 `reveal` |
+| `entity create <提及 ID>` | 写 | `mention` 必填；从候选软类型建立有证实体，无自由值输入 | `cli.entity-decision-result` | `entity_decision` / `create_soft` |
+| `entity merge <A> <B>` | 写 | `a`、`b` 必填；同类型，存在 `cannot_link` 时提示原有决定，但不阻止人工合并 | 同上 | `entity_decision` / `merge` |
+| `entity split <实体 ID>` | 写 | `id` 必填；`--mention <提及 ID>` 可重复，至少一次，须为当前类的非空真子集；同行同解释的多来源证据按组搬移，校验展开后仍为真子集 | 同上 | `entity_decision` / `split` |
+| `entity cannot-link <A> <B>` | 写 | `a`、`b` 必填；同类型、不同等价类 | 同上 | `entity_decision` / `cannot_link` |
+| `entity confirm <实体 ID>`、`entity reject <实体 ID>` | 写 | `id` 必填 | 同上 | `entity_decision` / `confirm`、`reject` |
+| `entity alias-add <实体 ID> <提及 ID>` | 写 | `id`、`mention` 必填；用提及的名称与出处，不接收文本或凭据 | 同上 | `entity_decision` / `alias_add` |
+| `entity alias-remove <实体 ID> <别名 ID>` | 写 | `id`、`alias` 必填；不删除来源 | 同上 | `entity_decision` / `alias_remove` |
+| `entity select-mention <提及 ID>` | 写 | `mention` 必填；`--clear` 清除该竞争位置的锁，可用已退役旧提及；`--operation <选择操作 ID>` 在同提及多槽时精确定位（仅与 `--clear` 一起）；不带 `--clear` 时须是唯一可选的当前候选槽 | 同上 | `entity_decision` / `select_candidate` 或 `clear_candidate_selection` |
+| `entity selection <提及 ID>` | 读（仅标识和状态，不披露值） | `mention` 必填，允许已退役 ID；`--operation <选择操作 ID>` 可消除多槽歧义 | `cli.entity-selection` | — |
 
-预留，由 M1 切片 10 的设计 PR 填写：`search` 命令的选项、输出类型与错误码。
+参数契约登记为 `cli.entity-{list,show,create,merge,split,cannot-link,confirm,reject,alias-add,alias-remove,select-mention,selection}-params` 与 `cli.relation-{list,show}-params`（相同 Rust 形状可复用）。`--type` 对应参数的序列化键 `type`；注册表选项直接登记为 `type`，不是给 `entity_type` 添加 CLI 私有别名。类型、关系和状态的取值来自对应契约枚举。
 
-代码里的位置同上：`commands/search.rs`、`render_search.rs`、`tests/search.rs`。
+`list/show` 四个读命令先上接口 PR；`selection` 随实际可用的写命令一起上实现 PR。`alias-add`/`alias-remove` 为单层动词（注册表不支持三段规范名），需求附录 A 的 `alias add` 是示意。上述写操作保留历史，不标为破坏性命令，不接受 `--yes`。拆分是在旧类留下旧 ID、把指定支持分到新 ID，**不是撤销整条合并决定**；不能用它假装恢复被并方旧 ID 和以后新证据的归属，整条撤销未纳入本期。确认/驳回仅实体；关系人工变更、自动消解、审核队列与清单文件导出不在本章。项目实际需投影时由已有抽取/恢复写路径记 `graph_project`，读命令不启动回填。
+
+```text
+clairmap entity list --type service --mask
+clairmap entity show ent_0123456789abcdef0123456789abcdef --reveal
+clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
+```
+
+### 15.2 实体
+
+- **列表** `cli.entity-list`：`items: EntitySummary[]`、可选 `next_cursor`、`projection`、`masked`。每个规范实体最多一行，`id`、`type`、`identity_kind`、`canon_v`（如适用）、`label` 与可选 `normalized`、`state`、`sources`、`confidence`、`evidence_count`、`retired`。默认仅有活跃证据的候选/确认；`--state rejected` 可读活跃驳回，`--include-retired` 将退役项纳入（退役驳回仍须状态过滤）。活跃类有多个规范值时省略单一 `normalized`，详情在已投影的成员页显示分别归属的值；规范 ID 不是当前值的保证。文档过滤要求该文档提供有效证据；显式历史模式可按历史证据命中。
+- **详情** `cli.entity-show`：`entity`、可选 `requested_id`（若旧 ID/并入 ID 跳转）、已知成员 ID、名称别名及其来源提及/出处定位、旧 ID 别名、证据页、可选 `next_cursor`、`projection`、`masked`。显式 ID 可查已驳回或退役；标状态而不是返回一条貌似活跃的记录。别名、成员可用同一个分段详情游标分页（固定段序：证据、别名、基础成员），不内联整张关系表；用 `relation list --entity` 导航。
+- **选择状态** `cli.entity-selection`：`mention_id`、`state`（`automatic`、`selected`、`pending`）、可选 `selected_type` / `selected_mention_id` / `operation_id`；目标消失时可查旧 ID，按 D149 暂不以另一种类型进图；原解释重现时自动恢复，用户也可清除锁定。只返回状态和 ID，不返回原值或区间，也不打通图与抽取模块的私有表。
+- **写入** `cli.entity-decision-result`：`operation_id`、`operation`、受影响的基础与规范 ID、可选 `alias_id`、`mention_id`、`selection_state`、`warnings`（固定枚举，如既有 `cannot_link`）。不回显值或证据文字。入口以本次写快照展开左右两类的基础成员，冻结在同次操作里。已经同类的合并返回冲突并提示无需再合；不能撤开的拆分分隔也是冲突。拆分返回新基础 ID、结果规范 ID，旧 ID 仍查原侧。选择锁定不等于 `confirm`。
+
+### 15.3 关系与共用分页
+
+- **列表** `cli.relation-list`：`items: RelationSummary[]`、可选 `next_cursor`、`projection`、`masked`。每行 `id`、`type`、`from`/`to`（规范 ID、端点类型、按显示模式处理的标签）、`state`、`sources`、`confidence`、`evidence_count`、`retired`。默认活跃候选/确认；历史筛选同实体。`--entity` 解析旧 ID/合并跳转后匹配任一端，`--doc` 匹配边的证据而不是端点所有文档。每条证据边保留独立 ID。
+- **详情** `cli.relation-show`：`relation`、允许展示的 `attributes`、`evidence`、可选 `next_cursor`、`projection`、`masked`；已退休/隐藏端点按历史状态显示。推断边不充当开放端口事实（ADR 草稿 E5）。
+- **证据片段**：`GraphEvidence` 含提及 ID、文档/块定位、可披露的区间、证据角色、来源与 `retired`/`unavailable`，详情可带已投影原文、窗口及出处定位。跨块按主/附加区间顺序分别定位；遮挡不把敏感区间长度作为旁字段返回。普通列表不带原文窗口；端点/别名/属性不另返未遮的副本。出处路径、自由文本等保持不可信标记。
+- **分页**：缺省 50、上限 1000，正整数；超过上限按 1000。列表按 ID 字典序；证据先按安全标识（例如文档 ID、块 ID、提及 ID、证据角色和区间序号）排序，不在游标编码源偏移、秘密值或按秘密排序的键。别名/成员按 ID。游标绑定版本、项目、命令、范围及查询/图代次；篡改/错误格式或不同选择器为 `USAGE`，可见结果代次变更为 `CONFLICT` 并指示从首页开始。每页有独立字节和行上限；预算不足先停在完整条目末尾，超大单条只省略有界正文并标记，继续推进游标。过滤取交集；实体、关系、提及 ID 用全 ID；`--doc` 可沿用第 14 章文档 ID 前缀解析。`projection` 给 `current`、`backfill_required` 或 `pending`、可选原因/待处理数；过期贡献只在显式历史模式下可见并带标记。未完成时列表可空但不能声称无匹配；详情无法判断该 ID 时返回可重试 `CONFLICT`，各页不承诺跨命令快照。
+
+### 15.4 审计与错误
+
+- `--mask` 临时开启、`--reveal` 仅本次绕过有效遮挡，两者互斥，不要求二次验证。`masked` 表示本页用了遮挡策略，不表示某字段必被遮。端点、规范值、原文、别名、属性与证据走同一核心投影。单项目显式披露请求成功即在项目链记一次 `reveal`，`target` 项目 ID，`detail={items}`（本页实际获准解遮的顶层条目数，无解遮项为 0），提交成功才给结果；失败不返回披露数据，不记过滤条件或原文。归档可追加这条事件但不能改业务数据（第 10.6 节）。条件副作用见第 15.5 节；`search text` 的范围及计数见第 16 章。
+- `entity_decision` 在项目链单事务，目标仅验证后的实体 ID/提及 ID/项目 ID，`detail` 含固定 `op`、成功时的 `operation_id`、所选证据计数（如适用）。校验失败只许固定类别或已验证 ID，不能回显用户输入。`graph_project` 单事务/有界批次项目审计，目标项目 ID，`detail = {documents, entities_changed, relations_changed, pending}`（仅计数）。操作日志 O 与项目审计 A 是两种不同记录，不互代。
+
+| 情形 | 错误码（退出码） |
+|---|---|
+| 参数缺失、ID 形态/枚举非法、坏游标、不合法组合（如 `--mask` 与 `--reveal`）、空拆分、类型不允许的创建/别名 | `USAGE`（2） |
+| 项目、格式正确的 ID 或出处不存在且可确定不存在；不得回显未验证的输入 | `NOT_FOUND`（3） |
+| 选择不再生效、拆分展开后非真子集、目标不同类型/同类、split 分隔冲突、投影未完整或待刷新、游标状态过期或写事务繁忙 | `CONFLICT`（4） |
+| 归档项目的内容写入；未经授权的披露入口（归档本身不拒绝正常审计解遮） | `DENIED`（5） |
+| 确定性身份/受签名操作冲突，已验证活跃证据不满足完整性约束，数据库或审计链损坏 | `INTEGRITY`（6） |
+| 审计无法持久化、其它数据库/程序故障 | `INTERNAL`（1） |
+
+不新增通用错误码。错误消息、提示和审计都不带资料文本与秘密；通过注册表的示例与样例测试核对 CLI、核心和 Schema 一致。
+
+### 15.5 共享展示与按参数决定副作用（SEC-012、ARC-007；D153）
+
+- 9a 的接口 PR 扩展第 1 章的命令注册模型：支持 `--reveal` 的读命令在已校验的 `reveal=true` 请求中为 `Write`；缺省或显式 `false` 为 `ReadOnly`。静态声明条件动作，执行与测试按实际分支走写前置、审计与收尾。它不是破坏性命令，不能据此添加 `--yes`。第 16 章全局检索即使不披露也按 `all_projects=true` 写 `search_all`，逐项目披露仍走同一受限项目入口。不得因条件写把项目内容写权限授给归档项目。
+- 第 15.1 节覆盖本章命令；切片 9 还将临时遮挡/披露接到第 12、14 章的 `doc list/show/provenance`、`password list`、`mention list/show` 与 `rule test`。`rule test` 未传测试文本或文档的样例汇总不含值；显式单项目披露仍按零条审计。其它复制出处/下载地址的报告按同一有效模式投影，不因此新增解遮选项；第 14 章所述整值替换是切片 8 的基线，切片 9 按 D153 补跨度与结果形态。`rule show` 的不可信样例原文不能成为绕过遮挡的入口。
+- 带遮挡的现有结果若必须从契约中去掉原始必填坐标，区别为显式版本化的展示契约，未遮挡结果保留原形状。只给可披露定位或声明过坐标系的显示坐标；不把占位偏移当原文偏移，不在其它字段或游标重复原始范围。不改事实 `Mention` 的数据契约。
+
+### 15.6 首次回填
+
+升级后的项目若尚未有完整图谱，显示 `backfill_required`，不以空列表假装已经处理。使用者显式运行 `clairmap extract run --all`；界面应提供“回填实体与关系”入口，复用同一命令与进度，实作由界面线负责。浏览列表和详情不启动长任务；新文档正常抽取后自动更新。手工 `extract run` 即使无抽取待办也可续消费图待办，按 D155 区分抽取完成和投影完成。
+
+## 16. 检索命令（SCH-001、SCH-002、PRJ-010；ADR-0044）
+
+本节是 M1 切片 10a 的命令规范，随实现注册。术语、可见性、排序与索引更新见 ADR-0044；10b 只预留接口。
+
+### 16.1 命令
+
+| 命令 | 副作用 | 位置参数与选项 | 输出类型 | 审计动作 |
+|---|---|---|---|---|
+| `search text [<关键词>]` | 单项目普通查询只读；`--all-projects` 或 `--reveal` 写审计 | 位置 `query`；`--stdin`、`--project`、`--all-projects`、`--doc`、`--limit`、`--mask`、`--reveal` | `cli.search-text` | 全局范围：全局链 `search_all`；显式披露：每个实际披露项目的 `reveal` |
+| `search index-status` | 只读 | `--project` | `cli.search-index-status` | — |
+| `search index-run` | 写入（长操作） | `--project`、`--retry-failed`、`--rebuild`、`--budget-secs <数>` | `cli.search-index-run` | `search_index`（项目链） |
+
+- 对应参数类型 `cli.search-text-params`、`cli.search-index-status-params`、`cli.search-index-run-params`。接受既有全局输出选项（含 `--json`）。核心注册定义是唯一来源；条件写入与切片 9 共用、由协调方定，不能让静态只读声明跳过审计护栏。本节不定公共注册表或敏感输入的接口。M1 不发布同名全局 MCP、问答工具或远程入口。
+- 缺省搜当前项目；`--project` 覆盖。`--all-projects` 才选全局，与 `--project`、`--doc` 互斥，不更改当前项目。`--doc` 只接受第 14.1 节的文档 ID 或前缀；歧义仅给合法候选 ID。`--limit` 缺省 50、范围 1–200，**是整条命令的总命中数**，全局不是每项目 K。`--mask`、`--reveal` 互斥。
+- 输入三选一：位置参数（普通词）、`--stdin`（读 UTF-8 首行，到 LF 或 EOF，去一个分隔用 LF/CRLF）、两者皆无且 stdin 和 stderr 为终端（有界无回显输入）；不能关闭回显就不读。`--stdin` 接非终端流；终端上不带该标志可无回显输入。保留其它首尾空格；最多 1,024 字节且 256 Unicode 标量（分隔符不计），拒绝空／纯空白、NUL、查询内 CR/LF、超限和非法编码。输入失败与误输位置/未知参数均不得回显词值。帮助明确写「搜秘密值请用 --stdin」；不得把真正的秘密值放在会进入 shell 历史和系统进程记录的命令行中。
+
+```text
+clairmap search text 密码
+clairmap search text "spring.datasource.password" --all-projects
+clairmap search text --stdin
+```
+
+### 16.2 `search text`
+
+- 连续字面匹配，ASCII 大小写不敏感，不跨字段；标点和空格有意义，`*`、`AND` 等不作语法。不提供总命中数、相关度或游标。
+- `cli.search-text`：`scope`（`project` / `all_projects`）、`hits`、`projects`（逐项目状态）、`not_visited_projects`（有读取权限但本次尚未尝试的项目数）、`truncated`（命中工作预算），可选 `more`（已核实还有可见且不同的命中为真，所需范围已知没有额外命中为假，否则省略）。`projects` 与 `not_visited_projects` 不混计。每项项目状态含 `project_id`、`state`、可用时的索引状态与实际 `masked`、必要时固定原因码。`state` 区分 `searched`、`unbuilt`、`building`、`lagging`、`incompatible`、`unavailable`（含打开失败、损坏、忙、已消失）、`budget`（已访问但没做完所需工作）、`reveal_failed`（披露审计或重验未完成）。若同时有多项原因，至少保留预算与索引覆盖标志，不以某一状态隐藏其他缺口。在首次授权范围内已删除的项目可标不可用，重新核验已失去读取授权的项目不再输出其标识或结果。全局范围只列有资格读的注册项目，不泄露未授权项目。`searched` 不表示所有原始文件都已经解析；指定文档没有有效 IR 时给固定提示，文件名、来源与笔记仍可命中。
+- 每条命中：`project_id`、`document_id`、`kind`（`body` / `file_name` / `source` / `note_text`）、`field`（受控枚举标正文值、配置键、已存文件名、成员路径、来源说明、下载地址、引用页地址或原笔记）、`masked` 与有类型的定位。正文采用解析代和块序，可补安全的页/行/单元格数字；出处采用代表 `provenance_id`；容器的 IR 专有成员路径采用容器文档、代和块序；笔记采用代表 `note_id/version_id`。未遮挡方可给原 `locator`、`excerpt {text,start,end,cut_before,cut_after}` 与 `match {start,end}`（原字段的 UTF-8 字节左闭右开，笔记窗口的偏移仍相对整条原笔记）；最多 320 标量且含完整命中。不重复返回同一可见去重单位。遮挡只出安全 ID、受控类别和数字定位，不给可含秘密的名字/来源/locator、字符长度或匹配偏移；不回显不可信的项目名称。资料字符串的 Schema 标 `x-untrusted: true`，文字输出经 `safe_display`。
+- `--reveal` 不重复验证；项目链事件按 `detail={items:<已放行的命中数>}`，`target` 项目 ID。单项目显式请求即走披露审计（成功空结果 `items=0`）；跨项目只对最终选择且需要释放明文的项目逐个写。每个项目在受审计入口同事务重验来源和生成片段，只有项目审计提交成功才能进入全局输出；失败的项目不给未经审计的明文，不用其他项目的成功替代。归档允许披露审计，不因此获得资料写权限。配置读取或权限核验失败不得自动回退到默认明文。普通单项目读不加审计；全局始终记全局链，见 log-events.md 第 3 节。
+
+### 16.3 全局预算与合并（PRJ-010）
+
+- 从授权的 `active/archived` 数据范围开始，按项目 ID 稳定次序分批枚举；不打开不可读项目。不长持所有项目的连接/快照；普通查询走不触发补建或迁移的只读打开，按独立项目快照读得结果；在释放数据前重新核对项目读取资格，资格不明即不释放。候选按项目内名次与项目 ID 归并；只留全局最优 K（加可见性确认所需的一条），后到项目也能以较好的项目内名次入选。已经有 K 条时，处理完本项目仍可能进入全局前 K 的名次以及必要的下一条，即可停扫其余位置，不必统计全库。披露或最后的可见性复核失败不无限补位，以缺口报告。各库快照时点可能不同。
+- 初始工程预算：每命令最多尝试打开 256 个库（读与披露重开共同计入）、最多检查 20,000 条候选、最多解码/回查 32 MiB，以上额度都为整次共享；保留的结果不超过 K + 1 与输出总上限 1 MiB，状态列表也受项目上限约束。查询工作软预算约 2 秒（包括逐库调度，显式披露时保留所需二次打开及时间额度），收尾审计必须执行，不是该软预算到了就跳过；开库和锁等待还按可用余量及 DB 忙限，I/O、审计与不可中断步骤不承诺墙钟硬限；NFR-002 按实测校正。遇上限停止扩大范围，`not_visited_projects`、逐项目缺口与 `truncated` 显式返回，不再以每项目重新计时。拒绝因上限跳过项目却报完整；需要时可改为单项目查或先运行补建。无自动全局补建命令。
+- 全局操作在写全局链 begin 后才查询；结果/状态在收尾审计提交成功后才释放。全局失败但仍有可用状态或结果时，按下表返回有 `data` 的 `PARTIAL`；全局本身无法登记、无法枚举授权范围或无法完成审计时不给数据，不能用 `PARTIAL` 包含原文。遮挡值与查询值均不进入审计，`project_id` 是允许展示的数据作用域标识。
+
+### 16.4 `search index-status` 与 `search index-run`
+
+- `cli.search-index-status`：`state=unbuilt|building|ready|incompatible`、可选 `index_version`、当前 epoch 登记的目标 `pending`（含运行中）与 `failed`，可按通道计数；`ready` 仅表示初扫结束，不能据此忽略失败、待处理或资料未解析。状态/普通查询不隐式补建或迁移，旧库安全读版本后报 `unbuilt`，不把缺表当正常空搜索。新建或补建含活元数据、笔记和已发布 IR，不启动 worker。
+- `search index-run`（单项目，允许归档）：缺省补建或续跑；`--rebuild` 换索引 epoch（同版已有未完成的初扫就续本轮），`--retry-failed` 只重排当前失败目标，两者互斥；新格式不兼容须重建。`--budget-secs` 缺省 30，范围 1–300，批间判断协作预算，不保证不可中断步长或备份能准时退出。`cli.search-index-run`：`op_id`、`mode`、`indexed`、`empty`、`superseded`、`failed`、`remaining`、`index`，必要时 `budget_reached` 或 `interrupted`；遇预算或优雅中断可重跑，按第 3 节的长操作约定收尾。不得并发维护同一项目；与归档状态改变及删除互斥，详见 ADR-0044 D142。自动运行是写命令的有限接续，失败只报固定提示、不撤已提交资料、不更改原命令的成功退出。
+
+### 16.5 错误码
+
+| 情形 | 错误码 |
+|---|---|
+| 参数互斥、缺查询值、非法 UTF-8、空词、超限、非法 ID 或数字选项 | `USAGE`（2） |
+| 找不到明确选择的项目或文档 | `NOT_FOUND`（3） |
+| 单项目选择歧义、索引维护或生命周期冲突、数据库忙；单项目正文查询发现不兼容索引 | `CONFLICT`（4） |
+| 调用入口无权选全局或披露、项目生命周期策略拒绝 | `DENIED`（5） |
+| 单项目密钥、库或权威来源的完整性问题（非正常待索引） | `INTEGRITY`（6） |
+| 全局已完成收尾审计但读取、索引覆盖、预算或披露有缺口（即使暂未取得任何命中）；显式索引维护有文档级失败 | `PARTIAL`（10），带已通过授权与审计的 `data` |
+| 全局登记/枚举/收尾失败、单项目披露审计失败、I/O 或其它内部错误 | `INTERNAL`（1）或对应库错误，不给未获准数据 |
+
+单项目尚未补建、索引未追平或工作预算耗尽时，可带有覆盖状态的部分/空结果；不是「资料无此词」。全局故障进入逐项目状态，不把打不开的项目算成无命中。错误使用固定类别，既不返回查询词也不返回数据库原始错误文本。
+
+### 16.6 结构化查询（10b）
+
+待 9b 的实体表、只读接口、来源与时间语义；CLI 与 MCP 共用权威接口（ADR-0044 D147），不在 10a 注册参数或命令。

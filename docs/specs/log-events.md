@@ -44,7 +44,7 @@
 | `llm_config_change` | 模型配置的变更（LLM-001，ADR-0041 D107–D109）：写在全局链，`target` 是配置 ID；`detail = {op, config, kind}`，`op` ∈ `add`（另有 `replaced`、`has_api_key` 两个标志）、`default`、`remove`、`tier`（`llm test` 写回档位，另有 `tier`）。没有 API Key 与 Base URL |
 | `llm_queue_change` | 模型任务队列（LLM-009，ADR-0041 D111）：写在项目链，`target` 是项目 ID；`detail.op` ∈ `enqueue`（另有 `jobs`、`skipped` 计数）、`run`（消费运行：互斥的长操作，结束时另有 `jobs`、`calls`、`failed` 计数）、`pause`、`resume`、`cancel`（另有 `jobs`）。没有文档名与内容 |
 | `mcp_call` | MCP 工具调用：调用方、工具名、返回数据量（MCP-008） |
-| `reveal` | 遮挡模式下查看凭据明文（SEC-012） |
+| `reveal` | 显式披露（SEC-012、ADR-0045 D153、ADR-0044 D144/D145）：单事务，写在被读取的项目链，`target` 项目 ID，成功 `detail={items}`。单项目显式请求即进入审计写分支，无解遮项也记 `items=0`；实体等按实际解遮的顶层条目计，检索按第 16 章放行命中计。跨项目只记最终选中且需披露的各项目，全局 `search_all` 不替代项目事件。归档允许这条审计，不给业务写权限；重验/审计失败不释放相应数据。没有查询词、过滤值、文本、游标或偏移。 |
 | `mask_mode_change` | 开启或关闭遮挡模式（SEC-012）：`detail = {key, enabled}`，`enabled` 是切换后的状态（`config unset` 回到缺省的关闭时为 `false`）；没有切换（值没变）不记。项目层的遮挡设置（只能收紧）也记这个动作，`target` 是项目 ID，`enabled` 是项目层操作后的值（command-api.md 第 11.5 节） |
 | `export` | 导出：范围、格式、是否含明文（RPT-002） |
 | `project_create`、`project_rename`、`project_archive`、`project_delete` | 项目生命周期。创建与删除分两阶段，各一条事件（ADR-0027 第 10 条、ADR-0028 第 4 条）：`detail.phase` 为 `begin`、`done` 或 `failed`，`failed` 的事件结果是 `failure` 并带 `detail.error_class`（如进程内失败的 `create_failed`、启动恢复回滚中断创建的 `interrupted`）；`detail.is_default` 区分默认项目与正式项目，全局链记 `begin` 与 `done`，项目链另记一条 `done`；项目删除完成时 `detail` 含 `objects`、`files`、`bytes` 三个计数，删除的第一阶段拒绝默认项目时事件结果是 `denied`（`error_class = "default_project_protected"`）；`project_archive` 的 `detail.state` 是 `archived` 或 `active`（归档与恢复归档共用这一个动作）；`project_rename` 的 `detail` 同 `project_edit` |
@@ -57,9 +57,15 @@
 | `sync_pair`、`sync_member_change`、`sync_transfer`、`relay_forward` | 配对、成员变更、数据收发、中继转发（M4） |
 | `member_mode_change` | 只写成员与完整成员之间的切换（SYN-010） |
 | `destroy_request`、`destroy_confirm`、`destroy_decline` | 全员销毁的发起、成员确认、成员拒绝（SYN-013） |
-| `db_migrate` | 数据库迁移的每一步（ADR-0027 第 9 条）：`detail = {module, from_version, to_version, backup}`，`module` 是模块键（`sys`、`aud`、`prj`、`job`、`ing`、`nte`、`prs`、`ext`，项目库按 `aud`、`job`、`ing`、`nte`、`prs`、`ext` 的顺序迁移，全局库是 `aud`、`prj`、`ext`，storage.md 第 6.5 节），`backup` 表示这一步之前是否备份了库文件 |
+| `db_migrate` | 数据库迁移的每一步（ADR-0027 第 9 条）：`detail = {module, from_version, to_version, backup}`，`module` 是注册的模块键；项目库与全局库的迁移聚合顺序见 storage.md 第 6.5 节（切片 9 新增 `ers`、`grf`），`backup` 表示这一步之前是否备份了库文件 |
 | `init` | 初始化（PLT-005）：生成主密钥、客户端身份、全局库。`target` 是客户端 ID，`detail = {master_key_created, client_created, global_db_created}`（布尔，记本次新建了哪几项）；只在本次新建了其中任一项时记一条，重复运行与补齐默认项目不记。入口 `via` 是触发初始化的适配层 |
 | `checkpoint` | 检查点签名（第 4.5 节）：结果 `success`，没有 `target`，`detail = {upto_seq, key_id, signature}`。写检查点的尝试失败时，写入口照常记一条结果为 `failure` 的 `checkpoint`（`detail = {error_class}`），它不是检查点 |
+| `search_index` | 全文索引维护（ADR-0044 D142/D143）：项目链长操作，`target` 项目 ID，同项目互斥。begin 的 `detail` 含 `op_id`、`phase=begin`、`mode`（`auto`、`run`、`retry`、`rebuild`）、`archived`；done 记 `op_id`、`phase=done` 与业务计数（已发布、零文本、已替代、失败、剩余）及是否到预算。已归档仍只写派生索引和必要的队列/审计；生命周期冲突依项目动作在对应链记账。中止或恢复用第 6 节的固定失败类别；没有项目库/写锁时不能保证在该项目链写失败事件。 |
+| `search_all` | 显式跨项目全文检索（PRJ-010、ADR-0044 D145）：全局链长操作，不带 `target`；begin 含 `op_id`、固定 `phase`、是否请求披露；done 仅含 `op_id`、`phase`、已尝试/完成/未访问/有缺口的项目数、最终放行的命中数及是否截断，带缺口按部分结果记计数；运行级中止按第 6 节记固定类别。首尾审计成功才给数据。披露还需逐项目 `reveal`（项目链、`target` 项目 ID、`detail={items}`），只对最终获准的该项目命中，不共用其它项目的事件；单项目显式披露即使空结果也记 `items=0`。 |
+| `entity_decision` | 切片 9 单条人工维护（ADR-0045 D149–D151）：写在项目链，业务变更、签名 O 操作、投影更新与审计同一事务。`target` 是已验证的实体/提及 ID 或项目 ID，成功 `detail` 只含固定 `op`、`operation_id`，适用时另有 `evidence_count`；失败/拒绝依第 6 节记固定 `error_class`。不含别名、值或操作的签名原字节。 |
+| `graph_project` | 切片 9 派生图谱发布（ADR-0045 D155）：项目链有界批次，`target` 项目 ID，`detail={documents, entities_changed, relations_changed, pending}`；审计与发布同一事务。重复消费无变更不记成功投影，不因投影失败反转已提交的抽取事实。 |
+
+搜索事件、固定错误、进度与运行日志不带查询词/哈希、索引词元、文件名、出处、笔记、摘要或原始错误文本。`search_all` 的全局登记不能代替 `reveal`。若某项目披露已提交而全局收尾失败，前者不回滚，整次无输出；事件记获准读取，不承诺对外送达。`search_index` 须纳入消费作业的关停及 `op_id` 恢复；`search_all` 不认领项目作业。单项目普通读不新增搜索事件。
 
 新增动作时只追加，不改已有动作的含义。校验链（第 4.6 节）把 `via`、`action`、`outcome` 当作不透明文本，所以较旧的程序也能校验较新的程序写入的链。
 
