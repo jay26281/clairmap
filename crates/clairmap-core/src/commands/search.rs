@@ -1,4 +1,4 @@
-//! 项目内检索命令。跨项目检索及其全局审计待第二步。
+//! 单项目与显式跨项目检索命令。
 
 use std::sync::{
     Arc,
@@ -18,7 +18,7 @@ use project::{LifecycleLock, ProjectError, ProjectSession, ProjectState};
 
 use super::PROJECT_ARG;
 use super::project::target;
-use super::{ArgSpec, CommandError, CommandSpec, Effect, Example, Group, Reply, Scope};
+use super::{ArgSpec, CommandError, CommandSpec, Effect, Example, Group, Reply, Scope, WriteWhen};
 
 pub(super) const GROUPS: &[Group] = &[Group {
     name: "search",
@@ -29,6 +29,7 @@ const TEXT_ARGS: &[ArgSpec] = &[
     ArgSpec::positional("query", "关键词", "要检索的关键词"),
     ArgSpec::flag("stdin", "脚本用：从非终端标准输入读一行 UTF-8"),
     PROJECT_ARG,
+    ArgSpec::flag("all_projects", "检索所有可读项目（含归档）"),
     ArgSpec::option("doc", "文档 ID", "只搜指定的文档"),
     ArgSpec::option("limit", "条数", "最多返回的命中数（1–200，缺省 50）").integer(),
     ArgSpec::flag("mask", "只显示安全身份与数字坐标"),
@@ -42,22 +43,35 @@ const RUN_ARGS: &[ArgSpec] = &[
 ];
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec::engine("search.text", "搜索连续的字面文字", text)
-            .scope(Scope::Project)
-            .needs_state()
-            .args(TEXT_ARGS)
-            .sample(|_, _| serde_json::json!({"query": "示例"}))
-            .examples(&[
-                Example {
-                    note: "在当前项目搜索两字词",
-                    command: "clairmap search text 密码",
-                },
-                Example {
-                    note: "从标准输入传关键词",
-                    command: "clairmap search text --stdin",
-                },
-            ])
-            .next_steps(search_steps),
+        CommandSpec::conditional_read(
+            "search.text",
+            "搜索连续的字面文字",
+            validate_text,
+            &[WriteWhen {
+                matches: |p| p.all_projects,
+                audit: &[AuditAction::SearchAll],
+            }],
+            text,
+        )
+        .scope(Scope::Project)
+        .needs_state()
+        .args(TEXT_ARGS)
+        .sample(|_, _| serde_json::json!({"query": "示例", "all_projects": true}))
+        .examples(&[
+            Example {
+                note: "在当前项目搜索两字词",
+                command: "clairmap search text 密码",
+            },
+            Example {
+                note: "检索全部可读项目（含归档）",
+                command: "clairmap search text 密码 --all-projects",
+            },
+            Example {
+                note: "从标准输入传关键词",
+                command: "clairmap search text --stdin",
+            },
+        ])
+        .next_steps(search_steps),
         CommandSpec::engine(
             "search.index-status",
             "查看索引的覆盖状态，不启动补建",
@@ -172,6 +186,26 @@ fn index_status(
     Ok(Reply::ok(db.read(search::status).map_err(fixed_error)?))
 }
 
+fn validate_text(params: &SearchTextParams) -> Result<(), CommandError> {
+    if params.all_projects && (params.project.is_some() || params.doc.is_some()) {
+        return Err(CommandError::usage(
+            "--all-projects 不能与 --project 或 --doc 同用",
+        ));
+    }
+    if params.stdin == params.query.is_some()
+        || params
+            .query
+            .as_deref()
+            .is_some_and(|query| !search::valid_query(query))
+    {
+        return Err(query_usage());
+    }
+    if !matches!(params.limit.unwrap_or(50), 1..=200) {
+        return Err(CommandError::usage("--limit 必须在 1–200 之间"));
+    }
+    Ok(())
+}
+
 fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, CommandError> {
     if !matches!(
         engine.via,
@@ -188,10 +222,34 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
         return Err(query_usage());
     }
     let limit = params.limit.unwrap_or(50) as usize;
-    if !(1..=200).contains(&limit) {
-        return Err(CommandError::usage("--limit 必须在 1–200 之间"));
-    }
     let deadline = Instant::now() + Duration::from_secs(2);
+    let mut work = search::WorkBudget::new(deadline);
+    if params.all_projects {
+        if engine.via != clairmap_contracts::audit::Via::Cli {
+            return Err(CommandError::new(
+                ErrorCode::Denied,
+                "此入口未开放跨项目检索",
+            ));
+        }
+        let runtime = engine.runtime()?;
+        let (output, partial) = search::search_all(
+            &runtime.project_env(),
+            engine.env(),
+            &query,
+            limit,
+            params.mask,
+            &mut work,
+        )
+        .map_err(|_| CommandError::new(ErrorCode::Internal, "无法完成跨项目检索或全局审计"))?;
+        if partial {
+            return Ok(Reply::failed(
+                output,
+                CommandError::new(ErrorCode::Partial, "部分项目未能完整检索；参见各项目状态")
+                    .info(),
+            ));
+        }
+        return Ok(Reply::ok(output));
+    }
     let target = read_target(engine, params.project.as_deref())?;
     let project_id = &target.project;
     let config = crate::config::resolve(
@@ -227,7 +285,7 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
             query: &query,
             limit,
             masked,
-            deadline,
+            probe_more: true,
         };
         let index = search::status(view)?;
         let no_ir = doc
@@ -235,7 +293,7 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
             .map(|doc| parse::search_generation(view, doc).map(|g| g.is_none()))
             .transpose()?;
         let page = output.insert(search::ResultPage::new(&request, index, no_ir));
-        search::search_snapshot(view, &request, page)
+        search::search_snapshot(view, &request, page, &mut work)
     });
     db.clear_deadline().map_err(fixed_error)?;
     if budget.load(Ordering::Relaxed) {
@@ -256,7 +314,7 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
     let output = output
         .ok_or_else(|| CommandError::new(ErrorCode::Internal, "未取得索引状态"))?
         .data;
-    if output.projects[0].index.state == IndexState::Incompatible {
+    if output.projects[0].state == SearchProjectState::Incompatible {
         return Err(incompatible());
     }
     if !project::search_readable(&target.registry, project_id).map_err(project_error)? {
@@ -349,15 +407,27 @@ pub(super) fn auto(engine: &Engine, session: &ProjectSession) {
 }
 
 fn search_steps(data: &Value) -> Vec<String> {
-    match data.pointer("/projects/0/state").and_then(Value::as_str) {
-        Some("unbuilt" | "building" | "lagging") => {
-            let Some(id) = super::id_text(data, "/projects/0/project_id") else {
-                return Vec::new();
+    data.get("projects")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|project| {
+            matches!(
+                project.get("state").and_then(Value::as_str),
+                Some("unbuilt" | "building" | "lagging" | "incompatible")
+            )
+        })
+        .filter_map(|project| {
+            let id = super::id_text(project, "/project_id")?;
+            let rebuild = if project["state"] == "incompatible" {
+                " --rebuild"
+            } else {
+                ""
             };
-            vec![format!(
-                "clairmap search index-run --project {id}  # 补建或续跑索引"
-            )]
-        }
-        _ => Vec::new(),
-    }
+            Some(format!(
+                "clairmap search index-run --project {id}{rebuild}  # 补建或续跑索引"
+            ))
+        })
+        .take(3)
+        .collect()
 }

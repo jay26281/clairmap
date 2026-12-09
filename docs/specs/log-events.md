@@ -61,7 +61,7 @@
 | `init` | 初始化（PLT-005）：生成主密钥、客户端身份、全局库。`target` 是客户端 ID，`detail = {master_key_created, client_created, global_db_created}`（布尔，记本次新建了哪几项）；只在本次新建了其中任一项时记一条，重复运行与补齐默认项目不记。入口 `via` 是触发初始化的适配层 |
 | `checkpoint` | 检查点签名（第 4.5 节）：结果 `success`，没有 `target`，`detail = {upto_seq, key_id, signature}`。写检查点的尝试失败时，写入口照常记一条结果为 `failure` 的 `checkpoint`（`detail = {error_class}`），它不是检查点 |
 | `search_index` | 全文索引维护（ADR-0044 D142/D143）：项目链长操作，`target` 项目 ID，同项目互斥。begin 的 `detail` 含 `op_id`、`phase=begin`、`mode`（`auto`、`continue`、`retry_failed`、`rebuild`）、`archived`；done 记 `op_id`、`phase=done` 与业务计数（已发布、零文本、已替代、失败、剩余）及是否到预算。已归档仍只写派生索引和必要的队列/审计；生命周期冲突依项目动作在对应链记账。中止或恢复用第 6 节的固定失败类别；没有项目库/写锁时不能保证在该项目链写失败事件。 |
-| `search_all` | 显式跨项目全文检索（PRJ-010、ADR-0044 D145）：全局链长操作，不带 `target`；begin 含 `op_id`、固定 `phase`、是否请求披露；done 仅含 `op_id`、`phase`、已尝试/完成/未访问/有缺口的项目数、最终放行的命中数及是否截断，带缺口按部分结果记计数；运行级中止按第 6 节记固定类别。首尾审计成功才给数据。披露还需逐项目 `reveal`（项目链、`target` 项目 ID、`detail={items}`），只对最终获准的该项目命中，不共用其它项目的事件；单项目显式披露即使空结果也记 `items=0`。 |
+| `search_all` | 显式跨项目全文检索（PRJ-010、ADR-0044 D145、ADR-0046 D156）：每次查询在全局链追加一条，不带 `target`。成功（含部分完成）只记 `scope=all_projects` 和计数 `projects`、`attempted`、`completed`、`not_visited`、`incomplete`、`hits`，另记 `truncated`；无法读取授权范围时记固定失败类别。逐库查询不持全局写事务，事件提交后才释放数据；不写逐项目披露事件。 |
 | `entity_decision` | 切片 9 单条人工维护（ADR-0045 D149–D151）：写在项目链，业务变更、签名 O 操作、投影更新与审计同一事务。`target` 是已验证的实体/提及 ID 或项目 ID，成功 `detail` 只含固定 `op`、`operation_id`，适用时另有 `evidence_count`；失败/拒绝依第 6 节记固定 `error_class`。不含别名、值或操作的签名原字节。 |
 | `graph_project` | 切片 9 派生图谱发布（ADR-0045 D155）：项目链有界批次，`target` 项目 ID，`detail={documents, entities_changed, relations_changed, pending}`；审计与发布同一事务。重复消费无变更不记成功投影，不因投影失败反转已提交的抽取事实。 |
 

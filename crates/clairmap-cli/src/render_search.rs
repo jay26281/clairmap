@@ -1,7 +1,8 @@
 //! 检索的终端呈现：资料字符串一律安全转义。
 
 use clairmap_contracts::search::{
-    IndexRun, IndexState, IndexStatus, QUERY_MAX_BYTES, SearchLocation, SearchText,
+    IndexRun, IndexState, IndexStatus, QUERY_MAX_BYTES, SearchLocation, SearchProjectReason,
+    SearchText,
 };
 use clairmap_core::text::Zeroizing;
 use clairmap_core::{commands::CommandError, text::safe_display};
@@ -76,18 +77,43 @@ fn render_run(data: &Value) -> Option<String> {
 fn render_text(data: &Value) -> Option<String> {
     let result: SearchText = serde_json::from_value(data.clone()).ok()?;
     let mut out = String::new();
+    let all = matches!(
+        result.scope,
+        clairmap_contracts::search::SearchScope::AllProjects
+    );
     for project in result.projects {
         let _ = write!(
             out,
             "项目 {}：{}",
             safe_display(&project.project_id),
-            summary(&project.index)
+            if let Some(reason) = project.reason {
+                let detail = match reason {
+                    SearchProjectReason::Locked => "项目被锁定或正忙",
+                    SearchProjectReason::CannotOpen => "无法打开项目库",
+                    SearchProjectReason::Integrity => "项目库或索引校验失败",
+                    SearchProjectReason::MaskUnavailable => "无法确认遮挡设置",
+                };
+                format!("未搜索：{detail}。\n")
+            } else if let Some(index) = &project.index {
+                summary(index)
+            } else {
+                "未取得索引状态。\n".to_string()
+            }
         );
+        if project.budget {
+            out.push_str("  达到预算，未完整检索。\n");
+        }
         if project.no_effective_ir == Some(true) {
             out.push_str("指定文档没有有效解析正文；仍检索名称、来源及随手记。\n");
         }
     }
+    if result.not_visited_projects != 0 {
+        let _ = writeln!(out, "预算内未访问 {} 个项目。", result.not_visited_projects);
+    }
     for hit in result.hits {
+        if all {
+            let _ = write!(out, "项目 {} / ", safe_display(&hit.project_id));
+        }
         let _ = write!(
             out,
             "{} {:?}/{:?}",

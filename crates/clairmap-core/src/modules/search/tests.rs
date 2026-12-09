@@ -595,3 +595,209 @@ fn sch_001_prj_006_search_maintenance_consumes_pending_note_in_an_archived_proje
         .expect("词元计数");
     assert_eq!(hits, 1);
 }
+
+fn new_search_project(engine: &Engine, name: &str) -> String {
+    ok(
+        engine,
+        "project.create",
+        json!({"company_name": name, "short_name": name}),
+    )["id"]
+        .as_str()
+        .expect("项目 ID")
+        .to_owned()
+}
+
+#[test]
+fn prj_010_sch_001_search_all_merges_project_ranks_and_checks_each_mask() {
+    use crate::modules::audit::list_events;
+    use clairmap_contracts::audit::Via;
+    let env = Env::new();
+    let engine = env.engine();
+    let first = new_search_project(&engine, "合成甲项目");
+    let second = new_search_project(&engine, "合成乙项目");
+    let mut projects = [first, second];
+    projects.sort();
+    let [first, second] = projects;
+    let query = "合成词九八七";
+    for (id, texts) in [
+        (&first, ["合成词九八七甲一", "合成词九八七甲二"]),
+        (&second, ["合成词九八七乙一", "合成词九八七乙二"]),
+    ] {
+        for text in texts {
+            ok(
+                &engine,
+                "note.add",
+                json!({"project": id, "text": text, "no_parse": true}),
+            );
+        }
+        complete_index(&engine, json!({"project": id}));
+    }
+    ok(
+        &engine,
+        "project.config-set",
+        json!({"project": second, "key": "display.mask_secrets", "value": "true"}),
+    );
+    ok(&engine, "project.archive", json!({"project": second}));
+    ok(&engine, "project.use", json!({"project": first}));
+    let runtime = engine.runtime().unwrap();
+    let before = list_events(&runtime.global).unwrap().len();
+    let local = ok(
+        &engine,
+        "search.text",
+        json!({"query": query, "all_projects": false}),
+    );
+    let local_hits = local["hits"].as_array().unwrap();
+    assert_eq!(local_hits.len(), 2);
+    assert_eq!(local_hits[0]["project_id"], first);
+    let denied = env
+        .engine()
+        .with_via(Via::Mcp)
+        .run_command("search.text", json!({"query": query, "all_projects": true}))
+        .unwrap_err();
+    assert_eq!(denied.code, clairmap_contracts::cli::ErrorCode::Denied);
+    assert_eq!(list_events(&runtime.global).unwrap().len(), before);
+
+    let result = ok(
+        &engine,
+        "search.text",
+        json!({"query": query, "all_projects": true, "limit": 3}),
+    );
+    assert_eq!(result["scope"], "all_projects");
+    assert_eq!(result["projects"].as_array().unwrap().len(), 3);
+    let hits = result["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 3);
+    assert_eq!(hits[0]["document_id"], local_hits[0]["document_id"]);
+    assert_eq!(hits[1]["project_id"], second);
+    assert_eq!(hits[2]["document_id"], local_hits[1]["document_id"]);
+    assert!(hits[0].get("excerpt").is_some());
+    assert_eq!(hits[1]["masked"], true);
+    for key in ["excerpt", "match", "locator"] {
+        assert!(hits[1].get(key).is_none());
+    }
+    assert_eq!(result["more"], true);
+    assert_eq!(
+        project::current(&runtime.global, None).unwrap().record.id,
+        first
+    );
+
+    let events = list_events(&runtime.global).unwrap();
+    let search_events: Vec<_> = events[before..]
+        .iter()
+        .filter(|e| e.action == "search_all")
+        .collect();
+    assert_eq!(search_events.len(), 1);
+    let event = search_events[0];
+    assert!(event.target.is_none());
+    let detail = event.detail.as_ref().unwrap();
+    assert_eq!(detail["scope"], "all_projects");
+    assert_eq!(detail["projects"], 3);
+    assert_eq!(detail["hits"], 3);
+    assert!(!detail.to_string().contains(query));
+    let logs = ok(
+        &engine,
+        "log.query",
+        json!({"project": second, "action": ["reveal", "search_all"]}),
+    );
+    assert_eq!(logs["total"], 0);
+}
+
+#[test]
+fn prj_010_search_all_reports_locked_unopenable_and_unbuilt_projects() {
+    let env = Env::new();
+    let engine = env.engine();
+    let locked = new_search_project(&engine, "锁定夹具");
+    let broken = new_search_project(&engine, "无法打开夹具");
+    let unbuilt = new_search_project(&engine, "未补建夹具");
+    let excluded = new_search_project(&engine, "未授权夹具");
+    let runtime = engine.runtime().unwrap();
+    for (id, file) in [
+        (&locked, "project.key"),
+        (&broken, project::PROJECT_DB_FILE),
+    ] {
+        let dir = project::project_dir(&env.data_dir(), id);
+        std::fs::rename(dir.join(file), dir.join("fixture-withheld")).unwrap();
+    }
+    {
+        let session = project::open_session_for_write(&runtime.project_env(), &unbuilt).unwrap();
+        session
+            .db
+            .write(
+                crate::infra::db::OpSpec::new(
+                    clairmap_contracts::audit::AuditAction::SearchIndex,
+                    session.via,
+                ),
+                |tx| {
+                    tx.execute(
+                        "UPDATE sch_state SET phase = 'unbuilt' WHERE key = 'index'",
+                        &[],
+                    )?;
+                    Ok::<_, crate::infra::db::SqlError>(())
+                },
+            )
+            .unwrap();
+    }
+    project::set_state_for_tests(&runtime.global, &excluded, project::ProjectState::Creating)
+        .unwrap();
+    let reply = engine
+        .run_command(
+            "search.text",
+            json!({"query": "缺口", "all_projects": true}),
+        )
+        .unwrap();
+    assert_eq!(
+        reply.error.unwrap().code,
+        clairmap_contracts::cli::ErrorCode::Partial
+    );
+    let projects = reply.data["projects"].as_array().unwrap();
+    let row = |id: &str| projects.iter().find(|p| p["project_id"] == id).unwrap();
+    assert_eq!(row(&locked)["state"], "unavailable");
+    assert_eq!(row(&locked)["reason"], "locked");
+    assert_eq!(row(&broken)["reason"], "cannot_open");
+    assert_eq!(row(&unbuilt)["state"], "unbuilt");
+    assert!(projects.iter().all(|p| p["project_id"] != excluded));
+    assert!(reply.data.get("more").is_none());
+    assert_eq!(reply.data["not_visited_projects"], 0);
+    assert_eq!(
+        ok(&engine, "search.index-status", json!({"project": unbuilt}))["state"],
+        "unbuilt"
+    );
+}
+
+#[test]
+fn prj_010_search_all_does_not_release_data_if_audit_cannot_finish() {
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    // xtask-allow(R1): 仅在测试库注入审计收尾故障，不读取审计表。
+    runtime.global.tamper_for_tests("CREATE TRIGGER sch_test_audit_fail BEFORE INSERT ON aud_event WHEN NEW.action = 'search_all' BEGIN SELECT RAISE(ABORT, 'test audit failure'); END;").unwrap();
+    let error = engine
+        .run_command(
+            "search.text",
+            json!({"query": "合成测试内容", "all_projects": true}),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, clairmap_contracts::cli::ErrorCode::Internal);
+    assert!(!error.message.contains("合成测试内容"));
+}
+
+#[test]
+fn prj_010_search_all_counts_projects_not_visited_when_budget_is_spent() {
+    let env = Env::new();
+    let engine = env.engine();
+    new_search_project(&engine, "预算夹具");
+    let runtime = engine.runtime().unwrap();
+    let mut budget = super::WorkBudget::new(std::time::Instant::now());
+    let (data, partial) = super::search_all(
+        &runtime.project_env(),
+        engine.env(),
+        "样例",
+        50,
+        false,
+        &mut budget,
+    )
+    .unwrap();
+    assert!(partial && data.truncated);
+    assert_eq!(data.not_visited_projects, 2);
+    assert!(data.projects.is_empty() && data.hits.is_empty());
+    assert_eq!(data.more, None);
+}
