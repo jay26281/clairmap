@@ -92,7 +92,7 @@
 ## 4. 交互规则
 
 - 没有 TTY 或指定 `--yes` 时，不出现任何交互提示；需要确认的破坏性操作在非交互模式下必须带 `--yes`，否则以 `USAGE` 失败。
-- **破坏性命令的确认**（SEC-011、PRJ-006）：副作用为破坏性的命令（目前只有 `project delete`）在 CLI 里按下面的规则执行（`clairmap-cli/src/confirm.rs`），规则对所有破坏性命令一视同仁：
+- **破坏性命令的确认**（SEC-011、PRJ-006）：副作用为破坏性的命令（含 `project delete` 及 10b 计划的资料删除、移动）在 CLI 里按下面的规则执行（`clairmap-cli/src/confirm.rs`），规则对所有破坏性命令一视同仁：
   1. 带了 `--yes`：直接执行，不询问；
   2. 没有 `--yes`、stdin 与 stderr 都是终端：先取引擎给出的确认内容，把其中的文本（将要销毁什么、规模、能否恢复）显示在 stderr，要求键入 `yes`（不区分大小写，或“是”）才执行；其他任何输入——含 `y`、直接回车、输入流结束——都取消，错误码 `DENIED`（退出码 5），什么都没有做。确认后执行的是确认内容里的参数（`project` 已固定为解析出的完整项目 ID），所以用户同意的对象与实际删除的对象是同一个，不会被思考期间别的进程做的改名或新建改变；
   3. 没有 `--yes` 又没有交互终端（脚本、agent、管道）：以 `USAGE` 失败（退出码 2），不出现任何提示，什么都没有做；
@@ -406,6 +406,26 @@ $ clairmap project create --short-name 临澜科技
 | 密钥或库的完整性错误 | `INTEGRITY`（6） |
 
 - **数据库被占用**（`DbError::Busy`：另一个进程在写项目库、等不到写锁）的建议是“另一个进程正在写项目库（另一个 clairmap 命令、备份软件或杀毒软件）：稍后重试；没有任何内容被判定为损坏”，**不建议运行 `clairmap doctor`**（占用不是损坏）；其他数据库错误的建议仍是运行 `clairmap doctor`。
+
+### 10.9 项目间移动与复制（PRJ-007，ADR-0048 D164）
+
+以下是 10b 设计，尚未登记命令或生成 Schema。三条命令共用结果 `cli.project-transfer`；参数分别是 `cli.project-move-params`、`cli.project-copy-params`、`cli.project-transfer-resume-params`。`--to` 是目标项目选择，`--project` 仍是源；只接受可信本机 CLI／GUI 调用。错误与审计规则见第 12.12 节及 log-events.md 第 3 节。
+
+| 命令 | 作用域／副作用 | 位置参数与选项 | 输出类型 | 审计动作 |
+|---|---|---|---|---|
+| `project move <资料…> --to <项目>` | 项目（源）／破坏性 | `--project`、`--to`（必填）、`--yes`、可选 `--no-parse`、确认计划戳 | `cli.project-transfer` | 全局、目标、移动的源：`document_move` |
+| `project copy <资料…> --to <项目>` | 项目（源）／写入 | `--project`、`--to`（必填）、可选 `--no-parse` | `cli.project-transfer` | 全局与目标：`document_move`，固定 `mode=copy` |
+| `project transfer-resume <操作 ID>` | 本机全局／写入 | `op`（完整 UUIDv7，必填） | `cli.project-transfer` | 同一协定 `document_move`，用原操作 ID 续做，不重复记已完成步骤 |
+
+```text
+clairmap project move doc_0123456789abcdef0123456789abcdef --to 示例目标
+clairmap project copy note:01900000-0000-7000-8000-000000000001 --project 示例来源 --to 示例目标
+clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
+```
+
+- 资料选择器为文档 ID/前缀（文件）或 `note:<完整笔记 ID>`，同一命令至多 100 个去重根，子件另有闭包预算，阶段性计数不可隐藏未处理根。源默认按项目上下文，目标必填、解析为完全不同的项目 ID；复制允许归档源但目标必须可写，移动两边都必须为 active。目标已有同内容做验证去重、追加独立迁入出处，不覆盖已有资料；只转入当前笔记版，不转入源派生或 O 日志。分开 move/copy；需求附录 A 的 `move --copy` 仅为示意。复制不受移动的静态 `Effect::Destructive` 确认约束；两个命令用同一转移引擎。
+- 移动确认按第 4 节；确认文本说明涉及的后代、共享保留、笔记历史不迁移，以及中断可能两侧暂可见。使用核心固定的完整双项目 ID、资料选择和 `if_plan` 计划戳执行；显式 `--yes` 未带戳时冻结调用开始的计划。范围或版本变更既不沿用旧确认，也不改成新的源选择。续做当前已确认的计划，只有待做项与当前源事实仍匹配才允许退出源，绝不把新资料纳入旧确认；疑似计划改变保留两边并报告冲突。续做能力限可信本机入口（移动或复制按原操作的双项目授权和活动状态核验），不向工具型 MCP/问答公开。
+- `cli.project-transfer`：`op_id`、`mode`、源/目标项目 ID、逐项安全标识与结果 `copied|moved|copied_pending_source|conflict|failed|unprocessed`、适用的目标 ID、计数、`resumable`、固定原因；同时说明目标派生为 `pending` / 已可用或有失败，以及是否有待平台耐久确认的源对象留存（源资料不再普通可见），不把解析成功、对象已回收或磁盘物理擦除作为转移承诺。不能给受权不足的调用方释放另一项目资料。仅对已完成目标登记和需要的源退出、且全局终态审计持久化后，报告该次全部成功。
 
 ## 11. 配置命令（ARC-013、SEC-012）
 
@@ -728,6 +748,60 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 - **`llm queue [--all]`**、**`llm queue-pause`**、**`llm queue-resume`**（恢复并接着消费）、**`llm queue-cancel <任务ID> | --all`**：队列的查看与控制，`cli.llm-queue-report`。缺省只列未结束的任务，`--all` 另列已结束的（`done`、`failed`、`cancelled`，按入队时间从新到旧，至多 50 项）。暂停在块与块之间生效，取消在调用中途也生效。每次变更记 `llm_queue_change`（项目链）。
 - **`llm candidates <文档>`**：只读。`cli.llm-candidate-list`：一个文档在各任务最近一个完成的任务里的候选，含被落地校验拒绝的（`state = rejected` 与 `reason`）；候选有种类、类型、值、块 ID 与偏移、依据句、关系的两端、配置名、模型与模板版本。生产实体任务完整完成时，通过落地校验的软实体另发布为 `clairmap.llm@1` 提及（ADR-0042 D116）；关系、评测与失败结果不发布。
 - **不出现在输出里的**：API Key、请求体、响应体；错误说明只有类别与状态码（llm.md 第 4 节）。提示词与模型输出只存在加密的项目库里（`llm_call`）。
+
+### 12.10 原文定位与双向跳转（PRV-003，ADR-0048 D161）
+
+本节至第 12.12 节为 10b 设计，尚未登记命令或生成 Schema。新增命令的参数契约按 `cli.<组>-<动作>-params` 命名，由核心注册表同时驱动 CLI 与适配层。新入口按 D156 给原值，不提供 `--mask` / `--reveal`；旧命令维持现有行为。资料字符串用 `x-untrusted`，CLI 安全转义，GUI 用 SafeText。
+
+| 命令 | 副作用 | 位置参数与选项 | 输出类型 | 审计动作 |
+|---|---|---|---|---|
+| `doc locate <文档>` | 只读 | `--project`；其一：`--mention <ID>`；或 `--generation <代次> --block <ID> [--field <字段> --start <字节> --end <字节>]`；或 `--provenance <ID> --field <字段> [--start … --end …]`；或 `--note <ID> --version <ID> [--start … --end …]`；`--expect-epoch`、按变体配对的 `--expect-mention-hlc` / `--expect-mention-by` 或 `--expect-provenance-hlc` / `--expect-provenance-by`；`--limit`、`--cursor` | `cli.doc-locate` | —（可信本机；未来 MCP 记 `mcp_call`） |
+
+```text
+clairmap doc locate doc_0123456789abcdef0123456789abcdef --mention men_0123456789abcdef0123456789abcdef
+clairmap doc locate doc_0123456789abcdef0123456789abcdef --generation 2 --block blk_0123456789abcdef0123456789abcdef --field text --start 5 --end 17
+```
+
+- 位置参数 `document` 用文档 ID/前缀，其余 ID 必为完整 ID。`generation/start/end/limit` 是整数，成对的字节区间必须非空、左闭右开且在原字段字符边界；有区间的块定位要给字段。不会执行链接或打开外部程序；无任意文件路径、文本重搜参数。完整 9b 证据/10a 命中应使用其锚点复核，不把 `--mention` 查询当前提及当作验证旧链接。全部选择器可附 `--expect-epoch <戳>`；`--mention` 可附成对 `--expect-mention-hlc <wall_ms:counter>` / `--expect-mention-by <客户端 ID>`，`--provenance` 可附成对 `--expect-provenance-hlc <wall_ms:counter>` / `--expect-provenance-by <客户端 ID>`。只有配齐对应戳，才能验证缓存中的旧链接（规则见 D161）；不带戳时仅代表查询本次快照。戳/版本不一致且资料仍有权可读时给 `superseded`，不从当前位置补窗。
+- `cli.doc-locate`：`state=exact|superseded|unavailable`、`location`（`SourceLocation` 判别联合）、可用时的 `windows[]`（每条 `excerpt{text,start,end,cut_before,cut_after}` 与 `ranges[]`；子区间相对于各自原字段）、`mentions[]`（含受控来源与适用的包/规则 ID）、`entities[]`（规范 ID、状态）、适用时 `relations[]`、`projection`、`next_cursor`。已删资料不可查；旧代原字节不再保存时只有提示/安全标识，不借当前同字串补窗口。历史原文可验证但不能当活跃图支持。CLI 以可视边界标识命中，JSON 用精确范围；分页仍校验同一锚点与覆盖。已验证但单个区间大于窗口上限时返回有限的命中内预览、完整数字区间和 `range_truncated`，不截成假匹配。
+
+### 12.11 笔记版本、资料删除与回收（NTE-003，ADR-0048 D162、D163）
+
+| 命令 | 副作用 | 位置参数与选项 | 输出类型 | 审计动作 |
+|---|---|---|---|---|
+| `note edit <笔记>` | 写入 | `--project`、`--base-version <版本 ID>`、`--text <正文或 ->` 或 `--from-clipboard`、`--no-parse` | `cli.note-edit-result` | 项目链 `note_edit`（事实同事务），接续 `parse` 等各自记账 |
+| `note history <笔记>` | 只读 | `--project`、`--limit`、`--cursor` | `cli.note-history` | — |
+| `note show <笔记>` | 只读 | `--project`、`--version <版本 ID>`、`--offset`、`--limit` | `cli.note-version` | — |
+| `note delete <笔记>` | 破坏性 | `--project`、`--yes`；确认固定完整 ID 与预期版本/计划（机器参数见下） | `cli.note-delete-result` | 项目链 `note_delete` |
+| `doc delete <文档>` | 破坏性 | `--project`、`--yes`；确认固定完整 ID 与计划 | `cli.doc-delete-result` | 项目链 `document_delete` |
+| `doc gc` | 写入（有界维护） | `--project`、`--limit <候选上限>` | `cli.doc-gc-result` | 项目链 `object_gc` begin/done 或失败 |
+
+```text
+clairmap note edit 01900000-0000-7000-8000-000000000001 --base-version 01900000-0000-7000-8000-000000000002 --text - < note.txt
+clairmap note history 01900000-0000-7000-8000-000000000001
+clairmap note show 01900000-0000-7000-8000-000000000001 --version 01900000-0000-7000-8000-000000000002
+clairmap doc delete doc_0123456789abcdef0123456789abcdef
+clairmap doc gc --limit 100
+```
+
+- 笔记／版本接受完整 UUID。编辑按 `note add` 的 UTF-8、16 MiB 与输入失败规则；标准输入和剪贴板沿用 `note add` 的适配机制（无两项输入时的交互/用法规则见第 4 节）；GUI 不新增业务 Tauri 命令。必填 `base_version` 防覆盖他人的编辑；同正文返回 `unchanged=true`，不追加版本，仍审计此次写命令。沿用选定版本的有效资料来源，不用编辑正文覆盖来源。结果含 `note_id`、`previous_version_id`、`current_version_id`、当前 `document_id`、`content_sha256`、`unchanged`、有限处理状态；`--no-parse` 仅不自动消费，元数据及原笔记仍可索引。
+- 历史按新到旧分页（50/1–200），给稳定笔记/版本/文档标识、SHA-256、创建 HLC、`current|superseded`，不跨项目；游标依笔记的版本/权限校验，过期从首页重来。`note show` 不指定版本时取当前；返回同一份版本元数据和原文窗口（UTF-8 字节偏移，缺省 4096 字节、最大 16384、返回下一字符边界，坏偏移 `USAGE`），不会把笔记换成另一个相同文档 ID 的笔记。旧版不自动再抽取/索引。`note history/show` 在归档库只读可用，不触发迁移或修复。
+- `doc delete` 删除这份内容资料的文件出处（含作为子件的所有活文件出处），并注销因此失去最后活来源的下级；其他独立来源及笔记引用保留。同一内容仍归活笔记或有版本保留引用时按引用实际可见性输出 `retained_for_note`，不把它称为全局擦除；只有笔记来源时用 `note delete`。删除笔记注销它的所有版本和笔记出处，不影响其他笔记及独立文件。确认文本列受影响的份数/笔记版本数、共享保留数及不可从产品恢复；无 TTY 须 `--yes`，取消 `DENIED`；Rust GUI 弹确认并丢弃前端的 `yes`。确认后用核心冻结的完整 ID 与安全计划戳（共同契约的 `if_plan`，CLI 显式 `--yes` 无戳时冻结调用开始那份计划）；复核发现范围或版本变了返回 `CONFLICT`，不能悄悄扩大范围。结果含已验证目标 ID、墓碑/保留计数、回收待办，不含被删正文。原始外部文件不变；不承诺擦除加密备份、导出、问答或已另存的独立笔记。
+- `doc gc` 只处理经复核已无保留引用的对象，以及无发布者的遗留密文孤儿/暂存；不选资料，不需要再确认，不开放给模型。需活项目，有界、可重跑。初值 `limit` 100、1–1000（总候选上限）；结果给 `op_id`、`scanned/removed/bytes_reclaimed/skipped_busy/failed`、`more`，遇物理删除失败而可安全继续时 `PARTIAL`。缺文件/遗留工作按恢复协议幂等处理，不因打开项目或执行读命令自动扫盘。
+
+### 12.12 切片 10b 的错误码与审计
+
+| 情形 | 错误码（退出码） |
+|---|---|
+| 非法参数组合、非法／超限选择器、坏时间/区间/游标、非法正文编码、非交互破坏操作缺 `--yes` | `USAGE`（2） |
+| 在有权读、覆盖足以确定时确认对象/版本/出处/操作不存在或已删 | `NOT_FOUND`（3） |
+| 歧义、并发编辑基线/确认范围变化、忙、游标过期、项目已有冲突操作、旧库须升级或单项超安全预算 | `CONFLICT`（4） |
+| 无授权、归档资料写入、MCP 或模型请求跨项目、Rust/终端确认取消 | `DENIED`（5） |
+| 认证、对象哈希、库/权威引用完整性失败 | `INTEGRITY`（6） |
+| 审计可封口且全局覆盖不完整，或转移/回收只完成部分（含已复制但源未退出） | `PARTIAL`（10），带经过核验的结果和恢复指引 |
+| 未能持久化审计或其它制约操作完成的 I/O/内部错误 | `INTERNAL`（1）或对应固定错误；不发未审计结果。转移已有持久步骤时不承诺回滚，恢复按记录核对 |
+
+`note_edit` 用验证后笔记 ID 作目标，细节只含旧/新版本 ID、计数与 `unchanged`；删除只含目标 ID 与处置计数；`object_gc` 只计候选/删除/失败与字节，文件删前先记开始并持久登记。`document_move` 采用 D164 的全局和项目链协定；归档/授权拒绝用既有拒绝审计入口。事件、进度、错误不得出现查询词、属性值、原文、文件名、来源/URL、内容哈希、游标内容或密钥。各新写命令登记审计动作与 `sample`；不新增通用错误码。MCP M2 复用参数契约和查询函数，只在通过项目白名单与 `mcp_call` 后返回原值；问答只发现显式允许、限当前项目的只读工具，不凭静态 `Read` 自动放开全局分支或资料写命令。
 
 ## 13. 日志命令（LOG-007、LOG-002）
 
@@ -1067,11 +1141,11 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 
 没有任何提及的新库或升级库直接是已发布空图（`current`），未知 ID 返回 `NOT_FOUND`。存在尚未投影的提及才报告 `backfill_required`，此时未知详情返回 `CONFLICT`，不以空列表假装已经处理。**以下回填与自动更新在实现 PR 接入。** 使用者显式运行 `clairmap extract run --all`；界面应提供“回填实体与关系”入口，复用同一命令与进度，实作由界面线负责。浏览列表和详情不启动长任务；新文档正常抽取后自动更新。手工 `extract run` 即使无抽取待办也可续消费图待办，按 D155 区分抽取完成和投影完成。
 
-## 16. 检索命令（SCH-001、SCH-002、PRJ-010；ADR-0044）
+## 16. 检索命令（SCH-001、SCH-002、PRJ-010；ADR-0044、ADR-0048）
 
 > **D156、D157（用户 2026-12-09）：**`search text` 不提供 `--reveal`（遮挡模式下片段照第 16.2 节省略，要看原文就关掉遮挡模式）；跨项目检索仍记 `search_all` 全局审计，但不再逐项目做披露审计。检索词照常用位置参数输入，`--stdin` 留给脚本，不做无回显的交互读入，帮助里也不劝用户改用 `--stdin`。本章其余写到 `--reveal` 或无回显输入的地方都以本条为准。
 
-本节是 M1 切片 10a 的命令规范。第一步注册单项目查询、索引状态与维护；`--all-projects` 及全局审计待第二步，以下涉及全局检索的条款为后续规范。术语、可见性、排序与索引更新见 ADR-0044；遮挡与检索词输入按 D156、D157 执行。10b 只预留接口。
+本节是 M1 切片 10a 的命令规范。第一步注册单项目查询、索引状态与维护；`--all-projects` 及全局审计待第二步，以下涉及全局检索的条款为后续规范。术语、可见性、排序与索引更新见 ADR-0044；遮挡与检索词输入按 D156、D157 执行。10b 的结构化查询与过滤全文另见第 16.6 节。
 
 ### 16.1 命令
 
@@ -1123,6 +1197,31 @@ clairmap search text --stdin < keywords.txt
 
 单项目尚未补建、索引未追平或工作预算耗尽时，可带有覆盖状态的部分/空结果；不是「资料无此词」。全局故障进入逐项目状态，不把打不开的项目算成无命中。错误使用固定类别，既不返回查询词也不返回数据库原始错误文本。
 
-### 16.6 结构化查询（10b）
+### 16.6 结构化查询及过滤全文（10b，ADR-0048 D159、D160）
 
-待 9b 的实体表、只读接口、来源与时间语义；CLI 与 MCP 共用权威接口（ADR-0044 D147），不在 10a 注册参数或命令。
+本节是 10b 设计，不表示新命令已登记、已生成 Schema 或已开放 MCP。参数契约为 `cli.search-query-params` 与 `cli.search-filter-params`。新入口按 D156 返回原值，不提供 `--mask` / `--reveal`；旧 `search text` 仍照第 16.1–16.5 节。资料字符串用 `x-untrusted`。使用第 12.12 节及第 16.5 节的错误码。
+
+| 命令 | 作用域／副作用 | 位置参数与选项 | 输出类型 | 审计动作 |
+|---|---|---|---|---|
+| `search query` | 项目／只读 | `--project`、`--doc`、`--entity-type`、`--state`、`--evidence-source`、`--attr <名=值>`（可重复）、`--normalized <规范值>`、`--observed-from` / `--observed-until` 或 `--evidence-hlc-from` / `--evidence-hlc-until`、`--limit`、`--cursor` | `cli.search-query` | —（可信本机调用；未来 MCP 记 `mcp_call`） |
+| `search filter [<关键词>]` | 项目／只读；显式全局全文时条件写审计 | 位置 `query` 或 `--stdin`；`--project`、`--all-projects`、`--doc`、`--entity-type`（可重复）、`--entity-state`、`--kind file\|note`、`--category <类别 ID>`（ING-017 接通后）、`--file-type`（可重复）、`--source <资料来源>`、`--imported-from` / `--imported-until`、`--parse-state`（可重复）、`--limit`、`--cursor`（仅无词） | `cli.search-filter` | 条件 `search_all`（全局链；同第 16.3 节，不记筛选值） |
+
+```text
+clairmap search query --entity-type ip --normalized 192.0.2.17
+clairmap search query --entity-type credential --attr credential_kind=password --evidence-source rule
+clairmap search filter "示例主机" --entity-type ip --kind file --parse-state parsed
+clairmap search filter "接入清单" --all-projects --file-type csv
+clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:00Z --imported-until 2027-01-01T00:00:00Z
+```
+
+#### `search query`
+
+- 返回 `items: EntitySummary[]`、可选 `next_cursor`、`projection`。一条为一个规范实体，按完整规范 ID 稳定序。`--state candidate|confirmed|rejected` 复用 9b 的实体审阅状态，缺省为活跃候选或确认；无活支持的历史项不进查询。`--evidence-source rule|plugin|model|human` 指一条实际证据的来源，确认决定不把证据改成 `human`。`--doc` 接受文档 ID 或第 14 章前缀；进读接缝后用完整 ID。
+- `--attr` 只支持显式实体类型上的已登记、实际有生产者的证据属性，等值，至多 8 项，不支持任意键、范围、正则或表达式；缺值不匹配。初版至少校验 `credential_kind` 等结构属性；过滤键的清单随接口 PR 按实际产物冻结，不假装实现全部本体词表。重复同键报 `USAGE`。`--normalized` 为已登记的非秘密确定性实体类型的**完整规范值**（初版至少 `ip`），按现行 `canon_v` 与经验证的成员/支持比较，不在命令层重造规范化逻辑；与 `--attr` 一起用也必须同一条当前证据成立。不会把一条支持的属性、另一条的来源/时间拼成命中。CLI 参数不新增口令/API 密钥入口；未支持的选择器报 `USAGE`，不返回传入的值。
+- 观测时间参数成对，RFC3339 UTC（至毫秒）；证据入库参数为成对 `wall_ms:counter`（非负，范围同 `Hlc`），两组互斥。区间 `[from, until)`，下界须小于上界；无此可信时间不匹配。证据入库 HLC 不是导入时间。参数字符串只作共同传输形状，核心一次校验转换。`--limit` 缺省 50、范围 1–200；页可能为空却有下一页。游标走 9b 的失效规则，筛选值只参与域分隔的带密钥绑定，不能从游标读出或离线验证低熵选择器。投影非 `current` 时空页不表示无匹配。
+
+#### `search filter`
+
+- 有词使用第 16.2 节的连续字面匹配和篇章/字段定位，同文档满足筛选（**不是**必须命中同一块、同一字串或同一提及）。先由索引遍历候选，按同快照的资料/证据条件筛掉，才去重、算名次、计入 `--limit`。不能先取 200 条再在界面过滤。证据/资料缺口与索引覆盖分别报告。无词时至少给一项筛选，仅单项目，按安全文档 ID 键集返回 `documents` 与可选 `next_cursor`，不访问 FTS；有词不接受 `--cursor`，`more=true` 可按 10a 方式增加 limit 重跑。两者都不要求总数。`--stdin` 和位置词互斥，其输入约束同第 16.1 节；`--all-projects` 必须有词且不能带 `--doc` / `--project`，只开放可信 CLI／GUI，默认关闭。
+- `--entity-type` 任何一个类型命中即可；`--entity-state candidate|confirmed|rejected` 也可单给。以同文档的活图支持关联。`--source` 是活出处的有效来源等值（ASCII 大小写折叠；使用既有互联网来源回退），不是证据来源；`--imported-*` 同成对 UTC 毫秒格式，在同一活出处上比较其追加时的 HLC 墙钟毫秒（不是原文件时间；迁入是目标项目的入库时间）。来源与日期共同限定同一活出处；若命中的是该出处字段，该条出处本身须通过筛选，不能借同文档的另一来历。`--file-type` 复用 `doc list --type` 的格式码与回退规则，不等于资料类别；`--kind` 同资料页缺省分类（首个有效出处决定 file/note）；`--parse-state pending|parsed|failed|unsupported|blocked|held|none` 同现有资料页。`--category` 使用 ING-017 权威分类 ID，`uncategorized` 仅当分类提供方确认为未分类；初版当 `--category` 提供方尚未接通时，核心对显式请求返回 `CONFLICT`（分类能力尚未启用），不默默忽略条件。
+- `cli.search-filter`：`mode=text|documents`、`scope=project|all_projects`，按模式二选一 `hits`（按现有命中种类、字段、窗口，带统一定位）或 `documents`（项目/文档 ID 与有界资料摘要）；`projects`（逐项目的授权范围内状态，适用时含 `index`、`projection` 与资料提供方缺口）、`not_visited_projects`、`truncated`，全文可选 `more`，无词可选 `next_cursor`。全文 `limit` 同 10a（总 50、1–200），单项目沿用固定次序；全局沿用 10a 归并、预算和受权复核。对全局一次查询只记一组全局事件，收尾失败不交付数据。不把第 16.5 节中针对旧单项目全文索引的 `CONFLICT` 放宽为无命中；分类能力尚未接通时显式筛选同样为 `CONFLICT`。已知完整且无命中才显示“没有匹配”，不把 `more` 未知写成 false。`search text` 的既有显示模式与输出不改。GUI 发现新命令后使用此入口组合筛选；分类接通前 UI 不呈现其控件，不能仅凭预留的 `category` 参数判断提供方已存在（由 ING-017 的权威分类能力另行确认）。打开跨项目开关且有词时返回与单项目同字段的结果，不只给计数或截短证据。
