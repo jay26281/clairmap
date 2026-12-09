@@ -114,6 +114,7 @@
       <section class="card">
         <h2>{t("settings.mask")}</h2>
         <div class="muted">{t("settings.mask.hint")}</div>
+        <div class="box warn">{t("settings.mask.scope")}</div>
         <label class="inline">
           <input type="checkbox" checked={app.mask === true} disabled={app.mask === null || maskBusy} onchange={toggleMask} />
           <span>{maskBusy ? t("settings.mask.saving") : app.mask ? t("config.on") : t("config.off")}</span>
