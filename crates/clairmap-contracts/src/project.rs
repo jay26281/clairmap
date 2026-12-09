@@ -217,6 +217,52 @@ pub struct ProjectTargetParams {
     pub project: Option<String>,
 }
 
+/// `project stats` 的输出（ADR-0043 D136）：当前项目的只读统计，供界面的概览与左栏的待处理计数用。
+///
+/// 只有计数，不含名称与内容。文档按内容计（同一内容只算一个文档）；解析状态按每份文档最新一代算，口径同 `doc list` 的
+/// `parse_status`（`parse status` 的任务数含旧代次，与这里不同）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectStats {
+    /// 项目 ID。
+    pub project_id: String,
+    /// 文档总数（`files + notes`）。
+    pub documents: u64,
+    /// 文件：首次出处是导入的文件、展开出来的子文件或备用数据流的文档数。
+    pub files: u64,
+    /// 随手记：首次出处是 `note add` 的文档数。
+    pub notes: u64,
+    /// 全部文档的明文大小之和（字节）。
+    pub total_size: u64,
+    /// 导入批次数（文件与文件夹导入，同 `batch list` 的缺省口径）。
+    pub batches: u64,
+    /// 各解析状态的文档数：`pending`、`parsed`、`failed`、`unsupported`、`blocked`、`held`，以及 `none`（还没有解析任务）；
+    /// 按这个顺序列出，数为 0 的也列出。
+    pub parse: Vec<StateCount>,
+    /// 等人处理的事（界面的“待处理”，D127）：各类的件数，数为 0 的也列出。
+    pub attention: AttentionCounts,
+}
+
+/// 一种状态的个数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StateCount {
+    /// 状态。
+    #[schemars(extend("examples" = ["pending", "parsed", "failed", "unsupported", "blocked", "held", "none"]))]
+    pub state: String,
+    /// 个数。
+    pub count: u64,
+}
+
+/// 等人处理的事的件数（ADR-0043 D127、D136）。以后的类别（疑似重复、表头映射……）作为可选字段追加。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AttentionCounts {
+    /// 等待口令的文档数（最新一代被阻塞在口令上；`password add` 之后重新入队）。
+    pub awaiting_password: u64,
+    /// 解析失败的文档数（最新一代失败；含超出安全上限的）。
+    pub parse_failed: u64,
+    /// 已暂缓的文档数（等 `parse run --resume-held`）。
+    pub held: u64,
+}
+
 /// `project use` 的参数（PRJ-004）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -335,6 +381,7 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
         contract::<ProjectSetParams>("cli.project-set-params", ENVELOPE_VERSION),
         contract::<ProjectSetResult>("cli.project-set-result", ENVELOPE_VERSION),
         contract::<ProjectStateResult>("cli.project-state-result", ENVELOPE_VERSION),
+        contract::<ProjectStats>("cli.project-stats", ENVELOPE_VERSION),
         contract::<ProjectTargetParams>("cli.project-target-params", ENVELOPE_VERSION),
         contract::<ProjectUseParams>("cli.project-use-params", ENVELOPE_VERSION),
         contract::<ProjectUseResult>("cli.project-use-result", ENVELOPE_VERSION),

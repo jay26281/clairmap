@@ -790,6 +790,30 @@ pub(crate) fn document_parse_states(
     Ok(out)
 }
 
+/// 全部文档的解析状态（ADR-0043 D136）：文档 ID → 状态文本，口径同 [`document_parse_states`]；没有任务的文档不在结果里。
+/// 一次读出全部最新一代任务与生效的结果行，不逐个文档查询。
+pub(crate) fn all_document_parse_states(
+    view: &Query<'_>,
+) -> Result<std::collections::HashMap<String, &'static str>, SqlError> {
+    use clairmap_contracts::parse_cmd::codes::doc_parse;
+    let live = store::live_result_keys(view)?;
+    let mut out = std::collections::HashMap::new();
+    for task in jobs::all_latest_tasks(view)? {
+        let state = match task.state {
+            TaskState::Done if live.contains(&(task.subject_id.clone(), task.generation)) => {
+                doc_parse::PARSED
+            }
+            TaskState::Done | TaskState::Queued | TaskState::Running => doc_parse::PENDING,
+            TaskState::Failed => doc_parse::FAILED,
+            TaskState::Unsupported => doc_parse::UNSUPPORTED,
+            TaskState::Blocked => doc_parse::BLOCKED,
+            TaskState::Held => doc_parse::HELD,
+        };
+        out.insert(task.subject_id, state);
+    }
+    Ok(out)
+}
+
 /// 容器文档的条目计数（`doc show` 的“成员数与已展开数”，ADR-0036 D61 第 7 点）：`listed` 是这一代里 `member` 块的个数，
 /// `published` 是以本文档为容器、已展开成文档的子文件数（备用数据流不算）。一个 `member` 块都没有时返回 `None`
 /// （不是容器）。
