@@ -20,7 +20,7 @@ use std::time::Instant;
 use clairmap_contracts::common::Span;
 use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::ontology::{AttributePair, EntityType, MentionPart};
-use clairmap_contracts::rulepack::Validator;
+use clairmap_contracts::rulepack::{RelaxLevel, Validator};
 use regex_automata::Match;
 use regex_automata::meta::{CapturesMatches, FindMatches};
 use regex_automata::util::captures::Captures;
@@ -113,6 +113,9 @@ impl Located {
     }
 }
 
+/// 放宽匹配单元暂存的草稿上限，也是单次关键词扫描的暂存命中上限。
+const RELAXED_UNIT_DRAFTS_MAX: usize = 4096;
+
 /// 一个近邻单元的匹配。
 pub(crate) struct UnitRun<'a> {
     pub rs: &'a Compiled,
@@ -122,6 +125,9 @@ pub(crate) struct UnitRun<'a> {
     /// 只跑这些规则（样例与 `rule test`），这时不看 `enabled`。
     pub only: Option<&'a [bool]>,
     pub deadline: Option<Instant>,
+    /// 放宽会话的单元临时上限；严格抽取、样例与 `rule test` 不改原有行为。
+    pub relaxed: bool,
+    pub truncated: bool,
     pub document_id: &'a str,
     pub drafts: Vec<Draft>,
     pub tag_hits: Vec<TagHit>,
@@ -306,6 +312,8 @@ impl<'a> UnitRun<'a> {
             unit,
             only: None,
             deadline: None,
+            relaxed: false,
+            truncated: false,
             document_id: "",
             drafts: Vec::new(),
             tag_hits: Vec::new(),
@@ -321,6 +329,18 @@ impl<'a> UnitRun<'a> {
         }
     }
 
+    /// 限制放宽会话中尚未去重的临时草稿，并在单个匹配器连续产出命中时查时限。
+    fn relaxed_limit(&mut self, count: usize) -> Result<bool, ExtractError> {
+        if self.relaxed {
+            self.check_deadline()?;
+            if count >= RELAXED_UNIT_DRAFTS_MAX {
+                self.truncated = true;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// 这条规则的必需部分在块里都有字节出现（没有必需部分的规则恒为真）。
     fn mandatory_present(&self, rule: usize, present: &ByteSet) -> bool {
         match &self.rs.rules[rule].matcher {
@@ -331,10 +351,11 @@ impl<'a> UnitRun<'a> {
 
     /// 这条规则现在跑不跑：指定了范围就看范围，否则看它是否启用。
     fn selected(&self, rule: usize) -> bool {
-        match self.only {
-            Some(only) => only[rule],
-            None => self.rs.rules[rule].enabled,
-        }
+        !self.truncated
+            && match self.only {
+                Some(only) => only[rule],
+                None => self.rs.rules[rule].enabled,
+            }
     }
 
     /// 第 `k` 块能不能和缓冲里的下一块拼接：同一父块、都是段落 / 文本行 / 代码块。
@@ -343,7 +364,11 @@ impl<'a> UnitRun<'a> {
             return false;
         };
         let block = &self.buffer[k];
-        block.parent_seq == next.parent_seq && stitch_kind(&block.kind) && stitch_kind(&next.kind)
+        // 放宽规则只在一个 IR 块内找原文，防止块边界合成一条待判断线索。
+        self.rs.level == RelaxLevel::L0
+            && block.parent_seq == next.parent_seq
+            && stitch_kind(&block.kind)
+            && stitch_kind(&next.kind)
     }
 
     /// 第 `k` 块的拼接文本、下一块文本在其中的起点、本块自己文本的长度。
@@ -393,12 +418,18 @@ impl<'a> UnitRun<'a> {
         if let Some(gate) = &self.rs.gate {
             let rs = self.rs;
             for k in start..=end {
+                if self.relaxed {
+                    self.check_deadline()?;
+                }
                 let Some(block) = self.buffer.get(k) else {
                     break;
                 };
                 let mut hits = rs.new_hits();
                 let mut head_hits = rs.new_hits();
                 if k == end {
+                    if rs.level != RelaxLevel::L0 {
+                        break;
+                    }
                     // 下一单元的第一块：只要它开头部分的命中。
                     let head_len =
                         floor_char_boundary(&block.text, rs.max_stitch.min(block.text.len()));
@@ -449,6 +480,12 @@ impl<'a> UnitRun<'a> {
 
         // 第二遍：逐块跑规则。
         for k in start..end {
+            if self.truncated {
+                break;
+            }
+            if self.relaxed {
+                self.check_deadline()?;
+            }
             let block = &self.buffer[k];
             let (ctx_text, shift): (Cow<'_, str>, usize) = match &block.key {
                 Some(key) => (Cow::Owned(format!("{key}={}", block.text)), key.len() + 1),
@@ -584,7 +621,7 @@ impl<'a> UnitRun<'a> {
             RegexHits::Captures(regex.regex.captures_iter(text))
         };
         for (overall, captures) in hits {
-            if overall.start() >= cut {
+            if overall.start() >= cut || self.relaxed_limit(self.drafts.len())? {
                 break;
             }
             let groups = captures.as_ref().map_or(
@@ -670,8 +707,14 @@ impl<'a> UnitRun<'a> {
         };
         let base = rule.base_confidence();
         let mut hits: Vec<(usize, usize, usize)> = Vec::new();
-        for (shard, ac) in keywords.shards.iter().enumerate() {
+        'shards: for (shard, ac) in keywords.shards.iter().enumerate() {
+            if self.relaxed {
+                self.check_deadline()?;
+            }
             for hit in ac.find_iter(haystack) {
+                if self.relaxed_limit(hits.len())? {
+                    break 'shards;
+                }
                 hits.push((
                     hit.start(),
                     hit.end(),
@@ -698,6 +741,9 @@ impl<'a> UnitRun<'a> {
             &hits
         };
         for &(start, end, pattern) in hits {
+            if self.relaxed_limit(self.drafts.len())? {
+                break;
+            }
             if keywords.whole_word && !whole_word(haystack, start, end) {
                 continue;
             }
@@ -793,6 +839,9 @@ impl<'a> UnitRun<'a> {
                     .regex
                     .captures_iter(regex_automata::Input::new(&block.text))
                 {
+                    if self.relaxed_limit(self.drafts.len())? {
+                        break;
+                    }
                     let overall = capture(&captures, 0).expect("第 0 组是整个匹配");
                     let group = value_regex.value_group.unwrap_or(0);
                     let value = match capture(&captures, group) {
@@ -899,6 +948,9 @@ impl<'a> UnitRun<'a> {
                     .regex
                     .captures_iter(regex_automata::Input::new(text))
                 {
+                    if self.relaxed_limit(self.drafts.len())? {
+                        break;
+                    }
                     let overall = capture(&captures, 0).expect("第 0 组是整个匹配");
                     let group = value_regex.value_group.unwrap_or(0);
                     let value = match capture(&captures, group) {

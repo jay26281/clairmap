@@ -1,6 +1,6 @@
 # 规则包规范 v1（初稿）
 
-> 对应需求：EXT-001–EXT-008、EXT-011–EXT-013；决策：D27（ADR-0030）、D28（ADR-0031）、D91–D102（ADR-0039，切片 8）。Schema：`rules.pack`、`rules.dictionary`、`rules.vocabulary`、`rules.platform-registry`；命令的参数与输出是 `cli.rule-*`（command-api.md 第 14 节）。
+> 对应需求：EXT-001–EXT-008、EXT-011–EXT-013；决策：D27（ADR-0030）、D28（ADR-0031）、D91–D102（ADR-0039，切片 8）、D122（ADR-0042）。Schema：`rules.pack`、`rules.dictionary`、`rules.vocabulary`、`rules.platform-registry`；命令的参数与输出是 `cli.rule-*`（command-api.md 第 14 节）。
 > 2026-12-07 按切片 8a 的实现回写：原第 9 节的待定项已定，分到第 9–12 节；写规则时容易踩的地方单列在第 13 节。2026-12-08 按切片 8b 的实现回写：YARA 的编译检查（EXT-003）、两级词典、平台注册表与内置词典的内容（EXT-001、EXT-013）、排除表与示例值（EXT-008）、内置包的其余八个包与用户包的编译预算（第 9.5 节）。
 
 ## 1. 文件格式
@@ -62,6 +62,7 @@ text = "password: ${DB_PASSWORD}"
 | `category` | `network`、`identity`、`finance`、`credential`、`organization`、`web`、`mobile`、`system`、`cloud`、`device`、`compliance`、`privacy`、`classification`、`custom`；新增类别的含义见本节末 |
 | `severity` | `info`、`low`、`medium`、`high`、`critical` |
 | `confidence` | 可选。基础置信度，0–1，缺省 0.5（第 9.3 节） |
+| `relax_level` | 可选。整数 `0`、`1`、`2`，缺省 `0`；最低放宽级别。L0 是严格规则；L1/L2 只产出待判断候选（第 9.6 节） |
 | `max_len` | 可选。单个匹配（抽取值）的字节数上限，缺省 2048，上限 65536；超长的候选丢弃并计数。它也是跨块匹配时接入下一块开头的长度上限（第 9.4 节） |
 | `min_entropy` | 可选。抽取值的香农熵下限，单位 bit/字符（按 Unicode 字符统计频率，`-Σ p·log2 p`），取值 0–8，缺省不检查。不到下限的候选丢弃，计进无效丢弃（与校验器不通过同一个计数）。只看主提及的值；声明 `partial` 的候选与号码类（手机号、身份证、银行卡）的掩码值不检查（同第 9.4 节的掩码判定，别的类型的值里有 `*` 照样检查）。用于没有格式前缀的长密钥与令牌规则，挡住 `aaaaaaaa…`、`11112222…` 这类低熵串。参考值：40 位 base64 形态的密钥约 4.5，32 位十六进制约 3.0。n 个字符的值熵最多 log2(n)（8 个字符最多 3.0），短值天然熵低：口令类规则不要设熵值下限，占位值用 `exclude` 挡（来源：gitleaks 规则的 `entropy` 与 detect-secrets 高熵串插件的字符集阈值，自行实现）。它不是校验器：不影响“没有校验器减 0.1”的置信度规则 |
 | `produces` | 产出的实体类型（见 ontology.md）。不填的是**只打标签的规则**：命中只写文档标签（`tags`），不产出提及，可以带任何校验器。YARA 分类规则也可不填 |
@@ -306,7 +307,7 @@ description = "卡组织公开测试卡号"
 
 基础值缺省 0.5（规则可用 `confidence` 设）；带校验器的规则校验器通过取基础值，没有校验器的减 0.1；上下文加权词在窗口内出现时加 `context.weight`；必需词不满足则不产出；命中 `example_ranges` 时封顶 0.3；OCR 来源的块（`origin = ocr`）再乘该块的 OCR 置信度；结果夹在 [0, 1]。
 
-同一区间同一类型被两条规则命中时提及 ID 相同、只留一行：取置信度高的，相同时取 `<包 ID>/<规则 ID>` 字典序小的（确定性，两端一致）。按段拆开的 IP 规则靠这一点让 `scope = private` 之类的按段规则（基础值更高）压过通用规则。
+同一级别里，同一区间同一类型被两条规则命中时提及 ID 相同、只留一行：取置信度高的，相同时取 `<包 ID>/<规则 ID>` 字典序小的（确定性，两端一致）。按段拆开的 IP 规则靠这一点让 `scope = private` 之类的按段规则（基础值更高）压过通用规则。
 
 规则包原来说的“仲裁权重”（同一区间不同类型的候选怎么选）留给切片 9。
 
@@ -341,7 +342,7 @@ description = "卡组织公开测试卡号"
 
 单个 NFA 构建时超过 `size_limit` 报 `regex_too_big`，跳过这一条规则，并按 `size_limit` 记账（构建的时间已经花掉了）。编译成功的正则按 `memory_usage()` 的堆内存估计记账，计入前后向 NFA、预筛自动机等，不只算一个 NFA。用户包 `example_ranges` 的正则（第 8 节）用同一套限额与预算；超长、语法错误或超过单条限额只告警并跳过该项，但超过单条限额的构建仍记账。
 
-合计超过预算时，停止编译这个包的剩余正则、**整包不加载**：报一条不带规则 ID 的 `pack_over_budget`，`field` 指向触发超额的字段。`rule check` 不通过，`rule import` 拒绝，已导入的包也不能启用（裁决 V19）。YARA 的编译依赖 worker，才有“可导入、不能启用”的例外。已经在库里的超预算包在 `rule list` 标为无效，装配时跳过。32 MiB 是单包预算，不是进程峰值内存上限，也不是跨包的总预算。
+合计超过预算时，停止编译这个包在该级别的剩余正则、**撤回该包在该级别的全部规则**：报一条不带规则 ID 的 `pack_over_budget`，`field` 指向触发超额的字段。`rule check` 不通过，`rule import` 拒绝，已导入的包也不能启用（裁决 V19）。YARA 的编译依赖 worker，才有“可导入、不能启用”的例外。已经在库里的超预算包在 `rule list` 标为无效。32 MiB 是单包单级的预算，不是进程峰值内存上限，也不是跨包的总预算；L0 仍是原有的预算，放宽的任一级不能挤占它。
 
 取值依据（Linux 测试机，release）：
 
@@ -349,6 +350,13 @@ description = "卡组织公开测试卡号"
 - 编译结果不超过 256 KiB 的 887 条内置正则合计 22,096 KiB（约 21.6 MiB）；32 MiB 约是它的 1.5 倍。V6 中 471 条、每条 390 个短字面量分支的用户包记账合计约 31 MiB，可加载，解析加编译 1.8–2.0 秒，`VmHWM` 约 53 MiB；五个超预算的正则包都在 0.6 秒内被拒。同一组用例里最高的是十万词条的词典：单独起进程量时解析加编译约 0.76 秒、`VmHWM` 约 168 MiB，与正则无关。这组数据支持保留 32 MiB，并对 5 秒、256 MiB 的目标留有余量。
 
 内置包随程序发布，由测试强制正则写法合规（第 13 节）且样例全过。对抗文本的匹配另有运行期限时测试（`ext_004_redos_patterns_finish_within_budget`）。
+
+### 9.6 放宽规则（D122）
+
+- **级别与范围**：L0 是只用规则时的严格命中；L1 允许带邻近键名或关键词的较弱形态；L2 再允许不带关键词的保守形态。先用于凭据类；内置 L1 识别由箭头紧邻键名的值，L2 只看独立行内 32–80 位的候选字符序列，再按熵与排除模式收窄。放宽规则必须填 `produces`，不能用 YARA、文档标签、`nested` 或 `bind_siblings`。词典合成规则与 YARA 仅在 L0；L1/L2 可以显式引用关键词词典，不改变 L0 的词典合成决策。
+- **独立抽取**：默认 `compile` 相当于 `compile_with_level(..., L0)`；显式上限包含较低级。`begin` 永远只跑 L0；要跑放宽规则，另开 `begin_relaxed`，逐块喂同一份 IR，结束时传入原样的 L0 提及。一个提及 ID（区间含附加区间、实体类型相同）先保留 L0，否则保留最低放宽级别；不会用放宽候选补写严格命中的属性、置信度、绑定或统计。不同类型、不同区间的候选不在这一步合并。规则和门控按级别各自编译，运行预算分离；放宽不跨 IR 块拼接，按块、规则与命中检查时限，单元内的临时草稿与单个关键词匹配器的暂存命中分别最多 4096 条。放宽结果另设文档级候选上限；某级候选被截断时带标记，不再采用更高一级的结果；严格结果已截断时，调用方跳过放宽。放宽超时只丢弃放宽结果。
+- **指纹**：只给现有包添加 L1/L2 的规则（包版本与其他包级字段不变）或新增只有放宽规则、不登记 `example_ranges` 的包，不改变原有 L0 指纹。结构摘要只覆盖该级别的规则；显式 L0 与省略等价，`example_ranges` 仍由严格层加载并跨级共享。没有 L0 规则或示例值的包不参与 L0 指纹，停用仅放宽的规则也不参与 L0 指纹。非 L0 的规则集指纹覆盖严格摘要、上限与各放宽层摘要。签名仍覆盖完整包，不能省略放宽规则。
+- **待判断不是命中**：不混入普通提及、文档标签或图谱；判断流程见 ADR-0042 D122。模型判断是否属实，不生成值。实际启用级别和判断准入应以评测为准，不能把放宽候选的数量当作召回增量。管理命令要核对各级规则时，用 L2 编译再运行样例；普通抽取不应因此启用放宽。
 
 ## 10. 签名与 `clairmap.` 前缀
 
@@ -375,7 +383,7 @@ description = "卡组织公开测试卡号"
 ## 12. 内置规则包的布局、分发与用户包
 
 - **布局**：按领域一个文件，放在 `crates/clairmap-rules/packs/<包 ID>.rules.toml`，共 13 个包：`clairmap.network`、`clairmap.identity`、`clairmap.finance`、`clairmap.credential`、`clairmap.org`、`clairmap.web`、`clairmap.mobile`、`clairmap.system`、`clairmap.cloud`、`clairmap.device`、`clairmap.config`、`clairmap.examples`、`clairmap.preview`。包 ID 就是文件名去掉 `.rules.toml`，`format_version = 1`、版本 `1.0.0` 起、不带签名（测试强制）。
-- **分发**：`include_str!` 内嵌进程序，随程序版本发布；改了包就改了规则集指纹，旧结果不自动重跑（EXT-010 在 M2），`extract status` 与 `doctor` 提醒有文档按旧规则集抽取。内置规则可以用 `rule disable` 停用（整包或单条，记在全局库的 `ext_rule_override`）。
+- **分发**：`include_str!` 内嵌进程序，随程序版本发布；规则集组成有变化才改指纹（第 9.6 节），旧结果不自动重跑（EXT-010 在 M2），`extract status` 与 `doctor` 提醒有文档按旧规则集抽取。内置规则可以用 `rule disable` 停用（整包或单条，记在全局库的 `ext_rule_override`）。
 - **内容（切片 8 结束时）**：13 个包里 12 个有规则，共 471 条规则（`network` 16、`identity` 13、`finance` 1、`credential` 164、`org` 1、`web` 27、`mobile` 41、`system` 73、`cloud` 9、`device` 35、`config` 43、`preview` 48），启用 423 条，每条至少一正一负样例（8b 的七个包每条至少两正两负）；产出 M1 新增的 9 个类型（service、web_path、app_id、mini_program、official_account、social_account、mobile_app、public_key、filing_number）与 8a 的 15 个类型。person、account、host、organization、business_system、department、certificate 七个类型只有带确定性线索的规则（键名、表头、同行标签、解析器给出的元数据；共 48 条，在 `system`、`config`、`device` 包里），自造语料上召回 1%–32%；表格的表头或行上下文、键路径取值进了引擎之后再补。`clairmap.preview` 装 M2 / M3+ 类型的预备规则，规则逐条写 `enabled = false`（契约没有包级的 `enabled`），样例照跑。`clairmap.examples` 零条规则，只登记 `example_ranges`（第 8 节）。
 - **数据文件**同在 `crates/clairmap-rules/`：`data/vocab.toml`（词表）、`data/registry.toml`（平台注册表）、`data/dict/<词典 ID>.dict.toml`（词典）；黄金样例在 `golden/`（`canon-v1.jsonl`、`canon-preview.jsonl`、`mention-id-v1.jsonl`）。样例与测试里的值一律用虚构值或文档保留段（testdata/README.md），不照抄别的规则仓库与语料。
 - **用户包**：`rule check <文件>` 只读地检查（解析、加载时检查、与内置包一起编译、跑样例、签名状态；报告只有问题代码与位置、样例失败的位置、`ungated_rules`）；`rule import <文件>` 检查通过后写入全局库（同 ID 覆盖，至多 64 个），样例有失败的包照常导入但停用；`rule enable` / `rule disable` 改整包或单条规则的启停；`rule list`、`rule show`、`rule test` 查看。写命令都在同一个事务里写库并记 `rule_change` 审计。没有删除导入包的命令：不用的包停用即可。

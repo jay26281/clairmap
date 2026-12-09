@@ -21,12 +21,14 @@
 //! 编译走 `regex-automata` 的 meta 引擎（`regex` crate 内部就是它，编译选项按 `regex` 的缺省对齐，匹配语义不变）。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use clairmap_contracts::dictionary::{Dictionary, DictionaryKind};
 use clairmap_contracts::ontology::{AttributePair, EntityType};
 use clairmap_contracts::rule_cmd::{PackIssue, PackIssueCode};
 use clairmap_contracts::rulepack::{
-    ContextBoost, ExampleMethod, Examples, Matcher, NestedRelation, Rule, RuleAttribute,
+    ContextBoost, ExampleMethod, Examples, Matcher, NestedRelation, RelaxLevel, Rule,
+    RuleAttribute, RulePack,
 };
 use clairmap_contracts::worker::YARA_SOURCES_MAX;
 
@@ -507,6 +509,23 @@ fn compile_rule(
         issues.errors.push(issue);
     }
     let prefix = format!("rules[{index}]");
+    // 放宽规则只产出单条待判断提及，不直接给文档打标签或建立绑定、父子关系。
+    if rule.relax_level.unwrap_or_default() != RelaxLevel::L0 {
+        for (unsupported, field) in [
+            (rule.produces.is_none(), "produces"),
+            (!rule.tags.is_empty(), "tags"),
+            (matches!(rule.matcher, Matcher::Yara { .. }), "matcher"),
+            (!rule.nested.is_empty(), "nested"),
+            (!rule.bind_siblings.is_empty(), "bind_siblings"),
+        ] {
+            if unsupported {
+                issues.error(PackIssueCode::Schema, format!("{prefix}.{field}"));
+            }
+        }
+        if issues.failed {
+            return None;
+        }
+    }
     let mut gate = RuleGate::None;
     let matcher: CompiledMatcher = match &rule.matcher {
         Matcher::Regex {
@@ -883,23 +902,32 @@ fn synthesize_dictionary(
     })
 }
 
-/// 编译规则集。
-pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
+/// 编译一个精确级别：每级独立记账、门控与去重，放宽层只共享严格层的示例值和词典索引。
+pub(crate) fn compile_layer(
+    input: &RulesetInput<'_>,
+    level: RelaxLevel,
+    strict: Option<&Compiled>,
+) -> (Compiled, LoadReport) {
     let mut report = LoadReport::default();
     let vocab = Vocab::from_contract(input.vocabulary);
     let dictionaries = select_dictionaries(&input.dictionaries);
-    let referenced: HashSet<&str> = input
-        .packs
-        .iter()
-        .flat_map(|(pack, _)| pack.rules.iter())
-        .filter_map(|rule| match &rule.matcher {
-            Matcher::Keywords {
-                dictionary: Some(id),
-                ..
-            } => Some(id.as_str()),
-            _ => None,
-        })
-        .collect();
+    let referenced: HashSet<&str> = if strict.is_none() {
+        input
+            .packs
+            .iter()
+            .flat_map(|(pack, _)| pack.rules.iter())
+            .filter(|rule| rule.relax_level.unwrap_or_default() == RelaxLevel::L0)
+            .filter_map(|rule| match &rule.matcher {
+                Matcher::Keywords {
+                    dictionary: Some(id),
+                    ..
+                } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect()
+    } else {
+        HashSet::new()
+    };
 
     let mut rules: Vec<CompiledRule> = Vec::new();
     let mut packs: Vec<PackInfo> = Vec::new();
@@ -915,6 +943,14 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
 
     for (pack, origin) in &input.packs {
         if !seen_packs.insert(pack.id.as_str()) {
+            continue;
+        }
+        let has_rules = pack
+            .rules
+            .iter()
+            .any(|rule| rule.relax_level.unwrap_or_default() == level);
+        let has_examples = strict.is_none() && !pack.example_ranges.is_empty();
+        if !has_rules && !has_examples {
             continue;
         }
         // 冒用保留的 `clairmap.` 前缀（裁决 V7）：整包跳过。
@@ -943,8 +979,13 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
         let mut compiled_bytes = 0usize;
         let mut budget_exhausted = false;
         let mut pack_ungated: Vec<String> = Vec::new();
-        let mut rule_indices = Vec::with_capacity(pack.rules.len());
-        'rules: for (index, rule) in pack.rules.iter().enumerate() {
+        let mut rule_indices = Vec::new();
+        'rules: for (index, rule) in pack
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| rule.relax_level.unwrap_or_default() == level)
+        {
             let rule_index = rules.len();
             let reference = format!("{}/{}", pack.id, rule.id);
             let running = !pack_disabled && rule.enabled && !input.disabled.contains(&reference);
@@ -987,7 +1028,7 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
             rules.push(compiled);
         }
         // 用户包的示例值正则（示例值作用于全部候选，停用的包不贡献）：同一套单条限额与预算，规则之后才编译。
-        if !budget_exhausted && !pack_disabled && budgeted {
+        if !budget_exhausted && !pack_disabled && budgeted && has_examples {
             for (position, range) in pack.example_ranges.iter().enumerate() {
                 if range.method != ExampleMethod::Regex {
                     continue;
@@ -1027,14 +1068,20 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
         }
         if !pack_disabled {
             // 示例值里不是正则的项（与内置包的正则项，编译时才建）照常收集；用户包的正则项已经在上面编好。
-            example_ranges.extend(
-                pack.example_ranges
-                    .iter()
-                    .filter(|range| range.method != ExampleMethod::Regex || !budgeted)
-                    .cloned(),
-            );
+            if has_examples {
+                example_ranges.extend(
+                    pack.example_ranges
+                        .iter()
+                        .filter(|range| range.method != ExampleMethod::Regex || !budgeted)
+                        .cloned(),
+                );
+            }
             ungated.extend(pack_ungated);
-            fingerprint_packs.push((pack.id.clone(), pack.version.clone(), struct_digest(pack)));
+            fingerprint_packs.push((
+                pack.id.clone(),
+                pack.version.clone(),
+                layer_digest(pack, level),
+            ));
         }
         packs.push(PackInfo {
             id: pack.id.clone(),
@@ -1044,7 +1091,10 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
 
     // 关键词词典合成规则：每个没被规则引用的 keywords 词典一条（`dict/<词典 ID>`），按词典 ID 排序。
     for (id, dictionary) in &dictionaries {
-        if dictionary.kind != DictionaryKind::Keywords || referenced.contains(id.as_str()) {
+        if strict.is_some()
+            || dictionary.kind != DictionaryKind::Keywords
+            || referenced.contains(id.as_str())
+        {
             continue;
         }
         let rule_index = rules.len();
@@ -1140,14 +1190,22 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
 
     // 词典索引与平台注册表（D97 第 1、4 点；s8-b2）：非关键词词典建匹配键索引，注册表的标识格式在这里编译，
     // 有问题的词条或标识跳过那一条并记进报告。引擎只在收尾草稿时读它们加属性（draft.rs），规范值与提及 ID 不读。
-    let (dicts, dict_issues) = crate::dict::build(
-        &dictionaries,
-        input.registry.as_ref(),
-        &vocab,
-        &input.limits_user,
-    );
-    report.errors.extend(dict_issues.errors);
-    report.warnings.extend(dict_issues.warnings);
+    let (examples, dicts) = if let Some(strict) = strict {
+        (Arc::clone(&strict.examples), Arc::clone(&strict.dicts))
+    } else {
+        let (dicts, dict_issues) = crate::dict::build(
+            &dictionaries,
+            input.registry.as_ref(),
+            &vocab,
+            &input.limits_user,
+        );
+        report.errors.extend(dict_issues.errors);
+        report.warnings.extend(dict_issues.warnings);
+        (
+            Arc::new(ExampleRanges::build(example_ranges.iter(), built_examples)),
+            Arc::new(dicts),
+        )
+    };
 
     let fingerprint = fingerprint(&FingerprintInput {
         packs: fingerprint_packs,
@@ -1174,6 +1232,7 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
         .collect();
 
     let compiled = Compiled {
+        level,
         rules,
         packs,
         gate,
@@ -1181,7 +1240,7 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
         always,
         gated,
         key_value,
-        examples: ExampleRanges::build(example_ranges.iter(), built_examples),
+        examples,
         yara_digest: super::fingerprint::yara_digest(&yara),
         yara,
         fingerprint,
@@ -1190,6 +1249,40 @@ pub(crate) fn compile(input: RulesetInput<'_>) -> (Compiled, LoadReport) {
         dicts,
     };
     (compiled, report)
+}
+
+/// 结构摘要只覆盖本级规则。显式 L0 与省略 L0 等价；签名仍覆盖原始完整结构。
+fn layer_digest(pack: &RulePack, level: RelaxLevel) -> [u8; 32] {
+    if level == RelaxLevel::L0 && pack.rules.iter().all(|rule| rule.relax_level.is_none()) {
+        return struct_digest(pack);
+    }
+    let rules = pack
+        .rules
+        .iter()
+        .filter(|rule| rule.relax_level.unwrap_or_default() == level)
+        .cloned()
+        .map(|mut rule| {
+            if level == RelaxLevel::L0 {
+                rule.relax_level = None;
+            }
+            rule
+        })
+        .collect();
+    struct_digest(&RulePack {
+        format_version: pack.format_version,
+        id: pack.id.clone(),
+        name: pack.name.clone(),
+        version: pack.version.clone(),
+        min_engine: pack.min_engine,
+        description: pack.description.clone(),
+        rules,
+        example_ranges: if level == RelaxLevel::L0 {
+            pack.example_ranges.clone()
+        } else {
+            Vec::new()
+        },
+        signature: None,
+    })
 }
 
 /// 给会话用的门控位图：每个规则两位。
