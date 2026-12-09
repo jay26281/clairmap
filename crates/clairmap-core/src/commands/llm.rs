@@ -385,7 +385,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .sample(sample_project_only),
         CommandSpec::engine(
             "llm.column-revoke",
-            "撤销一列表头带出的模型提及（不影响规则提及）",
+            "撤销一列的模型提及并恢复该列规则命中的基础置信度",
             |engine, params: LlmColumnRevokeParams| column_revoke(engine, &params).map(Reply::ok),
         )
         .args(COLUMN_REVOKE_ARGS)
