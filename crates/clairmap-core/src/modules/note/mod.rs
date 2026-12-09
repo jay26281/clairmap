@@ -68,3 +68,59 @@ pub(crate) fn is_note_document(
 ) -> Result<bool, crate::infra::db::SqlError> {
     Ok(store::note_of_document(view, document_id)?.is_some())
 }
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct SearchVersion {
+    pub(crate) note_id: String,
+    pub(crate) version_id: String,
+    pub(crate) provenance_id: String,
+}
+
+pub(crate) fn search_version(
+    view: &crate::infra::db::Query<'_>,
+    document: &str,
+    provenance: Option<&str>,
+) -> Result<Option<SearchVersion>, crate::infra::db::SqlError> {
+    // 按 note_id 键集分页跳过无活出处的版本，不因首个代表被删除而丢掉其它当前版本。
+    let mut after = String::new();
+    loop {
+        let page = store::search_versions(view, document, provenance, &after, 32)?;
+        if page.is_empty() {
+            return Ok(None);
+        }
+        for version in page {
+            after.clone_from(&version.note_id);
+            if crate::modules::ingest::search_provenance(view, document, &version.provenance_id)?
+                .is_some_and(|row| row.note)
+            {
+                return Ok(Some(version));
+            }
+        }
+    }
+}
+
+/// 只接受仍有效的类型化笔记版本，至多读取笔记上限的认证对象，且核对 UTF-8。
+pub(crate) fn search_text(
+    view: &crate::infra::db::Query<'_>,
+    session: &crate::modules::project::ProjectSession,
+    document: &str,
+    version: &SearchVersion,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, crate::infra::db::SqlError> {
+    use crate::infra::db::SqlError;
+    if search_version(view, document, Some(&version.provenance_id))?.as_ref() != Some(version) {
+        return Err(SqlError::row_shape(0));
+    }
+    let input = crate::modules::ingest::parse_input(view, document)?
+        .ok_or_else(|| SqlError::row_shape(0))?;
+    let bytes = crate::infra::vault::Vault::read_existing(
+        &session.dir,
+        &session.keys,
+        &input.object_id,
+        NOTE_MAX_BYTES,
+    )
+    .map_err(|_| SqlError::row_shape(0))?;
+    if bytes.len() as u64 != input.plain_len || std::str::from_utf8(&bytes).is_err() {
+        return Err(SqlError::row_shape(0));
+    }
+    Ok(bytes)
+}

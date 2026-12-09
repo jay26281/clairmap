@@ -2,6 +2,10 @@
 
 use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};
 
+mod literal;
+#[cfg(test)]
+mod tests;
+
 pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
     module: "sch",
     tables: &[
@@ -38,4 +42,37 @@ pub(crate) fn init(tx: &mut crate::infra::db::Tx<'_>) -> Result<(), crate::infra
         return Err(crate::infra::db::SqlError::row_shape(0));
     }
     Ok(())
+}
+
+mod store;
+/// 相互独立的发布通道；解析成功不使来源或笔记目标失效。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Channel {
+    Metadata,
+    Note,
+    Ir,
+}
+
+/// 权威资料的提交与索引唤醒共享同一事务。
+pub(crate) fn invalidate(
+    tx: &mut crate::infra::db::Tx<'_>,
+    document: &str,
+    channels: &[Channel],
+) -> Result<(), crate::infra::db::SqlError> {
+    let state =
+        store::state(&tx.query_view())?.ok_or_else(|| crate::infra::db::SqlError::row_shape(0))?;
+    if state.version == store::VERSION {
+        store::mark(tx, &state.epoch, document, channels, false)?;
+    }
+    Ok(())
+}
+
+mod build;
+mod source;
+pub(crate) use build::run as index_run;
+
+pub(crate) fn status(
+    view: &crate::infra::db::Query<'_>,
+) -> Result<clairmap_contracts::search::IndexStatus, crate::infra::db::SqlError> {
+    store::status(view)
 }

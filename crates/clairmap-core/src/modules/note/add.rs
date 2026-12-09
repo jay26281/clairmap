@@ -212,6 +212,11 @@ fn record(
                 &prepared.document_id,
                 provenance_id,
             )?;
+            crate::modules::search::invalidate(
+                tx,
+                &prepared.document_id,
+                &[crate::modules::search::Channel::Note],
+            )?;
             true
         }
         // `remind` 且内容已存在：没有批次也没有出处。

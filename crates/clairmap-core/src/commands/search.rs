@@ -1,15 +1,163 @@
-//! 检索命令（预留，M1 切片 10）：全文检索与按实体类型的检索
-//! （SCH-001、SCH-002；需求清单附录 A 的 `search <关键词> [--type <实体类型>]`）。
-//!
-//! 还没有命令组与命令，随切片 10 的设计加入。模块先登记在命令模块表里（`commands/mod.rs` 的 `MODULES`），
-//! 位置已经定好：加命令时只改本文件，不用再动公共的登记位置。
+//! 项目内检索命令。范围扩展与审计披露等切片 9a 的条件写接缝，不在此步登记。
 
-use super::{CommandSpec, Group};
+use std::time::{Duration, Instant};
 
-/// 本模块声明的命令组；还没有。
-pub(super) const GROUPS: &[Group] = &[];
+use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::cli::ErrorCode;
+use clairmap_contracts::search::*;
 
-/// 本模块登记的命令；还没有。
+use crate::Engine;
+use crate::infra::db::{DbError, SqlErrorKind};
+use crate::modules::{project, search};
+use project::{LifecycleLock, ProjectError, ProjectSession, ProjectState};
+
+use super::PROJECT_ARG;
+use super::project::target;
+use super::{ArgSpec, CommandError, CommandSpec, Effect, Example, Group, Reply, Scope};
+
+pub(super) const GROUPS: &[Group] = &[Group {
+    name: "search",
+    summary: "在项目内检索资料原文、名称与来源",
+}];
+
+const RUN_ARGS: &[ArgSpec] = &[
+    PROJECT_ARG,
+    ArgSpec::flag("retry_failed", "重排当前失败目标"),
+    ArgSpec::flag("rebuild", "从资料重建索引"),
+    ArgSpec::option("budget_secs", "秒数", "本轮协作预算（1–300，缺省 30）").integer(),
+];
 pub(super) fn specs() -> Vec<CommandSpec> {
-    Vec::new()
+    vec![
+        CommandSpec::engine(
+            "search.index-run",
+            "补建或续跑项目索引，也可用于归档项目",
+            index_run,
+        )
+        .effect(Effect::Write)
+        .audit(&[AuditAction::SearchIndex])
+        .scope(Scope::Project)
+        .needs_state()
+        .args(RUN_ARGS)
+        .sample(|_, _| serde_json::json!({}))
+        .examples(&[Example {
+            note: "补建或续跑 30 秒",
+            command: "clairmap search index-run",
+        }]),
+    ]
+}
+
+fn fixed_error(error: DbError) -> CommandError {
+    match error {
+        DbError::Busy { .. } | DbError::OpConflict => {
+            CommandError::new(ErrorCode::Conflict, "项目库或索引维护正忙，结束后重试")
+        }
+        DbError::Sql(error) if error.kind() == SqlErrorKind::Busy => {
+            CommandError::new(ErrorCode::Conflict, "项目库正忙，稍后重试")
+        }
+        DbError::InvalidOptions("索引格式不兼容") => incompatible(),
+        DbError::InvalidOptions("索引空间不足") => index_space_error(),
+        DbError::Sql(error) if error.is_disk_full() => index_space_error(),
+        DbError::Io { .. } | DbError::Audit(_) => {
+            CommandError::new(ErrorCode::Internal, "索引或审计操作未完成")
+        }
+        _ => CommandError::new(ErrorCode::Integrity, "项目库或索引的完整性检查失败"),
+    }
+}
+
+fn index_space_error() -> CommandError {
+    CommandError::new(
+        ErrorCode::Internal,
+        "空间不足，索引待办已保留，腾出空间后重试",
+    )
+}
+
+fn project_error(error: ProjectError) -> CommandError {
+    match error {
+        ProjectError::Db(error) => fixed_error(error),
+        _ => super::project::command_error(error),
+    }
+}
+
+fn incompatible() -> CommandError {
+    CommandError::new(
+        ErrorCode::Conflict,
+        "索引格式不兼容；运行 search index-run --rebuild 重建",
+    )
+}
+
+fn index_run(engine: &Engine, params: IndexRunParams) -> Result<Reply<IndexRun>, CommandError> {
+    let mode = match (params.rebuild, params.retry_failed) {
+        (true, true) => return Err(CommandError::usage("--rebuild 和 --retry-failed 互斥")),
+        (true, false) => IndexMode::Rebuild,
+        (false, true) => IndexMode::RetryFailed,
+        (false, false) => IndexMode::Continue,
+    };
+    let budget = params.budget_secs.unwrap_or(30);
+    if !(1..=300).contains(&budget) {
+        return Err(CommandError::usage("--budget-secs 必须在 1–300 之间"));
+    }
+    let deadline = Instant::now() + Duration::from_secs(u64::from(budget));
+    let (runtime, current) = target(engine, params.project.as_deref())?;
+    let lock = LifecycleLock::acquire(
+        &runtime.locations.data_dir.path,
+        super::project::LOCK_TIMEOUT,
+    )
+    .map_err(project_error)?;
+    let result = project::maintain_search_index(
+        &runtime.project_env(),
+        &current.record.id,
+        lock,
+        mode,
+        deadline,
+        engine.interrupt().as_deref(),
+    )
+    .map_err(project_error)?;
+    if result.failed != 0 {
+        return Ok(Reply::failed(
+            result,
+            CommandError::new(
+                ErrorCode::Partial,
+                "部分索引目标未完成；可用 --retry-failed 重试",
+            )
+            .info(),
+        ));
+    }
+    Ok(Reply::ok(result))
+}
+
+pub(super) fn auto(engine: &Engine, session: &ProjectSession) {
+    let due = session
+        .db
+        .read(search::status)
+        .is_ok_and(|s| s.state == IndexState::Ready && s.pending > 0);
+    if !due {
+        return;
+    }
+    let run = || {
+        let runtime = engine.runtime()?;
+        let lock = LifecycleLock::try_acquire(&runtime.locations.data_dir.path)
+            .map_err(project_error)?
+            .ok_or_else(|| CommandError::new(ErrorCode::Conflict, "项目正忙"))?;
+        let (state, _reservation) =
+            project::reserve_search_index(&runtime.project_env(), &session.id, &lock)
+                .map_err(project_error)?;
+        drop(lock);
+        if state != ProjectState::Active {
+            return Ok(false);
+        }
+        let result = search::index_run(
+            session,
+            IndexMode::Auto,
+            false,
+            Instant::now() + Duration::from_secs(2),
+            engine.interrupt().as_deref(),
+        )
+        .map_err(fixed_error)?;
+        Ok::<_, CommandError>(result.remaining == 0 && result.failed == 0)
+    };
+    if !matches!(run(), Ok(true)) {
+        engine.push_notices(vec![
+            "索引未追平；可运行 clairmap search index-run 续跑。".into(),
+        ]);
+    }
 }

@@ -87,6 +87,8 @@ pub(crate) struct OpenOptions {
     pub(crate) via: Via,
     /// 是否开启 `secure_delete`：global.db 必须开启（ADR-0027 第 10 条）。
     pub(crate) secure_delete: bool,
+    /// 索引维护只打开已存在的库，只恢复本动作的任务。
+    pub(super) search_maintenance: bool,
     /// 等待写锁的最长时间。
     pub(crate) busy_timeout: Duration,
     /// 迁移前备份的目录；`None` 时用库文件所在目录下的 `backups`。
@@ -105,11 +107,17 @@ impl OpenOptions {
             client_id: client_id.into(),
             via: Via::Cli,
             secure_delete,
+            search_maintenance: false,
             busy_timeout: Duration::from_secs(5),
             backup_dir: None,
             #[cfg(test)]
             wall_clock: None,
         }
+    }
+
+    pub(crate) fn for_search_maintenance(mut self) -> Self {
+        self.search_maintenance = true;
+        self
     }
 
     /// 设置系统事件的入口。

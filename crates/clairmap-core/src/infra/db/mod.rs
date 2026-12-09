@@ -71,7 +71,7 @@ pub(crate) use migrate::{JOB, Migration, ModuleMigrations, SYS};
 #[allow(unused_imports)]
 pub(crate) use open::{DbKind, OpenOptions};
 #[allow(unused_imports)]
-pub(crate) use ops::{LiveTargets, OpHandle, project_has_live_ops};
+pub(crate) use ops::{IndexReservation, LiveTargets, OpHandle, project_has_live_ops};
 #[allow(unused_imports)]
 pub(crate) use registry::{META_COLUMNS, TableClass, TableSpec, lint_schema};
 #[allow(unused_imports)]
@@ -143,7 +143,7 @@ impl Db {
             key,
             opts.secure_delete,
             opts.busy_timeout,
-            false,
+            opts.search_maintenance,
             false,
         )?;
         #[cfg(test)]
@@ -212,7 +212,7 @@ impl Db {
             #[cfg(test)]
             _live: live,
         };
-        db.warnings = db.recover_open_ops()?.warnings;
+        db.warnings = db.recover_open_ops(opts.search_maintenance)?.warnings;
         Ok(db)
     }
 

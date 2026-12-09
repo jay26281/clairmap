@@ -155,16 +155,14 @@ pub(super) fn pick<'a>(
 }
 
 /// 选择文本按完整 ID 或 8 位以上的 ID 前缀指到的、停在 `creating` / `deleting` 的项目。
-fn pending_matches(global: &Db, selector: &str) -> Result<Vec<RegistryEntry>, ProjectError> {
+fn pending_matches(entries: Vec<RegistryEntry>, selector: &str) -> Vec<RegistryEntry> {
     let lower = selector.trim().to_ascii_lowercase();
     let by_prefix = lower.len() >= 8 && lower.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
-    Ok(global
-        .read(store::all_entries)?
-        .unwrap_or_default()
+    entries
         .into_iter()
         .filter(|entry| entry.state.is_pending())
         .filter(|entry| entry.id == lower || (by_prefix && entry.id.starts_with(&lower)))
-        .collect())
+        .collect()
 }
 
 /// [`pick`]，但把停在中间状态的项目也算进候选：
@@ -173,12 +171,12 @@ fn pending_matches(global: &Db, selector: &str) -> Result<Vec<RegistryEntry>, Pr
 /// - ID 前缀同时匹配一个可用项目和一个停在中间状态的项目（UUIDv7 的前几位是时间，相近时间创建的项目共用前缀）时报
 ///   [`ProjectError::Ambiguous`]：不能因为其中一个暂时不可选，就悄悄把用户的选择落到另一个上（删除不可恢复）。
 fn pick_or_pending<'a>(
-    global: &Db,
+    entries: Vec<RegistryEntry>,
     records: &'a [ProjectRecord],
     selector: &str,
 ) -> Result<&'a ProjectRecord, ProjectError> {
     let picked = pick(records, selector);
-    let pending = pending_matches(global, selector)?;
+    let pending = pending_matches(entries, selector);
     match picked {
         Ok(record) if !pending.is_empty() => {
             let mut ids = vec![record.id.clone()];
@@ -207,7 +205,12 @@ fn pick_or_pending<'a>(
 /// 按选择文本找项目（ID、ID 前缀或名称）。
 pub(crate) fn select(global: &Db, selector: &str) -> Result<ProjectRecord, ProjectError> {
     let records = selectable(global)?;
-    pick_or_pending(global, &records, selector).cloned()
+    pick_or_pending(
+        global.read(store::all_entries)?.unwrap_or_default(),
+        &records,
+        selector,
+    )
+    .cloned()
 }
 
 /// 命令作用的项目（PRJ-004）：`explicit`（`--project`）> `project use` 的上下文 > 默认项目。
@@ -215,7 +218,12 @@ pub(crate) fn current(global: &Db, explicit: Option<&str>) -> Result<Current, Pr
     let records = selectable(global)?;
     if let Some(selector) = explicit {
         return Ok(Current {
-            record: pick_or_pending(global, &records, selector)?.clone(),
+            record: pick_or_pending(
+                global.read(store::all_entries)?.unwrap_or_default(),
+                &records,
+                selector,
+            )?
+            .clone(),
             source: CurrentSource::Argument,
         });
     }
@@ -412,9 +420,16 @@ pub(crate) fn set_archived(
     if record.state != from {
         return Err(ProjectError::StateChanged);
     }
-    // 归档时导入正在运行就拒绝：归档的项目只读，导入却还在往里写（恢复归档不受影响）。
+    let dir = project_dir(env.data_dir, id);
+    if crate::infra::db::IndexReservation::live(&dir.join(super::PROJECT_DB_FILE))? {
+        return Err(lifecycle::record_refusal(
+            env,
+            AuditAction::ProjectArchive,
+            id,
+            || ProjectError::Db(crate::infra::db::DbError::OpConflict),
+        ));
+    }
     if archive {
-        let dir = project_dir(env.data_dir, id);
         lifecycle::ensure_no_live_ops(env, AuditAction::ProjectArchive, id, &dir)?;
     }
     env.global.write(
@@ -730,4 +745,63 @@ pub(crate) fn open_session_for_read(
         ProjectState::Active | ProjectState::Archived => open_session(env, id, false),
         _ => Err(ProjectError::StateChanged),
     }
+}
+
+/// 先在生命周期锁内保留索引维护，再开项目库。锁文件存活域与归档、解归档、删除相同。
+pub(crate) fn reserve_search_index(
+    env: &ProjectEnv<'_>,
+    id: &str,
+    _lock: &LifecycleLock,
+) -> Result<(ProjectState, crate::infra::db::IndexReservation), ProjectError> {
+    use crate::infra::db::{DbError, IndexReservation};
+    let state = registry_state(env, id)?;
+    if !matches!(state, ProjectState::Active | ProjectState::Archived) {
+        return Err(lifecycle::record_refusal(
+            env,
+            AuditAction::SearchIndex,
+            id,
+            || ProjectError::StateChanged,
+        ));
+    }
+    let path = project_dir(env.data_dir, id).join(super::PROJECT_DB_FILE);
+    match IndexReservation::acquire(&path) {
+        Ok(token) => Ok((state, token)),
+        Err(DbError::OpConflict) => Err(lifecycle::record_refusal(
+            env,
+            AuditAction::SearchIndex,
+            id,
+            || ProjectError::Db(DbError::OpConflict),
+        )),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// 已保留的归档例外只调用索引维护，不把可写会话交给适配层或资料命令。
+pub(crate) fn maintain_search_index(
+    env: &ProjectEnv<'_>,
+    id: &str,
+    lock: LifecycleLock,
+    mode: clairmap_contracts::search::IndexMode,
+    deadline: std::time::Instant,
+    interrupt: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<clairmap_contracts::search::IndexRun, ProjectError> {
+    let (state, _reservation) = reserve_search_index(env, id, &lock)?;
+    drop(lock);
+    let (dir, keys, db) = lifecycle::open_search_parts(env, id)?;
+    let session = ProjectSession {
+        id: id.to_string(),
+        dir,
+        keys,
+        db,
+        client_id: env.client_id.to_string(),
+        via: env.via,
+        checkpoint: env.signer.clone(),
+    };
+    Ok(crate::modules::search::index_run(
+        &session,
+        mode,
+        state == ProjectState::Archived,
+        deadline,
+        interrupt,
+    )?)
 }
