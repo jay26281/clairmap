@@ -54,7 +54,8 @@
   let inspectorError = $state<{ code: string; message: string; hint?: string } | null>(null);
   let reparseBusy = $state(false);
 
-  // 窗口宽度的断点（第 4.3 节）：≥ 1440 检视器并排；更窄时检视器盖在详情上；< 960 不会出现（最小窗口 960）。
+  // 窗口宽度的断点（第 4.3 节）：检视器打开时总是占自己的一栏、挤窄阅读区（走查发现盖在详情上会截掉正文）；
+  // ≥ 1440 三栏用宽一些的尺寸。< 960 不会出现（最小窗口 960）。
   const inspectorSide = $derived(width >= 1440);
   const filtered = $derived(
     Boolean(filters.kind || filters.status?.length || filters.type?.length || filters.source || filters.name),
@@ -200,7 +201,7 @@
 
 <svelte:window bind:innerWidth={width} />
 
-<div class="list-detail" class:has-doc={selected !== null} class:inspector-side={inspectorSide}>
+<div class="list-detail" class:with-inspector={selected !== null && app.inspectorOpen} class:inspector-side={inspectorSide}>
   <section class="list-pane">
     <div class="list-head">
       <h1>{t("docs.title")}{#if view === "docs" && list}<span class="count">{list.page.total}</span>{/if}</h1>

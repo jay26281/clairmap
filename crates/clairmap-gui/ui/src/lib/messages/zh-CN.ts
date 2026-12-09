@@ -464,4 +464,11 @@ export const zhCN = {
   "config.source.global": "已设置",
   "config.source.project": "项目层",
   "config.source.environment": "环境变量",
+  "settings.mask.saving": "正在切换…",
+  "settings.mask.on": "遮挡模式已开启。",
+  "settings.mask.off": "遮挡模式已关闭。",
+  "settings.mask.not.applied": "已写进全局配置，但生效值没有变：它仍由“{source}”一层决定（项目设置里强制打开，或设置了环境变量）。",
+  "settings.doctor.running": "正在自检（要试启动沙箱，约需十几秒到半分钟）…",
+  "activity.window.only": "“刚完成”只列本窗口发起的任务；命令行等其他入口做的导入见下面的批次记录。",
+  "activity.batches": "最近的导入批次（所有入口）",
 } as const;

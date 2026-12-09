@@ -6,7 +6,9 @@
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import { label, t, type MessageKey } from "../lib/i18n";
-  import { app, available, call, navigate, setMask, type SettingsSection } from "../lib/state.svelte";
+  import { untrack } from "svelte";
+
+  import { app, available, call, navigate, pushNotice, setMask, type SettingsSection } from "../lib/state.svelte";
 
   const SECTIONS: { id: SettingsSection; title: MessageKey; prefix?: string; requires: Parameters<typeof available>[0] }[] = [
     { id: "display", title: "settings.display", prefix: "display.", requires: "config.get" },
@@ -24,7 +26,11 @@
   let keys = $state<KeyPathInfo | null>(null);
   let version = $state<VersionInfo | null>(null);
   let error = $state<{ code: string; message: string; hint?: string } | null>(null);
-  let busy = $state(false);
+  /** 遮挡模式开关的结果：失败或没有生效时一定要说出来（安全相关的开关不能悄悄失败）。 */
+  let maskError = $state<{ code: string; message: string; hint?: string } | null>(null);
+  let maskBusy = $state(false);
+  /** 自检正在进行（约十几秒到半分钟，要试启动沙箱）。 */
+  let doctorBusy = $state(false);
 
   const prefix = $derived(SECTIONS.find((entry) => entry.id === section)?.prefix);
   const entries = $derived(
@@ -35,45 +41,59 @@
     if (available("config.list")) {
       const outcome = await call<ConfigList>("config.list", {});
       config = outcome.data ?? null;
-      error = outcome.ok ? null : (outcome.error ?? null);
+      if (!outcome.ok) {
+        error = outcome.error ?? null;
+      }
     }
   }
 
   async function runDoctor(): Promise<void> {
-    busy = true;
+    if (doctorBusy) {
+      return;
+    }
+    doctorBusy = true;
     const outcome = await call<DoctorReport>("doctor", {});
-    doctor = outcome.data ?? null;
+    // 有错误级发现时命令以 CHECK_FAILED 结束，结果照样在 data 里。
+    doctor = outcome.data ?? doctor;
     error = outcome.data ? null : (outcome.error ?? null);
-    busy = false;
+    doctorBusy = false;
   }
 
   async function toggleMask(): Promise<void> {
-    if (app.mask === null) {
+    if (app.mask === null || maskBusy) {
       return;
     }
-    busy = true;
-    const outcome = await setMask(!app.mask);
-    error = outcome.ok ? null : (outcome.error ?? null);
-    busy = false;
+    const wanted = !app.mask;
+    maskBusy = true;
+    maskError = null;
+    const outcome = await setMask(wanted);
+    if (!outcome.ok) {
+      maskError = outcome.error ?? { code: "INTERNAL", message: t("error.ipc") };
+    } else if (app.mask !== wanted) {
+      // 写进了全局配置，但生效值没变：项目层或环境变量仍然决定着它。
+      const source = outcome.data?.entry.source ?? "";
+      maskError = { code: "CONFLICT", message: t("settings.mask.not.applied", { source: label("config.source", source) }) };
+    } else {
+      pushNotice(wanted ? t("settings.mask.on") : t("settings.mask.off"), { sticky: false });
+    }
+    maskBusy = false;
     await loadConfig();
   }
 
+  // 切到某一分区时取它要的数据；只跟踪分区本身，取回来的结果不再触发（自检不会重复启动）。
   $effect(() => {
     const current = section;
-    if (current === "keys" && !keys) {
-      void call<KeyPathInfo>("key.path", {}).then((outcome) => (keys = outcome.data ?? null));
-    }
-    if (current === "about") {
-      if (!version) {
+    untrack(() => {
+      if (current === "keys" && !keys) {
+        void call<KeyPathInfo>("key.path", {}).then((outcome) => (keys = outcome.data ?? null));
+      }
+      if (current === "about" && !version) {
         void call<VersionInfo>("version", {}).then((outcome) => (version = outcome.data ?? null));
       }
-      if (!doctor && available("doctor")) {
+      if ((current === "about" || current === "sandbox") && !doctor && available("doctor")) {
         void runDoctor();
       }
-    }
-    if (current === "sandbox" && !doctor && available("doctor")) {
-      void runDoctor();
-    }
+    });
   });
 
   void loadConfig();
@@ -95,12 +115,16 @@
         <h2>{t("settings.mask")}</h2>
         <div class="muted">{t("settings.mask.hint")}</div>
         <label class="inline">
-          <input type="checkbox" checked={app.mask === true} disabled={app.mask === null || busy} onchange={toggleMask} />
-          <span>{app.mask ? t("config.on") : t("config.off")}</span>
+          <input type="checkbox" checked={app.mask === true} disabled={app.mask === null || maskBusy} onchange={toggleMask} />
+          <span>{maskBusy ? t("settings.mask.saving") : app.mask ? t("config.on") : t("config.off")}</span>
         </label>
+        <ErrorBox error={maskError} />
       </section>
     {/if}
 
+    {#if section === "sandbox" && !doctor && doctorBusy}
+      <div class="muted">{t("settings.doctor.running")}</div>
+    {/if}
     {#if section === "sandbox" && doctor?.sandbox}
       <section class="card">
         <h2>{t("settings.sandbox.level")}</h2>
@@ -143,8 +167,9 @@
         <section class="card">
           <div class="card-head">
             <h2>{t("settings.doctor")}</h2>
-            <button type="button" disabled={busy} onclick={runDoctor}>{t("settings.doctor.run")}</button>
+            <button type="button" disabled={doctorBusy} onclick={runDoctor}>{t("settings.doctor.run")}</button>
           </div>
+          {#if doctorBusy}<div class="muted">{t("settings.doctor.running")}</div>{/if}
           {#if doctor}
             <div>{t("settings.doctor.summary", { errors: doctor.summary.errors, warnings: doctor.summary.warnings, infos: doctor.summary.infos })}</div>
             {#each doctor.findings as finding}

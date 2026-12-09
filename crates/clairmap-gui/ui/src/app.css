@@ -460,7 +460,12 @@ button.primary kbd {
   position: relative;
 }
 
-.list-detail.inspector-side.has-doc {
+/* 检视器打开时占自己的一栏，阅读区随之变窄（不盖住正文）；窄窗口里三栏都收一些。 */
+.list-detail.with-inspector {
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr) 280px;
+}
+
+.list-detail.with-inspector.inspector-side {
   grid-template-columns: minmax(280px, 360px) minmax(0, 1fr) 320px;
 }
 
@@ -576,17 +581,6 @@ button.primary kbd {
   padding: 14px;
   border-left: 1px solid var(--line);
   background: var(--panel);
-}
-
-/* 窄于 1440：检视器盖在详情上。 */
-.list-detail:not(.inspector-side) .inspector {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 320px;
-  box-shadow: -4px 0 16px rgba(0, 0, 0, 0.12);
-  z-index: 5;
 }
 
 .inspector-tab {
