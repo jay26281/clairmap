@@ -15,6 +15,9 @@ use super::{literal, source, store};
 use store::{Progress, Target, Window};
 
 const WORK_PAGE: u32 = 16;
+const BATCH_ITEMS: usize = 64;
+const BATCH_BYTES: usize = 512 * 1024;
+const BATCH_TIME: Duration = Duration::from_millis(100);
 const RESERVE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Default)]
@@ -175,7 +178,7 @@ fn process(
         {
             note_text = None;
         }
-        let mut progress = target
+        let progress = target
             .progress
             .clone()
             .filter(|p| p.proof == proof)
@@ -183,6 +186,7 @@ fn process(
                 proof,
                 ..Progress::default()
             });
+        let start = progress.clone();
         let build = if target
             .progress
             .as_ref()
@@ -211,154 +215,228 @@ fn process(
                 Err(_) => return fail_target(op, task, &target, counts),
             }
         }
-        let field = if let Some((_, version, bytes)) = note_text
+        let batch = if let Some((_, version, bytes)) = note_text
             .as_ref()
             .filter(|_| target.channel == Channel::Note)
         {
-            if progress.slot == 1 {
-                None
-            } else {
-                let text = std::str::from_utf8(bytes).map_err(|_| SqlError::row_shape(0))?;
-                let mut windows = Vec::new();
-                stage(
-                    &mut windows,
-                    &mut progress,
-                    SearchField::NoteText,
-                    &version.note_id,
-                    &version.version_id,
-                    text,
+            let text = std::str::from_utf8(bytes).map_err(|_| SqlError::row_shape(0))?;
+            let mut batch = Batch::new(progress);
+            if batch.progress.slot == 1 {
+                batch.complete = true;
+            } else if !stop() {
+                let deadline = Instant::now() + BATCH_TIME;
+                batch.stage(
+                    target.channel,
+                    Field {
+                        field: SearchField::NoteText,
+                        source: &version.note_id,
+                        version: &version.version_id,
+                        text,
+                    },
+                    &|| stop() || Instant::now() >= deadline,
                 )?;
-                if progress.offset == 0 {
-                    progress.slot = 1;
-                }
-                if !save(
-                    session, op, task, &target, &build, &progress, &windows, false,
-                )? {
-                    counts.superseded += 1;
-                }
-                continue;
+                batch.complete = batch.progress.slot == 1;
             }
+            batch
         } else {
             match session
                 .db
-                .read(|view| source::next(view, &target, &mut progress))
+                .read(|view| prepare_fields(view, &target, progress, stop))
             {
-                Ok(source::Step::End) => None,
-                Ok(source::Step::Skip(next)) => {
-                    if !save(session, op, task, &target, &build, &next, &[], false)? {
-                        counts.superseded += 1;
-                    }
-                    continue;
-                }
-                Ok(source::Step::Field(field)) => Some(field),
+                Ok(batch) => batch,
                 Err(_) => return fail_target(op, task, &target, counts),
             }
         };
-        let Some(field) = field else {
-            if save(session, op, task, &target, &build, &progress, &[], true)? {
-                if progress.wrote {
-                    counts.indexed += 1;
-                } else {
-                    counts.empty += 1;
-                }
-            } else {
-                counts.superseded += 1;
-            }
+        if !batch.complete && batch.windows.is_empty() && stop() && start == batch.progress {
             return Ok(());
-        };
-        let mut windows = Vec::new();
-        stage(
-            &mut windows,
-            &mut progress,
-            field.field,
-            &field.id,
-            &field.version,
-            &field.text,
-        )?;
-        if progress.offset == 0 {
-            source::advance_field(target.channel, &mut progress);
         }
-        if !save(
-            session, op, task, &target, &build, &progress, &windows, false,
-        )? {
-            counts.superseded += 1;
+        match save(session, op, task, &target, &build, &batch)? {
+            Saved::Published if batch.progress.wrote => {
+                counts.indexed += 1;
+                return Ok(());
+            }
+            Saved::Published => {
+                counts.empty += 1;
+                return Ok(());
+            }
+            Saved::Superseded => counts.superseded += 1,
+            Saved::Pending => {}
         }
     }
     Ok(()) // 长操作收尾会把没有结清的尝试退回；下次用目标和来源证明续建。
 }
 
-fn stage<'a>(
-    windows: &mut Vec<Window<'a>>,
-    progress: &mut Progress,
+struct Field<'a> {
     field: SearchField,
-    id: &'a str,
+    source: &'a str,
     version: &'a str,
     text: &'a str,
-) -> Result<(), SqlError> {
-    let mut bytes = 0;
-    let start = Instant::now();
-    while windows.len() < 64 && start.elapsed() < Duration::from_millis(100) {
-        let text_left = text
-            .get(progress.offset..)
-            .ok_or_else(|| SqlError::row_shape(0))?;
-        if text_left.is_empty() {
-            progress.offset = 0;
-            return Ok(());
-        }
-        let (end, next) = literal::window(text_left);
-        let slice = &text_left[..end];
-        let tokens = literal::encode(slice);
-        let note = (field == SearchField::NoteText).then_some(slice);
-        bytes += tokens.len() + note.map_or(0, str::len);
-        if bytes > 512 * 1024 {
-            return Ok(());
-        }
-        windows.push(Window {
-            field,
-            source: id,
-            version,
-            ordinal: progress.ordinal,
-            start: progress.offset,
-            end: progress.offset + end,
-            note,
-            tokens,
-        });
-        progress.wrote = true;
-        if let Some(next) = next {
-            progress.offset += next;
-        } else {
-            progress.offset = 0;
-            return Ok(());
-        }
-    }
-    Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+struct Batch {
+    windows: Vec<(Progress, Window)>,
+    progress: Progress,
+    bytes: usize,
+    complete: bool,
+    steps: usize,
+    byte_limited: bool,
+}
+
+impl Batch {
+    fn new(progress: Progress) -> Self {
+        Self {
+            windows: Vec::new(),
+            progress,
+            bytes: 0,
+            complete: false,
+            steps: 0,
+            byte_limited: false,
+        }
+    }
+
+    fn full(&self, stop: &impl Fn() -> bool) -> bool {
+        self.byte_limited || self.steps >= BATCH_ITEMS || stop()
+    }
+
+    /// 整个字段可以跨批；每个窗口保留精确的续写游标，写锁下提前让出时不会跳过后面的字段。
+    fn stage(
+        &mut self,
+        channel: Channel,
+        field: Field<'_>,
+        stop: &impl Fn() -> bool,
+    ) -> Result<(), SqlError> {
+        loop {
+            let left = field
+                .text
+                .get(self.progress.offset..)
+                .ok_or_else(|| SqlError::row_shape(0))?;
+            if left.is_empty() {
+                self.advance(channel);
+                return Ok(());
+            }
+            let (end, next) = literal::window(left);
+            let slice = &left[..end];
+            let tokens = literal::encode(slice);
+            let note = (field.field == SearchField::NoteText).then_some(slice);
+            let bytes = tokens.len() + note.map_or(0, str::len);
+            if self.bytes + bytes > BATCH_BYTES {
+                // 保留此字段待续；不改变该窗的偏移。标记为满，避免在本批再次尝试。
+                self.byte_limited = true;
+                return Ok(());
+            }
+            self.bytes += bytes;
+            self.windows.push((
+                self.progress.clone(),
+                Window {
+                    field: field.field,
+                    source: field.source.to_string(),
+                    version: field.version.to_string(),
+                    ordinal: self.progress.ordinal,
+                    start: self.progress.offset,
+                    end: self.progress.offset + end,
+                    note: note.map(str::to_owned),
+                    tokens,
+                },
+            ));
+            self.progress.wrote = true;
+            if let Some(next) = next {
+                self.progress.offset += next;
+                self.steps += 1;
+                if self.full(stop) {
+                    return Ok(());
+                }
+            } else {
+                self.advance(channel);
+                return Ok(());
+            }
+        }
+    }
+
+    fn advance(&mut self, channel: Channel) {
+        if channel == Channel::Note {
+            self.progress.slot = 1;
+            self.progress.offset = 0;
+        } else {
+            source::advance_field(channel, &mut self.progress);
+        }
+        self.steps += 1;
+    }
+
+    fn write_progress(&self, inserted: usize) -> (&Progress, bool) {
+        self.windows
+            .get(inserted)
+            .map_or((&self.progress, self.complete), |(next, _)| (next, false))
+    }
+}
+
+fn prepare_fields(
+    view: &crate::infra::db::Query<'_>,
+    target: &Target,
+    progress: Progress,
+    stop: &impl Fn() -> bool,
+) -> Result<Batch, SqlError> {
+    let mut batch = Batch::new(progress);
+    let deadline = Instant::now() + BATCH_TIME;
+    let yield_batch = || stop() || Instant::now() >= deadline;
+    // 进程被调度器挂起也给首个字段一次机会；否则反复抢不到 100 ms 时间片会毫无进展。
+    while !stop() && (batch.steps == 0 || !batch.full(&yield_batch)) {
+        let checkpoint = batch.progress.clone();
+        match source::next(view, target, &mut batch.progress)? {
+            source::Step::End => {
+                batch.complete = true;
+                break;
+            }
+            source::Step::Skip(next) => {
+                batch.progress = next;
+                batch.steps += 1;
+            }
+            source::Step::Field(field) => {
+                let first = batch.windows.len();
+                batch.stage(
+                    target.channel,
+                    Field {
+                        field: field.field,
+                        source: &field.id,
+                        version: &field.version,
+                        text: &field.text,
+                    },
+                    &yield_batch,
+                )?;
+                if let Some((resume, _)) = batch.windows.get_mut(first) {
+                    *resume = checkpoint;
+                } else if batch.byte_limited {
+                    batch.progress = checkpoint;
+                }
+            }
+        }
+    }
+    Ok(batch)
+}
+
+#[derive(PartialEq, Eq)]
+enum Saved {
+    Pending,
+    Published,
+    Superseded,
+}
+
 fn save(
     session: &ProjectSession,
     op: &OpHandle<'_>,
     task: &Claimed,
     target: &Target,
     build: &str,
-    progress: &Progress,
-    windows: &[Window<'_>],
-    publish: bool,
-) -> Result<bool, DbError> {
-    if !windows.is_empty() {
-        let bytes: u64 = windows
-            .iter()
-            .map(|w| (w.tokens.len() + w.note.map_or(0, str::len)) as u64)
-            .sum();
-        // 可用空间已经扣除仍在磁盘上的旧页与 WAL，另外预留新页、WAL 和检查点余量。
-        if clairmap_platform::source::free_space(&session.dir).unwrap_or(0)
-            < RESERVE_BYTES + bytes * 4
-        {
-            return Err(DbError::InvalidOptions("索引空间不足"));
-        }
+    batch: &Batch,
+) -> Result<Saved, DbError> {
+    // 可用空间已经扣除仍在磁盘上的旧页与 WAL；再预留新页、WAL 和检查点余量。
+    if !batch.windows.is_empty()
+        && clairmap_platform::source::free_space(&session.dir).unwrap_or(0)
+            < RESERVE_BYTES + batch.bytes as u64 * 4
+    {
+        return Err(DbError::InvalidOptions("索引空间不足"));
     }
     Ok(op.write(|tx| {
-        let deadline = Instant::now() + Duration::from_millis(100);
+        let deadline = Instant::now() + BATCH_TIME;
         let view = tx.query_view();
         if !jobs::owns_attempt(&view, task)?
             || !store::target(&view, task)?.is_some_and(|t| {
@@ -367,40 +445,35 @@ fn save(
                     && t.progress == target.progress
                     && t.build == target.build
             })
+            || source::proof(&view, target)? != batch.progress.proof
         {
-            return Ok(false);
+            return Ok(Saved::Superseded);
         }
-        if source::proof(&view, target)? != progress.proof {
-            return Ok(false);
-        }
-        let mut resume = progress.clone();
-        for (i, window) in windows.iter().enumerate() {
-            // 不撤掉本批已完成的窗：提交与下一窗起点成对保存，可从该起点继续。
-            if i > 0 && Instant::now() >= deadline {
-                resume.offset = window.start;
-                resume.wrote = true;
-                if target.channel != Channel::Note && progress.offset == 0 {
-                    resume.slot = (progress.slot + source::slots(target.channel) - 1)
-                        % source::slots(target.channel);
-                } else if target.channel == Channel::Note {
-                    resume.slot = 0;
-                }
+        let mut inserted = 0;
+        for (_, window) in &batch.windows {
+            if inserted > 0 && Instant::now() >= deadline {
                 break;
             }
             store::insert(tx, target, build, window)?;
+            inserted += 1;
         }
+        let (progress, publish) = batch.write_progress(inserted);
         store::update(
             tx,
             target,
             Some(build),
-            (!publish).then_some(&resume),
+            (!publish).then_some(progress),
             if publish { "published" } else { "pending" },
         )?;
         if publish {
             store::handoff(tx, target, task)?;
             store::settle(tx, task, false)?;
         }
-        Ok::<_, SqlError>(true)
+        Ok::<_, SqlError>(if publish {
+            Saved::Published
+        } else {
+            Saved::Pending
+        })
     })?)
 }
 
@@ -429,4 +502,65 @@ fn fail_target(
         counts.superseded += 1;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sch_001_search_batch_groups_small_fields_and_resumes_at_first_unwritten_window() {
+        let fields = [
+            (SearchField::FileName, "索引合成文件"),
+            (SearchField::Source, "索引合成来源"),
+            (SearchField::OriginUrl, "索引合成地址"),
+        ];
+        let mut batch = Batch::new(Progress::default());
+        for (kind, text) in fields {
+            batch
+                .stage(
+                    Channel::Metadata,
+                    Field {
+                        field: kind,
+                        source: "fixture",
+                        version: "",
+                        text,
+                    },
+                    &|| false,
+                )
+                .unwrap();
+        }
+        batch.complete = true;
+        assert_eq!(batch.windows.len(), 3);
+        let (resume, publish) = batch.write_progress(1);
+        assert!(!publish);
+        assert_eq!((resume.slot, resume.offset, resume.wrote), (1, 0, true));
+        let (end, publish) = batch.write_progress(3);
+        assert!(publish);
+        assert_eq!(end.slot, 3);
+    }
+
+    #[test]
+    fn sch_001_search_batch_byte_limit_keeps_the_first_unwritten_note_window() {
+        let text = "索".repeat(100_000);
+        let field = || Field {
+            field: SearchField::NoteText,
+            source: "fixture",
+            version: "v1",
+            text: &text,
+        };
+        let mut batch = Batch::new(Progress::default());
+        // 直接填到只剩一窗，避免让测试依赖本机在 100 ms 内能编码多少字节。
+        batch.bytes = BATCH_BYTES - 100_000;
+        batch.stage(Channel::Note, field(), &|| false).unwrap();
+        assert_eq!(batch.windows.len(), 1);
+        assert!(batch.byte_limited);
+        let (resume, publish) = batch.write_progress(1);
+        assert!(!publish);
+        assert!(resume.offset > 0);
+        let offset = resume.offset;
+        let mut next = Batch::new(resume.clone());
+        next.stage(Channel::Note, field(), &|| true).unwrap();
+        assert_eq!(next.windows[0].1.start, offset);
+    }
 }

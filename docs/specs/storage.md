@@ -30,19 +30,19 @@
 
 ## 2. 打开序列
 
-`Db::open` 的固定序列（细节与理由见 ADR-0029 第 3 条与 `infra/db/open.rs` 的文档）。写连接与读连接都走第 1–6 步，之后各自配置：
+`Db::open` 的固定序列（细节与理由见 ADR-0029 第 3 条与 `infra/db/open.rs` 的文档）。进程首次打开文件库之前，先用一个内存连接完成 SQLCipher 的进程级初始化；同时到达的线程等待同一结果。探针检查 `cipher_version` 非空，并确认初始化末尾注册的 SQLCipher 函数可编译，不执行该函数，不接触库文件或密钥。之后写连接与读连接各自走第 1–6 步，再分别配置：
 
 1. 关闭 SQLCipher 自己写到 stderr 的日志；`PRAGMA cipher_memory_security = ON` 并读回为 1（锁页并在释放前清零；不为导入吞吐关闭，D35）；
 2. `PRAGMA key = "x'<64 位十六进制>'"`：十六进制文本与拼好的 SQL 放在 `Zeroizing` 里，用后清零，不进日志与错误信息，不进语句缓存；
 3. `PRAGMA temp_store = MEMORY` 并读回为 2（临时表与排序不落盘）；
 4. `PRAGMA recursive_triggers = ON` 并读回为 1：`REPLACE` 冲突解决删除旧行时也要触发 `DELETE` 触发器，审计表的“只追加”才挡得住 `INSERT OR REPLACE`（log-events.md 第 4.4 节）；
 5. 读 `sqlite_master` 验证密钥；
-6. 引擎检查：SQLite ≥ 3.37（STRICT 表），`cipher_version` 非空（否则链接的不是 SQLCipher，会建出未加密的库，拒绝）；连接开启 `SQLITE_DBCONFIG_DEFENSIVE`（`writable_schema` 与影子表写入失效，授权回调之外的又一层）；
+6. 版本检查：SQLite ≥ 3.37（STRICT 表）；连接开启 `SQLITE_DBCONFIG_DEFENSIVE`（`writable_schema` 与影子表写入失效，授权回调之外的又一层）；
 7. 写连接：`PRAGMA journal_mode = WAL` 并读回为 `wal`（并发首启时对“数据库忙”重试），`journal_size_limit`（见第 1 节）、`synchronous = FULL`、`foreign_keys = ON`；global.db 再开 `secure_delete`（由打开参数控制，ADR-0027 第 10 条）。读连接：以只读方式打开，确认已是 WAL，再设 `query_only = ON`；
 8. 装上**授权回调**（第 5.2 节）：此后连接上的每条语句都在编译时按角色授权。打开序列自己的语句在装上之前执行，不受影响；
 9. 校验库的身份（`sys_meta`），执行迁移（第 6 节），打开读连接，做长操作的启动恢复（第 5.4 节）。
 
-**失败的归类（DB-06）：** 任何一步失败都拒绝打开，错误只含库文件路径，不含密钥与 SQL。
+**失败的归类（DB-06）：** 任何一步失败都拒绝打开，诊断只含库文件路径、固定文字与可用的结果码，不含密钥与 SQL。
 
 | 错误 | 原因 | 用户该做什么 |
 |---|---|---|
@@ -51,8 +51,9 @@
 | `CannotOpen` | 无法打开或创建数据库文件（路径、权限） | 检查路径与权限 |
 | `Storage` | 磁盘读写出错、磁盘已满、介质只读、无法启用 WAL（文件系统不支持共享内存文件） | 检查磁盘与权限；不需要恢复备份 |
 | `CipherUnavailable`、`SqliteTooOld` | 链接的不是 SQLCipher、SQLite 版本过低 | 程序构建问题 |
+| `OpenEngine` | SQLCipher 进程级初始化失败、安装密钥时返回 `SQLITE_ERROR`，或打开序列遇到 `SQLITE_AUTH` | 重新启动程序后重试；这不是文件损坏或密钥不匹配的证据 |
 
-没见过的失败保守地归为 `Integrity`。`doctor` 据此给修复建议：只有 `Integrity` 才建议核对密钥目录与从备份恢复，`Busy` 建议稍后重试，`Storage` 与 `CannotOpen` 建议检查磁盘与权限。不启用 rusqlite 的 `trace`、`log` 特性，不注册会回调 SQL 内容的钩子（授权回调只看到动作与对象名）。
+没见过的失败保守地归为 `Integrity`。`doctor` 区分完整性失败与无法读取全局库：`Integrity` 建议核对密钥目录与备份，`Busy` 建议稍后重试，`Storage` 与 `CannotOpen` 建议检查磁盘与权限。不启用 rusqlite 的 `trace`、`log` 特性，不注册会回调 SQL 内容的钩子（授权回调只看到动作与对象名）。
 
 ## 3. 表约定
 
@@ -150,7 +151,7 @@ db.read(|q: &Query| -> Result<T, SqlError>) -> Result<T, DbError>
 
 1. **授权回调**（`infra/db/authorizer.rs`，真正的保证）：连接上装有 SQLite 的授权回调，SQLite 在**编译**每条语句时按解析后的动作授权，与文本怎么写无关（前导分号、注释、多语句都绕不过）；被拒绝的语句编译失败，其中的 `PRAGMA` 不会生效，错误分类为 `Misuse`。
    - 写连接（业务语句）：只放行查询与 `INSERT` / `UPDATE` / `DELETE`；事务控制、保存点、`ATTACH` / `DETACH`、`PRAGMA`、全部 DDL、虚拟表一律拒绝；`sqlite_` 开头的系统表不得写入；`load_extension`、`sqlcipher_export` 不得调用。例外只有 FTS5 内部会编译的 `PRAGMA data_version`（只读一个计数器）。`REPLACE` 与 `UPSERT` 属于 `INSERT`，放行，审计表由触发器挡住（log-events.md 第 4.4 节）。
-   - 数据库层自己需要的语句在**特权范围**里编译：打开序列、检查点与事务控制放行全部（`internal`）；迁移脚本只额外放行 DDL（含 FTS5 虚拟表，不含其他虚拟表与临时对象）、建表时对 `sqlite_master` 的写入与只读的检查类 `PRAGMA`（`migration`）。范围是线程局部的，只包住一条语句或一段迁移脚本的编译，不包住业务闭包；构造函数只对 `infra::db` 可见，业务模块无法进入。
+   - 数据库层自己需要的语句在**特权范围**里编译：打开序列、检查点与事务控制放行全部（`internal`）；迁移脚本只额外放行 DDL（含 FTS5 虚拟表，不含其他虚拟表与临时对象）、建表时对 `sqlite_master` 的写入与只读的检查类 `PRAGMA`（`migration`）。范围是线程局部的，覆盖内部语句或迁移脚本的编译与执行（包括 SQLite 在 `sqlite3_step` 中的自动重编译），不包住业务闭包；构造函数只对 `infra::db` 可见，业务模块无法进入。
    - `VACUUM` 没有对应的授权动作：由文本守卫拒绝，写事务里本来也不能 `VACUUM`。
 2. **文本守卫**（`sql.rs`）：在交给 SQLite 之前，跳过空白、SQL 注释与前导的 `;`（空语句），取第一个关键字，并**拒绝多于一条语句的文本**（引号、方括号与注释里的 `;` 不算），所以被拒绝的文本根本不会被编译。它提供更好懂的错误信息，也是授权回调之外的第二层。
 
@@ -346,7 +347,18 @@ L 类：本机状态，不带五列元数据，不同步、不随项目导出。
 - 事实提交同事务登记文档输入版本和待办；覆盖检查至少含当前 IR、各生产分区、规则与仲裁版本及两层截断。按版本比较后原子发布实体、关系、待办水位及审计日志；过期行仅作历史，不冒充当前命中。旧库不在迁移事务重算或扫描明文，用户显式启动分批回填；新正常抽取自动推进。
 - 接口 PR 在 `sch` 之后追加 `ers`@1 与 `grf`@1，保留旧迁移及冻结种子；迁移不重算图谱。`grf`@1 在迁移事务里只探测是否有提及：无提及就登记代次 0、已发布的空图（`current`），有提及才登记 `backfill_required`。发布接线前若代次 0 的空图之后首次抽取出现提及，读侧按未回填报告，不写库。`published_generation`、`published_ruleset` 与 `published_extract_task` 是与已发布输入一起更新的读侧校验列；证据的 SQL 载荷修订包含打包 HLC 和（如有）客户端。写入、签名、待办消费及回填接线属实现 PR。
 
-### 6.3.9 `llm` 的表头模板（project.db，ADR-0042 D117）
+### 6.3.9 切片 10b 的资料生命周期与项目间转移（ADR-0048 D165，尚未实现）
+
+| 库／属主 | 表与用途 |
+|---|---|
+| 项目库 `ing`（第一批） | `ing_doc_lifecycle` 和 `ing_gc_pending`（L）：按全文档 ID 记录当前、仅历史或删除的本机栅栏，按全对象 ID 记录回收阶段与操作 ID。权威事实仍为活 `ing` 出处和 `nte` 版本。必要时用 `ing_child_suppression`（S，五列）记录显式移除的稳定子件边；若已有出处墓碑足以无歧义重建，则不另建表。旧成员名、同名序号不能猜填。 |
+| 项目库 `nte`（第一批如需） | 沿用 `nte_note`／`nte_note_version`（S），按活版本的 `(created_hlc, created_by, version_id)` 选当前；不加可变当前指针。哈希通过 `ing` 的公开接口读取不可变内容事实；只在分页压测需要时追加复合索引。 |
+| 全局库 `prj`（第二批） | `prj_transfer`／`prj_transfer_item`（L）：按操作、项目与项记录阶段、冻结的选择／版本、重试用分配 ID、计数和固定类别；不存正文、路径、未加密绑定的内容哈希、口令及原值。 |
+| 项目库 `ing`（第二批） | `ing_transfer_receipt`（L）：按 `(op_id,item_id,role)` 证明目标提交或源退出，与事实和项目审计同事务。需要时 `ing_transfer_pin`（L）从源退出事务记录恢复所需对象，GC 按对象 ID 校验。 |
+
+事务内各模块通过公开接缝登记派生失效和写回栅栏，复用既有任务代次、索引目标与图谱投影标识；不预占其他模块的迁移版本。两批均按实际合并顺序接续迁移数组和升级冻结点，独占顺序为 9b → M2 第二包 b → 10b。升级只改结构与必要状态，不扫描旧明文、不自动触发解析或建索引；接入前须挡住已打开旧库且不认栅栏的写进程。跨库不用外键或 `ATTACH`，L 类转移状态不进同步与逻辑项目导出。
+
+### 6.3.10 `llm` 的表头模板（project.db，ADR-0042 D117）
 
 | 表 | 类别 | 同步 | 内容 |
 |---|---|---|---|
@@ -408,9 +420,11 @@ global.db 的模块集合是 `sys`、`aud`、`prj`（第 6.3.1 节）、`ext`（
 
 ## 7. 错误
 
-`DbError` 的分类：`Integrity`（打不开：密钥错、文件坏、安全设置读回不符，不区分）、`CannotOpen`、`Busy`（库被占用，暂时的：写事务等不到写锁、取 HLC 或提交超时、读连接打不开、迁移前备份等不到检查点或写锁，一律是它，不会以 `Sql(Busy)` 的形式出现；调用方可以稍后重试，导入的做法见 ingest.md 第 8.2 节）、`Storage`（磁盘、权限、WAL 不可用）、`OpNotOpen`（长操作的登记已不存在）、`CipherUnavailable`、`SqliteTooOld`、`WrongDatabase`、`Migration(…)`、`Sql(…)`、`Audit(…)`、`Hlc(…)`、`Io`、`InvalidOptions`（打开失败的归类见第 2 节）。`SqlError` 只有约束冲突带说明文本（表名、列名或触发器里写死的文字），被授权回调拒绝的语句分类为 `Misuse`，其余只给分类与结果码。不影响使用的问题（读不了的操作锁文件等）是 `DbWarning`，不是错误；严格的存活判断（`Db::live_op_targets`，续导、归档、删除用）读不了锁文件是 `DbError::Io`，展示用的宽松判断（`Db::live_op_targets_lenient`，批次列表与报告用）把读不了锁文件的批次标为 `unknown`，其余照常。所有错误的文字都不含密钥、SQL 参数或行内容（SEC-006、LOG-004）。
+`DbError` 的分类：`Integrity`（打不开：密钥错、文件坏、安全设置读回不符，不区分）、`CannotOpen`、`Busy`（库被占用，暂时的：写事务等不到写锁、取 HLC 或提交超时、读连接打不开、迁移前备份等不到检查点或写锁，一律是它，不会以 `Sql(Busy)` 的形式出现；调用方可以稍后重试，导入的做法见 ingest.md 第 8.2 节）、`Storage`（磁盘、权限、WAL 不可用）、`OpenEngine`（打开序列中的引擎错误）、`OpNotOpen`（长操作的登记已不存在）、`CipherUnavailable`、`SqliteTooOld`、`WrongDatabase`、`Migration(…)`、`Sql(…)`、`Audit(…)`、`Hlc(…)`、`Io`、`InvalidOptions`（打开失败的归类见第 2 节）。`SqlError` 只有约束冲突带说明文本（表名、列名或触发器里写死的文字），被授权回调拒绝的语句分类为 `Misuse`，其余只给分类与结果码。不影响使用的问题（读不了的操作锁文件等）是 `DbWarning`，不是错误；严格的存活判断（`Db::live_op_targets`，续导、归档、删除用）读不了锁文件是 `DbError::Io`，展示用的宽松判断（`Db::live_op_targets_lenient`，批次列表与报告用）把读不了锁文件的批次标为 `unknown`，其余照常。所有错误的文字都不含密钥、SQL 参数或行内容（SEC-006、LOG-004）。
 
 ## 8. 测试
+
+- `runtime/tests.rs` 的冷启动测试在新进程里并行初始化八套独立数据目录，并核对各自的全局审计链（SEC-005）。
 
 - 数据库层的集成测试在 `crates/clairmap-core/src/infra/db/tests/`：用真实的 `SqlAuditor`（`modules::audit`）和测试用的 `FlakyAuditor`（`modules/audit/test_support.rs`，可在测试中途让审计追加失败），并用一个只在测试里存在的业务模块 `tst`（一张 S 类表）。数据库层的测试代码可以把任意 SQL 交给 SQL 守卫，不受 `cargo xtask arch` 的 R1、R2、R5 约束；事务控制只在 `infra/db` 里出现（R6）。
   - SEC-005：`.db` 与 `-wal` 中检索不到已知明文（含中文）、文件头不是标准 SQLite 魔数、错误密钥与损坏文件得到同样的错误、打开失败的各类错误分别归类、`temp_store`、`recursive_triggers`、`journal_size_limit` 读回、WAL 与 `query_only`、`integrity_check` 与 `cipher_integrity_check`、库的身份校验；关闭后 `-wal` 不存在或为空且只复制主库文件仍得到完整的库，`checkpoint_truncate` 清空 WAL、读者占着时返回 `Busy`（DB-01，SEC-011）。
