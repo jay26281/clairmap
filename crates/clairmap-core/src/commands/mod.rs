@@ -357,6 +357,10 @@ pub struct CommandSpec {
     pub overview: Option<u8>,
     /// 显式指定的 MCP 工具名（MCP-002）；缺省按规则派生。
     pub mcp_name: Option<&'static str>,
+    /// 命令体要一个口令（ADR-0043 D136）：口令不进参数（红线 8、LLM-001），由适配层用自己的安全输入读到后经
+    /// [`Engine::run_command_with_password`](crate::Engine::run_command_with_password) 交给核心（CLI 是终端无回显或
+    /// `--stdin`，界面是安全输入框）。适配层据此决定要不要先问口令，不按命令名特判。
+    pub password_input: bool,
     /// 执行者。
     pub handler: Handler,
 }
@@ -429,6 +433,7 @@ impl CommandSpec {
             next_steps: None,
             overview: None,
             mcp_name: None,
+            password_input: false,
             handler,
         }
     }
@@ -493,6 +498,12 @@ impl CommandSpec {
 
     fn overview(mut self, rank: u8) -> Self {
         self.overview = Some(rank);
+        self
+    }
+
+    /// 标为要一个口令（见字段 [`CommandSpec::password_input`]）。
+    fn password_input(mut self) -> Self {
+        self.password_input = true;
         self
     }
 
@@ -1855,7 +1866,7 @@ mod tests {
                 .iter()
                 .filter(|spec| spec.name.starts_with("project."))
                 .count(),
-            10
+            11
         );
         assert_eq!(
             registry()

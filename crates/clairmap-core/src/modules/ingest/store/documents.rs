@@ -139,7 +139,159 @@ pub(crate) fn find_object(
     )
 }
 
+/// `doc list` 的筛选与排序（ADR-0043 D136）。筛选都按文档的首次出处（与摘要里的文件名、来源、方式同一行）判断。
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct DocQuery<'a> {
+    /// 只看在这个批次里有出处的文档。
+    pub(crate) batch: Option<&'a str>,
+    /// `Some(true)` 只看随手记，`Some(false)` 只看文件。
+    pub(crate) notes: Option<bool>,
+    /// 扩展名（小写、不带点；空串表示没有扩展名），取并集；空表示不限。
+    pub(crate) types: &'a [String],
+    /// 首次来源（用户填的，没有时取下载地址）包含这段文字，不分大小写。
+    pub(crate) source: Option<&'a str>,
+    /// 首次文件名包含这段文字，不分大小写。
+    pub(crate) name: Option<&'a str>,
+    /// 排序键。
+    pub(crate) sort: DocOrder,
+    /// 倒序。
+    pub(crate) desc: bool,
+}
+
+/// `doc list` 的排序键。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum DocOrder {
+    #[default]
+    Imported,
+    Name,
+    Size,
+    Type,
+}
+
+/// 首次出处的扩展名（小写，不带点；没有文件名或文件名里没有点时为空串）。`rtrim(名, 去掉点的名)` 从右边削掉不是点的字符，
+/// 剩下到最后一个点为止的前缀，它后面就是扩展名。
+const EXT_SQL: &str = "CASE WHEN p.file_name IS NULL OR instr(p.file_name, '.') = 0 THEN '' \
+     ELSE lower(substr(p.file_name, length(rtrim(p.file_name, replace(p.file_name, '.', ''))) + 1)) END";
+
+/// 每份文档的首次出处（顺序同 `provenance::first_provenance`），左连接：没有出处的文档也列出（这时按“文件”算）。
+const FIRST_JOIN: &str = "LEFT JOIN ing_provenance p ON p.provenance_id = \
+     (SELECT q.provenance_id FROM ing_provenance q WHERE q.document_id = d.document_id AND q.deleted = 0 \
+      ORDER BY q.created_hlc, q.created_by, q.ordinal, q.provenance_id LIMIT 1)";
+
+/// 追加一个参数，返回它的占位符（`?n`）。
+fn push<'a>(params: &mut Vec<Param<'a>>, value: Param<'a>) -> String {
+    params.push(value);
+    format!("?{}", params.len())
+}
+
+/// 拼出 `FROM … WHERE …` 与参数。参数都按位置绑定，筛选文字不进 SQL 文本。
+fn query_clause<'a>(query: &DocQuery<'a>) -> (String, Vec<Param<'a>>) {
+    let mut sql = format!("FROM ing_document d {FIRST_JOIN} WHERE d.deleted = 0");
+    let mut params: Vec<Param<'a>> = Vec::new();
+    if let Some(batch) = query.batch {
+        let at = push(&mut params, Param::from(batch));
+        sql.push_str(&format!(
+            " AND EXISTS (SELECT 1 FROM ing_provenance b WHERE b.document_id = d.document_id \
+             AND b.batch_id = {at} AND b.deleted = 0)"
+        ));
+    }
+    match query.notes {
+        Some(true) => sql.push_str(" AND p.method = 'note'"),
+        Some(false) => sql.push_str(" AND (p.method IS NULL OR p.method <> 'note')"),
+        None => {}
+    }
+    if !query.types.is_empty() {
+        let places: Vec<String> = query
+            .types
+            .iter()
+            .map(|ext| push(&mut params, Param::from(ext)))
+            .collect();
+        sql.push_str(&format!(" AND ({EXT_SQL}) IN ({})", places.join(", ")));
+    }
+    if let Some(source) = query.source {
+        let at = push(&mut params, Param::from(source));
+        sql.push_str(&format!(
+            " AND instr(lower(COALESCE(p.source, p.origin_url)), lower({at})) > 0"
+        ));
+    }
+    if let Some(name) = query.name {
+        let at = push(&mut params, Param::from(name));
+        sql.push_str(&format!(" AND instr(lower(p.file_name), lower({at})) > 0"));
+    }
+    (sql, params)
+}
+
+/// 排序子句：先按键，键相同的按首次入库时间与文档 ID（翻页稳定），方向一致。
+fn order_clause(query: &DocQuery<'_>) -> String {
+    let dir = if query.desc { "DESC" } else { "ASC" };
+    let key = match query.sort {
+        DocOrder::Imported => String::new(),
+        DocOrder::Name => format!("lower(p.file_name) {dir}, "),
+        DocOrder::Size => format!("d.size {dir}, "),
+        DocOrder::Type => format!("({EXT_SQL}) {dir}, lower(p.file_name) {dir}, "),
+    };
+    format!("ORDER BY {key}d.created_hlc {dir}, d.document_id {dir}")
+}
+
+/// 按筛选与排序列出一页文档（ADR-0043 D136）。
+pub(crate) fn query_documents(
+    view: &Query<'_>,
+    query: &DocQuery<'_>,
+    limit: u32,
+    offset: u32,
+) -> Result<Vec<DocumentRow>, SqlError> {
+    let (from, mut params) = query_clause(query);
+    params.push(Param::from(limit));
+    let at_limit = params.len();
+    params.push(Param::from(offset));
+    let at_offset = params.len();
+    let sql = format!(
+        "SELECT d.document_id, d.object_id, d.sha256, d.size, d.created_by, d.created_hlc {from} {} \
+         LIMIT ?{at_limit} OFFSET ?{at_offset}",
+        order_clause(query)
+    );
+    view.query_all(&sql, &params, document_from_row)
+}
+
+/// 按筛选与排序列出全部匹配文档的 ID（不分页）：命令层再按别的模块给的条件（解析状态）过滤后自己分页。
+pub(crate) fn query_document_ids(
+    view: &Query<'_>,
+    query: &DocQuery<'_>,
+) -> Result<Vec<String>, SqlError> {
+    let (from, params) = query_clause(query);
+    let sql = format!("SELECT d.document_id {from} {}", order_clause(query));
+    view.query_all(&sql, &params, |row| row.get_text(0))
+}
+
+/// 符合筛选的文档数。
+pub(crate) fn count_query_documents(
+    view: &Query<'_>,
+    query: &DocQuery<'_>,
+) -> Result<u64, SqlError> {
+    let (from, params) = query_clause(query);
+    Ok(to_u64(
+        view.query_i64(&format!("SELECT count(*) {from}"), &params)?,
+    ))
+}
+
+/// 项目统计用（D136）：文件数、随手记数与明文大小之和。随手记按首次出处的方式判断，同 [`DocQuery::notes`]。
+pub(crate) fn document_totals(view: &Query<'_>) -> Result<(u64, u64, u64), SqlError> {
+    view.query_row(
+        &format!(
+            "SELECT count(*), COALESCE(sum(p.method = 'note'), 0), COALESCE(sum(d.size), 0) \
+             FROM ing_document d {FIRST_JOIN} WHERE d.deleted = 0"
+        ),
+        &[],
+        |row| {
+            let total = to_u64(row.get_i64(0)?);
+            let notes = to_u64(row.get_i64(1)?);
+            Ok((total.saturating_sub(notes), notes, to_u64(row.get_i64(2)?)))
+        },
+    )
+}
+
 /// 文档列表，按（登记时间，文档 ID）升序。给了 `batch` 就只列在这个批次里有出处的文档。
+#[cfg(test)]
 pub(crate) fn list_documents(
     view: &Query<'_>,
     batch: Option<&str>,
@@ -168,6 +320,7 @@ pub(crate) fn list_documents(
 }
 
 /// 文档总数；给了 `batch` 就只数在这个批次里有出处的文档。
+#[cfg(test)]
 pub(crate) fn count_documents(view: &Query<'_>, batch: Option<&str>) -> Result<u64, SqlError> {
     let count = match batch {
         None => view.query_i64("SELECT count(*) FROM ing_document WHERE deleted = 0", &[])?,

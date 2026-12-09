@@ -709,6 +709,7 @@ fn arc_007_project_commands_are_registered_with_scope_effect_and_confirmation() 
         "project.create",
         "project.list",
         "project.show",
+        "project.stats",
         "project.use",
         "project.set",
         "project.archive",
@@ -729,6 +730,7 @@ fn arc_007_project_commands_are_registered_with_scope_effect_and_confirmation() 
         scoped,
         [
             "project.show",
+            "project.stats",
             "project.set",
             "project.archive",
             "project.unarchive",

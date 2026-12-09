@@ -1517,3 +1517,164 @@ fn ing_004_doc_list_for_the_batch_is_only_suggested_when_the_batch_has_provenanc
     assert_eq!(report.counts.skipped, 3);
     assert!(!listed(&steps), "{steps:?}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// ADR-0043 D136：doc list 的筛选、排序与按名查找（界面要的能力改在统一的命令定义里，CLI 同样得到）
+// ---------------------------------------------------------------------------------------------
+
+/// 名字按排序。
+fn names(list: &DocumentList) -> Vec<String> {
+    list.documents
+        .iter()
+        .map(|document| {
+            document
+                .first_file_name
+                .clone()
+                .unwrap_or_else(|| "（随手记）".to_string())
+        })
+        .collect()
+}
+
+// REQ: ARC-007
+#[test]
+fn arc_007_doc_list_filters_by_kind_type_source_and_name() {
+    let env = Env::new();
+    let engine = env.engine();
+    let root = env.root().join("筛选");
+    write(&root, "方案甲.PDF", "甲");
+    write(&root, "方案乙.docx", "乙乙");
+    write(&root, "日志.txt", "丙丙丙");
+    write(&root, "README", "丁丁丁丁");
+    let _: ImportReport = ok(
+        &engine,
+        "import",
+        json!({ "paths": [text(&root)], "recursive": true, "source": "客户运维部", "no_parse": true }),
+    );
+    let _: NoteAddResult = ok(
+        &engine,
+        "note.add",
+        json!({ "text": "现场记的一条", "no_parse": true }),
+    );
+
+    let all: DocumentList = ok(&engine, "doc.list", json!({}));
+    assert_eq!(all.page.total, 5);
+
+    let notes: DocumentList = ok(&engine, "doc.list", json!({ "kind": "note" }));
+    assert_eq!(names(&notes), vec!["（随手记）"]);
+    let files: DocumentList = ok(&engine, "doc.list", json!({ "kind": "file" }));
+    assert_eq!(files.page.total, 4);
+
+    // 扩展名不分大小写，可带点；“-”是没有扩展名的（含随手记）。
+    let typed: DocumentList = ok(
+        &engine,
+        "doc.list",
+        json!({ "type": ["pdf", ".DOCX"], "sort": "name" }),
+    );
+    assert_eq!(names(&typed), vec!["方案乙.docx", "方案甲.PDF"]);
+    let bare: DocumentList = ok(
+        &engine,
+        "doc.list",
+        json!({ "type": ["-"], "sort": "name" }),
+    );
+    assert_eq!(bare.page.total, 2, "README 与随手记都没有扩展名");
+
+    // 按名查找：子串，不分大小写；随手记没有文件名，不会被列出。
+    let found: DocumentList = ok(&engine, "doc.list", json!({ "name": "方案" }));
+    assert_eq!(found.page.total, 2);
+    let found: DocumentList = ok(&engine, "doc.list", json!({ "name": "readme" }));
+    assert_eq!(names(&found), vec!["README"]);
+    // 名字里的 % 与 _ 不是通配符。
+    let found: DocumentList = ok(&engine, "doc.list", json!({ "name": "%" }));
+    assert_eq!(found.page.total, 0);
+
+    // 来源：子串，不分大小写；随手记没有填来源。
+    let sourced: DocumentList = ok(&engine, "doc.list", json!({ "source": "运维" }));
+    assert_eq!(sourced.page.total, 4);
+    let sourced: DocumentList = ok(&engine, "doc.list", json!({ "source": "别的部门" }));
+    assert_eq!(sourced.page.total, 0);
+
+    // 多个条件取交集。
+    let both: DocumentList = ok(
+        &engine,
+        "doc.list",
+        json!({ "kind": "file", "type": ["txt"], "name": "日志" }),
+    );
+    assert_eq!(names(&both), vec!["日志.txt"]);
+}
+
+// REQ: ARC-007
+#[test]
+fn arc_007_doc_list_sorts_by_name_size_type_and_time_in_both_directions() {
+    let env = Env::new();
+    let engine = env.engine();
+    let root = env.root().join("排序");
+    // 依次导入，导入时间与文件名、大小、类型的先后都不同。
+    for (name, body) in [
+        ("b.txt", "1234"),
+        ("a.pdf", "12"),
+        ("c.csv", "123456"),
+        ("d.txt", "1"),
+    ] {
+        let path = write(&root, name, body);
+        let _: ImportReport = ok(
+            &engine,
+            "import",
+            json!({ "paths": [text(&path)], "no_parse": true }),
+        );
+    }
+    let sorted = |params: Value| -> Vec<String> {
+        let list: DocumentList = ok(&engine, "doc.list", params);
+        names(&list)
+    };
+    assert_eq!(sorted(json!({})), vec!["b.txt", "a.pdf", "c.csv", "d.txt"]);
+    assert_eq!(
+        sorted(json!({ "desc": true })),
+        vec!["d.txt", "c.csv", "a.pdf", "b.txt"]
+    );
+    assert_eq!(
+        sorted(json!({ "sort": "name" })),
+        vec!["a.pdf", "b.txt", "c.csv", "d.txt"]
+    );
+    assert_eq!(
+        sorted(json!({ "sort": "size", "desc": true })),
+        vec!["c.csv", "b.txt", "a.pdf", "d.txt"]
+    );
+    assert_eq!(
+        sorted(json!({ "sort": "type" })),
+        vec!["c.csv", "a.pdf", "b.txt", "d.txt"]
+    );
+    // 排序与分页一起：翻页稳定。
+    assert_eq!(
+        sorted(json!({ "sort": "name", "limit": 2, "offset": 2 })),
+        vec!["c.csv", "d.txt"]
+    );
+    let page: DocumentList = ok(
+        &engine,
+        "doc.list",
+        json!({ "sort": "name", "type": ["txt"], "limit": 1 }),
+    );
+    assert_eq!(
+        (page.page.total, names(&page)),
+        (2, vec!["b.txt".to_string()])
+    );
+
+    // --parent 列的是容器的直接子文件，不与筛选、排序同用。
+    let first = names(&ok::<DocumentList>(&engine, "doc.list", json!({})));
+    assert_eq!(first.len(), 4);
+    let all: DocumentList = ok(&engine, "doc.list", json!({}));
+    let error = fail(
+        &engine,
+        "doc.list",
+        json!({ "parent": all.documents[0].document_id, "sort": "name" }),
+    );
+    assert_eq!(error.code, ErrorCode::Usage);
+    // 不认识的排序键与状态按参数 Schema 拒绝。
+    assert_eq!(
+        fail(&engine, "doc.list", json!({ "sort": "colour" })).code,
+        ErrorCode::Usage
+    );
+    assert_eq!(
+        fail(&engine, "doc.list", json!({ "status": ["done"] })).code,
+        ErrorCode::Usage
+    );
+}

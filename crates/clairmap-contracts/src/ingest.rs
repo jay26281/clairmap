@@ -441,8 +441,93 @@ pub struct DocListParams {
     pub offset: Option<u32>,
     /// 只列某个容器的直接子文件（ADR-0036 D61 第 7 点，切片 5 新增）：文档 ID 或前缀，规则同 `doc show`。
     /// 列出的是 `parent_document_id` 指向它的出处所对应的文档（去重），按成员出处记下的先后排列；`batch` 与它同时给出时取交集。
+    /// 给了它就不能再给下面的筛选与排序（ADR-0043 D136 新增的几项）：子文件按成员的先后列，不另排序。
     #[serde(default)]
     pub parent: Option<String>,
+    /// 只列这种种类的文档（ADR-0043 D136）：`file`（导入的文件与展开出来的子文件）或 `note`（随手记）；按首次出处的导入方式判断。
+    #[serde(default)]
+    pub kind: Option<DocKindFilter>,
+    /// 只列这些解析状态的文档（D136，可重复，取并集）：取值同摘要的 `parse_status`，另有 `none`（还没有解析任务）。
+    #[serde(default)]
+    pub status: Vec<DocParseStateFilter>,
+    /// 只列这些文件类型的文档（D136，可重复，取并集）：首次文件名的扩展名，不带点、不分大小写（如 `pdf`、`docx`）；
+    /// 写 `-` 表示没有扩展名的文档（含随手记）。
+    #[serde(default)]
+    pub r#type: Vec<String>,
+    /// 只列首次来源包含这段文字的文档（D136，不分大小写）：来源的取法同摘要的 `first_source`（用户填的，没有时取下载地址）。
+    #[serde(default)]
+    pub source: Option<String>,
+    /// 只列首次文件名包含这段文字的文档（D136，按名查找，不分大小写）；随手记没有文件名，给了它就不会列出随手记。
+    #[serde(default)]
+    pub name: Option<String>,
+    /// 排序键（D136）：`imported`（缺省，首次导入时间）、`name`（首次文件名）、`size`（大小）、`type`（扩展名，再按文件名）。
+    /// 键相同的按首次导入时间与文档 ID 排列，翻页稳定。
+    #[serde(default)]
+    pub sort: Option<DocSort>,
+    /// 倒序（D136）：如按导入时间从新到旧。
+    #[serde(default)]
+    pub desc: bool,
+}
+
+/// `doc list` 按种类筛选（ADR-0043 D136）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DocKindFilter {
+    /// 文件：首次出处是导入的文件、文件夹里的文件、展开出来的子文件或备用数据流。
+    File,
+    /// 随手记：首次出处是 `note add`。
+    Note,
+}
+
+/// `doc list` 按解析状态筛选（ADR-0043 D136）：与摘要的 `parse_status` 一一对应，另加 `none`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DocParseStateFilter {
+    /// 没有结果：没入过队，或最新一代在排队、运行中。
+    Pending,
+    /// 最新一代成功。
+    Parsed,
+    /// 最新一代失败。
+    Failed,
+    /// 暂不支持的格式。
+    Unsupported,
+    /// 被阻塞（如等待口令）。
+    Blocked,
+    /// 已暂缓（等 `parse run --resume-held`）。
+    Held,
+    /// 还没有解析任务（摘要里没有 `parse_status`）。
+    None,
+}
+
+impl DocParseStateFilter {
+    /// 摘要里 `parse_status` 的文本；`None` 没有对应的文本。
+    #[must_use]
+    pub fn as_status(self) -> Option<&'static str> {
+        match self {
+            Self::Pending => Some("pending"),
+            Self::Parsed => Some("parsed"),
+            Self::Failed => Some("failed"),
+            Self::Unsupported => Some("unsupported"),
+            Self::Blocked => Some("blocked"),
+            Self::Held => Some("held"),
+            Self::None => None,
+        }
+    }
+}
+
+/// `doc list` 的排序键（ADR-0043 D136）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DocSort {
+    /// 首次导入时间（缺省）。
+    #[default]
+    Imported,
+    /// 首次文件名。
+    Name,
+    /// 明文大小。
+    Size,
+    /// 扩展名，再按文件名。
+    Type,
 }
 
 /// `doc show` 的参数。

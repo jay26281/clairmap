@@ -1,4 +1,4 @@
-//! 项目管理命令：`project create`、`list`、`show`、`use`、`set`、`archive`、`unarchive`、`delete`
+//! 项目管理命令：`project create`、`list`、`show`、`stats`、`use`、`set`、`archive`、`unarchive`、`delete`
 //! （PRJ-001–PRJ-006、SEC-011、LOG-008；规则全文见 docs/specs/command-api.md 第 10 节），
 //! 与项目层配置的 `project config-set`、`config-unset`（ARC-013，command-api.md 第 11 节）。
 //!
@@ -212,6 +212,27 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             Example {
                 note: "按公司简称或 ID 前缀指定项目",
                 command: "clairmap project show --project 临澜科技",
+            },
+        ])
+        .effect(Effect::ReadOnly)
+        .scope(Scope::Project)
+        .needs_state(),
+        CommandSpec::engine(
+            "project.stats",
+            "项目统计：文档、随手记、批次与各解析状态的数量，以及等人处理的事（只读，只有计数）",
+            |engine, params: ProjectTargetParams| {
+                super::ingest::project_stats(engine, &params).map(Reply::ok)
+            },
+        )
+        .args(TARGET_ARGS)
+        .examples(&[
+            Example {
+                note: "查看当前项目的统计",
+                command: "clairmap project stats",
+            },
+            Example {
+                note: "以 JSON 输出",
+                command: "clairmap project stats --json",
             },
         ])
         .effect(Effect::ReadOnly)
