@@ -28,6 +28,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use clairmap_contracts::llm_cmd::{LlmConfigList, LlmConfigView, LlmKind, LlmProtocol};
 use clairmap_contracts::ontology::{EntityType, IdScheme, OntologyPhase, RelationType};
 use serde_json::{Value, json};
 
@@ -38,6 +39,10 @@ const HOLDOUT_CASES: &str = "testdata/llm-eval/holdout.json";
 
 /// 测试标记（testdata/README.md 第 2 条）：每条样本都要带。
 const MARKER: &str = "【测试样本·虚拟数据】";
+
+pub(crate) fn has_test_marker(text: &str) -> bool {
+    text.contains(MARKER) || text.contains("TEST SAMPLE - FICTIONAL DATA")
+}
 
 /// 分类的类别与敏感度（与 `clairmap-core` 的 `modules/llm/template.rs` 一致；改了两边一起改）。
 const CATEGORIES: &[&str] = &[
@@ -1131,29 +1136,28 @@ fn build(root: &Path, profile: Profile, worker_supplied: bool) -> Result<()> {
     Ok(())
 }
 
-/// 把构建产物摆成产品的安装布局：`bin/clairmap` 与 `bin/runtime/clairmap-worker`（worker 在运行时目录里，见规范第 3.3 节）。
-/// 优先硬链接，跨卷时复制。
 fn install(built: &Path, bin: &Path, worker: Option<&Path>) -> Result<PathBuf> {
+    install_cli(
+        &built.join(exe_name("clairmap")),
+        bin,
+        worker.unwrap_or(&built.join(exe_name("clairmap-worker"))),
+    )
+}
+
+/// 把构建产物摆成产品的安装布局：`bin/clairmap` 与 `bin/runtime/clairmap-worker`（规范第 3.3 节）。
+fn install_cli(binary: &Path, bin: &Path, worker: &Path) -> Result<PathBuf> {
     let runtime = bin.join("runtime");
     fs::create_dir_all(&runtime).with_context(|| format!("创建 {} 失败", runtime.display()))?;
     let pairs = [
-        (
-            built.join(exe_name("clairmap")),
-            bin.join(exe_name("clairmap")),
-        ),
-        (
-            worker.map_or_else(
-                || built.join(exe_name("clairmap-worker")),
-                Path::to_path_buf,
-            ),
-            runtime.join(exe_name("clairmap-worker")),
-        ),
+        (binary, bin.join(exe_name("clairmap"))),
+        (worker, runtime.join(exe_name("clairmap-worker"))),
     ];
     for (from, to) in &pairs {
         if !from.is_file() {
             bail!("找不到构建产物：{}", from.display());
         }
-        if fs::hard_link(from, to).is_err() {
+        // Windows 上 init 会给运行时文件授权；用副本，不让权限继承影响构建产物。
+        if cfg!(windows) || fs::hard_link(from, to).is_err() {
             fs::copy(from, to).with_context(|| format!("复制 {} 失败", from.display()))?;
         }
     }
@@ -1169,7 +1173,141 @@ struct Env<'a> {
     api_key_env: Option<&'a str>,
 }
 
-impl Env<'_> {
+pub(crate) struct EvalCli<'a> {
+    env: Env<'a>,
+}
+
+impl<'a> EvalCli<'a> {
+    pub(crate) fn new(binary: &'a Path, work: &Path, api_key_env: Option<&'a str>) -> Self {
+        Self {
+            env: Env::new(binary, work, api_key_env),
+        }
+    }
+
+    pub(crate) fn json(&self, args: &[&str]) -> Result<Value> {
+        let mut command = self.env.command(args);
+        let adding_model = args.starts_with(&["llm", "config-add"]);
+        // 隔离库不继承产品设置；指定的 API Key 环境变量只让注册命令继承。
+        for (key, _) in std::env::vars_os() {
+            let key_text = key.to_string_lossy();
+            let configured_key = self.env.api_key_env.is_some_and(|secret| {
+                if cfg!(windows) {
+                    key_text.eq_ignore_ascii_case(secret)
+                } else {
+                    key_text == secret
+                }
+            });
+            if (configured_key || key_text.to_ascii_uppercase().starts_with("CLAIRMAP_"))
+                && !(configured_key && adding_model)
+            {
+                command.env_remove(&key);
+            }
+        }
+        command_json(command, None)
+    }
+
+    pub(crate) fn install(binary: &Path, worker: &Path, work: &Path) -> Result<PathBuf> {
+        install_cli(binary, &work.join("bin"), worker)
+            .map_err(|_| anyhow::anyhow!("无法布置评测用命令与 worker"))
+    }
+
+    pub(crate) fn read_model(
+        &self,
+        name: &str,
+        key_dir: &Path,
+        data_dir: &Path,
+    ) -> Result<LlmConfigView> {
+        // config-list 不解析网关地址，但会自动初始化；先确认源是已经初始化的库。
+        if !key_dir.join("master.key").is_file() || !data_dir.join("global.db").is_file() {
+            bail!("模型配置必须来自已初始化的密钥目录与数据目录");
+        }
+        let source = Self {
+            env: Env {
+                binary: self.env.binary,
+                tmp: self.env.tmp.clone(),
+                keys: key_dir.to_path_buf(),
+                data: data_dir.to_path_buf(),
+                api_key_env: self.env.api_key_env,
+            },
+        };
+        let data = source
+            .json(&["llm", "config-list"])
+            .map_err(|_| anyhow::anyhow!("无法读取已保存的模型配置"))?;
+        let list: LlmConfigList =
+            serde_json::from_value(data).map_err(|_| anyhow::anyhow!("模型配置输出不符合契约"))?;
+        list.configs
+            .into_iter()
+            .find(|config| config.name.eq_ignore_ascii_case(name))
+            .context("没有找到所选模型配置")
+    }
+
+    pub(crate) fn add_model(&self, config: &LlmConfigView) -> Result<()> {
+        let kind = match config.kind {
+            LlmKind::Local => "local",
+            LlmKind::SelfHosted => "self-hosted",
+            LlmKind::Online => bail!("在线服务不能用于资料评测"),
+        };
+        if config.has_api_key && self.env.api_key_env.is_none() {
+            bail!("配置保存了 API Key；请用 --llm-api-key-env 提供评测所用的变量名");
+        }
+        let tier = config
+            .tier
+            .filter(|tier| (1..=3).contains(tier))
+            .context("模型配置需要已保存的 1–3 能力档")?;
+        let tier = format!(
+            "{tier}{}",
+            config.resource_level.map_or("", |level| level.label())
+        );
+        let protocol = match config.protocol {
+            LlmProtocol::Openai => "openai",
+            LlmProtocol::Anthropic => "anthropic",
+        };
+        let mut add = vec![
+            "llm",
+            "config-add",
+            &config.name,
+            "--protocol",
+            protocol,
+            "--base-url",
+            &config.base_url,
+            "--model",
+            &config.model,
+            "--tier",
+            &tier,
+        ];
+        if config.kind_declared {
+            add.extend(["--kind", kind]);
+        }
+        if let Some(variable) = self.env.api_key_env {
+            add.extend(["--api-key-env", variable]);
+        }
+        // 公开配置只提供关系准入结论；用阈值两侧的参数复现该布尔值，不改源配置。
+        if let Some(admitted) = config.relations_admitted {
+            let precision = if admitted { "9000" } else { "0" };
+            add.extend([
+                "--relation-precision-main",
+                precision,
+                "--relation-precision-holdout",
+                precision,
+            ]);
+        }
+        self.json(&add)
+            .map_err(|_| anyhow::anyhow!("无法在评测库使用模型配置"))?;
+        Ok(())
+    }
+}
+
+impl<'a> Env<'a> {
+    fn new(binary: &'a Path, work: &Path, api_key_env: Option<&'a str>) -> Self {
+        Self {
+            binary,
+            keys: work.join("keys"),
+            data: work.join("data"),
+            tmp: work.join("tmp"),
+            api_key_env,
+        }
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(self.binary);
         command
@@ -1187,43 +1325,46 @@ impl Env<'_> {
         command
     }
 
-    /// 运行一个 `--json` 命令，返回 `data`；`ok` 为假或退出码非零时报错（带机读的错误码与说明）。
     fn json(&self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
-        let mut command = self.command(args);
-        command
-            .arg("--json")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if stdin.is_some() {
-            command.stdin(Stdio::piped());
-        }
-        let mut child = command.spawn().context("启动 clairmap 失败")?;
-        if let Some(input) = stdin {
-            let mut pipe = child.stdin.take().context("取子进程的标准输入失败")?;
-            pipe.write_all(input.as_bytes())
-                .context("写入标准输入失败")?;
-        }
-        let output = child.wait_with_output().context("等待 clairmap 失败")?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let envelope: Value = stdout
-            .lines()
-            .rev()
-            .find_map(|line| serde_json::from_str(line).ok())
-            .with_context(|| {
-                format!(
-                    "clairmap 没有输出 JSON（退出码 {:?}）",
-                    output.status.code()
-                )
-            })?;
-        if envelope.get("ok") != Some(&Value::Bool(true)) {
-            let code = envelope
-                .pointer("/error/code")
-                .and_then(Value::as_str)
-                .unwrap_or("?");
-            bail!("clairmap 子命令失败：{code}");
-        }
-        Ok(envelope.get("data").cloned().unwrap_or(Value::Null))
+        command_json(self.command(args), stdin)
     }
+}
+
+/// 运行一个 `--json` 命令，返回 `data`；错误不回显子进程的原始输出。
+fn command_json(mut command: Command, stdin: Option<&str>) -> Result<Value> {
+    command
+        .arg("--json")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if stdin.is_some() {
+        command.stdin(Stdio::piped());
+    }
+    let mut child = command.spawn().context("启动 clairmap 失败")?;
+    if let Some(input) = stdin {
+        let mut pipe = child.stdin.take().context("取子进程的标准输入失败")?;
+        pipe.write_all(input.as_bytes())
+            .context("写入标准输入失败")?;
+    }
+    let output = child.wait_with_output().context("等待 clairmap 失败")?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let envelope: Value = stdout
+        .lines()
+        .rev()
+        .find_map(|line| serde_json::from_str(line).ok())
+        .with_context(|| {
+            format!(
+                "clairmap 没有输出 JSON（退出码 {:?}）",
+                output.status.code()
+            )
+        })?;
+    if !output.status.success() || envelope.get("ok") != Some(&Value::Bool(true)) {
+        let code = envelope
+            .pointer("/error/code")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        bail!("clairmap 子命令失败：{code}");
+    }
+    Ok(envelope.get("data").cloned().unwrap_or(Value::Null))
 }
 
 /// Linux：读进程的常驻内存（KiB）。其他平台返回空。
@@ -1605,13 +1746,7 @@ fn run_suite(
     let outcome = (|| -> Result<Report> {
         let worker = options.worker.as_ref().map(|path| root.join(path));
         let binary = install(built, &work.join("bin"), worker.as_deref())?;
-        let env = Env {
-            binary: &binary,
-            keys: work.join("keys"),
-            data: work.join("data"),
-            tmp: work.join("tmp"),
-            api_key_env: options.api_key_env.as_deref(),
-        };
+        let env = Env::new(&binary, &work, options.api_key_env.as_deref());
         evaluate(&env, &work, config, tier, cases, options)
     })();
     if options.keep {
@@ -1657,10 +1792,10 @@ fn corpus_blocks(env: &Env<'_>, document: &str) -> Result<Vec<Value>> {
 
 fn corpus_scored_case(case: &Case, env: &Env<'_>, document: &str) -> Result<Option<Case>> {
     let blocks = corpus_blocks(env, document)?;
-    if !blocks.iter().any(|b| {
-        let text = value_text(b, "text");
-        text.contains(MARKER) || text.contains("TEST SAMPLE - FICTIONAL DATA")
-    }) {
+    if !blocks
+        .iter()
+        .any(|b| has_test_marker(value_text(b, "text")))
+    {
         return Ok(None);
     }
     let mut scored = case.clone();
