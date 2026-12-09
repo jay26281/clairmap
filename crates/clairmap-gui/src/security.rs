@@ -342,8 +342,8 @@ mod tests {
 
     #[test]
     fn arc_007_gui_registers_one_generic_command_entry() {
-        // 界面登记的进程内命令只有三个：通用入口、显示规则、系统的文件选择框。新增界面专用的业务命令要先改这条测试，
-        // 那多半说明该加的是注册表里的命令，而不是界面自己的入口。
+        // 界面登记的进程内命令只有五个：通用入口、带口令的通用入口（只接受注册表里标着要口令的命令）、命令清单（能力发现）、
+        // 显示规则、系统的文件选择框。新增界面专用的业务命令要先改这条测试，那多半说明该加的是注册表里的命令，而不是界面自己的入口。
         let app = read("src/app.rs");
         let start = app.find("generate_handler![").expect("generate_handler!");
         let body = &app[start + "generate_handler![".len()..];
@@ -355,7 +355,53 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            BTreeSet::from(["display_rules", "pick_paths", "run_command"])
+            BTreeSet::from([
+                "command_manifest",
+                "display_rules",
+                "pick_paths",
+                "run_command",
+                "run_command_with_password"
+            ])
         );
+    }
+
+    #[test]
+    fn prs_006_gui_password_inputs_are_never_bound_to_frontend_state() {
+        // 口令输入框（LLM-001、PRS-006）：不绑定到任何状态（`bind:value`），值在提交时读出、立刻清空，只经
+        // `runWithPassword` 交给 Rust 一侧；也不许浏览器记住或自动填充。
+        let mut found = 0;
+        for (path, text) in frontend_sources() {
+            // 只看组件里的标记（样式表里的 `input[type="password"]` 不是输入框）。
+            let mut rest = if path.ends_with(".svelte") {
+                text.as_str()
+            } else {
+                ""
+            };
+            while let Some(at) = rest.find(r#"type="password""#) {
+                let start = rest[..at].rfind('<').expect("输入框的开始");
+                let end = at + rest[at..].find('>').expect("输入框的结束");
+                let tag = &rest[start..end];
+                assert!(
+                    !tag.contains("bind:value"),
+                    "{path} 的口令框绑定了状态：{tag}"
+                );
+                assert!(
+                    tag.contains(r#"autocomplete="new-password""#),
+                    "{path} 的口令框允许自动填充：{tag}"
+                );
+                found += 1;
+                rest = &rest[end..];
+            }
+            if path != "src/lib/commands.ts"
+                && path != "src/lib/state.svelte.ts"
+                && !path.ends_with(".test.ts")
+            {
+                assert!(
+                    !text.contains("runWithPassword"),
+                    "{path} 绕过了 state 的 callWithPassword"
+                );
+            }
+        }
+        assert!(found >= 1, "待处理页应当有口令输入框");
     }
 }

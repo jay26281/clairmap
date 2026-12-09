@@ -1,48 +1,57 @@
 <script lang="ts">
-  // 外壳：左侧导航、顶栏（当前项目、遮挡模式）、提示栏与页面区。文件拖进窗口的任何位置都进入“导入”页的待导入列表。
+  // 外壳（gui.md 第 3.2、4 节）：顶栏（后退前进、项目切换器、查找框、活动、状态、导入、设置）、左栏（由页面注册表生成）、
+  // 页面区、浮层与提示条。导航、命令框与快捷键都只读注册表（lib/registry.ts），核心多一组能力时外壳不用改。
+  // 文件拖进窗口的任何位置都打开导入面板（D131：先出面板，点“开始导入”才导入）；在页面上粘贴文字打开“记一条”并预填。
   import { onDestroy, onMount } from "svelte";
 
-  import ErrorBox from "./lib/components/ErrorBox.svelte";
-  import ProgressView from "./lib/components/ProgressView.svelte";
+  import ActivityCenter from "./lib/components/ActivityCenter.svelte";
+  import CommandPalette from "./lib/components/CommandPalette.svelte";
+  import Icon from "./lib/components/Icon.svelte";
+  import ImportPanel from "./lib/components/ImportPanel.svelte";
+  import NoteDialog from "./lib/components/NoteDialog.svelte";
+  import ProjectSwitcher from "./lib/components/ProjectSwitcher.svelte";
   import SafeText from "./lib/components/SafeText.svelte";
-  import { t, type MessageKey } from "./lib/i18n";
+  import { label, t } from "./lib/i18n";
   import { onDragDrop, onProgress } from "./lib/ipc";
+  import { actionForKey, NAV_GROUPS, navPages } from "./lib/registry";
   import {
     app,
     applyProgress,
+    available,
+    canGoBack,
+    canGoForward,
+    closeOverlay,
     currentProject,
     dismissNotice,
+    goBack,
+    goForward,
     navigate,
-    setMask,
+    openNote,
+    openOverlay,
+    pendingTotal,
+    projectTitle,
+    setSidebarCollapsed,
     stage,
     start,
-    projectTitle,
-    type Route,
   } from "./lib/state.svelte";
   import Audit from "./pages/Audit.svelte";
-  import DocView from "./pages/DocView.svelte";
   import Docs from "./pages/Docs.svelte";
-  import Import from "./pages/Import.svelte";
-  import Notes from "./pages/Notes.svelte";
-  import Parse from "./pages/Parse.svelte";
+  import Overview from "./pages/Overview.svelte";
+  import Pending from "./pages/Pending.svelte";
   import Projects from "./pages/Projects.svelte";
-
-  const NAV: { page: Exclude<Route["page"], "doc">; title: MessageKey }[] = [
-    { page: "projects", title: "nav.projects" },
-    { page: "import", title: "nav.import" },
-    { page: "parse", title: "nav.parse" },
-    { page: "docs", title: "nav.docs" },
-    { page: "notes", title: "nav.notes" },
-    { page: "audit", title: "nav.audit" },
-  ];
+  import Settings from "./pages/Settings.svelte";
 
   let dragging = $state(false);
-  let maskError = $state<{ code: string; message: string; hint?: string } | null>(null);
-  let maskBusy = $state(false);
+  let width = $state(1200);
   const unlisten: (() => void)[] = [];
 
   const project = $derived(currentProject());
-  const activePage = $derived(app.route.page === "doc" ? "docs" : app.route.page);
+  const pending = $derived(pendingTotal());
+  // 窗口宽度的断点（第 4.3 节，D137）：960–1180 左栏收成图标。
+  const narrow = $derived(width < 1180);
+  const collapsed = $derived(app.sidebarCollapsed || narrow);
+  const importVisible = $derived(available("import"));
+  const settingsVisible = $derived(available("config.get"));
 
   onMount(async () => {
     unlisten.push(await onProgress(applyProgress));
@@ -52,9 +61,8 @@
         leave: () => (dragging = false),
         drop: (paths) => {
           dragging = false;
-          if (paths.length > 0) {
+          if (paths.length > 0 && importVisible) {
             stage(paths);
-            navigate({ page: "import" });
           }
         },
       })),
@@ -68,16 +76,60 @@
     }
   });
 
-  async function toggleMask(): Promise<void> {
-    if (app.mask === null || maskBusy) {
+  function editable(target: EventTarget | null): boolean {
+    return (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      (target instanceof HTMLElement && target.isContentEditable)
+    );
+  }
+
+  function onKeydown(event: KeyboardEvent): void {
+    if (!app.ready) {
       return;
     }
-    maskBusy = true;
-    const outcome = await setMask(!app.mask);
-    maskError = outcome.ok ? null : (outcome.error ?? null);
-    maskBusy = false;
+    if (event.key === "Escape" && app.overlay) {
+      event.preventDefault();
+      closeOverlay();
+      return;
+    }
+    const action = actionForKey(event);
+    if (!action) {
+      return;
+    }
+    // 在输入框里只响应带 Ctrl 的快捷键（Alt+← 留给输入框自己）。
+    if (editable(event.target) && !(event.ctrlKey || event.metaKey)) {
+      return;
+    }
+    event.preventDefault();
+    if (action.blocked?.()) {
+      return;
+    }
+    void action.run();
+  }
+
+  function onPaste(event: ClipboardEvent): void {
+    // 页面上（不在输入框里）粘贴文字：打开“记一条”并预填（第 6.11 节）。粘贴的文件路径在 WebView 里拿不到，用拖入或“导入…”。
+    if (!app.ready || app.overlay || editable(event.target) || !available("note.add")) {
+      return;
+    }
+    const text = event.clipboardData?.getData("text/plain") ?? "";
+    if (text.trim() !== "") {
+      event.preventDefault();
+      openNote(text);
+    }
+  }
+
+  function importClick(): void {
+    if (project?.status === "archived") {
+      navigate({ page: "projects" });
+      return;
+    }
+    openOverlay("import");
   }
 </script>
+
+<svelte:window bind:innerWidth={width} onkeydown={onKeydown} onpaste={onPaste} />
 
 {#if app.fatal}
   <main class="center">
@@ -86,76 +138,130 @@
 {:else if !app.ready}
   <main class="center"><div class="muted">{t("app.loading")}</div></main>
 {:else}
-  <div class="shell" class:dragging>
-    <nav class="sidebar">
-      <div class="brand">clairmap</div>
-      {#each NAV as item}
+  <div class="shell" class:collapsed class:dragging>
+    <header class="topbar">
+      <div class="history">
+        <button type="button" class="icon-button" title={t("action.back")} disabled={!canGoBack()} onclick={goBack}>
+          <Icon name="back" />
+        </button>
+        <button type="button" class="icon-button" title={t("action.forward")} disabled={!canGoForward()} onclick={goForward}>
+          <Icon name="forward" />
+        </button>
+      </div>
+      <button type="button" class="switcher-button" title={t("action.switch")} onclick={() => openOverlay("switcher")}>
+        {#if project}
+          <strong><SafeText value={projectTitle(project)} /></strong>
+          {#if project.project_name}<span class="muted"><SafeText value={project.project_name} /></span>{/if}
+          {#if project.is_default}<span class="tag">{t("project.default")}</span>{/if}
+          {#if project.status === "archived"}<span class="tag warn">{label("project.status", project.status)}</span>{/if}
+        {:else}
+          <span class="muted">{t("top.none")}</span>
+        {/if}
+        <span class="caret">▾</span>
+      </button>
+      <button type="button" class="search-box" onclick={() => openOverlay("palette")}>
+        <Icon name="search" size={16} />
+        <span>{t("top.search")}</span>
+        <kbd>Ctrl+K</kbd>
+      </button>
+      <div class="top-actions">
+        <button type="button" class="activity-button" class:busy={app.job !== null} onclick={() => openOverlay("activity")} title={t("action.activity")}>
+          <Icon name="activity" />
+          {#if app.job}
+            <span>{app.job.kind === "import" ? t("progress.import") : t("progress.parse")}
+              {#if app.job.progress}{app.job.progress.completed} / {Math.max(app.job.progress.files_seen, app.job.progress.completed)}{/if}</span>
+          {/if}
+        </button>
+        {#if importVisible}
+          <button type="button" class="primary" onclick={importClick} title={t("action.import")}>
+            <Icon name="import" size={16} />
+            {t("top.import")}
+          </button>
+        {/if}
+        {#if settingsVisible}
+          <button type="button" class="icon-button" title={t("nav.settings")} onclick={() => navigate({ page: "settings" })}>
+            <Icon name="settings" />
+          </button>
+        {/if}
+      </div>
+    </header>
+
+    <nav class="sidebar" aria-label={t("nav.label")}>
+      {#each NAV_GROUPS as group}
+        {@const pages = navPages(group)}
+        {#if pages.length > 0}
+          <div class="nav-group" class:bottom={group === "bottom"}>
+            {#each pages as page (page.id)}
+              <button
+                type="button"
+                class="nav-item"
+                class:active={app.route.page === page.id}
+                title={t(page.title)}
+                onclick={() => navigate(page.route())}
+              >
+                <Icon name={page.icon} />
+                {#if !collapsed}<span class="nav-text">{t(page.title)}</span>{/if}
+                {#if page.id === "pending" && pending > 0}<span class="badge">{pending}</span>{/if}
+              </button>
+            {/each}
+          </div>
+        {/if}
+      {/each}
+      {#if !narrow}
         <button
           type="button"
-          class="nav-item"
-          class:active={activePage === item.page}
-          onclick={() => navigate({ page: item.page })}
+          class="nav-item collapse-toggle"
+          title={t("action.sidebar")}
+          onclick={() => setSidebarCollapsed(!app.sidebarCollapsed)}
         >
-          {t(item.title)}
+          <Icon name="sidebar" />
         </button>
-      {/each}
-    </nav>
-    <div class="main">
-      <header class="topbar">
-        <div class="current">
-          <span class="muted">{t("top.project")}</span>
-          {#if project}
-            <strong><SafeText value={projectTitle(project)} /></strong>
-            {#if project.project_name}<span><SafeText value={project.project_name} /></span>{/if}
-            {#if project.is_default}<span class="tag">{t("project.default")}</span>{/if}
-          {:else}
-            <span class="muted">{t("top.none")}</span>
-          {/if}
-        </div>
-        <label class="switch" title={t("top.mask.title")}>
-          <input
-            type="checkbox"
-            checked={app.mask === true}
-            disabled={app.mask === null || maskBusy}
-            onchange={toggleMask}
-          />
-          {t("top.mask")}
-        </label>
-      </header>
-      {#if maskError}<ErrorBox error={maskError} />{/if}
-      {#each app.notices as notice (notice.id)}
-        <div class="box notice">
-          <div class="notice-text"><SafeText value={notice.text} mode="content" /></div>
-          <button type="button" onclick={() => dismissNotice(notice.id)}>{t("notice.dismiss")}</button>
-        </div>
-      {/each}
-      {#if app.job && app.route.page !== "parse" && app.route.page !== "import"}
-        <ProgressView job={app.job} />
       {/if}
-      <section class="page">
-        {#if app.route.page === "projects"}
-          <Projects />
-        {:else if app.route.page === "import"}
-          <Import />
-        {:else if app.route.page === "parse"}
-          <Parse />
-        {:else if app.route.page === "docs"}
-          {#key `${app.currentId}|${app.route.batch ?? ""}|${app.route.parent ?? ""}`}
-            <Docs batch={app.route.batch} parent={app.route.parent} />
-          {/key}
-        {:else if app.route.page === "doc"}
-          {#key app.route.id}
-            <DocView id={app.route.id} back={app.route.back} />
-          {/key}
-        {:else if app.route.page === "notes"}
-          <Notes />
-        {:else if app.route.page === "audit"}
-          {#key app.currentId}
-            <Audit />
-          {/key}
-        {/if}
-      </section>
+    </nav>
+
+    <main class="workspace">
+      {#if project?.status === "archived"}
+        <div class="banner warn" role="status">
+          {t("banner.archived")}
+          <button type="button" onclick={() => navigate({ page: "projects" })}>{t("banner.archived.manage")}</button>
+        </div>
+      {/if}
+      {#if app.route.page === "overview"}
+        {#key app.currentId}<Overview />{/key}
+      {:else if app.route.page === "docs"}
+        {#key app.currentId}<Docs />{/key}
+      {:else if app.route.page === "pending"}
+        {#key app.currentId}<Pending />{/key}
+      {:else if app.route.page === "audit"}
+        {#key app.currentId}<Audit />{/key}
+      {:else if app.route.page === "projects"}
+        <Projects />
+      {:else if app.route.page === "settings"}
+        <Settings />
+      {/if}
+    </main>
+
+    {#if app.overlay === "import"}<ImportPanel />{/if}
+    {#if app.overlay === "note"}<NoteDialog />{/if}
+    {#if app.overlay === "palette"}<CommandPalette />{/if}
+    {#if app.overlay === "activity"}<ActivityCenter />{/if}
+    {#if app.overlay === "switcher"}<ProjectSwitcher />{/if}
+
+    <div class="toasts" aria-live="polite">
+      {#each app.notices as notice (notice.id)}
+        <div class="toast">
+          <div class="notice-text"><SafeText value={notice.text} mode="content" /></div>
+          {#if notice.action}
+            {@const action = notice.action}
+            <button type="button" class="link" onclick={() => { dismissNotice(notice.id); navigate(action.route); }}>{action.label}</button>
+          {/if}
+          <button type="button" class="icon-button" title={t("notice.dismiss")} onclick={() => dismissNotice(notice.id)}>
+            <Icon name="close" size={14} />
+          </button>
+        </div>
+      {/each}
     </div>
+
     {#if dragging}
       <div class="drop-overlay"><div>{t("import.drop.overlay")}</div></div>
     {/if}

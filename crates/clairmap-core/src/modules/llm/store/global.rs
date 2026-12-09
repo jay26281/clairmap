@@ -1,8 +1,11 @@
 //! 全局库的 `llm_config`。
 
-use clairmap_contracts::llm_cmd::{LlmKind, LlmProtocol, StructuredMode, TierSource};
+use clairmap_contracts::llm_cmd::{
+    LlmKind, LlmProtocol, ResourceLevel, StructuredMode, TierSource,
+};
 use zeroize::Zeroizing;
 
+use super::super::protocol::Thinking;
 use super::{from_text, text};
 use crate::infra::db::{Param, Query, Row, SqlError, Tx};
 
@@ -17,6 +20,8 @@ pub(crate) struct ConfigRow {
     pub(crate) kind: LlmKind,
     pub(crate) kind_declared: bool,
     pub(crate) tier: Option<u8>,
+    pub(crate) resource_level: Option<ResourceLevel>,
+    pub(crate) relations_admitted: Option<bool>,
     pub(crate) tier_source: Option<TierSource>,
     pub(crate) structured: Option<StructuredMode>,
     pub(crate) prompt_mtps: Option<i64>,
@@ -26,10 +31,13 @@ pub(crate) struct ConfigRow {
     pub(crate) is_default: bool,
     pub(crate) created_hlc: i64,
     pub(crate) tested_hlc: Option<i64>,
+    pub(crate) thinking: Option<Thinking>,
+    pub(crate) concurrency: Option<u8>,
+    pub(crate) prefix_cache: Option<bool>,
 }
 
 const COLUMNS: &str = "config_id, name, protocol, base_url, model, kind, kind_declared, tier, tier_source, \
-     structured, prompt_mtps, generate_mtps, context_tokens, api_key IS NOT NULL, is_default, created_hlc, tested_hlc";
+     structured, prompt_mtps, generate_mtps, context_tokens, api_key IS NOT NULL, is_default, created_hlc, tested_hlc, thinking, concurrency, prefix_cache, resource_level, relations_admitted";
 
 fn row(row: &Row<'_>) -> Result<ConfigRow, SqlError> {
     Ok(ConfigRow {
@@ -50,6 +58,11 @@ fn row(row: &Row<'_>) -> Result<ConfigRow, SqlError> {
         is_default: row.get_i64(14)? != 0,
         created_hlc: row.get_i64(15)?,
         tested_hlc: row.get_opt_i64(16)?,
+        thinking: row.get_opt_text(17)?.as_deref().and_then(from_text),
+        concurrency: row.get_opt_i64(18)?.and_then(|n| u8::try_from(n).ok()),
+        prefix_cache: row.get_opt_i64(19)?.map(|n| n != 0),
+        resource_level: row.get_opt_text(20)?.as_deref().and_then(from_text),
+        relations_admitted: row.get_opt_i64(21)?.map(|n| n != 0),
     })
 }
 
@@ -94,6 +107,8 @@ pub(crate) struct NewConfig<'a> {
     pub(crate) kind: LlmKind,
     pub(crate) kind_declared: bool,
     pub(crate) tier: Option<u8>,
+    pub(crate) resource_level: Option<ResourceLevel>,
+    pub(crate) relations_admitted: Option<bool>,
     pub(crate) tier_source: Option<TierSource>,
     pub(crate) api_key: Option<&'a [u8]>,
 }
@@ -103,11 +118,12 @@ pub(crate) fn insert(tx: &mut Tx<'_>, config: &NewConfig<'_>) -> Result<(), SqlE
     let protocol = text(&config.protocol);
     let kind = text(&config.kind);
     let tier_source = config.tier_source.map(|source| text(&source));
+    let resource_level = config.resource_level.map(|level| text(&level));
     let name_key = config.name.to_lowercase();
     tx.execute(
         "INSERT INTO llm_config (config_id, name, name_key, protocol, base_url, model, kind, kind_declared, \
-         tier, tier_source, api_key, is_default, created_hlc) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12)",
+         tier, tier_source, api_key, is_default, created_hlc, resource_level, relations_admitted) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, ?13, ?14)",
         &[
             Param::from(config.config_id),
             Param::from(config.name),
@@ -121,6 +137,8 @@ pub(crate) fn insert(tx: &mut Tx<'_>, config: &NewConfig<'_>) -> Result<(), SqlE
             Param::from(tier_source.as_deref()),
             config.api_key.map_or(Param::Absent, Param::Blob),
             Param::from(hlc),
+            Param::from(resource_level.as_deref()),
+            Param::from(config.relations_admitted.map(i64::from)),
         ],
     )?;
     Ok(())
@@ -154,6 +172,11 @@ pub(crate) struct TestOutcome {
     pub(crate) generate_mtps: Option<i64>,
     pub(crate) context_tokens: Option<i64>,
     pub(crate) tier: Option<(u8, TierSource)>,
+    pub(crate) resource_level: Option<ResourceLevel>,
+    pub(crate) thinking: Thinking,
+    pub(crate) relations_admitted: Option<bool>,
+    pub(crate) concurrency: Option<u8>,
+    pub(crate) prefix_cache: Option<bool>,
 }
 
 pub(crate) fn record_test(
@@ -163,9 +186,12 @@ pub(crate) fn record_test(
 ) -> Result<(), SqlError> {
     let hlc = tx.hlc_packed();
     let structured = outcome.structured.map(|mode| text(&mode));
+    let thinking = text(&outcome.thinking);
+    let resource_level = outcome.resource_level.map(|level| text(&level));
     tx.execute(
         "UPDATE llm_config SET structured = ?2, prompt_mtps = ?3, generate_mtps = ?4, context_tokens = ?5, \
-         tested_hlc = ?6 WHERE config_id = ?1",
+         tested_hlc = ?6, thinking = ?7, concurrency = COALESCE(?8, concurrency), \
+         prefix_cache = COALESCE(?9, prefix_cache), resource_level = COALESCE(?10, resource_level), relations_admitted = COALESCE(?11, relations_admitted) WHERE config_id = ?1",
         &[
             Param::from(config_id),
             Param::from(structured.as_deref()),
@@ -173,6 +199,11 @@ pub(crate) fn record_test(
             Param::from(outcome.generate_mtps),
             Param::from(outcome.context_tokens),
             Param::from(hlc),
+            Param::from(thinking.as_str()),
+            Param::from(outcome.concurrency.map(i64::from)),
+            Param::from(outcome.prefix_cache.map(i64::from)),
+            Param::from(resource_level.as_deref()),
+            Param::from(outcome.relations_admitted.map(i64::from)),
         ],
     )?;
     if let Some((tier, source)) = outcome.tier {

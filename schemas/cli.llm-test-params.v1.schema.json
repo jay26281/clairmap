@@ -1,4 +1,20 @@
 {
+  "$defs": {
+    "TierInput": {
+      "anyOf": [
+        {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "兼容第一包 JSON 中的整数；CLI 与新调用可给 `2B`。"
+    }
+  },
   "$id": "urn:clairmap:schema:cli.llm-test-params:v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
@@ -17,16 +33,38 @@
       "description": "只做连通与结构化输出探测，不跑速度、上下文与准确率探针（快，适合 `doctor` 之外的手工检查）。",
       "type": "boolean"
     },
-    "tier": {
+    "relation_precision_holdout": {
       "default": null,
-      "description": "手动指定档位（0–4）：仍跑连通探针，但不按探针结果改档位。",
-      "format": "uint8",
-      "maximum": 255,
+      "format": "uint16",
+      "maximum": 65535,
       "minimum": 0,
       "type": [
         "integer",
         "null"
       ]
+    },
+    "relation_precision_main": {
+      "default": null,
+      "description": "成对提供同一配置在主集与留出集的实测关系精确率（基点）。",
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "tier": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TierInput"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "手动指定档位（0–4）：仍跑连通探针，但不按探针结果改档位。"
     }
   },
   "title": "LlmTestParams",
