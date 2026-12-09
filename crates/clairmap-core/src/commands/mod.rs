@@ -233,6 +233,18 @@ pub(crate) const PROJECT_ARG: ArgSpec = ArgSpec::option(
 pub(crate) const YES_ARG: ArgSpec =
     ArgSpec::flag("yes", "确认执行，不再询问（没有交互终端时必须带上）");
 
+/// 支持临时遮挡的读命令共用的参数声明与组合校验（D153）。
+pub(super) const MASK_ARG: ArgSpec = ArgSpec::flag("mask", "仅本次开启遮挡（与 --reveal 互斥）");
+pub(super) const REVEAL_ARG: ArgSpec =
+    ArgSpec::flag("reveal", "仅本次解除遮挡，记项目披露审计（与 --mask 互斥）");
+
+pub(super) fn validate_display_flags(mask: bool, reveal: bool) -> Result<(), CommandError> {
+    if mask && reveal {
+        return Err(CommandError::usage("--mask 与 --reveal 不能同时开启"));
+    }
+    Ok(())
+}
+
 /// 命令组：`名词.动词` 命令的名词部分，CLI 里是一级子命令（如 `clairmap key`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Group {
@@ -309,8 +321,22 @@ pub(crate) enum Consent {
 /// 标识以外字符的值。建议由各适配层共同呈现（CLI 写 stderr，`--quiet` 时不显示）。
 pub type NextStepsFn = fn(&Value) -> Vec<String>;
 
-/// 核心引擎执行命令的类型擦除形态：JSON 参数进，JSON 结果出。
-pub type EngineFn = Box<dyn Fn(&Engine, Value) -> Result<CommandReply, CommandError> + Send + Sync>;
+/// 一条独立的写入条件：只看校验后的参数。多条条件命中时均可记各自声明的动作，不互斥。
+pub(super) struct WriteWhen<P> {
+    pub(super) matches: fn(&P) -> bool,
+    pub(super) audit: &'static [AuditAction],
+}
+
+type DispatchFn = dyn Fn(&CommandSpec, &Engine, Value, Consent) -> Result<CommandReply, CommandError>
+    + Send
+    + Sync;
+
+/// 核心引擎执行命令的类型擦除形态；只经注册表调用，不能绕过写前置与确认检查。
+pub struct EngineFn {
+    dispatch: Box<DispatchFn>,
+    /// 每条条件写分支的审计声明，与构造器传入的条件同序。
+    conditional_audit: Vec<&'static [AuditAction]>,
+}
 
 /// 一条命令的完整定义。
 #[derive(Debug)]
@@ -323,7 +349,7 @@ pub struct CommandSpec {
     pub params: Option<&'static str>,
     /// 输出类型登记的契约名。
     pub output: Option<&'static str>,
-    /// 副作用。
+    /// 静态副作用：有条件的读命令在没有命中任何写入条件时为 `ReadOnly`。
     pub effect: Effect,
     /// 作用域。
     pub scope: Scope,
@@ -376,13 +402,44 @@ impl CommandSpec {
         P: DeserializeOwned + 'static,
         O: Serialize + 'static,
     {
-        let handler = move |engine: &Engine, params: Value| {
+        Self::engine_checked(name, summary, |_| Ok(()), &[], run)
+    }
+
+    /// 按已校验参数决定读命令的有效副作用（D153）：任一条件成立即为 `Write`，否则为 `ReadOnly`。
+    /// `validate` 在判定条件、进入写前置及运行命令前检查跨字段约束；两者都不访问运行状态。
+    pub(super) fn conditional_read<P, O>(
+        name: &'static str,
+        summary: &'static str,
+        validate: fn(&P) -> Result<(), CommandError>,
+        conditions: &'static [WriteWhen<P>],
+        run: impl Fn(&Engine, P) -> Result<Reply<O>, CommandError> + Send + Sync + 'static,
+    ) -> Self
+    where
+        P: DeserializeOwned + 'static,
+        O: Serialize + 'static,
+    {
+        Self::engine_checked(name, summary, validate, conditions, run)
+    }
+
+    fn engine_checked<P, O>(
+        name: &'static str,
+        summary: &'static str,
+        validate: fn(&P) -> Result<(), CommandError>,
+        conditions: &'static [WriteWhen<P>],
+        run: impl Fn(&Engine, P) -> Result<Reply<O>, CommandError> + Send + Sync + 'static,
+    ) -> Self
+    where
+        P: DeserializeOwned + 'static,
+        O: Serialize + 'static,
+    {
+        let handler = move |spec: &CommandSpec, engine: &Engine, params: Value, consent| {
             let params = match params {
                 // MCP 与本地 API 对无参命令可能不传参数。
                 Value::Null => Value::Object(Map::new()),
-                other => other,
+                object @ Value::Object(_) => object,
+                _ => return Err(CommandError::usage("参数无效：参数须为 JSON 对象")),
             };
-            let typed: P = serde_json::from_value(params).map_err(|error| {
+            let typed = P::deserialize(&params).map_err(|error| {
                 // 不展开 serde 的原始信息：类型不符时它会带出传入的值，参数里将来可能有敏感内容。
                 CommandError::usage(format!(
                     "参数无效：不符合 {name} 的参数 Schema（{}）",
@@ -394,15 +451,31 @@ impl CommandSpec {
                     }
                 ))
             })?;
-            let reply = run(engine, typed)?;
-            let data = serde_json::to_value(reply.data)
-                .map_err(|_| CommandError::new(ErrorCode::Internal, "命令输出无法序列化"))?;
-            Ok(CommandReply {
-                data,
-                error: reply.error,
+            validate(&typed)?;
+            let effect = match spec.effect {
+                Effect::ReadOnly if conditions.iter().any(|branch| (branch.matches)(&typed)) => {
+                    Effect::Write
+                }
+                effect => effect,
+            };
+            run_prepared(engine, spec, &params, consent, effect, || {
+                let reply = run(engine, typed)?;
+                let data = serde_json::to_value(reply.data)
+                    .map_err(|_| CommandError::new(ErrorCode::Internal, "命令输出无法序列化"))?;
+                Ok(CommandReply {
+                    data,
+                    error: reply.error,
+                })
             })
         };
-        Self::new::<P, O>(name, summary, Handler::Engine(Box::new(handler)))
+        Self::new::<P, O>(
+            name,
+            summary,
+            Handler::Engine(EngineFn {
+                dispatch: Box::new(handler),
+                conditional_audit: conditions.iter().map(|branch| branch.audit).collect(),
+            }),
+        )
     }
 
     /// 由适配层自己执行的命令：只登记定义，不派生 MCP 工具与 API 路径。
@@ -513,6 +586,19 @@ impl CommandSpec {
         self
     }
 
+    /// 条件写分支的静态审计声明；适配层不据此解析本次副作用。
+    pub fn conditional_audit(&self) -> &[&'static [AuditAction]] {
+        match &self.handler {
+            Handler::Engine(handler) => &handler.conditional_audit,
+            Handler::Adapter => &[],
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn can_write(&self) -> bool {
+        self.effect != Effect::ReadOnly || !self.conditional_audit().is_empty()
+    }
+
     /// 这条命令对一个结果的下一步建议（没有声明时为空）。`data` 是 [`CommandReply::data`]。
     pub fn suggestions(&self, data: &Value) -> Vec<String> {
         self.next_steps.map_or_else(Vec::new, |steps| steps(data))
@@ -550,12 +636,21 @@ impl CommandSpec {
 
 /// 命令执行的结果：数据与可选的错误。`error` 不为空时 `ok` 为 false，但 `data` 仍是完整结果
 /// （批量部分失败 `PARTIAL`、自检发现错误 `CHECK_FAILED`，见 command-api.md 第 2 节）。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct CommandReply {
     /// 结果数据，结构由命令的输出类型决定。
     pub data: Value,
     /// 错误；成功时为空。
     pub error: Option<ErrorInfo>,
+}
+
+// 数据可能是获准给用户显示的明文；Debug 不属于显示面（LOG-004）。
+impl fmt::Debug for CommandReply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CommandReply")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
 }
 
 /// 类型化的命令结果，由 [`CommandSpec::engine`] 的执行函数返回。
@@ -949,37 +1044,42 @@ pub(crate) fn run_with(
     let Some(spec) = find(name) else {
         return Err(CommandError::usage(format!("未知命令：{name}")));
     };
+    match &spec.handler {
+        Handler::Engine(handler) => (handler.dispatch)(spec, engine, params, consent),
+        Handler::Adapter => Err(CommandError::usage(format!(
+            "命令 {name} 由适配层自己处理，不能经核心引擎调用"
+        ))),
+    }
+}
+
+fn run_prepared(
+    engine: &Engine,
+    spec: &CommandSpec,
+    params: &Value,
+    consent: Consent,
+    effect: Effect,
+    run: impl FnOnce() -> Result<CommandReply, CommandError>,
+) -> Result<CommandReply, CommandError> {
     // 适配层不得代为确认的调用：先于破坏性命令的 `yes` 检查，`yes` 代替不了人的确认。
-    check_human_consent(engine, spec, &params, consent)?;
-    // 破坏性命令必须由调用方显式确认（`yes` 为真）：CLI 在终端里询问后补上，MCP 与本地 API 的调用者自己传。
-    // 在这里统一检查，新增的破坏性命令不会漏掉。
-    if spec.effect == Effect::Destructive
-        && params.get("yes").and_then(Value::as_bool) != Some(true)
-    {
+    check_human_consent(engine, spec, params, consent)?;
+    if effect == Effect::Destructive && params.get("yes").and_then(Value::as_bool) != Some(true) {
+        let name = spec.name;
         return Err(CommandError::usage(format!(
             "{name} 是破坏性操作，不可恢复，必须显式确认：参数 yes 须为 true（命令行加 --yes，在交互终端里会先询问）"
         ))
         .with_hint("确认要执行后，加上 --yes 重新运行"));
     }
-    match &spec.handler {
-        Handler::Engine(run) => {
-            let writes = spec.effect != Effect::ReadOnly;
-            let result = {
-                // 非只读命令：作用域里第一次拿到全局状态时先补记延后的主密钥导入（SEC-014，由副作用驱动，不是命令名单）。
-                let _scope = crate::runtime::WriteCommandScope::enter(writes);
-                run(engine, params)
-            };
-            // 写命令收尾（LOG-002，ADR-0033 第 4 节）：由副作用驱动，不看命令名，新加的写命令自动覆盖；只读命令不写；
-            // 只用已加载的运行时，不触发初始化；写检查点失败不影响命令的结果。
-            if writes {
-                log::checkpoint_global_chain(engine);
-            }
-            result
-        }
-        Handler::Adapter => Err(CommandError::usage(format!(
-            "命令 {name} 由适配层自己处理，不能经核心引擎调用"
-        ))),
+    let writes = effect != Effect::ReadOnly;
+    let result = {
+        // 非只读命令：作用域里第一次拿到全局状态时先补记延后的主密钥导入（SEC-014）。
+        let _scope = crate::runtime::WriteCommandScope::enter(writes);
+        run()
+    };
+    // 写命令收尾（LOG-002，ADR-0033 第 4 节）：只用已加载的运行时，不触发初始化；检查点失败不影响命令结果。
+    if writes {
+        log::checkpoint_global_chain(engine);
     }
+    result
 }
 
 /// 破坏性命令的确认内容（见 [`ConfirmFn`]）：没有确认内容的命令（非破坏性命令）返回 `None`。
@@ -1137,17 +1237,31 @@ fn check_audit(spec: &CommandSpec, problems: &mut Vec<String>) {
     if !spec.is_engine() {
         return;
     }
-    let writes = spec.effect != Effect::ReadOnly;
-    if writes && spec.audit.is_empty() {
+    if spec.effect != Effect::ReadOnly && spec.audit.is_empty() {
         problems.push(format!(
             "写命令 {} 没有声明审计动作（CommandSpec::audit）：每条写命令都必须声明（ADR-0028 第 8 条）",
             spec.name
         ));
     }
+    if !spec.conditional_audit().is_empty()
+        && (spec.effect != Effect::ReadOnly || !spec.audit.is_empty())
+    {
+        problems.push(format!(
+            "命令 {} 的条件写入须以无审计声明的只读分支为基线",
+            spec.name
+        ));
+    }
+    if spec
+        .conditional_audit()
+        .iter()
+        .any(|actions| actions.is_empty())
+    {
+        problems.push(format!("命令 {} 有条件写分支没有声明审计动作", spec.name));
+    }
     #[cfg(any(test, feature = "test-support"))]
     {
         let needs_arguments = spec.args.iter().any(|arg| arg.required);
-        if (writes || needs_arguments) && spec.sample.is_none() {
+        if (spec.can_write() || needs_arguments) && spec.sample.is_none() {
             problems.push(format!(
                 "命令 {} 是写命令或有必填参数，必须提供一致性测试用的示例参数（CommandSpec::sample）",
                 spec.name
@@ -1798,6 +1912,24 @@ mod tests {
         assert!(!text.contains("没有声明审计动作"), "{text}");
         assert!(!text.contains("必须提供一致性测试用的示例参数"), "{text}");
 
+        let conditional = CommandSpec::conditional_read::<DoctorParams, _>(
+            "other.read",
+            "条件写入的命令",
+            |_| Ok(()),
+            &[WriteWhen {
+                matches: |_| true,
+                audit: &[],
+            }],
+            |_, _| {
+                Ok(Reply::ok(HelpText {
+                    text: String::new(),
+                }))
+            },
+        );
+        let text = validate(&[conditional], &groups).join("\n");
+        assert!(text.contains("条件写分支没有声明审计动作"), "{text}");
+        assert!(text.contains("必须提供一致性测试用的示例参数"), "{text}");
+
         // 只读命令不要求声明；但有必填参数的命令必须能被测试执行。
         const REQUIRED: &[ArgSpec] = &[ArgSpec::option("bogus", "值", "必填").required()];
         let mut needs_args = sample("other.read");
@@ -1805,6 +1937,64 @@ mod tests {
         let text = validate(&[needs_args], &groups).join("\n");
         assert!(text.contains("必须提供一致性测试用的示例参数"), "{text}");
         assert!(!text.contains("没有声明审计动作"), "{text}");
+    }
+
+    #[test]
+    fn arc_007_conditional_write_branches_are_independent() {
+        use crate::modules::audit::{checkpoint::set_interval_for_tests, list_events};
+
+        #[derive(serde::Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        #[derive(Default)]
+        struct Params {
+            reveal: bool,
+            all_projects: bool,
+        }
+        let spec = CommandSpec::conditional_read::<Params, _>(
+            "test.conditional",
+            "可叠加的条件写入",
+            |_| Ok(()),
+            &[
+                WriteWhen {
+                    matches: |p| p.reveal,
+                    audit: &[AuditAction::Reveal],
+                },
+                WriteWhen {
+                    matches: |p| p.all_projects,
+                    audit: &[AuditAction::ConfigChange],
+                },
+            ],
+            |_, p| Ok(Reply::ok([p.reveal, p.all_projects])),
+        );
+        assert_eq!(
+            spec.conditional_audit(),
+            [&[AuditAction::Reveal][..], &[AuditAction::ConfigChange][..]]
+        );
+        let Handler::Engine(handler) = &spec.handler else {
+            panic!("核心命令")
+        };
+        for (reveal, all_projects) in [(false, false), (false, true), (true, false), (true, true)] {
+            let env = Env::new();
+            let engine = env.engine();
+            let runtime = engine.runtime().expect("建立有待补事件的全局链");
+            let before = list_events(&runtime.global).expect("全局链").len();
+            let _interval = set_interval_for_tests(1);
+            let reply = (handler.dispatch)(
+                &spec,
+                &engine,
+                serde_json::json!({
+                    "reveal": reveal, "all_projects": all_projects
+                }),
+                Consent::None,
+            )
+            .expect("执行条件命令");
+            assert_eq!(reply.data, serde_json::json!([reveal, all_projects]));
+            let events = list_events(&runtime.global).expect("全局链");
+            assert_eq!(events.len(), before + usize::from(reveal || all_projects));
+            if reveal || all_projects {
+                assert_eq!(events.last().expect("检查点").action, "checkpoint");
+            }
+        }
     }
 
     #[test]
@@ -1881,12 +2071,18 @@ mod tests {
     fn arc_007_every_registered_write_command_declares_audit_actions_and_a_sample() {
         let writes: Vec<&CommandSpec> = registry()
             .iter()
-            .filter(|spec| spec.is_engine() && spec.effect != Effect::ReadOnly)
+            .filter(|spec| spec.is_engine() && spec.can_write())
             .collect();
         assert!(writes.iter().any(|spec| spec.name == "init"));
         for spec in writes {
             assert!(
-                !spec.audit.is_empty(),
+                if spec.effect == Effect::ReadOnly {
+                    spec.conditional_audit()
+                        .iter()
+                        .all(|branch| !branch.is_empty())
+                } else {
+                    !spec.audit.is_empty()
+                },
                 "写命令 {} 没有声明审计动作",
                 spec.name
             );
@@ -1933,7 +2129,7 @@ mod tests {
     fn log_001_every_write_command_adds_audit_events() {
         for spec in registry()
             .iter()
-            .filter(|spec| spec.is_engine() && spec.effect != Effect::ReadOnly)
+            .filter(|spec| spec.is_engine() && spec.can_write())
         {
             let env = Env::new();
             let engine = env.engine();
@@ -1990,8 +2186,10 @@ mod tests {
             });
             assert!(
                 grew,
-                "写命令 {} 执行后没有任何审计链增加事件（{before:?} → {after:?}），声明的动作：{:?}",
-                spec.name, spec.audit
+                "写命令 {} 执行后没有任何审计链增加事件（{before:?} → {after:?}），声明的动作：{:?}，条件动作：{:?}",
+                spec.name,
+                spec.audit,
+                spec.conditional_audit()
             );
         }
     }
