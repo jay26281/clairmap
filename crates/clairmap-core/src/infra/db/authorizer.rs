@@ -15,8 +15,8 @@
 //!
 //! 数据库层自己需要的语句（事务控制、打开序列与检查点的 `PRAGMA`、迁移脚本的 DDL）在特权范围里编译：
 //! [`internal`] 放行全部，[`migration`] 只额外放行 DDL（含 FTS5 虚拟表，不含其他虚拟表与临时对象）与建表时对
-//! `sqlite_master` 的写入、只读的检查类 `PRAGMA`。范围是线程局部的、只包住一条语句或一段迁移脚本的编译，
-//! 不包住业务闭包；构造函数只对 `infra::db` 可见，业务模块无法进入特权范围。
+//! `sqlite_master` 的写入、只读的检查类 `PRAGMA`。范围是线程局部的，覆盖内部语句或迁移脚本的编译与执行
+//! （包括 `sqlite3_step` 触发的自动重编译），不包住业务闭包；构造函数只对 `infra::db` 可见，业务模块无法进入特权范围。
 //!
 //! 授权回调只看到动作与对象名（表名、列名、PRAGMA 名与参数），看不到行内容与绑定的参数值，
 //! 也不记录任何东西，不违反“不注册会回调 SQL 内容的钩子”的约定（SEC-006）。
@@ -62,13 +62,13 @@ fn within<R>(scope: Scope, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// 在数据库层的特权范围里编译语句：打开序列与检查点的 `PRAGMA`、`BEGIN` / `COMMIT` / `ROLLBACK`。
+/// 在数据库层的特权范围里编译并执行语句：打开序列与检查点的 `PRAGMA`、`BEGIN` / `COMMIT` / `ROLLBACK`。
 /// 只能包住数据库层自己写死的语句，不得包住业务闭包。
 pub(super) fn internal<R>(f: impl FnOnce() -> R) -> R {
     within(Scope::Internal, f)
 }
 
-/// 在迁移范围里编译迁移脚本：允许 DDL，仍然拒绝事务控制、`ATTACH`、`PRAGMA` 与虚拟表。
+/// 在迁移范围里编译并执行迁移脚本：放行 DDL（虚拟表仅限 FTS5），仍然拒绝事务控制、`ATTACH` 与设置类 `PRAGMA`。
 pub(super) fn migration<R>(f: impl FnOnce() -> R) -> R {
     within(Scope::Migration, f)
 }
