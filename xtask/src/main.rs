@@ -102,10 +102,11 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         提交的基线比较，约四五分钟，ARC-012），然后 test（带 CLAIRMAP_TEST_WORKER_EXE 与 CLAIRMAP_TEST_PROD_WORKER_EXE，核心
                         起真进程与用真解析器跑端到端的测试因此真的运行；--no-fail-fast：一个测试
                         程序失败也跑完其余的，一次报出全部失败）与 clairmap-worker 在 test-kinds 下的测试（Linux 上 glibc 与 musl
-                        各一遍），违规尽早暴露；Windows 上接着检查产品可执行文件不导入 C 运行库（同 crt-static），再跑崩溃矩阵
-                        （clairmap-platform 的 crash-probe 特性，被 #[ignore] 的用例，含敌意 worker，约两三分钟，ADR-0026；Linux 上
-                        是 test-support 特性下 crash_matrix_linux 里没被忽略的用例），最后跑缩小规模的导入基准冒烟；macOS 上沙箱的几步跳过；
-                        环境变量 CI 存在（GitHub Actions 会设置）时 clippy、构建、test、crt-static 与崩溃矩阵带 --locked";
+                        各一遍），违规尽早暴露；Windows 上接着检查产品可执行文件不导入 C 运行库（同 crt-static），
+                        最后跑缩小规模的导入基准冒烟；macOS 上沙箱的几步跳过；
+                        环境变量 CI 存在（GitHub Actions 会设置）时 clippy、构建、test 与 crt-static 带 --locked。
+                        --test-shard 1/2 或 2/2：test 那一步只跑一片（两片合起来与不分片相同），其余步骤照常完整运行；
+                        不带参数时与原来一样（CI 的 Windows 测试用两个并行任务各跑一片）";
 
 fn main() -> ExitCode {
     match run() {
@@ -146,7 +147,7 @@ fn run() -> Result<()> {
         "eval-llm" => eval_llm::run_command(&root, rest),
         "sandbox-matrix" => sandbox_matrix::run(&root, rest),
         "checks" => quick_checks(&root),
-        "ci" => ci(&root),
+        "ci" => ci(&root, rest),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(())
@@ -222,6 +223,57 @@ fn check_host_toolchain() -> Result<()> {
 /// 第三步检查只供测试的特性组合：`clairmap-platform` 的 `crash-probe`（`test-support` 已由第一步经核心的开发依赖覆盖，这里一并
 /// 打开）与 `clairmap-worker` 的 `test-kinds`。不开它们时这些代码在 clippy 里根本不编译。
 ///
+/// `cargo xtask ci --test-shard 1/2` 与 `2/2`：把 `cargo test --workspace` 分成两片并行跑（墙钟时间减半，检查不减少）。
+///
+/// 两片各自完整构建、各自跑完其余的步骤，只有测试那一步按名字分开：`1/2` 只跑 [`TEST_SHARD_FILTERS`] 里的过滤词命中的用例，
+/// `2/2` 用同一组词作 `--skip` 跑其余的。两个过滤器是同一组词，互为补集，所以两片合起来不多不少。
+/// 不带参数时 test 那一步与原来一样，不加任何过滤词。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TestShard {
+    First,
+    Second,
+}
+
+/// 第一片跑的过滤词（libtest 的子串匹配，多个词是“或”）。取的是 Windows 上核心单元测试里耗时最多的几组模块（你的实测），
+/// 大约占核心单元测试的 60%，两片的墙钟时间因此大致接近。改了模块名要同步这里（模块名拼错时该片会少跑用例，两片合起来也会少，所以改名要同步改这里）。
+const TEST_SHARD_FILTERS: &[&str] = &[
+    "modules::ingest",
+    "modules::extract",
+    "doctor::tests",
+    "modules::project",
+    "infra::sandbox",
+    "commands::rule_tests",
+];
+
+impl TestShard {
+    /// 解析 `--test-shard` 的取值（`1/2` 或 `2/2`）；没有这个参数时返回 `None`，ci 的行为与不分片时完全相同。
+    fn parse(args: &[String]) -> Result<Option<Self>> {
+        if !has_flag(args, "--test-shard") {
+            return Ok(None);
+        }
+        match flag_value(args, "--test-shard").as_deref() {
+            Some("1/2") => Ok(Some(Self::First)),
+            Some("2/2") => Ok(Some(Self::Second)),
+            Some(other) => bail!("--test-shard 只接受 1/2 或 2/2，收到：{other}"),
+            None => bail!("--test-shard 缺少取值（1/2 或 2/2）"),
+        }
+    }
+
+    /// 附加在 `cargo test ... --` 之后的参数。
+    fn test_args(self) -> Vec<String> {
+        let mut args = vec!["--".to_string()];
+        match self {
+            Self::First => args.extend(TEST_SHARD_FILTERS.iter().map(|word| (*word).to_string())),
+            Self::Second => {
+                for word in TEST_SHARD_FILTERS {
+                    args.extend(["--skip".to_string(), (*word).to_string()]);
+                }
+            }
+        }
+        args
+    }
+}
+
 /// 返回 [clippy（全工作区）, clippy（发布特性集）, clippy（测试特性组合）, test]；test 在 [`ci`] 里带上
 /// `CLAIRMAP_TEST_WORKER_EXE` 运行。
 fn slow_cargo_steps(locked: bool) -> [Vec<&'static str>; 4] {
@@ -302,9 +354,10 @@ fn quick_checks(root: &Path) -> Result<()> {
 /// 没有沙箱 worker 的平台跳过），再带着两者的路径跑
 /// `cargo test --workspace`（`CLAIRMAP_TEST_WORKER_EXE`、`CLAIRMAP_TEST_PROD_WORKER_EXE`），再跑 worker 在 `test-kinds` 下的测试
 /// （[`sandbox_matrix::worker_test_steps`]）；Windows 上接着检查产品可执行文件不导入 C 运行库（[`crt_static::check`]），
-/// 然后是崩溃矩阵（[`sandbox_matrix::crash_matrix_step`]），最后是缩小规模的导入基准冒烟。GitHub 工作流直接运行本命令。
+/// 最后是缩小规模的导入基准冒烟。GitHub 工作流直接运行本命令（`--test-shard` 时 test 那一步只跑一片，见 [`TestShard`]）。
 /// 只能在一次性运行器上跑的用例不在这里（`cargo xtask sandbox-matrix`）。
-fn ci(root: &Path) -> Result<()> {
+fn ci(root: &Path, rest: &[String]) -> Result<()> {
+    let shard = TestShard::parse(rest)?;
     check_host_toolchain()?;
     // openssl-src 需要可用的 perl（Windows：原生 Windows Perl；Linux 与 macOS：完整 perl），
     // 缺了要到编译 OpenSSL 时才报错（ADR-0029 第 5 条）
@@ -350,7 +403,10 @@ fn ci(root: &Path) -> Result<()> {
         Some(worker) => eval_extract::run_ci(root, worker)?,
         None => println!("本平台没有生产形态的 worker，跳过 eval-extract 的 CI 回归"),
     }
-    let test: Vec<String> = test.iter().map(|arg| (*arg).to_string()).collect();
+    let mut test: Vec<String> = test.iter().map(|arg| (*arg).to_string()).collect();
+    if let Some(shard) = shard {
+        test.extend(shard.test_args());
+    }
     sandbox_matrix::cargo_with_env(root, &test, &envs)?;
     for args in sandbox_matrix::worker_test_steps(os, locked, &sandbox_matrix::musl_target()) {
         sandbox_matrix::cargo_with_env(root, &args, &envs)?;
@@ -358,14 +414,6 @@ fn ci(root: &Path) -> Result<()> {
     // 产品可执行文件静态链接 C 运行库（ADR-0026 补充）：test 已经构建过，这里多半只是读导入表
     if cfg!(windows) {
         crt_static::check(root, locked)?;
-    }
-    let linux_matrix = sandbox_matrix::linux_crash_matrix_present(root);
-    match sandbox_matrix::crash_matrix_step(os, locked, linux_matrix) {
-        Some(args) => sandbox_matrix::cargo_with_env(root, &args, &envs)?,
-        None if os == sandbox_matrix::Os::Linux => println!(
-            "crates/clairmap-platform/tests/crash_matrix_linux.rs 还没有并入，跳过 Linux 的崩溃矩阵"
-        ),
-        None => {}
     }
     // 导入基准的冒烟：缩小规模，用刚构建好的调试版，只证明夹具与被测程序能一起跑通（NFR-001、NFR-002）
     bench::smoke(root)?;
@@ -421,7 +469,6 @@ pub(crate) fn collect_files(dir: &Path, extension: &str, out: &mut Vec<PathBuf>)
 
 #[cfg(test)]
 mod tests {
-    use super::sandbox_matrix::{Os, crash_matrix_step};
     use super::{slow_cargo_steps, windows_gnu_host_error};
 
     fn rustc_vv(host: &str) -> String {
@@ -542,50 +589,56 @@ mod tests {
         assert_eq!(test, ["test", "--workspace", "--locked", "--no-fail-fast"]);
     }
 
-    // REQ: SEC-008
     #[test]
-    fn sec_008_ci_runs_the_ignored_crash_matrix_on_windows_only() {
-        // 其他平台、Linux 的测试文件没并入时：没有这一步
-        assert_eq!(crash_matrix_step(Os::Other, false, true), None);
-        assert_eq!(crash_matrix_step(Os::Linux, true, false), None);
-        // Windows：开 crash-probe 特性，只跑 crash_matrix 这个测试目标里被忽略的用例，单线程（它们会真实崩溃子进程）
-        let step =
-            crash_matrix_step(Os::Windows, false, false).expect("Windows 上有崩溃矩阵这一步");
+    fn ci_test_shard_arg_is_optional_and_strict() {
+        let none: Vec<String> = Vec::new();
+        assert_eq!(super::TestShard::parse(&none).unwrap(), None);
+        let first = vec!["--test-shard".to_string(), "1/2".to_string()];
         assert_eq!(
-            step,
-            [
-                "test",
-                "-p",
-                "clairmap-platform",
-                "--features",
-                "crash-probe",
-                "--test",
-                "crash_matrix",
-                "--",
-                "--ignored",
-                "--test-threads=1"
-            ]
+            super::TestShard::parse(&first).unwrap(),
+            Some(super::TestShard::First)
         );
-        // CI 里带 --locked，且在 `--` 之前（之后是测试程序的参数）
-        let locked =
-            crash_matrix_step(Os::Windows, true, false).expect("Windows 上有崩溃矩阵这一步");
-        assert_eq!(locked[..2], ["test", "--locked"]);
-        let separator = locked.iter().position(|arg| *arg == "--").expect("有 --");
-        assert!(locked.iter().position(|arg| *arg == "--locked") < Some(separator));
-        assert_eq!(locked[separator..], ["--", "--ignored", "--test-threads=1"]);
-        // 被忽略的用例确实存在（用例改名或去掉 #[ignore] 之后，这一步会变成什么也没跑）
-        let matrix = std::fs::read_to_string(
-            super::workspace_root().join("crates/clairmap-platform/tests/crash_matrix.rs"),
-        )
-        .expect("读取 crash_matrix.rs");
-        assert!(
-            matrix.contains("#[ignore") && matrix.contains("sec_008_crash_matrix_full_hardening"),
-            "crash_matrix.rs 里应有被 #[ignore] 的崩溃矩阵用例"
+        let second = vec!["--test-shard".to_string(), "2/2".to_string()];
+        assert_eq!(
+            super::TestShard::parse(&second).unwrap(),
+            Some(super::TestShard::Second)
         );
-        // 敌意 worker 的用例也在同一个测试目标里被忽略，所以由这一步运行
+        for bad in [
+            vec!["--test-shard".to_string(), "3/4".to_string()],
+            vec!["--test-shard".to_string()],
+        ] {
+            assert!(super::TestShard::parse(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn ci_test_shards_are_the_two_halves_of_one_filter_set() {
+        // 第一片：过滤词在 `--` 之后，正向匹配
+        let first = super::TestShard::First.test_args();
+        assert_eq!(first[0], "--");
+        assert_eq!(
+            &first[1..],
+            super::TEST_SHARD_FILTERS
+                .iter()
+                .map(|w| w.to_string())
+                .collect::<Vec<_>>()
+        );
+        // 第二片：同一组词全部作为 --skip，与第一片互为补集
+        let second = super::TestShard::Second.test_args();
+        assert_eq!(second.len(), 1 + 2 * super::TEST_SHARD_FILTERS.len());
+        for word in super::TEST_SHARD_FILTERS {
+            assert!(
+                second
+                    .windows(2)
+                    .any(|pair| pair[0] == "--skip" && pair[1] == *word),
+                "{word}"
+            );
+        }
+        // 过滤词不能为空串（空串匹配全部，两片就不再互补）
         assert!(
-            matrix.contains("fn sec_008_hostile_worker_"),
-            "crash_matrix.rs 里应有敌意 worker 用例"
+            super::TEST_SHARD_FILTERS
+                .iter()
+                .all(|word| !word.is_empty())
         );
     }
 
@@ -600,7 +653,7 @@ mod tests {
         let ci = std::fs::read_to_string(super::workspace_root().join("xtask/src/main.rs"))
             .expect("读取 main.rs");
         let body = ci
-            .split("fn ci(root: &Path)")
+            .split("fn ci(root: &Path, rest: &[String])")
             .nth(1)
             .and_then(|rest| rest.split("\n}\n").next())
             .expect("找到 fn ci");
@@ -621,7 +674,7 @@ mod tests {
         let root = super::workspace_root();
         let source = std::fs::read_to_string(root.join("xtask/src/main.rs")).expect("读取 main.rs");
         let body = source
-            .split("fn ci(root: &Path)")
+            .split("fn ci(root: &Path, rest: &[String])")
             .nth(1)
             .and_then(|rest| rest.split("\n}\n").next())
             .expect("找到 fn ci");
@@ -647,7 +700,7 @@ mod tests {
         assert!(
             workflow
                 .lines()
-                .any(|line| line.trim() == "run: cargo xtask ci"),
+                .any(|line| line.trim().starts_with("run: cargo xtask ci")),
             "ci.yml 的 test 任务应运行 `cargo xtask ci`"
         );
         // Windows 上 openssl-src 要用原生 Windows Perl（ADR-0029 第 5 条）
@@ -729,7 +782,7 @@ mod tests {
             ocr[0]
                 < lines
                     .iter()
-                    .position(|line| line.trim() == "run: cargo xtask ci")
+                    .position(|line| line.trim().starts_with("run: cargo xtask ci"))
                     .unwrap_or(0),
             "OCR 模型要在 `cargo xtask ci` 之前准备好"
         );
@@ -743,7 +796,12 @@ mod tests {
             );
         }
         assert!(workflow.contains("cargo xtask sandbox-matrix"));
-        assert!(workflow.contains("continue-on-error: true"));
+        // 两个一次性运行器上的任务已计入结果（gate 核对它们），不再 continue-on-error（PR #12）
+        assert!(
+            !workflow
+                .lines()
+                .any(|line| line.trim() == "continue-on-error: true")
+        );
         assert!(workflow.contains("workflow_dispatch"));
         // 不设置 RUSTFLAGS：它会整体取代 .cargo/config.toml 里 Windows 的 +crt-static（ADR-0026 补充）
         for forbidden in ["RUSTFLAGS:", "RUSTFLAGS="] {

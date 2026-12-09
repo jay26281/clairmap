@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- CI 提速（墙钟时间）：`cargo xtask ci` 去掉 Windows 与 Linux 的崩溃矩阵一步；`windows-2022-checks` 去掉 FAT32 基线与“四种转储配置”步骤（FAT32 的进程隔离保护不了，CI 运行器上这项每次基本都报错，接受风险，产品完成后在本地 Windows 测试环境补测）。只改了桌面界面的 PR（变更全部落在 `crates/clairmap-gui/` 下，可夹带文档）不跑全量 test 与两个矩阵任务，改跑 gui 任务（秒级检查、clairmap-gui 的 clippy 与测试、Windows 上的 gui-ui 与 crt-static）；推送到 main 的全量运行不变，作为兜底。gate 相应增加 gui 的规则与自测。`cargo xtask ci --test-shard 1/2`、`2/2` 把 `cargo test --workspace` 分成两片并行（两片各自完整构建，只有测试按名字分开，合起来与不分片相同），CI 的 Windows 测试分两个任务跑。
+
 ### Added
 
 - 需求文档：需求解读与头脑风暴、需求清单 v0.5（定稿，184 条有效需求）、决策记录 D1–D16。

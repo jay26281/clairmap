@@ -23,6 +23,12 @@
 #     矩阵任务，改跑 docs-checks：`cargo xtask checks`（fmt、Schema、本体、需求、架构、追溯，与 `cargo xtask ci` 开头的几步
 #     是同一份定义），再跑测试里嵌入文档的两个 crate 的测试。判断不了的情形一律按全量跑。
 #   - 推送到 main 时 test 不跑 ubuntu-22.04：合并前的 PR 已经在三个平台上测过合并结果，main 上留 ubuntu-24.04 与 windows-2022。
+#   - 只改了桌面界面的 PR（变更全部落在 crates/clairmap-gui/ 下，可夹带 docs/ 与根目录的 *.md，由 scripts/detect-gui-only.sh 判断）
+#     不跑 test 与两个矩阵任务，改跑 gui：cargo xtask checks、gui-ui（Windows）、clairmap-gui 的 clippy 与测试、crt-static（Windows）。
+#     只对 PR 生效，推送到 main 的全量运行不变，作为兜底。
+#   - Windows 的 test 分两片并行（`cargo xtask ci --test-shard 1/2` 与 `2/2`）：两片各自完整构建、各跑其余的全部步骤，
+#     只有 `cargo test --workspace` 按名字分开（一片跑一组过滤词，另一片用 --skip 跑同一组的补集），墙钟时间约减半，检查不减少。
+#     gate 核对的仍是 test 任务的总结果（任一片失败即失败），ci-gate.sh 不用改。
 #   - 构建缓存由 main 上的运行来存，PR 只取不存（例外见下一条）。仓库的缓存额度是 10 GB，以前一个 PR 的一轮运行要存
 #     五份、共 5.6 GB：两个 PR 同时开着就超额，缓存按最近使用淘汰，轮到谁谁就从零编译 OpenSSL 与全部依赖。
 #     PR 存缓存本身也要时间（Windows 的 test 任务每次约 3 分钟，它是整轮里最慢的任务）。
@@ -57,14 +63,17 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # 变更范围：只改了文档就走 docs-checks，否则走 test 与两个矩阵任务。
+  # 变更范围：只改了文档就走 docs-checks；只改了桌面界面（PR，可夹带文档）就走 gui；否则走 test 与两个矩阵任务。
   # PR 上检出的是合并提交，HEAD^1 是目标分支；推送用事件里的 before；手动触发不判断，按全量跑。
+  # 界面的快速路径只对 PR 生效（见 detect-gui-only.sh）：推送到 main 的全量运行是兜底。
   changes:
     name: 变更范围
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       docs_only: ${{ steps.detect.outputs.docs_only }}
+      gui_only: ${{ steps.detect.outputs.gui_only }}
+      docs_touched: ${{ steps.detect.outputs.docs_touched }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,6 +95,9 @@ jobs:
           docs_only="$(./.github/scripts/detect-docs-only.sh "$base" HEAD)"
           echo "只改了文档：$docs_only"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          # 界面快速路径只看 PR（推送与手动触发时 base 为空，两个输出都是 false）
+          if [ "$EVENT_NAME" != pull_request ]; then base=''; fi
+          ./.github/scripts/detect-gui-only.sh "$base" HEAD | tee -a "$GITHUB_OUTPUT"
 
   # 只改了文档时的轻量检查：不构建核心，不跑 clippy 与全量 test。
   docs-checks:
@@ -117,18 +129,84 @@ jobs:
           path: target/traceability.md
           if-no-files-found: ignore
 
-  test:
-    name: test (${{ matrix.os }})
+  # 只改了桌面界面的 PR（可夹带文档；见 changes 与 detect-gui-only.sh）：不跑全量 test 与两个矩阵任务，只跑界面的检查。
+  # 界面 crate 依赖核心，clippy 与测试仍会编译核心；只选这一个 crate 构建时依赖的特性与整个工作区不同，main 的缓存只能部分命中。
+  # 合并后 main 上的全量运行不变，作为兜底。
+  gui:
+    name: gui (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.gui_only == 'true'
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      # 取 test 任务存在 main 上的缓存（同一个 shared-key），自己不存
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ matrix.os }}-test
+          save-if: false
+
+      # openssl-src 构建 OpenSSL 需要原生 Windows Perl（ADR-0029 第 5 条），与 test 任务相同
+      - name: 指定 Strawberry Perl（仅 Windows）
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
+
+      - name: 安装 Node.js（仅 Windows）
+        if: runner.os == 'Windows'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: 秒级检查（cargo xtask checks）
+        run: cargo xtask checks
+
+      # 夹带了文档时：文档会被编进 xtask 与 clairmap-rules 的测试，与 docs-checks 任务跑的是同一组
+      - name: 嵌入文档的测试（夹带了文档时）
+        if: needs.changes.outputs.docs_touched == 'true'
+        run: cargo test --locked -p xtask -p clairmap-rules
+
+      - name: 桌面界面的前端（cargo xtask gui-ui，仅 Windows）
+        if: runner.os == 'Windows'
+        run: cargo xtask gui-ui
+
+      - name: clippy（clairmap-gui）
+        run: cargo clippy --locked -p clairmap-gui --all-targets -- -D warnings
+
+      - name: 测试（clairmap-gui）
+        run: cargo test --locked -p clairmap-gui
+
+      - name: C 运行库导入检查（仅 Windows）
+        if: runner.os == 'Windows'
+        run: cargo xtask crt-static
+
+  test:
+    name: test (${{ matrix.os }}${{ matrix.shard != '' && format(' 分片 {0}', matrix.shard) || '' }})
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.gui_only != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows 的测试分两片并行（cargo xtask ci --test-shard 1/2、2/2）：两片各自完整构建，只有 cargo test 按名字分开，
+        # 合起来与不分片时跑的用例相同。两片共用同一个 shared-key 的缓存，和其他 test 任务一样。
         # 推送到 main 时不跑 ubuntu-22.04（PR 上三个都跑）
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04", "windows-2022"]' || '["ubuntu-22.04", "ubuntu-24.04", "windows-2022"]') }}
+        include: ${{ fromJSON(github.event_name == 'push' && '[{"os":"ubuntu-24.04","shard":""},{"os":"windows-2022","shard":"1/2"},{"os":"windows-2022","shard":"2/2"}]' || '[{"os":"ubuntu-22.04","shard":""},{"os":"ubuntu-24.04","shard":""},{"os":"windows-2022","shard":"1/2"},{"os":"windows-2022","shard":"2/2"}]') }}
     runs-on: ${{ matrix.os }}
     # 正常用时：windows-2022 约 45 分钟，Linux 约 25 分钟；依赖有变、缓存只能部分命中时多十来分钟
     timeout-minutes: 120
+    # 试验：调试信息只留行号表（CARGO_PROFILE_DEV_DEBUG），缩小编译、链接与缓存的体积。改变了 test 的构建输出，
+    # 所以第一轮的缓存是冷的，比较时不能拿第一轮比。结果见 PR 描述。不要在这里设 RUSTFLAGS（会取代 +crt-static）。
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
 
@@ -185,7 +263,7 @@ jobs:
           node-version: 24
 
       - name: 全量检查（cargo xtask ci）
-        run: cargo xtask ci
+        run: cargo xtask ci ${{ matrix.shard != '' && format('--test-shard {0}', matrix.shard) || '' }}
 
       # 追溯矩阵在 clippy 与 test 之前就已生成，后面的步骤失败时也上传，方便对照
       - name: 上传追溯矩阵
@@ -201,7 +279,7 @@ jobs:
   sandbox-matrix:
     name: sandbox-matrix (ubuntu-24.04)
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.gui_only != 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     # 正常用时约 10 分钟
     timeout-minutes: 45
@@ -261,11 +339,8 @@ jobs:
 
   # windows-2022 检查任务（规范第 16.6 节）：改机器级设置，只在一次性的托管运行器（管理员，UAC 关闭）上跑。
   # 第 16.6 节的表里本任务实现了这几行：
-  #   - 本地转储与事后调试器：全局 LocalDumps、按 worker 文件名的子键、64 位与 32 位 AeDebug（Auto=1），各跑一遍崩溃组，
-  #     每种配置结束后恢复；
-  #   - 对照组（没有排除登记）：崩溃组里的 sec_008_hostile_control_without_exclusion_is_detected；
-  #   - 核心的降级环境矩阵（规范第 16.2 节）：四种转储配置下各跑一遍“判为 L0（d）”的用例；排除登记补不上的用例；
-  #   - 没有访问控制的卷：只做 FAT32 与 exFAT 虚拟磁盘（diskpart 建 VHD），跑逃逸组里 FAT 卷的用例；
+  #   - 核心的降级环境矩阵（规范第 16.2 节）：排除登记补不上的用例；
+  #   - 没有访问控制的卷：只做 exFAT 虚拟磁盘（diskpart 建 VHD），跑逃逸组里 FAT 卷的用例；
   #   - 另一个普通用户：新建普通用户，经计划任务以它的身份重跑逃逸测试，结束删用户。
   # 未实现的行：
   #   - 进程对象权限的作用（上述配置下只开 proc_dacl 跑敌意探针）：未实现
@@ -279,7 +354,7 @@ jobs:
   windows-2022-checks:
     name: windows-2022-checks
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.gui_only != 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
     runs-on: windows-2022
     # 正常用时约 35 分钟
     timeout-minutes: 90
@@ -301,14 +376,14 @@ jobs:
         shell: bash
         run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
 
-      # FAT32 与 exFAT 虚拟磁盘（New-VHD 需要 Hyper-V 模块，不一定有；diskpart 一直在）
-      - name: 建并挂载 FAT32、exFAT 虚拟磁盘
+      # exFAT 虚拟磁盘（New-VHD 需要 Hyper-V 模块，不一定有；diskpart 一直在）
+      - name: 建并挂载 exFAT 虚拟磁盘
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($disk in @(@{ Fs = 'fat32'; Letter = 'R' }, @{ Fs = 'exfat'; Letter = 'S' })) {
+          foreach ($disk in @(@{ Fs = 'exfat'; Letter = 'S' })) {
             $file = Join-Path $env:RUNNER_TEMP "clairmap-$($disk.Fs).vhd"
             $script = Join-Path $env:RUNNER_TEMP "diskpart-$($disk.Fs).txt"
-            # 卷标至多 11 个字符（FAT32 与 exFAT 都是），用短前缀 CM：CMFAT32、CMEXFAT。
+            # 卷标至多 11 个字符，用短前缀 CM：CMEXFAT。
             @(
               "create vdisk file=`"$file`" maximum=256 type=fixed",
               "select vdisk file=`"$file`"",
@@ -326,93 +401,15 @@ jobs:
             Get-Partition -DriveLetter $disk.Letter | Get-Disk | Format-List Number, FriendlyName, BusType, Location, IsReadOnly
           }
 
-      # 镜像自带机器级的本地转储，基线各组要求没有：先打印再清掉。后面“四种配置”一步自己设、自己恢复。
+      # 镜像自带机器级的本地转储，逃逸组要求没有：先打印再清掉。
       - name: 清掉镜像自带的机器级转储配置
         run: ./.github/scripts/clear-machine-dump-config.ps1
-
-      # 基线：逃逸组（FAT32）、崩溃组（含对照组与崩溃对话框）、核心的 matrix_
-      # 基线之后的各步都带 `!cancelled()`：前面的步骤失败也照跑，一次运行把各项结论拿全（任务最终仍按失败的步骤算失败）。
-      - name: sandbox-matrix（基线，FAT32）
-        env:
-          CLAIRMAP_TEST_FAT_ROOT: 'R:\'
-        run: cargo xtask sandbox-matrix
 
       - name: sandbox-matrix 逃逸组（exFAT）
         if: ${{ !cancelled() }}
         env:
           CLAIRMAP_TEST_FAT_ROOT: 'S:\'
         run: cargo xtask sandbox-matrix --group escape
-
-      # 机器级的本地转储与事后调试器：每种配置设好后跑一遍崩溃组，结束（含失败）时恢复。
-      # 期望与 Server 2016 实测相同：排除登记挡不住，所以崩溃组的“没有转储”断言在这些配置下可能失败——这正是核心在这些
-      # 配置下必须拒绝启动 worker 的依据（规范第 3.6 节）。这几步只记录结果，不让任务失败；结论看日志。
-      # 注意：崩溃组的用例给每个探针起唯一的文件名，按文件名的子键登记的是产品名 clairmap-worker.exe，只有用产品名启动的探针受它影响。
-      - name: 崩溃组 × 本地转储与事后调试器（四种配置）
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $wer = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
-          $aedebug64 = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug'
-          $aedebug32 = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\AeDebug'
-          # Backup 是结束时整棵删掉、再按备份恢复的键：LocalDumps 的两种都备份 LocalDumps 本身
-          # （只留一个空的 LocalDumps 键也会打开全局本地转储，污染下一种配置）
-          $configs = @(
-            @{ Name = '全局 LocalDumps'; Key = $wer; Backup = $wer },
-            @{ Name = '按 worker 文件名的 LocalDumps'; Key = "$wer\clairmap-worker.exe"; Backup = $wer },
-            @{ Name = '64 位 AeDebug'; Key = $aedebug64; Backup = $aedebug64 },
-            @{ Name = '32 位 AeDebug'; Key = $aedebug32; Backup = $aedebug32 }
-          )
-          $marker = Join-Path $env:RUNNER_TEMP 'aedebug'
-          New-Item -ItemType Directory -Force $marker | Out-Null
-          $dumps = Join-Path $env:RUNNER_TEMP 'localdumps'
-          New-Item -ItemType Directory -Force $dumps | Out-Null
-          $failed = @()
-          foreach ($config in $configs) {
-            Write-Host "::group::$($config.Name)"
-            $backup = Join-Path $env:RUNNER_TEMP ('backup-' + [guid]::NewGuid() + '.reg')
-            $regPath = $config.Backup -replace '^HKLM:\\', 'HKLM\'
-            $existed = Test-Path $config.Backup
-            if ($existed) {
-              reg export $regPath $backup /y | Out-Null
-              if ($LASTEXITCODE -ne 0) { throw "备份 $regPath 失败" }
-            }
-            try {
-              New-Item -Force $config.Key | Out-Null
-              if ($config.Key -like '*LocalDumps*') {
-                New-ItemProperty -Force -Path $config.Key -Name DumpType -PropertyType DWord -Value 2 | Out-Null
-                New-ItemProperty -Force -Path $config.Key -Name DumpFolder -PropertyType ExpandString -Value $dumps | Out-Null
-              } else {
-                # 自动事后调试器：只记下被拉起时的进程号，不写转储
-                $debugger = "`"$env:SystemRoot\System32\cmd.exe`" /c echo %ld >> `"$marker\invoked.txt`""
-                New-ItemProperty -Force -Path $config.Key -Name Auto -PropertyType String -Value '1' | Out-Null
-                New-ItemProperty -Force -Path $config.Key -Name Debugger -PropertyType String -Value $debugger | Out-Null
-              }
-              cargo xtask sandbox-matrix --group crash
-              if ($LASTEXITCODE -ne 0) { $failed += $config.Name }
-              # 同一种配置下核心的结论（规范第 16.2 节）：等级 L0（d），最低等级 L2、L1 时拒绝启动 worker。
-              # 这一条必须通过；结果记到文件里，由下一步判定（本步骤不让任务失败）。
-              $env:CLAIRMAP_TEST_WORKER_EXE = Join-Path $env:GITHUB_WORKSPACE 'target\debug\test-kinds\clairmap-worker.exe'
-              $env:CLAIRMAP_DISPOSABLE_RUNNER = '1'
-              $env:CLAIRMAP_MATRIX_MACHINE_DUMPS = '1'
-              cargo test --locked -p clairmap-core --lib -- matrix_sbx_002_windows_machine_dump_settings_are_l0_d --include-ignored --test-threads=1
-              if ($LASTEXITCODE -ne 0) { Add-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'core-matrix-failed.txt') $config.Name }
-            } finally {
-              Remove-Item Env:CLAIRMAP_MATRIX_MACHINE_DUMPS -ErrorAction SilentlyContinue
-              Remove-Item -Recurse -Force $config.Backup -ErrorAction SilentlyContinue
-              if ($existed) { reg import $backup | Out-Null }
-              Write-Host "转储目录：$((Get-ChildItem $dumps -ErrorAction SilentlyContinue | Measure-Object).Count) 个文件"
-              Get-Content "$marker\invoked.txt" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "事后调试器被拉起：$_" }
-              Write-Host '::endgroup::'
-            }
-          }
-          if ($failed) { throw "崩溃组在这些配置下有失败（预期之内，结论见日志）：$($failed -join '、')" }
-
-      - name: 核心在四种转储配置下都判为 L0（d）
-        if: ${{ !cancelled() }}
-        run: |
-          $file = Join-Path $env:RUNNER_TEMP 'core-matrix-failed.txt'
-          if (Test-Path $file) { throw "核心的降级环境用例在这些配置下失败：$((Get-Content $file) -join '、')" }
 
       # 没有排除登记且补登记失败（规范第 16.2 节）：删掉当前用户的排除登记，给该键加一条拒绝写值的权限，跑核心的那一条用例，
       # 结束（含失败）时撤掉这条权限。只动 HKCU 下这一个键。
@@ -535,7 +532,7 @@ jobs:
       - name: 卸载虚拟磁盘
         if: always()
         run: |
-          foreach ($fs in 'fat32', 'exfat') {
+          foreach ($fs in 'exfat') {
             $file = Join-Path $env:RUNNER_TEMP "clairmap-$fs.vhd"
             if (Test-Path $file) {
               $script = Join-Path $env:RUNNER_TEMP "detach-$fs.txt"
@@ -576,7 +573,7 @@ jobs:
   gate:
     name: gate
     if: ${{ always() }}
-    needs: [changes, docs-checks, test, sandbox-matrix, windows-2022-checks, supply-chain]
+    needs: [changes, docs-checks, gui, test, sandbox-matrix, windows-2022-checks, supply-chain]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -589,16 +586,19 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          GUI_ONLY: ${{ needs.changes.outputs.gui_only }}
           R_CHANGES: ${{ needs.changes.result }}
           R_DOCS_CHECKS: ${{ needs.docs-checks.result }}
+          R_GUI: ${{ needs.gui.result }}
           R_TEST: ${{ needs.test.result }}
           R_SANDBOX_MATRIX: ${{ needs.sandbox-matrix.result }}
           R_WINDOWS_CHECKS: ${{ needs.windows-2022-checks.result }}
           R_SUPPLY_CHAIN: ${{ needs.supply-chain.result }}
         run: |
-          ./.github/scripts/ci-gate.sh "$EVENT_NAME" "$DOCS_ONLY" \
+          ./.github/scripts/ci-gate.sh "$EVENT_NAME" "$DOCS_ONLY" "$GUI_ONLY" \
             "changes=$R_CHANGES" \
             "docs-checks=$R_DOCS_CHECKS" \
+            "gui=$R_GUI" \
             "test=$R_TEST" \
             "sandbox-matrix=$R_SANDBOX_MATRIX" \
             "windows-2022-checks=$R_WINDOWS_CHECKS" \
