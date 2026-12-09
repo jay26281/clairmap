@@ -319,6 +319,32 @@ pub(crate) fn write_mention_partition(
     Ok(delta)
 }
 
+pub(crate) fn retire_model_column(
+    tx: &mut Tx<'_>,
+    doc: &str,
+    extractor: &str,
+    version: &str,
+    header: &str,
+) -> Result<u64, SqlError> {
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    Ok(tx.execute(
+        "UPDATE ext_mention SET deleted = 1, updated_by = ?5, updated_hlc = ?6 \
+         WHERE document_id = ?1 AND extractor_id = ?2 AND extractor_version = ?3 AND deleted = 0 \
+           AND EXISTS (SELECT 1 FROM json_each(ext_mention.attributes) a \
+               WHERE json_extract(a.value, '$.name') = 'model_column' \
+                 AND json_extract(a.value, '$.value') = ?4)",
+        &[
+            Param::from(doc),
+            Param::from(extractor),
+            Param::from(version),
+            Param::from(header),
+            Param::from(client.as_str()),
+            Param::from(hlc),
+        ],
+    )? as u64)
+}
+
 /// 在 `tx` 里写入一份文档的标签：与提及同样的“插入 / 更新 / 复活 / 墓碑”，**只动 `source = 'rule'` 的行**
 /// （YARA 的标签由 `classify` 各自更新，D98 第 5 点）。标签的 ID 含来源、规则与标签，所以身份列只有包版本可变。
 pub(crate) fn write_doc_tags(

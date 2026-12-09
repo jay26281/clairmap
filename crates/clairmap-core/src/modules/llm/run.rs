@@ -55,7 +55,7 @@ use crate::infra::db::{AuditDetail, Db, DbError, OpHandle, OpSpec, Query};
 use crate::infra::ids::uuid_v7;
 use crate::modules::audit::details;
 use crate::modules::extract::{
-    self, ExtractCommit, ModelPartition, SourceMention, SourceReplacement,
+    self, ColumnSource, ExtractCommit, ModelPartition, SourceMention, SourceReplacement,
 };
 use crate::modules::ingest::{self, rfc3339_hlc};
 use crate::modules::note;
@@ -166,14 +166,25 @@ impl Document {
             .iter()
             .filter(|block| matches!(block.kind, BlockKind::Table { .. }))
         {
-            let mut header: Vec<(u32, String, String)> = Vec::new();
+            let mut header = Vec::new();
+            let mut valid = true;
             let mut samples: Vec<(u32, u32, String)> = Vec::new();
             for cell in self
                 .blocks
                 .iter()
                 .filter(|block| block.parent_seq == Some(table.seq))
             {
-                if let BlockKind::TableCell { row, column, .. } = cell.kind {
+                if let BlockKind::TableCell {
+                    row,
+                    column,
+                    row_span,
+                    col_span,
+                } = cell.kind
+                {
+                    if row_span != 1 || col_span != 1 {
+                        valid = false;
+                        break;
+                    }
                     if row == 0 {
                         header.push((column, cell.block_id.clone(), cell.text.trim().to_string()));
                     } else if row <= SAMPLE_ROWS {
@@ -181,14 +192,11 @@ impl Document {
                     }
                 }
             }
-            if header.is_empty() {
+            if !valid || header.is_empty() || header.len() > 1000 {
                 continue;
             }
             header.sort_by_key(|(column, _, _)| *column);
-            tables.push(Table {
-                header: header.into_iter().map(|(_, id, text)| (id, text)).collect(),
-                samples,
-            });
+            tables.push(Table { header, samples });
             if tables.len() >= TABLE_LIMIT {
                 break;
             }
@@ -198,7 +206,7 @@ impl Document {
 }
 
 struct Table {
-    header: Vec<(String, String)>,
+    header: Vec<(u32, String, String)>,
     samples: Vec<(u32, u32, String)>,
 }
 
@@ -206,11 +214,11 @@ impl Table {
     /// 表头映射的输入：每列一行“列号. 表头 | 样例1；样例2”。
     fn user_message(&self) -> String {
         let mut lines = Vec::new();
-        for (index, (_, header)) in self.header.iter().enumerate() {
+        for (index, (physical, _, header)) in self.header.iter().enumerate() {
             let samples: Vec<&str> = self
                 .samples
                 .iter()
-                .filter(|(_, column, text)| *column as usize == index && !text.is_empty())
+                .filter(|(_, column, text)| *column == *physical && !text.is_empty())
                 .map(|(_, _, text)| text.as_str())
                 .collect();
             let header: String = header.chars().take(80).collect();
@@ -243,7 +251,7 @@ fn load_document(view: &Query<'_>, document_id: &str) -> Result<Option<Document>
 struct Work {
     user: String,
     chunk: Option<Chunk>,
-    header: Option<Vec<(String, String)>>,
+    header: Option<Table>,
 }
 
 fn plan(task: LlmTask, document: &Document, profile: Profile) -> Vec<Work> {
@@ -267,7 +275,7 @@ fn plan(task: LlmTask, document: &Document, profile: Profile) -> Vec<Work> {
             .map(|table| Work {
                 user: table.user_message(),
                 chunk: None,
-                header: Some(table.header),
+                header: Some(table),
             })
             .collect(),
         LlmTask::NoteExtract | LlmTask::BlockExtract => {
@@ -305,7 +313,10 @@ pub(crate) struct Enqueued {
 }
 
 /// 文档 ID 或前缀 → 文档 ID（规则同 `doc show`）。
-fn resolve_document(session: &ProjectSession, document: &str) -> Result<String, LlmError> {
+pub(crate) fn resolve_document(
+    session: &ProjectSession,
+    document: &str,
+) -> Result<String, LlmError> {
     let params = DocShowParams {
         document: document.to_string(),
         project: None,
@@ -914,6 +925,7 @@ fn process(
     // 输出两次都不合规而放弃的块数：全部块都放弃时任务算失败（否则用户只看到“完成、0 个候选”）。
     let mut gave_up: u64 = 0;
     let mut mentions = Vec::new();
+    let mut columns = Vec::new();
     for (index, work) in works.iter().enumerate() {
         let mut advanced_in_call = false;
         // 暂停与取消在块与块之间生效。
@@ -942,8 +954,9 @@ fn process(
                 session, op, &config, &target, mode, &template, job, index, attempt, work, &watch,
             )?;
             match outcome {
-                ChunkOutcome::Done(items) => {
-                    mentions.extend(items);
+                ChunkOutcome::Done(result) => {
+                    mentions.extend(result.mentions);
+                    columns.extend(result.columns);
                     advanced_in_call = true;
                     break;
                 }
@@ -1016,8 +1029,9 @@ fn process(
                         )?;
                         drop(guard);
                         match outcome {
-                            ChunkOutcome::Done(items) => {
-                                mentions.extend(items);
+                            ChunkOutcome::Done(result) => {
+                                mentions.extend(result.mentions);
+                                columns.extend(result.columns);
                                 advanced_in_call = true;
                                 break;
                             }
@@ -1073,15 +1087,20 @@ fn process(
         (store::DONE, None)
     });
     let partition = match job.task {
+        LlmTask::HeaderMap => Some(ModelPartition::Header),
         LlmTask::NoteExtract if document.is_note => Some(ModelPartition::Note),
         LlmTask::BlockExtract if !document.is_note => Some(ModelPartition::Text),
         _ => None,
     };
     let publish = state == store::DONE && gave_up == 0 && !job.relation_eval && !job.compact_eval;
-    let mentions = if publish && partition.is_some() {
-        to_source_mentions(&document, &mentions)
-    } else {
+    let mentions = if !publish {
         Vec::new()
+    } else {
+        match partition {
+            Some(ModelPartition::Header) => column_mentions(&document, &columns),
+            Some(_) => to_source_mentions(&document, &mentions),
+            None => Vec::new(),
+        }
     };
     op.write(|tx| -> Result<(), LlmError> {
         let mut state = state;
@@ -1167,6 +1186,7 @@ fn to_source_mentions(document: &Document, mentions: &[ChunkMention]) -> Vec<Sou
                     end: u32::try_from(prefix + end).ok()?,
                 },
                 kind: m.kind,
+                column: None,
                 template: m.template.clone(),
                 template_version: m.template_version,
                 model: m.model.clone(),
@@ -1176,8 +1196,74 @@ fn to_source_mentions(document: &Document, mentions: &[ChunkMention]) -> Vec<Sou
         .collect()
 }
 
+struct MappedColumn {
+    header_id: String,
+    label: String,
+    template_version: u32,
+    model: String,
+    tier: String,
+}
+
+fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceMention> {
+    let wanted: HashMap<_, _> = columns.iter().map(|c| (c.header_id.as_str(), c)).collect();
+    let physical: HashMap<_, _> = document
+        .blocks
+        .iter()
+        .filter_map(|b| {
+            let BlockKind::TableCell { row: 0, column, .. } = b.kind else {
+                return None;
+            };
+            Some(((b.parent_seq?, column), *wanted.get(b.block_id.as_str())?))
+        })
+        .collect();
+    document
+        .blocks
+        .iter()
+        .filter_map(|b| {
+            let BlockKind::TableCell {
+                row: 1..,
+                column,
+                row_span: 1,
+                col_span: 1,
+            } = b.kind
+            else {
+                return None;
+            };
+            let mapping = physical.get(&(b.parent_seq?, column))?;
+            let kind = extract::column_soft_type(&mapping.label)?;
+            if !extract::column_value_fits(&mapping.label, &b.text) {
+                return None;
+            }
+            let start = b.text.len() - b.text.trim_start().len();
+            Some(SourceMention {
+                block_seq: b.seq,
+                block_id: b.block_id.clone(),
+                span: Span {
+                    start: u32::try_from(start).ok()?,
+                    end: u32::try_from(b.text.trim_end().len()).ok()?,
+                },
+                kind,
+                column: Some(ColumnSource {
+                    header_id: mapping.header_id.clone(),
+                    label: mapping.label.clone(),
+                }),
+                template: "header_map".into(),
+                template_version: mapping.template_version,
+                model: mapping.model.clone(),
+                tier: mapping.tier.clone(),
+            })
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct ChunkResult {
+    mentions: Vec<ChunkMention>,
+    columns: Vec<MappedColumn>,
+}
+
 enum ChunkOutcome {
-    Done(Vec<ChunkMention>),
+    Done(ChunkResult),
     Invalid,
     RejectedMode,
     Fatal(&'static str),
@@ -1335,7 +1421,13 @@ fn call_chunk(
                 Some(value) => match job.task {
                     LlmTask::Classify => ground::classification(value),
                     LlmTask::HeaderMap => {
-                        ground::header_map(work.header.as_deref().unwrap_or_default(), value)
+                        let header: Vec<_> = work
+                            .header
+                            .iter()
+                            .flat_map(|table| &table.header)
+                            .map(|(_, id, text)| (id.clone(), text.clone()))
+                            .collect();
+                        ground::header_map(&header, value)
                     }
                     LlmTask::NoteExtract | LlmTask::BlockExtract => {
                         let blocks = work
@@ -1353,7 +1445,7 @@ fn call_chunk(
                 "invalid_output"
             };
             let mut rows = Vec::new();
-            let mut mentions = Vec::new();
+            let mut result = ChunkResult::default();
             let tier = config.tier.map_or_else(
                 || "unknown".into(),
                 |tier| {
@@ -1367,6 +1459,33 @@ fn call_chunk(
                 .split_once('@')
                 .map_or(version.as_str(), |(name, _)| name);
             for item in grounded {
+                if item.kind == "column"
+                    && item.accepted()
+                    && let Some(table) = &work.header
+                    && let Some((physical, id, _)) = item
+                        .value
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|i| table.header.get(i))
+                {
+                    let mut samples = table
+                        .samples
+                        .iter()
+                        .filter(|(_, col, text)| *col == *physical && !text.is_empty())
+                        .peekable();
+                    if samples.peek().is_some()
+                        && samples
+                            .all(|(_, _, value)| extract::column_value_fits(&item.label, value))
+                    {
+                        result.columns.push(MappedColumn {
+                            header_id: id.clone(),
+                            label: item.label.clone(),
+                            template_version: template.revision,
+                            model: config.model.clone(),
+                            tier: tier.clone(),
+                        });
+                    }
+                }
                 if item.kind == "entity"
                     && item.accepted()
                     && let (Some(block_id), Some(offset), Some(length), Some(kind)) = (
@@ -1376,7 +1495,7 @@ fn call_chunk(
                         crate::infra::db::parse_enum(&item.label),
                     )
                 {
-                    mentions.push(ChunkMention {
+                    result.mentions.push(ChunkMention {
                         block_id: block_id.clone(),
                         offset,
                         length,
@@ -1442,7 +1561,7 @@ fn call_chunk(
                 Ok(())
             })?;
             Ok(if value.is_some() {
-                ChunkOutcome::Done(mentions)
+                ChunkOutcome::Done(result)
             } else {
                 ChunkOutcome::Invalid
             })

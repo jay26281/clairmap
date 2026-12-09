@@ -82,6 +82,7 @@ pub(crate) const COLUMN_TYPES: &[&str] = &[
     "address",
     "date",
     "other",
+    "record_number",
 ];
 
 /// 模型可以给出的关系（候选的关系类型；端点由 [`RelationType::allows`] 校验）。
@@ -230,6 +231,7 @@ fn column_guide() -> String {
                 "business_system" => "系统或应用的名称",
                 "address" => "地址、位置",
                 "date" => "日期",
+                "record_number" => "业务编号、订单号、流水号、单据编号（不是手机号或证件号）",
                 _ => "以上都不是，如备注、状态、权限、数量",
             };
             format!("- {column}：{hint}")
@@ -348,7 +350,7 @@ pub(crate) fn template(task: LlmTask, profile: &Profile) -> Template {
         LlmTask::HeaderMap => Template {
             task,
             variant: "",
-            revision: 2,
+            revision: 3,
             system: format!(
                 "你是表格表头识别器。资料是一张表的表头与前几行样例，每列写成“列号. 表头 | 样例”。\
                  给每一列判断它存的是什么，只输出 JSON。类型与含义：\n{}\n\
@@ -720,7 +722,7 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{task:?}: {error:?}"));
             let expected = match task {
                 LlmTask::Classify => "classify@4",
-                LlmTask::HeaderMap => "header_map@2",
+                LlmTask::HeaderMap => "header_map@3",
                 _ => "note_extract@4",
             };
             assert_eq!(template.version(), expected);

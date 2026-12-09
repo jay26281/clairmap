@@ -46,6 +46,7 @@ mod admin;
 mod arbitration;
 mod backend;
 mod classify;
+mod column;
 mod dict;
 mod projection;
 mod ruleset;
@@ -86,8 +87,10 @@ pub(crate) use self::status::{
     mention_show_output, status,
 };
 
+pub(crate) use self::column::{column_value_fits, soft_type as column_soft_type};
 pub(crate) use self::source::{
-    ModelPartition, SourceMention, SourceReplacement, allows_model_mention, replace_source_mentions,
+    ColumnSource, ModelPartition, SourceMention, SourceReplacement, allows_model_mention,
+    replace_source_mentions, revoke_model_column,
 };
 
 use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};

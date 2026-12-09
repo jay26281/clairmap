@@ -768,6 +768,8 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
         contract::<LlmQueueReport>("cli.llm-queue-report", ENVELOPE_VERSION),
         contract::<LlmCandidatesParams>("cli.llm-candidates-params", ENVELOPE_VERSION),
         contract::<LlmCandidateList>("cli.llm-candidate-list", ENVELOPE_VERSION),
+        contract::<LlmColumnRevokeParams>("cli.llm-column-revoke-params", ENVELOPE_VERSION),
+        contract::<LlmColumnRevokeResult>("cli.llm-column-revoke-result", ENVELOPE_VERSION),
     ]
 }
 
@@ -836,4 +838,23 @@ pub struct LlmCandidateList {
     pub candidates: Vec<LlmCandidate>,
     /// 被拒绝、没有列出的候选数（加 `--rejected` 列出）。
     pub rejected_hidden: u32,
+}
+
+/// 撤销指定表头块带出的模型提及，不改规则命中。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LlmColumnRevokeParams {
+    /// 文档 ID 或前缀。
+    pub document: String,
+    /// `llm candidates` 中同列 `column` 候选的完整表头块 ID。
+    pub header: String,
+    /// 命令级项目覆盖。
+    #[serde(default)]
+    pub project: Option<String>,
+}
+
+/// 撤销结果；没有生效提及时返回 0。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmColumnRevokeResult {
+    pub retired: u64,
 }

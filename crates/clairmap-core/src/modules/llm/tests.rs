@@ -565,6 +565,90 @@ fn llm_004_llm_010_ext_010_mention_replacement_is_source_scoped() {
     );
 }
 
+#[test]
+fn llm_006_plg_004_header_applies_valid_soft_columns_and_revokes_one() {
+    use clairmap_contracts::extract_cmd::MentionList;
+    use clairmap_contracts::llm_cmd::LlmColumnRevokeResult;
+    let server = FakeServer::start(|_, _| {
+        openai_stream(
+            r#"{"columns":[{"index":0,"type":"person"},{"index":1,"type":"department"},{"index":2,"type":"person"}]}"#,
+        )
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "map", &server.base_url(), json!({"tier": "1A"}));
+    let doc = note_with_text(&engine, "表格夹具");
+    seed_text(
+        &engine,
+        &doc,
+        &[
+            ("table", Some(r#"{"rows":3,"columns":3}"#), "", None),
+            (
+                "table_cell",
+                Some(r#"{"row":0,"column":0,"row_span":1,"col_span":1}"#),
+                "姓名",
+                Some(0),
+            ),
+            (
+                "table_cell",
+                Some(r#"{"row":0,"column":1,"row_span":1,"col_span":1}"#),
+                "部门",
+                Some(0),
+            ),
+            (
+                "table_cell",
+                Some(r#"{"row":0,"column":2,"row_span":1,"col_span":1}"#),
+                "工单",
+                Some(0),
+            ),
+            (
+                "table_cell",
+                Some(r#"{"row":1,"column":0,"row_span":1,"col_span":1}"#),
+                " 赵小明 ",
+                Some(0),
+            ),
+            (
+                "table_cell",
+                Some(r#"{"row":1,"column":1,"row_span":1,"col_span":1}"#),
+                "财务部",
+                Some(0),
+            ),
+            (
+                "table_cell",
+                Some(r#"{"row":1,"column":2,"row_span":1,"col_span":1}"#),
+                "202312345",
+                Some(0),
+            ),
+            (
+                "table_cell",
+                Some(r#"{"row":2,"column":0,"row_span":1,"col_span":1}"#),
+                "李思文",
+                Some(0),
+            ),
+        ],
+    );
+    let report: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document":doc,"task":"header_map"}),
+    );
+    assert_eq!(report.results[0].job.state, "done");
+    let list = || ok::<MentionList>(&engine, "mention.list", json!({"doc":doc})).items;
+    assert_eq!(list().len(), 3);
+    assert!(list().iter().all(|row| row.confidence == 0.5));
+    let header = report.results[0]
+        .candidates
+        .iter()
+        .find(|c| c.value.as_deref() == Some("0"))
+        .and_then(|c| c.block_id.as_deref())
+        .expect("表头块");
+    let params = json!({"document":doc,"header": header});
+    let result: LlmColumnRevokeResult = ok(&engine, "llm.column-revoke", params.clone());
+    assert_eq!(result.retired, 2);
+    assert!(list().len() == 1 && list()[0].raw == "财务部");
+    let result: LlmColumnRevokeResult = ok(&engine, "llm.column-revoke", params);
+    assert_eq!(result.retired, 0);
+}
+
 /// OpenAI 兼容协议：Key 经一次性输入保存、只出现在请求头里；关思考、JSON Schema 约束；资料只在用户消息里；候选带出处与
 /// 模板版本；编造的实体与只由规则抽取的类型被落地校验拒绝；每次调用记审计（配置名、去向、复核的地址类别），没有资料与 Key。
 /// 配置为 2 档（1 档不抽关系，见 `llm_004_tier_one_extracts_entities_only`），以便同时覆盖关系的落地校验。

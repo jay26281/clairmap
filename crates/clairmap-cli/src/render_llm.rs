@@ -4,10 +4,10 @@
 //! `safe_display` 转义后才进终端。配置名、模型名、Base URL 也是用户输入，同样转义。
 
 use clairmap_contracts::llm_cmd::{
-    AddressClass, LlmCandidate, LlmCandidateList, LlmConfigAddResult, LlmConfigChangeResult,
-    LlmConfigDetail, LlmConfigList, LlmConfigView, LlmHardware, LlmJobResult, LlmJobView, LlmKind,
-    LlmProtocol, LlmQueueReport, LlmRunReport, LlmTestReport, LlmWarning, StructuredMode,
-    TierSource,
+    AddressClass, LlmCandidate, LlmCandidateList, LlmColumnRevokeResult, LlmConfigAddResult,
+    LlmConfigChangeResult, LlmConfigDetail, LlmConfigList, LlmConfigView, LlmHardware,
+    LlmJobResult, LlmJobView, LlmKind, LlmProtocol, LlmQueueReport, LlmRunReport, LlmTestReport,
+    LlmWarning, StructuredMode, TierSource,
 };
 use clairmap_core::text::safe_display;
 
@@ -15,7 +15,12 @@ use super::duration_text;
 
 /// `llm` 组的渲染表：切片 1–8 与 M2 第一包的命令登记在 `render.rs` 的旧表里（渲染函数在本文件），
 /// 此后新增的命令登记在这里。
-pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[];
+pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[("llm.column-revoke", column_revoke)];
+
+fn column_revoke(data: &serde_json::Value) -> Option<String> {
+    let result: LlmColumnRevokeResult = serde_json::from_value(data.clone()).ok()?;
+    Some(format!("已撤销 {} 条表头映射提及\n", result.retired))
+}
 
 fn kind_text(kind: LlmKind) -> &'static str {
     match kind {
