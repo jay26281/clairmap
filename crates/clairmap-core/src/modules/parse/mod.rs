@@ -405,6 +405,11 @@ pub(crate) fn commit_staged(
     // IR 写入成功之后、在同一个写事务里排抽取任务（ADR-0039 D93 第 2 点）：解析模块只多这一行，不依赖抽取模块。
     // 已有排队的抽取任务时不重复入队；`unsupported`、`blocked` 的结果没有可抽取的当前代，不入队。
     jobs::enqueue_next(tx, jobs::JobKind::Extract, &claimed.subject_id)?;
+    crate::modules::search::invalidate(
+        tx,
+        &claimed.subject_id,
+        &[crate::modules::search::Channel::Ir],
+    )?;
     Ok(())
 }
 
@@ -680,11 +685,12 @@ pub(crate) fn detail_parts(
             .map(|record| ChainAttempt {
                 task_id: record.task_id.clone(),
                 // 解析、抽取与分类的尝试都列出来（切片 8，ADR-0039 D93 第 9 点），阶段如实标注。
-                stage: Some(match record.kind {
-                    jobs::JobKind::Parse => ChainStage::Parse,
-                    jobs::JobKind::Extract => ChainStage::Extract,
-                    jobs::JobKind::Classify => ChainStage::Classify,
-                }),
+                stage: match record.kind {
+                    jobs::JobKind::Parse => Some(ChainStage::Parse),
+                    jobs::JobKind::Extract => Some(ChainStage::Extract),
+                    jobs::JobKind::Classify => Some(ChainStage::Classify),
+                    jobs::JobKind::Index => None,
+                },
                 generation: record.generation,
                 ordinal: record.ordinal,
                 result: record.result.unwrap_or(AttemptResult::Interrupted),
@@ -1422,4 +1428,27 @@ pub(crate) fn current_documents(view: &Query<'_>, limit: u32) -> Result<Vec<Stri
 /// HLC 的打包值 → RFC 3339（UTC，毫秒），与导入报告同一写法。
 fn hlc_text(packed: i64) -> String {
     crate::modules::ingest::rfc3339_hlc(packed)
+}
+
+/// 检索用的有效代：较新的 blocked 行不能替换已成功发布的 IR。
+pub(crate) fn search_generation(view: &Query<'_>, document: &str) -> Result<Option<u32>, SqlError> {
+    use crate::infra::db::Param;
+    let mut before = i64::MAX;
+    loop {
+        let row = view.query_opt(
+            "SELECT generation, task_id FROM prs_result WHERE document_id = ?1 AND state = 'current' \
+             AND generation < ?2 ORDER BY generation DESC LIMIT 1",
+            &[document.into(), Param::from(before)],
+            |row| Ok((row.get_i64(0)?, row.get_text(1)?)),
+        )?;
+        let Some((generation, task)) = row else {
+            return Ok(None);
+        };
+        let generation = u32::try_from(generation).map_err(|_| SqlError::row_shape(0))?;
+        match jobs::parse_done(view, document, generation, &task)? {
+            Some(jobs::TaskState::Done) => return Ok(Some(generation)),
+            Some(jobs::TaskState::Blocked) => before = i64::from(generation),
+            _ => return Err(SqlError::row_shape(1)),
+        }
+    }
 }

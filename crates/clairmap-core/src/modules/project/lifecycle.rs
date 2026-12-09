@@ -225,6 +225,29 @@ pub(crate) fn open_project_db_inspect(
     )?)
 }
 
+/// 专用维护打开：拒绝新建项目库，不恢复非索引作业。
+pub(super) fn open_search_parts(
+    env: &ProjectEnv<'_>,
+    project_id: &str,
+) -> Result<(PathBuf, ProjectKeys, Db), ProjectError> {
+    let dir = checked_dir(env, project_id)?;
+    let keys = open_project_keys(env.master, &dir, project_id)?;
+    let kind = DbKind::Project {
+        project_id: project_id.to_string(),
+    };
+    let modules = project_db_modules(&kind);
+    let db = Db::open(
+        &dir.join(PROJECT_DB_FILE),
+        &keys.db_key(),
+        OpenOptions::new(kind, env.client_id)
+            .via(env.via)
+            .for_search_maintenance(),
+        Arc::new(SqlAuditor::new()),
+        &modules,
+    )?;
+    Ok((dir, keys, db))
+}
+
 /// 同 [`open_project_db`]，同时交出项目目录与项目密钥集合（`ProjectSession` 用）。
 pub(super) fn open_project_parts(
     env: &ProjectEnv<'_>,
@@ -250,6 +273,7 @@ pub(super) fn record_refusal(
             Err::<(), _>(make())
         });
     match rejected {
+        Err(crate::infra::db::WriteError::OpAndAudit { audit, .. }) => ProjectError::Audit(audit),
         Err(error) => ProjectError::from(error),
         Ok(()) => make(),
     }
@@ -390,7 +414,10 @@ fn build_project_files(
         OpSpec::new(AuditAction::ProjectCreate, env.via)
             .target(project_id)
             .detail(phase_detail("done").flag("is_default", is_default)),
-        |_tx| Ok::<(), ProjectError>(()),
+        |tx| {
+            crate::modules::search::init(tx)?;
+            Ok::<(), ProjectError>(())
+        },
     )?;
     Ok(())
 }
@@ -449,6 +476,14 @@ pub(crate) fn begin_delete(
     _lock: &LifecycleLock,
 ) -> Result<(), ProjectError> {
     let dir = checked_dir(env, project_id)?;
+    if crate::infra::db::IndexReservation::live(&dir.join(PROJECT_DB_FILE))? {
+        return Err(record_refusal(
+            env,
+            AuditAction::ProjectDelete,
+            project_id,
+            || ProjectError::Db(crate::infra::db::DbError::OpConflict),
+        ));
+    }
     // 导入正在运行就拒绝（SEC-011）：导入进程的内存里已有密钥，Unix 上删掉 project.key 之后它仍能写库，所以不能靠“删除后写入会失败”。
     // 这是尽力的检查（检查之后才开始的导入由导入自己每组提交前确认项目还在），拒绝记一条失败事件。
     ensure_no_live_ops(env, AuditAction::ProjectDelete, project_id, &dir)?;
