@@ -27,6 +27,8 @@
 mod emit;
 #[cfg_attr(not(feature = "test-kinds"), allow(dead_code))]
 mod frame;
+#[cfg(test)]
+mod fuzz_tests;
 #[cfg_attr(not(feature = "test-kinds"), allow(dead_code))]
 mod input;
 mod kinds;
