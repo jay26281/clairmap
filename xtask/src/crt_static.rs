@@ -25,6 +25,8 @@ use serde_json::Value;
 pub(crate) const PRODUCT_EXECUTABLES: &[(&str, &str)] = &[
     ("clairmap-cli", "clairmap"),
     ("clairmap-worker", "clairmap-worker"),
+    // 桌面界面（ADR-0040）：同样要在没有 VC 运行库的机器上运行
+    ("clairmap-gui", "clairmap-gui"),
 ];
 
 /// 在沙箱里运行的产品可执行文件（bin 名）：除 C 运行库外，还不得导入 [`SANDBOX_HOSTILE_DLLS`] 里的 DLL。
@@ -861,6 +863,10 @@ mod tests {
                     {"name": "clairmap-worker", "kind": ["bin"]},
                     {"name": "startup", "kind": ["test"]}
                 ]},
+                {"name": "clairmap-gui", "targets": [
+                    {"name": "clairmap-gui", "kind": ["bin"]},
+                    {"name": "build-script-build", "kind": ["custom-build"]}
+                ]},
                 {"name": "xtask", "targets": [{"name": "xtask", "kind": ["bin"]}]}
             ]
         });
@@ -868,6 +874,8 @@ mod tests {
         assert!(registration_problems(&found).is_empty());
         // 沙箱 worker 是产品可执行文件：要在没有 VC 运行库的机器上运行
         assert!(PRODUCT_EXECUTABLES.contains(&("clairmap-worker", "clairmap-worker")));
+        // 桌面界面同样随产品发布（ADR-0040）
+        assert!(PRODUCT_EXECUTABLES.contains(&("clairmap-gui", "clairmap-gui")));
 
         // 新增可执行文件而不登记：报出来，并说明登记到哪里
         let mut with_new = found.clone();
@@ -906,6 +914,7 @@ mod tests {
             r#"{"reason":"compiler-artifact","target":{"name":"clairmap_core","kind":["lib"]},"executable":null}"#,
             r#"{"reason":"compiler-artifact","target":{"name":"clairmap","kind":["bin"]},"executable":"D:\\t\\debug\\clairmap.exe"}"#,
             r#"{"reason":"compiler-artifact","target":{"name":"clairmap-worker","kind":["bin"]},"executable":"D:\\t\\debug\\clairmap-worker.exe"}"#,
+            r#"{"reason":"compiler-artifact","target":{"name":"clairmap-gui","kind":["bin"]},"executable":"D:\\t\\debug\\clairmap-gui.exe"}"#,
             r#"{"reason":"build-finished","success":true}"#,
             "不是 JSON 的行被跳过",
         ]
@@ -921,7 +930,7 @@ mod tests {
         );
         // 登记的全部产品可执行文件都能找到
         let both = executables_from_build_messages(&stdout, PRODUCT_EXECUTABLES).expect("全部找到");
-        assert_eq!(both.len(), 2, "{both:?}");
+        assert_eq!(both.len(), PRODUCT_EXECUTABLES.len(), "{both:?}");
         // 想要的可执行文件不在消息里：报错，而不是静默地什么也不检查
         let error = executables_from_build_messages(
             &stdout,

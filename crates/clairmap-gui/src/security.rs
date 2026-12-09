@@ -1,0 +1,361 @@
+//! WebView 的安全边界（PRV-002、SEC-006）：页面只能是本程序自带的那一份，哪里也去不了。
+//!
+//! 三层，互不依赖：
+//!
+//! 1. **内容安全策略**（`tauri.conf.json` 的 `app.security.csp`）：`default-src 'none'`，脚本、样式、图片、字体只允许
+//!    本程序自带的（`'self'`），连接只允许 Tauri 自己的进程内通道；没有 `unsafe-inline`、`unsafe-eval`，没有任何远程来源。
+//!    资料里的文本即使被当成 HTML 插进页面，也加载不了外部资源、执行不了脚本。
+//! 2. **导航规则**（[`navigation_allowed`]）：主框架只能停在本程序自带的页面上；任何别的地址（含 `http`、`https`、
+//!    `file`、`data`、`javascript`）都被拦下。新窗口与下载在 `app.rs` 里一律拒绝。
+//! 3. **前端不用任何“把字符串当 HTML”的接口**：一律按文本节点渲染（Svelte 的插值本身就转义），本模块的测试扫描前端源码，
+//!    出现 `{@html`、`innerHTML` 之类即失败。
+//!
+//! 权限清单（`capabilities/main.json`）只给主窗口“监听事件”一项，不授予任何插件权限与远程来源。
+
+/// 本程序自带页面的来源：Windows 上是 `http://tauri.localhost`（WebView2 的自定义协议映射，不经网络），
+/// macOS 上是 `tauri://localhost`。
+const APP_ORIGINS: &[&str] = &[
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+];
+
+/// 主框架能不能导航到 `url`（规范化之后的完整地址）：只有本程序自带的页面与空白页可以。
+///
+/// 来源之后必须紧跟路径、查询、片段或结束：`http://tauri.localhost.example.com/` 与 `http://tauri.localhost@example.com/`
+/// 都不是本程序的页面。
+pub(crate) fn navigation_allowed(url: &str) -> bool {
+    if url == "about:blank" {
+        return true;
+    }
+    APP_ORIGINS.iter().any(|origin| {
+        url.strip_prefix(origin).is_some_and(|rest| {
+            rest.is_empty()
+                || rest.starts_with('/')
+                || rest.starts_with('?')
+                || rest.starts_with('#')
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+
+    use clairmap_core::commands;
+    use serde_json::Value;
+
+    use super::navigation_allowed;
+
+    fn crate_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    }
+
+    fn read(relative: &str) -> String {
+        let path = crate_dir().join(relative);
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("读 {}：{error}", path.display()))
+    }
+
+    /// 前端源码（`ui/src` 下的全部文件，与 `ui/index.html`）：相对路径与内容。
+    fn frontend_sources() -> Vec<(String, String)> {
+        fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
+            let mut entries: Vec<_> = std::fs::read_dir(dir)
+                .unwrap_or_else(|error| panic!("读 {}：{error}", dir.display()))
+                .map(|entry| entry.expect("目录项").path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    walk(&path, root, out);
+                } else {
+                    let relative = path
+                        .strip_prefix(root)
+                        .expect("在根目录之下")
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let text = std::fs::read_to_string(&path)
+                        .unwrap_or_else(|error| panic!("读 {}：{error}", path.display()));
+                    out.push((relative, text));
+                }
+            }
+        }
+        let ui = crate_dir().join("ui");
+        let mut out = Vec::new();
+        walk(&ui.join("src"), &ui, &mut out);
+        out.push(("index.html".to_string(), read("ui/index.html")));
+        assert!(out.len() > 5, "前端源码不应是空的");
+        out
+    }
+
+    #[test]
+    fn prv_002_gui_navigation_stays_on_the_bundled_page() {
+        for allowed in [
+            "about:blank",
+            "http://tauri.localhost",
+            "http://tauri.localhost/",
+            "http://tauri.localhost/index.html",
+            "http://tauri.localhost/#/docs",
+            "tauri://localhost",
+            "tauri://localhost/index.html",
+        ] {
+            assert!(navigation_allowed(allowed), "{allowed}");
+        }
+        for refused in [
+            "http://example.com/",
+            "https://example.com/",
+            "http://tauri.localhost.example.com/",
+            "http://tauri.localhost@example.com/",
+            "http://tauri.localhost:8080/",
+            "http://localhost/",
+            "http://127.0.0.1:1420/",
+            "file:///C:/Windows/win.ini",
+            "\\\\server\\share\\x.html",
+            "data:text/html,<script>alert(1)</script>",
+            "javascript:alert(1)",
+            "ms-msdt:/id",
+            "about:srcdoc",
+            "",
+        ] {
+            assert!(!navigation_allowed(refused), "{refused}");
+        }
+    }
+
+    /// 内容安全策略拆成“指令 → 来源列表”。
+    fn csp() -> Vec<(String, Vec<String>)> {
+        let config: Value =
+            serde_json::from_str(&read("tauri.conf.json")).expect("tauri.conf.json");
+        let csp = config
+            .pointer("/app/security/csp")
+            .and_then(Value::as_str)
+            .expect("app.security.csp 必须是一个字符串")
+            .to_string();
+        csp.split(';')
+            .map(str::trim)
+            .filter(|directive| !directive.is_empty())
+            .map(|directive| {
+                let mut parts = directive.split_whitespace().map(str::to_string);
+                (parts.next().expect("指令名"), parts.collect())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn prv_002_gui_content_security_policy_allows_only_bundled_resources() {
+        let csp = csp();
+        let sources = |name: &str| -> Vec<String> {
+            csp.iter()
+                .find(|(directive, _)| directive == name)
+                .unwrap_or_else(|| panic!("内容安全策略缺少 {name}"))
+                .1
+                .clone()
+        };
+        // 没有列出的资源类型一律不许。
+        assert_eq!(sources("default-src"), ["'none'"]);
+        // 脚本、样式、图片、字体：只有本程序自带的。
+        for name in ["script-src", "style-src", "img-src", "font-src"] {
+            assert_eq!(sources(name), ["'self'"], "{name}");
+        }
+        // 连接：只有 Tauri 的进程内通道（`ipc:` 与它在 WebView2 上的映射 `http://ipc.localhost`，都不经网络）。
+        assert_eq!(sources("connect-src"), ["ipc:", "http://ipc.localhost"]);
+        for name in [
+            "object-src",
+            "base-uri",
+            "form-action",
+            "frame-src",
+            "frame-ancestors",
+        ] {
+            assert_eq!(sources(name), ["'none'"], "{name}");
+        }
+        // 全部指令里都没有放宽项，也没有任何远程来源或通配。
+        let known = ["'none'", "'self'", "ipc:", "http://ipc.localhost"];
+        for (directive, values) in &csp {
+            for value in values {
+                assert!(
+                    known.contains(&value.as_str()),
+                    "{directive} 里有未登记的来源 {value}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn prv_002_gui_config_has_no_dev_server_remote_window_or_global_api() {
+        let config: Value =
+            serde_json::from_str(&read("tauri.conf.json")).expect("tauri.conf.json");
+        // 不配开发服务器：页面永远来自程序内嵌的产物，不占端口、不连网络。
+        assert!(config.pointer("/build/devUrl").is_none());
+        assert_eq!(
+            config.pointer("/build/frontendDist"),
+            Some(&Value::from("ui/dist"))
+        );
+        // 窗口在 app.rs 里建（要带导航规则与无痕模式），配置里不许另建窗口。
+        assert_eq!(
+            config.pointer("/app/windows"),
+            Some(&Value::Array(Vec::new()))
+        );
+        assert_eq!(
+            config.pointer("/app/withGlobalTauri"),
+            Some(&Value::Bool(false))
+        );
+        assert_eq!(
+            config.pointer("/app/security/freezePrototype"),
+            Some(&Value::Bool(true))
+        );
+        // 不开本地文件协议（`asset:`）：开了它，Tauri 会按内容识别用户文件的类型（见 deny.toml 对 infer 的说明）。
+        assert!(config.pointer("/app/security/assetProtocol").is_none());
+        let manifest = read("../../Cargo.toml");
+        let dependency = manifest
+            .lines()
+            .find(|line| line.starts_with("tauri = "))
+            .expect("工作区依赖里的 tauri");
+        assert!(
+            !dependency.contains("protocol-asset"),
+            "不得启用 tauri 的 protocol-asset 特性"
+        );
+        assert!(
+            dependency.contains("default-features = false"),
+            "{dependency}"
+        );
+    }
+
+    #[test]
+    fn prv_002_gui_capability_grants_event_listening_only_and_no_remote_origin() {
+        let capability: Value =
+            serde_json::from_str(&read("capabilities/main.json")).expect("capabilities/main.json");
+        assert!(capability.get("remote").is_none(), "不得授予任何远程来源");
+        assert_eq!(capability["local"], Value::Bool(true));
+        assert_eq!(capability["windows"], serde_json::json!(["main"]));
+        let permissions: BTreeSet<&str> = capability["permissions"]
+            .as_array()
+            .expect("permissions")
+            .iter()
+            .map(|permission| permission.as_str().expect("权限是字符串"))
+            .collect();
+        assert_eq!(
+            permissions,
+            BTreeSet::from(["core:event:allow-listen", "core:event:allow-unlisten"])
+        );
+        // 只有这一份权限清单。
+        let files: Vec<_> = std::fs::read_dir(crate_dir().join("capabilities"))
+            .expect("capabilities 目录")
+            .map(|entry| entry.expect("目录项").file_name())
+            .collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+    }
+
+    #[test]
+    fn prv_002_gui_frontend_never_treats_text_as_html_or_code() {
+        // 把字符串当 HTML 或代码的接口，以及会加载外部资源的写法：前端一处都不许有。
+        let forbidden = [
+            "{@html",
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+            "DOMParser",
+            "createContextualFragment",
+            "srcdoc",
+            "eval(",
+            "new Function",
+            "<iframe",
+            "<object",
+            "<embed",
+            "http://",
+            "https://",
+            "//cdn",
+            "@import",
+            "url(",
+            "fetch(",
+            "XMLHttpRequest",
+            "WebSocket",
+            "window.open",
+        ];
+        for (path, text) in frontend_sources() {
+            for needle in forbidden {
+                assert!(!text.contains(needle), "{path} 里出现了 {needle}");
+            }
+        }
+    }
+
+    #[test]
+    fn plt_015_gui_manifest_runs_as_invoker_without_elevation() {
+        let manifest = read("windows-app-manifest.xml");
+        assert!(
+            manifest.contains(r#"<requestedExecutionLevel level="asInvoker" uiAccess="false" />"#)
+        );
+        for elevated in [
+            "requireAdministrator",
+            "highestAvailable",
+            r#"uiAccess="true""#,
+        ] {
+            assert!(!manifest.contains(elevated), "{elevated}");
+        }
+        // 构建脚本用的就是这一份清单。
+        assert!(read("build.rs").contains(r#"include_str!("windows-app-manifest.xml")"#));
+    }
+
+    /// 前端声明的命令清单（`ui/src/lib/commands.ts` 里 `COMMANDS` 的各项）。
+    fn frontend_commands() -> BTreeSet<String> {
+        let text = read("ui/src/lib/commands.ts");
+        let start = text
+            .find("export const COMMANDS = [")
+            .expect("COMMANDS 清单");
+        let body = &text[start..];
+        let end = body
+            .find("] as const")
+            .expect("COMMANDS 清单以 `] as const` 结束");
+        body[..end]
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn arc_007_gui_frontend_calls_only_commands_in_the_registry() {
+        let declared = frontend_commands();
+        assert!(declared.len() >= 8, "{declared:?}");
+        for name in &declared {
+            let spec = commands::find(name)
+                .unwrap_or_else(|| panic!("前端声明的命令 {name} 不在注册表里"));
+            assert!(spec.is_engine(), "{name} 只存在于命令行");
+        }
+        // 与 Rust 一侧通信的出口只有 `lib/ipc.ts`：别的文件不得直接调用 invoke 或 listen，也不得绕过 `run`
+        // （它的参数类型是清单里的名字，清单之外的命令过不了类型检查）直接调用 runCommand。
+        for (path, text) in frontend_sources() {
+            if path != "src/lib/ipc.ts" {
+                for needle in ["invoke(", "invoke<", "listen(", "listen<", "@tauri-apps/"] {
+                    assert!(!text.contains(needle), "{path} 绕过了 lib/ipc.ts：{needle}");
+                }
+            }
+            if path != "src/lib/ipc.ts" && path != "src/lib/commands.ts" {
+                assert!(
+                    !text.contains("runCommand"),
+                    "{path} 绕过了 lib/commands.ts 的 run"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn arc_007_gui_registers_one_generic_command_entry() {
+        // 界面登记的进程内命令只有三个：通用入口、显示规则、系统的文件选择框。新增界面专用的业务命令要先改这条测试，
+        // 那多半说明该加的是注册表里的命令，而不是界面自己的入口。
+        let app = read("src/app.rs");
+        let start = app.find("generate_handler![").expect("generate_handler!");
+        let body = &app[start + "generate_handler![".len()..];
+        let list = &body[..body.find(']').expect("右括号")];
+        let names: BTreeSet<&str> = list
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .collect();
+        assert_eq!(
+            names,
+            BTreeSet::from(["display_rules", "pick_paths", "run_command"])
+        );
+    }
+}

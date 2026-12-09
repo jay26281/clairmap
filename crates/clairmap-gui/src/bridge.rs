@@ -1,0 +1,601 @@
+//! 界面与核心之间的桥（PLT-001、ARC-007）：前端只有一个通用入口，把“规范名 + 参数 JSON”交给核心的命令注册表执行。
+//!
+//! 界面不单独登记命令，也不给命令加参数：能调用什么、参数是什么，全由 `clairmap-core` 的注册表决定。这里只做适配层该做的事：
+//!
+//! - **确认**（SEC-011、command-api.md 第 4 节）：破坏性命令与“适配层不得代为确认”的调用，由 Rust 一侧经 [`Dialogs`] 弹
+//!   系统确认框，展示核心给出的确认文本；前端传来的 `yes` 一律丢掉，所以页面里的脚本代答不了。确认之后用核心给出的确认参数
+//!   执行（对象已固定为确认时解析出的那个）。
+//! - **一次性提示与下一步建议**：命令之后取走 [`Engine::take_notices`]，连同注册表声明的下一步建议一起交给前端呈现。
+//! - **进度**：把核心的进度事件（只有计数，没有路径与名称）转成前端事件的载荷，并限制频率。
+//!
+//! 这个模块不依赖 Tauri，所有平台都编译、都测试；窗口与系统对话框在 `app.rs`。
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use clairmap_contracts::cli::{ErrorCode, ErrorInfo};
+use clairmap_core::commands::{self, Effect};
+use clairmap_core::{CommandError, Engine, ProgressEvent, ProgressPhase};
+use serde::Serialize;
+use serde_json::Value;
+
+/// 向用户提问的通道：真实实现是系统确认框（`app.rs`），测试用脚本化的实现。
+pub(crate) trait Dialogs {
+    /// 展示 `text`（核心给出的确认内容：将要发生什么、规模、能否恢复）并请用户确认；只有明确同意才返回 `true`。
+    fn confirm(&self, text: &str) -> bool;
+}
+
+/// 一次命令调用的结果：前三个字段与 `cli.envelope` 相同，后两个是适配层自己的呈现信息。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct Outcome {
+    /// 是否成功；带结果的失败（`PARTIAL`、`CHECK_FAILED`）为 `false` 而 `data` 仍在。
+    pub ok: bool,
+    /// 命令的输出（输出类型的 JSON 形态）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+    /// 错误；成功时没有。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorInfo>,
+    /// 核心的一次性提示（如新生成了主密钥，提示它的位置与备份建议）。
+    pub notices: Vec<String>,
+    /// 注册表声明的下一步建议（命令行写法）。
+    pub suggestions: Vec<String>,
+}
+
+impl Outcome {
+    /// 没有结果数据的失败。
+    pub(crate) fn failed(error: &CommandError, notices: Vec<String>) -> Self {
+        Self {
+            ok: false,
+            data: None,
+            error: Some(error.info()),
+            notices,
+            suggestions: Vec::new(),
+        }
+    }
+
+    /// 界面自己的内部错误（如执行线程异常结束）。说明是固定文字，不含任何来自资料的内容。
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    pub(crate) fn internal(message: &str) -> Self {
+        Self::failed(&CommandError::new(ErrorCode::Internal, message), Vec::new())
+    }
+}
+
+/// 用户在确认框里没有同意时的结果：与 CLI 的取消一致（`DENIED`，什么都没有做）。
+fn cancelled() -> CommandError {
+    CommandError::new(ErrorCode::Denied, "已取消，没有做任何改动。")
+}
+
+/// 执行前的确认：返回这次调用是否由人亲自确认过（决定经哪个引擎入口执行），并把参数换成确认之后要执行的参数。
+fn confirm(
+    engine: &Engine,
+    spec: &commands::CommandSpec,
+    params: &mut Value,
+    dialogs: &dyn Dialogs,
+) -> Result<bool, CommandError> {
+    // 前端不能代答：它传来的 `yes` 不算数，一律丢掉，下面确认通过后再由这里补上。
+    if let Some(object) = params.as_object_mut() {
+        object.remove("yes");
+    }
+    let destructive = spec.effect == Effect::Destructive;
+    // 适配层不得代为确认的调用（如把 sandbox.min_level 设为 L0）：只在确认框里由人确认。
+    if let Some(confirmation) = engine.human_confirmation(spec.name, params)? {
+        if !dialogs.confirm(&confirmation.text) {
+            return Err(cancelled());
+        }
+        *params = confirmation.params;
+        if destructive && let Some(object) = params.as_object_mut() {
+            object.insert("yes".to_string(), Value::Bool(true));
+        }
+        return Ok(true);
+    }
+    if destructive {
+        // 先取确认内容：对象不存在、命令一定会被拒绝（如删除默认项目）时在这里就报错，不再询问。
+        // 破坏性命令必有确认内容（注册表的校验强制）；万一没有，宁可不执行。
+        let Some(confirmation) = engine.confirmation(spec.name, params.clone())? else {
+            return Err(CommandError::new(
+                ErrorCode::Internal,
+                "破坏性命令没有确认内容，没有执行。",
+            ));
+        };
+        if !dialogs.confirm(&confirmation.text) {
+            return Err(cancelled());
+        }
+        // 用确认时解析出的对象执行，而不是回头再解析一遍前端给的文本。
+        *params = confirmation.params;
+        if let Some(object) = params.as_object_mut() {
+            object.insert("yes".to_string(), Value::Bool(true));
+        }
+    }
+    Ok(false)
+}
+
+/// 执行一条命令：`name` 是注册表里的规范名，`params` 是该命令参数类型的 JSON 形态。
+///
+/// 引擎由调用方构造（入口 `gui`、进度回调与解析的交互钩子都在那里接上），每次调用一个，与 CLI 每个进程一个引擎的用法相同。
+pub(crate) fn execute(
+    engine: &Engine,
+    name: &str,
+    mut params: Value,
+    dialogs: &dyn Dialogs,
+) -> Outcome {
+    let Some(spec) = commands::find(name) else {
+        // 不回显传入的名称：它来自页面。
+        return Outcome::failed(&CommandError::usage("未知命令。"), Vec::new());
+    };
+    if !spec.is_engine() {
+        return Outcome::failed(
+            &CommandError::usage("这条命令只存在于命令行，界面不能调用。"),
+            Vec::new(),
+        );
+    }
+    let result = confirm(engine, spec, &mut params, dialogs).and_then(|human| {
+        if human {
+            engine.run_command_confirmed_by_human(spec.name, params)
+        } else {
+            engine.run_command(spec.name, params)
+        }
+    });
+    // 命令失败时同样要取：初始化可能已经完成，提示（如主密钥的位置与备份建议）必须让用户看到。
+    let notices = engine.take_notices();
+    match result {
+        Ok(reply) => Outcome {
+            ok: reply.error.is_none(),
+            suggestions: spec.suggestions(&reply.data),
+            data: Some(reply.data),
+            error: reply.error,
+            notices,
+        },
+        Err(error) => Outcome::failed(&error, notices),
+    }
+}
+
+/// 进度事件交给前端的载荷：只有阶段与计数，没有路径、文件名与来源（核心的事件里本来就没有）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ProgressPayload {
+    /// 前端发起调用时给的标记，用来把事件对到那一次调用上；只允许字母、数字、连字符与下划线。
+    pub token: String,
+    /// 阶段：`scanning`、`resuming`、`importing`、`finishing`、`parsing`、`extracting`、`analyzing`。
+    pub phase: &'static str,
+    /// 批次 ID；解析阶段为空串。
+    pub batch_id: String,
+    /// 导入：已枚举的文件数。解析：已知总数。
+    pub files_seen: u64,
+    /// 导入：已提交的条目数。解析：已结束的任务数。
+    pub completed: u64,
+    /// 已读取处理的字节数（解析阶段为 0）。
+    pub bytes_done: u64,
+    /// 超过 60 秒没有读到任何字节的在读文件数。
+    pub stalled: u32,
+    /// 续导：上次已经确认完成的条目数。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resumed: Option<u64>,
+    /// 解析与语义分析：估算的剩余时间（秒）；没有估算为 0。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_secs: Option<u64>,
+}
+
+/// 阶段的名称（前端按它选文案）。
+fn phase_name(phase: &ProgressPhase) -> &'static str {
+    match phase {
+        ProgressPhase::Scanning => "scanning",
+        ProgressPhase::Resuming { .. } => "resuming",
+        ProgressPhase::Importing => "importing",
+        ProgressPhase::Finishing => "finishing",
+        ProgressPhase::Parsing { .. } => "parsing",
+        ProgressPhase::Extracting { .. } => "extracting",
+        ProgressPhase::Analyzing { .. } => "analyzing",
+    }
+}
+
+/// 把核心的进度事件转成前端事件的载荷。
+pub(crate) fn progress_payload(token: &str, event: &ProgressEvent) -> ProgressPayload {
+    let (resumed, remaining_secs) = match event.phase {
+        ProgressPhase::Resuming { done } => (Some(done), None),
+        ProgressPhase::Parsing { remaining_secs, .. }
+        | ProgressPhase::Analyzing { remaining_secs, .. } => (None, Some(remaining_secs)),
+        _ => (None, None),
+    };
+    ProgressPayload {
+        token: token.to_string(),
+        phase: phase_name(&event.phase),
+        batch_id: event.batch_id.clone(),
+        files_seen: event.files_seen,
+        completed: event.completed,
+        bytes_done: event.bytes_done,
+        stalled: event.stalled,
+        resumed,
+        remaining_secs,
+    }
+}
+
+/// 进度标记是否合规：前端自己生成的短标识，只含字母、数字、连字符与下划线，不超过 64 个字符。
+pub(crate) fn valid_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 64
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// 进度事件的限频：核心的回调在提交线程里调用，必须尽快返回；同一阶段内至多每 [`ProgressThrottle::INTERVAL`] 放行一个，
+/// 阶段变化、续导与收尾的事件总是放行。被丢掉的只是中间的计数，命令结束时前端拿到的结果是完整的。
+#[derive(Debug, Default)]
+pub(crate) struct ProgressThrottle {
+    last: Mutex<Option<(Instant, &'static str)>>,
+}
+
+impl ProgressThrottle {
+    /// 同一阶段内两次放行的最小间隔。
+    pub(crate) const INTERVAL: Duration = Duration::from_millis(100);
+
+    /// 这个事件要不要交给前端。
+    pub(crate) fn pass(&self, event: &ProgressEvent) -> bool {
+        self.pass_at(event, Instant::now())
+    }
+
+    fn pass_at(&self, event: &ProgressEvent, now: Instant) -> bool {
+        let phase = phase_name(&event.phase);
+        let always = matches!(
+            event.phase,
+            ProgressPhase::Resuming { .. } | ProgressPhase::Finishing
+        );
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pass = always
+            || match *last {
+                Some((at, previous)) => {
+                    previous != phase || now.duration_since(at) >= Self::INTERVAL
+                }
+                None => true,
+            };
+        if pass {
+            *last = Some((now, phase));
+        }
+        pass
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    use clairmap_contracts::audit::Via;
+    use clairmap_contracts::cli::ErrorCode;
+    use clairmap_core::{Engine, PathOverrides, ProgressEvent, ProgressPhase};
+    use serde_json::{Value, json};
+
+    use super::{Dialogs, ProgressThrottle, execute, progress_payload, valid_token};
+
+    /// 脚本化的确认框：按给定的答案回答，记下问过的文本。
+    struct Scripted {
+        answer: bool,
+        asked: RefCell<Vec<String>>,
+    }
+
+    impl Scripted {
+        fn new(answer: bool) -> Self {
+            Self {
+                answer,
+                asked: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Dialogs for Scripted {
+        fn confirm(&self, text: &str) -> bool {
+            self.asked.borrow_mut().push(text.to_string());
+            self.answer
+        }
+    }
+
+    /// 临时目录里的一套环境；每次调用新建一个入口为 `gui` 的引擎，与界面的用法相同。
+    struct Env {
+        dir: tempfile::TempDir,
+    }
+
+    impl Env {
+        fn new() -> Self {
+            Self {
+                dir: tempfile::tempdir().expect("临时目录"),
+            }
+        }
+
+        fn engine(&self) -> Engine {
+            Engine::with_overrides(PathOverrides {
+                key_dir: Some(self.dir.path().join("key")),
+                data_dir: Some(self.dir.path().join("data")),
+            })
+            .with_via(Via::Gui)
+            .without_clairmap_env()
+        }
+
+        fn run(&self, name: &str, params: Value, dialogs: &dyn Dialogs) -> super::Outcome {
+            execute(&self.engine(), name, params, dialogs)
+        }
+
+        /// 建一个正式项目，返回它的 ID。
+        fn create_project(&self) -> String {
+            let outcome = self.run(
+                "project.create",
+                json!({ "company_name": "临澜示例科技有限公司", "short_name": "临澜科技" }),
+                &Scripted::new(false),
+            );
+            assert!(outcome.ok, "{outcome:?}");
+            let data = outcome.data.expect("项目详情");
+            data.pointer("/project/id")
+                .or_else(|| data.pointer("/id"))
+                .and_then(Value::as_str)
+                .expect("项目 ID")
+                .to_string()
+        }
+
+        fn project_ids(&self) -> Vec<String> {
+            let outcome = self.run("project.list", json!({}), &Scripted::new(false));
+            assert!(outcome.ok, "{outcome:?}");
+            outcome.data.expect("项目列表")["projects"]
+                .as_array()
+                .expect("projects")
+                .iter()
+                .map(|project| project["id"].as_str().expect("id").to_string())
+                .collect()
+        }
+    }
+
+    #[test]
+    fn arc_007_gui_runs_registry_commands_and_audit_records_via_gui() {
+        // REQ: PLT-001
+        let env = Env::new();
+        let dialogs = Scripted::new(false);
+        let id = env.create_project();
+        assert!(env.project_ids().contains(&id));
+        // 非破坏性命令不弹确认框。
+        assert!(dialogs.asked.borrow().is_empty());
+        // 审计事件的入口是 gui（LOG-001）。
+        let outcome = env.run(
+            "log.query",
+            json!({ "global": true, "action": ["project_create"] }),
+            &dialogs,
+        );
+        assert!(outcome.ok, "{outcome:?}");
+        let data = outcome.data.expect("日志");
+        let events = data["events"].as_array().expect("events");
+        assert!(
+            events
+                .iter()
+                .any(|event| event["via"] == "gui" && event["target"].as_str().is_some()),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn plt_005_gui_first_command_initializes_and_hands_over_the_key_notice() {
+        let env = Env::new();
+        let outcome = env.run("project.list", json!({}), &Scripted::new(false));
+        assert!(outcome.ok, "{outcome:?}");
+        // 新生成主密钥的一次性提示经界面交给用户，恰好一次。
+        assert!(!outcome.notices.is_empty(), "首次运行应提示主密钥的位置");
+        let again = env.run("project.list", json!({}), &Scripted::new(false));
+        assert!(again.notices.is_empty(), "{:?}", again.notices);
+    }
+
+    #[test]
+    fn arc_007_gui_refuses_unknown_and_adapter_only_commands_without_echo() {
+        let env = Env::new();
+        let dialogs = Scripted::new(true);
+        for name in ["help", "no.such-command<script>"] {
+            let outcome = env.run(name, json!({}), &dialogs);
+            assert!(!outcome.ok);
+            let error = outcome.error.expect("错误");
+            assert_eq!(error.code, ErrorCode::Usage);
+            assert!(!error.message.contains("script"), "{}", error.message);
+        }
+        assert!(dialogs.asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn sec_011_gui_destructive_command_is_confirmed_in_a_dialog_and_frontend_yes_is_ignored() {
+        let env = Env::new();
+        let id = env.create_project();
+        // 页面自己带了 yes：不算数，照样弹确认框；用户不同意就什么都不做。
+        let refuse = Scripted::new(false);
+        let outcome = env.run(
+            "project.delete",
+            json!({ "project": id, "yes": true }),
+            &refuse,
+        );
+        assert!(!outcome.ok);
+        assert_eq!(outcome.error.expect("错误").code, ErrorCode::Denied);
+        assert_eq!(refuse.asked.borrow().len(), 1, "应恰好问一次");
+        assert!(
+            !refuse.asked.borrow()[0].is_empty(),
+            "确认框要说明将要销毁什么"
+        );
+        assert!(env.project_ids().contains(&id), "没有同意，项目应当还在");
+        // 用户同意：执行的是确认时固定下来的对象。
+        let accept = Scripted::new(true);
+        let outcome = env.run("project.delete", json!({ "project": id }), &accept);
+        assert!(outcome.ok, "{outcome:?}");
+        assert_eq!(accept.asked.borrow().len(), 1);
+        assert!(!env.project_ids().contains(&id));
+    }
+
+    #[test]
+    fn sec_011_gui_destructive_command_on_a_missing_object_fails_without_asking() {
+        let env = Env::new();
+        let dialogs = Scripted::new(true);
+        let outcome = env.run(
+            "project.delete",
+            json!({ "project": "no-such-project" }),
+            &dialogs,
+        );
+        assert!(!outcome.ok);
+        assert!(dialogs.asked.borrow().is_empty(), "对象不存在时不应询问");
+    }
+
+    #[test]
+    fn sbx_004_gui_setting_l0_needs_the_human_to_confirm_in_a_dialog() {
+        let env = Env::new();
+        let params = json!({ "key": "sandbox.min_level", "value": "L0" });
+        let refuse = Scripted::new(false);
+        let outcome = env.run("config.set", params.clone(), &refuse);
+        assert!(!outcome.ok);
+        assert_eq!(outcome.error.expect("错误").code, ErrorCode::Denied);
+        assert_eq!(refuse.asked.borrow().len(), 1);
+        let level = |env: &Env| {
+            let outcome = env.run(
+                "config.get",
+                json!({ "key": "sandbox.min_level" }),
+                &Scripted::new(false),
+            );
+            outcome.data.expect("配置项")["value"].clone()
+        };
+        assert_ne!(level(&env), json!("L0"), "没有同意，配置不应改变");
+        let accept = Scripted::new(true);
+        let outcome = env.run("config.set", params, &accept);
+        assert!(outcome.ok, "{outcome:?}");
+        assert_eq!(accept.asked.borrow().len(), 1);
+        assert_eq!(level(&env), json!("L0"));
+    }
+
+    #[test]
+    fn sec_012_gui_mask_mode_switch_is_an_audited_config_change() {
+        let env = Env::new();
+        let dialogs = Scripted::new(false);
+        let outcome = env.run(
+            "config.set",
+            json!({ "key": "display.mask_secrets", "value": "true" }),
+            &dialogs,
+        );
+        assert!(outcome.ok, "{outcome:?}");
+        assert!(dialogs.asked.borrow().is_empty(), "切换遮挡模式不需要确认");
+        let outcome = env.run(
+            "log.query",
+            json!({ "global": true, "action": ["mask_mode_change"] }),
+            &dialogs,
+        );
+        let data = outcome.data.expect("日志");
+        let events = data["events"].as_array().expect("events");
+        assert!(
+            events.iter().any(|event| event["via"] == "gui"),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn log_004_gui_usage_errors_do_not_echo_parameter_values() {
+        let env = Env::new();
+        let marker = "MARKER-7f3a-正文不应出现";
+        let outcome = env.run(
+            "note.add",
+            json!({ "text": marker, "no_such_field": marker, "on_duplicate": marker }),
+            &Scripted::new(false),
+        );
+        assert!(!outcome.ok);
+        let error = outcome.error.expect("错误");
+        let shown = format!("{} {}", error.message, error.hint.unwrap_or_default());
+        assert!(!shown.contains("MARKER"), "{shown}");
+        assert!(
+            outcome
+                .notices
+                .iter()
+                .all(|notice| !notice.contains("MARKER"))
+        );
+    }
+
+    fn event(phase: ProgressPhase, completed: u64) -> ProgressEvent {
+        ProgressEvent {
+            batch_id: "bat_0123".to_string(),
+            phase,
+            files_seen: 10,
+            completed,
+            bytes_done: 2048,
+            stalled: 0,
+        }
+    }
+
+    #[test]
+    fn ing_004_gui_progress_payload_carries_phase_and_counts_only() {
+        let payload = progress_payload("job-1", &event(ProgressPhase::Importing, 3));
+        let value = serde_json::to_value(&payload).expect("序列化");
+        assert_eq!(
+            value,
+            json!({
+                "token": "job-1", "phase": "importing", "batch_id": "bat_0123",
+                "files_seen": 10, "completed": 3, "bytes_done": 2048, "stalled": 0
+            })
+        );
+        let resuming = progress_payload("job-1", &event(ProgressPhase::Resuming { done: 7 }, 0));
+        assert_eq!((resuming.phase, resuming.resumed), ("resuming", Some(7)));
+        let parsing = progress_payload(
+            "job-1",
+            &event(
+                ProgressPhase::Parsing {
+                    total: Some(10),
+                    remaining_secs: 42,
+                },
+                4,
+            ),
+        );
+        assert_eq!(
+            (parsing.phase, parsing.remaining_secs),
+            ("parsing", Some(42))
+        );
+        // 主线后来加的两个阶段（抽取、语义分析）同样只带阶段名与计数
+        let extracting =
+            progress_payload("job-1", &event(ProgressPhase::Extracting { total: 10 }, 5));
+        assert_eq!(
+            (
+                extracting.phase,
+                extracting.completed,
+                extracting.remaining_secs
+            ),
+            ("extracting", 5, None)
+        );
+        let analyzing = progress_payload(
+            "job-1",
+            &event(
+                ProgressPhase::Analyzing {
+                    total: 10,
+                    remaining_secs: 9,
+                },
+                6,
+            ),
+        );
+        assert_eq!(
+            (analyzing.phase, analyzing.remaining_secs),
+            ("analyzing", Some(9))
+        );
+    }
+
+    #[test]
+    fn ing_004_gui_progress_tokens_are_plain_identifiers() {
+        assert!(valid_token("job-1_a"));
+        for bad in ["", "a b", "<x>", "路径", &"a".repeat(65)] {
+            assert!(!valid_token(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn ing_004_gui_progress_is_throttled_within_a_phase_but_phase_changes_pass() {
+        let throttle = ProgressThrottle::default();
+        let start = Instant::now();
+        assert!(throttle.pass_at(&event(ProgressPhase::Scanning, 0), start));
+        // 同一阶段、间隔不到：丢掉。
+        let soon = start + Duration::from_millis(10);
+        assert!(!throttle.pass_at(&event(ProgressPhase::Scanning, 0), soon));
+        // 阶段变了：放行。
+        assert!(throttle.pass_at(&event(ProgressPhase::Importing, 1), soon));
+        assert!(!throttle.pass_at(&event(ProgressPhase::Importing, 2), soon));
+        // 间隔够了：放行。
+        let later = soon + ProgressThrottle::INTERVAL;
+        assert!(throttle.pass_at(&event(ProgressPhase::Importing, 3), later));
+        // 收尾与续导总是放行。
+        assert!(throttle.pass_at(&event(ProgressPhase::Finishing, 4), later));
+        assert!(throttle.pass_at(&event(ProgressPhase::Finishing, 4), later));
+        assert!(throttle.pass_at(&event(ProgressPhase::Resuming { done: 1 }, 0), later));
+    }
+}

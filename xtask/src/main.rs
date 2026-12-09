@@ -7,6 +7,7 @@ mod crt_static;
 mod eval_extract;
 mod eval_llm;
 mod eval_parse;
+mod gui_ui;
 mod licenses;
 mod lints;
 mod ocr_models;
@@ -81,13 +82,18 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         语义分析的真模型评测（LLM-006；ADR-0041）：照抄本机保存的模型配置到临时环境，把 testdata/llm-eval
                         的虚构样本写进临时项目，逐条 llm run，按任务报准确率、每条耗时与失败数，按档汇总。不在 ci 里运行；
                         不要与 ci 同时跑（内存）
-  crt-static            仅 Windows：构建登记的产品可执行文件（clairmap.exe 与 clairmap-worker.exe），读 PE 导入表与延迟导入表，
+  gui-ui                构建桌面界面的前端（crates/clairmap-gui/ui，ADR-0040）：npm ci（严格按锁文件）、类型检查、单元测试、
+                        打包到 ui/dist，随后构建 clairmap-gui 时编进可执行文件。需要 Node.js：npm 的位置取环境变量
+                        CLAIRMAP_NPM（指向 npm 可执行文件，Windows 上是 npm.cmd），没设时用 PATH 上的。ci 在 Windows 与
+                        macOS 上先跑这一步；Linux 上没有桌面界面，不需要 Node.js。npm 锁文件的许可证与来源检查在 arch 里
+  crt-static            仅 Windows：构建登记的产品可执行文件（clairmap.exe、clairmap-worker.exe 与 clairmap-gui.exe），读 PE 导入表与延迟导入表，
                         导入了 C 运行库（vcruntime*、msvcp*、ucrtbase*、api-ms-win-crt-*）即失败；工作区里没登记的
                         可执行文件也报错（ADR-0026 补充：静态链接 C 运行库）。其他平台什么也不做
   checks                只跑秒级检查：fmt 与 schema / ontology / reqs / arch / trace（与 ci 开头的那几步是同一份定义）；
                         只改了文档的变更在 GitHub 工作流里跑它（docs-checks 任务），不构建核心、不跑 clippy 与 test
   ci                    先检查 Windows 工具链为 MSVC（ADR-0026）、openssl-src 用的 perl 可用（ADR-0029），
-                        再依次运行 fmt、秒级的 schema / ontology / reqs / arch / trace 检查，然后是耗时的 clippy
+                        再依次运行 fmt、秒级的 schema / ontology / reqs / arch / trace 检查，Windows 与 macOS 上接着构建桌面界面的
+                        前端（同 gui-ui），然后是耗时的 clippy
                         （全工作区含测试目标一次，clairmap-core 与 clairmap-cli 按发布构建的特性集不含测试目标再一次，
                         clairmap-platform 的 test-support、crash-probe 与 clairmap-worker 的 test-kinds 再一次），
                         构建带 test-kinds 的 worker（Linux 上是 musl 目标，没装时报错并给出 rustup 命令；UnRAR 由 Zig 0.17 编译，
@@ -134,6 +140,7 @@ fn run() -> Result<()> {
         "bench-import" => bench::run_command(&root, rest),
         "bench-extract" => bench_extract::run_command(&root, rest),
         "crt-static" => crt_static_command(&root),
+        "gui-ui" => gui_ui::run(&root),
         "eval-parse" => eval_parse::run_command(&root, rest),
         "eval-extract" => eval_extract::run_command(&root, rest),
         "eval-llm" => eval_llm::run_command(&root, rest),
@@ -305,6 +312,11 @@ fn ci(root: &Path) -> Result<()> {
     quick_checks(root)?;
     // 真模型的 OCR 测试读 CLAIRMAP_OCR_MODELS：设了就先核对模型（ADR-0037 D73）
     ocr_models::check_env()?;
+    // 桌面界面的前端（ADR-0040）：Windows 与 macOS 上先安装依赖、类型检查、跑单元测试并打包，后面编进 clairmap-gui 的才是
+    // 当前的页面；Linux 上没有桌面界面（clairmap-gui 是空壳），不需要 Node.js
+    if gui_ui::required_on_this_platform() {
+        gui_ui::run(root)?;
+    }
     let locked = std::env::var_os("CI").is_some();
     let [clippy, release, features, test] = slow_cargo_steps(locked);
     for args in [clippy, release, features] {
@@ -380,7 +392,7 @@ fn cargo(root: &Path, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// 递归收集目录下指定扩展名的文件，跳过 `target` 与隐藏目录；结果按路径排序。
+/// 递归收集目录下指定扩展名的文件，跳过 `target`、`node_modules`、`dist` 与隐藏目录；结果按路径排序。
 pub(crate) fn collect_files(dir: &Path, extension: &str, out: &mut Vec<PathBuf>) -> Result<()> {
     if !dir.is_dir() {
         return Ok(());
@@ -392,7 +404,12 @@ pub(crate) fn collect_files(dir: &Path, extension: &str, out: &mut Vec<PathBuf>)
         let file_type = entry.file_type()?;
         if file_type.is_dir() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name != "target" && !name.starts_with('.') {
+            // node_modules 与 dist 是桌面界面前端的依赖与产物（crates/clairmap-gui/ui），不是工作区的源码
+            if name != "target"
+                && name != "node_modules"
+                && name != "dist"
+                && !name.starts_with('.')
+            {
                 collect_files(&path, extension, out)?;
             }
         } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == extension) {

@@ -1,0 +1,275 @@
+//! 窗口、系统对话框与事件（只在 Windows 与 macOS 上编译）。
+//!
+//! 界面进程以普通权限运行（PLT-015，清单见 `windows-app-manifest.xml`），启动时与 CLI 一样先做进程加固。
+//!
+//! 主窗口的 WebView：
+//!
+//! - **无痕模式**：不落缓存、表单记录与站点数据；预览过的明文不会留在 WebView 的磁盘数据里（SEC-006）；
+//! - **用户数据目录**放在只有当前用户能访问的私有目录里（`<本机应用数据>/clairmap.gui/webview`）；
+//! - **导航规则**（[`crate::security::navigation_allowed`]）之外的地址一律拦下，新窗口与下载一律拒绝（PRV-002）；
+//! - 不装浏览器扩展。
+//!
+//! 已知缺口（ADR-0040）：预览的明文会进入 WebView 的渲染进程，那是系统的 WebView2 进程，本程序的进程加固管不到它的崩溃转储。
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use clairmap_contracts::audit::Via;
+use clairmap_core::text::Zeroizing;
+use clairmap_core::{Engine, LongTreeDecision, LongTreePrompt, ParsePrompts};
+use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+use serde_json::Value;
+use tauri::webview::NewWindowResponse;
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+use crate::bridge::{self, Dialogs, Outcome, ProgressThrottle};
+use crate::display::{self, DisplayRules};
+use crate::security;
+
+/// 窗口标题与对话框标题。
+const TITLE: &str = "clairmap";
+/// 主窗口的标签（权限清单 `capabilities/main.json` 按它授权）。
+const MAIN_WINDOW: &str = "main";
+/// 进度事件的名称。
+const PROGRESS_EVENT: &str = "progress";
+
+/// 确认框的两个按钮。
+const CONFIRM_LABEL: &str = "确认执行";
+const CANCEL_LABEL: &str = "取消";
+
+/// 长树确认的三个按钮（ADR-0036 D62 第 3 点）。
+const CONTINUE_LABEL: &str = "继续";
+const HOLD_LABEL: &str = "暂缓这个压缩包";
+const CONTINUE_ALL_LABEL: &str = "本次都继续";
+
+/// 系统对话框：挂在主窗口上，由 Rust 一侧弹出，页面里的脚本碰不到它。
+struct NativeDialogs {
+    window: WebviewWindow,
+}
+
+impl Dialogs for NativeDialogs {
+    fn confirm(&self, text: &str) -> bool {
+        let answer = MessageDialog::new()
+            .set_parent(&self.window)
+            .set_level(MessageLevel::Warning)
+            .set_title(TITLE)
+            .set_description(format!("{text}\n\n这项操作需要你亲自确认。"))
+            .set_buttons(MessageButtons::OkCancelCustom(
+                CONFIRM_LABEL.to_string(),
+                CANCEL_LABEL.to_string(),
+            ))
+            .show();
+        // 只有明确点了“确认执行”才算同意；关掉对话框、按 Esc 都是取消。
+        // `Ok` 是系统不支持自定义按钮文字、退回成“确定 / 取消”时的同意。
+        match answer {
+            MessageDialogResult::Custom(label) => label == CONFIRM_LABEL,
+            MessageDialogResult::Ok => true,
+            _ => false,
+        }
+    }
+}
+
+/// 字节数的写法（对话框里用）。
+fn bytes_text(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// 时长的写法（对话框里用）。
+fn duration_text(secs: u64) -> String {
+    match secs {
+        0..=59 => format!("{secs} 秒"),
+        60..=3599 => format!("{} 分钟", secs.div_ceil(60)),
+        _ => format!("{} 小时 {} 分钟", secs / 3600, (secs % 3600) / 60),
+    }
+}
+
+/// 解析的交互钩子：长树的确认弹系统对话框；口令这一版不问（口令本页面还没有做），核心在结果里给出等待口令的文件数。
+struct GuiPrompts {
+    window: WebviewWindow,
+}
+
+impl ParsePrompts for GuiPrompts {
+    fn confirm_long_tree(&self, prompt: &LongTreePrompt) -> LongTreeDecision {
+        // 提示里只有文档 ID 与计数，没有成员名与路径。
+        let text = format!(
+            "文档 {} 展开后还有 {} 个文件要处理（共 {}），按本机速度预计还要 {}。",
+            prompt.document_id,
+            prompt.children,
+            bytes_text(prompt.bytes),
+            duration_text(prompt.estimated_secs)
+        );
+        let answer = MessageDialog::new()
+            .set_parent(&self.window)
+            .set_level(MessageLevel::Info)
+            .set_title(TITLE)
+            .set_description(text)
+            .set_buttons(MessageButtons::YesNoCancelCustom(
+                CONTINUE_LABEL.to_string(),
+                HOLD_LABEL.to_string(),
+                CONTINUE_ALL_LABEL.to_string(),
+            ))
+            .show();
+        match answer {
+            MessageDialogResult::Custom(label) if label == HOLD_LABEL => LongTreeDecision::Hold,
+            // 系统不支持自定义按钮文字、退回成“是 / 否 / 取消”时，“否”是暂缓。
+            MessageDialogResult::No => LongTreeDecision::Hold,
+            MessageDialogResult::Custom(label) if label == CONTINUE_ALL_LABEL => {
+                LongTreeDecision::ContinueAll
+            }
+            // 没有人回答（关掉对话框）就是继续：能提醒就不拒绝。
+            _ => LongTreeDecision::Continue,
+        }
+    }
+
+    fn ask_password(&self, _waiting: u64) -> Option<Zeroizing<String>> {
+        None
+    }
+}
+
+/// 一次调用用的引擎：入口 `gui`，接上进度事件与解析的交互钩子。目录位置按环境变量与默认位置解析，与 CLI 相同。
+fn engine_for(app: &AppHandle, window: &WebviewWindow, token: Option<String>) -> Engine {
+    let engine = Engine::new()
+        .with_via(Via::Gui)
+        .with_parse_prompts(Arc::new(GuiPrompts {
+            window: window.clone(),
+        }));
+    let Some(token) = token.filter(|token| bridge::valid_token(token)) else {
+        return engine;
+    };
+    let app = app.clone();
+    let throttle = ProgressThrottle::default();
+    engine.with_progress(move |event| {
+        if throttle.pass(&event) {
+            // 事件只有阶段与计数；发不出去（窗口已关）不影响命令本身。
+            let _ = app.emit_to(
+                MAIN_WINDOW,
+                PROGRESS_EVENT,
+                bridge::progress_payload(&token, &event),
+            );
+        }
+    })
+}
+
+/// 前端唯一的命令入口（ARC-007）：`name` 是注册表里的规范名，`params` 是该命令参数类型的 JSON 形态；
+/// `token` 是可选的进度标记，给了就把这次调用的进度事件发给前端。
+#[tauri::command]
+async fn run_command(
+    app: AppHandle,
+    window: WebviewWindow,
+    name: String,
+    params: Value,
+    token: Option<String>,
+) -> Outcome {
+    // 命令可能运行很久（导入、解析），放到阻塞线程上，界面保持响应。
+    let task = tauri::async_runtime::spawn_blocking(move || {
+        let engine = engine_for(&app, &window, token);
+        bridge::execute(&engine, &name, params, &NativeDialogs { window })
+    });
+    task.await
+        .unwrap_or_else(|_| Outcome::internal("命令的执行线程异常结束。"))
+}
+
+/// 显示安全的字符规则（PRV-002）：前端启动时取一次。
+#[tauri::command]
+fn display_rules() -> DisplayRules {
+    display::display_rules()
+}
+
+/// 系统的文件选择框：`kind` 为 `files` 选文件（可多选），为 `folders` 选文件夹（可多选）。返回用户选中的路径；取消时为空。
+/// 路径只交给 `import` 命令的 `paths` 参数，界面自己不读这些文件。
+#[tauri::command]
+async fn pick_paths(window: WebviewWindow, kind: String) -> Vec<String> {
+    let task = tauri::async_runtime::spawn_blocking(move || {
+        let dialog = rfd::FileDialog::new().set_parent(&window);
+        let picked: Option<Vec<PathBuf>> = match kind.as_str() {
+            "files" => dialog.set_title("选择要导入的文件").pick_files(),
+            "folders" => dialog.set_title("选择要导入的文件夹").pick_folders(),
+            _ => None,
+        };
+        picked
+            .unwrap_or_default()
+            .into_iter()
+            // 命令参数是 JSON 字符串：含不成对代理项的路径（极少见）表示不了，丢掉而不是改写成另一个路径。
+            .filter_map(|path| path.into_os_string().into_string().ok())
+            .collect()
+    });
+    task.await.unwrap_or_default()
+}
+
+/// WebView 的用户数据目录：`<本机应用数据>/clairmap.gui/webview`，上一级建成只有当前用户能访问的私有目录。
+/// 建不成私有目录（如所在卷不能限制访问）时照常使用：窗口是无痕模式，内容不落盘。
+fn webview_data_dir(app: &AppHandle) -> Option<PathBuf> {
+    let base = app.path().app_local_data_dir().ok()?;
+    match clairmap_platform::create_private_dir(&base) {
+        Ok(_) => {}
+        Err(error) if error.is_already_exists() => {}
+        Err(_) => {
+            eprintln!("界面的数据目录没能建成私有目录，照常继续（窗口是无痕模式，内容不落盘）。")
+        }
+    }
+    Some(base.join("webview"))
+}
+
+/// 建主窗口。
+fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
+    let mut builder =
+        WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App("index.html".into()))
+            .title(TITLE)
+            .inner_size(1200.0, 800.0)
+            .min_inner_size(900.0, 600.0)
+            .incognito(true)
+            .browser_extensions_enabled(false)
+            .zoom_hotkeys_enabled(false)
+            .on_navigation(|url| security::navigation_allowed(url.as_str()))
+            .on_new_window(|_, _| NewWindowResponse::Deny)
+            .on_download(|_, _| false);
+    if let Some(dir) = webview_data_dir(app) {
+        builder = builder.data_directory(dir);
+    }
+    builder.build()?;
+    Ok(())
+}
+
+/// 启动界面，直到窗口关闭。
+pub(crate) fn run() -> ExitCode {
+    // 与 CLI 一样先做进程加固（SEC-008）：在任何秘密值进入内存之前。
+    clairmap_core::harden_process();
+    let result = tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            run_command,
+            display_rules,
+            pick_paths
+        ])
+        .setup(|app| {
+            open_main_window(app.handle())?;
+            Ok(())
+        })
+        .run(tauri::generate_context!());
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => {
+            // 说明是固定文字：最常见的原因是系统没有装 WebView2 运行时。
+            let message = "界面启动失败。请确认系统已安装 Microsoft Edge WebView2 运行时；命令行 clairmap 不受影响。";
+            eprintln!("{message}");
+            MessageDialog::new()
+                .set_level(MessageLevel::Error)
+                .set_title(TITLE)
+                .set_description(message)
+                .set_buttons(MessageButtons::Ok)
+                .show();
+            ExitCode::from(1)
+        }
+    }
+}

@@ -15,6 +15,7 @@
 | [rule-pack.md](rule-pack.md) | 规则包格式、匹配器、校验器、样例、加载检查与限额、签名、内置包与写法约束 | EXT-001–006、EXT-011、EXT-012、EXT-013 | `rules.pack` |
 | [log-events.md](log-events.md) | 审计事件、哈希链、检查点、脱敏、处理记录 | LOG-001–008 | `log.audit-event` |
 | [command-api.md](command-api.md) | 命令模型、JSON 输出、错误码与退出码、交互规则 | PLT-009、ARC-007、MCP-002 | `cli.*` |
+| [gui.md](gui.md) | 桌面界面：信息架构、页面、交互、安全相关的呈现、视觉系统、扩展机制、分期（v1 初稿，2026-12-07） | PLT-004、PLT-017、PRV-*、ING-015/016、NTE-006/007、GRF-005、ERS-008、LOG-007、SEC-008/012 | — |
 | [sync.md](sync.md) | 可同步数据设计（M1 起遵守）；同步协议提纲（M4 前定稿） | ARC-009、SYN-* | `ontology.decision-op` |
 
 ## 通用约定

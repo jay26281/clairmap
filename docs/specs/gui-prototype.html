@@ -1,0 +1,1478 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>clairmap 界面原型（配合 docs/specs/gui.md）</title>
+<!-- 可点击的界面原型：只用来评审设计，不是产品代码。全部内容随文件自带，不加载任何外部资源；示例数据都是虚构的。 -->
+<style>
+:root{
+  --bg0:#eef0f3;--bg1:#ffffff;--bg2:#ffffff;--sub:#f6f7f9;--hover:#f0f2f5;--sel:#e7eefc;
+  --t1:#1d2025;--t2:#5a616d;--t3:#8b919b;--line:#e2e5ea;--line2:#cdd2d9;
+  --accent:#2d6bdc;--accent-bg:#e6effd;--on-accent:#fff;
+  --ok:#23804f;--ok-bg:#e3f3ea;--warn:#a96d0c;--warn-bg:#fcf0d8;--danger:#c23333;--danger-bg:#fbe7e7;
+  --r-crit:#c52b2b;--r-high:#de6f16;--r-med:#c99a0e;--r-low:#3f80c4;--r-none:#98a0ab;
+  --r-crit-bg:#fbe3e3;--r-high-bg:#fdecdc;--r-med-bg:#fbf3d6;--r-low-bg:#e3eefa;--r-none-bg:#eef0f3;
+  --paper:#fffdf9;--paper-line:#ece6da;--mark:#ffe58a;
+  --shadow:0 8px 28px rgba(20,25,35,.16),0 2px 6px rgba(20,25,35,.08);
+  --mono:"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
+  --sans:"Microsoft YaHei UI","PingFang SC","Segoe UI",system-ui,sans-serif;
+}
+[data-theme=dark]{
+  --bg0:#16181c;--bg1:#1e2126;--bg2:#262a30;--sub:#22252a;--hover:#2a2e35;--sel:#24324a;
+  --t1:#e6e8eb;--t2:#a5abb5;--t3:#7a808a;--line:#30343b;--line2:#41464f;
+  --accent:#6b9bf2;--accent-bg:#22314c;--on-accent:#0f1420;
+  --ok:#5cc08a;--ok-bg:#1d3328;--warn:#e0a94a;--warn-bg:#3a2f1a;--danger:#ef7272;--danger-bg:#3d2224;
+  --r-crit:#ef6464;--r-high:#f29a4f;--r-med:#e2c04a;--r-low:#71a7e6;--r-none:#7d848f;
+  --r-crit-bg:#432526;--r-high-bg:#43311f;--r-med-bg:#3d361c;--r-low-bg:#1f3045;--r-none-bg:#2a2e34;
+  --paper:#1b1d21;--paper-line:#34373d;--mark:#6b5a12;
+  --shadow:0 8px 28px rgba(0,0,0,.5),0 2px 6px rgba(0,0,0,.3);
+}
+*{box-sizing:border-box}
+#root{height:100%}
+html,body{margin:0;height:100%;background:var(--bg0);color:var(--t1);font:13px/1.55 var(--sans)}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+input,select,textarea{font:inherit;color:var(--t1);background:var(--bg1);border:1px solid var(--line2);border-radius:4px;padding:5px 8px;outline:none}
+input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-bg)}
+svg.i{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-3px}
+.mono{font-family:var(--mono);font-size:12px}
+.t2{color:var(--t2)}.t3{color:var(--t3)}
+.row{display:flex;align-items:center;gap:8px}
+.grow{flex:1;min-width:0}
+.ell{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:1px solid var(--line2);border-radius:4px;background:var(--bg1);white-space:nowrap}
+.btn:hover{background:var(--hover)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn.danger{color:var(--danger);border-color:var(--danger)}
+.btn.ghost{border-color:transparent;background:none}
+.btn.ghost:hover{background:var(--hover)}
+.btn.sm{height:24px;padding:0 8px;font-size:12px}
+.ibtn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:4px;color:var(--t2)}
+.ibtn:hover{background:var(--hover);color:var(--t1)}
+.ibtn.on{background:var(--sel);color:var(--accent)}
+.tag{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px;border-radius:10px;font-size:12px;background:var(--sub);color:var(--t2);white-space:nowrap}
+.tag.ok{background:var(--ok-bg);color:var(--ok)}.tag.warn{background:var(--warn-bg);color:var(--warn)}.tag.danger{background:var(--danger-bg);color:var(--danger)}.tag.accent{background:var(--accent-bg);color:var(--accent)}
+.tag.cand{background:none;border:1px dashed var(--line2)}
+.tag.rej{text-decoration:line-through}
+.sev{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 7px;border-radius:10px;font-size:12px;white-space:nowrap}
+.sev::before{content:"";width:7px;height:7px;border-radius:2px;background:currentColor}
+.sev.crit{background:var(--r-crit-bg);color:var(--r-crit)}.sev.high{background:var(--r-high-bg);color:var(--r-high)}.sev.med{background:var(--r-med-bg);color:var(--r-med)}.sev.low{background:var(--r-low-bg);color:var(--r-low)}.sev.info{background:var(--r-none-bg);color:var(--r-none)}
+.chip{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 9px;border-radius:12px;border:1px solid var(--line);font-size:12px;color:var(--t2);background:var(--bg1)}
+.chip.on{background:var(--sel);border-color:var(--accent);color:var(--accent)}
+.kbd{font:11px var(--mono);padding:0 4px;border:1px solid var(--line2);border-radius:3px;color:var(--t3)}
+.link{color:var(--accent);cursor:pointer}
+.link:hover{text-decoration:underline}
+.ref{display:inline-flex;align-items:center;gap:4px;padding:0 6px;border-radius:4px;background:var(--sub);border:1px solid var(--line);cursor:pointer;max-width:100%}
+.ref:hover{border-color:var(--accent)}
+.egress{display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--warn);border:1px solid var(--warn);border-radius:3px;padding:0 4px;height:18px}
+.section-title{font-size:12px;color:var(--t3);margin:16px 0 6px;display:flex;align-items:center;gap:6px}
+h1{font-size:20px;font-weight:600;margin:0}
+h2{font-size:16px;font-weight:600;margin:0}
+
+/* 原型工具条（不属于产品界面） */
+.proto{height:40px;display:flex;align-items:center;gap:10px;padding:0 14px;background:#2b2f36;color:#d5d9df;font-size:12px}
+.proto b{color:#fff;font-weight:600}
+.proto .seg{display:inline-flex;border:1px solid #4a505a;border-radius:4px;overflow:hidden}
+.proto .seg button{padding:2px 8px;color:#c3c8cf}
+.proto .seg button.on{background:#4a6fb3;color:#fff}
+.proto .pbtn{padding:2px 8px;border:1px solid #4a505a;border-radius:4px;color:#c3c8cf}
+.proto .pbtn.on{background:#4a6fb3;color:#fff;border-color:#4a6fb3}
+.stage{height:calc(100% - 40px);display:flex;justify-content:center;align-items:flex-start;padding:0;overflow:auto}
+.stage.framed{padding:16px;background:repeating-linear-gradient(45deg,var(--bg0),var(--bg0) 10px,var(--sub) 10px,var(--sub) 20px)}
+
+/* 窗口 */
+.app{container:app / inline-size;position:relative;width:100%;height:100%;display:flex;flex-direction:column;background:var(--bg0);overflow:hidden}
+.framed .app{border:1px solid var(--line2);box-shadow:var(--shadow);border-radius:6px}
+.top{height:44px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--bg1);border-bottom:1px solid var(--line)}
+.projbtn{display:flex;align-items:center;gap:8px;height:30px;padding:0 10px;border:1px solid var(--line2);border-radius:5px;max-width:330px}
+.projbtn:hover{background:var(--hover)}
+.projbtn .pn{font-weight:600}
+.cmdbox{flex:1;max-width:520px;display:flex;align-items:center;gap:8px;height:30px;padding:0 10px;border-radius:5px;background:var(--sub);color:var(--t3);border:1px solid var(--line)}
+.cmdbox:hover{border-color:var(--line2)}
+.actbtn{display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:14px;background:var(--accent-bg);color:var(--accent);font-size:12px}
+.actbtn .bar{width:46px;height:4px;border-radius:2px;background:color-mix(in srgb,var(--accent) 25%,transparent);overflow:hidden}
+.actbtn .bar i{display:block;height:100%;background:var(--accent)}
+.statbtn{display:flex;align-items:center;gap:5px;height:28px;padding:0 9px;border-radius:14px;background:var(--warn-bg);color:var(--warn);font-size:12px}
+/* 资料类别：中性色（颜色只给风险与状态）；待确认的建议用候选的虚线画法 */
+.dc{display:inline-flex;align-items:center;gap:3px;height:18px;padding:0 6px;border-radius:3px;font-size:11.5px;background:var(--sub);color:var(--t2);white-space:nowrap;border:1px solid var(--line)}
+button.dc{cursor:pointer}
+.dc.sug{background:none;border-style:dashed;border-color:var(--line2)}
+.dc.none{background:none;border-color:transparent;color:var(--t3)}
+.ghead{font-size:12px;color:var(--t3);padding:9px 12px 5px;display:flex;gap:6px;align-items:center;background:var(--sub);border-bottom:1px solid var(--line)}
+.cbar{display:grid;grid-template-columns:96px 1fr 30px;gap:7px 10px;align-items:center;font-size:12.5px}
+.cbar .b{height:8px;border-radius:4px;background:var(--sub)}
+.cbar .b i{display:block;height:100%;border-radius:4px;background:var(--t3)}
+.cbar>span{cursor:pointer}
+.clsrow{display:grid;grid-template-columns:62px 1fr auto;gap:4px 8px;align-items:start;padding:8px 0;border-bottom:1px solid var(--line)}
+.clsrow .k{color:var(--t3);font-size:12px;padding-top:2px}
+.srcb{font-size:11.5px;color:var(--t3);margin-top:3px}
+.catgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.catgrid button{display:flex;flex-direction:column;align-items:flex-start;text-align:left;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg1)}
+.catgrid button:hover{background:var(--hover)}
+.catgrid button.on{border-color:var(--accent);background:var(--sel)}
+/* 问答（gui.md 6.18）：模型回答有固定外观，与产品自己的提示区分 */
+.chat{flex:1;overflow:auto;padding:16px 18px;display:flex;flex-direction:column;gap:14px;min-height:0}
+.chatin{max-width:860px;width:100%;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+.uq{align-self:flex-end;max-width:80%;background:var(--sel);border-radius:10px 10px 2px 10px;padding:8px 12px;white-space:pre-wrap}
+.ans{border:1px solid var(--line2);border-radius:8px;background:var(--bg1)}
+.ans .ah{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--t3);padding:6px 12px;border-bottom:1px solid var(--line);background:var(--sub);border-radius:8px 8px 0 0}
+.ans .ah b{flex:none;white-space:nowrap}
+.ans .ah>span{min-width:0}
+.ans .ab{padding:10px 14px;line-height:1.7}
+.ans .ab p{margin:0 0 8px}
+.ans .afoot{display:flex;gap:10px;align-items:center;font-size:11.5px;color:var(--t3);padding:6px 12px;border-top:1px solid var(--line);flex-wrap:wrap}
+.cite{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:16px;padding:0 4px;margin:0 1px;border-radius:3px;background:var(--accent-bg);color:var(--accent);font-size:11px;cursor:pointer;vertical-align:1px;line-height:1}
+.tsteps{font-size:12px;color:var(--t2);margin:0 0 10px;padding:6px 10px;background:var(--sub);border-radius:5px;list-style:none}
+.tsteps li{padding:2px 0;display:flex;gap:6px}
+.tsteps code{font:11.5px var(--mono);color:var(--t1)}
+.refs2{border-top:1px solid var(--line);margin-top:10px;padding-top:6px;font-size:12px;color:var(--t2)}
+.refs2 div{padding:2px 0;cursor:pointer}
+.refs2 div:hover{color:var(--accent)}
+.composer{border-top:1px solid var(--line);padding:10px 14px;background:var(--bg1);flex:none}
+.composer textarea{width:100%;resize:none}
+.ctx{display:inline-flex;align-items:center;gap:4px;font-size:12px;padding:2px 4px 2px 8px;border-radius:12px;background:var(--sub);border:1px solid var(--line);max-width:100%}
+.askp{width:400px}
+.askp .chat{padding:12px}
+.starter{display:block;width:100%;text-align:left;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg1);margin-top:6px}
+.starter:hover{background:var(--hover)}
+.body{flex:1;display:flex;min-height:0}
+.side{width:184px;flex:none;background:var(--bg1);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:8px 6px;gap:1px;overflow:auto}
+.side .grp{font-size:11px;color:var(--t3);padding:10px 10px 3px}
+.nav{display:flex;align-items:center;gap:9px;height:32px;padding:0 10px;border-radius:5px;color:var(--t2);position:relative}
+.nav:hover{background:var(--hover);color:var(--t1)}
+.nav.on{background:var(--sel);color:var(--accent);font-weight:600}
+.nav .cnt{margin-left:auto;font-size:11px;min-width:18px;height:18px;border-radius:9px;background:var(--warn-bg);color:var(--warn);display:inline-flex;align-items:center;justify-content:center;padding:0 5px;font-weight:600}
+.nav .stg{margin-left:auto;font-size:10px;color:var(--t3);border:1px solid var(--line2);border-radius:3px;padding:0 3px}
+.nav .stg.now{color:var(--ok);border-color:var(--ok)}
+.side .sp{flex:1}
+.collapse{margin-top:4px}
+.side.mini{width:56px}
+.side.mini .lbl,.side.mini .grp,.side.mini .stg{display:none}
+.side.mini .nav{justify-content:center;padding:0}
+.side.mini .nav .cnt{position:absolute;top:2px;right:4px;min-width:14px;height:14px;font-size:10px;padding:0 3px}
+@container app (max-width:1180px){
+  .side{width:56px}.side .lbl,.side .grp,.side .stg{display:none}.side .nav{justify-content:center;padding:0}
+  .side .nav .cnt{position:absolute;top:2px;right:4px;min-width:14px;height:14px;font-size:10px;padding:0 3px}
+  .cmdbox .cmdtxt{display:none}.cmdbox{flex:0 0 auto}
+}
+.main{flex:1;min-width:0;display:flex;position:relative;overflow:hidden}
+.banner{display:flex;align-items:center;gap:8px;padding:7px 14px;background:var(--warn-bg);color:var(--warn);border-bottom:1px solid var(--line);font-size:12px}
+.page{flex:1;min-width:0;overflow:auto}
+.pad{padding:18px 22px}
+.narrowpage{max-width:980px;margin:0 auto}
+
+/* 列表—详情 */
+.split{flex:1;display:flex;min-width:0;min-height:0}
+.col-list{width:350px;flex:none;display:flex;flex-direction:column;border-right:1px solid var(--line);background:var(--bg1);min-height:0}
+.col-detail{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0;background:var(--bg0);container:detail / inline-size}
+.col-insp{width:330px;flex:none;border-left:1px solid var(--line);background:var(--bg1);display:flex;flex-direction:column;min-height:0}
+.col-insp.auto{display:flex}
+@container app (max-width:1439px){
+  .col-insp.auto{display:none}
+  .col-insp.on{position:absolute;right:0;top:0;bottom:0;z-index:5;box-shadow:var(--shadow)}
+}
+.col-insp.off{display:none}
+.lhead{padding:10px 12px 8px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
+.lbody{flex:1;overflow:auto}
+.item{display:flex;align-items:flex-start;gap:9px;padding:8px 12px;border-bottom:1px solid var(--line);cursor:pointer}
+.item:hover{background:var(--hover)}
+.item.on{background:var(--sel)}
+.item .ic{color:var(--t2);margin-top:2px}
+.item .nm{font-weight:500}
+.item .sub{font-size:12px;color:var(--t3)}
+.item.child{padding-left:34px}
+.back{display:none}
+@container app (max-width:960px){
+  .col-list{width:100%;border-right:0}
+  .split.has-sel .col-list{display:none}
+  .split:not(.has-sel) .col-detail{display:none}
+  .back{display:inline-flex}
+}
+.dhead{height:44px;flex:none;display:flex;align-items:center;gap:6px;padding:0 10px 0 14px;border-bottom:1px solid var(--line);background:var(--bg1)}
+.dhead .ttl{font-weight:600;font-size:14px;min-width:0;flex:0 1 auto}
+.dbody{flex:1;overflow:auto;min-height:0}
+.ihead{height:40px;flex:none;display:flex;align-items:center;gap:2px;padding:0 8px;border-bottom:1px solid var(--line)}
+.itab{padding:0 9px;height:40px;display:inline-flex;align-items:center;color:var(--t2);border-bottom:2px solid transparent}
+.itab.on{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+.ibody{flex:1;overflow:auto;padding:10px 12px}
+
+/* 资料内容区（不可信内容的固定外观） */
+.paper{background:var(--paper);border:1px solid var(--paper-line);border-radius:3px;margin:18px auto;max-width:820px;padding:30px 44px 40px;position:relative;font-size:14px;line-height:1.75}
+.paper::before{content:"资料内容";position:absolute;top:-1px;left:-1px;font-size:10px;color:var(--t3);background:var(--paper-line);padding:0 6px;border-radius:3px 0 3px 0}
+.paper h3{font-size:19px;margin:6px 0 10px;font-weight:600}
+.paper h4{font-size:16px;margin:16px 0 6px;font-weight:600}
+.paper h5{font-size:14px;margin:12px 0 4px;font-weight:600}
+.paper p{margin:0 0 8px}
+.paper ol{margin:0 0 8px;padding-left:22px}
+.paper pre{background:var(--sub);border:1px solid var(--paper-line);border-radius:3px;padding:8px 12px;font:12.5px/1.6 var(--mono);margin:6px 0 10px;white-space:pre-wrap}
+.paper table{border-collapse:collapse;margin:6px 0 12px;font-size:13px}
+.paper td,.paper th{border:1px solid var(--paper-line);padding:4px 10px;text-align:left}
+.paper th{background:var(--sub);font-weight:600}
+.m-ent{background:color-mix(in srgb,var(--accent) 12%,transparent);border-bottom:1.5px solid color-mix(in srgb,var(--accent) 55%,transparent);border-radius:2px;padding:0 1px;cursor:pointer}
+.m-ent.hl{background:color-mix(in srgb,var(--accent) 30%,transparent);border-bottom-color:var(--accent)}
+.m-rule{border-bottom:2px dotted var(--r-high)}
+.noents .m-ent{background:none;border-bottom:0}
+.norules .m-rule{border-bottom:0}
+mark.find{background:var(--mark);color:inherit;border-radius:2px}
+mark.find.cur{outline:2px solid var(--r-high)}
+.sec{display:inline-flex;align-items:center;gap:2px;font-family:var(--mono);font-size:.93em;background:var(--sub);border:1px solid var(--line);border-radius:3px;padding:0 2px 0 5px;white-space:nowrap}
+.sec .sb{display:inline-flex;width:18px;height:18px;align-items:center;justify-content:center;color:var(--t3);border-radius:3px}
+.sec .sb:hover{color:var(--accent);background:var(--hover)}
+.sec .sb svg{width:13px;height:13px}
+.findbar{display:flex;align-items:center;gap:6px;padding:6px 12px;background:var(--bg1);border-bottom:1px solid var(--line)}
+.layers{display:flex;align-items:center;gap:6px;padding:6px 14px;border-bottom:1px solid var(--line);background:var(--bg1);font-size:12px;color:var(--t2)}
+.toc{position:sticky;top:12px;float:right;width:170px;margin:18px 12px 0 0;font-size:12px;color:var(--t2)}
+.toc div{padding:2px 0;cursor:pointer}.toc div:hover{color:var(--accent)}
+.withtoc{margin-right:200px}
+@container detail (max-width:880px){.toc{display:none}.withtoc{margin-right:auto}}
+
+/* 工作表 */
+.sheet{margin:16px 20px}
+.sheettabs{display:flex;gap:2px}
+.sheettabs button{padding:5px 14px;border:1px solid var(--line);border-bottom:0;border-radius:6px 6px 0 0;background:var(--sub);color:var(--t2);font-size:12px}
+.sheettabs button.on{background:var(--paper);color:var(--t1);box-shadow:inset 0 2px 0 var(--accent)}
+.grid{border:1px solid var(--paper-line);background:var(--paper);overflow:auto;max-height:calc(100cqh - 260px);border-radius:0 4px 4px 4px}
+.grid table{border-collapse:collapse;font-size:12.5px}
+.grid td,.grid th{border:1px solid var(--paper-line);padding:3px 9px;white-space:nowrap}
+.grid th{background:var(--sub);color:var(--t3);font-weight:400;position:sticky;top:0}
+.grid td.rn{background:var(--sub);color:var(--t3);text-align:right}
+.grid tr.hdr td{font-weight:600}
+
+/* 卡片、表单 */
+.card{background:var(--bg1);border:1px solid var(--line);border-radius:6px;padding:14px 16px}
+.cards{display:grid;gap:12px}
+.metric .v{font-size:24px;font-weight:600;line-height:1.2}
+.metric .k{font-size:12px;color:var(--t3)}
+.kv{display:grid;grid-template-columns:110px 1fr;gap:6px 12px;font-size:13px}
+.kv .k{color:var(--t3)}
+.form{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px 16px;align-items:center;max-width:720px}
+.form label{color:var(--t2);text-align:right}
+.form .help{grid-column:2;font-size:12px;color:var(--t3);margin-top:-8px}
+.subnav{width:190px;flex:none;border-right:1px solid var(--line);background:var(--bg1);padding:10px 6px;overflow:auto}
+.subnav button{display:flex;width:100%;align-items:center;gap:8px;padding:6px 10px;border-radius:4px;color:var(--t2);text-align:left}
+.subnav button:hover{background:var(--hover)}
+.subnav button.on{background:var(--sel);color:var(--accent);font-weight:600}
+.subnav .grp{font-size:11px;color:var(--t3);padding:10px 10px 3px}
+.tbl{width:100%;border-collapse:collapse;font-size:13px}
+.tbl th{text-align:left;font-weight:500;color:var(--t3);font-size:12px;padding:6px 10px;border-bottom:1px solid var(--line);background:var(--sub);position:sticky;top:0}
+.tbl td{padding:7px 10px;border-bottom:1px solid var(--line)}
+.tbl tr.click{cursor:pointer}.tbl tr.click:hover td{background:var(--hover)}
+.tbl tr.on td{background:var(--sel)}
+.bar{height:8px;border-radius:4px;background:var(--sub);overflow:hidden;display:flex}
+.bar i{display:block;height:100%}
+.pending{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--t3);border:1px dashed var(--line2);border-radius:3px;padding:0 5px}
+.empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;color:var(--t2);text-align:center;padding:40px}
+.empty>svg.i{width:32px;height:32px;color:var(--t3)}
+.drop{border:2px dashed var(--line2);border-radius:10px;padding:46px 30px;display:flex;flex-direction:column;align-items:center;gap:10px;background:var(--bg1);color:var(--t2)}
+.drop>svg.i{width:34px;height:34px;color:var(--t3)}
+.evid{border-left:3px solid var(--line2);background:var(--paper);padding:6px 10px;margin:6px 0;border-radius:0 4px 4px 0;cursor:pointer}
+.evid:hover{border-left-color:var(--accent)}
+.evid .loc{font-size:12px;color:var(--t3);display:flex;gap:6px;align-items:center}
+.evid .snip{font:12.5px/1.6 var(--mono)}
+.steps{display:flex;gap:0;margin:4px 0 18px}
+.steps div{flex:1;padding:8px 12px;border-bottom:3px solid var(--line);color:var(--t3)}
+.steps div.on{border-bottom-color:var(--accent);color:var(--t1);font-weight:600}
+.steps div.done{border-bottom-color:color-mix(in srgb,var(--accent) 45%,transparent);color:var(--t2)}
+.pick{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
+.pick button{text-align:left;border:1px solid var(--line);border-radius:6px;padding:12px;background:var(--bg1);display:flex;flex-direction:column;gap:4px}
+.pick button:hover{border-color:var(--line2)}
+.pick button.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);background:var(--sel)}
+.inbox-g{background:var(--bg1);border:1px solid var(--line);border-radius:6px;margin-bottom:10px;overflow:hidden}
+.inbox-g .gh{display:flex;align-items:center;gap:10px;padding:10px 14px;cursor:pointer}
+.inbox-g .gh:hover{background:var(--hover)}
+.inbox-g .gb{border-top:1px solid var(--line);padding:12px 14px;background:var(--sub)}
+.cmp{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.sw{position:relative;display:inline-block;width:32px;height:18px;border-radius:9px;background:var(--line2);cursor:pointer;vertical-align:middle}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:left .15s}
+.sw.on{background:var(--accent)}.sw.on::after{left:16px}
+
+/* 图谱 */
+.gwrap{flex:1;position:relative;min-width:0;background:var(--bg1)}
+.gwrap svg{width:100%;height:100%;display:block}
+.gfilter{width:200px;flex:none;background:var(--bg1);border-right:1px solid var(--line);padding:12px 14px;font-size:12px;overflow:auto}
+.gfilter label{display:flex;align-items:center;gap:6px;padding:2px 0;cursor:pointer}
+.glegend{position:absolute;left:12px;bottom:12px;background:var(--bg2);border:1px solid var(--line);border-radius:6px;padding:8px 12px;font-size:11px;color:var(--t2);display:flex;gap:12px;flex-wrap:wrap;max-width:560px}
+.gtools{position:absolute;right:12px;top:12px;display:flex;gap:4px;background:var(--bg2);border:1px solid var(--line);border-radius:6px;padding:3px}
+.gnode{cursor:pointer}
+.gnode text{font-size:12px;fill:var(--t1);paint-order:stroke;stroke:var(--bg1);stroke-width:3px}
+.gnode.sel .shape{stroke:var(--accent);stroke-width:3}
+.gedge{stroke:var(--line2);stroke-width:1.4}
+.gedge.cand{stroke-dasharray:4 4}
+.gedge.hl{stroke:var(--accent);stroke-width:2.2}
+
+/* 浮层 */
+.scrim{position:absolute;inset:0;background:rgba(15,18,24,.32);z-index:20;display:flex;align-items:flex-start;justify-content:center}
+.pop{position:absolute;z-index:21;background:var(--bg2);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow)}
+.modal{margin-top:9vh;width:560px;max-width:calc(100% - 40px);background:var(--bg2);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);display:flex;flex-direction:column;max-height:80%}
+.modal .mh{display:flex;align-items:center;gap:8px;padding:14px 18px 6px}
+.modal .mb{padding:8px 18px;overflow:auto}
+.modal .mf{display:flex;justify-content:flex-end;gap:8px;padding:12px 18px 16px}
+.palette{margin-top:9vh;width:600px;max-width:calc(100% - 40px);background:var(--bg2);border-radius:10px;box-shadow:var(--shadow);overflow:hidden;border:1px solid var(--line)}
+.palette input{width:100%;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:14px 16px;font-size:15px;box-shadow:none}
+.palette .res{max-height:380px;overflow:auto;padding:6px}
+.palette .res .grp{font-size:11px;color:var(--t3);padding:8px 10px 3px}
+.palette .res button{display:flex;width:100%;align-items:center;gap:10px;padding:7px 10px;border-radius:5px;text-align:left}
+.palette .res button.on,.palette .res button:hover{background:var(--sel)}
+.sysdlg{margin-top:16vh;width:460px;background:#fff;color:#1b1b1b;border:1px solid #8a8a8a;box-shadow:0 10px 30px rgba(0,0,0,.35);font:13px "Segoe UI","Microsoft YaHei UI",sans-serif}
+.sysdlg .st{height:30px;display:flex;align-items:center;padding:0 10px;font-size:12px;border-bottom:1px solid #e5e5e5}
+.sysdlg .sb2{display:flex;gap:14px;padding:18px 20px}
+.sysdlg .sf{background:#f0f0f0;padding:10px 14px;display:flex;justify-content:flex-end;gap:8px}
+.sysdlg .sf button{min-width:86px;height:26px;border:1px solid #adadad;background:#e1e1e1;color:#1b1b1b}
+.sysdlg .sf button.def{border:2px solid #0078d7}
+.sysnote{color:#f0f0f0;font-size:12px;text-align:center;margin-top:8px}
+.toasts{position:absolute;left:50%;transform:translateX(-50%);bottom:16px;z-index:30;display:flex;flex-direction:column;gap:8px;align-items:center}
+.toast{display:flex;align-items:center;gap:10px;padding:9px 12px 9px 14px;background:#2b2f36;color:#eef0f3;border-radius:6px;box-shadow:var(--shadow);font-size:13px;max-width:420px}
+.toast .link{color:#8db4ff}
+.dropov{position:absolute;inset:0;z-index:40;background:color-mix(in srgb,var(--accent) 14%,transparent);border:3px dashed var(--accent);display:flex;align-items:center;justify-content:center;font-size:18px;color:var(--accent);pointer-events:none}
+.notes{position:fixed;right:14px;bottom:14px;width:330px;max-height:60vh;overflow:auto;z-index:100;background:#fffbe8;color:#3d3520;border:1px solid #e6d9a6;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.18);padding:12px 14px;font-size:12.5px;line-height:1.6}
+.notes h4{margin:0 0 6px;font-size:13px}
+.notes ul{margin:0;padding-left:18px}
+.notes li{margin-bottom:4px}
+.notes .refs{color:#8a7a45;font-size:11.5px}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+"use strict";
+/* ---------- 图标（线性，24 格） ---------- */
+const IC={
+ dash:"M3 3h7v9H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 16h7v5H3z",
+ files:"M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6",
+ search:"M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14zM20 20l-4-4",
+ ents:"M9 11a4 4 0 1 0 0-8a4 4 0 0 0 0 8zM2 21v-1a6 6 0 0 1 12 0v1M16 3.5a4 4 0 0 1 0 7.5M22 21v-1a6 6 0 0 0-4-5.6",
+ graph:"M6 8a2 2 0 1 0 0-4a2 2 0 0 0 0 4zM18 8a2 2 0 1 0 0-4a2 2 0 0 0 0 4zM12 20a2 2 0 1 0 0-4a2 2 0 0 0 0 4zM7 7.8l4 8.4M17 7.8l-4 8.4M8 6h8",
+ alert:"M12 3l9.5 17H2.5zM12 10v4M12 17.2v.1",
+ inbox:"M3 13h5l2 3h4l2-3h5M5.5 5h13l2.5 8v6H3v-6z",
+ export:"M12 15V3M7 8l5-5 5 5M4 21h16",
+ adjust:"M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4",
+ gear:"M12 15a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
+ history:"M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 8v4l3 2",
+ plus:"M12 5v14M5 12h14",
+ pen:"M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
+ down:"M6 9l6 6 6-6",
+ right:"M9 6l6 6-6 6",
+ left:"M15 6l-6 6 6 6",
+ eye:"M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6a3 3 0 0 0 0 6z",
+ eyeoff:"M3 3l18 18M10.6 6.1A10 10 0 0 1 12 6c6 0 10 6 10 6a17 17 0 0 1-3 3.6M6.6 6.6C3.9 8.3 2 12 2 12s4 6 10 6c1.7 0 3.2-.4 4.5-1.1",
+ copy:"M9 9h11v11H9zM5 15H4V4h11v1",
+ key:"M15.5 4a4.5 4.5 0 1 1 0 9a4.5 4.5 0 0 1 0-9zM12.3 11.7L3 21M6 18l3 3M8.5 15.5l2 2",
+ lock:"M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4",
+ globe:"M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM3 12h18M12 3c3.2 3.2 3.2 14.8 0 18M12 3c-3.2 3.2-3.2 14.8 0 18",
+ server:"M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01",
+ id:"M3 5h18v14H3zM8.5 12a2 2 0 1 0 0-4a2 2 0 0 0 0 4zM5.5 16c1-2 5-2 6 0M14 9h4M14 13h4",
+ building:"M4 21V5l8-2v18M12 8h8v13M3 21h18M7 8h2M7 12h2M7 16h2M15 12h2M15 16h2",
+ phone:"M7 3h10v18H7zM11 18h2",
+ cloud:"M7 18a4 4 0 0 1-.5-8A6 6 0 0 1 18 9a4.5 4.5 0 0 1 0 9z",
+ box:"M12 3l8 4.5v9L12 21l-8-4.5v-9zM12 12l8-4.5M12 12v9M12 12L4 7.5",
+ user:"M12 11a4 4 0 1 0 0-8a4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0",
+ card:"M3 6h18v12H3zM3 10h18M7 15h3",
+ bug:"M12 8a4 4 0 0 1 4 4v3a4 4 0 0 1-8 0v-3a4 4 0 0 1 4-4zM9 4l1.5 2.5M15 4l-1.5 2.5M3 13h5M16 13h5M5 19l3-2M19 19l-3-2",
+ sheet:"M4 4h16v16H4zM4 10h16M4 15h16M10 4v16",
+ note:"M5 3h10l4 4v14H5zM9 9h6M9 13h6M9 17h3",
+ zip:"M6 3h12v18H6zM11 3v2M13 5v2M11 7v2M13 9v2M10 13h4v3h-4z",
+ image:"M3 5h18v14H3zM8.5 11a1.5 1.5 0 1 0 0-3a1.5 1.5 0 0 0 0 3zM21 16l-5-5-9 8",
+ x:"M6 6l12 12M18 6L6 18",
+ check:"M5 12l5 5 9-10",
+ loader:"M12 3a9 9 0 1 0 9 9",
+ info:"M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 11v5M12 8v.1",
+ toc:"M4 6h16M8 12h12M8 18h12M4 12h.01M4 18h.01",
+ max:"M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+ merge:"M6 3v5a6 6 0 0 0 6 6h6M15 11l3 3-3 3M6 21v-7",
+ folder:"M3 6h6l2 2h10v11H3z",
+ refresh:"M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7",
+ shield:"M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z",
+ cpu:"M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4",
+ plug:"M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4",
+ devices:"M3 5h13v10H3zM7 19h5M18 9h3v10h-3z",
+ out:"M7 17L17 7M9 7h8v8",
+ archive:"M3 4h18v4H3zM5 8v12h14V8M10 12h4",
+ table:"M3 5h18v14H3zM3 10h18M9 10v9",
+ dots:"M5 12h.01M12 12h.01M19 12h.01",
+ filter:"M4 5h16l-6 8v6l-4-2v-4z",
+ spark:"M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z",
+ term:"M4 5h16v14H4zM8 10l3 2-3 2M13 14h3",
+ hl:"M9 11l-5 5v4h4l5-5M14 6l4 4M12 8l4 4-6 6",
+ menu:"M4 6h16M4 12h16M4 18h16",
+ switch:"M7 7h13l-4-4M17 17H4l4 4",
+ file:"M14 3H6v18h12V7zM14 3v4h4",
+ terminal:"M4 17l6-5-6-5M12 19h8",
+ split:"M3 4h18v16H3zM12 4v16",
+ xfile:"M14 3H6v18h12V7zM14 3v4h4M9.5 12.5l5 5M14.5 12.5l-5 5",
+ clock:"M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 7v5l3 2",
+ pause:"M8 5v14M16 5v14",
+ tag:"M3 12V3h9l9 9-9 9zM7.5 7.5h.01",
+ sun:"M12 7a5 5 0 1 0 0 10a5 5 0 0 0 0-10zM12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4",
+};
+const i=(n,cls)=>`<svg class="i ${cls||""}" viewBox="0 0 24 24"><path d="${IC[n]||IC.file}"/></svg>`;
+
+/* ---------- 示例数据（虚构） ---------- */
+const PROJECTS=[
+ {id:"p1",short:"东岚机场",name:"离港系统评估",full:"东岚国际机场股份有限公司",type:"渗透测试",period:"2026-11-20 至 2026-12-31",auth:"DL-SEC-2026-118",uscc:"91530100MA6K3XQ27R",status:"active"},
+ {id:"p2",short:"东岚机场",name:"2027 攻防演练",full:"东岚国际机场股份有限公司",type:"攻防演练",status:"active",empty:true},
+ {id:"p3",short:"澄江城商行",name:"数据安全评估",full:"澄江城市商业银行股份有限公司",type:"数据安全评估",status:"archived"},
+ {id:"p0",short:"默认项目",name:"",isDefault:true,status:"active",empty:true},
+];
+const BATCHES={
+ b3:{t:"今天 14:02",src:"客户运行科提供",n:"导入 4 · 重复 1",how:"拖入 5 个文件"},
+ b2:{t:"今天 11:40",src:"现场采集",n:"导入 2 · 展开 12",how:"文件夹 现场采集"},
+ b1:{t:"昨天 10:12",src:"客户共享盘",n:"导入 5 · 失败 1",how:"文件夹 共享盘导出",resumable:false},
+ b0:{t:"昨天 09:30",src:"客户共享盘",n:"导入 214 / 860 · 中断",how:"文件夹 历史归档",resumable:true},
+ n1:{t:"昨天 17:25",src:"现场访谈",n:"随手记 1",how:"记一条"},
+};
+const DOCS=[
+ {id:"d2",name:"离港前置机迁移割接检查清单.md",type:"md",ic:"file",sum:"4 节 · 2 张表",time:"今天 14:02",batch:"b3",src:"客户运行科提供",state:"ok",kind:"file"},
+ {id:"d1",name:"离港订座机务等系统管理账号台账.xlsx",type:"xlsx",ic:"sheet",sum:"4 个工作表 · 186 行",time:"今天 14:02",batch:"b3",src:"客户运行科提供",state:"ok",kind:"file",hidden:true},
+ {id:"d3",name:"关于冬春航季换季前完成离港与机务系统口令整治的通知.ofd",type:"ofd",ic:"file",sum:"2 页",time:"今天 14:02",batch:"b3",src:"客户运行科提供",state:"ok",kind:"file"},
+ {id:"d4",name:"外委单位机场VPN接入说明.mht",type:"mht",ic:"file",sum:"网页存档 · 3 张内嵌图片 · 1 处外链",time:"今天 14:02",batch:"b3",src:"客户运行科提供",state:"ok",kind:"file"},
+ {id:"d5",name:"现场采集-配置备份.zip",type:"zip",ic:"zip",sum:"12 个文件",time:"今天 11:40",batch:"b2",src:"现场采集",state:"ok",kind:"file",children:["d5a","d5b","d5c"]},
+ {id:"d6",name:"VPN 账号清单.7z",type:"7z",ic:"lock",sum:"加密压缩包",time:"今天 11:40",batch:"b2",src:"现场采集",state:"needpw",kind:"file"},
+ {id:"d7",name:"访谈：值班席口令每季度才换",type:"note",ic:"note",sum:"随手记 · 情报摘记 · 第 2 版",time:"昨天 17:25",batch:"n1",src:"现场访谈",state:"ok",kind:"note"},
+ {id:"d8",name:"2026冬春航季航班计划表.xlsx",type:"xlsx2",ic:"sheet",sum:"2 个工作表 · 1,204 行",time:"昨天 10:12",batch:"b1",src:"客户共享盘",state:"ok",kind:"file"},
+ {id:"d9",name:"截图-堡垒机登录页.png",type:"png",ic:"image",sum:"1280×800 · OCR 23 行",time:"昨天 10:12",batch:"b1",src:"客户共享盘",state:"ok",kind:"file"},
+ {id:"d10",name:"运行科值班记录 11 月.docx",type:"failed",ic:"xfile",sum:"",time:"昨天 10:12",batch:"b1",src:"客户共享盘",state:"failed",kind:"file"},
+ {id:"d11",name:"机务系统部署架构.vsdx",type:"unsup",ic:"file",sum:"",time:"昨天 10:12",batch:"b1",src:"客户共享盘",state:"unsupported",kind:"file"},
+];
+const CHILDREN={
+ d5a:{id:"d5a",name:"core-sw01.cfg",type:"cfg",ic:"file",sum:"网络设备配置 · 412 行",parent:"d5",state:"ok",time:"今天 11:41",batch:"b2",src:"现场采集"},
+ d5b:{id:"d5b",name:"fw-edge.conf",type:"cfg",ic:"file",sum:"防火墙配置 · 1,033 行",parent:"d5",state:"ok",time:"今天 11:41",batch:"b2",src:"现场采集"},
+ d5c:{id:"d5c",name:"dcs-gateway/application.yml",type:"cfg",ic:"file",sum:"应用配置 · 88 行",parent:"d5",state:"ok",time:"今天 11:41",batch:"b2",src:"现场采集"},
+};
+/* 资料分类（gui.md 6.17）：分类表由核心给出，这里是内置的 12 类与一个项目自定义类别 */
+const DCATS=[["acct","账号与凭据","账号台账、口令清单、密钥文件"],["asset","网络与资产","拓扑、IP 规划、资产与设备清单"],["conf","配置与代码","设备配置、应用配置、脚本"],["log","日志与记录","系统日志、值班与操作记录"],["policy","制度与流程","管理制度、操作规程、接入说明"],["design","方案与设计","建设方案、架构、迁移割接方案"],["notice","通知与公文","通知、通报、红头文件"],["org","人员与组织","通讯录、组织架构、值班表"],["biz","业务数据","航班计划、客户名单等业务表"],["talk","访谈与笔记","访谈记录、会议纪要、随手记"],["report","报告与评估","测评、渗透、整改报告"],["contract","合同与采购","合同、标书、采购清单"],["vendor","外委与第三方","本项目自定义的类别",true]];
+const DCAT_N={acct:9,asset:14,conf:38,log:11,policy:6,design:8,notice:4,org:5,biz:7,talk:6,report:3,contract:1,vendor:0};
+const dcName=id=>(DCATS.find(c=>c[0]===id)||[,"未分类"])[1];
+/* 每份资料的分类：c 类别，s 来源（human / rule / model），sug 待确认的建议，lv 敏感级别，tags [文字, 来源]，other 其他判断 */
+const CLS0={
+ d2:{c:"design",s:"model",m:"qwen3-8b",p:0.91,lv:"重要",lvs:"model",tags:[["含口令","rule"],["内网地址","rule"]],other:[["规则","没有命中分类规则"],["模型","方案与设计 · 把握 0.91 · 理由：内容是割接步骤与检查项"]]},
+ d1:{c:"acct",s:"human",via:"导入面板 · 批次 3",lv:"核心",lvs:"rule",lvby:"含明文口令的台账",tags:[["含口令","rule"],["隐藏工作表","rule"]],other:[["规则","账号与凭据 · 内置规则包“账号台账表头”"],["模型","账号与凭据 · 把握 0.96"]],hist:["今天 14:02 · 导入面板 · 设为“账号与凭据”（整批）"]},
+ d3:{c:"notice",s:"model",m:"qwen3-8b",p:0.97,lv:"一般",lvs:"model",tags:[],other:[["规则","没有命中分类规则"],["模型","通知与公文 · 把握 0.97"]]},
+ d4:{c:"policy",s:"model",m:"qwen3-8b",p:0.64,sug:true,lv:"重要",lvs:"model",tags:[["外链","rule"]],other:[["规则","没有命中分类规则"],["模型","制度与流程 · 把握 0.64（低于 0.80）· 也可能是“方案与设计” 0.29"]]},
+ d5:{c:"conf",s:"human",via:"导入面板 · 批次 2",tags:[],other:[],hist:["今天 11:40 · 导入面板 · 设为“配置与代码”（整批）"]},
+ d5a:{c:"conf",s:"human",via:"继承所在批次（批次 2）",lv:"重要",lvs:"rule",lvby:"含明文口令",tags:[["网络设备配置","rule"],["含口令","rule"]],other:[["规则","配置与代码 · YARA“思科配置”"]]},
+ d5b:{c:"conf",s:"human",via:"继承所在批次（批次 2）",tags:[["防火墙配置","rule"]],other:[["规则","配置与代码 · YARA“防火墙配置”"]]},
+ d5c:{c:"conf",s:"human",via:"继承所在批次（批次 2）",lv:"重要",lvs:"rule",lvby:"含数据库口令",tags:[["应用配置","rule"],["含口令","rule"]],other:[["规则","配置与代码 · 规则“Spring 配置”"]]},
+ d6:{c:null,why:"加密，解出后再判断",tags:[]},
+ d7:{c:"talk",s:"human",via:"记一条",lv:"重要",lvs:"human",tags:[["情报摘记","human"]],other:[],hist:["昨天 17:25 · 记一条 · 设为“访谈与笔记”"]},
+ d8:{c:"biz",s:"model",m:"qwen3-8b",p:0.88,lv:"重要",lvs:"rule",lvby:"含 312 个手机号",tags:[["个人信息","rule"]],other:[["规则","没有命中分类规则"],["模型","业务数据 · 把握 0.88"]]},
+ d9:{c:"asset",s:"rule",by:"规则“登录页截图”",sug:true,conflict:true,tags:[["截图","rule"]],other:[["规则","网络与资产 · 规则“登录页截图”"],["模型","账号与凭据 · 把握 0.55（与规则不一致）"]]},
+ d10:{c:null,why:"解析失败，内容不可用",tags:[]},
+ d11:{c:"design",s:"model",m:"qwen3-8b",p:0.58,sug:true,tags:[],other:[["规则","没有命中分类规则"],["模型","方案与设计 · 把握 0.58（低于 0.80）· 依据：格式暂不支持，只看了提取的字符串"]]},
+};
+const SECRETS={s1:"Dl@2026#ops",s2:"Vpn!ops2025",s3:"AKIDz8krbsJ5yKBZQpn74WFk7Q2M",s4:"Mx#2024admin",s5:"cisco",s6:"Dl@2026#ops"};
+const CATS=[
+ {id:"net",nm:"网络与 Web 资产",ic:"globe",n:212},{id:"app",nm:"移动与互联网应用",ic:"phone",n:6},
+ {id:"host",nm:"主机、设备与场所",ic:"server",n:48},{id:"sys",nm:"系统与软件",ic:"box",n:23},
+ {id:"cloud",nm:"云与基础设施",ic:"cloud",n:9},{id:"iam",nm:"身份与权限",ic:"id",n:96},
+ {id:"cred",nm:"凭据与密钥",ic:"key",n:31},{id:"org",nm:"组织与人员",ic:"building",n:57},
+ {id:"pii",nm:"个人身份信息",ic:"user",n:338},{id:"fin",nm:"金融",ic:"card",n:2},
+ {id:"vuln",nm:"漏洞、事件与合规",ic:"bug",n:7},
+];
+const ENTS={
+ cred:[
+  {id:"e1",nm:"前置机管理口令",sub:"dcs_admin@离港前置机",sec:"s1",cnt:4,st:"cand",risk:"crit",conf:0.95,src:"规则"},
+  {id:"e2",nm:"VPN 运维口令",sub:"vpn_ops@VPN 网关",sec:"s2",cnt:2,st:"cand",risk:"high",conf:0.9,src:"规则"},
+  {id:"e4",nm:"机务系统管理口令",sub:"mx_admin@机务维修系统",sec:"s4",cnt:3,st:"cand",risk:"crit",conf:0.92,src:"规则"},
+  {id:"e3",nm:"云 AccessKey",sub:"对象存储 · 只读",sec:"s3",cnt:1,st:"ok",risk:"high",conf:0.99,src:"规则"},
+  {id:"e5",nm:"交换机 enable 口令",sub:"core-sw01",sec:"s5",cnt:1,st:"ok",risk:"high",conf:0.97,src:"规则"},
+  {id:"e6",nm:"测试环境口令",sub:"文档示例值",sec:"s6",cnt:1,st:"rej",risk:"info",conf:0.4,src:"规则"},
+ ],
+ net:[
+  {id:"n1",nm:"10.20.3.15",sub:"IPv4 · 内网",cnt:9,st:"ok",risk:"med",conf:1,src:"规则"},
+  {id:"n2",nm:"10.20.3.16",sub:"IPv4 · 内网",cnt:6,st:"ok",risk:"low",conf:1,src:"规则"},
+  {id:"n3",nm:"dcs.donglan-air.example",sub:"域名",cnt:5,st:"ok",risk:"low",conf:1,src:"规则"},
+  {id:"n4",nm:"vpn.donglan-air.example:443/tcp",sub:"端口服务",cnt:3,st:"cand",risk:"med",conf:0.9,src:"规则"},
+ ],
+};
+const FINDINGS=[
+ {id:"f1",sev:"crit",t:"明文凭据暴露：离港前置机管理口令出现在 4 份资料中",rule:"明文凭据暴露",score:86,st:"待确认",f:[["严重度",0.9],["置信度",0.95],["资产重要性",1.0]],ents:["e1"]},
+ {id:"f2",sev:"crit",t:"口令复用：同一口令用于离港前置机与订座系统",rule:"口令复用",score:81,st:"待确认",f:[["严重度",0.9],["置信度",0.9],["资产重要性",1.0]],ents:["e1"]},
+ {id:"f3",sev:"high",t:"高权限账号暴露：vpn_ops 拥有 VPN 网关管理权限",rule:"高权限账号暴露",score:72,st:"已确认",f:[["严重度",0.8],["置信度",0.9],["资产重要性",1.0]],ents:["e2"]},
+ {id:"f4",sev:"high",t:"隐藏内容含敏感信息：账号台账的“历史口令”工作表被深度隐藏",rule:"隐藏内容含敏感信息",score:70,st:"待确认",f:[["严重度",0.8],["置信度",0.88],["资产重要性",1.0]],ents:["e1","e4"]},
+ {id:"f5",sev:"high",t:"默认口令：core-sw01 的 enable 口令为厂商默认值",rule:"默认 / 弱口令",score:68,st:"待确认",f:[["严重度",0.8],["置信度",0.97],["资产重要性",0.88]],ents:["e5"]},
+ {id:"f6",sev:"med",t:"大量个人信息暴露：航班计划表含 312 个手机号",rule:"大量个人信息暴露",score:55,st:"待确认",f:[["严重度",0.6],["置信度",0.92],["资产重要性",1.0]],ents:[]},
+ {id:"f7",sev:"med",t:"外链：VPN 接入说明引用 1 张外部图片（未访问）",rule:"外链 / 蜜标",score:41,st:"待确认",f:[["严重度",0.5],["置信度",0.82],["资产重要性",1.0]],ents:[]},
+ {id:"f8",sev:"low",t:"内网地址规划暴露：割接清单列出 4 个前置机地址",rule:"内网信息暴露",score:28,st:"误报",f:[["严重度",0.3],["置信度",0.95],["资产重要性",1.0]],ents:[]},
+];
+const AUDIT=[
+ ["14:05:12","parse","成功","gui","离港前置机迁移割接检查清单.md","沙箱 L2 · clairmap.text 1.3"],
+ ["14:02:40","import","成功","gui","批次 3 · 5 个文件","导入 4 · 重复 1"],
+ ["14:01:30","mask_mode_change","成功","gui","全局配置","关闭遮挡模式（回到缺省）"],
+ ["13:58:03","reveal_secret","成功","gui","实体 前置机管理口令","遮挡模式下查看明文"],
+ ["13:40:11","mask_mode_change","成功","gui","全局配置","开启遮挡模式"],
+ ["11:44:56","parse","失败","gui","VPN 账号清单.7z","需要口令"],
+ ["11:40:02","import","成功","gui","批次 2 · 现场采集","导入 2"],
+ ["昨天 17:25","note_add","成功","gui","访谈：值班席口令每季度才换","情报摘记"],
+ ["昨天 10:15","parse","失败","cli","运行科值班记录 11 月.docx","文件已损坏"],
+ ["昨天 10:12","import","成功","cli","批次 1 · 客户共享盘","导入 5 · 失败 1"],
+ ["昨天 09:30","import","中断","cli","批次 0 · 历史归档","214 / 860"],
+ ["昨天 09:02","project_create","成功","cli","东岚机场 · 离港系统评估",""],
+];
+
+/* ---------- 状态 ---------- */
+const S={
+ page:"docs",project:"p1",mask:false,stages:false,notes:true,theme:"light",width:"fill",
+ ov:null,ovArg:null,cmdQ:"",cmdIdx:0,
+ doc:"d2",docFilter:"all",docView:"docs",batch:null,open:{d5:true},nameQ:"",
+ layers:{rules:true,ents:true},find:false,findQ:"",insp:"auto",inspTab:"ents",hl:null,sheet:0,
+ cat:"cred",ent:"e1",entSt:"all",
+ finding:"f1",findSt:{},
+ inbox:{pw:true},pwDone:false,dupIdx:0,mapDone:false,
+ g:{sel:"g1",cats:{host:true,ip:true,acct:true,cred:true,sys:true,org:true},expanded:false,layout:"force"},
+ q:"口令",
+ ex:{step:1,kind:"findings",fmt:"xlsx",plain:false,range:"当前筛选：全部发现（8 条）"},
+ psec:"basic",ssec:"display",audit:null,auditScope:"project",
+ revealed:{},toasts:[],job:{label:"解析",done:34,total:120},pending:[],
+ sideMini:false,stat:false,drag:false,created:0,firstRun:false,
+ entState:{},noteKind:"intel",importFiles:null,focus:null,
+ cls:JSON.parse(JSON.stringify(CLS0)),dcat:null,dgroup:false,pick:null,
+ convs:[{id:"c1",t:"哪些口令出现在多份资料里",time:"今天 14:20"},{id:"c2",t:"离港系统的主机与负责人",time:"今天 11:05"},{id:"c3",t:"总结昨天导入的共享盘资料",time:"昨天 18:02"}],
+ conv:"c1",askPanel:false,askQ:"",askModel:"local",askMsgs:{},askSteps:{},draftCtx:null,
+};
+const clsPending=()=>Object.keys(S.cls).filter(k=>S.cls[k].sug);
+const srcText=c=>c.s==="human"?`人工 · ${esc(c.via||"")}`:c.s==="rule"?`规则 · ${esc(c.by||"内置规则包")}`:c.s==="model"?`模型 ${esc(c.m)} · 把握 ${c.p}`:"";
+function dcChip(id,btn){
+ const c=S.cls[id];if(!c)return "";
+ if(!c.c)return `<span class="dc none">未分类</span>`;
+ const t=c.sug?(c.conflict?"规则与模型判断不一致，待确认":"模型的建议，待确认"):srcText(c).replace(/<[^>]+>/g,"");
+ return btn?`<button class="dc ${c.sug?"sug":""}" data-a="clstab" title="${t}">${esc(dcName(c.c))}${c.sug?"？":""}</button>`:`<span class="dc ${c.sug?"sug":""}" title="${t}">${esc(dcName(c.c))}${c.sug?"？":""}</span>`;
+}
+let tid=0;
+
+/* ---------- 工具 ---------- */
+const P=()=>PROJECTS.find(p=>p.id===S.project);
+const archived=()=>P().status==="archived";
+const allDocs=()=>DOCS;
+const docById=id=>DOCS.find(d=>d.id===id)||CHILDREN[id];
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function sec(id){
+ const show=!S.mask||S.revealed[id];
+ const v=show?esc(SECRETS[id]):"••••••••";
+ const eye=S.mask?`<button class="sb" title="${S.revealed[id]?"恢复遮挡":"显示明文（记审计）"}" data-a="reveal" data-v="${id}">${i(S.revealed[id]?"eyeoff":"eye")}</button>`:"";
+ return `<span class="sec">${v}${eye}<button class="sb" title="复制，30 秒后清除" data-a="copy" data-v="${id}">${i("copy")}</button></span>`;
+}
+function toast(text,opt){
+ const id=++tid;S.toasts.push({id,text,undo:opt&&opt.undo,go:opt&&opt.go});
+ setTimeout(()=>{S.toasts=S.toasts.filter(t=>t.id!==id);render();},opt&&opt.undo?8000:4500);
+}
+const inboxCount=()=>P().empty?0:(S.pwDone?0:1)+(S.dupIdx<12?1:0)+(S.mapDone?0:1)+(clsPending().length?1:0)+3;
+
+/* ---------- 页面注册表（示意第 10.2 节） ---------- */
+const PAGES=[
+ {id:"overview",grp:"工作",nm:"概览",ic:"dash",st:"G1",key:"1"},
+ {id:"docs",grp:"工作",nm:"资料",ic:"files",st:"G1",key:"2"},
+ {id:"search",grp:"工作",nm:"检索",ic:"search",st:"G3",key:"3"},
+ {id:"entities",grp:"分析",nm:"实体",ic:"ents",st:"G4",key:"4"},
+ {id:"graph",grp:"分析",nm:"图谱",ic:"graph",st:"G5",key:"5"},
+ {id:"findings",grp:"分析",nm:"发现",ic:"alert",st:"G4",key:"6"},
+ {id:"ask",grp:"分析",nm:"问答",ic:"spark",st:"G6"},
+ {id:"inbox",grp:"",nm:"待处理",ic:"inbox",st:"G1 起",key:"7",cnt:true},
+ {id:"export",grp:"",nm:"报告与导出",ic:"export",st:"G4 / G6"},
+ {id:"psettings",grp:"bottom",nm:"项目设置",ic:"adjust",st:"G1"},
+ {id:"audit",grp:"bottom",nm:"审计",ic:"history",st:"G1"},
+];
+
+/* ---------- 外壳 ---------- */
+function protoBar(){
+ const w=["fill","1440","1366","1024","900"];
+ return `<div class="proto"><b>界面原型</b><span>配合 docs/specs/gui.md · 示例数据虚构 · 只用于评审</span><span class="grow"></span>
+ <span>窗口宽度</span><span class="seg">${w.map(x=>`<button class="${S.width===x?"on":""}" data-a="width" data-v="${x}">${x==="fill"?"铺满":x}</button>`).join("")}</span>
+ <span class="seg"><button class="${S.theme==="light"?"on":""}" data-a="theme" data-v="light">浅色</button><button class="${S.theme==="dark"?"on":""}" data-a="theme" data-v="dark">深色</button></span>
+ <button class="pbtn ${S.stages?"on":""}" data-a="stages">显示分期</button>
+ <button class="pbtn ${S.notes?"on":""}" data-a="notes">设计说明</button>
+ <button class="pbtn" data-a="firstrun">首次运行</button>
+ <button class="pbtn" data-a="simdrop">模拟拖入</button></div>`;
+}
+function appStyle(){
+ if(S.width==="fill")return "";
+ const h={1440:900,1366:768,1024:700,900:640}[S.width];
+ return `width:${S.width}px;max-width:none;height:${h}px;flex:none`;
+}
+function topbar(){
+ const p=P();
+ const job=S.job?`<button class="actbtn" data-a="ov" data-v="activity">${i("loader")}<span>${S.job.label} ${S.job.done} / ${S.job.total}</span><span class="bar"><i style="width:${Math.round(S.job.done/S.job.total*100)}%"></i></span></button>`:`<button class="ibtn" title="活动" data-a="ov" data-v="activity">${i("clock")}</button>`;
+ return `<header class="top">
+ <button class="projbtn" data-a="ov" data-v="projects" title="切换项目（Ctrl+P）">${i(p.isDefault?"inbox":"building")}<span class="pn ell">${esc(p.short)}</span>${p.name?`<span class="t2 ell">${esc(p.name)}</span>`:`<span class="tag">默认</span>`}${p.status==="archived"?`<span class="tag warn">已归档</span>`:""}${i("down")}</button>
+ <button class="cmdbox" data-a="ov" data-v="cmd">${i("search")}<span class="cmdtxt grow ell" style="text-align:left">查找资料、实体，或执行操作</span><span class="kbd">Ctrl K</span></button>
+ <span class="grow"></span>
+ ${job}
+ <button class="statbtn" data-a="stat" title="有需要注意的状态">${i("info")}<span>1 项提醒</span></button>
+ <button class="ibtn ${S.askPanel||S.page==="ask"?"on":""}" title="问答（Ctrl+J）：问模型项目里的事" data-a="askpanel">${i("spark")}</button>
+ <button class="btn primary" style="height:28px" data-a="${archived()?"toast":"ov"}" data-v="${archived()?"项目已归档，不能导入；在横幅里点“恢复”后再导入":"import"}" title="导入文件或文件夹（Ctrl+O）">${i("plus")}导入</button>
+ <button class="ibtn ${S.page==="settings"?"on":""}" title="应用设置（Ctrl+,）" data-a="go" data-v="settings">${i("gear")}</button>
+ </header>`;
+}
+function sidebar(){
+ const nav=p=>{
+  const cnt=p.cnt&&inboxCount()?`<span class="cnt">${inboxCount()}</span>`:"";
+  const stg=S.stages?`<span class="stg ${p.st==="G1"||p.st==="G1 起"?"now":""}">${p.st}</span>`:"";
+  return `<button class="nav ${S.page===p.id?"on":""}" data-a="go" data-v="${p.id}" title="${p.nm}${p.key?"（Ctrl+"+p.key+"）":""}">${i(p.ic)}<span class="lbl">${p.nm}</span>${S.stages?stg:cnt}${S.stages&&p.cnt&&inboxCount()?`<span class="cnt" style="margin-left:4px">${inboxCount()}</span>`:""}</button>`;
+ };
+ let h="",g=null;
+ for(const p of PAGES.filter(p=>p.grp!=="bottom")){
+  if(p.grp!==g){g=p.grp;h+=g?`<div class="grp">${g}</div>`:`<div class="grp" style="padding-top:6px;border-top:1px solid var(--line);margin-top:8px"></div>`;}
+  h+=nav(p);
+ }
+ h+=`<span class="sp"></span>`+PAGES.filter(p=>p.grp==="bottom").map(nav).join("");
+ h+=`<button class="nav collapse" data-a="mini" title="收起或展开导航">${i(S.sideMini?"right":"left")}<span class="lbl t3">收起导航</span></button>`;
+ return `<nav class="side ${S.sideMini?"mini":""}">${h}</nav>`;
+}
+
+/* ---------- 概览 ---------- */
+function pageOverview(){
+ const p=P();
+ if(p.empty)return emptyProject();
+ const sevs=[["crit","严重",2],["high","高",3],["med","中",2],["low","低",1]];
+ return `<div class="page"><div class="pad narrowpage">
+ <div class="row" style="align-items:flex-start;gap:14px">
+  <div class="grow"><div class="t3" style="font-size:12px">${esc(p.full)}</div><h1>${esc(p.name)}</h1>
+  <div class="row t2" style="margin-top:6px;flex-wrap:wrap;gap:14px"><span>${esc(p.type)}</span><span>${esc(p.period)}</span><span>授权依据 ${esc(p.auth)}</span></div></div>
+  <button class="btn" data-a="go" data-v="psettings">${i("pen")}编辑属性</button>
+ </div>
+ <div class="section-title">${i("inbox")}待处理</div>
+ <div class="card" style="padding:4px 0">
+  ${[["lock","3 个加密文件需要口令","pw"],["merge",`${12-S.dupIdx} 对疑似重复的实体`,"dup"],["table","2 张资产表的表头映射待确认","map"],...(clsPending().length?[["tag",`${clsPending().length} 份资料的分类待确认`,"cls"]]:[]),["xfile","2 个文件解析失败","failed"]].map(r=>`<div class="item" data-a="inboxgo" data-v="${r[2]}" style="border-bottom:0">${i(r[0],"ic")}<span class="grow">${r[1]}</span><span class="link">处理</span></div>`).join("")}
+ </div>
+ <div class="cards" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-top:14px">
+  <div class="card metric"><div class="k">文件</div><div class="v">128</div><div class="t3" style="font-size:12px">含压缩包展开 41</div></div>
+  <div class="card metric"><div class="k">随手记</div><div class="v">6</div></div>
+  <div class="card metric" data-a="go" data-v="entities" style="cursor:pointer"><div class="k">实体</div><div class="v">829</div><div class="t3" style="font-size:12px">待确认 214</div></div>
+  <div class="card metric" data-a="go" data-v="findings" style="cursor:pointer"><div class="k">发现</div><div class="v">8</div><div class="row" style="gap:4px;margin-top:4px">${sevs.map(s=>`<span class="sev ${s[0]}">${s[2]}</span>`).join("")}</div></div>
+ </div>
+ <div class="cards" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr);margin-top:14px">
+  <div class="card"><div class="row"><h2 class="grow">解析情况</h2><span class="t3">沙箱 L2</span></div>
+   <div class="bar" style="margin:12px 0 8px"><i style="width:78%;background:var(--ok)"></i><i style="width:8%;background:var(--accent)"></i><i style="width:4%;background:var(--warn)"></i><i style="width:3%;background:var(--danger)"></i><i style="width:7%;background:var(--r-none)"></i></div>
+   <div class="kv" style="grid-template-columns:1fr auto">
+    <span class="t2">已解析</span><span>104</span><span class="t2">进行中</span><span>9</span><span class="t2">需要口令</span><span class="link" data-a="inboxgo" data-v="pw">3</span><span class="t2">失败</span><span class="link" data-a="inboxgo" data-v="failed">2</span><span class="t2">格式暂不支持（已提取字符串）</span><span>8</span></div></div>
+  <div class="card"><div class="row"><h2 class="grow">最近导入</h2><span class="link" data-a="docview" data-v="batches">全部导入记录</span></div>
+   ${["b3","b2","n1","b1"].map(b=>`<div class="row" style="padding:8px 0;border-bottom:1px solid var(--line);cursor:pointer" data-a="batch" data-v="${b}"><span class="grow"><div>${esc(BATCHES[b].src)}</div><div class="t3" style="font-size:12px">${BATCHES[b].t} · ${BATCHES[b].how}</div></span><span class="t2">${BATCHES[b].n}</span></div>`).join("")}
+  </div>
+ </div>
+ <div class="card" style="margin-top:14px"><div class="row"><h2 class="grow">资料构成</h2><span class="t3">按类别 · 点一条筛到那一类</span></div>
+  <div class="row" style="align-items:flex-start;gap:28px;margin-top:12px;flex-wrap:wrap">
+   <div class="cbar" style="flex:1;min-width:300px">${DCATS.filter(c=>DCAT_N[c[0]]).sort((a,b)=>DCAT_N[b[0]]-DCAT_N[a[0]]).map(c=>`<span data-a="dcatgo" data-v="${c[0]}">${c[1]}</span><span class="b" data-a="dcatgo" data-v="${c[0]}"><i style="width:${Math.round(DCAT_N[c[0]]/38*100)}%"></i></span><span class="t2">${DCAT_N[c[0]]}</span>`).join("")}</div>
+   <div style="width:220px;flex:none"><div class="kv" style="grid-template-columns:1fr auto"><span class="t2">未分类</span><span class="link" data-a="dcatgo" data-v="none">19</span><span class="t2">待确认的建议</span><span class="link" data-a="inboxgo" data-v="cls">${clsPending().length}</span></div>
+    <div class="section-title">敏感级别</div><div class="kv" style="grid-template-columns:1fr auto"><span class="t2">核心</span><span>6</span><span class="t2">重要</span><span>31</span><span class="t2">一般</span><span>71</span><span class="t2">未判断</span><span>26</span></div>
+    <div class="t3" style="font-size:12px;margin-top:8px">来源：人工 18 · 规则 47 · 模型 47</div></div>
+  </div></div>
+ <div class="card" style="margin-top:14px;display:flex;gap:10px;align-items:center">${i("clock")}<span class="grow">保留期：项目数据保留到 2027-06-30（还有 205 天）。到期时提醒归档或销毁。</span><span class="pending">PRJ-008 · M2</span></div>
+ </div></div>`;
+}
+function emptyProject(){
+ const p=P();
+ return `<div class="page"><div class="pad narrowpage">
+ ${p.isDefault?`<div class="card row" style="margin-bottom:16px;background:var(--accent-bg);border-color:transparent">${i("info")}<span class="grow">这是默认项目：临时收的资料先放这里，以后可以移到正式项目。补全公司全称与简称就能转为正式项目。</span><button class="btn" data-a="go" data-v="psettings">转为正式项目</button></div>`:""}
+ <h1>${esc(p.isDefault?"默认项目":p.name)}</h1><div class="t2" style="margin:4px 0 20px">${esc(p.full||"还没有填写公司信息")}</div>
+ <div class="drop">${i("upload"in IC?"upload":"export")}<div style="font-size:16px;color:var(--t1)">把文件或文件夹拖到这里</div><div>资料加密存进本项目，随后在沙箱里解析</div>
+ <div class="row" style="margin-top:6px"><button class="btn primary" data-a="ov" data-v="import">${i("plus")}导入文件…</button><button class="btn" data-a="ov" data-v="import">${i("folder")}导入文件夹…</button><button class="btn" data-a="ov" data-v="note">${i("pen")}记一条</button></div></div>
+ <div class="cards" style="grid-template-columns:repeat(3,1fr);margin-top:18px">
+  <div class="card"><b>支持的资料</b><div class="t2" style="margin-top:4px">Office 与 WPS、PDF、OFD、网页存档、邮件、压缩包、图片（OCR）、配置与日志等，详见格式清单。</div></div>
+  <div class="card"><b>来源位置</b><div class="t2" style="margin-top:4px">导入时可以记下资料从哪里来，比如“客户运行科提供”，以后可按来源筛选。</div></div>
+  <div class="card"><b>其他入口</b><div class="t2" style="margin-top:4px">也可以粘贴文件、在资源管理器里“发送到”，或设置监控目录。</div></div>
+ </div></div></div>`;
+}
+
+/* ---------- 资料 ---------- */
+function docRow(d,child){
+ const stTag=d.state==="needpw"?`<span class="tag warn">需要口令</span>`:d.state==="failed"?`<span class="tag danger">解析失败</span>`:d.state==="unsupported"?`<span class="tag">暂不支持</span>`:"";
+ const exp=d.children?`<button class="ibtn" style="width:18px;height:18px;margin:1px -4px 0 -6px" data-a="expand" data-v="${d.id}">${i(S.open[d.id]?"down":"right")}</button>`:"";
+ return `<div class="item ${child?"child":""} ${S.doc===d.id?"on":""}" data-a="doc" data-v="${d.id}">${exp}${i(d.ic,"ic")}<div class="grow" style="min-width:0"><div class="nm ell">${esc(d.name)}</div><div class="row sub" style="gap:6px"><span class="ell">${esc(d.sum||(d.kind==="note"?"随手记":""))}</span><span class="grow"></span>${dcChip(d.id)}<span style="flex:none">${d.time||""}</span></div>${stTag?`<div style="margin-top:3px">${stTag}</div>`:""}</div></div>`;
+}
+function dcMatch(d){
+ const c=S.cls[d.id];
+ if(!S.dcat)return true;
+ if(S.dcat==="none")return !c||!c.c;
+ if(S.dcat==="sug")return !!(c&&c.sug);
+ return !!(c&&c.c===S.dcat);
+}
+function docList(){
+ let ds=DOCS.filter(d=>S.docFilter==="all"||(S.docFilter==="note"?d.kind==="note":S.docFilter==="issue"?d.state!=="ok":d.kind==="file"));
+ if(S.batch)ds=ds.filter(d=>d.batch===S.batch);
+ if(S.nameQ)ds=ds.filter(d=>d.name.includes(S.nameQ));
+ ds=ds.filter(dcMatch);
+ const rows=list=>list.map(d=>docRow(d)+(d.children&&S.open[d.id]?d.children.map(c=>docRow(CHILDREN[c],true)).join("")+`<div class="item child t3" style="cursor:default">另 9 个文件 · <span class="link" data-a="toast" data-v="在资料里只看这个压缩包的子文件（doc list --parent）">全部查看</span></div>`:"")).join("");
+ let h="";
+ if(S.dgroup){
+  const key=d=>(S.cls[d.id]&&S.cls[d.id].c)||"_none";
+  for(const [id,nm] of [...DCATS.map(c=>[c[0],c[1]]),["_none","未分类"]]){
+   const g=ds.filter(d=>key(d)===id);if(!g.length)continue;
+   h+=`<div class="ghead">${i("tag")}<span>${nm}</span><span>${g.length}</span></div>`+rows(g);
+  }
+ }else h=rows(ds);
+ if(!ds.length)h=`<div class="empty"><div>没有符合筛选条件的资料</div><button class="btn" data-a="clearfilter">清除筛选</button></div>`;
+ return h;
+}
+function batchList(){
+ return `<table class="tbl"><tr><th>时间</th><th>来源</th><th>结果</th><th></th></tr>${Object.entries(BATCHES).map(([k,b])=>`<tr class="click ${S.batch===k?"on":""}" data-a="batch" data-v="${k}"><td>${b.t}</td><td>${esc(b.src)}<div class="t3" style="font-size:12px">${esc(b.how)}</div></td><td>${b.n}</td><td>${b.resumable?`<button class="btn sm" data-a="toast" data-v="继续导入批次：已完成的 214 个不重复处理（ING-012）">继续导入</button>`:""}</td></tr>`).join("")}</table>`;
+}
+function pageDocs(){
+ const p=P();if(p.empty)return emptyProject();
+ const d=docById(S.doc);
+ const filt=[["all","全部"],["file","文件"],["note","随手记"],["issue","有问题的"]];
+ const list=`<div class="col-list"><div class="lhead">
+  <div class="row"><h2>资料</h2><span class="t3">134</span><span class="grow"></span>${archived()?"":`<button class="btn sm" data-a="ov" data-v="note">${i("pen")}记一条</button>`}</div>
+  <div class="row" style="gap:4px"><button class="chip ${S.docView==="docs"?"on":""}" data-a="docview" data-v="docs">文档</button><button class="chip ${S.docView==="batches"?"on":""}" data-a="docview" data-v="batches">导入记录</button><span class="grow"></span>${S.docView==="docs"?`<button class="chip ${S.dgroup?"on":""}" data-a="dgroup" title="按类别分组">按类别分组</button>`:""}<button class="ibtn" title="排序：导入时间（新的在前）">${i("filter")}</button></div>
+  ${S.docView==="docs"?`<div class="row" style="gap:4px;flex-wrap:wrap">${filt.map(f=>`<button class="chip ${S.docFilter===f[0]?"on":""}" data-a="docfilter" data-v="${f[0]}">${f[1]}</button>`).join("")}</div>
+  <div class="row" style="gap:4px;flex-wrap:wrap"><button class="chip ${S.dcat?"on":""}" data-a="ov" data-v="dcatf">${i("tag")}类别${S.dcat?"："+(S.dcat==="none"?"未分类":S.dcat==="sug"?"待确认":esc(dcName(S.dcat))):""} ${i("down")}</button><button class="chip" data-a="toast" data-v="敏感级别：一般、重要、核心、未判断（gui.md 6.17）">敏感级别 ${i("down")}</button><button class="chip" data-a="toast" data-v="标签：含口令、隐藏工作表、个人信息……（EXT-003 的规则标签与人工标签）">标签 ${i("down")}</button></div>
+  <input id="nameq" data-i="nameQ" value="${esc(S.nameQ)}" placeholder="按名称查找">`:""}
+  ${S.batch?`<div class="row tag accent" style="height:auto;padding:3px 8px;border-radius:4px">只看批次：${esc(BATCHES[S.batch].src)} · ${BATCHES[S.batch].t}<span class="grow"></span><button data-a="batch" data-v="">${i("x")}</button></div>`:""}
+ </div><div class="lbody">${S.docView==="docs"?docList():batchList()}</div></div>`;
+ const detail=`<div class="col-detail">${d?reader(d):""}</div>`;
+ return `<div class="split ${S.doc?"has-sel":""}">${list}${detail}${d&&!S.askPanel?docInspector(d):""}</div>`;
+}
+function reader(d){
+ const content={md:readMd,xlsx:readXlsx,ofd:readOfd,mht:readMht,zip:readZip,"7z":readPw,note:readNote,xlsx2:readXlsx2,png:readPng,failed:readFailed,unsup:readUnsup,cfg:readCfg}[d.type](d);
+ const findbar=S.find?`<div class="findbar">${i("search")}<input id="findq" data-i="findQ" value="${esc(S.findQ)}" placeholder="在本文中查找" style="width:240px"><span class="t3">${S.findQ?countFind(d)+" 处":""}</span><button class="ibtn" title="上一处">${i("left")}</button><button class="ibtn" title="下一处">${i("right")}</button><span class="grow"></span><button class="ibtn" data-a="find">${i("x")}</button></div>`:"";
+ const layers=(d.type==="md"||d.type==="xlsx"||d.type==="note"||d.type==="cfg")?`<div class="layers">叠加层<button class="chip ${S.layers.ents?"on":""}" data-a="layer" data-v="ents">实体提及</button><button class="chip ${S.layers.rules?"on":""}" data-a="layer" data-v="rules">规则命中</button><button class="chip" data-a="toast" data-v="人工标注层：选中文字后“标为实体…”（NTE-006，G4）">人工标注</button><span class="grow"></span><span class="t3">命中 7 处 · 实体 9 个</span></div>`:"";
+ return `<div class="dhead"><button class="ibtn back" data-a="doc" data-v="">${i("left")}</button>${i(d.ic)}<span class="ttl ell">${esc(d.name)}</span><span style="flex:none;display:inline-flex">${dcChip(d.id,true)}</span><span class="grow"></span>
+  ${d.kind==="note"?`<button class="btn sm" data-a="toast" data-v="编辑随手记：保存后成为第 3 版，旧版本可在检视器里查看（NTE-003）">${i("pen")}编辑</button>`:""}
+  <button class="ibtn ${S.find?"on":""}" title="文内查找（Ctrl+F）" data-a="find">${i("search")}</button>
+  <button class="ibtn" title="目录">${i("toc")}</button>
+  <button class="ibtn ${S.insp!=="off"&&S.insp!=="auto"?"on":""}" title="检视器（Ctrl+I）" data-a="insp">${i("split")}</button>
+  <button class="ibtn" title="视图：阅读 / 结构 / 保真" data-a="toast" data-v="视图模式：阅读（缺省）、结构（按块列出定位）、保真（PRV-005，M4）">${i("file")}</button>
+  <button class="ibtn" title="专注阅读（Enter）" data-a="toast" data-v="专注阅读：只留正文与目录，Esc 退回">${i("max")}</button>
+  <button class="ibtn" title="更多" data-a="ov" data-v="docmenu">${i("dots")}</button></div>
+  ${findbar}${layers}<div class="dbody ${S.layers.ents?"":"noents"} ${S.layers.rules?"":"norules"}">${content}</div>`;
+}
+function countFind(){return S.findQ==="口令"?5:S.findQ?1:0;}
+function fm(text){
+ if(!S.find||!S.findQ)return text;
+ let n=0;return text.split(S.findQ).join("\u0000").replace(/\u0000/g,()=>`<mark class="find ${n++===1?"cur":""}">${esc(S.findQ)}</mark>`);
+}
+const ent=(k,txt,rule)=>`<span class="m-ent ${rule?"m-rule":""} ${S.hl===k?"hl":""}" data-a="hl" data-v="${k}">${txt}</span>`;
+function readMd(){
+ return `<div class="toc"><div class="t3" style="margin-bottom:4px">目录</div><div>一、割接前检查</div><div style="padding-left:10px">1.1 账号与口令</div><div style="padding-left:10px">1.2 地址规划</div><div>二、割接步骤</div><div>三、回退方案</div></div>
+ <div class="paper withtoc">
+ <h3>${fm("离港前置机迁移割接检查清单")}</h3>
+ <h4>一、割接前检查</h4>
+ <p>${fm("割接窗口为 12 月 18 日（周三）01:30 至 04:00，期间离港前置机切到备用链路，值机柜台改用应急流程。")}</p>
+ <h5>1.1 账号与${fm("口令")}</h5>
+ <ol><li>${fm("核对前置机管理账号清单，停用已离岗人员账号；")}</li>
+ <li>管理账号 ${ent("acct","dcs_admin",1)} 的${fm("口令")} ${ent("cred",sec("s1"),1)} 割接后立即更换；</li>
+ <li>${fm("确认备用链路的拨号口令已更新。")}</li></ol>
+ <h5>1.2 地址规划</h5>
+ <table><tr><th>设备</th><th>原地址</th><th>新地址</th><th>负责人</th></tr>
+ <tr><td>离港前置机 A</td><td>${ent("ip1","10.20.3.15",1)}</td><td>${ent("ip3","10.20.8.15",1)}</td><td>${ent("person","周立衡")}</td></tr>
+ <tr><td>离港前置机 B</td><td>${ent("ip2","10.20.3.16",1)}</td><td>${ent("ip4","10.20.8.16",1)}</td><td>${ent("person","周立衡")}</td></tr></table>
+ <h4>二、割接步骤</h4>
+ <pre>ssh ${ent("acct","dcs_admin",1)}@${ent("ip1","10.20.3.15",1)}
+sudo systemctl stop dcs-gateway
+sudo sed -i 's/10.20.3/10.20.8/' /etc/dcs/gateway.conf</pre>
+ <h4>三、回退方案</h4>
+ <p>任一步骤失败时，把 ${ent("dom","dcs.donglan-air.example",1)} 的解析切回原地址，恢复前置机 A 的服务；回退须在 03:30 前决定。</p>
+ </div>`;
+}
+function readXlsx(){
+ const tabs=["账号台账","系统清单","历史口令","填表说明"];
+ const rows=[["1","离港系统","离港前置机 A","dcs_admin","s1","周立衡"],["2","离港系统","离港前置机 B","dcs_admin","s1","周立衡"],["3","机务维修系统","mx-app01","mx_admin","s4","机务工程部"],["4","VPN","VPN 网关","vpn_ops","s2","信息中心"],["5","订座系统","rs-db01","rsdba","s6","信息中心"]];
+ return `<div class="sheet"><div class="sheettabs">${tabs.map((t,k)=>`<button class="${S.sheet===k?"on":""}" data-a="sheet" data-v="${k}">${t}${k===2?` <span class="tag warn" style="height:16px;font-size:11px">深度隐藏</span>`:""}</button>`).join("")}</div>
+ <div class="grid"><table><tr><th></th>${"ABCDEF".split("").map(c=>`<th>${c}</th>`).join("")}</tr>
+ <tr class="hdr"><td class="rn">1</td><td>序号</td><td>系统</td><td>主机</td><td>账号</td><td>口令</td><td>责任人</td></tr>
+ ${rows.map((r,k)=>`<tr><td class="rn">${k+2}</td><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${ent("acct",r[3],1)}</td><td>${ent("cred",sec(r[4]),1)}</td><td>${r[5]}</td></tr>`).join("")}
+ ${Array.from({length:10},(_,k)=>`<tr><td class="rn">${k+7}</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>`).join("")}
+ </table></div><div class="t3" style="font-size:12px;margin-top:6px">工作表 1 / 4 · 186 行 × 6 列 · 只渲染可见区域</div></div>`;
+}
+function readXlsx2(){
+ return `<div class="sheet"><div class="sheettabs"><button class="on">航班计划</button><button>机位分配</button></div><div class="grid"><table><tr><th></th><th>A</th><th>B</th><th>C</th><th>D</th><th>E</th></tr><tr class="hdr"><td class="rn">1</td><td>航班号</td><td>航线</td><td>班期</td><td>机型</td><td>联系人电话</td></tr>${[["DL8301","东岚—上海","1234567","A320","138****2201"],["DL8302","上海—东岚","1234567","A320","138****2201"],["DL8517","东岚—成都","135","B737","139****8820"]].map((r,k)=>`<tr><td class="rn">${k+2}</td>${r.map(c=>`<td>${c}</td>`).join("")}</tr>`).join("")}</table></div></div>`;
+}
+function readOfd(){
+ return [1,2].map(n=>`<div class="paper"><div class="t3" style="position:absolute;right:14px;top:8px;font-size:11px">第 ${n} 页</div>${n===1?`<h3 style="text-align:center">关于冬春航季换季前完成离港与机务系统口令整治的通知</h3><p>各相关部门：</p><p>为落实民航网络安全管理要求，请于 12 月 15 日前完成离港、订座、机务维修等系统的管理账号与${fm("口令")}整治，口令长度不少于 12 位，并不得在多个系统间重复使用。</p>`:`<p>整治情况于 12 月 16 日前报信息中心。联系人：周立衡。</p><p style="text-align:right">信息中心<br>2026 年 11 月 28 日</p>`}</div>`).join("");
+}
+function readMht(){
+ return `<div class="paper"><h3>外委单位机场 VPN 接入说明</h3><p>外委单位人员须使用 VPN 客户端接入，地址 ${ent("vpn","vpn.donglan-air.example:443",1)}，账号由信息中心统一分配。</p>
+ <div class="card row" style="margin:8px 0;background:var(--sub)">${i("image")}<span class="grow">内嵌图片 3 张 · 已作为子文档 OCR</span><span class="link">查看</span></div>
+ <div class="card row" style="margin:8px 0;border-color:var(--warn);background:var(--warn-bg);color:var(--warn)">${i("alert")}<span class="grow">这份资料引用了 1 张外部图片，程序没有访问它，已生成一条发现。</span><span class="link" data-a="go" data-v="findings">查看发现</span></div></div>`;
+}
+function readZip(d){
+ return `<div class="pad"><div class="card"><div class="row"><h2 class="grow">压缩包内容</h2><span class="t3">12 个文件 · 展开在沙箱内完成</span></div>
+ <table class="tbl" style="margin-top:8px"><tr><th>成员</th><th>大小</th><th>状态</th></tr>${d.children.map(c=>`<tr class="click" data-a="doc" data-v="${c}"><td>${i("file")} ${esc(CHILDREN[c].name)}</td><td>${["18 KB","41 KB","3 KB"][d.children.indexOf(c)]}</td><td><span class="tag ok">已解析</span></td></tr>`).join("")}<tr><td colspan="3" class="t3">另 9 个文件</td></tr></table></div></div>`;
+}
+function readCfg(){
+ return `<div class="paper mono" style="font-size:12.5px;line-height:1.7"><div class="t3">! core-sw01 running-config</div>hostname core-sw01<br>enable secret ${ent("cred2",sec("s5"),1)}<br>interface Vlan20<br>&nbsp;ip address ${ent("ip9","10.20.0.2",1)} 255.255.255.0<br>snmp-server community ${ent("cred3","public",1)} RO<br>username netops privilege 15</div>`;
+}
+function readPw(){
+ return `<div class="pad"><div class="card" style="max-width:560px;margin:30px auto">${i("lock")} <b>需要口令才能解析</b><p class="t2">这是一个加密的 7z 压缩包。口令加密保存在本项目的口令本里，填一次可以用于所有等待口令的文件。</p>
+ <div class="row"><input type="password" placeholder="输入口令" style="flex:1" autocomplete="off"><button class="btn primary" data-a="pwsubmit">解析</button></div>
+ <div class="t3" style="font-size:12px;margin-top:8px">口令只交给程序本体，不留在界面里；也可以在 待处理 → 需要口令 里统一填写。</div></div></div>`;
+}
+function readNote(){
+ return `<div class="paper"><div class="row t3" style="font-size:12px;margin-bottom:8px"><span class="tag accent">情报摘记</span><span>现场访谈</span><span>第 2 版 · 昨天 17:25</span></div>
+ <p>与运行科值班长访谈：值班席电脑使用共享账号 ${ent("acct2","duty01",1)} 登录离港前端，${fm("口令")}每季度才换一次，写在交接本第一页。</p>
+ <p>前置机管理${fm("口令")}由周立衡保管，${fm("口令")}与订座数据库相同。</p></div>`;
+}
+function readPng(){
+ return `<div class="pad"><div class="paper" style="padding:20px"><div style="height:200px;background:var(--sub);border:1px solid var(--paper-line);display:flex;align-items:center;justify-content:center;color:var(--t3)">图片 1280 × 800（按块展示 OCR 结果，不加载原图）</div>
+ <div class="section-title">OCR 文本行（23 行，置信度从低到高可排序）</div>
+ ${[["东岚国际机场运维堡垒机",0.98],["用户名 admin",0.96],["密码 ********",0.91],["登录地址 10.20.1.8",0.88]].map(r=>`<div class="row" style="padding:3px 0;border-bottom:1px dashed var(--paper-line)"><span class="grow">${r[0]}</span><span class="t3">${Math.round(r[1]*100)}%</span></div>`).join("")}</div></div>`;
+}
+function readFailed(){
+ return `<div class="pad"><div class="card" style="max-width:580px;margin:30px auto;border-color:var(--danger)"><div class="row" style="color:var(--danger)">${i("xfile")}<b>解析失败</b></div><p>文件已损坏：找不到 ZIP 中央目录。可能是复制不完整，或文件本身就是坏的。</p>
+ <p class="t2">已经做过的：识别为 docx（按内容，不按扩展名）→ 沙箱 L2 解析，第 1 次尝试失败。已提取可见字符串 0 条。</p>
+ <div class="row"><button class="btn" data-a="toast" data-v="已加入解析队列">${i("refresh")}重新解析</button><button class="btn ghost" data-a="insptab" data-v="chain">查看处理记录</button><span class="grow"></span><span class="t3">错误码 PARSE_CORRUPT</span></div></div></div>`;
+}
+function readUnsup(){
+ return `<div class="pad"><div class="card" style="max-width:580px;margin:30px auto"><b>暂不支持 Visio 格式（vsdx）</b><p class="t2">已提取文件里的可见字符串 214 条，可以检索，规则也照常匹配（PRS-011）。</p><button class="btn" data-a="toast" data-v="显示提取到的字符串（结构视图）">查看提取的字符串</button></div></div>`;
+}
+function docInspector(d){
+ const cls=S.insp==="auto"?"auto":S.insp==="on"?"on":"off";
+ const tabs=[["ents","本文的实体"],["cls","分类"],["prov","出处"],["chain","处理记录"]];
+ let body="";
+ if(S.inspTab==="cls"){
+  const c=S.cls[d.id]||{tags:[]};
+  const lvSrc=c.lvs==="human"?"人工":c.lvs==="rule"?`规则 · ${esc(c.lvby||"")}`:c.lvs==="model"?`模型 ${esc(c.m||"qwen3-8b")}`:"";
+  const sugBox=c.sug?`<div class="card" style="padding:9px 10px;margin:4px 0 6px;border-style:dashed">${c.conflict?"规则与模型的判断不一致，先按规则显示":"模型的把握低于 0.80，只作为建议"}；确认之前不计入按类别的统计。<div class="row" style="margin-top:8px"><button class="btn primary sm" data-a="adopt" data-v="${d.id}">采用“${esc(dcName(c.c))}”</button><button class="btn sm" data-a="pickcls" data-v="${d.id}">改…</button></div></div>`:"";
+  body=`<div class="clsrow"><span class="k">类别</span><div>${c.c?dcChip(d.id):`<span class="t2">未分类</span>`}<div class="srcb">${c.c?srcText(c):esc(c.why||"没有人设、没有规则命中，也没有模型判断")}</div></div><button class="btn sm" data-a="pickcls" data-v="${d.id}">改…</button></div>
+  ${sugBox}
+  <div class="clsrow"><span class="k">敏感级别</span><div>${c.lv?`<b>${c.lv}</b>`:`<span class="t2">未判断</span>`}<div class="srcb">${c.lv?lvSrc:"模型任务（LLM-006，M2）给出；也可以人工设"} · 分级依据 GB/T 43697-2024</div></div><button class="btn sm" data-a="toast" data-v="改敏感级别：一般、重要、核心；人工设的值不被重新判断覆盖">改…</button></div>
+  <div class="clsrow"><span class="k">标签</span><div class="row" style="flex-wrap:wrap;gap:4px">${(c.tags||[]).map(t=>`<span class="dc" title="${t[1]==="rule"?"规则打的标签（EXT-003）":"人工"}">${esc(t[0])}${t[1]==="rule"?`<span class="t3" style="font-size:10.5px">规则</span>`:""}</span>`).join("")||`<span class="t3">没有</span>`}</div><button class="btn sm" data-a="toast" data-v="加标签：输入文字，可从本项目已有的标签里选">${i("plus")}</button></div>
+  ${(c.other||[]).length?`<div class="section-title">其他判断（不改人工设的值）</div>${c.other.map(o=>`<div class="row" style="align-items:flex-start;padding:4px 0;font-size:12.5px"><span class="tag" style="flex:none">${o[0]}</span><span class="grow t2">${esc(o[1])}</span></div>`).join("")}`:""}
+  ${(c.hist||[]).length?`<div class="section-title">改动历史</div>${c.hist.map(h=>`<div class="t2" style="font-size:12.5px;padding:3px 0">${esc(h)}</div>`).join("")}`:""}
+  <div class="t3" style="font-size:12px;margin-top:12px">优先级：人工 &gt; 规则 &gt; 模型。人工设的值不会被重新分类覆盖；每次改动记入审计。</div>`;
+ }else if(S.inspTab==="ents"){
+  const groups=[["身份与权限","id",[["acct","dcs_admin","账号 · 3 处"]]],["凭据与密钥","key",[["cred","前置机管理口令","口令 · 1 处 · 严重"]]],["网络与 Web 资产","globe",[["ip1","10.20.3.15","IPv4 · 3 处"],["ip2","10.20.3.16","IPv4 · 1 处"],["ip3","10.20.8.15","IPv4 · 1 处"],["dom","dcs.donglan-air.example","域名 · 1 处"]]],["组织与人员","building",[["person","周立衡","人员 · 2 处"]]]];
+  body=groups.map(g=>`<div class="section-title" style="margin-top:8px">${i(g[1])}${g[0]}</div>`+g[2].map(e=>`<div class="item ${S.hl===e[0]?"on":""}" style="padding:6px 8px;border-radius:4px;border:0" data-a="hl" data-v="${e[0]}"><div class="grow"><div class="ell">${esc(e[1])}</div><div class="sub">${e[2]}</div></div>${e[0]==="cred"?`<button class="link" data-a="gotoent" data-v="e1">详情</button>`:""}</div>`).join("")).join("")+`<div class="t3" style="font-size:12px;margin-top:10px">点一个实体，高亮它在本文的全部位置。</div>`;
+ }else if(S.inspTab==="prov"){
+  body=`<div class="kv"><span class="k">SHA-256</span><span class="mono ell">9f2c…41ab <button class="link" data-a="toast" data-v="已复制 SHA-256">复制</button></span><span class="k">大小</span><span>6.2 KB</span><span class="k">识别为</span><span>Markdown（UTF-8）</span></div>
+  <div class="section-title">出处 2 条（同一内容只存一份）</div>
+  <div class="card" style="padding:8px 10px;margin-bottom:6px"><div>${esc(d.name)}</div><div class="t3 mono" style="font-size:11.5px">D:\\客户资料\\运行科\\割接\\</div><div class="t2" style="font-size:12px">${esc(d.src)} · ${d.time} · 拖入</div></div>
+  <div class="card" style="padding:8px 10px"><div>割接检查清单-终版.md</div><div class="t3 mono" style="font-size:11.5px">\\\\共享盘\\运维\\2026\\</div><div class="t2" style="font-size:12px">客户共享盘 · 昨天 10:12 · 文件夹导入 · 重复</div></div>`;
+ }else{
+  body=[["识别","md · 按内容识别","14:02:41"],["解析","clairmap.text 1.3 · 沙箱 L2 · 0.2 秒","14:02:42"],["抽取","内置规则包 1.0 · 7 处命中","14:02:43"],["实体推导","9 个实体（2 个新）","14:02:43"]].map(s=>`<div class="row" style="align-items:flex-start;padding:6px 0;border-bottom:1px solid var(--line)">${i("check")}<div class="grow"><div>${s[0]}</div><div class="t3" style="font-size:12px">${s[1]}</div></div><span class="t3" style="font-size:12px">${s[2]}</span></div>`).join("");
+ }
+ return `<aside class="col-insp ${cls}"><div class="ihead">${tabs.map(t=>`<button class="itab ${S.inspTab===t[0]?"on":""}" data-a="insptab" data-v="${t[0]}">${t[1]}</button>`).join("")}<span class="grow"></span><button class="ibtn" data-a="inspclose">${i("x")}</button></div><div class="ibody">${body}</div></aside>`;
+}
+
+/* ---------- 检索 ---------- */
+function pageSearch(){
+ const res=[
+  ["d2","离港前置机迁移割接检查清单.md",[`管理账号 dcs_admin 的<mark class='find'>口令</mark> ${sec("s1")} 割接后立即更换`,"确认备用链路的拨号<mark class='find'>口令</mark>已更新"],"1.1 账号与口令"],
+  ["d7","访谈：值班席口令每季度才换",["<mark class='find'>口令</mark>每季度才换一次，写在交接本第一页","前置机管理<mark class='find'>口令</mark>由周立衡保管"],"第 1–2 段"],
+  ["d3","关于冬春航季换季前完成离港与机务系统口令整治的通知.ofd",["完成离港、订座、机务维修等系统的管理账号与<mark class='find'>口令</mark>整治"],"第 1 页"],
+  ["d1","离港订座机务等系统管理账号台账.xlsx",["表头：序号 | 系统 | 主机 | 账号 | <mark class='find'>口令</mark> | 责任人"],"账号台账 · E1"],
+ ];
+ return `<div class="page"><div class="pad" style="max-width:1100px;margin:0 auto">
+ <div class="row"><div class="row grow" style="border:1px solid var(--line2);border-radius:6px;background:var(--bg1);padding:0 10px;height:40px">${i("search")}<input id="q" data-i="q" value="${esc(S.q)}" style="border:0;box-shadow:none;flex:1;font-size:15px"></div><button class="btn" data-a="toast" data-v="跨项目检索默认关闭；开启后只返回项目与命中数（PRJ-010）">跨项目</button></div>
+ <div class="t3" style="font-size:12px;margin:6px 0 14px">两个字的词也能查；"引号"查短语；type:账号 按实体类型；from:现场采集 按来源</div>
+ <div class="row" style="align-items:flex-start;gap:20px">
+  <div style="width:200px;flex:none">
+   ${[["实体类型",[["口令",8],["账号",6],["IP 地址",4]]],["资料类别",[["账号与凭据",4],["方案与设计",2],["访谈与笔记",2],["通知与公文",1]]],["文件类型",[["表格",5],["文档",9],["随手记",3]]],["来源",[["客户运行科提供",11],["现场访谈",3],["客户共享盘",9]]],["导入时间",[["今天",14],["本周",23]]]].map(g=>`<div class="section-title">${g[0]}</div>${g[1].map(f=>`<label class="row" style="padding:2px 0;cursor:pointer"><input type="checkbox"><span class="grow">${f[0]}</span><span class="t3">${f[1]}</span></label>`).join("")}`).join("")}
+  </div>
+  <div class="grow"><div class="t2" style="margin-bottom:8px">${S.q?`“${esc(S.q)}” 在 9 份资料里命中 23 处`:"输入要查的词"}</div>
+  ${S.q?res.map(r=>`<div class="card" style="margin-bottom:10px;padding:10px 14px"><div class="row" style="cursor:pointer" data-a="opendoc" data-v="${r[0]}">${i(docById(r[0]).ic)}<b class="link ell grow">${esc(r[1])}</b><span class="t3">${r[2].length} 处</span></div>${r[2].map(s=>`<div class="evid" data-a="opendoc" data-v="${r[0]}"><div class="loc">${r[3]}</div><div class="snip">…${s}…</div></div>`).join("")}</div>`).join(""):""}
+  </div></div></div></div>`;
+}
+
+/* ---------- 实体 ---------- */
+function pageEntities(){
+ const list=ENTS[S.cat]||[];
+ const st=[["all","全部"],["cand","候选"],["ok","已确认"],["rej","已驳回"]];
+ const shown=list.filter(e=>S.entSt==="all"||entSt(e)===S.entSt);
+ const e=[...ENTS.cred,...ENTS.net].find(x=>x.id===S.ent);
+ return `<div class="split ${S.ent?"has-sel":""}"><div class="subnav" style="width:200px">${CATS.map(c=>`<button class="${S.cat===c.id?"on":""}" data-a="cat" data-v="${c.id}">${i(c.ic)}<span class="grow ell">${c.nm}</span><span class="t3">${c.n}</span></button>`).join("")}</div>
+ <div class="col-list" style="width:330px"><div class="lhead"><div class="row"><h2>${CATS.find(c=>c.id===S.cat).nm}</h2><span class="grow"></span><button class="btn sm" data-a="toast" data-v="批量：多选后可确认、驳回、导出">${i("check")}批量</button></div>
+ <div class="row" style="gap:4px">${st.map(s=>`<button class="chip ${S.entSt===s[0]?"on":""}" data-a="entst" data-v="${s[0]}">${s[1]}</button>`).join("")}</div>
+ <div class="row t3" style="font-size:12px;gap:10px"><span>来源：全部</span><span>置信度 ≥ 0.5</span><span>按风险排序</span></div></div>
+ <div class="lbody">${shown.length?shown.map(x=>`<div class="item ${S.ent===x.id?"on":""}" data-a="ent" data-v="${x.id}">${i(CATS.find(c=>c.id===S.cat).ic,"ic")}<div class="grow"><div class="row"><span class="nm ell grow">${esc(x.nm)}</span>${stTag(entSt(x))}</div><div class="sub ell">${x.sec?sec(x.sec)+" · ":""}${esc(x.sub)} · ${x.cnt} 处</div></div></div>`).join(""):`<div class="empty">${list.length?"没有符合筛选的实体":"示例里只填了“凭据与密钥”“网络与 Web 资产”两类"}</div>`}</div></div>
+ <div class="col-detail">${e?entDetail(e):`<div class="empty">选一个实体查看证据与关系</div>`}</div></div>`;
+}
+const entSt=e=>S.entState[e.id]||e.st;
+const stTag=s=>s==="cand"?`<span class="tag cand">候选</span>`:s==="ok"?`<span class="tag ok">已确认</span>`:`<span class="tag rej">已驳回</span>`;
+const sevName={crit:"严重",high:"高",med:"中",low:"低",info:"信息"};
+function entDetail(e){
+ const s=entSt(e);
+ const ro=archived();
+ return `<div class="dhead"><button class="ibtn back" data-a="ent" data-v="">${i("left")}</button><span class="ttl ell grow">${esc(e.nm)}</span>
+ ${ro?"":`<button class="btn sm ${s==="ok"?"":"primary"}" data-a="entok">${i("check")}${s==="ok"?"已确认":"确认"}</button><button class="btn sm" data-a="entrej">驳回</button><button class="btn sm" data-a="toast" data-v="合并到…：选另一个实体，合并后可拆分（ERS-005）">${i("merge")}合并到…</button>`}<button class="btn sm" data-a="askabout" data-v="ent">${i("spark")}问模型</button><button class="ibtn" data-a="toast" data-v="更多：拆分、加别名、标误报、在图谱中查看、复制">${i("dots")}</button></div>
+ <div class="dbody"><div class="pad" style="max-width:860px">
+ <div class="row" style="gap:6px;flex-wrap:wrap">${stTag(s)}<span class="sev ${e.risk}">${sevName[e.risk]}</span><span class="tag">${e.sub}</span><span class="tag">置信度 ${e.conf}</span><span class="tag">来源 ${e.src}</span></div>
+ ${e.sec?`<div class="row" style="margin:14px 0 4px;font-size:15px">${sec(e.sec)}<span class="t3" style="font-size:12px">${S.mask?"遮挡模式开启：点眼睛查看明文，查看会记入审计":"遮挡模式关闭：直接显示明文（缺省，D17）"}</span></div>`:""}
+ ${e.sec?"":entGeneric(e)}${e.sec?`<div class="section-title">属性</div>
+ <div class="kv"><span class="k">类型</span><span>口令（credential_kind = password）</span><span class="k">所属账号</span><span><span class="ref" data-a="toast" data-v="打开账号实体 dcs_admin@离港前置机">${i("id")}dcs_admin@离港前置机</span></span><span class="k">用于</span><span><span class="ref" data-a="go" data-v="graph">${i("server")}离港前置机 A</span> <span class="ref" data-a="go" data-v="graph">${i("server")}离港前置机 B</span></span><span class="k">强度</span><span>11 位，含大小写、数字与符号；与 2 个其他账号相同</span><span class="k">首次出现</span><span>今天 14:02 · 离港订座机务等系统管理账号台账.xlsx</span></div>
+ <div class="section-title">证据 ${e.cnt}<span class="grow"></span><span class="link">全部</span></div>
+ <div class="evid" data-a="opendoc" data-v="d1"><div class="loc">${i("sheet")}离港订座机务等系统管理账号台账.xlsx · 账号台账 · E2</div><div class="snip">离港前置机 A | dcs_admin | ${sec(e.sec||"s1")} | 周立衡</div></div>
+ <div class="evid" data-a="opendoc" data-v="d2"><div class="loc">${i("file")}离港前置机迁移割接检查清单.md · 1.1 账号与口令 · 第 2 项</div><div class="snip">管理账号 dcs_admin 的口令 ${sec(e.sec||"s1")} 割接后立即更换</div></div>
+ <div class="evid" data-a="opendoc" data-v="d7"><div class="loc">${i("note")}访谈：值班席口令每季度才换 · 第 2 段</div><div class="snip">前置机管理口令由周立衡保管，口令与订座数据库相同</div></div>`:""}
+ ${e.sec?`<div class="section-title">关系</div>
+ <div class="kv"><span class="k">属于</span><span><span class="ref">${i("id")}dcs_admin@离港前置机</span></span><span class="k">相同口令</span><span><span class="ref">${i("key")}rsdba@rs-db01</span> <span class="tag cand">候选</span></span><span class="k">保管人</span><span><span class="ref">${i("user")}周立衡</span></span></div>`:""}
+ <div class="section-title">相关发现</div>
+ ${FINDINGS.filter(f=>f.ents.includes(e.id)).map(f=>`<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line);cursor:pointer" data-a="gotofinding" data-v="${f.id}"><span class="sev ${f.sev}">${sevName[f.sev]}</span><span class="grow ell">${f.t}</span><span class="t3">${f.score}</span></div>`).join("")||`<div class="t3">没有</div>`}
+ <div class="section-title">技术信息</div><div class="kv t2" style="font-size:12px"><span class="k">实体 ID</span><span class="mono">ent_7c1e…0d42</span><span class="k">规范值版本</span><span>canon_v 1</span></div>
+ </div></div>`;
+}
+
+function entGeneric(e){
+ return `<div class="section-title">属性（按本体属性词表通用渲染）</div><div class="kv"><span class="k">类型</span><span>${esc(e.sub)}</span><span class="k">规范值</span><span class="mono">${esc(e.nm)}</span><span class="k">所在网段</span><span>10.20.3.0/24（离港前置机区）</span><span class="k">首次出现</span><span>今天 14:02 · 离港前置机迁移割接检查清单.md</span></div>
+ <div class="section-title">证据 ${e.cnt}</div><div class="evid" data-a="opendoc" data-v="d2"><div class="loc">${i("file")}离港前置机迁移割接检查清单.md · 1.2 地址规划</div><div class="snip">离港前置机 A | ${esc(e.nm)} | 10.20.8.15 | 周立衡</div></div>
+ <div class="evid" data-a="opendoc" data-v="d2"><div class="loc">${i("file")}离港前置机迁移割接检查清单.md · 二、割接步骤</div><div class="snip">ssh dcs_admin@${esc(e.nm)}</div></div>
+ <div class="section-title">关系</div><div class="kv"><span class="k">属于主机</span><span><span class="ref">${i("server")}离港前置机 A</span></span><span class="k">端口服务</span><span><span class="ref">${i("globe")}${esc(e.nm)}:22/tcp</span></span></div>`;
+}
+/* ---------- 图谱 ---------- */
+const GN=[
+ {id:"g1",nm:"离港前置机 A",c:"host",x:470,y:250,r:"high"},{id:"g2",nm:"10.20.3.15",c:"ip",x:320,y:165,r:"med"},
+ {id:"g3",nm:"dcs_admin",c:"acct",x:630,y:160,r:"high"},{id:"g4",nm:"前置机管理口令",c:"cred",x:790,y:100,r:"crit"},
+ {id:"g5",nm:"离港系统",c:"sys",x:470,y:410,r:"high"},{id:"g6",nm:"dcs.donglan-air.example",c:"ip",x:270,y:330,r:"low"},
+ {id:"g7",nm:"运行科",c:"org",x:650,y:420,r:"none"},{id:"g8",nm:"周立衡",c:"org",x:810,y:330,r:"none"},
+ {id:"g9",nm:"VPN 网关",c:"host",x:150,y:240,r:"med"},{id:"g10",nm:"10.20.0.1",c:"ip",x:110,y:120,r:"low"},
+ {id:"g11",nm:"vpn_ops",c:"acct",x:110,y:380,r:"high"},{id:"g12",nm:"VPN 运维口令",c:"cred",x:140,y:500,r:"high"},
+ {id:"g13",nm:"rsdba",c:"acct",x:880,y:210,r:"high"},{id:"g14",nm:"订座系统",c:"sys",x:880,y:470,r:"med"},
+ {id:"g15",nm:"机务维修系统",c:"sys",x:640,y:540,r:"high",hid:true},{id:"g16",nm:"mx_admin",c:"acct",x:800,y:570,r:"crit",hid:true},
+];
+const GE=[["g1","g2"],["g1","g3"],["g3","g4"],["g1","g5"],["g5","g6"],["g5","g7"],["g7","g8"],["g8","g4"],["g9","g10"],["g9","g11"],["g11","g12"],["g13","g4",1],["g13","g14"],["g9","g1"],["g5","g15"],["g15","g16"],["g16","g4",1]];
+const GCAT={host:["主机","rect"],ip:["网络（IP、域名）","circle"],acct:["账号","hex"],cred:["凭据","diamond"],sys:["业务系统","wide"],org:["组织与人员","tri"]};
+function gshape(n){
+ const f=`var(--r-${n.r}-bg)`,s=`var(--r-${n.r})`;
+ const a=`class="shape" fill="${f}" stroke="${s}" stroke-width="1.6"`;
+ switch(GCAT[n.c][1]){
+  case "rect":return `<rect x="-16" y="-16" width="32" height="32" rx="4" ${a}/>`;
+  case "circle":return `<circle r="16" ${a}/>`;
+  case "hex":return `<polygon points="0,-18 16,-9 16,9 0,18 -16,9 -16,-9" ${a}/>`;
+  case "diamond":return `<polygon points="0,-19 19,0 0,19 -19,0" ${a}/>`;
+  case "wide":return `<rect x="-30" y="-14" width="60" height="28" rx="12" ${a}/>`;
+  case "tri":return `<polygon points="0,-18 17,13 -17,13" ${a}/>`;
+ }
+}
+function pageGraph(){
+ const vis=GN.filter(n=>S.g.cats[n.c]&&(!n.hid||S.g.expanded));
+ const ids=new Set(vis.map(n=>n.id));
+ const sel=GN.find(n=>n.id===S.g.sel);
+ const nb=new Set(GE.filter(e=>e[0]===S.g.sel||e[1]===S.g.sel).flatMap(e=>[e[0],e[1]]));
+ const edges=GE.filter(e=>ids.has(e[0])&&ids.has(e[1])).map(e=>{const a=GN.find(n=>n.id===e[0]),b=GN.find(n=>n.id===e[1]);return `<line class="gedge ${e[2]?"cand":""} ${nb.has(e[0])&&nb.has(e[1])&&(e[0]===S.g.sel||e[1]===S.g.sel)?"hl":""}" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"/>`;}).join("");
+ const nodes=vis.map(n=>`<g class="gnode ${S.g.sel===n.id?"sel":""}" transform="translate(${n.x},${n.y})" data-a="gsel" data-v="${n.id}">${gshape(n)}<text y="34" text-anchor="middle">${esc(n.nm)}</text></g>`).join("");
+ const gfilter=`<div class="gfilter"><b>筛选</b>${Object.entries(GCAT).map(([k,v])=>`<label><input type="checkbox" ${S.g.cats[k]?"checked":""} data-a="gcat" data-v="${k}">${v[0]}</label>`).join("")}
+ <div class="section-title" style="margin-top:8px">状态</div><label><input type="checkbox" checked>已确认</label><label><input type="checkbox" checked>候选（虚线）</label>
+ <div class="section-title" style="margin-top:8px">保存的视图</div><div class="link">离港系统全景</div><div class="link">凭据复用</div></div>`;
+ const insp=sel?`<aside class="col-insp on" style="position:relative;box-shadow:none"><div class="ihead"><b style="padding-left:6px" class="grow ell">${esc(sel.nm)}</b><button class="ibtn" data-a="gsel" data-v="">${i("x")}</button></div><div class="ibody">
+  <div class="row" style="gap:6px"><span class="tag">${GCAT[sel.c][0]}</span>${sel.r!=="none"?`<span class="sev ${sel.r}">${sevName[sel.r]}</span>`:""}</div>
+  <div class="section-title">相邻 ${nb.size-1}</div>${[...nb].filter(x=>x!==sel.id).map(x=>{const n=GN.find(m=>m.id===x);return `<div class="row" style="padding:3px 0;cursor:pointer" data-a="gsel" data-v="${x}"><span class="ref">${esc(n.nm)}</span><span class="t3" style="font-size:12px">${GCAT[n.c][0]}</span></div>`}).join("")}
+  <div class="section-title">证据</div><div class="evid" data-a="opendoc" data-v="d2"><div class="loc">割接检查清单.md · 1.2 地址规划</div><div class="snip">离港前置机 A | 10.20.3.15 | 10.20.8.15</div></div>
+  <div class="row" style="margin-top:10px;gap:6px;flex-wrap:wrap"><button class="btn sm" data-a="gexpand">展开邻居</button><button class="btn sm" data-a="gotoent" data-v="e1">在实体页打开</button><button class="btn sm" data-a="toast" data-v="路径分析：从这个凭据出发能到达哪些资产（GRF-006，M4）">${i("out")}可达路径</button></div></div></aside>`:"";
+ return `<div class="split">${gfilter}<div class="gwrap"><svg viewBox="40 60 900 560" preserveAspectRatio="xMidYMid meet">${edges}${nodes}</svg>
+
+ <div class="gtools"><button class="ibtn ${S.g.layout==="force"?"on":""}" title="力导向" data-a="glayout" data-v="force">${i("graph")}</button><button class="ibtn" title="分层" data-a="glayout" data-v="tree">${i("toc")}</button><button class="ibtn" title="按大类分簇" data-a="glayout" data-v="cluster">${i("dash")}</button><button class="ibtn" title="适应窗口">${i("max")}</button></div>
+ <div class="glegend"><span><b>形状 = 类别</b></span>${Object.values(GCAT).map(v=>`<span>${v[0]}：${{rect:"方",circle:"圆",hex:"六边形",diamond:"菱形",wide:"圆角长条",tri:"三角"}[v[1]]}</span>`).join("")}<span><b>颜色 = 风险</b></span>${["crit","high","med","low"].map(r=>`<span class="sev ${r}">${sevName[r]}</span>`).join("")}<span>双击节点展开邻居</span></div></div>${insp}</div>`;
+}
+
+/* ---------- 发现 ---------- */
+function pageFindings(){
+ const f=FINDINGS.find(x=>x.id===S.finding);
+ const grp=["crit","high","med","low"];
+ const fst=x=>S.findSt[x.id]||x.st;
+ return `<div class="split ${S.finding?"has-sel":""}"><div class="col-list" style="width:400px"><div class="lhead"><div class="row"><h2>发现</h2><span class="t3">8</span><span class="grow"></span><button class="btn sm" data-a="go" data-v="export">${i("export")}导出</button></div>
+ <div class="row" style="gap:4px"><button class="chip on">全部</button><button class="chip">待确认</button><button class="chip">已确认</button><button class="chip">误报</button></div></div>
+ <div class="lbody">${grp.map(g=>{const fs=FINDINGS.filter(x=>x.sev===g);return fs.length?`<div class="section-title" style="padding:0 12px"><span class="sev ${g}">${sevName[g]}</span><span>${fs.length}</span></div>`+fs.map(x=>`<div class="item ${S.finding===x.id?"on":""}" data-a="finding" data-v="${x.id}"><div class="grow"><div class="nm" style="${fst(x)==="误报"?"text-decoration:line-through;color:var(--t3)":""}">${x.t}</div><div class="sub row"><span>${x.rule}</span><span class="grow"></span><span>${fst(x)}</span><span>评分 ${x.score}</span></div></div></div>`).join(""):""}).join("")}</div></div>
+ <div class="col-detail">${f?findingDetail(f,fst(f)):""}</div></div>`;
+}
+function findingDetail(f,st){
+ return `<div class="dhead"><button class="ibtn back" data-a="finding" data-v="">${i("left")}</button><span class="sev ${f.sev}">${sevName[f.sev]}</span><span class="ttl ell grow">${f.rule}</span>
+ <button class="btn sm primary" data-a="fst" data-v="已确认">${i("check")}确认</button><button class="btn sm" data-a="fst" data-v="误报">标为误报</button><button class="btn sm" data-a="toast" data-v="已加入报告草稿">加入报告</button><button class="btn sm" data-a="askabout" data-v="finding">${i("spark")}问模型</button></div>
+ <div class="dbody"><div class="pad" style="max-width:860px"><h1 style="font-size:18px">${f.t}</h1><div class="row t2" style="margin:6px 0 14px;gap:12px"><span>状态：${st}</span><span>规则：${f.rule}（内置规则包 1.0）</span></div>
+ <div class="card"><div class="row"><b class="grow">评分 ${f.score}</b><span class="t3">严重度 × 置信度 × 资产重要性 × 100</span></div>
+ ${f.f.map(x=>`<div class="row" style="margin-top:8px"><span style="width:90px" class="t2">${x[0]}</span><div class="bar grow"><i style="width:${x[1]*100}%;background:var(--r-${f.sev})"></i></div><span style="width:40px;text-align:right">${x[1]}</span></div>`).join("")}
+ <div class="t3" style="font-size:12px;margin-top:8px">资产重要性取自“离港系统”的重要性设置（可在项目设置里调整）。</div></div>
+ <div class="section-title">涉及的实体</div><div class="row" style="flex-wrap:wrap;gap:6px"><span class="ref" data-a="gotoent" data-v="e1">${i("key")}前置机管理口令</span><span class="ref">${i("id")}dcs_admin@离港前置机</span><span class="ref">${i("server")}离港前置机 A</span><span class="ref">${i("box")}离港系统</span></div>
+ <div class="section-title">证据</div>
+ <div class="evid" data-a="opendoc" data-v="d1"><div class="loc">${i("sheet")}系统管理账号台账.xlsx · 账号台账 · E2</div><div class="snip">离港前置机 A | dcs_admin | ${sec("s1")} | 周立衡</div></div>
+ <div class="evid" data-a="opendoc" data-v="d2"><div class="loc">${i("file")}割接检查清单.md · 1.1 账号与口令</div><div class="snip">管理账号 dcs_admin 的口令 ${sec("s1")} 割接后立即更换</div></div>
+ <div class="section-title">处置建议</div><div class="card t2">更换离港前置机管理口令，并从台账、检查清单等资料中删除明文；改用密码管理工具分发，交接本上不再记录口令。</div>
+ </div></div>`;
+}
+
+/* ---------- 待处理 ---------- */
+function pageInbox(){
+ const g=(id,ic,ttl,sub,body,color)=>`<div class="inbox-g"><div class="gh" data-a="inbox" data-v="${id}">${i(ic)}<div class="grow"><b style="${color?`color:var(--${color})`:""}">${ttl}</b><div class="t3" style="font-size:12px">${sub}</div></div>${i(S.inbox[id]?"down":"right")}</div>${S.inbox[id]?`<div class="gb">${body}</div>`:""}</div>`;
+ const pw=S.pwDone?`<div class="row" style="color:var(--ok)">${i("check")}已加入口令本，2 个文件解出并重新解析；1 个文件仍需要别的口令。</div>`:`<table class="tbl" style="background:var(--bg1)"><tr><th>文件</th><th>类型</th><th>来源</th></tr><tr><td>VPN 账号清单.7z</td><td>7z</td><td>现场采集</td></tr><tr><td>机务口令表.xlsx</td><td>加密的 Office</td><td>客户运行科提供</td></tr><tr><td>堡垒机导出.pdf</td><td>加密的 PDF</td><td>客户共享盘</td></tr></table>
+  <div class="row" style="margin-top:10px"><input type="password" placeholder="输入一个口令（会依次试这 3 个文件）" style="flex:1;max-width:380px" autocomplete="off"><button class="btn primary" data-a="pwsubmit">试这个口令</button><span class="t3" style="font-size:12px">口令加密保存在本项目的口令本里</span></div>`;
+ const dupLeft=12-S.dupIdx;
+ const dup=dupLeft>0?`<div class="row t2" style="margin-bottom:8px"><span class="grow">第 ${S.dupIdx+1} 对，共 12 对 · 相似依据：同一域名、名称相似 0.82、同一负责人</span><span class="kbd">M</span> 合并 <span class="kbd">N</span> 不是同一个</div>
+  <div class="cmp">${[["离港系统","业务系统","dcs.donglan-air.example","运行科 · 周立衡","9 处 · 来自 4 份资料"],["离港控制系统（DCS）","业务系统","dcs.donglan-air.example","运行科","3 处 · 来自 2 份资料"]].map(x=>`<div class="card"><b>${x[0]}</b><div class="kv" style="margin-top:6px"><span class="k">类型</span><span>${x[1]}</span><span class="k">域名</span><span style="background:var(--accent-bg)">${x[2]}</span><span class="k">负责</span><span>${x[3]}</span><span class="k">证据</span><span class="link">${x[4]}</span></div></div>`).join("")}</div>
+  <div class="row" style="margin-top:10px"><button class="btn primary" data-a="dup" data-v="m">${i("merge")}合并</button><button class="btn" data-a="dup" data-v="n">不是同一个</button><button class="btn ghost" data-a="dup" data-v="s">跳过</button></div>`:`<div style="color:var(--ok)">${i("check")}全部审完</div>`;
+ const map=S.mapDone?`<div style="color:var(--ok)">${i("check")}已确认并保存为模板，同样表头的新表会自动套用。</div>`:`<div class="t2" style="margin-bottom:8px">离港订座机务等系统管理账号台账.xlsx · 账号台账（资产清单插件按同义词与相似度给出建议）</div><table class="tbl" style="background:var(--bg1);max-width:560px"><tr><th>原表头</th><th>对应字段</th><th>把握</th></tr>${[["系统","业务系统","高"],["主机","主机名","高"],["账号","账号","高"],["口令","凭据 · 口令","高"],["责任人","负责人（人员）","中"]].map(r=>`<tr><td>${r[0]}</td><td><select><option>${r[1]}</option><option>不导入</option></select></td><td>${r[2]}</td></tr>`).join("")}</table><div class="row" style="margin-top:10px"><button class="btn primary" data-a="mapok">确认并保存为模板</button><span class="pending">PLG-004 · M2</span></div>`;
+ const pend=clsPending(),clsN=pend.length;
+ const clsBody=clsN?`<table class="tbl" style="background:var(--bg1)"><tr><th>资料</th><th>建议</th><th>依据</th><th></th></tr>${pend.map(id=>{const d=docById(id),c=S.cls[id];return `<tr><td class="link" data-a="opendoc" data-v="${id}">${esc(d.name)}</td><td>${dcChip(id)}</td><td class="t2" style="font-size:12.5px">${c.conflict?"规则：网络与资产；模型：账号与凭据 0.55":"模型 "+esc(c.m)+" · 把握 "+c.p}</td><td style="white-space:nowrap"><button class="btn sm" data-a="adopt" data-v="${id}">采用</button> <button class="btn sm" data-a="pickcls" data-v="${id}">改…</button></td></tr>`;}).join("")}</table>
+  <div class="row" style="margin-top:10px"><button class="btn primary" data-a="adoptall">全部采用建议</button><span class="t3" style="font-size:12px">阈值在 应用设置 → 资料分类 里改</span><span class="grow"></span><span class="pending">LLM-006 · M2</span></div>`:`<div style="color:var(--ok)">${i("check")}全部确认完</div>`;
+ const failed=`<table class="tbl" style="background:var(--bg1)"><tr><th>文件</th><th>原因</th><th></th></tr><tr><td class="link" data-a="opendoc" data-v="d10">运行科值班记录 11 月.docx</td><td>文件已损坏：找不到 ZIP 中央目录</td><td><button class="btn sm" data-a="toast" data-v="已加入解析队列">重新解析</button></td></tr><tr><td>巡检报告-第三季度.pdf</td><td>超过时限（120 秒）被终止</td><td><button class="btn sm" data-a="toast" data-v="已加入解析队列（放宽时限）">重新解析</button></td></tr></table>`;
+ return `<div class="page"><div class="pad" style="max-width:980px;margin:0 auto"><div class="row" style="margin-bottom:14px"><h1 class="grow">待处理</h1><span class="t3">需要你决定的事都在这里；处理完会自动消失</span></div>
+ ${g("pw","lock",S.pwDone?"1 个加密文件需要口令":"3 个加密文件需要口令","填一次口令可以试全部等待口令的文件",pw,"warn")}
+ ${g("dup","merge",dupLeft>0?`${dupLeft} 对疑似重复的实体`:"疑似重复已审完","合并后可拆分；拒绝的配对不再推荐（ERS-008）",dup)}
+ ${g("map","table",S.mapDone?"表头映射已确认":"2 张资产表的表头映射待确认","确认后保存为模板，按表头指纹复用",map)}
+ ${g("cls","tag",clsN?`${clsN} 份资料的分类待确认`:"资料分类已确认","模型的把握低于 0.80，或规则与模型的判断不一致；采用后记为人工，重新分类不再覆盖",clsBody)}
+ ${g("failed","xfile","2 个文件解析失败","看原因，修好源文件后重新导入或重新解析",failed,"danger")}
+ ${g("held","archive","1 个压缩包已暂缓","历史归档-2019.zip：展开后预计还要处理 40 分钟，导入时选了暂缓",`<div class="row"><span class="grow">历史归档-2019.zip · 3,120 个文件 · 预计 40 分钟</span><button class="btn" data-a="toast" data-v="已继续处理，进度见活动">继续处理</button></div>`)}
+ ${g("egress","out","1 个模型任务等待出机授权","“实体抽取”要把 6 条随手记发给自托管模型 qwen-32b（10.20.9.7）",`<div class="row"><span class="egress">${i("out")}出机</span><span class="grow">本项目还没有授权发送给这个模型。授权后，同类任务不再逐次询问。</span><button class="btn" data-a="psec" data-v="egress">去授权</button><span class="pending">LLM-002 · M2</span></div>`)}
+ </div></div>`;
+}
+
+/* ---------- 问答（gui.md 6.18） ---------- */
+const ASKBASE={c1:[{q:"哪些账号的口令出现在不止一份资料里？"},{a:"c1"}],c2:[{q:"离港系统相关的主机和负责人有哪些？"},{a:"c2"}],c3:[{q:"总结一下昨天从客户共享盘导入的资料。"},{a:"c3"}]};
+const ct=(n,a,v)=>`<span class="cite" data-a="${a}" data-v="${v}" title="引用：点开核对原文">${n}</span>`;
+const ph=(id,n)=>`<span title="模型看到的是占位符 ⟨口令 ${n}⟩，界面按显示模式回填">${sec(id)}</span>`;
+const ANS={
+ c1:()=>({steps:[["get_findings","规则 = 口令复用","1 条"],["get_entities","类型 = 口令，出现在 2 份以上的资料","2 个"],["preview_block","取 4 段原文核对","4 段"]],
+  body:`<p>有 2 个口令出现在不止一份资料里：</p>
+  <table class="tbl" style="margin-bottom:8px"><tr><th>账号</th><th>口令</th><th>出现在</th></tr>
+  <tr><td>dcs_admin@离港前置机</td><td>${ph("s1",1)}</td><td>4 份 ${ct(1,"opendoc","d1")}${ct(2,"opendoc","d2")}${ct(3,"opendoc","d7")}</td></tr>
+  <tr><td>vpn_ops@VPN 网关</td><td>${ph("s2",2)}</td><td>2 份 ${ct(1,"opendoc","d1")}${ct(4,"opendoc","d4")}</td></tr></table>
+  <p>dcs_admin 的口令同时被订座系统的 rsdba 使用 ${ct(1,"opendoc","d1")}，已有一条发现“口令复用” ${ct(5,"gotofinding","f2")}。访谈记录提到这个口令“每季度才换一次” ${ct(3,"opendoc","d7")}。</p>
+  <p class="t2" style="font-size:12.5px">“VPN 账号清单.7z”还没解开，里面可能还有；解开后可以再问一次。</p>`,
+  refs:[["离港订座机务等系统管理账号台账.xlsx · 账号台账 · E2、E6","opendoc","d1"],["离港前置机迁移割接检查清单.md · 1.1 账号与口令","opendoc","d2"],["访谈：值班席口令每季度才换 · 第 2 段","opendoc","d7"],["外委单位机场VPN接入说明.mht · 第 2 段","opendoc","d4"],["发现：口令复用（严重，待确认）","gotofinding","f2"]],
+  foot:"本机 qwen3-8b · 不出机 · 6.2 秒 · 模板 qa-1.0"}),
+ c2:()=>({steps:[["search","“离港系统” 相关的主机","6 处"],["get_relations","离港系统 → 部署于、负责人","5 条"]],
+  body:`<table class="tbl" style="margin-bottom:8px"><tr><th>主机</th><th>地址</th><th>负责人</th><th></th></tr>
+  <tr><td>离港前置机 A</td><td class="mono">10.20.3.15 → 10.20.8.15</td><td>周立衡</td><td>${ct(1,"opendoc","d2")}${ct(2,"opendoc","d1")}</td></tr>
+  <tr><td>离港前置机 B</td><td class="mono">10.20.3.16</td><td>周立衡</td><td>${ct(2,"opendoc","d1")}</td></tr>
+  <tr><td>dcs-gateway</td><td class="mono">dcs.donglan-air.example</td><td>运行科</td><td>${ct(3,"opendoc","d5c")}</td></tr></table>
+  <p>前置机 A 在 12 月 18 日的割接里迁到新地址 ${ct(1,"opendoc","d2")}。“离港系统”与“离港控制系统（DCS）”可能是同一个系统，待处理里有一对疑似重复 ${ct(4,"inboxgo","dup")}。</p>`,
+  refs:[["离港前置机迁移割接检查清单.md · 1.2 地址规划","opendoc","d2"],["离港订座机务等系统管理账号台账.xlsx · 账号台账","opendoc","d1"],["dcs-gateway/application.yml · 第 12 行","opendoc","d5c"],["待处理：疑似重复的实体","inboxgo","dup"]],
+  foot:"本机 qwen3-8b · 不出机 · 4.8 秒 · 模板 qa-1.0"}),
+ c3:()=>({steps:[["batch_show","批次：昨天 10:12 · 客户共享盘","5 个文件"],["doc_list","这一批的资料与解析状态","5 份"],["get_findings","这一批资料涉及的发现","1 条"]],
+  body:`<p>昨天从客户共享盘导入了 5 个文件，其中 1 个解析失败、1 个格式暂不支持 ${ct(1,"batch","b1")}：</p>
+  <ul style="margin:0 0 8px;padding-left:20px"><li>航班计划表含 312 个手机号，已生成发现“大量个人信息暴露” ${ct(2,"opendoc","d8")}${ct(5,"gotofinding","f6")}</li><li>堡垒机登录页截图，OCR 出了登录地址与用户名 ${ct(3,"opendoc","d9")}</li><li>机务系统部署架构（vsdx）格式暂不支持，只提取了字符串 ${ct(4,"opendoc","d11")}</li><li>值班记录 11 月.docx 文件已损坏，没有内容可查</li></ul>`,
+  refs:[["导入记录：客户共享盘 · 昨天 10:12","batch","b1"],["2026冬春航季航班计划表.xlsx","opendoc","d8"],["截图-堡垒机登录页.png · OCR 文本","opendoc","d9"],["机务系统部署架构.vsdx","opendoc","d11"],["发现：大量个人信息暴露","gotofinding","f6"]],
+  foot:"本机 qwen3-8b · 不出机 · 5.1 秒 · 模板 qa-1.0"}),
+ docsum:()=>({steps:[["doc_show","这份资料的目录","4 节"],["preview_block","各节的开头","4 段"]],
+  body:`<p>这是离港前置机迁移的割接检查清单 ${ct(1,"opendoc","d2")}，分三部分：</p>
+  <ul style="margin:0 0 8px;padding-left:20px"><li>割接前检查：窗口是 12 月 18 日 01:30–04:00；割接后立即更换 dcs_admin 的口令 ${ph("s1",1)} ${ct(1,"opendoc","d2")}</li><li>地址规划：前置机 A、B 从 10.20.3.x 迁到 10.20.8.x，负责人周立衡 ${ct(2,"opendoc","d2")}</li><li>回退方案：失败时把 dcs.donglan-air.example 的解析切回原地址，03:30 前决定 ${ct(3,"opendoc","d2")}</li></ul>`,
+  refs:[["离港前置机迁移割接检查清单.md · 一、割接前检查","opendoc","d2"],["离港前置机迁移割接检查清单.md · 1.2 地址规划","opendoc","d2"],["离港前置机迁移割接检查清单.md · 三、回退方案","opendoc","d2"]],
+  foot:"本机 qwen3-8b · 不出机 · 3.9 秒 · 模板 qa-1.0"}),
+ entdocs:m=>({steps:[["get_entity",m.ctx.label,"1 个"],["get_mentions","这个实体的提及","4 处"]],
+  body:`<p>“${esc(m.ctx.label)}”出现在 3 份资料、4 处：</p>
+  <ul style="margin:0 0 8px;padding-left:20px"><li>账号台账的“账号台账”工作表 E2，以及被深度隐藏的“历史口令”工作表 ${ct(1,"opendoc","d1")}</li><li>割接检查清单 1.1，要求割接后更换 ${ct(2,"opendoc","d2")}</li><li>访谈记录：由周立衡保管，“与订座数据库相同” ${ct(3,"opendoc","d7")}</li></ul>`,
+  refs:[["离港订座机务等系统管理账号台账.xlsx · 账号台账 · E2；历史口令 · B4","opendoc","d1"],["离港前置机迁移割接检查清单.md · 1.1 账号与口令","opendoc","d2"],["访谈：值班席口令每季度才换 · 第 2 段","opendoc","d7"]],
+  foot:"本机 qwen3-8b · 不出机 · 2.7 秒 · 模板 qa-1.0"}),
+ why:m=>{const f=FINDINGS.find(x=>x.id===m.ctx.id);const ev=({f1:["d1","d2","d7"],f2:["d1","d7"],f3:["d1","d4"],f4:["d1"],f5:["d5a"],f6:["d8"],f7:["d4"],f8:["d2"]})[f.id]||["d2"];
+  return {steps:[["get_finding",f.rule,"1 条"],["get_evidence","这条发现的证据",ev.length+" 处"],["preview_block","证据所在的原文",ev.length+" 段"]],
+  body:`<p>这条发现由规则“${esc(f.rule)}”（内置规则包 1.0）生成 ${ct(1,"gotofinding",f.id)}。评分 ${f.score} 是三项相乘：${f.f.map(x=>esc(x[0])+" "+x[1]).join(" × ")}，再乘 100。</p>
+  <p>依据是 ${ev.length} 处证据：${ev.map((d,k)=>esc(docById(d).name)+" "+ct(k+2,"opendoc",d)).join("；")}。</p>
+  <p class="t2" style="font-size:12.5px">成立与否由人判断：模型不能确认、标误报或改评分，这些在发现详情里操作。</p>`,
+  refs:[["发现："+f.t,"gotofinding",f.id],...ev.map(d=>[docById(d).name,"opendoc",d])],
+  foot:"本机 qwen3-8b · 不出机 · 3.4 秒 · 模板 qa-1.0"};},
+};
+function genAns(m){
+ const d=m.ctx&&m.ctx.k==="doc"?m.ctx:null;
+ return {steps:[["search",`“${m.q.slice(0,14)}”`,"3 处"],["preview_block","相关原文","3 段"]],
+  body:`<p class="t2">（原型示意）原型里只准备了几条固定回答。真实的回答由模型调用只读查询生成${m.ctx?`，以“${esc(m.ctx.label)}”为范围`:""}，每条结论都带引用 ${ct(1,"opendoc",d?d.id:"d2")}。</p>`,
+  refs:[[d?d.label:"离港前置机迁移割接检查清单.md","opendoc",d?d.id:"d2"]],foot:"本机 qwen3-8b · 不出机 · 模板 qa-1.0"};
+}
+function pickAns(q,ctx){
+ if(ctx&&ctx.k==="doc"&&ctx.id==="d2"&&q.includes("讲了什么"))return "docsum";
+ if(ctx&&ctx.k==="ent"&&ctx.id==="e1"&&q.includes("出现在"))return "entdocs";
+ if(ctx&&ctx.k==="finding"&&q.includes("依据"))return "why";
+ for(const k of ["c1","c2","c3"])if(ASKBASE[k][0].q===q)return k;
+ return "gen";
+}
+function curCtx(){
+ if(S.page==="docs"&&S.doc){const d=docById(S.doc);return d?{k:"doc",id:d.id,label:d.name,ic:d.ic}:null;}
+ if(S.page==="entities"&&S.ent){const e=[...ENTS.cred,...ENTS.net].find(x=>x.id===S.ent);return e?{k:"ent",id:e.id,label:e.nm,ic:S.cat==="cred"?"key":"globe"}:null;}
+ if(S.page==="findings"&&S.finding){const f=FINDINGS.find(x=>x.id===S.finding);return f?{k:"finding",id:f.id,label:f.t,ic:"alert"}:null;}
+ return null;
+}
+const STARTERS={doc:["这份资料讲了什么？","这份资料里有哪些账号和口令？","这份资料和哪些资料有关联？"],ent:["它出现在哪些资料里？","和它有关的主机与人员有哪些？","它涉及哪些发现？"],finding:["解释这条发现的依据","这条发现该怎么处置？","还有哪些资料有同样的问题？"],none:["哪些账号的口令出现在不止一份资料里？","离港系统相关的主机和负责人有哪些？","总结一下昨天从客户共享盘导入的资料。","有哪些严重的发现还没确认？"]};
+function ansHtml(m,key){
+ if(m.a==="pending")return `<div class="ans"><div class="ah">${i("loader")}<span>正在查：检索、读取相关原文……</span><span class="grow"></span><span class="link" data-a="toast" data-v="已停止">停止</span></div></div>`;
+ const D=ANS[m.a]?ANS[m.a](m):genAns(m);
+ const open=!!S.askSteps[key];
+ return `<div class="ans"><div class="ah">${i("spark")}<b style="font-weight:500;color:var(--t2)">模型回答</b><span>模型生成，可能有误，点引用核对原文</span></div><div class="ab">
+ <div class="t3" style="font-size:12px;cursor:pointer;margin-bottom:6px;display:inline-flex;align-items:center;gap:4px" data-a="asksteps" data-v="${key}">${i(open?"down":"right")}查了 ${D.steps.length} 步（只读）</div>
+ ${open?`<ol class="tsteps">${D.steps.map(s=>`<li><code>${s[0]}</code><span class="grow">${esc(s[1])}</span><span>→ ${esc(s[2])}</span></li>`).join("")}</ol>`:""}
+ ${D.body}
+ <div class="refs2">${D.refs.map((r,k)=>`<div data-a="${r[1]}" data-v="${r[2]}"><span class="cite">${k+1}</span> ${esc(r[0])}</div>`).join("")}</div></div>
+ <div class="afoot"><span>${D.foot}</span><span class="grow"></span><span class="link" data-a="toast" data-v="已复制回答（口令按当前显示模式回填）">复制</span><span class="link" data-a="toast" data-v="已存为随手记：标为“模型生成”，缺省不参与抽取">存为随手记</span><span class="link" data-a="toast" data-v="重新生成：同一问题再问一次，保留上一版可对比（LLM-010）">重新生成</span></div></div>`;
+}
+function thread(cid){
+ const cv=S.convs.find(c=>c.id===cid);
+ if(!cv){
+  const ctx=S.draftCtx;
+  const st=STARTERS[ctx?ctx.k:"none"];
+  return `<div style="padding:8px 0"><div class="row" style="gap:8px;font-size:15px;color:var(--t1)">${i("spark")}<b>问项目里的事</b></div>
+  <div class="t2" style="margin:6px 0 10px;font-size:12.5px">模型调用只读的查询（检索、实体、关系、发现、资料片段）找答案，回答带引用。它只查当前项目，不能改动任何数据，也不联网。</div>
+  ${st.map(s=>`<button class="starter" data-a="askstart" data-v="${esc(s)}">${esc(s)}</button>`).join("")}</div>`;
+ }
+ const ms=[...(ASKBASE[cid]||[]),...(S.askMsgs[cid]||[])];
+ return ms.map((m,k)=>m.q&&!m.a?`<div class="uq">${esc(m.q)}</div>`:ansHtml(m,cid+":"+k)).join("");
+}
+function composer(compact){
+ const remote=S.askModel==="remote";
+ const cv=S.convs.find(c=>c.id===S.conv);
+ const ctx=cv?cv.ctx:S.draftCtx;
+ const warn=remote?`<div class="row" style="font-size:12px;margin-bottom:6px;gap:6px"><span class="egress">${i("out")}出机</span><span class="grow" style="color:var(--warn)">本项目还没有授权发送给 qwen-32b（10.20.9.7）</span><button class="btn sm" data-a="psec" data-v="egress">去授权</button></div>`
+  :`<div class="t3 row" style="font-size:12px;margin-bottom:6px;gap:5px">${i("info")}<span>当前模型较小（8B），多步查询可能不准；可在 应用设置 → 模型 配更大的模型</span></div>`;
+ const chip=ctx?`<div style="margin-bottom:6px"><span class="ctx">${i(ctx.ic||"file")}<span class="ell" style="max-width:${compact?250:520}px">关于：${esc(ctx.label)}</span>${cv?"":`<button class="ibtn" style="width:18px;height:18px" title="不带这个对象" data-a="ctxclear">${i("x")}</button>`}</span></div>`:"";
+ return `<div class="composer">${warn}${chip}<textarea id="askq" data-i="askQ" rows="${compact?2:3}" placeholder="问项目里的事，比如“哪些口令出现在多份资料里？”">${esc(S.askQ)}</textarea>
+ <div class="row" style="margin-top:6px;gap:6px"><button class="chip ${remote?"on":""}" data-a="askmodel" title="切换模型（示意：本机与自托管两种）">${remote?i("out")+"qwen-32b · 自托管":"本机 qwen3-8b"} ${i("down")}</button><span class="t3 grow ell" style="font-size:11.5px">Enter 发送 · Shift+Enter 换行</span><button class="btn primary sm" data-a="asksend">发送</button></div></div>`;
+}
+function pageAsk(){
+ const list=`<div class="col-list" style="width:270px"><div class="lhead"><div class="row"><h2>问答</h2><span class="grow"></span><button class="btn sm" data-a="newconv">${i("plus")}新对话</button></div><input placeholder="查找对话"></div>
+ <div class="lbody">${S.conv?"":`<div class="item on">${i("spark","ic")}<div class="grow"><div>新对话</div><div class="sub">${S.draftCtx?"关于 "+esc(S.draftCtx.label):"还没有提问"}</div></div></div>`}${S.convs.map(c=>`<div class="item ${S.conv===c.id?"on":""}" data-a="conv" data-v="${c.id}">${i("spark","ic")}<div class="grow" style="min-width:0"><div class="ell">${esc(c.t)}</div><div class="sub ell">${c.time}${c.ctx?" · 关于 "+esc(c.ctx.label):""}</div></div></div>`).join("")}</div>
+ <div class="t3" style="font-size:11.5px;padding:10px 12px;border-top:1px solid var(--line)">对话加密存在本项目里；每轮记审计（模型、查询、是否出机），问答原文不进日志</div></div>`;
+ const cv=S.convs.find(c=>c.id===S.conv);
+ const head=`<div class="dhead"><button class="ibtn back" data-a="convback">${i("left")}</button>${i("spark")}<span class="ttl ell">${cv?esc(cv.t):"新对话"}</span><span class="grow"></span>${cv?`<button class="ibtn" title="改名" data-a="toast" data-v="改对话名">${i("pen")}</button><button class="ibtn" title="删除对话" data-a="toast" data-v="已删除对话（墓碑，可撤销）">${i("x")}</button>`:""}</div>`;
+ return `<div class="split ${S.conv||S.askNew?"has-sel":""}">${list}<div class="col-detail">${head}<div class="chat"><div class="chatin">${thread(S.conv)}</div></div>${composer(false)}</div></div>`;
+}
+function askPanel(){
+ return `<aside class="col-insp on askp"><div class="ihead"><span class="row grow" style="gap:6px;padding-left:6px">${i("spark")}<b>问答</b><span class="t3" style="font-size:12px">只读 · 只查本项目</span></span><button class="ibtn" title="新对话" data-a="askpanelnew">${i("plus")}</button><button class="ibtn" title="在问答页打开" data-a="askexpand">${i("max")}</button><button class="ibtn" title="关闭（Ctrl+J）" data-a="askclose">${i("x")}</button></div><div class="chat">${thread(S.conv)}</div>${composer(true)}</aside>`;
+}
+
+/* ---------- 报告与导出 ---------- */
+function pageExport(){
+ const kinds=[["findings","发现清单","按严重度的风险项，带证据位置","CSV · XLSX · JSON"],["entities","实体清单","按大类，含凭据","CSV · XLSX · JSON"],["relations","关系清单","实体之间的关系与证据","CSV · XLSX · JSON"],["report","风险报告","按模板生成，可直接交付","HTML · DOCX · PDF"],["graph","图谱","可导入 Neo4j、Gephi","JSON · GraphML · CSV"],["project","整个项目","加密导出包，交给同事或换机","clairmap 导出包"]];
+ const st=S.ex.step;
+ const steps=`<div class="steps">${["导出什么","范围与格式","明文与确认"].map((s,k)=>`<div class="${st===k+1?"on":st>k+1?"done":""}">${k+1}. ${s}</div>`).join("")}</div>`;
+ let body="";
+ if(st===1)body=`<div class="pick">${kinds.map(k=>`<button class="${S.ex.kind===k[0]?"on":""}" data-a="exkind" data-v="${k[0]}"><b>${k[1]}</b><span class="t2">${k[2]}</span><span class="t3" style="font-size:12px">${k[3]}</span></button>`).join("")}</div>`;
+ else if(st===2)body=S.ex.kind==="project"?`<div class="form"><label>保护方式</label><select><option>口令（接收方输入同一口令即可导入）</option><option>接收方设备（需已配对，M4）</option><option>本机密钥（只能在本机恢复）</option></select><label>口令</label><input type="password" placeholder="至少 12 位"><div class="help">口令不经命令行，也不保存在界面里（SEC-013）</div></div>`:`<div class="form"><label>范围</label><select><option>${S.ex.range}</option><option>只导出已确认的</option><option>严重与高</option><option>只含核心级资料的发现</option><option>按资料类别：账号与凭据</option></select><label>格式</label><div class="row">${["xlsx","csv","json"].map(f=>`<button class="chip ${S.ex.fmt===f?"on":""}" data-a="exfmt" data-v="${f}">${f.toUpperCase()}</button>`).join("")}</div><label>包含</label><div class="row" style="flex-wrap:wrap"><label class="row" style="color:var(--t1)"><input type="checkbox" checked>证据位置</label><label class="row" style="color:var(--t1)"><input type="checkbox" checked>评分因子</label><label class="row" style="color:var(--t1)"><input type="checkbox">驳回与误报</label></div></div>`;
+ else body=`<div class="card" style="max-width:640px"><div class="kv"><span class="k">内容</span><span>${kinds.find(k=>k[0]===S.ex.kind)[1]} · ${S.ex.range}</span><span class="k">格式</span><span>${S.ex.fmt.toUpperCase()}</span><span class="k">凭据</span><span>${S.mask?(S.ex.plain?`<b style="color:var(--warn)">明文</b>`:"遮挡（与当前显示模式一致）"):`<b style="color:var(--warn)">明文</b>（当前显示模式是明文，RPT-001）`}</span></div>
+  ${S.mask?`<label class="row" style="margin-top:10px"><input type="checkbox" ${S.ex.plain?"checked":""} data-a="explain">导出明文 <span class="egress">${i("out")}出机</span></label>`:""}
+  <div class="t3" style="font-size:12px;margin-top:10px">导出会记入审计：内容范围、格式、是否含明文（RPT-002）。</div></div>`;
+ return `<div class="page"><div class="pad narrowpage"><h1>报告与导出</h1><div class="t2" style="margin:4px 0 14px">把项目的结论交付出去，或把整个项目交给同事</div>${steps}${body}
+ <div class="row" style="margin-top:20px">${st>1?`<button class="btn" data-a="exstep" data-v="${st-1}">上一步</button>`:""}<span class="grow"></span>${st<3?`<button class="btn primary" data-a="exstep" data-v="${st+1}">下一步</button>`:`<button class="btn primary" data-a="exdo">导出…</button>`}</div></div></div>`;
+}
+
+/* ---------- 项目设置 ---------- */
+function pageProjectSettings(){
+ const p=P();
+ const secs=[["basic","基本属性"],["config","项目层配置"],["pw","口令本"],["dclass","资料分类"],["rules","规则与词典"],["egress","出机授权"],["members","成员"],["retention","保留期"],["move","导出与导入项目"],["danger","危险操作"]];
+ let body="";
+ switch(S.psec){
+  case "basic":body=`<h2>基本属性</h2><div class="t3" style="margin:4px 0 16px">所有属性都可以随时修改（PRJ-005）</div><div class="form"><label>公司全称 *</label><input value="${esc(p.full||"")}"><label>公司简称 *</label><input value="${esc(p.isDefault?"":p.short)}"><label>项目名称</label><input value="${esc(p.name)}"><label>英文名称</label><input value="Donglan International Airport"><label>别名</label><input value="东岚空港、DLIA"><label>统一社会信用代码</label><input value="${esc(p.uscc||"")}"><div class="help" style="color:var(--ok)">${i("check")}校验位正确</div><label>项目类型</label><select><option>${esc(p.type||"渗透测试")}</option></select><label>起止时间</label><input value="${esc(p.period||"")}"><label>授权依据</label><div class="row"><input value="${esc(p.auth||"")}" style="flex:1"><button class="btn">附件…</button></div><label>标签</label><input value="民航、等保三级"><label></label><div><button class="btn primary" data-a="toast" data-v="已保存项目属性">保存</button></div></div>`;break;
+  case "pw":body=`<h2>口令本</h2><div class="t3" style="margin:4px 0 16px">解析加密文件时依次尝试；遮挡模式下口令被遮挡</div><table class="tbl" style="max-width:600px"><tr><th>#</th><th>口令</th><th>解开的文件</th><th></th></tr><tr><td>1</td><td>${sec("s2")}</td><td>2</td><td><button class="btn sm">删除</button></td></tr></table><div class="row" style="margin-top:10px"><input type="password" placeholder="再加一条" style="width:260px"><button class="btn">加入</button></div>`;break;
+  case "dclass":body=`<h2>资料分类</h2><div class="t3" style="margin:4px 0 16px">本项目自己的类别，叠加在应用层的分类表之上；只在本项目里出现</div>
+   <table class="tbl" style="max-width:640px"><tr><th>类别</th><th>说明</th><th>资料数</th><th></th></tr>${DCATS.filter(c=>c[3]).map(c=>`<tr><td>${esc(c[1])}</td><td class="t2">外委单位、供应商提供或涉及的资料</td><td>${DCAT_N[c[0]]}</td><td><button class="btn sm">改名</button></td></tr>`).join("")}</table>
+   <div class="row" style="margin-top:10px"><input placeholder="新类别的名称" style="width:220px"><button class="btn">加类别</button></div>
+   <div class="t3" style="font-size:12px;margin-top:12px">应用层的分类表、自动分类与阈值在 应用设置 → 资料分类。</div>`;break;
+  case "egress":body=`<h2>出机授权</h2><div class="t3" style="margin:4px 0 16px">本项目的内容可以发给哪些模型。本机（回环地址）的模型不需要授权（LLM-002）</div><table class="tbl" style="max-width:700px"><tr><th>模型配置</th><th>类型</th><th>允许</th></tr><tr><td>本机 qwen3-8b</td><td>本机</td><td class="t3">无需授权</td></tr><tr><td>qwen-32b（10.20.9.7）</td><td><span class="egress">${i("out")}自托管</span></td><td><span class="sw" data-a="toast" data-v="授权会记审计；任务开始前仍显示出机确认"></span></td></tr><tr><td>在线服务</td><td><span class="egress">${i("out")}在线</span></td><td class="t3">M4：假名化后发送，发送前可预览</td></tr></table>`;break;
+  case "danger":body=`<h2>危险操作</h2><div class="card row" style="margin-top:14px;max-width:700px"><div class="grow"><b>归档项目</b><div class="t2">变为只读，拒绝一切写入；可以随时恢复。</div></div><button class="btn" data-a="sys" data-v="archive">归档…</button></div>
+   <div class="card row" style="margin-top:10px;max-width:700px;border-color:var(--danger)"><div class="grow"><b style="color:var(--danger)">彻底删除项目</b><div class="t2">先销毁项目密钥，再删除全部数据。没有宽限期，不能恢复（SEC-011）。</div></div><button class="btn danger" data-a="sys" data-v="delete">删除…</button></div>`;break;
+  default:body=`<h2>${secs.find(s=>s[0]===S.psec)[1]}</h2><div class="t3" style="margin:4px 0 16px">${{config:"只允许遮挡模式与导入的筛选、重复处理、大小上限；遮挡在项目层只能打开",rules:"项目层的规则与词典，叠加在全局之上（EXT-011、ERS-009）",members:"共享给哪些已配对的设备，完整成员或只写成员（SYN-007，M4）",retention:"到期提醒归档或销毁（PRJ-008，M2）",move:"项目级加密导出包：本机密钥、接收方设备或口令保护（SEC-013）"}[S.psec]}</div><div class="card t2">这一分区的表单由配置或命令的 Schema 生成（第 10.5、10.6 节）。</div>`;
+ }
+ return `<div class="split"><div class="subnav">${secs.map(s=>`<button class="${S.psec===s[0]?"on":""}" data-a="psec" data-v="${s[0]}">${s[1]}</button>`).join("")}</div><div class="page"><div class="pad">${body}</div></div></div>`;
+}
+
+/* ---------- 应用设置 ---------- */
+function pageSettings(){
+ const secs=[["","通用"],["display","显示"],["import","导入策略"],["sandbox","沙箱"],["keys","密钥"],["","分析"],["models","模型"],["dclass","资料分类"],["rules","规则与词典"],["plugins","插件"],["mcp","MCP"],["watch","监控目录"],["","协作"],["sync","设备与同步"],["","其他"],["keys2","快捷键"],["about","关于与自检"]];
+ let body="";
+ const sw=(on,a)=>`<span class="sw ${on?"on":""}" ${a||""}></span>`;
+ switch(S.ssec){
+  case "display":body=`<h2>显示</h2><div class="form" style="margin-top:16px"><label>遮挡模式</label><div class="row">${sw(S.mask,'data-a="mask"')}<span class="t2">开启后凭据类的值默认遮挡，点击查看会记审计</span></div><label>主题</label><div class="row"><button class="chip ${S.theme==="light"?"on":""}" data-a="theme" data-v="light">浅色</button><button class="chip ${S.theme==="dark"?"on":""}" data-a="theme" data-v="dark">深色</button><button class="chip">跟随系统</button></div><label>密度</label><div class="row"><button class="chip on">紧凑</button><button class="chip">舒适</button></div><label>窗口标题与通知</label><div class="row">${sw(true)}<span class="t2">显示当前项目的公司简称（关掉后只显示产品名）</span></div></div>`;break;
+  case "dclass":body=`<h2>资料分类</h2><div class="t3" style="margin:4px 0 14px">类别、敏感级别、标签三个维度；优先级 人工 &gt; 规则 &gt; 模型（gui.md 6.17）</div>
+   <div class="form" style="max-width:760px"><label>自动分类</label><div class="row">${sw(true)}<span class="t2">规则（内置规则包与 YARA 标签，EXT-003）</span></div><label></label><div class="row">${sw(true)}<span class="t2">模型：本机 qwen3-8b（不出机）</span><span class="pending">LLM-006 · M2</span></div>
+   <label>建议的把握阈值</label><div class="row"><input value="0.80" style="width:80px"><span class="t2">低于它的模型判断只作建议，进待处理请人确认</span></div>
+   <label>敏感级别</label><div class="t2">一般 · 重要 · 核心（对齐 GB/T 43697-2024 的分级）</div></div>
+   <div class="row" style="margin:18px 0 6px"><b class="grow">分类表（应用层）</b><button class="btn sm">${i("plus")}加类别…</button></div>
+   <table class="tbl" style="max-width:760px"><tr><th>类别</th><th>说明</th><th>来源</th></tr>${DCATS.filter(c=>!c[3]).map(c=>`<tr><td>${esc(c[1])}</td><td class="t2">${esc(c[2])}</td><td class="t3">内置</td></tr>`).join("")}</table>
+   <div class="t3" style="font-size:12px;margin-top:8px">项目自己的类别在 项目设置 → 资料分类 里加；内置类别可以改显示名，不能删。</div>`;break;
+  case "sandbox":body=`<h2>沙箱</h2><div class="card" style="margin-top:14px;max-width:700px"><div class="row"><span class="tag ok">L2</span><b class="grow">当前实际等级 L2</b><span class="t3">每次解析都记录实际等级</span></div><div class="kv" style="margin-top:10px"><span class="k">隔离方式</span><span>LPAC（Windows 10 22H2）</span><span class="k">网络</span><span>实测不可达</span><span class="k">产品的位置</span><span>NTFS，有访问控制</span></div></div>
+   <div class="form" style="margin-top:16px"><label>最低等级</label><select><option>L1（缺省）</option><option>L2</option><option>L3</option><option>L0（不隔离，需要确认）</option></select><div class="help">低于最低等级时拒绝解析；设为 L0 要在系统对话框里确认（SBX-004）</div><label>并发数</label><input value="自动（4）"></div>`;break;
+  case "keys":body=`<h2>密钥</h2><div class="kv" style="margin-top:16px;max-width:700px"><span class="k">主密钥文件</span><span class="mono">C:\\Users\\demo\\.clairmap\\master.key</span><span class="k">权限</span><span style="color:var(--ok)">只有当前用户可读</span><span class="k">上次备份</span><span style="color:var(--warn)">还没有备份</span></div><div class="row" style="margin-top:14px"><button class="btn primary" data-a="toast" data-v="备份主密钥：选择保存位置（文件即明文主密钥，务必妥善保管）">备份主密钥…</button><button class="btn">导入主密钥…</button></div>`;break;
+  case "models":body=`<h2>模型</h2><div class="t3" style="margin:4px 0 14px">OpenAI 兼容接口或 Anthropic 接口；API Key 加密保存，不进日志（LLM-001）</div><table class="tbl" style="max-width:760px"><tr><th>名称</th><th>地址</th><th>类型</th><th>状态</th></tr><tr><td>本机 qwen3-8b <span class="tag accent">默认</span></td><td class="mono">127.0.0.1:11434</td><td>本机</td><td style="color:var(--ok)">可用 · 结构化输出</td></tr><tr><td>qwen-32b</td><td class="mono">10.20.9.7:8000</td><td><span class="egress">${i("out")}自托管</span></td><td>可用</td></tr></table><div class="row" style="margin-top:12px"><button class="btn">${i("plus")}添加模型…</button><button class="btn">测试连通</button></div><div class="card" style="margin-top:14px;max-width:760px">${i("cpu")} <b>本机硬件</b><div class="t2" style="margin-top:4px">CPU 8 核（AVX2）· 内存 32 GB · 无独立显卡 → 推荐 7B–8B 的 4 位量化模型（LLM-008）</div></div>`;break;
+  case "plugins":body=`<h2>插件</h2><table class="tbl" style="max-width:760px;margin-top:14px"><tr><th>插件</th><th>类型</th><th>签名</th><th></th></tr><tr><td>资产清单</td><td>抽取器</td><td style="color:var(--ok)">官方</td><td>已启用</td></tr><tr><td>权限矩阵</td><td>抽取器</td><td style="color:var(--ok)">官方</td><td>已启用</td></tr><tr><td>某厂商工单导出 <span class="tag warn">待信任</span></td><td>解析器</td><td style="color:var(--warn)">第三方</td><td><button class="btn sm" data-a="toast" data-v="信任前列出插件申请的权限；插件仍在沙箱里运行，不能访问文件、网络与数据库（PLG-002、PLG-003）">查看权限…</button></td></tr></table>`;break;
+  case "mcp":body=`<h2>MCP</h2><div class="form" style="margin-top:16px"><label>MCP 服务</label><div class="row">${sw(false,'data-a="sys" data-v="mcp"')}<span class="t2">首次开启时提示：数据将以明文提供给所连接的客户端（MCP-004）</span></div><label>客户端</label><div class="t3">还没有客户端；每个客户端有可访问项目的白名单（MCP-005）</div></div>`;break;
+  case "sync":body=`<h2>设备与同步</h2><div class="kv" style="margin-top:16px;max-width:700px"><span class="k">本机</span><span>工作本-01 · 指纹 <span class="mono">5F3A 91C2 7E04 B8D1</span></span></div><div class="card" style="margin-top:14px;max-width:700px"><b>配对一台设备</b><div class="t2" style="margin-top:4px">生成一次性邀请码，或双方核对公钥指纹；未配对的设备连握手都过不了（SYN-006）</div><div class="row" style="margin-top:8px"><button class="btn">生成邀请码</button><button class="btn">输入邀请码</button><span class="pending">M4</span></div></div>`;break;
+  case "about":body=`<h2>关于与自检</h2><div class="t3" style="margin:4px 0 14px">clairmap 0.4.0 · 契约主版本 1 · 自检结果（doctor）</div>${[["ok","数据目录","%LOCALAPPDATA%\\clairmap · 只有当前用户可访问"],["ok","沙箱","L2 · LPAC · 网络不可达"],["ok","OCR","PP-OCRv6 small · 已加载"],["warn","主密钥备份","还没有备份过主密钥。换机或硬盘损坏时，没有备份就无法解密数据。"],["ok","模型服务","本机 qwen3-8b 可用"]].map(r=>`<div class="row" style="padding:8px 0;border-bottom:1px solid var(--line);max-width:760px"><span class="tag ${r[0]}">${r[0]==="ok"?"正常":"提醒"}</span><b style="width:100px">${r[1]}</b><span class="grow t2">${r[2]}</span>${r[0]==="warn"?`<button class="btn sm" data-a="ssec" data-v="keys">去备份</button>`:""}</div>`).join("")}`;break;
+  case "keys2":body=`<h2>快捷键</h2><table class="tbl" style="max-width:560px;margin-top:14px">${[["Ctrl+K","命令框"],["Ctrl+O","导入文件"],["Ctrl+N","记一条"],["Ctrl+F","文内查找"],["Ctrl+Shift+F","检索"],["Ctrl+1 … 7","前往各页"],["Ctrl+P","切换项目"],["Ctrl+I","检视器"],["Alt+← / →","后退 / 前进"]].map(r=>`<tr><td><span class="kbd">${r[0]}</span></td><td>${r[1]}</td></tr>`).join("")}</table>`;break;
+  default:body=`<h2>${secs.find(s=>s[0]===S.ssec)[1]}</h2><div class="card t2" style="margin-top:14px;max-width:700px">${{import:"单文件大小上限、文件类型白 / 黑名单、重复处理、隐藏文件（ING-011）。长尾配置键由 config list 的 Schema 自动生成表单。",rules:"规则包列表、启用与停用、跑样例；保存前自动运行样例，样例失败不能启用（EXT-011）。随切片 8 出现。",watch:"注册长期监控的目录：写入完成才导入、忽略临时文件、源文件处置（ING-013、ING-014，M2）。"}[S.ssec]||""}</div>`;
+ }
+ return `<div class="split"><div class="subnav">${secs.map(s=>s[0]?`<button class="${S.ssec===s[0]?"on":""}" data-a="ssec" data-v="${s[0]}">${s[1]}</button>`:`<div class="grp">${s[1]}</div>`).join("")}</div><div class="page"><div class="pad">${body}</div></div></div>`;
+}
+
+/* ---------- 审计 ---------- */
+function pageAudit(){
+ const a=S.audit!=null?AUDIT[S.audit]:null;
+ return `<div class="split"><div class="col-detail"><div class="lhead" style="background:var(--bg1)"><div class="row"><h2>审计</h2><span class="grow"></span><div class="row" style="gap:4px">${[["project","当前项目"],["global","全局"],["all","全部"]].map(s=>`<button class="chip ${S.auditScope===s[0]?"on":""}" data-a="ascope" data-v="${s[0]}">${s[1]}</button>`).join("")}</div><button class="btn sm" data-a="toast" data-v="校验审计链：重算哈希链并核对检查点签名，全部 3 条链完整（LOG-002）">${i("shield")}校验审计链</button></div>
+ <div class="row" style="gap:6px;flex-wrap:wrap"><select><option>动作：全部</option><option>import</option><option>parse</option><option>reveal_secret</option></select><select><option>入口：全部</option><option>gui</option><option>cli</option><option>mcp</option></select><select><option>结果：全部</option><option>成功</option><option>失败</option></select><input placeholder="从" style="width:110px"><input placeholder="到" style="width:110px"><span class="t3">${AUDIT.length} 条</span></div></div>
+ <div class="lbody" style="background:var(--bg1)"><table class="tbl"><tr><th>时间</th><th>动作</th><th>结果</th><th>入口</th><th>对象</th></tr>${AUDIT.map((r,k)=>`<tr class="click ${S.audit===k?"on":""}" data-a="audit" data-v="${k}"><td>${r[0]}</td><td class="mono">${r[1]}</td><td>${r[2]==="成功"?r[2]:`<span style="color:var(--danger)">${r[2]}</span>`}</td><td>${r[3]}</td><td class="ell" style="max-width:300px">${esc(r[4])}</td></tr>`).join("")}</table></div></div>
+ ${a?`<aside class="col-insp on" style="position:relative;box-shadow:none"><div class="ihead"><b style="padding-left:6px" class="grow">事件详情</b><button class="ibtn" data-a="audit" data-v="">${i("x")}</button></div><div class="ibody"><div class="kv"><span class="k">时间</span><span>${a[0]}</span><span class="k">动作</span><span class="mono">${a[1]}</span><span class="k">结果</span><span>${a[2]}</span><span class="k">入口</span><span>${a[3]}</span><span class="k">对象</span><span>${esc(a[4])}</span><span class="k">补充</span><span>${esc(a[5])}</span><span class="k">客户端</span><span class="mono">工作本-01</span><span class="k">序号</span><span>31</span><span class="k">链</span><span>项目链 · 哈希完整</span></div></div></aside>`:""}</div>`;
+}
+
+/* ---------- 浮层 ---------- */
+function overlay(){
+ if(S.drag)return `<div class="dropov">松开即可导入到 ${esc(P().short)} · ${esc(P().name||"默认项目")}</div>`;
+ switch(S.ov){
+ case "projects":{
+  return `<div class="scrim" style="background:transparent" data-a="close"></div><div class="pop" style="left:10px;top:40px;width:380px;padding:8px">
+  <input id="projq" placeholder="查找项目" style="width:100%;margin-bottom:6px">
+  <div class="t3" style="font-size:11px;padding:4px 8px">最近使用</div>
+  ${PROJECTS.map(p=>`<button class="item ${S.project===p.id?"on":""}" style="width:100%;border:0;border-radius:5px;text-align:left" data-a="proj" data-v="${p.id}">${i(p.isDefault?"inbox":"building","ic")}<div class="grow"><div class="nm">${esc(p.short)}${p.name?" · "+esc(p.name):""}</div><div class="sub">${esc(p.full||"临时收的资料先放这里")}</div></div>${p.status==="archived"?`<span class="tag warn">已归档</span>`:p.isDefault?`<span class="tag">默认</span>`:""}</button>`).join("")}
+  <div style="border-top:1px solid var(--line);margin-top:6px;padding-top:6px" class="row"><button class="btn ghost" data-a="ov" data-v="newproj">${i("plus")}新建项目…</button><span class="grow"></span><button class="btn ghost" data-a="toast" data-v="管理项目：全部项目的表格，设为当前、属性、归档、导出、删除">管理项目…</button></div></div>`;
+ }
+ case "newproj":return `<div class="scrim" data-a="close"></div><div class="scrim" style="background:transparent;pointer-events:none"><div class="modal" style="pointer-events:auto"><div class="mh"><h2 class="grow">新建项目</h2><button class="ibtn" data-a="close">${i("x")}</button></div><div class="mb"><div class="form" style="grid-template-columns:110px 1fr"><label>公司全称 *</label><input id="np1" value="东岚国际机场股份有限公司"><label>公司简称 *</label><input value="东岚机场"><label>项目名称</label><input value="2027 年第一季度复测"><div class="help" style="color:var(--warn)">这家公司已有 2 个项目，项目名称不能重复</div></div><details style="margin-top:10px"><summary class="t2" style="cursor:pointer">更多属性（英文名、别名、信用代码、类型、起止时间、授权依据）</summary><div class="t3" style="padding:8px">…</div></details></div><div class="mf"><button class="btn" data-a="close">取消</button><button class="btn primary" data-a="createproj">创建并切换</button></div></div></div>`;
+ case "cmd":return palette();
+ case "dcatf":{
+  const opt=(v,nm,n)=>`<button class="item ${(S.dcat||"")===v?"on":""}" style="width:100%;border:0;border-radius:4px;padding:5px 8px;text-align:left" data-a="dcatf" data-v="${v}"><span class="grow">${nm}</span><span class="t3">${n}</span></button>`;
+  return `<div class="scrim" style="background:transparent" data-a="close"></div><div class="pop" style="left:${S.sideMini?70:198}px;top:178px;width:250px;padding:6px;max-height:70%;overflow:auto">
+  ${opt("","全部类别",134)}${opt("sug","待确认的建议",clsPending().length)}${opt("none","未分类",19)}<div style="border-top:1px solid var(--line);margin:4px 0"></div>
+  ${DCATS.map(c=>opt(c[0],esc(c[1])+(c[3]?` <span class="t3" style="font-size:11px">项目自定义</span>`:""),DCAT_N[c[0]])).join("")}
+  <div class="t3" style="font-size:11.5px;padding:6px 8px 2px">分类表由核心给出，应用与项目可以加类别（gui.md 10.12）</div></div>`;
+ }
+ case "dcatset":{
+  const c=S.cls[S.pick]||{},d=docById(S.pick);
+  return `<div class="scrim" data-a="close"></div><div class="scrim" style="background:transparent;pointer-events:none"><div class="modal" style="pointer-events:auto;width:540px"><div class="mh"><h2 class="grow">设置类别</h2><button class="ibtn" data-a="close">${i("x")}</button></div><div class="mb">
+  <div class="t2 ell" style="margin-bottom:10px">${d?esc(d.name):""}</div>
+  <div class="catgrid">${DCATS.map(k=>`<button class="${c.c===k[0]?"on":""}" data-a="setcls" data-v="${k[0]}"><b style="font-weight:500">${esc(k[1])}${k[3]?` <span class="t3" style="font-size:11px">项目自定义</span>`:""}</b><span class="t3" style="font-size:11.5px">${esc(k[2])}</span></button>`).join("")}</div>
+  <div class="row" style="margin-top:10px"><button class="btn ghost sm" data-a="setcls" data-v="">设为未分类</button><span class="grow"></span><button class="btn ghost sm" data-a="psec" data-v="dclass">${i("plus")}加一个项目类别…</button></div>
+  </div><div class="mf"><span class="t3 grow" style="font-size:12px">记为人工分类：重新分类不会覆盖；改动记入审计</span><button class="btn" data-a="close">取消</button></div></div></div>`;
+ }
+ case "import":{
+  const files=S.importFiles||[["folder","运行科共享盘导出","文件夹 · 214 个文件"],["file","值班记录 11 月.docx","212 KB"],["sheet","机房巡检表.xlsx","88 KB"]];
+  return `<div class="scrim" data-a="close"></div><div class="scrim" style="background:transparent;pointer-events:none"><div class="modal" style="pointer-events:auto;width:600px"><div class="mh"><h2 class="grow">导入到 ${esc(P().short)} · ${esc(P().name||"默认项目")}</h2><button class="ibtn" data-a="close">${i("x")}</button></div><div class="mb">
+  <div class="card" style="padding:0">${files.map(f=>`<div class="item" style="cursor:default">${i(f[0],"ic")}<span class="grow ell">${esc(f[1])}</span><span class="t3">${esc(f[2])}</span><button class="ibtn" style="width:22px;height:22px">${i("x")}</button></div>`).join("")}<div class="row" style="padding:6px 10px"><button class="btn ghost sm">${i("plus")}添加文件…</button><button class="btn ghost sm">${i("folder")}添加文件夹…</button></div></div>
+  <div class="form" style="grid-template-columns:110px 1fr;margin-top:14px"><label>来源位置</label><div><input id="src" list="srclist" value="客户运行科提供" style="width:100%"><datalist id="srclist"><option>客户运行科提供</option><option>现场采集</option><option>客户共享盘</option></datalist></div><div class="help">选填，记下资料从哪里来；可从历史里选（ING-006）</div>
+  <label>资料类别</label><div><select style="width:100%"><option>自动判断（规则与模型）</option>${DCATS.map(c=>`<option>${esc(c[1])}</option>`).join("")}</select></div><div class="help">选了一类就作为这一批的人工分类，压缩包里的文件一起继承；不确定就留“自动判断”。单个文件导入后在检视器里改（gui.md 6.17）</div>
+  <label>标签</label><div><input placeholder="选填，如“第一轮收集”“客户提供”" style="width:100%"></div>
+  <label>文件夹</label><div class="row"><label class="row" style="color:var(--t1)"><input type="checkbox" checked>包含子文件夹</label><span class="t3">深度不限</span></div>
+  <label></label><details><summary class="t2" style="cursor:pointer">更多选项</summary><div class="form" style="grid-template-columns:110px 1fr;margin-top:8px"><label>包含 / 排除</label><input placeholder="*.tmp; ~$*"><label>大小上限</label><input value="2 GB"><label>内容重复时</label><select><option>追加一条出处（缺省）</option><option>只提醒</option></select><label>OCR</label><label class="row" style="color:var(--t1)"><input type="checkbox">这次跳过 OCR</label></div></details></div>
+  </div><div class="mf"><span class="t3 grow" style="font-size:12px">导入后在沙箱里自动解析，进度见顶栏“活动”</span><button class="btn" data-a="close">取消</button><button class="btn primary" data-a="startimport">开始导入</button></div></div></div>`;
+ }
+ case "note":return `<div class="scrim" data-a="close"></div><div class="scrim" style="background:transparent;pointer-events:none"><div class="modal" style="pointer-events:auto"><div class="mh"><h2 class="grow">记一条</h2><span class="t3">${esc(P().short)} · ${esc(P().name||"默认项目")}</span><button class="ibtn" data-a="close">${i("x")}</button></div><div class="mb">
+  <textarea id="notetext" rows="6" style="width:100%" placeholder="输入或粘贴文字；从 Excel 复制的表格按表格保存"></textarea>
+  <div class="row" style="margin-top:10px"><span class="t2">种类</span><button class="chip ${S.noteKind==="raw"?"on":""}" data-a="notekind" data-v="raw">原文内容</button><button class="chip ${S.noteKind==="intel"?"on":""}" data-a="notekind" data-v="intel">情报摘记</button><span class="grow"></span><span class="t2">来源</span><input value="现场访谈" style="width:120px"></div>
+  <div class="row" style="margin-top:8px"><span class="t2">类别</span><select style="width:200px"><option>自动判断</option>${DCATS.map(c=>`<option>${esc(c[1])}</option>`).join("")}</select><span class="t3" style="font-size:12px">选填；选了就记为人工分类</span></div></div>
+  <div class="mf"><span class="t3 grow" style="font-size:12px"><span class="kbd">Ctrl Enter</span> 保存</span><button class="btn" data-a="close">取消</button><button class="btn primary" data-a="savenote">保存</button></div></div></div>`;
+ case "activity":return `<div class="scrim" style="background:transparent" data-a="close"></div><div class="pop" style="right:150px;top:40px;width:380px;padding:12px 14px">
+  <b>进行中</b>
+  ${S.job?`<div style="margin:8px 0"><div class="row"><span class="grow">${S.job.label} · ${esc(P().short)}</span><span class="t3">约剩 2 分钟</span><button class="ibtn" title="暂停">${i("pause")}</button></div><div class="bar" style="height:5px;margin-top:4px"><i style="width:${S.job.done/S.job.total*100}%;background:var(--accent)"></i></div><div class="t3" style="font-size:12px;margin-top:2px">${S.job.done} / ${S.job.total} · 沙箱 L2 · 4 个并发</div></div>`:`<div class="t3" style="margin:6px 0">没有进行中的任务</div>`}
+  <div style="margin:8px 0"><div class="row"><span class="grow">OCR · 8 张图片</span><span class="t3">排队</span></div></div>
+  <div style="margin:8px 0"><div class="row"><span class="grow">模型任务 · 实体抽取</span><span class="tag warn">等待出机授权</span></div></div>
+  <div style="border-top:1px solid var(--line);margin-top:8px;padding-top:8px"><b>刚完成</b><div class="row" style="padding:6px 0;cursor:pointer" data-a="batch" data-v="b3">${i("check")}<span class="grow">导入 · 客户运行科提供 · 导入 4、重复 1</span><span class="t3">14:02</span></div><div class="row" style="padding:6px 0;cursor:pointer" data-a="inboxgo" data-v="pw">${i("lock")}<span class="grow">解析 · 3 个文件需要口令</span><span class="link">处理</span></div></div></div>`;
+ case "docmenu":return `<div class="scrim" style="background:transparent" data-a="close"></div><div class="pop" style="right:16px;top:${S.width==="fill"?132:132}px;width:240px;padding:6px"><button class="item" style="width:100%;border:0;border-radius:4px;padding:6px 8px" data-a="askabout" data-v="doc">${i("spark","ic")}<span>问这份资料…</span></button><button class="item" style="width:100%;border:0;border-radius:4px;padding:6px 8px" data-a="pickcls" data-v="">${i("tag","ic")}<span>设置类别…</span></button>${[["refresh","重新解析"],["split","对比上一代解析结果"],["files","只看同一批"],["switch","移到项目…"],["copy","复制文件名"],["copy","复制 SHA-256"],["out","用外部程序打开…"]].map(m=>`<button class="item" style="width:100%;border:0;border-radius:4px;padding:6px 8px" data-a="${m[1].startsWith("用外部")?"sys":"toast"}" data-v="${m[1].startsWith("用外部")?"external":m[1]}">${i(m[0],"ic")}<span>${m[1]}</span></button>`).join("")}</div>`;
+ case "sys":return sysDialog(S.ovArg);
+ case "firstrun":return `<div class="scrim" style="background:var(--bg0);align-items:center"><div class="card" style="width:560px;padding:28px 32px"><h1>欢迎使用 clairmap</h1><p class="t2">资料加密保存在本机，解析在沙箱里进行，全程离线。</p>
+  <div class="card" style="background:var(--warn-bg);border-color:transparent;color:var(--warn)">${i("key")} <b>主密钥在这里</b><div class="mono" style="margin:6px 0">C:\\Users\\demo\\.clairmap\\master.key</div><div style="color:var(--t1)">这把钥匙解开你所有项目的数据。换机或硬盘损坏时，没有备份就无法恢复。建议现在备份到 U 盘或保险柜里。</div></div>
+  <div class="row" style="margin-top:18px"><span class="grow"></span><button class="btn" data-a="close">以后再说</button><button class="btn primary" data-a="close">备份主密钥…</button></div></div></div>`;
+ case "stat":return `<div class="scrim" style="background:transparent" data-a="close"></div><div class="pop" style="right:110px;top:40px;width:330px;padding:12px 14px"><b>1 项提醒</b><div class="row" style="align-items:flex-start;margin-top:8px">${i("key")}<div class="grow"><div>主密钥还没有备份</div><div class="t3" style="font-size:12px">换机或硬盘损坏时无法解密数据</div></div><button class="btn sm" data-a="gosettings" data-v="keys">去备份</button></div><div class="t3" style="font-size:12px;margin-top:10px">没有异常时这一格不显示。沙箱降级、同步暂停、自检错误也在这里。</div></div>`;
+ }
+ return "";
+}
+function sysDialog(kind){
+ const d={
+  delete:["彻底删除项目？",`将删除“东岚机场 · 离港系统评估”（ID 0193f2a1-…-7c41）：\n加密对象 1,284 个，文件 128 个，共 3.2 GB。\n\n先销毁项目密钥，之后无法解密；不设宽限期，不可恢复。`,"删除项目"],
+  archive:["归档项目？","“东岚机场 · 离港系统评估”将变为只读，拒绝一切写入。可以随时恢复。","归档"],
+  external:["用外部程序打开？","会把这份资料的明文写到临时目录，交给系统关联的程序打开；关闭后自动清理。这次操作会记入审计。","打开"],
+  mcp:["开启 MCP 服务？","开启后，连接的 MCP 客户端可以读取授权项目的数据，返回内容是明文（遮挡模式也一样）。每个客户端只能访问白名单里的项目。","开启"],
+ }[kind];
+ return `<div class="scrim" style="background:rgba(0,0,0,.35)"><div style="display:flex;flex-direction:column;align-items:center"><div class="sysdlg"><div class="st">clairmap</div><div class="sb2"><svg viewBox="0 0 24 24" width="34" height="34"><path d="M12 2l10 19H2z" fill="#f2c40f" stroke="#a88600"/><path d="M12 9v5M12 17v.5" stroke="#000" stroke-width="2"/></svg><div><div style="font-size:14px;color:#1a4c9e;margin-bottom:6px">${d[0]}</div><div style="white-space:pre-line">${d[1]}</div></div></div><div class="sf"><button class="def" data-a="sysok" data-v="${kind}">${d[2]}</button><button data-a="close">取消</button></div></div><div class="sysnote">系统对话框：由程序本体弹出，文字来自核心；页面脚本代答不了（ADR-0040）</div></div></div>`;
+}
+function palette(){
+ const items=[
+  ...PAGES.map(p=>({g:"前往",ic:p.ic,t:p.nm,a:"go",v:p.id,k:p.key?"Ctrl "+p.key:""})),
+  {g:"前往",ic:"gear",t:"应用设置",a:"go",v:"settings",k:"Ctrl ,"},
+  {g:"操作",ic:"plus",t:"导入文件…",a:"ov",v:"import",k:"Ctrl O"},{g:"操作",ic:"folder",t:"导入文件夹…",a:"ov",v:"import",k:"Ctrl Shift O"},
+  {g:"操作",ic:"pen",t:"记一条",a:"ov",v:"note",k:"Ctrl N"},{g:"操作",ic:"switch",t:"切换项目…",a:"ov",v:"projects",k:"Ctrl P"},
+  {g:"操作",ic:"plus",t:"新建项目…",a:"ov",v:"newproj"},{g:"操作",ic:"tag",t:"设置当前资料的类别…",a:"pickcls",v:""},
+  {g:"前往",ic:"eyeoff",t:"遮挡模式（应用设置 → 显示）",a:"gosettings",v:"display"},{g:"前往",ic:"tag",t:"资料分类（应用设置）",a:"gosettings",v:"dclass"},
+  {g:"操作",ic:"shield",t:"校验审计链",a:"toast",v:"全部 3 条审计链完整"},{g:"操作",ic:"term",t:"运行命令：doc reparse（由参数 Schema 生成表单）",a:"toast",v:"没有专门界面的命令，用参数定义生成表单（第 10.5 节）"},
+  ...DOCS.map(d=>({g:"资料",ic:d.ic,t:d.name,a:"opendoc",v:d.id})),
+  ...ENTS.cred.map(e=>({g:"实体",ic:"key",t:e.nm+" · "+e.sub,a:"gotoent",v:e.id})),
+ ];
+ const q=S.cmdQ.trim();
+ const res=items.filter(x=>!q||x.t.includes(q)).slice(0,14);
+ if(q)res.push({g:"问模型",ic:"spark",t:"问模型："+q,a:"askfrom",v:q});
+ if(S.cmdIdx>=res.length)S.cmdIdx=0;
+ let g=null,h="";
+ res.forEach((x,k)=>{if(x.g!==g){g=x.g;h+=`<div class="grp">${g}</div>`;}h+=`<button class="${k===S.cmdIdx?"on":""}" data-a="${x.a}" data-v="${esc(x.v)}">${i(x.ic)}<span class="grow ell">${esc(x.t)}</span>${x.k?`<span class="kbd">${x.k}</span>`:""}</button>`;});
+ S._res=res;
+ return `<div class="scrim" data-a="close"></div><div class="scrim" style="background:transparent;pointer-events:none"><div class="palette" style="pointer-events:auto"><input id="cmdq" data-i="cmdQ" value="${esc(q)}" placeholder="查找资料、实体、页面，或输入要执行的操作">
+ <div class="res">${h||`<div class="t3" style="padding:12px">没有找到。回车在资料里全文检索“${esc(q)}”</div>`}</div><div class="row t3" style="font-size:11px;padding:6px 12px;border-top:1px solid var(--line)"><span class="kbd">↑↓</span>选择<span class="kbd">Enter</span>执行<span class="kbd">Esc</span>关闭<span class="grow"></span>同一份动作注册表也生成右键菜单与快捷键</div></div></div>`;
+}
+
+/* ---------- 设计说明（每页） ---------- */
+const NOTES={
+ overview:["概览","项目的首页：现在什么样、下一步做什么",["待处理摘要放在最上面，点进去直接筛到那一类","数量卡可点，进对应页面","资料构成：按类别的条形，点一条把资料筛到那一类；右侧是未分类、待确认与敏感级别的计数（6.17）","导入在顶栏右上角，任何页面都能用；遮挡模式改到 应用设置 → 显示（用户 2026-12-07）","空项目时整页是拖放区（新建一个项目或切到“默认项目”看）","数量来自一个只读的项目统计命令（U12）"],"gui.md 6.3 · PRJ-005 · PRJ-008"],
+ docs:["资料与阅读器","列表—详情—检视器三栏；导入、记一条是动作，不占导航",["“导入”在顶栏右上角，这里不重复；遮挡模式的开关在 应用设置 → 显示","筛选条：种类、状态；“导入记录”是同一页的另一个视图，批次是筛选条件","资料分类（6.17）：每行右侧是类别，虚线加问号的是待确认的建议；筛选条里可按类别筛、按类别分组","阅读器标题旁的类别可点，打开检视器的“分类”：类别、敏感级别、标签各带来源（人工 / 规则 / 模型），“改…”打开分类选择；试试“外委单位机场VPN接入说明.mht”的建议","压缩包就地展开子文件；需要口令、失败、不支持只在不正常时标出","正文在固定外观的“资料内容”区里，资料里的文字冒充不了界面","叠加层：实体提及（底色）、规则命中（虚下划线），可分别开关","检视器：本文的实体（点一个高亮全部位置）、出处、处理记录；窗口窄于 1440 时收起，用标题栏的按钮打开","遮挡模式缺省关闭（D17），口令直接显示明文；在 应用设置 → 显示 打开后显示为圆点，点眼睛查看（记审计）。复制后 30 秒清除","试试：选“离港订座…台账.xlsx”看工作表；选“VPN 账号清单.7z”看需要口令；Ctrl+F 查“口令”"],"gui.md 6.4、6.5、6.17、8.1、8.2 · PRV-001–004 · ING-004/009 · EXT-003 · LLM-006 · U14"],
+ search:["检索","全文与结构化检索，结果带定位与上下文",["左侧按实体类型、文件类型、来源、时间筛选","结果按资料分组，片段点开在阅读器定位","跨项目检索缺省关闭，开启后只给项目与命中数"],"gui.md 6.6 · SCH-001/002 · PRJ-010 · 落地：G3"],
+ entities:["实体","按本体的 11 个大类组织；候选、确认、驳回一眼可辨",["左：大类与数量；中：列表与状态筛选；右：详情","详情按本体属性词表通用渲染，62 个类型不逐个写页面","证据一键回到原文；关系里的对象都可点","驳回后有 8 秒“撤销”（U5），不弹确认框","示例只填了“凭据与密钥”“网络与 Web 资产”"],"gui.md 6.7、10.4 · GRF-001 · ERS-005 · 落地：G4"],
+ graph:["图谱","形状表示类别，颜色只表示风险（U4）",["单击选中，右侧显示相邻与证据","双击“离港系统”展开邻居（会多出机务维修系统）","左上筛选类别与状态，虚线是候选","可保存命名视图；路径分析是 M4"],"gui.md 6.8 · GRF-005/006 · 落地：G5（渲染库待定 U11）"],
+ ask:["问答","用自然语言问项目里的事；模型只能调用只读的查询",["左：本项目的对话；右：对话。空对话给几条常用问题作起点","回答在固定外观的“模型回答”框里，结论带编号引用，点开回到原文或详情；引用由核心校验，编造的不显示为链接","“查了 N 步”展开是模型调用的查询、条件与结果数","口令：交给模型的是占位符，界面回填并按显示模式遮挡（悬停口令看说明，U15）","输入框上方：模型较小时提示；切到自托管模型（点模型名）看出机标记与“去授权”","在任何页面按 Ctrl+J 或点顶栏的 ✦ 打开问答面板，带上当前资料、实体或发现；也可在命令框输入后选“问模型：……”","没配模型时这一页只有一句说明 + 去配置模型（能力发现，U2）"],"gui.md 6.18 · LLM-007 · LLM-002 · LLM-005 · LLM-010 · MCP-002 · U15 · 落地：G6"],
+ findings:["发现","按严重度分组；评分可解释",["评分 = 严重度 × 置信度 × 资产重要性，各因子单独显示","确认、标误报（填原因）、加入报告","证据与涉及的实体都可点"],"gui.md 6.9 · GRF-002/003 · EXT-009 · 落地：G4"],
+ inbox:["待处理","所有等人决定的事集中一处（U3）",["每类一组：一句说明 + 主操作；处理完自动消失","口令：填一次试全部等待口令的文件","疑似重复：左右对比，键盘 M / N 快速审","资料分类待确认：模型把握低于阈值或与规则不一致的类别；可逐条采用、改，或整批采用","类别由注册表登记，新类别不改页面（10.9）"],"gui.md 6.10、6.17 · PRS-006 · ERS-008 · PLG-004 · LLM-002 · LLM-006"],
+ export:["报告与导出","三步向导：导出什么、范围与格式、明文与确认",["凭据是否明文与当前显示模式一致（RPT-001）","遮挡模式下勾“导出明文”会出现出机标记","每次导出都记审计（RPT-002）","“整个项目”走加密导出包（SEC-013）"],"gui.md 6.12 · RPT-001–003 · GRF-004"],
+ psettings:["项目设置","项目层的一切：属性、口令本、出机授权、成员、危险操作",["“危险操作 → 删除…”演示系统确认框：由程序本体弹出，文字来自核心","出机授权按模型配置逐个开关"],"gui.md 6.13、7.3 · PRJ-005/006 · SEC-011"],
+ settings:["应用设置","与项目无关的设置；长尾配置由 Schema 生成",["“显示”里有遮挡模式的开关（顶栏不放）","“资料分类”：自动分类用规则与模型、建议阈值、应用层分类表","“沙箱”显示实际等级与依据","“关于与自检”是 doctor 的逐项结果与修复建议","“MCP”的开关演示首次开启的明文提示"],"gui.md 6.14、10.6"],
+ audit:["审计","筛选与 CLI 的 log query 一一对应",["范围：当前项目、全局、全部","点一条看全部字段","“校验审计链”对应 log verify"],"gui.md 6.15 · LOG-002/007"],
+};
+function notesPanel(){
+ if(!S.notes)return "";
+ const n=NOTES[S.page];if(!n)return "";
+ return `<div class="notes"><div class="row"><h4 class="grow">设计说明 · ${n[0]}</h4><button data-a="notes">${i("x")}</button></div><div style="margin-bottom:6px">${n[1]}</div><ul>${n[2].map(x=>`<li>${x}</li>`).join("")}</ul><div class="refs">${n[3]}</div></div>`;
+}
+
+/* ---------- 渲染 ---------- */
+function page(){
+ const banner=archived()?`<div class="banner">${i("archive")}<span class="grow">这个项目已归档，只能查看。示意：沿用同一套示例数据。</span><button class="btn sm" data-a="toast" data-v="恢复归档：重新允许写入">恢复</button></div>`:"";
+ const map={overview:pageOverview,docs:pageDocs,search:pageSearch,entities:pageEntities,graph:pageGraph,findings:pageFindings,ask:pageAsk,inbox:pageInbox,export:pageExport,psettings:pageProjectSettings,settings:pageSettings,audit:pageAudit};
+ const blank={search:"检索",entities:"实体",graph:"图谱",findings:"发现",ask:"问答",inbox:"待处理",export:"报告与导出"};
+ const body=P().empty&&blank[S.page]?emptyPage(blank[S.page]):map[S.page]();
+ const side=S.askPanel&&S.page!=="ask"&&!P().empty?askPanel():"";
+ return `<div style="flex:1;display:flex;flex-direction:column;min-width:0">${banner}<div style="flex:1;display:flex;min-height:0">${body}${side}</div></div>`;
+}
+/* 空项目里的分析页：不沿用别的项目的数据，只说明导入后会出现什么 */
+function emptyPage(nm){
+ const say={问答:"导入并解析资料后，可以在这里用自然语言问项目里的事，回答带引用。",检索:"导入的资料解析完成后，可以在这里按词、按实体类型、按来源查找。",实体:"资料解析后抽取出的账号、口令、主机、IP 等会按大类列在这里。",图谱:"实体之间的关系会画在这里。",发现:"规则命中的风险项会按严重度列在这里。",待处理:"需要你处理的事（缺口令、解析失败、待确认的重复项等）会集中到这里。目前没有。",报告与导出:"有了发现与实体之后，可以在这里导出清单或生成报告；整个项目的导出包随时可用。"}[nm];
+ return `<div class="page"><div class="empty" style="flex:1;height:100%">${i(PAGES.find(p=>p.nm===nm).ic)}<b style="color:var(--t1);font-size:15px">${nm}</b><div style="max-width:420px">这个项目还没有资料。${say}</div><button class="btn primary" data-a="ov" data-v="import">${i("plus")}导入资料…</button></div></div>`;
+}
+function toasts(){
+ return `<div class="toasts">${S.toasts.map(t=>`<div class="toast">${i("check")}<span class="grow">${t.text}</span>${t.undo?`<span class="link" data-a="undo" data-v="${t.id}">撤销</span>`:""}${t.go?`<span class="link" data-a="${t.go[0]}" data-v="${t.go[1]}">查看</span>`:""}</div>`).join("")}</div>`;
+}
+const root=document.getElementById("root");
+function render(){
+ document.documentElement.dataset.theme=S.theme;
+ const active=document.activeElement;const fid=active&&active.id;const pos=active&&active.selectionStart;
+ root.innerHTML=protoBar()+`<div class="stage ${S.width!=="fill"?"framed":""}"><div class="app" style="${appStyle()}">${topbar()}<div class="body">${sidebar()}<main class="main">${page()}</main></div>${overlay()}${toasts()}</div></div>`+notesPanel();
+ const want=S.focus||fid;
+ if(want){const el=document.getElementById(want);if(el){el.focus();if(pos!=null&&el.setSelectionRange&&!S.focus)try{el.setSelectionRange(pos,pos)}catch(e){}}}
+ S.focus=null;
+}
+
+/* ---------- 动作 ---------- */
+const A={
+ go(v){S.page=v;S.ov=null;},
+ ov(v){S.ov=v;S.cmdQ="";S.cmdIdx=0;S.focus={cmd:"cmdq",note:"notetext",projects:"projq",newproj:"np1"}[v]||null;},
+ close(){S.ov=null;S.importFiles=null;},
+ proj(v){S.project=v;S.ov=null;S.page="overview";S.doc=P().empty?null:"d2";S.batch=null;S.hl=null;S.find=false;},
+ createproj(){const id="pn"+(++S.created);PROJECTS.splice(2,0,{id,short:"东岚机场",name:"2027 年第一季度复测",full:"东岚国际机场股份有限公司",type:"渗透测试",status:"active",empty:true});A.proj(id);toast("已创建项目并切换");},
+ mask(){S.mask=!S.mask;S.revealed={};S.ov=null;toast(S.mask?"已开启遮挡模式（记入审计）":"已关闭遮挡模式（记入审计）");},
+ reveal(v){S.revealed[v]=!S.revealed[v];if(S.revealed[v])toast("已显示明文，记入审计");},
+ copy(){toast("已复制，30 秒后清除（不进剪贴板历史与云剪贴板）");},
+ stages(){S.stages=!S.stages;},notes(){S.notes=!S.notes;},theme(v){S.theme=v;},width(v){S.width=v;},
+ firstrun(){S.ov="firstrun";},
+ simdrop(){S.drag=true;render();setTimeout(()=>{S.drag=false;S.ov="import";render();},900);return false;},
+ mini(){S.sideMini=!S.sideMini;},
+ stat(){S.ov="stat";},
+ gosettings(v){S.page="settings";S.ssec=v;S.ov=null;},
+ doc(v){S.doc=v||null;S.hl=null;S.sheet=0;},
+ opendoc(v){S.page="docs";S.doc=v;S.ov=null;S.docView="docs";S.batch=null;if(CHILDREN[v])S.open[CHILDREN[v].parent]=true;},
+ expand(v,el,e){e.stopPropagation();S.open[v]=!S.open[v];},
+ docfilter(v){S.docFilter=v;},docview(v){S.page="docs";S.docView=v;},
+ batch(v){S.page="docs";S.batch=v||null;S.docView="docs";S.ov=null;S.docFilter="all";},
+ clearfilter(){S.batch=null;S.docFilter="all";S.nameQ="";S.dcat=null;},
+ layer(v){S.layers[v]=!S.layers[v];},
+ find(){S.find=!S.find;if(S.find){S.focus="findq";if(!S.findQ)S.findQ="口令";}},
+ insp(){const app=document.querySelector(".app");const wide=app&&app.clientWidth>=1440;const shown=S.insp==="on"||(S.insp==="auto"&&wide);S.insp=shown?"off":"on";},inspclose(){S.insp="off";},
+ insptab(v){S.inspTab=v;if(S.insp==="off")S.insp="on";},
+ hl(v){S.hl=S.hl===v?null:v;S.inspTab="ents";},
+ sheet(v){S.sheet=+v;if(+v===2)toast("“历史口令”工作表被设为深度隐藏，已生成一条发现");},
+ pwsubmit(){S.pwDone=true;S.ov=null;toast("已加入口令本：2 个文件解出，正在重新解析");},
+ cat(v){S.cat=v;S.ent=(ENTS[v]||[])[0]?.id||null;},
+ ent(v){S.ent=v||null;},entst(v){S.entSt=v;},
+ entok(){S.entState[S.ent]="ok";toast("已确认");},
+ entrej(){const id=S.ent,prev=entSt([...ENTS.cred,...ENTS.net].find(x=>x.id===id));S.entState[id]="rej";S._undo={id,prev};toast("已驳回 1 个实体",{undo:true});},
+ undo(){if(S._undo){if(S._undo.fn)S._undo.fn();else S.entState[S._undo.id]=S._undo.prev;S._undo=null;}S.toasts=[];toast("已撤销");},
+ clstab(){S.inspTab="cls";S.insp="on";},
+ dcatf(v){S.dcat=v||null;S.ov=null;S.docView="docs";},
+ dcatgo(v){S.page="docs";S.docView="docs";S.batch=null;S.dcat=v||null;},
+ dgroup(){S.dgroup=!S.dgroup;},
+ pickcls(v){S.pick=v||S.doc;if(!S.pick){toast("先选一份资料");return;}S.ov="dcatset";},
+ setcls(v){const id=S.pick,prev=JSON.parse(JSON.stringify(S.cls[id]||{tags:[]}));const c=S.cls[id]=Object.assign(S.cls[id]||{tags:[]},{c:v||null,s:"human",via:"检视器",sug:false,conflict:false,why:v?"":"人工设为未分类"});c.hist=[...(c.hist||[]),"刚才 · 检视器 · "+(v?`改为“${dcName(v)}”`:"设为未分类")];S._undo={fn:()=>{S.cls[id]=prev;}};S.ov=null;toast(v?`已设为“${dcName(v)}”（人工），重新分类不会覆盖`:"已设为未分类（人工）",{undo:true});},
+ adopt(v){const id=v||S.doc,prev=JSON.parse(JSON.stringify(S.cls[id]));const c=S.cls[id];Object.assign(c,{sug:false,conflict:false,s:"human",via:"采用建议"});c.hist=[...(c.hist||[]),`刚才 · 采用建议“${dcName(c.c)}”`];S._undo={fn:()=>{S.cls[id]=prev;}};toast(`已采用“${dcName(c.c)}”，记为人工`,{undo:true});},
+ adoptall(){const prev=JSON.parse(JSON.stringify(S.cls));const n=clsPending().length;for(const id of clsPending())Object.assign(S.cls[id],{sug:false,conflict:false,s:"human",via:"采用建议（整批）"});S._undo={fn:()=>{S.cls=prev;}};toast(`已采用 ${n} 条建议，记为人工`,{undo:true});},
+ gotoent(v){S.page="entities";S.cat="cred";S.ent=v;S.ov=null;},
+ finding(v){S.finding=v||null;},fst(v){S.findSt[S.finding]=v;toast(v==="误报"?"已标为误报（记入规则的误报统计）":"已确认");},
+ gotofinding(v){S.page="findings";S.finding=v;},
+ inbox(v){S.inbox[v]=!S.inbox[v];},
+ inboxgo(v){S.page="inbox";S.inbox={[v]:true};S.ov=null;},
+ dup(v){S.dupIdx++;toast(v==="m"?"已合并，可在实体详情里拆分":v==="n"?"已记为不是同一个，不再推荐":"已跳过",v==="m"?{undo:true}:null);},
+ mapok(){S.mapDone=true;toast("已保存为映射模板");},
+ gsel(v){S.g.sel=v||null;},
+ gcat(v){S.g.cats[v]=!S.g.cats[v];},
+ glayout(v){S.g.layout=v;toast({force:"力导向布局",tree:"分层布局",cluster:"按大类分簇"}[v]);},
+ gexpand(){S.g.expanded=true;toast("已展开邻居：+2 个节点");},
+ exkind(v){S.ex.kind=v;},exstep(v){S.ex.step=+v;},exfmt(v){S.ex.fmt=v;},explain(){S.ex.plain=!S.ex.plain;},
+ exdo(){toast("已导出“发现清单.xlsx”，记入审计",{go:["toast","在文件夹中显示"]});S.ex.step=1;},
+ psec(v){S.page="psettings";S.psec=v;S.ov=null;},ssec(v){S.ssec=v;},
+ sys(v){S.ovArg=v;S.ov="sys";},
+ sysok(v){S.ov=null;toast({delete:"示意：确认后执行核心给出的确认参数（对象固定为确认时解析出的那个）",archive:"已归档（示意）",external:"已用外部程序打开，关闭后清理临时文件",mcp:"已开启 MCP 服务"}[v]);},
+ audit(v){S.audit=v===""?null:+v;},ascope(v){S.auditScope=v;},
+ notekind(v){S.noteKind=v;},
+ savenote(){S.ov=null;toast("已保存随手记，正在解析",{go:["opendoc","d7"]});},
+ startimport(){S.ov=null;S.importFiles=null;S.job={label:"导入",done:0,total:216};render();
+  const t=setInterval(()=>{S.job.done=Math.min(S.job.total,S.job.done+27);if(S.job.done>=S.job.total){clearInterval(t);S.job={label:"解析",done:34,total:120};toast("导入完成：新增 197，重复 18，失败 1",{go:["batch","b3"]});}render();},350);return false;},
+ toast(v){S.ov=null;toast(v);},
+ /* 问答（gui.md 6.18） */
+ askpanel(){if(S.page==="ask"){S.focus="askq";return;}if(S.askPanel){S.askPanel=false;return;}S.askPanel=true;S.conv=null;S.draftCtx=curCtx();S.focus="askq";},
+ askabout(){S.ov=null;S.conv=null;S.draftCtx=curCtx();if(S.page!=="ask")S.askPanel=true;S.focus="askq";},
+ askclose(){S.askPanel=false;},
+ askexpand(){S.askPanel=false;S.page="ask";S.askNew=!S.conv;S.focus="askq";},
+ askpanelnew(){S.conv=null;S.draftCtx=curCtx();S.focus="askq";},
+ newconv(){S.conv=null;S.draftCtx=null;S.askNew=true;S.focus="askq";},
+ conv(v){S.conv=v;},
+ convback(){S.conv=null;S.askNew=false;S.draftCtx=null;},
+ ctxclear(){S.draftCtx=null;},
+ askmodel(){S.askModel=S.askModel==="local"?"remote":"local";},
+ asksteps(v){S.askSteps[v]=!S.askSteps[v];},
+ askstart(v){S.askQ=v;return A.asksend();},
+ askfrom(v){S.ov=null;S.conv=null;S.draftCtx=curCtx();if(S.page!=="ask")S.askPanel=true;S.askQ=v;return A.asksend();},
+ asksend(){
+  const q=S.askQ.trim();
+  if(!q){toast("先输入问题");return;}
+  if(S.askModel==="remote"){toast("本项目还没有授权发送给 qwen-32b：先在 项目设置 → 出机授权 打开，或换回本机模型（LLM-002）",{go:["psec","egress"]});return;}
+  let cv=S.convs.find(c=>c.id===S.conv);
+  if(!cv){cv={id:"c"+(S.convs.length+1)+"n",t:q.length>18?q.slice(0,18)+"…":q,time:"刚刚",ctx:S.draftCtx};S.convs.unshift(cv);S.conv=cv.id;S.draftCtx=null;}
+  const ms=S.askMsgs[cv.id]=S.askMsgs[cv.id]||[];
+  const m={a:"pending",q,ctx:cv.ctx};
+  ms.push({q},m);S.askQ="";S.focus="askq";render();
+  setTimeout(()=>{m.a=pickAns(q,cv.ctx);render();const el=document.querySelector(".chat");if(el)el.scrollTop=el.scrollHeight;},1100);
+  const el=document.querySelector(".chat");if(el)el.scrollTop=el.scrollHeight;
+  return false;
+ },
+};
+document.addEventListener("click",e=>{
+ const el=e.target.closest("[data-a]");if(!el)return;
+ if(el.tagName==="INPUT"&&el.type!=="checkbox")return;
+ const f=A[el.dataset.a];if(!f)return;
+ if(el.tagName==="INPUT"&&el.type==="checkbox"){/* 勾选框保留浏览器的勾选，同步状态 */}
+ const r=f(el.dataset.v,el,e);if(r!==false)render();
+});
+document.addEventListener("dblclick",e=>{const g=e.target.closest(".gnode");if(g&&g.dataset.v==="g5"){A.gexpand();render();}});
+document.addEventListener("input",e=>{const k=e.target.dataset&&e.target.dataset.i;if(!k)return;S[k]=e.target.value;if(k==="cmdQ")S.cmdIdx=0;render();});
+document.addEventListener("keydown",e=>{
+ const c=e.ctrlKey||e.metaKey;
+ if(e.key==="Escape"){if(S.ov){S.ov=null;render();}else if(S.find){S.find=false;render();}return;}
+ if(S.ov==="cmd"){const res=S._res||[];
+  if(e.key==="ArrowDown"){S.cmdIdx=Math.min(res.length-1,S.cmdIdx+1);render();e.preventDefault();return;}
+  if(e.key==="ArrowUp"){S.cmdIdx=Math.max(0,S.cmdIdx-1);render();e.preventDefault();return;}
+  if(e.key==="Enter"){const x=res[S.cmdIdx];if(x){S.ov=null;const r=A[x.a](x.v);if(r!==false)render();}else{S.ov=null;S.page="search";S.q=S.cmdQ;render();}e.preventDefault();return;}
+ }
+ if(S.ov==="note"&&c&&e.key==="Enter"){A.savenote();render();return;}
+ if(e.target&&e.target.id==="askq"&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(A.asksend()!==false)render();return;}
+ if(!c)return;
+ const k=e.key.toLowerCase();
+ const go={1:"overview",2:"docs",3:"search",4:"entities",5:"graph",6:"findings",7:"inbox"};
+ if(k==="k"){A.ov("cmd");}else if(k==="n"){A.ov("note");}else if(k==="o"){A.ov("import");}else if(k==="p"){A.ov("projects");}
+ else if(k==="j"){A.askpanel();}else if(k==="i"){A.insp();}else if(k===","){A.go("settings");}else if(k==="f"&&!e.shiftKey&&S.page==="docs"){A.find();}else if(k==="f"&&e.shiftKey){A.go("search");S.focus="q";}
+ else if(go[k]){A.go(go[k]);}else return;
+ e.preventDefault();render();
+});
+let dragDepth=0;
+window.addEventListener("dragenter",e=>{e.preventDefault();dragDepth++;if(!S.drag){S.drag=true;render();}});
+window.addEventListener("dragover",e=>e.preventDefault());
+window.addEventListener("dragleave",()=>{dragDepth--;if(dragDepth<=0){dragDepth=0;S.drag=false;render();}});
+window.addEventListener("drop",e=>{e.preventDefault();dragDepth=0;S.drag=false;const fs=[...(e.dataTransfer.files||[])].map(f=>["file",f.name,f.size?Math.max(1,Math.round(f.size/1024))+" KB":"文件夹"]);S.importFiles=fs.length?fs:null;S.ov="import";render();});
+/* 地址栏 # 后的参数可直接打开某一页，便于分享与截图：#page=entities&w=1366&theme=dark&ov=cmd */
+(function(){
+ const h=new URLSearchParams(location.hash.slice(1));
+ if(h.get("proj")&&PROJECTS.some(p=>p.id===h.get("proj"))){S.project=h.get("proj");if(P().empty)S.doc=null;}
+ for(const k of ["page","doc","width","theme","ssec","psec","ent","finding","cat"]){if(h.get(k))S[k]=h.get(k);}
+ if(h.get("w"))S.width=h.get("w");
+ if(h.get("ov"))S.ov=h.get("ov");
+ if(h.get("sys")){S.ov="sys";S.ovArg=h.get("sys");}
+ if(h.get("notes")==="0")S.notes=false;
+ if(h.get("find")){S.find=true;S.findQ=h.get("find");}
+ if(h.get("insp"))S.insp=h.get("insp");
+ if(h.get("open"))S.inbox=Object.fromEntries(h.get("open").split(",").map(x=>[x,true]));
+ if(h.get("stages"))S.stages=true;
+ if(h.get("g")==="1")S.g.expanded=true;
+ if(h.get("itab")){S.inspTab=h.get("itab");if(!h.get("insp"))S.insp="on";}
+ if(h.get("dcat"))S.dcat=h.get("dcat");
+ if(h.get("mask")==="1")S.mask=true;
+ if(h.get("group")==="1")S.dgroup=true;
+ if(h.get("pick")){S.pick=h.get("pick");S.ov="dcatset";}
+ if(h.has("conv"))S.conv=h.get("conv")||null;
+ if(h.get("model")==="remote")S.askModel="remote";
+ if(h.get("steps"))h.get("steps").split(",").forEach(k=>S.askSteps[k]=true);
+ if(h.get("ask")){S.askPanel=true;S.conv=null;S.draftCtx=curCtx();if(h.get("ask")!=="1"){S.askQ=h.get("ask");S._autoask=true;}}
+})();
+render();
+if(S._autoask){S._autoask=false;A.asksend();}
+</script>
+</body>
+</html>

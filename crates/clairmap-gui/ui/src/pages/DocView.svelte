@@ -1,0 +1,596 @@
+<script lang="ts">
+  // 文档预览（PRV-001、PRV-002）：把解析出来的内容块排给人看。两种视图共用同一份内容：
+  // - 阅读视图（缺省，用户 2026-12-06 选定）：按文档的样子排版——标题分级、段落成段、页与幻灯片成卡片、工作表用底部标签切换，
+  //   旁边有目录，Ctrl+F 在本文档里查找；
+  // - 结构视图：逐块列出类型与位置，和命令行 doc show 一致。
+  // 所有文字都经 SafeText 以文本节点显示；原文件不在界面里打开，图片与外部资源一概不加载。
+  // 内容分批读取：先读一小批尽快显示，其余在后台接着读，读到上限为止。
+  import { onDestroy, tick } from "svelte";
+  import type { ContentBlock, DocDetail } from "../lib/commands";
+  import ErrorBox from "../lib/components/ErrorBox.svelte";
+  import ReadingBlock from "../lib/components/ReadingBlock.svelte";
+  import ReadingTable from "../lib/components/ReadingTable.svelte";
+  import SafeText from "../lib/components/SafeText.svelte";
+  import StructureView from "../lib/components/StructureView.svelte";
+  import { layout, type GroupKey } from "../lib/doc-layout";
+  import { bytesText, timeText } from "../lib/format";
+  import { label, t } from "../lib/i18n";
+  import {
+    FIND_MAX_HITS,
+    findHits,
+    hasVisibleItems,
+    sheetHidden,
+    outline,
+    present,
+    sectionsOfSheet,
+    sections,
+    sheetNames,
+    type FindHit,
+    type OutlineEntry,
+  } from "../lib/reading";
+  import { call, currentRules, navigate, withProject, type Route } from "../lib/state.svelte";
+
+  let { id, back }: { id: string; back: Route } = $props();
+
+  /** 第一批读多少块（尽快显示），之后每批多少块，一次最多读到多少块（再多要用户点“继续加载”）。 */
+  const FIRST = 200;
+  const CHUNK = 1000;
+  const CAP_STEP = 20000;
+
+  let detail = $state<DocDetail | null>(null);
+  let blocks = $state.raw<ContentBlock[]>([]);
+  let total = $state(0);
+  let generation = 0;
+  let cap = $state(CAP_STEP);
+  let error = $state<{ code: string; message: string; hint?: string } | null>(null);
+  let loading = $state(false);
+  let loadingMore = $state(false);
+  let alive = true;
+
+  let view = $state<"reading" | "structure">("reading");
+  let showOutline = $state(true);
+  let activeSheet = $state<string | null>(null);
+
+  let findOpen = $state(false);
+  let query = $state("");
+  let applied = $state("");
+  let current = $state(-1);
+  let findInput = $state<HTMLInputElement | null>(null);
+  let content = $state<HTMLElement | null>(null);
+  let root = $state<HTMLElement | null>(null);
+  let showInfo = $state(false);
+  let showProps = $state(false);
+  let findTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const self = $derived<Route>({ page: "doc", id, back });
+  // 文档的解析状态（待解析、已解析、失败……）；parse.state 说的是这一代结果是不是最新的，是另一回事。
+  // doc.show 的 document 不一定带 parse_status（那是 doc.list 算出来的）；没有时用最新一代的任务状态，两者的取值与文案各是一套。
+  const status = $derived(detail?.document.parse_status ?? detail?.parse?.task_state ?? "none");
+  const statusText = $derived(
+    detail?.document.parse_status
+      ? label("parse.state", detail.document.parse_status)
+      : detail?.parse
+        ? label("task", detail.parse.task_state)
+        : label("parse.state", "none"),
+  );
+
+  const allSections = $derived(sections(blocks));
+  // Markdown 文档的段落块按 Markdown 排（标题、列表、代码、表格），其余格式照块的类型排
+  const markdown = $derived(detail?.parse?.detected === "md");
+  const readingSections = $derived(present(allSections, { markdown }));
+  const items = $derived(view === "structure" ? layout(blocks) : []);
+  const sheets = $derived(sheetNames(allSections));
+  const sheet = $derived(
+    activeSheet !== null && sheets.includes(activeSheet) ? activeSheet : (sheets[0] ?? null),
+  );
+  // 文档开头的属性（作者、创建时间……）不占正文，收在标题下“文档属性”里：
+  // - 开头连续的属性块（收成 props 的那一组）；
+  // - 后面还有页、工作表、幻灯片时，它们之前全是属性与键值的那一段也算（文档级的信息，如 OFD 的入口）。
+  //   没有分组的文档（配置文件等）里键值就是正文，不挪。
+  const leadProps = $derived.by((): { blocks: ContentBlock[]; drop: number } | null => {
+    const first = readingSections[0];
+    if (first === undefined || hasGroup(first.key)) {
+      return null;
+    }
+    const infoOnly =
+      readingSections.length > 1 &&
+      first.items.every(
+        (item) =>
+          item.type === "props" ||
+          (item.type === "block" && (item.block.kind.type === "metadata" || item.block.kind.type === "key_value")),
+      );
+    if (infoOnly) {
+      return {
+        blocks: first.items.flatMap((item) =>
+          item.type === "props" ? item.blocks : item.type === "block" ? [item.block] : [],
+        ),
+        drop: first.items.length,
+      };
+    }
+    const item = first.items[0];
+    return item?.type === "props" ? { blocks: item.blocks, drop: 1 } : null;
+  });
+  const bodySections = $derived(
+    leadProps === null
+      ? readingSections
+      : readingSections.map((section, position) =>
+          position === 0 ? { ...section, items: section.items.slice(leadProps.drop) } : section,
+        ),
+  );
+  const shown = $derived(sectionsOfSheet(bodySections, sheet).filter(hasVisibleItems));
+  // 隐藏的工作表在标签上标出来（工作表标记或表格带 hidden）
+  const hiddenSheets = $derived(sheetHidden(blocks));
+  const toc = $derived(outline(readingSections));
+  const outlineVisible = $derived(view === "reading" && showOutline && toc.length >= 2);
+  const find = $derived(findOpen ? applied : "");
+  // 查找按当前视图显示的文字数：结构视图逐块原样，阅读视图按排好的样子
+  const hits = $derived<FindHit[]>(
+    find === ""
+      ? []
+      : findHits(
+          view === "structure" ? present(allSections, { raw: true }) : readingSections,
+          find,
+          currentRules().content,
+        ),
+  );
+  const capped = $derived(!loadingMore && blocks.length < total && blocks.length >= cap);
+
+  function hasGroup(key: GroupKey): boolean {
+    return key.member !== null || key.sheet !== null || key.slide !== null || key.page !== null;
+  }
+
+  async function loadFirst(): Promise<void> {
+    loading = true;
+    const outcome = await call<DocDetail>(
+      "doc.show",
+      withProject({ document: id, content: true, limit: FIRST, offset: 0 }),
+    );
+    if (!alive) {
+      return;
+    }
+    if (outcome.data) {
+      detail = outcome.data;
+      blocks = outcome.data.content?.blocks ?? [];
+      total = outcome.data.content?.page.total ?? 0;
+      generation = outcome.data.content?.generation ?? 0;
+    }
+    error = outcome.ok ? null : (outcome.error ?? null);
+    loading = false;
+    void loadRest();
+  }
+
+  /** 后台接着读，直到读完或到上限。中途解析结果换了一代（重新解析过），就从头再读。 */
+  async function loadRest(): Promise<void> {
+    if (loadingMore) {
+      return;
+    }
+    loadingMore = true;
+    while (alive && blocks.length < total && blocks.length < cap) {
+      const outcome = await call<DocDetail>(
+        "doc.show",
+        withProject({
+          document: id,
+          content: true,
+          limit: Math.min(CHUNK, cap - blocks.length),
+          offset: blocks.length,
+        }),
+      );
+      if (!alive) {
+        return;
+      }
+      const page = outcome.data?.content;
+      if (!outcome.ok || !page) {
+        error = outcome.error ?? null;
+        break;
+      }
+      if (page.generation !== generation) {
+        detail = outcome.data ?? detail;
+        generation = page.generation;
+        total = page.page.total;
+        blocks = [];
+        continue;
+      }
+      if (page.blocks.length === 0) {
+        break;
+      }
+      blocks = [...blocks, ...page.blocks];
+      total = page.page.total;
+    }
+    loadingMore = false;
+  }
+
+  function loadMore(): void {
+    cap += CAP_STEP;
+    void loadRest();
+  }
+
+  function setView(next: "reading" | "structure"): void {
+    view = next;
+    if (find !== "") {
+      void tick().then(() => goTo(Math.max(current, 0)));
+    }
+  }
+
+  async function openFind(): Promise<void> {
+    findOpen = true;
+    await tick();
+    findInput?.focus();
+    findInput?.select();
+  }
+
+  function closeFind(): void {
+    findOpen = false;
+    current = -1;
+  }
+
+  /** 输入停顿一下再找，免得每敲一个字就把整篇重排一遍。 */
+  function onQueryInput(): void {
+    if (findTimer !== null) {
+      clearTimeout(findTimer);
+    }
+    findTimer = setTimeout(() => {
+      findTimer = null;
+      void applyQuery();
+    }, 200);
+  }
+
+  async function applyQuery(): Promise<void> {
+    if (findTimer !== null) {
+      clearTimeout(findTimer);
+      findTimer = null;
+    }
+    if (applied === query) {
+      return;
+    }
+    applied = query;
+    current = -1;
+    await tick();
+    if (hits.length > 0) {
+      await goTo(0);
+    }
+  }
+
+  /** 跳到第 index 处匹配：需要时先切到它所在的工作表，再滚过去并标成“当前”。 */
+  async function goTo(index: number): Promise<void> {
+    if (hits.length === 0) {
+      current = -1;
+      return;
+    }
+    current = ((index % hits.length) + hits.length) % hits.length;
+    const hit = hits[current];
+    if (hit === undefined) {
+      return;
+    }
+    const section = allSections[hit.section];
+    if (view === "reading" && section && section.key.sheet !== null && section.key.sheet !== sheet) {
+      activeSheet = section.key.sheet;
+    }
+    await tick();
+    for (const mark of root?.querySelectorAll("mark.find.current") ?? []) {
+      mark.classList.remove("current");
+    }
+    // 标题下的“文档属性”也在查找范围里（排在正文之前），所以在整页里找
+    const host = root?.querySelector(`[data-block="${CSS.escape(hit.block)}"]`);
+    const mark = host?.querySelectorAll("mark.find")[hit.occurrence];
+    if (mark) {
+      mark.classList.add("current");
+      mark.closest("td, th")?.classList.add("expanded");
+      // 收起的属性里的匹配：先展开
+      const folded = mark.closest("details");
+      if (folded instanceof HTMLDetailsElement) {
+        folded.open = true;
+      }
+      if (mark.closest("[data-panel='props']") !== null && !showProps) {
+        showProps = true;
+        await tick();
+      }
+      mark.scrollIntoView({ block: "center" });
+    }
+  }
+
+  async function step(delta: number): Promise<void> {
+    if (applied !== query) {
+      await applyQuery();
+      return;
+    }
+    await goTo(current < 0 ? (delta > 0 ? 0 : -1) : current + delta);
+  }
+
+  function onFindKey(event: KeyboardEvent): void {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void step(event.shiftKey ? -1 : 1);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      closeFind();
+    }
+  }
+
+  function onWindowKey(event: KeyboardEvent): void {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+      event.preventDefault();
+      void openFind();
+    } else if (event.key === "F3") {
+      event.preventDefault();
+      if (!findOpen) {
+        void openFind();
+      } else {
+        void step(event.shiftKey ? -1 : 1);
+      }
+    } else if (event.key === "Escape" && findOpen) {
+      closeFind();
+    }
+  }
+
+  async function jump(entry: OutlineEntry): Promise<void> {
+    const section = allSections[entry.section];
+    if (section && section.key.sheet !== null && section.key.sheet !== sheet) {
+      activeSheet = section.key.sheet;
+      await tick();
+    }
+    const host =
+      entry.block !== null
+        ? content?.querySelector(`[data-block="${CSS.escape(entry.block)}"]`)
+        : content?.querySelector(`[data-section="${entry.section}"]`);
+    const target = entry.part !== null ? (host?.querySelector(`[data-md-heading="${entry.part}"]`) ?? host) : host;
+    target?.scrollIntoView({ block: "start" });
+  }
+
+  function findText(): string {
+    if (hits.length === 0) {
+      return t("doc.find.none");
+    }
+    const key = hits.length >= FIND_MAX_HITS ? "doc.find.many" : "doc.find.count";
+    return t(key, { current: current + 1, total: hits.length });
+  }
+
+  onDestroy(() => {
+    alive = false;
+    if (findTimer !== null) {
+      clearTimeout(findTimer);
+    }
+  });
+
+  void loadFirst();
+</script>
+
+<svelte:window onkeydown={onWindowKey} />
+
+<div class="doc-toolbar">
+  <button type="button" onclick={() => navigate(back)}>{t("doc.back")}</button>
+  {#if detail?.content}
+    <div class="seg" role="group" title={t("doc.view.title")}>
+      <button type="button" class:active={view === "reading"} onclick={() => setView("reading")}>
+        {t("doc.view.reading")}
+      </button>
+      <button type="button" class:active={view === "structure"} onclick={() => setView("structure")}>
+        {t("doc.view.structure")}
+      </button>
+    </div>
+    {#if view === "reading" && toc.length >= 2}
+      <button
+        type="button"
+        class:active={showOutline}
+        title={t("doc.outline.title")}
+        onclick={() => (showOutline = !showOutline)}
+      >
+        {t("doc.outline")}
+      </button>
+    {/if}
+    <button type="button" title={t("doc.find.title")} onclick={openFind}>{t("doc.find")}</button>
+  {/if}
+  <span class="spacer"></span>
+  {#if loadingMore}
+    <span class="muted">{t("doc.loading.more", { loaded: blocks.length, total })}</span>
+  {/if}
+</div>
+<ErrorBox {error} />
+
+{#if detail}
+  <div class="doc-page" bind:this={root}>
+  <h1 class="doc-title"><SafeText value={detail.document.first_file_name ?? detail.document.document_id} /></h1>
+  <div class="doc-meta">
+    <span>{bytesText(detail.document.size)}</span>
+    <span class="muted">·</span>
+    <span><SafeText value={timeText(detail.document.created_at)} /></span>
+    {#if detail.document.first_source}
+      <span class="muted">·</span>
+      <span class="doc-source"><SafeText value={detail.document.first_source} /></span>
+    {/if}
+    <span class={`tag state-${status}`}>{statusText}</span>
+    {#if detail.parse?.state === "superseded"}<span class="tag">{t("doc.superseded")}</span>{/if}
+    {#if detail.parse?.failure_reason}<span>{label("reason", detail.parse.failure_reason)}</span>{/if}
+    {#each detail.parse?.quality ?? [] as flag}<span class="tag warn-tag">{label("quality", flag)}</span>{/each}
+  </div>
+  {#if detail.location}
+    <div class="doc-meta">
+      <span class="muted">{t("doc.location")}</span>
+      {#each detail.location.containers as container}
+        <button
+          type="button"
+          class="link"
+          onclick={() => navigate({ page: "doc", id: container.document_id, back: self })}
+        >
+          <SafeText value={container.name} />
+        </button>
+        <span class="muted">›</span>
+      {/each}
+      <SafeText value={detail.location.member_name} />
+    </div>
+  {/if}
+  {#if detail.parse?.members}
+    <div class="doc-meta">
+      <span class="muted">{t("doc.members")}</span>
+      {t("doc.members.counts", {
+        listed: detail.parse.members.listed,
+        published: detail.parse.members.published,
+      })}
+      <button type="button" class="link" onclick={() => navigate({ page: "docs", parent: id })}>
+        {t("doc.members.open")}
+      </button>
+    </div>
+  {/if}
+  <!-- 文件信息与文档属性默认收起；面板一直在页面里（只是不显示），查找才能数到属性里的匹配 -->
+  <div class="doc-toggles">
+    <button
+      type="button"
+      class="disclosure"
+      class:open={showInfo}
+      aria-expanded={showInfo}
+      onclick={() => (showInfo = !showInfo)}
+    >
+      {t("doc.info")}
+    </button>
+    {#if leadProps !== null && view === "reading"}
+      <button
+        type="button"
+        class="disclosure"
+        class:open={showProps}
+        aria-expanded={showProps}
+        onclick={() => (showProps = !showProps)}
+      >
+        {t("doc.props", { count: leadProps.blocks.length })}
+      </button>
+    {/if}
+  </div>
+  <div class="doc-panel" class:open={showInfo}>
+    <dl class="facts">
+      <dt>{t("doc.id")}</dt>
+      <dd><code>{detail.document.document_id}</code></dd>
+      <dt>{t("doc.sha256")}</dt>
+      <dd><code>{detail.document.sha256}</code></dd>
+      {#if detail.parse && (detail.parse.detected || detail.parse.parser_id)}
+        <dt>{t("doc.format")}</dt>
+        <dd>
+          <SafeText value={detail.parse.detected ?? ""} />
+          {#if detail.parse.encoding}<span class="muted"><SafeText value={detail.parse.encoding} /></span>{/if}
+          {#if detail.parse.parser_id}
+            <span class="muted"><SafeText value={detail.parse.parser_id} /></span>
+          {/if}
+          {#if detail.parse.parser_version}
+            <span class="muted"><SafeText value={detail.parse.parser_version} /></span>
+          {/if}
+        </dd>
+      {/if}
+    </dl>
+  </div>
+  {#if leadProps !== null && view === "reading"}
+    <div class="doc-panel props-panel" class:open={showProps} data-panel="props">
+      {#each leadProps.blocks as block}<ReadingBlock {block} {find} />{/each}
+    </div>
+  {/if}
+
+  {#if detail.content}
+    {#if findOpen}
+      <div class="find-bar" role="search">
+        <input
+          type="search"
+          placeholder={t("doc.find.placeholder")}
+          bind:value={query}
+          bind:this={findInput}
+          oninput={onQueryInput}
+          onkeydown={onFindKey}
+        />
+        <span class="find-count">{find === "" ? "" : findText()}</span>
+        <button type="button" disabled={hits.length === 0} onclick={() => step(-1)}>{t("doc.find.prev")}</button>
+        <button type="button" disabled={hits.length === 0} onclick={() => step(1)}>{t("doc.find.next")}</button>
+        <button type="button" onclick={closeFind}>{t("doc.find.close")}</button>
+        {#if loadingMore}<span class="muted">{t("doc.find.partial")}</span>{/if}
+      </div>
+    {/if}
+
+    {#if view === "reading" && sheets.length > 0}
+      <div class="sheet-tabs" role="tablist" aria-label={t("doc.sheets")}>
+        {#each sheets as name}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={name === sheet}
+            class:active={name === sheet}
+            onclick={() => (activeSheet = name)}
+          >
+            <SafeText value={name} />
+            {#if hiddenSheets.has(name)}<span class="tab-hidden">{label("hidden", hiddenSheets.get(name))}</span>{/if}
+          </button>
+        {/each}
+      </div>
+    {/if}
+    <div class="doc-body" class:with-outline={outlineVisible} class:with-find={findOpen}>
+      {#if outlineVisible}
+        <nav class="r-outline" aria-label={t("doc.outline")}>
+          {#each toc as entry}
+            <button type="button" class={`toc-item depth-${Math.min(entry.depth, 6)}`} onclick={() => jump(entry)}>
+              {#if entry.kind === "page"}
+                {t("doc.outline.page", { number: entry.number ?? 0 })}
+              {:else if entry.kind === "slide"}
+                {t("doc.outline.slide", { number: entry.number ?? 0 })}
+              {:else}
+                <SafeText value={entry.text} />
+              {/if}
+            </button>
+          {/each}
+        </nav>
+      {/if}
+      <div class="doc-content" bind:this={content}>
+        {#if blocks.length === 0}
+          <div class="box muted">{loading ? t("app.loading") : t("doc.empty.all")}</div>
+        {:else if view === "structure"}
+          <StructureView {items} {find} />
+        {:else}
+          <div class="reading">
+            {#each shown as section (section.index)}
+              {@const key = section.key}
+              {#if key.member !== null}
+                <div class="r-member-head" data-section={key.page === null && key.slide === null ? section.index : undefined}>
+                  <SafeText value={key.member} />
+                </div>
+              {/if}
+              <article
+                class="r-paper"
+                class:r-page={key.page !== null}
+                class:r-slide={key.slide !== null}
+                class:r-sheet={key.sheet !== null}
+                data-section={section.index}
+              >
+                {#if key.page !== null}
+                  <div class="r-paper-label">{t("doc.group.page", { number: key.page })}</div>
+                {:else if key.slide !== null}
+                  <div class="r-paper-label">{t("doc.group.slide", { number: key.slide })}</div>
+                {/if}
+                {#each section.items as item}
+                  {#if item.type === "table"}
+                    <ReadingTable {item} sheet={key.sheet !== null} {find} />
+                  {:else if item.type === "props"}
+                    <details class="r-props">
+                      <summary>{t("doc.props", { count: item.blocks.length })}</summary>
+                      {#each item.blocks as block}<ReadingBlock {block} {find} />{/each}
+                    </details>
+                  {:else if item.type === "sheet-mark"}
+                    <!-- 工作表标记不显示：名称在标签上，隐藏与否也标在标签上 -->
+                  {:else}
+                    <ReadingBlock block={item.block} md={item.md} {find} />
+                  {/if}
+                {/each}
+              </article>
+            {/each}
+          </div>
+        {/if}
+        {#if capped}
+          <div class="box notice">
+            <div class="notice-text">{t("doc.loading.capped", { loaded: blocks.length, total })}</div>
+            <button type="button" onclick={loadMore}>{t("doc.loading.continue")}</button>
+          </div>
+        {/if}
+        {#if detail.parse && detail.parse.omitted_blocks > 0}
+          <div class="warn">{t("doc.omitted", { count: detail.parse.omitted_blocks })}</div>
+        {/if}
+      </div>
+    </div>
+
+  {:else}
+    <div class="box muted">{t("doc.no.content")}</div>
+  {/if}
+  </div>
+{:else if loading}
+  <div class="muted">{t("app.loading")}</div>
+{/if}

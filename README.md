@@ -64,6 +64,7 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 - Windows 只支持 MSVC 工具链（ADR-0026）：安装 Visual Studio Build Tools，勾选"使用 C++ 的桌面开发"。GNU 工具链（`x86_64-pc-windows-gnu`）不受支持，`cargo xtask ci` 检测到会直接报错。
 - Windows 上的可执行文件静态链接 C 运行库（`.cargo/config.toml`，ADR-0026 补充），拷到没装 VC 运行库的机器上也能运行。不要设置环境变量 `RUSTFLAGS`，它会整体取代这一配置。
 - 项目库是 SQLCipher，OpenSSL 由 openssl-src 从源码构建（ADR-0029）：Windows 需要 Strawberry Perl，并设置环境变量 `OPENSSL_SRC_PERL` 指向其 `perl.exe`；首次构建约 10–20 分钟。
+- 桌面界面（`clairmap-gui`，Windows 与 macOS，ADR-0040）的前端要 Node.js（24 或更新的 LTS）：`cargo xtask gui-ui` 安装依赖、检查、测试并构建前端，它也是 Windows 与 macOS 上 `cargo xtask ci` 的一步；npm 不在 PATH 上时用环境变量 `CLAIRMAP_NPM` 指向它（Windows 上是 `npm.cmd`）。只做命令行与核心时可以不装：前端没构建时 `cargo build` 照常通过，界面里只有一张占位页。Linux 上没有桌面界面，不需要 Node.js。
 - Git。
 
 ```bash

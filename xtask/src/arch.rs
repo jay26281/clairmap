@@ -46,6 +46,8 @@ enum Role {
 /// 新增 mcp、gui、本地 API 等适配层时，以 `Role::Adapter` 加入此表。
 const WORKSPACE_CRATES: &[(&str, Role)] = &[
     ("clairmap-cli", Role::Adapter),
+    // 桌面界面（ADR-0040）：与 CLI 一样只经核心的公开接口工作
+    ("clairmap-gui", Role::Adapter),
     ("clairmap-core", Role::Core),
     ("clairmap-contracts", Role::Contracts),
     ("clairmap-platform", Role::Platform),
@@ -325,12 +327,34 @@ const TEST_SUPPORT_FEATURE: &str = "test-support";
 
 /// 分层规则：左侧 crate 不得依赖右侧任一 crate。
 const LAYERS: &[(&str, &[&str])] = &[
-    ("clairmap-contracts", &["clairmap-core", "clairmap-cli"]),
-    ("clairmap-core", &["clairmap-cli", "clap"]),
+    (
+        "clairmap-contracts",
+        &["clairmap-core", "clairmap-cli", "clairmap-gui"],
+    ),
+    // 核心不认识任何适配层，也不依赖界面框架（PLT-001）。
+    (
+        "clairmap-core",
+        &[
+            "clairmap-cli",
+            "clairmap-gui",
+            "clap",
+            "tauri",
+            "wry",
+            "rfd",
+        ],
+    ),
+    // 适配层之间互不依赖：共用的东西放在核心的命令注册表里（ARC-007）。
+    ("clairmap-cli", &["clairmap-gui", "tauri", "wry", "rfd"]),
+    ("clairmap-gui", &["clairmap-cli", "clap"]),
     // 平台 crate 是叶子：被 clairmap-core 与沙箱 worker 使用，自己不依赖任何业务 crate（ADR-0026）。
     (
         "clairmap-platform",
-        &["clairmap-core", "clairmap-contracts", "clairmap-cli"],
+        &[
+            "clairmap-core",
+            "clairmap-contracts",
+            "clairmap-cli",
+            "clairmap-gui",
+        ],
     ),
     // 规则引擎也是叶子：只依赖契约（依赖白名单见 [`RULES_ALLOWED`]），核心、适配层、平台与 worker 都不依赖它
     // （ADR-0039 D91 第 1 点）。
@@ -344,7 +368,10 @@ const LAYERS: &[(&str, &[&str])] = &[
         ],
     ),
     // 沙箱 worker 只依赖契约与平台 crate（规范第 7.1 节）。
-    ("clairmap-worker", &["clairmap-core", "clairmap-cli"]),
+    (
+        "clairmap-worker",
+        &["clairmap-core", "clairmap-cli", "clairmap-gui"],
+    ),
 ];
 
 /// 允许放开 `unsafe_code` 的文件（相对工作区根，用 `/` 分隔）：全部平台 unsafe 集中在平台 crate 的这几个文件

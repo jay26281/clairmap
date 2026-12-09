@@ -1,0 +1,74 @@
+// 显示安全的文本切分（PRV-002）：把来自资料的文本切成“原样显示”与“显示成可见转义”两类片段。
+//
+// 哪些字符要转义由 Rust 一侧给出（display_rules，取自 clairmap-core 的 text 模块），这里不另抄一份清单。
+// 片段一律作为文本节点渲染（SafeText.svelte），界面里没有任何把字符串当 HTML 的地方。
+
+/** 闭区间 [起, 止]，按码点升序、互不相邻。 */
+export type Range = readonly [number, number];
+
+export interface DisplayRules {
+  /** 名称类短文本（文件名、路径、来源、对象）里要转义的字符。 */
+  names: Range[];
+  /** 内容块的文本里要转义的字符（换行与制表符保留）。 */
+  content: Range[];
+}
+
+export interface Segment {
+  text: string;
+  /** 为真时 text 是一个字符的可见转义，如 \u{202E}。 */
+  escaped: boolean;
+}
+
+/** 码点是否落在区间表里（二分查找）。 */
+export function inRanges(code: number, ranges: readonly Range[]): boolean {
+  let low = 0;
+  let high = ranges.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const range = ranges[middle];
+    if (range === undefined) {
+      return false;
+    }
+    if (code < range[0]) {
+      high = middle - 1;
+    } else if (code > range[1]) {
+      low = middle + 1;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 一个码点的可见转义，写法与命令行一致：小于 0x80 的写 \x1B，其余写 \u{202E}。 */
+export function escapeOf(code: number): string {
+  const hex = code.toString(16).toUpperCase();
+  return code < 0x80 ? `\\x${hex.padStart(2, "0")}` : `\\u{${hex}}`;
+}
+
+/** 是不是不成对的代理项（合法的文本里不该有，照样显示成转义）。 */
+function isLoneSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdfff;
+}
+
+/** 把文本切成片段：连续的普通字符合成一段，每个要转义的字符单独一段。 */
+export function segments(text: string, ranges: readonly Range[]): Segment[] {
+  const out: Segment[] = [];
+  let plain = "";
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    if (inRanges(code, ranges) || isLoneSurrogate(code)) {
+      if (plain !== "") {
+        out.push({ text: plain, escaped: false });
+        plain = "";
+      }
+      out.push({ text: escapeOf(code), escaped: true });
+    } else {
+      plain += char;
+    }
+  }
+  if (plain !== "") {
+    out.push({ text: plain, escaped: false });
+  }
+  return out;
+}
