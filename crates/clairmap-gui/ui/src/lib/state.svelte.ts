@@ -8,6 +8,7 @@ import {
   type CommandName,
   type ConfigChange,
   type ConfigEntry,
+  type ExtractRun,
   type ImportReport,
   type ParseRun,
   type ProjectList,
@@ -17,7 +18,7 @@ import {
 import { newToken } from "./format";
 import { t } from "./i18n";
 import { commandManifest, displayRules, type ManifestEntry, type Outcome, type Progress } from "./ipc";
-import type { DisplayRules } from "./safe-text";
+import type { DisplayRules, EntityTypeLabel } from "./safe-text";
 
 /** 资料列表的筛选与排序（D136）：写进路由，前进后退可恢复。 */
 export interface DocFilters {
@@ -32,7 +33,7 @@ export interface DocFilters {
   desc?: boolean;
 }
 
-export type SettingsSection = "display" | "import" | "sandbox" | "keys" | "about";
+export type SettingsSection = "display" | "import" | "sandbox" | "rules" | "keys" | "about";
 
 export type Route =
   | { page: "overview" }
@@ -40,7 +41,7 @@ export type Route =
   | { page: "pending" }
   | { page: "audit" }
   | { page: "projects" }
-  | { page: "settings"; section?: SettingsSection };
+  | { page: "settings"; section?: SettingsSection; /** 规则与词典分区里选中的包或规则（`<包 ID>/<规则 ID>`）。 */ target?: string };
 
 export type PageId = Route["page"];
 
@@ -48,7 +49,7 @@ export type PageId = Route["page"];
 export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | null;
 
 export interface Job {
-  kind: "import" | "parse";
+  kind: "import" | "parse" | "extract";
   token: string;
   progress: Progress | null;
   /** 进行中的任务属于哪个项目（切换项目后仍在跑，活动中心显示项目名）。 */
@@ -58,7 +59,7 @@ export interface Job {
 /** 活动中心里“刚完成”的一项：只有计数与链接，不含文件名（第 8.6 节）。 */
 export interface ActivityItem {
   id: number;
-  kind: "import" | "parse" | "note" | "password";
+  kind: "import" | "parse" | "extract" | "note" | "password";
   ok: boolean;
   text: string;
   projectId: string | null;
@@ -138,6 +139,17 @@ function history(): { back: Route[]; forward: Route[] } {
     histories.set(key, entry);
   }
   return entry;
+}
+
+/** 实体类型的显示信息：中文名、大类、是不是秘密值（本体规范 2.2，来自 Rust 一侧）。没有对应项时退回类型标识。 */
+export function entityType(id: string): EntityTypeLabel {
+  return rules.entity_types?.find((entry) => entry.id === id) ?? { id, name: id, category: "", secret: false };
+}
+
+/** 大类在本体表里的先后（检视器按它排大类）。 */
+export function categoryOrder(category: string): number {
+  const index = (rules.entity_types ?? []).findIndex((entry) => entry.category === category);
+  return index < 0 ? Number.MAX_SAFE_INTEGER : index;
 }
 
 /** 显示规则（启动时取到；取到之前界面不渲染资料文本）。 */
@@ -480,6 +492,25 @@ export async function startParse(params: object = {}): Promise<Outcome<ParseRun>
     pushActivity({ kind: "parse", ok: false, text: outcome.error?.message ?? t("error.ipc") });
   }
   await refreshStats();
+  return outcome;
+}
+
+/** 抽取（extract.run）：缺省只处理队列；`stale` 按新规则重抽，`retry_failed` 重试失败的，`doc` 只抽一份。 */
+export async function startExtract(params: object = {}): Promise<Outcome<ExtractRun> | null> {
+  if (app.job) {
+    return null;
+  }
+  const outcome = await runJob<ExtractRun>("extract", "extract.run", withProject(params));
+  const summary = outcome.data;
+  if (summary) {
+    pushActivity({
+      kind: "extract",
+      ok: outcome.ok,
+      text: t("activity.extract.done", { done: summary.done, failed: summary.failed, added: summary.mentions_new }),
+    });
+  } else {
+    pushActivity({ kind: "extract", ok: false, text: outcome.error?.message ?? t("error.ipc") });
+  }
   return outcome;
 }
 

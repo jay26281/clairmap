@@ -5,12 +5,14 @@
   import { untrack } from "svelte";
 
   import type { BatchList, DocList, DocumentSummary, ProvenanceList } from "../lib/commands";
+  import DocEntities from "../lib/components/DocEntities.svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import Pager from "../lib/components/Pager.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import { bytesText, timeText } from "../lib/format";
   import { label, t } from "../lib/i18n";
+  import { loadMentions } from "../lib/mentions.svelte";
   import { BATCH_TYPE, DOCUMENT_TYPE } from "../lib/registry";
   import {
     app,
@@ -23,6 +25,7 @@
     refreshStats,
     replaceRoute,
     setInspectorOpen,
+    startExtract,
     withProject,
     type DocFilters,
   } from "../lib/state.svelte";
@@ -126,6 +129,22 @@
       void load(0);
     }
   });
+
+  // 选中的文档变了就取它的提及（检视器“本文的实体”与阅读器的叠加层共用）。
+  $effect(() => {
+    const id = selected;
+    void untrack(() => loadMentions(id));
+  });
+
+  async function reextract(id: string): Promise<void> {
+    const outcome = await startExtract({ doc: id });
+    if (outcome && !outcome.ok) {
+      inspectorError = outcome.error ?? null;
+    }
+    if (selected === id) {
+      await loadMentions(id);
+    }
+  }
 
   // 选中的文档变了就取它的出处（检视器）。
   $effect(() => {
@@ -333,6 +352,7 @@
           <button type="button" onclick={() => navigate({ page: "docs", filters: { batch: first.batch_id } })}><Icon name="batch" size={16} /> {t("docs.same.batch")}</button>
         {/if}
       </div>
+      <DocEntities onExtract={() => reextract(selected)} extractBusy={app.job !== null || projectArchived()} />
       {#if provenance}
         <h3>{t("inspector.provenance", { count: provenance.page.total })}</h3>
         {#each provenance.provenance as entry (entry.provenance_id)}

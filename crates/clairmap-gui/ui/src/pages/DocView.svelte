@@ -5,7 +5,8 @@
   // - 结构视图：逐块列出类型与位置，和命令行 doc show 一致。
   // 所有文字都经 SafeText 以文本节点显示；原文件不在界面里打开，图片与外部资源一概不加载。
   // 内容分批读取：先读一小批尽快显示，其余在后台接着读，读到上限为止。
-  import { onDestroy, tick } from "svelte";
+  // 提及叠加层（G2，第 6.5 节）：用 CSS 自定义高亮给提及所在的文字上样式，不改动页面的 DOM；点高亮的文字在检视器里看这一处。
+  import { onDestroy, tick, untrack } from "svelte";
   import type { ContentBlock, DocDetail } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import ReadingBlock from "../lib/components/ReadingBlock.svelte";
@@ -28,7 +29,9 @@
     type FindHit,
     type OutlineEntry,
   } from "../lib/reading";
-  import { call, currentRules, navigate, withProject } from "../lib/state.svelte";
+  import { displayValue, nthIndex, occurrencesBefore, spanIndices } from "../lib/mention-marks";
+  import { inFocus, mentions, setFocus } from "../lib/mentions.svelte";
+  import { call, currentRules, navigate, setInspectorOpen, withProject } from "../lib/state.svelte";
 
   // 资料页的详情区（gui.md 第 6.4、6.5 节）：`onClose` 给了时（窄窗口里详情盖住列表）显示“返回列表”。
   let { id, onClose }: { id: string; onClose?: () => void } = $props();
@@ -134,6 +137,177 @@
         ),
   );
   const capped = $derived(!loadingMore && blocks.length < total && blocks.length >= cap);
+
+  // —— 提及叠加层 ——
+  const highlightSupported =
+    typeof CSS !== "undefined" && "highlights" in CSS && typeof Highlight !== "undefined";
+  const HL_ALL = "cm-mention";
+  const HL_FOCUS = "cm-mention-focus";
+  const HL_CURRENT = "cm-mention-current";
+  let painted: { id: string; range: Range }[] = [];
+  const blockById = $derived(new Map(blocks.map((block, index) => [block.id, { block, index }])));
+  const overlayOn = $derived(mentions.overlay && mentions.doc === id && mentions.rows.length > 0);
+
+  /** 在元素的文字里找到 needle 的第 occurrence 处，返回对应的区间。 */
+  function rangeIn(host: Element, needle: string, occurrence: number): Range | null {
+    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    const starts: number[] = [];
+    let flat = "";
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      nodes.push(node as Text);
+      starts.push(flat.length);
+      flat += node.textContent ?? "";
+    }
+    const at = nthIndex(flat, needle, occurrence);
+    if (at < 0) {
+      return null;
+    }
+    const locate = (position: number, end: boolean): [Text, number] | null => {
+      for (let index = 0; index < nodes.length; index += 1) {
+        const node = nodes[index];
+        const start = starts[index] ?? 0;
+        const length = node?.textContent?.length ?? 0;
+        if (node && (end ? position <= start + length : position < start + length)) {
+          return [node, position - start];
+        }
+      }
+      return null;
+    };
+    const from = locate(at, false);
+    const to = locate(at + needle.length, true);
+    if (!from || !to) {
+      return null;
+    }
+    const range = document.createRange();
+    range.setStart(from[0], from[1]);
+    range.setEnd(to[0], to[1]);
+    return range;
+  }
+
+  /** 焦点里的提及，按在文档里的先后排。 */
+  const focused = $derived(
+    mentions.rows
+      .filter((row) => inFocus(row, mentions.focus, displayValue) && mentions.located[row.id])
+      .map((row) => ({ row, loc: mentions.located[row.id]! }))
+      .sort(
+        (a, b) =>
+          (blockById.get(a.loc.block_id)?.index ?? 0) - (blockById.get(b.loc.block_id)?.index ?? 0) ||
+          a.loc.span.start - b.loc.span.start,
+      ),
+  );
+  const focusTarget = $derived(focused.length > 0 ? focused[mentions.step % focused.length] : undefined);
+  const focusKey = $derived(focusTarget ? `${focusTarget.row.id}:${mentions.step}` : "");
+
+  function paint(): void {
+    if (!highlightSupported) {
+      return;
+    }
+    const all: Range[] = [];
+    const inFocusRanges: Range[] = [];
+    const currentRanges: Range[] = [];
+    const placed: { id: string; range: Range }[] = [];
+    if (overlayOn && root) {
+      const rows = new Map(mentions.rows.map((row) => [row.id, row]));
+      for (const [mid, loc] of Object.entries(mentions.located)) {
+        const row = rows.get(mid);
+        if (!row) {
+          continue;
+        }
+        const hot = inFocus(row, mentions.focus, displayValue);
+        for (const piece of [{ block_id: loc.block_id, span: loc.span }, ...(loc.parts ?? [])]) {
+          const block = blockById.get(piece.block_id)?.block;
+          const host = root.querySelector(`[data-block="${CSS.escape(piece.block_id)}"]`);
+          const indices = block ? spanIndices(block.text, piece.span) : null;
+          if (!block || !host || !indices) {
+            continue;
+          }
+          const needle = block.text.slice(indices[0], indices[1]);
+          const range = rangeIn(host, needle, occurrencesBefore(block.text, needle, indices[0]));
+          if (!range) {
+            continue;
+          }
+          all.push(range);
+          placed.push({ id: mid, range });
+          if (hot) {
+            inFocusRanges.push(range);
+          }
+          if (focusTarget?.row.id === mid) {
+            currentRanges.push(range);
+          }
+        }
+      }
+    }
+    CSS.highlights.set(HL_ALL, new Highlight(...all));
+    CSS.highlights.set(HL_FOCUS, new Highlight(...inFocusRanges));
+    CSS.highlights.set(HL_CURRENT, new Highlight(...currentRanges));
+    painted = placed;
+  }
+
+  // 内容、视图、工作表、查找与提及任何一样变了都重画（等页面更新完再画）。
+  $effect(() => {
+    void [shown, view, sheet, find, blocks, mentions.located, mentions.rows, mentions.focus, mentions.step, overlayOn, focusTarget];
+    void tick().then(paint);
+  });
+
+  // 焦点或“下一处”变了：需要时先切到所在的工作表，再滚过去。
+  $effect(() => {
+    // 只跟踪“跳到哪一处”（字符串，值相同不会重跑）；后台取位置时焦点集合会变，但不该反复滚动。
+    const key = focusKey;
+    const target = untrack(() => focusTarget);
+    if (key === "" || !target) {
+      return;
+    }
+    untrack(() => {
+      const sheetOf = blockById.get(target.loc.block_id)?.block.locator.sheet ?? null;
+      if (view === "reading" && sheetOf !== null && sheetOf !== sheet) {
+        activeSheet = sheetOf;
+      }
+    });
+    void tick().then(() => {
+      paint();
+      const hit = painted.find((entry) => entry.id === target.row.id);
+      const element = hit?.range.startContainer.parentElement;
+      element?.closest("td, th")?.classList.add("expanded");
+      const folded = element?.closest("details");
+      if (folded instanceof HTMLDetailsElement) {
+        folded.open = true;
+      }
+      element?.scrollIntoView({ block: "center" });
+    });
+  });
+
+  /** 点在高亮的文字上：在检视器里看这一处提及。拖选文字时不算。 */
+  function onContentClick(event: MouseEvent): void {
+    if (painted.length === 0 || (window.getSelection()?.toString() ?? "") !== "") {
+      return;
+    }
+    let node: Node | null = null;
+    let offset = 0;
+    const position = document.caretPositionFromPoint?.(event.clientX, event.clientY);
+    if (position) {
+      node = position.offsetNode;
+      offset = position.offset;
+    } else {
+      const range = document.caretRangeFromPoint?.(event.clientX, event.clientY);
+      node = range?.startContainer ?? null;
+      offset = range?.startOffset ?? 0;
+    }
+    if (node === null) {
+      return;
+    }
+    const hit = painted.find((entry) => {
+      try {
+        return entry.range.isPointInRange(node, offset);
+      } catch {
+        return false;
+      }
+    });
+    if (hit) {
+      setFocus({ kind: "mention", id: hit.id });
+      setInspectorOpen(true);
+    }
+  }
 
   function hasGroup(key: GroupKey): boolean {
     return key.member !== null || key.sheet !== null || key.slide !== null || key.page !== null;
@@ -346,6 +520,11 @@
 
   onDestroy(() => {
     alive = false;
+    if (highlightSupported) {
+      CSS.highlights.delete(HL_ALL);
+      CSS.highlights.delete(HL_FOCUS);
+      CSS.highlights.delete(HL_CURRENT);
+    }
     if (findTimer !== null) {
       clearTimeout(findTimer);
     }
@@ -378,6 +557,17 @@
       </button>
     {/if}
     <button type="button" title={t("doc.find.title")} onclick={openFind}>{t("doc.find")}</button>
+    {#if mentions.doc === id && mentions.rows.length > 0}
+      <button
+        type="button"
+        class:active={mentions.overlay}
+        disabled={!highlightSupported}
+        title={highlightSupported ? t("doc.overlay.title") : t("doc.overlay.unsupported")}
+        onclick={() => (mentions.overlay = !mentions.overlay)}
+      >
+        {t("doc.overlay", { count: mentions.rows.length })}
+      </button>
+    {/if}
   {/if}
   <span class="spacer"></span>
   {#if loadingMore}
@@ -387,7 +577,8 @@
 <ErrorBox {error} />
 
 {#if detail}
-  <div class="doc-page" bind:this={root}>
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="doc-page" bind:this={root} onclick={onContentClick}>
   <h1 class="doc-title"><SafeText value={detail.document.first_file_name ?? detail.document.document_id} /></h1>
   <div class="doc-meta">
     <span>{bytesText(detail.document.size)}</span>
