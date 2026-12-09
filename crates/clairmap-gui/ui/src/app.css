@@ -469,6 +469,19 @@ button.primary kbd {
   grid-template-columns: minmax(280px, 360px) minmax(0, 1fr) 320px;
 }
 
+/* 窄窗口打开文档后列表收起（Docs.svelte 的 stacked）。 */
+.list-detail.stacked {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.list-detail.stacked.with-inspector {
+  grid-template-columns: minmax(0, 1fr) 280px;
+}
+
+.list-pane[hidden] {
+  display: none;
+}
+
 .list-pane {
   min-height: 0;
   overflow: auto;
@@ -1401,6 +1414,23 @@ mark.find.current {
   border-radius: 6px;
 }
 
+/* 阅读区窄（窄窗口又开着检视器）时目录放到正文上方，不占一栏。 */
+.detail-pane {
+  container-type: inline-size;
+}
+
+@container (max-width: 720px) {
+  .doc-body.with-outline {
+    display: block;
+  }
+
+  .doc-body.with-outline .r-outline {
+    position: static;
+    max-height: 180px;
+    margin-bottom: 12px;
+  }
+}
+
 /* 查找条打开时它固定在顶部，目录让到它下面 */
 .doc-body.with-find .r-outline {
   top: 60px;
@@ -1922,4 +1952,152 @@ th.expanded .cell-text {
   font-weight: 600;
   border-bottom-color: var(--panel);
   box-shadow: inset 0 2px 0 var(--accent);
+}
+
+/* —— 抽取结果（G2）—— */
+
+/* 提及叠加层：CSS 自定义高亮，不改动 DOM。颜色只表示状态（D128）：普通提及是淡底色加下划线，焦点加深，当前一处再加深。 */
+::highlight(cm-mention) {
+  background-color: rgba(31, 95, 191, 0.1);
+  text-decoration: underline;
+  text-decoration-color: rgba(31, 95, 191, 0.55);
+}
+
+::highlight(cm-mention-focus) {
+  background-color: rgba(31, 95, 191, 0.28);
+}
+
+::highlight(cm-mention-current) {
+  background-color: rgba(31, 95, 191, 0.5);
+  color: #fff;
+}
+
+.ent-group {
+  margin-bottom: 8px;
+}
+
+.ent-type,
+.ent-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: left;
+  padding: 2px 6px;
+}
+
+.ent-type {
+  font-weight: 600;
+  justify-content: space-between;
+}
+
+.ent-value.active,
+.ent-type.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.ent-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.ent-rule {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ent-rule .ent-value {
+  flex: 1;
+  min-width: 0;
+}
+
+.ent-type,
+.ent-value,
+.ent-group {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ent-picked {
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 8px;
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+
+.mono {
+  font-family: "Cascadia Mono", Consolas, "SF Mono", monospace;
+}
+
+.rule-table {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rule-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 4px;
+}
+
+.rule-row.open,
+.rule-row.selected {
+  background: var(--accent-soft);
+}
+
+.rule-name {
+  font-weight: 600;
+}
+
+.rule-children {
+  margin-left: 24px;
+  border-left: 2px solid var(--line);
+  padding-left: 8px;
+}
+
+.rule-detail {
+  margin: 4px 0 8px 24px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.rule-test textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: "Cascadia Mono", Consolas, "SF Mono", monospace;
+}
+
+.example {
+  margin: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+.sev-high,
+.sev-critical {
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.sev-medium {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.ent-category {
+  margin: 10px 0 2px;
+  font-size: 12px;
 }

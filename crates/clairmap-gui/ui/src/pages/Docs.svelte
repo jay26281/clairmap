@@ -5,12 +5,14 @@
   import { untrack } from "svelte";
 
   import type { BatchList, DocList, DocumentSummary, ProvenanceList } from "../lib/commands";
+  import DocEntities from "../lib/components/DocEntities.svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import Pager from "../lib/components/Pager.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import { bytesText, timeText } from "../lib/format";
   import { label, t } from "../lib/i18n";
+  import { loadMentions } from "../lib/mentions.svelte";
   import { BATCH_TYPE, DOCUMENT_TYPE } from "../lib/registry";
   import {
     app,
@@ -23,6 +25,7 @@
     refreshStats,
     replaceRoute,
     setInspectorOpen,
+    startExtract,
     withProject,
     type DocFilters,
   } from "../lib/state.svelte";
@@ -57,6 +60,8 @@
   // 窗口宽度的断点（第 4.3 节）：检视器打开时总是占自己的一栏、挤窄阅读区（走查发现盖在详情上会截掉正文）；
   // ≥ 1440 三栏用宽一些的尺寸。< 960 不会出现（最小窗口 960）。
   const inspectorSide = $derived(width >= 1440);
+  // < 1180 打开文档后列表收起、阅读区占满（阅读器上有“返回”）：走查时 960 上下三栏并排把正文挤到一行三四个字。
+  const stacked = $derived(selected !== null && width < 1180);
   const filtered = $derived(
     Boolean(filters.kind || filters.status?.length || filters.type?.length || filters.source || filters.name),
   );
@@ -126,6 +131,22 @@
       void load(0);
     }
   });
+
+  // 选中的文档变了就取它的提及（检视器“本文的实体”与阅读器的叠加层共用）。
+  $effect(() => {
+    const id = selected;
+    void untrack(() => loadMentions(id));
+  });
+
+  async function reextract(id: string): Promise<void> {
+    const outcome = await startExtract({ doc: id });
+    if (outcome && !outcome.ok) {
+      inspectorError = outcome.error ?? null;
+    }
+    if (selected === id) {
+      await loadMentions(id);
+    }
+  }
 
   // 选中的文档变了就取它的出处（检视器）。
   $effect(() => {
@@ -201,8 +222,8 @@
 
 <svelte:window bind:innerWidth={width} />
 
-<div class="list-detail" class:with-inspector={selected !== null && app.inspectorOpen} class:inspector-side={inspectorSide}>
-  <section class="list-pane">
+<div class="list-detail" class:with-inspector={selected !== null && app.inspectorOpen} class:inspector-side={inspectorSide} class:stacked>
+  <section class="list-pane" hidden={stacked}>
     <div class="list-head">
       <h1>{t("docs.title")}{#if view === "docs" && list}<span class="count">{list.page.total}</span>{/if}</h1>
       {#if available("note.add")}
@@ -309,7 +330,7 @@
   <section class="detail-pane">
     {#if selected}
       {#key selected}
-        <DocView id={selected} onClose={width < 1180 ? closeDoc : undefined} />
+        <DocView id={selected} onClose={stacked ? closeDoc : undefined} />
       {/key}
     {:else}
       <div class="empty center">{t("docs.select")}</div>
@@ -333,6 +354,7 @@
           <button type="button" onclick={() => navigate({ page: "docs", filters: { batch: first.batch_id } })}><Icon name="batch" size={16} /> {t("docs.same.batch")}</button>
         {/if}
       </div>
+      <DocEntities onExtract={() => reextract(selected)} extractBusy={app.job !== null || projectArchived()} />
       {#if provenance}
         <h3>{t("inspector.provenance", { count: provenance.page.total })}</h3>
         {#each provenance.provenance as entry (entry.provenance_id)}

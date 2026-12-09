@@ -168,7 +168,7 @@
         <button type="button" class="activity-button" class:busy={app.job !== null} onclick={() => openOverlay("activity")} title={t("action.activity")}>
           <Icon name="activity" />
           {#if app.job}
-            <span>{app.job.kind === "import" ? t("progress.import") : t("progress.parse")}
+            <span>{label("progress", app.job.kind)}
               {#if app.job.progress}{app.job.progress.completed} / {Math.max(app.job.progress.files_seen, app.job.progress.completed)}{/if}</span>
           {/if}
         </button>
