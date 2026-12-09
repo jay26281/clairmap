@@ -142,6 +142,29 @@ pub(crate) fn global_db_modules() -> [&'static ModuleMigrations; 4] {
 #[allow(unused_imports)]
 pub(crate) use crate::modules::project_db_modules;
 
+/// 固定本次跨项目查询的授权范围。只读取受预算约束的 ID 前缀，不加载项目名称或属性。
+pub(crate) fn search_scope(view: &Query<'_>, limit: u32) -> Result<(Vec<String>, u32), SqlError> {
+    let count = view.query_i64(
+        "SELECT count(*) FROM prj_registry WHERE state IN ('active', 'archived')",
+        &[],
+    )?;
+    let ids = view.query_all(
+        "SELECT id FROM prj_registry WHERE state IN ('active', 'archived') ORDER BY id LIMIT ?1",
+        &[limit.into()],
+        |row| {
+            let id = row.get_text(0)?;
+            if !crate::infra::ids::is_uuid_v7(&id) {
+                return Err(SqlError::row_shape(0));
+            }
+            Ok(id)
+        },
+    )?;
+    Ok((
+        ids,
+        u32::try_from(count).map_err(|_| SqlError::row_shape(0))?,
+    ))
+}
+
 /// 项目目录：`<数据目录>/projects/<项目 ID>`。调用方须先确认项目 ID 是合法的 UUIDv7（它来自注册表或刚生成）。
 pub(crate) fn project_dir(data_dir: &Path, project_id: &str) -> PathBuf {
     data_dir.join(PROJECTS_DIR).join(project_id)

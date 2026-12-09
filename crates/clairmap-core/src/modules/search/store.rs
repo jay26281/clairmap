@@ -219,14 +219,14 @@ pub(super) struct Mapping {
     pub visible: bool,
 }
 
-pub(super) struct Window<'a> {
+pub(super) struct Window {
     pub field: SearchField,
-    pub source: &'a str,
-    pub version: &'a str,
+    pub source: String,
+    pub version: String,
     pub ordinal: u32,
     pub start: usize,
     pub end: usize,
-    pub note: Option<&'a str>,
+    pub note: Option<String>,
     pub tokens: String,
 }
 
@@ -234,11 +234,11 @@ pub(super) fn insert(
     tx: &mut Tx<'_>,
     target: &Target,
     build: &str,
-    w: &Window<'_>,
+    w: &Window,
 ) -> Result<(), SqlError> {
     let rid = tx.query_opt("INSERT INTO sch_block_map (epoch, document_id, channel, build_id, field, source_id, source_version, ordinal, start_byte, end_byte, note_window) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) RETURNING rid",
-        &[(&target.epoch).into(), (&target.document).into(), target.channel.label().into(), build.into(), (&enum_text(&w.field).ok_or_else(|| SqlError::row_shape(0))?).into(), w.source.into(), w.version.into(), w.ordinal.into(), (w.start as i64).into(), (w.end as i64).into(), w.note.into()], |r| r.get_i64(0))?.ok_or_else(|| SqlError::row_shape(0))?;
+        &[(&target.epoch).into(), (&target.document).into(), target.channel.label().into(), build.into(), (&enum_text(&w.field).ok_or_else(|| SqlError::row_shape(0))?).into(), w.source.as_str().into(), w.version.as_str().into(), w.ordinal.into(), (w.start as i64).into(), (w.end as i64).into(), w.note.as_deref().into()], |r| r.get_i64(0))?.ok_or_else(|| SqlError::row_shape(0))?;
     tx.execute(
         "INSERT INTO sch_fts (rowid, literal) VALUES (?1, ?2)",
         &[rid.into(), (&w.tokens).into()],

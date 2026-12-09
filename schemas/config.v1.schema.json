@@ -6,7 +6,7 @@
       "properties": {
         "mask_secrets": {
           "default": false,
-          "description": "遮挡模式：开启后 CLI、界面与导出默认遮挡凭据类值；默认关闭，直接显示明文。运行日志不受此设置影响，始终不含明文。",
+          "description": "遮挡模式默认关闭，只覆盖已接入遮挡的 CLI 命令，清单见 ADR-0046 与 command-api.md 第 15.5 节。\n界面与导出按明文输出；运行日志不受此设置影响，始终不含明文。",
           "type": "boolean"
         }
       },
