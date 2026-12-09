@@ -15,7 +15,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use clairmap_contracts::audit::{AuditAction, Via};
-use clairmap_contracts::dictionary::{Dictionary, DictionaryKind, PlatformRegistry, Vocabulary};
+use clairmap_contracts::dictionary::{
+    DICTIONARY_VERSION, DictEntry, Dictionary, DictionaryKind, PlatformRegistry, Vocabulary,
+};
+use clairmap_contracts::ontology::EntityType;
 use clairmap_contracts::rule_cmd::{
     DictImportResult, DictList, DictRemoveResult, DictRow, DictScope, PackIssue, PackIssueCode,
 };
@@ -26,11 +29,42 @@ use clairmap_rules::pack::{LoadLimits, text_digest};
 use super::ruleset::{SignatureState, dictionary_signature_state};
 use super::store::{self, DictTable, StoredDictRow};
 use crate::infra::db::{
-    AuditDetail, Db, DbError, OpSpec, Query, SqlError, WriteError, hex_lower, is_safe_token,
+    AuditDetail, Db, DbError, OpSpec, Query, SqlError, Tx, WriteError, hex_lower, is_safe_token,
 };
 
 /// 官方保留的词典 ID 前缀（与规则包相同）。
 const OFFICIAL_PREFIX: &str = "clairmap.";
+
+/// 运行时保留的项目词典命名空间（D118）。即使有官方签名，也不接受手工导入。
+const MODEL_DICTIONARY_PREFIX: &str = "clairmap.model-dictionary.";
+const MODEL_REVOKED_ID: &str = "clairmap.model-dictionary.revoked";
+const MODEL_DICTIONARY_VERSION: &str = "1.0.0";
+/// 本地回灌限额，比用户词典更严。每类最多 128 项，能走关键词字面量门控。
+const MODEL_TERM_LIMIT: usize = 128;
+const MODEL_TERM_MAX_BYTES: usize = 192;
+
+const MODEL_DICTIONARIES: [(EntityType, &str, &str); 3] = [
+    (
+        EntityType::Person,
+        "clairmap.model-dictionary.person",
+        "模型收集的项目词典：姓名",
+    ),
+    (
+        EntityType::Department,
+        "clairmap.model-dictionary.department",
+        "模型收集的项目词典：部门",
+    ),
+    (
+        EntityType::BusinessSystem,
+        "clairmap.model-dictionary.business-system",
+        "模型收集的项目词典：系统",
+    ),
+];
+
+/// 普通词典读写路径都跳过该命名空间；只在启用了模型的项目上装配这一层。
+pub(crate) fn is_model_dictionary_id(id: &str) -> bool {
+    id.starts_with(MODEL_DICTIONARY_PREFIX)
+}
 
 /// 词典命令的失败。只有类别与问题清单（问题不带词条内容），**不带词典原文**（LOG-004）。
 #[derive(Debug)]
@@ -93,6 +127,9 @@ pub(crate) struct DictCheck {
 pub(crate) fn check_dictionary_text(text: &str) -> Result<(Dictionary, DictCheck), DictAdminError> {
     let dictionary = parse_dictionary(text, &DictLimits::USER)
         .map_err(|issue| DictAdminError::InvalidDict(vec![issue]))?;
+    if is_model_dictionary_id(&dictionary.id) {
+        return Err(DictAdminError::ReservedNamespace);
+    }
     let signature = dictionary_signature_state(&dictionary);
     let mut errors: Vec<PackIssue> = Vec::new();
     if dictionary.id.starts_with(OFFICIAL_PREFIX) && signature != SignatureState::Valid {
@@ -259,6 +296,11 @@ pub(crate) fn remove_dict(
     let result = db.write(
         OpSpec::new(AuditAction::RuleChange, via),
         |tx| -> Result<DictRemoveResult, SqlError> {
+            if is_model_dictionary_id(&audit_id) {
+                return Err(SqlError::invalid_input(
+                    "模型收集的项目词典不能单删，请按整层撤销",
+                ));
+            }
             let old = {
                 let view = tx.query_view();
                 store::stored_dict(&view, table, &audit_id)?
@@ -284,6 +326,359 @@ pub(crate) fn remove_dict(
         },
     )?;
     Ok(result)
+}
+
+/// 按同一个审计写事务收集经调用方核对过的 IR 原文（D118）。不接受词典 ID、属性或规范值；仅接受固定的三类。
+/// 整层撤销后不再接受自动发布。本函数不设置 `detail`，不覆盖发布者已有的审计细节。
+/// 返回新增的有效词条数（更换同一词的原文写法也算一次）；按类型合并、去重并按固定顺序截到上限。
+pub(crate) fn collect_model_dictionary<'a>(
+    tx: &mut Tx<'_>,
+    terms: impl IntoIterator<Item = (EntityType, &'a str)>,
+) -> Result<usize, SqlError> {
+    require_project(tx)?;
+    if model_dictionary_revoked(&tx.query_view())? {
+        return Ok(0);
+    }
+
+    let mut by_kind = MODEL_DICTIONARIES.map(|_| BTreeMap::new());
+    for (kind, raw) in terms {
+        if let Some(index) = MODEL_DICTIONARIES.iter().position(|spec| spec.0 == kind)
+            && let Some(key) = model_term_key(raw.trim())
+        {
+            insert_model_term(&mut by_kind[index], key, raw.trim());
+        }
+    }
+
+    let mut added = 0;
+    for (spec, mut incoming) in MODEL_DICTIONARIES.into_iter().zip(by_kind) {
+        if incoming.is_empty() {
+            continue;
+        }
+        let old = read_model_dictionary(&tx.query_view(), spec)?;
+        let old_terms = old
+            .as_ref()
+            .map(|(dict, _)| dict.entries.as_slice())
+            .unwrap_or_default();
+        let mut previous = BTreeSet::new();
+        for entry in old_terms {
+            // 专用读路径已检查过词条；重新使用相同的匹配键合并。
+            if let Some(key) = model_term_key(&entry.key) {
+                insert_model_term(&mut incoming, key, &entry.key);
+                previous.insert(entry.key.as_str());
+            }
+        }
+        let changed = incoming
+            .values()
+            .filter(|raw| !previous.contains(raw.as_str()))
+            .count();
+        if changed == 0 {
+            continue;
+        }
+        let entries = incoming
+            .into_values()
+            .map(|key| DictEntry {
+                key,
+                value: None,
+                attributes: Vec::new(),
+            })
+            .collect();
+        let (kind, id, name) = spec;
+        write_model_dictionary(tx, &model_dictionary(id, name, Some(kind), entries))?;
+        added += changed;
+    }
+    Ok(added)
+}
+
+/// 当前项目是否显式撤销过且未恢复。哨兵是独立的未墓碑行，不参与规则加载。
+pub(crate) fn model_dictionary_revoked(project: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(store::stored_dict(project, DictTable::Project, MODEL_REVOKED_ID)?.is_some())
+}
+
+/// 整层撤销：词典行打墓碑，同时保留一个禁用的哨兵，即使项目尚无词条也拦住后续自动发布。
+/// 调用方以 `rule_change` 开启审计写事务，设置不含词条的审计细节。返回状态是否有变化。
+pub(crate) fn revoke_model_dictionary(tx: &mut Tx<'_>) -> Result<bool, SqlError> {
+    require_project(tx)?;
+    if model_dictionary_revoked(&tx.query_view())? {
+        return Ok(false);
+    }
+    tombstone_model_dictionaries(tx)?;
+    write_model_dictionary(
+        tx,
+        &model_dictionary(MODEL_REVOKED_ID, "模型词典已撤销", None, Vec::new()),
+    )?;
+    Ok(true)
+}
+
+/// 显式恢复从后续发布收集；只清除撤销状态、不复活任何旧词条。模型配置的启停不改变这一状态。
+/// 调用方以 `rule_change` 开启审计写事务。返回状态是否有变化。
+pub(crate) fn resume_model_dictionary(tx: &mut Tx<'_>) -> Result<bool, SqlError> {
+    require_project(tx)?;
+    if !model_dictionary_revoked(&tx.query_view())? {
+        return Ok(false);
+    }
+    tombstone_model_dictionaries(tx)?;
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    store::dict_tombstone(tx, DictTable::Project, MODEL_REVOKED_ID, &client, hlc)?;
+    Ok(true)
+}
+
+/// 只在有启用的模型配置时加载（调用方按与路由一致的本地配置判定，不探查网关）。
+/// 普通词典装配应先跳过所有保留 ID；这一入口只能从项目层取固定的三类，并将摘要供组成清单登记。
+/// 引擎用 `dict/<词典 ID>` 标明回灌命中的来源；不能让导入规则显式引用这些 ID、替换该来源。
+pub(crate) fn load_model_dictionaries(
+    project: &Query<'_>,
+    models_enabled: bool,
+) -> Result<Vec<(Dictionary, String)>, SqlError> {
+    if !models_enabled || model_dictionary_revoked(project)? {
+        return Ok(Vec::new());
+    }
+    let mut loaded = Vec::new();
+    for spec in MODEL_DICTIONARIES {
+        if let Some(dictionary) = read_model_dictionary(project, spec)? {
+            loaded.push(dictionary);
+        }
+    }
+    loaded.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+    Ok(loaded)
+}
+
+fn require_project(tx: &Tx<'_>) -> Result<(), SqlError> {
+    if tx.project_id().is_some() {
+        Ok(())
+    } else {
+        Err(SqlError::invalid_input("模型词典只能写入项目库"))
+    }
+}
+
+fn tombstone_model_dictionaries(tx: &mut Tx<'_>) -> Result<(), SqlError> {
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    for (_, id, _) in MODEL_DICTIONARIES {
+        store::dict_tombstone(tx, DictTable::Project, id, &client, hlc)?;
+    }
+    Ok(())
+}
+
+fn model_dictionary(
+    id: &str,
+    name: &str,
+    produces: Option<EntityType>,
+    entries: Vec<DictEntry>,
+) -> Dictionary {
+    Dictionary {
+        format_version: DICTIONARY_VERSION,
+        id: id.into(),
+        name: name.into(),
+        version: MODEL_DICTIONARY_VERSION.into(),
+        kind: DictionaryKind::Keywords,
+        description: None,
+        produces,
+        category: None,
+        case_insensitive: true,
+        whole_word: true,
+        entries,
+        signature: None,
+    }
+}
+
+fn write_model_dictionary(tx: &mut Tx<'_>, dictionary: &Dictionary) -> Result<(), SqlError> {
+    let source = toml::to_string(dictionary)
+        .map_err(|_| SqlError::invalid_input("内部项目词典无法序列化"))?;
+    let row = StoredDictRow {
+        dict_id: dictionary.id.clone(),
+        version: dictionary.version.clone(),
+        kind: kind_text(dictionary.kind).into(),
+        digest: hex_lower(&text_digest(&source)),
+        source,
+        signed: false,
+        enabled: dictionary.produces.is_some(),
+    };
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    store::upsert_dict(tx, DictTable::Project, &row, &client, hlc)
+}
+
+/// 已启用且符合内部写入形态的词典。坏行不参与扫描，不把原文放进错误消息。
+fn read_model_dictionary(
+    project: &Query<'_>,
+    (kind, id, name): (EntityType, &str, &str),
+) -> Result<Option<(Dictionary, String)>, SqlError> {
+    let Some(row) = store::stored_dict(project, DictTable::Project, id)? else {
+        return Ok(None);
+    };
+    if !row.enabled
+        || row.signed
+        || row.version != MODEL_DICTIONARY_VERSION
+        || row.kind != "keywords"
+    {
+        return Ok(None);
+    }
+    let Ok(dictionary) = parse_dictionary(&row.source, &DictLimits::USER) else {
+        return Ok(None);
+    };
+    if dictionary.id != id
+        || dictionary.name != name
+        || dictionary.version != row.version
+        || dictionary.kind != DictionaryKind::Keywords
+        || dictionary.produces != Some(kind)
+        || dictionary.category.is_some()
+        || dictionary.description.is_some()
+        || dictionary.signature.is_some()
+        || !dictionary.case_insensitive
+        || !dictionary.whole_word
+        || dictionary.entries.is_empty()
+        || dictionary.entries.len() > MODEL_TERM_LIMIT
+        || row.digest != hex_lower(&text_digest(&row.source))
+    {
+        return Ok(None);
+    }
+    let mut previous = None;
+    for entry in &dictionary.entries {
+        let Some(key) = model_term_key(&entry.key) else {
+            return Ok(None);
+        };
+        if entry.value.is_some()
+            || !entry.attributes.is_empty()
+            || previous.is_some_and(|prior| prior >= key)
+        {
+            return Ok(None);
+        }
+        previous = Some(key);
+    }
+    Ok(Some((dictionary, row.digest)))
+}
+
+/// 按引擎的全半角与 ASCII 大小写匹配口径去重，保留稳定的原文写法。按键升序截断，结果与批次顺序无关。
+fn insert_model_term(terms: &mut BTreeMap<String, String>, key: String, raw: &str) {
+    match terms.entry(key) {
+        std::collections::btree_map::Entry::Occupied(mut existing) => {
+            if raw < existing.get().as_str() {
+                existing.insert(raw.into());
+            }
+        }
+        std::collections::btree_map::Entry::Vacant(next) => {
+            next.insert(raw.into());
+        }
+    }
+    if terms.len() > MODEL_TERM_LIMIT {
+        terms.pop_last();
+    }
+}
+
+fn model_term_key(raw: &str) -> Option<String> {
+    if raw.len() > MODEL_TERM_MAX_BYTES || raw.trim() != raw {
+        return None;
+    }
+    let folded: String = raw
+        .chars()
+        .map(|ch| match ch {
+            '\u{3000}' => ' ',
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(u32::from(ch) - 0xfee0).unwrap_or(ch),
+            _ => ch,
+        })
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    let mut alphanumeric = 0;
+    let mut alphabetic = false;
+    for ch in folded.chars() {
+        if ch.is_alphanumeric() {
+            alphanumeric += 1;
+            alphabetic |= ch.is_alphabetic();
+        } else if !" ·・()&.'’-_".contains(ch) {
+            return None;
+        }
+    }
+    if !alphabetic || alphanumeric < if folded.is_ascii() { 3 } else { 2 } {
+        return None;
+    }
+    // 不把通用列名、职位、系统类别与占位值当词条；只排整个值，不排包含这些词的专名。
+    if matches!(
+        folded.as_str(),
+        "姓名"
+            | "名字"
+            | "部门"
+            | "组织"
+            | "公司"
+            | "集团"
+            | "中心"
+            | "办公室"
+            | "业务"
+            | "项目"
+            | "技术"
+            | "研发"
+            | "运维"
+            | "安全"
+            | "采购"
+            | "财务"
+            | "人事"
+            | "系统"
+            | "平台"
+            | "软件"
+            | "应用"
+            | "系统名称"
+            | "部门名称"
+            | "管理"
+            | "管理系统"
+            | "业务系统"
+            | "信息系统"
+            | "测试"
+            | "生产"
+            | "默认"
+            | "其他"
+            | "未知"
+            | "空白"
+            | "暂无"
+            | "无数据"
+            | "未填写"
+            | "不适用"
+            | "管理员"
+            | "员工"
+            | "联系人"
+            | "负责人"
+            | "用户"
+            | "test"
+            | "testing"
+            | "sample"
+            | "example"
+            | "demo"
+            | "default"
+            | "other"
+            | "none"
+            | "null"
+            | "nil"
+            | "nan"
+            | "unknown"
+            | "todo"
+            | "true"
+            | "false"
+            | "tbd"
+            | "name"
+            | "full name"
+            | "person"
+            | "contact"
+            | "employee"
+            | "user"
+            | "admin"
+            | "root"
+            | "department"
+            | "division"
+            | "office"
+            | "company"
+            | "organization"
+            | "system"
+            | "business system"
+            | "information system"
+            | "platform"
+            | "application"
+            | "software"
+            | "erp"
+            | "crm"
+            | "oa"
+    ) {
+        return None;
+    }
+    Some(folded)
 }
 
 /// `dict list`：内置词典 + 全局层 + 项目层，同一 ID 只列生效的那一版（版本高者，相同时靠后的层级生效）。
@@ -320,6 +715,9 @@ pub(crate) fn list(global: &Query<'_>, project: Option<&Query<'_>>) -> Result<Di
         );
     }
     for (row, scope) in stored {
+        if is_model_dictionary_id(&row.dict_id) {
+            continue;
+        }
         match parse_dictionary(&row.source, &DictLimits::USER) {
             Ok(dictionary) if dictionary.id == row.dict_id => {
                 let signed = dictionary_signature_state(&dictionary) == SignatureState::Valid;
@@ -449,5 +847,161 @@ fn issue(code: PackIssueCode, rule: &str, field: &str) -> PackIssue {
         rule: Some(rule.to_string()),
         field: Some(field.to_string()),
         line: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::ingest::test_support::{TestProject, write_tx};
+
+    #[test]
+    fn llm_006_model_dictionary_filters_and_bounds_terms() {
+        for noise in [
+            "",
+            "赵",
+            "A1",
+            "Ａ１",
+            "部门",
+            "研发",
+            "ＤＥＦＡＵＬＴ",
+            "12345",
+            "名称\n词条",
+            "alice@example.invalid",
+            "https://example.invalid",
+        ] {
+            assert!(model_term_key(noise).is_none());
+        }
+        assert!(model_term_key(&"词".repeat(MODEL_TERM_MAX_BYTES)).is_none());
+        assert_eq!(model_term_key("林沐").as_deref(), Some("林沐"));
+        assert_eq!(
+            model_term_key("ＡＣＭＥ-财务台").as_deref(),
+            Some("acme-财务台")
+        );
+
+        let mut forward = BTreeMap::new();
+        let mut reverse = BTreeMap::new();
+        let terms: Vec<_> = (0..(MODEL_TERM_LIMIT + 8))
+            .map(|n| format!("app-{n:03}"))
+            .chain(["APP-001".to_string(), "ＡＰＰ-002".to_string()])
+            .collect();
+        for term in &terms {
+            insert_model_term(&mut forward, model_term_key(term).expect("有效词条"), term);
+        }
+        for term in terms.iter().rev() {
+            insert_model_term(&mut reverse, model_term_key(term).expect("有效词条"), term);
+        }
+        assert_eq!(forward.len(), MODEL_TERM_LIMIT);
+        assert!(forward == reverse);
+        assert_eq!(forward.get("app-001").map(String::as_str), Some("APP-001"));
+        assert_eq!(forward.get("app-002").map(String::as_str), Some("app-002"));
+        assert!(!forward.contains_key("app-128"));
+    }
+
+    #[test]
+    fn llm_006_model_dictionary_is_project_local_and_revocation_is_sticky() {
+        let project = TestProject::new();
+        let session = &project.session;
+        let db = &session.db;
+        let publish = || {
+            write_tx(session, |tx| {
+                collect_model_dictionary(
+                    tx,
+                    [
+                        (EntityType::Person, " 林沐 "),
+                        (EntityType::Person, "林沐"),
+                        (EntityType::Person, "姓名"),
+                        (EntityType::Department, "星河服务部"),
+                        (EntityType::BusinessSystem, "Beacon-82"),
+                        (EntityType::Credential, "outside-the-allowed-types"),
+                    ],
+                )
+            })
+        };
+        let load = |enabled| {
+            db.read(|view| load_model_dictionaries(view, enabled))
+                .expect("读项目词典")
+        };
+        let revoked = || db.read(model_dictionary_revoked).expect("读撤销状态");
+        let control = |operation: fn(&mut Tx<'_>) -> Result<bool, SqlError>| {
+            db.write(OpSpec::new(AuditAction::RuleChange, Via::Cli), operation)
+                .expect("变更模型词典状态")
+        };
+
+        assert!(!revoked());
+        // 空层也可撤销；后续发布不能复活。显式恢复后才接受新发布。
+        assert!(control(revoke_model_dictionary));
+        assert!(revoked());
+        assert!(!control(revoke_model_dictionary));
+        assert_eq!(publish(), 0);
+        assert!(load(true).is_empty());
+        assert!(control(resume_model_dictionary));
+        assert!(!control(resume_model_dictionary));
+        assert!(!revoked());
+        assert_eq!(publish(), 3);
+        assert_eq!(publish(), 0);
+        assert!(load(false).is_empty());
+
+        let active = load(true);
+        assert_eq!(active.len(), 3);
+        assert_eq!(active[0].0.produces, Some(EntityType::BusinessSystem));
+        assert_eq!(active[1].0.produces, Some(EntityType::Department));
+        assert_eq!(active[2].0.produces, Some(EntityType::Person));
+        assert!(active.iter().all(|(dict, digest)| {
+            is_model_dictionary_id(&dict.id) && dict.entries.len() == 1 && digest.len() == 64
+        }));
+        let (ruleset, report) = compile(RulesetInput {
+            packs: Vec::new(),
+            disabled: &BTreeSet::new(),
+            dictionaries: active.iter().map(|(dict, _)| dict.clone()).collect(),
+            registry: None,
+            vocabulary: &toml::from_str(clairmap_rules::builtin::vocabulary()).expect("内置词表"),
+            limits_user: LoadLimits::USER,
+        });
+        assert!(report.errors.is_empty());
+        let person = &active[2].0;
+        let reference = format!("dict/{}", person.id);
+        let hits = ruleset.test_text(&reference, "联络人：林沐。");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].entity_type, Some(EntityType::Person));
+        assert_eq!(hits[0].rule, reference);
+        let reserved_source = toml::to_string(person).expect("序列化测试词典");
+        assert!(matches!(
+            import_dict(db, Via::Cli, &reserved_source, true),
+            Err(DictAdminError::ReservedNamespace)
+        ));
+        let removal = remove_dict(db, Via::Cli, &person.id, true);
+        assert!(matches!(
+            removal,
+            Err(DictAdminError::Store(DbError::Sql(error)))
+                if error.message().is_some_and(|reason| reason.contains("整层撤销"))
+        ));
+        assert_eq!(load(true).len(), 3);
+
+        // 整层操作不影响普通词典，过去的词条也不会随显式恢复立刻装配。
+        let regular = reserved_source.replace(&person.id, "example.project-people");
+        import_dict(db, Via::Cli, &regular, true).expect("导入普通项目词典");
+        assert!(control(revoke_model_dictionary));
+        assert!(load(true).is_empty());
+        assert_eq!(publish(), 0);
+        assert!(control(resume_model_dictionary));
+        assert!(load(true).is_empty());
+        assert!(
+            remove_dict(db, Via::Cli, "example.project-people", true)
+                .expect("删除普通词典")
+                .removed
+        );
+        assert_eq!(publish(), 3);
+        assert_eq!(load(true).len(), 3);
+        assert!(
+            project
+                .runtime
+                .global
+                .write(
+                    OpSpec::new(AuditAction::RuleChange, Via::Cli),
+                    revoke_model_dictionary
+                )
+                .is_err()
+        );
     }
 }

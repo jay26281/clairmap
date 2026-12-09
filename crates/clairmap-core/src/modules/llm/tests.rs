@@ -649,6 +649,66 @@ fn llm_006_plg_004_header_applies_valid_soft_columns_and_revokes_one() {
     assert_eq!(result.retired, 0);
 }
 
+#[test]
+fn llm_006_llm_009_hit_judge_links_but_does_not_remove_rule_mentions() {
+    use clairmap_contracts::extract_cmd::{ExtractSummary, MentionList};
+    let server = FakeServer::start(|request, _| {
+        assert!(request.user().contains("structured_key"));
+        assert!(request.user().contains("类型：department"));
+        assert!(!request.user().contains("网络运维部"));
+        assert_eq!(request.body["max_tokens"], 8);
+        openai_stream(r#"{"j":"f"}"#)
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(
+        &engine,
+        "judge",
+        &server.base_url(),
+        json!({ "tier": "1A" }),
+    );
+    let doc = note_with_text(&engine, "判断夹具");
+    seed_text(
+        &engine,
+        &doc,
+        &[
+            (
+                "key_value",
+                Some(r#"{"key":"department"}"#),
+                "网络运维部",
+                None,
+            ),
+            (
+                "key_value",
+                Some(r#"{"key":"department"}"#),
+                "信息技术部",
+                None,
+            ),
+        ],
+    );
+    ok::<ExtractSummary>(&engine, "extract.run", json!({"doc":doc}));
+    let before: MentionList = ok(&engine, "mention.list", json!({"doc":doc}));
+    assert_eq!(before.items.len(), 2);
+    let report: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document":doc,"task":"hit_judge"}),
+    );
+    let result = &report.results[0];
+    assert_eq!(result.job.state, "done");
+    assert_eq!(result.calls, 1);
+    assert_eq!(result.candidates.len(), 2);
+    assert!(result.candidates.iter().all(|c| {
+        c.label == "false"
+            && c.value.is_none()
+            && before
+                .items
+                .iter()
+                .any(|hit| Some(&hit.id) == c.mention_id.as_ref())
+    }));
+    let after: MentionList = ok(&engine, "mention.list", json!({"doc":doc}));
+    assert!(before == after);
+}
+
 /// OpenAI 兼容协议：Key 经一次性输入保存、只出现在请求头里；关思考、JSON Schema 约束；资料只在用户消息里；候选带出处与
 /// 模板版本；编造的实体与只由规则抽取的类型被落地校验拒绝；每次调用记审计（配置名、去向、复核的地址类别），没有资料与 Key。
 /// 配置为 2 档（1 档不抽关系，见 `llm_004_tier_one_extracts_entities_only`），以便同时覆盖关系的落地校验。

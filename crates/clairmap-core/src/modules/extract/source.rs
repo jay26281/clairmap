@@ -76,6 +76,7 @@ pub(crate) struct SourceReplacement<'a> {
     pub(crate) parse_generation: u32,
     pub(crate) partition: ModelPartition,
     pub(crate) mentions: &'a [SourceMention],
+    pub(crate) collect_terms: bool,
 }
 
 /// 在生产者结束任务的审计事务内替换一个固定分区；调用方须先核对该提交仍是该分区最新的任务版本，
@@ -91,6 +92,7 @@ pub(crate) fn replace_source_mentions(
         parse_generation,
         partition,
         mentions,
+        collect_terms,
     } = input;
     let view = tx.query_view();
     if !parse::current_ir(&view, document_id)?
@@ -211,6 +213,12 @@ pub(crate) fn replace_source_mentions(
         }
     }
     let candidates: Vec<_> = candidates.into_values().collect();
+    if collect_terms {
+        super::dict::collect_model_dictionary(
+            tx,
+            candidates.iter().map(|m| (m.entity_type, m.raw.as_str())),
+        )?;
+    }
     let delta = store::write_mention_partition(
         tx,
         document_id,
@@ -320,6 +328,7 @@ mod tests {
                     parse_generation: generation,
                     partition: ModelPartition::Text,
                     mentions,
+                    collect_terms: false,
                 },
                 None,
             )

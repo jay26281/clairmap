@@ -17,9 +17,9 @@ use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::llm_cmd::{
     LlmCandidateList, LlmCandidatesParams, LlmColumnRevokeParams, LlmColumnRevokeResult,
     LlmConfigAddParams, LlmConfigAddResult, LlmConfigChangeResult, LlmConfigDetail, LlmConfigList,
-    LlmConfigListParams, LlmConfigTargetParams, LlmHardware, LlmHwParams, LlmQueueCancelParams,
-    LlmQueueControlParams, LlmQueueParams, LlmQueueReport, LlmRunParams, LlmRunReport,
-    LlmTestParams, LlmTestReport,
+    LlmConfigListParams, LlmConfigTargetParams, LlmHardware, LlmHwParams, LlmModelDictionaryChange,
+    LlmQueueCancelParams, LlmQueueControlParams, LlmQueueParams, LlmQueueReport, LlmRunParams,
+    LlmRunReport, LlmTestParams, LlmTestReport,
 };
 use serde_json::{Value, json};
 
@@ -116,7 +116,7 @@ const RUN_ARGS: &[ArgSpec] = &[
     ArgSpec::option(
         "task",
         "任务",
-        "只跑这些任务，逗号分隔：classify、header_map、note_extract、block_extract；指定后已做过的也重跑，带 --budget 除外",
+        "只跑这些任务，逗号分隔：classify、header_map、note_extract、block_extract、hit_judge；指定后已做过的也重跑，带 --budget 除外",
     ),
     ArgSpec::option("config", "配置", "指定用哪个模型配置；缺省按档位自动选"),
     ArgSpec::option("priority", "优先级", "low、normal（缺省）或 high").choices(PRIORITIES),
@@ -365,6 +365,24 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .scope(Scope::Project)
         .needs_state()
         .sample(sample_candidates),
+        CommandSpec::engine(
+            "llm.dictionary-revoke",
+            "撤销模型收集的项目词表，并停止自动收集",
+            |engine, params: LlmQueueControlParams| model_dictionary_change(engine, &params, false).map(Reply::ok),
+        )
+        .args(QUEUE_CONTROL_ARGS)
+        .examples(&[Example {note: "撤销整个项目的模型词表层", command: "clairmap llm dictionary-revoke"}])
+        .effect(Effect::Write).scope(Scope::Project).audit(&[AuditAction::RuleChange]).needs_state()
+        .sample(sample_project_only),
+        CommandSpec::engine(
+            "llm.dictionary-resume",
+            "恢复自动收集模型词表，不恢复已经撤销的词条",
+            |engine, params: LlmQueueControlParams| model_dictionary_change(engine, &params, true).map(Reply::ok),
+        )
+        .args(QUEUE_CONTROL_ARGS)
+        .examples(&[Example {note: "从后续分析恢复收集项目词表", command: "clairmap llm dictionary-resume"}])
+        .effect(Effect::Write).scope(Scope::Project).audit(&[AuditAction::RuleChange]).needs_state()
+        .sample(sample_project_only),
         CommandSpec::engine(
             "llm.column-revoke",
             "撤销一列表头带出的模型提及（不影响规则提及）",
@@ -723,4 +741,39 @@ fn column_revoke(
     )
     .map_err(LlmError::from)?;
     Ok(LlmColumnRevokeResult { retired })
+}
+
+fn model_dictionary_change(
+    engine: &Engine,
+    params: &LlmQueueControlParams,
+    resume: bool,
+) -> Result<LlmModelDictionaryChange, CommandError> {
+    let (_, session) = write_session(engine, params.project.as_deref(), AuditAction::RuleChange)?;
+    let detail = AuditDetail::new().label(
+        "op",
+        if resume {
+            "model_dictionary_resume"
+        } else {
+            "model_dictionary_revoke"
+        },
+    );
+    let changed = session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RuleChange, session.via)
+                .target(session.id.clone())
+                .detail(detail),
+            |tx| -> Result<bool, LlmError> {
+                Ok(if resume {
+                    extract::resume_model_dictionary(tx)?
+                } else {
+                    extract::revoke_model_dictionary(tx)?
+                })
+            },
+        )
+        .map_err(LlmError::from)?;
+    Ok(LlmModelDictionaryChange {
+        revoked: !resume,
+        changed,
+    })
 }

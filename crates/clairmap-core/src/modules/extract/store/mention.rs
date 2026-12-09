@@ -548,6 +548,24 @@ pub(crate) fn active_for_document(
     )
 }
 
+pub(crate) fn rule_hit_counts(
+    view: &Query<'_>,
+    doc: &str,
+) -> Result<HashMap<String, u32>, SqlError> {
+    view.query_all(
+        "SELECT block_id, count(*) FROM ext_mention WHERE document_id = ?1 AND deleted = 0 AND extractor_id = ?2 AND example = 0 AND partial = 0 GROUP BY block_id",
+        &[Param::from(doc), Param::from(clairmap_rules::ENGINE_ID)],
+        |row| Ok((row.get_text(0)?, u32::try_from(row.get_i64(1)?).unwrap_or(u32::MAX))),
+    ).map(|rows| rows.into_iter().collect())
+}
+
+pub(crate) fn rule_hit_rows(view: &Query<'_>, doc: &str) -> Result<Vec<StoredMention>, SqlError> {
+    view.query_all(
+        &format!("SELECT {MENTION_COLUMNS} FROM ext_mention WHERE document_id = ?1 AND deleted = 0 AND extractor_id = ?2 AND rule IS NOT NULL AND example = 0 AND partial = 0 ORDER BY rule, block_id, span_start, mention_id LIMIT 20000"),
+        &[Param::from(doc), Param::from(clairmap_rules::ENGINE_ID)], mention_from_row,
+    )
+}
+
 /// `mention show`：按 ID 取一行（含墓碑）。
 pub(crate) fn mention_by_id(view: &Query<'_>, id: &str) -> Result<Option<StoredMention>, SqlError> {
     view.query_opt(

@@ -131,6 +131,20 @@ pub(crate) fn open_jobs(view: &Query<'_>) -> Result<Vec<JobRow>, SqlError> {
     )
 }
 
+pub(crate) fn job_is_open(view: &Query<'_>, doc: &str, task: LlmTask) -> Result<bool, SqlError> {
+    view.query_opt("SELECT 1 FROM llm_job WHERE document_id = ?1 AND task = ?2 AND state IN ('queued', 'running') LIMIT 1",
+        &[Param::from(doc), Param::from(task.as_str())], |row| row.get_i64(0)).map(|row| row.is_some())
+}
+
+pub(crate) fn completed_for_generation(
+    view: &Query<'_>,
+    job: &str,
+    generation: u32,
+) -> Result<bool, SqlError> {
+    view.query_opt("SELECT json_extract(params, '$.parse_generation') FROM llm_call WHERE run_id = ?1 AND status = 'ok' ORDER BY chunk, attempt LIMIT 1",
+        &[Param::from(job)], |row| row.get_opt_i64(0)).map(|row| row.flatten() == Some(i64::from(generation)))
+}
+
 /// 最近的任务（含已结束的），至多 `limit` 条，新的在前。
 pub(crate) fn recent_jobs(view: &Query<'_>, limit: u32) -> Result<Vec<JobRow>, SqlError> {
     view.query_all(

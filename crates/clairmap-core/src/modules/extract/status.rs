@@ -14,7 +14,7 @@ use clairmap_contracts::ontology::{AttributePair, EntityType, Extractor, Mention
 use clairmap_contracts::parse_cmd::{ReasonCount, TaskCount};
 
 use super::projection::{SensitiveSpans, document_spans, parts};
-use super::ruleset::active_ruleset;
+use super::ruleset::{RulesetOptions, active_ruleset_with_options};
 use super::store::{self, PageQuery, StoredMention};
 use crate::display;
 use crate::infra::db::{Query, SqlError, enum_text, hex_lower, meta_get, parse_enum};
@@ -52,7 +52,15 @@ const EXTRACT_KINDS: &[JobKind] = &[JobKind::Extract, JobKind::Classify];
     reason = "切片 8：s8-a4 登记命令、s8-b4 接入分类前没有模块外的调用方"
 )]
 pub(crate) fn status(view: &Query<'_>, global: &Query<'_>) -> Result<ExtractStatus, SqlError> {
-    let active = active_ruleset(global, Some(view))?;
+    status_configured(view, global, RulesetOptions::default())
+}
+
+pub(crate) fn status_configured(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    options: RulesetOptions,
+) -> Result<ExtractStatus, SqlError> {
+    let active = active_ruleset_with_options(global, Some(view), options)?;
     let fingerprint = hex_lower(&active.ruleset.fingerprint());
     let tasks = jobs::state_counts_of(view, EXTRACT_KINDS)?
         .into_iter()

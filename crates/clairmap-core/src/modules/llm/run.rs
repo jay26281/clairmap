@@ -26,12 +26,12 @@
 //! 每个任务完成时与同一文档同一任务的上一个完成的任务比对通过校验的候选（按种类、类型、规范化的值），给出相同、新增、消失的个数。
 
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::common::Span;
-use clairmap_contracts::ingest::DocShowParams;
+use clairmap_contracts::ingest::{DocListParams, DocShowParams};
 use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::llm_cmd::{
     LlmCandidate, LlmCandidateList, LlmJobResult, LlmJobView, LlmPriority, LlmQueueReport,
@@ -51,7 +51,7 @@ use super::store::global::ConfigRow;
 use super::store::project::{self as store, CandidateRow, JobRow, NewCall};
 use super::store::text;
 use super::template::{self, Chunk, Template};
-use crate::infra::db::{AuditDetail, Db, DbError, OpHandle, OpSpec, Query};
+use crate::infra::db::{AuditDetail, Db, DbError, OpHandle, OpSpec, Query, SqlError};
 use crate::infra::ids::uuid_v7;
 use crate::modules::audit::details;
 use crate::modules::extract::{
@@ -109,7 +109,7 @@ pub(crate) fn parse_tasks(text: Option<&str>) -> Result<Option<Vec<LlmTask>>, Ll
             .find(|task| task.as_str() == name)
             .ok_or_else(|| {
                 LlmError::Usage(format!(
-                    "不认识的任务 {name}：可选 classify、header_map、note_extract、block_extract"
+                    "不认识的任务 {name}：可选 classify、header_map、note_extract、block_extract、hit_judge"
                 ))
             })?;
         if !tasks.contains(&task) {
@@ -130,8 +130,11 @@ pub(crate) fn parse_tasks(text: Option<&str>) -> Result<Option<Vec<LlmTask>>, Ll
 struct Document {
     id: String,
     generation: u32,
+    complete: bool,
     blocks: Vec<TextBlock>,
     is_note: bool,
+    rule_hits: HashMap<String, u32>,
+    category: Option<String>,
 }
 
 impl Document {
@@ -154,6 +157,34 @@ impl Document {
             .iter()
             .filter(|block| !matches!(block.kind, BlockKind::Table { .. }))
             .filter(|block| !block.text.trim().is_empty())
+            .map(|block| (block.block_id.clone(), block.text.clone()))
+            .collect()
+    }
+
+    /// D118：只选择自然语言块；至少三个规则命中且每百字不少于两条才算覆盖密集。
+    fn uncovered_text(&self) -> Vec<(String, String)> {
+        if matches!(self.category.as_deref(), Some("configuration" | "log")) {
+            return Vec::new();
+        }
+        self.blocks
+            .iter()
+            .filter(|block| {
+                let hits = self
+                    .rule_hits
+                    .get(&block.block_id)
+                    .copied()
+                    .unwrap_or_default() as usize;
+                let chars = block.text.chars().count();
+                matches!(
+                    block.kind,
+                    BlockKind::Paragraph
+                        | BlockKind::Heading { .. }
+                        | BlockKind::ListItem { .. }
+                        | BlockKind::TextLine
+                        | BlockKind::Comment { .. }
+                ) && !block.text.trim().is_empty()
+                    && !(hits >= 3 && hits * 50 >= chars)
+            })
             .map(|block| (block.block_id.clone(), block.text.clone()))
             .collect()
     }
@@ -232,7 +263,7 @@ impl Table {
     }
 }
 
-fn load_document(view: &Query<'_>, document_id: &str) -> Result<Option<Document>, LlmError> {
+fn load_document(view: &Query<'_>, document_id: &str) -> Result<Option<Document>, SqlError> {
     let Some(blocks) = parse::current_text_blocks(view, document_id, BLOCK_LIMIT)? else {
         return Ok(None);
     };
@@ -242,8 +273,11 @@ fn load_document(view: &Query<'_>, document_id: &str) -> Result<Option<Document>
     Ok(Some(Document {
         id: document_id.to_string(),
         generation: head.generation,
+        complete: head.blocks == blocks.len() as u64,
         blocks,
         is_note: note::is_note_document(view, document_id)?,
+        rule_hits: extract::rule_hit_counts(view, document_id, head.generation)?,
+        category: category(view, document_id)?,
     }))
 }
 
@@ -252,10 +286,19 @@ struct Work {
     user: String,
     chunk: Option<Chunk>,
     header: Option<Table>,
+    judged: Vec<String>,
+    generation: u32,
 }
 
-fn plan(task: LlmTask, document: &Document, profile: Profile) -> Vec<Work> {
-    match task {
+fn plan(
+    view: &Query<'_>,
+    task: LlmTask,
+    document: &Document,
+    profile: Profile,
+    eval: bool,
+) -> Result<Vec<Work>, SqlError> {
+    Ok(match task {
+        LlmTask::HitJudge => hit_judge_works(view, document, profile.chunk_chars)?,
         LlmTask::Classify => {
             // 只看开头一段（一个分块的长度）。
             let chunks = template::chunk_blocks(&document.text_blocks(), profile.chunk_chars);
@@ -266,6 +309,8 @@ fn plan(task: LlmTask, document: &Document, profile: Profile) -> Vec<Work> {
                     user: chunk.user_message(),
                     chunk: Some(chunk),
                     header: None,
+                    judged: Vec::new(),
+                    generation: document.generation,
                 })
                 .collect()
         }
@@ -276,19 +321,84 @@ fn plan(task: LlmTask, document: &Document, profile: Profile) -> Vec<Work> {
                 user: table.user_message(),
                 chunk: None,
                 header: Some(table),
+                judged: Vec::new(),
+                generation: document.generation,
             })
             .collect(),
         LlmTask::NoteExtract | LlmTask::BlockExtract => {
-            template::chunk_blocks(&document.text_blocks(), profile.chunk_chars)
+            let chunks = if task == LlmTask::BlockExtract && !eval {
+                template::full_chunks(&document.uncovered_text(), profile.chunk_chars)
+            } else {
+                template::chunk_blocks(&document.text_blocks(), profile.chunk_chars)
+            };
+            chunks
                 .into_iter()
                 .map(|chunk| Work {
                     user: chunk.user_message(),
                     chunk: Some(chunk),
                     header: None,
+                    judged: Vec::new(),
+                    generation: document.generation,
                 })
                 .collect()
         }
+    })
+}
+
+/// 在本地按规则、键或物理列分组。输入只用程序生成的粗粒度形状；不把样例原值、键名、规则 ID 或提及 ID 送给服务。
+fn hit_judge_works(
+    view: &Query<'_>,
+    doc: &Document,
+    max_chars: usize,
+) -> Result<Vec<Work>, SqlError> {
+    let blocks: HashMap<_, _> = doc
+        .blocks
+        .iter()
+        .map(|block| (block.block_id.as_str(), block))
+        .collect();
+    let hits = extract::rule_hit_samples(view, &doc.id, doc.generation)?;
+    let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for hit in &hits {
+        let Some(block) = blocks.get(hit.block_id.as_str()) else {
+            continue;
+        };
+        let (class, key) = match block.kind {
+            BlockKind::TableCell { column, .. } if block.parent_seq.is_some() => (
+                "table_column",
+                format!("{}:{column}", block.parent_seq.unwrap_or_default()),
+            ),
+            BlockKind::KeyValue { ref key } => ("structured_key", key.clone()),
+            _ => ("single", hit.id.clone()),
+        };
+        groups
+            .entry((
+                hit.rule.as_str(),
+                template::entity_name(hit.kind),
+                class,
+                key,
+            ))
+            .or_default()
+            .push(hit);
     }
+    Ok(groups
+        .into_iter()
+        .map(|((_, kind, class, _), members)| {
+            let sample_indices = BTreeSet::from([0, members.len() / 2, members.len() - 1]);
+            let samples = sample_indices
+                .into_iter()
+                .map(|i| members[i].shape.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let body = format!("类型：{kind}\n结构：{class}\n样例形状：\n{samples}");
+            Work {
+                user: template::wrap_data(&body.chars().take(max_chars).collect::<String>()),
+                chunk: None,
+                header: None,
+                judged: members.into_iter().map(|hit| hit.id.clone()).collect(),
+                generation: doc.generation,
+            }
+        })
+        .collect())
 }
 
 fn estimate(works: &[Work]) -> u64 {
@@ -350,38 +460,76 @@ fn budget_duration(text: &str) -> Result<Duration, LlmError> {
     })
 }
 
-fn document_value(view: &Query<'_>, doc: &Document) -> Result<i64, crate::infra::db::SqlError> {
-    let class = store::latest_job_for(view, &doc.id, LlmTask::Classify, None, true)?;
-    let candidates = class
+fn category(view: &Query<'_>, doc: &str) -> Result<Option<String>, SqlError> {
+    let class = store::latest_job_for(view, doc, LlmTask::Classify, None, true)?;
+    Ok(class
         .map(|job| store::candidates_of_job(view, &job.job_id))
         .transpose()?
-        .unwrap_or_default();
-    let category = candidates
-        .iter()
+        .unwrap_or_default()
+        .into_iter()
         .find(|row| {
             row.kind == "classification" && row.state == "accepted" && row.label == "category"
         })
-        .map(|row| row.value.as_str());
-    let rank = match category {
+        .map(|row| row.value))
+}
+
+fn document_value(doc: &Document) -> i64 {
+    let rank = match doc.category.as_deref() {
         Some("regulation" | "inventory" | "technical") => 3,
         Some("log" | "configuration") => 0,
         _ => 1,
     };
-    let hits = crate::modules::extract::document_extraction(view, &doc.id)?.map_or(0u64, |d| {
-        d.mentions
-            .into_iter()
-            .fold(0u64, |sum, t| sum.saturating_add(t.count))
-    });
+    let hits = doc
+        .rule_hits
+        .values()
+        .map(|&count| u64::from(count))
+        .sum::<u64>();
     let per_thousand = hits.saturating_mul(1000) / doc.chars().max(1) as u64;
     // 同类资料优先送规则覆盖较薄的块；表格、笔记再作平局判断。
-    Ok(rank * 1000 + 500 - per_thousand.min(500) as i64
+    rank * 1000 + 500 - per_thousand.min(500) as i64
         + if doc.has_table() {
             10
         } else if doc.is_note {
             5
         } else {
             0
-        })
+        }
+}
+
+/// 使用现有文档列表分页，不让超过一页的文档永远落在同一个上限之外。实际 IR 仍逐文档核对。
+fn bulk_documents(session: &ProjectSession) -> Result<Vec<String>, LlmError> {
+    let first = session
+        .db
+        .read(|view| parse::current_documents(view, SELECT_LIMIT + 1))
+        .map_err(db_error)?;
+    if first.len() <= SELECT_LIMIT as usize {
+        return Ok(first);
+    }
+    let mut ids: BTreeSet<_> = first.into_iter().collect();
+    let mut offset = 0_u32;
+    loop {
+        let page = ingest::document_list(
+            session,
+            &DocListParams {
+                limit: Some(1000),
+                offset: Some(offset),
+                ..Default::default()
+            },
+        )
+        .map_err(|_| LlmError::Db("不能列举项目文档".into()))?;
+        let count = page.documents.len() as u32;
+        ids.extend(page.documents.into_iter().map(|doc| doc.document_id));
+        if count == 0 {
+            break;
+        }
+        offset = offset
+            .checked_add(count)
+            .ok_or_else(|| LlmError::Db("文档数量超出分页上限".into()))?;
+        if u64::from(offset) >= page.page.total {
+            break;
+        }
+    }
+    Ok(ids.into_iter().collect())
 }
 
 /// 入队（见模块说明）。`configs` 是现在的模型配置。
@@ -436,18 +584,22 @@ pub(crate) fn enqueue(
             .read(|view| note::note_documents(view, SELECT_LIMIT))
             .map_err(db_error)?
     } else {
-        session
-            .db
-            .read(|view| parse::current_documents(view, SELECT_LIMIT))
-            .map_err(db_error)?
+        bulk_documents(session)?
     };
+    let open_jobs: BTreeSet<_> = session
+        .db
+        .read(store::open_jobs)
+        .map_err(db_error)?
+        .into_iter()
+        .map(|job| (job.document_id, job.task.as_str()))
+        .collect();
     let priority = priority_value(params.priority.unwrap_or_default());
     // （文档，任务，估算的输入 token，分块数，价值）
     let mut planned = Vec::new();
     for document_id in documents {
         let Some(document) = session
             .db
-            .read(|view| load_document_sql(view, &document_id))
+            .read(|view| load_document(view, &document_id))
             .map_err(db_error)?
         else {
             if params.document.is_some() {
@@ -482,10 +634,7 @@ pub(crate) fn enqueue(
             }
         };
         let value = if params.all {
-            session
-                .db
-                .read(|view| document_value(view, &document))
-                .map_err(db_error)?
+            document_value(&document)
         } else {
             0
         };
@@ -516,17 +665,7 @@ pub(crate) fn enqueue(
             let mut profile = route::config_profile(config);
             profile.relations |= params.relation_eval;
             let template = template::task_template(task, &profile, params.compact_eval);
-            let state = session
-                .db
-                .read(|view| {
-                    let open = store::open_jobs(view)?
-                        .into_iter()
-                        .any(|job| job.document_id == document.id && job.task == task);
-                    let done = store::latest_job_for(view, &document.id, task, None, true)?;
-                    Ok((open, done))
-                })
-                .map_err(db_error)?;
-            if state.0 {
+            if open_jobs.contains(&(document.id.clone(), task.as_str())) {
                 skipped.push(route::skip(
                     task,
                     Some(&document.id),
@@ -536,22 +675,47 @@ pub(crate) fn enqueue(
                 ));
                 continue;
             }
+            let version = template.version();
             if (!explicit_tasks || params.budget.is_some())
-                && state
-                    .1
-                    .as_ref()
-                    .is_some_and(|job| job.template.as_deref() == Some(template.version().as_str()))
+                && session
+                    .db
+                    .read(|view| {
+                        let done = store::latest_job_for(view, &document.id, task, None, true)?;
+                        let Some(done) = done else {
+                            return Ok(false);
+                        };
+                        if done.template.as_deref() != Some(version.as_str())
+                            || done.config_name.as_deref() != Some(config.name.as_str())
+                            || done.model.as_deref() != Some(config.model.as_str())
+                        {
+                            return Ok(false);
+                        }
+                        store::completed_for_generation(view, &done.job_id, document.generation)
+                    })
+                    .map_err(db_error)?
             {
                 skipped.push(route::skip(
                     task,
                     Some(&document.id),
                     "already_done",
                     None,
-                    "当前模板版本已经处理过（要重跑请单独用 --task，不带 --budget）".into(),
+                    "当前解析代次、模型与模板已经处理过（要重跑请单独用 --task，不带 --budget）"
+                        .into(),
                 ));
                 continue;
             }
-            let works = plan(task, &document, profile);
+            let works = session
+                .db
+                .read(|view| {
+                    plan(
+                        view,
+                        task,
+                        &document,
+                        profile,
+                        params.relation_eval || params.compact_eval,
+                    )
+                })
+                .map_err(db_error)?;
             if works.is_empty() {
                 skipped.push(route::skip(
                     task,
@@ -576,17 +740,20 @@ pub(crate) fn enqueue(
         .iter()
         .map(|_| uuid_v7().map_err(|error| LlmError::Db(error.to_string())))
         .collect::<Result<_, _>>()?;
-    session.db.write(
+    let jobs = session.db.write(
         OpSpec::new(AuditAction::LlmQueueChange, session.via)
             .target(session.id.clone())
             .detail(
                 AuditDetail::new()
                     .label("op", "enqueue")
-                    .count("jobs", planned.len() as u64)
                     .count("skipped", skipped.len() as u64),
             ),
-        |tx| -> Result<(), LlmError> {
+        |tx| -> Result<Vec<String>, LlmError> {
+            let mut actual = Vec::new();
             for ((document_id, task, tokens, chunks, value), job_id) in planned.iter().zip(&jobs) {
+                if store::job_is_open(&tx.query_view(), document_id, *task)? {
+                    continue;
+                }
                 store::insert_job(
                     tx,
                     job_id,
@@ -609,21 +776,18 @@ pub(crate) fn enqueue(
                     i64::try_from(*chunks).unwrap_or(i64::MAX),
                     i64::try_from(*tokens).unwrap_or(i64::MAX),
                 )?;
+                actual.push(job_id.clone());
             }
-            Ok(())
+            tx.set_detail(
+                AuditDetail::new()
+                    .label("op", "enqueue")
+                    .count("jobs", actual.len() as u64)
+                    .count("skipped", skipped.len() as u64),
+            );
+            Ok(actual)
         },
     )?;
     Ok(Enqueued { jobs, skipped })
-}
-
-fn load_document_sql(
-    view: &Query<'_>,
-    document_id: &str,
-) -> Result<Option<Document>, crate::infra::db::SqlError> {
-    load_document(view, document_id).map_err(|error| match error {
-        LlmError::Sql(error) => error,
-        _ => crate::infra::db::SqlError::row_shape(0),
-    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -648,6 +812,10 @@ impl<'g> Models<'g> {
             on_extract_commit: None,
             configs: global.read(super::store::global::list).map_err(db_error)?,
         })
+    }
+
+    pub(crate) fn has_project_model(&self) -> bool {
+        route::choose_for_scope(&self.configs, LlmTask::Classify, None, None, false).is_ok()
     }
 
     fn key(&self, config: &ConfigRow) -> Result<Option<Zeroizing<String>>, LlmError> {
@@ -859,9 +1027,22 @@ fn process(
             return fail(class);
         }
     };
-    let Some(document) = session
+    let Some((document, works)) = session
         .db
-        .read(|view| load_document_sql(view, &job.document_id))
+        .read(|view| {
+            let Some(document) = load_document(view, &job.document_id)? else {
+                return Ok(None);
+            };
+            let profile = route::config_profile(&config);
+            let works = plan(
+                view,
+                job.task,
+                &document,
+                profile,
+                job.relation_eval || job.compact_eval,
+            )?;
+            Ok(Some((document, works)))
+        })
         .map_err(db_error)?
     else {
         return fail("not_parsed");
@@ -869,7 +1050,6 @@ fn process(
     let mut profile = route::config_profile(&config);
     profile.relations |= job.relation_eval;
     let template = template::task_template(job.task, &profile, job.compact_eval);
-    let works = plan(job.task, &document, profile);
     let total = works.len() as u64;
     let started = op.write(|tx| -> Result<bool, LlmError> {
         let started = store::start_job(
@@ -1081,11 +1261,17 @@ fn process(
             warming_up: false,
         });
     }
-    let (state, class) = end.unwrap_or(if total > 0 && gave_up == total {
-        (store::FAILED, Some("invalid_output"))
-    } else {
-        (store::DONE, None)
-    });
+    let (state, class) = end.unwrap_or(
+        if !document.complete && matches!(job.task, LlmTask::BlockExtract | LlmTask::HeaderMap) {
+            (store::FAILED, Some("document_block_limit"))
+        } else if total > 0 && gave_up == total {
+            (store::FAILED, Some("invalid_output"))
+        } else if gave_up > 0 && !job.relation_eval && !job.compact_eval {
+            (store::FAILED, Some("partial_output"))
+        } else {
+            (store::DONE, None)
+        },
+    );
     let partition = match job.task {
         LlmTask::HeaderMap => Some(ModelPartition::Header),
         LlmTask::NoteExtract if document.is_note => Some(ModelPartition::Note),
@@ -1127,6 +1313,8 @@ fn process(
                     parse_generation: document.generation,
                     partition,
                     mentions: &mentions,
+                    collect_terms: partition == ModelPartition::Header
+                        || document.category.as_deref() == Some("inventory"),
                 },
                 models.on_extract_commit,
             )?
@@ -1286,8 +1474,12 @@ fn call_chunk(
 ) -> Result<ChunkOutcome, LlmError> {
     let call_id = uuid_v7().map_err(|error| LlmError::Db(error.to_string()))?;
     let version = template.version();
-    let profile = route::config_profile(config);
-    let params = protocol::params_summary(mode, profile.max_tokens, target.thinking);
+    let mut profile = route::config_profile(config);
+    if job.task == LlmTask::HitJudge {
+        profile.max_tokens = 8;
+    }
+    let params =
+        protocol::params_summary_for_ir(mode, profile.max_tokens, target.thinking, work.generation);
     let mut hasher = Sha256::new();
     hasher.update(template.system.as_bytes());
     hasher.update([0]);
@@ -1420,6 +1612,7 @@ fn call_chunk(
                 None => Vec::new(),
                 Some(value) => match job.task {
                     LlmTask::Classify => ground::classification(value),
+                    LlmTask::HitJudge => Vec::new(),
                     LlmTask::HeaderMap => {
                         let header: Vec<_> = work
                             .header
@@ -1486,6 +1679,10 @@ fn call_chunk(
                         });
                     }
                 }
+                let mut item = item;
+                if let (Some(chunk), Some(offset)) = (&work.chunk, &mut item.offset) {
+                    *offset = offset.saturating_add(chunk.start);
+                }
                 if item.kind == "entity"
                     && item.accepted()
                     && let (Some(block_id), Some(offset), Some(length), Some(kind)) = (
@@ -1532,6 +1729,39 @@ fn call_chunk(
                     model: config.model.clone(),
                     template: version.clone(),
                 });
+            }
+            if job.task == LlmTask::HitJudge
+                && let Some(verdict) = value.as_ref().and_then(|v| v["j"].as_str())
+            {
+                let label = match verdict {
+                    "t" => "true",
+                    "f" => "false",
+                    _ => "uncertain",
+                };
+                for id in &work.judged {
+                    rows.push(CandidateRow {
+                        candidate_id: uuid_v7()
+                            .map_err(|_| LlmError::Db("无法生成判断记录 ID".into()))?,
+                        job_id: job.job_id.clone(),
+                        call_id: call_id.clone(),
+                        document_id: job.document_id.clone(),
+                        task: job.task,
+                        kind: "hit_judgement".into(),
+                        label: label.into(),
+                        value: id.clone(),
+                        block_id: None,
+                        offset: None,
+                        length: None,
+                        evidence: None,
+                        from_text: None,
+                        to_text: None,
+                        state: "accepted".into(),
+                        reason: None,
+                        config_name: config.name.clone(),
+                        model: config.model.clone(),
+                        template: version.clone(),
+                    });
+                }
             }
             let spec = spec(status, Some(address), tokens);
             session.db.write(spec, |tx| -> Result<(), LlmError> {
@@ -1595,12 +1825,18 @@ fn candidate_key(row: &CandidateRow) -> (String, String, String) {
 }
 
 pub(crate) fn candidate_view(row: CandidateRow) -> LlmCandidate {
+    let (value, mention_id) = if row.kind == "hit_judgement" {
+        (None, Some(row.value))
+    } else {
+        (Some(row.value), None)
+    };
     LlmCandidate {
         candidate_id: row.candidate_id,
         task: row.task,
         kind: row.kind,
         label: row.label,
-        value: Some(row.value),
+        value,
+        mention_id,
         block_id: row.block_id,
         offset: row.offset.and_then(|n| u32::try_from(n).ok()),
         length: row.length.and_then(|n| u32::try_from(n).ok()),

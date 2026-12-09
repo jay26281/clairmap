@@ -302,6 +302,16 @@ pub(crate) fn context_probe() -> Template {
 pub(crate) fn template(task: LlmTask, profile: &Profile) -> Template {
     let max_items = profile.max_items;
     match task {
+        LlmTask::HitJudge => Template {
+            task,
+            variant: "",
+            revision: 1,
+            system: format!(
+                "按样例的粗粒度形状判断是否支持给出的类型；证据明确且都符合才返回 t，证据明确且明显是误报才返回 f，混合、缺少足够证据或不能确定一律返回 u。不要复述资料，不要给出值。只返回 JSON 对象 {{\"j\": \"t\"}}、{{\"j\": \"f\"}} 或 {{\"j\": \"u\"}}。{DATA_RULE}"
+            ),
+            schema: json!({"type":"object", "required":["j"], "additionalProperties":false, "properties":{"j":{"type":"string", "enum":["t","f","u"]}}}),
+            schema_name: "hit_judge",
+        },
         LlmTask::Classify => Template {
             task,
             variant: "",
@@ -605,6 +615,8 @@ pub(crate) struct Chunk {
     pub(crate) blocks: Vec<(String, String)>,
     /// 字符数。
     pub(crate) chars: usize,
+    /// 单独切出的原块片段相对 trim 后原块的字符偏移；拼接普通块时为 0。
+    pub(crate) start: u32,
 }
 
 impl Chunk {
@@ -648,11 +660,79 @@ pub(crate) fn chunk_blocks(blocks: &[(String, String)], max_chars: usize) -> Vec
     chunks
 }
 
+/// 生产块抽取：超长块逐段覆盖，不只读开头。优先在句号或空白处分割，保留原块字符坐标。
+pub(crate) fn full_chunks(blocks: &[(String, String)], max_chars: usize) -> Vec<Chunk> {
+    let mut out = Vec::new();
+    let mut batch = Vec::new();
+    let max_chars = max_chars.max(1);
+    for (id, text) in blocks {
+        let text = text.trim();
+        if text.chars().count() <= max_chars {
+            batch.push((id.clone(), text.to_string()));
+            continue;
+        }
+        out.extend(chunk_blocks(&batch, max_chars));
+        batch.clear();
+        let mut remaining = text;
+        let mut start = 0u32;
+        while !remaining.is_empty() {
+            let mut cut = None;
+            let mut boundary = None;
+            for (index, (at, ch)) in remaining.char_indices().enumerate() {
+                if index == max_chars {
+                    cut = Some((at, index));
+                    break;
+                }
+                if index >= max_chars / 2 && (ch.is_whitespace() || "。！？；.!?;".contains(ch))
+                {
+                    boundary = Some((at + ch.len_utf8(), index + 1));
+                }
+            }
+            let (bytes, chars) = cut.map_or_else(
+                || (remaining.len(), remaining.chars().count()),
+                |hard| boundary.unwrap_or(hard),
+            );
+            let part = &remaining[..bytes];
+            if !part.trim().is_empty() {
+                out.push(Chunk {
+                    blocks: vec![(id.clone(), part.to_string())],
+                    chars,
+                    start,
+                });
+            }
+            remaining = &remaining[bytes..];
+            start = start.saturating_add(chars as u32);
+        }
+    }
+    out.extend(chunk_blocks(&batch, max_chars));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::modules::llm::route::profile;
     use crate::modules::llm::schema::{self, Validation};
+
+    #[test]
+    fn llm_009_full_chunks_preserve_unicode_offsets_and_tail() {
+        let text = "  甲乙丙。路由由赵小明维护。主机 web-01 仍运行。  ";
+        let chunks = full_chunks(&[("blk".into(), text.into())], 8);
+        assert!(chunks.len() > 2);
+        for chunk in &chunks {
+            let restored: String = text
+                .trim()
+                .chars()
+                .skip(chunk.start as usize)
+                .take(chunk.chars)
+                .collect();
+            assert!(chunk.chars <= 8 && restored == chunk.blocks[0].1);
+        }
+        assert_eq!(
+            chunks.last().map(|c| c.start as usize + c.chars),
+            Some(text.trim().chars().count())
+        );
+    }
 
     #[test]
     fn llm_003_compact_eval_keeps_the_same_validated_meaning() {

@@ -29,8 +29,8 @@ pub(super) use self::dict::{
 pub(super) use self::mention::{
     MENTION_RAW_MAX_BYTES, MentionDelta, PageQuery, StoredMention, TagDelta, YaraTag,
     active_for_document, children_of, count_mentions_by_type, flag_counts, mention_by_id,
-    mention_page, retire_model_column, same_span_candidates, tag_counts, write_doc_tags,
-    write_mention_partition, write_mentions, write_yara_tags,
+    mention_page, retire_model_column, rule_hit_counts, rule_hit_rows, same_span_candidates,
+    tag_counts, write_doc_tags, write_mention_partition, write_mentions, write_yara_tags,
 };
 pub(super) use self::rules::{
     ImportedPackRow, imported_pack, imported_pack_count, imported_packs, overrides, pack_exists,
