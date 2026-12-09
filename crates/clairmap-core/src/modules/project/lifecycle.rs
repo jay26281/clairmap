@@ -390,7 +390,10 @@ fn build_project_files(
         OpSpec::new(AuditAction::ProjectCreate, env.via)
             .target(project_id)
             .detail(phase_detail("done").flag("is_default", is_default)),
-        |_tx| Ok::<(), ProjectError>(()),
+        |tx| {
+            crate::modules::search::init(tx)?;
+            Ok::<(), ProjectError>(())
+        },
     )?;
     Ok(())
 }

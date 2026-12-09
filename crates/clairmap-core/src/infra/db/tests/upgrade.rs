@@ -258,6 +258,25 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PROJECT_SEED_SLICE_8,
         check: check_m2_llm,
     },
+    FreezePoint {
+        // 切片 10a：项目库追加检索模块；冻结种子不含派生索引。
+        name: "slice_10a",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 2)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 3),
+            ("ext", 1),
+            ("llm", 2),
+            ("sch", 1),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PROJECT_SEED_SLICE_8,
+        check: check_slice_10a,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -404,6 +423,22 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("prs", 3),
             ("ext", 1),
             ("llm", 2),
+        ],
+        0x58ca_471b_9764_3b5b,
+    ),
+    (
+        "slice_10a",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 2)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 3),
+            ("ext", 1),
+            ("llm", 2),
+            ("sch", 1),
         ],
         0x58ca_471b_9764_3b5b,
     ),
@@ -1921,4 +1956,57 @@ fn nfr_006_upgrade_from_m2_llm_keeps_everything_and_has_no_model_config() {
 #[test]
 fn nfr_006_upgrade_from_m2_llm_adaptation_keeps_everything_and_has_no_model_config() {
     run_point("m2_llm_adaptation");
+}
+
+fn check_slice_10a(upgraded: &Upgraded) {
+    check_m2_llm(upgraded);
+    assert!(
+        upgraded
+            .session
+            .db
+            .read(crate::modules::search::is_unbuilt)
+            .expect("索引状态")
+    );
+}
+
+#[test]
+fn nfr_006_upgrade_from_slice_10a_keeps_authoritative_data_without_building_index() {
+    run_point("slice_10a");
+}
+
+#[test]
+fn nfr_006_search_migration_excludes_an_idle_legacy_writer() {
+    use std::time::Duration;
+    let env = Env::new();
+    let id = uuid_v7().expect("项目 ID");
+    let kind = DbKind::Project { project_id: id };
+    let temp = env.root().join("project.db");
+    let key = [0x31; 32];
+    let current = project_db_modules(&kind);
+    let old = &current[..current.len() - 1];
+    let open = |modules: &[&ModuleMigrations]| {
+        Db::open(
+            &temp,
+            &key,
+            OpenOptions::new(kind.clone(), OTHER_PROJECT).busy_timeout(Duration::from_millis(50)),
+            Arc::new(SqlAuditor::new()),
+            modules,
+        )
+    };
+    let previous = open(old).expect("旧程序仍打开库");
+    assert!(matches!(
+        open(&current),
+        Err(crate::infra::db::DbError::Busy { .. })
+    ));
+    assert!(backups(&env.root(), "project.db").is_empty());
+    drop(previous);
+    let migrated = open(&current).expect("旧连接退出后可升级");
+    assert!(migrated.read(crate::modules::search::is_unbuilt).unwrap());
+    drop(migrated);
+    assert!(matches!(
+        open(old),
+        Err(crate::infra::db::DbError::Migration(
+            crate::infra::db::MigrationError::UnknownModule { .. }
+        ))
+    ));
 }
