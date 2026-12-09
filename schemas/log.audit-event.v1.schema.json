@@ -214,6 +214,11 @@
           "type": "string"
         },
         {
+          "const": "search_all",
+          "description": "显式跨项目检索的全局审计，只记范围和计数（PRJ-010）。",
+          "type": "string"
+        },
+        {
           "const": "graph_project",
           "description": "有界发布实体、关系及覆盖水位（D155）；只记计数。",
           "type": "string"
