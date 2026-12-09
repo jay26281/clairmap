@@ -60,6 +60,8 @@ pub(crate) enum HttpError {
     Status(u16),
     /// 响应不合 HTTP/1.1（状态行、头、分块格式、不支持的编码）。
     Protocol,
+    /// 连接被重置或在 HTTP 消息结束前关闭。
+    InterruptedStream,
     /// 读写套接字的其他错误。
     Io,
 }
@@ -77,6 +79,7 @@ impl HttpError {
             Self::Redirect { cross_host: false } => "redirect",
             Self::Status(_) => "http_status",
             Self::Protocol => "protocol",
+            Self::InterruptedStream => "transient",
             Self::Io => "io",
         }
     }
@@ -184,6 +187,9 @@ pub(crate) fn post(
 fn write_error(error: &io::Error) -> HttpError {
     match error.kind() {
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => HttpError::Timeout,
+        io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::BrokenPipe => HttpError::InterruptedStream,
         _ => HttpError::Io,
     }
 }
@@ -256,7 +262,7 @@ impl Reader<'_> {
                 Err(error) if error.kind() == io::ErrorKind::InvalidData => {
                     return Err(HttpError::Tls);
                 }
-                Err(_) => return Err(HttpError::Io),
+                Err(error) => return Err(write_error(&error)),
             }
         }
     }
@@ -270,7 +276,7 @@ impl Reader<'_> {
                 return Err(HttpError::TooLarge);
             }
             if !self.fill()? {
-                return Err(HttpError::Protocol);
+                return Err(HttpError::InterruptedStream);
             }
         };
         if end > HEADER_MAX {
@@ -345,8 +351,11 @@ impl Reader<'_> {
                     if let Some(index) = find(self.pending(), b"\r\n") {
                         break index;
                     }
-                    if self.pending().len() > 1024 || !self.fill()? {
+                    if self.pending().len() > 1024 {
                         return Err(HttpError::Protocol);
+                    }
+                    if !self.fill()? {
+                        return Err(HttpError::InterruptedStream);
                     }
                 };
                 let size_text = std::str::from_utf8(&self.pending()[..line_end])
@@ -363,7 +372,7 @@ impl Reader<'_> {
                 let mut remaining = size;
                 while remaining > 0 {
                     if self.pending().is_empty() && !self.fill()? {
-                        return Err(HttpError::Protocol);
+                        return Err(HttpError::InterruptedStream);
                     }
                     let take = remaining.min(self.pending().len());
                     deliver(self, take)?;
@@ -371,7 +380,7 @@ impl Reader<'_> {
                 }
                 while self.pending().len() < 2 {
                     if !self.fill()? {
-                        return Err(HttpError::Protocol);
+                        return Err(HttpError::InterruptedStream);
                     }
                 }
                 if &self.pending()[..2] != b"\r\n" {
@@ -387,7 +396,7 @@ impl Reader<'_> {
             let mut remaining = length;
             while remaining > 0 {
                 if self.pending().is_empty() && !self.fill()? {
-                    return Err(HttpError::Protocol);
+                    return Err(HttpError::InterruptedStream);
                 }
                 let take = remaining.min(self.pending().len());
                 deliver(self, take)?;

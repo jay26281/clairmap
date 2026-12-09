@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "marker": "【测试样本·虚拟数据】",
   "note": "留出集：调提示词时不看，只用来检查改动是否过拟合 cases.json。虚构数据，遵守 testdata/README.md 的规则；由 cargo xtask eval-llm --cases 读取。",
   "cases": [
@@ -195,6 +195,16 @@
             "hosted_on",
             "his_db",
             "his-db-01"
+          ],
+          [
+            "member_of",
+            "网络组",
+            "临澜中心医院"
+          ],
+          [
+            "owned_by",
+            "his_db",
+            "HIS 系统"
           ]
         ]
       }
@@ -245,6 +255,16 @@
             "supplied_by",
             "订单系统",
             "九域通信"
+          ],
+          [
+            "owned_by",
+            "芃屿商城",
+            "芃屿科技"
+          ],
+          [
+            "member_of",
+            "电商事业部",
+            "芃屿科技"
           ]
         ]
       }
@@ -286,6 +306,11 @@
             "member_of",
             "bill-app-01",
             "ops.jiuyu.internal"
+          ],
+          [
+            "owned_by",
+            "计费系统",
+            "九域通信"
           ]
         ]
       }
@@ -383,6 +408,16 @@
             "owned_by",
             "jump-02",
             "信息部"
+          ],
+          [
+            "owned_by",
+            "jump-02",
+            "衡钧装备"
+          ],
+          [
+            "member_of",
+            "信息部",
+            "衡钧装备"
           ]
         ]
       }

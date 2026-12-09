@@ -49,7 +49,13 @@ fn mode_text(mode: StructuredMode) -> &'static str {
 }
 
 fn tier_text(config: &LlmConfigView) -> String {
-    match (config.tier, config.tier_source) {
+    let tier = config.tier.map(|tier| {
+        format!(
+            "{tier}{}",
+            config.resource_level.map_or("", |level| level.label())
+        )
+    });
+    match (tier, config.tier_source) {
         (Some(tier), Some(TierSource::Probe)) => format!("{tier} 档（探测）"),
         (Some(tier), Some(TierSource::Manual)) => format!("{tier} 档（手动）"),
         (Some(tier), Some(TierSource::Online)) => format!("{tier} 档（在线服务）"),
@@ -93,6 +99,26 @@ fn config_block(config: &LlmConfigView) -> String {
             "速度：提示词 {:.1}、生成 {:.1} token/秒",
             speed.prompt_tps, speed.generate_tps
         ));
+    }
+    if let Some(lanes) = config.concurrency {
+        text.push_str(&format!("  并发：{lanes} 路\n"));
+    }
+    if let Some(cached) = config.prefix_cache {
+        text.push_str(if cached {
+            "  前缀缓存：有效\n"
+        } else {
+            "  前缀缓存：未见明显加速\n"
+        });
+    }
+    if let Some(thinking) = &config.thinking {
+        text.push_str(&format!("  关思考：{}\n", safe_display(thinking)));
+    }
+    if let Some(admitted) = config.relations_admitted {
+        facts.push(if admitted {
+            "关系：通过准入".into()
+        } else {
+            "关系：未通过准入".into()
+        });
     }
     if let Some(context) = config.context_tokens {
         facts.push(format!("上下文：{context} token"));
@@ -198,7 +224,7 @@ pub(super) fn test_report(report: &LlmTestReport) -> String {
         text.push_str(&format!("探针建议：{tier} 档\n"));
     }
     match report.applied_tier {
-        Some(tier) => text.push_str(&format!("现在的档位：{tier} 档\n")),
+        Some(_) => text.push_str(&format!("现在的档位：{}\n", tier_text(&report.config))),
         None => text.push_str("现在没有档位：不会被自动选用\n"),
     }
     text.push_str(&warnings(&report.warnings));
@@ -416,6 +442,9 @@ pub(super) fn run_report(report: &LlmRunReport) -> String {
     if report.busy {
         text.push_str("另一个进程正在处理本项目的语义分析队列，这次只入队。\n");
     }
+    if report.budget_exhausted {
+        text.push_str("预算不足以启动下一项任务；下次用 llm run --all --budget 继续。\n");
+    }
     if report.remaining > 0 {
         text.push_str(&format!(
             "队列里还有 {} 个任务{}{}。\n",
@@ -471,4 +500,24 @@ pub(super) fn candidates(list: &LlmCandidateList) -> String {
         ));
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn llm_008_compound_tier_and_measured_capacity_are_visible() {
+        let config = serde_json::from_value(serde_json::json!({
+            "name": "lab", "protocol": "openai", "base_url": "http://127.0.0.1/v1",
+            "model": "fixture", "kind": "local", "kind_declared": false, "tier": 2,
+            "resource_level": "B", "concurrency": 2, "prefix_cache": true,
+            "has_api_key": false, "is_default": true, "created_at": "2026-12-09T00:00:00Z"
+        }))
+        .expect("配置视图");
+        let text = config_block(&config);
+        assert!(text.contains("2B 档"));
+        assert!(text.contains("并发：2 路"));
+        assert!(text.contains("前缀缓存：有效"));
+    }
 }

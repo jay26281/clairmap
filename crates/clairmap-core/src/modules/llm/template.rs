@@ -448,6 +448,101 @@ pub(crate) fn template(task: LlmTask, profile: &Profile) -> Template {
     }
 }
 
+/// 评测专用短键，不修改正常任务的版本、Schema 或落地规则。
+pub(crate) fn task_template(task: LlmTask, profile: &Profile, compact: bool) -> Template {
+    let mut result = template(task, profile);
+    if !compact || !matches!(task, LlmTask::NoteExtract | LlmTask::BlockExtract) {
+        return result;
+    }
+    const KEYS: &[(&str, &str)] = &[
+        ("entities", "e"),
+        ("relations", "r"),
+        ("type", "t"),
+        ("text", "v"),
+        ("from", "f"),
+        ("to", "o"),
+        ("evidence", "s"),
+    ];
+    fn short_key(key: &str) -> &str {
+        KEYS.iter()
+            .find_map(|(long, short)| (*long == key).then_some(*short))
+            .unwrap_or(key)
+    }
+    fn shorten(schema: &mut Value) {
+        if let Some(fields) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+            *fields = std::mem::take(fields)
+                .into_iter()
+                .map(|(key, mut field)| {
+                    shorten(&mut field);
+                    (short_key(&key).to_string(), field)
+                })
+                .collect();
+        }
+        if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+            for key in required {
+                if let Some(text) = key.as_str() {
+                    *key = json!(short_key(text));
+                }
+            }
+        }
+        if let Some(items) = schema.get_mut("items") {
+            shorten(items);
+        }
+    }
+    shorten(&mut result.schema);
+    for (long, short) in KEYS {
+        result.system = result
+            .system
+            .replace(&format!("\"{long}\":"), &format!("\"{short}\":"));
+    }
+    result.system.push_str("\n必须输出单行紧凑的 JSON，不要添加排版空格、换行或缩进，原文值内的空格保留。只使用短键 e=entities、t=type、v=text");
+    if profile.relations {
+        result
+            .system
+            .push_str("、r=relations、f=from、o=to、s=evidence");
+    }
+    result.system.push_str("，不要使用长键。");
+    result.variant = if profile.relations {
+        ".compact_eval"
+    } else {
+        ".entities_compact_eval"
+    };
+    result.revision = 1;
+    result.schema_name = "extract_compact";
+    result
+}
+
+/// 短键版先验 Schema，再转换为落地校验使用的正常字段。
+pub(crate) fn expand_compact(value: &mut Value) {
+    for (short, long, mapping) in [
+        ("e", "entities", &[("t", "type"), ("v", "text")][..]),
+        (
+            "r",
+            "relations",
+            &[("t", "type"), ("f", "from"), ("o", "to"), ("s", "evidence")][..],
+        ),
+    ] {
+        let Some(root) = value.as_object_mut() else {
+            return;
+        };
+        if let Some(mut list) = root.remove(short) {
+            for row in list
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object_mut)
+            {
+                for (key, name) in mapping {
+                    if let Some(val) = row.remove(*key) {
+                        row.insert((*name).into(), val);
+                    }
+                }
+            }
+            root.insert(long.into(), list);
+        }
+    }
+}
+
 /// 只抽实体的抽取模板（1 档；用户 2026-12-07 定：1 档小模型的关系抽取不够准，宁可不给也不误导，见 ADR-0041）。
 /// 实体部分的说明与完整模板相同；示例只留实体。
 fn entities_only(task: LlmTask, max_items: u32) -> Template {
@@ -560,6 +655,28 @@ mod tests {
     use super::*;
     use crate::modules::llm::route::profile;
     use crate::modules::llm::schema::{self, Validation};
+
+    #[test]
+    fn llm_003_compact_eval_keeps_the_same_validated_meaning() {
+        let profile = super::super::route::profile(Some(2));
+        let compact = task_template(LlmTask::NoteExtract, &profile, true);
+        assert_eq!(compact.version(), "note_extract.compact_eval@1");
+        let mut output = json!({"e": [{"t": "person", "v": "张三"}], "r": []});
+        let validate = |schema: &Value, value: &Value| {
+            super::super::schema::validate(
+                schema,
+                value,
+                super::super::schema::Validation::default(),
+            )
+        };
+        assert!(validate(&compact.schema, &output).is_ok());
+        expand_compact(&mut output);
+        assert!(validate(&template(LlmTask::NoteExtract, &profile).schema, &output).is_ok());
+        assert_eq!(
+            output,
+            json!({"entities": [{"type": "person", "text": "张三"}], "relations": []})
+        );
+    }
 
     #[test]
     fn llm_004_model_types_exclude_deterministic_and_secret_types() {

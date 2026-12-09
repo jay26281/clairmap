@@ -34,6 +34,20 @@
           "type": "string"
         }
       ]
+    },
+    "TierInput": {
+      "anyOf": [
+        {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "兼容第一包 JSON 中的整数；CLI 与新调用可给 `2B`。"
     }
   },
   "$id": "urn:clairmap:schema:cli.llm-config-add-params:v1",
@@ -87,21 +101,43 @@
       "$ref": "#/$defs/LlmProtocol",
       "description": "协议。"
     },
+    "relation_precision_holdout": {
+      "default": null,
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "relation_precision_main": {
+      "default": null,
+      "description": "当前关系模板在主集、留出集上的实测精确率，整数基点；必须成对提供。",
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "replace": {
       "default": false,
       "description": "已有同名配置时替换它（API Key 不给就沿用原来的）。不加时同名以 `CONFLICT` 失败。",
       "type": "boolean"
     },
     "tier": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TierInput"
+        },
+        {
+          "type": "null"
+        }
+      ],
       "default": null,
-      "description": "手动指定档位（0–4），等同于之后运行 `llm test --tier`。`online` 的配置固定 4 档，不能指定。",
-      "format": "uint8",
-      "maximum": 255,
-      "minimum": 0,
-      "type": [
-        "integer",
-        "null"
-      ]
+      "description": "手动指定档位（0–4），等同于之后运行 `llm test --tier`。`online` 的配置固定 4 档，不能指定。"
     }
   },
   "required": [
