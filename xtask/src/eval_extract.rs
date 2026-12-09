@@ -476,7 +476,10 @@ pub(crate) fn compile_builtin_disabled(
     let mut enabled_rules = 0;
     for (pack, _) in &packs {
         for rule in &pack.rules {
-            if rule.enabled {
+            if rule.enabled
+                && rule.relax_level.unwrap_or_default()
+                    == clairmap_contracts::rulepack::RelaxLevel::L0
+            {
                 enabled_rules += 1;
                 if let Some(entity_type) = rule.produces {
                     types.insert(entity_type_name(entity_type));
