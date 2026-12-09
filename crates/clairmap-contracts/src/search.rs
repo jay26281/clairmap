@@ -16,6 +16,9 @@ pub struct SearchTextParams {
     pub stdin: bool,
     #[serde(default)]
     pub project: Option<String>,
+    /// 只在显式选择时检索所有可读项目。
+    #[serde(default)]
+    pub all_projects: bool,
     #[serde(default)]
     pub doc: Option<String>,
     #[serde(default)]
@@ -105,6 +108,7 @@ pub struct SearchText {
 #[serde(rename_all = "snake_case")]
 pub enum SearchScope {
     Project,
+    AllProjects,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -112,14 +116,17 @@ pub enum SearchScope {
 pub struct SearchProject {
     pub project_id: String,
     pub state: SearchProjectState,
-    pub index: IndexStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index: Option<IndexStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<SearchProjectReason>,
     pub masked: bool,
     pub budget: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_effective_ir: Option<bool>,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchProjectState {
     Searched,
@@ -128,6 +135,17 @@ pub enum SearchProjectState {
     Lagging,
     Incompatible,
     Budget,
+    Unavailable,
+}
+
+/// 逐库读取失败的固定分类，不包含来源内容或系统错误。
+#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchProjectReason {
+    Locked,
+    CannotOpen,
+    Integrity,
+    MaskUnavailable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

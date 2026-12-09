@@ -3,6 +3,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
+    "all_projects": {
+      "default": false,
+      "description": "只在显式选择时检索所有可读项目。",
+      "type": "boolean"
+    },
     "doc": {
       "default": null,
       "type": [
