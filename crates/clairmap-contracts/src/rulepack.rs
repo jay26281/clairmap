@@ -63,6 +63,9 @@ pub struct Rule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0.0, max = 1.0))]
     pub confidence: Option<f64>,
+    /// 最低放宽级别（ADR-0042 D122）；缺省 L0，L1/L2 只产出待判断候选。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relax_level: Option<RelaxLevel>,
     /// 单个匹配的最大字节数；缺省 2048，上限 65536（ADR-0039 D94 第 2 点）。超长的候选丢弃并计数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65_536))]
@@ -107,6 +110,52 @@ pub struct Rule {
     /// 是否默认启用。
     #[serde(default = "crate::common::default_true")]
     pub enabled: bool,
+}
+
+/// 放宽级别（ADR-0042 D122）。规则声明的是最低级别，抽取指定的是最高级别。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub enum RelaxLevel {
+    /// 严格规则。
+    #[default]
+    L0,
+    /// 有邻近键名或关键词的候选。
+    L1,
+    /// 不要求关键词的保守形态候选。
+    L2,
+}
+
+impl TryFrom<u8> for RelaxLevel {
+    type Error = &'static str;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::L0),
+            1 => Ok(Self::L1),
+            2 => Ok(Self::L2),
+            _ => Err("放宽级别必须是 0、1 或 2"),
+        }
+    }
+}
+
+impl From<RelaxLevel> for u8 {
+    fn from(level: RelaxLevel) -> Self {
+        level as u8
+    }
+}
+
+impl JsonSchema for RelaxLevel {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "RelaxLevel".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2
+        })
+    }
 }
 
 /// 规则类别。
@@ -483,6 +532,40 @@ mod tests {
         assert_eq!(rule.examples.positive.len(), 1);
         pack["rules"][0]["unknown"] = serde_json::json!(1);
         assert!(serde_json::from_value::<RulePack>(pack).is_err());
+    }
+
+    #[test]
+    fn ext_005_relax_level_is_an_optional_bounded_integer() {
+        let mut pack = extended_pack();
+        let omitted: RulePack = serde_json::from_value(pack.clone()).expect("允许省略");
+        assert_eq!(
+            omitted.rules[0].relax_level.unwrap_or_default(),
+            RelaxLevel::L0
+        );
+        let omitted = serde_json::to_value(&omitted).expect("序列化");
+        assert!(omitted["rules"][0].get("relax_level").is_none());
+
+        for level in [RelaxLevel::L0, RelaxLevel::L1, RelaxLevel::L2] {
+            let number = u8::from(level);
+            pack["rules"][0]["relax_level"] = serde_json::json!(number);
+            let parsed: RulePack = serde_json::from_value(pack.clone()).expect("合法级别");
+            assert_eq!(parsed.rules[0].relax_level, Some(level));
+            let serialized = serde_json::to_value(&parsed).expect("序列化");
+            assert_eq!(serialized["rules"][0]["relax_level"], number);
+        }
+        for invalid in [
+            serde_json::json!(-1),
+            serde_json::json!(3),
+            serde_json::json!(1.5),
+            serde_json::json!("L1"),
+        ] {
+            pack["rules"][0]["relax_level"] = invalid;
+            assert!(serde_json::from_value::<RulePack>(pack.clone()).is_err());
+        }
+        let schema = crate::find_contract("rules.pack").expect("已登记").schema();
+        assert_eq!(schema["$defs"]["RelaxLevel"]["type"], "integer");
+        assert_eq!(schema["$defs"]["RelaxLevel"]["minimum"], 0);
+        assert_eq!(schema["$defs"]["RelaxLevel"]["maximum"], 2);
     }
 
     /// 带全部新增字段的规则包。

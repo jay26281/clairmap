@@ -22,11 +22,12 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::engine::YaraRuleRef;
+use crate::engine::{Compiled, YaraRuleRef};
 use crate::pack::struct_digest;
 use crate::{ENGINE_ID, ENGINE_REVISION, ENGINE_VERSION};
 
 use clairmap_contracts::ontology::{CANON_VERSION, ONTOLOGY_REVISION};
+use clairmap_contracts::rulepack::RelaxLevel;
 
 /// 参与指纹的组成。
 pub(crate) struct FingerprintInput {
@@ -85,6 +86,25 @@ pub(crate) fn fingerprint(input: &FingerprintInput) -> [u8; 32] {
         hex(&input.vocabulary.1)
     ));
     Sha256::digest(lines.as_bytes()).into()
+}
+
+/// L0 保留既有指纹字节；放宽模式另用域前缀、上限及按级别顺序的二进制摘要。
+pub(crate) fn with_relax_level(
+    strict: &Compiled,
+    relaxed: &[Compiled],
+    max_level: RelaxLevel,
+) -> [u8; 32] {
+    if max_level == RelaxLevel::L0 {
+        return strict.fingerprint;
+    }
+    let mut hash = Sha256::new();
+    hash.update(b"clairmap.rules/relax-v1\n");
+    hash.update([u8::from(max_level)]);
+    hash.update(strict.fingerprint);
+    for layer in relaxed {
+        hash.update(layer.fingerprint);
+    }
+    hash.finalize().into()
 }
 
 /// 规则集指纹需要的各部分摘要：调用方给数据，这里算摘要。
@@ -151,13 +171,18 @@ mod tests {
     }
 
     // 用独立的 Python 紧凑排序 JSON 和 SHA-256 计算；含嵌套规则对象、非 ASCII、转义及小数。
+    // D122 在此冻结旧 L0 指纹与输出；放宽规则本身不能进入默认视图。
     #[test]
     fn ext_005_ruleset_fingerprint_matches_golden_bytes() {
-        use crate::engine::{RulesetInput, compile};
+        use crate::engine::{
+            BlockInput, Budget, DocInput, RulesetInput, compile, compile_with_level,
+        };
         use crate::pack::{LoadLimits, PackOrigin, parse_pack};
         use clairmap_contracts::dictionary::Vocabulary;
 
-        let pack = parse_pack(
+        use clairmap_contracts::ir::{BlockKind, Locator, TextOrigin};
+
+        let mut pack = parse_pack(
             r#"
 format_version = 1
 id = "example.fingerprint"
@@ -185,19 +210,104 @@ pattern = "192[.]0[.]2[.]1"
             attributes: Vec::new(),
             tags: Vec::new(),
         };
-        let (ruleset, report) = compile(RulesetInput {
-            packs: vec![(pack, PackOrigin::Imported { signed: false })],
-            disabled: &Default::default(),
+        let compile_input = |pack, extra, disabled| RulesetInput {
+            packs: std::iter::once((pack, PackOrigin::Imported { signed: false }))
+                .chain(extra)
+                .collect(),
+            disabled,
             dictionaries: Vec::new(),
             registry: None,
             vocabulary: &vocabulary,
             limits_user: LoadLimits::USER,
-        });
+        };
+        let empty = Default::default();
+        let (ruleset, report) = compile(compile_input(pack.clone(), None, &empty));
         assert!(report.errors.is_empty(), "金标准规则必须加载");
         assert_eq!(
             hex(&ruleset.fingerprint()),
             "1ac00e3dfdad9da58c28550985a5cc50c22190bde933b1fe1c6d87dc29bd6fcd"
         );
+
+        let mut old_empty = pack.clone();
+        old_empty.rules.clear();
+        let mut original_empty_fp = super::FingerprintInput {
+            packs: vec![(
+                old_empty.id.clone(),
+                old_empty.version.clone(),
+                struct_digest(&old_empty),
+            )],
+            disabled: Vec::new(),
+            dictionaries: Vec::new(),
+            registry: None,
+            vocabulary: vocabulary_part(&vocabulary),
+        };
+        let (empty_rules, _) = compile(compile_input(old_empty.clone(), None, &empty));
+        assert_eq!(empty_rules.fingerprint(), fingerprint(&original_empty_fp));
+        original_empty_fp.packs.clear();
+        original_empty_fp.disabled.push(old_empty.id.clone());
+        let empty_disabled = [old_empty.id.clone()].into();
+        let (disabled_empty_rules, _) = compile(compile_input(old_empty, None, &empty_disabled));
+        assert_eq!(
+            disabled_empty_rules.fingerprint(),
+            fingerprint(&original_empty_fp)
+        );
+
+        let mut l1 = pack.rules[0].clone();
+        l1.id = "l1".into();
+        l1.relax_level = Some(RelaxLevel::L1);
+        l1.confidence = Some(1.0);
+        let mut l2 = l1.clone();
+        l2.id = "l2".into();
+        l2.relax_level = Some(RelaxLevel::L2);
+        pack.rules[0].relax_level = Some(RelaxLevel::L0);
+        // 放宽规则放在严格规则前，并在另一个包里只登记放宽规则；两个停用项都与 L0 无关。
+        pack.rules.insert(0, l1);
+        let mut only_relaxed = pack.clone();
+        only_relaxed.id = "example.relaxed".into();
+        only_relaxed.rules = vec![l2];
+        let disabled = ["example.fingerprint/l1".into(), "example.relaxed".into()].into();
+        let input = || {
+            compile_input(
+                pack.clone(),
+                Some((only_relaxed.clone(), PackOrigin::Imported { signed: false })),
+                &disabled,
+            )
+        };
+        let (strict, added_report) = compile(input());
+        assert_eq!(added_report, report);
+        assert_eq!(strict.fingerprint(), ruleset.fingerprint());
+        let (explicit, _) = compile_with_level(input(), RelaxLevel::L2);
+        assert_ne!(explicit.fingerprint(), strict.fingerprint());
+
+        let scan = |set: &crate::engine::Ruleset| {
+            let mut session = set.begin(
+                DocInput {
+                    document_id: "doc_golden".into(),
+                },
+                Budget {
+                    deadline: None,
+                    max_mentions: 10,
+                },
+            );
+            session
+                .feed(&BlockInput {
+                    seq: 0,
+                    block_id: "blk_golden",
+                    parent_seq: None,
+                    kind: &BlockKind::Paragraph,
+                    text: "example 192.0.2.1",
+                    locator: &Locator::default(),
+                    hidden: None,
+                    origin: TextOrigin::Native,
+                    confidence: None,
+                })
+                .expect("喂块");
+            session.finish().expect("结束")
+        };
+        let before = scan(&ruleset);
+        assert_eq!(before.mentions.len(), 1);
+        assert!(before == scan(&strict));
+        assert!(before == scan(&explicit));
     }
 
     #[test]

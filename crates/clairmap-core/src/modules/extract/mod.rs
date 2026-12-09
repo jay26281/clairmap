@@ -46,8 +46,10 @@ mod admin;
 mod arbitration;
 mod backend;
 mod classify;
+mod column;
 mod dict;
 mod graph_read;
+mod hit;
 mod projection;
 mod ruleset;
 mod run;
@@ -66,7 +68,10 @@ pub(crate) use self::admin::{
 };
 #[cfg(test)]
 pub(crate) use self::dict::set_dict_source_for_test;
-pub(crate) use self::dict::{DictAdminError, import_dict, list as dict_list, remove_dict};
+pub(crate) use self::dict::{
+    DictAdminError, import_dict, list as dict_list, remove_dict, resume_model_dictionary,
+    revoke_model_dictionary,
+};
 pub(crate) use self::graph_read::{complete_graph_input, evidence_location, has_mentions};
 
 #[allow(unused_imports, reason = "9b 消费派生结果；不提前注册图谱命令")]
@@ -76,20 +81,25 @@ pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::projection::document_spans;
 #[allow(unused_imports, reason = "切片 8：命令层接入入口")]
-pub(crate) use self::ruleset::{ActiveRuleset, OFFICIAL_RULE_KEYS, SignatureState, active_ruleset};
+pub(crate) use self::ruleset::{
+    ActiveRuleset, OFFICIAL_RULE_KEYS, RulesetOptions, SignatureState, active_ruleset,
+};
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::run::{
     ExtractCommit, ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, run_extract,
-    run_extract_committing, run_extract_with,
+    run_extract_committing, run_extract_configured, run_extract_with,
 };
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::status::{
     MENTION_MASK, document_extraction, mention_cursor_is_valid, mention_detail, mention_page,
-    mention_show_output, status,
+    mention_show_output, status, status_configured,
 };
 
+pub(crate) use self::column::{ColumnHint, column_value_fits, soft_type as column_soft_type};
+pub(crate) use self::hit::{rule_hit_counts, rule_hit_samples};
 pub(crate) use self::source::{
-    ModelPartition, SourceMention, SourceReplacement, allows_model_mention, replace_source_mentions,
+    ColumnSource, ModelPartition, SourceMention, SourceReplacement, allows_model_mention,
+    replace_source_mentions, revoke_model_column,
 };
 
 use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};

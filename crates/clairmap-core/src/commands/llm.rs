@@ -15,10 +15,11 @@
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::llm_cmd::{
-    LlmCandidateList, LlmCandidatesParams, LlmConfigAddParams, LlmConfigAddResult,
-    LlmConfigChangeResult, LlmConfigDetail, LlmConfigList, LlmConfigListParams,
-    LlmConfigTargetParams, LlmHardware, LlmHwParams, LlmQueueCancelParams, LlmQueueControlParams,
-    LlmQueueParams, LlmQueueReport, LlmRunParams, LlmRunReport, LlmTestParams, LlmTestReport,
+    LlmCandidateList, LlmCandidatesParams, LlmColumnRevokeParams, LlmColumnRevokeResult,
+    LlmConfigAddParams, LlmConfigAddResult, LlmConfigChangeResult, LlmConfigDetail, LlmConfigList,
+    LlmConfigListParams, LlmConfigTargetParams, LlmHardware, LlmHwParams, LlmModelDictionaryChange,
+    LlmQueueCancelParams, LlmQueueControlParams, LlmQueueParams, LlmQueueReport, LlmRunParams,
+    LlmRunReport, LlmTestParams, LlmTestReport,
 };
 use serde_json::{Value, json};
 
@@ -28,6 +29,8 @@ use super::{
     Scope,
 };
 use crate::Engine;
+use crate::infra::db::{AuditDetail, DbError, OpSpec};
+use crate::modules::extract;
 use crate::modules::llm::config::{self, LlmError};
 use crate::modules::llm::run::{self, Models, Progress};
 use crate::modules::llm::{hw, probe};
@@ -113,7 +116,7 @@ const RUN_ARGS: &[ArgSpec] = &[
     ArgSpec::option(
         "task",
         "任务",
-        "只跑这些任务，逗号分隔：classify、header_map、note_extract、block_extract；指定后已做过的也重跑，带 --budget 除外",
+        "只跑这些任务，逗号分隔：classify、header_map、note_extract、block_extract、hit_judge；指定后已做过的也重跑，带 --budget 除外",
     ),
     ArgSpec::option("config", "配置", "指定用哪个模型配置；缺省按档位自动选"),
     ArgSpec::option("priority", "优先级", "low、normal（缺省）或 high").choices(PRIORITIES),
@@ -135,6 +138,17 @@ const CANDIDATES_ARGS: &[ArgSpec] = &[
     ArgSpec::positional("document", "文档", "文档 ID 或 8 位以上的前缀").required(),
     PROJECT_ARG,
     ArgSpec::flag("rejected", "同时列出被落地校验拒绝的候选（带原因）"),
+];
+
+const COLUMN_REVOKE_ARGS: &[ArgSpec] = &[
+    ArgSpec::positional("document", "文档", "文档 ID 或 8 位以上的前缀").required(),
+    ArgSpec::positional(
+        "header",
+        "表头块",
+        "llm candidates 给出的该列表头块的完整 ID",
+    )
+    .required(),
+    PROJECT_ARG,
 ];
 
 /// `llm` 命令的定义，顺序即完整帮助中的顺序。
@@ -351,6 +365,40 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .scope(Scope::Project)
         .needs_state()
         .sample(sample_candidates),
+        CommandSpec::engine(
+            "llm.dictionary-revoke",
+            "撤销模型收集的项目词表，并停止自动收集",
+            |engine, params: LlmQueueControlParams| model_dictionary_change(engine, &params, false).map(Reply::ok),
+        )
+        .args(QUEUE_CONTROL_ARGS)
+        .examples(&[Example {note: "撤销整个项目的模型词表层", command: "clairmap llm dictionary-revoke"}])
+        .effect(Effect::Write).scope(Scope::Project).audit(&[AuditAction::RuleChange]).needs_state()
+        .sample(sample_project_only),
+        CommandSpec::engine(
+            "llm.dictionary-resume",
+            "恢复自动收集模型词表，不恢复已经撤销的词条",
+            |engine, params: LlmQueueControlParams| model_dictionary_change(engine, &params, true).map(Reply::ok),
+        )
+        .args(QUEUE_CONTROL_ARGS)
+        .examples(&[Example {note: "从后续分析恢复收集项目词表", command: "clairmap llm dictionary-resume"}])
+        .effect(Effect::Write).scope(Scope::Project).audit(&[AuditAction::RuleChange]).needs_state()
+        .sample(sample_project_only),
+        CommandSpec::engine(
+            "llm.column-revoke",
+            "撤销一列的模型提及并恢复该列规则命中的基础置信度",
+            |engine, params: LlmColumnRevokeParams| column_revoke(engine, &params).map(Reply::ok),
+        )
+        .args(COLUMN_REVOKE_ARGS)
+        .examples(&[Example { note: "撤销一列已应用的表头映射", command: "clairmap llm column-revoke doc_0192f3c1 blk_0192f3c17a2e7b108c3d5e4f60718293" }])
+        .effect(Effect::Write)
+        .scope(Scope::Project)
+        .audit(&[AuditAction::LlmQueueChange])
+        .needs_state()
+        .sample(|engine, scratch| {
+            let mut args = sample_candidates(engine, scratch);
+            args["header"] = json!("blk_00000000000000000000000000000000");
+            args
+        }),
     ]
 }
 
@@ -651,4 +699,81 @@ fn llm_candidates(
         &params.document,
         params.rejected,
     )?)
+}
+
+fn column_revoke(
+    engine: &Engine,
+    params: &LlmColumnRevokeParams,
+) -> Result<LlmColumnRevokeResult, CommandError> {
+    if params.header.len() != 36
+        || !params
+            .header
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(CommandError::new(ErrorCode::Usage, "需要完整的表头块 ID"));
+    }
+    let (_, session) = write_session(
+        engine,
+        params.project.as_deref(),
+        AuditAction::LlmQueueChange,
+    )?;
+    let document = run::resolve_document(&session, &params.document)?;
+    // 与队列消费同一个独占操作键，撤销不会被已在运行的表头任务悄悄覆盖。
+    let spec = OpSpec::new(AuditAction::LlmQueueChange, session.via)
+        .target(session.id.clone())
+        .detail(AuditDetail::new().label("op", "column_revoke"))
+        .exclusive();
+    let mut op = session.db.begin_op(spec).map_err(|error| match error {
+        DbError::OpConflict => {
+            LlmError::Conflict("项目的语义分析队列正在消费，请结束或暂停后再撤销".into())
+        }
+        other => LlmError::Db(other.to_string()),
+    })?;
+    // 写入与收尾审计同一事务。
+    let mut retired = 0;
+    op.finish_by_ref_with(
+        AuditDetail::new().label("op", "column_revoke"),
+        |tx| -> Result<(), LlmError> {
+            retired = extract::revoke_model_column(tx, &document, &params.header, None)?;
+            Ok(())
+        },
+    )
+    .map_err(LlmError::from)?;
+    Ok(LlmColumnRevokeResult { retired })
+}
+
+fn model_dictionary_change(
+    engine: &Engine,
+    params: &LlmQueueControlParams,
+    resume: bool,
+) -> Result<LlmModelDictionaryChange, CommandError> {
+    let (_, session) = write_session(engine, params.project.as_deref(), AuditAction::RuleChange)?;
+    let detail = AuditDetail::new().label(
+        "op",
+        if resume {
+            "model_dictionary_resume"
+        } else {
+            "model_dictionary_revoke"
+        },
+    );
+    let changed = session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RuleChange, session.via)
+                .target(session.id.clone())
+                .detail(detail),
+            |tx| -> Result<bool, LlmError> {
+                Ok(if resume {
+                    extract::resume_model_dictionary(tx)?
+                } else {
+                    extract::revoke_model_dictionary(tx)?
+                })
+            },
+        )
+        .map_err(LlmError::from)?;
+    Ok(LlmModelDictionaryChange {
+        revoked: !resume,
+        changed,
+    })
 }

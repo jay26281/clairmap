@@ -31,7 +31,7 @@ use clairmap_contracts::worker::{AttemptResult, Reason};
 use clairmap_rules::engine::{BlockInput, Budget, ExternalRefInput, ExtractError, Extraction};
 
 use super::backend::{MatchBackend, RulesetBackend};
-use super::ruleset::active_ruleset;
+use super::ruleset::{RulesetOptions, active_ruleset_with_options};
 use super::store::{self, DocState};
 use super::{classify, ruleset::ActiveRuleset};
 use crate::infra::crypto::keystore::derive::Secret32;
@@ -206,7 +206,25 @@ pub(crate) fn run_extract_committing(
     progress: Option<&(dyn Fn(ExtractProgress) + Send + Sync)>,
     on_commit: Option<&ExtractCommit<'_>>,
 ) -> Result<ExtractSummary, ExtractRunError> {
-    let active = assemble(session, global)?;
+    run_extract_configured(
+        session,
+        global,
+        request,
+        progress,
+        on_commit,
+        RulesetOptions::default(),
+    )
+}
+
+pub(crate) fn run_extract_configured(
+    session: &ProjectSession,
+    global: &Db,
+    request: &ExtractRequest,
+    progress: Option<&(dyn Fn(ExtractProgress) + Send + Sync)>,
+    on_commit: Option<&ExtractCommit<'_>>,
+    options: RulesetOptions,
+) -> Result<ExtractSummary, ExtractRunError> {
+    let active = assemble(session, global, options)?;
     let backend = RulesetBackend::new(active.ruleset, active.composition);
     run_extract_with_commit(session, request, &backend, progress, on_commit)
 }
@@ -375,10 +393,14 @@ fn remaining_with_classify(session: &ProjectSession, op_id: &str) -> u64 {
 }
 
 /// 装配当前生效的规则集（全局库 + 项目库）。
-fn assemble(session: &ProjectSession, global: &Db) -> Result<ActiveRuleset, ExtractRunError> {
-    let nested = session
-        .db
-        .read(|project| Ok(global.read(|global| active_ruleset(global, Some(project)))));
+fn assemble(
+    session: &ProjectSession,
+    global: &Db,
+    options: RulesetOptions,
+) -> Result<ActiveRuleset, ExtractRunError> {
+    let nested = session.db.read(|project| {
+        Ok(global.read(|global| active_ruleset_with_options(global, Some(project), options)))
+    });
     match nested {
         Ok(Ok(active)) => Ok(active),
         Ok(Err(db)) | Err(db) => Err(ExtractRunError::Store(db)),
@@ -3224,7 +3246,8 @@ rule fictional_token { strings: $a = "ACME-FICTIONAL-TOKEN-0001" condition: $a }
             Vec::new(),
         );
         // 同一区间上的两个类型（IP 与口令），外加一个文档标签。假后端的指纹取当前装配出的规则集的指纹，所以不 stale。
-        let Ok(active) = assemble(session, &project.runtime.global) else {
+        let Ok(active) = assemble(session, &project.runtime.global, RulesetOptions::default())
+        else {
             panic!("规则集装配不出来");
         };
         let current = active.ruleset.fingerprint();

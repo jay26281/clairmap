@@ -36,16 +36,23 @@ pub(crate) struct Request {
 }
 
 /// 调用参数的摘要（记进 `llm_call.params`；不含 Key 与地址）。
-pub(crate) fn params_summary(mode: StructuredMode, max_tokens: u32, thinking: Thinking) -> String {
-    json!({
+pub(crate) fn params_summary_for_ir(
+    mode: StructuredMode,
+    max_tokens: u32,
+    thinking: Thinking,
+    parse_generation: u32,
+) -> String {
+    let mut value = json!({
         "temperature": 0,
         "max_tokens": max_tokens,
         "structured": mode,
         "thinking_off": thinking != Thinking::Omit,
         "thinking": thinking,
         "stream": true,
-    })
-    .to_string()
+        "parse_generation": parse_generation,
+    });
+    value.sort_all_objects();
+    value.to_string()
 }
 
 /// 每次最多发送一种关思考参数。`Omit` 不发送扩展参数。
