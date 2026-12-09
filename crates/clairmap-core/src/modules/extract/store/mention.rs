@@ -208,7 +208,27 @@ pub(crate) fn write_mention_partition(
             continue;
         }
         seen.insert(candidate.id.as_str());
-        let mutable = mutable_of(candidate);
+        let mut mutable = mutable_of(candidate);
+        if extractor == clairmap_rules::ENGINE_ID {
+            let prior = existing
+                .get(&candidate.id)
+                .map(|row| row.mutable.attributes.as_str());
+            let attr = super::super::column::SCORE_ATTRIBUTE;
+            if prior.is_some_and(|text| text.contains(attr))
+                || candidate.attributes.iter().any(|a| a.name == attr)
+            {
+                (mutable.confidence, mutable.attributes) = super::super::column::on_rule_replace(
+                    candidate.entity_type,
+                    !candidate.example
+                        && !candidate.partial
+                        && !candidate.unbound
+                        && candidate.parts.is_empty(),
+                    mutable.confidence,
+                    &candidate.attributes,
+                    prior,
+                )?;
+            }
+        }
         match existing.get(&candidate.id) {
             None => {
                 let parts = if candidate.parts.is_empty() {
@@ -564,6 +584,34 @@ pub(crate) fn rule_hit_rows(view: &Query<'_>, doc: &str) -> Result<Vec<StoredMen
         &format!("SELECT {MENTION_COLUMNS} FROM ext_mention WHERE document_id = ?1 AND deleted = 0 AND extractor_id = ?2 AND rule IS NOT NULL AND example = 0 AND partial = 0 ORDER BY rule, block_id, span_start, mention_id LIMIT 20000"),
         &[Param::from(doc), Param::from(clairmap_rules::ENGINE_ID)], mention_from_row,
     )
+}
+
+/// 当前规则提及，或只取需要还原基础置信度的提及。
+pub(crate) fn column_score_rows(
+    view: &Query<'_>,
+    doc: &str,
+    all: bool,
+) -> Result<Vec<StoredMention>, SqlError> {
+    view.query_all(
+        &format!("SELECT {MENTION_COLUMNS} FROM ext_mention WHERE document_id = ?1 AND extractor_id = ?2 \
+        AND ((?3 AND deleted = 0) OR EXISTS (SELECT 1 FROM json_each(ext_mention.attributes) a WHERE json_extract(a.value, '$.name') = ?4)) ORDER BY mention_id"),
+        &[Param::from(doc), Param::from(clairmap_rules::ENGINE_ID), Param::from(all), Param::from(super::super::column::SCORE_ATTRIBUTE)],
+        mention_from_row,
+    )
+}
+
+pub(crate) fn set_column_score(
+    tx: &mut Tx<'_>,
+    id: &str,
+    confidence: f64,
+    attrs: &str,
+) -> Result<u64, SqlError> {
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    Ok(tx.execute(
+        "UPDATE ext_mention SET confidence = ?2, attributes = ?3, updated_by = ?4, updated_hlc = ?5 WHERE mention_id = ?1",
+        &[Param::from(id), Param::from(confidence), Param::from(attrs), Param::from(client.as_str()), Param::from(hlc)],
+    )? as u64)
 }
 
 /// `mention show`：按 ID 取一行（含墓碑）。

@@ -93,7 +93,7 @@ pub(crate) use self::status::{
     mention_show_output, status, status_configured,
 };
 
-pub(crate) use self::column::{column_value_fits, soft_type as column_soft_type};
+pub(crate) use self::column::{ColumnHint, column_value_fits, soft_type as column_soft_type};
 pub(crate) use self::hit::{rule_hit_counts, rule_hit_samples};
 pub(crate) use self::source::{
     ColumnSource, ModelPartition, SourceMention, SourceReplacement, allows_model_mention,

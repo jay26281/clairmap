@@ -55,7 +55,7 @@ use crate::infra::db::{AuditDetail, Db, DbError, OpHandle, OpSpec, Query, SqlErr
 use crate::infra::ids::uuid_v7;
 use crate::modules::audit::details;
 use crate::modules::extract::{
-    self, ColumnSource, ExtractCommit, ModelPartition, SourceMention, SourceReplacement,
+    self, ColumnHint, ColumnSource, ExtractCommit, ModelPartition, SourceMention, SourceReplacement,
 };
 use crate::modules::ingest::{self, rfc3339_hlc};
 use crate::modules::note;
@@ -1296,6 +1296,13 @@ fn process(
             None => Vec::new(),
         }
     };
+    let column_hints: Vec<_> = columns
+        .into_iter()
+        .map(|column| ColumnHint {
+            header_id: column.header_id,
+            label: column.label,
+        })
+        .collect();
     op.write(|tx| -> Result<(), LlmError> {
         let mut state = state;
         let mut class = class;
@@ -1316,6 +1323,7 @@ fn process(
                     parse_generation: document.generation,
                     partition,
                     mentions: &mentions,
+                    column_hints: &column_hints,
                     collect_terms: partition == ModelPartition::Header
                         || document.category.as_deref() == Some("inventory"),
                 },

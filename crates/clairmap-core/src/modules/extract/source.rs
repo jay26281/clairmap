@@ -8,7 +8,7 @@ use clairmap_contracts::ontology::{AttributePair, EntityType};
 use clairmap_rules::engine::CandidateMention;
 use clairmap_rules::ids::mention_id_with;
 
-use super::{ExtractCommit, store};
+use super::{ColumnHint, ExtractCommit, store};
 use crate::infra::db::{SqlError, Tx};
 use crate::infra::jobs::{self, JobKind, TaskState};
 use crate::modules::{note, parse};
@@ -77,6 +77,7 @@ pub(crate) struct SourceReplacement<'a> {
     pub(crate) partition: ModelPartition,
     pub(crate) mentions: &'a [SourceMention],
     pub(crate) collect_terms: bool,
+    pub(crate) column_hints: &'a [ColumnHint],
 }
 
 /// 在生产者结束任务的审计事务内替换一个固定分区；调用方须先核对该提交仍是该分区最新的任务版本，
@@ -93,6 +94,7 @@ pub(crate) fn replace_source_mentions(
         partition,
         mentions,
         collect_terms,
+        column_hints,
     } = input;
     let view = tx.query_view();
     if !parse::current_ir(&view, document_id)?
@@ -227,7 +229,12 @@ pub(crate) fn replace_source_mentions(
         Some(partition.name()),
         &candidates,
     )?;
-    if delta.inserted > 0 || delta.updated > 0 || delta.retired > 0 {
+    let adjusted = if partition == ModelPartition::Header {
+        super::column::update_scores(tx, document_id, parse_generation, column_hints, None)?
+    } else {
+        0
+    };
+    if delta.inserted > 0 || delta.updated > 0 || delta.retired > 0 || adjusted > 0 {
         notify(tx, document_id, parse_generation, on_commit)?;
     }
     Ok(true)
@@ -252,7 +259,7 @@ fn lookup_header(
     }))
 }
 
-/// 撤销一个表头块拥有的模型提及；不碰同列的规则提及或其他表的结果。
+/// 撤销一个表头块拥有的模型提及，并还原同列规则提及的基础置信度；不退役规则提及。
 pub(crate) fn revoke_model_column(
     tx: &mut Tx<'_>,
     doc: &str,
@@ -260,10 +267,11 @@ pub(crate) fn revoke_model_column(
     on_commit: Option<&ExtractCommit<'_>>,
 ) -> Result<u64, SqlError> {
     let changed = store::retire_model_column(tx, doc, EXTRACTOR, VERSION, header)?;
-    if changed > 0
-        && let Some(head) = parse::current_ir(&tx.query_view(), doc)?
-    {
-        notify(tx, doc, head.generation, on_commit)?;
+    if let Some(head) = parse::current_ir(&tx.query_view(), doc)? {
+        let adjusted = super::column::update_scores(tx, doc, head.generation, &[], Some(header))?;
+        if changed > 0 || adjusted > 0 {
+            notify(tx, doc, head.generation, on_commit)?;
+        }
     }
     Ok(changed)
 }
@@ -329,6 +337,7 @@ mod tests {
                     partition: ModelPartition::Text,
                     mentions,
                     collect_terms: false,
+                    column_hints: &[],
                 },
                 None,
             )
