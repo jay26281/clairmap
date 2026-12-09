@@ -991,16 +991,16 @@ clairmap dict remove example.customer-words --from-project
 
 ## 15. 实体与关系命令（GRF-001、EXT-012、ERS-002、ERS-004–ERS-006、ERS-010、SEC-012）
 
-拟实现在 `crates/clairmap-core/src/commands/{entity,relation}.rs` 与 `modules/{resolve,graph}/`，文字渲染在 `crates/clairmap-cli/src/render_{entity,relation}.rs`；目前命令、渲染文件只是预留。实现后的字段级定义以生成的 `schemas/cli.entity-*`、`cli.relation-*` 为准。本章落实 ADR-0045；随切片 9 实现注册，目前不表示命令已可用。全部是需要状态的项目作用域命令，`--project` 不给时用当前项目。显示数据由核心投影；输出含资料文本的类型不实现 `Debug`，文本经安全转义，GUI 用 SafeText。
+实现在 `crates/clairmap-core/src/commands/{entity,relation}.rs` 与 `modules/{resolve,graph}/`，文字渲染在 `crates/clairmap-cli/src/render_{entity,relation}.rs`。已注册 `list/show` 四个读命令；其余是第二段的设计，不表示已可用。字段级定义以生成的 `schemas/cli.entity-*`、`cli.relation-*` 为准。本章落实 ADR-0045，展示按 ADR-0046 D156：这组命令只按原值交付，不支持遮挡或披露。全部是需要状态的项目作用域命令，`--project` 不给时用当前项目。显示数据由核心投影；输出含资料文本的类型不实现 `Debug`，文本经安全转义，GUI 用 SafeText。
 
 ### 15.1 命令
 
 | 命令 | 副作用 | 位置参数与选项（不含通用选项） | 输出类型 | 审计动作 |
 |---|---|---|---|---|
-| `entity list` | 读；`--reveal` 时为写（限审计） | `--type <类型>`、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--include-retired`、`--limit`、`--cursor`、`--mask`、`--reveal` | `cli.entity-list` | 条件 `reveal` |
-| `entity show <实体 ID>` | 读；`--reveal` 时为写（限审计） | `id` 必填；`--limit`、`--cursor`、`--mask`、`--reveal` | `cli.entity-show` | 条件 `reveal` |
-| `relation list` | 读；`--reveal` 时为写（限审计） | `--type <关系类型>`、`--entity <实体 ID>`（任一端）、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--include-retired`、`--limit`、`--cursor`、`--mask`、`--reveal` | `cli.relation-list` | 条件 `reveal` |
-| `relation show <关系 ID>` | 读；`--reveal` 时为写（限审计） | `id` 必填；`--limit`、`--cursor`、`--mask`、`--reveal` | `cli.relation-show` | 条件 `reveal` |
+| `entity list` | 读 | `--type <类型>`、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--include-retired`、`--limit`、`--cursor` | `cli.entity-list` | — |
+| `entity show <实体 ID>` | 读 | `id` 必填；`--limit`、`--cursor` | `cli.entity-show` | — |
+| `relation list` | 读 | `--type <关系类型>`、`--entity <实体 ID>`（任一端）、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--include-retired`、`--limit`、`--cursor` | `cli.relation-list` | — |
+| `relation show <关系 ID>` | 读 | `id` 必填；`--limit`、`--cursor` | `cli.relation-show` | — |
 | `entity create <提及 ID>` | 写 | `mention` 必填；从候选软类型建立有证实体，无自由值输入 | `cli.entity-decision-result` | `entity_decision` / `create_soft` |
 | `entity merge <A> <B>` | 写 | `a`、`b` 必填；同类型，存在 `cannot_link` 时提示原有决定，但不阻止人工合并 | 同上 | `entity_decision` / `merge` |
 | `entity split <实体 ID>` | 写 | `id` 必填；`--mention <提及 ID>` 可重复，至少一次，须为当前类的非空真子集；同行同解释的多来源证据按组搬移，校验展开后仍为真子集 | 同上 | `entity_decision` / `split` |
@@ -1011,57 +1011,61 @@ clairmap dict remove example.customer-words --from-project
 | `entity select-mention <提及 ID>` | 写 | `mention` 必填；`--clear` 清除该竞争位置的锁，可用已退役旧提及；`--operation <选择操作 ID>` 在同提及多槽时精确定位（仅与 `--clear` 一起）；不带 `--clear` 时须是唯一可选的当前候选槽 | 同上 | `entity_decision` / `select_candidate` 或 `clear_candidate_selection` |
 | `entity selection <提及 ID>` | 读（仅标识和状态，不披露值） | `mention` 必填，允许已退役 ID；`--operation <选择操作 ID>` 可消除多槽歧义 | `cli.entity-selection` | — |
 
-参数契约登记为 `cli.entity-{list,show,create,merge,split,cannot-link,confirm,reject,alias-add,alias-remove,select-mention,selection}-params` 与 `cli.relation-{list,show}-params`（相同 Rust 形状可复用）。`--type` 对应参数的序列化键 `type`；注册表选项直接登记为 `type`，不是给 `entity_type` 添加 CLI 私有别名。类型、关系和状态的取值来自对应契约枚举。
+四个已登记的参数契约是 `cli.entity-{list,show}-params` 与 `cli.relation-{list,show}-params`；其余随实现 PR 登记。`--type` 对应参数的序列化键 `type`；注册表选项直接登记为 `type`，不是给 `entity_type` 添加 CLI 私有别名。类型、关系和状态的取值来自对应契约枚举。
 
-`list/show` 四个读命令先上接口 PR；`selection` 随实际可用的写命令一起上实现 PR。`alias-add`/`alias-remove` 为单层动词（注册表不支持三段规范名），需求附录 A 的 `alias add` 是示意。上述写操作保留历史，不标为破坏性命令，不接受 `--yes`。拆分是在旧类留下旧 ID、把指定支持分到新 ID，**不是撤销整条合并决定**；不能用它假装恢复被并方旧 ID 和以后新证据的归属，整条撤销未纳入本期。确认/驳回仅实体；关系人工变更、自动消解、审核队列与清单文件导出不在本章。项目实际需投影时由已有抽取/恢复写路径记 `graph_project`，读命令不启动回填。
+`list/show` 已用于可信 CLI / GUI 入口；MCP、模型与其他入口不继承此原值读权限。`selection` 随实际可用的写命令一起上实现 PR。`alias-add`/`alias-remove` 为单层动词（注册表不支持三段规范名），需求附录 A 的 `alias add` 是示意。上述写操作保留历史，不标为破坏性命令，不接受 `--yes`。拆分是在旧类留下旧 ID、把指定支持分到新 ID，**不是撤销整条合并决定**；不能用它假装恢复被并方旧 ID 和以后新证据的归属，整条撤销未纳入本期。确认/驳回仅实体；关系人工变更、自动消解、审核队列与清单文件导出不在本章。项目实际需投影时由已有抽取/恢复写路径记 `graph_project`，读命令不启动回填。
 
 ```text
-clairmap entity list --type service --mask
-clairmap entity show ent_0123456789abcdef0123456789abcdef --reveal
+clairmap entity list --type service
+clairmap entity show ent_0123456789abcdef0123456789abcdef
 clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 ```
 
 ### 15.2 实体
 
-- **列表** `cli.entity-list`：`items: EntitySummary[]`、可选 `next_cursor`、`projection`、`masked`。每个规范实体最多一行，`id`、`type`、`identity_kind`、`canon_v`（如适用）、`label` 与可选 `normalized`、`state`、`sources`、`confidence`、`evidence_count`、`retired`。默认仅有活跃证据的候选/确认；`--state rejected` 可读活跃驳回，`--include-retired` 将退役项纳入（退役驳回仍须状态过滤）。活跃类有多个规范值时省略单一 `normalized`，详情在已投影的成员页显示分别归属的值；规范 ID 不是当前值的保证。文档过滤要求该文档提供有效证据；显式历史模式可按历史证据命中。
-- **详情** `cli.entity-show`：`entity`、可选 `requested_id`（若旧 ID/并入 ID 跳转）、已知成员 ID、名称别名及其来源提及/出处定位、旧 ID 别名、证据页、可选 `next_cursor`、`projection`、`masked`。显式 ID 可查已驳回或退役；标状态而不是返回一条貌似活跃的记录。别名、成员可用同一个分段详情游标分页（固定段序：证据、别名、基础成员），不内联整张关系表；用 `relation list --entity` 导航。
+- **列表** `cli.entity-list`：`items: EntitySummary[]`、可选 `next_cursor`、`projection`。每个规范实体最多一行，`id`、`type`、`identity_kind`、`canon_v`（如适用）、`label` 与可选 `normalized`、`state`、`sources`、`confidence`、`evidence_count`、`retired`。默认仅有活跃证据的候选/确认；`--state rejected` 可读活跃驳回，`--include-retired` 将退役项纳入（退役驳回仍须状态过滤）。活跃类有多个规范值时省略单一 `normalized`，详情在已投影的成员页显示分别归属的值；规范 ID 不是当前值的保证。文档过滤要求该文档提供有效证据；显式历史模式可按历史证据命中。
+- **详情** `cli.entity-show`：`entity`、可选 `requested_id`（若旧 ID/并入 ID 跳转）、已知成员 ID、名称别名及其来源提及/出处定位、旧 ID 别名、证据页、可选 `next_cursor`、`projection`。显式 ID 可查已驳回或退役；标状态而不是返回一条貌似活跃的记录。别名、成员可用同一个分段详情游标分页（固定段序：证据、别名、基础成员），不内联整张关系表；用 `relation list --entity` 导航。
 - **选择状态** `cli.entity-selection`：`mention_id`、`state`（`automatic`、`selected`、`pending`）、可选 `selected_type` / `selected_mention_id` / `operation_id`；目标消失时可查旧 ID，按 D149 暂不以另一种类型进图；原解释重现时自动恢复，用户也可清除锁定。只返回状态和 ID，不返回原值或区间，也不打通图与抽取模块的私有表。
 - **写入** `cli.entity-decision-result`：`operation_id`、`operation`、受影响的基础与规范 ID、可选 `alias_id`、`mention_id`、`selection_state`、`warnings`（固定枚举，如既有 `cannot_link`）。不回显值或证据文字。入口以本次写快照展开左右两类的基础成员，冻结在同次操作里。已经同类的合并返回冲突并提示无需再合；不能撤开的拆分分隔也是冲突。拆分返回新基础 ID、结果规范 ID，旧 ID 仍查原侧。选择锁定不等于 `confirm`。
 
 ### 15.3 关系与共用分页
 
-- **列表** `cli.relation-list`：`items: RelationSummary[]`、可选 `next_cursor`、`projection`、`masked`。每行 `id`、`type`、`from`/`to`（规范 ID、端点类型、按显示模式处理的标签）、`state`、`sources`、`confidence`、`evidence_count`、`retired`。默认活跃候选/确认；历史筛选同实体。`--entity` 解析旧 ID/合并跳转后匹配任一端，`--doc` 匹配边的证据而不是端点所有文档。每条证据边保留独立 ID。
-- **详情** `cli.relation-show`：`relation`、允许展示的 `attributes`、`evidence`、可选 `next_cursor`、`projection`、`masked`；已退休/隐藏端点按历史状态显示。推断边不充当开放端口事实（ADR 草稿 E5）。
-- **证据片段**：`GraphEvidence` 含提及 ID、文档/块定位、可披露的区间、证据角色、来源与 `retired`/`unavailable`，详情可带已投影原文、窗口及出处定位。跨块按主/附加区间顺序分别定位；遮挡不把敏感区间长度作为旁字段返回。普通列表不带原文窗口；端点/别名/属性不另返未遮的副本。出处路径、自由文本等保持不可信标记。
-- **分页**：缺省 50、上限 1000，正整数；超过上限按 1000。列表按 ID 字典序；证据先按安全标识（例如文档 ID、块 ID、提及 ID、证据角色和区间序号）排序，不在游标编码源偏移、秘密值或按秘密排序的键。别名/成员按 ID。游标绑定版本、项目、命令、范围及查询/图代次；篡改/错误格式或不同选择器为 `USAGE`，可见结果代次变更为 `CONFLICT` 并指示从首页开始。每页有独立字节和行上限；预算不足先停在完整条目末尾，超大单条只省略有界正文并标记，继续推进游标。过滤取交集；实体、关系、提及 ID 用全 ID；`--doc` 可沿用第 14 章文档 ID 前缀解析。`projection` 给 `current`、`backfill_required` 或 `pending`、可选原因/待处理数；过期贡献只在显式历史模式下可见并带标记。未完成时列表可空但不能声称无匹配；详情无法判断该 ID 时返回可重试 `CONFLICT`，各页不承诺跨命令快照。
+- **列表** `cli.relation-list`：`items: RelationSummary[]`、可选 `next_cursor`、`projection`。每行 `id`、`type`、`from`/`to`（规范 ID、端点类型、原值标签）、`state`、`sources`、`confidence`、`evidence_count`、`retired`。默认活跃候选/确认；历史筛选同实体。`--entity` 解析旧 ID/合并跳转后匹配任一端，`--doc` 匹配边的证据而不是端点所有文档。每条证据边保留独立 ID。
+- **详情** `cli.relation-show`：`relation`、允许展示的 `attributes`、`evidence`、可选 `next_cursor`、`projection`；已退休/隐藏端点按历史状态显示。推断边不充当开放端口事实（ADR-0045 D152）。
+- **证据定位**：`GraphEvidence` 含提及 ID、文档 ID、可用时的原块与 UTF-8 字节区间及有序附加区间、证据角色、来源、输入代次、载荷修订及 `retired` / `unavailable`。载荷修订和入库 HLC 用分量而非打包整数传输。可信观测毫秒与入库 HLC 是不同字段，范围半开、缺值不匹配；与文档及来源必须在同一支持上满足。首段不复制原文窗口；出处经已有 `doc provenance` 按文档查，名称别名可另带其出处 ID。显式删除资料后旧派生摘要也不返回。
+- **分页**：缺省 50、上限 1000，正整数；超过上限按 1000。列表按 ID 字典序；证据先按安全标识（文档 ID、提及 ID、证据角色；实体再以基础身份破同分）排序，不在游标编码源偏移、秘密值或按秘密排序的键。别名/成员按 ID。游标绑定版本、项目、命令、范围及查询/图代次；篡改/错误格式或不同选择器为 `USAGE`，图代次或项目/全局审计版本变更为 `CONFLICT` 并指示从首页开始。有存活长操作时不交付或接续跨请求游标；不需游标的单快照读仍可执行。查询有独立字节、行数和工作预算。页可能少于请求条数，甚至为空而仍有游标；单个聚合超出安全工作预算返回可重试 `CONFLICT`。详情一页一个段，不跨段混排。过滤取交集；实体、关系、提及 ID 用全 ID；`--doc` 可沿用第 14 章文档 ID 前缀解析。`projection` 给 `current`、`backfill_required` 或 `pending`、可选原因/待处理数；过期贡献只在显式历史模式下可见并带标记。未完成时列表可空但不能声称无匹配；详情无法判断该 ID 时返回可重试 `CONFLICT`，各页不承诺跨命令快照。
 
 ### 15.4 审计与错误
 
-- `--mask` 临时开启、`--reveal` 仅本次绕过有效遮挡，两者互斥，不要求二次验证。`masked` 表示本页用了遮挡策略，不表示某字段必被遮。端点、规范值、原文、别名、属性与证据走同一核心投影。单项目显式披露请求成功即在项目链记一次 `reveal`，`target` 项目 ID，`detail={items}`（本页实际获准解遮的顶层条目数，无解遮项为 0），提交成功才给结果；失败不返回披露数据，不记过滤条件或原文。归档可追加这条事件但不能改业务数据（第 10.6 节）。条件副作用见第 15.5 节；`search text` 的范围及计数见第 16 章。
+- 四条读命令固定只读，不写业务或披露事件；归档项目可浏览。首次运行仍遵守自动初始化约定；已存在库的浏览不做迁移、恢复或回填。物理迁移尚未应用时返回 `CONFLICT`，由正常写入口升级。
 - `entity_decision` 在项目链单事务，目标仅验证后的实体 ID/提及 ID/项目 ID，`detail` 含固定 `op`、成功时的 `operation_id`、所选证据计数（如适用）。校验失败只许固定类别或已验证 ID，不能回显用户输入。`graph_project` 单事务/有界批次项目审计，目标项目 ID，`detail = {documents, entities_changed, relations_changed, pending}`（仅计数）。操作日志 O 与项目审计 A 是两种不同记录，不互代。
 
 | 情形 | 错误码（退出码） |
 |---|---|
-| 参数缺失、ID 形态/枚举非法、坏游标、不合法组合（如 `--mask` 与 `--reveal`）、空拆分、类型不允许的创建/别名 | `USAGE`（2） |
+| 参数缺失、ID 形态/枚举非法、坏游标、不合法组合、空拆分、类型不允许的创建/别名 | `USAGE`（2） |
 | 项目、格式正确的 ID 或出处不存在且可确定不存在；不得回显未验证的输入 | `NOT_FOUND`（3） |
 | 选择不再生效、拆分展开后非真子集、目标不同类型/同类、split 分隔冲突、投影未完整或待刷新、游标状态过期或写事务繁忙 | `CONFLICT`（4） |
-| 归档项目的内容写入；未经授权的披露入口（归档本身不拒绝正常审计解遮） | `DENIED`（5） |
+| 归档项目的内容写入；非 CLI/GUI 的原值读取 | `DENIED`（5） |
 | 确定性身份/受签名操作冲突，已验证活跃证据不满足完整性约束，数据库或审计链损坏 | `INTEGRITY`（6） |
 | 审计无法持久化、其它数据库/程序故障 | `INTERNAL`（1） |
 
 不新增通用错误码。错误消息、提示和审计都不带资料文本与秘密；通过注册表的示例与样例测试核对 CLI、核心和 Schema 一致。
 
-### 15.5 共享展示与按参数决定副作用（SEC-012、ARC-007；D153）
+### 15.5 展示约定（D156）
 
-> **D156（用户 2026-12-09）：遮挡不再扩展。**本节的接缝与已经接入的命令保留照用；第 15.1 节的实体与关系命令不加 `--mask`、`--reveal`，按明文输出；`doc list/show/provenance` 只有 `--mask`，不再补 `--reveal`。下面凡写到给这些命令接遮挡或披露的地方，都以本条为准。
+实体与关系的 CLI、界面和未来导出一律按原值，不提供 `--mask` / `--reveal`、`masked` 字段或披露审计。资料文字仍是不可信文本：CLI 安全转义，界面使用 SafeText。D153 已接入的其他命令保持原接缝和边界，不借本章扩展。
 
-- 9a 的接口 PR 扩展第 1 章的命令注册模型：支持 `--reveal` 的读命令在已校验的 `reveal=true` 请求中为 `Write`；缺省或显式 `false` 为 `ReadOnly`。静态声明条件动作，执行与测试按实际分支走写前置、审计与收尾。它不是破坏性命令，不能据此添加 `--yes`。第 16 章全局检索即使不披露也按 `all_projects=true` 写 `search_all`，逐项目披露仍走同一受限项目入口。不得因条件写把项目内容写权限授给归档项目。
-- 9a 中 `password list`、`mention list/show`、`rule test` 支持临时遮挡与项目披露。`rule test` 无测试文本或文档时的样例汇总不含值，显式披露仍记零条；选择部分规则试跑不能证明覆盖，遮挡结果不交付原值或源坐标。作者材料的遮挡结果只留结构元数据。`doc list/show/provenance` 已支持 `--mask`；文档披露须待导入模块提供可在披露快照中调用的查询入口。批次、导入和随手记的出处副本按项目有效模式投影，不另加解遮开关。
-- 带遮挡的现有结果若必须从契约中去掉原始必填坐标，区别为显式版本化的展示契约，未遮挡结果保留原形状。只给可披露定位或声明过坐标系的显示坐标；不把占位偏移当原文偏移，不在其它字段或游标重复原始范围。不改事实 `Mention` 的数据契约。
+### 15.6 核心读接缝（10b）
 
-### 15.6 首次回填
+`graph::with_snapshot(&project_query, &global_query, |snapshot| …)` 将同一事务中的实体和关系查询放在一起。内部用完整 ID、`Position::default()` 开始，读取下一页以 `Page::next`（详情是同一返回值中的可选位置）接续，不转用终端的游标字符串。
 
-升级后的项目若尚未有完整图谱，显示 `backfill_required`，不以空列表假装已经处理。使用者显式运行 `clairmap extract run --all`；界面应提供“回填实体与关系”入口，复用同一命令与进度，实作由界面线负责。浏览列表和详情不启动长任务；新文档正常抽取后自动更新。手工 `extract run` 即使无抽取待办也可续消费图待办，按 D155 区分抽取完成和投影完成。
+- `resolve::entity_page(snapshot, &EntityFilter, &Position, limit)`、`entities_for_documents`（必填文档集合）返回 `Page<EntitySummary>`；`canonical_id(snapshot, id)` 返回可读的规范 ID；`entity_detail(snapshot, id, &Position, limit)` 返回详情与下一位置；`evidence_page` 返回定位页。
+- `graph::relation_page(snapshot, &RelationFilter, &Position, limit)`、`incident_relations`（必填实体）、`relations_for_documents`（必填文档集合）返回 `Page<RelationSummary>`；`relation_detail(snapshot, id, &Position, limit)` 返回详情与下一位置。`IdentityPredicate` 限显式关系类型的本体身份属性。
+- `EvidenceFilter` 接受完整文档 ID（最多 1000）、来源及 `TimeRange`（业务观测毫秒或入库 HLC）。调用方以 `snapshot.projection()` 了解这一批是否发现陈旧贡献，不直接读表。后续本地 MCP 照 MCP-004 返回原值、照 MCP-008 由入口审计，本段不接该适配器。
+
+### 15.7 首次回填
+
+没有任何提及的新库或升级库直接是已发布空图（`current`），未知 ID 返回 `NOT_FOUND`。存在尚未投影的提及才报告 `backfill_required`，此时未知详情返回 `CONFLICT`，不以空列表假装已经处理。**以下回填与自动更新在实现 PR 接入。** 使用者显式运行 `clairmap extract run --all`；界面应提供“回填实体与关系”入口，复用同一命令与进度，实作由界面线负责。浏览列表和详情不启动长任务；新文档正常抽取后自动更新。手工 `extract run` 即使无抽取待办也可续消费图待办，按 D155 区分抽取完成和投影完成。
 
 ## 16. 检索命令（SCH-001、SCH-002、PRJ-010；ADR-0044）
 

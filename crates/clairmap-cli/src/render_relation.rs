@@ -1,10 +1,150 @@
-//! `relation` 命令组的文本呈现（预留，M1 切片 9；GRF-001）。
-//!
-//! 还没有命令，渲染函数随切片 9 加入：写在本文件里，登记在下面的 [`RENDERERS`]。
-//! 表已经接进 `render.rs` 的 `TABLES`，加命令时只改本文件。
-//!
-//! 关系两端的写法与证据来自资料，是不可信文本：进终端之前一律经 `clairmap_core::text::safe_display` 转义
-//! （LOG-004、ADR-0032）；敏感值按显示模式处理（SEC-012）。
+//! `relation` 命令组的文本呈现。端点标签与属性按明文给出（D156），进终端前安全转义。
 
-/// `relation` 组的渲染表；还没有命令。
-pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[];
+use std::fmt::Write;
+
+use clairmap_contracts::relation::{RelationEndpoint, RelationList, RelationShow, RelationSummary};
+use clairmap_core::text::safe_display;
+use serde_json::Value;
+
+use super::entity::{
+    projection_header, retired_label, write_cursor, write_evidence, write_summary_meta,
+};
+
+pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
+    ("relation.list", render_list),
+    ("relation.show", render_show),
+];
+
+fn render_list(data: &Value) -> Option<String> {
+    let result: RelationList = serde_json::from_value(data.clone()).ok()?;
+    let mut out = projection_header(result.projection);
+    let _ = writeln!(out, "本页列出 {} 条关系：", result.items.len());
+    for relation in &result.items {
+        relation_summary(&mut out, relation);
+    }
+    write_cursor(&mut out, result.next_cursor.as_deref());
+    Some(out)
+}
+
+fn render_show(data: &Value) -> Option<String> {
+    let result: RelationShow = serde_json::from_value(data.clone()).ok()?;
+    let mut out = projection_header(result.projection);
+    relation_summary(&mut out, &result.relation);
+    if !result.attributes.is_empty() {
+        out.push_str("属性：\n");
+        for attribute in &result.attributes {
+            let _ = writeln!(
+                out,
+                "  {}：{}",
+                safe_display(&attribute.name),
+                safe_display(&attribute.value),
+            );
+        }
+    }
+    write_evidence(&mut out, &result.evidence);
+    write_cursor(&mut out, result.next_cursor.as_deref());
+    Some(out)
+}
+
+fn relation_summary(out: &mut String, relation: &RelationSummary) {
+    // 使用本体契约的类型代码，可直接用在 `--type` 筛选中。
+    let relation_type = serde_json::to_value(relation.relation_type).ok();
+    let relation_type = relation_type
+        .as_ref()
+        .and_then(Value::as_str)
+        .unwrap_or("?");
+    let _ = writeln!(
+        out,
+        "关系 {}（{}）{}",
+        safe_display(&relation.id),
+        relation_type,
+        retired_label(relation.retired),
+    );
+    let arrow = if relation.relation_type.is_symmetric() {
+        "↔"
+    } else {
+        "→"
+    };
+    let _ = writeln!(
+        out,
+        "  {} {arrow} {}",
+        endpoint(&relation.from),
+        endpoint(&relation.to),
+    );
+    write_summary_meta(
+        out,
+        relation.state,
+        &relation.sources,
+        relation.confidence,
+        relation.evidence_count,
+    );
+}
+
+fn endpoint(endpoint: &RelationEndpoint) -> String {
+    format!(
+        "{}（{}） {}",
+        safe_display(&endpoint.id),
+        endpoint.entity_type.name_zh(),
+        safe_display(&endpoint.label),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::render::text;
+
+    #[test]
+    fn sec_012_log_004_relation_rendering_preserves_plain_values_with_safe_escaping() {
+        let relation = json!({
+            "id": "rel_1",
+            "type": "uses_credential",
+            "from": {"id": "ent_1", "type": "account", "label": "示例账号\x1b[2J"},
+            "to": {"id": "ent_2", "type": "credential", "label": "示例口令\u{202e}"},
+            "state": "rejected",
+            "sources": ["rule"],
+            "confidence": 0.8,
+            "evidence_count": 1,
+            "retired": true,
+        });
+        let list = text(
+            "relation.list",
+            &json!({
+                "items": [relation.clone()],
+                "projection": {"state": "pending", "reason": "queued", "pending": 2},
+                "next_cursor": "relation-list-2",
+            }),
+        );
+        let show = text(
+            "relation.show",
+            &json!({
+                "relation": relation,
+                "attributes": [{"name": "kind\t", "value": "示例属性\r\u{200b}"}],
+                "evidence": [{
+                    "mention_id": "men_1",
+                    "document_id": "doc_1",
+                    "role": "from",
+                    "source": "rule",
+                    "evidence_generation": 2,
+                    "payload_revision": {"wall_ms": 100, "counter": 3},
+                    "retired": true,
+                    "unavailable": true,
+                }],
+                "next_cursor": "relation-detail-2",
+                "projection": {"state": "current"},
+            }),
+        );
+        for out in [&list, &show] {
+            assert!(out.contains("关系 rel_1（uses_credential）（已退役）"));
+            assert!(out.contains(r"示例账号\x1B[2J → ent_2"));
+            assert!(out.contains(r"示例口令\u{202E}"));
+            assert!(!out.contains(['\x1b', '\u{202e}', '\r', '\u{200b}', '\t']));
+        }
+        assert!(list.contains("图谱投影：待更新；原因：已排队；待处理 2"));
+        assert!(list.contains("--cursor relation-list-2"));
+        assert!(show.contains(r"kind\x09：示例属性\x0D\u{200B}"));
+        assert!(show.contains("提及 men_1；文档 doc_1；用途 from（规则）（已退役）（不可核对）"));
+        assert!(show.contains("--cursor relation-detail-2"));
+    }
+}

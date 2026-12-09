@@ -1053,6 +1053,8 @@ fn arc_007_new_commands_are_registered_with_groups_scope_audit_and_integer_optio
             "doc.provenance.offset",
             "doc.show.limit",
             "doc.show.offset",
+            "entity.list.limit",
+            "entity.show.limit",
             "import.depth",
             "import.max_files",
             "import.max_items",
@@ -1067,6 +1069,8 @@ fn arc_007_new_commands_are_registered_with_groups_scope_audit_and_integer_optio
             "parse.run.limit",
             "parse.status.limit",
             "parse.status.offset",
+            "relation.list.limit",
+            "relation.show.limit",
             "search.index-run.budget_secs",
             "search.text.limit",
         ]

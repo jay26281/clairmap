@@ -1,15 +1,130 @@
-//! `relation` 命令组（预留，M1 切片 9）：关系的列表与详情
-//! （GRF-001；需求清单附录 A 的 `relation list | show`）。
-//!
-//! 还没有命令组与命令，随切片 9 的设计加入。模块先登记在命令模块表里（`commands/mod.rs` 的 `MODULES`），
-//! 位置已经定好：加命令时只改本文件，不用再动公共的登记位置。
+//! 关系只读命令，使用与实体相同的快照、输入验证和游标认证。
 
-use super::{CommandSpec, Group};
+use std::sync::LazyLock;
 
-/// 本模块声明的命令组；还没有。
-pub(super) const GROUPS: &[Group] = &[];
+use clairmap_contracts::ontology::RelationType;
+use clairmap_contracts::relation::*;
+use serde_json::json;
 
-/// 本模块登记的命令；还没有。
+use super::entity::{
+    CURSOR, DOC, LIMIT, RETIRED, ReadCommand, STATE, check_id, page_limit, read, type_choices,
+};
+use super::{ArgSpec, CommandError, CommandSpec, Example, Group, PROJECT_ARG, Reply, Scope};
+use crate::Engine;
+use crate::modules::{
+    graph::{self, RelationFilter},
+    resolve::EvidenceFilter,
+};
+
+pub(super) const GROUPS: &[Group] = &[Group {
+    name: "relation",
+    summary: "查看项目关系及其证据",
+}];
+
+static LIST_ARGS: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
+    vec![
+        PROJECT_ARG,
+        ArgSpec::option("type", "关系类型", "按本体关系类型筛选")
+            .choices(type_choices(&RelationType::ALL)),
+        ArgSpec::option("entity", "实体 ID", "只看任一端为此实体的关系"),
+        DOC,
+        STATE,
+        RETIRED,
+        LIMIT,
+        CURSOR,
+    ]
+});
+
+const SHOW_ARGS: &[ArgSpec] = &[
+    ArgSpec::positional("id", "关系 ID", "完整的关系 ID").required(),
+    PROJECT_ARG,
+    LIMIT,
+    CURSOR,
+];
+
 pub(super) fn specs() -> Vec<CommandSpec> {
-    Vec::new()
+    vec![
+        CommandSpec::engine("relation.list", "列出项目的关系", list)
+            .scope(Scope::Project)
+            .needs_state()
+            .args(&LIST_ARGS)
+            .sample(|_, _| json!({}))
+            .examples(&[Example {
+                note: "查看实体任一端的关系",
+                command: "clairmap relation list --entity ent_0123456789abcdef0123456789abcdef",
+            }]),
+        CommandSpec::engine("relation.show", "查看关系、端点和证据", show)
+            .scope(Scope::Project)
+            .needs_state()
+            .args(SHOW_ARGS)
+            .sample(|_, _| json!({"id":"rel_0123456789abcdef0123456789abcdef"}))
+            .examples(&[Example {
+                note: "按完整关系 ID 查看证据",
+                command: "clairmap relation show rel_0123456789abcdef0123456789abcdef",
+            }]),
+    ]
+}
+
+fn list(engine: &Engine, p: RelationListParams) -> Result<Reply<RelationList>, CommandError> {
+    if let Some(id) = p.entity.as_deref() {
+        check_id(id, "ent_")?;
+    }
+    let limit = page_limit(p.limit)?;
+    let request = ReadCommand {
+        name: "relation.list",
+        project: p.project.as_deref(),
+        cursor: p.cursor.as_deref(),
+        scope: json!({"type":p.relation_type, "state":p.state, "include_retired":p.include_retired,"entity":p.entity}),
+    };
+    read(engine, request, p.doc.as_deref(), |snap, docs, start| {
+        let filter = RelationFilter {
+            relation_type: p.relation_type,
+            state: p.state,
+            include_retired: p.include_retired,
+            entity: p.entity.as_deref(),
+            evidence: EvidenceFilter {
+                documents: docs,
+                ..Default::default()
+            },
+            identity: &[],
+        };
+        let page = if !docs.is_empty() {
+            graph::relations_for_documents(snap, &filter, start, limit)?
+        } else if filter.entity.is_some() {
+            graph::incident_relations(snap, &filter, start, limit)?
+        } else {
+            graph::relation_page(snap, &filter, start, limit)?
+        };
+        Ok((
+            Some(RelationList {
+                items: page.items,
+                next_cursor: None,
+                projection: snap.projection(),
+            }),
+            page.next,
+        ))
+    })
+    .map(|(mut output, cursor)| {
+        output.next_cursor = cursor;
+        Reply::ok(output)
+    })
+}
+
+fn show(engine: &Engine, p: RelationShowParams) -> Result<Reply<RelationShow>, CommandError> {
+    check_id(&p.id, "rel_")?;
+    let limit = page_limit(p.limit)?;
+    let request = ReadCommand {
+        name: "relation.show",
+        project: p.project.as_deref(),
+        cursor: p.cursor.as_deref(),
+        scope: json!({"id":p.id}),
+    };
+    read(engine, request, None, |snap, _, start| {
+        Ok(graph::relation_detail(snap, &p.id, start, limit)?
+            .map_or((None, None), |(data, next)| (Some(data), next)))
+    })
+    .map(|(mut output, cursor)| {
+        output.next_cursor = cursor;
+        Reply::ok(output)
+    })
 }

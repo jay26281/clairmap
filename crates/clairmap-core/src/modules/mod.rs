@@ -8,8 +8,9 @@
 //!
 //! [`project_db_modules`] 聚合一个项目库（`project.db`）里要迁移的全部模块，按执行顺序：
 //! `aud`（审计链，迁移记账需要它，必须最前）、`job`（任务队列，基础设施）、`ing`（文件导入）、`nte`（随手记）、
-//! `prs`（解析结果，切片 4）、`ext`（提及与抽取状态，切片 8，ADR-0039 D94）。每个模块各一条版本线，每一步各记一条
-//! `db_migrate` 事件；以后每个带迁移的切片只在这里追加模块，旧库打开时自动升级（升级前备份密文库文件，NFR-006）。
+//! `prs`（解析结果）、`ext`（提及与抽取状态）、`llm`（语义分析）、`sch`（检索）、`ers`（实体）、`grf`（关系与投影）。
+//! 每个模块各一条版本线，每一步各记一条 `db_migrate` 事件；新模块只在末尾追加，旧库打开时自动升级
+//! （升级前备份密文库文件，NFR-006）。
 
 use crate::infra::db::{DbKind, JOB, ModuleMigrations};
 
@@ -25,8 +26,8 @@ pub mod report;
 pub mod resolve;
 pub mod search;
 
-/// 项目库里要迁移的模块，按执行顺序：审计、任务队列、文件导入、随手记、解析结果、提及与抽取状态、语义分析。
-pub(crate) fn project_db_modules(kind: &DbKind) -> [&'static ModuleMigrations; 8] {
+/// 项目库里要迁移的模块，按上述顺序。
+pub(crate) fn project_db_modules(kind: &DbKind) -> [&'static ModuleMigrations; 10] {
     [
         audit::migrations(kind),
         &JOB,
@@ -36,5 +37,7 @@ pub(crate) fn project_db_modules(kind: &DbKind) -> [&'static ModuleMigrations; 8
         &extract::PROJECT_MIGRATIONS,
         &llm::PROJECT_MIGRATIONS,
         &search::PROJECT_MIGRATIONS,
+        &resolve::PROJECT_MIGRATIONS,
+        &graph::PROJECT_MIGRATIONS,
     ]
 }
