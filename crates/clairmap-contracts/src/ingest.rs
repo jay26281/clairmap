@@ -423,10 +423,44 @@ pub struct BatchShowParams {
     pub offset: Option<u32>,
 }
 
+// 查询模块的参数保持原样；命令参数共用同一组字段，另加只影响展示的开关。
+// 分别派生严格反序列化和 Schema，不把 `flatten` 与 `deny_unknown_fields` 混用。
+macro_rules! doc_params {
+    (
+        $(#[$meta:meta])* $query:ident, $display:ident {
+            $($(#[$field_meta:meta])* pub $field:ident: $ty:ty,)*
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        pub struct $query {
+            $($(#[$field_meta])* pub $field: $ty,)*
+        }
+
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        pub struct $display {
+            $($(#[$field_meta])* pub $field: $ty,)*
+            /// 仅本次开启遮挡；不会关闭配置中已开启的遮挡。
+            #[serde(default)]
+            pub mask: bool,
+        }
+
+        impl $display {
+            /// 分开查询参数和临时遮挡开关。
+            pub fn into_parts(self) -> ($query, bool) {
+                ($query { $($field: self.$field,)* }, self.mask)
+            }
+        }
+    };
+}
+
+doc_params! {
 /// `doc list` 的参数。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DocListParams {
+#[derive(Default)]
+DocListParams, DocListDisplayParams {
     /// 命令级项目覆盖；缺省为当前项目。
     #[serde(default)]
     pub project: Option<String>,
@@ -467,6 +501,7 @@ pub struct DocListParams {
     /// 倒序（D136）：如按导入时间从新到旧。
     #[serde(default)]
     pub desc: bool,
+}
 }
 
 /// `doc list` 按种类筛选（ADR-0043 D136）。
@@ -530,10 +565,9 @@ pub enum DocSort {
     Type,
 }
 
+doc_params! {
 /// `doc show` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DocShowParams {
+DocShowParams, DocShowDisplayParams {
     /// 文档 ID（`doc_` 加 32 位十六进制）；也可只给能唯一确定文档的前缀（含 `doc_` 至少 8 个字符），含糊时以 `CONFLICT` 失败并列出候选。
     pub document: String,
     /// 命令级项目覆盖；缺省为当前项目。
@@ -549,11 +583,11 @@ pub struct DocShowParams {
     #[serde(default)]
     pub offset: Option<u32>,
 }
+}
 
+doc_params! {
 /// `doc provenance` 的参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DocProvenanceParams {
+DocProvenanceParams, DocProvenanceDisplayParams {
     /// 文档 ID 或前缀，规则同 `doc show`。
     pub document: String,
     /// 命令级项目覆盖；缺省为当前项目。
@@ -565,6 +599,7 @@ pub struct DocProvenanceParams {
     /// 跳过前面的若干条（分页）；出处按导入时间排列。
     #[serde(default)]
     pub offset: Option<u32>,
+}
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -583,7 +618,7 @@ pub struct PageInfo {
 }
 
 /// 一个批次的身份与状态（ING-004）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BatchInfo {
     /// 批次 ID（UUIDv7）。文本输出里显示完整 ID，便于复制。
     pub batch_id: String,
@@ -651,7 +686,7 @@ pub struct BatchCounts {
 }
 
 /// 一次导入里的一个条目（文件、目录或链接）的结果（ING-004）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ImportItem {
     /// 状态。
     #[schemars(extend("examples" = ["imported", "duplicate", "skipped", "failed"]))]
@@ -694,7 +729,7 @@ pub struct ImportItem {
 }
 
 /// 内容已在库里时，它第一次是什么时候、以什么名字、从哪里进来的（ING-004、NTE-002）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DuplicateInfo {
     /// 已存在的文档 ID。
     pub document_id: String,
@@ -721,7 +756,7 @@ pub struct DuplicateInfo {
 }
 
 /// 文档的摘要（`doc list`、`doc show`）。文档是内容级的：同一内容只有一个文档，每次导入是它的一条出处。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DocumentSummary {
     /// 文档 ID（`doc_` 加 32 位十六进制，由内容派生，共享项目密钥的两端一致）。
     pub document_id: String,
@@ -769,7 +804,7 @@ pub struct ObjectInfo {
 }
 
 /// 一条出处：这个内容在哪一次、从哪里、以什么名字进来的（ING-006、007、008）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProvenanceEntry {
     /// 出处 ID（`prv_` 加 32 位十六进制；批内由源路径确定，续导幂等）。
     pub provenance_id: String,
@@ -951,7 +986,7 @@ pub struct DocumentDetail {
 /// 展示写成 `外层.zip › a/内层.rar › b/c.txt`：`containers` 从外到内，最后一项之后是本文档自己的 `member_name`。
 /// 至多 8 层，与容器层数的上限一致（sandbox.md 第 10 节）。同一个内容出现在多处时（同一个压缩包导入两次、或同一个成员
 /// 出现在两个压缩包里）取最早一条成员出处，其余的处数记在 `other_occurrences`。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DocumentLocation {
     /// 容器链，从外到内，1–8 项：第一项是磁盘上的文件，最后一项是本文档的直接容器。
     #[schemars(length(min = 1, max = 8))]
@@ -963,7 +998,7 @@ pub struct DocumentLocation {
 }
 
 /// 容器链上的一层。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LocationStep {
     /// 这一层容器的文档 ID（`doc_` 加 32 位十六进制）。
     pub document_id: String,
@@ -1012,6 +1047,25 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+// 派生报告可能带未遮挡的来源 URL 或路径。Debug 只显示非内容字段，与实际展示模式无关（LOG-004）。
+macro_rules! safe_report_debug {
+    ($name:ident $(, $field:ident)*) => {
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct(stringify!($name))$(.field(stringify!($field), &self.$field))*
+                    .finish_non_exhaustive()
+            }
+        }
+    };
+}
+safe_report_debug!(BatchInfo, batch_id);
+safe_report_debug!(ImportItem, document_id);
+safe_report_debug!(DuplicateInfo, document_id);
+safe_report_debug!(DocumentSummary, document_id);
+safe_report_debug!(ProvenanceEntry, provenance_id);
+safe_report_debug!(DocumentLocation);
+safe_report_debug!(LocationStep);
+
 /// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
 pub(crate) fn contracts() -> Vec<crate::Contract> {
     use crate::cli::ENVELOPE_VERSION;
@@ -1020,8 +1074,14 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
         contract::<BatchList>("cli.batch-list", ENVELOPE_VERSION),
         contract::<BatchListParams>("cli.batch-list-params", ENVELOPE_VERSION),
         contract::<BatchShowParams>("cli.batch-show-params", ENVELOPE_VERSION),
+        contract::<DocListDisplayParams>("cli.doc-list-display-params", ENVELOPE_VERSION),
         contract::<DocListParams>("cli.doc-list-params", ENVELOPE_VERSION),
+        contract::<DocProvenanceDisplayParams>(
+            "cli.doc-provenance-display-params",
+            ENVELOPE_VERSION,
+        ),
         contract::<DocProvenanceParams>("cli.doc-provenance-params", ENVELOPE_VERSION),
+        contract::<DocShowDisplayParams>("cli.doc-show-display-params", ENVELOPE_VERSION),
         contract::<DocShowParams>("cli.doc-show-params", ENVELOPE_VERSION),
         contract::<DocumentDetail>("cli.doc-detail", ENVELOPE_VERSION),
         contract::<DocumentList>("cli.doc-list", ENVELOPE_VERSION),
@@ -1172,6 +1232,42 @@ mod tests {
             assert!(codes::reason::ALL.contains(&code), "缺少原因码 {code}");
         }
         assert_eq!(codes::limit::TOO_MANY_FILES, "too_many_files");
+    }
+
+    // REQ: ARC-007
+    #[test]
+    fn arc_007_doc_display_parameters_are_flat_optional_and_strict() {
+        let old = json!({"document": "doc_12345678", "content": true, "limit": 20});
+        let params: DocShowDisplayParams = serde_json::from_value(old.clone()).expect("旧参数可读");
+        let (query, mask) = params.into_parts();
+        assert_eq!(
+            query,
+            serde_json::from_value::<DocShowParams>(old).expect("查询参数")
+        );
+        assert!(!mask);
+        let (_, mask) = serde_json::from_value::<DocListDisplayParams>(json!({"mask": true}))
+            .expect("开关可单独传入")
+            .into_parts();
+        assert!(mask);
+        assert!(
+            serde_json::from_value::<DocProvenanceDisplayParams>(json!({"mask": true})).is_err()
+        );
+        assert!(serde_json::from_value::<DocListDisplayParams>(json!({"mask": "true"})).is_err());
+        assert!(serde_json::from_value::<DocListDisplayParams>(json!({"unknown": true})).is_err());
+        for schema in [
+            schema_of::<DocListDisplayParams>(),
+            schema_of::<DocShowDisplayParams>(),
+            schema_of::<DocProvenanceDisplayParams>(),
+        ] {
+            assert_eq!(schema["additionalProperties"], false);
+            assert_eq!(property(&schema, None, "mask")["type"], "boolean");
+            assert_eq!(property(&schema, None, "mask")["default"], false);
+            assert!(
+                !schema["required"]
+                    .as_array()
+                    .is_some_and(|keys| keys.contains(&json!("mask")))
+            );
+        }
     }
 
     // REQ: ING-001

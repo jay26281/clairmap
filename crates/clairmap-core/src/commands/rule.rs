@@ -1,30 +1,40 @@
 //! 规则命令：`rule list/show/test/check/import/enable/disable`（ADR-0039 D96、D99）。
 //!
 //! - 只读命令：`rule list`、`rule show`、`rule test`（文本、文档 IR 或样例）、`rule check`（检查一个规则包文件）；
+//!   `rule test --reveal` 先成功记项目披露审计，再交付明文（D153）；
 //! - 写命令：`rule import`、`rule enable`、`rule disable`，在同一个事务里写包 / 启停并记 `rule_change` 审计；
 //! - 错误信息只带规则 ID、计数与枚举，**不带规则包原文、样例文本与匹配到的值**（LOG-004、SEC-006）；
 //!   `rule check` 的文本与 `rule test --text` 的文本只在内存里；
-//! - 遮挡模式（SEC-012）：`rule test` 输出里秘密类型的原文与规范值整值遮挡。
+//! - 遮挡模式（SEC-012）：`rule show` 只交付结构化元数据；`rule test` 的限制范围不足以证明覆盖，保守遮挡所有命中。
 
 use std::path::Path;
 
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::cli::{ErrorCode, ErrorInfo};
 use clairmap_contracts::rule_cmd::{
-    RuleCheckParams, RuleCheckReport, RuleDetail, RuleImportParams, RuleImportResult, RuleList,
-    RuleListParams, RuleShowParams, RuleTestParams, RuleTestResult, RuleToggleParams,
-    RuleToggleResult,
+    MatcherKind, RuleCheckParams, RuleCheckReport, RuleDefinitionDisplayRow, RuleHitDisplay,
+    RuleImportParams, RuleImportResult, RuleList, RuleListParams, RulePackDisplayRow,
+    RuleShowDisplayV1, RuleShowOutput, RuleShowParams, RuleShowProjectionVersion,
+    RuleTestDisplayV1, RuleTestOutput, RuleTestParams, RuleTestProjectionVersion, RuleTestResult,
+    RuleToggleParams, RuleToggleResult,
 };
+use clairmap_contracts::rulepack::Matcher;
 use serde_json::{Value, json};
 
-use super::extract::{mask_secrets, store_failure};
+use super::extract::store_failure;
 use super::ingest::read_session;
 use super::parse::resolve_document;
+use super::project::{command_error as project_command_error, target};
 use super::{
-    ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, Reply, Scope,
+    ArgSpec, CommandError, CommandSpec, Effect, Example, Group, MASK_ARG, PROJECT_ARG, REVEAL_ARG,
+    Reply, Scope, WriteWhen, validate_display_flags,
 };
 use crate::Engine;
+use crate::display::Projection;
+use crate::infra::db::SqlError;
 use crate::modules::extract::{self, RuleAdminError};
+use crate::modules::project::{self, ProjectError};
+use crate::runtime::Runtime;
 
 /// 命令组。
 pub(super) const GROUPS: &[Group] = &[Group {
@@ -61,6 +71,8 @@ const RULE_TEST_ARGS: &[ArgSpec] = &[
         "文档",
         "用这份文档当前生效的解析结果试规则（文档 ID 或前缀；与 --text 互斥）",
     ),
+    MASK_ARG,
+    REVEAL_ARG,
 ];
 
 const RULE_CHECK_ARGS: &[ArgSpec] = &[
@@ -125,10 +137,15 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .scope(Scope::Project)
         .needs_state()
         .sample(|_, _| json!({ "target": "clairmap.network" })),
-        CommandSpec::engine(
+        CommandSpec::conditional_read::<RuleTestParams, _>(
             "rule.test",
             "试规则：对一段文本、一份文档的解析结果或该包自带的样例跑规则，列出命中",
-            |engine, params: RuleTestParams| rule_test(engine, &params).map(Reply::ok),
+            validate_test,
+            &[WriteWhen {
+                matches: |params| params.reveal,
+                audit: &[AuditAction::Reveal],
+            }],
+            |engine, params| rule_test(engine, &params).map(Reply::ok),
         )
         .args(RULE_TEST_ARGS)
         .examples(&[
@@ -144,11 +161,14 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                 note: "用一份文档当前的解析结果试规则",
                 command: "clairmap rule test clairmap.network --doc doc_0192f3c1",
             },
+            Example {
+                note: "仅本次解除遮挡并记项目披露审计",
+                command: r#"clairmap rule test clairmap.network/net.ipv4-public --text "地址 8.8.8.8" --reveal"#,
+            },
         ])
-        .effect(Effect::ReadOnly)
         .scope(Scope::Project)
         .needs_state()
-        .sample(|_, _| json!({ "target": "clairmap.network" })),
+        .sample(|_, _| json!({ "target": "clairmap.network", "reveal": true })),
         CommandSpec::engine(
             "rule.check",
             "检查一个规则包文件：加载、编译、样例与词表告警（只读，不导入）",
@@ -248,78 +268,210 @@ fn rule_list(engine: &Engine, params: &RuleListParams) -> Result<RuleList, Comma
     }
 }
 
-fn rule_show(engine: &Engine, params: &RuleShowParams) -> Result<RuleDetail, CommandError> {
-    let (runtime, _session) = read_session(engine, params.project.as_deref())?;
-    let nested = runtime
+fn rule_show(engine: &Engine, params: &RuleShowParams) -> Result<RuleShowOutput, CommandError> {
+    let (runtime, session) = read_session(engine, params.project.as_deref())?;
+    let masked = project::effective_mask(&runtime.project_env(), engine.env(), &session.id)
+        .map_err(project_command_error)?;
+    let detail = runtime
         .global
-        .read(|global| Ok(extract::rule_show(global, &params.target)));
-    match nested {
-        Ok(Ok(detail)) => Ok(detail),
-        Ok(Err(error)) => Err(admin_failure(error)),
-        Err(error) => Err(store_failure(error)),
+        .read(|global| Ok(extract::rule_show(global, &params.target)))
+        .map_err(store_failure)?
+        .map_err(admin_failure)?;
+    if !masked {
+        return Ok(RuleShowOutput::Plain(Box::new(detail)));
     }
+    // 作者材料与试跑结果无关：不试着从规则源码证明哪些字符串不含秘密，只允许 ID、枚举、状态、计数。
+    let pack = detail.pack;
+    Ok(RuleShowOutput::Projected(RuleShowDisplayV1 {
+        projection: RuleShowProjectionVersion::RuleShowDisplayV1,
+        pack: RulePackDisplayRow {
+            id: pack.id,
+            origin: pack.origin,
+            signed: pack.signed,
+            enabled: pack.enabled,
+            rules: pack.rules,
+            enabled_rules: pack.enabled_rules,
+            warnings: pack.warnings,
+            invalid: pack.invalid,
+        },
+        rule: detail.rule.map(|rule| RuleDefinitionDisplayRow {
+            id: rule.id,
+            category: rule.category,
+            severity: rule.severity,
+            produces: rule.produces,
+            matcher: match rule.matcher {
+                Matcher::Keywords { .. } => MatcherKind::Keywords,
+                Matcher::Regex { .. } => MatcherKind::Regex,
+                Matcher::KeyValue { .. } => MatcherKind::KeyValue,
+                Matcher::Yara { .. } => MatcherKind::Yara,
+            },
+        }),
+    }))
 }
 
-fn rule_test(engine: &Engine, params: &RuleTestParams) -> Result<RuleTestResult, CommandError> {
+fn validate_test(params: &RuleTestParams) -> Result<(), CommandError> {
+    validate_display_flags(params.mask, params.reveal)?;
     if params.text.is_some() && params.doc.is_some() {
         return Err(CommandError::usage(
             "--text 与 --doc 至多给一个：它们选的是不同的输入",
         ));
     }
-    if let Some(text) = &params.text
-        && text.len() > RULE_TEST_TEXT_MAX_BYTES
+    if params
+        .text
+        .as_ref()
+        .is_some_and(|text| text.len() > RULE_TEST_TEXT_MAX_BYTES)
     {
         return Err(CommandError::usage("--text 至多 64 KiB"));
     }
+    let (pack, rule) = params
+        .target
+        .split_once('/')
+        .map_or((params.target.as_str(), None), |(pack, rule)| {
+            (pack, Some(rule))
+        });
+    if pack.is_empty() || rule.is_some_and(|id| id.is_empty() || id.contains('/')) {
+        return Err(admin_failure(RuleAdminError::InvalidTarget));
+    }
+    Ok(())
+}
+
+fn rule_test(engine: &Engine, params: &RuleTestParams) -> Result<RuleTestOutput, CommandError> {
+    if params.reveal {
+        return reveal_test(engine, params).map(RuleTestOutput::Plain);
+    }
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
-    let masked = mask_secrets(engine, &runtime, &session)?;
-    match (&params.text, &params.doc) {
-        (Some(text), None) => {
-            let nested = runtime.global.read(|global| {
-                Ok(extract::rule_test_text(
-                    global,
-                    &params.target,
-                    text,
-                    masked,
-                ))
-            });
-            match nested {
-                Ok(Ok(result)) => Ok(result),
-                Ok(Err(error)) => Err(admin_failure(error)),
-                Err(error) => Err(store_failure(error)),
-            }
-        }
-        (None, Some(document)) => {
-            let document = resolve_document(&session, document)?;
-            let nested = session.db.read(|project| {
+    let masked = params.mask
+        || project::effective_mask(&runtime.project_env(), engine.env(), &session.id)
+            .map_err(project_command_error)?;
+    if let Some(document) = &params.doc {
+        let document_id = resolve_document(&session, document)?;
+        let result = session
+            .db
+            .read(|view| {
                 Ok(runtime.global.read(|global| {
                     Ok(extract::rule_test_document(
                         global,
-                        project,
-                        &document,
+                        view,
+                        &document_id,
                         &params.target,
-                        masked,
                     ))
                 }))
-            });
-            match nested {
-                Ok(Ok(Ok(result))) => Ok(result),
-                Ok(Ok(Err(error))) => Err(admin_failure(error)),
-                Ok(Err(error)) | Err(error) => Err(store_failure(error)),
-            }
-        }
-        (None, None) => {
-            let nested = runtime
-                .global
-                .read(|global| Ok(extract::rule_test_samples(global, &params.target, masked)));
-            match nested {
-                Ok(Ok(result)) => Ok(result),
-                Ok(Err(error)) => Err(admin_failure(error)),
-                Err(error) => Err(store_failure(error)),
-            }
-        }
-        (Some(_), Some(_)) => unreachable!("上面已经拒绝"),
+            })
+            .map_err(store_failure)?
+            .map_err(store_failure)?
+            .map_err(admin_failure)?;
+        Ok(project_trial(result, masked))
+    } else {
+        Ok(project_trial(
+            test_text_or_samples(&runtime, params, masked)?,
+            masked,
+        ))
     }
+}
+
+fn test_text_or_samples(
+    runtime: &Runtime,
+    params: &RuleTestParams,
+    masked: bool,
+) -> Result<RuleTestResult, CommandError> {
+    runtime
+        .global
+        .read(|global| {
+            Ok(match &params.text {
+                Some(text) => extract::rule_test_text(global, &params.target, text),
+                None => extract::rule_test_samples(global, &params.target, masked),
+            })
+        })
+        .map_err(store_failure)?
+        .map_err(admin_failure)
+}
+
+fn reveal_test(engine: &Engine, params: &RuleTestParams) -> Result<RuleTestResult, CommandError> {
+    if !super::human_entry(engine.via) {
+        return Err(CommandError::new(
+            ErrorCode::Denied,
+            "这条披露只允许本机命令行或图形界面发起",
+        ));
+    }
+    let (runtime, current) = target(engine, params.project.as_deref())?;
+    let env = runtime.project_env();
+    let project_id = &current.record.id;
+    if let Some(document) = &params.doc {
+        let session =
+            project::open_session_for_read(&env, project_id).map_err(project_command_error)?;
+        let document_id = resolve_document(&session, document)?;
+        let trial = session
+            .db
+            .read(|view| {
+                Ok(runtime.global.read(|global| {
+                    Ok(extract::prepare_document_trial(
+                        global,
+                        view,
+                        document_id,
+                        &params.target,
+                    ))
+                }))
+            })
+            .map_err(store_failure)?
+            .map_err(store_failure)?
+            .map_err(admin_failure)?;
+        drop(session);
+        project::reveal(&env, engine.env(), project_id, |view, masked| {
+            let result = trial.run(view).map_err(trial_reveal_error)?;
+            extract::check_trial_output(&result).map_err(trial_reveal_error)?;
+            let items = if masked { result.hits.len() as u64 } else { 0 };
+            Ok((result, items))
+        })
+        .map_err(project_command_error)
+    } else {
+        // 文本由调用方提供、样例来自规则包；不读项目资料。用有界结果进入项目披露，临界区内不编译或试跑规则。
+        let result = test_text_or_samples(&runtime, params, false)?;
+        extract::check_trial_output(&result).map_err(admin_failure)?;
+        project::reveal(&env, engine.env(), project_id, |_, masked| {
+            let items = if masked { result.hits.len() as u64 } else { 0 };
+            Ok((result, items))
+        })
+        .map_err(project_command_error)
+    }
+}
+
+fn trial_reveal_error(error: RuleAdminError) -> ProjectError {
+    match error {
+        RuleAdminError::DocumentChanged => ProjectError::StateChanged,
+        RuleAdminError::TrialOverBudget => ProjectError::Invalid {
+            field: "--doc",
+            reason: "试跑超过单次披露的预算；可分段用 --text 试跑，或不带 --reveal 查看遮挡结果",
+        },
+        RuleAdminError::Store(error) => ProjectError::Db(error),
+        _ => ProjectError::Sql(SqlError::invalid_input("文档试跑失败")),
+    }
+}
+
+fn project_trial(result: RuleTestResult, masked: bool) -> RuleTestOutput {
+    if !masked || result.samples.is_some() {
+        return RuleTestOutput::Plain(RuleTestResult { masked, ..result });
+    }
+    // 目标规则集只是子集；即使本次没产生秘密候选，也不能证明这些值或自由文本副本可显示。
+    let fallback = Projection::closed().full();
+    let coverage_incomplete = fallback.incomplete && !result.hits.is_empty();
+    let hits = result
+        .hits
+        .into_iter()
+        .map(|hit| RuleHitDisplay {
+            rule: hit.rule,
+            entity_type: hit.entity_type,
+            raw: fallback.text.to_string(),
+            normalized: hit.normalized.map(|_| fallback.text.to_string()),
+            block_id: hit.block_id,
+            confidence: hit.confidence,
+        })
+        .collect();
+    RuleTestOutput::Projected(RuleTestDisplayV1 {
+        projection: RuleTestProjectionVersion::RuleTestDisplayV1,
+        hits,
+        masked: true,
+        coverage_incomplete,
+    })
 }
 
 fn rule_check(
@@ -431,6 +583,11 @@ pub(super) fn admin_failure(error: RuleAdminError) -> CommandError {
             "这份文档没有生效的解析结果，没有可试规则的 IR",
         )
         .with_hint("运行 clairmap parse run 解析后再试，或用 --text 对一段文本试规则"),
+        RuleAdminError::TrialOverBudget => CommandError::usage("试跑超过单次披露的预算")
+            .with_hint("缩小输入范围，或不带 --reveal 查看结果"),
+        RuleAdminError::DocumentChanged => {
+            CommandError::new(ErrorCode::Conflict, "文档在准备披露期间发生变化，请重试")
+        }
         RuleAdminError::Store(error) => store_failure(error),
     }
 }

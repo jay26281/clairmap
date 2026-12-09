@@ -24,6 +24,7 @@ use clairmap_contracts::ontology::{AttributePair, EntityType, MentionPart};
 
 use super::rule::EXAMPLE_CONFIDENCE_CAP;
 use super::session::{FedBlock, Stop};
+use super::support;
 use super::util::{hidden_reason_name, line_range};
 use super::{CandidateMention, EXTERNAL_REF_RULE, ExtractError, ExtractSession};
 use crate::canon::{self, CanonError, Scope};
@@ -679,12 +680,26 @@ impl ExtractSession<'_> {
             .find(|attribute| attribute.name == "bind_role")
             .map(|attribute| attribute.value.clone());
         let confidence = confidence.clamp(0.0, 1.0);
+        let mut hint = support::from_match(
+            draft.entity_type,
+            &draft.value,
+            block.key.as_deref(),
+            &text[line_start..line_end],
+            (draft.span.start as usize).saturating_sub(line_start),
+            draft.rule.map(|index| &self.rs.rules[index]),
+        );
+        // 父链或角色标记也须证明来自当前引擎，而不是旧的混合载荷。
+        hint.structure |= draft.parent_id.is_some() || draft.bind_group.is_some();
+        if draft.entity_type == EntityType::WebPath && matches!(draft.scope, ScopeChoice::Unknown) {
+            hint.unsupported |= !hint.structure && draft.parent_id.is_none();
+        }
+        support::write(&mut attributes, hint);
         let inserted = self.insert_mention(
             key,
             confidence,
             rule,
-            bind_group.as_deref(),
-            bind_role.as_deref(),
+            (bind_group.as_deref(), bind_role.as_deref()),
+            (hint, draft.parent_id.clone()),
             move |id, rule| CandidateMention {
                 id,
                 block_id,
@@ -719,7 +734,7 @@ impl ExtractSession<'_> {
             Ok(true)
         } else {
             // 作为重复丢掉：留下的那条已经有自己的记录。
-            Ok(false)
+            Ok(true)
         }
     }
 
@@ -731,10 +746,11 @@ impl ExtractSession<'_> {
         key: MentionKey,
         confidence: f32,
         rule: String,
-        bind_group: Option<&str>,
-        bind_role: Option<&str>,
+        binding: (Option<&str>, Option<&str>),
+        evidence: (support::Hint, Option<String>),
         build: impl FnOnce(String, String) -> CandidateMention,
     ) -> Option<usize> {
+        let (hint, parent) = evidence;
         match self.index.get(&key) {
             Some(&at) => {
                 self.stats.duplicates += 1;
@@ -743,16 +759,32 @@ impl ExtractSession<'_> {
                     Some(Ordering::Equal) => rule < self.mentions[at].rule,
                     _ => false,
                 };
+                let old = &self.mentions[at];
+                let binding_of = |name| {
+                    old.attributes
+                        .iter()
+                        .find(|a| a.name == name)
+                        .map(|a| a.value.as_str())
+                };
+                let ambiguous = support::read(&old.attributes)
+                    .is_some_and(|old_hint| old_hint.ambiguous)
+                    || old.parent != parent
+                    || (binding_of("bind_group"), binding_of("bind_role")) != binding;
                 if keep_new {
                     let id = self.mentions[at].id.clone();
                     let mention = build(id, rule);
                     let old = std::mem::replace(&mut self.mentions[at], mention);
                     carry_bind_attributes(&mut self.mentions[at], &old);
-                    Some(at)
                 } else {
-                    carry_bind(&mut self.mentions[at], bind_group, bind_role);
-                    None
+                    carry_bind(&mut self.mentions[at], binding.0, binding.1);
                 }
+                if ambiguous {
+                    let mut hint = support::read(&self.mentions[at].attributes).unwrap_or(hint);
+                    hint.ambiguous = true;
+                    support::write(&mut self.mentions[at].attributes, hint);
+                }
+                // 只要父支持存在，就保留子候选。混合父载荷会在派生层拒绝，不删提及。
+                keep_new.then_some(at)
             }
             None => {
                 let id = mention_id(

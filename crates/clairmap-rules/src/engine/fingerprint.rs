@@ -5,6 +5,8 @@
 //! ```text
 //! engine=<ENGINE_VERSION>
 //! engine_rev=<ENGINE_REVISION>
+//! arbitration_support_rev=1
+//! struct_digest_rev=1
 //! canon_v=<CANON_VERSION>
 //! ontology_revision=<ONTOLOGY_REVISION>
 //! pack=<包 ID>@<包版本>#<包的结构摘要>        （启用的包，按包 ID 的字节序）
@@ -14,7 +16,7 @@
 //! vocab=<版本>#<结构摘要>
 //! ```
 //!
-//! 结构摘要（[`pack::struct_digest`]）是对数据按契约序列化的 JSON 求的 SHA-256，所以只改注释或空白不改变指纹。
+//! 结构摘要（[`pack::struct_digest`]）对递归排序对象键的紧凑 JSON 求 SHA-256。注释、空白与构建特性不改变指纹。
 //! `ENGINE_VERSION` 进入提及 ID，只在区间语义整体变化时才升；引擎的匹配逻辑修正后不改提及 ID、
 //! 但旧结果需要重抽，这时升 `ENGINE_REVISION`。
 
@@ -52,6 +54,10 @@ pub(crate) fn fingerprint(input: &FingerprintInput) -> [u8; 32] {
     };
     line(&format!("engine={ENGINE_VERSION}"));
     line(&format!("engine_rev={ENGINE_REVISION}"));
+    // 需要重抽才会产生受控仲裁提示；不改提及 ID 的引擎版本。
+    line("arbitration_support_rev=1");
+    // 摘要格式换代：两种旧构建的抽取结果都只需重抽一次，不改变提及 ID。
+    line("struct_digest_rev=1");
     line(&format!("canon_v={CANON_VERSION}"));
     line(&format!("ontology_revision={ONTOLOGY_REVISION}"));
     let mut packs = input.packs.clone();
@@ -142,6 +148,56 @@ mod tests {
             registry: None,
             vocabulary: ("1.0.0".into(), [4; 32]),
         }
+    }
+
+    // 用独立的 Python 紧凑排序 JSON 和 SHA-256 计算；含嵌套规则对象、非 ASCII、转义及小数。
+    #[test]
+    fn ext_005_ruleset_fingerprint_matches_golden_bytes() {
+        use crate::engine::{RulesetInput, compile};
+        use crate::pack::{LoadLimits, PackOrigin, parse_pack};
+        use clairmap_contracts::dictionary::Vocabulary;
+
+        let pack = parse_pack(
+            r#"
+format_version = 1
+id = "example.fingerprint"
+name = '规则"包'
+version = "1.0.0"
+
+[[rules]]
+id = "ip"
+name = "地址"
+category = "network"
+severity = "low"
+confidence = 0.625
+produces = "ip"
+
+[rules.matcher]
+type = "regex"
+pattern = "192[.]0[.]2[.]1"
+"#,
+            &LoadLimits::USER,
+        )
+        .expect("加载金标准包");
+        let vocabulary = Vocabulary {
+            format_version: 1,
+            version: "1.0.0".into(),
+            attributes: Vec::new(),
+            tags: Vec::new(),
+        };
+        let (ruleset, report) = compile(RulesetInput {
+            packs: vec![(pack, PackOrigin::Imported { signed: false })],
+            disabled: &Default::default(),
+            dictionaries: Vec::new(),
+            registry: None,
+            vocabulary: &vocabulary,
+            limits_user: LoadLimits::USER,
+        });
+        assert!(report.errors.is_empty(), "金标准规则必须加载");
+        assert_eq!(
+            hex(&ruleset.fingerprint()),
+            "1ac00e3dfdad9da58c28550985a5cc50c22190bde933b1fe1c6d87dc29bd6fcd"
+        );
     }
 
     #[test]

@@ -1,0 +1,50 @@
+{
+  "$id": "urn:clairmap:schema:cli.doc-provenance-display-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`doc provenance` 的参数。",
+  "properties": {
+    "document": {
+      "description": "文档 ID 或前缀，规则同 `doc show`。",
+      "type": "string"
+    },
+    "limit": {
+      "default": null,
+      "description": "最多列出的出处数；缺省 100，上限 10000。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "mask": {
+      "default": false,
+      "description": "仅本次开启遮挡；不会关闭配置中已开启的遮挡。",
+      "type": "boolean"
+    },
+    "offset": {
+      "default": null,
+      "description": "跳过前面的若干条（分页）；出处按导入时间排列。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "document"
+  ],
+  "title": "DocProvenanceDisplayParams",
+  "type": "object"
+}

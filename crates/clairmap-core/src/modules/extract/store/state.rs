@@ -94,6 +94,12 @@ pub(crate) fn upsert_doc_state(tx: &mut Tx<'_>, state: &DocState<'_>) -> Result<
 
 /// 读回的一份文档的抽取状态（`doc show` 的抽取一节）。
 pub(crate) struct StateRow {
+    /// 该次抽取依赖的解析代次。
+    pub(crate) parse_generation: u32,
+    /// 此快照的抽取任务（必须仍是该文档最新的成功任务）。
+    pub(crate) task_id: String,
+    /// 抽取或落库时弃掉的候选数。
+    pub(crate) dropped: u64,
     /// 最近一次抽取所用规则集的指纹。
     pub(crate) ruleset_fp: String,
     /// 被降噪压掉的候选数。
@@ -107,11 +113,14 @@ pub(crate) struct StateRow {
 /// 文档的抽取状态；没有抽取过时为 `None`。
 pub(crate) fn state_of(view: &Query<'_>, document_id: &str) -> Result<Option<StateRow>, SqlError> {
     view.query_opt(
-        "SELECT ruleset_fp, mentions, suppressed, truncated, classified_hlc IS NOT NULL \
+        "SELECT ruleset_fp, mentions, suppressed, truncated, classified_hlc IS NOT NULL, parse_generation, dropped, task_id \
          FROM ext_doc_state WHERE document_id = ?1",
         &[Param::from(document_id)],
         |row| {
             Ok(StateRow {
+                parse_generation: u32::try_from(row.get_i64(5)?).map_err(|_| SqlError::row_shape(5))?,
+                task_id: row.get_text(7)?,
+                dropped: u64::try_from(row.get_i64(6)?).map_err(|_| SqlError::row_shape(6))?,
                 ruleset_fp: row.get_text(0)?,
                 suppressed: u64::try_from(row.get_i64(2)?).unwrap_or(0),
                 truncated: row.get_i64(3)? != 0,

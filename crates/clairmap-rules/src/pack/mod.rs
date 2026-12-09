@@ -268,12 +268,14 @@ pub fn text_digest(text: &str) -> [u8; 32] {
 }
 
 /// 一个数据结构（规则包、词典、注册表、词表）的 SHA-256：对它按契约序列化的紧凑 JSON 求摘要，
-/// 去掉 `signature`（重新签名不改变匹配结果）。序列化只取决于字段值，所以只改了注释或空白的文件不改变摘要。
+/// 去掉最外层的 `signature`（重新签名不改变匹配结果）。所有对象递归按 UTF-8 键字节序排序，保留数组顺序及
+/// `serde_json` 的数字、字符串写法；不依赖 `preserve_order`，也不是签名用的 JCS。
 pub(crate) fn struct_digest<T: serde::Serialize>(value: &T) -> [u8; 32] {
     let mut json = serde_json::to_value(value).unwrap_or(serde_json::Value::Null);
     if let Some(object) = json.as_object_mut() {
         object.remove("signature");
     }
+    json.sort_all_objects();
     match serde_json::to_string(&json) {
         Ok(text) => text_digest(&text),
         Err(_) => [0xff; 32],
@@ -421,6 +423,32 @@ rules = []
         assert_eq!(struct_digest(&pack), with_signature);
         pack.name = "改名".into();
         assert_ne!(struct_digest(&pack), with_signature);
+    }
+
+    #[test]
+    fn ext_005_struct_digest_sorts_nested_object_keys_but_not_arrays() {
+        let first = serde_json::json!({
+            "ä": 1, "z": [{"雪": 2, "a": 0.625}, {"y": "引号\"", "b": [true, null]}],
+            "signature": "重新签名不影响结构摘要"
+        });
+        let reordered = serde_json::json!({
+            "z": [{"a": 0.625, "雪": 2}, {"b": [true, null], "y": "引号\""}], "ä": 1
+        });
+        let hex = |value: &serde_json::Value| {
+            struct_digest(value)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        assert_eq!(
+            hex(&first),
+            "37d1a2b47ccef689597ccae37b3dca838541ef0e52adf9d26572c6933859b866"
+        );
+        assert_eq!(struct_digest(&reordered), struct_digest(&first));
+
+        let mut swapped = reordered;
+        swapped["z"].as_array_mut().expect("数组").swap(0, 1);
+        assert_ne!(struct_digest(&swapped), struct_digest(&first));
     }
 
     #[test]
