@@ -352,9 +352,22 @@ fn log_007_filters_by_action_via_outcome_and_time() {
     );
 
     let by_via = query(&engine, json!({ "via": "mcp" }));
-    assert_eq!(by_via.total, 1);
-    assert_eq!(by_via.events[0].via, "mcp");
-    assert_eq!(by_via.events[0].action, "note_add");
+    assert!(by_via.events.iter().all(|event| event.via == "mcp"));
+    // 经 MCP 加的随手记只有一条 `note_add`；它触发的自动索引维护（`search_index` 的开始与结束）也记在同一入口下。
+    assert_eq!(
+        by_via
+            .events
+            .iter()
+            .filter(|event| event.action == "note_add")
+            .count(),
+        1
+    );
+    assert!(
+        by_via
+            .events
+            .iter()
+            .all(|event| event.action == "note_add" || event.action == "search_index")
+    );
 
     let by_outcome = query(&engine, json!({ "global": true, "outcome": "denied" }));
     assert_eq!(by_outcome.total, 1);
