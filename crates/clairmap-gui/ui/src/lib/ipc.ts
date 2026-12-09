@@ -20,7 +20,14 @@ export interface Outcome<T> {
 /** 进度事件：只有阶段与计数。 */
 export interface Progress {
   token: string;
-  phase: "scanning" | "resuming" | "importing" | "finishing" | "parsing";
+  phase:
+    | "scanning"
+    | "resuming"
+    | "importing"
+    | "finishing"
+    | "parsing"
+    | "extracting"
+    | "analyzing";
   batch_id: string;
   files_seen: number;
   completed: number;

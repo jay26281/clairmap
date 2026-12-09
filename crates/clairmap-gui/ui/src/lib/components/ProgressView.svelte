@@ -22,6 +22,11 @@
       {#if progress.phase === "parsing"}
         {t("progress.parsing", { done, total })}
         {#if progress.remaining_secs}{t("progress.remaining", { secs: progress.remaining_secs })}{/if}
+      {:else if progress.phase === "extracting"}
+        {t("progress.extracting", { done, total })}
+      {:else if progress.phase === "analyzing"}
+        {t("progress.analyzing", { done, total })}
+        {#if progress.remaining_secs}{t("progress.remaining", { secs: progress.remaining_secs })}{/if}
       {:else if progress.phase === "resuming"}
         {t("progress.resuming", { done: progress.resumed ?? 0 })}
       {:else}

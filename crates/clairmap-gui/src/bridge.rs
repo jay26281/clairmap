@@ -155,7 +155,7 @@ pub(crate) fn execute(
 pub(crate) struct ProgressPayload {
     /// 前端发起调用时给的标记，用来把事件对到那一次调用上；只允许字母、数字、连字符与下划线。
     pub token: String,
-    /// 阶段：`scanning`、`resuming`、`importing`、`finishing`、`parsing`。
+    /// 阶段：`scanning`、`resuming`、`importing`、`finishing`、`parsing`、`extracting`、`analyzing`。
     pub phase: &'static str,
     /// 批次 ID；解析阶段为空串。
     pub batch_id: String,
@@ -170,7 +170,7 @@ pub(crate) struct ProgressPayload {
     /// 续导：上次已经确认完成的条目数。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resumed: Option<u64>,
-    /// 解析：按本机速度估算的剩余时间（秒）；没有估算为 0。
+    /// 解析与语义分析：估算的剩余时间（秒）；没有估算为 0。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remaining_secs: Option<u64>,
 }
@@ -183,6 +183,8 @@ fn phase_name(phase: &ProgressPhase) -> &'static str {
         ProgressPhase::Importing => "importing",
         ProgressPhase::Finishing => "finishing",
         ProgressPhase::Parsing { .. } => "parsing",
+        ProgressPhase::Extracting { .. } => "extracting",
+        ProgressPhase::Analyzing { .. } => "analyzing",
     }
 }
 
@@ -190,7 +192,8 @@ fn phase_name(phase: &ProgressPhase) -> &'static str {
 pub(crate) fn progress_payload(token: &str, event: &ProgressEvent) -> ProgressPayload {
     let (resumed, remaining_secs) = match event.phase {
         ProgressPhase::Resuming { done } => (Some(done), None),
-        ProgressPhase::Parsing { remaining_secs, .. } => (None, Some(remaining_secs)),
+        ProgressPhase::Parsing { remaining_secs, .. }
+        | ProgressPhase::Analyzing { remaining_secs, .. } => (None, Some(remaining_secs)),
         _ => (None, None),
     };
     ProgressPayload {
@@ -540,6 +543,31 @@ mod tests {
         assert_eq!(
             (parsing.phase, parsing.remaining_secs),
             ("parsing", Some(42))
+        );
+        // 主线后来加的两个阶段（抽取、语义分析）同样只带阶段名与计数
+        let extracting =
+            progress_payload("job-1", &event(ProgressPhase::Extracting { total: 10 }, 5));
+        assert_eq!(
+            (
+                extracting.phase,
+                extracting.completed,
+                extracting.remaining_secs
+            ),
+            ("extracting", 5, None)
+        );
+        let analyzing = progress_payload(
+            "job-1",
+            &event(
+                ProgressPhase::Analyzing {
+                    total: 10,
+                    remaining_secs: 9,
+                },
+                6,
+            ),
+        );
+        assert_eq!(
+            (analyzing.phase, analyzing.remaining_secs),
+            ("analyzing", Some(9))
         );
     }
 

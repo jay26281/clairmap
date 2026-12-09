@@ -29,6 +29,8 @@ export const zhCN = {
   "progress.parse": "正在解析",
   "progress.starting": "正在开始…",
   "progress.parsing": "已处理 {done} / {total} 个任务",
+  "progress.extracting": "已处理 {done} / {total} 个文档",
+  "progress.analyzing": "已处理 {done} / {total} 块",
   "progress.remaining": "，预计还要 {secs} 秒",
   "progress.resuming": "正在接着上次中断的批次继续，已完成 {done} 个文件",
   "progress.importing": "已处理 {done} / {total} 个文件，{bytes}",
@@ -38,6 +40,8 @@ export const zhCN = {
   "phase.importing": "导入",
   "phase.finishing": "收尾",
   "phase.parsing": "解析",
+  "phase.extracting": "抽取",
+  "phase.analyzing": "语义分析",
 
   "projects.title": "项目",
   "projects.short": "简称",
