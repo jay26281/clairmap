@@ -656,10 +656,16 @@ fn plg_004_llm_006_header_template_requires_human_confirmation_and_reuses_locall
 
     const NORMAL: [&str; 3] = ["姓名", "部门", "未知字段"];
     const REORDERED: [&str; 3] = ["部门", "姓名", "未知字段"];
-    let server = FakeServer::start(|_, _| {
-        openai_stream(
-            r#"{"columns":[{"index":0,"type":"person"},{"index":1,"type":"department"},{"index":2,"type":"other"}]}"#,
-        )
+    let server = FakeServer::start(|request, _| {
+        let reversed = request.user().contains("0. 部门");
+        let (first, second) = if reversed {
+            ("department", "person")
+        } else {
+            ("person", "department")
+        };
+        openai_stream(&json!({"columns": [
+            {"index": 0, "type": first}, {"index": 1, "type": second}, {"index": 2, "type": "other"}
+        ]}).to_string())
     });
     let (env, engine) = env_and_engine();
     add_config(&engine, "map", &server.base_url(), json!({"tier": "1A"}));
@@ -848,7 +854,9 @@ fn plg_004_llm_006_header_template_requires_human_confirmation_and_reuses_locall
     );
 
     let reordered = fixture("表头调换", REORDERED, ["信息部", "周小强", "未识别"]);
-    assert_eq!(run(&reordered).results[0].calls, 1);
+    let reordered_result = run(&reordered);
+    assert_eq!(reordered_result.results[0].job.state, "done");
+    assert_eq!(reordered_result.results[0].calls, 1);
     assert_eq!(server.seen().len(), 3);
     seed_table(&first, NORMAL, ["魏小冬", "采购部", "未识别"]);
     assert_eq!(
