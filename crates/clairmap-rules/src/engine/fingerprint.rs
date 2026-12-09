@@ -5,6 +5,7 @@
 //! ```text
 //! engine=<ENGINE_VERSION>
 //! engine_rev=<ENGINE_REVISION>
+//! arbitration_support_rev=1
 //! canon_v=<CANON_VERSION>
 //! ontology_revision=<ONTOLOGY_REVISION>
 //! pack=<包 ID>@<包版本>#<包的结构摘要>        （启用的包，按包 ID 的字节序）
@@ -52,6 +53,8 @@ pub(crate) fn fingerprint(input: &FingerprintInput) -> [u8; 32] {
     };
     line(&format!("engine={ENGINE_VERSION}"));
     line(&format!("engine_rev={ENGINE_REVISION}"));
+    // 需要重抽才会产生受控仲裁提示；不改提及 ID 的引擎版本。
+    line("arbitration_support_rev=1");
     line(&format!("canon_v={CANON_VERSION}"));
     line(&format!("ontology_revision={ONTOLOGY_REVISION}"));
     let mut packs = input.packs.clone();
