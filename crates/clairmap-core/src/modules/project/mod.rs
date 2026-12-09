@@ -22,6 +22,7 @@ mod lock;
 mod manage;
 mod names;
 mod record;
+mod reveal;
 mod store;
 
 #[cfg(test)]
@@ -71,6 +72,9 @@ pub(crate) use self::manage::{config_rows_with_tombstones, store_config_row_for_
 pub(crate) use self::names::NORM_VERSION;
 #[allow(unused_imports)]
 pub(crate) use self::record::{Attrs, NewProject, ProjectPatch, ProjectRecord};
+#[cfg(test)]
+pub(crate) use self::reveal::set_reveal_audit_failure_for_tests;
+pub(crate) use self::reveal::{effective_mask, reveal};
 
 /// 项目目录所在的子目录名：`<数据目录>/projects/<项目 ID>/`。
 pub(crate) const PROJECTS_DIR: &str = "projects";
