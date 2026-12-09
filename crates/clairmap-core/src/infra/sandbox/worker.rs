@@ -199,8 +199,8 @@ pub(crate) enum SessionFault {
     Panic,
     /// 收到任务后会话线程收尾退出，但不发任何结束事件（模拟结束事件丢失）。
     Silent,
-    /// 发出子文件暂存请求、送几个字节之后停住，直到看门狗强杀（模拟发了 `child` 帧头之后不发数据的 worker）；之后照常
-    /// 进入任务（worker 已被强杀，按墙钟超时结束）。
+    /// 发出子文件暂存请求、送几个字节之后停住，直到看门狗强杀（模拟发了 `child` 帧头之后不发数据的 worker）。搭配
+    /// 不输出结果的 `test_hang`，避免结束暂存后与真正的 worker 输出竞态。
     StallChild,
     /// 先慢慢送一个 `bytes` 字节的合格子文件（每 64 KiB 停 `pause`），暂存成功时置 `staged`，然后照常处理任务。
     SlowChild {
@@ -208,6 +208,8 @@ pub(crate) enum SessionFault {
         pause: Duration,
         staged: Arc<AtomicBool>,
     },
+    /// `done` 通过协议校验后，先让任务看门狗到时，再进入正常收尾。
+    ExpireTaskAfterDone,
     /// 读 `hello` 之前先等这么久（模拟 `hello` 偏慢的 worker）。
     SlowHello(Duration),
 }
@@ -2236,8 +2238,22 @@ impl Session {
         if (self.kind == WorkerKind::Yara) != order.yara.is_some() {
             end.fail(Ending::Failed, Reason::Internal);
         }
+        #[cfg(test)]
+        if matches!(self.fault(), Some(SessionFault::ExpireTaskAfterDone)) {
+            assert_eq!(end.ending, Ending::Done, "应先校验合格的 done");
+            let started = Instant::now();
+            self.watch.arm(Fired::Task, Duration::ZERO);
+            while !self.watch.killed().load(Ordering::SeqCst) {
+                assert!(started.elapsed() < Duration::from_secs(30), "看门狗未触发");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
         let duration = started.elapsed();
         let fired = self.watch.disarm();
+        #[cfg(test)]
+        if matches!(self.fault(), Some(SessionFault::ExpireTaskAfterDone)) {
+            assert_eq!(fired, Some(Fired::Task), "触发的是任务看门狗");
+        }
         // 关闭标准输入（规范第 7.6 节）：写线程写完排队的帧后关闭管道。
         drop(writer);
         let settled = match end.ending {

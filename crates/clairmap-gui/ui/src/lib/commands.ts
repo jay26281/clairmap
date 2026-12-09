@@ -45,6 +45,9 @@ export const COMMANDS = [
   "rule.enable",
   "rule.disable",
   "dict.list",
+  "search.text",
+  "search.index-status",
+  "search.index-run",
 ] as const;
 
 export type CommandName = (typeof COMMANDS)[number];
@@ -545,4 +548,61 @@ export interface DictRow {
 
 export interface DictList {
   items: DictRow[];
+}
+
+// —— 检索（G3，cli.search-*） ——
+
+export interface IndexStatus {
+  state: "unbuilt" | "building" | "ready" | "incompatible";
+  index_version?: number | null;
+  pending: number;
+  failed: number;
+}
+
+export interface IndexRun {
+  op_id: string;
+  mode: string;
+  indexed: number;
+  empty: number;
+  superseded: number;
+  failed: number;
+  remaining: number;
+  index: IndexStatus;
+  budget_reached: boolean;
+  interrupted: boolean;
+}
+
+export type SearchLocation =
+  | { type: "block"; generation: number; block_seq: number; page?: number | null; line_start?: number | null; line_end?: number | null }
+  | { type: "provenance"; provenance_id: string }
+  | { type: "note"; note_id: string; version_id: string };
+
+export interface SearchHit {
+  project_id: string;
+  document_id: string;
+  kind: "body" | "file_name" | "source" | "note_text";
+  field: string;
+  masked: boolean;
+  location: SearchLocation;
+  locator?: { page?: number | null; sheet?: string | null; cell?: string | null; slide?: number | null; member?: string | null; line_start?: number | null; line_end?: number | null } | null;
+  excerpt?: { text: string; start: number; end: number; cut_before: boolean; cut_after: boolean } | null;
+  match?: { start: number; end: number } | null;
+}
+
+export interface SearchProject {
+  project_id: string;
+  state: string;
+  index: IndexStatus;
+  masked: boolean;
+  budget: boolean;
+  no_effective_ir?: boolean | null;
+}
+
+export interface SearchText {
+  scope: string;
+  hits: SearchHit[];
+  projects: SearchProject[];
+  not_visited_projects: number;
+  truncated: boolean;
+  more?: boolean | null;
 }
