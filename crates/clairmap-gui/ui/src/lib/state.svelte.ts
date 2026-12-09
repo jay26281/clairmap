@@ -33,11 +33,26 @@ export interface DocFilters {
   desc?: boolean;
 }
 
+/** 阅读器要定位的位置（检索命中，G3）。 */
+export interface DocTarget {
+  generation?: number;
+  seq?: number;
+  query: string;
+}
+
 export type SettingsSection = "display" | "import" | "sandbox" | "rules" | "keys" | "about";
 
 export type Route =
   | { page: "overview" }
-  | { page: "docs"; filters: DocFilters; doc?: string; view?: "docs" | "batches" }
+  | {
+      page: "docs";
+      filters: DocFilters;
+      doc?: string;
+      view?: "docs" | "batches";
+      /** 从检索结果打开：定位到这一块（解析代与块序），并在阅读器里查找检索词。 */
+      at?: DocTarget;
+    }
+  | { page: "search"; query?: string; allProjects?: boolean }
   | { page: "pending" }
   | { page: "audit" }
   | { page: "projects" }
@@ -163,6 +178,11 @@ export function currentRules(): DisplayRules {
  */
 export function available(name: CommandName): boolean {
   return manifest.has(name) && (COMMANDS as readonly string[]).includes(name);
+}
+
+/** 参数级的能力发现：命令可用、并且核心的参数里有这一项（如 search.text 的 all_projects）。 */
+export function hasArg(name: CommandName, arg: string): boolean {
+  return manifestEntry(name)?.args?.includes(arg) ?? false;
 }
 
 export function availableAll(names: readonly CommandName[]): boolean {

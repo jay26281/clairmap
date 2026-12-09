@@ -116,7 +116,12 @@
       <section class="card">
         <h2>{t("settings.mask")}</h2>
         <div class="muted">{t("settings.mask.hint")}</div>
-        <div class="box warn">{t("settings.mask.scope")}</div>
+        <!-- 遮挡不再扩展（ADR-0046）：照实列出它覆盖的命令行命令。 -->
+        <ul class="muted mask-scope">
+          <li>{t("settings.mask.scope.reveal")}</li>
+          <li>{t("settings.mask.scope.only")}</li>
+        </ul>
+        <div class="box">{t("settings.mask.scope.gui")}</div>
         <label class="inline">
           <input type="checkbox" checked={app.mask === true} disabled={app.mask === null || maskBusy} onchange={toggleMask} />
           <span>{maskBusy ? t("settings.mask.saving") : app.mask ? t("config.on") : t("config.off")}</span>

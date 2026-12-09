@@ -6,7 +6,7 @@
   import type { DocList } from "../commands";
   import { t } from "../i18n";
   import { DOCUMENT_TYPE, visibleActions, type ActionDef } from "../registry";
-  import { available, call, closeOverlay, withProject } from "../state.svelte";
+  import { available, call, closeOverlay, navigate, withProject } from "../state.svelte";
   import Icon from "./Icon.svelte";
   import Overlay from "./Overlay.svelte";
   import SafeText from "./SafeText.svelte";
@@ -27,9 +27,17 @@
     );
   });
 
-  type Entry = { kind: "action"; action: ActionDef } | { kind: "doc"; doc: DocList["documents"][number] };
+  type Entry =
+    | { kind: "action"; action: ActionDef }
+    | { kind: "search"; query: string }
+    | { kind: "doc"; doc: DocList["documents"][number] };
+  // “在资料里检索”（第 6.6 节，G3）：有输入、核心有检索命令时出现；没有匹配的动作时排第一，回车直接检索。
+  const searchEntry = $derived<Entry[]>(
+    query.trim() !== "" && available("search.text") ? [{ kind: "search", query: query.trim() }] : [],
+  );
   const entries = $derived<Entry[]>([
     ...actions.map((action) => ({ kind: "action" as const, action })),
+    ...searchEntry,
     ...docs.map((doc) => ({ kind: "doc" as const, doc })),
   ]);
 
@@ -55,6 +63,10 @@
     if (entry.kind === "doc") {
       closeOverlay();
       DOCUMENT_TYPE.open(entry.doc);
+      return;
+    }
+    if (entry.kind === "search") {
+      navigate({ page: "search", query: entry.query });
       return;
     }
     const reason = entry.action.blocked?.();
@@ -93,6 +105,10 @@
           {#if entry.action.icon}<Icon name={entry.action.icon} size={16} />{/if}
           <span>{t(entry.action.title)}</span>
           {#if entry.action.shortcut}<kbd>{entry.action.shortcut}</kbd>{/if}
+        {:else if entry.kind === "search"}
+          <Icon name="search" size={16} />
+          <span>{t("palette.search")}</span>
+          <SafeText value={entry.query} />
         {:else}
           <Icon name="docs" size={16} />
           <SafeText value={DOCUMENT_TYPE.name(entry.doc) || t("docs.note.untitled")} />
