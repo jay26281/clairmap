@@ -984,3 +984,15 @@ clairmap dict remove example.customer-words --from-project
 | 项目库的完整性问题 | `INTEGRITY`（6） |
 | 抽取线程异常结束；审计写入失败；项目库读写错误；读取规则包文件失败 | `INTERNAL`（1） |
 | `dict import` 的词典加载失败；`rule check` 发现加载或编译错误（`data` 完整）；`rule import` 的包加载失败；`rule show` / `rule test` / 启停一个加载失败的包；启用样例没有全部通过的导入包 | `CHECK_FAILED`（11） |
+
+## 15. 实体与关系命令（GRF-001、ERS-002、ERS-004–ERS-006、ERS-010）
+
+预留，由 M1 切片 9 的设计 PR 填写：`entity`、`relation` 两个命令组的命令表、输出类型、审计动作与错误码，写法照第 14 章。
+
+代码里的位置已经留好，都是空的：命令模块 `crates/clairmap-core/src/commands/{entity,relation}.rs`，文字渲染 `crates/clairmap-cli/src/render_{entity,relation}.rs`，CLI 测试 `crates/clairmap-cli/src/tests/{entity,relation}.rs`。
+
+## 16. 检索命令（SCH-001、SCH-002）
+
+预留，由 M1 切片 10 的设计 PR 填写：`search` 命令的选项、输出类型与错误码。
+
+代码里的位置同上：`commands/search.rs`、`render_search.rs`、`tests/search.rs`。

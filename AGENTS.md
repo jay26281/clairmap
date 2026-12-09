@@ -1,7 +1,7 @@
 # AGENTS.md
 
 本地加密资料库与风险分析工具 `clairmap`。面向安全服务团队：按客户项目收集资料，在沙箱中解析，抽取实体与关系，形成风险图谱。CLI 先行（Windows / Linux，macOS 随后），之后做桌面 GUI。
-需求以 `docs/requirements/01-requirements.md`（v0.15）为准，当前阶段为 M1（CLI 闭环）。
+需求以 `docs/requirements/01-requirements.md` 为准，当前阶段为 M1（CLI 闭环）。
 
 ## 仓库结构
 
@@ -19,6 +19,7 @@ docs/requirements/       需求解读、需求清单、决策记录
 docs/adr/                架构决策记录（每个已决定的决策一篇）
 docs/specs/              规范：加密、存储、导入、IR、本体、插件、规则包、日志事件、命令与 API、同步
 docs/acceptance/         各阶段验收记录（〔R〕〔D〕〔I〕类验收的结果）
+docs/process/            开发过程的约定：并行开发（几条开发线同时进行时怎么分工、取号、同步与合并）
 testdata/                虚构的行业测试资料、格式工具包与标注，作为评测集（见 testdata/README.md）；`tools/pubeval/` 是公开语料的转换脚本（数据不入库），`eval/` 放抽取评测的基线与噪声集
 ```
 
@@ -27,15 +28,15 @@ testdata/                虚构的行业测试资料、格式工具包与标注�
 - 构建与测试：`cargo build`、`cargo test --workspace`；Windows 上只支持 MSVC 工具链（`stable-x86_64-pc-windows-msvc`，ADR-0026）
 - Windows 上静态链接 C 运行库：`.cargo/config.toml` 给 MSVC 目标加了 `+crt-static`，可执行文件不依赖 VC 运行库（ADR-0026 补充）。不要设置环境变量 `RUSTFLAGS`，它会整体取代这一项；`cargo xtask crt-static` 检查导入表，新增可执行文件要在 `xtask/src/crt_static.rs` 登记
 - 项目库是 SQLCipher，OpenSSL 由 openssl-src 从源码构建（ADR-0029）：Windows 需要 Strawberry Perl，并用 `OPENSSL_SRC_PERL` 指向其 `perl.exe`；首次构建约 10–20 分钟
-- 提交前全量检查：`cargo xtask ci`（先 fmt 与 Schema、本体、需求、架构、追溯等秒级检查，最后才是耗时的 clippy 与 test，其后还有按特性组合的 clippy、构建带 `test-kinds` 的 worker 与生产形态的 worker、同时带 `CLAIRMAP_TEST_WORKER_EXE` 与 `CLAIRMAP_TEST_PROD_WORKER_EXE` 的工作区测试（核心里起真进程、用真解析器跑端到端的用例因此真的运行）、worker 的 `test-kinds` 测试；Linux 上需要先 `rustup target add x86_64-unknown-linux-musl`（沙箱 worker 是静态 musl 程序）；Windows 上还有 C 运行库导入检查与崩溃矩阵两步，后者约 2–3 分钟（ADR-0026）；GitHub 工作流直接运行它）
-- 只跑秒级检查：`cargo xtask checks`（fmt 与 Schema、本体、需求、架构、追溯，和 `cargo xtask ci` 开头的几步是同一份定义）。GitHub 工作流对只改了文档的变更（`docs/` 下的文件与根目录的 `*.md`，由 `.github/scripts/detect-docs-only.sh` 判断）只跑它，再跑测试里嵌入文档的 crate（`xtask`、`clairmap-rules`）的测试；再有 crate 在测试里嵌入或读取 `docs/` 下的文件，要加进工作流的 docs-checks 任务。同一个 PR 的新推送会取消还在跑的旧运行；推送到 main 时 test 不跑 ubuntu-22.04
+- 提交前全量检查：`cargo xtask ci`（先 fmt 与 Schema、本体、需求、架构、追溯等秒级检查，最后才是耗时的 clippy 与 test，其后还有按特性组合的 clippy、构建带 `test-kinds` 的 worker 与生产形态的 worker、同时带 `CLAIRMAP_TEST_WORKER_EXE` 与 `CLAIRMAP_TEST_PROD_WORKER_EXE` 的工作区测试（核心里起真进程、用真解析器跑端到端的用例因此真的运行）、worker 的 `test-kinds` 测试；Linux 上需要先 `rustup target add x86_64-unknown-linux-musl`（沙箱 worker 是静态 musl 程序）；Windows 上还有 C 运行库导入检查（ADR-0026）；GitHub 工作流直接运行它。`cargo xtask ci --test-shard 1/2` 与 `2/2` 把测试那一步分成两片，两片合起来与不分片相同，CI 的 Windows 测试就是两片并行跑的）
+- 只跑秒级检查：`cargo xtask checks`（fmt 与 Schema、本体、需求、架构、追溯，和 `cargo xtask ci` 开头的几步是同一份定义）。GitHub 工作流对只改了文档的变更（`docs/` 下的文件与根目录的 `*.md`，由 `.github/scripts/detect-docs-only.sh` 判断）只跑它，再跑测试里嵌入文档的 crate（`xtask`、`clairmap-rules`）的测试；再有 crate 在测试里嵌入或读取 `docs/` 下的文件，要加进工作流的 docs-checks 任务。同一个 PR 的新推送会取消还在跑的旧运行；推送到 main 时 test 不跑 ubuntu-22.04。合并的门槛是工作流最后的 `gate` 任务：它核对该跑的任务都跑了并且成功（规则与自测在 `.github/scripts/ci-gate.sh`），main 的分支保护只把它设为必需检查；给工作流加任务时要同时加进 `gate` 的 `needs` 与这个脚本。构建缓存由 main 上的运行来存，PR 只取不存（ubuntu-22.04 例外）
 - Linux 上构建 musl 的 worker 需要 Zig 0.17.1（worker 里的 UnRAR 是 C++，由 `clairmap-worker` 的 `build.rs` 用 Zig 的 clang 编成静态库）：`CLAIRMAP_ZIG` 指向 `zig`（没设时用 PATH 上的），CI 用 `.github/scripts/install-zig.sh` 安装并设置；`cargo build -p clairmap-worker --target x86_64-unknown-linux-musl`（任何 profile、带不带 `test-kinds`）、`cargo xtask ci` 与 `sandbox-matrix` 的 musl 构建都要它
 - 桌面界面的前端：`cargo xtask gui-ui`（`npm ci`、类型检查、测试、构建，产物在 `crates/clairmap-gui/ui/dist`，不入库）；Windows 与 macOS 上它是 `cargo xtask ci` 的一步，需要 Node.js（`CLAIRMAP_NPM` 指向 `npm`，Windows 上是 `npm.cmd`；没设时用 PATH 上的），Linux 上不需要。前端没构建时 `cargo build` 照常通过，界面里只有一张占位页。npm 依赖的版本写死在 `package-lock.json`，许可证与来源由 `cargo xtask arch` 按锁文件检查（ADR-0040 第 4 节）
 - 在开发树里运行界面：先 `cargo xtask gui-ui`，再 `cargo build -p clairmap-gui -p clairmap-cli -p clairmap-worker`；要能解析，把 `clairmap-gui`、`clairmap` 复制到 `target` 之外的一个目录，`clairmap-worker` 复制到它下面的 `runtime/`，再运行一次那里的 `clairmap init`（给 `runtime` 目录授运行时的读取权限）。不要在 `target/<profile>/` 下建 `runtime/`：那里的 `clairmap` 是 CLI 端到端测试用的，有了 worker 它导入之后就会解析、展开压缩包，`import_e2e` 的文档计数因此对不上。试用时用 `CLAIRMAP_DATA_DIR`、`CLAIRMAP_KEY_DIR` 指到临时目录，不然会初始化本机的默认位置
 - 沙箱降级环境矩阵：`cargo xtask sandbox-matrix`，只在一次性运行器（CI）上跑，会改机器级设置；开发机上不要跑带 `CLAIRMAP_DISPOSABLE_RUNNER=1` 的用例。它与 GitHub 工作流的 `sandbox-matrix`、`windows-2022-checks` 两个任务是“CI 即 `cargo xtask ci`”的例外
 - 核心里起真实 worker 进程的测试读 `CLAIRMAP_TEST_WORKER_EXE`（指向带 `test-kinds` 构建的 worker 的副本）；没设时打印一行并跳过，那不算跑过。单独跑这类测试的办法：先 `cargo build -p clairmap-worker --features test-kinds`，把可执行文件复制到别处，再设变量
 - 改了 `clairmap-contracts` 后：`cargo xtask schema`，并提交 `schemas/` 的变化
-- 改了需求文档或验收记录后：`cargo xtask reqs`（也检查 `docs/acceptance/` 里验收记录的写法：结果只能是 通过、不通过、待验收，编号要在需求清单里，否则 reqs 与 trace 都失败）
+- 改了需求文档或验收记录后：`cargo xtask reqs`（也检查 `docs/acceptance/` 里验收记录的写法：结果只能是 通过、不通过、待验收，编号要在需求清单里，否则 reqs 与 trace 都失败；还查决策编号、ADR 编号与需求清单版本号有没有重号、索引与文件对不对得上，并在结尾报出下一个可用的编号）
 - 改了本体（`docs/specs/ontology.md` 或 `clairmap-contracts` 的 `ontology.rs`）后：`cargo xtask ontology`
 - 追溯矩阵：`cargo xtask trace --out target/traceability.md`（阶段验收加 `--phase M1 --strict`）
 - 架构与安全规则：`cargo xtask arch`（含导入与随手记不碰文件系统、不启动子进程的 R11，转码与网络类型位置的 R12，以及 `deny.toml` 的 `bans` 里四个魔数嗅探 crate 一项都不能少）
@@ -74,6 +75,18 @@ testdata/                虚构的行业测试资料、格式工具包与标注�
 - 测试函数名包含需求编号的小写形式，如 `fn ing_004_batch_report_counts()`；或在测试里写注释 `// REQ: <编号>`。只在测试中使用这两种标注。
 - 〔R〕〔D〕〔I〕类验收的结果记在 `docs/acceptance/<阶段>.md`，结果只能写 通过、不通过、待验收，"通过"才计入追溯矩阵。
 - 静态规则（xtask）的测试归 ARC-005、ARC-010 等，不要借用 SBX-001、PRS-005 这类行为需求的编号当证据。
+
+## 并行开发
+
+同时有几条开发线时按 `docs/process/parallel-development.md` 做，要点：
+
+- 一条线只改自己名下的路径（任务书里写明）；别的线名下的路径与没轮到的独占项不改。
+- 公共的登记表一个模块一行：核心的 `MODULES`（`commands/mod.rs`）、契约的 `registry()` 与各契约文件的 `contracts()`、CLI 的 `TABLES`（`render.rs`）。新命令的渲染函数与 CLI 测试放进按命令组分的文件（`render_<组>.rs`、`src/tests/<组>.rs`），不往 `render.rs` 的旧表与 `main.rs` 的 `mod tests` 末尾追加。
+- 决策编号、ADR 编号、需求清单版本号只在只改文档的设计 PR 里取，取号前先取回最新的 main；设计稿在等决定的期间用带线前缀的临时编号。
+- 已经推送的分支不变基、不强推；main 有新的代码合并后用 `git merge origin/main` 并入。合并之前分支必须已并入最新的 main，并且 `gate` 通过。
+- 各线可以自行推送自己的分支、开草稿 PR；不合并、不推 main。
+- 独占项同一时间只有一条线改：抽取口径（含内置规则包与评测基线）、本体与规范化、迁移、CI 与全量检查的步骤、worker 协议与沙箱。
+- `AGENTS.md`、`README.md`、`.github/` 只有协调方改。
 
 ## 文档维护
 

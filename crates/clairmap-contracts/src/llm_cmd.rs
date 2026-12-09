@@ -678,6 +678,33 @@ pub struct LlmQueueReport {
     pub eta_seconds: Option<u64>,
 }
 
+/// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::cli::ENVELOPE_VERSION;
+    use crate::contract;
+    vec![
+        contract::<LlmConfigAddParams>("cli.llm-config-add-params", ENVELOPE_VERSION),
+        contract::<LlmConfigAddResult>("cli.llm-config-add-result", ENVELOPE_VERSION),
+        contract::<LlmConfigTargetParams>("cli.llm-config-target-params", ENVELOPE_VERSION),
+        contract::<LlmConfigListParams>("cli.llm-config-list-params", ENVELOPE_VERSION),
+        contract::<LlmConfigList>("cli.llm-config-list", ENVELOPE_VERSION),
+        contract::<LlmConfigDetail>("cli.llm-config-detail", ENVELOPE_VERSION),
+        contract::<LlmConfigChangeResult>("cli.llm-config-change-result", ENVELOPE_VERSION),
+        contract::<LlmTestParams>("cli.llm-test-params", ENVELOPE_VERSION),
+        contract::<LlmTestReport>("cli.llm-test-report", ENVELOPE_VERSION),
+        contract::<LlmHwParams>("cli.llm-hw-params", ENVELOPE_VERSION),
+        contract::<LlmHardware>("cli.llm-hardware", ENVELOPE_VERSION),
+        contract::<LlmRunParams>("cli.llm-run-params", ENVELOPE_VERSION),
+        contract::<LlmRunReport>("cli.llm-run-report", ENVELOPE_VERSION),
+        contract::<LlmQueueParams>("cli.llm-queue-params", ENVELOPE_VERSION),
+        contract::<LlmQueueControlParams>("cli.llm-queue-control-params", ENVELOPE_VERSION),
+        contract::<LlmQueueCancelParams>("cli.llm-queue-cancel-params", ENVELOPE_VERSION),
+        contract::<LlmQueueReport>("cli.llm-queue-report", ENVELOPE_VERSION),
+        contract::<LlmCandidatesParams>("cli.llm-candidates-params", ENVELOPE_VERSION),
+        contract::<LlmCandidateList>("cli.llm-candidate-list", ENVELOPE_VERSION),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

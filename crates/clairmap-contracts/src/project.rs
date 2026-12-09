@@ -321,6 +321,26 @@ pub struct ProjectDeleteParams {
     pub yes: bool,
 }
 
+/// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::cli::ENVELOPE_VERSION;
+    use crate::contract;
+    vec![
+        contract::<DestroyedProject>("cli.destroyed-project", ENVELOPE_VERSION),
+        contract::<ProjectCreateParams>("cli.project-create-params", ENVELOPE_VERSION),
+        contract::<ProjectDeleteParams>("cli.project-delete-params", ENVELOPE_VERSION),
+        contract::<ProjectDetail>("cli.project-detail", ENVELOPE_VERSION),
+        contract::<ProjectList>("cli.project-list", ENVELOPE_VERSION),
+        contract::<ProjectListParams>("cli.project-list-params", ENVELOPE_VERSION),
+        contract::<ProjectSetParams>("cli.project-set-params", ENVELOPE_VERSION),
+        contract::<ProjectSetResult>("cli.project-set-result", ENVELOPE_VERSION),
+        contract::<ProjectStateResult>("cli.project-state-result", ENVELOPE_VERSION),
+        contract::<ProjectTargetParams>("cli.project-target-params", ENVELOPE_VERSION),
+        contract::<ProjectUseParams>("cli.project-use-params", ENVELOPE_VERSION),
+        contract::<ProjectUseResult>("cli.project-use-result", ENVELOPE_VERSION),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

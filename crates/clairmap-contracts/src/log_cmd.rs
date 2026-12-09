@@ -241,6 +241,18 @@ pub struct LogVerifyReport {
     pub summary: LogVerifySummary,
 }
 
+/// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::cli::ENVELOPE_VERSION;
+    use crate::contract;
+    vec![
+        contract::<LogQueryParams>("cli.log-query-params", ENVELOPE_VERSION),
+        contract::<LogQueryResult>("cli.log-query-result", ENVELOPE_VERSION),
+        contract::<LogVerifyParams>("cli.log-verify-params", ENVELOPE_VERSION),
+        contract::<LogVerifyReport>("cli.log-verify-report", ENVELOPE_VERSION),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

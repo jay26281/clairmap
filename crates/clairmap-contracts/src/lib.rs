@@ -4,7 +4,8 @@
 //! 规则包、审计事件、CLI `--json` 输出、配置文件、密钥文件）都以这里的 Rust 类型为唯一来源，
 //! 由 `cargo xtask schema` 生成 `schemas/` 下的 JSON Schema（2020-12）。
 //!
-//! 新增对外数据结构时：在对应模块定义类型，在 [`registry`] 中登记，再运行 `cargo xtask schema`。
+//! 新增对外数据结构时：在对应模块定义类型，在该模块的 `contracts()` 里登记一行，再运行 `cargo xtask schema`。
+//! 新增一个契约文件时：文件里写自己的 `contracts()`，在下面的 `pub mod` 清单与 [`registry`] 里各加一行（都按字母顺序）。
 //!
 //! 携带明文内容的类型（IR 的块、提及、实体等）刻意不实现 `Debug`，
 //! 防止被意外打印到日志或错误信息中（LOG-004）。
@@ -55,6 +56,7 @@ impl Contract {
     }
 }
 
+/// 登记一个契约。各契约文件的 `contracts()` 用它（私有项对子模块可见）。
 fn contract<T: JsonSchema + 'static>(name: &'static str, version: u32) -> Contract {
     Contract {
         name,
@@ -70,232 +72,30 @@ fn schema_of<T: JsonSchema>() -> Value {
 
 /// 全部已登记的契约，按名称排序。
 pub fn registry() -> Vec<Contract> {
-    let mut contracts = vec![
-        contract::<audit::AuditEvent>("log.audit-event", audit::AUDIT_EVENT_VERSION),
-        contract::<cli::Envelope>("cli.envelope", cli::ENVELOPE_VERSION),
-        contract::<cli::VersionInfo>("cli.version-info", cli::ENVELOPE_VERSION),
-        contract::<system::ClientInfo>("cli.client-info", cli::ENVELOPE_VERSION),
-        contract::<system::ClientInfoParams>("cli.client-info-params", cli::ENVELOPE_VERSION),
-        contract::<system::DoctorParams>("cli.doctor-params", cli::ENVELOPE_VERSION),
-        contract::<system::DoctorReport>("cli.doctor-report", cli::ENVELOPE_VERSION),
-        contract::<system::HelpParams>("cli.help-params", cli::ENVELOPE_VERSION),
-        contract::<system::HelpText>("cli.help-text", cli::ENVELOPE_VERSION),
-        contract::<system::InitParams>("cli.init-params", cli::ENVELOPE_VERSION),
-        contract::<system::InitReport>("cli.init-report", cli::ENVELOPE_VERSION),
-        contract::<system::KeyPathInfo>("cli.key-path-info", cli::ENVELOPE_VERSION),
-        contract::<system::KeyPathParams>("cli.key-path-params", cli::ENVELOPE_VERSION),
-        contract::<system::KeyExportParams>("cli.key-export-params", cli::ENVELOPE_VERSION),
-        contract::<system::KeyExportResult>("cli.key-export-result", cli::ENVELOPE_VERSION),
-        contract::<system::KeyImportParams>("cli.key-import-params", cli::ENVELOPE_VERSION),
-        contract::<system::KeyImportResult>("cli.key-import-result", cli::ENVELOPE_VERSION),
-        contract::<keystore::KeyImportPending>(
-            "keystore.key-import-pending",
-            keystore::KEY_IMPORT_PENDING_VERSION,
-        ),
-        contract::<system::VersionParams>("cli.version-params", cli::ENVELOPE_VERSION),
-        contract::<project::DestroyedProject>("cli.destroyed-project", cli::ENVELOPE_VERSION),
-        contract::<project::ProjectCreateParams>(
-            "cli.project-create-params",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<project::ProjectDeleteParams>(
-            "cli.project-delete-params",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<project::ProjectDetail>("cli.project-detail", cli::ENVELOPE_VERSION),
-        contract::<project::ProjectList>("cli.project-list", cli::ENVELOPE_VERSION),
-        contract::<project::ProjectListParams>("cli.project-list-params", cli::ENVELOPE_VERSION),
-        contract::<project::ProjectSetParams>("cli.project-set-params", cli::ENVELOPE_VERSION),
-        contract::<project::ProjectSetResult>("cli.project-set-result", cli::ENVELOPE_VERSION),
-        contract::<project::ProjectStateResult>("cli.project-state-result", cli::ENVELOPE_VERSION),
-        contract::<project::ProjectTargetParams>(
-            "cli.project-target-params",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<project::ProjectUseParams>("cli.project-use-params", cli::ENVELOPE_VERSION),
-        contract::<project::ProjectUseResult>("cli.project-use-result", cli::ENVELOPE_VERSION),
-        contract::<config::Config>("config", config::CONFIG_VERSION),
-        contract::<config_cmd::ConfigChangeResult>(
-            "cli.config-change-result",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<config_cmd::ConfigEntry>("cli.config-entry", cli::ENVELOPE_VERSION),
-        contract::<config_cmd::ConfigGetParams>("cli.config-get-params", cli::ENVELOPE_VERSION),
-        contract::<config_cmd::ConfigList>("cli.config-list", cli::ENVELOPE_VERSION),
-        contract::<config_cmd::ConfigListParams>("cli.config-list-params", cli::ENVELOPE_VERSION),
-        contract::<config_cmd::ConfigSetParams>("cli.config-set-params", cli::ENVELOPE_VERSION),
-        contract::<config_cmd::ConfigUnsetParams>("cli.config-unset-params", cli::ENVELOPE_VERSION),
-        contract::<config_cmd::ProjectConfigChangeResult>(
-            "cli.project-config-change-result",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<config_cmd::ProjectConfigSetParams>(
-            "cli.project-config-set-params",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<config_cmd::ProjectConfigUnsetParams>(
-            "cli.project-config-unset-params",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<ingest::BatchList>("cli.batch-list", cli::ENVELOPE_VERSION),
-        contract::<ingest::BatchListParams>("cli.batch-list-params", cli::ENVELOPE_VERSION),
-        contract::<ingest::BatchShowParams>("cli.batch-show-params", cli::ENVELOPE_VERSION),
-        contract::<ingest::DocListParams>("cli.doc-list-params", cli::ENVELOPE_VERSION),
-        contract::<ingest::DocProvenanceParams>("cli.doc-provenance-params", cli::ENVELOPE_VERSION),
-        contract::<extract_cmd::ExtractRunParams>("cli.extract-run-params", cli::ENVELOPE_VERSION),
-        contract::<extract_cmd::ExtractSummary>("cli.extract-run", cli::ENVELOPE_VERSION),
-        contract::<extract_cmd::ExtractStatusParams>(
-            "cli.extract-status-params",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<extract_cmd::ExtractStatus>("cli.extract-status", cli::ENVELOPE_VERSION),
-        contract::<extract_cmd::MentionListParams>(
-            "cli.mention-list-params",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<extract_cmd::MentionList>("cli.mention-list", cli::ENVELOPE_VERSION),
-        contract::<extract_cmd::MentionShowParams>(
-            "cli.mention-show-params",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<extract_cmd::MentionDetail>("cli.mention-show", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::RuleListParams>("cli.rule-list-params", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::RuleList>("cli.rule-list", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::RuleShowParams>("cli.rule-show-params", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::RuleDetail>("cli.rule-show", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::RuleTestParams>("cli.rule-test-params", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::RuleTestResult>("cli.rule-test", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::RuleCheckParams>("cli.rule-check-params", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::RuleCheckReport>("cli.rule-check", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::RuleImportParams>("cli.rule-import-params", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::RuleImportResult>("cli.rule-import", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::RuleToggleParams>("cli.rule-toggle-params", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::RuleToggleResult>("cli.rule-toggle", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::DictListParams>("cli.dict-list-params", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::DictList>("cli.dict-list", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::DictImportParams>("cli.dict-import-params", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::DictImportResult>("cli.dict-import", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::DictRemoveParams>("cli.dict-remove-params", cli::ENVELOPE_VERSION),
-        contract::<rule_cmd::DictRemoveResult>("cli.dict-remove", cli::ENVELOPE_VERSION),
-        contract::<ingest::DocShowParams>("cli.doc-show-params", cli::ENVELOPE_VERSION),
-        contract::<ingest::DocumentDetail>("cli.doc-detail", cli::ENVELOPE_VERSION),
-        contract::<ingest::DocumentList>("cli.doc-list", cli::ENVELOPE_VERSION),
-        contract::<ingest::DocumentProvenance>("cli.doc-provenance", cli::ENVELOPE_VERSION),
-        contract::<ingest::ImportParams>("cli.import-params", cli::ENVELOPE_VERSION),
-        contract::<ingest::ImportReport>("cli.import-report", cli::ENVELOPE_VERSION),
-        contract::<ir::Document>("ir.document", ir::IR_VERSION),
-        contract::<keystore::ClientRecord>("keystore.client-record", keystore::KEY_FILE_VERSION),
-        contract::<keystore::KeyFile>("keystore.key-file", keystore::KEY_FILE_VERSION),
-        contract::<keystore::ProjectKeyFile>("keystore.project-key", keystore::KEY_FILE_VERSION),
-        contract::<note::NoteAddParams>("cli.note-add-params", cli::ENVELOPE_VERSION),
-        contract::<note::NoteAddResult>("cli.note-add-result", cli::ENVELOPE_VERSION),
-        contract::<parse_cmd::ParseRunParams>("cli.parse-run-params", cli::ENVELOPE_VERSION),
-        contract::<parse_cmd::ParseSummary>("cli.parse-run", cli::ENVELOPE_VERSION),
-        contract::<parse_cmd::ParseStatusParams>("cli.parse-status-params", cli::ENVELOPE_VERSION),
-        contract::<parse_cmd::ParseStatus>("cli.parse-status", cli::ENVELOPE_VERSION),
-        contract::<parse_cmd::DocReparseParams>("cli.doc-reparse-params", cli::ENVELOPE_VERSION),
-        contract::<parse_cmd::ParseClearCacheParams>(
-            "cli.parse-clear-cache-params",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<parse_cmd::ParseCacheCleared>(
-            "cli.parse-clear-cache-result",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<password_cmd::PasswordAddParams>(
-            "cli.password-add-params",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<password_cmd::PasswordAddResult>(
-            "cli.password-add-result",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<password_cmd::PasswordListParams>(
-            "cli.password-list-params",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<password_cmd::PasswordList>("cli.password-list", cli::ENVELOPE_VERSION),
-        contract::<password_cmd::PasswordRemoveParams>(
-            "cli.password-remove-params",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<password_cmd::PasswordRemoveResult>(
-            "cli.password-remove-result",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<llm_cmd::LlmConfigAddParams>("cli.llm-config-add-params", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmConfigAddResult>("cli.llm-config-add-result", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmConfigTargetParams>(
-            "cli.llm-config-target-params",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<llm_cmd::LlmConfigListParams>(
-            "cli.llm-config-list-params",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<llm_cmd::LlmConfigList>("cli.llm-config-list", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmConfigDetail>("cli.llm-config-detail", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmConfigChangeResult>(
-            "cli.llm-config-change-result",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<llm_cmd::LlmTestParams>("cli.llm-test-params", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmTestReport>("cli.llm-test-report", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmHwParams>("cli.llm-hw-params", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmHardware>("cli.llm-hardware", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmRunParams>("cli.llm-run-params", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmRunReport>("cli.llm-run-report", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmQueueParams>("cli.llm-queue-params", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmQueueControlParams>(
-            "cli.llm-queue-control-params",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<llm_cmd::LlmQueueCancelParams>(
-            "cli.llm-queue-cancel-params",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<llm_cmd::LlmQueueReport>("cli.llm-queue-report", cli::ENVELOPE_VERSION),
-        contract::<llm_cmd::LlmCandidatesParams>(
-            "cli.llm-candidates-params",
-            cli::ENVELOPE_VERSION,
-        ),
-        contract::<llm_cmd::LlmCandidateList>("cli.llm-candidate-list", cli::ENVELOPE_VERSION),
-        contract::<ontology::DecisionOp>("ontology.decision-op", ontology::ONTOLOGY_VERSION),
-        contract::<ontology::Entity>("ontology.entity", ontology::ONTOLOGY_VERSION),
-        contract::<ontology::Mention>("ontology.mention", ontology::ONTOLOGY_VERSION),
-        contract::<ontology::Relation>("ontology.relation", ontology::ONTOLOGY_VERSION),
-        contract::<plugin::InitializeParams>(
-            "plugin.initialize-params",
-            plugin::PLUGIN_API_VERSION,
-        ),
-        contract::<plugin::PluginManifest>("plugin.manifest", plugin::PLUGIN_API_VERSION),
-        contract::<plugin::ProcessParams>("plugin.process-params", plugin::PLUGIN_API_VERSION),
-        contract::<plugin::ProcessResult>("plugin.process-result", plugin::PLUGIN_API_VERSION),
-        contract::<rulepack::RulePack>("rules.pack", rulepack::RULE_PACK_VERSION),
-        contract::<dictionary::Dictionary>("rules.dictionary", dictionary::DICTIONARY_VERSION),
-        contract::<dictionary::PlatformRegistry>(
-            "rules.platform-registry",
-            dictionary::PLATFORM_REGISTRY_VERSION,
-        ),
-        contract::<dictionary::Vocabulary>("rules.vocabulary", dictionary::VOCABULARY_VERSION),
-        contract::<log_cmd::LogQueryParams>("cli.log-query-params", cli::ENVELOPE_VERSION),
-        contract::<log_cmd::LogQueryResult>("cli.log-query-result", cli::ENVELOPE_VERSION),
-        contract::<log_cmd::LogVerifyParams>("cli.log-verify-params", cli::ENVELOPE_VERSION),
-        contract::<log_cmd::LogVerifyReport>("cli.log-verify-report", cli::ENVELOPE_VERSION),
-        contract::<worker::Hello>("worker.hello", worker::WORKER_PROTOCOL_VERSION),
-        contract::<worker::Task>("worker.task", worker::WORKER_PROTOCOL_VERSION),
-        contract::<worker::ReadRequest>("worker.read", worker::WORKER_PROTOCOL_VERSION),
-        contract::<worker::ChildHeader>("worker.child", worker::WORKER_PROTOCOL_VERSION),
-        contract::<worker::IrHead>("worker.ir-head", worker::WORKER_PROTOCOL_VERSION),
-        contract::<worker::IrBlocks>("worker.ir-blocks", worker::WORKER_PROTOCOL_VERSION),
-        contract::<worker::IrRefs>("worker.ir-refs", worker::WORKER_PROTOCOL_VERSION),
-        contract::<worker::Done>("worker.done", worker::WORKER_PROTOCOL_VERSION),
-        contract::<worker::Probe>("worker.probe", worker::WORKER_PROTOCOL_VERSION),
-        contract::<worker::ProbeResult>("worker.probe-result", worker::WORKER_PROTOCOL_VERSION),
-        contract::<worker::OcrPlan>("worker.ocr-plan", worker::WORKER_PROTOCOL_VERSION),
-        contract::<worker::OcrCacheReply>("worker.ocr-cache", worker::WORKER_PROTOCOL_VERSION),
-        contract::<worker::Classified>("worker.classified", worker::WORKER_PROTOCOL_VERSION),
-    ];
+    // 一个契约文件一行，按文件名的字母顺序。契约登记在各文件自己的 `contracts()` 里：新增类型只改它所在的文件；
+    // 新增文件在这里加一行（一行一项，位置由字母顺序定，两条开发线各加一个文件不会改到同一处）。
+    let mut contracts = Vec::new();
+    contracts.extend(audit::contracts());
+    contracts.extend(cli::contracts());
+    contracts.extend(config::contracts());
+    contracts.extend(config_cmd::contracts());
+    contracts.extend(dictionary::contracts());
+    contracts.extend(extract_cmd::contracts());
+    contracts.extend(ingest::contracts());
+    contracts.extend(ir::contracts());
+    contracts.extend(keystore::contracts());
+    contracts.extend(llm_cmd::contracts());
+    contracts.extend(log_cmd::contracts());
+    contracts.extend(note::contracts());
+    contracts.extend(ontology::contracts());
+    contracts.extend(parse_cmd::contracts());
+    contracts.extend(password_cmd::contracts());
+    contracts.extend(plugin::contracts());
+    contracts.extend(project::contracts());
+    contracts.extend(rule_cmd::contracts());
+    contracts.extend(rulepack::contracts());
+    contracts.extend(system::contracts());
+    contracts.extend(worker::contracts());
     contracts.sort_by_key(|contract| contract.name);
     contracts
 }
@@ -346,7 +146,10 @@ mod tests {
                 contract.name
             );
         }
-        assert_eq!(names.len(), 146);
+        // 这里不写死总数：写死的话每加一个契约都要改同一行，两条开发线一起加就冲突。
+        // 登记表多了、少了哪一个，由 `cargo xtask schema --check` 对照 `schemas/` 发现；
+        // 写了 `contracts()` 却没有接进 `registry()` 的文件，编译时有“函数未使用”的警告，CI 里警告即失败。
+        assert!(names.contains("cli.envelope") && names.contains("worker.task"));
     }
 
     // REQ: SBX-006

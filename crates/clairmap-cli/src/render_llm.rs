@@ -13,6 +13,10 @@ use clairmap_core::text::safe_display;
 
 use super::duration_text;
 
+/// `llm` 组的渲染表：切片 1–8 与 M2 第一包的命令登记在 `render.rs` 的旧表里（渲染函数在本文件），
+/// 此后新增的命令登记在这里。
+pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[];
+
 fn kind_text(kind: LlmKind) -> &'static str {
     match kind {
         LlmKind::Local => "本机",

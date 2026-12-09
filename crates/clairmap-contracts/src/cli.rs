@@ -129,6 +129,15 @@ pub struct ContractVersion {
     pub version: u32,
 }
 
+/// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::contract;
+    vec![
+        contract::<Envelope>("cli.envelope", ENVELOPE_VERSION),
+        contract::<VersionInfo>("cli.version-info", ENVELOPE_VERSION),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

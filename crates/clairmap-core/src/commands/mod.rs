@@ -9,6 +9,7 @@
 
 mod config;
 mod dict;
+mod entity;
 mod extract;
 mod ingest;
 mod key;
@@ -20,7 +21,9 @@ mod parse;
 mod password;
 mod project;
 mod prompts;
+mod relation;
 mod rule;
+mod search;
 mod system;
 
 #[cfg(test)]
@@ -748,6 +751,49 @@ pub(crate) fn is_plain_id(text: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// 一个命令模块：它声明的命令组与登记的命令。
+struct Module {
+    /// 模块声明的命令组（说明文字在这里；先后由命令在注册表里出现的先后决定，见 [`groups`]）。
+    groups: &'static [Group],
+    /// 模块登记的命令，按在完整帮助里出现的先后。
+    specs: fn() -> Vec<CommandSpec>,
+}
+
+impl Module {
+    /// 写成函数调用而不是结构体字面量：格式化之后表里一个模块恰好占一行。
+    const fn new(groups: &'static [Group], specs: fn() -> Vec<CommandSpec>) -> Self {
+        Self { groups, specs }
+    }
+}
+
+/// 命令模块表：一个模块一行，按在完整帮助里出现的先后。
+///
+/// 加一个命令模块，公共的位置只改这里（再加上文件开头的 `mod`）：命令的先后与命令组的先后都从这张表里来，
+/// 别处没有要跟着改的清单。一行一项，两条开发线各加一个模块时落在不同的行上。
+///
+/// `system` 与 `key` 不在表里：`system` 的命令包在最外面（初始化与客户端在前，自检、密钥位置与版本在后），
+/// 表里各模块的命令插在 `doctor` 之前；`key` 的导出与导入紧跟在 `key path` 之后。见 [`registry`]。
+///
+/// `entity`、`relation`、`search` 是给 M1 切片 9、10 预留的空模块（还没有命令组与命令）：位置先定下来，
+/// 这两个切片并行开发时就不用再动这张表。
+const MODULES: &[Module] = &[
+    Module::new(project::GROUPS, project::specs),
+    Module::new(ingest::GROUPS, ingest::specs),
+    Module::new(note::GROUPS, note::specs),
+    Module::new(parse::GROUPS, parse::specs),
+    Module::new(extract::GROUPS, extract::specs),
+    Module::new(mention::GROUPS, mention::specs),
+    Module::new(entity::GROUPS, entity::specs),
+    Module::new(relation::GROUPS, relation::specs),
+    Module::new(search::GROUPS, search::specs),
+    Module::new(rule::GROUPS, rule::specs),
+    Module::new(dict::GROUPS, dict::specs),
+    Module::new(password::GROUPS, password::specs),
+    Module::new(llm::GROUPS, llm::specs),
+    Module::new(config::GROUPS, config::specs),
+    Module::new(log::GROUPS, log::specs),
+];
+
 /// 全部命令，按在完整帮助中出现的顺序排列：初始化与客户端、项目、导入与批次、文档、随手记、配置、日志，最后是自检与帮助类。
 pub fn registry() -> &'static [CommandSpec] {
     static REGISTRY: OnceLock<Vec<CommandSpec>> = OnceLock::new();
@@ -757,18 +803,7 @@ pub fn registry() -> &'static [CommandSpec] {
             .iter()
             .position(|spec| spec.name == "doctor")
             .unwrap_or(specs.len());
-        let mut more = project::specs();
-        more.extend(ingest::specs());
-        more.extend(note::specs());
-        more.extend(parse::specs());
-        more.extend(extract::specs());
-        more.extend(mention::specs());
-        more.extend(rule::specs());
-        more.extend(dict::specs());
-        more.extend(password::specs());
-        more.extend(llm::specs());
-        more.extend(config::specs());
-        more.extend(log::specs());
+        let more: Vec<CommandSpec> = MODULES.iter().flat_map(|module| (module.specs)()).collect();
         specs.splice(at..at, more);
         // 主密钥的导出与导入紧跟在 `key path` 之后。
         let at = specs
@@ -780,36 +815,42 @@ pub fn registry() -> &'static [CommandSpec] {
     })
 }
 
-/// 命令组，按在完整帮助中出现的顺序排列。
+/// 命令组，按在完整帮助中出现的顺序排列：各组第一条命令在注册表里出现的先后。
+///
+/// 没有另外一份写死的组名清单：命令模块在 [`MODULES`] 里排在哪，它的命令组就排在哪。
 pub fn groups() -> &'static [Group] {
     static GROUPS: OnceLock<Vec<Group>> = OnceLock::new();
     GROUPS.get_or_init(|| {
-        let mut all: Vec<Group> = Vec::new();
-        for name in [
-            "client", "project", "batch", "doc", "note", "parse", "extract", "mention", "rule",
-            "dict", "password", "llm", "config", "log", "key",
-        ] {
-            let found = system::GROUPS
-                .iter()
-                .chain(project::GROUPS)
-                .chain(ingest::GROUPS)
-                .chain(note::GROUPS)
-                .chain(parse::GROUPS)
-                .chain(extract::GROUPS)
-                .chain(mention::GROUPS)
-                .chain(rule::GROUPS)
-                .chain(dict::GROUPS)
-                .chain(password::GROUPS)
-                .chain(llm::GROUPS)
-                .chain(config::GROUPS)
-                .chain(log::GROUPS)
-                .find(|group| group.name == name);
-            if let Some(group) = found {
-                all.push(*group);
-            }
-        }
-        all
+        let declared: Vec<Group> = system::GROUPS
+            .iter()
+            .chain(MODULES.iter().flat_map(|module| module.groups))
+            .copied()
+            .collect();
+        order_groups(&declared, registry())
     })
+}
+
+/// 把声明的命令组按“各组第一条命令在 `specs` 里出现的先后”排好。
+///
+/// 同名的组声明了两次时都留下，交给 [`validate`] 报出来；声明了却没有命令的组排在最后（`validate` 同样会报）。
+fn order_groups(declared: &[Group], specs: &[CommandSpec]) -> Vec<Group> {
+    let mut nouns: Vec<&str> = Vec::new();
+    for spec in specs {
+        let segments = spec.segments();
+        if segments.len() == 2 && !nouns.contains(&segments[0]) {
+            nouns.push(segments[0]);
+        }
+    }
+    let rank = |group: &Group| {
+        nouns
+            .iter()
+            .position(|noun| *noun == group.name)
+            .unwrap_or(nouns.len())
+    };
+    let mut ordered = declared.to_vec();
+    // 稳定排序：同名的、没有命令的，保持声明时的先后
+    ordered.sort_by_key(rank);
+    ordered
 }
 
 /// 按规范名查找命令。
@@ -1318,7 +1359,7 @@ fn schema_types(property: &Value) -> Option<Vec<String>> {
     }
 }
 
-/// 命令名之间与派生名称的冲突：重复、组与命令同名、MCP 工具名重复、API 路径重复、组缺少说明。
+/// 命令名之间与派生名称的冲突：重复、组与命令同名、MCP 工具名重复、API 路径重复、组重复声明、组缺少说明。
 fn check_conflicts(specs: &[CommandSpec], groups: &[Group], problems: &mut Vec<String>) {
     let mut names: Vec<&str> = Vec::new();
     let mut tools: Vec<(String, &str)> = Vec::new();
@@ -1368,7 +1409,13 @@ fn check_conflicts(specs: &[CommandSpec], groups: &[Group], problems: &mut Vec<S
             problems.push(format!("命令组 {noun} 缺少说明（commands::groups）"));
         }
     }
-    for group in groups {
+    for (index, group) in groups.iter().enumerate() {
+        if groups[..index]
+            .iter()
+            .any(|earlier| earlier.name == group.name)
+        {
+            problems.push(format!("命令组 {} 声明了两次", group.name));
+        }
         if !used.contains(&group.name) {
             problems.push(format!("命令组 {} 下没有任何命令", group.name));
         }
@@ -1549,6 +1596,70 @@ mod tests {
         assert!(text.contains("命令名重复：key.path"), "{text}");
         assert!(text.contains("本地 API 路径 /v1/key/path 冲突"), "{text}");
         assert!(text.contains("与命令组 key 同名"), "{text}");
+    }
+
+    #[test]
+    fn arc_007_validate_flags_a_group_declared_twice() {
+        // 两个命令模块各声明了一个同名的组：完整帮助里会出现两次
+        let group = Group {
+            name: "key",
+            summary: "密钥",
+        };
+        let problems = validate(&[sample("key.path")], &[group, group]);
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.contains("命令组 key 声明了两次")),
+            "{problems:?}"
+        );
+        let problems = validate(&[sample("key.path")], &[group]);
+        assert!(
+            problems
+                .iter()
+                .all(|problem| !problem.contains("声明了两次")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn arc_007_groups_follow_the_order_of_their_first_command() {
+        let group = |name: &'static str| Group {
+            name,
+            summary: "说明",
+        };
+        // 声明的先后与命令的先后不同时以命令为准；单个词的命令不算组；
+        // 同名的组都留下（交给 validate 报）；声明了却没有命令的组排在最后
+        let declared = [group("orphan"), group("b"), group("a"), group("b")];
+        let specs = [sample("init"), sample("a.x"), sample("b.x"), sample("a.y")];
+        let names: Vec<&str> = order_groups(&declared, &specs)
+            .iter()
+            .map(|group| group.name)
+            .collect();
+        assert_eq!(names, ["a", "b", "b", "orphan"]);
+    }
+
+    /// 已发布的命令组在完整帮助里的相对先后不变。
+    ///
+    /// 只查相对先后：新的组插在哪里都不用改这张表，所以它不是并行开发时的冲突点；
+    /// 各命令模块在自己的测试里断言自己与相邻命令的先后。
+    #[test]
+    fn arc_007_published_groups_keep_their_relative_order() {
+        const PUBLISHED: [&str; 15] = [
+            "client", "project", "batch", "doc", "note", "parse", "extract", "mention", "rule",
+            "dict", "password", "llm", "config", "log", "key",
+        ];
+        let names: Vec<&str> = groups().iter().map(|group| group.name).collect();
+        let mut wanted = PUBLISHED.iter();
+        let mut next = wanted.next();
+        for name in &names {
+            if next == Some(name) {
+                next = wanted.next();
+            }
+        }
+        assert_eq!(
+            next, None,
+            "已发布的命令组少了一个，或者先后变了：{names:?}"
+        );
     }
 
     #[test]

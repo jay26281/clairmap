@@ -509,6 +509,32 @@ pub struct DictRemoveResult {
     pub removed: bool,
 }
 
+/// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::cli::ENVELOPE_VERSION;
+    use crate::contract;
+    vec![
+        contract::<RuleListParams>("cli.rule-list-params", ENVELOPE_VERSION),
+        contract::<RuleList>("cli.rule-list", ENVELOPE_VERSION),
+        contract::<RuleShowParams>("cli.rule-show-params", ENVELOPE_VERSION),
+        contract::<RuleDetail>("cli.rule-show", ENVELOPE_VERSION),
+        contract::<RuleTestParams>("cli.rule-test-params", ENVELOPE_VERSION),
+        contract::<RuleTestResult>("cli.rule-test", ENVELOPE_VERSION),
+        contract::<RuleCheckParams>("cli.rule-check-params", ENVELOPE_VERSION),
+        contract::<RuleCheckReport>("cli.rule-check", ENVELOPE_VERSION),
+        contract::<RuleImportParams>("cli.rule-import-params", ENVELOPE_VERSION),
+        contract::<RuleImportResult>("cli.rule-import", ENVELOPE_VERSION),
+        contract::<RuleToggleParams>("cli.rule-toggle-params", ENVELOPE_VERSION),
+        contract::<RuleToggleResult>("cli.rule-toggle", ENVELOPE_VERSION),
+        contract::<DictListParams>("cli.dict-list-params", ENVELOPE_VERSION),
+        contract::<DictList>("cli.dict-list", ENVELOPE_VERSION),
+        contract::<DictImportParams>("cli.dict-import-params", ENVELOPE_VERSION),
+        contract::<DictImportResult>("cli.dict-import", ENVELOPE_VERSION),
+        contract::<DictRemoveParams>("cli.dict-remove-params", ENVELOPE_VERSION),
+        contract::<DictRemoveResult>("cli.dict-remove", ENVELOPE_VERSION),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

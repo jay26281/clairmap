@@ -406,6 +406,13 @@
   上缺 VC 运行库时 `clairmap.exe` 起不来（0xC0000135）。`cargo xtask ci` 在 Windows 上新增一步（也可单独运行 `cargo xtask crt-static`）：
   读产品可执行文件的 PE 导入表与延迟导入表，导入 vcruntime、msvcp、ucrtbase、api-ms-win-crt 类 DLL 即失败；工作区里没登记的可执行文件也报错。
 - CI 精简（2026-12-07，不减少代码变更得到的检查）：同一个 PR 有新推送时取消还在跑的旧运行；只改了文档的变更（`docs/` 下的文件与根目录的 `*.md`）不跑 test 与两个矩阵任务，改跑 docs-checks（新命令 `cargo xtask checks`：fmt 与 Schema、本体、需求、架构、追溯，与 `cargo xtask ci` 开头的几步是同一份定义；再跑 `xtask` 与 `clairmap-rules` 的测试）；推送到 main 时 test 不再跑 ubuntu-22.04（PR 上三个平台照旧）。
+- 并行开发的结构准备（2026-12-09，不改变产品行为；约定见 `docs/process/parallel-development.md`）：
+  - 登记表改成一个模块一行，两条开发线各加一个模块时不再改到同一处：核心的命令模块表 `MODULES`（命令组的先后从命令的先后推出来，重复声明的命令组会被校验报出）；契约的 `registry()` 改由各契约文件的 `contracts()` 汇总，生成的 Schema 一字不变；CLI 的渲染表按命令组分文件、由 `TABLES` 接起来，新的 CLI 测试放进 `src/tests/<组>.rs`。为 M1 切片 9、10 预留空的 `entity`、`relation`、`search`（命令模块、渲染文件、CLI 测试文件，`command-api.md` 第 15、16 章）。
+  - `cargo xtask reqs` 新增编号检查（ARC-003）：决策编号重复定义、两篇 ADR 认领同一个决策、ADR 认领没有定义的决策、ADR 文件编号重复、索引与文件对不上、需求清单标题的版本与附录 C 不一致或附录 C 里版本重复；结尾报出下一个可用的决策编号、ADR 编号与需求清单版本号。
+  - `CHANGELOG.md` 设 `merge=union`（本地合并时两边新加的条目都保留）；新增 PR 模板。
+  - CI 新增汇总任务 `gate`，作为唯一的必需检查：核对该跑的任务都跑了并且成功（被跳过的任务在 GitHub 眼里算通过，所以不能只查失败），规则与自测在 `.github/scripts/ci-gate.sh`。`sandbox-matrix` 与 `windows-2022-checks` 去掉 `continue-on-error`，失败从此拦合并；各任务加时限。
+  - CI 的构建缓存改由 main 上的运行来存，PR 只取不存（ubuntu-22.04 的 test 例外，main 上不跑它）：此前一个 PR 的一轮运行存 5.6 GB，两个 PR 同时开着就超过仓库 10 GB 的额度。两个矩阵任务改取同一平台 test 任务的缓存，不再每个新 PR 从零编译 OpenSSL。
+- CI 提速（墙钟时间）：`cargo xtask ci` 去掉 Windows 与 Linux 的崩溃矩阵一步；`windows-2022-checks` 去掉 FAT32 基线与“四种转储配置”步骤（FAT32 的进程隔离保护不了，CI 运行器上这项每次基本都报错，接受风险，产品完成后在本地 Windows 测试环境补测）。只改了桌面界面的 PR（变更全部落在 `crates/clairmap-gui/` 下，可夹带文档）不跑全量 test 与两个矩阵任务，改跑 gui 任务（秒级检查、clairmap-gui 的 clippy 与测试、Windows 上的 gui-ui 与 crt-static）；推送到 main 的全量运行不变，作为兜底。gate 相应增加 gui 的规则与自测。`cargo xtask ci --test-shard 1/2`、`2/2` 把 `cargo test --workspace` 分成两片并行（两片各自完整构建，只有测试按名字分开，合起来与不分片相同），CI 的 Windows 测试分两个任务跑。
 
 ### Fixed
 

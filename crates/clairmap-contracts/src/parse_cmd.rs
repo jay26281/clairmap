@@ -605,6 +605,21 @@ pub struct LocatorText {
     pub bbox: Option<[i64; 4]>,
 }
 
+/// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::cli::ENVELOPE_VERSION;
+    use crate::contract;
+    vec![
+        contract::<ParseRunParams>("cli.parse-run-params", ENVELOPE_VERSION),
+        contract::<ParseSummary>("cli.parse-run", ENVELOPE_VERSION),
+        contract::<ParseStatusParams>("cli.parse-status-params", ENVELOPE_VERSION),
+        contract::<ParseStatus>("cli.parse-status", ENVELOPE_VERSION),
+        contract::<DocReparseParams>("cli.doc-reparse-params", ENVELOPE_VERSION),
+        contract::<ParseClearCacheParams>("cli.parse-clear-cache-params", ENVELOPE_VERSION),
+        contract::<ParseCacheCleared>("cli.parse-clear-cache-result", ENVELOPE_VERSION),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

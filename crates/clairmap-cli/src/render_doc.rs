@@ -24,6 +24,10 @@ use clairmap_contracts::parse_cmd::{
 use clairmap_contracts::worker::{AttemptResult, WorkerKind};
 use clairmap_core::text::{safe_display, safe_display_content};
 
+/// `doc` 组的渲染表：切片 1–8 的命令登记在 `render.rs` 的旧表里（部分渲染函数在本文件），
+/// 此后新增的命令登记在这里。
+pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[];
+
 /// 表格一个单元格最多的显示列数；超过的截断，末尾标 `…`。
 const CELL_MAX_WIDTH: usize = 40;
 /// 网格最多画的列数（单元格更多时只画前几列并说明）。

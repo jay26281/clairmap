@@ -12,7 +12,7 @@
 //! - `sandbox-matrix` 改机器级设置（注册表、挂卷、core_pattern 由工作流的步骤做，这里只核对前置），没有环境变量 `CI`
 //!   也没有 [`I_UNDERSTAND`] 参数时拒绝运行。
 //!
-//! 步骤清单按平台与参数生成是纯函数（[`worker_test_steps`]、[`crash_matrix_step`]、[`matrix_steps`]），单独测试。
+//! 步骤清单按平台与参数生成是纯函数（[`worker_test_steps`]、[`matrix_steps`]），单独测试。
 
 use std::ffi::OsString;
 use std::fs;
@@ -142,41 +142,6 @@ pub(crate) fn worker_test_steps(os: Os, locked: bool, musl: &str) -> Vec<Vec<Str
         }
         Os::Other => Vec::new(),
     }
-}
-
-/// `cargo xtask ci` 的崩溃矩阵一步（ADR-0026 第 7 条 c；规范第 16.3 节）。
-///
-/// - Windows：clairmap-platform 的 `crash-probe` 特性下 `crash_matrix` 里被 `#[ignore]` 的用例（含敌意 worker
-///   `sec_008_hostile_worker_*`），单线程。其中只能在一次性运行器上跑的两个用例在运行时检查 [`DISPOSABLE_ENV`]，
-///   这里不设，它们打印一行后返回。
-/// - Linux：`crash_matrix_linux` 测试目标存在时跑它没被忽略的用例（`test-support` 特性；不改 core_pattern，按探测到的类型走分支）；
-///   不存在时没有这一步，调用方打印一行。
-/// - 其他平台：没有。
-pub(crate) fn crash_matrix_step(
-    os: Os,
-    locked: bool,
-    linux_matrix_present: bool,
-) -> Option<Vec<String>> {
-    let (target, filter): (&str, &[&str]) = match os {
-        Os::Windows => ("crash_matrix", &["--ignored", "--test-threads=1"]),
-        Os::Linux if linux_matrix_present => (CRASH_MATRIX_LINUX, &["--test-threads=1"]),
-        Os::Linux | Os::Other => return None,
-    };
-    let mut args = with_locked(
-        strings(&[
-            "test",
-            "-p",
-            "clairmap-platform",
-            "--features",
-            crash_matrix_feature(os),
-            "--test",
-            target,
-        ]),
-        locked,
-    );
-    args.push("--".to_string());
-    args.extend(strings(filter));
-    Some(args)
 }
 
 /// 崩溃矩阵的测试目标在哪个特性下才有用例：Windows 的 `crash_matrix` 要 `crash-probe`（探针程序也在这个特性下），
@@ -612,7 +577,7 @@ mod tests {
 
     use super::{
         CorePattern, Group, I_UNDERSTAND, MatrixStep, Os, PROD_WORKER_ENV, WORKER_ENV, ZIG_ENV,
-        core_pattern_kind, crash_matrix_step, is_vfat_mount, matrix_steps, musl_missing_message,
+        core_pattern_kind, is_vfat_mount, matrix_steps, musl_missing_message,
         production_worker_build_args, refusal, worker_build_args, worker_test_steps,
         zig_missing_message,
     };
@@ -717,40 +682,6 @@ mod tests {
         );
         assert!(linux[1].ends_with(&["--target".to_string(), MUSL.to_string()]));
         assert!(worker_test_steps(Os::Other, false, MUSL).is_empty());
-    }
-
-    #[test]
-    fn arc_010_ci_crash_matrix_step_by_platform() {
-        let windows = crash_matrix_step(Os::Windows, false, false).expect("Windows 上有这一步");
-        assert_eq!(
-            windows,
-            [
-                "test",
-                "-p",
-                "clairmap-platform",
-                "--features",
-                "crash-probe",
-                "--test",
-                "crash_matrix",
-                "--",
-                "--ignored",
-                "--test-threads=1"
-            ]
-        );
-        let locked = crash_matrix_step(Os::Windows, true, false).unwrap();
-        assert_locked_before_separator(&locked);
-        // Linux：测试文件还没并入时没有这一步；并入后跑它没被忽略的用例（一次性运行器的用例在 sandbox-matrix 里）
-        assert_eq!(crash_matrix_step(Os::Linux, false, false), None);
-        let linux = crash_matrix_step(Os::Linux, false, true).unwrap();
-        assert!(linux.contains(&"crash_matrix_linux".to_string()));
-        // 这个文件整个在 test-support 下才编译：给成 crash-probe 时一个用例都没有，却照样“通过”
-        assert!(linux.contains(&"test-support".to_string()), "{linux:?}");
-        assert!(!linux.contains(&"crash-probe".to_string()), "{linux:?}");
-        assert!(
-            !linux.iter().any(|arg| arg.contains("ignored")),
-            "{linux:?}"
-        );
-        assert_eq!(crash_matrix_step(Os::Other, false, true), None);
     }
 
     #[test]

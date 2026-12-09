@@ -116,6 +116,20 @@ pub struct PasswordRemoveResult {
     pub removed: u64,
 }
 
+/// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::cli::ENVELOPE_VERSION;
+    use crate::contract;
+    vec![
+        contract::<PasswordAddParams>("cli.password-add-params", ENVELOPE_VERSION),
+        contract::<PasswordAddResult>("cli.password-add-result", ENVELOPE_VERSION),
+        contract::<PasswordListParams>("cli.password-list-params", ENVELOPE_VERSION),
+        contract::<PasswordList>("cli.password-list", ENVELOPE_VERSION),
+        contract::<PasswordRemoveParams>("cli.password-remove-params", ENVELOPE_VERSION),
+        contract::<PasswordRemoveResult>("cli.password-remove-result", ENVELOPE_VERSION),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

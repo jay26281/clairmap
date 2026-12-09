@@ -1148,14 +1148,16 @@ fn arc_007_the_registry_orders_the_new_groups_between_projects_and_config() {
     assert!(at("import") < at("batch.list") && at("batch.list") < at("batch.show"));
     assert!(at("batch.show") < at("doc.list") && at("doc.provenance") < at("note.add"));
     assert!(at("note.add") < at("config.get"));
-    let groups: Vec<&str> = groups().iter().map(|group| group.name).collect();
-    assert_eq!(
-        groups,
-        [
-            "client", "project", "batch", "doc", "note", "parse", "extract", "mention", "rule",
-            "dict", "password", "llm", "config", "log", "key"
-        ]
-    );
+    // 命令组的先后：只断言本模块的三个组夹在 project 与 config 之间（完整的相对先后见注册表的测试
+    // `arc_007_published_groups_keep_their_relative_order`；这里不抄全表，免得每加一个组都要改到同一行）。
+    let group_at = |name: &str| {
+        groups()
+            .iter()
+            .position(|group| group.name == name)
+            .unwrap_or_else(|| panic!("{name} 组已声明"))
+    };
+    assert!(group_at("project") < group_at("batch") && group_at("batch") < group_at("doc"));
+    assert!(group_at("doc") < group_at("note") && group_at("note") < group_at("config"));
 }
 
 #[test]

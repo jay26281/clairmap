@@ -1,5 +1,9 @@
 * text=auto eol=lf
 
+# 变更记录：两条开发线各在同一处加条目时，本地合并把两边的条目都留下，不报冲突
+# （docs/process/parallel-development.md 第 4 节）。GitHub 网页上的合并不认这一项，以本地合并的结果为准。
+CHANGELOG.md merge=union
+
 # 测试样本逐字节保存：GBK、UTF-16、CRLF 等都是测试内容的一部分，禁止换行符转换
 testdata/corpus/** -text
 testdata/extract-samples/** -text

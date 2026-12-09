@@ -666,6 +666,29 @@ pub enum OcrKindTrial {
     Skipped,
 }
 
+/// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::cli::ENVELOPE_VERSION;
+    use crate::contract;
+    vec![
+        contract::<ClientInfo>("cli.client-info", ENVELOPE_VERSION),
+        contract::<ClientInfoParams>("cli.client-info-params", ENVELOPE_VERSION),
+        contract::<DoctorParams>("cli.doctor-params", ENVELOPE_VERSION),
+        contract::<DoctorReport>("cli.doctor-report", ENVELOPE_VERSION),
+        contract::<HelpParams>("cli.help-params", ENVELOPE_VERSION),
+        contract::<HelpText>("cli.help-text", ENVELOPE_VERSION),
+        contract::<InitParams>("cli.init-params", ENVELOPE_VERSION),
+        contract::<InitReport>("cli.init-report", ENVELOPE_VERSION),
+        contract::<KeyPathInfo>("cli.key-path-info", ENVELOPE_VERSION),
+        contract::<KeyPathParams>("cli.key-path-params", ENVELOPE_VERSION),
+        contract::<KeyExportParams>("cli.key-export-params", ENVELOPE_VERSION),
+        contract::<KeyExportResult>("cli.key-export-result", ENVELOPE_VERSION),
+        contract::<KeyImportParams>("cli.key-import-params", ENVELOPE_VERSION),
+        contract::<KeyImportResult>("cli.key-import-result", ENVELOPE_VERSION),
+        contract::<VersionParams>("cli.version-params", ENVELOPE_VERSION),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::Value;

@@ -927,6 +927,25 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::cli::ENVELOPE_VERSION;
+    use crate::contract;
+    vec![
+        contract::<BatchList>("cli.batch-list", ENVELOPE_VERSION),
+        contract::<BatchListParams>("cli.batch-list-params", ENVELOPE_VERSION),
+        contract::<BatchShowParams>("cli.batch-show-params", ENVELOPE_VERSION),
+        contract::<DocListParams>("cli.doc-list-params", ENVELOPE_VERSION),
+        contract::<DocProvenanceParams>("cli.doc-provenance-params", ENVELOPE_VERSION),
+        contract::<DocShowParams>("cli.doc-show-params", ENVELOPE_VERSION),
+        contract::<DocumentDetail>("cli.doc-detail", ENVELOPE_VERSION),
+        contract::<DocumentList>("cli.doc-list", ENVELOPE_VERSION),
+        contract::<DocumentProvenance>("cli.doc-provenance", ENVELOPE_VERSION),
+        contract::<ImportParams>("cli.import-params", ENVELOPE_VERSION),
+        contract::<ImportReport>("cli.import-report", ENVELOPE_VERSION),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
