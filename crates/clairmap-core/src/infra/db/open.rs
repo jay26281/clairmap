@@ -1,6 +1,8 @@
 //! 打开加密库：打开参数与固定的打开序列（ADR-0029 第 3 条、crypto.md 第 7 节）。
 //!
-//! 写连接的序列（SQLCipher 要求密钥是连接上的第一个操作，所以引擎检查排在设置密钥之后、任何写入之前）：
+//! 进程首次打开文件库之前，先用一个内存连接等 SQLCipher 的进程级初始化返回，不占用任何库文件的锁。
+//!
+//! 写连接的序列（在首次触页前设置密钥）：
 //!
 //! 1. `PRAGMA cipher_memory_security = ON`，读回必须为 1（锁页并在释放前清零）；
 //! 2. `PRAGMA key = "x'<64 位十六进制>'"`（raw key，不经过口令派生）。十六进制文本与拼好的 SQL 放在 `Zeroizing`
@@ -9,8 +11,7 @@
 //! 4. `PRAGMA recursive_triggers = ON`，读回必须为 1：`REPLACE` 冲突删除旧行时也要触发 `DELETE` 触发器，
 //!    审计表的“禁止删除”才挡得住 `INSERT OR REPLACE`（log-events.md 第 4.4 节）；
 //! 5. 读 `sqlite_master` 验证密钥；
-//! 6. 引擎检查：SQLite 版本不低于 3.37（STRICT 表）；链接的是 SQLCipher（`cipher_version` 非空），
-//!    否则会静默建出未加密的库——此时还没有写入，所以不会留下文件内容；连接开启 `DEFENSIVE`
+//! 6. 引擎检查：SQLite 版本不低于 3.37（STRICT 表）；连接开启 `DEFENSIVE`
 //!    （`writable_schema` 与影子表写入失效，授权回调之外的又一层）；
 //! 7. `PRAGMA journal_mode = WAL`，读回必须为 `wal`；设 `journal_size_limit`，使 WAL 在检查点之后能缩回；
 //!    global.db 再开 `secure_delete`（ADR-0027 第 10 条）；
@@ -26,6 +27,7 @@
 //! SQLCipher 自己打到 stderr 的日志在最开始关掉。
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::Via;
@@ -307,6 +309,8 @@ impl Role {
 enum Failure {
     /// SQLite 返回了错误。
     Sqlite(rusqlite::Error),
+    /// SQLCipher 设置 raw key 时返回了错误。
+    Key(rusqlite::Error),
     /// SQLite 没有报错，但读回的设置不是要求的值（安全设置没有生效）；文字是哪一项设置（只有测试诊断读它）。
     Mismatch(#[cfg_attr(not(test), allow(dead_code))] &'static str),
     /// 这个文件系统上无法切到 WAL。
@@ -318,29 +322,23 @@ impl Failure {
     /// SQLite 的错误消息（消息里可能带 SQL 文本）。只在测试构建里打印；libtest 收集每个测试的输出，失败时才显示，
     /// 所以偶发的“完整性检查失败”能看出是哪一步、什么码。
     #[cfg(test)]
-    fn diagnose(&self, role: Role, path: PathBuf) {
-        let failure = self;
-        let role = role.label();
-        match failure {
+    fn diagnose(&self, role: Role, path: &Path) {
+        let label = role.label();
+        match self {
             Failure::Mismatch(setting) => eprintln!(
-                "db open（{role}，{}）失败：设置 {setting} 的读回不是要求的值",
+                "db open（{label}，{}）失败：设置 {setting} 的读回不是要求的值",
                 path.display()
             ),
             Failure::WalUnavailable => {
-                eprintln!("db open（{role}，{}）失败：切不到 WAL", path.display())
+                eprintln!("db open（{label}，{}）失败：切不到 WAL", path.display())
             }
-            Failure::Sqlite(err) => {
-                let (code, extended) = match err {
-                    rusqlite::Error::SqliteFailure(f, _)
-                    | rusqlite::Error::SqlInputError { error: f, .. } => {
-                        (f.code as i32, f.extended_code)
-                    }
-                    _ => (-1, -1),
+            Failure::Sqlite(err) | Failure::Key(err) => {
+                let stage = if matches!(self, Failure::Key(_)) {
+                    "设置数据库密钥"
+                } else {
+                    "配置连接"
                 };
-                eprintln!(
-                    "db open（{role}，{}）失败：SQLite 结果码 {code}（扩展码 {extended}）",
-                    path.display()
-                );
+                note_open_failure(role, path, stage, err);
             }
         }
     }
@@ -357,9 +355,21 @@ impl Failure {
     #[cfg_attr(not(test), allow(unused_variables))]
     fn into_db_error(self, path: &Path, role: Role) -> DbError {
         #[cfg(test)]
-        self.diagnose(role, path.to_path_buf());
+        self.diagnose(role, path);
         match self {
-            Self::Sqlite(err) => DbError::from_open_failure(&err, path),
+            Self::Key(err)
+                if DbError::sqlite_failure(&err).is_some_and(|failure| {
+                    failure.extended_code == rusqlite::ffi::SQLITE_ERROR
+                }) =>
+            {
+                // 设置 key 只安装 codec；密钥与文件是否匹配要等下一步实际读页才能知道。
+                DbError::OpenEngine {
+                    path: path.to_path_buf(),
+                    stage: "SQLCipher 无法设置数据库密钥",
+                    code: Some(rusqlite::ffi::SQLITE_ERROR),
+                }
+            }
+            Self::Sqlite(err) | Self::Key(err) => DbError::from_open_failure(&err, path),
             Self::Mismatch(_) => integrity_error(path),
             Self::WalUnavailable => DbError::Storage {
                 path: path.to_path_buf(),
@@ -404,6 +414,43 @@ pub(super) fn open_reader(
     open_with(path, key, flags, Role::Reader, busy_timeout)
 }
 
+/// 在访问文件库前确认 SQLCipher 已装入；编译探针，不执行导出函数。
+fn probe_engine() -> rusqlite::Result<bool> {
+    let conn = Connection::open_in_memory()?;
+    // 保持库引擎的日志静默；探针不需要真实密钥，也不执行查询中的导出函数。
+    let _ = pragma_rows(&conn, "PRAGMA cipher_log_level = NONE");
+    if pragma_first(&conn, "PRAGMA cipher_version")?.is_empty() {
+        return Ok(false);
+    }
+    conn.prepare("SELECT sqlcipher_export('main')")?;
+    Ok(true)
+}
+
+/// 让进程中的首批打开者等 SQLCipher 初始化完成，再各自去打开文件。
+/// SQLite 先公布 `isInit`，才在初始化锁外调用 `SQLITE_EXTRA_INIT`；后到的线程可能在
+/// `sqlcipher_extra_init` 完成之前就执行 `PRAGMA key`，得到 `SQLITE_ERROR`（不是 `SQLITE_AUTH`）。
+/// 内存连接触发初始化，不需要密钥、不会创建文件；不把 WAL 等文件操作放在这个等待点内。
+fn ensure_engine_initialized(path: &Path, role: Role) -> Result<(), DbError> {
+    static INITIALIZED: OnceLock<Result<bool, Option<i32>>> = OnceLock::new();
+    // rusqlite 的线程模式检查可能先经 sqlite3_mutex_alloc 触发初始化，并吞掉那次初始化的错误；
+    // 探测 SQLCipher 在 extra init 最后注册的函数，只编译，不执行，不接触数据库文件。
+    let result = INITIALIZED.get_or_init(|| {
+        probe_engine().map_err(|err| {
+            note_open_failure(role, path, "初始化引擎", &err);
+            DbError::sqlite_failure(&err).map(|failure| failure.extended_code)
+        })
+    });
+    match *result {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(DbError::CipherUnavailable),
+        Err(code) => Err(DbError::OpenEngine {
+            path: path.to_path_buf(),
+            stage: "SQLCipher 初始化失败",
+            code,
+        }),
+    }
+}
+
 fn open_with(
     path: &Path,
     key: &[u8; 32],
@@ -411,8 +458,9 @@ fn open_with(
     role: Role,
     busy_timeout: Duration,
 ) -> Result<Connection, DbError> {
+    ensure_engine_initialized(path, role)?;
     let mut conn = Connection::open_with_flags(path, flags)
-        .inspect_err(|err| note_open_failure(role, path, err))
+        .inspect_err(|err| note_open_failure(role, path, "打开文件", err))
         .map_err(|err| match DbError::from_open_failure(&err, path) {
             // 打开文件本身的失败与密钥无关，没见过的失败按“打不开”报告。
             DbError::Integrity { .. } => DbError::CannotOpen {
@@ -437,8 +485,7 @@ fn configure(
     busy_timeout: Duration,
 ) -> Result<(), DbError> {
     let failed = |failure: Failure| failure.into_db_error(path, role);
-    // 1–5. 内存安全、密钥、temp_store、递归触发器、验证密钥。SQLCipher 要求密钥是连接上的第一个操作，
-    // 所以引擎检查排在后面；此时还没有任何写入，不是 SQLCipher 的构建不会留下未加密的库文件。
+    // 1–5. 内存安全、密钥、temp_store、递归触发器、验证密钥。文件连接必须在首次触页前完成设密钥。
     open_keyed(
         conn,
         key,
@@ -452,19 +499,14 @@ fn configure(
     )
     .map_err(failed)?;
 
-    // 6. 引擎：版本与 SQLCipher。这两项与密钥无关，单独报告。
+    // 6. SQLite 版本与 DEFENSIVE；SQLCipher 已在打开文件前确认。
     let version =
         pragma_first(conn, "SELECT sqlite_version()").map_err(|err| failed(err.into()))?;
     match parse_version(&version) {
         Some(found) if found >= MIN_SQLITE => {}
         _ => return Err(DbError::SqliteTooOld { found: version }),
     }
-    let cipher_version =
-        pragma_first(conn, "PRAGMA cipher_version").map_err(|err| failed(err.into()))?;
-    if cipher_version.is_empty() {
-        return Err(DbError::CipherUnavailable);
-    }
-    // DEFENSIVE：writable_schema 与影子表写入失效。授权回调已经拒绝 PRAGMA，这是另一层。
+    // DEFENSIVE：writable_schema 与影子表写入失效。授权回调装上后也拒绝业务 PRAGMA。
     let defensive = conn
         .set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
         .map_err(|err| failed(err.into()))?;
@@ -488,7 +530,7 @@ fn open_keyed(conn: &Connection, key: &[u8; 32], exclusive: bool) -> Result<(), 
 
     {
         let sql = key_pragma(key);
-        pragma_rows(conn, &sql)?;
+        pragma_rows(conn, &sql).map_err(Failure::Key)?;
     }
 
     // 临时表与排序不落盘。
@@ -574,24 +616,21 @@ fn integrity_error(path: &Path) -> DbError {
     }
 }
 
-/// 测试诊断：打开文件这一步的失败（SQLite 的结果码；没有 SQL、密钥与错误消息）。见 [`Failure::diagnose`]。
+/// 测试诊断：只记录打开阶段与 SQLite 结果码，不记录 SQL、密钥或 SQLite 的错误消息。
 #[cfg(test)]
-fn note_open_failure(role: Role, path: &Path, err: &rusqlite::Error) {
-    let (code, extended) = match err {
-        rusqlite::Error::SqliteFailure(f, _) | rusqlite::Error::SqlInputError { error: f, .. } => {
-            (f.code as i32, f.extended_code)
-        }
-        _ => (-1, -1),
-    };
+fn note_open_failure(role: Role, path: &Path, stage: &str, err: &rusqlite::Error) {
+    let (primary, extended) = DbError::sqlite_failure(err)
+        .map(|failure| (failure.extended_code & 0xff, failure.extended_code))
+        .unwrap_or((-1, -1));
     eprintln!(
-        "db open（{}，{}）打开文件失败：SQLite 结果码 {code}（扩展码 {extended}）",
+        "db open（{}，{}）{stage}失败：SQLite 结果码 {primary}（扩展码 {extended}）",
         role.label(),
         path.display()
     );
 }
 
 #[cfg(not(test))]
-fn note_open_failure(_role: Role, _path: &Path, _err: &rusqlite::Error) {}
+fn note_open_failure(_role: Role, _path: &Path, _stage: &str, _err: &rusqlite::Error) {}
 
 #[cfg(test)]
 mod tests {
@@ -606,6 +645,34 @@ mod tests {
             "PRAGMA key = \"x'000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'\""
         );
         assert_eq!(sql.capacity(), sql.len(), "一次分配，没有扩容留下的副本");
+    }
+
+    #[test]
+    fn sec_005_key_setup_failure_is_distinct_from_key_validation_failure() {
+        let path = Path::new("global.db");
+        let role = Role::Writer {
+            secure_delete: true,
+            exclusive: false,
+        };
+        let err = Failure::Key(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+            Some("synthetic sensitive diagnostic".to_string()),
+        ))
+        .into_db_error(path, role);
+        assert!(matches!(
+            err,
+            DbError::OpenEngine {
+                code: Some(rusqlite::ffi::SQLITE_ERROR),
+                ..
+            }
+        ));
+        assert!(!format!("{err} {err:?}").contains("synthetic sensitive diagnostic"));
+        let err = Failure::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+            None,
+        ))
+        .into_db_error(path, role);
+        assert!(matches!(err, DbError::Integrity { .. }));
     }
 
     #[test]
