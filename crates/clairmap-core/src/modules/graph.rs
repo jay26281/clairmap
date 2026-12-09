@@ -5,6 +5,7 @@ use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};
 mod derive;
 mod maintenance;
 mod read;
+mod rule_version;
 #[cfg(any(test, feature = "test-support"))]
 mod sample;
 mod store;
@@ -17,14 +18,14 @@ pub(crate) use maintenance::invalidate_removed_document;
 pub(crate) use maintenance::{invalidate_document, reconcile_documents, reconcile_truncated};
 pub(crate) use read::{
     RelationFilter, incident_relations, relation_detail, relation_page, relations_for_documents,
-    with_snapshot,
+    with_page_budget,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::sample_entity_decision;
 pub(crate) use write::{apply_entity_decision, entity_selection, maintain_session};
 
 #[allow(unused_imports, reason = "D154 读接口，由升级测试及 10b 消费")]
-pub(crate) use read::{IdentityPredicate, projection_status};
+pub(crate) use read::{IdentityPredicate, projection_status, with_snapshot};
 
 pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
     module: "grf",

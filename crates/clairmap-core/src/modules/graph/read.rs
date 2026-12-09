@@ -1,19 +1,19 @@
 //! D154 关系查询：证据、端点与覆盖均在同一项目快照核对。
 
-use clairmap_contracts::entity::ProjectionStatus;
+use clairmap_contracts::entity::{ProjectionReason, ProjectionState, ProjectionStatus};
 use clairmap_contracts::ontology::{AttributePair, OntologyPhase, RelationType, Status};
 use clairmap_contracts::relation::{RelationEndpoint, RelationShow, RelationSummary};
 
 use super::{
-    maintenance,
+    maintenance, rule_version,
     store::{self, Edge},
 };
-use crate::infra::db::{Query, SqlError, enum_text, hex_lower};
+use crate::infra::db::{Query, SqlError, enum_text};
+use crate::modules::parse;
 use crate::modules::resolve::{
     self, EvidenceFilter, MAX_SCAN, Page, Position, ReadError, ReadResult, Snapshot, collect_page,
     full_id, inspect_supports,
 };
-use crate::modules::{extract, parse};
 
 /// 本机发布覆盖（初始空图的发布代次为 0）；实体和关系查询另核对所用证据的实时权威状态。
 #[allow(dead_code, reason = "D154 读接口，由升级测试及 10b 消费")]
@@ -23,31 +23,50 @@ pub(crate) fn projection_status(view: &Query<'_>) -> Result<ProjectionStatus, Sq
 
 /// 在同一个项目快照中连续调用 resolve/graph 查询；不允许缓存此上下文跨事务。
 /// 全局快照只用于取当前规则集，不参与跨库 SQL。
+#[allow(dead_code, reason = "D154 原生快照接口，10b 接续")]
 pub(crate) fn with_snapshot<T>(
     view: &Query<'_>,
     global: &Query<'_>,
     f: impl FnOnce(&Snapshot<'_, '_>) -> ReadResult<T>,
 ) -> ReadResult<T> {
+    with_page_budget(view, global, None, f)
+}
+
+/// 终端列表可在稳定键之间让出；同一快照内的 10b 查询不隐式共享这个预算。
+pub(crate) fn with_page_budget<T>(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    budget: Option<&resolve::PageBudget<'_>>,
+    f: impl FnOnce(&Snapshot<'_, '_>) -> ReadResult<T>,
+) -> ReadResult<T> {
     let (generation, _) = store::coverage(view)?;
-    // 零命中文档同样有发布指纹，不能只在遍历证据时检测换版。
-    let fp = store::has_projection_documents(view)?
-        .then(|| {
-            extract::active_ruleset(global, Some(view))
-                .map(|active| hex_lower(&active.ruleset.fingerprint()))
-        })
-        .transpose()?;
-    let status = maintenance::status(view, fp.as_deref())?;
-    let check = |doc: &str| match fp.as_deref() {
-        Some(fp) => maintenance::document_current(view, doc, fp),
+    let tracked = store::has_projection_documents(view)?;
+    let fp = if tracked {
+        rule_version::current(global, view)?
+    } else {
+        None
+    };
+    let mut status = maintenance::status(view, fp.as_deref())?;
+    // 没有能对齐的版本时，即使所有老版本都是零命中，也不能说最新图为空。
+    if tracked && fp.is_none() && status.state != ProjectionState::BackfillRequired {
+        status.state = ProjectionState::Pending;
+        status.pending = None;
+        if status.reason.is_none() || status.reason == Some(ProjectionReason::Queued) {
+            status.reason = Some(ProjectionReason::StaleInput);
+        }
+    }
+    let check_location = |doc: &str| parse::search_generation(view, doc);
+    let check = |doc: &str, located: Option<u32>| match fp.as_deref() {
+        Some(fp) => maintenance::published_for_read(view, doc, fp, located),
         None => Ok(None),
     };
-    let check_location = |doc: &str| parse::search_generation(view, doc);
     f(&Snapshot::new(
         view,
         generation,
         status,
         &check,
         &check_location,
+        budget,
     ))
 }
 
@@ -201,6 +220,7 @@ pub(crate) fn relation_page(
     let more = rows.len() > MAX_SCAN as usize;
     rows.truncate(MAX_SCAN as usize);
     collect_page(
+        snap,
         rows,
         limit,
         |edge| {
@@ -272,6 +292,7 @@ pub(crate) fn relation_detail(
     let more = rows.len() > MAX_SCAN as usize;
     rows.truncate(MAX_SCAN as usize);
     let page = collect_page(
+        snap,
         rows,
         limit,
         |s| {

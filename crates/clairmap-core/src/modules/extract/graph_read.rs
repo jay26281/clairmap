@@ -215,3 +215,36 @@ pub(crate) fn graph_mention(view: &Query<'_>, id: &str) -> Result<Option<GraphMe
         graph_mention_row,
     )
 }
+
+/// 图谱的新鲜度栅栏只取装配输入的登记元数据，不取规则和词典原文。
+/// 摘要覆盖已登记内容；修订还区分被替换、停用再启用以及恢复旧快照的情形。
+pub(crate) fn graph_rule_inputs(
+    view: &Query<'_>,
+    project: bool,
+) -> Result<Vec<(String, String, i64, String)>, SqlError> {
+    let dictionaries = if project {
+        "SELECT dict_id,digest,coalesce(updated_hlc,created_hlc),coalesce(updated_by,created_by) \
+         FROM ext_project_dict WHERE deleted=0 AND enabled=1 ORDER BY dict_id"
+    } else {
+        "SELECT dict_id,digest,coalesce(updated_hlc,created_hlc),coalesce(updated_by,created_by) \
+         FROM ext_dictionary WHERE deleted=0 AND enabled=1 ORDER BY dict_id"
+    };
+    let row = |r: &Row<'_>| {
+        Ok((
+            r.get_text(0)?,
+            r.get_text(1)?,
+            r.get_i64(2)?,
+            r.get_text(3)?,
+        ))
+    };
+    let mut inputs = view.query_all(dictionaries, &[], row)?;
+    if !project {
+        inputs.extend(view.query_all(
+            "SELECT 'pack:'||pack_id,digest,coalesce(updated_hlc,created_hlc),coalesce(updated_by,created_by) \
+             FROM ext_rule_pack WHERE deleted=0 AND enabled=1 ORDER BY pack_id", &[], row)?);
+        inputs.extend(view.query_all(
+            "SELECT 'off:'||rule_ref,'',coalesce(updated_hlc,created_hlc),coalesce(updated_by,created_by) \
+             FROM ext_rule_override WHERE deleted=0 AND enabled=0 ORDER BY rule_ref", &[], row)?);
+    }
+    Ok(inputs)
+}

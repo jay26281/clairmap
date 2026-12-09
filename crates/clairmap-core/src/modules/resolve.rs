@@ -21,8 +21,8 @@ pub(super) use publish::{
     projection_budget_exceeded, refresh_replay,
 };
 pub(crate) use read::{
-    EntityFilter, EvidenceFilter, Page, Position, ReadError, ReadResult, Snapshot, canonical_id,
-    entities_for_documents, entity_detail, entity_page,
+    EntityFilter, EvidenceFilter, Page, PageBudget, Position, ReadError, ReadResult, Snapshot,
+    canonical_id, entities_for_documents, entity_detail, entity_page,
 };
 pub(super) use read::{
     MAX_SCAN, MAX_SUPPORTS, Support, collect_page, endpoint, full_id, inspect_supports, sources,

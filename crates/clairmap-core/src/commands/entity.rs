@@ -271,6 +271,7 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
     let limit = page_limit(p.limit)?;
     let request = ReadCommand {
         name: "entity.list",
+        list: true,
         project: p.project.as_deref(),
         cursor: p.cursor.as_deref(),
         scope: json!({"type":p.entity_type, "state":p.state, "include_retired":p.include_retired}),
@@ -310,6 +311,7 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
     let limit = page_limit(p.limit)?;
     let request = ReadCommand {
         name: "entity.show",
+        list: false,
         project: p.project.as_deref(),
         cursor: p.cursor.as_deref(),
         scope: json!({"id":p.id}),
@@ -484,6 +486,7 @@ pub(super) struct ReadCommand<'a> {
     pub(super) project: Option<&'a str>,
     pub(super) cursor: Option<&'a str>,
     pub(super) scope: Value,
+    pub(super) list: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -674,6 +677,26 @@ fn revision(view: &crate::infra::db::Query<'_>) -> Result<u64, SqlError> {
     audit::count_events(view, &audit::EventFilter::default())
 }
 
+const GRAPH_READ_TIME: Duration = Duration::from_secs(15);
+const PAGE_RESERVE: Duration = Duration::from_millis(200);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_READ_BUDGET: std::cell::Cell<Option<Option<usize>>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_test_read_budget<T>(rows: Option<usize>, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Option<usize>>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_READ_BUDGET.set(self.0);
+        }
+    }
+    let _reset = Reset(TEST_READ_BUDGET.replace(Some(rows)));
+    f()
+}
+
 pub(super) fn read<T>(
     engine: &Engine,
     request: ReadCommand<'_>,
@@ -694,8 +717,31 @@ pub(super) fn read<T>(
     } = open_read(engine, request.project)?;
     let writing = live_operation(&project_path, &global_path);
     let previous = request.cursor.map(|text| decode(&ids, text)).transpose()?;
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let time = GRAPH_READ_TIME;
+    #[cfg(test)]
+    let injected = TEST_READ_BUDGET.get();
+    #[cfg(test)]
+    let time = if injected.is_some() {
+        Duration::from_secs(600)
+    } else {
+        time
+    };
+    let deadline = Instant::now() + time;
+    let soft_deadline = deadline - PAGE_RESERVE;
     let budget = Arc::new(AtomicBool::new(false));
+    let exhausted = || {
+        #[cfg(test)]
+        if let Some(Some(rows)) = TEST_READ_BUDGET.get() {
+            TEST_READ_BUDGET.set(Some(Some(rows.saturating_sub(1))));
+            return rows == 0;
+        }
+        Instant::now() >= soft_deadline
+    };
+    let sql_interrupted = || budget.load(Ordering::Relaxed);
+    let page_budget = resolve::PageBudget {
+        exhausted: &exhausted,
+        sql_interrupted: &sql_interrupted,
+    };
     db.deadline(deadline, Arc::clone(&budget))
         .map_err(fixed_error)?;
     global
@@ -717,8 +763,11 @@ pub(super) fn read<T>(
                 if previous.as_ref().is_some_and(|p| p.scope != scope) {
                     return Err(cursor_error());
                 }
-                let ((data, next), graph, complete) =
-                    graph::with_snapshot(view, global_view, |snap| {
+                let ((data, next), graph, complete) = graph::with_page_budget(
+                    view,
+                    global_view,
+                    request.list.then_some(&page_budget),
+                    |snap| {
                         if previous.as_ref().is_some_and(|p| {
                             p.graph != snap.generation
                                 || p.project_revision != project_revision
@@ -735,8 +784,9 @@ pub(super) fn read<T>(
                             snap.generation,
                             snap.projection().state == ProjectionState::Current,
                         ))
-                    })
-                    .map_err(read_error)?;
+                    },
+                )
+                .map_err(read_error)?;
                 let Some(data) = data else {
                     return Err(if complete {
                         CommandError::new(ErrorCode::NotFound, "没有此图谱条目")
@@ -766,7 +816,14 @@ pub(super) fn read<T>(
     });
     db.clear_deadline().map_err(fixed_error)?;
     global.clear_deadline().map_err(fixed_error)?;
-    if budget.load(Ordering::Relaxed) || Instant::now() > deadline {
+    let completed_list = request.list && matches!(&result, Ok(Ok(Ok(_))));
+    #[cfg(test)]
+    let force_show_timeout = !request.list && injected == Some(Some(0));
+    #[cfg(not(test))]
+    let force_show_timeout = false;
+    if !completed_list
+        && (force_show_timeout || budget.load(Ordering::Relaxed) || Instant::now() > deadline)
+    {
         return Err(CommandError::new(
             ErrorCode::Conflict,
             "图谱读取超过单次工作预算，稍后重试",

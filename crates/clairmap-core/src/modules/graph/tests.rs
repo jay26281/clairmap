@@ -27,6 +27,10 @@ use resolve::FIXTURE_LEGACY as LEGACY;
 const BODY: &str = "节点 198.51.100.42:8443";
 
 fn ok(engine: &Engine, name: &str, params: Value) -> Value {
+    crate::commands::with_test_read_budget(None, || command_ok(engine, name, params))
+}
+
+fn command_ok(engine: &Engine, name: &str, params: Value) -> Value {
     let reply = engine
         .run_command(name, params)
         .unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -150,13 +154,23 @@ fn fixture() -> Fixture {
         })
         .unwrap()
         .unwrap();
+    let proof = p
+        .runtime
+        .global
+        .read(|g| {
+            Ok(p.session
+                .db
+                .read(|v| super::rule_version::RuleProof::certify(g, v, fp.clone())))
+        })
+        .unwrap()
+        .unwrap();
     write_tx(&p.session, |tx| {
         let v = tx.query_view();
         let (_, published_fp) = extract::complete_graph_input(&v, &doc, 1)?.expect("完整抽取状态");
         let ip_loc = extract::evidence_location(&v, &mention_ip)?.expect("IP 准确证据");
         let svc_loc = extract::evidence_location(&v, &mention_service)?.expect("服务准确证据");
         assert!(published_fp == fp);
-        super::maintenance::seed_current(tx, &doc, &fp)?;
+        super::maintenance::seed_current(tx, &doc, &proof)?;
         let hlc = tx.hlc_packed();
         let client = tx.client_id().to_owned();
         resolve::seed_read_fixture(tx, &doc, &ip, &service, &mention_ip, &mention_service)?;
@@ -510,11 +524,24 @@ fn grf_001_high_fanout_publication_and_evidence_timing() {
         .entity_id(EntityType::Ip, 1, "198.51.100.42")
         .unwrap();
     let start = Instant::now();
-    let detail = ok(&engine, "entity.show", json!({"id":service,"limit":1000}));
+    let rules = p
+        .runtime
+        .global
+        .read(|g| {
+            Ok(p.session
+                .db
+                .read(|v| Ok(extract::active_ruleset(g, Some(v))?.ruleset.fingerprint())))
+        })
+        .unwrap()
+        .unwrap();
+    let rules_ms = start.elapsed().as_millis();
+    assert!(rules != [0; 32]);
+    let start = Instant::now();
+    let detail = command_ok(&engine, "entity.show", json!({"id":service,"limit":1000}));
     let evidence_ms = start.elapsed().as_millis();
     assert_eq!(detail["evidence"].as_array().unwrap().len(), DOCUMENTS);
     let start = Instant::now();
-    let relations = ok(
+    let relations = command_ok(
         &engine,
         "relation.list",
         json!({"entity":service,"limit":1000}),
@@ -522,8 +549,24 @@ fn grf_001_high_fanout_publication_and_evidence_timing() {
     let neighbors_ms = start.elapsed().as_millis();
     assert_eq!(relations["items"].as_array().unwrap().len(), DOCUMENTS);
     eprintln!(
-        "高扇出：文档={DOCUMENTS} 发布毫秒={publication_ms} 证据毫秒={evidence_ms} 邻接毫秒={neighbors_ms}"
+        "高扇出：文档={DOCUMENTS} 发布毫秒={publication_ms} 规则装配毫秒={rules_ms} 证据毫秒={evidence_ms} 邻接毫秒={neighbors_ms}"
     );
+    let started = Instant::now();
+    let listed = command_ok(&engine, "entity.list", json!({"type":"ip","limit":1}));
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    let list_ms = started.elapsed().as_millis();
+    let started = Instant::now();
+    let related = command_ok(&engine, "relation.list", json!({"limit":1}));
+    let one_relation_ms = started.elapsed().as_millis();
+    let started = Instant::now();
+    let edge = command_ok(
+        &engine,
+        "relation.show",
+        json!({"id":related["items"][0]["id"]}),
+    );
+    assert_eq!(edge["evidence"].as_array().unwrap().len(), 2);
+    let show_ms = started.elapsed().as_millis();
+    eprintln!("单条：实体列表毫秒={list_ms} 关系列表毫秒={one_relation_ms} 关系详情毫秒={show_ms}");
 }
 
 #[test]
@@ -630,4 +673,55 @@ fn ers_005_manual_split_preserves_exact_evidence_on_both_sides() {
     assert_eq!(merged["canonical_entity_ids"], json!([minimum]));
     let history = ok(&engine, "entity.show", json!({"id":new}));
     assert_eq!(history["evidence"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn grf_001_budget_yields_authentic_cursor_but_detail_conflicts() {
+    let f = fixture();
+    let engine = f.p.env.engine();
+    let first = crate::commands::with_test_read_budget(Some(1), || {
+        command_ok(&engine, "entity.list", json!({}))
+    });
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["projection"]["state"], "pending");
+    assert_eq!(first["projection"]["reason"], "budget_exceeded");
+    let cursor = &first["next_cursor"];
+    assert!(cursor.is_string());
+    let last = ok(&engine, "entity.list", json!({"cursor":cursor}));
+    assert_eq!(last["items"].as_array().unwrap().len(), 1);
+    assert!(first["items"][0]["id"].as_str() < last["items"][0]["id"].as_str());
+    assert_eq!(last["projection"]["state"], "current");
+    assert!(last.get("next_cursor").is_none());
+    let result = crate::commands::with_test_read_budget(Some(0), || {
+        engine.run_command("entity.show", json!({"id":f.ip}))
+    });
+    assert!(result.is_err_and(|e| e.code == clairmap_contracts::cli::ErrorCode::Conflict));
+}
+
+#[test]
+fn grf_001_legacy_proof_refresh_does_not_republish_or_write_on_read() {
+    let f = fixture();
+    let p = &f.p;
+    let engine = p.env.engine();
+    write_tx(&p.session, |tx| {
+        super::rule_version::remove_proof_for_test(tx)
+    });
+    let revision = crate::modules::audit::list_events(&p.session.db)
+        .unwrap()
+        .len();
+    let old = ok(&engine, "entity.list", json!({}));
+    assert_eq!(old["projection"]["reason"], "stale_input");
+    assert_eq!(old["items"], json!([]));
+    assert_eq!(
+        crate::modules::audit::list_events(&p.session.db)
+            .unwrap()
+            .len(),
+        revision
+    );
+    assert_eq!(ok(&engine, "extract.run", json!({}))["done"], 0);
+    assert_eq!(
+        ok(&engine, "entity.list", json!({}))["projection"]["state"],
+        "current"
+    );
+    assert!(projection_audits(p).is_empty());
 }

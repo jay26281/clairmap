@@ -69,7 +69,7 @@ pub(crate) use self::dict::set_dict_source_for_test;
 pub(crate) use self::dict::{DictAdminError, import_dict, list as dict_list, remove_dict};
 pub(crate) use self::graph_read::{
     EvidenceLocation, GraphMention, complete_graph_input, evidence_location, graph_input,
-    graph_mention, graph_mentions, graph_truncated_documents, has_mentions,
+    graph_mention, graph_mentions, graph_rule_inputs, graph_truncated_documents, has_mentions,
 };
 
 #[allow(unused_imports, reason = "9b 消费派生结果；不提前注册图谱命令")]

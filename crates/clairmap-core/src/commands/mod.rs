@@ -10,6 +10,8 @@
 mod config;
 mod dict;
 mod entity;
+#[cfg(test)]
+pub(crate) use entity::with_test_read_budget;
 mod extract;
 mod ingest;
 mod key;

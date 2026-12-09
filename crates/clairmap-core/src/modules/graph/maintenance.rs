@@ -8,14 +8,17 @@ use clairmap_contracts::entity::{ProjectionReason, ProjectionState, ProjectionSt
 use clairmap_contracts::ir::QualityFlag;
 use serde::{Deserialize, Serialize};
 
-use super::store;
+use super::{
+    rule_version::{self, RuleProof},
+    store,
+};
 use crate::infra::db::{
     AuditDetail, Db, DbError, OpError, OpSpec, Query, SqlError, SqlErrorKind, Tx, WriteError,
     hex_lower, parse_enum,
 };
 use crate::infra::ids::is_uuid_v7;
 use crate::infra::jobs::{self, JobKind, TaskState};
-use crate::modules::{audit, extract, ingest, parse, resolve::full_id};
+use crate::modules::{extract, ingest, parse, resolve::full_id};
 
 const POLICY_REVISION: u32 = 1;
 const SCAN_PAGE: u32 = 32;
@@ -182,23 +185,60 @@ pub(super) fn document_current(
     doc: &str,
     fp: &str,
 ) -> Result<Option<u32>, SqlError> {
-    check_document(doc)?;
-    if !valid_fingerprint(fp) {
-        return Err(SqlError::invalid_input("规则指纹格式不符"));
-    }
-    let published = view.query_opt(
-        "SELECT published_input FROM grf_doc_projection WHERE document_id=?1 AND state='current' \
-         AND pending_input IS NULL AND reason IS NULL AND published_ruleset=?2",
-        &[doc.into(), fp.into()],
-        |row| ProjectionInput::decode(&row.get_text(0)?),
-    )?;
-    let Some(published) = published else {
+    let Some(published) = published_input(view, doc, fp)? else {
         return Ok(None);
     };
     let observed = observe(view, doc, Some(fp))?;
     Ok(
         (observed.blocked.is_none() && !observed.input.removed && published == observed.input)
             .then_some(observed.input.parse_generation),
+    )
+}
+
+/// 同一已发布代次的解析质量不会原地改写；定位已核对成功任务，不重复展开处理链与格式统计。
+pub(super) fn published_for_read(
+    view: &Query<'_>,
+    doc: &str,
+    fp: &str,
+    located: Option<u32>,
+) -> Result<Option<u32>, SqlError> {
+    let Some(generation) = located else {
+        return Ok(None);
+    };
+    let Some(published) = published_input(view, doc, fp)?.filter(|p| {
+        p.policy_revision == POLICY_REVISION
+            && p.parse_generation == generation
+            && p.latest_done
+            && !p.removed
+            && !p.truncated
+            && !p.partial_parse
+            && p.ruleset_fp == fp
+    }) else {
+        return Ok(None);
+    };
+    Ok(extract::graph_input(view, doc)?
+        .filter(|actual| {
+            actual.latest_done
+                && !actual.truncated
+                && actual.parse_generation == generation
+                && actual.ruleset_fp == fp
+                && actual.task_id == published.task_id
+                && actual.partitions == published.partitions
+        })
+        .map(|_| generation))
+}
+
+fn published_input(
+    view: &Query<'_>,
+    doc: &str,
+    fp: &str,
+) -> Result<Option<ProjectionInput>, SqlError> {
+    check_document(doc)?;
+    view.query_opt(
+        "SELECT published_input FROM grf_doc_projection WHERE document_id=?1 AND state='current' \
+         AND pending_input IS NULL AND reason IS NULL AND published_ruleset=?2",
+        &[doc.into(), fp.into()],
+        |row| ProjectionInput::decode(&row.get_text(0)?),
     )
 }
 
@@ -432,24 +472,6 @@ fn active_fingerprint(global: &Query<'_>, local: &Query<'_>) -> Result<String, S
     ))
 }
 
-/// 合法的规则包、启停和词典变更都以短事务记录 rule_change。
-/// 计数只在这次维护期间充当快照栅栏；每次维护仍从权威规则集重算指纹。
-fn rules_revision(view: &Query<'_>) -> Result<u64, SqlError> {
-    audit::count_events(
-        view,
-        &audit::EventFilter {
-            actions: &["rule_change".into()],
-            ..Default::default()
-        },
-    )
-}
-
-struct RuleTarget {
-    fingerprint: String,
-    global_revision: u64,
-    project_revision: u64,
-}
-
 fn setup_backfill(tx: &mut Tx<'_>, fingerprint: &str) -> Result<(), SqlError> {
     tx.execute(
         "UPDATE grf_projection_state SET phase='pending', reason='queued', target_input=?1, policy_revision=?2, \
@@ -615,7 +637,8 @@ fn settled(tx: &mut Tx<'_>, item: &Work) -> Result<(), SqlError> {
 }
 
 #[cfg(test)]
-pub(super) fn seed_current(tx: &mut Tx<'_>, doc: &str, fp: &str) -> Result<(), SqlError> {
+pub(super) fn seed_current(tx: &mut Tx<'_>, doc: &str, proof: &RuleProof) -> Result<(), SqlError> {
+    let fp = &proof.fingerprint;
     let view = tx.query_view();
     let observed = observe(&view, doc, Some(fp))?;
     if observed.blocked.is_some() || observed.input.removed {
@@ -640,7 +663,8 @@ pub(super) fn seed_current(tx: &mut Tx<'_>, doc: &str, fp: &str) -> Result<(), S
             observed,
         },
     )?;
-    set_initial_target(tx, fp)
+    set_initial_target(tx, fp)?;
+    proof.save(tx)
 }
 
 fn set_initial_target(tx: &mut Tx<'_>, fp: &str) -> Result<(), SqlError> {
@@ -659,7 +683,7 @@ fn apply_batch(
     tx: &mut Tx<'_>,
     cp: &Checkpoint,
     global: &Query<'_>,
-    target: &RuleTarget,
+    target: &RuleProof,
     work: &[Work],
     stopped: &impl Fn() -> bool,
     publish: &mut impl FnMut(
@@ -670,10 +694,7 @@ fn apply_batch(
 ) -> Result<ProjectionChanges, BatchFailure> {
     let view = tx.query_view();
     let fp = &target.fingerprint;
-    if checkpoint(&view)? != *cp
-        || rules_revision(global)? != target.global_revision
-        || rules_revision(&view)? != target.project_revision
-    {
+    if checkpoint(&view)? != *cp || !target.matches(global, &view)? {
         return Err(BatchFailure::Superseded);
     }
     for item in work {
@@ -712,6 +733,7 @@ fn apply_batch(
         return Err(BatchFailure::Interrupted);
     }
     set_initial_target(tx, fp)?;
+    target.save(tx)?;
     let pending = tx.query_view().query_i64(
         "SELECT pending_documents FROM grf_projection_state WHERE key='project'",
         &[],
@@ -841,7 +863,15 @@ pub(crate) fn maintain(
         && (result.projection.pending.unwrap_or(0) == 0
             && (cp.scan_complete || cp.phase == ProjectionState::BackfillRequired))
     {
-        return Ok(result);
+        // 旧二进制已发布图但没存规则证明；普通写命令可核对现有版本，不必重新抽取。
+        let refresh = global.read(|g| {
+            Ok(project.read(|v| {
+                Ok(store::has_projection_documents(v)? && rule_version::current(g, v)?.is_none())
+            }))
+        })??;
+        if !refresh || cancelled() {
+            return Ok(result);
+        }
     }
     let deadline = Instant::now() + RUN_BUDGET;
     let stopped = || cancelled() || Instant::now() >= deadline;
@@ -905,17 +935,29 @@ fn consume(
         return Ok(());
     }
     let target = global.read(|g| {
-        let global_revision = rules_revision(g)?;
         Ok(project.read(|local| {
-            Ok(RuleTarget {
-                fingerprint: active_fingerprint(g, local)?,
-                global_revision,
-                project_revision: rules_revision(local)?,
-            })
+            if let Some(proof) = rule_version::verified(g, local)? {
+                return Ok(proof);
+            }
+            RuleProof::certify(g, local, active_fingerprint(g, local)?)
         }))
     })??;
-    let fp = &target.fingerprint;
-    *run_fp = Some(fp.clone());
+    let fp = target.fingerprint.as_str();
+    *run_fp = Some(fp.to_owned());
+    // 确认旧发布指纹，或仅刷新规则证明。继续由各文档的已发布版本判断是否要重抽。
+    let needs_proof = global.read(|g| {
+        Ok(project.read(|v| Ok(rule_version::current(g, v)?.as_deref() != Some(fp))))
+    })??;
+    if needs_proof {
+        global.read(|g| {
+            Ok(project.write(progress_spec(via, id), |tx| {
+                if target.matches(g, &tx.query_view())? {
+                    target.save(tx)?;
+                }
+                Ok::<_, SqlError>(())
+            }))
+        })??;
+    }
     let mut cp = project.read(checkpoint)?;
     if backfill
         && (cp.scan_complete
@@ -1055,7 +1097,7 @@ fn retry_other(
     global: &Db,
     via: Via,
     id: &str,
-    target: &RuleTarget,
+    target: &RuleProof,
     work: &[Work],
     rejected: usize,
     stopped: &impl Fn() -> bool,
