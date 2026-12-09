@@ -656,6 +656,19 @@ fn prj_010_sch_001_search_all_merges_project_ranks_and_checks_each_mask() {
         .unwrap_err();
     assert_eq!(denied.code, clairmap_contracts::cli::ErrorCode::Denied);
     assert_eq!(list_events(&runtime.global).unwrap().len(), before);
+    // 界面的跨项目开关（M3，用户 2026-12-09 定）与 CLI 一样可用。
+    let from_gui = env
+        .engine()
+        .with_via(Via::Gui)
+        .run_command("search.text", json!({"query": query, "all_projects": true}));
+    if let Err(error) = &from_gui {
+        assert_ne!(
+            error.code,
+            clairmap_contracts::cli::ErrorCode::Denied,
+            "界面入口不应被拒绝"
+        );
+    }
+    let before = list_events(&runtime.global).unwrap().len();
 
     let result = ok(
         &engine,

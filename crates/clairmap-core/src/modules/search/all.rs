@@ -32,7 +32,7 @@ pub(crate) fn run(
     mask: bool,
     budget: &mut WorkBudget,
 ) -> Result<(SearchText, bool), DbError> {
-    if env.via != Via::Cli {
+    if !matches!(env.via, Via::Cli | Via::Gui) {
         return Err(DbError::InvalidOptions("此入口未开放跨项目检索"));
     }
     audited(env, || {

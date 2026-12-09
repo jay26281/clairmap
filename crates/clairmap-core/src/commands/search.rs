@@ -222,16 +222,20 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
         return Err(query_usage());
     }
     let limit = params.limit.unwrap_or(50) as usize;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut work = search::WorkBudget::new(deadline);
     if params.all_projects {
-        if engine.via != clairmap_contracts::audit::Via::Cli {
+        // 跨项目检索：本机 CLI（M1）与界面（M3）可用，其余入口拒绝（PRJ-010）。
+        if !matches!(
+            engine.via,
+            clairmap_contracts::audit::Via::Cli | clairmap_contracts::audit::Via::Gui
+        ) {
             return Err(CommandError::new(
                 ErrorCode::Denied,
                 "此入口未开放跨项目检索",
             ));
         }
         let runtime = engine.runtime()?;
+        // 预算从打开运行时之后才计：首次运行的初始化与迁移不占检索的时间。
+        let mut work = search::WorkBudget::new(Instant::now() + Duration::from_secs(2));
         let (output, partial) = search::search_all(
             &runtime.project_env(),
             engine.env(),
@@ -260,6 +264,9 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
     .map_err(|_| CommandError::new(ErrorCode::Integrity, "无法确认项目遮挡设置"))?;
     let masked = params.mask || config.config.display.mask_secrets;
     let mut db = target.open()?;
+    // 预算从打开项目库之后才计：初始化、迁移与解锁不占检索的时间。
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut work = search::WorkBudget::new(deadline);
     let budget = Arc::new(AtomicBool::new(false));
     let mut output = None;
     let mut selection_error = None;
