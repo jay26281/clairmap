@@ -373,7 +373,7 @@ $ clairmap project create --short-name 临澜科技
 
 - `project set` 拒绝，错误码 **`DENIED`（退出码 5）**，信息“项目 … 已归档，只读，拒绝写入”，提示 `project unarchive`；审计里记一条 `outcome = denied`、`detail.error_class = "project_archived"` 的 `project_edit` 事件；
 - 项目模块的 `open_project_for_write` 对归档项目返回同一个错误；**内容模块（导入、随手记、笔记等）写项目数据前必须经过它**，读取用 `open_project_for_read`。切片 2 的实现是 `open_session_for_write` / `open_session_for_read`（取得项目会话 `ProjectSession`）：`import` 与 `note add` 用前者，归档项目 `DENIED` 并在全局链记 `outcome = denied`、`error_class = project_archived` 的事件（动作分别是 `import`、`note_add`，`target` 是项目 ID）；`batch`、`doc` 命令用后者，归档项目可读。归档的项目仍可被选择、查看、设为当前项目，也可以被删除；**项目里有存活的导入时**，`project archive` 与 `project delete` 以 `CONFLICT` 失败（“正在导入”，第 12.6 节）；
-- 读取明文的操作（reveal、export 等）仍会写审计，所以归档项目不是绝对“只读文件”（ADR-0028 的后果）。
+- 读取明文的操作（reveal、export 等）仍会写审计，所以归档项目不是绝对“只读文件”（ADR-0028 的后果）。可重建的全文索引另有 `search index-run` 维护例外（第 16 章、ADR-0044 D142）：不写资料，与归档状态转换和删除互斥。
 
 ### 10.7 彻底删除与销毁记录（SEC-011、LOG-008）
 
@@ -991,8 +991,60 @@ clairmap dict remove example.customer-words --from-project
 
 代码里的位置已经留好，都是空的：命令模块 `crates/clairmap-core/src/commands/{entity,relation}.rs`，文字渲染 `crates/clairmap-cli/src/render_{entity,relation}.rs`，CLI 测试 `crates/clairmap-cli/src/tests/{entity,relation}.rs`。
 
-## 16. 检索命令（SCH-001、SCH-002）
+## 16. 检索命令（SCH-001、SCH-002、PRJ-010；ADR-0044）
 
-预留，由 M1 切片 10 的设计 PR 填写：`search` 命令的选项、输出类型与错误码。
+本节是 M1 切片 10a 的命令规范，随实现注册。术语、可见性、排序与索引更新见 ADR-0044；10b 只预留接口。
 
-代码里的位置同上：`commands/search.rs`、`render_search.rs`、`tests/search.rs`。
+### 16.1 命令
+
+| 命令 | 副作用 | 位置参数与选项 | 输出类型 | 审计动作 |
+|---|---|---|---|---|
+| `search text [<关键词>]` | 单项目普通查询只读；`--all-projects` 或 `--reveal` 写审计 | 位置 `query`；`--stdin`、`--project`、`--all-projects`、`--doc`、`--limit`、`--mask`、`--reveal` | `cli.search-text` | 全局范围：全局链 `search_all`；显式披露：每个实际披露项目的 `reveal` |
+| `search index-status` | 只读 | `--project` | `cli.search-index-status` | — |
+| `search index-run` | 写入（长操作） | `--project`、`--retry-failed`、`--rebuild`、`--budget-secs <数>` | `cli.search-index-run` | `search_index`（项目链） |
+
+- 对应参数类型 `cli.search-text-params`、`cli.search-index-status-params`、`cli.search-index-run-params`。接受既有全局输出选项（含 `--json`）。核心注册定义是唯一来源；条件写入与切片 9 共用、由协调方定，不能让静态只读声明跳过审计护栏。本节不定公共注册表或敏感输入的接口。M1 不发布同名全局 MCP、问答工具或远程入口。
+- 缺省搜当前项目；`--project` 覆盖。`--all-projects` 才选全局，与 `--project`、`--doc` 互斥，不更改当前项目。`--doc` 只接受第 14.1 节的文档 ID 或前缀；歧义仅给合法候选 ID。`--limit` 缺省 50、范围 1–200，**是整条命令的总命中数**，全局不是每项目 K。`--mask`、`--reveal` 互斥。
+- 输入三选一：位置参数（普通词）、`--stdin`（读 UTF-8 首行，到 LF 或 EOF，去一个分隔用 LF/CRLF）、两者皆无且 stdin 和 stderr 为终端（有界无回显输入）；不能关闭回显就不读。`--stdin` 接非终端流；终端上不带该标志可无回显输入。保留其它首尾空格；最多 1,024 字节且 256 Unicode 标量（分隔符不计），拒绝空／纯空白、NUL、查询内 CR/LF、超限和非法编码。输入失败与误输位置/未知参数均不得回显词值。帮助明确写「搜秘密值请用 --stdin」；不得把真正的秘密值放在会进入 shell 历史和系统进程记录的命令行中。
+
+```text
+clairmap search text 密码
+clairmap search text "spring.datasource.password" --all-projects
+clairmap search text --stdin
+```
+
+### 16.2 `search text`
+
+- 连续字面匹配，ASCII 大小写不敏感，不跨字段；标点和空格有意义，`*`、`AND` 等不作语法。不提供总命中数、相关度或游标。
+- `cli.search-text`：`scope`（`project` / `all_projects`）、`hits`、`projects`（逐项目状态）、`not_visited_projects`（有读取权限但本次尚未尝试的项目数）、`truncated`（命中工作预算），可选 `more`（已核实还有可见且不同的命中为真，所需范围已知没有额外命中为假，否则省略）。`projects` 与 `not_visited_projects` 不混计。每项项目状态含 `project_id`、`state`、可用时的索引状态与实际 `masked`、必要时固定原因码。`state` 区分 `searched`、`unbuilt`、`building`、`lagging`、`incompatible`、`unavailable`（含打开失败、损坏、忙、已消失）、`budget`（已访问但没做完所需工作）、`reveal_failed`（披露审计或重验未完成）。若同时有多项原因，至少保留预算与索引覆盖标志，不以某一状态隐藏其他缺口。在首次授权范围内已删除的项目可标不可用，重新核验已失去读取授权的项目不再输出其标识或结果。全局范围只列有资格读的注册项目，不泄露未授权项目。`searched` 不表示所有原始文件都已经解析；指定文档没有有效 IR 时给固定提示，文件名、来源与笔记仍可命中。
+- 每条命中：`project_id`、`document_id`、`kind`（`body` / `file_name` / `source` / `note_text`）、`field`（受控枚举标正文值、配置键、已存文件名、成员路径、来源说明、下载地址、引用页地址或原笔记）、`masked` 与有类型的定位。正文采用解析代和块序，可补安全的页/行/单元格数字；出处采用代表 `provenance_id`；容器的 IR 专有成员路径采用容器文档、代和块序；笔记采用代表 `note_id/version_id`。未遮挡方可给原 `locator`、`excerpt {text,start,end,cut_before,cut_after}` 与 `match {start,end}`（原字段的 UTF-8 字节左闭右开，笔记窗口的偏移仍相对整条原笔记）；最多 320 标量且含完整命中。不重复返回同一可见去重单位。遮挡只出安全 ID、受控类别和数字定位，不给可含秘密的名字/来源/locator、字符长度或匹配偏移；不回显不可信的项目名称。资料字符串的 Schema 标 `x-untrusted: true`，文字输出经 `safe_display`。
+- `--reveal` 不重复验证；项目链事件按 `detail={items:<已放行的命中数>}`，`target` 项目 ID。单项目显式请求即走披露审计（成功空结果 `items=0`）；跨项目只对最终选择且需要释放明文的项目逐个写。每个项目在受审计入口同事务重验来源和生成片段，只有项目审计提交成功才能进入全局输出；失败的项目不给未经审计的明文，不用其他项目的成功替代。归档允许披露审计，不因此获得资料写权限。配置读取或权限核验失败不得自动回退到默认明文。普通单项目读不加审计；全局始终记全局链，见 log-events.md 第 3 节。
+
+### 16.3 全局预算与合并（PRJ-010）
+
+- 从授权的 `active/archived` 数据范围开始，按项目 ID 稳定次序分批枚举；不打开不可读项目。不长持所有项目的连接/快照；普通查询走不触发补建或迁移的只读打开，按独立项目快照读得结果；在释放数据前重新核对项目读取资格，资格不明即不释放。候选按项目内名次与项目 ID 归并；只留全局最优 K（加可见性确认所需的一条），后到项目也能以较好的项目内名次入选。已经有 K 条时，处理完本项目仍可能进入全局前 K 的名次以及必要的下一条，即可停扫其余位置，不必统计全库。披露或最后的可见性复核失败不无限补位，以缺口报告。各库快照时点可能不同。
+- 初始工程预算：每命令最多尝试打开 256 个库（读与披露重开共同计入）、最多检查 20,000 条候选、最多解码/回查 32 MiB，以上额度都为整次共享；保留的结果不超过 K + 1 与输出总上限 1 MiB，状态列表也受项目上限约束。查询工作软预算约 2 秒（包括逐库调度，显式披露时保留所需二次打开及时间额度），收尾审计必须执行，不是该软预算到了就跳过；开库和锁等待还按可用余量及 DB 忙限，I/O、审计与不可中断步骤不承诺墙钟硬限；NFR-002 按实测校正。遇上限停止扩大范围，`not_visited_projects`、逐项目缺口与 `truncated` 显式返回，不再以每项目重新计时。拒绝因上限跳过项目却报完整；需要时可改为单项目查或先运行补建。无自动全局补建命令。
+- 全局操作在写全局链 begin 后才查询；结果/状态在收尾审计提交成功后才释放。全局失败但仍有可用状态或结果时，按下表返回有 `data` 的 `PARTIAL`；全局本身无法登记、无法枚举授权范围或无法完成审计时不给数据，不能用 `PARTIAL` 包含原文。遮挡值与查询值均不进入审计，`project_id` 是允许展示的数据作用域标识。
+
+### 16.4 `search index-status` 与 `search index-run`
+
+- `cli.search-index-status`：`state=unbuilt|building|ready|incompatible`、可选 `index_version`、当前 epoch 登记的目标 `pending`（含运行中）与 `failed`，可按通道计数；`ready` 仅表示初扫结束，不能据此忽略失败、待处理或资料未解析。状态/普通查询不隐式补建或迁移，旧库安全读版本后报 `unbuilt`，不把缺表当正常空搜索。新建或补建含活元数据、笔记和已发布 IR，不启动 worker。
+- `search index-run`（单项目，允许归档）：缺省补建或续跑；`--rebuild` 换索引 epoch（同版已有未完成的初扫就续本轮），`--retry-failed` 只重排当前失败目标，两者互斥；新格式不兼容须重建。`--budget-secs` 缺省 30，范围 1–300，批间判断协作预算，不保证不可中断步长或备份能准时退出。`cli.search-index-run`：`op_id`、`mode`、`indexed`、`empty`、`superseded`、`failed`、`remaining`、`index`，必要时 `budget_reached` 或 `interrupted`；遇预算或优雅中断可重跑，按第 3 节的长操作约定收尾。不得并发维护同一项目；与归档状态改变及删除互斥，详见 ADR-0044 D142。自动运行是写命令的有限接续，失败只报固定提示、不撤已提交资料、不更改原命令的成功退出。
+
+### 16.5 错误码
+
+| 情形 | 错误码 |
+|---|---|
+| 参数互斥、缺查询值、非法 UTF-8、空词、超限、非法 ID 或数字选项 | `USAGE`（2） |
+| 找不到明确选择的项目或文档 | `NOT_FOUND`（3） |
+| 单项目选择歧义、索引维护或生命周期冲突、数据库忙；单项目正文查询发现不兼容索引 | `CONFLICT`（4） |
+| 调用入口无权选全局或披露、项目生命周期策略拒绝 | `DENIED`（5） |
+| 单项目密钥、库或权威来源的完整性问题（非正常待索引） | `INTEGRITY`（6） |
+| 全局已完成收尾审计但读取、索引覆盖、预算或披露有缺口（即使暂未取得任何命中）；显式索引维护有文档级失败 | `PARTIAL`（10），带已通过授权与审计的 `data` |
+| 全局登记/枚举/收尾失败、单项目披露审计失败、I/O 或其它内部错误 | `INTERNAL`（1）或对应库错误，不给未获准数据 |
+
+单项目尚未补建、索引未追平或工作预算耗尽时，可带有覆盖状态的部分/空结果；不是「资料无此词」。全局故障进入逐项目状态，不把打不开的项目算成无命中。错误使用固定类别，既不返回查询词也不返回数据库原始错误文本。
+
+### 16.6 结构化查询（10b）
+
+待 9b 的实体表、只读接口、来源与时间语义；CLI 与 MCP 共用权威接口（ADR-0044 D147），不在 10a 注册参数或命令。

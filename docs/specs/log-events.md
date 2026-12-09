@@ -60,6 +60,10 @@
 | `db_migrate` | 数据库迁移的每一步（ADR-0027 第 9 条）：`detail = {module, from_version, to_version, backup}`，`module` 是模块键（`sys`、`aud`、`prj`、`job`、`ing`、`nte`、`prs`、`ext`，项目库按 `aud`、`job`、`ing`、`nte`、`prs`、`ext` 的顺序迁移，全局库是 `aud`、`prj`、`ext`，storage.md 第 6.5 节），`backup` 表示这一步之前是否备份了库文件 |
 | `init` | 初始化（PLT-005）：生成主密钥、客户端身份、全局库。`target` 是客户端 ID，`detail = {master_key_created, client_created, global_db_created}`（布尔，记本次新建了哪几项）；只在本次新建了其中任一项时记一条，重复运行与补齐默认项目不记。入口 `via` 是触发初始化的适配层 |
 | `checkpoint` | 检查点签名（第 4.5 节）：结果 `success`，没有 `target`，`detail = {upto_seq, key_id, signature}`。写检查点的尝试失败时，写入口照常记一条结果为 `failure` 的 `checkpoint`（`detail = {error_class}`），它不是检查点 |
+| `search_index` | 全文索引维护（ADR-0044 D142/D143）：项目链长操作，`target` 项目 ID，同项目互斥。begin 的 `detail` 含 `op_id`、`phase=begin`、`mode`（`auto`、`run`、`retry`、`rebuild`）、`archived`；done 记 `op_id`、`phase=done` 与业务计数（已发布、零文本、已替代、失败、剩余）及是否到预算。已归档仍只写派生索引和必要的队列/审计；生命周期冲突依项目动作在对应链记账。中止或恢复用第 6 节的固定失败类别；没有项目库/写锁时不能保证在该项目链写失败事件。 |
+| `search_all` | 显式跨项目全文检索（PRJ-010、ADR-0044 D145）：全局链长操作，不带 `target`；begin 含 `op_id`、固定 `phase`、是否请求披露；done 仅含 `op_id`、`phase`、已尝试/完成/未访问/有缺口的项目数、最终放行的命中数及是否截断，带缺口按部分结果记计数；运行级中止按第 6 节记固定类别。首尾审计成功才给数据。披露还需逐项目 `reveal`（项目链、`target` 项目 ID、`detail={items}`），只对最终获准的该项目命中，不共用其它项目的事件；单项目显式披露即使空结果也记 `items=0`。 |
+
+搜索事件、固定错误、进度与运行日志不带查询词/哈希、索引词元、文件名、出处、笔记、摘要或原始错误文本。`search_all` 的全局登记不能代替 `reveal`。若某项目披露已提交而全局收尾失败，前者不回滚，整次无输出；事件记获准读取，不承诺对外送达。`search_index` 须纳入消费作业的关停及 `op_id` 恢复；`search_all` 不认领项目作业。单项目普通读不新增搜索事件。
 
 新增动作时只追加，不改已有动作的含义。校验链（第 4.6 节）把 `via`、`action`、`outcome` 当作不透明文本，所以较旧的程序也能校验较新的程序写入的链。
 
