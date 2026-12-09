@@ -1242,10 +1242,10 @@ fn faulty(kind: &str, fault: worker::SessionFault) -> BrokerOptions {
     opts
 }
 
-/// 校验通过的 `done` 尚未被采纳时，任务看门狗先强杀：按超时结束，不交付结果或保留暂存。
-// REQ: SBX-005
+/// 规范第 6.4 节：完整的 `done` 已通过校验，即使任务看门狗随后强杀，仍报成功并交付结果。
+// REQ: SBX-007
 #[test]
-fn sbx_005_a_task_deadline_overrides_a_pending_done() {
+fn sbx_007_a_validated_done_survives_the_task_watchdog() {
     let exe = need_worker!();
     within(Duration::from_secs(120), move || {
         let bench = Bench::new(&exe, false, 1, 30);
@@ -1253,32 +1253,54 @@ fn sbx_005_a_task_deadline_overrides_a_pending_done() {
         let vault = vault_of(session);
         let ids = ids_of(session);
         let input = store(&vault, &ids, TEXT);
-        let opts = faulty(
-            "test_password_index",
-            worker::SessionFault::ExpireTaskAfterDone,
-        );
+        // linger 保证进程还活着，才能断言实际被强杀；容器种类发完即可能自行退出，另用它核对暂存交付。
+        for kind in ["test_linger_after_done", "test_password_index"] {
+            let opts = faulty(kind, worker::SessionFault::ExpireTaskAfterDone);
+            thread::scope(|scope| {
+                let mut broker = Broker::with_options(scope, opts);
+                broker.prepare(&bench.run_context()).expect("prepare");
+                let mut job = dispatch(&vault, &ids, &input, kind, Duration::from_secs(60));
+                if kind == "test_password_index" {
+                    job.passwords
+                        .push(zeroize::Zeroizing::new("synthetic".into()));
+                }
+                let done = run_one(&mut broker, job);
+                assert_eq!(done.outcome.result, AttemptResult::Done, "{kind}");
+                assert_eq!(done.outcome.reason, None, "{kind}");
+                let ir = done.staged.ir.as_ref().expect("交付已校验的 IR");
+                if kind == "test_linger_after_done" {
+                    assert_eq!(done.outcome.exit.unwrap().kind, ExitKind::Killed);
+                    assert!(ir.block_count() > 0);
+                } else {
+                    assert_eq!(done.outcome.children, 1);
+                    assert_eq!(done.password_index, Some(0));
+                    assert_eq!(ir.children.len(), 1);
+                    assert_eq!(done.staged.children.len(), 1);
+                    assert_eq!(done.staged.children[0].size, ir.children[0].size);
+                }
+                drop(done);
+                assert_eq!(vault.sweep_child_staging().expect("清扫"), 0, "暂存已删除");
+                broker.shutdown();
+            });
+        }
+
+        // 重试由消费循环决定；经真实 broker 跑一次，确认成功只记一次尝试。
+        let kind = "test_linger_after_done";
+        enqueue(session, &[kind]);
         thread::scope(|scope| {
+            let opts = faulty(kind, worker::SessionFault::ExpireTaskAfterDone);
             let mut broker = Broker::with_options(scope, opts);
-            broker.prepare(&bench.run_context()).expect("prepare");
-            let mut job = dispatch(
+            let outcome = run_parse(
+                session,
+                &request(&bench, None),
                 &vault,
                 &ids,
-                &input,
-                "test_password_index",
-                Duration::from_secs(60),
-            );
-            job.passwords
-                .push(zeroize::Zeroizing::new("synthetic".into()));
-            let done = run_one(&mut broker, job);
-            assert_eq!(done.outcome.result, AttemptResult::Failed);
-            assert_eq!(done.outcome.reason, Some(Reason::Timeout));
-            assert_eq!(done.outcome.children, 1, "超时前已暂存子文件");
-            assert!(done.staged.ir.is_none() && done.staged.children.is_empty());
-            assert!(done.password_index.is_none());
-            assert!(done.outcome.warnings.is_none());
-            drop(done);
-            assert_eq!(vault.sweep_child_staging().expect("清扫"), 0, "暂存已删除");
-            broker.shutdown();
+                &KindInputs { input },
+                &mut broker,
+            )
+            .expect("运行");
+            assert_eq!(outcome.counts.retried, 0);
+            assert_eq!(states(session)[kind], ("done".into(), 1, None));
         });
     });
 }
