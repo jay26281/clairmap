@@ -161,3 +161,5 @@
 ### 放宽候选离线统计（D122）
 
 `eval-extract --relaxed-counts --types` 用生产静态 worker 的 IR 重放 L0 与 L1/L2，按最低层去重、统计候选量与标注覆盖。汇总中的累计召回是本次实际产生的候选在理想留取下的上限，不是模型判断后的召回。已有公开语料可用 `--annotations-stdin --corpus <原件目录>` 从管道传入逐行 JSON（相对 `path`、`planted` 的 `type`／`value`／可选 `normalized`）；不复制原件、标注不落盘。离线模式与模型、基线、OCR 和明文排查选项互斥。
+
+CredData 可用 `python3 -I testdata/eval/creddata_annotations.py --input <CredData目录> --split dev --limit 64`，直接把标准输出接到上述离线命令的管道（语料根是 `<CredData目录>/data`）；留出集换为 `--split holdout`。脚本不向终端或文件输出值，也不调用模型。
