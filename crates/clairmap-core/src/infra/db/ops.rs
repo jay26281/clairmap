@@ -322,7 +322,10 @@ impl Drop for OpHandle<'_> {
 
 /// 是不是消费运行（`parse` 或 `extract`，ADR-0039 D93 第 3 点）：删它的登记行时要在同一事务里恢复它名下的任务。
 fn is_job_op(action: AuditAction) -> bool {
-    matches!(action, AuditAction::Parse | AuditAction::Extract)
+    matches!(
+        action,
+        AuditAction::Parse | AuditAction::Extract | AuditAction::SearchIndex
+    )
 }
 
 fn failed_detail(op_id: &str, error_class: &'static str) -> AuditDetail {
@@ -481,9 +484,12 @@ impl Db {
     /// 启动恢复：给没有收尾、且持有者已不在的长操作补记 `failure`，并清理孤儿锁文件。
     ///
     /// 锁文件读不了、孤儿锁删不掉这类问题只记为警告（见 [`Db::warnings`]），不让打开失败；审计写入失败仍然是错误。
-    pub(super) fn recover_open_ops(&self) -> Result<Recovery, DbError> {
+    pub(super) fn recover_open_ops(&self, search_only: bool) -> Result<Recovery, DbError> {
         let mut report = Recovery::default();
         for op in self.open_ops()? {
+            if search_only && parse_enum(&op.action) != Some(AuditAction::SearchIndex) {
+                continue;
+            }
             match self.recover_one(&op)? {
                 Recovered::Recorded => report.recovered += 1,
                 Recovered::Skipped => {}
@@ -493,7 +499,9 @@ impl Db {
                 }),
             }
         }
-        self.remove_orphan_locks(&mut report.warnings)?;
+        if !search_only {
+            self.remove_orphan_locks(&mut report.warnings)?;
+        }
         Ok(report)
     }
 
@@ -599,7 +607,7 @@ impl Db {
                         .and_then(|modified| SystemTime::now().duration_since(modified).ok())
                         .is_some_and(|age| age >= ORPHAN_LOCK_MIN_AGE)
             });
-            if registered.contains(op_id) || !old_enough {
+            if op_id == IndexReservation::NAME || registered.contains(op_id) || !old_enough {
                 continue;
             }
             match claim_lock(&self.core.path, op_id) {
@@ -739,4 +747,34 @@ pub(crate) fn project_has_live_ops(db_path: &Path) -> Result<bool, DbError> {
         }
     }
     Ok(false)
+}
+
+/// 已经拿到生命周期锁、尚未打开项目库期间的检索维护保留。
+/// 文件名进入现有归档/删除探测域；成功取锁之后一直持有到会话释放。
+pub(crate) struct IndexReservation(OpLock);
+
+impl IndexReservation {
+    const NAME: &str = "search-index-reservation";
+
+    pub(crate) fn acquire(path: &Path) -> Result<Self, DbError> {
+        let reservation = lock_path(path, Self::NAME);
+        if matches!(claim_lock_at(reservation)?, Claim::Held) {
+            return Err(DbError::OpConflict);
+        }
+        Ok(Self(OpLock::acquire(path, Self::NAME)?))
+    }
+
+    pub(crate) fn live(path: &Path) -> Result<bool, DbError> {
+        Ok(matches!(
+            claim_lock_at(lock_path(path, Self::NAME))?,
+            Claim::Held
+        ))
+    }
+}
+
+// 这把锁的文件名是固定的：释放不能删除，否则并发打开者可能取得不同的 inode。
+impl Drop for IndexReservation {
+    fn drop(&mut self) {
+        let _ = self.0.file.unlock();
+    }
 }

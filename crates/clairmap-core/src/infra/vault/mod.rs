@@ -246,6 +246,24 @@ impl Vault {
         Self::open_with(project_dir, keys, Arc::new(RealFs))
     }
 
+    /// 在不建目录的情况下读取经认证的已存对象。仅供已持有项目密钥的窄读入口调用。
+    pub(crate) fn read_existing(
+        project_dir: &Path,
+        keys: &ProjectKeys,
+        id: &ObjectId,
+        max_len: usize,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        Self {
+            project_dir: project_dir.to_path_buf(),
+            objects: project_dir.join(OBJECTS_DIR),
+            staging: project_dir.join(STAGING_DIR),
+            keys: vec![(KeyId(keys.dek_id_bytes()), keys.object_key())],
+            dirs: Mutex::new(DirCache::default()),
+            fs: Arc::new(RealFs),
+        }
+        .read_to_vec(id, max_len)
+    }
+
     /// 同 [`Vault::open`]，可以换文件系统操作（测试注入故障与记录调用顺序）。
     fn open_with(
         project_dir: &Path,

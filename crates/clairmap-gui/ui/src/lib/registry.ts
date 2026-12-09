@@ -65,6 +65,17 @@ export const PAGES: readonly PageDef[] = [
     digit: 2,
   },
   {
+    id: "search",
+    layer: "project",
+    group: "work",
+    order: 30,
+    icon: "search",
+    title: "nav.search",
+    requires: ["search.text"],
+    route: () => ({ page: "search" }),
+    digit: 3,
+  },
+  {
     id: "pending",
     layer: "project",
     group: "todo",
@@ -155,9 +166,13 @@ const pageActions: ActionDef[] = PAGES.map((page) => ({
   id: `go.${page.id}`,
   title: page.title,
   icon: page.icon,
-  shortcut: page.digit ? `Ctrl+${page.digit}` : page.id === "settings" ? "Ctrl+," : undefined,
+  shortcut: page.id === "search" ? "Ctrl+Shift+F" : page.digit ? `Ctrl+${page.digit}` : page.id === "settings" ? "Ctrl+," : undefined,
+  // 检索另有 Ctrl+Shift+F（第 7.7 节）；Ctrl+3 照样能用。
   matches: page.digit
-    ? (event: KeyboardEvent) => ctrl(event) && !event.shiftKey && event.key === String(page.digit)
+    ? (event: KeyboardEvent) =>
+        ctrl(event) &&
+        ((!event.shiftKey && event.key === String(page.digit)) ||
+          (page.id === "search" && event.shiftKey && event.key.toLowerCase() === "f"))
     : page.id === "settings"
       ? (event: KeyboardEvent) => ctrl(event) && event.key === ","
       : undefined,

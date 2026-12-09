@@ -2101,3 +2101,82 @@ th.expanded .cell-text {
   margin: 10px 0 2px;
   font-size: 12px;
 }
+
+/* —— 检索（G3） —— */
+.search-page {
+  max-width: 1100px;
+}
+
+.search-form {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0 4px;
+}
+
+.search-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 16px;
+  padding: 8px 10px;
+}
+
+.search-index,
+.search-summary {
+  margin: 10px 0;
+}
+
+.search-index .row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.search-doc {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.search-hit {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  padding: 8px 4px;
+}
+
+.search-hit:hover {
+  background: var(--accent-soft);
+}
+
+.search-hit-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.search-excerpt {
+  display: block;
+  margin-top: 4px;
+  padding: 6px 10px;
+  background: var(--bg);
+  border-radius: 4px;
+  font-size: 14px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mask-scope {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+}

@@ -31,10 +31,11 @@
   } from "../lib/reading";
   import { displayValue, nthIndex, occurrencesBefore, spanIndices } from "../lib/mention-marks";
   import { inFocus, mentions, setFocus } from "../lib/mentions.svelte";
-  import { call, currentRules, navigate, setInspectorOpen, withProject } from "../lib/state.svelte";
+  import { call, currentRules, navigate, setInspectorOpen, withProject, type DocTarget } from "../lib/state.svelte";
 
   // 资料页的详情区（gui.md 第 6.4、6.5 节）：`onClose` 给了时（窄窗口里详情盖住列表）显示“返回列表”。
-  let { id, onClose }: { id: string; onClose?: () => void } = $props();
+  // `at` 给了时（从检索结果打开，G3）：读到那一块后打开查找条、填上检索词，跳到那一块里的匹配。
+  let { id, onClose, at }: { id: string; onClose?: () => void; at?: DocTarget } = $props();
 
   /** 第一批读多少块（尽快显示），之后每批多少块，一次最多读到多少块（再多要用户点“继续加载”）。 */
   const FIRST = 200;
@@ -529,6 +530,58 @@
       clearTimeout(findTimer);
     }
   });
+
+  // —— 从检索结果定位（G3） ——
+  // 块序就是这一代块的次序（doc.show 的 offset 与 search 的 block_seq 同源）；解析换了代就只按检索词找第一处。
+  let landed = "";
+  $effect(() => {
+    const target = at;
+    const count = blocks.length;
+    const busy = loading || loadingMore;
+    if (!target) {
+      return;
+    }
+    const key = JSON.stringify(target);
+    if (key === landed) {
+      return;
+    }
+    const seq = target.seq;
+    if (seq !== undefined && count <= seq && count < total) {
+      // 目标在后面：等后台读到它；超过一次读取的上限就把上限挪过去。
+      if (!busy) {
+        untrack(() => {
+          cap = Math.max(cap, seq + CHUNK);
+          void loadRest();
+        });
+      }
+      return;
+    }
+    if (count === 0 && busy) {
+      return;
+    }
+    landed = key;
+    untrack(() => void land(target));
+  });
+
+  async function land(target: DocTarget): Promise<void> {
+    const block = target.seq !== undefined && target.generation === generation ? blocks[target.seq] : undefined;
+    if (target.query !== "") {
+      findOpen = true;
+      query = target.query;
+      applied = target.query;
+      current = -1;
+    }
+    await tick();
+    const index = block ? hits.findIndex((hit) => hit.block === block.id) : hits.length > 0 ? 0 : -1;
+    if (index >= 0) {
+      await goTo(index);
+      return;
+    }
+    // 命中在这一块里却没有查到（如工作表的键、结构视图才显示的文字）：至少滚到这一块。
+    if (block) {
+      root?.querySelector(`[data-block="${CSS.escape(block.id)}"]`)?.scrollIntoView({ block: "center" });
+    }
+  }
 
   void loadFirst();
 </script>
