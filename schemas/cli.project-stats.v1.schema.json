@@ -1,0 +1,124 @@
+{
+  "$defs": {
+    "AttentionCounts": {
+      "description": "等人处理的事的件数（ADR-0043 D127、D136）。以后的类别（疑似重复、表头映射……）作为可选字段追加。",
+      "properties": {
+        "awaiting_password": {
+          "description": "等待口令的文档数（最新一代被阻塞在口令上；`password add` 之后重新入队）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "held": {
+          "description": "已暂缓的文档数（等 `parse run --resume-held`）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "parse_failed": {
+          "description": "解析失败的文档数（最新一代失败；含超出安全上限的）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "awaiting_password",
+        "parse_failed",
+        "held"
+      ],
+      "type": "object"
+    },
+    "StateCount": {
+      "description": "一种状态的个数。",
+      "properties": {
+        "count": {
+          "description": "个数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "description": "状态。",
+          "examples": [
+            "pending",
+            "parsed",
+            "failed",
+            "unsupported",
+            "blocked",
+            "held",
+            "none"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "count"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.project-stats:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`project stats` 的输出（ADR-0043 D136）：当前项目的只读统计，供界面的概览与左栏的待处理计数用。\n\n只有计数，不含名称与内容。文档按内容计（同一内容只算一个文档）；解析状态按每份文档最新一代算，口径同 `doc list` 的\n`parse_status`（`parse status` 的任务数含旧代次，与这里不同）。",
+  "properties": {
+    "attention": {
+      "$ref": "#/$defs/AttentionCounts",
+      "description": "等人处理的事（界面的“待处理”，D127）：各类的件数，数为 0 的也列出。"
+    },
+    "batches": {
+      "description": "导入批次数（文件与文件夹导入，同 `batch list` 的缺省口径）。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "documents": {
+      "description": "文档总数（`files + notes`）。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "files": {
+      "description": "文件：首次出处是导入的文件、展开出来的子文件或备用数据流的文档数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "notes": {
+      "description": "随手记：首次出处是 `note add` 的文档数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "parse": {
+      "description": "各解析状态的文档数：`pending`、`parsed`、`failed`、`unsupported`、`blocked`、`held`，以及 `none`（还没有解析任务）；\n按这个顺序列出，数为 0 的也列出。",
+      "items": {
+        "$ref": "#/$defs/StateCount"
+      },
+      "type": "array"
+    },
+    "project_id": {
+      "description": "项目 ID。",
+      "type": "string"
+    },
+    "total_size": {
+      "description": "全部文档的明文大小之和（字节）。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "project_id",
+    "documents",
+    "files",
+    "notes",
+    "total_size",
+    "batches",
+    "parse",
+    "attention"
+  ],
+  "title": "ProjectStats",
+  "type": "object"
+}

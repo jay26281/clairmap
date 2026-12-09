@@ -185,6 +185,7 @@ mod tests {
             args,
             audit: &[],
             needs_state: false,
+            password_input: false,
             sample: None,
             confirm: None,
             human_confirm: None,

@@ -933,6 +933,18 @@ pub(super) fn fill_parse_states(
         .map_err(|error| parse_failure(ParseError::Db(error)))
 }
 
+/// 全部文档的解析状态（文档 ID → 状态文本；没有任务的文档不在结果里），`doc list --status` 与 `project stats` 用（ADR-0043 D136）。
+pub(super) fn all_parse_states(
+    engine: &Engine,
+    session: &ProjectSession,
+) -> Result<std::collections::HashMap<String, &'static str>, CommandError> {
+    let _ = engine;
+    session
+        .db
+        .read(parse::all_document_parse_states)
+        .map_err(|error| parse_failure(ParseError::Db(error)))
+}
+
 // ---------------------------------------------------------------------------------------------
 // 命令实现
 // ---------------------------------------------------------------------------------------------
@@ -2124,6 +2136,91 @@ mod doc_tests {
         let page = detail.content.as_ref().expect("内容页");
         let raw: Value = serde_json::to_value(&page.blocks[0]).expect("序列化");
         assert_eq!(raw["text"], "\u{1B}[31m红\u{202E}\n第二行", "JSON 输出原文");
+    }
+
+    // REQ: ARC-007（界面要的筛选与统计改的是统一的命令定义，CLI 同样得到；ADR-0043 D136）
+    #[test]
+    fn arc_007_doc_list_filters_by_parse_state_and_project_stats_counts_them() {
+        let env = Env::new();
+        let engine = env.engine();
+        let docs = [
+            import(&env, &engine, "甲.txt", "甲的正文"),
+            import(&env, &engine, "乙.txt", "乙的正文"),
+            import(&env, &engine, "丙.txt", "丙的正文"),
+        ];
+        // 认领两个：一个失败、一个暂不支持；剩下的仍在队列里（pending）。
+        let first = claim(&engine);
+        settle(&engine, &first, &failed_outcome(Reason::ParseError), None);
+        let second = claim(&engine);
+        settle(&engine, &second, &unsupported_outcome(), None);
+        let failed = first.subject_id.clone();
+        let unsupported = second.subject_id.clone();
+        let pending: Vec<&String> = docs
+            .iter()
+            .filter(|doc| **doc != failed && **doc != unsupported)
+            .collect();
+        assert_eq!(pending.len(), 1);
+
+        let ids = |list: &DocumentList| -> Vec<String> {
+            list.documents
+                .iter()
+                .map(|document| document.document_id.clone())
+                .collect()
+        };
+        let list: DocumentList = ok(&engine, "doc.list", json!({ "status": ["failed"] }));
+        assert_eq!(ids(&list), vec![failed.clone()]);
+        assert_eq!(list.page.total, 1);
+        assert_eq!(
+            list.documents[0].parse_status.as_deref(),
+            Some(codes::doc_parse::FAILED)
+        );
+        let list: DocumentList = ok(
+            &engine,
+            "doc.list",
+            json!({ "status": ["failed", "unsupported"], "limit": 1, "offset": 1 }),
+        );
+        assert_eq!(list.page.total, 2, "总数是过滤后的数");
+        assert_eq!(list.documents.len(), 1, "过滤之后再分页");
+        let list: DocumentList = ok(&engine, "doc.list", json!({ "status": ["pending"] }));
+        assert_eq!(ids(&list), vec![(*pending[0]).clone()]);
+        let list: DocumentList = ok(&engine, "doc.list", json!({ "status": ["none"] }));
+        assert_eq!(list.page.total, 0, "导入时都入了队");
+        // 与别的筛选取交集：失败的那份的名字。
+        let name = list_name(&engine, &failed);
+        let list: DocumentList = ok(
+            &engine,
+            "doc.list",
+            json!({ "status": ["failed", "pending"], "name": name }),
+        );
+        assert_eq!(ids(&list), vec![failed.clone()]);
+
+        let stats: clairmap_contracts::project::ProjectStats =
+            ok(&engine, "project.stats", json!({}));
+        assert_eq!((stats.documents, stats.files, stats.notes), (3, 3, 0));
+        assert_eq!(stats.batches, 3);
+        let count = |state: &str| {
+            stats
+                .parse
+                .iter()
+                .find(|entry| entry.state == state)
+                .map(|entry| entry.count)
+        };
+        assert_eq!(count("failed"), Some(1));
+        assert_eq!(count("unsupported"), Some(1));
+        assert_eq!(count("pending"), Some(1));
+        assert_eq!(count("parsed"), Some(0), "数为 0 的也列出");
+        assert_eq!(count("none"), Some(0));
+        assert_eq!(stats.attention.parse_failed, 1);
+        assert_eq!(
+            (stats.attention.awaiting_password, stats.attention.held),
+            (0, 0)
+        );
+    }
+
+    /// 一份文档的首次文件名。
+    fn list_name(engine: &Engine, document: &str) -> String {
+        let detail: DocumentDetail = ok(engine, "doc.show", json!({ "document": document }));
+        detail.document.first_file_name.expect("有文件名")
     }
 }
 
