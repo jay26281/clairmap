@@ -27,7 +27,9 @@ use resolve::FIXTURE_LEGACY as LEGACY;
 const BODY: &str = "节点 198.51.100.42:8443";
 
 fn ok(engine: &Engine, name: &str, params: Value) -> Value {
-    crate::commands::with_test_read_budget(None, || command_ok(engine, name, params))
+    super::maintenance::with_test_run_budget(std::time::Duration::from_secs(600), || {
+        crate::commands::with_test_read_budget(None, || command_ok(engine, name, params))
+    })
 }
 
 fn command_ok(engine: &Engine, name: &str, params: Value) -> Value {

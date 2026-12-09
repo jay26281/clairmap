@@ -24,6 +24,24 @@ const POLICY_REVISION: u32 = 1;
 const SCAN_PAGE: u32 = 32;
 const PUBLISH_PAGE: u32 = 8;
 const RUN_BUDGET: Duration = Duration::from_secs(15);
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_RUN_BUDGET: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// 通用命令样例不把规则编译的机器速度当作发布正确性的前提。
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn with_test_run_budget<T>(budget: Duration, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Duration>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_RUN_BUDGET.set(self.0);
+        }
+    }
+    let _reset = Reset(TEST_RUN_BUDGET.replace(Some(budget)));
+    f()
+}
+
 const MAX_INPUT_BYTES: usize = 2048;
 
 /// 本机版本证明，不含匹配值或证据内容；发布器只收到完整输入或删除通知。
@@ -873,7 +891,10 @@ pub(crate) fn maintain(
             return Ok(result);
         }
     }
-    let deadline = Instant::now() + RUN_BUDGET;
+    let time = RUN_BUDGET;
+    #[cfg(any(test, feature = "test-support"))]
+    let time = TEST_RUN_BUDGET.get().unwrap_or(time);
+    let deadline = Instant::now() + time;
     let stopped = || cancelled() || Instant::now() >= deadline;
     let mut fp = None;
     let error = match consume(

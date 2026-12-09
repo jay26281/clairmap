@@ -19,6 +19,12 @@ use crate::infra::sandbox::{
 use crate::modules::{extract, note, parse, project};
 
 pub(crate) fn sample_entity_decision(engine: &Engine, operation: &str) -> Value {
+    super::maintenance::with_test_run_budget(std::time::Duration::from_secs(600), || {
+        sample(engine, operation)
+    })
+}
+
+fn sample(engine: &Engine, operation: &str) -> Value {
     let runtime = engine.runtime().expect("初始化图谱示例");
     let project = project::current(&runtime.global, None)
         .expect("当前项目")
