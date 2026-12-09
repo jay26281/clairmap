@@ -1,5 +1,8 @@
 //! 需求文档校验（ARC-003、ARC-004）：编号、验收方式标记、交叉引用、决策引用、统计表、ADR 覆盖，
 //! 以及验收记录（docs/acceptance/）的行是否写对（结果只能是 通过 / 不通过 / 待验收，编号要在需求清单里）。
+//! 决策编号、ADR 编号与需求清单版本号的查重在子模块 `numbering` 里。
+
+mod numbering;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -109,6 +112,8 @@ pub fn run(root: &Path) -> Result<()> {
     check_decisions(&docs, &mut errors);
     check_stats(&docs, &all, &mut errors);
     check_adr_coverage(root, &docs, &mut errors)?;
+    // 两条线各取了同一个号，文本上往往不冲突，合并之后靠这里发现
+    let next = numbering::check(root, &docs, &mut errors)?;
     // 验收记录（docs/acceptance/）：结果写成三种取值之外的、编号不在需求清单里的行，会让待验收的行悄悄失效（ARC-004）
     errors.extend(crate::trace::record_errors(root, &all)?);
     errors.sort();
@@ -130,6 +135,8 @@ pub fn run(root: &Path) -> Result<()> {
         .map(|(phase, count)| format!("{phase} {count} 条"))
         .collect();
     println!("按最早阶段：{}", summary.join("、"));
+    // 取号的人照着用：正式编号只在只改文档的设计 PR 里取，取号前先取回最新的 main
+    println!("下一个可用的编号：{next}");
 
     if errors.is_empty() {
         println!("需求文档检查通过");
