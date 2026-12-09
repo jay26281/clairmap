@@ -103,6 +103,7 @@ struct Mutable {
 struct Existing {
     mutable: Mutable,
     deleted: bool,
+    raw: Option<String>,
 }
 
 /// 置信度写库前的规整：夹在 [0, 1]，NaN 按 0（引擎保证范围；这里只是不让一条坏值让整个写事务回滚）。
@@ -137,13 +138,42 @@ pub(crate) fn write_mentions(
     document_id: &str,
     candidates: &[CandidateMention],
 ) -> Result<MentionDelta, SqlError> {
+    write_mention_partition(
+        tx,
+        document_id,
+        clairmap_rules::ENGINE_ID,
+        &clairmap_rules::ENGINE_VERSION.to_string(),
+        None,
+        candidates,
+    )
+}
+
+/// 一次替换只拥有同一抽取器版本及固定任务分区的提及。规则引擎没有任务分区。
+pub(crate) fn write_mention_partition(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+    extractor: &str,
+    version: &str,
+    partition: Option<&str>,
+    candidates: &[CandidateMention],
+) -> Result<MentionDelta, SqlError> {
     let mut delta = MentionDelta::default();
     let mut existing: HashMap<String, Existing> = tx
         .query_all(
             "SELECT mention_id, normalized, canon_v, rule, pack_version, confidence, \
-             attributes, example, partial, unbound, parent_id, deleted \
-             FROM ext_mention WHERE document_id = ?1",
-            &[Param::from(document_id)],
+             attributes, example, partial, unbound, parent_id, deleted, \
+             CASE WHEN ?4 IS NOT NULL THEN raw END \
+             FROM ext_mention WHERE document_id = ?1 AND extractor_id = ?2 \
+             AND (?4 IS NULL OR (extractor_version = ?3 AND EXISTS ( \
+               SELECT 1 FROM json_each(ext_mention.attributes) a \
+               WHERE json_extract(a.value, '$.name') = 'source_partition' \
+                 AND json_extract(a.value, '$.value') = ?4)))",
+            &[
+                Param::from(document_id),
+                Param::from(extractor),
+                Param::from(version),
+                Param::from(partition),
+            ],
             |row| {
                 Ok((
                     row.get_text(0)?,
@@ -161,6 +191,7 @@ pub(crate) fn write_mentions(
                             parent_id: row.get_opt_text(10)?,
                         },
                         deleted: row.get_i64(11)? != 0,
+                        raw: row.get_opt_text(12)?,
                     },
                 ))
             },
@@ -205,8 +236,8 @@ pub(crate) fn write_mentions(
                         Param::from(candidate.raw.as_str()),
                         Param::from(mutable.normalized.as_deref()),
                         Param::from(mutable.canon_v),
-                        Param::from(clairmap_rules::ENGINE_ID),
-                        Param::from(clairmap_rules::ENGINE_VERSION.to_string().as_str()),
+                        Param::from(extractor),
+                        Param::from(version),
                         Param::from(mutable.rule.as_deref()),
                         Param::from(mutable.pack_version.as_deref()),
                         Param::from(mutable.confidence),
@@ -225,8 +256,13 @@ pub(crate) fn write_mentions(
                     Existing {
                         mutable,
                         deleted: false,
+                        raw: partition.map(|_| candidate.raw.clone()),
                     },
                 );
+            }
+            // 同一 ID 的原文不可变。拒绝整次替换，不能让新元数据指向旧字节。
+            Some(row) if row.raw.as_ref().is_some_and(|raw| raw != &candidate.raw) => {
+                return Err(SqlError::row_shape(12));
             }
             Some(row) if row.deleted || row.mutable != mutable => {
                 delta.revived += u64::from(row.deleted);
@@ -254,6 +290,7 @@ pub(crate) fn write_mentions(
                     Existing {
                         mutable,
                         deleted: false,
+                        raw: partition.map(|_| candidate.raw.clone()),
                     },
                 );
             }
