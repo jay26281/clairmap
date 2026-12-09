@@ -95,6 +95,7 @@ pub(crate) fn active_ruleset(
 #[derive(Clone, Copy, Default)]
 pub(crate) struct RulesetOptions {
     pub(crate) model_dictionary: bool,
+    /// 由命令层在内部准入后明确指定。默认 L0，保持未接模型时的既有指纹。
     pub(crate) relax_level: RelaxLevel,
 }
 
@@ -480,6 +481,37 @@ rules = []
             clairmap_rules::ENGINE_VERSION.to_string()
         );
         assert!(OFFICIAL_RULE_KEYS.is_empty(), "M1 没有官方公钥");
+    }
+
+    #[test]
+    fn llm_006_default_ruleset_is_l0_and_relaxation_changes_the_fingerprint() {
+        let project = TestProject::new();
+        let fingerprint = |level| {
+            project
+                .runtime
+                .global
+                .read(|global| {
+                    Ok(active_ruleset_with_options(
+                        global,
+                        None,
+                        RulesetOptions {
+                            relax_level: level,
+                            ..Default::default()
+                        },
+                    )?
+                    .ruleset
+                    .fingerprint())
+                })
+                .expect("装配指定级别")
+        };
+        let default_fp = assemble(&project).ruleset.fingerprint();
+        // 规则引擎的黄金字节固定 L0 算法；这里核对核心的默认装配没有切换级别。
+        assert_eq!(default_fp, fingerprint(RelaxLevel::L0));
+        let l1 = fingerprint(RelaxLevel::L1);
+        let l2 = fingerprint(RelaxLevel::L2);
+        assert_ne!(default_fp, l1);
+        assert_ne!(default_fp, l2);
+        assert_ne!(l1, l2);
     }
 
     /// 导入的包带测试密钥的有效签名：组成里标“已签名”，`signature_state` 为 `Valid`；官方公钥表里没有这把密钥时为 `Invalid`。

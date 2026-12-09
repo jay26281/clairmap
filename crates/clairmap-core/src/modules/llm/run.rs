@@ -51,23 +51,19 @@ use super::store::global::ConfigRow;
 use super::store::project::{self as store, CandidateRow, JobRow, NewCall};
 use super::store::text;
 use super::template::{self, Chunk, Template};
+use super::template_mapping::{self, BLOCK_LIMIT, Table};
 use crate::infra::db::{AuditDetail, Db, DbError, OpHandle, OpSpec, Query, SqlError};
 use crate::infra::ids::uuid_v7;
 use crate::modules::audit::details;
 use crate::modules::extract::{
-    self, ColumnHint, ColumnSource, ExtractCommit, ModelPartition, SourceMention, SourceReplacement,
+    self, ColumnHint, ColumnSource, ExtractCommit, ModelPartition, RelaxGrouping, RelaxSnapshot,
+    RelaxVerdict, SourceMention, SourceReplacement,
 };
 use crate::modules::ingest::{self, rfc3339_hlc};
 use crate::modules::note;
 use crate::modules::parse::{self, TextBlock};
 use crate::modules::project::ProjectSession;
 
-/// 一个文档至多读这么多块。
-const BLOCK_LIMIT: u32 = 20_000;
-/// 一个文档至多处理这么多张表（表头映射）。
-const TABLE_LIMIT: usize = 20;
-/// 表头映射时每张表带的样例行数。
-const SAMPLE_ROWS: u32 = 3;
 /// 短笔记阈值的缺省值（字符）。
 pub(crate) const NOTE_MAX_CHARS: u32 = 2000;
 /// `--notes` 与 `--all` 一次至多选这么多文档。
@@ -188,79 +184,6 @@ impl Document {
             .map(|block| (block.block_id.clone(), block.text.clone()))
             .collect()
     }
-
-    /// 表格：每张表的表头各列（块 ID，文字）与样例行（每行各列的文字）。
-    fn tables(&self) -> Vec<Table> {
-        let mut tables = Vec::new();
-        for table in self
-            .blocks
-            .iter()
-            .filter(|block| matches!(block.kind, BlockKind::Table { .. }))
-        {
-            let mut header = Vec::new();
-            let mut valid = true;
-            let mut samples: Vec<(u32, u32, String)> = Vec::new();
-            for cell in self
-                .blocks
-                .iter()
-                .filter(|block| block.parent_seq == Some(table.seq))
-            {
-                if let BlockKind::TableCell {
-                    row,
-                    column,
-                    row_span,
-                    col_span,
-                } = cell.kind
-                {
-                    if row_span != 1 || col_span != 1 {
-                        valid = false;
-                        break;
-                    }
-                    if row == 0 {
-                        header.push((column, cell.block_id.clone(), cell.text.trim().to_string()));
-                    } else if row <= SAMPLE_ROWS {
-                        samples.push((row, column, cell.text.trim().to_string()));
-                    }
-                }
-            }
-            if !valid || header.is_empty() || header.len() > 1000 {
-                continue;
-            }
-            header.sort_by_key(|(column, _, _)| *column);
-            tables.push(Table { header, samples });
-            if tables.len() >= TABLE_LIMIT {
-                break;
-            }
-        }
-        tables
-    }
-}
-
-struct Table {
-    header: Vec<(u32, String, String)>,
-    samples: Vec<(u32, u32, String)>,
-}
-
-impl Table {
-    /// 表头映射的输入：每列一行“列号. 表头 | 样例1；样例2”。
-    fn user_message(&self) -> String {
-        let mut lines = Vec::new();
-        for (index, (physical, _, header)) in self.header.iter().enumerate() {
-            let samples: Vec<&str> = self
-                .samples
-                .iter()
-                .filter(|(_, column, text)| *column == *physical && !text.is_empty())
-                .map(|(_, _, text)| text.as_str())
-                .collect();
-            let header: String = header.chars().take(80).collect();
-            let samples: Vec<String> = samples
-                .iter()
-                .map(|text| text.chars().take(60).collect())
-                .collect();
-            lines.push(format!("{index}. {header} | {}", samples.join("；")));
-        }
-        template::wrap_data(&lines.join("\n"))
-    }
 }
 
 fn load_document(view: &Query<'_>, document_id: &str) -> Result<Option<Document>, SqlError> {
@@ -314,17 +237,25 @@ fn plan(
                 })
                 .collect()
         }
-        LlmTask::HeaderMap => document
-            .tables()
+        LlmTask::HeaderMap => template_mapping::tables(&document.blocks)
             .into_iter()
-            .map(|table| Work {
-                user: table.user_message(),
-                chunk: None,
-                header: Some(table),
-                judged: Vec::new(),
-                generation: document.generation,
+            .map(|mut table| {
+                if !eval && document.complete {
+                    table.load_reuse(view)?;
+                }
+                Ok(Work {
+                    user: if table.reused.is_some() {
+                        String::new()
+                    } else {
+                        table.user_message()
+                    },
+                    chunk: None,
+                    header: Some(table),
+                    judged: Vec::new(),
+                    generation: document.generation,
+                })
             })
-            .collect(),
+            .collect::<Result<Vec<_>, SqlError>>()?,
         LlmTask::NoteExtract | LlmTask::BlockExtract => {
             let chunks = match (task, eval) {
                 (LlmTask::BlockExtract, false) => {
@@ -403,6 +334,79 @@ fn hit_judge_works(
             }
         })
         .collect())
+}
+
+/// 与保存和发布分开。改变样例格式只改这里，不让判断协议获知任何本地关联 ID。
+fn plan_relaxed(
+    view: &Query<'_>,
+    task: LlmTask,
+    document: &Document,
+    config: &ConfigRow,
+    admitted: bool,
+) -> Result<Option<(RelaxSnapshot, Vec<Work>)>, SqlError> {
+    if !admitted || task != LlmTask::HitJudge || !document.complete {
+        return Ok(None);
+    }
+    let Some((max, policy)) = route::relaxation(config.tier, config.resource_level) else {
+        return Ok(None);
+    };
+    let Some((snapshot, rows)) =
+        extract::relaxed_samples(view, &document.id, document.generation, max)?
+    else {
+        return Ok(None);
+    };
+    let blocks: HashMap<_, _> = document
+        .blocks
+        .iter()
+        .map(|block| (block.block_id.as_str(), block))
+        .collect();
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for row in rows {
+        let Some(block) = blocks.get(row.block.as_str()) else {
+            return Err(SqlError::row_shape(1));
+        };
+        let individual = policy == RelaxGrouping::Individual
+            || (policy == RelaxGrouping::SecretsIndividual && row.kind.is_secret());
+        let (class, key) = match block.kind {
+            BlockKind::TableCell { column, .. } if block.parent_seq.is_some() => (
+                "table_column",
+                format!("{}:{column}", block.parent_seq.unwrap_or_default()),
+            ),
+            BlockKind::KeyValue { ref key } => ("structured_key", key.clone()),
+            _ => ("single", row.id.clone()),
+        };
+        let unique = individual.then(|| row.id.clone());
+        groups
+            .entry((
+                row.rule,
+                template::entity_name(row.kind),
+                class,
+                key,
+                unique,
+            ))
+            .or_default()
+            .push((row.id, row.shape));
+    }
+    let works = groups
+        .into_iter()
+        .map(|((_, kind, class, _, _), members)| {
+            let samples = BTreeSet::from([0, members.len() / 2, members.len() - 1])
+                .into_iter()
+                .map(|i| members[i].1.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            Work {
+                user: template::wrap_data(&format!(
+                    "类型：{kind}\n结构：{class}\n样例形状：\n{samples}"
+                )),
+                chunk: None,
+                header: None,
+                judged: members.into_iter().map(|(id, _)| id).collect(),
+                generation: document.generation,
+            }
+        })
+        .collect();
+    Ok(Some((snapshot, works)))
 }
 
 fn estimate(works: &[Work]) -> u64 {
@@ -539,10 +543,11 @@ fn bulk_documents(session: &ProjectSession) -> Result<Vec<String>, LlmError> {
 }
 
 /// 入队（见模块说明）。`configs` 是现在的模型配置。
-pub(crate) fn enqueue(
+fn enqueue(
     session: &ProjectSession,
     configs: &[ConfigRow],
     params: &LlmRunParams,
+    relaxation_admitted: bool,
 ) -> Result<Enqueued, LlmError> {
     let selected = [params.document.is_some(), params.notes, params.all]
         .iter()
@@ -696,6 +701,11 @@ pub(crate) fn enqueue(
                         {
                             return Ok(false);
                         }
+                        if plan_relaxed(view, task, &document, config, relaxation_admitted)?
+                            .is_some_and(|(_, works)| !works.is_empty())
+                        {
+                            return Ok(false);
+                        }
                         store::completed_for_generation(view, &done.job_id, document.generation)
                     })
                     .map_err(db_error)?
@@ -713,13 +723,19 @@ pub(crate) fn enqueue(
             let works = session
                 .db
                 .read(|view| {
-                    plan(
+                    let mut works = plan(
                         view,
                         task,
                         &document,
                         profile,
                         params.relation_eval || params.compact_eval,
-                    )
+                    )?;
+                    if let Some((_, relaxed)) =
+                        plan_relaxed(view, task, &document, config, relaxation_admitted)?
+                    {
+                        works.extend(relaxed);
+                    }
+                    Ok(works)
                 })
                 .map_err(db_error)?;
             if works.is_empty() {
@@ -805,6 +821,7 @@ pub(crate) struct Models<'a> {
     pub(crate) global: &'a Db,
     pub(crate) configs: Vec<ConfigRow>,
     escalation: std::sync::Mutex<()>,
+    relaxation_admitted: bool,
     // 9b 接入图谱时只需在命令编排层提供回调。
     pub(crate) on_extract_commit: Option<&'a ExtractCommit<'a>>,
 }
@@ -815,9 +832,23 @@ impl<'g> Models<'g> {
         Ok(Self {
             global,
             escalation: std::sync::Mutex::new(()),
+            relaxation_admitted: super::RELAXATION_ADMITTED,
             on_extract_commit: None,
             configs: global.read(super::store::global::list).map_err(db_error)?,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn admit_relaxation_for_test(&mut self) {
+        self.relaxation_admitted = true;
+    }
+
+    pub(crate) fn relaxation_level(
+        &self,
+    ) -> Option<(clairmap_contracts::rulepack::RelaxLevel, RelaxGrouping)> {
+        let config =
+            route::choose_for_scope(&self.configs, LlmTask::HitJudge, None, None, false).ok()?;
+        route::relaxation(config.tier, config.resource_level)
     }
 
     pub(crate) fn has_project_model(&self) -> bool {
@@ -1033,21 +1064,33 @@ fn process(
             return fail(class);
         }
     };
-    let Some((document, works)) = session
+    let Some((document, works, relaxed_snapshot, relaxed_start)) = session
         .db
         .read(|view| {
             let Some(document) = load_document(view, &job.document_id)? else {
                 return Ok(None);
             };
             let profile = route::config_profile(&config);
-            let works = plan(
+            let mut works = plan(
                 view,
                 job.task,
                 &document,
                 profile,
                 job.relation_eval || job.compact_eval,
             )?;
-            Ok(Some((document, works)))
+            let relaxed_start = works.len();
+            let relaxed_snapshot = plan_relaxed(
+                view,
+                job.task,
+                &document,
+                &config,
+                models.relaxation_admitted,
+            )?
+            .map(|(snapshot, relaxed)| {
+                works.extend(relaxed);
+                snapshot
+            });
+            Ok(Some((document, works, relaxed_snapshot, relaxed_start)))
         })
         .map_err(db_error)?
     else {
@@ -1067,6 +1110,9 @@ fn process(
             i64::try_from(total).unwrap_or(i64::MAX),
             i64::try_from(estimate(&works)).unwrap_or(i64::MAX),
         )?;
+        if started && job.task == LlmTask::HeaderMap {
+            store::restart_header_job(tx, &job.job_id, document.generation)?;
+        }
         Ok(started)
     })?;
     if !started {
@@ -1112,7 +1158,9 @@ fn process(
     let mut gave_up: u64 = 0;
     let mut mentions = Vec::new();
     let mut columns = Vec::new();
+    let mut relaxed_decisions = Vec::new();
     for (index, work) in works.iter().enumerate() {
+        let relaxed = index >= relaxed_start;
         let mut advanced_in_call = false;
         // 暂停与取消在块与块之间生效。
         let (paused, current) = session
@@ -1131,116 +1179,135 @@ fn process(
             })?;
             return job_result(session, &job.job_id, models);
         }
-        let mut attempt = 1;
-        let mut invalid_count = 0;
-        let mut mode = mode;
-        let mut retries = client::RETRY_DELAYS.into_iter();
-        loop {
-            let outcome = call_chunk(
-                session, op, &config, &target, mode, &template, job, index, attempt, work, &watch,
-            )?;
-            match outcome {
-                ChunkOutcome::Done(result) => {
-                    mentions.extend(result.mentions);
-                    columns.extend(result.columns);
-                    advanced_in_call = true;
-                    break;
-                }
-                ChunkOutcome::RejectedMode => {
-                    mode = StructuredMode::StrictParse;
-                    attempt += 1;
-                }
-                ChunkOutcome::Invalid if invalid_count == 0 => {
-                    invalid_count += 1;
-                    attempt += 1;
-                }
-                ChunkOutcome::Fatal("transient") => {
-                    if index == 0 && attempt == 1 {
-                        progress(Progress {
-                            done: 0,
-                            total,
-                            remaining_secs: None,
-                            warming_up: true,
-                        });
-                    }
-                    if let Some(delay) = retries.next() {
-                        if client::wait_retry(delay, &|| watch.check()) {
-                            attempt += 1;
-                            continue;
+        if let Some((table, reused)) = work
+            .header
+            .as_ref()
+            .and_then(|table| table.reused.as_deref().map(|items| (table, items)))
+        {
+            let Some(mapped) = reuse_header(session, job, index, table, reused)? else {
+                end = Some((store::CANCELLED, None));
+                break;
+            };
+            columns.extend(mapped);
+            advanced_in_call = true;
+        } else {
+            let mut attempt = 1;
+            let mut invalid_count = 0;
+            let mut mode = mode;
+            let mut retries = client::RETRY_DELAYS.into_iter();
+            loop {
+                let outcome = call_chunk(
+                    session, op, &config, &target, mode, &template, job, index, attempt, work,
+                    &watch, relaxed,
+                )?;
+                match outcome {
+                    ChunkOutcome::Done(result) => {
+                        mentions.extend(result.mentions);
+                        columns.extend(result.columns);
+                        if let Some(verdict) = result.relax_verdict {
+                            relaxed_decisions
+                                .extend(work.judged.iter().cloned().map(|id| (id, verdict)));
                         }
-                        end = Some((store::CANCELLED, None));
-                    } else {
-                        end = Some((store::FAILED, Some("transient")));
+                        advanced_in_call = true;
+                        break;
                     }
-                    break;
-                }
-                ChunkOutcome::Invalid => {
-                    if let Some(higher) = higher {
-                        let guard = models
-                            .escalation
-                            .lock()
-                            .map_err(|_| LlmError::Unavailable("升档调用已中断".into()))?;
-                        if watch.check() {
-                            end = Some((store::CANCELLED, None));
-                            break;
+                    ChunkOutcome::RejectedMode => {
+                        mode = StructuredMode::StrictParse;
+                        attempt += 1;
+                    }
+                    ChunkOutcome::Invalid if invalid_count == 0 => {
+                        invalid_count += 1;
+                        attempt += 1;
+                    }
+                    ChunkOutcome::Fatal("transient") => {
+                        if index == 0 && attempt == 1 {
+                            progress(Progress {
+                                done: 0,
+                                total,
+                                remaining_secs: None,
+                                warming_up: true,
+                            });
                         }
-                        let endpoint = config::endpoint(higher)?;
-                        let key = models.key(higher)?;
-                        let target = Target {
-                            protocol: higher.protocol,
-                            endpoint: &endpoint,
-                            model: &higher.model,
-                            kind: higher.kind,
-                            kind_declared: higher.kind_declared,
-                            thinking: higher.thinking.unwrap_or(protocol::Thinking::Omit),
-                            api_key: key.as_ref(),
-                        };
-                        let higher_template =
-                            super::template::template(job.task, &route::config_profile(higher));
-                        let mode = higher
-                            .structured
-                            .unwrap_or_else(|| protocol::preferred_mode(higher.protocol));
-                        let outcome = call_chunk(
-                            session,
-                            op,
-                            higher,
-                            &target,
-                            mode,
-                            &higher_template,
-                            job,
-                            index,
-                            attempt + 1,
-                            work,
-                            &watch,
-                        )?;
-                        drop(guard);
-                        match outcome {
-                            ChunkOutcome::Done(result) => {
-                                mentions.extend(result.mentions);
-                                columns.extend(result.columns);
-                                advanced_in_call = true;
-                                break;
+                        if let Some(delay) = retries.next() {
+                            if client::wait_retry(delay, &|| watch.check()) {
+                                attempt += 1;
+                                continue;
                             }
-                            ChunkOutcome::Fatal("cancelled") => {
+                            end = Some((store::CANCELLED, None));
+                        } else {
+                            end = Some((store::FAILED, Some("transient")));
+                        }
+                        break;
+                    }
+                    ChunkOutcome::Invalid => {
+                        if let Some(higher) = higher.filter(|_| !relaxed) {
+                            let guard = models
+                                .escalation
+                                .lock()
+                                .map_err(|_| LlmError::Unavailable("升档调用已中断".into()))?;
+                            if watch.check() {
                                 end = Some((store::CANCELLED, None));
                                 break;
                             }
-                            _ => {}
+                            let endpoint = config::endpoint(higher)?;
+                            let key = models.key(higher)?;
+                            let target = Target {
+                                protocol: higher.protocol,
+                                endpoint: &endpoint,
+                                model: &higher.model,
+                                kind: higher.kind,
+                                kind_declared: higher.kind_declared,
+                                thinking: higher.thinking.unwrap_or(protocol::Thinking::Omit),
+                                api_key: key.as_ref(),
+                            };
+                            let higher_template =
+                                super::template::template(job.task, &route::config_profile(higher));
+                            let mode = higher
+                                .structured
+                                .unwrap_or_else(|| protocol::preferred_mode(higher.protocol));
+                            let outcome = call_chunk(
+                                session,
+                                op,
+                                higher,
+                                &target,
+                                mode,
+                                &higher_template,
+                                job,
+                                index,
+                                attempt + 1,
+                                work,
+                                &watch,
+                                false,
+                            )?;
+                            drop(guard);
+                            match outcome {
+                                ChunkOutcome::Done(result) => {
+                                    mentions.extend(result.mentions);
+                                    columns.extend(result.columns);
+                                    advanced_in_call = true;
+                                    break;
+                                }
+                                ChunkOutcome::Fatal("cancelled") => {
+                                    end = Some((store::CANCELLED, None));
+                                    break;
+                                }
+                                _ => {}
+                            }
                         }
+                        gave_up += 1;
+                        break;
                     }
-                    gave_up += 1;
-                    break;
-                }
-                ChunkOutcome::Fatal(class) => {
-                    end = Some((
-                        if class == "cancelled" {
-                            store::CANCELLED
-                        } else {
-                            store::FAILED
-                        },
-                        Some(class),
-                    ));
-                    break;
+                    ChunkOutcome::Fatal(class) => {
+                        end = Some((
+                            if class == "cancelled" {
+                                store::CANCELLED
+                            } else {
+                                store::FAILED
+                            },
+                            Some(class),
+                        ));
+                        break;
+                    }
                 }
             }
         }
@@ -1303,7 +1370,7 @@ fn process(
             label: column.label,
         })
         .collect();
-    op.write(|tx| -> Result<(), LlmError> {
+    let finish = |tx: &mut crate::infra::db::Tx<'_>| -> Result<(), LlmError> {
         let mut state = state;
         let mut class = class;
         // 非完整结果不能退役已有提及。评测、错分区任务与非实体任务仍只保存候选。
@@ -1333,6 +1400,42 @@ fn process(
             state = store::FAILED;
             class = Some("stale_ir");
         }
+        if publish
+            && !relaxed_decisions.is_empty()
+            && let Some(snapshot) = relaxed_snapshot.as_ref()
+        {
+            let running = store::job(&tx.query_view(), &job.job_id)?
+                .is_some_and(|job| job.state == store::RUNNING);
+            let applied = running
+                && extract::apply_relaxed_judgements(
+                    tx,
+                    &job.document_id,
+                    snapshot,
+                    &job.job_id,
+                    &relaxed_decisions,
+                    models.on_extract_commit,
+                )?;
+            let count = |want| {
+                relaxed_decisions
+                    .iter()
+                    .filter(|(_, verdict)| *verdict == want)
+                    .count() as u64
+            };
+            let detail = relaxed_judgement_detail(job)
+                .label("state", if applied { "applied" } else { "skipped" });
+            tx.set_detail(if applied {
+                detail
+                    .count("true_count", count(RelaxVerdict::True))
+                    .count("false_count", count(RelaxVerdict::False))
+                    .count("uncertain_count", count(RelaxVerdict::Uncertain))
+            } else {
+                detail
+            });
+            if running && !applied {
+                state = store::FAILED;
+                class = Some("stale_extract");
+            }
+        }
         store::end_job(
             tx,
             &job.job_id,
@@ -1340,8 +1443,26 @@ fn process(
             class.filter(|_| state == store::FAILED),
         )?;
         Ok(())
-    })?;
+    };
+    if publish && !relaxed_decisions.is_empty() && relaxed_snapshot.is_some() {
+        // 长操作的中间写不追加事件；判真发布因此单独用带审计的写事务。
+        session.db.write(
+            OpSpec::new(AuditAction::LlmQueueChange, session.via)
+                .target(session.id.clone())
+                .detail(relaxed_judgement_detail(job)),
+            finish,
+        )?;
+    } else {
+        op.write(finish)?;
+    }
     job_result(session, &job.job_id, models)
+}
+
+fn relaxed_judgement_detail(job: &JobRow) -> AuditDetail {
+    AuditDetail::new()
+        .label("op", "relaxed_judgement")
+        .id("document_id", &job.document_id)
+        .id("job_id", &job.job_id)
 }
 
 /// 只从已校验输出收集坐标和实际调用的来源，不保留模型给的值作为提及原文。
@@ -1398,6 +1519,7 @@ fn to_source_mentions(document: &Document, mentions: &[ChunkMention]) -> Vec<Sou
 struct MappedColumn {
     header_id: String,
     label: String,
+    template: &'static str,
     template_version: u32,
     model: String,
     tier: String,
@@ -1446,7 +1568,7 @@ fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceM
                     header_id: mapping.header_id.clone(),
                     label: mapping.label.clone(),
                 }),
-                template: "header_map".into(),
+                template: mapping.template.into(),
                 template_version: mapping.template_version,
                 model: mapping.model.clone(),
                 tier: mapping.tier.clone(),
@@ -1455,10 +1577,87 @@ fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceM
         .collect()
 }
 
+/// 本地复用只记队列审计（不伪造网络调用）；候选与进度放在同一事务。
+fn reuse_header(
+    session: &ProjectSession,
+    job: &JobRow,
+    index: usize,
+    table: &Table,
+    items: &[Grounded],
+) -> Result<Option<Vec<MappedColumn>>, LlmError> {
+    let mut columns = Vec::new();
+    let mut rows = Vec::new();
+    for item in items {
+        if item.accepted()
+            && let Ok(h) = table.check_candidate(&item.value, item.block_id.as_deref(), &item.label)
+        {
+            columns.push(MappedColumn {
+                header_id: h.block_id.clone(),
+                label: item.label.clone(),
+                template: "header_template",
+                template_version: 1,
+                model: String::new(),
+                tier: String::new(),
+            });
+        }
+        rows.push(CandidateRow {
+            candidate_id: uuid_v7().map_err(|_| LlmError::Db("无法生成列候选 ID".into()))?,
+            job_id: job.job_id.clone(),
+            call_id: String::new(),
+            document_id: job.document_id.clone(),
+            task: job.task,
+            kind: item.kind.to_string(),
+            label: item.label.clone(),
+            value: item.value.clone(),
+            block_id: item.block_id.clone(),
+            offset: item.offset.map(i64::from),
+            length: item.length.map(i64::from),
+            evidence: item.evidence.clone(),
+            from_text: None,
+            to_text: None,
+            state: if item.accepted() {
+                "accepted"
+            } else {
+                "rejected"
+            }
+            .into(),
+            reason: item.reason.map(str::to_string),
+            config_name: String::new(),
+            model: String::new(),
+            template: "header_template@1".into(),
+        });
+    }
+    let spec = OpSpec::new(AuditAction::LlmQueueChange, session.via)
+        .target(session.id.clone())
+        .detail(
+            AuditDetail::new()
+                .label("op", "header_template_reuse")
+                .id("job_id", &job.job_id)
+                .count("chunk", index as u64)
+                .count("accepted", columns.len() as u64)
+                .count("rejected", (rows.len() - columns.len()) as u64),
+        );
+    Ok(session.db.write(spec, |tx| -> Result<_, LlmError> {
+        if !store::job(&tx.query_view(), &job.job_id)?.is_some_and(|j| j.state == store::RUNNING) {
+            return Ok(None);
+        }
+        for row in &rows {
+            store::insert_candidate(tx, row)?;
+        }
+        store::advance_job(
+            tx,
+            &job.job_id,
+            i64::try_from(index + 1).unwrap_or(i64::MAX),
+        )?;
+        Ok(Some(columns))
+    })?)
+}
+
 #[derive(Default)]
 struct ChunkResult {
     mentions: Vec<ChunkMention>,
     columns: Vec<MappedColumn>,
+    relax_verdict: Option<RelaxVerdict>,
 }
 
 enum ChunkOutcome {
@@ -1482,6 +1681,7 @@ fn call_chunk(
     attempt: i64,
     work: &Work,
     watch: &CancelWatch<'_>,
+    relaxed: bool,
 ) -> Result<ChunkOutcome, LlmError> {
     let call_id = uuid_v7().map_err(|error| LlmError::Db(error.to_string()))?;
     let version = template.version();
@@ -1624,15 +1824,11 @@ fn call_chunk(
                 Some(value) => match job.task {
                     LlmTask::Classify => ground::classification(value),
                     LlmTask::HitJudge => Vec::new(),
-                    LlmTask::HeaderMap => {
-                        let header: Vec<_> = work
-                            .header
-                            .iter()
-                            .flat_map(|table| &table.header)
-                            .map(|(_, id, text)| (id.clone(), text.clone()))
-                            .collect();
-                        ground::header_map(&header, value)
-                    }
+                    LlmTask::HeaderMap => work
+                        .header
+                        .as_ref()
+                        .map(|table| table.ground(value))
+                        .unwrap_or_default(),
                     LlmTask::NoteExtract | LlmTask::BlockExtract => {
                         let blocks = work
                             .chunk
@@ -1662,35 +1858,27 @@ fn call_chunk(
             let template_name = version
                 .split_once('@')
                 .map_or(version.as_str(), |(name, _)| name);
-            for item in grounded {
+            for mut item in grounded {
                 if item.kind == "column"
                     && item.accepted()
                     && let Some(table) = &work.header
-                    && let Some((physical, id, _)) = item
-                        .value
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|i| table.header.get(i))
                 {
-                    let mut samples = table
-                        .samples
-                        .iter()
-                        .filter(|(_, col, text)| *col == *physical && !text.is_empty())
-                        .peekable();
-                    if samples.peek().is_some()
-                        && samples
-                            .all(|(_, _, value)| extract::column_value_fits(&item.label, value))
+                    match table.check_candidate(&item.value, item.block_id.as_deref(), &item.label)
                     {
-                        result.columns.push(MappedColumn {
-                            header_id: id.clone(),
+                        Ok(h) => result.columns.push(MappedColumn {
+                            header_id: h.block_id.clone(),
                             label: item.label.clone(),
+                            template: "header_map",
                             template_version: template.revision,
                             model: config.model.clone(),
                             tier: tier.clone(),
-                        });
+                        }),
+                        Err(reason) if !job.relation_eval && !job.compact_eval => {
+                            item.reason = Some(reason);
+                        }
+                        Err(_) => {}
                     }
                 }
-                let mut item = item;
                 if let (Some(chunk), Some(offset)) = (&work.chunk, &mut item.offset) {
                     *offset = offset.saturating_add(chunk.start);
                 }
@@ -1744,12 +1932,20 @@ fn call_chunk(
             if job.task == LlmTask::HitJudge
                 && let Some(verdict) = value.as_ref().and_then(|v| v["j"].as_str())
             {
+                if relaxed {
+                    result.relax_verdict = Some(match verdict {
+                        "t" => RelaxVerdict::True,
+                        "f" => RelaxVerdict::False,
+                        _ => RelaxVerdict::Uncertain,
+                    });
+                }
                 let label = match verdict {
                     "t" => "true",
                     "f" => "false",
                     _ => "uncertain",
                 };
-                for id in &work.judged {
+                // 放宽候选的结果仅在抽取模块的终态事务中发布，不借用 L0 的排序提示表。
+                for id in work.judged.iter().filter(|_| !relaxed) {
                     rows.push(CandidateRow {
                         candidate_id: uuid_v7()
                             .map_err(|_| LlmError::Db("无法生成判断记录 ID".into()))?,
@@ -1977,7 +2173,7 @@ pub(crate) fn run(
             "--budget 只与 --all 一起消费队列，不能与 --enqueue-only 同用".into(),
         ));
     }
-    let enqueued = enqueue(session, &models.configs, params)?;
+    let enqueued = enqueue(session, &models.configs, params, models.relaxation_admitted)?;
     let paused = session.db.read(store::paused).map_err(db_error)?;
     let mut results = Vec::new();
     let mut busy = false;

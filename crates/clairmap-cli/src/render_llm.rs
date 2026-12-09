@@ -7,7 +7,7 @@ use clairmap_contracts::llm_cmd::{
     AddressClass, LlmCandidate, LlmCandidateList, LlmColumnRevokeResult, LlmConfigAddResult,
     LlmConfigChangeResult, LlmConfigDetail, LlmConfigList, LlmConfigView, LlmHardware,
     LlmJobResult, LlmJobView, LlmKind, LlmModelDictionaryChange, LlmProtocol, LlmQueueReport,
-    LlmRunReport, LlmTestReport, LlmWarning, StructuredMode, TierSource,
+    LlmRunReport, LlmTemplateSaveResult, LlmTestReport, LlmWarning, StructuredMode, TierSource,
 };
 use clairmap_core::text::safe_display;
 
@@ -17,6 +17,7 @@ use super::duration_text;
 /// 此后新增的命令登记在这里。
 pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
     ("llm.column-revoke", column_revoke),
+    ("llm.template-save", template_save),
     ("llm.dictionary-revoke", model_dictionary_change),
     ("llm.dictionary-resume", model_dictionary_change),
 ];
@@ -36,6 +37,15 @@ fn model_dictionary_change(data: &serde_json::Value) -> Option<String> {
 fn column_revoke(data: &serde_json::Value) -> Option<String> {
     let result: LlmColumnRevokeResult = serde_json::from_value(data.clone()).ok()?;
     Some(format!("已撤销 {} 条表头映射提及\n", result.retired))
+}
+
+fn template_save(data: &serde_json::Value) -> Option<String> {
+    let result: LlmTemplateSaveResult = serde_json::from_value(data.clone()).ok()?;
+    Some(if result.changed {
+        format!("已保存项目映射模板（{} 列）\n", result.columns)
+    } else {
+        format!("项目映射模板没有变化（{} 列）\n", result.columns)
+    })
 }
 
 fn kind_text(kind: LlmKind) -> &'static str {
@@ -388,7 +398,17 @@ fn candidate_line(candidate: &LlmCandidate) -> String {
                 .unwrap_or_default()
         ),
         "classification" => format!("    {}：{}", safe_display(&candidate.label), value),
-        "column" => format!("    列 {}：{}", safe_display(&candidate.label), value),
+        "column" => format!(
+            "    列 {}：{}  （候选 {}{}）",
+            safe_display(&candidate.label),
+            value,
+            safe_display(&candidate.candidate_id),
+            if candidate.template == "header_template@1" {
+                "，项目模板"
+            } else {
+                ""
+            },
+        ),
         "hit_judgement" => format!(
             "    {}：{}",
             candidate

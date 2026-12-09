@@ -19,21 +19,21 @@ use clairmap_contracts::llm_cmd::{
     LlmConfigAddParams, LlmConfigAddResult, LlmConfigChangeResult, LlmConfigDetail, LlmConfigList,
     LlmConfigListParams, LlmConfigTargetParams, LlmHardware, LlmHwParams, LlmModelDictionaryChange,
     LlmQueueCancelParams, LlmQueueControlParams, LlmQueueParams, LlmQueueReport, LlmRunParams,
-    LlmRunReport, LlmTestParams, LlmTestReport,
+    LlmRunReport, LlmTemplateSaveParams, LlmTemplateSaveResult, LlmTestParams, LlmTestReport,
 };
 use serde_json::{Value, json};
 
 use super::ingest::{read_session, write_session};
 use super::{
-    ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, ProgressEvent, Reply,
-    Scope,
+    ArgSpec, CommandError, CommandSpec, Confirmation, Effect, Example, Group, PROJECT_ARG,
+    ProgressEvent, Reply, Scope,
 };
 use crate::Engine;
 use crate::infra::db::{AuditDetail, DbError, OpSpec};
 use crate::modules::extract;
 use crate::modules::llm::config::{self, LlmError};
 use crate::modules::llm::run::{self, Models, Progress};
-use crate::modules::llm::{hw, probe};
+use crate::modules::llm::{hw, probe, template_mapping};
 
 pub(super) const GROUPS: &[Group] = &[Group {
     name: "llm",
@@ -146,6 +146,17 @@ const COLUMN_REVOKE_ARGS: &[ArgSpec] = &[
         "header",
         "表头块",
         "llm candidates 给出的该列表头块的完整 ID",
+    )
+    .required(),
+    PROJECT_ARG,
+];
+
+const TEMPLATE_SAVE_ARGS: &[ArgSpec] = &[
+    ArgSpec::positional("document", "文档", "文档 ID 或 8 位以上的前缀").required(),
+    ArgSpec::positional(
+        "candidate",
+        "列候选",
+        "llm candidates 给出的已核对列候选完整 ID",
     )
     .required(),
     PROJECT_ARG,
@@ -399,6 +410,19 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             args["header"] = json!("blk_00000000000000000000000000000000");
             args
         }),
+        CommandSpec::engine(
+            "llm.template-save",
+            "经本人确认，将指定表格已核对的表头映射保存为本项目模板",
+            |engine, params: LlmTemplateSaveParams| template_save(engine, &params).map(Reply::ok),
+        )
+        .args(TEMPLATE_SAVE_ARGS)
+        .examples(&[Example { note: "在交互终端确认保存该候选所属表格的映射", command: "clairmap llm template-save doc_0192f3c1 0192f3c1-7a2e-7b10-8c3d-5e4f60718293" }])
+        .effect(Effect::Write)
+        .scope(Scope::Project)
+        .audit(&[AuditAction::LlmQueueChange])
+        .needs_state()
+        .human_confirm(template_confirmation)
+        .sample(|engine, _| sample_template_save(engine)),
     ]
 }
 
@@ -698,6 +722,59 @@ fn llm_candidates(
         &session,
         &params.document,
         params.rejected,
+    )?)
+}
+
+fn sample_template_save(engine: &Engine) -> Value {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        let reply = engine
+            .run_command("note.add", json!({"text": "表头映射示例"}))
+            .expect("创建示例文档");
+        let document = reply.data["document_id"].as_str().expect("示例文档 ID");
+        let (_, session) =
+            write_session(engine, None, AuditAction::LlmQueueChange).expect("示例项目");
+        let candidate =
+            template_mapping::seed_confirmable_header(&session, document).expect("准备表头候选");
+        json!({"document": document, "candidate": candidate})
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        let _ = engine;
+        json!({"document": "doc_00000000", "candidate": "0192f3c1-7a2e-7b10-8c3d-5e4f60718293"})
+    }
+}
+
+fn template_confirmation(
+    engine: &Engine,
+    args: &Value,
+) -> Result<Option<Confirmation>, CommandError> {
+    let params: LlmTemplateSaveParams = serde_json::from_value(args.clone())
+        .map_err(|_| CommandError::usage("需要文档 ID 和完整的列候选 ID"))?;
+    template_mapping::validate_candidate_id(&params.candidate)?;
+    let (_, session) = read_session(engine, params.project.as_deref())?;
+    let document = run::resolve_document(&session, &params.document)?;
+    let text = template_mapping::confirmation_text(&session, &document, &params.candidate)?;
+    Ok(Some(Confirmation {
+        text,
+        params: json!({"project": session.id, "document": document, "candidate": params.candidate}),
+    }))
+}
+
+fn template_save(
+    engine: &Engine,
+    params: &LlmTemplateSaveParams,
+) -> Result<LlmTemplateSaveResult, CommandError> {
+    let (_, session) = write_session(
+        engine,
+        params.project.as_deref(),
+        AuditAction::LlmQueueChange,
+    )?;
+    let document = run::resolve_document(&session, &params.document)?;
+    Ok(template_mapping::save_confirmed(
+        &session,
+        &document,
+        &params.candidate,
     )?)
 }
 

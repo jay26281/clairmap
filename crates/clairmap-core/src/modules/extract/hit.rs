@@ -61,7 +61,7 @@ pub(crate) fn rule_hit_samples(
 }
 
 /// 只给模型粗粒度字符类别特征，不送值、上下文、原键名或资料标识符。
-fn sample_shape(raw: &str) -> String {
+pub(super) fn sample_shape(raw: &str) -> String {
     let length = match raw.chars().take(81).count() {
         0..=4 => "short",
         5..=16 => "medium",
