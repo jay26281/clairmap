@@ -1,7 +1,7 @@
 <script lang="ts">
   // 概览（gui.md 第 6.3 节）：项目头、待处理摘要、数量、解析健康、最近导入。空项目时是一个大拖放区与“导入…”“记一条”。
-  // 数量与待处理来自 project.stats（D136）；实体、发现、资料构成等到对应模块落地后按能力发现出现。
-  import type { BatchList, ProjectDetail } from "../lib/commands";
+  // 数量与待处理来自 project.stats（D136）；抽取的提及数来自 extract.status（G2）；实体、发现、资料构成等到对应模块落地后按能力发现出现。
+  import type { BatchList, ExtractStatus, ProjectDetail } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
@@ -13,16 +13,42 @@
     app,
     available,
     call,
+    entityType,
     navigate,
     openNote,
     projectArchived,
     refreshStats,
     stage,
+    startExtract,
     withProject,
   } from "../lib/state.svelte";
 
   let detail = $state<ProjectDetail | null>(null);
   let batches = $state<BatchList | null>(null);
+  let extract = $state<ExtractStatus | null>(null);
+  // extract.status 在调试构建下要几秒：这期间先放一张占位卡片（走查时卡片迟迟不出现）。
+  let extractLoading = $state(false);
+  const mentionCounts = $derived([...(extract?.mentions ?? [])].filter((entry) => entry.count > 0).sort((a, b) => b.count - a.count));
+  const extractFailed = $derived(extract?.tasks.find((task) => task.state === "failed")?.count ?? 0);
+
+  async function loadExtract(): Promise<void> {
+    if (available("extract.status")) {
+      extractLoading = true;
+      try {
+        extract = (await call<ExtractStatus>("extract.status", withProject({}))).data ?? null;
+      } finally {
+        extractLoading = false;
+      }
+    }
+  }
+
+  async function runExtract(params: object): Promise<void> {
+    const outcome = await startExtract(params);
+    if (outcome && !outcome.ok) {
+      error = outcome.error ?? null;
+    }
+    await loadExtract();
+  }
   let error = $state<{ code: string; message: string; hint?: string } | null>(null);
 
   const stats = $derived(app.stats);
@@ -41,6 +67,7 @@
     if (available("batch.list")) {
       batches = (await call<BatchList>("batch.list", withProject({ limit: 5 }))).data ?? null;
     }
+    await loadExtract();
   }
 
   async function pick(kind: "files" | "folders"): Promise<void> {
@@ -131,6 +158,44 @@
         {/each}
       </div>
     </section>
+
+    {#if extract}
+      <section class="card">
+        <div class="card-head">
+          <h2>{t("overview.extract")}</h2>
+          {#if available("rule.list")}
+            <button type="button" class="link" onclick={() => navigate({ page: "settings", section: "rules" })}>{t("overview.extract.rules")}</button>
+          {/if}
+        </div>
+        <div class="muted">{t("overview.extract.documents", { count: extract.documents_extracted })}</div>
+        {#if mentionCounts.length > 0}
+          <div class="health">
+            {#each mentionCounts as entry (entry.type)}
+              <span class="health-item"><span>{entityType(entry.type).name}</span><span>{entry.count}</span></span>
+            {/each}
+          </div>
+        {/if}
+        <div class="row">
+          {#if extract.documents_stale > 0}
+            <span class="tag warn-tag">{t("rules.stale", { count: extract.documents_stale })}</span>
+            {#if available("extract.run")}
+              <button type="button" disabled={archived || app.job !== null} onclick={() => runExtract({ stale: true })}>{t("rules.stale.run")}</button>
+            {/if}
+          {/if}
+          {#if extractFailed > 0}
+            <span class="tag state-failed">{t("rules.failed", { count: extractFailed })}</span>
+            {#if available("extract.run")}
+              <button type="button" disabled={archived || app.job !== null} onclick={() => runExtract({ retry_failed: true })}>{t("rules.failed.run")}</button>
+            {/if}
+          {/if}
+        </div>
+      </section>
+    {:else if extractLoading}
+      <section class="card">
+        <div class="card-head"><h2>{t("overview.extract")}</h2></div>
+        <div class="muted">{t("overview.extract.loading")}</div>
+      </section>
+    {/if}
 
     {#if batches && batches.batches.length > 0}
       <section class="card">

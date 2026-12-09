@@ -1,10 +1,11 @@
 <script lang="ts">
-  // 应用设置（gui.md 第 6.14 节）：显示（遮挡模式）、导入策略、沙箱、密钥、关于与自检。面板与表单页型，左侧小目录。
+  // 应用设置（gui.md 第 6.14 节）：显示（遮挡模式）、导入策略、沙箱、规则与词典、密钥、关于与自检。面板与表单页型，左侧小目录。
   // 遮挡模式在这里，不在顶栏（第 3.2 节）；长尾配置键按 config list 自动生成控件，核心加键时这里自动出现。
   import type { ConfigList, DoctorReport, KeyPathInfo, VersionInfo } from "../lib/commands";
   import ConfigField from "../lib/components/ConfigField.svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
+  import Rules from "./Rules.svelte";
   import { label, t, type MessageKey } from "../lib/i18n";
   import { untrack } from "svelte";
 
@@ -14,6 +15,7 @@
     { id: "display", title: "settings.display", prefix: "display.", requires: "config.get" },
     { id: "import", title: "settings.import", prefix: "import.", requires: "config.list" },
     { id: "sandbox", title: "settings.sandbox", prefix: "sandbox.", requires: "config.list" },
+    { id: "rules", title: "settings.rules", requires: "rule.list" },
     { id: "keys", title: "settings.keys", requires: "key.path" },
     { id: "about", title: "settings.about", requires: "version" },
   ];
@@ -144,6 +146,13 @@
             <ConfigField {entry} onchange={loadConfig} />
           {/key}
         {/each}
+      </section>
+    {/if}
+
+    {#if section === "rules"}
+      <section class="card">
+        <h2>{t("settings.rules")}</h2>
+        <Rules />
       </section>
     {/if}
 

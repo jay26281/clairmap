@@ -1,0 +1,147 @@
+// 当前打开的文档的提及（gui.md 第 6.5 节）：检视器“本文的实体”“命中的规则”与阅读器的提及叠加层共用这一份。
+//
+// 提及列表（mention.list）不带位置，叠加层要的块 ID 与区间逐条用 mention.show 取，在后台进行、有上限；
+// 取到多少画多少。遮挡模式开着时核心给的原文已是占位，叠加层按区间画，不依赖原文。
+
+import type { MentionDetail, MentionList, MentionRow } from "./commands";
+import { available, call, withProject } from "./state.svelte";
+
+/** 一份文档最多列出多少条提及（mention.list 的上限）。 */
+export const LIST_CAP = 1000;
+/** 最多为多少条提及取位置（叠加层）。 */
+export const LOCATE_CAP = 400;
+const PARALLEL = 6;
+
+export type Located = MentionDetail["mention"];
+
+/** 检视器里点中的东西：一类实体、一个值、一条规则或一处提及。阅读器高亮它在本文的全部位置。 */
+export type Focus =
+  | { kind: "type"; type: string }
+  | { kind: "value"; type: string; value: string }
+  | { kind: "rule"; rule: string }
+  | { kind: "mention"; id: string };
+
+export const mentions = $state({
+  doc: null as string | null,
+  rows: [] as MentionRow[],
+  located: {} as Record<string, Located>,
+  locating: false,
+  truncated: false,
+  loading: false,
+  masked: false,
+  error: null as { code: string; message: string; hint?: string } | null,
+  /** 叠加层开关（阅读器工具栏）。 */
+  overlay: true,
+  focus: null as Focus | null,
+  /** 每点一次同一个焦点加一，阅读器据此跳到下一处。 */
+  step: 0,
+});
+
+let generation = 0;
+
+/** 能不能列提及（能力发现）。 */
+export function mentionsAvailable(): boolean {
+  return available("mention.list");
+}
+
+/** 换文档时调用：清空并重新取。 */
+export async function loadMentions(doc: string | null): Promise<void> {
+  generation += 1;
+  const mine = generation;
+  mentions.doc = doc;
+  mentions.rows = [];
+  mentions.located = {};
+  mentions.truncated = false;
+  mentions.error = null;
+  mentions.focus = null;
+  mentions.step = 0;
+  if (doc === null || !mentionsAvailable()) {
+    return;
+  }
+  mentions.loading = true;
+  const outcome = await call<MentionList>("mention.list", withProject({ doc, limit: LIST_CAP }));
+  if (mine !== generation) {
+    return;
+  }
+  mentions.loading = false;
+  if (!outcome.data) {
+    mentions.error = outcome.error ?? null;
+    return;
+  }
+  mentions.rows = outcome.data.items.filter((row) => !row.retired);
+  mentions.masked = outcome.data.masked;
+  mentions.truncated = Boolean(outcome.data.next_cursor);
+  if (available("mention.show")) {
+    await locate(mine);
+  }
+}
+
+async function locate(mine: number): Promise<void> {
+  const queue = mentions.rows.slice(0, LOCATE_CAP).map((row) => row.id);
+  mentions.locating = true;
+  const batch: Record<string, Located> = {};
+  let pending = 0;
+  const flush = (): void => {
+    if (mine === generation && pending > 0) {
+      mentions.located = { ...mentions.located, ...batch };
+      pending = 0;
+    }
+  };
+  const worker = async (): Promise<void> => {
+    for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+      const outcome = await call<MentionDetail>("mention.show", withProject({ id }));
+      if (mine !== generation) {
+        return;
+      }
+      if (outcome.data) {
+        batch[id] = outcome.data.mention;
+        pending += 1;
+        if (pending >= 40) {
+          flush();
+        }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: PARALLEL }, worker));
+  flush();
+  if (mine === generation) {
+    mentions.locating = false;
+  }
+}
+
+/** 提及是否在焦点里。 */
+export function inFocus(row: MentionRow, focus: Focus | null, value: (row: MentionRow) => string): boolean {
+  if (focus === null) {
+    return false;
+  }
+  switch (focus.kind) {
+    case "type":
+      return row.type === focus.type;
+    case "value":
+      return row.type === focus.type && value(row) === focus.value;
+    case "rule":
+      return row.rule === focus.rule;
+    case "mention":
+      return row.id === focus.id;
+  }
+}
+
+function sameFocus(a: Focus | null, b: Focus): boolean {
+  return a !== null && JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** 点中一项：再点同一项跳到下一处。 */
+export function setFocus(focus: Focus): void {
+  if (sameFocus(mentions.focus, focus)) {
+    mentions.step += 1;
+  } else {
+    mentions.focus = focus;
+    mentions.step = 0;
+  }
+  mentions.overlay = true;
+}
+
+export function clearFocus(): void {
+  mentions.focus = null;
+  mentions.step = 0;
+}
