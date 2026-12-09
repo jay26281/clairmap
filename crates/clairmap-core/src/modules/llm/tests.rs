@@ -1332,6 +1332,15 @@ fn llm_006_compound_tier_and_paired_relation_evidence() {
     let _: LlmRunReport = ok(&engine, "llm.run", params(true));
     assert!(!server.seen()[0].system().contains("relations"));
     assert!(server.seen()[1].system().contains("relations"));
+    let test: LlmTestReport = ok(
+        &engine,
+        "llm.test",
+        json!({"name": "tiered", "quick": true,
+        "relation_precision_main": 9000, "relation_precision_holdout": 10000}),
+    );
+    assert_eq!(test.config.relations_admitted, Some(true));
+    assert_eq!(test.config.resource_level, config.config.resource_level);
+    assert_eq!(test.config.tier, config.config.tier);
 }
 
 #[test]
@@ -1460,6 +1469,7 @@ fn llm_009_consumer_honors_probed_concurrency() {
             tier: None,
             resource_level: None,
             thinking: super::protocol::Thinking::Omit,
+            relations_admitted: None,
             concurrency: Some(2),
             prefix_cache: None,
         },

@@ -176,7 +176,7 @@ pub(crate) enum ProtocolError {
     Server,
     /// 输出超过本地上限。
     TooLarge,
-    /// 流没有正常结束（没有结束标记，也没有可用的输出）。
+    /// 流在第一个生成增量前结束。
     Incomplete,
 }
 
@@ -217,11 +217,12 @@ impl StreamParser {
         }
     }
 
-    /// 喂一段字节。出错后再喂不再处理。
+    /// 是否已收到生成增量（排除角色、保活帧、用量信息）。
     pub(crate) fn has_delta(&self) -> bool {
         self.completion.reasoning || !self.completion.text.is_empty()
     }
 
+    /// 喂一段字节。出错后再喂不再处理。
     pub(crate) fn feed(&mut self, bytes: &[u8]) -> Result<(), ProtocolError> {
         if let Some(error) = self.error {
             return Err(error);

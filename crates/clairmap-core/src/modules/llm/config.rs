@@ -254,6 +254,25 @@ pub(crate) fn kind_label(kind: LlmKind) -> &'static str {
     }
 }
 
+/// 两套精确率须同时给出，按基点比较，避免展示舍入影响门槛。
+pub(crate) fn relation_admission(
+    kind: LlmKind,
+    main: Option<u16>,
+    holdout: Option<u16>,
+) -> Result<Option<bool>, LlmError> {
+    match (main, holdout) {
+        (None, None) => Ok(None),
+        (Some(main), Some(holdout))
+            if main <= 10_000 && holdout <= 10_000 && kind != LlmKind::Online =>
+        {
+            Ok(Some(main >= 9_000 && holdout >= 9_000))
+        }
+        _ => Err(LlmError::Usage(
+            "关系精确率必须成对提供，范围为 0–10000 基点，只用于本地或自托管配置".into(),
+        )),
+    }
+}
+
 /// `llm config-add`。
 pub(crate) fn add(
     global: &Db,
@@ -312,37 +331,16 @@ pub(crate) fn add(
             }
         },
     };
-    let relations_admitted = match (
+    let relations_admitted = relation_admission(
+        kind,
         params.relation_precision_main,
         params.relation_precision_holdout,
-    ) {
-        (None, None) => None,
-        (Some(main), Some(holdout))
-            if main <= 10_000 && holdout <= 10_000 && kind != LlmKind::Online =>
-        {
-            Some(main >= 9_000 && holdout >= 9_000)
-        }
-        _ => {
-            return Err(LlmError::Usage(
-                "关系精确率必须成对提供，范围为 0–10000 基点，只用于本地或自托管配置".into(),
-            ));
-        }
-    };
+    )?;
     let requested = parse_tier(kind, params.tier.as_ref())?;
-    let tier = match (kind, requested.map(|(tier, _)| tier)) {
-        (LlmKind::Online, None | Some(TIER_MAX)) => Some((TIER_MAX, TierSource::Online)),
-        (LlmKind::Online, Some(_)) => {
-            return Err(LlmError::Usage(
-                "在线服务固定为 4 档，--tier 只能给 4 或不给".into(),
-            ));
-        }
-        (_, Some(tier)) if (1..TIER_MAX).contains(&tier) => Some((tier, TierSource::Manual)),
-        (_, Some(_)) => {
-            return Err(LlmError::Usage(
-                "本地与自托管的模型只能指定 1–3 档（4 档是在线服务）".into(),
-            ));
-        }
-        (_, None) => None,
+    let tier = if kind == LlmKind::Online {
+        Some((TIER_MAX, TierSource::Online))
+    } else {
+        requested.map(|(tier, _)| (tier, TierSource::Manual))
     };
     warnings.extend(gate::warnings(kind, address, endpoint.secure));
     if tier.is_none() {
@@ -560,6 +558,9 @@ pub(crate) fn record_test(
         .label("kind", kind_label(row.kind));
     if let Some((tier, _)) = outcome.tier {
         detail = detail.count("tier", u64::from(tier));
+    }
+    if let Some(admitted) = outcome.relations_admitted {
+        detail = detail.flag("relations_admitted", admitted);
     }
     global.write(
         OpSpec::new(AuditAction::LlmConfigChange, via)

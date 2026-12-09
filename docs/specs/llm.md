@@ -137,7 +137,7 @@
 
 - 从源环境读配置（`llm config-show --json`，不读 Key；源配置有 Key 时必须给 `--api-key-env`），在临时数据目录里建同样的配置，按任务导入 `testdata/llm-eval/cases.json` 的虚构样本，跑 `llm run`、用该次任务返回的候选对照答案打分；拒绝在线服务。
 - 计分：分类两项全对率、随手记实体 F1、表头列准确率三项平均，1、2 档目标均为 95%。`--holdout` 分别跑主集和留出集；关系精确率两集均 ≥90% 才达准入线，另报召回与 F1。部分评测、失败或没有关系预测时不给准入结论。
-- 关系评测用固定配置与单一指定文档的 `llm run --relation-eval`，不改变持久化准入结果。协调方可用 `config-add --replace --relation-precision-main <基点> --relation-precision-holdout <基点>` 记录对应配置的完整评测结果，两个数分别达 9000 基点才开启；替换配置时没有给新证据则回到第一包过渡策略。不因一次未达标而降低能力档。
+- 关系评测用固定配置与单一指定文档的 `llm run --relation-eval`，不改变持久化准入结果。协调方可用 `llm test <名称> --quick --relation-precision-main <基点> --relation-precision-holdout <基点>` 在原配置上记录对应的完整评测结果，两个数分别达 9000 基点才开启；替换配置时没有给新证据则回到第一包过渡策略。不因一次未达标而降低能力档。
 - `--corpus <行业>` 以生产解析 IR 和虚构语料的埋入标注生成表头映射及块抽取评测，只计算召回。找不到可评分埋入值的样本另记，不当作零召回。`--worker` 可传入已有的生产 worker（Linux 上使用静态 musl 产物）。具体命令与口径见 `testdata/llm-eval/README.md`。
 
 - `--compact` 对显式评测任务使用另行编号的短键模板，响应经本地 Schema 校验后转换为同一组落地校验字段。评测候选不进入普通候选读取。对照报告另带有完整服务用量时的生成 token 数，短键评测不用于关系准入。

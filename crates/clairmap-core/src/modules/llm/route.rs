@@ -126,11 +126,11 @@ pub(crate) fn choose_for_scope<'c>(
             None => config.tier.is_some_and(|tier| tier >= 2),
         }
     };
-    let scope_skip =
-        || {
-            skip(task, document_id, "needs_tier", Some(2),
-        "批量块抽取需要资源级 B 或 C；未测资源的旧配置需要 2 档。可用 --document 指定文档。".into())
-        };
+    let scope_skip = || {
+        let message =
+            "批量块抽取需要资源级 B 或 C；未测资源的旧配置需要 2 档。可用 --document 指定文档。";
+        skip(task, document_id, "needs_tier", Some(2), message.into())
+    };
     if let Some(name) = pinned {
         let Some(config) = configs
             .iter()

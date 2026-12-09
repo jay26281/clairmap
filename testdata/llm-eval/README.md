@@ -40,7 +40,7 @@
 `cargo xtask eval-llm --config <名称> --holdout` 用同一配置评完整主集与留出集。1、2 档都按分类两项全对率、
 随手记实体 F1、表头列准确率三项平均评估，两集都要达到 95%。关系单独报告通过落地校验的预测数、命中数、标注数和 P/R/F1，
 两集精确率都 ≥ 90% 才报告达到准入线；没有关系预测、任务有失败或只评了部分数据时不认作有效的关系准入成绩。
-此工具只输出结果，不回写生产模型配置。2 档起默认在临时环境中以 `llm run --relation-eval` 运行关系模板并评分；复测 1 档关系时加 `--relations`。
+此工具只输出结果，不回写生产模型配置。可用 `llm test <名称> --quick --relation-precision-main <基点> --relation-precision-holdout <基点>` 将当前配置的完整评测结果写回，远低于阈值或未完成的评测不得按通过登记。2 档起默认在临时环境中以 `llm run --relation-eval` 运行关系模板并评分；复测 1 档关系时加 `--relations`。
 
 补标以前的两份原标注可分别用 `git show 97d45bd:testdata/llm-eval/cases.json` 与
 `git show 97d45bd:testdata/llm-eval/holdout.json` 取回，再分别用 `--cases <文件>` 单独评测，旧口径的结果不可作为新准入成绩。

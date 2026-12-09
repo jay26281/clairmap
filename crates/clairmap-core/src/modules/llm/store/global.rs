@@ -174,6 +174,7 @@ pub(crate) struct TestOutcome {
     pub(crate) tier: Option<(u8, TierSource)>,
     pub(crate) resource_level: Option<ResourceLevel>,
     pub(crate) thinking: Thinking,
+    pub(crate) relations_admitted: Option<bool>,
     pub(crate) concurrency: Option<u8>,
     pub(crate) prefix_cache: Option<bool>,
 }
@@ -190,7 +191,7 @@ pub(crate) fn record_test(
     tx.execute(
         "UPDATE llm_config SET structured = ?2, prompt_mtps = ?3, generate_mtps = ?4, context_tokens = ?5, \
          tested_hlc = ?6, thinking = ?7, concurrency = COALESCE(?8, concurrency), \
-         prefix_cache = COALESCE(?9, prefix_cache), resource_level = COALESCE(?10, resource_level) WHERE config_id = ?1",
+         prefix_cache = COALESCE(?9, prefix_cache), resource_level = COALESCE(?10, resource_level), relations_admitted = COALESCE(?11, relations_admitted) WHERE config_id = ?1",
         &[
             Param::from(config_id),
             Param::from(structured.as_deref()),
@@ -202,6 +203,7 @@ pub(crate) fn record_test(
             Param::from(outcome.concurrency.map(i64::from)),
             Param::from(outcome.prefix_cache.map(i64::from)),
             Param::from(resource_level.as_deref()),
+            Param::from(outcome.relations_admitted.map(i64::from)),
         ],
     )?;
     if let Some((tier, source)) = outcome.tier {

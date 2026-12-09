@@ -327,6 +327,15 @@ impl Prober<'_> {
             status,
         )
         .label("probe", probe);
+        let detail = if let Err(CallError::Http {
+            error: super::net::http::HttpError::Status(status),
+            ..
+        }) = &answer
+        {
+            detail.count("http_status", u64::from(*status))
+        } else {
+            detail
+        };
         match &answer {
             Ok(_) => audit.finish(detail),
             Err(error) => audit.abort_with(error.class(), detail),
@@ -478,22 +487,13 @@ pub(crate) fn test(
     params: &LlmTestParams,
 ) -> Result<(LlmTestReport, Option<LlmError>), LlmError> {
     let row = config::find(global, params.name.as_deref())?;
+    let relations_admitted = config::relation_admission(
+        row.kind,
+        params.relation_precision_main,
+        params.relation_precision_holdout,
+    )?;
     let requested = config::parse_tier(row.kind, params.tier.as_ref())?;
-    let manual = match (row.kind, requested.map(|(tier, _)| tier)) {
-        (_, None) => None,
-        (LlmKind::Online, Some(TIER_MAX)) => None,
-        (LlmKind::Online, Some(_)) => {
-            return Err(LlmError::Usage(
-                "在线服务固定为 4 档，--tier 只能给 4 或不给".into(),
-            ));
-        }
-        (_, Some(tier)) if (1..TIER_MAX).contains(&tier) => Some(tier),
-        (_, Some(_)) => {
-            return Err(LlmError::Usage(
-                "本地与自托管的模型只能指定 1–3 档（4 档是在线服务）".into(),
-            ));
-        }
-    };
+    let manual = requested.map(|(tier, _)| tier);
     let endpoint = config::endpoint(&row)?;
     let key = config::api_key(global, &row)?;
     let mut prober = Prober {
@@ -696,7 +696,12 @@ pub(crate) fn test(
         for (step, tokens) in CONTEXT_STEPS.into_iter().enumerate() {
             if step > 0 {
                 let affordable = prompt_tps.is_some_and(|tps| {
-                    tps * CONTEXT_BUDGET.as_secs_f64() >= f64::from(tokens - previous)
+                    let new_tokens = if prefix_cache == Some(true) {
+                        tokens - previous
+                    } else {
+                        tokens
+                    };
+                    tps * CONTEXT_BUDGET.as_secs_f64() >= f64::from(new_tokens)
                 });
                 if !affordable {
                     note = Some(format!(
@@ -790,6 +795,7 @@ pub(crate) fn test(
             )
         }),
         thinking: prober.target.thinking,
+        relations_admitted: if structured { relations_admitted } else { None },
         concurrency,
         prefix_cache,
     };

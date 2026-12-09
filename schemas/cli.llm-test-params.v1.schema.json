@@ -33,6 +33,27 @@
       "description": "只做连通与结构化输出探测，不跑速度、上下文与准确率探针（快，适合 `doctor` 之外的手工检查）。",
       "type": "boolean"
     },
+    "relation_precision_holdout": {
+      "default": null,
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "relation_precision_main": {
+      "default": null,
+      "description": "成对提供同一配置在主集与留出集的实测关系精确率（基点）。",
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "tier": {
       "anyOf": [
         {

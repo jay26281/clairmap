@@ -77,6 +77,18 @@ const TEST_ARGS: &[ArgSpec] = &[
         "档位",
         "手动指定能力档与可选资源级（如 2B；仍跑探针）",
     ),
+    ArgSpec::option(
+        "relation_precision_main",
+        "基点",
+        "主集关系实测精确率，与留出集同时提供",
+    )
+    .integer(),
+    ArgSpec::option(
+        "relation_precision_holdout",
+        "基点",
+        "留出集关系实测精确率，与主集同时提供",
+    )
+    .integer(),
     ArgSpec::flag(
         "quick",
         "只测连通与结构化输出（几秒），不跑速度、上下文与准确率探针，不改档位",

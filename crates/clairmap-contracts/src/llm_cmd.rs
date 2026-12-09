@@ -372,6 +372,11 @@ pub struct LlmTestParams {
     /// 手动指定档位（0–4）：仍跑连通探针，但不按探针结果改档位。
     #[serde(default)]
     pub tier: Option<TierInput>,
+    /// 成对提供同一配置在主集与留出集的实测关系精确率（基点）。
+    #[serde(default)]
+    pub relation_precision_main: Option<u16>,
+    #[serde(default)]
+    pub relation_precision_holdout: Option<u16>,
     /// 只做连通与结构化输出探测，不跑速度、上下文与准确率探针（快，适合 `doctor` 之外的手工检查）。
     #[serde(default)]
     pub quick: bool,
