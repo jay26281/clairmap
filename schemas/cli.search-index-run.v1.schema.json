@@ -1,0 +1,113 @@
+{
+  "$defs": {
+    "IndexMode": {
+      "enum": [
+        "continue",
+        "retry_failed",
+        "rebuild",
+        "auto"
+      ],
+      "type": "string"
+    },
+    "IndexState": {
+      "enum": [
+        "unbuilt",
+        "building",
+        "ready",
+        "incompatible"
+      ],
+      "type": "string"
+    },
+    "IndexStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "failed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "index_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pending": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/IndexState"
+        }
+      },
+      "required": [
+        "state",
+        "pending",
+        "failed"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.search-index-run:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "budget_reached": {
+      "type": "boolean"
+    },
+    "empty": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "failed": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "index": {
+      "$ref": "#/$defs/IndexStatus"
+    },
+    "indexed": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "interrupted": {
+      "type": "boolean"
+    },
+    "mode": {
+      "$ref": "#/$defs/IndexMode"
+    },
+    "op_id": {
+      "type": "string"
+    },
+    "remaining": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "superseded": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "op_id",
+    "mode",
+    "indexed",
+    "empty",
+    "superseded",
+    "failed",
+    "remaining",
+    "index",
+    "budget_reached",
+    "interrupted"
+  ],
+  "title": "IndexRun",
+  "type": "object"
+}

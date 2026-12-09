@@ -1,0 +1,202 @@
+{
+  "$defs": {
+    "DocKindFilter": {
+      "description": "`doc list` 按种类筛选（ADR-0043 D136）。",
+      "oneOf": [
+        {
+          "const": "file",
+          "description": "文件：首次出处是导入的文件、文件夹里的文件、展开出来的子文件或备用数据流。",
+          "type": "string"
+        },
+        {
+          "const": "note",
+          "description": "随手记：首次出处是 `note add`。",
+          "type": "string"
+        }
+      ]
+    },
+    "DocParseStateFilter": {
+      "description": "`doc list` 按解析状态筛选（ADR-0043 D136）：与摘要的 `parse_status` 一一对应，另加 `none`。",
+      "oneOf": [
+        {
+          "const": "pending",
+          "description": "没有结果：没入过队，或最新一代在排队、运行中。",
+          "type": "string"
+        },
+        {
+          "const": "parsed",
+          "description": "最新一代成功。",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "最新一代失败。",
+          "type": "string"
+        },
+        {
+          "const": "unsupported",
+          "description": "暂不支持的格式。",
+          "type": "string"
+        },
+        {
+          "const": "blocked",
+          "description": "被阻塞（如等待口令）。",
+          "type": "string"
+        },
+        {
+          "const": "held",
+          "description": "已暂缓（等 `parse run --resume-held`）。",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "还没有解析任务（摘要里没有 `parse_status`）。",
+          "type": "string"
+        }
+      ]
+    },
+    "DocSort": {
+      "description": "`doc list` 的排序键（ADR-0043 D136）。",
+      "oneOf": [
+        {
+          "const": "imported",
+          "description": "首次导入时间（缺省）。",
+          "type": "string"
+        },
+        {
+          "const": "name",
+          "description": "首次文件名。",
+          "type": "string"
+        },
+        {
+          "const": "size",
+          "description": "明文大小。",
+          "type": "string"
+        },
+        {
+          "const": "type",
+          "description": "扩展名，再按文件名。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.doc-list-display-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`doc list` 的参数。",
+  "properties": {
+    "batch": {
+      "default": null,
+      "description": "只列某个批次出现过的文档（批次的指定方式同 `batch show`）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "desc": {
+      "default": false,
+      "description": "倒序（D136）：如按导入时间从新到旧。",
+      "type": "boolean"
+    },
+    "kind": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DocKindFilter"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "只列这种种类的文档（ADR-0043 D136）：`file`（导入的文件与展开出来的子文件）或 `note`（随手记）；按首次出处的导入方式判断。"
+    },
+    "limit": {
+      "default": null,
+      "description": "最多列出的文档数；缺省 100，上限 10000。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "mask": {
+      "default": false,
+      "description": "仅本次开启遮挡；不会关闭配置中已开启的遮挡。",
+      "type": "boolean"
+    },
+    "name": {
+      "default": null,
+      "description": "只列首次文件名包含这段文字的文档（D136，按名查找，不分大小写）；随手记没有文件名，给了它就不会列出随手记。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "offset": {
+      "default": null,
+      "description": "跳过前面的若干条（分页）；文档按首次导入时间排列。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "parent": {
+      "default": null,
+      "description": "只列某个容器的直接子文件（ADR-0036 D61 第 7 点，切片 5 新增）：文档 ID 或前缀，规则同 `doc show`。\n列出的是 `parent_document_id` 指向它的出处所对应的文档（去重），按成员出处记下的先后排列；`batch` 与它同时给出时取交集。\n给了它就不能再给下面的筛选与排序（ADR-0043 D136 新增的几项）：子文件按成员的先后列，不另排序。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sort": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DocSort"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "排序键（D136）：`imported`（缺省，首次导入时间）、`name`（首次文件名）、`size`（大小）、`type`（扩展名，再按文件名）。\n键相同的按首次导入时间与文档 ID 排列，翻页稳定。"
+    },
+    "source": {
+      "default": null,
+      "description": "只列首次来源包含这段文字的文档（D136，不分大小写）：来源的取法同摘要的 `first_source`（用户填的，没有时取下载地址）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "default": [],
+      "description": "只列这些解析状态的文档（D136，可重复，取并集）：取值同摘要的 `parse_status`，另有 `none`（还没有解析任务）。",
+      "items": {
+        "$ref": "#/$defs/DocParseStateFilter"
+      },
+      "type": "array"
+    },
+    "type": {
+      "default": [],
+      "description": "只列这些文件类型的文档（D136，可重复，取并集）：首次文件名的扩展名，不带点、不分大小写（如 `pdf`、`docx`）；\n写 `-` 表示没有扩展名的文档（含随手记）。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "title": "DocListDisplayParams",
+  "type": "object"
+}

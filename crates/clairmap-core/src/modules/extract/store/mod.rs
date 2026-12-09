@@ -27,9 +27,10 @@ pub(super) use self::dict::{
 };
 #[allow(unused_imports, reason = "计数类型只在 store 内返回，调用方按字段读")]
 pub(super) use self::mention::{
-    MENTION_RAW_MAX_BYTES, MentionDelta, PageQuery, StoredMention, TagDelta, YaraTag, children_of,
-    count_mentions_by_type, flag_counts, mention_by_id, mention_page, same_span_candidates,
-    tag_counts, write_doc_tags, write_mentions, write_yara_tags,
+    MENTION_RAW_MAX_BYTES, MentionDelta, PageQuery, StoredMention, TagDelta, YaraTag,
+    active_for_document, children_of, count_mentions_by_type, flag_counts, mention_by_id,
+    mention_page, same_span_candidates, tag_counts, write_doc_tags, write_mentions,
+    write_yara_tags,
 };
 pub(super) use self::rules::{
     ImportedPackRow, imported_pack, imported_pack_count, imported_packs, overrides, pack_exists,

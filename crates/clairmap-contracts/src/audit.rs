@@ -155,6 +155,8 @@ pub enum AuditAction {
     /// 模型任务队列的变更（入队、暂停、恢复、取消；ADR-0041 D111，LLM-009）。记在项目链；`target` 是项目 ID，`detail` 有
     /// `op` 与涉及的任务数 `jobs`，没有文档内容。
     LlmQueueChange,
+    /// 项目检索索引的长操作（ADR-0044 D142）；不含查询或索引文本。
+    SearchIndex,
 }
 
 /// 结果。

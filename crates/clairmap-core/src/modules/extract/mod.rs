@@ -43,9 +43,11 @@
 //! 审计（LOG-003、LOG-004）：`extract` 长操作的 done 事件只有计数与枚举，不含任何匹配到的值、样例文本或文档内容。
 
 mod admin;
+mod arbitration;
 mod backend;
 mod classify;
 mod dict;
+mod projection;
 mod ruleset;
 mod run;
 mod status;
@@ -56,26 +58,31 @@ pub(crate) use self::admin::set_pack_source_for_test;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use self::admin::{ProbeMention, probe_mentions};
 pub(crate) use self::admin::{
-    RuleAdminError, check_pack, import_pack, list as rule_list, show as rule_show,
-    test_document as rule_test_document, test_samples as rule_test_samples,
-    test_text as rule_test_text, toggle as rule_toggle,
+    RuleAdminError, check_pack, check_trial_output, import_pack, list as rule_list,
+    prepare_document_trial, show as rule_show, test_document as rule_test_document,
+    test_samples as rule_test_samples, test_text as rule_test_text, toggle as rule_toggle,
 };
 #[cfg(test)]
 pub(crate) use self::dict::set_dict_source_for_test;
 pub(crate) use self::dict::{DictAdminError, import_dict, list as dict_list, remove_dict};
 
+#[allow(unused_imports, reason = "9b 消费派生结果；不提前注册图谱命令")]
+pub(crate) use self::arbitration::arbitrate_document;
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile_check, drain};
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
+pub(crate) use self::projection::document_spans;
+#[allow(unused_imports, reason = "切片 8：命令层接入入口")]
 pub(crate) use self::ruleset::{ActiveRuleset, OFFICIAL_RULE_KEYS, SignatureState, active_ruleset};
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::run::{
-    ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, run_extract, run_extract_with,
+    ExtractCommit, ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, run_extract,
+    run_extract_committing, run_extract_with,
 };
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::status::{
     MENTION_MASK, document_extraction, mention_cursor_is_valid, mention_detail, mention_page,
-    status,
+    mention_show_output, status,
 };
 
 use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};

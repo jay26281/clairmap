@@ -26,7 +26,7 @@ pub mod resolve;
 pub mod search;
 
 /// 项目库里要迁移的模块，按执行顺序：审计、任务队列、文件导入、随手记、解析结果、提及与抽取状态、语义分析。
-pub(crate) fn project_db_modules(kind: &DbKind) -> [&'static ModuleMigrations; 7] {
+pub(crate) fn project_db_modules(kind: &DbKind) -> [&'static ModuleMigrations; 8] {
     [
         audit::migrations(kind),
         &JOB,
@@ -35,5 +35,6 @@ pub(crate) fn project_db_modules(kind: &DbKind) -> [&'static ModuleMigrations; 7
         &parse::PROJECT_MIGRATIONS,
         &extract::PROJECT_MIGRATIONS,
         &llm::PROJECT_MIGRATIONS,
+        &search::PROJECT_MIGRATIONS,
     ]
 }

@@ -182,6 +182,10 @@ fn block_in(document_id: &str, index: u32, text: &str) -> AcceptedBlock {
     let locator = Locator {
         line_start: Some(index + 1),
         line_end: Some(index + 1),
+        source_span: Some(Span {
+            start: 0,
+            end: text.len() as u32,
+        }),
         ..Locator::default()
     };
     AcceptedBlock {
@@ -438,7 +442,10 @@ fn sec_012_mask_mode_hides_secret_values_in_mention_output() {
                 assert_eq!(row.normalized.as_deref(), Some(MENTION_MASK));
             }
         } else {
-            assert_eq!(row.raw, SECRET_IP, "普通类型照常显示");
+            assert_eq!(
+                row.raw, MENTION_MASK,
+                "夹具只有提及，没有同代 IR 与抽取覆盖证明"
+            );
         }
     }
     let text = serde_json::to_string(&listed).expect("序列化");
@@ -449,17 +456,22 @@ fn sec_012_mask_mode_hides_secret_values_in_mention_output() {
         .iter()
         .find(|row| row.entity_type == EntityType::AccessKey)
         .expect("密钥提及");
-    let detail: clairmap_contracts::extract_cmd::MentionDetail =
+    let detail: clairmap_contracts::extract_cmd::MentionDisplayV1 =
         ok(&fixture.engine, "mention.show", json!({ "id": secret.id }));
     assert!(detail.masked);
     assert_eq!(detail.mention.raw, MENTION_MASK);
-    assert_eq!(detail.mention.normalized, MENTION_MASK, "规范值同样遮挡");
+    assert_eq!(
+        detail.mention.normalized.as_deref(),
+        Some(MENTION_MASK),
+        "规范值同样遮挡"
+    );
+    assert!(detail.mention.span.is_none());
     let text = serde_json::to_string(&detail).expect("序列化");
     assert!(!text.contains(SECRET_AK), "遮挡后的输出里没有原值");
 
     // `rule test` 的命中同样按遮挡模式处理（秘密类型的原文与规范值）。
     import_test_pack(&fixture);
-    let result: clairmap_contracts::rule_cmd::RuleTestResult = ok(
+    let result: clairmap_contracts::rule_cmd::RuleTestDisplayV1 = ok(
         &fixture.engine,
         "rule.test",
         json!({ "target": "example.a4-e2e", "text": format!("密钥 {TEST_AK}") }),
@@ -471,9 +483,6 @@ fn sec_012_mask_mode_hides_secret_values_in_mention_output() {
         .find(|hit| hit.entity_type == Some(EntityType::AccessKey))
         .expect("密钥命中");
     assert_eq!(hit.raw, MENTION_MASK);
-    if hit.normalized.is_some() {
-        assert_eq!(hit.normalized.as_deref(), Some(MENTION_MASK));
-    }
     let text = serde_json::to_string(&result).expect("序列化");
     assert!(!text.contains(TEST_AK), "遮挡后的输出里没有原值");
 }
@@ -527,6 +536,67 @@ fn ext_002_extract_status_counts_and_stale_documents() {
         json!({ "all": true, "stale": true }),
     );
     assert_eq!(error.code, ErrorCode::Usage);
+}
+
+#[test]
+fn sec_012_doc_content_uses_covered_ranges_and_omits_source_coordinates_across_pages() {
+    use crate::display::MASK;
+
+    let fixture = Fixture::new();
+    import_test_pack(&fixture);
+    let clip = format!("前缀 {TEST_AK} 后缀");
+    let path = fixture.write("资料/遮挡.txt", &clip);
+    let report: ImportReport = ok(
+        &fixture.engine,
+        "import",
+        json!({ "paths": [path], "no_parse": true }),
+    );
+    let document = report.items[0].document_id.as_deref().expect("文档 ID");
+    let session = fixture.session();
+    commit_ir(&session, document, 0, &[&clip, "公开一行"]);
+    let show = |mask, offset| -> Value {
+        ok(
+            &fixture.engine,
+            "doc.show",
+            json!({
+                "document": document, "content": true, "mask": mask, "limit": 1, "offset": offset,
+            }),
+        )
+    };
+    fixture.engine.take_notices();
+    let plain = show(false, 0);
+    let original = &plain["content"]["blocks"][0];
+    assert_eq!(original["text"], clip);
+    assert_eq!(original["locator"]["source_span"]["end"], clip.len());
+    let uncovered = show(true, 0);
+    let covered_later = &uncovered["content"]["blocks"][0];
+    assert_eq!(covered_later["text"], MASK);
+    assert!(covered_later["locator"].get("source_span").is_none());
+    assert!(
+        fixture
+            .engine
+            .take_notices()
+            .iter()
+            .any(|notice| notice.contains("无法核对"))
+    );
+
+    let extracted = extract_direct(&fixture, ExtractScope::Queued);
+    assert_eq!(extracted.done, 1);
+    let masked = show(true, 0);
+    let projected = &masked["content"]["blocks"][0];
+    assert_eq!(projected["text"], format!("前缀 {MASK} 后缀"));
+    assert_eq!(projected["id"], original["id"]);
+    assert_eq!(projected["locator"]["line_start"], 1);
+    assert!(projected["locator"].get("source_span").is_none());
+    assert!(!masked.to_string().contains(TEST_AK));
+    let next = show(true, 1);
+    assert_eq!(next["content"]["page"]["total"], 2);
+    assert_eq!(next["content"]["blocks"][0]["text"], "公开一行");
+    assert!(
+        next["content"]["blocks"][0]["locator"]
+            .get("source_span")
+            .is_none()
+    );
 }
 
 #[test]

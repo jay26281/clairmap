@@ -58,6 +58,8 @@ pub(crate) enum JobKind {
     Extract,
     /// 对一份文档的原始字节做 YARA 分类（切片 8，ADR-0039 D92 第 2 点）。
     Classify,
+    /// 项目内检索索引的持久唤醒（ADR-0044 D142）。
+    Index,
 }
 
 impl JobKind {
@@ -67,6 +69,7 @@ impl JobKind {
             Self::Parse => "parse",
             Self::Extract => "extract",
             Self::Classify => "classify",
+            Self::Index => "index",
         }
     }
 
@@ -76,6 +79,7 @@ impl JobKind {
             "parse" => Some(Self::Parse),
             "extract" => Some(Self::Extract),
             "classify" => Some(Self::Classify),
+            "index" => Some(Self::Index),
             _ => None,
         }
     }
@@ -83,7 +87,7 @@ impl JobKind {
 
 /// 本程序认识、可以认领的任务种类（SQL 片段，与 [`JobKind::as_str`] 一致）：不认识的种类留给更新的程序。
 /// 按任务 ID 认领（[`claim`]）时用；按种类取任务用 [`claim_next_excluding`] 的 `kinds` 参数。
-const KNOWN_KINDS_SQL: &str = "kind IN ('parse', 'extract', 'classify')";
+const KNOWN_KINDS_SQL: &str = "kind IN ('parse', 'extract', 'classify', 'index')";
 
 /// `kinds` 对应的 SQL 片段（种类文本是常量，不来自输入）。空列表返回 `None`：没有可认领的种类。
 fn kinds_sql(kinds: &[JobKind]) -> Option<String> {
@@ -1726,6 +1730,34 @@ pub(crate) fn requeue_failed_of(tx: &mut Tx<'_>, kind: JobKind) -> Result<u64, S
         &[Param::from(kind.as_str()), Param::from(hlc)],
     )?;
     Ok(changed as u64)
+}
+
+/// 权威关联：指定代次必须精确对应指定的成功解析任务。
+pub(crate) fn parse_done(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    task: &str,
+) -> Result<Option<TaskState>, SqlError> {
+    view.query_opt(
+        "SELECT state FROM job_task WHERE kind = 'parse' AND subject_id = ?1 AND generation = ?2 AND task_id = ?3",
+        &[document.into(), generation.into(), task.into()],
+        |row| TaskState::from_db(&row.get_text(0)?).ok_or_else(|| SqlError::row_shape(0)),
+    )
+}
+
+/// 对正在运行且尚未结束的尝试作精确栅栏核对。
+pub(crate) fn owns_attempt(view: &Query<'_>, claimed: &Claimed) -> Result<bool, SqlError> {
+    Ok(view.query_opt(
+        "SELECT 1 FROM job_task t JOIN job_attempt a ON a.task_id = t.task_id AND a.op_id = t.op_id \
+         WHERE t.task_id = ?1 AND t.op_id = ?2 AND t.state = 'running' AND a.attempt_id = ?3 AND a.ended_hlc IS NULL",
+        &[(&claimed.task_id).into(), (&claimed.op_id).into(), (&claimed.attempt_id).into()],
+        |row| row.get_i64(0),
+    )?.is_some())
+}
+
+pub(crate) fn index_queued(view: &Query<'_>, document: &str) -> Result<Option<String>, SqlError> {
+    view.query_opt("SELECT task_id FROM job_task WHERE kind = 'index' AND subject_id = ?1 AND state = 'queued' ORDER BY generation DESC LIMIT 1", &[document.into()], |r| r.get_text(0))
 }
 
 #[cfg(test)]

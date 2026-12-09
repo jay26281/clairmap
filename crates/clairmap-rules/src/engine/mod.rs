@@ -22,6 +22,7 @@
 //! - 相邻拼接只发生在同一父块下相邻的 `paragraph` / `text_line` / `code` 块之间，接上下一块开头至多 `max_len` 字节；
 //! - 关键词规则的词条先做全半角归一，最左最长（模式按长度降序排好后用 `LeftmostFirst`），`whole_word` 按 ASCII 字母数字与下划线判断。
 
+pub mod arbitration;
 mod compile;
 mod draft;
 mod examples;
@@ -33,6 +34,7 @@ mod prefilter;
 pub(crate) mod qr;
 pub(crate) mod rule;
 pub(crate) mod session;
+pub mod support;
 mod util;
 
 use std::collections::BTreeSet;

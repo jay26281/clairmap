@@ -193,6 +193,15 @@ pub(crate) fn insert_provenance(
             Param::from(new.relation),
         ],
     )?;
+    if inserted == 1 {
+        use crate::modules::search::{self, Channel};
+        search::invalidate(tx, new.document_id, &[Channel::Metadata])?;
+        if new.method == "member"
+            && let Some(parent) = new.parent_document_id
+        {
+            search::invalidate(tx, parent, &[Channel::Ir])?;
+        }
+    }
     Ok(inserted == 1)
 }
 

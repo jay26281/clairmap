@@ -31,6 +31,7 @@ pub mod plugin;
 pub mod project;
 pub mod rule_cmd;
 pub mod rulepack;
+pub mod search;
 pub mod system;
 pub mod worker;
 
@@ -94,6 +95,7 @@ pub fn registry() -> Vec<Contract> {
     contracts.extend(project::contracts());
     contracts.extend(rule_cmd::contracts());
     contracts.extend(rulepack::contracts());
+    contracts.extend(search::contracts());
     contracts.extend(system::contracts());
     contracts.extend(worker::contracts());
     contracts.sort_by_key(|contract| contract.name);

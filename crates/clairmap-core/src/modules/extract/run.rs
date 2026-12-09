@@ -196,9 +196,19 @@ pub(crate) fn run_extract(
     request: &ExtractRequest,
     progress: Option<&(dyn Fn(ExtractProgress) + Send + Sync)>,
 ) -> Result<ExtractSummary, ExtractRunError> {
+    run_extract_committing(session, global, request, progress, None)
+}
+
+pub(crate) fn run_extract_committing(
+    session: &ProjectSession,
+    global: &Db,
+    request: &ExtractRequest,
+    progress: Option<&(dyn Fn(ExtractProgress) + Send + Sync)>,
+    on_commit: Option<&ExtractCommit<'_>>,
+) -> Result<ExtractSummary, ExtractRunError> {
     let active = assemble(session, global)?;
     let backend = RulesetBackend::new(active.ruleset, active.composition);
-    run_extract_with(session, request, &backend, progress)
+    run_extract_with_commit(session, request, &backend, progress, on_commit)
 }
 
 /// 同 [`run_extract`]，匹配后端由调用方给（测试用假后端；D91 的接缝）。
@@ -211,6 +221,21 @@ pub(crate) fn run_extract_with(
     request: &ExtractRequest,
     backend: &dyn MatchBackend,
     progress: Option<&(dyn Fn(ExtractProgress) + Send + Sync)>,
+) -> Result<ExtractSummary, ExtractRunError> {
+    run_extract_with_commit(session, request, backend, progress, None)
+}
+
+/// 9b 的同事务接缝：钩子只在仍属当前解析代次的完整抽取写入后运行，不能改提及。
+/// 钩子用于登记可重试的派生工作；事务回滚时登记也回滚，不可发送外部通知。
+pub(crate) type ExtractCommit<'a> =
+    dyn Fn(&mut Tx<'_>, &str, u32, &str) -> Result<(), SqlError> + Send + Sync + 'a;
+
+fn run_extract_with_commit(
+    session: &ProjectSession,
+    request: &ExtractRequest,
+    backend: &dyn MatchBackend,
+    progress: Option<&(dyn Fn(ExtractProgress) + Send + Sync)>,
+    on_commit: Option<&ExtractCommit<'_>>,
 ) -> Result<ExtractSummary, ExtractRunError> {
     // 库里的规范化版本或本体修订号比程序的大：不登记长操作、不写任何东西（D94 第 6 点）。
     check_meta(&session.db)?;
@@ -227,6 +252,7 @@ pub(crate) fn run_extract_with(
         op: &op,
         request,
         backend,
+        on_commit,
         context: CommitContext {
             fingerprint: fingerprint.clone(),
             engine_version: composition.engine_version.clone(),
@@ -564,6 +590,7 @@ struct Run<'a> {
     request: &'a ExtractRequest,
     backend: &'a dyn MatchBackend,
     context: CommitContext,
+    on_commit: Option<&'a ExtractCommit<'a>>,
     progress: Option<&'a (dyn Fn(ExtractProgress) + Send + Sync)>,
     /// 本次运行认领过的任务（进度事件的“已认领”）。
     seen: BTreeSet<String>,
@@ -891,13 +918,14 @@ impl Run<'_> {
     /// 提交一批结果：先整批一个写事务；整批因 SQL 失败（非忙）时逐份重试，坏的那份只影响它自己。
     fn commit(&mut self, pending: &mut Vec<DocResult>) -> Result<(), ExtractRunError> {
         let batch = std::mem::take(pending);
-        match self.write(|tx| commit_batch(tx, &self.context, &batch)) {
+        match self.write(|tx| commit_batch(tx, &self.context, &batch, self.on_commit)) {
             Ok(done) => self.record(done),
             // 整批失败：逐份重试。
             Err(ExtractRunError::Store(DbError::Sql(_))) => {
                 for doc in &batch {
-                    let single =
-                        self.write(|tx| commit_batch(tx, &self.context, std::slice::from_ref(doc)));
+                    let single = self.write(|tx| {
+                        commit_batch(tx, &self.context, std::slice::from_ref(doc), self.on_commit)
+                    });
                     match single {
                         Ok(done) => self.record(done)?,
                         Err(ExtractRunError::Store(DbError::Sql(_))) => {
@@ -1008,6 +1036,7 @@ fn commit_batch(
     tx: &mut Tx<'_>,
     context: &CommitContext,
     batch: &[DocResult],
+    on_commit: Option<&ExtractCommit<'_>>,
 ) -> Result<BatchOutcome, SqlError> {
     // 第一次提交时在同一事务里登记库的规范化版本与本体修订号（D94 第 6 点）和用过的规则集（D93 第 6 点）；幂等。
     meta_set(tx, "canon_v", &CANON_VERSION.to_string())?;
@@ -1068,8 +1097,10 @@ fn commit_batch(
         let (Some(generation), Some(extraction)) = (generation, extraction) else {
             continue; // 没有当前 IR：尝试记 done，不写任何东西
         };
-        if !parse::is_current_generation(&tx.query_view(), document_id, generation)? {
-            continue; // 解析代次已变：放弃结果（新代次已排了新任务）
+        if !parse::current_ir(&tx.query_view(), document_id)?
+            .is_some_and(|head| head.generation == generation)
+        {
+            continue; // 最新成功的解析代次已变；旧结果不发完整变动。
         }
         let mentions = store::write_mentions(tx, document_id, &extraction.mentions)?;
         let tags = store::write_doc_tags(tx, document_id, &extraction.tags)?;
@@ -1091,6 +1122,12 @@ fn commit_batch(
                 task_id: &claimed.task_id,
             },
         )?;
+        if !extraction.truncated
+            && mentions.dropped == 0
+            && let Some(commit) = on_commit
+        {
+            commit(tx, document_id, generation, &context.fingerprint)?;
+        }
         // 抽取提交之后（同一个写事务里）判断要不要为这份文档排分类任务。
         classify::after_extract(tx, document_id, generation, context.yara_digest.as_deref())?;
         outcome.totals.inserted += mentions.inserted;
@@ -2272,6 +2309,127 @@ mod tests {
         assert_eq!(detail.candidates.len(), 1);
         assert_eq!(detail.candidates[0].id, ip.id);
         assert_eq!(detail.candidates[0].entity_type, EntityType::Ip);
+    }
+
+    // REQ: EXT-012
+    // REQ: EXT-010
+    #[test]
+    fn ext_012_production_arbitration_leaves_candidates_and_refuses_stale_generations() {
+        let project = TestProject::new();
+        let session = &project.session;
+        commit_ir(
+            session,
+            DOC_A,
+            0,
+            blocks(
+                DOC_A,
+                &[
+                    "IMEI: 356938035643809",
+                    "卡号 378282246310005",
+                    "378282246310005",
+                    "AppSecret = 0123456789abcdef0123456789abcdef",
+                ],
+            ),
+            Vec::new(),
+        );
+        run_extract(
+            session,
+            &project.runtime.global,
+            &request(ExtractScope::Queued),
+            None,
+        )
+        .expect("生产包抽取");
+        let facts = rows(session, DOC_A);
+        let card_rows: Vec<_> = facts
+            .iter()
+            .filter(|row| row.entity_type == "bank_card")
+            .collect();
+        assert!(card_rows.len() >= 2, "候选不因仲裁被删除");
+        let ids = crate::infra::ids::HmacIds::new(session.keys.id_key());
+        let read = || {
+            session
+                .db
+                .read(|view| {
+                    super::super::arbitrate_document(view, DOC_A, &ids, &Default::default())
+                })
+                .expect("仲裁")
+        };
+        let outcome = read().expect("当前完整结果");
+        let visible = |raw| {
+            card_rows
+                .iter()
+                .any(|row| row.raw == raw && outcome.winners.contains(&row.id))
+        };
+        assert!(!visible("356938035643809"));
+        assert!(visible("378282246310005"));
+        assert_eq!(
+            card_rows
+                .iter()
+                .filter(|row| outcome.winners.contains(&row.id))
+                .count(),
+            1
+        );
+        assert_eq!(
+            outcome.revision,
+            clairmap_rules::engine::arbitration::ARBITRATION_REVISION
+        );
+        commit_ir(session, DOC_A, 1, blocks(DOC_A, &["重新解析"]), Vec::new());
+        assert!(read().is_none(), "旧抽取不能当作本代完整结果");
+    }
+
+    // REQ: EXT-010
+    #[test]
+    fn ext_010_commit_hook_sees_current_complete_result_but_not_truncation() {
+        use std::sync::atomic::AtomicUsize;
+        let project = TestProject::new();
+        let session = &project.session;
+        commit_ir(
+            session,
+            DOC_A,
+            0,
+            blocks(DOC_A, &["地址 192.0.2.1"]),
+            Vec::new(),
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let completed = calls.clone();
+        let hook = move |tx: &mut Tx<'_>, id: &str, generation: u32, fingerprint: &str| {
+            assert_eq!((id, generation), (DOC_A, 0));
+            let state = store::state_of(&tx.query_view(), id)?.expect("抽取状态已与候选同事务写入");
+            assert_eq!(state.ruleset_fp, fingerprint);
+            assert!(!state.truncated);
+            completed.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        };
+        let request = request(ExtractScope::Queued);
+        run_extract_committing(
+            session,
+            &project.runtime.global,
+            &request,
+            None,
+            Some(&hook),
+        )
+        .expect("完整提交");
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        commit_ir(
+            session,
+            DOC_A,
+            1,
+            blocks(DOC_A, &["地址 192.0.2.1 192.0.2.2 192.0.2.3"]),
+            Vec::new(),
+        );
+        let summary = run_extract_committing(
+            session,
+            &project.runtime.global,
+            &ExtractRequest {
+                max_mentions: 1,
+                ..request
+            },
+            None,
+            Some(&hook),
+        )
+        .expect("截断的提及仍可提交");
+        assert_eq!(summary.truncated, 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 1, "截断不发完整结论");
     }
 
     /// 抽取的尝试记在 `job_attempt` 里：抽取器 `clairmap.rules`、引擎版本与耗时（LOG-005、D93 第 7、9 点）。

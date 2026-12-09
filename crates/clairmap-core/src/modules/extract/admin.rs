@@ -16,6 +16,7 @@
 //! 它只依赖内置词典与平台注册表，不读用户词典（M1 还没有用户词典，D97 的导入由 s8-b2 接入）。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::dictionary::{Dictionary, PlatformRegistry, Vocabulary};
@@ -25,13 +26,13 @@ use clairmap_contracts::rule_cmd::{
 };
 use clairmap_contracts::rulepack::{Matcher, Rule, RulePack};
 use clairmap_rules::engine::{
-    BlockInput, Budget, DocInput, ExternalRefInput, Extraction, Ruleset, RulesetInput, compile,
+    BlockInput, Budget, DocInput, ExternalRefInput, ExtractError, Extraction, Ruleset,
+    RulesetInput, compile,
 };
 use clairmap_rules::pack::{LoadLimits, PackOrigin as PackSource, parse_pack, text_digest};
 
 use super::classify::{self, CompileCheck, SandboxEnv};
 use super::ruleset::{MAX_IMPORTED_PACKS, SignatureState, signature_state};
-use super::status::MENTION_MASK;
 use super::store::{
     ImportedPackRow, imported_pack, imported_pack_count, imported_packs, overrides, pack_exists,
     set_pack_enabled, upsert_override, upsert_pack,
@@ -39,7 +40,7 @@ use super::store::{
 use crate::infra::db::{
     AuditDetail, Db, DbError, OpSpec, Query, SqlError, WriteError, hex_lower, is_safe_token,
 };
-use crate::modules::parse;
+use crate::modules::{ingest, parse};
 
 /// 规则管理命令的失败。只有类别：**不带包原文、样例文本与匹配到的值**（LOG-004）。
 #[derive(Debug)]
@@ -60,6 +61,10 @@ pub(crate) enum RuleAdminError {
     YaraCompileFailed,
     /// 文档没有当前（生效）的解析结果，`rule test --doc` 无从喂入。
     NoIr,
+    /// 显式披露无法在临界区的预算内完成；不交付部分结果。
+    TrialOverBudget,
+    /// 披露准备后文档已不可用或当前解析代次变了。
+    DocumentChanged,
     /// 数据库或审计的错误。
     Store(DbError),
 }
@@ -75,6 +80,8 @@ impl std::fmt::Display for RuleAdminError {
             Self::TooManyPacks => "导入的规则包已达上限",
             Self::YaraCompileFailed => "规则包的 YARA 规则编译失败，不能启用",
             Self::NoIr => "文档没有生效的解析结果",
+            Self::TrialOverBudget => "试跑超过单次披露的预算",
+            Self::DocumentChanged => "文档在准备披露期间发生变化",
             Self::Store(_) => "规则包操作失败",
         })
     }
@@ -631,15 +638,9 @@ pub(crate) fn test_text(
     global: &Query<'_>,
     target: &str,
     text: &str,
-    masked: bool,
 ) -> Result<RuleTestResult, RuleAdminError> {
     let ruleset = target_ruleset(global, target)?;
-    let hits = ruleset.test_text(target, text);
-    Ok(RuleTestResult {
-        hits: mask_hits(hits, masked),
-        samples: None,
-        masked,
-    })
+    Ok(trial_hits(ruleset.test_text(target, text)))
 }
 
 /// `rule test` 不给文本与文档：跑目标包（或目标规则）的样例。
@@ -662,77 +663,237 @@ pub(crate) fn test_document(
     project: &Query<'_>,
     document_id: &str,
     target: &str,
-    masked: bool,
 ) -> Result<RuleTestResult, RuleAdminError> {
+    let rules = document_rules(global, target)?;
+    let head = parse::current_ir(project, document_id)?.ok_or(RuleAdminError::NoIr)?;
+    let refs = parse::ir_external_refs(project, document_id, head.generation)?;
+    rules.run(project, document_id, head.generation, &refs, false)
+}
+
+// 这些上限只用于显式披露（D153），不改变普通试跑。读取原有外链整页与编译规则都放在临界区外。
+const TRIAL_MAX_BLOCKS: u64 = 1_024;
+const TRIAL_MAX_BYTES: usize = 1 << 20;
+const TRIAL_MAX_BLOCK_BYTES: usize = 64 << 10;
+const TRIAL_MAX_REFS: usize = 1_024;
+const TRIAL_DURATION: Duration = Duration::from_secs(2);
+const REVEAL_MAX_HITS: u32 = 1_024;
+
+/// 生成并保留披露所用的有界准备材料；不试跑项目正文、不对外发送结果。解析代次一经落库不会原地改写。
+pub(crate) fn prepare_document_trial(
+    global: &Query<'_>,
+    project: &Query<'_>,
+    document_id: String,
+    target: &str,
+) -> Result<DocumentTrial, RuleAdminError> {
+    let head = parse::current_ir(project, &document_id)?.ok_or(RuleAdminError::NoIr)?;
+    if head.blocks > TRIAL_MAX_BLOCKS {
+        return Err(RuleAdminError::TrialOverBudget);
+    }
+    let refs = parse::ir_external_refs(project, &document_id, head.generation)?;
+    if refs.len() > TRIAL_MAX_REFS
+        || refs.iter().map(|r| r.target.len()).sum::<usize>() > TRIAL_MAX_BYTES
+    {
+        return Err(RuleAdminError::TrialOverBudget);
+    }
+    let rules = document_rules(global, target)?;
+    Ok(DocumentTrial {
+        document_id,
+        generation: head.generation,
+        refs,
+        rules,
+    })
+}
+
+/// 披露准备材料包含外链原文，刻意不实现 `Debug`。
+pub(crate) struct DocumentTrial {
+    document_id: String,
+    generation: u32,
+    refs: Vec<parse::IrExternalRef>,
+    rules: DocumentRules,
+}
+
+impl DocumentTrial {
+    /// 在受审计事务的只读快照内重验固定的文档和代次，再生成本次结果。代次变了不沿用原有外链。
+    pub(crate) fn run(self, project: &Query<'_>) -> Result<RuleTestResult, RuleAdminError> {
+        if ingest::document_origin(project, &self.document_id)?.is_none()
+            || parse::current_ir(project, &self.document_id)?
+                .is_none_or(|head| head.generation != self.generation)
+        {
+            return Err(RuleAdminError::DocumentChanged);
+        }
+        self.rules.run(
+            project,
+            &self.document_id,
+            self.generation,
+            &self.refs,
+            true,
+        )
+    }
+}
+
+struct DocumentRules {
+    ruleset: Ruleset,
+    tags: BTreeMap<String, Vec<String>>,
+}
+
+fn document_rules(global: &Query<'_>, target: &str) -> Result<DocumentRules, RuleAdminError> {
     let (pack, origin) = target_pack(global, target)?;
-    let rules: BTreeMap<String, Vec<String>> = pack
+    let tags = pack
         .rules
         .iter()
         .map(|rule| (format!("{}/{}", pack.id, rule.id), rule.tags.clone()))
         .collect();
-    let ruleset =
-        compile_single(pack, origin, builtin_dictionaries()?).map(|(ruleset, _)| ruleset)?;
-    let Some(head) = project_ir_head(project, document_id)? else {
-        return Err(RuleAdminError::NoIr);
-    };
-    let mut session = ruleset.begin(
-        DocInput {
-            document_id: document_id.to_string(),
-        },
-        Budget {
-            deadline: None,
-            max_mentions: u32::MAX,
-        },
-    );
-    let mut after = None;
-    loop {
-        let blocks = parse::ir_blocks_after(project, document_id, head, after, 1_000)?;
-        if blocks.is_empty() {
-            break;
+    let (ruleset, _) = compile_single(pack, origin, builtin_dictionaries()?)?;
+    Ok(DocumentRules { ruleset, tags })
+}
+
+impl DocumentRules {
+    fn run(
+        &self,
+        project: &Query<'_>,
+        document_id: &str,
+        generation: u32,
+        refs: &[parse::IrExternalRef],
+        disclosure: bool,
+    ) -> Result<RuleTestResult, RuleAdminError> {
+        let deadline = disclosure.then(|| Instant::now() + TRIAL_DURATION);
+        let mut session = self.ruleset.begin(
+            DocInput {
+                document_id: document_id.to_string(),
+            },
+            Budget {
+                deadline,
+                max_mentions: if disclosure {
+                    REVEAL_MAX_HITS
+                } else {
+                    u32::MAX
+                },
+            },
+        );
+        let mut after = None;
+        let mut remaining_blocks = TRIAL_MAX_BLOCKS;
+        let mut remaining_bytes = TRIAL_MAX_BYTES;
+        loop {
+            let page_size = if disclosure { 8 } else { 1_000 };
+            let blocks =
+                parse::ir_blocks_after(project, document_id, generation, after, page_size)?;
+            if blocks.is_empty() {
+                break;
+            }
+            for block in &blocks {
+                if disclosure {
+                    let len = block.text.len();
+                    if remaining_blocks == 0 || len > TRIAL_MAX_BLOCK_BYTES || len > remaining_bytes
+                    {
+                        return Err(RuleAdminError::TrialOverBudget);
+                    }
+                    remaining_blocks -= 1;
+                    remaining_bytes -= len;
+                }
+                session
+                    .feed(&BlockInput {
+                        seq: block.seq,
+                        block_id: &block.block_id,
+                        parent_seq: block.parent_seq,
+                        kind: &block.kind,
+                        text: &block.text,
+                        locator: &block.locator,
+                        hidden: block.hidden,
+                        origin: block.origin,
+                        confidence: block.confidence,
+                    })
+                    .map_err(trial_engine_error)?;
+                after = Some(block.seq);
+            }
         }
-        for block in &blocks {
+        for reference in refs {
             session
-                .feed(&BlockInput {
-                    seq: block.seq,
-                    block_id: &block.block_id,
-                    parent_seq: block.parent_seq,
-                    kind: &block.kind,
-                    text: &block.text,
-                    locator: &block.locator,
-                    hidden: block.hidden,
-                    origin: block.origin,
-                    confidence: block.confidence,
+                .feed_external_ref(&ExternalRefInput {
+                    kind: reference.kind,
+                    target: &reference.target,
+                    block_seq: reference.block_seq,
                 })
-                .map_err(|_| RuleAdminError::InvalidPack)?;
-            after = Some(block.seq);
+                .map_err(trial_engine_error)?;
         }
+        let extraction = session.finish().map_err(trial_engine_error)?;
+        if disclosure
+            && (extraction.truncated
+                || extraction.mentions.len() + extraction.tags.len() > REVEAL_MAX_HITS as usize)
+        {
+            return Err(RuleAdminError::TrialOverBudget);
+        }
+        Ok(trial_hits(hits_of(&extraction, &self.tags)))
     }
-    for reference in parse::ir_external_refs(project, document_id, head)? {
-        session
-            .feed_external_ref(&ExternalRefInput {
-                kind: reference.kind,
-                target: &reference.target,
-                block_seq: reference.block_seq,
-            })
-            .map_err(|_| RuleAdminError::InvalidPack)?;
+}
+
+/// 不序列化明文来测量大小；上界计入每个字节的 JSON 转义和每条固定结构的开销。
+pub(crate) fn check_trial_output(result: &RuleTestResult) -> Result<(), RuleAdminError> {
+    const MAX_OUTPUT_BYTES: usize = 4 << 20;
+    let max_hits = REVEAL_MAX_HITS as usize;
+    if result.hits.len() > max_hits
+        || result
+            .samples
+            .as_ref()
+            .is_some_and(|s| s.failed.len() > max_hits)
+    {
+        return Err(RuleAdminError::TrialOverBudget);
     }
-    let extraction = session.finish().map_err(|_| RuleAdminError::InvalidPack)?;
-    let hits = hits_of(&extraction, &rules);
-    Ok(RuleTestResult {
-        hits: mask_hits(hits, masked),
+    let bytes = result.hits.iter().fold(0_usize, |total, hit| {
+        let text = [
+            Some(&hit.rule),
+            Some(&hit.raw),
+            hit.normalized.as_ref(),
+            hit.block_id.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(hit.tags.iter())
+        .chain(
+            hit.attributes
+                .iter()
+                .flat_map(|attr| [&attr.name, &attr.value]),
+        )
+        .fold(0_usize, |sum, value| sum.saturating_add(value.len()));
+        total
+            .saturating_add(256)
+            .saturating_add(text.saturating_mul(6))
+            .saturating_add(hit.tags.len().saturating_mul(4))
+            .saturating_add(hit.attributes.len().saturating_mul(32))
+    });
+    let bytes = result.samples.as_ref().map_or(bytes, |samples| {
+        samples.failed.iter().fold(bytes, |sum, failure| {
+            sum.saturating_add(128)
+                .saturating_add(failure.rule.len().saturating_mul(6))
+        })
+    });
+    if bytes > MAX_OUTPUT_BYTES {
+        return Err(RuleAdminError::TrialOverBudget);
+    }
+    Ok(())
+}
+
+fn trial_engine_error(error: ExtractError) -> RuleAdminError {
+    match error {
+        ExtractError::Timeout => RuleAdminError::TrialOverBudget,
+        ExtractError::Internal => RuleAdminError::InvalidPack,
+    }
+}
+
+fn trial_hits(mut hits: Vec<RuleHit>) -> RuleTestResult {
+    for hit in &mut hits {
+        hit.attributes
+            .retain(|attribute| !clairmap_rules::engine::support::is_internal(&attribute.name));
+    }
+    RuleTestResult {
+        hits,
         samples: None,
-        masked,
-    })
+        masked: false,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
 // 内部工具
 // ---------------------------------------------------------------------------------------------
-
-/// 文档当前生效的解析代次；没有时为 `None`。
-fn project_ir_head(project: &Query<'_>, document_id: &str) -> Result<Option<u32>, SqlError> {
-    Ok(parse::current_ir(project, document_id)?.map(|head| head.generation))
-}
 
 /// 把一份抽取结果转成 `rule test` 的命中：提及按规则、标签按规则。
 fn hits_of(extraction: &Extraction, rules: &BTreeMap<String, Vec<String>>) -> Vec<RuleHit> {
@@ -771,22 +932,6 @@ fn hits_of(extraction: &Extraction, rules: &BTreeMap<String, Vec<String>>) -> Ve
             .then_with(|| a.rule.cmp(&b.rule))
     });
     hits
-}
-
-/// 遮挡模式（SEC-012）：秘密类型的原文与规范值整值替换为固定占位，不透露长度。
-fn mask_hits(hits: Vec<RuleHit>, masked: bool) -> Vec<RuleHit> {
-    if !masked {
-        return hits;
-    }
-    hits.into_iter()
-        .map(|mut hit| {
-            if hit.entity_type.is_some_and(|kind| kind.is_secret()) {
-                hit.raw = MENTION_MASK.to_string();
-                hit.normalized = hit.normalized.map(|_| MENTION_MASK.to_string());
-            }
-            hit
-        })
-        .collect()
 }
 
 /// `<包>` 或 `<包>/<规则>` → 两段。空、多余的分隔符都是写法错误。

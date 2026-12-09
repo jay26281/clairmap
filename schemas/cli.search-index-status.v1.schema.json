@@ -1,0 +1,46 @@
+{
+  "$defs": {
+    "IndexState": {
+      "enum": [
+        "unbuilt",
+        "building",
+        "ready",
+        "incompatible"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.search-index-status:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "failed": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "index_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "pending": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "state": {
+      "$ref": "#/$defs/IndexState"
+    }
+  },
+  "required": [
+    "state",
+    "pending",
+    "failed"
+  ],
+  "title": "IndexStatus",
+  "type": "object"
+}

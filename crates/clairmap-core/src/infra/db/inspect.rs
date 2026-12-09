@@ -94,6 +94,35 @@ impl ReadOnlyDb {
     }
 
     /// 只读查询：整个闭包在同一个快照里。
+    /// 在只读连接上装查询工作期限。回调也能在单条 SQLite 语句内让出。
+    pub(crate) fn deadline(
+        &mut self,
+        deadline: std::time::Instant,
+        budget: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<(), DbError> {
+        self.conn
+            .progress_handler(
+                1000,
+                Some(move || {
+                    if std::time::Instant::now() < deadline {
+                        return false;
+                    }
+                    budget.store(true, std::sync::atomic::Ordering::Relaxed);
+                    true
+                }),
+            )
+            .map_err(SqlError::from)?;
+        Ok(())
+    }
+
+    /// 收尾与读事务的其他使用恢复正常。
+    pub(crate) fn clear_deadline(&mut self) -> Result<(), DbError> {
+        self.conn
+            .progress_handler(0, None::<fn() -> bool>)
+            .map_err(SqlError::from)?;
+        Ok(())
+    }
+
     pub(crate) fn read<R>(
         &self,
         f: impl FnOnce(&Query<'_>) -> Result<R, SqlError>,

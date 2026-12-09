@@ -1,23 +1,28 @@
 //! 提及命令：`mention list`、`mention show`（ADR-0039 D99；SEC-012）。
 //!
-//! 只读。带值的输出（[`MentionList`]、[`MentionDetail`]）刻意不实现 `Debug`；值默认明文显示（D17），
-//! `display.mask_secrets` 生效时秘密类型的原文与规范值整值替换为固定占位（不透露长度），输出的 `masked` 为真。
+//! 默认只读；显式披露先记项目审计。遮挡投影不公布原始坐标。
 //! 值不进日志、审计与错误信息（LOG-004）。
 
-use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::extract_cmd::{
-    MentionDetail, MentionList, MentionListParams, MentionShowParams,
+    MentionList, MentionListParams, MentionShowOutput, MentionShowParams,
+};
+use clairmap_contracts::{
+    audit::{AuditAction, Via},
+    cli::ErrorCode,
 };
 use serde_json::Value;
 
 use super::extract::mask_secrets;
 use super::ingest::read_session;
 use super::parse::resolve_document;
+use super::project::command_error as project_error;
 use super::{
-    ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, Reply, Scope, id_text,
+    ArgSpec, CommandError, CommandSpec, Example, Group, MASK_ARG, PROJECT_ARG, REVEAL_ARG, Reply,
+    Scope, WriteWhen, id_text, validate_display_flags,
 };
 use crate::Engine;
-use crate::modules::extract;
+use crate::modules::project::ProjectError;
+use crate::modules::{extract, ingest, project};
 
 /// 命令组。
 pub(super) const GROUPS: &[Group] = &[Group {
@@ -118,20 +123,29 @@ const MENTION_LIST_ARGS: &[ArgSpec] = &[
     ArgSpec::flag("include_retired", "也列出已退役（墓碑）的提及"),
     ArgSpec::option("limit", "条数", "至多列出的条数；缺省 50，上限 1000").integer(),
     ArgSpec::option("cursor", "游标", "上一页的 next_cursor；缺省从头开始"),
+    MASK_ARG,
+    REVEAL_ARG,
 ];
 
 const MENTION_SHOW_ARGS: &[ArgSpec] = &[
     ArgSpec::positional("id", "提及", "提及 ID（men_ 加 32 位十六进制）").required(),
     PROJECT_ARG,
+    MASK_ARG,
+    REVEAL_ARG,
 ];
 
 /// 提及命令的定义，顺序即完整帮助中的顺序（组顺序是 `extract`、`mention`、`rule`）。
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec::engine(
+        CommandSpec::conditional_read::<MentionListParams, _>(
             "mention.list",
             "列出抽取到的提及（按文档、类型、规则或保留标记过滤，分页）",
-            |engine, params: MentionListParams| mention_list(engine, &params).map(Reply::ok),
+            validate_list,
+            &[WriteWhen {
+                matches: |params| params.reveal,
+                audit: &[AuditAction::Reveal],
+            }],
+            |engine, params| mention_list(engine, params).map(Reply::ok),
         )
         .args(MENTION_LIST_ARGS)
         .examples(&[
@@ -152,14 +166,19 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                 command: "clairmap mention list --flag example --json",
             },
         ])
-        .effect(Effect::ReadOnly)
         .scope(Scope::Project)
         .needs_state()
+        .sample(|_, _| serde_json::json!({"reveal": true}))
         .next_steps(mention_list_next_steps),
-        CommandSpec::engine(
+        CommandSpec::conditional_read::<MentionShowParams, _>(
             "mention.show",
             "查看一条提及：证据、同一区间上的其他候选与子提及",
-            |engine, params: MentionShowParams| mention_show(engine, &params).map(Reply::ok),
+            |params| validate_display_flags(params.mask, params.reveal),
+            &[WriteWhen {
+                matches: |params| params.reveal,
+                audit: &[AuditAction::Reveal],
+            }],
+            |engine, params| mention_show(engine, &params).map(Reply::ok),
         )
         .args(MENTION_SHOW_ARGS)
         .examples(&[
@@ -172,49 +191,110 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                 command: "clairmap mention show men_0192f3c17a2e7b108c3d5e4f60718293 --json",
             },
         ])
-        .effect(Effect::ReadOnly)
         .scope(Scope::Project)
         .needs_state()
         .sample(sample_mention),
     ]
 }
 
-fn mention_list(engine: &Engine, params: &MentionListParams) -> Result<MentionList, CommandError> {
+fn validate_list(params: &MentionListParams) -> Result<(), CommandError> {
+    validate_display_flags(params.mask, params.reveal)?;
     if let Some(cursor) = params.cursor.as_deref()
         && !extract::mention_cursor_is_valid(cursor)
     {
-        // 错误信息不回显游标本身（它编码的是文档、块与提及的 ID）。
-        return Err(CommandError::new(ErrorCode::Usage, "游标无效")
+        return Err(CommandError::usage("游标无效")
             .with_hint("--cursor 只接受上一页结果里的 next_cursor，原样传回"));
     }
+    Ok(())
+}
+
+fn mention_list(
+    engine: &Engine,
+    mut params: MentionListParams,
+) -> Result<MentionList, CommandError> {
+    validate_reveal_entry(engine, params.reveal)?;
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
-    let masked = mask_secrets(engine, &runtime, &session)?;
-    let mut filter = params.clone();
-    if let Some(document) = filter.doc.as_deref() {
-        // `mention list --doc` 要完整的文档 ID：前缀在这里解析（含糊时报冲突）。
-        filter.doc = Some(resolve_document(&session, document)?);
+    if let Some(document) = params.doc.as_deref() {
+        params.doc = Some(resolve_document(&session, document)?);
     }
+    if params.reveal {
+        return project::reveal(
+            &runtime.project_env(),
+            engine.env(),
+            &session.id,
+            |view, masked| {
+                if let Some(doc) = params.doc.as_deref()
+                    && ingest::document_origin(view, doc)?.is_none()
+                {
+                    return Err(ProjectError::StateChanged);
+                }
+                let plain = extract::mention_page(view, &params, false)?;
+                // 每条明文行给源坐标；遮挡分支不交付源坐标。只计交付的顶层行，不扫描文档全文。
+                let items = if masked {
+                    plain.items.iter().filter(|row| row.span.is_some()).count() as u64
+                } else {
+                    0
+                };
+                Ok((plain, items))
+            },
+        )
+        .map_err(project_error);
+    }
+    let masked = params.mask || mask_secrets(engine, &runtime, &session)?;
     session
         .db
-        .read(|view| extract::mention_page(view, &filter, masked))
+        .read(|view| extract::mention_page(view, &params, masked))
         .map_err(super::extract::store_failure)
 }
 
 fn mention_show(
     engine: &Engine,
     params: &MentionShowParams,
-) -> Result<MentionDetail, CommandError> {
+) -> Result<MentionShowOutput, CommandError> {
+    validate_reveal_entry(engine, params.reveal)?;
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
-    let masked = mask_secrets(engine, &runtime, &session)?;
-    let detail = session
-        .db
-        .read(|view| extract::mention_detail(view, &params.id, masked))
-        .map_err(super::extract::store_failure)?;
-    detail.ok_or_else(|| {
-        CommandError::new(ErrorCode::NotFound, "没有这条提及").with_hint(
-            "运行 clairmap mention list 查看本项目抽取到的提及 ID；重抽取后消失的提及会被退役",
+    if params.reveal {
+        return project::reveal(
+            &runtime.project_env(),
+            engine.env(),
+            &session.id,
+            |view, masked| {
+                let detail = extract::mention_show_output(view, &params.id, false)?
+                    .ok_or(ProjectError::NotFound)?;
+                // 顶层为所请求的提及及其证据；遮挡投影省略其源区间。
+                Ok((detail, u64::from(masked)))
+            },
         )
-    })
+        .map_err(|error| {
+            if matches!(error, ProjectError::NotFound) {
+                missing_mention()
+            } else {
+                project_error(error)
+            }
+        });
+    }
+    let masked = params.mask || mask_secrets(engine, &runtime, &session)?;
+    session
+        .db
+        .read(|view| extract::mention_show_output(view, &params.id, masked))
+        .map_err(super::extract::store_failure)?
+        .ok_or_else(missing_mention)
+}
+
+fn validate_reveal_entry(engine: &Engine, reveal: bool) -> Result<(), CommandError> {
+    if reveal && !matches!(engine.via, Via::Cli | Via::Gui) {
+        return Err(CommandError::new(
+            ErrorCode::Denied,
+            "这条披露只允许本机命令行或图形界面发起",
+        ));
+    }
+    Ok(())
+}
+
+fn missing_mention() -> CommandError {
+    CommandError::new(ErrorCode::NotFound, "没有这条提及").with_hint(
+        "运行 clairmap mention list 查看本项目抽取到的提及 ID；重抽取后消失的提及会被退役",
+    )
 }
 
 /// `mention list` 的下一步建议：给出第一行的提及 ID（系统生成，经 [`id_text`] 校验），或提示怎么过滤。
@@ -276,5 +356,63 @@ fn sample_mention_inner(engine: &Engine) -> Value {
             )
         },
     );
-    serde_json::json!({ "id": MENTION_ID })
+    serde_json::json!({ "id": MENTION_ID, "reveal": true })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::test_support::Env;
+    use serde_json::json;
+
+    // REQ: SEC-012
+    // REQ: LOG-003
+    // REQ: ARC-007
+    #[test]
+    fn sec_012_mention_show_uses_a_versioned_projection_and_audits_explicit_disclosure() {
+        let env = Env::new();
+        let engine = env.engine();
+        let mut params = sample_mention_inner(&engine);
+        let runtime = engine.runtime().expect("状态");
+        let counts = runtime.audit_chain_counts();
+        params["reveal"] = json!(false);
+        let plain = engine
+            .run_command("mention.show", params.clone())
+            .expect("明文结果");
+        assert!(
+            plain.data["mention"]["span"].is_object() && plain.data.get("projection").is_none()
+        );
+        params["mask"] = json!(true);
+        let display = engine
+            .run_command("mention.show", params.clone())
+            .expect("遮挡结果");
+        assert_eq!(display.data["projection"], "mention_display_v1");
+        assert!(!display.data.to_string().contains("192.0.2.1"));
+        assert!(display.data["mention"].get("span").is_none());
+        assert!(display.data["evidence"][0].get("span").is_none());
+        assert_eq!(runtime.audit_chain_counts(), counts);
+        params["reveal"] = json!(true);
+        let error = engine
+            .run_command("mention.show", params.clone())
+            .expect_err("互斥");
+        assert_eq!(error.code, ErrorCode::Usage);
+        assert_eq!(runtime.audit_chain_counts(), counts);
+        params["mask"] = json!(false);
+        let disclosed = engine.run_command("mention.show", params).expect("披露");
+        assert_eq!(disclosed.data, plain.data);
+        let db = project::open_project_db(&runtime.project_env(), &runtime.default_project_id)
+            .expect("项目库");
+        let events = crate::modules::audit::list_events(&db).expect("项目链");
+        let last = events.last().expect("事件");
+        assert_eq!(last.action, "reveal");
+        assert_eq!(last.detail, Some(json!({"items": 0})));
+        let list = engine
+            .run_command("mention.list", json!({}))
+            .expect("提及列表");
+        assert_eq!(
+            list.data["items"][0]["block_id"],
+            plain.data["mention"]["block_id"]
+        );
+        assert_eq!(list.data["items"][0]["span"], plain.data["mention"]["span"]);
+    }
 }

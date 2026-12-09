@@ -109,3 +109,23 @@ pub(crate) fn count_notes(view: &Query<'_>) -> Result<u64, SqlError> {
 
 #[cfg(test)]
 mod tests;
+
+/// 按出处取活笔记的当前版本，可按出处再收紧。版本次序只由登记元数据决定。
+pub(super) fn search_versions(
+    view: &Query<'_>,
+    document: &str,
+    provenance: Option<&str>,
+    after: &str,
+    limit: u32,
+) -> Result<Vec<super::SearchVersion>, SqlError> {
+    view.query_all(
+        "SELECT v.note_id, v.version_id, v.provenance_id FROM nte_note_version v \
+         JOIN nte_note n ON n.note_id = v.note_id AND n.deleted = 0 \
+         WHERE v.document_id = ?1 AND (?2 IS NULL OR v.provenance_id = ?2) AND v.deleted = 0 AND v.note_id > ?3 \
+         AND v.version_id = (SELECT c.version_id FROM nte_note_version c WHERE c.note_id = v.note_id AND c.deleted = 0 \
+         ORDER BY c.created_hlc DESC, c.created_by DESC, c.version_id DESC LIMIT 1) \
+         ORDER BY v.note_id, v.version_id LIMIT ?4",
+        &[document.into(), provenance.into(), after.into(), limit.into()],
+        |row| Ok(super::SearchVersion { note_id: row.get_text(0)?, version_id: row.get_text(1)?, provenance_id: row.get_text(2)? }),
+    )
+}

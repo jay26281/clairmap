@@ -580,9 +580,9 @@ $ clairmap project create --short-name 临澜科技
 | `import` | 项目 | 写入 | 位置 `paths…`（必填，可多个）；`--project`、`--source`、`--source-for`（可重复）、`--recursive`、`--depth`、`--include`（可重复）、`--exclude`（可重复）、`--max-size`、`--max-files`、`--skip-hidden`、`--cross-mounts`、`--on-duplicate`、`--fresh`、`--max-items`、`--no-parse`、`--no-streams` | `cli.import-report` | `import`（begin、done 两条；接着的自动解析记 `parse`） |
 | `batch list` | 项目 | 只读 | `--project`、`--kind`（`import` / `note` / `expand` / `all`）、`--limit` | `cli.batch-list` | — |
 | `batch show` | 项目 | 只读 | 位置 `batch`（必填）；`--project`、`--status`、`--limit`、`--offset` | `cli.import-report` | — |
-| `doc list` | 项目 | 只读 | `--project`、`--batch`、`--parent`、`--limit`、`--offset`；`--kind`、`--status`（可重复）、`--type`（可重复）、`--source`、`--name`、`--sort`、`--desc`（ADR-0043 D136） | `cli.doc-list` | — |
-| `doc show` | 项目 | 只读 | 位置 `document`（必填）；`--project`、`--content`、`--limit`、`--offset` | `cli.doc-detail` | — |
-| `doc provenance` | 项目 | 只读 | 位置 `document`（必填）；`--project`、`--limit`、`--offset` | `cli.doc-provenance` | — |
+| `doc list` | 项目 | 只读 | `--project`、`--batch`、`--parent`、`--limit`、`--offset`；`--kind`、`--status`（可重复）、`--type`（可重复）、`--source`、`--name`、`--sort`、`--desc`（ADR-0043 D136）；`--mask` | `cli.doc-list` | — |
+| `doc show` | 项目 | 只读 | 位置 `document`（必填）；`--project`、`--content`、`--limit`、`--offset`、`--mask` | `cli.doc-detail` | — |
+| `doc provenance` | 项目 | 只读 | 位置 `document`（必填）；`--project`、`--limit`、`--offset`、`--mask` | `cli.doc-provenance` | — |
 | `doc reparse` | 项目 | 写入 | 位置 `document`（必填）；`--project` | `cli.parse-run` | `parse`（第 12.7 节） |
 | `note add` | 项目 | 写入 | `--text`（`-` 读 stdin）、`--from-clipboard`、`--source`、`--on-duplicate`、`--no-parse`、`--project` | `cli.note-add-result` | `note_add`（单事务事件；接着的自动解析记 `parse`） |
 | `parse run` | 项目 | 写入 | `--project`、`--limit`、`--retry-failed`、`--resume-held`（可带位置 `document`）、位置 `document` | `cli.parse-run` | `parse`（第 12.7 节） |
@@ -848,11 +848,11 @@ clairmap log verify --json
 |---|---|---|---|---|
 | `extract run` | 写入 | `--all`、`--stale`、`--doc <文档>`、`--retry-failed`（至多给一个，都不给就是消费队列） | `cli.extract-run` | `extract`（长操作，begin、done 两条，写在项目链） |
 | `extract status` | 只读 | — | `cli.extract-status` | — |
-| `mention list` | 只读 | `--doc <文档>`、`--entity-type <类型>`、`--rule <包/规则>`、`--flag example\|partial\|unbound`、`--include-retired`、`--limit`、`--cursor` | `cli.mention-list` | — |
-| `mention show <提及>` | 只读 | 位置 `id`（必填） | `cli.mention-show` | — |
+| `mention list` | 缺省只读，`--reveal` 写审计 | `--doc <文档>`、`--entity-type <类型>`、`--rule <包/规则>`、`--flag example\|partial\|unbound`、`--include-retired`、`--limit`、`--cursor`、`--mask` 或 `--reveal` | `cli.mention-list` | 条件 `reveal` |
+| `mention show <提及>` | 缺省只读，`--reveal` 写审计 | 位置 `id`（必填），`--mask` 或 `--reveal` | `cli.mention-show-output` | 条件 `reveal` |
 | `rule list` | 只读 | `--pack <包 ID>`、`--rules` | `cli.rule-list` | — |
-| `rule show <包或规则>` | 只读 | 位置 `target`（必填） | `cli.rule-show` | — |
-| `rule test <包或规则>` | 只读 | 位置 `target`（必填）；`--text <文本>`、`--doc <文档>`（至多给一个） | `cli.rule-test` | — |
+| `rule show <包或规则>` | 只读 | 位置 `target`（必填） | `cli.rule-show-output` | — |
+| `rule test <包或规则>` | 缺省只读，`--reveal` 写审计 | 位置 `target`（必填）；`--text <文本>`、`--doc <文档>`（至多给一个）；`--mask` 或 `--reveal` | `cli.rule-test-output` | 条件 `reveal` |
 | `rule check <文件>` | 只读 | 位置 `path`（必填） | `cli.rule-check` | — |
 | `rule import <文件>` | 写入 | 位置 `path`（必填） | `cli.rule-import` | `rule_change`（单事务事件，写在全局链） |
 | `rule enable <包或规则>`、`rule disable <包或规则>` | 写入 | 位置 `target`（必填） | `cli.rule-toggle` | `rule_change`（同上） |
@@ -910,12 +910,12 @@ clairmap mention list --flag example --json
 clairmap mention show men_0192f3c17a2e7b108c3d5e4f60718293
 ```
 
-- 两个都只读、不记事件；归档项目可读。
+- 普通读不记事件；`--mask` 仅本次收紧，显式 `--reveal` 与之互斥，归档项目也能在项目链提交审计后披露。
 - **过滤**（取“与”）：`--doc`（这一份文档）、`--entity-type`（实体类型代码，取值同 ontology.md 2.2；不是 `--type`——选项名由参数字段 `entity_type` 派生，注册表没有别名机制）、`--rule`（`<包 ID>/<规则 ID>`）、`--flag`（`example`、`partial`、`unbound`）。缺省不列已退役（墓碑）的提及，`--include-retired` 才列。
-- **分页**：`--limit` 缺省 50、上限 1000（超出按上限）；排序键是（文档 ID、块 ID、起始偏移、提及 ID），`--cursor` 是上一页输出的 `next_cursor`（不透明字符串，四个排序键的十六进制编码），最后一页没有 `next_cursor`。
-- **输出**（`cli.mention-list`）：`items` 每行 `id`、`document_id`、`type`、`raw`、`normalized`（可空）、`rule`（不是规则抽取器时省略）、`confidence`、`flags`、`parent`、`retired`；`next_cursor`；`masked`。文本输出每行“类型  值  规则  置信度  标记”，值经 `safe_display` 转义（第 12.5 节）。`raw` 与 `normalized` 在 Schema 里标 `untrusted`（资料内容，第 2 节）。
+- **分页**：`--limit` 缺省 50、上限 1000（超出按上限）；排序键是（文档 ID、块 ID、起始偏移、提及 ID），`--cursor` 是上一页输出的 `next_cursor`（不透明字符串；遮挡结果只含提及 ID，不编码原始偏移），最后一页没有 `next_cursor`。
+- **输出**（`cli.mention-list`）：`items` 每行 `id`、`document_id`、`type`、可选的 `block_id` 和 `span`（遮挡时省略原始 `span`）、`raw`、`normalized`（可空）、`rule`（不是规则抽取器时省略）、`confidence`、`flags`、`parent`、`retired`；`next_cursor`；`masked`。文本输出每行“类型  值  规则  置信度  标记”，值经 `safe_display` 转义（第 12.5 节）。`raw` 与 `normalized` 在 Schema 里标 `untrusted`（资料内容，第 2 节）。
 - **`mention show <提及 ID>`**（`cli.mention-show`）：`mention`（契约 `Mention` 的全部字段：ID、文档、块、区间、类型、原文、规范值、抽取器与规则、置信度、属性、附加区间、父提及、`pack_version`、`canon_v`）、`evidence`（复合提及的每个区间各一条：文档 ID、块 ID、字节区间）、`candidates`（同一区间上其他类型的候选，全部保留，仲裁在切片 9）、`children`（以它为父提及的嵌套提及）、`retired`、`masked`。提及不存在 `NOT_FOUND`。
-- **遮挡**（SEC-012，取舍 S3）：`display.mask_secrets` 生效时（项目层只能收紧），两个命令输出里秘密类型（`EntityType::is_secret`）的 `raw` 与 `normalized` 整值替换为固定占位 `******`，长度不随值变，`masked` 为真，文本输出第一行说明“遮挡模式：秘密类型的值已遮挡”；属性、置信度、规则、区间照常给，非秘密类型不遮挡。按区间遮挡（URL 里的令牌）、`--mask`、`--reveal` 与查看明文的审计随切片 9。
+- **遮挡**（SEC-012，D153）：秘密类型、连接串与 webhook 整值遮挡；其它值只用同代 IR 与候选的可信坐标投影，无法证明覆盖时用固定占位。候选包括仲裁输家。遮挡的 `mention show` 返回 `projection=mention_display_v1` 的 `cli.mention-display`；不给源区间和未核实属性，`evidence` 仍带文档与块 ID。未遮挡保持原结构，不改存储 `Mention`。
 
 ### 14.5 `rule list`、`rule show`、`rule test`
 
@@ -931,14 +931,14 @@ clairmap rule test clairmap.network/net.ipv4-public --text "地址 192.0.2.1"
 clairmap rule test clairmap.network --doc doc_0192f3c1
 ```
 
-- 三条都只读、不记事件。
+- 普通读取不新增审计；只有 `rule test --reveal` 写披露事件。
 - **`rule list [--pack <包 ID>] [--rules]`**（`cli.rule-list`）：每个包一行 `id`、`name`、`version`、`origin`（`builtin` / `imported`）、`signed`（内置包恒为真）、`enabled`（整包有没有被停用）、`rules`、`enabled_rules`、`warnings`（加载时的告警数）、`invalid`（在当前引擎下加载失败，已停用；内置包解析失败——程序缺陷——也这样列出）。`--rules` 另逐条列规则：`reference`（`<包 ID>/<规则 ID>`）、`name`、`category`、`severity`、`produces`、`matcher`（`keywords` / `regex` / `key_value` / `yara`）、`enabled`、`samples`（正负样例合计）。按包 ID 排序，内置与导入的混在一起；`--pack` 不存在 `NOT_FOUND`。
-- **`rule show <包或规则>`**（`cli.rule-show`）：`pack` 是包的那一行；目标写了规则 ID 时另有 `rule`——这条规则按契约 `Rule` 的完整定义，**含样例文本**。规则不存在 `NOT_FOUND`；包在当前引擎下加载失败 `CHECK_FAILED`。
-- **`rule test <包或规则> [--text <文本> | --doc <文档>]`**（`cli.rule-test`）：只跑目标里的规则（包 ID 是整个包，`<包 ID>/<规则 ID>` 是一条规则；停用的规则也跑），没有时限、不限候选数。
+- **`rule show <包或规则>`**（`cli.rule-show`）：`pack` 是包的那一行；目标写了规则 ID 时另有 `rule`——这条规则按契约 `Rule` 的完整定义，**含样例文本**。遮挡模式只给 `cli.rule-show-display` 的结构化元数据，省略未核实的规则、样例及作者文本，不另提供解遮开关。规则不存在 `NOT_FOUND`；包在当前引擎下加载失败 `CHECK_FAILED`。
+- **`rule test <包或规则> [--text <文本> | --doc <文档>]`**（`cli.rule-test`）：只跑目标里的规则（包 ID 是整个包，`<包 ID>/<规则 ID>` 是一条规则；停用的规则也跑），普通试跑没有时限、不限候选数；显式披露有独立的输入、时限及结果限额，超出时不交付试跑结果。
   - 不给文本与文档：跑目标的样例，输出 `samples`（`passed` 与 `failed`：规则引用、样例下标、正 / 负、失败方式，rule-pack.md 第 6 节），`hits` 为空。
   - `--text <文本>`：至多 64 KiB（超出 `USAGE`），只在内存里（不落盘、不进日志与审计）。文本作为一个块；目标里有键值规则而文本能拆成 `键 = 值` 时按 `key_value` 块跑。
   - `--doc <文档>`：用这份文档当前生效的解析结果，与抽取一样逐块喂给目标规则集；没有生效的解析结果 `CONFLICT`（建议先解析，或改用 `--text`）。
-  - `hits` 每条：`rule`、`type`（只打标签的规则为空）、`raw`、`normalized`、`span`、`confidence`、`attributes`、`tags`，按文档试时另有 `block_id`；按区间起点、规则引用排序。`masked` 同第 14.4 节（秘密类型的 `raw` 与 `normalized` 整值遮挡）。
+  - `hits` 每条：`rule`、`type`（只打标签的规则为空）、`raw`、`normalized`、`span`、`confidence`、`attributes`、`tags`，按文档试时另有 `block_id`；按区间起点、规则引用排序。遮挡试跑按 `cli.rule-test-display` 输出：目标规则是子集，不能证明覆盖，故整值遮挡、不给源区间、属性或标签原文。无文本的样例汇总保持原结构。
 
 ### 14.6 `rule check`、`rule import`、`rule enable` / `rule disable`
 
@@ -1056,7 +1056,7 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 > **D156（用户 2026-12-09）：遮挡不再扩展。**本节的接缝与已经接入的命令保留照用；第 15.1 节的实体与关系命令不加 `--mask`、`--reveal`，按明文输出；`doc list/show/provenance` 只有 `--mask`，不再补 `--reveal`。下面凡写到给这些命令接遮挡或披露的地方，都以本条为准。
 
 - 9a 的接口 PR 扩展第 1 章的命令注册模型：支持 `--reveal` 的读命令在已校验的 `reveal=true` 请求中为 `Write`；缺省或显式 `false` 为 `ReadOnly`。静态声明条件动作，执行与测试按实际分支走写前置、审计与收尾。它不是破坏性命令，不能据此添加 `--yes`。第 16 章全局检索即使不披露也按 `all_projects=true` 写 `search_all`，逐项目披露仍走同一受限项目入口。不得因条件写把项目内容写权限授给归档项目。
-- 第 15.1 节覆盖本章命令；9a 接口 PR 已接入 `password list`；切片 9 还将临时遮挡/披露接到第 12、14 章的 `doc list/show/provenance`、`mention list/show` 与 `rule test`。`rule test` 未传测试文本或文档的样例汇总不含值；显式单项目披露仍按零条审计。其它复制出处/下载地址的报告按同一有效模式投影，不因此新增解遮选项；第 14 章所述整值替换是切片 8 的基线，切片 9 按 D153 补跨度与结果形态。`rule show` 的不可信样例原文不能成为绕过遮挡的入口。
+- 9a 中 `password list`、`mention list/show`、`rule test` 支持临时遮挡与项目披露。`rule test` 无测试文本或文档时的样例汇总不含值，显式披露仍记零条；选择部分规则试跑不能证明覆盖，遮挡结果不交付原值或源坐标。作者材料的遮挡结果只留结构元数据。`doc list/show/provenance` 已支持 `--mask`；文档披露须待导入模块提供可在披露快照中调用的查询入口。批次、导入和随手记的出处副本按项目有效模式投影，不另加解遮开关。
 - 带遮挡的现有结果若必须从契约中去掉原始必填坐标，区别为显式版本化的展示契约，未遮挡结果保留原形状。只给可披露定位或声明过坐标系的显示坐标；不把占位偏移当原文偏移，不在其它字段或游标重复原始范围。不改事实 `Mention` 的数据契约。
 
 ### 15.6 首次回填
@@ -1067,37 +1067,37 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 
 > **D156、D157（用户 2026-12-09）：**`search text` 不提供 `--reveal`（遮挡模式下片段照第 16.2 节省略，要看原文就关掉遮挡模式）；跨项目检索仍记 `search_all` 全局审计，但不再逐项目做披露审计。检索词照常用位置参数输入，`--stdin` 留给脚本，不做无回显的交互读入，帮助里也不劝用户改用 `--stdin`。本章其余写到 `--reveal` 或无回显输入的地方都以本条为准。
 
-本节是 M1 切片 10a 的命令规范，随实现注册。术语、可见性、排序与索引更新见 ADR-0044；10b 只预留接口。
+本节是 M1 切片 10a 的命令规范。第一步注册单项目查询、索引状态与维护；`--all-projects` 及全局审计待第二步，以下涉及全局检索的条款为后续规范。术语、可见性、排序与索引更新见 ADR-0044；遮挡与检索词输入按 D156、D157 执行。10b 只预留接口。
 
 ### 16.1 命令
 
 | 命令 | 副作用 | 位置参数与选项 | 输出类型 | 审计动作 |
 |---|---|---|---|---|
-| `search text [<关键词>]` | 单项目普通查询只读；`--all-projects` 或 `--reveal` 写审计 | 位置 `query`；`--stdin`、`--project`、`--all-projects`、`--doc`、`--limit`、`--mask`、`--reveal` | `cli.search-text` | 全局范围：全局链 `search_all`；显式披露：每个实际披露项目的 `reveal` |
+| `search text [<关键词>]` | 单项目查询只读；`--all-projects` 写审计 | 位置 `query`；`--stdin`、`--project`、`--all-projects`、`--doc`、`--limit`、`--mask` | `cli.search-text` | 全局范围：全局链 `search_all` |
 | `search index-status` | 只读 | `--project` | `cli.search-index-status` | — |
 | `search index-run` | 写入（长操作） | `--project`、`--retry-failed`、`--rebuild`、`--budget-secs <数>` | `cli.search-index-run` | `search_index`（项目链） |
 
 - 对应参数类型 `cli.search-text-params`、`cli.search-index-status-params`、`cli.search-index-run-params`。接受既有全局输出选项（含 `--json`）。核心注册定义是唯一来源；条件写入与切片 9 共用、由协调方定，不能让静态只读声明跳过审计护栏。本节不定公共注册表或敏感输入的接口。M1 不发布同名全局 MCP、问答工具或远程入口。
 - 缺省搜当前项目；`--project` 覆盖。`--all-projects` 才选全局，与 `--project`、`--doc` 互斥，不更改当前项目。`--doc` 只接受第 14.1 节的文档 ID 或前缀；歧义仅给合法候选 ID。`--limit` 缺省 50、范围 1–200，**是整条命令的总命中数**，全局不是每项目 K。可加 `--mask`；不提供 `--reveal`（D156）。
-- 输入三选一：位置参数（普通词）、`--stdin`（读 UTF-8 首行，到 LF 或 EOF，去一个分隔用 LF/CRLF）；两者都没给时报 `USAGE`（D157：不做无回显的交互读入，位置参数是常规用法）。保留其它首尾空格；最多 1,024 字节且 256 Unicode 标量（分隔符不计），拒绝空／纯空白、NUL、查询内 CR/LF、超限和非法编码。输入失败与误输位置/未知参数均不得回显词值。帮助明确写「搜秘密值请用 --stdin」；不得把真正的秘密值放在会进入 shell 历史和系统进程记录的命令行中。
+- 通常以位置参数提供关键词；脚本可改用 `--stdin` 从非终端流读 UTF-8 首行（到 LF 或 EOF，去一个分隔用 LF/CRLF）。两种入口互斥；都没提供时报 `USAGE`，提示位置参数用法，不启动交互读取。保留其它首尾空格；最多 1,024 字节且 256 Unicode 标量（分隔符不计），拒绝空／纯空白、NUL、查询内 CR/LF、超限和非法编码。输入错误不得回显词值。
 
 ```text
 clairmap search text 密码
 clairmap search text "spring.datasource.password" --all-projects
-clairmap search text --stdin
+clairmap search text --stdin < keywords.txt
 ```
 
 ### 16.2 `search text`
 
 - 连续字面匹配，ASCII 大小写不敏感，不跨字段；标点和空格有意义，`*`、`AND` 等不作语法。不提供总命中数、相关度或游标。
-- `cli.search-text`：`scope`（`project` / `all_projects`）、`hits`、`projects`（逐项目状态）、`not_visited_projects`（有读取权限但本次尚未尝试的项目数）、`truncated`（命中工作预算），可选 `more`（已核实还有可见且不同的命中为真，所需范围已知没有额外命中为假，否则省略）。`projects` 与 `not_visited_projects` 不混计。每项项目状态含 `project_id`、`state`、可用时的索引状态与实际 `masked`、必要时固定原因码。`state` 区分 `searched`、`unbuilt`、`building`、`lagging`、`incompatible`、`unavailable`（含打开失败、损坏、忙、已消失）、`budget`（已访问但没做完所需工作）、`reveal_failed`（披露审计或重验未完成）。若同时有多项原因，至少保留预算与索引覆盖标志，不以某一状态隐藏其他缺口。在首次授权范围内已删除的项目可标不可用，重新核验已失去读取授权的项目不再输出其标识或结果。全局范围只列有资格读的注册项目，不泄露未授权项目。`searched` 不表示所有原始文件都已经解析；指定文档没有有效 IR 时给固定提示，文件名、来源与笔记仍可命中。
+- `cli.search-text`：`scope`（`project` / `all_projects`）、`hits`、`projects`（逐项目状态）、`not_visited_projects`（有读取权限但本次尚未尝试的项目数）、`truncated`（命中工作预算），可选 `more`（已核实还有可见且不同的命中为真，所需范围已知没有额外命中为假，否则省略）。`projects` 与 `not_visited_projects` 不混计。每项项目状态含 `project_id`、`state`、可用时的索引状态与实际 `masked`、必要时固定原因码。`state` 区分 `searched`、`unbuilt`、`building`、`lagging`、`incompatible`、`unavailable`（含打开失败、损坏、忙、已消失）、`budget`（已访问但没做完所需工作）。若同时有多项原因，至少保留预算与索引覆盖标志，不以某一状态隐藏其他缺口。在首次授权范围内已删除的项目可标不可用，重新核验已失去读取授权的项目不再输出其标识或结果。全局范围只列有资格读的注册项目，不泄露未授权项目。`searched` 不表示所有原始文件都已经解析；指定文档没有有效 IR 时给固定提示，文件名、来源与笔记仍可命中。
 - 每条命中：`project_id`、`document_id`、`kind`（`body` / `file_name` / `source` / `note_text`）、`field`（受控枚举标正文值、配置键、已存文件名、成员路径、来源说明、下载地址、引用页地址或原笔记）、`masked` 与有类型的定位。正文采用解析代和块序，可补安全的页/行/单元格数字；出处采用代表 `provenance_id`；容器的 IR 专有成员路径采用容器文档、代和块序；笔记采用代表 `note_id/version_id`。未遮挡方可给原 `locator`、`excerpt {text,start,end,cut_before,cut_after}` 与 `match {start,end}`（原字段的 UTF-8 字节左闭右开，笔记窗口的偏移仍相对整条原笔记）；最多 320 标量且含完整命中。不重复返回同一可见去重单位。遮挡只出安全 ID、受控类别和数字定位，不给可含秘密的名字/来源/locator、字符长度或匹配偏移；不回显不可信的项目名称。资料字符串的 Schema 标 `x-untrusted: true`，文字输出经 `safe_display`。
-- `--reveal` 不重复验证；项目链事件按 `detail={items:<已放行的命中数>}`，`target` 项目 ID。单项目显式请求即走披露审计（成功空结果 `items=0`）；跨项目只对最终选择且需要释放明文的项目逐个写。每个项目在受审计入口同事务重验来源和生成片段，只有项目审计提交成功才能进入全局输出；失败的项目不给未经审计的明文，不用其他项目的成功替代。归档允许披露审计，不因此获得资料写权限。配置读取或权限核验失败不得自动回退到默认明文。普通单项目读不加审计；全局始终记全局链，见 log-events.md 第 3 节。
+- 检索不提供 `--reveal`，也不做逐项目披露审计。遮挡时省略片段；配置读取或权限核验失败不得自动回退到默认明文。单项目读不加审计；全局始终记全局链，见 log-events.md 第 3 节。
 
 ### 16.3 全局预算与合并（PRJ-010）
 
-- 从授权的 `active/archived` 数据范围开始，按项目 ID 稳定次序分批枚举；不打开不可读项目。不长持所有项目的连接/快照；普通查询走不触发补建或迁移的只读打开，按独立项目快照读得结果；在释放数据前重新核对项目读取资格，资格不明即不释放。候选按项目内名次与项目 ID 归并；只留全局最优 K（加可见性确认所需的一条），后到项目也能以较好的项目内名次入选。已经有 K 条时，处理完本项目仍可能进入全局前 K 的名次以及必要的下一条，即可停扫其余位置，不必统计全库。披露或最后的可见性复核失败不无限补位，以缺口报告。各库快照时点可能不同。
-- 初始工程预算：每命令最多尝试打开 256 个库（读与披露重开共同计入）、最多检查 20,000 条候选、最多解码/回查 32 MiB，以上额度都为整次共享；保留的结果不超过 K + 1 与输出总上限 1 MiB，状态列表也受项目上限约束。查询工作软预算约 2 秒（包括逐库调度，显式披露时保留所需二次打开及时间额度），收尾审计必须执行，不是该软预算到了就跳过；开库和锁等待还按可用余量及 DB 忙限，I/O、审计与不可中断步骤不承诺墙钟硬限；NFR-002 按实测校正。遇上限停止扩大范围，`not_visited_projects`、逐项目缺口与 `truncated` 显式返回，不再以每项目重新计时。拒绝因上限跳过项目却报完整；需要时可改为单项目查或先运行补建。无自动全局补建命令。
+- 从授权的 `active/archived` 数据范围开始，按项目 ID 稳定次序分批枚举；不打开不可读项目。不长持所有项目的连接/快照；普通查询走不触发补建或迁移的只读打开，按独立项目快照读得结果；在释放数据前重新核对项目读取资格，资格不明即不释放。候选按项目内名次与项目 ID 归并；只留全局最优 K（加可见性确认所需的一条），后到项目也能以较好的项目内名次入选。已经有 K 条时，处理完本项目仍可能进入全局前 K 的名次以及必要的下一条，即可停扫其余位置，不必统计全库。最后的可见性复核失败不无限补位，以缺口报告。各库快照时点可能不同。
+- 初始工程预算：每命令最多尝试打开 256 个库、最多检查 20,000 条候选、最多解码/回查 32 MiB，以上额度都为整次共享；保留的结果不超过 K + 1 与输出总上限 1 MiB，状态列表也受项目上限约束。查询工作软预算约 2 秒（包括逐库调度），收尾审计必须执行，不是该软预算到了就跳过；开库和锁等待还按可用余量及 DB 忙限，I/O、审计与不可中断步骤不承诺墙钟硬限；NFR-002 按实测校正。遇上限停止扩大范围，`not_visited_projects`、逐项目缺口与 `truncated` 显式返回，不再以每项目重新计时。拒绝因上限跳过项目却报完整；需要时可改为单项目查或先运行补建。无自动全局补建命令。
 - 全局操作在写全局链 begin 后才查询；结果/状态在收尾审计提交成功后才释放。全局失败但仍有可用状态或结果时，按下表返回有 `data` 的 `PARTIAL`；全局本身无法登记、无法枚举授权范围或无法完成审计时不给数据，不能用 `PARTIAL` 包含原文。遮挡值与查询值均不进入审计，`project_id` 是允许展示的数据作用域标识。
 
 ### 16.4 `search index-status` 与 `search index-run`
@@ -1112,10 +1112,10 @@ clairmap search text --stdin
 | 参数互斥、缺查询值、非法 UTF-8、空词、超限、非法 ID 或数字选项 | `USAGE`（2） |
 | 找不到明确选择的项目或文档 | `NOT_FOUND`（3） |
 | 单项目选择歧义、索引维护或生命周期冲突、数据库忙；单项目正文查询发现不兼容索引 | `CONFLICT`（4） |
-| 调用入口无权选全局或披露、项目生命周期策略拒绝 | `DENIED`（5） |
+| 调用入口无权选全局、项目生命周期策略拒绝 | `DENIED`（5） |
 | 单项目密钥、库或权威来源的完整性问题（非正常待索引） | `INTEGRITY`（6） |
-| 全局已完成收尾审计但读取、索引覆盖、预算或披露有缺口（即使暂未取得任何命中）；显式索引维护有文档级失败 | `PARTIAL`（10），带已通过授权与审计的 `data` |
-| 全局登记/枚举/收尾失败、单项目披露审计失败、I/O 或其它内部错误 | `INTERNAL`（1）或对应库错误，不给未获准数据 |
+| 全局已完成收尾审计但读取、索引覆盖或预算有缺口（即使暂未取得任何命中）；显式索引维护有文档级失败 | `PARTIAL`（10），带已通过授权与审计的 `data` |
+| 全局登记/枚举/收尾失败、I/O 或其它内部错误 | `INTERNAL`（1）或对应库错误，不给未获准数据 |
 
 单项目尚未补建、索引未追平或工作预算耗尽时，可带有覆盖状态的部分/空结果；不是「资料无此词」。全局故障进入逐项目状态，不把打不开的项目算成无命中。错误使用固定类别，既不返回查询词也不返回数据库原始错误文本。
 
