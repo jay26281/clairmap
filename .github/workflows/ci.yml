@@ -17,12 +17,24 @@
 # 例外（不是 `cargo xtask ci`）：sandbox-matrix 与 windows-2022-checks 两个任务改机器级设置（挂卷、core_pattern、
 # 注册表、建用户），只在一次性的托管运行器上跑 `cargo xtask sandbox-matrix`（规范第 16.2、16.3、16.6 节）。
 #
-# 三处省时间的安排（都不减少代码变更得到的检查）：
+# 省时间的安排（都不减少代码变更得到的检查）：
 #   - 同一个 PR 有新的推送时，取消它还在跑的旧运行（concurrency）；推送到 main 与手动触发的运行互不取消。
 #   - 只改了文档的变更（docs/ 下的文件与根目录的 *.md，由 changes 任务用 scripts/detect-docs-only.sh 判断）不跑 test 与两个
 #     矩阵任务，改跑 docs-checks：`cargo xtask checks`（fmt、Schema、本体、需求、架构、追溯，与 `cargo xtask ci` 开头的几步
 #     是同一份定义），再跑测试里嵌入文档的两个 crate 的测试。判断不了的情形一律按全量跑。
 #   - 推送到 main 时 test 不跑 ubuntu-22.04：合并前的 PR 已经在三个平台上测过合并结果，main 上留 ubuntu-24.04 与 windows-2022。
+#   - 构建缓存由 main 上的运行来存，PR 只取不存（例外见下一条）。仓库的缓存额度是 10 GB，以前一个 PR 的一轮运行要存
+#     五份、共 5.6 GB：两个 PR 同时开着就超额，缓存按最近使用淘汰，轮到谁谁就从零编译 OpenSSL 与全部依赖。
+#     PR 存缓存本身也要时间（Windows 的 test 任务每次约 3 分钟，它是整轮里最慢的任务）。
+#     代价：PR 里新加的依赖在它合并之前每次推送都要重新编译。
+#   - ubuntu-22.04 的 test 在 main 上不跑，main 给不了它缓存，所以只有它在 PR 上也存（约 1.2 GB 一份）。
+#   - 两个矩阵任务不另存缓存，取同一平台 test 任务存在 main 上的那一份（shared-key 相同）。它们只在 PR 与手动触发时跑，
+#     自己存的缓存进不了 main 的范围，以前每个新 PR 的第一轮都是从零编译。
+#     这是部分命中：矩阵任务只选一个 crate 构建，依赖启用的特性与整个工作区一起构建时不全相同，约一半的依赖要重编；
+#     最慢的几项（从源码构建的 OpenSSL、SQLCipher）特性相同，取自缓存。
+#   - 每个任务有时限（timeout-minutes，约为正常用时的两倍）：卡住的任务不会占着运行器六小时。
+#
+# 合并的门槛：分支保护只把最后的 gate 任务设为必需检查，由它核对各任务的结果（规则与自测在 scripts/ci-gate.sh）。
 
 name: ci
 
@@ -50,6 +62,7 @@ jobs:
   changes:
     name: 变更范围
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       docs_only: ${{ steps.detect.outputs.docs_only }}
     steps:
@@ -80,6 +93,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docs_only == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -113,6 +127,8 @@ jobs:
         # 推送到 main 时不跑 ubuntu-22.04（PR 上三个都跑）
         os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04", "windows-2022"]' || '["ubuntu-22.04", "ubuntu-24.04", "windows-2022"]') }}
     runs-on: ${{ matrix.os }}
+    # 正常用时：windows-2022 约 45 分钟，Linux 约 25 分钟；依赖有变、缓存只能部分命中时多十来分钟
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -138,9 +154,12 @@ jobs:
 
       # 缓存按运行器的系统版本分开：缺省的键只含操作系统大类（Linux），ubuntu-22.04 与 ubuntu-24.04 会共用一份。
       # 24.04 上编出的 SQLCipher 目标文件引用 glibc 2.38 才有的符号（__isoc23_strtol），拿到 22.04 上链接会失败。
+      # 键写成 shared-key（“<系统版本>-test”，与以前的 key 加任务名拼出来的是同一个字符串），两个矩阵任务用同一个键来取。
+      # 只在 main 上保存，PR 只取不存；ubuntu-22.04 在 main 上不跑，所以它在 PR 上也存。见文件头。
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.os }}
+          shared-key: ${{ matrix.os }}-test
+          save-if: ${{ github.ref == 'refs/heads/main' || matrix.os == 'ubuntu-22.04' }}
 
       # openssl-src 构建 OpenSSL 需要原生 Windows Perl（ADR-0029 第 5 条）。windows-2022 的 PATH 上，
       # Git 自带的 MSYS perl 排在 Strawberry Perl 前面，所以显式指向 Strawberry；
@@ -184,8 +203,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
-    # 这两个任务在托管运行器上第一次跑通之前不拦合并；跑通后去掉这一行
-    continue-on-error: true
+    # 正常用时约 10 分钟
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -199,9 +218,11 @@ jobs:
         shell: bash
         run: ./.github/scripts/install-zig.sh
 
+      # 取 test (ubuntu-24.04) 存在 main 上的缓存，自己不存（见文件头）
       - uses: Swatinem/rust-cache@v2
         with:
-          key: sandbox-matrix-ubuntu-24.04
+          shared-key: ubuntu-24.04-test
+          save-if: false
 
       # FAT 卷的逃逸用例：挂一块 vfat 回环镜像，属主设为运行器用户（vfat 没有访问控制，这正是要测的缺口）
       - name: 挂 vfat 回环镜像（root）
@@ -260,8 +281,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
     runs-on: windows-2022
-    # 这两个任务在托管运行器上第一次跑通之前不拦合并；跑通后去掉这一行
-    continue-on-error: true
+    # 正常用时约 35 分钟
+    timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
@@ -270,9 +291,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # 取 test (windows-2022) 存在 main 上的缓存，自己不存（见文件头）
       - uses: Swatinem/rust-cache@v2
         with:
-          key: windows-2022-checks
+          shared-key: windows-2022-test
+          save-if: false
 
       - name: 指定 Strawberry Perl
         shell: bash
@@ -524,6 +547,7 @@ jobs:
   supply-chain:
     name: 依赖审计与 SBOM
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -543,3 +567,39 @@ jobs:
         with:
           name: sbom
           path: "**/*.cdx.json"
+
+  # 合并的门槛：main 的分支保护只把这一个任务设为必需检查。
+  # 上面的任务不适合逐个设成必需检查：有的按变更范围跳过；矩阵任务被跳过时名字是模板原文（`test (${{ matrix.os }})`）；
+  # 而被跳过的必需检查在 GitHub 眼里算通过。这里逐项核对“该跑的跑了，并且成功”，规则与自测在 scripts/ci-gate.sh。
+  # `always()`：前面有任务失败、被跳过或整个运行被取消时也要跑出一个结论——gate 自己要是被跳过，就等于通过了。
+  # 两个矩阵任务从这里起计入结果（以前是 continue-on-error，失败不拦合并；在托管运行器上已连续通过多轮）。
+  gate:
+    name: gate
+    if: ${{ always() }}
+    needs: [changes, docs-checks, test, sandbox-matrix, windows-2022-checks, supply-chain]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 闸门脚本自测
+        run: ./.github/scripts/ci-gate.sh --self-test
+
+      - name: 核对各任务的结果
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          R_CHANGES: ${{ needs.changes.result }}
+          R_DOCS_CHECKS: ${{ needs.docs-checks.result }}
+          R_TEST: ${{ needs.test.result }}
+          R_SANDBOX_MATRIX: ${{ needs.sandbox-matrix.result }}
+          R_WINDOWS_CHECKS: ${{ needs.windows-2022-checks.result }}
+          R_SUPPLY_CHAIN: ${{ needs.supply-chain.result }}
+        run: |
+          ./.github/scripts/ci-gate.sh "$EVENT_NAME" "$DOCS_ONLY" \
+            "changes=$R_CHANGES" \
+            "docs-checks=$R_DOCS_CHECKS" \
+            "test=$R_TEST" \
+            "sandbox-matrix=$R_SANDBOX_MATRIX" \
+            "windows-2022-checks=$R_WINDOWS_CHECKS" \
+            "supply-chain=$R_SUPPLY_CHAIN"
