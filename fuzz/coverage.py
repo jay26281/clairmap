@@ -17,6 +17,11 @@ import time
 import unittest
 import zipfile
 
+# Windows 控制台缺省是 cp1252 等本地代码页，中文输出会抛 UnicodeEncodeError；-I 也会忽略 PYTHONIOENCODING。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MAX_SAMPLE = 8192
