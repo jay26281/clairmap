@@ -277,7 +277,7 @@ fn load_document(view: &Query<'_>, document_id: &str) -> Result<Option<Document>
         blocks,
         is_note: note::is_note_document(view, document_id)?,
         rule_hits: extract::rule_hit_counts(view, document_id, head.generation)?,
-        category: category(view, document_id)?,
+        category: category(view, document_id, head.generation)?,
     }))
 }
 
@@ -326,10 +326,14 @@ fn plan(
             })
             .collect(),
         LlmTask::NoteExtract | LlmTask::BlockExtract => {
-            let chunks = if task == LlmTask::BlockExtract && !eval {
-                template::full_chunks(&document.uncovered_text(), profile.chunk_chars)
-            } else {
-                template::chunk_blocks(&document.text_blocks(), profile.chunk_chars)
+            let chunks = match (task, eval) {
+                (LlmTask::BlockExtract, false) => {
+                    template::full_chunks(&document.uncovered_text(), profile.chunk_chars)
+                }
+                (LlmTask::NoteExtract, false) => {
+                    template::full_chunks(&document.text_blocks(), profile.chunk_chars)
+                }
+                _ => template::chunk_blocks(&document.text_blocks(), profile.chunk_chars),
             };
             chunks
                 .into_iter()
@@ -460,12 +464,14 @@ fn budget_duration(text: &str) -> Result<Duration, LlmError> {
     })
 }
 
-fn category(view: &Query<'_>, doc: &str) -> Result<Option<String>, SqlError> {
-    let class = store::latest_job_for(view, doc, LlmTask::Classify, None, true)?;
-    Ok(class
-        .map(|job| store::candidates_of_job(view, &job.job_id))
-        .transpose()?
-        .unwrap_or_default()
+fn category(view: &Query<'_>, doc: &str, generation: u32) -> Result<Option<String>, SqlError> {
+    let Some(job) = store::latest_job_for(view, doc, LlmTask::Classify, None, true)? else {
+        return Ok(None);
+    };
+    if !store::completed_for_generation(view, &job.job_id, generation)? {
+        return Ok(None); // 旧代次的“配置文件”不能屏蔽当前正文。
+    }
+    Ok(store::candidates_of_job(view, &job.job_id)?
         .into_iter()
         .find(|row| {
             row.kind == "classification" && row.state == "accepted" && row.label == "category"
@@ -625,7 +631,7 @@ pub(crate) fn enqueue(
                 if document.has_table() {
                     list.push(LlmTask::HeaderMap);
                 }
-                if document.is_note && document.chars() <= note_max {
+                if document.is_note {
                     list.push(LlmTask::NoteExtract);
                 } else if params.document.is_some() || params.all {
                     list.push(LlmTask::BlockExtract);

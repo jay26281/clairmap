@@ -709,6 +709,38 @@ fn llm_006_llm_009_hit_judge_links_but_does_not_remove_rule_mentions() {
     assert!(before == after);
 }
 
+#[test]
+fn llm_009_budget_reopens_work_after_reparse() {
+    use clairmap_contracts::extract_cmd::MentionList;
+    let server = FakeServer::start(|request, _| openai_stream(&obedient(request)));
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "resume", &server.base_url(), json!({"tier":"2B"}));
+    let doc = note_with_text(&engine, NOTE);
+    let run = || {
+        ok::<LlmRunReport>(
+            &engine,
+            "llm.run",
+            json!({"all":true,"task":"note_extract","budget":"8h"}),
+        )
+    };
+    let first = run();
+    assert_eq!(first.enqueued, 1);
+    assert_eq!(first.results[0].job.state, "done");
+    let previous: MentionList = ok(&engine, "mention.list", json!({"doc":doc}));
+    assert!(!previous.items.is_empty());
+    assert_eq!(run().enqueued, 0);
+    seed_text(
+        &engine,
+        &doc,
+        &[("paragraph", None, "这份笔记没有实体。", None)],
+    );
+    let after = run();
+    assert_eq!(after.enqueued, 1);
+    assert_eq!(after.results[0].job.state, "done");
+    let current: MentionList = ok(&engine, "mention.list", json!({"doc":doc}));
+    assert!(current.items.is_empty());
+}
+
 /// OpenAI 兼容协议：Key 经一次性输入保存、只出现在请求头里；关思考、JSON Schema 约束；资料只在用户消息里；候选带出处与
 /// 模板版本；编造的实体与只由规则抽取的类型被落地校验拒绝；每次调用记审计（配置名、去向、复核的地址类别），没有资料与 Key。
 /// 配置为 2 档（1 档不抽关系，见 `llm_004_tier_one_extracts_entities_only`），以便同时覆盖关系的落地校验。
