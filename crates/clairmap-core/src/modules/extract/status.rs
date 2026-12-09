@@ -6,16 +6,21 @@
 
 use clairmap_contracts::common::{Evidence, Span};
 use clairmap_contracts::extract_cmd::{
-    DocExtraction, ExtractStatus, FlagCounts, MentionDetail, MentionFlag, MentionList,
-    MentionListParams, MentionRow, TagCount, TypeCount,
+    DocExtraction, ExtractStatus, FlagCounts, MentionDetail, MentionDisplayV1, MentionFlag,
+    MentionList, MentionListParams, MentionProjectionVersion, MentionRow, MentionShowOutput,
+    TagCount, TypeCount,
 };
 use clairmap_contracts::ontology::{AttributePair, EntityType, Extractor, Mention, MentionPart};
 use clairmap_contracts::parse_cmd::{ReasonCount, TaskCount};
 
+use super::projection::{SensitiveSpans, document_spans, parts};
 use super::ruleset::active_ruleset;
 use super::store::{self, PageQuery, StoredMention};
+use crate::display;
 use crate::infra::db::{Query, SqlError, enum_text, hex_lower, meta_get, parse_enum};
 use crate::infra::jobs::{self, JobKind};
+use crate::modules::parse;
+use std::collections::HashMap;
 
 /// “还没有抽取过任何文档”的规则集指纹：64 个 `0`（[`Ruleset::fingerprint`] 的空值）。
 ///
@@ -140,7 +145,13 @@ pub(crate) fn mention_page(
     masked: bool,
 ) -> Result<MentionList, SqlError> {
     let limit = filter.limit.unwrap_or(PAGE_DEFAULT).clamp(1, PAGE_MAX);
-    let cursor = filter.cursor.as_deref().map(decode_cursor).transpose()?;
+    let after_id = filter.cursor.as_deref().and_then(display_cursor_id);
+    let cursor = filter
+        .cursor
+        .as_deref()
+        .filter(|_| after_id.is_none())
+        .map(decode_cursor)
+        .transpose()?;
     let entity_type = filter
         .entity_type
         .and_then(|entity_type| enum_text(&entity_type));
@@ -161,18 +172,36 @@ pub(crate) fn mention_page(
             flag_column,
             include_retired: filter.include_retired,
             after,
+            after_id,
             // 多取一行判断有没有下一页。
             limit: limit.saturating_add(1),
         },
     )?;
     let next_cursor = if rows.len() > limit as usize {
         rows.truncate(limit as usize);
-        rows.last().map(encode_cursor)
+        rows.last().map(|row| {
+            if masked {
+                format!("d1:{}", row.id)
+            } else {
+                encode_cursor(row)
+            }
+        })
     } else {
         None
     };
+    let mut projection = MentionProjection::new(view);
+    let items = rows
+        .iter()
+        .map(|row| {
+            if masked {
+                projection.project(row)
+            } else {
+                Ok(row_of(row, false))
+            }
+        })
+        .collect::<Result<_, SqlError>>()?;
     Ok(MentionList {
-        items: rows.iter().map(|row| row_of(row, masked)).collect(),
+        items,
         next_cursor,
         masked,
     })
@@ -196,8 +225,9 @@ pub(crate) fn mention_detail(
         Some(text) => serde_json::from_str(text).map_err(|_| SqlError::row_shape(5))?,
         None => Vec::new(),
     };
-    let attributes: Vec<AttributePair> =
+    let mut attributes: Vec<AttributePair> =
         serde_json::from_str(&row.attributes).map_err(|_| SqlError::row_shape(15))?;
+    attributes.retain(|a| !clairmap_rules::engine::support::is_internal(&a.name));
     let secret = masked && entity_type.is_secret();
     let value = |text: String| {
         if secret {
@@ -250,6 +280,141 @@ pub(crate) fn mention_detail(
     }))
 }
 
+/// 展示详情不序列化事实 Mention。遮挡输出不带任何证据原始偏移或未验证属性。
+pub(crate) fn mention_show_output(
+    view: &Query<'_>,
+    id: &str,
+    masked: bool,
+) -> Result<Option<MentionShowOutput>, SqlError> {
+    if !masked {
+        return mention_detail(view, id, false).map(|value| value.map(MentionShowOutput::Plain));
+    }
+    let Some(row) = store::mention_by_id(view, id)? else {
+        return Ok(None);
+    };
+    let mut project = MentionProjection::new(view);
+    let mention = project.project(&row)?;
+    let evidence = std::iter::once(row.block_id.clone())
+        .chain(
+            parts(&row)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|part| part.block_id),
+        )
+        .map(|block_id| Evidence {
+            document_id: row.document_id.clone(),
+            block_id,
+            span: None,
+        })
+        .collect();
+    let candidates = store::same_span_candidates(view, &row)?
+        .iter()
+        .map(|candidate| project.project(candidate))
+        .collect::<Result<_, _>>()?;
+    let children = store::children_of(view, id)?
+        .iter()
+        .map(|child| project.project(child))
+        .collect::<Result<_, _>>()?;
+    Ok(Some(MentionShowOutput::Projected(MentionDisplayV1 {
+        projection: MentionProjectionVersion::MentionDisplayV1,
+        mention,
+        evidence,
+        candidates,
+        children,
+        retired: row.deleted,
+        masked,
+    })))
+}
+
+struct MentionProjection<'a, 'db> {
+    view: &'a Query<'db>,
+    // 每页有限个文档；缓存预算用完后遮掉尚未核实的条目，不误称其安全。
+    docs: HashMap<String, Option<ProjectionDoc>>,
+}
+
+struct ProjectionDoc {
+    spans: SensitiveSpans,
+    blocks: HashMap<String, String>,
+}
+
+impl<'a, 'db> MentionProjection<'a, 'db> {
+    fn new(view: &'a Query<'db>) -> Self {
+        Self {
+            view,
+            docs: HashMap::new(),
+        }
+    }
+
+    fn project(&mut self, row: &StoredMention) -> Result<MentionRow, SqlError> {
+        let mut item = row_of(row, false);
+        // 旧代次、跨块拼接和无法从当前 IR 证明原文来源时不应用原始偏移。
+        let raw = if !row.deleted && row.parts.is_none() && !display::mask_whole(item.entity_type) {
+            self.project_raw(row)?
+        } else {
+            None
+        };
+        let (text, unmodified) = raw.unwrap_or_else(|| (display::MASK.to_string(), false));
+        item.raw = text;
+        // 规范值可能重排、补充作用域或重编码；只在可证明与未变的原文相同才复用。
+        item.normalized = item.normalized.map(|value| {
+            if unmodified && value == row.raw {
+                value
+            } else {
+                display::MASK.to_string()
+            }
+        });
+        // 遮挡块外的区间也能用于倒推长度；暂不公布掩蔽视图的原坐标。
+        item.span = None;
+        Ok(item)
+    }
+
+    fn project_raw(&mut self, row: &StoredMention) -> Result<Option<(String, bool)>, SqlError> {
+        if !self.docs.contains_key(&row.document_id) && self.docs.len() < 8 {
+            let coverage = self.coverage(&row.document_id)?;
+            self.docs.insert(row.document_id.clone(), coverage);
+        }
+        let Some(doc) = self.docs.get(&row.document_id).and_then(Option::as_ref) else {
+            return Ok(None);
+        };
+        let Some(text) = doc.blocks.get(&row.block_id) else {
+            return Ok(None);
+        };
+        let span = row.span_start as usize..row.span_end as usize;
+        if text.get(span.clone()) != Some(row.raw.as_str()) {
+            return Ok(None);
+        }
+        let projected = doc.spans.plan(&row.block_id, text).window(span);
+        Ok(Some((projected.text.into_owned(), !projected.masked)))
+    }
+
+    fn coverage(&self, document: &str) -> Result<Option<ProjectionDoc>, SqlError> {
+        let Some(head) = parse::current_ir(self.view, document)? else {
+            return Ok(None);
+        };
+        let Some(spans) = document_spans(self.view, document, head.generation)? else {
+            return Ok(None);
+        };
+        let mut blocks = HashMap::new();
+        let mut bytes = 0;
+        let mut after = None;
+        while blocks.len() < 256 {
+            let page = parse::ir_blocks_after(self.view, document, head.generation, after, 8)?;
+            if page.is_empty() {
+                break;
+            }
+            for block in page {
+                bytes += block.text.len();
+                if bytes > 2 * 1024 * 1024 {
+                    return Ok(Some(ProjectionDoc { spans, blocks }));
+                }
+                after = Some(block.seq);
+                blocks.insert(block.block_id, block.text);
+            }
+        }
+        Ok(Some(ProjectionDoc { spans, blocks }))
+    }
+}
+
 /// 列表里的一行（带值）。
 fn row_of(row: &StoredMention, masked: bool) -> MentionRow {
     let entity_type = parse_enum::<EntityType>(&row.entity_type).unwrap_or(EntityType::Ip);
@@ -274,6 +439,10 @@ fn row_of(row: &StoredMention, masked: bool) -> MentionRow {
     MentionRow {
         id: row.id.clone(),
         document_id: row.document_id.clone(),
+        block_id: Some(row.block_id.clone()),
+        span: (!masked)
+            .then(|| span_of(row.span_start, row.span_end).ok())
+            .flatten(),
         entity_type,
         raw: value(&row.raw),
         normalized: row.normalized.as_deref().map(value),
@@ -317,7 +486,13 @@ fn meta_number(view: &Query<'_>, key: &str) -> Result<Option<u32>, SqlError> {
 
 /// 游标的写法是否有效：命令层先查，写错的按用法错误报，不落到库的错误上。
 pub(crate) fn mention_cursor_is_valid(text: &str) -> bool {
-    decode_cursor(text).is_ok()
+    display_cursor_id(text).is_some() || decode_cursor(text).is_ok()
+}
+
+fn display_cursor_id(text: &str) -> Option<&str> {
+    let id = text.strip_prefix("d1:")?;
+    let suffix = id.strip_prefix("men_")?;
+    (suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
 }
 
 /// 游标：四个排序键（文档 ID，块 ID，起始偏移，提及 ID）以换行连接后的十六进制。
@@ -333,7 +508,7 @@ fn encode_cursor(row: &StoredMention) -> String {
 
 fn decode_cursor(text: &str) -> Result<(String, String, i64, String), SqlError> {
     let invalid = || SqlError::invalid_input("提及列表的游标无效");
-    if !text.len().is_multiple_of(2) || text.is_empty() {
+    if text.len() > 512 || !text.len().is_multiple_of(2) || text.is_empty() {
         return Err(invalid());
     }
     let mut bytes = Vec::with_capacity(text.len() / 2);

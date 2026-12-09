@@ -31,12 +31,16 @@ use std::sync::Arc;
 
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::cli::{ErrorCode, ErrorInfo};
-use clairmap_contracts::config::ImportConfig;
+use clairmap_contracts::config::{Config, ImportConfig};
 use clairmap_contracts::ingest::{
-    BatchList, BatchListParams, BatchShowParams, DocListParams, DocProvenanceParams, DocShowParams,
-    DocumentDetail, DocumentList, DocumentProvenance, ImportParams, ImportReport,
+    BatchInfo, BatchList, BatchListParams, BatchShowParams, DocListDisplayParams,
+    DocProvenanceDisplayParams, DocShowDisplayParams, DocumentDetail, DocumentList,
+    DocumentProvenance, DocumentSummary, DuplicateInfo, ImportParams, ImportReport,
+    ProvenanceEntry,
 };
-use clairmap_contracts::parse_cmd::ParseSummary;
+use clairmap_contracts::ir::BlockKind;
+use clairmap_contracts::ontology::EntityType;
+use clairmap_contracts::parse_cmd::{ContentBlock, ParseSummary};
 use clairmap_contracts::project::{AttentionCounts, ProjectStats, ProjectTargetParams, StateCount};
 use serde_json::{Value, json};
 
@@ -47,6 +51,7 @@ use super::{
 };
 use crate::Engine;
 use crate::config::{self, ConfigError};
+use crate::display::{MASK, Projected, Projection};
 use crate::infra::db::{DbError, SqlErrorKind};
 use crate::infra::vault::VaultError;
 use crate::modules::ingest::{
@@ -69,6 +74,7 @@ pub(super) const GROUPS: &[Group] = &[
 ];
 
 const DEFAULT_LIMIT_HELP: &str = "缺省 100，上限 10000";
+const DOC_MASK_ARG: ArgSpec = ArgSpec::flag("mask", "仅本次开启遮挡");
 
 const IMPORT_ARGS: &[ArgSpec] = &[
     ArgSpec::positional(
@@ -250,6 +256,7 @@ const DOC_LIST_ARGS: &[ArgSpec] = &[
     )
     .choices(&["imported", "name", "size", "type"]),
     ArgSpec::flag("desc", "倒序，如按导入时间从新到旧"),
+    DOC_MASK_ARG,
 ];
 
 const DOC_SHOW_ARGS: &[ArgSpec] = &[
@@ -276,6 +283,7 @@ const DOC_SHOW_ARGS: &[ArgSpec] = &[
         "跳过前面的若干块（按块翻页）。只与 --content 一起有意义",
     )
     .integer(),
+    DOC_MASK_ARG,
 ];
 
 const DOC_PROVENANCE_ARGS: &[ArgSpec] = &[
@@ -288,6 +296,7 @@ const DOC_PROVENANCE_ARGS: &[ArgSpec] = &[
         "跳过前面的若干条（分页）；出处按导入时间排列",
     )
     .integer(),
+    DOC_MASK_ARG,
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -386,7 +395,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec::engine(
             "doc.list",
             "列出项目里的文档（内容级：同一内容只有一个文档），可只看某个批次出现过的",
-            |engine, params: DocListParams| doc_list(engine, &params).map(Reply::ok),
+            |engine, params: DocListDisplayParams| doc_list(engine, params).map(Reply::ok),
         )
         .args(DOC_LIST_ARGS)
         .examples(&[
@@ -413,7 +422,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec::engine(
             "doc.show",
             "查看一个文档：元数据、解析摘要（识别出的格式与编码、质量标记）与处理链；--content 按解析结果渲染内容",
-            |engine, params: DocShowParams| doc_show(engine, &params).map(Reply::ok),
+            |engine, params: DocShowDisplayParams| doc_show(engine, params).map(Reply::ok),
         )
         .args(DOC_SHOW_ARGS)
         .examples(&[
@@ -437,7 +446,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec::engine(
             "doc.provenance",
             "查看一个文档的全部出处：每次是在哪个批次、从哪个路径、以什么名字进来的",
-            |engine, params: DocProvenanceParams| doc_provenance(engine, &params).map(Reply::ok),
+            |engine, params: DocProvenanceDisplayParams| doc_provenance(engine, params).map(Reply::ok),
         )
         .args(DOC_PROVENANCE_ARGS)
         .examples(&[
@@ -594,13 +603,12 @@ pub(super) fn read_session(
     Ok((runtime, session))
 }
 
-/// 一个项目生效的 `import.*` 配置（ARC-013）：缺省 → 全局文件 → 该项目的项目层 → 环境变量，逐键求值（`config::resolve`）。
-/// 命令选项在这之上生效，合并规则（列表取并集、`skip_hidden` 取“或”）在导入模块，不变。
-pub(super) fn import_config(
+/// 导入与随手记在修改数据前确定本次使用的导入策略及报告遮挡模式（ARC-013、SEC-012）。
+pub(super) fn write_config(
     engine: &Engine,
     runtime: &Runtime,
     project_id: &str,
-) -> Result<ImportConfig, CommandError> {
+) -> Result<Config, CommandError> {
     let stored =
         project::config_values(&runtime.global, project_id).map_err(project_command_error)?;
     config::resolve(
@@ -608,8 +616,30 @@ pub(super) fn import_config(
         engine.env(),
         Some(&stored),
     )
-    .map(|resolved| resolved.config.import)
+    .map(|resolved| resolved.config)
     .map_err(|error| config_failure(&error))
+}
+
+#[cfg(test)]
+pub(super) fn import_config(
+    engine: &Engine,
+    runtime: &Runtime,
+    project_id: &str,
+) -> Result<ImportConfig, CommandError> {
+    write_config(engine, runtime, project_id).map(|config| config.import)
+}
+
+fn display_mask(
+    engine: &Engine,
+    runtime: &Runtime,
+    session: &ProjectSession,
+    force_mask: bool,
+) -> Result<bool, CommandError> {
+    if force_mask {
+        return Ok(true);
+    }
+    project::effective_mask(&runtime.project_env(), engine.env(), &session.id)
+        .map_err(project_command_error)
 }
 
 fn config_failure(error: &ConfigError) -> CommandError {
@@ -797,10 +827,11 @@ pub(super) fn import_request(
 
 fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, CommandError> {
     let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::Import)?;
-    let config = import_config(engine, &runtime, &session.id)?;
+    let config = write_config(engine, &runtime, &session.id)?;
+    let masked = config.display.mask_secrets;
     let no_parse = params.no_parse;
     let no_ocr = params.no_ocr;
-    let request = import_request(&runtime, &session, params, config);
+    let request = import_request(&runtime, &session, params, config.import);
     let progress = |progress: Progress| engine.emit_progress(event_of(progress));
     match ingest::run_import(&session, &request, &progress) {
         Ok(outcome) => {
@@ -821,7 +852,7 @@ fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, 
                 no_ocr,
                 Some(&parse_progress),
             )?;
-            Ok(import_reply(outcome, parsed))
+            Ok(import_reply(outcome, parsed, masked))
         }
         Err(IngestError::Denied { error_class }) => {
             Err(own_data_denied(&runtime, &session, error_class))
@@ -831,10 +862,17 @@ fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, 
 }
 
 /// 有失败条目或命中限额时结果集为 `PARTIAL`：`data` 仍是完整报告（含接着解析的结果 `parse`）。
-fn import_reply(outcome: ImportOutcome, parse: Option<ParseSummary>) -> Reply<ImportReport> {
+fn import_reply(
+    outcome: ImportOutcome,
+    parse: Option<ParseSummary>,
+    masked: bool,
+) -> Reply<ImportReport> {
     let partial = outcome.is_partial();
     let mut report = outcome.report;
     report.parse = parse;
+    if masked {
+        mask_import_report(&mut report);
+    }
     if !partial {
         return Reply::ok(report);
     }
@@ -866,20 +904,34 @@ fn import_reply(outcome: ImportOutcome, parse: Option<ParseSummary>) -> Reply<Im
 }
 
 fn batch_list(engine: &Engine, params: &BatchListParams) -> Result<BatchList, CommandError> {
-    let (_runtime, session) = read_session(engine, params.project.as_deref())?;
-    ingest::batch_list(&session, params).map_err(ingest_error)
+    let (runtime, session) = read_session(engine, params.project.as_deref())?;
+    let masked = display_mask(engine, &runtime, &session, false)?;
+    let mut list = ingest::batch_list(&session, params).map_err(ingest_error)?;
+    if masked {
+        for row in &mut list.batches {
+            mask_batch_info(&mut row.batch);
+        }
+    }
+    Ok(list)
 }
 
 fn batch_show(engine: &Engine, params: &BatchShowParams) -> Result<ImportReport, CommandError> {
-    let (_runtime, session) = read_session(engine, params.project.as_deref())?;
-    ingest::batch_report(&session, params).map_err(ingest_error)
+    let (runtime, session) = read_session(engine, params.project.as_deref())?;
+    let masked = display_mask(engine, &runtime, &session, false)?;
+    let mut report = ingest::batch_report(&session, params).map_err(ingest_error)?;
+    if masked {
+        mask_import_report(&mut report);
+    }
+    Ok(report)
 }
 
-fn doc_list(engine: &Engine, params: &DocListParams) -> Result<DocumentList, CommandError> {
-    let (_runtime, session) = read_session(engine, params.project.as_deref())?;
+fn doc_list(engine: &Engine, params: DocListDisplayParams) -> Result<DocumentList, CommandError> {
+    let (params, force_mask) = params.into_parts();
+    let (runtime, session) = read_session(engine, params.project.as_deref())?;
+    let masked = display_mask(engine, &runtime, &session, force_mask)?;
     // `--status`（ADR-0043 D136）：解析状态归 parse 模块，先一次取全部文档的状态，导入模块按它过滤后再分页。
     let mut list = if params.status.is_empty() {
-        ingest::document_list(&session, params)
+        ingest::document_list(&session, &params)
     } else {
         let states = super::parse::all_parse_states(engine, &session)?;
         let wanted = |id: &str| {
@@ -889,7 +941,7 @@ fn doc_list(engine: &Engine, params: &DocListParams) -> Result<DocumentList, Com
                 .iter()
                 .any(|filter| filter.as_status() == state)
         };
-        ingest::document_list_where(&session, params, &wanted)
+        ingest::document_list_where(&session, &params, &wanted)
     }
     .map_err(ingest_error)?;
     // 解析状态（D55 第 6 点）：parse 模块按最新一代的任务状态与结果行算出，这里按文档 ID 填回每行；没有任务的文档为空。
@@ -904,6 +956,9 @@ fn doc_list(engine: &Engine, params: &DocListParams) -> Result<DocumentList, Com
             .collect();
     for document in &mut list.documents {
         document.parse_status = states.get(&document.document_id).cloned();
+        if masked {
+            mask_document_summary(document);
+        }
     }
     Ok(list)
 }
@@ -957,11 +1012,12 @@ pub(super) fn project_stats(
 /// `doc show --content` 每页的块数上限（`--limit` 的钳制上限；缺省 200，ADR-0035 D55 第 5 点）。
 const CONTENT_PAGE_CAP: u32 = 10_000;
 
-fn doc_show(engine: &Engine, params: &DocShowParams) -> Result<DocumentDetail, CommandError> {
-    let (_runtime, session) = read_session(engine, params.project.as_deref())?;
-    let mut detail = ingest::document_detail(&session, params).map_err(ingest_error)?;
-    // 解析摘要、处理链与内容页（D55 第 5 点）经 `super::parse::doc_show_parts` 填：处理链的导入时间取首次出处的；
-    // `--limit` 缺省 200、上限 10000（钳制，不报错），`--offset` 按块翻页。没有 `--content` 时不取块。
+fn doc_show(engine: &Engine, params: DocShowDisplayParams) -> Result<DocumentDetail, CommandError> {
+    let (params, force_mask) = params.into_parts();
+    let (runtime, session) = read_session(engine, params.project.as_deref())?;
+    let masked = display_mask(engine, &runtime, &session, force_mask)?;
+    let mut detail = ingest::document_detail(&session, &params).map_err(ingest_error)?;
+    // 解析摘要、处理链、可选内容页（D55 第 5 点）：内容按块分页，缺省 200，上限 10000。
     let imported_at = detail
         .first_provenance
         .as_ref()
@@ -970,13 +1026,37 @@ fn doc_show(engine: &Engine, params: &DocShowParams) -> Result<DocumentDetail, C
         params.offset.unwrap_or(0),
         params.limit.unwrap_or(200).clamp(1, CONTENT_PAGE_CAP),
     ));
-    let parts = super::parse::doc_show_parts(
-        engine,
-        &session,
-        &detail.document.document_id,
-        imported_at,
-        content,
-    )?;
+    let document = detail.document.document_id.as_str();
+    let (parts, incomplete) = if masked && content.is_some() {
+        session
+            .db
+            .read(|view| {
+                let mut parts = parse::detail_parts(view, document, imported_at, content)?;
+                let mut incomplete = false;
+                if let Some(page) = parts
+                    .content
+                    .as_mut()
+                    .filter(|page| !page.blocks.is_empty())
+                {
+                    // 只用同一快照内当前代次的覆盖证明，不用第二次查询拼接原文与遮挡区间。
+                    let spans =
+                        crate::modules::extract::document_spans(view, document, page.generation)?;
+                    for block in &mut page.blocks {
+                        incomplete |= mask_content_block(block, |id, text| match &spans {
+                            Some(spans) => spans.project(id, text),
+                            None => Projection::closed().full(),
+                        });
+                    }
+                }
+                Ok((parts, incomplete))
+            })
+            .map_err(|error| super::parse::parse_failure(parse::ParseError::Db(error)))?
+    } else {
+        (
+            super::parse::doc_show_parts(engine, &session, document, imported_at, content)?,
+            false,
+        )
+    };
     detail.parse = parts.parse;
     detail.chain = parts.chain;
     // `--content` 而没有生效的解析结果（暂不支持、失败、还没解析）时为空，渲染层说明原因。
@@ -984,25 +1064,182 @@ fn doc_show(engine: &Engine, params: &DocShowParams) -> Result<DocumentDetail, C
     // 抽取一节（ADR-0039 D99 第 1 点）：状态、按类型的提及数、文档标签；从没排过抽取任务时为空。
     detail.extraction = session
         .db
-        .read(|view| {
-            crate::modules::extract::document_extraction(view, &detail.document.document_id)
-        })
+        .read(|view| crate::modules::extract::document_extraction(view, document))
         .map_err(super::extract::store_failure)?;
     // 提示（切片 5，ADR-0036 D62 第 3 点、D63 第 5 点）：等待口令的任务数与本文档所在树里被暂缓的任务数；都没有时不出现。
     // “所在位置”由 `ingest::document_detail` 填（它读出处表）。
     detail.hints = session
         .db
-        .read(|view| parse::document_hints(view, &detail.document.document_id))
+        .read(|view| parse::document_hints(view, document))
         .map_err(|error| {
             CommandError::new(ErrorCode::Internal, format!("项目库操作失败：{error}"))
         })?;
+    if masked {
+        mask_document_summary(&mut detail.document);
+        if let Some(entry) = &mut detail.first_provenance {
+            mask_provenance(entry);
+        }
+        if let Some(location) = &mut detail.location {
+            mask_text(&mut location.member_name);
+            for container in &mut location.containers {
+                mask_text(&mut container.name);
+            }
+        }
+        if let Some(parse) = &mut detail.parse {
+            mask_optional_text(&mut parse.declared_extension);
+            mask_optional_text(&mut parse.detected);
+        }
+    }
+    if incomplete {
+        engine.push_notices(vec![
+            "部分内容无法核对敏感值覆盖，已整体遮挡相应的块或区间".into(),
+        ]);
+    }
     Ok(detail)
 }
 
 fn doc_provenance(
     engine: &Engine,
-    params: &DocProvenanceParams,
+    params: DocProvenanceDisplayParams,
 ) -> Result<DocumentProvenance, CommandError> {
-    let (_runtime, session) = read_session(engine, params.project.as_deref())?;
-    ingest::document_provenance(&session, params).map_err(ingest_error)
+    let (params, force_mask) = params.into_parts();
+    let (runtime, session) = read_session(engine, params.project.as_deref())?;
+    let masked = display_mask(engine, &runtime, &session, force_mask)?;
+    let mut result = ingest::document_provenance(&session, &params).map_err(ingest_error)?;
+    if masked {
+        for entry in &mut result.provenance {
+            mask_provenance(entry);
+        }
+    }
+    Ok(result)
+}
+
+// ---------------------------------------------------------------------------------------------
+// D153：仅改用于交付的副本；不改入库事实、筛选、排序或分页依据。
+// ---------------------------------------------------------------------------------------------
+
+fn mask_text(text: &mut String) {
+    if !text.is_empty() {
+        *text = MASK.into();
+    }
+}
+
+fn mask_optional_text(value: &mut Option<String>) {
+    if let Some(text) = value {
+        mask_text(text);
+    }
+}
+
+fn project_source(source: &mut Option<String>, automatic: bool) {
+    if automatic {
+        project_url(source);
+    } else {
+        // 用户写的来源是自由文本，不能借用下载地址的范围。
+        mask_optional_text(source);
+    }
+}
+
+fn project_url(value: &mut Option<String>) {
+    if let Some(url) = value {
+        let projected = Projection::value(url, EntityType::Url, &[]).full();
+        if projected.masked {
+            *url = projected.text.into_owned();
+        }
+    }
+}
+
+fn mask_batch_info(batch: &mut BatchInfo) {
+    mask_optional_text(&mut batch.source);
+    for root in &mut batch.roots {
+        mask_text(root);
+    }
+}
+
+pub(super) fn mask_duplicate(duplicate: &mut DuplicateInfo) {
+    mask_optional_text(&mut duplicate.first_file_name);
+    project_source(&mut duplicate.first_source, duplicate.first_source_auto);
+}
+
+fn mask_import_report(report: &mut ImportReport) {
+    mask_batch_info(&mut report.batch);
+    for item in &mut report.items {
+        mask_text(&mut item.path);
+        item.path_raw_b64 = None;
+        if let Some(duplicate) = &mut item.duplicate_of {
+            mask_duplicate(duplicate);
+        }
+    }
+}
+
+fn mask_document_summary(document: &mut DocumentSummary) {
+    mask_optional_text(&mut document.first_file_name);
+    project_source(&mut document.first_source, document.first_source_auto);
+}
+
+fn mask_provenance(entry: &mut ProvenanceEntry) {
+    mask_optional_text(&mut entry.path);
+    mask_optional_text(&mut entry.rel_path);
+    mask_optional_text(&mut entry.file_name);
+    project_source(&mut entry.source, entry.source_auto);
+    project_url(&mut entry.origin_url);
+    project_url(&mut entry.referrer_url);
+    // 原始字节可能含同一敏感信息，不把遮挡占位符伪装成能再解码的 Base64。
+    entry.zone_raw_b64 = None;
+    entry.path_raw_b64 = None;
+}
+
+/// 仅在块文本能证明覆盖时使用对应区间。结构化属性没有相同的原始区间，逐字段保守遮挡；
+/// `locator.member` 是成员块的文本副本时复用同一份投影。源字节坐标全部省略，否则翻页的相邻块也可能泄露端点。
+fn mask_content_block(
+    block: &mut ContentBlock,
+    project: impl for<'a> FnOnce(&str, &'a str) -> Projected<'a>,
+) -> bool {
+    let mut incomplete = false;
+    let same_member = matches!(block.kind, BlockKind::Member { .. })
+        && block.locator.member.as_deref() == Some(block.text.as_str());
+    if !block.text.is_empty() {
+        let projected = project(&block.id, &block.text);
+        incomplete = projected.incomplete;
+        if projected.masked {
+            block.text = projected.text.into_owned();
+        }
+    }
+    block.locator.source_span = None;
+    mask_optional_text(&mut block.locator.sheet);
+    mask_optional_text(&mut block.locator.cell);
+    if same_member {
+        block.locator.member = Some(block.text.clone());
+    } else {
+        mask_optional_text(&mut block.locator.member);
+    }
+    match &mut block.kind {
+        BlockKind::KeyValue { key } => mask_text(key),
+        BlockKind::Metadata { name } => mask_text(name),
+        BlockKind::Code { language } => mask_optional_text(language),
+        BlockKind::Comment { author } => mask_optional_text(author),
+        BlockKind::Revision { author, date, .. } => {
+            mask_optional_text(author);
+            mask_optional_text(date);
+        }
+        BlockKind::Image {
+            ocr_profile,
+            child_sha256,
+            ocr_key,
+            ..
+        } => {
+            mask_optional_text(ocr_profile);
+            *child_sha256 = None;
+            *ocr_key = None;
+        }
+        BlockKind::Paragraph
+        | BlockKind::Heading { .. }
+        | BlockKind::ListItem { .. }
+        | BlockKind::Table { .. }
+        | BlockKind::TableCell { .. }
+        | BlockKind::TextLine
+        | BlockKind::Notes
+        | BlockKind::Member { .. }
+        | BlockKind::QrCode => {}
+    }
+    incomplete
 }

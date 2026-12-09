@@ -16,7 +16,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::common::Evidence;
+use crate::common::{Evidence, Span};
 use crate::ontology::{EntityType, Mention};
 use crate::parse_cmd::{ReasonCount, TaskCount};
 
@@ -239,6 +239,12 @@ pub struct MentionListParams {
     /// 上一页的 `next_cursor`；缺省从头开始。
     #[serde(default)]
     pub cursor: Option<String>,
+    /// 仅本次开启遮挡。
+    #[serde(default)]
+    pub mask: bool,
+    /// 仅本次解除遮挡；和 `mask` 互斥，需提交项目审计。
+    #[serde(default)]
+    pub reveal: bool,
 }
 
 /// `mention list` 的输出。
@@ -264,6 +270,12 @@ pub struct MentionRow {
     pub id: String,
     /// 文档 ID。
     pub document_id: String,
+    /// 主块的导航标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_id: Option<String>,
+    /// 原文坐标，仅在不会泄露被遮挡的文本时提供。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<Span>,
     /// 实体类型。
     #[serde(rename = "type")]
     pub entity_type: EntityType,
@@ -298,6 +310,12 @@ pub struct MentionShowParams {
     pub project: Option<String>,
     /// 提及 ID。
     pub id: String,
+    /// 仅本次开启遮挡。
+    #[serde(default)]
+    pub mask: bool,
+    /// 仅本次解除遮挡；和 `mask` 互斥，需提交项目审计。
+    #[serde(default)]
+    pub reveal: bool,
 }
 
 /// `mention show` 的输出：提及、证据、同区间的其他候选、子提及。
@@ -317,6 +335,34 @@ pub struct MentionDetail {
     pub retired: bool,
     /// 输出是否按遮挡模式处理。
     pub masked: bool,
+}
+
+/// `mention show` 的版本化输出：明文仍按旧契约，遮挡结果不再使用事实 `Mention` 的必填源坐标。
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum MentionShowOutput {
+    Projected(MentionDisplayV1),
+    Plain(MentionDetail),
+}
+
+/// 遮挡的提及详情（展示版 v1）。块 ID 可导航，不表示原始区间。
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MentionDisplayV1 {
+    pub projection: MentionProjectionVersion,
+    pub mention: MentionRow,
+    pub evidence: Vec<Evidence>,
+    pub candidates: Vec<MentionRow>,
+    pub children: Vec<MentionRow>,
+    pub retired: bool,
+    pub masked: bool,
+}
+
+/// 显式的展示版本标记，不与存储本体版本混用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MentionProjectionVersion {
+    MentionDisplayV1,
 }
 
 /// `doc show` 的抽取一节（D99 第 1 点）：状态、按类型的提及数、文档标签。只有计数、枚举与指纹。
@@ -363,6 +409,8 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
         contract::<MentionList>("cli.mention-list", ENVELOPE_VERSION),
         contract::<MentionShowParams>("cli.mention-show-params", ENVELOPE_VERSION),
         contract::<MentionDetail>("cli.mention-show", ENVELOPE_VERSION),
+        contract::<MentionDisplayV1>("cli.mention-display", 1),
+        contract::<MentionShowOutput>("cli.mention-show-output", 1),
     ]
 }
 
@@ -543,6 +591,8 @@ mod tests {
         let row = MentionRow {
             id: "men_00000000000000000000000000000000".into(),
             document_id: "doc_11111111111111111111111111111111".into(),
+            block_id: None,
+            span: None,
             entity_type: EntityType::Phone,
             raw: "138****1234".into(),
             normalized: None,

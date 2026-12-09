@@ -523,7 +523,8 @@
   },
   "$id": "urn:clairmap:schema:cli.rule-test:v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "`rule test` 的输出。\n\n刻意不实现 `Debug`：命中带匹配到的值（LOG-004）。",
+  "additionalProperties": false,
+  "description": "`rule test` 的原始输出契约，保留用于明文结果与无值的样例汇总。\n\n刻意不实现 `Debug`：命中带匹配到的值（LOG-004）。",
   "properties": {
     "hits": {
       "description": "命中。",
@@ -533,7 +534,7 @@
       "type": "array"
     },
     "masked": {
-      "description": "输出是否按遮挡模式处理（秘密类型的原文与规范值整值替换为固定占位）。",
+      "description": "本次是否启用遮挡模式。遮挡的命中另用 `RuleTestDisplayV1`。",
       "type": "boolean"
     },
     "samples": {

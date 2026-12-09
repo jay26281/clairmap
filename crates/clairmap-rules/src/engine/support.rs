@@ -1,0 +1,197 @@
+//! 有界的仲裁提示。只从匹配器和原结构生成，包声明的同名属性不能充当提示。
+
+use clairmap_contracts::ontology::{AttributePair, EntityType};
+use serde::{Deserialize, Serialize};
+
+use super::rule::{CompiledRule, Matcher};
+use super::util::{floor_char_boundary, key_last_segment};
+
+const SUPPORT: &str = "_clairmap_arbitration_v1";
+const MAX_BYTES: usize = 512;
+
+/// 只存枚举化线索，不存键名、上下文原文或身份值。冲突的合并载荷不可推导。
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Hint {
+    pub structure: bool,
+    pub context: bool,
+    pub unsupported: bool,
+    pub ambiguous: bool,
+    pub wechat_phone: bool,
+    pub low_entropy: bool,
+}
+
+pub fn is_internal(name: &str) -> bool {
+    name == SUPPORT
+}
+
+pub fn read(attributes: &[AttributePair]) -> Option<Hint> {
+    let record = attributes.iter().find(|a| is_internal(&a.name))?;
+    if record.value.len() > MAX_BYTES {
+        return None;
+    }
+    serde_json::from_str(&record.value).ok()
+}
+
+pub(super) fn write(attributes: &mut Vec<AttributePair>, hint: Hint) {
+    attributes.retain(|a| !is_internal(&a.name));
+    if hint != Hint::default()
+        && let Ok(value) = serde_json::to_string(&hint)
+    {
+        attributes.push(AttributePair {
+            name: SUPPORT.into(),
+            value,
+        });
+    }
+}
+
+/// 紧邻左侧的键或标签（不同于取任意近邻词，因此不会把同一行上另一列的标签借给本项）。
+fn near_key(prefix: &str) -> &str {
+    let prefix = prefix.trim_end_matches([' ', '\t', ':', '：', '=', '"', '\'']);
+    prefix
+        .rsplit(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '.' | '-'))
+        .next()
+        .unwrap_or_default()
+}
+
+pub(super) fn from_match(
+    entity: EntityType,
+    value: &str,
+    key: Option<&str>,
+    line: &str,
+    start: usize,
+    rule: Option<&CompiledRule>,
+) -> Hint {
+    use EntityType as E;
+    let start = floor_char_boundary(line, start.min(line.len()));
+    let lo = floor_char_boundary(line, start.saturating_sub(128));
+    let left = &line[lo..start];
+    let label = key
+        .map(key_last_segment)
+        .unwrap_or_else(|| near_key(left.trim_end()));
+    let label = label.to_ascii_lowercase();
+    let with_rule = |id| rule.is_some_and(|rule| rule.reference == id);
+    let mut structure = rule.is_some_and(|rule| matches!(rule.matcher, Matcher::KeyValue(_)));
+    let context = rule
+        .and_then(|rule| rule.context.as_ref())
+        .is_some_and(|context| {
+            let end = start.saturating_add(value.len()).min(line.len());
+            let (required, weighted) = context.check(line, start, end, line.len());
+            weighted || (context.required != 0 && required)
+        });
+    let named = |labels: &[&str]| labels.contains(&label.as_str());
+    let mobile = named(&["imei", "imsi", "device_imei", "device_imsi"]);
+    let card = named(&[
+        "card",
+        "pan",
+        "card_number",
+        "cardnumber",
+        "credit_card",
+        "银行卡号",
+        "卡号",
+        "信用卡号",
+    ]);
+    let secret = named(&[
+        "secret",
+        "appsecret",
+        "app_secret",
+        "client_secret",
+        "clientsecret",
+    ]);
+    let hash = named(&[
+        "password_hash",
+        "passwordhash",
+        "ntlm",
+        "md5",
+        "口令哈希",
+        "密码哈希",
+    ]);
+    let reversible = [
+        "clairmap.credential/cred.cisco-type7",
+        "clairmap.credential/cred.cisco-enc",
+        "clairmap.credential/cred.huawei-cipher",
+    ]
+    .into_iter()
+    .any(with_rule);
+    structure |= match entity {
+        E::BankCard => card,
+        E::MobileDeviceId => mobile,
+        E::Credential => secret || reversible,
+        E::PasswordHash => hash,
+        E::AppId => {
+            named(&[
+                "applicationid",
+                "application_id",
+                "bundle_id",
+                "bundle_name",
+            ]) || key.is_some_and(|key| key == "android.package" || key.ends_with(".@package"))
+        }
+        E::Ip => named(&["ip", "ipv4", "ipv6", "ip_address", "host_ip"]),
+        E::WebPath => named(&[
+            "web_path",
+            "url_path",
+            "request_uri",
+            "http_path",
+            "endpoint",
+        ]),
+        E::Service => named(&["port", "listen", "server", "endpoint"]),
+        _ => false,
+    };
+    let unsupported = match entity {
+        E::BankCard => {
+            let mut digits = value.bytes().filter(u8::is_ascii_digit);
+            let amex = digits.next() == Some(b'3') && matches!(digits.next(), Some(b'4' | b'7'));
+            mobile || (value.bytes().filter(u8::is_ascii_digit).count() == 15 && (!amex || !card))
+        }
+        E::AppId => {
+            key.is_some_and(|key| {
+                key.eq_ignore_ascii_case("java.package")
+                    || key.eq_ignore_ascii_case("kotlin.package")
+            }) || (key.is_none()
+                && matches!(label.as_str(), "package" | "import")
+                && !left.contains(['=', ':', '：']))
+        }
+        E::Ip => named(&[
+            "version",
+            "oid",
+            "firmware_version",
+            "app_version",
+            "build_version",
+        ]),
+        E::Service => named(&["time", "clock", "timestamp", "时间"]),
+        E::WebPath => {
+            named(&[
+                "file_path",
+                "filepath",
+                "file",
+                "local_path",
+                "filesystem_path",
+                "文件路径",
+            ]) || value.as_bytes().get(1) == Some(&b':')
+                || value.contains('\\')
+        }
+        E::PasswordHash => secret,
+        _ => false,
+    };
+    let wechat_phone = matches!(entity, E::SocialAccount | E::Phone)
+        && named(&[
+            "wechat",
+            "wechat_id",
+            "wechat_account",
+            "微信号",
+            "weixin",
+            "weixin_id",
+        ])
+        && crate::validate::check(&clairmap_contracts::rulepack::Validator::Phone, value);
+    let low_entropy = matches!(entity, E::Credential | E::PasswordHash)
+        && (named(&["cvv", "cvv2", "cvc", "pin", "otp", "验证码", "短信验证码"])
+            || (value.len() <= 6 && value.bytes().all(|byte| byte.is_ascii_digit())));
+    Hint {
+        structure,
+        context,
+        unsupported,
+        ambiguous: false,
+        wechat_phone,
+        low_entropy,
+    }
+}

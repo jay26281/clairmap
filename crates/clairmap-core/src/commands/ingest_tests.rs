@@ -1680,3 +1680,140 @@ fn arc_007_doc_list_sorts_by_name_size_type_and_time_in_both_directions() {
         ErrorCode::Usage
     );
 }
+
+// REQ: SEC-012
+#[test]
+fn sec_012_document_and_write_reports_project_all_copies_and_keep_the_stored_values() {
+    use crate::display::MASK;
+
+    const BODY: &str = "只用于此测试的资料内容";
+    const HOST: &str =
+        "https://name:host-fixture@example.test/down?token=download-fixture&public=1";
+    const REFERRER: &str = "https://example.test/ref?key=referrer-fixture";
+    let env = Env::new();
+    let engine = env.engine();
+    let path = write(&env.root(), "source-fixture.txt", BODY);
+    let first: ImportReport = ok(
+        &engine,
+        "import",
+        json!({ "paths": [text(&path)], "no_parse": true }),
+    );
+    let document = first.items[0].document_id.as_deref().expect("文档 ID");
+    let provenance = first.items[0].provenance_id.as_deref().expect("出处 ID");
+    let batch = first.batch.batch_id.as_str();
+    let runtime = engine.runtime().expect("状态");
+    let db = project::open_project_db(&runtime.project_env(), &runtime.default_project_id)
+        .expect("打开项目库");
+    // 不依赖 Windows：把 Zone.Identifier 入库后的形态装到临时项目的这一行。
+    db.tamper_for_tests(&format!(
+        // xtask-allow(R1): 仅在临时测试库模拟 Windows Zone.Identifier 入库后的出处和有损路径。
+        "UPDATE ing_provenance SET origin_url = '{HOST}', referrer_url = '{REFERRER}', \
+         zone_id = 3, zone_raw = x'616263', path_raw = x'ff' WHERE provenance_id = '{provenance}'"
+    ))
+    .expect("补入原始字节和来源地址");
+    let safe_host = format!("https://{MASK}@example.test/down?token={MASK}&public=1");
+    let safe_referrer = format!("https://example.test/ref?key={MASK}");
+    let audit_before = list_events(&db).expect("项目链");
+    let baseline: Value = ok(&engine, "doc.provenance", json!({"document": document}));
+    assert_eq!(baseline["provenance"][0]["source"], HOST);
+    assert_eq!(baseline["provenance"][0]["origin_url"], HOST);
+    assert_eq!(baseline["provenance"][0]["zone_raw_b64"], "YWJj");
+    assert_eq!(baseline["provenance"][0]["path_raw_b64"], "/w==");
+    let entry_is_masked = |entry: &Value| {
+        assert_eq!(entry["source"], safe_host);
+        assert_eq!(entry["origin_url"], safe_host);
+        assert_eq!(entry["source_auto"], true);
+        assert_eq!(entry["referrer_url"], safe_referrer);
+        assert_eq!(entry["file_name"], MASK);
+        assert_eq!(entry["path"], MASK);
+        assert_eq!(entry["zone_id"], 3);
+        assert!(entry.get("zone_raw_b64").is_none());
+        assert!(entry.get("path_raw_b64").is_none());
+    };
+    let masked: Value = ok(
+        &engine,
+        "doc.provenance",
+        json!({"document": document, "mask": true, "limit": 1}),
+    );
+    assert_eq!(masked["page"]["total"], 1);
+    assert_eq!(masked["document_id"], document);
+    entry_is_masked(&masked["provenance"][0]);
+    let detail: Value = ok(
+        &engine,
+        "doc.show",
+        json!({ "document": document, "mask": true }),
+    );
+    entry_is_masked(&detail["first_provenance"]);
+    assert_eq!(detail["document"]["first_source"], safe_host);
+    let docs: Value = ok(&engine, "doc.list", json!({ "batch": batch, "mask": true }));
+    assert_eq!(docs["documents"][0]["first_source"], safe_host);
+    assert_eq!(docs["documents"][0]["first_file_name"], MASK);
+    assert_eq!(docs["documents"][0]["document_id"], document);
+    assert_eq!(list_events(&db).expect("项目链"), audit_before);
+    let restored: Value = ok(
+        &engine,
+        "doc.provenance",
+        json!({"document": document, "mask": false}),
+    );
+    assert_eq!(restored, baseline, "临时遮挡不更改资料");
+
+    let _: Value = ok(
+        &engine,
+        "project.config-set",
+        json!({"key": "display.mask_secrets", "value": "true"}),
+    );
+    let permanent: Value = ok(
+        &engine,
+        "doc.provenance",
+        json!({"document": document, "mask": false, "limit": 1}),
+    );
+    assert_eq!(permanent, masked, "显式 false 不能关闭项目层遮挡");
+    let note: Value = ok(&engine, "note.add", json!({"text": BODY, "no_parse": true}));
+    assert_eq!(note["duplicate"]["first_source"], safe_host);
+    assert_eq!(note["duplicate"]["first_file_name"], MASK);
+    assert_eq!(note["document_id"], document);
+
+    let missing = env.root().join("missing-path-fixture.txt");
+    let partial = engine.run_command(
+        "import",
+        json!({ "paths": [text(&path), text(&missing)], "source": "explicit-source-fixture", "no_parse": true }),
+    )
+    .expect("部分成功也返回报告");
+    assert_eq!(
+        partial.error.as_ref().expect("部分成功").code,
+        ErrorCode::Partial
+    );
+    let batch = partial.data["batch"]["batch_id"].as_str().expect("批次 ID");
+    let copies: [Value; 2] = [
+        partial.data.clone(),
+        ok(&engine, "batch.show", json!({"batch": batch})),
+    ];
+    for copy in copies {
+        assert_eq!(copy["batch"]["source"], MASK);
+        assert_eq!(copy["batch"]["roots"], json!([MASK, MASK]));
+        assert_eq!(copy["counts"]["duplicate"], 1);
+        assert_eq!(copy["counts"]["failed"], 1);
+        let items = copy["items"].as_array().expect("报告条目");
+        assert!(items.iter().all(|item| item["path"] == MASK));
+        let duplicate = items
+            .iter()
+            .find(|item| item["status"] == "duplicate")
+            .expect("重复项");
+        assert_eq!(duplicate["duplicate_of"]["first_source"], safe_host);
+        assert_eq!(duplicate["duplicate_of"]["first_file_name"], MASK);
+        assert_eq!(duplicate["document_id"], document);
+        let wire = copy.to_string();
+        for secret in [
+            "host-fixture",
+            "download-fixture",
+            "missing-path-fixture",
+            "explicit-source-fixture",
+        ] {
+            assert!(!wire.contains(secret));
+        }
+    }
+    let batches: Value = ok(&engine, "batch.list", json!({"limit": 1}));
+    assert_eq!(batches["batches"][0]["batch"]["batch_id"], batch);
+    assert_eq!(batches["batches"][0]["batch"]["source"], MASK);
+    assert_eq!(batches["batches"][0]["batch"]["roots"], json!([MASK, MASK]));
+}

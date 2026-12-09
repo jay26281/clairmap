@@ -1207,6 +1207,7 @@
   },
   "$id": "urn:clairmap:schema:cli.rule-show:v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
   "description": "`rule show` 的输出：包的一行，加指定规则的定义（给了规则 ID 时）。\n\n刻意不实现 `Debug`：规则里有样例文本（LOG-004）。",
   "properties": {
     "pack": {
@@ -1222,7 +1223,8 @@
           "type": "null"
         }
       ],
-      "description": "规则；目标只是包 ID 时为空。"
+      "description": "规则；目标只是包 ID 时为空。",
+      "x-untrusted": true
     }
   },
   "required": [

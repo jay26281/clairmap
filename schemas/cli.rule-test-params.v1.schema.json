@@ -2,7 +2,7 @@
   "$id": "urn:clairmap:schema:cli.rule-test-params:v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "`rule test` 的参数。只读。\n\n刻意不实现 `Debug`：`text` 是用户给的样例文本（LOG-004）。",
+  "description": "`rule test` 的参数。缺省只读，`reveal` 为真时记项目披露审计。\n\n刻意不实现 `Debug`：`text` 是用户给的样例文本（LOG-004）。",
   "properties": {
     "doc": {
       "default": null,
@@ -12,6 +12,11 @@
         "null"
       ]
     },
+    "mask": {
+      "default": false,
+      "description": "仅本次开启遮挡；与 `reveal` 互斥。",
+      "type": "boolean"
+    },
     "project": {
       "default": null,
       "description": "命令级项目覆盖；缺省为当前项目。",
@@ -19,6 +24,11 @@
         "string",
         "null"
       ]
+    },
+    "reveal": {
+      "default": false,
+      "description": "仅本次解除遮挡；与 `mask` 互斥，需提交项目审计。",
+      "type": "boolean"
     },
     "target": {
       "description": "包 ID 或 `<包 ID>/<规则 ID>`。",

@@ -11,6 +11,7 @@
 
 pub mod commands;
 mod config;
+mod display;
 mod doctor;
 mod infra;
 pub mod modules;

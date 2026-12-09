@@ -8,6 +8,11 @@
       "description": "提及 ID。",
       "type": "string"
     },
+    "mask": {
+      "default": false,
+      "description": "仅本次开启遮挡。",
+      "type": "boolean"
+    },
     "project": {
       "default": null,
       "description": "命令级项目覆盖；缺省为当前项目。",
@@ -15,6 +20,11 @@
         "string",
         "null"
       ]
+    },
+    "reveal": {
+      "default": false,
+      "description": "仅本次解除遮挡；和 `mask` 互斥，需提交项目审计。",
+      "type": "boolean"
     }
   },
   "required": [

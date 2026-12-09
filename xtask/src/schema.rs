@@ -42,6 +42,8 @@ fn render() -> Result<BTreeMap<String, String>> {
                 contract.name, contract.version
             )),
         );
+        // 校验逐字节比较，固定所有对象的键顺序，不受 serde_json 特性统一影响。
+        schema.sort_all_objects();
         let mut text = serde_json::to_string_pretty(&schema)?;
         text.push('\n');
         let file = format!("{}.v{}.schema.json", contract.name, contract.version);
@@ -104,4 +106,16 @@ fn existing_schema_files(dir: &Path) -> Result<Vec<String>> {
     }
     files.sort();
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arc_006_schema_bytes_match_with_unified_features() {
+        // 工作区测试可能合并 serde_json 的保序特性，也必须与单独运行 xtask 的产物相同。
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        run(root, true).expect("生成的 Schema 与仓库文件一致");
+    }
 }
