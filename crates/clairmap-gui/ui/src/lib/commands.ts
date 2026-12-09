@@ -2,27 +2,50 @@
 // crates/clairmap-gui/src/security.rs 的测试核对这份清单里的每一项都在注册表里；
 // run 的参数类型是 CommandName，清单之外的名字过不了类型检查。
 
-import { runCommand, type Outcome } from "./ipc";
+import { runCommand, runCommandWithPassword, type Outcome } from "./ipc";
 
 export const COMMANDS = [
   "project.list",
+  "project.show",
+  "project.stats",
   "project.create",
   "project.use",
+  "project.set",
+  "project.archive",
+  "project.unarchive",
+  "project.delete",
   "import",
+  "batch.list",
   "parse.status",
   "parse.run",
   "doc.list",
   "doc.show",
+  "doc.provenance",
+  "doc.reparse",
   "note.add",
+  "password.add",
+  "password.list",
+  "password.remove",
   "log.query",
+  "log.verify",
   "config.get",
   "config.set",
+  "config.unset",
+  "config.list",
+  "doctor",
+  "key.path",
+  "version",
 ] as const;
 
 export type CommandName = (typeof COMMANDS)[number];
 
 export function run<T>(name: CommandName, params: object, token?: string): Promise<Outcome<T>> {
   return runCommand<T>(name, params, token);
+}
+
+/** 带口令执行：口令只经这里交给 Rust 一侧（lib/ipc.ts），调用方用完即丢，不存进任何状态。 */
+export function runWithPassword<T>(name: CommandName, params: object, password: string): Promise<Outcome<T>> {
+  return runCommandWithPassword<T>(name, params, password);
 }
 
 // 下面是各命令输出里界面用到的字段（字段级定义以 schemas/ 为准，这里只声明用到的部分）。
@@ -222,4 +245,131 @@ export interface ConfigEntry {
 export interface ConfigChange {
   changed: boolean;
   entry: ConfigEntry;
+}
+
+export interface ProjectDetail {
+  id: string;
+  company_name?: string | null;
+  short_name?: string | null;
+  project_name?: string | null;
+  english_name?: string | null;
+  project_type?: string | null;
+  uscc?: string | null;
+  authorization?: string | null;
+  period_start?: string | null;
+  period_end?: string | null;
+  remark?: string | null;
+  status: string;
+  is_default: boolean;
+  current: boolean;
+  created_at: string;
+  aliases: string[];
+  tags: string[];
+}
+
+export interface ProjectStats {
+  project_id: string;
+  documents: number;
+  files: number;
+  notes: number;
+  total_size: number;
+  batches: number;
+  parse: { state: string; count: number }[];
+  attention: { awaiting_password: number; parse_failed: number; held: number };
+}
+
+export interface BatchSummary {
+  batch: {
+    batch_id: string;
+    kind: string;
+    state: string;
+    created_at: string;
+    finished_at?: string | null;
+    source?: string | null;
+    runs: number;
+  };
+  counts: { files_seen: number; imported: number; duplicate: number; failed: number; skipped: number; bytes_new: number };
+}
+
+export interface BatchList {
+  batches: BatchSummary[];
+  total: number;
+}
+
+export interface ProvenanceEntry {
+  provenance_id: string;
+  batch_id: string;
+  method: string;
+  imported_at: string;
+  file_name?: string | null;
+  path?: string | null;
+  source?: string | null;
+  size?: number | null;
+  appended_duplicate: boolean;
+}
+
+export interface ProvenanceList {
+  document_id: string;
+  provenance: ProvenanceEntry[];
+  page: PageInfo;
+}
+
+export interface PasswordList {
+  capacity: number;
+  masked: boolean;
+  entries: { id: string; index: number; value: string; added_at: string; success_count: number }[];
+}
+
+export interface PasswordAddResult {
+  added: boolean;
+  index: number;
+  requeued: number;
+  parse?: ParseSummary | null;
+}
+
+export interface LogVerifyReport {
+  chains: {
+    scope: string;
+    status: "intact" | "broken" | "unreadable";
+    events: number;
+    checkpoints: number;
+    first_break?: { seq: number; reason: string } | null;
+    issue?: string | null;
+  }[];
+  summary: { chains: number; intact: number; broken: number; unreadable: number; without_checkpoint: number };
+}
+
+export interface ConfigListEntry extends ConfigEntry {
+  value_type: "boolean" | "integer" | "text" | "text_list" | "choice";
+  description: string;
+  choices?: string[];
+  env_var?: string | null;
+}
+
+export interface ConfigList {
+  path: string;
+  exists: boolean;
+  entries: ConfigListEntry[];
+}
+
+export interface DoctorReport {
+  product: string;
+  version: string;
+  platform: string;
+  data_dir: { path: string; exists: boolean };
+  key_dir: { path: string; exists: boolean };
+  master_key: { path: string; exists: boolean };
+  sandbox?: { expected: { level: string }; trial?: { level: string } | null; min_level: string } | null;
+  findings: { code: string; level: "info" | "warning" | "error"; message: string; fix?: string | null; path?: string | null }[];
+  summary: { errors: number; warnings: number; infos: number };
+}
+
+export interface KeyPathInfo {
+  key_dir: { path: string; exists: boolean };
+  master_key: { path: string; exists: boolean };
+}
+
+export interface VersionInfo {
+  product: string;
+  version: string;
 }

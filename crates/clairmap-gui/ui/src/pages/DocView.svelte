@@ -28,9 +28,10 @@
     type FindHit,
     type OutlineEntry,
   } from "../lib/reading";
-  import { call, currentRules, navigate, withProject, type Route } from "../lib/state.svelte";
+  import { call, currentRules, navigate, withProject } from "../lib/state.svelte";
 
-  let { id, back }: { id: string; back: Route } = $props();
+  // 资料页的详情区（gui.md 第 6.4、6.5 节）：`onClose` 给了时（窄窗口里详情盖住列表）显示“返回列表”。
+  let { id, onClose }: { id: string; onClose?: () => void } = $props();
 
   /** 第一批读多少块（尽快显示），之后每批多少块，一次最多读到多少块（再多要用户点“继续加载”）。 */
   const FIRST = 200;
@@ -62,7 +63,6 @@
   let showProps = $state(false);
   let findTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const self = $derived<Route>({ page: "doc", id, back });
   // 文档的解析状态（待解析、已解析、失败……）；parse.state 说的是这一代结果是不是最新的，是另一回事。
   // doc.show 的 document 不一定带 parse_status（那是 doc.list 算出来的）；没有时用最新一代的任务状态，两者的取值与文案各是一套。
   const status = $derived(detail?.document.parse_status ?? detail?.parse?.task_state ?? "none");
@@ -357,7 +357,7 @@
 <svelte:window onkeydown={onWindowKey} />
 
 <div class="doc-toolbar">
-  <button type="button" onclick={() => navigate(back)}>{t("doc.back")}</button>
+  {#if onClose}<button type="button" onclick={onClose}>{t("doc.back")}</button>{/if}
   {#if detail?.content}
     <div class="seg" role="group" title={t("doc.view.title")}>
       <button type="button" class:active={view === "reading"} onclick={() => setView("reading")}>
@@ -409,7 +409,7 @@
         <button
           type="button"
           class="link"
-          onclick={() => navigate({ page: "doc", id: container.document_id, back: self })}
+          onclick={() => navigate({ page: "docs", filters: {}, doc: container.document_id })}
         >
           <SafeText value={container.name} />
         </button>
@@ -425,7 +425,7 @@
         listed: detail.parse.members.listed,
         published: detail.parse.members.published,
       })}
-      <button type="button" class="link" onclick={() => navigate({ page: "docs", parent: id })}>
+      <button type="button" class="link" onclick={() => navigate({ page: "docs", filters: { parent: id } })}>
         {t("doc.members.open")}
       </button>
     </div>
