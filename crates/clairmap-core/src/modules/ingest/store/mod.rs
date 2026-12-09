@@ -20,9 +20,12 @@ pub(super) use self::batches::{
 };
 #[allow(unused_imports)]
 pub(super) use self::documents::{
-    CheckRow, DocumentRow, NewDocument, ObjectRow, count_documents, count_documents_with_prefix,
-    documents_after, find_document, find_object, insert_document, list_documents, upsert_object,
+    CheckRow, DocOrder, DocQuery, DocumentRow, NewDocument, ObjectRow, count_documents_with_prefix,
+    count_query_documents, document_totals, documents_after, find_document, find_object,
+    insert_document, query_document_ids, query_documents, upsert_object,
 };
+#[cfg(test)]
+pub(super) use self::documents::{count_documents, list_documents};
 #[allow(unused_imports)]
 pub(super) use self::items::{
     ItemRow, NewItem, RecheckRow, StatusTotal, count_items, count_with_reason, failed_seqs,

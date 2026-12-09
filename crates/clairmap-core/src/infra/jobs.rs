@@ -1305,6 +1305,15 @@ pub(crate) fn latest_tasks(
     Ok(out)
 }
 
+/// 全部主体各自的最新一代解析任务，按主体 ID 排序（项目统计与 `doc list --status` 用，ADR-0043 D136）。
+pub(crate) fn all_latest_tasks(view: &Query<'_>) -> Result<Vec<LatestTask>, SqlError> {
+    view.query_all(
+        "SELECT t.task_id, t.subject_id, t.generation, t.state, t.attempts, t.error_class          FROM job_task t JOIN (SELECT subject_id, MAX(generation) AS g FROM job_task                                WHERE kind = 'parse' GROUP BY subject_id) m                ON m.subject_id = t.subject_id AND m.g = t.generation          WHERE t.kind = 'parse' ORDER BY t.subject_id",
+        &[],
+        latest_task_from_row,
+    )
+}
+
 fn latest_task_from_row(row: &crate::infra::db::Row<'_>) -> Result<LatestTask, SqlError> {
     let state = row.get_text(3)?;
     Ok(LatestTask {

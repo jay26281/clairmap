@@ -26,9 +26,9 @@ use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::ingest::codes::{self, status};
 use clairmap_contracts::ingest::{
     BatchCounts, BatchInfo, BatchKindFilter, BatchList, BatchListParams, BatchShowParams,
-    BatchSummary, DocListParams, DocProvenanceParams, DocShowParams, DocumentDetail, DocumentList,
-    DocumentProvenance, DocumentSummary, ImportItem, ImportReport, ObjectInfo, PageInfo,
-    ProvenanceEntry,
+    BatchSummary, DocKindFilter, DocListParams, DocProvenanceParams, DocShowParams, DocSort,
+    DocumentDetail, DocumentList, DocumentProvenance, DocumentSummary, ImportItem, ImportReport,
+    ObjectInfo, PageInfo, ProvenanceEntry,
 };
 
 use super::content::{duplicate_of_row, effective_source, hlc_wall_ms};
@@ -472,13 +472,55 @@ fn children_sql_error(error: IngestError) -> SqlError {
     }
 }
 
-/// `doc list`：按首次入库时间排列，可只列某个批次出现过的文档。
+/// `doc list`：缺省按首次入库时间排列，可只列某个批次出现过的文档；ADR-0043 D136 起可按种类、文件类型、来源、名称筛选，
+/// 按名称、大小、类型排序。`keep` 是命令层按别的模块的数据（解析状态）给的额外条件：给了它就先取全部匹配的 ID、
+/// 按它过滤、再分页（`page.total` 是过滤后的数）。
 pub(super) fn document_list(
     session: &ProjectSession,
     params: &DocListParams,
 ) -> Result<DocumentList, IngestError> {
+    document_list_with(session, params, None)
+}
+
+/// 同 [`document_list`]，另带命令层给的额外条件 `keep`。
+pub(super) fn document_list_with(
+    session: &ProjectSession,
+    params: &DocListParams,
+    keep: Option<&dyn Fn(&str) -> bool>,
+) -> Result<DocumentList, IngestError> {
     let limit = page_limit(params.limit, DEFAULT_MAX_ITEMS)?;
     let offset = params.offset.unwrap_or(0);
+    let filtered = params.kind.is_some()
+        || !params.status.is_empty()
+        || !params.r#type.is_empty()
+        || params.source.is_some()
+        || params.name.is_some()
+        || params.sort.is_some()
+        || params.desc;
+    if params.parent.is_some() && filtered {
+        return Err(IngestError::Usage {
+            reason: "--parent 列的是容器的直接子文件，不能与筛选或排序选项同时使用",
+        });
+    }
+    let types: Vec<String> = params
+        .r#type
+        .iter()
+        .map(|text| {
+            let text = text.trim().trim_start_matches('.');
+            if text == "-" {
+                String::new()
+            } else {
+                text.to_lowercase()
+            }
+        })
+        .collect();
+    let non_empty = |text: &Option<String>| -> Option<String> {
+        text.as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    let (source, name) = (non_empty(&params.source), non_empty(&params.name));
     session.db.read(|view| {
         // `--parent`（某个容器的直接子文件，D61 第 7 点）：出处指向它的文档，按各自最早一条这种出处的先后。
         if let Some(parent) = params.parent.as_deref() {
@@ -514,7 +556,39 @@ pub(super) fn document_list(
             Some(Ok(id)) => Some(id),
             Some(Err(error)) => return Ok(Err(error)),
         };
-        let rows = store::list_documents(view, batch.as_deref(), limit, offset)?;
+        let query = store::DocQuery {
+            batch: batch.as_deref(),
+            notes: params.kind.map(|kind| kind == DocKindFilter::Note),
+            types: &types,
+            source: source.as_deref(),
+            name: name.as_deref(),
+            sort: match params.sort.unwrap_or_default() {
+                DocSort::Imported => store::DocOrder::Imported,
+                DocSort::Name => store::DocOrder::Name,
+                DocSort::Size => store::DocOrder::Size,
+                DocSort::Type => store::DocOrder::Type,
+            },
+            desc: params.desc,
+        };
+        let (rows, total) = match keep {
+            None => (
+                store::query_documents(view, &query, limit, offset)?,
+                store::count_query_documents(view, &query)?,
+            ),
+            Some(keep) => {
+                let ids: Vec<String> = store::query_document_ids(view, &query)?
+                    .into_iter()
+                    .filter(|id| keep(id))
+                    .collect();
+                let mut rows = Vec::new();
+                for id in ids.iter().skip(offset as usize).take(limit as usize) {
+                    if let Some(row) = store::find_document(view, id)? {
+                        rows.push(row);
+                    }
+                }
+                (rows, ids.len() as u64)
+            }
+        };
         let mut documents = Vec::with_capacity(rows.len());
         for row in &rows {
             match document_summary(view, row) {
@@ -527,10 +601,26 @@ pub(super) fn document_list(
             page: PageInfo {
                 offset,
                 limit,
-                total: store::count_documents(view, batch.as_deref())?,
+                total,
             },
         }))
     })?
+}
+
+/// 项目统计里导入一侧的数（ADR-0043 D136）：文件数、随手记数、明文大小之和、导入批次数（同 `batch list` 的缺省口径）。
+pub(super) fn document_totals(
+    session: &ProjectSession,
+) -> Result<super::DocumentTotals, IngestError> {
+    Ok(session.db.read(|view| {
+        let (files, notes, total_size) = store::document_totals(view)?;
+        let batches = store::count_batches(view, Some(codes::kind::IMPORT))?;
+        Ok(super::DocumentTotals {
+            files,
+            notes,
+            total_size,
+            batches,
+        })
+    })?)
 }
 
 /// `doc show`：摘要、加密对象信息与首次出处。
