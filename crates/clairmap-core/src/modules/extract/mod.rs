@@ -67,10 +67,13 @@ pub(crate) use self::admin::{
 #[cfg(test)]
 pub(crate) use self::dict::set_dict_source_for_test;
 pub(crate) use self::dict::{DictAdminError, import_dict, list as dict_list, remove_dict};
-pub(crate) use self::graph_read::{complete_graph_input, evidence_location, has_mentions};
+pub(crate) use self::graph_read::{
+    EvidenceLocation, GraphMention, complete_graph_input, evidence_location, graph_input,
+    graph_mention, graph_mentions, graph_truncated_documents, has_mentions,
+};
 
 #[allow(unused_imports, reason = "9b 消费派生结果；不提前注册图谱命令")]
-pub(crate) use self::arbitration::arbitrate_document;
+pub(crate) use self::arbitration::{ArbitrationSnapshot, arbitrate_document};
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile_check, drain};
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]

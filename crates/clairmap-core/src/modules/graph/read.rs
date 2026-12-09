@@ -1,11 +1,13 @@
 //! D154 关系查询：证据、端点与覆盖均在同一项目快照核对。
 
 use clairmap_contracts::entity::ProjectionStatus;
-use clairmap_contracts::ir::QualityFlag;
 use clairmap_contracts::ontology::{AttributePair, OntologyPhase, RelationType, Status};
 use clairmap_contracts::relation::{RelationEndpoint, RelationShow, RelationSummary};
 
-use super::store::{self, Edge};
+use super::{
+    maintenance,
+    store::{self, Edge},
+};
 use crate::infra::db::{Query, SqlError, enum_text, hex_lower};
 use crate::modules::resolve::{
     self, EvidenceFilter, MAX_SCAN, Page, Position, ReadError, ReadResult, Snapshot, collect_page,
@@ -26,39 +28,18 @@ pub(crate) fn with_snapshot<T>(
     global: &Query<'_>,
     f: impl FnOnce(&Snapshot<'_, '_>) -> ReadResult<T>,
 ) -> ReadResult<T> {
-    let (generation, status) = store::coverage(view)?;
-    // 有已发布的文档才装配规则。每次快照至多一次，不能把老指纹标 current。
-    let current = std::cell::RefCell::new(None);
-    let check = |doc: &str| {
-        let Some((ir, fp, task)) = store::published_input(view, doc)? else {
-            return Ok(None);
-        };
-        let mut current = current.borrow_mut();
-        if current.is_none() {
-            *current = Some(hex_lower(
-                &extract::active_ruleset(global, Some(view))?
-                    .ruleset
-                    .fingerprint(),
-            ));
-        }
-        if current.as_deref() != Some(fp.as_str())
-            || parse::search_generation(view, doc)? != Some(ir)
-        {
-            return Ok(None);
-        }
-        let parsed = parse::detail_parts(view, doc, None, None)?.parse;
-        if !parsed.is_some_and(|p| {
-            p.generation == ir
-                && p.state == "current"
-                && p.omitted_blocks == 0
-                && p.omitted_bytes == 0
-                && !p.quality.contains(&QualityFlag::Truncated)
-        }) {
-            return Ok(None);
-        }
-        Ok(extract::complete_graph_input(view, doc, ir)?
-            .filter(|(t, f)| t == &task && f == &fp)
-            .map(|_| ir))
+    let (generation, _) = store::coverage(view)?;
+    // 零命中文档同样有发布指纹，不能只在遍历证据时检测换版。
+    let fp = store::has_projection_documents(view)?
+        .then(|| {
+            extract::active_ruleset(global, Some(view))
+                .map(|active| hex_lower(&active.ruleset.fingerprint()))
+        })
+        .transpose()?;
+    let status = maintenance::status(view, fp.as_deref())?;
+    let check = |doc: &str| match fp.as_deref() {
+        Some(fp) => maintenance::document_current(view, doc, fp),
+        None => Ok(None),
     };
     let check_location = |doc: &str| parse::search_generation(view, doc);
     f(&Snapshot::new(
@@ -132,12 +113,17 @@ fn summary(
     if !matched || evidence_count == 0 {
         return Ok(None);
     }
-    let Some(from) = resolve::endpoint(snap, &edge.from_basis)? else {
+    let Some(from) = resolve::endpoint(snap, edge.from.as_deref().unwrap_or(&edge.from_basis))?
+    else {
         return Ok(None);
     };
-    let Some(to) = resolve::endpoint(snap, &edge.to_basis)? else {
+    let Some(to) = resolve::endpoint(snap, edge.to.as_deref().unwrap_or(&edge.to_basis))? else {
         return Ok(None);
     };
+    if from.entity_type.phase() != OntologyPhase::M1 || to.entity_type.phase() != OntologyPhase::M1
+    {
+        return Ok(None);
+    }
     if !edge.ty.allows(from.entity_type, to.entity_type) {
         return Err(SqlError::row_shape(1).into());
     }

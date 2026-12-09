@@ -1,15 +1,27 @@
-//! 关系与覆盖状态的只读接口（ADR-0045 D154）。不消费待办或从共现推断关系。
+//! 有证关系、覆盖查询与原子发布（ADR-0045 D154/D155）。不从共现推断关系。
 
 use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};
 
+mod derive;
+mod maintenance;
 mod read;
+#[cfg(any(test, feature = "test-support"))]
+mod sample;
 mod store;
 #[cfg(test)]
 mod tests;
+mod write;
+pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
+#[allow(unused_imports, reason = "供 10b 在资料事务内登记失效")]
+pub(crate) use maintenance::invalidate_removed_document;
+pub(crate) use maintenance::{invalidate_document, reconcile_documents, reconcile_truncated};
 pub(crate) use read::{
     RelationFilter, incident_relations, relation_detail, relation_page, relations_for_documents,
     with_snapshot,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use sample::sample_entity_decision;
+pub(crate) use write::{apply_entity_decision, entity_selection, maintain_session};
 
 #[allow(unused_imports, reason = "D154 读接口，由升级测试及 10b 消费")]
 pub(crate) use read::{IdentityPredicate, projection_status};

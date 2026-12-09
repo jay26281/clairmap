@@ -1,0 +1,328 @@
+//! 图谱写路径的编排；候选、决定、归属和关系仍通过各自模块的接口。
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::entity::{
+    DecisionIdentity, EntityDecisionOperation, EntityDecisionResult, EntitySelection,
+    EntitySelectionState,
+};
+use clairmap_contracts::ontology::Source;
+
+use super::{derive, maintenance};
+use crate::infra::crypto::keystore::ClientIdentity;
+use crate::infra::db::{AuditDetail, DbError, OpSpec, Query, SqlError, Tx, WriteError, hex_lower};
+use crate::infra::ids::HmacIds;
+use crate::modules::project::ProjectSession;
+use crate::modules::{extract, resolve};
+use crate::runtime::Runtime;
+use maintenance::{ProjectionChanges, ProjectionFailure};
+use resolve::{DocProjectionInput, EntityDecisionError, EntityIntent, Replay};
+
+const MAX_MENTIONS: u32 = 20_000;
+
+pub(crate) struct GraphMaintenance {
+    pub(crate) published: u64,
+    pub(crate) failed: u64,
+    pub(crate) projection: clairmap_contracts::entity::ProjectionStatus,
+}
+
+pub(crate) fn maintain_session(
+    session: &ProjectSession,
+    runtime: &Runtime,
+    backfill: bool,
+    interrupt: Option<&AtomicBool>,
+) -> Result<GraphMaintenance, DbError> {
+    let ids = HmacIds::new(session.keys.id_key());
+    let run = maintenance::maintain(
+        &session.db,
+        &runtime.global,
+        session.via,
+        backfill,
+        || interrupt.is_some_and(|flag| flag.load(Ordering::Relaxed)),
+        |tx, document, input| match publish_document(
+            tx,
+            &ids,
+            &runtime.client,
+            document,
+            input.parse_generation,
+            input.removed,
+        ) {
+            Ok((changes, _)) => Ok(changes),
+            Err(EntityDecisionError::Budget) => Err(ProjectionFailure::BudgetExceeded),
+            Err(EntityDecisionError::Sql(ref error))
+                if resolve::projection_budget_exceeded(error)
+                    || derive::projection_budget_exceeded(error) =>
+            {
+                Err(ProjectionFailure::BudgetExceeded)
+            }
+            Err(EntityDecisionError::Sql(error)) => Err(ProjectionFailure::Sql(error)),
+            Err(_) => Err(ProjectionFailure::Sql(SqlError::row_shape(0))),
+        },
+    )?;
+    Ok(GraphMaintenance {
+        published: run.documents,
+        failed: run.failed,
+        projection: run.projection,
+    })
+}
+
+fn publish_document(
+    tx: &mut Tx<'_>,
+    ids: &HmacIds,
+    signer: &ClientIdentity,
+    doc: &str,
+    generation: u32,
+    removed: bool,
+) -> Result<(ProjectionChanges, Replay), EntityDecisionError> {
+    let project = tx
+        .project_id()
+        .ok_or(EntityDecisionError::Integrity)?
+        .to_owned();
+    let view = tx.query_view();
+    let prior = resolve::load_replay(&view, &project, signer, &[])?;
+    let mentions = if removed {
+        Vec::new()
+    } else {
+        extract::graph_mentions(&view, doc, MAX_MENTIONS + 1)?
+    };
+    if mentions.len() > MAX_MENTIONS as usize {
+        return Err(EntityDecisionError::Budget);
+    }
+    let arbitration = if removed {
+        None
+    } else {
+        Some(arbitrate(&view, ids, &prior, doc)?)
+    };
+    let winners = arbitration
+        .as_ref()
+        .map_or(&[][..], |a| a.winners.as_slice());
+    // 只有结构化来源能提交经验证的产品锚点；目前抽取接口未产出该证据，不能以同段共现代替。
+    let mut input = DocProjectionInput {
+        document_id: doc,
+        generation,
+        ids,
+        mentions: &mentions,
+        winners,
+        anchors: &[],
+        replay: None,
+    };
+    let identities = resolve::current_identities(&input)?;
+    let replay = if identities.is_empty() {
+        prior
+    } else {
+        resolve::load_replay(&view, &project, signer, &identities)?
+    };
+    input.replay = Some(&replay);
+    let delta = resolve::project_document(tx, &input)?;
+    let aliases = resolve::project_aliases(tx, ids, &replay, doc, &mentions, &delta.assignments)?;
+
+    let winner_ids: std::collections::BTreeSet<_> = winners.iter().map(String::as_str).collect();
+    let winner_mentions: Vec<_> = mentions
+        .into_iter()
+        .filter(|m| winner_ids.contains(m.id.as_str()))
+        .collect();
+    let edges = derive::derive(
+        arbitration.as_ref().map_or(&[], |a| a.relations.as_slice()),
+        &winner_mentions,
+        &delta.assignments,
+        generation,
+    )?;
+    let relations_changed = derive::publish(tx, doc, &edges)?;
+    Ok((
+        ProjectionChanges {
+            entities_changed: (delta.changed + aliases) as u64,
+            relations_changed: relations_changed as u64,
+        },
+        replay,
+    ))
+}
+
+fn arbitrate(
+    view: &Query<'_>,
+    ids: &HmacIds,
+    replay: &Replay,
+    doc: &str,
+) -> Result<extract::ArbitrationSnapshot, EntityDecisionError> {
+    resolve::with_manual_selections(view, ids, replay, doc, |locks| {
+        extract::arbitrate_document(view, doc, ids, locks)
+    })??
+    .ok_or(EntityDecisionError::Budget)
+}
+
+fn document_identities(
+    view: &Query<'_>,
+    ids: &HmacIds,
+    replay: &Replay,
+    doc: &str,
+    generation: u32,
+) -> Result<Vec<DecisionIdentity>, EntityDecisionError> {
+    let mentions = extract::graph_mentions(view, doc, MAX_MENTIONS + 1)?;
+    if mentions.len() > MAX_MENTIONS as usize {
+        return Err(EntityDecisionError::Budget);
+    }
+    let a = arbitrate(view, ids, replay, doc)?;
+    if a.parse_generation != generation {
+        return Err(EntityDecisionError::Conflict);
+    }
+    Ok(resolve::current_identities(&DocProjectionInput {
+        document_id: doc,
+        generation,
+        ids,
+        mentions: &mentions,
+        winners: &a.winners,
+        anchors: &[],
+        replay: None,
+    })?)
+}
+
+fn operation(intent: &EntityIntent) -> EntityDecisionOperation {
+    use EntityDecisionOperation as Op;
+    match intent {
+        EntityIntent::Create { .. } => Op::CreateSoft,
+        EntityIntent::Merge { .. } => Op::Merge,
+        EntityIntent::Split { .. } => Op::Split,
+        EntityIntent::CannotLink { .. } => Op::CannotLink,
+        EntityIntent::Confirm { .. } => Op::Confirm,
+        EntityIntent::Reject { .. } => Op::Reject,
+        EntityIntent::AliasAdd { .. } => Op::AliasAdd,
+        EntityIntent::AliasRemove { .. } => Op::AliasRemove,
+        EntityIntent::SelectMention { clear: true, .. } => Op::ClearCandidateSelection,
+        EntityIntent::SelectMention { clear: false, .. } => Op::SelectCandidate,
+    }
+}
+
+/// 调用方在项目生命周期锁内打开写会话；决定、派生与审计在一笔事务提交。
+pub(crate) fn apply_entity_decision(
+    session: &ProjectSession,
+    runtime: &Runtime,
+    intent: EntityIntent,
+) -> Result<EntityDecisionResult, EntityDecisionError> {
+    let ids = HmacIds::new(session.keys.id_key());
+    let key = &runtime.client;
+    let op = operation(&intent);
+    let spec = OpSpec::new(AuditAction::EntityDecision, session.via)
+        .target(&session.id)
+        .detail(AuditDetail::new().label("op", operation_code(op)));
+    let result = runtime
+        .global
+        .read(|global| {
+            let result = session.db.write(spec, |tx| {
+                let view = tx.query_view();
+                let prior = resolve::load_replay(&view, &session.id, key, &[])?;
+                let ruleset = hex_lower(
+                    &extract::active_ruleset(global, Some(&view))?
+                        .ruleset
+                        .fingerprint(),
+                );
+                let mut identities = Vec::new();
+                for doc in resolve::decision_documents(&view, &intent)? {
+                    let generation = maintenance::document_current(&view, &doc, &ruleset)?
+                        .ok_or(EntityDecisionError::Conflict)?;
+                    identities.extend(document_identities(&view, &ids, &prior, &doc, generation)?);
+                }
+                let before = if identities.is_empty() {
+                    prior
+                } else {
+                    resolve::load_replay(&view, &session.id, key, &identities)?
+                };
+                let prepared = resolve::prepare(&view, &ids, intent, &before, tx.hlc().wall_ms)?;
+                let mut docs = Vec::new();
+                for doc in &prepared.affected_documents {
+                    if let Some(generation) = maintenance::document_current(&view, doc, &ruleset)? {
+                        docs.push((doc, generation));
+                        continue;
+                    }
+                    // 清除旧块上的锁不要求原输入仍有效；只移除决定，待办仍待投影。
+                    if matches!(op, EntityDecisionOperation::ClearCandidateSelection) {
+                        continue;
+                    }
+                    return Err(EntityDecisionError::Conflict);
+                }
+                let decision = resolve::append_local(tx, key, Source::Human, prepared.payload)
+                    .map_err(resolve::decision_error)?;
+                let id = decision.envelope().id.clone();
+                let after = resolve::load_replay(&tx.query_view(), &session.id, key, &identities)?;
+                if !after
+                    .outcomes
+                    .get(&id)
+                    .is_some_and(|r| *r == resolve::ReplayOutcome::Applied)
+                {
+                    return Err(EntityDecisionError::Conflict);
+                }
+                resolve::refresh_replay(tx, &after)?;
+                for (doc, generation) in docs {
+                    publish_document(tx, &ids, key, doc, generation, false)?;
+                }
+                maintenance::advance_graph_generation(tx)?;
+                let mut detail = AuditDetail::new()
+                    .label("op", operation_code(op))
+                    .id("operation_id", &id);
+                if let Some(count) = prepared.evidence_count {
+                    detail = detail.count("evidence_count", count as u64);
+                }
+                tx.set_detail(detail);
+                let canonical_entity_ids: std::collections::BTreeSet<_> = prepared
+                    .basis_entity_ids
+                    .iter()
+                    .map(|id| after.canonical.get(id).unwrap_or(id).clone())
+                    .collect();
+                let selection_state = match &prepared.mention_id {
+                    Some(_) if op == EntityDecisionOperation::ClearCandidateSelection => {
+                        Some(EntitySelectionState::Automatic)
+                    }
+                    Some(mention) if op == EntityDecisionOperation::SelectCandidate => Some(
+                        resolve::selection(&tx.query_view(), &ids, &after, mention, Some(&id))?
+                            .state,
+                    ),
+                    _ => None,
+                };
+                Ok(EntityDecisionResult {
+                    operation_id: id,
+                    operation: op,
+                    basis_entity_ids: prepared.basis_entity_ids,
+                    canonical_entity_ids: canonical_entity_ids.into_iter().collect(),
+                    alias_id: prepared.alias_id,
+                    mention_id: prepared.mention_id,
+                    warnings: prepared.warnings,
+                    selection_state,
+                })
+            });
+            Ok(result)
+        })
+        .map_err(EntityDecisionError::Db)?;
+    result.map_err(|e| match e {
+        WriteError::Op(e) => e,
+        WriteError::Db(e) => EntityDecisionError::Db(e),
+        WriteError::Audit(e) | WriteError::OpAndAudit { audit: e, .. } => {
+            EntityDecisionError::Db(DbError::Audit(e))
+        }
+    })
+}
+
+fn operation_code(op: EntityDecisionOperation) -> &'static str {
+    match op {
+        EntityDecisionOperation::CreateSoft => "create_soft",
+        EntityDecisionOperation::Merge => "merge",
+        EntityDecisionOperation::Split => "split",
+        EntityDecisionOperation::CannotLink => "cannot_link",
+        EntityDecisionOperation::Confirm => "confirm",
+        EntityDecisionOperation::Reject => "reject",
+        EntityDecisionOperation::AliasAdd => "alias_add",
+        EntityDecisionOperation::AliasRemove => "alias_remove",
+        EntityDecisionOperation::SelectCandidate => "select_candidate",
+        EntityDecisionOperation::ClearCandidateSelection => "clear_candidate_selection",
+    }
+}
+
+pub(crate) fn entity_selection(
+    view: &Query<'_>,
+    project: &str,
+    signer: &ClientIdentity,
+    ids: &HmacIds,
+    mention: &str,
+    operation: Option<&str>,
+) -> Result<EntitySelection, EntityDecisionError> {
+    let replay = resolve::load_replay(view, project, signer, &[])?;
+    resolve::selection(view, ids, &replay, mention, operation)
+}

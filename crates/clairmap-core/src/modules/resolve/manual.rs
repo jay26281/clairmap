@@ -1,0 +1,1408 @@
+//! 把单条人工意图冻结为签名载荷；重放用抽取事实确定引用，不从旧图谱恢复事实。
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use clairmap_contracts::common::{Hlc, Span};
+use clairmap_contracts::entity::{
+    CandidateIdentityBasis, CandidateInterpretation, CandidateParentBasis, CandidateSelectionKey,
+    CandidateSelectionSlot, DecisionAliasBasis, DecisionEvidencePart, DecisionEvidenceRef,
+    DecisionIdentity, DecisionIdentitySupport, DecisionPayload, DecisionRevision,
+    DecisionSupportMove, DecisionSupportRole, DecisionTarget, EntityDecisionWarning,
+    EntityIdentityKind, EntitySelection, EntitySelectionState,
+};
+use clairmap_contracts::ontology::{IdScheme, MentionPart, OntologyPhase, Source};
+use clairmap_rules::engine::arbitration::{
+    Identity, Location, MAX_DEPENDENCY_DEPTH, ManualSelection, ManualSelections, ParentBasis,
+    SelectionKey, SiblingBinding, Slot,
+};
+use clairmap_rules::engine::support;
+
+use super::decision;
+use super::decision_error;
+use super::intent::{EntityDecisionError as Error, EntityIntent};
+use super::read::full_id;
+use super::replay::{self, CandidateLock, Replay, ReplayError, ReplayInput, SupportSlot};
+use super::store;
+use crate::infra::crypto::keystore::{ClientIdentity, derive::hex_encode};
+use crate::infra::db::{DbError, Query, parse_enum};
+use crate::infra::ids::{HmacIds, is_uuid_v7, uuid_v7_at};
+use crate::modules::extract::{self, GraphMention};
+use crate::modules::{ingest, parse};
+
+const MAX_DOCUMENTS: usize = 64;
+const MAX_FROZEN: usize = 2048;
+const MAX_REFS: usize = 80_000;
+const MAX_WITNESS_PARTS: usize = 250_000;
+const MAX_MENTIONS: u32 = 20_000;
+
+type Result<T> = std::result::Result<T, Error>;
+
+pub(in crate::modules) struct Prepared {
+    pub(in crate::modules) payload: DecisionPayload,
+    pub(in crate::modules) basis_entity_ids: Vec<String>,
+    pub(in crate::modules) alias_id: Option<String>,
+    pub(in crate::modules) mention_id: Option<String>,
+    pub(in crate::modules) warnings: Vec<EntityDecisionWarning>,
+    pub(in crate::modules) affected_documents: BTreeSet<String>,
+    pub(in crate::modules) evidence_count: Option<usize>,
+}
+
+/// 只向重放器提供确实存在的 S 提及定位。已验签的旧修订仍用其提交代次，不能用现在的载荷冒充。
+pub(in crate::modules) fn load_replay(
+    view: &Query<'_>,
+    project_id: &str,
+    signer: &ClientIdentity,
+    current_identities: &[DecisionIdentity],
+) -> Result<Replay> {
+    let signed = decision::load(view, project_id, |client| {
+        (client == signer.client_id()).then(|| signer.signing_public_key())
+    })
+    .map_err(decision_error)?;
+    let mut witnesses = Witnesses::new(view);
+    for item in &signed {
+        match &item.envelope().payload {
+            DecisionPayload::CreateSoft { entity } => witnesses.identity(entity)?,
+            DecisionPayload::Merge { left, right } => {
+                for basis in left.iter().chain(right) {
+                    witnesses.identity(basis)?;
+                }
+            }
+            DecisionPayload::Split {
+                original,
+                separated_from,
+                new_entity,
+                moves,
+            } => {
+                for basis in original.iter().chain(separated_from).chain([new_entity]) {
+                    witnesses.identity(basis)?;
+                }
+                for support in moves {
+                    witnesses.add(&support.evidence)?;
+                }
+            }
+            DecisionPayload::CannotLink { left, right } => {
+                witnesses.identity(left)?;
+                witnesses.identity(right)?;
+            }
+            DecisionPayload::Confirm {
+                target: DecisionTarget::Entity { members },
+            }
+            | DecisionPayload::Reject {
+                target: DecisionTarget::Entity { members },
+            } => {
+                for basis in members {
+                    witnesses.identity(basis)?;
+                }
+            }
+            DecisionPayload::AliasAdd { owner, basis, .. }
+            | DecisionPayload::AliasRemove { owner, basis, .. } => {
+                witnesses.identity(owner)?;
+                match basis {
+                    DecisionAliasBasis::Name { evidence, .. } => {
+                        witnesses.add(evidence)?;
+                    }
+                    DecisionAliasBasis::LegacyId { legacy } => witnesses.identity(legacy)?,
+                }
+            }
+            DecisionPayload::SelectCandidate {
+                key,
+                interpretation,
+            } => {
+                if let Some(loc) = witnesses.add(&interpretation.evidence)?
+                    && (key.block_id != loc.block_id
+                        || key.span != loc.span
+                        || interpretation.parts.len() != loc.parts.len()
+                        || interpretation
+                            .parts
+                            .iter()
+                            .zip(&loc.parts)
+                            .any(|(a, b)| a.block_id != b.block_id || a.span != b.span))
+                {
+                    return Err(Error::Integrity);
+                }
+            }
+            _ => {}
+        }
+    }
+    replay::replay(
+        ReplayInput {
+            identities: current_identities,
+            evidence: &witnesses.refs.into_values().collect::<Vec<_>>(),
+            // M1 没有关系人工变更入口。
+            relations: &BTreeSet::new(),
+        },
+        &signed,
+    )
+    .map_err(|error| match error {
+        ReplayError::Budget => Error::Budget,
+        ReplayError::Integrity | ReplayError::Dependency => Error::Integrity,
+    })
+}
+
+struct Witnesses<'a, 'db> {
+    view: &'a Query<'db>,
+    mentions: BTreeMap<String, Option<extract::EvidenceLocation>>,
+    documents: BTreeMap<String, bool>,
+    refs: BTreeMap<(String, Hlc, String, u32), DecisionEvidenceRef>,
+    work: usize,
+    parts: usize,
+}
+
+impl<'a, 'db> Witnesses<'a, 'db> {
+    fn new(view: &'a Query<'db>) -> Self {
+        Self {
+            view,
+            mentions: BTreeMap::new(),
+            documents: BTreeMap::new(),
+            refs: BTreeMap::new(),
+            work: 0,
+            parts: 0,
+        }
+    }
+
+    fn identity(&mut self, basis: &DecisionIdentity) -> Result<()> {
+        for support in &basis.supports {
+            self.add(&support.evidence)?;
+        }
+        Ok(())
+    }
+
+    fn add(
+        &mut self,
+        evidence: &DecisionEvidenceRef,
+    ) -> Result<Option<&extract::EvidenceLocation>> {
+        self.work += 1;
+        if self.work > MAX_REFS {
+            return Err(Error::Budget);
+        }
+        let loc = match self.mentions.entry(evidence.mention_id.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let loc = extract::evidence_location(self.view, &evidence.mention_id)?;
+                self.parts += loc.as_ref().map_or(0, |loc| loc.parts.len());
+                if self.parts > MAX_WITNESS_PARTS {
+                    return Err(Error::Budget);
+                }
+                entry.insert(loc)
+            }
+        };
+        let Some(loc) = loc else {
+            return Ok(None);
+        };
+        if loc.document_id != evidence.document_id {
+            return Err(Error::Integrity);
+        }
+        let exists = match self.documents.entry(loc.document_id.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                *entry.insert(ingest::search_document(self.view, &loc.document_id)?)
+            }
+        };
+        if !exists {
+            return Ok(None);
+        }
+        let revision = evidence.revision.hlc.pack().map_err(|_| Error::Integrity)?;
+        if revision < loc.created_hlc {
+            return Ok(None);
+        }
+        // 同一提及的 immutable 定位证明引用；未来尚未到达的修订不参与。
+        if u64::try_from(revision).map_err(|_| Error::Integrity)? > loc.revision {
+            return Ok(None);
+        }
+        let key = (
+            evidence.mention_id.clone(),
+            evidence.revision.hlc,
+            evidence.revision.client_id.clone(),
+            evidence.generation,
+        );
+        self.refs.entry(key).or_insert_with(|| evidence.clone());
+        Ok(Some(loc))
+    }
+}
+
+fn check_id(id: &str, prefix: &str) -> Result<()> {
+    if full_id(id, prefix) {
+        Ok(())
+    } else {
+        Err(Error::Usage)
+    }
+}
+
+fn load_mention(view: &Query<'_>, id: &str) -> Result<GraphMention> {
+    check_id(id, "men_")?;
+    let mention = extract::graph_mention(view, id)?.ok_or(Error::NotFound)?;
+    if !ingest::search_document(view, &mention.document_id)? {
+        return Err(Error::NotFound);
+    }
+    Ok(mention)
+}
+
+fn evidence(m: &GraphMention, generation: u32) -> Result<DecisionEvidenceRef> {
+    let reference = DecisionEvidenceRef {
+        mention_id: m.id.clone(),
+        document_id: m.document_id.clone(),
+        generation,
+        revision: DecisionRevision {
+            hlc: Hlc::unpack(m.revision).map_err(|_| Error::Integrity)?,
+            client_id: m.revision_by.clone(),
+        },
+    };
+    decision::validate_evidence(&reference).map_err(decision_error)?;
+    Ok(reference)
+}
+
+fn generation(view: &Query<'_>, document: &str) -> Result<u32> {
+    let head = parse::current_ir(view, document)?.ok_or(Error::Conflict)?;
+    if extract::complete_graph_input(view, document, head.generation)?.is_none() {
+        return Err(Error::Conflict);
+    }
+    Ok(head.generation)
+}
+
+fn mentions(view: &Query<'_>, document: &str) -> Result<Vec<GraphMention>> {
+    let rows = extract::graph_mentions(view, document, MAX_MENTIONS + 1)?;
+    if rows.len() > MAX_MENTIONS as usize {
+        return Err(Error::Budget);
+    }
+    Ok(rows)
+}
+
+fn attr<'a>(m: &'a GraphMention, name: &str) -> Option<&'a str> {
+    m.attributes
+        .iter()
+        .find(|p| p.name == name)
+        .map(|p| p.value.as_str())
+}
+
+fn eligible(m: &GraphMention) -> bool {
+    !m.retired
+        && !m.partial
+        && !m.unbound
+        && m.entity_type.phase() == OntologyPhase::M1
+        && !support::read(&m.attributes)
+            .is_some_and(|h| h.unsupported || h.ambiguous || h.low_entropy)
+        && attr(m, "canon_pending") != Some("worker")
+}
+
+fn binding(m: &GraphMention) -> Option<SiblingBinding<'_>> {
+    if !support::read(&m.attributes).is_some_and(|h| !h.ambiguous) {
+        return None;
+    }
+    let (group, role) = attr(m, "bind_group").zip(attr(m, "bind_role"))?;
+    Some(SiblingBinding { group, role })
+}
+
+fn binding_token(ids: &HmacIds, binding: SiblingBinding<'_>) -> Result<String> {
+    ids.labelled(
+        "entity-selection-binding",
+        &[binding.group.as_bytes(), binding.role.as_bytes()],
+    )
+    .map(|bytes| hex_encode(&bytes))
+    .map_err(|_| Error::Integrity)
+}
+
+fn candidate_key(m: &GraphMention) -> CandidateSelectionKey {
+    // 本阶段已提交的提及没有单独的多角色支持记录，不以属性伪造独立槽。
+    CandidateSelectionKey {
+        document_id: m.document_id.clone(),
+        block_id: m.block_id.clone(),
+        span: m.span,
+        slot: CandidateSelectionSlot::Default {},
+    }
+}
+
+fn candidate_identity(m: &GraphMention, ids: &HmacIds) -> Result<CandidateIdentityBasis> {
+    match m.entity_type.id_scheme() {
+        IdScheme::Random => Ok(CandidateIdentityBasis::Unanchored {}),
+        IdScheme::Deterministic => {
+            let (version, value) = m
+                .canon_v
+                .zip(m.normalized.as_deref())
+                .filter(|(v, n)| *v > 0 && !n.is_empty())
+                .ok_or(Error::Conflict)?;
+            let entity_id = ids
+                .entity_id(m.entity_type, version, value)
+                .map_err(|_| Error::Integrity)?;
+            Ok(CandidateIdentityBasis::Deterministic { entity_id })
+        }
+    }
+}
+
+fn freeze_parts(m: &GraphMention) -> Vec<DecisionEvidencePart> {
+    m.parts
+        .iter()
+        .map(|p| DecisionEvidencePart {
+            block_id: p.block_id.clone(),
+            span: p.span,
+        })
+        .collect()
+}
+
+fn candidate(
+    view: &Query<'_>,
+    ids: &HmacIds,
+    m: &GraphMention,
+    generation: u32,
+) -> Result<CandidateInterpretation> {
+    if !eligible(m) {
+        return Err(Error::Conflict);
+    }
+    let mut parents = Vec::new();
+    let mut cursor = None;
+    let mut seen = BTreeSet::from([m.id.clone()]);
+    loop {
+        let current = cursor.as_ref().unwrap_or(m);
+        let Some(parent_id) = &current.parent_id else {
+            break;
+        };
+        if parents.len() >= MAX_DEPENDENCY_DEPTH || !seen.insert(parent_id.clone()) {
+            return Err(Error::Conflict);
+        }
+        let parent = extract::graph_mention(view, parent_id)?
+            .filter(|p| p.document_id == m.document_id && eligible(p))
+            .ok_or(Error::Conflict)?;
+        parents.push(CandidateParentBasis {
+            key: candidate_key(&parent),
+            parts: freeze_parts(&parent),
+            entity_type: parent.entity_type,
+            role: DecisionSupportRole::Direct {},
+            identity: candidate_identity(&parent, ids)?,
+            relation: attr(current, "nested_rel")
+                .and_then(parse_enum)
+                .ok_or(Error::Conflict)?,
+            sibling: binding(current).is_some() && current.block_id != parent.block_id,
+            binding_token: binding(&parent)
+                .map(|b| binding_token(ids, b))
+                .transpose()?,
+        });
+        cursor = Some(parent);
+    }
+    Ok(CandidateInterpretation {
+        entity_type: m.entity_type,
+        role: DecisionSupportRole::Direct {},
+        identity: candidate_identity(m, ids)?,
+        parts: freeze_parts(m),
+        evidence: evidence(m, generation)?,
+        binding_token: binding(m).map(|b| binding_token(ids, b)).transpose()?,
+        parents,
+    })
+}
+
+fn live_identity(basis: &CandidateIdentityBasis) -> Identity<'_> {
+    match basis {
+        CandidateIdentityBasis::Deterministic { entity_id } => Identity::Deterministic(entity_id),
+        CandidateIdentityBasis::Anchored { entity_id } => Identity::Anchored(entity_id),
+        CandidateIdentityBasis::Unanchored {} => Identity::Unanchored,
+    }
+}
+
+fn location(block: &str, span: Span) -> Location<'_> {
+    Location {
+        block_id: block,
+        start: span.start,
+        end: span.end,
+    }
+}
+
+fn slot(slot: &CandidateSelectionSlot) -> Slot<'_> {
+    match slot {
+        CandidateSelectionSlot::Default {} => Slot::Default,
+        CandidateSelectionSlot::Verified { token } => Slot::Verified(token),
+    }
+}
+
+fn parts(frozen: &[DecisionEvidencePart]) -> Vec<MentionPart> {
+    frozen
+        .iter()
+        .map(|p| MentionPart {
+            block_id: p.block_id.clone(),
+            span: p.span,
+        })
+        .collect()
+}
+
+fn manual_selections<T>(
+    view: &Query<'_>,
+    ids: &HmacIds,
+    document: &str,
+    locks: &[&CandidateLock],
+    f: impl FnOnce(&ManualSelections<'_>) -> T,
+) -> Result<T> {
+    if locks.len() > MAX_FROZEN {
+        return Err(Error::Budget);
+    }
+    let needed: BTreeSet<_> = locks
+        .iter()
+        .flat_map(|l| {
+            l.interpretation.binding_token.iter().chain(
+                l.interpretation
+                    .parents
+                    .iter()
+                    .filter_map(|p| p.binding_token.as_ref()),
+            )
+        })
+        .collect();
+    let candidates = if needed.is_empty() {
+        Vec::new()
+    } else {
+        mentions(view, document)?
+    };
+    let mut bindings = BTreeMap::new();
+    for binding in candidates.iter().filter_map(binding) {
+        let token = binding_token(ids, binding)?;
+        if needed.contains(&token)
+            && bindings
+                .insert(token, binding)
+                .is_some_and(|old| old != binding)
+        {
+            return Err(Error::Integrity);
+        }
+    }
+    let resolve_binding = |token: Option<&String>| token.and_then(|t| bindings.get(t).copied());
+    let own_parts: Vec<_> = locks
+        .iter()
+        .map(|l| parts(&l.interpretation.parts))
+        .collect();
+    let parent_parts: Vec<Vec<_>> = locks
+        .iter()
+        .map(|l| {
+            l.interpretation
+                .parents
+                .iter()
+                .map(|p| parts(&p.parts))
+                .collect()
+        })
+        .collect();
+    let parent_bases: Vec<Vec<_>> = locks
+        .iter()
+        .zip(&parent_parts)
+        .map(|(l, parts)| {
+            l.interpretation
+                .parents
+                .iter()
+                .zip(parts)
+                .map(|(p, parts)| {
+                    let binding = resolve_binding(p.binding_token.as_ref());
+                    ParentBasis {
+                        location: location(&p.key.block_id, p.key.span),
+                        parts,
+                        entity_type: p.entity_type,
+                        slot: slot(&p.key.slot),
+                        binding,
+                        relation: p.relation,
+                        sibling: p.sibling,
+                        identity: if p.binding_token.is_some() && binding.is_none()
+                            || !matches!(p.role, DecisionSupportRole::Direct {})
+                        {
+                            Identity::Unsupported
+                        } else {
+                            live_identity(&p.identity)
+                        },
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let selections = locks
+        .iter()
+        .zip(&own_parts)
+        .zip(&parent_bases)
+        .map(|((lock, parts), parents)| {
+            let i = &lock.interpretation;
+            let binding = resolve_binding(i.binding_token.as_ref());
+            let identity = if lock.pending
+                || i.binding_token.is_some() && binding.is_none()
+                || !matches!(i.role, DecisionSupportRole::Direct {})
+            {
+                // 保留锁键：不可验证的锁仍然压住改型，直到恢复或显式清除。
+                Identity::Unsupported
+            } else {
+                live_identity(&i.identity)
+            };
+            (
+                SelectionKey {
+                    location: location(&lock.key.block_id, lock.key.span),
+                    slot: slot(&lock.key.slot),
+                },
+                ManualSelection {
+                    mention_id: &i.evidence.mention_id,
+                    entity_type: i.entity_type,
+                    parts,
+                    identity,
+                    binding,
+                    parents,
+                },
+            )
+        })
+        .collect();
+    Ok(f(&selections))
+}
+
+pub(in crate::modules) fn with_manual_selections<T>(
+    view: &Query<'_>,
+    ids: &HmacIds,
+    replay: &Replay,
+    document: &str,
+    f: impl FnOnce(&ManualSelections<'_>) -> T,
+) -> Result<T> {
+    let locks = replay
+        .candidate_locks
+        .values()
+        .filter(|l| l.key.document_id == document)
+        .collect::<Vec<_>>();
+    manual_selections(view, ids, document, &locks, f)
+}
+
+fn find_lock<'a>(
+    view: &Query<'_>,
+    replay: &'a Replay,
+    mention: &str,
+    operation: Option<&str>,
+) -> Result<Option<&'a CandidateLock>> {
+    check_id(mention, "men_")?;
+    if operation.is_some_and(|id| !is_uuid_v7(id)) {
+        return Err(Error::Usage);
+    }
+    let loc = extract::evidence_location(view, mention)?;
+    if let Some(loc) = &loc
+        && !ingest::search_document(view, &loc.document_id)?
+    {
+        return Err(Error::NotFound);
+    }
+    let mut found = None;
+    for lock in replay.candidate_locks.values().filter(|lock| {
+        operation.is_none_or(|id| lock.operation_id == id)
+            && loc.as_ref().map_or_else(
+                || lock.interpretation.evidence.mention_id == mention,
+                |loc| {
+                    lock.key.document_id == loc.document_id
+                        && lock.key.block_id == loc.block_id
+                        && lock.key.span == loc.span
+                },
+            )
+    }) {
+        if loc.is_none() && !ingest::search_document(view, &lock.key.document_id)? {
+            continue;
+        }
+        if found.replace(lock).is_some() {
+            return Err(Error::AmbiguousSelection);
+        }
+    }
+    if found.is_none() && (operation.is_some() || loc.is_none()) {
+        return Err(Error::NotFound);
+    }
+    Ok(found)
+}
+
+/// 双写搭档可能胜出，但必须与自己的签名解释逐字段匹配才算被锁选中。
+pub(in crate::modules) fn selection(
+    view: &Query<'_>,
+    ids: &HmacIds,
+    replay: &Replay,
+    mention: &str,
+    operation: Option<&str>,
+) -> Result<EntitySelection> {
+    let mut result = EntitySelection {
+        mention_id: mention.into(),
+        state: EntitySelectionState::Automatic,
+        selected_type: None,
+        selected_mention_id: None,
+        operation_id: None,
+    };
+    let Some(lock) = find_lock(view, replay, mention, operation)? else {
+        return Ok(result);
+    };
+    result.state = EntitySelectionState::Pending;
+    result.selected_type = Some(lock.interpretation.entity_type);
+    result.selected_mention_id = Some(lock.interpretation.evidence.mention_id.clone());
+    result.operation_id = Some(lock.operation_id.clone());
+    if lock.pending || !matches!(lock.key.slot, CandidateSelectionSlot::Default {}) {
+        return Ok(result);
+    }
+    let document = &lock.key.document_id;
+    let Some(full) = with_manual_selections(view, ids, replay, document, |locks| {
+        extract::arbitrate_document(view, document, ids, locks)
+    })??
+    else {
+        return Ok(result);
+    };
+    let winners: BTreeSet<_> = full.winners.iter().map(String::as_str).collect();
+    // 优先查原 ID；换来源时复核同一竞争键下完整解释，不以类型或原 ID 相同代替。
+    let original = lock.interpretation.evidence.mention_id.as_str();
+    let rows = mentions(view, document)?;
+    let mut candidates: Vec<_> = rows
+        .iter()
+        .filter(|m| {
+            m.block_id == lock.key.block_id
+                && m.span == lock.key.span
+                && m.entity_type == lock.interpretation.entity_type
+                && winners.contains(m.id.as_str())
+        })
+        .collect();
+    candidates.sort_unstable_by_key(|m| (m.id != original, m.id.as_str()));
+    for fact in candidates {
+        let key = candidate_key(fact);
+        let live = match candidate(view, ids, fact, full.parse_generation) {
+            Ok(live) => live,
+            Err(Error::Conflict) => continue,
+            Err(error) => return Err(error),
+        };
+        if lock.matches(&key, &live) {
+            result.state = EntitySelectionState::Selected;
+            result.selected_mention_id = Some(fact.id.clone());
+            break;
+        }
+    }
+    Ok(result)
+}
+
+pub(in crate::modules) fn alias_id(ids: &HmacIds, owner: &str, mention: &str) -> Result<String> {
+    let digest = ids
+        .labelled("alias", &[owner.as_bytes(), b"name", mention.as_bytes()])
+        .map_err(|_| Error::Integrity)?;
+    Ok(format!("als_{}", &hex_encode(&digest)[..32]))
+}
+
+struct Scope<'a> {
+    view: &'a Query<'a>,
+    replay: &'a Replay,
+}
+
+impl Scope<'_> {
+    fn identity(&self, id: &str) -> Result<&DecisionIdentity> {
+        self.replay.identities.get(id).ok_or(Error::Integrity)
+    }
+
+    fn basis(&self, id: &str) -> Result<&DecisionIdentity> {
+        check_id(id, "ent_")?;
+        if let Some(basis) = self.replay.identities.get(id) {
+            return Ok(basis);
+        }
+        if let Some(row) = store::lookup(self.view, id)? {
+            return self
+                .replay
+                .identities
+                .get(&row.member.id)
+                .ok_or(Error::Conflict);
+        }
+        Err(Error::NotFound)
+    }
+
+    fn canonical(&self, id: &str) -> Result<&str> {
+        self.replay
+            .canonical
+            .get(id)
+            .map(String::as_str)
+            .ok_or(Error::Integrity)
+    }
+
+    fn members(&self, canonical: &str) -> Result<Vec<DecisionIdentity>> {
+        self.freeze(
+            self.replay
+                .canonical
+                .iter()
+                .filter_map(|(id, root)| (root == canonical).then_some(id)),
+        )
+    }
+
+    fn freeze<'b>(
+        &self,
+        ids: impl IntoIterator<Item = &'b String>,
+    ) -> Result<Vec<DecisionIdentity>> {
+        let mut result = Vec::new();
+        let mut count = 0;
+        for id in ids {
+            let i = self.identity(id)?;
+            count += 1 + i.supports.len();
+            if count > MAX_FROZEN {
+                return Err(Error::Budget);
+            }
+            result.push(i.clone());
+        }
+        Ok(result)
+    }
+}
+
+impl Prepared {
+    fn new(payload: DecisionPayload) -> Self {
+        Self {
+            payload,
+            basis_entity_ids: Vec::new(),
+            alias_id: None,
+            mention_id: None,
+            warnings: Vec::new(),
+            affected_documents: BTreeSet::new(),
+            evidence_count: None,
+        }
+    }
+
+    fn document(&mut self, document: &str) -> Result<()> {
+        if !full_id(document, "doc_") {
+            return Err(Error::Integrity);
+        }
+        self.affected_documents.insert(document.into());
+        if self.affected_documents.len() > MAX_DOCUMENTS {
+            return Err(Error::Budget);
+        }
+        Ok(())
+    }
+
+    fn class_documents(&mut self, view: &Query<'_>, canonical: &str) -> Result<()> {
+        let rows = view.query_all(
+            "SELECT DISTINCT document_id FROM ers_entity_mention WHERE effective_entity_id=?1 AND deleted=0 ORDER BY document_id LIMIT ?2",
+            &[canonical.into(), ((MAX_DOCUMENTS + 1) as i64).into()],
+            |row| row.get_text(0),
+        )?;
+        if rows.len() > MAX_DOCUMENTS {
+            return Err(Error::Budget);
+        }
+        for doc in rows {
+            if ingest::search_document(view, &doc)? {
+                self.document(&doc)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn allocate(wall_ms: u64) -> Result<String> {
+    Ok(format!(
+        "ent_{}",
+        uuid_v7_at(wall_ms).map_err(DbError::from)?.replace('-', "")
+    ))
+}
+
+fn same_location(a: &GraphMention, b: &GraphMention) -> bool {
+    a.document_id == b.document_id
+        && a.block_id == b.block_id
+        && a.span == b.span
+        && a.parts == b.parts
+}
+
+fn independent(m: &GraphMention) -> bool {
+    m.parent_id.is_none()
+        && !m
+            .attributes
+            .iter()
+            .any(|p| matches!(p.name.as_str(), "bind_group" | "bind_role" | "nested_rel"))
+}
+
+fn source_peer(a: &GraphMention, b: &GraphMention) -> bool {
+    matches!(
+        (a.source, b.source),
+        (Source::Rule, Source::Model) | (Source::Model, Source::Rule)
+    ) && a.entity_type == b.entity_type
+        && same_location(a, b)
+        && independent(a)
+        && independent(b)
+        && eligible(b)
+        && match a.entity_type.id_scheme() {
+            IdScheme::Deterministic => {
+                a.canon_v.is_some()
+                    && a.normalized.is_some()
+                    && a.canon_v == b.canon_v
+                    && a.normalized == b.normalized
+            }
+            IdScheme::Random => a.raw == b.raw,
+        }
+}
+
+fn current_group(
+    view: &Query<'_>,
+    ids: &HmacIds,
+    replay: &Replay,
+    m: &GraphMention,
+) -> Result<(u32, Vec<GraphMention>)> {
+    if !eligible(m) {
+        return Err(Error::Conflict);
+    }
+    let doc = &m.document_id;
+    let snapshot = with_manual_selections(view, ids, replay, doc, |locks| {
+        extract::arbitrate_document(view, doc, ids, locks)
+    })??
+    .ok_or(Error::Conflict)?;
+    let mut group = Vec::new();
+    for row in mentions(view, doc)?
+        .into_iter()
+        .filter(|row| row.id == m.id || source_peer(m, row))
+    {
+        group.push(row);
+    }
+    let wins: BTreeSet<_> = snapshot.winners.iter().map(String::as_str).collect();
+    if !group.iter().any(|row| wins.contains(row.id.as_str())) {
+        return Err(Error::Conflict);
+    }
+    Ok((snapshot.parse_generation, group))
+}
+
+fn split(scope: &Scope<'_>, id: &str, mentions: Vec<String>, wall_ms: u64) -> Result<Prepared> {
+    if mentions.is_empty() {
+        return Err(Error::Usage);
+    }
+    if mentions.len() > MAX_FROZEN {
+        return Err(Error::Budget);
+    }
+    for m in &mentions {
+        check_id(m, "men_")?;
+    }
+    let selected: BTreeSet<_> = mentions.iter().map(String::as_str).collect();
+    let root = scope.canonical(&scope.basis(id)?.id)?;
+    let original = scope.members(root)?;
+    // 查同一事务的有效支持，再逐个核对 S 修订、冻结的身份见证和当前胜出的拆分前序。
+    let rows = scope.view.query_all(
+        "SELECT basis_entity_id,mention_id,support_role,document_id,evidence_generation,payload_revision,\
+         payload_revision_by,partition_entity_id FROM ers_entity_mention \
+         WHERE effective_entity_id=?1 AND deleted=0 ORDER BY document_id,mention_id,support_role,basis_entity_id LIMIT ?2",
+        &[root.into(), ((MAX_FROZEN + 1) as i64).into()],
+        |r| Ok((r.get_text(0)?, r.get_text(1)?, r.get_text(2)?, r.get_text(3)?,
+            r.get_i64(4)?, r.get_i64(5)?, r.get_opt_text(6)?, r.get_opt_text(7)?)),
+    )?;
+    if rows.len() > MAX_FROZEN {
+        return Err(Error::Budget);
+    }
+    let mut locations = Vec::new();
+    let mut matched = BTreeSet::new();
+    let mut facts = BTreeMap::new();
+    let mut generations = BTreeMap::new();
+    let mut documents = BTreeSet::new();
+    for (basis, mention, role, doc, published_generation, packed, by, partition) in rows {
+        if !documents.contains(&doc) {
+            if documents.len() == MAX_DOCUMENTS {
+                return Err(Error::Budget);
+            }
+            if !ingest::search_document(scope.view, &doc)? {
+                return Err(Error::Conflict);
+            }
+            generations.insert(doc.clone(), generation(scope.view, &doc)?);
+            documents.insert(doc.clone());
+        }
+        let fact = match facts.entry(mention.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(extract::graph_mention(scope.view, &mention)?.ok_or(Error::Integrity)?)
+            }
+        };
+        let generation = generations[&doc];
+        if fact.document_id != doc {
+            return Err(Error::Integrity);
+        }
+        if fact.retired
+            || i64::from(generation) != published_generation
+            || fact.revision != packed
+            || by.as_deref() != Some(fact.revision_by.as_str())
+        {
+            return Err(Error::Conflict);
+        }
+        let role_value = match role.as_str() {
+            "direct" => DecisionSupportRole::Direct {},
+            "anchor" => DecisionSupportRole::Anchor {},
+            token
+                if token.len() == 64
+                    && token
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+            {
+                DecisionSupportRole::Verified {
+                    token: token.into(),
+                }
+            }
+            _ => return Err(Error::Integrity),
+        };
+        let evidence = evidence(fact, generation)?;
+        let slot = SupportSlot::new(&basis, &evidence, &role_value);
+        let assignment = scope.replay.assignments.get(&slot);
+        let from = partition.as_deref().unwrap_or(&basis);
+        if scope.canonical(from)? != root {
+            return Err(Error::Conflict);
+        }
+        let from_entity_id = from.to_owned();
+        if selected.contains(mention.as_str()) {
+            matched.insert(mention.clone());
+        }
+        locations.push((
+            DecisionSupportMove {
+                basis_entity_id: basis,
+                role: role_value,
+                evidence,
+                from_entity_id,
+                previous_operation_id: assignment.map(|a| a.operation_id.clone()),
+            },
+            assignment.map(|a| a.entity_id.as_str()) == partition.as_deref(),
+        ));
+    }
+    if matched.len() != selected.len() {
+        for mention in selected {
+            load_mention(scope.view, mention)?;
+        }
+        return Err(Error::Conflict);
+    }
+    // 同一支持身份及角色下的多来源解释不得只拆一半；不移动同一 men_ 上其他类的支持。
+    let mut picked: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (m, _) in &locations {
+        if matched.contains(&m.evidence.mention_id) {
+            picked
+                .entry((&m.basis_entity_id, role_code(&m.role)))
+                .or_insert_with(Vec::new)
+                .push(&facts[&m.evidence.mention_id]);
+        }
+    }
+    let mut moves = Vec::new();
+    for (m, valid_assignment) in &locations {
+        let directly = matched.contains(&m.evidence.mention_id);
+        if !directly
+            && !picked
+                .get(&(&m.basis_entity_id, role_code(&m.role)))
+                .is_some_and(|group| {
+                    group
+                        .iter()
+                        .any(|f| source_peer(f, &facts[&m.evidence.mention_id]))
+                })
+        {
+            continue;
+        }
+        if !valid_assignment {
+            return Err(Error::Conflict);
+        }
+        if m.previous_operation_id.is_none()
+            && !scope
+                .identity(&m.basis_entity_id)?
+                .supports
+                .iter()
+                .any(|s| s.role == m.role && s.evidence == m.evidence)
+        {
+            return Err(Error::Integrity);
+        }
+        moves.push(m.clone());
+    }
+    if moves.is_empty() || moves.len() >= locations.len() {
+        return Err(Error::Conflict);
+    }
+    let mut separated = BTreeSet::new();
+    for (a, b) in scope.replay.separations.keys() {
+        if scope.canonical(a)? == root {
+            separated.insert(b.clone());
+        }
+        if scope.canonical(b)? == root {
+            separated.insert(a.clone());
+        }
+    }
+    let separated_from = scope.freeze(&separated)?;
+    let fresh_id = allocate(wall_ms)?;
+    let new_entity = DecisionIdentity {
+        id: fresh_id.clone(),
+        entity_type: original[0].entity_type,
+        identity_kind: EntityIdentityKind::ManualPartition,
+        canon_v: None,
+        supports: moves
+            .iter()
+            .map(|m| DecisionIdentitySupport {
+                role: m.role.clone(),
+                evidence: m.evidence.clone(),
+            })
+            .collect(),
+    };
+    let n = moves.len();
+    let mut result = Prepared::new(DecisionPayload::Split {
+        original,
+        separated_from,
+        new_entity,
+        moves,
+    });
+    result.basis_entity_ids = vec![root.into(), fresh_id];
+    result.evidence_count = Some(n);
+    for doc in documents {
+        result.document(&doc)?;
+    }
+    Ok(result)
+}
+
+fn role_code(role: &DecisionSupportRole) -> &str {
+    match role {
+        DecisionSupportRole::Direct {} => "direct",
+        DecisionSupportRole::Anchor {} => "anchor",
+        DecisionSupportRole::Verified { token } => token,
+    }
+}
+
+fn add_alias(scope: &Scope<'_>, ids: &HmacIds, id: &str, mention: &str) -> Result<Prepared> {
+    let owner = scope.basis(id)?;
+    let fact = load_mention(scope.view, mention)?;
+    if owner.entity_type.is_secret()
+        || fact.entity_type != owner.entity_type
+        || !independent(&fact)
+        || fact.raw.trim().is_empty()
+    {
+        return Err(Error::Usage);
+    }
+    let (generation, _) = current_group(scope.view, ids, scope.replay, &fact)?;
+    let evidence = evidence(&fact, generation)?;
+    let alias_id = alias_id(ids, &owner.id, mention)?;
+    let basis = DecisionAliasBasis::Name {
+        evidence,
+        provenance_id: None,
+    };
+    let mut frozen = scope.freeze([&owner.id])?;
+    let mut result = Prepared::new(DecisionPayload::AliasAdd {
+        owner: frozen.remove(0),
+        alias_id: alias_id.clone(),
+        basis,
+    });
+    result.basis_entity_ids.push(owner.id.clone());
+    result.alias_id = Some(alias_id);
+    result.mention_id = Some(mention.into());
+    result.evidence_count = Some(1);
+    result.document(&fact.document_id)?;
+    Ok(result)
+}
+
+fn remove_alias(scope: &Scope<'_>, ids: &HmacIds, id: &str, alias: String) -> Result<Prepared> {
+    check_id(&alias, "als_")?;
+    let canonical = scope.canonical(&scope.basis(id)?.id)?;
+    let (owner, origin, legacy, provenance) = scope.view.query_opt(
+        "SELECT basis_entity_id,mention_id,legacy_id,provenance_id FROM ers_alias WHERE id=?1 AND deleted=0",
+        &[(&alias).into()], |r| Ok((r.get_text(0)?, r.get_opt_text(1)?, r.get_opt_text(2)?, r.get_opt_text(3)?)),
+    )?.ok_or(Error::NotFound)?;
+    if scope.canonical(&owner)? != canonical {
+        return Err(Error::NotFound);
+    }
+    let mut document = None;
+    let basis = if let Some(override_row) = scope.replay.aliases.get(&alias) {
+        if override_row.owner_entity_id != owner || !override_row.present {
+            return Err(Error::Integrity);
+        }
+        match &override_row.basis {
+            DecisionAliasBasis::Name { evidence, .. }
+                if origin.as_deref() == Some(evidence.mention_id.as_str()) =>
+            {
+                document = Some(evidence.document_id.clone());
+            }
+            DecisionAliasBasis::LegacyId { legacy: basis }
+                if legacy.as_deref() == Some(basis.id.as_str()) => {}
+            _ => return Err(Error::Integrity),
+        }
+        override_row.basis.clone()
+    } else if let Some(origin) = origin {
+        if alias_id(ids, &owner, &origin)? != alias {
+            return Err(Error::Integrity);
+        }
+        let fact = load_mention(scope.view, &origin)?;
+        let recorded = scope
+            .identity(&owner)?
+            .supports
+            .iter()
+            .filter(|support| {
+                support.evidence.mention_id == origin
+                    && matches!(support.role, DecisionSupportRole::Direct {})
+            })
+            .max_by_key(|support| {
+                (
+                    &support.evidence.revision.hlc,
+                    &support.evidence.revision.client_id,
+                )
+            })
+            .ok_or(Error::Conflict)?;
+        if recorded.evidence.document_id != fact.document_id {
+            return Err(Error::Integrity);
+        }
+        document = Some(fact.document_id);
+        DecisionAliasBasis::Name {
+            evidence: recorded.evidence.clone(),
+            provenance_id: provenance,
+        }
+    } else if let Some(legacy) = legacy {
+        DecisionAliasBasis::LegacyId {
+            legacy: scope.freeze([&legacy])?.remove(0),
+        }
+    } else {
+        return Err(Error::Integrity);
+    };
+    let mut result = Prepared::new(DecisionPayload::AliasRemove {
+        owner: scope.freeze([&owner])?.remove(0),
+        alias_id: alias.clone(),
+        basis,
+    });
+    result.basis_entity_ids.push(owner);
+    result.alias_id = Some(alias);
+    if let Some(doc) = document {
+        result.document(&doc)?;
+    }
+    Ok(result)
+}
+
+/// 验证单条入口意图，不追加决定、不更新投影、不执行事务。
+pub(in crate::modules) fn prepare(
+    view: &Query<'_>,
+    ids: &HmacIds,
+    intent: EntityIntent,
+    replay: &Replay,
+    wall_ms: u64,
+) -> Result<Prepared> {
+    let scope = Scope { view, replay };
+    match intent {
+        EntityIntent::Create { mention } => {
+            let fact = load_mention(view, &mention)?;
+            if fact.entity_type.id_scheme() != IdScheme::Random
+                || fact.entity_type.phase() != OntologyPhase::M1
+            {
+                return Err(Error::Usage);
+            }
+            let (generation, group) = current_group(view, ids, replay, &fact)?;
+            let group_ids: BTreeSet<_> = group.iter().map(|m| &m.id).collect();
+            if group.iter().any(|m| {
+                replay
+                    .registrations
+                    .contains_key(&(m.id.clone(), "direct".into()))
+            }) || replay.identities.values().any(|basis| {
+                basis.identity_kind == EntityIdentityKind::AnchoredSoft
+                    && basis.entity_type == fact.entity_type
+                    && basis.supports.iter().any(|s| {
+                        matches!(s.role, DecisionSupportRole::Direct {})
+                            && group_ids.contains(&s.evidence.mention_id)
+                            && s.evidence.generation == generation
+                            && group.iter().any(|m| {
+                                m.id == s.evidence.mention_id
+                                    && m.revision_by == s.evidence.revision.client_id
+                                    && s.evidence.revision.hlc.pack().ok() == Some(m.revision)
+                            })
+                    })
+            }) {
+                return Err(Error::Conflict);
+            }
+            if group.len() > MAX_FROZEN {
+                return Err(Error::Budget);
+            }
+            let id = allocate(wall_ms)?;
+            let supports = group
+                .iter()
+                .map(|m| {
+                    Ok(DecisionIdentitySupport {
+                        role: DecisionSupportRole::Direct {},
+                        evidence: evidence(m, generation)?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let n = supports.len();
+            let entity = DecisionIdentity {
+                id: id.clone(),
+                entity_type: fact.entity_type,
+                identity_kind: EntityIdentityKind::ManualSoft,
+                canon_v: None,
+                supports,
+            };
+            let mut result = Prepared::new(DecisionPayload::CreateSoft { entity });
+            result.basis_entity_ids.push(id);
+            result.mention_id = Some(mention);
+            result.evidence_count = Some(n);
+            result.document(&fact.document_id)?;
+            Ok(result)
+        }
+        EntityIntent::Merge { a, b } => {
+            let (a, b) = (scope.basis(&a)?, scope.basis(&b)?);
+            let (left, right) = (scope.canonical(&a.id)?, scope.canonical(&b.id)?);
+            if left == right {
+                return Err(Error::AlreadyMerged);
+            }
+            if a.entity_type != b.entity_type {
+                return Err(Error::Conflict);
+            }
+            let l = scope.members(left)?;
+            let r = scope.members(right)?;
+            let mut basis_ids: Vec<_> = l.iter().chain(&r).map(|i| i.id.clone()).collect();
+            basis_ids.sort_unstable();
+            let mut result = Prepared::new(DecisionPayload::Merge { left: l, right: r });
+            result.basis_entity_ids = basis_ids;
+            if replay.cannot_links.iter().any(|(a, b)| matches!((replay.canonical.get(a).map(String::as_str), replay.canonical.get(b).map(String::as_str)),
+                (Some(x), Some(y)) if (x == left && y == right) || (x == right && y == left))) {
+                result.warnings.push(EntityDecisionWarning::CannotLink);
+            }
+            result.class_documents(view, left)?;
+            result.class_documents(view, right)?;
+            Ok(result)
+        }
+        EntityIntent::Split { id, mentions } => split(&scope, &id, mentions, wall_ms),
+        EntityIntent::CannotLink { a, b } => {
+            let (a, b) = (scope.basis(&a)?, scope.basis(&b)?);
+            if a.entity_type != b.entity_type
+                || scope.canonical(&a.id)? == scope.canonical(&b.id)?
+            {
+                return Err(Error::Conflict);
+            }
+            let mut frozen = scope.freeze([&a.id, &b.id])?.into_iter();
+            let left = frozen.next().ok_or(Error::Integrity)?;
+            let right = frozen.next().ok_or(Error::Integrity)?;
+            let mut result = Prepared::new(DecisionPayload::CannotLink { left, right });
+            result.basis_entity_ids = vec![a.id.clone(), b.id.clone()];
+            result.basis_entity_ids.sort_unstable();
+            Ok(result)
+        }
+        EntityIntent::Confirm { ref id } | EntityIntent::Reject { ref id } => {
+            let basis = scope.basis(id)?;
+            let root = scope.canonical(&basis.id)?;
+            let members = scope.members(root)?;
+            let basis_ids = members.iter().map(|i| i.id.clone()).collect();
+            let target = DecisionTarget::Entity { members };
+            let payload = if matches!(intent, EntityIntent::Confirm { .. }) {
+                DecisionPayload::Confirm { target }
+            } else {
+                DecisionPayload::Reject { target }
+            };
+            let mut result = Prepared::new(payload);
+            result.basis_entity_ids = basis_ids;
+            result.class_documents(view, root)?;
+            Ok(result)
+        }
+        EntityIntent::AliasAdd { id, mention } => add_alias(&scope, ids, &id, &mention),
+        EntityIntent::AliasRemove { id, alias } => remove_alias(&scope, ids, &id, alias),
+        EntityIntent::SelectMention {
+            mention,
+            clear,
+            operation,
+        } => {
+            if !clear && operation.is_some() {
+                return Err(Error::Usage);
+            }
+            let (payload, document) = if clear {
+                let lock = find_lock(view, replay, &mention, operation.as_deref())?
+                    .ok_or(Error::Conflict)?;
+                (
+                    DecisionPayload::ClearCandidateSelection {
+                        key: lock.key.clone(),
+                        selection_id: lock.operation_id.clone(),
+                    },
+                    lock.key.document_id.clone(),
+                )
+            } else {
+                let fact = load_mention(view, &mention)?;
+                let generation = generation(view, &fact.document_id)?;
+                let key = candidate_key(&fact);
+                let interpretation = candidate(view, ids, &fact, generation)?;
+                let proposed = CandidateLock {
+                    key: key.clone(),
+                    interpretation: interpretation.clone(),
+                    operation_id: String::new(),
+                    pending: false,
+                };
+                let rivals = replay
+                    .candidate_locks
+                    .values()
+                    .filter(|l| l.key.document_id == fact.document_id && l.key != key);
+                let locks = rivals.chain([&proposed]).collect::<Vec<_>>();
+                let trial = manual_selections(view, ids, &fact.document_id, &locks, |locks| {
+                    extract::arbitrate_document(view, &fact.document_id, ids, locks)
+                })??
+                .ok_or(Error::Conflict)?;
+                if !trial.winners.contains(&mention) {
+                    return Err(Error::Conflict);
+                }
+                (
+                    DecisionPayload::SelectCandidate {
+                        key,
+                        interpretation,
+                    },
+                    fact.document_id,
+                )
+            };
+            let mut result = Prepared::new(payload);
+            result.mention_id = Some(mention);
+            result.evidence_count = (!clear).then_some(1);
+            result.document(&document)?;
+            Ok(result)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clairmap_contracts::ontology::EntityType;
+    use serde_json::json;
+
+    use super::*;
+    use crate::modules::ingest::test_support::{TestProject, ids_of};
+
+    const MENTION: &str = "men_00000000000000000000000000000001";
+    const BLOCK: &str = "blk_00000000000000000000000000000002";
+    const FIRST: &str = "0190aaaa-0000-7000-8000-000000000003";
+    const SECOND: &str = "0190aaaa-0000-7000-8000-000000000004";
+
+    fn lock(document: &str, operation: &str, slot: CandidateSelectionSlot) -> CandidateLock {
+        CandidateLock {
+            key: CandidateSelectionKey {
+                document_id: document.into(),
+                block_id: BLOCK.into(),
+                span: Span { start: 3, end: 8 },
+                slot,
+            },
+            interpretation: CandidateInterpretation {
+                entity_type: EntityType::Ip,
+                role: DecisionSupportRole::Direct {},
+                identity: CandidateIdentityBasis::Deterministic {
+                    entity_id: "ent_00000000000000000000000000000005".into(),
+                },
+                parts: vec![],
+                evidence: DecisionEvidenceRef {
+                    mention_id: MENTION.into(),
+                    document_id: document.into(),
+                    generation: 1,
+                    revision: DecisionRevision {
+                        hlc: Hlc {
+                            wall_ms: 123,
+                            counter: 0,
+                        },
+                        client_id: FIRST.into(),
+                    },
+                },
+                binding_token: None,
+                parents: vec![],
+            },
+            operation_id: operation.into(),
+            pending: true,
+        }
+    }
+
+    #[test]
+    fn ext_012_pending_independent_slots_remain_distinct_and_clearable_without_a_live_mention() {
+        let p = TestProject::new();
+        let doc = p
+            .env
+            .engine()
+            .run_command("note.add", json!({"text":"人工选择占位", "no_parse":true}))
+            .unwrap()
+            .data["document_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let ids = ids_of(&p.session);
+        let token = "a".repeat(64);
+        let first = lock(&doc, FIRST, CandidateSelectionSlot::Default {});
+        let second = lock(
+            &doc,
+            SECOND,
+            CandidateSelectionSlot::Verified {
+                token: token.clone(),
+            },
+        );
+        let mut replay = Replay::default();
+        for l in [first, second] {
+            replay
+                .candidate_locks
+                .insert(replay::CandidateKey::new(&l.key), l);
+        }
+        p.session.db.read(|view| {
+            assert!(matches!(selection(view, &ids, &replay, MENTION, None), Err(Error::AmbiguousSelection)));
+            let pending = selection(view, &ids, &replay, MENTION, Some(SECOND)).unwrap();
+            assert_eq!(pending.state, EntitySelectionState::Pending);
+            assert_eq!(pending.operation_id.as_deref(), Some(SECOND));
+            with_manual_selections(view, &ids, &replay, &doc, |locks| {
+                assert_eq!(locks.len(), 2);
+                let key = SelectionKey { location: location(BLOCK, Span { start: 3, end: 8 }), slot: Slot::Verified(&token) };
+                assert_eq!(locks[&key].identity, Identity::Unsupported);
+            }).unwrap();
+            let result = prepare(view, &ids, EntityIntent::SelectMention { mention: MENTION.into(), clear: true, operation: Some(SECOND.into()) }, &replay, 123).unwrap();
+            assert!(matches!(result.payload,
+                DecisionPayload::ClearCandidateSelection { key: CandidateSelectionKey { slot: CandidateSelectionSlot::Verified { token: saved }, .. }, selection_id }
+                if saved == token && selection_id == SECOND));
+            assert_eq!(result.affected_documents, BTreeSet::from([doc.clone()]));
+            Ok(())
+        }).unwrap();
+    }
+}

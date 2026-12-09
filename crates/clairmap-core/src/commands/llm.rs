@@ -28,9 +28,11 @@ use super::{
     Scope,
 };
 use crate::Engine;
+use crate::modules::graph;
 use crate::modules::llm::config::{self, LlmError};
 use crate::modules::llm::run::{self, Models, Progress};
 use crate::modules::llm::{hw, probe};
+use crate::modules::project::ProjectSession;
 
 pub(super) const GROUPS: &[Group] = &[Group {
     name: "llm",
@@ -276,7 +278,12 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ])
         .effect(Effect::Write)
         .scope(Scope::Project)
-        .audit(&[AuditAction::LlmQueueChange, AuditAction::LlmCall])
+        .audit(&[
+            AuditAction::LlmQueueChange,
+            AuditAction::LlmCall,
+            AuditAction::GraphProject,
+            AuditAction::Extract,
+        ])
         .needs_state()
         .sample(sample_run),
         CommandSpec::engine(
@@ -319,7 +326,12 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         }])
         .effect(Effect::Write)
         .scope(Scope::Project)
-        .audit(&[AuditAction::LlmQueueChange, AuditAction::LlmCall])
+        .audit(&[
+            AuditAction::LlmQueueChange,
+            AuditAction::LlmCall,
+            AuditAction::GraphProject,
+            AuditAction::Extract,
+        ])
         .needs_state()
         .sample(sample_queue_resume),
         CommandSpec::engine(
@@ -583,9 +595,34 @@ fn llm_run(engine: &Engine, params: &LlmRunParams) -> Result<LlmRunReport, Comma
         params.project.as_deref(),
         AuditAction::LlmQueueChange,
     )?;
-    let models = Models::load(&runtime.global)?;
+    let mut models = Models::load(&runtime.global)?;
+    models.on_extract_commit = Some(&graph::invalidate_document);
     let sink = progress_sink(engine);
-    Ok(run::run(&session, &models, params, &sink)?)
+    let report = run::run(&session, &models, params, &sink)?;
+    // 消费中途暂停时，已经完成的任务仍可能提交了提及。
+    if !params.enqueue_only && !report.busy && (!report.paused || !report.results.is_empty()) {
+        reconcile_model_graph(engine, &session, &report);
+        super::extract::maintain_graph(
+            engine,
+            &session,
+            &runtime,
+            false,
+            engine.interrupt().as_deref(),
+        );
+    }
+    Ok(report)
+}
+
+fn reconcile_model_graph(engine: &Engine, session: &ProjectSession, report: &LlmRunReport) {
+    let mut docs: Vec<_> = report
+        .results
+        .iter()
+        .filter(|item| item.job.state == "done")
+        .map(|item| item.job.document_id.clone())
+        .collect();
+    docs.sort_unstable();
+    docs.dedup();
+    super::extract::reconcile_graph_documents(engine, session, &docs);
 }
 
 fn llm_queue(engine: &Engine, params: &LlmQueueParams) -> Result<LlmQueueReport, CommandError> {
@@ -622,9 +659,18 @@ fn queue_resume(
         params.project.as_deref(),
         AuditAction::LlmQueueChange,
     )?;
-    let models = Models::load(&runtime.global)?;
+    let mut models = Models::load(&runtime.global)?;
+    models.on_extract_commit = Some(&graph::invalidate_document);
     let sink = progress_sink(engine);
-    Ok(run::resume(&session, &models, &sink)?)
+    let report = run::resume(&session, &models, &sink)?;
+    super::extract::maintain_graph(
+        engine,
+        &session,
+        &runtime,
+        false,
+        engine.interrupt().as_deref(),
+    );
+    Ok(report)
 }
 
 fn queue_cancel(

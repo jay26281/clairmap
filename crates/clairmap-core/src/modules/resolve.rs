@@ -1,11 +1,25 @@
-//! 基础实体、等价类与证据的只读接口（ADR-0045 D154）。决定与投影写入在下一段接入。
+//! 基础实体、等价类、证据及签名决定（ADR-0045）。
 
 use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};
 
+mod alias_write;
+mod decision;
+mod intent;
+mod manual;
+mod publish;
 mod read;
+mod replay;
 mod store;
 #[cfg(test)]
 mod test_support;
+pub(super) use alias_write::project_aliases;
+pub(super) use decision::{DecisionError, append_local};
+pub(crate) use intent::{EntityDecisionError, EntityIntent};
+pub(super) use manual::{load_replay, prepare, selection, with_manual_selections};
+pub(super) use publish::{
+    Assignment, DocProjectionInput, current_identities, project_document,
+    projection_budget_exceeded, refresh_replay,
+};
 pub(crate) use read::{
     EntityFilter, EvidenceFilter, Page, Position, ReadError, ReadResult, Snapshot, canonical_id,
     entities_for_documents, entity_detail, entity_page,
@@ -16,6 +30,7 @@ pub(super) use read::{
 };
 #[allow(unused_imports, reason = "D154 读接口，10b 接续")]
 pub(crate) use read::{TimeRange, evidence_page};
+pub(super) use replay::{Outcome as ReplayOutcome, Replay};
 #[cfg(test)]
 pub(crate) use test_support::{FIXTURE_LEGACY, seed_read_fixture};
 
@@ -34,3 +49,36 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
         sql: include_str!("resolve/migrations/0001_ers.sql"),
     }],
 };
+
+pub(super) fn decision_error(error: DecisionError) -> EntityDecisionError {
+    match error {
+        DecisionError::Budget => EntityDecisionError::Budget,
+        DecisionError::Storage | DecisionError::RandomUnavailable => {
+            EntityDecisionError::Sql(crate::infra::db::SqlError::row_shape(0))
+        }
+        _ => EntityDecisionError::Integrity,
+    }
+}
+
+/// 仅用本机派生索引限定待复核的文档，不把已发布身份当作重放输入。
+pub(super) fn decision_documents(
+    view: &crate::infra::db::Query<'_>,
+    intent: &EntityIntent,
+) -> Result<Vec<String>, EntityDecisionError> {
+    let ids = match intent {
+        EntityIntent::Merge { a, b } | EntityIntent::CannotLink { a, b } => {
+            vec![a.as_str(), b.as_str()]
+        }
+        EntityIntent::Split { id, .. }
+        | EntityIntent::Confirm { id }
+        | EntityIntent::Reject { id }
+        | EntityIntent::AliasAdd { id, .. }
+        | EntityIntent::AliasRemove { id, .. } => vec![id.as_str()],
+        EntityIntent::Create { .. } | EntityIntent::SelectMention { .. } => Vec::new(),
+    };
+    let docs = store::decision_documents(view, &ids)?;
+    if docs.len() > 64 {
+        return Err(EntityDecisionError::Budget);
+    }
+    Ok(docs)
+}

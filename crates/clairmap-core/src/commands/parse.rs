@@ -40,7 +40,6 @@
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::cli::ErrorCode;
@@ -69,9 +68,7 @@ use crate::infra::sandbox::{
     volumes,
 };
 use crate::infra::vault::Vault;
-use crate::modules::extract::{
-    self as extract_mod, ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope,
-};
+use crate::modules::extract::{self as extract_mod, ExtractRunError, ExtractScope};
 use crate::modules::ingest::StateProbe;
 use crate::modules::parse::{self, ParseError, ParseOutcome, ParseRequest, SessionInputs, Trigger};
 use crate::modules::project::{self, ProjectError, ProjectSession};
@@ -475,24 +472,14 @@ fn auto_extract(
     if queued == 0 {
         return None;
     }
-    let config = super::extract::extract_config(engine, runtime, session);
-    let request = ExtractRequest {
-        trigger: ExtractTrigger::Auto,
-        scope: ExtractScope::Queued,
-        threads: config.threads,
-        doc_timeout: Duration::from_secs(u64::from(config.doc_timeout_secs)),
-        max_mentions: config.max_mentions_per_doc,
-        interrupt: None,
-        yara_max_mb: config.yara_max_mb,
+    match super::extract::run_extract(
+        engine,
+        session,
+        runtime,
+        ExtractTrigger::Auto,
+        ExtractScope::Queued,
         sandbox,
-    };
-    let progress = |progress: ExtractProgress| {
-        engine.emit_progress(ProgressEvent::extracting(
-            progress.completed,
-            progress.total,
-        ));
-    };
-    match extract_mod::run_extract(session, &runtime.global, &request, Some(&progress)) {
+    ) {
         Ok(summary) => Some(summary),
         Err(ExtractRunError::MetaNewer) => Some(super::extract::unavailable_summary(
             ExtractTrigger::Auto,

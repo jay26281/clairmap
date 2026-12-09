@@ -1,0 +1,33 @@
+{
+  "$id": "urn:clairmap:schema:cli.entity-split-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`entity split` 的参数；重复的 `--mention` 组成数组。",
+  "properties": {
+    "id": {
+      "pattern": "^ent_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "mention": {
+      "items": {
+        "pattern": "^men_[0-9a-f]{32}$",
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "project": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "mention"
+  ],
+  "title": "EntitySplitParams",
+  "type": "object"
+}

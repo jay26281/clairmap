@@ -40,6 +40,7 @@ pub(crate) struct Snapshot<'a, 'db> {
     document_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
     location_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
     docs: RefCell<HashMap<String, DocumentCheck>>,
+    endpoints: RefCell<HashMap<String, Option<EntitySummary>>>,
     stale: Cell<bool>,
 }
 
@@ -65,6 +66,7 @@ impl<'a, 'db> Snapshot<'a, 'db> {
             document_generation,
             location_generation,
             docs: RefCell::default(),
+            endpoints: RefCell::default(),
             stale: Cell::new(false),
         }
     }
@@ -426,10 +428,19 @@ pub(in crate::modules) fn endpoint(
     snap: &Snapshot<'_, '_>,
     basis_id: &str,
 ) -> ReadResult<Option<EntitySummary>> {
-    let Some(basis) = known_basis(snap, basis_id)? else {
-        return Ok(None);
+    if let Some(hit) = snap.endpoints.borrow().get(basis_id) {
+        return Ok(hit.clone());
+    }
+    let value = match known_basis(snap, basis_id)? {
+        Some(basis) => summarize(snap, &basis, &EvidenceFilter::default(), true)?,
+        None => None,
     };
-    summarize(snap, &basis, &EvidenceFilter::default(), true)
+    // 高扇出时多个边读取同一个端点。只缓存身份有限的一页，不跨读事务保留原值。
+    let mut endpoints = snap.endpoints.borrow_mut();
+    if endpoints.len() < 128 {
+        endpoints.insert(basis_id.to_owned(), value.clone());
+    }
+    Ok(value)
 }
 
 pub(crate) fn entity_page(
@@ -583,10 +594,11 @@ pub(crate) fn entity_detail(
                             else {
                                 return Ok((key, None));
                             };
-                            if !snap.document(&loc.document_id)?.exists {
+                            let doc = snap.document(&loc.document_id)?;
+                            if !doc.exists {
                                 return Ok((key, None));
                             }
-                            a.retired |= loc.retired;
+                            a.retired |= loc.retired || doc.published.is_none();
                             if let Some(p) = provenance_id.as_ref()
                                 && ingest::search_provenance(snap.view, &loc.document_id, p)?
                                     .is_none()

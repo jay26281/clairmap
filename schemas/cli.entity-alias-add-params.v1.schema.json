@@ -1,0 +1,29 @@
+{
+  "$id": "urn:clairmap:schema:cli.entity-alias-add-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`entity alias-add` 的参数，只接收名称的来源提及，不接收名称文本。",
+  "properties": {
+    "id": {
+      "pattern": "^ent_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "mention": {
+      "pattern": "^men_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "mention"
+  ],
+  "title": "EntityAliasAddParams",
+  "type": "object"
+}
