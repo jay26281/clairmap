@@ -14,7 +14,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::cli::{ErrorCode, ErrorInfo};
-use clairmap_core::commands::{self, Effect};
+use clairmap_core::commands::{self, Effect, Scope};
+use clairmap_core::text::Zeroizing;
 use clairmap_core::{CommandError, Engine, ProgressEvent, ProgressPhase};
 use serde::Serialize;
 use serde_json::Value;
@@ -116,8 +117,31 @@ fn confirm(
 pub(crate) fn execute(
     engine: &Engine,
     name: &str,
+    params: Value,
+    dialogs: &dyn Dialogs,
+) -> Outcome {
+    execute_inner(engine, name, params, dialogs, None)
+}
+
+/// 带口令执行一条命令（PRS-006、LLM-001、D136）：口令来自界面的安全输入框，经 Rust 一侧直接交给核心，不进命令参数。
+///
+/// 只有注册表里标着 `password_input` 的命令接受口令；别的命令一律拒绝，口令随之清零丢弃。
+pub(crate) fn execute_with_password(
+    engine: &Engine,
+    name: &str,
+    params: Value,
+    password: Zeroizing<String>,
+    dialogs: &dyn Dialogs,
+) -> Outcome {
+    execute_inner(engine, name, params, dialogs, Some(password))
+}
+
+fn execute_inner(
+    engine: &Engine,
+    name: &str,
     mut params: Value,
     dialogs: &dyn Dialogs,
+    password: Option<Zeroizing<String>>,
 ) -> Outcome {
     let Some(spec) = commands::find(name) else {
         // 不回显传入的名称：它来自页面。
@@ -129,11 +153,19 @@ pub(crate) fn execute(
             Vec::new(),
         );
     }
+    if password.is_some() && !spec.password_input {
+        return Outcome::failed(&CommandError::usage("这条命令不接受口令。"), Vec::new());
+    }
     let result = confirm(engine, spec, &mut params, dialogs).and_then(|human| {
-        if human {
-            engine.run_command_confirmed_by_human(spec.name, params)
-        } else {
-            engine.run_command(spec.name, params)
+        match password {
+            // 口令命令不是破坏性的，也没有“需要人确认”的调用；万一将来有，宁可不执行。
+            Some(_) if human => Err(CommandError::new(
+                ErrorCode::Internal,
+                "需要人确认的命令不能同时带口令，没有执行。",
+            )),
+            Some(password) => engine.run_command_with_password(spec.name, params, password),
+            None if human => engine.run_command_confirmed_by_human(spec.name, params),
+            None => engine.run_command(spec.name, params),
         }
     });
     // 命令失败时同样要取：初始化可能已经完成，提示（如主密钥的位置与备份建议）必须让用户看到。
@@ -148,6 +180,48 @@ pub(crate) fn execute(
         },
         Err(error) => Outcome::failed(&error, notices),
     }
+}
+
+/// 命令清单的一项（能力发现，D126、gui.md 第 10.1 节）：外壳的元数据，前端据此决定页面与动作是否出现。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ManifestEntry {
+    /// 规范名。
+    pub name: &'static str,
+    /// 副作用：`read_only`、`write`、`destructive`。
+    pub effect: &'static str,
+    /// 作用域：`global`、`project`。
+    pub scope: &'static str,
+    /// 参数的契约名。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub params: Option<&'static str>,
+    /// 输出的契约名。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<&'static str>,
+    /// 要不要口令（界面用安全输入框收，经 [`execute_with_password`] 交给核心）。
+    pub password_input: bool,
+}
+
+/// 命令清单：注册表里界面能调用的命令（只存在于命令行的不列）。不给前端执行清单之外命令的能力：执行仍经 [`execute`] 查注册表。
+pub(crate) fn manifest() -> Vec<ManifestEntry> {
+    commands::registry()
+        .iter()
+        .filter(|spec| spec.is_engine())
+        .map(|spec| ManifestEntry {
+            name: spec.name,
+            effect: match spec.effect {
+                Effect::ReadOnly => "read_only",
+                Effect::Write => "write",
+                Effect::Destructive => "destructive",
+            },
+            scope: match spec.scope {
+                Scope::Global => "global",
+                Scope::Project => "project",
+            },
+            params: spec.params,
+            output: spec.output,
+            password_input: spec.password_input,
+        })
+        .collect()
 }
 
 /// 进度事件交给前端的载荷：只有阶段与计数，没有路径、文件名与来源（核心的事件里本来就没有）。
@@ -268,7 +342,12 @@ mod tests {
     use clairmap_core::{Engine, PathOverrides, ProgressEvent, ProgressPhase};
     use serde_json::{Value, json};
 
-    use super::{Dialogs, ProgressThrottle, execute, progress_payload, valid_token};
+    use clairmap_core::text::Zeroizing;
+
+    use super::{
+        Dialogs, ProgressThrottle, execute, execute_with_password, manifest, progress_payload,
+        valid_token,
+    };
 
     /// 脚本化的确认框：按给定的答案回答，记下问过的文本。
     struct Scripted {
@@ -597,5 +676,83 @@ mod tests {
         assert!(throttle.pass_at(&event(ProgressPhase::Finishing, 4), later));
         assert!(throttle.pass_at(&event(ProgressPhase::Finishing, 4), later));
         assert!(throttle.pass_at(&event(ProgressPhase::Resuming { done: 1 }, 0), later));
+    }
+
+    #[test]
+    fn arc_007_gui_manifest_lists_engine_commands_with_effect_scope_and_password_flag() {
+        let entries = manifest();
+        let names: Vec<&str> = entries.iter().map(|entry| entry.name).collect();
+        for name in [
+            "doc.list",
+            "project.stats",
+            "password.add",
+            "import",
+            "log.query",
+        ] {
+            assert!(names.contains(&name), "{name}");
+        }
+        // 只存在于命令行的不列：清单里的每一条都能经通用入口执行。
+        for entry in &entries {
+            let spec = clairmap_core::commands::find(entry.name).expect("在注册表里");
+            assert!(spec.is_engine(), "{}", entry.name);
+            assert!(["read_only", "write", "destructive"].contains(&entry.effect));
+            assert!(["global", "project"].contains(&entry.scope));
+        }
+        let delete = entries
+            .iter()
+            .find(|entry| entry.name == "project.delete")
+            .expect("project.delete");
+        assert_eq!(delete.effect, "destructive");
+        let with_password: Vec<&str> = entries
+            .iter()
+            .filter(|entry| entry.password_input)
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(with_password, ["password.add"]);
+    }
+
+    #[test]
+    fn prs_006_gui_password_goes_to_the_core_through_rust_and_only_to_flagged_commands() {
+        let env = Env::new();
+        let secret = "界面里输入的口令";
+        let outcome = execute_with_password(
+            &env.engine(),
+            "password.add",
+            json!({}),
+            Zeroizing::new(secret.to_string()),
+            &Scripted::new(false),
+        );
+        assert!(outcome.ok, "{outcome:?}");
+        let text = serde_json::to_string(&outcome).expect("序列化");
+        assert!(!text.contains(secret), "结果里没有口令明文");
+        let list = env.run("password.list", json!({}), &Scripted::new(false));
+        assert_eq!(
+            list.data.expect("口令清单")["entries"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+
+        // 别的命令不接受口令，也不回显它。
+        let refused = execute_with_password(
+            &env.engine(),
+            "project.list",
+            json!({}),
+            Zeroizing::new(secret.to_string()),
+            &Scripted::new(true),
+        );
+        assert!(!refused.ok);
+        assert_eq!(
+            refused.error.as_ref().map(|error| error.code),
+            Some(ErrorCode::Usage)
+        );
+        assert!(
+            !serde_json::to_string(&refused)
+                .expect("序列化")
+                .contains(secret)
+        );
+        // 没有口令时 password.add 不会去别处找（界面没有终端可读）。
+        let without = env.run("password.add", json!({}), &Scripted::new(false));
+        assert!(!without.ok, "{without:?}");
     }
 }
