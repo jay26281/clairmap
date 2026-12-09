@@ -1,0 +1,55 @@
+{
+  "$id": "urn:clairmap:schema:cli.doc-show-display-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`doc show` 的参数。",
+  "properties": {
+    "content": {
+      "default": false,
+      "description": "按 IR 渲染内容（PRV-001，ADR-0035 D55 第 5 点）：输出里带 `content`（一页块）。缺省只有元数据、解析摘要与处理链。",
+      "type": "boolean"
+    },
+    "document": {
+      "description": "文档 ID（`doc_` 加 32 位十六进制）；也可只给能唯一确定文档的前缀（含 `doc_` 至少 8 个字符），含糊时以 `CONFLICT` 失败并列出候选。",
+      "type": "string"
+    },
+    "limit": {
+      "default": null,
+      "description": "每页最多的块数；缺省 200，上限 10000。只与 `content` 一起有意义。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "mask": {
+      "default": false,
+      "description": "仅本次开启遮挡；不会关闭配置中已开启的遮挡。",
+      "type": "boolean"
+    },
+    "offset": {
+      "default": null,
+      "description": "跳过前面的若干块（分页）。只与 `content` 一起有意义。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "document"
+  ],
+  "title": "DocShowDisplayParams",
+  "type": "object"
+}

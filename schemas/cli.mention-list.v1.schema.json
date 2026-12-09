@@ -338,6 +338,13 @@
     "MentionRow": {
       "description": "提及列表里的一行。\n\n刻意不实现 `Debug`（LOG-004）。",
       "properties": {
+        "block_id": {
+          "description": "主块的导航标识。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "confidence": {
           "description": "置信度，0–1。",
           "format": "float",
@@ -389,6 +396,17 @@
             "null"
           ]
         },
+        "span": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Span"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "原文坐标，仅在不会泄露被遮挡的文本时提供。"
+        },
         "type": {
           "$ref": "#/$defs/EntityType",
           "description": "实体类型。"
@@ -401,6 +419,29 @@
         "raw",
         "confidence",
         "retired"
+      ],
+      "type": "object"
+    },
+    "Span": {
+      "additionalProperties": false,
+      "description": "块文本内的区间：UTF-8 字节偏移，左闭右开（见 docs/specs/ir.md 第 6 节）。\n会出现在 worker 与插件的输出里，拒绝未知字段（SBX-006）。",
+      "properties": {
+        "end": {
+          "description": "结束字节偏移（不含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "起始字节偏移（含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
       ],
       "type": "object"
     }

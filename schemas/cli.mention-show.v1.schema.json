@@ -519,6 +519,13 @@
     "MentionRow": {
       "description": "提及列表里的一行。\n\n刻意不实现 `Debug`（LOG-004）。",
       "properties": {
+        "block_id": {
+          "description": "主块的导航标识。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "confidence": {
           "description": "置信度，0–1。",
           "format": "float",
@@ -569,6 +576,17 @@
             "string",
             "null"
           ]
+        },
+        "span": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Span"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "原文坐标，仅在不会泄露被遮挡的文本时提供。"
         },
         "type": {
           "$ref": "#/$defs/EntityType",

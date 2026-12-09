@@ -20,7 +20,7 @@ use clairmap_contracts::config_cmd::{
 };
 use clairmap_contracts::extract_cmd::{
     ExtractStatus, ExtractSummary, ExtractTrigger, ExtractUnavailable, MentionDetail, MentionFlag,
-    MentionList,
+    MentionList, MentionShowOutput,
 };
 use clairmap_contracts::ingest::{
     BatchCounts, BatchInfo, BatchList, DocumentDetail, DocumentList, DocumentLocation,
@@ -68,6 +68,9 @@ mod project;
 #[path = "render_relation.rs"]
 mod relation;
 
+#[path = "render_rule.rs"]
+mod rule;
+
 #[path = "render_search.rs"]
 mod search;
 
@@ -92,6 +95,8 @@ const TABLES: &[&[(&str, Renderer)]] = &[
     project::RENDERERS,
     // `relation` 组（预留，M1 切片 9）
     relation::RENDERERS,
+    // 规则的版本化展示结果
+    rule::RENDERERS,
     // 检索命令（预留，M1 切片 10）
     search::RENDERERS,
 ];
@@ -239,22 +244,39 @@ const RENDERERS: &[(&str, Renderer)] = &[
     }),
     ("mention.show", |data| {
         serde_json::from_value(data.clone())
-            .map(|detail: MentionDetail| mention_show(&detail))
             .ok()
+            .map(|detail: MentionShowOutput| match detail {
+                MentionShowOutput::Plain(detail) => mention_show(&detail),
+                MentionShowOutput::Projected(detail) => {
+                    let mut out = format!(
+                        "提及 {}（{}，遮挡模式）\n  值：{}\n",
+                        safe_display(&detail.mention.id),
+                        detail.mention.entity_type.name_zh(),
+                        safe_display(&detail.mention.raw)
+                    );
+                    for evidence in detail.evidence {
+                        out.push_str(&format!(
+                            "  文档：{}  块：{}\n",
+                            safe_display(&evidence.document_id),
+                            safe_display(&evidence.block_id)
+                        ));
+                    }
+                    out.push_str(&mention_list(&MentionList {
+                        items: detail
+                            .candidates
+                            .into_iter()
+                            .chain(detail.children)
+                            .collect(),
+                        next_cursor: None,
+                        masked: true,
+                    }));
+                    out
+                }
+            })
     }),
     ("rule.list", |data| {
         serde_json::from_value(data.clone())
             .map(|list: RuleList| rule_list(&list))
-            .ok()
-    }),
-    ("rule.show", |data| {
-        serde_json::from_value(data.clone())
-            .map(|detail: RuleDetail| rule_show(&detail))
-            .ok()
-    }),
-    ("rule.test", |data| {
-        serde_json::from_value(data.clone())
-            .map(|result: RuleTestResult| rule_test(&result))
             .ok()
     }),
     ("rule.check", |data| {

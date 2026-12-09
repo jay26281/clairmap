@@ -1,7 +1,7 @@
 //! 规则包与词典命令的契约（ADR-0039 D96、D99；规范回写见 docs/specs/rule-pack.md、command-api.md）。
 //!
-//! - [`RuleList`]、[`RuleDetail`]：`rule list`、`rule show` 的输出；
-//! - [`RuleTestResult`]：`rule test` 的输出，带匹配到的值，刻意不实现 `Debug`；
+//! - [`RuleList`]、[`RuleShowOutput`]：`rule list`、`rule show` 的输出；
+//! - [`RuleTestOutput`]：`rule test` 的输出，明文分支带匹配到的值，刻意不实现 `Debug`；
 //! - [`RuleCheckReport`]、[`RuleImportResult`]、[`RuleToggleResult`]：`rule check`、`rule import`、`rule enable / disable`；
 //! - [`DictList`]、[`DictImportResult`]、[`DictRemoveResult`]：`dict list`、`dict import`、`dict remove`（8b）。
 //!
@@ -130,15 +130,69 @@ pub struct RuleShowParams {
 ///
 /// 刻意不实现 `Debug`：规则里有样例文本（LOG-004）。
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RuleDetail {
     /// 规则包。
     pub pack: PackRow,
     /// 规则；目标只是包 ID 时为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
     pub rule: Option<Rule>,
 }
 
-/// `rule test` 的参数。只读。
+/// `rule show` 的输出。遮挡时只给经过允许的结构化元数据，不把作者材料当作可显示证据。
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum RuleShowOutput {
+    Projected(RuleShowDisplayV1),
+    Plain(Box<RuleDetail>),
+}
+
+/// `rule show` 遮挡展示版 v1；不包含包名、版本字符串、规则定义或样例里的自由文本。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleShowDisplayV1 {
+    pub projection: RuleShowProjectionVersion,
+    pub pack: RulePackDisplayRow,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<RuleDefinitionDisplayRow>,
+}
+
+/// 区分展示版与规则包原始契约。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleShowProjectionVersion {
+    RuleShowDisplayV1,
+}
+
+/// 包的可展示元数据。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RulePackDisplayRow {
+    #[schemars(extend("x-untrusted" = true))]
+    pub id: String,
+    pub origin: PackOrigin,
+    pub signed: bool,
+    pub enabled: bool,
+    pub rules: u32,
+    pub enabled_rules: u32,
+    pub warnings: u32,
+    pub invalid: bool,
+}
+
+/// 单条规则的可展示元数据。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleDefinitionDisplayRow {
+    #[schemars(extend("x-untrusted" = true))]
+    pub id: String,
+    pub category: RuleCategory,
+    pub severity: Severity,
+    pub produces: Option<EntityType>,
+    pub matcher: MatcherKind,
+}
+
+/// `rule test` 的参数。缺省只读，`reveal` 为真时记项目披露审计。
 ///
 /// 刻意不实现 `Debug`：`text` 是用户给的样例文本（LOG-004）。
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -155,20 +209,72 @@ pub struct RuleTestParams {
     /// 用这份文档的 IR 试规则（文档 ID 或前缀）。
     #[serde(default)]
     pub doc: Option<String>,
+    /// 仅本次开启遮挡；与 `reveal` 互斥。
+    #[serde(default)]
+    pub mask: bool,
+    /// 仅本次解除遮挡；与 `mask` 互斥，需提交项目审计。
+    #[serde(default)]
+    pub reveal: bool,
 }
 
-/// `rule test` 的输出。
+/// `rule test` 的原始输出契约，保留用于明文结果与无值的样例汇总。
 ///
 /// 刻意不实现 `Debug`：命中带匹配到的值（LOG-004）。
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RuleTestResult {
     /// 命中。
     pub hits: Vec<RuleHit>,
     /// 样例执行的结果（没给文本与文档时才有）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub samples: Option<SampleReport>,
-    /// 输出是否按遮挡模式处理（秘密类型的原文与规范值整值替换为固定占位）。
+    /// 本次是否启用遮挡模式。遮挡的命中另用 `RuleTestDisplayV1`。
     pub masked: bool,
+}
+
+/// `rule test` 的版本化输出；明文与无值样例的 JSON 形态不变。
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum RuleTestOutput {
+    Projected(RuleTestDisplayV1),
+    Plain(RuleTestResult),
+}
+
+/// 目标规则只覆盖部分内容：命中值保守遮挡，不给可还原原文区间的长度和偏移。
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleTestDisplayV1 {
+    pub projection: RuleTestProjectionVersion,
+    pub hits: Vec<RuleHitDisplay>,
+    pub masked: bool,
+    /// 有命中且未建立完整覆盖，采用了整值遮挡和省略。
+    pub coverage_incomplete: bool,
+}
+
+/// 区分新的命中展示契约与含有源区间的旧契约。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleTestProjectionVersion {
+    RuleTestDisplayV1,
+}
+
+/// 一条遮挡命中；块 ID 可导航，不表示原始区间。自由文本属性和标签不复制。
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleHitDisplay {
+    #[schemars(extend("x-untrusted" = true))]
+    pub rule: String,
+    #[serde(rename = "type")]
+    pub entity_type: Option<EntityType>,
+    #[schemars(extend("x-untrusted" = true))]
+    pub raw: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub normalized: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub block_id: Option<String>,
+    pub confidence: f32,
 }
 
 /// 一次命中。
@@ -518,8 +624,12 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
         contract::<RuleList>("cli.rule-list", ENVELOPE_VERSION),
         contract::<RuleShowParams>("cli.rule-show-params", ENVELOPE_VERSION),
         contract::<RuleDetail>("cli.rule-show", ENVELOPE_VERSION),
+        contract::<RuleShowOutput>("cli.rule-show-output", ENVELOPE_VERSION),
+        contract::<RuleShowDisplayV1>("cli.rule-show-display", ENVELOPE_VERSION),
         contract::<RuleTestParams>("cli.rule-test-params", ENVELOPE_VERSION),
         contract::<RuleTestResult>("cli.rule-test", ENVELOPE_VERSION),
+        contract::<RuleTestOutput>("cli.rule-test-output", ENVELOPE_VERSION),
+        contract::<RuleTestDisplayV1>("cli.rule-test-display", ENVELOPE_VERSION),
         contract::<RuleCheckParams>("cli.rule-check-params", ENVELOPE_VERSION),
         contract::<RuleCheckReport>("cli.rule-check", ENVELOPE_VERSION),
         contract::<RuleImportParams>("cli.rule-import-params", ENVELOPE_VERSION),
@@ -699,6 +809,43 @@ mod tests {
             serde_json::from_value::<RuleTestResult>(value).expect("反序列化") == result,
             "试规则的结果往返一致"
         );
+    }
+
+    #[test]
+    fn sec_012_rule_projection_has_distinct_schema_and_rejects_source_coordinates() {
+        let mut value = json!({
+            "projection": "rule_test_display_v1",
+            "masked": true,
+            "coverage_incomplete": true,
+            "hits": [{
+                "rule": "example.custom/email",
+                "type": "email",
+                "raw": "******",
+                "block_id": "blk_example",
+                "confidence": 0.6
+            }]
+        });
+        assert!(matches!(
+            serde_json::from_value::<RuleTestOutput>(value.clone()),
+            Ok(RuleTestOutput::Projected(_))
+        ));
+        for field in ["span", "attributes"] {
+            let hit = value["hits"][0].as_object_mut().expect("命中");
+            hit.insert(field.to_string(), json!({"start": 4, "end": 17}));
+            assert!(serde_json::from_value::<RuleTestOutput>(value.clone()).is_err());
+            value["hits"][0]
+                .as_object_mut()
+                .expect("命中")
+                .remove(field);
+        }
+        assert_eq!(
+            crate::contract_name_of::<RuleTestDisplayV1>(),
+            Some("cli.rule-test-display")
+        );
+        assert!(matches!(
+            serde_json::from_value::<RuleTestOutput>(json!({ "masked": false, "hits": [] })),
+            Ok(RuleTestOutput::Plain(_))
+        ));
     }
 
     #[test]
