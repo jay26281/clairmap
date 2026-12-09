@@ -950,8 +950,8 @@ pub(crate) fn compile_layer(
             .iter()
             .any(|rule| rule.relax_level.unwrap_or_default() == level);
         // 已合法导入的空包也参与旧 L0 指纹；只有新增的纯放宽包才从 L0 跳过。
-        let strict_pack_metadata =
-            strict.is_none() && (pack.rules.is_empty() || !pack.example_ranges.is_empty());
+        let has_examples = strict.is_none() && !pack.example_ranges.is_empty();
+        let strict_pack_metadata = has_examples || (strict.is_none() && pack.rules.is_empty());
         if !has_rules && !strict_pack_metadata {
             continue;
         }
