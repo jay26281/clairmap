@@ -853,10 +853,23 @@ fn plg_004_llm_006_header_template_requires_human_confirmation_and_reuses_locall
         Some(ErrorCode::Conflict)
     );
 
+    // 缺省入队还安排分类等任务，结束它们再做单表调用数的断言。
+    let queue: LlmQueueReport = ok(&engine, "llm.queue-cancel", json!({"all": true}));
+    assert!(queue.jobs.is_empty());
     let reordered = fixture("表头调换", REORDERED, ["信息部", "周小强", "未识别"]);
     let reordered_result = run(&reordered);
-    assert_eq!(reordered_result.results[0].job.state, "done");
-    assert_eq!(reordered_result.results[0].calls, 1);
+    let reordered_job = reordered_result
+        .results
+        .iter()
+        .find(|item| item.job.document_id == reordered && item.job.task == LlmTask::HeaderMap)
+        .expect("该文档的表头任务");
+    assert_eq!(
+        reordered_job.job.state,
+        "done",
+        "{}",
+        reordered_job.job.error.as_deref().unwrap_or("没有错误类别")
+    );
+    assert_eq!(reordered_job.calls, 1);
     assert_eq!(server.seen().len(), 3);
     seed_table(&first, NORMAL, ["魏小冬", "采购部", "未识别"]);
     assert_eq!(
