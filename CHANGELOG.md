@@ -596,3 +596,4 @@
   - `key export` 的读回本身出错时同样给出 `NO_ACL_SUPPORT` 警告（此前不警告）：只有确认能限制才不警告。
   - 数据目录里的 `client.json`、`project.key` 改用尽力版（`keystore::files::Home::DataDir`），数据目录放在这类卷上的行为不变。
   - 注释与文档里“vfat / exfat 对收紧权限位返回 EPERM”按实测改写；测试在临时目录落在这类卷上时按实际文件系统断言或如实跳过。
+- 规则集结构摘要递归排序 JSON 对象的键；单独构建 CLI 或与 worker 一起构建得到同一指纹。旧指纹只会被标为过期一次，提及 ID 不变。
