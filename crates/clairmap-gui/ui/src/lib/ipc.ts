@@ -1,5 +1,6 @@
 // 与 Rust 一侧通信的唯一出口：整个前端只有这个文件调用 invoke 与 listen。
-// 界面登记的进程内命令只有三个：通用命令入口、显示规则、系统的文件选择框（crates/clairmap-gui/src/app.rs）。
+// 界面登记的进程内命令只有五个：通用命令入口、带口令的通用入口、命令清单（能力发现）、显示规则、系统的文件选择框
+// （crates/clairmap-gui/src/app.rs）。
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -44,6 +45,30 @@ interface DropPayload {
 
 export function runCommand<T>(name: string, params: object, token?: string): Promise<Outcome<T>> {
   return invoke<Outcome<T>>("run_command", { name, params, token: token ?? null });
+}
+
+/** 带口令执行（PRS-006）：口令只经这一个调用交给 Rust 一侧，调用方不得把它存进任何状态。只有命令清单里标着要口令的命令接受。 */
+export function runCommandWithPassword<T>(
+  name: string,
+  params: object,
+  password: string,
+  token?: string,
+): Promise<Outcome<T>> {
+  return invoke<Outcome<T>>("run_command_with_password", { name, params, password, token: token ?? null });
+}
+
+/** 命令清单的一项（能力发现，D126）。 */
+export interface ManifestEntry {
+  name: string;
+  effect: "read_only" | "write" | "destructive";
+  scope: "global" | "project";
+  params?: string;
+  output?: string;
+  password_input: boolean;
+}
+
+export function commandManifest(): Promise<ManifestEntry[]> {
+  return invoke<ManifestEntry[]>("command_manifest");
 }
 
 export function displayRules(): Promise<DisplayRules> {

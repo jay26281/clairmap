@@ -95,7 +95,8 @@ fn duration_text(secs: u64) -> String {
     }
 }
 
-/// 解析的交互钩子：长树的确认弹系统对话框；口令这一版不问（口令本页面还没有做），核心在结果里给出等待口令的文件数。
+/// 解析的交互钩子：长树的确认弹系统对话框；解析途中不问口令——核心在结果里给出等待口令的文件数，
+/// 口令由“待处理”页的安全输入框经 [`run_command_with_password`] 交给核心（PRS-006）。
 struct GuiPrompts {
     window: WebviewWindow,
 }
@@ -181,6 +182,32 @@ async fn run_command(
         .unwrap_or_else(|_| Outcome::internal("命令的执行线程异常结束。"))
 }
 
+/// 带口令的命令入口（PRS-006、D136）：口令来自界面的安全输入框，进来就放进会清零的容器，经 [`bridge::execute_with_password`]
+/// 直接交给核心，不进命令参数、不写日志。只有注册表里标着要口令的命令（`password.add`）接受。
+#[tauri::command]
+async fn run_command_with_password(
+    app: AppHandle,
+    window: WebviewWindow,
+    name: String,
+    params: Value,
+    password: String,
+    token: Option<String>,
+) -> Outcome {
+    let password = Zeroizing::new(password);
+    let task = tauri::async_runtime::spawn_blocking(move || {
+        let engine = engine_for(&app, &window, token);
+        bridge::execute_with_password(&engine, &name, params, password, &NativeDialogs { window })
+    });
+    task.await
+        .unwrap_or_else(|_| Outcome::internal("命令的执行线程异常结束。"))
+}
+
+/// 命令清单（能力发现，D126）：前端启动时取一次，据此决定页面与动作是否出现。
+#[tauri::command]
+fn command_manifest() -> Vec<bridge::ManifestEntry> {
+    bridge::manifest()
+}
+
 /// 显示安全的字符规则（PRV-002）：前端启动时取一次。
 #[tauri::command]
 fn display_rules() -> DisplayRules {
@@ -228,7 +255,7 @@ fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
         WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App("index.html".into()))
             .title(TITLE)
             .inner_size(1200.0, 800.0)
-            .min_inner_size(900.0, 600.0)
+            .min_inner_size(960.0, 600.0)
             .incognito(true)
             .browser_extensions_enabled(false)
             .zoom_hotkeys_enabled(false)
@@ -249,6 +276,8 @@ pub(crate) fn run() -> ExitCode {
     let result = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             run_command,
+            run_command_with_password,
+            command_manifest,
             display_rules,
             pick_paths
         ])
