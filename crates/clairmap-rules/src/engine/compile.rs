@@ -949,8 +949,10 @@ pub(crate) fn compile_layer(
             .rules
             .iter()
             .any(|rule| rule.relax_level.unwrap_or_default() == level);
-        let has_examples = strict.is_none() && !pack.example_ranges.is_empty();
-        if !has_rules && !has_examples {
+        // 已合法导入的空包也参与旧 L0 指纹；只有新增的纯放宽包才从 L0 跳过。
+        let strict_pack_metadata =
+            strict.is_none() && (pack.rules.is_empty() || !pack.example_ranges.is_empty());
+        if !has_rules && !strict_pack_metadata {
             continue;
         }
         // 冒用保留的 `clairmap.` 前缀（裁决 V7）：整包跳过。

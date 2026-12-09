@@ -228,6 +228,30 @@ pattern = "192[.]0[.]2[.]1"
             "1ac00e3dfdad9da58c28550985a5cc50c22190bde933b1fe1c6d87dc29bd6fcd"
         );
 
+        let mut old_empty = pack.clone();
+        old_empty.rules.clear();
+        let mut original_empty_fp = super::FingerprintInput {
+            packs: vec![(
+                old_empty.id.clone(),
+                old_empty.version.clone(),
+                struct_digest(&old_empty),
+            )],
+            disabled: Vec::new(),
+            dictionaries: Vec::new(),
+            registry: None,
+            vocabulary: vocabulary_part(&vocabulary),
+        };
+        let (empty_rules, _) = compile(compile_input(old_empty.clone(), None, &empty));
+        assert_eq!(empty_rules.fingerprint(), fingerprint(&original_empty_fp));
+        original_empty_fp.packs.clear();
+        original_empty_fp.disabled.push(old_empty.id.clone());
+        let empty_disabled = [old_empty.id.clone()].into();
+        let (disabled_empty_rules, _) = compile(compile_input(old_empty, None, &empty_disabled));
+        assert_eq!(
+            disabled_empty_rules.fingerprint(),
+            fingerprint(&original_empty_fp)
+        );
+
         let mut l1 = pack.rules[0].clone();
         l1.id = "l1".into();
         l1.relax_level = Some(RelaxLevel::L1);
