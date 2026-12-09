@@ -137,12 +137,24 @@ fn import_args(root: &str) -> Vec<&str> {
 
 /// 批次里每个条目的（相对导入根的路径 → (状态, 文档 ID)）。
 fn normalized(sandbox: &Sandbox, batch: &str, root: &Path) -> BTreeMap<String, (String, String)> {
-    let data = sandbox.json_data(&["batch", "show", batch, "--limit", "10000"]);
-    assert_eq!(data["omitted"].as_u64().unwrap_or(0), 0, "条目要全部取到");
+    // 快机器上资料树会放大到 400 个目录、一万六千多个条目，超过 `batch show` 每页的上限（10000）：按页取全。
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    loop {
+        let offset = items.len().to_string();
+        let data = sandbox.json_data(&[
+            "batch", "show", batch, "--limit", "10000", "--offset", &offset,
+        ]);
+        let page = data["items"].as_array().expect("条目列表").clone();
+        let total = data["page"]["total"].as_u64().expect("条目总数") as usize;
+        let fetched = page.len();
+        items.extend(page);
+        if fetched == 0 || items.len() >= total {
+            assert_eq!(items.len(), total, "条目要全部取到");
+            break;
+        }
+    }
     let prefix = path_arg(root);
-    data["items"]
-        .as_array()
-        .expect("条目列表")
+    items
         .iter()
         .filter(|item| item["entry"] == "file")
         .map(|item| {
@@ -261,7 +273,10 @@ fn ing_012_and_nfr_005_killed_imports_resume_to_the_same_result_as_a_clean_run()
     // 起步阶段的最短等待，以及“出现新提交之后再多跑一小段”的随机部分：都是基线用时的比例，快慢机器通用。
     let low = (base_ms * 3 / 100).max(50);
     let high = (base_ms * 10 / 100).max(low);
+    // 实际跑了几轮：慢机器上每轮推进得多，导入可能不到 KILLS 轮就跑完。
+    let mut rounds = 0;
     for round in 0..KILLS {
+        rounds += 1;
         let mut child = sandbox.spawn_detached(&import_args(&root));
         let spawned = Instant::now();
         if round % 3 == 0 {
@@ -334,9 +349,16 @@ fn ing_012_and_nfr_005_killed_imports_resume_to_the_same_result_as_a_clean_run()
             break;
         }
     }
+    // 跑满 KILLS 轮时至少一半要杀到运行中的导入；不到 KILLS 轮就跑完了（慢机器上每轮推进得多），则最后一轮之前
+    // 每一轮都必须杀到运行中的导入。两种情形下“有新提交之后才被杀”的轮数都另由下一条断言把关。
+    let required = if rounds < KILLS {
+        rounds - 1
+    } else {
+        KILLS / 2
+    };
     assert!(
-        interrupted >= KILLS / 2,
-        "至少一半的轮次要真的杀到了运行中的导入（{interrupted}/{KILLS}）；资料树太小或机器太快时调大 TREE_DIRS 或 MIN_BASELINE_MS"
+        interrupted >= required,
+        "杀到运行中的导入的轮次不够（{interrupted}/{rounds}，至少 {required}）；资料树太小或机器太快时调大 TREE_DIRS 或 MIN_BASELINE_MS"
     );
     assert!(
         killed_after_progress >= MIN_KILLED_AFTER_PROGRESS,

@@ -61,7 +61,9 @@ const CONFIG_ADD_ARGS: &[ArgSpec] = &[
     .choices(KINDS),
     ArgSpec::flag("api_key_stdin", "从标准输入读一行作为 API Key（Key 不经命令行参数传入）"),
     ArgSpec::option("api_key_env", "变量名", "从这个环境变量读 API Key"),
-    ArgSpec::option("tier", "档位", "手动指定档位：本地与自托管 1–3，在线服务固定 4；不给时由 llm test 探测").integer(),
+    ArgSpec::option("tier", "档位", "手动指定能力档与可选资源级，如 2B；在线服务固定 4；不给时由 llm test 探测"),
+    ArgSpec::option("relation_precision_main", "基点", "关系主集精确率，须与留出集一同给出").integer(),
+    ArgSpec::option("relation_precision_holdout", "基点", "关系留出集精确率，须与主集一同给出").integer(),
     ArgSpec::flag("default", "设为缺省配置"),
     ArgSpec::flag("replace", "同名配置已存在时覆盖"),
 ];
@@ -70,7 +72,23 @@ const NAME_ARG: &[ArgSpec] = &[ArgSpec::positional("name", "名称", "配置名"
 
 const TEST_ARGS: &[ArgSpec] = &[
     ArgSpec::positional("name", "名称", "配置名；缺省为缺省配置"),
-    ArgSpec::option("tier", "档位", "手动指定档位（仍跑探针，但按这个档位写回）").integer(),
+    ArgSpec::option(
+        "tier",
+        "档位",
+        "手动指定能力档与可选资源级（如 2B；仍跑探针）",
+    ),
+    ArgSpec::option(
+        "relation_precision_main",
+        "基点",
+        "主集关系实测精确率，与留出集同时提供",
+    )
+    .integer(),
+    ArgSpec::option(
+        "relation_precision_holdout",
+        "基点",
+        "留出集关系实测精确率，与主集同时提供",
+    )
+    .integer(),
     ArgSpec::flag(
         "quick",
         "只测连通与结构化输出（几秒），不跑速度、上下文与准确率探针，不改档位",
@@ -85,14 +103,17 @@ const RUN_ARGS: &[ArgSpec] = &[
         "要处理的文档：文档 ID 或 8 位以上的前缀",
     ),
     ArgSpec::flag("notes", "处理本项目的短笔记（随手记）"),
+    ArgSpec::flag("all", "处理本项目全部已解析的文档（块抽取需要资源级 B/C）"),
     ArgSpec::flag(
-        "all",
-        "处理本项目全部已解析的文档（块抽取需要 2 档以上的模型）",
+        "relation_eval",
+        "仅对指定文档的单个抽取任务临时开启关系，用于评测",
     ),
+    ArgSpec::flag("compact_eval", "仅对指定文档的单个抽取任务试用紧凑模板"),
+    ArgSpec::option("budget", "时长", "只用于 --all，例如 30m 或 8h"),
     ArgSpec::option(
         "task",
         "任务",
-        "只跑这些任务，逗号分隔：classify、header_map、note_extract、block_extract；指定后已做过的也重跑",
+        "只跑这些任务，逗号分隔：classify、header_map、note_extract、block_extract；指定后已做过的也重跑，带 --budget 除外",
     ),
     ArgSpec::option("config", "配置", "指定用哪个模型配置；缺省按档位自动选"),
     ArgSpec::option("priority", "优先级", "low、normal（缺省）或 high").choices(PRIORITIES),
@@ -540,8 +561,14 @@ fn hw_report() -> LlmHardware {
 // 命令体：队列
 // ---------------------------------------------------------------------------------------------
 
-fn progress_sink(engine: &Engine) -> impl Fn(Progress) + '_ {
+fn progress_sink(engine: &Engine) -> impl Fn(Progress) + Sync + '_ {
     move |progress: Progress| {
+        if progress.warming_up {
+            engine.push_notices(vec![
+                "模型首次调用暂时失败，服务可能在加载模型，稍后重试。".into(),
+            ]);
+            return;
+        }
         engine.emit_progress(ProgressEvent::analyzing(
             progress.done,
             progress.total,

@@ -1,27 +1,8 @@
-//! `llm test`：连通、结构化输出、速度、上下文、准确率五项探针，按探针给出档位（LLM-001、LLM-003、LLM-006；ADR-0041 D109）。
+//! `llm test`：探测协议、能力与资源（LLM-001、LLM-003、LLM-006；ADR-0042 D114、D115）。
 //!
-//! 探针只发内置的**虚构**文本（不含任何项目数据），所以对在线服务也可以做（闸门的 `Connectivity` 用途）。每次调用都记一条
+//! 探针只发内置的**虚构**文本（不含任何项目数据），所以对在线服务也可以做（闸门的 `Connectivity` 用途）。每次调用开始前与收尾分别记
 //! 全局链上的 `llm_call` 审计事件（`target` 是配置 ID，`detail` 有配置名、去向、复核的地址类别、探针名与状态），连通测试也不例外。
 //!
-//! | 探针 | 做什么 | 数值 |
-//! |---|---|---|
-//! | `connect` | 用分类模板问一次 | — |
-//! | `structured` | 上一次的输出是否是合 Schema 的 JSON；首选方式被服务拒绝时退回 `strict_parse` | — |
-//! | `speed` | 各次调用的生成速度（服务给出 `timings` 时用它，否则按输出 token ÷ 耗时）取中位数 | 生成 token/秒 |
-//! | `context` | 一段约 4K token 的虚构材料，开头埋一个人名，用专门的找人名提示（不借用抽取任务的提示词）看模型能不能找回来；提示词处理够快时再试 32K、64K | 通过的最长 token 数 |
-//! | `accuracy` | 5 段虚构的抽取（含一段提示词注入）按 F1 计分，3 段虚构的分类按对错计分，取平均 | 0–1 |
-//!
-//! 档位门槛（ADR-0041 D109，1 档由选型实验定，2、3 档暂定，没有实测）：
-//!
-//! | 档位 | 结构化输出 | 生成速度 | 上下文 | 准确率 |
-//! |---|---|---|---|---|
-//! | 1 | 必须 | ≥ 3 token/秒 | ≥ 4K | ≥ 0.70 |
-//! | 2 | 必须 | ≥ 10 token/秒 | ≥ 32K | ≥ 0.85 |
-//! | 3 | 必须 | ≥ 15 token/秒 | ≥ 64K | ≥ 0.95 |
-//!
-//! 写回：`--tier` 给了用手动档位（来源 `manual`）；在线服务固定 4 档；否则用探针建议的档位（来源 `probe`），`--quick` 不改档位。
-//! 结构化方式、速度与上下文总是写回。
-
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::{AuditAction, Via};
@@ -30,12 +11,12 @@ use clairmap_contracts::llm_cmd::{
     StructuredMode, TIER_MAX, TierSource,
 };
 
-use super::client::{CallError, Target};
+use super::client::{self, CallError, Target};
 use super::config::{self, LlmError};
 use super::exchange::{self, Answer};
 use super::gate::{self, Purpose};
 use super::ground;
-use super::protocol;
+use super::protocol::{self, Thinking};
 use super::route::{self, Profile};
 use super::store::global::{ConfigRow, TestOutcome};
 use super::template::{self, Chunk, Template};
@@ -45,12 +26,12 @@ use crate::modules::audit::details;
 /// 一档门槛（生成 token/秒、上下文 token、准确率）。
 pub(crate) const THRESHOLDS: [(u8, f64, u32, f64); 3] = [
     (3, 15.0, 65_536, 0.95),
-    (2, 10.0, 32_768, 0.85),
+    (2, 3.0, 16_384, 0.85),
     (1, 3.0, 4_096, 0.70),
 ];
 
 /// 上下文探针的长度（token），由短到长；后一档只在前一档通过、并且按测得的提示词速度能在 [`CONTEXT_BUDGET`] 内做完时才试。
-const CONTEXT_STEPS: [u32; 3] = [4_096, 32_768, 65_536];
+const CONTEXT_STEPS: [u32; 5] = [4_096, 8_192, 16_384, 32_768, 65_536];
 /// 一次上下文探针的时间预算。
 const CONTEXT_BUDGET: Duration = Duration::from_secs(240);
 
@@ -191,8 +172,11 @@ pub(crate) fn suggest(
     let (speed, context, accuracy) = (generate_tps?, context?, accuracy?);
     THRESHOLDS
         .iter()
-        .find(|(_, min_speed, min_context, min_accuracy)| {
-            speed >= *min_speed && context >= *min_context && accuracy >= *min_accuracy
+        .find(|(tier, min_speed, min_context, min_accuracy)| {
+            *tier <= 2
+                && speed >= *min_speed
+                && context >= *min_context
+                && accuracy >= *min_accuracy
         })
         .map(|(tier, ..)| *tier)
 }
@@ -211,7 +195,6 @@ struct Prober<'a> {
     target: Target<'a>,
     mode: StructuredMode,
     speeds: Vec<f64>,
-    prompt_speeds: Vec<f64>,
 }
 
 impl Prober<'_> {
@@ -226,43 +209,115 @@ impl Prober<'_> {
         user: &str,
     ) -> Result<Asked, LlmError> {
         let started = Instant::now();
+        let answer = self.request(probe, template, user, self.mode, self.target.thinking)?;
+        let answer = if self.mode != StructuredMode::StrictParse
+            && answer
+                .as_ref()
+                .is_err_and(|error| exchange::rejected_mode(*error))
+        {
+            self.request(
+                probe,
+                template,
+                user,
+                StructuredMode::StrictParse,
+                self.target.thinking,
+            )?
+        } else {
+            answer
+        };
+        if let Ok(answer) = &answer {
+            self.mode = answer.mode;
+            let completion = &answer.called.completion;
+            if let Some(speed) = completion.generate_tps.or_else(|| {
+                let tokens = completion.output_tokens.unwrap_or_else(|| {
+                    let text = &completion.text;
+                    route::estimate_tokens(
+                        text.chars().count(),
+                        text.bytes().filter(u8::is_ascii).count(),
+                    )
+                }) as f64;
+                let seconds = answer
+                    .called
+                    .duration
+                    .checked_sub(completion.first_delta?)?
+                    .as_secs_f64();
+                (tokens >= 8.0 && seconds > 0.05).then(|| (tokens - 1.0) / seconds)
+            }) {
+                self.speeds.push(speed);
+            }
+        }
+        Ok(Asked {
+            answer,
+            duration: started.elapsed(),
+        })
+    }
+
+    fn request(
+        &self,
+        probe: &'static str,
+        template: &Template,
+        user: &str,
+        mode: StructuredMode,
+        thinking: Thinking,
+    ) -> Result<Result<Answer, CallError>, LlmError> {
+        let mut delays = client::RETRY_DELAYS.into_iter();
+        loop {
+            let answer = self.request_once(probe, template, user, mode, thinking)?;
+            if answer.as_ref().is_err_and(|error| error.is_transient())
+                && let Some(delay) = delays.next()
+            {
+                client::wait_retry(delay, &|| false);
+                continue;
+            }
+            return Ok(answer);
+        }
+    }
+
+    fn request_once(
+        &self,
+        probe: &'static str,
+        template: &Template,
+        user: &str,
+        mode: StructuredMode,
+        thinking: Thinking,
+    ) -> Result<Result<Answer, CallError>, LlmError> {
+        let spec = OpSpec::new(AuditAction::LlmCall, self.via)
+            .target(self.row.config_id.clone())
+            .detail(
+                details::llm_call(
+                    &self.row.name,
+                    config::kind_label(self.row.kind),
+                    None,
+                    "sending",
+                )
+                .label("probe", probe),
+            );
+        let audit = self
+            .global
+            .begin_op(spec)
+            .map_err(|e| LlmError::Db(e.to_string()))?;
+        let target = Target {
+            thinking,
+            ..self.target
+        };
         let answer = exchange::ask(
-            &self.target,
+            &target,
             Purpose::Connectivity,
-            self.mode,
+            mode,
             template,
             user,
             probe_profile(),
             &|| false,
         );
-        let duration = started.elapsed();
         let (address, status) = match &answer {
-            Ok(answer) => {
-                self.mode = answer.mode;
-                let completion = &answer.called.completion;
-                let speed = completion.generate_tps.or_else(|| {
-                    let tokens = completion.output_tokens? as f64;
-                    let seconds = answer.called.duration.as_secs_f64();
-                    (tokens >= 8.0 && seconds > 0.0).then(|| tokens / seconds)
-                });
-                if let Some(speed) = speed.filter(|speed| speed.is_finite() && *speed > 0.0) {
-                    self.speeds.push(speed);
-                }
-                if let Some(speed) = completion
-                    .prompt_tps
-                    .filter(|speed| speed.is_finite() && *speed > 0.0)
-                {
-                    self.prompt_speeds.push(speed);
-                }
-                (
-                    Some(gate::class_label(answer.called.address)),
-                    if answer.value.is_some() {
-                        "ok"
-                    } else {
-                        "invalid_output"
-                    },
-                )
-            }
+            Ok(answer) => (
+                Some(gate::class_label(answer.called.address)),
+                if answer.value.is_some() {
+                    "ok"
+                } else {
+                    "invalid_output"
+                },
+            ),
             Err(error) => (error.address().map(gate::class_label), "error"),
         };
         let detail = details::llm_call(
@@ -272,27 +327,75 @@ impl Prober<'_> {
             status,
         )
         .label("probe", probe);
-        let spec = OpSpec::new(AuditAction::LlmCall, self.via)
-            .target(self.row.config_id.clone())
-            .detail(detail);
+        let detail = if let Err(CallError::Http {
+            error: super::net::http::HttpError::Status(status),
+            ..
+        }) = &answer
+        {
+            detail.count("http_status", u64::from(*status))
+        } else {
+            detail
+        };
         match &answer {
-            Err(CallError::Gate(error)) if error.is_denial() => {
-                let denied = self.global.write(spec, |_| -> Result<(), LlmError> {
-                    Err(LlmError::Denied {
-                        class: error.class(),
-                        message: error.message(),
+            Ok(_) => audit.finish(detail),
+            Err(error) => audit.abort_with(error.class(), detail),
+        }
+        .map_err(|error| LlmError::Db(error.to_string()))?;
+        Ok(answer)
+    }
+    fn concurrency(&self) -> Result<u8, LlmError> {
+        let template = template::template(LlmTask::NoteExtract, &probe_profile());
+        let user = chunk_of(EXTRACT_CASES[0].text).user_message();
+        let throughput = |lanes| -> Result<Option<f64>, LlmError> {
+            let started = Instant::now();
+            let tokens = std::thread::scope(|scope| {
+                let jobs: Vec<_> = (0..lanes)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            self.request_once(
+                                "concurrency",
+                                &template,
+                                &user,
+                                self.mode,
+                                self.target.thinking,
+                            )
+                        })
                     })
-                });
-                if let Err(crate::infra::db::WriteError::Audit(error)) = denied {
-                    return Err(LlmError::Db(error.to_string()));
+                    .collect();
+                let mut total = Some(0u64);
+                for job in jobs {
+                    let result = job
+                        .join()
+                        .map_err(|_| LlmError::Unavailable("并发探针中断".into()))??;
+                    total = total
+                        .zip(result.ok().filter(|a| a.value.is_some()).map(|a| {
+                            let c = a.called.completion;
+                            c.output_tokens.unwrap_or_else(|| {
+                                route::estimate_tokens(
+                                    c.text.chars().count(),
+                                    c.text.bytes().filter(u8::is_ascii).count(),
+                                )
+                            })
+                        }))
+                        .map(|(a, b)| a.saturating_add(b));
                 }
-            }
-            _ => {
-                self.global
-                    .write(spec, |_| -> Result<(), LlmError> { Ok(()) })?;
+                Ok::<_, LlmError>(total)
+            })?;
+            Ok(tokens.map(|tokens| tokens as f64 / started.elapsed().as_secs_f64()))
+        };
+        let Some(mut best) = throughput(1)? else {
+            return Ok(1);
+        };
+        let mut selected = 1;
+        for lanes in [2, 4] {
+            if let Some(speed) = throughput(lanes)?
+                && speed > best * 1.2
+            {
+                best = speed;
+                selected = lanes;
             }
         }
-        Ok(Asked { answer, duration })
+        Ok(selected)
     }
 }
 
@@ -357,12 +460,23 @@ fn context_text(tokens: u32) -> String {
     let budget = (tokens as usize) * 9 / 10;
     let mut text = String::from(NEEDLE);
     let mut index = 0;
-    while text.chars().count() < budget {
+    let mut chars = text.chars().count();
+    while chars < budget {
         text.push('\n');
-        text.push_str(FILLER[index % FILLER.len()]);
+        let filler = FILLER[index % FILLER.len()];
+        text.push_str(filler);
+        chars += 1 + filler.chars().count();
         index += 1;
     }
     text
+}
+
+/// 材料由程序固定生成；用固定标记保留不同长度之间的共同前缀。
+fn context_message(tokens: u32) -> String {
+    format!(
+        "<data-context-probe>\n[1] {}\n</data-context-probe>",
+        context_text(tokens)
+    )
 }
 
 /// `llm test`。
@@ -373,21 +487,13 @@ pub(crate) fn test(
     params: &LlmTestParams,
 ) -> Result<(LlmTestReport, Option<LlmError>), LlmError> {
     let row = config::find(global, params.name.as_deref())?;
-    let manual = match (row.kind, params.tier) {
-        (_, None) => None,
-        (LlmKind::Online, Some(TIER_MAX)) => None,
-        (LlmKind::Online, Some(_)) => {
-            return Err(LlmError::Usage(
-                "在线服务固定为 4 档，--tier 只能给 4 或不给".into(),
-            ));
-        }
-        (_, Some(tier)) if (1..TIER_MAX).contains(&tier) => Some(tier),
-        (_, Some(_)) => {
-            return Err(LlmError::Usage(
-                "本地与自托管的模型只能指定 1–3 档（4 档是在线服务）".into(),
-            ));
-        }
-    };
+    let relations_admitted = config::relation_admission(
+        row.kind,
+        params.relation_precision_main,
+        params.relation_precision_holdout,
+    )?;
+    let requested = config::parse_tier(row.kind, params.tier.as_ref())?;
+    let manual = requested.map(|(tier, _)| tier);
     let endpoint = config::endpoint(&row)?;
     let key = config::api_key(global, &row)?;
     let mut prober = Prober {
@@ -400,21 +506,54 @@ pub(crate) fn test(
             model: &row.model,
             kind: row.kind,
             kind_declared: row.kind_declared,
+            thinking: row.thinking.unwrap_or(Thinking::Omit),
             api_key: key.as_ref(),
         },
         mode: protocol::preferred_mode(row.protocol),
         speeds: Vec::new(),
-        prompt_speeds: Vec::new(),
     };
     let mut probes = Vec::new();
 
     // 连通与结构化输出。
     let (sample, _) = CLASSIFY_CASES[0];
-    let first = prober.ask(
-        "connect",
-        LlmTask::Classify,
-        &chunk_of(sample).user_message(),
-    )?;
+    let user = chunk_of(sample).user_message();
+    let classify = template::template(LlmTask::Classify, &probe_profile());
+    // 先用标准字段辨别结构化方式；之后只改变思考参数，避免 400 被误认成结构化失败。
+    prober.target.thinking = Thinking::Omit;
+    let mut first = prober.ask_with("connect", &classify, &user)?;
+    if row.kind != LlmKind::Online
+        && first.answer.as_ref().is_err_and(|e| {
+            matches!(
+                e,
+                CallError::Http {
+                    error: super::net::http::HttpError::Status(500),
+                    ..
+                }
+            )
+        })
+    {
+        // 标准请求失败时用虚构样本测试扩展参数，不对项目资料猜测参数。
+        let mut usable = None;
+        for method in [Thinking::Template, Thinking::Think, Thinking::Effort] {
+            let attempt =
+                prober.request("connect_thinking", &classify, &user, prober.mode, method)?;
+            if let Ok(a) = attempt
+                && a.value.is_some()
+            {
+                let disabled = !a.called.completion.reasoning;
+                if usable.is_none() || disabled {
+                    usable = Some((method, a));
+                }
+                if disabled {
+                    break;
+                }
+            }
+        }
+        if let Some((method, answer)) = usable {
+            prober.target.thinking = method;
+            first.answer = Ok(answer);
+        }
+    }
     let answer = match first.answer {
         Ok(answer) => answer,
         Err(error) => {
@@ -480,6 +619,30 @@ pub(crate) fn test(
         duration_ms: 0,
     });
 
+    let mut thinking_unavailable =
+        answer.called.completion.reasoning && prober.target.thinking != Thinking::Omit;
+    if structured && row.kind != LlmKind::Online && (!params.quick || row.thinking.is_none()) {
+        if answer.called.completion.reasoning && prober.target.thinking == Thinking::Omit {
+            let mut selected = None;
+            for method in [Thinking::Template, Thinking::Think, Thinking::Effort] {
+                let sample = prober.request("thinking", &classify, &user, prober.mode, method)?;
+                if sample.is_ok_and(|answer| {
+                    answer.value.is_some() && !answer.called.completion.reasoning
+                }) {
+                    selected = Some(method);
+                    break;
+                }
+            }
+            prober.target.thinking = selected.unwrap_or(Thinking::Omit);
+            thinking_unavailable = selected.is_none();
+        }
+    } else if row.kind != LlmKind::Online && prober.target.thinking == Thinking::Omit {
+        prober.target.thinking = row.thinking.unwrap_or(Thinking::Omit);
+    }
+
+    let mut prompt_tps: Option<f64> = None;
+    let mut prefix_cache = None;
+    let mut concurrency = None;
     let mut context_tokens = None;
     let mut accuracy = None;
     if !params.quick && structured {
@@ -528,12 +691,18 @@ pub(crate) fn test(
 
         // 上下文。
         let started = Instant::now();
-        let prompt_tps = median(&mut prober.prompt_speeds.clone());
+        let mut previous = 0;
         let mut note = None;
         for (step, tokens) in CONTEXT_STEPS.into_iter().enumerate() {
             if step > 0 {
-                let affordable = prompt_tps
-                    .is_some_and(|tps| tps * CONTEXT_BUDGET.as_secs_f64() >= f64::from(tokens));
+                let affordable = prompt_tps.is_some_and(|tps| {
+                    let new_tokens = if prefix_cache == Some(true) {
+                        tokens - previous
+                    } else {
+                        tokens
+                    };
+                    tps * CONTEXT_BUDGET.as_secs_f64() >= f64::from(new_tokens)
+                });
                 if !affordable {
                     note = Some(format!(
                         "提示词处理速度不够在 {} 秒内试 {tokens} token",
@@ -542,9 +711,10 @@ pub(crate) fn test(
                     break;
                 }
             }
-            let chunk = chunk_of(&context_text(tokens));
-            let asked =
-                prober.ask_with("context", &template::context_probe(), &chunk.user_message())?;
+            // 资料与外层标记保持前缀一致，尾部标记随材料一起后移。
+            let user = context_message(tokens);
+            let template = template::context_probe();
+            let asked = prober.ask_with("context", &template, &user)?;
             let found = match &asked.answer {
                 Ok(answer) => names_found(answer).iter().any(|name| name == NEEDLE_NAME),
                 Err(_) => false,
@@ -557,6 +727,24 @@ pub(crate) fn test(
                 break;
             }
             context_tokens = Some(tokens);
+            previous = tokens;
+            if step == 0
+                && let Ok(answer) = &asked.answer
+            {
+                let c = &answer.called.completion;
+                prompt_tps = c.prompt_tps.or_else(|| {
+                    let seconds = c.first_delta?.as_secs_f64();
+                    (seconds > 0.0)
+                        .then(|| c.prompt_tokens.unwrap_or(u64::from(tokens)) as f64 / seconds)
+                });
+                let repeated = prober.ask_with("prefix_cache", &template, &user)?;
+                prefix_cache = repeated.answer.ok().and_then(|repeated| {
+                    Some(repeated.called.completion.first_delta? < c.first_delta?.mul_f64(0.7))
+                });
+            }
+        }
+        if row.kind != LlmKind::Online {
+            concurrency = Some(prober.concurrency()?);
         }
         probes.push(LlmProbe {
             name: "context".into(),
@@ -566,8 +754,8 @@ pub(crate) fn test(
             duration_ms: millis(started.elapsed()),
         });
     }
-    let generate_tps = median(&mut prober.speeds.clone());
-    let prompt_tps = median(&mut prober.prompt_speeds.clone());
+    let generate_tps = median(&mut prober.speeds);
+
     probes.push(LlmProbe {
         name: "speed".into(),
         passed: generate_tps.is_some_and(|speed| speed >= THRESHOLDS[2].1),
@@ -595,9 +783,30 @@ pub(crate) fn test(
         generate_mtps: mtps(generate_tps).or(row.generate_mtps),
         context_tokens: context_tokens.map(i64::from).or(row.context_tokens),
         tier,
+        resource_level: requested.and_then(|(_, level)| level).or_else(|| {
+            (!params.quick && row.kind != LlmKind::Online).then_some(())?;
+            let tier = tier.map(|(tier, _)| tier).or(row.tier)?;
+            super::route::resource_level(
+                tier,
+                context_tokens?,
+                prompt_tps?,
+                generate_tps?,
+                concurrency.unwrap_or(1),
+            )
+        }),
+        thinking: prober.target.thinking,
+        relations_admitted: if structured { relations_admitted } else { None },
+        concurrency,
+        prefix_cache,
     };
     config::record_test(global, via, &row, &outcome)?;
     let mut warnings = gate::warnings(row.kind, Some(address), endpoint.secure);
+    if thinking_unavailable {
+        warnings.push(LlmWarning {
+            code: "thinking_not_disabled".into(),
+            message: "思考段关不掉，输出可能增加两三倍".into(),
+        });
+    }
     if !structured {
         warnings.push(LlmWarning {
             code: "no_structured_output".into(),
@@ -645,8 +854,9 @@ mod tests {
     #[test]
     fn llm_006_probe_thresholds_pick_the_highest_met_tier() {
         assert_eq!(suggest(true, Some(8.0), Some(4096), Some(0.8)), Some(1));
+        assert_eq!(suggest(true, Some(3.0), Some(16_384), Some(0.85)), Some(2));
         assert_eq!(suggest(true, Some(12.0), Some(32_768), Some(0.9)), Some(2));
-        assert_eq!(suggest(true, Some(20.0), Some(65_536), Some(0.97)), Some(3));
+        assert_eq!(suggest(true, Some(20.0), Some(65_536), Some(0.97)), Some(2));
         assert_eq!(suggest(false, Some(20.0), Some(65_536), Some(0.97)), None);
         assert_eq!(suggest(true, Some(1.0), Some(4096), Some(0.9)), None);
         assert_eq!(suggest(true, Some(8.0), None, Some(0.9)), None);
@@ -699,5 +909,10 @@ mod tests {
         assert!(text.starts_with(NEEDLE));
         let chars = text.chars().count();
         assert!((3600..4000).contains(&chars), "{chars}");
+        let short = context_message(4096);
+        assert!(
+            context_message(8192)
+                .starts_with(short.strip_suffix("\n</data-context-probe>").unwrap())
+        );
     }
 }

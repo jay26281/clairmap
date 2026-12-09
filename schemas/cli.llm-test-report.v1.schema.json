@@ -27,6 +27,16 @@
           "description": "Base URL（用户自己给的地址，不是资料内容）。",
           "type": "string"
         },
+        "concurrency": {
+          "description": "经探针确认的有效并发；缺省为一路。",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "context_tokens": {
           "description": "`llm test` 测出的可用上下文长度（token，探针确认过的最大值）。",
           "format": "uint32",
@@ -64,9 +74,34 @@
           "description": "配置名。",
           "type": "string"
         },
+        "prefix_cache": {
+          "description": "相同前缀能否显著缩短首字时间。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "protocol": {
           "$ref": "#/$defs/LlmProtocol",
           "description": "协议。"
+        },
+        "relations_admitted": {
+          "description": "是否通过关系准入；无评测证据时采用能力档 2 起开放的过渡策略。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "resource_level": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResourceLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "资源级（没有实测或手动值时为空，运行时按 A 处理）。"
         },
         "speed": {
           "anyOf": [
@@ -92,6 +127,13 @@
         },
         "tested_at": {
           "description": "最近一次 `llm test` 的时间。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "thinking": {
+          "description": "关思考的参数方式；`omit` 表示不发扩展参数。",
           "type": [
             "string",
             "null"
@@ -244,6 +286,15 @@
         "message"
       ],
       "type": "object"
+    },
+    "ResourceLevel": {
+      "description": "资源级（ADR-0042 D114）。",
+      "enum": [
+        "A",
+        "B",
+        "C"
+      ],
+      "type": "string"
     },
     "StructuredMode": {
       "description": "结构化输出的方式（LLM-003）。",

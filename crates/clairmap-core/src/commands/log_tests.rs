@@ -657,9 +657,13 @@ fn log_002_read_only_commands_never_write_checkpoints() {
             .iter()
             .filter(|spec| spec.is_engine() && spec.effect == Effect::ReadOnly)
             .map(|spec| {
-                let params = spec
-                    .sample
-                    .map_or(Value::Null, |sample| sample(&engine, &scratch));
+                // 条件读命令的样例用于执行写分支；普通读分支另由各命令测试指定参数。
+                let params = if spec.conditional_audit().is_empty() {
+                    spec.sample
+                        .map_or(Value::Null, |sample| sample(&engine, &scratch))
+                } else {
+                    Value::Null
+                };
                 (spec.name, params)
             })
             .collect();

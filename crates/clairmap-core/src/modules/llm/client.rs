@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 use super::gate::{self, GateError, Purpose};
 use super::net::http::{self, HttpError, Limits};
 use super::net::url::Endpoint;
-use super::protocol::{self, Completion, Prompt, ProtocolError, StreamParser};
+use super::protocol::{self, Completion, Prompt, ProtocolError, StreamParser, Thinking};
 
 /// 调用的对象：一条模型配置里与联网有关的部分。
 pub(crate) struct Target<'a> {
@@ -22,6 +22,7 @@ pub(crate) struct Target<'a> {
     pub(crate) model: &'a str,
     pub(crate) kind: LlmKind,
     pub(crate) kind_declared: bool,
+    pub(crate) thinking: Thinking,
     pub(crate) api_key: Option<&'a Zeroizing<String>>,
 }
 
@@ -53,11 +54,27 @@ pub(crate) enum CallError {
 
 impl CallError {
     pub(crate) fn class(self) -> &'static str {
+        if self.is_transient() {
+            return "transient";
+        }
         match self {
             Self::Gate(error) => error.class(),
             Self::Http { error, .. } => error.class(),
             Self::Protocol { error, .. } => error.class(),
         }
+    }
+
+    pub(crate) fn is_transient(self) -> bool {
+        matches!(
+            self,
+            Self::Http {
+                error: HttpError::Status(502..=504) | HttpError::InterruptedStream,
+                ..
+            } | Self::Protocol {
+                error: ProtocolError::Incomplete,
+                ..
+            }
+        )
     }
 
     /// 连接时的地址类别（被闸门拦下的没有）。
@@ -97,6 +114,7 @@ impl CallError {
                 }
                 HttpError::Status(code) => format!("模型服务返回状态码 {code}"),
                 HttpError::Protocol => "模型服务的响应不合 HTTP 协议".to_string(),
+                HttpError::InterruptedStream => "与模型服务的连接中断".to_string(),
                 HttpError::Io => "与模型服务的连接出错".to_string(),
             },
             Self::Protocol { error, .. } => match error {
@@ -134,7 +152,7 @@ pub(crate) fn call(
     let request = protocol::build(
         target.protocol,
         target.model,
-        target.kind,
+        target.thinking,
         mode,
         target.api_key.map(|key| key.as_str()),
         prompt,
@@ -147,6 +165,7 @@ pub(crate) fn call(
     let started = Instant::now();
     let mut parser = StreamParser::new(target.protocol);
     let mut parse_error = None;
+    let mut first_delta = None;
     let result = http::post(
         route.addr,
         target.endpoint,
@@ -161,6 +180,9 @@ pub(crate) fn call(
                 // 解析出错（含输出超限）立即断开，不再读。
                 return Err(HttpError::Protocol);
             }
+            if first_delta.is_none() && parser.has_delta() {
+                first_delta = Some(started.elapsed());
+            }
             Ok(())
         },
     );
@@ -170,12 +192,28 @@ pub(crate) fn call(
         return Err(CallError::Protocol { error, address });
     }
     result.map_err(|error| CallError::Http { error, address })?;
-    let completion = parser
+    let mut completion = parser
         .finish()
         .map_err(|error| CallError::Protocol { error, address })?;
+    completion.first_delta = first_delta;
     Ok(Called {
         completion,
         address,
         duration,
     })
+}
+
+pub(crate) const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(10)];
+
+/// 退避可被用户取消。返回是否可以开始下一次调用。
+pub(crate) fn wait_retry(delay: Duration, cancel: &dyn Fn() -> bool) -> bool {
+    let deadline = Instant::now() + delay;
+    while !cancel() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return true;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(100)));
+    }
+    false
 }
