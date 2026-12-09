@@ -277,6 +277,27 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PROJECT_SEED_SLICE_8,
         check: check_slice_10a,
     },
+    FreezePoint {
+        // 切片 9b 接口：项目库追加实体与关系模块；冻结种子仍只含既有事实，没有人工决定或已发布图谱。
+        name: "slice_9b",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 2)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 3),
+            ("ext", 1),
+            ("llm", 2),
+            ("sch", 1),
+            ("ers", 1),
+            ("grf", 1),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PROJECT_SEED_SLICE_8,
+        check: check_slice_9b,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -439,6 +460,24 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("ext", 1),
             ("llm", 2),
             ("sch", 1),
+        ],
+        0x58ca_471b_9764_3b5b,
+    ),
+    (
+        "slice_9b",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 2)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 3),
+            ("ext", 1),
+            ("llm", 2),
+            ("sch", 1),
+            ("ers", 1),
+            ("grf", 1),
         ],
         0x58ca_471b_9764_3b5b,
     ),
@@ -789,6 +828,27 @@ fn check_global_seed_prj_v3(upgraded: &Upgraded) {
 
 fn check_slice_1b(upgraded: &Upgraded) {
     check_global_seed_prj_v3(upgraded);
+    // 空旧库升级：在迁移时持久化已发布的空图，不由读取命令补写。
+    assert_graph_initial_state(upgraded, "current", 1);
+    assert_eq!(
+        upgraded
+            .session
+            .db
+            .read(crate::modules::graph::projection_status)
+            .unwrap()
+            .state,
+        clairmap_contracts::entity::ProjectionState::Current,
+    );
+    let engine = upgraded.env.engine();
+    let error = engine
+        .run_command(
+            "entity.show",
+            serde_json::json!({
+                "project": upgraded.project_id, "id": "ent_0123456789abcdef0123456789abcdef"
+            }),
+        )
+        .expect_err("空图没有这个实体");
+    assert_eq!(error.code, clairmap_contracts::cli::ErrorCode::NotFound);
     // 新加入的模块的表都是空的，升级后的库立即可写（新表带五列元数据，HLC 与客户端 ID 由写入口提供）。
     let session = &upgraded.session;
     let batches = ingest::batch_list(
@@ -1986,6 +2046,99 @@ fn nfr_006_upgrade_from_slice_10a_keeps_authoritative_data_without_building_inde
     run_point("slice_10a");
 }
 
+fn check_slice_9b(upgraded: &Upgraded) {
+    check_slice_10a(upgraded);
+    check_unbuilt_graph(upgraded);
+}
+
+fn assert_graph_initial_state(upgraded: &Upgraded, phase: &str, scan_complete: i64) {
+    let state = upgraded.session.db.read(|view| {
+        view.query_row("SELECT phase, generation, scan_complete, target_documents, published_documents, pending_documents \
+                        FROM grf_projection_state WHERE key = 'project'", &[], |r| {
+            Ok((r.get_text(0)?, r.get_i64(1)?, r.get_i64(2)?, r.get_i64(3)?, r.get_i64(4)?, r.get_i64(5)?))
+        })
+    }).expect("初始项目图状态");
+    assert_eq!(state, (phase.to_owned(), 0, scan_complete, 0, 0, 0));
+}
+
+fn check_unbuilt_graph(upgraded: &Upgraded) {
+    use clairmap_contracts::entity::ProjectionState;
+
+    let db = &upgraded.session.db;
+    let projection = db
+        .read(crate::modules::graph::projection_status)
+        .expect("图谱投影进度");
+    assert_eq!(projection.state, ProjectionState::BackfillRequired);
+    assert_eq!(projection.pending, None);
+    let retired = db
+        .read(|view| {
+            crate::modules::extract::mention_detail(
+                view,
+                "men_77777777777777777777777777777777",
+                false,
+            )
+        })
+        .expect("读取旧提及")
+        .expect("退役提及仍可查");
+    assert!(retired.retired);
+    assert_eq!(retired.mention.document_id, NOTE_DOC);
+    assert_eq!(retired.evidence.len(), 1);
+
+    // 项目状态行之外，迁移与读取都不写图谱或决定。
+    db.read(|view| {
+        for table in [
+            "ers_decision",
+            "ers_entity",
+            "ers_entity_mention",
+            "ers_alias",
+            "ers_arbitration",
+            "grf_relation",
+            "grf_relation_evidence",
+            "grf_doc_projection",
+        ] {
+            let count = view.query_i64(&format!("SELECT count(*) FROM {table}"), &[])?;
+            assert_eq!(count, 0, "{table} 不应在升级时填充");
+        }
+        Ok(())
+    })
+    .expect("图谱表");
+}
+
+/// 从实际上一冻结点升级：保留历史提及，迁移只建表，且备份仍是密文。
+#[test]
+fn nfr_006_upgrade_from_slice_10a_installs_empty_entity_and_graph_tables() {
+    run_point_with(
+        "slice_10a",
+        Some(|upgraded| {
+            check_unbuilt_graph(upgraded);
+            assert_graph_initial_state(upgraded, "backfill_required", 0);
+            let engine = upgraded.env.engine();
+            let error = engine
+                .run_command(
+                    "entity.show",
+                    serde_json::json!({
+                        "project": upgraded.project_id, "id": "ent_0123456789abcdef0123456789abcdef"
+                    }),
+                )
+                .expect_err("尚未回填，不能判断实体是否存在");
+            assert_eq!(error.code, clairmap_contracts::cli::ErrorCode::Conflict);
+            let db = &upgraded.session.db;
+            let backup = backups(&upgraded.session.dir, "project.db");
+            assert_eq!(backup.len(), 1);
+            let backup = fs::read(super::super::default_backup_dir(db.path()).join(&backup[0]))
+                .expect("读取密文备份");
+            let canary = "口令 Abc123".as_bytes();
+            assert!(!backup.windows(canary.len()).any(|window| window == canary));
+            assert!(!backup.starts_with(b"SQLite format 3\0"));
+        }),
+    );
+}
+
+#[test]
+fn nfr_006_upgrade_from_slice_9b_preserves_mentions_without_backfilling_graph() {
+    run_point("slice_9b");
+}
+
 #[test]
 fn nfr_006_upgrade_from_m2_llm_adaptation_adds_only_an_unbuilt_search_index() {
     run_point_with(
@@ -2030,7 +2183,12 @@ fn nfr_006_search_migration_excludes_an_idle_legacy_writer() {
     let temp = env.root().join("project.db");
     let key = [0x31; 32];
     let current = project_db_modules(&kind);
-    let old = &current[..current.len() - 1];
+    let search = current
+        .iter()
+        .position(|module| module.module == "sch")
+        .expect("检索模块");
+    let old = &current[..search];
+    let with_search = &current[..=search];
     let open = |modules: &[&ModuleMigrations]| {
         Db::open(
             &temp,
@@ -2042,12 +2200,12 @@ fn nfr_006_search_migration_excludes_an_idle_legacy_writer() {
     };
     let previous = open(old).expect("旧程序仍打开库");
     assert!(matches!(
-        open(&current),
+        open(with_search),
         Err(crate::infra::db::DbError::Busy { .. })
     ));
     assert!(backups(&env.root(), "project.db").is_empty());
     drop(previous);
-    let migrated = open(&current).expect("旧连接退出后可升级");
+    let migrated = open(with_search).expect("旧连接退出后可升级");
     assert!(migrated.read(crate::modules::search::is_unbuilt).unwrap());
     drop(migrated);
     assert!(matches!(

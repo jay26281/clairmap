@@ -1,0 +1,189 @@
+//! 实体表的 SQL，全部按快照读取。
+
+use clairmap_contracts::entity::{EntityAlias, EntityAliasValue, EntityMember};
+use clairmap_contracts::ontology::{Source, Status};
+use serde::de::DeserializeOwned;
+
+use super::read::{MAX_SCAN, MAX_SUPPORTS, Support, full_id, sources};
+use crate::infra::db::{Query, Row, SqlError, parse_enum};
+
+pub(super) struct Basis {
+    pub(super) member: EntityMember,
+    pub(super) canonical_id: String,
+    pub(super) state: Status,
+    pub(super) confidence: f32,
+    pub(super) sources: Vec<Source>,
+}
+
+const BASIS: &str = "e.id, e.entity_type, e.identity_kind, e.canon_v, e.label, e.normalized, e.deleted, e.canonical_id, e.state, e.confidence, e.sources_json";
+const SUPPORT: &str = "s.document_id, s.mention_id, s.support_role, s.source, s.evidence_generation, s.payload_revision, s.payload_revision_by, s.ingest_hlc, s.observed_ms, s.deleted OR s.effective_entity_id IS NULL";
+// 已分配给别类的活跃支持不计入原基础成员；历史支持以最后分区归类。
+const SUPPORT_CLASS: &str = "(s.effective_entity_id = ?1 OR (s.effective_entity_id IS NULL AND coalesce(s.partition_entity_id, s.basis_entity_id) IN (SELECT id FROM ers_entity WHERE canonical_id = ?1)))";
+
+fn code<T: DeserializeOwned>(r: &Row<'_>, col: usize) -> Result<T, SqlError> {
+    parse_enum(&r.get_text(col)?).ok_or_else(|| SqlError::row_shape(col))
+}
+
+fn member(r: &Row<'_>) -> Result<EntityMember, SqlError> {
+    let id = r.get_text(0)?;
+    if !full_id(&id, "ent_") {
+        return Err(SqlError::row_shape(0));
+    }
+    Ok(EntityMember {
+        id,
+        entity_type: code(r, 1)?,
+        identity_kind: code(r, 2)?,
+        canon_v: r
+            .get_opt_i64(3)?
+            .map(|n| u32::try_from(n).map_err(|_| SqlError::row_shape(3)))
+            .transpose()?,
+        label: r.get_opt_text(4)?,
+        normalized: r.get_opt_text(5)?,
+        retired: r.get_i64(6)? != 0,
+    })
+}
+
+fn basis_row(r: &Row<'_>) -> Result<Basis, SqlError> {
+    let confidence = r.get_f64(9)?;
+    if !(0.0..=1.0).contains(&confidence) {
+        return Err(SqlError::row_shape(9));
+    }
+    Ok(Basis {
+        member: member(r)?,
+        canonical_id: r.get_text(7)?,
+        state: code(r, 8)?,
+        confidence: confidence as f32,
+        sources: sources(&r.get_text(10)?)?,
+    })
+}
+
+fn support(r: &Row<'_>) -> Result<Support, SqlError> {
+    let role = r.get_text(2)?;
+    let document = r.get_text(0)?;
+    let mention = r.get_text(1)?;
+    if !full_id(&document, "doc_") || !full_id(&mention, "men_") || !super::read::valid_role(&role)
+    {
+        return Err(SqlError::row_shape(0));
+    }
+    Ok(Support {
+        document,
+        mention,
+        role,
+        source: code(r, 3)?,
+        generation: u32::try_from(r.get_i64(4)?).map_err(|_| SqlError::row_shape(4))?,
+        revision: u64::try_from(r.get_i64(5)?).map_err(|_| SqlError::row_shape(5))?,
+        revision_by: r.get_opt_text(6)?,
+        ingest_hlc: r.get_opt_i64(7)?,
+        observed_ms: r.get_opt_i64(8)?,
+        historical: r.get_i64(9)? != 0,
+    })
+}
+
+pub(super) fn basis(view: &Query<'_>, id: &str) -> Result<Option<Basis>, SqlError> {
+    view.query_opt(
+        &format!("SELECT {BASIS} FROM ers_entity e WHERE e.id = ?1"),
+        &[id.into()],
+        basis_row,
+    )
+}
+
+pub(super) fn lookup(view: &Query<'_>, id: &str) -> Result<Option<Basis>, SqlError> {
+    if let Some(row) = basis(view, id)? {
+        return Ok(Some(row));
+    }
+    let mut rows = view.query_all(
+        &format!("SELECT DISTINCT {BASIS} FROM ers_alias a JOIN ers_entity e ON e.id = a.basis_entity_id \
+            WHERE a.legacy_id = ?1 AND a.deleted = 0 ORDER BY e.id LIMIT 2"),
+        &[id.into()], basis_row,
+    )?;
+    if rows.len() > 1 {
+        return Err(SqlError::row_shape(0));
+    }
+    Ok(rows.pop())
+}
+
+pub(super) fn entities(
+    view: &Query<'_>,
+    after: &str,
+    ty: Option<&str>,
+    state: Option<&str>,
+    historical: bool,
+    documents: &[String],
+) -> Result<Vec<Basis>, SqlError> {
+    let docs = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        &format!("SELECT {BASIS} FROM ers_entity e WHERE e.id > ?1 AND e.id = e.canonical_id \
+            AND (?2 IS NULL OR e.entity_type = ?2) \
+            AND ((?3 IS NULL AND e.state != 'rejected') OR e.state = ?3) AND (?4 OR e.deleted = 0) \
+            AND (?5 = '[]' OR e.id IN (SELECT s.effective_entity_id FROM ers_entity_mention s \
+                WHERE s.document_id IN (SELECT value FROM json_each(?5)) AND s.deleted = 0) \
+              OR (?4 AND e.id IN (SELECT b.canonical_id FROM ers_entity_mention s JOIN ers_entity b \
+                ON b.id = coalesce(s.partition_entity_id, s.basis_entity_id) \
+                WHERE s.effective_entity_id IS NULL AND s.document_id IN (SELECT value FROM json_each(?5)))) \
+              OR (?4 AND e.id IN (SELECT s.effective_entity_id FROM ers_entity_mention s WHERE s.document_id IN (SELECT value FROM json_each(?5))))) \
+            ORDER BY e.id LIMIT ?6"),
+        &[after.into(), ty.into(), state.into(), historical.into(), docs.as_str().into(), (MAX_SCAN + 1).into()], basis_row,
+    )
+}
+
+pub(super) fn supports(view: &Query<'_>, canonical: &str) -> Result<Vec<Support>, SqlError> {
+    view.query_all(
+        &format!("SELECT {SUPPORT} FROM ers_entity_mention s WHERE {SUPPORT_CLASS} LIMIT ?2"),
+        &[canonical.into(), (MAX_SUPPORTS + 1).into()],
+        support,
+    )
+}
+
+pub(super) fn values(view: &Query<'_>, canonical: &str) -> Result<Vec<(u32, String)>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT e.canon_v, e.normalized FROM ers_entity e WHERE e.canonical_id = ?1 \
+         AND e.deleted = 0 AND e.normalized IS NOT NULL AND EXISTS (SELECT 1 FROM ers_entity_mention s \
+         WHERE s.effective_entity_id = ?1 AND s.deleted = 0 AND coalesce(s.partition_entity_id, s.basis_entity_id) = e.id) \
+         ORDER BY e.canon_v, e.normalized LIMIT 2",
+        &[canonical.into()], |r| Ok((u32::try_from(r.get_i64(0)?).map_err(|_| SqlError::row_shape(0))?, r.get_text(1)?)),
+    )
+}
+
+pub(super) fn evidence_rows(
+    view: &Query<'_>,
+    canonical: &str,
+    after: &[String],
+) -> Result<Vec<(String, Support)>, SqlError> {
+    let key = |n| after.get(n).map_or("", String::as_str);
+    view.query_all(&format!("SELECT {SUPPORT}, s.basis_entity_id FROM ers_entity_mention s WHERE {SUPPORT_CLASS} \
+            AND (s.document_id, s.mention_id, s.support_role, s.basis_entity_id) > (?2, ?3, ?4, ?5) \
+            ORDER BY s.document_id, s.mention_id, s.support_role, s.basis_entity_id LIMIT ?6"),
+        &[canonical.into(), key(0).into(), key(1).into(), key(2).into(), key(3).into(), (MAX_SCAN + 1).into()],
+        |r| { let id = r.get_text(10)?; if !full_id(&id, "ent_") { return Err(SqlError::row_shape(10)); } Ok((id, support(r)?)) })
+}
+
+pub(super) fn aliases(
+    view: &Query<'_>,
+    canonical: &str,
+    after: &str,
+) -> Result<Vec<EntityAlias>, SqlError> {
+    view.query_all(
+        "SELECT a.id, a.basis_entity_id, a.alias_kind, a.name, a.legacy_id, a.mention_id, a.provenance_id, a.source, a.deleted \
+         FROM ers_alias a JOIN ers_entity e ON e.id = a.basis_entity_id WHERE e.canonical_id = ?1 AND a.id > ?2 ORDER BY a.id LIMIT ?3",
+        &[canonical.into(), after.into(), (MAX_SCAN + 1).into()],
+        |r| {
+            let id = r.get_text(0)?;
+            if !full_id(&id, "als_") { return Err(SqlError::row_shape(0)); }
+            let value = match r.get_text(2)?.as_str() {
+                "name" => EntityAliasValue::Name { label: r.get_text(3)?, mention_id: r.get_text(5)?, provenance_id: r.get_opt_text(6)? },
+                "legacy_id" => EntityAliasValue::LegacyId { legacy_id: r.get_text(4)? },
+                _ => return Err(SqlError::row_shape(2)),
+            };
+            Ok(EntityAlias { id, basis_entity_id: r.get_text(1)?, source: code(r, 7)?, value, retired: r.get_i64(8)? != 0 })
+        },
+    )
+}
+
+pub(super) fn members(
+    view: &Query<'_>,
+    canonical: &str,
+    after: &str,
+) -> Result<Vec<EntityMember>, SqlError> {
+    view.query_all(&format!("SELECT {BASIS} FROM ers_entity e WHERE e.canonical_id = ?1 AND e.id > ?2 ORDER BY e.id LIMIT ?3"),
+        &[canonical.into(), after.into(), (MAX_SCAN + 1).into()], member)
+}

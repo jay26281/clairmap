@@ -1,0 +1,43 @@
+{
+  "$id": "urn:clairmap:schema:cli.relation-show-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`relation show` 的参数。",
+  "properties": {
+    "cursor": {
+      "default": null,
+      "description": "上一页的证据游标。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "description": "完整关系 ID；也可查询历史关系。",
+      "type": "string"
+    },
+    "limit": {
+      "default": null,
+      "description": "正整数，缺省 50；超过 1000 按 1000。",
+      "format": "uint32",
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "title": "RelationShowParams",
+  "type": "object"
+}

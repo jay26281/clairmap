@@ -1,0 +1,669 @@
+//! 实体读模型与关系模块共用的证据校验。SQL 只归各自的 store。
+
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+
+use clairmap_contracts::common::Hlc;
+use clairmap_contracts::entity::{
+    EntityAlias, EntityAliasValue, EntityMember, EntityShow, EntitySummary, GraphEvidence,
+    ProjectionReason, ProjectionState, ProjectionStatus,
+};
+use clairmap_contracts::ontology::{EntityType, OntologyPhase, Source, Status};
+use serde::{Deserialize, Serialize};
+
+use super::store::{self, Basis};
+use crate::infra::db::{Query, SqlError, enum_text};
+use crate::modules::{extract, ingest};
+
+pub(crate) type ReadResult<T> = Result<T, ReadError>;
+
+#[derive(Debug)]
+pub(crate) enum ReadError {
+    Sql(SqlError),
+    Usage,
+    Budget,
+    StaleCursor,
+}
+
+impl From<SqlError> for ReadError {
+    fn from(e: SqlError) -> Self {
+        Self::Sql(e)
+    }
+}
+
+/// 同一读事务内的有界证据检查。文档覆盖由拥有者 graph 提供，resolve 不访问 grf 表。
+pub(crate) struct Snapshot<'a, 'db> {
+    pub(in crate::modules) view: &'a Query<'db>,
+    pub(crate) generation: u64,
+    projection: ProjectionStatus,
+    document_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
+    location_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
+    docs: RefCell<HashMap<String, DocumentCheck>>,
+    stale: Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+struct DocumentCheck {
+    exists: bool,
+    published: Option<u32>,
+    located: Option<u32>,
+}
+
+impl<'a, 'db> Snapshot<'a, 'db> {
+    pub(in crate::modules) fn new(
+        view: &'a Query<'db>,
+        generation: u64,
+        projection: ProjectionStatus,
+        document_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
+        location_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
+    ) -> Self {
+        Self {
+            view,
+            generation,
+            projection,
+            document_generation,
+            location_generation,
+            docs: RefCell::default(),
+            stale: Cell::new(false),
+        }
+    }
+
+    fn document(&self, id: &str) -> ReadResult<DocumentCheck> {
+        if let Some(result) = self.docs.borrow().get(id).copied() {
+            return Ok(result);
+        }
+        if self.docs.borrow().len() >= 4096 {
+            return Err(ReadError::Budget);
+        }
+        let exists = ingest::search_document(self.view, id)?;
+        let result = if exists {
+            DocumentCheck {
+                exists,
+                published: (self.document_generation)(id)?,
+                located: (self.location_generation)(id)?,
+            }
+        } else {
+            DocumentCheck {
+                exists,
+                published: None,
+                located: None,
+            }
+        };
+        self.docs.borrow_mut().insert(id.to_owned(), result);
+        Ok(result)
+    }
+
+    pub(crate) fn projection(&self) -> ProjectionStatus {
+        if self.stale.get() && self.projection.state == ProjectionState::Current {
+            ProjectionStatus {
+                state: ProjectionState::Pending,
+                reason: Some(ProjectionReason::StaleInput),
+                pending: None,
+            }
+        } else {
+            self.projection
+        }
+    }
+}
+
+/// 观测时间是业务事实的 Unix 毫秒；入库时间是提及创建的 HLC。两者缺值均不匹配。
+#[derive(Clone, Copy, Default)]
+#[allow(
+    dead_code,
+    reason = "D154 冻结 10b 的时间选择器；本段 CLI 不加这些选项"
+)]
+pub(crate) enum TimeRange {
+    #[default]
+    Any,
+    Observed {
+        from_ms: i64,
+        until_ms: i64,
+    },
+    Ingested {
+        from: Hlc,
+        until: Hlc,
+    },
+}
+
+#[derive(Default)]
+pub(crate) struct EvidenceFilter<'a> {
+    pub(crate) documents: &'a [String],
+    pub(crate) source: Option<Source>,
+    pub(crate) time: TimeRange,
+}
+
+impl EvidenceFilter<'_> {
+    pub(in crate::modules) fn validate(&self) -> ReadResult<()> {
+        if self.documents.len() > 1000 || self.documents.iter().any(|id| !full_id(id, "doc_")) {
+            return Err(ReadError::Usage);
+        }
+        match self.time {
+            TimeRange::Observed { from_ms, until_ms } if from_ms >= until_ms => {
+                Err(ReadError::Usage)
+            }
+            TimeRange::Ingested { from, until }
+                if from >= until || from.validate().is_err() || until.validate().is_err() =>
+            {
+                Err(ReadError::Usage)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub(in crate::modules) fn matches(&self, e: &GraphEvidence) -> bool {
+        (self.documents.is_empty() || self.documents.contains(&e.document_id))
+            && self.source.is_none_or(|source| e.source == source)
+            && match self.time {
+                TimeRange::Any => true,
+                TimeRange::Observed { from_ms, until_ms } => e
+                    .observed_ms
+                    .is_some_and(|ms| (from_ms..until_ms).contains(&ms)),
+                TimeRange::Ingested { from, until } => {
+                    e.ingest_hlc.is_some_and(|hlc| (from..until).contains(&hlc))
+                }
+            }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct EntityFilter<'a> {
+    pub(crate) entity_type: Option<EntityType>,
+    pub(crate) state: Option<Status>,
+    pub(crate) include_retired: bool,
+    pub(crate) evidence: EvidenceFilter<'a>,
+}
+
+/// 内部键集页，不含由命令层认证的游标。空页仍可能有下一页（有界扫描）。
+pub(crate) struct Page<T> {
+    pub(crate) items: Vec<T>,
+    pub(crate) next: Option<Position>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Position {
+    pub(crate) segment: u8,
+    pub(crate) key: Vec<String>,
+}
+
+impl Position {
+    pub(crate) fn new(segment: u8, key: Vec<String>) -> Self {
+        Self { segment, key }
+    }
+}
+
+pub(in crate::modules) const MAX_SCAN: u32 = 128;
+pub(in crate::modules) const MAX_SUPPORTS: u32 = 4096;
+
+pub(in crate::modules) fn full_id(id: &str, prefix: &str) -> bool {
+    id.strip_prefix(prefix).is_some_and(|s| {
+        s.len() == 32
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+pub(in crate::modules) fn valid_role(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// 每段按稳定键顺序截断，不拆开条目。转成 Value 只用于计大小，不拿它作标识或比较。
+pub(in crate::modules) fn collect_page<T: Serialize, R>(
+    rows: impl IntoIterator<Item = R>,
+    limit: u32,
+    mut map: impl FnMut(R) -> ReadResult<(Position, Option<T>)>,
+    start: &Position,
+    more: bool,
+) -> ReadResult<Page<T>> {
+    let mut items = Vec::new();
+    let mut used = 0;
+    let limit = limit.clamp(1, 1000) as usize;
+    let mut previous = start.clone();
+    for row in rows {
+        let (position, item) = map(row)?;
+        if let Some(item) = item {
+            let bytes = serde_json::to_vec(&item)
+                .map_err(|_| SqlError::row_shape(0))?
+                .len()
+                + 1;
+            if bytes > 512 * 1024 {
+                return Err(ReadError::Budget);
+            }
+            if items.len() >= limit || used + bytes > 512 * 1024 {
+                return Ok(Page {
+                    items,
+                    next: Some(previous),
+                });
+            }
+            used += bytes;
+            items.push(item);
+        }
+        previous = position;
+    }
+    Ok(Page {
+        items,
+        next: more.then_some(previous),
+    })
+}
+
+pub(in crate::modules) struct Support {
+    pub(crate) document: String,
+    pub(crate) mention: String,
+    pub(crate) role: String,
+    pub(crate) source: Source,
+    pub(crate) generation: u32,
+    pub(crate) revision: u64,
+    pub(crate) revision_by: Option<String>,
+    pub(crate) ingest_hlc: Option<i64>,
+    pub(crate) observed_ms: Option<i64>,
+    pub(crate) historical: bool,
+}
+
+impl Support {
+    pub(in crate::modules) fn checked(
+        &self,
+        snap: &Snapshot<'_, '_>,
+    ) -> ReadResult<Option<GraphEvidence>> {
+        let DocumentCheck {
+            exists,
+            published,
+            located,
+        } = snap.document(&self.document)?;
+        if !exists {
+            return Ok(None);
+        }
+        let Some(loc) = extract::evidence_location(snap.view, &self.mention)? else {
+            // 不用无证占位替代权威事实。
+            return Ok(None);
+        };
+        if loc.document_id != self.document {
+            return Err(SqlError::row_shape(0).into());
+        }
+        let input_matches = published == Some(self.generation);
+        let locatable = located == Some(self.generation);
+        if self.ingest_hlc.is_some_and(|hlc| hlc != loc.created_hlc) {
+            return Err(SqlError::row_shape(0).into());
+        }
+        let retired = self.historical
+            || loc.retired
+            || !input_matches
+            || loc.revision != self.revision
+            || self
+                .revision_by
+                .as_deref()
+                .is_some_and(|by| loc.revision_by != by);
+        if retired && !self.historical {
+            snap.stale.set(true);
+        }
+        // 已被同代抽取更新的提及仍有不可变的定位；换 IR 后不能拿当前块或窗冒充旧证据。
+        Ok(Some(GraphEvidence {
+            document_id: self.document.clone(),
+            mention_id: self.mention.clone(),
+            block_id: locatable.then_some(loc.block_id),
+            span: locatable.then_some(loc.span),
+            parts: if locatable { loc.parts } else { Vec::new() },
+            role: self.role.clone(),
+            source: self.source,
+            evidence_generation: self.generation.into(),
+            payload_revision: Hlc::unpack(
+                i64::try_from(self.revision).map_err(|_| SqlError::row_shape(0))?,
+            )
+            .map_err(|_| SqlError::row_shape(0))?,
+            payload_revision_by: self.revision_by.clone(),
+            retired,
+            unavailable: !locatable,
+            observed_ms: self.observed_ms,
+            ingest_hlc: Some(Hlc::unpack(loc.created_hlc).map_err(|_| SqlError::row_shape(0))?),
+        }))
+    }
+}
+
+/// 至少有权威提及才允许读历史；任何失效的活跃贡献使整个聚合退出普通查询。
+/// 已删文档的摘要可能仍含其标签或属性，在 10b 墓碑接线前连历史也保守隐藏。
+pub(in crate::modules) fn inspect_supports(
+    snap: &Snapshot<'_, '_>,
+    supports: &[Support],
+    filter: &EvidenceFilter<'_>,
+    historical: bool,
+) -> ReadResult<(bool, bool, u64)> {
+    if supports.len() > MAX_SUPPORTS as usize {
+        return Err(ReadError::Budget);
+    }
+    let mut stale = false;
+    let mut matched = false;
+    let mut live = 0;
+    let mut total = 0;
+    for support in supports {
+        let exists = snap.document(&support.document)?.exists;
+        if !exists {
+            if !support.historical {
+                snap.stale.set(true);
+            }
+            return Ok((false, true, 0));
+        }
+        if let Some(e) = support.checked(snap)? {
+            total += 1;
+            live += u64::from(!e.retired);
+            stale |= !support.historical && e.retired;
+            matched |= (historical || !e.retired) && filter.matches(&e);
+        } else if !support.historical {
+            snap.stale.set(true);
+            stale = true;
+        }
+    }
+    let retired = stale || live == 0;
+    Ok((
+        matched,
+        retired,
+        if retired || historical { total } else { live },
+    ))
+}
+
+/// 完整基础 ID 或旧 ID → 规范 ID；不返回无证或已删资料派生的占位身份。
+pub(crate) fn canonical_id(snap: &Snapshot<'_, '_>, id: &str) -> ReadResult<Option<String>> {
+    Ok(endpoint(snap, id)?.map(|e| e.id))
+}
+
+fn known_basis(snap: &Snapshot<'_, '_>, id: &str) -> ReadResult<Option<Basis>> {
+    if !full_id(id, "ent_") {
+        return Err(ReadError::Usage);
+    }
+    let Some(basis) = store::lookup(snap.view, id)? else {
+        return Ok(None);
+    };
+    let graph =
+        store::basis(snap.view, &basis.canonical_id)?.ok_or_else(|| SqlError::row_shape(0))?;
+    if graph.canonical_id != graph.member.id || graph.member.entity_type != basis.member.entity_type
+    {
+        return Err(SqlError::row_shape(0).into());
+    }
+    Ok(Some(graph))
+}
+
+fn summarize(
+    snap: &Snapshot<'_, '_>,
+    basis: &Basis,
+    filter: &EvidenceFilter<'_>,
+    historical: bool,
+) -> ReadResult<Option<EntitySummary>> {
+    if basis.member.entity_type.phase() != OntologyPhase::M1 {
+        return Ok(None);
+    }
+    let supports = store::supports(snap.view, &basis.member.id)?;
+    let (matched, retired, evidence_count) = inspect_supports(snap, &supports, filter, historical)?;
+    let retired = retired || basis.member.retired;
+    if !matched || evidence_count == 0 || (retired && !historical) {
+        return Ok(None);
+    }
+    let member = &basis.member;
+    let current_values = store::values(snap.view, &member.id)?;
+    // 只发当前类中可证明唯一的规范值。规范 ID 不保证属于当前 canon_v 的成员。
+    let (canon_v, normalized) = match current_values.as_slice() {
+        [(v, n)] => (Some(*v), Some(n.clone())),
+        _ => (None, None),
+    };
+    Ok(Some(EntitySummary {
+        id: member.id.clone(),
+        entity_type: member.entity_type,
+        identity_kind: member.identity_kind,
+        canon_v,
+        label: member.label.clone().ok_or_else(|| SqlError::row_shape(5))?,
+        normalized,
+        state: basis.state,
+        sources: basis.sources.clone(),
+        confidence: basis.confidence,
+        evidence_count,
+        retired,
+    }))
+}
+
+/// 图谱和 10b 在同一快照内读任一端点；历史可见性与实体详情相同。
+pub(in crate::modules) fn endpoint(
+    snap: &Snapshot<'_, '_>,
+    basis_id: &str,
+) -> ReadResult<Option<EntitySummary>> {
+    let Some(basis) = known_basis(snap, basis_id)? else {
+        return Ok(None);
+    };
+    summarize(snap, &basis, &EvidenceFilter::default(), true)
+}
+
+pub(crate) fn entity_page(
+    snap: &Snapshot<'_, '_>,
+    filter: &EntityFilter<'_>,
+    start: &Position,
+    limit: u32,
+) -> ReadResult<Page<EntitySummary>> {
+    filter.evidence.validate()?;
+    let ty = filter.entity_type.as_ref().and_then(enum_text);
+    let state = filter.state.as_ref().and_then(enum_text);
+    let mut rows = store::entities(
+        snap.view,
+        start.key.first().map_or("", String::as_str),
+        ty.as_deref(),
+        state.as_deref(),
+        filter.include_retired,
+        filter.evidence.documents,
+    )?;
+    let more = rows.len() > MAX_SCAN as usize;
+    rows.truncate(MAX_SCAN as usize);
+    collect_page(
+        rows,
+        limit,
+        |basis| {
+            let key = vec![basis.member.id.clone()];
+            Ok((
+                Position::new(0, key),
+                summarize(snap, &basis, &filter.evidence, filter.include_retired)?,
+            ))
+        },
+        start,
+        more,
+    )
+}
+
+/// 文档批量入口：用同一个活跃支持与其它证据条件取交集；不逐文档开查询快照。
+#[allow(dead_code, reason = "D154 读接口，10b 接续")]
+pub(crate) fn entities_for_documents(
+    snap: &Snapshot<'_, '_>,
+    filter: &EntityFilter<'_>,
+    start: &Position,
+    limit: u32,
+) -> ReadResult<Page<EntitySummary>> {
+    if filter.evidence.documents.is_empty() {
+        return Err(ReadError::Usage);
+    }
+    entity_page(snap, filter, start, limit)
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum DetailItem {
+    Evidence(GraphEvidence),
+    Alias(EntityAlias),
+    Member(EntityMember),
+}
+
+/// 证据键由稳定 ID 组成；角色/基础身份在同提及多槽时破同分。
+fn evidence_rows(
+    snap: &Snapshot<'_, '_>,
+    canonical: &str,
+    start: &Position,
+) -> ReadResult<(Vec<(Position, Support)>, bool)> {
+    let mut rows = store::evidence_rows(snap.view, canonical, &start.key)?;
+    let more = rows.len() > MAX_SCAN as usize;
+    rows.truncate(MAX_SCAN as usize);
+    Ok((
+        rows.into_iter()
+            .map(|(basis, s)| {
+                (
+                    Position::new(
+                        0,
+                        vec![s.document.clone(), s.mention.clone(), s.role.clone(), basis],
+                    ),
+                    s,
+                )
+            })
+            .collect(),
+        more,
+    ))
+}
+
+#[allow(dead_code, reason = "D154 读接口，10b 接续")]
+pub(crate) fn evidence_page(
+    snap: &Snapshot<'_, '_>,
+    id: &str,
+    start: &Position,
+    limit: u32,
+) -> ReadResult<Page<GraphEvidence>> {
+    let Some(summary) = endpoint(snap, id)? else {
+        return Ok(Page {
+            items: Vec::new(),
+            next: None,
+        });
+    };
+    let (rows, more) = evidence_rows(snap, &summary.id, start)?;
+    collect_page(
+        rows,
+        limit,
+        |(pos, s)| Ok((pos, s.checked(snap)?)),
+        start,
+        more,
+    )
+}
+
+pub(crate) fn entity_detail(
+    snap: &Snapshot<'_, '_>,
+    id: &str,
+    start: &Position,
+    limit: u32,
+) -> ReadResult<Option<(EntityShow, Option<Position>)>> {
+    let Some(entity) = endpoint(snap, id)? else {
+        return Ok(None);
+    };
+    let canonical = &entity.id;
+    // 详情每页只读一段，段末推进到下一段；空段直接略过。
+    let mut pos = start.clone();
+    let page = loop {
+        let mut page = match pos.segment {
+            0 => {
+                let (rows, more) = evidence_rows(snap, canonical, &pos)?;
+                collect_page(
+                    rows,
+                    limit,
+                    |(key, s)| Ok((key, s.checked(snap)?.map(DetailItem::Evidence))),
+                    &pos,
+                    more,
+                )?
+            }
+            1 => {
+                let mut rows = store::aliases(
+                    snap.view,
+                    canonical,
+                    pos.key.first().map_or("", String::as_str),
+                )?;
+                let more = rows.len() > MAX_SCAN as usize;
+                rows.truncate(MAX_SCAN as usize);
+                collect_page(
+                    rows,
+                    limit,
+                    |mut a| {
+                        let key = Position::new(1, vec![a.id.clone()]);
+                        if let EntityAliasValue::Name {
+                            mention_id,
+                            provenance_id,
+                            ..
+                        } = &mut a.value
+                        {
+                            let Some(loc) = extract::evidence_location(snap.view, mention_id)?
+                            else {
+                                return Ok((key, None));
+                            };
+                            if !snap.document(&loc.document_id)?.exists {
+                                return Ok((key, None));
+                            }
+                            a.retired |= loc.retired;
+                            if let Some(p) = provenance_id.as_ref()
+                                && ingest::search_provenance(snap.view, &loc.document_id, p)?
+                                    .is_none()
+                            {
+                                *provenance_id = None;
+                            }
+                        }
+                        Ok((key, Some(DetailItem::Alias(a))))
+                    },
+                    &pos,
+                    more,
+                )?
+            }
+            2 => {
+                let mut rows = store::members(
+                    snap.view,
+                    canonical,
+                    pos.key.first().map_or("", String::as_str),
+                )?;
+                let more = rows.len() > MAX_SCAN as usize;
+                rows.truncate(MAX_SCAN as usize);
+                collect_page(
+                    rows,
+                    limit,
+                    |b| {
+                        Ok((
+                            Position::new(2, vec![b.id.clone()]),
+                            Some(DetailItem::Member(b)),
+                        ))
+                    },
+                    &pos,
+                    more,
+                )?
+            }
+            _ => return Err(ReadError::Usage),
+        };
+        if page.next.is_some() || pos.segment == 2 {
+            break page;
+        }
+        pos = Position::new(pos.segment + 1, Vec::new());
+        if !page.items.is_empty() {
+            page.next = Some(pos);
+            break page;
+        }
+    };
+    let mut evidence = Vec::new();
+    let mut aliases = Vec::new();
+    let mut members = Vec::new();
+    for item in page.items {
+        match item {
+            DetailItem::Evidence(e) => evidence.push(e),
+            DetailItem::Alias(a) => aliases.push(a),
+            DetailItem::Member(m) => members.push(m),
+        }
+    }
+    Ok(Some((
+        EntityShow {
+            requested_id: (id != canonical).then(|| id.to_owned()),
+            entity,
+            evidence,
+            aliases,
+            members,
+            next_cursor: None,
+            projection: snap.projection(),
+        },
+        page.next,
+    )))
+}
+
+/// 校验来源集合排序并去重，不按枚举声明顺序输出。
+pub(in crate::modules) fn sources(text: &str) -> Result<Vec<Source>, SqlError> {
+    let codes: BTreeSet<String> = serde_json::from_str(text).map_err(|_| SqlError::row_shape(0))?;
+    if codes.is_empty() {
+        return Err(SqlError::row_shape(0));
+    }
+    codes
+        .iter()
+        .map(|code| crate::infra::db::parse_enum(code).ok_or_else(|| SqlError::row_shape(0)))
+        .collect()
+}

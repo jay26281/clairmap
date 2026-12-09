@@ -149,6 +149,15 @@ fn plt_009_every_registered_command_prints_json_that_matches_its_schema() {
         // `--json` 时标准输出恰好是一行信封；带结果的失败（PARTIAL、CHECK_FAILED）也有 data。
         let envelope = run.envelope();
         assert_matches_schema("cli.envelope", &envelope);
+        // 空库的示例 ID 不存在；校验错误信封，不伪造成功详情。
+        if matches!(spec.name, "entity.show" | "relation.show") {
+            assert_eq!(run.code, 3, "{}", spec.name);
+            assert_eq!(envelope["ok"], false);
+            assert_eq!(envelope["error"]["code"], "NOT_FOUND");
+            assert!(envelope.get("data").is_none());
+            checked.push(spec.name);
+            continue;
+        }
         // 解析命令依赖沙箱（ADR-0035 D55、sandbox.md 第 14.3 节）：二进制旁没有 worker 时以 SANDBOX_UNAVAILABLE（7）带结果数据失败，
         // `doc reparse` 在队列没被消费时以 CONFLICT（4）带结果数据失败。其余命令只允许 0 / 10 / 11。
         // 切片 5 第 0 步冻结、命令体仍是占位的命令以 INTERNAL（1）带空结果失败（第一波接入后从这份清单里去掉）。

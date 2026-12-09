@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::error::SqlError;
 use super::migrate::ModuleMigrations;
 use super::sql::{Param, Query};
+use super::tx::Tx;
 
 /// 表的类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +54,9 @@ impl TableClass {
     }
 }
 
+/// 表的迁移初始化：在指定步骤的 DDL 之后、迁移审计之前执行。
+pub(super) type TableInitializer = (u32, fn(&mut Tx<'_>) -> Result<(), SqlError>);
+
 /// 一张已登记的表。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TableSpec {
@@ -60,6 +64,7 @@ pub(crate) struct TableSpec {
     pub(crate) class: TableClass,
     /// 虚拟表（如 FTS5）：其影子表（名称以 `<name>_` 开头）一并视为已登记。
     pub(crate) virtual_table: bool,
+    pub(super) initializer: Option<TableInitializer>,
 }
 
 impl TableSpec {
@@ -69,7 +74,18 @@ impl TableSpec {
             name,
             class,
             virtual_table: false,
+            initializer: None,
         }
+    }
+
+    /// 随表一同冻结的数据初始化；只允许通过模块接口读取别的模块的事实。
+    pub(crate) const fn initialize_at(
+        mut self,
+        version: u32,
+        initialize: fn(&mut Tx<'_>) -> Result<(), SqlError>,
+    ) -> Self {
+        self.initializer = Some((version, initialize));
+        self
     }
 
     /// 虚拟表。
@@ -79,6 +95,7 @@ impl TableSpec {
             name,
             class,
             virtual_table: true,
+            initializer: None,
         }
     }
 }
