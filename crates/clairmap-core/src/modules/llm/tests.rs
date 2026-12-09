@@ -110,6 +110,13 @@ struct FakeServer {
 
 impl FakeServer {
     fn start(handler: impl Fn(&Seen, usize) -> Answer + Send + Sync + 'static) -> Self {
+        Self::start_with_concurrency(false, handler)
+    }
+
+    fn start_with_concurrency(
+        concurrent: bool,
+        handler: impl Fn(&Seen, usize) -> Answer + Send + Sync + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("监听回环端口");
         listener.set_nonblocking(true).expect("非阻塞");
         let addr = listener.local_addr().expect("端口");
@@ -121,15 +128,24 @@ impl FakeServer {
             let stop = Arc::clone(&stop);
             std::thread::spawn(move || {
                 let count = AtomicUsize::new(0);
-                while !stop.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((stream, _)) => {
-                            let index = count.fetch_add(1, Ordering::Relaxed);
-                            serve(stream, &seen, &*handler, index, &stop);
+                std::thread::scope(|scope| {
+                    while !stop.load(Ordering::Relaxed) {
+                        match listener.accept() {
+                            Ok((stream, _)) => {
+                                let index = count.fetch_add(1, Ordering::Relaxed);
+                                if concurrent {
+                                    let (seen, handler, stop) = (&seen, &handler, &stop);
+                                    scope.spawn(move || {
+                                        serve(stream, seen, &**handler, index, stop)
+                                    });
+                                } else {
+                                    serve(stream, &seen, &*handler, index, &stop);
+                                }
+                            }
+                            Err(_) => std::thread::sleep(Duration::from_millis(5)),
                         }
-                        Err(_) => std::thread::sleep(Duration::from_millis(5)),
                     }
-                }
+                });
             })
         };
         Self {
@@ -553,10 +569,7 @@ fn llm_001_llm_003_llm_004_openai_end_to_end_with_grounding_and_audit() {
         request.header("authorization"),
         Some(format!("Bearer {key}"))
     );
-    assert_eq!(
-        request.body["chat_template_kwargs"]["enable_thinking"],
-        false
-    );
+    assert!(request.body.get("chat_template_kwargs").is_none());
     assert_eq!(request.body["response_format"]["type"], "json_schema");
     assert_eq!(request.body["temperature"], 0);
     assert!(request.user().contains(NOTE));
@@ -1041,7 +1054,7 @@ fn llm_006_probes_assign_a_tier_and_audit_every_call() {
     assert_eq!(report.config.tier_source, Some(TierSource::Probe));
     let global = global_events(&engine);
     let probe_calls = calls(&global);
-    assert_eq!(probe_calls.len(), server.seen().len());
+    assert_eq!(probe_calls.len(), 2 * server.seen().len());
     assert!(
         probe_calls
             .iter()
@@ -1082,7 +1095,7 @@ fn llm_006_an_unreachable_service_fails_the_check_and_is_audited() {
     let report: LlmTestReport = serde_json::from_value(reply.data).expect("报告");
     assert_eq!(report.probes.len(), 1);
     assert!(!report.probes[0].passed);
-    assert_eq!(calls(&global_events(&engine)).len(), 1);
+    assert_eq!(calls(&global_events(&engine)).len(), 2);
 }
 
 /// API Key 的保存（LLM-001）：不经命令行参数；要 Key 却没有一次性输入是用法错误；`config-show` 只说有没有；
@@ -1274,4 +1287,199 @@ fn nte_004_short_notes_go_to_the_model_and_the_threshold_is_configurable() {
         "超过阈值的笔记按文件处理：{tasks:?}"
     );
     assert!(!tasks.contains(&LlmTask::NoteExtract));
+}
+
+#[test]
+fn llm_003_transient_retry_and_schema_fallback_each_leave_a_call_record() {
+    let server = FakeServer::start(|request, index| match index {
+        0 => status(503, ""),
+        1 => status(400, ""),
+        _ => {
+            assert!(request.body.get("response_format").is_none());
+            openai_stream(&obedient(request))
+        }
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "retry", &server.base_url(), json!({}));
+    note_with_text(&engine, NOTE);
+    let report: LlmRunReport = ok(&engine, "llm.run", notes_extract());
+    assert_eq!(report.results[0].job.state, "done");
+    assert_eq!(report.results[0].calls, 3);
+    assert_eq!(calls(&project_events(&engine)).len(), 3);
+}
+
+#[test]
+fn llm_006_compound_tier_and_paired_relation_evidence() {
+    let server = FakeServer::start(|request, _| openai_stream(&obedient(request)));
+    let (_env, engine) = env_and_engine();
+    let config = add_config(
+        &engine,
+        "tiered",
+        &server.base_url(),
+        json!({
+            "tier": "2B", "relation_precision_main": 9999, "relation_precision_holdout": 8999,
+        }),
+    );
+    assert_eq!(config.config.tier, Some(2));
+    assert_eq!(
+        config.config.resource_level,
+        Some(clairmap_contracts::llm_cmd::ResourceLevel::B)
+    );
+    assert_eq!(config.config.relations_admitted, Some(false));
+    let doc = note_with_text(&engine, NOTE);
+    let params = |eval| json!({"document": doc, "task": "note_extract", "config": "tiered", "relation_eval": eval});
+    let _: LlmRunReport = ok(&engine, "llm.run", params(false));
+    let _: LlmRunReport = ok(&engine, "llm.run", params(true));
+    assert!(!server.seen()[0].system().contains("relations"));
+    assert!(server.seen()[1].system().contains("relations"));
+    let test: LlmTestReport = ok(
+        &engine,
+        "llm.test",
+        json!({"name": "tiered", "quick": true,
+        "relation_precision_main": 9000, "relation_precision_holdout": 10000}),
+    );
+    assert_eq!(test.config.relations_admitted, Some(true));
+    assert_eq!(test.config.resource_level, config.config.resource_level);
+    assert_eq!(test.config.tier, config.config.tier);
+}
+
+#[test]
+fn llm_009_invalid_chunks_escalate_without_repeating_on_the_high_tier() {
+    let low = FakeServer::start(|_, _| openai_stream("invalid"));
+    let high = FakeServer::start(|request, _| openai_stream(&obedient(request)));
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "lower", &low.base_url(), json!({"tier": 1}));
+    add_config(&engine, "higher", &high.base_url(), json!({"tier": 2}));
+    let doc = note_with_text(&engine, NOTE);
+    let report: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document": doc, "task": "note_extract"}),
+    );
+    assert_eq!(report.results[0].job.state, "done");
+    assert_eq!(low.seen().len(), 2);
+    assert_eq!(high.seen().len(), 1);
+    assert_eq!(calls(&project_events(&engine)).len(), 3);
+}
+
+#[test]
+fn llm_009_budget_leaves_a_job_queued_for_the_next_run() {
+    let server = FakeServer::start(|request, _| openai_stream(&obedient(request)));
+    let (_env, engine) = env_and_engine();
+    add_config(
+        &engine,
+        "budgeted",
+        &server.base_url(),
+        json!({"tier": "2B"}),
+    );
+    let _: LlmTestReport = ok(&engine, "llm.test", json!({"name": "budgeted"}));
+    let sent = server.seen().len();
+    note_with_text(&engine, NOTE);
+    let report: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"all": true, "task": "classify", "budget": "1s"}),
+    );
+    assert!(report.budget_exhausted);
+    assert_eq!(report.remaining, 1);
+    assert_eq!(server.seen().len(), sent);
+    let again: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"all": true, "task": "classify", "budget": "30m"}),
+    );
+    assert_eq!(again.enqueued, 0);
+    assert_eq!(again.results.len(), 1);
+    assert_eq!(again.remaining, 0);
+    let third: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"all": true, "task": "classify", "budget": "30m"}),
+    );
+    assert_eq!(third.enqueued, 0);
+    assert!(third.skipped.iter().any(|skip| skip.code == "already_done"));
+}
+
+#[test]
+fn llm_003_thinking_probe_does_not_confuse_extension_rejection_with_schema() {
+    let server = FakeServer::start(|request, index| match index {
+        0 => status(500, ""),
+        1 => {
+            assert_eq!(
+                request.body["chat_template_kwargs"]["enable_thinking"],
+                false
+            );
+            status(400, "")
+        }
+        _ => {
+            assert_eq!(request.body["think"], false);
+            assert!(request.body.get("chat_template_kwargs").is_none());
+            assert_eq!(request.body["response_format"]["type"], "json_schema");
+            openai_stream(&obedient(request))
+        }
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "dialect", &server.base_url(), json!({}));
+    let report: LlmTestReport = ok(
+        &engine,
+        "llm.test",
+        json!({"name": "dialect", "quick": true}),
+    );
+    assert_eq!(report.structured, Some(StructuredMode::JsonSchema));
+    assert_eq!(report.config.thinking.as_deref(), Some("think"));
+    assert_eq!(calls(&global_events(&engine)).len(), 6);
+}
+
+#[test]
+fn llm_009_consumer_honors_probed_concurrency() {
+    let overlap = Arc::new(AtomicBool::new(false));
+    let arrivals = Arc::new(AtomicUsize::new(0));
+    let server = FakeServer::start_with_concurrency(true, {
+        let (overlap, arrivals) = (Arc::clone(&overlap), Arc::clone(&arrivals));
+        move |request, _| {
+            arrivals.fetch_add(1, Ordering::SeqCst);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while arrivals.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if arrivals.load(Ordering::SeqCst) >= 2 && Instant::now() < deadline {
+                overlap.store(true, Ordering::SeqCst);
+            }
+            openai_stream(&obedient(request))
+        }
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(
+        &engine,
+        "parallel",
+        &server.base_url(),
+        json!({"tier": "2B"}),
+    );
+    let runtime = engine.runtime().expect("状态");
+    let cfg = super::config::find(&runtime.global, Some("parallel")).expect("配置");
+    super::config::record_test(
+        &runtime.global,
+        Via::Cli,
+        &cfg,
+        &super::store::global::TestOutcome {
+            structured: Some(StructuredMode::JsonSchema),
+            prompt_mtps: None,
+            generate_mtps: None,
+            context_tokens: None,
+            tier: None,
+            resource_level: None,
+            thinking: super::protocol::Thinking::Omit,
+            relations_admitted: None,
+            concurrency: Some(2),
+            prefix_cache: None,
+        },
+    )
+    .expect("写入探针结果");
+    note_with_text(&engine, NOTE);
+    note_with_text(&engine, &format!("{NOTE}\n另一个样本。"));
+    let report: LlmRunReport = ok(&engine, "llm.run", json!({"all": true, "task": "classify"}));
+    assert_eq!(report.results.len(), 2);
+    assert!(report.results.iter().all(|r| r.job.state == "done"));
+    assert!(overlap.load(Ordering::SeqCst));
+    assert_eq!(calls(&project_events(&engine)).len(), 2);
 }

@@ -3,14 +3,14 @@
 //! # 入队
 //!
 //! `llm run` 按文档与任务入队：`--document` 指定的文档（这就是“用户指定的文档”，块抽取在 1 档只做这些）、`--notes` 选出的短笔记、
-//! `--all` 本项目全部已解析的文档（块抽取需要 2 档以上，1 档时只做分类与表头映射）。每一项先路由（[`super::route::choose`]），
+//! `--all` 本项目全部已解析的文档（块抽取需要资源级 B/C；旧配置没有资源级时沿用能力档 2 起）。每一项先路由（[`super::route::choose_for_scope`]），
 //! 路由不到的跳过并说明原因（没有模型时什么也不做、不报错）；同一文档同一任务已有排队中的任务、或当前模板版本已经做完的，跳过。
 //! 入队记一条 `llm_queue_change`（`op=enqueue`、`jobs`）。
 //!
 //! # 消费
 //!
-//! 一个项目同时只有一个消费者（互斥的长操作，`llm_queue_change` 的 `op=run`）；拿不到时只入队、不处理。消费者按优先级与入队先后
-//! 一个一个做，**单并发**（一档的终端小模型并发只会更慢）。每个任务：选配置 → 读文档的块 → 分块 → 逐块调用：
+//! 一个项目同时只有一个消费者（互斥的长操作，`llm_queue_change` 的 `op=run`）；拿不到时只入队、不处理。消费者按优先级、价值与入队先后，
+//! 按实测并发路数分组运行（缺省一路）。每个任务：选配置 → 读文档的块 → 分块 → 逐块调用：
 //!
 //! 1. 发出前先在 `llm_call` 登记 `sending`（含发出的用户消息明文：明文只在项目库里）；
 //! 2. 调用（出机闸门在每次连接时复核）；
@@ -39,7 +39,7 @@ use clairmap_contracts::llm_cmd::{
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use super::client::Target;
+use super::client::{self, Target};
 use super::config::{self, LlmError};
 use super::exchange::{self, Answer};
 use super::gate::{self, Purpose};
@@ -309,6 +309,61 @@ fn resolve_document(session: &ProjectSession, document: &str) -> Result<String, 
         .map_err(|error| LlmError::NotFound(error.to_string()))
 }
 
+/// 预算用单一单位，避免同一时长有多套解析规则。
+fn budget_duration(text: &str) -> Result<Duration, LlmError> {
+    let seconds = match text.as_bytes().last() {
+        Some(b's') => Some(1u64),
+        Some(b'm') => Some(60),
+        Some(b'h') => Some(3600),
+        _ => None,
+    }
+    .and_then(|unit| {
+        let count = &text[..text.len() - 1];
+        if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        count.parse::<u64>().ok()?.checked_mul(unit)
+    })
+    .filter(|seconds| *seconds > 0 && *seconds <= 7 * 24 * 3600);
+    seconds.map(Duration::from_secs).ok_or_else(|| {
+        LlmError::Usage("--budget 需要正整数与 s、m 或 h（如 30m，最多 168h）".into())
+    })
+}
+
+fn document_value(view: &Query<'_>, doc: &Document) -> Result<i64, crate::infra::db::SqlError> {
+    let class = store::latest_job_for(view, &doc.id, LlmTask::Classify, None, true)?;
+    let candidates = class
+        .map(|job| store::candidates_of_job(view, &job.job_id))
+        .transpose()?
+        .unwrap_or_default();
+    let category = candidates
+        .iter()
+        .find(|row| {
+            row.kind == "classification" && row.state == "accepted" && row.label == "category"
+        })
+        .map(|row| row.value.as_str());
+    let rank = match category {
+        Some("regulation" | "inventory" | "technical") => 3,
+        Some("log" | "configuration") => 0,
+        _ => 1,
+    };
+    let hits = crate::modules::extract::document_extraction(view, &doc.id)?.map_or(0u64, |d| {
+        d.mentions
+            .into_iter()
+            .fold(0u64, |sum, t| sum.saturating_add(t.count))
+    });
+    let per_thousand = hits.saturating_mul(1000) / doc.chars().max(1) as u64;
+    // 同类资料优先送规则覆盖较薄的块；表格、笔记再作平局判断。
+    Ok(rank * 1000 + 500 - per_thousand.min(500) as i64
+        + if doc.has_table() {
+            10
+        } else if doc.is_note {
+            5
+        } else {
+            0
+        })
+}
+
 /// 入队（见模块说明）。`configs` 是现在的模型配置。
 pub(crate) fn enqueue(
     session: &ProjectSession,
@@ -325,6 +380,19 @@ pub(crate) fn enqueue(
         ));
     }
     let tasks = parse_tasks(params.task.as_deref())?;
+    if (params.relation_eval || params.compact_eval)
+        && (params.document.is_none()
+            || params.config.is_none()
+            || params.enqueue_only
+            || !matches!(
+                tasks.as_deref(),
+                Some([LlmTask::NoteExtract | LlmTask::BlockExtract])
+            ))
+    {
+        return Err(LlmError::Usage(
+            "评测模板只用于指定文档、配置与单一抽取任务的同步评测".into(),
+        ));
+    }
     let explicit_tasks = tasks.is_some();
     let note_max = params.note_max_chars.unwrap_or(NOTE_MAX_CHARS) as usize;
     let mut skipped = Vec::new();
@@ -354,8 +422,8 @@ pub(crate) fn enqueue(
             .map_err(db_error)?
     };
     let priority = priority_value(params.priority.unwrap_or_default());
-    // （文档，任务，估算的输入 token，分块数）
-    let mut planned: Vec<(String, LlmTask, u64, u64)> = Vec::new();
+    // （文档，任务，估算的输入 token，分块数，价值）
+    let mut planned = Vec::new();
     for document_id in documents {
         let Some(document) = session
             .db
@@ -393,6 +461,14 @@ pub(crate) fn enqueue(
                 list
             }
         };
+        let value = if params.all {
+            session
+                .db
+                .read(|view| document_value(view, &document))
+                .map_err(db_error)?
+        } else {
+            0
+        };
         for task in candidates {
             if task == LlmTask::HeaderMap && !document.has_table() {
                 skipped.push(route::skip(
@@ -404,31 +480,22 @@ pub(crate) fn enqueue(
                 ));
                 continue;
             }
-            let config =
-                match route::choose(configs, task, params.config.as_deref(), Some(&document.id)) {
-                    Ok(config) => config,
-                    Err(skip) => {
-                        skipped.push(skip);
-                        continue;
-                    }
-                };
-            // 块抽取：1 档只做用户指定的文档（--document），--all 需要 2 档以上（D111）。
-            if task == LlmTask::BlockExtract
-                && params.all
-                && params.config.is_none()
-                && config.tier.unwrap_or(1) < 2
-            {
-                skipped.push(route::skip(
-                    task,
-                    Some(&document.id),
-                    "needs_tier",
-                    Some(2),
-                    "需要 2 档以上的模型：1 档只对用户指定的文档（--document）做块抽取".into(),
-                ));
-                continue;
-            }
-            let profile = route::profile(config.tier);
-            let template = template::template(task, &profile);
+            let config = match route::choose_for_scope(
+                configs,
+                task,
+                params.config.as_deref(),
+                Some(&document.id),
+                params.all,
+            ) {
+                Ok(config) => config,
+                Err(skip) => {
+                    skipped.push(skip);
+                    continue;
+                }
+            };
+            let mut profile = route::config_profile(config);
+            profile.relations |= params.relation_eval;
+            let template = template::task_template(task, &profile, params.compact_eval);
             let state = session
                 .db
                 .read(|view| {
@@ -449,7 +516,7 @@ pub(crate) fn enqueue(
                 ));
                 continue;
             }
-            if !explicit_tasks
+            if (!explicit_tasks || params.budget.is_some())
                 && state
                     .1
                     .as_ref()
@@ -460,7 +527,7 @@ pub(crate) fn enqueue(
                     Some(&document.id),
                     "already_done",
                     None,
-                    "当前模板版本已经处理过（要重跑请用 --task 指定任务）".into(),
+                    "当前模板版本已经处理过（要重跑请单独用 --task，不带 --budget）".into(),
                 ));
                 continue;
             }
@@ -480,6 +547,7 @@ pub(crate) fn enqueue(
                 task,
                 estimate(&works),
                 works.len() as u64,
+                value,
             ));
         }
     }
@@ -498,7 +566,7 @@ pub(crate) fn enqueue(
                     .count("skipped", skipped.len() as u64),
             ),
         |tx| -> Result<(), LlmError> {
-            for ((document_id, task, tokens, chunks), job_id) in planned.iter().zip(&jobs) {
+            for ((document_id, task, tokens, chunks, value), job_id) in planned.iter().zip(&jobs) {
                 store::insert_job(
                     tx,
                     job_id,
@@ -506,6 +574,14 @@ pub(crate) fn enqueue(
                     document_id,
                     priority,
                     params.config.as_deref(),
+                )?;
+                store::set_work_value(
+                    tx,
+                    job_id,
+                    *value,
+                    params.relation_eval,
+                    params.all,
+                    params.compact_eval,
                 )?;
                 store::estimate_job(
                     tx,
@@ -538,6 +614,7 @@ fn load_document_sql(
 pub(crate) struct Models<'a> {
     pub(crate) global: &'a Db,
     pub(crate) configs: Vec<ConfigRow>,
+    escalation: std::sync::Mutex<()>,
 }
 
 impl<'g> Models<'g> {
@@ -545,6 +622,7 @@ impl<'g> Models<'g> {
     pub(crate) fn load(global: &'g Db) -> Result<Self, LlmError> {
         Ok(Self {
             global,
+            escalation: std::sync::Mutex::new(()),
             configs: global.read(super::store::global::list).map_err(db_error)?,
         })
     }
@@ -560,6 +638,7 @@ pub(crate) struct Progress {
     pub(crate) done: u64,
     pub(crate) total: u64,
     pub(crate) remaining_secs: Option<u64>,
+    pub(crate) warming_up: bool,
 }
 
 /// 一次消费的结果。
@@ -567,14 +646,15 @@ pub(crate) struct Consumed {
     pub(crate) results: Vec<LlmJobResult>,
     /// 另一个进程正在消费本项目的队列（本次没有处理）。
     pub(crate) busy: bool,
+    pub(crate) budget_exhausted: bool,
 }
 
-/// 消费队列直到空、暂停或 `budget` 个任务做完（`None` 不限）。`progress` 在每块完成时回调。
+/// 消费队列直到空、暂停或不再有预算启动下一组（`None` 不限）。`progress` 在每块完成时回调。
 pub(crate) fn consume(
     session: &ProjectSession,
     models: &Models<'_>,
-    budget: Option<usize>,
-    progress: &dyn Fn(Progress),
+    budget: Option<Duration>,
+    progress: &(dyn Fn(Progress) + Sync),
 ) -> Result<Consumed, LlmError> {
     let op = match session.db.begin_op(
         OpSpec::new(AuditAction::LlmQueueChange, session.via)
@@ -587,6 +667,7 @@ pub(crate) fn consume(
             return Ok(Consumed {
                 results: Vec::new(),
                 busy: true,
+                budget_exhausted: false,
             });
         }
         Err(error) => return Err(db_error(error)),
@@ -600,24 +681,77 @@ pub(crate) fn consume(
     let mut results = Vec::new();
     let mut calls = 0u64;
     let mut failed = 0u64;
+    let started = Instant::now();
+    let mut budget_exhausted = false;
     let outcome = (|| -> Result<(), LlmError> {
         loop {
-            if budget.is_some_and(|budget| results.len() >= budget) {
-                return Ok(());
-            }
-            let next = session
+            let (paused, queued) = session
                 .db
                 .read(|view| Ok((store::paused(view)?, store::next_queued(view)?)))
                 .map_err(db_error)?;
-            let (false, Some(job)) = next else {
+            if paused || queued.is_empty() {
                 return Ok(());
-            };
-            let result = process(session, &op, models, &job, progress)?;
-            calls += u64::from(result.calls);
-            if result.job.state == store::FAILED {
-                failed += 1;
             }
-            results.push(result);
+            let first = &queued[0];
+            let model_for = |job: &JobRow| {
+                route::choose_for_scope(
+                    &models.configs,
+                    job.task,
+                    job.pinned_config.as_deref(),
+                    Some(&job.document_id),
+                    job.bulk_scope,
+                )
+                .ok()
+            };
+            let config = model_for(first);
+            let lanes = config.and_then(|config| config.concurrency).unwrap_or(1) as usize;
+            let group: Vec<_> = queued
+                .iter()
+                .take(lanes)
+                .take_while(|job| model_for(job).map(|c| &c.name) == config.map(|c| &c.name))
+                .take_while(|job| {
+                    let Some(budget) = budget else { return true };
+                    let remaining = budget.saturating_sub(started.elapsed());
+                    let eta = config.and_then(|c| {
+                        route::eta_seconds(
+                            c,
+                            job.est_tokens.max(0) as u64,
+                            job.chunks_total.max(1) as u64,
+                        )
+                    });
+                    let allowed = !remaining.is_zero()
+                        && eta.is_none_or(|seconds| Duration::from_secs(seconds) <= remaining);
+                    budget_exhausted |= !allowed;
+                    allowed
+                })
+                .collect();
+            if group.is_empty() {
+                return Ok(());
+            }
+            let batch = std::thread::scope(|scope| {
+                let workers: Vec<_> = group
+                    .into_iter()
+                    .map(|job| {
+                        let op = &op;
+                        scope.spawn(move || process(session, op, models, job, progress))
+                    })
+                    .collect();
+                workers
+                    .into_iter()
+                    .map(|worker| {
+                        worker
+                            .join()
+                            .map_err(|_| LlmError::Unavailable("队列调用异常中断".into()))?
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })?;
+            for result in batch {
+                calls += u64::from(result.calls);
+                if result.job.state == store::FAILED {
+                    failed += 1;
+                }
+                results.push(result);
+            }
         }
     })();
     let detail = AuditDetail::new()
@@ -638,6 +772,7 @@ pub(crate) fn consume(
     Ok(Consumed {
         results,
         busy: false,
+        budget_exhausted,
     })
 }
 
@@ -675,7 +810,7 @@ fn process(
     op: &OpHandle<'_>,
     models: &Models<'_>,
     job: &JobRow,
-    progress: &dyn Fn(Progress),
+    progress: &(dyn Fn(Progress) + Sync),
 ) -> Result<LlmJobResult, LlmError> {
     let fail = |class: &'static str| -> Result<LlmJobResult, LlmError> {
         op.write(|tx| -> Result<(), LlmError> {
@@ -684,11 +819,12 @@ fn process(
         })?;
         job_result(session, &job.job_id, models)
     };
-    let config = match route::choose(
+    let config = match route::choose_for_scope(
         &models.configs,
         job.task,
         job.pinned_config.as_deref(),
         Some(&job.document_id),
+        job.bulk_scope,
     ) {
         Ok(config) => config.clone(),
         Err(skip) => {
@@ -707,12 +843,13 @@ fn process(
     else {
         return fail("not_parsed");
     };
-    let profile = route::profile(config.tier);
-    let template = template::template(job.task, &profile);
+    let mut profile = route::config_profile(&config);
+    profile.relations |= job.relation_eval;
+    let template = template::task_template(job.task, &profile, job.compact_eval);
     let works = plan(job.task, &document, profile);
     let total = works.len() as u64;
-    op.write(|tx| -> Result<(), LlmError> {
-        store::start_job(
+    let started = op.write(|tx| -> Result<bool, LlmError> {
+        let started = store::start_job(
             tx,
             &job.job_id,
             &config.name,
@@ -721,8 +858,11 @@ fn process(
             i64::try_from(total).unwrap_or(i64::MAX),
             i64::try_from(estimate(&works)).unwrap_or(i64::MAX),
         )?;
-        Ok(())
+        Ok(started)
     })?;
+    if !started {
+        return job_result(session, &job.job_id, models);
+    }
     let endpoint = config::endpoint(&config)?;
     let key = models.key(&config)?;
     let target = Target {
@@ -731,6 +871,7 @@ fn process(
         model: &config.model,
         kind: config.kind,
         kind_declared: config.kind_declared,
+        thinking: config.thinking.unwrap_or(protocol::Thinking::Omit),
         api_key: key.as_ref(),
     };
     let mode = config
@@ -742,10 +883,26 @@ fn process(
         last: Cell::new(Instant::now()),
         cancelled: Cell::new(false),
     };
+    // 固定配置明确禁止自动把资料发送给其他模型；自动回退也不能突破更高档的实测并发限制。
+    let higher = job
+        .pinned_config
+        .is_none()
+        .then(|| {
+            models
+                .configs
+                .iter()
+                .filter(|candidate| {
+                    candidate.kind != clairmap_contracts::llm_cmd::LlmKind::Online
+                        && candidate.tier > config.tier
+                })
+                .min_by_key(|candidate| (candidate.tier, !candidate.is_default, &candidate.name))
+        })
+        .flatten();
     let mut end: Option<(&'static str, Option<&'static str>)> = None;
     // 输出两次都不合规而放弃的块数：全部块都放弃时任务算失败（否则用户只看到“完成、0 个候选”）。
     let mut gave_up: u64 = 0;
     for (index, work) in works.iter().enumerate() {
+        let mut advanced_in_call = false;
         // 暂停与取消在块与块之间生效。
         let (paused, current) = session
             .db
@@ -764,14 +921,98 @@ fn process(
             return job_result(session, &job.job_id, models);
         }
         let mut attempt = 1;
+        let mut invalid_count = 0;
+        let mut mode = mode;
+        let mut retries = client::RETRY_DELAYS.into_iter();
         loop {
             let outcome = call_chunk(
                 session, op, &config, &target, mode, &template, job, index, attempt, work, &watch,
             )?;
             match outcome {
-                ChunkOutcome::Done => break,
-                ChunkOutcome::Invalid if attempt < 2 => attempt += 1,
+                ChunkOutcome::Done => {
+                    advanced_in_call = true;
+                    break;
+                }
+                ChunkOutcome::RejectedMode => {
+                    mode = StructuredMode::StrictParse;
+                    attempt += 1;
+                }
+                ChunkOutcome::Invalid if invalid_count == 0 => {
+                    invalid_count += 1;
+                    attempt += 1;
+                }
+                ChunkOutcome::Fatal("transient") => {
+                    if index == 0 && attempt == 1 {
+                        progress(Progress {
+                            done: 0,
+                            total,
+                            remaining_secs: None,
+                            warming_up: true,
+                        });
+                    }
+                    if let Some(delay) = retries.next() {
+                        if client::wait_retry(delay, &|| watch.check()) {
+                            attempt += 1;
+                            continue;
+                        }
+                        end = Some((store::CANCELLED, None));
+                    } else {
+                        end = Some((store::FAILED, Some("transient")));
+                    }
+                    break;
+                }
                 ChunkOutcome::Invalid => {
+                    if let Some(higher) = higher {
+                        let guard = models
+                            .escalation
+                            .lock()
+                            .map_err(|_| LlmError::Unavailable("升档调用已中断".into()))?;
+                        if watch.check() {
+                            end = Some((store::CANCELLED, None));
+                            break;
+                        }
+                        let endpoint = config::endpoint(higher)?;
+                        let key = models.key(higher)?;
+                        let target = Target {
+                            protocol: higher.protocol,
+                            endpoint: &endpoint,
+                            model: &higher.model,
+                            kind: higher.kind,
+                            kind_declared: higher.kind_declared,
+                            thinking: higher.thinking.unwrap_or(protocol::Thinking::Omit),
+                            api_key: key.as_ref(),
+                        };
+                        let higher_template =
+                            super::template::template(job.task, &route::config_profile(higher));
+                        let mode = higher
+                            .structured
+                            .unwrap_or_else(|| protocol::preferred_mode(higher.protocol));
+                        let outcome = call_chunk(
+                            session,
+                            op,
+                            higher,
+                            &target,
+                            mode,
+                            &higher_template,
+                            job,
+                            index,
+                            attempt + 1,
+                            work,
+                            &watch,
+                        )?;
+                        drop(guard);
+                        match outcome {
+                            ChunkOutcome::Done => {
+                                advanced_in_call = true;
+                                break;
+                            }
+                            ChunkOutcome::Fatal("cancelled") => {
+                                end = Some((store::CANCELLED, None));
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
                     gave_up += 1;
                     break;
                 }
@@ -791,14 +1032,16 @@ fn process(
         if end.is_some() {
             break;
         }
-        op.write(|tx| -> Result<(), LlmError> {
-            store::advance_job(
-                tx,
-                &job.job_id,
-                i64::try_from(index + 1).unwrap_or(i64::MAX),
-            )?;
-            Ok(())
-        })?;
+        if !advanced_in_call {
+            op.write(|tx| -> Result<(), LlmError> {
+                store::advance_job(
+                    tx,
+                    &job.job_id,
+                    i64::try_from(index + 1).unwrap_or(i64::MAX),
+                )?;
+                Ok(())
+            })?;
+        }
         let done = index as u64 + 1;
         let remaining = total - done;
         let tokens = estimate(&works[index + 1..]);
@@ -806,6 +1049,7 @@ fn process(
             done,
             total,
             remaining_secs: route::eta_seconds(&config, tokens, remaining),
+            warming_up: false,
         });
     }
     let (state, class) = end.unwrap_or(if total > 0 && gave_up == total {
@@ -828,6 +1072,7 @@ fn process(
 enum ChunkOutcome {
     Done,
     Invalid,
+    RejectedMode,
     Fatal(&'static str),
 }
 
@@ -848,12 +1093,8 @@ fn call_chunk(
 ) -> Result<ChunkOutcome, LlmError> {
     let call_id = uuid_v7().map_err(|error| LlmError::Db(error.to_string()))?;
     let version = template.version();
-    let profile = route::profile(config.tier);
-    let params = protocol::params_summary(
-        mode,
-        profile.max_tokens,
-        protocol::sends_thinking_off(config.kind),
-    );
+    let profile = route::config_profile(config);
+    let params = protocol::params_summary(mode, profile.max_tokens, target.thinking);
     let mut hasher = Sha256::new();
     hasher.update(template.system.as_bytes());
     hasher.update([0]);
@@ -902,7 +1143,8 @@ fn call_chunk(
             status,
         )
         .id("job_id", &job.job_id)
-        .count("chunk", index as u64);
+        .count("chunk", index as u64)
+        .count("attempt", attempt as u64);
         if let Some(tokens) = tokens.0 {
             detail = detail.count("prompt_tokens", tokens);
         }
@@ -959,6 +1201,9 @@ fn call_chunk(
                 session
                     .db
                     .write_recording_failure(spec(status, address, (None, None)), finish)?;
+            }
+            if mode != StructuredMode::StrictParse && exchange::rejected_mode(error) {
+                return Ok(ChunkOutcome::RejectedMode);
             }
             Ok(ChunkOutcome::Fatal(if error.is_cancelled() {
                 "cancelled"
@@ -1029,10 +1274,7 @@ fn call_chunk(
                     template: version.clone(),
                 });
             }
-            let accepted = rows.iter().filter(|row| row.state == "accepted").count() as u64;
-            let rejected = rows.len() as u64 - accepted;
             let spec = spec(status, Some(address), tokens);
-            let detail_extra = (accepted, rejected);
             session.db.write(spec, |tx| -> Result<(), LlmError> {
                 store::finish_call(
                     tx,
@@ -1050,7 +1292,13 @@ fn call_chunk(
                 for row in &rows {
                     store::insert_candidate(tx, row)?;
                 }
-                let _ = detail_extra;
+                if value.is_some() {
+                    store::advance_job(
+                        tx,
+                        &job.job_id,
+                        i64::try_from(index + 1).unwrap_or(i64::MAX),
+                    )?;
+                }
                 Ok(())
             })?;
             Ok(if value.is_some() {
@@ -1116,7 +1364,7 @@ pub(crate) fn job_view(job: &JobRow, configs: &[ConfigRow]) -> LlmJobView {
         .clone()
         .or_else(|| job.pinned_config.clone())
         .or_else(|| {
-            route::choose(configs, job.task, None, None)
+            route::choose_for_scope(configs, job.task, None, None, job.bulk_scope)
                 .ok()
                 .map(|config| config.name.clone())
         })
@@ -1155,12 +1403,12 @@ fn job_result(
     job_id: &str,
     models: &Models<'_>,
 ) -> Result<LlmJobResult, LlmError> {
-    let (job, rows, calls, previous) = session
+    let (job, rows, (calls, output_tokens), previous) = session
         .db
         .read(|view| {
             let job = store::job(view, job_id)?.ok_or(crate::infra::db::SqlError::row_shape(0))?;
             let rows = store::candidates_of_job(view, job_id)?;
-            let calls = store::count_calls(view, job_id)?;
+            let calls = store::call_totals(view, job_id)?;
             let previous = if job.state == store::DONE {
                 match store::latest_job_for(view, &job.document_id, job.task, Some(job_id), true)? {
                     Some(previous) => {
@@ -1200,6 +1448,7 @@ fn job_result(
         accepted: u32::try_from(accepted).unwrap_or(u32::MAX),
         rejected: u32::try_from(rows.len() - accepted).unwrap_or(u32::MAX),
         calls: u32::try_from(calls).unwrap_or(u32::MAX),
+        output_tokens,
         candidates: rows.into_iter().map(candidate_view).collect(),
         comparison,
     })
@@ -1214,16 +1463,24 @@ pub(crate) fn run(
     session: &ProjectSession,
     models: &Models<'_>,
     params: &LlmRunParams,
-    progress: &dyn Fn(Progress),
+    progress: &(dyn Fn(Progress) + Sync),
 ) -> Result<LlmRunReport, LlmError> {
+    let budget = params.budget.as_deref().map(budget_duration).transpose()?;
+    if budget.is_some() && (!params.all || params.enqueue_only) {
+        return Err(LlmError::Usage(
+            "--budget 只与 --all 一起消费队列，不能与 --enqueue-only 同用".into(),
+        ));
+    }
     let enqueued = enqueue(session, &models.configs, params)?;
     let paused = session.db.read(store::paused).map_err(db_error)?;
     let mut results = Vec::new();
     let mut busy = false;
+    let mut budget_exhausted = false;
     if !params.enqueue_only && !paused && !models.configs.is_empty() {
-        let consumed = consume(session, models, None, progress)?;
+        let consumed = consume(session, models, budget, progress)?;
         results = consumed.results;
         busy = consumed.busy;
+        budget_exhausted = consumed.budget_exhausted;
     }
     let report = queue_report(session, models, false, 0)?;
     Ok(LlmRunReport {
@@ -1234,6 +1491,7 @@ pub(crate) fn run(
         remaining: u32::try_from(report.jobs.len()).unwrap_or(u32::MAX),
         eta_seconds: report.eta_seconds,
         busy,
+        budget_exhausted,
     })
 }
 
@@ -1355,7 +1613,7 @@ pub(crate) fn cancel(
 pub(crate) fn resume(
     session: &ProjectSession,
     models: &Models<'_>,
-    progress: &dyn Fn(Progress),
+    progress: &(dyn Fn(Progress) + Sync),
 ) -> Result<LlmQueueReport, LlmError> {
     let changed = set_paused(session, false)?;
     if !models.configs.is_empty() {

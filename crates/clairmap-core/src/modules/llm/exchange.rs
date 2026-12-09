@@ -1,6 +1,6 @@
 //! 一次“问—答—校验”：按模板调用模型，取出 JSON，按 Schema 在本地校验（LLM-003）。`llm test` 的探测与任务队列共用。
 //!
-//! 结构化方式不被服务端接受（4xx）时退回 `strict_parse` 再试一次；输出不是合规的 JSON 时由调用方决定是否重试（队列重试一次）。
+//! 每次只发一个请求；回退或重试由调用方单独记审计后发起。
 
 use clairmap_contracts::llm_cmd::StructuredMode;
 use serde_json::Value;
@@ -25,7 +25,7 @@ pub(crate) struct Answer {
 }
 
 /// 服务端是否拒绝了请求的结构化方式（OpenAI 的 `response_format`、Anthropic 的工具）。
-fn rejected_mode(error: CallError) -> bool {
+pub(crate) fn rejected_mode(error: CallError) -> bool {
     matches!(
         error,
         CallError::Http {
@@ -40,7 +40,7 @@ fn idle_for(user_chars: usize) -> std::time::Duration {
     std::time::Duration::from_secs(60 + (user_chars as u64) / 20)
 }
 
-/// 问一次。`mode` 是首选的结构化方式；被服务端拒绝时退回 `strict_parse`。
+/// 问一次，使用指定的结构化方式。
 pub(crate) fn ask(
     target: &Target<'_>,
     purpose: Purpose,
@@ -50,8 +50,18 @@ pub(crate) fn ask(
     profile: Profile,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Answer, CallError> {
+    let strict_prompt;
+    let system = if mode == StructuredMode::StrictParse {
+        strict_prompt = format!(
+            "{}\n输出必须是符合下面 JSON Schema 的一个 JSON 对象，不要输出任何其他文字：\n{}",
+            template.system, template.schema
+        );
+        &strict_prompt
+    } else {
+        &template.system
+    };
     let prompt = Prompt {
-        system: &template.system,
+        system,
         user,
         schema: &template.schema,
         schema_name: template.schema_name,
@@ -59,33 +69,7 @@ pub(crate) fn ask(
     };
     let idle = idle_for(user.chars().count());
     let limits = client::limits(idle, idle * 4 + std::time::Duration::from_secs(300));
-    let strict_prompt;
-    let (called, mode) = match client::call(target, purpose, mode, &prompt, &limits, cancel) {
-        Ok(called) => (called, mode),
-        Err(error) if mode != StructuredMode::StrictParse && rejected_mode(error) => {
-            // 退回：在系统提示末尾附上 Schema，要求只输出 JSON。
-            strict_prompt = format!(
-                "{}\n输出必须是符合下面 JSON Schema 的一个 JSON 对象，不要输出任何其他文字：\n{}",
-                template.system, template.schema
-            );
-            let fallback = Prompt {
-                system: &strict_prompt,
-                ..prompt
-            };
-            (
-                client::call(
-                    target,
-                    purpose,
-                    StructuredMode::StrictParse,
-                    &fallback,
-                    &limits,
-                    cancel,
-                )?,
-                StructuredMode::StrictParse,
-            )
-        }
-        Err(error) => return Err(error),
-    };
+    let called = client::call(target, purpose, mode, &prompt, &limits, cancel)?;
     let (value, invalid) = check(template, &called);
     Ok(Answer {
         called,
@@ -100,14 +84,20 @@ fn check(template: &Template, called: &Called) -> (Option<Value>, Option<&'stati
     if called.completion.truncated {
         return (None, Some("output_truncated"));
     }
-    let Some(value) = protocol::parse_output(&called.completion.text) else {
+    let Some(mut value) = protocol::parse_output(&called.completion.text) else {
         return (None, Some("invalid_json"));
     };
+    let compact = template.schema_name == "extract_compact";
     let options = Validation {
-        item_level_enum: ITEM_LEVEL_ENUMS,
+        item_level_enum: if compact { &["t"] } else { ITEM_LEVEL_ENUMS },
     };
     match schema::validate(&template.schema, &value, options) {
-        Ok(()) => (Some(value), None),
+        Ok(()) => {
+            if compact {
+                super::template::expand_compact(&mut value);
+            }
+            (Some(value), None)
+        }
         Err(_) => (None, Some("schema_mismatch")),
     }
 }
