@@ -24,6 +24,8 @@
 | 长尾格式 | 插件协议（stdio JSON-RPC），任意语言实现 |
 | JSON Schema | 以 Rust 类型为源（schemars）生成 |
 
+> 检索分词由 [ADR-0044 D140](0044-full-text-search.md) 修订：保留 SQLCipher 与 FTS5，改用字符位置短语，不引入 jieba-rs。
+
 ## 后果
 
 - 单文件分发；解析代码本身内存安全，与沙箱叠加形成两层防线。

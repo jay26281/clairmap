@@ -316,7 +316,7 @@ HKDF-SHA256（RFC 5869）：`ikm` = 父密钥（32 字节随机数，已是均�
 - 打开序列固定（细节见 storage.md 第 2 节与 ADR-0029 第 3 条）：`cipher_memory_security = ON`（读回 1，锁页并在释放前清零；不为导入吞吐关闭，D35、ADR-0029 的补充）→ `PRAGMA key = "x'…'"`（十六进制文本用后清零，不进日志与错误）→ `PRAGMA temp_store = MEMORY`（读回 2，临时表与排序不落盘）→ `recursive_triggers = ON`（读回 1，审计表的只追加依赖它）→ 读 `sqlite_master` 验证密钥 → 引擎检查（SQLite ≥ 3.37、`cipher_version` 非空、`DEFENSIVE`）→ WAL（读回 `wal`）、`journal_size_limit`、`synchronous = FULL`、global.db 的 `secure_delete` → 装上授权回调。任何一步失败都拒绝打开。
 - 密钥错与文件损坏对 SQLCipher 是同一个结果（`NOTADB`），统一报完整性错误、不区分；数据库被占用与磁盘、权限问题是另外的错误类别，不建议用户换密钥或恢复备份（storage.md 第 2 节）。
 - 库关闭时检查点并截断 WAL；删除敏感数据后用 `Db::checkpoint_truncate` 清掉 WAL 里的旧帧，否则已删除的页（如项目名称）还留在 `-wal` 的旧帧里（`secure_delete` 不处理 WAL 历史）。
-- 全文索引（FTS5 + jieba 预分词）位于加密库内（SCH-001）。
+- 全文索引（FTS5 字符位置短语，ADR-0044 D140/D143）位于各项目加密库内（SCH-001）；显式跨项目检索逐库用本项目密钥读取，不建立合并索引（PRJ-010）。
 
 ## 8. 明文与内存（SEC-006、SEC-007、SEC-008）
 
