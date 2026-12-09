@@ -828,6 +828,27 @@ fn check_global_seed_prj_v3(upgraded: &Upgraded) {
 
 fn check_slice_1b(upgraded: &Upgraded) {
     check_global_seed_prj_v3(upgraded);
+    // 空旧库升级：在迁移时持久化已发布的空图，不由读取命令补写。
+    assert_graph_initial_state(upgraded, "current", 1);
+    assert_eq!(
+        upgraded
+            .session
+            .db
+            .read(crate::modules::graph::projection_status)
+            .unwrap()
+            .state,
+        clairmap_contracts::entity::ProjectionState::Current,
+    );
+    let engine = upgraded.env.engine();
+    let error = engine
+        .run_command(
+            "entity.show",
+            serde_json::json!({
+                "project": upgraded.project_id, "id": "ent_0123456789abcdef0123456789abcdef"
+            }),
+        )
+        .expect_err("空图没有这个实体");
+    assert_eq!(error.code, clairmap_contracts::cli::ErrorCode::NotFound);
     // 新加入的模块的表都是空的，升级后的库立即可写（新表带五列元数据，HLC 与客户端 ID 由写入口提供）。
     let session = &upgraded.session;
     let batches = ingest::batch_list(
@@ -2030,6 +2051,16 @@ fn check_slice_9b(upgraded: &Upgraded) {
     check_unbuilt_graph(upgraded);
 }
 
+fn assert_graph_initial_state(upgraded: &Upgraded, phase: &str, scan_complete: i64) {
+    let state = upgraded.session.db.read(|view| {
+        view.query_row("SELECT phase, generation, scan_complete, target_documents, published_documents, pending_documents \
+                        FROM grf_projection_state WHERE key = 'project'", &[], |r| {
+            Ok((r.get_text(0)?, r.get_i64(1)?, r.get_i64(2)?, r.get_i64(3)?, r.get_i64(4)?, r.get_i64(5)?))
+        })
+    }).expect("初始项目图状态");
+    assert_eq!(state, (phase.to_owned(), 0, scan_complete, 0, 0, 0));
+}
+
 fn check_unbuilt_graph(upgraded: &Upgraded) {
     use clairmap_contracts::entity::ProjectionState;
 
@@ -2053,7 +2084,7 @@ fn check_unbuilt_graph(upgraded: &Upgraded) {
     assert_eq!(retired.mention.document_id, NOTE_DOC);
     assert_eq!(retired.evidence.len(), 1);
 
-    // 公开进度区分未回填与空图；逐表核对迁移和读取都没有填充投影或决定。
+    // 项目状态行之外，迁移与读取都不写图谱或决定。
     db.read(|view| {
         for table in [
             "ers_decision",
@@ -2064,7 +2095,6 @@ fn check_unbuilt_graph(upgraded: &Upgraded) {
             "grf_relation",
             "grf_relation_evidence",
             "grf_doc_projection",
-            "grf_projection_state",
         ] {
             let count = view.query_i64(&format!("SELECT count(*) FROM {table}"), &[])?;
             assert_eq!(count, 0, "{table} 不应在升级时填充");
@@ -2081,6 +2111,17 @@ fn nfr_006_upgrade_from_slice_10a_installs_empty_entity_and_graph_tables() {
         "slice_10a",
         Some(|upgraded| {
             check_unbuilt_graph(upgraded);
+            assert_graph_initial_state(upgraded, "backfill_required", 0);
+            let engine = upgraded.env.engine();
+            let error = engine
+                .run_command(
+                    "entity.show",
+                    serde_json::json!({
+                        "project": upgraded.project_id, "id": "ent_0123456789abcdef0123456789abcdef"
+                    }),
+                )
+                .expect_err("尚未回填，不能判断实体是否存在");
+            assert_eq!(error.code, clairmap_contracts::cli::ErrorCode::Conflict);
             let db = &upgraded.session.db;
             let backup = backups(&upgraded.session.dir, "project.db");
             assert_eq!(backup.len(), 1);

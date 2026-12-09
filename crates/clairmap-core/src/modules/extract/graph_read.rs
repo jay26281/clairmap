@@ -77,3 +77,8 @@ pub(crate) fn complete_graph_input(
         .filter(|t| t.state == TaskState::Done && t.task_id == state.task_id)
         .map(|_| (state.task_id, state.ruleset_fp)))
 }
+
+/// 有没有提及事实（含退役事实）。只查是否存在，不读载荷或扫描全表。
+pub(crate) fn has_mentions(view: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(view.query_i64("SELECT EXISTS(SELECT 1 FROM ext_mention)", &[])? != 0)
+}

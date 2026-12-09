@@ -20,7 +20,7 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
         TableSpec::table("grf_relation", TableClass::D),
         TableSpec::table("grf_relation_evidence", TableClass::D),
         TableSpec::table("grf_doc_projection", TableClass::L),
-        TableSpec::table("grf_projection_state", TableClass::L),
+        TableSpec::table("grf_projection_state", TableClass::L).initialize_at(1, store::initialize),
     ],
     steps: &[Migration {
         version: 1,

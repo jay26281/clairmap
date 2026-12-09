@@ -37,7 +37,9 @@ fn arc_005_project_database_schema_passes_the_structure_lint_with_every_module()
     let keys: Vec<&str> = modules.iter().map(|module| module.module).collect();
     assert_eq!(
         keys,
-        ["aud", "job", "ing", "nte", "prs", "ext", "llm", "sch"]
+        [
+            "aud", "job", "ing", "nte", "prs", "ext", "llm", "sch", "ers", "grf"
+        ]
     );
 }
 

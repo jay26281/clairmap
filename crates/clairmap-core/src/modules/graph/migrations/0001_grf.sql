@@ -1,5 +1,5 @@
 -- 有证关系与投影进度（project.db，ADR-0045 D152/D154/D155）。
--- 关系与证据是 D 类；投影进度是 L 类。迁移只建表，不扫描旧提及；没有项目状态行表示尚未建立覆盖。
+-- 关系与证据是 D 类；投影进度是 L 类。迁移不扫描提及载荷。项目状态由同一步的 initialize_at 初始化。
 
 -- 基础端点保留身份；当前规范端点可以为空。端点变化不重发关系 ID，隐藏或退役不清证据。
 -- 属性是经本体校验的有序属性对数组，身份属性与普通属性分开；来源是契约代码集合。
@@ -69,7 +69,7 @@ CREATE TABLE grf_doc_projection (
 CREATE INDEX grf_doc_projection_state ON grf_doc_projection (state, document_id);
 
 -- 项目级回填覆盖与水位。phase 取 current、backfill_required 或 pending；reason 为固定原因码。
--- 缺行（包括尚未发布的新空库）报告 backfill_required；读取不初始化或启动回填。
+-- 初始代次为 0：无提及为 current 且扫描完成；有提及为 backfill_required。读取不初始化或启动回填。
 -- generation 是供读游标和写入复核的项目图代次，不是某个文档的解析代次。
 -- target_input 记录本轮回填目标（如规则配置），policy_revision 记录仲裁策略版本；
 -- scan_after_document_id 是已扫描并登记到的稳定文档 ID，scan_complete 表示目标登记已扫到末尾。

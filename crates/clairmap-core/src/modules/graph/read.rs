@@ -13,7 +13,7 @@ use crate::modules::resolve::{
 };
 use crate::modules::{extract, parse};
 
-/// 本机发布覆盖（缺行表示尚需回填）；实体和关系查询另核对所用证据的实时权威状态。
+/// 本机发布覆盖（初始空图的发布代次为 0）；实体和关系查询另核对所用证据的实时权威状态。
 #[allow(dead_code, reason = "D154 读接口，由升级测试及 10b 消费")]
 pub(crate) fn projection_status(view: &Query<'_>) -> Result<ProjectionStatus, SqlError> {
     store::coverage(view).map(|(_, status)| status)

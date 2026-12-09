@@ -4,7 +4,8 @@ use clairmap_contracts::entity::{ProjectionState, ProjectionStatus};
 use clairmap_contracts::ontology::{AttributePair, RelationType, Source, Status};
 use serde::de::DeserializeOwned;
 
-use crate::infra::db::{Param, Query, Row, SqlError, parse_enum};
+use crate::infra::db::{Param, Query, Row, SqlError, Tx, parse_enum};
+use crate::modules::extract;
 use crate::modules::resolve::{MAX_SCAN, MAX_SUPPORTS, Support, full_id, sources, valid_role};
 
 pub(super) struct Edge {
@@ -125,14 +126,39 @@ pub(super) fn evidence_page(
         &[id.into(), key(0).into(), key(1).into(), key(2).into(), (MAX_SCAN + 1).into()], support)
 }
 
+/// 随 grf@1 同事务初始化。只探测提及是否存在，不读取任何提及载荷。
+pub(super) fn initialize(tx: &mut Tx<'_>) -> Result<(), SqlError> {
+    let has_mentions = extract::has_mentions(&tx.query_view())?;
+    let phase = if has_mentions {
+        "backfill_required"
+    } else {
+        "current"
+    };
+    tx.execute(
+        "INSERT INTO grf_projection_state (key, phase, scan_complete) VALUES ('project', ?1, ?2)",
+        &[phase.into(), (!has_mentions).into()],
+    )?;
+    Ok(())
+}
+
 pub(super) fn coverage(view: &Query<'_>) -> Result<(u64, ProjectionStatus), SqlError> {
-    Ok(view.query_opt("SELECT generation, phase, reason, pending_documents FROM grf_projection_state WHERE key = 'project'", &[], |r| Ok((
-        u64::try_from(r.get_i64(0)?).map_err(|_| SqlError::row_shape(0))?, ProjectionStatus {
+    let (generation, mut status) = view.query_row(
+        "SELECT generation, phase, reason, pending_documents FROM grf_projection_state WHERE key = 'project'",
+        &[],
+        |r| Ok((u64::try_from(r.get_i64(0)?).map_err(|_| SqlError::row_shape(0))?, ProjectionStatus {
             state: code(r, 1)?,
             reason: r.get_opt_text(2)?.map(|text| parse_enum(&text).ok_or_else(|| SqlError::row_shape(2))).transpose()?,
             pending: Some(u64::try_from(r.get_i64(3)?).map_err(|_| SqlError::row_shape(3))?),
-        },
-    )))?.unwrap_or((0, ProjectionStatus { state: ProjectionState::BackfillRequired, reason: None, pending: None })))
+        })),
+    )?;
+    // 只读接口阶段：空图（代次 0）之后首次抽取可能还未接失效回调，不能继续声称完整。
+    if status.state == ProjectionState::Current && generation == 0 && extract::has_mentions(view)? {
+        status.state = ProjectionState::BackfillRequired;
+    }
+    if status.state == ProjectionState::BackfillRequired {
+        status.pending = None;
+    }
+    Ok((generation, status))
 }
 
 pub(super) fn published_input(

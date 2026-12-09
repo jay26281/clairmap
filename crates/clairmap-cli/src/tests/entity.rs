@@ -7,7 +7,7 @@ use super::*;
 const ENTITY_ID: &str = "ent_0123456789abcdef0123456789abcdef";
 
 #[test]
-fn arc_006_arc_007_entity_reads_report_that_the_graph_requires_backfill() {
+fn arc_006_arc_007_entity_reads_report_empty_current_graph() {
     let temp = TempDir::new("entity-cli");
     let project = create_project(&temp, "实体接口测试公司", "实体接口");
     let listed = plain(
@@ -28,14 +28,14 @@ fn arc_006_arc_007_entity_reads_report_that_the_graph_requires_backfill() {
     assert!(data.get("masked").is_none());
     let page: EntityList = serde_json::from_value(data).expect("实体列表契约");
     assert!(page.items.is_empty() && page.next_cursor.is_none());
-    assert_eq!(page.projection.state, ProjectionState::BackfillRequired);
+    assert_eq!(page.projection.state, ProjectionState::Current);
 
     let text = plain(
         &temp,
         &["clairmap", "entity", "list", "--project", &project],
     );
     assert_eq!(text.code, 0, "{}", text.stderr);
-    assert!(text.stdout.contains("图谱投影：待回填"));
+    assert!(text.stdout.contains("图谱投影：最新"));
     assert!(text.stdout.contains("本页列出 0 个实体"));
 
     let detail = plain(
@@ -50,8 +50,8 @@ fn arc_006_arc_007_entity_reads_report_that_the_graph_requires_backfill() {
             "--json",
         ],
     );
-    assert_eq!(detail.code, 4);
-    assert_eq!(json_of(&detail)["error"]["code"], "CONFLICT");
+    assert_eq!(detail.code, 3);
+    assert_eq!(json_of(&detail)["error"]["code"], "NOT_FOUND");
 }
 
 #[test]

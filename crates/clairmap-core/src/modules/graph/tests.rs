@@ -109,6 +109,13 @@ fn fixture() -> Fixture {
     let extracted = ok(&engine, "extract.run", json!({}));
     assert_eq!(extracted["done"], 1);
     assert_eq!(extracted["truncated"], 0);
+    let unbuilt = ok(&engine, "entity.list", json!({}));
+    assert_eq!(unbuilt["projection"]["state"], "backfill_required");
+    assert!(
+        engine
+            .run_command("relation.show", json!({"id":EDGE}))
+            .is_err_and(|e| e.code == clairmap_contracts::cli::ErrorCode::Conflict)
+    );
     let ids = ids_of(&p.session);
     let ip = ids.entity_id(EntityType::Ip, 1, "198.51.100.42").unwrap();
     let service = ids
@@ -148,7 +155,7 @@ fn fixture() -> Fixture {
         let ip_loc = extract::evidence_location(&v, &mention_ip)?.expect("IP 准确证据");
         let svc_loc = extract::evidence_location(&v, &mention_service)?.expect("服务准确证据");
         assert!(published_fp == fp);
-        tx.execute("INSERT INTO grf_projection_state(key,phase,generation,scan_complete) VALUES ('project','current',1,1)", &[])?;
+        tx.execute("UPDATE grf_projection_state SET phase='current', generation=1, scan_complete=1 WHERE key='project'", &[])?;
         tx.execute("INSERT INTO grf_doc_projection(document_id,published_input,state,published_generation,published_ruleset,published_extract_task) VALUES (?1,'{}','current',1,?2,?3)", &[(&doc).into(), (&fp).into(), (&task).into()])?;
         let hlc = tx.hlc_packed();
         let client = tx.client_id().to_owned();

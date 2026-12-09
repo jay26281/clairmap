@@ -8,7 +8,7 @@ use super::*;
 const RELATION_ID: &str = "rel_0123456789abcdef0123456789abcdef";
 
 #[test]
-fn arc_006_arc_007_relation_reads_report_that_the_graph_requires_backfill() {
+fn arc_006_arc_007_relation_reads_report_empty_current_graph() {
     let temp = TempDir::new("relation-cli");
     let project = create_project(&temp, "关系接口测试公司", "关系接口");
     let used = plain(&temp, &["clairmap", "project", "use", &project]);
@@ -29,19 +29,19 @@ fn arc_006_arc_007_relation_reads_report_that_the_graph_requires_backfill() {
     assert!(data.get("masked").is_none());
     let page: RelationList = serde_json::from_value(data).expect("关系列表契约");
     assert!(page.items.is_empty() && page.next_cursor.is_none());
-    assert_eq!(page.projection.state, ProjectionState::BackfillRequired);
+    assert_eq!(page.projection.state, ProjectionState::Current);
 
     let text = plain(&temp, &["clairmap", "relation", "list"]);
     assert_eq!(text.code, 0, "{}", text.stderr);
-    assert!(text.stdout.contains("图谱投影：待回填"));
+    assert!(text.stdout.contains("图谱投影：最新"));
     assert!(text.stdout.contains("本页列出 0 条关系"));
 
     let detail = plain(
         &temp,
         &["clairmap", "relation", "show", RELATION_ID, "--json"],
     );
-    assert_eq!(detail.code, 4);
-    assert_eq!(json_of(&detail)["error"]["code"], "CONFLICT");
+    assert_eq!(detail.code, 3);
+    assert_eq!(json_of(&detail)["error"]["code"], "NOT_FOUND");
 }
 
 #[test]
