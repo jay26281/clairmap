@@ -58,6 +58,9 @@ pub struct Engine {
     /// 适配层交给 `password add` 的一次性口令（[`Engine::with_password_input`]）：命令体取一次即清，`Zeroizing` 释放时清零。
     /// 口令不经命令行参数与参数 JSON（红线 8、LLM-001），只经这里在内存里交给核心。
     password_input: Mutex<Option<Zeroizing<String>>>,
+    /// 带口令的调用（[`Engine::run_command_with_password`]）彼此串行：放进口令、执行、清掉剩下的，整段持有它，
+    /// 免得一条调用的收尾清掉另一条刚放进去的口令。
+    password_call: Mutex<()>,
     /// 解析的交互钩子（[`Engine::with_parse_prompts`]）；没有接时按配置给非交互的实现（[`commands::NonInteractivePrompts`]）。
     prompts: Option<Arc<dyn commands::ParsePrompts>>,
     /// 中断标志（[`Engine::with_interrupt`]）：适配层在 Ctrl-C 等时置起，支持中断的长操作看到后优雅收尾。
@@ -103,6 +106,7 @@ impl Engine {
             notices: Mutex::new(Vec::new()),
             progress: None,
             password_input: Mutex::new(None),
+            password_call: Mutex::new(()),
             prompts: None,
             interrupt: None,
         }
@@ -304,6 +308,35 @@ impl Engine {
     /// `error` 不为空时表示带结果的失败（如 `doctor` 发现错误级问题）。
     pub fn run_command(&self, name: &str, params: Value) -> Result<CommandReply, CommandError> {
         commands::run(self, name, params)
+    }
+
+    /// 带一个口令执行命令（ADR-0043 D136）：给长期持有引擎的适配层（界面）用，效果同先 [`Engine::with_password_input`]
+    /// 再 [`Engine::run_command`]，但不消耗引擎。只接受定义里标了 [`commands::CommandSpec::password_input`] 的命令，
+    /// 其余以 `USAGE` 拒绝、不执行。命令结束后（无论成败）没有用上的口令立即清零丢弃，不留在引擎里给后面的命令。
+    /// 同一个引擎上带口令的调用彼此串行（口令槽只有一个）。
+    pub fn run_command_with_password(
+        &self,
+        name: &str,
+        params: Value,
+        password: Zeroizing<String>,
+    ) -> Result<CommandReply, CommandError> {
+        let takes_password = commands::registry()
+            .iter()
+            .any(|spec| spec.name == name && spec.password_input);
+        if !takes_password {
+            return Err(CommandError::usage(format!("命令 {name} 不接受口令输入")));
+        }
+        let _serial = self
+            .password_call
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *self
+            .password_input
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(password);
+        let reply = self.run_command(name, params);
+        drop(self.take_password_input());
+        reply
     }
 
     /// 破坏性命令（副作用为 [`commands::Effect::Destructive`]）执行前要展示给用户的确认内容：

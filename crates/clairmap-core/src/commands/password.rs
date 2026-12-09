@@ -81,6 +81,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .scope(Scope::Project)
         .audit(&[AuditAction::PasswordAdd, AuditAction::Parse])
         .needs_state()
+        .password_input()
         .sample(sample_add)
         .next_steps(parse_next_steps),
         CommandSpec::engine(
@@ -670,6 +671,84 @@ mod tests {
             seen.notices[0].contains("没有接着解析"),
             "{}",
             seen.notices[0]
+        );
+    }
+
+    // REQ: PRS-006（界面的安全输入框经 Rust 一侧把口令交给核心：长期持有的引擎上逐次带口令执行，用完即清；ADR-0043 D136）
+    // REQ: LLM-001（口令不经命令参数）
+    #[test]
+    fn prs_006_password_reaches_the_core_through_a_long_lived_engine_and_does_not_linger() {
+        let env = Env::new();
+        let engine = env.engine();
+        ready(&engine);
+        let spec = crate::commands::registry()
+            .iter()
+            .find(|spec| spec.name == "password.add")
+            .expect("password.add");
+        assert!(
+            spec.password_input,
+            "命令定义里标着要口令，适配层据此弹安全输入框"
+        );
+        assert!(
+            crate::commands::registry()
+                .iter()
+                .filter(|spec| spec.password_input)
+                .all(|spec| spec.name == "password.add"),
+            "现在只有 password add 要口令"
+        );
+
+        // 同一个引擎（不消耗）先后加两条口令。
+        for secret in ["第一条口令", "第二条口令"] {
+            let reply = engine
+                .run_command_with_password(
+                    "password.add",
+                    json!({}),
+                    Zeroizing::new(secret.to_string()),
+                )
+                .expect("加口令");
+            assert!(reply.error.is_none(), "{:?}", reply.error);
+            assert!(
+                !reply.data.to_string().contains(secret),
+                "结果里没有口令明文"
+            );
+        }
+        let list: PasswordList = serde_json::from_value(
+            engine
+                .run_command("password.list", json!({}))
+                .expect("列出")
+                .data,
+        )
+        .expect("契约");
+        assert_eq!(list.entries.len(), 2);
+
+        // 用完即清：之后不带口令的 password add 拿不到上一次的口令。
+        let error = engine
+            .run_command("password.add", json!({}))
+            .expect_err("没有口令");
+        assert_eq!(error.code, ErrorCode::Usage);
+
+        // 不要口令的命令不接受口令，也不执行。
+        let error = engine
+            .run_command_with_password(
+                "doc.list",
+                json!({}),
+                Zeroizing::new("不该交出去的口令".to_string()),
+            )
+            .expect_err("拒绝");
+        assert_eq!(error.code, ErrorCode::Usage);
+        assert!(!error.message.contains("不该交出去的口令"));
+        // 命令失败时（参数不对）口令同样清掉。
+        let _ = engine.run_command_with_password(
+            "password.add",
+            json!({ "no_such_field": true }),
+            Zeroizing::new("失败时的口令".to_string()),
+        );
+        assert_eq!(
+            engine
+                .run_command("password.add", json!({}))
+                .expect_err("没有口令")
+                .code,
+            ErrorCode::Usage
         );
     }
 }

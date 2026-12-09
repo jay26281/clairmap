@@ -37,6 +37,7 @@ use clairmap_contracts::ingest::{
     DocumentDetail, DocumentList, DocumentProvenance, ImportParams, ImportReport,
 };
 use clairmap_contracts::parse_cmd::ParseSummary;
+use clairmap_contracts::project::{AttentionCounts, ProjectStats, ProjectTargetParams, StateCount};
 use serde_json::{Value, json};
 
 use super::project::{command_error as project_command_error, target};
@@ -207,8 +208,48 @@ const DOC_LIST_ARGS: &[ArgSpec] = &[
     ArgSpec::option(
         "parent",
         "文档",
-        "只列某个容器的直接子文件（doc show 的“所在位置”反向查）：容器的文档 ID 或前缀，规则同 doc show",
+        "只列某个容器的直接子文件（doc show 的“所在位置”反向查）：容器的文档 ID 或前缀，规则同 doc show；不能与下面的筛选、排序同时用",
     ),
+    ArgSpec::option("kind", "种类", "只列文件（file）或随手记（note）")
+        .choices(&["file", "note"]),
+    ArgSpec::option(
+        "status",
+        "状态",
+        "只列这种解析状态的文档，可重复；none 是还没有解析任务的",
+    )
+    .choices(&[
+        "pending",
+        "parsed",
+        "failed",
+        "unsupported",
+        "blocked",
+        "held",
+        "none",
+    ])
+    .many(),
+    ArgSpec::option(
+        "type",
+        "扩展名",
+        "只列这种文件类型（首次文件名的扩展名，如 pdf、docx，不分大小写），可重复；- 表示没有扩展名",
+    )
+    .many(),
+    ArgSpec::option(
+        "source",
+        "文字",
+        "只列首次来源包含这段文字的文档（不分大小写）",
+    ),
+    ArgSpec::option(
+        "name",
+        "文字",
+        "按名查找：只列首次文件名包含这段文字的文档（不分大小写）",
+    ),
+    ArgSpec::option(
+        "sort",
+        "键",
+        "排序：imported（缺省，首次导入时间）、name、size、type（扩展名）",
+    )
+    .choices(&["imported", "name", "size", "type"]),
+    ArgSpec::flag("desc", "倒序，如按导入时间从新到旧"),
 ];
 
 const DOC_SHOW_ARGS: &[ArgSpec] = &[
@@ -360,6 +401,10 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             Example {
                 note: "分页：第 21 至 40 个文档，以 JSON 输出",
                 command: "clairmap doc list --limit 20 --offset 20 --json",
+            },
+            Example {
+                note: "按名查找解析失败的 PDF，最新导入的在前",
+                command: "clairmap doc list --type pdf --status failed --name 方案 --desc",
             },
         ])
         .effect(Effect::ReadOnly)
@@ -832,7 +877,21 @@ fn batch_show(engine: &Engine, params: &BatchShowParams) -> Result<ImportReport,
 
 fn doc_list(engine: &Engine, params: &DocListParams) -> Result<DocumentList, CommandError> {
     let (_runtime, session) = read_session(engine, params.project.as_deref())?;
-    let mut list = ingest::document_list(&session, params).map_err(ingest_error)?;
+    // `--status`（ADR-0043 D136）：解析状态归 parse 模块，先一次取全部文档的状态，导入模块按它过滤后再分页。
+    let mut list = if params.status.is_empty() {
+        ingest::document_list(&session, params)
+    } else {
+        let states = super::parse::all_parse_states(engine, &session)?;
+        let wanted = |id: &str| {
+            let state = states.get(id).copied();
+            params
+                .status
+                .iter()
+                .any(|filter| filter.as_status() == state)
+        };
+        ingest::document_list_where(&session, params, &wanted)
+    }
+    .map_err(ingest_error)?;
     // 解析状态（D55 第 6 点）：parse 模块按最新一代的任务状态与结果行算出，这里按文档 ID 填回每行；没有任务的文档为空。
     let document_ids: Vec<String> = list
         .documents
@@ -847,6 +906,52 @@ fn doc_list(engine: &Engine, params: &DocListParams) -> Result<DocumentList, Com
         document.parse_status = states.get(&document.document_id).cloned();
     }
     Ok(list)
+}
+
+/// `project stats`（ADR-0043 D136）：导入一侧的数来自导入模块，解析状态来自 parse 模块，口径同 `doc list` 的 `parse_status`。
+pub(super) fn project_stats(
+    engine: &Engine,
+    params: &ProjectTargetParams,
+) -> Result<ProjectStats, CommandError> {
+    use clairmap_contracts::parse_cmd::codes::doc_parse;
+    let (_runtime, session) = read_session(engine, params.project.as_deref())?;
+    let totals = ingest::document_totals(&session).map_err(ingest_error)?;
+    let states = super::parse::all_parse_states(engine, &session)?;
+    let documents = totals.files + totals.notes;
+    let count = |state: &str| states.values().filter(|value| **value == state).count() as u64;
+    let mut parse: Vec<StateCount> = [
+        doc_parse::PENDING,
+        doc_parse::PARSED,
+        doc_parse::FAILED,
+        doc_parse::UNSUPPORTED,
+        doc_parse::BLOCKED,
+        doc_parse::HELD,
+    ]
+    .into_iter()
+    .map(|state| StateCount {
+        state: state.to_string(),
+        count: count(state),
+    })
+    .collect();
+    let with_tasks: u64 = parse.iter().map(|entry| entry.count).sum();
+    parse.push(StateCount {
+        state: "none".to_string(),
+        count: documents.saturating_sub(with_tasks),
+    });
+    Ok(ProjectStats {
+        project_id: session.id.clone(),
+        documents,
+        files: totals.files,
+        notes: totals.notes,
+        total_size: totals.total_size,
+        batches: totals.batches,
+        attention: AttentionCounts {
+            awaiting_password: count(doc_parse::BLOCKED),
+            parse_failed: count(doc_parse::FAILED),
+            held: count(doc_parse::HELD),
+        },
+        parse,
+    })
 }
 
 /// `doc show --content` 每页的块数上限（`--limit` 的钳制上限；缺省 200，ADR-0035 D55 第 5 点）。

@@ -405,6 +405,34 @@ pub(crate) fn document_list(
     report::document_list(session, params)
 }
 
+/// 同 [`document_list`]，另带调用方按别的模块的数据给的条件（`doc list --status` 的解析状态，ADR-0043 D136）：
+/// 先按它过滤，再分页。
+pub(crate) fn document_list_where(
+    session: &ProjectSession,
+    params: &DocListParams,
+    keep: &dyn Fn(&str) -> bool,
+) -> Result<DocumentList, IngestError> {
+    report::document_list_with(session, params, Some(keep))
+}
+
+/// 项目统计里导入一侧的数（ADR-0043 D136）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DocumentTotals {
+    /// 文件数（首次出处不是随手记的文档）。
+    pub(crate) files: u64,
+    /// 随手记数。
+    pub(crate) notes: u64,
+    /// 明文大小之和（字节）。
+    pub(crate) total_size: u64,
+    /// 文件与文件夹导入的批次数。
+    pub(crate) batches: u64,
+}
+
+/// 项目统计里导入一侧的数（只读）。
+pub(crate) fn document_totals(session: &ProjectSession) -> Result<DocumentTotals, IngestError> {
+    report::document_totals(session)
+}
+
 /// 一个文档的详情（只读）：摘要、对象信息与首次出处。
 pub(crate) fn document_detail(
     session: &ProjectSession,

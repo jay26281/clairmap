@@ -639,6 +639,23 @@ pub(crate) fn find_result(
     )
 }
 
+/// 不是 `superseded` 的结果行的（文档 ID，代次）（项目统计与 `doc list --status` 用，ADR-0043 D136）。
+pub(crate) fn live_result_keys(
+    view: &Query<'_>,
+) -> Result<std::collections::HashSet<(String, u32)>, SqlError> {
+    let rows = view.query_all(
+        "SELECT document_id, generation FROM prs_result WHERE state <> 'superseded'",
+        &[],
+        |row| {
+            Ok((
+                row.get_text(0)?,
+                u32::try_from(row.get_i64(1)?).unwrap_or(u32::MAX),
+            ))
+        },
+    )?;
+    Ok(rows.into_iter().collect())
+}
+
 /// 文档最新的一代结果：`state` 为 `current` 或 `unsupported` 的最大代次；都没有时取最大代次（只剩 `superseded` 的情形）。
 /// 一个结果也没有为 `None`。
 pub(crate) fn latest_result(

@@ -62,6 +62,9 @@ mod entity;
 #[path = "render_llm.rs"]
 mod llm;
 
+#[path = "render_project.rs"]
+mod project;
+
 #[path = "render_relation.rs"]
 mod relation;
 
@@ -85,6 +88,8 @@ const TABLES: &[&[(&str, Renderer)]] = &[
     entity::RENDERERS,
     // `llm` 组此后新增的命令
     llm::RENDERERS,
+    // `project` 组此后新增的命令
+    project::RENDERERS,
     // `relation` 组（预留，M1 切片 9）
     relation::RENDERERS,
     // 检索命令（预留，M1 切片 10）
@@ -437,6 +442,8 @@ const RENDERERS: &[(&str, Renderer)] = &[
 pub(crate) struct Invocation {
     /// `doc list` 带了 `--batch`：列表为空时说的是“这个批次没有出处记录”，而不是“项目里没有文档”。
     batch_filter: bool,
+    /// `doc list` 带了 ADR-0043 D136 的筛选（种类、解析状态、文件类型、来源、名称）：列表为空时说“没有符合筛选条件的文档”。
+    doc_filter: bool,
     /// `doc show` 带了 `--content`：输出里没有内容页时说明原因（暂不支持、失败、还没解析），否则只给一句怎么取内容。
     content: bool,
 }
@@ -450,6 +457,14 @@ impl Invocation {
                     .get("batch")
                     .and_then(Value::as_str)
                     .is_some_and(|batch| !batch.trim().is_empty()),
+            doc_filter: command == "doc.list"
+                && ["kind", "status", "type", "source", "name"]
+                    .iter()
+                    .any(|key| match params.get(*key) {
+                        Some(Value::String(text)) => !text.trim().is_empty(),
+                        Some(Value::Array(items)) => !items.is_empty(),
+                        _ => false,
+                    }),
             content: command == "doc.show"
                 && params
                     .get("content")
@@ -468,10 +483,14 @@ pub(crate) fn text(command: &str, data: &Value) -> String {
 /// 同 [`text`]，调用方式也影响呈现时用这个（见 [`Invocation`]）。
 pub(crate) fn text_for(command: &str, data: &Value, invocation: Invocation) -> String {
     if command == "doc.list"
-        && invocation.batch_filter
+        && (invocation.batch_filter || invocation.doc_filter)
         && let Ok(list) = serde_json::from_value::<DocumentList>(data.clone())
     {
-        return doc_list(&list, true);
+        if invocation.doc_filter && list.page.total == 0 {
+            return "没有符合筛选条件的文档。去掉一些筛选条件再试，或 clairmap doc list 列出全部文档。\n"
+                .to_string();
+        }
+        return doc_list(&list, invocation.batch_filter);
     }
     if command == "doc.show"
         && invocation.content
