@@ -24,11 +24,11 @@ use zeroize::Zeroizing;
 use super::net::http::{self, HttpError, Limits};
 use super::net::url;
 use super::probe::{CLASSIFY_CASES, EXTRACT_CASES};
-use crate::Engine;
 use crate::infra::db::{AuditDetail, OpSpec};
 use crate::modules::audit::{EventSummary, list_events};
 use crate::modules::project;
 use crate::runtime::test_support::Env;
+use crate::{Engine, ProgressPhase};
 
 // ---------------------------------------------------------------------------------------------
 // 假模型服务
@@ -1615,6 +1615,23 @@ fn llm_003_a_silent_server_times_out() {
 fn llm_006_probes_assign_a_tier_and_audit_every_call() {
     let server = FakeServer::start(|request, _| openai_stream(&obedient(request)));
     let (_env, engine) = env_and_engine();
+    let progress = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&progress);
+    let engine = engine.with_progress(move |event| {
+        assert_eq!(
+            event.phase,
+            ProgressPhase::Analyzing {
+                total: event.files_seen,
+                remaining_secs: 0
+            }
+        );
+        assert!(event.batch_id.is_empty());
+        assert_eq!((event.bytes_done, event.stalled), (0, 0));
+        observed
+            .lock()
+            .unwrap()
+            .push((event.completed, event.files_seen));
+    });
     add_config(
         &engine,
         "local-4b",
@@ -1622,6 +1639,29 @@ fn llm_006_probes_assign_a_tier_and_audit_every_call() {
         json!({ "tier": null }),
     );
     let report: LlmTestReport = ok(&engine, "llm.test", json!({ "name": "local-4b" }));
+    assert_eq!(
+        report
+            .probes
+            .iter()
+            .map(|probe| probe.name.as_str())
+            .collect::<Vec<_>>(),
+        ["connect", "structured", "accuracy", "context", "speed"]
+    );
+    assert_eq!(
+        std::mem::take(&mut *progress.lock().unwrap()),
+        [
+            (0, 5),
+            (1, 5),
+            (1, 5),
+            (2, 5),
+            (2, 5),
+            (3, 5),
+            (3, 5),
+            (4, 5),
+            (4, 5),
+            (5, 5)
+        ]
+    );
     assert_eq!(report.structured, Some(StructuredMode::JsonSchema));
     assert!(
         report.probes.iter().all(|probe| probe.passed),
@@ -1649,8 +1689,118 @@ fn llm_006_probes_assign_a_tier_and_audit_every_call() {
         "llm.test",
         json!({ "name": "local-4b", "tier": 2, "quick": true }),
     );
+    assert_eq!(
+        manual
+            .probes
+            .iter()
+            .map(|probe| probe.name.as_str())
+            .collect::<Vec<_>>(),
+        ["connect", "structured", "speed"]
+    );
+    assert_eq!(
+        *progress.lock().unwrap(),
+        [(0, 3), (1, 3), (1, 3), (2, 3), (2, 3), (3, 3)]
+    );
     assert_eq!(manual.applied_tier, Some(2));
     assert_eq!(manual.config.tier_source, Some(TierSource::Manual));
+}
+
+#[test]
+fn llm_006_nfr_005_interrupted_probe_closes_its_audit_and_keeps_the_config() {
+    let flag = Arc::new(AtomicBool::new(false));
+    let request_flag = Arc::clone(&flag);
+    let server = FakeServer::start(move |request, index| {
+        if index == 2 {
+            // 先有一次成功的快测，再在完整测试的第一条准确率调用中中断。
+            request_flag.store(true, Ordering::SeqCst);
+            return Answer::Silent(Duration::from_secs(5));
+        }
+        openai_stream(&obedient(request))
+    });
+    let (env, engine) = env_and_engine();
+    add_config(&engine, "local", &server.base_url(), json!({}));
+    let _: LlmTestReport = ok(&engine, "llm.test", json!({"quick": true}));
+    let engine = engine.with_interrupt(flag);
+    let global = &engine.runtime().unwrap().global;
+    let before = super::config::find(global, Some("local")).unwrap();
+    let previous_events = global_events(&engine).len();
+    let report: LlmTestReport = ok(&engine, "llm.test", json!({"tier": 3}));
+    assert!(report.interrupted);
+    assert_eq!(report.applied_tier, None);
+    assert_eq!(report.config, super::config::view(&before));
+    assert_eq!(super::config::find(global, Some("local")).unwrap(), before);
+    assert_eq!(
+        report
+            .probes
+            .iter()
+            .map(|probe| probe.name.as_str())
+            .collect::<Vec<_>>(),
+        ["connect", "structured"]
+    );
+    assert_eq!(server.seen().len(), 3);
+
+    let all_events = global_events(&engine);
+    let events = &all_events[previous_events..];
+    let model_calls = calls(events);
+    assert_eq!(model_calls.len(), 4);
+    let interrupted_call = model_calls[3];
+    assert_eq!(interrupted_call.outcome, "failure");
+    assert_eq!(detail(interrupted_call, "probe"), "accuracy");
+    assert_eq!(detail(interrupted_call, "status"), "cancelled");
+    assert_eq!(detail(interrupted_call, "error_class"), "interrupted");
+    assert_eq!(
+        detail(interrupted_call, "op_id"),
+        detail(model_calls[2], "op_id")
+    );
+    let test = &events[4];
+    assert_eq!(events.len(), 5);
+    assert_eq!(test.action, "llm_config_change");
+    assert_eq!(test.outcome, "failure");
+    assert_eq!(detail(test, "op"), "test");
+    assert_eq!(detail(test, "error_class"), "interrupted");
+    assert_eq!(detail(test, "completed"), 2);
+    assert_eq!(detail(test, "total"), 5);
+    assert!(
+        global
+            .live_op_targets(AuditAction::LlmCall)
+            .unwrap()
+            .is_empty()
+    );
+    // 重新打开时无待恢复的调用，也就不会另补一条中断审计。
+    assert_eq!(global_events(&env.engine()), all_events);
+}
+
+#[test]
+fn llm_006_nfr_005_interrupt_at_probe_boundaries_stops_before_writeback() {
+    let server = FakeServer::start(|request, _| openai_stream(&obedient(request)));
+    let (env, engine) = env_and_engine();
+    add_config(&engine, "local", &server.base_url(), json!({}));
+    let global = &engine.runtime().unwrap().global;
+    let before = super::config::find(global, Some("local")).unwrap();
+    for cutoff in [1, 3] {
+        let flag = Arc::new(AtomicBool::new(false));
+        let progress_flag = Arc::clone(&flag);
+        let progress = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&progress);
+        let engine = env
+            .engine()
+            .with_interrupt(flag)
+            .with_progress(move |event| {
+                observed.lock().unwrap().push(event.completed);
+                if event.completed == cutoff {
+                    progress_flag.store(true, Ordering::SeqCst);
+                }
+            });
+        let report: LlmTestReport = ok(&engine, "llm.test", json!({"tier": 3, "quick": true}));
+        assert!(report.interrupted);
+        assert_eq!(report.probes.len() as u64, cutoff);
+        assert_eq!(report.applied_tier, None);
+        assert_eq!(super::config::find(global, Some("local")).unwrap(), before);
+        assert_eq!(
+            *progress.lock().unwrap(),
+            (0..cutoff).flat_map(|n| [n, n + 1]).collect::<Vec<_>>()
+        );
+    }
 }
 
 /// 连不上（LLM-006）：报告里只有失败的连通探针，命令以 `CHECK_FAILED` 结束，连通调用照样记了审计。
@@ -1684,20 +1834,42 @@ fn llm_006_an_unreachable_service_fails_the_check_and_is_audited() {
 /// API Key 的保存（LLM-001）：不经命令行参数；要 Key 却没有一次性输入是用法错误；`config-show` 只说有没有；
 /// 数据目录的文件里找不到明文。
 #[test]
-fn llm_001_api_keys_are_kept_encrypted_and_never_shown() {
-    let (env, engine) = env_and_engine();
+fn llm_001_sec_006_log_004_gui_api_keys_are_kept_encrypted_and_never_shown() {
+    let env = Env::new();
+    let engine = env.engine().with_via(Via::Gui);
     let key = "sk-very-secret-key-material-42";
-    {
-        let engine = env
-            .engine()
-            .with_password_input(Zeroizing::new(key.to_string()));
-        add_config(
-            &engine,
-            "with-key",
-            "http://127.0.0.1:9/v1",
-            json!({ "api_key_stdin": true }),
-        );
-    }
+    let params = json!({"name": "with-key", "protocol": "openai", "base_url": "http://127.0.0.1:9/v1", "model": "m",
+                        "api_key_stdin": true});
+    let added = engine
+        .run_command_with_password(
+            "llm.config-add",
+            params.clone(),
+            Zeroizing::new(key.to_string()),
+        )
+        .unwrap();
+    assert!(added.error.is_none());
+    assert_eq!(added.data["config"]["has_api_key"], true);
+    assert!(!added.data.to_string().contains(key));
+    let global = &engine.runtime().unwrap().global;
+    let row = super::config::find(global, Some("with-key")).unwrap();
+    let stored = super::config::api_key(global, &row).unwrap().unwrap();
+    assert!(stored.as_str() == key, "加密库里应保有原值");
+
+    let duplicate = engine
+        .run_command_with_password("llm.config-add", params, Zeroizing::new(key.to_string()))
+        .unwrap_err();
+    assert_eq!(duplicate.code, ErrorCode::Conflict);
+    assert!(!duplicate.to_string().contains(key));
+    let refused = engine
+        .run_command_with_password(
+            "llm.config-list",
+            json!({}),
+            Zeroizing::new(key.to_string()),
+        )
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Usage);
+    assert!(!refused.to_string().contains(key));
+    assert!(engine.take_password_input().is_none());
     let missing = error_code(
         &engine,
         "llm.config-add",
@@ -1710,6 +1882,23 @@ fn llm_001_api_keys_are_kept_encrypted_and_never_shown() {
         .expect("show");
     assert!(!shown.data.to_string().contains(key));
     assert_eq!(shown.data["config"]["has_api_key"], true);
+    let audit = global_events(&engine);
+    assert!(audit.iter().any(|event| event.action == "llm_config_change"
+        && event.outcome == "success"
+        && event.via == "gui"));
+    assert!(
+        audit
+            .iter()
+            .all(|event| !format!("{event:?}").contains(key))
+    );
+    let log: Value = ok(&engine, "log.query", json!({"global": true}));
+    assert!(!log.to_string().contains(key));
+    assert!(
+        engine
+            .take_notices()
+            .iter()
+            .all(|notice| !notice.contains(key))
+    );
     for entry in std::fs::read_dir(env.data_dir())
         .expect("数据目录")
         .flatten()

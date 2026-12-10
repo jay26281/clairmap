@@ -706,12 +706,14 @@ mod tests {
             .find(|entry| entry.name == "project.delete")
             .expect("project.delete");
         assert_eq!(delete.effect, "destructive");
-        let with_password: Vec<&str> = entries
+        let mut with_password: Vec<&str> = entries
             .iter()
             .filter(|entry| entry.password_input)
             .map(|entry| entry.name)
             .collect();
-        assert_eq!(with_password, ["password.add"]);
+        with_password.sort_unstable();
+        // 只有登记了口令通道的命令收口令：口令本的新增，以及模型配置的 API Key。
+        assert_eq!(with_password, ["llm.config-add", "password.add"]);
         // 参数名与注册表一致：界面据此决定跨项目开关之类的参数级能力出不出现。
         let search = entries
             .iter()

@@ -385,7 +385,7 @@ pub struct LlmTestParams {
     pub relation_precision_main: Option<u16>,
     #[serde(default)]
     pub relation_precision_holdout: Option<u16>,
-    /// 只做连通与结构化输出探测，不跑速度、上下文与准确率探针（快，适合 `doctor` 之外的手工检查）。
+    /// 只测连通、结构化输出与生成速度，不跑上下文与准确率探针。
     #[serde(default)]
     pub quick: bool,
 }
@@ -410,7 +410,7 @@ pub struct LlmProbe {
 /// `llm test` 的输出。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LlmTestReport {
-    /// 测试后的配置（已写回档位、结构化方式、速度与上下文）。
+    /// 配置。正常收尾时反映写回结果，中断时是测试开始时的配置。
     pub config: LlmConfigView,
     /// 这次连接复核出来的地址类别；没有连上（闸门拒绝或解析失败）时为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -418,7 +418,7 @@ pub struct LlmTestReport {
     /// 服务支持的结构化输出方式（LLM-003）；没有连上或输出不合 Schema 时为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structured: Option<StructuredMode>,
-    /// 各项探针。
+    /// 按执行顺序列出的已完成探针，含通过与未通过的结果。
     pub probes: Vec<LlmProbe>,
     /// 按探针建议的档位（`quick` 或连通失败时为空）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -429,6 +429,9 @@ pub struct LlmTestReport {
     /// 提醒。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<LlmWarning>,
+    /// 中断时为真，配置没有写回。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -95,7 +95,7 @@ const TEST_ARGS: &[ArgSpec] = &[
     .integer(),
     ArgSpec::flag(
         "quick",
-        "只测连通与结构化输出（几秒），不跑速度、上下文与准确率探针，不改档位",
+        "只测连通、结构化输出与生成速度（几秒），不跑上下文与准确率探针，不自动改档位",
     ),
 ];
 
@@ -186,6 +186,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .scope(Scope::Global)
         .audit(&[AuditAction::LlmConfigChange])
         .needs_state()
+        .password_input()
         .sample(sample_config_add),
         CommandSpec::engine(
             "llm.config-list",
@@ -629,7 +630,14 @@ fn config_remove(
 /// `llm test`：没连上时以带报告的失败结束（`CHECK_FAILED`；闸门拒绝为 `DENIED`），报告里是失败的 `connect` 探针。
 fn llm_test(engine: &Engine, params: LlmTestParams) -> Result<Reply<LlmTestReport>, CommandError> {
     let runtime = engine.runtime()?;
-    let (report, failure) = probe::test(&runtime.global, runtime.via, &params)?;
+    let interrupt = engine.interrupt();
+    let (report, failure) = probe::test(
+        &runtime.global,
+        runtime.via,
+        &params,
+        interrupt.as_deref(),
+        &|completed, total| engine.emit_progress(ProgressEvent::analyzing(completed, total, 0)),
+    )?;
     Ok(match failure {
         None => Reply::ok(report),
         Some(error) => Reply::failed(report, llm_error(error).info()),
