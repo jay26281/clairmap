@@ -37,6 +37,8 @@ pub(crate) struct EntityTypeLabel {
     pub name: &'static str,
     /// 所属大类的中文名。
     pub category: &'static str,
+    /// 所属大类的标识，与 `graph neighbors`、`graph summary` 输出里的 `category` 相同（如 `credential`）。
+    pub category_id: String,
     /// 是不是秘密值（遮挡模式下遮挡，SEC-012）。
     pub secret: bool,
 }
@@ -46,10 +48,15 @@ fn entity_types() -> Vec<EntityTypeLabel> {
         .iter()
         .filter_map(|kind| {
             let id = serde_json::to_value(kind).ok()?.as_str()?.to_string();
+            let category_id = serde_json::to_value(kind.category())
+                .ok()?
+                .as_str()?
+                .to_string();
             Some(EntityTypeLabel {
                 id,
                 name: kind.name_zh(),
                 category: kind.category().name_zh(),
+                category_id,
                 secret: kind.is_secret(),
             })
         })
@@ -177,6 +184,7 @@ mod tests {
             .expect("access_key");
         assert!(access.secret);
         assert_eq!(access.category, "凭据与密钥");
+        assert_eq!(access.category_id, "credential");
         let ip = labels.iter().find(|label| label.id == "ip").expect("ip");
         assert!(!ip.secret);
         assert!(
