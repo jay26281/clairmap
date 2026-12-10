@@ -121,7 +121,7 @@
 
   function setView(next: "entities" | "relations"): void {
     if (next !== view) {
-      setRoute({ view: next, type: undefined }, false);
+      setRoute({ view: next, type: undefined, selected: undefined }, false);
     }
   }
 
@@ -343,6 +343,12 @@
   let opened = $state<string | null>(untrack(() => (route.type ? entityType(route.type).category : null)));
   const activeCategory = $derived(view === "entities" && route.type ? entityType(route.type).category : null);
 
+  let typesOpen = $state(false);
+  function pickRelationType(code: string | undefined): void {
+    typesOpen = false;
+    setRoute({ type: code, selected: undefined }, false);
+  }
+
   function pickType(type: string | undefined): void {
     setRoute({ view: "entities", type, selected: undefined }, false);
   }
@@ -454,11 +460,18 @@
       {/each}
     </div>
     {#if view === "relations"}
+      <!-- 关系类型有五十多种：平时收成一个胶囊（当前类型），点开再列全部 -->
       <div class="chip-row wrap list-chips" role="group" aria-label={t("graph.filter.type")}>
-        <button type="button" class="chip" class:on={!route.type} onclick={() => setRoute({ type: undefined, selected: undefined }, false)}>{t("graph.filter.type.all")}</button>
-        {#each relationTypes as code (code)}
-          <button type="button" class="chip" class:on={route.type === code} onclick={() => setRoute({ type: code, selected: undefined }, false)}>{label("relation.type", code)}</button>
-        {/each}
+        <button type="button" class="chip" class:on={route.type !== undefined} aria-expanded={typesOpen} onclick={() => (typesOpen = !typesOpen)}>
+          {route.type ? label("relation.type", route.type) : t("graph.filter.type.all")}
+          <Icon name={typesOpen ? "down" : "expand"} size={12} />
+        </button>
+        {#if typesOpen}
+          <button type="button" class="chip" class:on={!route.type} onclick={() => pickRelationType(undefined)}>{t("graph.filter.type.all")}</button>
+          {#each relationTypes as code (code)}
+            <button type="button" class="chip" class:on={route.type === code} onclick={() => pickRelationType(code)}>{label("relation.type", code)}</button>
+          {/each}
+        {/if}
       </div>
     {/if}
 
