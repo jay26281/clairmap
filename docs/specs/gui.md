@@ -943,6 +943,10 @@ Cytoscape 的标签只有文本，没有 HTML 路径。
   - Cytoscape 要插的 `<style>` 由 `index.html` 里 id 为 `__________cytoscape_stylesheet` 的 `<link>`（`public/cytoscape-container.css`）占位消掉。真窗口里打开图谱没有 CSP 违规，页面里也没有 `<style>` 元素。
   - Cytoscape 按需加载（单独的随包文件，gzip 约 140 KiB），不拖慢启动。
   - `security.rs` 的测试断言策略里没有 `blob:`、`data:`、`unsafe-eval`、`unsafe-inline`、`wasm-unsafe-eval` 与通配，没有单独的 `worker-src`、`child-src`，并且占位的 `<link>` 在。
+- **走查修正（#54 之后）**：
+  - 画布的状态放在页面外（`lib/graph-session.ts`，按项目分，只在内存里）。离开图谱页再回来，节点、位置、固定与选中都在；从实体页再点“在图谱中查看”，起点加进同一张画布，已在画布上的只选中它。
+  - 连线的目标长度加到 110、斥力加大，新节点离相连节点远一些。边线改用次要文字色（浅色主题下原来的线色太淡）。选中的边的文字沿边排、抬到线的上方，不与节点标签叠在一起。
+  - 起点没有相连的关系时提示“这个实体没有相连的关系”。
 - **没做的**：
   - 第 6.8 节左上角的筛选（大类、关系类型、状态、风险、来源文档）；
   - 右键菜单（动作在检视器里）；

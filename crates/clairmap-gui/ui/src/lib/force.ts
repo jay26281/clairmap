@@ -48,7 +48,7 @@ export function layout(nodes: LayoutNode[], edges: LayoutEdge[], seed = 1): Posi
     }
     const anchor = (neighbours.get(node.id) ?? []).map((other) => placed.get(other)).find((value) => value !== undefined);
     const angle = random() * Math.PI * 2;
-    const radius = 40 + random() * 60;
+    const radius = 90 + random() * 60;
     return { id: node.id, x: (anchor?.x ?? 0) + Math.cos(angle) * radius, y: (anchor?.y ?? 0) + Math.sin(angle) * radius };
   });
   const ids = new Set(sim.map((node) => node.id));
@@ -58,8 +58,8 @@ export function layout(nodes: LayoutNode[], edges: LayoutEdge[], seed = 1): Posi
   const ticks = Math.max(60, Math.min(300, Math.round(300_000 / Math.max(sim.length, 1))));
   const simulation = forceSimulation(sim)
     .randomSource(random)
-    .force("charge", forceManyBody<SimNode>().strength(-60).theta(0.9).distanceMax(600))
-    .force("link", forceLink<SimNode, SimulationLinkDatum<SimNode>>(links).id((node) => node.id).distance(50).strength(0.6))
+    .force("charge", forceManyBody<SimNode>().strength(-90).theta(0.9).distanceMax(600))
+    .force("link", forceLink<SimNode, SimulationLinkDatum<SimNode>>(links).id((node) => node.id).distance(110).strength(0.5))
     .force("collide", forceCollide<SimNode>(14))
     .stop();
   simulation.tick(ticks);

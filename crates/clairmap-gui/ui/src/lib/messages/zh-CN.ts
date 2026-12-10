@@ -725,6 +725,7 @@ export const zhCN = {
   "graph.view.group.edge": "汇总边：收起了 {count} 条关系。",
   "graph.view.group.full": "画布上的节点已接近 {threshold} 个，这一组放不下。先拿掉一些节点或清空再试。",
   "graph.view.grouped": "画布上的节点超过 {threshold} 个，新邻居按大类收成了汇总节点，双击汇总节点展开。",
+  "graph.view.none": "这个实体没有相连的关系。",
   "graph.view.truncated": "这个节点的关系很多，只取了前 {count} 条。",
   "graph.view.projection": "图谱还在更新，邻居可能不全；在实体页看投影状态与下一步。",
   "graph.title": "实体与关系",
