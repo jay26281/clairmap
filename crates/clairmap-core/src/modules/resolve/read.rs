@@ -345,6 +345,7 @@ impl Support {
         }
         // 已被同代抽取更新的提及仍有不可变的定位；换 IR 后不能拿当前块或窗冒充旧证据。
         Ok(Some(GraphEvidence {
+            base_relation_id: None,
             document_id: self.document.clone(),
             mention_id: self.mention.clone(),
             block_id: locatable.then_some(loc.block_id),
@@ -395,9 +396,10 @@ fn inspect_supports_with(
     for support in supports {
         let exists = snap.document(&support.document)?.exists;
         if !exists {
-            if !support.historical {
-                snap.stale.set(true);
+            if support.historical {
+                continue; // 已重投影的墓碑不再污染有其他活证据的摘要。
             }
+            snap.stale.set(true);
             return Ok((false, true, 0));
         }
         if let Some(e) = support.checked(snap)? {
@@ -452,6 +454,14 @@ fn summarize(
     let supports = store::supports(snap.view, &basis.member.id)?;
     let (matched, retired, evidence_count) = inspect_supports(snap, &supports, filter, historical)?;
     let retired = retired || basis.member.retired;
+    // 重聚合后若仍无活证，缓存标签可能来自某个已真删除的旧支持；不把剩余历史当成它的授权。
+    if retired && historical {
+        for support in &supports {
+            if !snap.document(&support.document)?.exists {
+                return Ok(None);
+            }
+        }
+    }
     if !matched || evidence_count == 0 || (retired && !historical) {
         return Ok(None);
     }
@@ -535,6 +545,39 @@ pub(crate) fn entity_page(
                 Position::new(0, key),
                 summarize(snap, &basis, &filter.evidence, filter.include_retired)?,
             ))
+        },
+        start,
+        more,
+    )
+}
+
+/// 只计默认列表中已有活跃支持的规范类；校验全部支持，不读取实体展示值。
+pub(crate) fn entity_stats_page(
+    snap: &Snapshot<'_, '_>,
+    start: &Position,
+    limit: u32,
+) -> ReadResult<Page<EntityType>> {
+    let after = match start.key.as_slice() {
+        [] if start.segment == 0 => "",
+        [id] if start.segment == 0 && full_id(id, "ent_") => id.as_str(),
+        _ => return Err(ReadError::Usage),
+    };
+    let mut rows = store::stats_candidates(snap.view, after)?;
+    let more = rows.len() > MAX_SCAN as usize;
+    rows.truncate(MAX_SCAN as usize);
+    let filter = EvidenceFilter::default();
+    collect_page(
+        snap,
+        rows,
+        limit,
+        |(id, entity_type)| {
+            let key = Position::new(0, vec![id]);
+            let Some(ty) = entity_type.filter(|ty| ty.phase() == OntologyPhase::M1) else {
+                return Ok((key, None));
+            };
+            let supports = store::supports(snap.view, &key.key[0])?;
+            let (matched, retired, count) = inspect_supports(snap, &supports, &filter, false)?;
+            Ok((key, (matched && !retired && count != 0).then_some(ty)))
         },
         start,
         more,
@@ -891,7 +934,12 @@ pub(crate) fn entity_detail(
                     snap,
                     rows,
                     limit,
-                    |b| {
+                    |mut b| {
+                        if b.retired {
+                            b.label = None;
+                            b.normalized = None;
+                            b.canon_v = None;
+                        }
                         Ok((
                             Position::new(2, vec![b.id.clone()]),
                             Some(DetailItem::Member(b)),

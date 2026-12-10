@@ -1064,6 +1064,7 @@ fn arc_007_new_commands_are_registered_with_groups_scope_audit_and_integer_optio
             "doc.show.offset",
             "entity.list.limit",
             "entity.show.limit",
+            "entity.stats.limit",
             "extract.relaxed-list.limit",
             "import.depth",
             "import.max_files",

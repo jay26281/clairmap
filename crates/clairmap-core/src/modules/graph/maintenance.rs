@@ -14,7 +14,7 @@ use super::{
 };
 use crate::infra::db::{
     AuditDetail, Db, DbError, OpError, OpSpec, Query, SqlError, SqlErrorKind, Tx, WriteError,
-    hex_lower, parse_enum,
+    hex_lower, meta_get, meta_set, parse_enum,
 };
 use crate::infra::ids::is_uuid_v7;
 use crate::infra::jobs::{self, JobKind, TaskState};
@@ -154,7 +154,7 @@ fn observe(view: &Query<'_>, doc: &str, fp: Option<&str>) -> Result<Observed, Sq
     use ProjectionReason::{
         BudgetExceeded, Failed, PartialParse, Queued, StaleInput, TruncatedExtraction,
     };
-    if !ingest::search_document(view, doc)? {
+    if !ingest::search_document(view, doc)? || history_only(view, doc)? {
         return Ok(Observed {
             input: ProjectionInput::removed(),
             blocked: None,
@@ -475,6 +475,43 @@ pub(crate) fn invalidate_document(
     register(tx, doc, old.as_ref(), observed)
 }
 
+fn history_key(doc: &str) -> String {
+    format!("grf_history_only_v1:{doc}")
+}
+
+pub(super) fn history_only(view: &Query<'_>, doc: &str) -> Result<bool, SqlError> {
+    match meta_get(view, &history_key(doc))?.as_deref() {
+        None | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        _ => Err(SqlError::row_shape(0)),
+    }
+}
+
+/// 10b：拥有方确认没有其他活出处后，在保留笔记旧版本的同一事务调用。只退役活动图，不丢历史。
+#[allow(dead_code, reason = "笔记编辑的接缝由 10b 调用")]
+pub(crate) fn invalidate_historical_document(tx: &mut Tx<'_>, doc: &str) -> Result<(), SqlError> {
+    check_document(doc)?;
+    if !ingest::search_document(&tx.query_view(), doc)? {
+        return Err(SqlError::invalid_input("不存在可保留的资料历史"));
+    }
+    meta_set(tx, &history_key(doc), "1")?;
+    register_removed(tx, doc)
+}
+
+/// 10b：重新获得活出处时，拥有方先推进解析/任务围栏，再在同一事务开放正常投影。
+#[allow(dead_code, reason = "资料重新取得活出处时由 10b 调用")]
+pub(crate) fn restore_historical_document(tx: &mut Tx<'_>, doc: &str) -> Result<(), SqlError> {
+    check_document(doc)?;
+    if history_only(&tx.query_view(), doc)? {
+        if !ingest::search_document(&tx.query_view(), doc)? {
+            return Err(SqlError::invalid_input("资料未恢复可见"));
+        }
+        meta_set(tx, &history_key(doc), "0")?;
+        advance_graph_generation(tx)?;
+    }
+    Ok(())
+}
+
 /// 10b：源库先在原事务中提交文档墓碑，再登记源图投影失效。目标库仍经正常事实提交重算。
 #[allow(dead_code, reason = "资料删除和移动的接缝由 10b 调用")]
 pub(crate) fn invalidate_removed_document(tx: &mut Tx<'_>, doc: &str) -> Result<(), SqlError> {
@@ -483,7 +520,16 @@ pub(crate) fn invalidate_removed_document(tx: &mut Tx<'_>, doc: &str) -> Result<
     if ingest::search_document(&view, doc)? {
         return Err(SqlError::invalid_input("资料尚未删除，不能登记源库图失效"));
     }
-    let old = document(&view, doc)?;
+    if history_only(&view, doc)? {
+        meta_set(tx, &history_key(doc), "0")?;
+        // 已经完成历史退役时也须使旧的只读游标失效。
+        advance_graph_generation(tx)?;
+    }
+    register_removed(tx, doc)
+}
+
+fn register_removed(tx: &mut Tx<'_>, doc: &str) -> Result<(), SqlError> {
+    let old = document(&tx.query_view(), doc)?;
     register(
         tx,
         doc,

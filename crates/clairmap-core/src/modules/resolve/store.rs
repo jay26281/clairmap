@@ -1,7 +1,7 @@
 //! 实体表的 SQL，全部按快照读取。
 
 use clairmap_contracts::entity::{EntityAlias, EntityAliasValue, EntityMember};
-use clairmap_contracts::ontology::{Source, Status};
+use clairmap_contracts::ontology::{EntityType, Source, Status};
 use serde::de::DeserializeOwned;
 
 use super::read::{MAX_SCAN, MAX_SUPPORTS, Support, full_id, sources};
@@ -123,6 +123,28 @@ pub(super) fn entities(
               OR (?4 AND e.id IN (SELECT s.effective_entity_id FROM ers_entity_mention s WHERE s.document_id IN (SELECT value FROM json_each(?5))))) \
             ORDER BY e.id LIMIT ?6"),
         &[after.into(), ty.into(), state.into(), historical.into(), docs.as_str().into(), (MAX_SCAN + 1).into()], basis_row,
+    )
+}
+
+/// 统计只读规范 ID、类型与状态，不读标签、规范值或别名。候选仍须逐一核对活跃支持。
+pub(super) fn stats_candidates(
+    view: &Query<'_>,
+    after: &str,
+) -> Result<Vec<(String, Option<EntityType>)>, SqlError> {
+    // 先截原始键窗口：即使整库都是不计数的成员或墓碑，本次也不遍历余下主键。
+    view.query_all(
+        "SELECT id, CASE WHEN id=canonical_id AND deleted=0 AND state!='rejected' THEN entity_type END, state FROM ers_entity \
+         WHERE id > ?1 ORDER BY id LIMIT ?2",
+        &[after.into(), (MAX_SCAN + 1).into()],
+        |row| {
+            let id = row.get_text(0)?;
+            if !full_id(&id, "ent_") { return Err(SqlError::row_shape(0)); }
+            let ty = row.get_opt_text(1)?.map(|ty| parse_enum(&ty).ok_or_else(|| SqlError::row_shape(1))).transpose()?;
+            if ty.is_some() && !matches!(code(row, 2)?, Status::Candidate | Status::Confirmed) {
+                return Err(SqlError::row_shape(2));
+            }
+            Ok((id, ty))
+        },
     )
 }
 

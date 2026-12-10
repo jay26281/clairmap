@@ -107,6 +107,37 @@ pub(super) fn edges(
         &[after.into(), ty.into(), state.into(), historical.into(), entity.into(), docs.as_str().into(), (MAX_SCAN + 1).into()], edge)
 }
 
+/// 只沿既有端点索引读取候选；对称边可能以任一方向落库。
+pub(super) fn parallel_edges(
+    view: &Query<'_>,
+    edge: &Edge,
+    limit: u32,
+) -> Result<Option<Vec<Edge>>, SqlError> {
+    let (Some(from), Some(to)) = (edge.from.as_deref(), edge.to.as_deref()) else {
+        return Ok(Some(Vec::new()));
+    };
+    // 按出边索引限定实际扫描窗口，再筛另一端与类型，避免在大扇出节点扫遍索引。
+    let sql = format!(
+        "SELECT {COLS} FROM grf_relation r INDEXED BY grf_relation_from \
+        WHERE r.from_entity_id=?1 ORDER BY r.id LIMIT ?2"
+    );
+    let mut edges = view.query_all(&sql, &[from.into(), limit.into()], self::edge)?;
+    if edges.len() == limit as usize {
+        return Ok(None);
+    }
+    edges.retain(|r| !r.retired && r.ty == edge.ty && r.to.as_deref() == Some(to));
+    if edge.ty.is_symmetric() && from != to {
+        let mut reverse = view.query_all(&sql, &[to.into(), limit.into()], self::edge)?;
+        if reverse.len() == limit as usize {
+            return Ok(None);
+        }
+        reverse.retain(|r| !r.retired && r.ty == edge.ty && r.to.as_deref() == Some(from));
+        edges.extend(reverse);
+        edges.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    }
+    Ok(Some(edges))
+}
+
 pub(super) fn supports(view: &Query<'_>, id: &str) -> Result<Vec<Support>, SqlError> {
     view.query_all(
         &format!("SELECT {EVIDENCE} FROM grf_relation_evidence WHERE relation_id = ?1 LIMIT ?2"),
