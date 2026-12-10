@@ -964,6 +964,58 @@ fn llm_006_llm_009_hit_judge_links_but_does_not_remove_rule_mentions() {
 }
 
 #[test]
+fn llm_002_llm_007_log_004_shape_judgement_never_discloses_fixture_secrets() {
+    // 只测试现有纯形状路径；不向测试进程或服务发送真实凭据。
+    const SECRET: &str = "FictionOnly7Z_TestSecret82";
+    let server = FakeServer::start(|request, _| {
+        let input = request.user();
+        assert!(input.contains("样例形状"));
+        assert!(!input.contains(SECRET) && !input.contains("password") && !input.contains("men_"));
+        openai_stream(r#"{"j":"u"}"#)
+    });
+    let (_env, engine) = env_and_engine();
+    let progress = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&progress);
+    let engine = engine.with_progress(move |event| seen.lock().expect("进度锁").push(event));
+    add_config(&engine, "judge", &server.base_url(), json!({"tier": "2B"}));
+    let doc = note_with_text(&engine, &format!("password: {SECRET}"));
+    let _: clairmap_contracts::extract_cmd::ExtractSummary =
+        ok(&engine, "extract.run", json!({"doc": doc}));
+    let mentions: clairmap_contracts::extract_cmd::MentionList =
+        ok(&engine, "mention.list", json!({"doc": doc}));
+    assert!(
+        mentions.items.iter().any(|item| item.raw == SECRET),
+        "夹具必须真的命中"
+    );
+    let report: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document": doc, "task": "hit_judge"}),
+    );
+    assert_eq!(report.results[0].job.state, "done");
+    assert!(!report.results[0].candidates.is_empty());
+    assert_eq!(server.seen().len(), 1);
+    assert!(
+        !serde_json::to_string(&report)
+            .expect("判断回执")
+            .contains(SECRET)
+    );
+    for event in project_events(&engine)
+        .into_iter()
+        .chain(global_events(&engine))
+    {
+        assert!(
+            !event
+                .detail
+                .is_some_and(|detail| detail.to_string().contains(SECRET))
+        );
+    }
+    let progress = progress.lock().expect("进度锁");
+    assert!(!progress.is_empty());
+    assert!(!format!("{progress:?}").contains(SECRET));
+}
+
+#[test]
 fn llm_009_budget_reopens_work_after_reparse() {
     use clairmap_contracts::extract_cmd::MentionList;
     let server = FakeServer::start(|request, _| openai_stream(&obedient(request)));
