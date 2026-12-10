@@ -8,7 +8,7 @@
 //!
 //! [`project_db_modules`] 聚合一个项目库（`project.db`）里要迁移的全部模块，按执行顺序：
 //! `aud`（审计链，迁移记账需要它，必须最前）、`job`（任务队列，基础设施）、`ing`（文件导入）、`nte`（随手记）、
-//! `prs`（解析结果）、`ext`（提及与抽取状态）、`llm`（语义分析）、`sch`（检索）、`ers`（实体）、`grf`（关系与投影）。
+//! `prs`（解析结果）、`ext`（提及与抽取状态）、`llm`（语义分析）、`sch`（检索）、`ers`（实体）、`grf`（关系与投影）、`qa`（本机问答）。
 //! 每个模块各一条版本线，每一步各记一条 `db_migrate` 事件；新模块只在末尾追加，旧库打开时自动升级
 //! （升级前备份密文库文件，NFR-006）。
 
@@ -22,12 +22,13 @@ pub mod llm;
 pub mod note;
 pub mod parse;
 pub mod project;
+pub(crate) mod qa;
 pub mod report;
 pub mod resolve;
 pub mod search;
 
 /// 项目库里要迁移的模块，按上述顺序。
-pub(crate) fn project_db_modules(kind: &DbKind) -> [&'static ModuleMigrations; 10] {
+pub(crate) fn project_db_modules(kind: &DbKind) -> [&'static ModuleMigrations; 11] {
     [
         audit::migrations(kind),
         &JOB,
@@ -39,5 +40,6 @@ pub(crate) fn project_db_modules(kind: &DbKind) -> [&'static ModuleMigrations; 1
         &search::PROJECT_MIGRATIONS,
         &resolve::PROJECT_MIGRATIONS,
         &graph::PROJECT_MIGRATIONS,
+        &qa::PROJECT_MIGRATIONS,
     ]
 }

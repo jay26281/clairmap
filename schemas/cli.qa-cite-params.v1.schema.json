@@ -1,0 +1,31 @@
+{
+  "$defs": {
+    "QaCitationId": {
+      "description": "本轮签发的不透明句柄，必须与轮 ID 一起校验。",
+      "type": "string"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.qa-cite-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "citation_id": {
+      "$ref": "#/$defs/QaCitationId"
+    },
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "turn_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "turn_id",
+    "citation_id"
+  ],
+  "title": "QaCiteParams",
+  "type": "object"
+}

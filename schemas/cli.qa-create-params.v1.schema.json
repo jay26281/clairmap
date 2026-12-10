@@ -1,0 +1,25 @@
+{
+  "$id": "urn:clairmap:schema:cli.qa-create-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "title": {
+      "description": "去首尾空白后须为单行非空标题，最多 256 UTF-8 字节，缺省为“新对话”。",
+      "maxLength": 256,
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-untrusted": true
+    }
+  },
+  "title": "QaCreateParams",
+  "type": "object"
+}

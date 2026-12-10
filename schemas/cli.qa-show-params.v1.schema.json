@@ -1,0 +1,76 @@
+{
+  "$id": "urn:clairmap:schema:cli.qa-show-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "not": {
+    "anyOf": [
+      {
+        "properties": {
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "limit"
+        ]
+      },
+      {
+        "properties": {
+          "cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cursor"
+        ]
+      }
+    ],
+    "properties": {
+      "turn": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "turn"
+    ]
+  },
+  "properties": {
+    "conversation_id": {
+      "type": "string"
+    },
+    "cursor": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "limit": {
+      "description": "缺省 20 条。",
+      "format": "uint32",
+      "maximum": 100,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "turn": {
+      "description": "指定单轮时不能同时分页。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "conversation_id"
+  ],
+  "title": "QaShowParams",
+  "type": "object"
+}

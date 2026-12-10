@@ -1,0 +1,269 @@
+{
+  "$defs": {
+    "QaCitationId": {
+      "description": "本轮签发的不透明句柄，必须与轮 ID 一起校验。",
+      "type": "string"
+    },
+    "QaCounts": {
+      "additionalProperties": false,
+      "properties": {
+        "admitted_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "citation_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model_attempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "read_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tool_attempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "model_attempts",
+        "tool_attempts",
+        "read_bytes",
+        "admitted_bytes",
+        "truncated",
+        "citation_count"
+      ],
+      "type": "object"
+    },
+    "QaPhase": {
+      "enum": [
+        "waiting",
+        "querying",
+        "generating"
+      ],
+      "type": "string"
+    },
+    "QaReason": {
+      "description": "安全的终止原因，适配层按类别选择固定文案。",
+      "enum": [
+        "cancelled",
+        "interrupted",
+        "timeout",
+        "budget_exceeded",
+        "source_changed",
+        "configuration_changed",
+        "template_unavailable",
+        "gate_online",
+        "model_unavailable",
+        "model_failed",
+        "invalid_output"
+      ],
+      "type": "string"
+    },
+    "QaSegment": {
+      "additionalProperties": false,
+      "description": "陈述中的引用必须来自同一轮，至少有一条。",
+      "properties": {
+        "citation_ids": {
+          "items": {
+            "$ref": "#/$defs/QaCitationId"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "text": {
+          "minLength": 1,
+          "type": "string",
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "text",
+        "citation_ids"
+      ],
+      "type": "object"
+    },
+    "QaTerminalStatus": {
+      "description": "已提交的状态。运行中不产生终态事件或错误详情。",
+      "enum": [
+        "completed",
+        "cancelled",
+        "timed_out",
+        "failed",
+        "interrupted"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.qa-stream-event:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`seq` 由核心在单轮流内严格递增。终态提交后才发送 `finished`。",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "conversation_id": {
+          "type": "string"
+        },
+        "project_id": {
+          "type": "string"
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "started",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "project_id",
+        "conversation_id",
+        "turn_id",
+        "seq"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "conversation_id": {
+          "type": "string"
+        },
+        "counts": {
+          "$ref": "#/$defs/QaCounts"
+        },
+        "phase": {
+          "$ref": "#/$defs/QaPhase"
+        },
+        "project_id": {
+          "type": "string"
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "phase",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "project_id",
+        "conversation_id",
+        "turn_id",
+        "seq",
+        "phase",
+        "counts"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "conversation_id": {
+          "type": "string"
+        },
+        "project_id": {
+          "type": "string"
+        },
+        "segment": {
+          "$ref": "#/$defs/QaSegment"
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "segment",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "project_id",
+        "conversation_id",
+        "turn_id",
+        "seq",
+        "segment"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "conversation_id": {
+          "type": "string"
+        },
+        "counts": {
+          "$ref": "#/$defs/QaCounts"
+        },
+        "project_id": {
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QaReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/QaTerminalStatus"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "finished",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "project_id",
+        "conversation_id",
+        "turn_id",
+        "seq",
+        "status",
+        "counts"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "QaStreamEvent"
+}

@@ -19,7 +19,7 @@ sync.md 已规定：主键全局唯一或确定性、每条可同步记录带 cr
 5. **记录 ID**：项目、批次、笔记、操作、审计事件、任务用 UUIDv7；文档、出处、解析结果、块、提及、标签等事实用项目 ID 密钥的 HMAC 确定性 ID（出处在批内确定，使断点续导幂等）；别名、属性等派生表同样确定性。无自增整数作为任何引用，整数主键只有两处白名单：`aud_event.seq`（链序号）与 `sch_block_map.rid`（检索模块内部映射）。
 6. **合并规则**：确定性 ID 的事实行冲突时保留较小的 (created_hlc, created_by)，内容字段必须一致，不一致按完整性错误告警；可变行按 (HLC, 客户端 ID) 的 LWW，墓碑与复活是普通更新；操作日志的 (client_id, seq) 唯一，且 seq 在**同一项目内**按客户端连续编号。
 7. **引用完整性**：同步到达顺序不可控，S/D/R/O 类表不建外键；唯一允许的外键是同一模块内的 L 类表（如 job_item→job_task）。引用完整性靠应用层与 `doctor`。
-8. **表名前缀 = 模块键**（aud_、prj_、ing_、prs_、ext_、ers_、grf_、nte_、sch_，infra 为 sys_、job_）。表、索引、触发器都带前缀；`cargo xtask arch` 增加规则：跨模块 SQL 引用、DDL 名称前缀、rusqlite 位置、`pub use store`、AUTOINCREMENT 与整数主键白名单、事务控制位置。模块目录化：`mod.rs` + 私有 `store/` + `migrations/`。跨模块写入 = 调用对方公开函数并传入同一个 `&mut Tx`。
+8. **表名前缀 = 模块键**（aud_、prj_、ing_、prs_、ext_、ers_、grf_、nte_、sch_、qa_，infra 为 sys_、job_）。表、索引、触发器都带前缀；`cargo xtask arch` 增加规则：跨模块 SQL 引用、DDL 名称前缀、rusqlite 位置、`pub use store`、AUTOINCREMENT 与整数主键白名单、事务控制位置。模块目录化：`mod.rs` + 私有 `store/` + `migrations/`。跨模块写入 = 调用对方公开函数并传入同一个 `&mut Tx`。
 9. **迁移**：每个模块、每个库文件各自一条版本线（版本从 1 连续）；迁移 SQL 嵌入程序；`sys_migration(module, version)` 记录校验和；已发布迁移不得修改；库版本高于程序则拒绝；有待迁移项且库内已有数据时先备份密文文件；每步一个事务、在写锁内复查、每步记一条审计事件；project.db 在首次打开该项目时迁移。DDL 使用 `STRICT` 等特性，要求所选 SQLCipher 基于 SQLite ≥ 3.37。
 10. **项目身份**：项目属性、别名、标签、状态、默认标记以 global.db 的 `prj_registry` 等表为准，project.db 不存项目属性；「公司全称 + 项目名称」唯一性与「至多一个默认项目」由部分唯一索引保证；创建与删除为两阶段（`creating` / `deleting` 状态 + 启动恢复）；销毁记录不含名称，只含项目 ID、计数、清单摘要与可选的名称摘要；global.db 开启 `secure_delete`，销毁项目时清理 global.db 的迁移备份。共享项目的属性同步留到 M4（在 decision-op 里追加 kind，可追加、不破坏）。
 

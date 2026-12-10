@@ -1,0 +1,31 @@
+{
+  "$id": "urn:clairmap:schema:cli.qa-list-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "cursor": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "limit": {
+      "description": "缺省 20 条。",
+      "format": "uint32",
+      "maximum": 100,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "QaListParams",
+  "type": "object"
+}

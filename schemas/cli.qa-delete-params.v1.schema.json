@@ -1,0 +1,25 @@
+{
+  "$id": "urn:clairmap:schema:cli.qa-delete-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "conversation_id": {
+      "type": "string"
+    },
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "yes": {
+      "default": false,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "conversation_id"
+  ],
+  "title": "QaDeleteParams",
+  "type": "object"
+}

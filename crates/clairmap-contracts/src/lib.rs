@@ -32,6 +32,7 @@ pub mod parse_cmd;
 pub mod password_cmd;
 pub mod plugin;
 pub mod project;
+pub mod qa_cmd;
 pub mod relation;
 pub mod rule_cmd;
 pub mod rulepack;
@@ -102,6 +103,7 @@ pub fn registry() -> Vec<Contract> {
     contracts.extend(password_cmd::contracts());
     contracts.extend(plugin::contracts());
     contracts.extend(project::contracts());
+    contracts.extend(qa_cmd::contracts());
     contracts.extend(relation::contracts());
     contracts.extend(rule_cmd::contracts());
     contracts.extend(rulepack::contracts());

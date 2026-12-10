@@ -169,6 +169,18 @@ pub enum AuditAction {
     DocumentDelete,
     /// 检查对象回收待办。
     ObjectGc,
+    /// 创建、改名或注销问答会话。
+    QaConversationChange,
+    /// 项目问答轮次的长操作。
+    QaTurn,
+    /// 请求停止问答轮次。
+    QaCancel,
+    /// 问答查询的交付或拒绝。
+    QaTool,
+    /// 模型请求写出前的准入或拒绝。
+    QaSend,
+    /// 全局链上的模型启动名额或退避更新。
+    LlmDispatch,
 }
 
 /// 结果。

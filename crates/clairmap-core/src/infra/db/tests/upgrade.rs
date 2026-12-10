@@ -340,6 +340,28 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PROJECT_SEED_SLICE_8,
         check: check_10b_lifecycle,
     },
+    FreezePoint {
+        // 问答 1a：项目库追加问答模块，全局库追加模型共享调度表。
+        name: "qa_1a",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 1),
+            ("ers", 1),
+            ("grf", 1),
+            ("qa", 1),
+        ],
+        seed_global: GLOBAL_SEED_QA_1A,
+        seed_project: PROJECT_SEED_QA_1A,
+        check: check_qa_1a,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -558,6 +580,25 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("grf", 1),
         ],
         0x58ca_471b_9764_3b5b,
+    ),
+    (
+        "qa_1a",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 1),
+            ("ers", 1),
+            ("grf", 1),
+            ("qa", 1),
+        ],
+        0x2d4c_c82a_090d_9ace,
     ),
 ];
 
@@ -1701,12 +1742,10 @@ struct Upgraded {
     env: Env,
 }
 
-/// 一个库的升级前后对照。
-fn assert_upgraded(
+/// 已应用的迁移与逐步审计在顺序打开和并发打开时都只记一次。
+fn assert_migration_audit(
     what: &str,
     db: &Db,
-    dir: &Path,
-    file: &str,
     current: &[&ModuleMigrations],
     frozen: Versions,
     before: usize,
@@ -1725,6 +1764,20 @@ fn assert_upgraded(
         events[before..].iter().all(|(_, _, _, backup)| *backup),
         "{what}：升级的每一步都标明做过备份：{events:?}"
     );
+}
+
+/// 一个库按冻结点单次升级的前后对照。
+fn assert_upgraded(
+    what: &str,
+    db: &Db,
+    dir: &Path,
+    file: &str,
+    current: &[&ModuleMigrations],
+    frozen: Versions,
+    before: usize,
+) {
+    assert_migration_audit(what, db, current, frozen, before);
+    let expected = expected_upgrade(current, frozen);
     let found = backups(dir, file);
     assert_eq!(
         found.len(),
@@ -2290,6 +2343,163 @@ fn check_10b_lifecycle(upgraded: &Upgraded) {
         .expect("升级前的文档、当前笔记和出处保留原可见性");
 }
 
+const GLOBAL_SEED_QA_1A: &[&str] = global_seed_prj_v3!(
+    "INSERT INTO llm_dispatch (config_id, next_start_ms, backoff_until_ms) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000e1', 1000, 2000)",
+);
+
+const PROJECT_SEED_QA_1A: &[&str] = &[
+    "INSERT INTO qa_conversation (conversation_id, title, activity_hlc, tool_attempts, \
+     tool_read_bytes, tool_elapsed_ms, created_by, created_hlc) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000e2', '核对记录', $HLC, 1, 64, 100, '$CLIENT', $HLC)",
+    "INSERT INTO qa_turn (turn_id, conversation_id, op_id, question, model_snapshot_json, config_revision, \
+     status, reason, counts_json, created_by, created_hlc) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000e3', '0190aaaa-0000-7000-8000-0000000000e2', \
+     '0190aaaa-0000-7000-8000-0000000000e4', '哪条记录？', \
+     '{\"config_id\":\"0190aaaa-0000-7000-8000-0000000000e1\",\"config_name\":\"qa-fixture\", \
+     \"protocol\":\"openai\",\"model\":\"test\",\"destination\":\"local\",\"structured\":\"strict_parse\", \
+     \"template_version\":\"1\",\"parameters\":{\"context_tokens\":16384,\"max_output_tokens\":1024}}', \
+     $HLC, 'interrupted', 'interrupted', \
+     '{\"model_attempts\":0,\"tool_attempts\":1,\"read_bytes\":0,\"admitted_bytes\":0,\"truncated\":false,\"citation_count\":0}', \
+     '$CLIENT', $HLC)",
+    "INSERT INTO qa_budget (reservation_id, turn_id, tool_ordinal, reserved_read_bytes, \
+     reserved_elapsed_ms, created_by, created_hlc) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000e5', '0190aaaa-0000-7000-8000-0000000000e3', \
+     0, 64, 100, '$CLIENT', $HLC)",
+];
+
+fn check_qa_1a(upgraded: &Upgraded) {
+    upgraded
+        .runtime
+        .global
+        .read(|view| {
+            assert_eq!(
+                view.query_i64("SELECT backoff_until_ms FROM llm_dispatch", &[])?,
+                2000
+            );
+            Ok(())
+        })
+        .expect("保留调度状态");
+    upgraded
+        .session
+        .db
+        .read(|view| {
+            assert_eq!(
+                view.query_text("SELECT title FROM qa_conversation", &[])?,
+                "核对记录"
+            );
+            assert_eq!(
+                view.query_text("SELECT status FROM qa_turn", &[])?,
+                "interrupted"
+            );
+            assert_eq!(
+                view.query_i64(
+                    "SELECT reserved_read_bytes FROM qa_budget WHERE settled_hlc IS NULL",
+                    &[]
+                )?,
+                64
+            );
+            Ok(())
+        })
+        .expect("保留问答及未结算的记账");
+}
+
+fn check_empty_qa(upgraded: &Upgraded) {
+    upgraded
+        .runtime
+        .global
+        .read(|view| {
+            assert_eq!(view.query_i64("SELECT count(*) FROM llm_dispatch", &[])?, 0);
+            Ok(())
+        })
+        .expect("升级不回填调度状态");
+    upgraded
+        .session
+        .db
+        .read(|view| {
+            for sql in [
+                "SELECT count(*) FROM qa_conversation",
+                "SELECT count(*) FROM qa_turn",
+                "SELECT count(*) FROM qa_segment",
+                "SELECT count(*) FROM qa_citation",
+                "SELECT count(*) FROM qa_exchange",
+                "SELECT count(*) FROM qa_budget",
+            ] {
+                assert_eq!(view.query_i64(sql, &[])?, 0);
+            }
+            Ok(())
+        })
+        .expect("升级不回填问答历史");
+}
+
+#[test]
+fn nfr_006_upgrade_from_before_qa() {
+    run_point_with("slice_10b_lifecycle", Some(check_empty_qa));
+}
+
+#[test]
+fn nfr_006_upgrade_from_qa_1a_preserves_history_and_dispatch_state() {
+    run_point("qa_1a");
+}
+
+#[test]
+fn nfr_006_concurrent_qa_upgrade_applies_each_step_once() {
+    let env = Env::new();
+    let project_kind = DbKind::Project {
+        project_id: uuid_v7().expect("项目 ID"),
+    };
+    let old = FREEZE_POINTS
+        .iter()
+        .find(|point| point.name == "slice_10b_lifecycle")
+        .expect("问答前冻结点");
+    for (file, kind, current, versions) in [
+        ("global.db", DbKind::Global, current_global(), old.global),
+        (
+            "project.db",
+            project_kind.clone(),
+            current_project(&project_kind),
+            old.project,
+        ),
+    ] {
+        let path = env.root().join(file);
+        let open = |modules: &[&ModuleMigrations]| {
+            Db::open(
+                &path,
+                &[0x41; 32],
+                OpenOptions::new(kind.clone(), OTHER_PROJECT).busy_timeout(Duration::from_secs(30)),
+                Arc::new(SqlAuditor::new()),
+                modules,
+            )
+        };
+        let legacy = frozen_modules(&current, versions);
+        let previous = open(&legacy.iter().collect::<Vec<_>>()).expect("建立旧库");
+        seed(&previous, AuditAction::Import, &[], OTHER_PROJECT);
+        let before = migrations(&previous).len();
+        drop(previous);
+
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    open(&current).expect("两次并发打开均成功");
+                });
+            }
+        });
+        let db = open(&current).expect("再打开");
+        assert_migration_audit(file, &db, &current, versions, before);
+        assert!(matches!(
+            verify_chain(&db).expect("核对并发后的审计链"),
+            ChainVerdict::Intact { .. }
+        ));
+        let after = backups(&env.root(), file);
+        assert_eq!(after.len(), 1, "并发提交同一步只需一份密文备份");
+        drop(db);
+        let _db = open(&current).expect("无待迁移项时打开");
+        assert_eq!(backups(&env.root(), file), after);
+    }
+}
+
 #[test]
 fn nfr_006_upgrade_from_m2b_relaxed_keeps_frozen_facts() {
     run_point_with("m2b_relaxed", Some(check_10b_lifecycle));
@@ -2375,4 +2585,170 @@ fn nfr_006_search_migration_excludes_an_idle_legacy_writer() {
             crate::infra::db::MigrationError::UnknownModule { .. }
         ))
     ));
+}
+
+#[test]
+fn log_003_qa_recovery_seals_only_open_calls_and_audits_once() {
+    use crate::infra::db::Param;
+
+    let env = Env::new();
+    let kind = DbKind::Project {
+        project_id: uuid_v7().expect("项目 ID"),
+    };
+    let path = env.root().join("project.db");
+    let open = || {
+        Db::open(
+            &path,
+            &[0x41; 32],
+            OpenOptions::new(kind.clone(), OTHER_PROJECT),
+            Arc::new(SqlAuditor::new()),
+            &project_db_modules(&kind),
+        )
+        .expect("打开问答项目库")
+    };
+    let (conversation_id, turn_id, config_id) = (
+        "0190aaaa-0000-7000-8000-0000000000e2",
+        "0190aaaa-0000-7000-8000-0000000000e3",
+        "0190aaaa-0000-7000-8000-0000000000e1",
+    );
+    let exchange_id = "0190aaaa-0000-7000-8000-0000000000e6";
+    let db = open();
+    seed(
+        &db,
+        AuditAction::QaConversationChange,
+        &PROJECT_SEED_QA_1A[..1],
+        OTHER_PROJECT,
+    );
+    let op = db
+        .begin_op(
+            OpSpec::new(AuditAction::QaTurn, Via::Gui)
+                .target(conversation_id)
+                .exclusive(),
+        )
+        .expect("登记问答");
+    let op_id = op.id().to_string();
+    op.write(|tx| {
+        let client = tx.client_id().to_owned();
+        let hlc = tx.hlc_packed();
+        tx.execute(
+            "INSERT INTO qa_turn (turn_id, conversation_id, op_id, question, model_snapshot_json, \
+             config_revision, status, counts_json, egress_attempted, created_by, created_hlc) \
+             VALUES (?1, ?2, ?3, '恢复测试', '{}', ?5, 'running', '{}', 1, ?4, ?5)",
+            &[
+                Param::from(turn_id),
+                Param::from(conversation_id),
+                Param::from(&op_id),
+                Param::from(&client),
+                Param::from(hlc),
+            ],
+        )?;
+        let sql = "INSERT INTO qa_exchange (exchange_id, turn_id, ordinal, config_id, config_revision, \
+                   protocol, model, template_version, tool_contract_version, structured, parameters_json, \
+                   context_tokens, max_output_tokens, destination, admitted_payload_json, status, \
+                   finished_hlc, created_by, created_hlc) \
+                   VALUES (?1, ?2, ?3, ?4, ?5, 'openai', 'test', '1', '1', 'strict_parse', '{}', \
+                   16384, 1024, 'self-hosted', '{}', ?6, ?7, ?8, ?5)";
+        for (id, ordinal, status, finished) in [
+            (exchange_id, 0_i64, "pending", Param::Absent),
+            ("0190aaaa-0000-7000-8000-0000000000e7", 1, "completed", Param::from(hlc)),
+        ] {
+            tx.execute(
+                sql,
+                &[
+                    Param::from(id),
+                    Param::from(turn_id),
+                    Param::from(ordinal),
+                    Param::from(config_id),
+                    Param::from(hlc),
+                    Param::from(status),
+                    finished,
+                    Param::from(&client),
+                ],
+            )?;
+        }
+        Ok::<(), SqlError>(())
+    })
+    .expect("写题目与调用记录");
+    op.simulate_crash();
+    // 同一进程继续模拟另一轮在写题目之前中断。
+    let unwritten = db
+        .begin_op(
+            OpSpec::new(AuditAction::QaTurn, Via::Cli)
+                .target(conversation_id)
+                .exclusive(),
+        )
+        .expect("登记尚无题目的轮");
+    let unwritten_id = unwritten.id().to_string();
+    unwritten.simulate_crash();
+    drop(db);
+
+    for _ in 0..2 {
+        let db = open();
+        db.read(|view| {
+            assert_eq!(
+                view.query_text("SELECT status FROM qa_turn", &[])?,
+                "interrupted",
+            );
+            assert_eq!(
+                view.query_text("SELECT question FROM qa_turn", &[])?,
+                "恢复测试",
+            );
+            assert_eq!(
+                view.query_text("SELECT status FROM qa_exchange WHERE ordinal = 0", &[])?,
+                "interrupted",
+            );
+            assert_eq!(
+                view.query_text("SELECT status FROM qa_exchange WHERE ordinal = 1", &[])?,
+                "completed",
+            );
+            assert_eq!(
+                view.query_i64(
+                    "SELECT count(*) FROM qa_exchange WHERE finished_hlc IS NOT NULL AND admitted_payload_json = '{}'",
+                    &[],
+                )?,
+                2
+            );
+            Ok(())
+        })
+        .expect("恢复只处理未终结的行");
+        let events = list_events(&db).expect("审计");
+        let calls: Vec<_> = events
+            .iter()
+            .filter(|event| event.action == "llm_call")
+            .collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].target.as_deref(), Some(turn_id));
+        assert_eq!(calls[0].via, "gui");
+        let call_detail = calls[0].detail.as_ref().expect("调用细节");
+        assert_eq!(call_detail["exchange_id"], exchange_id);
+        assert_eq!(call_detail["config_id"], config_id);
+        assert_eq!(call_detail["status"], "interrupted");
+        assert_eq!(call_detail["kind"], "self_hosted");
+
+        let failed: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                event.action == "qa_turn"
+                    && event
+                        .detail
+                        .as_ref()
+                        .is_some_and(|detail| detail["phase"] == "failed")
+            })
+            .collect();
+        assert_eq!(failed.len(), 2);
+        for event in failed {
+            let detail = event.detail.as_ref().expect("终态细节");
+            assert_eq!(detail["error_class"], "interrupted");
+            if detail["op_id"] == op_id {
+                assert_eq!(detail["turn_id"], turn_id);
+            } else {
+                assert_eq!(detail["op_id"], unwritten_id);
+                assert!(detail.get("turn_id").is_none());
+            }
+        }
+        assert!(matches!(
+            verify_chain(&db).expect("校验"),
+            ChainVerdict::Intact { .. }
+        ));
+    }
 }

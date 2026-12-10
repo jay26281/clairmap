@@ -46,12 +46,13 @@ use clairmap_contracts::audit::{AuditAction, Outcome};
 use super::Db;
 use super::audit_api::OpSpec;
 use super::detail::{AuditDetail, enum_text, parse_enum};
-use super::engine::EventPlan;
+use super::engine::{Core, EventPlan};
 use super::error::{DbError, DbWarning, DbWarningKind, OpError, SqlError, WriteError};
 use super::sql::Param;
 use super::tx::Tx;
 use crate::infra::ids::uuid_v7;
 use crate::infra::jobs;
+use crate::modules::{llm::config::kind_label, qa};
 
 /// 孤儿锁文件（没有登记行、也没有人持有）至少放了这么久才清理：新建的锁文件在 `begin_op` 提交登记之前
 /// 有一小段时间既没有登记也还没被锁住，不能当孤儿删掉。
@@ -272,6 +273,11 @@ impl OpHandle<'_> {
                     jobs::recover_op(tx, op_id).map_err(|error| CloseStep::Db(error.into()))?;
                 }
                 before(tx).map_err(CloseStep::Before)?;
+                let detail = if spec.action == AuditAction::QaTurn && outcome == Outcome::Failure {
+                    recover_qa_turn(core, tx, spec, op_id, detail).map_err(CloseStep::Db)?
+                } else {
+                    detail
+                };
                 core.append_event(tx, spec, outcome, Some(detail))
                     .map_err(|error| CloseStep::Db(DbError::Audit(error)))?;
                 Ok(true)
@@ -326,6 +332,37 @@ fn is_job_op(action: AuditAction) -> bool {
         action,
         AuditAction::Parse | AuditAction::Extract | AuditAction::SearchIndex
     )
+}
+
+/// 封口活跃问答及未结束的模型调用，和操作登记的删除、补记审计共用事务。
+fn recover_qa_turn(
+    core: &Core,
+    tx: &mut Tx<'_>,
+    spec: &OpSpec,
+    op_id: &str,
+    detail: AuditDetail,
+) -> Result<AuditDetail, DbError> {
+    let Some(turn) = qa::interrupt_turn(tx, op_id)? else {
+        return Ok(detail);
+    };
+    let call = OpSpec::new(AuditAction::LlmCall, spec.via).target(&turn.turn_id);
+    for exchange in turn.calls {
+        core.append_event(
+            tx,
+            &call,
+            Outcome::Failure,
+            Some(
+                AuditDetail::new()
+                    .id("exchange_id", &exchange.exchange_id)
+                    .id("config_id", &exchange.config_id)
+                    .label("kind", kind_label(exchange.destination))
+                    .label("status", "interrupted"),
+            ),
+        )?;
+    }
+    Ok(detail
+        .id("turn_id", &turn.turn_id)
+        .label("status", "interrupted"))
 }
 
 fn failed_detail(op_id: &str, error_class: &'static str) -> AuditDetail {
@@ -556,6 +593,8 @@ impl Db {
                     // 崩溃的消费运行：它名下的任务回到队列，失败事件带按操作 ID 汇总的计数（sandbox.md 第 12.7、14.5 节）。
                     let recovered = jobs::recover_op(tx, &op.op_id)?;
                     detail.merge(recovered.counts.detail())
+                } else if spec.action == AuditAction::QaTurn {
+                    recover_qa_turn(core, tx, &spec, &op.op_id, detail)?
                 } else {
                     detail
                 };
