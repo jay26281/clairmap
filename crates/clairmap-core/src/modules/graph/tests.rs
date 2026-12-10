@@ -140,10 +140,14 @@ fn fixture() -> Fixture {
     extract_without_graph(&p, 1);
     let unbuilt = ok(&engine, "entity.list", json!({}));
     assert_eq!(unbuilt["projection"]["state"], "backfill_required");
-    assert!(
-        engine
-            .run_command("relation.show", json!({"id":EDGE}))
-            .is_err_and(|e| e.code == clairmap_contracts::cli::ErrorCode::Conflict)
+    let detail = crate::commands::with_test_read_budget(None, || {
+        engine.run_command("relation.show", json!({"id":EDGE}))
+    })
+    .expect("尚未回填时返回投影状态");
+    assert!(detail.error.is_none() && detail.data.is_null());
+    assert_eq!(
+        detail.projection.unwrap().state,
+        ProjectionState::BackfillRequired
     );
     let ids = ids_of(&p.session);
     let ip = ids.entity_id(EntityType::Ip, 1, "198.51.100.42").unwrap();
@@ -323,16 +327,14 @@ fn grf_001_entity_relation_read_verified_evidence_and_reject_cursor_reuse() {
         &f.doc,
     )
     .unwrap();
-    assert!(
-        engine
-            .run_command("entity.show", json!({"id":f.ip}))
-            .is_err()
-    );
-    assert!(
-        engine
-            .run_command("relation.show", json!({"id":EDGE}))
-            .is_err()
-    );
+    for (name, id) in [("entity.show", f.ip.as_str()), ("relation.show", EDGE)] {
+        let detail = crate::commands::with_test_read_budget(None, || {
+            engine.run_command(name, json!({"id":id}))
+        })
+        .expect("资料已删除，投影仍待更新");
+        assert!(detail.error.is_none() && detail.data.is_null());
+        assert_eq!(detail.projection.unwrap().state, ProjectionState::Pending);
+    }
 }
 
 #[test]
@@ -539,8 +541,7 @@ fn grf_001_high_fanout_publication_and_evidence_timing() {
     }
     extract_without_graph(&p, DOCUMENTS as u64);
     let start = Instant::now();
-    let first =
-        super::maintain_session(&p.session, &p.runtime, true, Default::default(), None).unwrap();
+    let first = super::maintain_session(&p.session, &p.runtime, true, None, None).unwrap();
     let publication_ms = start.elapsed().as_millis();
     assert_eq!(first.published, DOCUMENTS as u64);
     assert_eq!(first.failed, 0);

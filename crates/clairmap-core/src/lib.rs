@@ -503,7 +503,7 @@ mod tests {
         let error = reply.error.expect("有错误级发现时失败");
         assert_eq!(error.code, clairmap_contracts::cli::ErrorCode::CheckFailed);
         assert!(error.message.contains('2'));
-        assert_eq!(reply.data, report, "失败时仍给出完整报告");
+        assert_eq!(reply.data.as_ref(), Some(&report), "失败时仍给出完整报告");
 
         report.summary.errors = 0;
         assert!(commands::doctor_reply(report).error.is_none());

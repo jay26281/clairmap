@@ -775,9 +775,10 @@ fn reply_output(
         stderr.push_str(&next_steps_text(&steps));
     }
     if json {
-        let mut envelope = match reply.error {
-            None => Envelope::success(reply.data),
-            Some(error) => Envelope::failure_with_data(error, reply.data),
+        let mut envelope = match (reply.error, reply.projection) {
+            (Some(error), _) => Envelope::failure_with_data(error, reply.data),
+            (None, Some(projection)) => Envelope::pending_projection(projection),
+            (None, None) => Envelope::success(reply.data),
         };
         envelope.advice.extend_from_slice(notice_advice);
         envelope.advice.extend(suggestions);
@@ -789,7 +790,10 @@ fn reply_output(
     }
     Output {
         code,
-        stdout: render::text_for(spec.name, &reply.data, invocation),
+        stdout: reply.projection.map_or_else(
+            || render::text_for(spec.name, &reply.data, invocation),
+            render::projection_header,
+        ),
         stderr,
     }
 }

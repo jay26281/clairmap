@@ -2,7 +2,7 @@
 
 use clairmap_contracts::entity::{
     EntityDecisionOperation, EntityDecisionResult, EntityList, EntitySelection,
-    EntitySelectionState, ProjectionState,
+    EntitySelectionState, ProjectionReason, ProjectionState, ProjectionStatus,
 };
 
 use super::*;
@@ -57,6 +57,45 @@ fn arc_006_arc_007_entity_reads_report_empty_current_graph() {
     );
     assert_eq!(detail.code, 3);
     assert_eq!(json_of(&detail)["error"]["code"], "NOT_FOUND");
+}
+
+#[test]
+fn grf_001_plt_009_pending_detail_has_no_payload_and_renders_projection() {
+    let spec = commands::find("entity.show").unwrap();
+    let reply = CommandReply {
+        data: Value::Null,
+        error: None,
+        projection: Some(ProjectionStatus {
+            state: ProjectionState::Pending,
+            reason: Some(ProjectionReason::Queued),
+            pending: Some(1),
+        }),
+    };
+    let notice = CommandAdvice::new("graph.republish_stale", "图谱投影待更新。");
+    let json = reply_output(
+        spec,
+        reply.clone(),
+        true,
+        false,
+        render::Invocation::default(),
+        std::slice::from_ref(&notice),
+    );
+    assert_eq!(json.code, 0);
+    let envelope = json_of(&json);
+    assert_eq!(envelope["ok"], true);
+    assert_eq!(envelope["projection"]["state"], "pending");
+    assert_eq!(envelope["advice"][0]["code"], "graph.republish_stale");
+    assert!(envelope.get("data").is_none() && envelope.get("error").is_none());
+    let plain = reply_output(
+        spec,
+        reply,
+        false,
+        false,
+        render::Invocation::default(),
+        &[notice],
+    );
+    assert_eq!(plain.code, 0);
+    assert!(plain.stdout.contains("图谱投影：待更新"));
 }
 
 #[test]

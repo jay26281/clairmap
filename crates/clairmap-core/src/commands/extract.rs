@@ -250,13 +250,13 @@ pub(super) fn run_extract(
     Ok(summary)
 }
 
-/// 图谱有独立的发布结果；失败不反转抽取或模型任务。提示只含固定文字与计数，机器可从图谱读接口查询状态。
+/// 图谱有独立的发布结果。失败不反转已提交的事实。提示只含固定文字、项目 ID 与计数。
 pub(super) fn maintain_graph(
     engine: &Engine,
     session: &ProjectSession,
     runtime: &Runtime,
     backfill: bool,
-    options: RulesetOptions,
+    options: impl Into<Option<RulesetOptions>>,
     interrupt: Option<&AtomicBool>,
 ) {
     use clairmap_contracts::entity::ProjectionState;

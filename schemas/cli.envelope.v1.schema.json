@@ -108,6 +108,59 @@
         "message"
       ],
       "type": "object"
+    },
+    "ProjectionReason": {
+      "description": "未发布的固定原因，不携带原始错误或资料文本。",
+      "enum": [
+        "queued",
+        "stale_input",
+        "partial_parse",
+        "truncated_extraction",
+        "budget_exceeded",
+        "busy",
+        "interrupted",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "ProjectionState": {
+      "enum": [
+        "current",
+        "backfill_required",
+        "pending"
+      ],
+      "type": "string"
+    },
+    "ProjectionStatus": {
+      "additionalProperties": false,
+      "description": "图谱投影覆盖情况；未完成的空页不代表不存在匹配结果。",
+      "properties": {
+        "pending": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectionReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ProjectionState"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
     }
   },
   "$id": "urn:clairmap:schema:cli.envelope:v1",
@@ -138,6 +191,17 @@
     "ok": {
       "description": "是否成功；批量操作部分失败时为 false，错误码为 `PARTIAL`。",
       "type": "boolean"
+    },
+    "projection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectionStatus"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "图谱详情或邻域仍待确认时的覆盖状态，`ok` 为真且无 `data`。"
     },
     "warnings": {
       "description": "警告。",

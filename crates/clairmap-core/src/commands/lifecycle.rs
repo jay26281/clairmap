@@ -106,7 +106,7 @@ pub(super) fn mutation_lock(
 
 fn plan_changed() -> IngestError {
     IngestError::Conflict {
-        reason: "资料或出处已变化，请重新确认删除范围",
+        reason: "删除计划已变化，请重新预览后再确认",
     }
 }
 
@@ -202,12 +202,12 @@ fn delete_document(
     params: DocDeleteParams,
 ) -> Result<Reply<DeleteResult>, CommandError> {
     local(engine)?;
-    let (_, session) = write_session(
+    let (runtime, session) = write_session(
         engine,
         params.project.as_deref(),
         AuditAction::DocumentDelete,
     )?;
-    let _lock = mutation_lock(engine, &session, AuditAction::DocumentDelete)?;
+    let lock = mutation_lock(engine, &session, AuditAction::DocumentDelete)?;
     let run = || -> Result<_, IngestError> {
         let (id, plan) = document_plan(&session, &params.document, params.if_plan.is_some())?;
         let stamp = pinned_plan(
@@ -225,9 +225,12 @@ fn delete_document(
                 Ok::<_, IngestError>(result)
             },
         )?;
-        Ok(Reply::ok(result))
+        Ok(result)
     };
-    run().map_err(ingest_error)
+    let result = run().map_err(ingest_error)?;
+    drop(lock);
+    super::extract::maintain_graph(engine, &session, &runtime, false, None, None);
+    Ok(Reply::ok(result))
 }
 
 pub(super) fn confirm_note(engine: &Engine, params: &Value) -> Result<Confirmation, CommandError> {
@@ -280,8 +283,9 @@ pub(super) fn delete_note(
     params: NoteDeleteParams,
 ) -> Result<Reply<NoteDeleteResult>, CommandError> {
     check_note(engine, &params.note)?;
-    let (_, session) = write_session(engine, params.project.as_deref(), AuditAction::NoteDelete)?;
-    let _lock = mutation_lock(engine, &session, AuditAction::NoteDelete)?;
+    let (runtime, session) =
+        write_session(engine, params.project.as_deref(), AuditAction::NoteDelete)?;
+    let lock = mutation_lock(engine, &session, AuditAction::NoteDelete)?;
     let run = || -> Result<_, IngestError> {
         let id = &params.note;
         let plan = load_note_plan(&session, &params)?;
@@ -302,9 +306,12 @@ pub(super) fn delete_note(
                 Ok::<_, IngestError>(result)
             },
         )?;
-        Ok(Reply::ok(NoteDeleteResult { result }))
+        Ok(result)
     };
-    run().map_err(ingest_error)
+    let result = run().map_err(ingest_error)?;
+    drop(lock);
+    super::extract::maintain_graph(engine, &session, &runtime, false, None, None);
+    Ok(Reply::ok(NoteDeleteResult { result }))
 }
 
 fn delete_detail(result: &DeleteResult) -> AuditDetail {
@@ -488,13 +495,12 @@ mod tests {
         );
         let changed = ok(&engine, "note.edit", edit(base, "替代版本"));
         assert_ne!(changed["current_version_id"], *base);
-        assert_eq!(
-            engine
-                .run_command("note.edit", edit(base, "远端并发编辑"))
-                .unwrap_err()
-                .code,
-            ErrorCode::Conflict
-        );
+        let stale = engine
+            .run_command("note.edit", edit(base, "远端并发编辑"))
+            .unwrap_err();
+        assert_eq!(stale.code, ErrorCode::Conflict);
+        assert_eq!(stale.message, "笔记已被修改，请基于最新版本编辑");
+        assert!(stale.hint.is_none());
         assert_eq!(
             ok(&engine, "note.show", json!({"note":note,"version":base}))["window"]["text"],
             original
@@ -575,6 +581,8 @@ mod tests {
             .run_command("doc.delete", confirmation.params)
             .unwrap_err();
         assert_eq!(stale.code, ErrorCode::Conflict);
+        assert_eq!(stale.message, "删除计划已变化，请重新预览后再确认");
+        assert!(stale.hint.is_none());
         let result = ok(&engine, "doc.delete", json!({"document":doc,"yes":true}));
         assert_eq!(result["retained_for_note"], 1);
         assert_eq!(result["deleted"], 0);
@@ -596,5 +604,127 @@ mod tests {
             ok(&engine, "doc.gc", json!({"dry_run":true}))["reclaimable"],
             0
         );
+    }
+
+    #[test]
+    fn grf_001_nte_003_lifecycle_commands_advance_projection_and_pending_reads_hide_evidence() {
+        use std::time::Duration;
+
+        use crate::modules::ingest::test_support::ids_of;
+        use clairmap_contracts::entity::ProjectionState;
+        use clairmap_contracts::ontology::EntityType;
+
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let ids = ids_of(&p.session);
+        let ip_id = |text| ids.entity_id(EntityType::Ip, 1, text).unwrap();
+        let write = |name, params, budget| {
+            graph::with_test_run_budget(budget, || ok(&engine, name, params))
+        };
+        let read = |name, params, via| {
+            crate::commands::with_test_read_budget(None, || {
+                p.env.engine().with_via(via).run_command(name, params)
+            })
+        };
+        let old_ip = "198.51.100.42";
+        let new_ip = "198.51.100.43";
+        let note = ok(&engine, "note.add", json!({"text":old_ip,"no_parse":true}));
+        let note_id = &note["note_id"];
+        let history = ok(&engine, "note.history", json!({"note":note_id}));
+        graph::stage_paragraphs(
+            &p.session,
+            note["document_id"].as_str().unwrap(),
+            1,
+            false,
+            &[old_ip],
+        );
+        write("extract.run", json!({}), Duration::MAX);
+        let old_id = ip_id(old_ip);
+        assert_eq!(
+            read("entity.show", json!({"id":old_id}), Via::Cli)
+                .unwrap()
+                .data["entity"]["id"],
+            old_id
+        );
+        let edited = write(
+            "note.edit",
+            json!({
+                "note":note_id,"base_version":history["versions"][0]["version_id"],
+                "text":new_ip,"no_parse":true
+            }),
+            Duration::MAX,
+        );
+        let retired = read("entity.show", json!({"id":old_id}), Via::Cli).unwrap();
+        assert_eq!(retired.data["projection"]["state"], "current");
+        assert_eq!(retired.data["entity"]["retired"], true);
+
+        graph::stage_paragraphs(
+            &p.session,
+            edited["document_id"].as_str().unwrap(),
+            1,
+            false,
+            &[new_ip],
+        );
+        let import = |name, ip| {
+            let file = p.env.root().join(name);
+            std::fs::write(&file, ip).unwrap();
+            let report = ok(&engine, "import", json!({"paths":[file],"no_parse":true}));
+            let document = report["items"][0]["document_id"].as_str().unwrap();
+            graph::stage_paragraphs(&p.session, document, 1, false, &[ip]);
+            document.to_owned()
+        };
+        let file_ip = "198.51.100.44";
+        let next_ip = "198.51.100.45";
+        let file_doc = import("图谱测试.txt", file_ip);
+        let next_doc = import("另一份图谱测试.txt", next_ip);
+        write("extract.run", json!({}), Duration::MAX);
+        let file_id = ip_id(file_ip);
+        for id in [&file_id, &ip_id(new_ip), &ip_id(next_ip)] {
+            assert!(
+                read("entity.show", json!({"id":id}), Via::Cli)
+                    .unwrap()
+                    .data
+                    .is_object()
+            );
+        }
+        write(
+            "note.delete",
+            json!({"note":note_id,"yes":true}),
+            Duration::MAX,
+        );
+        for id in [&old_id, &ip_id(new_ip)] {
+            let absent = read("entity.show", json!({"id":id}), Via::Cli).unwrap_err();
+            assert_eq!(absent.code, ErrorCode::NotFound);
+        }
+
+        write(
+            "doc.delete",
+            json!({"document":file_doc,"yes":true}),
+            Duration::ZERO,
+        );
+        for (name, id, via) in [
+            ("entity.show", file_id.as_str(), Via::Cli),
+            ("entity.show", file_id.as_str(), Via::Gui),
+            (
+                "relation.show",
+                "rel_0123456789abcdef0123456789abcdef",
+                Via::Cli,
+            ),
+        ] {
+            let pending = read(name, json!({"id":id}), via).unwrap();
+            assert!(pending.error.is_none() && pending.data.is_null());
+            assert_eq!(pending.projection.unwrap().state, ProjectionState::Pending);
+        }
+
+        // 下一份文件删除的维护也会收尾预算为零时留下的待办。
+        write(
+            "doc.delete",
+            json!({"document":next_doc,"yes":true}),
+            Duration::MAX,
+        );
+        for id in [&file_id, &ip_id(next_ip)] {
+            let absent = read("entity.show", json!({"id":id}), Via::Cli).unwrap_err();
+            assert_eq!(absent.code, ErrorCode::NotFound);
+        }
     }
 }

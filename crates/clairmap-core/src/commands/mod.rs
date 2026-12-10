@@ -60,6 +60,7 @@ use std::sync::OnceLock;
 
 use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::cli::{CommandAdvice, ErrorCode, ErrorInfo};
+use clairmap_contracts::entity::ProjectionStatus;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -474,6 +475,7 @@ impl CommandSpec {
                 Ok(CommandReply {
                     data,
                     error: reply.error,
+                    projection: reply.projection,
                 })
             })
         };
@@ -668,6 +670,8 @@ pub struct CommandReply {
     pub data: Value,
     /// 错误；成功时为空。
     pub error: Option<ErrorInfo>,
+    /// 图谱详情或邻域尚不能确认时的覆盖状态，结果数据此时为空。
+    pub projection: Option<ProjectionStatus>,
 }
 
 // 数据可能是获准给用户显示的明文；Debug 不属于显示面（LOG-004）。
@@ -683,22 +687,37 @@ impl fmt::Debug for CommandReply {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reply<O> {
     /// 输出。
-    pub data: O,
+    pub data: Option<O>,
     /// 错误；成功时为空。
     pub error: Option<ErrorInfo>,
+    projection: Option<ProjectionStatus>,
 }
 
 impl<O> Reply<O> {
     /// 成功。
     pub fn ok(data: O) -> Self {
-        Self { data, error: None }
+        Self {
+            data: Some(data),
+            error: None,
+            projection: None,
+        }
     }
 
     /// 带结果的失败。
     pub fn failed(data: O, error: ErrorInfo) -> Self {
         Self {
-            data,
+            data: Some(data),
             error: Some(error),
+            projection: None,
+        }
+    }
+
+    /// 未完成的投影还不能确认详情，交付覆盖状态供调用者重试。
+    fn pending(projection: ProjectionStatus) -> Self {
+        Self {
+            data: None,
+            error: None,
+            projection: Some(projection),
         }
     }
 }

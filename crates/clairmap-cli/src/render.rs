@@ -58,6 +58,7 @@ mod doc;
 
 #[path = "render_entity.rs"]
 mod entity;
+pub(crate) use entity::projection_header;
 
 #[path = "render_extract.rs"]
 mod extract;
