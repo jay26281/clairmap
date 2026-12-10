@@ -6,6 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{Hlc, Span};
+use crate::graph::TypeFilter;
 use crate::ontology::{EntityCategory, EntityType, MentionPart, Source, Status};
 use crate::rulepack::NestedRelation;
 
@@ -18,7 +19,10 @@ pub struct EntityListParams {
     pub project: Option<String>,
     /// 仅列指定类型的实体。
     #[serde(default, rename = "type")]
-    pub entity_type: Option<EntityType>,
+    pub entity_type: Option<TypeFilter<EntityType>>,
+    /// 按实体的大类筛选。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<EntityCategory>,
     /// 仅列在指定文档有证据的实体；可用文档 ID 或前缀。
     #[serde(default)]
     pub doc: Option<String>,
@@ -323,6 +327,9 @@ pub struct EntitySummary {
     pub confidence: f32,
     pub evidence_count: u64,
     pub retired: bool,
+    /// 活跃候选与确认的相连聚合边数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degree: Option<u64>,
 }
 
 /// 基础实体 ID 的生成方式，不是实体状态。
@@ -744,7 +751,7 @@ mod tests {
             "type": "ip", "limit": 1001, "include_retired": true
         }))
         .expect("实体列表参数");
-        assert_eq!(params.entity_type, Some(EntityType::Ip));
+        assert_eq!(params.entity_type, Some(TypeFilter::One(EntityType::Ip)));
         assert_eq!(params.limit, Some(1001)); // 超过上限由命令层截到 1000。
         let wire = serde_json::to_value(params).expect("实体列表参数序列化");
         assert_eq!(wire["type"], json!("ip"));

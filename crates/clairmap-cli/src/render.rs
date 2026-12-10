@@ -62,6 +62,9 @@ mod entity;
 #[path = "render_extract.rs"]
 mod extract;
 
+#[path = "render_graph.rs"]
+mod graph;
+
 #[path = "render_llm.rs"]
 mod llm;
 
@@ -96,6 +99,8 @@ const TABLES: &[&[(&str, Renderer)]] = &[
     // `entity` 组（预留，M1 切片 9）
     entity::RENDERERS,
     extract::RENDERERS,
+    // 图谱邻域与总览
+    graph::RENDERERS,
     // `llm` 组此后新增的命令
     llm::RENDERERS,
     // 随手记版本读取

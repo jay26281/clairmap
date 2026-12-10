@@ -1,0 +1,73 @@
+{
+  "$defs": {
+    "Status": {
+      "description": "实体或关系的状态。",
+      "oneOf": [
+        {
+          "const": "candidate",
+          "description": "候选。",
+          "type": "string"
+        },
+        {
+          "const": "confirmed",
+          "description": "已确认。",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "已驳回。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.graph-summary-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "cursor": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "doc": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "limit": {
+      "default": null,
+      "description": "每页最多计入的实体或聚合关系数。缺省 50，超过 1000 按 1000。",
+      "format": "uint32",
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "state": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Status"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "title": "GraphSummaryParams",
+  "type": "object"
+}

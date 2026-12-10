@@ -1,5 +1,65 @@
 {
   "$defs": {
+    "EntityCategory": {
+      "description": "实体类型的大类，对应 ontology.md 2.2 的 `####` 小节，供界面分组使用。",
+      "oneOf": [
+        {
+          "const": "network",
+          "description": "网络与 Web 资产：IP、网段、域名、URL、端口服务、网站目录等。",
+          "type": "string"
+        },
+        {
+          "const": "application",
+          "description": "移动与互联网应用：APP、小程序、公众号及其平台标识。",
+          "type": "string"
+        },
+        {
+          "const": "device",
+          "description": "主机、设备与场所：主机、设备标识、机房与场所。",
+          "type": "string"
+        },
+        {
+          "const": "software",
+          "description": "系统与软件：业务系统、产品、数据库、文件共享、代码仓库等。",
+          "type": "string"
+        },
+        {
+          "const": "cloud",
+          "description": "云与基础设施：云账号、云资源、对象存储桶、Kubernetes 集群。",
+          "type": "string"
+        },
+        {
+          "const": "identity",
+          "description": "身份与权限：账号、用户组、目录域。",
+          "type": "string"
+        },
+        {
+          "const": "credential",
+          "description": "凭据与密钥：口令、私钥、公钥、访问密钥、连接串、证书、Webhook。",
+          "type": "string"
+        },
+        {
+          "const": "organization",
+          "description": "组织与人员：人员、组织、部门、统一社会信用代码。",
+          "type": "string"
+        },
+        {
+          "const": "pii",
+          "description": "个人身份信息：电话、邮箱、证件号、社交账号、机构内编号等。",
+          "type": "string"
+        },
+        {
+          "const": "finance",
+          "description": "金融：银行卡号与金融账户号。",
+          "type": "string"
+        },
+        {
+          "const": "compliance",
+          "description": "漏洞、事件与合规：漏洞编号、已报告问题、威胁对象、备案与许可编号。",
+          "type": "string"
+        }
+      ]
+    },
     "RelationType": {
       "description": "关系类型（见 docs/specs/ontology.md 第 4 节）。序列化名称就是 4.1、4.2 表格里的关系代码。\n\n前 10 个变体是 M0 之初的关系（4.1），其后 42 个按 4.2 的先后追加；[`RelationType::ALL`] 与声明顺序一致。",
       "oneOf": [
@@ -284,6 +344,20 @@
           "type": "string"
         }
       ]
+    },
+    "TypeFilter": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RelationType"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/RelationType"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "既有参数接受单个类型；重复的 CLI 选项与批量调用使用数组。"
     }
   },
   "$id": "urn:clairmap:schema:cli.relation-list-params:v1",
@@ -291,6 +365,17 @@
   "additionalProperties": false,
   "description": "`relation list` 的参数。",
   "properties": {
+    "category": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EntityCategory"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "关系任一端点属于此大类。"
+    },
     "cursor": {
       "default": null,
       "description": "上一页的游标；缺省从头开始。",
@@ -353,7 +438,7 @@
     "type": {
       "anyOf": [
         {
-          "$ref": "#/$defs/RelationType"
+          "$ref": "#/$defs/TypeFilter"
         },
         {
           "type": "null"

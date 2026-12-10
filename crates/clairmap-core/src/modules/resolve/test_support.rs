@@ -37,3 +37,20 @@ pub(crate) fn seed_read_fixture(
     tx.execute("INSERT INTO ers_alias(id,basis_entity_id,alias_kind,legacy_id,source,created_by,created_hlc) VALUES (?1,?2,'legacy_id',?3,'human',?4,?5)", &[ALIAS.into(),ip.into(),FIXTURE_LEGACY.into(),(&client).into(),hlc.into()])?;
     Ok(())
 }
+
+/// 给规模测试复制已有证据的服务节点。每个合成节点自成一类。
+pub(crate) fn seed_read_peer(tx: &mut Tx<'_>, template: &str, id: &str) -> Result<(), SqlError> {
+    tx.execute(
+        "INSERT INTO ers_entity(id,entity_type,identity_kind,canon_v,normalized,label,canonical_id,state,confidence,sources_json,created_by,created_hlc)
+         SELECT ?2,entity_type,identity_kind,canon_v,normalized,label,?2,state,confidence,sources_json,created_by,created_hlc
+         FROM ers_entity WHERE id=?1",
+        &[template.into(), id.into()],
+    )?;
+    tx.execute(
+        "INSERT INTO ers_entity_mention(basis_entity_id,mention_id,support_role,document_id,evidence_generation,payload_revision,payload_revision_by,effective_entity_id,source,created_by,created_hlc)
+         SELECT ?2,mention_id,support_role,document_id,evidence_generation,payload_revision,payload_revision_by,?2,source,created_by,created_hlc
+         FROM ers_entity_mention WHERE basis_entity_id=?1",
+        &[template.into(), id.into()],
+    )?;
+    Ok(())
+}
