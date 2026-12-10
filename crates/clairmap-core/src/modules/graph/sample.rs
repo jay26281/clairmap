@@ -132,10 +132,9 @@ fn sample(engine: &Engine, operation: &str) -> Value {
                 Ok::<_, SqlError>(())
             })
             .expect("提交示例模型提及");
-        super::reconcile_documents(&session.db, session.via, std::slice::from_ref(&doc))
-            .expect("登记示例模型图失效");
         let published =
-            super::maintain_session(&session, &runtime, false, None).expect("发布示例模型提及");
+            super::maintain_session(&session, &runtime, false, Default::default(), None)
+                .expect("发布示例模型提及");
         assert_eq!(
             published.projection.state,
             clairmap_contracts::entity::ProjectionState::Current
