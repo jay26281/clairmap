@@ -7,8 +7,8 @@ use clairmap_contracts::relation::*;
 use serde_json::json;
 
 use super::entity::{
-    CATEGORY, CURSOR, DOC, LIMIT, RETIRED, ReadCommand, STATE, check_id, mask_relation, page_limit,
-    read, read_with_display, selected_types, type_choices, type_scope,
+    CATEGORY, CURSOR, DOC, LIMIT, RETIRED, ReadCommand, STATE, check_id, page_limit, read,
+    selected_types, type_choices, type_scope,
 };
 use super::{ArgSpec, CommandError, CommandSpec, Example, Group, PROJECT_ARG, Reply, Scope};
 use crate::Engine;
@@ -85,45 +85,35 @@ fn list(engine: &Engine, p: RelationListParams) -> Result<Reply<RelationList>, C
         cursor: p.cursor.as_deref(),
         scope,
     };
-    read_with_display(
-        engine,
-        request,
-        p.doc.as_deref(),
-        |snap, docs, start, masked| {
-            let filter = RelationFilter {
-                types: &types,
-                category: p.category,
-                state: p.state,
-                include_retired: p.include_retired,
-                entity: p.entity.as_deref(),
-                evidence: EvidenceFilter {
-                    documents: docs,
-                    ..Default::default()
-                },
+    read(engine, request, p.doc.as_deref(), |snap, docs, start| {
+        let filter = RelationFilter {
+            types: &types,
+            category: p.category,
+            state: p.state,
+            include_retired: p.include_retired,
+            entity: p.entity.as_deref(),
+            evidence: EvidenceFilter {
+                documents: docs,
                 ..Default::default()
-            };
-            let mut page = if !docs.is_empty() {
-                graph::relations_for_documents(snap, &filter, start, limit)?
-            } else if filter.entity.is_some() {
-                graph::incident_relations(snap, &filter, start, limit)?
-            } else {
-                graph::relation_page(snap, &filter, start, limit)?
-            };
-            if masked {
-                for item in &mut page.items {
-                    mask_relation(item);
-                }
-            }
-            Ok((
-                Some(RelationList {
-                    items: page.items,
-                    next_cursor: None,
-                    projection: snap.projection(),
-                }),
-                page.next,
-            ))
-        },
-    )
+            },
+            ..Default::default()
+        };
+        let page = if !docs.is_empty() {
+            graph::relations_for_documents(snap, &filter, start, limit)?
+        } else if filter.entity.is_some() {
+            graph::incident_relations(snap, &filter, start, limit)?
+        } else {
+            graph::relation_page(snap, &filter, start, limit)?
+        };
+        Ok((
+            Some(RelationList {
+                items: page.items,
+                next_cursor: None,
+                projection: snap.projection(),
+            }),
+            page.next,
+        ))
+    })
     .map(|(mut output, cursor)| {
         output.next_cursor = cursor;
         Reply::ok(output)

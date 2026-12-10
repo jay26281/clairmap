@@ -1,7 +1,6 @@
-//! 图谱可视化查询的快照、统计、筛选与显示回归。
+//! 图谱可视化查询的快照、统计与筛选回归。
 
 use clairmap_contracts::cli::ErrorCode;
-use clairmap_contracts::password_cmd::MASKED_VALUE;
 
 use super::*;
 
@@ -28,12 +27,11 @@ fn clone_relation(
 }
 
 #[test]
-fn grf_005_grf_001_neighbors_are_bounded_stable_and_mask_sensitive_labels() {
+fn grf_005_grf_001_neighbors_are_bounded_and_stable() {
     let p = TestProject::new();
     let engine = p.env.engine();
     let doc = document(&p, &engine, "节点 198.51.100.42 端口 8443/tcp");
-    const SECRET: &str = "SyntheticOnly-Lane9c-Example";
-    document(&p, &engine, &format!("password = {SECRET}"));
+    document(&p, &engine, "password = SyntheticOnly-Lane9c-Example");
     ok(&engine, "extract.run", json!({}));
     let relation = ok(
         &engine,
@@ -45,13 +43,7 @@ fn grf_005_grf_001_neighbors_are_bounded_stable_and_mask_sensitive_labels() {
     let root = base["from"]["id"].as_str().unwrap();
     let service = base["to"]["id"].as_str().unwrap();
     let credential = ok(&engine, "entity.list", json!({"type":"credential"}));
-    let secret = &credential["items"][0];
-    let credential = secret["id"].as_str().unwrap();
-    assert!(
-        secret["label"]
-            .as_str()
-            .is_some_and(|label| label.contains(SECRET))
-    );
+    let credential = credential["items"][0]["id"].as_str().unwrap();
     write_tx(&p.session, |tx| {
         clone_relation(tx, EDGE, edge, "has_service", root, service)?;
         clone_relation(tx, UNSUPPORTED, edge, "co_occurs", service, credential)
@@ -76,7 +68,6 @@ fn grf_005_grf_001_neighbors_are_bounded_stable_and_mask_sensitive_labels() {
     assert_eq!(two["nodes"][2]["category"], "credential");
     assert_eq!(two["nodes"][2]["remaining_neighbors"], 0);
     assert_eq!(two["edges"].as_array().unwrap().len(), 2);
-    assert!(two.to_string().contains(SECRET));
 
     let limited_args = json!({"entity":[root],"depth":2,"max_nodes":2});
     let limited = ok(&engine, "graph.neighbors", limited_args.clone());
@@ -151,38 +142,6 @@ fn grf_005_grf_001_neighbors_are_bounded_stable_and_mask_sensitive_labels() {
             .len(),
         live
     );
-
-    ok(
-        &engine,
-        "project.config-set",
-        json!({"key":"display.mask_secrets","value":"true"}),
-    );
-    let masked = ok(
-        &engine,
-        "graph.neighbors",
-        json!({"entity":[root],"depth":2}),
-    );
-    assert_eq!(masked["nodes"][2]["label"], MASKED_VALUE);
-    assert!(!masked.to_string().contains(SECRET));
-    let displayed = ok(&engine, "relation.list", json!({"category":"credential"}));
-    assert!(!displayed.to_string().contains(SECRET));
-    assert!(displayed.to_string().contains(MASKED_VALUE));
-    let display_list = ok(&engine, "entity.list", json!({"type":"credential"}));
-    assert_eq!(display_list["items"][0]["label"], MASKED_VALUE);
-    let mut cursor = Value::Null;
-    loop {
-        let displayed = ok(
-            &engine,
-            "entity.show",
-            json!({"id":credential,"cursor":cursor}),
-        );
-        assert_eq!(displayed["entity"]["label"], MASKED_VALUE);
-        assert!(!displayed.to_string().contains(SECRET));
-        cursor = displayed["next_cursor"].clone();
-        if cursor.is_null() {
-            break;
-        }
-    }
 }
 
 fn collect_summary(engine: &Engine, doc: Option<&str>, state: Option<&str>) -> (u64, u64) {

@@ -15,7 +15,6 @@ use clairmap_contracts::{
     entity::*,
     graph::TypeFilter,
     ontology::{EntityCategory, EntityType},
-    relation::RelationSummary,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -324,45 +323,37 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
         cursor: p.cursor.as_deref(),
         scope,
     };
-    read_with_display(
-        engine,
-        request,
-        p.doc.as_deref(),
-        |snap, docs, start, masked| {
-            let filter = EntityFilter {
-                types: &types,
-                state: p.state,
-                include_retired: p.include_retired,
-                evidence: EvidenceFilter {
-                    documents: docs,
-                    ..Default::default()
-                },
+    read(engine, request, p.doc.as_deref(), |snap, docs, start| {
+        let filter = EntityFilter {
+            types: &types,
+            state: p.state,
+            include_retired: p.include_retired,
+            evidence: EvidenceFilter {
+                documents: docs,
                 ..Default::default()
-            };
-            let page = if p.category.is_some() && types.is_empty() {
-                resolve::Page {
-                    items: Vec::new(),
-                    next: None,
-                }
-            } else {
-                resolve::entity_page_with(snap, &filter, start, limit, |item| {
-                    item.degree = Some(graph::degree(snap, item)?);
-                    if masked {
-                        mask_summary(item);
-                    }
-                    Ok(())
-                })?
-            };
-            Ok((
-                Some(EntityList {
-                    items: page.items,
-                    next_cursor: None,
-                    projection: snap.projection(),
-                }),
-                page.next,
-            ))
-        },
-    )
+            },
+            ..Default::default()
+        };
+        let page = if p.category.is_some() && types.is_empty() {
+            resolve::Page {
+                items: Vec::new(),
+                next: None,
+            }
+        } else {
+            resolve::entity_page_with(snap, &filter, start, limit, |item| {
+                item.degree = Some(graph::degree(snap, item)?);
+                Ok(())
+            })?
+        };
+        Ok((
+            Some(EntityList {
+                items: page.items,
+                next_cursor: None,
+                projection: snap.projection(),
+            }),
+            page.next,
+        ))
+    })
     .map(|(mut output, cursor)| {
         output.next_cursor = cursor;
         Reply::ok(output)
@@ -426,43 +417,6 @@ pub(super) fn entity_counts(
     (by_type, by_category)
 }
 
-pub(super) fn mask_label(value: &mut String, entity_type: EntityType) {
-    let masked = crate::display::Projection::value(value, entity_type, &[]).full();
-    if masked.masked {
-        *value = masked.text.into_owned();
-    }
-}
-
-fn mask_summary(item: &mut EntitySummary) {
-    mask_label(&mut item.label, item.entity_type);
-    if let Some(normalized) = &mut item.normalized {
-        mask_label(normalized, item.entity_type);
-    }
-}
-
-pub(super) fn mask_relation(item: &mut RelationSummary) {
-    for endpoint in [&mut item.from, &mut item.to] {
-        mask_label(&mut endpoint.label, endpoint.entity_type);
-    }
-}
-
-fn mask_detail(item: &mut EntityShow) {
-    mask_summary(&mut item.entity);
-    for member in &mut item.members {
-        for label in [&mut member.label, &mut member.normalized]
-            .into_iter()
-            .flatten()
-        {
-            mask_label(label, member.entity_type);
-        }
-    }
-    for alias in &mut item.aliases {
-        if let EntityAliasValue::Name { label, .. } = &mut alias.value {
-            mask_label(label, item.entity.entity_type);
-        }
-    }
-}
-
 fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, CommandError> {
     check_id(&p.id, "ent_")?;
     let limit = page_limit(p.limit)?;
@@ -473,15 +427,12 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
         cursor: p.cursor.as_deref(),
         scope: json!({"id":p.id}),
     };
-    read_with_display(engine, request, None, |snap, _, start, masked| {
+    read(engine, request, None, |snap, _, start| {
         let Some((mut item, next)) = resolve::entity_detail(snap, &p.id, start, limit)? else {
             return Ok((None, None));
         };
         item.entity.degree = Some(graph::degree(snap, &item.entity)?);
         item.projection = snap.projection();
-        if masked {
-            mask_detail(&mut item);
-        }
         Ok((Some(item), next))
     })
     .map(|(mut output, cursor)| {
@@ -768,7 +719,6 @@ struct ReadTarget {
     ids: HmacIds,
     project_path: PathBuf,
     global_path: PathBuf,
-    data_dir: PathBuf,
 }
 
 fn live_operation(project: &std::path::Path, global: &std::path::Path) -> bool {
@@ -832,7 +782,6 @@ fn inspect_target(
         ids: HmacIds::new(keys.id_key()),
         project_path: dir.join(project::PROJECT_DB_FILE),
         global_path: loc.data_dir.path.join(crate::runtime::GLOBAL_DB_FILE),
-        data_dir: loc.data_dir.path.clone(),
     })
 }
 
@@ -871,37 +820,6 @@ pub(super) fn read<T>(
         &Position,
     ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
 ) -> Result<(T, Option<String>), CommandError> {
-    read_impl(engine, request, doc, false, |snap, docs, start, _| {
-        query(snap, docs, start)
-    })
-}
-
-pub(super) fn read_with_display<T>(
-    engine: &Engine,
-    request: ReadCommand<'_>,
-    doc: Option<&str>,
-    query: impl FnOnce(
-        &Snapshot<'_, '_>,
-        &[String],
-        &Position,
-        bool,
-    ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
-) -> Result<(T, Option<String>), CommandError> {
-    read_impl(engine, request, doc, true, query)
-}
-
-fn read_impl<T>(
-    engine: &Engine,
-    request: ReadCommand<'_>,
-    doc: Option<&str>,
-    use_display: bool,
-    query: impl FnOnce(
-        &Snapshot<'_, '_>,
-        &[String],
-        &Position,
-        bool,
-    ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
-) -> Result<(T, Option<String>), CommandError> {
     let ReadTarget {
         mut db,
         mut global,
@@ -909,7 +827,6 @@ fn read_impl<T>(
         ids,
         project_path,
         global_path,
-        data_dir,
     } = open_read(engine, request.project)?;
     let writing = live_operation(&project_path, &global_path);
     let previous = request.cursor.map(|text| decode(&ids, text)).transpose()?;
@@ -959,17 +876,6 @@ fn read_impl<T>(
                 if previous.as_ref().is_some_and(|p| p.scope != scope) {
                     return Err(cursor_error());
                 }
-                let masked = if use_display {
-                    let values = project::config_values_at(global_view, &project)
-                        .map_err(|e| fixed_error(e.into()))?;
-                    crate::config::resolve(&data_dir, &engine.env, Some(&values))
-                        .map_err(|e| super::config::command_error(&e))?
-                        .config
-                        .display
-                        .mask_secrets
-                } else {
-                    false
-                };
                 let ((data, next), graph, complete) = graph::with_page_budget(
                     view,
                     global_view,
@@ -985,7 +891,7 @@ fn read_impl<T>(
                         let position = previous
                             .as_ref()
                             .map_or_else(Position::default, |p| p.position.clone());
-                        let result = query(snap, &docs, &position, masked)?;
+                        let result = query(snap, &docs, &position)?;
                         Ok((
                             result,
                             snap.generation,

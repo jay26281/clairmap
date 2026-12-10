@@ -10,8 +10,8 @@ use clairmap_contracts::ontology::{RelationType, Status};
 use serde_json::json;
 
 use super::entity::{
-    CURSOR, DOC, LIMIT, ReadCommand, STATE, check_id, entity_counts, mask_label, mask_relation,
-    page_limit, read, read_with_display, selected_types, type_choices,
+    CURSOR, DOC, LIMIT, ReadCommand, STATE, check_id, entity_counts, page_limit, read,
+    selected_types, type_choices,
 };
 use super::{ArgSpec, CommandError, CommandSpec, Example, Group, PROJECT_ARG, Reply, Scope};
 use crate::Engine;
@@ -105,17 +105,8 @@ fn neighbors(
         cursor: None,
         scope: json!({}),
     };
-    read_with_display(engine, request, None, |snap, _, _, masked| {
-        let mut result =
-            graph::neighbors(snap, &p.entity, depth, &types, p.state, max_nodes as usize)?;
-        if let Some(graph) = result.as_mut().filter(|_| masked) {
-            for node in &mut graph.nodes {
-                mask_label(&mut node.label, node.entity_type);
-            }
-            for edge in &mut graph.edges {
-                mask_relation(edge);
-            }
-        }
+    read(engine, request, None, |snap, _, _| {
+        let result = graph::neighbors(snap, &p.entity, depth, &types, p.state, max_nodes as usize)?;
         Ok((result, None))
     })
     .map(|(result, _)| Reply::ok(result))
