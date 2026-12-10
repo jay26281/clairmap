@@ -54,6 +54,8 @@ export const COMMANDS = [
   "entity.stats",
   "relation.list",
   "relation.show",
+  "graph.neighbors",
+  "graph.summary",
   "llm.config-list",
   "llm.config-show",
   "llm.config-add",
@@ -663,6 +665,8 @@ export interface EntitySummary {
   confidence: number;
   evidence_count: number;
   retired: boolean;
+  /** 活跃的候选与已确认的相连聚合边数（核心 #61 起）。 */
+  degree?: number;
 }
 
 export interface EntityList {
@@ -986,4 +990,37 @@ export interface LlmTemplateSaveResult {
 export interface LlmModelDictionaryChange {
   revoked: boolean;
   changed: boolean;
+}
+
+// —— 图谱的只读命令（#61） ——
+
+/** `graph neighbors` 的一个节点：标签是资料内容（不可信文字）。 */
+export interface GraphNodeInfo {
+  id: string;
+  type: string;
+  /** 大类的标识（如 `credential`）。 */
+  category: string;
+  label: string;
+  state: GraphState;
+  /** 满足这次关系筛选的相连聚合边数。 */
+  degree: number;
+  /** 满足筛选、但不在这次节点数组里的不同邻居数。 */
+  remaining_neighbors: number;
+}
+
+export interface GraphNeighbors {
+  nodes: GraphNodeInfo[];
+  edges: RelationSummary[];
+  /** 节点上限挡住了深度范围内仍可达的节点。 */
+  truncated: boolean;
+  projection: ProjectionStatus;
+}
+
+/** `graph summary` 的一页：先计节点、再计边，沿游标求和才是全项目的数。 */
+export interface GraphSummary {
+  by_category: { category: string; count: number }[];
+  by_type: { type: string; count: number }[];
+  by_relation: { from_category: string; type: string; to_category: string; count: number }[];
+  next_cursor?: string;
+  projection: ProjectionStatus;
 }

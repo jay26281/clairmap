@@ -20,7 +20,10 @@ export interface DisplayRules {
 export interface EntityTypeLabel {
   id: string;
   name: string;
+  /** 大类的中文名。 */
   category: string;
+  /** 大类的标识（`graph neighbors`、`graph summary` 输出里的 `category`）；旧的外壳没有。 */
+  category_id?: string;
   secret: boolean;
 }
 
