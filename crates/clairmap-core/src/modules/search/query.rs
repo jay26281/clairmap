@@ -32,6 +32,12 @@ impl WorkBudget {
         }
     }
 
+    pub(super) fn charge(&mut self, rows: u32, bytes: usize) -> bool {
+        self.rows = self.rows.saturating_add(rows);
+        self.decoded = self.decoded.saturating_add(bytes);
+        !self.exhausted()
+    }
+
     pub(super) fn exhausted(&self) -> bool {
         self.rows >= MAX_ROWS || self.decoded >= MAX_DECODED || Instant::now() >= self.deadline
     }
@@ -130,6 +136,44 @@ pub(super) fn visit(
     budget: &mut WorkBudget,
     mut accept: impl FnMut(SearchHit, usize) -> bool,
 ) -> Result<(), SqlError> {
+    visit_filtered(view, r, output, budget, &mut Unfiltered, |hit, _, size| {
+        accept(hit, size)
+    })
+}
+
+/// 先为一个候选批次准备同快照的资料/图事实，再检查逐条出处；原查询不走这些筛项。
+pub(super) trait CandidateFilter {
+    fn prepare(
+        &mut self,
+        page: &[store::Mapping],
+        budget: &mut WorkBudget,
+    ) -> Result<bool, SqlError>;
+    fn accepts(&self, candidate: &store::Mapping) -> bool;
+    fn representative_required(&self) -> bool;
+}
+
+struct Unfiltered;
+
+impl CandidateFilter for Unfiltered {
+    fn prepare(&mut self, _: &[store::Mapping], _: &mut WorkBudget) -> Result<bool, SqlError> {
+        Ok(true)
+    }
+    fn accepts(&self, _: &store::Mapping) -> bool {
+        true
+    }
+    fn representative_required(&self) -> bool {
+        true
+    }
+}
+
+pub(super) fn visit_filtered(
+    view: &Query<'_>,
+    r: &Request<'_>,
+    output: &mut ResultPage,
+    budget: &mut WorkBudget,
+    filter: &mut impl CandidateFilter,
+    mut accept: impl FnMut(SearchHit, Option<&str>, usize) -> bool,
+) -> Result<(), SqlError> {
     let Some(state) = store::state(view)? else {
         return Ok(());
     };
@@ -167,13 +211,17 @@ pub(super) fn visit(
                 .decoded
                 .saturating_add(m.note.as_ref().map_or(0, String::len) + 128);
         }
+        if !filter.prepare(&page, budget)? {
+            output.truncate();
+            return Ok(());
+        }
         for m in page {
             before = m.rid;
             if Instant::now() >= budget.deadline || budget.decoded >= MAX_DECODED {
                 output.truncate();
                 return Ok(());
             }
-            if !m.visible || r.doc.is_some_and(|d| d != m.document) {
+            if !m.visible || r.doc.is_some_and(|d| d != m.document) || !filter.accepts(&m) {
                 continue;
             }
             let live = if let Some(live) = alive.get(&m.document) {
@@ -235,7 +283,7 @@ pub(super) fn visit(
                 output.data.more = Some(true);
                 return Ok(());
             }
-            if checked.kind == SearchKind::Source {
+            if checked.kind == SearchKind::Source && filter.representative_required() {
                 let Some(provenance_id) = representative(view, &m, &checked.text, budget.deadline)?
                 else {
                     output.truncate();
@@ -270,7 +318,7 @@ pub(super) fn visit(
                 .map_err(|_| SqlError::row_shape(0))?
                 .len()
                 + 1;
-            if !accept(hit, size) {
+            if !accept(hit, block.then_some(m.source.as_str()), size) {
                 output.truncate();
                 return Ok(());
             }

@@ -27,6 +27,7 @@ pub(crate) fn search_resolve_document(
     super::report::resolve_document_id(view, selector)
 }
 
+#[derive(Clone)]
 pub(crate) struct SearchProvenance {
     pub(crate) id: String,
     pub(crate) note: bool,
@@ -36,9 +37,14 @@ pub(crate) struct SearchProvenance {
     pub(crate) source: Option<String>,
     pub(crate) origin_url: Option<String>,
     pub(crate) referrer_url: Option<String>,
+    pub(crate) created_hlc: i64,
+    pub(crate) created_by: String,
+    pub(crate) ordinal: i64,
+    pub(crate) revision_hlc: i64,
+    pub(crate) revision_by: String,
 }
 
-const COLUMNS: &str = "provenance_id, method, file_name, CASE WHEN method = 'member' THEN rel_path END, source, origin_url, referrer_url";
+const COLUMNS: &str = "provenance_id, method, file_name, CASE WHEN method = 'member' THEN rel_path END, source, origin_url, referrer_url, created_hlc, created_by, ordinal, coalesce(updated_hlc, created_hlc), coalesce(updated_by, created_by)";
 
 fn provenance(row: &Row<'_>) -> Result<SearchProvenance, SqlError> {
     let method = row.get_text(1)?;
@@ -51,6 +57,11 @@ fn provenance(row: &Row<'_>) -> Result<SearchProvenance, SqlError> {
         source: row.get_opt_text(4)?,
         origin_url: row.get_opt_text(5)?,
         referrer_url: row.get_opt_text(6)?,
+        created_hlc: row.get_i64(7)?,
+        created_by: row.get_text(8)?,
+        ordinal: row.get_i64(9)?,
+        revision_hlc: row.get_i64(10)?,
+        revision_by: row.get_text(11)?,
     })
 }
 
@@ -119,4 +130,24 @@ pub(crate) fn search_tombstone_fixture(
         Ok::<_, SqlError>(())
     })?;
     Ok(())
+}
+
+/// 取已存的文档事实修订，不把索引版本或解析代次冒充文档生命周期戳。
+pub(crate) fn location_document(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<Option<clairmap_contracts::location::EvidenceRevision>, SqlError> {
+    use clairmap_contracts::{common::Hlc, location::EvidenceRevision};
+
+    view.query_opt(
+        "SELECT coalesce(updated_hlc, created_hlc), coalesce(updated_by, created_by) \
+         FROM ing_document WHERE document_id = ?1 AND deleted = 0",
+        &[document.into()],
+        |row| {
+            Ok(EvidenceRevision {
+                hlc: Hlc::unpack(row.get_i64(0)?).map_err(|_| SqlError::row_shape(0))?,
+                client_id: row.get_text(1)?,
+            })
+        },
+    )
 }

@@ -167,3 +167,15 @@ pub(super) fn has_projection_documents(view: &Query<'_>) -> Result<bool, SqlErro
         &[],
     )? != 0)
 }
+
+pub(super) fn relations_at_mention(
+    view: &Query<'_>,
+    mention: &str,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT relation_id FROM grf_relation_evidence WHERE mention_id = ?1 AND deleted = 0 \
+         ORDER BY relation_id LIMIT 17",
+        &[mention.into()],
+        |row| row.get_text(0),
+    )
+}

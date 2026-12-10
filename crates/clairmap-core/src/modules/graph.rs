@@ -17,8 +17,8 @@ pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
 pub(crate) use maintenance::invalidate_removed_document;
 pub(crate) use maintenance::{invalidate_document, reconcile_documents, reconcile_truncated};
 pub(crate) use read::{
-    RelationFilter, incident_relations, relation_detail, relation_page, relations_for_documents,
-    with_page_budget,
+    RelationFilter, incident_relations, relation_detail, relation_page, relations_at_mention,
+    relations_for_documents, with_page_budget,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::sample_entity_decision;
