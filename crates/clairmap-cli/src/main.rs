@@ -5126,6 +5126,7 @@ mod tests {
     // 一行一个文件，按字母顺序。
     mod doc_locate;
     mod entity;
+    mod graph;
     mod llm;
     mod note_versions;
     mod relation;

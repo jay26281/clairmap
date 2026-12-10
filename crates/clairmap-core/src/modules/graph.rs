@@ -4,6 +4,7 @@ use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};
 
 mod derive;
 mod maintenance;
+mod overview;
 mod read;
 mod rule_version;
 #[cfg(any(test, feature = "test-support"))]
@@ -23,12 +24,13 @@ pub(crate) use maintenance::{
     invalidate_historical_document, invalidate_removed_document, invalidate_source_change,
     restore_historical_document,
 };
+pub(crate) use overview::{neighbors, relation_counts};
 pub(crate) use read::{
-    RelationFilter, incident_relations, relation_detail, relation_page, relations_at_mention,
-    relations_for_documents, with_page_budget,
+    RelationFilter, degree, incident_relations, relation_detail, relation_page,
+    relations_at_mention, relations_for_documents, with_page_budget,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use sample::sample_entity_decision;
+pub(crate) use sample::sample_graph_command;
 pub(crate) use write::{apply_entity_decision, entity_selection, maintain_session};
 
 #[allow(unused_imports, reason = "D154 读接口，由升级测试及 10b 消费")]

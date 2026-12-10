@@ -105,15 +105,16 @@ pub(super) fn lookup(view: &Query<'_>, id: &str) -> Result<Option<Basis>, SqlErr
 pub(super) fn entities(
     view: &Query<'_>,
     after: &str,
-    ty: Option<&str>,
+    types: &[EntityType],
     state: Option<&str>,
     historical: bool,
     documents: &[String],
 ) -> Result<Vec<Basis>, SqlError> {
+    let types = serde_json::to_string(types).map_err(|_| SqlError::row_shape(0))?;
     let docs = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
     view.query_all(
         &format!("SELECT {BASIS} FROM ers_entity e WHERE e.id > ?1 AND e.id = e.canonical_id \
-            AND (?2 IS NULL OR e.entity_type = ?2) \
+            AND (?2 = '[]' OR e.entity_type IN (SELECT value FROM json_each(?2))) \
             AND ((?3 IS NULL AND e.state != 'rejected') OR e.state = ?3) AND (?4 OR e.deleted = 0) \
             AND (?5 = '[]' OR e.id IN (SELECT s.effective_entity_id FROM ers_entity_mention s \
                 WHERE s.document_id IN (SELECT value FROM json_each(?5)) AND s.deleted = 0) \
@@ -122,7 +123,7 @@ pub(super) fn entities(
                 WHERE s.effective_entity_id IS NULL AND s.document_id IN (SELECT value FROM json_each(?5)))) \
               OR (?4 AND e.id IN (SELECT s.effective_entity_id FROM ers_entity_mention s WHERE s.document_id IN (SELECT value FROM json_each(?5))))) \
             ORDER BY e.id LIMIT ?6"),
-        &[after.into(), ty.into(), state.into(), historical.into(), docs.as_str().into(), (MAX_SCAN + 1).into()], basis_row,
+        &[after.into(), types.as_str().into(), state.into(), historical.into(), docs.as_str().into(), (MAX_SCAN + 1).into()], basis_row,
     )
 }
 
@@ -130,12 +131,13 @@ pub(super) fn entities(
 pub(super) fn stats_candidates(
     view: &Query<'_>,
     after: &str,
+    state: Option<&str>,
 ) -> Result<Vec<(String, Option<EntityType>)>, SqlError> {
     // 先截原始键窗口：即使整库都是不计数的成员或墓碑，本次也不遍历余下主键。
     view.query_all(
-        "SELECT id, CASE WHEN id=canonical_id AND deleted=0 AND state!='rejected' THEN entity_type END, state FROM ers_entity \
+        "SELECT id, CASE WHEN id=canonical_id AND deleted=0 AND state!='rejected' AND (?3 IS NULL OR state=?3) THEN entity_type END, state FROM ers_entity \
          WHERE id > ?1 ORDER BY id LIMIT ?2",
-        &[after.into(), (MAX_SCAN + 1).into()],
+        &[after.into(), (MAX_SCAN + 1).into(), state.into()],
         |row| {
             let id = row.get_text(0)?;
             if !full_id(&id, "ent_") { return Err(SqlError::row_shape(0)); }

@@ -1086,19 +1086,21 @@ clairmap dict remove example.customer-words --from-project
 | 抽取线程异常结束；审计写入失败；项目库读写错误；读取规则包文件失败 | `INTERNAL`（1） |
 | `dict import` 的词典加载失败；`rule check` 发现加载或编译错误（`data` 完整）；`rule import` 的包加载失败；`rule show` / `rule test` / 启停一个加载失败的包；启用样例没有全部通过的导入包 | `CHECK_FAILED`（11） |
 
-## 15. 实体与关系命令（GRF-001、EXT-012、ERS-002、ERS-004–ERS-006、ERS-010、SEC-012）
+## 15. 实体、关系与图谱命令（GRF-001、GRF-005、EXT-012、ERS-002、ERS-004–ERS-006、ERS-010、SEC-012）
 
-实现在 `crates/clairmap-core/src/commands/{entity,relation}.rs` 与 `modules/{resolve,graph}/`，文字渲染在 `crates/clairmap-cli/src/render_{entity,relation}.rs`。已注册实体和关系的查询与单条实体写命令。字段级定义以生成的 `schemas/cli.entity-*`、`cli.relation-*` 为准。本章落实 ADR-0045，展示按 ADR-0046 D156：这组命令只按原值交付，不支持遮挡或披露。全部是需要状态的项目作用域命令，`--project` 不给时用当前项目。显示数据由核心投影；输出含资料文本的类型不实现 `Debug`，文本经安全转义，GUI 用 SafeText。
+实现在 `crates/clairmap-core/src/commands/{entity,relation,graph}.rs` 与 `modules/{resolve,graph}/`，文字渲染在 `crates/clairmap-cli/src/render_{entity,relation,graph}.rs`。字段级定义以生成的 `schemas/cli.entity-*`、`cli.relation-*`、`cli.graph-*` 为准。实体身份与关系聚合沿用 ADR-0045，显示规则见第 15.5 节。全部是需要状态的项目作用域命令，`--project` 不给时用当前项目。显示数据由核心投影；输出含资料文本的类型不实现 `Debug`，文本经安全转义，GUI 用 SafeText。
 
 ### 15.1 命令
 
 | 命令 | 副作用 | 位置参数与选项（不含通用选项） | 输出类型 | 审计动作 |
 |---|---|---|---|---|
-| `entity list` | 读 | `--type <类型>`、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--include-retired`、`--limit`、`--cursor` | `cli.entity-list` | — |
+| `entity list` | 读 | `--type <实体类型>`（可重复）、`--category <大类>`、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--include-retired`、`--limit`、`--cursor` | `cli.entity-list` | — |
 | `entity stats` | 读 | `--limit`、`--cursor` | `cli.entity-stats` | — |
 | `entity show <实体 ID>` | 读 | `id` 必填；`--limit`、`--cursor` | `cli.entity-show` | — |
-| `relation list` | 读 | `--type <关系类型>`、`--entity <实体 ID>`（任一端）、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--include-retired`、`--limit`、`--cursor` | `cli.relation-list` | — |
+| `relation list` | 读 | `--type <关系类型>`（可重复）、`--category <端点大类>`（任一端）、`--entity <实体 ID>`（任一端）、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--include-retired`、`--limit`、`--cursor` | `cli.relation-list` | — |
 | `relation show <关系 ID>` | 读 | `id` 必填；`--limit`、`--cursor` | `cli.relation-show` | — |
+| `graph neighbors <实体 ID…>` | 读 | `entity` 为 1 至 50 个起点；`--depth 1\|2`、`--type <关系类型>`（可重复）、`--state candidate\|confirmed\|rejected`、`--max-nodes <节点数>` | `cli.graph-neighbors` | — |
+| `graph summary` | 读 | `--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--limit`、`--cursor` | `cli.graph-summary` | — |
 | `entity create <提及 ID>` | 写 | `mention` 必填；从候选软类型建立有证实体，无自由值输入 | `cli.entity-decision-result` | `entity_decision` / `create_soft` |
 | `entity merge <A> <B>` | 写 | `a`、`b` 必填；同类型，存在 `cannot_link` 时提示原有决定，但不阻止人工合并 | 同上 | `entity_decision` / `merge` |
 | `entity split <实体 ID>` | 写 | `id` 必填；`--mention <提及 ID>` 可重复，至少一次，须为当前类的非空真子集；同行同解释的多来源证据按组搬移，校验展开后仍为真子集 | 同上 | `entity_decision` / `split` |
@@ -1109,9 +1111,9 @@ clairmap dict remove example.customer-words --from-project
 | `entity select-mention <提及 ID>` | 写 | `mention` 必填；`--clear` 清除该竞争位置的锁，可用已退役旧提及；`--operation <选择操作 ID>` 在同提及多槽时精确定位（仅与 `--clear` 一起）；不带 `--clear` 时须是唯一可选的当前候选槽 | 同上 | `entity_decision` / `select_candidate` 或 `clear_candidate_selection` |
 | `entity selection <提及 ID>` | 读（仅标识和状态，不披露值） | `mention` 必填，允许已退役 ID；`--operation <选择操作 ID>` 可消除多槽歧义 | `cli.entity-selection` | — |
 
-参数契约分别登记在 `cli.entity-*-params` 与 `cli.relation-*-params` 下。`--type` 对应参数的序列化键 `type`；注册表选项直接登记为 `type`，不是给 `entity_type` 添加 CLI 私有别名。类型、关系和状态的取值来自对应契约枚举。
+参数契约登记在 `cli.entity-*-params`、`cli.relation-*-params` 和 `cli.graph-*-params`。可重复的 `--type` 每次取一个值，同一筛选中给出多个类型时取并集；JSON 键 `type` 接受一个类型字符串或字符串数组，空数组等同缺省。类型次序和重复值对筛选及游标等效。其它筛选项与类型筛选取交集。`--category` 取本体第 2.2 节的大类代码；关系的任一端点符合即可。类型、大类和状态的取值来自对应契约枚举。
 
-`list/show` 已用于可信 CLI / GUI 入口；MCP、模型与其他入口不继承此原值读权限。`selection` 不改提及或决定。`alias-add`/`alias-remove` 为单层动词（注册表不支持三段规范名），需求附录 A 的 `alias add` 是示意。上述写操作保留历史，不标为破坏性命令，不接受 `--yes`。拆分是在旧类留下旧 ID、把指定支持分到新 ID，**不是撤销整条合并决定**；不能用它假装恢复被并方旧 ID 和以后新证据的归属，整条撤销未纳入本期。确认/驳回仅实体；关系人工变更、自动消解、审核队列与清单文件导出不在本章。项目实际需投影时由已有抽取/恢复写路径记 `graph_project`，读命令不启动回填。
+实体和关系的 `list/show` 与两条图谱命令均开放给可信 CLI / GUI 入口。`selection` 不改提及或决定。`alias-add`/`alias-remove` 为单层动词（注册表不支持三段规范名），需求附录 A 的 `alias add` 是示意。上述写操作保留历史，不标为破坏性命令，不接受 `--yes`。拆分是在旧类留下旧 ID、把指定支持分到新 ID，**不是撤销整条合并决定**；不能用它假装恢复被并方旧 ID 和以后新证据的归属，整条撤销未纳入本期。确认/驳回仅实体；关系人工变更、自动消解、审核队列与清单文件导出不在本章。项目实际需投影时由已有抽取/恢复写路径记 `graph_project`，读命令不启动回填。
 
 ```text
 clairmap entity list --type service
@@ -1121,7 +1123,7 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 
 ### 15.2 实体
 
-- **列表** `cli.entity-list`：`items: EntitySummary[]`、可选 `next_cursor`、`projection`。每个规范实体最多一行，`id`、`type`、`identity_kind`、`canon_v`（如适用）、`label` 与可选 `normalized`、`state`、`sources`、`confidence`、`evidence_count`、`retired`。默认仅有活跃证据的候选/确认；`--state rejected` 可读活跃驳回，`--include-retired` 将退役项纳入（退役驳回仍须状态过滤）。活跃类有多个规范值时省略单一 `normalized`，详情在已投影的成员页显示分别归属的值；规范 ID 不是当前值的保证。文档过滤要求该文档提供有效证据；显式历史模式可按历史证据命中。
+- **列表** `cli.entity-list`：`items: EntitySummary[]`、可选 `next_cursor`、`projection`。每个规范实体最多一行，`id`、`type`、`identity_kind`、`canon_v`（如适用）、`label` 与可选 `normalized`、`state`、`sources`、`confidence`、`evidence_count`、`retired`，以及相连聚合边数 `degree`。默认仅有活跃证据的候选/确认；`--state rejected` 可读活跃驳回，`--include-retired` 将退役项纳入（退役驳回仍须状态过滤）。活跃类有多个规范值时省略单一 `normalized`，详情在已投影的成员页显示分别归属的值；规范 ID 不是当前值的保证。文档过滤要求该文档提供有效证据；显式历史模式可按历史证据命中。
 - **统计** `cli.entity-stats`：`page_count`、`by_type`、`by_category`、可选 `next_cursor`、`projection`。只数有已核实活支持的规范候选与已确认实体，不数基础成员、驳回项或历史证据；每页按本体顺序列非零计数。不执行全库计数；全项目计数沿同一游标链从首页开始相加，遇到过期游标须重来，投影未完成不称总量完整。
 - **详情** `cli.entity-show`：`entity`、可选 `requested_id`（若旧 ID/并入 ID 跳转）、已知成员 ID、名称别名及其来源提及/出处定位、旧 ID 别名、证据页、可选 `next_cursor`、`projection`。显式 ID 可查已驳回或退役；标状态而不是返回一条貌似活跃的记录。别名、成员可用同一个分段详情游标分页（固定段序：证据、别名、基础成员），不内联整张关系表；用 `relation list --entity` 导航。
 - **选择状态** `cli.entity-selection`：`mention_id`、`state`（`automatic`、`selected`、`pending`）、可选 `selected_type` / `selected_mention_id` / `operation_id`；目标消失时可查旧 ID，按 D149 暂不以另一种类型进图；原解释重现时自动恢复，用户也可清除锁定。只返回状态和 ID，不返回原值或区间，也不打通图与抽取模块的私有表。
@@ -1152,7 +1154,7 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 
 ### 15.5 展示约定（D156）
 
-实体与关系的 CLI、界面和未来导出一律按原值，不提供 `--mask` / `--reveal`、`masked` 字段或披露审计。资料文字仍是不可信文本：CLI 安全转义，界面使用 SafeText。D153 已接入的其他命令保持原接缝和边界，不借本章扩展。
+实体、关系与图谱命令按原值交付。资料文字作为不可信文本处理，CLI 安全转义，GUI 使用 SafeText。
 
 ### 15.6 核心读接缝（10b）
 
@@ -1167,6 +1169,18 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 ### 15.7 首次回填
 
 没有任何提及的新库或升级库直接是已发布空图（`current`），未知 ID 返回 `NOT_FOUND`。存在尚未投影的提及才报告 `backfill_required`，此时未知详情返回 `CONFLICT`，不以空列表假装已经处理。使用者显式运行 `clairmap extract run --all`；界面应提供“回填实体与关系”入口，复用同一命令与进度，实作由界面线负责。读取不装配规则集，改核对发布写路径保存的指纹证明与当前规则配置版本。旧版图无证明时先显示待更新；运行普通 `extract run` 即可校验并补记证明，不必重抽取相同输入。浏览列表和详情不启动长任务；新文档正常抽取后自动更新。手工 `extract run` 即使无抽取待办也可续消费图待办，按 D155 区分抽取完成和投影完成。CLI 另报发布、失败、待办计数；当规则换版使待办总量未知时，不显示为零。`extract run --stale` 重抽旧指纹文档；规则版本尚混合时不报全库 `current`。
+
+### 15.8 图谱邻域、总览与度数
+
+度数、邻域和总览在读快照内核对资料可见性，沿用 `entity stats` 与默认 `relation list` 的活跃证据口径。仅历史资料退出活跃统计，真删除后的证据与依赖该证据的旧摘要按第 15.6 节遮断。独立的活支持经核实后仍可计入。
+
+- **邻域**。`graph neighbors` 缺省一跳，接受 1 或 2；起点传入 1 至 50 个完整实体 ID。可用已并入 ID，解析成规范 ID 后去重。起点必须是有已核实活证据的候选或确认实体。无效 ID 返回 `USAGE`；缺失、驳回或退役的起点在完整投影中返回 `NOT_FOUND`，未完成投影中返回 `CONFLICT`。`--max-nodes` 含起点，缺省 500，允许 1 至 5000；少于规范起点数返回 `USAGE`。
+- 展开沿关系的任一方向，返回边仍保留本体方向。`--type` 和 `--state` 筛边，缺省只用活跃候选与确认关系。先按规范 ID 排起点，再广度优先，每步按聚合边代表 ID 选择新节点。返回节点按访问次序，边按代表 ID 排序，含所有已返回节点之间符合筛选的聚合边，字段与关系列表相同（含 `base_edge_count`）。
+- `nodes` 给 `id`、`type`、`category`、`label`、`state`、`degree` 和 `remaining_neighbors`。这里的度数计符合本次边筛选的全部相连聚合边，包含边另一端未出现在结果中的情况。`remaining_neighbors` 按未列出的不同规范邻居计数，平行边只贡献一个邻居。到达指定深度的边界节点也返回此计数。`truncated` 在节点上限挡住了指定深度内的节点时为真；边界本来就处于展开深度之外的邻居由余数表示。
+- **实体列表与详情的度数**。新响应中的 `degree` 按默认活跃候选与确认的相连聚合边计数，与列表的文档、类别、类型、状态筛选无关；退役或驳回实体的度数为 0。字段在 v1 契约中可选，以兼容旧响应。
+- **总览**。`graph summary` 与 `entity stats` 共用活跃证据校验和实体计数规则。默认计有已核实活证据的候选及确认规范实体；边按关系列表的规则聚合，一组计一条，基础边重复只增加证据与 `base_edge_count`。端点须是活跃候选或确认实体。`--state candidate` / `confirmed` 分别筛实体自身和基础边的状态；`rejected` 页的统计为空。显式 `--doc` 可用完整文档 ID 或前缀，实体计数要求该文档提供活支持，边计数要求该文档提供活边证据。
+- 总览依次分页核对实体和边，`by_category` 与 `by_type` 报同批节点的两种统计，`by_relation` 按 `from_category`、关系 `type`、`to_category` 报本批聚合边数。对称关系仍按规范 ID 排列端点。每页缺省最多计 50 个实体或聚合关系，正整数，上限 1000；页可能为空但有 `next_cursor`。全项目或筛选范围内的统计从首页沿同一游标链逐页按键求和；任一页的 `projection` 未完成即表示覆盖仍不完整。游标用项目 ID 密钥作 HMAC 认证，绑定命令、项目、文档、状态和快照代次，并沿用 15.3 节的错误约定。
+- **工作预算**。项目打开、首次初始化和版本检查完成后才开始 15 秒读取期限，项目与全局 SQL 都受同一期限约束。读侧核对发布时的规则输入证明。分页查询预留末尾 200 毫秒以便交付，能推进时以 `pending` / `budget_exceeded` 以及续读游标返回已核实条目。邻域与单个度数中的邻接最多核对 50,000 条基础行，一次邻接保留的标签最多 16 MiB，邻域节点和边的编码内容合计最多 16 MiB。邻域超出工作预算、单条度数无法在预算内核实或详情超时时返回可重试的 `CONFLICT`。节点上限截断走正常结果，和工作预算耗尽相互独立。
 
 ## 16. 检索命令（SCH-001、SCH-002、PRJ-010；ADR-0044、ADR-0048）
 
