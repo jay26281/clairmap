@@ -13,8 +13,8 @@
 #   - changes 与 supply-chain 每次都要成功；
 #   - 只改了文档（docs_only 为 true）：docs-checks 要成功；
 #   - 只改了桌面界面（gui_only 为 true，且事件是 pull_request；可以夹带文档）：gui 要成功；
-#   - 否则：test 要成功；事件是 pull_request 或 workflow_dispatch 时，sandbox-matrix 与 windows-2022-checks 也要成功
-#     （推送到 main 时这两个任务本来就不跑）。gui_only 在推送与手动触发时不生效：那里一律按全量跑。
+#   - 否则：test 的全部分片都要成功；推送 main 与手动触发使用全档，另要求 sandbox-matrix 与 windows-2022-checks 成功。
+#     gui_only 只对 PR 生效。
 # 不该跑的任务被跳过是正常的。
 set -euo pipefail
 
@@ -44,7 +44,7 @@ judge() {
   else
     required+=(test)
     case "$event" in
-      pull_request | workflow_dispatch) required+=(sandbox-matrix windows-2022-checks) ;;
+      push | workflow_dispatch) required+=(sandbox-matrix windows-2022-checks) ;;
     esac
   fi
   for name in "${required[@]}"; do
@@ -63,32 +63,33 @@ judge() {
 # 自测：每一行是“期望（pass / fail）| 事件 | docs_only | gui_only | 各任务的结果”。
 self_test() {
   local cases=(
-    # 代码 PR：全部成功，docs-checks 跳过
-    "pass|pull_request|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=success windows-2022-checks=success supply-chain=success"
+    # 代码 PR：快档与依赖审计成功，专用机器矩阵跳过
+    "pass|pull_request|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=success"
     # 只改文档的 PR：只跑 docs-checks
     "pass|pull_request|true|false|changes=success docs-checks=success test=skipped sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=success"
-    # 推送到 main：两个矩阵任务不跑
-    "pass|push|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=success"
+    # 推送到 main：代码变更跑全档与两个专用机器矩阵
+    "pass|push|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=success windows-2022-checks=success supply-chain=success"
     "pass|push|true|false|changes=success docs-checks=success test=skipped sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=success"
     # 手动触发：按全量跑
     "pass|workflow_dispatch|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=success windows-2022-checks=success supply-chain=success"
     # 任何一个失败或被取消
-    "fail|pull_request|false|false|changes=success docs-checks=skipped test=failure sandbox-matrix=success windows-2022-checks=success supply-chain=success"
-    "fail|pull_request|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=success windows-2022-checks=failure supply-chain=success"
-    "fail|pull_request|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=cancelled windows-2022-checks=success supply-chain=success"
-    "fail|pull_request|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=success windows-2022-checks=success supply-chain=failure"
+    "fail|pull_request|false|false|changes=success docs-checks=skipped test=failure sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=success"
+    "fail|push|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=success windows-2022-checks=failure supply-chain=success"
+    "fail|push|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=cancelled windows-2022-checks=success supply-chain=success"
+    "fail|pull_request|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=failure"
     "fail|pull_request|true|false|changes=success docs-checks=failure test=skipped sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=success"
     # changes 失败：后面的任务全被跳过，不能算通过
     "fail|pull_request||false|changes=failure docs-checks=skipped test=skipped sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=success"
     # 该跑的被跳过
-    "fail|pull_request|false|false|changes=success docs-checks=skipped test=skipped sandbox-matrix=success windows-2022-checks=success supply-chain=success"
-    "fail|pull_request|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=skipped windows-2022-checks=success supply-chain=success"
-    "fail|pull_request|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=success windows-2022-checks=skipped supply-chain=success"
+    "fail|pull_request|false|false|changes=success docs-checks=skipped test=skipped sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=success"
+    "fail|push|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=skipped windows-2022-checks=success supply-chain=success"
+    "fail|push|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=success windows-2022-checks=skipped supply-chain=success"
+    "fail|workflow_dispatch|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=success"
     "fail|pull_request|true|false|changes=success docs-checks=skipped test=skipped sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=success"
-    "fail|push|false|false|changes=success docs-checks=skipped test=skipped sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=success"
-    "fail|pull_request|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=success windows-2022-checks=success supply-chain=skipped"
+    "fail|push|false|false|changes=success docs-checks=skipped test=skipped sandbox-matrix=success windows-2022-checks=success supply-chain=success"
+    "fail|pull_request|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=skipped"
     # 漏传了一个该跑的任务
-    "fail|pull_request|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=success supply-chain=success"
+    "fail|push|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=success supply-chain=success"
     # 只改了界面的 PR：gui 成功即可，test 与两个矩阵任务跳过
     "pass|pull_request|false|true|changes=success docs-checks=skipped test=skipped sandbox-matrix=skipped windows-2022-checks=skipped gui=success supply-chain=success"
     # 只改了界面又夹带文档的 PR：同样只要 gui 成功
@@ -99,8 +100,8 @@ self_test() {
     # 只改了界面却没有跑 gui（被跳过）：不通过
     "fail|pull_request|false|true|changes=success docs-checks=skipped test=success sandbox-matrix=success windows-2022-checks=success gui=skipped supply-chain=success"
     # 推送到 main 时 gui_only 不生效：按全量跑，test 被跳过就不通过
-    "fail|push|false|true|changes=success docs-checks=skipped test=skipped sandbox-matrix=skipped windows-2022-checks=skipped gui=success supply-chain=success"
-    "pass|push|false|true|changes=success docs-checks=skipped test=success sandbox-matrix=skipped windows-2022-checks=skipped gui=skipped supply-chain=success"
+    "fail|push|false|true|changes=success docs-checks=skipped test=skipped sandbox-matrix=success windows-2022-checks=success gui=success supply-chain=success"
+    "pass|push|false|true|changes=success docs-checks=skipped test=success sandbox-matrix=success windows-2022-checks=success gui=skipped supply-chain=success"
     # 只改了文档时 gui_only 不改变要求：docs-checks 成功即可
     "pass|pull_request|true|true|changes=success docs-checks=success test=skipped sandbox-matrix=skipped windows-2022-checks=skipped gui=skipped supply-chain=success"
   )

@@ -91,22 +91,13 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         可执行文件也报错（ADR-0026 补充：静态链接 C 运行库）。其他平台什么也不做
   checks                只跑秒级检查：fmt 与 schema / ontology / reqs / arch / trace（与 ci 开头的那几步是同一份定义）；
                         只改了文档的变更在 GitHub 工作流里跑它（docs-checks 任务），不构建核心、不跑 clippy 与 test
-  ci                    先检查 Windows 工具链为 MSVC（ADR-0026）、openssl-src 用的 perl 可用（ADR-0029），
-                        再依次运行 fmt、秒级的 schema / ontology / reqs / arch / trace 检查，Windows 与 macOS 上接着构建桌面界面的
-                        前端（同 gui-ui），然后是耗时的 clippy
-                        （全工作区含测试目标一次，clairmap-core 与 clairmap-cli 按发布构建的特性集不含测试目标再一次，
-                        clairmap-platform 的 test-support、crash-probe 与 clairmap-worker 的 test-kinds 再一次），
-                        构建带 test-kinds 的 worker（Linux 上是 musl 目标，没装时报错并给出 rustup 命令；UnRAR 由 Zig 0.17 编译，
-                        路径在环境变量 CLAIRMAP_ZIG 里，没设时用 PATH 上的 zig）与生产形态的 worker（不带 test-kinds），分别复制到
-                        test-kinds 与 production 子目录，用生产形态的 worker 跑一次 eval-extract --check --no-ocr（抽取评测与
-                        提交的基线比较，约四五分钟，ARC-012），然后 test（带 CLAIRMAP_TEST_WORKER_EXE 与 CLAIRMAP_TEST_PROD_WORKER_EXE，核心
-                        起真进程与用真解析器跑端到端的测试因此真的运行；--no-fail-fast：一个测试
-                        程序失败也跑完其余的，一次报出全部失败）与 clairmap-worker 在 test-kinds 下的测试（Linux 上 glibc 与 musl
-                        各一遍），违规尽早暴露；Windows 上接着检查产品可执行文件不导入 C 运行库（同 crt-static），
-                        最后跑缩小规模的导入基准冒烟；macOS 上沙箱的几步跳过；
-                        环境变量 CI 存在（GitHub Actions 会设置）时 clippy、构建、test 与 crt-static 带 --locked。
-                        --test-shard 1/2 或 2/2：test 那一步只跑一片（两片合起来与不分片相同），其余步骤照常完整运行；
-                        不带参数时与原来一样（CI 的 Windows 测试用两个并行任务各跑一片）";
+  ci [--full] [--test-shard 1/2|2/2]
+                        缺省为 PR 快档，跳过函数名以 slow_ci_ 开头的测试。--full 跑这些测试及额外的 clippy 与 worker 构建组合
+                        先检查工具链与 Perl，再跑 checks；Windows 与 macOS 还构建桌面界面前端；然后 clippy、构建两种 worker、
+                        eval-extract --check --no-ocr、工作区测试（带真实 worker）、Windows C 运行库导入检查与导入基准冒烟
+                        两档都跑完整抽取语料与基线；快档的 worker 测试只跑一次（Linux 用 musl，Windows 用 MSVC，均带 test-kinds）
+                        --test-shard 按名称拆分工作区测试，两片合起来等于不分片；快档的 clippy、评测、worker 测试等共用步骤由第一片负责
+                        Linux 需安装 musl Rust 目标并用 Zig 0.17 构建 UnRAR（CLAIRMAP_ZIG 或 PATH）；CI 环境下构建带 --locked";
 
 fn main() -> ExitCode {
     match run() {
@@ -210,33 +201,15 @@ fn check_host_toolchain() -> Result<()> {
     }
 }
 
-/// 耗时的三步：全工作区的 `clippy`、发布构建特性集的 `clippy` 与 `test`。`locked` 为真时带 `--locked`
-/// （CI 里 Cargo.lock 必须已经是最新的）。
-///
-/// 第二步只检查 clairmap-core 与 clairmap-cli 的库与二进制（不含测试目标）：`--all-targets` 会连同测试一起构建，clairmap-cli 的开发依赖
-/// 因此给 clairmap-core 打开 `test-support` 特性，第一步检查的就只是“带测试接口”的那一份；发布构建里没有这个特性，
-/// 只在它下面编译的代码（`cfg(not(any(test, feature = "test-support")))`）要单独检查一次。
-///
-/// `test` 带 `--no-fail-fast`：某个测试程序失败后照样跑完其余的测试程序，一次报出全部失败。否则第一个失败的测试程序
-/// 之后的 crate 根本不运行（CI 首次运行时 clairmap-platform 与 xtask 自己的测试就因此在两个平台上都没有跑到）。
-///
-/// 第三步检查只供测试的特性组合：`clairmap-platform` 的 `crash-probe`（`test-support` 已由第一步经核心的开发依赖覆盖，这里一并
-/// 打开）与 `clairmap-worker` 的 `test-kinds`。不开它们时这些代码在 clippy 里根本不编译。
-///
-/// `cargo xtask ci --test-shard 1/2` 与 `2/2`：把 `cargo test --workspace` 分成两片并行跑（墙钟时间减半，检查不减少）。
-///
-/// 两片各自完整构建、各自跑完其余的步骤，只有测试那一步按名字分开：`1/2` 只跑 [`TEST_SHARD_FILTERS`] 里的过滤词命中的用例，
-/// `2/2` 用同一组词作 `--skip` 跑其余的。两个过滤器是同一组词，互为补集，所以两片合起来不多不少。
-/// 不带参数时 test 那一步与原来一样，不加任何过滤词。
+/// 工作区测试按 libtest 名称过滤分为两片。第一片正向匹配，第二片取补集。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TestShard {
     First,
     Second,
 }
 
-/// 第一片跑的过滤词（libtest 的子串匹配，多个词是“或”）。取的是 Windows 上核心单元测试里耗时最多的几组模块（你的实测），
-/// 大约占核心单元测试的 60%，两片的墙钟时间因此大致接近。改了模块名要同步这里（模块名拼错时该片会少跑用例，两片合起来也会少，所以改名要同步改这里）。
-const TEST_SHARD_FILTERS: &[&str] = &[
+/// 全档与 Linux 快档的分组。非核心测试也按同一过滤器分配。
+const SHARD_FILTERS: &[&str] = &[
     "modules::ingest",
     "modules::extract",
     "doctor::tests",
@@ -244,6 +217,12 @@ const TEST_SHARD_FILTERS: &[&str] = &[
     "infra::sandbox",
     "commands::rule_tests",
 ];
+/// Windows 日志显示这些模块累计耗时约 21 个测试线程分钟。快档将它们移到第一片，
+/// 抵消第一片移走的导入长测和第二片其余 CLI 端到端测试的耗时。
+const WINDOWS_FAST_EXTRA_FILTERS: &[&str] = &["modules::graph", "modules::llm", "modules::parse"];
+
+/// 测试函数名的前缀。libtest 把被跳过的测试记为 filtered out。
+const SLOW_TEST_PREFIX: &str = "slow_ci_";
 
 impl TestShard {
     /// 解析 `--test-shard` 的取值（`1/2` 或 `2/2`）；没有这个参数时返回 `None`，ci 的行为与不分片时完全相同。
@@ -260,12 +239,18 @@ impl TestShard {
     }
 
     /// 附加在 `cargo test ... --` 之后的参数。
-    fn test_args(self) -> Vec<String> {
-        let mut args = vec!["--".to_string()];
+    fn test_args(self, full: bool, os: sandbox_matrix::Os) -> Vec<String> {
+        let extra = if !full && os == sandbox_matrix::Os::Windows {
+            WINDOWS_FAST_EXTRA_FILTERS
+        } else {
+            &[]
+        };
+        let filters = SHARD_FILTERS.iter().chain(extra);
+        let mut args = Vec::new();
         match self {
-            Self::First => args.extend(TEST_SHARD_FILTERS.iter().map(|word| (*word).to_string())),
+            Self::First => args.extend(filters.map(|word| (*word).to_string())),
             Self::Second => {
-                for word in TEST_SHARD_FILTERS {
+                for word in filters {
                     args.extend(["--skip".to_string(), (*word).to_string()]);
                 }
             }
@@ -274,58 +259,68 @@ impl TestShard {
     }
 }
 
-/// 返回 [clippy（全工作区）, clippy（发布特性集）, clippy（测试特性组合）, test]；test 在 [`ci`] 里带上
-/// `CLAIRMAP_TEST_WORKER_EXE` 运行。
-fn slow_cargo_steps(locked: bool) -> [Vec<&'static str>; 4] {
-    let with_locked = |mut args: Vec<&'static str>, at: usize| {
+const TEST_FEATURES: &str =
+    "clairmap-platform/test-support,clairmap-platform/crash-probe,clairmap-worker/test-kinds";
+
+fn clippy_steps(locked: bool, full: bool) -> Vec<Vec<&'static str>> {
+    let mut workspace = vec!["clippy", "--workspace", "--all-targets"];
+    if !full {
+        workspace.extend(["--features", TEST_FEATURES]);
+    }
+
+    // 发布构建的特性集需要单独检查：工作区含测试目标时，CLI 的开发依赖给核心打开了 test-support。
+    let release = vec!["clippy", "-p", "clairmap-core", "-p", "clairmap-cli"];
+    let mut steps = vec![workspace, release];
+    if full {
+        steps.push(vec![
+            "clippy",
+            "-p",
+            "clairmap-platform",
+            "-p",
+            "clairmap-worker",
+            "--all-targets",
+            "--features",
+            TEST_FEATURES,
+        ]);
+    }
+    for args in &mut steps {
         if locked {
-            args.insert(at, "--locked");
+            args.push("--locked");
         }
-        args
-    };
-    [
-        with_locked(
-            vec![
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--",
-                "-D",
-                "warnings",
-            ],
-            3,
-        ),
-        with_locked(
-            vec![
-                "clippy",
-                "-p",
-                "clairmap-core",
-                "-p",
-                "clairmap-cli",
-                "--",
-                "-D",
-                "warnings",
-            ],
-            5,
-        ),
-        with_locked(
-            vec![
-                "clippy",
-                "-p",
-                "clairmap-platform",
-                "-p",
-                "clairmap-worker",
-                "--all-targets",
-                "--features",
-                "clairmap-platform/test-support,clairmap-platform/crash-probe,clairmap-worker/test-kinds",
-                "--",
-                "-D",
-                "warnings",
-            ],
-            1,
-        ),
-        with_locked(vec!["test", "--workspace", "--no-fail-fast"], 2),
-    ]
+        args.extend(["--", "-D", "warnings"]);
+    }
+    steps
+}
+
+fn workspace_test_args(locked: bool, full: bool, os: sandbox_matrix::Os) -> Vec<String> {
+    // 某个测试程序失败后继续跑其他测试程序。
+    let mut args = vec!["test", "--workspace", "--no-fail-fast"];
+    if locked {
+        args.push("--locked");
+    }
+    if !full && os != sandbox_matrix::Os::Other {
+        // 快档在后面单独跑带 test-kinds 的 worker，Linux 直接选产品使用的 musl 目标。
+        args.extend(["--exclude", "clairmap-worker"]);
+    }
+    args.into_iter().map(str::to_string).collect()
+}
+
+fn append_test_filters(
+    args: &mut Vec<String>,
+    full: bool,
+    os: sandbox_matrix::Os,
+    shard: Option<TestShard>,
+) {
+    if full && shard.is_none() {
+        return;
+    }
+    args.push("--".to_string());
+    if let Some(shard) = shard {
+        args.extend(shard.test_args(full, os));
+    }
+    if !full {
+        args.extend(["--skip".to_string(), SLOW_TEST_PREFIX.to_string()]);
+    }
 }
 
 /// 秒级检查：格式、Schema、本体、需求、架构、追溯。`cargo xtask ci` 的开头与 `cargo xtask checks` 都走这里，
@@ -347,17 +342,21 @@ fn quick_checks(root: &Path) -> Result<()> {
     )
 }
 
-/// `cargo xtask ci` 的步骤顺序：便宜的检查（格式、Schema、本体、需求、架构、追溯）在前，
-/// 首次构建要十几分钟的 clippy 在后，违规不必等测试跑完才暴露；接着构建带 `test-kinds` 的 worker
-/// （[`sandbox_matrix::build_test_worker`]）与生产形态的 worker（[`sandbox_matrix::build_production_worker`]），
-/// 用刚构建的生产形态 worker 跑一次 `eval-extract --check --no-ocr`（ARC-012 的抽取回归，Windows 与 Linux 都跑；
-/// 没有沙箱 worker 的平台跳过），再带着两者的路径跑
-/// `cargo test --workspace`（`CLAIRMAP_TEST_WORKER_EXE`、`CLAIRMAP_TEST_PROD_WORKER_EXE`），再跑 worker 在 `test-kinds` 下的测试
-/// （[`sandbox_matrix::worker_test_steps`]）；Windows 上接着检查产品可执行文件不导入 C 运行库（[`crt_static::check`]），
-/// 最后是缩小规模的导入基准冒烟。GitHub 工作流直接运行本命令（`--test-shard` 时 test 那一步只跑一片，见 [`TestShard`]）。
-/// 只能在一次性运行器上跑的用例不在这里（`cargo xtask sandbox-matrix`）。
+/// 两档都先做便宜的检查，再 lint、构建两种 worker、跑完整抽取评测与功能测试。
+/// 需要改变机器设置的用例由单独的 `cargo xtask sandbox-matrix` 执行。
 fn ci(root: &Path, rest: &[String]) -> Result<()> {
+    let full = has_flag(rest, "--full");
     let shard = TestShard::parse(rest)?;
+    let first_or_unsharded = shard != Some(TestShard::Second);
+    let shared_checks = full || first_or_unsharded;
+    if full {
+        println!("CI 全档：运行含 {SLOW_TEST_PREFIX} 标记的慢测试");
+    } else {
+        println!("CI 快档：跳过 {SLOW_TEST_PREFIX} 标记的慢测试，libtest 计为 filtered out");
+    }
+    if !shared_checks {
+        println!("CI 快档第二片：clippy、全量抽取评测及其他共用检查由第一片运行");
+    }
     check_host_toolchain()?;
     // openssl-src 需要可用的 perl（Windows：原生 Windows Perl；Linux 与 macOS：完整 perl），
     // 缺了要到编译 OpenSSL 时才报错（ADR-0029 第 5 条）
@@ -371,9 +370,10 @@ fn ci(root: &Path, rest: &[String]) -> Result<()> {
         gui_ui::run(root)?;
     }
     let locked = std::env::var_os("CI").is_some();
-    let [clippy, release, features, test] = slow_cargo_steps(locked);
-    for args in [clippy, release, features] {
-        cargo(root, &args)?;
+    if shared_checks {
+        for args in clippy_steps(locked, full) {
+            cargo(root, &args)?;
+        }
     }
     let os = sandbox_matrix::Os::current();
     // 两份 worker 都复制到不会被下面的 test 覆盖的位置，经环境变量交给核心的测试（规范第 16.4 节）：带 test-kinds 的给起真
@@ -400,23 +400,33 @@ fn ci(root: &Path, rest: &[String]) -> Result<()> {
     // 规则抽取的 CI 回归（ARC-012、ADR-0039 D100 第 3 点）：刚构建的生产形态 worker 跑语料里非 OCR 的部分，
     // 与提交的基线比较；指标下降超过阈值即失败。没有沙箱 worker 的平台（macOS）跳过。
     match &prod_worker {
-        Some(worker) => eval_extract::run_ci(root, worker)?,
+        Some(worker) => {
+            sandbox_matrix::check_production_worker(worker)?;
+            if shared_checks {
+                eval_extract::run_ci(root, worker)?;
+            }
+        }
         None => println!("本平台没有生产形态的 worker，跳过 eval-extract 的 CI 回归"),
     }
-    let mut test: Vec<String> = test.iter().map(|arg| (*arg).to_string()).collect();
-    if let Some(shard) = shard {
-        test.extend(shard.test_args());
-    }
+    let mut test = workspace_test_args(locked, full, os);
+    append_test_filters(&mut test, full, os, shard);
     sandbox_matrix::cargo_with_env(root, &test, &envs)?;
-    for args in sandbox_matrix::worker_test_steps(os, locked, &sandbox_matrix::musl_target()) {
-        sandbox_matrix::cargo_with_env(root, &args, &envs)?;
+    if first_or_unsharded {
+        for mut args in
+            sandbox_matrix::worker_test_steps(os, locked, &sandbox_matrix::musl_target(), full)
+        {
+            append_test_filters(&mut args, full, os, None);
+            sandbox_matrix::cargo_with_env(root, &args, &envs)?;
+        }
     }
     // 产品可执行文件静态链接 C 运行库（ADR-0026 补充）：test 已经构建过，这里多半只是读导入表
-    if cfg!(windows) {
+    if cfg!(windows) && shared_checks {
         crt_static::check(root, locked)?;
     }
     // 导入基准的冒烟：缩小规模，用刚构建好的调试版，只证明夹具与被测程序能一起跑通（NFR-001、NFR-002）
-    bench::smoke(root)?;
+    if full || (os == sandbox_matrix::Os::Linux && first_or_unsharded) {
+        bench::smoke(root)?;
+    }
     Ok(())
 }
 
@@ -469,7 +479,7 @@ pub(crate) fn collect_files(dir: &Path, extension: &str, out: &mut Vec<PathBuf>)
 
 #[cfg(test)]
 mod tests {
-    use super::{slow_cargo_steps, windows_gnu_host_error};
+    use super::{clippy_steps, windows_gnu_host_error, workspace_test_args};
 
     fn rustc_vv(host: &str) -> String {
         [
@@ -512,81 +522,41 @@ mod tests {
     }
 
     #[test]
-    fn ci_runs_the_slow_steps_last_and_locks_only_when_asked() {
-        let [clippy, release, features, test] = slow_cargo_steps(false);
-        // 只供测试的特性组合也过 clippy：crash-probe 与 test-kinds 不开时这些代码根本不编译
-        assert_eq!(
-            features,
-            [
-                "clippy",
-                "-p",
-                "clairmap-platform",
-                "-p",
-                "clairmap-worker",
-                "--all-targets",
-                "--features",
-                "clairmap-platform/test-support,clairmap-platform/crash-probe,clairmap-worker/test-kinds",
-                "--",
-                "-D",
-                "warnings"
-            ]
-        );
-        assert_eq!(
-            clippy,
-            [
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--",
-                "-D",
-                "warnings"
-            ]
-        );
-        // 发布构建的特性集：只有库与二进制（不带 --all-targets，开发依赖不参与，clairmap-core 不开 test-support）。
-        assert_eq!(
-            release,
-            [
-                "clippy",
-                "-p",
-                "clairmap-core",
-                "-p",
-                "clairmap-cli",
-                "--",
-                "-D",
-                "warnings"
-            ]
-        );
-        // 测试一步带 --no-fail-fast：一个测试程序失败也跑完其余的，一次报出全部失败。
-        assert_eq!(test, ["test", "--workspace", "--no-fail-fast"]);
-        let [clippy, release, features, test] = slow_cargo_steps(true);
-        assert_eq!(features[..2], ["clippy", "--locked"]);
-        assert_eq!(
-            clippy,
-            [
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--locked",
-                "--",
-                "-D",
-                "warnings"
-            ]
-        );
-        assert_eq!(
-            release,
-            [
-                "clippy",
-                "-p",
-                "clairmap-core",
-                "-p",
-                "clairmap-cli",
-                "--locked",
-                "--",
-                "-D",
-                "warnings"
-            ]
-        );
-        assert_eq!(test, ["test", "--workspace", "--locked", "--no-fail-fast"]);
+    fn arc_010_ci_lints_release_and_test_features_in_both_modes() {
+        for locked in [false, true] {
+            let fast = clippy_steps(locked, false);
+            let full = clippy_steps(locked, true);
+            assert_eq!(fast.len(), 2);
+            assert_eq!(full.len(), 3);
+            assert_eq!(fast[1], full[1]);
+            assert!(!fast[1].contains(&"--all-targets"));
+            assert!(!fast[1].contains(&"--features"));
+            assert!(fast[0].contains(&super::TEST_FEATURES));
+            assert!(!full[0].contains(&"--features"));
+            assert!(full[2].contains(&super::TEST_FEATURES));
+            for step in fast.iter().chain(&full) {
+                assert!(step.ends_with(&["--", "-D", "warnings"]));
+                assert_eq!(step.contains(&"--locked"), locked);
+            }
+        }
+    }
+
+    #[test]
+    fn arc_010_ci_excludes_the_default_worker_suite_in_fast_mode() {
+        use super::sandbox_matrix::Os;
+
+        for os in [Os::Linux, Os::Windows, Os::Other] {
+            for full in [false, true] {
+                let args = workspace_test_args(true, full, os);
+                assert!(args.starts_with(&["test".to_string(), "--workspace".to_string()]));
+                assert!(args.iter().any(|arg| arg == "--locked"));
+                assert!(args.iter().any(|arg| arg == "--no-fail-fast"));
+                assert_eq!(
+                    args.iter().any(|arg| arg == "--exclude"),
+                    !full && os != Os::Other
+                );
+            }
+        }
     }
 
     #[test]
@@ -612,34 +582,38 @@ mod tests {
     }
 
     #[test]
-    fn ci_test_shards_are_the_two_halves_of_one_filter_set() {
-        // 第一片：过滤词在 `--` 之后，正向匹配
-        let first = super::TestShard::First.test_args();
-        assert_eq!(first[0], "--");
-        assert_eq!(
-            &first[1..],
-            super::TEST_SHARD_FILTERS
-                .iter()
-                .map(|w| w.to_string())
-                .collect::<Vec<_>>()
-        );
-        // 第二片：同一组词全部作为 --skip，与第一片互为补集
-        let second = super::TestShard::Second.test_args();
-        assert_eq!(second.len(), 1 + 2 * super::TEST_SHARD_FILTERS.len());
-        for word in super::TEST_SHARD_FILTERS {
-            assert!(
-                second
-                    .windows(2)
-                    .any(|pair| pair[0] == "--skip" && pair[1] == *word),
-                "{word}"
-            );
+    fn arc_010_ci_shards_are_complementary_in_each_mode() {
+        use super::sandbox_matrix::Os;
+
+        for os in [Os::Linux, Os::Windows] {
+            for full in [false, true] {
+                let mut first = Vec::new();
+                super::append_test_filters(&mut first, full, os, Some(super::TestShard::First));
+                let mut second = Vec::new();
+                super::append_test_filters(&mut second, full, os, Some(super::TestShard::Second));
+                assert_eq!(first.remove(0), "--");
+                assert_eq!(second.remove(0), "--");
+                if !full {
+                    assert_eq!(first.pop().as_deref(), Some(super::SLOW_TEST_PREFIX));
+                    assert_eq!(first.pop().as_deref(), Some("--skip"));
+                    assert_eq!(second.pop().as_deref(), Some(super::SLOW_TEST_PREFIX));
+                    assert_eq!(second.pop().as_deref(), Some("--skip"));
+                }
+                assert!(!first.is_empty() && first.iter().all(|filter| !filter.is_empty()));
+                let (excluded, remainder) = second.as_chunks::<2>();
+                assert!(remainder.is_empty());
+                assert_eq!(excluded.len(), first.len());
+                for (filter, [skip, excluded]) in first.iter().zip(excluded) {
+                    assert_eq!(skip, "--skip");
+                    assert_eq!(filter, excluded);
+                }
+            }
         }
-        // 过滤词不能为空串（空串匹配全部，两片就不再互补）
-        assert!(
-            super::TEST_SHARD_FILTERS
-                .iter()
-                .all(|word| !word.is_empty())
-        );
+        let mut unsharded = Vec::new();
+        super::append_test_filters(&mut unsharded, true, Os::Linux, None);
+        assert!(unsharded.is_empty());
+        super::append_test_filters(&mut unsharded, false, Os::Linux, None);
+        assert_eq!(unsharded, ["--", "--skip", super::SLOW_TEST_PREFIX]);
     }
 
     #[test]
@@ -647,7 +621,7 @@ mod tests {
         assert!(super::USAGE.contains("sandbox-matrix"));
         assert!(super::USAGE.contains("--disposable-runner-i-understand"));
         // 不进 ci：ci 的慢步骤与崩溃矩阵里都没有它，也不设一次性运行器的环境变量
-        for step in slow_cargo_steps(false) {
+        for step in clippy_steps(false, true) {
             assert!(!step.contains(&"sandbox-matrix"), "{step:?}");
         }
         let ci = std::fs::read_to_string(super::workspace_root().join("xtask/src/main.rs"))
