@@ -909,7 +909,10 @@ fn llm_006_llm_009_hit_judge_links_but_does_not_remove_rule_mentions() {
     let server = FakeServer::start(|request, _| {
         assert!(request.user().contains("structured_key"));
         assert!(request.user().contains("类型：department"));
-        assert!(!request.user().contains("网络运维部"));
+        // ADR-0049（D166）：判断样例送原值与键名，规则 ID 与提及 ID 不送。
+        assert!(request.user().contains("网络运维部"));
+        assert!(request.user().contains("键名：department"));
+        assert!(!request.user().contains("men_"));
         assert_eq!(request.body["max_tokens"], 8);
         openai_stream(r#"{"j":"f"}"#)
     });
@@ -964,13 +967,15 @@ fn llm_006_llm_009_hit_judge_links_but_does_not_remove_rule_mentions() {
 }
 
 #[test]
-fn llm_002_llm_007_log_004_shape_judgement_never_discloses_fixture_secrets() {
-    // 只测试现有纯形状路径；不向测试进程或服务发送真实凭据。
+fn llm_002_llm_007_log_004_judgement_sends_raw_samples_but_never_logs_them() {
+    // ADR-0049（D166）：样例原值、键名与上下文交给本机或自托管模型；回执、审计与进度里不出现。
+    // 夹具是虚构的标记，不是真实凭据。
     const SECRET: &str = "FictionOnly7Z_TestSecret82";
     let server = FakeServer::start(|request, _| {
         let input = request.user();
-        assert!(input.contains("样例形状"));
-        assert!(!input.contains(SECRET) && !input.contains("password") && !input.contains("men_"));
+        assert!(input.contains("值：") && input.contains(SECRET), "要送原值");
+        assert!(input.contains("上下文："), "要送上下文");
+        assert!(!input.contains("men_"), "不送提及 ID");
         openai_stream(r#"{"j":"u"}"#)
     });
     let (_env, engine) = env_and_engine();
@@ -2071,11 +2076,10 @@ fn ext_005_llm_004_relaxed_judgement_publishes_only_true_from_current_snapshot()
 
     let server = FakeServer::start(|request, index| {
         let input = request.user();
-        assert!(input.contains("样例形状"));
+        // ADR-0049（D166）：放宽候选的判断同样送原值；提及 ID 不送。
+        assert!(input.contains("值："));
         assert_eq!(request.body["max_tokens"], 8);
-        assert!(
-            !input.contains("Fiction") && !input.contains("password") && !input.contains("men_")
-        );
+        assert!(!input.contains("men_"));
         openai_stream([r#"{"j":"t"}"#, r#"{"j":"u"}"#, r#"{"j":"f"}"#][index % 3])
     });
     let (_env, engine) = env_and_engine();

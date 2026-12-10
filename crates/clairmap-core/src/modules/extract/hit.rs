@@ -13,7 +13,10 @@ pub(crate) struct RuleHitSample {
     pub(crate) block_id: String,
     pub(crate) kind: EntityType,
     pub(crate) rule: String,
-    pub(crate) shape: String,
+    /// 命中的原值（ADR-0049，D166：判断任务按原值交给本机与自托管模型）。
+    pub(crate) raw: String,
+    /// 原值在块文本里的 UTF-8 字节区间，用来截上下文窗口。
+    pub(crate) span: (u32, u32),
 }
 
 fn is_complete(view: &Query<'_>, doc: &str, generation: u32) -> Result<bool, SqlError> {
@@ -54,26 +57,12 @@ pub(crate) fn rule_hit_samples(
                 block_id: hit.block_id,
                 kind: parse_enum(&hit.entity_type).ok_or_else(|| SqlError::row_shape(0))?,
                 rule: hit.rule.ok_or_else(|| SqlError::row_shape(0))?,
-                shape: sample_shape(&hit.raw),
+                span: (
+                    u32::try_from(hit.span_start).map_err(|_| SqlError::row_shape(0))?,
+                    u32::try_from(hit.span_end).map_err(|_| SqlError::row_shape(0))?,
+                ),
+                raw: hit.raw,
             })
         })
         .collect()
-}
-
-/// 只给模型粗粒度字符类别特征，不送值、上下文、原键名或资料标识符。
-pub(super) fn sample_shape(raw: &str) -> String {
-    let length = match raw.chars().take(81).count() {
-        0..=4 => "short",
-        5..=16 => "medium",
-        17..=80 => "long",
-        _ => "very_long",
-    };
-    format!(
-        "length={length} letters={} digits={} spaces={} punctuation={} non_ascii={}",
-        raw.chars().any(|c| c.is_ascii_alphabetic()),
-        raw.chars().any(|c| c.is_ascii_digit()),
-        raw.chars().any(char::is_whitespace),
-        raw.chars().any(|c| c.is_ascii_punctuation()),
-        !raw.is_ascii()
-    )
 }
