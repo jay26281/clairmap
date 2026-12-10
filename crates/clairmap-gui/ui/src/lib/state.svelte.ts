@@ -71,6 +71,8 @@ export type Route =
       note?: string;
     }
   | { page: "search"; query?: string; allProjects?: boolean }
+  /** 问答页（gui.md 第 6.18 节）：打开时选中的对话。 */
+  | { page: "qa"; conversation?: string }
   | {
       page: "entities";
       /** 实体或关系的列表。 */

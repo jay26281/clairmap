@@ -1,0 +1,241 @@
+<script lang="ts">
+  // 一个对话（gui.md 第 6.18 节）：各轮的问题与“模型回答”框、查了什么、尾注；进行中的一轮逐段预览；底部输入框。
+  // 问答页与问答面板共用；状态在 lib/qa-state.svelte.ts。
+  // 回答、问题、查询条件都来自模型、用户或资料：一律经 SafeText 渲染（文本节点）；引用只是编号按钮，点开经 qa.cite 复查后才跳转。
+  // QA4：流式的段到了就显示，整轮提交之后才能复制。
+  import { untrack } from "svelte";
+
+  import type { LlmConfigList } from "../commands";
+  import { label, t } from "../i18n";
+  import { answerText, canCopy, citationNumbers, conditionsText, type QaAbout, type QaTurn } from "../qa";
+  import { ask, goneKey, loadEarlier, openCitation, qa, retry, stop } from "../qa-state.svelte";
+  import { available, call, navigate, projectArchived, pushNotice } from "../state.svelte";
+  import ErrorBox from "./ErrorBox.svelte";
+  import Icon from "./Icon.svelte";
+  import SafeText from "./SafeText.svelte";
+
+  let {
+    compact = false,
+    about = null,
+    onClearAbout,
+  }: {
+    /** 面板里：窄一些，不显示起点问题。 */
+    compact?: boolean;
+    /** 面板打开时带上的“关于”（当前资料、实体或关系），可去掉。 */
+    about?: { value: QaAbout; text: string } | null;
+    onClearAbout?: () => void;
+  } = $props();
+
+  let draft = $state("");
+  let config = $state("");
+  let models = $state<LlmConfigList | null>(null);
+  let input = $state<HTMLTextAreaElement | null>(null);
+  let shown = $state<Record<string, boolean>>({});
+
+  const STARTERS = ["qa.starter.accounts", "qa.starter.hosts", "qa.starter.findings"] as const;
+
+  if (available("llm.config-list")) {
+    untrack(() => void call<LlmConfigList>("llm.config-list", {}).then((outcome) => (models = outcome.data ?? null)));
+  }
+
+  const chosen = $derived(models?.configs.find((entry) => (config === "" ? entry.is_default : entry.name === config)) ?? null);
+  /** 没配模型：问答没法用（模拟数据源时不拦）。 */
+  const noModel = $derived(models !== null && models.configs.length === 0);
+  const small = $derived(chosen?.tier !== undefined && chosen.tier <= 1);
+
+  // 被拒（还没开始）的题目放回输入框。
+  $effect(() => {
+    if (qa.restore !== null) {
+      draft = qa.restore;
+      qa.restore = null;
+    }
+  });
+
+  async function send(text = draft): Promise<void> {
+    const question = text.trim();
+    if (question === "" || qa.live || qa.busy || projectArchived()) {
+      return;
+    }
+    // 发出即清空输入（问题不留在界面状态里）。
+    draft = "";
+    await ask(question, { ...(about ? { about: about.value } : {}), ...(config ? { config } : {}) });
+  }
+
+  function onKeydown(event: KeyboardEvent): void {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      void send();
+    }
+  }
+
+  async function copy(turn: QaTurn): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(answerText(turn, t("qa.generated")));
+      pushNotice(t("qa.copied"), { sticky: false });
+    } catch {
+      pushNotice(t("qa.copy.failed"), { sticky: false });
+    }
+  }
+
+  function statusText(turn: QaTurn): string {
+    return turn.reason ? `${label("qa.status", turn.status)}：${label("qa.reason", turn.reason)}` : label("qa.status", turn.status);
+  }
+
+  function seconds(ms: number): string {
+    return (ms / 1000).toFixed(1);
+  }
+</script>
+
+{#snippet citations(turn: QaTurn | null, ids: string[], numbers: Map<string, number>)}
+  {#each ids as id (id)}
+    {@const gone = turn !== null && (qa.gone[goneKey(turn.turn_id, id)] || turn.citations.some((entry) => entry.citation_id === id && entry.state === "unavailable"))}
+    <button
+      type="button"
+      class="qa-cite"
+      class:gone
+      disabled={turn === null}
+      title={turn === null ? t("qa.cite.wait") : gone ? t("qa.cite.gone") : t("qa.cite.open")}
+      onclick={() => turn && openCitation(turn, id)}>{numbers.get(id)}</button
+    >
+  {/each}
+{/snippet}
+
+{#snippet answerBox(turn: QaTurn)}
+  {@const segments = turn.answer?.segments ?? []}
+  {@const numbers = citationNumbers(segments)}
+  <div class="qa-answer">
+    <div class="qa-answer-head">
+      <Icon name="spark" size={14} />
+      <span>{t("qa.answer.title")}</span>
+      <span class="muted">{t("qa.answer.caution")}</span>
+    </div>
+    {#if turn.status === "completed" && turn.answer}
+      {#if turn.answer.kind === "insufficient"}
+        <div class="box notice">{t("qa.insufficient")}</div>
+      {/if}
+      {#each segments as segment, index (index)}
+        <p class="qa-seg"><SafeText value={segment.text} mode="content" />{@render citations(turn, segment.citation_ids, numbers)}</p>
+      {/each}
+      {#if turn.answer.gaps.length > 0}
+        <div class="muted qa-gaps">{t("qa.gaps")}{turn.answer.gaps.map((gap) => label("qa.gap", gap)).join("、")}</div>
+      {/if}
+    {:else}
+      <div class="box warn">{statusText(turn)}</div>
+    {/if}
+  </div>
+{/snippet}
+
+<div class="qa-chat" class:compact>
+  <div class="qa-turns">
+    <ErrorBox error={qa.error} />
+    {#if noModel}
+      <div class="empty center column">
+        <div>{t("qa.no.model")}</div>
+        <button type="button" onclick={() => navigate({ page: "settings", section: "models" })}>{t("qa.no.model.go")}</button>
+      </div>
+    {:else if qa.turns.length === 0 && !qa.live}
+      <div class="qa-start">
+        <div class="muted">{t("qa.start.hint")}</div>
+        {#if !compact}
+          {#each STARTERS as key (key)}
+            <button type="button" class="qa-starter" onclick={() => (draft = t(key))}>{t(key)}</button>
+          {/each}
+        {/if}
+      </div>
+    {/if}
+    {#if qa.turnsCursor}
+      <button type="button" class="sm" onclick={loadEarlier}>{t("qa.earlier")}</button>
+    {/if}
+
+    {#each qa.turns as turn (turn.turn_id)}
+      <div class="qa-turn">
+        <div class="qa-question"><SafeText value={turn.question} mode="content" />{#if turn.retry_of}<span class="tag">{t("qa.retried")}</span>{/if}</div>
+        {@render answerBox(turn)}
+        {#if turn.queries.length > 0}
+          <details class="qa-queries" bind:open={shown[turn.turn_id]}>
+            <summary>{t("qa.queries", { count: turn.queries.length })}</summary>
+            {#each turn.queries as query, index (index)}
+              <div class="qa-query">
+                <span class="mono">{query.tool}</span>
+                <SafeText value={conditionsText(query.conditions)} mode="content" />
+                → {t(query.truncated ? "qa.query.count.more" : "qa.query.count", { count: query.result_count })}
+              </div>
+            {/each}
+          </details>
+        {/if}
+        <div class="qa-foot muted">
+          <SafeText value={turn.model.config_name} />
+          {#if turn.model.destination !== "local"}<span class="tag warn">{t("qa.egress")}</span>{/if}
+          {#if turn.egress_attempted}<span>{t("qa.egress.attempted")}</span>{/if}
+          <span>{t("qa.elapsed", { seconds: seconds(turn.elapsed_ms) })}</span>
+          <span class="spacer"></span>
+          {#if canCopy(turn)}
+            <button type="button" class="link" onclick={() => copy(turn)}>{t("qa.copy")}</button>
+          {/if}
+          {#if !qa.live && !projectArchived()}
+            <button type="button" class="link" onclick={() => retry(turn)}>{t("qa.retry")}</button>
+          {/if}
+        </div>
+      </div>
+    {/each}
+
+    {#if qa.live && qa.live.conversation_id === qa.current}
+      {@const live = qa.live}
+      {@const numbers = citationNumbers(live.segments)}
+      <div class="qa-turn live">
+        <div class="qa-question"><SafeText value={live.question} mode="content" /></div>
+        <div class="qa-answer">
+          <div class="qa-answer-head">
+            <span class="spin"><Icon name="loader" size={14} /></span>
+            <span>{live.phase ? label("qa.phase", live.phase) : t("qa.phase.start")}</span>
+            {#if live.counts && live.counts.tool_attempts > 0}<span class="muted">{t("qa.live.tools", { count: live.counts.tool_attempts })}</span>{/if}
+          </div>
+          {#each live.segments as segment, index (index)}
+            <p class="qa-seg"><SafeText value={segment.text} mode="content" />{@render citations(null, segment.citation_ids, numbers)}</p>
+          {/each}
+          {#if live.segments.length > 0}<div class="muted small">{t("qa.live.preview")}</div>{/if}
+        </div>
+      </div>
+    {/if}
+  </div>
+
+  <div class="qa-composer">
+    {#if about}
+      <div class="qa-about">
+        <span class="muted">{t("qa.about")}</span>
+        <span class="tag"><SafeText value={about.text} /></span>
+        {#if onClearAbout}
+          <button type="button" class="icon-button" title={t("qa.about.clear")} onclick={onClearAbout}><Icon name="close" size={12} /></button>
+        {/if}
+      </div>
+    {/if}
+    {#if small}<div class="muted small">{t("qa.small.model")}</div>{/if}
+    <textarea
+      bind:this={input}
+      bind:value={draft}
+      rows={compact ? 3 : 2}
+      aria-label={t("qa.input")}
+      placeholder={t("qa.input.placeholder")}
+      disabled={projectArchived() || noModel}
+      onkeydown={onKeydown}
+    ></textarea>
+    <div class="row">
+      {#if models && models.configs.length > 1}
+        <select bind:value={config} aria-label={t("qa.model")}>
+          <option value="">{t("qa.model.default")}</option>
+          {#each models.configs as entry (entry.name)}
+            <option value={entry.name}>{entry.name}{entry.kind !== "local" ? ` · ${t("qa.egress")}` : ""}</option>
+          {/each}
+        </select>
+      {:else if chosen && chosen.kind !== "local"}
+        <span class="tag warn">{t("qa.egress")}</span>
+      {/if}
+      <span class="spacer"></span>
+      {#if qa.live}
+        <button type="button" onclick={stop}><Icon name="pause" size={14} /> {t("qa.stop")}</button>
+      {:else}
+        <button type="button" class="primary" disabled={draft.trim() === "" || qa.busy || projectArchived() || noModel} onclick={() => send()}>{t("qa.send")}</button>
+      {/if}
+    </div>
+  </div>
+</div>

@@ -23,6 +23,7 @@ import {
   type Route,
 } from "./state.svelte";
 import { pickPaths } from "./ipc";
+import { qa, qaReady, toggleQaPanel } from "./qa-state.svelte";
 
 // —— 页面 ——
 
@@ -39,6 +40,8 @@ export interface PageDef {
   route: () => Route;
   /** Ctrl+数字（第 7.7 节）。 */
   digit?: number;
+  /** 命令之外的出现条件（如问答：核心的 qa.* 或走查构建的模拟数据源）。 */
+  when?: () => boolean;
 }
 
 export const PAGES: readonly PageDef[] = [
@@ -108,6 +111,17 @@ export const PAGES: readonly PageDef[] = [
     route: () => ({ page: "analysis" }),
   },
   {
+    id: "qa",
+    layer: "project",
+    group: "analysis",
+    order: 40,
+    icon: "spark",
+    title: "nav.qa",
+    requires: [],
+    when: qaReady,
+    route: () => ({ page: "qa" }),
+  },
+  {
     id: "pending",
     layer: "project",
     group: "todo",
@@ -163,7 +177,7 @@ export const PAGES: readonly PageDef[] = [
 export const NAV_GROUPS = ["work", "analysis", "todo", "bottom"] as const;
 
 export function visiblePages(): PageDef[] {
-  return PAGES.filter((page) => availableAll(page.requires));
+  return PAGES.filter((page) => availableAll(page.requires) && (page.when?.() ?? true));
 }
 
 export function navPages(group: (typeof NAV_GROUPS)[number]): PageDef[] {
@@ -184,6 +198,8 @@ export interface ActionDef {
   requires: readonly CommandName[];
   /** 命令框里的分组。 */
   group: "go" | "do" | "view";
+  /** 命令之外的出现条件。 */
+  when?: () => boolean;
   /** 当前能不能做；不能做时 `blocked` 给出原因（如项目已归档）。 */
   blocked?: () => MessageKey | null;
   run: () => void | Promise<void>;
@@ -219,6 +235,7 @@ const pageActions: ActionDef[] = PAGES.map((page) => ({
       ? (event: KeyboardEvent) => ctrl(event) && event.key === ","
       : undefined,
   requires: page.requires,
+  ...(page.when ? { when: page.when } : {}),
   group: "go" as const,
   run: () => navigate(page.route()),
 }));
@@ -307,6 +324,17 @@ export const ACTIONS: readonly ActionDef[] = [
     run: () => openOverlay("activity"),
   },
   {
+    id: "qa.panel",
+    title: "action.qa",
+    icon: "spark",
+    shortcut: "Ctrl+J",
+    matches: (event) => ctrl(event) && !event.shiftKey && event.key.toLowerCase() === "j",
+    requires: [],
+    when: qaReady,
+    group: "view",
+    run: () => toggleQaPanel(!qa.panel),
+  },
+  {
     id: "inspector.toggle",
     title: "action.inspector",
     icon: "inspector",
@@ -345,7 +373,7 @@ export const ACTIONS: readonly ActionDef[] = [
 ];
 
 export function visibleActions(): ActionDef[] {
-  return ACTIONS.filter((action) => availableAll(action.requires));
+  return ACTIONS.filter((action) => availableAll(action.requires) && (action.when?.() ?? true));
 }
 
 /** 按快捷键找动作（只找可用的）。 */

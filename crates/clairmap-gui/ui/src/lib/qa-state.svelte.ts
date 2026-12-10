@@ -1,0 +1,355 @@
+// 问答的共享状态：问答页与问答面板（Ctrl+J）是同一份对话（gui.md 第 6.18 节）。
+// 只认当前项目：切换项目时整份丢掉，旧项目的流事件按项目 ID 丢弃（applyEvent 也会丢）。
+// 问题只在发送那一刻交给核心（`params.question`），随即清空输入；不存进任何持久的地方。
+
+import type { DocTarget, Route } from "./state.svelte";
+import { app, available, availableAll, call, cancelCall, navigate, pushNotice, setInspectorOpen, withProject } from "./state.svelte";
+import type { Outcome } from "./ipc";
+import { t } from "./i18n";
+import { applyEvent, liveTurn, mergeTurns, type LiveTurn, type QaAbout, type QaConversation, type QaTurn, type SourceLocation } from "./qa";
+import { coreSource, mockSource, QA_COMMANDS, type MockSample, type QaSource } from "./qa-source";
+import type { DocDetail, DocList } from "./commands";
+
+type Failure = { code: string; message: string; hint?: string } | null;
+
+export const qa = $state({
+  project: null as string | null,
+  conversations: [] as QaConversation[],
+  listCursor: undefined as string | undefined,
+  listLoaded: false,
+  current: null as string | null,
+  conversation: null as QaConversation | null,
+  turns: [] as QaTurn[],
+  turnsCursor: undefined as string | undefined,
+  live: null as LiveTurn | null,
+  token: null as string | null,
+  /** 发出去被拒（没开始）的题目放回输入框（“保留题目”）。 */
+  restore: null as string | null,
+  error: null as Failure,
+  busy: false,
+  /** 点开引用后核心说已失效的：轮 ID + 引用 ID。 */
+  gone: {} as Record<string, true>,
+  panel: false,
+});
+
+let mock: QaSource | null = null;
+
+/** 问答的数据来源：核心有全部 qa.* 时用核心；走查构建（--mode qa-mock）用模拟；都没有时为 null，入口不出现。 */
+export function qaSource(): QaSource | null {
+  if (availableAll(QA_COMMANDS)) {
+    return coreSource(call, withProject);
+  }
+  if (__QA_MOCK__) {
+    mock ??= mockSource({ project: () => app.currentId ?? "", sample: mockSample });
+    return mock;
+  }
+  return null;
+}
+
+export function qaReady(): boolean {
+  return app.currentId !== null && qaSource() !== null;
+}
+
+/** 走查用：从当前项目取一份已解析资料的第一块，让模拟引用能跳到真实原文。 */
+async function mockSample(): Promise<MockSample | null> {
+  if (!available("doc.list") || !available("doc.show")) {
+    return null;
+  }
+  const list = await call<DocList>("doc.list", withProject({ limit: 10 }));
+  for (const doc of list.data?.documents ?? []) {
+    const shown = await call<DocDetail>("doc.show", withProject({ document: doc.document_id, content: true, limit: 5 }));
+    const block = shown.data?.content?.blocks.find((entry) => entry.text.trim().length >= 8);
+    if (shown.data?.content && block) {
+      const text = [...block.text].slice(0, 24).join("");
+      return {
+        document_id: doc.document_id,
+        generation: shown.data.content.generation,
+        block_id: block.id,
+        block_seq: shown.data.content.blocks.indexOf(block),
+        bytes: new TextEncoder().encode(text).length,
+        text,
+      };
+    }
+  }
+  return null;
+}
+
+/** 当前项目变了：丢掉旧项目的一切（含进行中的预览）。 */
+function sync(): QaSource | null {
+  if (qa.project !== app.currentId) {
+    qa.project = app.currentId;
+    qa.conversations = [];
+    qa.listCursor = undefined;
+    qa.listLoaded = false;
+    qa.current = null;
+    qa.conversation = null;
+    qa.turns = [];
+    qa.turnsCursor = undefined;
+    qa.live = null;
+    qa.token = null;
+    qa.error = null;
+    qa.gone = {};
+  }
+  return qaSource();
+}
+
+function same(project: string | null): boolean {
+  return project !== null && project === app.currentId && project === qa.project;
+}
+
+export async function loadConversations(more = false): Promise<void> {
+  const source = sync();
+  const project = qa.project;
+  if (!source) {
+    return;
+  }
+  const outcome = await source.list(more ? qa.listCursor : undefined);
+  if (!same(project)) {
+    return;
+  }
+  if (outcome.data) {
+    qa.conversations = more ? [...qa.conversations, ...outcome.data.conversations] : outcome.data.conversations;
+    qa.listCursor = outcome.data.next_cursor;
+  }
+  qa.listLoaded = true;
+  qa.error = outcome.ok ? null : (outcome.error ?? null);
+}
+
+export async function openConversation(id: string | null): Promise<void> {
+  const source = sync();
+  const project = qa.project;
+  if (qa.current !== id) {
+    qa.turns = [];
+    qa.turnsCursor = undefined;
+    qa.conversation = null;
+    if (qa.live && qa.live.conversation_id !== id) {
+      qa.live = null;
+    }
+  }
+  qa.current = id;
+  if (!source || id === null) {
+    return;
+  }
+  const outcome = await source.show(id);
+  if (!same(project) || qa.current !== id) {
+    return;
+  }
+  if (outcome.data) {
+    qa.conversation = outcome.data.conversation;
+    qa.turns = mergeTurns([], outcome.data.turns);
+    qa.turnsCursor = outcome.data.next_cursor;
+  }
+  qa.error = outcome.ok ? null : (outcome.error ?? null);
+}
+
+/** 更早的轮（核心按最近一页给）。 */
+export async function loadEarlier(): Promise<void> {
+  const source = sync();
+  const id = qa.current;
+  if (!source || !id || !qa.turnsCursor) {
+    return;
+  }
+  const outcome = await source.show(id, qa.turnsCursor);
+  if (outcome.data && qa.current === id) {
+    qa.turns = mergeTurns(qa.turns, outcome.data.turns);
+    qa.turnsCursor = outcome.data.next_cursor;
+  }
+}
+
+export async function newConversation(): Promise<void> {
+  const source = sync();
+  if (!source) {
+    return;
+  }
+  qa.live = null;
+  await openConversation(null);
+}
+
+function titleOf(question: string): string {
+  const line = question.trim().split(/\r?\n/)[0] ?? "";
+  const chars = [...line];
+  return chars.length > 30 ? `${chars.slice(0, 30).join("")}…` : line;
+}
+
+function token(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  return `qa-${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** 提问。没有当前对话时先建一个（标题取题目第一行的前 30 个字）。返回是否已发出。 */
+export async function ask(question: string, options: { about?: QaAbout; config?: string } = {}): Promise<boolean> {
+  return send({ question, ...options });
+}
+
+/** 重新生成：用原题新建一轮（核心缺省沿用原轮的模型配置），旧轮留着对照。 */
+export async function retry(turn: QaTurn): Promise<boolean> {
+  return send({ retry_of: turn.turn_id, question: turn.question });
+}
+
+async function send(request: { question: string; retry_of?: string; about?: QaAbout; config?: string }): Promise<boolean> {
+  const source = sync();
+  const project = qa.project;
+  if (!source || !project || qa.live || qa.busy) {
+    return false;
+  }
+  qa.busy = true;
+  qa.error = null;
+  qa.restore = null;
+  let conversation = qa.current;
+  if (conversation === null) {
+    const created = await source.create(titleOf(request.question));
+    if (!same(project) || !created.data) {
+      qa.error = created.error ?? null;
+      qa.restore = request.retry_of ? null : request.question;
+      qa.busy = false;
+      return false;
+    }
+    conversation = created.data.conversation_id;
+    qa.current = conversation;
+    qa.conversation = created.data;
+    qa.conversations = [created.data, ...qa.conversations];
+  }
+  const live = liveTurn(project, conversation, request.question);
+  qa.live = live;
+  qa.token = token();
+  const params = request.retry_of
+    ? { conversation_id: conversation, retry_of: request.retry_of, ...(request.config ? { config: request.config } : {}) }
+    : {
+        conversation_id: conversation,
+        question: request.question,
+        ...(request.about ? { about: request.about } : {}),
+        ...(request.config ? { config: request.config } : {}),
+      };
+  const outcome: Outcome<QaTurn> = await source.ask(
+    params,
+    (event) => {
+      if (qa.live && same(project)) {
+        qa.live = applyEvent(qa.live, event);
+      }
+    },
+    qa.token,
+  );
+  qa.busy = false;
+  qa.token = null;
+  if (!same(project)) {
+    return true;
+  }
+  const accepted = qa.live?.turn_id ?? null;
+  qa.live = null;
+  if (outcome.data) {
+    qa.turns = mergeTurns(qa.turns, [outcome.data]);
+  } else {
+    qa.error = outcome.error ?? null;
+    // 已经开始的一轮，终态在历史里（失败、取消也会提交）；没开始就被拒的，题目放回输入框。
+    if (accepted === null && !request.retry_of) {
+      qa.restore = request.question;
+    }
+  }
+  if (qa.current === conversation) {
+    await openConversation(conversation);
+  }
+  await loadConversations();
+  return true;
+}
+
+/** 停止：有轮 ID 时经 qa.cancel 请求；还没拿到轮 ID（核心还没开始这一轮）时中断这次调用。 */
+export async function stop(): Promise<void> {
+  const source = sync();
+  const live = qa.live;
+  if (!source || !live) {
+    return;
+  }
+  if (live.turn_id) {
+    const outcome = await source.cancel(live.turn_id);
+    if (!outcome.ok) {
+      qa.error = outcome.error ?? null;
+    }
+  } else if (qa.token) {
+    await cancelCall(qa.token);
+  }
+}
+
+export async function renameConversation(id: string, title: string): Promise<void> {
+  const source = sync();
+  if (!source || title.trim() === "") {
+    return;
+  }
+  const outcome = await source.rename(id, title.trim());
+  if (outcome.data) {
+    const renamed = outcome.data;
+    qa.conversations = qa.conversations.map((entry) => (entry.conversation_id === id ? renamed : entry));
+    if (qa.current === id) {
+      qa.conversation = renamed;
+    }
+  }
+  qa.error = outcome.ok ? null : (outcome.error ?? null);
+}
+
+export async function deleteConversation(id: string): Promise<void> {
+  const source = sync();
+  if (!source) {
+    return;
+  }
+  const outcome = await source.remove(id);
+  if (outcome.error?.code === "DENIED") {
+    pushNotice(outcome.error.message, { sticky: false });
+    return;
+  }
+  if (!outcome.ok) {
+    qa.error = outcome.error ?? null;
+    return;
+  }
+  qa.conversations = qa.conversations.filter((entry) => entry.conversation_id !== id);
+  if (qa.current === id) {
+    await openConversation(null);
+  }
+}
+
+/** 引用失效的标记键。 */
+export function goneKey(turn: string, citation: string): string {
+  return `${turn}|${citation}`;
+}
+
+/** 原文定位 → 资料页的路由：块与区间按证据高亮；出处打开检视器；笔记版本带上笔记 ID。 */
+export function routeOf(location: SourceLocation, key: string): Route {
+  switch (location.type) {
+    case "block": {
+      const at: DocTarget =
+        location.range && location.range.end > location.range.start
+          ? { query: "", evidence: { mention: key, generation: location.generation, pieces: [{ block_id: location.block_id, span: location.range }] } }
+          : { query: "", generation: location.generation, ...(location.block_seq !== undefined ? { seq: location.block_seq } : {}) };
+      return { page: "docs", filters: {}, doc: location.document_id, at };
+    }
+    case "provenance":
+      return { page: "docs", filters: {}, doc: location.document_id };
+    case "note":
+      return { page: "docs", filters: {}, doc: location.document_id, note: location.note_id };
+  }
+}
+
+/** 点开引用：经 qa.cite 重新核对（授权、当前可见性、原锚点），可用就到阅读器定位，失效照实说。 */
+export async function openCitation(turn: QaTurn, citation: string): Promise<void> {
+  const source = sync();
+  if (!source) {
+    return;
+  }
+  const outcome = await source.cite(turn.turn_id, citation);
+  const found = outcome.data;
+  if (!found) {
+    qa.error = outcome.error ?? null;
+    return;
+  }
+  if (found.state === "unavailable") {
+    qa.gone = { ...qa.gone, [goneKey(turn.turn_id, citation)]: true };
+    pushNotice(t("qa.cite.gone"), { sticky: false });
+    return;
+  }
+  if (found.location.type === "provenance") {
+    setInspectorOpen(true);
+  }
+  navigate(routeOf(found.location, citation));
+}
+
+export function toggleQaPanel(open = !qa.panel): void {
+  qa.panel = open;
+}
