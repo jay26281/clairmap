@@ -2,7 +2,7 @@
   // 图标：只画内置的几何路径（lib/icons.ts），装饰性，读屏器忽略；含义由旁边的文字或按钮的 title 给出。
   import { ICONS, type IconName } from "../icons";
 
-  let { name, size = 18 }: { name: IconName; size?: number } = $props();
+  let { name, size = 16 }: { name: IconName; size?: number } = $props();
 </script>
 
 <svg
