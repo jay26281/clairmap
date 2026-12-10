@@ -36,6 +36,8 @@ use super::error::IngestError;
 use super::store::{self, BatchRow, Counts, DocumentRow, ItemRow, ProvenanceRow};
 use super::{DEFAULT_MAX_ITEMS, MAX_ITEMS_CAP};
 use crate::infra::db::{LiveTargets, Query, SqlError, rfc3339_utc_ms};
+use crate::infra::ids::HmacIds;
+use crate::modules::note;
 use crate::modules::project::ProjectSession;
 
 /// `batch list` 缺省列出的批次数。
@@ -642,7 +644,7 @@ pub(super) fn document_totals(
     })?)
 }
 
-/// `doc show`：摘要、加密对象信息与首次出处。
+/// `doc show`：摘要、加密对象信息、首次出处与可见笔记版本。
 pub(super) fn document_detail(
     session: &ProjectSession,
     params: &DocShowParams,
@@ -666,6 +668,8 @@ pub(super) fn document_detail(
         // 提示（等待口令、已暂缓）由命令层经 `modules::parse::document_hints` 填（它读任务表，不读 `prs_` 以外的表）。
         let location = super::children::document_location(view, &row.document_id)
             .map_err(children_sql_error)?;
+        let ids = HmacIds::new(session.keys.id_key());
+        let notes = note::document_notes(view, &ids, &row.document_id)?;
         let hints = None;
         Ok(Ok(DocumentDetail {
             document,
@@ -679,6 +683,7 @@ pub(super) fn document_detail(
             hints,
             // 抽取一节由命令层经 `modules::extract::document_extraction` 填（s8-a4）。
             extraction: None,
+            notes: (!notes.is_empty()).then_some(notes),
         }))
     })?
 }
