@@ -51,6 +51,7 @@ mod dict;
 mod graph_read;
 mod hit;
 mod projection;
+mod relaxed;
 mod ruleset;
 mod run;
 mod source;
@@ -97,6 +98,10 @@ pub(crate) use self::status::{
 
 pub(crate) use self::column::{ColumnHint, column_value_fits, soft_type as column_soft_type};
 pub(crate) use self::hit::{rule_hit_counts, rule_hit_samples};
+pub(crate) use self::relaxed::{
+    RELAXED_LIMIT, RelaxGrouping, RelaxSnapshot, RelaxVerdict, apply as apply_relaxed_judgements,
+    false_history as relaxed_false_history, list as list_relaxed, samples as relaxed_samples,
+};
 pub(crate) use self::source::{
     ColumnSource, ModelPartition, SourceMention, SourceReplacement, allows_model_mention,
     replace_source_mentions, revoke_model_column,
@@ -111,6 +116,7 @@ const PROJECT_TABLES: &[TableSpec] = &[
     TableSpec::table("ext_doc_state", TableClass::L),
     TableSpec::table("ext_ruleset", TableClass::L),
     TableSpec::table("ext_project_dict", TableClass::S),
+    TableSpec::table("ext_relaxed_candidate", TableClass::D),
 ];
 
 /// 本模块在全局库里的表与类别（见 `migrations/0001_ext_global.sql` 的头注释）。
@@ -124,11 +130,18 @@ const GLOBAL_TABLES: &[TableSpec] = &[
 pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
     module: "ext",
     tables: PROJECT_TABLES,
-    steps: &[Migration {
-        version: 1,
-        name: "mentions",
-        sql: include_str!("migrations/0001_ext.sql"),
-    }],
+    steps: &[
+        Migration {
+            version: 1,
+            name: "mentions",
+            sql: include_str!("migrations/0001_ext.sql"),
+        },
+        Migration {
+            version: 2,
+            name: "relaxed",
+            sql: include_str!("migrations/0002_relaxed.sql"),
+        },
+    ],
 };
 
 /// 全局库里的抽取模块迁移（模块键 `ext`）。
@@ -153,7 +166,12 @@ mod tests {
             ("项目库", &PROJECT_MIGRATIONS, PROJECT_TABLES),
             ("全局库", &GLOBAL_MIGRATIONS, GLOBAL_TABLES),
         ] {
-            let sql = migrations.steps[0].sql;
+            let sql = migrations
+                .steps
+                .iter()
+                .map(|step| step.sql)
+                .collect::<Vec<_>>()
+                .join("\n");
             let created: Vec<&str> = sql
                 .lines()
                 .filter_map(|line| line.trim().strip_prefix("CREATE TABLE "))

@@ -19,7 +19,11 @@ use clairmap_contracts::extract_cmd::{
     ExtractUnavailable,
 };
 use clairmap_contracts::ontology::CANON_VERSION;
+use clairmap_contracts::rulepack::RelaxLevel;
 use serde_json::Value;
+
+#[path = "extract_relaxed.rs"]
+mod relaxed_read;
 
 use super::ingest::{read_session, write_session};
 use super::project::command_error as project_command_error;
@@ -31,8 +35,10 @@ use crate::Engine;
 use crate::config;
 use crate::infra::db::DbError;
 use crate::modules::extract::{
-    self, ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, RulesetOptions,
+    self, ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, RelaxGrouping,
+    RulesetOptions,
 };
+use crate::modules::llm::{RELAXATION_ADMITTED, run::Models};
 use crate::modules::project::{self, ProjectSession};
 use crate::runtime::Runtime;
 
@@ -120,6 +126,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .effect(Effect::ReadOnly)
         .scope(Scope::Project)
         .needs_state(),
+        relaxed_read::spec(),
     ]
 }
 
@@ -218,11 +225,21 @@ fn extract_status(
 
 /// 装配参数只由命令层决定；`extract` 不读取 `llm` 配置或发起网络请求。
 fn ruleset_options(runtime: &Runtime) -> Result<RulesetOptions, CommandError> {
-    let models = crate::modules::llm::run::Models::load(&runtime.global)?;
+    let models = Models::load(&runtime.global)?;
+    let policy = admitted_relaxation(RELAXATION_ADMITTED, || models.relaxation_level());
     Ok(RulesetOptions {
         model_dictionary: models.has_project_model(),
-        ..Default::default()
+        // 判断方式随所选配置走；抽取与过期比较只使用级别，不读取模型配置。
+        relax_level: policy.map_or(RelaxLevel::L0, |(level, _)| level),
     })
+}
+
+/// D122 的内部准入。识别到合适的档位不等于已经通过放宽评测；它不是命令参数或用户设置。
+fn admitted_relaxation(
+    admitted: bool,
+    select: impl FnOnce() -> Option<(RelaxLevel, RelaxGrouping)>,
+) -> Option<(RelaxLevel, RelaxGrouping)> {
+    if admitted { select() } else { None }
 }
 
 /// 抽取没有开始的理由（`MetaNewer`）：一份只有指纹与版本的占位结果数据（`unavailable` 非空）。
@@ -347,4 +364,63 @@ pub(super) fn extract_next_steps(data: &Value) -> Vec<String> {
         steps.push("clairmap extract status  # 查看抽取队列与按类型的提及数".to_string());
     }
     steps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn llm_006_extract_admission_is_closed_by_default() {
+        assert_eq!(
+            admitted_relaxation(RELAXATION_ADMITTED, || Some((
+                RelaxLevel::L2,
+                RelaxGrouping::Individual
+            ))),
+            None,
+        );
+        assert_eq!(
+            admitted_relaxation(false, || panic!("没有准入时不应选择放宽配置")),
+            None,
+        );
+    }
+
+    #[test]
+    fn llm_006_extract_ruleset_does_not_relax_with_a_configured_model() {
+        use clairmap_contracts::audit::Via;
+
+        let project = crate::modules::ingest::test_support::TestProject::new();
+        let runtime = &project.runtime;
+        let default = ruleset_options(runtime).expect("没有模型的装配参数");
+        assert_eq!(default.relax_level, RelaxLevel::L0);
+        assert!(!default.model_dictionary);
+        let params = serde_json::from_value(serde_json::json!({
+            "name": "local-judge", "protocol": "openai", "base_url": "http://127.0.0.1:1/v1",
+            "model": "fixture", "kind": "local", "tier": "2C",
+        }))
+        .expect("构造模型配置");
+        crate::modules::llm::config::add(&runtime.global, Via::Cli, &params, None)
+            .expect("保存离线测试配置");
+        let models = Models::load(&runtime.global).expect("模型配置");
+        assert_eq!(
+            models.relaxation_level(),
+            Some((RelaxLevel::L2, RelaxGrouping::Individual))
+        );
+        let options = ruleset_options(runtime).expect("有模型的装配参数");
+        assert_eq!(options.relax_level, RelaxLevel::L0);
+        assert!(options.model_dictionary, "放宽准入不关闭已有的词表配置");
+    }
+
+    #[test]
+    fn llm_006_extract_admission_preserves_selected_level_and_grouping() {
+        assert_eq!(admitted_relaxation(true, || None), None);
+        for policy in [
+            (RelaxLevel::L1, RelaxGrouping::Grouped),
+            (RelaxLevel::L1, RelaxGrouping::SecretsIndividual),
+            (RelaxLevel::L2, RelaxGrouping::SecretsIndividual),
+            (RelaxLevel::L2, RelaxGrouping::Individual),
+        ] {
+            assert_eq!(admitted_relaxation(true, || Some(policy)), Some(policy));
+        }
+    }
 }
