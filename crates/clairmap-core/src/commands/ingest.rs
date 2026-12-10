@@ -803,11 +803,7 @@ pub(super) fn ingest_error(error: IngestError) -> CommandError {
             "检查给出的路径或 ID 是否正确；clairmap batch list 列出批次，clairmap doc list 列出文档"
                 .to_string(),
         ),
-        IngestError::Conflict { .. } => (
-            ErrorCode::Conflict,
-            "同一批次正在另一个进程里运行：等它结束后重跑同一条命令（即续导），或加 --fresh 另起一个新批次"
-                .to_string(),
-        ),
+        IngestError::Conflict { .. } => return CommandError::new(ErrorCode::Conflict, message),
         IngestError::Ambiguous { ids, total } => (
             ErrorCode::Conflict,
             // 候选只列了前几个：告诉用户还有多少没有列出，再多给几个字符就能缩小范围。

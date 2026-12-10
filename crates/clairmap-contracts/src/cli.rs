@@ -6,6 +6,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::entity::ProjectionStatus;
+
 /// 输出信封格式版本。
 pub const ENVELOPE_VERSION: u32 = 1;
 
@@ -20,6 +22,9 @@ pub struct Envelope {
     /// 错误信息。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorInfo>,
+    /// 图谱详情或邻域仍待确认时的覆盖状态，`ok` 为真且无 `data`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection: Option<ProjectionStatus>,
     /// 警告。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
@@ -35,6 +40,7 @@ impl Envelope {
             ok: true,
             data: Some(data),
             error: None,
+            projection: None,
             warnings: Vec::new(),
             advice: Vec::new(),
         }
@@ -46,6 +52,7 @@ impl Envelope {
             ok: false,
             data: None,
             error: Some(error),
+            projection: None,
             warnings: Vec::new(),
             advice: Vec::new(),
         }
@@ -58,6 +65,19 @@ impl Envelope {
             ok: false,
             data: Some(data),
             error: Some(error),
+            projection: None,
+            warnings: Vec::new(),
+            advice: Vec::new(),
+        }
+    }
+
+    /// 成功返回尚待确认的图谱覆盖状态。
+    pub fn pending_projection(projection: ProjectionStatus) -> Self {
+        Self {
+            ok: true,
+            data: None,
+            error: None,
+            projection: Some(projection),
             warnings: Vec::new(),
             advice: Vec::new(),
         }

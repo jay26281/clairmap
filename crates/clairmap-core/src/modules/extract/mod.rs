@@ -82,8 +82,8 @@ pub(crate) use self::dict::{
     revoke_model_dictionary,
 };
 pub(crate) use self::graph_read::{
-    EvidenceLocation, GraphMention, complete_graph_input, evidence_location, graph_input,
-    graph_mention, graph_mention_budget_exceeded, graph_mentions, has_mentions,
+    EvidenceLocation, GraphMention, complete_graph_input, evidence_at_block, evidence_location,
+    graph_input, graph_mention, graph_mention_budget_exceeded, graph_mentions, has_mentions,
 };
 
 #[allow(unused_imports, reason = "9b 消费派生结果；不提前注册图谱命令")]

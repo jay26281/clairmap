@@ -248,22 +248,51 @@ fn grf_005_grf_001_graph_counts_follow_note_history_and_deletion() {
     assert_active_counts(3, 2);
     let before = ok(&engine, "entity.show", json!({"id":root}));
     assert_eq!(before["entity"]["degree"], 2);
+    engine.take_advice();
 
-    ok(
-        &engine,
-        "note.edit",
-        json!({"note":note,"base_version":version,"text":"改后的笔记","no_parse":true}),
-    );
+    crate::modules::graph::with_test_run_budget(std::time::Duration::ZERO, || {
+        command_ok(
+            &engine,
+            "note.edit",
+            json!({"note":note,"base_version":version,"text":"改后的笔记","no_parse":true}),
+        );
+    });
+    let advice = engine.take_advice();
+    assert_eq!(advice.len(), 1);
+    assert_eq!(advice[0].code, "graph.republish_stale");
+    assert_eq!(advice[0].params["project"], p.project_id);
     // 旧版退出活动邻域的时点是编辑事务提交，早于后续图谱维护。
     let historical = ok(&engine, "entity.show", json!({"id":old_service}));
     assert_eq!(historical["entity"]["retired"], true);
     assert_eq!(historical["entity"]["degree"], 0);
     assert_eq!(historical["evidence"][0]["unavailable"], true);
-    assert!(
-        engine
-            .run_command("graph.neighbors", json!({"entity":[old_service]}))
-            .is_err_and(|e| matches!(e.code, ErrorCode::Conflict | ErrorCode::NotFound))
+    assert_eq!(historical["projection"]["state"], "pending");
+
+    let pending = crate::commands::with_test_read_budget(None, || {
+        engine.run_command("graph.neighbors", json!({"entity":[old_service]}))
+    })
+    .unwrap();
+    assert!(pending.error.is_none() && pending.data.is_null());
+    assert_eq!(pending.projection.unwrap().state, ProjectionState::Pending);
+    let advice = engine.take_advice();
+    assert_eq!(advice.len(), 1);
+    assert_eq!(advice[0].code, "graph.republish_stale");
+    assert_eq!(advice[0].params["project"], p.project_id);
+
+    let active_detail = ok(&engine, "entity.show", json!({"id":active_service}));
+    assert_eq!(active_detail["projection"]["state"], "pending");
+    assert_eq!(active_detail["entity"]["degree"], 0);
+    let active_neighbors = ok(
+        &engine,
+        "graph.neighbors",
+        json!({"entity":[active_service]}),
     );
+    assert_eq!(active_neighbors["projection"]["state"], "pending");
+    assert_eq!(active_neighbors["nodes"][0]["id"], *active_service);
+    assert_eq!(active_neighbors["nodes"][0]["degree"], 0);
+    assert_eq!(active_neighbors["edges"], json!([]));
+    let summary = ok(&engine, "graph.summary", json!({}));
+    assert_eq!(summary["projection"]["state"], "pending");
 
     ok(&engine, "extract.run", json!({}));
     assert_active_counts(2, 1);
@@ -285,14 +314,13 @@ fn grf_005_grf_001_graph_counts_follow_note_history_and_deletion() {
         ("relation.show", json!({"id":old_edge})),
         ("graph.neighbors", json!({"entity":[old_service]})),
     ] {
+        let result =
+            crate::commands::with_test_read_budget(None, || engine.run_command(command, params));
         assert!(
-            engine
-                .run_command(command, params)
-                .is_err_and(|e| matches!(e.code, ErrorCode::Conflict | ErrorCode::NotFound)),
+            result.is_err_and(|e| e.code == ErrorCode::NotFound),
             "{command}"
         );
     }
-    ok(&engine, "extract.run", json!({}));
     assert_active_counts(2, 1);
     let after = ok(&engine, "graph.neighbors", json!({"entity":[root]}));
     assert_eq!(after, neighbors);
