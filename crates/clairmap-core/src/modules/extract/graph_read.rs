@@ -260,9 +260,9 @@ pub(crate) fn graph_mention(view: &Query<'_>, id: &str) -> Result<Option<GraphMe
     )
 }
 
-/// 图谱的新鲜度栅栏只取装配输入的登记元数据，不取规则和词典原文。
+/// 核对抽取、图谱的规则指纹时使用登记元数据。
 /// 摘要覆盖已登记内容；修订还区分被替换、停用再启用以及恢复旧快照的情形。
-pub(crate) fn graph_rule_inputs(
+pub(super) fn rule_inputs(
     view: &Query<'_>,
     project: bool,
 ) -> Result<Vec<(String, String, i64, String)>, SqlError> {

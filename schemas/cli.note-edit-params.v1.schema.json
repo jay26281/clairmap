@@ -1,0 +1,42 @@
+{
+  "$id": "urn:clairmap:schema:cli.note-edit-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "以指定的当前版本为基线编辑笔记。",
+  "properties": {
+    "base_version": {
+      "type": "string"
+    },
+    "from_clipboard": {
+      "default": false,
+      "type": "boolean"
+    },
+    "no_parse": {
+      "default": false,
+      "type": "boolean"
+    },
+    "note": {
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "text": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "note",
+    "base_version"
+  ],
+  "title": "NoteEditParams",
+  "type": "object"
+}

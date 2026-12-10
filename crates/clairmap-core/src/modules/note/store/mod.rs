@@ -119,7 +119,7 @@ pub(super) fn version_page(
     )
 }
 
-/// 内容（文档）已经是哪条笔记的某个版本：取最早的一条笔记（`(created_hlc, created_by, note_id)` 最小）。
+/// 内容（文档）已经是哪条笔记的当前版本：取最早的一条笔记。
 /// 内容只作为文件导入过时没有笔记，返回 `None`。
 pub(crate) fn note_of_document(
     view: &Query<'_>,
@@ -128,6 +128,8 @@ pub(crate) fn note_of_document(
     view.query_opt(
         "SELECT v.note_id FROM nte_note_version v JOIN nte_note n ON n.note_id = v.note_id \
          WHERE v.document_id = ?1 AND v.deleted = 0 AND n.deleted = 0 \
+         AND v.version_id=(SELECT c.version_id FROM nte_note_version c WHERE c.note_id=v.note_id AND c.deleted=0 \
+                          ORDER BY c.created_hlc DESC,c.created_by DESC,c.version_id DESC LIMIT 1) \
          ORDER BY v.created_hlc, v.created_by, v.note_id, v.version_id LIMIT 1",
         &[Param::from(document_id)],
         |row| row.get_text(0),
@@ -136,7 +138,7 @@ pub(crate) fn note_of_document(
 
 /// 一条笔记的版本，按（登记时间，版本 ID）升序：最后一个是当前版本。每项是（版本 ID，文档 ID，出处 ID）。
 // 只有测试使用；笔记的编辑与版本（NTE-003、NTE-004，切片 10）接入时使用
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn versions_of(
     view: &Query<'_>,
     note_id: &str,
@@ -220,4 +222,27 @@ pub(super) fn location_version(
             ))
         },
     )
+}
+
+pub(super) fn retained_version_ids(
+    view: &Query<'_>,
+    document: &str,
+    except: Option<&str>,
+    limit: u32,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT v.version_id FROM nte_note_version v JOIN nte_note n ON n.note_id=v.note_id \
+         WHERE v.document_id=?1 AND v.deleted=0 AND n.deleted=0 AND (?2 IS NULL OR v.note_id<>?2) \
+         ORDER BY v.version_id LIMIT ?3",
+        &[document.into(), except.into(), limit.into()],
+        |row| row.get_text(0),
+    )
+}
+
+pub(super) fn retire_note(tx: &mut Tx<'_>, note: &str) -> Result<(), SqlError> {
+    let client = tx.client_id().to_owned();
+    let params = [note.into(), tx.hlc_packed().into(), client.as_str().into()];
+    tx.execute("UPDATE nte_note SET deleted=1, updated_hlc=?2,updated_by=?3 WHERE note_id=?1 AND deleted=0", &params)?;
+    tx.execute("UPDATE nte_note_version SET deleted=1, updated_hlc=?2,updated_by=?3 WHERE note_id=?1 AND deleted=0", &params)?;
+    Ok(())
 }

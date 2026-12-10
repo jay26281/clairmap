@@ -520,7 +520,8 @@ pub(crate) fn record_content(
     if new_document {
         jobs::enqueue_once(tx, JobKind::Parse, &prepared.document_id, 0)?;
     }
-    let writes_provenance = new_document || ctx.on_duplicate == DuplicatePolicy::Append;
+    let inactive = !super::search_document(&tx.query_view(), &prepared.document_id)?;
+    let writes_provenance = new_document || inactive || ctx.on_duplicate == DuplicatePolicy::Append;
 
     match ctx.kind {
         ProvenanceKind::File {
@@ -529,7 +530,7 @@ pub(crate) fn record_content(
             origin,
         } => {
             let provenance_id = if writes_provenance {
-                store::insert_provenance(
+                let inserted = store::insert_provenance(
                     tx,
                     &NewProvenance {
                         provenance_id: origin.provenance_id,
@@ -553,7 +554,14 @@ pub(crate) fn record_content(
                         zone_raw: origin.zone_raw,
                     },
                 )?;
-                Some(origin.provenance_id.to_string())
+                (inserted
+                    || super::search_provenance(
+                        &tx.query_view(),
+                        &prepared.document_id,
+                        origin.provenance_id,
+                    )?
+                    .is_some())
+                .then(|| origin.provenance_id.to_string())
             } else {
                 None
             };

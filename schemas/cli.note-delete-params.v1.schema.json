@@ -1,0 +1,35 @@
+{
+  "$id": "urn:clairmap:schema:cli.note-delete-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "注销一条笔记的全部版本。",
+  "properties": {
+    "if_plan": {
+      "default": null,
+      "description": "核心确认时冻结的计划戳。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "note": {
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "yes": {
+      "default": false,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "note"
+  ],
+  "title": "NoteDeleteParams",
+  "type": "object"
+}

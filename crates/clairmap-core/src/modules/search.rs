@@ -53,6 +53,10 @@ pub(crate) enum Channel {
     Ir,
 }
 
+impl Channel {
+    pub(crate) const ALL: [Self; 3] = [Self::Metadata, Self::Note, Self::Ir];
+}
+
 /// 权威资料的提交与索引唤醒共享同一事务。
 pub(crate) fn invalidate(
     tx: &mut crate::infra::db::Tx<'_>,

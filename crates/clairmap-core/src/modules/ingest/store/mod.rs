@@ -22,8 +22,8 @@ pub(super) use self::batches::{
 pub(super) use self::documents::{
     CheckRow, DocOrder, DocQuery, DocumentRow, NewDocument, ObjectRow, count_documents_with_prefix,
     count_query_documents, current_documents_with_prefix, document_totals, documents_after,
-    find_document, find_object, insert_document, query_document_ids, query_documents,
-    upsert_object,
+    find_document, find_document_including_deleted, find_object, insert_document,
+    query_document_ids, query_documents, upsert_object,
 };
 #[cfg(test)]
 pub(super) use self::documents::{count_documents, list_documents};
@@ -60,3 +60,5 @@ pub(super) fn opt_u64(value: Option<u64>) -> Param<'static> {
 pub(super) fn opt_blob(value: Option<&[u8]>) -> Param<'_> {
     value.map_or(Param::Absent, Param::Blob)
 }
+
+pub(super) mod lifecycle;

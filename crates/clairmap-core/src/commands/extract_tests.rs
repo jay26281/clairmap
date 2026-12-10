@@ -28,7 +28,7 @@ use crate::infra::sandbox::AttemptOutcome;
 use crate::infra::sandbox::validate::{AcceptedBlock, AcceptedHead, block_id, locator_jcs};
 use crate::infra::sandbox::{StagedBlocks, StagedIr};
 use crate::modules::extract::{self, ExtractRequest, ExtractScope, MENTION_MASK, run_extract};
-use crate::modules::ingest::test_support::write_tx;
+use crate::modules::ingest::test_support::{seed_document, write_tx};
 use crate::modules::parse;
 use crate::modules::project::ProjectSession;
 use crate::runtime::test_support::Env;
@@ -235,6 +235,7 @@ fn commit_ir(session: &ProjectSession, document_id: &str, generation: u32, texts
         external_refs: Vec::new(),
     };
     write_tx(session, |tx| {
+        seed_document(tx, document_id)?;
         jobs::enqueue_once(tx, JobKind::Parse, document_id, generation)?;
         let claimed =
             jobs::claim_next_excluding(tx, PARSE_OP, &[JobKind::Parse], &BTreeSet::new(), &[])?
@@ -371,6 +372,7 @@ fn insert_mentions(fixture: &Fixture) {
         .write(
             crate::infra::db::OpSpec::new(AuditAction::Extract, Via::Cli),
             |tx| -> Result<(), crate::infra::db::SqlError> {
+                seed_document(tx, DOC_A)?;
                 extract::probe_mentions(
                     tx,
                     DOC_A,

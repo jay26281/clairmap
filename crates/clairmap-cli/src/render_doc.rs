@@ -17,6 +17,7 @@ use std::fmt::Write;
 
 use clairmap_contracts::entity::ProjectionState;
 use clairmap_contracts::extract_cmd::DocExtraction;
+use clairmap_contracts::ingest::{DeleteResult, DocGcResult};
 use clairmap_contracts::ir::{BlockKind, HiddenReason, OcrState, TextOrigin};
 use clairmap_contracts::location::{DocLocate, LocateState, LocateWindow, SourceLocation};
 use clairmap_contracts::parse_cmd::codes;
@@ -29,7 +30,30 @@ use clairmap_core::text::{safe_display, safe_display_content};
 
 /// `doc` 组的渲染表：切片 1–8 的命令登记在 `render.rs` 的旧表里（部分渲染函数在本文件），
 /// 此后新增的命令登记在这里。
-pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[("doc.locate", render_locate)];
+pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
+    ("doc.locate", render_locate),
+    ("doc.delete", |data| {
+        let result: DeleteResult = serde_json::from_value(data.clone()).ok()?;
+        Some(render_deletion(result))
+    }),
+    ("doc.gc", |data| {
+        let result: DocGcResult = serde_json::from_value(data.clone()).ok()?;
+        let more = if result.more { "，还有候选" } else { "" };
+        Some(format!(
+            "核查 {} 项，可回收 {} 项{more}。
+",
+            result.scanned, result.reclaimable
+        ))
+    }),
+];
+
+pub(super) fn render_deletion(result: DeleteResult) -> String {
+    let id = result.note_id.or(result.document_id).unwrap_or_default();
+    format!("已处理 {}：注销 {} 个出处、{} 个笔记版本，删除 {} 份资料，保留 {} 份（含 {} 份有笔记引用），登记 {} 个回收待办。
+",
+        safe_display(&id), result.provenances, result.versions, result.deleted, result.retained,
+        result.retained_for_note, result.gc_pending)
+}
 
 /// 表格一个单元格最多的显示列数；超过的截断，末尾标 `…`。
 const CELL_MAX_WIDTH: usize = 40;

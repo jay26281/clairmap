@@ -228,6 +228,9 @@ pub(crate) fn mention_detail(
     let Some(row) = store::mention_by_id(view, id)? else {
         return Ok(None);
     };
+    if !crate::modules::ingest::search_document(view, &row.document_id)? {
+        return Ok(None);
+    }
     let entity_type = entity_type_of(&row)?;
     let parts: Vec<MentionPart> = match row.parts.as_deref() {
         Some(text) => serde_json::from_str(text).map_err(|_| SqlError::row_shape(5))?,
@@ -300,6 +303,9 @@ pub(crate) fn mention_show_output(
     let Some(row) = store::mention_by_id(view, id)? else {
         return Ok(None);
     };
+    if !crate::modules::ingest::search_document(view, &row.document_id)? {
+        return Ok(None);
+    }
     let mut project = MentionProjection::new(view);
     let mention = project.project(&row)?;
     let evidence = std::iter::once(row.block_id.clone())

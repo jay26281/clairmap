@@ -1,0 +1,35 @@
+{
+  "$id": "urn:clairmap:schema:cli.doc-delete-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "注销文档的文件出处及失去活父链的下级出处。",
+  "properties": {
+    "document": {
+      "type": "string"
+    },
+    "if_plan": {
+      "default": null,
+      "description": "核心确认时冻结的计划戳。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "yes": {
+      "default": false,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "document"
+  ],
+  "title": "DocDeleteParams",
+  "type": "object"
+}

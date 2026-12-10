@@ -86,19 +86,7 @@ pub(crate) fn visibility_fixture(
     document: &str,
     visibility: DocumentVisibility,
 ) -> Result<(), SqlError> {
-    let text = match visibility {
-        DocumentVisibility::Current => "current",
-        DocumentVisibility::History => "history",
-        DocumentVisibility::Deleted => "deleted",
-    };
-    let client = tx.client_id().to_owned();
-    let hlc = tx.hlc_packed();
-    tx.execute(
-        "INSERT INTO ing_doc_lifecycle(document_id,visibility,epoch_hlc,epoch_by) VALUES(?1,?2,?3,?4) \
-         ON CONFLICT(document_id) DO UPDATE SET visibility=excluded.visibility,epoch_hlc=excluded.epoch_hlc,epoch_by=excluded.epoch_by",
-        &[document.into(), text.into(), hlc.into(), (&client).into()],
-    )?;
-    Ok(())
+    super::store::lifecycle::set_visibility(tx, document, visibility)
 }
 
 #[cfg(test)]
@@ -110,16 +98,6 @@ mod tests {
     };
     use clairmap_contracts::cli::ErrorCode;
     use serde_json::json;
-
-    #[test]
-    fn log_003_unconnected_lifecycle_mutations_are_not_registered() {
-        for name in ["note.edit", "note.delete", "doc.delete", "doc.gc"] {
-            assert!(
-                crate::commands::find(name).is_none(),
-                "未接齐事务保护时不得登记 {name}"
-            );
-        }
-    }
 
     #[test]
     fn nte_003_history_fails_live_reads_but_retains_object_and_epoch_is_reissued() {

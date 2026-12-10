@@ -772,11 +772,11 @@ fn arc_007_project_commands_are_registered_with_scope_effect_and_confirmation() 
         find("project.create").expect("已登记").audit,
         [AuditAction::ProjectCreate]
     );
-    // 只有删除是破坏性的。
+    // 项目命令组中只有删除是破坏性的。
     assert_eq!(
         registry()
             .iter()
-            .filter(|spec| spec.effect == Effect::Destructive)
+            .filter(|spec| spec.effect == Effect::Destructive && spec.name.starts_with("project."))
             .map(|spec| spec.name)
             .collect::<Vec<_>>(),
         ["project.delete"]

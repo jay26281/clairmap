@@ -322,6 +322,18 @@ pub(crate) fn insert_result(tx: &mut Tx<'_>, result: &NewResult<'_>) -> Result<(
     Ok(())
 }
 
+pub(super) fn retire_document(tx: &mut Tx<'_>, document: &str) -> Result<(), SqlError> {
+    let params = [Param::from(document)];
+    tx.execute("DELETE FROM prs_external_ref WHERE document_id=?1", &params)?;
+    tx.execute("DELETE FROM prs_block WHERE document_id=?1", &params)?;
+    tx.execute("DELETE FROM prs_ocr_cache WHERE document_id=?1", &params)?;
+    tx.execute(
+        "UPDATE prs_result SET state='superseded' WHERE document_id=?1",
+        &params,
+    )?;
+    Ok(())
+}
+
 /// 把一代的结果改成 `superseded`（新一代已成功提交，同一事务里随后 [`delete_generation`] 删它的块）。
 /// 返回改到的行数：不是 1 说明没有这一代（新一代是第一代，或旧一代本来就不存在）。
 pub(crate) fn mark_superseded(

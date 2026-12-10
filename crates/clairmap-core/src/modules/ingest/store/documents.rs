@@ -120,6 +120,14 @@ pub(crate) fn find_document(
     view.query_opt(&sql, &[Param::from(document_id)], document_from_row)
 }
 
+pub(crate) fn find_document_including_deleted(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<Option<DocumentRow>, SqlError> {
+    let sql = format!("SELECT {DOCUMENT_COLUMNS} FROM ing_document WHERE document_id = ?1");
+    view.query_opt(&sql, &[Param::from(document_id)], document_from_row)
+}
+
 /// 按对象 ID 找本机对象事实。
 pub(crate) fn find_object(
     view: &Query<'_>,

@@ -117,6 +117,10 @@ impl std::fmt::Debug for ChildSpec<'_> {
 /// 一个子文件登记之后的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChildRecorded {
+    /// 在本次回传中的位置；被抑制的成员没有登记结果。
+    pub(crate) input_index: usize,
+    /// 新排了解析任务，包括重新获得活出处的资料。
+    pub(crate) enqueued: bool,
     /// 子文件对应的文档 ID（新建的或已有的）。
     pub(crate) document_id: String,
     /// 成员出处的 ID（确定的；见 [`member_provenance_id`]）。
@@ -279,7 +283,7 @@ pub(crate) fn record_children(
     // 同名序号：同一个容器里（关系，名称的无损字节）相同的第几个成员，按本次调用里出现的先后。
     let mut same_name: HashMap<(&'static str, Vec<u8>), u32> =
         HashMap::with_capacity(children.len());
-    for child in children {
+    for (input_index, child) in children.into_iter().enumerate() {
         let ChildInput {
             staged,
             sha256,
@@ -287,12 +291,46 @@ pub(crate) fn record_children(
             spec,
         } = child;
 
+        let object_id = ids.object_id(&sha256);
+        let document_id = document_id_of(&object_id);
+        // 同一稳定边被显式撤下时，重新展开不得发布这份内容。
+        let relation = relation_text(spec.relation);
+        let name_bytes: &[u8] = spec.name_raw.unwrap_or(spec.name.as_bytes());
+        let ordinal = same_name
+            .entry((relation, name_bytes.to_vec()))
+            .or_insert(0);
+        let provenance_id =
+            member_provenance_id(ids, &parent.subject_id, relation, name_bytes, *ordinal)?;
+        *ordinal = ordinal.saturating_add(1);
+        let provenance_id = if store::lifecycle::origin_document(&tx.query_view(), &provenance_id)?
+            .is_some_and(|previous| previous != document_id)
+        {
+            // 同一位置被重新识别为不同内容，保留原出处的身份与墓碑。
+            let digest = ids.labelled(
+                "member-content",
+                &[provenance_id.as_bytes(), document_id.as_bytes()],
+            )?;
+            format!(
+                "prv_{}",
+                &hex_lower(&digest)[..super::content::ID_HEX_CHARS]
+            )
+        } else {
+            provenance_id
+        };
+        if store::lifecycle::member_suppressed(
+            &tx.query_view(),
+            &parent.subject_id,
+            relation,
+            &provenance_id,
+            &document_id,
+        )? {
+            continue;
+        }
+
         // 1. 发布对象（已有同 ID 的对象就沿用，暂存文件丢弃）。
         let stored = staged.publish(Mode::Normal)?;
 
         // 2. 登记文档（判重以数据库的 `ON CONFLICT` 为最终裁决）。
-        let object_id = ids.object_id(&sha256);
-        let document_id = document_id_of(&object_id);
         let object_hex = hex_lower(&object_id.0);
         let new_document = store::insert_document(
             tx,
@@ -306,11 +344,10 @@ pub(crate) fn record_children(
         // 库里已有文档行而盘上没有对象（`existed` 为假）：这次发布补上了缺失的对象。
         let repaired = !new_document && !stored.existed;
         if !new_document {
-            let known = store::find_document(&tx.query_view(), &document_id)?.ok_or(
-                IngestError::Integrity {
+            let known = store::find_document_including_deleted(&tx.query_view(), &document_id)?
+                .ok_or(IngestError::Integrity {
                     reason: "文档记录在同一个事务里不见了",
-                },
-            )?;
+                })?;
             if known.size != size {
                 return Err(IngestError::Integrity {
                     reason: "文档记录的大小与内容不符",
@@ -331,18 +368,9 @@ pub(crate) fn record_children(
             jobs::enqueue_child(tx, parent, &document_id, 0)?;
         }
 
-        // 3. 写成员出处。
-        let relation = relation_text(spec.relation);
-        let name_bytes: &[u8] = spec.name_raw.unwrap_or(spec.name.as_bytes());
-        let ordinal = same_name
-            .entry((relation, name_bytes.to_vec()))
-            .or_insert(0);
-        let provenance_id =
-            member_provenance_id(ids, &parent.subject_id, relation, name_bytes, *ordinal)?;
-        *ordinal = ordinal.saturating_add(1);
         let batch_ordinal = batch.next_ordinal();
         let batch_id = expand_batch_id(tx, ids, batch)?;
-        store::insert_provenance(
+        let inserted = store::insert_provenance(
             tx,
             &NewProvenance {
                 provenance_id: &provenance_id,
@@ -366,8 +394,22 @@ pub(crate) fn record_children(
                 zone_raw: None,
             },
         )?;
+        let mut enqueued = new_document;
+        if inserted
+            && !new_document
+            && let Some(task) = jobs::latest_task(&tx.query_view(), &document_id)?
+            && task.state == jobs::TaskState::Retired
+        {
+            let generation = task
+                .generation
+                .checked_add(1)
+                .ok_or_else(|| crate::infra::db::SqlError::row_shape(0))?;
+            enqueued = jobs::enqueue_child(tx, parent, &document_id, generation)?;
+        }
         batch.advance(size, new_document, repaired);
         recorded.push(ChildRecorded {
+            input_index,
+            enqueued,
             document_id,
             provenance_id,
             new_document,

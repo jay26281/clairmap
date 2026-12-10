@@ -406,7 +406,7 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
         }
         let runtime = engine.runtime()?;
         // 预算从打开运行时之后才计：首次运行的初始化与迁移不占检索的时间。
-        let mut work = search::WorkBudget::new(Instant::now() + Duration::from_secs(2));
+        let mut work = search::WorkBudget::cross_project();
         let (output, partial) = search::search_all(
             &runtime.project_env(),
             engine.env(),
@@ -604,7 +604,7 @@ fn filter_search(
     let limit = params.limit.unwrap_or(50) as usize;
     if params.all_projects {
         let runtime = engine.runtime()?;
-        let mut work = search::WorkBudget::new(Instant::now() + Duration::from_secs(2));
+        let mut work = search::WorkBudget::cross_project();
         let (output, partial) = search::filter_all(
             &runtime.project_env(),
             query.as_ref().ok_or_else(query_usage)?,
@@ -743,7 +743,7 @@ fn index_run(engine: &Engine, params: IndexRunParams) -> Result<Reply<IndexRun>,
     if !(1..=300).contains(&budget) {
         return Err(CommandError::usage("--budget-secs 必须在 1–300 之间"));
     }
-    let deadline = Instant::now() + Duration::from_secs(u64::from(budget));
+    let budget = Duration::from_secs(u64::from(budget));
     let (runtime, current) = target(engine, params.project.as_deref())?;
     let lock = LifecycleLock::acquire(
         &runtime.locations.data_dir.path,
@@ -755,7 +755,7 @@ fn index_run(engine: &Engine, params: IndexRunParams) -> Result<Reply<IndexRun>,
         &current.record.id,
         lock,
         mode,
-        deadline,
+        budget,
         engine.interrupt().as_deref(),
     )
     .map_err(project_error)?;
@@ -796,7 +796,7 @@ pub(super) fn auto(engine: &Engine, session: &ProjectSession) {
             session,
             IndexMode::Auto,
             false,
-            Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(2),
             engine.interrupt().as_deref(),
         )
         .map_err(fixed_error)?;

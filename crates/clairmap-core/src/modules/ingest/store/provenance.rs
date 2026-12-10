@@ -168,7 +168,9 @@ pub(crate) fn insert_provenance(
          rel_path, abs_path, path_raw, file_name, size, file_modified_ms, file_created_ms, source, \
          origin_url, referrer_url, zone_id, zone_raw, created_by, created_hlc, parent_document_id, relation) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21) \
-         ON CONFLICT(provenance_id) DO NOTHING",
+         ON CONFLICT(provenance_id) DO UPDATE SET deleted=0, updated_by=excluded.created_by, updated_hlc=excluded.created_hlc \
+           WHERE ing_provenance.deleted=1 AND excluded.method='member' \
+           AND ing_provenance.document_id=excluded.document_id",
         &[
             Param::from(new.provenance_id),
             Param::from(new.batch_id),
@@ -194,6 +196,11 @@ pub(crate) fn insert_provenance(
         ],
     )?;
     if inserted == 1 {
+        let restored = super::super::deletion::restore_on_new_origin(tx, new.document_id)?;
+        if restored && new.method != "member" {
+            crate::modules::parse::requeue_document(tx, new.document_id)?;
+        }
+
         use crate::modules::search::{self, Channel};
         search::invalidate(tx, new.document_id, &[Channel::Metadata])?;
         if new.method == "member"
