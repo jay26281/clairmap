@@ -202,10 +202,6 @@ pub(super) fn run_extract(
     options: RulesetOptions,
 ) -> Result<ExtractSummary, ExtractRunError> {
     let backfill = scope == ExtractScope::All;
-    let explicit = match &scope {
-        ExtractScope::Document(doc) => Some(doc.clone()),
-        _ => None,
-    };
     let config = extract_config(engine, runtime, session);
     let request = ExtractRequest {
         trigger,
@@ -237,29 +233,13 @@ pub(super) fn run_extract(
         options,
     )?;
     if !summary.interrupted {
-        if let Some(doc) = explicit {
-            reconcile_graph_documents(engine, session, &[doc]);
-        }
-        if summary.truncated > 0
-            && !backfill
-            && graph::reconcile_truncated(&session.db, session.via, || {
-                request
-                    .interrupt
-                    .as_deref()
-                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
-            })
-            .is_err()
-        {
-            engine.push_notices(vec![
-                "未能登记抽取截断；图谱保留旧证据，必要时显式回填。".into(),
-            ]);
-        }
         // 即使没有抽取任务，也可继续处理已登记的图谱待办。
         maintain_graph(
             engine,
             session,
             runtime,
             backfill,
+            options,
             request.interrupt.as_deref(),
         );
         // 图谱阶段也响应 Ctrl-C，已提交的抽取结果仍然保留。
@@ -270,28 +250,16 @@ pub(super) fn run_extract(
     Ok(summary)
 }
 
-/// 既有生产端跳过提交回调时，对本次已知文档作有界对账；不会反转事实提交。
-pub(super) fn reconcile_graph_documents(
-    engine: &Engine,
-    session: &ProjectSession,
-    documents: &[String],
-) {
-    if graph::reconcile_documents(&session.db, session.via, documents).is_err() {
-        engine.push_notices(vec![
-            "部分图谱版本未对齐；已提交的提及保留，可用 clairmap extract run --all 重建。".into(),
-        ]);
-    }
-}
-
 /// 图谱有独立的发布结果；失败不反转抽取或模型任务。提示只含固定文字与计数，机器可从图谱读接口查询状态。
 pub(super) fn maintain_graph(
     engine: &Engine,
     session: &ProjectSession,
     runtime: &Runtime,
     backfill: bool,
+    options: RulesetOptions,
     interrupt: Option<&AtomicBool>,
 ) {
-    let notice = match graph::maintain_session(session, runtime, backfill, interrupt) {
+    let notice = match graph::maintain_session(session, runtime, backfill, options, interrupt) {
         Ok(report) if backfill || report.published > 0 || report.failed > 0
             || report.projection.state != clairmap_contracts::entity::ProjectionState::Current => {
             use clairmap_contracts::entity::ProjectionState;
@@ -329,14 +297,18 @@ fn extract_status(
 }
 
 /// 装配参数只由命令层决定；`extract` 不读取 `llm` 配置或发起网络请求。
-fn ruleset_options(runtime: &Runtime) -> Result<RulesetOptions, CommandError> {
+pub(super) fn ruleset_options(runtime: &Runtime) -> Result<RulesetOptions, CommandError> {
     let models = Models::load(&runtime.global)?;
+    Ok(model_ruleset_options(&models))
+}
+
+pub(super) fn model_ruleset_options(models: &Models<'_>) -> RulesetOptions {
     let policy = admitted_relaxation(RELAXATION_ADMITTED, || models.relaxation_level());
-    Ok(RulesetOptions {
+    RulesetOptions {
         model_dictionary: models.has_project_model(),
         // 判断方式随所选配置走；抽取与过期比较只使用级别，不读取模型配置。
         relax_level: policy.map_or(RelaxLevel::L0, |(level, _)| level),
-    })
+    }
 }
 
 /// D122 的内部准入。识别到合适的档位不等于已经通过放宽评测；它不是命令参数或用户设置。

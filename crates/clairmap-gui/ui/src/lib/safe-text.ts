@@ -13,6 +13,8 @@ export interface DisplayRules {
   content: Range[];
   /** 实体类型的显示信息（中文名、所属大类、是不是秘密值），取自核心的本体表。 */
   entity_types?: EntityTypeLabel[];
+  /** 关系类型的标识，本体第 4 节的行序（中文名在文案表的 `relation.type.*`）。 */
+  relation_types?: string[];
 }
 
 export interface EntityTypeLabel {

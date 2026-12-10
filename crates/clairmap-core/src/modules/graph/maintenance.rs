@@ -31,7 +31,7 @@ thread_local! {
 
 /// 通用命令样例不把规则编译的机器速度当作发布正确性的前提。
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn with_test_run_budget<T>(budget: Duration, f: impl FnOnce() -> T) -> T {
+pub(crate) fn with_test_run_budget<T>(budget: Duration, f: impl FnOnce() -> T) -> T {
     struct Reset(Option<Duration>);
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -52,7 +52,11 @@ pub(crate) struct ProjectionInput {
     pub(crate) parse_generation: u32,
     pub(crate) ruleset_fp: String,
     pub(crate) task_id: String,
-    pub(crate) partitions: BTreeMap<String, i64>,
+    // 读旧版待办，不把其中缺失的分区版本当作当期证明。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    partitions: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    producers: BTreeMap<extract::FactProducer, extract::ProducerRevision>,
     partial_parse: bool,
     truncated: bool,
     latest_done: bool,
@@ -67,6 +71,7 @@ impl ProjectionInput {
             ruleset_fp: String::new(),
             task_id: String::new(),
             partitions: BTreeMap::new(),
+            producers: BTreeMap::new(),
             partial_parse: false,
             truncated: false,
             latest_done: false,
@@ -93,7 +98,15 @@ impl ProjectionInput {
             || self.partitions.iter().any(|(key, &revision)| {
                 !matches!(key.as_str(), "note_extract" | "block_extract") || revision < 0
             })
-            || (self.removed && (self.parse_generation != 0 || has_commit || self.partial_parse))
+            || self
+                .producers
+                .values()
+                .any(|p| p.generation != self.parse_generation || p.revision < 0)
+            || (self.removed
+                && (self.parse_generation != 0
+                    || has_commit
+                    || self.partial_parse
+                    || !self.producers.is_empty()))
         {
             return Err(SqlError::row_shape(0));
         }
@@ -138,7 +151,9 @@ struct Observed {
 
 /// 解析覆盖与抽取覆盖分别验证。找不到实际解析代的质量证明时，不猜其完整。
 fn observe(view: &Query<'_>, doc: &str, fp: Option<&str>) -> Result<Observed, SqlError> {
-    use ProjectionReason::{Failed, PartialParse, Queued, StaleInput, TruncatedExtraction};
+    use ProjectionReason::{
+        BudgetExceeded, Failed, PartialParse, Queued, StaleInput, TruncatedExtraction,
+    };
     if !ingest::search_document(view, doc)? {
         return Ok(Observed {
             input: ProjectionInput::removed(),
@@ -166,20 +181,23 @@ fn observe(view: &Query<'_>, doc: &str, fp: Option<&str>) -> Result<Observed, Sq
         partial_parse: partial,
         ..ProjectionInput::empty(generation.unwrap_or(0))
     };
-    if let Some(fact) =
-        extract::graph_input(view, doc)?.filter(|f| Some(f.parse_generation) == generation)
-    {
-        input.ruleset_fp = fact.ruleset_fp;
-        input.task_id = fact.task_id;
+    if let Some(generation) = generation {
+        let fact = extract::graph_input(view, doc, generation)?;
+        if let Some((task, fp)) = fact.rule {
+            input.task_id = task;
+            input.ruleset_fp = fp;
+        }
         input.truncated = fact.truncated;
         input.latest_done = fact.latest_done;
-        input.partitions = fact.partitions;
+        input.producers = fact.producers;
     }
     input.validate()?;
     let blocked = if partial {
         Some(PartialParse)
     } else if input.truncated {
         Some(TruncatedExtraction)
+    } else if input.producers.values().any(|p| p.storage_dropped > 0) {
+        Some(BudgetExceeded)
     } else if !proved {
         Some(StaleInput)
     } else if !input.latest_done {
@@ -234,16 +252,17 @@ pub(super) fn published_for_read(
     }) else {
         return Ok(None);
     };
-    Ok(extract::graph_input(view, doc)?
-        .filter(|actual| {
-            actual.latest_done
-                && !actual.truncated
-                && actual.parse_generation == generation
-                && actual.ruleset_fp == fp
-                && actual.task_id == published.task_id
-                && actual.partitions == published.partitions
-        })
-        .map(|_| generation))
+    let actual = extract::graph_input(view, doc, generation)?;
+    Ok((actual.latest_done
+        && !actual.truncated
+        && actual
+            .rule
+            .as_ref()
+            .is_some_and(|(task, rules)| task == &published.task_id && rules == fp)
+        && actual.producers == published.producers
+        && published.partitions.is_empty()
+        && actual.producers.values().all(|p| p.storage_dropped == 0))
+    .then_some(generation))
 }
 
 fn published_input(
@@ -405,24 +424,54 @@ fn register(
 /// 抽取提交接缝：只接受该事务内的权威版本，不用迟到的通知回写旧版本。
 pub(crate) fn invalidate_document(
     tx: &mut Tx<'_>,
-    doc: &str,
-    generation: u32,
-    fingerprint: &str,
+    change: extract::FactCommit<'_>,
 ) -> Result<(), SqlError> {
+    use extract::FactCoverage;
+    let doc = change.document;
     check_document(doc)?;
-    if !valid_fingerprint(fingerprint) {
-        return Err(SqlError::invalid_input("规则指纹格式不符"));
-    }
     let view = tx.query_view();
     let observed = observe(&view, doc, None)?;
     if observed.input.removed
-        || observed.input.parse_generation != generation
-        || observed.input.ruleset_fp != fingerprint
-        || !observed.input.latest_done
+        || observed.input.parse_generation != change.generation
+        || change.rule_task
+            != (!observed.input.task_id.is_empty()).then_some(observed.input.task_id.as_str())
+        || !observed
+            .input
+            .producers
+            .get(&change.producer)
+            .is_some_and(|proof| {
+                (
+                    proof.revision,
+                    proof.storage_dropped,
+                    proof.candidates_rejected,
+                ) == (
+                    change.revision,
+                    change.storage_dropped,
+                    change.candidates_rejected,
+                )
+            })
     {
         return Ok(());
     }
+    let expected = if observed.input.truncated {
+        FactCoverage::Truncated
+    } else if observed
+        .input
+        .producers
+        .values()
+        .any(|p| p.storage_dropped > 0)
+    {
+        FactCoverage::StorageDropped
+    } else if !observed.input.latest_done {
+        FactCoverage::MissingRuleInput
+    } else {
+        FactCoverage::Complete
+    };
+    if change.coverage != expected {
+        return Err(SqlError::row_shape(0));
+    }
     let old = document(&view, doc)?;
+    // 派生读和后台消费从同一份权威证明复核；回调不尝试发布。
     register(tx, doc, old.as_ref(), observed)
 }
 
@@ -482,9 +531,13 @@ fn checkpoint(view: &Query<'_>) -> Result<Checkpoint, SqlError> {
     )
 }
 
-fn active_fingerprint(global: &Query<'_>, local: &Query<'_>) -> Result<String, SqlError> {
+fn active_fingerprint(
+    global: &Query<'_>,
+    local: &Query<'_>,
+    options: extract::RulesetOptions,
+) -> Result<String, SqlError> {
     Ok(hex_lower(
-        &extract::active_ruleset(global, Some(local))?
+        &extract::active_ruleset_with_options(global, Some(local), options)?
             .ruleset
             .fingerprint(),
     ))
@@ -527,6 +580,10 @@ pub(crate) struct ProjectionChanges {
 
 pub(crate) enum ProjectionFailure {
     BudgetExceeded,
+    Integrity,
+    Stale,
+    InvalidInput,
+    Database(DbError),
     Sql(SqlError),
 }
 
@@ -540,7 +597,7 @@ impl From<SqlError> for ProjectionFailure {
 enum BatchFailure {
     Superseded,
     Interrupted,
-    Rejected(usize, ProjectionReason),
+    Rejected(usize, ProjectionReason, &'static str),
     Store(SqlError),
 }
 
@@ -555,7 +612,7 @@ impl OpError for BatchFailure {
         match self {
             Self::Superseded => "stale_input",
             Self::Interrupted => "interrupted",
-            Self::Rejected(_, reason) => reason_code(*reason),
+            Self::Rejected(_, _, class) => class,
             Self::Store(error) => error.error_class(),
         }
     }
@@ -712,7 +769,8 @@ fn apply_batch(
 ) -> Result<ProjectionChanges, BatchFailure> {
     let view = tx.query_view();
     let fp = &target.fingerprint;
-    if checkpoint(&view)? != *cp || !target.matches(global, &view)? {
+    if checkpoint(&view)? != *cp || rule_version::verified(global, &view)?.as_ref() != Some(target)
+    {
         return Err(BatchFailure::Superseded);
     }
     for item in work {
@@ -730,14 +788,33 @@ fn apply_batch(
         if stopped() {
             return Err(BatchFailure::Interrupted);
         }
-        let delta = publish(tx, &item.doc, &item.observed.input).map_err(|error| match error {
-            ProjectionFailure::BudgetExceeded => {
-                BatchFailure::Rejected(index, ProjectionReason::BudgetExceeded)
-            }
-            ProjectionFailure::Sql(error) if error.kind() == SqlErrorKind::Busy => {
-                BatchFailure::Store(error)
-            }
-            ProjectionFailure::Sql(_) => BatchFailure::Rejected(index, ProjectionReason::Failed),
+        let delta = publish(tx, &item.doc, &item.observed.input).map_err(|error| {
+            let (reason, class) = match error {
+                ProjectionFailure::BudgetExceeded => {
+                    (ProjectionReason::BudgetExceeded, "budget_exceeded")
+                }
+                ProjectionFailure::Integrity => (ProjectionReason::Failed, "integrity"),
+                ProjectionFailure::Stale => (ProjectionReason::StaleInput, "stale_input"),
+                ProjectionFailure::InvalidInput => {
+                    (ProjectionReason::Failed, "invalid_projection_input")
+                }
+                ProjectionFailure::Sql(error) if error.kind() == SqlErrorKind::Busy => {
+                    return BatchFailure::Store(error);
+                }
+                ProjectionFailure::Sql(error)
+                    if matches!(
+                        error.kind(),
+                        SqlErrorKind::Constraint | SqlErrorKind::NoRows
+                    ) =>
+                {
+                    (ProjectionReason::Failed, "integrity")
+                }
+                ProjectionFailure::Sql(error) => (ProjectionReason::Failed, error.error_class()),
+                ProjectionFailure::Database(error) => {
+                    (ProjectionReason::Failed, error.error_class())
+                }
+            };
+            BatchFailure::Rejected(index, reason, class)
         })?;
         changes.entities_changed = changes
             .entities_changed
@@ -773,80 +850,6 @@ fn progress_spec(via: Via, id: &str) -> OpSpec {
         .detail(AuditDetail::new().label("op", "graph_maintenance"))
 }
 
-fn reconcile_page(
-    project: &Db,
-    spec: OpSpec,
-    docs: &[String],
-    include: impl Fn(Option<&Document>, &Observed) -> bool,
-) -> Result<(), DbError> {
-    let stale = project.read(|view| {
-        let mut stale = Vec::new();
-        for doc in docs {
-            check_document(doc)?;
-            let old = document(view, doc)?;
-            let observed = observe(view, doc, None)?;
-            if include(old.as_ref(), &observed) && registration(old.as_ref(), observed).is_some() {
-                stale.push(doc);
-            }
-        }
-        Ok(stale)
-    })?;
-    if !stale.is_empty() {
-        project.write(spec, |tx| {
-            for doc in stale {
-                let view = tx.query_view();
-                let old = document(&view, doc)?;
-                let observed = observe(&view, doc, None)?;
-                if include(old.as_ref(), &observed) {
-                    register(tx, doc, old.as_ref(), observed)?;
-                }
-            }
-            Ok::<_, SqlError>(())
-        })?;
-    }
-    Ok(())
-}
-
-/// 对账调用方已知的文档，不扫描项目；没有实际版本差异时不写入或记账。
-pub(crate) fn reconcile_documents(project: &Db, via: Via, docs: &[String]) -> Result<(), DbError> {
-    let id = project
-        .kind()
-        .project_id()
-        .ok_or(DbError::InvalidOptions("图谱维护需要项目库"))?;
-    for page in docs.chunks(SCAN_PAGE as usize) {
-        reconcile_page(project, progress_spec(via, id), page, |old, observed| {
-            old.is_some() || observed.input.latest_done
-        })?;
-    }
-    Ok(())
-}
-
-/// 兼容尚未发通知的抽取截断：抽取命令看到截断后显式调用；完整提交仍走事务接缝。
-pub(crate) fn reconcile_truncated(
-    project: &Db,
-    via: Via,
-    cancelled: impl Fn() -> bool,
-) -> Result<(), DbError> {
-    let id = project
-        .kind()
-        .project_id()
-        .ok_or(DbError::InvalidOptions("图谱维护需要项目库"))?;
-    let deadline = Instant::now() + RUN_BUDGET;
-    let mut after = String::new();
-    while !cancelled() && Instant::now() < deadline {
-        let docs =
-            project.read(|view| extract::graph_truncated_documents(view, &after, SCAN_PAGE))?;
-        let Some(last) = docs.last() else {
-            break;
-        };
-        after.clone_from(last);
-        reconcile_page(project, progress_spec(via, id), &docs, |_, observed| {
-            observed.input.truncated
-        })?;
-    }
-    Ok(())
-}
-
 fn busy(error: &DbError) -> bool {
     matches!(error, DbError::Busy { .. })
         || matches!(error, DbError::Sql(sql) if sql.kind() == SqlErrorKind::Busy)
@@ -858,6 +861,7 @@ pub(crate) fn maintain(
     global: &Db,
     via: Via,
     backfill: bool,
+    options: extract::RulesetOptions,
     cancelled: impl Fn() -> bool,
     mut publish: impl FnMut(
         &mut Tx<'_>,
@@ -884,7 +888,8 @@ pub(crate) fn maintain(
         // 旧二进制已发布图但没存规则证明；普通写命令可核对现有版本，不必重新抽取。
         let refresh = global.read(|g| {
             Ok(project.read(|v| {
-                Ok(store::has_projection_documents(v)? && rule_version::current(g, v)?.is_none())
+                Ok(store::has_projection_documents(v)?
+                    && !rule_version::verified(g, v)?.is_some_and(|proof| proof.options == options))
             }))
         })??;
         if !refresh || cancelled() {
@@ -903,6 +908,7 @@ pub(crate) fn maintain(
         via,
         id,
         backfill,
+        options,
         &stopped,
         &mut publish,
         &mut result,
@@ -943,6 +949,7 @@ fn consume(
     via: Via,
     id: &str,
     backfill: bool,
+    options: extract::RulesetOptions,
     stopped: &impl Fn() -> bool,
     publish: &mut impl FnMut(
         &mut Tx<'_>,
@@ -957,17 +964,18 @@ fn consume(
     }
     let target = global.read(|g| {
         Ok(project.read(|local| {
-            if let Some(proof) = rule_version::verified(g, local)? {
+            if let Some(proof) = rule_version::verified(g, local)?.filter(|p| p.options == options)
+            {
                 return Ok(proof);
             }
-            RuleProof::certify(g, local, active_fingerprint(g, local)?)
+            RuleProof::certify(g, local, active_fingerprint(g, local, options)?, options)
         }))
     })??;
     let fp = target.fingerprint.as_str();
     *run_fp = Some(fp.to_owned());
     // 确认旧发布指纹，或仅刷新规则证明。继续由各文档的已发布版本判断是否要重抽。
     let needs_proof = global.read(|g| {
-        Ok(project.read(|v| Ok(rule_version::current(g, v)?.as_deref() != Some(fp))))
+        Ok(project.read(|v| Ok(rule_version::verified(g, v)?.as_ref() != Some(&target))))
     })??;
     if needs_proof {
         global.read(|g| {
@@ -1041,7 +1049,7 @@ fn consume(
                     }
                     continue;
                 }
-                Err(WriteError::Op(BatchFailure::Rejected(index, reason))) => {
+                Err(WriteError::Op(BatchFailure::Rejected(index, reason, _))) => {
                     // 整批已回滚。只给失败者记原因；其余文档下轮继续，不发布半份证据闭包。
                     let item = &ready[index];
                     set_rejected(project, via, id, item, reason)?;
@@ -1159,7 +1167,7 @@ fn retry_other(
                     .relations_changed
                     .saturating_add(changes.relations_changed);
             }
-            Err(WriteError::Op(BatchFailure::Rejected(_, reason))) => {
+            Err(WriteError::Op(BatchFailure::Rejected(_, reason, _))) => {
                 set_rejected(project, via, id, item, reason)?;
                 result.failed += 1;
             }
@@ -1245,6 +1253,7 @@ mod tests {
             global,
             Via::Cli,
             false,
+            Default::default(),
             || false,
             |_, _, _| Err(ProjectionFailure::BudgetExceeded),
         )
@@ -1261,6 +1270,7 @@ mod tests {
             global,
             Via::Cli,
             false,
+            Default::default(),
             || false,
             |_, id, version| {
                 assert_eq!(id, doc);
@@ -1280,12 +1290,69 @@ mod tests {
             global,
             Via::Cli,
             false,
+            Default::default(),
             || false,
             |_, _, _| panic!("已发布输入不得重复消费"),
         )
         .expect("重复消费无写入");
         assert_eq!(run.documents, 0);
         assert_eq!(successful_publications(&p), 1);
+    }
+
+    #[test]
+    fn grf_001_graph_project_audit_distinguishes_integrity_budget_and_stale() {
+        let p = TestProject::new();
+        let doc = insert_document(&p, "发布失败审计夹具");
+        stage(&p, &doc, 0, false);
+        extract_documents(&p);
+        for (failure, expected, reason) in [
+            (
+                ProjectionFailure::Integrity,
+                "integrity",
+                ProjectionReason::Failed,
+            ),
+            (
+                ProjectionFailure::BudgetExceeded,
+                "budget_exceeded",
+                ProjectionReason::BudgetExceeded,
+            ),
+            (
+                ProjectionFailure::Stale,
+                "stale_input",
+                ProjectionReason::StaleInput,
+            ),
+            (
+                ProjectionFailure::Sql(SqlError::row_shape(0)),
+                "sql_error",
+                ProjectionReason::Failed,
+            ),
+        ] {
+            let error = std::cell::RefCell::new(Some(failure));
+            let result = with_test_run_budget(Duration::from_secs(600), || {
+                maintain(
+                    &p.session.db,
+                    &p.runtime.global,
+                    Via::Cli,
+                    false,
+                    Default::default(),
+                    || false,
+                    |_, _, _| Err(error.borrow_mut().take().expect("每次只尝试一份")),
+                )
+            })
+            .unwrap();
+            assert_eq!(
+                (result.documents, result.failed, result.projection.reason),
+                (0, 1, Some(reason))
+            );
+            let audit = crate::modules::audit::list_events(&p.session.db).unwrap();
+            let last = audit
+                .iter()
+                .rev()
+                .find(|event| event.action == "graph_project")
+                .unwrap();
+            assert_eq!(last.outcome, "failure");
+            assert_eq!(last.detail.as_ref().unwrap()["error_class"], expected);
+        }
     }
 
     #[test]
@@ -1301,19 +1368,37 @@ mod tests {
             global,
             Via::Cli,
             false,
+            Default::default(),
             || false,
             |_, _, _| Ok(ProjectionChanges::default()),
         )
         .unwrap();
+        let proof = db.read(|view| extract::graph_input(view, &doc, 1)).unwrap();
         stage(&p, &doc, 2, true);
         assert_eq!(db.read(|v| document_current(v, &doc, &fp)).unwrap(), None);
         assert_eq!(extract_documents(&p), fp, "截断解析不等于抽取截断");
-        write_tx(&p.session, |tx| invalidate_document(tx, &doc, 1, &fp));
+        let stamp = &proof.producers[&extract::FactProducer::Rules];
+        write_tx(&p.session, |tx| {
+            invalidate_document(
+                tx,
+                extract::FactCommit {
+                    document: &doc,
+                    generation: 1,
+                    producer: extract::FactProducer::Rules,
+                    coverage: extract::FactCoverage::Complete,
+                    rule_task: proof.rule.as_ref().map(|(task, _)| task.as_str()),
+                    revision: stamp.revision,
+                    storage_dropped: stamp.storage_dropped,
+                    candidates_rejected: stamp.candidates_rejected,
+                },
+            )
+        });
         let run = maintain(
             db,
             global,
             Via::Cli,
             false,
+            Default::default(),
             || false,
             |_, _, _| panic!("解析不完整不得退役旧证据"),
         )

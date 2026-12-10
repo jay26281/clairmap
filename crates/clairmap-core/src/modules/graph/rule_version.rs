@@ -53,6 +53,20 @@ fn revision(view: &Query<'_>, project: bool) -> Result<String, SqlError> {
         },
     )?;
     hash.update(changes.to_be_bytes());
+    // 模型配置能改变装配选项；不能在读侧继续信任模型配置变更前的证明。
+    if !project {
+        let changes = audit::count_events(
+            view,
+            &audit::EventFilter {
+                actions: &["llm_config_change".into()],
+                ..Default::default()
+            },
+        )?;
+        if changes != 0 {
+            hash.update(b"llm_config_change");
+            hash.update(changes.to_be_bytes());
+        }
+    }
     for (id, digest, hlc, client) in extract::graph_rule_inputs(view, project)? {
         feed(&mut hash, id.as_bytes());
         feed(&mut hash, digest.as_bytes());
@@ -66,6 +80,8 @@ fn revision(view: &Query<'_>, project: bool) -> Result<String, SqlError> {
 #[serde(deny_unknown_fields)]
 pub(super) struct RuleProof {
     pub(super) fingerprint: String,
+    #[serde(default)]
+    pub(super) options: extract::RulesetOptions,
     global: String,
     project: String,
 }
@@ -76,9 +92,11 @@ impl RuleProof {
         global: &Query<'_>,
         project: &Query<'_>,
         fingerprint: String,
+        options: extract::RulesetOptions,
     ) -> Result<Self, SqlError> {
         Ok(Self {
             fingerprint,
+            options,
             global: revision(global, false)?,
             project: revision(project, true)?,
         })

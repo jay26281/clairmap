@@ -35,6 +35,7 @@ use clairmap_rules::engine::{
 };
 
 use super::backend::{MatchBackend, RulesetBackend};
+use super::commit::{self, ExtractCommit, FactProducer};
 use super::ruleset::{RulesetOptions, active_ruleset_with_options};
 use super::store::{self, DocState};
 use super::{RELAXED_LIMIT, classify, relaxed, ruleset::ActiveRuleset};
@@ -249,11 +250,6 @@ pub(crate) fn run_extract_with(
     run_extract_with_commit(session, request, backend, progress, None)
 }
 
-/// 9b 的同事务接缝：钩子只在仍属当前解析代次的完整抽取写入后运行，不能改提及。
-/// 钩子用于登记可重试的派生工作；事务回滚时登记也回滚，不可发送外部通知。
-pub(crate) type ExtractCommit<'a> =
-    dyn Fn(&mut Tx<'_>, &str, u32, &str) -> Result<(), SqlError> + Send + Sync + 'a;
-
 fn run_extract_with_commit(
     session: &ProjectSession,
     request: &ExtractRequest,
@@ -336,7 +332,7 @@ fn run_extract_with_commit(
         remaining,
         unavailable: None,
     };
-    let detail = done_detail(&summary, settled, &by_type, totals.relaxed);
+    let detail = done_detail(&summary, settled, &by_type, totals);
     if let Some(progress) = progress {
         progress(ExtractProgress {
             documents: seen,
@@ -361,14 +357,11 @@ fn run_extract_with_commit(
                 summary.remaining = remaining_with_classify(session, op.id());
                 let _ = op.abort_with(
                     "interrupted",
-                    done_detail(&summary, settled, &by_type, totals.relaxed),
+                    done_detail(&summary, settled, &by_type, totals),
                 );
                 return Ok(summary);
             }
-            finish_op(
-                &mut op,
-                done_detail(&summary, settled, &by_type, totals.relaxed),
-            )?;
+            finish_op(&mut op, done_detail(&summary, settled, &by_type, totals))?;
             Ok(summary)
         }
         Ok(()) => {
@@ -461,8 +454,9 @@ fn done_detail(
     summary: &ExtractSummary,
     settled: u64,
     by_type: &[(String, u64)],
-    relaxed: RelaxedCounts,
+    totals: Totals,
 ) -> AuditDetail {
+    let relaxed = totals.relaxed;
     let mut detail = AuditDetail::new()
         .label("trigger", trigger_label(summary.trigger))
         .count("documents", summary.documents)
@@ -482,6 +476,8 @@ fn done_detail(
         .hash("ruleset", &summary.ruleset)
         .count("canon_v", u64::from(summary.canon_v));
     for (key, count) in [
+        ("storage_dropped", totals.storage_dropped),
+        ("candidates_rejected", totals.candidates_rejected),
         ("relaxed_truncated", relaxed.truncated),
         ("relaxed_timeout", relaxed.timeout),
         ("relaxed_failed", relaxed.failed),
@@ -627,6 +623,8 @@ struct Totals {
     updated: u64,
     retired: u64,
     suppressed: u64,
+    storage_dropped: u64,
+    candidates_rejected: u64,
     tags_inserted: u64,
     tags_retired: u64,
     relaxed: RelaxedCounts,
@@ -1039,6 +1037,8 @@ impl Run<'_> {
         self.totals.suppressed += done.totals.suppressed;
         self.totals.tags_inserted += done.totals.tags_inserted;
         self.totals.tags_retired += done.totals.tags_retired;
+        self.totals.storage_dropped += done.totals.storage_dropped;
+        self.totals.candidates_rejected += done.totals.candidates_rejected;
         self.totals.relaxed.truncated += done.totals.relaxed.truncated;
         self.totals.relaxed.timeout += done.totals.relaxed.timeout;
         self.totals.relaxed.failed += done.totals.relaxed.failed;
@@ -1187,7 +1187,11 @@ fn commit_batch(
         {
             continue; // 旧解析结果或迟到的旧抽取任务不能盖过已经提交的结果。
         }
-        let mentions = store::write_mentions(tx, document_id, &extraction.mentions)?;
+        let keep_column_scores = super::commit::revisions(&tx.query_view(), document_id)?
+            .get(&FactProducer::ModelHeader)
+            .is_some_and(|stamp| stamp.generation == generation);
+        let mentions =
+            store::write_rule_mentions(tx, document_id, &extraction.mentions, keep_column_scores)?;
         let tags = store::write_doc_tags(tx, document_id, &extraction.tags)?;
         store::upsert_doc_state(
             tx,
@@ -1217,9 +1221,18 @@ fn commit_batch(
             &claimed.task_id,
             if complete { relaxed.candidates() } else { &[] },
         )?;
-        if complete && let Some(commit) = on_commit {
-            commit(tx, document_id, generation, &context.fingerprint)?;
-        }
+        let rejected = extraction.stats.dropped_oversize + extraction.stats.dropped_invalid;
+        commit::notify(
+            tx,
+            document_id,
+            generation,
+            FactProducer::Rules,
+            mentions.dropped,
+            rejected,
+            on_commit,
+        )?;
+        outcome.totals.storage_dropped += mentions.dropped;
+        outcome.totals.candidates_rejected += rejected;
         match relaxed {
             RelaxedScan::Truncated => outcome.totals.relaxed.truncated += 1,
             RelaxedScan::Failed(ExtractError::Timeout) => outcome.totals.relaxed.timeout += 1,
@@ -1914,11 +1927,15 @@ mod tests {
             (RelaxLevel::L2, &[1, 2][..]),
             (RelaxLevel::L0, &[][..]),
         ] {
-            let hook = |tx: &mut Tx<'_>, doc: &str, generation, fp: &str| {
+            let hook = |tx: &mut Tx<'_>, event: super::super::FactCommit<'_>| {
+                let doc = event.document;
                 let view = tx.query_view();
                 let state = store::state_of(&view, doc)?.expect("先写抽取状态");
                 let task = jobs::latest_task_of(&view, JobKind::Extract, doc)?.expect("同一任务");
-                assert_eq!((doc, generation, fp), (DOC_A, 0, state.ruleset_fp.as_str()));
+                assert_eq!(
+                    (doc, event.generation, event.rule_task),
+                    (DOC_A, 0, Some(state.task_id.as_str()))
+                );
                 assert_eq!(task.state, TaskState::Done);
                 assert_eq!(task.task_id, state.task_id);
                 assert_eq!(pending_levels(&view, doc)?, expected, "先写待判断候选");
@@ -2814,7 +2831,7 @@ mod tests {
 
     // REQ: EXT-010
     #[test]
-    fn ext_010_commit_hook_sees_current_complete_result_but_not_truncation() {
+    fn ext_010_commit_hook_reports_complete_and_truncated_results() {
         use std::sync::atomic::AtomicUsize;
         let project = TestProject::new();
         let session = &project.session;
@@ -2827,11 +2844,23 @@ mod tests {
         );
         let calls = Arc::new(AtomicUsize::new(0));
         let completed = calls.clone();
-        let hook = move |tx: &mut Tx<'_>, id: &str, generation: u32, fingerprint: &str| {
-            assert_eq!((id, generation), (DOC_A, 0));
-            let state = store::state_of(&tx.query_view(), id)?.expect("抽取状态已与候选同事务写入");
-            assert_eq!(state.ruleset_fp, fingerprint);
-            assert!(!state.truncated);
+        let hook = move |tx: &mut Tx<'_>, event: super::super::FactCommit<'_>| {
+            use super::super::FactCoverage;
+            assert_eq!(event.document, DOC_A);
+            assert_eq!(event.producer, FactProducer::Rules);
+            let state = store::state_of(&tx.query_view(), event.document)?.expect("提交状态");
+            assert_eq!(event.rule_task, Some(state.task_id.as_str()));
+            assert_eq!(event.generation, state.parse_generation);
+            assert_eq!(event.revision, state.extracted_hlc);
+            assert_eq!(
+                event.coverage,
+                if event.generation == 0 {
+                    FactCoverage::Complete
+                } else {
+                    FactCoverage::Truncated
+                }
+            );
+            assert_eq!(state.truncated, event.generation != 0);
             completed.fetch_add(1, Ordering::Relaxed);
             Ok(())
         };
@@ -2864,7 +2893,143 @@ mod tests {
         )
         .expect("截断的提及仍可提交");
         assert_eq!(summary.truncated, 1);
-        assert_eq!(calls.load(Ordering::Relaxed), 1, "截断不发完整结论");
+        assert_eq!(calls.load(Ordering::Relaxed), 2, "截断也登记事实变化");
+    }
+
+    #[test]
+    fn grf_001_native_storage_loss_is_not_an_ordinary_rejection() {
+        use super::super::{FactCommit, FactCoverage};
+        use crate::modules::graph;
+        use clairmap_contracts::entity::ProjectionReason;
+
+        let p = TestProject::new();
+        let reply = p
+            .env
+            .engine()
+            .run_command(
+                "note.add",
+                serde_json::json!({"text":"部分落库测试","no_parse":true}),
+            )
+            .unwrap();
+        let doc = reply.data["document_id"].as_str().unwrap();
+        commit_ir(
+            &p.session,
+            doc,
+            0,
+            blocks(doc, &["192.0.2.1", "192.0.2.2"]),
+            Vec::new(),
+        );
+        let context = CommitContext {
+            fingerprint: "0".repeat(64),
+            engine_version: "1".into(),
+            packs_json: "[]".into(),
+            dictionaries_json: "[]".into(),
+            yara_digest: None,
+        };
+        for (attempt, drop) in [true, false].into_iter().enumerate() {
+            let make = |index, raw: &str| {
+                let block = block_in(doc, index, raw);
+                fake::mention(
+                    &block.id,
+                    Span { start: 0, end: 9 },
+                    Vec::new(),
+                    EntityType::Ip,
+                    raw,
+                    Some("192.0.2.1"),
+                    "test.fake/ip",
+                    0.8,
+                )
+            };
+            let large = "x".repeat(store::MENTION_RAW_MAX_BYTES + 1);
+            let mut mentions = vec![make(0, "192.0.2.1")];
+            if drop {
+                mentions.push(make(1, &large));
+            }
+            let expected = u64::from(drop);
+            let hook = |tx: &mut Tx<'_>, event: FactCommit<'_>| {
+                assert_eq!(
+                    (event.storage_dropped, event.candidates_rejected),
+                    (expected, 3)
+                );
+                assert_eq!(
+                    event.coverage,
+                    if drop {
+                        FactCoverage::StorageDropped
+                    } else {
+                        FactCoverage::Complete
+                    }
+                );
+                graph::invalidate_document(tx, event)
+            };
+            let outcome = write_tx(&p.session, |tx| {
+                if attempt > 0 {
+                    jobs::enqueue_next(tx, JobKind::Extract, doc)?;
+                }
+                let claimed = jobs::claim_next_excluding(
+                    tx,
+                    "fixture-extract",
+                    &[JobKind::Extract],
+                    &BTreeSet::new(),
+                    &[],
+                )?
+                .expect("待抽取");
+                assert_eq!(claimed.subject_id, doc);
+                assert_eq!(
+                    parse::current_ir(&tx.query_view(), doc)?.map(|head| head.generation),
+                    Some(0)
+                );
+                commit_batch(
+                    tx,
+                    &context,
+                    &[DocResult {
+                        claimed,
+                        started: Instant::now(),
+                        outcome: DocOutcome::Matched {
+                            generation: Some(0),
+                            relaxed: RelaxedScan::Skipped,
+                            extraction: Extraction {
+                                mentions,
+                                tags: Vec::new(),
+                                truncated: false,
+                                stats: clairmap_rules::engine::ExtractStats {
+                                    dropped_oversize: 1,
+                                    dropped_invalid: 2,
+                                    ..Default::default()
+                                },
+                            },
+                        },
+                    }],
+                    Some(&hook),
+                )
+            });
+            assert_eq!(
+                (
+                    outcome.totals.storage_dropped,
+                    outcome.totals.candidates_rejected
+                ),
+                (expected, 3)
+            );
+            p.session
+                .db
+                .read(|v| {
+                    assert_eq!(store::state_of(v, doc)?.unwrap().dropped, expected + 3);
+                    assert_eq!(store::active_for_document(v, doc, 10)?.len(), 1);
+                    assert_eq!(
+                        graph::projection_status(v)?.reason,
+                        Some(if drop {
+                            ProjectionReason::BudgetExceeded
+                        } else {
+                            ProjectionReason::Queued
+                        })
+                    );
+                    assert_eq!(
+                        super::super::complete_graph_input(v, doc, 0)?.is_some(),
+                        !drop
+                    );
+                    Ok(())
+                })
+                .unwrap();
+        }
     }
 
     /// 抽取的尝试记在 `job_attempt` 里：抽取器 `clairmap.rules`、引擎版本与耗时（LOG-005、D93 第 7、9 点）。

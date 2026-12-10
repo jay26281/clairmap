@@ -393,7 +393,16 @@ mod tests {
     fn plg_004_llm_006_scores_follow_physical_columns_and_are_reversible() {
         let project = TestProject::new();
         let session = &project.session;
-        let doc = "doc_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let reply = project
+            .env
+            .engine()
+            .run_command(
+                "note.add",
+                serde_json::json!({"text":"合成表格来源","no_parse":true}),
+            )
+            .unwrap();
+        assert!(reply.error.is_none());
+        let doc = reply.data["document_id"].as_str().unwrap();
         let attrs = [
             r#"{"row":0,"column":0,"row_span":1,"col_span":1}"#,
             r#"{"row":0,"column":1,"row_span":1,"col_span":1}"#,
@@ -479,6 +488,14 @@ mod tests {
                 label: "record_number".into(),
             },
         ];
+        let changes = std::sync::atomic::AtomicUsize::new(0);
+        let on_commit = |_: &mut Tx<'_>, event: super::super::FactCommit<'_>| {
+            assert_eq!(event.producer, super::super::FactProducer::ModelHeader);
+            assert_eq!(event.coverage, super::super::FactCoverage::MissingRuleInput);
+            assert_eq!((event.document, event.generation), (doc, head));
+            changes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        };
         let refresh = || {
             write_tx(session, |tx| {
                 replace_source_mentions(
@@ -491,7 +508,7 @@ mod tests {
                         collect_terms: false,
                         column_hints: &hints,
                     },
-                    None,
+                    Some(&on_commit),
                 )
             })
         };
@@ -524,14 +541,16 @@ mod tests {
         check([1.0, 0.75]);
         assert!(refresh());
         check([1.0, 0.75]);
+        assert_eq!(changes.load(std::sync::atomic::Ordering::SeqCst), 1);
         write_tx(session, |tx| {
             store::write_mentions(tx, doc, &candidates(0.6))
         });
         check([0.7, 0.4]);
         write_tx(session, |tx| {
-            revoke_model_column(tx, doc, &hints[0].header_id, None)
+            revoke_model_column(tx, doc, &hints[0].header_id, Some(&on_commit))
         });
         check([0.6, 0.4]);
+        assert_eq!(changes.load(std::sync::atomic::Ordering::SeqCst), 2);
         // 已被规则撤下的行也要清除列调整，否则之后复活时会复活旧列评分。
         write_tx(session, |tx| store::write_mentions(tx, doc, &[]));
         write_tx(session, |tx| {

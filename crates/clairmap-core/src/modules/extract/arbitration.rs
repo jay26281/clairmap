@@ -117,12 +117,18 @@ pub(crate) fn arbitrate_document(
         .enumerate()
         .map(|(i, r)| (r.id.as_str(), i))
         .collect();
+    let revisions = super::commit::revisions(view, document)?;
     let mut candidates = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         let ty = types[index];
         let start = u32::try_from(row.span_start).unwrap_or(u32::MAX);
         let end = u32::try_from(row.span_end).unwrap_or(u32::MAX);
-        let covered = loc_ok(&row.block_id, start, end)
+        let covered = super::commit::mention_current(
+            &row.extractor_id,
+            &attributes[index],
+            &revisions,
+            head.generation,
+        ) && loc_ok(&row.block_id, start, end)
             && parts[index]
                 .iter()
                 .all(|MentionPart { block_id, span }| loc_ok(block_id, span.start, span.end));
