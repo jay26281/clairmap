@@ -948,8 +948,8 @@ mod tests {
             crate::commands::registry()
                 .iter()
                 .filter(|spec| spec.password_input)
-                .all(|spec| spec.name == "password.add"),
-            "现在只有 password add 要口令"
+                .all(|spec| matches!(spec.name, "password.add" | "llm.config-add")),
+            "只有口令本与模型配置的新增命令接受口令"
         );
 
         // 同一个引擎（不消耗）先后加两条口令。

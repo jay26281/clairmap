@@ -364,10 +364,14 @@
     },
     "config": {
       "$ref": "#/$defs/LlmConfigView",
-      "description": "测试后的配置（已写回档位、结构化方式、速度与上下文）。"
+      "description": "配置。正常收尾时反映写回结果，中断时是测试开始时的配置。"
+    },
+    "interrupted": {
+      "description": "中断时为真，配置没有写回。",
+      "type": "boolean"
     },
     "probes": {
-      "description": "各项探针。",
+      "description": "按执行顺序列出的已完成探针，含通过与未通过的结果。",
       "items": {
         "$ref": "#/$defs/LlmProbe"
       },

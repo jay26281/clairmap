@@ -3,6 +3,7 @@
 //! 探针只发内置的**虚构**文本（不含任何项目数据），所以对在线服务也可以做（闸门的 `Connectivity` 用途）。每次调用开始前与收尾分别记
 //! 全局链上的 `llm_call` 审计事件（`target` 是配置 ID，`detail` 有配置名、去向、复核的地址类别、探针名与状态），连通测试也不例外。
 //!
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::{AuditAction, Via};
@@ -20,7 +21,7 @@ use super::protocol::{self, Thinking};
 use super::route::{self, Profile};
 use super::store::global::{ConfigRow, TestOutcome};
 use super::template::{self, Chunk, Template};
-use crate::infra::db::{Db, OpSpec};
+use crate::infra::db::{AuditDetail, Db, OpSpec};
 use crate::modules::audit::details;
 
 /// 一档门槛（生成 token/秒、上下文 token、准确率）。
@@ -187,6 +188,17 @@ struct Asked {
     duration: Duration,
 }
 
+enum ProbeError {
+    Interrupted,
+    Failed(LlmError),
+}
+
+impl From<LlmError> for ProbeError {
+    fn from(error: LlmError) -> Self {
+        Self::Failed(error)
+    }
+}
+
 /// 一次探针调用：问，然后在全局链上记一条 `llm_call`。审计写不进去时整个测试失败。
 struct Prober<'a> {
     global: &'a Db,
@@ -195,10 +207,23 @@ struct Prober<'a> {
     target: Target<'a>,
     mode: StructuredMode,
     speeds: Vec<f64>,
+    interrupt: Option<&'a AtomicBool>,
 }
 
 impl Prober<'_> {
-    fn ask(&mut self, probe: &'static str, task: LlmTask, user: &str) -> Result<Asked, LlmError> {
+    fn interrupted(&self) -> bool {
+        self.interrupt
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+    }
+
+    fn check_interrupt(&self) -> Result<(), ProbeError> {
+        if self.interrupted() {
+            return Err(ProbeError::Interrupted);
+        }
+        Ok(())
+    }
+
+    fn ask(&mut self, probe: &'static str, task: LlmTask, user: &str) -> Result<Asked, ProbeError> {
         self.ask_with(probe, &template::template(task, &probe_profile()), user)
     }
 
@@ -207,7 +232,7 @@ impl Prober<'_> {
         probe: &'static str,
         template: &Template,
         user: &str,
-    ) -> Result<Asked, LlmError> {
+    ) -> Result<Asked, ProbeError> {
         let started = Instant::now();
         let answer = self.request(probe, template, user, self.mode, self.target.thinking)?;
         let answer = if self.mode != StructuredMode::StrictParse
@@ -259,14 +284,14 @@ impl Prober<'_> {
         user: &str,
         mode: StructuredMode,
         thinking: Thinking,
-    ) -> Result<Result<Answer, CallError>, LlmError> {
+    ) -> Result<Result<Answer, CallError>, ProbeError> {
         let mut delays = client::RETRY_DELAYS.into_iter();
         loop {
             let answer = self.request_once(probe, template, user, mode, thinking)?;
             if answer.as_ref().is_err_and(|error| error.is_transient())
                 && let Some(delay) = delays.next()
             {
-                client::wait_retry(delay, &|| false);
+                client::wait_retry(delay, &|| self.interrupted());
                 continue;
             }
             return Ok(answer);
@@ -280,7 +305,8 @@ impl Prober<'_> {
         user: &str,
         mode: StructuredMode,
         thinking: Thinking,
-    ) -> Result<Result<Answer, CallError>, LlmError> {
+    ) -> Result<Result<Answer, CallError>, ProbeError> {
+        self.check_interrupt()?;
         let spec = OpSpec::new(AuditAction::LlmCall, self.via)
             .target(self.row.config_id.clone())
             .detail(
@@ -307,7 +333,7 @@ impl Prober<'_> {
             template,
             user,
             probe_profile(),
-            &|| false,
+            &|| self.interrupted(),
         );
         let (address, status) = match &answer {
             Ok(answer) => (
@@ -318,6 +344,9 @@ impl Prober<'_> {
                     "invalid_output"
                 },
             ),
+            Err(error) if error.is_cancelled() => {
+                (error.address().map(gate::class_label), "cancelled")
+            }
             Err(error) => (error.address().map(gate::class_label), "error"),
         };
         let detail = details::llm_call(
@@ -338,15 +367,17 @@ impl Prober<'_> {
         };
         match &answer {
             Ok(_) => audit.finish(detail),
+            Err(error) if error.is_cancelled() => audit.abort_with("interrupted", detail),
             Err(error) => audit.abort_with(error.class(), detail),
         }
         .map_err(|error| LlmError::Db(error.to_string()))?;
+        self.check_interrupt()?;
         Ok(answer)
     }
-    fn concurrency(&self) -> Result<u8, LlmError> {
+    fn concurrency(&self) -> Result<u8, ProbeError> {
         let template = template::template(LlmTask::NoteExtract, &probe_profile());
         let user = chunk_of(EXTRACT_CASES[0].text).user_message();
-        let throughput = |lanes| -> Result<Option<f64>, LlmError> {
+        let throughput = |lanes| -> Result<Option<f64>, ProbeError> {
             let started = Instant::now();
             let tokens = std::thread::scope(|scope| {
                 let jobs: Vec<_> = (0..lanes)
@@ -379,7 +410,7 @@ impl Prober<'_> {
                         }))
                         .map(|(a, b)| a.saturating_add(b));
                 }
-                Ok::<_, LlmError>(total)
+                Ok::<_, ProbeError>(total)
             })?;
             Ok(tokens.map(|tokens| tokens as f64 / started.elapsed().as_secs_f64()))
         };
@@ -482,15 +513,10 @@ pub(crate) fn test(
     global: &Db,
     via: Via,
     params: &LlmTestParams,
+    interrupt: Option<&AtomicBool>,
+    emit: &dyn Fn(u64, u64),
 ) -> Result<(LlmTestReport, Option<LlmError>), LlmError> {
     let row = config::find(global, params.name.as_deref())?;
-    let relations_admitted = config::relation_admission(
-        row.kind,
-        params.relation_precision_main,
-        params.relation_precision_holdout,
-    )?;
-    let requested = config::parse_tier(row.kind, params.tier.as_ref())?;
-    let manual = requested.map(|(tier, _)| tier);
     let endpoint = config::endpoint(&row)?;
     let key = config::api_key(global, &row)?;
     let mut prober = Prober {
@@ -508,10 +534,82 @@ pub(crate) fn test(
         },
         mode: protocol::preferred_mode(row.protocol),
         speeds: Vec::new(),
+        interrupt,
     };
-    let mut probes = Vec::new();
+    let mut progress = TestProgress {
+        report: LlmTestReport {
+            config: config::view(&row),
+            address: None,
+            structured: None,
+            probes: Vec::new(),
+            suggested_tier: None,
+            applied_tier: None,
+            warnings: Vec::new(),
+            interrupted: false,
+        },
+        total: if params.quick { 3 } else { 5 },
+        emit,
+    };
+    match test_probes(&mut prober, params, &mut progress) {
+        Ok(failure) => Ok((progress.report, failure)),
+        Err(ProbeError::Failed(error)) => Err(error),
+        Err(ProbeError::Interrupted) => {
+            let spec = OpSpec::new(AuditAction::LlmConfigChange, via)
+                .target(row.config_id.clone())
+                .detail(
+                    AuditDetail::new()
+                        .label("op", "test")
+                        .id("config", &row.name)
+                        .label("kind", config::kind_label(row.kind))
+                        .label("error_class", "interrupted")
+                        .count("completed", progress.report.probes.len() as u64)
+                        .count("total", progress.total),
+                );
+            global.write_recording_failure(spec, |_| Ok::<(), LlmError>(()))?;
+            progress.report.interrupted = true;
+            progress.report.warnings =
+                gate::warnings(row.kind, progress.report.address, endpoint.secure);
+            Ok((progress.report, None))
+        }
+    }
+}
+
+struct TestProgress<'a> {
+    report: LlmTestReport,
+    total: u64,
+    emit: &'a dyn Fn(u64, u64),
+}
+
+impl TestProgress<'_> {
+    fn start(&self, prober: &Prober<'_>) -> Result<(), ProbeError> {
+        prober.check_interrupt()?;
+        (self.emit)(self.report.probes.len() as u64, self.total);
+        prober.check_interrupt()
+    }
+
+    fn complete(&mut self, probe: LlmProbe) {
+        self.report.probes.push(probe);
+        (self.emit)(self.report.probes.len() as u64, self.total);
+    }
+}
+
+fn test_probes(
+    prober: &mut Prober<'_>,
+    params: &LlmTestParams,
+    progress: &mut TestProgress<'_>,
+) -> Result<Option<LlmError>, ProbeError> {
+    let row = prober.row;
+    let endpoint = prober.target.endpoint;
+    let relations_admitted = config::relation_admission(
+        row.kind,
+        params.relation_precision_main,
+        params.relation_precision_holdout,
+    )?;
+    let requested = config::parse_tier(row.kind, params.tier.as_ref())?;
+    let manual = requested.map(|(tier, _)| tier);
 
     // 连通与结构化输出。
+    progress.start(prober)?;
     let (sample, _) = CLASSIFY_CASES[0];
     let user = chunk_of(sample).user_message();
     let classify = template::template(LlmTask::Classify, &probe_profile());
@@ -572,39 +670,32 @@ pub(crate) fn test(
                     LlmError::Unavailable(other.message()),
                 ),
             };
-            probes.push(LlmProbe {
+            progress.complete(LlmProbe {
                 name: "connect".into(),
                 passed: false,
                 value: None,
                 note: Some(note),
                 duration_ms: millis(first.duration),
             });
-            let report = LlmTestReport {
-                config: config::view(&row),
-                address: None,
-                structured: None,
-                probes,
-                suggested_tier: None,
-                applied_tier: row.tier,
-                warnings: gate::warnings(
-                    row.kind,
-                    config::current_address(&endpoint),
-                    endpoint.secure,
-                ),
-            };
-            return Ok((report, Some(failure)));
+            prober.check_interrupt()?;
+            progress.report.applied_tier = row.tier;
+            progress.report.warnings =
+                gate::warnings(row.kind, config::current_address(endpoint), endpoint.secure);
+            return Ok(Some(failure));
         }
     };
     let address = answer.called.address;
-    probes.push(LlmProbe {
+    progress.report.address = Some(address);
+    progress.complete(LlmProbe {
         name: "connect".into(),
         passed: true,
         value: None,
         note: None,
         duration_ms: millis(first.duration),
     });
+    progress.start(prober)?;
     let structured = answer.value.is_some();
-    probes.push(LlmProbe {
+    let structured_probe = LlmProbe {
         name: "structured".into(),
         passed: structured,
         value: None,
@@ -614,7 +705,7 @@ pub(crate) fn test(
             (false, None) => "invalid_output".to_string(),
         }),
         duration_ms: 0,
-    });
+    };
 
     let mut thinking_unavailable =
         answer.called.completion.reasoning && prober.target.thinking != Thinking::Omit;
@@ -636,6 +727,11 @@ pub(crate) fn test(
     } else if row.kind != LlmKind::Online && prober.target.thinking == Thinking::Omit {
         prober.target.thinking = row.thinking.unwrap_or(Thinking::Omit);
     }
+    progress.report.structured = structured.then_some(prober.mode);
+    if !structured {
+        progress.total = 3;
+    }
+    progress.complete(structured_probe);
 
     let mut prompt_tps: Option<f64> = None;
     let mut prefix_cache = None;
@@ -644,6 +740,7 @@ pub(crate) fn test(
     let mut accuracy = None;
     if !params.quick && structured {
         // 准确率（顺带测速度）。
+        progress.start(prober)?;
         let started = Instant::now();
         let mut scores = Vec::new();
         for case in &EXTRACT_CASES {
@@ -678,7 +775,7 @@ pub(crate) fn test(
         }
         let value = scores.iter().sum::<f64>() / scores.len() as f64;
         accuracy = Some(value);
-        probes.push(LlmProbe {
+        progress.complete(LlmProbe {
             name: "accuracy".into(),
             passed: value >= THRESHOLDS[2].3,
             value: Some((value * 1000.0).round() / 1000.0),
@@ -687,6 +784,7 @@ pub(crate) fn test(
         });
 
         // 上下文。
+        progress.start(prober)?;
         let started = Instant::now();
         let mut previous = 0;
         let mut note = None;
@@ -743,7 +841,7 @@ pub(crate) fn test(
         if row.kind != LlmKind::Online {
             concurrency = Some(prober.concurrency()?);
         }
-        probes.push(LlmProbe {
+        progress.complete(LlmProbe {
             name: "context".into(),
             passed: context_tokens.is_some(),
             value: context_tokens.map(f64::from),
@@ -751,9 +849,10 @@ pub(crate) fn test(
             duration_ms: millis(started.elapsed()),
         });
     }
+    progress.start(prober)?;
     let generate_tps = median(&mut prober.speeds);
 
-    probes.push(LlmProbe {
+    progress.complete(LlmProbe {
         name: "speed".into(),
         passed: generate_tps.is_some_and(|speed| speed >= THRESHOLDS[2].1),
         value: generate_tps.map(|speed| (speed * 10.0).round() / 10.0),
@@ -796,7 +895,9 @@ pub(crate) fn test(
         concurrency,
         prefix_cache,
     };
-    config::record_test(global, via, &row, &outcome)?;
+    // 最后一次回调也能请求中断；只有全部探针结束并复核过标志才开始写事务。
+    prober.check_interrupt()?;
+    config::record_test(prober.global, prober.via, row, &outcome)?;
     let mut warnings = gate::warnings(row.kind, Some(address), endpoint.secure);
     if thinking_unavailable {
         warnings.push(LlmWarning {
@@ -815,17 +916,13 @@ pub(crate) fn test(
             message: "探针结果达不到 1 档：档位没有改；确实要用请加 --tier 指定".into(),
         });
     }
-    let row = config::find(global, Some(&row.name))?;
-    let report = LlmTestReport {
-        config: config::view(&row),
-        address: Some(address),
-        structured: structured.then_some(prober.mode),
-        probes,
-        suggested_tier: suggested,
-        applied_tier: tier.map(|(tier, _)| tier).or(row.tier),
-        warnings,
-    };
-    Ok((report, None))
+    let row = config::find(prober.global, Some(&row.name))?;
+    progress.report.config = config::view(&row);
+    progress.report.structured = structured.then_some(prober.mode);
+    progress.report.suggested_tier = suggested;
+    progress.report.applied_tier = tier.map(|(tier, _)| tier).or(row.tier);
+    progress.report.warnings = warnings;
+    Ok(None)
 }
 
 fn mode_name(mode: StructuredMode) -> &'static str {
