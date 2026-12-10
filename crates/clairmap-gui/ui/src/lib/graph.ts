@@ -1,6 +1,8 @@
 // 实体与关系（G4）的小工具：证据怎么换成阅读器的定位。
 
-import type { EntityStats, GraphEvidence } from "./commands";
+import type { EntityStats, GraphEvidence, LocateWindow } from "./commands";
+import type { ExcerptParts } from "./search";
+import { excerptParts } from "./search";
 import type { DocTarget } from "./state.svelte";
 
 /** 证据在阅读器里的定位：主区间在前、附加区间按原顺序在后。原证据不可核对或没有位置时没有入口（返回 null）。 */
@@ -92,4 +94,39 @@ export function evidenceByBase(items: GraphEvidence[]): { base: string | null; i
 /** 长 ID 的简写（前 8 位 … 后 4 位），完整的放在提示里。 */
 export function shortId(id: string): string {
   return id.length > 16 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
+}
+
+/**
+ * 证据取原文片段时 `doc locate` 的参数，照契约 `DocLocateParams::from_evidence`：按提及定位，
+ * 并带上证据当时的解析代、主块与提及载荷修订，核心据此判断原文是不是还是那一版（不拿新内容冒充）。
+ * 证据已退役、不可核对、没有区间或缺修订的写入方时没有片段（返回 null）。
+ */
+export function locateParams(evidence: GraphEvidence, project: string | null): Record<string, unknown> | null {
+  if (evidence.unavailable || evidence.retired || !evidence.span || evidence.span.start >= evidence.span.end) {
+    return null;
+  }
+  if (!evidence.block_id || !evidence.payload_revision_by) {
+    return null;
+  }
+  return {
+    ...(project ? { project } : {}),
+    document: evidence.document_id,
+    mention: evidence.mention_id,
+    expect_generation: evidence.evidence_generation,
+    expect_block: evidence.block_id,
+    expect_mention_hlc: `${evidence.payload_revision.wall_ms}:${evidence.payload_revision.counter}`,
+    expect_mention_by: evidence.payload_revision_by,
+    limit: 1,
+  };
+}
+
+/** 一段原文窗口切成命中前、命中、命中后；区间超出片段的部分截到片段里，与片段不相交时整段不标。 */
+export function windowParts(window: LocateWindow): ExcerptParts | null {
+  const excerpt = window.excerpt;
+  const range = window.ranges[0];
+  const match =
+    range && range.end > excerpt.start && range.start < excerpt.end
+      ? { start: Math.max(range.start, excerpt.start), end: Math.min(range.end, excerpt.end) }
+      : null;
+  return excerptParts({ excerpt, match });
 }
