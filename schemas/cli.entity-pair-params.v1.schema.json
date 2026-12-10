@@ -1,0 +1,29 @@
+{
+  "$id": "urn:clairmap:schema:cli.entity-pair-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`entity merge` 与 `entity cannot-link` 的参数。",
+  "properties": {
+    "a": {
+      "pattern": "^ent_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "b": {
+      "pattern": "^ent_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "a",
+    "b"
+  ],
+  "title": "EntityPairParams",
+  "type": "object"
+}

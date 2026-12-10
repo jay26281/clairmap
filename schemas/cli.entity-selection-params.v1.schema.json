@@ -1,0 +1,33 @@
+{
+  "$id": "urn:clairmap:schema:cli.entity-selection-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`entity selection` 的参数；可用已退役提及定位。",
+  "properties": {
+    "mention": {
+      "pattern": "^men_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "operation": {
+      "default": null,
+      "description": "同一提及关联多个选择时，用操作 ID 区分。",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "mention"
+  ],
+  "title": "EntitySelectionParams",
+  "type": "object"
+}

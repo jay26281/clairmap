@@ -1,0 +1,139 @@
+//! 人工作业的输入和固定错误；输入只引用来源或已有标识，不携带资料值。
+
+use std::fmt;
+
+use clairmap_contracts::cli::ErrorCode;
+
+use crate::infra::db::{AuditError, DbError, MigrationError, OpError, SqlError, SqlErrorKind};
+
+pub(crate) enum EntityIntent {
+    Create {
+        mention: String,
+    },
+    Merge {
+        a: String,
+        b: String,
+    },
+    Split {
+        id: String,
+        mentions: Vec<String>,
+    },
+    CannotLink {
+        a: String,
+        b: String,
+    },
+    Confirm {
+        id: String,
+    },
+    Reject {
+        id: String,
+    },
+    AliasAdd {
+        id: String,
+        mention: String,
+    },
+    AliasRemove {
+        id: String,
+        alias: String,
+    },
+    SelectMention {
+        mention: String,
+        clear: bool,
+        operation: Option<String>,
+    },
+}
+
+pub(crate) enum EntityDecisionError {
+    Usage,
+    NotFound,
+    Conflict,
+    AlreadyMerged,
+    AmbiguousSelection,
+    Integrity,
+    Budget,
+    Sql(SqlError),
+    Db(DbError),
+}
+
+impl EntityDecisionError {
+    pub(crate) fn code(&self) -> ErrorCode {
+        match self {
+            Self::Usage => ErrorCode::Usage,
+            Self::NotFound => ErrorCode::NotFound,
+            Self::Conflict | Self::AlreadyMerged | Self::AmbiguousSelection | Self::Budget => {
+                ErrorCode::Conflict
+            }
+            Self::Integrity => ErrorCode::Integrity,
+            Self::Sql(error) | Self::Db(DbError::Sql(error)) => match error.kind() {
+                SqlErrorKind::Busy => ErrorCode::Conflict,
+                SqlErrorKind::Constraint => ErrorCode::Integrity,
+                _ => ErrorCode::Internal,
+            },
+            Self::Db(DbError::Busy { .. } | DbError::OpConflict) => ErrorCode::Conflict,
+            Self::Db(
+                DbError::Integrity { .. }
+                | DbError::WrongDatabase { .. }
+                | DbError::Migration(MigrationError::ChecksumMismatch { .. })
+                | DbError::Audit(AuditError::Unavailable(_)),
+            ) => ErrorCode::Integrity,
+            Self::Db(_) => ErrorCode::Internal,
+        }
+    }
+}
+
+impl fmt::Display for EntityDecisionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Usage => "参数或所选资料不适用于此实体操作",
+            Self::NotFound => "找不到指定的实体、提及、别名或选择操作",
+            Self::Conflict => "当前图谱状态或证据不允许此操作；请刷新后检查",
+            Self::AlreadyMerged => "两个实体已属同一等价类，无需再次合并",
+            Self::AmbiguousSelection => {
+                "提及对应多个竞争槽；查询或清除选择时请用 --operation 指定操作 ID"
+            }
+            Self::Integrity => "图谱数据或决定日志的完整性检查失败",
+            Self::Budget => "图谱操作超过单次工作预算",
+            Self::Sql(_) | Self::Db(_) => match self.code() {
+                ErrorCode::Conflict => "项目库正忙，稍后重试",
+                ErrorCode::Integrity => "项目库或图谱的完整性检查失败",
+                _ => "无法读取或保存实体决定",
+            },
+        })
+    }
+}
+
+impl fmt::Debug for EntityDecisionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::error::Error for EntityDecisionError {}
+
+impl From<SqlError> for EntityDecisionError {
+    fn from(error: SqlError) -> Self {
+        Self::Sql(error)
+    }
+}
+
+impl From<DbError> for EntityDecisionError {
+    fn from(error: DbError) -> Self {
+        Self::Db(error)
+    }
+}
+
+impl OpError for EntityDecisionError {
+    fn error_class(&self) -> &'static str {
+        match self {
+            Self::Usage => "invalid_entity_intent",
+            Self::NotFound => "entity_target_not_found",
+            Self::Conflict => "entity_decision_conflict",
+            Self::AlreadyMerged => "entity_already_merged",
+            Self::AmbiguousSelection => "ambiguous_candidate_selection",
+            Self::Integrity => "entity_decision_integrity",
+            Self::Budget => "entity_decision_budget",
+            Self::Sql(error) => error.error_class(),
+            Self::Db(error) => error.error_class(),
+        }
+    }
+}

@@ -1067,7 +1067,7 @@ clairmap dict remove example.customer-words --from-project
 
 ## 15. 实体与关系命令（GRF-001、EXT-012、ERS-002、ERS-004–ERS-006、ERS-010、SEC-012）
 
-实现在 `crates/clairmap-core/src/commands/{entity,relation}.rs` 与 `modules/{resolve,graph}/`，文字渲染在 `crates/clairmap-cli/src/render_{entity,relation}.rs`。已注册 `list/show` 四个读命令；其余是第二段的设计，不表示已可用。字段级定义以生成的 `schemas/cli.entity-*`、`cli.relation-*` 为准。本章落实 ADR-0045，展示按 ADR-0046 D156：这组命令只按原值交付，不支持遮挡或披露。全部是需要状态的项目作用域命令，`--project` 不给时用当前项目。显示数据由核心投影；输出含资料文本的类型不实现 `Debug`，文本经安全转义，GUI 用 SafeText。
+实现在 `crates/clairmap-core/src/commands/{entity,relation}.rs` 与 `modules/{resolve,graph}/`，文字渲染在 `crates/clairmap-cli/src/render_{entity,relation}.rs`。已注册实体和关系的查询与单条实体写命令。字段级定义以生成的 `schemas/cli.entity-*`、`cli.relation-*` 为准。本章落实 ADR-0045，展示按 ADR-0046 D156：这组命令只按原值交付，不支持遮挡或披露。全部是需要状态的项目作用域命令，`--project` 不给时用当前项目。显示数据由核心投影；输出含资料文本的类型不实现 `Debug`，文本经安全转义，GUI 用 SafeText。
 
 ### 15.1 命令
 
@@ -1087,9 +1087,9 @@ clairmap dict remove example.customer-words --from-project
 | `entity select-mention <提及 ID>` | 写 | `mention` 必填；`--clear` 清除该竞争位置的锁，可用已退役旧提及；`--operation <选择操作 ID>` 在同提及多槽时精确定位（仅与 `--clear` 一起）；不带 `--clear` 时须是唯一可选的当前候选槽 | 同上 | `entity_decision` / `select_candidate` 或 `clear_candidate_selection` |
 | `entity selection <提及 ID>` | 读（仅标识和状态，不披露值） | `mention` 必填，允许已退役 ID；`--operation <选择操作 ID>` 可消除多槽歧义 | `cli.entity-selection` | — |
 
-四个已登记的参数契约是 `cli.entity-{list,show}-params` 与 `cli.relation-{list,show}-params`；其余随实现 PR 登记。`--type` 对应参数的序列化键 `type`；注册表选项直接登记为 `type`，不是给 `entity_type` 添加 CLI 私有别名。类型、关系和状态的取值来自对应契约枚举。
+参数契约分别登记在 `cli.entity-*-params` 与 `cli.relation-*-params` 下。`--type` 对应参数的序列化键 `type`；注册表选项直接登记为 `type`，不是给 `entity_type` 添加 CLI 私有别名。类型、关系和状态的取值来自对应契约枚举。
 
-`list/show` 已用于可信 CLI / GUI 入口；MCP、模型与其他入口不继承此原值读权限。`selection` 随实际可用的写命令一起上实现 PR。`alias-add`/`alias-remove` 为单层动词（注册表不支持三段规范名），需求附录 A 的 `alias add` 是示意。上述写操作保留历史，不标为破坏性命令，不接受 `--yes`。拆分是在旧类留下旧 ID、把指定支持分到新 ID，**不是撤销整条合并决定**；不能用它假装恢复被并方旧 ID 和以后新证据的归属，整条撤销未纳入本期。确认/驳回仅实体；关系人工变更、自动消解、审核队列与清单文件导出不在本章。项目实际需投影时由已有抽取/恢复写路径记 `graph_project`，读命令不启动回填。
+`list/show` 已用于可信 CLI / GUI 入口；MCP、模型与其他入口不继承此原值读权限。`selection` 不改提及或决定。`alias-add`/`alias-remove` 为单层动词（注册表不支持三段规范名），需求附录 A 的 `alias add` 是示意。上述写操作保留历史，不标为破坏性命令，不接受 `--yes`。拆分是在旧类留下旧 ID、把指定支持分到新 ID，**不是撤销整条合并决定**；不能用它假装恢复被并方旧 ID 和以后新证据的归属，整条撤销未纳入本期。确认/驳回仅实体；关系人工变更、自动消解、审核队列与清单文件导出不在本章。项目实际需投影时由已有抽取/恢复写路径记 `graph_project`，读命令不启动回填。
 
 ```text
 clairmap entity list --type service
@@ -1109,11 +1109,11 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - **列表** `cli.relation-list`：`items: RelationSummary[]`、可选 `next_cursor`、`projection`。每行 `id`、`type`、`from`/`to`（规范 ID、端点类型、原值标签）、`state`、`sources`、`confidence`、`evidence_count`、`retired`。默认活跃候选/确认；历史筛选同实体。`--entity` 解析旧 ID/合并跳转后匹配任一端，`--doc` 匹配边的证据而不是端点所有文档。每条证据边保留独立 ID。
 - **详情** `cli.relation-show`：`relation`、允许展示的 `attributes`、`evidence`、可选 `next_cursor`、`projection`；已退休/隐藏端点按历史状态显示。推断边不充当开放端口事实（ADR-0045 D152）。
 - **证据定位**：`GraphEvidence` 含提及 ID、文档 ID、可用时的原块与 UTF-8 字节区间及有序附加区间、证据角色、来源、输入代次、载荷修订及 `retired` / `unavailable`。载荷修订和入库 HLC 用分量而非打包整数传输。可信观测毫秒与入库 HLC 是不同字段，范围半开、缺值不匹配；与文档及来源必须在同一支持上满足。首段不复制原文窗口；出处经已有 `doc provenance` 按文档查，名称别名可另带其出处 ID。显式删除资料后旧派生摘要也不返回。
-- **分页**：缺省 50、上限 1000，正整数；超过上限按 1000。列表按 ID 字典序；证据先按安全标识（文档 ID、提及 ID、证据角色；实体再以基础身份破同分）排序，不在游标编码源偏移、秘密值或按秘密排序的键。别名/成员按 ID。游标绑定版本、项目、命令、范围及查询/图代次；篡改/错误格式或不同选择器为 `USAGE`，图代次或项目/全局审计版本变更为 `CONFLICT` 并指示从首页开始。有存活长操作时不交付或接续跨请求游标；不需游标的单快照读仍可执行。查询有独立字节、行数和工作预算。页可能少于请求条数，甚至为空而仍有游标；单个聚合超出安全工作预算返回可重试 `CONFLICT`。详情一页一个段，不跨段混排。过滤取交集；实体、关系、提及 ID 用全 ID；`--doc` 可沿用第 14 章文档 ID 前缀解析。`projection` 给 `current`、`backfill_required` 或 `pending`、可选原因/待处理数；过期贡献只在显式历史模式下可见并带标记。未完成时列表可空但不能声称无匹配；详情无法判断该 ID 时返回可重试 `CONFLICT`，各页不承诺跨命令快照。
+- **分页**：缺省 50、上限 1000，正整数；超过上限按 1000。列表按 ID 字典序；证据先按安全标识（文档 ID、提及 ID、证据角色；实体再以基础身份破同分）排序，不在游标编码源偏移、秘密值或按秘密排序的键。别名/成员按 ID。游标绑定版本、项目、命令、范围及查询/图代次；篡改/错误格式或不同选择器为 `USAGE`，图代次或项目/全局审计版本变更为 `CONFLICT` 并指示从首页开始。有存活长操作时不交付或接续跨请求游标；不需游标的单快照读仍可执行。查询有独立字节、行数和工作预算。页可能少于请求条数，甚至为空而仍有游标。列表达到工作时限且已推进稳定键时，交付已完整校验的条目和续读游标，覆盖以 `pending` / `budget_exceeded` 表示（若尚未回填则保留 `backfill_required`）；不跳过未校验条目。仍未推进稳定键或详情达到时限时，返回可重试 `CONFLICT`。详情一页一个段，不跨段混排。过滤取交集；实体、关系、提及 ID 用全 ID；`--doc` 可沿用第 14 章文档 ID 前缀解析。`projection` 给 `current`、`backfill_required` 或 `pending`、可选原因/待处理数；过期贡献只在显式历史模式下可见并带标记。未完成时列表可空但不能声称无匹配；详情无法判断该 ID 时返回可重试 `CONFLICT`，各页不承诺跨命令快照。
 
 ### 15.4 审计与错误
 
-- 四条读命令固定只读，不写业务或披露事件；归档项目可浏览。首次运行仍遵守自动初始化约定；已存在库的浏览不做迁移、恢复或回填。物理迁移尚未应用时返回 `CONFLICT`，由正常写入口升级。
+- 五条读命令固定只读，不写业务或披露事件；归档项目可浏览。首次运行仍遵守自动初始化约定；已存在库的浏览不做迁移、恢复或回填。物理迁移尚未应用时返回 `CONFLICT`，由正常写入口升级。
 - `entity_decision` 在项目链单事务，目标仅验证后的实体 ID/提及 ID/项目 ID，`detail` 含固定 `op`、成功时的 `operation_id`、所选证据计数（如适用）。校验失败只许固定类别或已验证 ID，不能回显用户输入。`graph_project` 单事务/有界批次项目审计，目标项目 ID，`detail = {documents, entities_changed, relations_changed, pending}`（仅计数）。操作日志 O 与项目审计 A 是两种不同记录，不互代。
 
 | 情形 | 错误码（退出码） |
@@ -1139,9 +1139,11 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - `graph::relation_page(snapshot, &RelationFilter, &Position, limit)`、`incident_relations`（必填实体）、`relations_for_documents`（必填文档集合）返回 `Page<RelationSummary>`；`relation_detail(snapshot, id, &Position, limit)` 返回详情与下一位置。`IdentityPredicate` 限显式关系类型的本体身份属性。
 - `EvidenceFilter` 接受完整文档 ID（最多 1000）、来源及 `TimeRange`（业务观测毫秒或入库 HLC）。调用方以 `snapshot.projection()` 了解这一批是否发现陈旧贡献，不直接读表。后续本地 MCP 照 MCP-004 返回原值、照 MCP-008 由入口审计，本段不接该适配器。
 
+- 10b 删除或移出资料：在源库原事务写入资料墓碑后，调用 `graph::invalidate_removed_document(&mut Tx, document_id)`。从该快照起不交付依赖已删资料的旧摘要，后续维护消费待办。目标库以自己的密钥重新计算，不复制 D 行或源项目决定。
+
 ### 15.7 首次回填
 
-没有任何提及的新库或升级库直接是已发布空图（`current`），未知 ID 返回 `NOT_FOUND`。存在尚未投影的提及才报告 `backfill_required`，此时未知详情返回 `CONFLICT`，不以空列表假装已经处理。**以下回填与自动更新在实现 PR 接入。** 使用者显式运行 `clairmap extract run --all`；界面应提供“回填实体与关系”入口，复用同一命令与进度，实作由界面线负责。浏览列表和详情不启动长任务；新文档正常抽取后自动更新。手工 `extract run` 即使无抽取待办也可续消费图待办，按 D155 区分抽取完成和投影完成。
+没有任何提及的新库或升级库直接是已发布空图（`current`），未知 ID 返回 `NOT_FOUND`。存在尚未投影的提及才报告 `backfill_required`，此时未知详情返回 `CONFLICT`，不以空列表假装已经处理。使用者显式运行 `clairmap extract run --all`；界面应提供“回填实体与关系”入口，复用同一命令与进度，实作由界面线负责。读取不装配规则集，改核对发布写路径保存的指纹证明与当前规则配置版本。旧版图无证明时先显示待更新；运行普通 `extract run` 即可校验并补记证明，不必重抽取相同输入。浏览列表和详情不启动长任务；新文档正常抽取后自动更新。手工 `extract run` 即使无抽取待办也可续消费图待办，按 D155 区分抽取完成和投影完成。CLI 另报发布、失败、待办计数；当规则换版使待办总量未知时，不显示为零。`extract run --stale` 重抽旧指纹文档；规则版本尚混合时不报全库 `current`。
 
 ## 16. 检索命令（SCH-001、SCH-002、PRJ-010；ADR-0044、ADR-0048）
 
