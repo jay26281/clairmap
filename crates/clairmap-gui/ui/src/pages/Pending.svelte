@@ -6,6 +6,7 @@
   // （run_command_with_password，只有命令清单里标着要口令的 password.add 接受），交出后立刻清空输入框。
   import type { DocList, ParseRun, ParseStatus, PasswordAddResult } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
+  import Icon from "../lib/components/Icon.svelte";
   import ParseSummaryView from "../lib/components/ParseSummaryView.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import { timeText } from "../lib/format";
@@ -29,6 +30,17 @@
   let docs = $state<Record<Category, DocList | null>>({ password: null, failed: null, held: null });
   let status = $state<ParseStatus | null>(null);
   let later = $state<Set<Category>>(new Set());
+  /** 每类一张可折叠的卡片（原型的 .inbox-g），缺省展开。 */
+  let folded = $state<Set<Category>>(new Set());
+  function toggleFold(id: Category): void {
+    const next = new Set(folded);
+    if (next.has(id)) {
+      next.delete(id);
+    } else {
+      next.add(id);
+    }
+    folded = next;
+  }
   let error = $state<{ code: string; message: string; hint?: string } | null>(null);
   let busy = $state(false);
 
@@ -107,21 +119,30 @@
 </script>
 
 <div class="panel-page">
-  <h1>{t("nav.pending")}</h1>
+  <div class="page-head"><h1 class="grow">{t("nav.pending")}</h1><span class="muted small">{t("pending.subtitle")}</span></div>
   <ErrorBox {error} />
   {#if archived}<div class="box warn">{t("action.blocked.archived")}</div>{/if}
 
   {#if counts && shown.length === 0 && postponed.length === 0}
-    <div class="empty">{t("pending.none")}</div>
+    <div class="empty big"><Icon name="inbox" size={32} /><div>{t("pending.none")}</div></div>
   {/if}
 
   {#each shown as category (category.id)}
-    <section class="card">
-      <div class="card-head">
-        <h2>{t(category.title)} <span class="badge">{counts ? category.count(counts) : 0}</span></h2>
-        <button type="button" class="link" onclick={() => postpone(category.id)}>{t("pending.later")}</button>
+    {@const open = !folded.has(category.id)}
+    <section class="inbox-g">
+      <div class="gh">
+        <button type="button" class="gh-main" aria-expanded={open} onclick={() => toggleFold(category.id)}>
+          <Icon name={category.icon} />
+          <span class="grow">
+            <b class="block">{t(category.title)} <span class="badge">{counts ? category.count(counts) : 0}</span></b>
+            <span class="block muted small">{t(category.hint)}</span>
+          </span>
+          <Icon name={open ? "down" : "expand"} />
+        </button>
+        <button type="button" class="link small" onclick={() => postpone(category.id)}>{t("pending.later")}</button>
       </div>
-      <div class="muted">{t(category.hint)}</div>
+      {#if open}
+      <div class="gb">
 
       {#if category.id === "password"}
         {#if passwordReady}
@@ -184,6 +205,8 @@
             <div class="muted">{t("pending.more", { count: list.page.total - list.documents.length })}</div>
           {/if}
         </div>
+      {/if}
+      </div>
       {/if}
     </section>
   {/each}
