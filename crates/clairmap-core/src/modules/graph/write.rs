@@ -11,7 +11,7 @@ use clairmap_contracts::ontology::Source;
 
 use super::{derive, maintenance};
 use crate::infra::crypto::keystore::ClientIdentity;
-use crate::infra::db::{AuditDetail, DbError, OpSpec, Query, SqlError, Tx, WriteError, hex_lower};
+use crate::infra::db::{AuditDetail, DbError, OpSpec, Query, Tx, WriteError};
 use crate::infra::ids::HmacIds;
 use crate::modules::project::ProjectSession;
 use crate::modules::{extract, resolve};
@@ -31,6 +31,7 @@ pub(crate) fn maintain_session(
     session: &ProjectSession,
     runtime: &Runtime,
     backfill: bool,
+    options: extract::RulesetOptions,
     interrupt: Option<&AtomicBool>,
 ) -> Result<GraphMaintenance, DbError> {
     let ids = HmacIds::new(session.keys.id_key());
@@ -39,6 +40,7 @@ pub(crate) fn maintain_session(
         &runtime.global,
         session.via,
         backfill,
+        options,
         || interrupt.is_some_and(|flag| flag.load(Ordering::Relaxed)),
         |tx, document, input| match publish_document(
             tx,
@@ -51,13 +53,28 @@ pub(crate) fn maintain_session(
             Ok((changes, _)) => Ok(changes),
             Err(EntityDecisionError::Budget) => Err(ProjectionFailure::BudgetExceeded),
             Err(EntityDecisionError::Sql(ref error))
-                if resolve::projection_budget_exceeded(error)
+                if extract::graph_mention_budget_exceeded(error)
+                    || resolve::projection_budget_exceeded(error)
                     || derive::projection_budget_exceeded(error) =>
             {
                 Err(ProjectionFailure::BudgetExceeded)
             }
             Err(EntityDecisionError::Sql(error)) => Err(ProjectionFailure::Sql(error)),
-            Err(_) => Err(ProjectionFailure::Sql(SqlError::row_shape(0))),
+            Err(EntityDecisionError::Integrity) => Err(ProjectionFailure::Integrity),
+            Err(EntityDecisionError::Conflict | EntityDecisionError::NotFound) => {
+                Err(ProjectionFailure::Stale)
+            }
+            Err(error @ EntityDecisionError::Db(_))
+                if error.code() == clairmap_contracts::cli::ErrorCode::Integrity =>
+            {
+                Err(ProjectionFailure::Integrity)
+            }
+            Err(EntityDecisionError::Db(error)) => Err(ProjectionFailure::Database(error)),
+            Err(
+                EntityDecisionError::Usage
+                | EntityDecisionError::AlreadyMerged
+                | EntityDecisionError::AmbiguousSelection,
+            ) => Err(ProjectionFailure::InvalidInput),
         },
     )?;
     Ok(GraphMaintenance {
@@ -86,9 +103,6 @@ fn publish_document(
     } else {
         extract::graph_mentions(&view, doc, MAX_MENTIONS + 1)?
     };
-    if mentions.len() > MAX_MENTIONS as usize {
-        return Err(EntityDecisionError::Budget);
-    }
     let arbitration = if removed {
         None
     } else {
@@ -158,9 +172,6 @@ fn document_identities(
     generation: u32,
 ) -> Result<Vec<DecisionIdentity>, EntityDecisionError> {
     let mentions = extract::graph_mentions(view, doc, MAX_MENTIONS + 1)?;
-    if mentions.len() > MAX_MENTIONS as usize {
-        return Err(EntityDecisionError::Budget);
-    }
     let a = arbitrate(view, ids, replay, doc)?;
     if a.parse_generation != generation {
         return Err(EntityDecisionError::Conflict);
@@ -210,11 +221,7 @@ pub(crate) fn apply_entity_decision(
             let result = session.db.write(spec, |tx| {
                 let view = tx.query_view();
                 let prior = resolve::load_replay(&view, &session.id, key, &[])?;
-                let ruleset = hex_lower(
-                    &extract::active_ruleset(global, Some(&view))?
-                        .ruleset
-                        .fingerprint(),
-                );
+                let ruleset = super::rule_version::current(global, &view)?.unwrap_or_default();
                 let mut identities = Vec::new();
                 for doc in resolve::decision_documents(&view, &intent)? {
                     let generation = maintenance::document_current(&view, &doc, &ruleset)?

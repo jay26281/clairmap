@@ -2068,6 +2068,117 @@ fn llm_009_consumer_honors_probed_concurrency() {
 }
 
 #[test]
+fn grf_001_llm_004_chunk_writebacks_only_replace_facts_at_terminal_commit() {
+    use super::run;
+    use crate::modules::{extract, graph, parse};
+
+    for reparse_at_second in [false, true] {
+        let (_env, engine) = env_and_engine();
+        let doc = note_with_text(&engine, "模型分块测试");
+        let body = format!("张三负责。{}", "甲".repeat(1700));
+        seed_text(&engine, &doc, &[("paragraph", None, &body, None)]);
+        let rt = engine.runtime().unwrap();
+        let session =
+            project::open_session_for_write(&rt.project_env(), &rt.default_project_id).unwrap();
+        let generation = session
+            .db
+            .read(|v| Ok(parse::current_ir(v, &doc)?.unwrap().generation))
+            .unwrap();
+        let server = FakeServer::start({
+            let (doc, body, rt) = (doc.clone(), body.clone(), rt.clone());
+            move |request, index| {
+                if index == 0 {
+                    assert!(request.user().contains("张三"));
+                    openai_stream(r#"{"entities":[{"type":"person","text":"张三"}]}"#)
+                } else {
+                    if reparse_at_second {
+                        let db =
+                            project::open_project_db(&rt.project_env(), &rt.default_project_id)
+                                .unwrap();
+                        db.write(OpSpec::new(AuditAction::LlmQueueChange, Via::Cli), |tx| {
+                            parse::seed_current_text(tx, &doc, &[("paragraph", None, &body, None)])
+                        })
+                        .unwrap();
+                    }
+                    openai_stream(r#"{"entities":[]}"#)
+                }
+            }
+        });
+        add_config(&engine, "chunks", &server.base_url(), json!({"tier":"1A"}));
+        let mut models = run::Models::load(&rt.global).unwrap();
+        models.on_extract_commit = Some(&graph::invalidate_document);
+        let passed_first = AtomicBool::new(false);
+        let report = run::run(
+            &session,
+            &models,
+            &serde_json::from_value(json!({"document":doc,"task":"note_extract"})).unwrap(),
+            &|progress| {
+                if progress.done != 1
+                    || progress.total != 2
+                    || passed_first.swap(true, Ordering::SeqCst)
+                {
+                    return;
+                }
+                let job = session
+                    .db
+                    .read(|v| {
+                        let jobs = super::store::project::open_jobs(v)?;
+                        assert_eq!(jobs.len(), 1);
+                        assert_eq!(jobs[0].chunks_done, 1);
+                        assert!(extract::graph_mentions(v, &doc, 10)?.is_empty());
+                        assert!(
+                            extract::graph_input(v, &doc, generation)?
+                                .producers
+                                .is_empty()
+                        );
+                        assert_eq!(
+                            graph::projection_status(v)?.state,
+                            clairmap_contracts::entity::ProjectionState::Current
+                        );
+                        Ok(jobs[0].job_id.clone())
+                    })
+                    .unwrap();
+                assert_eq!(
+                    session
+                        .db
+                        .read(|v| super::store::project::calls_of(v, &job))
+                        .unwrap()[0]
+                        .0,
+                    "ok"
+                );
+            },
+        )
+        .unwrap();
+        assert!(passed_first.load(Ordering::SeqCst));
+        let result = &report.results[0];
+        assert_eq!(result.calls, 2);
+        let records = session
+            .db
+            .read(|v| super::store::project::calls_of(v, &result.job.job_id))
+            .unwrap();
+        let facts = session
+            .db
+            .read(|v| extract::graph_mentions(v, &doc, 10))
+            .unwrap();
+        if reparse_at_second {
+            assert_eq!(result.job.state, "failed");
+            assert_eq!(records[1].0, "cancelled");
+            assert_eq!(records[1].1.as_deref(), Some("stale_ir"));
+            assert_eq!(result.job.chunks_done, 1);
+            assert!(facts.is_empty());
+        } else {
+            assert_eq!(result.job.state, "done");
+            assert_eq!(records[1].0, "ok");
+            assert_eq!(facts.len(), 1);
+            assert_eq!(
+                session.db.read(graph::projection_status).unwrap().state,
+                clairmap_contracts::entity::ProjectionState::Pending
+            );
+        }
+    }
+}
+
+#[test]
 fn ext_005_llm_004_relaxed_judgement_publishes_only_true_from_current_snapshot() {
     use super::run::{self, Models};
     use crate::modules::extract::{self, ExtractRequest, ExtractScope, RulesetOptions};
@@ -2084,19 +2195,29 @@ fn ext_005_llm_004_relaxed_judgement_publishes_only_true_from_current_snapshot()
     });
     let (_env, engine) = env_and_engine();
     add_config(&engine, "judge", &server.base_url(), json!({"tier": "1B"}));
-    let doc = note_with_text(&engine, "虚构");
-    seed_text(
-        &engine,
-        &doc,
-        &[
-            ("paragraph", None, "password -> FictionOne4", None),
-            ("paragraph", None, "password -> FictionTwo6", None),
-            ("paragraph", None, "password -> FictionThree7", None),
-        ],
-    );
+    let doc = engine
+        .run_command("note.add", json!({"text":"虚构","no_parse":true}))
+        .unwrap()
+        .data["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let rt = engine.runtime().expect("状态");
     let session = project::open_session_for_write(&rt.project_env(), &rt.default_project_id)
         .expect("项目会话");
+    use crate::modules::graph;
+    use clairmap_contracts::entity::ProjectionState;
+    graph::stage_paragraphs(
+        &session,
+        &doc,
+        0,
+        false,
+        &[
+            "password -> FictionOne4",
+            "password -> FictionTwo6",
+            "password -> FictionThree7",
+        ],
+    );
     let request = ExtractRequest {
         trigger: ExtractTrigger::Manual,
         scope: ExtractScope::Document(doc.clone()),
@@ -2113,7 +2234,7 @@ fn ext_005_llm_004_relaxed_judgement_publishes_only_true_from_current_snapshot()
             &rt.global,
             request,
             None,
-            None,
+            Some(&graph::invalidate_document),
             RulesetOptions {
                 relax_level: level,
                 ..Default::default()
@@ -2162,10 +2283,12 @@ fn ext_005_llm_004_relaxed_judgement_publishes_only_true_from_current_snapshot()
     let report = run::run(&session, &models, &params, &|_| {}).expect("默认关闭");
     assert_eq!(report.enqueued, 0);
     let commits = std::sync::atomic::AtomicUsize::new(0);
-    let notify = |_: &mut crate::infra::db::Tx<'_>, document: &str, _, _: &str| {
-        assert_eq!(document, doc);
+    let notify = |tx: &mut crate::infra::db::Tx<'_>, event: extract::FactCommit<'_>| {
+        assert_eq!(event.document, doc);
+        assert_eq!(event.producer, extract::FactProducer::Relaxed);
+        assert_eq!(event.coverage, extract::FactCoverage::Complete);
         commits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(())
+        graph::invalidate_document(tx, event)
     };
     models.on_extract_commit = Some(&notify);
     models.admit_relaxation_for_test();
@@ -2173,6 +2296,42 @@ fn ext_005_llm_004_relaxed_judgement_publishes_only_true_from_current_snapshot()
     assert_eq!(report.results[0].job.state, "done");
     assert_eq!(report.results[0].calls, 3);
     assert_eq!(commits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(
+        session.db.read(graph::projection_status).unwrap().state,
+        ProjectionState::Pending
+    );
+    let published_graph = graph::with_test_run_budget(Duration::from_secs(600), || {
+        graph::maintain_session(
+            &session,
+            &rt,
+            false,
+            RulesetOptions {
+                relax_level: RelaxLevel::L1,
+                ..Default::default()
+            },
+            None,
+        )
+    })
+    .unwrap();
+    assert_eq!(
+        (
+            published_graph.published,
+            published_graph.failed,
+            published_graph.projection.state
+        ),
+        (1, 0, ProjectionState::Current)
+    );
+    let listed: Value = ok(
+        &engine,
+        "entity.list",
+        json!({"doc":doc,"type":"credential"}),
+    );
+    let item = listed["items"]
+        .as_array()
+        .unwrap()
+        .first()
+        .expect("判真凭据有实体");
+    assert_eq!(item["sources"], json!(["rule"]));
     let events = project_events(&engine);
     let publication = events
         .iter()

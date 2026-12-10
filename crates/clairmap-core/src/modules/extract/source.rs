@@ -8,9 +8,8 @@ use clairmap_contracts::ontology::{AttributePair, EntityType};
 use clairmap_rules::engine::CandidateMention;
 use clairmap_rules::ids::mention_id_with;
 
-use super::{ColumnHint, ExtractCommit, store};
+use super::{ColumnHint, ExtractCommit, FactProducer, commit, store};
 use crate::infra::db::{SqlError, Tx};
-use crate::infra::jobs::{self, JobKind, TaskState};
 use crate::modules::{note, parse};
 
 const EXTRACTOR: &str = "clairmap.llm";
@@ -30,6 +29,13 @@ impl ModelPartition {
             Self::Note => "note_extract",
             Self::Text => "block_extract",
             Self::Header => "header_map",
+        }
+    }
+    fn producer(self) -> FactProducer {
+        match self {
+            Self::Note => FactProducer::ModelNote,
+            Self::Text => FactProducer::ModelText,
+            Self::Header => FactProducer::ModelHeader,
         }
     }
 }
@@ -82,7 +88,7 @@ pub(crate) struct SourceReplacement<'a> {
 
 /// 在生产者结束任务的审计事务内替换一个固定分区；调用方须先核对该提交仍是该分区最新的任务版本，
 /// 包括空替换。解析代次改变或已无当前 IR 时返回 `false`，不更新、不退役；无效事实让整个事务回滚。
-/// 与规则共用同事务派生接缝；若当前 IR 尚无已发布的完整规则结果，首次规则发布会登记派生工作。
+/// 与规则共用同事务派生接缝；无完整规则基线时也登记事实版本。
 pub(crate) fn replace_source_mentions(
     tx: &mut Tx<'_>,
     input: SourceReplacement<'_>,
@@ -97,8 +103,9 @@ pub(crate) fn replace_source_mentions(
         column_hints,
     } = input;
     let view = tx.query_view();
-    if !parse::current_ir(&view, document_id)?
-        .is_some_and(|head| head.generation == parse_generation)
+    if !crate::modules::ingest::search_document(&view, document_id)?
+        || !parse::current_ir(&view, document_id)?
+            .is_some_and(|head| head.generation == parse_generation)
     {
         return Ok(false);
     }
@@ -129,9 +136,7 @@ pub(crate) fn replace_source_mentions(
                 let raw = block
                     .text
                     .get(m.span.start as usize..m.span.end as usize)
-                    .filter(|value| {
-                        !value.trim().is_empty() && value.len() <= store::MENTION_RAW_MAX_BYTES
-                    })
+                    .filter(|value| !value.trim().is_empty())
                     .ok_or_else(|| SqlError::row_shape(0))?;
                 let header = if let Some(col) = &m.column {
                     let BlockKind::TableCell {
@@ -218,7 +223,10 @@ pub(crate) fn replace_source_mentions(
     if collect_terms {
         super::dict::collect_model_dictionary(
             tx,
-            candidates.iter().map(|m| (m.entity_type, m.raw.as_str())),
+            candidates
+                .iter()
+                .filter(|m| m.raw.len() <= store::MENTION_RAW_MAX_BYTES)
+                .map(|m| (m.entity_type, m.raw.as_str())),
         )?;
     }
     let delta = store::write_mention_partition(
@@ -234,8 +242,27 @@ pub(crate) fn replace_source_mentions(
     } else {
         0
     };
-    if delta.inserted > 0 || delta.updated > 0 || delta.retired > 0 || adjusted > 0 {
-        notify(tx, document_id, parse_generation, on_commit)?;
+    let first_for_generation = !super::commit::revisions(&tx.query_view(), document_id)?
+        .get(&partition.producer())
+        .is_some_and(|old| {
+            old.generation == parse_generation && old.storage_dropped == delta.dropped
+        });
+    if delta.inserted > 0
+        || delta.updated > 0
+        || delta.retired > 0
+        || delta.dropped > 0
+        || adjusted > 0
+        || first_for_generation
+    {
+        commit::notify(
+            tx,
+            document_id,
+            parse_generation,
+            partition.producer(),
+            delta.dropped,
+            0,
+            on_commit,
+        )?;
     }
     Ok(true)
 }
@@ -266,33 +293,32 @@ pub(crate) fn revoke_model_column(
     header: &str,
     on_commit: Option<&ExtractCommit<'_>>,
 ) -> Result<u64, SqlError> {
+    if !crate::modules::ingest::search_document(&tx.query_view(), doc)? {
+        return Ok(0);
+    }
+    let Some(head) = parse::current_ir(&tx.query_view(), doc)? else {
+        return Ok(0);
+    };
+    let stamps = super::commit::revisions(&tx.query_view(), doc)?;
+    let stamp = stamps.get(&FactProducer::ModelHeader);
+    let Some(stamp) = stamp.filter(|old| old.generation == head.generation) else {
+        return Ok(0); // 单列撤销不能认证无当期整分区证明的旧列。
+    };
     let changed = store::retire_model_column(tx, doc, EXTRACTOR, VERSION, header)?;
-    if let Some(head) = parse::current_ir(&tx.query_view(), doc)? {
-        let adjusted = super::column::update_scores(tx, doc, head.generation, &[], Some(header))?;
-        if changed > 0 || adjusted > 0 {
-            notify(tx, doc, head.generation, on_commit)?;
-        }
+    let adjusted = super::column::update_scores(tx, doc, head.generation, &[], Some(header))?;
+    if changed > 0 || adjusted > 0 {
+        // 撤销单列不能补全曾在其他列丢失的提及。
+        commit::notify(
+            tx,
+            doc,
+            head.generation,
+            FactProducer::ModelHeader,
+            stamp.storage_dropped,
+            stamp.candidates_rejected,
+            on_commit,
+        )?;
     }
     Ok(changed)
-}
-
-fn notify(
-    tx: &mut Tx<'_>,
-    document_id: &str,
-    parse_generation: u32,
-    on_commit: Option<&ExtractCommit<'_>>,
-) -> Result<(), SqlError> {
-    if let Some(commit) = on_commit
-        && let Some(state) = store::state_of(&tx.query_view(), document_id)?
-        && state.parse_generation == parse_generation
-        && !state.truncated
-        && state.dropped == 0
-        && jobs::latest_task_of(&tx.query_view(), JobKind::Extract, document_id)?
-            .is_some_and(|task| task.state == TaskState::Done && task.task_id == state.task_id)
-    {
-        commit(tx, document_id, parse_generation, &state.ruleset_fp)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -304,7 +330,22 @@ mod tests {
     fn llm_004_ext_010_external_replacement_rejects_invalid_ir_and_permissions() {
         let project = TestProject::new();
         let session = &project.session;
-        let doc = "doc_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let fixture = project.env.root().join("source.txt");
+        std::fs::write(&fixture, "合成来源").unwrap();
+        let reply = project
+            .env
+            .engine()
+            .run_command(
+                "import",
+                serde_json::json!({"paths":[fixture],"no_parse":true}),
+            )
+            .unwrap();
+        assert!(reply.error.is_none());
+        let docs = session
+            .db
+            .read(|view| crate::modules::ingest::search_document_ids(view, "", 1))
+            .unwrap();
+        let doc = docs.first().expect("合成来源 ID").as_str();
         let seed = |tx: &mut Tx<'_>| {
             parse::seed_current_text(tx, doc, &[("paragraph", None, "林老师", None)])
         };

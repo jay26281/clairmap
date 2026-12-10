@@ -187,6 +187,9 @@ impl Document {
 }
 
 fn load_document(view: &Query<'_>, document_id: &str) -> Result<Option<Document>, SqlError> {
+    if !ingest::search_document(view, document_id)? {
+        return Ok(None);
+    }
     let Some(blocks) = parse::current_text_blocks(view, document_id, BLOCK_LIMIT)? else {
         return Ok(None);
     };
@@ -1261,7 +1264,8 @@ fn process(
             .as_ref()
             .and_then(|table| table.reused.as_deref().map(|items| (table, items)))
         {
-            let Some(mapped) = reuse_header(session, job, index, table, reused)? else {
+            let Some(mapped) = reuse_header(session, job, index, work.generation, table, reused)?
+            else {
                 end = Some((store::CANCELLED, None));
                 break;
             };
@@ -1366,6 +1370,10 @@ fn process(
                                 }
                                 ChunkOutcome::Fatal("cancelled") => {
                                     end = Some((store::CANCELLED, None));
+                                    break;
+                                }
+                                ChunkOutcome::Fatal("stale_ir") => {
+                                    end = Some((store::FAILED, Some("stale_ir")));
                                     break;
                                 }
                                 _ => {}
@@ -1659,6 +1667,7 @@ fn reuse_header(
     session: &ProjectSession,
     job: &JobRow,
     index: usize,
+    generation: u32,
     table: &Table,
     items: &[Grounded],
 ) -> Result<Option<Vec<MappedColumn>>, LlmError> {
@@ -1715,7 +1724,7 @@ fn reuse_header(
                 .count("rejected", (rows.len() - columns.len()) as u64),
         );
     Ok(session.db.write(spec, |tx| -> Result<_, LlmError> {
-        if !store::job(&tx.query_view(), &job.job_id)?.is_some_and(|j| j.state == store::RUNNING) {
+        if chunk_staleness(&tx.query_view(), job, index, generation)?.is_some() {
             return Ok(None);
         }
         for row in &rows {
@@ -1742,6 +1751,27 @@ enum ChunkOutcome {
     Invalid,
     RejectedMode,
     Fatal(&'static str),
+}
+
+/// 写回时在同一快照复核队列位置、资料可见性和 IR 代次；块 ID 不代表资料生命周期。
+fn chunk_staleness(
+    view: &Query<'_>,
+    job: &JobRow,
+    index: usize,
+    generation: u32,
+) -> Result<Option<&'static str>, SqlError> {
+    if !store::job(view, &job.job_id)?.is_some_and(|row| {
+        row.state == store::RUNNING && usize::try_from(row.chunks_done) == Ok(index)
+    }) {
+        return Ok(Some("cancelled"));
+    }
+    if !ingest::search_document(view, &job.document_id)?
+        || !parse::current_ir(view, &job.document_id)?
+            .is_some_and(|head| head.generation == generation)
+    {
+        return Ok(Some("stale_ir"));
+    }
+    Ok(None)
 }
 
 /// 一块的一次调用（见模块说明的 1–3 步）。
@@ -1775,7 +1805,10 @@ fn call_chunk(
     let input_sha256 = hex(&hasher.finalize());
     let protocol_text = config::protocol_text(config);
     let kind_text = text(&config.kind);
-    op.write(|tx| -> Result<(), LlmError> {
+    if let Some(class) = op.write(|tx| -> Result<_, LlmError> {
+        if let Some(class) = chunk_staleness(&tx.query_view(), job, index, work.generation)? {
+            return Ok(Some(class));
+        }
         store::insert_call(
             tx,
             &NewCall {
@@ -1793,8 +1826,10 @@ fn call_chunk(
                 request: &work.user,
             },
         )?;
-        Ok(())
-    })?;
+        Ok(None)
+    })? {
+        return Ok(ChunkOutcome::Fatal(class));
+    }
     let started = Instant::now();
     let answer = exchange::ask(
         target,
@@ -1806,9 +1841,9 @@ fn call_chunk(
         &|| watch.check(),
     );
     let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
-    let spec = |status: &'static str,
-                address: Option<&'static str>,
-                tokens: (Option<u64>, Option<u64>)| {
+    let audit_detail = |status: &'static str,
+                        address: Option<&'static str>,
+                        tokens: (Option<u64>, Option<u64>)| {
         let mut detail = details::llm_call(
             &config.name,
             config::kind_label(config.kind),
@@ -1824,9 +1859,12 @@ fn call_chunk(
         if let Some(tokens) = tokens.1 {
             detail = detail.count("output_tokens", tokens);
         }
+        detail
+    };
+    let spec = |status, address, tokens| {
         OpSpec::new(AuditAction::LlmCall, session.via)
             .target(session.id.clone())
-            .detail(detail)
+            .detail(audit_detail(status, address, tokens))
     };
     match answer {
         Err(error) => {
@@ -2048,7 +2086,25 @@ fn call_chunk(
                 }
             }
             let spec = spec(status, Some(address), tokens);
-            session.db.write(spec, |tx| -> Result<(), LlmError> {
+            let stale = session.db.write(spec, |tx| -> Result<_, LlmError> {
+                if let Some(class) = chunk_staleness(&tx.query_view(), job, index, work.generation)?
+                {
+                    tx.set_detail(audit_detail("cancelled", Some(address), tokens));
+                    store::finish_call(
+                        tx,
+                        &call_id,
+                        &store::CallEnd {
+                            status: "cancelled",
+                            address_class: Some(address),
+                            output: None,
+                            error_class: Some(class),
+                            prompt_tokens: None,
+                            output_tokens: None,
+                            duration_ms,
+                        },
+                    )?;
+                    return Ok(Some(class));
+                }
                 store::finish_call(
                     tx,
                     &call_id,
@@ -2072,8 +2128,11 @@ fn call_chunk(
                         i64::try_from(index + 1).unwrap_or(i64::MAX),
                     )?;
                 }
-                Ok(())
+                Ok(None)
             })?;
+            if let Some(class) = stale {
+                return Ok(ChunkOutcome::Fatal(class));
+            }
             Ok(if value.is_some() {
                 ChunkOutcome::Done(result)
             } else {

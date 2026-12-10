@@ -14,7 +14,7 @@ use clairmap_rules::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ExtractCommit,
+    ExtractCommit, FactProducer, commit,
     store::{
         self,
         relaxed::{self, RowData, Scan},
@@ -108,7 +108,8 @@ fn snapshot(view: &Query<'_>, doc: &str) -> Result<Option<RelaxSnapshot>, SqlErr
     let Some(head) = parse::current_ir(view, doc)? else {
         return Ok(None);
     };
-    let Some((task, fp)) = super::complete_graph_input(view, doc, head.generation)? else {
+    let Some((task, fp)) = super::graph_read::complete_rule_input(view, doc, head.generation)?
+    else {
         return Ok(None);
     };
     Ok(Some(RelaxSnapshot {
@@ -229,6 +230,9 @@ pub(crate) fn apply(
     decisions: &[(String, RelaxVerdict)],
     on_commit: Option<&ExtractCommit<'_>>,
 ) -> Result<bool, SqlError> {
+    if !crate::modules::ingest::search_document(&tx.query_view(), doc)? {
+        return Ok(false);
+    }
     let Some(cur) = snapshot(&tx.query_view(), doc)?.filter(|s| {
         s.generation == expected.generation && s.fp == expected.fp && s.task == expected.task
     }) else {
@@ -331,10 +335,16 @@ pub(crate) fn apply(
             Some(PARTITION),
             &mentions,
         )?;
-        if let Some(commit) = on_commit
-            && delta.inserted + delta.updated + delta.retired > 0
-        {
-            commit(tx, doc, cur.generation, &cur.fp)?;
+        if delta.inserted + delta.updated + delta.retired + delta.dropped > 0 {
+            commit::notify(
+                tx,
+                doc,
+                cur.generation,
+                FactProducer::Relaxed,
+                delta.dropped,
+                0,
+                on_commit,
+            )?;
         }
     }
     Ok(true)

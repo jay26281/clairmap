@@ -92,7 +92,8 @@ pub(crate) fn active_ruleset(
     active_ruleset_with_options(global, project, RulesetOptions::default())
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RulesetOptions {
     pub(crate) model_dictionary: bool,
     /// 由命令层在内部准入后明确指定。默认 L0，保持未接模型时的既有指纹。
