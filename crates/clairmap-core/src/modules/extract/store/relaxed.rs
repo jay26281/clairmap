@@ -20,10 +20,27 @@ pub(in super::super) struct Scan<'a> {
 }
 
 pub(in super::super) fn clear(tx: &mut Tx<'_>, doc: &str) -> Result<(), SqlError> {
-    let client = tx.client_id().to_string();
-    let hlc = tx.hlc_packed();
-    tx.execute("UPDATE ext_relaxed_candidate SET deleted = 1, updated_by = ?2, updated_hlc = ?3 WHERE document_id = ?1 AND deleted = 0", &[doc.into(), client.as_str().into(), hlc.into()])?;
+    retire(tx, doc, None)?;
     Ok(())
+}
+
+pub(in super::super) fn retire(
+    tx: &mut Tx<'_>,
+    doc: &str,
+    generation: Option<u32>,
+) -> Result<u64, SqlError> {
+    let client = tx.client_id().to_owned();
+    let hlc = tx.hlc_packed();
+    Ok(tx.execute(
+        "UPDATE ext_relaxed_candidate SET deleted=1, updated_by=?2, updated_hlc=?3 \
+         WHERE document_id=?1 AND deleted=0 AND (?4 IS NULL OR parse_generation=?4)",
+        &[
+            doc.into(),
+            client.as_str().into(),
+            hlc.into(),
+            generation.map(i64::from).into(),
+        ],
+    )? as u64)
 }
 
 pub(in super::super) fn insert(

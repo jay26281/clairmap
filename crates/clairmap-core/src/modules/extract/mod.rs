@@ -53,6 +53,7 @@ mod graph_read;
 mod hit;
 mod projection;
 mod relaxed;
+mod retirement;
 mod ruleset;
 mod run;
 mod source;
@@ -71,6 +72,8 @@ pub(crate) use self::admin::{
 pub(crate) use self::commit::{
     ExtractCommit, FactCommit, FactCoverage, FactProducer, ProducerRevision,
 };
+#[allow(unused_imports, reason = "资料生命周期编排接入时分发")]
+pub(crate) use self::commit::{FactChange, FactChangeHook, publication_hook};
 #[cfg(test)]
 pub(crate) use self::dict::set_dict_source_for_test;
 pub(crate) use self::dict::{
@@ -109,6 +112,10 @@ pub(crate) use self::hit::{rule_hit_counts, rule_hit_samples};
 pub(crate) use self::relaxed::{
     RELAXED_LIMIT, RelaxGrouping, RelaxSnapshot, RelaxVerdict, apply as apply_relaxed_judgements,
     false_history as relaxed_false_history, list as list_relaxed, samples as relaxed_samples,
+};
+#[allow(unused_imports, reason = "资料生命周期编排接入时调用")]
+pub(crate) use self::retirement::{
+    RetirementCommit, RetirementCounts, RetirementScope, retire_document,
 };
 pub(crate) use self::source::{
     ColumnSource, ModelPartition, SourceMention, SourceReplacement, allows_model_mention,

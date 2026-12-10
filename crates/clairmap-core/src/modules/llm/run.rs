@@ -45,6 +45,7 @@ use super::config::{self, LlmError};
 use super::exchange::{self, Answer};
 use super::gate::{self, Purpose};
 use super::ground::{self, Grounded};
+use super::lifecycle::{self, Input};
 use super::protocol;
 use super::route::{self, Profile};
 use super::store::global::ConfigRow;
@@ -125,7 +126,7 @@ pub(crate) fn parse_tasks(text: Option<&str>) -> Result<Option<Vec<LlmTask>>, Ll
 /// 一个文档在本模块里的样子：块、是不是随手记。
 struct Document {
     id: String,
-    generation: u32,
+    input: Input,
     complete: bool,
     blocks: Vec<TextBlock>,
     is_note: bool,
@@ -187,9 +188,9 @@ impl Document {
 }
 
 fn load_document(view: &Query<'_>, document_id: &str) -> Result<Option<Document>, SqlError> {
-    if !ingest::search_document(view, document_id)? {
+    let Some(input) = Input::current(view, document_id)? else {
         return Ok(None);
-    }
+    };
     let Some(blocks) = parse::current_text_blocks(view, document_id, BLOCK_LIMIT)? else {
         return Ok(None);
     };
@@ -198,12 +199,12 @@ fn load_document(view: &Query<'_>, document_id: &str) -> Result<Option<Document>
     };
     Ok(Some(Document {
         id: document_id.to_string(),
-        generation: head.generation,
         complete: head.blocks == blocks.len() as u64,
         blocks,
         is_note: note::is_note_document(view, document_id)?,
         rule_hits: extract::rule_hit_counts(view, document_id, head.generation)?,
-        category: category(view, document_id, head.generation)?,
+        category: category(view, document_id, &input)?,
+        input,
     }))
 }
 
@@ -213,7 +214,6 @@ struct Work {
     chunk: Option<Chunk>,
     header: Option<Table>,
     judged: Vec<String>,
-    generation: u32,
 }
 
 fn plan(
@@ -236,7 +236,6 @@ fn plan(
                     chunk: Some(chunk),
                     header: None,
                     judged: Vec::new(),
-                    generation: document.generation,
                 })
                 .collect()
         }
@@ -255,7 +254,6 @@ fn plan(
                     chunk: None,
                     header: Some(table),
                     judged: Vec::new(),
-                    generation: document.generation,
                 })
             })
             .collect::<Result<Vec<_>, SqlError>>()?,
@@ -276,7 +274,6 @@ fn plan(
                     chunk: Some(chunk),
                     header: None,
                     judged: Vec::new(),
-                    generation: document.generation,
                 })
                 .collect()
         }
@@ -363,7 +360,7 @@ fn hit_judge_works(
         .iter()
         .map(|block| (block.block_id.as_str(), block))
         .collect();
-    let hits = extract::rule_hit_samples(view, &doc.id, doc.generation)?;
+    let hits = extract::rule_hit_samples(view, &doc.id, doc.input.generation)?;
     let headers = header_labels(&doc.blocks);
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for hit in &hits {
@@ -406,7 +403,6 @@ fn hit_judge_works(
                 chunk: None,
                 header: None,
                 judged: members.into_iter().map(|(hit, _)| hit.id.clone()).collect(),
-                generation: doc.generation,
             }
         })
         .collect())
@@ -427,7 +423,7 @@ fn plan_relaxed(
         return Ok(None);
     };
     let Some((snapshot, rows)) =
-        extract::relaxed_samples(view, &document.id, document.generation, max)?
+        extract::relaxed_samples(view, &document.id, document.input.generation, max)?
     else {
         return Ok(None);
     };
@@ -482,7 +478,6 @@ fn plan_relaxed(
                 chunk: None,
                 header: None,
                 judged: members.into_iter().map(|(id, ..)| id).collect(),
-                generation: document.generation,
             }
         })
         .collect();
@@ -548,11 +543,11 @@ fn budget_duration(text: &str) -> Result<Duration, LlmError> {
     })
 }
 
-fn category(view: &Query<'_>, doc: &str, generation: u32) -> Result<Option<String>, SqlError> {
+fn category(view: &Query<'_>, doc: &str, input: &Input) -> Result<Option<String>, SqlError> {
     let Some(job) = store::latest_job_for(view, doc, LlmTask::Classify, None, true)? else {
         return Ok(None);
     };
-    if !store::completed_for_generation(view, &job.job_id, generation)? {
+    if !lifecycle::readable(view, &job, input)? {
         return Ok(None); // 旧代次的“配置文件”不能屏蔽当前正文。
     }
     Ok(store::candidates_of_job(view, &job.job_id)?
@@ -685,7 +680,7 @@ fn enqueue(
         .map(|job| (job.document_id, job.task.as_str()))
         .collect();
     let priority = priority_value(params.priority.unwrap_or_default());
-    // （文档，任务，估算的输入 token，分块数，价值）
+    // （文档，任务，估算的输入 token，分块数，价值，入队时证明）
     let mut planned = Vec::new();
     for document_id in documents {
         let Some(document) = session
@@ -786,7 +781,7 @@ fn enqueue(
                         {
                             return Ok(false);
                         }
-                        store::completed_for_generation(view, &done.job_id, document.generation)
+                        lifecycle::readable(view, &done, &document.input)
                     })
                     .map_err(db_error)?
             {
@@ -834,6 +829,7 @@ fn enqueue(
                 estimate(&works),
                 works.len() as u64,
                 value,
+                document.input.clone(),
             ));
         }
     }
@@ -852,7 +848,19 @@ fn enqueue(
             ),
         |tx| -> Result<Vec<String>, LlmError> {
             let mut actual = Vec::new();
-            for ((document_id, task, tokens, chunks, value), job_id) in planned.iter().zip(&jobs) {
+            for ((document_id, task, tokens, chunks, value, input), job_id) in
+                planned.iter().zip(&jobs)
+            {
+                if input.stale_reason(&tx.query_view(), document_id)?.is_some() {
+                    skipped.push(route::skip(
+                        *task,
+                        Some(document_id),
+                        "stale_document",
+                        None,
+                        "资料已退役或解析代次已变，请重新排队".into(),
+                    ));
+                    continue;
+                }
                 if store::job_is_open(&tx.query_view(), document_id, *task)? {
                     continue;
                 }
@@ -864,6 +872,7 @@ fn enqueue(
                     priority,
                     params.config.as_deref(),
                 )?;
+                input.save(tx, job_id)?;
                 store::set_work_value(
                     tx,
                     job_id,
@@ -1077,6 +1086,28 @@ pub(crate) fn consume(
             return Err(error);
         }
     }
+    session
+        .db
+        .read(|view| {
+            for result in &mut results {
+                let Some(job) = store::job(view, &result.job.job_id)? else {
+                    return Err(SqlError::row_shape(0));
+                };
+                let current = Input::current(view, &job.document_id)?;
+                let readable = match &current {
+                    Some(input) => lifecycle::readable(view, &job, input)?,
+                    None => false,
+                };
+                if !readable {
+                    result.candidates.clear();
+                    result.accepted = 0;
+                    result.rejected = 0;
+                    result.comparison = None;
+                }
+            }
+            Ok(())
+        })
+        .map_err(db_error)?;
     Ok(Consumed {
         results,
         busy: false,
@@ -1087,26 +1118,37 @@ pub(crate) fn consume(
 /// 任务状态有没有被改成取消（每秒至多查一次库）。
 struct CancelWatch<'s> {
     db: &'s Db,
-    job_id: String,
+    job: &'s JobRow,
+    input: &'s Input,
     last: Cell<Instant>,
     cancelled: Cell<bool>,
 }
 
 impl CancelWatch<'_> {
     fn check(&self) -> bool {
+        self.check_with_interval(Duration::from_secs(1))
+    }
+
+    fn check_with_interval(&self, interval: Duration) -> bool {
         if self.cancelled.get() {
             return true;
         }
-        if self.last.get().elapsed() < Duration::from_secs(1) {
+        if self.last.get().elapsed() < interval {
             return false;
         }
         self.last.set(Instant::now());
-        let state = self
+        let cancelled = !self
             .db
-            .read(|view| store::job(view, &self.job_id))
-            .ok()
-            .flatten();
-        let cancelled = state.is_some_and(|job| job.state == store::CANCELLED);
+            .read(|view| {
+                let running = store::job(view, &self.job.job_id)?
+                    .is_some_and(|job| job.state == store::RUNNING);
+                Ok(running
+                    && self
+                        .input
+                        .stale_reason(view, &self.job.document_id)?
+                        .is_none())
+            })
+            .unwrap_or(false);
         self.cancelled.set(cancelled);
         cancelled
     }
@@ -1144,10 +1186,19 @@ fn process(
             return fail(class);
         }
     };
+    let Some(input) = session
+        .db
+        .read(|view| Input::of_job(view, &job.job_id))
+        .map_err(db_error)?
+    else {
+        return fail("stale_document");
+    };
     let Some((document, works, relaxed_snapshot, relaxed_start)) = session
         .db
         .read(|view| {
-            let Some(document) = load_document(view, &job.document_id)? else {
+            let Some(document) =
+                load_document(view, &job.document_id)?.filter(|doc| doc.input == input)
+            else {
                 return Ok(None);
             };
             let profile = route::config_profile(&config);
@@ -1174,13 +1225,21 @@ fn process(
         })
         .map_err(db_error)?
     else {
-        return fail("not_parsed");
+        let reason = session
+            .db
+            .read(|view| input.stale_reason(view, &job.document_id))
+            .map_err(db_error)?;
+        return fail(reason.unwrap_or("not_parsed"));
     };
     let mut profile = route::config_profile(&config);
     profile.relations |= job.relation_eval;
     let template = template::task_template(job.task, &profile, job.compact_eval);
     let total = works.len() as u64;
     let started = op.write(|tx| -> Result<bool, LlmError> {
+        if let Some(class) = input.stale_reason(&tx.query_view(), &job.document_id)? {
+            store::end_job(tx, &job.job_id, store::FAILED, Some(class))?;
+            return Ok(false);
+        }
         let started = store::start_job(
             tx,
             &job.job_id,
@@ -1191,7 +1250,7 @@ fn process(
             i64::try_from(estimate(&works)).unwrap_or(i64::MAX),
         )?;
         if started && job.task == LlmTask::HeaderMap {
-            store::restart_header_job(tx, &job.job_id, document.generation)?;
+            store::restart_header_job(tx, &job.job_id, document.input.generation)?;
         }
         Ok(started)
     })?;
@@ -1214,7 +1273,8 @@ fn process(
         .unwrap_or_else(|| protocol::preferred_mode(config.protocol));
     let watch = CancelWatch {
         db: &session.db,
-        job_id: job.job_id.clone(),
+        job,
+        input: &input,
         last: Cell::new(Instant::now()),
         cancelled: Cell::new(false),
     };
@@ -1264,8 +1324,7 @@ fn process(
             .as_ref()
             .and_then(|table| table.reused.as_deref().map(|items| (table, items)))
         {
-            let Some(mapped) = reuse_header(session, job, index, work.generation, table, reused)?
-            else {
+            let Some(mapped) = reuse_header(session, job, index, &input, table, reused)? else {
                 end = Some((store::CANCELLED, None));
                 break;
             };
@@ -1279,7 +1338,7 @@ fn process(
             loop {
                 let outcome = call_chunk(
                     session, op, &config, &target, mode, &template, job, index, attempt, work,
-                    &watch, relaxed,
+                    &watch, &input, relaxed,
                 )?;
                 match outcome {
                     ChunkOutcome::Done(result) => {
@@ -1358,6 +1417,7 @@ fn process(
                                 attempt + 1,
                                 work,
                                 &watch,
+                                &input,
                                 false,
                             )?;
                             drop(guard);
@@ -1400,14 +1460,21 @@ fn process(
             break;
         }
         if !advanced_in_call {
-            op.write(|tx| -> Result<(), LlmError> {
+            let stale = op.write(|tx| -> Result<_, LlmError> {
+                if let Some(class) = chunk_staleness(&tx.query_view(), job, index, &input)? {
+                    return Ok(Some(class));
+                }
                 store::advance_job(
                     tx,
                     &job.job_id,
                     i64::try_from(index + 1).unwrap_or(i64::MAX),
                 )?;
-                Ok(())
+                Ok(None)
             })?;
+            if let Some(class) = stale {
+                end = Some((store::FAILED, Some(class)));
+                break;
+            }
         }
         let done = index as u64 + 1;
         let remaining = total - done;
@@ -1456,6 +1523,10 @@ fn process(
         })
         .collect();
     let finish = |tx: &mut crate::infra::db::Tx<'_>| -> Result<(), LlmError> {
+        if let Some(class) = input.stale_reason(&tx.query_view(), &job.document_id)? {
+            store::end_job(tx, &job.job_id, store::FAILED, Some(class))?;
+            return Ok(());
+        }
         let mut state = state;
         let mut class = class;
         // 非完整结果不能退役已有提及。评测、错分区任务与非实体任务仍只保存候选。
@@ -1472,7 +1543,7 @@ fn process(
                 tx,
                 SourceReplacement {
                     document_id: &job.document_id,
-                    parse_generation: document.generation,
+                    parse_generation: document.input.generation,
                     partition,
                     mentions: &mentions,
                     column_hints: &column_hints,
@@ -1667,7 +1738,7 @@ fn reuse_header(
     session: &ProjectSession,
     job: &JobRow,
     index: usize,
-    generation: u32,
+    input: &Input,
     table: &Table,
     items: &[Grounded],
 ) -> Result<Option<Vec<MappedColumn>>, LlmError> {
@@ -1724,7 +1795,7 @@ fn reuse_header(
                 .count("rejected", (rows.len() - columns.len()) as u64),
         );
     Ok(session.db.write(spec, |tx| -> Result<_, LlmError> {
-        if chunk_staleness(&tx.query_view(), job, index, generation)?.is_some() {
+        if chunk_staleness(&tx.query_view(), job, index, input)?.is_some() {
             return Ok(None);
         }
         for row in &rows {
@@ -1758,20 +1829,14 @@ fn chunk_staleness(
     view: &Query<'_>,
     job: &JobRow,
     index: usize,
-    generation: u32,
+    input: &Input,
 ) -> Result<Option<&'static str>, SqlError> {
     if !store::job(view, &job.job_id)?.is_some_and(|row| {
         row.state == store::RUNNING && usize::try_from(row.chunks_done) == Ok(index)
     }) {
         return Ok(Some("cancelled"));
     }
-    if !ingest::search_document(view, &job.document_id)?
-        || !parse::current_ir(view, &job.document_id)?
-            .is_some_and(|head| head.generation == generation)
-    {
-        return Ok(Some("stale_ir"));
-    }
-    Ok(None)
+    input.stale_reason(view, &job.document_id)
 }
 
 /// 一块的一次调用（见模块说明的 1–3 步）。
@@ -1788,6 +1853,7 @@ fn call_chunk(
     attempt: i64,
     work: &Work,
     watch: &CancelWatch<'_>,
+    input: &Input,
     relaxed: bool,
 ) -> Result<ChunkOutcome, LlmError> {
     let call_id = uuid_v7().map_err(|error| LlmError::Db(error.to_string()))?;
@@ -1796,8 +1862,12 @@ fn call_chunk(
     if job.task == LlmTask::HitJudge {
         profile.max_tokens = 8;
     }
-    let params =
-        protocol::params_summary_for_ir(mode, profile.max_tokens, target.thinking, work.generation);
+    let params = protocol::params_summary_for_ir(
+        mode,
+        profile.max_tokens,
+        target.thinking,
+        input.generation,
+    );
     let mut hasher = Sha256::new();
     hasher.update(template.system.as_bytes());
     hasher.update([0]);
@@ -1806,7 +1876,7 @@ fn call_chunk(
     let protocol_text = config::protocol_text(config);
     let kind_text = text(&config.kind);
     if let Some(class) = op.write(|tx| -> Result<_, LlmError> {
-        if let Some(class) = chunk_staleness(&tx.query_view(), job, index, work.generation)? {
+        if let Some(class) = chunk_staleness(&tx.query_view(), job, index, input)? {
             return Ok(Some(class));
         }
         store::insert_call(
@@ -1831,6 +1901,17 @@ fn call_chunk(
         return Ok(ChunkOutcome::Fatal(class));
     }
     let started = Instant::now();
+    // 连接前及 TLS 握手后各强制查一次，读流才按秒限频。
+    let initial_checks = Cell::new(0u8);
+    let cancelled = || {
+        let calls = initial_checks.get();
+        initial_checks.set(calls.saturating_add(1));
+        watch.check_with_interval(if calls < 2 {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(1)
+        })
+    };
     let answer = exchange::ask(
         target,
         Purpose::ProjectData,
@@ -1838,7 +1919,7 @@ fn call_chunk(
         template,
         &work.user,
         profile,
-        &|| watch.check(),
+        &cancelled,
     );
     let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
     let audit_detail = |status: &'static str,
@@ -1875,15 +1956,21 @@ fn call_chunk(
             } else {
                 "error"
             };
+            let stale_class = Cell::new(None);
             let finish = |tx: &mut crate::infra::db::Tx<'_>| -> Result<(), LlmError> {
+                let stale = chunk_staleness(&tx.query_view(), job, index, input)?;
+                stale_class.set(stale);
+                if stale.is_some() {
+                    tx.set_detail(audit_detail("cancelled", address, (None, None)));
+                }
                 store::finish_call(
                     tx,
                     &call_id,
                     &store::CallEnd {
-                        status,
+                        status: if stale.is_some() { "cancelled" } else { status },
                         address_class: address,
                         output: None,
-                        error_class: Some(class),
+                        error_class: stale.or(Some(class)),
                         prompt_tokens: None,
                         output_tokens: None,
                         duration_ms,
@@ -1912,6 +1999,9 @@ fn call_chunk(
                 session
                     .db
                     .write_recording_failure(spec(status, address, (None, None)), finish)?;
+            }
+            if let Some(class) = stale_class.get() {
+                return Ok(ChunkOutcome::Fatal(class));
             }
             if mode != StructuredMode::StrictParse && exchange::rejected_mode(error) {
                 return Ok(ChunkOutcome::RejectedMode);
@@ -2087,9 +2177,8 @@ fn call_chunk(
             }
             let spec = spec(status, Some(address), tokens);
             let stale = session.db.write(spec, |tx| -> Result<_, LlmError> {
-                if let Some(class) = chunk_staleness(&tx.query_view(), job, index, work.generation)?
-                {
-                    tx.set_detail(audit_detail("cancelled", Some(address), tokens));
+                if let Some(class) = chunk_staleness(&tx.query_view(), job, index, input)? {
+                    tx.set_detail(audit_detail("cancelled", Some(address), (None, None)));
                     store::finish_call(
                         tx,
                         &call_id,
@@ -2245,15 +2334,25 @@ fn job_result(
         .db
         .read(|view| {
             let job = store::job(view, job_id)?.ok_or(crate::infra::db::SqlError::row_shape(0))?;
-            let rows = store::candidates_of_job(view, job_id)?;
+            let current = Input::current(view, &job.document_id)?;
+            let readable = match &current {
+                Some(input) => lifecycle::readable(view, &job, input)?,
+                None => false,
+            };
+            let rows = if readable {
+                store::candidates_of_job(view, job_id)?
+            } else {
+                Vec::new()
+            };
             let calls = store::call_totals(view, job_id)?;
-            let previous = if job.state == store::DONE {
+            let previous = if readable && job.state == store::DONE {
+                let input = current.as_ref().ok_or_else(|| SqlError::row_shape(0))?;
                 match store::latest_job_for(view, &job.document_id, job.task, Some(job_id), true)? {
-                    Some(previous) => {
+                    Some(previous) if lifecycle::readable(view, &previous, input)? => {
                         let rows = store::candidates_of_job(view, &previous.job_id)?;
                         Some((previous, rows))
                     }
-                    None => None,
+                    _ => None,
                 }
             } else {
                 None

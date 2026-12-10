@@ -344,6 +344,27 @@ pub(crate) fn requeue_job(tx: &mut Tx<'_>, job_id: &str) -> Result<(), SqlError>
     Ok(())
 }
 
+/// 只取消这一份资料尚未结束的任务，保留已完成的审计标识。
+pub(crate) fn cancel_document_jobs(tx: &mut Tx<'_>, document: &str) -> Result<u64, SqlError> {
+    let hlc = tx.hlc_packed();
+    Ok(tx.execute(
+        "UPDATE llm_job SET state = 'cancelled', error_class = 'stale_document', updated_hlc = ?2 \
+         WHERE document_id = ?1 AND state IN ('queued', 'running')",
+        &[document.into(), hlc.into()],
+    )? as u64)
+}
+
+pub(crate) fn retire_document_candidates(tx: &mut Tx<'_>, document: &str) -> Result<(), SqlError> {
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    tx.execute(
+        "UPDATE llm_candidate SET deleted = 1, updated_by = ?2, updated_hlc = ?3 \
+         WHERE document_id = ?1 AND deleted = 0",
+        &[document.into(), client.as_str().into(), hlc.into()],
+    )?;
+    Ok(())
+}
+
 /// 取消全部没结束的任务，返回个数。
 pub(crate) fn cancel_all(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
     let hlc = tx.hlc_packed();
@@ -583,24 +604,6 @@ pub(crate) fn candidates_of_job(
              ORDER BY created_hlc, candidate_id"
         ),
         &[Param::from(job_id)],
-        candidate_row,
-    )
-}
-
-/// 一个文档的候选：每个任务只取最近一个完成的任务的候选。
-pub(crate) fn candidates_of_document(
-    view: &Query<'_>,
-    document_id: &str,
-) -> Result<Vec<CandidateRow>, SqlError> {
-    view.query_all(
-        &format!(
-            "SELECT {CANDIDATE_COLUMNS} FROM llm_candidate c WHERE c.document_id = ?1 AND c.deleted = 0 \
-             AND c.run_id = (SELECT j.run_id FROM llm_job j WHERE j.document_id = c.document_id \
-                             AND j.task = c.task AND j.state = 'done' AND j.relation_eval = 0 AND j.compact_eval = 0 \
-                             ORDER BY j.created_hlc DESC, j.run_id DESC LIMIT 1) \
-             ORDER BY c.task, c.created_hlc, c.candidate_id"
-        ),
-        &[Param::from(document_id)],
         candidate_row,
     )
 }

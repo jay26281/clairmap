@@ -121,7 +121,7 @@
 
   function setView(next: "entities" | "relations"): void {
     if (next !== view) {
-      setRoute({ view: next, type: undefined }, false);
+      setRoute({ view: next, type: undefined, selected: undefined }, false);
     }
   }
 
@@ -343,8 +343,30 @@
   let opened = $state<string | null>(untrack(() => (route.type ? entityType(route.type).category : null)));
   const activeCategory = $derived(view === "entities" && route.type ? entityType(route.type).category : null);
 
+  let typesOpen = $state(false);
+  function pickRelationType(code: string | undefined): void {
+    typesOpen = false;
+    setRoute({ type: code, selected: undefined }, false);
+  }
+
   function pickType(type: string | undefined): void {
     setRoute({ view: "entities", type, selected: undefined }, false);
+  }
+
+  /** 证据的用途：已知的几种写中文，其余照原值。 */
+  const ROLE_KEYS: Record<string, MessageKey> = {
+    direct: "graph.role.direct",
+    from: "graph.role.from",
+    to: "graph.role.to",
+  };
+  function roleText(role: string): string {
+    const key = ROLE_KEYS[role];
+    return key ? t(key) : role;
+  }
+
+  /** 解析代次：第一次解析写“首次解析”（早期数据的首代记为 0），之后写第几次。 */
+  function generationText(generation: number): string {
+    return generation <= 1 ? t("graph.evidence.generation.first") : t("graph.evidence.generation", { generation });
   }
 
   function projectionText(status: ProjectionStatus): string {
@@ -375,12 +397,17 @@
     <button type="button" class="evid" disabled={!openable} title={openable ? t("graph.evidence.open") : undefined} onclick={() => openEvidence(item)}>
       <span class="evid-loc">
         <Icon name="file" size={14} />
-        <span class="ell"><SafeText value={names[item.document_id] || item.document_id} /></span>
+        {#if names[item.document_id]}
+          <span class="ell"><SafeText value={names[item.document_id] ?? ""} /></span>
+        {:else}
+          <!-- 文件名还在取：不先露出文档编号 -->
+          <span class="ell muted">{t("graph.evidence.name.loading")}</span>
+        {/if}
         {#if item.unavailable}<span class="tag warn-tag">{t("graph.evidence.unavailable")}</span>{/if}
         {#if item.retired}<span class="tag">{t("graph.retired")}</span>{/if}
       </span>
       <span class="evid-meta">
-        {label("graph.source", item.source)} · <SafeText value={item.role} /> · {t("graph.evidence.generation", { generation: item.evidence_generation })}
+        {label("graph.source", item.source)} · {roleText(item.role)} · {generationText(item.evidence_generation)}
       </span>
     </button>
   {:else}
@@ -433,17 +460,18 @@
       {/each}
     </div>
     {#if view === "relations"}
-      <div class="filters">
-        <select
-          aria-label={t("graph.filter.type")}
-          value={route.type ?? ""}
-          onchange={(event) => setRoute({ type: event.currentTarget.value || undefined, selected: undefined }, false)}
-        >
-          <option value="">{t("graph.filter.type.all")}</option>
+      <!-- 关系类型有五十多种：平时收成一个胶囊（当前类型），点开再列全部 -->
+      <div class="chip-row wrap list-chips" role="group" aria-label={t("graph.filter.type")}>
+        <button type="button" class="chip" class:on={route.type !== undefined} aria-expanded={typesOpen} onclick={() => (typesOpen = !typesOpen)}>
+          {route.type ? label("relation.type", route.type) : t("graph.filter.type.all")}
+          <Icon name={typesOpen ? "down" : "expand"} size={12} />
+        </button>
+        {#if typesOpen}
+          <button type="button" class="chip" class:on={!route.type} onclick={() => pickRelationType(undefined)}>{t("graph.filter.type.all")}</button>
           {#each relationTypes as code (code)}
-            <option value={code}>{label("relation.type", code)}</option>
+            <button type="button" class="chip" class:on={route.type === code} onclick={() => pickRelationType(code)}>{label("relation.type", code)}</button>
           {/each}
-        </select>
+        {/if}
       </div>
     {/if}
 
@@ -549,6 +577,10 @@
 
           <div class="section-title">{t("graph.detail.evidence", { count: summary.evidence_count })}</div>
           {@render evidenceList(entity.evidence)}
+          <!-- 详情的游标依次分页证据、别名、成员，与下面的关系无关，所以按钮紧跟证据 -->
+          {#if entity.next_cursor}
+            <div class="row"><button type="button" disabled={moreLoading} onclick={loadMore}>{t("graph.detail.more.entity")}</button></div>
+          {/if}
 
           {#if available("relation.list")}
             <div class="section-title">{t("graph.detail.relations")}</div>
@@ -599,9 +631,6 @@
             {/each}
           {/if}
 
-          {#if entity.next_cursor}
-            <div class="row"><button type="button" disabled={moreLoading} onclick={loadMore}>{t("graph.detail.more")}</button></div>
-          {/if}
         {:else if relation}
           {@const summary = relation.relation}
           <div class="tag-row">

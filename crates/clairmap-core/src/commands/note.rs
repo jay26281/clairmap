@@ -1,4 +1,4 @@
-//! 随手记命令：`note add`（NTE-001、NTE-002、PLT-018；规则全文见 docs/specs/command-api.md，决策见 ADR-0032）。
+//! 随手记命令：添加、版本列表和原文查看（NTE-001–NTE-003、PLT-018；见 command-api.md 与 ADR-0032、ADR-0048）。
 //!
 //! 命令层只负责取得正文：`--text <正文>`、`--from-clipboard`（`clairmap_platform::clipboard`），标准输入与终端里逐行输入由适配层
 //! 读取并转码后填进 `text`（`clairmap_core::text::read_limited` 与 `decode_input`，CLI 的 `--text -`）。校验、判重、加密存储与审计
@@ -20,21 +20,29 @@
 //! 记下之后接着消费本项目的解析队列（ADR-0035 D55 第 1 点，`--no-parse` 跳过）：结果数据的 `parse`、被沙箱拒绝或冲突时
 //! 只提示不改错误码，规则同 `import`（sandbox.md 第 14.3 节；实现在 `super::parse`）。
 
-use clairmap_contracts::audit::AuditAction;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::cli::ErrorCode;
-use clairmap_contracts::note::{NoteAddParams, NoteAddResult};
+use clairmap_contracts::note::{
+    NoteAddParams, NoteAddResult, NoteHistory, NoteHistoryParams, NoteShowParams, NoteVersion,
+};
 use clairmap_platform::clipboard::{self, ClipboardError};
 use serde_json::{Value, json};
 
 use super::ingest::{ingest_error, mask_duplicate, write_config, write_session};
 use super::project::command_error as project_command_error;
+use super::search::{fixed_error, read_target};
 use super::{
     ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, ProgressEvent, Reply,
     Scope, id_text,
 };
 use crate::Engine;
-use crate::infra::db::DbError;
-use crate::modules::note::{self, NoteError, NoteOptions};
+use crate::infra::db::{DbError, ReadOnlyDb};
+use crate::infra::ids::{HmacIds, is_uuid_v7};
+use crate::modules::note::{self, NoteError, NoteOptions, ReadError};
 use crate::modules::parse::{self, Trigger};
 use crate::modules::project::ProjectError;
 use crate::text::Zeroizing;
@@ -71,6 +79,23 @@ const ADD_ARGS: &[ArgSpec] = &[
     ),
 ];
 
+const NOTE_ARG: ArgSpec = ArgSpec::positional("note", "笔记", "完整的笔记 UUID").required();
+
+const HISTORY_ARGS: &[ArgSpec] = &[
+    NOTE_ARG,
+    PROJECT_ARG,
+    ArgSpec::option("limit", "条数", "最多返回的版本数（1–200，缺省 50）").integer(),
+    ArgSpec::option("cursor", "游标", "从上一页接续；过期后从首页开始"),
+];
+
+const SHOW_ARGS: &[ArgSpec] = &[
+    NOTE_ARG,
+    PROJECT_ARG,
+    ArgSpec::option("version", "版本", "完整的版本 UUID；缺省查看当前版本"),
+    ArgSpec::option("offset", "字节", "从此 UTF-8 字节偏移开始，须在字符边界").integer(),
+    ArgSpec::option("limit", "字节", "正文窗口字节数上限（1–16384，缺省 4096）").integer(),
+];
+
 /// 随手记命令的定义。
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
@@ -105,11 +130,174 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .sample(sample_add)
         .next_steps(add_next_steps)
         .overview(4),
+        CommandSpec::engine("note.history", "按新到旧查看笔记版本（不读取正文）", history)
+            .scope(Scope::Project)
+            .needs_state()
+            .args(HISTORY_ARGS)
+            .sample(sample_version_read)
+            .examples(&[Example {
+                note: "列出一条笔记的各个版本",
+                command: "clairmap note history 01900000-0000-7000-8000-000000000001",
+            }]),
+        CommandSpec::engine("note.show", "查看当前或指定笔记版本的原文窗口", show)
+            .scope(Scope::Project)
+            .needs_state()
+            .args(SHOW_ARGS)
+            .sample(sample_version_read)
+            .examples(&[Example {
+                note: "按完整版本 ID 查看历史原文",
+                command: "clairmap note show 01900000-0000-7000-8000-000000000001 --version 01900000-0000-7000-8000-000000000002",
+            }]),
     ]
+}
+
+fn sample_version_read(engine: &Engine, _scratch: &std::path::Path) -> Value {
+    let note = engine
+        .run_command("note.add", json!({"text":"版本示例", "no_parse":true}))
+        .expect("添加示例笔记");
+    json!({ "note": note.data["note_id"] })
 }
 
 fn sample_add(_engine: &Engine, _scratch: &std::path::Path) -> Value {
     json!({ "text": "示例笔记：待确认的联系人与时间", "source": "示例来源" })
+}
+
+fn local_note_reader(engine: &Engine, note: &str) -> Result<(), CommandError> {
+    // 未来的 MCP 等入口须先实现授权与审计，不能仅凭命令是只读就开放历史资料。
+    if !matches!(engine.via, Via::Cli | Via::Gui) {
+        return Err(CommandError::new(ErrorCode::Denied, "此入口未开放笔记版本"));
+    }
+    if note.len() != 36 || !is_uuid_v7(note) {
+        return Err(CommandError::usage("须提供完整的笔记 UUID"));
+    }
+    Ok(())
+}
+
+fn read_error(error: ReadError) -> CommandError {
+    match error {
+        ReadError::Usage(message) => CommandError::usage(message),
+        ReadError::NotFound => CommandError::new(ErrorCode::NotFound, "笔记或版本不存在或已删除"),
+        ReadError::StaleCursor => {
+            CommandError::new(ErrorCode::Conflict, "笔记历史游标已过期，请从首页开始")
+        }
+        ReadError::Integrity => {
+            CommandError::new(ErrorCode::Integrity, "笔记版本、引用或原文的完整性检查失败")
+        }
+        ReadError::Internal => CommandError::new(ErrorCode::Internal, "无法完成笔记读取"),
+        ReadError::ObjectBusy => {
+            CommandError::new(ErrorCode::Conflict, "笔记原文对象正在被占用，稍后重试")
+        }
+        ReadError::Sql(error) => fixed_error(DbError::Sql(error)),
+    }
+}
+
+fn read_budget<T>(
+    db: &mut ReadOnlyDb,
+    run: impl FnOnce(&ReadOnlyDb, &Arc<AtomicBool>, Instant) -> Result<T, DbError>,
+) -> Result<T, CommandError> {
+    // 版本键集限制输出行数；时间预算也限制 SQLite 在特别大的旧库中扫描与排序的成本。
+    let exceeded = Arc::new(AtomicBool::new(false));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    db.deadline(deadline, Arc::clone(&exceeded))
+        .map_err(fixed_error)?;
+    let result = run(db, &exceeded, deadline);
+    db.clear_deadline().map_err(fixed_error)?;
+    if exceeded.load(Ordering::Relaxed) {
+        return Err(CommandError::new(
+            ErrorCode::Conflict,
+            "笔记读取超过单次工作预算，稍后重试",
+        ));
+    }
+    result.map_err(fixed_error)
+}
+
+fn history(engine: &Engine, params: NoteHistoryParams) -> Result<Reply<NoteHistory>, CommandError> {
+    local_note_reader(engine, &params.note)?;
+    let limit = params.limit.unwrap_or(note::HISTORY_DEFAULT);
+    if !(1..=note::HISTORY_MAX).contains(&limit) {
+        return Err(CommandError::usage("版本页条数须在 1–200 之间"));
+    }
+    let cursor = params.cursor.as_deref();
+    if cursor.is_some_and(|text| text.is_empty() || text.len() > note::MAX_CURSOR) {
+        return Err(CommandError::usage("笔记历史游标无效"));
+    }
+    let mut target = read_target(engine, params.project.as_deref())?;
+    let mut db = target.open()?;
+    target.check_migrations(&db)?;
+    let ids = HmacIds::new(target.keys()?.id_key());
+    let writing = target.live_operation();
+    let project = &target.project;
+    let result = read_budget(&mut db, |db, exceeded, deadline| {
+        target.registry.deadline(deadline, Arc::clone(exceeded))?;
+        let read = target.registry.read(|global| {
+            Ok(db.read(|view| {
+                Ok(note::history(
+                    view,
+                    global,
+                    &ids,
+                    project,
+                    &params.note,
+                    limit,
+                    cursor,
+                ))
+            }))
+        });
+        target.registry.clear_deadline()?;
+        read?
+    })?
+    .map_err(read_error)?;
+    if (cursor.is_some() || result.next_cursor.is_some()) && (writing || target.live_operation()) {
+        return Err(CommandError::new(
+            ErrorCode::Conflict,
+            "项目或全局有进行中的长操作；收尾后请从首页开始",
+        ));
+    }
+    target.recheck()?;
+    Ok(Reply::ok(result))
+}
+
+fn show(engine: &Engine, params: NoteShowParams) -> Result<Reply<NoteVersion>, CommandError> {
+    local_note_reader(engine, &params.note)?;
+    let version = params.version.as_deref();
+    if version.is_some_and(|id| id.len() != 36 || !is_uuid_v7(id)) {
+        return Err(CommandError::usage("须提供完整的版本 UUID"));
+    }
+    let limit = params.limit.unwrap_or(note::WINDOW_DEFAULT);
+    if !(1..=note::WINDOW_MAX).contains(&limit) {
+        return Err(CommandError::usage("正文窗口字节数须在 1–16384 之间"));
+    }
+    let offset = params.offset.unwrap_or(0);
+    if offset as usize > note::NOTE_MAX_BYTES {
+        return Err(CommandError::usage("原文字节偏移超出笔记大小上限"));
+    }
+    let target = read_target(engine, params.project.as_deref())?;
+    let mut db = target.open()?;
+    target.check_migrations(&db)?;
+    let keys = target.keys()?;
+    let dir = target.dir();
+    let result = read_budget(&mut db, |db, _, _| {
+        db.read(|view| {
+            Ok(note::show(
+                view,
+                &keys,
+                &params.note,
+                version,
+                offset,
+                limit,
+                |input| {
+                    crate::infra::vault::Vault::read_existing(
+                        &dir,
+                        &keys,
+                        &input.object_id,
+                        input.plain_len as usize,
+                    )
+                },
+            ))
+        })
+    })?
+    .map_err(read_error)?;
+    target.recheck()?;
+    Ok(Reply::ok(result))
 }
 
 /// 内容已经入库过时：查看它的全部出处（PLT-018）；接着解析的结果里有失败或沙箱不可用时另给建议。只插值文档 ID。

@@ -1,0 +1,99 @@
+{
+  "$defs": {
+    "Hlc": {
+      "description": "混合逻辑时钟（HLC）时间戳，用于跨端排序（见 docs/specs/sync.md 第 3 节）。",
+      "properties": {
+        "counter": {
+          "description": "同一毫秒内的逻辑计数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wall_ms": {
+          "description": "Unix 毫秒时间。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "wall_ms",
+        "counter"
+      ],
+      "type": "object"
+    },
+    "NoteVersionInfo": {
+      "additionalProperties": false,
+      "description": "历史与单版展示共用的版本元数据，不含正文或解析结果。",
+      "properties": {
+        "content_sha256": {
+          "description": "不可变原始正文的 SHA-256（小写十六进制）。",
+          "type": "string"
+        },
+        "created_hlc": {
+          "$ref": "#/$defs/Hlc"
+        },
+        "document_id": {
+          "type": "string"
+        },
+        "note_id": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/NoteVersionState"
+        },
+        "version_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "note_id",
+        "version_id",
+        "document_id",
+        "content_sha256",
+        "created_hlc",
+        "state"
+      ],
+      "type": "object"
+    },
+    "NoteVersionState": {
+      "description": "版本相对于该笔记当前版本的状态。",
+      "enum": [
+        "current",
+        "superseded"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.note-history:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`note history` 的一页结果，按新到旧排列。",
+  "properties": {
+    "next_cursor": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "note_id": {
+      "type": "string"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "versions": {
+      "items": {
+        "$ref": "#/$defs/NoteVersionInfo"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "project_id",
+    "note_id",
+    "versions"
+  ],
+  "title": "NoteHistory",
+  "type": "object"
+}

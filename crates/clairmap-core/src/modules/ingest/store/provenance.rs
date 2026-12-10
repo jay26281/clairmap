@@ -302,10 +302,11 @@ pub(crate) fn child_documents(
     limit: u32,
     offset: u32,
 ) -> Result<Vec<String>, SqlError> {
+    let current = super::super::lifecycle::current_clause(view)?;
     let sql = format!(
         "SELECT p.document_id FROM ing_provenance p \
          JOIN ing_document d ON d.document_id = p.document_id AND d.deleted = 0 \
-         WHERE p.parent_document_id = ?1 AND p.deleted = 0 AND {FROM_CONTAINER} \
+         WHERE p.parent_document_id = ?1 AND p.deleted = 0 AND {FROM_CONTAINER} {current} \
          AND (?2 = 0 OR p.relation <> 'stream') \
          GROUP BY p.document_id \
          ORDER BY min(p.created_hlc), \
@@ -333,10 +334,11 @@ pub(crate) fn count_children(
     parent_document_id: &str,
     exclude_streams: bool,
 ) -> Result<u64, SqlError> {
+    let current = super::super::lifecycle::current_clause(view)?;
     let sql = format!(
         "SELECT count(DISTINCT p.document_id) FROM ing_provenance p \
          JOIN ing_document d ON d.document_id = p.document_id AND d.deleted = 0 \
-         WHERE p.parent_document_id = ?1 AND p.deleted = 0 AND {FROM_CONTAINER} \
+         WHERE p.parent_document_id = ?1 AND p.deleted = 0 AND {FROM_CONTAINER} {current} \
          AND (?2 = 0 OR p.relation <> 'stream')"
     );
     Ok(to_u64(view.query_i64(
