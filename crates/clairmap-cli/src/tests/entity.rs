@@ -71,19 +71,29 @@ fn grf_001_plt_009_pending_detail_has_no_payload_and_renders_projection() {
             pending: Some(1),
         }),
     };
+    let notice = CommandAdvice::new("graph.republish_stale", "图谱投影待更新。");
     let json = reply_output(
         spec,
         reply.clone(),
         true,
         false,
         render::Invocation::default(),
+        std::slice::from_ref(&notice),
     );
     assert_eq!(json.code, 0);
     let envelope = json_of(&json);
     assert_eq!(envelope["ok"], true);
     assert_eq!(envelope["projection"]["state"], "pending");
+    assert_eq!(envelope["advice"][0]["code"], "graph.republish_stale");
     assert!(envelope.get("data").is_none() && envelope.get("error").is_none());
-    let plain = reply_output(spec, reply, false, false, render::Invocation::default());
+    let plain = reply_output(
+        spec,
+        reply,
+        false,
+        false,
+        render::Invocation::default(),
+        &[notice],
+    );
     assert_eq!(plain.code, 0);
     assert!(plain.stdout.contains("图谱投影：待更新"));
 }

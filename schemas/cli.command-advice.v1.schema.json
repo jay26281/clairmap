@@ -1,0 +1,26 @@
+{
+  "$id": "urn:clairmap:schema:cli.command-advice:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "适配层可按代码呈现的提示。文本可直接显示，参数只放动作所需的标识、枚举与计数。",
+  "properties": {
+    "code": {
+      "description": "稳定的提示代码，如 `llm.test_needed`。",
+      "type": "string"
+    },
+    "message": {
+      "description": "与入口无关的中文说明。",
+      "type": "string"
+    },
+    "params": {
+      "additionalProperties": true,
+      "description": "适配层解释该代码时需要的参数。",
+      "type": "object"
+    }
+  },
+  "required": [
+    "code",
+    "message"
+  ],
+  "title": "CommandAdvice",
+  "type": "object"
+}

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use clairmap_contracts::{
     audit::{AuditAction, Via},
-    cli::ErrorCode,
+    cli::{CommandAdvice, ErrorCode},
     entity::*,
     graph::TypeFilter,
     ontology::{EntityCategory, EntityType},
@@ -354,7 +354,7 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
             page.next,
         ))
     })
-    .map(|(mut output, cursor)| {
+    .map(|(mut output, cursor, _)| {
         output.next_cursor = cursor;
         Reply::ok(output)
     })
@@ -385,7 +385,7 @@ fn stats(engine: &Engine, p: EntityStatsParams) -> Result<Reply<EntityStats>, Co
             page.next,
         ))
     })
-    .map(|(mut output, cursor)| {
+    .map(|(mut output, cursor, _)| {
         output.next_cursor = cursor;
         Reply::ok(output)
     })
@@ -820,7 +820,7 @@ pub(super) fn read<T>(
         &[String],
         &Position,
     ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
-) -> Result<(T, Option<String>), CommandError> {
+) -> Result<(T, Option<String>, String), CommandError> {
     let ReadTarget {
         mut db,
         mut global,
@@ -955,7 +955,7 @@ pub(super) fn read<T>(
     if !project::search_readable(&global, &project).map_err(project_error)? {
         return Err(CommandError::new(ErrorCode::Conflict, "项目状态已变化"));
     }
-    Ok(output)
+    Ok((output.0, output.1, project))
 }
 
 pub(super) fn read_detail<T>(
@@ -967,7 +967,7 @@ pub(super) fn read_detail<T>(
     ) -> resolve::ReadResult<Option<(T, Option<Position>)>>,
     set_cursor: impl FnOnce(&mut T, Option<String>),
 ) -> Result<Reply<T>, CommandError> {
-    let ((item, projection), cursor) = read(engine, request, None, |snap, _, start| {
+    let ((item, projection), cursor, project) = read(engine, request, None, |snap, _, start| {
         let (item, next) =
             query(snap, start)?.map_or((None, None), |(item, next)| (Some(item), next));
         Ok((Some((item, snap.projection())), next))
@@ -976,13 +976,19 @@ pub(super) fn read_detail<T>(
         set_cursor(&mut item, cursor);
         return Ok(Reply::ok(item));
     }
-    if projection.state == ProjectionState::Current {
-        return Err(CommandError::new(ErrorCode::NotFound, "没有此图谱条目"));
-    }
-    // 桌面界面经现有的一次性提示栏展示尚未能确认详情的状态。
-    if engine.via == Via::Gui {
-        engine.push_notices(vec!["图谱待更新，暂不能确定条目是否存在。".into()]);
-    }
+    let (code, message) = match projection.state {
+        ProjectionState::Current => {
+            return Err(CommandError::new(ErrorCode::NotFound, "没有此图谱条目"));
+        }
+        ProjectionState::BackfillRequired => {
+            ("graph.backfill", "图谱投影待回填，暂不能确定条目是否存在。")
+        }
+        ProjectionState::Pending => (
+            "graph.republish_stale",
+            "图谱投影待更新，暂不能确定条目是否存在。",
+        ),
+    };
+    engine.push_advice(CommandAdvice::new(code, message).with_param("project", project));
     Ok(Reply::pending(projection))
 }
 

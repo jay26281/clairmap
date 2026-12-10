@@ -10,6 +10,7 @@
 use std::fmt;
 
 use clairmap_contracts::audit::{AuditAction, Via};
+use clairmap_contracts::cli::CommandAdvice;
 use clairmap_contracts::llm_cmd::{
     AddressClass, LlmConfigAddParams, LlmConfigAddResult, LlmConfigChangeResult, LlmConfigDetail,
     LlmConfigList, LlmConfigView, LlmKind, LlmSpeed, LlmWarning, ResourceLevel, TIER_MAX,
@@ -174,7 +175,7 @@ pub(crate) fn parse_tier(
     .map(Some)
     .ok_or_else(|| {
         LlmError::Usage(if kind == LlmKind::Online {
-            "在线服务固定为 4 档，--tier 只能给 4 或不给".into()
+            "在线服务固定为 4 档，只能手动指定 4 档，也可以留空".into()
         } else {
             "本地与自托管只能指定 1–3 档，可附资源级 A、B 或 C（如 2B）".into()
         })
@@ -301,11 +302,13 @@ pub(crate) fn add(
                 && address.is_some_and(|class| class != AddressClass::Loopback)
             {
                 return Err(LlmError::Usage(
-                    "--kind local 的 Base URL 必须解析到回环地址（本机的服务）；局域网或自己服务器上的用 --kind self-hosted".into(),
+                    "本机服务的 Base URL 必须解析到回环地址。局域网或自己的服务器请选择自托管"
+                        .into(),
                 ));
             }
             if address.is_none() {
                 warnings.push(LlmWarning {
+                    advice: None,
                     code: "unresolved".into(),
                     message: "现在解析不了 Base URL 的主机；调用时会重新解析并按去向判定".into(),
                 });
@@ -316,12 +319,13 @@ pub(crate) fn add(
             Ok((kind, address)) => (kind, Some(address)),
             Err(InferError::Public) => {
                 return Err(LlmError::Usage(
-                    "Base URL 解析到公网地址：请用 --kind 声明去向（自己的服务器用 self-hosted，在线服务用 online）".into(),
+                    "Base URL 解析到公网地址：请选择去向（自己的服务器选自托管，在线服务选在线）"
+                        .into(),
                 ));
             }
             Err(InferError::Resolve) => {
                 return Err(LlmError::Usage(
-                    "解析不了 Base URL 的主机：请检查地址，或用 --kind 声明去向".into(),
+                    "解析不了 Base URL 的主机：请检查地址或明确选择去向".into(),
                 ));
             }
             Err(InferError::Unusable) => {
@@ -344,12 +348,15 @@ pub(crate) fn add(
     };
     warnings.extend(gate::warnings(kind, address, endpoint.secure));
     if tier.is_none() {
+        let advice = CommandAdvice::new(
+            "llm.test_needed",
+            "还没有档位。请测试模型或手动指定档位，配置才会参与自动选择。",
+        )
+        .with_param("config", params.name.as_str());
         warnings.push(LlmWarning {
+            message: advice.message.clone(),
             code: "no_tier".into(),
-            message: format!(
-                "还没有档位：运行 clairmap llm test {} 探测并写入档位（或用 --tier 指定），之后才会被自动选用",
-                params.name
-            ),
+            advice: Some(Box::new(advice)),
         });
     }
     let config_id = uuid_v7().map_err(|error| LlmError::Db(error.to_string()))?;
@@ -362,7 +369,7 @@ pub(crate) fn add(
             if let Some(existing) = &existing {
                 if !params.replace {
                     return Err(LlmError::Conflict(format!(
-                        "已有名为 {} 的模型配置：换个名字，或加 --replace 覆盖",
+                        "已有名为 {} 的模型配置：请换个名字或选择覆盖",
                         existing.name
                     )));
                 }
@@ -518,14 +525,41 @@ pub(crate) fn set_default(
     })
 }
 
-/// `llm config-remove`。删掉默认配置后，剩下的第一条（按名字）成为默认。
-pub(crate) fn remove(global: &Db, via: Via, name: &str) -> Result<LlmConfigChangeResult, LlmError> {
+fn removal_changed() -> LlmError {
+    LlmError::Conflict("模型配置已变化，请重新确认删除".into())
+}
+
+pub(crate) fn removal_target(
+    global: &Db,
+    name: &str,
+    expected: Option<&str>,
+) -> Result<ConfigRow, LlmError> {
+    if !valid_name(name) {
+        return Err(LlmError::Usage("模型配置名无效".into()));
+    }
     let row = find(global, Some(name))?;
+    if expected.is_some_and(|id| id != row.config_id) {
+        return Err(removal_changed());
+    }
+    Ok(row)
+}
+
+/// `llm config-remove`。删掉默认配置后，剩下的第一条（按名字）成为默认。
+pub(crate) fn remove(
+    global: &Db,
+    via: Via,
+    name: &str,
+    expected: Option<&str>,
+) -> Result<LlmConfigChangeResult, LlmError> {
+    let row = removal_target(global, name, expected)?;
     global.write(
         change(via, "remove", &row.config_id, &row.name, row.kind),
         |tx| -> Result<(), LlmError> {
-            store::delete(tx, &row.config_id)?;
-            if row.is_default
+            let current = store::by_name(&tx.query_view(), &row.name)?
+                .filter(|current| current.config_id == row.config_id)
+                .ok_or_else(removal_changed)?;
+            store::delete(tx, &current.config_id)?;
+            if current.is_default
                 && let Some(next) = store::list(&tx.query_view())?.first()
             {
                 store::set_default(tx, &next.config_id)?;

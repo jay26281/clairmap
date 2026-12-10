@@ -2764,3 +2764,220 @@ fn llm_004_llm_009_new_document_epoch_hides_candidates_even_with_the_same_ir() {
     assert_eq!(new.results[0].accepted, 1);
     assert_eq!(server.seen().len(), 2);
 }
+
+#[test]
+fn sec_011_llm_001_remove_confirms_the_configuration_and_refuses_a_replacement() {
+    let (_env, engine) = env_and_engine();
+    let key = "sk-fake-confirmation-fixture";
+    let params = json!({
+        "name": "local-probe", "protocol": "openai", "base_url": "http://127.0.0.1:9/v1",
+        "model": "fake", "api_key_stdin": true,
+    });
+    let added = engine
+        .run_command_with_password("llm.config-add", params, Zeroizing::new(key.to_string()))
+        .unwrap();
+    assert_eq!(added.data["config"]["has_api_key"], true);
+    let args = json!({"name":"LOCAL-PROBE"});
+    let denied = engine
+        .run_command("llm.config-remove", args.clone())
+        .unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Usage);
+    let confirmation = engine
+        .confirmation("llm.config-remove", args)
+        .unwrap()
+        .unwrap();
+    assert!(confirmation.text.contains("local-probe"));
+    assert!(confirmation.text.contains("加密保存的 API Key 会一同删除"));
+    assert!(confirmation.text.contains("无法恢复"));
+    assert!(!confirmation.text.contains(key) && !confirmation.params.to_string().contains(key));
+    assert!(confirmation.params["if_config_id"].is_string());
+
+    add_config(
+        &engine,
+        "local-probe",
+        "http://127.0.0.1:9/v1",
+        json!({"replace": true}),
+    );
+    let mut pinned = confirmation.params;
+    pinned["yes"] = json!(true);
+    let conflict = engine.run_command("llm.config-remove", pinned).unwrap_err();
+    assert_eq!(conflict.code, ErrorCode::Conflict);
+    let _ = ok::<Value>(&engine, "llm.config-show", json!({"name":"local-probe"}));
+
+    add_config(&engine, "keyless", "http://127.0.0.1:9/v1", json!({}));
+    let confirmation = engine
+        .confirmation("llm.config-remove", json!({"name":"keyless"}))
+        .unwrap()
+        .unwrap();
+    assert!(confirmation.text.contains("没有保存 API Key"));
+}
+
+#[test]
+fn sec_011_llm_009_dictionary_revoke_pins_the_project_and_explains_permanence() {
+    let (_env, engine) = env_and_engine();
+    let args = json!({});
+    assert_eq!(
+        engine
+            .run_command("llm.dictionary-revoke", args.clone())
+            .unwrap_err()
+            .code,
+        ErrorCode::Usage
+    );
+    let confirmation = engine
+        .confirmation("llm.dictionary-revoke", args)
+        .unwrap()
+        .unwrap();
+    assert!(confirmation.text.contains("已撤销的词条也无法恢复"));
+    let first_project = confirmation.params["project"].as_str().unwrap();
+    let project: Value = ok(
+        &engine,
+        "project.create",
+        json!({"company_name":"第二项目公司","short_name":"第二项目"}),
+    );
+    let second_project = project["id"].as_str().unwrap();
+    let _: Value = ok(&engine, "project.use", json!({"project":second_project}));
+    assert_ne!(first_project, second_project);
+    let mut pinned = confirmation.params.clone();
+    pinned["yes"] = json!(true);
+    let revoked: Value = ok(&engine, "llm.dictionary-revoke", pinned);
+    assert_eq!(revoked["changed"], true);
+    let again: Value = ok(
+        &engine,
+        "llm.dictionary-revoke",
+        json!({"project":first_project,"yes":true}),
+    );
+    assert_eq!(again["changed"], false);
+    let other: Value = ok(&engine, "llm.dictionary-revoke", json!({"yes":true}));
+    assert_eq!(other["changed"], true);
+    for (name, params) in [
+        ("llm.queue-cancel", json!({"all":true})),
+        (
+            "llm.column-revoke",
+            json!({"document":"fixture","header":"fixture"}),
+        ),
+    ] {
+        assert!(engine.confirmation(name, params).unwrap().is_none());
+    }
+}
+
+#[test]
+fn llm_009_block_selection_reports_structured_input_and_preserves_prior_publication() {
+    let (env, engine) = env_and_engine();
+    let server = FakeServer::start(|request, _| {
+        if request.task() == "classify" {
+            openai_stream(r#"{"category":"configuration","signals":[],"sensitivity":"internal"}"#)
+        } else {
+            openai_stream(&obedient(request))
+        }
+    });
+    add_config(&engine, "local", &server.base_url(), json!({"tier":"2B"}));
+    let import = |name: &str, body: &str| -> String {
+        let path = env.root().join(name);
+        std::fs::write(&path, body).unwrap();
+        let report: Value = ok(&engine, "import", json!({"paths":[path],"no_parse":true}));
+        report["items"][0]["document_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    for name in ["fictional.ini", "fictional.conf"] {
+        let body = "directory.host=fixture.invalid\n";
+        let document = import(name, body);
+        seed_text(
+            &engine,
+            &document,
+            &[(
+                "key_value",
+                Some(r#"{"key":"directory.host"}"#),
+                "fixture.invalid",
+                None,
+            )],
+        );
+        let report: LlmRunReport = ok(&engine, "llm.run", json!({"document": document}));
+        assert_eq!(report.results.len(), 1);
+        assert_eq!(report.results[0].job.task, LlmTask::Classify);
+        assert_eq!(report.skipped[0].code, "not_applicable");
+        assert_eq!(
+            report.skipped[0].advice.as_ref().unwrap().code,
+            "llm.block_structured_only"
+        );
+    }
+
+    let account =
+        "dn: CN=fixture,DC=example,DC=invalid\nobjectClass: user\nsAMAccountName: fixture\n\n";
+    let body = format!("{NOTE}\n\n{}", account.repeat(110));
+    let document = import("fictional-ad.txt", &body);
+    let blocks: Vec<_> = body
+        .split("\n\n")
+        .filter(|part| !part.is_empty())
+        .map(|part| ("paragraph", None, part, None))
+        .collect();
+    seed_text(&engine, &document, &blocks);
+    let plan = json!({"document":document, "task":"block_extract"});
+    let first: LlmRunReport = ok(&engine, "llm.run", plan.clone());
+    assert!(first.results[0].calls > 0);
+    assert_eq!(
+        first.results[0].job.state, "done",
+        "{:?}",
+        first.results[0].job.error
+    );
+    assert!(first.results[0].accepted > 0);
+    let mentions = || {
+        ok::<clairmap_contracts::extract_cmd::MentionList>(
+            &engine,
+            "mention.list",
+            json!({"doc":document}),
+        )
+    };
+    let before_mentions: Vec<_> = mentions().items.into_iter().map(|item| item.id).collect();
+    assert!(!before_mentions.is_empty());
+    let before: LlmCandidateList = ok(&engine, "llm.candidates", json!({"document":document}));
+    assert!(
+        before
+            .candidates
+            .iter()
+            .any(|item| item.value.as_deref() == Some("张三"))
+    );
+
+    let queued: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({
+            "document":document, "task":"block_extract", "enqueue_only":true,
+        }),
+    );
+    assert_eq!(queued.enqueued, 1);
+    let run: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({
+            "document":document, "task":"classify", "priority":"high",
+        }),
+    );
+    let excluded = run
+        .results
+        .iter()
+        .find(|item| item.job.task == LlmTask::BlockExtract)
+        .unwrap();
+    assert_eq!(excluded.calls, 0);
+    assert_eq!(excluded.job.error.as_deref(), Some("no_eligible_blocks"));
+    assert_eq!(
+        excluded.advice.as_ref().unwrap().code,
+        "llm.block_configuration"
+    );
+    let after_mentions: Vec<_> = mentions().items.into_iter().map(|item| item.id).collect();
+    assert_eq!(after_mentions, before_mentions);
+    let after: LlmCandidateList = ok(&engine, "llm.candidates", json!({"document":document}));
+    assert!(
+        after
+            .candidates
+            .iter()
+            .any(|item| item.value.as_deref() == Some("张三"))
+    );
+    let skipped: LlmRunReport = ok(&engine, "llm.run", plan);
+    assert_eq!(
+        skipped.skipped[0].advice.as_ref().unwrap().code,
+        "llm.block_configuration"
+    );
+}

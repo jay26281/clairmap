@@ -59,7 +59,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use clairmap_contracts::audit::{AuditAction, Via};
-use clairmap_contracts::cli::{ErrorCode, ErrorInfo};
+use clairmap_contracts::cli::{CommandAdvice, ErrorCode, ErrorInfo};
 use clairmap_contracts::entity::ProjectionStatus;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -326,6 +326,9 @@ pub(crate) enum Consent {
 /// 标识以外字符的值。建议由各适配层共同呈现（CLI 写 stderr，`--quiet` 时不显示）。
 pub type NextStepsFn = fn(&Value) -> Vec<String>;
 
+/// 按结果生成与入口无关的下一步建议。
+pub type AdviceFn = fn(&Value) -> Vec<CommandAdvice>;
+
 /// 一条独立的写入条件：只看校验后的参数。多条条件命中时均可记各自声明的动作，不互斥。
 pub(super) struct WriteWhen<P> {
     pub(super) matches: fn(&P) -> bool,
@@ -384,6 +387,8 @@ pub struct CommandSpec {
     pub examples: &'static [Example],
     /// 命令完成后的下一步建议（PLT-018，见 [`NextStepsFn`]）；`None` 表示没有。
     pub next_steps: Option<NextStepsFn>,
+    /// 与入口无关的下一步建议。
+    pub advice: Option<AdviceFn>,
     /// 在简要帮助的“常用命令”中的次序（从 1 起）；`None` 表示不列入。
     pub overview: Option<u8>,
     /// 显式指定的 MCP 工具名（MCP-002）；缺省按规则派生。
@@ -510,6 +515,7 @@ impl CommandSpec {
             human_confirm: None,
             examples: &[],
             next_steps: None,
+            advice: None,
             overview: None,
             mcp_name: None,
             password_input: false,
@@ -592,6 +598,11 @@ impl CommandSpec {
         self
     }
 
+    fn with_advice(mut self, advice: AdviceFn) -> Self {
+        self.advice = Some(advice);
+        self
+    }
+
     /// 条件写分支的静态审计声明；适配层不据此解析本次副作用。
     pub fn conditional_audit(&self) -> &[&'static [AuditAction]] {
         match &self.handler {
@@ -607,7 +618,18 @@ impl CommandSpec {
 
     /// 这条命令对一个结果的下一步建议（没有声明时为空）。`data` 是 [`CommandReply::data`]。
     pub fn suggestions(&self, data: &Value) -> Vec<String> {
-        self.next_steps.map_or_else(Vec::new, |steps| steps(data))
+        let mut steps = self.next_steps.map_or_else(Vec::new, |steps| steps(data));
+        steps.extend(
+            self.suggestion_advice(data)
+                .into_iter()
+                .map(|advice| advice.message),
+        );
+        steps
+    }
+
+    /// 机读的下一步建议。兼容的文字回退由 [`Self::suggestions`] 提供。
+    pub fn suggestion_advice(&self, data: &Value) -> Vec<CommandAdvice> {
+        self.advice.map_or_else(Vec::new, |advice| advice(data))
     }
 
     /// 命令名的各段：`key.path` 得到 `["key", "path"]`，`doctor` 得到 `["doctor"]`。
@@ -816,6 +838,8 @@ pub struct CommandError {
     pub message: String,
     /// 修复建议。
     pub hint: Option<String>,
+    /// 机读的修复建议。
+    pub advice: Option<Box<CommandAdvice>>,
 }
 
 impl CommandError {
@@ -825,6 +849,7 @@ impl CommandError {
             code,
             message: message.into(),
             hint: None,
+            advice: None,
         }
     }
 
@@ -839,12 +864,20 @@ impl CommandError {
         self
     }
 
+    /// 附修复建议，并保留兼容接口使用的文字。
+    pub fn with_advice(mut self, advice: CommandAdvice) -> Self {
+        self.hint = Some(advice.message.clone());
+        self.advice = Some(Box::new(advice));
+        self
+    }
+
     /// 转为信封中的错误信息。
     pub fn info(&self) -> ErrorInfo {
         ErrorInfo {
             code: self.code,
             message: self.message.clone(),
             hint: self.hint.clone(),
+            advice: self.advice.clone(),
         }
     }
 }

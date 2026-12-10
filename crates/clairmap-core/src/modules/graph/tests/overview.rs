@@ -248,6 +248,7 @@ fn grf_005_grf_001_graph_counts_follow_note_history_and_deletion() {
     assert_active_counts(3, 2);
     let before = ok(&engine, "entity.show", json!({"id":root}));
     assert_eq!(before["entity"]["degree"], 2);
+    engine.take_advice();
 
     crate::modules::graph::with_test_run_budget(std::time::Duration::ZERO, || {
         command_ok(
@@ -256,6 +257,10 @@ fn grf_005_grf_001_graph_counts_follow_note_history_and_deletion() {
             json!({"note":note,"base_version":version,"text":"改后的笔记","no_parse":true}),
         );
     });
+    let advice = engine.take_advice();
+    assert_eq!(advice.len(), 1);
+    assert_eq!(advice[0].code, "graph.republish_stale");
+    assert_eq!(advice[0].params["project"], p.project_id);
     // 旧版退出活动邻域的时点是编辑事务提交，早于后续图谱维护。
     let historical = ok(&engine, "entity.show", json!({"id":old_service}));
     assert_eq!(historical["entity"]["retired"], true);
@@ -269,6 +274,10 @@ fn grf_005_grf_001_graph_counts_follow_note_history_and_deletion() {
     .unwrap();
     assert!(pending.error.is_none() && pending.data.is_null());
     assert_eq!(pending.projection.unwrap().state, ProjectionState::Pending);
+    let advice = engine.take_advice();
+    assert_eq!(advice.len(), 1);
+    assert_eq!(advice[0].code, "graph.republish_stale");
+    assert_eq!(advice[0].params["project"], p.project_id);
 
     let active_detail = ok(&engine, "entity.show", json!({"id":active_service}));
     assert_eq!(active_detail["projection"]["state"], "pending");

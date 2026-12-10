@@ -55,6 +55,7 @@ pub struct Engine {
     via: Via,
     state: Mutex<Option<Arc<Runtime>>>,
     notices: Mutex<Vec<String>>,
+    advice: Mutex<Vec<clairmap_contracts::cli::CommandAdvice>>,
     progress: Option<ProgressSink>,
     /// 适配层交给 `password add` 的一次性口令（[`Engine::with_password_input`]）：命令体取一次即清，`Zeroizing` 释放时清零。
     /// 口令不经命令行参数与参数 JSON（红线 8、LLM-001），只经这里在内存里交给核心。
@@ -105,6 +106,7 @@ impl Engine {
             via: Via::Cli,
             state: Mutex::new(None),
             notices: Mutex::new(Vec::new()),
+            advice: Mutex::new(Vec::new()),
             progress: None,
             password_input: Mutex::new(None),
             password_call: Mutex::new(()),
@@ -234,7 +236,22 @@ impl Engine {
     /// 命令失败时也应调用（例如运行时已经加载、提示已经产生，随后命令本身失败）。初始化自己失败的那次运行不产生
     /// “新生成了主密钥”的提示：它在初始化最终成功的那次运行里出现，恰好一次（见 `runtime` 模块文档的待办标记）。提示不含密钥内容。
     pub fn take_notices(&self) -> Vec<String> {
-        std::mem::take(&mut *self.notices.lock().unwrap_or_else(PoisonError::into_inner))
+        let mut notices =
+            std::mem::take(&mut *self.notices.lock().unwrap_or_else(PoisonError::into_inner));
+        notices.extend(self.take_advice().into_iter().map(|advice| advice.message));
+        notices
+    }
+
+    /// 取走结构化的一次性提示。需要代码的适配层先调用此方法，再取普通文字提示。
+    pub fn take_advice(&self) -> Vec<clairmap_contracts::cli::CommandAdvice> {
+        std::mem::take(&mut *self.advice.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub(crate) fn push_advice(&self, advice: clairmap_contracts::cli::CommandAdvice) {
+        self.advice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(advice);
     }
 
     fn push_notices(&self, notices: Vec<String>) {

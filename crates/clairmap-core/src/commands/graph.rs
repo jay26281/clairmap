@@ -166,7 +166,7 @@ fn summary(engine: &Engine, p: GraphSummaryParams) -> Result<Reply<GraphSummary>
         data.projection = snap.projection();
         Ok((Some(data), page.next.map(|pos| Position::new(1, pos.key))))
     })
-    .map(|(mut data, cursor)| {
+    .map(|(mut data, cursor, _)| {
         data.next_cursor = cursor;
         Reply::ok(data)
     })

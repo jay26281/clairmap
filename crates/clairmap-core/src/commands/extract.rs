@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use clairmap_contracts::audit::AuditAction;
-use clairmap_contracts::cli::ErrorCode;
+use clairmap_contracts::cli::{CommandAdvice, ErrorCode};
 use clairmap_contracts::config::ExtractConfig;
 use clairmap_contracts::extract_cmd::{
     ExtractRunParams, ExtractStatus, ExtractStatusParams, ExtractSummary, ExtractTrigger,
@@ -109,7 +109,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .audit(&[AuditAction::Extract, AuditAction::GraphProject])
         .needs_state()
         .sample(|_, _| Value::Object(Default::default()))
-        .next_steps(extract_next_steps),
+        .with_advice(extract_next_steps),
         CommandSpec::engine(
             "extract.status",
             "抽取状态：队列里的任务、失败的抽取任务、按类型的提及数、规则集指纹与按旧规则集抽取的文档数",
@@ -250,7 +250,7 @@ pub(super) fn run_extract(
     Ok(summary)
 }
 
-/// 图谱有独立的发布结果；失败不反转抽取或模型任务。提示只含固定文字与计数，机器可从图谱读接口查询状态。
+/// 图谱有独立的发布结果。失败不反转已提交的事实。提示只含固定文字、项目 ID 与计数。
 pub(super) fn maintain_graph(
     engine: &Engine,
     session: &ProjectSession,
@@ -259,23 +259,47 @@ pub(super) fn maintain_graph(
     options: impl Into<Option<RulesetOptions>>,
     interrupt: Option<&AtomicBool>,
 ) {
-    let notice = match graph::maintain_session(session, runtime, backfill, options.into(), interrupt) {
-        Ok(report) if backfill || report.published > 0 || report.failed > 0
-            || report.projection.state != clairmap_contracts::entity::ProjectionState::Current => {
-            use clairmap_contracts::entity::ProjectionState;
-            let pending = report.projection.pending.map_or_else(|| "未确定".into(), |count| count.to_string());
-            let mut notice = format!("图谱投影：本次发布 {}，失败 {}，待处理 {}。", report.published, report.failed, pending);
-            match report.projection.state {
-                ProjectionState::BackfillRequired => notice.push_str("首次回填用 clairmap extract run --all。"),
-                ProjectionState::Pending => notice.push_str("图谱未完整；运行 clairmap extract run 继续处理，规则换版用 --stale。"),
-                ProjectionState::Current => {},
+    use clairmap_contracts::entity::ProjectionState;
+    let notice = match graph::maintain_session(session, runtime, backfill, options, interrupt) {
+        Ok(report)
+            if backfill
+                || report.published > 0
+                || report.failed > 0
+                || report.projection.state != ProjectionState::Current =>
+        {
+            let pending = report
+                .projection
+                .pending
+                .map_or_else(|| "未确定".into(), |count| count.to_string());
+            let summary = format!(
+                "图谱投影：本次发布 {}，失败 {}，待处理 {}。",
+                report.published, report.failed, pending
+            );
+            let (code, next) = match report.projection.state {
+                ProjectionState::BackfillRequired => {
+                    ("graph.backfill", "首次发布需要对整个项目重新抽取。")
+                }
+                ProjectionState::Pending => (
+                    "graph.republish_stale",
+                    "图谱尚未完整，可以继续发布。规则变更后可重新抽取过期资料。",
+                ),
+                ProjectionState::Current => ("graph.projection_updated", ""),
+            };
+            let mut notice = CommandAdvice::new(code, summary + next)
+                .with_param("published", report.published)
+                .with_param("failed", report.failed);
+            if let Some(pending) = report.projection.pending {
+                notice = notice.with_param("pending", pending);
             }
             notice
         }
         Ok(_) => return,
-        Err(_) => "图谱投影没有完成；已提交的提及保留。稍后运行 clairmap extract run 重试；首次回填用 --all。".to_string(),
+        Err(_) => CommandAdvice::new(
+            "graph.retry_projection",
+            "图谱投影没有完成，已提交的提及保留。可以稍后重试。首次发布需要对整个项目重新抽取。",
+        ),
     };
-    engine.push_notices(vec![notice]);
+    engine.push_advice(notice.with_param("project", session.id.as_str()));
 }
 
 /// `extract status`。
@@ -354,10 +378,14 @@ pub(super) fn extract_failure(error: ExtractRunError) -> CommandError {
             ErrorCode::Conflict,
             "本项目已有一个抽取运行正在进行；等它结束后重试",
         )
-        .with_hint("抽取会由驱动解析的命令自动接着进行，也可以稍后再运行 clairmap extract run"),
+        .with_advice(CommandAdvice::new(
+            "extract.continue",
+            "解析后会自动继续抽取，也可稍后手动继续。",
+        )),
         ExtractRunError::MetaNewer => {
-            CommandError::new(ErrorCode::Denied, "库由更新的程序写入，抽取拒绝运行")
-                .with_hint("运行 clairmap doctor 查看原因；升级 clairmap 后再抽取")
+            CommandError::new(ErrorCode::Denied, "库由更新的程序写入，抽取拒绝运行").with_advice(
+                CommandAdvice::new("extract.upgrade", "可查看诊断了解原因，升级后再抽取。"),
+            )
         }
         ExtractRunError::WorkerFailed => CommandError::new(
             ErrorCode::Internal,
@@ -375,13 +403,18 @@ pub(super) fn store_failure(error: DbError) -> CommandError {
             ErrorCode::Conflict,
             "项目库被另一个进程长时间占用，操作没有完成",
         )
-        .with_hint("稍后重试；已完成的结果保留"),
+        .with_advice(CommandAdvice::new(
+            "extract.retry_later",
+            "请稍后重试，已完成的结果保留。",
+        )),
         DbError::Integrity { .. } | DbError::WrongDatabase { .. } => {
-            CommandError::new(ErrorCode::Integrity, "项目库完整性检查失败")
-                .with_hint("运行 clairmap doctor 查看数据目录与项目库的状态")
+            CommandError::new(ErrorCode::Integrity, "项目库完整性检查失败").with_advice(
+                CommandAdvice::new("extract.diagnose", "请查看数据目录与项目库的诊断结果。"),
+            )
         }
-        _ => CommandError::new(ErrorCode::Internal, "项目库读写错误")
-            .with_hint("运行 clairmap doctor 查看数据目录与项目库的状态"),
+        _ => CommandError::new(ErrorCode::Internal, "项目库读写错误").with_advice(
+            CommandAdvice::new("extract.diagnose", "请查看数据目录与项目库的诊断结果。"),
+        ),
     }
 }
 
@@ -415,26 +448,38 @@ pub(super) fn mask_secrets(
 }
 
 /// `extract run` 的下一步建议（PLT-018）：只插值系统生成的 ID 或固定文字。
-pub(super) fn extract_next_steps(data: &Value) -> Vec<String> {
+pub(super) fn extract_next_steps(data: &Value) -> Vec<CommandAdvice> {
     let count = |name: &str| data.get(name).and_then(Value::as_u64).unwrap_or(0);
     let mut steps = Vec::new();
     if data.get("unavailable").is_some() {
-        steps.push(
-            "clairmap doctor  # 抽取没有开始：查看 canon_v 与 ontology_revision 的原因".to_string(),
-        );
-        return steps;
+        return vec![CommandAdvice::new(
+            "extract.diagnose",
+            "抽取尚未开始，可查看规范化版本和本体版本的诊断结果。",
+        )];
     }
     if count("mentions_new") + count("mentions_updated") > 0 {
-        steps.push("clairmap mention list  # 查看抽取到的提及".to_string());
+        steps.push(CommandAdvice::new(
+            "extract.view_mentions",
+            "查看抽取到的提及。",
+        ));
     }
     if count("failed") > 0 {
-        steps.push("clairmap extract run --retry-failed  # 重试失败的抽取任务".to_string());
+        steps.push(CommandAdvice::new(
+            "extract.retry_failed",
+            "重试失败的抽取任务。",
+        ));
     }
     if count("remaining") > 0 {
-        steps.push("clairmap extract run  # 队列里还有抽取任务，再消费一次".to_string());
+        steps.push(CommandAdvice::new(
+            "extract.continue",
+            "继续处理队列里的抽取任务。",
+        ));
     }
     if steps.is_empty() {
-        steps.push("clairmap extract status  # 查看抽取队列与按类型的提及数".to_string());
+        steps.push(CommandAdvice::new(
+            "extract.view_status",
+            "查看抽取队列与按类型统计的提及数。",
+        ));
     }
     steps
 }

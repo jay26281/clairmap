@@ -114,7 +114,7 @@ fn list(engine: &Engine, p: RelationListParams) -> Result<Reply<RelationList>, C
             page.next,
         ))
     })
-    .map(|(mut output, cursor)| {
+    .map(|(mut output, cursor, _)| {
         output.next_cursor = cursor;
         Reply::ok(output)
     })
