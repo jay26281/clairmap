@@ -24,11 +24,8 @@ use super::net::url::Endpoint;
 pub(crate) enum Purpose {
     /// `llm test` 的探针：只有内置的虚构文本，不含项目数据。
     Connectivity,
-    /// 项目数据（文档内容、笔记）。
+    /// 项目数据（文档内容、笔记，以及判断任务的样例原值，ADR-0049）。
     ProjectData,
-    /// 判断任务的原样例：只能交付给回环或私有地址。
-    #[allow(dead_code, reason = "原样例判断接线待单独审查；现阶段只有闸门测试")]
-    PrivateSamples,
 }
 
 /// 闸门放行的去向：连接这个地址。
@@ -125,9 +122,7 @@ pub(crate) fn decide(
         let Class::Reachable(class) = *class else {
             continue;
         };
-        if allowed(kind, declared, class)
-            && !(purpose == Purpose::PrivateSamples && class == AddressClass::Public)
-        {
+        if allowed(kind, declared, class) {
             return Ok(Route { addr: *addr, class });
         }
         first_mismatch.get_or_insert(class);
@@ -229,22 +224,19 @@ mod tests {
             .collect()
     }
 
+    /// ADR-0049（D166）：判断样例原值按项目数据处理。用户声明的自托管服务即使在公网地址上也放行
+    /// （企业自己部署的模型可能经公网映射）；在线服务一律拒绝。
     #[test]
-    fn llm_002_judge_samples_cannot_reach_public_or_online_addresses() {
+    fn llm_002_judge_samples_follow_the_declared_destination_not_the_address() {
         let public = resolved(&["198.51.100.9:443"]);
         assert_eq!(
-            decide(LlmKind::SelfHosted, true, Purpose::PrivateSamples, &public),
-            Err(GateError::Mismatch(AddressClass::Public))
-        );
-        let mixed = resolved(&["198.51.100.9:443", "192.168.8.8:443"]);
-        assert_eq!(
-            decide(LlmKind::SelfHosted, true, Purpose::PrivateSamples, &mixed)
+            decide(LlmKind::SelfHosted, true, Purpose::ProjectData, &public)
                 .unwrap()
                 .class,
-            AddressClass::Private
+            AddressClass::Public
         );
         assert_eq!(
-            decide(LlmKind::Online, true, Purpose::PrivateSamples, &mixed),
+            decide(LlmKind::Online, true, Purpose::ProjectData, &public),
             Err(GateError::OnlineNeedsPseudonymization)
         );
     }
