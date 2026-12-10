@@ -12,6 +12,7 @@
   import {
     app,
     available,
+    availableAll,
     call,
     entityType,
     navigate,
@@ -75,6 +76,7 @@
   }
 
   void load();
+  const entitiesPage = $derived(availableAll(["entity.list", "entity.show"]));
 </script>
 
 <div class="panel-page">
@@ -171,7 +173,18 @@
         {#if mentionCounts.length > 0}
           <div class="health">
             {#each mentionCounts as entry (entry.type)}
-              <span class="health-item"><span>{entityType(entry.type).name}</span><span>{entry.count}</span></span>
+              {#if entitiesPage}
+                <button
+                  type="button"
+                  class="health-item"
+                  title={t("overview.extract.entities")}
+                  onclick={() => navigate({ page: "entities", type: entry.type })}
+                >
+                  <span>{entityType(entry.type).name}</span><span>{entry.count}</span>
+                </button>
+              {:else}
+                <span class="health-item"><span>{entityType(entry.type).name}</span><span>{entry.count}</span></span>
+              {/if}
             {/each}
           </div>
         {/if}

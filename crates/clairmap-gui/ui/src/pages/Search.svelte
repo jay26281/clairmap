@@ -108,10 +108,25 @@
     }
   }
 
-  async function runSearch(): Promise<void> {
+  /** 重新取索引状态（每次检索、页面重新获得焦点时）：命令行里补完索引后，横幅与上次补建的提示跟着更新。 */
+  async function refreshIndex(): Promise<void> {
+    if (indexBusy) {
+      return;
+    }
+    const before = index;
+    await loadIndex();
+    if (before && index && (before.pending !== index.pending || before.failed !== index.failed || before.state !== index.state)) {
+      indexNote = "";
+    }
+  }
+
+  async function runSearch(fresh = true): Promise<void> {
     const query = input.trim();
     if (query === "") {
       return;
+    }
+    if (fresh) {
+      void refreshIndex();
     }
     loading = true;
     const cross = crossAvailable && allProjects;
@@ -183,7 +198,7 @@
     }
     await loadIndex();
     if (searched !== "") {
-      await runSearch();
+      await runSearch(false);
     }
   }
 
@@ -250,7 +265,16 @@
   $effect(() => {
     inputEl?.focus();
   });
+
+  function onVisibility(): void {
+    if (document.visibilityState === "visible") {
+      void refreshIndex();
+    }
+  }
 </script>
+
+<svelte:window onfocus={() => void refreshIndex()} />
+<svelte:document onvisibilitychange={onVisibility} />
 
 <div class="panel-page search-page">
   <h1>{t("search.title")}</h1>
