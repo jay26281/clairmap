@@ -95,6 +95,7 @@ fn sch_001_search_usage_prefers_position_and_keeps_stdin_for_scripts() {
 
 #[test]
 fn prj_010_sch_001_search_cli_all_projects_excludes_project_and_doc() {
+    use clairmap_core::test_support::without_cross_project_search_deadline;
     let temp = TempDir::new("search-all-scope");
     for flag in ["--project", "--doc"] {
         let output = plain(
@@ -112,10 +113,12 @@ fn prj_010_sch_001_search_cli_all_projects_excludes_project_and_doc() {
         assert_eq!(output.code, 2);
         assert!(output.stderr.contains("不能与 --project 或 --doc 同用"));
     }
-    let output = plain(
-        &temp,
-        &["clairmap", "search", "text", "样例", "--all-projects"],
-    );
+    let output = without_cross_project_search_deadline(|| {
+        plain(
+            &temp,
+            &["clairmap", "search", "text", "样例", "--all-projects"],
+        )
+    });
     assert_eq!(output.code, 0, "{}", output.stderr);
     assert!(output.stdout.contains("项目 "));
 }

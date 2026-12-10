@@ -766,6 +766,7 @@ clairmap doc locate doc_0123456789abcdef0123456789abcdef --generation 2 --block 
 
 - 位置参数 `document` 用文档 ID/前缀，其余 ID 必为完整 ID。`generation/start/end/limit` 是整数，成对的字节区间必须非空、左闭右开且在原字段字符边界；有区间的块定位要给字段。不会执行链接或打开外部程序；无任意文件路径、文本重搜参数。完整 9b 证据/10a 命中应使用其锚点复核，不把 `--mention` 查询当前提及当作验证旧链接。全部选择器可附 `--expect-epoch <戳>`；`--mention` 可附成对 `--expect-mention-hlc <wall_ms:counter>` / `--expect-mention-by <客户端 ID>`，`--provenance` 可附成对 `--expect-provenance-hlc <wall_ms:counter>` / `--expect-provenance-by <客户端 ID>`。只有配齐对应戳，才能验证缓存中的旧链接（规则见 D161）；不带戳时仅代表查询本次快照。戳/版本不一致且资料仍有权可读时给 `superseded`，不从当前位置补窗。
 - `cli.doc-locate`：`state=exact|superseded|unavailable`、`location`（`SourceLocation` 判别联合）、可用时的 `windows[]`（每条 `excerpt{text,start,end,cut_before,cut_after}` 与 `ranges[]`；子区间相对于各自原字段）、`mentions[]`（含受控来源与适用的包/规则 ID）、`entities[]`（规范 ID、状态）、适用时 `relations[]`、`projection`、`next_cursor`。已删资料不可查；旧代原字节不再保存时只有提示/安全标识，不借当前同字串补窗口。历史原文可验证但不能当活跃图支持。CLI 以可视边界标识命中，JSON 用精确范围；分页仍校验同一锚点与覆盖。已验证但单个区间大于窗口上限时返回有限的命中内预览、完整数字区间和 `range_truncated`，不截成假匹配。
+- 原文定位使用两秒读取预算。规则提及在同一快照核对实际抽取指纹及全局、项目装配输入的修订，沿用写入时登记的指纹证明，兼容已有的图谱证明。证明缺失或输入已变时按待处理对待规则提及，已单独验证的原文字段仍可返回。
 
 ### 12.11 笔记版本、资料删除与回收（NTE-003，ADR-0048 D162、D163）
 

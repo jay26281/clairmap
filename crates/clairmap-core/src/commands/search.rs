@@ -406,7 +406,7 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
         }
         let runtime = engine.runtime()?;
         // 预算从打开运行时之后才计：首次运行的初始化与迁移不占检索的时间。
-        let mut work = search::WorkBudget::new(Instant::now() + Duration::from_secs(2));
+        let mut work = search::WorkBudget::cross_project();
         let (output, partial) = search::search_all(
             &runtime.project_env(),
             engine.env(),
@@ -604,7 +604,7 @@ fn filter_search(
     let limit = params.limit.unwrap_or(50) as usize;
     if params.all_projects {
         let runtime = engine.runtime()?;
-        let mut work = search::WorkBudget::new(Instant::now() + Duration::from_secs(2));
+        let mut work = search::WorkBudget::cross_project();
         let (output, partial) = search::filter_all(
             &runtime.project_env(),
             query.as_ref().ok_or_else(query_usage)?,

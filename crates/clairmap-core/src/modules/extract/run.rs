@@ -36,6 +36,7 @@ use clairmap_rules::engine::{
 
 use super::backend::{MatchBackend, RulesetBackend};
 use super::commit::{self, ExtractCommit, FactProducer};
+use super::rule_version::{RuleProof, save_extraction};
 use super::ruleset::{RulesetOptions, active_ruleset_with_options};
 use super::store::{self, DocState};
 use super::{RELAXED_LIMIT, classify, relaxed, ruleset::ActiveRuleset};
@@ -231,9 +232,9 @@ pub(crate) fn run_extract_configured(
     on_commit: Option<&ExtractCommit<'_>>,
     options: RulesetOptions,
 ) -> Result<ExtractSummary, ExtractRunError> {
-    let active = assemble(session, global, options)?;
+    let (active, proof) = assemble(session, global, options)?;
     let backend = RulesetBackend::new(active.ruleset, active.composition, options.relax_level);
-    run_extract_with_commit(session, request, &backend, progress, on_commit)
+    run_extract_with_commit(session, request, &backend, progress, on_commit, Some(proof))
 }
 
 /// 同 [`run_extract`]，匹配后端由调用方给（测试用假后端；D91 的接缝）。
@@ -247,7 +248,7 @@ pub(crate) fn run_extract_with(
     backend: &dyn MatchBackend,
     progress: Option<&(dyn Fn(ExtractProgress) + Send + Sync)>,
 ) -> Result<ExtractSummary, ExtractRunError> {
-    run_extract_with_commit(session, request, backend, progress, None)
+    run_extract_with_commit(session, request, backend, progress, None, None)
 }
 
 fn run_extract_with_commit(
@@ -256,6 +257,7 @@ fn run_extract_with_commit(
     backend: &dyn MatchBackend,
     progress: Option<&(dyn Fn(ExtractProgress) + Send + Sync)>,
     on_commit: Option<&ExtractCommit<'_>>,
+    proof: Option<RuleProof>,
 ) -> Result<ExtractSummary, ExtractRunError> {
     // 库里的规范化版本或本体修订号比程序的大：不登记长操作、不写任何东西（D94 第 6 点）。
     check_meta(&session.db)?;
@@ -274,6 +276,7 @@ fn run_extract_with_commit(
         backend,
         on_commit,
         context: CommitContext {
+            proof,
             fingerprint: fingerprint.clone(),
             engine_version: composition.engine_version.clone(),
             packs_json: serde_json::to_string(&composition.packs).unwrap_or_else(|_| "[]".into()),
@@ -402,9 +405,14 @@ fn assemble(
     session: &ProjectSession,
     global: &Db,
     options: RulesetOptions,
-) -> Result<ActiveRuleset, ExtractRunError> {
+) -> Result<(ActiveRuleset, RuleProof), ExtractRunError> {
     let nested = session.db.read(|project| {
-        Ok(global.read(|global| active_ruleset_with_options(global, Some(project), options)))
+        Ok(global.read(|global| {
+            let active = active_ruleset_with_options(global, Some(project), options)?;
+            let fingerprint = hex_lower(&active.ruleset.fingerprint());
+            let proof = RuleProof::certify(global, project, fingerprint, options)?;
+            Ok((active, proof))
+        }))
     });
     match nested {
         Ok(Ok(active)) => Ok(active),
@@ -609,6 +617,7 @@ fn thread_count(configured: u32) -> usize {
 
 /// 提交一批结果时不变的上下文。
 struct CommitContext {
+    proof: Option<RuleProof>,
     fingerprint: String,
     engine_version: String,
     packs_json: String,
@@ -1130,6 +1139,9 @@ fn commit_batch(
         &context.packs_json,
         &context.dictionaries_json,
     )?;
+    if let Some(proof) = &context.proof {
+        save_extraction(tx, proof)?;
+    }
     let mut outcome = BatchOutcome::default();
     for doc in batch {
         let claimed = &doc.claimed;
@@ -1910,6 +1922,7 @@ mod tests {
         let fingerprint = |level| {
             assemble(session, &project.runtime.global, options(level))
                 .expect("装配")
+                .0
                 .ruleset
                 .fingerprint()
         };
@@ -3204,6 +3217,7 @@ mod tests {
             Vec::new(),
         );
         let context = CommitContext {
+            proof: None,
             fingerprint: "0".repeat(64),
             engine_version: "1".into(),
             packs_json: "[]".into(),
@@ -4108,7 +4122,7 @@ rule fictional_token { strings: $a = "ACME-FICTIONAL-TOKEN-0001" condition: $a }
             Vec::new(),
         );
         // 同一区间上的两个类型（IP 与口令），外加一个文档标签。假后端的指纹取当前装配出的规则集的指纹，所以不 stale。
-        let Ok(active) = assemble(session, &project.runtime.global, RulesetOptions::default())
+        let Ok((active, _)) = assemble(session, &project.runtime.global, RulesetOptions::default())
         else {
             panic!("规则集装配不出来");
         };

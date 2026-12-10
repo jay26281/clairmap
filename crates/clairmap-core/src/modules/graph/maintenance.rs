@@ -804,7 +804,7 @@ pub(super) fn seed_current(tx: &mut Tx<'_>, doc: &str, proof: &RuleProof) -> Res
         },
     )?;
     set_initial_target(tx, fp)?;
-    proof.save(tx)
+    rule_version::save(tx, proof)
 }
 
 fn set_initial_target(tx: &mut Tx<'_>, fp: &str) -> Result<(), SqlError> {
@@ -893,7 +893,7 @@ fn apply_batch(
         return Err(BatchFailure::Interrupted);
     }
     set_initial_target(tx, fp)?;
-    target.save(tx)?;
+    rule_version::save(tx, target)?;
     let pending = tx.query_view().query_i64(
         "SELECT pending_documents FROM grf_projection_state WHERE key='project'",
         &[],
@@ -1046,7 +1046,7 @@ fn consume(
         global.read(|g| {
             Ok(project.write(progress_spec(via, id), |tx| {
                 if target.matches(g, &tx.query_view())? {
-                    target.save(tx)?;
+                    rule_version::save(tx, &target)?;
                 }
                 Ok::<_, SqlError>(())
             }))
