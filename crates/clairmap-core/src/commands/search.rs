@@ -6,17 +6,26 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::search::*;
+use clairmap_contracts::search_filter::{SearchFilter, SearchFilterParams};
+use clairmap_contracts::search_query::{SearchQuery, SearchQueryParams};
 use serde_json::Value;
 
 use crate::Engine;
-use crate::infra::db::{DbError, SqlErrorKind};
+use crate::infra::crypto::keystore::{ProjectKeys, open_project_keys};
+use crate::infra::db::{DbError, DbKind, ReadOnlyDb, SqlErrorKind};
+use crate::infra::ids::HmacIds;
+use crate::modules::search::{
+    filter,
+    structured::{self, QueryError},
+};
 use crate::modules::{ingest, parse, project, search};
 use project::{LifecycleLock, ProjectError, ProjectSession, ProjectState};
 
 use super::PROJECT_ARG;
+use super::mention::ENTITY_TYPES;
 use super::project::target;
 use super::{ArgSpec, CommandError, CommandSpec, Effect, Example, Group, Reply, Scope, WriteWhen};
 
@@ -41,6 +50,78 @@ const RUN_ARGS: &[ArgSpec] = &[
     ArgSpec::flag("rebuild", "从资料重建索引"),
     ArgSpec::option("budget_secs", "秒数", "本轮协作预算（1–300，缺省 30）").integer(),
 ];
+const QUERY_ARGS: &[ArgSpec] = &[
+    PROJECT_ARG,
+    super::entity::DOC,
+    ArgSpec::option("entity_type", "类型", "实体类型，如 ip、credential").choices(ENTITY_TYPES),
+    super::entity::STATE,
+    ArgSpec::option("evidence_source", "证据来源", "证据生产来源，不是资料出处")
+        .choices(&["rule", "plugin", "model", "human"]),
+    ArgSpec::option(
+        "attr",
+        "键=值",
+        "等值证据属性（目前支持 credential_kind），可重复",
+    )
+    .many(),
+    ArgSpec::option(
+        "normalized",
+        "规范值",
+        "非秘密实体的完整规范值（目前支持 ip）",
+    ),
+    ArgSpec::option(
+        "observed_from",
+        "时间",
+        "可信观测下界（UTC，含；当前没有生产者）",
+    ),
+    ArgSpec::option("observed_until", "时间", "可信观测上界（UTC，不含）"),
+    ArgSpec::option("evidence_hlc_from", "毫秒:计数", "证据入库 HLC 下界（含）"),
+    ArgSpec::option(
+        "evidence_hlc_until",
+        "毫秒:计数",
+        "证据入库 HLC 上界（不含）",
+    ),
+    ArgSpec::option("limit", "条数", "条数上限（1–200，缺省 50）").integer(),
+    super::entity::CURSOR,
+];
+const FILTER_ARGS: &[ArgSpec] = &[
+    ArgSpec::positional("query", "关键词", "字面关键词；省略时列举符合条件的资料"),
+    ArgSpec::flag("stdin", "脚本用：从非终端标准输入读一行 UTF-8"),
+    PROJECT_ARG,
+    super::entity::DOC,
+    ArgSpec::flag("all_projects", "有关键词时检索所有可读项目（含归档）"),
+    ArgSpec::option("entity_type", "类型", "须有活证据支持的实体类型，可重复")
+        .choices(ENTITY_TYPES)
+        .many(),
+    ArgSpec::option("entity_state", "实体状态", "按活实体的审阅状态筛选").choices(&[
+        "candidate",
+        "confirmed",
+        "rejected",
+    ]),
+    ArgSpec::option("kind", "种类", "按首个活出处区分文件和随手记").choices(&["file", "note"]),
+    ArgSpec::option("category", "类别 ID", "资料类别（ING-017 尚未启用）"),
+    ArgSpec::option("file_type", "格式", "文件扩展名，可重复；无扩展名用 -").many(),
+    ArgSpec::option(
+        "source",
+        "资料来源",
+        "某个活出处的有效来源等于此值（ASCII 不分大小写）",
+    ),
+    ArgSpec::option("imported_from", "时间", "该出处导入时间下界（UTC，含）"),
+    ArgSpec::option("imported_until", "时间", "该出处导入时间上界（UTC，不含）"),
+    ArgSpec::option("parse_state", "解析状态", "最新解析状态，可重复")
+        .choices(&[
+            "pending",
+            "parsed",
+            "failed",
+            "unsupported",
+            "blocked",
+            "held",
+            "none",
+        ])
+        .many(),
+    ArgSpec::option("limit", "条数", "最多返回的结果数（1–200，缺省 50）").integer(),
+    ArgSpec::option("cursor", "游标", "仅无关键词时，从上一页接续"),
+];
+
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::conditional_read(
@@ -69,6 +150,39 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             Example {
                 note: "从标准输入传关键词",
                 command: "clairmap search text --stdin",
+            },
+        ])
+        .next_steps(search_steps),
+        CommandSpec::engine("search.query", "按同一条有效证据查询实体", structured_query)
+            .scope(Scope::Project)
+            .needs_state()
+            .args(QUERY_ARGS)
+            .examples(&[Example {
+                note: "查询完整 IP 规范值",
+                command: "clairmap search query --entity-type ip --normalized 192.0.2.17",
+            }]),
+        CommandSpec::conditional_read(
+            "search.filter",
+            "组合资料、图证据与全文条件",
+            validate_filter,
+            &[WriteWhen {
+                matches: |p| p.all_projects,
+                audit: &[AuditAction::SearchAll],
+            }],
+            filter_search,
+        )
+        .scope(Scope::Project)
+        .needs_state()
+        .args(FILTER_ARGS)
+        .sample(|_, _| serde_json::json!({"query":"示例", "all_projects":true, "kind":"file"}))
+        .examples(&[
+            Example {
+                note: "只找 CSV 文件的全文命中",
+                command: "clairmap search filter 示例 --file-type csv",
+            },
+            Example {
+                note: "分页列举排队或尚无解析结果的文件",
+                command: "clairmap search filter --kind file --parse-state pending",
             },
         ])
         .next_steps(search_steps),
@@ -102,7 +216,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-fn fixed_error(error: DbError) -> CommandError {
+pub(super) fn fixed_error(error: DbError) -> CommandError {
     match error {
         DbError::Busy { .. } | DbError::OpConflict => {
             CommandError::new(ErrorCode::Conflict, "项目库或索引维护正忙，结束后重试")
@@ -141,15 +255,18 @@ fn incompatible() -> CommandError {
     )
 }
 
-struct ReadTarget {
-    locations: crate::paths::Locations,
+pub(super) struct ReadTarget {
+    pub(super) locations: crate::paths::Locations,
     master: crate::infra::crypto::keystore::MasterKey,
-    registry: crate::infra::db::ReadOnlyDb,
-    project: String,
+    pub(super) registry: ReadOnlyDb,
+    pub(super) project: String,
     config: Vec<(String, String)>,
 }
 
-fn read_target(engine: &Engine, explicit: Option<&str>) -> Result<ReadTarget, CommandError> {
+pub(super) fn read_target(
+    engine: &Engine,
+    explicit: Option<&str>,
+) -> Result<ReadTarget, CommandError> {
     let locations = engine.locations()?;
     // 全新环境仍遵循 PLT-005；已经存在的库走真只读路径。
     if !crate::runtime::data_present(&locations.data_dir.path) {
@@ -171,9 +288,63 @@ fn read_target(engine: &Engine, explicit: Option<&str>) -> Result<ReadTarget, Co
 }
 
 impl ReadTarget {
-    fn open(&self) -> Result<crate::infra::db::ReadOnlyDb, CommandError> {
+    pub(super) fn open(&self) -> Result<ReadOnlyDb, CommandError> {
         project::open_project_db_inspect(&self.master, &self.locations.data_dir.path, &self.project)
             .map_err(project_error)
+    }
+
+    pub(super) fn dir(&self) -> std::path::PathBuf {
+        project::project_dir(&self.locations.data_dir.path, &self.project)
+    }
+
+    pub(super) fn keys(&self) -> Result<ProjectKeys, CommandError> {
+        open_project_keys(&self.master, &self.dir(), &self.project)
+            .map_err(|error| project_error(error.into()))
+    }
+
+    pub(super) fn check_migrations(&self, db: &ReadOnlyDb) -> Result<(), CommandError> {
+        let modules = crate::modules::project_db_modules(&DbKind::Project {
+            project_id: self.project.clone(),
+        });
+        let status = db.migration_status(&modules).map_err(fixed_error)?;
+        if !status.checksum_mismatch.is_empty() {
+            return Err(CommandError::new(ErrorCode::Integrity, "项目迁移校验失败"));
+        }
+        if !status.is_clean() {
+            return Err(CommandError::new(
+                ErrorCode::Conflict,
+                "项目库版本不匹配；只读查询不升级数据库",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn live_operation(&self) -> bool {
+        structured::live_operation(
+            &self.dir().join(project::PROJECT_DB_FILE),
+            &self
+                .locations
+                .data_dir
+                .path
+                .join(crate::runtime::GLOBAL_DB_FILE),
+        )
+    }
+
+    pub(super) fn recheck(&self) -> Result<(), CommandError> {
+        if !project::search_readable(&self.registry, &self.project).map_err(project_error)? {
+            return Err(CommandError::new(ErrorCode::Conflict, "项目状态已变化"));
+        }
+        Ok(())
+    }
+
+    fn check_paging(&self, writing: bool, has_cursor: bool) -> Result<(), CommandError> {
+        if has_cursor && (writing || self.live_operation()) {
+            return Err(CommandError::new(
+                ErrorCode::Conflict,
+                "项目或全局有进行中的长操作；收尾后请从首页开始",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -327,6 +498,231 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
     if !project::search_readable(&target.registry, project_id).map_err(project_error)? {
         return Err(CommandError::new(ErrorCode::Conflict, "项目状态已变化"));
     }
+    Ok(Reply::ok(output))
+}
+
+pub(super) fn structured_error(error: QueryError) -> CommandError {
+    match error {
+        QueryError::Usage(reason) => CommandError::usage(reason),
+        QueryError::StaleCursor => CommandError::new(
+            ErrorCode::Conflict,
+            "资料、图谱或选择条件的版本已变化，请从首页开始",
+        ),
+        QueryError::Budget => CommandError::new(
+            ErrorCode::Conflict,
+            "本次工作预算内无法推进查询；请缩小范围或稍后重试",
+        ),
+        QueryError::Sql(error) => fixed_error(DbError::Sql(error)),
+        QueryError::Document(error) => super::ingest::ingest_error(error),
+        QueryError::Internal => CommandError::new(ErrorCode::Internal, "无法完成结构化检索"),
+    }
+}
+
+fn local_reader(engine: &Engine) -> Result<(), CommandError> {
+    if !matches!(engine.via, Via::Cli | Via::Gui) {
+        return Err(CommandError::new(
+            ErrorCode::Denied,
+            "此入口未开放结构化资料原值",
+        ));
+    }
+    Ok(())
+}
+
+fn structured_query(
+    engine: &Engine,
+    params: SearchQueryParams,
+) -> Result<Reply<SearchQuery>, CommandError> {
+    local_reader(engine)?;
+    let selectors = structured::validate_query(&params).map_err(structured_error)?;
+    let mut target = read_target(engine, params.project.as_deref())?;
+    let mut db = target.open()?;
+    target.check_migrations(&db)?;
+    let ids = HmacIds::new(target.keys()?.id_key());
+    let writing = target.live_operation();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    db.deadline(deadline, Arc::clone(&cancelled))
+        .map_err(fixed_error)?;
+    target
+        .registry
+        .deadline(deadline, Arc::clone(&cancelled))
+        .map_err(fixed_error)?;
+    let read = target.registry.read(|global| {
+        Ok(db.read(|view| {
+            Ok(structured::run_query(
+                view,
+                global,
+                &ids,
+                &target.project,
+                &params,
+                &selectors,
+            ))
+        }))
+    });
+    target.registry.clear_deadline().map_err(fixed_error)?;
+    db.clear_deadline().map_err(fixed_error)?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(structured_error(QueryError::Budget));
+    }
+    let output = read
+        .map_err(fixed_error)?
+        .map_err(fixed_error)?
+        .map_err(structured_error)?;
+    target.check_paging(
+        writing,
+        params.cursor.is_some() || output.next_cursor.is_some(),
+    )?;
+    target.recheck()?;
+    Ok(Reply::ok(output))
+}
+
+fn validate_filter(params: &SearchFilterParams) -> Result<(), CommandError> {
+    filter::validate(params).map_err(structured_error)?;
+    if params.category.is_some() {
+        return Err(CommandError::new(
+            ErrorCode::Conflict,
+            "资料类别筛选未启用：当前没有 ING-017 权威分类提供方",
+        ));
+    }
+    Ok(())
+}
+
+fn filter_search(
+    engine: &Engine,
+    mut params: SearchFilterParams,
+) -> Result<Reply<SearchFilter>, CommandError> {
+    local_reader(engine)?;
+    let selectors = filter::validate(&params).map_err(structured_error)?;
+    let query = match params.query.take() {
+        Some(query) => Some(zeroize::Zeroizing::new(query)),
+        None if params.stdin => Some(engine.take_password_input().ok_or_else(query_usage)?),
+        None => None,
+    };
+    if query.as_ref().is_some_and(|q| !search::valid_query(q)) {
+        return Err(query_usage());
+    }
+    let limit = params.limit.unwrap_or(50) as usize;
+    if params.all_projects {
+        let runtime = engine.runtime()?;
+        let mut work = search::WorkBudget::new(Instant::now() + Duration::from_secs(2));
+        let (output, partial) = search::filter_all(
+            &runtime.project_env(),
+            query.as_ref().ok_or_else(query_usage)?,
+            limit,
+            &selectors,
+            &mut work,
+        )
+        .map_err(|_| CommandError::new(ErrorCode::Internal, "无法完成跨项目检索或全局审计"))?;
+        return Ok(if partial {
+            Reply::failed(
+                output,
+                CommandError::new(ErrorCode::Partial, "部分项目未能完整检索；参见各项目状态")
+                    .info(),
+            )
+        } else {
+            Reply::ok(output)
+        });
+    }
+    let mut target = read_target(engine, params.project.as_deref())?;
+    let mut db = target.open()?;
+    if query.is_none()
+        || !params.entity_type.is_empty()
+        || params.entity_state.is_some()
+        || !params.parse_state.is_empty()
+    {
+        target.check_migrations(&db)?;
+    }
+    let ids = if query.is_none() {
+        Some(HmacIds::new(target.keys()?.id_key()))
+    } else {
+        None
+    };
+    let writing = query.is_none() && target.live_operation();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut work = search::WorkBudget::new(deadline);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    db.deadline(deadline, Arc::clone(&cancelled))
+        .map_err(fixed_error)?;
+    target
+        .registry
+        .deadline(deadline, Arc::clone(&cancelled))
+        .map_err(fixed_error)?;
+    let mut text_result = None;
+    let read = target.registry.read(|global| {
+        Ok(db.read(|view| {
+            let result = if let Some(query) = query.as_ref() {
+                let doc = match params
+                    .doc
+                    .as_deref()
+                    .map(|doc| ingest::search_resolve_document(view, doc))
+                    .transpose()
+                {
+                    Ok(doc) => doc,
+                    Err(error) => return Ok(Err(QueryError::Document(error))),
+                };
+                let request = search::Request {
+                    project: &target.project,
+                    doc: doc.as_deref(),
+                    query,
+                    limit,
+                    masked: false,
+                    probe_more: true,
+                };
+                filter::text(
+                    view,
+                    global,
+                    &request,
+                    &selectors,
+                    &mut work,
+                    &mut text_result,
+                )?;
+                Ok(None)
+            } else if let Some(ids) = ids.as_ref() {
+                filter::documents(
+                    view,
+                    global,
+                    ids,
+                    &target.project,
+                    params.doc.as_deref(),
+                    &selectors,
+                    &mut work,
+                )
+                .map(Some)
+            } else {
+                Err(QueryError::Internal)
+            };
+            Ok(result)
+        }))
+    });
+    target.registry.clear_deadline().map_err(fixed_error)?;
+    db.clear_deadline().map_err(fixed_error)?;
+    let documents = if cancelled.load(Ordering::Relaxed) {
+        filter::truncated(
+            text_result
+                .as_mut()
+                .ok_or_else(|| structured_error(QueryError::Budget))?,
+        );
+        None
+    } else {
+        read.map_err(fixed_error)?
+            .map_err(fixed_error)?
+            .map_err(structured_error)?
+    };
+    let output = documents
+        .or(text_result)
+        .ok_or_else(|| structured_error(QueryError::Internal))?;
+    match &output {
+        SearchFilter::Text { projects, .. }
+            if projects[0].state == SearchProjectState::Incompatible =>
+        {
+            return Err(incompatible());
+        }
+        SearchFilter::Documents { next_cursor, .. } => {
+            target.check_paging(writing, params.cursor.is_some() || next_cursor.is_some())?
+        }
+        _ => {}
+    }
+    target.recheck()?;
     Ok(Reply::ok(output))
 }
 

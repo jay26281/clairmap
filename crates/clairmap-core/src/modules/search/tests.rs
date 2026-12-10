@@ -347,7 +347,7 @@ fn real_worker(worker: std::path::PathBuf, models: Option<&std::path::Path>) {
 
 /// 使用真实发布事务的窄回归：只替换 worker 的输入，不绕过任务条件提交或 IR 存储。
 #[test]
-fn sch_001_search_keeps_success_across_blocked_and_replaces_on_empty_success() {
+fn sch_001_prv_003_search_keeps_success_across_blocked_and_replaces_on_empty_success() {
     use crate::infra::{
         db::{OpSpec, SqlError},
         jobs::{self, JobKind},
@@ -444,6 +444,22 @@ fn sch_001_search_keeps_success_across_blocked_and_replaces_on_empty_success() {
     let search = |q: &str| ok(&engine, "search.text", json!({"query": q}));
     assert_eq!(search("中英文：ab.c")["hits"].as_array().unwrap().len(), 1);
     assert_eq!(search("app.user")["hits"][0]["field"], "key");
+    let key_query = json!({"document":id,"generation":0,"block":format!("blk_{}", "a".repeat(32)),
+                           "field":"key_value_key","start":4,"end":8});
+    let locate_key = || ok(&engine, "doc.locate", key_query.clone());
+    let key = locate_key();
+    assert_eq!(key["state"], "exact");
+    assert_eq!(key["windows"][0]["excerpt"]["text"], "app.user");
+    assert_eq!(key["windows"][0]["ranges"][0], json!({"start":4,"end":8}));
+    let body_query = json!({"document":id,"generation":0,"block":format!("blk_{}", "a".repeat(32)),
+                            "field":"text","start":8191*3,"end":8191*3+9});
+    let mut invalid = body_query.clone();
+    invalid["start"] = json!(8191 * 3 + 1);
+    assert!(
+        engine
+            .run_command("doc.locate", invalid)
+            .is_err_and(|e| e.code == clairmap_contracts::cli::ErrorCode::Usage)
+    );
     let masked = ok(
         &engine,
         "search.text",
@@ -458,7 +474,15 @@ fn sch_001_search_keeps_success_across_blocked_and_replaces_on_empty_success() {
     );
     assert_eq!(search("中英文")["hits"].as_array().unwrap().len(), 1);
     assert!(search("阻塞")["hits"].as_array().unwrap().is_empty());
+    assert_eq!(locate_key()["state"], "exact");
+    let body = ok(&engine, "doc.locate", body_query);
+    assert_eq!(body["location"]["generation"], 0);
+    assert_eq!(body["state"], "exact");
+    assert_eq!(body["projection"]["state"], "pending");
     publish(2, AttemptResult::Done, vec![]);
+    let old = locate_key();
+    assert_eq!(old["state"], "superseded");
+    assert_eq!(old["windows"], json!([]));
     let stale = search("中英文");
     assert_eq!(stale["projects"][0]["state"], "lagging");
     assert!(stale["hits"].as_array().unwrap().is_empty());
@@ -846,4 +870,238 @@ fn prj_010_search_all_counts_projects_not_visited_when_budget_is_spent() {
     assert_eq!(data.not_visited_projects, 2);
     assert!(data.projects.is_empty() && data.hits.is_empty());
     assert_eq!(data.more, None);
+}
+
+#[test]
+fn sch_002_filter_checks_more_than_top_k_and_preserves_exact_origin() {
+    let env = Env::new();
+    let engine = env.engine();
+    let good = ok(
+        &engine,
+        "note.add",
+        json!({"text": "首测🔎常见词", "source": "允许来源", "no_parse": true}),
+    );
+    for n in 0..25 {
+        ok(
+            &engine,
+            "note.add",
+            json!({"text": format!("常见词：{n}"), "source": "其它来源", "no_parse": true}),
+        );
+    }
+    complete_index(&engine, json!({}));
+    let output = ok(
+        &engine,
+        "search.filter",
+        json!({"query": "常见词", "source": "允许来源", "limit": 1}),
+    );
+    assert_eq!(output["hits"].as_array().unwrap().len(), 1);
+    let hit = &output["hits"][0];
+    assert_eq!(hit["document_id"], good["document_id"]);
+    assert_eq!(hit["match"], json!({"start": 10, "end": 19}));
+    assert_eq!(hit["location"]["range"], hit["match"]);
+    assert_eq!(hit["location"]["type"], "note");
+    assert_eq!(output["more"], false);
+
+    let file = env.root().join("原文.txt");
+    std::fs::write(&file, "虚构文件").unwrap();
+    for source in ["符合来源", "其它常见词来源"] {
+        ok(
+            &engine,
+            "import",
+            json!({"paths": [file], "source": source, "no_parse": true}),
+        );
+    }
+    complete_index(&engine, json!({}));
+    let output = ok(
+        &engine,
+        "search.filter",
+        json!({"query": "常见词", "source": "符合来源"}),
+    );
+    assert!(output["hits"].as_array().unwrap().is_empty());
+    assert_eq!(output["more"], false);
+}
+
+#[test]
+fn sch_002_document_cursor_binds_filters_project_and_revisions() {
+    use clairmap_contracts::cli::ErrorCode;
+    let env = Env::new();
+    let engine = env.engine();
+    for n in 0..3 {
+        ok(
+            &engine,
+            "note.add",
+            json!({"text": format!("虚构夹具 {n}"), "source": "Lab", "no_parse": true}),
+        );
+    }
+    let p = json!({"kind": "note", "source": "LAB", "limit": 1, "file_type": ["-"], "parse_state": ["pending"]});
+    let first = ok(&engine, "search.filter", p.clone());
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let mut p2 = p.clone();
+    p2["cursor"] = json!(cursor);
+    p2["source"] = json!("lab");
+    let second = ok(&engine, "search.filter", p2.clone());
+    assert!(
+        first["documents"][0]["document_id"].as_str()
+            < second["documents"][0]["document_id"].as_str()
+    );
+    assert!(first["projects"][0].get("index").is_none());
+    assert_eq!(first["projects"][0]["category_available"], false);
+    let code = |params| {
+        engine
+            .run_command("search.filter", params)
+            .unwrap_err()
+            .code
+    };
+    let mut bad = p2.clone();
+    bad["source"] = json!("elsewhere");
+    assert_eq!(code(bad), ErrorCode::Usage);
+    let mut bad = p2.clone();
+    bad["cursor"] = json!(format!("A{cursor}"));
+    assert_eq!(code(bad), ErrorCode::Usage);
+    ok(
+        &engine,
+        "note.add",
+        json!({"text": "新事实", "no_parse": true}),
+    );
+    assert_eq!(code(p2), ErrorCode::Conflict);
+}
+
+#[test]
+fn sch_002_filter_source_and_import_time_are_one_active_provenance() {
+    use crate::infra::db::{OpSpec, SqlError};
+    use clairmap_contracts::audit::AuditAction;
+    let env = Env::new();
+    let engine = env.engine();
+    let file = env.root().join("假资料.CSV");
+    std::fs::write(&file, "虚构夹具").unwrap();
+    for source in ["early fixture", "late fixture"] {
+        ok(
+            &engine,
+            "import",
+            json!({"paths": [file], "source": source, "no_parse": true}),
+        );
+    }
+    let runtime = engine.runtime().unwrap();
+    let project = project::current(&runtime.global, None).unwrap().record.id;
+    let session = project::open_session_for_write(&runtime.project_env(), &project).unwrap();
+    // xtask-allow(R1): 测试夹具固定两个已导入出处的创建时间，避免计时竞争。
+    session.db.write(OpSpec::new(AuditAction::Import, runtime.project_env().via), |tx| {
+        // xtask-allow(R1): 仅给隔离测试库写入合成事实，不是产品读路径。
+        tx.execute("UPDATE ing_provenance SET created_hlc = CASE WHEN source = 'early fixture' THEN 65536000 ELSE 131072000 END", &[])?;
+        Ok::<_, SqlError>(())
+    }).unwrap();
+    let base = json!({"file_type": [".CSV"], "imported_from": "1970-01-01T00:00:02Z", "imported_until": "1970-01-01T00:00:03Z"});
+    let mut params = base.clone();
+    params["source"] = json!("Early Fixture");
+    let data = ok(&engine, "search.filter", params);
+    assert!(data["documents"].as_array().unwrap().is_empty());
+    let mut params = base.clone();
+    params["source"] = json!("LATE fixture");
+    let data = ok(&engine, "search.filter", params);
+    assert_eq!(data["documents"][0]["imported_ms"], 2_000);
+    let mut params = base;
+    params["imported_from"] = json!("1970-01-01T00:00:01Z");
+    params["imported_until"] = json!("1970-01-01T00:00:02Z");
+    params["source"] = json!("late fixture");
+    assert!(
+        ok(&engine, "search.filter", params)["documents"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn sch_002_prj_010_cross_project_filter_returns_full_hits_only_after_global_audit() {
+    use clairmap_contracts::{audit::Via, cli::ErrorCode};
+    let env = Env::new();
+    let engine = env.engine();
+    let archive = new_search_project(&engine, "组合检索归档");
+    ok(
+        &engine,
+        "note.add",
+        json!({"project": archive, "text":"合成跨库匹配", "source":"演示输入", "no_parse":true}),
+    );
+    complete_index(&engine, json!({"project": archive}));
+    ok(&engine, "project.archive", json!({"project": archive}));
+    let params = json!({"query": "合成跨库", "all_projects": true, "kind": "note"});
+    let gui = env.engine().with_via(Via::Gui);
+    let data = ok(&gui, "search.filter", params.clone());
+    assert_eq!(data["scope"], "all_projects");
+    assert_eq!(data["hits"][0]["project_id"], archive);
+    assert_eq!(data["hits"][0]["location"]["type"], "note");
+    assert_eq!(data["hits"][0]["excerpt"]["text"], "合成跨库匹配");
+    assert_eq!(
+        env.engine()
+            .with_via(Via::Mcp)
+            .run_command("search.filter", params.clone())
+            .unwrap_err()
+            .code,
+        ErrorCode::Denied
+    );
+    let runtime = engine.runtime().unwrap();
+    // xtask-allow(R1): 在测试库注入全局审计收尾故障。
+    runtime.global.tamper_for_tests("CREATE TRIGGER sch_filter_audit_fail BEFORE INSERT ON aud_event WHEN NEW.action = 'search_all' AND json_extract(NEW.detail, '$.phase') = 'done' BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
+    let failure = engine.run_command("search.filter", params).unwrap_err();
+    assert_eq!(failure.code, ErrorCode::Internal);
+    assert!(!failure.message.contains("合成跨库"));
+}
+
+/// 仅测密文 SQLCipher 元数据和核心分页，不生成对象、任务或图夹具。
+#[test]
+#[ignore = "规模试验：显式运行，不作延迟门槛"]
+fn sch_002_bench_sparse_document_filter_100k() {
+    use crate::infra::db::{OpSpec, SqlError};
+    use clairmap_contracts::audit::AuditAction;
+    use std::time::Instant;
+
+    const NUMBERS: &str = "WITH digit(n) AS (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)), nums(i) AS \
+        (SELECT a.n + 10*b.n + 100*c.n + 1000*d.n + 10000*e.n FROM digit a,digit b,digit c,digit d,digit e)";
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let project = project::current(&runtime.global, None).unwrap().record.id;
+    let session = project::open_session_for_write(&runtime.project_env(), &project).unwrap();
+    let start = Instant::now();
+    // xtask-allow(R1): 只在测试库批量装入等形的虚构资料与出处；只测纯读分页。
+    session.db.write(OpSpec::new(AuditAction::Import, session.via), |tx| {
+        let client = tx.client_id().to_owned();
+        // xtask-allow(R1): 仅给隔离测试库写入合成事实，不是产品读路径。
+        tx.execute(&format!("{NUMBERS} INSERT INTO ing_document(document_id,object_id,sha256,size,created_by,created_hlc) \
+           SELECT printf('doc_%032x',i),printf('%064x',i),printf('%064x',i),0,?1,65536 FROM nums"), &[(&client).into()])?;
+        // xtask-allow(R1): 仅给隔离测试库写入合成事实，不是产品读路径。
+        tx.execute(&format!("{NUMBERS} INSERT INTO ing_provenance(provenance_id,batch_id,document_id,method,ordinal,file_name,source,created_by,created_hlc) \
+           SELECT printf('prv_%032x',i),'fixture',printf('doc_%032x',i),'file',i,'fixture.csv',\
+           case when i%10000=0 then 'eligible' else 'other' end,?1,65536 FROM nums"), &[(&client).into()])?;
+        Ok::<_, SqlError>(())
+    }).unwrap();
+    let setup_ms = start.elapsed().as_millis();
+    let mut params = json!({"source":"eligible", "file_type":["csv"], "limit":50});
+    let mut durations = Vec::new();
+    let mut hits = 0;
+    let mut empty = 0;
+    loop {
+        let start = Instant::now();
+        let data = ok(&engine, "search.filter", params.clone());
+        durations.push(start.elapsed().as_millis());
+        let rows = data["documents"].as_array().unwrap();
+        empty += usize::from(rows.is_empty());
+        hits += rows.len();
+        if data["next_cursor"].is_null() {
+            break;
+        }
+        assert!(durations.len() < 150, "分页没有推进");
+        params["cursor"] = data["next_cursor"].clone();
+    }
+    assert_eq!(hits, 10);
+    assert!(empty > 0);
+    durations.sort_unstable();
+    println!(
+        "setup_ms={setup_ms} rows=100000 hits={hits} pages={} empty_pages={empty} total_ms={} p50_ms={} p95_ms={} max_ms={}",
+        durations.len(),
+        durations.iter().sum::<u128>(),
+        durations[durations.len() / 2],
+        durations[(durations.len() * 95).div_ceil(100) - 1],
+        durations.last().unwrap()
+    );
 }
