@@ -21,6 +21,7 @@ pub(super) use publish::{
     projection_budget_exceeded, refresh_replay,
 };
 pub(crate) use read::entities_at_mention;
+pub(crate) use read::entity_stats_page;
 pub(crate) use read::{
     EntityFilter, EntityPredicate, EvidenceFilter, LiveEntityFilter, Page, PageBudget, Position,
     ReadError, ReadResult, Snapshot, canonical_id, entities_for_documents, entity_detail,
@@ -83,4 +84,16 @@ pub(super) fn decision_documents(
         return Err(EntityDecisionError::Budget);
     }
     Ok(docs)
+}
+
+#[cfg(test)]
+pub(crate) fn signed_decision_for_test(
+    view: &crate::infra::db::Query<'_>,
+    operation: &str,
+) -> Result<Vec<u8>, crate::infra::db::SqlError> {
+    view.query_row(
+        "SELECT envelope_jcs FROM ers_decision WHERE id=?1",
+        &[operation.into()],
+        |row| row.get_blob(0),
+    )
 }

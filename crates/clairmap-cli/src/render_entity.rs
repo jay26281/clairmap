@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use clairmap_contracts::entity::{
     EntityAliasValue, EntityDecisionOperation, EntityDecisionResult, EntityDecisionWarning,
-    EntityIdentityKind, EntityList, EntitySelection, EntitySelectionState, EntityShow,
+    EntityIdentityKind, EntityList, EntitySelection, EntitySelectionState, EntityShow, EntityStats,
     EntitySummary, GraphEvidence, ProjectionReason, ProjectionState, ProjectionStatus,
 };
 use clairmap_contracts::ontology::{Source, Status};
@@ -13,6 +13,7 @@ use serde_json::Value;
 
 pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
     ("entity.list", render_list),
+    ("entity.stats", render_stats),
     ("entity.show", render_show),
     ("entity.create", render_decision),
     ("entity.merge", render_decision),
@@ -102,6 +103,32 @@ fn selection_state_label(state: EntitySelectionState) -> &'static str {
         EntitySelectionState::Selected => "已锁定",
         EntitySelectionState::Pending => "保留锁定，等待解释重现",
     }
+}
+
+fn render_stats(data: &Value) -> Option<String> {
+    let result: EntityStats = serde_json::from_value(data.clone()).ok()?;
+    let mut out = projection_header(result.projection);
+    let _ = writeln!(out, "本页核实 {} 个活跃规范实体。", result.page_count);
+    if !result.by_category.is_empty() {
+        out.push_str("按大类：\n");
+        for group in &result.by_category {
+            let _ = writeln!(out, "  {}：{}", group.category.name_zh(), group.count);
+        }
+    }
+    if !result.by_type.is_empty() {
+        out.push_str("按类型：\n");
+        for group in &result.by_type {
+            let _ = writeln!(out, "  {}：{}", group.entity_type.name_zh(), group.count);
+        }
+    }
+    if result.next_cursor.is_some() {
+        out.push_str("全项目计数须从首页沿游标逐页求和。\n");
+    }
+    if result.projection.state != ProjectionState::Current {
+        out.push_str("投影未完成或读取已让出，本页不代表全项目计数。\n");
+    }
+    write_cursor(&mut out, result.next_cursor.as_deref());
+    Some(out)
 }
 
 fn render_list(data: &Value) -> Option<String> {
@@ -290,6 +317,9 @@ pub(super) fn write_evidence(out: &mut String, evidence: &[GraphEvidence]) {
     }
     out.push_str("证据：\n");
     for item in evidence {
+        if let Some(base) = &item.base_relation_id {
+            let _ = write!(out, "  基础边 {}；", safe_display(base));
+        }
         let _ = write!(
             out,
             "  提及 {}；文档 {}；用途 {}（{}）{}{}",

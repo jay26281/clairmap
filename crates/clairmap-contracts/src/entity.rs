@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{Hlc, Span};
-use crate::ontology::{EntityType, MentionPart, Source, Status};
+use crate::ontology::{EntityCategory, EntityType, MentionPart, Source, Status};
 use crate::rulepack::NestedRelation;
 
 /// `entity list` 的参数。
@@ -33,6 +33,22 @@ pub struct EntityListParams {
     #[schemars(range(min = 1))]
     pub limit: Option<u32>,
     /// 上一页的游标；缺省从头开始。
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+/// `entity stats` 的参数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntityStatsParams {
+    /// 命令级项目覆盖；缺省为当前项目。
+    #[serde(default)]
+    pub project: Option<String>,
+    /// 本页最多计入的实体数，缺省 50，超过 1000 按 1000；受扫描与工作预算限制。
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    pub limit: Option<u32>,
+    /// 上一页的认证游标；缺省从头开始。
     #[serde(default)]
     pub cursor: Option<String>,
 }
@@ -220,6 +236,41 @@ pub enum EntitySelectionState {
     Pending,
 }
 
+/// 本页已核实的活跃规范实体，不包含驳回项或资料原值。
+/// 全项目计数须从首页沿同一游标链逐页求和；投影未完成时，即使没有下一页也不代表完整覆盖。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntityStats {
+    /// 本页计入的规范实体数；空页也可能有下一页。
+    pub page_count: u64,
+    /// 按实体类型的本页计数，依本体行序，只列非零项。
+    pub by_type: Vec<EntityTypeCount>,
+    /// 按实体大类的本页计数，依本体小节顺序，只列非零项。
+    pub by_category: Vec<EntityCategoryCount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    pub projection: ProjectionStatus,
+}
+
+/// 本页某一类型的规范实体计数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntityTypeCount {
+    #[serde(rename = "type")]
+    pub entity_type: EntityType,
+    #[schemars(range(min = 1))]
+    pub count: u64,
+}
+
+/// 本页某一大类的规范实体计数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntityCategoryCount {
+    pub category: EntityCategory,
+    #[schemars(range(min = 1))]
+    pub count: u64,
+}
+
 /// 每个规范实体最多一行的有界列表。
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -342,6 +393,9 @@ pub enum EntityAliasValue {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GraphEvidence {
+    /// 关系详情中本证据所属的基础边；实体证据不带此字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_relation_id: Option<String>,
     pub mention_id: String,
     pub document_id: String,
     /// 原有主区间所在的块；没有可验证的位置时省略。
@@ -660,6 +714,8 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
     vec![
         contract::<EntityListParams>("cli.entity-list-params", V),
         contract::<EntityList>("cli.entity-list", V),
+        contract::<EntityStatsParams>("cli.entity-stats-params", V),
+        contract::<EntityStats>("cli.entity-stats", V),
         contract::<EntityShowParams>("cli.entity-show-params", V),
         contract::<EntityShow>("cli.entity-show", V),
         contract::<EntityCreateParams>("cli.entity-create-params", V),
