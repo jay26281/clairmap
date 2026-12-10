@@ -33,11 +33,17 @@ export interface DocFilters {
   desc?: boolean;
 }
 
-/** 阅读器要定位的位置（检索命中，G3）。 */
+/** 阅读器要定位的位置：检索命中（G3，按块序与检索词），或实体与关系的证据（G4，按块 ID 与字节区间）。 */
 export interface DocTarget {
   generation?: number;
   seq?: number;
   query: string;
+  /** 证据的定位：主区间与附加区间都是块文本里的 UTF-8 字节区间；`generation` 是证据所属的解析代。 */
+  evidence?: {
+    mention: string;
+    generation: number;
+    pieces: { block_id: string; span: { start: number; end: number } }[];
+  };
 }
 
 export type SettingsSection = "display" | "import" | "sandbox" | "rules" | "keys" | "about";
@@ -53,6 +59,17 @@ export type Route =
       at?: DocTarget;
     }
   | { page: "search"; query?: string; allProjects?: boolean }
+  | {
+      page: "entities";
+      /** 实体或关系的列表。 */
+      view?: "entities" | "relations";
+      /** 类型筛选（实体类型或关系类型，随 view）。 */
+      type?: string;
+      /** 状态筛选；缺省为候选与已确认（核心的缺省）。 */
+      state?: "candidate" | "confirmed" | "rejected";
+      /** 选中的实体或关系 ID。 */
+      selected?: string;
+    }
   | { page: "pending" }
   | { page: "audit" }
   | { page: "projects" }

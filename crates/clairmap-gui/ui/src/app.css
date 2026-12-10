@@ -2180,3 +2180,100 @@ th.expanded .cell-text {
   margin: 4px 0 8px;
   padding-left: 20px;
 }
+
+/* —— 实体与关系（G4） —— */
+
+.tag.graph-confirmed {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.tag.graph-rejected {
+  background: var(--error-soft);
+  color: var(--error);
+}
+
+.list-pane .seg {
+  margin: 0 0 8px;
+}
+
+.graph-detail {
+  max-width: 900px;
+  padding: 16px 24px 32px;
+}
+
+.graph-detail h2 {
+  margin: 20px 0 8px;
+  font-size: 14px;
+}
+
+.graph-title {
+  margin: 0 0 6px;
+  font-size: 20px;
+  overflow-wrap: anywhere;
+}
+
+.graph-evidence {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.graph-evidence-head,
+.graph-evidence-meta,
+.graph-rel-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.graph-evidence-head .doc-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.graph-evidence-meta {
+  font-size: 12px;
+}
+
+.graph-rel-group {
+  margin-bottom: 10px;
+}
+
+.graph-rel-row {
+  padding: 2px 0;
+}
+
+.graph-ref {
+  display: inline-flex;
+  gap: 6px;
+  align-items: baseline;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  text-align: left;
+  cursor: pointer;
+}
+
+.graph-ref:hover .graph-label {
+  text-decoration: underline;
+}
+
+.graph-label {
+  overflow-wrap: anywhere;
+}
+
+/* 选项里有很长的类型名：不让下拉框按最长的选项撑宽列表区；两个下拉框平分整行。 */
+.graph-filters {
+  align-self: stretch;
+  flex-wrap: nowrap;
+}
+
+.graph-filters select {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+}
