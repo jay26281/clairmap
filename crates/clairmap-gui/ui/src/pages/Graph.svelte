@@ -14,7 +14,6 @@
   import {
     addNeighborhood,
     addSeed,
-    emptyView,
     entityCount,
     expandGroup,
     GROUP_THRESHOLD,
@@ -23,6 +22,7 @@
     type ViewEdge,
     type ViewNode,
   } from "../lib/graph-view";
+  import { graphSession } from "../lib/graph-session";
   import { relationListSource, type GraphSource } from "../lib/graph-source";
   import { label, t } from "../lib/i18n";
   import { runLayout } from "../lib/layout";
@@ -35,16 +35,18 @@
 
   let container = $state<HTMLDivElement | null>(null);
   let cy: cytoscape.Core | null = null;
-  const view = emptyView();
+  // 画布的状态在页面外（lib/graph-session.ts）：换页再回来还在，按项目分
+  const session = graphSession(untrack(() => app.currentId));
+  const view = session.view;
   /** 视图变了就加一，派生值据此重算（Map 本身不是响应式的）。 */
   let version = $state(0);
-  let selected = $state<string | null>(null);
+  let selected = $state<string | null>(session.selected);
   let error = $state<Failure>(null);
   let busy = $state(false);
-  let projection = $state<ProjectionStatus | null>(null);
-  let notice = $state<string | null>(null);
+  let projection = $state<ProjectionStatus | null>(session.projection);
+  let notice = $state<string | null>(session.notice);
   /** 用户拖动过的节点：重新布局时不动它们。 */
-  const pinned = new Set<string>();
+  const pinned = session.pinned;
 
   const counts = $derived.by(() => {
     void version;
@@ -61,7 +63,7 @@
     return selected ? (view.edges.get(selected) ?? null) : null;
   });
   let selectedRelation = $state<RelationSummary | null>(null);
-  const relationIndex = new Map<string, RelationSummary>();
+  const relationIndex = session.relations;
 
   // —— 样式：界面令牌 → Cytoscape 样式，主题切换时重设 ——
   function token(name: string): string {
@@ -75,7 +77,8 @@
   function stylesheet(): cytoscape.StylesheetJson {
     const text = token("--text-1");
     const muted = token("--text-3");
-    const line = token("--line-2");
+    // 边线用次要文字色：浅色主题下 --line-2 太淡
+    const line = token("--text-3");
     const accent = token("--accent");
     const bg = token("--bg-1");
     return [
@@ -109,7 +112,7 @@
       { selector: "edge", style: { width: 1, "line-color": line, "curve-style": "straight", "target-arrow-shape": "triangle", "target-arrow-color": line, "arrow-scale": 0.6 } },
       { selector: "edge[?candidate]", style: { "line-style": "dashed" } },
       { selector: "edge[?group]", style: { "line-style": "dotted", "target-arrow-shape": "none" } },
-      { selector: "edge:selected, edge.hover", style: { label: "data(label)", "font-size": 8, color: muted, "text-background-color": bg, "text-background-opacity": 0.8, "line-color": accent, "target-arrow-color": accent, width: 2 } },
+      { selector: "edge:selected, edge.hover", style: { label: "data(label)", "font-size": 8, color: token("--text-2"), "text-rotation": "autorotate", "text-margin-y": -7, "text-background-color": bg, "text-background-opacity": 0.8, "line-color": accent, "target-arrow-color": accent, width: 2 } },
       { selector: "node:selected", style: { "border-color": accent, "border-width": 3, "overlay-opacity": 0 } },
     ];
   }
@@ -168,8 +171,15 @@
         if (existing.nonempty()) {
           existing.data(element.data);
         } else {
-          current.add(element);
-          fresh.push(node.id);
+          const added = current.add(element);
+          // 回到页面时照离开前的位置摆回去，不重新布局
+          const saved = session.positions.get(node.id);
+          if (saved) {
+            added.position(saved);
+            added.scratch("_placed", true);
+          } else {
+            fresh.push(node.id);
+          }
         }
       }
       for (const edge of view.edges.values()) {
@@ -247,7 +257,9 @@
       relationIndex.set(relation.id, relation);
     }
     const added = addNeighborhood(view, id, result.relations, (type) => entityType(type).category);
-    if (result.truncated) {
+    if (result.relations.length === 0 && result.error === null) {
+      notice = t("graph.view.none");
+    } else if (result.truncated) {
       notice = t("graph.view.truncated", { count: result.relations.length });
     } else if (added.grouped > 0) {
       notice = t("graph.view.grouped", { threshold: GROUP_THRESHOLD });
@@ -268,6 +280,7 @@
   async function remove(id: string): Promise<void> {
     removeNode(view, id);
     pinned.delete(id);
+    session.positions.delete(id);
     selected = null;
     await sync();
   }
@@ -276,6 +289,7 @@
     view.nodes.clear();
     view.edges.clear();
     pinned.clear();
+    session.positions.clear();
     selected = null;
     projection = null;
     notice = null;
@@ -340,8 +354,15 @@
     cy.on("mouseout", "edge", (event) => event.target.removeClass("hover"));
     scheme = window.matchMedia("(prefers-color-scheme: dark)");
     scheme.addEventListener("change", restyle);
+    // 先把留在页面外的画布摆回来；起点已经在画布上就只选中它，不在才加进来并展开
+    await sync();
+    if (view.nodes.size > 0) {
+      fit();
+    }
     const id = untrack(() => seed);
-    if (id) {
+    if (id && view.nodes.has(id)) {
+      selected = id;
+    } else if (id) {
       void loadSeed(id);
     }
   }
@@ -352,6 +373,13 @@
     destroyed = true;
     resizer?.disconnect();
     scheme?.removeEventListener("change", restyle);
+    // 留下画布的状态，回到图谱页时接着用
+    cy?.nodes().forEach((node) => {
+      session.positions.set(node.id(), { ...node.position() });
+    });
+    session.selected = selected;
+    session.projection = projection;
+    session.notice = notice;
     cy?.destroy();
     cy = null;
   });
@@ -362,7 +390,11 @@
     const id = seed;
     if (id && id !== lastSeed && cy) {
       lastSeed = id;
-      untrack(() => void loadSeed(id));
+      if (view.nodes.has(id)) {
+        selected = id;
+      } else {
+        untrack(() => void loadSeed(id));
+      }
     }
   });
 
