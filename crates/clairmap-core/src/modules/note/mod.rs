@@ -15,6 +15,7 @@
 //!
 //! - `add`：[`add_note`]——校验输入、两段式写入、重复提醒（`append` 与 `remind`）、审计事件 `note_add`（NTE-001、NTE-002）；
 //! - `error`：[`NoteError`]，变体不含路径与名称类型，不回显正文与来源（SEC-006、LOG-004）；
+//! - `read`：显式读取笔记历史与认证原文，不进入活资料检索；
 //! - `store`（私有）：`nte_` 表的 SQL。
 //!
 //! 命令层（`commands/note.rs`）负责读取正文：`--text`、标准输入（有界读取、转码）、剪贴板（`clairmap_platform::clipboard`）、
@@ -22,6 +23,7 @@
 
 mod add;
 mod error;
+mod read;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -30,6 +32,9 @@ mod tests;
 pub(crate) use self::add::{NoteAdded, NoteOptions, SOURCE_MAX_CHARS, add_note};
 #[allow(unused_imports)]
 pub(crate) use self::error::NoteError;
+pub(crate) use self::read::{
+    HISTORY_DEFAULT, HISTORY_MAX, MAX_CURSOR, ReadError, WINDOW_DEFAULT, WINDOW_MAX, history, show,
+};
 
 use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};
 
@@ -46,11 +51,18 @@ const PROJECT_TABLES: &[TableSpec] = &[
 pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
     module: "nte",
     tables: PROJECT_TABLES,
-    steps: &[Migration {
-        version: 1,
-        name: "notes",
-        sql: include_str!("migrations/0001_notes.sql"),
-    }],
+    steps: &[
+        Migration {
+            version: 1,
+            name: "notes",
+            sql: include_str!("migrations/0001_notes.sql"),
+        },
+        Migration {
+            version: 2,
+            name: "version_order",
+            sql: include_str!("migrations/0002_version_order.sql"),
+        },
+    ],
 };
 
 /// 每条笔记当前版本的文档 ID（给语义分析选短笔记用；ARC-005：llm 模块不读 `nte_` 的表）。

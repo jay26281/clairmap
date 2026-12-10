@@ -1,0 +1,134 @@
+{
+  "$defs": {
+    "Hlc": {
+      "description": "混合逻辑时钟（HLC）时间戳，用于跨端排序（见 docs/specs/sync.md 第 3 节）。",
+      "properties": {
+        "counter": {
+          "description": "同一毫秒内的逻辑计数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wall_ms": {
+          "description": "Unix 毫秒时间。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "wall_ms",
+        "counter"
+      ],
+      "type": "object"
+    },
+    "NoteVersionInfo": {
+      "additionalProperties": false,
+      "description": "历史与单版展示共用的版本元数据，不含正文或解析结果。",
+      "properties": {
+        "content_sha256": {
+          "description": "不可变原始正文的 SHA-256（小写十六进制）。",
+          "type": "string"
+        },
+        "created_hlc": {
+          "$ref": "#/$defs/Hlc"
+        },
+        "document_id": {
+          "type": "string"
+        },
+        "note_id": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/NoteVersionState"
+        },
+        "version_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "note_id",
+        "version_id",
+        "document_id",
+        "content_sha256",
+        "created_hlc",
+        "state"
+      ],
+      "type": "object"
+    },
+    "NoteVersionState": {
+      "description": "版本相对于该笔记当前版本的状态。",
+      "enum": [
+        "current",
+        "superseded"
+      ],
+      "type": "string"
+    },
+    "NoteWindow": {
+      "additionalProperties": false,
+      "description": "原始 UTF-8 正文的一段；各偏移以原字节计，不以终端显示长度计。",
+      "properties": {
+        "end": {
+          "description": "终止字节（不含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "next_offset": {
+          "description": "还有正文时给下一字符的字节偏移；须与本版 `version_id` 一起使用。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "offset": {
+          "description": "起始字节（含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "原文（untrusted）；终端须安全转义，界面只作文本渲染。",
+          "type": "string",
+          "x-untrusted": true
+        },
+        "total_bytes": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "text",
+        "offset",
+        "end",
+        "total_bytes"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.note-version:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`note show` 的结果（当前版本或显式选定的历史版本）。",
+  "properties": {
+    "project_id": {
+      "type": "string"
+    },
+    "version": {
+      "$ref": "#/$defs/NoteVersionInfo"
+    },
+    "window": {
+      "$ref": "#/$defs/NoteWindow"
+    }
+  },
+  "required": [
+    "project_id",
+    "version",
+    "window"
+  ],
+  "title": "NoteVersion",
+  "type": "object"
+}

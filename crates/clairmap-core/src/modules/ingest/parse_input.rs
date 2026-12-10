@@ -43,12 +43,41 @@ pub(crate) fn parse_input(
     view: &Query<'_>,
     document_id: &str,
 ) -> Result<Option<ParseInput>, SqlError> {
+    if !super::search_document(view, document_id)? {
+        return Ok(None);
+    }
+    input(view, document_id, true)
+}
+
+/// 仅供已核验笔记/版本所属关系的显式历史读取；不向解析任务派发历史内容。
+pub(crate) fn retained_input(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<Option<ParseInput>, SqlError> {
+    if !matches!(
+        super::document_visibility(view, document_id)?,
+        Some(super::DocumentVisibility::Current | super::DocumentVisibility::History)
+    ) {
+        return Ok(None);
+    }
+    input(view, document_id, false)
+}
+
+fn input(
+    view: &Query<'_>,
+    document_id: &str,
+    with_format: bool,
+) -> Result<Option<ParseInput>, SqlError> {
     let Some(document) = store::find_document(view, document_id)? else {
         return Ok(None);
     };
-    let format_hint = store::first_provenance(view, document_id, None)?
-        .and_then(|first| first.file_name)
-        .and_then(|name| hint_of(&name));
+    let format_hint = if with_format {
+        store::first_provenance(view, document_id, None)?
+            .and_then(|first| first.file_name)
+            .and_then(|name| hint_of(&name))
+    } else {
+        None
+    };
     let object_id = parse_object_id(&document.object_id);
     let sha256 = parse_sha256(&document.sha256);
     let Some((object_id, sha256)) = object_id.zip(sha256) else {
@@ -68,7 +97,7 @@ pub(crate) fn document_origin(
     view: &Query<'_>,
     document_id: &str,
 ) -> Result<Option<DocumentOrigin>, SqlError> {
-    if store::find_document(view, document_id)?.is_none() {
+    if !super::search_document(view, document_id)? {
         return Ok(None);
     }
     let origin = store::first_provenance(view, document_id, None)?

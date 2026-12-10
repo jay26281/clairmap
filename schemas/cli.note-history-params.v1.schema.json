@@ -1,0 +1,45 @@
+{
+  "$id": "urn:clairmap:schema:cli.note-history-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`note history` 的参数。",
+  "properties": {
+    "cursor": {
+      "default": null,
+      "description": "从上一页接续；游标过期须从首页开始。",
+      "maxLength": 1024,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "limit": {
+      "default": null,
+      "description": "每页版本数，缺省 50。",
+      "format": "uint32",
+      "maximum": 200,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "note": {
+      "description": "完整笔记 UUID。",
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖（PRJ-004）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "note"
+  ],
+  "title": "NoteHistoryParams",
+  "type": "object"
+}

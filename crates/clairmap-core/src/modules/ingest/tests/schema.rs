@@ -45,7 +45,7 @@ fn arc_005_project_database_schema_passes_the_structure_lint_with_every_module()
 
 #[test]
 fn arc_005_ingest_tables_have_the_sync_classes_of_the_design() {
-    // 同步类别现在定死：文档、批次、出处同步（S）；对象事实、运行结果、条目是本机状态（L）。
+    // 文档、批次、出处与子件抑制同步（S）；对象事实、运行结果、条目、生命周期围栏与回收待办在本机（L）。
     let classes: Vec<(&str, TableClass)> = PROJECT_MIGRATIONS
         .tables
         .iter()
@@ -60,6 +60,9 @@ fn arc_005_ingest_tables_have_the_sync_classes_of_the_design() {
             ("ing_batch_run", TableClass::L),
             ("ing_provenance", TableClass::S),
             ("ing_item", TableClass::L),
+            ("ing_doc_lifecycle", TableClass::L),
+            ("ing_gc_pending", TableClass::L),
+            ("ing_child_suppression", TableClass::S),
         ]
     );
 }
