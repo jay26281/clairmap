@@ -2,7 +2,7 @@
 // crates/clairmap-gui/src/security.rs 的测试核对这份清单里的每一项都在注册表里；
 // run 的参数类型是 CommandName，清单之外的名字过不了类型检查。
 
-import { runCommand, runCommandWithPassword, type Outcome } from "./ipc";
+import { runCommand, runCommandWithPassword, type CommandAdvice, type Outcome } from "./ipc";
 
 export const COMMANDS = [
   "project.list",
@@ -54,6 +54,8 @@ export const COMMANDS = [
   "entity.stats",
   "relation.list",
   "relation.show",
+  "graph.neighbors",
+  "graph.summary",
   "llm.config-list",
   "llm.config-show",
   "llm.config-add",
@@ -663,6 +665,8 @@ export interface EntitySummary {
   confidence: number;
   evidence_count: number;
   retired: boolean;
+  /** 活跃的候选与已确认的相连聚合边数（核心 #61 起）。 */
+  degree?: number;
 }
 
 export interface EntityList {
@@ -824,6 +828,8 @@ export interface LlmConfigView {
 export interface LlmWarning {
   code: string;
   message: string;
+  /** 与入口无关的处理建议（如 `llm.test_needed`）。 */
+  advice?: CommandAdvice;
 }
 
 export interface LlmConfigList {
@@ -923,6 +929,8 @@ export interface LlmSkip {
   needs_tier?: number;
   /** 核心给出的原因，照原文显示。 */
   message: string;
+  /** 与入口无关的跳过说明或处理建议。 */
+  advice?: CommandAdvice;
 }
 
 /** 模型候选：值与依据句是资料内容（不可信文字，只经 SafeText 显示）。位置是块内的字符偏移（按 Unicode 标量值计）。 */
@@ -954,6 +962,8 @@ export interface LlmJobResult {
   calls: number;
   output_tokens?: number;
   candidates: LlmCandidate[];
+  /** 已入队的任务重新选块后没有适用内容时的说明。 */
+  advice?: CommandAdvice;
 }
 
 export interface LlmRunReport {
@@ -986,4 +996,37 @@ export interface LlmTemplateSaveResult {
 export interface LlmModelDictionaryChange {
   revoked: boolean;
   changed: boolean;
+}
+
+// —— 图谱的只读命令（#61） ——
+
+/** `graph neighbors` 的一个节点：标签是资料内容（不可信文字）。 */
+export interface GraphNodeInfo {
+  id: string;
+  type: string;
+  /** 大类的标识（如 `credential`）。 */
+  category: string;
+  label: string;
+  state: GraphState;
+  /** 满足这次关系筛选的相连聚合边数。 */
+  degree: number;
+  /** 满足筛选、但不在这次节点数组里的不同邻居数。 */
+  remaining_neighbors: number;
+}
+
+export interface GraphNeighbors {
+  nodes: GraphNodeInfo[];
+  edges: RelationSummary[];
+  /** 节点上限挡住了深度范围内仍可达的节点。 */
+  truncated: boolean;
+  projection: ProjectionStatus;
+}
+
+/** `graph summary` 的一页：先计节点、再计边，沿游标求和才是全项目的数。 */
+export interface GraphSummary {
+  by_category: { category: string; count: number }[];
+  by_type: { type: string; count: number }[];
+  by_relation: { from_category: string; type: string; to_category: string; count: number }[];
+  next_cursor?: string;
+  projection: ProjectionStatus;
 }

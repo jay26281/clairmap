@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::entity::{
     CATEGORY, CURSOR, DOC, LIMIT, RETIRED, ReadCommand, STATE, check_id, page_limit, read,
-    selected_types, type_choices, type_scope,
+    read_detail, selected_types, type_choices, type_scope,
 };
 use super::{ArgSpec, CommandError, CommandSpec, Example, Group, PROJECT_ARG, Reply, Scope};
 use crate::Engine;
@@ -116,7 +116,7 @@ fn list(engine: &Engine, p: RelationListParams) -> Result<Reply<RelationList>, C
             page.next,
         ))
     })
-    .map(|(mut output, cursor)| {
+    .map(|(mut output, cursor, _)| {
         output.next_cursor = cursor;
         Reply::ok(output)
     })
@@ -132,12 +132,10 @@ fn show(engine: &Engine, p: RelationShowParams) -> Result<Reply<RelationShow>, C
         cursor: p.cursor.as_deref(),
         scope: json!({"view":"aggregate_v1","id":p.id}),
     };
-    read(engine, request, None, |snap, _, start| {
-        Ok(graph::relation_detail(snap, &p.id, start, limit)?
-            .map_or((None, None), |(data, next)| (Some(data), next)))
-    })
-    .map(|(mut output, cursor)| {
-        output.next_cursor = cursor;
-        Reply::ok(output)
-    })
+    read_detail(
+        engine,
+        request,
+        |snap, start| graph::relation_detail(snap, &p.id, start, limit),
+        |output, cursor| output.next_cursor = cursor,
+    )
 }

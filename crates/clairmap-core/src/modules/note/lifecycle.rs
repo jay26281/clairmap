@@ -101,7 +101,7 @@ pub(crate) fn edit_note(
 
 fn stale_base() -> IngestError {
     IngestError::Conflict {
-        reason: "笔记的当前版本已变化，请查看后重新编辑",
+        reason: "笔记已被修改，请基于最新版本编辑",
     }
 }
 

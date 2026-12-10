@@ -2260,15 +2260,20 @@ fn nfr_006_upgrade_from_slice_10a_installs_empty_entity_and_graph_tables() {
             check_unbuilt_graph(upgraded);
             assert_graph_initial_state(upgraded, "backfill_required", 0);
             let engine = upgraded.env.engine();
-            let error = engine
-                .run_command(
+            let detail = crate::commands::with_test_read_budget(None, || {
+                engine.run_command(
                     "entity.show",
                     serde_json::json!({
                         "project": upgraded.project_id, "id": "ent_0123456789abcdef0123456789abcdef"
                     }),
                 )
-                .expect_err("尚未回填，不能判断实体是否存在");
-            assert_eq!(error.code, clairmap_contracts::cli::ErrorCode::Conflict);
+            })
+            .expect("尚未回填时返回投影状态");
+            assert!(detail.error.is_none() && detail.data.is_null());
+            assert_eq!(
+                detail.projection.unwrap().state,
+                clairmap_contracts::entity::ProjectionState::BackfillRequired
+            );
             let db = &upgraded.session.db;
             let backup = backups(&upgraded.session.dir, "project.db");
             assert_eq!(backup.len(), 1);

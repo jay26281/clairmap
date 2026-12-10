@@ -926,7 +926,7 @@ pub(crate) fn maintain(
     global: &Db,
     via: Via,
     backfill: bool,
-    options: extract::RulesetOptions,
+    options: Option<extract::RulesetOptions>,
     cancelled: impl Fn() -> bool,
     mut publish: impl FnMut(
         &mut Tx<'_>,
@@ -954,7 +954,9 @@ pub(crate) fn maintain(
         let refresh = global.read(|g| {
             Ok(project.read(|v| {
                 Ok(store::has_projection_documents(v)?
-                    && !rule_version::verified(g, v)?.is_some_and(|proof| proof.options == options))
+                    && !rule_version::verified(g, v)?.is_some_and(|proof| {
+                        options.is_none_or(|options| proof.options == options)
+                    }))
             }))
         })??;
         if !refresh || cancelled() {
@@ -1014,7 +1016,7 @@ fn consume(
     via: Via,
     id: &str,
     backfill: bool,
-    options: extract::RulesetOptions,
+    options: Option<extract::RulesetOptions>,
     stopped: &impl Fn() -> bool,
     publish: &mut impl FnMut(
         &mut Tx<'_>,
@@ -1029,10 +1031,13 @@ fn consume(
     }
     let target = global.read(|g| {
         Ok(project.read(|local| {
-            if let Some(proof) = rule_version::verified(g, local)?.filter(|p| p.options == options)
+            // 资料退役沿用已发布选项，免得把手工抽取的投影改为自动模式。
+            if let Some(proof) = rule_version::verified(g, local)?
+                .filter(|proof| options.is_none_or(|options| options == proof.options))
             {
                 return Ok(proof);
             }
+            let options = options.unwrap_or_default();
             RuleProof::certify(g, local, active_fingerprint(g, local, options)?, options)
         }))
     })??;

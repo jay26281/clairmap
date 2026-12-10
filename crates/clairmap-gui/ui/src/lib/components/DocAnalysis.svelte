@@ -175,7 +175,7 @@
 {#if skipped.length > 0}
   <div class="box warn">
     {#each skipped as skip, index (index)}
-      <div>{label("llm.task", skip.task)}：<SafeText value={skip.message} mode="content" /></div>
+      <div>{label("llm.task", skip.task)}：<SafeText value={skip.advice?.message ?? skip.message} mode="content" /></div>
     {/each}
   </div>
 {/if}

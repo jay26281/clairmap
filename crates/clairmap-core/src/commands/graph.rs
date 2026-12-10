@@ -10,7 +10,7 @@ use clairmap_contracts::ontology::{RelationType, Status};
 use serde_json::json;
 
 use super::entity::{
-    CURSOR, DOC, LIMIT, ReadCommand, STATE, check_id, entity_counts, page_limit, read,
+    CURSOR, DOC, LIMIT, ReadCommand, STATE, check_id, entity_counts, page_limit, read, read_detail,
     selected_types, type_choices,
 };
 use super::{ArgSpec, CommandError, CommandSpec, Example, Group, PROJECT_ARG, Reply, Scope};
@@ -105,11 +105,16 @@ fn neighbors(
         cursor: None,
         scope: json!({}),
     };
-    read(engine, request, None, |snap, _, _| {
-        let result = graph::neighbors(snap, &p.entity, depth, &types, p.state, max_nodes as usize)?;
-        Ok((result, None))
-    })
-    .map(|(result, _)| Reply::ok(result))
+    read_detail(
+        engine,
+        request,
+        |snap, _| {
+            let result =
+                graph::neighbors(snap, &p.entity, depth, &types, p.state, max_nodes as usize)?;
+            Ok(result.map(|data| (data, None)))
+        },
+        |_, _| {},
+    )
 }
 
 fn summary(engine: &Engine, p: GraphSummaryParams) -> Result<Reply<GraphSummary>, CommandError> {
@@ -161,7 +166,7 @@ fn summary(engine: &Engine, p: GraphSummaryParams) -> Result<Reply<GraphSummary>
         data.projection = snap.projection();
         Ok((Some(data), page.next.map(|pos| Position::new(1, pos.key))))
     })
-    .map(|(mut data, cursor)| {
+    .map(|(mut data, cursor, _)| {
         data.next_cursor = cursor;
         Reply::ok(data)
     })

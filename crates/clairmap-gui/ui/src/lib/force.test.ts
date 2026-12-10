@@ -1,7 +1,7 @@
 // REQ: GRF-005
 import { describe, expect, it } from "vitest";
 
-import { layout } from "./force";
+import { GRID_GAP, layout } from "./force";
 
 describe("force layout", () => {
   it("places every node, keeps fixed ones where they are, and is reproducible", () => {
@@ -24,5 +24,39 @@ describe("force layout", () => {
     const out = layout(nodes, edges);
     expect(Object.keys(out)).toHaveLength(1000);
     expect(performance.now() - start).toBeLessThan(20_000);
+  });
+
+  it("isolated new nodes with a group are packed into a compact grid per group below the graph", () => {
+    const nodes = [
+      { id: "a" },
+      { id: "b" },
+      ...Array.from({ length: 9 }, (_, index) => ({ id: `p${index}`, group: "pii" })),
+      ...Array.from({ length: 4 }, (_, index) => ({ id: `n${index}`, group: "network" })),
+    ];
+    const positions = layout(nodes, [{ source: "a", target: "b" }]);
+    const below = Math.max(positions.a!.y, positions.b!.y);
+    const pii = Array.from({ length: 9 }, (_, index) => positions[`p${index}`]!);
+    expect(pii.every((point) => point.y > below)).toBe(true);
+    // 9 个排成 3×3：横竖都只跨两格
+    const xs = pii.map((point) => point.x);
+    const ys = pii.map((point) => point.y);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(2 * GRID_GAP);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(2 * GRID_GAP);
+    // 两组不重叠
+    const network = Array.from({ length: 4 }, (_, index) => positions[`n${index}`]!);
+    expect(Math.max(...network.map((point) => point.x)) < Math.min(...xs) || Math.min(...network.map((point) => point.x)) > Math.max(...xs)).toBe(true);
+  });
+
+  it("placed isolated nodes are regridded on a full relayout, but fixed ones stay", () => {
+    const positions = layout(
+      [
+        { id: "p0", x: 500, y: -300, group: "pii" },
+        { id: "p1", x: -800, y: 900, group: "pii" },
+        { id: "pinned", x: 1234, y: 5678, fixed: true, group: "pii" },
+      ],
+      [],
+    );
+    expect(Math.abs(positions.p0!.x - positions.p1!.x)).toBeCloseTo(GRID_GAP);
+    expect(positions.pinned).toEqual({ x: 1234, y: 5678 });
   });
 });

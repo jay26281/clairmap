@@ -30,8 +30,8 @@
     type ConfigForm,
   } from "../lib/llm";
   import { newToken } from "../lib/format";
-  import { available, call, callWithPassword, cancelCall, manifestEntry, pushNotice, watchProgress } from "../lib/state.svelte";
-  import { onDestroy } from "svelte";
+  import { app, available, call, callWithPassword, cancelCall, manifestEntry, pushNotice, watchProgress } from "../lib/state.svelte";
+  import { onDestroy, untrack } from "svelte";
 
   type Problem = { code: string; message: string; hint?: string } | null;
 
@@ -40,8 +40,6 @@
   let detail = $state<LlmConfigDetail | null>(null);
   let error = $state<Problem>(null);
   let busy = $state(false);
-  /** 删除要点两下：第一下变成“确认删除”。 */
-  let removing = $state<string | null>(null);
 
   // —— 测试 ——
   let testing = $state<string | null>(null);
@@ -89,7 +87,6 @@
       return;
     }
     selected = name;
-    removing = null;
     detail = null;
     // 换了配置，测试方式回到“只测连通”（完整测试要几分钟，不该沿用上一次的选择）。
     if (testing === null) {
@@ -118,15 +115,16 @@
     await load();
   }
 
+  /** 删除是破坏性命令：确认框由 Rust 一侧弹出（写明连同加密保存的 Key 一起删、不可恢复），界面不再自己确认。 */
   async function remove(name: string): Promise<void> {
-    if (removing !== name) {
-      removing = name;
-      return;
-    }
-    removing = null;
     busy = true;
     const outcome = await call<LlmConfigChangeResult>("llm.config-remove", { name });
     busy = false;
+    // 在确认框里点了取消：说一声，不算错误
+    if (outcome.error?.code === "DENIED") {
+      pushNotice(outcome.error.message, { sticky: false });
+      return;
+    }
     error = outcome.ok ? null : (outcome.error ?? null);
     if (outcome.ok) {
       pushNotice(t("llm.removed", { name }), { sticky: false });
@@ -194,9 +192,10 @@
     }
   }
 
-  /** 提醒的写法：核心的“还没有档位”是命令行的说法，界面换成中文说明加“去测试”。 */
-  function warningText(warning: LlmWarning): string | null {
-    return warning.code === "no_tier" ? t("llm.warn.no_tier") : null;
+  /** 提醒带的处理建议（`llm.test_needed`、`llm.test_quick`）配“去测试”“测试连通”按钮；说明用核心的中文。 */
+  function testAdvice(warning: LlmWarning): "full" | "quick" | null {
+    const code = warning.advice?.code;
+    return code === "llm.test_needed" ? "full" : code === "llm.test_quick" ? "quick" : null;
   }
 
   function openAdd(): void {
@@ -289,7 +288,34 @@
     stopTimer();
     unwatch?.();
   });
-  void load();
+  // 从提示的“去测试”“去模型设置”进来（路由带配置名，可能带测试方式）：选中那一套，按要求测试。
+  // 已经在这一页时路由变了也照办；同一个请求只办一次。
+  let handled = "";
+  const loaded = load();
+  $effect(() => {
+    const route = app.route;
+    if (route.page !== "settings" || !route.target) {
+      return;
+    }
+    const key = `${route.target}|${route.run ?? ""}|${app.historyTick}`;
+    const target = route.target;
+    const run = route.run;
+    untrack(() => {
+      if (key === handled) {
+        return;
+      }
+      handled = key;
+      void loaded.then(async () => {
+        if (!list?.configs.some((config) => config.name === target)) {
+          return;
+        }
+        await select(target);
+        if (run && available("llm.test") && testing === null) {
+          await runTest(target, run === "quick");
+        }
+      });
+    });
+  });
   void loadHw();
 </script>
 
@@ -404,10 +430,7 @@
           <button type="button" class="sm" disabled={busy} onclick={() => makeDefault(current.name)}>{t("llm.make.default")}</button>
         {/if}
         {#if available("llm.config-remove")}
-          <button type="button" class="sm" class:danger={removing === current.name} disabled={busy} onclick={() => remove(current.name)}>
-            {removing === current.name ? t("llm.remove.confirm") : t("llm.remove")}
-          </button>
-          {#if removing === current.name}<button type="button" class="sm" onclick={() => (removing = null)}>{t("action.cancel")}</button>{/if}
+          <button type="button" class="sm" disabled={busy} onclick={() => remove(current.name)}>{t("llm.remove")}</button>
         {/if}
       </div>
     </div>
@@ -430,13 +453,12 @@
     {#if addWarnings && addWarnings.name === current.name && addWarnings.warnings.length > 0}
       <div class="box warn">
         {#each addWarnings.warnings as warning (warning.code)}
+          {@const test = testAdvice(warning)}
           <div>
-            {#if warningText(warning)}
-              {warningText(warning)}
-              {#if warning.code === "no_tier" && available("llm.test") && testing === null}
-                <button type="button" class="sm" onclick={() => runTest(current.name, false)}>{t("llm.warn.go.test")}</button>
-              {/if}
-            {:else}<SafeText value={warning.message} mode="content" />{/if}
+            <SafeText value={warning.advice?.message ?? warning.message} mode="content" />
+            {#if test && available("llm.test") && testing === null}
+              <button type="button" class="sm" onclick={() => runTest(current.name, test === "quick")}>{test === "quick" ? t("notice.test.quick") : t("llm.warn.go.test")}</button>
+            {/if}
           </div>
         {/each}
       </div>

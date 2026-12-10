@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use clairmap_contracts::{
     audit::{AuditAction, Via},
-    cli::ErrorCode,
+    cli::{CommandAdvice, ErrorCode},
     entity::*,
     graph::TypeFilter,
     ontology::{EntityCategory, EntityType},
@@ -355,7 +355,7 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
             page.next,
         ))
     })
-    .map(|(mut output, cursor)| {
+    .map(|(mut output, cursor, _)| {
         output.next_cursor = cursor;
         Reply::ok(output)
     })
@@ -386,7 +386,7 @@ fn stats(engine: &Engine, p: EntityStatsParams) -> Result<Reply<EntityStats>, Co
             page.next,
         ))
     })
-    .map(|(mut output, cursor)| {
+    .map(|(mut output, cursor, _)| {
         output.next_cursor = cursor;
         Reply::ok(output)
     })
@@ -428,18 +428,19 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
         cursor: p.cursor.as_deref(),
         scope: json!({"id":p.id}),
     };
-    read(engine, request, None, |snap, _, start| {
-        let Some((mut item, next)) = resolve::entity_detail(snap, &p.id, start, limit)? else {
-            return Ok((None, None));
-        };
-        item.entity.degree = Some(graph::degree(snap, &item.entity)?);
-        item.projection = snap.projection();
-        Ok((Some(item), next))
-    })
-    .map(|(mut output, cursor)| {
-        output.next_cursor = cursor;
-        Reply::ok(output)
-    })
+    read_detail(
+        engine,
+        request,
+        |snap, start| {
+            let Some((mut item, next)) = resolve::entity_detail(snap, &p.id, start, limit)? else {
+                return Ok(None);
+            };
+            item.entity.degree = Some(graph::degree(snap, &item.entity)?);
+            item.projection = snap.projection();
+            Ok(Some((item, next)))
+        },
+        |output, cursor| output.next_cursor = cursor,
+    )
 }
 
 fn decision_error(error: EntityDecisionError) -> CommandError {
@@ -820,7 +821,7 @@ pub(super) fn read<T>(
         &[String],
         &Position,
     ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
-) -> Result<(T, Option<String>), CommandError> {
+) -> Result<(T, Option<String>, String), CommandError> {
     let ReadTarget {
         mut db,
         mut global,
@@ -955,7 +956,41 @@ pub(super) fn read<T>(
     if !project::search_readable(&global, &project).map_err(project_error)? {
         return Err(CommandError::new(ErrorCode::Conflict, "项目状态已变化"));
     }
-    Ok(output)
+    Ok((output.0, output.1, project))
+}
+
+pub(super) fn read_detail<T>(
+    engine: &Engine,
+    request: ReadCommand<'_>,
+    query: impl FnOnce(
+        &Snapshot<'_, '_>,
+        &Position,
+    ) -> resolve::ReadResult<Option<(T, Option<Position>)>>,
+    set_cursor: impl FnOnce(&mut T, Option<String>),
+) -> Result<Reply<T>, CommandError> {
+    let ((item, projection), cursor, project) = read(engine, request, None, |snap, _, start| {
+        let (item, next) =
+            query(snap, start)?.map_or((None, None), |(item, next)| (Some(item), next));
+        Ok((Some((item, snap.projection())), next))
+    })?;
+    if let Some(mut item) = item {
+        set_cursor(&mut item, cursor);
+        return Ok(Reply::ok(item));
+    }
+    let (code, message) = match projection.state {
+        ProjectionState::Current => {
+            return Err(CommandError::new(ErrorCode::NotFound, "没有此图谱条目"));
+        }
+        ProjectionState::BackfillRequired => {
+            ("graph.backfill", "图谱投影待回填，暂不能确定条目是否存在。")
+        }
+        ProjectionState::Pending => (
+            "graph.republish_stale",
+            "图谱投影待更新，暂不能确定条目是否存在。",
+        ),
+    };
+    engine.push_advice(CommandAdvice::new(code, message).with_param("project", project));
+    Ok(Reply::pending(projection))
 }
 
 #[cfg(test)]

@@ -5,7 +5,6 @@ use std::path::Path;
 
 use clairmap_contracts::common::{Hlc, Span};
 use clairmap_contracts::entity::{ProjectionReason, ProjectionState, ProjectionStatus};
-use clairmap_contracts::extract_cmd::MentionListParams;
 use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::location::*;
 use clairmap_contracts::ontology::Source;
@@ -23,6 +22,7 @@ use resolve::{Position, ReadError, ReadResult, Snapshot, full_id};
 const WINDOW_MAX: usize = 1024;
 const CONTEXT_BYTES: usize = 96;
 const MENTION_PAGE: u32 = 8;
+const CANDIDATE_PAGE: u32 = 32;
 const MAX_GRAPH_ITEMS: usize = 128;
 const MAX_EVIDENCE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_OUTPUT_BYTES: usize = 512 * 1024;
@@ -811,60 +811,70 @@ fn reverse(
     rule_current: bool,
     out: &mut DocLocate,
 ) -> ReadResult<Option<Position>> {
-    let after = match start.key.as_slice() {
+    let mut after = match start.key.as_slice() {
         [] if start.segment == 0 => None,
-        [id] if full_id(id, "men_") && start.segment == 0 => Some(format!("d1:{id}")),
+        [id] if full_id(id, "men_") && start.segment == 0 => Some(id.clone()),
         _ => return Err(ReadError::Usage),
     };
-    let page = extract::mention_page(
-        snap.view,
-        &MentionListParams {
-            doc: Some(scope.document.to_owned()),
-            cursor: after,
-            limit: Some(limit.min(MENTION_PAGE)),
-            ..Default::default()
-        },
-        false,
-    )?;
-    let next = if page.next_cursor.is_some() {
-        page.items
-            .last()
-            .map(|r| Position::new(0, vec![r.id.clone()]))
-    } else {
-        None
-    };
+    let span = range
+        .map(|r| {
+            Ok::<_, ReadError>(Span {
+                start: u32::try_from(r.start).map_err(|_| ReadError::Usage)?,
+                end: u32::try_from(r.end).map_err(|_| ReadError::Usage)?,
+            })
+        })
+        .transpose()?;
     let mut budget = EvidenceBudget::default();
-    for row in page.items {
-        budget.charge(row.raw.len() + row.normalized.as_ref().map_or(0, String::len) + 512)?;
-        let Some(loc) = extract::evidence_location(snap.view, &row.id)? else {
-            return Err(SqlError::row_shape(0).into());
-        };
-        if loc.document_id != scope.document || loc.retired {
-            return Err(SqlError::row_shape(0).into());
+    loop {
+        let rows = extract::evidence_at_block(
+            snap.view,
+            scope.document,
+            block_id,
+            span,
+            after.as_deref(),
+            CANDIDATE_PAGE,
+        )?;
+        let more = rows.len() == CANDIDATE_PAGE as usize;
+        for id in rows {
+            let Some(loc) = extract::evidence_location(snap.view, &id)? else {
+                return Err(SqlError::row_shape(0).into());
+            };
+            if loc.document_id != scope.document
+                || loc.retired
+                || !std::iter::once((loc.block_id.as_str(), loc.span))
+                    .chain(loc.parts.iter().map(|p| (p.block_id.as_str(), p.span)))
+                    .any(|(b, span)| b == block_id && overlaps(span, range))
+            {
+                return Err(SqlError::row_shape(0).into());
+            }
+            let revision = mention_revision(loc.revision, &loc.revision_by)?;
+            match checked_mention(
+                snap,
+                scope,
+                generation,
+                &id,
+                (&loc.block_id, loc.span, &loc.parts),
+                revision,
+                rule_current,
+                &mut budget,
+            ) {
+                // 只在后面确实还有结果时发游标，保留下一条证据在下一页。
+                Ok(Some(_)) if out.mentions.len() >= limit as usize => {
+                    return Ok(after.map(|id| Position::new(0, vec![id])));
+                }
+                Ok(Some(evidence)) => add_mention(out, evidence)?,
+                Ok(None) => mark_pending(out),
+                Err(ReadError::Budget) if !out.mentions.is_empty() => {
+                    return Ok(after.map(|id| Position::new(0, vec![id])));
+                }
+                Err(error) => return Err(error),
+            }
+            after = Some(id);
         }
-        if !std::iter::once((loc.block_id.as_str(), loc.span))
-            .chain(loc.parts.iter().map(|p| (p.block_id.as_str(), p.span)))
-            .any(|(b, span)| b == block_id && overlaps(span, range))
-        {
-            continue;
-        }
-        let revision = mention_revision(loc.revision, &loc.revision_by)?;
-        if let Some(evidence) = checked_mention(
-            snap,
-            scope,
-            generation,
-            &row.id,
-            (&loc.block_id, loc.span, &loc.parts),
-            revision,
-            rule_current,
-            &mut budget,
-        )? {
-            add_mention(out, evidence)?;
-        } else {
-            mark_pending(out);
+        if !more {
+            return Ok(None);
         }
     }
-    Ok(next)
 }
 
 fn merge_items(items: &mut Vec<LocatedGraphItem>, new: Vec<LocatedGraphItem>) -> ReadResult<()> {
@@ -946,7 +956,7 @@ mod tests {
 
     #[test]
     fn prv_003_verified_graph_evidence_round_trips_to_original_bytes_and_exact_entity() {
-        use clairmap_contracts::extract_cmd::ExtractTrigger;
+        use clairmap_contracts::extract_cmd::{ExtractTrigger, MentionListParams};
         use clairmap_contracts::ir::{
             BBox, BBoxUnit, Locator, ParserInfo, TextEncoding, TextOrigin,
         };
@@ -978,6 +988,34 @@ mod tests {
             height: 12.0,
             unit: BBoxUnit::Px,
         };
+        let mut blocks: Vec<_> = (0..16)
+            .map(|index| AcceptedBlock {
+                index,
+                id: format!("blk_{index:032x}"),
+                parent: None,
+                kind: BlockKind::Paragraph,
+                text: format!("别处的节点 192.0.2.{}", index + 1),
+                locator: Locator::default(),
+                hidden: None,
+                origin: TextOrigin::Native,
+                confidence: None,
+            })
+            .collect();
+        blocks.push(AcceptedBlock {
+            index: blocks.len() as u32,
+            id: BLOCK.into(),
+            parent: None,
+            kind: BlockKind::Paragraph,
+            text: BODY.into(),
+            locator: Locator {
+                page: Some(1),
+                bbox: Some(bbox),
+                ..Default::default()
+            },
+            hidden: None,
+            origin: TextOrigin::Native,
+            confidence: None,
+        });
         let mut ir = StagedIr {
             head: AcceptedHead {
                 sha256: crate::infra::db::hex_lower(&Sha256::digest(BODY.as_bytes())),
@@ -993,24 +1031,10 @@ mod tests {
             },
             quality: Vec::new(),
             stats: DoneStats {
-                blocks: 1,
+                blocks: blocks.len() as u32,
                 ..Default::default()
             },
-            blocks: StagedBlocks::Memory(vec![AcceptedBlock {
-                index: 0,
-                id: BLOCK.into(),
-                parent: None,
-                kind: BlockKind::Paragraph,
-                text: BODY.into(),
-                locator: Locator {
-                    page: Some(1),
-                    bbox: Some(bbox),
-                    ..Default::default()
-                },
-                hidden: None,
-                origin: TextOrigin::Native,
-                confidence: None,
-            }]),
+            blocks: StagedBlocks::Memory(blocks),
             children: Vec::new(),
             external_refs: Vec::new(),
         };
@@ -1059,11 +1083,17 @@ mod tests {
                     &MentionListParams {
                         doc: Some(doc.into()),
                         entity_type: Some(ty),
+                        limit: Some(100),
                         ..Default::default()
                     },
                     false,
                 )?;
-                Ok(page.items.first().unwrap().id.clone())
+                Ok(page
+                    .items
+                    .into_iter()
+                    .find(|item| item.block_id.as_deref() == Some(BLOCK))
+                    .unwrap()
+                    .id)
             };
             let ip = find(EntityType::Ip)?;
             let service = find(EntityType::Service)?;
@@ -1141,7 +1171,28 @@ mod tests {
                         end: Some(3),
                         ..Default::default()
                     });
-                    assert!(outside.entities.is_empty());
+                    assert!(outside.mentions.is_empty() && outside.entities.is_empty());
+                    let params_for_block = DocLocateParams {
+                        document: doc.into(),
+                        generation: Some(1),
+                        block: Some(BLOCK.into()),
+                        field: Some(LocationField::Text),
+                        ..Default::default()
+                    };
+                    let block = validate(&params_for_block).unwrap();
+                    let (first_page, next) = locate(&snap, &target, &block, &start, 1).unwrap();
+                    let first_page = first_page.unwrap();
+                    assert_eq!(first_page.mentions.len(), 1);
+                    let (second, tail) =
+                        locate(&snap, &target, &block, &next.expect("还有同块提及"), 8).unwrap();
+                    let second = second.unwrap();
+                    assert!(!second.mentions.is_empty() && tail.is_none());
+                    assert!(
+                        second
+                            .mentions
+                            .iter()
+                            .all(|m| m.mention_id != first_page.mentions[0].mention_id)
+                    );
                     let mut stale_params = params;
                     stale_params.expect_mention_hlc = Some("1:0".into());
                     let stale = run(&stale_params);

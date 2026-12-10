@@ -31,7 +31,7 @@ pub(crate) fn maintain_session(
     session: &ProjectSession,
     runtime: &Runtime,
     backfill: bool,
-    options: extract::RulesetOptions,
+    options: impl Into<Option<extract::RulesetOptions>>,
     interrupt: Option<&AtomicBool>,
 ) -> Result<GraphMaintenance, DbError> {
     let ids = HmacIds::new(session.keys.id_key());
@@ -40,7 +40,7 @@ pub(crate) fn maintain_session(
         &runtime.global,
         session.via,
         backfill,
-        options,
+        options.into(),
         || interrupt.is_some_and(|flag| flag.load(Ordering::Relaxed)),
         |tx, document, input| match publish_document(
             tx,

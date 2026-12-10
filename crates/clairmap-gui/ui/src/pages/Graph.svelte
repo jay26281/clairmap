@@ -1,7 +1,9 @@
 <script lang="ts">
-  // 图谱（gui.md 第 6.8 节，G5）：以实体为起点的邻域图。渲染用 Cytoscape.js，布局在随包的 Worker 里算（D135）。
-  // 数据经 lib/graph-source.ts：现在用 entity.show 与 relation.list --entity，核心有了 graph neighbors 再换实现；
+  // 图谱（gui.md 第 6.8 节，G5）：以实体为起点的邻域图与全项目总览。渲染用 Cytoscape.js，布局在随包的 Worker 里算（D135）。
+  // 邻域经 lib/graph-source.ts：核心有 graph neighbors 时用它（一跳或两跳，带大类与相连边数），没有时退回 relation list --entity；
   // 双击或“展开邻居”逐个节点地取。画布上要显示的节点超过 2000 个时，新邻居按大类收成汇总节点，点开再展开。
+  // 总览经 lib/graph-overview.ts：graph summary 求和；实体不超过 2000 个时全部放出，多了先按大类聚合，点开一个大类再放它的实体。
+  // 左上角的筛选（大类、实体类型）在画布上隐藏不符合的节点，总览放实体时也按它取。
   // 标签来自资料：库只按纯文本画，交出去之前先按 SafeText 的规则把控制字符换成可见转义（plainText）；检视器里照旧经 SafeText。
   // 颜色取界面令牌（第 9.1 节），跟随明暗主题；候选的节点与边画虚线。没有风险数据之前不按风险着色。
   import type cytoscape from "cytoscape";
@@ -12,22 +14,41 @@
   import Icon from "../lib/components/Icon.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import {
+    addEntities,
+    addInduced,
     addNeighborhood,
     addSeed,
     entityCount,
+    expandable,
     expandGroup,
     GROUP_THRESHOLD,
     groupSize,
+    removeCategory,
     removeNode,
+    setNodeInfo,
+    setOverview,
     type ViewEdge,
     type ViewNode,
   } from "../lib/graph-view";
+  import { connect, loadCategory, loadSummary, wantedCounts } from "../lib/graph-overview";
   import { graphSession } from "../lib/graph-session";
-  import { relationListSource, type GraphSource } from "../lib/graph-source";
+  import { graphNeighborsSource, relationListSource, type GraphSource } from "../lib/graph-source";
   import { label, t } from "../lib/i18n";
   import { runLayout } from "../lib/layout";
   import { plainText } from "../lib/safe-text";
-  import { app, available, call, categoryOrder, currentRules, entityType, navigate, withProject } from "../lib/state.svelte";
+  import {
+    app,
+    available,
+    availableAll,
+    call,
+    categoryCodes,
+    categoryName,
+    categoryOrder,
+    currentRules,
+    entityType,
+    navigate,
+    withProject,
+  } from "../lib/state.svelte";
 
   type Failure = { code: string; message: string; hint?: string } | null;
 
@@ -47,10 +68,77 @@
   let notice = $state<string | null>(session.notice);
   /** 用户拖动过的节点：重新布局时不动它们。 */
   const pinned = session.pinned;
+  // 筛选：集合放在页面外，这里的两个列表只用来让界面跟着变
+  let filterCategories = $state<string[]>([...session.filter.categories]);
+  let filterTypes = $state<string[]>([...session.filter.types]);
+  const categoryList = categoryCodes();
+  /** 类型下拉里列的类型：选了大类时只列这些大类的。 */
+  const typeChoices = $derived(
+    (currentRules().entity_types ?? []).filter(
+      (entry) => filterCategories.length === 0 || (entry.category_id !== undefined && filterCategories.includes(entry.category_id)),
+    ),
+  );
+  const filtering = $derived(filterCategories.length > 0 || filterTypes.length > 0);
+  function categoryOfNode(node: ViewNode): string | undefined {
+    if (node.kind === "category") {
+      return node.category;
+    }
+    if (node.kind === "entity") {
+      return node.category ?? entityType(node.type).category_id;
+    }
+    return undefined;
+  }
+  function hiddenByFilter(node: ViewNode): boolean {
+    if (node.kind === "group") {
+      return false;
+    }
+    const category = categoryOfNode(node);
+    if (filterCategories.length > 0 && (category === undefined || !filterCategories.includes(category))) {
+      return true;
+    }
+    return node.kind === "entity" && filterTypes.length > 0 && !filterTypes.includes(node.type);
+  }
+  function setFilter(categories: string[], types: string[]): void {
+    filterCategories = categories;
+    // 选了大类后，不属于这些大类的类型去掉
+    filterTypes = types.filter((type) => categories.length === 0 || categories.includes(entityType(type).category_id ?? ""));
+    session.filter.categories = new Set(filterCategories);
+    session.filter.types = new Set(filterTypes);
+    void sync().then(fit);
+  }
+  function toggleCategory(code: string): void {
+    setFilter(filterCategories.includes(code) ? filterCategories.filter((entry) => entry !== code) : [...filterCategories, code], filterTypes);
+  }
+  function toggleType(type: string): void {
+    setFilter(filterCategories, filterTypes.includes(type) ? filterTypes.filter((entry) => entry !== type) : [...filterTypes, type]);
+  }
 
+  /** 检视器里“展开 N 个邻居”的 N（视图变了就重算）。 */
+  function expandableNow(id: string): { count: number; exact: boolean } | null {
+    void version;
+    return expandable(view, id);
+  }
+  /** 画布上一个节点都没有（大类节点也算）。 */
+  const canvasEmpty = $derived.by(() => {
+    void version;
+    return view.nodes.size === 0;
+  });
   const counts = $derived.by(() => {
     void version;
-    return { nodes: entityCount(view), edges: [...view.edges.values()].filter((edge) => edge.type !== null).length };
+    void filterCategories;
+    void filterTypes;
+    let shown = 0;
+    // 大类节点代表它的实体：计数里算上（总览按大类显示时不至于写“0 个节点”）
+    let folded = 0;
+    for (const node of view.nodes.values()) {
+      if (node.kind === "category") {
+        folded += node.count;
+      }
+      if ((node.kind === "entity" || node.kind === "category") && !hiddenByFilter(node)) {
+        shown += node.kind === "entity" ? 1 : node.count;
+      }
+    }
+    return { nodes: entityCount(view) + folded, shown, edges: [...view.edges.values()].filter((edge) => edge.type !== null).length };
   });
   // 视图里的对象是原地改的：交出副本，界面才知道它变了（如“展开邻居”之后 expanded 为真）
   const selectedNode = $derived.by((): ViewNode | null => {
@@ -109,9 +197,13 @@
       { selector: "node[?seed]", style: { "border-width": 3, "border-color": accent } },
       { selector: "node[?expanded]", style: { "background-color": token("--accent-bg") } },
       { selector: "node[?group]", style: { shape: "round-rectangle", width: 34, height: 22, "border-style": "double", "border-width": 3, "font-weight": "bold" } },
+      { selector: "node[?category]", style: { shape: "round-rectangle", width: 44, height: 28, "border-width": 2, "font-weight": "bold", "font-size": 11, "background-color": token("--accent-bg") } },
+      { selector: "node[?more]", style: { "text-wrap": "wrap" } },
+      { selector: "node[?hidden]", style: { display: "none" } },
       { selector: "edge", style: { width: 1, "line-color": line, "curve-style": "straight", "target-arrow-shape": "triangle", "target-arrow-color": line, "arrow-scale": 0.6 } },
       { selector: "edge[?candidate]", style: { "line-style": "dashed" } },
       { selector: "edge[?group]", style: { "line-style": "dotted", "target-arrow-shape": "none" } },
+      { selector: "edge[?overview]", style: { width: "data(weight)", "line-style": "solid", "target-arrow-shape": "triangle", opacity: 0.7 } },
       { selector: "edge:selected, edge.hover", style: { label: "data(label)", "font-size": 8, color: token("--text-2"), "text-rotation": "autorotate", "text-margin-y": -7, "text-background-color": bg, "text-background-opacity": 0.8, "line-color": accent, "target-arrow-color": accent, width: 2 } },
       { selector: "node:selected", style: { "border-color": accent, "border-width": 3, "overlay-opacity": 0 } },
     ];
@@ -122,6 +214,11 @@
   function canvasText(value: string): string {
     return plainText(value, currentRules().content).replace(/\s+/g, " ").trim();
   }
+  /** 两行标签的第一行：按字符截到 24 个（与 text-max-width 140px 大致相当），超出的写省略号。 */
+  function shortLabel(text: string): string {
+    const chars = [...text];
+    return chars.length > 24 ? `${chars.slice(0, 23).join("")}…` : text;
+  }
   function nodeElement(node: ViewNode): cytoscape.ElementDefinition {
     if (node.kind === "group") {
       return {
@@ -129,12 +226,24 @@
         data: { id: node.id, label: t("graph.view.group", { category: node.category, count: groupSize(node) }), group: true },
       };
     }
+    if (node.kind === "category") {
+      return {
+        group: "nodes",
+        data: { id: node.id, label: t("graph.view.group", { category: categoryName(node.category), count: node.count }), category: true, hidden: hiddenByFilter(node) },
+      };
+    }
+    // 还没展开、还有邻居的节点在名字下面写“+N”（检视器里是“展开 N 个邻居”）；只知道关系数时只写“+”。
+    // 两行标签要换行，库的省略号就不起作用了：名字先在这里截短。
+    const left = expandable(view, node.id);
+    const more = left && left.count > 0 ? (left.exact ? `+${left.count}` : "+") : "";
     const states = [...view.edges.values()].filter((edge) => edge.source === node.id || edge.target === node.id).map((edge) => edge.state);
     return {
       group: "nodes",
       data: {
         id: node.id,
-        label: canvasText(node.label),
+        label: more ? `${shortLabel(canvasText(node.label))}\n${more}` : canvasText(node.label),
+        more: Boolean(more),
+        hidden: hiddenByFilter(node),
         shape: shapeOf(node.type),
         seed: node.seed,
         expanded: node.expanded,
@@ -144,6 +253,20 @@
     };
   }
   function edgeElement(edge: ViewEdge): cytoscape.ElementDefinition {
+    if (edge.types) {
+      // 大类之间：线宽随关系数（对数）变粗
+      return {
+        group: "edges",
+        data: {
+          id: edge.id,
+          source: edge.source,
+          target: edge.target,
+          label: t("graph.view.overview.edge", { count: edge.count }),
+          overview: true,
+          weight: Math.min(8, 1 + Math.log10(edge.count + 1) * 2),
+        },
+      };
+    }
     const text = edge.type === null ? String(edge.count) : label("relation.type", edge.type) + (edge.count > 1 ? ` ×${edge.count}` : "");
     return {
       group: "edges",
@@ -206,9 +329,12 @@
     const nodes = current.nodes().map((node) => {
       const placed = node.scratch("_placed") === true;
       const position = node.position();
+      // 实体带上大类：没有边的新节点按大类排成方阵，不散成一大片
+      const model = view.nodes.get(node.id());
+      const group = model?.kind === "entity" ? (model.category ?? entityType(model.type).category_id) : undefined;
       return placed
-        ? { id: node.id(), x: position.x, y: position.y, fixed: pinned.has(node.id()) || !all }
-        : { id: node.id() };
+        ? { id: node.id(), x: position.x, y: position.y, fixed: pinned.has(node.id()) || !all, ...(group ? { group } : {}) }
+        : { id: node.id(), ...(group ? { group } : {}) };
     });
     const edges = current.edges().map((edge) => ({ source: edge.source().id(), target: edge.target().id() }));
     const positions = await runLayout(nodes, edges);
@@ -228,7 +354,8 @@
   }
 
   // —— 取数据：经可替换的来源（lib/graph-source.ts），画布不关心用的是哪条命令 ——
-  const source: GraphSource = relationListSource(call, withProject);
+  const source: GraphSource = available("graph.neighbors") ? graphNeighborsSource(call, withProject) : relationListSource(call, withProject);
+  const overviewReady = availableAll(["graph.summary", "graph.neighbors", "entity.list"]);
 
   async function loadSeed(id: string): Promise<void> {
     busy = true;
@@ -240,29 +367,49 @@
       return;
     }
     addSeed(view, result.endpoint);
+    if (result.degree !== undefined) {
+      setNodeInfo(view, [{ id: result.endpoint.id, category: entityType(result.endpoint.type).category_id ?? "", degree: result.degree }]);
+    }
     selected = result.endpoint.id;
     await sync();
     await expand(result.endpoint.id);
+    // 画布上原来就有很多节点（如总览）时，起点混在里面很难找：镜头移到它身上
+    focusNode(result.endpoint.id);
     busy = false;
   }
 
-  async function expand(id: string): Promise<void> {
+  /** 选中一个节点，把镜头移过去（放大到看得清，不缩小）。 */
+  function focusNode(id: string): void {
+    selected = id;
+    const node = cy?.getElementById(id);
+    if (!cy || !node || node.empty()) {
+      return;
+    }
+    cy.$(":selected").unselect();
+    node.select();
+    cy.animate({ center: { eles: node }, zoom: Math.max(cy.zoom(), 1.1) }, { duration: 300 });
+  }
+
+  async function expand(id: string, depth: 1 | 2 = 1): Promise<void> {
     busy = true;
     error = null;
     notice = null;
-    const result = await source.neighbors(id);
+    const result = await source.neighbors(id, depth);
     error = result.error;
     projection = result.projection ?? projection;
     for (const relation of result.relations) {
       relationIndex.set(relation.id, relation);
     }
     const added = addNeighborhood(view, id, result.relations, (type) => entityType(type).category);
+    setNodeInfo(view, result.nodes);
     if (result.relations.length === 0 && result.error === null) {
       notice = t("graph.view.none");
-    } else if (result.truncated) {
-      notice = t("graph.view.truncated", { count: result.relations.length });
+    } else if (added.dropped > 0) {
+      notice = t("graph.view.dropped", { threshold: GROUP_THRESHOLD });
     } else if (added.grouped > 0) {
       notice = t("graph.view.grouped", { threshold: GROUP_THRESHOLD });
+    } else if (result.truncated) {
+      notice = source.twoHop ? t("graph.view.truncated.nodes", { count: result.nodes.length }) : t("graph.view.truncated", { count: result.relations.length });
     }
     await sync();
     busy = false;
@@ -275,6 +422,99 @@
     }
     selected = null;
     await sync();
+  }
+
+  /** 全项目总览：先清空画布。实体不超过阈值时全部放出，多了先按大类聚合。 */
+  async function overview(): Promise<void> {
+    busy = true;
+    error = null;
+    notice = null;
+    const loaded = await loadSummary(call, withProject);
+    if (!loaded.totals) {
+      error = loaded.error;
+      busy = false;
+      return;
+    }
+    const totals = loaded.totals;
+    projection = totals.projection ?? projection;
+    view.nodes.clear();
+    view.edges.clear();
+    pinned.clear();
+    session.positions.clear();
+    selected = null;
+    // 各大类要放的数：选了类型时只算这些类型
+    const wanted = wantedCounts(totals, filterCategories, filterTypes, (type) => entityType(type).category_id);
+    let wantedCount = 0;
+    for (const count of wanted.values()) {
+      wantedCount += count;
+    }
+    if (wantedCount === 0) {
+      notice = t(filtering ? "graph.view.overview.empty" : "graph.view.overview.none");
+    } else if (wantedCount <= GROUP_THRESHOLD) {
+      for (const code of wanted.keys()) {
+        await placeCategory(code, false);
+      }
+      await linkPlaced([...view.nodes.keys()]);
+      notice = loaded.complete ? null : t("graph.view.overview.partial");
+    } else {
+      setOverview(view, wanted, totals.relations);
+      notice = t("graph.view.overview.grouped", { threshold: GROUP_THRESHOLD, count: wantedCount });
+    }
+    await sync();
+    await relayout(true);
+    busy = false;
+  }
+
+  /** 放出一个大类的实体（按类型筛选），返回放了几个；`link` 为真时接着连它们与画布上已有实体之间的边。 */
+  async function placeCategory(code: string, link: boolean): Promise<number> {
+    const room = GROUP_THRESHOLD - entityCount(view);
+    if (room <= 0) {
+      notice = t("graph.view.group.full", { threshold: GROUP_THRESHOLD });
+      return 0;
+    }
+    const listed = await loadCategory(call, withProject, code, filterTypes, room);
+    if (listed.error) {
+      error = listed.error;
+    }
+    removeCategory(view, code);
+    addEntities(view, listed.entities);
+    if (listed.more) {
+      notice = t("graph.view.category.more", { category: categoryName(code), count: listed.entities.length });
+    }
+    if (link) {
+      await linkPlaced(listed.entities.map((entity) => entity.id));
+    }
+    return listed.entities.length;
+  }
+
+  /** 连这些实体与画布上其他实体之间的边，并记下相连的边数。 */
+  async function linkPlaced(ids: string[]): Promise<void> {
+    const entities = ids.filter((id) => view.nodes.get(id)?.kind === "entity");
+    if (entities.length === 0) {
+      return;
+    }
+    const linked = await connect(call, withProject, entities);
+    if (linked.error) {
+      error = linked.error;
+    }
+    for (const relation of linked.relations) {
+      relationIndex.set(relation.id, relation);
+    }
+    addInduced(view, linked.relations);
+    setNodeInfo(
+      view,
+      linked.nodes.filter((node) => entities.includes(node.id)).map((node) => ({ id: node.id, category: node.category, degree: node.degree })),
+    );
+  }
+
+  async function openCategory(code: string): Promise<void> {
+    busy = true;
+    error = null;
+    notice = null;
+    selected = null;
+    await placeCategory(code, true);
+    await sync();
+    busy = false;
   }
 
   async function remove(id: string): Promise<void> {
@@ -339,6 +579,8 @@
       const node = view.nodes.get(id);
       if (node?.kind === "group") {
         void openGroup(id);
+      } else if (node?.kind === "category" && !busy) {
+        void openCategory(node.category);
       } else if (node && !busy) {
         void expand(id);
       }
@@ -361,9 +603,12 @@
     }
     const id = untrack(() => seed);
     if (id && view.nodes.has(id)) {
-      selected = id;
+      focusNode(id);
     } else if (id) {
       void loadSeed(id);
+    } else if (view.nodes.size === 0 && overviewReady) {
+      // 没有起点、画布也是空的：直接显示项目总览（实体多时照旧先按大类聚合）
+      void overview();
     }
   }
 
@@ -391,7 +636,7 @@
     if (id && id !== lastSeed && cy) {
       lastSeed = id;
       if (view.nodes.has(id)) {
-        selected = id;
+        untrack(() => focusNode(id));
       } else {
         untrack(() => void loadSeed(id));
       }
@@ -409,7 +654,9 @@
     if (!cy) {
       return;
     }
-    cy.fit(undefined, 40);
+    // 只按看得见的元素适应：筛选隐藏的节点不算
+    const visible = cy.elements(":visible");
+    cy.fit(visible.nonempty() ? visible : undefined, 40);
     if (cy.zoom() > 1.4) {
       cy.zoom(1.4);
       cy.center();
@@ -420,12 +667,37 @@
 <div class="graph-page" class:with-inspector={selected !== null}>
   <div class="graph-toolbar">
     <h2>{t("nav.graph")}</h2>
-    <span class="muted small">{t("graph.view.counts", { nodes: counts.nodes, edges: counts.edges })}</span>
+    <span class="muted small">
+      {filtering ? t("graph.view.counts.filtered", { shown: counts.shown, nodes: counts.nodes }) : t("graph.view.counts", { nodes: counts.nodes, edges: counts.edges })}
+    </span>
     <span class="grow"></span>
+    {#if overviewReady}
+      <button type="button" class="sm" disabled={busy} onclick={overview}><Icon name="overview" size={14} /> {t("graph.view.overview")}</button>
+    {/if}
     <button type="button" class="sm" disabled={busy || counts.nodes === 0} onclick={() => relayout(true)}>{t("graph.view.relayout")}</button>
     <button type="button" class="sm" disabled={counts.nodes === 0} onclick={fit}>{t("graph.view.fit")}</button>
     <button type="button" class="sm" disabled={busy || counts.nodes === 0} onclick={clear}>{t("graph.view.clear")}</button>
   </div>
+  {#if categoryList.length > 0}
+    <!-- 左上角的筛选（第 6.8 节）：大类可多选；类型在下拉里多选，选了大类时只列这些大类的类型 -->
+    <div class="graph-filter">
+      <span class="muted small">{t("graph.filter.category")}</span>
+      {#each categoryList as code (code)}
+        <button type="button" class="chip" class:on={filterCategories.includes(code)} onclick={() => toggleCategory(code)}>{categoryName(code)}</button>
+      {/each}
+      <details class="graph-types">
+        <summary class="chip" class:on={filterTypes.length > 0}>
+          {filterTypes.length > 0 ? t("graph.filter.types.some", { count: filterTypes.length }) : t("graph.filter.type.all")}
+        </summary>
+        <div class="graph-types-list">
+          {#each typeChoices as entry (entry.id)}
+            <label class="switch-row"><input type="checkbox" checked={filterTypes.includes(entry.id)} onchange={() => toggleType(entry.id)} /> {entry.name}</label>
+          {/each}
+        </div>
+      </details>
+      {#if filtering}<button type="button" class="link" onclick={() => setFilter([], [])}>{t("graph.filter.clear")}</button>{/if}
+    </div>
+  {/if}
   {#if projection && projection.state !== "current"}
     <div class="box notice graph-banner">{t("graph.view.projection")}</div>
   {/if}
@@ -435,16 +707,24 @@
   <div class="graph-body">
     <!-- 画布：Cytoscape 画在 canvas 上；节点与边的文字都按纯文本画（plainText） -->
     <div class="graph-canvas" bind:this={container} aria-label={t("nav.graph")} role="img"></div>
-    {#if counts.nodes === 0 && !busy}
+    {#if canvasEmpty && !busy}
       <div class="graph-empty">
         <Icon name="graph" size={34} />
         <div>{t("graph.view.empty")}</div>
-        {#if available("entity.list")}
-          <button type="button" onclick={() => navigate({ page: "entities" })}>{t("graph.view.empty.go")}</button>
-        {/if}
+        <div class="row">
+          {#if overviewReady}
+            <button type="button" class="primary" onclick={overview}>{t("graph.view.overview")}</button>
+          {/if}
+          {#if available("entity.list")}
+            <button type="button" onclick={() => navigate({ page: "entities" })}>{t("graph.view.empty.go")}</button>
+          {/if}
+        </div>
       </div>
     {/if}
     {#if busy}<div class="graph-busy muted">{t("app.loading")}</div>{/if}
+    {#if !busy && filtering && !canvasEmpty && counts.shown === 0}
+      <div class="graph-empty"><div>{t("graph.view.filtered.none")}</div></div>
+    {/if}
 
     {#if selected !== null}
       <aside class="inspector graph-inspector" aria-label={t("graph.view.inspector")}>
@@ -455,14 +735,28 @@
         {#if selectedNode?.kind === "entity"}
           <div class="graph-insp-title" class:mono={entityType(selectedNode.type).secret}><SafeText value={selectedNode.label} mode="content" /></div>
           <div class="muted small">{entityType(selectedNode.type).name} · {entityType(selectedNode.type).category}</div>
+          {@const left = expandableNow(selectedNode.id)}
           <div class="stack graph-actions">
             <button type="button" disabled={busy} onclick={() => expand(selectedNode.id)}>
-              {selectedNode.expanded ? t("graph.view.expand.again") : t("graph.view.expand")}
+              {selectedNode.expanded
+                ? t("graph.view.expand.again")
+                : left && left.count > 0
+                  ? t(left.exact ? "graph.view.expand.count" : "graph.view.expand.relations", { count: left.count })
+                  : t("graph.view.expand")}
             </button>
+            {#if source.twoHop}
+              <button type="button" disabled={busy} onclick={() => expand(selectedNode.id, 2)}>{t("graph.view.expand.two")}</button>
+            {/if}
             <button type="button" onclick={() => openInEntities(selectedNode.id)}>{t("graph.view.open.entity")}</button>
             <button type="button" onclick={() => remove(selectedNode.id)}>{t("graph.view.remove")}</button>
           </div>
           <div class="muted small">{t("graph.view.hint")}</div>
+        {:else if selectedNode?.kind === "category"}
+          <div class="graph-insp-title">{categoryName(selectedNode.category)}</div>
+          <div class="muted small">{t("graph.view.category.detail", { count: selectedNode.count })}</div>
+          <div class="stack graph-actions">
+            <button type="button" disabled={busy} onclick={() => openCategory(selectedNode.category)}>{t("graph.view.category.open")}</button>
+          </div>
         {:else if selectedNode?.kind === "group"}
           <div class="graph-insp-title">{selectedNode.category}</div>
           <div class="muted small">{t("graph.view.group.detail", { count: groupSize(selectedNode) })}</div>
@@ -486,6 +780,11 @@
           </dl>
           <div class="stack graph-actions">
             <button type="button" onclick={() => openRelation(relation.id)}>{t("graph.view.open.relation")}</button>
+          </div>
+        {:else if selectedEdge?.types}
+          <div class="graph-insp-title">{t("graph.view.overview.edge", { count: selectedEdge.count })}</div>
+          <div class="chip-row wrap">
+            {#each selectedEdge.types as type (type)}<span class="chip">{label("relation.type", type)}</span>{/each}
           </div>
         {:else if selectedEdge}
           <div class="muted">{t("graph.view.group.edge", { count: selectedEdge.count })}</div>

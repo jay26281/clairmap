@@ -21,7 +21,7 @@ import {
 import { newToken } from "./format";
 import { sumEntityStats, type EntityTotals } from "./graph";
 import { t } from "./i18n";
-import { presentNotice } from "./notices";
+import { actionLabel, presentAdvice, presentNotice, type NoticeAction, type PresentedNotice } from "./notices";
 import { cancelCommand, commandManifest, displayRules, type ManifestEntry, type Outcome, type Progress } from "./ipc";
 import type { DisplayRules, EntityTypeLabel } from "./safe-text";
 
@@ -86,7 +86,14 @@ export type Route =
   | { page: "audit" }
   | { page: "project-settings"; section?: ProjectSettingsSection }
   | { page: "projects" }
-  | { page: "settings"; section?: SettingsSection; /** 规则与词典分区里选中的包或规则（`<包 ID>/<规则 ID>`）。 */ target?: string };
+  | {
+      page: "settings";
+      section?: SettingsSection;
+      /** 规则与词典分区里选中的包或规则（`<包 ID>/<规则 ID>`）；模型分区里选中的配置名。 */
+      target?: string;
+      /** 模型分区：打开后测试选中的配置（核心的 `llm.test_needed`、`llm.test_quick` 提示）。 */
+      run?: "quick" | "full";
+    };
 
 export type PageId = Route["page"];
 
@@ -191,6 +198,22 @@ function history(): { back: Route[]; forward: Route[] } {
 /** 实体类型的显示信息：中文名、大类、是不是秘密值（本体规范 2.2，来自 Rust 一侧）。没有对应项时退回类型标识。 */
 export function entityType(id: string): EntityTypeLabel {
   return rules.entity_types?.find((entry) => entry.id === id) ?? { id, name: id, category: "", secret: false };
+}
+
+/** 大类的中文名：按标识（如 `credential`）在实体类型表里找；旧的外壳没有标识时原样返回。 */
+export function categoryName(code: string): string {
+  return rules.entity_types?.find((entry) => entry.category_id === code)?.category ?? code;
+}
+
+/** 全部大类的标识，本体表的先后。 */
+export function categoryCodes(): string[] {
+  const codes: string[] = [];
+  for (const entry of rules.entity_types ?? []) {
+    if (entry.category_id && !codes.includes(entry.category_id)) {
+      codes.push(entry.category_id);
+    }
+  }
+  return codes;
 }
 
 /** 大类在本体表里的先后（检视器按它排大类）。 */
@@ -332,14 +355,39 @@ function channelError<T>(): Outcome<T> {
 }
 
 /** 核心的一次性提示进提示栏：认得的换成界面的写法（lib/notices.ts）。 */
-function pushCoreNotices(texts: string[]): void {
-  for (const text of texts) {
-    const shown = presentNotice(text);
-    const action: Notice["action"] =
-      shown.action === "extract" && available("extract.run")
-        ? { label: t("notice.extract"), run: () => void startExtract() }
+function pushCoreNotices(outcome: Outcome<unknown>): void {
+  // 先放带代码的提示，再放普通文字提示；下一步建议只放界面有按钮的（只有说明的不打扰）
+  const shown: PresentedNotice[] = [
+    ...(outcome.advice ?? []).map(presentAdvice),
+    ...outcome.notices.map(presentNotice),
+    // 下一步建议是顺带一提：过一会儿自己消失
+    ...(outcome.next_advice ?? [])
+      .map(presentAdvice)
+      .filter((entry) => entry.action !== undefined)
+      .map((entry) => ({ ...entry, sticky: false })),
+  ];
+  for (const entry of shown) {
+    const action = entry.action ? noticeAction(entry.action) : undefined;
+    pushNotice(entry.text, { sticky: entry.sticky, key: entry.key, action });
+  }
+}
+
+/** 提示条按钮做的事；做不了（命令不在清单里）的不放按钮。 */
+function noticeAction(action: NoticeAction): Notice["action"] {
+  const label = t(actionLabel(action));
+  switch (action.kind) {
+    case "extract":
+      return available("extract.run") ? { label, run: () => void startExtract(action.stale ? { stale: true } : {}) } : undefined;
+    case "backfill":
+      return available("extract.run") ? { label, run: () => void startExtract({ all: true }) } : undefined;
+    case "retry_failed":
+      return available("extract.run") ? { label, run: () => void startExtract({ retry_failed: true }) } : undefined;
+    case "models":
+      return available("llm.config-list") ? { label, route: { page: "settings", section: "models", ...(action.config ? { target: action.config } : {}) } } : undefined;
+    case "test":
+      return available("llm.test")
+        ? { label, route: { page: "settings", section: "models", ...(action.config ? { target: action.config } : {}), run: action.quick ? "quick" : "full" } }
         : undefined;
-    pushNotice(shown.text, { sticky: shown.sticky, key: shown.key, action });
   }
 }
 
@@ -351,7 +399,7 @@ export async function call<T>(name: CommandName, params: object, token?: string)
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome.notices);
+  pushCoreNotices(outcome);
   return outcome;
 }
 
@@ -363,7 +411,7 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome.notices);
+  pushCoreNotices(outcome);
   return outcome;
 }
 

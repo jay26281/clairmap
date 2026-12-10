@@ -246,7 +246,7 @@ fn identity_text(kind: EntityIdentityKind, canon_v: Option<u32>) -> String {
 }
 
 // `entity` 和 `relation` 共用的图谱字段，保持相同的终端呈现。
-pub(super) fn projection_header(projection: ProjectionStatus) -> String {
+pub(crate) fn projection_header(projection: ProjectionStatus) -> String {
     let state = match projection.state {
         ProjectionState::Current => "最新",
         ProjectionState::BackfillRequired => "待回填；运行 clairmap extract run --all 更新图谱",
