@@ -12,6 +12,7 @@
   import {
     app,
     available,
+    availableAll,
     call,
     entityType,
     navigate,
@@ -57,6 +58,16 @@
     stats ? visiblePending().map((category) => ({ category, count: category.count(stats.attention) })) : [],
   );
   const parseCounts = $derived((stats?.parse ?? []).filter((entry) => entry.count > 0));
+  /** 解析情况的分段条：颜色只表示状态（gui.md 9.2）。 */
+  const STATE_COLOR: Record<string, string> = {
+    parsed: "var(--ok)",
+    done: "var(--ok)",
+    pending: "var(--accent)",
+    running: "var(--accent)",
+    blocked: "var(--warn)",
+    held: "var(--warn)",
+    failed: "var(--danger)",
+  };
   const archived = $derived(projectArchived());
 
   async function load(): Promise<void> {
@@ -75,89 +86,114 @@
   }
 
   void load();
+  const entitiesPage = $derived(availableAll(["entity.list", "entity.show"]));
 </script>
 
 <div class="panel-page">
   <ErrorBox {error} />
   {#if detail}
-    <section class="card project-head">
-      <h1>
-        <SafeText value={detail.company_name ?? (detail.is_default ? t("project.default.name") : detail.id)} />
-        {#if detail.project_name}<span class="muted"> · <SafeText value={detail.project_name} /></span>{/if}
-      </h1>
-      <div class="meta-row">
-        {#if detail.is_default}<span class="tag">{t("project.default")}</span>{/if}
-        <span class="tag">{label("project.status", detail.status)}</span>
-        {#if detail.project_type}<span><SafeText value={detail.project_type} /></span>{/if}
-        {#if detail.period_start || detail.period_end}
-          <span><SafeText value={`${detail.period_start ?? "…"} – ${detail.period_end ?? "…"}`} /></span>
-        {/if}
-        {#if detail.authorization}<span>{t("overview.authorization")} <SafeText value={detail.authorization} /></span>{/if}
+    <header class="page-head">
+      <div class="grow">
+        {#if detail.company_name && !detail.is_default}<div class="eyebrow"><SafeText value={detail.company_name} /></div>{/if}
+        <h1>
+          <SafeText value={detail.project_name ?? detail.short_name ?? detail.company_name ?? (detail.is_default ? t("project.default.name") : detail.id)} />
+        </h1>
+        <div class="meta-line">
+          {#if detail.is_default}<span class="tag">{t("project.default")}</span>{/if}
+          {#if detail.status !== "active"}<span class="tag warn">{label("project.status", detail.status)}</span>{/if}
+          {#if detail.project_type}<span><SafeText value={detail.project_type} /></span>{/if}
+          {#if detail.period_start || detail.period_end}
+            <span><SafeText value={`${detail.period_start ?? "…"} 至 ${detail.period_end ?? "…"}`} /></span>
+          {/if}
+          {#if detail.authorization}<span>{t("overview.authorization")}<SafeText value={detail.authorization} /></span>{/if}
+        </div>
+        {#if detail.is_default}<div class="muted hint">{t("overview.default.hint")}</div>{/if}
       </div>
-      {#if detail.is_default}<div class="muted">{t("overview.default.hint")}</div>{/if}
-    </section>
+      {#if available("project.set")}
+        <button type="button" onclick={() => navigate({ page: "projects" })}><Icon name="note" /> {t("overview.edit")}</button>
+      {/if}
+    </header>
   {/if}
 
   {#if empty}
-    <section class="card dropzone big">
-      <Icon name="import" size={40} />
+    <section class="drop">
+      <Icon name="import" size={34} />
+      <div class="drop-title">{t("overview.empty.title")}</div>
       <div>{t("overview.empty")}</div>
       <div class="row">
         {#if available("import")}
-          <button type="button" class="primary" disabled={archived || app.job !== null} onclick={() => pick("files")}>{t("action.import.files")}</button>
-          <button type="button" disabled={archived || app.job !== null} onclick={() => pick("folders")}>{t("action.import.folders")}</button>
+          <button type="button" class="primary" disabled={archived || app.job !== null} onclick={() => pick("files")}><Icon name="import" /> {t("action.import.files")}</button>
+          <button type="button" disabled={archived || app.job !== null} onclick={() => pick("folders")}><Icon name="projects" /> {t("action.import.folders")}</button>
         {/if}
         {#if available("note.add")}
-          <button type="button" disabled={archived} onclick={() => openNote()}>{t("action.note")}</button>
+          <button type="button" disabled={archived} onclick={() => openNote()}><Icon name="note" /> {t("action.note")}</button>
         {/if}
       </div>
     </section>
   {:else if stats}
     {#if pending.some((entry) => entry.count > 0)}
-      <section class="card">
-        <h2>{t("nav.pending")}</h2>
+      <div class="section-title"><Icon name="inbox" size={14} />{t("nav.pending")}</div>
+      <section class="card flush">
         {#each pending as entry (entry.category.id)}
           {#if entry.count > 0}
-            <button type="button" class="list-row" onclick={() => navigate({ page: "pending" })}>
-              <span>{t(entry.category.title)}</span>
+            <button type="button" class="line-item" onclick={() => navigate({ page: "pending" })}>
+              <Icon name={entry.category.icon} />
+              <span class="grow">{t(entry.category.title)}</span>
               <span class="badge">{entry.count}</span>
+              <span class="link-text">{t("overview.handle")}</span>
             </button>
           {/if}
         {/each}
       </section>
     {/if}
 
-    <section class="cards">
-      <button type="button" class="card stat" onclick={() => navigate({ page: "docs", filters: { kind: "file" } })}>
-        <span class="stat-value">{stats.files}</span><span class="muted">{t("overview.files")}</span>
+    <section class="metrics">
+      <button type="button" class="card metric" onclick={() => navigate({ page: "docs", filters: { kind: "file" } })}>
+        <span class="metric-k">{t("overview.files")}</span><span class="metric-v">{stats.files}</span>
+        <span class="metric-sub">{t("overview.size")} {bytesText(stats.total_size)}</span>
       </button>
-      <button type="button" class="card stat" onclick={() => navigate({ page: "docs", filters: { kind: "note" } })}>
-        <span class="stat-value">{stats.notes}</span><span class="muted">{t("overview.notes")}</span>
+      <button type="button" class="card metric" onclick={() => navigate({ page: "docs", filters: { kind: "note" } })}>
+        <span class="metric-k">{t("overview.notes")}</span><span class="metric-v">{stats.notes}</span>
       </button>
-      <div class="card stat">
-        <span class="stat-value">{bytesText(stats.total_size)}</span><span class="muted">{t("overview.size")}</span>
-      </div>
-      <button type="button" class="card stat" onclick={() => navigate({ page: "docs", filters: {}, view: "batches" })}>
-        <span class="stat-value">{stats.batches}</span><span class="muted">{t("overview.batches")}</span>
+      <button type="button" class="card metric" onclick={() => navigate({ page: "docs", filters: {}, view: "batches" })}>
+        <span class="metric-k">{t("overview.batches")}</span><span class="metric-v">{stats.batches}</span>
       </button>
     </section>
 
-    <section class="card">
-      <h2>{t("overview.parse")}</h2>
-      <div class="health">
-        {#each parseCounts as entry (entry.state)}
-          <button
-            type="button"
-            class="health-item"
-            onclick={() => navigate({ page: "docs", filters: { status: [entry.state] } })}
-          >
-            <span class={`tag state-${entry.state}`}>{label("parse.state", entry.state)}</span>
-            <span>{entry.count}</span>
-            <span class="muted">{Math.round((entry.count / Math.max(stats.documents, 1)) * 100)}%</span>
-          </button>
-        {/each}
-      </div>
-    </section>
+    <div class="two-col">
+      <section class="card">
+        <div class="card-head"><h2>{t("overview.parse")}</h2></div>
+        <div class="seg-bar">
+          {#each parseCounts as entry (entry.state)}
+            <i style:width="{(entry.count / Math.max(stats.documents, 1)) * 100}%" style:background={STATE_COLOR[entry.state] ?? "var(--risk-info)"}></i>
+          {/each}
+        </div>
+        <div class="kv-list">
+          {#each parseCounts as entry (entry.state)}
+            <span class="muted">{label("parse.state", entry.state)}</span>
+            <button type="button" class="link" onclick={() => navigate({ page: "docs", filters: { status: [entry.state] } })}>{entry.count}</button>
+          {/each}
+        </div>
+      </section>
+
+      {#if batches && batches.batches.length > 0}
+        <section class="card">
+          <div class="card-head">
+            <h2>{t("overview.recent")}</h2>
+            <button type="button" class="link" onclick={() => navigate({ page: "docs", filters: {}, view: "batches" })}>{t("overview.recent.all")}</button>
+          </div>
+          {#each batches.batches as summary (summary.batch.batch_id)}
+            <button type="button" class="line-item ruled" onclick={() => BATCH_TYPE.open(summary.batch)}>
+              <span class="grow">
+                <span class="block"><SafeText value={summary.batch.source ?? timeText(summary.batch.created_at)} /></span>
+                <span class="block muted small">{#if summary.batch.source}<SafeText value={timeText(summary.batch.created_at)} /> · {/if}{label("batch.state", summary.batch.state)}</span>
+              </span>
+              <span class="muted">{t("overview.batch.counts", { imported: summary.counts.imported, duplicate: summary.counts.duplicate, failed: summary.counts.failed })}</span>
+            </button>
+          {/each}
+        </section>
+      {/if}
+    </div>
 
     {#if extract}
       <section class="card">
@@ -169,45 +205,44 @@
         </div>
         <div class="muted">{t("overview.extract.documents", { count: extract.documents_extracted })}</div>
         {#if mentionCounts.length > 0}
-          <div class="health">
+          <div class="chip-row wrap counts">
             {#each mentionCounts as entry (entry.type)}
-              <span class="health-item"><span>{entityType(entry.type).name}</span><span>{entry.count}</span></span>
+              {#if entitiesPage}
+                <button
+                  type="button"
+                  class="chip"
+                  title={t("overview.extract.entities")}
+                  onclick={() => navigate({ page: "entities", type: entry.type })}
+                >
+                  {entityType(entry.type).name}<b>{entry.count}</b>
+                </button>
+              {:else}
+                <span class="chip">{entityType(entry.type).name}<b>{entry.count}</b></span>
+              {/if}
             {/each}
           </div>
         {/if}
-        <div class="row">
-          {#if extract.documents_stale > 0}
-            <span class="tag warn-tag">{t("rules.stale", { count: extract.documents_stale })}</span>
-            {#if available("extract.run")}
-              <button type="button" disabled={archived || app.job !== null} onclick={() => runExtract({ stale: true })}>{t("rules.stale.run")}</button>
+        {#if extract.documents_stale > 0 || extractFailed > 0}
+          <div class="row">
+            {#if extract.documents_stale > 0}
+              <span class="tag warn-tag">{t("rules.stale", { count: extract.documents_stale })}</span>
+              {#if available("extract.run")}
+                <button type="button" class="sm" disabled={archived || app.job !== null} onclick={() => runExtract({ stale: true })}>{t("rules.stale.run")}</button>
+              {/if}
             {/if}
-          {/if}
-          {#if extractFailed > 0}
-            <span class="tag state-failed">{t("rules.failed", { count: extractFailed })}</span>
-            {#if available("extract.run")}
-              <button type="button" disabled={archived || app.job !== null} onclick={() => runExtract({ retry_failed: true })}>{t("rules.failed.run")}</button>
+            {#if extractFailed > 0}
+              <span class="tag state-failed">{t("rules.failed", { count: extractFailed })}</span>
+              {#if available("extract.run")}
+                <button type="button" class="sm" disabled={archived || app.job !== null} onclick={() => runExtract({ retry_failed: true })}>{t("rules.failed.run")}</button>
+              {/if}
             {/if}
-          {/if}
-        </div>
+          </div>
+        {/if}
       </section>
     {:else if extractLoading}
       <section class="card">
         <div class="card-head"><h2>{t("overview.extract")}</h2></div>
         <div class="muted">{t("overview.extract.loading")}</div>
-      </section>
-    {/if}
-
-    {#if batches && batches.batches.length > 0}
-      <section class="card">
-        <h2>{t("overview.recent")}</h2>
-        {#each batches.batches as summary (summary.batch.batch_id)}
-          <button type="button" class="list-row" onclick={() => BATCH_TYPE.open(summary.batch)}>
-            <span><SafeText value={timeText(summary.batch.created_at)} /></span>
-            <span><SafeText value={summary.batch.source ?? ""} /></span>
-            <span class="muted">{t("overview.batch.counts", { imported: summary.counts.imported, duplicate: summary.counts.duplicate, failed: summary.counts.failed })}</span>
-            <span class="tag">{label("batch.state", summary.batch.state)}</span>
-          </button>
-        {/each}
       </section>
     {/if}
   {/if}

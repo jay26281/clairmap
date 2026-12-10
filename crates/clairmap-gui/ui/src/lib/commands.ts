@@ -48,6 +48,10 @@ export const COMMANDS = [
   "search.text",
   "search.index-status",
   "search.index-run",
+  "entity.list",
+  "entity.show",
+  "relation.list",
+  "relation.show",
 ] as const;
 
 export type CommandName = (typeof COMMANDS)[number];
@@ -605,4 +609,114 @@ export interface SearchText {
   not_visited_projects: number;
   truncated: boolean;
   more?: boolean | null;
+}
+
+// —— 实体与关系（切片 9b，ADR-0045；按原值输出，ADR-0046） ——
+
+export type GraphState = "candidate" | "confirmed" | "rejected";
+export type GraphSource = "rule" | "plugin" | "model" | "human";
+
+/** 图谱投影的覆盖情况：`backfill_required` 是旧项目还没补建，`pending` 是有输入还没投影；空页不代表没有。 */
+export interface ProjectionStatus {
+  state: "current" | "backfill_required" | "pending";
+  reason?: string;
+  pending?: number;
+}
+
+export interface EntitySummary {
+  id: string;
+  type: string;
+  identity_kind: string;
+  canon_v?: number;
+  label: string;
+  normalized?: string;
+  state: GraphState;
+  sources: GraphSource[];
+  confidence: number;
+  evidence_count: number;
+  retired: boolean;
+}
+
+export interface EntityList {
+  items: EntitySummary[];
+  next_cursor?: string;
+  projection: ProjectionStatus;
+}
+
+export interface GraphEvidence {
+  mention_id: string;
+  document_id: string;
+  block_id?: string;
+  span?: Span;
+  parts?: { block_id: string; span: Span }[];
+  role: string;
+  source: GraphSource;
+  evidence_generation: number;
+  observed_ms?: number;
+  retired: boolean;
+  /** 原证据不可核对（旧解析块不在了）：不拿当前块冒充。 */
+  unavailable: boolean;
+}
+
+export type EntityAliasValue =
+  | { kind: "name"; label: string; mention_id: string; provenance_id?: string }
+  | { kind: "legacy_id"; legacy_id: string };
+
+export interface EntityAlias {
+  id: string;
+  basis_entity_id: string;
+  source: GraphSource;
+  value: EntityAliasValue;
+  retired: boolean;
+}
+
+export interface EntityMember {
+  id: string;
+  type: string;
+  identity_kind: string;
+  label?: string;
+  normalized?: string;
+  retired: boolean;
+}
+
+export interface EntityShow {
+  entity: EntitySummary;
+  requested_id?: string;
+  evidence: GraphEvidence[];
+  aliases: EntityAlias[];
+  members: EntityMember[];
+  next_cursor?: string;
+  projection: ProjectionStatus;
+}
+
+export interface RelationEndpoint {
+  id: string;
+  type: string;
+  label: string;
+}
+
+export interface RelationSummary {
+  id: string;
+  type: string;
+  from: RelationEndpoint;
+  to: RelationEndpoint;
+  state: GraphState;
+  sources: GraphSource[];
+  confidence: number;
+  evidence_count: number;
+  retired: boolean;
+}
+
+export interface RelationList {
+  items: RelationSummary[];
+  next_cursor?: string;
+  projection: ProjectionStatus;
+}
+
+export interface RelationShow {
+  relation: RelationSummary;
+  attributes: { name: string; value: string }[];
+  evidence: GraphEvidence[];
+  next_cursor?: string;
+  projection: ProjectionStatus;
 }

@@ -548,6 +548,13 @@
       "additionalProperties": false,
       "description": "实体与关系共用的证据定位，不包含提及原文或证据窗口。",
       "properties": {
+        "base_relation_id": {
+          "description": "关系详情中本证据所属的基础边；实体证据不带此字段。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "block_id": {
           "description": "原有主区间所在的块；没有可验证的位置时省略。",
           "type": [

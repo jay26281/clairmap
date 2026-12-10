@@ -11,13 +11,20 @@
 
   import { app, available, call, navigate, pushNotice, setMask, type SettingsSection } from "../lib/state.svelte";
 
-  const SECTIONS: { id: SettingsSection; title: MessageKey; prefix?: string; requires: Parameters<typeof available>[0] }[] = [
-    { id: "display", title: "settings.display", prefix: "display.", requires: "config.get" },
-    { id: "import", title: "settings.import", prefix: "import.", requires: "config.list" },
-    { id: "sandbox", title: "settings.sandbox", prefix: "sandbox.", requires: "config.list" },
-    { id: "rules", title: "settings.rules", requires: "rule.list" },
-    { id: "keys", title: "settings.keys", requires: "key.path" },
-    { id: "about", title: "settings.about", requires: "version" },
+  type Group = "settings.group.general" | "settings.group.analysis" | "settings.group.other";
+  const SECTIONS: {
+    id: SettingsSection;
+    title: MessageKey;
+    group: Group;
+    prefix?: string;
+    requires: Parameters<typeof available>[0];
+  }[] = [
+    { id: "display", title: "settings.display", group: "settings.group.general", prefix: "display.", requires: "config.get" },
+    { id: "import", title: "settings.import", group: "settings.group.general", prefix: "import.", requires: "config.list" },
+    { id: "sandbox", title: "settings.sandbox", group: "settings.group.general", prefix: "sandbox.", requires: "config.list" },
+    { id: "keys", title: "settings.keys", group: "settings.group.general", requires: "key.path" },
+    { id: "rules", title: "settings.rules", group: "settings.group.analysis", requires: "rule.list" },
+    { id: "about", title: "settings.about", group: "settings.group.other", requires: "version" },
   ];
 
   const sections = $derived(SECTIONS.filter((section) => available(section.requires)));
@@ -102,10 +109,10 @@
 </script>
 
 <div class="settings">
-  <nav class="settings-nav">
-    <h1>{t("nav.settings")}</h1>
-    {#each sections as entry (entry.id)}
-      <button type="button" class="nav-item" class:active={section === entry.id} onclick={() => navigate({ page: "settings", section: entry.id })}>
+  <nav class="subnav" aria-label={t("nav.settings")}>
+    {#each sections as entry, index (entry.id)}
+      {#if sections[index - 1]?.group !== entry.group}<div class="grp">{t(entry.group)}</div>{/if}
+      <button type="button" class:on={section === entry.id} onclick={() => navigate({ page: "settings", section: entry.id })}>
         {t(entry.title)}
       </button>
     {/each}
@@ -113,21 +120,33 @@
   <div class="panel-page">
     <ErrorBox {error} />
     {#if section === "display"}
-      <section class="card">
-        <h2>{t("settings.mask")}</h2>
-        <div class="muted">{t("settings.mask.hint")}</div>
-        <!-- 遮挡不再扩展（ADR-0046）：照实列出它覆盖的命令行命令。 -->
-        <ul class="muted mask-scope">
-          <li>{t("settings.mask.scope.reveal")}</li>
-          <li>{t("settings.mask.scope.only")}</li>
-        </ul>
-        <div class="box">{t("settings.mask.scope.gui")}</div>
-        <label class="inline">
-          <input type="checkbox" checked={app.mask === true} disabled={app.mask === null || maskBusy} onchange={toggleMask} />
-          <span>{maskBusy ? t("settings.mask.saving") : app.mask ? t("config.on") : t("config.off")}</span>
+      <h2 class="section-h">{t("settings.display")}</h2>
+      <div class="form-grid">
+        <span class="form-label">{t("settings.mask")}</span>
+        <label class="switch-row">
+          <input
+            type="checkbox"
+            class="switch"
+            role="switch"
+            checked={app.mask === true}
+            disabled={app.mask === null || maskBusy}
+            onchange={toggleMask}
+          />
+          <span class="muted">{maskBusy ? t("settings.mask.saving") : app.mask ? t("config.on") : t("config.off")}</span>
         </label>
-        <ErrorBox error={maskError} />
-      </section>
+        <div class="form-help">
+          {t("settings.mask.hint")}
+          <!-- 遮挡不再扩展（ADR-0046）：照实列出它覆盖的命令行命令；界面不做“显示明文”之类的入口。 -->
+          <ul class="mask-scope">
+            <li>{t("settings.mask.scope.reveal")}</li>
+            <li>{t("settings.mask.scope.only")}</li>
+          </ul>
+          <div>{t("settings.mask.scope.gui")}</div>
+        </div>
+        <span class="form-label">{t("settings.theme")}</span>
+        <span class="muted">{t("settings.theme.system")}</span>
+      </div>
+      <ErrorBox error={maskError} />
     {/if}
 
     {#if section === "sandbox" && !doctor && doctorBusy}

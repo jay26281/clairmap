@@ -569,7 +569,8 @@ fn grf_001_high_fanout_publication_and_evidence_timing() {
         json!({"entity":service,"limit":1000}),
     );
     let neighbors_ms = start.elapsed().as_millis();
-    assert_eq!(relations["items"].as_array().unwrap().len(), DOCUMENTS);
+    assert_eq!(relations["items"].as_array().unwrap().len(), 1);
+    assert_eq!(relations["items"][0]["base_edge_count"], DOCUMENTS);
     eprintln!(
         "高扇出：文档={DOCUMENTS} 发布毫秒={publication_ms} 规则装配毫秒={rules_ms} 证据毫秒={evidence_ms} 邻接毫秒={neighbors_ms}"
     );
@@ -916,6 +917,186 @@ fn ers_005_manual_split_preserves_exact_evidence_on_both_sides() {
     assert_eq!(merged["canonical_entity_ids"], json!([minimum]));
     let history = ok(&engine, "entity.show", json!({"id":new}));
     assert_eq!(history["evidence"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn grf_001_aggregate_relation_has_one_list_item_and_pages_base_evidence() {
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    let a = document(&p, &engine, "甲节点 198.51.100.42 端口 8443/tcp");
+    let b = document(&p, &engine, "乙节点 198.51.100.42 端口 8443/tcp");
+    document(&p, &engine, "另一个节点 198.51.100.77 端口 443/tcp");
+    ok(&engine, "extract.run", json!({}));
+    let scoped = |doc: &str| ok(&engine, "relation.list", json!({"doc":doc}));
+    let one = scoped(&a);
+    let two = scoped(&b);
+    let id_a = one["items"][0]["id"].as_str().unwrap();
+    let id_b = two["items"][0]["id"].as_str().unwrap();
+    assert_ne!(id_a, id_b);
+    assert_eq!(one["items"][0]["base_edge_count"], 1);
+    // 给两条基础边不同分数，验证合并用最大值而非相加。
+    write_tx(&p.session, |tx| {
+        tx.execute("UPDATE grf_relation SET confidence=CASE WHEN id=?1 THEN 0.4 ELSE 0.7 END WHERE id IN (?1,?2)", &[id_a.into(), id_b.into()])
+    });
+    let mut groups = Vec::new();
+    let mut cursor = Value::Null;
+    loop {
+        let list = ok(&engine, "relation.list", json!({"limit":1,"cursor":cursor}));
+        groups.extend(list["items"].as_array().unwrap().iter().cloned());
+        cursor = list["next_cursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    assert_eq!(groups.len(), 2);
+    let summary = groups
+        .iter()
+        .find(|row| row["base_edge_count"] == 2)
+        .unwrap();
+    assert_eq!(summary["id"], id_a.min(id_b));
+    assert!((summary["confidence"].as_f64().unwrap() - 0.7).abs() < 1e-6);
+    let mut owners = std::collections::BTreeSet::new();
+    let mut cursor = Value::Null;
+    let mut count = 0;
+    loop {
+        let detail = ok(
+            &engine,
+            "relation.show",
+            json!({"id":summary["id"],"limit":1,"cursor":cursor}),
+        );
+        for e in detail["evidence"].as_array().unwrap() {
+            owners.insert(e["base_relation_id"].as_str().unwrap().to_owned());
+            assert!(!e["retired"].as_bool().unwrap());
+            count += 1;
+        }
+        cursor = detail["next_cursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    assert_eq!(
+        owners,
+        [id_a.to_owned(), id_b.to_owned()].into_iter().collect()
+    );
+    assert_eq!(count, 4);
+    let alternate = id_b.max(id_a);
+    let detail = ok(&engine, "relation.show", json!({"id":alternate,"limit":1}));
+    assert_eq!(detail["relation"]["id"], alternate);
+    assert_eq!(detail["relation"]["base_edge_count"], 2);
+    assert_eq!(
+        ok(
+            &engine,
+            "relation.show",
+            json!({"id":detail["relation"]["id"],"cursor":detail["next_cursor"]})
+        )["evidence"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn grf_001_aggregate_identity_and_symmetric_orientation_are_distinct() {
+    let f = fixture();
+    let engine = f.p.env.engine();
+    let ids: Vec<_> = (3..=7).map(|n| format!("rel_{n:032x}")).collect();
+    write_tx(&f.p.session, |tx| {
+        for (id, ty, reverse, identity) in [
+            (
+                &ids[0],
+                "maps_to",
+                false,
+                r#"[{"name":"kind","value":"dnat"},{"name":"ports","value":"443"}]"#,
+            ),
+            (
+                &ids[1],
+                "maps_to",
+                false,
+                r#"[{"name":"ports","value":"443"},{"name":"kind","value":"dnat"}]"#,
+            ),
+            (
+                &ids[2],
+                "maps_to",
+                false,
+                r#"[{"name":"kind","value":"dnat"},{"name":"ports","value":"8443"}]"#,
+            ),
+            (&ids[3], "co_occurs", false, "[]"),
+            (&ids[4], "co_occurs", true, "[]"),
+        ] {
+            let (from, to) = if reverse {
+                (&f.service, &f.ip)
+            } else {
+                (&f.ip, &f.service)
+            };
+            tx.execute("INSERT INTO grf_relation(id,relation_type,from_basis_id,to_basis_id,from_entity_id,to_entity_id,identity_attributes_json,state,confidence,sources_json,created_by,created_hlc) \
+                SELECT ?1,?2,?3,?4,?3,?4,?5,state,confidence,sources_json,created_by,created_hlc FROM grf_relation WHERE id=?6",
+                &[id.into(),ty.into(),from.into(),to.into(),identity.into(),EDGE.into()])?;
+            tx.execute("INSERT INTO grf_relation_evidence(relation_id,mention_id,role,document_id,evidence_generation,payload_revision,payload_revision_by,source,observed_ms,created_by,created_hlc) \
+                SELECT ?1,mention_id,role,document_id,evidence_generation,payload_revision,payload_revision_by,source,observed_ms,created_by,created_hlc FROM grf_relation_evidence WHERE relation_id=?2", &[id.into(),EDGE.into()])?;
+        }
+        Ok::<_, SqlError>(())
+    });
+    let directed = ok(&engine, "relation.list", json!({"type":"maps_to"}));
+    assert_eq!(directed["items"].as_array().unwrap().len(), 2);
+    assert_eq!(directed["items"][0]["base_edge_count"], 2);
+    assert_eq!(directed["items"][1]["base_edge_count"], 1);
+    let symmetric = ok(&engine, "relation.list", json!({"type":"co_occurs"}));
+    assert_eq!(symmetric["items"].as_array().unwrap().len(), 1);
+    let row = &symmetric["items"][0];
+    assert_eq!(row["base_edge_count"], 2);
+    assert_eq!(row["from"]["id"], f.ip.min(f.service));
+}
+
+#[test]
+fn grf_001_confirmation_remains_historical_but_deleted_evidence_is_hidden() {
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    let doc = document(&p, &engine, "节点 198.51.100.42 端口 8443/tcp");
+    ok(&engine, "extract.run", json!({}));
+    let listed = ok(&engine, "entity.list", json!({"type":"ip"}));
+    let id = listed["items"][0]["id"].as_str().expect("生产 IP 实体");
+    let decision = ok(&engine, "entity.confirm", json!({"id":id}));
+    let operation = decision["operation_id"].as_str().unwrap();
+    let db = &p.session.db;
+    let signed_bytes = || {
+        db.read(|v| super::super::resolve::signed_decision_for_test(v, operation))
+            .unwrap()
+    };
+    let original = signed_bytes();
+    assert!(!original.is_empty());
+    write_tx(&p.session, |tx| {
+        super::invalidate_historical_document(tx, &doc)
+    });
+    let history = || {
+        let detail = ok(&engine, "entity.show", json!({"id":id}));
+        assert_eq!(detail["entity"]["state"], "confirmed");
+        assert_eq!(detail["entity"]["retired"], true);
+        assert_eq!(detail["evidence"][0]["retired"], true);
+        assert_eq!(detail["evidence"][0]["unavailable"], true);
+        assert!(detail["evidence"][0].get("block_id").is_none());
+        assert_eq!(
+            ok(&engine, "entity.list", json!({"type":"ip"}))["items"],
+            json!([])
+        );
+        assert_eq!(ok(&engine, "relation.list", json!({}))["items"], json!([]));
+    };
+    history();
+    ok(&engine, "extract.run", json!({}));
+    history();
+    assert!(signed_bytes() == original);
+    // 测试夹具写资料墓碑；生产 10b 在拥有方的同一事务登记两步。
+    ingest::search_tombstone_fixture(db, OpSpec::new(AuditAction::Import, Via::Cli), &doc).unwrap();
+    write_tx(&p.session, |tx| {
+        super::invalidate_removed_document(tx, &doc)
+    });
+    ok(&engine, "extract.run", json!({}));
+    assert!(
+        engine
+            .run_command("entity.show", json!({"id":id}))
+            .is_err_and(|e| e.code == clairmap_contracts::cli::ErrorCode::NotFound)
+    );
+    assert!(signed_bytes() == original);
 }
 
 #[test]

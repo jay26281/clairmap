@@ -9,6 +9,7 @@
   import { onDestroy, tick, untrack } from "svelte";
   import type { ContentBlock, DocDetail } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
+  import Icon from "../lib/components/Icon.svelte";
   import ReadingBlock from "../lib/components/ReadingBlock.svelte";
   import ReadingTable from "../lib/components/ReadingTable.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
@@ -31,7 +32,7 @@
   } from "../lib/reading";
   import { displayValue, nthIndex, occurrencesBefore, spanIndices } from "../lib/mention-marks";
   import { inFocus, mentions, setFocus } from "../lib/mentions.svelte";
-  import { call, currentRules, navigate, setInspectorOpen, withProject, type DocTarget } from "../lib/state.svelte";
+  import { app, call, currentRules, navigate, setInspectorOpen, withProject, type DocTarget } from "../lib/state.svelte";
 
   // 资料页的详情区（gui.md 第 6.4、6.5 节）：`onClose` 给了时（窄窗口里详情盖住列表）显示“返回列表”。
   // `at` 给了时（从检索结果打开，G3）：读到那一块后打开查找条、填上检索词，跳到那一块里的匹配。
@@ -145,6 +146,9 @@
   const HL_ALL = "cm-mention";
   const HL_FOCUS = "cm-mention-focus";
   const HL_CURRENT = "cm-mention-current";
+  /** 从实体、关系的证据打开时钉住的区间（G4），与提及叠加层的“当前一处”同样上色。 */
+  let pinned = $state.raw<{ block_id: string; span: { start: number; end: number } }[]>([]);
+  let pinnedRanges: Range[] = [];
   let painted: { id: string; range: Range }[] = [];
   const blockById = $derived(new Map(blocks.map((block, index) => [block.id, { block, index }])));
   const overlayOn = $derived(mentions.overlay && mentions.doc === id && mentions.rows.length > 0);
@@ -239,6 +243,24 @@
         }
       }
     }
+    const pins: Range[] = [];
+    if (root) {
+      for (const piece of pinned) {
+        const block = blockById.get(piece.block_id)?.block;
+        const host = root.querySelector(`[data-block="${CSS.escape(piece.block_id)}"]`);
+        const indices = block ? spanIndices(block.text, piece.span) : null;
+        if (!block || !host || !indices) {
+          continue;
+        }
+        const needle = block.text.slice(indices[0], indices[1]);
+        const range = rangeIn(host, needle, occurrencesBefore(block.text, needle, indices[0]));
+        if (range) {
+          pins.push(range);
+        }
+      }
+    }
+    pinnedRanges = pins;
+    currentRanges.push(...pins);
     CSS.highlights.set(HL_ALL, new Highlight(...all));
     CSS.highlights.set(HL_FOCUS, new Highlight(...inFocusRanges));
     CSS.highlights.set(HL_CURRENT, new Highlight(...currentRanges));
@@ -247,7 +269,7 @@
 
   // 内容、视图、工作表、查找与提及任何一样变了都重画（等页面更新完再画）。
   $effect(() => {
-    void [shown, view, sheet, find, blocks, mentions.located, mentions.rows, mentions.focus, mentions.step, overlayOn, focusTarget];
+    void [shown, view, sheet, find, blocks, pinned, mentions.located, mentions.rows, mentions.focus, mentions.step, overlayOn, focusTarget];
     void tick().then(paint);
   });
 
@@ -545,6 +567,17 @@
     if (key === landed) {
       return;
     }
+    const wantedBlock = target.evidence?.pieces[0]?.block_id;
+    if (wantedBlock !== undefined && !blockById.has(wantedBlock) && count < total) {
+      // 证据只给块 ID：读到它为止（超过一次读取的上限也读下去）。
+      if (!busy) {
+        untrack(() => {
+          cap = Math.max(cap, total);
+          void loadRest();
+        });
+      }
+      return;
+    }
     const seq = target.seq;
     if (seq !== undefined && count <= seq && count < total) {
       // 目标在后面：等后台读到它；超过一次读取的上限就把上限挪过去。
@@ -564,6 +597,10 @@
   });
 
   async function land(target: DocTarget): Promise<void> {
+    if (target.evidence) {
+      await landEvidence(target.evidence);
+      return;
+    }
     const block = target.seq !== undefined && target.generation === generation ? blocks[target.seq] : undefined;
     if (target.query !== "") {
       findOpen = true;
@@ -583,56 +620,101 @@
     }
   }
 
+  async function landEvidence(evidence: NonNullable<DocTarget["evidence"]>): Promise<void> {
+    const first = evidence.pieces[0];
+    const entry = first ? blockById.get(first.block_id) : undefined;
+    // 换了解析代或块不在了：不拿当前块冒充旧证据（ontology.md 第 5 节）。
+    if (evidence.generation !== generation || !entry) {
+      pinned = [];
+      evidenceGone = true;
+      return;
+    }
+    evidenceGone = false;
+    const sheetOf = entry.block.locator.sheet ?? null;
+    if (view === "reading" && sheetOf !== null && sheetOf !== sheet) {
+      activeSheet = sheetOf;
+    }
+    pinned = evidence.pieces.filter((piece) => blockById.has(piece.block_id));
+    await tick();
+    paint();
+    const element = pinnedRanges[0]?.startContainer.parentElement;
+    element?.closest("td, th")?.classList.add("expanded");
+    const folded = element?.closest("details");
+    if (folded instanceof HTMLDetailsElement) {
+      folded.open = true;
+    }
+    (element ?? root?.querySelector(`[data-block="${CSS.escape(entry.block.id)}"]`))?.scrollIntoView({ block: "center" });
+  }
+
+  let evidenceGone = $state(false);
+
   void loadFirst();
 </script>
 
 <svelte:window onkeydown={onWindowKey} />
 
-<div class="doc-toolbar">
-  {#if onClose}<button type="button" onclick={onClose}>{t("doc.back")}</button>{/if}
-  {#if detail?.content}
-    <div class="seg" role="group" title={t("doc.view.title")}>
-      <button type="button" class:active={view === "reading"} onclick={() => setView("reading")}>
-        {t("doc.view.reading")}
-      </button>
-      <button type="button" class:active={view === "structure"} onclick={() => setView("structure")}>
-        {t("doc.view.structure")}
-      </button>
-    </div>
-    {#if view === "reading" && toc.length >= 2}
-      <button
-        type="button"
-        class:active={showOutline}
-        title={t("doc.outline.title")}
-        onclick={() => (showOutline = !showOutline)}
-      >
-        {t("doc.outline")}
-      </button>
-    {/if}
-    <button type="button" title={t("doc.find.title")} onclick={openFind}>{t("doc.find")}</button>
-    {#if mentions.doc === id && mentions.rows.length > 0}
-      <button
-        type="button"
-        class:active={mentions.overlay}
-        disabled={!highlightSupported}
-        title={highlightSupported ? t("doc.overlay.title") : t("doc.overlay.unsupported")}
-        onclick={() => (mentions.overlay = !mentions.overlay)}
-      >
-        {t("doc.overlay", { count: mentions.rows.length })}
-      </button>
-    {/if}
+<!-- 详情头（原型的 .dhead，44 px）：文件名与一排图标按钮；滚动时停在顶上 -->
+<div class="dhead">
+  {#if onClose}
+    <button type="button" class="icon-button" title={t("doc.back")} onclick={onClose}><Icon name="back" /></button>
+  {/if}
+  {#if detail}
+    <Icon name={detail.document.first_method === "note" ? "note" : "file"} />
+    <span class="dhead-title ell"><SafeText value={detail.document.first_file_name ?? detail.document.document_id} /></span>
+    {#if status !== "parsed" && status !== "done"}<span class={`tag state-${status}`}>{statusText}</span>{/if}
   {/if}
   <span class="spacer"></span>
   {#if loadingMore}
-    <span class="muted">{t("doc.loading.more", { loaded: blocks.length, total })}</span>
+    <span class="muted small">{t("doc.loading.more", { loaded: blocks.length, total })}</span>
   {/if}
+  {#if detail?.content}
+    <button type="button" class="icon-button" class:on={findOpen} title={t("doc.find.title")} onclick={() => (findOpen ? closeFind() : openFind())}>
+      <Icon name="find" />
+    </button>
+    {#if view === "reading" && toc.length >= 2}
+      <button type="button" class="icon-button" class:on={showOutline} title={t("doc.outline.title")} onclick={() => (showOutline = !showOutline)}>
+        <Icon name="toc" />
+      </button>
+    {/if}
+    <button
+      type="button"
+      class="icon-button"
+      class:on={view === "structure"}
+      title={view === "structure" ? t("doc.view.reading") : t("doc.view.structure")}
+      onclick={() => setView(view === "structure" ? "reading" : "structure")}
+    >
+      <Icon name="structure" />
+    </button>
+  {/if}
+  <button type="button" class="icon-button" class:on={app.inspectorOpen} title={t("action.inspector")} onclick={() => setInspectorOpen(!app.inspectorOpen)}>
+    <Icon name="inspector" />
+  </button>
 </div>
+{#if detail?.content && mentions.doc === id && mentions.rows.length > 0}
+  <div class="layers">
+    <span>{t("doc.layers")}</span>
+    <button
+      type="button"
+      class="chip"
+      class:on={mentions.overlay}
+      disabled={!highlightSupported}
+      title={highlightSupported ? t("doc.overlay.title") : t("doc.overlay.unsupported")}
+      onclick={() => (mentions.overlay = !mentions.overlay)}
+    >
+      {t("doc.layers.mentions")}
+    </button>
+    <span class="spacer"></span>
+    <span class="muted">{t("doc.layers.count", { count: mentions.rows.length })}</span>
+  </div>
+{/if}
 <ErrorBox {error} />
+{#if evidenceGone}
+  <div class="box warn">{t("doc.evidence.gone")}</div>
+{/if}
 
 {#if detail}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="doc-page" bind:this={root} onclick={onContentClick}>
-  <h1 class="doc-title"><SafeText value={detail.document.first_file_name ?? detail.document.document_id} /></h1>
   <div class="doc-meta">
     <span>{bytesText(detail.document.size)}</span>
     <span class="muted">·</span>
@@ -738,7 +820,7 @@
         <span class="find-count">{find === "" ? "" : findText()}</span>
         <button type="button" disabled={hits.length === 0} onclick={() => step(-1)}>{t("doc.find.prev")}</button>
         <button type="button" disabled={hits.length === 0} onclick={() => step(1)}>{t("doc.find.next")}</button>
-        <button type="button" onclick={closeFind}>{t("doc.find.close")}</button>
+        <button type="button" class="icon-button" title={t("doc.find.close")} onclick={closeFind}><Icon name="close" /></button>
         {#if loadingMore}<span class="muted">{t("doc.find.partial")}</span>{/if}
       </div>
     {/if}
@@ -791,6 +873,7 @@
               {/if}
               <article
                 class="r-paper"
+                data-label={t("doc.paper")}
                 class:r-page={key.page !== null}
                 class:r-slide={key.slide !== null}
                 class:r-sheet={key.sheet !== null}

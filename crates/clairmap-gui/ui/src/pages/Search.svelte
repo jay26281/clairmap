@@ -108,10 +108,25 @@
     }
   }
 
-  async function runSearch(): Promise<void> {
+  /** 重新取索引状态（每次检索、页面重新获得焦点时）：命令行里补完索引后，横幅与上次补建的提示跟着更新。 */
+  async function refreshIndex(): Promise<void> {
+    if (indexBusy) {
+      return;
+    }
+    const before = index;
+    await loadIndex();
+    if (before && index && (before.pending !== index.pending || before.failed !== index.failed || before.state !== index.state)) {
+      indexNote = "";
+    }
+  }
+
+  async function runSearch(fresh = true): Promise<void> {
     const query = input.trim();
     if (query === "") {
       return;
+    }
+    if (fresh) {
+      void refreshIndex();
     }
     loading = true;
     const cross = crossAvailable && allProjects;
@@ -147,8 +162,8 @@
     await Promise.all(Array.from({ length: 6 }, worker));
   }
 
-  function submit(event: SubmitEvent): void {
-    event.preventDefault();
+  function submit(event?: SubmitEvent): void {
+    event?.preventDefault();
     const query = input.trim();
     if (query === "") {
       return;
@@ -157,6 +172,22 @@
     // 检索词写进路由（不进历史）：从阅读器后退回来时还在。
     replaceRoute({ page: "search", query, ...(allProjects && crossAvailable ? { allProjects: true } : {}) });
     void runSearch();
+  }
+
+  /** 没有单独的“检索”按钮（原型）：回车就查；输入法组字时的回车不算。 */
+  function onInputKey(event: KeyboardEvent): void {
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      submit();
+    }
+  }
+
+  /** “跨项目”是开关按钮（原型）：切换后已有检索词时立刻重查。 */
+  function toggleCross(): void {
+    allProjects = !allProjects;
+    if (input.trim() !== "") {
+      submit();
+    }
   }
 
   function showMore(): void {
@@ -183,7 +214,7 @@
     }
     await loadIndex();
     if (searched !== "") {
-      await runSearch();
+      await runSearch(false);
     }
   }
 
@@ -250,32 +281,42 @@
   $effect(() => {
     inputEl?.focus();
   });
+
+  function onVisibility(): void {
+    if (document.visibilityState === "visible") {
+      void refreshIndex();
+    }
+  }
 </script>
 
+<svelte:window onfocus={() => void refreshIndex()} />
+<svelte:document onvisibilitychange={onVisibility} />
+
 <div class="panel-page search-page">
-  <h1>{t("search.title")}</h1>
   <form class="search-form" onsubmit={submit}>
-    <input
-      bind:this={inputEl}
-      type="search"
-      class="wide-input search-input"
-      bind:value={input}
-      maxlength={256}
-      placeholder={t("search.placeholder")}
-      aria-label={t("search.title")}
-    />
-    <button type="submit" class="primary" disabled={loading || input.trim() === ""}><Icon name="search" size={16} /> {t("search.run")}</button>
-  </form>
-  <div class="muted">{t("search.syntax")}</div>
-  {#if crossAvailable}
-    <label class="inline">
-      <input type="checkbox" bind:checked={allProjects} />
-      <span>{t("search.all.projects")}</span>
+    <label class="search-field">
+      <Icon name="search" />
+      <input
+        bind:this={inputEl}
+        type="search"
+        class="search-input"
+        bind:value={input}
+        maxlength={256}
+        placeholder={t("search.placeholder")}
+        aria-label={t("search.title")}
+        onkeydown={onInputKey}
+      />
     </label>
-  {/if}
+    {#if crossAvailable}
+      <button type="button" class:on={allProjects} aria-pressed={allProjects} title={t("search.all.projects")} onclick={toggleCross}>
+        {t("search.cross")}
+      </button>
+    {/if}
+  </form>
+  <div class="search-hint">{t("search.syntax")}</div>
 
   {#if indexAttention && index}
-    <div class="box warn search-index">
+    <div class="banner-box search-index">
       <div>
         {#if index.state !== "ready" || index.pending > 0}{label("search.index.state", index.state)}{/if}{#if index.pending > 0}{t("search.index.pending", { count: index.pending })}{/if}{#if index.failed > 0}{t("search.index.failed", { count: index.failed })}{/if}
       </div>
@@ -331,10 +372,11 @@
       <section class="card search-group">
         <div class="card-head">
           <h2 class="search-doc">
-            <Icon name="docs" size={16} />
+            <Icon name="file" />
             <SafeText value={names[group.key] ?? t("app.loading")} />
           </h2>
           {#if result.scope !== "project"}<span class="tag"><SafeText value={projectName(group.project)} /></span>{/if}
+          <span class="muted">{t("search.group.hits", { count: group.hits.length })}</span>
         </div>
         {#each group.hits as hit, position (position)}
           {@const parts = excerptParts(hit)}

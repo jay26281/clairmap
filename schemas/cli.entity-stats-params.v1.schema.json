@@ -1,0 +1,36 @@
+{
+  "$id": "urn:clairmap:schema:cli.entity-stats-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`entity stats` 的参数。",
+  "properties": {
+    "cursor": {
+      "default": null,
+      "description": "上一页的认证游标；缺省从头开始。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "limit": {
+      "default": null,
+      "description": "本页最多计入的实体数，缺省 50，超过 1000 按 1000；受扫描与工作预算限制。",
+      "format": "uint32",
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "EntityStatsParams",
+  "type": "object"
+}
