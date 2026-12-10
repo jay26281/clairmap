@@ -113,12 +113,42 @@ pub(crate) struct StateRow {
     pub(crate) classified: bool,
 }
 
-/// 文档的抽取状态；没有抽取过时为 `None`。
+/// 两个记录共用一行；若只剩分类，空任务 ID 标记没有规则抽取证明。
+pub(in super::super) fn retire_doc_state(
+    tx: &mut Tx<'_>,
+    document: &str,
+    rules: bool,
+    classify: bool,
+) -> Result<(), SqlError> {
+    if classify {
+        tx.execute(
+            "UPDATE ext_doc_state SET yara_digest=NULL, classify_generation=NULL, \
+             classified_hlc=NULL, classify_skipped=NULL WHERE document_id=?1",
+            &[document.into()],
+        )?;
+    }
+    if rules {
+        tx.execute(
+            "UPDATE ext_doc_state SET task_id='', mentions=0, suppressed=0, dropped=0, truncated=0 \
+             WHERE document_id=?1",
+            &[document.into()],
+        )?;
+    }
+    if rules || classify {
+        tx.execute(
+            "DELETE FROM ext_doc_state WHERE document_id=?1 AND task_id='' AND classify_generation IS NULL",
+            &[document.into()],
+        )?;
+    }
+    Ok(())
+}
+
+/// 文档的抽取状态；没有抽取过或已退役时为 `None`。
 pub(crate) fn state_of(view: &Query<'_>, document_id: &str) -> Result<Option<StateRow>, SqlError> {
     view.query_opt(
         "SELECT ruleset_fp, mentions, suppressed, truncated, classified_hlc IS NOT NULL, \
                 parse_generation, dropped, task_id, extract_generation, extracted_hlc \
-         FROM ext_doc_state WHERE document_id = ?1",
+         FROM ext_doc_state WHERE document_id = ?1 AND task_id <> ''",
         &[Param::from(document_id)],
         |row| {
             Ok(StateRow {
@@ -203,14 +233,17 @@ pub(crate) fn classification_of(
 
 /// 至少抽取过一次的文档数（`extract status`）。
 pub(crate) fn count_doc_states(view: &Query<'_>) -> Result<u64, SqlError> {
-    view.query_i64("SELECT count(*) FROM ext_doc_state", &[])
-        .map(|count| u64::try_from(count).unwrap_or(0))
+    view.query_i64(
+        "SELECT count(*) FROM ext_doc_state WHERE task_id <> ''",
+        &[],
+    )
+    .map(|count| u64::try_from(count).unwrap_or(0))
 }
 
 /// 上次抽取所用规则集指纹与 `current_fp` 不同的文档数（`extract status` 的“有文档按旧规则集抽取”）。
 pub(crate) fn count_stale_states(view: &Query<'_>, current_fp: &str) -> Result<u64, SqlError> {
     view.query_i64(
-        "SELECT count(*) FROM ext_doc_state WHERE ruleset_fp <> ?1",
+        "SELECT count(*) FROM ext_doc_state WHERE task_id <> '' AND ruleset_fp <> ?1",
         &[Param::from(current_fp)],
     )
     .map(|count| u64::try_from(count).unwrap_or(0))
@@ -224,7 +257,7 @@ pub(crate) fn stale_documents(
     limit: u32,
 ) -> Result<Vec<String>, SqlError> {
     view.query_all(
-        "SELECT document_id FROM ext_doc_state WHERE ruleset_fp <> ?1 \
+        "SELECT document_id FROM ext_doc_state WHERE task_id <> '' AND ruleset_fp <> ?1 \
            AND (?2 IS NULL OR document_id > ?2) ORDER BY document_id LIMIT ?3",
         &[
             Param::from(current_fp),

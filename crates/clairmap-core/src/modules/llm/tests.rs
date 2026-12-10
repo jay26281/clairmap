@@ -2379,3 +2379,199 @@ fn ext_005_llm_004_relaxed_judgement_publishes_only_true_from_current_snapshot()
     assert_eq!(history.items.len(), 1);
     assert!(history.items[0].retired);
 }
+
+#[test]
+fn llm_004_llm_009_document_retirement_cancels_late_reply_and_other_queued_tasks() {
+    use crate::modules::extract;
+
+    let (_env, engine) = env_and_engine();
+    let document = note_with_text(&engine, "迟到模型的测试：张三负责。");
+    let rt = engine.runtime().expect("运行时");
+    let session = project::open_session_for_write(&rt.project_env(), &rt.default_project_id)
+        .expect("项目会话");
+    let db = &session.db;
+    let server = FakeServer::start({
+        let (rt, doc) = (rt.clone(), document.clone());
+        move |_, _| {
+            // 服务端在回包之前完成墓碑与取消；不靠 sleep 侥幸构造竞态。
+            let db = project::open_project_db(&rt.project_env(), &rt.default_project_id).unwrap();
+            let audit = || OpSpec::new(AuditAction::LlmQueueChange, Via::Cli);
+            let cancelled = db
+                .write(audit(), |tx| {
+                    tx.execute(
+                        // xtask-allow(R1): 仅测试模拟 10b 的权威墓碑与同事务围栏。
+                        "UPDATE ing_document SET deleted=1 WHERE document_id=?1",
+                        &[doc.as_str().into()],
+                    )?;
+                    super::cancel_document(tx, &doc)
+                })
+                .expect("同事务退役与取消");
+            assert_eq!(cancelled, 2);
+            openai_stream(r#"{"entities":[{"type":"person","text":"张三"}]}"#)
+        }
+    });
+    add_config(&engine, "retire", &server.base_url(), json!({"tier":"1A"}));
+    let aligned: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document":document,"task":"note_extract,classify","enqueue_only":true}),
+    );
+    assert_eq!(aligned.enqueued, 2);
+    let models = super::run::Models::load(&rt.global).expect("模型配置");
+    let first = db
+        .read(|view| -> Result<_, crate::infra::db::SqlError> {
+            Ok(super::store::project::next_queued(view)?
+                .into_iter()
+                .next()
+                .map(|job| job.job_id))
+        })
+        .unwrap();
+    let report = super::run::consume(&session, &models, None, &|_| {}).unwrap();
+    assert_eq!(server.seen().len(), 1);
+    assert_eq!(report.results.len(), 1);
+    let result = &report.results[0];
+    assert_eq!(Some(&result.job.job_id), first.as_ref());
+    assert_eq!(result.job.state, "cancelled");
+    assert!(result.candidates.is_empty());
+    db.read(|view| -> Result<_, crate::infra::db::SqlError> {
+        assert!(extract::graph_mentions(view, &document, 10)?.is_empty());
+        assert!(super::candidates_of_document(view, &document)?.is_empty());
+        assert!(super::store::project::candidates_of_job(view, &result.job.job_id)?.is_empty());
+        assert!(super::store::project::open_jobs(view)?.is_empty());
+        let records = super::store::project::calls_of(view, &result.job.job_id)?;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].0, "cancelled");
+        assert_eq!(
+            view.query_i64(
+                "SELECT count(*) FROM llm_call WHERE run_id=?1 AND output IS NOT NULL",
+                &[result.job.job_id.as_str().into()]
+            )?,
+            0
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn llm_004_llm_009_reparsed_input_is_fenced_before_launch_and_at_terminal_publish() {
+    use crate::modules::{extract, parse};
+
+    let (_env, engine) = env_and_engine();
+    let doc = note_with_text(&engine, "旋转解析代的测试：张三负责。");
+    let rt = engine.runtime().expect("运行时");
+    let session = project::open_session_for_write(&rt.project_env(), &rt.default_project_id)
+        .expect("项目会话");
+    let server = FakeServer::start(|_, _| {
+        openai_stream(r#"{"entities":[{"type":"person","text":"张三"}]}"#)
+    });
+    add_config(&engine, "stale", &server.base_url(), json!({"tier":"1A"}));
+    let enqueue: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document":doc,"task":"note_extract","enqueue_only":true}),
+    );
+    assert_eq!(enqueue.enqueued, 1);
+    let reparse = || {
+        session
+            .db
+            .write(OpSpec::new(AuditAction::LlmQueueChange, Via::Cli), |tx| {
+                parse::seed_current_text(
+                    tx,
+                    &doc,
+                    &[("paragraph", None, "同字节不能代替解析代：张三负责。", None)],
+                )
+            })
+            .expect("更新解析代");
+    };
+    reparse();
+    let models = super::run::Models::load(&rt.global).expect("模型配置");
+    let old = super::run::consume(&session, &models, None, &|_| {}).unwrap();
+    assert_eq!(old.results[0].job.error.as_deref(), Some("stale_ir"));
+    assert!(server.seen().is_empty());
+    let fresh = super::run::run(
+        &session,
+        &models,
+        &serde_json::from_value(json!({"document":doc,"task":"note_extract"})).unwrap(),
+        &|progress| {
+            // 最后一个候选事务已完成、终态发布尚未开始时，确定性地切代。
+            if progress.done > 0 && progress.done == progress.total {
+                reparse();
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(fresh.results[0].job.error.as_deref(), Some("stale_ir"));
+    assert!(fresh.results[0].candidates.is_empty());
+    session
+        .db
+        .read(|view| -> Result<_, crate::infra::db::SqlError> {
+            assert!(extract::graph_mentions(view, &doc, 10)?.is_empty());
+            assert!(super::candidates_of_document(view, &doc)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn llm_004_llm_009_new_document_epoch_hides_candidates_even_with_the_same_ir() {
+    use crate::modules::{ingest, parse};
+    let (_env, engine) = env_and_engine();
+    let doc = note_with_text(&engine, "生命周期回归：张三负责。");
+    let rt = engine.runtime().expect("运行时");
+    let session = project::open_session_for_write(&rt.project_env(), &rt.default_project_id)
+        .expect("项目会话");
+    let server = FakeServer::start(|_, _| {
+        openai_stream(r#"{"entities":[{"type":"person","text":"张三"}]}"#)
+    });
+    add_config(&engine, "epoch", &server.base_url(), json!({"tier":"1A"}));
+    let params = json!({"document":doc,"task":"note_extract"});
+    let previous: LlmRunReport = ok(&engine, "llm.run", params.clone());
+    assert_eq!(previous.results[0].accepted, 1);
+    let before: LlmCandidateList = ok(&engine, "llm.candidates", json!({"document":doc}));
+    assert_eq!(before.candidates.len(), 1);
+    let _: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document":doc,"task":"note_extract","enqueue_only":true}),
+    );
+    let proof = || {
+        session
+            .db
+            .read(|view| -> Result<_, crate::infra::db::SqlError> {
+                Ok((
+                    ingest::location_document(view, &doc)?.expect("生命周期戳"),
+                    parse::current_ir(view, &doc)?.expect("解析头").generation,
+                ))
+            })
+            .unwrap()
+    };
+    let (epoch, generation) = proof();
+    session
+        .db
+        .write(OpSpec::new(AuditAction::LlmQueueChange, Via::Cli), |tx| {
+            let client = tx.client_id().to_owned();
+            let hlc = tx.hlc_packed();
+            tx.execute(
+                // xtask-allow(R1): 本分支模拟 10b 同 ID 复活后的文档修订（不改变 IR）。
+                "UPDATE ing_document SET updated_hlc=?2, updated_by=?3 WHERE document_id=?1",
+                &[doc.as_str().into(), hlc.into(), client.as_str().into()],
+            )?;
+            Ok::<_, crate::infra::db::SqlError>(())
+        })
+        .unwrap();
+    let (new_epoch, new_generation) = proof();
+    assert!(epoch != new_epoch && generation == new_generation);
+    let list: LlmCandidateList = ok(&engine, "llm.candidates", json!({"document":doc}));
+    assert!(list.candidates.is_empty());
+    let models = super::run::Models::load(&rt.global).expect("模型配置");
+    let report = super::run::consume(&session, &models, None, &|_| {}).unwrap();
+    assert_eq!(
+        report.results[0].job.error.as_deref(),
+        Some("stale_document")
+    );
+    assert_eq!(server.seen().len(), 1);
+    let new: LlmRunReport = ok(&engine, "llm.run", params);
+    assert_eq!(new.results[0].accepted, 1);
+    assert_eq!(server.seen().len(), 2);
+}
