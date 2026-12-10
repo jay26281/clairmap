@@ -4,7 +4,7 @@ use clairmap_contracts::entity::{ProjectionState, ProjectionStatus};
 use clairmap_contracts::ontology::{AttributePair, RelationType, Source, Status};
 use serde::de::DeserializeOwned;
 
-use crate::infra::db::{Query, Row, SqlError, Tx, parse_enum};
+use crate::infra::db::{Query, Row, SqlError, Tx, enum_text, parse_enum};
 use crate::modules::extract;
 use crate::modules::resolve::{MAX_SCAN, MAX_SUPPORTS, Support, full_id, sources, valid_role};
 
@@ -91,51 +91,62 @@ pub(super) fn by_id(view: &Query<'_>, id: &str) -> Result<Option<Edge>, SqlError
 pub(super) fn edges(
     view: &Query<'_>,
     after: &str,
-    ty: Option<&str>,
+    types: &[RelationType],
     state: Option<&str>,
     historical: bool,
     entity: Option<&str>,
     documents: &[String],
 ) -> Result<Vec<Edge>, SqlError> {
+    let types = serde_json::to_string(types).map_err(|_| SqlError::row_shape(0))?;
     let docs = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
     view.query_all(&format!("SELECT {COLS} FROM grf_relation r WHERE r.id > ?1 \
-        AND (?2 IS NULL OR r.relation_type = ?2) AND ((?3 IS NULL AND r.state != 'rejected') OR r.state = ?3) AND (?4 OR r.deleted = 0) \
+        AND (?2 = '[]' OR r.relation_type IN (SELECT value FROM json_each(?2))) AND ((?3 IS NULL AND r.state != 'rejected') OR r.state = ?3) AND (?4 OR r.deleted = 0) \
         AND (?5 IS NULL OR r.from_entity_id = ?5 OR r.to_entity_id = ?5 OR ?4) \
         AND (?6 = '[]' OR r.id IN (SELECT relation_id FROM grf_relation_evidence \
             WHERE document_id IN (SELECT value FROM json_each(?6)) AND (?4 OR deleted = 0))) \
         ORDER BY r.id LIMIT ?7"),
-        &[after.into(), ty.into(), state.into(), historical.into(), entity.into(), docs.as_str().into(), (MAX_SCAN + 1).into()], edge)
+        &[after.into(), types.as_str().into(), state.into(), historical.into(), entity.into(), docs.as_str().into(), (MAX_SCAN + 1).into()], edge)
 }
 
-/// 只沿既有端点索引读取候选；对称边可能以任一方向落库。
+/// 两个方向分别沿端点索引取有界窗口，再去重、按基础 ID 合并。
+pub(super) fn incident_edges(
+    view: &Query<'_>,
+    id: &str,
+    after: &str,
+) -> Result<Vec<Edge>, SqlError> {
+    view.query_all(
+        &format!("SELECT {COLS} FROM grf_relation r WHERE r.id IN (\
+            SELECT id FROM (SELECT id FROM grf_relation WHERE from_entity_id=?1 AND id>?2 AND deleted=0 ORDER BY id LIMIT ?3) \
+            UNION SELECT id FROM (SELECT id FROM grf_relation WHERE to_entity_id=?1 AND id>?2 AND deleted=0 ORDER BY id LIMIT ?3)\
+            ) ORDER BY r.id LIMIT ?3"),
+        &[id.into(), after.into(), (MAX_SCAN + 1).into()],
+        edge,
+    )
+}
+
+/// 只沿既有端点索引读这一对的活边；对称边可能以任一方向落库。
 pub(super) fn parallel_edges(
     view: &Query<'_>,
     edge: &Edge,
     limit: u32,
-) -> Result<Option<Vec<Edge>>, SqlError> {
+) -> Result<Vec<Edge>, SqlError> {
     let (Some(from), Some(to)) = (edge.from.as_deref(), edge.to.as_deref()) else {
-        return Ok(Some(Vec::new()));
+        return Ok(Vec::new());
     };
-    // 按出边索引限定实际扫描窗口，再筛另一端与类型，避免在大扇出节点扫遍索引。
-    let sql = format!(
-        "SELECT {COLS} FROM grf_relation r INDEXED BY grf_relation_from \
-        WHERE r.from_entity_id=?1 ORDER BY r.id LIMIT ?2"
-    );
-    let mut edges = view.query_all(&sql, &[from.into(), limit.into()], self::edge)?;
-    if edges.len() == limit as usize {
-        return Ok(None);
-    }
-    edges.retain(|r| !r.retired && r.ty == edge.ty && r.to.as_deref() == Some(to));
-    if edge.ty.is_symmetric() && from != to {
-        let mut reverse = view.query_all(&sql, &[to.into(), limit.into()], self::edge)?;
-        if reverse.len() == limit as usize {
-            return Ok(None);
-        }
-        reverse.retain(|r| !r.retired && r.ty == edge.ty && r.to.as_deref() == Some(from));
-        edges.extend(reverse);
-        edges.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-    }
-    Ok(Some(edges))
+    let ty = enum_text(&edge.ty).ok_or_else(|| SqlError::row_shape(1))?;
+    let direction = if edge.ty.is_symmetric() {
+        "((r.from_entity_id=?1 AND r.to_entity_id=?2) OR (r.from_entity_id=?2 AND r.to_entity_id=?1))"
+    } else {
+        "r.from_entity_id=?1 AND r.to_entity_id=?2"
+    };
+    view.query_all(
+        &format!(
+            "SELECT {COLS} FROM grf_relation r WHERE {direction} \
+            AND r.deleted=0 AND r.relation_type=?3 ORDER BY r.id LIMIT ?4"
+        ),
+        &[from.into(), to.into(), ty.as_str().into(), limit.into()],
+        self::edge,
+    )
 }
 
 pub(super) fn supports(view: &Query<'_>, id: &str) -> Result<Vec<Support>, SqlError> {

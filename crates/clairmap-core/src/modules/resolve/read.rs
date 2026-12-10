@@ -117,6 +117,13 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         Ok(result)
     }
 
+    pub(in crate::modules) fn check_budget(&self) -> ReadResult<()> {
+        if self.page_budget.is_some_and(|budget| (budget.exhausted)()) {
+            return Err(ReadError::Budget);
+        }
+        Ok(())
+    }
+
     pub(crate) fn projection(&self) -> ProjectionStatus {
         if self.yielded.get() && self.projection.state != ProjectionState::BackfillRequired {
             return ProjectionStatus {
@@ -199,6 +206,7 @@ impl EvidenceFilter<'_> {
 #[derive(Default)]
 pub(crate) struct EntityFilter<'a> {
     pub(crate) entity_type: Option<EntityType>,
+    pub(crate) types: &'a [EntityType],
     pub(crate) state: Option<Status>,
     pub(crate) include_retired: bool,
     pub(crate) evidence: EvidenceFilter<'a>,
@@ -500,6 +508,7 @@ fn make_summary(
         confidence: basis.confidence,
         evidence_count,
         retired,
+        degree: None,
     })
 }
 
@@ -529,13 +538,26 @@ pub(crate) fn entity_page(
     start: &Position,
     limit: u32,
 ) -> ReadResult<Page<EntitySummary>> {
+    entity_page_with(snap, filter, start, limit, |_| Ok(()))
+}
+
+pub(crate) fn entity_page_with(
+    snap: &Snapshot<'_, '_>,
+    filter: &EntityFilter<'_>,
+    start: &Position,
+    limit: u32,
+    mut enrich: impl FnMut(&mut EntitySummary) -> ReadResult<()>,
+) -> ReadResult<Page<EntitySummary>> {
     filter.evidence.validate()?;
-    let ty = filter.entity_type.as_ref().and_then(enum_text);
+    let types = filter
+        .entity_type
+        .as_ref()
+        .map_or(filter.types, std::slice::from_ref);
     let state = filter.state.as_ref().and_then(enum_text);
     let mut rows = store::entities(
         snap.view,
         start.key.first().map_or("", String::as_str),
-        ty.as_deref(),
+        types,
         state.as_deref(),
         filter.include_retired,
         filter.evidence.documents,
@@ -547,11 +569,12 @@ pub(crate) fn entity_page(
         rows,
         limit,
         |basis| {
-            let key = vec![basis.member.id.clone()];
-            Ok((
-                Position::new(0, key),
-                summarize(snap, &basis, &filter.evidence, filter.include_retired)?,
-            ))
+            let key = Position::new(0, vec![basis.member.id.clone()]);
+            let mut item = summarize(snap, &basis, &filter.evidence, filter.include_retired)?;
+            if let Some(item) = &mut item {
+                enrich(item)?;
+            }
+            Ok((key, item))
         },
         start,
         more,
@@ -563,16 +586,19 @@ pub(crate) fn entity_stats_page(
     snap: &Snapshot<'_, '_>,
     start: &Position,
     limit: u32,
+    filter: &EvidenceFilter<'_>,
+    state: Option<Status>,
 ) -> ReadResult<Page<EntityType>> {
+    filter.validate()?;
     let after = match start.key.as_slice() {
         [] if start.segment == 0 => "",
         [id] if start.segment == 0 && full_id(id, "ent_") => id.as_str(),
         _ => return Err(ReadError::Usage),
     };
-    let mut rows = store::stats_candidates(snap.view, after)?;
+    let state = state.as_ref().and_then(enum_text);
+    let mut rows = store::stats_candidates(snap.view, after, state.as_deref())?;
     let more = rows.len() > MAX_SCAN as usize;
     rows.truncate(MAX_SCAN as usize);
-    let filter = EvidenceFilter::default();
     collect_page(
         snap,
         rows,
@@ -583,7 +609,7 @@ pub(crate) fn entity_stats_page(
                 return Ok((key, None));
             };
             let supports = store::supports(snap.view, &key.key[0])?;
-            let (matched, retired, count) = inspect_supports(snap, &supports, &filter, false)?;
+            let (matched, retired, count) = inspect_supports(snap, &supports, filter, false)?;
             Ok((key, (matched && !retired && count != 0).then_some(ty)))
         },
         start,
@@ -699,9 +725,9 @@ pub(crate) fn live_entity_page(
         [id] if start.segment == 0 && full_id(id, "ent_") => id.as_str(),
         _ => return Err(ReadError::Usage),
     };
-    let ty = match filter.types {
-        [ty] => enum_text(ty),
-        _ => None,
+    let types = match filter.types {
+        [ty] => std::slice::from_ref(ty),
+        _ => &[],
     };
     let state = filter.state.as_ref().and_then(enum_text);
     if !charge(1, 0) {
@@ -710,7 +736,7 @@ pub(crate) fn live_entity_page(
     let rows = store::entities(
         snap.view,
         after,
-        ty.as_deref(),
+        types,
         state.as_deref(),
         false,
         filter.evidence.documents,

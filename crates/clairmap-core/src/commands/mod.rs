@@ -13,6 +13,7 @@ mod entity;
 #[cfg(test)]
 pub(crate) use entity::with_test_read_budget;
 mod extract;
+mod graph;
 mod ingest;
 mod key;
 mod lifecycle;
@@ -945,6 +946,7 @@ const MODULES: &[Module] = &[
     Module::new(mention::GROUPS, mention::specs),
     Module::new(entity::GROUPS, entity::specs),
     Module::new(relation::GROUPS, relation::specs),
+    Module::new(graph::GROUPS, graph::specs),
     Module::new(search::GROUPS, search::specs),
     Module::new(rule::GROUPS, rule::specs),
     Module::new(dict::GROUPS, dict::specs),

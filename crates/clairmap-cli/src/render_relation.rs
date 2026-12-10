@@ -46,7 +46,7 @@ fn render_show(data: &Value) -> Option<String> {
     Some(out)
 }
 
-fn relation_summary(out: &mut String, relation: &RelationSummary) {
+pub(super) fn relation_summary(out: &mut String, relation: &RelationSummary) {
     // 使用本体契约的类型代码，可直接用在 `--type` 筛选中。
     let relation_type = serde_json::to_value(relation.relation_type).ok();
     let relation_type = relation_type

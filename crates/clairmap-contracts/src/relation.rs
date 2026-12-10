@@ -4,7 +4,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::entity::{GraphEvidence, ProjectionStatus};
-use crate::ontology::{AttributePair, EntityType, RelationType, Source, Status};
+use crate::graph::TypeFilter;
+use crate::ontology::{AttributePair, EntityCategory, EntityType, RelationType, Source, Status};
 
 /// `relation list` 的参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -15,7 +16,10 @@ pub struct RelationListParams {
     pub project: Option<String>,
     /// 仅列指定类型的关系。
     #[serde(default, rename = "type")]
-    pub relation_type: Option<RelationType>,
+    pub relation_type: Option<TypeFilter<RelationType>>,
+    /// 关系任一端点属于此大类。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<EntityCategory>,
     /// 匹配任一端点，可用已并入实体的完整 ID。
     #[serde(default)]
     pub entity: Option<String>,
@@ -132,7 +136,10 @@ mod tests {
             "type": "has_endpoint", "doc": "doc_12", "entity": "ent_1234"
         }))
         .expect("关系列表参数");
-        assert_eq!(params.relation_type, Some(RelationType::HasEndpoint));
+        assert_eq!(
+            params.relation_type,
+            Some(TypeFilter::One(RelationType::HasEndpoint))
+        );
         let wire = serde_json::to_value(params).expect("关系列表参数序列化");
         assert_eq!(wire["type"], json!("has_endpoint"));
         assert!(wire.get("relation_type").is_none());
