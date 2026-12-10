@@ -28,7 +28,7 @@ use super::error::{
 };
 use super::open::checkpoint_truncate_until;
 use super::registry::{TableClass, TableSpec};
-use super::sql::Param;
+use super::sql::{Param, Query};
 use super::time::{compact_utc, now_unix_ms, rfc3339_utc_ms};
 use super::tx::Tx;
 use crate::infra::ids::uuid_v7;
@@ -313,12 +313,10 @@ pub(super) fn run(core: &Core, modules: &[&ModuleMigrations]) -> Result<(), DbEr
         return Ok(());
     }
 
-    let backed_up = if applied.is_empty() {
-        false
-    } else {
-        backup_before_migration(core)?;
-        true
-    };
+    let backed_up = !applied.is_empty();
+    if backed_up && !backup_before_migration(core, &pending)? {
+        return Ok(());
+    }
 
     let mut next = 0;
     while next < pending.len() {
@@ -341,7 +339,7 @@ fn apply_group(
         while index < pending.len() {
             let (module, step) = pending[index];
             index += 1;
-            if already_applied(tx, module, step)? {
+            if already_applied(&tx.query_view(), module, step)? {
                 continue;
             }
             apply_step(core, tx, module, step)?;
@@ -373,11 +371,11 @@ fn apply_group(
 
 /// 在写锁内复查：这一步是否已被另一个进程应用；已应用但校验和不同则报错。
 fn already_applied(
-    tx: &Tx<'_>,
+    view: &Query<'_>,
     module: &ModuleMigrations,
     step: &Migration,
 ) -> Result<bool, DbError> {
-    let table = tx.query_opt(
+    let table = view.query_opt(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sys_migration'",
         &[],
         |row| row.get_i64(0),
@@ -385,7 +383,7 @@ fn already_applied(
     if table.is_none() {
         return Ok(false);
     }
-    let recorded = tx.query_opt(
+    let recorded = view.query_opt(
         "SELECT checksum FROM sys_migration WHERE module = ?1 AND version = ?2",
         &[Param::from(module.module), Param::from(step.version)],
         |row| row.get_text(0),
@@ -526,19 +524,24 @@ fn wal_len(db_path: &Path) -> io::Result<u64> {
 ///    自己重试（`checkpoint_truncate_until`）：多个进程同时启动时彼此的读事务与提交都很短，隔几毫秒就能做完；
 ///    期限到了仍没做完才返回 [`DbError::Busy`]、中止迁移，不留下任何备份；
 /// 2. 检查点之后持有写锁（`BEGIN IMMEDIATE`）再复制，并确认 WAL 仍是空的：其他进程拿不到写锁，主库文件不会在复制中途被改动或检查点；
-///    若拿到写锁前别的进程恰好提交了内容（WAL 不空），放开写锁重新检查点，同样以期限为界；
+///    锁内先复查待迁移步骤，全部已提交就返回 `false`；仍有步骤待办且 WAL 不空时，放开写锁重新检查点，同样以期限为界；
 /// 3. 先写临时文件、`sync_all` 后再改名为正式备份名，复制失败（磁盘写满等）时删除临时文件，
 ///    `backups/` 下的 `.pre-migrate.bak` 都是完整的备份；
 /// 4. 库的内容与某份已有的备份逐字节相同时（迁移反复失败、每次重新打开都会走到这里）不再生成新的，直接沿用。
-fn backup_before_migration(core: &Core) -> Result<PathBuf, DbError> {
+fn backup_before_migration(
+    core: &Core,
+    pending: &[(&ModuleMigrations, &Migration)],
+) -> Result<bool, DbError> {
+    enum BackupAttempt {
+        UpToDate,
+        BackedUp,
+        RetryCheckpoint,
+    }
+
     let dir = core
         .backup_dir
         .clone()
         .unwrap_or_else(|| super::default_backup_dir(&core.path));
-    fs::create_dir_all(&dir).map_err(|source| DbError::Io {
-        path: dir.clone(),
-        source,
-    })?;
     let file_name = core
         .path
         .file_name()
@@ -561,21 +564,36 @@ fn backup_before_migration(core: &Core) -> Result<PathBuf, DbError> {
         if !done.is_complete() {
             return Err(busy());
         }
-        let copied =
-            while_holding_write_lock(&guard.conn, || -> Result<Option<PathBuf>, DbError> {
-                let pending = wal_len(&core.path).map_err(|source| DbError::Io {
+        let attempt =
+            while_holding_write_lock(&guard.conn, || -> Result<BackupAttempt, DbError> {
+                let view = Query::on_writer(&guard.conn);
+                let mut has_pending = false;
+                for (module, step) in pending {
+                    has_pending |= !already_applied(&view, module, step)?;
+                }
+                if !has_pending {
+                    return Ok(BackupAttempt::UpToDate);
+                }
+                let wal_bytes = wal_len(&core.path).map_err(|source| DbError::Io {
                     path: wal_path(&core.path),
                     source,
                 })?;
-                if pending != 0 {
-                    return Ok(None); // 拿到写锁之前别的进程提交了内容：放开写锁，重新检查点
+                if wal_bytes != 0 {
+                    return Ok(BackupAttempt::RetryCheckpoint);
                 }
+                fs::create_dir_all(&dir).map_err(|source| DbError::Io {
+                    path: dir.clone(),
+                    source,
+                })?;
                 let stamp = compact_utc(now_unix_ms());
-                publish_backup(&dir, &file_name, &stamp, &core.path).map(Some)
+                publish_backup(&dir, &file_name, &stamp, &core.path)?;
+                Ok(BackupAttempt::BackedUp)
             })
             .map_err(|err| core.db_error(err))??;
-        if let Some(path) = copied {
-            return Ok(path);
+        match attempt {
+            BackupAttempt::UpToDate => return Ok(false),
+            BackupAttempt::BackedUp => return Ok(true),
+            BackupAttempt::RetryCheckpoint => {}
         }
         if Instant::now() >= deadline {
             return Err(busy());
@@ -735,8 +753,12 @@ fn find_identical_backup(
 #[cfg(test)]
 mod tests {
     use std::io::Write;
+    use std::sync::Arc;
 
     use super::*;
+    use crate::infra::db::default_backup_dir;
+    use crate::infra::db::tests::{Env, TST_V2};
+    use crate::modules::audit::SqlAuditor;
 
     #[test]
     fn arc_005_backup_files_never_overwrite_each_other() {
@@ -831,6 +853,29 @@ mod tests {
         assert_ne!(first, third);
         assert_eq!(entries(&backups).len(), 2);
         assert_eq!(fs::read(&third).unwrap(), changed);
+    }
+
+    #[test]
+    fn nfr_006_backup_skips_steps_committed_since_the_initial_snapshot() {
+        let env = Env::new();
+        let old = env.open_project();
+        let step = &TST_V2.steps[1];
+        assert!(!read_applied(&old.core).unwrap()[TST_V2.module].contains_key(&step.version));
+
+        // 另一连接在初次读版本与取得备份写锁之间完成升级。
+        let _upgraded = env
+            .open_with(
+                "project.db",
+                Env::project_kind(),
+                Arc::new(SqlAuditor::new()),
+                &[&TST_V2],
+            )
+            .expect("另一连接先完成升级");
+        let dir = default_backup_dir(&env.path("project.db"));
+        let before = entries(&dir);
+        assert_eq!(before.len(), 1);
+        assert!(!backup_before_migration(&old.core, &[(&TST_V2, step)]).expect("锁内复查版本"));
+        assert_eq!(entries(&dir), before);
     }
 
     #[test]

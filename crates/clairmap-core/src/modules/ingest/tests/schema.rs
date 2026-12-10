@@ -38,7 +38,7 @@ fn arc_005_project_database_schema_passes_the_structure_lint_with_every_module()
     assert_eq!(
         keys,
         [
-            "aud", "job", "ing", "nte", "prs", "ext", "llm", "sch", "ers", "grf"
+            "aud", "job", "ing", "nte", "prs", "ext", "llm", "sch", "ers", "grf", "qa"
         ]
     );
 }

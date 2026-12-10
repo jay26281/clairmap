@@ -2487,10 +2487,8 @@ fn nfr_006_concurrent_qa_upgrade_applies_each_step_once() {
             verify_chain(&db).expect("核对并发后的审计链"),
             ChainVerdict::Intact { .. }
         ));
-        // 迁移前备份沿用现有执行器：并发者可能各备份一次，迁移事务内才重查各步骤。
-        // 单次升级和无待办时的备份数量由冻结点测试覆盖。
         let after = backups(&env.root(), file);
-        assert!(!after.is_empty(), "升级必须先备份密文库");
+        assert_eq!(after.len(), 1, "并发提交同一步只需一份密文备份");
         drop(db);
         let _db = open(&current).expect("无待迁移项时打开");
         assert_eq!(backups(&env.root(), file), after);
