@@ -1066,6 +1066,61 @@ safe_report_debug!(ProvenanceEntry, provenance_id);
 safe_report_debug!(DocumentLocation);
 safe_report_debug!(LocationStep);
 
+/// 注销文档的文件出处及失去活父链的下级出处。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocDeleteParams {
+    pub document: String,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub yes: bool,
+    /// 核心确认时冻结的计划戳。
+    #[serde(default)]
+    pub if_plan: Option<String>,
+}
+
+/// 已提交的资料删除统计。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeleteResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
+    pub versions: u64,
+    pub provenances: u64,
+    pub deleted: u64,
+    pub retained: u64,
+    pub retained_for_note: u64,
+    pub gc_pending: u64,
+}
+
+/// 回收候选的有界检查。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocGcParams {
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// 回收预览只交付计数。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DocGcResult {
+    pub op_id: String,
+    pub dry_run: bool,
+    pub scanned: u64,
+    pub reclaimable: u64,
+    pub removed: u64,
+    pub bytes_reclaimed: u64,
+    pub skipped_busy: u64,
+    pub failed: u64,
+    pub more: bool,
+}
+
 /// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
 pub(crate) fn contracts() -> Vec<crate::Contract> {
     use crate::cli::ENVELOPE_VERSION;
@@ -1074,6 +1129,10 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
         contract::<BatchList>("cli.batch-list", ENVELOPE_VERSION),
         contract::<BatchListParams>("cli.batch-list-params", ENVELOPE_VERSION),
         contract::<BatchShowParams>("cli.batch-show-params", ENVELOPE_VERSION),
+        contract::<DocDeleteParams>("cli.doc-delete-params", ENVELOPE_VERSION),
+        contract::<DeleteResult>("cli.doc-delete-result", ENVELOPE_VERSION),
+        contract::<DocGcParams>("cli.doc-gc-params", ENVELOPE_VERSION),
+        contract::<DocGcResult>("cli.doc-gc-result", ENVELOPE_VERSION),
         contract::<DocListDisplayParams>("cli.doc-list-display-params", ENVELOPE_VERSION),
         contract::<DocListParams>("cli.doc-list-params", ENVELOPE_VERSION),
         contract::<DocProvenanceDisplayParams>(

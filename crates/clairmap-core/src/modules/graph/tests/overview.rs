@@ -217,6 +217,88 @@ fn grf_005_summary_cursor_checks_scope_mac_and_generation() {
 }
 
 #[test]
+fn grf_005_grf_001_graph_counts_follow_note_history_and_deletion() {
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    let body = "旧节点 198.51.100.42 端口 8443/tcp";
+    let added = ok(&engine, "note.add", json!({"text":body,"no_parse":true}));
+    let note = &added["note_id"];
+    let old_doc = added["document_id"].as_str().unwrap();
+    stage_body(&p, old_doc, 1, false, body);
+    let active_doc = document(&p, &engine, "保留节点 198.51.100.42 端口 443/tcp");
+    ok(&engine, "extract.run", json!({}));
+
+    let history = ok(&engine, "note.history", json!({"note":note}));
+    let version = &history["versions"][0]["version_id"];
+    let old = ok(&engine, "relation.list", json!({"doc":old_doc}));
+    let old_edge = &old["items"][0]["id"];
+    let old_service = &old["items"][0]["to"]["id"];
+    let root = &old["items"][0]["from"]["id"];
+    let active = ok(&engine, "relation.list", json!({"doc":active_doc}));
+    let active_service = &active["items"][0]["to"]["id"];
+    assert_eq!(active["items"][0]["from"]["id"], *root);
+    assert_ne!(old_service, active_service);
+
+    let assert_active_counts = |nodes, edges| {
+        assert_eq!(ok(&engine, "entity.stats", json!({}))["page_count"], nodes);
+        let relations = ok(&engine, "relation.list", json!({}));
+        assert_eq!(relations["items"].as_array().unwrap().len() as u64, edges);
+        assert_eq!(collect_summary(&engine, None, None), (nodes, edges));
+    };
+    assert_active_counts(3, 2);
+    let before = ok(&engine, "entity.show", json!({"id":root}));
+    assert_eq!(before["entity"]["degree"], 2);
+
+    ok(
+        &engine,
+        "note.edit",
+        json!({"note":note,"base_version":version,"text":"改后的笔记","no_parse":true}),
+    );
+    // 旧版退出活动邻域的时点是编辑事务提交，早于后续图谱维护。
+    let historical = ok(&engine, "entity.show", json!({"id":old_service}));
+    assert_eq!(historical["entity"]["retired"], true);
+    assert_eq!(historical["entity"]["degree"], 0);
+    assert_eq!(historical["evidence"][0]["unavailable"], true);
+    assert!(
+        engine
+            .run_command("graph.neighbors", json!({"entity":[old_service]}))
+            .is_err_and(|e| matches!(e.code, ErrorCode::Conflict | ErrorCode::NotFound))
+    );
+
+    ok(&engine, "extract.run", json!({}));
+    assert_active_counts(2, 1);
+    let neighbors = ok(&engine, "graph.neighbors", json!({"entity":[root]}));
+    assert_eq!(neighbors["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(neighbors["nodes"][0]["degree"], 1);
+    assert_eq!(neighbors["nodes"][0]["remaining_neighbors"], 0);
+    assert_eq!(neighbors["nodes"][1]["id"], *active_service);
+    let list = ok(&engine, "entity.list", json!({"type":"ip"}));
+    assert_eq!(list["items"][0]["degree"], 1);
+    assert_eq!(
+        ok(&engine, "entity.show", json!({"id":root}))["entity"]["degree"],
+        1
+    );
+
+    ok(&engine, "note.delete", json!({"note":note,"yes":true}));
+    for (command, params) in [
+        ("entity.show", json!({"id":old_service})),
+        ("relation.show", json!({"id":old_edge})),
+        ("graph.neighbors", json!({"entity":[old_service]})),
+    ] {
+        assert!(
+            engine
+                .run_command(command, params)
+                .is_err_and(|e| matches!(e.code, ErrorCode::Conflict | ErrorCode::NotFound)),
+            "{command}"
+        );
+    }
+    ok(&engine, "extract.run", json!({}));
+    assert_active_counts(2, 1);
+    let after = ok(&engine, "graph.neighbors", json!({"entity":[root]}));
+    assert_eq!(after, neighbors);
+}
+
+#[test]
 fn grf_005_neighbors_and_summary_use_injected_work_budget() {
     let f = fixture();
     let engine = f.p.env.engine();

@@ -21,7 +21,8 @@ pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
 pub(crate) use maintenance::invalidate_document;
 #[allow(unused_imports, reason = "供 10b 在资料事务内登记失效")]
 pub(crate) use maintenance::{
-    invalidate_historical_document, invalidate_removed_document, restore_historical_document,
+    invalidate_historical_document, invalidate_removed_document, invalidate_source_change,
+    restore_historical_document,
 };
 pub(crate) use overview::{neighbors, relation_counts};
 pub(crate) use read::{

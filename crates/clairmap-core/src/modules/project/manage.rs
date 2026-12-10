@@ -827,7 +827,7 @@ pub(crate) fn maintain_search_index(
     id: &str,
     lock: LifecycleLock,
     mode: clairmap_contracts::search::IndexMode,
-    deadline: std::time::Instant,
+    budget: std::time::Duration,
     interrupt: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<clairmap_contracts::search::IndexRun, ProjectError> {
     let (state, _reservation) = reserve_search_index(env, id, &lock)?;
@@ -846,7 +846,7 @@ pub(crate) fn maintain_search_index(
         &session,
         mode,
         state == ProjectState::Archived,
-        deadline,
+        budget,
         interrupt,
     )?)
 }

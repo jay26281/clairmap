@@ -1,0 +1,159 @@
+//! 缓存已经编译的精确指纹，复用时核对两库的装配输入修订。
+
+use std::sync::LazyLock;
+
+use clairmap_contracts::ontology::{CANON_VERSION, ONTOLOGY_REVISION};
+use clairmap_rules::{ENGINE_REVISION, ENGINE_VERSION, builtin};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::{RulesetOptions, graph_read::rule_inputs, ruleset::OFFICIAL_RULE_KEYS};
+use crate::infra::db::{Query, SqlError, Tx, hex_lower, meta_get, meta_set};
+use crate::modules::audit;
+
+/// 发布程序换版、内嵌材料改变或官方签名密钥变化，旧证明均不可续用。
+static EMBEDDED: LazyLock<[u8; 32]> = LazyLock::new(|| {
+    let mut hash = Sha256::new();
+    for n in [
+        ENGINE_VERSION,
+        ENGINE_REVISION,
+        CANON_VERSION,
+        ONTOLOGY_REVISION,
+    ] {
+        hash.update(n.to_be_bytes());
+    }
+    for (_, text) in builtin::packs().iter().chain(builtin::dictionaries()) {
+        feed(&mut hash, text.as_bytes());
+    }
+    for text in [builtin::registry(), builtin::vocabulary()] {
+        feed(&mut hash, text.as_bytes());
+    }
+    for (id, key) in OFFICIAL_RULE_KEYS {
+        feed(&mut hash, id.as_bytes());
+        feed(&mut hash, key);
+    }
+    hash.finalize().into()
+});
+
+fn feed(hash: &mut Sha256, bytes: &[u8]) {
+    hash.update((bytes.len() as u64).to_be_bytes());
+    hash.update(bytes);
+}
+
+fn revision(view: &Query<'_>, project: bool) -> Result<String, SqlError> {
+    let mut hash = Sha256::new();
+    hash.update(*EMBEDDED);
+    // 启停、词典及规则包的写入口都用短事务记 rule_change。计数还覆盖审计化的内容修复。
+    let changes = audit::count_events(
+        view,
+        &audit::EventFilter {
+            actions: &["rule_change".into()],
+            ..Default::default()
+        },
+    )?;
+    hash.update(changes.to_be_bytes());
+    // 模型配置能改变装配选项；不能在读侧继续信任模型配置变更前的证明。
+    if !project {
+        let changes = audit::count_events(
+            view,
+            &audit::EventFilter {
+                actions: &["llm_config_change".into()],
+                ..Default::default()
+            },
+        )?;
+        if changes != 0 {
+            hash.update(b"llm_config_change");
+            hash.update(changes.to_be_bytes());
+        }
+    }
+    for (id, digest, hlc, client) in rule_inputs(view, project)? {
+        feed(&mut hash, id.as_bytes());
+        feed(&mut hash, digest.as_bytes());
+        hash.update(hlc.to_be_bytes());
+        feed(&mut hash, client.as_bytes());
+    }
+    Ok(hex_lower(&hash.finalize()))
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RuleProof {
+    pub(crate) fingerprint: String,
+    #[serde(default)]
+    pub(crate) options: RulesetOptions,
+    global: String,
+    project: String,
+}
+
+impl RuleProof {
+    /// 仅由核对事实的写路径调用；输入与实际编译结果来自同一对快照。
+    pub(crate) fn certify(
+        global: &Query<'_>,
+        project: &Query<'_>,
+        fingerprint: String,
+        options: RulesetOptions,
+    ) -> Result<Self, SqlError> {
+        Ok(Self {
+            fingerprint,
+            options,
+            global: revision(global, false)?,
+            project: revision(project, true)?,
+        })
+    }
+
+    pub(crate) fn matches(
+        &self,
+        global: &Query<'_>,
+        project: &Query<'_>,
+    ) -> Result<bool, SqlError> {
+        Ok(self.global == revision(global, false)? && self.project == revision(project, true)?)
+    }
+
+    pub(crate) fn save(&self, tx: &mut Tx<'_>, key: &str) -> Result<(), SqlError> {
+        let text = serde_json::to_string(self).map_err(|_| SqlError::row_shape(0))?;
+        meta_set(tx, key, &text)?;
+        Ok(())
+    }
+}
+
+/// 只在同一对快照下验证缓存，规则输入改变时由后续写路径重新装配。
+pub(crate) fn verified(
+    key: &str,
+    global: &Query<'_>,
+    project: &Query<'_>,
+) -> Result<Option<RuleProof>, SqlError> {
+    let Some(encoded) = meta_get(project, key)? else {
+        return Ok(None);
+    };
+    if encoded.is_empty() {
+        return Ok(None);
+    }
+    if encoded.len() > 512 {
+        return Err(SqlError::row_shape(0));
+    }
+    let proof: RuleProof = serde_json::from_str(&encoded).map_err(|_| SqlError::row_shape(0))?;
+    for value in [&proof.fingerprint, &proof.global, &proof.project] {
+        if value.len() != 64 || !value.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f')) {
+            return Err(SqlError::row_shape(0));
+        }
+    }
+    Ok(proof.matches(global, project)?.then_some(proof))
+}
+
+fn extraction_key(fingerprint: &str) -> String {
+    format!("ext_rule_proof_v1:{fingerprint}")
+}
+
+/// 与实际用到它的抽取事实同事务登记。按指纹保留各装配选项的结果。
+pub(super) fn save_extraction(tx: &mut Tx<'_>, proof: &RuleProof) -> Result<(), SqlError> {
+    proof.save(tx, &extraction_key(&proof.fingerprint))
+}
+
+pub(crate) fn verified_extraction(
+    global: &Query<'_>,
+    project: &Query<'_>,
+    fingerprint: &str,
+) -> Result<bool, SqlError> {
+    Ok(verified(&extraction_key(fingerprint), global, project)?
+        .is_some_and(|proof| proof.fingerprint == fingerprint))
+}

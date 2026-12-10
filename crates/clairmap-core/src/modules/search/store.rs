@@ -12,7 +12,6 @@ pub(super) const VERSION: u32 = 1;
 use super::Channel;
 
 impl Channel {
-    pub(super) const ALL: [Self; 3] = [Self::Metadata, Self::Note, Self::Ir];
     fn label(self) -> &'static str {
         match self {
             Self::Metadata => "metadata",

@@ -20,3 +20,23 @@ pub fn force_no_access_control_under(root: &Path) -> ForcedAccessControl {
         AccessControl::Absent("vfat / msdos"),
     ))
 }
+
+thread_local! {
+    static CROSS_PROJECT_SEARCH_DEADLINE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// 测试在当前线程覆盖跨项目检索的时间预算，保留行数与字节预算。
+pub fn without_cross_project_search_deadline<T>(run: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CROSS_PROJECT_SEARCH_DEADLINE.set(self.0);
+        }
+    }
+    let _reset = Reset(CROSS_PROJECT_SEARCH_DEADLINE.replace(false));
+    run()
+}
+
+pub(crate) fn cross_project_search_deadline_enabled() -> bool {
+    CROSS_PROJECT_SEARCH_DEADLINE.get()
+}

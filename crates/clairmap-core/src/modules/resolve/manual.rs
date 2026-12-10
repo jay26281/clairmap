@@ -195,7 +195,11 @@ impl<'a, 'db> Witnesses<'a, 'db> {
         let exists = match self.documents.entry(loc.document_id.clone()) {
             std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                *entry.insert(ingest::search_document(self.view, &loc.document_id)?)
+                // 留存版本可以校验既有签名的定位，图谱读侧仍不给历史见证提供活定位。
+                *entry.insert(matches!(
+                    ingest::document_visibility(self.view, &loc.document_id)?,
+                    Some(ingest::DocumentVisibility::Current | ingest::DocumentVisibility::History)
+                ))
             }
         };
         if !exists {

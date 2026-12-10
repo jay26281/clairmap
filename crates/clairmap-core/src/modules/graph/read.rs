@@ -73,6 +73,7 @@ pub(crate) fn with_page_budget<T>(
     f(&Snapshot::new(
         view,
         generation,
+        fp.as_deref(),
         status,
         &check,
         &check_location,

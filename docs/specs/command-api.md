@@ -82,10 +82,15 @@
 | `SANDBOX_UNAVAILABLE` | 7 | 实际沙箱等级低于最低等级，或沙箱没有按预期生效，或某个保护机制失效（如产品自己的位置在沙箱挡不住的卷上）；提示只指向 `doctor` 与文档，不给出降级命令 |
 | `PARTIAL` | 10 | 批量操作部分失败，如导入有失败的条目或命中文件数限额；`data` 仍是完整结果 |
 | `CHECK_FAILED` | 11 | 自检发现错误级问题（`doctor`）；信封的 `data` 仍是完整报告 |
+| `QA_MODEL_FAILED` | 12 | 问答的模型调用、工具角色或输出校验失败（提议，第 17 节） |
+| `QA_TIMEOUT` | 13 | 问答超出硬截止或连接／流空闲时限（提议，第 17 节） |
+| `QA_LIMIT` | 14 | 会话累积限额用尽或必需的单轮输入放不下（提议，第 17 节） |
 
 退出码一经发布不再改变含义，新增错误码只能追加。
 
 被 Ctrl-C 中断、优雅收尾的长操作（目前只有 `extract run`，第 14.2 节）以 130 退出（由 `SIGTERM` 触发时 143），第二次 Ctrl-C 强制退出也是 130。这不是错误码：命令照常输出结果，`--json` 的信封仍是 `ok`，结果数据的 `interrupted` 为真。
+
+问答提议沿用 130/143 约定，终态在第 17 节的 `status` 字段里。
 
 解析时对象存储的认证失败（`integrity`）映射为 `INTEGRITY`。
 
@@ -766,10 +771,11 @@ clairmap doc locate doc_0123456789abcdef0123456789abcdef --generation 2 --block 
 
 - 位置参数 `document` 用文档 ID/前缀，其余 ID 必为完整 ID。`generation/start/end/limit` 是整数，成对的字节区间必须非空、左闭右开且在原字段字符边界；有区间的块定位要给字段。不会执行链接或打开外部程序；无任意文件路径、文本重搜参数。完整 9b 证据/10a 命中应使用其锚点复核，不把 `--mention` 查询当前提及当作验证旧链接。全部选择器可附 `--expect-epoch <戳>`；`--mention` 可附成对 `--expect-mention-hlc <wall_ms:counter>` / `--expect-mention-by <客户端 ID>`，`--provenance` 可附成对 `--expect-provenance-hlc <wall_ms:counter>` / `--expect-provenance-by <客户端 ID>`。只有配齐对应戳，才能验证缓存中的旧链接（规则见 D161）；不带戳时仅代表查询本次快照。戳/版本不一致且资料仍有权可读时给 `superseded`，不从当前位置补窗。
 - `cli.doc-locate`：`state=exact|superseded|unavailable`、`location`（`SourceLocation` 判别联合）、可用时的 `windows[]`（每条 `excerpt{text,start,end,cut_before,cut_after}` 与 `ranges[]`；子区间相对于各自原字段）、`mentions[]`（含受控来源与适用的包/规则 ID）、`entities[]`（规范 ID、状态）、适用时 `relations[]`、`projection`、`next_cursor`。已删资料不可查；旧代原字节不再保存时只有提示/安全标识，不借当前同字串补窗口。历史原文可验证但不能当活跃图支持。CLI 以可视边界标识命中，JSON 用精确范围；分页仍校验同一锚点与覆盖。已验证但单个区间大于窗口上限时返回有限的命中内预览、完整数字区间和 `range_truncated`，不截成假匹配。
+- 原文定位使用两秒读取预算。规则提及在同一快照核对实际抽取指纹及全局、项目装配输入的修订，沿用写入时登记的指纹证明，兼容已有的图谱证明。证明缺失或输入已变时按待处理对待规则提及，已单独验证的原文字段仍可返回。
 
 ### 12.11 笔记版本、资料删除与回收（NTE-003，ADR-0048 D162、D163）
 
-当前实现只开放 `note history` 与 `note show`，限可信本机 CLI/GUI，不开放给 MCP、问答工具或远程入口。`note edit`、`note delete`、`doc delete`、`doc gc` 未注册：事务内的证据退役、模型取消与写回围栏、对象发布和回收门控未接齐。`ing` 第 4 步仅建结构，不为存量资料猜填状态或启动清理。
+本节命令限可信本机 CLI/GUI，不开放给 MCP、问答工具或远程入口。`doc gc` 当前只支持 `--dry-run`，从登记队列核查对象资格。物理回收及密文孤儿扫描待对象发布与读取接入跨进程门控。
 
 | 命令 | 副作用 | 位置参数与选项 | 输出类型 | 审计动作 |
 |---|---|---|---|---|
@@ -778,21 +784,21 @@ clairmap doc locate doc_0123456789abcdef0123456789abcdef --generation 2 --block 
 | `note show <笔记>` | 只读 | `--project`、`--version <版本 ID>`、`--offset`、`--limit` | `cli.note-version` | — |
 | `note delete <笔记>` | 破坏性 | `--project`、`--yes`；确认固定完整 ID 与预期版本/计划（机器参数见下） | `cli.note-delete-result` | 项目链 `note_delete` |
 | `doc delete <文档>` | 破坏性 | `--project`、`--yes`；确认固定完整 ID 与计划 | `cli.doc-delete-result` | 项目链 `document_delete` |
-| `doc gc` | 写入（有界维护） | `--project`、`--limit <候选上限>` | `cli.doc-gc-result` | 项目链 `object_gc` begin/done 或失败 |
+| `doc gc` | 写入（有界维护） | `--project`、`--dry-run`、`--limit <候选上限>` | `cli.doc-gc-result` | 项目链 `object_gc` begin/done 或失败 |
 
 ```text
 clairmap note edit 01900000-0000-7000-8000-000000000001 --base-version 01900000-0000-7000-8000-000000000002 --text - < note.txt
 clairmap note history 01900000-0000-7000-8000-000000000001
 clairmap note show 01900000-0000-7000-8000-000000000001 --version 01900000-0000-7000-8000-000000000002
 clairmap doc delete doc_0123456789abcdef0123456789abcdef
-clairmap doc gc --limit 100
+clairmap doc gc --dry-run --limit 100
 ```
 
 - 笔记／版本接受完整 UUID。编辑按 `note add` 的 UTF-8、16 MiB 与输入失败规则；标准输入和剪贴板沿用 `note add` 的适配机制（无两项输入时的交互/用法规则见第 4 节）；GUI 不新增业务 Tauri 命令。必填 `base_version` 防覆盖他人的编辑；同正文返回 `unchanged=true`，不追加版本，仍审计此次写命令。沿用选定版本的有效资料来源，不用编辑正文覆盖来源。结果含 `note_id`、`previous_version_id`、`current_version_id`、当前 `document_id`、`content_sha256`、`unchanged`、有限处理状态；`--no-parse` 仅不自动消费，元数据及原笔记仍可索引。
 - 历史按新到旧分页（50/1–200），给稳定笔记/版本/文档标识、SHA-256、创建 HLC、`current|superseded`，不跨项目；游标依笔记的版本/权限校验，过期从首页重来。`note show` 不指定版本时取当前；返回同一份版本元数据和原文窗口（UTF-8 字节偏移，缺省 4096 字节、最大 16384、返回下一字符边界，坏偏移 `USAGE`），不会把笔记换成另一个相同文档 ID 的笔记。旧版不自动再抽取/索引。`note history/show` 在归档库只读可用，不触发迁移或修复。
 - 供后续问答复用的边界（RS4）：每次打开引用或复用上下文时，重新核对本次授权、资料可见性及 `SourceLocation` 的当下 epoch；出处、版本、解析代、提及载荷须分别核对相应权威事实。无权、墓碑、仅历史、旧 epoch 或旧支持不能从此前的引文缓存补回正文。`note show --version` 是面向本机用户的显式历史入口，其结果不是活证据，也不是自动续聊的上下文。不在本段新增问答表或接口。
 - `doc delete` 删除这份内容资料的文件出处（含作为子件的所有活文件出处），并注销因此失去最后活来源的下级；其他独立来源及笔记引用保留。同一内容仍归活笔记或有版本保留引用时按引用实际可见性输出 `retained_for_note`，不把它称为全局擦除；只有笔记来源时用 `note delete`。删除笔记注销它的所有版本和笔记出处，不影响其他笔记及独立文件。确认文本列受影响的份数/笔记版本数、共享保留数及不可从产品恢复；无 TTY 须 `--yes`，取消 `DENIED`；Rust GUI 弹确认并丢弃前端的 `yes`。确认后用核心冻结的完整 ID 与安全计划戳（共同契约的 `if_plan`，CLI 显式 `--yes` 无戳时冻结调用开始那份计划）；复核发现范围或版本变了返回 `CONFLICT`，不能悄悄扩大范围。结果含已验证目标 ID、墓碑/保留计数、回收待办，不含被删正文。原始外部文件不变；不承诺擦除加密备份、导出、问答或已另存的独立笔记。
-- `doc gc` 只处理经复核已无保留引用的对象，以及无发布者的遗留密文孤儿/暂存；不选资料，不需要再确认，不开放给模型。需活项目，有界、可重跑。初值 `limit` 100、1–1000（总候选上限）；结果给 `op_id`、`scanned/removed/bytes_reclaimed/skipped_busy/failed`、`more`，遇物理删除失败而可安全继续时 `PARTIAL`。缺文件/遗留工作按恢复协议幂等处理，不因打开项目或执行读命令自动扫盘。
+- `doc gc --dry-run` 在同一快照复核已登记的待办和保留引用，输出 `scanned`、`reclaimable` 与 `more`，删除与释放字节计数为零。实现物理回收后，`doc gc` 只处理经复核已无保留引用的对象，以及无发布者的遗留密文孤儿/暂存；不选资料，不需要再确认，不开放给模型。需活项目，有界、可重跑。初值 `limit` 100、1–1000（总候选上限）；结果给 `op_id`、`scanned/removed/bytes_reclaimed/skipped_busy/failed`、`more`，遇物理删除失败而可安全继续时 `PARTIAL`。缺文件/遗留工作按恢复协议幂等处理，不因打开项目或执行读命令自动扫盘。
 
 ### 12.12 切片 10b 的错误码与审计
 
@@ -1154,6 +1160,8 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 
 ### 15.8 图谱邻域、总览与度数
 
+度数、邻域和总览在读快照内核对资料可见性，沿用 `entity stats` 与默认 `relation list` 的活跃证据口径。仅历史资料退出活跃统计，真删除后的证据与依赖该证据的旧摘要按第 15.6 节遮断。独立的活支持经核实后仍可计入。
+
 - **邻域**。`graph neighbors` 缺省一跳，接受 1 或 2；起点传入 1 至 50 个完整实体 ID。可用已并入 ID，解析成规范 ID 后去重。起点必须是有已核实活证据的候选或确认实体。无效 ID 返回 `USAGE`；缺失、驳回或退役的起点在完整投影中返回 `NOT_FOUND`，未完成投影中返回 `CONFLICT`。`--max-nodes` 含起点，缺省 500，允许 1 至 5000；少于规范起点数返回 `USAGE`。
 - 展开沿关系的任一方向，返回边仍保留本体方向。`--type` 和 `--state` 筛边，缺省只用活跃候选与确认关系。先按规范 ID 排起点，再广度优先，每步按聚合边代表 ID 选择新节点。返回节点按访问次序，边按代表 ID 排序，含所有已返回节点之间符合筛选的聚合边，字段与关系列表相同（含 `base_edge_count`）。
 - `nodes` 给 `id`、`type`、`category`、`label`、`state`、`degree` 和 `remaining_neighbors`。这里的度数计符合本次边筛选的全部相连聚合边，包含边另一端未出现在结果中的情况。`remaining_neighbors` 按未列出的不同规范邻居计数，平行边只贡献一个邻居。到达指定深度的边界节点也返回此计数。`truncated` 在节点上限挡住了指定深度内的节点时为真；边界本来就处于展开深度之外的邻居由余数表示。
@@ -1202,7 +1210,7 @@ clairmap search text --stdin < keywords.txt
 ### 16.4 `search index-status` 与 `search index-run`
 
 - `cli.search-index-status`：`state=unbuilt|building|ready|incompatible`、可选 `index_version`、当前 epoch 登记的目标 `pending`（含运行中）与 `failed`，可按通道计数；`ready` 仅表示初扫结束，不能据此忽略失败、待处理或资料未解析。状态/普通查询不隐式补建或迁移，旧库安全读版本后报 `unbuilt`，不把缺表当正常空搜索。新建或补建含活元数据、笔记和已发布 IR，不启动 worker。
-- `search index-run`（单项目，允许归档）：缺省补建或续跑；`--rebuild` 换索引 epoch（同版已有未完成的初扫就续本轮），`--retry-failed` 只重排当前失败目标，两者互斥；新格式不兼容须重建。`--budget-secs` 缺省 30，范围 1–300，批间判断协作预算，不保证不可中断步长或备份能准时退出。`cli.search-index-run`：`op_id`、`mode`、`indexed`、`empty`、`superseded`、`failed`、`remaining`、`index`，必要时 `budget_reached` 或 `interrupted`。`indexed` 计已发布的非空索引目标，不计窗口；大目标可分批处理，尚未发布时仍在 `remaining` 中。遇预算或优雅中断可重跑，按第 3 节的长操作约定收尾。不得并发维护同一项目；与归档状态改变及删除互斥，详见 ADR-0044 D142。自动运行是写命令的有限接续，失败只报固定提示、不撤已提交资料、不更改原命令的成功退出。
+- `search index-run`（单项目，允许归档）：缺省补建或续跑；`--rebuild` 换索引 epoch（同版已有未完成的初扫就续本轮），`--retry-failed` 只重排当前失败目标，两者互斥；新格式不兼容须重建。`--budget-secs` 缺省 30，范围 1–300，项目预约、打开数据库及开始审计后起算消费预算，批间检查并提交续建进度。单批完成后让出，打开库和单批的不可中断步骤可能使总耗时超过预算。`cli.search-index-run`：`op_id`、`mode`、`indexed`、`empty`、`superseded`、`failed`、`remaining`、`index`，必要时 `budget_reached` 或 `interrupted`。`indexed` 计已发布的非空索引目标，不计窗口；大目标可分批处理，尚未发布时仍在 `remaining` 中。遇预算或优雅中断可重跑，按第 3 节的长操作约定收尾。不得并发维护同一项目；与归档状态改变及删除互斥，详见 ADR-0044 D142。自动运行是写命令的有限接续，失败只报固定提示、不撤已提交资料、不更改原命令的成功退出。
 
 ### 16.5 错误码
 
@@ -1253,3 +1261,30 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 - `projects[]` 以 `project_id/state/budget/category_available` 为基本信息，分别可带 `index/projection/reason/no_effective_ir/parse_tasks_incomplete`。无词不查索引，不给 `index`；未选图筛项不给 `projection`；`category_available=false` 不代表未分类。显式指定类别且无分类提供方时是 `CONFLICT`，不给假空列表。全文不指定单篇且已查项目解析任务时，用 `parse_tasks_incomplete` 单列失败、待处理等解析信号（含旧代，不等同于缺正文的文档数）；`more` 只描述已发布、通过复核的可搜索字段。
 - 全文命中包含 `project_id/document_id/kind/field/location/excerpt/match`。`source-location` 按 `type=block|provenance|note` 判别，含项目、文档、资料修订、字段和原字段 UTF-8 `range`；块含 `generation/block_id` 和可选 `block_seq/locator`，出处含 `provenance_id/provenance_revision`，笔记含 `note_id/version_id`。新锚点使用现有记录的修订标识（`hlc {wall_ms,counter}`、`client_id`）；真正的资料生命周期戳与复活围栏随第二段落地，不能用本期事实修订声称可以防复活。旧 `cli.search-text` 与 9b `GraphEvidence` 契约不改。
 - `doc locate` 使用 `cli.doc-locate-params` 和 `cli.doc-locate`（第 12.10 节）。用缓存的 9b 证据跳转时传原 `expect_generation/expect_block/expect_mention_hlc/expect_mention_by`；用新搜索锚点跳转时传相应字段、范围、代/版本及 `expect_epoch`（`wall_ms:counter:client_id`），出处同时传 `expect_provenance_hlc/expect_provenance_by`。旧代不可读、修订不符时不重找相近文字。`windows[].location/excerpt/ranges/range_truncated` 分别携锚点、上下文和完整字节区间；说明型字串在 CLI 仅安全转义。反查每页至多核对 8 条提及（`limit` 为 1–8，默认 8；空页也可能有 `next_cursor`）。图的覆盖状态独立于已核实的原文窗口。
+
+## 17. 项目问答（LLM-007、LLM-010，ADR-0050 D167）
+
+全部是项目作用域命令，采用第 10.4 节的 `--project` 选择规则，执行时固定一次项目 ID。首段提供给可信本机 CLI 和 GUI。问答命令不作为模型工具、MCP 工具或本地 API 入口。未实现的命令不进入能力发现。参数契约为 `cli.qa-<动作>-params`。另登记通用输出和流形状，由契约生成 Schema。
+
+| CLI（规范名为 `qa.<动作>`） | 副作用 | 参数和约束 | 输出契约 |
+|---|---|---|---|
+| `qa create [--title <标题>]` | 写 | 缺省固定标题“新对话”。标题去首尾空白后须非空，至多 256 UTF-8 字节，拒绝控制字符和多行。允许重名，用 ID 区分 | `cli.qa-conversation` |
+| `qa list [--limit N] [--cursor <游标>]` | 只读 | 本项目活会话按最近变动（HLC、ID）降序。默认 20，1–100 | `cli.qa-list`，会话摘要、可选下一页游标 |
+| `qa show <会话ID> [--turn <轮ID> \| --limit N [--cursor <游标>]]` | 只读 | 单轮用于复核或对照。历史按创建 HLC、ID 取最近页（默认 20，1–100），适配层可在页内按正序呈现 | `cli.qa-show`，会话、轮列表、可选下一页游标 |
+| `qa rename <会话ID> --title <标题>` | 写 | 与创建使用同一标题约束 | `cli.qa-conversation` |
+| `qa delete <会话ID> [--yes]` | 破坏性 | 按第 4 节确认，GUI 由 Rust 弹框。存活轮存在时报冲突 | `cli.qa-delete`，会话 ID、`deleted` |
+| `qa ask <会话ID> [--stdin \| --retry <轮ID>] [--config <名称>] [--about <类型:ID>]` | 写、长操作 | 新问题从 stdin 或交互输入。`--retry` 和新问题、`--about` 互斥。缺省模型配置见下文 | `cli.qa-turn`，另有 `cli.qa-stream-event` |
+| `qa cancel <轮ID>` | 写 | 请求停止当前项目中的对应轮。请求已登记、已登记过或已结束各有状态，可重复调用 | `cli.qa-cancel`，轮 ID、`state=requested\|already_requested\|finished` |
+| `qa cite <轮ID> <引用ID>` | 只读 | 使用存下来的原锚点重新鉴权和定位，无任意路径或重搜项 | `cli.qa-citation`，`state=exact\|unavailable`，可用时给来源类型、对象 ID 和 `SourceLocation` |
+
+- 所有实体 ID 为核心生成的完整 ID。游标由核心验证并绑定项目、列表及会话。无效或跨作用域游标给 `USAGE`。会话摘要含项目、会话 ID、标题、创建与修改时间及轮数。会话与轮次列表不含已打墓碑或无权读取的记录。两种情况用相同的查找错误。
+- `qa.ask` 的核心参数含 `conversation_id`、可选 `config`，并在 `question` 与 `retry_of` 中取其一。CLI 从非终端 stdin（`--stdin`，读至 EOF）或交互提示（无回显，结束本次输入时提交）传 UTF-8 问题。没有把问题交给 argv 的位置参数。GUI 在 `params.question` 提交，随即清空已发送的输入缓冲，不持久化到 WebView。问题至多 8 KiB UTF-8，空白或全不可见文本拒绝。可选 `about` 是同项目的资料、提及、实体、关系或可验证的原文锚点。CLI 可以传对象的完整 ID，GUI 的选区传 `SourceLocation`，通过工具取正文。发现待该类型有活证据入口后接入。CLI 例：`clairmap qa ask <会话ID> --stdin --config <名称>`。新提问缺省用应用默认配置，重跑缺省沿用旧轮配置并核对修订（更换用 `--config` 显式指定）。没有自动重试旧轮或自动切换到别的提供方。
+- `cli.qa-turn` 含项目／会话／轮 ID、可选 `retry_of`、问题及关于锚点、状态（`running\|completed\|cancelled\|timed_out\|failed\|interrupted`），模型配置 ID 与显示名、模型和有效参数、模板版本、去向与是否已有出机尝试、安全原因类别、耗时和计数。只有成功完成才有 `answer`，其 `kind=answered\|insufficient\|limited`。`segments[]` 是按顺序的陈述，每条含纯文本及一个或多个引用 ID。证据不足的固定文案和缺口用独立的状态字段交给界面。`citations[]` 提供已校验的原锚点与当前可用状态。`queries[]` 是已完成的安全查询摘要（工具名、已允许呈现的查询条件、结果数与截断状态）。条件由项目库按会话授权读取，日志不含这些值。文本字段均按 `x-untrusted` 处理。历史可以保留已失效的陈述，定位经 `qa cite` 再次验证。
+- `cli.qa-stream-event` 是按 `type` 区分的联合。公共字段 `project_id/conversation_id/turn_id/seq`。`started` 仅含 ID，`phase` 带固定阶段（等许可、查询、生成）和计数，`segment` 带一条已校验陈述及引用 ID，`finished` 在提交之后带终态、固定原因和计数。单条序列化事件至多 4 KiB。传播给 GUI 的是调用专属 IPC 通道。现有通用进度事件仍只有计数。通道只是预览。`run_command` 的终态回包或再查 `qa.show` 才是已保存结果。CLI 人读模式可流式输出，`--json` 保持一份终态信封。审计未成功时不发成功终态或完成内容。
+- 单项目全文工具复用第 16 节的全文读实现，另登记无条件只读的 `search project-text <关键词> [--document <ID>] [--limit N] [--cursor <游标>]`，输出 `cli.search-project-text` 的有界命中、`SourceLocation`、已知缺口与可选下一页。参数契约为 `cli.search-project-text-params`，接受第 10.4 节的项目选项，工具视图由核心注入固定项目。它仅遍历活工作集，模型版本的调用预算与截断见 ADR-0050 第 3 节。
+
+错误和退出：
+
+- `USAGE` 用于参数约束，`NOT_FOUND` 用于不可访问的项目、会话、轮或配置不存在（包含没有缺省配置），`DENIED` 用于归档写入、在线闸门与入口策略。同会话已有活轮、来源并发失效或原模板／配置修订不可重用为 `CONFLICT`。已知引用失效时 `qa cite` 返回 `state=unavailable` 和固定提示，不带原文。未知引用 ID 则为 `NOT_FOUND`。
+- 服务调用、超时与预算用第 3 节的三个问答错误码。答出了有依据的有限陈述或证据不足是成功终态，返回范围及缺口。审计、完整性与数据库错误沿用 `INTERNAL`、`INTEGRITY` 或已有库忙映射。
+- 已接受且终止状态已提交时，失败信封可带 `cli.qa-terminal`（项目、会话与轮 ID、固定状态与原因、计数），需授权后经 `qa show` 读取历史。取消属正常终态 `status=cancelled`。CLI 自己收到 Ctrl-C/SIGTERM 时分别退出 130/143，另一调用请求停止时退出 0。未能审计收尾时按内部错误返回。说明和提示使用固定类别与文案，禁止回显问题、资料值、完整配置内容、工具参数及模型原始错误。

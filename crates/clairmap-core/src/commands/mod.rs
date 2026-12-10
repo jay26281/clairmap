@@ -16,6 +16,7 @@ mod extract;
 mod graph;
 mod ingest;
 mod key;
+mod lifecycle;
 mod llm;
 mod log;
 mod mention;

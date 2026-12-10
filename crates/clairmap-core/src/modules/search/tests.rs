@@ -103,7 +103,7 @@ fn sec_005_sec_006_search_encrypted_pages_wal_and_shadow_tables() {
         &session,
         clairmap_contracts::search::IndexMode::Auto,
         false,
-        std::time::Instant::now() + Duration::from_secs(10),
+        Duration::from_secs(10),
         None,
     )
     .unwrap();
@@ -571,7 +571,7 @@ fn sch_001_search_crash_requeues_and_never_exposes_an_unpublished_window() {
         &fresh,
         IndexMode::Continue,
         false,
-        std::time::Instant::now() + Duration::from_secs(10),
+        Duration::from_secs(10),
         None,
     )
     .unwrap();
@@ -694,11 +694,14 @@ fn prj_010_sch_001_search_all_merges_project_ranks_and_checks_each_mask() {
     }
     let before = list_events(&runtime.global).unwrap().len();
 
-    let result = ok(
-        &engine,
-        "search.text",
-        json!({"query": query, "all_projects": true, "limit": 3}),
-    );
+    // 负载高时时间预算会让跨项目检索只完成一部分；这里只验证合并与遮挡。
+    let result = crate::test_support::without_cross_project_search_deadline(|| {
+        ok(
+            &engine,
+            "search.text",
+            json!({"query": query, "all_projects": true, "limit": 3}),
+        )
+    });
     assert_eq!(result["scope"], "all_projects");
     assert_eq!(result["projects"].as_array().unwrap().len(), 3);
     let hits = result["hits"].as_array().unwrap();
@@ -1013,6 +1016,7 @@ fn sch_002_filter_source_and_import_time_are_one_active_provenance() {
 
 #[test]
 fn sch_002_prj_010_cross_project_filter_returns_full_hits_only_after_global_audit() {
+    use crate::test_support::without_cross_project_search_deadline;
     use clairmap_contracts::{audit::Via, cli::ErrorCode};
     let env = Env::new();
     let engine = env.engine();
@@ -1026,7 +1030,7 @@ fn sch_002_prj_010_cross_project_filter_returns_full_hits_only_after_global_audi
     ok(&engine, "project.archive", json!({"project": archive}));
     let params = json!({"query": "合成跨库", "all_projects": true, "kind": "note"});
     let gui = env.engine().with_via(Via::Gui);
-    let data = ok(&gui, "search.filter", params.clone());
+    let data = without_cross_project_search_deadline(|| ok(&gui, "search.filter", params.clone()));
     assert_eq!(data["scope"], "all_projects");
     assert_eq!(data["hits"][0]["project_id"], archive);
     assert_eq!(data["hits"][0]["location"]["type"], "note");
@@ -1042,7 +1046,9 @@ fn sch_002_prj_010_cross_project_filter_returns_full_hits_only_after_global_audi
     let runtime = engine.runtime().unwrap();
     // xtask-allow(R1): 在测试库注入全局审计收尾故障。
     runtime.global.tamper_for_tests("CREATE TRIGGER sch_filter_audit_fail BEFORE INSERT ON aud_event WHEN NEW.action = 'search_all' AND json_extract(NEW.detail, '$.phase') = 'done' BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
-    let failure = engine.run_command("search.filter", params).unwrap_err();
+    let failure =
+        without_cross_project_search_deadline(|| engine.run_command("search.filter", params))
+            .unwrap_err();
     assert_eq!(failure.code, ErrorCode::Internal);
     assert!(!failure.message.contains("合成跨库"));
 }

@@ -76,6 +76,7 @@ pub(crate) fn zeroize_lines(lines: &mut [OcrCacheLine]) {
 /// 要写进缓存的一项：哪份文档、哪张图、识别出的行。不实现 `Debug`，释放时清零。
 pub(crate) struct OcrCacheEntry {
     pub(crate) document_id: String,
+    pub(crate) attempt_id: String,
     pub(crate) key: [u8; 32],
     pub(crate) lines: Vec<OcrCacheLine>,
 }
@@ -90,6 +91,7 @@ impl Drop for OcrCacheEntry {
 #[derive(Clone)]
 pub(crate) struct OcrStore {
     pub(crate) document_id: String,
+    pub(crate) attempt_id: String,
     pub(crate) sender: mpsc::Sender<OcrCacheEntry>,
 }
 
@@ -98,6 +100,7 @@ impl OcrStore {
     pub(crate) fn send(&self, key: [u8; 32], lines: Vec<OcrCacheLine>) {
         let _ = self.sender.send(OcrCacheEntry {
             document_id: self.document_id.clone(),
+            attempt_id: self.attempt_id.clone(),
             key,
             lines,
         });

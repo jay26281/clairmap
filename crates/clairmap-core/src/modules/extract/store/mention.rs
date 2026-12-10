@@ -198,7 +198,10 @@ fn replace_partition(
              AND (?4 IS NULL OR (extractor_version = ?3 AND EXISTS ( \
                SELECT 1 FROM json_each(ext_mention.attributes) a \
                WHERE json_extract(a.value, '$.name') = 'source_partition' \
-                 AND json_extract(a.value, '$.value') = ?4)))",
+                 AND (json_extract(a.value, '$.value') = ?4 OR \
+                   (deleted=1 AND extractor_id='clairmap.llm' AND \
+                    ((?4='note_extract' AND json_extract(a.value, '$.value')='block_extract') OR \
+                     (?4='block_extract' AND json_extract(a.value, '$.value')='note_extract')))))))",
             &[
                 Param::from(document_id),
                 Param::from(extractor),
@@ -749,9 +752,20 @@ pub(crate) fn mention_page(
         Some((document, block, start, id)) => (1_i64, document, block, start, id),
         None => (0, "", "", 0, ""),
     };
-    view.query_all(
-        &format!(
-            "SELECT {MENTION_COLUMNS} FROM ext_mention \
+    let mut rows = Vec::new();
+    let mut active_doc = None;
+    let mut position = (
+        has_after,
+        document_id.to_owned(),
+        block_id.to_owned(),
+        span_start,
+        mention_id.to_owned(),
+    );
+    while rows.len() < query.limit as usize {
+        let (has_after, document_id, block_id, span_start, mention_id) = &position;
+        let batch = view.query_all(
+            &format!(
+                "SELECT {MENTION_COLUMNS} FROM ext_mention \
              WHERE (?1 IS NULL OR document_id = ?1) \
                AND (?2 IS NULL OR entity_type = ?2) \
                AND (?3 IS NULL OR rule = ?3) \
@@ -759,22 +773,60 @@ pub(crate) fn mention_page(
                AND (?5 = 1 OR deleted = 0) \
                AND (?6 = 0 OR (document_id, block_id, span_start, mention_id) > (?7, ?8, ?9, ?10)) \
              ORDER BY document_id, block_id, span_start, mention_id LIMIT ?11"
-        ),
-        &[
-            Param::from(query.document_id),
-            Param::from(query.entity_type),
-            Param::from(query.rule),
-            Param::from(query.flag_column.is_some()),
-            Param::from(query.include_retired),
-            Param::from(has_after),
-            Param::from(document_id),
-            Param::from(block_id),
-            Param::from(span_start),
-            Param::from(mention_id),
-            Param::from(i64::from(query.limit)),
-        ],
-        mention_from_row,
-    )
+            ),
+            &[
+                Param::from(query.document_id),
+                Param::from(query.entity_type),
+                Param::from(query.rule),
+                Param::from(query.flag_column.is_some()),
+                Param::from(query.include_retired),
+                Param::from(*has_after),
+                Param::from(document_id),
+                Param::from(block_id),
+                Param::from(*span_start),
+                Param::from(mention_id),
+                Param::from(query.limit),
+            ],
+            mention_from_row,
+        )?;
+        if batch.is_empty() {
+            break;
+        }
+        for row in batch {
+            if active_doc
+                .as_ref()
+                .is_none_or(|(id, _): &(String, bool)| id != &row.document_id)
+            {
+                active_doc = Some((
+                    row.document_id.clone(),
+                    crate::modules::ingest::search_document(view, &row.document_id)?,
+                ));
+            }
+            if active_doc.as_ref().is_some_and(|(_, current)| *current) {
+                position = (
+                    1,
+                    row.document_id.clone(),
+                    row.block_id.clone(),
+                    row.span_start.min(i64::MAX as u64) as i64,
+                    row.id.clone(),
+                );
+                rows.push(row);
+                if rows.len() == query.limit as usize {
+                    break;
+                }
+            } else {
+                // 整份资料已经退出，键集直接跳到下一份，避免逐页扫描墓碑。
+                position = (
+                    1,
+                    row.document_id,
+                    "\u{10ffff}".into(),
+                    i64::MAX,
+                    String::new(),
+                );
+            }
+        }
+    }
+    Ok(rows)
 }
 
 /// `mention show` 的同区间其他候选：同一文档、同一块、同一区间上别的提及（生效的），按类型与提及 ID 排序。
@@ -805,14 +857,21 @@ pub(crate) fn children_of(
     view: &Query<'_>,
     parent_id: &str,
 ) -> Result<Vec<StoredMention>, SqlError> {
-    view.query_all(
+    let mut rows = view.query_all(
         &format!(
             "SELECT {MENTION_COLUMNS} FROM ext_mention \
              WHERE parent_id = ?1 AND deleted = 0 ORDER BY block_id, span_start, mention_id LIMIT 1000"
         ),
         &[Param::from(parent_id)],
         mention_from_row,
-    )
+    )?;
+    let mut visible = Vec::with_capacity(rows.len());
+    for row in rows.drain(..) {
+        if crate::modules::ingest::search_document(view, &row.document_id)? {
+            visible.push(row);
+        }
+    }
+    Ok(visible)
 }
 
 /// 生效的提及按实体类型的计数（墓碑不算）；`document_id` 为 `Some` 时只数那份文档。
@@ -869,6 +928,66 @@ fn count_of(value: i64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn llm_004_note_and_file_partitions_handoff_the_same_mention_id() {
+        use crate::modules::ingest::test_support::{TestProject, write_tx};
+        use clairmap_contracts::ontology::{AttributePair, EntityType};
+        let p = TestProject::new();
+        let doc = "doc_12345678901234567890123456789012";
+        let mut candidate = CandidateMention {
+            id: "men_00000000000000000000000000000001".into(),
+            block_id: "blk_00000000000000000000000000000001".into(),
+            span: clairmap_contracts::common::Span { start: 0, end: 3 },
+            parts: Vec::new(),
+            entity_type: EntityType::Host,
+            raw: "abc".into(),
+            normalized: Some("abc".into()),
+            canon_v: Some(1),
+            rule: "fixture/test".into(),
+            pack_version: "1".into(),
+            confidence: 0.9,
+            attributes: vec![AttributePair {
+                name: "source_partition".into(),
+                value: "block_extract".into(),
+            }],
+            example: false,
+            partial: false,
+            unbound: false,
+            parent: None,
+        };
+        let put = |tx: &mut Tx<'_>, partition, candidate: &CandidateMention| {
+            write_mention_partition(
+                tx,
+                doc,
+                "clairmap.llm",
+                "1",
+                Some(partition),
+                std::slice::from_ref(candidate),
+            )
+        };
+        write_tx(&p.session, |tx| {
+            assert_eq!(put(tx, "block_extract", &candidate)?.inserted, 1);
+            assert_eq!(
+                retire_mentions(tx, doc, Some("clairmap.llm"), Some("block_extract"))?,
+                1
+            );
+            candidate.attributes[0].value = "note_extract".into();
+            let moved = put(tx, "note_extract", &candidate)?;
+            assert_eq!((moved.inserted, moved.revived, moved.live), (0, 1, 1));
+            assert_eq!(
+                retire_mentions(tx, doc, Some("clairmap.llm"), Some("block_extract"))?,
+                0
+            );
+            assert_eq!(
+                retire_mentions(tx, doc, Some("clairmap.llm"), Some("note_extract"))?,
+                1
+            );
+            candidate.attributes[0].value = "block_extract".into();
+            assert_eq!(put(tx, "block_extract", &candidate)?.revived, 1);
+            Ok::<_, SqlError>(())
+        });
+    }
 
     /// D94 第 3 点：身份列（块 ID、区间、附加区间、抽取器、类型）与 `raw` 写入后永不更新——
     /// 三条 UPDATE 语句的列清单里都没有它们（`deleted` 与 `updated_*` 之外的列只有可变列）。

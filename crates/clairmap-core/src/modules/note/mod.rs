@@ -23,6 +23,7 @@
 
 mod add;
 mod error;
+mod lifecycle;
 mod read;
 mod store;
 #[cfg(test)]
@@ -78,7 +79,7 @@ pub(crate) fn is_note_document(
     view: &crate::infra::db::Query<'_>,
     document_id: &str,
 ) -> Result<bool, crate::infra::db::SqlError> {
-    Ok(store::note_of_document(view, document_id)?.is_some())
+    Ok(search_version(view, document_id, None)?.is_some())
 }
 
 #[derive(PartialEq, Eq)]
@@ -163,3 +164,7 @@ pub(crate) fn location_version(
     }
     Ok(Some((version, current)))
 }
+
+pub(crate) use lifecycle::{
+    NoteRemoval, edit_note, note_removal, retained_version_ids, switch_model_source,
+};

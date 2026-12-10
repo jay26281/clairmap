@@ -1,0 +1,59 @@
+{
+  "$id": "urn:clairmap:schema:cli.doc-gc-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "回收预览只交付计数。",
+  "properties": {
+    "bytes_reclaimed": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "failed": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "more": {
+      "type": "boolean"
+    },
+    "op_id": {
+      "type": "string"
+    },
+    "reclaimable": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "removed": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "scanned": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "skipped_busy": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "op_id",
+    "dry_run",
+    "scanned",
+    "reclaimable",
+    "removed",
+    "bytes_reclaimed",
+    "skipped_busy",
+    "failed",
+    "more"
+  ],
+  "title": "DocGcResult",
+  "type": "object"
+}
