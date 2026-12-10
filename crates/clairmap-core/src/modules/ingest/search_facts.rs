@@ -1,15 +1,13 @@
 use crate::infra::db::{Param, Query, Row, SqlError};
 
-use super::{IngestError, store};
+use super::IngestError;
 
 pub(crate) fn search_document(view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
-    Ok(view
-        .query_opt(
-            "SELECT 1 FROM ing_document WHERE document_id = ?1 AND deleted = 0",
-            &[document.into()],
-            |row| row.get_i64(0),
-        )?
-        .is_some())
+    let current = super::lifecycle::current_clause(view)?;
+    Ok(view.query_i64(
+        &format!("SELECT EXISTS(SELECT 1 FROM ing_document d WHERE d.document_id=?1 AND d.deleted=0 {current})"),
+        &[document.into()],
+    )? == 1)
 }
 
 pub(crate) fn search_document_ids(
@@ -17,7 +15,8 @@ pub(crate) fn search_document_ids(
     after: &str,
     limit: u32,
 ) -> Result<Vec<String>, SqlError> {
-    view.query_all("SELECT document_id FROM ing_document WHERE document_id > ?1 AND deleted = 0 ORDER BY document_id LIMIT ?2", &[after.into(), limit.into()], |row| row.get_text(0))
+    let current = super::lifecycle::current_clause(view)?;
+    view.query_all(&format!("SELECT d.document_id FROM ing_document d WHERE d.document_id > ?1 AND d.deleted = 0 {current} ORDER BY d.document_id LIMIT ?2"), &[after.into(), limit.into()], |row| row.get_text(0))
 }
 
 pub(crate) fn search_resolve_document(
@@ -89,7 +88,7 @@ pub(crate) fn search_has_unique_member(
     path: &str,
 ) -> Result<bool, SqlError> {
     let rows = view.query_all("SELECT document_id FROM ing_provenance WHERE parent_document_id = ?1 AND method = 'member' AND rel_path = ?2 AND deleted = 0 LIMIT 2", &[parent.into(), path.into()], |row| row.get_text(0))?;
-    Ok(rows.len() == 1 && store::find_document(view, &rows[0])?.is_some())
+    Ok(rows.len() == 1 && search_document(view, &rows[0])?)
 }
 
 /// 同文档、同字段同文字的活出处，按 ID 提供代表候选。查询只选择固定列。
@@ -132,22 +131,23 @@ pub(crate) fn search_tombstone_fixture(
     Ok(())
 }
 
-/// 取已存的文档事实修订，不把索引版本或解析代次冒充文档生命周期戳。
+/// 复核活资料后取已物化的生命周期戳；旧记录使用已存的文档事实修订。
 pub(crate) fn location_document(
     view: &Query<'_>,
     document: &str,
 ) -> Result<Option<clairmap_contracts::location::EvidenceRevision>, SqlError> {
-    use clairmap_contracts::{common::Hlc, location::EvidenceRevision};
+    super::lifecycle::current_epoch(view, document)
+}
 
+/// 仅为指定笔记版本核实保留的出处，不读名称、路径或来源。
+pub(crate) fn retained_note_provenance(
+    view: &Query<'_>,
+    document: &str,
+    provenance: &str,
+) -> Result<Option<String>, SqlError> {
     view.query_opt(
-        "SELECT coalesce(updated_hlc, created_hlc), coalesce(updated_by, created_by) \
-         FROM ing_document WHERE document_id = ?1 AND deleted = 0",
-        &[document.into()],
-        |row| {
-            Ok(EvidenceRevision {
-                hlc: Hlc::unpack(row.get_i64(0)?).map_err(|_| SqlError::row_shape(0))?,
-                client_id: row.get_text(1)?,
-            })
-        },
+        "SELECT batch_id FROM ing_provenance WHERE document_id=?1 AND provenance_id=?2 AND method='note' AND deleted=0",
+        &[document.into(), provenance.into()],
+        |row| row.get_text(0),
     )
 }

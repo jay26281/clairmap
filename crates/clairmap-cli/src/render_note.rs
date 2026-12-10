@@ -1,0 +1,70 @@
+//! 随手记的版本和原文展示：正文只作终端文本，不解释控制字符或标记。
+
+use std::fmt::Write;
+
+use clairmap_contracts::note::{NoteHistory, NoteVersion, NoteVersionInfo, NoteVersionState};
+use clairmap_core::text::{safe_display, safe_display_content};
+use serde_json::Value;
+
+pub(super) const RENDERERS: &[(&str, super::Renderer)] =
+    &[("note.history", render_history), ("note.show", render_show)];
+
+fn render_version(out: &mut String, version: &NoteVersionInfo) {
+    let state = match version.state {
+        NoteVersionState::Current => "当前",
+        NoteVersionState::Superseded => "已被替代",
+    };
+    let _ = writeln!(
+        out,
+        "版本 {}（{}）\n  文档 {}\n  SHA-256 {}\n  创建 HLC {}:{}",
+        safe_display(&version.version_id),
+        state,
+        safe_display(&version.document_id),
+        safe_display(&version.content_sha256),
+        version.created_hlc.wall_ms,
+        version.created_hlc.counter,
+    );
+}
+
+fn render_history(data: &Value) -> Option<String> {
+    let result: NoteHistory = serde_json::from_value(data.clone()).ok()?;
+    let mut out = format!(
+        "项目 {}　笔记 {}\n",
+        safe_display(&result.project_id),
+        safe_display(&result.note_id),
+    );
+    for version in &result.versions {
+        render_version(&mut out, version);
+    }
+    if let Some(cursor) = result.next_cursor {
+        let _ = writeln!(out, "下一页游标（--cursor）：{}", safe_display(&cursor));
+    }
+    Some(out)
+}
+
+fn render_show(data: &Value) -> Option<String> {
+    let result: NoteVersion = serde_json::from_value(data.clone()).ok()?;
+    let mut out = format!(
+        "项目 {}　笔记 {}\n",
+        safe_display(&result.project_id),
+        safe_display(&result.version.note_id),
+    );
+    render_version(&mut out, &result.version);
+    let window = &result.window;
+    let _ = writeln!(
+        out,
+        "原文：字节 {}..{}（共 {} 字节）",
+        window.offset, window.end, window.total_bytes,
+    );
+    for line in safe_display_content(&window.text).split_terminator('\n') {
+        let _ = writeln!(out, "  {line}");
+    }
+    if let Some(offset) = window.next_offset {
+        let _ = writeln!(
+            out,
+            "续读：--version {} --offset {offset}",
+            safe_display(&result.version.version_id),
+        );
+    }
+    Some(out)
+}

@@ -200,17 +200,8 @@ fn resolve_document(view: &Query<'_>, text: &str) -> Result<DocumentRow, IngestE
             reason: "文档 ID 至少 8 个字符（含 doc_）",
         });
     }
-    if let Some(row) = store::find_document(view, &text)? {
-        return Ok(row);
-    }
-    // 文档 ID 按字典序排列，带这个前缀的都排在“前缀本身”之后：从前缀处往后多取一个（候选上限加一），
-    // 看是否仍以它开头，以及有没有超出上限。
-    let mut matched: Vec<String> =
-        store::documents_after(view, Some(&text), MAX_CANDIDATES as u32 + 1)?
-            .into_iter()
-            .filter(|row| row.document_id.starts_with(&text))
-            .map(|row| row.document_id)
-            .collect();
+    // 完整 ID 与前缀同查活文档；明确的历史 ID 也不会泄漏给普通列表和详情。
+    let mut matched = store::current_documents_with_prefix(view, &text, MAX_CANDIDATES as u32 + 1)?;
     match matched.len() {
         0 => Err(IngestError::NotFound { what: "文档" }),
         1 => store::find_document(view, &matched.remove(0))?

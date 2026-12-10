@@ -1,4 +1,4 @@
-//! 随手记命令的参数与输出（NTE-001、NTE-002，见 docs/specs/command-api.md 与 ADR-0032）。
+//! 随手记命令的参数与输出（NTE-001–NTE-003，见 docs/specs/command-api.md、ADR-0032 与 ADR-0048）。
 //!
 //! 笔记正文可能含口令与内部地址：它只出现在加密库里，不进审计、日志与错误信息；命令行上不建议经 `--text <正文>`
 //! 传入（会留在 shell 历史与进程列表里），改用 `--text -` 从标准输入读取，或 `--from-clipboard`，或在终端里逐行输入。
@@ -6,6 +6,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::common::Hlc;
 use crate::ingest::{DuplicateInfo, DuplicatePolicy};
 use crate::parse_cmd::ParseSummary;
 
@@ -68,6 +69,105 @@ pub struct NoteAddResult {
     pub parse: Option<ParseSummary>,
 }
 
+/// `note history` 的参数。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoteHistoryParams {
+    /// 完整笔记 UUID。
+    pub note: String,
+    /// 命令级项目覆盖（PRJ-004）。
+    #[serde(default)]
+    pub project: Option<String>,
+    /// 每页版本数，缺省 50。
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 200))]
+    pub limit: Option<u32>,
+    /// 从上一页接续；游标过期须从首页开始。
+    #[serde(default)]
+    #[schemars(length(max = 1024))]
+    pub cursor: Option<String>,
+}
+
+/// `note show` 的参数。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoteShowParams {
+    /// 完整笔记 UUID。
+    pub note: String,
+    /// 命令级项目覆盖（PRJ-004）。
+    #[serde(default)]
+    pub project: Option<String>,
+    /// 完整版本 UUID；缺省选当前版本。
+    #[serde(default)]
+    pub version: Option<String>,
+    /// 原始 UTF-8 字节偏移（须在字符边界），缺省 0。
+    #[serde(default)]
+    #[schemars(range(max = 16_777_216))]
+    pub offset: Option<u32>,
+    /// 窗口字节数上限，缺省 4096；须容纳至少一个完整字符（末尾除外）。
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 16_384))]
+    pub limit: Option<u32>,
+}
+
+/// 版本相对于该笔记当前版本的状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteVersionState {
+    Current,
+    Superseded,
+}
+
+/// 历史与单版展示共用的版本元数据，不含正文或解析结果。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoteVersionInfo {
+    pub note_id: String,
+    pub version_id: String,
+    pub document_id: String,
+    /// 不可变原始正文的 SHA-256（小写十六进制）。
+    pub content_sha256: String,
+    pub created_hlc: Hlc,
+    pub state: NoteVersionState,
+}
+
+/// `note history` 的一页结果，按新到旧排列。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoteHistory {
+    pub project_id: String,
+    pub note_id: String,
+    pub versions: Vec<NoteVersionInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// 原始 UTF-8 正文的一段；各偏移以原字节计，不以终端显示长度计。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoteWindow {
+    /// 原文（untrusted）；终端须安全转义，界面只作文本渲染。
+    #[schemars(extend("x-untrusted" = true))]
+    pub text: String,
+    /// 起始字节（含）。
+    pub offset: u32,
+    /// 终止字节（不含）。
+    pub end: u32,
+    pub total_bytes: u32,
+    /// 还有正文时给下一字符的字节偏移；须与本版 `version_id` 一起使用。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<u32>,
+}
+
+/// `note show` 的结果（当前版本或显式选定的历史版本）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoteVersion {
+    pub project_id: String,
+    pub version: NoteVersionInfo,
+    pub window: NoteWindow,
+}
+
 /// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
 pub(crate) fn contracts() -> Vec<crate::Contract> {
     use crate::cli::ENVELOPE_VERSION;
@@ -75,6 +175,10 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
     vec![
         contract::<NoteAddParams>("cli.note-add-params", ENVELOPE_VERSION),
         contract::<NoteAddResult>("cli.note-add-result", ENVELOPE_VERSION),
+        contract::<NoteHistoryParams>("cli.note-history-params", ENVELOPE_VERSION),
+        contract::<NoteHistory>("cli.note-history", ENVELOPE_VERSION),
+        contract::<NoteShowParams>("cli.note-show-params", ENVELOPE_VERSION),
+        contract::<NoteVersion>("cli.note-version", ENVELOPE_VERSION),
     ]
 }
 

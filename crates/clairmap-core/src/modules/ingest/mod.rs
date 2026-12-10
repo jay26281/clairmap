@@ -56,6 +56,7 @@ mod error;
 #[cfg(test)]
 mod fault;
 mod file;
+mod lifecycle;
 #[allow(unused_imports)]
 mod parse_input;
 mod pipeline;
@@ -64,6 +65,9 @@ mod request;
 mod resume;
 mod search_facts;
 mod store;
+#[cfg(test)]
+pub(crate) use lifecycle::visibility_fixture;
+pub(crate) use lifecycle::{DocumentVisibility, document_visibility};
 pub(crate) use search_facts::*;
 #[cfg(test)]
 mod tests;
@@ -106,7 +110,7 @@ pub(crate) use self::fault::{Effect, Fault, FaultPlan};
 /// 解析模块取数的两个公开查询（ADR-0035 D54 第 7 点）：文档的输入对象与最早出处的扩展名、文档是不是随手记。
 #[allow(unused_imports)]
 pub(crate) use self::parse_input::{
-    DocumentOrigin, ParseInput, document_origin, extension_of, parse_input,
+    DocumentOrigin, ParseInput, document_origin, extension_of, parse_input, retained_input,
 };
 /// HLC → RFC 3339 文本（处理链与导入报告同一写法；解析模块用）。
 #[allow(unused_imports)]
@@ -194,6 +198,9 @@ const PROJECT_TABLES: &[TableSpec] = &[
     TableSpec::table("ing_batch_run", TableClass::L),
     TableSpec::table("ing_provenance", TableClass::S),
     TableSpec::table("ing_item", TableClass::L),
+    TableSpec::table("ing_doc_lifecycle", TableClass::L),
+    TableSpec::table("ing_gc_pending", TableClass::L),
+    TableSpec::table("ing_child_suppression", TableClass::S),
 ];
 
 /// 项目库里的文件导入模块迁移（模块键 `ing`）。
@@ -215,6 +222,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 3,
             name: "streams",
             sql: include_str!("migrations/0003_streams.sql"),
+        },
+        Migration {
+            version: 4,
+            name: "lifecycle",
+            sql: include_str!("migrations/0004_lifecycle.sql"),
         },
     ],
 };

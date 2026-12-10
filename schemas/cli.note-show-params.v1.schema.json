@@ -1,0 +1,55 @@
+{
+  "$id": "urn:clairmap:schema:cli.note-show-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`note show` 的参数。",
+  "properties": {
+    "limit": {
+      "default": null,
+      "description": "窗口字节数上限，缺省 4096；须容纳至少一个完整字符（末尾除外）。",
+      "format": "uint32",
+      "maximum": 16384,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "note": {
+      "description": "完整笔记 UUID。",
+      "type": "string"
+    },
+    "offset": {
+      "default": null,
+      "description": "原始 UTF-8 字节偏移（须在字符边界），缺省 0。",
+      "format": "uint32",
+      "maximum": 16777216,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖（PRJ-004）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "version": {
+      "default": null,
+      "description": "完整版本 UUID；缺省选当前版本。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "note"
+  ],
+  "title": "NoteShowParams",
+  "type": "object"
+}

@@ -21,8 +21,9 @@ pub(super) use self::batches::{
 #[allow(unused_imports)]
 pub(super) use self::documents::{
     CheckRow, DocOrder, DocQuery, DocumentRow, NewDocument, ObjectRow, count_documents_with_prefix,
-    count_query_documents, document_totals, documents_after, find_document, find_object,
-    insert_document, query_document_ids, query_documents, upsert_object,
+    count_query_documents, current_documents_with_prefix, document_totals, documents_after,
+    find_document, find_object, insert_document, query_document_ids, query_documents,
+    upsert_object,
 };
 #[cfg(test)]
 pub(super) use self::documents::{count_documents, list_documents};
