@@ -25,6 +25,9 @@ pub(crate) mod config;
 mod exchange;
 mod gate;
 mod ground;
+mod lifecycle;
+#[allow(unused_imports, reason = "10b 将在资料退役事务中调用")]
+pub(crate) use lifecycle::cancel_document;
 pub(crate) mod hw;
 mod net;
 pub(crate) mod probe;
@@ -107,8 +110,23 @@ pub(crate) fn candidates_of_document(
     view: &Query<'_>,
     document_id: &str,
 ) -> Result<Vec<LlmCandidate>, SqlError> {
-    Ok(store::project::candidates_of_document(view, document_id)?
-        .into_iter()
-        .map(run::candidate_view)
-        .collect())
+    let Some(input) = lifecycle::Input::current(view, document_id)? else {
+        return Ok(Vec::new());
+    };
+    let mut candidates = Vec::new();
+    let mut tasks = clairmap_contracts::llm_cmd::LlmTask::ALL.to_vec();
+    tasks.sort_by_key(|task| task.as_str());
+    for task in tasks {
+        let Some(job) = store::project::latest_job_for(view, document_id, task, None, true)? else {
+            continue;
+        };
+        if lifecycle::readable(view, &job, &input)? {
+            candidates.extend(
+                store::project::candidates_of_job(view, &job.job_id)?
+                    .into_iter()
+                    .map(run::candidate_view),
+            );
+        }
+    }
+    Ok(candidates)
 }

@@ -753,7 +753,7 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 
 ### 12.10 原文定位与双向跳转（PRV-003，ADR-0048 D161）
 
-本节至第 12.12 节为 10b 设计，尚未登记命令或生成 Schema。新增命令的参数契约按 `cli.<组>-<动作>-params` 命名，由核心注册表同时驱动 CLI 与适配层。新入口按 D156 给原值，不提供 `--mask` / `--reveal`；旧命令维持现有行为。资料字符串用 `x-untrusted`，CLI 安全转义，GUI 用 SafeText。
+第 12.10 节的原文定位与第 12.11 节的 `note history/show` 已登记。第 12.11 节其余命令及第 12.12 节相应写入规则仍为设计，未开放。新增命令的参数契约按 `cli.<组>-<动作>-params` 命名，由核心注册表同时驱动 CLI 与适配层。新入口按 D156 给原值，不提供 `--mask` / `--reveal`；旧命令维持现有行为。资料字符串用 `x-untrusted`，CLI 安全转义，GUI 用 SafeText。
 
 | 命令 | 副作用 | 位置参数与选项 | 输出类型 | 审计动作 |
 |---|---|---|---|---|
@@ -768,6 +768,8 @@ clairmap doc locate doc_0123456789abcdef0123456789abcdef --generation 2 --block 
 - `cli.doc-locate`：`state=exact|superseded|unavailable`、`location`（`SourceLocation` 判别联合）、可用时的 `windows[]`（每条 `excerpt{text,start,end,cut_before,cut_after}` 与 `ranges[]`；子区间相对于各自原字段）、`mentions[]`（含受控来源与适用的包/规则 ID）、`entities[]`（规范 ID、状态）、适用时 `relations[]`、`projection`、`next_cursor`。已删资料不可查；旧代原字节不再保存时只有提示/安全标识，不借当前同字串补窗口。历史原文可验证但不能当活跃图支持。CLI 以可视边界标识命中，JSON 用精确范围；分页仍校验同一锚点与覆盖。已验证但单个区间大于窗口上限时返回有限的命中内预览、完整数字区间和 `range_truncated`，不截成假匹配。
 
 ### 12.11 笔记版本、资料删除与回收（NTE-003，ADR-0048 D162、D163）
+
+当前实现只开放 `note history` 与 `note show`，限可信本机 CLI/GUI，不开放给 MCP、问答工具或远程入口。`note edit`、`note delete`、`doc delete`、`doc gc` 未注册：事务内的证据退役、模型取消与写回围栏、对象发布和回收门控未接齐。`ing` 第 4 步仅建结构，不为存量资料猜填状态或启动清理。
 
 | 命令 | 副作用 | 位置参数与选项 | 输出类型 | 审计动作 |
 |---|---|---|---|---|
@@ -788,6 +790,7 @@ clairmap doc gc --limit 100
 
 - 笔记／版本接受完整 UUID。编辑按 `note add` 的 UTF-8、16 MiB 与输入失败规则；标准输入和剪贴板沿用 `note add` 的适配机制（无两项输入时的交互/用法规则见第 4 节）；GUI 不新增业务 Tauri 命令。必填 `base_version` 防覆盖他人的编辑；同正文返回 `unchanged=true`，不追加版本，仍审计此次写命令。沿用选定版本的有效资料来源，不用编辑正文覆盖来源。结果含 `note_id`、`previous_version_id`、`current_version_id`、当前 `document_id`、`content_sha256`、`unchanged`、有限处理状态；`--no-parse` 仅不自动消费，元数据及原笔记仍可索引。
 - 历史按新到旧分页（50/1–200），给稳定笔记/版本/文档标识、SHA-256、创建 HLC、`current|superseded`，不跨项目；游标依笔记的版本/权限校验，过期从首页重来。`note show` 不指定版本时取当前；返回同一份版本元数据和原文窗口（UTF-8 字节偏移，缺省 4096 字节、最大 16384、返回下一字符边界，坏偏移 `USAGE`），不会把笔记换成另一个相同文档 ID 的笔记。旧版不自动再抽取/索引。`note history/show` 在归档库只读可用，不触发迁移或修复。
+- 供后续问答复用的边界（RS4）：每次打开引用或复用上下文时，重新核对本次授权、资料可见性及 `SourceLocation` 的当下 epoch；出处、版本、解析代、提及载荷须分别核对相应权威事实。无权、墓碑、仅历史、旧 epoch 或旧支持不能从此前的引文缓存补回正文。`note show --version` 是面向本机用户的显式历史入口，其结果不是活证据，也不是自动续聊的上下文。不在本段新增问答表或接口。
 - `doc delete` 删除这份内容资料的文件出处（含作为子件的所有活文件出处），并注销因此失去最后活来源的下级；其他独立来源及笔记引用保留。同一内容仍归活笔记或有版本保留引用时按引用实际可见性输出 `retained_for_note`，不把它称为全局擦除；只有笔记来源时用 `note delete`。删除笔记注销它的所有版本和笔记出处，不影响其他笔记及独立文件。确认文本列受影响的份数/笔记版本数、共享保留数及不可从产品恢复；无 TTY 须 `--yes`，取消 `DENIED`；Rust GUI 弹确认并丢弃前端的 `yes`。确认后用核心冻结的完整 ID 与安全计划戳（共同契约的 `if_plan`，CLI 显式 `--yes` 无戳时冻结调用开始那份计划）；复核发现范围或版本变了返回 `CONFLICT`，不能悄悄扩大范围。结果含已验证目标 ID、墓碑/保留计数、回收待办，不含被删正文。原始外部文件不变；不承诺擦除加密备份、导出、问答或已另存的独立笔记。
 - `doc gc` 只处理经复核已无保留引用的对象，以及无发布者的遗留密文孤儿/暂存；不选资料，不需要再确认，不开放给模型。需活项目，有界、可重跑。初值 `limit` 100、1–1000（总候选上限）；结果给 `op_id`、`scanned/removed/bytes_reclaimed/skipped_busy/failed`、`more`，遇物理删除失败而可安全继续时 `PARTIAL`。缺文件/遗留工作按恢复协议幂等处理，不因打开项目或执行读命令自动扫盘。
 
@@ -1074,6 +1077,7 @@ clairmap dict remove example.customer-words --from-project
 | 命令 | 副作用 | 位置参数与选项（不含通用选项） | 输出类型 | 审计动作 |
 |---|---|---|---|---|
 | `entity list` | 读 | `--type <类型>`、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--include-retired`、`--limit`、`--cursor` | `cli.entity-list` | — |
+| `entity stats` | 读 | `--limit`、`--cursor` | `cli.entity-stats` | — |
 | `entity show <实体 ID>` | 读 | `id` 必填；`--limit`、`--cursor` | `cli.entity-show` | — |
 | `relation list` | 读 | `--type <关系类型>`、`--entity <实体 ID>`（任一端）、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--include-retired`、`--limit`、`--cursor` | `cli.relation-list` | — |
 | `relation show <关系 ID>` | 读 | `id` 必填；`--limit`、`--cursor` | `cli.relation-show` | — |
@@ -1100,20 +1104,21 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 ### 15.2 实体
 
 - **列表** `cli.entity-list`：`items: EntitySummary[]`、可选 `next_cursor`、`projection`。每个规范实体最多一行，`id`、`type`、`identity_kind`、`canon_v`（如适用）、`label` 与可选 `normalized`、`state`、`sources`、`confidence`、`evidence_count`、`retired`。默认仅有活跃证据的候选/确认；`--state rejected` 可读活跃驳回，`--include-retired` 将退役项纳入（退役驳回仍须状态过滤）。活跃类有多个规范值时省略单一 `normalized`，详情在已投影的成员页显示分别归属的值；规范 ID 不是当前值的保证。文档过滤要求该文档提供有效证据；显式历史模式可按历史证据命中。
+- **统计** `cli.entity-stats`：`page_count`、`by_type`、`by_category`、可选 `next_cursor`、`projection`。只数有已核实活支持的规范候选与已确认实体，不数基础成员、驳回项或历史证据；每页按本体顺序列非零计数。不执行全库计数；全项目计数沿同一游标链从首页开始相加，遇到过期游标须重来，投影未完成不称总量完整。
 - **详情** `cli.entity-show`：`entity`、可选 `requested_id`（若旧 ID/并入 ID 跳转）、已知成员 ID、名称别名及其来源提及/出处定位、旧 ID 别名、证据页、可选 `next_cursor`、`projection`。显式 ID 可查已驳回或退役；标状态而不是返回一条貌似活跃的记录。别名、成员可用同一个分段详情游标分页（固定段序：证据、别名、基础成员），不内联整张关系表；用 `relation list --entity` 导航。
 - **选择状态** `cli.entity-selection`：`mention_id`、`state`（`automatic`、`selected`、`pending`）、可选 `selected_type` / `selected_mention_id` / `operation_id`；目标消失时可查旧 ID，按 D149 暂不以另一种类型进图；原解释重现时自动恢复，用户也可清除锁定。只返回状态和 ID，不返回原值或区间，也不打通图与抽取模块的私有表。
 - **写入** `cli.entity-decision-result`：`operation_id`、`operation`、受影响的基础与规范 ID、可选 `alias_id`、`mention_id`、`selection_state`、`warnings`（固定枚举，如既有 `cannot_link`）。不回显值或证据文字。入口以本次写快照展开左右两类的基础成员，冻结在同次操作里。已经同类的合并返回冲突并提示无需再合；不能撤开的拆分分隔也是冲突。拆分返回新基础 ID、结果规范 ID，旧 ID 仍查原侧。选择锁定不等于 `confirm`。
 
 ### 15.3 关系与共用分页
 
-- **列表** `cli.relation-list`：`items: RelationSummary[]`、可选 `next_cursor`、`projection`。每行 `id`、`type`、`from`/`to`（规范 ID、端点类型、原值标签）、`state`、`sources`、`confidence`、`evidence_count`、`retired`。默认活跃候选/确认；历史筛选同实体。`--entity` 解析旧 ID/合并跳转后匹配任一端，`--doc` 匹配边的证据而不是端点所有文档。每条证据边保留独立 ID。
-- **详情** `cli.relation-show`：`relation`、允许展示的 `attributes`、`evidence`、可选 `next_cursor`、`projection`；已退休/隐藏端点按历史状态显示。推断边不充当开放端口事实（ADR-0045 D152）。
+- **列表** `cli.relation-list`：`items: RelationSummary[]`、可选 `next_cursor`、`projection`。每行 `id`、`type`、`from`/`to`（规范 ID、端点类型、原值标签）、`state`、`sources`、`confidence`、`evidence_count`、`retired`。默认活跃候选/确认；历史筛选同实体。`--entity` 解析旧 ID/合并跳转后匹配任一端，`--doc` 匹配边的证据而不是端点所有文档。默认按（规范主体、关系类型、规范客体、规范身份属性）聚合；对称边先排序规范端点。以筛选后最小的有效基础 `rel_` ID 作为列表入口，`base_edge_count` 给有效基础边数，置信度取支持值最大，来源取并集；基础边 ID 不变。退役边保留独立历史行。
+- **详情** `cli.relation-show`：`relation`、允许展示的 `attributes`、`evidence`、可选 `next_cursor`、`projection`；可用任一当前基础边 ID 查询其聚合；`relation.id` 沿用请求 ID，供详情游标续读。详情展示同组有效基础边，每条证据带 `base_relation_id`，分页先按基础 ID 再按证据键。聚合只给共同身份属性，单边可给普通属性。退役或驳回的基础边单独查看；已删除资料不返回。超出单组预算返回 `CONFLICT`，不交付半组冒充完整统计。推断边不充当开放端口事实（ADR-0045 D152）。
 - **证据定位**：`GraphEvidence` 含提及 ID、文档 ID、可用时的原块与 UTF-8 字节区间及有序附加区间、证据角色、来源、输入代次、载荷修订及 `retired` / `unavailable`。载荷修订和入库 HLC 用分量而非打包整数传输。可信观测毫秒与入库 HLC 是不同字段，范围半开、缺值不匹配；与文档及来源必须在同一支持上满足。首段不复制原文窗口；出处经已有 `doc provenance` 按文档查，名称别名可另带其出处 ID。显式删除资料后旧派生摘要也不返回。
 - **分页**：缺省 50、上限 1000，正整数；超过上限按 1000。列表按 ID 字典序；证据先按安全标识（文档 ID、提及 ID、证据角色；实体再以基础身份破同分）排序，不在游标编码源偏移、秘密值或按秘密排序的键。别名/成员按 ID。游标绑定版本、项目、命令、范围及查询/图代次；篡改/错误格式或不同选择器为 `USAGE`，图代次或项目/全局审计版本变更为 `CONFLICT` 并指示从首页开始。有存活长操作时不交付或接续跨请求游标；不需游标的单快照读仍可执行。查询有独立字节、行数和工作预算。页可能少于请求条数，甚至为空而仍有游标。列表达到工作时限且已推进稳定键时，交付已完整校验的条目和续读游标，覆盖以 `pending` / `budget_exceeded` 表示（若尚未回填则保留 `backfill_required`）；不跳过未校验条目。仍未推进稳定键或详情达到时限时，返回可重试 `CONFLICT`。详情一页一个段，不跨段混排。过滤取交集；实体、关系、提及 ID 用全 ID；`--doc` 可沿用第 14 章文档 ID 前缀解析。`projection` 给 `current`、`backfill_required` 或 `pending`、可选原因/待处理数；过期贡献只在显式历史模式下可见并带标记。未完成时列表可空但不能声称无匹配；详情无法判断该 ID 时返回可重试 `CONFLICT`，各页不承诺跨命令快照。
 
 ### 15.4 审计与错误
 
-- 五条读命令固定只读，不写业务或披露事件；归档项目可浏览。首次运行仍遵守自动初始化约定；已存在库的浏览不做迁移、恢复或回填。物理迁移尚未应用时返回 `CONFLICT`，由正常写入口升级。
+- 读命令固定只读，不写业务或披露事件；归档项目可浏览。首次运行仍遵守自动初始化约定；已存在库的浏览不做迁移、恢复或回填。物理迁移尚未应用时返回 `CONFLICT`，由正常写入口升级。
 - `entity_decision` 在项目链单事务，目标仅验证后的实体 ID/提及 ID/项目 ID，`detail` 含固定 `op`、成功时的 `operation_id`、所选证据计数（如适用）。校验失败只许固定类别或已验证 ID，不能回显用户输入。`graph_project` 单事务/有界批次项目审计，目标项目 ID，`detail = {documents, entities_changed, relations_changed, pending}`（仅计数）。操作日志 O 与项目审计 A 是两种不同记录，不互代。
 
 | 情形 | 错误码（退出码） |

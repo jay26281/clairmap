@@ -43,14 +43,80 @@ pub(crate) fn insert_version(
     Ok(inserted == 1)
 }
 
-/// 笔记是否存在。
-// 只有测试使用；笔记的编辑与版本（NTE-003、NTE-004，切片 10）接入时使用
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn note_exists(view: &Query<'_>, note_id: &str) -> Result<bool, SqlError> {
+/// 笔记是否存在且未被删除。
+pub(super) fn note_exists(view: &Query<'_>, note_id: &str) -> Result<bool, SqlError> {
     Ok(view.query_i64(
         "SELECT count(*) FROM nte_note WHERE note_id = ?1 AND deleted = 0",
         &[Param::from(note_id)],
     )? == 1)
+}
+
+/// 活笔记的未删除版本事实。创建三元组也是从新到旧的稳定键集顺序。
+pub(super) struct VersionFacts {
+    pub(super) version_id: String,
+    pub(super) document_id: String,
+    pub(super) provenance_id: String,
+    pub(super) created_hlc: i64,
+    pub(super) created_by: String,
+}
+
+impl VersionFacts {
+    pub(super) fn order_key(&self) -> (i64, &str, &str) {
+        (self.created_hlc, &self.created_by, &self.version_id)
+    }
+}
+
+fn version_facts(row: &crate::infra::db::Row<'_>) -> Result<VersionFacts, SqlError> {
+    Ok(VersionFacts {
+        version_id: row.get_text(0)?,
+        document_id: row.get_text(1)?,
+        provenance_id: row.get_text(2)?,
+        created_hlc: row.get_i64(3)?,
+        created_by: row.get_text(4)?,
+    })
+}
+
+/// 当前版本；未来的编辑 CAS 在写事务的查询视图内用同一事实，不使用独立可变指针。
+pub(super) fn current_version(
+    view: &Query<'_>,
+    note: &str,
+) -> Result<Option<VersionFacts>, SqlError> {
+    Ok(version_page(view, note, None, 1)?.pop())
+}
+
+/// 按完整笔记及版本 ID 取确切事实，不用同文档下的另一条笔记代替。
+pub(super) fn version_by_id(
+    view: &Query<'_>,
+    note: &str,
+    version: &str,
+) -> Result<Option<VersionFacts>, SqlError> {
+    view.query_opt(
+        "SELECT v.version_id, v.document_id, v.provenance_id, v.created_hlc, v.created_by \
+         FROM nte_note_version v JOIN nte_note n ON n.note_id = v.note_id AND n.deleted = 0 \
+         WHERE v.note_id = ?1 AND v.version_id = ?2 AND v.deleted = 0",
+        &[note.into(), version.into()],
+        version_facts,
+    )
+}
+
+/// 在三元组之后继续（降序、排除该三元组）。由调用方设置页上限。
+pub(super) fn version_page(
+    view: &Query<'_>,
+    note: &str,
+    after: Option<(i64, &str, &str)>,
+    limit: u32,
+) -> Result<Vec<VersionFacts>, SqlError> {
+    // UUID 以 ASCII 开头，哨兵在所有有效客户端 ID 之后；首页也走同一个三元组索引范围。
+    let (hlc, by, id) = after.unwrap_or((i64::MAX, "~", ""));
+    view.query_all(
+        "SELECT v.version_id, v.document_id, v.provenance_id, v.created_hlc, v.created_by \
+         FROM nte_note_version v JOIN nte_note n ON n.note_id = v.note_id AND n.deleted = 0 \
+         WHERE v.note_id = ?1 AND v.deleted = 0 \
+           AND (v.created_hlc, v.created_by, v.version_id) < (?2, ?3, ?4) \
+         ORDER BY v.created_hlc DESC, v.created_by DESC, v.version_id DESC LIMIT ?5",
+        &[note.into(), hlc.into(), by.into(), id.into(), limit.into()],
+        version_facts,
+    )
 }
 
 /// 内容（文档）已经是哪条笔记的某个版本：取最早的一条笔记（`(created_hlc, created_by, note_id)` 最小）。

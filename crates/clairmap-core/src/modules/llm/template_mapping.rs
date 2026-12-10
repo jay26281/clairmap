@@ -222,13 +222,19 @@ fn load_confirmation(
     document: &str,
     candidate: &str,
 ) -> Result<Result<ConfirmationMapping, LlmError>, SqlError> {
+    let Some(input) = super::lifecycle::Input::current(view, document)? else {
+        return Ok(Err(unavailable()));
+    };
     let Some(head) = parse::current_ir(view, document)? else {
         return Ok(Err(unavailable()));
     };
     let Some(job) = store::latest_job_for(view, document, LlmTask::HeaderMap, None, true)? else {
         return Ok(Err(unavailable()));
     };
-    let rows = store::confirmable_header_call(view, &job.job_id, candidate, head.generation)?;
+    if !super::lifecycle::readable(view, &job, &input)? {
+        return Ok(Err(unavailable()));
+    }
+    let rows = store::confirmable_header_call(view, &job.job_id, candidate, input.generation)?;
     let Some(header_id) = rows
         .iter()
         .find(|r| r.candidate_id == candidate)

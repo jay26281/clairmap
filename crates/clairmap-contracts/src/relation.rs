@@ -92,6 +92,9 @@ pub struct RelationSummary {
     #[schemars(range(min = 0.0, max = 1.0))]
     pub confidence: f32,
     pub evidence_count: u64,
+    /// 聚合的有效基础边数；单边或历史详情可省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_edge_count: Option<u64>,
     pub retired: bool,
 }
 

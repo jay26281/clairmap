@@ -135,6 +135,11 @@ pub(crate) fn post(
         Box::new(socket)
     };
 
+    // 建连和 TLS 握手可能等很久；真正写请求前再让调用方复核已排队的输入。
+    if cancel() {
+        return Err(HttpError::Cancelled);
+    }
+
     // 请求头里有 API Key：整段请求头用完清零（TLS 库内部的缓冲不在清零范围内）。
     let mut head = Zeroizing::new(format!(
         "POST {}{} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nConnection: close\r\nAccept-Encoding: identity\r\n",

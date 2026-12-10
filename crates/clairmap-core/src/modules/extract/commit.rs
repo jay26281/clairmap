@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+use super::retirement::RetirementCommit;
 use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_set};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -24,6 +25,16 @@ impl FactProducer {
             ("clairmap.llm", Some("block_extract")) => Some(Self::ModelText),
             ("clairmap.llm", Some("header_map")) => Some(Self::ModelHeader),
             _ => None,
+        }
+    }
+
+    pub(super) fn owner(self) -> (&'static str, Option<&'static str>) {
+        match self {
+            Self::Rules => (clairmap_rules::ENGINE_ID, None),
+            Self::ModelNote => ("clairmap.llm", Some("note_extract")),
+            Self::ModelText => ("clairmap.llm", Some("block_extract")),
+            Self::ModelHeader => ("clairmap.llm", Some("header_map")),
+            Self::Relaxed => ("clairmap.rules.relaxed", Some("relaxed")),
         }
     }
 }
@@ -51,6 +62,24 @@ pub(crate) struct FactCommit<'a> {
 /// 钩子必须与提及写入同事务。禁止发送外部通知；错误须让事实与待办一起回滚。
 pub(crate) type ExtractCommit<'a> =
     dyn Fn(&mut Tx<'_>, FactCommit<'_>) -> Result<(), SqlError> + Send + Sync + 'a;
+
+/// 编排层的统一事务通知。退役不具备发布者证明，不能冒充一次空发布。
+#[allow(dead_code, reason = "资料生命周期编排接入时消费")]
+pub(crate) enum FactChange<'a> {
+    Published(FactCommit<'a>),
+    Retired(RetirementCommit<'a>),
+}
+
+pub(crate) type FactChangeHook<'a> =
+    dyn Fn(&mut Tx<'_>, FactChange<'_>) -> Result<(), SqlError> + Send + Sync + 'a;
+
+/// 兼容现有生产者的发布钩子，编排层可用同一个分发闭包处理发布和退役。
+#[allow(dead_code, reason = "资料生命周期编排接入时消费")]
+pub(crate) fn publication_hook<'a>(
+    dispatch: &'a FactChangeHook<'_>,
+) -> impl Fn(&mut Tx<'_>, FactCommit<'_>) -> Result<(), SqlError> + Send + Sync + 'a {
+    move |tx, change| dispatch(tx, FactChange::Published(change))
+}
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,6 +126,54 @@ pub(super) fn mention_current(
     }
 }
 
+pub(super) fn store_revisions(
+    tx: &mut Tx<'_>,
+    document: &str,
+    stamps: &BTreeMap<FactProducer, ProducerRevision>,
+) -> Result<(), SqlError> {
+    let encoded = serde_json::to_string(stamps).map_err(|_| SqlError::row_shape(0))?;
+    meta_set(tx, &key(document), &encoded)?;
+    Ok(())
+}
+
+fn yara_key(document: &str) -> String {
+    format!("ext_yara_generation_v1:{document}")
+}
+
+pub(super) fn yara_generation(view: &Query<'_>, document: &str) -> Result<Option<u32>, SqlError> {
+    match meta_get(view, &yara_key(document))?.as_deref() {
+        None | Some("") => Ok(None),
+        Some(text) => text.parse().map(Some).map_err(|_| SqlError::row_shape(0)),
+    }
+}
+
+pub(super) fn preserve_yara_generation(tx: &mut Tx<'_>, document: &str) -> Result<(), SqlError> {
+    let view = tx.query_view();
+    if yara_generation(&view, document)?.is_none()
+        && let Some(generation) = super::store::classification_of(&view, document)?
+            .filter(|row| row.skipped.is_none())
+            .and_then(|row| row.classify_generation)
+    {
+        set_yara_generation(tx, document, Some(generation))?;
+    }
+    Ok(())
+}
+
+pub(super) fn set_yara_generation(
+    tx: &mut Tx<'_>,
+    document: &str,
+    generation: Option<u32>,
+) -> Result<(), SqlError> {
+    let key = yara_key(document);
+    // 无标签登记的旧库不平白给每份退役文档增加一个元信息键。
+    if let Some(generation) = generation {
+        meta_set(tx, &key, &generation.to_string())?;
+    } else if meta_get(&tx.query_view(), &key)?.is_some() {
+        meta_set(tx, &key, "")?;
+    }
+    Ok(())
+}
+
 pub(super) fn notify(
     tx: &mut Tx<'_>,
     document: &str,
@@ -108,7 +185,7 @@ pub(super) fn notify(
 ) -> Result<(), SqlError> {
     let revision = tx.hlc_packed();
     let mut stamps = revisions(&tx.query_view(), document)?;
-    stamps.retain(|_, old| old.generation == generation);
+    // 各生产分区独立换代；另一分区发布新一代不改变尚未重跑的旧行的归属。
     if producer == FactProducer::Rules {
         // 重抽同时收回旧放宽判真，不能继承该分区的完整性状态。
         stamps.remove(&FactProducer::Relaxed);
@@ -122,8 +199,7 @@ pub(super) fn notify(
             candidates_rejected,
         },
     );
-    let encoded = serde_json::to_string(&stamps).map_err(|_| SqlError::row_shape(0))?;
-    meta_set(tx, &key(document), &encoded)?;
+    store_revisions(tx, document, &stamps)?;
     let Some(callback) = callback else {
         return Ok(());
     };

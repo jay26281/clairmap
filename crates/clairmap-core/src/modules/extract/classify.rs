@@ -390,7 +390,14 @@ impl Drain<'_> {
                     ..
                 }
             );
-            if committed && let Some(classification) = classification.as_ref() {
+            if committed
+                && let Some(classification) = classification.as_ref()
+                && ingest::search_document(&tx.query_view(), classification.document_id)?
+                && parse::current_ir(&tx.query_view(), classification.document_id)?
+                    .is_some_and(|head| head.generation == classification.classify_generation)
+            {
+                // 大小跳过不替换标签；覆盖分类状态前为旧库保留此前实际分类的代次。
+                super::commit::preserve_yara_generation(tx, classification.document_id)?;
                 store::upsert_classification(tx, classification)?;
             }
             Ok(committed)
@@ -668,10 +675,14 @@ impl Drain<'_> {
                 return Ok(false);
             }
             // 只写当前解析代次的文档：代次已变就放弃结果（新一代的抽取提交时会再排分类）。
-            if !parse::is_current_generation(&tx.query_view(), &document_id, generation)? {
+            if !ingest::search_document(&tx.query_view(), &document_id)?
+                || !parse::current_ir(&tx.query_view(), &document_id)?
+                    .is_some_and(|head| head.generation == generation)
+            {
                 return Ok(false);
             }
             store::write_yara_tags(tx, &document_id, &tags)?;
+            super::commit::set_yara_generation(tx, &document_id, Some(generation))?;
             store::upsert_classification(
                 tx,
                 &Classification {

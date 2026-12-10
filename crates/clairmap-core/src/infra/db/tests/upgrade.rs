@@ -319,6 +319,27 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PROJECT_SEED_SLICE_8,
         check: check_m2b_relaxed,
     },
+    FreezePoint {
+        // 切片 10b B 接口：生命周期表、回收待办与子件抑制。
+        name: "slice_10b_lifecycle",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 2)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 1),
+            ("ers", 1),
+            ("grf", 1),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PROJECT_SEED_SLICE_8,
+        check: check_10b_lifecycle,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -511,6 +532,24 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("job", 3),
             ("ing", 3),
             ("nte", 1),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 1),
+            ("ers", 1),
+            ("grf", 1),
+        ],
+        0x58ca_471b_9764_3b5b,
+    ),
+    (
+        "slice_10b_lifecycle",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 2)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 4),
+            ("nte", 2),
             ("prs", 3),
             ("ext", 2),
             ("llm", 3),
@@ -1773,6 +1812,22 @@ fn run_point_with(name: &str, extra: Option<fn(&Upgraded)>) {
             point.seed_project,
             &project_id,
         );
+        if point.name == "m2b_relaxed" {
+            // ing@3 尚无物化表；真正只读的搜索路径仍应接受原有事实。
+            use crate::modules::ingest;
+            project_db
+                .read(|view| {
+                    assert!(ingest::search_document(view, NOTE_DOC)?);
+                    assert!(ingest::location_document(view, NOTE_DOC)?.is_some());
+                    assert!(
+                        ingest::search_document_ids(view, "", 10)?
+                            .iter()
+                            .any(|id| id == NOTE_DOC)
+                    );
+                    Ok(())
+                })
+                .expect("v3 只读查询不依赖新表");
+        }
         assert!(
             backups(&data_dir, "global.db").is_empty()
                 && backups(&project_dir, "project.db").is_empty(),
@@ -2199,9 +2254,45 @@ fn check_m2b_relaxed(upgraded: &Upgraded) {
         .expect("新表为空");
 }
 
+fn check_10b_lifecycle(upgraded: &Upgraded) {
+    use crate::modules::ingest::{self, DocumentVisibility};
+
+    check_m2b_relaxed(upgraded);
+    upgraded
+        .session
+        .db
+        .read(|view| {
+            for sql in [
+                "SELECT count(*) FROM ing_doc_lifecycle",
+                "SELECT count(*) FROM ing_gc_pending",
+                "SELECT count(*) FROM ing_child_suppression",
+            ] {
+                assert_eq!(
+                    view.query_i64(sql, &[])?,
+                    0,
+                    "迁移不得猜填生命周期、回收或抑制状态"
+                );
+            }
+            assert_eq!(
+                ingest::document_visibility(view, NOTE_DOC)?,
+                Some(DocumentVisibility::Current)
+            );
+            assert!(ingest::retained_input(view, NOTE_DOC)?.is_some());
+            assert!(ingest::location_document(view, NOTE_DOC)?.is_some());
+            assert!(ingest::search_document(view, FILE_DOC)?);
+            Ok(())
+        })
+        .expect("升级前的文档、当前笔记和出处保留原可见性");
+}
+
 #[test]
 fn nfr_006_upgrade_from_m2b_relaxed_keeps_frozen_facts() {
-    run_point("m2b_relaxed");
+    run_point_with("m2b_relaxed", Some(check_10b_lifecycle));
+}
+
+#[test]
+fn nfr_006_upgrade_from_slice_10b_lifecycle_preserves_reads() {
+    run_point("slice_10b_lifecycle");
 }
 
 #[test]

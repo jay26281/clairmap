@@ -397,6 +397,50 @@ pub(crate) fn retire_model_column(
     )? as u64)
 }
 
+/// 整份资料或一个已有精确归属证明的生产分区。不从块 ID 推算解析代次。
+pub(in super::super) fn retire_mentions(
+    tx: &mut Tx<'_>,
+    document: &str,
+    extractor: Option<&str>,
+    partition: Option<&str>,
+) -> Result<u64, SqlError> {
+    let client = tx.client_id().to_owned();
+    let revision = tx.hlc_packed();
+    Ok(tx.execute(
+        "UPDATE ext_mention SET deleted=1, updated_by=?4, updated_hlc=?5 \
+         WHERE document_id=?1 AND deleted=0 AND (?2 IS NULL OR extractor_id=?2) \
+         AND (?3 IS NULL OR EXISTS (SELECT 1 FROM json_each(ext_mention.attributes) a \
+            WHERE json_extract(a.value, '$.name')='source_partition' \
+              AND json_extract(a.value, '$.value')=?3))",
+        &[
+            document.into(),
+            extractor.into(),
+            partition.into(),
+            client.as_str().into(),
+            revision.into(),
+        ],
+    )? as u64)
+}
+
+pub(in super::super) fn retire_tags(
+    tx: &mut Tx<'_>,
+    document: &str,
+    source: Option<&str>,
+) -> Result<u64, SqlError> {
+    let client = tx.client_id().to_owned();
+    let revision = tx.hlc_packed();
+    Ok(tx.execute(
+        "UPDATE ext_doc_tag SET deleted=1, updated_by=?3, updated_hlc=?4 \
+         WHERE document_id=?1 AND deleted=0 AND (?2 IS NULL OR source=?2)",
+        &[
+            document.into(),
+            source.into(),
+            client.as_str().into(),
+            revision.into(),
+        ],
+    )? as u64)
+}
+
 /// 在 `tx` 里写入一份文档的标签：与提及同样的“插入 / 更新 / 复活 / 墓碑”，**只动 `source = 'rule'` 的行**
 /// （YARA 的标签由 `classify` 各自更新，D98 第 5 点）。标签的 ID 含来源、规则与标签，所以身份列只有包版本可变。
 pub(crate) fn write_doc_tags(

@@ -185,8 +185,12 @@ fn push<'a>(params: &mut Vec<Param<'a>>, value: Param<'a>) -> String {
 }
 
 /// 拼出 `FROM … WHERE …` 与参数。参数都按位置绑定，筛选文字不进 SQL 文本。
-fn query_clause<'a>(query: &DocQuery<'a>) -> (String, Vec<Param<'a>>) {
-    let mut sql = format!("FROM ing_document d {FIRST_JOIN} WHERE d.deleted = 0");
+fn query_clause<'a>(
+    view: &Query<'_>,
+    query: &DocQuery<'a>,
+) -> Result<(String, Vec<Param<'a>>), SqlError> {
+    let current = super::super::lifecycle::current_clause(view)?;
+    let mut sql = format!("FROM ing_document d {FIRST_JOIN} WHERE d.deleted = 0 {current}");
     let mut params: Vec<Param<'a>> = Vec::new();
     if let Some(batch) = query.batch {
         let at = push(&mut params, Param::from(batch));
@@ -218,7 +222,7 @@ fn query_clause<'a>(query: &DocQuery<'a>) -> (String, Vec<Param<'a>>) {
         let at = push(&mut params, Param::from(name));
         sql.push_str(&format!(" AND instr(lower(p.file_name), lower({at})) > 0"));
     }
-    (sql, params)
+    Ok((sql, params))
 }
 
 /// 排序子句：先按键，键相同的按首次入库时间与文档 ID（翻页稳定），方向一致。
@@ -240,7 +244,7 @@ pub(crate) fn query_documents(
     limit: u32,
     offset: u32,
 ) -> Result<Vec<DocumentRow>, SqlError> {
-    let (from, mut params) = query_clause(query);
+    let (from, mut params) = query_clause(view, query)?;
     params.push(Param::from(limit));
     let at_limit = params.len();
     params.push(Param::from(offset));
@@ -258,7 +262,7 @@ pub(crate) fn query_document_ids(
     view: &Query<'_>,
     query: &DocQuery<'_>,
 ) -> Result<Vec<String>, SqlError> {
-    let (from, params) = query_clause(query);
+    let (from, params) = query_clause(view, query)?;
     let sql = format!("SELECT d.document_id {from} {}", order_clause(query));
     view.query_all(&sql, &params, |row| row.get_text(0))
 }
@@ -268,7 +272,7 @@ pub(crate) fn count_query_documents(
     view: &Query<'_>,
     query: &DocQuery<'_>,
 ) -> Result<u64, SqlError> {
-    let (from, params) = query_clause(query);
+    let (from, params) = query_clause(view, query)?;
     Ok(to_u64(
         view.query_i64(&format!("SELECT count(*) {from}"), &params)?,
     ))
@@ -276,10 +280,11 @@ pub(crate) fn count_query_documents(
 
 /// 项目统计用（D136）：文件数、随手记数与明文大小之和。随手记按首次出处的方式判断，同 [`DocQuery::notes`]。
 pub(crate) fn document_totals(view: &Query<'_>) -> Result<(u64, u64, u64), SqlError> {
+    let current = super::super::lifecycle::current_clause(view)?;
     view.query_row(
         &format!(
             "SELECT count(*), COALESCE(sum(p.method = 'note'), 0), COALESCE(sum(d.size), 0) \
-             FROM ing_document d {FIRST_JOIN} WHERE d.deleted = 0"
+             FROM ing_document d {FIRST_JOIN} WHERE d.deleted = 0 {current}"
         ),
         &[],
         |row| {
@@ -334,13 +339,26 @@ pub(crate) fn count_documents(view: &Query<'_>, batch: Option<&str>) -> Result<u
     Ok(to_u64(count))
 }
 
-/// 文档 ID 以 `prefix` 开头的文档数（文档 ID 是 `doc_` 加小写十六进制，所以 `[prefix, prefix + 'g')` 恰好是以它开头的全部 ID；
-/// 不用 `LIKE`，免得 `doc_` 里的下划线被当成通配符）。含糊匹配时报告总数用。
+/// 活文档 ID 以此前缀开头的总数；不把 `doc_` 中的下划线当通配符。
 pub(crate) fn count_documents_with_prefix(view: &Query<'_>, prefix: &str) -> Result<u64, SqlError> {
+    let current = super::super::lifecycle::current_clause(view)?;
     Ok(to_u64(view.query_i64(
-        "SELECT count(*) FROM ing_document WHERE deleted = 0 AND document_id >= ?1 AND document_id < ?1 || 'g'",
+        &format!("SELECT count(*) FROM ing_document d WHERE d.deleted = 0 {current} AND d.document_id >= ?1 AND d.document_id < ?1 || 'g'"),
         &[Param::from(prefix)],
     )?))
+}
+
+/// 页内只包含活文档；历史或墓碑不会耗尽前缀歧义的候选名额。
+pub(crate) fn current_documents_with_prefix(
+    view: &Query<'_>,
+    prefix: &str,
+    limit: u32,
+) -> Result<Vec<String>, SqlError> {
+    let current = super::super::lifecycle::current_clause(view)?;
+    view.query_all(
+        &format!("SELECT d.document_id FROM ing_document d WHERE d.deleted = 0 {current} AND d.document_id >= ?1 AND d.document_id < ?1 || 'g' ORDER BY d.document_id LIMIT ?2"),
+        &[prefix.into(), limit.into()], |row| row.get_text(0),
+    )
 }
 
 /// 按文档 ID 升序分页取全部文档（键集分页：`after` 是上一页最后一个文档 ID）。一致性检查逐页扫描用，内存与文档总数无关。
