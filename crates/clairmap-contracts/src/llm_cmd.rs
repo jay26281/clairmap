@@ -781,6 +781,8 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
         contract::<LlmCandidateList>("cli.llm-candidate-list", ENVELOPE_VERSION),
         contract::<LlmColumnRevokeParams>("cli.llm-column-revoke-params", ENVELOPE_VERSION),
         contract::<LlmColumnRevokeResult>("cli.llm-column-revoke-result", ENVELOPE_VERSION),
+        contract::<LlmTemplateSaveParams>("cli.llm-template-save-params", ENVELOPE_VERSION),
+        contract::<LlmTemplateSaveResult>("cli.llm-template-save-result", ENVELOPE_VERSION),
         contract::<LlmModelDictionaryChange>("cli.llm-model-dictionary-change", ENVELOPE_VERSION),
     ]
 }
@@ -877,5 +879,27 @@ pub struct LlmModelDictionaryChange {
     /// 已撤销（不加载、不收集）。
     pub revoked: bool,
     /// 这次是否改变状态。
+    pub changed: bool,
+}
+
+/// 确认保存一张表的映射。只能经交互式 CLI 或 GUI 由用户亲自确认。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LlmTemplateSaveParams {
+    /// 文档 ID 或前缀。
+    pub document: String,
+    /// `llm candidates` 中当前表的一条通过核对的完整列候选 ID（UUIDv7）。
+    pub candidate: String,
+    /// 命令级项目覆盖。
+    #[serde(default)]
+    pub project: Option<String>,
+}
+
+/// 同指纹的映射已存在且相同时不改写。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmTemplateSaveResult {
+    /// 模板包含的已核对列数。
+    pub columns: u32,
+    /// 是否新增或替换了存储内容。
     pub changed: bool,
 }

@@ -149,6 +149,30 @@ fn plt_009_every_registered_command_prints_json_that_matches_its_schema() {
         // `--json` 时标准输出恰好是一行信封；带结果的失败（PARTIAL、CHECK_FAILED）也有 data。
         let envelope = run.envelope();
         assert_matches_schema("cli.envelope", &envelope);
+        // 需要人亲自确认的命令必须拒绝非交互调用。成功的输出契约用相同参数经确认入口再校验。
+        if spec.name == "llm.template-save" {
+            assert_eq!(run.code, 2);
+            assert_eq!(envelope["ok"], false);
+            assert_eq!(envelope["error"]["code"], "USAGE");
+            assert!(
+                envelope["error"]["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("没有交互终端"))
+            );
+            assert!(envelope.get("data").is_none());
+            let engine = sandbox.engine();
+            let confirmation = engine
+                .human_confirmation(spec.name, &params)
+                .expect("准备确认")
+                .expect("必须亲自确认");
+            let reply = engine
+                .run_command_confirmed_by_human(spec.name, confirmation.params)
+                .expect("已确认");
+            assert!(reply.error.is_none());
+            assert_matches_schema(spec.output.expect("登记了输出契约"), &reply.data);
+            checked.push(spec.name);
+            continue;
+        }
         // 空库的示例 ID 不存在；校验错误信封，不伪造成功详情。
         if matches!(spec.name, "entity.show" | "relation.show") {
             assert_eq!(run.code, 3, "{}", spec.name);

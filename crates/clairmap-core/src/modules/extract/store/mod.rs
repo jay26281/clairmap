@@ -15,6 +15,7 @@
 
 mod dict;
 mod mention;
+pub(super) mod relaxed;
 mod rules;
 mod state;
 

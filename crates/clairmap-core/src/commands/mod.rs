@@ -2109,8 +2109,8 @@ mod tests {
     const NETWORK_DEPENDENT_WRITES: &[&str] = &["llm.test"];
 
     /// `password add` 的口令不经命令行参数（红线 8、LLM-001）：命令体只从引擎的一次性输入里取，所以一致性测试里
-    /// 模拟适配层先交一条口令再运行它（`with_password_input` 消耗引擎，这里用同一组目录上的另一个引擎）。
-    fn run_with_password_input(
+    /// 测试示例中的适配层：提交口令或模拟交互确认，走对应的生产入口。
+    fn run_sample(
         spec: &CommandSpec,
         env: &Env,
         engine: &crate::Engine,
@@ -2120,6 +2120,8 @@ mod tests {
             env.engine()
                 .with_password_input(zeroize::Zeroizing::new("示例口令".to_string()))
                 .run_command(spec.name, params)
+        } else if let Some(confirmation) = engine.human_confirmation(spec.name, &params)? {
+            engine.run_command_confirmed_by_human(spec.name, confirmation.params)
         } else {
             engine.run_command(spec.name, params)
         }
@@ -2154,7 +2156,7 @@ mod tests {
             } else {
                 &SANDBOX_DEPENDENT_CODES[..1]
             };
-            let reply = run_with_password_input(spec, &env, &engine, params)
+            let reply = run_sample(spec, &env, &engine, params)
                 .unwrap_or_else(|error| panic!("写命令 {} 执行失败：{error}", spec.name));
             let placeholder = NOT_IMPLEMENTED_WRITES.contains(&spec.name);
             assert!(
@@ -2238,7 +2240,7 @@ mod tests {
             let params = spec
                 .sample
                 .map_or(Value::Null, |sample| sample(&engine, &scratch));
-            let result = run_with_password_input(spec, &env, &engine, params);
+            let result = run_sample(spec, &env, &engine, params);
             if spec.needs_state {
                 // 依赖沙箱的命令在没有 worker 的测试环境里是带结果数据的失败（error 为 SANDBOX_UNAVAILABLE；
                 // `doc.reparse` 在队列没被消费时是 CONFLICT：最新一代还在排队，不新建一代）；它照样加载了状态、完成了初始化。
