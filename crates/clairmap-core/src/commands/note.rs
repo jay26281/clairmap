@@ -445,7 +445,8 @@ fn edit(engine: &Engine, params: NoteEditParams) -> Result<Reply<NoteEditResult>
         return Err(CommandError::usage("须提供完整的版本 UUID"));
     }
     validate_input(params.text.as_deref(), params.from_clipboard)?;
-    let (_, session) = write_session(engine, params.project.as_deref(), AuditAction::NoteEdit)?;
+    let (runtime, session) =
+        write_session(engine, params.project.as_deref(), AuditAction::NoteEdit)?;
     let body = match params.text {
         Some(text) => Zeroizing::new(text),
         None => clipboard::read_text().map_err(clipboard_failure)?,
@@ -461,6 +462,7 @@ fn edit(engine: &Engine, params: NoteEditParams) -> Result<Reply<NoteEditResult>
     .map_err(note_error)?;
     drop(lock);
     if !result.unchanged {
+        super::extract::maintain_graph(engine, &session, &runtime, false, None, None);
         let progress = |update: parse::ParseProgress| {
             engine.emit_progress(ProgressEvent::parsing(
                 update.completed,

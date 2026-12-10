@@ -256,10 +256,10 @@ pub(super) fn maintain_graph(
     session: &ProjectSession,
     runtime: &Runtime,
     backfill: bool,
-    options: RulesetOptions,
+    options: impl Into<Option<RulesetOptions>>,
     interrupt: Option<&AtomicBool>,
 ) {
-    let notice = match graph::maintain_session(session, runtime, backfill, options, interrupt) {
+    let notice = match graph::maintain_session(session, runtime, backfill, options.into(), interrupt) {
         Ok(report) if backfill || report.published > 0 || report.failed > 0
             || report.projection.state != clairmap_contracts::entity::ProjectionState::Current => {
             use clairmap_contracts::entity::ProjectionState;

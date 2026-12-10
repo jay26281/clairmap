@@ -61,6 +61,59 @@ pub(crate) fn evidence_location(
     )
 }
 
+/// 原文反查只取覆盖当前块及区间的候选，包括复合提及的附加区间。
+pub(crate) fn evidence_at_block(
+    view: &Query<'_>,
+    document: &str,
+    block: &str,
+    range: Option<Span>,
+    after: Option<&str>,
+    limit: u32,
+) -> Result<Vec<String>, SqlError> {
+    let anchor = after
+        .map(|id| {
+            view.query_row(
+                "SELECT block_id, span_start FROM ext_mention \
+                 WHERE mention_id=?1 AND document_id=?2 AND deleted=0",
+                &[id.into(), document.into()],
+                |row| Ok((row.get_text(0)?, row.get_i64(1)?)),
+            )
+        })
+        .transpose()?;
+    let (after_block, after_start) = anchor
+        .as_ref()
+        .map_or(("", -1), |(id, start)| (id.as_str(), *start));
+    let (start, end) = range.map_or((0, i64::MAX), |span| {
+        (i64::from(span.start), i64::from(span.end))
+    });
+    view.query_all(
+        "SELECT mention_id, block_id, span_start FROM ext_mention INDEXED BY ext_mention_block \
+           WHERE block_id=?2 AND document_id=?1 AND deleted=0 AND span_start<?4 AND ?3<span_end \
+             AND (block_id,span_start,mention_id)>(?5,?6,?7) \
+         UNION ALL \
+         SELECT mention_id, block_id, span_start FROM ext_mention INDEXED BY ext_mention_doc \
+           WHERE document_id=?1 AND deleted=0 AND parts IS NOT NULL \
+             AND (block_id,span_start,mention_id)>(?5,?6,?7) \
+             AND NOT (block_id=?2 AND span_start<?4 AND ?3<span_end) \
+             AND EXISTS (SELECT 1 FROM json_each(ext_mention.parts) AS part \
+                         WHERE json_extract(part.value,'$.block_id')=?2 \
+                           AND json_extract(part.value,'$.span.start')<?4 \
+                           AND ?3<json_extract(part.value,'$.span.end')) \
+         ORDER BY block_id, span_start, mention_id LIMIT ?8",
+        &[
+            document.into(),
+            block.into(),
+            start.into(),
+            end.into(),
+            after_block.into(),
+            after_start.into(),
+            after.unwrap_or("").into(),
+            limit.into(),
+        ],
+        |row| row.get_text(0),
+    )
+}
+
 /// 已成功且完整提交的规则输入。未完成的新任务或截断不能冒充完整输入。无效候选的拒绝不等于截断。
 pub(super) fn complete_rule_input(
     view: &Query<'_>,
@@ -291,4 +344,51 @@ pub(super) fn rule_inputs(
              FROM ext_rule_override WHERE deleted=0 AND enabled=0 ORDER BY rule_ref", &[], row)?);
     }
     Ok(inputs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::ingest::test_support::{TestProject, write_tx};
+
+    #[test]
+    fn prv_003_block_candidates_include_parts_without_duplicates_or_other_documents() {
+        let p = TestProject::new();
+        let block = "blk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let other = "blk_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let mention = |number| format!("men_{number:032x}");
+        let parts = serde_json::to_string(&[MentionPart {
+            block_id: block.into(),
+            span: Span { start: 0, end: 5 },
+        }])
+        .unwrap();
+        write_tx(&p.session, |tx| -> Result<(), SqlError> {
+            for (id, document, primary, start, parts, deleted) in [
+                (1, "doc-a", block, 0, Some(parts.as_str()), false),
+                (2, "doc-a", other, 0, Some(parts.as_str()), false),
+                (3, "doc-a", block, 5, None, false),
+                (4, "doc-b", other, 0, Some(parts.as_str()), false),
+                (5, "doc-a", other, 0, Some(parts.as_str()), true),
+            ] {
+                let id = mention(id);
+                tx.execute(
+                    "INSERT INTO ext_mention(mention_id,document_id,block_id,span_start,span_end,parts, \
+                     entity_type,raw,extractor_id,extractor_version,confidence,created_by,created_hlc,deleted) \
+                     VALUES(?1,?2,?3,?4,?4+5,?5,'ip','fixture','fixture','1',0.5,'fixture',0,?6)",
+                    &[id.as_str().into(), document.into(), primary.into(), i64::from(start).into(), parts.into(), deleted.into()],
+                )?;
+            }
+            let view = tx.query_view();
+            let span = Some(Span { start: 0, end: 5 });
+            assert_eq!(
+                evidence_at_block(&view, "doc-a", block, span, None, 8)?,
+                [mention(1), mention(2)]
+            );
+            assert_eq!(
+                evidence_at_block(&view, "doc-a", block, span, Some(&mention(1)), 8)?,
+                [mention(2)]
+            );
+            Ok(())
+        });
+    }
 }

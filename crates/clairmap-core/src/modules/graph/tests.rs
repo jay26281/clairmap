@@ -537,8 +537,7 @@ fn grf_001_high_fanout_publication_and_evidence_timing() {
     }
     extract_without_graph(&p, DOCUMENTS as u64);
     let start = Instant::now();
-    let first =
-        super::maintain_session(&p.session, &p.runtime, true, Default::default(), None).unwrap();
+    let first = super::maintain_session(&p.session, &p.runtime, true, None, None).unwrap();
     let publication_ms = start.elapsed().as_millis();
     assert_eq!(first.published, DOCUMENTS as u64);
     assert_eq!(first.failed, 0);

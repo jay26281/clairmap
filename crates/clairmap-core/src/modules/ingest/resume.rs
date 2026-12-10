@@ -300,7 +300,7 @@ fn begin<'db>(
                     // 同一个批次正在另一个进程里运行（要么本来就存活，要么刚被抢先续了）：互斥拒绝并记了失败事件。
                     // 另一个进程已经在续同一个请求，所以是冲突，不再重选。
                     Err(DbError::OpConflict) => Err(IngestError::Conflict {
-                        reason: "同一个导入请求正在另一个进程里运行，没有可续导的批次",
+                        reason: "同一个导入请求正在另一个进程里运行。等它结束后重跑，或加 --fresh 另起一个新批次",
                     }),
                     Err(error) => Err(error.into()),
                 }

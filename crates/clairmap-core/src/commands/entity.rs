@@ -375,16 +375,12 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
         cursor: p.cursor.as_deref(),
         scope: json!({"id":p.id}),
     };
-    read(engine, request, None, |snap, _, start| {
-        Ok(match resolve::entity_detail(snap, &p.id, start, limit)? {
-            Some((item, next)) => (Some(item), next),
-            None => (None, None),
-        })
-    })
-    .map(|(mut output, cursor)| {
-        output.next_cursor = cursor;
-        Reply::ok(output)
-    })
+    read_detail(
+        engine,
+        request,
+        |snap, start| resolve::entity_detail(snap, &p.id, start, limit),
+        |output, cursor| output.next_cursor = cursor,
+    )
 }
 
 fn decision_error(error: EntityDecisionError) -> CommandError {
@@ -901,6 +897,34 @@ pub(super) fn read<T>(
         return Err(CommandError::new(ErrorCode::Conflict, "项目状态已变化"));
     }
     Ok(output)
+}
+
+pub(super) fn read_detail<T>(
+    engine: &Engine,
+    request: ReadCommand<'_>,
+    query: impl FnOnce(
+        &Snapshot<'_, '_>,
+        &Position,
+    ) -> resolve::ReadResult<Option<(T, Option<Position>)>>,
+    set_cursor: impl FnOnce(&mut T, Option<String>),
+) -> Result<Reply<T>, CommandError> {
+    let ((item, projection), cursor) = read(engine, request, None, |snap, _, start| {
+        let (item, next) =
+            query(snap, start)?.map_or((None, None), |(item, next)| (Some(item), next));
+        Ok((Some((item, snap.projection())), next))
+    })?;
+    if let Some(mut item) = item {
+        set_cursor(&mut item, cursor);
+        return Ok(Reply::ok(item));
+    }
+    if projection.state == ProjectionState::Current {
+        return Err(CommandError::new(ErrorCode::NotFound, "没有此图谱条目"));
+    }
+    // 桌面界面经现有的一次性提示栏展示尚未能确认详情的状态。
+    if engine.via == Via::Gui {
+        engine.push_notices(vec!["图谱待更新，暂不能确定条目是否存在。".into()]);
+    }
+    Ok(Reply::pending(projection))
 }
 
 #[cfg(test)]

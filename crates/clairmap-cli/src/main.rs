@@ -733,6 +733,14 @@ fn reply_output(
     quiet: bool,
     invocation: render::Invocation,
 ) -> Output {
+    if let Some(projection) = reply.projection {
+        let stdout = if json {
+            envelope_line(&Envelope::pending_projection(projection))
+        } else {
+            render::projection_header(projection)
+        };
+        return Output::text(stdout);
+    }
     let code = reply
         .error
         .as_ref()
