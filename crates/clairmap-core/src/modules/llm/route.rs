@@ -5,6 +5,7 @@
 //!   用户可以按任务固定配置（`--config`），固定的配置没测过档位也照用；
 //! - 没有可用的配置时跳过并说明“需要 N 档以上的模型”；一个模型都没配时什么也不做、不报错（0 档）。
 
+use clairmap_contracts::cli::CommandAdvice;
 use clairmap_contracts::llm_cmd::{LlmKind, LlmSkip, LlmTask, ResourceLevel, TIER_MAX};
 
 use super::store::global::ConfigRow;
@@ -123,7 +124,20 @@ pub(crate) fn skip(
         code: code.to_string(),
         needs_tier,
         message,
+        advice: None,
     }
+}
+
+pub(crate) fn skip_with_advice(
+    task: LlmTask,
+    document_id: Option<&str>,
+    code: &str,
+    needs_tier: Option<u8>,
+    advice: CommandAdvice,
+) -> LlmSkip {
+    let mut skipped = skip(task, document_id, code, needs_tier, advice.message.clone());
+    skipped.advice = Some(Box::new(advice));
+    skipped
 }
 
 /// 批量块抽取先过滤资源不足的配置，再选最低能力档。
@@ -147,9 +161,11 @@ pub(crate) fn choose_for_scope<'c>(
         }
     };
     let scope_skip = || {
-        let message =
-            "批量块抽取需要资源级 B 或 C；未测资源的旧配置需要 2 档。可用 --document 指定文档。";
-        skip(task, document_id, "needs_tier", Some(2), message.into())
+        let advice = CommandAdvice::new(
+            "llm.select_document",
+            "批量块抽取需要资源级 B 或 C。未测资源的旧配置需要 2 档，也可单独选择一份文档。",
+        );
+        skip_with_advice(task, document_id, "needs_tier", Some(2), advice)
     };
     if let Some(name) = pinned {
         let Some(config) = configs
@@ -209,15 +225,28 @@ pub(crate) fn choose_for_scope<'c>(
     {
         return Err(scope_skip());
     }
+    if let Some(config) = configs
+        .iter()
+        .filter(|config| config.kind != LlmKind::Online && config.tier.is_none())
+        .min_by_key(|config| (!config.is_default, &config.name))
+    {
+        let advice = CommandAdvice::new(
+            "llm.test_needed",
+            format!("需要 {need} 档以上的模型。现有配置还没有档位，可先测试。"),
+        )
+        .with_param("config", config.name.as_str());
+        return Err(skip_with_advice(
+            task,
+            document_id,
+            "needs_tier",
+            Some(need),
+            advice,
+        ));
+    }
     let message = if configs.iter().all(|config| config.kind == LlmKind::Online) {
         format!(
-            "需要 {need} 档以上的模型：在线服务在假名化（M4）可用之前不能处理项目数据，请配置本地或自托管的模型"
+            "需要 {need} 档以上的模型。在线服务在假名化（M4）可用之前不能处理项目数据，请配置本地或自托管的模型"
         )
-    } else if configs
-        .iter()
-        .any(|config| config.kind != LlmKind::Online && config.tier.is_none())
-    {
-        format!("需要 {need} 档以上的模型：现有配置还没有档位，先运行 clairmap llm test 写入档位")
     } else {
         format!("需要 {need} 档以上的模型")
     };

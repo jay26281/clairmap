@@ -995,6 +995,7 @@ fn import_reply(
         "提高 --max-files（或配置 import.max_files）后重新导入".to_string()
     };
     let error = ErrorInfo {
+        advice: None,
         code: ErrorCode::Partial,
         message: parts.join("；"),
         hint: Some(hint),

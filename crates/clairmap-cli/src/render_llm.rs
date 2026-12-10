@@ -97,7 +97,15 @@ fn tier_text(config: &LlmConfigView) -> String {
 
 fn warnings(list: &[LlmWarning]) -> String {
     list.iter()
-        .map(|warning| format!("提醒：{}\n", warning.message))
+        .map(|warning| {
+            format!(
+                "提醒：{}\n",
+                warning
+                    .advice
+                    .as_deref()
+                    .map_or_else(|| safe_display(&warning.message), crate::advice::text,)
+            )
+        })
         .collect()
 }
 
@@ -444,6 +452,9 @@ fn candidate_line(candidate: &LlmCandidate) -> String {
 
 fn job_result(result: &LlmJobResult) -> String {
     let mut text = job_line(&result.job);
+    if let Some(advice) = &result.advice {
+        text.push_str(&format!("    {}\n", crate::advice::text(advice)));
+    }
     text.push_str(&format!(
         "    {} 次调用，通过 {} 条，拒绝 {} 条\n",
         result.calls, result.accepted, result.rejected
@@ -489,7 +500,9 @@ pub(super) fn run_report(report: &LlmRunReport) -> String {
                 .as_deref()
                 .map(|id| format!("（文档 {}）", safe_display(id)))
                 .unwrap_or_default(),
-            safe_display(&skip.message)
+            skip.advice
+                .as_deref()
+                .map_or_else(|| safe_display(&skip.message), crate::advice::text)
         ));
     }
     if !report.results.is_empty() {

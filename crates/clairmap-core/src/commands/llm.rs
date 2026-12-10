@@ -13,20 +13,21 @@
 //! 一个模型都没配置（0 档）时，`llm run` 入队 0 个、逐项说明跳过原因，以成功结束；其余命令照常。
 
 use clairmap_contracts::audit::AuditAction;
-use clairmap_contracts::cli::ErrorCode;
+use clairmap_contracts::cli::{CommandAdvice, ErrorCode};
 use clairmap_contracts::llm_cmd::{
     LlmCandidateList, LlmCandidatesParams, LlmColumnRevokeParams, LlmColumnRevokeResult,
     LlmConfigAddParams, LlmConfigAddResult, LlmConfigChangeResult, LlmConfigDetail, LlmConfigList,
-    LlmConfigListParams, LlmConfigTargetParams, LlmHardware, LlmHwParams, LlmModelDictionaryChange,
-    LlmQueueCancelParams, LlmQueueControlParams, LlmQueueParams, LlmQueueReport, LlmRunParams,
-    LlmRunReport, LlmTemplateSaveParams, LlmTemplateSaveResult, LlmTestParams, LlmTestReport,
+    LlmConfigListParams, LlmConfigRemoveParams, LlmConfigTargetParams, LlmDictionaryRevokeParams,
+    LlmHardware, LlmHwParams, LlmModelDictionaryChange, LlmQueueCancelParams,
+    LlmQueueControlParams, LlmQueueParams, LlmQueueReport, LlmRunParams, LlmRunReport,
+    LlmTemplateSaveParams, LlmTemplateSaveResult, LlmTestParams, LlmTestReport,
 };
 use serde_json::{Value, json};
 
 use super::ingest::{read_session, write_session};
 use super::{
     ArgSpec, CommandError, CommandSpec, Confirmation, Effect, Example, Group, PROJECT_ARG,
-    ProgressEvent, Reply, Scope,
+    ProgressEvent, Reply, Scope, YES_ARG,
 };
 use crate::Engine;
 use crate::infra::db::{AuditDetail, DbError, OpSpec};
@@ -73,6 +74,13 @@ const CONFIG_ADD_ARGS: &[ArgSpec] = &[
 ];
 
 const NAME_ARG: &[ArgSpec] = &[ArgSpec::positional("name", "名称", "配置名").required()];
+
+const CONFIG_REMOVE_ARGS: &[ArgSpec] = &[
+    NAME_ARG[0],
+    YES_ARG,
+    ArgSpec::option("if_config_id", "配置 ID", "要求配置仍是确认时的那条记录"),
+];
+const DICTIONARY_REVOKE_ARGS: &[ArgSpec] = &[PROJECT_ARG, YES_ARG];
 
 const TEST_ARGS: &[ArgSpec] = &[
     ArgSpec::positional("name", "名称", "配置名；缺省为缺省配置"),
@@ -232,18 +240,19 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec::engine(
             "llm.config-remove",
             "删除一个模型配置（连同加密存放的 API Key）",
-            |engine, params: LlmConfigTargetParams| config_remove(engine, &params).map(Reply::ok),
+            |engine, params: LlmConfigRemoveParams| config_remove(engine, &params).map(Reply::ok),
         )
-        .args(NAME_ARG)
+        .args(CONFIG_REMOVE_ARGS)
         .examples(&[Example {
             note: "删除配置 qwen-4b",
-            command: "clairmap llm config-remove qwen-4b",
+            command: "clairmap llm config-remove qwen-4b --yes",
         }])
-        .effect(Effect::Write)
+        .effect(Effect::Destructive)
         .scope(Scope::Global)
         .audit(&[AuditAction::LlmConfigChange])
         .needs_state()
-        .sample(sample_config_remove),
+        .sample(sample_config_remove)
+        .confirm(config_remove_confirmation),
         CommandSpec::engine(
             "llm.test",
             "测试模型服务：连通、结构化输出、速度、上下文与准确率，按结果写回档位（只发内置的虚构文本）",
@@ -280,7 +289,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         }])
         .effect(Effect::ReadOnly)
         .scope(Scope::Global)
-        .needs_state(),
+        .needs_state()
+        .with_advice(hw_advice),
         CommandSpec::engine(
             "llm.run",
             "对文档或短笔记做语义分析：入队后按档位选模型逐块处理，结果是带原文位置的候选",
@@ -391,16 +401,20 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec::engine(
             "llm.dictionary-revoke",
             "撤销模型收集的项目词表，并停止自动收集",
-            |engine, params: LlmQueueControlParams| model_dictionary_change(engine, &params, false).map(Reply::ok),
+            |engine, params: LlmDictionaryRevokeParams| model_dictionary_change(engine, params.project.as_deref(), false).map(Reply::ok),
         )
-        .args(QUEUE_CONTROL_ARGS)
-        .examples(&[Example {note: "撤销整个项目的模型词表层", command: "clairmap llm dictionary-revoke"}])
-        .effect(Effect::Write).scope(Scope::Project).audit(&[AuditAction::RuleChange]).needs_state()
-        .sample(sample_project_only),
+        .args(DICTIONARY_REVOKE_ARGS)
+        .examples(&[Example {note: "撤销整个项目的模型词表层", command: "clairmap llm dictionary-revoke --yes"}])
+        .effect(Effect::Destructive).scope(Scope::Project).audit(&[AuditAction::RuleChange]).needs_state()
+        .sample(|engine, scratch| {
+            sample_project_only(engine, scratch);
+            json!({ "yes": true })
+        })
+        .confirm(dictionary_revoke_confirmation),
         CommandSpec::engine(
             "llm.dictionary-resume",
             "恢复自动收集模型词表，不恢复已经撤销的词条",
-            |engine, params: LlmQueueControlParams| model_dictionary_change(engine, &params, true).map(Reply::ok),
+            |engine, params: LlmQueueControlParams| model_dictionary_change(engine, params.project.as_deref(), true).map(Reply::ok),
         )
         .args(QUEUE_CONTROL_ARGS)
         .examples(&[Example {note: "从后续分析恢复收集项目词表", command: "clairmap llm dictionary-resume"}])
@@ -470,7 +484,7 @@ fn sample_config_remove(engine: &Engine, _scratch: &std::path::Path) -> Value {
     engine
         .run_command("llm.config-add", sample_config("sample-a"))
         .expect("先加示例配置");
-    json!({ "name": "sample-a" })
+    json!({ "name": "sample-a", "yes": true })
 }
 
 fn sample_config_show(engine: &Engine, _scratch: &std::path::Path) -> Value {
@@ -542,14 +556,16 @@ fn sample_cancel_all(engine: &Engine, _scratch: &std::path::Path) -> Value {
 fn llm_error(error: LlmError) -> CommandError {
     match error {
         LlmError::Usage(message) => CommandError::usage(message),
-        LlmError::NotFound(message) => CommandError::new(ErrorCode::NotFound, message)
-            .with_hint("运行 clairmap llm config-list 查看配置名"),
+        LlmError::NotFound(message) => CommandError::new(ErrorCode::NotFound, message).with_advice(
+            CommandAdvice::new("llm.list_configs", "可查看已保存的模型配置。"),
+        ),
         LlmError::Conflict(message) => CommandError::new(ErrorCode::Conflict, message),
         LlmError::Denied { message, .. } => CommandError::new(ErrorCode::Denied, message),
         LlmError::Unavailable(message) => CommandError::new(ErrorCode::CheckFailed, message)
-            .with_hint(
-                "确认模型服务已经启动、Base URL 与模型名正确，再运行 clairmap llm test --quick",
-            ),
+            .with_advice(CommandAdvice::new(
+                "llm.test_quick",
+                "确认模型服务已启动且地址与模型名正确，再做快速测试。",
+            )),
         LlmError::Sql(error) => {
             CommandError::new(ErrorCode::Internal, format!("数据库操作失败：{error}"))
         }
@@ -579,17 +595,16 @@ fn config_add(
     }
     // Key 由适配层经 `Engine::with_password_input` 交来（取一次即清）；要了 Key 却没收到是用法错误。
     let key = engine.take_password_input();
-    let key = match (wants_key, key) {
-        (true, Some(key)) => Some(key),
-        (true, None) => {
-            return Err(
-                CommandError::usage("没有收到 API Key：Key 不经命令行参数传入").with_hint(
-                    "用 --api-key-stdin 从标准输入读一行，或 --api-key-env <变量名> 从环境变量读",
-                ),
-            );
-        }
-        (false, _) => None,
-    };
+    let key =
+        match (wants_key, key) {
+            (true, Some(key)) => Some(key),
+            (true, None) => {
+                return Err(CommandError::usage("没有收到 API Key").with_advice(
+                    CommandAdvice::new("llm.provide_key", "请通过安全输入提供 API Key。"),
+                ));
+            }
+            (false, _) => None,
+        };
     let runtime = engine.runtime()?;
     Ok(config::add(&runtime.global, runtime.via, params, key)?)
 }
@@ -621,10 +636,66 @@ fn config_default(
 
 fn config_remove(
     engine: &Engine,
-    params: &LlmConfigTargetParams,
+    params: &LlmConfigRemoveParams,
 ) -> Result<LlmConfigChangeResult, CommandError> {
     let runtime = engine.runtime()?;
-    Ok(config::remove(&runtime.global, runtime.via, &params.name)?)
+    Ok(config::remove(
+        &runtime.global,
+        runtime.via,
+        &params.name,
+        params.if_config_id.as_deref(),
+    )?)
+}
+
+fn config_remove_confirmation(
+    engine: &Engine,
+    params: &Value,
+) -> Result<Confirmation, CommandError> {
+    let params: LlmConfigRemoveParams = serde_json::from_value(params.clone())
+        .map_err(|_| CommandError::usage("模型配置删除参数无效"))?;
+    let runtime = engine.runtime()?;
+    let row = config::removal_target(
+        &runtime.global,
+        &params.name,
+        params.if_config_id.as_deref(),
+    )?;
+    let key_effect = if row.has_api_key {
+        "加密保存的 API Key 会一同删除。"
+    } else {
+        "这套配置没有保存 API Key。"
+    };
+    Ok(Confirmation {
+        text: format!(
+            "将删除模型配置「{}」。{key_effect} 删除后无法恢复。",
+            row.name
+        ),
+        params: json!({"name": row.name, "if_config_id": row.config_id, "yes": params.yes}),
+    })
+}
+
+fn dictionary_revoke_confirmation(
+    engine: &Engine,
+    params: &Value,
+) -> Result<Confirmation, CommandError> {
+    let params: LlmDictionaryRevokeParams = serde_json::from_value(params.clone())
+        .map_err(|_| CommandError::usage("模型词表撤销参数无效"))?;
+    let (_, current) = super::project::target(engine, params.project.as_deref())?;
+    let record = current.record;
+    let name = record
+        .attrs
+        .project_name
+        .as_deref()
+        .map(crate::text::safe_display);
+    let target = name.map_or_else(
+        || record.id.clone(),
+        |name| format!("「{name}」（{}）", record.id),
+    );
+    Ok(Confirmation {
+        text: format!(
+            "将停止项目 {target} 的模型词表自动收集，并撤销现有模型词条。恢复收集后，已撤销的词条也无法恢复。"
+        ),
+        params: json!({"project": record.id, "yes": params.yes}),
+    })
 }
 
 /// `llm test`：没连上时以带报告的失败结束（`CHECK_FAILED`；闸门拒绝为 `DENIED`），报告里是失败的 `connect` 探针。
@@ -640,12 +711,40 @@ fn llm_test(engine: &Engine, params: LlmTestParams) -> Result<Reply<LlmTestRepor
     )?;
     Ok(match failure {
         None => Reply::ok(report),
-        Some(error) => Reply::failed(report, llm_error(error).info()),
+        Some(error) => {
+            let mut error = llm_error(error);
+            if let Some(advice) = &mut error.advice
+                && advice.code == "llm.test_quick"
+            {
+                advice
+                    .params
+                    .insert("config".into(), json!(report.config.name));
+            }
+            Reply::failed(report, error.info())
+        }
     })
 }
 
 fn hw_report() -> LlmHardware {
     hw::report()
+}
+
+fn hw_advice(data: &Value) -> Vec<CommandAdvice> {
+    let mut advice = vec![CommandAdvice::new(
+        "llm.configure_self_hosted",
+        "可添加自托管的模型服务。",
+    )];
+    if data
+        .get("suggested_tier")
+        .and_then(Value::as_u64)
+        .is_some_and(|tier| tier > 0)
+    {
+        advice.push(CommandAdvice::new(
+            "llm.test_needed",
+            "测试模型并根据结果写入档位。",
+        ));
+    }
+    advice
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -881,10 +980,10 @@ fn column_revoke(
 
 fn model_dictionary_change(
     engine: &Engine,
-    params: &LlmQueueControlParams,
+    project: Option<&str>,
     resume: bool,
 ) -> Result<LlmModelDictionaryChange, CommandError> {
-    let (_, session) = write_session(engine, params.project.as_deref(), AuditAction::RuleChange)?;
+    let (_, session) = write_session(engine, project, AuditAction::RuleChange)?;
     let detail = AuditDetail::new().label(
         "op",
         if resume {
