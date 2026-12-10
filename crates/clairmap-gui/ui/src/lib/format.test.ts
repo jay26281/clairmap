@@ -20,6 +20,12 @@ describe("写法", () => {
     expect(localInputToRfc3339("")).toBeNull();
     expect(localInputToRfc3339("乱写")).toBeNull();
     expect(localInputToRfc3339("2026-12-06T08:00")).toMatch(/^2026-12-0[56]T\d{2}:\d{2}:00\.000Z$/);
+    expect(localInputToRfc3339(" 2026-12-06 08:00 ")).toBe(localInputToRfc3339("2026-12-06T08:00"));
+    expect(localInputToRfc3339("2026/12/6")).toBe(new Date(2026, 11, 6).toISOString());
+    expect(localInputToRfc3339("2026-12-06 08:00:30")).toBe(new Date(2026, 11, 6, 8, 0, 30).toISOString());
+    expect(localInputToRfc3339("2026-02-30")).toBeNull();
+    expect(localInputToRfc3339("2026-12-06 24:00")).toBeNull();
+    expect(localInputToRfc3339("12/06/2026")).toBeNull();
   });
 
   it("进度标记只含字母、数字与连字符", () => {

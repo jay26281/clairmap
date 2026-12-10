@@ -27,6 +27,7 @@
   let result = $state<LogQueryResult | null>(null);
   let error = $state<{ code: string; message: string; hint?: string } | null>(null);
   let loading = $state(false);
+  let timeInvalid = $state(false);
 
   async function load(next: number): Promise<void> {
     loading = true;
@@ -36,6 +37,13 @@
       .filter((name) => name !== "");
     const from = localInputToRfc3339(since);
     const to = localInputToRfc3339(until);
+    // 时间写得认不出时不悄悄忽略它，提示后不查
+    if ((since.trim() !== "" && from === null) || (until.trim() !== "" && to === null)) {
+      timeInvalid = true;
+      loading = false;
+      return;
+    }
+    timeInvalid = false;
     const params = {
       limit: LIMIT,
       offset: next,
@@ -119,12 +127,14 @@
           {#each OUTCOMES as name}<option value={name}>{label("outcome", name)}</option>{/each}
         </select>
         <input type="text" class="action-input" bind:value={actions} spellcheck="false" placeholder={t("audit.action.placeholder")} aria-label={t("audit.action")} />
-        <input type="datetime-local" bind:value={since} aria-label={t("audit.since")} title={t("audit.since")} />
-        <input type="datetime-local" bind:value={until} aria-label={t("audit.until")} title={t("audit.until")} />
+        <!-- 不用 datetime-local：WebView2 按它自己的界面语言画占位（英文的 mm/dd/yyyy） -->
+        <input type="text" class="time-input" class:invalid={timeInvalid && since.trim() !== "" && localInputToRfc3339(since) === null} bind:value={since} spellcheck="false" placeholder={t("audit.since.placeholder")} aria-label={t("audit.since")} title={t("audit.time.format")} />
+        <input type="text" class="time-input" class:invalid={timeInvalid && until.trim() !== "" && localInputToRfc3339(until) === null} bind:value={until} spellcheck="false" placeholder={t("audit.until.placeholder")} aria-label={t("audit.until")} title={t("audit.time.format")} />
         <label class="inline"><input type="checkbox" bind:checked={oldestFirst} /><span>{t("audit.oldest.first")}</span></label>
         <button type="submit" class="primary sm" disabled={loading}>{t("audit.query")}</button>
         {#if result}<span class="muted small">{t("audit.count", { count: result.total })}</span>{/if}
       </form>
+      {#if timeInvalid}<div class="danger-text small">{t("audit.time.invalid")}</div>{/if}
     </div>
     <div class="audit-body">
       <ErrorBox {error} />
