@@ -82,10 +82,15 @@
 | `SANDBOX_UNAVAILABLE` | 7 | 实际沙箱等级低于最低等级，或沙箱没有按预期生效，或某个保护机制失效（如产品自己的位置在沙箱挡不住的卷上）；提示只指向 `doctor` 与文档，不给出降级命令 |
 | `PARTIAL` | 10 | 批量操作部分失败，如导入有失败的条目或命中文件数限额；`data` 仍是完整结果 |
 | `CHECK_FAILED` | 11 | 自检发现错误级问题（`doctor`）；信封的 `data` 仍是完整报告 |
+| `QA_MODEL_FAILED` | 12 | 问答的模型调用、工具角色或输出校验失败（提议，第 17 节） |
+| `QA_TIMEOUT` | 13 | 问答超出硬截止或连接／流空闲时限（提议，第 17 节） |
+| `QA_LIMIT` | 14 | 会话累积限额用尽或必需的单轮输入放不下（提议，第 17 节） |
 
 退出码一经发布不再改变含义，新增错误码只能追加。
 
 被 Ctrl-C 中断、优雅收尾的长操作（目前只有 `extract run`，第 14.2 节）以 130 退出（由 `SIGTERM` 触发时 143），第二次 Ctrl-C 强制退出也是 130。这不是错误码：命令照常输出结果，`--json` 的信封仍是 `ok`，结果数据的 `interrupted` 为真。
+
+问答提议沿用 130/143 约定，终态在第 17 节的 `status` 字段里。
 
 解析时对象存储的认证失败（`integrity`）映射为 `INTEGRITY`。
 
@@ -1242,3 +1247,30 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 - `projects[]` 以 `project_id/state/budget/category_available` 为基本信息，分别可带 `index/projection/reason/no_effective_ir/parse_tasks_incomplete`。无词不查索引，不给 `index`；未选图筛项不给 `projection`；`category_available=false` 不代表未分类。显式指定类别且无分类提供方时是 `CONFLICT`，不给假空列表。全文不指定单篇且已查项目解析任务时，用 `parse_tasks_incomplete` 单列失败、待处理等解析信号（含旧代，不等同于缺正文的文档数）；`more` 只描述已发布、通过复核的可搜索字段。
 - 全文命中包含 `project_id/document_id/kind/field/location/excerpt/match`。`source-location` 按 `type=block|provenance|note` 判别，含项目、文档、资料修订、字段和原字段 UTF-8 `range`；块含 `generation/block_id` 和可选 `block_seq/locator`，出处含 `provenance_id/provenance_revision`，笔记含 `note_id/version_id`。新锚点使用现有记录的修订标识（`hlc {wall_ms,counter}`、`client_id`）；真正的资料生命周期戳与复活围栏随第二段落地，不能用本期事实修订声称可以防复活。旧 `cli.search-text` 与 9b `GraphEvidence` 契约不改。
 - `doc locate` 使用 `cli.doc-locate-params` 和 `cli.doc-locate`（第 12.10 节）。用缓存的 9b 证据跳转时传原 `expect_generation/expect_block/expect_mention_hlc/expect_mention_by`；用新搜索锚点跳转时传相应字段、范围、代/版本及 `expect_epoch`（`wall_ms:counter:client_id`），出处同时传 `expect_provenance_hlc/expect_provenance_by`。旧代不可读、修订不符时不重找相近文字。`windows[].location/excerpt/ranges/range_truncated` 分别携锚点、上下文和完整字节区间；说明型字串在 CLI 仅安全转义。反查每页至多核对 8 条提及（`limit` 为 1–8，默认 8；空页也可能有 `next_cursor`）。图的覆盖状态独立于已核实的原文窗口。
+
+## 17. 项目问答（LLM-007、LLM-010，ADR-0050 D167）
+
+全部是项目作用域命令，采用第 10.4 节的 `--project` 选择规则，执行时固定一次项目 ID。首段提供给可信本机 CLI 和 GUI。问答命令不作为模型工具、MCP 工具或本地 API 入口。未实现的命令不进入能力发现。参数契约为 `cli.qa-<动作>-params`。另登记通用输出和流形状，由契约生成 Schema。
+
+| CLI（规范名为 `qa.<动作>`） | 副作用 | 参数和约束 | 输出契约 |
+|---|---|---|---|
+| `qa create [--title <标题>]` | 写 | 缺省固定标题“新对话”。标题去首尾空白后须非空，至多 256 UTF-8 字节，拒绝控制字符和多行。允许重名，用 ID 区分 | `cli.qa-conversation` |
+| `qa list [--limit N] [--cursor <游标>]` | 只读 | 本项目活会话按最近变动（HLC、ID）降序。默认 20，1–100 | `cli.qa-list`，会话摘要、可选下一页游标 |
+| `qa show <会话ID> [--turn <轮ID> \| --limit N [--cursor <游标>]]` | 只读 | 单轮用于复核或对照。历史按创建 HLC、ID 取最近页（默认 20，1–100），适配层可在页内按正序呈现 | `cli.qa-show`，会话、轮列表、可选下一页游标 |
+| `qa rename <会话ID> --title <标题>` | 写 | 与创建使用同一标题约束 | `cli.qa-conversation` |
+| `qa delete <会话ID> [--yes]` | 破坏性 | 按第 4 节确认，GUI 由 Rust 弹框。存活轮存在时报冲突 | `cli.qa-delete`，会话 ID、`deleted` |
+| `qa ask <会话ID> [--stdin \| --retry <轮ID>] [--config <名称>] [--about <类型:ID>]` | 写、长操作 | 新问题从 stdin 或交互输入。`--retry` 和新问题、`--about` 互斥。缺省模型配置见下文 | `cli.qa-turn`，另有 `cli.qa-stream-event` |
+| `qa cancel <轮ID>` | 写 | 请求停止当前项目中的对应轮。请求已登记、已登记过或已结束各有状态，可重复调用 | `cli.qa-cancel`，轮 ID、`state=requested\|already_requested\|finished` |
+| `qa cite <轮ID> <引用ID>` | 只读 | 使用存下来的原锚点重新鉴权和定位，无任意路径或重搜项 | `cli.qa-citation`，`state=exact\|unavailable`，可用时给来源类型、对象 ID 和 `SourceLocation` |
+
+- 所有实体 ID 为核心生成的完整 ID。游标由核心验证并绑定项目、列表及会话。无效或跨作用域游标给 `USAGE`。会话摘要含项目、会话 ID、标题、创建与修改时间及轮数。会话与轮次列表不含已打墓碑或无权读取的记录。两种情况用相同的查找错误。
+- `qa.ask` 的核心参数含 `conversation_id`、可选 `config`，并在 `question` 与 `retry_of` 中取其一。CLI 从非终端 stdin（`--stdin`，读至 EOF）或交互提示（无回显，结束本次输入时提交）传 UTF-8 问题。没有把问题交给 argv 的位置参数。GUI 在 `params.question` 提交，随即清空已发送的输入缓冲，不持久化到 WebView。问题至多 8 KiB UTF-8，空白或全不可见文本拒绝。可选 `about` 是同项目的资料、提及、实体、关系或可验证的原文锚点。CLI 可以传对象的完整 ID，GUI 的选区传 `SourceLocation`，通过工具取正文。发现待该类型有活证据入口后接入。CLI 例：`clairmap qa ask <会话ID> --stdin --config <名称>`。新提问缺省用应用默认配置，重跑缺省沿用旧轮配置并核对修订（更换用 `--config` 显式指定）。没有自动重试旧轮或自动切换到别的提供方。
+- `cli.qa-turn` 含项目／会话／轮 ID、可选 `retry_of`、问题及关于锚点、状态（`running\|completed\|cancelled\|timed_out\|failed\|interrupted`），模型配置 ID 与显示名、模型和有效参数、模板版本、去向与是否已有出机尝试、安全原因类别、耗时和计数。只有成功完成才有 `answer`，其 `kind=answered\|insufficient\|limited`。`segments[]` 是按顺序的陈述，每条含纯文本及一个或多个引用 ID。证据不足的固定文案和缺口用独立的状态字段交给界面。`citations[]` 提供已校验的原锚点与当前可用状态。`queries[]` 是已完成的安全查询摘要（工具名、已允许呈现的查询条件、结果数与截断状态）。条件由项目库按会话授权读取，日志不含这些值。文本字段均按 `x-untrusted` 处理。历史可以保留已失效的陈述，定位经 `qa cite` 再次验证。
+- `cli.qa-stream-event` 是按 `type` 区分的联合。公共字段 `project_id/conversation_id/turn_id/seq`。`started` 仅含 ID，`phase` 带固定阶段（等许可、查询、生成）和计数，`segment` 带一条已校验陈述及引用 ID，`finished` 在提交之后带终态、固定原因和计数。单条序列化事件至多 4 KiB。传播给 GUI 的是调用专属 IPC 通道。现有通用进度事件仍只有计数。通道只是预览。`run_command` 的终态回包或再查 `qa.show` 才是已保存结果。CLI 人读模式可流式输出，`--json` 保持一份终态信封。审计未成功时不发成功终态或完成内容。
+- 单项目全文工具复用第 16 节的全文读实现，另登记无条件只读的 `search project-text <关键词> [--document <ID>] [--limit N] [--cursor <游标>]`，输出 `cli.search-project-text` 的有界命中、`SourceLocation`、已知缺口与可选下一页。参数契约为 `cli.search-project-text-params`，接受第 10.4 节的项目选项，工具视图由核心注入固定项目。它仅遍历活工作集，模型版本的调用预算与截断见 ADR-0050 第 3 节。
+
+错误和退出：
+
+- `USAGE` 用于参数约束，`NOT_FOUND` 用于不可访问的项目、会话、轮或配置不存在（包含没有缺省配置），`DENIED` 用于归档写入、在线闸门与入口策略。同会话已有活轮、来源并发失效或原模板／配置修订不可重用为 `CONFLICT`。已知引用失效时 `qa cite` 返回 `state=unavailable` 和固定提示，不带原文。未知引用 ID 则为 `NOT_FOUND`。
+- 服务调用、超时与预算用第 3 节的三个问答错误码。答出了有依据的有限陈述或证据不足是成功终态，返回范围及缺口。审计、完整性与数据库错误沿用 `INTERNAL`、`INTEGRITY` 或已有库忙映射。
+- 已接受且终止状态已提交时，失败信封可带 `cli.qa-terminal`（项目、会话与轮 ID、固定状态与原因、计数），需授权后经 `qa show` 读取历史。取消属正常终态 `status=cancelled`。CLI 自己收到 Ctrl-C/SIGTERM 时分别退出 130/143，另一调用请求停止时退出 0。未能审计收尾时按内部错误返回。说明和提示使用固定类别与文案，禁止回显问题、资料值、完整配置内容、工具参数及模型原始错误。
