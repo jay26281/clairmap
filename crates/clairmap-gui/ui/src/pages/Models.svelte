@@ -47,6 +47,8 @@
   let testQuick = $state(true);
   let elapsed = $state(0);
   let timer: ReturnType<typeof setInterval> | null = null;
+  /** 测试要几分钟：结束时这一页可能已经关了，那时不再改这里的状态（档位已由核心写回，下次打开时列表里就有）。 */
+  let gone = false;
   let report = $state<LlmTestReport | null>(null);
   let testError = $state<Problem>(null);
 
@@ -145,6 +147,9 @@
     // 核心的 llm test 还不发进度、也不看中断标志：这里只显示已用时间，不放取消按钮。
     const outcome = await call<LlmTestReport>("llm.test", { name, quick: testQuick });
     stopTimer();
+    if (gone) {
+      return;
+    }
     testing = null;
     // 没连上时以带报告的失败结束：报告照样显示。
     report = outcome.data ?? null;
@@ -201,7 +206,7 @@
     addError = null;
     const added = outcome.data.config.name;
     adding = false;
-    addWarnings = outcome.data.warnings;
+    addWarnings = outcome.data.warnings ?? [];
     pushNotice(t(outcome.data.replaced ? "llm.replaced" : "llm.added", { name: added }), { sticky: false });
     await load();
     await select(added);
@@ -240,7 +245,10 @@
     return label("llm.kind", config.kind);
   }
 
-  onDestroy(stopTimer);
+  onDestroy(() => {
+    gone = true;
+    stopTimer();
+  });
   void load();
   void loadHw();
 </script>
@@ -303,7 +311,7 @@
         <option value="anthropic">{t("llm.protocol.anthropic")}</option>
       </select>
       <label class="form-label" for="llm-url">{t("llm.form.url")}</label>
-      <input id="llm-url" bind:value={form.base_url} spellcheck="false" placeholder="http://127.0.0.1:8080/v1" />
+      <input id="llm-url" bind:value={form.base_url} spellcheck="false" />
       <div class="form-help">{t("llm.form.url.hint")}</div>
       <label class="form-label" for="llm-model">{t("llm.form.model")}</label>
       <input id="llm-model" bind:value={form.model} spellcheck="false" />
@@ -384,7 +392,7 @@
       <dt>{t("llm.form.key")}</dt><dd>{current.has_api_key ? t("llm.key.stored") : t("llm.key.none")}</dd>
       <dt>{t("llm.created")}</dt><dd>{timeText(current.created_at)}</dd>
     </dl>
-    {#if detail && detail.warnings.length > 0}
+    {#if detail?.warnings && detail.warnings.length > 0}
       <div class="box warn">
         <!-- 去向的提醒照核心返回的原文显示 -->
         {#each detail.warnings as warning (warning.code)}<div><SafeText value={warning.message} mode="content" /></div>{/each}
@@ -415,7 +423,7 @@
                   {#if probe.note}<span class="muted"> <SafeText value={probe.note} mode="content" /></span>{/if}
                 </td>
                 <td>{probeValue(probe.name, probe.value)}</td>
-                <td class="muted">{elapsedText(Math.round(probe.duration_ms / 1000))}</td>
+                <td class="muted">{probe.duration_ms < 60000 ? `${(probe.duration_ms / 1000).toFixed(1)} 秒` : elapsedText(Math.round(probe.duration_ms / 1000))}</td>
               </tr>
             {/each}
           </tbody>
@@ -426,7 +434,7 @@
             {#if report.applied_tier !== undefined}{t("llm.test.applied", { tier: report.applied_tier })}{/if}
           </div>
         {/if}
-        {#if report.warnings.length > 0}
+        {#if report.warnings && report.warnings.length > 0}
           <div class="box warn">
             {#each report.warnings as warning (warning.code)}<div><SafeText value={warning.message} mode="content" /></div>{/each}
           </div>

@@ -3830,6 +3830,11 @@ table.tbl.probes td {
   vertical-align: middle;
 }
 
+/* 名称、去向、档位、速度、时间不折行；只有模型名可以折 */
+table.tbl.models td:not(:nth-child(2)) {
+  white-space: nowrap;
+}
+
 .test-bar {
   margin: 12px 0 8px;
   gap: 14px;

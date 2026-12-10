@@ -825,13 +825,15 @@ export interface LlmConfigList {
 export interface LlmConfigDetail {
   config: LlmConfigView;
   address?: "loopback" | "private" | "public";
-  warnings: LlmWarning[];
+  /** 没有提醒时核心省略这个字段。 */
+  warnings?: LlmWarning[];
 }
 
 export interface LlmConfigAddResult {
   config: LlmConfigView;
   replaced: boolean;
-  warnings: LlmWarning[];
+  /** 没有提醒时核心省略这个字段。 */
+  warnings?: LlmWarning[];
 }
 
 export interface LlmConfigChangeResult {
@@ -855,7 +857,8 @@ export interface LlmTestReport {
   probes: LlmProbe[];
   suggested_tier?: number;
   applied_tier?: number;
-  warnings: LlmWarning[];
+  /** 没有提醒时核心省略这个字段。 */
+  warnings?: LlmWarning[];
 }
 
 export interface LlmRecommendation {

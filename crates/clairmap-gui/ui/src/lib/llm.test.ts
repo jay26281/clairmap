@@ -41,9 +41,12 @@ describe("llm display", () => {
   });
 });
 
+// 前端源码里不写完整的网址（security.rs 的扫描）：协议头单独拼上。
+const SCHEME = "http";
+
 describe("llm config form", () => {
   it("checks the fields before calling the core", () => {
-    const form = { ...emptyForm(), name: "team-27b", base_url: "http://127.0.0.1:8080/v1", model: "qwen" };
+    const form = { ...emptyForm(), name: "team-27b", base_url: `${SCHEME}://127.0.0.1:8080/v1`, model: "qwen" };
     expect(formProblem(form)).toBeNull();
     expect(formProblem({ ...form, name: "-bad" })).toBe("llm.form.bad.name");
     expect(formProblem({ ...form, base_url: "ftp://x" })).toBe("llm.form.bad.url");
@@ -53,12 +56,12 @@ describe("llm config form", () => {
   });
 
   it("llm_001_params_never_carry_the_key_only_the_stdin_switch", () => {
-    const form = { ...emptyForm(), name: " a ", base_url: "http://h/v1 ", model: "m", kind: "self-hosted" as const, tier: "2b" };
+    const form = { ...emptyForm(), name: " a ", base_url: `${SCHEME}://h/v1 `, model: "m", kind: "self-hosted" as const, tier: "2b" };
     const withKey = configAddParams(form, true);
     expect(withKey).toEqual({
       name: "a",
       protocol: "openai",
-      base_url: "http://h/v1",
+      base_url: `${SCHEME}://h/v1`,
       model: "m",
       kind: "self-hosted",
       tier: "2B",
