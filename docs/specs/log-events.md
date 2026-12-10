@@ -66,7 +66,7 @@
 | `graph_project` | 切片 9 派生图谱发布（ADR-0045 D155）：项目链有界批次，`target` 项目 ID，`detail={documents, entities_changed, relations_changed, pending}`；审计与发布同一事务。重复消费无变更不记成功投影，不因投影失败反转已提交的抽取事实。失败事件只记固定 `error_class`，例如 `integrity`、`budget_exceeded`、`stale_input` 或 SQL 错误类别，不写原错误文本。事实提交同事务登记待办，不另发外部通知；截断、落库丢弃或缺基线只登记待更新，不记成功发布。 |
 | `document_delete`、`note_delete` | 10b 资料逻辑删除（D163）。项目链单事务，目标为已验证的文档或笔记 ID，只记注销与保留计数；事实、派生失效同事务，不表示字节已回收。 |
 | `object_gc` | 10b 对象回收（D163）。项目链有界长操作，`target` 为项目 ID；先提交 begin 再回收，候选处置可恢复。收尾只含操作 ID、固定阶段、计数、回收字节与固定错误类别；被占用项待重试。 |
-| `qa_conversation_change`、`qa_turn`、`qa_cancel`、`qa_tool`、`qa_send`、`llm_dispatch` | 项目问答及共享调度（ADR-0050 D167，提议），见第 3.2 节。模型调用仍记 `llm_call`。 |
+| `qa_conversation_change`、`qa_turn`、`qa_cancel`、`qa_tool`、`qa_send`、`llm_dispatch` | 项目问答及共享调度（ADR-0050 D167），见第 3.2 节。模型调用仍记 `llm_call`。 |
 
 **10b 审计约定：** `note_edit` 使用项目链，`target` 为已验证的笔记 ID，细节仅含旧／新版本 ID、计数、`unchanged`；与版本、出处、派生失效登记同事务。`note_delete` 与 `document_delete` 在同一项目事务登记出处、资料墓碑与回收待办，事件细节只计处置结果。`object_gc` 的预览在项目链登记开始与结束，细节只计候选。`document_move` 暂未实现，设计为先在全局链记录 `begin` 与协调状态；目标项目事实、回执和目标事件同事务；移动源退出、源回执和源事件另一个事务，复制不写源链。全局 `done` 或 `failed` 与状态收尾，只记操作／项／项目 ID、`mode=move|copy`、阶段、计数和固定失败类别；正常收尾但有缺口以 `done` 加 `partial=true`，不增加 `Outcome` 取值。续做用原操作 ID，仅补未完成的阶段。全局封口失败不释放未获准结果，也不假装撤销已记账的提交。
 

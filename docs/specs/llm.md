@@ -180,7 +180,7 @@
 
 CredData 可用 `python3 -I testdata/eval/creddata_annotations.py --input <CredData目录> --split dev --limit 64`，直接把标准输出接到上述离线命令的管道（语料根是 `<CredData目录>/data`）；留出集换为 `--split holdout`。脚本不向终端或文件输出值，也不调用模型。
 
-## 10. 项目问答的交互入口（LLM-005、LLM-007、LLM-010，ADR-0050 D167，提议）
+## 10. 项目问答的交互入口（LLM-005、LLM-007、LLM-010，ADR-0050 D167）
 
 `qa ask` 按项目固定会话、配置快照和预算，直接使用模型模块的交互入口。它和现有队列共用模型配置、密钥读取、出机闸门、HTTP/协议适配与按配置 ID 的并发、启动速率和退避。问答的取消、收尾和模型历史由 `qa` 模块负责。队列任务仍按原优先级与时间预算消费。共享调度上限和前后台让步见 ADR 第 5 节。
 
