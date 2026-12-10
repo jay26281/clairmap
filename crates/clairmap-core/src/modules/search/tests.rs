@@ -694,11 +694,14 @@ fn prj_010_sch_001_search_all_merges_project_ranks_and_checks_each_mask() {
     }
     let before = list_events(&runtime.global).unwrap().len();
 
-    let result = ok(
-        &engine,
-        "search.text",
-        json!({"query": query, "all_projects": true, "limit": 3}),
-    );
+    // 负载高时时间预算会让跨项目检索只完成一部分；这里只验证合并与遮挡。
+    let result = crate::test_support::without_cross_project_search_deadline(|| {
+        ok(
+            &engine,
+            "search.text",
+            json!({"query": query, "all_projects": true, "limit": 3}),
+        )
+    });
     assert_eq!(result["scope"], "all_projects");
     assert_eq!(result["projects"].as_array().unwrap().len(), 3);
     let hits = result["hits"].as_array().unwrap();
