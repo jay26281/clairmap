@@ -30,7 +30,7 @@
     },
     "quick": {
       "default": false,
-      "description": "只做连通与结构化输出探测，不跑速度、上下文与准确率探针（快，适合 `doctor` 之外的手工检查）。",
+      "description": "只测连通、结构化输出与生成速度，不跑上下文与准确率探针。",
       "type": "boolean"
     },
     "relation_precision_holdout": {

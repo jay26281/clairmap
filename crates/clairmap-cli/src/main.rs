@@ -215,6 +215,7 @@ fn execute(root: &Command, matches: &ArgMatches, json: bool, terminal: &Terminal
                     | "doc.reparse"
                     | "password.add"
                     | "extract.run"
+                    | "llm.test"
                     | "llm.run"
                     | "llm.queue-resume"
             );
@@ -224,10 +225,9 @@ fn execute(root: &Command, matches: &ArgMatches, json: bool, terminal: &Terminal
                 terminal.io.painter()
             };
             let engine = match &painter {
-                Some(painter) => engine.with_progress(progress_sink(
-                    Arc::clone(painter),
-                    progress_start_hint(spec.name),
-                )),
+                Some(painter) => {
+                    engine.with_progress(progress_sink(Arc::clone(painter), spec.name))
+                }
                 None => engine,
             };
             // Ctrl-C：只为核心支持中断的命令安装处理（见 INTERRUPTIBLE），把标志经引擎交给核心。
@@ -271,21 +271,27 @@ struct Context<'a> {
 /// 核心不再认领新任务、进行中的不提交，以 `interrupted` 收尾，结果照常输出，退出码 130（见 [`engine_command`]）；
 /// 第二次 Ctrl-C 立即以 130 结束进程（`clairmap_platform::interrupt`）。
 ///
-/// 只有 `extract.run`：核心里只有抽取的消费运行看中断标志。`import`、`note.add`、`parse.run`、`doc.reparse` 的导入与解析
+/// `import`、`note.add`、`parse.run`、`doc.reparse` 的导入与解析
 /// 还没有中断机制，给它们装上处理的话第一次 Ctrl-C 什么也停不下、要按两次才退出，反而更糟；所以不装，Ctrl-C 仍直接
 /// 结束进程（崩溃路径：导入重跑即续导，解析与抽取的任务由下次启动的恢复放回队列）。
-const INTERRUPTIBLE: &[&str] = &["extract.run", "search.index-run"];
+const INTERRUPTIBLE: &[&str] = &["extract.run", "search.index-run", "llm.test"];
 
 /// 第一次 Ctrl-C 之后在 stderr 提示一次（信号处理函数里不能打印，由 [`watch_interrupt`] 的轮询线程打印）。
 const INTERRUPT_NOTICE: &str =
     "收到中断：正在收尾，进行中的文档不提交，其余任务留在队列里；再按一次 Ctrl-C 立即退出。";
+const LLM_TEST_INTERRUPT_NOTICE: &str = "收到中断：正在结束模型测试；再按一次 Ctrl-C 立即退出。";
 
-/// 执行 `run`；有中断源时另起一个线程每 100 毫秒看一次标志，第一次看到置起时提示一次 [`INTERRUPT_NOTICE`]
+/// 执行 `run`；有中断源时另起一个线程每 100 毫秒看一次标志，第一次看到置起时提示一次
 /// （有进度画笔时经画笔，免得与刷新行混在一起；没有时直接写 stderr）。`--quiet` 也提示：不提示的话程序看起来像是没理会
 /// Ctrl-C。`run` 结束后立即叫醒并收回轮询线程。
-fn watch_interrupt<T>(context: &Context<'_>, run: impl FnOnce() -> T) -> T {
+fn watch_interrupt<T>(context: &Context<'_>, command: &str, run: impl FnOnce() -> T) -> T {
     let Some(interrupt) = &context.interrupt else {
         return run();
+    };
+    let notice = if command == "llm.test" {
+        LLM_TEST_INTERRUPT_NOTICE
+    } else {
+        INTERRUPT_NOTICE
     };
     let painter = context.painter;
     let done = AtomicBool::new(false);
@@ -297,9 +303,9 @@ fn watch_interrupt<T>(context: &Context<'_>, run: impl FnOnce() -> T) -> T {
                 if !told && interrupt.requested() {
                     told = true;
                     match painter {
-                        Some(painter) => painter.line(INTERRUPT_NOTICE),
+                        Some(painter) => painter.line(notice),
                         None => {
-                            let _ = writeln!(io::stderr(), "{INTERRUPT_NOTICE}");
+                            let _ = writeln!(io::stderr(), "{notice}");
                         }
                     }
                 }
@@ -322,6 +328,7 @@ fn progress_start_hint(command: &str) -> &'static str {
     match command {
         "import" => render::PROGRESS_START_HINT,
         "extract.run" => render::EXTRACT_START_HINT,
+        "llm.test" => "模型测试已开始。可以随时中断（Ctrl-C）。",
         "llm.run" | "llm.queue-resume" => render::LLM_START_HINT,
         _ => render::PARSE_START_HINT,
     }
@@ -332,8 +339,10 @@ fn progress_start_hint(command: &str) -> &'static str {
 /// 没有路径与名称。
 fn progress_sink(
     painter: Arc<dyn Painter>,
-    start_hint: &'static str,
+    command: &str,
 ) -> impl Fn(ProgressEvent) + Send + Sync + 'static {
+    let start_hint = progress_start_hint(command);
+    let model_test = command == "llm.test";
     let started = AtomicBool::new(false);
     move |event| {
         if !started.swap(true, Ordering::Relaxed) {
@@ -341,6 +350,10 @@ fn progress_sink(
         }
         match event.phase {
             ProgressPhase::Resuming { done } => painter.line(&render::resume_line(done)),
+            ProgressPhase::Analyzing { total, .. } if model_test => painter.refresh(&format!(
+                "正在测试模型：已完成 {} / {} 项探针",
+                event.completed, total
+            )),
             _ => painter.refresh(&render::progress_line(&event)),
         }
     }
@@ -429,10 +442,10 @@ fn engine_command(
             }
             Ok(human)
         }) {
-        Ok(true) => watch_interrupt(context, || {
+        Ok(true) => watch_interrupt(context, spec.name, || {
             engine.run_command_confirmed_by_human(spec.name, params)
         }),
-        Ok(false) => watch_interrupt(context, || engine.run_command(spec.name, params)),
+        Ok(false) => watch_interrupt(context, spec.name, || engine.run_command(spec.name, params)),
         Err(error) => Err(error),
     };
     if let Some(painter) = context.painter {
@@ -3249,10 +3262,7 @@ mod tests {
     #[test]
     fn plt_018_resuming_progress_is_presented_as_continuing_the_interrupted_batch() {
         let painter = Arc::new(RecordingPainter::default());
-        let sink = progress_sink(
-            Arc::clone(&painter) as Arc<dyn Painter>,
-            render::PROGRESS_START_HINT,
-        );
+        let sink = progress_sink(Arc::clone(&painter) as Arc<dyn Painter>, "import");
         let event = |phase, completed| ProgressEvent {
             batch_id: "01900000-0000-7000-8000-000000000000".to_string(),
             phase,
@@ -3291,10 +3301,7 @@ mod tests {
         assert!(!render::PARSE_START_HINT.contains("续导"));
         assert!(render::PARSE_START_HINT.contains("留在队列里"));
         let painter = Arc::new(RecordingPainter::default());
-        let sink = progress_sink(
-            Arc::clone(&painter) as Arc<dyn Painter>,
-            progress_start_hint("note.add"),
-        );
+        let sink = progress_sink(Arc::clone(&painter) as Arc<dyn Painter>, "note.add");
         let event = |completed, remaining_secs| ProgressEvent {
             batch_id: String::new(),
             phase: ProgressPhase::Parsing {
@@ -5071,8 +5078,10 @@ mod tests {
             let _ = clairmap_io(&temp, &console, &io, command);
             assert_eq!(io.interrupt_installs(), 0, "{command:?}");
         }
-        // 支持中断的只有抽取与检索索引的维护（10a）；新增时同时改这里。
-        assert_eq!(INTERRUPTIBLE, ["extract.run", "search.index-run"]);
+        assert_eq!(
+            INTERRUPTIBLE,
+            ["extract.run", "search.index-run", "llm.test"]
+        );
     }
 
     // 此后新增的测试按命令组放进各自的文件（`src/tests/<组>.rs`），不往本模块的末尾追加：
@@ -5080,6 +5089,7 @@ mod tests {
     // 一行一个文件，按字母顺序。
     mod doc_locate;
     mod entity;
+    mod llm;
     mod note_versions;
     mod relation;
     mod search;
