@@ -3648,6 +3648,64 @@ input.invalid {
   font-size: 12px;
 }
 
+/* 项目设置（gui.md 6.13） */
+.project-form .form-grid {
+  max-width: 760px;
+}
+
+.project-form input[type="text"],
+.project-form textarea {
+  width: 100%;
+  max-width: 440px;
+}
+
+.project-form textarea {
+  resize: vertical;
+}
+
+/* 保存与撤销固定在可视区底部（表单比默认窗口高） */
+.project-form .form-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  max-width: 760px;
+  padding: 10px 0 10px 166px;
+  background: var(--bg-0);
+  box-shadow: 0 -1px 0 var(--line-1);
+}
+
+/* 已归档时只读：禁用的输入框要一眼看得出来 */
+.project-form input:disabled,
+.project-form textarea:disabled {
+  background: var(--bg-2);
+  color: var(--text-3);
+  border-style: dashed;
+  cursor: not-allowed;
+}
+
+/* 字段下的说明在输入框的格子里，不借用网格的负外边距 */
+.project-form .form-help {
+  margin-top: 4px;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.danger-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 760px;
+  margin-top: 12px;
+}
+
+.danger-card {
+  border-color: var(--danger);
+}
+
 /* 证据的原文片段（doc locate）：资料内容框的外观，与检索结果的片段一致 */
 .evid-excerpt {
   display: block;

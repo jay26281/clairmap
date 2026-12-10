@@ -130,7 +130,7 @@
         {#if detail.is_default}<div class="muted hint">{t("overview.default.hint")}</div>{/if}
       </div>
       {#if available("project.set")}
-        <button type="button" onclick={() => navigate({ page: "projects" })}><Icon name="note" /> {t("overview.edit")}</button>
+        <button type="button" onclick={() => navigate({ page: "project-settings", section: "basic" })}><Icon name="note" /> {t("overview.edit")}</button>
       {/if}
     </header>
   {/if}
