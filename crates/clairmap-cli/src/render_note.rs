@@ -2,12 +2,41 @@
 
 use std::fmt::Write;
 
-use clairmap_contracts::note::{NoteHistory, NoteVersion, NoteVersionInfo, NoteVersionState};
+use clairmap_contracts::note::{
+    NoteDeleteResult, NoteEditResult, NoteHistory, NoteVersion, NoteVersionInfo, NoteVersionState,
+};
 use clairmap_core::text::{safe_display, safe_display_content};
 use serde_json::Value;
 
-pub(super) const RENDERERS: &[(&str, super::Renderer)] =
-    &[("note.history", render_history), ("note.show", render_show)];
+pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
+    ("note.history", render_history),
+    ("note.show", render_show),
+    ("note.edit", render_edit),
+    ("note.delete", |data| {
+        let result: NoteDeleteResult = serde_json::from_value(data.clone()).ok()?;
+        Some(super::doc::render_deletion(result.result))
+    }),
+];
+
+fn render_edit(data: &Value) -> Option<String> {
+    let result: NoteEditResult = serde_json::from_value(data.clone()).ok()?;
+    let status = if result.unchanged {
+        "正文无变化"
+    } else {
+        "已保存新版本"
+    };
+    let mut text = format!(
+        "笔记 {}：{status}。\n  当前版本 {}\n  文档 {}\n  SHA-256 {}\n",
+        safe_display(&result.note_id),
+        safe_display(&result.current_version_id),
+        safe_display(&result.document_id),
+        safe_display(&result.content_sha256)
+    );
+    if let Some(parse) = result.parse {
+        text.push_str(&super::parse_summary(&parse));
+    }
+    Some(text)
+}
 
 fn render_version(out: &mut String, version: &NoteVersionInfo) {
     let state = match version.state {

@@ -537,6 +537,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             .scope(Scope::Project)
             .needs_state()
             .sample(sample_doc_locate),
+        super::lifecycle::doc_delete_spec(),
+        super::lifecycle::gc_spec(),
     ]
 }
 
@@ -590,6 +592,12 @@ pub(super) fn sample_doc(engine: &Engine, scratch: &Path) -> Value {
         })
         .unwrap_or("doc_00000000");
     json!({ "document": document })
+}
+
+pub(super) fn sample_doc_delete(engine: &Engine, scratch: &Path) -> Value {
+    let report = sample_report(engine, scratch);
+    let document = report["items"][0]["document_id"].clone();
+    json!({"document":document, "yes":true})
 }
 
 fn sample_doc_locate(engine: &Engine, scratch: &Path) -> Value {

@@ -146,7 +146,7 @@ pub(crate) fn retained_note_provenance(
     provenance: &str,
 ) -> Result<Option<String>, SqlError> {
     view.query_opt(
-        "SELECT batch_id FROM ing_provenance WHERE document_id=?1 AND provenance_id=?2 AND method='note' AND deleted=0",
+        "SELECT batch_id FROM ing_provenance WHERE document_id=?1 AND provenance_id=?2 AND method='note'",
         &[document.into(), provenance.into()],
         |row| row.get_text(0),
     )

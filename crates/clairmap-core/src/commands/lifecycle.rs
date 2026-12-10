@@ -1,0 +1,600 @@
+//! 本机资料写命令的确认与事务编排。
+
+use clairmap_contracts::{
+    audit::{AuditAction, Via},
+    cli::ErrorCode,
+    ingest::{DeleteResult, DocDeleteParams, DocGcParams, DocGcResult},
+    note::{NoteDeleteParams, NoteDeleteResult},
+};
+use serde_json::{Value, json};
+
+use super::ingest::{ingest_error, write_session};
+use super::search::fixed_error;
+use super::{
+    ArgSpec, CommandError, CommandSpec, Confirmation, Effect, Example, PROJECT_ARG, Reply, Scope,
+    YES_ARG,
+};
+use crate::Engine;
+use crate::infra::db::{AuditDetail, DbError, OpSpec, SqlError, Tx, hex_lower};
+use crate::infra::ids::{HmacIds, is_uuid_v7};
+use crate::modules::{
+    extract, graph, ingest, llm, note, parse,
+    project::{self, LifecycleLock, ProjectError, ProjectSession, ProjectState},
+    search,
+};
+use ingest::{DocumentVisibility, IngestError, RemovalPlan};
+
+pub(super) const PLAN_ARG: ArgSpec =
+    ArgSpec::option("if_plan", "计划戳", "要求删除范围仍与确认时一致");
+const DOC_DELETE_ARGS: &[ArgSpec] = &[
+    ArgSpec::positional("document", "文档", "文档 ID 或唯一前缀").required(),
+    PROJECT_ARG,
+    YES_ARG,
+    PLAN_ARG,
+];
+const GC_ARGS: &[ArgSpec] = &[
+    PROJECT_ARG,
+    ArgSpec::option("limit", "数目", "候选上限（1–1000，缺省 100）").integer(),
+    ArgSpec::flag("dry_run", "预览符合条件的回收待办"),
+];
+
+pub(super) fn doc_delete_spec() -> CommandSpec {
+    CommandSpec::engine(
+        "doc.delete",
+        "注销文档的文件出处及失去活父链的子件",
+        delete_document,
+    )
+    .args(DOC_DELETE_ARGS)
+    .effect(Effect::Destructive)
+    .scope(Scope::Project)
+    .needs_state()
+    .audit(&[AuditAction::DocumentDelete])
+    .confirm(confirm_document)
+    .sample(super::ingest::sample_doc_delete)
+    .examples(&[Example {
+        command: "clairmap doc delete doc_0192f3c17a2e7b108c3d5e4f60718293",
+        note: "按确认范围撤下文件出处",
+    }])
+}
+
+pub(super) fn gc_spec() -> CommandSpec {
+    CommandSpec::engine("doc.gc", "预览已登记的对象回收候选", gc)
+        .args(GC_ARGS)
+        .effect(Effect::Write)
+        .scope(Scope::Project)
+        .needs_state()
+        .audit(&[AuditAction::ObjectGc])
+        .sample(|_, _| json!({"dry_run":true}))
+        .examples(&[Example {
+            command: "clairmap doc gc --dry-run --limit 100",
+            note: "检查最多 100 个回收候选",
+        }])
+}
+
+pub(super) fn local(engine: &Engine) -> Result<(), CommandError> {
+    if !matches!(engine.via, Via::Cli | Via::Gui) {
+        return Err(CommandError::new(ErrorCode::Denied, "此入口未开放资料变更"));
+    }
+    Ok(())
+}
+
+/// 与项目的归档、解归档、销毁串行。获取之后重新核验，避免在确认或准备期间变更项目状态。
+pub(super) fn mutation_lock(
+    engine: &Engine,
+    session: &ProjectSession,
+    action: AuditAction,
+) -> Result<LifecycleLock, CommandError> {
+    let runtime = engine.runtime()?;
+    let env = runtime.project_env();
+    let map_error = super::project::command_error;
+    let lock = LifecycleLock::acquire(
+        &runtime.locations.data_dir.path,
+        super::project::LOCK_TIMEOUT,
+    )
+    .map_err(map_error)?;
+    match project::registry_state(&env, &session.id).map_err(map_error)? {
+        ProjectState::Active => Ok(lock),
+        ProjectState::Archived => Err(map_error(project::record_denied(
+            &env,
+            action,
+            &session.id,
+            project::PROJECT_ARCHIVED_CLASS,
+        ))),
+        _ => Err(map_error(ProjectError::StateChanged)),
+    }
+}
+
+fn plan_changed() -> IngestError {
+    IngestError::Conflict {
+        reason: "资料或出处已变化，请重新确认删除范围",
+    }
+}
+
+fn canonical(value: &impl serde::Serialize) -> Result<String, IngestError> {
+    let mut value = serde_json::to_value(value).map_err(|_| SqlError::row_shape(0))?;
+    value.sort_all_objects();
+    Ok(value.to_string())
+}
+
+fn plan_stamp(
+    session: &ProjectSession,
+    action: &str,
+    id: &str,
+    plan: &impl serde::Serialize,
+) -> Result<String, IngestError> {
+    let ids = HmacIds::new(session.keys.id_key());
+    let serialized = canonical(plan)?;
+    Ok(hex_lower(&ids.labelled(
+        "delete-plan",
+        &[
+            session.id.as_bytes(),
+            action.as_bytes(),
+            id.as_bytes(),
+            serialized.as_bytes(),
+        ],
+    )?))
+}
+
+fn pinned_plan(provided: Option<&str>, actual: String) -> Result<String, IngestError> {
+    if provided.is_some_and(|stamp| actual != stamp) {
+        return Err(plan_changed());
+    }
+    Ok(actual)
+}
+
+fn parse_confirmation<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T, CommandError> {
+    serde_json::from_value(params.clone()).map_err(|_| CommandError::usage("删除命令参数无效"))
+}
+
+fn confirm_document(engine: &Engine, params: &Value) -> Result<Confirmation, CommandError> {
+    let mut params: DocDeleteParams = parse_confirmation(params)?;
+    local(engine)?;
+    let (_, session) = write_session(
+        engine,
+        params.project.as_deref(),
+        AuditAction::DocumentDelete,
+    )?;
+    let (id, plan) = document_plan(&session, &params.document, params.if_plan.is_some())
+        .map_err(ingest_error)?;
+    let stamp = plan_stamp(&session, "document", &id, &plan).map_err(ingest_error)?;
+    params.if_plan = Some(pinned_plan(params.if_plan.as_deref(), stamp).map_err(ingest_error)?);
+    let text = format!(
+        "将注销文档 {id} 的文件出处。涉及 {} 份资料，其中 {} 份有保留引用。\n         注销后无法从产品恢复。外部原文件及父容器内的字节保留。",
+        plan.documents(),
+        plan.retained()
+    );
+    params.document = id;
+    params.project = Some(session.id.clone());
+    Ok(Confirmation {
+        text,
+        params: serde_json::to_value(params).map_err(|_| confirmation_error())?,
+    })
+}
+
+fn document_plan(
+    session: &ProjectSession,
+    selector: &str,
+    pinned: bool,
+) -> Result<(String, RemovalPlan), IngestError> {
+    session.db.read(|view| {
+        let result = (|| {
+            let id = ingest::search_resolve_document(view, selector)?;
+            let plan = ingest::file_removal(view, &id)?;
+            Ok((id, plan))
+        })();
+        Ok(current_plan(result, pinned))
+    })?
+}
+
+fn current_plan<T>(result: Result<T, IngestError>, pinned: bool) -> Result<T, IngestError> {
+    match result {
+        Err(
+            IngestError::NotFound { .. }
+            | IngestError::Usage { .. }
+            | IngestError::Ambiguous { .. },
+        ) if pinned => Err(plan_changed()),
+        result => result,
+    }
+}
+
+fn delete_document(
+    engine: &Engine,
+    params: DocDeleteParams,
+) -> Result<Reply<DeleteResult>, CommandError> {
+    local(engine)?;
+    let (_, session) = write_session(
+        engine,
+        params.project.as_deref(),
+        AuditAction::DocumentDelete,
+    )?;
+    let _lock = mutation_lock(engine, &session, AuditAction::DocumentDelete)?;
+    let run = || -> Result<_, IngestError> {
+        let (id, plan) = document_plan(&session, &params.document, params.if_plan.is_some())?;
+        let stamp = pinned_plan(
+            params.if_plan.as_deref(),
+            plan_stamp(&session, "document", &id, &plan)?,
+        )?;
+        let result = session.db.write(
+            OpSpec::new(AuditAction::DocumentDelete, session.via).target(&id),
+            |tx| {
+                let plan = current_plan(ingest::file_removal(&tx.query_view(), &id), true)?;
+                pinned_plan(Some(&stamp), plan_stamp(&session, "document", &id, &plan)?)?;
+                let mut result = apply(tx, &plan, true)?;
+                result.document_id = Some(id.clone());
+                tx.set_detail(delete_detail(&result));
+                Ok::<_, IngestError>(result)
+            },
+        )?;
+        Ok(Reply::ok(result))
+    };
+    run().map_err(ingest_error)
+}
+
+pub(super) fn confirm_note(engine: &Engine, params: &Value) -> Result<Confirmation, CommandError> {
+    let mut params: NoteDeleteParams = parse_confirmation(params)?;
+    check_note(engine, &params.note)?;
+    let (_, session) = write_session(engine, params.project.as_deref(), AuditAction::NoteDelete)?;
+    let plan = load_note_plan(&session, &params).map_err(ingest_error)?;
+    let stamp = plan_stamp(&session, "note", &params.note, &plan).map_err(ingest_error)?;
+    params.if_plan = Some(pinned_plan(params.if_plan.as_deref(), stamp).map_err(ingest_error)?);
+    let text = format!(
+        "将注销笔记 {} 及其 {} 个版本。涉及 {} 份资料，其中 {} 份有其他保留引用。\n注销后无法从产品恢复。",
+        params.note,
+        plan.versions(),
+        plan.plan.documents(),
+        plan.plan.retained()
+    );
+    params.project = Some(session.id.clone());
+    Ok(Confirmation {
+        text,
+        params: serde_json::to_value(params).map_err(|_| confirmation_error())?,
+    })
+}
+
+fn check_note(engine: &Engine, id: &str) -> Result<(), CommandError> {
+    local(engine)?;
+    if !is_uuid_v7(id) || id.len() != 36 {
+        return Err(CommandError::usage("须提供完整的笔记 UUID"));
+    }
+    Ok(())
+}
+
+fn confirmation_error() -> CommandError {
+    CommandError::new(ErrorCode::Internal, "确认参数无法序列化")
+}
+
+fn load_note_plan(
+    session: &ProjectSession,
+    params: &NoteDeleteParams,
+) -> Result<note::NoteRemoval, IngestError> {
+    session.db.read(|view| {
+        Ok(current_plan(
+            note::note_removal(view, &params.note),
+            params.if_plan.is_some(),
+        ))
+    })?
+}
+
+pub(super) fn delete_note(
+    engine: &Engine,
+    params: NoteDeleteParams,
+) -> Result<Reply<NoteDeleteResult>, CommandError> {
+    check_note(engine, &params.note)?;
+    let (_, session) = write_session(engine, params.project.as_deref(), AuditAction::NoteDelete)?;
+    let _lock = mutation_lock(engine, &session, AuditAction::NoteDelete)?;
+    let run = || -> Result<_, IngestError> {
+        let id = &params.note;
+        let plan = load_note_plan(&session, &params)?;
+        let stamp = pinned_plan(
+            params.if_plan.as_deref(),
+            plan_stamp(&session, "note", id, &plan)?,
+        )?;
+        let result = session.db.write(
+            OpSpec::new(AuditAction::NoteDelete, session.via).target(id),
+            |tx| {
+                let plan = current_plan(note::note_removal(&tx.query_view(), id), true)?;
+                pinned_plan(Some(&stamp), plan_stamp(&session, "note", id, &plan)?)?;
+                plan.retire(tx, id)?;
+                let mut result = apply(tx, &plan.plan, false)?;
+                result.note_id = Some(id.clone());
+                result.versions = plan.versions() as u64;
+                tx.set_detail(delete_detail(&result));
+                Ok::<_, IngestError>(result)
+            },
+        )?;
+        Ok(Reply::ok(NoteDeleteResult { result }))
+    };
+    run().map_err(ingest_error)
+}
+
+fn delete_detail(result: &DeleteResult) -> AuditDetail {
+    AuditDetail::new()
+        .count("versions", result.versions)
+        .count("provenances", result.provenances)
+        .count("deleted", result.deleted)
+        .count("retained", result.retained)
+        .count("retained_for_note", result.retained_for_note)
+        .count("gc_pending", result.gc_pending)
+}
+
+pub(super) fn retire_for_edit(tx: &mut Tx<'_>, plan: &RemovalPlan) -> Result<(), SqlError> {
+    apply(tx, plan, false).map(|_| ())
+}
+
+fn apply(
+    tx: &mut Tx<'_>,
+    plan: &RemovalPlan,
+    suppress_members: bool,
+) -> Result<DeleteResult, SqlError> {
+    let mut result = DeleteResult {
+        note_id: None,
+        document_id: None,
+        versions: 0,
+        provenances: plan.apply(tx, suppress_members)?,
+        deleted: 0,
+        retained: 0,
+        retained_for_note: 0,
+        gc_pending: 0,
+    };
+    let removed_notes = plan.removed_note_origins();
+    for (document, visibility, retained_for_note) in plan.dispositions() {
+        result.retained_for_note += u64::from(retained_for_note);
+        if visibility == DocumentVisibility::Current {
+            result.retained += 1;
+            let removed_note = removed_notes.contains(document);
+            if removed_note && !note::is_note_document(&tx.query_view(), document)? {
+                note::switch_model_source(tx, document, false)?;
+            }
+            let channels = if removed_note {
+                &[search::Channel::Metadata, search::Channel::Note][..]
+            } else {
+                &[search::Channel::Metadata][..]
+            };
+            search::invalidate(tx, document, channels)?;
+            continue;
+        }
+        let was = ingest::document_visibility(&tx.query_view(), document)?;
+        result.gc_pending += ingest::retire_visibility(tx, document, visibility)?;
+        if was == Some(DocumentVisibility::Current) {
+            parse::retire_document(tx, document)?;
+            search::invalidate(tx, document, &search::Channel::ALL)?;
+            let scope = match visibility {
+                DocumentVisibility::History => extract::RetirementScope::History,
+                _ => extract::RetirementScope::Deleted,
+            };
+            extract::retire_document(tx, document, scope, &on_retirement)?;
+        } else if visibility == DocumentVisibility::Deleted {
+            graph::invalidate_removed_document(tx, document)?;
+        }
+        if visibility == DocumentVisibility::Deleted {
+            result.deleted += 1;
+        } else {
+            result.retained += 1;
+        }
+    }
+    Ok(result)
+}
+
+fn on_retirement(tx: &mut Tx<'_>, change: extract::FactChange<'_>) -> Result<(), SqlError> {
+    match change {
+        extract::FactChange::Published(event) => graph::invalidate_document(tx, event),
+        extract::FactChange::Retired(event) => {
+            llm::cancel_document(tx, event.document)?;
+            match event.scope {
+                extract::RetirementScope::History => {
+                    graph::invalidate_historical_document(tx, event.document)
+                }
+                extract::RetirementScope::Deleted => {
+                    graph::invalidate_removed_document(tx, event.document)
+                }
+                extract::RetirementScope::ParseGeneration(_) => Err(SqlError::row_shape(0)),
+            }
+        }
+    }
+}
+
+fn gc(engine: &Engine, params: DocGcParams) -> Result<Reply<DocGcResult>, CommandError> {
+    local(engine)?;
+    if !params.dry_run {
+        return Err(CommandError::usage("对象回收目前只支持 doc gc --dry-run"));
+    }
+    let limit = params.limit.unwrap_or(100);
+    if !(1..=1000).contains(&limit) {
+        return Err(CommandError::usage("--limit 必须在 1–1000 之间"));
+    }
+    let (_, session) = write_session(engine, params.project.as_deref(), AuditAction::ObjectGc)?;
+    let _lock = mutation_lock(engine, &session, AuditAction::ObjectGc)?;
+    let preview = || -> Result<_, DbError> {
+        let op = session.db.begin_op(
+            OpSpec::new(AuditAction::ObjectGc, session.via)
+                .target(&session.id)
+                .detail(AuditDetail::new().flag("dry_run", true)),
+        )?;
+        let counts = session.db.read(|view| {
+            let candidates = ingest::gc_candidates(view, limit + 1)?;
+            let mut reclaimable = 0;
+            for document in candidates.iter().take(limit as usize) {
+                if note::retained_version_ids(view, document, None, 1)?.is_empty() {
+                    reclaimable += 1;
+                }
+            }
+            Ok((
+                candidates.len().min(limit as usize) as u64,
+                reclaimable,
+                candidates.len() > limit as usize,
+            ))
+        });
+        let (scanned, reclaimable, more) = match counts {
+            Ok(counts) => counts,
+            Err(error) => {
+                op.abort("gc_preview_failed")?;
+                return Err(error);
+            }
+        };
+        let op_id = op.id().to_owned();
+        op.finish(
+            AuditDetail::new()
+                .flag("dry_run", true)
+                .count("scanned", scanned)
+                .count("reclaimable", reclaimable)
+                .flag("more", more),
+        )?;
+        Ok(DocGcResult {
+            op_id,
+            dry_run: true,
+            scanned,
+            reclaimable,
+            removed: 0,
+            bytes_reclaimed: 0,
+            skipped_busy: 0,
+            failed: 0,
+            more,
+        })
+    };
+    preview().map(Reply::ok).map_err(fixed_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::ingest::test_support::TestProject;
+
+    fn ok(engine: &Engine, name: &str, params: Value) -> Value {
+        let reply = engine
+            .run_command(name, params)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(reply.error.is_none());
+        reply.data
+    }
+
+    #[test]
+    fn nte_003_log_003_edit_cas_reuses_content_and_gc_checks_retention() {
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let original = "历史版本的资料";
+        let added = ok(
+            &engine,
+            "note.add",
+            json!({"text":original,"no_parse":true}),
+        );
+        let note = &added["note_id"];
+        let doc = &added["document_id"];
+        let versions = ok(&engine, "note.history", json!({"note":note}));
+        let base = &versions["versions"][0]["version_id"];
+        let edit = |base: &Value, text| json!({"note":note,"base_version":base,"text":text,"no_parse":true});
+        assert_eq!(
+            ok(&engine, "note.edit", edit(base, original))["unchanged"],
+            true
+        );
+        let changed = ok(&engine, "note.edit", edit(base, "替代版本"));
+        assert_ne!(changed["current_version_id"], *base);
+        assert_eq!(
+            engine
+                .run_command("note.edit", edit(base, "远端并发编辑"))
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        assert_eq!(
+            ok(&engine, "note.show", json!({"note":note,"version":base}))["window"]["text"],
+            original
+        );
+        assert_eq!(
+            engine
+                .run_command("doc.show", json!({"document":doc}))
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            ok(&engine, "doc.gc", json!({"dry_run":true}))["reclaimable"],
+            0
+        );
+        let restored = ok(
+            &engine,
+            "note.edit",
+            edit(&changed["current_version_id"], original),
+        );
+        assert_eq!(restored["document_id"], *doc);
+        assert_ne!(restored["current_version_id"], *base);
+        assert_eq!(
+            ok(&engine, "doc.show", json!({"document":doc}))["document"]["document_id"],
+            *doc
+        );
+        let deleted = ok(&engine, "note.delete", json!({"note":note,"yes":true}));
+        assert_eq!(deleted["versions"], 3);
+        assert_eq!(deleted["gc_pending"], 2);
+        assert_eq!(
+            engine
+                .run_command("note.show", json!({"note":note,"version":base}))
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+        let gc = ok(&engine, "doc.gc", json!({"dry_run":true,"limit":1}));
+        assert_eq!(gc["reclaimable"], 1);
+        assert_eq!(gc["more"], true);
+        assert_eq!(gc["removed"], 0);
+        let audit = crate::modules::audit::list_events(&p.session.db).unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|event| event.action == "note_edit" && event.outcome == "success")
+        );
+        assert!(
+            audit
+                .iter()
+                .any(|event| event.action == "note_delete" && event.outcome == "success")
+        );
+    }
+
+    #[test]
+    fn sec_011_doc_delete_revalidates_origins_and_keeps_a_shared_note() {
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let body = "由文件和笔记共享的资料";
+        let note = ok(&engine, "note.add", json!({"text":body,"no_parse":true}));
+        let doc = &note["document_id"];
+        let file = p.env.root().join("原始资料.txt");
+        std::fs::write(&file, body).unwrap();
+        let import = || {
+            ok(
+                &engine,
+                "import",
+                json!({"paths":[file],"no_parse":true,"on_duplicate":"append"}),
+            )
+        };
+        let imported = import();
+        let mut confirmation =
+            super::super::confirmation(&engine, "doc.delete", &json!({"document":doc}))
+                .unwrap()
+                .unwrap();
+        confirmation.params["yes"] = json!(true);
+        import();
+        let stale = engine
+            .run_command("doc.delete", confirmation.params)
+            .unwrap_err();
+        assert_eq!(stale.code, ErrorCode::Conflict);
+        let result = ok(&engine, "doc.delete", json!({"document":doc,"yes":true}));
+        assert_eq!(result["retained_for_note"], 1);
+        assert_eq!(result["deleted"], 0);
+        assert_eq!(result["gc_pending"], 0);
+        assert_eq!(
+            ok(&engine, "note.show", json!({"note":note["note_id"]}))["window"]["text"],
+            body
+        );
+        assert_eq!(std::fs::read_to_string(file).unwrap(), body);
+        let batch = ok(
+            &engine,
+            "batch.show",
+            json!({"batch":imported["batch"]["batch_id"]}),
+        );
+        assert!(batch["batch"].get("roots").is_none());
+        assert_eq!(batch["items"][0]["path"], "");
+
+        assert_eq!(
+            ok(&engine, "doc.gc", json!({"dry_run":true}))["reclaimable"],
+            0
+        );
+    }
+}

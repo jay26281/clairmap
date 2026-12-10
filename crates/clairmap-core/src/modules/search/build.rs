@@ -32,8 +32,21 @@ pub(crate) fn run(
     session: &ProjectSession,
     mode: IndexMode,
     archived: bool,
-    deadline: Instant,
+    budget: Duration,
     interrupt: Option<&AtomicBool>,
+) -> Result<IndexRun, DbError> {
+    run_with_budget(session, mode, archived, interrupt, || {
+        let started = Instant::now();
+        move || started.elapsed() >= budget
+    })
+}
+
+fn run_with_budget<B: Fn() -> bool>(
+    session: &ProjectSession,
+    mode: IndexMode,
+    archived: bool,
+    interrupt: Option<&AtomicBool>,
+    start_budget: impl FnOnce() -> B,
 ) -> Result<IndexRun, DbError> {
     let label = match mode {
         IndexMode::Auto => "auto",
@@ -52,10 +65,11 @@ pub(crate) fn run(
             .exclusive()
             .detail(detail()),
     )?;
-    let stop =
-        || Instant::now() >= deadline || interrupt.is_some_and(|flag| flag.load(Ordering::Relaxed));
+    // 预约、打开库及登记审计不属于索引的消费预算。
+    let expired = start_budget();
+    let cancelled = || interrupt.is_some_and(|flag| flag.load(Ordering::Relaxed));
     let mut counts = Counts::default();
-    let result = consume(session, &op, mode, &stop, &mut counts);
+    let result = consume(session, &op, mode, &expired, &cancelled, &mut counts);
     if let Err(error) = result {
         let class = match &error {
             DbError::InvalidOptions("索引空间不足") => "storage_full",
@@ -75,9 +89,11 @@ pub(crate) fn run(
         superseded: counts.superseded,
         failed: counts.failed,
         remaining: index.pending,
-        index,
-        budget_reached: !interrupted && stop(),
+        budget_reached: !interrupted
+            && expired()
+            && (index.pending != 0 || index.state == IndexState::Building),
         interrupted,
+        index,
     };
     let detail = detail()
         .count("indexed", result.indexed)
@@ -98,7 +114,8 @@ fn consume(
     session: &ProjectSession,
     op: &OpHandle<'_>,
     mode: IndexMode,
-    stop: &impl Fn() -> bool,
+    expired: &impl Fn() -> bool,
+    cancelled: &impl Fn() -> bool,
     counts: &mut Counts,
 ) -> Result<(), DbError> {
     let mut state = session
@@ -121,10 +138,14 @@ fn consume(
             .ok_or_else(|| SqlError::row_shape(0))?;
     }
     if matches!(mode, IndexMode::RetryFailed) {
-        while !stop() && op.write(|tx| store::retry(tx, &state.epoch, WORK_PAGE))? != 0 {}
+        while !expired()
+            && !cancelled()
+            && op.write(|tx| store::retry(tx, &state.epoch, WORK_PAGE))? != 0
+        {}
     }
+    let mut attempted = false;
     loop {
-        if stop() {
+        if cancelled() || (attempted && expired()) {
             return Ok(());
         }
         if state.phase == IndexState::Building {
@@ -147,10 +168,11 @@ fn consume(
             jobs::claim_next_excluding(tx, op.id(), &[JobKind::Index], &Default::default(), &[])
         })?;
         if let Some(task) = task {
-            process(session, op, &task, stop, counts)?;
+            process(session, op, &task, expired, cancelled, counts)?;
         } else if state.phase == IndexState::Ready && !cleanup {
             return Ok(());
         }
+        attempted = true;
     }
 }
 
@@ -158,11 +180,13 @@ fn process(
     session: &ProjectSession,
     op: &OpHandle<'_>,
     task: &Claimed,
-    stop: &impl Fn() -> bool,
+    expired: &impl Fn() -> bool,
+    cancelled: &impl Fn() -> bool,
     counts: &mut Counts,
 ) -> Result<(), DbError> {
     let mut note_text: Option<(String, note::SearchVersion, zeroize::Zeroizing<Vec<u8>>)> = None;
-    while !stop() {
+    let mut attempted = false;
+    while !cancelled() && (!attempted || !expired()) {
         let Some(target) = session.db.read(|view| store::target(view, task))? else {
             op.write(|tx| store::settle(tx, task, false))?;
             counts.superseded += 1;
@@ -223,7 +247,7 @@ fn process(
             let mut batch = Batch::new(progress);
             if batch.progress.slot == 1 {
                 batch.complete = true;
-            } else if !stop() {
+            } else if !cancelled() {
                 let deadline = Instant::now() + BATCH_TIME;
                 batch.stage(
                     target.channel,
@@ -233,7 +257,7 @@ fn process(
                         version: &version.version_id,
                         text,
                     },
-                    &|| stop() || Instant::now() >= deadline,
+                    &|| cancelled() || Instant::now() >= deadline,
                 )?;
                 batch.complete = batch.progress.slot == 1;
             }
@@ -241,13 +265,13 @@ fn process(
         } else {
             match session
                 .db
-                .read(|view| prepare_fields(view, &target, progress, stop))
+                .read(|view| prepare_fields(view, &target, progress, cancelled))
             {
                 Ok(batch) => batch,
                 Err(_) => return fail_target(op, task, &target, counts),
             }
         };
-        if !batch.complete && batch.windows.is_empty() && stop() && start == batch.progress {
+        if !batch.complete && batch.windows.is_empty() && cancelled() && start == batch.progress {
             return Ok(());
         }
         match save(session, op, task, &target, &build, &batch)? {
@@ -262,6 +286,7 @@ fn process(
             Saved::Superseded => counts.superseded += 1,
             Saved::Pending => {}
         }
+        attempted = true;
     }
     Ok(()) // 长操作收尾会把没有结清的尝试退回；下次用目标和来源证明续建。
 }
@@ -507,6 +532,37 @@ fn fail_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sch_001_gui_budget_commits_a_batch_and_resumes_until_complete() {
+        let project = ingest::test_support::TestProject::new();
+        let session = &project.session;
+        note::add_note(session, &"测试索引窗口".repeat(30_000), &Default::default()).unwrap();
+        let run =
+            || run_with_budget(session, IndexMode::Continue, false, None, || || true).unwrap();
+        let first = run();
+        assert!(first.budget_reached);
+        let committed = session
+            .db
+            .read(|view| {
+                view.query_i64(
+                    "SELECT count(*) FROM sch_doc_state WHERE build_id IS NOT NULL",
+                    &[],
+                )
+            })
+            .unwrap();
+        assert_eq!(committed, 1);
+        let mut remaining = first.remaining;
+        for _ in 0..256 {
+            let result = run();
+            remaining = result.remaining;
+            if remaining == 0 {
+                assert!(!result.budget_reached);
+                break;
+            }
+        }
+        assert_eq!(remaining, 0);
+    }
 
     #[test]
     fn sch_001_search_batch_groups_small_fields_and_resumes_at_first_unwritten_window() {

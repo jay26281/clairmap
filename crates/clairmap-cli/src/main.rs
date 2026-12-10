@@ -211,6 +211,7 @@ fn execute(root: &Command, matches: &ArgMatches, json: bool, terminal: &Terminal
                 spec.name,
                 "import"
                     | "note.add"
+                    | "note.edit"
                     | "parse.run"
                     | "doc.reparse"
                     | "password.add"
@@ -578,7 +579,7 @@ fn prepare_input(
     context: &Context<'_>,
     hints: &mut Vec<String>,
 ) -> Result<(), CommandError> {
-    if spec.name != "note.add" {
+    if !matches!(spec.name, "note.add" | "note.edit") {
         return Ok(());
     }
     let Some(object) = params.as_object_mut() else {

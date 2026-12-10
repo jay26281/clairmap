@@ -1052,7 +1052,13 @@ fn grf_001_aggregate_identity_and_symmetric_orientation_are_distinct() {
 fn grf_001_confirmation_remains_historical_but_deleted_evidence_is_hidden() {
     let p = TestProject::new();
     let engine = p.env.engine();
-    let doc = document(&p, &engine, "节点 198.51.100.42 端口 8443/tcp");
+    let body = "节点 198.51.100.42 端口 8443/tcp";
+    let added = ok(&engine, "note.add", json!({"text":body,"no_parse":true}));
+    let note = &added["note_id"];
+    let doc = added["document_id"].as_str().unwrap().to_owned();
+    stage_body(&p, &doc, 1, false, body);
+    let versions = ok(&engine, "note.history", json!({"note":note}));
+    let version = &versions["versions"][0]["version_id"];
     ok(&engine, "extract.run", json!({}));
     let listed = ok(&engine, "entity.list", json!({"type":"ip"}));
     let id = listed["items"][0]["id"].as_str().expect("生产 IP 实体");
@@ -1065,9 +1071,22 @@ fn grf_001_confirmation_remains_historical_but_deleted_evidence_is_hidden() {
     };
     let original = signed_bytes();
     assert!(!original.is_empty());
-    write_tx(&p.session, |tx| {
-        super::invalidate_historical_document(tx, &doc)
-    });
+    let mentions = ok(&engine, "mention.list", json!({"doc":doc}));
+    let mention = &mentions["items"][0]["id"];
+    ok(
+        &engine,
+        "note.edit",
+        json!({"note":note,"base_version":version,"text":"改后的笔记","no_parse":true}),
+    );
+    assert!(
+        engine
+            .run_command("mention.show", json!({"id":mention}))
+            .is_err_and(|error| error.code == clairmap_contracts::cli::ErrorCode::NotFound)
+    );
+    assert_eq!(
+        ok(&engine, "mention.list", json!({"include_retired":true}))["items"],
+        json!([])
+    );
     let history = || {
         let detail = ok(&engine, "entity.show", json!({"id":id}));
         assert_eq!(detail["entity"]["state"], "confirmed");
@@ -1085,11 +1104,7 @@ fn grf_001_confirmation_remains_historical_but_deleted_evidence_is_hidden() {
     ok(&engine, "extract.run", json!({}));
     history();
     assert!(signed_bytes() == original);
-    // 测试夹具写资料墓碑；生产 10b 在拥有方的同一事务登记两步。
-    ingest::search_tombstone_fixture(db, OpSpec::new(AuditAction::Import, Via::Cli), &doc).unwrap();
-    write_tx(&p.session, |tx| {
-        super::invalidate_removed_document(tx, &doc)
-    });
+    ok(&engine, "note.delete", json!({"note":note,"yes":true}));
     ok(&engine, "extract.run", json!({}));
     assert!(
         engine

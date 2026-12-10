@@ -404,16 +404,17 @@ impl<'v, 'r, D: Dispatcher<'v>> DispatcherLane<'v, 'r, D> {
                 },
             });
         }
-        let count = inputs.len() as u64;
         let recorded = ingest::record_children(tx, self.ids, claimed, &mut self.expand, inputs)
             .map_err(|error| ingest_reason(&error))?;
         let mut published = Published {
-            count,
+            count: recorded.len() as u64,
             enqueued: Vec::new(),
         };
-        for (record, meta) in recorded.into_iter().zip(metas) {
-            if record.new_document {
-                published.enqueued.push((record.document_id, meta));
+        for record in recorded {
+            if record.enqueued {
+                published
+                    .enqueued
+                    .push((record.document_id, metas[record.input_index]));
             }
         }
         Ok(published)
@@ -429,11 +430,14 @@ impl<'v, 'r, D: Dispatcher<'v>> DispatcherLane<'v, 'r, D> {
             .read(|view| jobs::subject_of(view, &task.root_task_id))
             .map_err(|_| Reason::Internal)?
             .ok_or(Reason::Integrity)?;
-        Ok(self
-            .inputs
-            .input(&subject)?
-            .ok_or(Reason::Integrity)?
-            .plain_len)
+        if let Some(input) = self.inputs.input(&subject)? {
+            return Ok(input.plain_len);
+        }
+        // 仍有独立活出处的子件保留队列工作。对已退役的旧根只取原字节数计算树限额。
+        self.db
+            .read(|view| ingest::quota_document_len(view, &subject))
+            .map_err(|_| Reason::Internal)?
+            .ok_or(Reason::Integrity)
     }
 
     fn dispatch(
@@ -485,6 +489,7 @@ impl<'v, 'r, D: Dispatcher<'v>> DispatcherLane<'v, 'r, D> {
         };
         let ocr_store = does_ocr(&worker_kind).then(|| OcrStore {
             document_id: task.subject_id.clone(),
+            attempt_id: task.attempt_id.clone(),
             sender: self.ocr_sender.clone(),
         });
         let config = self.run.config;
@@ -681,7 +686,12 @@ impl<'v, D: Dispatcher<'v>> Lane for DispatcherLane<'v, '_, D> {
 
     fn store_ocr(&mut self, tx: &mut Tx<'_>) -> Result<(), SqlError> {
         for entry in &self.ocr_waiting {
-            super::ocr_cache::store(tx, entry)?;
+            let view = tx.query_view();
+            if ingest::search_document(&view, &entry.document_id)?
+                && jobs::accepts_ocr_cache(&view, &entry.document_id, &entry.attempt_id)?
+            {
+                super::ocr_cache::store(tx, entry)?;
+            }
         }
         Ok(())
     }

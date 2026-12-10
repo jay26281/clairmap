@@ -103,7 +103,7 @@ fn sec_005_sec_006_search_encrypted_pages_wal_and_shadow_tables() {
         &session,
         clairmap_contracts::search::IndexMode::Auto,
         false,
-        std::time::Instant::now() + Duration::from_secs(10),
+        Duration::from_secs(10),
         None,
     )
     .unwrap();
@@ -571,7 +571,7 @@ fn sch_001_search_crash_requeues_and_never_exposes_an_unpublished_window() {
         &fresh,
         IndexMode::Continue,
         false,
-        std::time::Instant::now() + Duration::from_secs(10),
+        Duration::from_secs(10),
         None,
     )
     .unwrap();

@@ -170,6 +170,8 @@ pub(crate) static GLOBAL_MIGRATIONS: ModuleMigrations = ModuleMigrations {
     }],
 };
 
+pub(crate) use source::retire_previous_model_source;
+
 #[cfg(test)]
 mod tests {
     use super::*;

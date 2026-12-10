@@ -328,7 +328,15 @@ fn sample_mention(engine: &Engine, _scratch: &std::path::Path) -> Value {
 #[cfg(any(test, feature = "test-support"))]
 fn sample_mention_inner(engine: &Engine) -> Value {
     const MENTION_ID: &str = "men_00000000000000000000000000000001";
-    let _ = engine.run_command("init", Value::Null);
+    let Ok(added) = engine.run_command(
+        "note.add",
+        serde_json::json!({"text":"192.0.2.1", "no_parse":true}),
+    ) else {
+        return Value::Null;
+    };
+    let Some(document) = added.data["document_id"].as_str() else {
+        return Value::Null;
+    };
     let Ok(runtime) = engine.runtime() else {
         return Value::Null;
     };
@@ -344,7 +352,7 @@ fn sample_mention_inner(engine: &Engine) -> Value {
         |tx| -> Result<(), crate::infra::db::SqlError> {
             extract::probe_mentions(
                 tx,
-                "doc_00000000000000000000000000000001",
+                document,
                 &[extract::ProbeMention {
                     id: MENTION_ID,
                     block_id: "blk_00000000000000000000000000000001",

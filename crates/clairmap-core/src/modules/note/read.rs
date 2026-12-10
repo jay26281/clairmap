@@ -118,17 +118,23 @@ fn facts(
         return Err(ReadError::Integrity);
     }
     let input = ingest::retained_input(view, &version.document_id)?.ok_or(ReadError::Integrity)?;
+    let batch =
+        ingest::retained_note_provenance(view, &version.document_id, &version.provenance_id)?
+            .ok_or(ReadError::Integrity)?;
+    let provenance = ingest::note_item_ids(ids, &batch, note).map_err(|_| ReadError::Integrity)?;
     if input.plain_len == 0
         || input.plain_len > NOTE_MAX_BYTES as u64
         || ids.object_id(&input.sha256) != input.object_id
         || ingest::document_id_of(&input.object_id) != version.document_id
-        || ingest::retained_note_provenance(view, &version.document_id, &version.provenance_id)?
-            .is_none()
+        || provenance.provenance_id != version.provenance_id
     {
         return Err(ReadError::Integrity);
     }
     let state = if current_id == version.version_id {
-        if !ingest::search_document(view, &version.document_id)? {
+        if !ingest::search_document(view, &version.document_id)?
+            || ingest::search_provenance(view, &version.document_id, &version.provenance_id)?
+                .is_none_or(|origin| !origin.note)
+        {
             return Err(ReadError::Integrity);
         }
         NoteVersionState::Current

@@ -163,6 +163,12 @@ pub enum AuditAction {
     GraphProject,
     /// 单条签名实体决定（D149–D151）；不记录载荷或签名。
     EntityDecision,
+    /// 注销随手记及其版本。
+    NoteDelete,
+    /// 注销文档的文件出处。
+    DocumentDelete,
+    /// 检查对象回收待办。
+    ObjectGc,
 }
 
 /// 结果。

@@ -786,7 +786,7 @@ pub(crate) fn document_parse_states(
                 }
             }
             TaskState::Queued | TaskState::Running => doc_parse::PENDING,
-            TaskState::Failed => doc_parse::FAILED,
+            TaskState::Failed | TaskState::Retired => doc_parse::FAILED,
             TaskState::Unsupported => doc_parse::UNSUPPORTED,
             TaskState::Blocked => doc_parse::BLOCKED,
             TaskState::Held => doc_parse::HELD,
@@ -810,7 +810,7 @@ pub(crate) fn all_document_parse_states(
                 doc_parse::PARSED
             }
             TaskState::Done | TaskState::Queued | TaskState::Running => doc_parse::PENDING,
-            TaskState::Failed => doc_parse::FAILED,
+            TaskState::Failed | TaskState::Retired => doc_parse::FAILED,
             TaskState::Unsupported => doc_parse::UNSUPPORTED,
             TaskState::Blocked => doc_parse::BLOCKED,
             TaskState::Held => doc_parse::HELD,
@@ -1239,6 +1239,12 @@ pub(crate) fn documents_with_ir(
 // 重新入队（命令层：doc reparse、parse run --retry-failed、unsupported 的自动重排）
 // ---------------------------------------------------------------------------------------------
 
+/// 撤下旧 IR、任务及缓存。同一事务中的尝试围栏也覆盖可发布子件的 blocked 结果。
+pub(crate) fn retire_document(tx: &mut Tx<'_>, document: &str) -> Result<(), SqlError> {
+    jobs::retire_document(tx, document)?;
+    store::retire_document(tx, document)
+}
+
 /// `doc reparse`（规范第 12.8 节）：代次加一入队一个新任务。最新一代的任务仍是 `queued` 或 `running` 时不新建，返回 `Ok(None)`
 /// （命令层报告已有的任务）；文档没有任何任务时入队代次 0。返回新建任务的（任务 ID 不在这里给出）代次。
 pub(crate) fn requeue_document(
@@ -1248,7 +1254,10 @@ pub(crate) fn requeue_document(
     match jobs::latest_task(&tx.query_view(), document_id)? {
         Some(task) if matches!(task.state, TaskState::Queued | TaskState::Running) => Ok(None),
         Some(task) => {
-            let generation = task.generation.saturating_add(1);
+            let generation = task
+                .generation
+                .checked_add(1)
+                .ok_or_else(|| SqlError::row_shape(0))?;
             jobs::requeue(tx, document_id, generation)?;
             Ok(Some(generation))
         }

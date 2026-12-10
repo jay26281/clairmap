@@ -27,7 +27,8 @@ use std::time::{Duration, Instant};
 use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::note::{
-    NoteAddParams, NoteAddResult, NoteHistory, NoteHistoryParams, NoteShowParams, NoteVersion,
+    NoteAddParams, NoteAddResult, NoteEditParams, NoteEditResult, NoteHistory, NoteHistoryParams,
+    NoteShowParams, NoteVersion,
 };
 use clairmap_platform::clipboard::{self, ClipboardError};
 use serde_json::{Value, json};
@@ -37,7 +38,7 @@ use super::project::command_error as project_command_error;
 use super::search::{fixed_error, read_target};
 use super::{
     ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, ProgressEvent, Reply,
-    Scope, id_text,
+    Scope, YES_ARG, id_text,
 };
 use crate::Engine;
 use crate::infra::db::{DbError, ReadOnlyDb};
@@ -80,6 +81,16 @@ const ADD_ARGS: &[ArgSpec] = &[
 ];
 
 const NOTE_ARG: ArgSpec = ArgSpec::positional("note", "笔记", "完整的笔记 UUID").required();
+
+const EDIT_ARGS: &[ArgSpec] = &[
+    NOTE_ARG,
+    PROJECT_ARG,
+    ArgSpec::option("base_version", "版本", "开始编辑时的完整版本 UUID").required(),
+    ADD_ARGS[0],
+    ADD_ARGS[1],
+    ADD_ARGS[5],
+];
+const DELETE_ARGS: &[ArgSpec] = &[NOTE_ARG, PROJECT_ARG, YES_ARG, super::lifecycle::PLAN_ARG];
 
 const HISTORY_ARGS: &[ArgSpec] = &[
     NOTE_ARG,
@@ -130,6 +141,34 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .sample(sample_add)
         .next_steps(add_next_steps)
         .overview(4),
+        CommandSpec::engine("note.edit", "追加笔记的新版本", edit)
+            .scope(Scope::Project)
+            .effect(Effect::Write)
+            .needs_state()
+            .args(EDIT_ARGS)
+            .audit(&[AuditAction::NoteEdit])
+            .sample(sample_edit)
+        .next_steps(super::parse::parse_steps_in)
+            .examples(&[Example {
+                note: "将标准输入保存为笔记的新版本",
+                command: "clairmap note edit 01900000-0000-7000-8000-000000000001 --base-version 01900000-0000-7000-8000-000000000002 --text -",
+            }]),
+        CommandSpec::engine("note.delete", "注销笔记及其全部版本", super::lifecycle::delete_note)
+            .scope(Scope::Project)
+            .effect(Effect::Destructive)
+            .needs_state()
+            .args(DELETE_ARGS)
+            .audit(&[AuditAction::NoteDelete])
+            .confirm(super::lifecycle::confirm_note)
+            .sample(|engine, scratch| {
+                let mut params = sample_version_read(engine, scratch);
+                params["yes"] = Value::Bool(true);
+                params
+            })
+            .examples(&[Example {
+                note: "确认后注销一条笔记",
+                command: "clairmap note delete 01900000-0000-7000-8000-000000000001",
+            }]),
         CommandSpec::engine("note.history", "按新到旧查看笔记版本（不读取正文）", history)
             .scope(Scope::Project)
             .needs_state()
@@ -156,6 +195,17 @@ fn sample_version_read(engine: &Engine, _scratch: &std::path::Path) -> Value {
         .run_command("note.add", json!({"text":"版本示例", "no_parse":true}))
         .expect("添加示例笔记");
     json!({ "note": note.data["note_id"] })
+}
+
+fn sample_edit(engine: &Engine, scratch: &std::path::Path) -> Value {
+    let mut params = sample_version_read(engine, scratch);
+    let current = engine
+        .run_command("note.history", params.clone())
+        .expect("读取笔记版本");
+    params["base_version"] = current.data["versions"][0]["version_id"].clone();
+    params["text"] = json!("编辑后的示例笔记");
+    params["no_parse"] = json!(true);
+    params
 }
 
 fn sample_add(_engine: &Engine, _scratch: &std::path::Path) -> Value {
@@ -368,23 +418,15 @@ fn note_error(error: NoteError) -> CommandError {
     }
 }
 
-fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandError> {
-    let NoteAddParams {
-        text,
-        from_clipboard,
-        source,
-        on_duplicate,
-        project,
-        no_parse,
-    } = params;
+fn validate_input(text: Option<&str>, from_clipboard: bool) -> Result<(), CommandError> {
     // 先检查输入，再取状态：用法错误不触发初始化，也不读剪贴板。
-    match (&text, from_clipboard) {
+    match (text, from_clipboard) {
         (Some(_), true) => {
             return Err(CommandError::usage(
                 "--text 与 --from-clipboard 只能给一个：笔记正文有且只有一个来源",
             ));
         }
-        (Some(text), false) if text == "-" => {
+        (Some("-"), false) => {
             return Err(CommandError::usage(
                 "text 的值 - 表示从标准输入读取，只有命令行能读标准输入；其他入口请直接给出正文",
             ));
@@ -394,6 +436,60 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
         }
         _ => {}
     }
+    Ok(())
+}
+
+fn edit(engine: &Engine, params: NoteEditParams) -> Result<Reply<NoteEditResult>, CommandError> {
+    local_note_reader(engine, &params.note)?;
+    if params.base_version.len() != 36 || !is_uuid_v7(&params.base_version) {
+        return Err(CommandError::usage("须提供完整的版本 UUID"));
+    }
+    validate_input(params.text.as_deref(), params.from_clipboard)?;
+    let (_, session) = write_session(engine, params.project.as_deref(), AuditAction::NoteEdit)?;
+    let body = match params.text {
+        Some(text) => Zeroizing::new(text),
+        None => clipboard::read_text().map_err(clipboard_failure)?,
+    };
+    let lock = super::lifecycle::mutation_lock(engine, &session, AuditAction::NoteEdit)?;
+    let mut result = note::edit_note(
+        &session,
+        &params.note,
+        &params.base_version,
+        &body,
+        super::lifecycle::retire_for_edit,
+    )
+    .map_err(note_error)?;
+    drop(lock);
+    if !result.unchanged {
+        let progress = |update: parse::ParseProgress| {
+            engine.emit_progress(ProgressEvent::parsing(
+                update.completed,
+                Some(update.total),
+                update.remaining_secs,
+            ));
+        };
+        result.parse = super::parse::auto_parse(
+            engine,
+            &session,
+            Trigger::Note,
+            params.no_parse,
+            false,
+            Some(&progress),
+        )?;
+    }
+    Ok(Reply::ok(result))
+}
+
+fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandError> {
+    let NoteAddParams {
+        text,
+        from_clipboard,
+        source,
+        on_duplicate,
+        project,
+        no_parse,
+    } = params;
+    validate_input(text.as_deref(), from_clipboard)?;
     let (runtime, session) = write_session(engine, project.as_deref(), AuditAction::NoteAdd)?;
     let config = write_config(engine, &runtime, &session.id)?;
     // 归档项目已在上一步被拒绝：被拒绝时不读剪贴板。

@@ -1669,6 +1669,7 @@ mod tests {
             external_refs: refs,
         };
         write_tx(session, |tx| {
+            crate::modules::ingest::test_support::seed_document(tx, document_id)?;
             jobs::enqueue_once(tx, JobKind::Parse, document_id, generation)?;
             let claimed =
                 jobs::claim_next_excluding(tx, PARSE_OP, &[JobKind::Parse], &BTreeSet::new(), &[])?

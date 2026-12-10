@@ -386,6 +386,9 @@ pub(crate) fn false_history(
     limit: u32,
 ) -> Result<RelaxedList, SqlError> {
     let mut output = RelaxedList::default();
+    if !crate::modules::ingest::search_document(view, doc)? {
+        return Ok(output);
+    }
     for (index, (row, task, retired)) in relaxed::false_history(view, doc, task, id, limit + 1)?
         .into_iter()
         .enumerate()

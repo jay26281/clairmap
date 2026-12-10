@@ -91,8 +91,12 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         if self.docs.borrow().len() >= 4096 {
             return Err(ReadError::Budget);
         }
-        let exists = ingest::search_document(self.view, id)?;
-        let result = if exists {
+        let visibility = ingest::document_visibility(self.view, id)?;
+        let exists = matches!(
+            visibility,
+            Some(ingest::DocumentVisibility::Current | ingest::DocumentVisibility::History)
+        );
+        let result = if visibility == Some(ingest::DocumentVisibility::Current) {
             let located = (self.location_generation)(id)?;
             DocumentCheck {
                 exists,

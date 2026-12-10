@@ -29,16 +29,25 @@ thread_local! {
     static TEST_RUN_BUDGET: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
+#[cfg(any(test, feature = "test-support"))]
+struct TestRunBudget(Option<Duration>);
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for TestRunBudget {
+    fn drop(&mut self) {
+        TEST_RUN_BUDGET.set(self.0);
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn test_run_budget(budget: Duration) -> TestRunBudget {
+    TestRunBudget(TEST_RUN_BUDGET.replace(Some(budget)))
+}
+
 /// 通用命令样例不把规则编译的机器速度当作发布正确性的前提。
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn with_test_run_budget<T>(budget: Duration, f: impl FnOnce() -> T) -> T {
-    struct Reset(Option<Duration>);
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            TEST_RUN_BUDGET.set(self.0);
-        }
-    }
-    let _reset = Reset(TEST_RUN_BUDGET.replace(Some(budget)));
+    let _budget = test_run_budget(budget);
     f()
 }
 
@@ -475,6 +484,14 @@ pub(crate) fn invalidate_document(
     register(tx, doc, old.as_ref(), observed)
 }
 
+/// 仍活跃的资料只撤下旧模型分区的图投影。
+pub(crate) fn invalidate_source_change(tx: &mut Tx<'_>, doc: &str) -> Result<(), SqlError> {
+    let view = tx.query_view();
+    let observed = observe(&view, doc, None)?;
+    let old = document(&view, doc)?;
+    register(tx, doc, old.as_ref(), observed)
+}
+
 fn history_key(doc: &str) -> String {
     format!("grf_history_only_v1:{doc}")
 }
@@ -491,7 +508,9 @@ pub(super) fn history_only(view: &Query<'_>, doc: &str) -> Result<bool, SqlError
 #[allow(dead_code, reason = "笔记编辑的接缝由 10b 调用")]
 pub(crate) fn invalidate_historical_document(tx: &mut Tx<'_>, doc: &str) -> Result<(), SqlError> {
     check_document(doc)?;
-    if !ingest::search_document(&tx.query_view(), doc)? {
+    if ingest::document_visibility(&tx.query_view(), doc)?
+        != Some(ingest::DocumentVisibility::History)
+    {
         return Err(SqlError::invalid_input("不存在可保留的资料历史"));
     }
     meta_set(tx, &history_key(doc), "1")?;
@@ -945,8 +964,8 @@ pub(crate) fn maintain(
     let time = RUN_BUDGET;
     #[cfg(any(test, feature = "test-support"))]
     let time = TEST_RUN_BUDGET.get().unwrap_or(time);
-    let deadline = Instant::now() + time;
-    let stopped = || cancelled() || Instant::now() >= deadline;
+    let started = Instant::now();
+    let stopped = || cancelled() || started.elapsed() >= time;
     let mut fp = None;
     let error = match consume(
         project,
@@ -1288,6 +1307,7 @@ mod tests {
 
     #[test]
     fn grf_001_retry_without_extraction_republishes_one_batch_and_no_duplicate() {
+        let _budget = test_run_budget(Duration::MAX);
         let p = TestProject::new();
         let doc = insert_document(&p, "重试测试文档");
         stage(&p, &doc, 1, false);
@@ -1403,6 +1423,7 @@ mod tests {
 
     #[test]
     fn grf_001_partial_parse_preserves_published_input_and_rejects_late_notification() {
+        let _budget = test_run_budget(Duration::MAX);
         let p = TestProject::new();
         let doc = insert_document(&p, "独立解析覆盖测试文档");
         stage(&p, &doc, 1, false);

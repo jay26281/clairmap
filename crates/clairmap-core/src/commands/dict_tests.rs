@@ -223,6 +223,7 @@ fn commit_ir(session: &ProjectSession, document_id: &str, text: &str) {
         external_refs: Vec::new(),
     };
     write_tx(session, |tx| {
+        crate::modules::ingest::test_support::seed_document(tx, document_id)?;
         jobs::enqueue_once(tx, JobKind::Parse, document_id, 0)?;
         let claimed = jobs::claim_next_excluding(
             tx,
