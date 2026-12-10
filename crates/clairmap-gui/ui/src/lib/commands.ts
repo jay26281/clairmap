@@ -62,6 +62,15 @@ export const COMMANDS = [
   "llm.test",
   "llm.hw",
   "llm.queue",
+  "llm.run",
+  "llm.queue-pause",
+  "llm.queue-resume",
+  "llm.queue-cancel",
+  "llm.candidates",
+  "llm.dictionary-revoke",
+  "llm.dictionary-resume",
+  "llm.column-revoke",
+  "llm.template-save",
 ] as const;
 
 export type CommandName = (typeof COMMANDS)[number];
@@ -903,4 +912,76 @@ export interface LlmQueueReport {
   jobs: LlmJobView[];
   changed: number;
   eta_seconds?: number;
+}
+
+export interface LlmSkip {
+  task: string;
+  document_id?: string;
+  code: string;
+  needs_tier?: number;
+  /** 核心给出的原因，照原文显示。 */
+  message: string;
+}
+
+/** 模型候选：值与依据句是资料内容（不可信文字，只经 SafeText 显示）。位置是块内的字符偏移（按 Unicode 标量值计）。 */
+export interface LlmCandidate {
+  candidate_id: string;
+  task: string;
+  kind: "entity" | "relation" | "classification" | "column" | "hit_judgement" | string;
+  label: string;
+  value?: string;
+  block_id?: string;
+  offset?: number;
+  length?: number;
+  evidence?: string;
+  from?: string;
+  to?: string;
+  state: "accepted" | "rejected" | string;
+  reason?: string;
+  config: string;
+  model: string;
+  template: string;
+  job_id: string;
+  mention_id?: string;
+}
+
+export interface LlmJobResult {
+  job: LlmJobView;
+  accepted: number;
+  rejected: number;
+  calls: number;
+  output_tokens?: number;
+  candidates: LlmCandidate[];
+}
+
+export interface LlmRunReport {
+  enqueued: number;
+  /** 没有跳过的任务时核心省略这个字段。 */
+  skipped?: LlmSkip[];
+  results: LlmJobResult[];
+  paused: boolean;
+  remaining: number;
+  eta_seconds?: number;
+  busy: boolean;
+  budget_exhausted: boolean;
+}
+
+export interface LlmCandidateList {
+  document_id: string;
+  candidates: LlmCandidate[];
+  rejected_hidden: number;
+}
+
+export interface LlmColumnRevokeResult {
+  retired: number;
+}
+
+export interface LlmTemplateSaveResult {
+  columns: number;
+  changed: boolean;
+}
+
+export interface LlmModelDictionaryChange {
+  revoked: boolean;
+  changed: boolean;
 }

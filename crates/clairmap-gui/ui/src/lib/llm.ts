@@ -1,7 +1,7 @@
 // 模型服务的显示与表单（gui.md 6.14 的“模型”、LLM-001、LLM-003、LLM-008）：档位、去向、速度、剩余时间的写法，
 // 与“加一个模型配置”的参数整理。API Key 不经这里：它只在输入框里，提交时直接交给 callWithPassword（LLM-001、红线 8）。
 
-import type { LlmConfigView, LlmJobView, LlmKind } from "./commands";
+import type { LlmCandidate, LlmConfigView, LlmJobView, LlmKind } from "./commands";
 
 /** 档位：能力档加资源级，如“2B 档”；没测过、也没手动指定时为空。 */
 export function tierText(config: Pick<LlmConfigView, "tier" | "resource_level">): string {
@@ -120,4 +120,52 @@ export function configAddParams(form: ConfigForm, withKey: boolean): Record<stri
     params.api_key_stdin = true;
   }
   return params;
+}
+
+const KIND_ORDER = ["classification", "column", "entity", "relation", "hit_judgement"];
+
+/** 候选按种类分组（分类、列、实体、关系、命中判断，其余排在后面）；组内保持核心给的先后。 */
+export function candidateGroups(candidates: readonly LlmCandidate[]): { key: string; items: LlmCandidate[] }[] {
+  const groups = new Map<string, LlmCandidate[]>();
+  for (const candidate of candidates) {
+    const list = groups.get(candidate.kind);
+    if (list) {
+      list.push(candidate);
+    } else {
+      groups.set(candidate.kind, [candidate]);
+    }
+  }
+  const rank = (key: string): number => {
+    const index = KIND_ORDER.indexOf(key);
+    return index === -1 ? KIND_ORDER.length : index;
+  };
+  return [...groups.entries()]
+    .map(([key, items]) => ({ key, items }))
+    .sort((a, b) => rank(a.key) - rank(b.key) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+/**
+ * 候选的原文位置（块内的字符偏移与长度，按 Unicode 标量值计）换成阅读器用的 UTF-8 字节区间。
+ * 超出块文本时截到文本末尾；区间为空时返回 null。
+ */
+export function charSpanToBytes(text: string, offset: number, length: number): { start: number; end: number } | null {
+  let chars = 0;
+  let bytes = 0;
+  let start = -1;
+  const end = offset + length;
+  for (const char of text) {
+    if (chars === offset) {
+      start = bytes;
+    }
+    if (chars === end) {
+      break;
+    }
+    const code = char.codePointAt(0) ?? 0;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    chars += 1;
+  }
+  if (start === -1) {
+    return null;
+  }
+  return bytes > start ? { start, end: bytes } : null;
 }

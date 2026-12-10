@@ -98,6 +98,16 @@ export const PAGES: readonly PageDef[] = [
     digit: 5,
   },
   {
+    id: "analysis",
+    layer: "project",
+    group: "analysis",
+    order: 30,
+    icon: "spark",
+    title: "nav.analysis",
+    requires: ["llm.queue", "llm.config-list"],
+    route: () => ({ page: "analysis" }),
+  },
+  {
     id: "pending",
     layer: "project",
     group: "todo",

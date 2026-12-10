@@ -1,5 +1,5 @@
 <script lang="ts">
-  // 活动中心（gui.md 第 6.16 节）：进行中的长任务（导入、解析）与刚完成的结果；点结果进对应页面。
+  // 活动中心（gui.md 第 6.16 节）：进行中的长任务（导入、解析、抽取、语义分析）与刚完成的结果；点结果进对应页面。
   // 文字只有计数，不含文件名与内容。
   import type { BatchList } from "../commands";
   import { timeText } from "../format";
@@ -28,6 +28,18 @@
       <div class="muted">{t("activity.project")} <SafeText value={projectTitle(jobProject)} /></div>
     {/if}
     <ProgressView job={app.job} />
+    {#if app.job.kind === "llm" && app.job.projectId === app.currentId}
+      <!-- 模型任务（LLM-009）：暂停在正在处理的块做完后生效；取消会中止进行中的调用。 -->
+      <div class="row">
+        {#if available("llm.queue-pause")}
+          <button type="button" class="sm" onclick={() => call("llm.queue-pause", withProject({}))}><Icon name="pause" size={14} /> {t("analysis.pause")}</button>
+        {/if}
+        {#if available("llm.queue-cancel")}
+          <button type="button" class="sm" onclick={() => call("llm.queue-cancel", withProject({ all: true }))}>{t("analysis.cancel.all")}</button>
+        {/if}
+        <button type="button" class="link" onclick={() => navigate({ page: "analysis" })}>{t("activity.open")}</button>
+      </div>
+    {/if}
   {:else}
     <div class="muted">{t("activity.idle")}</div>
     {#if available("parse.run")}

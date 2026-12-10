@@ -78,10 +78,10 @@ describe("注册表", () => {
   });
 
   it("arc_007 清单只能在前端白名单之内收窄，不能放宽它", async () => {
-    await startWith(["project.list", "project.use", "llm.run", "doc.list"]);
+    await startWith(["project.list", "project.use", "plugin.install", "doc.list"]);
     expect(state.available("doc.list")).toBe(true);
     // 白名单之外的名字即使在清单里也不算可用（类型上本来就写不出来，这里按字符串检查）。
-    expect(state.available("llm.run" as never)).toBe(false);
+    expect(state.available("plugin.install" as never)).toBe(false);
   });
 
   it("prs_006 口令类别只在核心标着 password.add 要口令时出现", async () => {
