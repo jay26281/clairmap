@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { GraphSummary } from "./commands";
-import { connect, loadCategory, loadSummary, sumSummary } from "./graph-overview";
+import { connect, loadCategory, loadSummary, sumSummary, wantedCounts } from "./graph-overview";
 import type { Caller } from "./graph-source";
 
 const projection = { state: "current" } as GraphSummary["projection"];
@@ -58,5 +58,19 @@ describe("graph overview", () => {
     await connect(call, scope, Array.from({ length: 120 }, (_, index) => `ent_${index}`));
     expect(seen.map((entry) => (entry.params.entity as string[]).length)).toEqual([50, 50, 20]);
     expect(seen[0]?.params).toMatchObject({ depth: 1 });
+  });
+
+  it("with types selected, a category counts only those types", () => {
+    const totals = sumSummary([
+      page({
+        by_category: [{ category: "credential", count: 67 }, { category: "pii", count: 5 }],
+        by_type: [{ type: "password", count: 7 }, { type: "private_key", count: 60 }, { type: "phone", count: 5 }],
+      }),
+    ]);
+    const categoryOf = (type: string): string | undefined => ({ password: "credential", private_key: "credential", phone: "pii" })[type];
+    expect([...wantedCounts(totals, [], ["password"], categoryOf)]).toEqual([["credential", 7]]);
+    expect([...wantedCounts(totals, ["pii"], [], categoryOf)]).toEqual([["pii", 5]]);
+    expect([...wantedCounts(totals, ["pii"], ["password"], categoryOf)]).toEqual([]);
+    expect([...wantedCounts(totals, [], [], categoryOf)]).toEqual([["credential", 67], ["pii", 5]]);
   });
 });

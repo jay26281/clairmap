@@ -1008,10 +1008,29 @@ Cytoscape 的标签只有文本，没有 HTML 路径。
 
 - **数据来源**：核心有 `graph neighbors`（#61）时，`lib/graph-source.ts` 换成基于它的实现（`graphNeighborsSource`）：一跳或两跳（`--depth`），节点上限 500，返回聚合边和每个节点的大类、相连边数（`degree`）、还没列出的邻居数（`remaining_neighbors`）。没有这条命令时退回 `relation list --entity`，只有一跳。画布与视图模型只认接口，没有改。
 - **展开**：检视器有“展开邻居”与“展开两跳”。两跳会带出邻居之间、邻居与二跳节点之间的关系。画布节点会超过 2000 个时，只放一跳的邻居、按大类收起，二跳的不放，并提示。
-- **“展开 N 个邻居”**：没展开的节点在名字下面写“+N”，检视器的按钮写“展开 N 个邻居”。N 优先用最近一次 `graph neighbors` 给的 `remaining_neighbors`；没有时用 `degree` 减去画布上连着它的边；展开过的不写。逻辑在 `lib/graph-view.ts` 的 `expandable`，有单元测试。
-- **全项目总览**：工具栏与空画布上的“项目总览”（需要 `graph summary`、`graph neighbors`、`entity list`），先清空画布。
+- **“展开 N 个邻居”**：没展开的节点在名字下面写“+N”，检视器的按钮写“展开 N 个邻居”。N 用最近一次 `graph neighbors` 给的 `remaining_neighbors`。拿不到时只知道 `degree` 减去画布上连着它的边，那是关系数：同一个邻居可能有几种关系，不能当邻居数，所以节点上只写“+”，按钮写“展开邻居（还有 N 条关系没放上画布）”。展开过的不写。两行的标签由界面先截短名字（库的省略号对换行的标签不起作用）。逻辑在 `lib/graph-view.ts` 的 `expandable`，有单元测试。
+- **全项目总览**：打开图谱页时没有起点、画布也是空的，就直接显示总览；工具栏上的“项目总览”可以随时重来（需要 `graph summary`、`graph neighbors`、`entity list`），先清空画布。
   - `graph summary` 沿游标求和（`lib/graph-overview.ts`）。
   - 实体不超过 2000 个时全部放出：逐个大类 `entity list --category`，再用 `graph neighbors`（一跳，起点每批 50 个）连两端都在画布上的边。
-  - 超过 2000 个，或选了实体类型时，先按大类聚合：每个大类一个节点（写实体数），大类之间一条边（写关系数，线宽随数量加粗，检视器列出包含的关系类型）。双击大类放出它的实体并连边；画布放不下时只放前面的，并说明。
+  - 超过 2000 个时先按大类聚合：每个大类一个节点（写实体数），大类之间一条边（写关系数，线宽随数量加粗，检视器列出包含的关系类型）。双击大类放出它的实体并连边；画布放不下时只放前面的，并说明。
+  - 选了实体类型时，各大类的数只算这些类型（按 `graph summary` 的 `by_type` 求和），据此决定全部放出还是先聚合。
+  - 没有关系的实体不交给力导向（几百个孤立节点会散成一大片、缩成看不清的点），按大类排成方阵，放在有关系的那部分下方。
 - **筛选**（第 6.8 节左上角）：大类可多选，实体类型在下拉里多选（选了大类时只列这些大类的类型），在画布上隐藏不符合的节点与连着它们的边。总览按它取：大类决定放哪些，类型作为 `entity list --type` 传给核心。筛选跟着画布留在页面外。关系类型、状态、风险、来源文档的筛选还没做。
 - **大类的标识**：`graph neighbors`、`graph summary` 给的是大类的标识（如 `credential`）。界面的显示规则（`display.rs`）给实体类型加了 `category_id`，用它对上中文名。
+
+### 13.12 核心提示按代码显示、模型的破坏性操作由 Rust 确认（#63 之后）
+
+- **结构化提示**：#63 起核心的提示带代码（`cli.command-advice`：`code`、中文 `message`、`params`，代码表见 command-api.md 第 4 节）。
+  - Rust 一侧在命令之后先取 `Engine::take_advice()`，再取 `take_notices()`（先取就不会被折成文字、重复一遍），下一步建议取 `CommandSpec::suggestion_advice`；分别作为 `advice`、`notices`、`next_advice` 交给前端。
+  - `lib/notices.ts` 按代码配按钮：
+    - `graph.*` 同类只留一条，`graph.projection_updated`、`graph.republish_stale`、`graph.retry_projection` 8 秒后消失；`republish_stale`、`retry_projection` 配“重新整理图谱”（`extract run`）；`graph.backfill` 配“补建图谱”（`extract run --all`）。
+    - `llm.test_needed` 配“去测试”，`llm.test_quick` 配“测试连通”：带着 `params.config` 进设置 → 模型，选中那一套并测试。
+    - `llm.set_tier`、`llm.list_configs`、`llm.provide_key`、`llm.configure_self_hosted` 配“去模型设置”。
+    - `extract.retry_failed` 配“重试”，`extract.continue` 配“重新整理图谱”。
+    - 认不出的代码显示核心的 `message`。下一步建议只放界面有按钮的那些，只有说明的不打扰。
+  - 模型配置的提醒、跳过的任务、队列结果各自带的 `advice` 同样按代码处理（如“还没有档位”的提醒配“去测试”）。第 13.10 节按文字前缀认图谱提示的做法去掉了。
+- **破坏性操作**：
+  - 删除模型配置（连同加密保存的 Key）、撤销模型词表，在核心改成了要确认的命令。确认框由 Rust 一侧弹出，文字来自核心；界面原来的“点两下”去掉。
+  - 在确认框里点取消时，提示“已取消，没有做任何改动”，不当作错误。
+  - 取消队列任务、撤销一列可以重做，直接执行，不确认；队列页“取消全部”的“点两下”也去掉了。
+- **图谱（第 13.11 节）的走查修正**：从实体页“在图谱中查看”时，画布上原来已有很多节点（如总览），镜头移到起点上并选中它；起点已经在画布上时同样移过去。

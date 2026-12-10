@@ -11,6 +11,8 @@ type Scope = <P extends object>(params: P) => P;
 export interface SummaryTotals {
   /** 大类 → 实体数（按 by_category 求和）。 */
   categories: Map<string, number>;
+  /** 实体类型 → 实体数（按 by_type 求和；按类型筛选时用它算各大类符合的数）。 */
+  types: Map<string, number>;
   /** （起点大类、关系类型、终点大类）→ 聚合关系数。 */
   relations: { from_category: string; type: string; to_category: string; count: number }[];
   /** 实体总数。 */
@@ -21,11 +23,15 @@ export interface SummaryTotals {
 /** 把多页 `graph summary` 的计数加起来（一页里可能只有节点或只有边的一部分）。 */
 export function sumSummary(pages: readonly GraphSummary[]): SummaryTotals {
   const categories = new Map<string, number>();
+  const types = new Map<string, number>();
   const relations = new Map<string, { from_category: string; type: string; to_category: string; count: number }>();
   let projection: ProjectionStatus | null = null;
   for (const page of pages) {
     for (const entry of page.by_category) {
       categories.set(entry.category, (categories.get(entry.category) ?? 0) + entry.count);
+    }
+    for (const entry of page.by_type) {
+      types.set(entry.type, (types.get(entry.type) ?? 0) + entry.count);
     }
     for (const entry of page.by_relation) {
       const key = `${entry.from_category}|${entry.type}|${entry.to_category}`;
@@ -39,7 +45,7 @@ export function sumSummary(pages: readonly GraphSummary[]): SummaryTotals {
   for (const count of categories.values()) {
     entities += count;
   }
-  return { categories, relations: [...relations.values()], entities, projection };
+  return { categories, types, relations: [...relations.values()], entities, projection };
 }
 
 /** 一次总览最多翻多少页（每页 1000 项）；再多就按已经数到的显示，并说明不全。 */
@@ -111,4 +117,29 @@ export async function connect(
     }
   }
   return { relations: [...relations.values()], nodes: [...nodes.values()], error: null };
+}
+
+/**
+ * 总览里每个大类要显示的实体数：没选类型时是整个大类的数；选了类型时只算这些类型（例如“凭据与密钥”只算选中的口令类型）。
+ * `categoryOf` 给出实体类型所属大类的标识；只保留 `categories` 里（筛选允许）的大类。
+ */
+export function wantedCounts(
+  totals: Pick<SummaryTotals, "categories" | "types">,
+  categories: readonly string[],
+  types: readonly string[],
+  categoryOf: (type: string) => string | undefined,
+): Map<string, number> {
+  const allowed = (code: string): boolean => categories.length === 0 || categories.includes(code);
+  if (types.length === 0) {
+    return new Map([...totals.categories].filter(([code]) => allowed(code)));
+  }
+  const counts = new Map<string, number>();
+  for (const type of types) {
+    const code = categoryOf(type);
+    const count = totals.types.get(type) ?? 0;
+    if (code !== undefined && allowed(code) && count > 0) {
+      counts.set(code, (counts.get(code) ?? 0) + count);
+    }
+  }
+  return counts;
 }

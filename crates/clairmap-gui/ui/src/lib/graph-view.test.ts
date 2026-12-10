@@ -144,10 +144,14 @@ describe("graph view model", () => {
     addSeed(view, { id: "h1", type: "host", label: "h1" });
     addNeighborhood(view, "h1", [rel("r1", ["h1", "host"], ["ip1", "ip"])], categoryOf);
     setNodeInfo(view, [{ id: "ip1", category: "network", degree: 4, remaining_neighbors: 3 }]);
-    expect(expandable(view, "ip1")).toBe(3);
-    expect(expandable(view, "h1")).toBe(0);
+    expect(expandable(view, "ip1")).toEqual({ count: 3, exact: true });
+    expect(expandable(view, "h1")).toEqual({ count: 0, exact: true });
     setNodeInfo(view, [{ id: "ip1", category: "network", degree: 4 }]);
-    expect(expandable(view, "ip1")).toBe(3);
+    expect(expandable(view, "ip1")).toEqual({ count: 3, exact: true });
+    // 只知道边数时：是关系数，不是邻居数
+    const other = emptyView();
+    addEntities(other, [{ id: "x", type: "host", label: "x", degree: 3 }]);
+    expect(expandable(other, "x")).toEqual({ count: 3, exact: false });
     expect(expandable(view, "nope")).toBeNull();
   });
 });

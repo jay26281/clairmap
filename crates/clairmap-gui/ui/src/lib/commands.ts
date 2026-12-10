@@ -2,7 +2,7 @@
 // crates/clairmap-gui/src/security.rs 的测试核对这份清单里的每一项都在注册表里；
 // run 的参数类型是 CommandName，清单之外的名字过不了类型检查。
 
-import { runCommand, runCommandWithPassword, type Outcome } from "./ipc";
+import { runCommand, runCommandWithPassword, type CommandAdvice, type Outcome } from "./ipc";
 
 export const COMMANDS = [
   "project.list",
@@ -828,6 +828,8 @@ export interface LlmConfigView {
 export interface LlmWarning {
   code: string;
   message: string;
+  /** 与入口无关的处理建议（如 `llm.test_needed`）。 */
+  advice?: CommandAdvice;
 }
 
 export interface LlmConfigList {
@@ -927,6 +929,8 @@ export interface LlmSkip {
   needs_tier?: number;
   /** 核心给出的原因，照原文显示。 */
   message: string;
+  /** 与入口无关的跳过说明或处理建议。 */
+  advice?: CommandAdvice;
 }
 
 /** 模型候选：值与依据句是资料内容（不可信文字，只经 SafeText 显示）。位置是块内的字符偏移（按 Unicode 标量值计）。 */
@@ -958,6 +962,8 @@ export interface LlmJobResult {
   calls: number;
   output_tokens?: number;
   candidates: LlmCandidate[];
+  /** 已入队的任务重新选块后没有适用内容时的说明。 */
+  advice?: CommandAdvice;
 }
 
 export interface LlmRunReport {
