@@ -4,7 +4,8 @@
   // 筛选与排序是 doc.list 的参数（D136）；视图“导入记录”列出批次（batch.list）。
   import { untrack } from "svelte";
 
-  import type { BatchList, DocList, DocumentSummary, ProvenanceList } from "../lib/commands";
+  import type { BatchList, DocList, DocumentSummary, LlmCandidate, ProvenanceList } from "../lib/commands";
+  import DocAnalysis from "../lib/components/DocAnalysis.svelte";
   import DocEntities from "../lib/components/DocEntities.svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
@@ -57,7 +58,23 @@
   let inspectorError = $state<{ code: string; message: string; hint?: string } | null>(null);
   let reparseBusy = $state(false);
   /** 检视器的标签页（原型的 .ihead）：本文的实体、出处。 */
-  let inspTab = $state<"entities" | "provenance">("entities");
+  let inspTab = $state<"entities" | "provenance" | "llm">("entities");
+  /** 点模型候选的次数：同一条再点一次也重新定位。 */
+  let locateStep = 0;
+
+  function locateCandidate(candidate: LlmCandidate): void {
+    if (!route || candidate.block_id === undefined || candidate.offset === undefined || candidate.length === undefined) {
+      return;
+    }
+    locateStep += 1;
+    replaceRoute({
+      ...route,
+      at: {
+        query: "",
+        candidate: { id: candidate.candidate_id, block_id: candidate.block_id, offset: candidate.offset, length: candidate.length, step: locateStep },
+      },
+    });
+  }
   /** 细的筛选（排序、解析状态、类型、来源）收在“筛选”图标打开的面板里；有生效的细筛选时面板一直开着。 */
   let moreOpen = $state(false);
 
@@ -381,12 +398,17 @@
       <div class="ihead">
         <button type="button" class="itab" class:on={inspTab === "entities"} onclick={() => (inspTab = "entities")}>{t("inspector.tab.entities")}</button>
         <button type="button" class="itab" class:on={inspTab === "provenance"} onclick={() => (inspTab = "provenance")}>{t("inspector.tab.provenance")}</button>
+        {#if available("llm.candidates")}
+          <button type="button" class="itab" class:on={inspTab === "llm"} onclick={() => (inspTab = "llm")}>{t("inspector.tab.llm")}</button>
+        {/if}
         <span class="spacer"></span>
         <button type="button" class="icon-button" title={t("action.inspector")} onclick={() => setInspectorOpen(false)}><Icon name="close" size={14} /></button>
       </div>
       <div class="ibody">
         <ErrorBox error={inspectorError} />
-        {#if inspTab === "entities"}
+        {#if inspTab === "llm"}
+          {#key selected}<DocAnalysis doc={selected} onLocate={locateCandidate} />{/key}
+        {:else if inspTab === "entities"}
           <DocEntities onExtract={() => reextract(selected)} extractBusy={app.job !== null || projectArchived()} />
         {:else}
           {#if provenance}

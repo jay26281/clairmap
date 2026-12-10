@@ -10,6 +10,8 @@ import {
   type ConfigEntry,
   type EntityStats,
   type ExtractRun,
+  type LlmQueueReport,
+  type LlmRunReport,
   type ImportReport,
   type ParseRun,
   type ProjectList,
@@ -46,6 +48,8 @@ export interface DocTarget {
     generation: number;
     pieces: { block_id: string; span: { start: number; end: number } }[];
   };
+  /** 模型候选的原文位置（G6）：块内的字符偏移与长度（按 Unicode 标量值计）；`step` 让再点同一条也重新定位。 */
+  candidate?: { id: string; block_id: string; offset: number; length: number; step: number };
 }
 
 export type SettingsSection = "display" | "import" | "sandbox" | "rules" | "models" | "keys" | "about";
@@ -77,6 +81,7 @@ export type Route =
     }
   | { page: "graph"; /** 起点实体（从实体页“在图谱中查看”进来）。 */ seed?: string }
   | { page: "pending" }
+  | { page: "analysis" }
   | { page: "audit" }
   | { page: "project-settings"; section?: ProjectSettingsSection }
   | { page: "projects" }
@@ -88,7 +93,7 @@ export type PageId = Route["page"];
 export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | null;
 
 export interface Job {
-  kind: "import" | "parse" | "extract";
+  kind: "import" | "parse" | "extract" | "llm";
   token: string;
   progress: Progress | null;
   /** 进行中的任务属于哪个项目（切换项目后仍在跑，活动中心显示项目名）。 */
@@ -98,7 +103,7 @@ export interface Job {
 /** 活动中心里“刚完成”的一项：只有计数与链接，不含文件名（第 8.6 节）。 */
 export interface ActivityItem {
   id: number;
-  kind: "import" | "parse" | "extract" | "note" | "password";
+  kind: "import" | "parse" | "extract" | "note" | "password" | "llm";
   ok: boolean;
   text: string;
   projectId: string | null;
@@ -565,6 +570,42 @@ export async function startExtract(params: object = {}): Promise<Outcome<Extract
     });
   } else {
     pushActivity({ kind: "extract", ok: false, text: outcome.error?.message ?? t("error.ipc") });
+  }
+  return outcome;
+}
+
+/** 语义分析（llm.run）：入队后逐块处理，进度在活动中心；结束后记一条活动。 */
+export async function startAnalysis(params: object = {}): Promise<Outcome<LlmRunReport> | null> {
+  if (app.job) {
+    return null;
+  }
+  const outcome = await runJob<LlmRunReport>("llm", "llm.run", withProject(params));
+  const report = outcome.data;
+  if (report) {
+    const accepted = report.results.reduce((sum, result) => sum + result.accepted, 0);
+    const text = report.paused
+      ? t("activity.llm.paused", { done: report.results.length, remaining: report.remaining })
+      : t("activity.llm.done", { done: report.results.length, accepted, skipped: report.skipped?.length ?? 0 });
+    pushActivity({ kind: "llm", ok: outcome.ok, text, route: { page: "analysis" } });
+  } else {
+    pushActivity({ kind: "llm", ok: false, text: outcome.error?.message ?? t("error.ipc") });
+  }
+  return outcome;
+}
+
+/** 恢复队列并接着处理（llm.queue-resume）：同样是活动中心里的长操作；结果是处理之后的队列。 */
+export async function resumeAnalysis(): Promise<Outcome<LlmQueueReport> | null> {
+  if (app.job) {
+    return null;
+  }
+  const outcome = await runJob<LlmQueueReport>("llm", "llm.queue-resume", withProject({}));
+  const report = outcome.data;
+  if (report) {
+    const open = report.jobs.filter((job) => job.state === "queued" || job.state === "running" || job.state === "paused").length;
+    const text = report.paused ? t("activity.llm.resume.paused", { remaining: open }) : t("activity.llm.resumed", { remaining: open });
+    pushActivity({ kind: "llm", ok: outcome.ok, text, route: { page: "analysis" } });
+  } else {
+    pushActivity({ kind: "llm", ok: false, text: outcome.error?.message ?? t("error.ipc") });
   }
   return outcome;
 }

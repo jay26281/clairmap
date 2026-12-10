@@ -275,6 +275,9 @@
             {#if queued.total > 0}
               <div class="seg-bar"><i style:width="{(queued.done / queued.total) * 100}%" style:background="var(--accent)"></i></div>
             {/if}
+            {#if available("llm.run")}
+              <div class="row"><button type="button" class="link" onclick={() => navigate({ page: "analysis" })}>{t("overview.model.queue.open")}</button></div>
+            {/if}
           {/if}
         {/if}
       </section>

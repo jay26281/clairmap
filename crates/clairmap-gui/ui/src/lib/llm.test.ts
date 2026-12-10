@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { configAddParams, emptyForm, etaText, formProblem, queueProgress, speedText, tierText } from "./llm";
-import type { LlmJobView } from "./commands";
+import { candidateGroups, charSpanToBytes, configAddParams, emptyForm, etaText, formProblem, queueProgress, speedText, tierText } from "./llm";
+import type { LlmCandidate, LlmJobView } from "./commands";
 
 function job(state: string, done: number, total: number): LlmJobView {
   return {
@@ -74,5 +74,36 @@ describe("llm config form", () => {
     expect(plain.tier).toBe(3);
     expect("kind" in plain).toBe(false);
     expect("api_key_stdin" in plain).toBe(false);
+  });
+});
+
+describe("llm candidates", () => {
+  it("llm_004_char_offsets_become_utf8_byte_spans", () => {
+    // “口令”各 3 字节，😀 是一个标量值、4 字节。
+    const text = "a口令😀b";
+    expect(charSpanToBytes(text, 0, 1)).toEqual({ start: 0, end: 1 });
+    expect(charSpanToBytes(text, 1, 2)).toEqual({ start: 1, end: 7 });
+    expect(charSpanToBytes(text, 3, 1)).toEqual({ start: 7, end: 11 });
+    expect(charSpanToBytes(text, 4, 1)).toEqual({ start: 11, end: 12 });
+    expect(charSpanToBytes(text, 4, 9)).toEqual({ start: 11, end: 12 });
+    expect(charSpanToBytes(text, 9, 1)).toBeNull();
+    expect(charSpanToBytes(text, 2, 0)).toBeNull();
+  });
+
+  it("groups candidates by kind in a fixed order", () => {
+    const make = (id: string, kind: string): LlmCandidate => ({
+      candidate_id: id,
+      task: "t",
+      kind,
+      label: "l",
+      state: "accepted",
+      config: "c",
+      model: "m",
+      template: "x@1",
+      job_id: "j",
+    });
+    const groups = candidateGroups([make("1", "entity"), make("2", "classification"), make("3", "entity"), make("4", "other")]);
+    expect(groups.map((group) => group.key)).toEqual(["classification", "entity", "other"]);
+    expect(groups[1]?.items.map((item) => item.candidate_id)).toEqual(["1", "3"]);
   });
 });
