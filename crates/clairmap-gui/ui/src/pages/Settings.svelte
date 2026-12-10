@@ -149,6 +149,10 @@
       <ErrorBox error={maskError} />
     {/if}
 
+    <!-- 配置类的分区（导入策略、沙箱）没有自己的卡片标题，在顶上写分区名 -->
+    {#if section === "import" || section === "sandbox"}
+      <h2 class="section-h">{t(section === "import" ? "settings.import" : "settings.sandbox")}</h2>
+    {/if}
     {#if section === "sandbox" && !doctor && doctorBusy}
       <div class="muted">{t("settings.doctor.running")}</div>
     {/if}

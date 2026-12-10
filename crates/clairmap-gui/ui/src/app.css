@@ -1843,9 +1843,10 @@ pre.r-code {
   overflow-wrap: anywhere;
 }
 
+/* 键最多占四成五（长键在里面折行），值至少 8 个字宽：检视器打开、正文变窄时值不会被挤成一字一行。 */
 .r-kv {
   display: grid;
-  grid-template-columns: minmax(120px, max-content) 1fr;
+  grid-template-columns: fit-content(45%) minmax(8em, 1fr);
   gap: 12px;
   padding: 2px 0;
   border-bottom: 1px dashed var(--paper-line);
@@ -1858,6 +1859,15 @@ pre.r-code {
 
 .r-val {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 阅读区很窄时键与值上下排 */
+@container (max-width: 420px) {
+  .r-kv {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
 }
 
 .r-metadata .r-kv {
@@ -3570,4 +3580,34 @@ input.switch:disabled {
   align-items: center;
   justify-content: flex-start;
   gap: 8px;
+}
+
+/* 键值视图与详情的修正（#43 走查） */
+dl.facts {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
+.graph-ref {
+  white-space: normal;
+  min-width: 0;
+  text-align: left;
+}
+
+.graph-label {
+  min-width: 0;
+}
+
+.inspector .detail-box {
+  max-height: none;
+  overflow: visible;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.audit-filters .time-input {
+  width: 190px;
+}
+
+input.invalid {
+  border-color: var(--danger);
 }

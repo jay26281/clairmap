@@ -34,11 +34,22 @@ export function timeText(value: string | null | undefined): string {
 
 /** datetime-local 输入框的值（本地时间）→ RFC 3339（UTC）；空值或无效值返回 null。 */
 export function localInputToRfc3339(value: string): string | null {
-  if (value.trim() === "") {
+  const text = value.trim();
+  if (text === "") {
     return null;
   }
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  // 手写的本地时间：日期必填，时分秒可省；日期可用 - 或 / 分隔，日期与时间之间可用空格或 T。
+  const match = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(text);
+  if (!match) {
+    return null;
+  }
+  const [year, month, day, hour, minute, second] = match.slice(1).map((part) => (part === undefined ? 0 : Number(part)));
+  const date = new Date(year ?? 0, (month ?? 1) - 1, day ?? 1, hour ?? 0, minute ?? 0, second ?? 0);
+  // 2 月 30 日之类会被 Date 顺延，这里当作写错
+  if (date.getFullYear() !== year || date.getMonth() !== (month ?? 1) - 1 || date.getDate() !== day || (hour ?? 0) > 23 || (minute ?? 0) > 59 || (second ?? 0) > 59) {
+    return null;
+  }
+  return date.toISOString();
 }
 
 /** 进度标记：前端自己生成的短标识，只含字母、数字与连字符。 */
