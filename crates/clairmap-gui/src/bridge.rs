@@ -5,7 +5,9 @@
 //! - **确认**（SEC-011、command-api.md 第 4 节）：破坏性命令与“适配层不得代为确认”的调用，由 Rust 一侧经 [`Dialogs`] 弹
 //!   系统确认框，展示核心给出的确认文本；前端传来的 `yes` 一律丢掉，所以页面里的脚本代答不了。确认之后用核心给出的确认参数
 //!   执行（对象已固定为确认时解析出的那个）。
-//! - **一次性提示与下一步建议**：命令之后取走 [`Engine::take_notices`]，连同注册表声明的下一步建议一起交给前端呈现。
+//! - **一次性提示与下一步建议**：命令之后先取走结构化的提示（[`Engine::take_advice`]，带代码，界面按代码显示中文按钮），
+//!   再取普通文字提示（[`Engine::take_notices`]），连同注册表声明的下一步建议（文字与 [`commands::CommandSpec::suggestion_advice`]）
+//!   一起交给前端呈现。
 //! - **进度**：把核心的进度事件（只有计数，没有路径与名称）转成前端事件的载荷，并限制频率。
 //!
 //! 这个模块不依赖 Tauri，所有平台都编译、都测试；窗口与系统对话框在 `app.rs`。
@@ -13,7 +15,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use clairmap_contracts::cli::{ErrorCode, ErrorInfo};
+use clairmap_contracts::cli::{CommandAdvice, ErrorCode, ErrorInfo};
 use clairmap_core::commands::{self, Effect, Scope};
 use clairmap_core::text::Zeroizing;
 use clairmap_core::{CommandError, Engine, ProgressEvent, ProgressPhase};
@@ -41,17 +43,33 @@ pub(crate) struct Outcome {
     pub notices: Vec<String>,
     /// 注册表声明的下一步建议（命令行写法）。
     pub suggestions: Vec<String>,
+    /// 核心的结构化一次性提示（`cli.command-advice`：代码、中文说明、参数），如图谱投影的结果与下一步。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub advice: Vec<CommandAdvice>,
+    /// 注册表按结果给出的结构化下一步建议。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub next_advice: Vec<CommandAdvice>,
 }
 
 impl Outcome {
     /// 没有结果数据的失败。
     pub(crate) fn failed(error: &CommandError, notices: Vec<String>) -> Self {
+        Self::failed_with_advice(error, notices, Vec::new())
+    }
+
+    fn failed_with_advice(
+        error: &CommandError,
+        notices: Vec<String>,
+        advice: Vec<CommandAdvice>,
+    ) -> Self {
         Self {
             ok: false,
             data: None,
             error: Some(error.info()),
             notices,
             suggestions: Vec::new(),
+            advice,
+            next_advice: Vec::new(),
         }
     }
 
@@ -169,16 +187,20 @@ fn execute_inner(
         }
     });
     // 命令失败时同样要取：初始化可能已经完成，提示（如主密钥的位置与备份建议）必须让用户看到。
+    // 先取带代码的提示，再取普通文字提示：`take_notices` 会把还没取走的结构化提示折成文字，先取就不会重复。
+    let advice = engine.take_advice();
     let notices = engine.take_notices();
     match result {
         Ok(reply) => Outcome {
             ok: reply.error.is_none(),
             suggestions: spec.suggestions(&reply.data),
+            next_advice: spec.suggestion_advice(&reply.data),
             data: Some(reply.data),
             error: reply.error,
             notices,
+            advice,
         },
-        Err(error) => Outcome::failed(&error, notices),
+        Err(error) => Outcome::failed_with_advice(&error, notices, advice),
     }
 }
 
@@ -638,6 +660,75 @@ mod tests {
                 .notices
                 .iter()
                 .all(|notice| !notice.contains("MARKER"))
+        );
+    }
+
+    #[test]
+    fn llm_001_gui_removing_a_model_config_asks_in_rust_and_cancel_keeps_it() {
+        let env = Env::new();
+        let added = env.run(
+            "llm.config-add",
+            json!({ "name": "local-a", "protocol": "openai", "base_url": "http://127.0.0.1:9/v1", "model": "m" }),
+            &Scripted::new(false),
+        );
+        assert!(added.ok, "{added:?}");
+        // 前端传来的 yes 不算数：没有人在确认框里同意，就不删
+        let refused = Scripted::new(false);
+        let outcome = env.run(
+            "llm.config-remove",
+            json!({ "name": "local-a", "yes": true }),
+            &refused,
+        );
+        assert!(!outcome.ok);
+        assert_eq!(refused.asked.borrow().len(), 1, "确认框应弹出一次");
+        assert!(
+            refused.asked.borrow()[0].contains("local-a"),
+            "{:?}",
+            refused.asked.borrow()
+        );
+        let list = env.run("llm.config-list", json!({}), &Scripted::new(false));
+        assert_eq!(
+            list.data.expect("列表")["configs"].as_array().map(Vec::len),
+            Some(1)
+        );
+        let agreed = Scripted::new(true);
+        let outcome = env.run("llm.config-remove", json!({ "name": "local-a" }), &agreed);
+        assert!(outcome.ok, "{outcome:?}");
+        let list = env.run("llm.config-list", json!({}), &Scripted::new(false));
+        assert_eq!(
+            list.data.expect("列表")["configs"].as_array().map(Vec::len),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn grf_005_gui_graph_advice_arrives_with_its_code_and_is_not_repeated_as_text() {
+        let env = Env::new();
+        env.create_project();
+        let note = env.run(
+            "note.add",
+            json!({ "text": "值班联系人 13800000000" }),
+            &Scripted::new(false),
+        );
+        assert!(note.ok, "{note:?}");
+        let outcome = env.run("extract.run", json!({ "all": true }), &Scripted::new(false));
+        assert!(outcome.ok, "{outcome:?}");
+        assert!(
+            outcome
+                .advice
+                .iter()
+                .any(|advice| advice.code.starts_with("graph.")),
+            "{:?} {:?}",
+            outcome.advice,
+            outcome.notices
+        );
+        assert!(
+            outcome
+                .notices
+                .iter()
+                .all(|notice| !notice.contains("图谱投影")),
+            "{:?}",
+            outcome.notices
         );
     }
 

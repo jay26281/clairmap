@@ -1,25 +1,37 @@
 import { describe, expect, it } from "vitest";
 
-import { presentNotice } from "./notices";
+import { actionLabel, presentAdvice, presentNotice } from "./notices";
 
-describe("core notices", () => {
-  it("graph projection notices lose the command line and become one transient notice with an action", () => {
-    const pending = presentNotice("图谱投影：本次发布 0，失败 0，待处理 未确定。图谱未完整；运行 clairmap extract run 继续处理，规则换版用 --stale。");
-    expect(pending).toEqual({
-      key: "graph-projection",
-      text: "图谱投影：本次发布 0，失败 0，待处理 未确定。图谱未完整。",
-      sticky: false,
-      action: "extract",
+describe("core advice", () => {
+  it("graph advice becomes one transient notice with a Chinese button, keyed by family", () => {
+    const pending = presentAdvice({
+      code: "graph.republish_stale",
+      message: "图谱投影：本次发布 0，失败 0，待处理 1。图谱尚未完整，可以继续发布。",
+      params: { project: "prj_1", published: 0, failed: 0, pending: 1 },
     });
+    expect(pending).toMatchObject({ key: "graph", sticky: false, action: { kind: "extract", stale: false } });
     expect(pending.text).not.toContain("clairmap");
-    const failed = presentNotice("图谱投影没有完成；已提交的提及保留。稍后运行 clairmap extract run 重试；首次回填用 --all。");
-    expect(failed.text).toBe("图谱投影没有完成；已提交的提及保留。");
-    expect(failed.action).toBe("extract");
-    const done = presentNotice("图谱投影：本次发布 3，失败 0，待处理 0。");
-    expect(done).toEqual({ key: "graph-projection", text: "图谱投影：本次发布 3，失败 0，待处理 0。", sticky: false, action: undefined });
+    expect(actionLabel(pending.action!)).toBe("notice.extract");
+    const done = presentAdvice({ code: "graph.projection_updated", message: "图谱投影：本次发布 3，失败 0，待处理 0。" });
+    expect(done).toMatchObject({ key: "graph", sticky: false });
+    expect(done.action).toBeUndefined();
+    expect(presentAdvice({ code: "graph.backfill", message: "首次发布需要对整个项目重新抽取。" }).action).toEqual({ kind: "backfill" });
   });
 
-  it("unknown notices stay as they are and stay until dismissed", () => {
+  it("model advice points at the config it names", () => {
+    const test = presentAdvice({ code: "llm.test_needed", message: "还没有档位。", params: { config: "team" } });
+    expect(test.action).toEqual({ kind: "test", config: "team", quick: false });
+    expect(actionLabel(test.action!)).toBe("llm.warn.go.test");
+    expect(presentAdvice({ code: "llm.test_quick", message: "先测连通。", params: { config: "team" } }).action).toEqual({
+      kind: "test",
+      config: "team",
+      quick: true,
+    });
+    expect(presentAdvice({ code: "llm.provide_key", message: "需要 Key。" }).action).toEqual({ kind: "models", config: undefined });
+  });
+
+  it("unknown codes show the core's message, and plain notices stay until dismissed", () => {
+    expect(presentAdvice({ code: "future.thing", message: "以后的提示。" })).toEqual({ key: "future.thing", text: "以后的提示。", sticky: true });
     expect(presentNotice("主密钥在 X，请备份。")).toEqual({ text: "主密钥在 X，请备份。", sticky: true });
   });
 });

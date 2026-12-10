@@ -115,18 +115,23 @@ export function setNodeInfo(
 }
 
 /**
- * 节点上写“展开 N 个邻居”的 N：展开过的为 0；`graph neighbors` 说过还有几个邻居没列出来就用它；
- * 否则用相连的边数减去画布上连着它的边（不知道边数时为 null）。
+ * 节点上写“展开 N 个邻居”的 N：展开过的为 0；`graph neighbors` 说过还有几个邻居没列出来就用它（`exact`）；
+ * 否则只知道还有几条相连的关系没放上画布（相连边数减去画布上连着它的边）。同一个邻居可能有几种关系，
+ * 这个数不等于邻居数，所以 `exact` 为假：界面写“还有 N 条关系”，不写成 N 个邻居。不知道边数时为 null。
  */
-export function expandable(view: GraphView, id: string): number | null {
+export function expandable(view: GraphView, id: string): { count: number; exact: boolean } | null {
   const node = view.nodes.get(id);
   if (node?.kind !== "entity") {
     return null;
   }
   if (node.expanded) {
-    return 0;
+    return { count: 0, exact: true };
   }
-  return node.remaining ?? hiddenEdges(view, id);
+  if (node.remaining !== undefined) {
+    return { count: node.remaining, exact: true };
+  }
+  const hidden = hiddenEdges(view, id);
+  return hidden === null ? null : { count: hidden, exact: false };
 }
 
 /** 一个节点还有几条相连的关系没放到画布上：相连的边数减去画布上连着它的边；不知道边数时为 null。 */
