@@ -11,11 +11,22 @@ import type { DisplayRules } from "./safe-text";
 export interface Outcome<T> {
   ok: boolean;
   data?: T;
-  error?: { code: string; message: string; hint?: string };
+  error?: { code: string; message: string; hint?: string; advice?: CommandAdvice };
   /** 核心的一次性提示。 */
   notices: string[];
   /** 注册表声明的下一步建议（命令行写法）。 */
   suggestions: string[];
+  /** 核心的结构化一次性提示（如图谱投影的结果与下一步）；界面按代码显示（lib/notices.ts）。 */
+  advice?: CommandAdvice[];
+  /** 注册表按结果给出的结构化下一步建议。 */
+  next_advice?: CommandAdvice[];
+}
+
+/** 与入口无关的提示（`cli.command-advice`）：代码、中文说明、动作要的参数。认不出的代码显示 message。 */
+export interface CommandAdvice {
+  code: string;
+  message: string;
+  params?: Record<string, string | number | boolean>;
 }
 
 /** 进度事件：只有阶段与计数。 */
