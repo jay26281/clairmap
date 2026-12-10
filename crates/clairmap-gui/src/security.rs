@@ -181,6 +181,46 @@ mod tests {
     }
 
     #[test]
+    fn prv_002_gui_csp_has_no_blob_eval_or_inline_and_workers_fall_back_to_self() {
+        // 图谱的布局在随包的 Worker 里跑（D135）：策略不写 worker-src，按 CSP 3 回落到 script-src 'self'；
+        // 不用 blob: 地址起 Worker，不用 eval，也不放行内联脚本与样式。
+        let csp = csp();
+        for (directive, values) in &csp {
+            for value in values {
+                for refused in [
+                    "blob:",
+                    "data:",
+                    "'unsafe-eval'",
+                    "'unsafe-inline'",
+                    "'wasm-unsafe-eval'",
+                    "*",
+                ] {
+                    assert!(!value.contains(refused), "{directive} 里有 {value}");
+                }
+            }
+        }
+        let names: Vec<&str> = csp
+            .iter()
+            .map(|(directive, _)| directive.as_str())
+            .collect();
+        for absent in ["worker-src", "child-src"] {
+            assert!(
+                !names.contains(&absent),
+                "不要单独写 {absent}，让它回落到 script-src 'self'"
+            );
+        }
+        // Cytoscape 要插的 <style> 用页面里的 <link> 占位消掉（它按这个 id 判断已经有了）。
+        let index = read("ui/index.html");
+        assert!(
+            index.contains(r#"<link id="__________cytoscape_stylesheet" rel="stylesheet" href="/cytoscape-container.css" />"#),
+            "index.html 要有 Cytoscape 的样式占位"
+        );
+        assert!(
+            read("ui/public/cytoscape-container.css").contains(".__________cytoscape_container")
+        );
+    }
+
+    #[test]
     fn prv_002_gui_config_has_no_dev_server_remote_window_or_global_api() {
         let config: Value =
             serde_json::from_str(&read("tauri.conf.json")).expect("tauri.conf.json");

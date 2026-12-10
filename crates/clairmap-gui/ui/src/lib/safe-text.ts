@@ -83,3 +83,13 @@ export function segments(text: string, ranges: readonly Range[]): Segment[] {
   }
   return out;
 }
+
+/**
+ * 画在画布上的文字（图谱的节点与边标签）：库只按纯文本画，但双向控制、零宽等字符照样会起作用，
+ * 所以先按与 SafeText 相同的规则把它们换成可见转义，再把结果当纯文本交出去。
+ */
+export function plainText(text: string, ranges: readonly Range[]): string {
+  return segments(text, ranges)
+    .map((part) => part.text)
+    .join("");
+}
