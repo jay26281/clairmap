@@ -9,6 +9,8 @@ export interface LayoutNode {
   y?: number;
   /** 不动（已摆好或被用户固定）。 */
   fixed?: boolean;
+  /** 分组（大类）：没有边、也没被固定的节点按组排成紧凑的方阵，不交给力导向（否则几百个孤立节点散成一大片，缩到看不清）。 */
+  group?: string;
 }
 
 export interface LayoutEdge {
@@ -41,7 +43,10 @@ export function layout(nodes: LayoutNode[], edges: LayoutEdge[], seed = 1): Posi
     neighbours.set(edge.source, [...(neighbours.get(edge.source) ?? []), edge.target]);
     neighbours.set(edge.target, [...(neighbours.get(edge.target) ?? []), edge.source]);
   }
-  const sim: SimNode[] = nodes.map((node) => {
+  // 孤立的节点（没有边、带分组、没被固定）：不进力导向，最后按组排成方阵；重新布局时同样重排
+  const isolated = nodes.filter((node) => !node.fixed && !neighbours.has(node.id) && node.group !== undefined);
+  const isolatedIds = new Set(isolated.map((node) => node.id));
+  const sim: SimNode[] = nodes.filter((node) => !isolatedIds.has(node.id)).map((node) => {
     const at = placed.get(node.id);
     if (at) {
       return node.fixed ? { id: node.id, x: at.x, y: at.y, fx: at.x, fy: at.y } : { id: node.id, x: at.x, y: at.y };
@@ -67,5 +72,33 @@ export function layout(nodes: LayoutNode[], edges: LayoutEdge[], seed = 1): Posi
   for (const node of sim) {
     out[node.id] = { x: Math.round((node.x ?? 0) * 10) / 10, y: Math.round((node.y ?? 0) * 10) / 10 };
   }
+  placeIsolated(isolated, out);
   return out;
+}
+
+/** 方阵里两个节点的间距（与节点标签的宽度相当）。 */
+export const GRID_GAP = 90;
+
+/** 把孤立节点按组排成方阵，放在已有节点的下方，各组从左到右排开、组间留一格。 */
+function placeIsolated(nodes: LayoutNode[], out: Positions): void {
+  if (nodes.length === 0) {
+    return;
+  }
+  const points = Object.values(out);
+  const left = points.length > 0 ? Math.min(...points.map((point) => point.x)) : 0;
+  const bottom = points.length > 0 ? Math.max(...points.map((point) => point.y)) + GRID_GAP * 2 : 0;
+  const groups = new Map<string, LayoutNode[]>();
+  for (const node of nodes) {
+    const key = node.group ?? "";
+    groups.set(key, [...(groups.get(key) ?? []), node]);
+  }
+  let x0 = left;
+  for (const key of [...groups.keys()].sort()) {
+    const members = groups.get(key) ?? [];
+    const columns = Math.max(1, Math.ceil(Math.sqrt(members.length)));
+    members.forEach((node, index) => {
+      out[node.id] = { x: x0 + (index % columns) * GRID_GAP, y: bottom + Math.floor(index / columns) * GRID_GAP };
+    });
+    x0 += (columns + 1) * GRID_GAP;
+  }
 }

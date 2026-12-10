@@ -30,7 +30,7 @@
     type ViewEdge,
     type ViewNode,
   } from "../lib/graph-view";
-  import { connect, loadCategory, loadSummary } from "../lib/graph-overview";
+  import { connect, loadCategory, loadSummary, wantedCounts } from "../lib/graph-overview";
   import { graphSession } from "../lib/graph-session";
   import { graphNeighborsSource, relationListSource, type GraphSource } from "../lib/graph-source";
   import { label, t } from "../lib/i18n";
@@ -114,7 +114,7 @@
   }
 
   /** 检视器里“展开 N 个邻居”的 N（视图变了就重算）。 */
-  function expandableNow(id: string): number | null {
+  function expandableNow(id: string): { count: number; exact: boolean } | null {
     void version;
     return expandable(view, id);
   }
@@ -214,6 +214,11 @@
   function canvasText(value: string): string {
     return plainText(value, currentRules().content).replace(/\s+/g, " ").trim();
   }
+  /** 两行标签的第一行：按字符截到 24 个（与 text-max-width 140px 大致相当），超出的写省略号。 */
+  function shortLabel(text: string): string {
+    const chars = [...text];
+    return chars.length > 24 ? `${chars.slice(0, 23).join("")}…` : text;
+  }
   function nodeElement(node: ViewNode): cytoscape.ElementDefinition {
     if (node.kind === "group") {
       return {
@@ -227,14 +232,16 @@
         data: { id: node.id, label: t("graph.view.group", { category: categoryName(node.category), count: node.count }), category: true, hidden: hiddenByFilter(node) },
       };
     }
-    // 还没展开、还有邻居的节点在名字下面写“+N”（检视器里是“展开 N 个邻居”）
-    const more = expandable(view, node.id);
+    // 还没展开、还有邻居的节点在名字下面写“+N”（检视器里是“展开 N 个邻居”）；只知道关系数时只写“+”。
+    // 两行标签要换行，库的省略号就不起作用了：名字先在这里截短。
+    const left = expandable(view, node.id);
+    const more = left && left.count > 0 ? (left.exact ? `+${left.count}` : "+") : "";
     const states = [...view.edges.values()].filter((edge) => edge.source === node.id || edge.target === node.id).map((edge) => edge.state);
     return {
       group: "nodes",
       data: {
         id: node.id,
-        label: more ? `${canvasText(node.label)}\n+${more}` : canvasText(node.label),
+        label: more ? `${shortLabel(canvasText(node.label))}\n${more}` : canvasText(node.label),
         more: Boolean(more),
         hidden: hiddenByFilter(node),
         shape: shapeOf(node.type),
@@ -322,9 +329,12 @@
     const nodes = current.nodes().map((node) => {
       const placed = node.scratch("_placed") === true;
       const position = node.position();
+      // 实体带上大类：没有边的新节点按大类排成方阵，不散成一大片
+      const model = view.nodes.get(node.id());
+      const group = model?.kind === "entity" ? (model.category ?? entityType(model.type).category_id) : undefined;
       return placed
-        ? { id: node.id(), x: position.x, y: position.y, fixed: pinned.has(node.id()) || !all }
-        : { id: node.id() };
+        ? { id: node.id(), x: position.x, y: position.y, fixed: pinned.has(node.id()) || !all, ...(group ? { group } : {}) }
+        : { id: node.id(), ...(group ? { group } : {}) };
     });
     const edges = current.edges().map((edge) => ({ source: edge.source().id(), target: edge.target().id() }));
     const positions = await runLayout(nodes, edges);
@@ -363,7 +373,21 @@
     selected = result.endpoint.id;
     await sync();
     await expand(result.endpoint.id);
+    // 画布上原来就有很多节点（如总览）时，起点混在里面很难找：镜头移到它身上
+    focusNode(result.endpoint.id);
     busy = false;
+  }
+
+  /** 选中一个节点，把镜头移过去（放大到看得清，不缩小）。 */
+  function focusNode(id: string): void {
+    selected = id;
+    const node = cy?.getElementById(id);
+    if (!cy || !node || node.empty()) {
+      return;
+    }
+    cy.$(":selected").unselect();
+    node.select();
+    cy.animate({ center: { eles: node }, zoom: Math.max(cy.zoom(), 1.1) }, { duration: 300 });
   }
 
   async function expand(id: string, depth: 1 | 2 = 1): Promise<void> {
@@ -418,14 +442,15 @@
     pinned.clear();
     session.positions.clear();
     selected = null;
-    const wanted = new Map([...totals.categories].filter(([code]) => filterCategories.length === 0 || filterCategories.includes(code)));
+    // 各大类要放的数：选了类型时只算这些类型
+    const wanted = wantedCounts(totals, filterCategories, filterTypes, (type) => entityType(type).category_id);
     let wantedCount = 0;
     for (const count of wanted.values()) {
       wantedCount += count;
     }
     if (wantedCount === 0) {
-      notice = t("graph.view.overview.empty");
-    } else if (wantedCount <= GROUP_THRESHOLD && filterTypes.length === 0) {
+      notice = t(filtering ? "graph.view.overview.empty" : "graph.view.overview.none");
+    } else if (wantedCount <= GROUP_THRESHOLD) {
       for (const code of wanted.keys()) {
         await placeCategory(code, false);
       }
@@ -433,7 +458,7 @@
       notice = loaded.complete ? null : t("graph.view.overview.partial");
     } else {
       setOverview(view, wanted, totals.relations);
-      notice = t(wantedCount > GROUP_THRESHOLD ? "graph.view.overview.grouped" : "graph.view.overview.pick", { threshold: GROUP_THRESHOLD, count: wantedCount });
+      notice = t("graph.view.overview.grouped", { threshold: GROUP_THRESHOLD, count: wantedCount });
     }
     await sync();
     await relayout(true);
@@ -578,9 +603,12 @@
     }
     const id = untrack(() => seed);
     if (id && view.nodes.has(id)) {
-      selected = id;
+      focusNode(id);
     } else if (id) {
       void loadSeed(id);
+    } else if (view.nodes.size === 0 && overviewReady) {
+      // 没有起点、画布也是空的：直接显示项目总览（实体多时照旧先按大类聚合）
+      void overview();
     }
   }
 
@@ -608,7 +636,7 @@
     if (id && id !== lastSeed && cy) {
       lastSeed = id;
       if (view.nodes.has(id)) {
-        selected = id;
+        untrack(() => focusNode(id));
       } else {
         untrack(() => void loadSeed(id));
       }
@@ -707,10 +735,14 @@
         {#if selectedNode?.kind === "entity"}
           <div class="graph-insp-title" class:mono={entityType(selectedNode.type).secret}><SafeText value={selectedNode.label} mode="content" /></div>
           <div class="muted small">{entityType(selectedNode.type).name} · {entityType(selectedNode.type).category}</div>
-          {@const more = expandableNow(selectedNode.id)}
+          {@const left = expandableNow(selectedNode.id)}
           <div class="stack graph-actions">
             <button type="button" disabled={busy} onclick={() => expand(selectedNode.id)}>
-              {selectedNode.expanded ? t("graph.view.expand.again") : more ? t("graph.view.expand.count", { count: more }) : t("graph.view.expand")}
+              {selectedNode.expanded
+                ? t("graph.view.expand.again")
+                : left && left.count > 0
+                  ? t(left.exact ? "graph.view.expand.count" : "graph.view.expand.relations", { count: left.count })
+                  : t("graph.view.expand")}
             </button>
             {#if source.twoHop}
               <button type="button" disabled={busy} onclick={() => expand(selectedNode.id, 2)}>{t("graph.view.expand.two")}</button>
