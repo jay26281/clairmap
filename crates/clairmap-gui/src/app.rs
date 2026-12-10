@@ -23,7 +23,7 @@ use serde_json::Value;
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-use crate::bridge::{self, Dialogs, Outcome, ProgressThrottle};
+use crate::bridge::{self, Dialogs, Interrupts, Outcome, ProgressThrottle};
 use crate::display::{self, DisplayRules};
 use crate::security;
 
@@ -149,6 +149,11 @@ fn engine_for(app: &AppHandle, window: &WebviewWindow, token: Option<String>) ->
     let Some(token) = token.filter(|token| bridge::valid_token(token)) else {
         return engine;
     };
+    // 带进度标记的调用都可以取消：登记中断标志，命令结束时在 [`finish_call`] 里注销。
+    let engine = match app.state::<Interrupts>().register(&token) {
+        Some(flag) => engine.with_interrupt(flag),
+        None => engine,
+    };
     let app = app.clone();
     let throttle = ProgressThrottle::default();
     engine.with_progress(move |event| {
@@ -175,8 +180,10 @@ async fn run_command(
 ) -> Outcome {
     // 命令可能运行很久（导入、解析），放到阻塞线程上，界面保持响应。
     let task = tauri::async_runtime::spawn_blocking(move || {
-        let engine = engine_for(&app, &window, token);
-        bridge::execute(&engine, &name, params, &NativeDialogs { window })
+        let engine = engine_for(&app, &window, token.clone());
+        let outcome = bridge::execute(&engine, &name, params, &NativeDialogs { window });
+        finish_call(&app, token.as_deref());
+        outcome
     });
     task.await
         .unwrap_or_else(|_| Outcome::internal("命令的执行线程异常结束。"))
@@ -195,11 +202,33 @@ async fn run_command_with_password(
 ) -> Outcome {
     let password = Zeroizing::new(password);
     let task = tauri::async_runtime::spawn_blocking(move || {
-        let engine = engine_for(&app, &window, token);
-        bridge::execute_with_password(&engine, &name, params, password, &NativeDialogs { window })
+        let engine = engine_for(&app, &window, token.clone());
+        let outcome = bridge::execute_with_password(
+            &engine,
+            &name,
+            params,
+            password,
+            &NativeDialogs { window },
+        );
+        finish_call(&app, token.as_deref());
+        outcome
     });
     task.await
         .unwrap_or_else(|_| Outcome::internal("命令的执行线程异常结束。"))
+}
+
+/// 调用结束：注销它的中断标志。
+fn finish_call(app: &AppHandle, token: Option<&str>) {
+    if let Some(token) = token {
+        app.state::<Interrupts>().finish(token);
+    }
+}
+
+/// 请求取消一次进行中的调用（gui.md 第 13.10 节）：`token` 是发起调用时给的进度标记。只置起那次调用的中断标志，
+/// 由支持中断的命令自己收尾（如 `llm test` 不再写回档位）；不支持的命令照常做完。返回是否找到这次调用。
+#[tauri::command]
+fn cancel_command(app: AppHandle, token: String) -> bool {
+    app.state::<Interrupts>().cancel(&token)
 }
 
 /// 命令清单（能力发现，D126）：前端启动时取一次，据此决定页面与动作是否出现。
@@ -274,12 +303,14 @@ pub(crate) fn run() -> ExitCode {
     // 与 CLI 一样先做进程加固（SEC-008）：在任何秘密值进入内存之前。
     clairmap_core::harden_process();
     let result = tauri::Builder::default()
+        .manage(Interrupts::default())
         .invoke_handler(tauri::generate_handler![
             run_command,
             run_command_with_password,
             command_manifest,
             display_rules,
-            pick_paths
+            pick_paths,
+            cancel_command
         ])
         .setup(|app| {
             open_main_window(app.handle())?;

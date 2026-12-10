@@ -382,8 +382,8 @@ mod tests {
 
     #[test]
     fn arc_007_gui_registers_one_generic_command_entry() {
-        // 界面登记的进程内命令只有五个：通用入口、带口令的通用入口（只接受注册表里标着要口令的命令）、命令清单（能力发现）、
-        // 显示规则、系统的文件选择框。新增界面专用的业务命令要先改这条测试，那多半说明该加的是注册表里的命令，而不是界面自己的入口。
+        // 界面登记的进程内命令只有六个：通用入口、带口令的通用入口（只接受注册表里标着要口令的命令）、命令清单（能力发现）、
+        // 显示规则、系统的文件选择框，以及取消一次进行中的调用（只置起那次调用的中断标志，不执行任何命令）。新增界面专用的业务命令要先改这条测试，那多半说明该加的是注册表里的命令，而不是界面自己的入口。
         let app = read("src/app.rs");
         let start = app.find("generate_handler![").expect("generate_handler!");
         let body = &app[start + "generate_handler![".len()..];
@@ -396,6 +396,7 @@ mod tests {
         assert_eq!(
             names,
             BTreeSet::from([
+                "cancel_command",
                 "command_manifest",
                 "display_rules",
                 "pick_paths",

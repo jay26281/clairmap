@@ -3810,3 +3810,120 @@ input.invalid {
   margin: 12px 0;
   align-items: flex-start;
 }
+
+/* 应用设置 → 模型（G6） */
+.egress {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--warn);
+}
+
+.tag.accent {
+  color: var(--accent);
+  background: var(--accent-bg);
+  margin-left: 6px;
+}
+
+table.tbl.models td,
+table.tbl.probes td {
+  vertical-align: middle;
+}
+
+/* 名称、去向、档位、速度、时间不折行；只有模型名可以折 */
+table.tbl.models td:not(:nth-child(2)) {
+  white-space: nowrap;
+}
+
+.test-bar {
+  margin: 12px 0 8px;
+  gap: 14px;
+}
+
+.hw-tier {
+  margin: 8px 0;
+  font-weight: 500;
+}
+
+.form-grid input.short {
+  width: 90px;
+}
+
+.empty-note {
+  margin-top: 10px;
+}
+
+/* 语义分析（G6）：队列页与检视器的候选 */
+.queue-actions {
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+
+table.tbl.jobs {
+  margin-top: 12px;
+}
+
+.analysis-run {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.cand-group {
+  margin-bottom: 10px;
+}
+
+.cand-kind {
+  font-size: 12px;
+  color: var(--text-3);
+  margin: 6px 0 4px;
+}
+
+.cand {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-1);
+}
+
+.cand.rejected {
+  opacity: 0.75;
+}
+
+button.cand-main {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  width: 100%;
+  min-height: 0;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button.cand-main:disabled {
+  cursor: default;
+}
+
+button.cand-main:not(:disabled):hover {
+  color: var(--accent);
+}
+
+.cand-evidence {
+  font-size: 12px;
+  color: var(--text-2);
+  margin: 2px 0;
+}
+
+.test-progress {
+  gap: 10px;
+  margin: 6px 0;
+}
+
+.test-progress progress {
+  width: 240px;
+}
