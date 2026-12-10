@@ -20,6 +20,7 @@
   } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import type { IconName } from "../lib/icons";
   import SafeText from "../lib/components/SafeText.svelte";
   import { evidenceTarget } from "../lib/graph";
   import { label, t } from "../lib/i18n";
@@ -282,6 +283,30 @@
   });
   const relationTypes = $derived(currentRules().relation_types ?? []);
 
+  /** 大类子导航（原型）：大类的图标按本体 2.2 的大类（gui.md 9.3）；点大类展开它的类型，点类型筛选。 */
+  const CATEGORY_ICON: Record<string, IconName> = {
+    "网络与 Web 资产": "globe",
+    "移动与互联网应用": "phone",
+    "主机、设备与场所": "server",
+    "系统与软件": "box",
+    "云与基础设施": "cloud",
+    "身份与权限": "id",
+    "凭据与密钥": "key",
+    "组织与人员": "user",
+    "个人身份信息": "user",
+    "金融": "card",
+    "漏洞、事件与合规": "bug",
+  };
+  function categoryIcon(category: string): IconName {
+    return CATEGORY_ICON[category] ?? "box";
+  }
+  let opened = $state<string | null>(untrack(() => (route.type ? entityType(route.type).category : null)));
+  const activeCategory = $derived(view === "entities" && route.type ? entityType(route.type).category : null);
+
+  function pickType(type: string | undefined): void {
+    setRoute({ view: "entities", type, selected: undefined }, false);
+  }
+
   function projectionText(status: ProjectionStatus): string {
     if (status.reason) {
       return t("graph.pending.reason", { reason: label("graph.reason", status.reason) });
@@ -306,73 +331,81 @@
 
 {#snippet evidenceList(items: GraphEvidence[])}
   {#each items as item (item.mention_id + item.evidence_generation)}
-    <div class="graph-evidence">
-      <div class="graph-evidence-head">
-        <span class="doc-name"><SafeText value={names[item.document_id] || item.document_id} /></span>
-        {#if item.unavailable}
-          <span class="tag warn-tag">{t("graph.evidence.unavailable")}</span>
-        {:else if item.block_id && item.span}
-          <button type="button" class="link" onclick={() => openEvidence(item)}>{t("graph.evidence.open")}</button>
-        {/if}
-      </div>
-      <div class="muted graph-evidence-meta">
-        <span>{label("graph.source", item.source)}</span>
-        <span>·</span>
-        <span title={t("graph.evidence.role")}><SafeText value={item.role} /></span>
-        <span>·</span>
-        <span>{t("graph.evidence.generation", { generation: item.evidence_generation })}</span>
+    {@const openable = !item.unavailable && item.block_id && item.span}
+    <button type="button" class="evid" disabled={!openable} title={openable ? t("graph.evidence.open") : undefined} onclick={() => openEvidence(item)}>
+      <span class="evid-loc">
+        <Icon name="file" size={14} />
+        <span class="ell"><SafeText value={names[item.document_id] || item.document_id} /></span>
+        {#if item.unavailable}<span class="tag warn-tag">{t("graph.evidence.unavailable")}</span>{/if}
         {#if item.retired}<span class="tag">{t("graph.retired")}</span>{/if}
-      </div>
-    </div>
+      </span>
+      <span class="evid-meta">
+        {label("graph.source", item.source)} · <SafeText value={item.role} /> · {t("graph.evidence.generation", { generation: item.evidence_generation })}
+      </span>
+    </button>
   {:else}
     <div class="muted">—</div>
   {/each}
 {/snippet}
 
-<div class="list-detail" class:stacked>
+<div class="list-detail entities-page" class:stacked>
+  <nav class="subnav" hidden={stacked} aria-label={t("graph.filter.type")}>
+    <button type="button" class:on={view === "entities" && !route.type} onclick={() => pickType(undefined)}>
+      <Icon name="entities" /><span class="grow ell">{t("graph.nav.all")}</span>
+    </button>
+    {#each entityTypeGroups as [category, types] (category)}
+      {@const open = opened === category || activeCategory === category}
+      <button
+        type="button"
+        class:active-parent={activeCategory === category}
+        aria-expanded={open}
+        onclick={() => (opened = open && activeCategory !== category ? null : category)}
+      >
+        <Icon name={categoryIcon(category)} /><span class="grow ell">{category}</span>
+        <Icon name={open ? "down" : "expand"} size={14} />
+      </button>
+      {#if open}
+        {#each types as entry (entry.id)}
+          <button type="button" class="sub" class:on={view === "entities" && route.type === entry.id} onclick={() => pickType(entry.id)}>
+            <span class="grow ell">{entry.name}</span>
+          </button>
+        {/each}
+      {/if}
+    {/each}
+    {#if available("relation.list")}
+      <div class="subnav-sep"></div>
+      <button type="button" class:on={view === "relations"} onclick={() => setView("relations")}>
+        <Icon name="relation" /><span class="grow ell">{t("graph.view.relations")}</span>
+      </button>
+    {/if}
+  </nav>
+
   <section class="list-pane" hidden={stacked}>
     <div class="list-head">
-      <h1>{t("graph.title")}</h1>
+      <h2 class="ell">
+        {#if view === "relations"}{t("graph.view.relations")}{:else if route.type}{entityType(route.type).name}{:else}{t("graph.nav.all")}{/if}
+      </h2>
     </div>
-    {#if available("relation.list")}
-      <div class="seg" role="group" aria-label={t("graph.view.label")}>
-        <button type="button" class:active={view === "entities"} onclick={() => setView("entities")}>{t("graph.view.entities")}</button>
-        <button type="button" class:active={view === "relations"} onclick={() => setView("relations")}>{t("graph.view.relations")}</button>
-      </div>
-    {/if}
-    <div class="filters">
-      <div class="row graph-filters">
+    <div class="chip-row wrap list-chips" role="group" aria-label={t("graph.filter.state")}>
+      <button type="button" class="chip" class:on={!route.state} title={t("graph.filter.state.default")} onclick={() => setRoute({ state: undefined, selected: undefined }, false)}>{t("graph.filter.state.default")}</button>
+      {#each STATES as state (state)}
+        <button type="button" class="chip" class:on={route.state === state} onclick={() => setRoute({ state, selected: undefined }, false)}>{label("graph.state", state)}</button>
+      {/each}
+    </div>
+    {#if view === "relations"}
+      <div class="filters">
         <select
           aria-label={t("graph.filter.type")}
           value={route.type ?? ""}
           onchange={(event) => setRoute({ type: event.currentTarget.value || undefined, selected: undefined }, false)}
         >
           <option value="">{t("graph.filter.type.all")}</option>
-          {#if view === "relations"}
-            {#each relationTypes as code (code)}
-              <option value={code}>{label("relation.type", code)}</option>
-            {/each}
-          {:else}
-            {#each entityTypeGroups as [category, types] (category)}
-              <optgroup label={category}>
-                {#each types as entry (entry.id)}<option value={entry.id}>{entry.name}</option>{/each}
-              </optgroup>
-            {/each}
-          {/if}
-        </select>
-        <select
-          aria-label={t("graph.filter.state")}
-          value={route.state ?? ""}
-          onchange={(event) => setRoute({ state: (event.currentTarget.value || undefined) as GraphState | undefined, selected: undefined }, false)}
-        >
-          <option value="">{t("graph.filter.state.default")}</option>
-          {#each STATES as state (state)}<option value={state}>{label("graph.state", state)}</option>{/each}
+          {#each relationTypes as code (code)}
+            <option value={code}>{label("relation.type", code)}</option>
+          {/each}
         </select>
       </div>
-      {#if filtered}
-        <button type="button" class="link" onclick={() => setRoute({ type: undefined, state: undefined }, false)}>{t("docs.filter.clear")}</button>
-      {/if}
-    </div>
+    {/if}
 
     {#if projection?.state === "backfill_required"}
       <div class="box warn">
@@ -407,8 +440,8 @@
     </div>
     {#if nextCursor || pageCursor}
       <div class="pager">
-        <button type="button" disabled={!pageCursor || listLoading} onclick={() => loadList()}>{t("graph.page.first")}</button>
-        <button type="button" disabled={!nextCursor || listLoading} onclick={() => loadList(nextCursor)}>{t("graph.page.next")}</button>
+        <button type="button" class="sm" disabled={!pageCursor || listLoading} onclick={() => loadList()}>{t("graph.page.first")}</button>
+        <button type="button" class="sm" disabled={!nextCursor || listLoading} onclick={() => loadList(nextCursor)}>{t("graph.page.next")}</button>
       </div>
     {/if}
   </section>
@@ -417,29 +450,38 @@
     {#if selected === null}
       <div class="empty center">{t("graph.select")}</div>
     {:else}
-      <div class="graph-detail">
+      <div class="dhead">
         {#if stacked}
-          <div class="doc-toolbar"><button type="button" onclick={() => setRoute({ selected: undefined }, false)}>{t("doc.back")}</button></div>
+          <button type="button" class="icon-button" title={t("doc.back")} onclick={() => setRoute({ selected: undefined }, false)}><Icon name="back" /></button>
         {/if}
+        {#if entity}
+          <Icon name={categoryIcon(entityType(entity.entity.type).category)} />
+          <span class="dhead-title ell" class:mono={secret(entity.entity.type)}><SafeText value={entity.entity.label} mode="content" /></span>
+        {:else if relation}
+          <Icon name="relation" />
+          <span class="dhead-title ell">{label("relation.type", relation.relation.type)}</span>
+        {/if}
+      </div>
+      <div class="dbody graph-detail">
         <ErrorBox error={detailError} />
         {#if detailLoading && !entity && !relation}
           <div class="muted">{t("app.loading")}</div>
         {/if}
         {#if entity}
           {@const summary = entity.entity}
-          <h1 class="graph-title" class:mono={secret(summary.type)}><SafeText value={summary.label} mode="content" /></h1>
           {#if entity.requested_id && entity.requested_id !== summary.id}
             <div class="box notice">{t("graph.detail.requested")}</div>
           {/if}
-          <div class="doc-meta">
-            <span>{entityType(summary.type).name}</span>
-            <span class="muted">·</span>
+          <div class="tag-row">
             {@render stateTag(summary.state, summary.retired)}
-            <span class="muted">·</span>
-            <span>{t("graph.confidence", { value: percent(summary.confidence) })}</span>
-            <span class="muted">·</span>
-            <span>{summary.sources.map((source) => label("graph.source", source)).join("、")}</span>
+            <span class="tag">{entityType(summary.type).name}</span>
+            <span class="tag">{t("graph.confidence", { value: percent(summary.confidence) })}</span>
+            <span class="tag">{t("graph.detail.sources.tag", { sources: summary.sources.map((source) => label("graph.source", source)).join("、") })}</span>
           </div>
+          {#if secret(summary.type)}
+            <div class="secret-line"><span class="secret-value mono"><SafeText value={summary.label} mode="content" /></span></div>
+          {/if}
+          <div class="section-title">{t("graph.detail.attributes")}</div>
           <dl class="facts">
             {#if summary.normalized !== undefined && summary.normalized !== summary.label}
               <dt>{t("graph.detail.normalized")}</dt>
@@ -449,11 +491,11 @@
             <dd><code>{summary.id}</code></dd>
           </dl>
 
-          <h2>{t("graph.detail.evidence", { count: summary.evidence_count })}</h2>
+          <div class="section-title">{t("graph.detail.evidence", { count: summary.evidence_count })}</div>
           {@render evidenceList(entity.evidence)}
 
           {#if available("relation.list")}
-            <h2>{t("graph.detail.relations")}</h2>
+            <div class="section-title">{t("graph.detail.relations")}</div>
             {#each incidentGroups as [type, items] (type)}
               <div class="graph-rel-group">
                 <div class="muted">{label("relation.type", type)}</div>
@@ -476,7 +518,7 @@
           {/if}
 
           {#if entity.aliases.length > 0}
-            <h2>{t("graph.detail.aliases", { count: entity.aliases.length })}</h2>
+            <div class="section-title">{t("graph.detail.aliases", { count: entity.aliases.length })}</div>
             {#each entity.aliases as alias (alias.id)}
               <div class="graph-rel-row">
                 {#if alias.value.kind === "name"}
@@ -491,7 +533,7 @@
           {/if}
 
           {#if entity.members.length > 1}
-            <h2>{t("graph.detail.members", { count: entity.members.length })}</h2>
+            <div class="section-title">{t("graph.detail.members", { count: entity.members.length })}</div>
             {#each entity.members as member (member.id)}
               <div class="graph-rel-row">
                 <span class:mono={secret(member.type)}><SafeText value={member.label ?? member.normalized ?? member.id} mode="content" /></span>
@@ -506,14 +548,12 @@
           {/if}
         {:else if relation}
           {@const summary = relation.relation}
-          <h1 class="graph-title">{label("relation.type", summary.type)}</h1>
-          <div class="doc-meta">
+          <div class="tag-row">
             {@render stateTag(summary.state, summary.retired)}
-            <span class="muted">·</span>
-            <span>{t("graph.confidence", { value: percent(summary.confidence) })}</span>
-            <span class="muted">·</span>
-            <span>{summary.sources.map((source) => label("graph.source", source)).join("、")}</span>
+            <span class="tag">{t("graph.confidence", { value: percent(summary.confidence) })}</span>
+            <span class="tag">{t("graph.detail.sources.tag", { sources: summary.sources.map((source) => label("graph.source", source)).join("、") })}</span>
           </div>
+          <div class="section-title">{t("graph.detail.attributes")}</div>
           <dl class="facts">
             <dt>{t("graph.detail.from")}</dt>
             <dd>{@render entityRef(summary.from.id, summary.from.type, summary.from.label)}</dd>
@@ -526,7 +566,7 @@
             <dt>{t("graph.detail.id")}</dt>
             <dd><code>{summary.id}</code></dd>
           </dl>
-          <h2>{t("graph.detail.evidence", { count: summary.evidence_count })}</h2>
+          <div class="section-title">{t("graph.detail.evidence", { count: summary.evidence_count })}</div>
           {@render evidenceList(relation.evidence)}
           {#if relation.next_cursor}
             <div class="row"><button type="button" disabled={moreLoading} onclick={loadMore}>{t("graph.detail.more")}</button></div>
@@ -538,24 +578,32 @@
 </div>
 
 {#snippet entityRow(item: EntitySummary)}
-  <button type="button" class="doc-row" class:active={item.id === selected} onclick={() => select(item.id)}>
-    <Icon name="entities" size={16} />
-    <span class="doc-name" class:mono={secret(item.type)}><SafeText value={item.label} mode="content" /></span>
-    {#if item.state !== "candidate" || item.retired}{@render stateTag(item.state, item.retired)}{/if}
-    <span class="doc-sub muted">{typeName(item.type)} · {t("graph.evidence.count", { count: item.evidence_count })}</span>
+  <button type="button" class="item" class:on={item.id === selected} onclick={() => select(item.id)}>
+    <span class="item-icon"><Icon name={categoryIcon(entityType(item.type).category)} /></span>
+    <span class="item-main">
+      <span class="item-head">
+        <span class="item-name ell" class:mono={secret(item.type)}><SafeText value={item.label} mode="content" /></span>
+        {@render stateTag(item.state, item.retired)}
+      </span>
+      <span class="item-sub"><span class="ell">{typeName(item.type)} · {t("graph.evidence.count", { count: item.evidence_count })}</span></span>
+    </span>
   </button>
 {/snippet}
 
 {#snippet relationRow(item: RelationSummary)}
-  <button type="button" class="doc-row" class:active={item.id === selected} onclick={() => select(item.id)}>
-    <Icon name="entities" size={16} />
-    <span class="doc-name">
-      <span class:mono={secret(item.from.type)}><SafeText value={item.from.label} mode="content" /></span>
-      <span class="muted"> → </span>
-      <span class:mono={secret(item.to.type)}><SafeText value={item.to.label} mode="content" /></span>
+  <button type="button" class="item" class:on={item.id === selected} onclick={() => select(item.id)}>
+    <span class="item-icon"><Icon name="relation" /></span>
+    <span class="item-main">
+      <span class="item-head">
+        <span class="item-name ell">
+          <span class:mono={secret(item.from.type)}><SafeText value={item.from.label} mode="content" /></span>
+          <span class="muted"> → </span>
+          <span class:mono={secret(item.to.type)}><SafeText value={item.to.label} mode="content" /></span>
+        </span>
+        {@render stateTag(item.state, item.retired)}
+      </span>
+      <span class="item-sub"><span class="ell">{typeName(item.type)} · {t("graph.evidence.count", { count: item.evidence_count })}</span></span>
     </span>
-    {#if item.state !== "candidate" || item.retired}{@render stateTag(item.state, item.retired)}{/if}
-    <span class="doc-sub muted">{typeName(item.type)} · {t("graph.evidence.count", { count: item.evidence_count })}</span>
   </button>
 {/snippet}
 
