@@ -260,11 +260,13 @@ fn generation(view: &Query<'_>, document: &str) -> Result<u32> {
 }
 
 fn mentions(view: &Query<'_>, document: &str) -> Result<Vec<GraphMention>> {
-    let rows = extract::graph_mentions(view, document, MAX_MENTIONS + 1)?;
-    if rows.len() > MAX_MENTIONS as usize {
-        return Err(Error::Budget);
-    }
-    Ok(rows)
+    extract::graph_mentions(view, document, MAX_MENTIONS + 1).map_err(|err| {
+        if extract::graph_mention_budget_exceeded(&err) {
+            Error::Budget
+        } else {
+            err.into()
+        }
+    })
 }
 
 fn attr<'a>(m: &'a GraphMention, name: &str) -> Option<&'a str> {
@@ -821,18 +823,16 @@ fn current_group(
         extract::arbitrate_document(view, doc, ids, locks)
     })??
     .ok_or(Error::Conflict)?;
-    let mut group = Vec::new();
-    for row in mentions(view, doc)?
-        .into_iter()
-        .filter(|row| row.id == m.id || source_peer(m, row))
-    {
-        group.push(row);
-    }
-    let wins: BTreeSet<_> = snapshot.winners.iter().map(String::as_str).collect();
-    if !group.iter().any(|row| wins.contains(row.id.as_str())) {
+    let mut current = mentions(view, doc)?;
+    if !current.iter().any(|row| row.id == m.id) {
         return Err(Error::Conflict);
     }
-    Ok((snapshot.parse_generation, group))
+    current.retain(|row| row.id == m.id || source_peer(m, row));
+    let wins: BTreeSet<_> = snapshot.winners.iter().map(String::as_str).collect();
+    if !current.iter().any(|row| wins.contains(row.id.as_str())) {
+        return Err(Error::Conflict);
+    }
+    Ok((snapshot.parse_generation, current))
 }
 
 fn split(scope: &Scope<'_>, id: &str, mentions: Vec<String>, wall_ms: u64) -> Result<Prepared> {

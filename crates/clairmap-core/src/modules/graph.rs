@@ -11,11 +11,15 @@ mod sample;
 mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use maintenance::with_test_run_budget;
+#[cfg(test)]
+pub(crate) use tests::stage_paragraphs;
 mod write;
 pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
+pub(crate) use maintenance::invalidate_document;
 #[allow(unused_imports, reason = "供 10b 在资料事务内登记失效")]
 pub(crate) use maintenance::invalidate_removed_document;
-pub(crate) use maintenance::{invalidate_document, reconcile_documents, reconcile_truncated};
 pub(crate) use read::{
     RelationFilter, incident_relations, relation_detail, relation_page, relations_for_documents,
     with_page_budget,

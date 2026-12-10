@@ -133,22 +133,33 @@ fn mutable_of(candidate: &CandidateMention) -> Mutable {
 /// 在 `tx` 里写入一份文档的提及（调用方已核对解析代次并结束尝试）。见模块文档的写入规则。
 ///
 /// `candidates` 是引擎去重后的候选（同一区间同一类型只留一行）；同一 ID 在候选里出现两次时，后一条按“更新”处理。
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn write_mentions(
     tx: &mut Tx<'_>,
     document_id: &str,
     candidates: &[CandidateMention],
 ) -> Result<MentionDelta, SqlError> {
-    write_mention_partition(
+    write_rule_mentions(tx, document_id, candidates, true)
+}
+
+pub(crate) fn write_rule_mentions(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+    candidates: &[CandidateMention],
+    keep_column_scores: bool,
+) -> Result<MentionDelta, SqlError> {
+    replace_partition(
         tx,
         document_id,
         clairmap_rules::ENGINE_ID,
         &clairmap_rules::ENGINE_VERSION.to_string(),
         None,
         candidates,
+        keep_column_scores,
     )
 }
 
-/// 一次替换只拥有同一抽取器版本及固定任务分区的提及。规则引擎没有任务分区。
+/// 一次替换只拥有同一抽取器版本及固定任务分区的提及。
 pub(crate) fn write_mention_partition(
     tx: &mut Tx<'_>,
     document_id: &str,
@@ -156,6 +167,26 @@ pub(crate) fn write_mention_partition(
     version: &str,
     partition: Option<&str>,
     candidates: &[CandidateMention],
+) -> Result<MentionDelta, SqlError> {
+    replace_partition(
+        tx,
+        document_id,
+        extractor,
+        version,
+        partition,
+        candidates,
+        false,
+    )
+}
+
+fn replace_partition(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+    extractor: &str,
+    version: &str,
+    partition: Option<&str>,
+    candidates: &[CandidateMention],
+    keep_column_scores: bool,
 ) -> Result<MentionDelta, SqlError> {
     let mut delta = MentionDelta::default();
     let mut existing: HashMap<String, Existing> = tx
@@ -219,7 +250,8 @@ pub(crate) fn write_mention_partition(
             {
                 (mutable.confidence, mutable.attributes) = super::super::column::on_rule_replace(
                     candidate.entity_type,
-                    !candidate.example
+                    keep_column_scores
+                        && !candidate.example
                         && !candidate.partial
                         && !candidate.unbound
                         && candidate.parts.is_empty(),

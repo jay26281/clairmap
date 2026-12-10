@@ -98,6 +98,7 @@ pub(crate) struct StateRow {
     pub(crate) parse_generation: u32,
     /// 已提交的抽取代次，用于拒绝迟到的旧任务结果。
     pub(crate) extract_generation: u32,
+    pub(crate) extracted_hlc: i64,
     /// 此快照的抽取任务（必须仍是该文档最新的成功任务）。
     pub(crate) task_id: String,
     /// 抽取或落库时弃掉的候选数。
@@ -116,7 +117,7 @@ pub(crate) struct StateRow {
 pub(crate) fn state_of(view: &Query<'_>, document_id: &str) -> Result<Option<StateRow>, SqlError> {
     view.query_opt(
         "SELECT ruleset_fp, mentions, suppressed, truncated, classified_hlc IS NOT NULL, \
-                parse_generation, dropped, task_id, extract_generation \
+                parse_generation, dropped, task_id, extract_generation, extracted_hlc \
          FROM ext_doc_state WHERE document_id = ?1",
         &[Param::from(document_id)],
         |row| {
@@ -125,6 +126,7 @@ pub(crate) fn state_of(view: &Query<'_>, document_id: &str) -> Result<Option<Sta
                     .map_err(|_| SqlError::row_shape(5))?,
                 extract_generation: u32::try_from(row.get_i64(8)?)
                     .map_err(|_| SqlError::row_shape(8))?,
+                extracted_hlc: row.get_i64(9)?,
                 task_id: row.get_text(7)?,
                 dropped: u64::try_from(row.get_i64(6)?).map_err(|_| SqlError::row_shape(6))?,
                 ruleset_fp: row.get_text(0)?,

@@ -2,7 +2,7 @@
 
 use clairmap_contracts::{common::Span, ontology::MentionPart};
 
-use super::store;
+use super::{FactCoverage, store};
 use crate::infra::{
     db::{Query, SqlError},
     jobs::{self, JobKind, TaskState},
@@ -62,20 +62,33 @@ pub(crate) fn evidence_location(
 }
 
 /// 已成功且完整提交的规则输入。未完成的新任务或截断不能冒充完整输入。无效候选的拒绝不等于截断。
+pub(super) fn complete_rule_input(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+) -> Result<Option<(String, String)>, SqlError> {
+    let input = graph_input(view, document, generation)?;
+    Ok((input.latest_done
+        && !input.truncated
+        && !input
+            .producers
+            .get(&super::FactProducer::Rules)
+            .is_some_and(|p| p.storage_dropped > 0))
+    .then_some(input.rule)
+    .flatten())
+}
+
 pub(crate) fn complete_graph_input(
     view: &Query<'_>,
     document: &str,
     generation: u32,
 ) -> Result<Option<(String, String)>, SqlError> {
-    let Some(state) = store::state_of(view, document)?
-        .filter(|s| s.parse_generation == generation && !s.truncated)
-    else {
-        return Ok(None);
-    };
-    let task = jobs::latest_task_of(view, JobKind::Extract, document)?;
-    Ok(task
-        .filter(|t| t.state == TaskState::Done && t.task_id == state.task_id)
-        .map(|_| (state.task_id, state.ruleset_fp)))
+    let input = graph_input(view, document, generation)?;
+    Ok((input.latest_done
+        && !input.truncated
+        && input.producers.values().all(|p| p.storage_dropped == 0))
+    .then_some(input.rule)
+    .flatten())
 }
 
 /// 有没有提及事实（含退役事实）。只查是否存在，不读载荷或扫描全表。
@@ -83,44 +96,52 @@ pub(crate) fn has_mentions(view: &Query<'_>) -> Result<bool, SqlError> {
     Ok(view.query_i64("SELECT EXISTS(SELECT 1 FROM ext_mention)", &[])? != 0)
 }
 
-/// 提交版本（包含模型分区墓碑的最后修订）；用于发布前的同事务比较。
+/// 权威提交版本：固定分区独立保存，包括无提及或只改分数的提交，不从当前活行反推。
 pub(crate) struct GraphInput {
-    pub(crate) parse_generation: u32,
-    pub(crate) ruleset_fp: String,
-    pub(crate) task_id: String,
+    pub(crate) rule: Option<(String, String)>,
     pub(crate) truncated: bool,
     pub(crate) latest_done: bool,
-    pub(crate) partitions: std::collections::BTreeMap<String, i64>,
+    pub(crate) producers: std::collections::BTreeMap<super::FactProducer, super::ProducerRevision>,
 }
 
-pub(crate) fn graph_input(view: &Query<'_>, doc: &str) -> Result<Option<GraphInput>, SqlError> {
-    let Some(s) = store::state_of(view, doc)? else {
-        return Ok(None);
-    };
-    let latest_done = jobs::latest_task_of(view, JobKind::Extract, doc)?
-        .is_some_and(|t| t.task_id == s.task_id && t.state == TaskState::Done);
-    let partition = "CASE json_extract(a.value, '$.value') WHEN 'note_extract' THEN 'note_extract' WHEN 'block_extract' THEN 'block_extract' END";
-    let partitions = view.query_all(&format!("SELECT {partition}, max(coalesce(m.updated_hlc,m.created_hlc)) \
-        FROM ext_mention m, json_each(m.attributes) a WHERE m.document_id=?1 AND m.extractor_id='clairmap.llm' \
-        AND json_extract(a.value,'$.name')='source_partition' AND ({partition}) IS NOT NULL GROUP BY 1"),
-        &[doc.into()], |r| Ok((r.get_text(0)?, r.get_i64(1)?)))?.into_iter().collect();
-    Ok(Some(GraphInput {
-        parse_generation: s.parse_generation,
-        ruleset_fp: s.ruleset_fp,
-        task_id: s.task_id,
-        truncated: s.truncated,
-        latest_done,
-        partitions,
-    }))
+impl GraphInput {
+    pub(crate) fn coverage(&self) -> FactCoverage {
+        if self.truncated {
+            FactCoverage::Truncated
+        } else if self.producers.values().any(|s| s.storage_dropped > 0) {
+            FactCoverage::StorageDropped
+        } else if !self.latest_done {
+            FactCoverage::MissingRuleInput
+        } else {
+            FactCoverage::Complete
+        }
+    }
 }
 
-pub(crate) fn graph_truncated_documents(
+pub(crate) fn graph_input(
     view: &Query<'_>,
-    after: &str,
-    limit: u32,
-) -> Result<Vec<String>, SqlError> {
-    view.query_all("SELECT document_id FROM ext_doc_state WHERE truncated=1 AND document_id>?1 ORDER BY document_id LIMIT ?2",
-        &[after.into(),limit.into()], |r| r.get_text(0))
+    doc: &str,
+    generation: u32,
+) -> Result<GraphInput, SqlError> {
+    let producers = super::commit::revisions(view, doc)?
+        .into_iter()
+        .filter(|(_, revision)| revision.generation == generation)
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let state = store::state_of(view, doc)?.filter(|s| s.parse_generation == generation);
+    let latest = jobs::latest_task_of(view, JobKind::Extract, doc)?;
+    let latest_done = state.as_ref().is_some_and(|s| {
+        (producers
+            .get(&super::FactProducer::Rules)
+            .map_or(s.dropped == 0, |row| row.revision == s.extracted_hlc))
+            && latest.is_some_and(|t| t.task_id == s.task_id && t.state == TaskState::Done)
+    });
+    let truncated = state.as_ref().is_some_and(|s| s.truncated);
+    Ok(GraphInput {
+        rule: state.map(|s| (s.task_id, s.ruleset_fp)),
+        truncated,
+        latest_done,
+        producers,
+    })
 }
 
 use crate::infra::db::{Row, parse_enum};
@@ -185,7 +206,7 @@ fn graph_mention_row(r: &Row<'_>) -> Result<GraphMention, SqlError> {
         parent_id: r.get_opt_text(11)?,
         confidence: confidence as f32,
         source: match r.get_text(13)?.as_str() {
-            "clairmap.rules" => Source::Rule,
+            "clairmap.rules" | "clairmap.rules.relaxed" => Source::Rule,
             "clairmap.llm" => Source::Model,
             _ => Source::Plugin,
         },
@@ -199,13 +220,36 @@ fn graph_mention_row(r: &Row<'_>) -> Result<GraphMention, SqlError> {
     })
 }
 
+fn graph_mention_budget() -> SqlError {
+    SqlError::invalid_input("图谱提及已达到读取限额")
+}
+
+pub(crate) fn graph_mention_budget_exceeded(error: &SqlError) -> bool {
+    error == &graph_mention_budget()
+}
+
 pub(crate) fn graph_mentions(
     view: &Query<'_>,
     doc: &str,
     limit: u32,
 ) -> Result<Vec<GraphMention>, SqlError> {
-    view.query_all(&format!("SELECT {MENTION} FROM ext_mention WHERE document_id=?1 AND deleted=0 ORDER BY mention_id LIMIT ?2"),
-        &[doc.into(),limit.into()],graph_mention_row)
+    let Some(head) = crate::modules::parse::current_ir(view, doc)? else {
+        return Ok(Vec::new());
+    };
+    let revisions = super::commit::revisions(view, doc)?;
+    let rows = view.query_all(&format!("SELECT {MENTION} FROM ext_mention WHERE document_id=?1 AND deleted=0 ORDER BY mention_id LIMIT ?2"),
+        &[doc.into(),limit.into()], |row| Ok((graph_mention_row(row)?,row.get_text(13)?)))?;
+    // 达到调用方上限时不因去掉旧分区而误报完整。
+    if rows.len() >= limit as usize {
+        return Err(graph_mention_budget());
+    }
+    Ok(rows
+        .into_iter()
+        .filter(|(row, extractor)| {
+            super::commit::mention_current(extractor, &row.attributes, &revisions, head.generation)
+        })
+        .map(|(row, _)| row)
+        .collect())
 }
 
 pub(crate) fn graph_mention(view: &Query<'_>, id: &str) -> Result<Option<GraphMention>, SqlError> {
