@@ -35,7 +35,9 @@ use super::names;
 use super::record::{NewProject, Planned, ProjectPatch, ProjectRecord};
 use super::{DestroyedRecord, ProjectState, RegistryEntry, project_dir, store};
 use crate::infra::crypto::keystore::ProjectKeys;
-use crate::infra::db::{AuditDetail, Db, OpSpec, ReadOnlyDb, now_unix_ms, rfc3339_utc_ms};
+use crate::infra::db::{
+    AuditDetail, Db, OpSpec, Query, ReadOnlyDb, SqlError, now_unix_ms, rfc3339_utc_ms,
+};
 use crate::modules::audit::{self, CheckpointSigner};
 
 /// 当前项目是怎么确定的。
@@ -285,8 +287,11 @@ pub(crate) fn search_current(
 }
 
 pub(crate) fn search_readable(global: &ReadOnlyDb, id: &str) -> Result<bool, ProjectError> {
-    Ok(global
-        .read(|view| store::find_entry(view, id))?
+    Ok(global.read(|view| search_readable_in(view, id))?)
+}
+
+pub(crate) fn search_readable_in(view: &Query<'_>, id: &str) -> Result<bool, SqlError> {
+    Ok(store::find_entry(view, id)?
         .is_some_and(|entry| matches!(entry.state, ProjectState::Active | ProjectState::Archived)))
 }
 

@@ -1,0 +1,47 @@
+{
+  "$id": "urn:clairmap:schema:cli.search-project-text-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "单项目活工作集的原值全文查询。",
+  "properties": {
+    "cursor": {
+      "maxLength": 1536,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "document": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "limit": {
+      "format": "uint32",
+      "maximum": 50,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "query": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string",
+      "x-untrusted": true
+    }
+  },
+  "required": [
+    "query"
+  ],
+  "title": "SearchProjectTextParams",
+  "type": "object"
+}

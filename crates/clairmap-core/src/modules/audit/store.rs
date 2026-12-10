@@ -93,6 +93,18 @@ fn filter_clause<'a>(filter: &'a EventFilter<'a>) -> (String, Vec<Param<'a>>) {
     (clause, params)
 }
 
+/// 问答的查询与发放许可会推进审计链，但不改变可检索的资料事实。
+pub(super) fn qa_data_revision(view: &Query<'_>) -> Result<u64, SqlError> {
+    let revision = view.query_i64(
+        "SELECT COALESCE(MAX(seq), 0) FROM aud_event
+         WHERE action NOT IN (
+             'qa_conversation_change', 'qa_turn', 'qa_cancel', 'qa_tool', 'qa_send', 'llm_dispatch'
+         ) AND (action <> 'llm_call' OR json_extract(detail, '$.exchange_id') IS NULL)",
+        &[],
+    )?;
+    u64::try_from(revision).map_err(|_| SqlError::row_shape(0))
+}
+
 /// 符合条件的事件数。
 pub(super) fn count_events(view: &Query<'_>, filter: &EventFilter<'_>) -> Result<u64, SqlError> {
     let (clause, params) = filter_clause(filter);

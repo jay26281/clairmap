@@ -529,6 +529,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .sample(sample_doc),
         CommandSpec::engine("doc.locate", "定位原文，并查看与所选位置相关的提及及图谱证据", doc_locate)
             .args(DOC_LOCATE_ARGS)
+            .qa_view(super::qa_tools::DOC_LOCATE)
             .examples(&[
                 Example { note: "按完整提及 ID 定位", command: "clairmap doc locate doc_0123456789abcdef0123456789abcdef --mention men_0123456789abcdef0123456789abcdef" },
                 Example { note: "按有效解析代和原字段的 UTF-8 字节区间定位", command: "clairmap doc locate doc_0123456789abcdef0123456789abcdef --generation 2 --block blk_0123456789abcdef0123456789abcdef --field text --start 5 --end 17" },

@@ -70,6 +70,7 @@ pub(crate) use self::manage::{
 pub(crate) use self::manage::{config_rows_with_tombstones, store_config_row_for_tests};
 pub(crate) use self::manage::{
     maintain_search_index, reserve_search_index, search_current, search_readable,
+    search_readable_in,
 };
 #[allow(unused_imports)]
 pub(crate) use self::names::NORM_VERSION;

@@ -26,6 +26,8 @@ mod password;
 mod project;
 mod prompts;
 mod qa;
+#[allow(dead_code, reason = "问答下一步接入工具调用循环")]
+pub(crate) mod qa_tools;
 mod relation;
 mod rule;
 mod search;
@@ -348,6 +350,7 @@ pub struct EngineFn {
     local_only: bool,
     stream_output: Option<&'static str>,
     cli_schema: Option<fn(&mut Value)>,
+    qa_view: Option<qa_tools::ReadView>,
 }
 
 /// 一条命令的完整定义。
@@ -492,6 +495,7 @@ impl CommandSpec {
                 local_only: false,
                 stream_output: None,
                 cli_schema: None,
+                qa_view: None,
             }),
         )
     }
@@ -605,6 +609,38 @@ impl CommandSpec {
         self
     }
 
+    fn local_only(mut self) -> Self {
+        if let Handler::Engine(handler) = &mut self.handler {
+            handler.local_only = true;
+        }
+        self
+    }
+
+    fn qa_view(mut self, view: qa_tools::ReadView) -> Self {
+        if let Handler::Engine(handler) = &mut self.handler {
+            handler.qa_view = Some(view);
+        }
+        self
+    }
+
+    fn qa_read_view(&self) -> Option<qa_tools::ReadView> {
+        if !self.is_available()
+            || !self.allows_via(Via::Gui)
+            || self.scope != Scope::Project
+            || self.effect != Effect::ReadOnly
+            || !self.conditional_audit().is_empty()
+            || self.confirm.is_some()
+            || self.human_confirm.is_some()
+            || self.password_input
+        {
+            return None;
+        }
+        match &self.handler {
+            Handler::Engine(handler) => handler.qa_view,
+            Handler::Adapter => None,
+        }
+    }
+
     /// 是否已开放。未开放的定义仍可按规范名查找和校验。
     pub fn is_available(&self) -> bool {
         match &self.handler {
@@ -698,10 +734,12 @@ impl CommandSpec {
 
     /// MCP 工具名：仅对已开放且允许 MCP 的命令派生。
     pub fn mcp_tool(&self) -> Option<String> {
-        (self.is_available() && self.allows_via(Via::Mcp)).then(|| {
-            self.mcp_name
-                .map_or_else(|| self.name.replace('.', "_"), ToString::to_string)
-        })
+        (self.is_available() && self.allows_via(Via::Mcp)).then(|| self.derived_mcp_name())
+    }
+
+    fn derived_mcp_name(&self) -> String {
+        self.mcp_name
+            .map_or_else(|| self.name.replace('.', "_"), ToString::to_string)
     }
 
     /// 本地 API 路径：仅对已开放且允许本地 API 的命令派生。
@@ -1267,6 +1305,7 @@ pub fn validate(specs: &[CommandSpec], groups: &[Group]) -> Vec<String> {
         check_scope_and_effect(spec, &mut problems);
     }
     check_conflicts(specs, groups, &mut problems);
+    qa_tools::validate_registry(specs, &mut problems);
     problems
 }
 

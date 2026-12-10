@@ -152,7 +152,7 @@ pub(crate) fn run_with_io(args: &[String], console: &dyn Console, io: &dyn Io) -
         Err(error) => {
             let mut hint = help::explain_error(&root, args, &error);
             let path = help::command_path(&root, args);
-            if path == ["search", "text"] {
+            if path == ["search", "text"] || path == ["search", "project-text"] {
                 hint.message =
                     "检索参数无效（已省略输入）；用法示例：clairmap search text 密码。".into();
             } else if path == ["search", "filter"]

@@ -499,18 +499,22 @@ pub(crate) fn locate(
             else {
                 return Ok((None, None));
             };
+            if view.is_bounded() && !current {
+                return Ok((None, None));
+            }
             out.location = Some(scope.note(id, version, None));
             if stale_epoch {
                 missing(&mut out, true);
             } else {
                 let input = ingest::parse_input(view, scope.document)?
                     .ok_or_else(|| SqlError::row_shape(0))?;
-                match Vault::read_existing(
-                    target.dir,
-                    target.keys,
-                    &input.object_id,
-                    note::NOTE_MAX_BYTES,
-                ) {
+                view.charge_object(input.plain_len)?;
+                let max_len = if view.is_bounded() {
+                    usize::try_from(input.plain_len).map_err(|_| ReadError::Budget)?
+                } else {
+                    note::NOTE_MAX_BYTES
+                };
+                match Vault::read_existing(target.dir, target.keys, &input.object_id, max_len) {
                     Ok(bytes) => {
                         let actual: [u8; 32] = Sha256::digest(&*bytes).into();
                         if bytes.len() as u64 != input.plain_len || actual != input.sha256 {

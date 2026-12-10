@@ -551,7 +551,15 @@ pub(crate) fn test(
         total: if params.quick { 3 } else { 5 },
         emit,
     };
-    match test_probes(&mut prober, params, &mut progress) {
+    let dispatch = super::dispatch::Dispatch::new(global, &row.config_id, row.concurrency, via)?;
+    let measurement = dispatch.acquire(super::dispatch::Lane::Probe, None, &|| {
+        interrupt.is_some_and(|flag| flag.load(Ordering::Relaxed))
+    })?;
+    let result = match measurement {
+        Some(_permit) => test_probes(&mut prober, params, &mut progress),
+        None => Err(ProbeError::Interrupted),
+    };
+    match result {
         Ok(failure) => Ok((progress.report, failure)),
         Err(ProbeError::Failed(error)) => Err(error),
         Err(ProbeError::Interrupted) => {

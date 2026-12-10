@@ -996,6 +996,7 @@ fn arc_007_new_commands_are_registered_with_groups_scope_audit_and_integer_optio
         "doc.show",
         "doc.provenance",
         "doc.locate",
+        "search.project-text",
         "search.query",
         "search.filter",
         "note.add",
@@ -1091,6 +1092,7 @@ fn arc_007_new_commands_are_registered_with_groups_scope_audit_and_integer_optio
             "relation.show.limit",
             "search.filter.limit",
             "search.index-run.budget_secs",
+            "search.project-text.limit",
             "search.query.limit",
             "search.text.limit",
         ]

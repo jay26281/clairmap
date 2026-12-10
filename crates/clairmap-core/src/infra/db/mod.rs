@@ -75,7 +75,7 @@ pub(crate) use ops::{IndexReservation, LiveTargets, OpHandle, project_has_live_o
 #[allow(unused_imports)]
 pub(crate) use registry::{META_COLUMNS, TableClass, TableSpec, lint_schema};
 #[allow(unused_imports)]
-pub(crate) use sql::{Param, Query, Row};
+pub(crate) use sql::{Param, Query, ReadBudget, Row};
 #[allow(unused_imports)]
 pub(crate) use time::{now_unix_ms, rfc3339_utc_ms};
 #[allow(unused_imports)]

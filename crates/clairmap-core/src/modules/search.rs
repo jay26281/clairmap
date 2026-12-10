@@ -75,6 +75,7 @@ mod all;
 mod build;
 pub(crate) mod filter;
 pub(crate) mod location;
+pub(crate) mod project_text;
 mod query;
 mod source;
 pub(crate) mod structured;
