@@ -44,6 +44,7 @@ type PublishedGeneration<'a> = dyn Fn(&str, Option<u32>) -> Result<Option<u32>, 
 pub(crate) struct Snapshot<'a, 'db> {
     pub(in crate::modules) view: &'a Query<'db>,
     pub(crate) generation: u64,
+    pub(in crate::modules) ruleset_fingerprint: Option<&'a str>,
     projection: ProjectionStatus,
     document_generation: &'a PublishedGeneration<'a>,
     location_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
@@ -65,6 +66,7 @@ impl<'a, 'db> Snapshot<'a, 'db> {
     pub(in crate::modules) fn new(
         view: &'a Query<'db>,
         generation: u64,
+        ruleset_fingerprint: Option<&'a str>,
         projection: ProjectionStatus,
         document_generation: &'a PublishedGeneration<'a>,
         location_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
@@ -73,6 +75,7 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         Self {
             view,
             generation,
+            ruleset_fingerprint,
             projection,
             document_generation,
             location_generation,
@@ -91,8 +94,12 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         if self.docs.borrow().len() >= 4096 {
             return Err(ReadError::Budget);
         }
-        let exists = ingest::search_document(self.view, id)?;
-        let result = if exists {
+        let visibility = ingest::document_visibility(self.view, id)?;
+        let exists = matches!(
+            visibility,
+            Some(ingest::DocumentVisibility::Current | ingest::DocumentVisibility::History)
+        );
+        let result = if visibility == Some(ingest::DocumentVisibility::Current) {
             let located = (self.location_generation)(id)?;
             DocumentCheck {
                 exists,

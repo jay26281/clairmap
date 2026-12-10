@@ -88,3 +88,22 @@ pub(crate) fn write_tx<R, E: OpError + std::fmt::Debug>(
         .write(OpSpec::new(AuditAction::Import, Via::Cli), body)
         .expect("写事务")
 }
+
+/// 只为合成的 IR 或提及登记资料身份。此夹具不提供可读取的对象。
+pub(crate) fn seed_document(
+    tx: &mut Tx<'_>,
+    document: &str,
+) -> Result<(), crate::infra::db::SqlError> {
+    use sha2::{Digest, Sha256};
+    let digest = crate::infra::db::hex_lower(&Sha256::digest(document.as_bytes()));
+    super::super::store::insert_document(
+        tx,
+        &super::super::store::NewDocument {
+            document_id: document,
+            object_id: &digest,
+            sha256: &digest,
+            size: 4096,
+        },
+    )?;
+    Ok(())
+}

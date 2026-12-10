@@ -126,6 +126,8 @@ pub(crate) enum TaskState {
     /// `parse.on_long_tree = hold` 时，这棵树还排着的任务进 `held`；消费时跳过（[`claim_next`] 只取 `queued`），
     /// [`resume_held`] 放回 `queued`，代次与尝试次数不变。
     Held,
+    /// 资料退出后撤销，不能重试。
+    Retired,
 }
 
 impl TaskState {
@@ -139,6 +141,7 @@ impl TaskState {
             Self::Unsupported => "unsupported",
             Self::Blocked => "blocked",
             Self::Held => "held",
+            Self::Retired => "retired",
         }
     }
 
@@ -152,6 +155,7 @@ impl TaskState {
             Self::Unsupported,
             Self::Blocked,
             Self::Held,
+            Self::Retired,
         ]
         .into_iter()
         .find(|state| state.as_str() == text)
@@ -1703,6 +1707,40 @@ pub(crate) fn running_count_of(view: &Query<'_>, op_id: &str) -> Result<u64, Sql
         &[Param::from(op_id)],
     )
     .map(from_sql_int)
+}
+
+/// 撤销全部解析及抽取、分类代次的任务和未结束尝试，防止旧任务再次发布或被批量重试。
+pub(crate) fn retire_document(tx: &mut Tx<'_>, document: &str) -> Result<(), SqlError> {
+    let hlc = tx.hlc_packed();
+    let params = [document.into(), hlc.into()];
+    tx.execute(
+        "UPDATE job_attempt SET ended_hlc=?2,result='interrupted',reason='interrupted' \
+         WHERE ended_hlc IS NULL AND task_id IN (SELECT task_id FROM job_task \
+         WHERE subject_id=?1 AND kind IN ('parse','extract','classify'))",
+        &params,
+    )?;
+    tx.execute(
+        "UPDATE job_task SET state='retired',op_id=NULL,error_class='stale_document',updated_hlc=?2 \
+         WHERE subject_id=?1 AND kind IN ('parse','extract','classify') AND state<>'retired'", &params,
+    )?;
+    Ok(())
+}
+
+/// 缓存结果允许随最近一次有效尝试迟到，已被取代或撤销的尝试不能补写。
+pub(crate) fn accepts_ocr_cache(
+    view: &Query<'_>,
+    document: &str,
+    attempt: &str,
+) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM job_attempt a JOIN job_task t ON t.task_id=a.task_id \
+         WHERE a.attempt_id=?2 AND t.subject_id=?1 AND t.kind='parse' \
+         AND t.state IN ('running','done','blocked','failed') \
+         AND (a.result IS NULL OR a.result IN ('done','blocked','failed')) \
+         AND NOT EXISTS(SELECT 1 FROM job_task n WHERE n.kind=t.kind AND n.subject_id=t.subject_id AND n.generation>t.generation) \
+         AND NOT EXISTS(SELECT 1 FROM job_attempt n WHERE n.task_id=t.task_id AND n.ordinal>a.ordinal))",
+        &[document.into(), attempt.into()],
+    )? == 1)
 }
 
 /// 重新入队（规范第 12.8 节）：为 `(subject_id, generation)` 入队一个 `queued` 的任务（[`enqueue_once`]，已有则什么也不做）。

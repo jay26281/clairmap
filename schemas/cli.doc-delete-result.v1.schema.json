@@ -1,0 +1,59 @@
+{
+  "$id": "urn:clairmap:schema:cli.doc-delete-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "已提交的资料删除统计。",
+  "properties": {
+    "deleted": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "document_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "gc_pending": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "note_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "provenances": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "retained": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "retained_for_note": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "versions": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "versions",
+    "provenances",
+    "deleted",
+    "retained",
+    "retained_for_note",
+    "gc_pending"
+  ],
+  "title": "DeleteResult",
+  "type": "object"
+}

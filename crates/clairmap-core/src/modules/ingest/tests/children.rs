@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use super::support::{TestProject, ids_of, vault_of, write_tx};
 use crate::infra::db::SqlError;
 use crate::infra::ids::HmacIds;
-use crate::infra::jobs::{self, Claimed, JobKind};
+use crate::infra::jobs::{self, Claimed, JobKind, TaskState};
 use crate::infra::vault::{Expect, StagedObject, Vault};
 use crate::modules::ingest::store;
 use crate::modules::ingest::{
@@ -832,4 +832,48 @@ fn ing_009_doc_list_parent_and_doc_show_location_go_through_the_read_queries() {
     assert_eq!(entry.file_name.as_deref(), Some("a.txt"));
     assert!(!entry.path_lossy);
     assert!(entry.path_raw_b64.is_none());
+}
+
+#[test]
+fn ing_009_log_003_doc_delete_preserves_shared_children_and_suppresses_explicit_members() {
+    let project = TestProject::new();
+    let session = &project.session;
+    let engine = project.env.engine();
+    let outer = import_file(session, "容器.zip", b"synthetic container");
+    let parent = claim(session, &outer.document_id);
+    let members = [
+        Member::new("保留.txt", b"independent document"),
+        Member::new("撤下.txt", b"explicitly removed member"),
+        Member::new("随容器退出.txt", b"dependent document"),
+    ];
+    let (recorded, _) = record(session, &parent, &members);
+    let shared = &recorded[0].document_id;
+    let removed = &recorded[1].document_id;
+    let dependent = &recorded[2].document_id;
+    let independent = import_file(session, "另一个文件.txt", &members[0].content);
+    assert_eq!(independent.document_id, *shared);
+    let delete = |doc: &str| {
+        engine
+            .run_command("doc.delete", serde_json::json!({"document":doc,"yes":true}))
+            .unwrap()
+            .data
+    };
+    assert_eq!(delete(removed)["deleted"], 1);
+    let (expanded, _) = record(session, &parent, &members);
+    assert!(!expanded.iter().any(|record| record.document_id == *removed));
+    assert_eq!(delete(&outer.document_id)["deleted"], 2);
+    session
+        .db
+        .read(|view| {
+            assert!(super::super::search_document(view, shared)?);
+            assert!(!super::super::search_document(view, removed)?);
+            assert!(!super::super::search_document(view, dependent)?);
+            assert!(!jobs::owns_attempt(view, &parent)?);
+            assert_eq!(
+                jobs::latest_task(view, dependent)?.unwrap().state,
+                TaskState::Retired
+            );
+            Ok(())
+        })
+        .unwrap();
 }

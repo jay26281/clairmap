@@ -321,6 +321,27 @@ pub(crate) fn revoke_model_column(
     Ok(changed)
 }
 
+/// 文件和笔记身份切换时撤下旧分区。新分区可以接管同 ID 的墓碑。
+pub(crate) fn retire_previous_model_source(
+    tx: &mut Tx<'_>,
+    document: &str,
+    is_note: bool,
+) -> Result<bool, SqlError> {
+    let old = if is_note {
+        FactProducer::ModelText
+    } else {
+        FactProducer::ModelNote
+    };
+    let (extractor, partition) = old.owner();
+    let mut revisions = commit::revisions(&tx.query_view(), document)?;
+    let changed = store::retire_mentions(tx, document, Some(extractor), partition)? != 0;
+    let had_proof = revisions.remove(&old).is_some();
+    if had_proof {
+        commit::store_revisions(tx, document, &revisions)?;
+    }
+    Ok(changed || had_proof)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -554,7 +554,7 @@ pub(crate) fn locate(
                     match_window(&mut out, location, text, req.range)?;
                     if *field == LocationField::Text {
                         let rule_current =
-                            rule_input_current(view, target.global, scope.document, *generation)?;
+                            rule_input_current(snap, target.global, scope.document, *generation)?;
                         if !rule_current {
                             mark_pending(&mut out);
                         }
@@ -604,7 +604,7 @@ pub(crate) fn locate(
                 });
             } else if let Some(generation) = current {
                 let rule_current =
-                    rule_input_current(view, target.global, scope.document, generation)?;
+                    rule_input_current(snap, target.global, scope.document, generation)?;
                 if let Some(mut evidence) = checked_mention(
                     snap,
                     &scope,
@@ -641,20 +641,17 @@ pub(crate) fn locate(
 }
 
 fn rule_input_current(
-    view: &Query<'_>,
+    snap: &Snapshot<'_, '_>,
     global: &Query<'_>,
     document: &str,
     generation: u32,
 ) -> Result<bool, SqlError> {
-    let Some((_, fp)) = extract::complete_graph_input(view, document, generation)? else {
+    let Some((_, fp)) = extract::complete_graph_input(snap.view, document, generation)? else {
         return Ok(false);
     };
-    Ok(fp
-        == crate::infra::db::hex_lower(
-            &extract::active_ruleset(global, Some(view))?
-                .ruleset
-                .fingerprint(),
-        ))
+    // 兼容原先只有图谱证明的库。新抽取还能独立核对实际装配指纹，不受图谱是否已发布影响。
+    Ok(snap.ruleset_fingerprint == Some(fp.as_str())
+        || extract::verified_extraction(global, snap.view, &fp)?)
 }
 
 fn mark_pending(out: &mut DocLocate) {
@@ -945,10 +942,12 @@ mod tests {
 
     #[test]
     fn prv_003_verified_graph_evidence_round_trips_to_original_bytes_and_exact_entity() {
+        use clairmap_contracts::extract_cmd::ExtractTrigger;
         use clairmap_contracts::ir::{
             BBox, BBoxUnit, Locator, ParserInfo, TextEncoding, TextOrigin,
         };
         use clairmap_contracts::ontology::EntityType;
+        use clairmap_contracts::rulepack::RelaxLevel;
         use clairmap_contracts::worker::{AttemptResult, DoneStats};
         use serde_json::json;
 
@@ -1020,8 +1019,30 @@ mod tests {
             jobs::finish(tx, &claim, &outcome)?;
             parse::commit_staged(tx, &claim, &outcome, &mut ir)
         });
-        let extraction = engine.run_command("extract.run", json!({})).unwrap();
-        assert_eq!(extraction.data["done"], 1);
+        // 手工放宽所得的指纹包含 L1，与自动 L0 的不同。抽取完成即可核对原文，
+        // 即使图谱发布还未开始，也不用读取时按默认选项装配。
+        let extraction = extract::run_extract_configured(
+            &p.session,
+            &p.runtime.global,
+            &extract::ExtractRequest {
+                trigger: ExtractTrigger::Manual,
+                scope: extract::ExtractScope::Queued,
+                threads: 1,
+                doc_timeout: std::time::Duration::from_secs(60),
+                max_mentions: 200_000,
+                interrupt: None,
+                yara_max_mb: 16,
+                sandbox: None,
+            },
+            None,
+            None,
+            extract::RulesetOptions {
+                relax_level: RelaxLevel::L1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(extraction.done, 1);
         let ids = ids_of(&p.session);
         let ip_id = ids.entity_id(EntityType::Ip, 1, IP).unwrap();
         let service_id = ids
@@ -1045,6 +1066,7 @@ mod tests {
             // 只有图发布覆盖和规范实体使用测试种子；IR 发布与规则提及是真路径。
             resolve::seed_read_fixture(tx, doc, &ip_id, &service_id, &ip, &service)
         });
+        let assemblies = extract::assembly_count();
         p.runtime
             .global
             .read(|global| {
@@ -1054,6 +1076,7 @@ mod tests {
                     let snap = Snapshot::new(
                         view,
                         1,
+                        None,
                         ProjectionStatus {
                             state: ProjectionState::Current,
                             reason: None,
@@ -1125,5 +1148,30 @@ mod tests {
             })
             .unwrap()
             .unwrap();
+        assert_eq!(
+            extract::assembly_count(),
+            assemblies,
+            "按提及与按块定位均不装配规则集"
+        );
+
+        let changed = engine
+            .run_command("rule.disable", json!({"target":"clairmap.identity"}))
+            .unwrap();
+        assert!(changed.error.is_none());
+        p.runtime
+            .global
+            .read(|global| {
+                Ok(p.session.db.read(|view| {
+                    assert!(!extract::verified_extraction(
+                        global,
+                        view,
+                        &extraction.ruleset
+                    )?);
+                    Ok(())
+                }))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(extract::assembly_count(), assemblies);
     }
 }

@@ -135,20 +135,30 @@ fn roots_of(request: Option<&str>) -> Vec<String> {
 }
 
 /// 批次信息。`roots` 缺省取请求里记的导入根（`import` 的结果传入给定根的展示文本）。
-fn batch_info(row: &BatchRow, state: String, roots: Option<Vec<String>>) -> BatchInfo {
+fn batch_info(
+    view: &Query<'_>,
+    row: &BatchRow,
+    state: String,
+    roots: Option<Vec<String>>,
+) -> Result<BatchInfo, SqlError> {
+    let retired = store::lifecycle::batch_has_retired_origin(view, &row.batch_id)?;
     let run = row.run.as_ref();
-    BatchInfo {
+    Ok(BatchInfo {
         batch_id: row.batch_id.clone(),
         kind: row.kind.clone(),
         state,
-        source: row.source.clone(),
+        source: (!retired).then(|| row.source.clone()).flatten(),
         on_duplicate: row.on_duplicate.clone(),
         created_at: rfc3339_hlc(row.created_hlc),
         finished_at: run.and_then(|run| run.finished_ms).and_then(rfc3339_ms),
         runs: run.map_or(0, |run| run.runs),
         client_id: row.created_by.clone(),
-        roots: roots.unwrap_or_else(|| roots_of(run.and_then(|run| run.request.as_deref()))),
-    }
+        roots: if retired {
+            Vec::new()
+        } else {
+            roots.unwrap_or_else(|| roots_of(run.and_then(|run| run.request.as_deref())))
+        },
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -229,8 +239,17 @@ fn resolve_document(view: &Query<'_>, text: &str) -> Result<DocumentRow, IngestE
 
 /// 一个条目转成契约类型；重复项补上“与谁重复”。
 fn import_item(view: &Query<'_>, row: &ItemRow) -> Result<ImportItem, IngestError> {
+    let retired = if let Some(doc) = row.document_id.as_deref() {
+        !super::search_document(view, doc)?
+            || match row.provenance_id.as_deref() {
+                Some(origin) => super::search_provenance(view, doc, origin)?.is_none(),
+                None => store::lifecycle::document_has_retired_origin(view, doc)?,
+            }
+    } else {
+        false
+    };
     let duplicate_of = match (row.status.as_str(), row.document_id.as_deref()) {
-        (status::DUPLICATE, Some(document_id)) => {
+        (status::DUPLICATE, Some(document_id)) if !retired => {
             store::first_provenance(view, document_id, row.provenance_id.as_deref())?
                 .map(|first| duplicate_of_row(document_id, &first))
         }
@@ -240,9 +259,17 @@ fn import_item(view: &Query<'_>, row: &ItemRow) -> Result<ImportItem, IngestErro
         status: row.status.clone(),
         entry: row.entry.clone(),
         reason: row.reason.clone(),
-        path: row.path.clone(),
-        path_lossy: row.path_raw.is_some(),
-        path_raw_b64: row.path_raw.as_deref().map(base64_of),
+        path: if retired {
+            String::new()
+        } else {
+            row.path.clone()
+        },
+        path_lossy: !retired && row.path_raw.is_some(),
+        path_raw_b64: if retired {
+            None
+        } else {
+            row.path_raw.as_deref().map(base64_of)
+        },
         size: row.size,
         document_id: row.document_id.clone(),
         provenance_id: row.provenance_id.clone(),
@@ -353,7 +380,7 @@ pub(super) fn import_report(
         let total = store::count_items(view, batch_id, None)?;
         let counts = row.run.as_ref().map(|run| counts_of(&run.counts));
         Ok(Ok(ImportReport {
-            batch: batch_info(&row, state_of(&row, &live), Some(extras.roots)),
+            batch: batch_info(view, &row, state_of(&row, &live), Some(extras.roots))?,
             counts: counts.unwrap_or_default(),
             omitted: total.saturating_sub(items.len() as u64),
             page: PageInfo {
@@ -397,7 +424,7 @@ pub(super) fn batch_report(
         }
         let total = store::count_items(view, &batch_id, filter)?;
         Ok(Ok(ImportReport {
-            batch: batch_info(&row, state_of(&row, &live), None),
+            batch: batch_info(view, &row, state_of(&row, &live), None)?,
             counts: row
                 .run
                 .as_ref()
@@ -431,23 +458,24 @@ pub(super) fn batch_list(
         BatchKindFilter::All => None,
     };
     let live = session.db.live_op_targets_lenient(AuditAction::Import)?;
-    let (rows, total) = session.db.read(|view| {
-        Ok((
-            store::list_batches(view, kind, limit, 0)?,
-            store::count_batches(view, kind)?,
-        ))
+    let (batches, total) = session.db.read(|view| {
+        let rows = store::list_batches(view, kind, limit, 0)?;
+        let batches = rows
+            .iter()
+            .map(|row| {
+                Ok(BatchSummary {
+                    batch: batch_info(view, row, state_of(row, &live), None)?,
+                    counts: row
+                        .run
+                        .as_ref()
+                        .map(|run| counts_of(&run.counts))
+                        .unwrap_or_default(),
+                })
+            })
+            .collect::<Result<Vec<_>, SqlError>>()?;
+        Ok((batches, store::count_batches(view, kind)?))
     })?;
-    let batches = rows
-        .iter()
-        .map(|row| BatchSummary {
-            batch: batch_info(row, state_of(row, &live), None),
-            counts: row
-                .run
-                .as_ref()
-                .map(|run| counts_of(&run.counts))
-                .unwrap_or_default(),
-        })
-        .collect();
+
     Ok(BatchList { batches, total })
 }
 
