@@ -1,0 +1,30 @@
+{
+  "$id": "urn:clairmap:schema:cli.llm-config-remove-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`llm config-remove` 的参数。",
+  "properties": {
+    "if_config_id": {
+      "default": null,
+      "description": "核心在交互确认时固定的配置 ID。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "name": {
+      "description": "配置名（不区分大小写）。",
+      "type": "string"
+    },
+    "yes": {
+      "default": false,
+      "description": "确认彻底删除。",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "title": "LlmConfigRemoveParams",
+  "type": "object"
+}

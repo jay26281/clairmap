@@ -63,14 +63,17 @@ impl GateError {
     pub(crate) fn message(self) -> String {
         match self {
             Self::OnlineNeedsPseudonymization => {
-                "在线服务在假名化（LLM-011，M4）可用之前不能处理项目数据，只能做连通测试（llm test）".to_string()
+                "在线服务在假名化（LLM-011，M4）可用之前不能处理项目数据，只能做连通测试"
+                    .to_string()
             }
             Self::Resolve => "解析不了 Base URL 的主机".to_string(),
             Self::Mismatch(class) => format!(
                 "Base URL 的主机现在解析到{}，与配置的去向不符（本机配置只能连回环地址；没有声明去向的配置不能连公网地址）",
                 class_text(class)
             ),
-            Self::Unusable => "Base URL 的主机只解析到不可连接的地址（未指定、组播或广播）".to_string(),
+            Self::Unusable => {
+                "Base URL 的主机只解析到不可连接的地址（未指定、组播或广播）".to_string()
+            }
         }
     }
 
@@ -189,6 +192,7 @@ pub(crate) fn warnings(
     let mut out = Vec::new();
     if kind == LlmKind::SelfHosted && class == Some(AddressClass::Public) {
         out.push(LlmWarning {
+            advice: None,
             code: "public_address".into(),
             message: "这套自托管配置解析到公网地址：内容会以明文离开本机网络到达该服务器。请确认服务器是你自己的，并建议使用 HTTPS".into(),
         });
@@ -196,6 +200,7 @@ pub(crate) fn warnings(
     // 公网地址上的 http://（自托管与在线服务都算）：内容与 API Key 都不加密地经过公网。
     if class == Some(AddressClass::Public) && !secure {
         out.push(LlmWarning {
+            advice: None,
             code: "plain_http_public".into(),
             message: "公网地址上用的是 http://，传输不加密（API Key 也是明文）：建议改用 https://"
                 .into(),
@@ -203,6 +208,7 @@ pub(crate) fn warnings(
     }
     if kind == LlmKind::Online {
         out.push(LlmWarning {
+            advice: None,
             code: "online_gated".into(),
             message: "在线服务在假名化（LLM-011，M4）可用之前不能处理项目数据，只能做连通测试"
                 .into(),

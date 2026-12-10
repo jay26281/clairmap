@@ -84,7 +84,7 @@ pub(crate) fn assess(hardware: &clairmap_platform::hw::Hardware, isa: Vec<String
             model_class: "3B–9B 稠密模型（如 4B 级）".into(),
             quantization: "Q4_K_M".into(),
             memory_mb: 6 * 1024,
-            note: "纯 CPU 可用：单并发、关闭思考；先跑 clairmap llm test 写入档位".into(),
+            note: "纯 CPU 可用。使用单并发并关闭思考后，可测试模型以确定档位。".into(),
         });
     }
     let big_memory = memory.max(gpu_memory);
@@ -115,7 +115,7 @@ pub(crate) fn assess(hardware: &clairmap_platform::hw::Hardware, isa: Vec<String
     if suggested_tier == 0 {
         notes.push("这台机器跑本地模型会很慢：建议不配置模型（不影响其他功能），或接入局域网里的自托管服务".into());
     }
-    notes.push("3 档（企业私有部署的大模型）不建议在终端上跑：接入自托管服务即可（llm config-add --kind self-hosted）".into());
+    notes.push("3 档（企业私有部署的大模型）不建议在终端上跑：可接入自托管服务".into());
     #[cfg(target_arch = "x86_64")]
     if !isa.iter().any(|name| name == "avx2") {
         notes.push("这颗 CPU 没有 AVX2：本地推理会明显变慢".into());

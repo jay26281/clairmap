@@ -110,6 +110,15 @@
 - 秘密值（API Key、文档口令）不接受经命令行参数传入，只能交互输入、从 stdin 读取或指定环境变量名（LLM-001）。笔记正文不属于“秘密值”，所以 `note add --text <正文>` 仍可用，但它会进 shell 历史与进程列表：帮助文字写明，示例一律用 stdin 或剪贴板（第 12.4 节）。
 - `--help` 包含示例；所有命令支持 `--json`。
 
+已迁移的提示使用 `cli.command-advice`，包含 `code`、中文回退 `message` 和可选的 `params`。CLI 文本按代码呈现相应命令。CLI JSON 信封可在 `advice` 携带图谱提示和下一步建议，在 `error.advice` 携带修复建议。模型的 `warnings[]`、`skipped[]` 和队列结果 `results[]` 可各自带 `advice`。GUI 可经 `Engine::take_advice()` 取得图谱提示，再取普通通知，经 `CommandSpec::suggestion_advice` 取得下一步建议。未识别的代码可以显示 `message`。
+
+| 来源 | 代码与参数 |
+|---|---|
+| 模型配置与测试 | `llm.test_needed`、`llm.test_quick`、`llm.set_tier` 可带配置名 `params.config`。`llm.list_configs`、`llm.provide_key`、`llm.configure_self_hosted` 对应配置清单、安全输入、自托管设置。 |
+| 模型队列 | `llm.select_document` 建议单独选文档，`llm.rerun_task` 建议单独重跑任务。跳过解释有 `llm.block_configuration`、`llm.block_log`、`llm.block_structured_only`、`llm.block_rules_covered`、`llm.no_text`、`llm.block_limit`、`llm.no_rule_hits`、`llm.no_table_headers`。文档 ID 和任务仍从该任务结果取。 |
+| 图谱投影 | `graph.backfill` 首次回填，`graph.republish_stale` 继续发布或重抽过期资料，`graph.retry_projection` 重试，`graph.projection_updated` 发布结果。带 `params.project`（项目 ID），有发布结果时另带 `published`、`failed` 和可选 `pending`。 |
+| 抽取 | `extract.view_mentions`、`extract.view_status`、`extract.retry_failed`、`extract.continue`、`extract.retry_later`、`extract.diagnose`、`extract.upgrade`。 |
+
 ## 5. 长任务（MCP-007）
 
 导入、重解析、模型任务等长任务立即返回任务 ID；`job status <任务 ID>` 查询进度。CLI 默认等待完成并在 stderr 显示进度，`--detach` 时只返回任务 ID。
@@ -747,7 +756,7 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 
 - **`llm config-add <名称> --protocol openai|anthropic --base-url <URL> --model <模型> [--kind local|self-hosted|online] [--api-key-stdin | --api-key-env <变量名>] [--tier 2B] [--default] [--replace]`**：加入一套配置（全局库，本机、跨项目）。**没有接收 API Key 的参数**（红线 8、LLM-001）：`--api-key-stdin` 从标准输入读一行，`--api-key-env` 读该环境变量；两个都给是 `USAGE`。不加 `--kind` 时按 Base URL 现在解析到的地址推断（llm.md 第 2 节），解析到公网地址或解析不了时 `USAGE` 并提示用 `--kind` 声明；声明 `local` 却解析到非回环地址也是 `USAGE`。同名配置已存在时 `CONFLICT`，`--replace` 覆盖（不给 Key 就沿用原来的）。本机第一套配置自动成为缺省。`--tier` 接受 `2B` 这样的能力档与资源级，也兼容整数；可成对给 `--relation-precision-main` 与 `--relation-precision-holdout`（整数基点），记录本配置的关系准入结论。不连接服务。输出 `cli.llm-config-add-result`：配置（没有 Key，只有 `has_api_key`）与提醒（`warnings`：`public_address`、`plain_http_public`、`online_gated`）。
   - GUI 按 D136 从口令通道提交 Key（第 12.8 节）。调用 `run_command_with_password`，规范名为 `llm.config-add`，参数 JSON 里用 `api_key_stdin: true` 声明这次提供 Key，值单独放在 `password` 中。核心从一次性输入取值并加密写入全局库。GUI 不填 `api_key_env`。
-- **`llm config-list`**、**`llm config-show <名称>`**（另有现在解析到的地址类别与提醒）、**`llm config-default <名称>`**、**`llm config-remove <名称>`**：找不到 `NOT_FOUND`；配置名不分大小写。
+- **`llm config-list`**、**`llm config-show <名称>`**（另有现在解析到的地址类别与提醒）、**`llm config-default <名称>`**、**`llm config-remove <名称> [--yes]`**：找不到 `NOT_FOUND`，配置名不分大小写。删除走第 4 节的破坏性确认。核心说明配置名称、加密保存的 Key 是否一同删除及操作不可恢复，确认参数固定到当时的配置 ID。出现同名替换须重新确认。
 - **`llm test [名称] [--tier 2B] [--quick]`**：对一套配置（缺省是缺省配置）跑探针（llm.md 第 5 节），只发内置的虚构文本，所以在线服务也可以测；写回结构化方式、关思考参数、速度、上下文、并发和前缀缓存，以及探针建议的档位（`--tier` 给了用手动档位，`--quick` 只做连通、结构化与速度，不自动改档位）。连不上或服务出错时 `CHECK_FAILED`（提示确认服务已启动后再 `llm test --quick`）；每次调用都记 `llm_call`（全局链）。连接与结构化校验通过后，可成对提供主集、留出集关系精确率（`--relation-precision-main`、`--relation-precision-holdout`，整数基点），写入原配置，不替换 Key。输出 `cli.llm-test-report`：各探针的通过与数值、建议与写回的档位、提醒。
   - 核心在每项探针开始前和完成后经 `Engine::with_progress` 发 `ProgressPhase::Analyzing { total, remaining_secs: 0 }`。`completed` 是已完成的探针数（含完成但未通过的项），`files_seen` 同 `total`，`batch_id` 为空，`bytes_done`、`stalled` 为 0。GUI 用调用的 token 区分 `llm test` 和语义分析队列，在测试的 `analyzing` 事件里按探针解读这些计数。全测顺序是 `connect`、`structured`、`accuracy`、`context`、`speed`，快测是 `connect`、`structured`、`speed`。结构化校验未通过时省略准确率与上下文，`structured` 完成事件起总数为 3。连通失败只完成 `connect`。探针开始时计数保持原值，完成时加一。
   - 适配层用 `Engine::with_interrupt` 提供中断标志，CLI 的 Ctrl-C 走这条路径。核心在探针及其请求之间、等待重试时和写回前检查中断，网络读取也使用同一个标志。中断时 `interrupted: true`，`probes` 只列已完成项，`config` 是测试开始时的配置，`applied_tier` 省略。档位、速度和其他测试结果都不写回，全局审计记 `interrupted`（log-events.md 第 3 节）。CLI 的退出码见第 3 节。
@@ -756,7 +765,7 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 - **`llm queue [--all]`**、**`llm queue-pause`**、**`llm queue-resume`**（恢复并接着消费）、**`llm queue-cancel <任务ID> | --all`**：队列的查看与控制，`cli.llm-queue-report`。缺省只列未结束的任务，`--all` 另列已结束的（`done`、`failed`、`cancelled`，按入队时间从新到旧，至多 50 项）。暂停在块与块之间生效，取消在调用中途也生效。每次变更记 `llm_queue_change`（项目链）。
 - **`llm candidates <文档>`**：只读。`cli.llm-candidate-list`：一个文档在各任务最近一个完成的任务里的候选，含被落地校验拒绝的（`state = rejected` 与 `reason`）；候选有种类、类型、值、块 ID 与偏移、依据句、关系的两端、配置名、模型与模板版本。生产实体任务完整完成时，通过落地校验的软实体另发布为 `clairmap.llm@1` 提及（ADR-0042 D116）；关系、评测与失败结果不发布。
 - **`llm column-revoke <文档> <表头块ID>`**：撤销指定列的模型提及（ID 见 `llm candidates`）；同列规则提及恢复基础置信度但不退役，返回模型提及退役数 `retired`；记项目审计。
-- **`llm dictionary-revoke`、`llm dictionary-resume`**：整层撤销或恢复自动收集项目模型词表，均记 `rule_change`；恢复不复活旧词条。用 `extract run --stale` 重扫并退役旧词表命中。
+- **`llm dictionary-revoke`、`llm dictionary-resume`**：整层撤销或恢复自动收集项目模型词表，均记 `rule_change`；恢复不复活旧词条。撤销按第 4 节确认，非交互 CLI 要带 `--yes`，GUI 经 Rust 确认并使用固定的项目 ID。可重抽过期资料以退役旧词表命中。取消模型队列任务后可重新入队，撤销列后可重新分析，所以这两条直接执行。
 - **不出现在输出里的**：API Key、请求体、响应体；错误说明只有类别与状态码（llm.md 第 4 节）。提示词与模型输出只存在加密的项目库里（`llm_call`）。
 
 ### 12.10 原文定位与双向跳转（PRV-003，ADR-0048 D161）
