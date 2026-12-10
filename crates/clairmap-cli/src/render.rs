@@ -65,6 +65,9 @@ mod extract;
 #[path = "render_llm.rs"]
 mod llm;
 
+#[path = "render_note.rs"]
+mod note;
+
 #[path = "render_project.rs"]
 mod project;
 
@@ -95,6 +98,8 @@ const TABLES: &[&[(&str, Renderer)]] = &[
     extract::RENDERERS,
     // `llm` 组此后新增的命令
     llm::RENDERERS,
+    // 随手记版本读取
+    note::RENDERERS,
     // `project` 组此后新增的命令
     project::RENDERERS,
     // `relation` 组（预留，M1 切片 9）
