@@ -1,0 +1,23 @@
+{
+  "$id": "urn:clairmap:schema:cli.llm-dictionary-revoke-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`llm dictionary-revoke` 的参数。",
+  "properties": {
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "yes": {
+      "default": false,
+      "description": "确认撤销且旧词条不可恢复。",
+      "type": "boolean"
+    }
+  },
+  "title": "LlmDictionaryRevokeParams",
+  "type": "object"
+}

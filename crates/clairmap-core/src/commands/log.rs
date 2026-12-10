@@ -849,6 +849,7 @@ fn verify(engine: &Engine) -> Result<Reply<LogVerifyReport>, CommandError> {
         return Ok(Reply::ok(report));
     }
     let error = ErrorInfo {
+        advice: None,
         code: ErrorCode::Integrity,
         message: format!(
             "审计链校验未通过：{} 条链有断点，{} 条链打不开（共 {} 条）",

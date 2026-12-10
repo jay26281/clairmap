@@ -182,6 +182,7 @@ pub(crate) fn doctor_reply(report: DoctorReport) -> Reply<DoctorReport> {
         return Reply::ok(report);
     }
     let error = ErrorInfo {
+        advice: None,
         code: ErrorCode::CheckFailed,
         message: format!("自检发现 {errors} 个错误级问题"),
         hint: Some("按各项的修复建议处理后重新运行 clairmap doctor".to_string()),

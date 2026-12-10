@@ -231,12 +231,26 @@ pub struct LlmConfigAddParams {
     pub replace: bool,
 }
 
-/// 只指名一套配置的参数（`llm config-show`、`config-default`、`config-remove`）。
+/// 只指名一套配置的参数（`llm config-show`、`config-default`）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LlmConfigTargetParams {
     /// 配置名（不区分大小写）。
     pub name: String,
+}
+
+/// `llm config-remove` 的参数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LlmConfigRemoveParams {
+    /// 配置名（不区分大小写）。
+    pub name: String,
+    /// 确认彻底删除。
+    #[serde(default)]
+    pub yes: bool,
+    /// 核心在交互确认时固定的配置 ID。
+    #[serde(default)]
+    pub if_config_id: Option<String>,
 }
 
 /// `llm config-list` 的参数（没有参数）。
@@ -317,6 +331,9 @@ pub struct LlmWarning {
     pub code: String,
     /// 给人看的说明。
     pub message: String,
+    /// 与入口无关的处理建议。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice: Option<Box<crate::cli::CommandAdvice>>,
 }
 
 /// `llm config-add` 的输出。
@@ -564,6 +581,9 @@ pub struct LlmSkip {
     pub needs_tier: Option<u8>,
     /// 给人看的说明（如“需要 1 档以上的模型”）。
     pub message: String,
+    /// 与入口无关的跳过说明或处理建议。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice: Option<Box<crate::cli::CommandAdvice>>,
 }
 
 /// 队列里的一项任务。
@@ -665,6 +685,9 @@ pub struct LlmRunComparison {
 /// 一项任务处理完的结果。不实现 `Debug`（含候选）。
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LlmJobResult {
+    /// 已入队的任务重新选块后没有适用内容时的说明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice: Option<Box<crate::cli::CommandAdvice>>,
     /// 任务。
     pub job: LlmJobView,
     /// 通过落地校验的候选数。
@@ -729,6 +752,18 @@ pub struct LlmQueueControlParams {
     pub project: Option<String>,
 }
 
+/// `llm dictionary-revoke` 的参数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LlmDictionaryRevokeParams {
+    /// 命令级项目覆盖；缺省为当前项目。
+    #[serde(default)]
+    pub project: Option<String>,
+    /// 确认撤销且旧词条不可恢复。
+    #[serde(default)]
+    pub yes: bool,
+}
+
 /// `llm queue-cancel` 的参数：`job` 与 `all` 恰好给一个。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -766,6 +801,7 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
         contract::<LlmConfigAddParams>("cli.llm-config-add-params", ENVELOPE_VERSION),
         contract::<LlmConfigAddResult>("cli.llm-config-add-result", ENVELOPE_VERSION),
         contract::<LlmConfigTargetParams>("cli.llm-config-target-params", ENVELOPE_VERSION),
+        contract::<LlmConfigRemoveParams>("cli.llm-config-remove-params", ENVELOPE_VERSION),
         contract::<LlmConfigListParams>("cli.llm-config-list-params", ENVELOPE_VERSION),
         contract::<LlmConfigList>("cli.llm-config-list", ENVELOPE_VERSION),
         contract::<LlmConfigDetail>("cli.llm-config-detail", ENVELOPE_VERSION),
@@ -778,6 +814,7 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
         contract::<LlmRunReport>("cli.llm-run-report", ENVELOPE_VERSION),
         contract::<LlmQueueParams>("cli.llm-queue-params", ENVELOPE_VERSION),
         contract::<LlmQueueControlParams>("cli.llm-queue-control-params", ENVELOPE_VERSION),
+        contract::<LlmDictionaryRevokeParams>("cli.llm-dictionary-revoke-params", ENVELOPE_VERSION),
         contract::<LlmQueueCancelParams>("cli.llm-queue-cancel-params", ENVELOPE_VERSION),
         contract::<LlmQueueReport>("cli.llm-queue-report", ENVELOPE_VERSION),
         contract::<LlmCandidatesParams>("cli.llm-candidates-params", ENVELOPE_VERSION),

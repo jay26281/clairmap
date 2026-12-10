@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::cli::CommandAdvice;
 use clairmap_contracts::common::Span;
 use clairmap_contracts::ingest::{DocListParams, DocShowParams};
 use clairmap_contracts::ir::BlockKind;
@@ -114,7 +115,7 @@ pub(crate) fn parse_tasks(text: Option<&str>) -> Result<Option<Vec<LlmTask>>, Ll
         }
     }
     if tasks.is_empty() {
-        return Err(LlmError::Usage("--task 不能为空".into()));
+        return Err(LlmError::Usage("任务类型不能为空".into()));
     }
     Ok(Some(tasks))
 }
@@ -172,19 +173,59 @@ impl Document {
                     .copied()
                     .unwrap_or_default() as usize;
                 let chars = block.text.chars().count();
-                matches!(
-                    block.kind,
-                    BlockKind::Paragraph
-                        | BlockKind::Heading { .. }
-                        | BlockKind::ListItem { .. }
-                        | BlockKind::TextLine
-                        | BlockKind::Comment { .. }
-                ) && !block.text.trim().is_empty()
-                    && !(hits >= 3 && hits * 50 >= chars)
+                natural_text(block) && !(hits >= 3 && hits * 50 >= chars)
             })
             .map(|block| (block.block_id.clone(), block.text.clone()))
             .collect()
     }
+
+    fn empty_block_advice(&self) -> CommandAdvice {
+        if !self.complete {
+            return CommandAdvice::new(
+                "llm.block_limit",
+                "读取解析块达到上限，已读取的部分没有可用于模型抽取的文字。",
+            );
+        }
+        let (code, message) = if !self.blocks.iter().any(|block| {
+            !matches!(block.kind, BlockKind::Table { .. }) && !block.text.trim().is_empty()
+        }) {
+            (
+                "llm.no_text",
+                "解析结果没有非空文字。扫描件可先识别文字再分析。",
+            )
+        } else {
+            match self.category.as_deref() {
+                Some("configuration") => (
+                    "llm.block_configuration",
+                    "这份资料已分类为配置，块抽取留给规则处理。",
+                ),
+                Some("log") => (
+                    "llm.block_log",
+                    "这份资料已分类为日志，块抽取留给规则处理。",
+                ),
+                _ if self.blocks.iter().any(natural_text) => (
+                    "llm.block_rules_covered",
+                    "可用于块抽取的自然语言段落已有密集的规则命中。",
+                ),
+                _ => (
+                    "llm.block_structured_only",
+                    "资料只有键值、表格、代码等结构化块。块抽取留给规则处理，表格也可做表头映射。",
+                ),
+            }
+        };
+        CommandAdvice::new(code, message)
+    }
+}
+
+fn natural_text(block: &TextBlock) -> bool {
+    matches!(
+        block.kind,
+        BlockKind::Paragraph
+            | BlockKind::Heading { .. }
+            | BlockKind::ListItem { .. }
+            | BlockKind::TextLine
+            | BlockKind::Comment { .. }
+    ) && !block.text.trim().is_empty()
 }
 
 fn load_document(view: &Query<'_>, document_id: &str) -> Result<Option<Document>, SqlError> {
@@ -539,7 +580,7 @@ fn budget_duration(text: &str) -> Result<Duration, LlmError> {
     })
     .filter(|seconds| *seconds > 0 && *seconds <= 7 * 24 * 3600);
     seconds.map(Duration::from_secs).ok_or_else(|| {
-        LlmError::Usage("--budget 需要正整数与 s、m 或 h（如 30m，最多 168h）".into())
+        LlmError::Usage("时间预算需为正整数加时间单位 s、m 或 h（如 30m，最多 168h）".into())
     })
 }
 
@@ -630,7 +671,7 @@ fn enqueue(
         .count();
     if selected != 1 {
         return Err(LlmError::Usage(
-            "llm run 要指定处理什么：--document <文档>、--notes 或 --all，三者选一".into(),
+            "请选择处理范围：一份文档、短笔记或本项目全部资料，三者选一".into(),
         ));
     }
     let tasks = parse_tasks(params.task.as_deref())?;
@@ -726,12 +767,12 @@ fn enqueue(
         };
         for task in candidates {
             if task == LlmTask::HeaderMap && !document.has_table() {
-                skipped.push(route::skip(
+                skipped.push(route::skip_with_advice(
                     task,
                     Some(&document.id),
                     "not_applicable",
                     None,
-                    "文档里没有表格".into(),
+                    CommandAdvice::new("llm.no_table_headers", "文档里没有可映射表头的表格。"),
                 ));
                 continue;
             }
@@ -785,13 +826,15 @@ fn enqueue(
                     })
                     .map_err(db_error)?
             {
-                skipped.push(route::skip(
+                skipped.push(route::skip_with_advice(
                     task,
                     Some(&document.id),
                     "already_done",
                     None,
-                    "当前解析代次、模型与模板已经处理过（要重跑请单独用 --task，不带 --budget）"
-                        .into(),
+                    CommandAdvice::new(
+                        "llm.rerun_task",
+                        "当前解析代次、模型与模板已经处理过。如需重跑，可单独选择此任务并取消时间预算。",
+                    ),
                 ));
                 continue;
             }
@@ -814,12 +857,24 @@ fn enqueue(
                 })
                 .map_err(db_error)?;
             if works.is_empty() {
-                skipped.push(route::skip(
+                let advice = match task {
+                    LlmTask::BlockExtract if !(params.relation_eval || params.compact_eval) => {
+                        document.empty_block_advice()
+                    }
+                    LlmTask::HitJudge => {
+                        CommandAdvice::new("llm.no_rule_hits", "没有适合模型判断的规则命中。")
+                    }
+                    LlmTask::HeaderMap => {
+                        CommandAdvice::new("llm.no_table_headers", "没有可映射的单行表头。")
+                    }
+                    _ => CommandAdvice::new("llm.no_text", "解析结果没有非空文字。"),
+                };
+                skipped.push(route::skip_with_advice(
                     task,
                     Some(&document.id),
                     "not_applicable",
                     None,
-                    "文档里没有可处理的文字".into(),
+                    advice,
                 ));
                 continue;
             }
@@ -1231,6 +1286,19 @@ fn process(
             .map_err(db_error)?;
         return fail(reason.unwrap_or("not_parsed"));
     };
+    if works.is_empty()
+        && job.task == LlmTask::BlockExtract
+        && document.complete
+        && !job.relation_eval
+        && !job.compact_eval
+    {
+        // 入队后分类或规则覆盖可能变化。零块的任务没有产出，不能替换以前发布的提及。
+        let mut result = fail("no_eligible_blocks")?;
+        if result.job.error.as_deref() == Some("no_eligible_blocks") {
+            result.advice = Some(Box::new(document.empty_block_advice()));
+        }
+        return Ok(result);
+    }
     let mut profile = route::config_profile(&config);
     profile.relations |= job.relation_eval;
     let template = template::task_template(job.task, &profile, job.compact_eval);
@@ -2381,6 +2449,7 @@ fn job_result(
     });
     let accepted = rows.iter().filter(|row| row.state == "accepted").count();
     Ok(LlmJobResult {
+        advice: None,
         job: job_view(&job, &models.configs),
         accepted: u32::try_from(accepted).unwrap_or(u32::MAX),
         rejected: u32::try_from(rows.len() - accepted).unwrap_or(u32::MAX),
@@ -2405,7 +2474,7 @@ pub(crate) fn run(
     let budget = params.budget.as_deref().map(budget_duration).transpose()?;
     if budget.is_some() && (!params.all || params.enqueue_only) {
         return Err(LlmError::Usage(
-            "--budget 只与 --all 一起消费队列，不能与 --enqueue-only 同用".into(),
+            "时间预算只用于处理全部资料，且必须同时消费队列".into(),
         ));
     }
     let enqueued = enqueue(session, &models.configs, params, models.relaxation_admitted)?;
@@ -2501,7 +2570,7 @@ pub(crate) fn cancel(
 ) -> Result<u32, LlmError> {
     if all == job.is_some() {
         return Err(LlmError::Usage(
-            "llm queue-cancel 要么给任务 ID，要么加 --all，二者选一".into(),
+            "取消时请选择一个任务或全部任务，二者选一".into(),
         ));
     }
     let target = match job {

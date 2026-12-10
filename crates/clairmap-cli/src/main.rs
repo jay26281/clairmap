@@ -4,6 +4,7 @@
 //! [`tree`] 把注册表转成 clap 子命令树，[`help`] 用中文渲染帮助与错误提示，[`render`] 排版命令结果。
 //! 本层不直接访问数据库、对象存储、加密实现或平台系统调用。
 
+mod advice;
 mod confirm;
 mod help;
 mod render;
@@ -16,7 +17,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use clairmap_contracts::cli::{Envelope, ErrorCode, ErrorInfo};
+use clairmap_contracts::cli::{CommandAdvice, Envelope, ErrorCode, ErrorInfo};
 use clairmap_contracts::system::{HelpParams, HelpText};
 use clairmap_core::commands::{self, CommandReply, CommandSpec, Handler};
 use clairmap_core::text::{self, ReadLimitedError, Zeroizing};
@@ -452,12 +453,20 @@ fn engine_command(
     if let Some(painter) = context.painter {
         painter.finish();
     }
+    let notice_advice = engine.take_advice();
     let notices = engine.take_notices();
     let mut output = match result {
         Ok(reply) => {
             let interrupted = reply.error.is_none()
                 && reply.data.get("interrupted").and_then(Value::as_bool) == Some(true);
-            let mut output = reply_output(spec, reply, context.json, context.quiet, invocation);
+            let mut output = reply_output(
+                spec,
+                reply,
+                context.json,
+                context.quiet,
+                invocation,
+                &notice_advice,
+            );
             // 被 Ctrl-C 中断、优雅收尾的运行：结果照常输出（`--json` 的信封仍是 ok，`data.interrupted` 为真），退出码按 shell
             // 的约定是 130（128 + SIGINT；Unix 上由 SIGTERM 触发时是 143）。错误码表（command-api.md 第 3 节）里没有中断：
             // 它不是命令失败，而是用户叫停；脚本据退出码就能知道还有任务留在队列里。
@@ -468,10 +477,15 @@ fn engine_command(
             }
             output
         }
-        Err(error) => error_output(&error, context.json),
+        Err(error) => error_output_with_advice(&error, context.json, &notice_advice),
     };
     // stderr 的次序：引擎的一次性提示、输入提示（`--quiet` 时丢掉）、命令自己的错误与下一步建议。
     let mut stderr: String = notices.iter().map(|notice| format!("{notice}\n")).collect();
+    stderr.extend(
+        notice_advice
+            .iter()
+            .map(|item| format!("{}\n", advice::text(item))),
+    );
     if !context.quiet {
         stderr.extend(hints.iter().map(|hint| format!("{hint}\n")));
     }
@@ -745,20 +759,28 @@ fn reply_output(
     json: bool,
     quiet: bool,
     invocation: render::Invocation,
+    notice_advice: &[CommandAdvice],
 ) -> Output {
     let code = reply
         .error
         .as_ref()
         .map_or(0, |error| error.code.exit_code());
     let mut stderr = reply.error.as_ref().map(error_text).unwrap_or_default();
+    let suggestions = spec.suggestion_advice(&reply.data);
     if !quiet {
-        stderr.push_str(&next_steps_text(&spec.suggestions(&reply.data)));
+        let mut steps = spec
+            .next_steps
+            .map_or_else(Vec::new, |steps| steps(&reply.data));
+        steps.extend(suggestions.iter().map(advice::text));
+        stderr.push_str(&next_steps_text(&steps));
     }
     if json {
-        let envelope = match reply.error {
+        let mut envelope = match reply.error {
             None => Envelope::success(reply.data),
             Some(error) => Envelope::failure_with_data(error, reply.data),
         };
+        envelope.advice.extend_from_slice(notice_advice);
+        envelope.advice.extend(suggestions);
         return Output {
             code,
             stdout: envelope_line(&envelope),
@@ -786,12 +808,22 @@ fn next_steps_text(steps: &[String]) -> String {
 
 /// 命令失败，没有结果数据。
 fn error_output(error: &CommandError, json: bool) -> Output {
+    error_output_with_advice(error, json, &[])
+}
+
+fn error_output_with_advice(
+    error: &CommandError,
+    json: bool,
+    notice_advice: &[CommandAdvice],
+) -> Output {
     let info = error.info();
     let code = info.code.exit_code();
     if json {
+        let mut envelope = Envelope::failure(info);
+        envelope.advice.extend_from_slice(notice_advice);
         return Output {
             code,
-            stdout: envelope_line(&Envelope::failure(info)),
+            stdout: envelope_line(&envelope),
             stderr: String::new(),
         };
     }
@@ -805,7 +837,10 @@ fn error_output(error: &CommandError, json: bool) -> Output {
 /// 错误在 stderr 的文本：说明在上，修复建议在下。
 fn error_text(error: &ErrorInfo) -> String {
     let mut text = format!("{}\n", error.message);
-    if let Some(hint) = &error.hint {
+    if let Some(item) = &error.advice {
+        text.push_str(&advice::text(item));
+        text.push('\n');
+    } else if let Some(hint) = &error.hint {
         text.push_str(hint);
         text.push('\n');
     }
@@ -816,6 +851,7 @@ fn usage_error(hint: &help::Hint, json: bool) -> Output {
     let code = ErrorCode::Usage.exit_code();
     if json {
         let error = ErrorInfo {
+            advice: None,
             code: ErrorCode::Usage,
             message: hint.message.clone(),
             hint: hint.guidance.lines().next().map(ToString::to_string),
