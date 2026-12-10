@@ -245,8 +245,10 @@ fn read_project(
     }
     let mut db = project::open_project_db_read_only(env, id).map_err(Failure::open)?;
     let exhausted = Arc::new(AtomicBool::new(false));
-    db.deadline(budget.deadline, Arc::clone(&exhausted))
-        .map_err(Failure::database)?;
+    if let Some(deadline) = budget.deadline {
+        db.deadline(deadline, Arc::clone(&exhausted))
+            .map_err(Failure::database)?;
+    }
     let mut output = None;
     let read = db.read(|view| {
         let index = super::status(view)?;
@@ -508,8 +510,10 @@ fn read_filtered(
 ) -> Result<(SearchFilterProject, bool), Failure> {
     let mut db = project::open_project_db_read_only(env, request.project).map_err(Failure::open)?;
     let exhausted = Arc::new(AtomicBool::new(false));
-    db.deadline(budget.deadline, Arc::clone(&exhausted))
-        .map_err(Failure::database)?;
+    if let Some(deadline) = budget.deadline {
+        db.deadline(deadline, Arc::clone(&exhausted))
+            .map_err(Failure::database)?;
+    }
     let mut output = None;
     let mut projection = None;
     let mut parse_coverage = None;

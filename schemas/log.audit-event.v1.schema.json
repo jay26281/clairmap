@@ -227,6 +227,21 @@
           "const": "entity_decision",
           "description": "单条签名实体决定（D149–D151）；不记录载荷或签名。",
           "type": "string"
+        },
+        {
+          "const": "note_delete",
+          "description": "注销随手记及其版本。",
+          "type": "string"
+        },
+        {
+          "const": "document_delete",
+          "description": "注销文档的文件出处。",
+          "type": "string"
+        },
+        {
+          "const": "object_gc",
+          "description": "检查对象回收待办。",
+          "type": "string"
         }
       ]
     },

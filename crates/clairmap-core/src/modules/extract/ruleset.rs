@@ -100,11 +100,23 @@ pub(crate) struct RulesetOptions {
     pub(crate) relax_level: RelaxLevel,
 }
 
+#[cfg(test)]
+thread_local! {
+    static ASSEMBLIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn assembly_count() -> u64 {
+    ASSEMBLIES.get()
+}
+
 pub(crate) fn active_ruleset_with_options(
     global: &Query<'_>,
     project: Option<&Query<'_>>,
     options: RulesetOptions,
 ) -> Result<ActiveRuleset, SqlError> {
+    #[cfg(test)]
+    ASSEMBLIES.set(ASSEMBLIES.get() + 1);
     let vocabulary: Vocabulary = toml::from_str(clairmap_rules::builtin::vocabulary())
         .map_err(|_| builtin_broken("词表"))?;
     let registry: PlatformRegistry = toml::from_str(clairmap_rules::builtin::registry())

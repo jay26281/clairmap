@@ -105,3 +105,57 @@ fn nte_003_log_004_note_read_rejects_invalid_input_without_echoing_values() {
         assert!(!bad.stdout.contains(marker) && !bad.stderr.contains(marker));
     }
 }
+
+#[test]
+fn nte_003_sec_011_edit_reads_stdin_and_delete_requires_confirmation() {
+    let temp = TempDir::new("note-edit-delete");
+    let added = plain(
+        &temp,
+        &[
+            "clairmap",
+            "note",
+            "add",
+            "--text",
+            "原笔记",
+            "--no-parse",
+            "--json",
+        ],
+    );
+    let data = data_of(&added);
+    let note = data["note_id"].as_str().unwrap();
+    let history = plain(&temp, &["clairmap", "note", "history", note, "--json"]);
+    let data = data_of(&history);
+    let base = data["versions"][0]["version_id"].as_str().unwrap();
+    let edited = clairmap_io(
+        &temp,
+        &ScriptedConsole::non_interactive(),
+        &ScriptedIo::with_stdin("替代笔记".as_bytes()),
+        &[
+            "clairmap",
+            "note",
+            "edit",
+            note,
+            "--base-version",
+            base,
+            "--text",
+            "-",
+            "--no-parse",
+            "--json",
+        ],
+    );
+    assert_eq!(edited.code, 0, "{}", edited.stderr);
+    assert_eq!(data_of(&edited)["unchanged"], false);
+    assert_eq!(plain(&temp, &["clairmap", "note", "delete", note]).code, 2);
+    let declined = clairmap(
+        &temp,
+        &ScriptedConsole::interactive(&["no"]),
+        &["clairmap", "note", "delete", note],
+    );
+    assert_eq!(declined.code, 5);
+    let confirmed = plain(
+        &temp,
+        &["clairmap", "note", "delete", note, "--yes", "--json"],
+    );
+    assert_eq!(confirmed.code, 0, "{}", confirmed.stderr);
+    assert_eq!(data_of(&confirmed)["versions"], 2);
+}

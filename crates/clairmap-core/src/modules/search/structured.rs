@@ -882,6 +882,7 @@ mod tests {
                 let snap = Snapshot::new(
                     view,
                     1,
+                    None,
                     ProjectionStatus {
                         state: ProjectionState::Current,
                         reason: None,
@@ -1070,6 +1071,7 @@ mod tests {
                 let snap = Snapshot::new(
                     view,
                     1,
+                    None,
                     ProjectionStatus {
                         state: ProjectionState::Current,
                         reason: None,

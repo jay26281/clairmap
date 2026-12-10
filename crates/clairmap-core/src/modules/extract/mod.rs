@@ -54,6 +54,7 @@ mod hit;
 mod projection;
 mod relaxed;
 mod retirement;
+mod rule_version;
 mod ruleset;
 mod run;
 mod source;
@@ -82,7 +83,7 @@ pub(crate) use self::dict::{
 };
 pub(crate) use self::graph_read::{
     EvidenceLocation, GraphMention, complete_graph_input, evidence_location, graph_input,
-    graph_mention, graph_mention_budget_exceeded, graph_mentions, graph_rule_inputs, has_mentions,
+    graph_mention, graph_mention_budget_exceeded, graph_mentions, has_mentions,
 };
 
 #[allow(unused_imports, reason = "9b 消费派生结果；不提前注册图谱命令")]
@@ -91,6 +92,11 @@ pub(crate) use self::arbitration::{ArbitrationSnapshot, arbitrate_document};
 pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile_check, drain};
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::projection::document_spans;
+pub(crate) use self::rule_version::{
+    RuleProof, verified as verified_rule_proof, verified_extraction,
+};
+#[cfg(test)]
+pub(crate) use self::ruleset::assembly_count;
 #[allow(unused_imports, reason = "切片 8：命令层接入入口")]
 pub(crate) use self::ruleset::{
     ActiveRuleset, OFFICIAL_RULE_KEYS, RulesetOptions, SignatureState, active_ruleset,
@@ -169,6 +175,8 @@ pub(crate) static GLOBAL_MIGRATIONS: ModuleMigrations = ModuleMigrations {
         sql: include_str!("migrations/0001_ext_global.sql"),
     }],
 };
+
+pub(crate) use source::retire_previous_model_source;
 
 #[cfg(test)]
 mod tests {

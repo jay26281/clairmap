@@ -15,6 +15,7 @@ pub(crate) use entity::with_test_read_budget;
 mod extract;
 mod ingest;
 mod key;
+mod lifecycle;
 mod llm;
 mod log;
 mod mention;

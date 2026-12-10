@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use clairmap_contracts::search::*;
 
@@ -18,7 +18,7 @@ const PAGE: u32 = 16;
 
 /// 同一次命令在所有项目快照中共用的工作预算。
 pub(crate) struct WorkBudget {
-    pub(crate) deadline: Instant,
+    pub(super) deadline: Option<Instant>,
     rows: u32,
     decoded: usize,
 }
@@ -26,10 +26,26 @@ pub(crate) struct WorkBudget {
 impl WorkBudget {
     pub(crate) fn new(deadline: Instant) -> Self {
         Self {
-            deadline,
+            deadline: Some(deadline),
             rows: 0,
             decoded: 0,
         }
+    }
+
+    pub(crate) fn cross_project() -> Self {
+        #[cfg(any(test, feature = "test-support"))]
+        if !crate::test_support::cross_project_search_deadline_enabled() {
+            return Self {
+                deadline: None,
+                rows: 0,
+                decoded: 0,
+            };
+        }
+        Self::new(Instant::now() + Duration::from_secs(2))
+    }
+
+    fn timed_out(&self) -> bool {
+        deadline_reached(self.deadline)
     }
 
     pub(super) fn charge(&mut self, rows: u32, bytes: usize) -> bool {
@@ -39,7 +55,7 @@ impl WorkBudget {
     }
 
     pub(super) fn exhausted(&self) -> bool {
-        self.rows >= MAX_ROWS || self.decoded >= MAX_DECODED || Instant::now() >= self.deadline
+        self.rows >= MAX_ROWS || self.decoded >= MAX_DECODED || self.timed_out()
     }
 }
 
@@ -217,7 +233,7 @@ pub(super) fn visit_filtered(
         }
         for m in page {
             before = m.rid;
-            if Instant::now() >= budget.deadline || budget.decoded >= MAX_DECODED {
+            if budget.timed_out() || budget.decoded >= MAX_DECODED {
                 output.truncate();
                 return Ok(());
             }
@@ -447,11 +463,15 @@ fn check(
 }
 
 /// 不把历史笔记出处当代表，也不在预算见底时随意换用更大的 ID。
+fn deadline_reached(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|at| Instant::now() >= at)
+}
+
 fn representative(
     view: &Query<'_>,
     m: &store::Mapping,
     text: &str,
-    deadline: Instant,
+    deadline: Option<Instant>,
 ) -> Result<Option<String>, SqlError> {
     use ingest::SearchSourceColumn as Column;
     let column = match m.field {
@@ -461,7 +481,7 @@ fn representative(
         _ => return Err(SqlError::row_shape(0)),
     };
     let mut after = String::new();
-    while Instant::now() < deadline {
+    while !deadline_reached(deadline) {
         let page = ingest::search_equivalent_sources(
             view,
             &m.document,
@@ -475,7 +495,7 @@ fn representative(
             return Err(SqlError::row_shape(0));
         }
         for (id, is_note) in page {
-            if Instant::now() >= deadline {
+            if deadline_reached(deadline) {
                 return Ok(None);
             }
             if !is_note || note::search_version(view, &m.document, Some(&id))?.is_some() {

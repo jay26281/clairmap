@@ -160,14 +160,7 @@ pub(crate) fn add_note(
     text: &str,
     opts: &NoteOptions<'_>,
 ) -> Result<NoteAdded, NoteError> {
-    if text.len() > NOTE_MAX_BYTES {
-        return Err(NoteError::TooLarge);
-    }
-    // 没有任何可见字符（只有空白、控制字符与零宽、双向控制、BOM 等格式字符）按空处理：这样的“笔记”在屏幕上什么也看不到。
-    // 正文有可见字符时原样保存，不去掉开头与结尾的不可见字符。
-    if !text::has_visible_char(text) {
-        return Err(NoteError::Empty);
-    }
+    validate_body(text)?;
     let source = checked_source(opts.source)?;
 
     // 第一段：对象先于数据库行落盘。
@@ -201,6 +194,7 @@ fn record(
     note_id: &str,
     version_id: &str,
 ) -> Result<NoteAdded, NoteError> {
+    let was_note = super::is_note_document(&tx.query_view(), &prepared.document_id)?;
     let recorded = record_content(tx, prepared, ctx)?;
     let created_note = match (&recorded.provenance_id, &recorded.batch_id) {
         (Some(provenance_id), Some(_)) => {
@@ -212,6 +206,9 @@ fn record(
                 &prepared.document_id,
                 provenance_id,
             )?;
+            if !was_note && !recorded.new_document {
+                super::switch_model_source(tx, &prepared.document_id, true)?;
+            }
             crate::modules::search::invalidate(
                 tx,
                 &prepared.document_id,
@@ -249,4 +246,16 @@ fn record(
         size: prepared.size,
         duplicate: recorded.duplicate_of,
     })
+}
+
+pub(super) fn validate_body(text: &str) -> Result<(), NoteError> {
+    if text.len() > NOTE_MAX_BYTES {
+        return Err(NoteError::TooLarge);
+    }
+    // 没有任何可见字符（只有空白、控制字符与零宽、双向控制、BOM 等格式字符）按空处理：这样的“笔记”在屏幕上什么也看不到。
+    // 正文有可见字符时原样保存，不去掉开头与结尾的不可见字符。
+    if !text::has_visible_char(text) {
+        return Err(NoteError::Empty);
+    }
+    Ok(())
 }

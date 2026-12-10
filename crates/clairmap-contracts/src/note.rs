@@ -168,6 +168,56 @@ pub struct NoteVersion {
     pub window: NoteWindow,
 }
 
+/// 以指定的当前版本为基线编辑笔记。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoteEditParams {
+    pub note: String,
+    pub base_version: String,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub from_clipboard: bool,
+    #[serde(default)]
+    pub no_parse: bool,
+}
+
+/// 已提交的版本及可选的后续解析结果。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NoteEditResult {
+    pub note_id: String,
+    pub previous_version_id: String,
+    pub current_version_id: String,
+    pub document_id: String,
+    pub content_sha256: String,
+    pub unchanged: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parse: Option<ParseSummary>,
+}
+
+/// 注销一条笔记的全部版本。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoteDeleteParams {
+    pub note: String,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub yes: bool,
+    /// 核心确认时冻结的计划戳。
+    #[serde(default)]
+    pub if_plan: Option<String>,
+}
+
+/// 已注销笔记的处置统计。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NoteDeleteResult {
+    #[serde(flatten)]
+    pub result: crate::ingest::DeleteResult,
+}
+
 /// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
 pub(crate) fn contracts() -> Vec<crate::Contract> {
     use crate::cli::ENVELOPE_VERSION;
@@ -175,6 +225,10 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
     vec![
         contract::<NoteAddParams>("cli.note-add-params", ENVELOPE_VERSION),
         contract::<NoteAddResult>("cli.note-add-result", ENVELOPE_VERSION),
+        contract::<NoteEditParams>("cli.note-edit-params", ENVELOPE_VERSION),
+        contract::<NoteEditResult>("cli.note-edit-result", ENVELOPE_VERSION),
+        contract::<NoteDeleteParams>("cli.note-delete-params", ENVELOPE_VERSION),
+        contract::<NoteDeleteResult>("cli.note-delete-result", ENVELOPE_VERSION),
         contract::<NoteHistoryParams>("cli.note-history-params", ENVELOPE_VERSION),
         contract::<NoteHistory>("cli.note-history", ENVELOPE_VERSION),
         contract::<NoteShowParams>("cli.note-show-params", ENVELOPE_VERSION),
