@@ -18,7 +18,7 @@ use crate::infra::sandbox::{
 };
 use crate::modules::{extract, note, parse, project};
 
-pub(crate) fn sample_entity_decision(engine: &Engine, operation: &str) -> Value {
+pub(crate) fn sample_graph_command(engine: &Engine, operation: &str) -> Value {
     super::maintenance::with_test_run_budget(std::time::Duration::from_secs(600), || {
         sample(engine, operation)
     })
@@ -32,7 +32,11 @@ fn sample(engine: &Engine, operation: &str) -> Value {
         .id;
     let session =
         project::open_session_for_write(&runtime.project_env(), &project).expect("项目会话");
-    let body = "198.51.100.23\n198.51.100.23\n198.51.100.24\n星原测试系统";
+    let body = if operation == "neighbors" {
+        "节点 198.51.100.23 端口 8443/tcp\n198.51.100.23\n198.51.100.24\n星原测试系统"
+    } else {
+        "198.51.100.23\n198.51.100.23\n198.51.100.24\n星原测试系统"
+    };
     let doc = note::add_note(&session, body, &Default::default())
         .expect("图谱示例文档")
         .document_id;
@@ -158,6 +162,9 @@ fn sample(engine: &Engine, operation: &str) -> Value {
     let b = ids
         .entity_id(EntityType::Ip, 1, "198.51.100.24")
         .expect("示例实体 ID");
+    if operation == "neighbors" {
+        return json!({"entity":[a,b]});
+    }
     let mentions = session
         .db
         .read(|view| extract::graph_mentions(view, &doc, 100))

@@ -20,7 +20,7 @@ pub struct Envelope {
     /// 错误信息。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorInfo>,
-    /// 图谱详情仍待确认时的覆盖状态，`ok` 为真且无 `data`。
+    /// 图谱详情或邻域仍待确认时的覆盖状态，`ok` 为真且无 `data`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projection: Option<ProjectionStatus>,
     /// 警告。

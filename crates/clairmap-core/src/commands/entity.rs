@@ -13,6 +13,7 @@ use clairmap_contracts::{
     audit::{AuditAction, Via},
     cli::ErrorCode,
     entity::*,
+    graph::TypeFilter,
     ontology::{EntityCategory, EntityType},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -40,6 +41,7 @@ pub(super) const GROUPS: &[Group] = &[Group {
 }];
 
 pub(super) const DOC: ArgSpec = ArgSpec::option("doc", "文档 ID", "只看此文档提供证据的条目");
+pub(super) const CATEGORY: ArgSpec = ArgSpec::option("category", "实体大类", "按本体实体大类筛选");
 pub(super) const STATE: ArgSpec = ArgSpec::option("state", "状态", "按状态筛选（默认候选和确认）")
     .choices(&["candidate", "confirmed", "rejected"]);
 pub(super) const RETIRED: ArgSpec = ArgSpec::flag("include_retired", "也列出历史条目");
@@ -59,11 +61,32 @@ pub(super) fn type_choices<T: Serialize>(values: &[T]) -> &'static [&'static str
         .leak()
 }
 
+pub(super) fn selected_types<T: Copy + PartialEq>(
+    filter: Option<TypeFilter<T>>,
+    all: &[T],
+) -> Vec<T> {
+    let selected = filter.map(TypeFilter::into_types).unwrap_or_default();
+    all.iter()
+        .copied()
+        .filter(|ty| selected.contains(ty))
+        .collect()
+}
+
+pub(super) fn type_scope<T: Serialize>(types: &[T]) -> Value {
+    match types {
+        [] => Value::Null,
+        [ty] => json!(ty),
+        _ => json!(types),
+    }
+}
+
 static LIST_ARGS: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
     vec![
         PROJECT_ARG,
-        ArgSpec::option("type", "实体类型", "按本体实体类型筛选")
+        ArgSpec::option("type", "实体类型", "按本体实体类型筛选，可重复")
+            .many()
             .choices(type_choices(&EntityType::ALL)),
+        CATEGORY.choices(type_choices(&EntityCategory::ALL)),
         DOC,
         STATE,
         RETIRED,
@@ -269,7 +292,7 @@ fn decision_command<P: DeserializeOwned + 'static>(
 fn decision_sample(_engine: &Engine, _scratch: &Path, _operation: &str) -> Value {
     #[cfg(any(test, feature = "test-support"))]
     {
-        graph::sample_entity_decision(_engine, _operation)
+        graph::sample_graph_command(_engine, _operation)
     }
     #[cfg(not(any(test, feature = "test-support")))]
     {
@@ -279,27 +302,48 @@ fn decision_sample(_engine: &Engine, _scratch: &Path, _operation: &str) -> Value
 
 fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, CommandError> {
     let limit = page_limit(p.limit)?;
+    let selected = selected_types(p.entity_type, &EntityType::ALL);
+    let mut scope =
+        json!({"type":type_scope(&selected), "state":p.state, "include_retired":p.include_retired});
+    let types = if let Some(category) = p.category {
+        scope["category"] = json!(category);
+        EntityType::ALL
+            .into_iter()
+            .filter(|ty| {
+                ty.category() == category && (selected.is_empty() || selected.contains(ty))
+            })
+            .collect::<Vec<_>>()
+    } else {
+        selected
+    };
     let request = ReadCommand {
         name: "entity.list",
         list: true,
         project: p.project.as_deref(),
         cursor: p.cursor.as_deref(),
-        scope: json!({"type":p.entity_type, "state":p.state, "include_retired":p.include_retired}),
+        scope,
     };
     read(engine, request, p.doc.as_deref(), |snap, docs, start| {
         let filter = EntityFilter {
-            entity_type: p.entity_type,
+            types: &types,
             state: p.state,
             include_retired: p.include_retired,
             evidence: EvidenceFilter {
                 documents: docs,
                 ..Default::default()
             },
+            ..Default::default()
         };
-        let page = if docs.is_empty() {
-            resolve::entity_page(snap, &filter, start, limit)?
+        let page = if p.category.is_some() && types.is_empty() {
+            resolve::Page {
+                items: Vec::new(),
+                next: None,
+            }
         } else {
-            resolve::entities_for_documents(snap, &filter, start, limit)?
+            resolve::entity_page_with(snap, &filter, start, limit, |item| {
+                item.degree = Some(graph::degree(snap, item)?);
+                Ok(())
+            })?
         };
         Ok((
             Some(EntityList {
@@ -326,28 +370,10 @@ fn stats(engine: &Engine, p: EntityStatsParams) -> Result<Reply<EntityStats>, Co
         scope: json!({}),
     };
     read(engine, request, None, |snap, _, start| {
-        let page = resolve::entity_stats_page(snap, start, limit)?;
+        let page =
+            resolve::entity_stats_page(snap, start, limit, &EvidenceFilter::default(), None)?;
         let page_count = page.items.len() as u64;
-        let mut types = BTreeMap::<_, u64>::new();
-        let mut categories = BTreeMap::<_, u64>::new();
-        for entity_type in page.items {
-            *types.entry(entity_type).or_default() += 1;
-            *categories.entry(entity_type.category()).or_default() += 1;
-        }
-        let by_type = EntityType::ALL
-            .into_iter()
-            .filter_map(|entity_type| {
-                let count = *types.get(&entity_type)?;
-                Some(EntityTypeCount { entity_type, count })
-            })
-            .collect();
-        let by_category = EntityCategory::ALL
-            .into_iter()
-            .filter_map(|category| {
-                let count = *categories.get(&category)?;
-                Some(EntityCategoryCount { category, count })
-            })
-            .collect();
+        let (by_type, by_category) = entity_counts(page.items);
         Ok((
             Some(EntityStats {
                 page_count,
@@ -365,6 +391,32 @@ fn stats(engine: &Engine, p: EntityStatsParams) -> Result<Reply<EntityStats>, Co
     })
 }
 
+pub(super) fn entity_counts(
+    items: Vec<EntityType>,
+) -> (Vec<EntityTypeCount>, Vec<EntityCategoryCount>) {
+    let mut types = BTreeMap::<_, u64>::new();
+    let mut categories = BTreeMap::<_, u64>::new();
+    for entity_type in items {
+        *types.entry(entity_type).or_default() += 1;
+        *categories.entry(entity_type.category()).or_default() += 1;
+    }
+    let by_type = EntityType::ALL
+        .into_iter()
+        .filter_map(|entity_type| {
+            let count = *types.get(&entity_type)?;
+            Some(EntityTypeCount { entity_type, count })
+        })
+        .collect();
+    let by_category = EntityCategory::ALL
+        .into_iter()
+        .filter_map(|category| {
+            let count = *categories.get(&category)?;
+            Some(EntityCategoryCount { category, count })
+        })
+        .collect();
+    (by_type, by_category)
+}
+
 fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, CommandError> {
     check_id(&p.id, "ent_")?;
     let limit = page_limit(p.limit)?;
@@ -378,7 +430,14 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
     read_detail(
         engine,
         request,
-        |snap, start| resolve::entity_detail(snap, &p.id, start, limit),
+        |snap, start| {
+            let Some((mut item, next)) = resolve::entity_detail(snap, &p.id, start, limit)? else {
+                return Ok(None);
+            };
+            item.entity.degree = Some(graph::degree(snap, &item.entity)?);
+            item.projection = snap.projection();
+            Ok(Some((item, next)))
+        },
         |output, cursor| output.next_cursor = cursor,
     )
 }
@@ -641,7 +700,7 @@ fn fixed_error(error: DbError) -> CommandError {
 fn read_error(error: ReadError) -> CommandError {
     match error {
         ReadError::Usage => CommandError::usage("图谱选择器无效"),
-        ReadError::Budget => CommandError::new(ErrorCode::Conflict, "图谱的证据超过单次读取预算"),
+        ReadError::Budget => CommandError::new(ErrorCode::Conflict, "图谱超过单次读取预算"),
         ReadError::Sql(e) => fixed_error(DbError::Sql(e)),
         ReadError::StaleCursor => restart(),
     }
@@ -957,7 +1016,7 @@ mod tests {
     fn ers_002_entity_stats_counts_canonical_classes_and_authenticates_pages() {
         let env = Env::new();
         let engine = env.engine();
-        let merge = graph::sample_entity_decision(&engine, "merge");
+        let merge = graph::sample_graph_command(&engine, "merge");
         let runtime = engine.runtime().expect("图谱示例已初始化");
         let session =
             project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)

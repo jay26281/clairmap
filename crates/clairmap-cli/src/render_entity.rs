@@ -224,6 +224,9 @@ fn entity_summary(out: &mut String, entity: &EntitySummary) {
         entity.confidence,
         entity.evidence_count,
     );
+    if let Some(degree) = entity.degree {
+        let _ = writeln!(out, "  相连关系：{degree} 条");
+    }
     if let Some(normalized) = &entity.normalized {
         let _ = writeln!(out, "  规范值：{}", safe_display(normalized));
     }

@@ -295,8 +295,59 @@ pub(crate) fn valid_token(token: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// 可取消的调用（gui.md 第 13.10 节）：带进度标记的调用登记一面中断标志，经 [`clairmap_core::Engine::with_interrupt`] 交给核心；
+/// 前端用同一个标记请求取消时置起它，支持中断的命令（如 `llm test`）看到后收尾。命令结束时注销。
+/// 标记由前端生成、只用来认这次调用，不带任何内容。
+#[derive(Debug, Default)]
+pub(crate) struct Interrupts {
+    flags: Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+}
+
+impl Interrupts {
+    /// 为一次调用登记中断标志；标记不合规时不登记。
+    pub(crate) fn register(
+        &self,
+        token: &str,
+    ) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        if !valid_token(token) {
+            return None;
+        }
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.lock().insert(token.to_string(), flag.clone());
+        Some(flag)
+    }
+
+    /// 调用结束：注销。
+    pub(crate) fn finish(&self, token: &str) {
+        self.lock().remove(token);
+    }
+
+    /// 请求取消：标记对应的调用还在进行时置起它的标志，返回是否找到。
+    pub(crate) fn cancel(&self, token: &str) -> bool {
+        match self.lock().get(token) {
+            Some(flag) => {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<
+        '_,
+        std::collections::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    > {
+        self.flags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// 进度事件的限频：核心的回调在提交线程里调用，必须尽快返回；同一阶段内至多每 [`ProgressThrottle::INTERVAL`] 放行一个，
-/// 阶段变化、续导与收尾的事件总是放行。被丢掉的只是中间的计数，命令结束时前端拿到的结果是完整的。
+/// 阶段变化、续导、收尾，以及模型任务做完了的那一个（`analyzing` 阶段 `completed` 到了总数，如模型测试的最后一个探针）总是放行。
+/// 被丢掉的只是中间的计数，命令结束时前端拿到的结果是完整的。
 #[derive(Debug, Default)]
 pub(crate) struct ProgressThrottle {
     last: Mutex<Option<(Instant, &'static str)>>,
@@ -316,7 +367,9 @@ impl ProgressThrottle {
         let always = matches!(
             event.phase,
             ProgressPhase::Resuming { .. } | ProgressPhase::Finishing
-        );
+        ) || (matches!(event.phase, ProgressPhase::Analyzing { .. })
+            && event.files_seen > 0
+            && event.completed >= event.files_seen);
         let mut last = self
             .last
             .lock()
@@ -348,8 +401,8 @@ mod tests {
     use clairmap_core::text::Zeroizing;
 
     use super::{
-        Dialogs, ProgressThrottle, execute, execute_with_password, manifest, progress_payload,
-        valid_token,
+        Dialogs, Interrupts, ProgressThrottle, execute, execute_with_password, manifest,
+        progress_payload, valid_token,
     };
 
     /// 脚本化的确认框：按给定的答案回答，记下问过的文本。
@@ -682,6 +735,44 @@ mod tests {
     }
 
     #[test]
+    fn llm_003_gui_last_analyzing_event_always_passes_the_throttle() {
+        let throttle = ProgressThrottle::default();
+        let start = Instant::now();
+        let analyzing = |completed| ProgressEvent {
+            batch_id: String::new(),
+            phase: ProgressPhase::Analyzing {
+                total: 10,
+                remaining_secs: 0,
+            },
+            files_seen: 10,
+            completed,
+            bytes_done: 0,
+            stalled: 0,
+        };
+        assert!(throttle.pass_at(&analyzing(1), start));
+        assert!(!throttle.pass_at(&analyzing(2), start));
+        // 做完的那一个即使紧跟着也放行，进度条能走到头。
+        assert!(throttle.pass_at(&analyzing(10), start));
+        // 导入的计数追上已枚举数是常事，不因此放行。
+        assert!(throttle.pass_at(&event(ProgressPhase::Importing, 1), start));
+        assert!(!throttle.pass_at(&event(ProgressPhase::Importing, 10), start));
+    }
+
+    #[test]
+    fn llm_003_gui_cancel_sets_the_interrupt_of_that_call_only() {
+        let interrupts = Interrupts::default();
+        let first = interrupts.register("t-1").expect("登记");
+        let second = interrupts.register("t-2").expect("登记");
+        assert!(interrupts.register("不合规").is_none());
+        assert!(interrupts.cancel("t-1"));
+        assert!(first.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!second.load(std::sync::atomic::Ordering::SeqCst));
+        interrupts.finish("t-2");
+        assert!(!interrupts.cancel("t-2"));
+        assert!(!interrupts.cancel("没有这个"));
+    }
+
+    #[test]
     fn arc_007_gui_manifest_lists_engine_commands_with_effect_scope_and_password_flag() {
         let entries = manifest();
         let names: Vec<&str> = entries.iter().map(|entry| entry.name).collect();
@@ -706,12 +797,14 @@ mod tests {
             .find(|entry| entry.name == "project.delete")
             .expect("project.delete");
         assert_eq!(delete.effect, "destructive");
-        let with_password: Vec<&str> = entries
+        let mut with_password: Vec<&str> = entries
             .iter()
             .filter(|entry| entry.password_input)
             .map(|entry| entry.name)
             .collect();
-        assert_eq!(with_password, ["password.add"]);
+        with_password.sort_unstable();
+        // 只有登记了口令通道的命令收口令：口令本的新增，以及模型配置的 API Key。
+        assert_eq!(with_password, ["llm.config-add", "password.add"]);
         // 参数名与注册表一致：界面据此决定跨项目开关之类的参数级能力出不出现。
         let search = entries
             .iter()

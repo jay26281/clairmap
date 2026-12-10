@@ -21,6 +21,8 @@ use crate::modules::{extract, ingest, parse};
 
 use super::*;
 
+mod overview;
+
 const EDGE: &str = "rel_11111111111111111111111111111111";
 const UNSUPPORTED: &str = "rel_22222222222222222222222222222222";
 use resolve::FIXTURE_LEGACY as LEGACY;
@@ -898,7 +900,7 @@ fn grf_001_same_content_new_lifecycle_requires_new_model_facts() {
 fn ers_005_manual_split_preserves_exact_evidence_on_both_sides() {
     let p = TestProject::new();
     let engine = p.env.engine();
-    let args = super::sample_entity_decision(&engine, "split");
+    let args = super::sample_graph_command(&engine, "split");
     let basis = args["id"].clone();
     let moved = args["mention"][0].clone();
     let result = ok(&engine, "entity.split", args);

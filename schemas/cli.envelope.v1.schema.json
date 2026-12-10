@@ -160,7 +160,7 @@
           "type": "null"
         }
       ],
-      "description": "图谱详情仍待确认时的覆盖状态，`ok` 为真且无 `data`。"
+      "description": "图谱详情或邻域仍待确认时的覆盖状态，`ok` 为真且无 `data`。"
     },
     "warnings": {
       "description": "警告。",

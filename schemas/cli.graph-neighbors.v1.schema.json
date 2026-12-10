@@ -1,0 +1,903 @@
+{
+  "$defs": {
+    "EntityCategory": {
+      "description": "实体类型的大类，对应 ontology.md 2.2 的 `####` 小节，供界面分组使用。",
+      "oneOf": [
+        {
+          "const": "network",
+          "description": "网络与 Web 资产：IP、网段、域名、URL、端口服务、网站目录等。",
+          "type": "string"
+        },
+        {
+          "const": "application",
+          "description": "移动与互联网应用：APP、小程序、公众号及其平台标识。",
+          "type": "string"
+        },
+        {
+          "const": "device",
+          "description": "主机、设备与场所：主机、设备标识、机房与场所。",
+          "type": "string"
+        },
+        {
+          "const": "software",
+          "description": "系统与软件：业务系统、产品、数据库、文件共享、代码仓库等。",
+          "type": "string"
+        },
+        {
+          "const": "cloud",
+          "description": "云与基础设施：云账号、云资源、对象存储桶、Kubernetes 集群。",
+          "type": "string"
+        },
+        {
+          "const": "identity",
+          "description": "身份与权限：账号、用户组、目录域。",
+          "type": "string"
+        },
+        {
+          "const": "credential",
+          "description": "凭据与密钥：口令、私钥、公钥、访问密钥、连接串、证书、Webhook。",
+          "type": "string"
+        },
+        {
+          "const": "organization",
+          "description": "组织与人员：人员、组织、部门、统一社会信用代码。",
+          "type": "string"
+        },
+        {
+          "const": "pii",
+          "description": "个人身份信息：电话、邮箱、证件号、社交账号、机构内编号等。",
+          "type": "string"
+        },
+        {
+          "const": "finance",
+          "description": "金融：银行卡号与金融账户号。",
+          "type": "string"
+        },
+        {
+          "const": "compliance",
+          "description": "漏洞、事件与合规：漏洞编号、已报告问题、威胁对象、备案与许可编号。",
+          "type": "string"
+        }
+      ]
+    },
+    "EntityType": {
+      "description": "实体类型（ontology.md 第 2 节）。序列化名称就是 2.2 类型总表里的类型代码。\n\n前 22 个变体是 M0 之初的类型，其后 40 个按 2.2 的先后追加；\n[`EntityType::ALL`] 的顺序是 2.2 的行序，不是声明顺序。",
+      "oneOf": [
+        {
+          "const": "ip",
+          "description": "IP 地址。",
+          "type": "string"
+        },
+        {
+          "const": "cidr",
+          "description": "网段 / IP 范围。",
+          "type": "string"
+        },
+        {
+          "const": "domain",
+          "description": "域名。",
+          "type": "string"
+        },
+        {
+          "const": "url",
+          "description": "URL。",
+          "type": "string"
+        },
+        {
+          "const": "mac",
+          "description": "MAC 地址。",
+          "type": "string"
+        },
+        {
+          "const": "email",
+          "description": "邮箱。",
+          "type": "string"
+        },
+        {
+          "const": "phone",
+          "description": "电话号码。",
+          "type": "string"
+        },
+        {
+          "const": "id_card",
+          "description": "公民身份号码。",
+          "type": "string"
+        },
+        {
+          "const": "bank_card",
+          "description": "银行卡号。",
+          "type": "string"
+        },
+        {
+          "const": "uscc",
+          "description": "统一社会信用代码。",
+          "type": "string"
+        },
+        {
+          "const": "account",
+          "description": "账号。",
+          "type": "string"
+        },
+        {
+          "const": "credential",
+          "description": "口令、令牌与其他静态秘密。",
+          "type": "string"
+        },
+        {
+          "const": "private_key",
+          "description": "私钥。",
+          "type": "string"
+        },
+        {
+          "const": "access_key",
+          "description": "访问密钥（云 AK 与第三方 API Key）。",
+          "type": "string"
+        },
+        {
+          "const": "connection_string",
+          "description": "连接串。",
+          "type": "string"
+        },
+        {
+          "const": "password_hash",
+          "description": "口令哈希。",
+          "type": "string"
+        },
+        {
+          "const": "certificate",
+          "description": "证书。",
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "主机。",
+          "type": "string"
+        },
+        {
+          "const": "business_system",
+          "description": "业务系统。",
+          "type": "string"
+        },
+        {
+          "const": "person",
+          "description": "人员。",
+          "type": "string"
+        },
+        {
+          "const": "organization",
+          "description": "组织。",
+          "type": "string"
+        },
+        {
+          "const": "department",
+          "description": "部门。",
+          "type": "string"
+        },
+        {
+          "const": "service",
+          "description": "端口服务。",
+          "type": "string"
+        },
+        {
+          "const": "web_path",
+          "description": "网站目录 / Web 路径（含 API）。",
+          "type": "string"
+        },
+        {
+          "const": "asn",
+          "description": "自治系统号。",
+          "type": "string"
+        },
+        {
+          "const": "wifi",
+          "description": "无线网络（SSID）。",
+          "type": "string"
+        },
+        {
+          "const": "network_zone",
+          "description": "网络区域 / 安全域。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_app",
+          "description": "APP。",
+          "type": "string"
+        },
+        {
+          "const": "mini_program",
+          "description": "小程序（含快应用、元服务、平台内应用）。",
+          "type": "string"
+        },
+        {
+          "const": "official_account",
+          "description": "公众号（含各平台官方号）。",
+          "type": "string"
+        },
+        {
+          "const": "app_id",
+          "description": "应用与开放平台标识。",
+          "type": "string"
+        },
+        {
+          "const": "chat_group",
+          "description": "群聊。",
+          "type": "string"
+        },
+        {
+          "const": "device_serial",
+          "description": "设备序列号与资产编号。",
+          "type": "string"
+        },
+        {
+          "const": "remote_access_id",
+          "description": "远程控制设备标识。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_device_id",
+          "description": "移动终端与 SIM 标识。",
+          "type": "string"
+        },
+        {
+          "const": "facility",
+          "description": "机房与场所。",
+          "type": "string"
+        },
+        {
+          "const": "product",
+          "description": "产品与版本。",
+          "type": "string"
+        },
+        {
+          "const": "database",
+          "description": "数据库与库名。",
+          "type": "string"
+        },
+        {
+          "const": "file_share",
+          "description": "文件共享。",
+          "type": "string"
+        },
+        {
+          "const": "file_path",
+          "description": "服务器文件路径。",
+          "type": "string"
+        },
+        {
+          "const": "code_repo",
+          "description": "代码仓库。",
+          "type": "string"
+        },
+        {
+          "const": "container_image",
+          "description": "容器镜像。",
+          "type": "string"
+        },
+        {
+          "const": "file_hash",
+          "description": "文件哈希。",
+          "type": "string"
+        },
+        {
+          "const": "data_asset",
+          "description": "数据资产 / 数据集。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_account",
+          "description": "云账号与租户。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_resource",
+          "description": "云资源标识 / ARN。",
+          "type": "string"
+        },
+        {
+          "const": "object_bucket",
+          "description": "对象存储桶。",
+          "type": "string"
+        },
+        {
+          "const": "k8s_cluster",
+          "description": "Kubernetes 集群。",
+          "type": "string"
+        },
+        {
+          "const": "user_group",
+          "description": "用户组与角色。",
+          "type": "string"
+        },
+        {
+          "const": "ad_domain",
+          "description": "目录域与工作组。",
+          "type": "string"
+        },
+        {
+          "const": "public_key",
+          "description": "公钥 / 主机密钥。",
+          "type": "string"
+        },
+        {
+          "const": "webhook",
+          "description": "机器人 Webhook 地址。",
+          "type": "string"
+        },
+        {
+          "const": "id_document",
+          "description": "其他证件号（护照、通行证、军警证件）。",
+          "type": "string"
+        },
+        {
+          "const": "social_account",
+          "description": "社交与即时通讯账号。",
+          "type": "string"
+        },
+        {
+          "const": "member_no",
+          "description": "机构内编号（工号、学号、病历号、客户号、社保与公积金号、单据号）。",
+          "type": "string"
+        },
+        {
+          "const": "vehicle_id",
+          "description": "车辆标识（车牌、车架号）。",
+          "type": "string"
+        },
+        {
+          "const": "address",
+          "description": "地址。",
+          "type": "string"
+        },
+        {
+          "const": "financial_account",
+          "description": "金融账户号（银行账号、证券账户、钱包地址）。",
+          "type": "string"
+        },
+        {
+          "const": "vulnerability",
+          "description": "漏洞编号。",
+          "type": "string"
+        },
+        {
+          "const": "reported_issue",
+          "description": "已报告的安全问题与事件。",
+          "type": "string"
+        },
+        {
+          "const": "threat_entity",
+          "description": "威胁对象（恶意软件、攻击工具、威胁组织）。",
+          "type": "string"
+        },
+        {
+          "const": "filing_number",
+          "description": "备案与许可编号。",
+          "type": "string"
+        }
+      ]
+    },
+    "GraphNode": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/EntityCategory"
+        },
+        "degree": {
+          "description": "满足本次关系筛选的所有相连聚合边数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string",
+          "x-untrusted": true
+        },
+        "remaining_neighbors": {
+          "description": "满足本次筛选、但未列入节点数组的不同邻居数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/Status"
+        },
+        "type": {
+          "$ref": "#/$defs/EntityType"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "category",
+        "label",
+        "state",
+        "degree",
+        "remaining_neighbors"
+      ],
+      "type": "object"
+    },
+    "ProjectionReason": {
+      "description": "未发布的固定原因，不携带原始错误或资料文本。",
+      "enum": [
+        "queued",
+        "stale_input",
+        "partial_parse",
+        "truncated_extraction",
+        "budget_exceeded",
+        "busy",
+        "interrupted",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "ProjectionState": {
+      "enum": [
+        "current",
+        "backfill_required",
+        "pending"
+      ],
+      "type": "string"
+    },
+    "ProjectionStatus": {
+      "additionalProperties": false,
+      "description": "图谱投影覆盖情况；未完成的空页不代表不存在匹配结果。",
+      "properties": {
+        "pending": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectionReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ProjectionState"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "RelationEndpoint": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "端点的规范实体 ID。",
+          "type": "string"
+        },
+        "label": {
+          "description": "显示标签，可能含明文凭据；仅按不可信文本显示。",
+          "type": "string",
+          "x-untrusted": true
+        },
+        "type": {
+          "$ref": "#/$defs/EntityType"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "label"
+      ],
+      "type": "object"
+    },
+    "RelationSummary": {
+      "additionalProperties": false,
+      "description": "每条带独立证据的关系保留自己的 ID，规范端点改变不会改发 ID。",
+      "properties": {
+        "base_edge_count": {
+          "description": "聚合的有效基础边数；单边或历史详情可省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "confidence": {
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "evidence_count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "from": {
+          "$ref": "#/$defs/RelationEndpoint"
+        },
+        "id": {
+          "type": "string"
+        },
+        "retired": {
+          "type": "boolean"
+        },
+        "sources": {
+          "description": "去重后的证据来源集合。",
+          "items": {
+            "$ref": "#/$defs/Source"
+          },
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/Status"
+        },
+        "to": {
+          "$ref": "#/$defs/RelationEndpoint"
+        },
+        "type": {
+          "$ref": "#/$defs/RelationType"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "from",
+        "to",
+        "state",
+        "sources",
+        "confidence",
+        "evidence_count",
+        "retired"
+      ],
+      "type": "object"
+    },
+    "RelationType": {
+      "description": "关系类型（见 docs/specs/ontology.md 第 4 节）。序列化名称就是 4.1、4.2 表格里的关系代码。\n\n前 10 个变体是 M0 之初的关系（4.1），其后 42 个按 4.2 的先后追加；[`RelationType::ALL`] 与声明顺序一致。",
+      "oneOf": [
+        {
+          "const": "has_endpoint",
+          "description": "对外访问点。",
+          "type": "string"
+        },
+        {
+          "const": "resolves_to",
+          "description": "解析到（A 与 AAAA 记录）。",
+          "type": "string"
+        },
+        {
+          "const": "contains",
+          "description": "结构从属。",
+          "type": "string"
+        },
+        {
+          "const": "has_account",
+          "description": "系统上的账号。",
+          "type": "string"
+        },
+        {
+          "const": "uses_credential",
+          "description": "主体持有或使用的秘密。",
+          "type": "string"
+        },
+        {
+          "const": "member_of",
+          "description": "隶属。",
+          "type": "string"
+        },
+        {
+          "const": "responsible_for",
+          "description": "负责人、管理员、运营者。",
+          "type": "string"
+        },
+        {
+          "const": "owns",
+          "description": "拥有。",
+          "type": "string"
+        },
+        {
+          "const": "identified_by",
+          "description": "软实体与强标识的绑定。",
+          "type": "string"
+        },
+        {
+          "const": "co_occurs",
+          "description": "同一位置共同出现，弱关系，只作消解与分析线索。",
+          "type": "string"
+        },
+        {
+          "const": "cname_to",
+          "description": "CNAME 指向，用于子域名接管分析。",
+          "type": "string"
+        },
+        {
+          "const": "has_service",
+          "description": "地址或主机上开放的端口服务。",
+          "type": "string"
+        },
+        {
+          "const": "has_path",
+          "description": "站点下的目录、页面或接口。",
+          "type": "string"
+        },
+        {
+          "const": "served_by",
+          "description": "URL 由哪个端口服务提供，状态 candidate。",
+          "type": "string"
+        },
+        {
+          "const": "maps_to",
+          "description": "NAT、端口映射、反向代理、负载均衡。",
+          "type": "string"
+        },
+        {
+          "const": "runs",
+          "description": "运行的软件、固件或镜像及版本。",
+          "type": "string"
+        },
+        {
+          "const": "has_model",
+          "description": "设备实例的硬件型号。",
+          "type": "string"
+        },
+        {
+          "const": "version_of",
+          "description": "带版本的产品指向无版本的同名产品。",
+          "type": "string"
+        },
+        {
+          "const": "affected_by",
+          "description": "受影响。",
+          "type": "string"
+        },
+        {
+          "const": "instance_of",
+          "description": "已报告问题是某个公开编号漏洞的实例。",
+          "type": "string"
+        },
+        {
+          "const": "equivalent_to",
+          "description": "不同编号库里的同一漏洞，只连边不合并。",
+          "type": "string"
+        },
+        {
+          "const": "presents",
+          "description": "服务端出示的证书或主机密钥。",
+          "type": "string"
+        },
+        {
+          "const": "certifies",
+          "description": "证书主体与 SAN 绑定的名称。",
+          "type": "string"
+        },
+        {
+          "const": "signed_by",
+          "description": "应用或安装包的签名证书。",
+          "type": "string"
+        },
+        {
+          "const": "issued_by",
+          "description": "签发机关、发卡行、开户行，只在文本明示时建立。",
+          "type": "string"
+        },
+        {
+          "const": "pairs_with",
+          "description": "成对：私钥、公钥与证书。",
+          "type": "string"
+        },
+        {
+          "const": "authenticates_to",
+          "description": "秘密能认证到的资源。",
+          "type": "string"
+        },
+        {
+          "const": "stored_at",
+          "description": "秘密值存放或暴露的位置。",
+          "type": "string"
+        },
+        {
+          "const": "hash_of",
+          "description": "哈希对应的已知明文。",
+          "type": "string"
+        },
+        {
+          "const": "has_permission",
+          "description": "授权关系。",
+          "type": "string"
+        },
+        {
+          "const": "hosted_on",
+          "description": "承载于。",
+          "type": "string"
+        },
+        {
+          "const": "manages",
+          "description": "管理平面：堡垒机、运维平台、云管、域控。",
+          "type": "string"
+        },
+        {
+          "const": "trusts",
+          "description": "域信任。",
+          "type": "string"
+        },
+        {
+          "const": "connects_to",
+          "description": "观察到、配置或策略放行的访问关系。",
+          "type": "string"
+        },
+        {
+          "const": "points_to",
+          "description": "连接串指向的目标。",
+          "type": "string"
+        },
+        {
+          "const": "allows_domain",
+          "description": "开放平台侧的域名白名单。",
+          "type": "string"
+        },
+        {
+          "const": "has_client",
+          "description": "业务系统的客户端或入口应用。",
+          "type": "string"
+        },
+        {
+          "const": "integrates_with",
+          "description": "对接的第三方服务及其标识。",
+          "type": "string"
+        },
+        {
+          "const": "bound_to",
+          "description": "强绑定，强于 co_occurs。",
+          "type": "string"
+        },
+        {
+          "const": "filed_as",
+          "description": "站点或应用级备案。",
+          "type": "string"
+        },
+        {
+          "const": "owned_by",
+          "description": "资产归属或使用单位。",
+          "type": "string"
+        },
+        {
+          "const": "supplied_by",
+          "description": "供应商、开发商、集成商、运维外包。",
+          "type": "string"
+        },
+        {
+          "const": "source_of",
+          "description": "仓库是其源码。",
+          "type": "string"
+        },
+        {
+          "const": "posts_to",
+          "description": "机器人地址向哪个群发消息。",
+          "type": "string"
+        },
+        {
+          "const": "part_of",
+          "description": "复合值的子项（嵌套提及）。",
+          "type": "string"
+        },
+        {
+          "const": "located_at",
+          "description": "位置与层级。",
+          "type": "string"
+        },
+        {
+          "const": "broadcasts",
+          "description": "接入点广播的无线网络。",
+          "type": "string"
+        },
+        {
+          "const": "announced_by",
+          "description": "地址段由该自治系统通告。",
+          "type": "string"
+        },
+        {
+          "const": "processes",
+          "description": "业务系统处理的数据资产。",
+          "type": "string"
+        },
+        {
+          "const": "shares_data_with",
+          "description": "数据共享、对外提供或出境。",
+          "type": "string"
+        },
+        {
+          "const": "indicates",
+          "description": "IOC 或受感染对象指向的威胁对象。",
+          "type": "string"
+        },
+        {
+          "const": "targets",
+          "description": "威胁对象的攻击目标。",
+          "type": "string"
+        }
+      ]
+    },
+    "Source": {
+      "description": "来源。人工来源的置信度最高，人工决定优先于自动决定。",
+      "oneOf": [
+        {
+          "const": "rule",
+          "description": "规则。",
+          "type": "string"
+        },
+        {
+          "const": "plugin",
+          "description": "插件。",
+          "type": "string"
+        },
+        {
+          "const": "model",
+          "description": "模型。",
+          "type": "string"
+        },
+        {
+          "const": "human",
+          "description": "人工。",
+          "type": "string"
+        }
+      ]
+    },
+    "Status": {
+      "description": "实体或关系的状态。",
+      "oneOf": [
+        {
+          "const": "candidate",
+          "description": "候选。",
+          "type": "string"
+        },
+        {
+          "const": "confirmed",
+          "description": "已确认。",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "已驳回。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.graph-neighbors:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "edges": {
+      "items": {
+        "$ref": "#/$defs/RelationSummary"
+      },
+      "type": "array"
+    },
+    "nodes": {
+      "items": {
+        "$ref": "#/$defs/GraphNode"
+      },
+      "type": "array"
+    },
+    "projection": {
+      "$ref": "#/$defs/ProjectionStatus"
+    },
+    "truncated": {
+      "description": "节点上限是否挡住了深度范围内仍可达的节点。",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "nodes",
+    "edges",
+    "truncated",
+    "projection"
+  ],
+  "title": "GraphNeighbors",
+  "type": "object"
+}
