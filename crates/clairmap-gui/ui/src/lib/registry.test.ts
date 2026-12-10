@@ -24,8 +24,15 @@ vi.mock("./commands", async (importOriginal) => ({
           ? {
               ok: true,
               data: null,
-              notices: ["图谱投影：本次发布 0，失败 0，待处理 1。图谱未完整；运行 clairmap extract run 继续处理，规则换版用 --stale。"],
+              notices: [],
               suggestions: [],
+              advice: [
+                {
+                  code: "graph.republish_stale",
+                  message: "图谱投影：本次发布 0，失败 0，待处理 1。图谱尚未完整，可以继续发布。",
+                  params: { project: "prj_1", published: 0, failed: 0, pending: 1 },
+                },
+              ],
             }
           : { ok: true, data: null, notices: [], suggestions: [] },
     ),
@@ -120,7 +127,7 @@ describe("历史", () => {
     state.app.notices = [];
     await state.call("llm.column-revoke", {});
     await state.call("llm.column-revoke", {});
-    const graph = state.app.notices.filter((notice) => notice.key === "graph-projection");
+    const graph = state.app.notices.filter((notice) => notice.key === "graph");
     expect(graph).toHaveLength(1);
     expect(graph[0]?.text).not.toContain("clairmap");
     expect(graph[0]?.sticky).toBe(false);

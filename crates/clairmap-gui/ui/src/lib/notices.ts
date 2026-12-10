@@ -1,10 +1,21 @@
-// 核心一次性提示的呈现（gui.md 7.4）：核心给的是面向命令行的文字，有的带“运行 clairmap …”的写法。
-// 界面认得的几类换成中文说明加按钮，并给一个归类键：同类的提示只留最新一条，过一会儿自己消失。
-// 认不出的照原文显示、不自动消失（如主密钥位置与备份建议，必须让人看到）。
-// 核心以后会给与入口无关的提示代码，那时改为按代码对照，这里的前缀匹配随之去掉。
+// 核心提示的呈现（gui.md 7.4、第 13.12 节）：核心按 `cli.command-advice` 给出代码、中文说明与参数（command-api.md 第 4 节的代码表），
+// 界面按代码配中文按钮；同类的只留最新一条，图谱这类过一会儿自己消失。认不出的代码照写核心的 message。
+// 普通文字提示（如主密钥的位置与备份建议）照原文显示、不自动消失。
 
-/** 提示条上可以做的事：去一个页面，或接着整理图谱（extract run）。 */
-export type NoticeAction = "extract";
+import type { CommandAdvice } from "./ipc";
+
+/** 提示条上可以做的事。 */
+export type NoticeAction =
+  /** 接着整理图谱（extract run；`stale` 时连过期资料一起重抽）。 */
+  | { kind: "extract"; stale: boolean }
+  /** 补建图谱（extract run --all）。 */
+  | { kind: "backfill" }
+  /** 去设置 → 模型；`config` 是要看的那一套。 */
+  | { kind: "models"; config?: string }
+  /** 测试一套模型配置（`quick` 只测连通）。 */
+  | { kind: "test"; config?: string; quick: boolean }
+  /** 重试抽取失败的资料。 */
+  | { kind: "retry_failed" };
 
 export interface PresentedNotice {
   /** 归类键：同键的提示只保留最新一条。 */
@@ -14,16 +25,58 @@ export interface PresentedNotice {
   action?: NoticeAction;
 }
 
-const GRAPH_PREFIX = "图谱投影";
+function text(advice: CommandAdvice, key: string): string | undefined {
+  const value = advice.params?.[key];
+  return typeof value === "string" ? value : undefined;
+}
 
-/** 把核心的一条提示换成界面的写法。 */
-export function presentNotice(text: string): PresentedNotice {
-  if (text.startsWith(GRAPH_PREFIX)) {
-    // “图谱投影：本次发布 N，失败 M，待处理 K。图谱未完整；运行 clairmap extract run 继续处理……”
-    // 或“图谱投影没有完成；已提交的提及保留。稍后运行 clairmap extract run 重试……”：留下第一句，命令行的部分换成按钮。
-    const cli = text.search(/(稍后)?运行 clairmap /);
-    const head = (cli === -1 ? text : text.slice(0, cli)).replace(/[；，]\s*$/, "。").trim();
-    return { key: "graph-projection", text: head, sticky: false, action: cli !== -1 ? "extract" : undefined };
+/** 把核心的一条结构化提示换成界面的写法。 */
+export function presentAdvice(advice: CommandAdvice): PresentedNotice {
+  const config = text(advice, "config");
+  switch (advice.code) {
+    case "graph.projection_updated":
+      return { key: "graph", text: advice.message, sticky: false };
+    case "graph.republish_stale":
+      return { key: "graph", text: advice.message, sticky: false, action: { kind: "extract", stale: false } };
+    case "graph.retry_projection":
+      return { key: "graph", text: advice.message, sticky: false, action: { kind: "extract", stale: false } };
+    case "graph.backfill":
+      return { key: "graph", text: advice.message, sticky: true, action: { kind: "backfill" } };
+    case "llm.test_needed":
+      return { key: `llm.test:${config ?? ""}`, text: advice.message, sticky: true, action: { kind: "test", config, quick: false } };
+    case "llm.test_quick":
+      return { key: `llm.test:${config ?? ""}`, text: advice.message, sticky: true, action: { kind: "test", config, quick: true } };
+    case "llm.set_tier":
+    case "llm.list_configs":
+    case "llm.provide_key":
+    case "llm.configure_self_hosted":
+      return { key: advice.code, text: advice.message, sticky: true, action: { kind: "models", config } };
+    case "extract.retry_failed":
+      return { key: "extract", text: advice.message, sticky: false, action: { kind: "retry_failed" } };
+    case "extract.continue":
+      return { key: "extract", text: advice.message, sticky: false, action: { kind: "extract", stale: false } };
+    default:
+      return { key: advice.code, text: advice.message, sticky: true };
   }
+}
+
+/** 普通文字提示：照原文，不自动消失。 */
+export function presentNotice(text: string): PresentedNotice {
   return { text, sticky: true };
+}
+
+/** 按钮上的字（文案键）。 */
+export function actionLabel(action: NoticeAction): "notice.extract" | "notice.backfill" | "notice.models" | "llm.warn.go.test" | "notice.test.quick" | "notice.retry" {
+  switch (action.kind) {
+    case "extract":
+      return "notice.extract";
+    case "backfill":
+      return "notice.backfill";
+    case "models":
+      return "notice.models";
+    case "test":
+      return action.quick ? "notice.test.quick" : "llm.warn.go.test";
+    case "retry_failed":
+      return "notice.retry";
+  }
 }

@@ -20,8 +20,6 @@
   let showAll = $state(false);
   let error = $state<Problem>(null);
   let busy = $state(false);
-  let confirmCancelAll = $state(false);
-  let confirmRevoke = $state(false);
   let dictionary = $state<LlmModelDictionaryChange | null>(null);
   let names = $state<Record<string, string>>({});
 
@@ -84,24 +82,20 @@
     await load();
   }
 
+  /** 取消可以重新入队，所以直接执行（核心也不要求确认）。 */
   async function cancelAll(): Promise<void> {
-    if (!confirmCancelAll) {
-      confirmCancelAll = true;
-      return;
-    }
-    confirmCancelAll = false;
     await control("llm.queue-cancel", { all: true }, t("analysis.cancelled.all"));
   }
 
+  /** 撤销词表是破坏性命令：确认框由 Rust 一侧弹出；恢复收集直接执行。 */
   async function changeDictionary(resumeIt: boolean): Promise<void> {
-    if (!resumeIt && !confirmRevoke) {
-      confirmRevoke = true;
-      return;
-    }
-    confirmRevoke = false;
     busy = true;
     const outcome = await call<LlmModelDictionaryChange>(resumeIt ? "llm.dictionary-resume" : "llm.dictionary-revoke", withProject({}));
     busy = false;
+    if (outcome.error?.code === "DENIED") {
+      pushNotice(outcome.error.message, { sticky: false });
+      return;
+    }
     error = outcome.ok ? null : (outcome.error ?? null);
     dictionary = outcome.data ?? dictionary;
   }
@@ -180,10 +174,7 @@
           </button>
         {/if}
         {#if available("llm.queue-cancel")}
-          <button type="button" class="sm" class:danger={confirmCancelAll} disabled={archived || busy || progress.active === 0} onclick={cancelAll}>
-            {confirmCancelAll ? t("analysis.cancel.all.confirm") : t("analysis.cancel.all")}
-          </button>
-          {#if confirmCancelAll}<button type="button" class="sm" onclick={() => (confirmCancelAll = false)}>{t("action.cancel")}</button>{/if}
+          <button type="button" class="sm" disabled={archived || busy || progress.active === 0} onclick={cancelAll}>{t("analysis.cancel.all")}</button>
         {/if}
         <span class="spacer"></span>
         <label class="switch-row"><input type="checkbox" bind:checked={showAll} onchange={() => void load()} /> {t("analysis.show.all")}</label>
@@ -240,10 +231,7 @@
       <div class="muted">{t("analysis.dictionary.hint")}</div>
       <div class="row queue-actions">
         {#if available("llm.dictionary-revoke")}
-          <button type="button" class="sm" class:danger={confirmRevoke} disabled={archived || busy} onclick={() => changeDictionary(false)}>
-            {confirmRevoke ? t("analysis.dictionary.revoke.confirm") : t("analysis.dictionary.revoke")}
-          </button>
-          {#if confirmRevoke}<button type="button" class="sm" onclick={() => (confirmRevoke = false)}>{t("action.cancel")}</button>{/if}
+          <button type="button" class="sm" disabled={archived || busy} onclick={() => changeDictionary(false)}>{t("analysis.dictionary.revoke")}</button>
         {/if}
         {#if available("llm.dictionary-resume")}
           <button type="button" class="sm" disabled={archived || busy} onclick={() => changeDictionary(true)}>{t("analysis.dictionary.resume")}</button>
