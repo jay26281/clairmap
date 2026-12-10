@@ -21,6 +21,8 @@ export interface Seed {
   /** 起点相连的聚合边数（`entity show` 给出时）。 */
   degree?: number;
   error: Failure;
+  /** 起点尚待确认（投影进行中）时的覆盖状态：没有起点，也不是错误。 */
+  projection?: ProjectionStatus | null;
 }
 
 export interface Neighborhood {
@@ -51,7 +53,7 @@ export const NEIGHBOR_PAGES = 5;
 async function seedFromShow(call: Caller, scope: <P extends object>(params: P) => P, id: string): Promise<Seed> {
   const shown = await call<EntityShow>("entity.show", scope({ id, limit: 1 }));
   if (!shown.ok || !shown.data) {
-    return { endpoint: null, error: shown.error ?? null };
+    return { endpoint: null, error: shown.error ?? null, projection: shown.projection ?? null };
   }
   const entity = shown.data.entity;
   return { endpoint: { id: entity.id, type: entity.type, label: entity.label }, degree: entity.degree, error: null };
@@ -68,7 +70,7 @@ export function graphNeighborsSource(call: Caller, scope: <P extends object>(par
     async neighbors(id, depth = 1) {
       const outcome = await call<GraphNeighbors>("graph.neighbors", scope({ entity: [id], depth, max_nodes: maxNodes }));
       if (!outcome.ok || !outcome.data) {
-        return { relations: [], nodes: [], projection: null, truncated: false, error: outcome.error ?? null };
+        return { relations: [], nodes: [], projection: outcome.projection ?? null, truncated: false, error: outcome.error ?? null };
       }
       const data = outcome.data;
       return { relations: data.edges, nodes: data.nodes, projection: data.projection, truncated: data.truncated, error: null };

@@ -3961,3 +3961,35 @@ button.cand-main:not(:disabled):hover {
   border-radius: 6px;
   box-shadow: var(--shadow);
 }
+
+/* 检视器的“笔记”分页（10b）：版本一行一条，正在看的那一版高亮；编辑框占满检视器宽度 */
+.inspector .note-version {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inspector .note-version.on {
+  background: var(--sel);
+}
+
+.inspector .note-text {
+  max-height: 320px;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--line-1);
+  border-radius: 6px;
+  background: var(--bg-1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+}
+
+.inspector .note-edit {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  resize: vertical;
+}

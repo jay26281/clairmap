@@ -1,13 +1,15 @@
 <script lang="ts">
   // 项目设置（gui.md 第 6.13 节）：当前项目的基本属性（PRJ-005，`project set`）与危险操作（PRJ-006：归档、恢复、删除）。
   // 原型的其余分区（项目层配置、口令本、资料分类、出机授权、成员、保留期、导出与导入）等对应命令，先不出现。
+  // 存储与维护：`doc gc --dry-run` 只预览可回收多少项；物理回收还没有，不放执行按钮。
   // 删除是破坏性命令：确认框由 Rust 一侧弹出，文字来自核心（SEC-011），这里不另做确认。
   // 属性值来自用户输入，显示一律经 SafeText；输入框里的值是表单状态，不当 HTML。
   import { untrack } from "svelte";
 
-  import type { ProjectDetail, ProjectSetResult } from "../lib/commands";
+  import type { DocGcResult, ProjectDetail, ProjectSetResult } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import { t, type MessageKey } from "../lib/i18n";
+  import { gcSummary } from "../lib/lifecycle";
   import { changesOf, formOf, missingRequired, promotes, type ProjectForm, type TextField } from "../lib/project-form";
   import {
     app,
@@ -25,6 +27,7 @@
 
   const SECTIONS: { id: ProjectSettingsSection; title: MessageKey; requires: Parameters<typeof available>[0] }[] = [
     { id: "basic", title: "psettings.basic", requires: "project.set" },
+    { id: "storage", title: "psettings.storage", requires: "doc.gc" },
     { id: "danger", title: "psettings.danger", requires: "project.archive" },
   ];
   const sections = $derived(SECTIONS.filter((entry) => available(entry.requires)));
@@ -34,6 +37,17 @@
   let form = $state<ProjectForm | null>(null);
   let error = $state<Failure>(null);
   let busy = $state(false);
+  let gc = $state<DocGcResult | null>(null);
+  let gcBusy = $state(false);
+
+  /** 回收预览：只数，不回收；核心记一条审计（dry_run）。 */
+  async function previewGc(): Promise<void> {
+    gcBusy = true;
+    const outcome = await call<DocGcResult>("doc.gc", withProject({ dry_run: true }));
+    gcBusy = false;
+    gc = outcome.data ?? null;
+    error = outcome.ok ? null : (outcome.error ?? null);
+  }
 
   async function load(): Promise<void> {
     const outcome = await call<ProjectDetail>("project.show", withProject({}));
@@ -173,6 +187,18 @@
           </div>
         </div>
       </form>
+    {:else if section === "storage"}
+      <h2 class="section-h">{t("psettings.storage")}</h2>
+      <div class="card">
+        <div class="card-head">
+          <h2>{t("gc.title")}</h2>
+          <button type="button" disabled={gcBusy || archived} onclick={previewGc}>{t("gc.run")}</button>
+        </div>
+        <div class="muted">{t("gc.hint")}</div>
+        {#if archived}<div class="muted">{t("psettings.archived")}</div>{/if}
+        {#if gcBusy}<div class="muted">{t("app.loading")}</div>{/if}
+        {#if gc}<div>{gcSummary(gc)}</div>{/if}
+      </div>
     {:else if section === "danger"}
       <h2 class="section-h">{t("psettings.danger")}</h2>
       {#if detail.is_default}
