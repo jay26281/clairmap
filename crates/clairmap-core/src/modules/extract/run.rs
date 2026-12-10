@@ -9,6 +9,7 @@
 //! - 写入按文档批量：一个写事务至多 64 份文档或 5 万行。整批因一条坏行失败时逐份重试，坏的那份只影响它自己
 //!   （尝试记 `failed` / `internal`，按 `infra::jobs` 的规则重试一次）。
 //! - 超时（D101 第 4 点）：整份不提交、记 `timeout`、不重试；候选数达到 `extract.max_mentions_per_doc`：照常提交并记截断。
+//! - 放宽扫描（D122）在严格扫描完成后，用独立预算重读同一代 IR；失败或截断只丢弃放宽候选，不影响严格结果。
 //! - 中断（`ExtractRequest::interrupt`）：进行中的文档不提交，长操作以 `interrupted` 收尾，它名下的任务由
 //!   `infra::jobs::recover_op` 放回队列（长操作收尾的同一个写事务里）。中断落在分类阶段时（抽取阶段已经结束）
 //!   进行中的分类照常提交、不再认领，运行同样以 `interrupted` 收尾，还没认领的分类任务留在队列。
@@ -28,12 +29,15 @@ use clairmap_contracts::extract_cmd::{ExtractSummary, ExtractTrigger};
 use clairmap_contracts::ir::ParserInfo;
 use clairmap_contracts::ontology::{CANON_VERSION, EntityType, ONTOLOGY_REVISION};
 use clairmap_contracts::worker::{AttemptResult, Reason};
-use clairmap_rules::engine::{BlockInput, Budget, ExternalRefInput, ExtractError, Extraction};
+use clairmap_rules::engine::{
+    BlockInput, Budget, CandidateMention, ExternalRefInput, ExtractError, Extraction,
+    RelaxedCandidate,
+};
 
 use super::backend::{MatchBackend, RulesetBackend};
-use super::ruleset::active_ruleset;
+use super::ruleset::{RulesetOptions, active_ruleset_with_options};
 use super::store::{self, DocState};
-use super::{classify, ruleset::ActiveRuleset};
+use super::{RELAXED_LIMIT, classify, relaxed, ruleset::ActiveRuleset};
 use crate::infra::crypto::keystore::derive::Secret32;
 use crate::infra::db::{
     AuditDetail, Db, DbError, DbKind, OpHandle, OpSpec, Query, ReadOnlyDb, SqlError, SqlErrorKind,
@@ -169,6 +173,8 @@ impl From<SqlError> for ExtractRunError {
 const PAGE_BLOCKS: u32 = 1_000;
 /// 块分页：一页累计的文本达到这么多字节就截页，下一页从截断处接着读。
 const PAGE_BYTES: usize = 8 * 1024 * 1024;
+/// 放宽扫描每份文档的独立时限，从严格扫描结束后开始计。
+const RELAXED_TIMEOUT: Duration = Duration::from_secs(30);
 /// 一个写事务至多提交这么多份文档（D93 第 3 点）。
 const BATCH_DOCUMENTS: usize = 64;
 /// 一个写事务至多写这么多行（提及、标签与每份文档的状态行合计）。
@@ -206,8 +212,26 @@ pub(crate) fn run_extract_committing(
     progress: Option<&(dyn Fn(ExtractProgress) + Send + Sync)>,
     on_commit: Option<&ExtractCommit<'_>>,
 ) -> Result<ExtractSummary, ExtractRunError> {
-    let active = assemble(session, global)?;
-    let backend = RulesetBackend::new(active.ruleset, active.composition);
+    run_extract_configured(
+        session,
+        global,
+        request,
+        progress,
+        on_commit,
+        RulesetOptions::default(),
+    )
+}
+
+pub(crate) fn run_extract_configured(
+    session: &ProjectSession,
+    global: &Db,
+    request: &ExtractRequest,
+    progress: Option<&(dyn Fn(ExtractProgress) + Send + Sync)>,
+    on_commit: Option<&ExtractCommit<'_>>,
+    options: RulesetOptions,
+) -> Result<ExtractSummary, ExtractRunError> {
+    let active = assemble(session, global, options)?;
+    let backend = RulesetBackend::new(active.ruleset, active.composition, options.relax_level);
     run_extract_with_commit(session, request, &backend, progress, on_commit)
 }
 
@@ -312,7 +336,7 @@ fn run_extract_with_commit(
         remaining,
         unavailable: None,
     };
-    let detail = done_detail(&summary, settled, &by_type);
+    let detail = done_detail(&summary, settled, &by_type, totals.relaxed);
     if let Some(progress) = progress {
         progress(ExtractProgress {
             documents: seen,
@@ -335,10 +359,16 @@ fn run_extract_with_commit(
             {
                 summary.interrupted = true;
                 summary.remaining = remaining_with_classify(session, op.id());
-                let _ = op.abort_with("interrupted", done_detail(&summary, settled, &by_type));
+                let _ = op.abort_with(
+                    "interrupted",
+                    done_detail(&summary, settled, &by_type, totals.relaxed),
+                );
                 return Ok(summary);
             }
-            finish_op(&mut op, done_detail(&summary, settled, &by_type))?;
+            finish_op(
+                &mut op,
+                done_detail(&summary, settled, &by_type, totals.relaxed),
+            )?;
             Ok(summary)
         }
         Ok(()) => {
@@ -375,10 +405,14 @@ fn remaining_with_classify(session: &ProjectSession, op_id: &str) -> u64 {
 }
 
 /// 装配当前生效的规则集（全局库 + 项目库）。
-fn assemble(session: &ProjectSession, global: &Db) -> Result<ActiveRuleset, ExtractRunError> {
-    let nested = session
-        .db
-        .read(|project| Ok(global.read(|global| active_ruleset(global, Some(project)))));
+fn assemble(
+    session: &ProjectSession,
+    global: &Db,
+    options: RulesetOptions,
+) -> Result<ActiveRuleset, ExtractRunError> {
+    let nested = session.db.read(|project| {
+        Ok(global.read(|global| active_ruleset_with_options(global, Some(project), options)))
+    });
     match nested {
         Ok(Ok(active)) => Ok(active),
         Ok(Err(db)) | Err(db) => Err(ExtractRunError::Store(db)),
@@ -423,7 +457,12 @@ const fn trigger_label(trigger: ExtractTrigger) -> &'static str {
 
 /// done 事件的 detail：只有计数、枚举、规则集指纹与 `canon_v`（D93 第 10 点、LOG-004）。
 /// `by_type` 是本次运行结束后项目里生效的提及按类型的计数（只写非零项，键是 `type_<类型代码>`）。
-fn done_detail(summary: &ExtractSummary, settled: u64, by_type: &[(String, u64)]) -> AuditDetail {
+fn done_detail(
+    summary: &ExtractSummary,
+    settled: u64,
+    by_type: &[(String, u64)],
+    relaxed: RelaxedCounts,
+) -> AuditDetail {
     let mut detail = AuditDetail::new()
         .label("trigger", trigger_label(summary.trigger))
         .count("documents", summary.documents)
@@ -442,6 +481,15 @@ fn done_detail(summary: &ExtractSummary, settled: u64, by_type: &[(String, u64)]
         .flag("interrupted", summary.interrupted)
         .hash("ruleset", &summary.ruleset)
         .count("canon_v", u64::from(summary.canon_v));
+    for (key, count) in [
+        ("relaxed_truncated", relaxed.truncated),
+        ("relaxed_timeout", relaxed.timeout),
+        ("relaxed_failed", relaxed.failed),
+    ] {
+        if count > 0 {
+            detail = detail.count(key, count);
+        }
+    }
     if let Some(classify) = summary.classify {
         detail = detail
             .count("classify_documents", classify.documents)
@@ -581,6 +629,15 @@ struct Totals {
     suppressed: u64,
     tags_inserted: u64,
     tags_retired: u64,
+    relaxed: RelaxedCounts,
+}
+
+/// 放宽丢弃只写独立的审计计数，不算作 L0 的失败或截断。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct RelaxedCounts {
+    truncated: u64,
+    timeout: u64,
+    failed: u64,
 }
 
 /// 一次消费运行的状态。
@@ -619,6 +676,7 @@ enum DocOutcome {
     Matched {
         generation: Option<u32>,
         extraction: Extraction,
+        relaxed: RelaxedScan,
     },
     /// 超过时限：整份不提交（D101 第 4 点）。
     Timeout,
@@ -628,13 +686,32 @@ enum DocOutcome {
     Interrupted,
 }
 
+/// 只有完整的放宽扫描交付候选；不提交任何中途得到的前缀。
+enum RelaxedScan {
+    Skipped,
+    Complete(Vec<RelaxedCandidate>),
+    Truncated,
+    Failed(ExtractError),
+}
+
+impl RelaxedScan {
+    fn candidates(&self) -> &[RelaxedCandidate] {
+        match self {
+            Self::Complete(candidates) => candidates,
+            _ => &[],
+        }
+    }
+}
+
 impl DocResult {
-    /// 提交这份文档要写的行数（提及、标签与状态行）。
+    /// 提交这份文档要写的行数（提及、标签、放宽候选与状态行）。
     fn rows(&self) -> usize {
         match &self.outcome {
-            DocOutcome::Matched { extraction, .. } => {
-                extraction.mentions.len() + extraction.tags.len() + 1
-            }
+            DocOutcome::Matched {
+                extraction,
+                relaxed,
+                ..
+            } => extraction.mentions.len() + extraction.tags.len() + relaxed.candidates().len() + 1,
             _ => 1,
         }
     }
@@ -962,6 +1039,9 @@ impl Run<'_> {
         self.totals.suppressed += done.totals.suppressed;
         self.totals.tags_inserted += done.totals.tags_inserted;
         self.totals.tags_retired += done.totals.tags_retired;
+        self.totals.relaxed.truncated += done.totals.relaxed.truncated;
+        self.totals.relaxed.timeout += done.totals.relaxed.timeout;
+        self.totals.relaxed.failed += done.totals.relaxed.failed;
         self.settled += done.settled.len() as u64;
         for (task_id, final_state) in done.settled {
             self.outcomes.insert(task_id, final_state);
@@ -1055,19 +1135,16 @@ fn commit_batch(
         let claimed = &doc.claimed;
         let document_id = claimed.subject_id.as_str();
         let duration_ms = u64::try_from(doc.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let (attempt, generation, extraction) = match &doc.outcome {
-            DocOutcome::Matched {
-                generation,
-                extraction,
-            } => {
+        let attempt = match &doc.outcome {
+            DocOutcome::Matched { extraction, .. } => {
                 let mut attempt = done_outcome(duration_ms);
                 attempt.truncated = extraction.truncated;
-                (attempt, *generation, Some(extraction))
+                attempt
             }
-            DocOutcome::Timeout => (failed_outcome(Reason::Timeout, duration_ms), None, None),
+            DocOutcome::Timeout => failed_outcome(Reason::Timeout, duration_ms),
             // 中断的结果不进批次；万一进了，按内部错误处理。
             DocOutcome::Internal | DocOutcome::Interrupted => {
-                (failed_outcome(Reason::Internal, duration_ms), None, None)
+                failed_outcome(Reason::Internal, duration_ms)
             }
         };
         let finished = jobs::finish(tx, claimed, &attempt)?;
@@ -1094,13 +1171,21 @@ fn commit_batch(
         if *result != AttemptResult::Done {
             continue;
         }
-        let (Some(generation), Some(extraction)) = (generation, extraction) else {
+        let DocOutcome::Matched {
+            generation: Some(generation),
+            extraction,
+            relaxed,
+        } = &doc.outcome
+        else {
             continue; // 没有当前 IR：尝试记 done，不写任何东西
         };
+        let generation = *generation;
         if !parse::current_ir(&tx.query_view(), document_id)?
             .is_some_and(|head| head.generation == generation)
+            || store::state_of(&tx.query_view(), document_id)?
+                .is_some_and(|state| state.extract_generation > claimed.generation)
         {
-            continue; // 最新成功的解析代次已变；旧结果不发完整变动。
+            continue; // 旧解析结果或迟到的旧抽取任务不能盖过已经提交的结果。
         }
         let mentions = store::write_mentions(tx, document_id, &extraction.mentions)?;
         let tags = store::write_doc_tags(tx, document_id, &extraction.tags)?;
@@ -1122,11 +1207,24 @@ fn commit_batch(
                 task_id: &claimed.task_id,
             },
         )?;
-        if !extraction.truncated
-            && mentions.dropped == 0
-            && let Some(commit) = on_commit
-        {
+        // 只提交整组候选。L0、放宽失败或任一扫描截断时以空集合收回旧一轮的放宽结果。
+        let complete = !extraction.truncated && mentions.dropped == 0;
+        relaxed::replace_scan(
+            tx,
+            document_id,
+            generation,
+            &context.fingerprint,
+            &claimed.task_id,
+            if complete { relaxed.candidates() } else { &[] },
+        )?;
+        if complete && let Some(commit) = on_commit {
             commit(tx, document_id, generation, &context.fingerprint)?;
+        }
+        match relaxed {
+            RelaxedScan::Truncated => outcome.totals.relaxed.truncated += 1,
+            RelaxedScan::Failed(ExtractError::Timeout) => outcome.totals.relaxed.timeout += 1,
+            RelaxedScan::Failed(ExtractError::Internal) => outcome.totals.relaxed.failed += 1,
+            RelaxedScan::Skipped | RelaxedScan::Complete(_) => {}
         }
         // 抽取提交之后（同一个写事务里）判断要不要为这份文档排分类任务。
         classify::after_extract(tx, document_id, generation, context.yara_digest.as_deref())?;
@@ -1252,6 +1350,7 @@ fn match_document(
             return DocOutcome::Matched {
                 generation: None,
                 extraction: empty_extraction(),
+                relaxed: RelaxedScan::Skipped,
             };
         }
         Err(_) => return DocOutcome::Internal,
@@ -1263,46 +1362,18 @@ fn match_document(
             max_mentions: request.max_mentions,
         },
     );
-    let mut after: Option<u32> = None;
-    loop {
-        let page = match reader.read(|view| {
-            parse::ir_blocks_after(view, document_id, head.generation, after, PAGE_BLOCKS)
-        }) {
-            Ok(page) => page,
-            Err(_) => return DocOutcome::Internal,
+    if let Err(error) = feed_document_blocks(
+        reader,
+        request,
+        document_id,
+        head.generation,
+        deadline,
+        |block| doc.feed(block),
+    ) {
+        return match error {
+            BlockScanError::Match(error) => outcome_of(error),
+            BlockScanError::Interrupted => DocOutcome::Interrupted,
         };
-        if page.is_empty() {
-            break;
-        }
-        let mut bytes = 0_usize;
-        for block in &page {
-            if interrupted(request) {
-                return DocOutcome::Interrupted;
-            }
-            // 时限的兜底：引擎在“块 × 规则”之间检查；这里在块与块之间再查一次，时限到了就不再往下喂。
-            if Instant::now() >= deadline {
-                return DocOutcome::Timeout;
-            }
-            let fed = doc.feed(&BlockInput {
-                seq: block.seq,
-                block_id: &block.block_id,
-                parent_seq: block.parent_seq,
-                kind: &block.kind,
-                text: &block.text,
-                locator: &block.locator,
-                hidden: block.hidden,
-                origin: block.origin,
-                confidence: block.confidence,
-            });
-            if let Err(error) = fed {
-                return outcome_of(error);
-            }
-            after = Some(block.seq);
-            bytes = bytes.saturating_add(block.text.len());
-            if bytes >= PAGE_BYTES {
-                break;
-            }
-        }
     }
     let refs = match reader.read(|view| parse::ir_external_refs(view, document_id, head.generation))
     {
@@ -1319,12 +1390,130 @@ fn match_document(
             return outcome_of(error);
         }
     }
-    match doc.finish() {
-        Ok(extraction) => DocOutcome::Matched {
-            generation: Some(head.generation),
-            extraction,
+    drop(refs);
+    let extraction = match doc.finish() {
+        Ok(extraction) => extraction,
+        Err(error) => return outcome_of(error),
+    };
+    let relaxed = if extraction.truncated {
+        RelaxedScan::Skipped
+    } else {
+        // 不交错喂块：放宽工作的墙钟时间也不能计入 L0 时限。按同一代次再读，不在内存留整份 IR。
+        match scan_relaxed(
+            reader,
+            backend,
+            request,
+            document_id,
+            head.generation,
+            &extraction.mentions,
+        ) {
+            Ok(scan) => scan,
+            Err(BlockScanError::Match(error)) => RelaxedScan::Failed(error),
+            Err(BlockScanError::Interrupted) => return DocOutcome::Interrupted,
+        }
+    };
+    DocOutcome::Matched {
+        generation: Some(head.generation),
+        extraction,
+        relaxed,
+    }
+}
+
+fn scan_relaxed(
+    reader: &Reader<'_>,
+    backend: &dyn MatchBackend,
+    request: &ExtractRequest,
+    document_id: &str,
+    generation: u32,
+    strict: &[CandidateMention],
+) -> Result<RelaxedScan, BlockScanError> {
+    let deadline = Instant::now() + RELAXED_TIMEOUT;
+    let Some(mut doc) = backend.begin_relaxed(
+        document_id,
+        Budget {
+            deadline: Some(deadline),
+            max_mentions: RELAXED_LIMIT,
         },
-        Err(error) => outcome_of(error),
+    ) else {
+        return Ok(RelaxedScan::Skipped);
+    };
+    feed_document_blocks(
+        reader,
+        request,
+        document_id,
+        generation,
+        deadline,
+        |block| doc.feed(block),
+    )?;
+    let result = doc.finish(strict).map_err(BlockScanError::Match);
+    if interrupted(request) {
+        return Err(BlockScanError::Interrupted);
+    }
+    let result = result?;
+    if Instant::now() >= deadline {
+        return Err(BlockScanError::Match(ExtractError::Timeout));
+    }
+    Ok(
+        if result.truncated || result.candidates.len() > RELAXED_LIMIT as usize {
+            RelaxedScan::Truncated
+        } else if result.candidates.iter().all(relaxed::admissible) {
+            RelaxedScan::Complete(result.candidates)
+        } else {
+            // 规则允许比库的原文字段更长的匹配（例如 64 KiB）；一个存不了也不要提交不完整的放宽组。
+            RelaxedScan::Failed(ExtractError::Internal)
+        },
+    )
+}
+
+enum BlockScanError {
+    Match(ExtractError),
+    Interrupted,
+}
+
+/// 严格与放宽共用同一种分页和块输入，不让两条扫描路径的 IR 口径分叉。
+fn feed_document_blocks(
+    reader: &Reader<'_>,
+    request: &ExtractRequest,
+    document_id: &str,
+    generation: u32,
+    deadline: Instant,
+    mut feed: impl FnMut(&BlockInput<'_>) -> Result<(), ExtractError>,
+) -> Result<(), BlockScanError> {
+    let mut after = None;
+    loop {
+        let page = reader
+            .read(|view| parse::ir_blocks_after(view, document_id, generation, after, PAGE_BLOCKS))
+            .map_err(|_| BlockScanError::Match(ExtractError::Internal))?;
+        if page.is_empty() {
+            return Ok(());
+        }
+        let mut bytes = 0_usize;
+        for block in &page {
+            if interrupted(request) {
+                return Err(BlockScanError::Interrupted);
+            }
+            // 时限的兜底：引擎在“块 × 规则”之间检查；这里在块与块之间再查一次。
+            if Instant::now() >= deadline {
+                return Err(BlockScanError::Match(ExtractError::Timeout));
+            }
+            feed(&BlockInput {
+                seq: block.seq,
+                block_id: &block.block_id,
+                parent_seq: block.parent_seq,
+                kind: &block.kind,
+                text: &block.text,
+                locator: &block.locator,
+                hidden: block.hidden,
+                origin: block.origin,
+                confidence: block.confidence,
+            })
+            .map_err(BlockScanError::Match)?;
+            after = Some(block.seq);
+            bytes = bytes.saturating_add(block.text.len());
+            if bytes >= PAGE_BYTES {
+                break;
+            }
+        }
     }
 }
 
@@ -1369,7 +1558,9 @@ mod tests {
         BlockKind, ExternalRefKind, Locator, ParserInfo, TextEncoding, TextOrigin,
     };
     use clairmap_contracts::ontology::{EntityType, MentionPart};
+    use clairmap_contracts::rulepack::RelaxLevel;
     use clairmap_contracts::worker::{AttemptResult, DoneStats};
+    use clairmap_rules::engine::RelaxedExtraction;
     use serde_json::Value;
 
     use super::*;
@@ -1381,6 +1572,7 @@ mod tests {
     use crate::infra::sandbox::{StagedBlocks, StagedIr};
     use crate::modules::audit::list_events;
     use crate::modules::extract::backend::fake::{self, FakeBackend, FakeReply};
+    use crate::modules::extract::backend::{DocMatch, RelaxedDocMatch, RulesetComposition};
     use crate::modules::extract::{
         MENTION_MASK, document_extraction, mention_detail, mention_page, status,
     };
@@ -1668,6 +1860,249 @@ mod tests {
             attempts,
             class.map(str::to_string),
         )
+    }
+
+    fn pending_levels(view: &Query<'_>, document_id: &str) -> Result<Vec<i64>, SqlError> {
+        view.query_all(
+            "SELECT level FROM ext_relaxed_candidate WHERE document_id = ?1 \
+             AND deleted = 0 AND judgement = 'pending' ORDER BY level",
+            &[document_id.into()],
+            |row| row.get_i64(0),
+        )
+    }
+
+    #[test]
+    fn llm_006_relaxed_levels_replace_pending_without_changing_strict_hits() {
+        let project = TestProject::new();
+        let session = &project.session;
+        commit_ir(
+            session,
+            DOC_A,
+            0,
+            blocks(
+                DOC_A,
+                &[
+                    "192.0.2.1",
+                    "交接笔记：口令 → Invented!",
+                    "fIq7Vt-A2dC9_zUmGx3WbN6pP4sK0rYe",
+                ],
+            ),
+            Vec::new(),
+        );
+        let options = |relax_level| RulesetOptions {
+            relax_level,
+            ..Default::default()
+        };
+        let fingerprint = |level| {
+            assemble(session, &project.runtime.global, options(level))
+                .expect("装配")
+                .ruleset
+                .fingerprint()
+        };
+        let l0 = run_extract(
+            session,
+            &project.runtime.global,
+            &request(ExtractScope::Queued),
+            None,
+        )
+        .expect("严格抽取");
+        let strict = rows(session, DOC_A);
+        assert!(strict.iter().any(|row| row.entity_type == "ip"));
+        assert_eq!(l0.ruleset, hex_lower(&fingerprint(RelaxLevel::L0)));
+        for (level, expected) in [
+            (RelaxLevel::L1, &[1][..]),
+            (RelaxLevel::L2, &[1, 2][..]),
+            (RelaxLevel::L0, &[][..]),
+        ] {
+            let hook = |tx: &mut Tx<'_>, doc: &str, generation, fp: &str| {
+                let view = tx.query_view();
+                let state = store::state_of(&view, doc)?.expect("先写抽取状态");
+                let task = jobs::latest_task_of(&view, JobKind::Extract, doc)?.expect("同一任务");
+                assert_eq!((doc, generation, fp), (DOC_A, 0, state.ruleset_fp.as_str()));
+                assert_eq!(task.state, TaskState::Done);
+                assert_eq!(task.task_id, state.task_id);
+                assert_eq!(pending_levels(&view, doc)?, expected, "先写待判断候选");
+                Ok(())
+            };
+            let candidate_run = run_extract_configured(
+                session,
+                &project.runtime.global,
+                &request(ExtractScope::Stale),
+                None,
+                Some(&hook),
+                options(level),
+            )
+            .expect("按级别重跑");
+            assert_eq!(
+                (
+                    candidate_run.documents,
+                    candidate_run.done,
+                    candidate_run.failed,
+                    candidate_run.truncated
+                ),
+                (1, 1, 0, 0)
+            );
+            assert_eq!(candidate_run.ruleset, hex_lower(&fingerprint(level)));
+            assert!(
+                rows(session, DOC_A) == strict,
+                "放宽不进入严格结果，也不改写已存在的提及"
+            );
+            assert_eq!(
+                session
+                    .db
+                    .read(|view| pending_levels(view, DOC_A))
+                    .expect("读候选"),
+                expected
+            );
+        }
+    }
+
+    struct RelaxedFaultBackend {
+        strict: FakeBackend,
+        scan: Option<ExtractError>,
+    }
+
+    impl MatchBackend for RelaxedFaultBackend {
+        fn fingerprint(&self) -> [u8; 32] {
+            self.strict.fingerprint()
+        }
+        fn composition(&self) -> &RulesetComposition {
+            self.strict.composition()
+        }
+        fn begin(&self, doc: &str, budget: Budget) -> Box<dyn DocMatch + '_> {
+            self.strict.begin(doc, budget)
+        }
+        fn begin_relaxed(&self, _: &str, budget: Budget) -> Option<Box<dyn RelaxedDocMatch + '_>> {
+            assert_eq!(budget.max_mentions, RELAXED_LIMIT);
+            assert!(
+                budget
+                    .deadline
+                    .is_some_and(|deadline| deadline > Instant::now())
+            );
+            Some(Box::new(RelaxedFault {
+                error: self.scan,
+                prefix: None,
+            }))
+        }
+    }
+
+    struct RelaxedFault {
+        error: Option<ExtractError>,
+        prefix: Option<RelaxedCandidate>,
+    }
+
+    impl RelaxedDocMatch for RelaxedFault {
+        fn feed(&mut self, block: &BlockInput<'_>) -> Result<(), ExtractError> {
+            if block.seq == 1 {
+                let span = Span {
+                    start: 0,
+                    end: block.text.len() as u32,
+                };
+                self.prefix = Some(RelaxedCandidate {
+                    mention: fake::mention(
+                        block.block_id,
+                        span,
+                        Vec::new(),
+                        EntityType::Credential,
+                        block.text,
+                        None,
+                        "test.fake/relaxed",
+                        0.4,
+                    ),
+                    level: RelaxLevel::L1,
+                });
+            }
+            Ok(())
+        }
+
+        fn finish(
+            self: Box<Self>,
+            strict: &[CandidateMention],
+        ) -> Result<RelaxedExtraction, ExtractError> {
+            assert_eq!(strict.len(), 1, "放宽结尾看到完整的 L0 提及");
+            let prefix = self.prefix.expect("放宽读到与 L0 相同的 IR");
+            if let Some(error) = self.error {
+                return Err(error);
+            }
+            Ok(RelaxedExtraction {
+                candidates: vec![prefix],
+                truncated: true,
+            })
+        }
+    }
+
+    #[test]
+    fn llm_006_relaxed_failure_and_truncation_clear_the_group_but_commit_l0() {
+        let project = TestProject::new();
+        let session = &project.session;
+        commit_ir(
+            session,
+            DOC_A,
+            0,
+            blocks(DOC_A, &["192.0.2.1", "口令 → Invented!"]),
+            Vec::new(),
+        );
+        for (scan, key) in [
+            (None, "relaxed_truncated"),
+            (Some(ExtractError::Timeout), "relaxed_timeout"),
+            (Some(ExtractError::Internal), "relaxed_failed"),
+        ] {
+            let req = ExtractRequest {
+                max_mentions: 2,
+                ..request(ExtractScope::Document(DOC_A.into()))
+            };
+            let seeded = run_extract_configured(
+                session,
+                &project.runtime.global,
+                &req,
+                None,
+                None,
+                RulesetOptions {
+                    relax_level: RelaxLevel::L1,
+                    ..Default::default()
+                },
+            )
+            .expect("先提交完整的放宽扫描");
+            assert_eq!((seeded.done, seeded.truncated), (1, 0));
+            assert_eq!(
+                with_view(session, |view| pending_levels(view, DOC_A).expect("待判断")),
+                [1]
+            );
+            let backend = RelaxedFaultBackend {
+                strict: FakeBackend::new(1, |id, block| {
+                    if block.seq == 0 {
+                        whole_block("test.fake/ip", 0.5)(id, block)
+                    } else {
+                        FakeReply::default()
+                    }
+                }),
+                scan,
+            };
+            let summary = run(session, &backend, &req);
+            assert_eq!(
+                (
+                    summary.done,
+                    summary.failed,
+                    summary.timeout,
+                    summary.truncated
+                ),
+                (1, 0, 0, 0)
+            );
+            assert_eq!(
+                rows(session, DOC_A)
+                    .iter()
+                    .filter(|row| row.deleted == 0)
+                    .count(),
+                1
+            );
+            assert!(
+                with_view(session, |view| pending_levels(view, DOC_A)
+                    .expect("候选已清空"))
+                .is_empty()
+            );
+            let events = extract_events(session);
+            assert_eq!(events.last().expect("抽取结束").1[key], 1);
+        }
     }
 
     /// 解析提交排的抽取任务被抽取运行取完：每份文档的当前 IR 各抽一遍，提及、标签与状态落库（EXT-001、ERS-002）。
@@ -3224,7 +3659,8 @@ rule fictional_token { strings: $a = "ACME-FICTIONAL-TOKEN-0001" condition: $a }
             Vec::new(),
         );
         // 同一区间上的两个类型（IP 与口令），外加一个文档标签。假后端的指纹取当前装配出的规则集的指纹，所以不 stale。
-        let Ok(active) = assemble(session, &project.runtime.global) else {
+        let Ok(active) = assemble(session, &project.runtime.global, RulesetOptions::default())
+        else {
             panic!("规则集装配不出来");
         };
         let current = active.ruleset.fingerprint();

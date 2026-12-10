@@ -7,9 +7,10 @@
 //! 匹配线程只读库里的 IR 文本（[`BlockInput`]），喂给 [`DocMatch`]，结束时拿一份 [`Extraction`] 交给写线程；
 //! 后端不做 I/O、不碰数据库与密钥，也不实现带值类型的 `Debug`。
 
+use clairmap_contracts::rulepack::RelaxLevel;
 use clairmap_rules::engine::{
-    BlockInput, Budget, DocInput, ExternalRefInput, ExtractError, ExtractSession, Extraction,
-    Ruleset, YaraRuleRef,
+    BlockInput, Budget, CandidateMention, DocInput, ExternalRefInput, ExtractError, ExtractSession,
+    Extraction, RelaxedExtraction, RelaxedSession, Ruleset, YaraRuleRef,
 };
 
 /// 匹配后端：一份编译好的规则集（或等价的匹配器）。
@@ -36,6 +37,15 @@ pub(crate) trait MatchBackend: Send + Sync {
 
     /// 开一份文档的匹配会话。`budget` 是这份文档的时限与候选上限（D101 第 4 点）。
     fn begin(&self, document_id: &str, budget: Budget) -> Box<dyn DocMatch + '_>;
+
+    /// 开独立的放宽会话；没有启用放宽规则时不做第二遍扫描（D122）。
+    fn begin_relaxed(
+        &self,
+        _document_id: &str,
+        _budget: Budget,
+    ) -> Option<Box<dyn RelaxedDocMatch + '_>> {
+        None
+    }
 }
 
 /// 一份文档的匹配会话：逐块喂入，结束时产出候选。
@@ -52,6 +62,16 @@ pub(crate) trait DocMatch {
 
     /// 结束会话，产出候选提及、文档标签与统计。超时（[`ExtractError::Timeout`]）时整份不提交。
     fn finish(self: Box<Self>) -> Result<Extraction, ExtractError>;
+}
+
+/// 放宽会话不接外部引用，结束时用原样的 L0 提及去重。
+pub(crate) trait RelaxedDocMatch {
+    fn feed(&mut self, block: &BlockInput<'_>) -> Result<(), ExtractError>;
+
+    fn finish(
+        self: Box<Self>,
+        strict: &[CandidateMention],
+    ) -> Result<RelaxedExtraction, ExtractError>;
 }
 
 /// 规则集的组成（[`MatchBackend::composition`]）：写进 `ext_ruleset`（L 类），不含任何规则内容。
@@ -100,6 +120,7 @@ pub(crate) struct RulesetBackend {
     ruleset: Ruleset,
     composition: RulesetComposition,
     yara_digest: Option<[u8; 32]>,
+    relax_level: RelaxLevel,
 }
 
 impl RulesetBackend {
@@ -108,12 +129,17 @@ impl RulesetBackend {
         dead_code,
         reason = "切片 8：s8-a4 登记命令、s8-b4 接入分类前没有模块外的调用方"
     )]
-    pub(crate) fn new(ruleset: Ruleset, composition: RulesetComposition) -> Self {
+    pub(crate) fn new(
+        ruleset: Ruleset,
+        composition: RulesetComposition,
+        relax_level: RelaxLevel,
+    ) -> Self {
         let yara_digest = ruleset.yara_digest();
         Self {
             ruleset,
             composition,
             yara_digest,
+            relax_level,
         }
     }
 
@@ -154,6 +180,24 @@ impl MatchBackend for RulesetBackend {
             ),
         })
     }
+
+    fn begin_relaxed(
+        &self,
+        document_id: &str,
+        budget: Budget,
+    ) -> Option<Box<dyn RelaxedDocMatch + '_>> {
+        if self.relax_level == RelaxLevel::L0 {
+            return None;
+        }
+        self.ruleset
+            .begin_relaxed(
+                DocInput {
+                    document_id: document_id.to_string(),
+                },
+                budget,
+            )
+            .map(|session| Box::new(RulesetRelaxedDoc { session }) as Box<dyn RelaxedDocMatch>)
+    }
 }
 
 /// 规则集的一份文档会话。
@@ -172,6 +216,23 @@ impl DocMatch for RulesetDoc<'_> {
 
     fn finish(self: Box<Self>) -> Result<Extraction, ExtractError> {
         self.session.finish()
+    }
+}
+
+struct RulesetRelaxedDoc<'r> {
+    session: RelaxedSession<'r>,
+}
+
+impl RelaxedDocMatch for RulesetRelaxedDoc<'_> {
+    fn feed(&mut self, block: &BlockInput<'_>) -> Result<(), ExtractError> {
+        self.session.feed(block)
+    }
+
+    fn finish(
+        self: Box<Self>,
+        strict: &[CandidateMention],
+    ) -> Result<RelaxedExtraction, ExtractError> {
+        self.session.finish(strict)
     }
 }
 

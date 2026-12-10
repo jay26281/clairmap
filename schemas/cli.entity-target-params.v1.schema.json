@@ -1,0 +1,24 @@
+{
+  "$id": "urn:clairmap:schema:cli.entity-target-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`entity confirm` 和 `entity reject` 的参数。",
+  "properties": {
+    "id": {
+      "pattern": "^ent_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "title": "EntityTargetParams",
+  "type": "object"
+}

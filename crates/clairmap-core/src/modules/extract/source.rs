@@ -8,7 +8,7 @@ use clairmap_contracts::ontology::{AttributePair, EntityType};
 use clairmap_rules::engine::CandidateMention;
 use clairmap_rules::ids::mention_id_with;
 
-use super::{ExtractCommit, store};
+use super::{ColumnHint, ExtractCommit, store};
 use crate::infra::db::{SqlError, Tx};
 use crate::infra::jobs::{self, JobKind, TaskState};
 use crate::modules::{note, parse};
@@ -21,6 +21,7 @@ const VERSION: &str = "1";
 pub(crate) enum ModelPartition {
     Note,
     Text,
+    Header,
 }
 
 impl ModelPartition {
@@ -28,6 +29,7 @@ impl ModelPartition {
         match self {
             Self::Note => "note_extract",
             Self::Text => "block_extract",
+            Self::Header => "header_map",
         }
     }
 }
@@ -57,10 +59,16 @@ pub(crate) struct SourceMention {
     pub(crate) block_id: String,
     pub(crate) span: Span,
     pub(crate) kind: EntityType,
+    pub(crate) column: Option<ColumnSource>,
     pub(crate) template: String,
     pub(crate) template_version: u32,
     pub(crate) model: String,
     pub(crate) tier: String,
+}
+
+pub(crate) struct ColumnSource {
+    pub(crate) header_id: String,
+    pub(crate) label: String,
 }
 
 pub(crate) struct SourceReplacement<'a> {
@@ -68,6 +76,8 @@ pub(crate) struct SourceReplacement<'a> {
     pub(crate) parse_generation: u32,
     pub(crate) partition: ModelPartition,
     pub(crate) mentions: &'a [SourceMention],
+    pub(crate) collect_terms: bool,
+    pub(crate) column_hints: &'a [ColumnHint],
 }
 
 /// 在生产者结束任务的审计事务内替换一个固定分区；调用方须先核对该提交仍是该分区最新的任务版本，
@@ -83,6 +93,8 @@ pub(crate) fn replace_source_mentions(
         parse_generation,
         partition,
         mentions,
+        collect_terms,
+        column_hints,
     } = input;
     let view = tx.query_view();
     if !parse::current_ir(&view, document_id)?
@@ -91,9 +103,10 @@ pub(crate) fn replace_source_mentions(
         return Ok(false);
     }
     let is_note = note::is_note_document(&view, document_id)?;
-    if is_note != (partition == ModelPartition::Note) {
+    if partition != ModelPartition::Header && is_note != (partition == ModelPartition::Note) {
         return Err(SqlError::row_shape(0));
     }
+    let mut tables = BTreeMap::new();
     let mut ordered: Vec<_> = mentions.iter().collect();
     ordered.sort_by_key(|mention| mention.block_seq);
     let mut candidates = BTreeMap::new();
@@ -106,12 +119,7 @@ pub(crate) fn replace_source_mentions(
             if offset == ordered.len() || block.seq < ordered[offset].block_seq {
                 continue;
             }
-            if block.seq != ordered[offset].block_seq
-                || matches!(
-                    block.kind,
-                    BlockKind::Table { .. } | BlockKind::TableCell { .. }
-                )
-            {
+            if block.seq != ordered[offset].block_seq {
                 return Err(SqlError::row_shape(0));
             }
             while let Some(m) = ordered.get(offset).filter(|m| m.block_seq == block.seq) {
@@ -125,6 +133,45 @@ pub(crate) fn replace_source_mentions(
                         !value.trim().is_empty() && value.len() <= store::MENTION_RAW_MAX_BYTES
                     })
                     .ok_or_else(|| SqlError::row_shape(0))?;
+                let header = if let Some(col) = &m.column {
+                    let BlockKind::TableCell {
+                        row: 1..,
+                        column,
+                        row_span: 1,
+                        col_span: 1,
+                    } = block.kind
+                    else {
+                        return Err(SqlError::row_shape(0));
+                    };
+                    let parent = block.parent_seq.ok_or_else(|| SqlError::row_shape(0))?;
+                    if let std::collections::btree_map::Entry::Vacant(entry) =
+                        tables.entry((parent, column))
+                    {
+                        // 用限定的表头窗口复核所属列；不依据模型输出的列序号写库。
+                        let header =
+                            lookup_header(&view, document_id, parse_generation, parent, column)?;
+                        entry.insert(header);
+                    }
+                    if partition != ModelPartition::Header
+                        || tables[&(parent, column)].as_deref() != Some(&col.header_id)
+                        || super::column::soft_type(&col.label) != Some(m.kind)
+                        || !super::column::column_value_fits(&col.label, raw)
+                        || block.text.trim() != raw
+                    {
+                        return Err(SqlError::row_shape(0));
+                    }
+                    Some(col.header_id.as_str())
+                } else {
+                    if partition == ModelPartition::Header
+                        || matches!(
+                            block.kind,
+                            BlockKind::Table { .. } | BlockKind::TableCell { .. }
+                        )
+                    {
+                        return Err(SqlError::row_shape(0));
+                    }
+                    None
+                };
                 let id = mention_id_with(EXTRACTOR, VERSION, &m.block_id, m.span, &[], m.kind);
                 let attribute = |name: &str, value: &str| AttributePair {
                     name: name.into(),
@@ -143,12 +190,15 @@ pub(crate) fn replace_source_mentions(
                         canon_v: None,
                         rule: m.template.clone(),
                         pack_version: m.template_version.to_string(),
-                        confidence: 0.4,
-                        attributes: vec![
+                        confidence: if header.is_some() { 0.5 } else { 0.4 },
+                        attributes: [
                             attribute("model", &m.model),
                             attribute("source_partition", partition.name()),
                             attribute("tier", &m.tier),
-                        ],
+                        ]
+                        .into_iter()
+                        .chain(header.map(|id| attribute("model_column", id)))
+                        .collect(),
                         example: false,
                         partial: false,
                         unbound: false,
@@ -165,6 +215,12 @@ pub(crate) fn replace_source_mentions(
         }
     }
     let candidates: Vec<_> = candidates.into_values().collect();
+    if collect_terms {
+        super::dict::collect_model_dictionary(
+            tx,
+            candidates.iter().map(|m| (m.entity_type, m.raw.as_str())),
+        )?;
+    }
     let delta = store::write_mention_partition(
         tx,
         document_id,
@@ -173,8 +229,60 @@ pub(crate) fn replace_source_mentions(
         Some(partition.name()),
         &candidates,
     )?;
-    if (delta.inserted > 0 || delta.updated > 0 || delta.retired > 0)
-        && let Some(commit) = on_commit
+    let adjusted = if partition == ModelPartition::Header {
+        super::column::update_scores(tx, document_id, parse_generation, column_hints, None)?
+    } else {
+        0
+    };
+    if delta.inserted > 0 || delta.updated > 0 || delta.retired > 0 || adjusted > 0 {
+        notify(tx, document_id, parse_generation, on_commit)?;
+    }
+    Ok(true)
+}
+
+fn lookup_header(
+    view: &crate::infra::db::Query<'_>,
+    doc: &str,
+    generation: u32,
+    parent: u32,
+    column: u32,
+) -> Result<Option<String>, SqlError> {
+    let headers = parse::ir_blocks_after(view, doc, generation, parent.checked_sub(1), 1001)?;
+    if !headers
+        .first()
+        .is_some_and(|block| block.seq == parent && matches!(block.kind, BlockKind::Table { .. }))
+    {
+        return Ok(None);
+    }
+    Ok(headers.into_iter().skip(1).take_while(|block| block.parent_seq == Some(parent) && matches!(block.kind, BlockKind::TableCell { row: 0, .. })).find_map(|block| {
+        matches!(block.kind, BlockKind::TableCell { column: c, row_span: 1, col_span: 1, .. } if c == column).then_some(block.block_id)
+    }))
+}
+
+/// 撤销一个表头块拥有的模型提及，并还原同列规则提及的基础置信度；不退役规则提及。
+pub(crate) fn revoke_model_column(
+    tx: &mut Tx<'_>,
+    doc: &str,
+    header: &str,
+    on_commit: Option<&ExtractCommit<'_>>,
+) -> Result<u64, SqlError> {
+    let changed = store::retire_model_column(tx, doc, EXTRACTOR, VERSION, header)?;
+    if let Some(head) = parse::current_ir(&tx.query_view(), doc)? {
+        let adjusted = super::column::update_scores(tx, doc, head.generation, &[], Some(header))?;
+        if changed > 0 || adjusted > 0 {
+            notify(tx, doc, head.generation, on_commit)?;
+        }
+    }
+    Ok(changed)
+}
+
+fn notify(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+    parse_generation: u32,
+    on_commit: Option<&ExtractCommit<'_>>,
+) -> Result<(), SqlError> {
+    if let Some(commit) = on_commit
         && let Some(state) = store::state_of(&tx.query_view(), document_id)?
         && state.parse_generation == parse_generation
         && !state.truncated
@@ -184,7 +292,7 @@ pub(crate) fn replace_source_mentions(
     {
         commit(tx, document_id, parse_generation, &state.ruleset_fp)?;
     }
-    Ok(true)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -214,6 +322,7 @@ mod tests {
             block_id: block_id.clone(),
             span: Span { start, end: 9 },
             kind,
+            column: None,
             template: "block_extract.entities".into(),
             template_version: 1,
             model: "fake".into(),
@@ -227,6 +336,8 @@ mod tests {
                     parse_generation: generation,
                     partition: ModelPartition::Text,
                     mentions,
+                    collect_terms: false,
+                    column_hints: &[],
                 },
                 None,
             )

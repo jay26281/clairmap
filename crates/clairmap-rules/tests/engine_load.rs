@@ -968,3 +968,172 @@ keys = ["password"]
             || ruleset.test_text("example.test/ip", "192.0.2.1 = x")[0].raw == "192.0.2.1"
     );
 }
+
+/// L0 的置信度刻意最低；即使同一提及被更高置信度的放宽规则命中，结果也不能被改写。
+#[test]
+fn ext_005_relax_levels_keep_l0_and_prefer_the_lowest_candidate_level() {
+    use clairmap_contracts::rulepack::RelaxLevel;
+    use clairmap_rules::engine::{Budget, DocInput, RulesetInput, compile_with_level};
+
+    let mut pack = test_pack(&format!(
+        "{}{}{}",
+        rule("strict", "192[.]0[.]2[.]1"),
+        rule("contextual", "192[.]0[.]2[.][12]"),
+        rule("shape", "192[.]0[.]2[.][123]"),
+    ));
+    pack.rules[1].relax_level = Some(RelaxLevel::L1);
+    pack.rules[1].confidence = Some(0.8);
+    pack.rules[2].relax_level = Some(RelaxLevel::L2);
+    pack.rules[2].confidence = Some(1.0);
+    let blocks = [
+        InputBlock::paragraph("blk_0", "192.0.2.1"),
+        InputBlock::paragraph("blk_1", "192.0.2.2"),
+        InputBlock::paragraph("blk_2", "192.0.2.3"),
+    ];
+    let vocabulary = vocabulary();
+    let disabled = std::collections::BTreeSet::new();
+    let input = || RulesetInput {
+        packs: vec![(pack.clone(), PackOrigin::Imported { signed: true })],
+        disabled: &disabled,
+        dictionaries: Vec::new(),
+        registry: None,
+        vocabulary: &vocabulary,
+        limits_user: LoadLimits::USER,
+    };
+    let doc = || DocInput {
+        document_id: "doc_test".into(),
+    };
+    let budget = Budget {
+        deadline: None,
+        max_mentions: 10,
+    };
+    let (l0, _) = compile_with_level(input(), RelaxLevel::L0);
+    assert!(l0.begin_relaxed(doc(), budget).is_none());
+    let strict = run(&l0, &blocks);
+    assert_eq!(strict.mentions.len(), 1);
+    let mut last_fingerprint = l0.fingerprint();
+    for (level, expected) in [
+        (RelaxLevel::L1, &[RelaxLevel::L1][..]),
+        (RelaxLevel::L2, &[RelaxLevel::L1, RelaxLevel::L2][..]),
+    ] {
+        let (rules, report) = compile_with_level(input(), level);
+        assert!(report.errors.is_empty());
+        assert_ne!(rules.fingerprint(), last_fingerprint);
+        last_fingerprint = rules.fingerprint();
+        assert!(run(&rules, &blocks) == strict);
+        let mut relaxed = rules.begin_relaxed(doc(), budget).expect("放宽会话");
+        for (seq, block) in blocks.iter().enumerate() {
+            relaxed.feed(&block.block_input(seq as u32)).expect("喂块");
+        }
+        let result = relaxed.finish(&strict.mentions).expect("结束候选会话");
+        assert!(!result.truncated);
+        assert_eq!(
+            result
+                .candidates
+                .iter()
+                .map(|entry| entry.level)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(result.candidates[0].mention.block_id, "blk_1");
+        assert_eq!(result.candidates[0].mention.rule, "example.test/contextual");
+        assert!(
+            result
+                .candidates
+                .iter()
+                .all(|entry| entry.mention.id != strict.mentions[0].id)
+        );
+
+        let mut small = rules
+            .begin_relaxed(
+                doc(),
+                Budget {
+                    max_mentions: 1,
+                    ..budget
+                },
+            )
+            .expect("放宽会话");
+        for (seq, block) in blocks.iter().enumerate() {
+            small.feed(&block.block_input(seq as u32)).expect("喂块");
+        }
+        let small = small.finish(&strict.mentions).expect("结束");
+        assert!(small.truncated);
+        assert!(
+            small.candidates.is_empty(),
+            "L1 被严格重复挤满时，不能直接把 L2 当作最小级别"
+        );
+
+        let past = Instant::now() - std::time::Duration::from_secs(1);
+        let timed = rules
+            .begin_relaxed(
+                doc(),
+                Budget {
+                    deadline: Some(past),
+                    ..budget
+                },
+            )
+            .expect("放宽会话");
+        assert!(matches!(
+            timed.finish(&strict.mentions),
+            Err(clairmap_rules::engine::ExtractError::Timeout)
+        ));
+    }
+}
+
+#[test]
+fn ext_004_relaxed_budget_failure_does_not_displace_strict_rules_or_dictionary() {
+    use clairmap_contracts::rulepack::{Matcher, RelaxLevel};
+    use clairmap_rules::engine::{RulesetInput, compile_with_level};
+
+    let mut pack = test_pack(&rule("strict", "192[.]0[.]2[.]1"));
+    let strict = pack.rules[0].clone();
+    let mut costly = strict.clone();
+    costly.id = "costly".into();
+    costly.relax_level = Some(RelaxLevel::L1);
+    costly.matcher = Matcher::Regex {
+        pattern: "(([a-z]{16}){16}){64}".into(),
+        value_group: None,
+    };
+    let mut referenced = strict;
+    referenced.id = "referenced".into();
+    referenced.relax_level = Some(RelaxLevel::L2);
+    referenced.matcher = Matcher::Keywords {
+        terms: Vec::new(),
+        dictionary: Some("example.words".into()),
+        case_insensitive: false,
+        whole_word: false,
+    };
+    let words = dictionary(
+        "format_version = 1\nid = 'example.words'\nname = 'words'\nversion = '1.0.0'\nkind = 'keywords'\nproduces = 'account'\n[[entries]]\nkey = 'samplelocal'\n",
+    );
+    let vocabulary = vocabulary();
+    let disabled = std::collections::BTreeSet::new();
+    let input = |pack| RulesetInput {
+        packs: vec![(pack, PackOrigin::Imported { signed: true })],
+        disabled: &disabled,
+        dictionaries: vec![words.clone()],
+        registry: None,
+        vocabulary: &vocabulary,
+        limits_user: LoadLimits {
+            max_compiled_bytes: 128 << 10,
+            ..LoadLimits::USER
+        },
+    };
+    let (prior, report) = compile_with_level(input(pack.clone()), RelaxLevel::L0);
+    assert!(report.errors.is_empty());
+    pack.rules.extend([costly, referenced]);
+    let (l0, report) = compile_with_level(input(pack.clone()), RelaxLevel::L0);
+    assert!(report.errors.is_empty());
+    assert_eq!(prior.fingerprint(), l0.fingerprint());
+    let (l2, report) = compile_with_level(input(pack), RelaxLevel::L2);
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|issue| issue.code == PackIssueCode::PackOverBudget)
+    );
+    let blocks = [InputBlock::paragraph("blk_0", "192.0.2.1 samplelocal")];
+    let before = run(&prior, &blocks);
+    assert_eq!(before.mentions.len(), 2);
+    assert!(before == run(&l2, &blocks));
+}

@@ -55,6 +55,171 @@ pub struct EntityShowParams {
     pub cursor: Option<String>,
 }
 
+/// `entity create` 的参数，只接收来源提及。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntityCreateParams {
+    #[serde(default)]
+    pub project: Option<String>,
+    #[schemars(pattern(r"^men_[0-9a-f]{32}$"))]
+    pub mention: String,
+}
+
+/// `entity merge` 与 `entity cannot-link` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntityPairParams {
+    #[serde(default)]
+    pub project: Option<String>,
+    #[schemars(pattern(r"^ent_[0-9a-f]{32}$"))]
+    pub a: String,
+    #[schemars(pattern(r"^ent_[0-9a-f]{32}$"))]
+    pub b: String,
+}
+
+/// `entity split` 的参数；重复的 `--mention` 组成数组。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntitySplitParams {
+    #[serde(default)]
+    pub project: Option<String>,
+    #[schemars(pattern(r"^ent_[0-9a-f]{32}$"))]
+    pub id: String,
+    #[schemars(length(min = 1), inner(pattern(r"^men_[0-9a-f]{32}$")))]
+    pub mention: Vec<String>,
+}
+
+/// `entity confirm` 和 `entity reject` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntityTargetParams {
+    #[serde(default)]
+    pub project: Option<String>,
+    #[schemars(pattern(r"^ent_[0-9a-f]{32}$"))]
+    pub id: String,
+}
+
+/// `entity alias-add` 的参数，只接收名称的来源提及，不接收名称文本。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntityAliasAddParams {
+    #[serde(default)]
+    pub project: Option<String>,
+    #[schemars(pattern(r"^ent_[0-9a-f]{32}$"))]
+    pub id: String,
+    #[schemars(pattern(r"^men_[0-9a-f]{32}$"))]
+    pub mention: String,
+}
+
+/// `entity alias-remove` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntityAliasRemoveParams {
+    #[serde(default)]
+    pub project: Option<String>,
+    #[schemars(pattern(r"^ent_[0-9a-f]{32}$"))]
+    pub id: String,
+    #[schemars(pattern(r"^als_[0-9a-f]{32}$"))]
+    pub alias: String,
+}
+
+/// `entity select-mention` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntitySelectMentionParams {
+    #[serde(default)]
+    pub project: Option<String>,
+    #[schemars(pattern(r"^men_[0-9a-f]{32}$"))]
+    pub mention: String,
+    /// 清除选择而非新作选择；可用已退役提及定位。
+    #[serde(default)]
+    pub clear: bool,
+    /// 仅可与 `clear` 一起使用，精确定位已有选择。
+    #[serde(default)]
+    #[schemars(pattern(r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"))]
+    pub operation: Option<String>,
+}
+
+/// `entity selection` 的参数；可用已退役提及定位。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntitySelectionParams {
+    #[serde(default)]
+    pub project: Option<String>,
+    #[schemars(pattern(r"^men_[0-9a-f]{32}$"))]
+    pub mention: String,
+    /// 同一提及关联多个选择时，用操作 ID 区分。
+    #[serde(default)]
+    #[schemars(pattern(r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"))]
+    pub operation: Option<String>,
+}
+
+/// 人工决定的回执；只包含标识、状态和固定提示。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntityDecisionResult {
+    pub operation_id: String,
+    pub operation: EntityDecisionOperation,
+    /// 受影响的基础实体 ID，例如拆分所创建的新基础 ID。
+    pub basis_entity_ids: Vec<String>,
+    /// 本次决定后的规范实体 ID。
+    pub canonical_entity_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_state: Option<EntitySelectionState>,
+    pub warnings: Vec<EntityDecisionWarning>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EntityDecisionOperation {
+    CreateSoft,
+    Merge,
+    Split,
+    CannotLink,
+    Confirm,
+    Reject,
+    AliasAdd,
+    AliasRemove,
+    SelectCandidate,
+    ClearCandidateSelection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EntityDecisionWarning {
+    /// 已存在阻止自动合并的决定，但人工合并仍然成功。
+    CannotLink,
+}
+
+/// 提及竞争位置的选择状态，不携带原文、值或区间。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntitySelection {
+    pub mention_id: String,
+    pub state: EntitySelectionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_type: Option<EntityType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_mention_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EntitySelectionState {
+    /// 无人工选择，由正常仲裁决定解释。
+    Automatic,
+    /// 当前存在与人工选择匹配的解释。
+    Selected,
+    /// 保留人工选择，但当前没有与之匹配的解释。
+    Pending,
+}
+
 /// 每个规范实体最多一行的有界列表。
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -497,6 +662,16 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
         contract::<EntityList>("cli.entity-list", V),
         contract::<EntityShowParams>("cli.entity-show-params", V),
         contract::<EntityShow>("cli.entity-show", V),
+        contract::<EntityCreateParams>("cli.entity-create-params", V),
+        contract::<EntityPairParams>("cli.entity-pair-params", V),
+        contract::<EntitySplitParams>("cli.entity-split-params", V),
+        contract::<EntityTargetParams>("cli.entity-target-params", V),
+        contract::<EntityAliasAddParams>("cli.entity-alias-add-params", V),
+        contract::<EntityAliasRemoveParams>("cli.entity-alias-remove-params", V),
+        contract::<EntitySelectMentionParams>("cli.entity-select-mention-params", V),
+        contract::<EntitySelectionParams>("cli.entity-selection-params", V),
+        contract::<EntitySelection>("cli.entity-selection", V),
+        contract::<EntityDecisionResult>("cli.entity-decision-result", V),
         contract::<DecisionEnvelope>("ers.decision-envelope", DECISION_ENVELOPE_VERSION),
     ]
 }
@@ -524,6 +699,29 @@ mod tests {
             assert!(serde_json::from_value::<EntityListParams>(obsolete).is_err());
         }
         assert!(serde_json::from_value::<EntityShowParams>(json!({})).is_err());
+    }
+
+    #[test]
+    fn arc_006_ers_005_entity_decisions_do_not_accept_raw_values_or_confirmation_flags() {
+        let mention = "men_0123456789abcdef0123456789abcdef";
+        let id = "ent_0123456789abcdef0123456789abcdef";
+        let split: EntitySplitParams =
+            serde_json::from_value(json!({"id": id, "mention": [mention]})).expect("拆分参数");
+        assert_eq!(split.mention, [mention]);
+        assert!(serde_json::from_value::<EntitySplitParams>(json!({"id": id})).is_err());
+        for extra in ["text", "label", "value", "yes", "mask", "reveal"] {
+            let mut params = json!({"id": id, "mention": mention});
+            params[extra] = json!(true);
+            assert!(serde_json::from_value::<EntityAliasAddParams>(params).is_err());
+        }
+        let selection = json!({"mention_id": mention, "state": "automatic"});
+        let result: EntitySelection = serde_json::from_value(selection.clone()).expect("选择状态");
+        assert_eq!(serde_json::to_value(result).unwrap(), selection);
+        for prohibited in ["raw", "normalized", "span"] {
+            let mut value = selection.clone();
+            value[prohibited] = json!("不应出现在选择状态");
+            assert!(serde_json::from_value::<EntitySelection>(value).is_err());
+        }
     }
 
     #[test]

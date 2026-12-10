@@ -26,6 +26,9 @@ pub(crate) enum Purpose {
     Connectivity,
     /// 项目数据（文档内容、笔记）。
     ProjectData,
+    /// 判断任务的原样例：只能交付给回环或私有地址。
+    #[allow(dead_code, reason = "原样例判断接线待单独审查；现阶段只有闸门测试")]
+    PrivateSamples,
 }
 
 /// 闸门放行的去向：连接这个地址。
@@ -114,7 +117,7 @@ pub(crate) fn decide(
     purpose: Purpose,
     resolved: &[(SocketAddr, Class)],
 ) -> Result<Route, GateError> {
-    if kind == LlmKind::Online && purpose == Purpose::ProjectData {
+    if kind == LlmKind::Online && purpose != Purpose::Connectivity {
         return Err(GateError::OnlineNeedsPseudonymization);
     }
     let mut first_mismatch = None;
@@ -122,7 +125,9 @@ pub(crate) fn decide(
         let Class::Reachable(class) = *class else {
             continue;
         };
-        if allowed(kind, declared, class) {
+        if allowed(kind, declared, class)
+            && !(purpose == Purpose::PrivateSamples && class == AddressClass::Public)
+        {
             return Ok(Route { addr: *addr, class });
         }
         first_mismatch.get_or_insert(class);
@@ -137,7 +142,7 @@ pub(crate) fn check(
     declared: bool,
     purpose: Purpose,
 ) -> Result<Route, GateError> {
-    if kind == LlmKind::Online && purpose == Purpose::ProjectData {
+    if kind == LlmKind::Online && purpose != Purpose::Connectivity {
         return Err(GateError::OnlineNeedsPseudonymization);
     }
     let resolved = dest::resolve(endpoint).map_err(|_| GateError::Resolve)?;
@@ -222,6 +227,26 @@ mod tests {
                 (addr, dest::classify(addr.ip()))
             })
             .collect()
+    }
+
+    #[test]
+    fn llm_002_judge_samples_cannot_reach_public_or_online_addresses() {
+        let public = resolved(&["198.51.100.9:443"]);
+        assert_eq!(
+            decide(LlmKind::SelfHosted, true, Purpose::PrivateSamples, &public),
+            Err(GateError::Mismatch(AddressClass::Public))
+        );
+        let mixed = resolved(&["198.51.100.9:443", "192.168.8.8:443"]);
+        assert_eq!(
+            decide(LlmKind::SelfHosted, true, Purpose::PrivateSamples, &mixed)
+                .unwrap()
+                .class,
+            AddressClass::Private
+        );
+        assert_eq!(
+            decide(LlmKind::Online, true, Purpose::PrivateSamples, &mixed),
+            Err(GateError::OnlineNeedsPseudonymization)
+        );
     }
 
     #[test]

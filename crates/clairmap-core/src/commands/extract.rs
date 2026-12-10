@@ -8,7 +8,9 @@
 //!   （`Engine::with_interrupt`，CLI 在第一次 Ctrl-C 时置起）交给 `ExtractRequest::interrupt`，置起后不再认领新任务、
 //!   进行中的文档不提交，长操作以 `interrupted` 收尾，结果数据照常返回。本命令不装信号处理（那是适配层的事）；
 //!   解析之后自动接续的抽取（`parse::auto_extract`）不接标志：解析的消费运行还没有中断机制，中断它只能结束进程。
+//! - 图谱投影（D155）在抽取事务内登记待办、在抽取运行之后独立发布；`--all` 还会显式回填旧提及。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use clairmap_contracts::audit::AuditAction;
@@ -19,7 +21,11 @@ use clairmap_contracts::extract_cmd::{
     ExtractUnavailable,
 };
 use clairmap_contracts::ontology::CANON_VERSION;
+use clairmap_contracts::rulepack::RelaxLevel;
 use serde_json::Value;
+
+#[path = "extract_relaxed.rs"]
+mod relaxed_read;
 
 use super::ingest::{read_session, write_session};
 use super::project::command_error as project_command_error;
@@ -31,8 +37,11 @@ use crate::Engine;
 use crate::config;
 use crate::infra::db::DbError;
 use crate::modules::extract::{
-    self, ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope,
+    self, ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, RelaxGrouping,
+    RulesetOptions, SandboxEnv,
 };
+use crate::modules::graph;
+use crate::modules::llm::{RELAXATION_ADMITTED, run::Models};
 use crate::modules::project::{self, ProjectSession};
 use crate::runtime::Runtime;
 
@@ -49,7 +58,7 @@ const EXTRACT_RUN_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
     ArgSpec::flag(
         "all",
-        "为全部有当前解析结果的文档各排一个新代次，再消费（与 --stale、--doc、--retry-failed 互斥）",
+        "为全部有当前解析结果的文档各排一个新代次、消费并回填图谱（与 --stale、--doc、--retry-failed 互斥）",
     ),
     ArgSpec::flag(
         "stale",
@@ -83,7 +92,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                 command: "clairmap extract run",
             },
             Example {
-                note: "规则包或词典升级后，重抽取全部有解析结果的文档",
+                note: "重抽取全部有解析结果的文档，并回填实体与关系",
                 command: "clairmap extract run --all",
             },
             Example {
@@ -97,7 +106,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ])
         .effect(Effect::Write)
         .scope(Scope::Project)
-        .audit(&[AuditAction::Extract])
+        .audit(&[AuditAction::Extract, AuditAction::GraphProject])
         .needs_state()
         .sample(|_, _| Value::Object(Default::default()))
         .next_steps(extract_next_steps),
@@ -120,6 +129,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .effect(Effect::ReadOnly)
         .scope(Scope::Project)
         .needs_state(),
+        relaxed_read::spec(),
     ]
 }
 
@@ -159,25 +169,16 @@ fn extract_run(engine: &Engine, params: &ExtractRunParams) -> Result<ExtractSumm
     } else {
         ExtractScope::Queued
     };
-    let config = extract_config(engine, &runtime, &session);
-    let request = ExtractRequest {
-        trigger: ExtractTrigger::Manual,
+    let sandbox = super::parse::sandbox_env(engine, &runtime);
+    match run_extract(
+        engine,
+        &session,
+        &runtime,
+        ExtractTrigger::Manual,
         scope,
-        threads: config.threads,
-        doc_timeout: Duration::from_secs(u64::from(config.doc_timeout_secs)),
-        max_mentions: config.max_mentions_per_doc,
-        interrupt: engine.interrupt(),
-        // 分类（YARA）用：输入超过 `extract.yara_max_mb` 的文档不扫描；沙箱环境取不到时分类留到下一次运行。
-        yara_max_mb: config.yara_max_mb,
-        sandbox: super::parse::sandbox_env(engine, &runtime),
-    };
-    let progress = |progress: ExtractProgress| {
-        engine.emit_progress(ProgressEvent::extracting(
-            progress.completed,
-            progress.total,
-        ));
-    };
-    match extract::run_extract(&session, &runtime.global, &request, Some(&progress)) {
+        sandbox,
+        ruleset_options(&runtime)?,
+    ) {
         Ok(summary) => Ok(summary),
         Err(ExtractRunError::MetaNewer) => {
             // 库由更新的程序写入：抽取拒绝运行，其余功能照常（D94 第 6 点）。结果数据里说明原因，doctor 给修法。
@@ -190,21 +191,160 @@ fn extract_run(engine: &Engine, params: &ExtractRunParams) -> Result<ExtractSumm
     }
 }
 
+/// 手工和自动抽取共用的编排：与提及同事务登记，抽取结束后再尝试发布图谱（D155）。
+pub(super) fn run_extract(
+    engine: &Engine,
+    session: &ProjectSession,
+    runtime: &Runtime,
+    trigger: ExtractTrigger,
+    scope: ExtractScope,
+    sandbox: Option<SandboxEnv>,
+    options: RulesetOptions,
+) -> Result<ExtractSummary, ExtractRunError> {
+    let backfill = scope == ExtractScope::All;
+    let explicit = match &scope {
+        ExtractScope::Document(doc) => Some(doc.clone()),
+        _ => None,
+    };
+    let config = extract_config(engine, runtime, session);
+    let request = ExtractRequest {
+        trigger,
+        scope,
+        threads: config.threads,
+        doc_timeout: Duration::from_secs(u64::from(config.doc_timeout_secs)),
+        max_mentions: config.max_mentions_per_doc,
+        interrupt: if trigger == ExtractTrigger::Manual {
+            engine.interrupt()
+        } else {
+            None
+        },
+        // 分类（YARA）用：输入超过 `extract.yara_max_mb` 的文档不扫描；沙箱环境取不到时分类留到下一次运行。
+        yara_max_mb: config.yara_max_mb,
+        sandbox,
+    };
+    let progress = |progress: ExtractProgress| {
+        engine.emit_progress(ProgressEvent::extracting(
+            progress.completed,
+            progress.total,
+        ));
+    };
+    let mut summary = extract::run_extract_configured(
+        session,
+        &runtime.global,
+        &request,
+        Some(&progress),
+        Some(&graph::invalidate_document),
+        options,
+    )?;
+    if !summary.interrupted {
+        if let Some(doc) = explicit {
+            reconcile_graph_documents(engine, session, &[doc]);
+        }
+        if summary.truncated > 0
+            && !backfill
+            && graph::reconcile_truncated(&session.db, session.via, || {
+                request
+                    .interrupt
+                    .as_deref()
+                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
+            })
+            .is_err()
+        {
+            engine.push_notices(vec![
+                "未能登记抽取截断；图谱保留旧证据，必要时显式回填。".into(),
+            ]);
+        }
+        // 即使没有抽取任务，也可继续处理已登记的图谱待办。
+        maintain_graph(
+            engine,
+            session,
+            runtime,
+            backfill,
+            request.interrupt.as_deref(),
+        );
+        // 图谱阶段也响应 Ctrl-C，已提交的抽取结果仍然保留。
+        summary.interrupted = request
+            .interrupt
+            .is_some_and(|flag| flag.load(Ordering::SeqCst));
+    }
+    Ok(summary)
+}
+
+/// 既有生产端跳过提交回调时，对本次已知文档作有界对账；不会反转事实提交。
+pub(super) fn reconcile_graph_documents(
+    engine: &Engine,
+    session: &ProjectSession,
+    documents: &[String],
+) {
+    if graph::reconcile_documents(&session.db, session.via, documents).is_err() {
+        engine.push_notices(vec![
+            "部分图谱版本未对齐；已提交的提及保留，可用 clairmap extract run --all 重建。".into(),
+        ]);
+    }
+}
+
+/// 图谱有独立的发布结果；失败不反转抽取或模型任务。提示只含固定文字与计数，机器可从图谱读接口查询状态。
+pub(super) fn maintain_graph(
+    engine: &Engine,
+    session: &ProjectSession,
+    runtime: &Runtime,
+    backfill: bool,
+    interrupt: Option<&AtomicBool>,
+) {
+    let notice = match graph::maintain_session(session, runtime, backfill, interrupt) {
+        Ok(report) if backfill || report.published > 0 || report.failed > 0
+            || report.projection.state != clairmap_contracts::entity::ProjectionState::Current => {
+            use clairmap_contracts::entity::ProjectionState;
+            let pending = report.projection.pending.map_or_else(|| "未确定".into(), |count| count.to_string());
+            let mut notice = format!("图谱投影：本次发布 {}，失败 {}，待处理 {}。", report.published, report.failed, pending);
+            match report.projection.state {
+                ProjectionState::BackfillRequired => notice.push_str("首次回填用 clairmap extract run --all。"),
+                ProjectionState::Pending => notice.push_str("图谱未完整；运行 clairmap extract run 继续处理，规则换版用 --stale。"),
+                ProjectionState::Current => {},
+            }
+            notice
+        }
+        Ok(_) => return,
+        Err(_) => "图谱投影没有完成；已提交的提及保留。稍后运行 clairmap extract run 重试；首次回填用 --all。".to_string(),
+    };
+    engine.push_notices(vec![notice]);
+}
+
 /// `extract status`。
 fn extract_status(
     engine: &Engine,
     params: &ExtractStatusParams,
 ) -> Result<ExtractStatus, CommandError> {
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
+    let options = ruleset_options(&runtime)?;
     let nested = session.db.read(|project| {
         Ok(runtime
             .global
-            .read(|global| extract::status(project, global)))
+            .read(|global| extract::status_configured(project, global, options)))
     });
     match nested {
         Ok(Ok(status)) => Ok(status),
         Ok(Err(error)) | Err(error) => Err(store_failure(error)),
     }
+}
+
+/// 装配参数只由命令层决定；`extract` 不读取 `llm` 配置或发起网络请求。
+fn ruleset_options(runtime: &Runtime) -> Result<RulesetOptions, CommandError> {
+    let models = Models::load(&runtime.global)?;
+    let policy = admitted_relaxation(RELAXATION_ADMITTED, || models.relaxation_level());
+    Ok(RulesetOptions {
+        model_dictionary: models.has_project_model(),
+        // 判断方式随所选配置走；抽取与过期比较只使用级别，不读取模型配置。
+        relax_level: policy.map_or(RelaxLevel::L0, |(level, _)| level),
+    })
+}
+
+/// D122 的内部准入。识别到合适的档位不等于已经通过放宽评测；它不是命令参数或用户设置。
+fn admitted_relaxation(
+    admitted: bool,
+    select: impl FnOnce() -> Option<(RelaxLevel, RelaxGrouping)>,
+) -> Option<(RelaxLevel, RelaxGrouping)> {
+    if admitted { select() } else { None }
 }
 
 /// 抽取没有开始的理由（`MetaNewer`）：一份只有指纹与版本的占位结果数据（`unavailable` 非空）。
@@ -274,11 +414,7 @@ pub(super) fn store_failure(error: DbError) -> CommandError {
 }
 
 /// 一个项目生效的 `extract.*` 配置（缺省 → 全局文件 → 该项目的项目层 → 环境变量，`config::resolve`）。
-pub(super) fn extract_config(
-    engine: &Engine,
-    runtime: &Runtime,
-    session: &ProjectSession,
-) -> ExtractConfig {
+fn extract_config(engine: &Engine, runtime: &Runtime, session: &ProjectSession) -> ExtractConfig {
     let stored = project::config_values(&runtime.global, &session.id).unwrap_or_default();
     config::resolve(
         &runtime.locations.data_dir.path,
@@ -329,4 +465,63 @@ pub(super) fn extract_next_steps(data: &Value) -> Vec<String> {
         steps.push("clairmap extract status  # 查看抽取队列与按类型的提及数".to_string());
     }
     steps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn llm_006_extract_admission_is_closed_by_default() {
+        assert_eq!(
+            admitted_relaxation(RELAXATION_ADMITTED, || Some((
+                RelaxLevel::L2,
+                RelaxGrouping::Individual
+            ))),
+            None,
+        );
+        assert_eq!(
+            admitted_relaxation(false, || panic!("没有准入时不应选择放宽配置")),
+            None,
+        );
+    }
+
+    #[test]
+    fn llm_006_extract_ruleset_does_not_relax_with_a_configured_model() {
+        use clairmap_contracts::audit::Via;
+
+        let project = crate::modules::ingest::test_support::TestProject::new();
+        let runtime = &project.runtime;
+        let default = ruleset_options(runtime).expect("没有模型的装配参数");
+        assert_eq!(default.relax_level, RelaxLevel::L0);
+        assert!(!default.model_dictionary);
+        let params = serde_json::from_value(serde_json::json!({
+            "name": "local-judge", "protocol": "openai", "base_url": "http://127.0.0.1:1/v1",
+            "model": "fixture", "kind": "local", "tier": "2C",
+        }))
+        .expect("构造模型配置");
+        crate::modules::llm::config::add(&runtime.global, Via::Cli, &params, None)
+            .expect("保存离线测试配置");
+        let models = Models::load(&runtime.global).expect("模型配置");
+        assert_eq!(
+            models.relaxation_level(),
+            Some((RelaxLevel::L2, RelaxGrouping::Individual))
+        );
+        let options = ruleset_options(runtime).expect("有模型的装配参数");
+        assert_eq!(options.relax_level, RelaxLevel::L0);
+        assert!(options.model_dictionary, "放宽准入不关闭已有的词表配置");
+    }
+
+    #[test]
+    fn llm_006_extract_admission_preserves_selected_level_and_grouping() {
+        assert_eq!(admitted_relaxation(true, || None), None);
+        for policy in [
+            (RelaxLevel::L1, RelaxGrouping::Grouped),
+            (RelaxLevel::L1, RelaxGrouping::SecretsIndividual),
+            (RelaxLevel::L2, RelaxGrouping::SecretsIndividual),
+            (RelaxLevel::L2, RelaxGrouping::Individual),
+        ] {
+            assert_eq!(admitted_relaxation(true, || Some(policy)), Some(policy));
+        }
+    }
 }

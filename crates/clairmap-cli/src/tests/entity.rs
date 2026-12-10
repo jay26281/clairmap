@@ -1,10 +1,15 @@
-//! `entity` 的 CLI 接线：项目选择、结果契约、用法错误与投影尚未完成时的退出码。
+//! `entity` 的 CLI 接线：项目选择、参数校验、人工决定和选择状态。
 
-use clairmap_contracts::entity::{EntityList, ProjectionState};
+use clairmap_contracts::entity::{
+    EntityDecisionOperation, EntityDecisionResult, EntityList, EntitySelection,
+    EntitySelectionState, ProjectionState,
+};
 
 use super::*;
 
 const ENTITY_ID: &str = "ent_0123456789abcdef0123456789abcdef";
+const MENTION_ID: &str = "men_0123456789abcdef0123456789abcdef";
+const OPERATION_ID: &str = "019ab632-4600-7000-8000-000000000002";
 
 #[test]
 fn arc_006_arc_007_entity_reads_report_empty_current_graph() {
@@ -76,4 +81,163 @@ fn sec_012_log_004_entity_reads_reject_legacy_display_flags_and_invalid_inputs()
         assert_eq!(json_of(&output)["error"]["code"], "USAGE");
         assert!(!output.stdout.contains(invalid) && !output.stderr.contains(invalid));
     }
+}
+
+#[test]
+fn ers_005_entity_decisions_validate_without_echoing_selectors_or_accepting_yes() {
+    let temp = TempDir::new("entity-decision-usage");
+    let invalid = "synthetic-invalid-selector";
+    for command in [
+        &["create", invalid][..],
+        &["merge", ENTITY_ID, invalid],
+        &["split", ENTITY_ID],
+        &[
+            "split",
+            ENTITY_ID,
+            "--mention",
+            MENTION_ID,
+            "--mention",
+            invalid,
+        ],
+        &["confirm", ENTITY_ID, "--yes"],
+        &["alias-add", ENTITY_ID, MENTION_ID, invalid],
+        &["alias-remove", ENTITY_ID, invalid],
+        &["select-mention", MENTION_ID, "--operation", OPERATION_ID],
+        &[
+            "select-mention",
+            MENTION_ID,
+            "--clear",
+            "--operation",
+            invalid,
+        ],
+        &["selection", MENTION_ID, "--operation", invalid],
+    ] {
+        let mut args = vec!["clairmap", "entity"];
+        args.extend_from_slice(command);
+        args.push("--json");
+        let output = plain(&temp, &args);
+        assert_eq!(output.code, 2, "{command:?}");
+        assert_eq!(json_of(&output)["error"]["code"], "USAGE");
+        assert!(!output.stdout.contains(invalid) && !output.stderr.contains(invalid));
+    }
+    assert!(!temp.0.join("data").exists());
+}
+
+#[test]
+fn ers_005_ext_012_entity_selection_round_trips_through_cli() {
+    let temp = TempDir::new("entity-selection");
+    let engine = Engine::with_overrides(PathOverrides {
+        key_dir: Some(temp.0.join("keys")),
+        data_dir: Some(temp.0.join("data")),
+    })
+    .without_clairmap_env();
+    let spec = commands::find("entity.select-mention").expect("已登记选择命令");
+    let sample = spec.sample.expect("选择命令的测试示例")(&engine, &temp.0);
+    let mention = sample["mention"].as_str().expect("示例提及 ID");
+
+    let status = |operation: Option<&str>| {
+        let mut args = vec!["clairmap", "entity", "selection", mention, "--json"];
+        if let Some(id) = operation {
+            args.extend_from_slice(&["--operation", id]);
+        }
+        let output = plain(&temp, &args);
+        assert_eq!(output.code, 0, "{}", output.stderr);
+        serde_json::from_value::<EntitySelection>(data_of(&output)).expect("选择状态契约")
+    };
+    assert_eq!(status(None).state, EntitySelectionState::Automatic);
+
+    let selected = plain(
+        &temp,
+        &["clairmap", "entity", "select-mention", mention, "--json"],
+    );
+    assert_eq!(selected.code, 0, "{}", selected.stderr);
+    let receipt: EntityDecisionResult =
+        serde_json::from_value(data_of(&selected)).expect("选择回执契约");
+    assert_eq!(receipt.operation, EntityDecisionOperation::SelectCandidate);
+    assert_eq!(
+        receipt.selection_state,
+        Some(EntitySelectionState::Selected)
+    );
+
+    let selection = status(Some(&receipt.operation_id));
+    assert_eq!(selection.mention_id, mention);
+    assert_eq!(selection.state, EntitySelectionState::Selected);
+    assert_eq!(
+        selection.operation_id.as_deref(),
+        Some(receipt.operation_id.as_str())
+    );
+    let clear = plain(
+        &temp,
+        &[
+            "clairmap",
+            "entity",
+            "select-mention",
+            mention,
+            "--clear",
+            "--operation",
+            &receipt.operation_id,
+            "--json",
+        ],
+    );
+    assert_eq!(clear.code, 0, "{}", clear.stderr);
+    let cleared: EntityDecisionResult =
+        serde_json::from_value(data_of(&clear)).expect("清除回执契约");
+    assert_eq!(
+        cleared.operation,
+        EntityDecisionOperation::ClearCandidateSelection
+    );
+    assert_eq!(
+        cleared.selection_state,
+        Some(EntitySelectionState::Automatic)
+    );
+    assert_eq!(status(None).state, EntitySelectionState::Automatic);
+}
+
+#[test]
+fn prj_006_entity_decisions_target_project_and_deny_writes_after_archive() {
+    let temp = TempDir::new("entity-decision-project");
+    let project = create_project(&temp, "实体决定测试公司", "实体决定");
+    for command in [&["confirm", ENTITY_ID][..], &["selection", MENTION_ID]] {
+        let mut args = vec!["clairmap", "entity"];
+        args.extend_from_slice(command);
+        args.extend_from_slice(&["--project", &project, "--json"]);
+        let output = plain(&temp, &args);
+        assert_eq!(output.code, 3, "{}", output.stderr);
+    }
+    assert_eq!(
+        plain(
+            &temp,
+            &["clairmap", "project", "archive", "--project", &project]
+        )
+        .code,
+        0
+    );
+    let denied = plain(
+        &temp,
+        &[
+            "clairmap",
+            "entity",
+            "confirm",
+            ENTITY_ID,
+            "--project",
+            &project,
+            "--json",
+        ],
+    );
+    assert_eq!(denied.code, 5);
+    assert_eq!(json_of(&denied)["error"]["code"], "DENIED");
+    let read = plain(
+        &temp,
+        &[
+            "clairmap",
+            "entity",
+            "selection",
+            MENTION_ID,
+            "--project",
+            &project,
+            "--json",
+        ],
+    );
+    assert_eq!(read.code, 3);
+    assert_eq!(json_of(&read)["error"]["code"], "NOT_FOUND");
 }

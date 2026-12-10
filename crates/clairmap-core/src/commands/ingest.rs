@@ -504,7 +504,7 @@ fn sample_batch_show(engine: &Engine, scratch: &Path) -> Value {
     json!({ "batch": batch })
 }
 
-fn sample_doc(engine: &Engine, scratch: &Path) -> Value {
+pub(super) fn sample_doc(engine: &Engine, scratch: &Path) -> Value {
     let report = sample_report(engine, scratch);
     let document = report
         .get("items")

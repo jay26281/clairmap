@@ -709,6 +709,11 @@
         }
       ]
     },
+    "RelaxLevel": {
+      "maximum": 2,
+      "minimum": 0,
+      "type": "integer"
+    },
     "Rule": {
       "additionalProperties": false,
       "description": "规则。\n\n刻意不实现 `Debug`：样例文本与属性值是带值的内容（LOG-004）。",
@@ -818,6 +823,17 @@
             }
           ],
           "description": "产出的实体类型；分类规则可不填。"
+        },
+        "relax_level": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RelaxLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "最低放宽级别（ADR-0042 D122）；缺省 L0，L1/L2 只产出待判断候选。"
         },
         "severity": {
           "$ref": "#/$defs/Severity",

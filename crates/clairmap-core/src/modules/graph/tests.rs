@@ -27,6 +27,12 @@ use resolve::FIXTURE_LEGACY as LEGACY;
 const BODY: &str = "节点 198.51.100.42:8443";
 
 fn ok(engine: &Engine, name: &str, params: Value) -> Value {
+    super::maintenance::with_test_run_budget(std::time::Duration::from_secs(600), || {
+        crate::commands::with_test_read_budget(None, || command_ok(engine, name, params))
+    })
+}
+
+fn command_ok(engine: &Engine, name: &str, params: Value) -> Value {
     let reply = engine
         .run_command(name, params)
         .unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -34,17 +40,21 @@ fn ok(engine: &Engine, name: &str, params: Value) -> Value {
     reply.data
 }
 
-fn stage(p: &TestProject, doc: &str, generation: u32, truncated: bool) {
+pub(super) fn stage(p: &TestProject, doc: &str, generation: u32, truncated: bool) {
+    stage_body(p, doc, generation, truncated, BODY);
+}
+
+fn stage_body(p: &TestProject, doc: &str, generation: u32, truncated: bool, body: &str) {
     let locator = Locator {
         line_start: Some(1),
         line_end: Some(1),
         ..Locator::default()
     };
-    let sha = "a".repeat(64);
+    let sha = hex_lower(&<sha2::Sha256 as sha2::Digest>::digest(body.as_bytes()));
     let mut ir = StagedIr {
         head: AcceptedHead {
             sha256: sha.clone(),
-            size: BODY.len() as u64,
+            size: body.len() as u64,
             detected: "text".into(),
             declared_extension: Some("txt".into()),
             extension_mismatch: false,
@@ -68,7 +78,7 @@ fn stage(p: &TestProject, doc: &str, generation: u32, truncated: bool) {
             id: block_id(&sha, "clairmap.text@1", &locator_jcs(&locator), 0),
             parent: None,
             kind: BlockKind::Paragraph,
-            text: BODY.into(),
+            text: body.into(),
             locator,
             hidden: None,
             origin: TextOrigin::Native,
@@ -106,9 +116,7 @@ fn fixture() -> Fixture {
     );
     let doc = added["document_id"].as_str().unwrap().to_owned();
     stage(&p, &doc, 1, false);
-    let extracted = ok(&engine, "extract.run", json!({}));
-    assert_eq!(extracted["done"], 1);
-    assert_eq!(extracted["truncated"], 0);
+    extract_without_graph(&p, 1);
     let unbuilt = ok(&engine, "entity.list", json!({}));
     assert_eq!(unbuilt["projection"]["state"], "backfill_required");
     assert!(
@@ -148,15 +156,23 @@ fn fixture() -> Fixture {
         })
         .unwrap()
         .unwrap();
+    let proof = p
+        .runtime
+        .global
+        .read(|g| {
+            Ok(p.session
+                .db
+                .read(|v| super::rule_version::RuleProof::certify(g, v, fp.clone())))
+        })
+        .unwrap()
+        .unwrap();
     write_tx(&p.session, |tx| {
         let v = tx.query_view();
-        let (task, published_fp) =
-            extract::complete_graph_input(&v, &doc, 1)?.expect("完整抽取状态");
+        let (_, published_fp) = extract::complete_graph_input(&v, &doc, 1)?.expect("完整抽取状态");
         let ip_loc = extract::evidence_location(&v, &mention_ip)?.expect("IP 准确证据");
         let svc_loc = extract::evidence_location(&v, &mention_service)?.expect("服务准确证据");
         assert!(published_fp == fp);
-        tx.execute("UPDATE grf_projection_state SET phase='current', generation=1, scan_complete=1 WHERE key='project'", &[])?;
-        tx.execute("INSERT INTO grf_doc_projection(document_id,published_input,state,published_generation,published_ruleset,published_extract_task) VALUES (?1,'{}','current',1,?2,?3)", &[(&doc).into(), (&fp).into(), (&task).into()])?;
+        super::maintenance::seed_current(tx, &doc, &proof)?;
         let hlc = tx.hlc_packed();
         let client = tx.client_id().to_owned();
         resolve::seed_read_fixture(tx, &doc, &ip, &service, &mention_ip, &mention_service)?;
@@ -249,7 +265,7 @@ fn grf_001_entity_relation_read_verified_evidence_and_reject_cursor_reuse() {
         .len();
     op.write(|tx| {
         tx.execute(
-            "UPDATE grf_doc_projection SET pending_input = '{}' WHERE document_id = ?1",
+            "UPDATE grf_doc_projection SET pending_input = published_input, state = 'pending', reason = 'queued' WHERE document_id = ?1",
             &[(&f.doc).into()],
         )?;
         Ok::<_, SqlError>(())
@@ -375,4 +391,342 @@ fn grf_001_ers_002_source_time_and_document_match_the_same_evidence() {
         })
         .unwrap()
         .unwrap();
+}
+
+fn extract_without_graph(p: &TestProject, documents: u64) {
+    use clairmap_contracts::extract_cmd::ExtractTrigger;
+    let result = extract::run_extract(
+        &p.session,
+        &p.runtime.global,
+        &extract::ExtractRequest {
+            trigger: ExtractTrigger::Manual,
+            scope: extract::ExtractScope::Queued,
+            threads: 2,
+            doc_timeout: std::time::Duration::from_secs(15),
+            max_mentions: 20_000,
+            interrupt: None,
+            yara_max_mb: 1,
+            sandbox: None,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(result.done, documents);
+    assert_eq!(result.truncated, 0);
+}
+
+fn document(p: &TestProject, engine: &Engine, body: &str) -> String {
+    let added = ok(engine, "note.add", json!({"text":body,"no_parse":true}));
+    let doc = added["document_id"].as_str().unwrap().to_owned();
+    stage_body(p, &doc, 1, false, body);
+    doc
+}
+
+fn projection_audits(p: &TestProject) -> Vec<crate::modules::audit::EventSummary> {
+    crate::modules::audit::list_events(&p.session.db)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action == "graph_project" && e.outcome == "success")
+        .collect()
+}
+
+#[test]
+fn grf_001_production_zero_hits_backfill_and_reopen() {
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    document(&p, &engine, "没有可识别的命中项");
+    let zero = ok(&engine, "extract.run", json!({}));
+    assert_eq!(zero["done"], 1);
+    let listing = ok(&engine, "entity.list", json!({}));
+    assert_eq!(listing["projection"]["state"], "current");
+    assert_eq!(listing["items"], json!([]));
+    let events = projection_audits(&p);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].detail.as_ref().unwrap()["documents"], 1);
+    assert_eq!(events[0].detail.as_ref().unwrap()["entities_changed"], 0);
+    ok(&engine, "extract.run", json!({}));
+    assert_eq!(projection_audits(&p).len(), 1);
+
+    let old = TestProject::new();
+    let engine = old.env.engine();
+    document(&old, &engine, BODY);
+    document(&old, &engine, "不包含抽取命中");
+    extract_without_graph(&old, 2);
+    assert_eq!(
+        ok(&engine, "entity.list", json!({}))["projection"]["state"],
+        "backfill_required"
+    );
+    assert!(projection_audits(&old).is_empty());
+    let backfill = ok(&engine, "extract.run", json!({"all":true}));
+    assert_eq!(backfill["done"], 2);
+    let listing = ok(&old.env.engine(), "entity.list", json!({}));
+    assert_eq!(listing["projection"]["state"], "current");
+    assert!(!listing["items"].as_array().unwrap().is_empty());
+    let published: u64 = projection_audits(&old)
+        .iter()
+        .map(|e| e.detail.as_ref().unwrap()["documents"].as_u64().unwrap())
+        .sum();
+    assert_eq!(published, 2);
+}
+
+#[test]
+fn grf_001_production_rule_change_covers_zero_hits_and_partial_refresh() {
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    let positive = document(&p, &engine, BODY);
+    document(&p, &engine, "没有可识别的命中项");
+    ok(&engine, "extract.run", json!({"all":true}));
+    let packs = ok(&engine, "rule.list", json!({}));
+    let pack = packs["packs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "clairmap.network")
+        .expect("内置网络规则包")["id"]
+        .clone();
+    ok(&engine, "rule.disable", json!({"target":pack}));
+    assert_eq!(
+        ok(&engine, "entity.list", json!({}))["projection"]["reason"],
+        "stale_input"
+    );
+    ok(&engine, "extract.run", json!({"doc":positive}));
+    assert_eq!(
+        ok(&engine, "entity.list", json!({}))["projection"]["state"],
+        "pending"
+    );
+    let summary = ok(&engine, "extract.run", json!({"stale":true}));
+    assert_eq!(summary["done"], 1);
+    assert_eq!(
+        ok(&engine, "entity.list", json!({}))["projection"]["state"],
+        "current"
+    );
+}
+
+#[test]
+#[ignore = "合成高扇出测量；单独运行并记录耗时"]
+fn grf_001_high_fanout_publication_and_evidence_timing() {
+    use std::time::Instant;
+    const DOCUMENTS: usize = 64;
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    for i in 0..DOCUMENTS {
+        let body = format!("节点 198.51.100.42 端口 {}/tcp", 8443 + i);
+        let doc = crate::modules::note::add_note(&p.session, &body, &Default::default())
+            .unwrap()
+            .document_id;
+        stage_body(&p, &doc, 1, false, &body);
+    }
+    extract_without_graph(&p, DOCUMENTS as u64);
+    let start = Instant::now();
+    let first = super::maintain_session(&p.session, &p.runtime, true, None).unwrap();
+    let publication_ms = start.elapsed().as_millis();
+    assert_eq!(first.published, DOCUMENTS as u64);
+    assert_eq!(first.failed, 0);
+    let service = ids_of(&p.session)
+        .entity_id(EntityType::Ip, 1, "198.51.100.42")
+        .unwrap();
+    let start = Instant::now();
+    let rules = p
+        .runtime
+        .global
+        .read(|g| {
+            Ok(p.session
+                .db
+                .read(|v| Ok(extract::active_ruleset(g, Some(v))?.ruleset.fingerprint())))
+        })
+        .unwrap()
+        .unwrap();
+    let rules_ms = start.elapsed().as_millis();
+    assert!(rules != [0; 32]);
+    let start = Instant::now();
+    let detail = command_ok(&engine, "entity.show", json!({"id":service,"limit":1000}));
+    let evidence_ms = start.elapsed().as_millis();
+    assert_eq!(detail["evidence"].as_array().unwrap().len(), DOCUMENTS);
+    let start = Instant::now();
+    let relations = command_ok(
+        &engine,
+        "relation.list",
+        json!({"entity":service,"limit":1000}),
+    );
+    let neighbors_ms = start.elapsed().as_millis();
+    assert_eq!(relations["items"].as_array().unwrap().len(), DOCUMENTS);
+    eprintln!(
+        "高扇出：文档={DOCUMENTS} 发布毫秒={publication_ms} 规则装配毫秒={rules_ms} 证据毫秒={evidence_ms} 邻接毫秒={neighbors_ms}"
+    );
+    let started = Instant::now();
+    let listed = command_ok(&engine, "entity.list", json!({"type":"ip","limit":1}));
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    let list_ms = started.elapsed().as_millis();
+    let started = Instant::now();
+    let related = command_ok(&engine, "relation.list", json!({"limit":1}));
+    let one_relation_ms = started.elapsed().as_millis();
+    let started = Instant::now();
+    let edge = command_ok(
+        &engine,
+        "relation.show",
+        json!({"id":related["items"][0]["id"]}),
+    );
+    assert_eq!(edge["evidence"].as_array().unwrap().len(), 2);
+    let show_ms = started.elapsed().as_millis();
+    eprintln!("单条：实体列表毫秒={list_ms} 关系列表毫秒={one_relation_ms} 关系详情毫秒={show_ms}");
+}
+
+#[test]
+fn grf_001_d116_source_publication_and_withdrawal_use_same_transaction() {
+    use clairmap_contracts::common::Span;
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    let label = "星原测试系统";
+    let doc = document(&p, &engine, label);
+    ok(&engine, "extract.run", json!({}));
+    let block_id = p
+        .session
+        .db
+        .read(|v| {
+            Ok(parse::ir_blocks_after(v, &doc, 1, None, 1)?
+                .remove(0)
+                .block_id)
+        })
+        .unwrap();
+    let source = [extract::SourceMention {
+        block_seq: 0,
+        block_id,
+        span: Span {
+            start: 0,
+            end: label.len() as u32,
+        },
+        kind: EntityType::BusinessSystem,
+        column: None,
+        template: "note_extract.entities".into(),
+        template_version: 1,
+        model: "fixture".into(),
+        tier: "1A".into(),
+    }];
+    let replace = |mentions: &[extract::SourceMention]| {
+        write_tx(&p.session, |tx| {
+            assert!(extract::replace_source_mentions(
+                tx,
+                extract::SourceReplacement {
+                    document_id: &doc,
+                    parse_generation: 1,
+                    partition: extract::ModelPartition::Note,
+                    mentions,
+                    collect_terms: false,
+                    column_hints: &[],
+                },
+                Some(&super::invalidate_document)
+            )?);
+            assert_eq!(
+                super::projection_status(&tx.query_view())?.state,
+                ProjectionState::Pending
+            );
+            Ok::<_, SqlError>(())
+        });
+    };
+    replace(&source);
+    assert_eq!(
+        ok(&engine, "entity.list", json!({}))["projection"]["state"],
+        "pending"
+    );
+    let retry = ok(&engine, "extract.run", json!({}));
+    assert_eq!(retry["done"], 0);
+    let mentions = p
+        .session
+        .db
+        .read(|v| extract::graph_mentions(v, &doc, 100))
+        .unwrap();
+    let model = mentions
+        .iter()
+        .find(|m| m.source == Source::Model)
+        .expect("模型事实");
+    let created = ok(&engine, "entity.create", json!({"mention":model.id}));
+    let id = created["basis_entity_ids"][0].clone();
+    let live = ok(&engine, "entity.show", json!({"id":id}));
+    assert_eq!(live["entity"]["sources"], json!(["model"]));
+    assert_eq!(live["evidence"][0]["source"], "model");
+    replace(&[]);
+    assert_eq!(ok(&engine, "entity.list", json!({}))["items"], json!([]));
+    let retry = ok(&engine, "extract.run", json!({}));
+    assert_eq!(retry["done"], 0);
+    let retired = ok(&engine, "entity.show", json!({"id":id}));
+    assert_eq!(retired["projection"]["state"], "current");
+    assert_eq!(retired["entity"]["retired"], true);
+    assert_eq!(retired["evidence"][0]["retired"], true);
+}
+
+#[test]
+fn ers_005_manual_split_preserves_exact_evidence_on_both_sides() {
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    let args = super::sample_entity_decision(&engine, "split");
+    let basis = args["id"].clone();
+    let moved = args["mention"][0].clone();
+    let result = ok(&engine, "entity.split", args);
+    let new = result["basis_entity_ids"][1].clone();
+    let original = ok(&engine, "entity.show", json!({"id":basis}));
+    let split = ok(&engine, "entity.show", json!({"id":new}));
+    assert_eq!(split["entity"]["identity_kind"], "manual_partition");
+    assert_eq!(split["evidence"][0]["mention_id"], moved);
+    assert_eq!(split["evidence"][0]["retired"], false);
+    assert_ne!(original["evidence"][0]["mention_id"], moved);
+    assert_eq!(original["evidence"][0]["retired"], false);
+    let merged = ok(&engine, "entity.merge", json!({"a":basis,"b":new}));
+    let minimum = [basis.as_str().unwrap(), new.as_str().unwrap()]
+        .into_iter()
+        .min()
+        .unwrap();
+    assert_eq!(merged["canonical_entity_ids"], json!([minimum]));
+    let history = ok(&engine, "entity.show", json!({"id":new}));
+    assert_eq!(history["evidence"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn grf_001_budget_yields_authentic_cursor_but_detail_conflicts() {
+    let f = fixture();
+    let engine = f.p.env.engine();
+    let first = crate::commands::with_test_read_budget(Some(1), || {
+        command_ok(&engine, "entity.list", json!({}))
+    });
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["projection"]["state"], "pending");
+    assert_eq!(first["projection"]["reason"], "budget_exceeded");
+    let cursor = &first["next_cursor"];
+    assert!(cursor.is_string());
+    let last = ok(&engine, "entity.list", json!({"cursor":cursor}));
+    assert_eq!(last["items"].as_array().unwrap().len(), 1);
+    assert!(first["items"][0]["id"].as_str() < last["items"][0]["id"].as_str());
+    assert_eq!(last["projection"]["state"], "current");
+    assert!(last.get("next_cursor").is_none());
+    let result = crate::commands::with_test_read_budget(Some(0), || {
+        engine.run_command("entity.show", json!({"id":f.ip}))
+    });
+    assert!(result.is_err_and(|e| e.code == clairmap_contracts::cli::ErrorCode::Conflict));
+}
+
+#[test]
+fn grf_001_legacy_proof_refresh_does_not_republish_or_write_on_read() {
+    let f = fixture();
+    let p = &f.p;
+    let engine = p.env.engine();
+    write_tx(&p.session, |tx| {
+        super::rule_version::remove_proof_for_test(tx)
+    });
+    let revision = crate::modules::audit::list_events(&p.session.db)
+        .unwrap()
+        .len();
+    let old = ok(&engine, "entity.list", json!({}));
+    assert_eq!(old["projection"]["reason"], "stale_input");
+    assert_eq!(old["items"], json!([]));
+    assert_eq!(
+        crate::modules::audit::list_events(&p.session.db)
+            .unwrap()
+            .len(),
+        revision
+    );
+    assert_eq!(ok(&engine, "extract.run", json!({}))["done"], 0);
+    assert_eq!(
+        ok(&engine, "entity.list", json!({}))["projection"]["state"],
+        "current"
+    );
+    assert!(projection_audits(p).is_empty());
 }

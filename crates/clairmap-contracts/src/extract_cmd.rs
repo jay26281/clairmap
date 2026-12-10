@@ -211,6 +211,57 @@ pub enum MentionFlag {
     Unbound,
 }
 
+/// 放宽候选的独立读取入口；待判与判真候选不在本列表。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RelaxedListParams {
+    pub project: Option<String>,
+    pub document: String,
+    #[serde(default)]
+    pub state: RelaxedView,
+    /// 只和判假一起用：也查询被后续抽取替代的判假记录。
+    #[serde(default)]
+    pub history: bool,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RelaxedView {
+    #[default]
+    Uncertain,
+    False,
+}
+
+/// 一条尚未成为正式提及的规则候选；值不进入日志或错误。
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RelaxedItem {
+    pub mention_id: String,
+    pub block_id: String,
+    pub span: Span,
+    #[serde(rename = "type")]
+    pub entity_type: EntityType,
+    pub level: crate::rulepack::RelaxLevel,
+    #[schemars(extend("x-untrusted" = true))]
+    pub raw: String,
+    pub rule: String,
+    pub state: RelaxedView,
+    /// 产生候选的规则抽取任务 ID。
+    pub extract_task: String,
+    /// 该条记录是否已被一次新的抽取收回。
+    pub retired: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct RelaxedList {
+    pub items: Vec<RelaxedItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
 /// `mention list` 的参数（D99 第 1 点）。只读。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -405,6 +456,8 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
         contract::<ExtractSummary>("cli.extract-run", ENVELOPE_VERSION),
         contract::<ExtractStatusParams>("cli.extract-status-params", ENVELOPE_VERSION),
         contract::<ExtractStatus>("cli.extract-status", ENVELOPE_VERSION),
+        contract::<RelaxedListParams>("cli.extract-relaxed-list-params", ENVELOPE_VERSION),
+        contract::<RelaxedList>("cli.extract-relaxed-list", ENVELOPE_VERSION),
         contract::<MentionListParams>("cli.mention-list-params", ENVELOPE_VERSION),
         contract::<MentionList>("cli.mention-list", ENVELOPE_VERSION),
         contract::<MentionShowParams>("cli.mention-show-params", ENVELOPE_VERSION),

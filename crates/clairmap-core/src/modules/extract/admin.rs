@@ -24,10 +24,10 @@ use clairmap_contracts::rule_cmd::{
     MatcherKind, PackIssue, PackIssueCode, PackOrigin, PackRow, RuleCheckReport, RuleDetail,
     RuleHit, RuleImportResult, RuleList, RuleListParams, RuleRow, RuleTestResult, RuleToggleResult,
 };
-use clairmap_contracts::rulepack::{Matcher, Rule, RulePack};
+use clairmap_contracts::rulepack::{Matcher, RelaxLevel, Rule, RulePack};
 use clairmap_rules::engine::{
     BlockInput, Budget, DocInput, ExternalRefInput, ExtractError, Extraction, Ruleset,
-    RulesetInput, compile,
+    RulesetInput, compile_with_level,
 };
 use clairmap_rules::pack::{LoadLimits, PackOrigin as PackSource, parse_pack, text_digest};
 
@@ -1051,14 +1051,17 @@ fn compile_packs(
     let registry: PlatformRegistry = toml::from_str(clairmap_rules::builtin::registry())
         .map_err(|_| SqlError::invalid_input("内置平台注册表无法解析"))?;
     let disabled = BTreeSet::new();
-    Ok(compile(RulesetInput {
-        packs,
-        disabled: &disabled,
-        dictionaries,
-        registry: Some(registry),
-        vocabulary: &vocabulary,
-        limits_user: LoadLimits::USER,
-    }))
+    Ok(compile_with_level(
+        RulesetInput {
+            packs,
+            disabled: &disabled,
+            dictionaries,
+            registry: Some(registry),
+            vocabulary: &vocabulary,
+            limits_user: LoadLimits::USER,
+        },
+        RelaxLevel::L2,
+    ))
 }
 
 /// 内置词典（全部）。
