@@ -1,0 +1,110 @@
+{
+  "$defs": {
+    "EntityDecisionOperation": {
+      "enum": [
+        "create_soft",
+        "merge",
+        "split",
+        "cannot_link",
+        "confirm",
+        "reject",
+        "alias_add",
+        "alias_remove",
+        "select_candidate",
+        "clear_candidate_selection"
+      ],
+      "type": "string"
+    },
+    "EntityDecisionWarning": {
+      "oneOf": [
+        {
+          "const": "cannot_link",
+          "description": "已存在阻止自动合并的决定，但人工合并仍然成功。",
+          "type": "string"
+        }
+      ]
+    },
+    "EntitySelectionState": {
+      "oneOf": [
+        {
+          "const": "automatic",
+          "description": "无人工选择，由正常仲裁决定解释。",
+          "type": "string"
+        },
+        {
+          "const": "selected",
+          "description": "当前存在与人工选择匹配的解释。",
+          "type": "string"
+        },
+        {
+          "const": "pending",
+          "description": "保留人工选择，但当前没有与之匹配的解释。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.entity-decision-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "人工决定的回执；只包含标识、状态和固定提示。",
+  "properties": {
+    "alias_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "basis_entity_ids": {
+      "description": "受影响的基础实体 ID，例如拆分所创建的新基础 ID。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "canonical_entity_ids": {
+      "description": "本次决定后的规范实体 ID。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "mention_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "operation": {
+      "$ref": "#/$defs/EntityDecisionOperation"
+    },
+    "operation_id": {
+      "type": "string"
+    },
+    "selection_state": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EntitySelectionState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "warnings": {
+      "items": {
+        "$ref": "#/$defs/EntityDecisionWarning"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "operation_id",
+    "operation",
+    "basis_entity_ids",
+    "canonical_entity_ids",
+    "warnings"
+  ],
+  "title": "EntityDecisionResult",
+  "type": "object"
+}

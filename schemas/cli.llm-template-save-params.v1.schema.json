@@ -1,0 +1,30 @@
+{
+  "$id": "urn:clairmap:schema:cli.llm-template-save-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "确认保存一张表的映射。只能经交互式 CLI 或 GUI 由用户亲自确认。",
+  "properties": {
+    "candidate": {
+      "description": "`llm candidates` 中当前表的一条通过核对的完整列候选 ID（UUIDv7）。",
+      "type": "string"
+    },
+    "document": {
+      "description": "文档 ID 或前缀。",
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "document",
+    "candidate"
+  ],
+  "title": "LlmTemplateSaveParams",
+  "type": "object"
+}

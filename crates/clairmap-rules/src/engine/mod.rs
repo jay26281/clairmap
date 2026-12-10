@@ -37,7 +37,8 @@ pub(crate) mod session;
 pub mod support;
 mod util;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use clairmap_contracts::common::Span;
@@ -45,7 +46,7 @@ use clairmap_contracts::dictionary::{Dictionary, PlatformRegistry, Vocabulary};
 use clairmap_contracts::ir::{BlockKind, ExternalRefKind, HiddenReason, Locator, TextOrigin};
 use clairmap_contracts::ontology::{AttributePair, EntityType, MentionPart};
 use clairmap_contracts::rule_cmd::{RuleHit, SampleReport};
-use clairmap_contracts::rulepack::RulePack;
+use clairmap_contracts::rulepack::{RelaxLevel, RulePack};
 
 use crate::pack::{LoadLimits, LoadReport, PackOrigin};
 
@@ -75,6 +76,7 @@ pub struct RulesetInput<'a> {
 
 /// 编译好的规则集（会话直接用的内部形态）。
 pub(crate) struct Compiled {
+    pub(crate) level: RelaxLevel,
     pub(crate) rules: Vec<CompiledRule>,
     pub(crate) packs: Vec<PackInfo>,
     /// 门控自动机；一条规则都没有字面量时是空的。
@@ -87,7 +89,7 @@ pub(crate) struct Compiled {
     pub(crate) gated: Vec<usize>,
     /// 键值规则。
     pub(crate) key_value: Vec<usize>,
-    pub(crate) examples: ExampleRanges,
+    pub(crate) examples: Arc<ExampleRanges>,
     pub(crate) yara_digest: Option<[u8; 32]>,
     pub(crate) yara: Vec<YaraRuleRef>,
     pub(crate) fingerprint: [u8; 32],
@@ -96,7 +98,7 @@ pub(crate) struct Compiled {
     /// 有逐块扫描的关键词规则：只有这时才需要全半角归一。
     pub(crate) has_keywords: bool,
     /// 词典索引与编译好的平台注册表（D97 第 1、4 点）：收尾草稿时加属性用；规范值与提及 ID 不读它。
-    pub(crate) dicts: crate::dict::Dictionaries,
+    pub(crate) dicts: Arc<crate::dict::Dictionaries>,
 }
 
 impl Compiled {
@@ -129,12 +131,41 @@ pub(crate) struct PackInfo {
 /// 编译好的规则集。
 pub struct Ruleset {
     compiled: Compiled,
+    relaxed: Vec<Compiled>,
+    fingerprint: [u8; 32],
 }
 
-/// 编译规则集：有问题的规则跳过那一条、冒用保留前缀的包整包跳过，问题全部记进报告，不让一个坏包拖垮全部。
+/// 按 L0 编译严格规则集。有问题的规则跳过那一条，冒用保留前缀的包整包跳过，问题记进报告。
 pub fn compile(input: RulesetInput<'_>) -> (Ruleset, LoadReport) {
-    let (compiled, report) = compile::compile(input);
-    (Ruleset { compiled }, report)
+    compile_with_level(input, RelaxLevel::L0)
+}
+
+/// 编译到指定放宽上限（D122）。各级独立编译和限额；返回的报告覆盖所有选中的级别。
+pub fn compile_with_level(input: RulesetInput<'_>, max_level: RelaxLevel) -> (Ruleset, LoadReport) {
+    let (compiled, mut report) = compile::compile_layer(&input, RelaxLevel::L0, None);
+    let mut relaxed = Vec::new();
+    for level in [RelaxLevel::L1, RelaxLevel::L2] {
+        if level > max_level {
+            break;
+        }
+        let (layer, issues) = compile::compile_layer(&input, level, Some(&compiled));
+        report.errors.extend(issues.errors);
+        report.warnings.extend(issues.warnings);
+        report.ungated_rules.extend(issues.ungated_rules);
+        relaxed.push(layer);
+    }
+    if !relaxed.is_empty() {
+        report.ungated_rules.sort();
+    }
+    let fingerprint = fingerprint::with_relax_level(&compiled, &relaxed, max_level);
+    (
+        Ruleset {
+            compiled,
+            relaxed,
+            fingerprint,
+        },
+        report,
+    )
 }
 
 impl Ruleset {
@@ -146,14 +177,31 @@ impl Ruleset {
 
     /// 规则集指纹：SHA-256 覆盖按固定顺序排列的组成清单（引擎版本与修订、`CANON_VERSION`、`ONTOLOGY_REVISION`、
     /// 启用的规则包的 ID / 版本 / 结构摘要、生效的停用项、词典与注册表与词表的 ID / 版本 / 摘要），
-    /// 格式见 [`fingerprint`]。
+    /// 非 L0 时额外覆盖放宽上限及各放宽层摘要；格式见 [`fingerprint`]。
     pub fn fingerprint(&self) -> [u8; 32] {
-        self.compiled.fingerprint
+        self.fingerprint
     }
 
-    /// 开一个文档的抽取会话。`budget` 是这份文档的时限与候选上限（D101 第 4 点）。
+    /// 开一个文档的严格抽取会话。不论编译级别始终只跑 L0，`budget` 是严格抽取的时限与候选上限。
     pub fn begin(&self, doc: DocInput, budget: Budget) -> ExtractSession<'_> {
         ExtractSession::new(&self.compiled, &doc.document_id, budget, None, false)
+    }
+
+    /// 开一个独立的放宽会话，L0 或没有启用的放宽规则时返回 `None`。
+    /// 调用方应设有限的时限与候选数；它不占用严格会话的预算。
+    pub fn begin_relaxed(&self, doc: DocInput, budget: Budget) -> Option<RelaxedSession<'_>> {
+        let layers: Vec<_> = self
+            .relaxed
+            .iter()
+            .filter(|layer| layer.rules.iter().any(|rule| rule.enabled))
+            .map(|layer| {
+                (
+                    layer.level,
+                    ExtractSession::new(layer, &doc.document_id, budget, None, false),
+                )
+            })
+            .collect();
+        (!layers.is_empty()).then_some(RelaxedSession { layers, budget })
     }
 
     /// 启用的 YARA 规则（按引用排序；核心按它组装 `task.yara`，D92 第 2 点）。
@@ -166,40 +214,52 @@ impl Ruleset {
         self.compiled.yara_digest
     }
 
-    /// 跑样例：`target` 是包 ID 或 `<包 ID>/<规则 ID>`（词典合成的规则是 `dict/<词典 ID>`）。
+    /// 跑已选级别的样例：`target` 是包 ID 或 `<包 ID>/<规则 ID>`（词典合成的规则是 `dict/<词典 ID>`）。
     pub fn run_samples(&self, target: &str) -> SampleReport {
-        crate::samples::run(self, target)
+        let mut report = SampleReport::default();
+        for layer in std::iter::once(&self.compiled).chain(&self.relaxed) {
+            let result = crate::samples::run(layer, target);
+            report.passed += result.passed;
+            report.failed.extend(result.failed);
+        }
+        report
     }
 
     /// `rule test --text`：对一段文本跑 `target` 里的规则（一个块；文本像 `键 = 值` 而目标是键值规则时是 `key_value` 块）。
     pub fn test_text(&self, target: &str, text: &str) -> Vec<RuleHit> {
-        crate::samples::test_text(self, target, text)
+        let mut hits: Vec<_> = std::iter::once(&self.compiled)
+            .chain(&self.relaxed)
+            .flat_map(|layer| crate::samples::test_text(layer, target, text))
+            .collect();
+        hits.sort_by(|a, b| {
+            a.span
+                .start
+                .cmp(&b.span.start)
+                .then_with(|| a.rule.cmp(&b.rule))
+        });
+        hits
     }
+}
 
-    pub(crate) fn compiled(&self) -> &Compiled {
-        &self.compiled
-    }
-
+impl Compiled {
     /// `target`（包 ID 或 `<包 ID>/<规则 ID>`）对应的规则下标，按编译顺序。
     pub(crate) fn rules_of_target(&self, target: &str) -> Vec<usize> {
-        let compiled = &self.compiled;
-        if let Some(rule) = compiled.rule_by_reference(target) {
+        if let Some(rule) = self.rule_by_reference(target) {
             return vec![rule];
         }
-        compiled
-            .pack(target)
+        self.pack(target)
             .map(|pack| pack.rules.clone())
             .unwrap_or_default()
     }
 
     /// 只跑 `target` 里的规则的会话（样例与 `rule test`）：不看 `enabled`，不限候选数，没有时限。
     pub(crate) fn begin_filtered(&self, document_id: &str, target: &str) -> ExtractSession<'_> {
-        let mut only = vec![false; self.compiled.rules.len()];
+        let mut only = vec![false; self.rules.len()];
         for rule in self.rules_of_target(target) {
             only[rule] = true;
         }
         ExtractSession::new(
-            &self.compiled,
+            self,
             document_id,
             Budget {
                 deadline: None,
@@ -209,6 +269,71 @@ impl Ruleset {
             true,
         )
     }
+}
+
+/// 一份文档的放宽会话。与严格会话独立，不接收外部引用、不产出文档标签。
+pub struct RelaxedSession<'a> {
+    layers: Vec<(RelaxLevel, ExtractSession<'a>)>,
+    budget: Budget,
+}
+
+impl RelaxedSession<'_> {
+    /// 喂与严格会话相同的一块。
+    pub fn feed(&mut self, block: &BlockInput<'_>) -> Result<(), ExtractError> {
+        for (_, session) in &mut self.layers {
+            session.feed(block)?;
+        }
+        Ok(())
+    }
+
+    /// 结束放宽会话。传入同一文档的严格提及，按提及 ID 去重，严格提及优先、其次保留最低级别。
+    /// 严格结果若已截断，调用方应跳过放宽；放宽某级截断后，不再使用更高一级的结果。
+    /// 超时则放宽结果整份舍弃；不会修改严格提及或其统计。
+    pub fn finish(self, strict: &[CandidateMention]) -> Result<RelaxedExtraction, ExtractError> {
+        let mut seen: HashSet<String> = strict.iter().map(|mention| mention.id.clone()).collect();
+        let mut result = RelaxedExtraction::default();
+        for (level, session) in self.layers {
+            let layer = session.finish()?;
+            result.truncated |= layer.truncated;
+            for mention in layer.mentions {
+                if self
+                    .budget
+                    .deadline
+                    .is_some_and(|deadline| Instant::now() >= deadline)
+                {
+                    return Err(ExtractError::Timeout);
+                }
+                if seen.insert(mention.id.clone()) {
+                    if result.candidates.len() == self.budget.max_mentions as usize {
+                        result.truncated = true;
+                        break;
+                    }
+                    result.candidates.push(RelaxedCandidate { mention, level });
+                }
+            }
+            // 较低级没扫全时，高一级的候选不一定真需要这个级别。
+            if result.truncated {
+                break;
+            }
+        }
+        Ok(result)
+    }
+}
+
+/// 与严格抽取分开的待判断候选。任何一项都不是正式命中。
+#[derive(Clone, Default, PartialEq)]
+pub struct RelaxedExtraction {
+    /// 每个提及 ID 只保留最低的放宽级别。
+    pub candidates: Vec<RelaxedCandidate>,
+    /// 放宽候选达到独立预算上限而截断。
+    pub truncated: bool,
+}
+
+/// 一条待判断候选与使它出现的最低级别。不实现 `Debug`（LOG-004）。
+#[derive(Clone, PartialEq)]
+pub struct RelaxedCandidate {
+    pub mention: CandidateMention,
+    pub level: RelaxLevel,
 }
 
 /// 一个文档的输入。
@@ -711,7 +836,7 @@ text = "none"
                 .any(|issue| issue.rule.as_deref() == Some("broken")),
             "坏规则的错误照常报告"
         );
-        assert_eq!(ruleset.compiled().rules.len(), 32);
+        assert_eq!(ruleset.compiled.rules.len(), 32);
         let mut session = ruleset.begin(
             DocInput {
                 document_id: "doc_1".into(),
@@ -1001,9 +1126,9 @@ fn ext_001_throughput_on_synthetic_log() {
         vocabulary: &vocabulary,
         limits_user: LoadLimits::USER,
     };
-    let (gated, report) = compile::compile(input());
+    let (gated, report) = compile::compile_layer(&input(), RelaxLevel::L0, None);
     assert!(report.errors.is_empty(), "{:?}", report.errors);
-    let (mut open, _) = compile::compile(input());
+    let (mut open, _) = compile::compile_layer(&input(), RelaxLevel::L0, None);
     // 预筛关：没有可用字面量的规则列表换成全部逐块扫描的规则，门控自动机去掉。
     open.always = open
         .rules
@@ -1260,7 +1385,7 @@ fn ext_001_throughput_per_rule() {
     ));
     let disabled = BTreeSet::new();
     let vocabulary = test_support::vocabulary();
-    let (compiled, report) = compile::compile(RulesetInput {
+    let (compiled, report) = compile(RulesetInput {
         packs: vec![(pack, PackOrigin::Imported { signed: true })],
         disabled: &disabled,
         dictionaries: Vec::new(),
@@ -1269,6 +1394,7 @@ fn ext_001_throughput_per_rule() {
         limits_user: LoadLimits::USER,
     });
     assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let compiled = compiled.compiled;
     let text = synthetic_log(1 << 20);
     let lines: Vec<String> = text.lines().map(str::to_string).collect();
     let ids: Vec<String> = (0..lines.len()).map(|seq| format!("blk_{seq}")).collect();

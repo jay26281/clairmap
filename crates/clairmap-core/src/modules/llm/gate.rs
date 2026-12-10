@@ -24,7 +24,7 @@ use super::net::url::Endpoint;
 pub(crate) enum Purpose {
     /// `llm test` 的探针：只有内置的虚构文本，不含项目数据。
     Connectivity,
-    /// 项目数据（文档内容、笔记）。
+    /// 项目数据（文档内容、笔记，以及判断任务的样例原值，ADR-0049）。
     ProjectData,
 }
 
@@ -114,7 +114,7 @@ pub(crate) fn decide(
     purpose: Purpose,
     resolved: &[(SocketAddr, Class)],
 ) -> Result<Route, GateError> {
-    if kind == LlmKind::Online && purpose == Purpose::ProjectData {
+    if kind == LlmKind::Online && purpose != Purpose::Connectivity {
         return Err(GateError::OnlineNeedsPseudonymization);
     }
     let mut first_mismatch = None;
@@ -137,7 +137,7 @@ pub(crate) fn check(
     declared: bool,
     purpose: Purpose,
 ) -> Result<Route, GateError> {
-    if kind == LlmKind::Online && purpose == Purpose::ProjectData {
+    if kind == LlmKind::Online && purpose != Purpose::Connectivity {
         return Err(GateError::OnlineNeedsPseudonymization);
     }
     let resolved = dest::resolve(endpoint).map_err(|_| GateError::Resolve)?;
@@ -222,6 +222,23 @@ mod tests {
                 (addr, dest::classify(addr.ip()))
             })
             .collect()
+    }
+
+    /// ADR-0049（D166）：判断样例原值按项目数据处理。用户声明的自托管服务即使在公网地址上也放行
+    /// （企业自己部署的模型可能经公网映射）；在线服务一律拒绝。
+    #[test]
+    fn llm_002_judge_samples_follow_the_declared_destination_not_the_address() {
+        let public = resolved(&["198.51.100.9:443"]);
+        assert_eq!(
+            decide(LlmKind::SelfHosted, true, Purpose::ProjectData, &public)
+                .unwrap()
+                .class,
+            AddressClass::Public
+        );
+        assert_eq!(
+            decide(LlmKind::Online, true, Purpose::ProjectData, &public),
+            Err(GateError::OnlineNeedsPseudonymization)
+        );
     }
 
     #[test]

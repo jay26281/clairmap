@@ -9,12 +9,18 @@ use clairmap_contracts::entity::{
     EntityAlias, EntityAliasValue, EntityMember, EntityShow, EntitySummary, GraphEvidence,
     ProjectionReason, ProjectionState, ProjectionStatus,
 };
-use clairmap_contracts::ontology::{EntityType, OntologyPhase, Source, Status};
+use clairmap_contracts::ontology::{CANON_VERSION, EntityType, OntologyPhase, Source, Status};
 use serde::{Deserialize, Serialize};
 
 use super::store::{self, Basis};
 use crate::infra::db::{Query, SqlError, enum_text};
 use crate::modules::{extract, ingest};
+
+/// 只在条目边界让出；硬中断标志专用于 SQLite 在组装一条记录时触及期限。
+pub(crate) struct PageBudget<'a> {
+    pub(crate) exhausted: &'a dyn Fn() -> bool,
+    pub(crate) sql_interrupted: &'a dyn Fn() -> bool,
+}
 
 pub(crate) type ReadResult<T> = Result<T, ReadError>;
 
@@ -32,15 +38,20 @@ impl From<SqlError> for ReadError {
     }
 }
 
+type PublishedGeneration<'a> = dyn Fn(&str, Option<u32>) -> Result<Option<u32>, SqlError> + 'a;
+
 /// 同一读事务内的有界证据检查。文档覆盖由拥有者 graph 提供，resolve 不访问 grf 表。
 pub(crate) struct Snapshot<'a, 'db> {
     pub(in crate::modules) view: &'a Query<'db>,
     pub(crate) generation: u64,
     projection: ProjectionStatus,
-    document_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
+    document_generation: &'a PublishedGeneration<'a>,
     location_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
     docs: RefCell<HashMap<String, DocumentCheck>>,
+    endpoints: RefCell<HashMap<String, Option<EntitySummary>>>,
     stale: Cell<bool>,
+    page_budget: Option<&'a PageBudget<'a>>,
+    yielded: Cell<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -55,8 +66,9 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         view: &'a Query<'db>,
         generation: u64,
         projection: ProjectionStatus,
-        document_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
+        document_generation: &'a PublishedGeneration<'a>,
         location_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
+        page_budget: Option<&'a PageBudget<'a>>,
     ) -> Self {
         Self {
             view,
@@ -65,7 +77,10 @@ impl<'a, 'db> Snapshot<'a, 'db> {
             document_generation,
             location_generation,
             docs: RefCell::default(),
+            endpoints: RefCell::default(),
             stale: Cell::new(false),
+            page_budget,
+            yielded: Cell::new(false),
         }
     }
 
@@ -78,10 +93,11 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         }
         let exists = ingest::search_document(self.view, id)?;
         let result = if exists {
+            let located = (self.location_generation)(id)?;
             DocumentCheck {
                 exists,
-                published: (self.document_generation)(id)?,
-                located: (self.location_generation)(id)?,
+                published: (self.document_generation)(id, located)?,
+                located,
             }
         } else {
             DocumentCheck {
@@ -95,6 +111,13 @@ impl<'a, 'db> Snapshot<'a, 'db> {
     }
 
     pub(crate) fn projection(&self) -> ProjectionStatus {
+        if self.yielded.get() && self.projection.state != ProjectionState::BackfillRequired {
+            return ProjectionStatus {
+                state: ProjectionState::Pending,
+                reason: Some(ProjectionReason::BudgetExceeded),
+                pending: None,
+            };
+        }
         if self.stale.get() && self.projection.state == ProjectionState::Current {
             ProjectionStatus {
                 state: ProjectionState::Pending,
@@ -213,6 +236,7 @@ pub(in crate::modules) fn valid_role(s: &str) -> bool {
 
 /// 每段按稳定键顺序截断，不拆开条目。转成 Value 只用于计大小，不拿它作标识或比较。
 pub(in crate::modules) fn collect_page<T: Serialize, R>(
+    snap: &Snapshot<'_, '_>,
     rows: impl IntoIterator<Item = R>,
     limit: u32,
     mut map: impl FnMut(R) -> ReadResult<(Position, Option<T>)>,
@@ -224,7 +248,27 @@ pub(in crate::modules) fn collect_page<T: Serialize, R>(
     let limit = limit.clamp(1, 1000) as usize;
     let mut previous = start.clone();
     for row in rows {
-        let (position, item) = map(row)?;
+        let partial = |items, previous| {
+            snap.yielded.set(true);
+            Ok(Page {
+                items,
+                next: Some(previous),
+            })
+        };
+        // 没有可推进的键时不发原地循环的游标；至少尝试首条，硬期限仍由 SQLite 兜底。
+        if snap.page_budget.is_some_and(|b| (b.exhausted)()) && previous != *start {
+            return partial(items, previous);
+        }
+        let (position, item) = match map(row) {
+            Ok(value) => value,
+            Err(ReadError::Sql(_))
+                if previous != *start
+                    && snap.page_budget.is_some_and(|b| (b.sql_interrupted)()) =>
+            {
+                return partial(items, previous);
+            }
+            Err(error) => return Err(error),
+        };
         if let Some(item) = item {
             let bytes = serde_json::to_vec(&item)
                 .map_err(|_| SqlError::row_shape(0))?
@@ -330,6 +374,17 @@ pub(in crate::modules) fn inspect_supports(
     filter: &EvidenceFilter<'_>,
     historical: bool,
 ) -> ReadResult<(bool, bool, u64)> {
+    inspect_supports_with(snap, supports, historical, |e, eligible| {
+        Ok(eligible && filter.matches(e))
+    })
+}
+
+fn inspect_supports_with(
+    snap: &Snapshot<'_, '_>,
+    supports: &[Support],
+    historical: bool,
+    mut matches: impl FnMut(&GraphEvidence, bool) -> ReadResult<bool>,
+) -> ReadResult<(bool, bool, u64)> {
     if supports.len() > MAX_SUPPORTS as usize {
         return Err(ReadError::Budget);
     }
@@ -349,7 +404,8 @@ pub(in crate::modules) fn inspect_supports(
             total += 1;
             live += u64::from(!e.retired);
             stale |= !support.historical && e.retired;
-            matched |= (historical || !e.retired) && filter.matches(&e);
+            // 即使已经命中，仍核对聚合的其余活跃支持，不能输出有陈旧贡献的摘要。
+            matched |= matches(&e, historical || !e.retired)?;
         } else if !support.historical {
             snap.stale.set(true);
             stale = true;
@@ -399,6 +455,15 @@ fn summarize(
     if !matched || evidence_count == 0 || (retired && !historical) {
         return Ok(None);
     }
+    make_summary(snap, basis, evidence_count, retired).map(Some)
+}
+
+fn make_summary(
+    snap: &Snapshot<'_, '_>,
+    basis: &Basis,
+    evidence_count: u64,
+    retired: bool,
+) -> ReadResult<EntitySummary> {
     let member = &basis.member;
     let current_values = store::values(snap.view, &member.id)?;
     // 只发当前类中可证明唯一的规范值。规范 ID 不保证属于当前 canon_v 的成员。
@@ -406,7 +471,7 @@ fn summarize(
         [(v, n)] => (Some(*v), Some(n.clone())),
         _ => (None, None),
     };
-    Ok(Some(EntitySummary {
+    Ok(EntitySummary {
         id: member.id.clone(),
         entity_type: member.entity_type,
         identity_kind: member.identity_kind,
@@ -418,7 +483,7 @@ fn summarize(
         confidence: basis.confidence,
         evidence_count,
         retired,
-    }))
+    })
 }
 
 /// 图谱和 10b 在同一快照内读任一端点；历史可见性与实体详情相同。
@@ -426,10 +491,19 @@ pub(in crate::modules) fn endpoint(
     snap: &Snapshot<'_, '_>,
     basis_id: &str,
 ) -> ReadResult<Option<EntitySummary>> {
-    let Some(basis) = known_basis(snap, basis_id)? else {
-        return Ok(None);
+    if let Some(hit) = snap.endpoints.borrow().get(basis_id) {
+        return Ok(hit.clone());
+    }
+    let value = match known_basis(snap, basis_id)? {
+        Some(basis) => summarize(snap, &basis, &EvidenceFilter::default(), true)?,
+        None => None,
     };
-    summarize(snap, &basis, &EvidenceFilter::default(), true)
+    // 高扇出时多个边读取同一个端点。只缓存身份有限的一页，不跨读事务保留原值。
+    let mut endpoints = snap.endpoints.borrow_mut();
+    if endpoints.len() < 128 {
+        endpoints.insert(basis_id.to_owned(), value.clone());
+    }
+    Ok(value)
 }
 
 pub(crate) fn entity_page(
@@ -452,6 +526,7 @@ pub(crate) fn entity_page(
     let more = rows.len() > MAX_SCAN as usize;
     rows.truncate(MAX_SCAN as usize);
     collect_page(
+        snap,
         rows,
         limit,
         |basis| {
@@ -478,6 +553,206 @@ pub(crate) fn entities_for_documents(
         return Err(ReadError::Usage);
     }
     entity_page(snap, filter, start, limit)
+}
+
+/// 只接受已登记的实体谓词。与文档、来源和时间在同一条活跃支持上判定。
+#[derive(Clone, Copy)]
+pub(crate) enum EntityPredicate<'a> {
+    Any,
+    CredentialKind(&'a str),
+    NormalizedIp(&'a str),
+}
+
+pub(crate) struct LiveEntityFilter<'a> {
+    pub(crate) types: &'a [EntityType],
+    pub(crate) state: Option<Status>,
+    pub(crate) evidence: EvidenceFilter<'a>,
+    pub(crate) predicate: EntityPredicate<'a>,
+}
+
+pub(crate) struct LiveEntityMatch {
+    pub(crate) summary: Option<EntitySummary>,
+    pub(crate) documents: BTreeSet<String>,
+}
+
+fn matches_payload(
+    snap: &Snapshot<'_, '_>,
+    evidence: &GraphEvidence,
+    predicate: EntityPredicate<'_>,
+    charge: &mut impl FnMut(u32, usize) -> bool,
+) -> ReadResult<bool> {
+    if matches!(predicate, EntityPredicate::Any) {
+        return Ok(true);
+    }
+    // 载荷筛选要求支持明确记住发布客户端，而不只记住相同的 HLC 值。
+    if evidence.payload_revision_by.is_none() {
+        snap.stale.set(true);
+        return Ok(false);
+    }
+    if !charge(1, 512) {
+        return Err(ReadError::Budget);
+    }
+    // checked 已在同一查询快照核对代次与提及修订；这里只读它指向的提及，不采用相邻提及或派生的类标签。
+    let Some(detail) = extract::mention_detail(snap.view, &evidence.mention_id, false)? else {
+        return Err(SqlError::row_shape(0).into());
+    };
+    // 现有精确 ID 读接口还带同区间及子提及。在这里计入预算，但绝不从这些附带条目取选择器值。
+    let mention = detail.mention;
+    let mut bytes = mention.raw.len() + mention.normalized.len();
+    for attribute in &mention.attributes {
+        bytes = bytes.saturating_add(attribute.name.len() + attribute.value.len() + 64);
+    }
+    let ancillary_count = detail.candidates.len() + detail.children.len();
+    for other in detail.candidates.iter().chain(&detail.children) {
+        bytes = bytes.saturating_add(
+            other.raw.len() + other.normalized.as_ref().map_or(0, String::len) + 512,
+        );
+    }
+    if !charge(ancillary_count as u32, bytes) {
+        return Err(ReadError::Budget);
+    }
+    if detail.retired || mention.document_id != evidence.document_id {
+        return Err(SqlError::row_shape(0).into());
+    }
+    Ok(match predicate {
+        EntityPredicate::Any => true,
+        EntityPredicate::CredentialKind(expected) => {
+            let mut values = mention
+                .attributes
+                .iter()
+                .filter(|attr| attr.name == "credential_kind");
+            mention.entity_type == EntityType::Credential
+                && values.next().is_some_and(|attr| attr.value == expected)
+                && values.next().is_none()
+        }
+        EntityPredicate::NormalizedIp(expected) => {
+            mention.entity_type == EntityType::Ip
+                && mention.canon_v == Some(CANON_VERSION)
+                && mention.normalized == expected
+        }
+    })
+}
+
+/// 搜索专用的活跃支持页。可只取匹配文档，不构造标签、别名或展示摘要。
+/// 预算回调由调用方跨批次/项目共享；只在已完成一个键后继续，预算绝不吞掉未核对的键。
+pub(crate) fn live_entity_page(
+    snap: &Snapshot<'_, '_>,
+    filter: &LiveEntityFilter<'_>,
+    start: &Position,
+    limit: u32,
+    with_summary: bool,
+    mut charge: impl FnMut(u32, usize) -> bool,
+) -> ReadResult<(Page<LiveEntityMatch>, bool)> {
+    filter.evidence.validate()?;
+    let after = match start.key.as_slice() {
+        [] if start.segment == 0 => "",
+        [id] if start.segment == 0 && full_id(id, "ent_") => id.as_str(),
+        _ => return Err(ReadError::Usage),
+    };
+    let ty = match filter.types {
+        [ty] => enum_text(ty),
+        _ => None,
+    };
+    let state = filter.state.as_ref().and_then(enum_text);
+    if !charge(1, 0) {
+        return Err(ReadError::Budget);
+    }
+    let rows = store::entities(
+        snap.view,
+        after,
+        ty.as_deref(),
+        state.as_deref(),
+        false,
+        filter.evidence.documents,
+    )?;
+    let more = rows.len() > MAX_SCAN as usize;
+    let mut page = Page {
+        items: Vec::new(),
+        next: None,
+    };
+    let mut previous = start.clone();
+    let mut bytes = 0;
+    for basis in rows.into_iter().take(MAX_SCAN as usize) {
+        if page.items.len() >= limit as usize {
+            page.next = Some(previous);
+            return Ok((page, false));
+        }
+        let key = Position::new(0, vec![basis.member.id.clone()]);
+        let checked = (|| -> ReadResult<Option<LiveEntityMatch>> {
+            let member = &basis.member;
+            let decoded = member.label.as_ref().map_or(0, String::len)
+                + member.normalized.as_ref().map_or(0, String::len);
+            if !charge(1, decoded + 512) {
+                return Err(ReadError::Budget);
+            }
+            if member.retired
+                || member.entity_type.phase() != OntologyPhase::M1
+                || (!filter.types.is_empty() && !filter.types.contains(&member.entity_type))
+            {
+                return Ok(None);
+            }
+            let supports = store::supports(snap.view, &member.id)?;
+            // 每条使用一条图记录、一次提及回查；文档/代次查询在快照内缓存。
+            if !charge((supports.len() as u32) * 2, 512 * supports.len()) {
+                return Err(ReadError::Budget);
+            }
+            let mut documents = BTreeSet::new();
+            let (_, retired, count) =
+                inspect_supports_with(snap, &supports, false, |e, eligible| {
+                    if !charge(0, e.parts.len() * 128) {
+                        return Err(ReadError::Budget);
+                    }
+                    if !eligible
+                        || e.unavailable
+                        || !filter.evidence.matches(e)
+                        || (with_summary && !documents.is_empty())
+                        || documents.contains(&e.document_id)
+                        || !matches_payload(snap, e, filter.predicate, &mut charge)?
+                    {
+                        return Ok(false);
+                    }
+                    documents.insert(e.document_id.clone());
+                    Ok(true)
+                })?;
+            if retired || documents.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(LiveEntityMatch {
+                summary: with_summary
+                    .then(|| make_summary(snap, &basis, count, false))
+                    .transpose()?,
+                documents,
+            }))
+        })();
+        match checked {
+            Ok(Some(item)) => {
+                if let Some(summary) = &item.summary {
+                    let size = serde_json::to_vec(summary)
+                        .map_err(|_| SqlError::row_shape(0))?
+                        .len()
+                        + 1;
+                    if size > 512 * 1024 {
+                        return Err(ReadError::Budget);
+                    }
+                    if bytes + size > 512 * 1024 {
+                        page.next = Some(previous);
+                        return Ok((page, false));
+                    }
+                    bytes += size;
+                }
+                page.items.push(item);
+            }
+            Ok(None) => {}
+            Err(ReadError::Budget) if previous != *start => {
+                page.next = Some(previous);
+                return Ok((page, true));
+            }
+            Err(error) => return Err(error),
+        }
+        previous = key;
+    }
+    page.next = more.then_some(previous);
+    Ok((page, false))
 }
 
 #[derive(Serialize)]
@@ -528,6 +803,7 @@ pub(crate) fn evidence_page(
     };
     let (rows, more) = evidence_rows(snap, &summary.id, start)?;
     collect_page(
+        snap,
         rows,
         limit,
         |(pos, s)| Ok((pos, s.checked(snap)?)),
@@ -553,6 +829,7 @@ pub(crate) fn entity_detail(
             0 => {
                 let (rows, more) = evidence_rows(snap, canonical, &pos)?;
                 collect_page(
+                    snap,
                     rows,
                     limit,
                     |(key, s)| Ok((key, s.checked(snap)?.map(DetailItem::Evidence))),
@@ -569,6 +846,7 @@ pub(crate) fn entity_detail(
                 let more = rows.len() > MAX_SCAN as usize;
                 rows.truncate(MAX_SCAN as usize);
                 collect_page(
+                    snap,
                     rows,
                     limit,
                     |mut a| {
@@ -583,10 +861,11 @@ pub(crate) fn entity_detail(
                             else {
                                 return Ok((key, None));
                             };
-                            if !snap.document(&loc.document_id)?.exists {
+                            let doc = snap.document(&loc.document_id)?;
+                            if !doc.exists {
                                 return Ok((key, None));
                             }
-                            a.retired |= loc.retired;
+                            a.retired |= loc.retired || doc.published.is_none();
                             if let Some(p) = provenance_id.as_ref()
                                 && ingest::search_provenance(snap.view, &loc.document_id, p)?
                                     .is_none()
@@ -609,6 +888,7 @@ pub(crate) fn entity_detail(
                 let more = rows.len() > MAX_SCAN as usize;
                 rows.truncate(MAX_SCAN as usize);
                 collect_page(
+                    snap,
                     rows,
                     limit,
                     |b| {
@@ -666,4 +946,69 @@ pub(in crate::modules) fn sources(text: &str) -> Result<Vec<Source>, SqlError> {
         .iter()
         .map(|code| crate::infra::db::parse_enum(code).ok_or_else(|| SqlError::row_shape(0)))
         .collect()
+}
+
+/// 只返回指定提及直接支撑的活规范实体，不采用同文档的其他提及或类标签。
+pub(crate) fn entities_at_mention(
+    snap: &Snapshot<'_, '_>,
+    document: &str,
+    generation: u32,
+    mention: &str,
+    charge: &mut impl FnMut(usize) -> ReadResult<()>,
+) -> ReadResult<Vec<clairmap_contracts::location::LocatedGraphItem>> {
+    use clairmap_contracts::location::{LocatedGraphItem, LocatedSupport};
+
+    if snap.document(document)?.published != Some(generation) {
+        snap.stale.set(true);
+        return Ok(Vec::new());
+    }
+    let ids = store::entities_at_mention(snap.view, mention)?;
+    if ids.len() > 16 {
+        return Err(ReadError::Budget);
+    }
+    let mut items = Vec::new();
+    for id in ids {
+        let basis = store::basis(snap.view, &id)?.ok_or_else(|| SqlError::row_shape(0))?;
+        if basis.canonical_id != id {
+            return Err(SqlError::row_shape(0).into());
+        }
+        if basis.member.retired || basis.member.entity_type.phase() != OntologyPhase::M1 {
+            continue;
+        }
+        let all_supports = store::supports(snap.view, &id)?;
+        charge(all_supports.len() * 512)?;
+        let (matched, retired, count) =
+            inspect_supports_with(snap, &all_supports, false, |e, live| {
+                charge(128 * e.parts.len())?;
+                Ok(live && e.mention_id == mention)
+            })?;
+        if !matched || retired || count == 0 {
+            continue;
+        }
+        let mut supports = Vec::new();
+        for support in all_supports.into_iter().filter(|s| s.mention == mention) {
+            charge(512)?;
+            if let Some(e) = support
+                .checked(snap)?
+                .filter(|e| !e.retired && !e.unavailable && e.payload_revision_by.is_some())
+            {
+                supports.push(LocatedSupport {
+                    mention_id: e.mention_id,
+                    source: e.source,
+                    role: e.role,
+                });
+            }
+        }
+        if supports.len() > 64 {
+            return Err(ReadError::Budget);
+        }
+        if !supports.is_empty() {
+            items.push(LocatedGraphItem {
+                id,
+                state: basis.state,
+                supports,
+            });
+        }
+    }
+    Ok(items)
 }

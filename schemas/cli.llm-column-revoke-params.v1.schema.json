@@ -1,0 +1,30 @@
+{
+  "$id": "urn:clairmap:schema:cli.llm-column-revoke-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "撤销指定表头块带出的模型提及，不改规则命中。",
+  "properties": {
+    "document": {
+      "description": "文档 ID 或前缀。",
+      "type": "string"
+    },
+    "header": {
+      "description": "`llm candidates` 中同列 `column` 候选的完整表头块 ID。",
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "document",
+    "header"
+  ],
+  "title": "LlmColumnRevokeParams",
+  "type": "object"
+}

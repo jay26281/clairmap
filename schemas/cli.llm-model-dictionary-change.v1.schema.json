@@ -1,0 +1,21 @@
+{
+  "$id": "urn:clairmap:schema:cli.llm-model-dictionary-change:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "模型收集词典的整层启停结果。",
+  "properties": {
+    "changed": {
+      "description": "这次是否改变状态。",
+      "type": "boolean"
+    },
+    "revoked": {
+      "description": "已撤销（不加载、不收集）。",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "revoked",
+    "changed"
+  ],
+  "title": "LlmModelDictionaryChange",
+  "type": "object"
+}

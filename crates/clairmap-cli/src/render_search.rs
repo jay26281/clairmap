@@ -11,6 +11,8 @@ use std::fmt::Write;
 
 pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
     ("search.text", render_text),
+    ("search.query", render_query),
+    ("search.filter", render_filter),
     ("search.index-status", render_status),
     ("search.index-run", render_run),
 ];
@@ -174,6 +176,212 @@ fn render_text(data: &Value) -> Option<String> {
     }
     if result.more == Some(true) {
         out.push_str("还有其它可见命中。\n");
+    }
+    Some(out)
+}
+
+fn render_query(data: &Value) -> Option<String> {
+    use clairmap_contracts::{entity::ProjectionState, search_query::SearchQuery};
+    let result: SearchQuery = serde_json::from_value(data.clone()).ok()?;
+    let complete = result.projection.state == ProjectionState::Current && result.gaps.is_empty();
+    let mut out = super::entity::projection_header(result.projection);
+    for gap in result.gaps {
+        out.push_str(match gap {
+            clairmap_contracts::search_query::SearchQueryGap::TrustedObservationProviderUnavailable =>
+                "当前版本没有可信观测时间生产者；只会匹配已存在的可信观测事实。\n",
+            clairmap_contracts::search_query::SearchQueryGap::WorkBudgetExhausted =>
+                "达到本页工作预算；可以接续。\n",
+        });
+    }
+    for item in &result.items {
+        let _ = writeln!(
+            out,
+            "实体 {} {}：{}",
+            safe_display(&item.id),
+            item.entity_type.name_zh(),
+            safe_display(&item.label)
+        );
+        super::entity::write_summary_meta(
+            &mut out,
+            item.state,
+            &item.sources,
+            item.confidence,
+            item.evidence_count,
+        );
+        if let Some(normalized) = &item.normalized {
+            let _ = writeln!(out, "  规范值：{}", safe_display(normalized));
+        }
+    }
+    if result.items.is_empty() {
+        out.push_str(if complete && result.next_cursor.is_none() {
+            "没有匹配的实体。\n"
+        } else {
+            "本页没有已核实的实体。\n"
+        });
+    }
+    super::entity::write_cursor(&mut out, result.next_cursor.as_deref());
+    Some(out)
+}
+
+fn render_filter(data: &Value) -> Option<String> {
+    use clairmap_contracts::{location::SourceLocation, search_filter::SearchFilter};
+    let result: SearchFilter = serde_json::from_value(data.clone()).ok()?;
+    let mut out = String::new();
+    let (projects, not_visited, truncated, empty, finished) = match result {
+        SearchFilter::Text {
+            hits,
+            projects,
+            not_visited_projects,
+            truncated,
+            more,
+            ..
+        } => {
+            let empty = hits.is_empty();
+            for hit in hits {
+                let _ = write!(
+                    out,
+                    "项目 {} / {} {:?}/{:?}",
+                    safe_display(&hit.project_id),
+                    safe_display(&hit.document_id),
+                    hit.kind,
+                    hit.field
+                );
+                match hit.location {
+                    SourceLocation::Block {
+                        generation,
+                        block_id,
+                        ..
+                    } => {
+                        let _ = write!(out, " 代 {generation} 块 {}", safe_display(&block_id));
+                    }
+                    SourceLocation::Provenance { provenance_id, .. } => {
+                        let _ = write!(out, " 出处 {}", safe_display(&provenance_id));
+                    }
+                    SourceLocation::Note {
+                        note_id,
+                        version_id,
+                        ..
+                    } => {
+                        let _ = write!(
+                            out,
+                            " 笔记 {} / {}",
+                            safe_display(&note_id),
+                            safe_display(&version_id)
+                        );
+                    }
+                }
+                let _ = writeln!(out, " 字节 {}..{}", hit.matched.start, hit.matched.end);
+                let e = hit.excerpt;
+                let range = hit.matched.start.checked_sub(e.start)?
+                    ..hit.matched.end.checked_sub(e.start)?;
+                let value = e.text.get(range.clone())?;
+                let _ = writeln!(
+                    out,
+                    "  {}{}⟦{}⟧{}{}",
+                    if e.cut_before { "…" } else { "" },
+                    safe_display(e.text.get(..range.start)?),
+                    safe_display(value),
+                    safe_display(e.text.get(range.end..)?),
+                    if e.cut_after { "…" } else { "" }
+                );
+            }
+            if more == Some(true) {
+                out.push_str("还有其它可见命中；可增大 --limit 重查。\n");
+            }
+            (
+                projects,
+                not_visited_projects,
+                truncated,
+                empty,
+                more == Some(false),
+            )
+        }
+        SearchFilter::Documents {
+            documents,
+            projects,
+            not_visited_projects,
+            truncated,
+            next_cursor,
+            ..
+        } => {
+            let empty = documents.is_empty();
+            for doc in documents {
+                let _ = writeln!(
+                    out,
+                    "项目 {} / {} {:?} 格式 {} 解析 {:?} 出处 {} 导入毫秒 {}",
+                    safe_display(&doc.project_id),
+                    safe_display(&doc.document_id),
+                    doc.kind,
+                    safe_display(if doc.file_type.is_empty() {
+                        "-"
+                    } else {
+                        &doc.file_type
+                    }),
+                    doc.parse_state,
+                    safe_display(&doc.provenance_id),
+                    doc.imported_ms
+                );
+                if let Some(name) = &doc.file_name {
+                    let _ = writeln!(out, "  名称：{}", safe_display(name));
+                }
+                if let Some(source) = &doc.source {
+                    let _ = writeln!(out, "  来源：{}", safe_display(source));
+                }
+            }
+            super::entity::write_cursor(&mut out, next_cursor.as_deref());
+            (
+                projects,
+                not_visited_projects,
+                truncated,
+                empty,
+                next_cursor.is_none(),
+            )
+        }
+    };
+    let mut complete = finished && !truncated && not_visited == 0;
+    for status in projects {
+        use clairmap_contracts::{entity::ProjectionState, search::SearchProjectState};
+        complete &= status.state == SearchProjectState::Searched
+            && !status.budget
+            && status.no_effective_ir != Some(true)
+            && status
+                .projection
+                .as_ref()
+                .is_none_or(|p| p.state == ProjectionState::Current);
+        let _ = writeln!(
+            out,
+            "项目 {}：{:?}",
+            safe_display(&status.project_id),
+            status.state
+        );
+        if let Some(index) = status.index {
+            out.push_str(&summary(&index));
+        }
+        if let Some(projection) = status.projection {
+            out.push_str(&super::entity::projection_header(projection));
+        }
+        if let Some(reason) = status.reason {
+            let _ = writeln!(out, "  未完整读取：{reason:?}");
+        }
+        if status.no_effective_ir == Some(true) {
+            out.push_str("  指定文档没有有效解析正文。\n");
+        }
+        if status.parse_tasks_incomplete == Some(true) {
+            out.push_str("  有非成功的解析任务；这里只检索已发布的正文、名称、来源与随手记。\n");
+        }
+        if status.budget {
+            out.push_str("  达到工作预算，返回已核实的部分。\n");
+        }
+    }
+    if not_visited != 0 {
+        let _ = writeln!(out, "预算内未访问 {not_visited} 个项目。");
+    }
+    if empty {
+        out.push_str(if complete {
+            "没有匹配。\n"
+        } else {
+            "本页没有已核实的结果。\n"
+        });
     }
     Some(out)
 }

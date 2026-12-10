@@ -912,7 +912,7 @@ pub(crate) fn quality_from_json(text: Option<&str>) -> Vec<QualityFlag> {
 
 /// 测试：给一个文档直接写一代 `current` 的解析结果（不经 worker），供下游模块的测试准备“已解析的文档”。`blocks` 是
 /// （块类型，属性 JSON，文本，父块序号）；块 ID 随机生成。已有的 `current` 代改成 `superseded`。
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn seed_current_text(
     tx: &mut Tx<'_>,
     document_id: &str,
@@ -961,4 +961,20 @@ pub(crate) fn seed_current_text(
         )?;
     }
     Ok(())
+}
+
+pub(super) fn block_by_id(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    block_id: &str,
+) -> Result<Option<BlockRow>, SqlError> {
+    view.query_opt(
+        &format!(
+            "SELECT {BLOCK_COLUMNS} FROM prs_block \
+                 WHERE document_id = ?1 AND generation = ?2 AND block_id = ?3"
+        ),
+        &[document.into(), generation.into(), block_id.into()],
+        block_row,
+    )
 }

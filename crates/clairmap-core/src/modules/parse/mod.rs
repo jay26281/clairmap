@@ -1411,7 +1411,7 @@ pub(crate) fn current_text_blocks(
 }
 
 /// 测试：直接写一代 `current` 的解析结果（见 [`store::seed_current_text`]）。
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn seed_current_text(
     tx: &mut Tx<'_>,
     document_id: &str,
@@ -1451,4 +1451,26 @@ pub(crate) fn search_generation(view: &Query<'_>, document: &str) -> Result<Opti
             _ => return Err(SqlError::row_shape(1)),
         }
     }
+}
+
+/// 从指定代按完整块 ID 读取。块序不是定位锚点；调用方另验有效代。
+pub(crate) fn location_block(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    block_id: &str,
+) -> Result<Option<IrBlock>, SqlError> {
+    Ok(
+        store::block_by_id(view, document, generation, block_id)?.map(|row| IrBlock {
+            seq: row.seq,
+            block_id: row.block_id,
+            parent_seq: row.parent_seq,
+            kind: row.kind,
+            text: row.text,
+            locator: row.locator,
+            hidden: row.hidden,
+            origin: row.origin,
+            confidence: row.confidence,
+        }),
+    )
 }

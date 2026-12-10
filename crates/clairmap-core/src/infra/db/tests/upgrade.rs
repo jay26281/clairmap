@@ -298,6 +298,27 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PROJECT_SEED_SLICE_8,
         check: check_slice_9b,
     },
+    FreezePoint {
+        // 第二包 b：只增加候选与表头模板，不从历史提及自动填入。
+        name: "m2b_relaxed",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 2)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 1),
+            ("ers", 1),
+            ("grf", 1),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PROJECT_SEED_SLICE_8,
+        check: check_m2b_relaxed,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -475,6 +496,24 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("prs", 3),
             ("ext", 1),
             ("llm", 2),
+            ("sch", 1),
+            ("ers", 1),
+            ("grf", 1),
+        ],
+        0x58ca_471b_9764_3b5b,
+    ),
+    (
+        "m2b_relaxed",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 2)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 3),
+            ("ing", 3),
+            ("nte", 1),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
             ("sch", 1),
             ("ers", 1),
             ("grf", 1),
@@ -2136,7 +2175,33 @@ fn nfr_006_upgrade_from_slice_10a_installs_empty_entity_and_graph_tables() {
 
 #[test]
 fn nfr_006_upgrade_from_slice_9b_preserves_mentions_without_backfilling_graph() {
-    run_point("slice_9b");
+    run_point_with("slice_9b", Some(check_m2b_relaxed));
+}
+
+fn check_m2b_relaxed(upgraded: &Upgraded) {
+    check_slice_9b(upgraded);
+    upgraded
+        .session
+        .db
+        .read(|view| -> Result<(), SqlError> {
+            for sql in [
+                "SELECT count(*) FROM ext_relaxed_candidate",
+                "SELECT count(*) FROM llm_header_template",
+            ] {
+                assert_eq!(
+                    view.query_i64(sql, &[])?,
+                    0,
+                    "升级不得臆造候选或自动确认映射"
+                );
+            }
+            Ok(())
+        })
+        .expect("新表为空");
+}
+
+#[test]
+fn nfr_006_upgrade_from_m2b_relaxed_keeps_frozen_facts() {
+    run_point("m2b_relaxed");
 }
 
 #[test]

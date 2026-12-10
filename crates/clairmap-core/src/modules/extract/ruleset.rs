@@ -11,12 +11,12 @@ use base64::prelude::{BASE64_STANDARD, Engine as _};
 use clairmap_contracts::common::Signature;
 use clairmap_contracts::dictionary::{Dictionary, PlatformRegistry, Vocabulary};
 use clairmap_contracts::rule_cmd::{PackIssue, PackIssueCode};
-use clairmap_contracts::rulepack::RulePack;
+use clairmap_contracts::rulepack::{Matcher, RelaxLevel, RulePack};
 use clairmap_rules::dict::{
     DictLimits, parse_dictionary, select_dictionaries,
     signing_payload_json as dictionary_payload_json,
 };
-use clairmap_rules::engine::{Ruleset, RulesetInput, compile};
+use clairmap_rules::engine::{Ruleset, RulesetInput, compile_with_level};
 use clairmap_rules::pack::{
     LoadLimits, LoadReport, PackOrigin, parse_pack, signing_payload_json, text_digest,
 };
@@ -89,6 +89,21 @@ pub(crate) fn active_ruleset(
     global: &Query<'_>,
     project: Option<&Query<'_>>,
 ) -> Result<ActiveRuleset, SqlError> {
+    active_ruleset_with_options(global, project, RulesetOptions::default())
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RulesetOptions {
+    pub(crate) model_dictionary: bool,
+    /// 由命令层在内部准入后明确指定。默认 L0，保持未接模型时的既有指纹。
+    pub(crate) relax_level: RelaxLevel,
+}
+
+pub(crate) fn active_ruleset_with_options(
+    global: &Query<'_>,
+    project: Option<&Query<'_>>,
+    options: RulesetOptions,
+) -> Result<ActiveRuleset, SqlError> {
     let vocabulary: Vocabulary = toml::from_str(clairmap_rules::builtin::vocabulary())
         .map_err(|_| builtin_broken("词表"))?;
     let registry: PlatformRegistry = toml::from_str(clairmap_rules::builtin::registry())
@@ -159,6 +174,10 @@ pub(crate) fn active_ruleset(
             skipped.push((pack_id, issue(PackIssueCode::Schema)));
             continue;
         }
+        if pack.rules.iter().any(|rule| matches!(&rule.matcher, Matcher::Keywords { dictionary: Some(id), .. } if super::dict::is_model_dictionary_id(id))) {
+            skipped.push((pack_id, issue(PackIssueCode::ReservedNamespace)));
+            continue;
+        }
         let signature = signature_state(&pack);
         let reserved = pack.id.starts_with(OFFICIAL_PREFIX) && signature != SignatureState::Valid;
         if reserved {
@@ -202,7 +221,7 @@ pub(crate) fn active_ruleset(
     // （全局层与项目层各导入过同一 ID 的不同版本时，后写入的那一版的摘要不能配给先导入的版本）。
     let mut user_digests: BTreeMap<(String, String), String> = BTreeMap::new();
     for row in user_rows {
-        if !row.enabled {
+        if !row.enabled || super::dict::is_model_dictionary_id(&row.dict_id) {
             continue;
         }
         match parse_dictionary(&row.source, &DictLimits::USER) {
@@ -215,6 +234,14 @@ pub(crate) fn active_ruleset(
             }
             Ok(_) => skipped_dictionaries.push((row.dict_id, issue(PackIssueCode::Schema))),
             Err(problem) => skipped_dictionaries.push((row.dict_id, problem)),
+        }
+    }
+    if let Some(project) = project {
+        for (dictionary, digest) in
+            super::dict::load_model_dictionaries(project, options.model_dictionary)?
+        {
+            user_digests.insert((dictionary.id.clone(), dictionary.version.clone()), digest);
+            dictionaries.push(dictionary);
         }
     }
     // 组成里记生效的词典（同一 ID 只留版本高者，版本相同时项目层优先）：用户词典按导入时的摘要（选中版本的），
@@ -234,14 +261,17 @@ pub(crate) fn active_ruleset(
     composition.packs.sort_by(|a, b| a.id.cmp(&b.id));
     composition.dictionaries.sort_by(|a, b| a.id.cmp(&b.id));
 
-    let (ruleset, compiled) = compile(RulesetInput {
-        packs,
-        disabled: &disabled,
-        dictionaries,
-        registry: Some(registry),
-        vocabulary: &vocabulary,
-        limits_user: LoadLimits::USER,
-    });
+    let (ruleset, compiled) = compile_with_level(
+        RulesetInput {
+            packs,
+            disabled: &disabled,
+            dictionaries,
+            registry: Some(registry),
+            vocabulary: &vocabulary,
+            limits_user: LoadLimits::USER,
+        },
+        options.relax_level,
+    );
     for problem in compiled.errors {
         report.errors.push(problem);
     }
@@ -451,6 +481,37 @@ rules = []
             clairmap_rules::ENGINE_VERSION.to_string()
         );
         assert!(OFFICIAL_RULE_KEYS.is_empty(), "M1 没有官方公钥");
+    }
+
+    #[test]
+    fn llm_006_default_ruleset_is_l0_and_relaxation_changes_the_fingerprint() {
+        let project = TestProject::new();
+        let fingerprint = |level| {
+            project
+                .runtime
+                .global
+                .read(|global| {
+                    Ok(active_ruleset_with_options(
+                        global,
+                        None,
+                        RulesetOptions {
+                            relax_level: level,
+                            ..Default::default()
+                        },
+                    )?
+                    .ruleset
+                    .fingerprint())
+                })
+                .expect("装配指定级别")
+        };
+        let default_fp = assemble(&project).ruleset.fingerprint();
+        // 规则引擎的黄金字节固定 L0 算法；这里核对核心的默认装配没有切换级别。
+        assert_eq!(default_fp, fingerprint(RelaxLevel::L0));
+        let l1 = fingerprint(RelaxLevel::L1);
+        let l2 = fingerprint(RelaxLevel::L2);
+        assert_ne!(default_fp, l1);
+        assert_ne!(default_fp, l2);
+        assert_ne!(l1, l2);
     }
 
     /// 导入的包带测试密钥的有效签名：组成里标“已签名”，`signature_state` 为 `Valid`；官方公钥表里没有这把密钥时为 `Invalid`。

@@ -1,0 +1,743 @@
+{
+  "$defs": {
+    "BBox": {
+      "additionalProperties": false,
+      "description": "坐标框，原点在左上角。",
+      "properties": {
+        "height": {
+          "description": "高度。",
+          "format": "float",
+          "type": "number"
+        },
+        "unit": {
+          "$ref": "#/$defs/BBoxUnit",
+          "description": "坐标单位。"
+        },
+        "width": {
+          "description": "宽度。",
+          "format": "float",
+          "type": "number"
+        },
+        "x": {
+          "description": "左上角横坐标。",
+          "format": "float",
+          "type": "number"
+        },
+        "y": {
+          "description": "左上角纵坐标。",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height",
+        "unit"
+      ],
+      "type": "object"
+    },
+    "BBoxUnit": {
+      "description": "坐标单位。",
+      "oneOf": [
+        {
+          "const": "pt",
+          "description": "点（PDF）。",
+          "type": "string"
+        },
+        {
+          "const": "px",
+          "description": "像素（图片）。",
+          "type": "string"
+        }
+      ]
+    },
+    "ByteRange": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "EvidenceRevision": {
+      "additionalProperties": false,
+      "description": "HLC 分量与提交客户端共同标识事实的修订。",
+      "properties": {
+        "client_id": {
+          "type": "string"
+        },
+        "hlc": {
+          "$ref": "#/$defs/Hlc"
+        }
+      },
+      "required": [
+        "hlc",
+        "client_id"
+      ],
+      "type": "object"
+    },
+    "Hlc": {
+      "description": "混合逻辑时钟（HLC）时间戳，用于跨端排序（见 docs/specs/sync.md 第 3 节）。",
+      "properties": {
+        "counter": {
+          "description": "同一毫秒内的逻辑计数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wall_ms": {
+          "description": "Unix 毫秒时间。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "wall_ms",
+        "counter"
+      ],
+      "type": "object"
+    },
+    "LocateState": {
+      "enum": [
+        "exact",
+        "superseded",
+        "unavailable"
+      ],
+      "type": "string"
+    },
+    "LocateWindow": {
+      "additionalProperties": false,
+      "properties": {
+        "excerpt": {
+          "$ref": "#/$defs/SearchExcerpt"
+        },
+        "location": {
+          "$ref": "#/$defs/SourceLocation"
+        },
+        "range_truncated": {
+          "type": "boolean"
+        },
+        "ranges": {
+          "description": "使用原字段坐标；即使命中超过窗口，仍返回完整区间。",
+          "items": {
+            "$ref": "#/$defs/ByteRange"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "location",
+        "excerpt",
+        "ranges",
+        "range_truncated"
+      ],
+      "type": "object"
+    },
+    "LocatedGraphItem": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/Status"
+        },
+        "supports": {
+          "items": {
+            "$ref": "#/$defs/LocatedSupport"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "state",
+        "supports"
+      ],
+      "type": "object"
+    },
+    "LocatedMention": {
+      "additionalProperties": false,
+      "properties": {
+        "mention_id": {
+          "type": "string"
+        },
+        "payload_revision": {
+          "$ref": "#/$defs/EvidenceRevision"
+        },
+        "rule": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "mention_id",
+        "payload_revision"
+      ],
+      "type": "object"
+    },
+    "LocatedSupport": {
+      "additionalProperties": false,
+      "properties": {
+        "mention_id": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "mention_id",
+        "source",
+        "role"
+      ],
+      "type": "object"
+    },
+    "LocationField": {
+      "enum": [
+        "text",
+        "key_value_key",
+        "member_path",
+        "file_name",
+        "source",
+        "origin_url",
+        "referrer_url",
+        "note_text"
+      ],
+      "type": "string"
+    },
+    "Locator": {
+      "additionalProperties": false,
+      "description": "定位信息（见 docs/specs/ir.md 第 4 节）。",
+      "properties": {
+        "bbox": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BBox"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "坐标框。"
+        },
+        "cell": {
+          "description": "单元格，A1 表示法；合并单元格写区域，如 `B3:C4`。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line_end": {
+          "description": "结束行号（含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "line_start": {
+          "description": "起始行号，从 1 开始。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "member": {
+          "description": "容器内路径或附件名。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "page": {
+          "description": "页码，从 1 开始。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "record": {
+          "description": "记录号（从 1 开始）：Windows 事件日志（`.evtx`）的事件记录号 `EventRecordID`（ADR-0036 D66 第 7 点，切片 5 新增）。\n核心计算块 ID 时 locator 按 JCS 序列化，键的次序是字典序，与本结构体里字段的先后无关。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sheet": {
+          "description": "工作表名。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slide": {
+          "description": "幻灯片序号，从 1 开始。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source_span": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Span"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "块在源文件解码后文本中的字节区间。"
+        }
+      },
+      "type": "object"
+    },
+    "ProjectionReason": {
+      "description": "未发布的固定原因，不携带原始错误或资料文本。",
+      "enum": [
+        "queued",
+        "stale_input",
+        "partial_parse",
+        "truncated_extraction",
+        "budget_exceeded",
+        "busy",
+        "interrupted",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "ProjectionState": {
+      "enum": [
+        "current",
+        "backfill_required",
+        "pending"
+      ],
+      "type": "string"
+    },
+    "ProjectionStatus": {
+      "additionalProperties": false,
+      "description": "图谱投影覆盖情况；未完成的空页不代表不存在匹配结果。",
+      "properties": {
+        "pending": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectionReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ProjectionState"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "SearchExcerpt": {
+      "additionalProperties": false,
+      "properties": {
+        "cut_after": {
+          "type": "boolean"
+        },
+        "cut_before": {
+          "type": "boolean"
+        },
+        "end": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string",
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "text",
+        "start",
+        "end",
+        "cut_before",
+        "cut_after"
+      ],
+      "type": "object"
+    },
+    "Source": {
+      "description": "来源。人工来源的置信度最高，人工决定优先于自动决定。",
+      "oneOf": [
+        {
+          "const": "rule",
+          "description": "规则。",
+          "type": "string"
+        },
+        {
+          "const": "plugin",
+          "description": "插件。",
+          "type": "string"
+        },
+        {
+          "const": "model",
+          "description": "模型。",
+          "type": "string"
+        },
+        {
+          "const": "human",
+          "description": "人工。",
+          "type": "string"
+        }
+      ]
+    },
+    "SourceLocation": {
+      "description": "原文的权威锚点。辅助定位只用于显示，不能作为权限、内容版本或身份的证明。",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "block_id": {
+              "type": "string"
+            },
+            "block_seq": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "doc_epoch": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EvidenceRevision"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "document_id": {
+              "type": "string"
+            },
+            "field": {
+              "$ref": "#/$defs/LocationField"
+            },
+            "generation": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "locator": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Locator"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "x-untrusted": true
+            },
+            "project_id": {
+              "type": "string"
+            },
+            "range": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ByteRange"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "block",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "project_id",
+            "document_id",
+            "generation",
+            "block_id",
+            "field"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "doc_epoch": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EvidenceRevision"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "document_id": {
+              "type": "string"
+            },
+            "field": {
+              "$ref": "#/$defs/LocationField"
+            },
+            "project_id": {
+              "type": "string"
+            },
+            "provenance_id": {
+              "type": "string"
+            },
+            "provenance_revision": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EvidenceRevision"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "range": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ByteRange"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "provenance",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "project_id",
+            "document_id",
+            "provenance_id",
+            "field"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "doc_epoch": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EvidenceRevision"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "document_id": {
+              "type": "string"
+            },
+            "field": {
+              "$ref": "#/$defs/LocationField"
+            },
+            "note_id": {
+              "type": "string"
+            },
+            "project_id": {
+              "type": "string"
+            },
+            "range": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ByteRange"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "note",
+              "type": "string"
+            },
+            "version_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "project_id",
+            "document_id",
+            "note_id",
+            "version_id",
+            "field"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Span": {
+      "additionalProperties": false,
+      "description": "块文本内的区间：UTF-8 字节偏移，左闭右开（见 docs/specs/ir.md 第 6 节）。\n会出现在 worker 与插件的输出里，拒绝未知字段（SBX-006）。",
+      "properties": {
+        "end": {
+          "description": "结束字节偏移（不含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "起始字节偏移（含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "Status": {
+      "description": "实体或关系的状态。",
+      "oneOf": [
+        {
+          "const": "candidate",
+          "description": "候选。",
+          "type": "string"
+        },
+        {
+          "const": "confirmed",
+          "description": "已确认。",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "已驳回。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.doc-locate:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "entities": {
+      "items": {
+        "$ref": "#/$defs/LocatedGraphItem"
+      },
+      "type": "array"
+    },
+    "location": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SourceLocation"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mentions": {
+      "items": {
+        "$ref": "#/$defs/LocatedMention"
+      },
+      "type": "array"
+    },
+    "next_cursor": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "projection": {
+      "$ref": "#/$defs/ProjectionStatus"
+    },
+    "relations": {
+      "items": {
+        "$ref": "#/$defs/LocatedGraphItem"
+      },
+      "type": "array"
+    },
+    "state": {
+      "$ref": "#/$defs/LocateState"
+    },
+    "windows": {
+      "description": "主区间排第一；每个 `parts` 区间按权威事实的顺序保留其自己的块和偏移。",
+      "items": {
+        "$ref": "#/$defs/LocateWindow"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "state",
+    "windows",
+    "mentions",
+    "entities",
+    "relations",
+    "projection"
+  ],
+  "title": "DocLocate",
+  "type": "object"
+}

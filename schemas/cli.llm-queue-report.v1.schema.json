@@ -115,6 +115,11 @@
           "const": "block_extract",
           "description": "文档块的实体与关系抽取（最低 1 档；1 档只处理用户指定的文档）。",
           "type": "string"
+        },
+        {
+          "const": "hit_judge",
+          "description": "对同规则与同键或物理列的命中作三态判断（不生成任何值）。",
+          "type": "string"
         }
       ]
     }

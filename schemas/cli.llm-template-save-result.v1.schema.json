@@ -1,0 +1,23 @@
+{
+  "$id": "urn:clairmap:schema:cli.llm-template-save-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "同指纹的映射已存在且相同时不改写。",
+  "properties": {
+    "changed": {
+      "description": "是否新增或替换了存储内容。",
+      "type": "boolean"
+    },
+    "columns": {
+      "description": "模板包含的已核对列数。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "columns",
+    "changed"
+  ],
+  "title": "LlmTemplateSaveResult",
+  "type": "object"
+}

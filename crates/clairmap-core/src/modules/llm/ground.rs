@@ -51,6 +51,15 @@ impl Grounded {
         }
     }
 
+    pub(super) fn column(block_id: &str, text: &str, index: u64, label: &str) -> Self {
+        let mut candidate = Self::new("column", label, &index.to_string());
+        candidate.block_id = Some(block_id.to_owned());
+        candidate.offset = Some(0);
+        candidate.length = Some(u32::try_from(text.chars().count()).unwrap_or(u32::MAX));
+        candidate.evidence = Some(text.to_owned());
+        candidate
+    }
+
     fn reject(mut self, reason: &'static str) -> Self {
         self.reason = Some(reason);
         self
@@ -351,39 +360,46 @@ pub(crate) fn extraction(blocks: &[(String, String)], output: &Value) -> Vec<Gro
 /// 表头映射的落地校验。`header` 是表头各列的（块 ID，表头文字），按列号排；`output` 已通过 Schema 校验。
 pub(crate) fn header_map(header: &[(String, String)], output: &Value) -> Vec<Grounded> {
     let mut results = Vec::new();
-    let mut seen = HashSet::new();
-    for item in output
+    let items = output
         .get("columns")
         .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let index = item
-            .get("index")
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let index_of = |item: &Value| {
+        item.get("index")
             .and_then(Value::as_u64)
-            .unwrap_or(u64::MAX);
-        let label = text_of(item, "type");
+            .unwrap_or(u64::MAX)
+    };
+    let mut seen = HashSet::new();
+    let mut duplicates = HashSet::new();
+    for item in items {
+        let index = index_of(item);
+        if !seen.insert(index) {
+            duplicates.insert(index);
+        }
+    }
+    seen.clear();
+    for item in items {
+        let index = index_of(item);
         if !seen.insert(index) {
             continue;
         }
-        let candidate = Grounded::new("column", label, &index.to_string());
+        let label = text_of(item, "type");
         let Some((block_id, text)) = usize::try_from(index)
             .ok()
             .and_then(|index| header.get(index))
         else {
-            results.push(candidate.reject("out_of_range"));
+            results.push(Grounded::new("column", label, &index.to_string()).reject("out_of_range"));
             continue;
         };
-        if !COLUMN_TYPES.contains(&label) {
-            results.push(candidate.reject("unknown_type"));
-            continue;
-        }
-        let mut candidate = candidate;
-        candidate.block_id = Some(block_id.clone());
-        candidate.offset = Some(0);
-        candidate.length = Some(u32::try_from(text.chars().count()).unwrap_or(u32::MAX));
-        candidate.evidence = Some(text.clone());
-        results.push(candidate);
+        let candidate = Grounded::column(block_id, text, index, label);
+        results.push(if duplicates.contains(&index) {
+            candidate.reject("ambiguous_column")
+        } else if !COLUMN_TYPES.contains(&label) {
+            candidate.reject("unknown_type")
+        } else {
+            candidate
+        });
     }
     results
 }
@@ -654,7 +670,8 @@ mod tests {
         ]});
         let results = header_map(&header, &output);
         assert_eq!(results.len(), 3);
-        assert!(results[0].accepted() && results[1].accepted());
+        assert!(results[0].accepted());
+        assert_eq!(results[1].reason, Some("ambiguous_column"));
         assert_eq!(results[1].block_id.as_deref(), Some("c1"));
         assert_eq!(results[2].reason, Some("out_of_range"));
     }

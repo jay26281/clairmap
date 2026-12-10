@@ -4,7 +4,7 @@ use clairmap_contracts::entity::{ProjectionState, ProjectionStatus};
 use clairmap_contracts::ontology::{AttributePair, RelationType, Source, Status};
 use serde::de::DeserializeOwned;
 
-use crate::infra::db::{Param, Query, Row, SqlError, Tx, parse_enum};
+use crate::infra::db::{Query, Row, SqlError, Tx, parse_enum};
 use crate::modules::extract;
 use crate::modules::resolve::{MAX_SCAN, MAX_SUPPORTS, Support, full_id, sources, valid_role};
 
@@ -161,11 +161,21 @@ pub(super) fn coverage(view: &Query<'_>) -> Result<(u64, ProjectionStatus), SqlE
     Ok((generation, status))
 }
 
-pub(super) fn published_input(
+pub(super) fn has_projection_documents(view: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM grf_doc_projection WHERE state != 'removed')",
+        &[],
+    )? != 0)
+}
+
+pub(super) fn relations_at_mention(
     view: &Query<'_>,
-    doc: &str,
-) -> Result<Option<(u32, String, String)>, SqlError> {
-    view.query_opt("SELECT published_generation, published_ruleset, published_extract_task FROM grf_doc_projection \
-        WHERE document_id = ?1 AND state = 'current' AND pending_input IS NULL AND published_input IS NOT NULL",
-        &[Param::from(doc)], |r| Ok((u32::try_from(r.get_i64(0)?).map_err(|_| SqlError::row_shape(0))?, r.get_text(1)?, r.get_text(2)?)))
+    mention: &str,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT relation_id FROM grf_relation_evidence WHERE mention_id = ?1 AND deleted = 0 \
+         ORDER BY relation_id LIMIT 17",
+        &[mention.into()],
+        |row| row.get_text(0),
+    )
 }

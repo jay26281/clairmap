@@ -59,6 +59,9 @@ mod doc;
 #[path = "render_entity.rs"]
 mod entity;
 
+#[path = "render_extract.rs"]
+mod extract;
+
 #[path = "render_llm.rs"]
 mod llm;
 
@@ -89,6 +92,7 @@ const TABLES: &[&[(&str, Renderer)]] = &[
     doc::RENDERERS,
     // `entity` 组（预留，M1 切片 9）
     entity::RENDERERS,
+    extract::RENDERERS,
     // `llm` 组此后新增的命令
     llm::RENDERERS,
     // `project` 组此后新增的命令

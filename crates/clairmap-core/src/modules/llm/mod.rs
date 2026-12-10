@@ -34,12 +34,16 @@ pub(crate) mod run;
 mod schema;
 mod store;
 mod template;
+pub(crate) mod template_mapping;
 #[cfg(test)]
 mod tests;
 
 use clairmap_contracts::llm_cmd::LlmCandidate;
 
 use crate::infra::db::{Migration, ModuleMigrations, Query, SqlError, TableClass, TableSpec};
+
+/// D122 尚无生产准入证据。关时不扫描，也不向模型发送任何放宽样例。
+pub(crate) const RELAXATION_ADMITTED: bool = false;
 
 /// 全局库里本模块的表：模型配置是本机的设置（含加密存放的 API Key），不同步。
 const GLOBAL_TABLES: &[TableSpec] = &[TableSpec::table("llm_config", TableClass::L)];
@@ -68,6 +72,7 @@ const PROJECT_TABLES: &[TableSpec] = &[
     TableSpec::table("llm_job", TableClass::L),
     TableSpec::table("llm_call", TableClass::L),
     TableSpec::table("llm_candidate", TableClass::D),
+    TableSpec::table("llm_header_template", TableClass::S),
 ];
 
 /// 项目库里的语义分析模块迁移（模块键 `llm`）。
@@ -84,6 +89,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 2,
             name: "value",
             sql: include_str!("migrations/project_0002_value.sql"),
+        },
+        Migration {
+            version: 3,
+            name: "header_template",
+            sql: include_str!("migrations/project_0003_header_template.sql"),
         },
     ],
 };

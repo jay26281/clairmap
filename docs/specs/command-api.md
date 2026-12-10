@@ -744,9 +744,11 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 - **`llm config-list`**、**`llm config-show <名称>`**（另有现在解析到的地址类别与提醒）、**`llm config-default <名称>`**、**`llm config-remove <名称>`**：找不到 `NOT_FOUND`；配置名不分大小写。
 - **`llm test [名称] [--tier 2B] [--quick]`**：对一套配置（缺省是缺省配置）跑探针（llm.md 第 5 节），只发内置的虚构文本，所以在线服务也可以测；写回结构化方式、关思考参数、速度、上下文、并发和前缀缓存，以及探针建议的档位（`--tier` 给了用手动档位，`--quick` 只做连通、结构化与速度，不改档位）。连不上或服务出错时 `CHECK_FAILED`（提示确认服务已启动后再 `llm test --quick`）；每次调用都记 `llm_call`（全局链）。连接与结构化校验通过后，可成对提供主集、留出集关系精确率（`--relation-precision-main`、`--relation-precision-holdout`，整数基点），写入原配置，不替换 Key。输出 `cli.llm-test-report`：各探针的通过与数值、建议与写回的档位、提醒。
 - **`llm hw`**：只读。`cli.llm-hardware`：核数、内存、GPU 与显存（含统一内存）、指令集与各档的建议（模型规模、量化、说明）。不装、不下载、不跑引擎。
-- **`llm run [--document <文档> | --notes | --all] [--task classify|header_map|note_extract|block_extract] [--config <名称>] [--priority low|normal|high] [--budget 8h] [--enqueue-only] [--note-max-chars N]`**：按文档与任务入队，接着消费本项目的队列（`--enqueue-only` 只入队）。三种选择恰好给一个（`USAGE`）；`--budget` 仅随 `--all` 同步消费，单位 `s`、`m` 或 `h`，未启动的任务留待下次，报告 `budget_exhausted`。`--relation-eval`（关系）和 `--compact-eval`（短键）仅随指定配置、指定文档、单一抽取任务使用，不修改配置，其候选不进入普通候选读取；`--notes` 选不超过 `--note-max-chars`（缺省 2000）字符的笔记。路由不到的逐项跳过并说明原因（`skipped`：`no_config`、`needs_tier`（附需要的档位）、`gate`、`queued`、`not_parsed`、`not_applicable` 等），**一套配置都没有时入队 0 个、以成功结束**（0 档）。已有别的进程在消费本项目的队列时只入队、`busy` 为真。输出 `cli.llm-run-report`：入队数、跳过、每个处理完的任务的结果（状态、块数、调用数、候选的通过与拒绝数、与上次的比对）、是否暂停、剩余任务数与预计耗时。进度事件的阶段是 `Analyzing`（第 5 节，ADR-0041 D111）。归档项目 `DENIED`。
+- **`llm run [--document <文档> | --notes | --all] [--task classify|header_map|note_extract|block_extract|hit_judge] [--config <名称>] [--priority low|normal|high] [--budget 8h] [--enqueue-only] [--note-max-chars N]`**：按文档与任务入队，接着消费本项目的队列（`--enqueue-only` 只入队）。三种选择恰好给一个（`USAGE`）；`--budget` 仅随 `--all` 同步消费，单位 `s`、`m` 或 `h`，未启动的任务留待下次，报告 `budget_exhausted`。`--relation-eval`（关系）和 `--compact-eval`（短键）仅随指定配置、指定文档、单一抽取任务使用，不修改配置，其候选不进入普通候选读取；`--notes` 选不超过 `--note-max-chars`（缺省 2000）字符的笔记。路由不到的逐项跳过并说明原因（`skipped`：`no_config`、`needs_tier`（附需要的档位）、`gate`、`queued`、`not_parsed`、`not_applicable` 等），**一套配置都没有时入队 0 个、以成功结束**（0 档）。已有别的进程在消费本项目的队列时只入队、`busy` 为真。输出 `cli.llm-run-report`：入队数、跳过、每个处理完的任务的结果（状态、块数、调用数、候选的通过与拒绝数、与上次的比对）、是否暂停、剩余任务数与预计耗时。进度事件的阶段是 `Analyzing`（第 5 节，ADR-0041 D111）。归档项目 `DENIED`。
 - **`llm queue [--all]`**、**`llm queue-pause`**、**`llm queue-resume`**（恢复并接着消费）、**`llm queue-cancel <任务ID> | --all`**：队列的查看与控制，`cli.llm-queue-report`。缺省只列未结束的任务，`--all` 另列已结束的（`done`、`failed`、`cancelled`，按入队时间从新到旧，至多 50 项）。暂停在块与块之间生效，取消在调用中途也生效。每次变更记 `llm_queue_change`（项目链）。
 - **`llm candidates <文档>`**：只读。`cli.llm-candidate-list`：一个文档在各任务最近一个完成的任务里的候选，含被落地校验拒绝的（`state = rejected` 与 `reason`）；候选有种类、类型、值、块 ID 与偏移、依据句、关系的两端、配置名、模型与模板版本。生产实体任务完整完成时，通过落地校验的软实体另发布为 `clairmap.llm@1` 提及（ADR-0042 D116）；关系、评测与失败结果不发布。
+- **`llm column-revoke <文档> <表头块ID>`**：撤销指定列的模型提及（ID 见 `llm candidates`）；同列规则提及恢复基础置信度但不退役，返回模型提及退役数 `retired`；记项目审计。
+- **`llm dictionary-revoke`、`llm dictionary-resume`**：整层撤销或恢复自动收集项目模型词表，均记 `rule_change`；恢复不复活旧词条。用 `extract run --stale` 重扫并退役旧词表命中。
 - **不出现在输出里的**：API Key、请求体、响应体；错误说明只有类别与状态码（llm.md 第 4 节）。提示词与模型输出只存在加密的项目库里（`llm_call`）。
 
 ### 12.10 原文定位与双向跳转（PRV-003，ADR-0048 D161）
@@ -1065,7 +1067,7 @@ clairmap dict remove example.customer-words --from-project
 
 ## 15. 实体与关系命令（GRF-001、EXT-012、ERS-002、ERS-004–ERS-006、ERS-010、SEC-012）
 
-实现在 `crates/clairmap-core/src/commands/{entity,relation}.rs` 与 `modules/{resolve,graph}/`，文字渲染在 `crates/clairmap-cli/src/render_{entity,relation}.rs`。已注册 `list/show` 四个读命令；其余是第二段的设计，不表示已可用。字段级定义以生成的 `schemas/cli.entity-*`、`cli.relation-*` 为准。本章落实 ADR-0045，展示按 ADR-0046 D156：这组命令只按原值交付，不支持遮挡或披露。全部是需要状态的项目作用域命令，`--project` 不给时用当前项目。显示数据由核心投影；输出含资料文本的类型不实现 `Debug`，文本经安全转义，GUI 用 SafeText。
+实现在 `crates/clairmap-core/src/commands/{entity,relation}.rs` 与 `modules/{resolve,graph}/`，文字渲染在 `crates/clairmap-cli/src/render_{entity,relation}.rs`。已注册实体和关系的查询与单条实体写命令。字段级定义以生成的 `schemas/cli.entity-*`、`cli.relation-*` 为准。本章落实 ADR-0045，展示按 ADR-0046 D156：这组命令只按原值交付，不支持遮挡或披露。全部是需要状态的项目作用域命令，`--project` 不给时用当前项目。显示数据由核心投影；输出含资料文本的类型不实现 `Debug`，文本经安全转义，GUI 用 SafeText。
 
 ### 15.1 命令
 
@@ -1085,9 +1087,9 @@ clairmap dict remove example.customer-words --from-project
 | `entity select-mention <提及 ID>` | 写 | `mention` 必填；`--clear` 清除该竞争位置的锁，可用已退役旧提及；`--operation <选择操作 ID>` 在同提及多槽时精确定位（仅与 `--clear` 一起）；不带 `--clear` 时须是唯一可选的当前候选槽 | 同上 | `entity_decision` / `select_candidate` 或 `clear_candidate_selection` |
 | `entity selection <提及 ID>` | 读（仅标识和状态，不披露值） | `mention` 必填，允许已退役 ID；`--operation <选择操作 ID>` 可消除多槽歧义 | `cli.entity-selection` | — |
 
-四个已登记的参数契约是 `cli.entity-{list,show}-params` 与 `cli.relation-{list,show}-params`；其余随实现 PR 登记。`--type` 对应参数的序列化键 `type`；注册表选项直接登记为 `type`，不是给 `entity_type` 添加 CLI 私有别名。类型、关系和状态的取值来自对应契约枚举。
+参数契约分别登记在 `cli.entity-*-params` 与 `cli.relation-*-params` 下。`--type` 对应参数的序列化键 `type`；注册表选项直接登记为 `type`，不是给 `entity_type` 添加 CLI 私有别名。类型、关系和状态的取值来自对应契约枚举。
 
-`list/show` 已用于可信 CLI / GUI 入口；MCP、模型与其他入口不继承此原值读权限。`selection` 随实际可用的写命令一起上实现 PR。`alias-add`/`alias-remove` 为单层动词（注册表不支持三段规范名），需求附录 A 的 `alias add` 是示意。上述写操作保留历史，不标为破坏性命令，不接受 `--yes`。拆分是在旧类留下旧 ID、把指定支持分到新 ID，**不是撤销整条合并决定**；不能用它假装恢复被并方旧 ID 和以后新证据的归属，整条撤销未纳入本期。确认/驳回仅实体；关系人工变更、自动消解、审核队列与清单文件导出不在本章。项目实际需投影时由已有抽取/恢复写路径记 `graph_project`，读命令不启动回填。
+`list/show` 已用于可信 CLI / GUI 入口；MCP、模型与其他入口不继承此原值读权限。`selection` 不改提及或决定。`alias-add`/`alias-remove` 为单层动词（注册表不支持三段规范名），需求附录 A 的 `alias add` 是示意。上述写操作保留历史，不标为破坏性命令，不接受 `--yes`。拆分是在旧类留下旧 ID、把指定支持分到新 ID，**不是撤销整条合并决定**；不能用它假装恢复被并方旧 ID 和以后新证据的归属，整条撤销未纳入本期。确认/驳回仅实体；关系人工变更、自动消解、审核队列与清单文件导出不在本章。项目实际需投影时由已有抽取/恢复写路径记 `graph_project`，读命令不启动回填。
 
 ```text
 clairmap entity list --type service
@@ -1107,11 +1109,11 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - **列表** `cli.relation-list`：`items: RelationSummary[]`、可选 `next_cursor`、`projection`。每行 `id`、`type`、`from`/`to`（规范 ID、端点类型、原值标签）、`state`、`sources`、`confidence`、`evidence_count`、`retired`。默认活跃候选/确认；历史筛选同实体。`--entity` 解析旧 ID/合并跳转后匹配任一端，`--doc` 匹配边的证据而不是端点所有文档。每条证据边保留独立 ID。
 - **详情** `cli.relation-show`：`relation`、允许展示的 `attributes`、`evidence`、可选 `next_cursor`、`projection`；已退休/隐藏端点按历史状态显示。推断边不充当开放端口事实（ADR-0045 D152）。
 - **证据定位**：`GraphEvidence` 含提及 ID、文档 ID、可用时的原块与 UTF-8 字节区间及有序附加区间、证据角色、来源、输入代次、载荷修订及 `retired` / `unavailable`。载荷修订和入库 HLC 用分量而非打包整数传输。可信观测毫秒与入库 HLC 是不同字段，范围半开、缺值不匹配；与文档及来源必须在同一支持上满足。首段不复制原文窗口；出处经已有 `doc provenance` 按文档查，名称别名可另带其出处 ID。显式删除资料后旧派生摘要也不返回。
-- **分页**：缺省 50、上限 1000，正整数；超过上限按 1000。列表按 ID 字典序；证据先按安全标识（文档 ID、提及 ID、证据角色；实体再以基础身份破同分）排序，不在游标编码源偏移、秘密值或按秘密排序的键。别名/成员按 ID。游标绑定版本、项目、命令、范围及查询/图代次；篡改/错误格式或不同选择器为 `USAGE`，图代次或项目/全局审计版本变更为 `CONFLICT` 并指示从首页开始。有存活长操作时不交付或接续跨请求游标；不需游标的单快照读仍可执行。查询有独立字节、行数和工作预算。页可能少于请求条数，甚至为空而仍有游标；单个聚合超出安全工作预算返回可重试 `CONFLICT`。详情一页一个段，不跨段混排。过滤取交集；实体、关系、提及 ID 用全 ID；`--doc` 可沿用第 14 章文档 ID 前缀解析。`projection` 给 `current`、`backfill_required` 或 `pending`、可选原因/待处理数；过期贡献只在显式历史模式下可见并带标记。未完成时列表可空但不能声称无匹配；详情无法判断该 ID 时返回可重试 `CONFLICT`，各页不承诺跨命令快照。
+- **分页**：缺省 50、上限 1000，正整数；超过上限按 1000。列表按 ID 字典序；证据先按安全标识（文档 ID、提及 ID、证据角色；实体再以基础身份破同分）排序，不在游标编码源偏移、秘密值或按秘密排序的键。别名/成员按 ID。游标绑定版本、项目、命令、范围及查询/图代次；篡改/错误格式或不同选择器为 `USAGE`，图代次或项目/全局审计版本变更为 `CONFLICT` 并指示从首页开始。有存活长操作时不交付或接续跨请求游标；不需游标的单快照读仍可执行。查询有独立字节、行数和工作预算。页可能少于请求条数，甚至为空而仍有游标。列表达到工作时限且已推进稳定键时，交付已完整校验的条目和续读游标，覆盖以 `pending` / `budget_exceeded` 表示（若尚未回填则保留 `backfill_required`）；不跳过未校验条目。仍未推进稳定键或详情达到时限时，返回可重试 `CONFLICT`。详情一页一个段，不跨段混排。过滤取交集；实体、关系、提及 ID 用全 ID；`--doc` 可沿用第 14 章文档 ID 前缀解析。`projection` 给 `current`、`backfill_required` 或 `pending`、可选原因/待处理数；过期贡献只在显式历史模式下可见并带标记。未完成时列表可空但不能声称无匹配；详情无法判断该 ID 时返回可重试 `CONFLICT`，各页不承诺跨命令快照。
 
 ### 15.4 审计与错误
 
-- 四条读命令固定只读，不写业务或披露事件；归档项目可浏览。首次运行仍遵守自动初始化约定；已存在库的浏览不做迁移、恢复或回填。物理迁移尚未应用时返回 `CONFLICT`，由正常写入口升级。
+- 五条读命令固定只读，不写业务或披露事件；归档项目可浏览。首次运行仍遵守自动初始化约定；已存在库的浏览不做迁移、恢复或回填。物理迁移尚未应用时返回 `CONFLICT`，由正常写入口升级。
 - `entity_decision` 在项目链单事务，目标仅验证后的实体 ID/提及 ID/项目 ID，`detail` 含固定 `op`、成功时的 `operation_id`、所选证据计数（如适用）。校验失败只许固定类别或已验证 ID，不能回显用户输入。`graph_project` 单事务/有界批次项目审计，目标项目 ID，`detail = {documents, entities_changed, relations_changed, pending}`（仅计数）。操作日志 O 与项目审计 A 是两种不同记录，不互代。
 
 | 情形 | 错误码（退出码） |
@@ -1137,9 +1139,11 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - `graph::relation_page(snapshot, &RelationFilter, &Position, limit)`、`incident_relations`（必填实体）、`relations_for_documents`（必填文档集合）返回 `Page<RelationSummary>`；`relation_detail(snapshot, id, &Position, limit)` 返回详情与下一位置。`IdentityPredicate` 限显式关系类型的本体身份属性。
 - `EvidenceFilter` 接受完整文档 ID（最多 1000）、来源及 `TimeRange`（业务观测毫秒或入库 HLC）。调用方以 `snapshot.projection()` 了解这一批是否发现陈旧贡献，不直接读表。后续本地 MCP 照 MCP-004 返回原值、照 MCP-008 由入口审计，本段不接该适配器。
 
+- 10b 删除或移出资料：在源库原事务写入资料墓碑后，调用 `graph::invalidate_removed_document(&mut Tx, document_id)`。从该快照起不交付依赖已删资料的旧摘要，后续维护消费待办。目标库以自己的密钥重新计算，不复制 D 行或源项目决定。
+
 ### 15.7 首次回填
 
-没有任何提及的新库或升级库直接是已发布空图（`current`），未知 ID 返回 `NOT_FOUND`。存在尚未投影的提及才报告 `backfill_required`，此时未知详情返回 `CONFLICT`，不以空列表假装已经处理。**以下回填与自动更新在实现 PR 接入。** 使用者显式运行 `clairmap extract run --all`；界面应提供“回填实体与关系”入口，复用同一命令与进度，实作由界面线负责。浏览列表和详情不启动长任务；新文档正常抽取后自动更新。手工 `extract run` 即使无抽取待办也可续消费图待办，按 D155 区分抽取完成和投影完成。
+没有任何提及的新库或升级库直接是已发布空图（`current`），未知 ID 返回 `NOT_FOUND`。存在尚未投影的提及才报告 `backfill_required`，此时未知详情返回 `CONFLICT`，不以空列表假装已经处理。使用者显式运行 `clairmap extract run --all`；界面应提供“回填实体与关系”入口，复用同一命令与进度，实作由界面线负责。读取不装配规则集，改核对发布写路径保存的指纹证明与当前规则配置版本。旧版图无证明时先显示待更新；运行普通 `extract run` 即可校验并补记证明，不必重抽取相同输入。浏览列表和详情不启动长任务；新文档正常抽取后自动更新。手工 `extract run` 即使无抽取待办也可续消费图待办，按 D155 区分抽取完成和投影完成。CLI 另报发布、失败、待办计数；当规则换版使待办总量未知时，不显示为零。`extract run --stale` 重抽旧指纹文档；规则版本尚混合时不报全库 `current`。
 
 ## 16. 检索命令（SCH-001、SCH-002、PRJ-010；ADR-0044、ADR-0048）
 
@@ -1199,7 +1203,7 @@ clairmap search text --stdin < keywords.txt
 
 ### 16.6 结构化查询及过滤全文（10b，ADR-0048 D159、D160）
 
-本节是 10b 设计，不表示新命令已登记、已生成 Schema 或已开放 MCP。参数契约为 `cli.search-query-params` 与 `cli.search-filter-params`。新入口按 D156 返回原值，不提供 `--mask` / `--reveal`；旧 `search text` 仍照第 16.1–16.5 节。资料字符串用 `x-untrusted`。使用第 12.12 节及第 16.5 节的错误码。
+本节描述 10b 第一段已登记的核心命令和 CLI；尚未开放 MCP 或问答工具。参数契约为 `cli.search-query-params` 与 `cli.search-filter-params`。新入口按 D156 返回原值，不提供 `--mask` / `--reveal`；旧 `search text` 仍照第 16.1–16.5 节。资料字符串用 `x-untrusted`。使用第 12.12 节及第 16.5 节的错误码。
 
 | 命令 | 作用域／副作用 | 位置参数与选项 | 输出类型 | 审计动作 |
 |---|---|---|---|---|
@@ -1216,12 +1220,19 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 
 #### `search query`
 
-- 返回 `items: EntitySummary[]`、可选 `next_cursor`、`projection`。一条为一个规范实体，按完整规范 ID 稳定序。`--state candidate|confirmed|rejected` 复用 9b 的实体审阅状态，缺省为活跃候选或确认；无活支持的历史项不进查询。`--evidence-source rule|plugin|model|human` 指一条实际证据的来源，确认决定不把证据改成 `human`。`--doc` 接受文档 ID 或第 14 章前缀；进读接缝后用完整 ID。
+- 返回 `items: EntitySummary[]`、可选 `next_cursor`、`projection` 及可选 `gaps[]`。一条为一个规范实体，按完整规范 ID 稳定序。`--state candidate|confirmed|rejected` 复用 9b 的实体审阅状态，缺省为活跃候选或确认；无活支持的历史项不进查询。`--evidence-source rule|plugin|model|human` 指一条实际证据的来源，确认决定不把证据改成 `human`。`--doc` 接受文档 ID 或第 14 章前缀；进读接缝后用完整 ID。
 - `--attr` 只支持显式实体类型上的已登记、实际有生产者的证据属性，等值，至多 8 项，不支持任意键、范围、正则或表达式；缺值不匹配。初版至少校验 `credential_kind` 等结构属性；过滤键的清单随接口 PR 按实际产物冻结，不假装实现全部本体词表。重复同键报 `USAGE`。`--normalized` 为已登记的非秘密确定性实体类型的**完整规范值**（初版至少 `ip`），按现行 `canon_v` 与经验证的成员/支持比较，不在命令层重造规范化逻辑；与 `--attr` 一起用也必须同一条当前证据成立。不会把一条支持的属性、另一条的来源/时间拼成命中。CLI 参数不新增口令/API 密钥入口；未支持的选择器报 `USAGE`，不返回传入的值。
-- 观测时间参数成对，RFC3339 UTC（至毫秒）；证据入库参数为成对 `wall_ms:counter`（非负，范围同 `Hlc`），两组互斥。区间 `[from, until)`，下界须小于上界；无此可信时间不匹配。证据入库 HLC 不是导入时间。参数字符串只作共同传输形状，核心一次校验转换。`--limit` 缺省 50、范围 1–200；页可能为空却有下一页。游标走 9b 的失效规则，筛选值只参与域分隔的带密钥绑定，不能从游标读出或离线验证低熵选择器。投影非 `current` 时空页不表示无匹配。
+- 观测时间参数成对，RFC3339 UTC（至毫秒）；证据入库参数为成对 `wall_ms:counter`（非负，范围同 `Hlc`），两组互斥。区间 `[from, until)`，下界须小于上界；无此可信时间不匹配。证据入库 HLC 不是导入时间。参数字符串只作共同传输形状，核心一次校验转换。`--limit` 缺省 50、范围 1–200；页可能为空却有下一页。游标走 9b 的失效规则，筛选值只参与域分隔的带密钥绑定，不能从游标读出或离线验证低熵选择器。投影非 `current` 时空页不表示无匹配。`gaps` 独立说明 `trusted_observation_provider_unavailable`（选了观测时间，当前版本没有可信观测生产者；仍可比较权威支持上已有的观测值）和 `work_budget_exhausted`（已核实部分可交付，按键集位置继续）。
 
 #### `search filter`
 
 - 有词使用第 16.2 节的连续字面匹配和篇章/字段定位，同文档满足筛选（**不是**必须命中同一块、同一字串或同一提及）。先由索引遍历候选，按同快照的资料/证据条件筛掉，才去重、算名次、计入 `--limit`。不能先取 200 条再在界面过滤。证据/资料缺口与索引覆盖分别报告。无词时至少给一项筛选，仅单项目，按安全文档 ID 键集返回 `documents` 与可选 `next_cursor`，不访问 FTS；有词不接受 `--cursor`，`more=true` 可按 10a 方式增加 limit 重跑。两者都不要求总数。`--stdin` 和位置词互斥，其输入约束同第 16.1 节；`--all-projects` 必须有词且不能带 `--doc` / `--project`，只开放可信 CLI／GUI，默认关闭。
 - `--entity-type` 任何一个类型命中即可；`--entity-state candidate|confirmed|rejected` 也可单给。以同文档的活图支持关联。`--source` 是活出处的有效来源等值（ASCII 大小写折叠；使用既有互联网来源回退），不是证据来源；`--imported-*` 同成对 UTC 毫秒格式，在同一活出处上比较其追加时的 HLC 墙钟毫秒（不是原文件时间；迁入是目标项目的入库时间）。来源与日期共同限定同一活出处；若命中的是该出处字段，该条出处本身须通过筛选，不能借同文档的另一来历。`--file-type` 复用 `doc list --type` 的格式码与回退规则，不等于资料类别；`--kind` 同资料页缺省分类（首个有效出处决定 file/note）；`--parse-state pending|parsed|failed|unsupported|blocked|held|none` 同现有资料页。`--category` 使用 ING-017 权威分类 ID，`uncategorized` 仅当分类提供方确认为未分类；初版当 `--category` 提供方尚未接通时，核心对显式请求返回 `CONFLICT`（分类能力尚未启用），不默默忽略条件。
 - `cli.search-filter`：`mode=text|documents`、`scope=project|all_projects`，按模式二选一 `hits`（按现有命中种类、字段、窗口，带统一定位）或 `documents`（项目/文档 ID 与有界资料摘要）；`projects`（逐项目的授权范围内状态，适用时含 `index`、`projection` 与资料提供方缺口）、`not_visited_projects`、`truncated`，全文可选 `more`，无词可选 `next_cursor`。全文 `limit` 同 10a（总 50、1–200），单项目沿用固定次序；全局沿用 10a 归并、预算和受权复核。对全局一次查询只记一组全局事件，收尾失败不交付数据。不把第 16.5 节中针对旧单项目全文索引的 `CONFLICT` 放宽为无命中；分类能力尚未接通时显式筛选同样为 `CONFLICT`。已知完整且无命中才显示“没有匹配”，不把 `more` 未知写成 false。`search text` 的既有显示模式与输出不改。GUI 发现新命令后使用此入口组合筛选；分类接通前 UI 不呈现其控件，不能仅凭预留的 `category` 参数判断提供方已存在（由 ING-017 的权威分类能力另行确认）。打开跨项目开关且有词时返回与单项目同字段的结果，不只给计数或截短证据。
+
+#### 供界面与后续 MCP 使用的只读形状
+
+- `cli.search-filter` 是按 `mode` 判别的联合：全文只有 `hits` 与可选 `more`，资料页只有 `documents` 与可选 `next_cursor`。文档摘要为 `project_id/document_id/kind/file_type/parse_state/provenance_id/imported_ms`，可带 `file_name/source`；种类和扩展名由首个活出处确定，返回的出处是首个符合来源和时间的活出处。`file_type` 为空表示无扩展名；筛选输入用 `-`。
+- `projects[]` 以 `project_id/state/budget/category_available` 为基本信息，分别可带 `index/projection/reason/no_effective_ir/parse_tasks_incomplete`。无词不查索引，不给 `index`；未选图筛项不给 `projection`；`category_available=false` 不代表未分类。显式指定类别且无分类提供方时是 `CONFLICT`，不给假空列表。全文不指定单篇且已查项目解析任务时，用 `parse_tasks_incomplete` 单列失败、待处理等解析信号（含旧代，不等同于缺正文的文档数）；`more` 只描述已发布、通过复核的可搜索字段。
+- 全文命中包含 `project_id/document_id/kind/field/location/excerpt/match`。`source-location` 按 `type=block|provenance|note` 判别，含项目、文档、资料修订、字段和原字段 UTF-8 `range`；块含 `generation/block_id` 和可选 `block_seq/locator`，出处含 `provenance_id/provenance_revision`，笔记含 `note_id/version_id`。新锚点使用现有记录的修订标识（`hlc {wall_ms,counter}`、`client_id`）；真正的资料生命周期戳与复活围栏随第二段落地，不能用本期事实修订声称可以防复活。旧 `cli.search-text` 与 9b `GraphEvidence` 契约不改。
+- `doc locate` 使用 `cli.doc-locate-params` 和 `cli.doc-locate`（第 12.10 节）。用缓存的 9b 证据跳转时传原 `expect_generation/expect_block/expect_mention_hlc/expect_mention_by`；用新搜索锚点跳转时传相应字段、范围、代/版本及 `expect_epoch`（`wall_ms:counter:client_id`），出处同时传 `expect_provenance_hlc/expect_provenance_by`。旧代不可读、修订不符时不重找相近文字。`windows[].location/excerpt/ranges/range_truncated` 分别携锚点、上下文和完整字节区间；说明型字串在 CLI 仅安全转义。反查每页至多核对 8 条提及（`limit` 为 1–8，默认 8；空页也可能有 `next_cursor`）。图的覆盖状态独立于已核实的原文窗口。

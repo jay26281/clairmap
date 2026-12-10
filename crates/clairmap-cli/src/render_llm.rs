@@ -4,10 +4,10 @@
 //! `safe_display` 转义后才进终端。配置名、模型名、Base URL 也是用户输入，同样转义。
 
 use clairmap_contracts::llm_cmd::{
-    AddressClass, LlmCandidate, LlmCandidateList, LlmConfigAddResult, LlmConfigChangeResult,
-    LlmConfigDetail, LlmConfigList, LlmConfigView, LlmHardware, LlmJobResult, LlmJobView, LlmKind,
-    LlmProtocol, LlmQueueReport, LlmRunReport, LlmTestReport, LlmWarning, StructuredMode,
-    TierSource,
+    AddressClass, LlmCandidate, LlmCandidateList, LlmColumnRevokeResult, LlmConfigAddResult,
+    LlmConfigChangeResult, LlmConfigDetail, LlmConfigList, LlmConfigView, LlmHardware,
+    LlmJobResult, LlmJobView, LlmKind, LlmModelDictionaryChange, LlmProtocol, LlmQueueReport,
+    LlmRunReport, LlmTemplateSaveResult, LlmTestReport, LlmWarning, StructuredMode, TierSource,
 };
 use clairmap_core::text::safe_display;
 
@@ -15,7 +15,38 @@ use super::duration_text;
 
 /// `llm` 组的渲染表：切片 1–8 与 M2 第一包的命令登记在 `render.rs` 的旧表里（渲染函数在本文件），
 /// 此后新增的命令登记在这里。
-pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[];
+pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
+    ("llm.column-revoke", column_revoke),
+    ("llm.template-save", template_save),
+    ("llm.dictionary-revoke", model_dictionary_change),
+    ("llm.dictionary-resume", model_dictionary_change),
+];
+
+fn model_dictionary_change(data: &serde_json::Value) -> Option<String> {
+    let result: LlmModelDictionaryChange = serde_json::from_value(data.clone()).ok()?;
+    Some(
+        if result.revoked {
+            "模型词表已撤销；运行 extract run --stale 退役旧命中。\n"
+        } else {
+            "模型词表已允许从后续分析收集，旧词条不会复活。\n"
+        }
+        .into(),
+    )
+}
+
+fn column_revoke(data: &serde_json::Value) -> Option<String> {
+    let result: LlmColumnRevokeResult = serde_json::from_value(data.clone()).ok()?;
+    Some(format!("已撤销 {} 条表头映射提及\n", result.retired))
+}
+
+fn template_save(data: &serde_json::Value) -> Option<String> {
+    let result: LlmTemplateSaveResult = serde_json::from_value(data.clone()).ok()?;
+    Some(if result.changed {
+        format!("已保存项目映射模板（{} 列）\n", result.columns)
+    } else {
+        format!("项目映射模板没有变化（{} 列）\n", result.columns)
+    })
+}
 
 fn kind_text(kind: LlmKind) -> &'static str {
     match kind {
@@ -307,6 +338,7 @@ fn task_text(task: clairmap_contracts::llm_cmd::LlmTask) -> &'static str {
         LlmTask::HeaderMap => "表头映射",
         LlmTask::NoteExtract => "笔记抽取",
         LlmTask::BlockExtract => "块抽取",
+        LlmTask::HitJudge => "规则命中判断",
     }
 }
 
@@ -366,7 +398,30 @@ fn candidate_line(candidate: &LlmCandidate) -> String {
                 .unwrap_or_default()
         ),
         "classification" => format!("    {}：{}", safe_display(&candidate.label), value),
-        "column" => format!("    列 {}：{}", safe_display(&candidate.label), value),
+        "column" => format!(
+            "    列 {}：{}  （候选 {}{}）",
+            safe_display(&candidate.label),
+            value,
+            safe_display(&candidate.candidate_id),
+            if candidate.template == "header_template@1" {
+                "，项目模板"
+            } else {
+                ""
+            },
+        ),
+        "hit_judgement" => format!(
+            "    {}：{}",
+            candidate
+                .mention_id
+                .as_deref()
+                .map(safe_display)
+                .unwrap_or_default(),
+            match candidate.label.as_str() {
+                "true" => "支持命中",
+                "false" => "疑似误报（仍保留）",
+                _ => "拿不准",
+            }
+        ),
         _ => format!("    {}：{}", safe_display(&candidate.label), value),
     };
     if let (Some(block), Some(offset)) = (&candidate.block_id, candidate.offset) {

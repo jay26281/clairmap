@@ -150,9 +150,15 @@ pub(crate) fn run_with_io(args: &[String], console: &dyn Console, io: &dyn Io) -
         Ok(matches) => execute(&root, &matches, json, &Terminal { console, io }),
         Err(error) => {
             let mut hint = help::explain_error(&root, args, &error);
-            if help::command_path(&root, args) == ["search", "text"] {
+            let path = help::command_path(&root, args);
+            if path == ["search", "text"] {
                 hint.message =
                     "检索参数无效（已省略输入）；用法示例：clairmap search text 密码。".into();
+            } else if path == ["search", "filter"]
+                || path == ["search", "query"]
+                || path == ["doc", "locate"]
+            {
+                hint.message = "选择器参数无效（已省略输入）；请查看命令帮助。".into();
             }
             usage_error(&hint, json)
         }
@@ -369,7 +375,7 @@ fn engine_command(
                 return error_output(&error, context.json);
             }
         }
-    } else if spec.name == "search.text"
+    } else if matches!(spec.name, "search.text" | "search.filter")
         && params.get("stdin").and_then(Value::as_bool) == Some(true)
         && params.get("query").is_none()
     {
@@ -5071,6 +5077,7 @@ mod tests {
     // 此后新增的测试按命令组放进各自的文件（`src/tests/<组>.rs`），不往本模块的末尾追加：
     // 末尾是每条开发线都会去追加的同一个位置。文件里 `use super::*;` 就能用到上面的辅助函数。
     // 一行一个文件，按字母顺序。
+    mod doc_locate;
     mod entity;
     mod relation;
     mod search;

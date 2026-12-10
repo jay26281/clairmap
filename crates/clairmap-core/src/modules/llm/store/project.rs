@@ -131,6 +131,27 @@ pub(crate) fn open_jobs(view: &Query<'_>) -> Result<Vec<JobRow>, SqlError> {
     )
 }
 
+pub(crate) fn job_is_open(view: &Query<'_>, doc: &str, task: LlmTask) -> Result<bool, SqlError> {
+    view.query_opt("SELECT 1 FROM llm_job WHERE document_id = ?1 AND task = ?2 AND state IN ('queued', 'running') LIMIT 1",
+        &[Param::from(doc), Param::from(task.as_str())], |row| row.get_i64(0)).map(|row| row.is_some())
+}
+
+pub(crate) fn completed_for_generation(
+    view: &Query<'_>,
+    job: &str,
+    generation: u32,
+) -> Result<bool, SqlError> {
+    view.query_opt(
+        "SELECT COALESCE(j.header_generation,
+            (SELECT json_extract(c.params, '$.parse_generation') FROM llm_call c
+             WHERE c.run_id = j.run_id AND c.status = 'ok' ORDER BY c.chunk, c.attempt LIMIT 1))
+         FROM llm_job j WHERE j.run_id = ?1",
+        &[Param::from(job)],
+        |row| row.get_opt_i64(0),
+    )
+    .map(|row| row.flatten() == Some(i64::from(generation)))
+}
+
 /// 最近的任务（含已结束的），至多 `limit` 条，新的在前。
 pub(crate) fn recent_jobs(view: &Query<'_>, limit: u32) -> Result<Vec<JobRow>, SqlError> {
     view.query_all(
@@ -197,6 +218,20 @@ pub(crate) fn latest_job_for(
     )
 }
 
+/// 短笔记和按文件处理的长笔记写同一分区；较旧的另一任务不能覆盖较新的发布。
+pub(crate) fn newer_publication_exists(
+    view: &Query<'_>,
+    job: &JobRow,
+    note: bool,
+) -> Result<bool, SqlError> {
+    view.query_opt(
+        "SELECT 1 FROM llm_job WHERE document_id = ?1 AND (task = ?2 OR (?3 AND task IN ('block_extract', 'note_extract'))) \
+         AND state = 'done' AND relation_eval = 0 AND compact_eval = 0 AND (created_hlc, run_id) > (?4, ?5) LIMIT 1",
+        &[Param::from(job.document_id.as_str()), Param::from(job.task.as_str()), Param::from(note), Param::from(job.created_hlc), Param::from(job.job_id.as_str())],
+        |row| row.get_i64(0),
+    ).map(|row| row.is_some())
+}
+
 /// 开始执行：写入配置、模型、模板与分块数。
 pub(crate) fn start_job(
     tx: &mut Tx<'_>,
@@ -222,6 +257,30 @@ pub(crate) fn start_job(
             Param::from(hlc),
         ],
     )? > 0)
+}
+
+/// 表头重做从头开始，不让暂停前的候选与本次真实调用或本地复用结果混在一起。
+pub(crate) fn restart_header_job(
+    tx: &mut Tx<'_>,
+    job_id: &str,
+    generation: u32,
+) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE llm_job SET header_generation = ?2 WHERE run_id = ?1",
+        &[Param::from(job_id), Param::from(i64::from(generation))],
+    )?;
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    tx.execute(
+        "UPDATE llm_candidate SET deleted = 1, updated_by = ?2, updated_hlc = ?3 \
+         WHERE run_id = ?1 AND deleted = 0",
+        &[
+            Param::from(job_id),
+            Param::from(client.as_str()),
+            Param::from(hlc),
+        ],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn advance_job(tx: &mut Tx<'_>, job_id: &str, chunks_done: i64) -> Result<(), SqlError> {
@@ -544,4 +603,61 @@ pub(crate) fn candidates_of_document(
         &[Param::from(document_id)],
         candidate_row,
     )
+}
+
+/// 从同一真实调用读取表头候选。本地复用没有调用 ID，不会被再次当作模型结果确认。
+pub(crate) fn confirmable_header_call(
+    view: &Query<'_>,
+    job_id: &str,
+    candidate_id: &str,
+    generation: u32,
+) -> Result<Vec<CandidateRow>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {CANDIDATE_COLUMNS} FROM llm_candidate c WHERE c.run_id = ?1 \
+             AND c.kind = 'column' AND c.deleted = 0 AND c.call_id = (\
+               SELECT a.call_id FROM llm_candidate a JOIN llm_call l ON a.call_id = l.call_id \
+               WHERE a.candidate_id = ?2 AND a.run_id = ?1 AND l.run_id = ?1 \
+                 AND a.kind = 'column' AND a.state = 'accepted' AND a.deleted = 0 AND l.status = 'ok' \
+                 AND json_extract(l.params, '$.parse_generation') = ?3)"
+        ),
+        &[
+            Param::from(job_id),
+            Param::from(candidate_id),
+            Param::from(i64::from(generation)),
+        ],
+        candidate_row,
+    )
+}
+
+pub(crate) fn header_template(
+    view: &Query<'_>,
+    fingerprint: &[u8],
+) -> Result<Option<String>, SqlError> {
+    view.query_opt(
+        "SELECT mapping FROM llm_header_template WHERE fingerprint = ?1 AND deleted = 0",
+        &[Param::from(fingerprint)],
+        |row| row.get_text(0),
+    )
+}
+
+pub(crate) fn save_header_template(
+    tx: &mut Tx<'_>,
+    fingerprint: &[u8],
+    mapping: &str,
+) -> Result<bool, SqlError> {
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    Ok(tx.execute(
+        "INSERT INTO llm_header_template (fingerprint, mapping, created_by, created_hlc) \
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT(fingerprint) DO UPDATE SET mapping = excluded.mapping, \
+           updated_by = excluded.created_by, updated_hlc = excluded.created_hlc, deleted = 0 \
+         WHERE mapping <> excluded.mapping OR deleted <> 0",
+        &[
+            Param::from(fingerprint),
+            Param::from(mapping),
+            Param::from(client.as_str()),
+            Param::from(hlc),
+        ],
+    )? > 0)
 }

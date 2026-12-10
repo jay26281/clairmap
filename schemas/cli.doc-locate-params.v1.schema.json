@@ -1,0 +1,163 @@
+{
+  "$defs": {
+    "LocationField": {
+      "enum": [
+        "text",
+        "key_value_key",
+        "member_path",
+        "file_name",
+        "source",
+        "origin_url",
+        "referrer_url",
+        "note_text"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.doc-locate-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`expect_epoch` 的格式是 `wall_ms:counter:客户端 UUIDv7`。",
+  "properties": {
+    "block": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cursor": {
+      "maxLength": 1536,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "document": {
+      "type": "string"
+    },
+    "end": {
+      "format": "uint",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "expect_block": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expect_epoch": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expect_generation": {
+      "description": "已缓存的 9b 证据原有效代和主块必须成对给出；仅用于提及选择器。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "expect_mention_by": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expect_mention_hlc": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expect_provenance_by": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expect_provenance_hlc": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "field": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LocationField"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "generation": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "limit": {
+      "description": "反查每页至多核对 8 条提及；未命中的候选也占页。",
+      "format": "uint32",
+      "maximum": 8,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "mention": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "provenance": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "start": {
+      "format": "uint",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "document"
+  ],
+  "title": "DocLocateParams",
+  "type": "object"
+}

@@ -187,3 +187,41 @@ pub(super) fn members(
     view.query_all(&format!("SELECT {BASIS} FROM ers_entity e WHERE e.canonical_id = ?1 AND e.id > ?2 ORDER BY e.id LIMIT ?3"),
         &[canonical.into(), after.into(), (MAX_SCAN + 1).into()], member)
 }
+
+pub(super) fn entities_at_mention(
+    view: &Query<'_>,
+    mention: &str,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT effective_entity_id FROM ers_entity_mention WHERE mention_id = ?1 AND deleted = 0 \
+         AND effective_entity_id IS NOT NULL ORDER BY effective_entity_id LIMIT 17",
+        &[mention.into()],
+        |row| row.get_text(0),
+    )
+}
+
+/// 派生索引只用于发现候选文档，身份见证仍从当前仲裁和签名决定重新取得。
+pub(super) fn decision_documents(view: &Query<'_>, ids: &[&str]) -> Result<Vec<String>, SqlError> {
+    const LIMIT: u32 = 64;
+    let mut docs = std::collections::BTreeSet::new();
+    for id in ids {
+        if !full_id(id, "ent_") {
+            return Err(SqlError::invalid_input("需要完整实体 ID"));
+        }
+        let Some(basis) = lookup(view, id)? else {
+            continue;
+        };
+        let found = view.query_all(
+            "SELECT DISTINCT s.document_id FROM ers_entity_mention s \
+             JOIN ers_entity e ON e.id=coalesce(s.partition_entity_id,s.basis_entity_id) \
+             WHERE e.canonical_id=?1 AND s.deleted=0 ORDER BY s.document_id LIMIT ?2",
+            &[(&basis.canonical_id).into(), (LIMIT + 1).into()],
+            |r| r.get_text(0),
+        )?;
+        docs.extend(found);
+        if docs.len() > LIMIT as usize {
+            break;
+        }
+    }
+    Ok(docs.into_iter().collect())
+}

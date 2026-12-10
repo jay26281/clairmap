@@ -159,6 +159,10 @@ pub enum AuditAction {
     SearchIndex,
     /// 显式跨项目检索的全局审计，只记范围和计数（PRJ-010）。
     SearchAll,
+    /// 有界发布实体、关系及覆盖水位（D155）；只记计数。
+    GraphProject,
+    /// 单条签名实体决定（D149–D151）；不记录载荷或签名。
+    EntityDecision,
 }
 
 /// 结果。

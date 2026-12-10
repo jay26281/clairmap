@@ -46,9 +46,12 @@ mod admin;
 mod arbitration;
 mod backend;
 mod classify;
+mod column;
 mod dict;
 mod graph_read;
+mod hit;
 mod projection;
+mod relaxed;
 mod ruleset;
 mod run;
 mod source;
@@ -66,30 +69,45 @@ pub(crate) use self::admin::{
 };
 #[cfg(test)]
 pub(crate) use self::dict::set_dict_source_for_test;
-pub(crate) use self::dict::{DictAdminError, import_dict, list as dict_list, remove_dict};
-pub(crate) use self::graph_read::{complete_graph_input, evidence_location, has_mentions};
+pub(crate) use self::dict::{
+    DictAdminError, import_dict, list as dict_list, remove_dict, resume_model_dictionary,
+    revoke_model_dictionary,
+};
+pub(crate) use self::graph_read::{
+    EvidenceLocation, GraphMention, complete_graph_input, evidence_location, graph_input,
+    graph_mention, graph_mentions, graph_rule_inputs, graph_truncated_documents, has_mentions,
+};
 
 #[allow(unused_imports, reason = "9b 消费派生结果；不提前注册图谱命令")]
-pub(crate) use self::arbitration::arbitrate_document;
+pub(crate) use self::arbitration::{ArbitrationSnapshot, arbitrate_document};
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile_check, drain};
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::projection::document_spans;
 #[allow(unused_imports, reason = "切片 8：命令层接入入口")]
-pub(crate) use self::ruleset::{ActiveRuleset, OFFICIAL_RULE_KEYS, SignatureState, active_ruleset};
+pub(crate) use self::ruleset::{
+    ActiveRuleset, OFFICIAL_RULE_KEYS, RulesetOptions, SignatureState, active_ruleset,
+};
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::run::{
     ExtractCommit, ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, run_extract,
-    run_extract_committing, run_extract_with,
+    run_extract_committing, run_extract_configured, run_extract_with,
 };
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::status::{
     MENTION_MASK, document_extraction, mention_cursor_is_valid, mention_detail, mention_page,
-    mention_show_output, status,
+    mention_show_output, status, status_configured,
 };
 
+pub(crate) use self::column::{ColumnHint, column_value_fits, soft_type as column_soft_type};
+pub(crate) use self::hit::{rule_hit_counts, rule_hit_samples};
+pub(crate) use self::relaxed::{
+    RELAXED_LIMIT, RelaxGrouping, RelaxSnapshot, RelaxVerdict, apply as apply_relaxed_judgements,
+    false_history as relaxed_false_history, list as list_relaxed, samples as relaxed_samples,
+};
 pub(crate) use self::source::{
-    ModelPartition, SourceMention, SourceReplacement, allows_model_mention, replace_source_mentions,
+    ColumnSource, ModelPartition, SourceMention, SourceReplacement, allows_model_mention,
+    replace_source_mentions, revoke_model_column,
 };
 
 use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};
@@ -101,6 +119,7 @@ const PROJECT_TABLES: &[TableSpec] = &[
     TableSpec::table("ext_doc_state", TableClass::L),
     TableSpec::table("ext_ruleset", TableClass::L),
     TableSpec::table("ext_project_dict", TableClass::S),
+    TableSpec::table("ext_relaxed_candidate", TableClass::D),
 ];
 
 /// 本模块在全局库里的表与类别（见 `migrations/0001_ext_global.sql` 的头注释）。
@@ -114,11 +133,18 @@ const GLOBAL_TABLES: &[TableSpec] = &[
 pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
     module: "ext",
     tables: PROJECT_TABLES,
-    steps: &[Migration {
-        version: 1,
-        name: "mentions",
-        sql: include_str!("migrations/0001_ext.sql"),
-    }],
+    steps: &[
+        Migration {
+            version: 1,
+            name: "mentions",
+            sql: include_str!("migrations/0001_ext.sql"),
+        },
+        Migration {
+            version: 2,
+            name: "relaxed",
+            sql: include_str!("migrations/0002_relaxed.sql"),
+        },
+    ],
 };
 
 /// 全局库里的抽取模块迁移（模块键 `ext`）。
@@ -143,7 +169,12 @@ mod tests {
             ("项目库", &PROJECT_MIGRATIONS, PROJECT_TABLES),
             ("全局库", &GLOBAL_MIGRATIONS, GLOBAL_TABLES),
         ] {
-            let sql = migrations.steps[0].sql;
+            let sql = migrations
+                .steps
+                .iter()
+                .map(|step| step.sql)
+                .collect::<Vec<_>>()
+                .join("\n");
             let created: Vec<&str> = sql
                 .lines()
                 .filter_map(|line| line.trim().strip_prefix("CREATE TABLE "))
