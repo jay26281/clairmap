@@ -22,6 +22,7 @@ export const COMMANDS = [
   "doc.show",
   "doc.provenance",
   "doc.reparse",
+  "doc.locate",
   "note.add",
   "password.add",
   "password.list",
@@ -50,6 +51,7 @@ export const COMMANDS = [
   "search.index-run",
   "entity.list",
   "entity.show",
+  "entity.stats",
   "relation.list",
   "relation.show",
 ] as const;
@@ -280,8 +282,17 @@ export interface ProjectDetail {
   is_default: boolean;
   current: boolean;
   created_at: string;
-  aliases: string[];
-  tags: string[];
+  /** 空时核心省略这两项。 */
+  aliases?: string[];
+  tags?: string[];
+}
+
+/** `project set` 的结果：没有变化时 changed 为空（核心不写库、不记审计）；默认项目补全名称即转正。 */
+export interface ProjectSetResult {
+  project: ProjectDetail;
+  changed: string[];
+  promoted: boolean;
+  new_default_id?: string;
 }
 
 export interface ProjectStats {
@@ -644,6 +655,8 @@ export interface EntityList {
 }
 
 export interface GraphEvidence {
+  /** 关系详情里这条证据所属的基础关系；实体证据不带。 */
+  base_relation_id?: string;
   mention_id: string;
   document_id: string;
   block_id?: string;
@@ -652,6 +665,9 @@ export interface GraphEvidence {
   role: string;
   source: GraphSource;
   evidence_generation: number;
+  /** 支撑这条证据时的提及载荷修订，`doc locate` 拿它核对原文没被换掉。 */
+  payload_revision: { wall_ms: number; counter: number };
+  payload_revision_by?: string;
   observed_ms?: number;
   retired: boolean;
   /** 原证据不可核对（旧解析块不在了）：不拿当前块冒充。 */
@@ -679,6 +695,15 @@ export interface EntityMember {
   retired: boolean;
 }
 
+/** `entity stats` 的一页：只计本页的已核实活跃实体，全项目总数要沿游标链求和（lib/graph.ts 的 sumEntityStats）。 */
+export interface EntityStats {
+  page_count: number;
+  by_type: { type: string; count: number }[];
+  by_category: { category: string; count: number }[];
+  next_cursor?: string;
+  projection: ProjectionStatus;
+}
+
 export interface EntityShow {
   entity: EntitySummary;
   requested_id?: string;
@@ -704,6 +729,8 @@ export interface RelationSummary {
   sources: GraphSource[];
   confidence: number;
   evidence_count: number;
+  /** 聚合了几条有效的基础关系；单条或历史详情可省略。 */
+  base_edge_count?: number;
   retired: boolean;
 }
 
@@ -719,4 +746,29 @@ export interface RelationShow {
   evidence: GraphEvidence[];
   next_cursor?: string;
   projection: ProjectionStatus;
+}
+
+// —— 原文定位（切片 10b，ADR-0048 D161） ——
+
+export interface ExcerptText {
+  text: string;
+  start: number;
+  end: number;
+  cut_before: boolean;
+  cut_after: boolean;
+}
+
+/** `doc locate` 的一段原文窗口：片段与区间都是原字段里的 UTF-8 字节偏移；区间可以超出片段。 */
+export interface LocateWindow {
+  excerpt: ExcerptText;
+  ranges: { start: number; end: number }[];
+  range_truncated: boolean;
+}
+
+/** `doc locate`：exact 是原文仍是证据当时的那一版；superseded 是资料已换了代或载荷；unavailable 是找不到了。 */
+export interface DocLocate {
+  state: "exact" | "superseded" | "unavailable";
+  windows: LocateWindow[];
+  projection: ProjectionStatus;
+  next_cursor?: string;
 }

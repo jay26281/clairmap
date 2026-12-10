@@ -233,7 +233,7 @@ fn prepare(dirs: u32) -> Scenario {
 }
 
 #[test]
-fn ing_012_and_nfr_005_killed_imports_resume_to_the_same_result_as_a_clean_run() {
+fn slow_ci_ing_012_and_nfr_005_killed_imports_resume_to_the_same_result_as_a_clean_run() {
     // 强杀的节奏里有按绝对时间算的部分（等分组提交的窗口），基线太快说明这台机器上树太小：放大一倍重来。
     let mut dirs = TREE_DIRS;
     let scenario = loop {
@@ -576,7 +576,7 @@ fn conflict_attempt(dirs: u32) -> Conflict {
 /// 就结束而让测试静默通过。所以第一个进程太快先结束时，资料树放大一倍重试（最多 [`CONFLICT_ATTEMPTS`] 次），
 /// 仍然碰不到就让测试失败，而不是跳过。核心层的互斥逻辑另由 `fault.rs` 里栅栏控制的测试确定性地覆盖。
 #[test]
-fn ing_012_a_batch_still_running_in_another_process_is_not_resumed_by_a_second_run() {
+fn slow_ci_ing_012_a_batch_still_running_in_another_process_is_not_resumed_by_a_second_run() {
     for attempt in 0..CONFLICT_ATTEMPTS {
         let dirs = TREE_DIRS << attempt;
         match conflict_attempt(dirs) {

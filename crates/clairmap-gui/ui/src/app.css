@@ -1843,9 +1843,10 @@ pre.r-code {
   overflow-wrap: anywhere;
 }
 
+/* 键最多占四成五（长键在里面折行），值至少 8 个字宽：检视器打开、正文变窄时值不会被挤成一字一行。 */
 .r-kv {
   display: grid;
-  grid-template-columns: minmax(120px, max-content) 1fr;
+  grid-template-columns: fit-content(45%) minmax(8em, 1fr);
   gap: 12px;
   padding: 2px 0;
   border-bottom: 1px dashed var(--paper-line);
@@ -1858,6 +1859,15 @@ pre.r-code {
 
 .r-val {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 阅读区很窄时键与值上下排 */
+@container (max-width: 420px) {
+  .r-kv {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
 }
 
 .r-metadata .r-kv {
@@ -3570,4 +3580,233 @@ input.switch:disabled {
   align-items: center;
   justify-content: flex-start;
   gap: 8px;
+}
+
+/* 键值视图与详情的修正（#43 走查） */
+dl.facts {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
+.graph-ref {
+  white-space: normal;
+  min-width: 0;
+  text-align: left;
+}
+
+.graph-label {
+  min-width: 0;
+}
+
+.inspector .detail-box {
+  max-height: none;
+  overflow: visible;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.audit-filters .time-input {
+  width: 190px;
+}
+
+input.invalid {
+  border-color: var(--danger);
+}
+
+/* #47 之后的走查修正 */
+
+/* 同一段的键值行共用一列键宽（按最长的键估，见 reading.ts 的 kvKeyWidth），值上下对齐；键列仍不超过四成五 */
+.r-paper.kv-aligned .r-kv {
+  grid-template-columns: min(var(--kv-key), 45%) minmax(8em, 1fr);
+}
+
+@container (max-width: 420px) {
+  .r-paper.kv-aligned .r-kv {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 端点前的类型名不折行，长的是后面的标签 */
+.graph-ref > .muted {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* 列表区里的空提示与加载中，和列表项一样留出左右内边距 */
+.list-pane > .rows > .empty,
+.list-pane > .rows > .muted {
+  padding: 16px 12px;
+}
+
+.subnav .count {
+  margin-left: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.graph-base-head {
+  margin: 8px 0 4px;
+  font-size: 12px;
+}
+
+/* 项目设置（gui.md 6.13） */
+.project-form .form-grid {
+  max-width: 760px;
+}
+
+.project-form input[type="text"],
+.project-form textarea {
+  width: 100%;
+  max-width: 440px;
+}
+
+.project-form textarea {
+  resize: vertical;
+}
+
+/* 保存与撤销固定在可视区底部（表单比默认窗口高） */
+.project-form .form-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  max-width: 760px;
+  padding: 10px 0 10px 166px;
+  background: var(--bg-0);
+  box-shadow: 0 -1px 0 var(--line-1);
+}
+
+/* 已归档时只读：禁用的输入框要一眼看得出来 */
+.project-form input:disabled,
+.project-form textarea:disabled {
+  background: var(--bg-2);
+  color: var(--text-3);
+  border-style: dashed;
+  cursor: not-allowed;
+}
+
+/* 字段下的说明在输入框的格子里，不借用网格的负外边距 */
+.project-form .form-help {
+  margin-top: 4px;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.danger-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 760px;
+  margin-top: 12px;
+}
+
+.danger-card {
+  border-color: var(--danger);
+}
+
+/* 证据的原文片段（doc locate）：资料内容框的外观，与检索结果的片段一致 */
+.evid-excerpt {
+  display: block;
+  margin: 4px 0 2px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.evid-excerpt.reading {
+  padding: 0;
+  background: none;
+}
+
+.evid-excerpt.muted {
+  font-size: 12px;
+}
+
+/* 图谱（G5，gui.md 6.8）：画布占满主区，右侧是选中项的检视器 */
+.graph-page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.graph-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line-1);
+  background: var(--bg-1);
+}
+
+.graph-toolbar h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.graph-banner {
+  margin: 8px 16px 0;
+}
+
+.graph-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.graph-page.with-inspector .graph-body {
+  grid-template-columns: minmax(0, 1fr) 300px;
+}
+
+.graph-canvas {
+  position: relative;
+  min-height: 0;
+  background: var(--bg-0);
+}
+
+.graph-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  max-width: 420px;
+  margin: auto;
+  text-align: center;
+  color: var(--text-2);
+  pointer-events: none;
+}
+
+.graph-empty button {
+  pointer-events: auto;
+}
+
+.graph-busy {
+  position: absolute;
+  top: 10px;
+  left: 16px;
+}
+
+.graph-inspector {
+  border-left: 1px solid var(--line-1);
+  overflow: auto;
+  padding: 12px;
+}
+
+.graph-insp-title {
+  font-weight: 600;
+  margin: 6px 0 2px;
+  overflow-wrap: anywhere;
+}
+
+.graph-actions {
+  margin: 12px 0;
+  align-items: flex-start;
 }

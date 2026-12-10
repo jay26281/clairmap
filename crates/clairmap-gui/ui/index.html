@@ -4,6 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>clairmap</title>
+    <!-- Cytoscape（图谱）找不到这个 id 时会往 head 里插一个 <style>，被内容安全策略拦下；有它就不插（D135）。
+         文件里只有 Cytoscape 要的那一条规则，随包，来源是 'self'。 -->
+    <link id="__________cytoscape_stylesheet" rel="stylesheet" href="/cytoscape-container.css" />
   </head>
   <body>
     <div id="app"></div>

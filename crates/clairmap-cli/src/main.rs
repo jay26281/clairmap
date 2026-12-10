@@ -1445,7 +1445,8 @@ mod tests {
     }
 
     #[test]
-    fn plt_009_no_registered_command_prompts_without_a_terminal_and_destructive_ones_demand_yes() {
+    fn slow_ci_plt_009_no_registered_command_prompts_without_a_terminal_and_destructive_ones_demand_yes()
+     {
         // 遍历注册表的每一条由引擎执行的命令，用它自己的示例参数过一遍确认关卡（`confirm_destructive`，
         // CLI 里唯一会读 stdin 的地方），所以新增的命令不需要再写测试就被覆盖：
         // - 非破坏性命令：不询问（有终端也不），参数原样放行；

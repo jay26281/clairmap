@@ -122,9 +122,8 @@ pub(crate) fn production_worker_build_args(
 }
 
 /// `clairmap-worker` 自己在 `test-kinds` 下的测试（进程级会话、启动序列、真实沙箱里的结束方式）。
-/// `cargo test --workspace` 不开这个特性，所以单独几步：Windows 一遍；Linux 上 glibc 与 musl 目标各一遍
-/// （与 Linux 轨道的约定一致：musl 是产品形态，glibc 那一遍覆盖不施加沙箱的会话）；其他平台没有。
-pub(crate) fn worker_test_steps(os: Os, locked: bool, musl: &str) -> Vec<Vec<String>> {
+/// Windows 跑一遍。Linux 快档只跑产品使用的 musl 目标，全档加跑 glibc；其他平台由工作区测试覆盖。
+pub(crate) fn worker_test_steps(os: Os, locked: bool, musl: &str, full: bool) -> Vec<Vec<String>> {
     let base = strings(&[
         "test",
         "-p",
@@ -138,7 +137,12 @@ pub(crate) fn worker_test_steps(os: Os, locked: bool, musl: &str) -> Vec<Vec<Str
         Os::Linux => {
             let mut musl_step = base.clone();
             musl_step.extend(["--target".to_string(), musl.to_string()]);
-            vec![with_locked(base, locked), with_locked(musl_step, locked)]
+            let mut steps = Vec::new();
+            if full {
+                steps.push(with_locked(base, locked));
+            }
+            steps.push(with_locked(musl_step, locked));
+            steps
         }
         Os::Other => Vec::new(),
     }
@@ -253,6 +257,31 @@ pub(crate) fn build_production_worker(
         production_worker_build_args(os, locked, &musl_target()),
         "production",
     )
+}
+
+/// 快档的 worker 测试启用了 test-kinds。直接检查评测所用的生产二进制也拒绝测试入口。
+pub(crate) fn check_production_worker(worker: &Path) -> Result<()> {
+    use clairmap_contracts::worker::{WORKER_PROTOCOL_VERSION, exit_code};
+
+    let version = WORKER_PROTOCOL_VERSION.to_string();
+    for args in [
+        &["test_echo", version.as_str()][..],
+        &["test_echo", version.as_str(), "unconfined"][..],
+    ] {
+        let output = Command::new(worker)
+            .args(args)
+            .env_clear()
+            .output()
+            .context("启动生产形态的 worker 进行入口检查失败")?;
+        if output.status.code() != Some(exit_code::ARGS_INVALID)
+            || !output.stdout.is_empty()
+            || !output.stderr.is_empty()
+        {
+            bail!("生产形态的 worker 必须拒绝测试入口，且不得输出内容");
+        }
+    }
+    println!("生产形态的 worker 已拒绝测试入口");
+    Ok(())
 }
 
 fn build_worker(
@@ -657,8 +686,8 @@ mod tests {
     }
 
     #[test]
-    fn arc_010_worker_tests_run_once_on_windows_and_for_glibc_and_musl_on_linux() {
-        let windows = worker_test_steps(Os::Windows, false, MUSL);
+    fn arc_010_worker_tests_run_once_in_fast_mode_and_cover_both_linux_targets_in_full_mode() {
+        let windows = worker_test_steps(Os::Windows, false, MUSL, false);
         assert_eq!(
             windows,
             [[
@@ -670,7 +699,8 @@ mod tests {
                 "--no-fail-fast"
             ]]
         );
-        let linux = worker_test_steps(Os::Linux, true, MUSL);
+        assert_eq!(windows, worker_test_steps(Os::Windows, false, MUSL, true));
+        let linux = worker_test_steps(Os::Linux, true, MUSL, true);
         assert_eq!(linux.len(), 2);
         for step in &linux {
             assert_locked_before_separator(step);
@@ -681,7 +711,9 @@ mod tests {
             "第一遍是 glibc"
         );
         assert!(linux[1].ends_with(&["--target".to_string(), MUSL.to_string()]));
-        assert!(worker_test_steps(Os::Other, false, MUSL).is_empty());
+        assert_eq!(worker_test_steps(Os::Linux, true, MUSL, false), linux[1..]);
+        assert!(worker_test_steps(Os::Other, false, MUSL, false).is_empty());
+        assert!(worker_test_steps(Os::Other, false, MUSL, true).is_empty());
     }
 
     #[test]

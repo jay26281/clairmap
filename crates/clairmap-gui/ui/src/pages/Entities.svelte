@@ -8,6 +8,7 @@
 
   import type {
     DocDetail,
+    DocLocate,
     EntityList,
     EntityShow,
     EntitySummary,
@@ -22,14 +23,16 @@
   import Icon from "../lib/components/Icon.svelte";
   import type { IconName } from "../lib/icons";
   import SafeText from "../lib/components/SafeText.svelte";
-  import { evidenceTarget } from "../lib/graph";
+  import { countText, evidenceByBase, evidenceTarget, locateParams, shortId, windowParts, type EntityTotals } from "../lib/graph";
   import { label, t, type MessageKey } from "../lib/i18n";
+  import type { Outcome } from "../lib/ipc";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import {
     app,
     available,
     call,
     currentRules,
+    entityTotals,
     entityType,
     hasArg,
     navigate,
@@ -99,6 +102,24 @@
     listLoading = false;
   }
 
+  // —— 计数（entity stats 沿游标链求和；图谱没投影完时只当“至少”） ——
+  let totals = $state<EntityTotals | null>(null);
+  async function loadTotals(): Promise<void> {
+    totals = await entityTotals();
+  }
+  void loadTotals();
+  const categoryTotals = $derived.by(() => {
+    const sums = new Map<string, number>();
+    for (const [type, count] of totals?.byType ?? []) {
+      const category = entityType(type).category;
+      sums.set(category, (sums.get(category) ?? 0) + count);
+    }
+    return sums;
+  });
+  function countBadge(count: number | undefined): string {
+    return totals ? countText(count ?? 0, totals.complete) : "";
+  }
+
   // 视图或筛选变了：从首页重新列。
   $effect(() => {
     void [view, route.type, route.state];
@@ -121,7 +142,7 @@
 
   function setView(next: "entities" | "relations"): void {
     if (next !== view) {
-      setRoute({ view: next, type: undefined }, false);
+      setRoute({ view: next, type: undefined, selected: undefined }, false);
     }
   }
 
@@ -132,6 +153,7 @@
   async function backfill(): Promise<void> {
     await startExtract({ all: true });
     await loadList();
+    await loadTotals();
   }
 
   /**
@@ -151,6 +173,7 @@
   async function retryGraph(status: ProjectionStatus): Promise<void> {
     await startExtract(retryParams(status));
     await loadList();
+    await loadTotals();
   }
 
   /**
@@ -190,6 +213,7 @@
     relation = null;
     incident = null;
     detailError = null;
+    locateBusy = false;
     if (id === null) {
       return;
     }
@@ -201,7 +225,7 @@
       }
       relation = outcome.data ?? null;
       detailError = outcome.ok ? null : (outcome.error ?? null);
-      void loadNames(relation?.evidence ?? []);
+      void loadEvidence(relation?.evidence ?? []);
     } else {
       const outcome = await call<EntityShow>("entity.show", withProject({ id }));
       if (mine !== detailSeq) {
@@ -209,7 +233,7 @@
       }
       entity = outcome.data ?? null;
       detailError = outcome.ok ? null : (outcome.error ?? null);
-      void loadNames(entity?.evidence ?? []);
+      void loadEvidence(entity?.evidence ?? []);
       if (entity && available("relation.list")) {
         const related = await call<RelationList>(
           "relation.list",
@@ -228,29 +252,43 @@
     untrack(() => void loadDetail(id));
   });
 
-  /** 详情按同一个游标依次分页证据、别名、基础成员：接着取，追加到已有的后面。 */
+  /** 一次“加载更多”最多接着翻这么多个空页（游标还在、这一页什么都没带）。 */
+  const MORE_EMPTY_PAGES = 10;
+
+  /**
+   * 详情按同一个游标依次分页证据、别名、基础成员：接着取，追加到已有的后面。
+   * 某一页什么都没带而游标还在时接着翻，不让一次点击看起来没反应。
+   */
   async function loadMore(): Promise<void> {
     const mine = detailSeq;
     moreLoading = true;
     if (entity?.next_cursor) {
-      const outcome = await call<EntityShow>("entity.show", withProject({ id: entity.entity.id, cursor: entity.next_cursor }));
-      if (mine === detailSeq && outcome.data && entity) {
+      for (let tries = 0; tries < MORE_EMPTY_PAGES && entity?.next_cursor; tries += 1) {
+        const outcome: Outcome<EntityShow> = await call<EntityShow>("entity.show", withProject({ id: entity.entity.id, cursor: entity.next_cursor }));
+        if (mine !== detailSeq) {
+          break;
+        }
+        if (!outcome.ok || !outcome.data || !entity) {
+          detailError = outcome.error ?? null;
+          break;
+        }
+        const page: EntityShow = outcome.data;
         entity = {
-          ...outcome.data,
-          evidence: [...entity.evidence, ...outcome.data.evidence],
-          aliases: [...entity.aliases, ...outcome.data.aliases],
-          members: [...entity.members, ...outcome.data.members],
+          ...page,
+          evidence: [...entity.evidence, ...page.evidence],
+          aliases: [...entity.aliases, ...page.aliases],
+          members: [...entity.members, ...page.members],
         };
-        void loadNames(outcome.data.evidence);
-      }
-      if (mine === detailSeq && !outcome.ok) {
-        detailError = outcome.error ?? null;
+        void loadEvidence(page.evidence);
+        if (page.evidence.length + page.aliases.length + page.members.length > 0) {
+          break;
+        }
       }
     } else if (relation?.next_cursor) {
       const outcome = await call<RelationShow>("relation.show", withProject({ id: relation.relation.id, cursor: relation.next_cursor }));
       if (mine === detailSeq && outcome.data && relation) {
         relation = { ...outcome.data, evidence: [...relation.evidence, ...outcome.data.evidence] };
-        void loadNames(outcome.data.evidence);
+        void loadEvidence(outcome.data.evidence);
       }
       if (mine === detailSeq && !outcome.ok) {
         detailError = outcome.error ?? null;
@@ -258,6 +296,34 @@
     }
     moreLoading = false;
   }
+
+  /** 关系行的副行：类型、证据数，聚合了几条基础关系时再加“合并 N 条”。 */
+  function relationSub(item: RelationSummary): string {
+    const parts = [typeName(item.type), t("graph.evidence.count", { count: item.evidence_count })];
+    if ((item.base_edge_count ?? 1) > 1) {
+      parts.push(t("graph.relation.base", { count: item.base_edge_count ?? 1 }));
+    }
+    return parts.join(" · ");
+  }
+
+  /** 实体的证据还没取全（已取的少于证据数）：“加载更多”放在证据后面。 */
+  const evidencePending = $derived(entity !== null && entity.evidence.length < entity.entity.evidence_count);
+
+  /**
+   * 证据取全后游标还在时，剩下的是别名与成员，但核心也可能只剩空页。先替用户探一页（空页接着翻），
+   * 探过之后游标还在才显示“加载更多别名与成员”；没有别名与成员的实体就不出现这个按钮。每个实体只探一次。
+   */
+  let restProbed = $state<string | null>(null);
+  $effect(() => {
+    const current = entity;
+    if (current && current.next_cursor && !evidencePending && !moreLoading && restProbed !== current.entity.id) {
+      restProbed = current.entity.id;
+      untrack(() => void loadMore());
+    }
+  });
+  const restButton = $derived(
+    entity !== null && entity.next_cursor !== undefined && !evidencePending && restProbed === entity.entity.id && !moreLoading,
+  );
 
   /** 关系按类型分组（实体详情里）。 */
   const incidentGroups = $derived.by(() => {
@@ -290,6 +356,64 @@
       }
     };
     await Promise.all(Array.from({ length: 6 }, worker));
+  }
+
+  /** 证据的文件名与原文片段一起取。 */
+  async function loadEvidence(evidence: GraphEvidence[]): Promise<void> {
+    await Promise.all([loadNames(evidence), loadSnippets(evidence)]);
+  }
+
+  // —— 证据的原文片段（`doc locate`，切片 10b）：按证据当时的解析代、主块与载荷修订核对，原文换过就不给片段 ——
+  type Snippet = { state: "loading" } | { state: "none" } | { state: "superseded" } | { state: "exact"; located: DocLocate };
+  let snippets = $state<Record<string, Snippet>>({});
+  /** 本次详情里定位超过了核心的单次读取预算：剩下的证据不再逐条去撞，只说明一次。 */
+  let locateBusy = $state(false);
+
+  function evidenceKey(item: GraphEvidence): string {
+    return `${item.base_relation_id ?? ""}|${item.mention_id}|${item.evidence_generation}`;
+  }
+
+  async function loadSnippets(evidence: GraphEvidence[]): Promise<void> {
+    if (!available("doc.locate")) {
+      return;
+    }
+    const mine = detailSeq;
+    const wanted = locateBusy ? [] : evidence.filter((item) => snippets[evidenceKey(item)] === undefined);
+    for (const item of wanted) {
+      snippets[evidenceKey(item)] = locateParams(item, app.currentId) ? { state: "loading" } : { state: "none" };
+    }
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < wanted.length) {
+        const item = wanted[next];
+        next += 1;
+        const params = item ? locateParams(item, app.currentId) : null;
+        if (!item || !params) {
+          continue;
+        }
+        if (locateBusy) {
+          delete snippets[evidenceKey(item)];
+          continue;
+        }
+        const outcome = await call<DocLocate>("doc.locate", params);
+        if (outcome.error?.code === "CONFLICT") {
+          // 超出读取预算或资料正在变化：这条以后再取（不记成没有片段），本次详情不再接着取
+          delete snippets[evidenceKey(item)];
+          if (mine === detailSeq) {
+            locateBusy = true;
+          }
+          continue;
+        }
+        const located = outcome.data;
+        snippets[evidenceKey(item)] =
+          located?.state === "exact" && located.windows.length > 0
+            ? { state: "exact", located }
+            : located?.state === "superseded"
+              ? { state: "superseded" }
+              : { state: "none" };
+      }
+    };
+    await Promise.all(Array.from({ length: 4 }, worker));
   }
 
   function openEvidence(item: GraphEvidence): void {
@@ -343,8 +467,30 @@
   let opened = $state<string | null>(untrack(() => (route.type ? entityType(route.type).category : null)));
   const activeCategory = $derived(view === "entities" && route.type ? entityType(route.type).category : null);
 
+  let typesOpen = $state(false);
+  function pickRelationType(code: string | undefined): void {
+    typesOpen = false;
+    setRoute({ type: code, selected: undefined }, false);
+  }
+
   function pickType(type: string | undefined): void {
     setRoute({ view: "entities", type, selected: undefined }, false);
+  }
+
+  /** 证据的用途：已知的几种写中文，其余照原值。 */
+  const ROLE_KEYS: Record<string, MessageKey> = {
+    direct: "graph.role.direct",
+    from: "graph.role.from",
+    to: "graph.role.to",
+  };
+  function roleText(role: string): string {
+    const key = ROLE_KEYS[role];
+    return key ? t(key) : role;
+  }
+
+  /** 解析代次：第一次解析写“首次解析”（早期数据的首代记为 0），之后写第几次。 */
+  function generationText(generation: number): string {
+    return generation <= 1 ? t("graph.evidence.generation.first") : t("graph.evidence.generation", { generation });
   }
 
   function projectionText(status: ProjectionStatus): string {
@@ -369,18 +515,40 @@
   </button>
 {/snippet}
 
+{#snippet snippetOf(item: GraphEvidence)}
+  {@const snippet = snippets[evidenceKey(item)]}
+  {#if snippet?.state === "exact"}
+    {@const window = snippet.located.windows[0]}
+    {@const parts = window ? windowParts(window) : null}
+    {#if window && parts}
+      <!-- 资料原文：经 SafeText 按文本节点显示，命中处包在 mark 里 -->
+      <span class="evid-excerpt reading" class:mono={entity !== null && secret(entity.entity.type)}>
+        {#if window.excerpt.cut_before}…{/if}<SafeText value={parts.before} mode="content" />{#if parts.match !== ""}<mark class="find"><SafeText value={parts.match} mode="content" /></mark>{/if}<SafeText value={parts.after} mode="content" />{#if window.excerpt.cut_after}…{/if}
+      </span>
+    {/if}
+  {:else if snippet?.state === "superseded"}
+    <span class="evid-excerpt muted">{t("graph.evidence.superseded")}</span>
+  {/if}
+{/snippet}
+
 {#snippet evidenceList(items: GraphEvidence[])}
-  {#each items as item (item.mention_id + item.evidence_generation)}
+  {#each items as item (evidenceKey(item))}
     {@const openable = !item.unavailable && item.block_id && item.span}
     <button type="button" class="evid" disabled={!openable} title={openable ? t("graph.evidence.open") : undefined} onclick={() => openEvidence(item)}>
       <span class="evid-loc">
         <Icon name="file" size={14} />
-        <span class="ell"><SafeText value={names[item.document_id] || item.document_id} /></span>
+        {#if names[item.document_id]}
+          <span class="ell"><SafeText value={names[item.document_id] ?? ""} /></span>
+        {:else}
+          <!-- 文件名还在取：不先露出文档编号 -->
+          <span class="ell muted">{t("graph.evidence.name.loading")}</span>
+        {/if}
         {#if item.unavailable}<span class="tag warn-tag">{t("graph.evidence.unavailable")}</span>{/if}
         {#if item.retired}<span class="tag">{t("graph.retired")}</span>{/if}
       </span>
+      {@render snippetOf(item)}
       <span class="evid-meta">
-        {label("graph.source", item.source)} · <SafeText value={item.role} /> · {t("graph.evidence.generation", { generation: item.evidence_generation })}
+        {label("graph.source", item.source)} · {roleText(item.role)} · {generationText(item.evidence_generation)}
       </span>
     </button>
   {:else}
@@ -392,6 +560,7 @@
   <nav class="subnav" hidden={stacked} aria-label={t("graph.filter.type")}>
     <button type="button" class:on={view === "entities" && !route.type} onclick={() => pickType(undefined)}>
       <Icon name="entities" /><span class="grow ell">{t("graph.nav.all")}</span>
+      {#if totals}<span class="count" title={totals.complete ? undefined : t("graph.count.partial")}>{countBadge(totals.total)}</span>{/if}
     </button>
     {#each entityTypeGroups as [category, types] (category)}
       {@const open = opened === category || activeCategory === category}
@@ -402,12 +571,14 @@
         onclick={() => (opened = open && activeCategory !== category ? null : category)}
       >
         <Icon name={categoryIcon(category)} /><span class="grow ell">{category}</span>
+        {#if totals}<span class="count" title={totals.complete ? undefined : t("graph.count.partial")}>{countBadge(categoryTotals.get(category))}</span>{/if}
         <Icon name={open ? "down" : "expand"} size={14} />
       </button>
       {#if open}
         {#each types as entry (entry.id)}
           <button type="button" class="sub" class:on={view === "entities" && route.type === entry.id} onclick={() => pickType(entry.id)}>
             <span class="grow ell">{entry.name}</span>
+            {#if totals}<span class="count">{countBadge(totals.byType.get(entry.id))}</span>{/if}
           </button>
         {/each}
       {/if}
@@ -433,17 +604,18 @@
       {/each}
     </div>
     {#if view === "relations"}
-      <div class="filters">
-        <select
-          aria-label={t("graph.filter.type")}
-          value={route.type ?? ""}
-          onchange={(event) => setRoute({ type: event.currentTarget.value || undefined, selected: undefined }, false)}
-        >
-          <option value="">{t("graph.filter.type.all")}</option>
+      <!-- 关系类型有五十多种：平时收成一个胶囊（当前类型），点开再列全部 -->
+      <div class="chip-row wrap list-chips" role="group" aria-label={t("graph.filter.type")}>
+        <button type="button" class="chip" class:on={route.type !== undefined} aria-expanded={typesOpen} onclick={() => (typesOpen = !typesOpen)}>
+          {route.type ? label("relation.type", route.type) : t("graph.filter.type.all")}
+          <Icon name={typesOpen ? "down" : "expand"} size={12} />
+        </button>
+        {#if typesOpen}
+          <button type="button" class="chip" class:on={!route.type} onclick={() => pickRelationType(undefined)}>{t("graph.filter.type.all")}</button>
           {#each relationTypes as code (code)}
-            <option value={code}>{label("relation.type", code)}</option>
+            <button type="button" class="chip" class:on={route.type === code} onclick={() => pickRelationType(code)}>{label("relation.type", code)}</button>
           {/each}
-        </select>
+        {/if}
       </div>
     {/if}
 
@@ -534,6 +706,10 @@
             <span class="tag">{t("graph.confidence", { value: percent(summary.confidence) })}</span>
             <span class="tag">{t("graph.detail.sources.tag", { sources: summary.sources.map((source) => label("graph.source", source)).join("、") })}</span>
           </div>
+          {#if available("relation.list")}
+            <!-- 图谱（G5）：以这个实体为起点看邻域 -->
+            <div class="row"><button type="button" class="sm" onclick={() => navigate({ page: "graph", seed: summary.id })}><Icon name="graph" size={14} /> {t("graph.view.open")}</button></div>
+          {/if}
           {#if secret(summary.type)}
             <div class="secret-line"><span class="secret-value mono"><SafeText value={summary.label} mode="content" /></span></div>
           {/if}
@@ -548,7 +724,12 @@
           </dl>
 
           <div class="section-title">{t("graph.detail.evidence", { count: summary.evidence_count })}</div>
+          {#if locateBusy}<div class="muted small">{t("graph.evidence.locate.busy")}</div>{/if}
           {@render evidenceList(entity.evidence)}
+          <!-- 详情的游标依次分页证据、别名、成员：证据还没取全时按钮紧跟证据；证据取全了，剩下的是别名与成员，按钮挪到详情末尾 -->
+          {#if entity.next_cursor && evidencePending}
+            <div class="row"><button type="button" disabled={moreLoading} onclick={loadMore}>{t("graph.detail.more.entity")}</button></div>
+          {/if}
 
           {#if available("relation.list")}
             <div class="section-title">{t("graph.detail.relations")}</div>
@@ -561,6 +742,7 @@
                     <span class="muted">{item.from.id === summary.id ? "→" : "←"}</span>
                     {@render entityRef(other.id, other.type, other.label)}
                     {@render stateTag(item.state, item.retired)}
+                    {#if (item.base_edge_count ?? 1) > 1}<span class="muted">{t("graph.relation.base", { count: item.base_edge_count ?? 1 })}</span>{/if}
                     <button type="button" class="link" onclick={() => select(item.id)}>{t("graph.relation.open")}</button>
                   </div>
                 {/each}
@@ -598,16 +780,20 @@
               </div>
             {/each}
           {/if}
-
-          {#if entity.next_cursor}
-            <div class="row"><button type="button" disabled={moreLoading} onclick={loadMore}>{t("graph.detail.more")}</button></div>
+          {#if restButton}
+            <div class="row"><button type="button" disabled={moreLoading} onclick={loadMore}>{t("graph.detail.more.rest")}</button></div>
           {/if}
+
         {:else if relation}
           {@const summary = relation.relation}
+          {@const groups = evidenceByBase(relation.evidence)}
           <div class="tag-row">
             {@render stateTag(summary.state, summary.retired)}
             <span class="tag">{t("graph.confidence", { value: percent(summary.confidence) })}</span>
             <span class="tag">{t("graph.detail.sources.tag", { sources: summary.sources.map((source) => label("graph.source", source)).join("、") })}</span>
+            {#if (summary.base_edge_count ?? 1) > 1}
+              <span class="tag" title={t("graph.relation.base.hint")}>{t("graph.relation.base", { count: summary.base_edge_count ?? 1 })}</span>
+            {/if}
           </div>
           <div class="section-title">{t("graph.detail.attributes")}</div>
           <dl class="facts">
@@ -623,7 +809,19 @@
             <dd><code>{summary.id}</code></dd>
           </dl>
           <div class="section-title">{t("graph.detail.evidence", { count: summary.evidence_count })}</div>
-          {@render evidenceList(relation.evidence)}
+          {#if locateBusy}<div class="muted small">{t("graph.evidence.locate.busy")}</div>{/if}
+          {#if groups.length > 1 || (summary.base_edge_count ?? 1) > 1}
+            <!-- 聚合关系：证据按所属的基础关系分段 -->
+            {#each groups as group, index (index)}
+              <div class="graph-base-head muted">
+                {t("graph.relation.base.of")}
+                {#if group.base}<code title={group.base}>{shortId(group.base)}</code>{/if}
+              </div>
+              {@render evidenceList(group.items)}
+            {/each}
+          {:else}
+            {@render evidenceList(relation.evidence)}
+          {/if}
           {#if relation.next_cursor}
             <div class="row"><button type="button" disabled={moreLoading} onclick={loadMore}>{t("graph.detail.more")}</button></div>
           {/if}
@@ -658,7 +856,9 @@
         </span>
         {@render stateTag(item.state, item.retired)}
       </span>
-      <span class="item-sub"><span class="ell">{typeName(item.type)} · {t("graph.evidence.count", { count: item.evidence_count })}</span></span>
+      <span class="item-sub">
+        <span class="ell">{relationSub(item)}</span>
+      </span>
     </span>
   </button>
 {/snippet}

@@ -1,11 +1,14 @@
 <script lang="ts">
   // 概览（gui.md 第 6.3 节）：项目头、待处理摘要、数量、解析健康、最近导入。空项目时是一个大拖放区与“导入…”“记一条”。
   // 数量与待处理来自 project.stats（D136）；抽取的提及数来自 extract.status（G2）；实体、发现、资料构成等到对应模块落地后按能力发现出现。
+  import { untrack } from "svelte";
+
   import type { BatchList, ExtractStatus, ProjectDetail } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import { bytesText, timeText } from "../lib/format";
+  import { countText, type EntityTotals } from "../lib/graph";
   import { label, t } from "../lib/i18n";
   import { pickPaths } from "../lib/ipc";
   import { BATCH_TYPE, visiblePending } from "../lib/registry";
@@ -14,6 +17,7 @@
     available,
     availableAll,
     call,
+    entityTotals,
     entityType,
     navigate,
     openNote,
@@ -71,6 +75,8 @@
   const archived = $derived(projectArchived());
 
   async function load(): Promise<void> {
+    // 实体计数与下面几项同时取：不等抽取统计取完再开始，卡片也先占位（走查时指标卡从 3 张跳成 4 张）
+    const totals = loadEntities();
     const shown = await call<ProjectDetail>("project.show", withProject({}));
     detail = shown.data ?? null;
     error = shown.ok ? null : (shown.error ?? null);
@@ -79,6 +85,20 @@
       batches = (await call<BatchList>("batch.list", withProject({ limit: 5 }))).data ?? null;
     }
     await loadExtract();
+    await totals;
+  }
+
+  /** 实体计数（entity stats 沿游标链求和）；图谱还没投影完时写成“至少”。 */
+  let entities = $state<EntityTotals | null>(null);
+  const entitiesCounted = $derived(availableAll(["entity.list", "entity.show", "entity.stats"]));
+  let entitiesLoading = $state(untrack(() => entitiesCounted));
+
+  async function loadEntities(): Promise<void> {
+    try {
+      entities = await entityTotals();
+    } finally {
+      entitiesLoading = false;
+    }
   }
 
   async function pick(kind: "files" | "folders"): Promise<void> {
@@ -110,7 +130,7 @@
         {#if detail.is_default}<div class="muted hint">{t("overview.default.hint")}</div>{/if}
       </div>
       {#if available("project.set")}
-        <button type="button" onclick={() => navigate({ page: "projects" })}><Icon name="note" /> {t("overview.edit")}</button>
+        <button type="button" onclick={() => navigate({ page: "project-settings", section: "basic" })}><Icon name="note" /> {t("overview.edit")}</button>
       {/if}
     </header>
   {/if}
@@ -158,6 +178,17 @@
       <button type="button" class="card metric" onclick={() => navigate({ page: "docs", filters: {}, view: "batches" })}>
         <span class="metric-k">{t("overview.batches")}</span><span class="metric-v">{stats.batches}</span>
       </button>
+      {#if entitiesCounted && (entities || entitiesLoading)}
+        <button type="button" class="card metric" onclick={() => navigate({ page: "entities" })}>
+          <span class="metric-k">{t("overview.entities")}</span>
+          {#if entities}
+            <span class="metric-v">{countText(entities.total, entities.complete)}</span>
+            {#if !entities.complete}<span class="metric-sub">{t("graph.count.partial")}</span>{/if}
+          {:else}
+            <span class="metric-v muted">—</span><span class="metric-sub">{t("overview.extract.loading")}</span>
+          {/if}
+        </button>
+      {/if}
     </section>
 
     <div class="two-col">

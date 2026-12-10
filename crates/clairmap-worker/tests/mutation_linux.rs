@@ -2158,7 +2158,7 @@ fn image_task(input: &[u8], hint: Option<&str>, limits: TaskLimits, ocr: bool) -
 // REQ: ARC-011
 // REQ: PRS-009
 #[test]
-fn sbx_005_image_hostile_and_mutated_inputs_are_rejected_safely() {
+fn slow_ci_sbx_005_image_hostile_and_mutated_inputs_are_rejected_safely() {
     let seeds = image_seeds();
     let (exe, runtime) = worker_in_runtime("image");
     let mut rng = Rng(SEED ^ 0x1A6E);
