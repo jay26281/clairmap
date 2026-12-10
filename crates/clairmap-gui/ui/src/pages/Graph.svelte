@@ -1,13 +1,13 @@
 <script lang="ts">
   // 图谱（gui.md 第 6.8 节，G5）：以实体为起点的邻域图。渲染用 Cytoscape.js，布局在随包的 Worker 里算（D135）。
-  // 只用现有的只读命令：起点取 entity.show，邻居取 relation.list --entity（每页至多 1000 项，带投影状态）；
+  // 数据经 lib/graph-source.ts：现在用 entity.show 与 relation.list --entity，核心有了 graph neighbors 再换实现；
   // 双击或“展开邻居”逐个节点地取。画布上要显示的节点超过 2000 个时，新邻居按大类收成汇总节点，点开再展开。
   // 标签来自资料：库只按纯文本画，交出去之前先按 SafeText 的规则把控制字符换成可见转义（plainText）；检视器里照旧经 SafeText。
   // 颜色取界面令牌（第 9.1 节），跟随明暗主题；候选的节点与边画虚线。没有风险数据之前不按风险着色。
   import type cytoscape from "cytoscape";
   import { onDestroy, onMount, untrack } from "svelte";
 
-  import type { EntityShow, ProjectionStatus, RelationList, RelationSummary } from "../lib/commands";
+  import type { ProjectionStatus, RelationSummary } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
@@ -23,15 +23,13 @@
     type ViewEdge,
     type ViewNode,
   } from "../lib/graph-view";
+  import { relationListSource, type GraphSource } from "../lib/graph-source";
   import { label, t } from "../lib/i18n";
   import { runLayout } from "../lib/layout";
   import { plainText } from "../lib/safe-text";
   import { app, available, call, categoryOrder, currentRules, entityType, navigate, withProject } from "../lib/state.svelte";
 
   type Failure = { code: string; message: string; hint?: string } | null;
-
-  /** 一个节点的邻居最多翻这么多页（每页 1000 项）；还有就提示。 */
-  const MAX_PAGES = 5;
 
   const seed = $derived(app.route.page === "graph" ? (app.route.seed ?? null) : null);
 
@@ -219,21 +217,22 @@
     fit();
   }
 
-  // —— 取数据 ——
+  // —— 取数据：经可替换的来源（lib/graph-source.ts），画布不关心用的是哪条命令 ——
+  const source: GraphSource = relationListSource(call, withProject);
+
   async function loadSeed(id: string): Promise<void> {
     busy = true;
     error = null;
-    const shown = await call<EntityShow>("entity.show", withProject({ id, limit: 1 }));
-    if (!shown.ok || !shown.data) {
-      error = shown.error ?? null;
+    const result = await source.seed(id);
+    if (!result.endpoint) {
+      error = result.error;
       busy = false;
       return;
     }
-    const entity = shown.data.entity;
-    addSeed(view, { id: entity.id, type: entity.type, label: entity.label });
-    selected = entity.id;
+    addSeed(view, result.endpoint);
+    selected = result.endpoint.id;
     await sync();
-    await expand(entity.id);
+    await expand(result.endpoint.id);
     busy = false;
   }
 
@@ -241,27 +240,16 @@
     busy = true;
     error = null;
     notice = null;
-    const relations: RelationSummary[] = [];
-    let cursor: string | undefined;
-    let pages = 0;
-    do {
-      const outcome = await call<RelationList>("relation.list", withProject({ entity: id, limit: 1000, ...(cursor ? { cursor } : {}) }));
-      if (!outcome.ok || !outcome.data) {
-        error = outcome.error ?? null;
-        break;
-      }
-      relations.push(...outcome.data.items);
-      projection = outcome.data.projection;
-      cursor = outcome.data.next_cursor;
-      pages += 1;
-    } while (cursor && pages < MAX_PAGES);
-    for (const relation of relations) {
+    const result = await source.neighbors(id);
+    error = result.error;
+    projection = result.projection ?? projection;
+    for (const relation of result.relations) {
       relationIndex.set(relation.id, relation);
     }
-    const result = addNeighborhood(view, id, relations, (type) => entityType(type).category);
-    if (cursor) {
-      notice = t("graph.view.truncated", { count: relations.length });
-    } else if (result.grouped > 0) {
+    const added = addNeighborhood(view, id, result.relations, (type) => entityType(type).category);
+    if (result.truncated) {
+      notice = t("graph.view.truncated", { count: result.relations.length });
+    } else if (added.grouped > 0) {
       notice = t("graph.view.grouped", { threshold: GROUP_THRESHOLD });
     }
     await sync();
