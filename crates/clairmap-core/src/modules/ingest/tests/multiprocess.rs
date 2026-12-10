@@ -119,7 +119,7 @@ fn write_files(dir: &Path, process: usize) {
 
 // REQ: NFR-005
 #[test]
-fn nfr_005_four_processes_importing_into_one_project_all_succeed() {
+fn slow_ci_nfr_005_four_processes_importing_into_one_project_all_succeed() {
     let project = TestProject::new();
     let sources = tempfile::Builder::new()
         .prefix("clairmap-mp-src-")
