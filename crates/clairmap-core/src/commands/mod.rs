@@ -24,6 +24,7 @@ mod parse;
 mod password;
 mod project;
 mod prompts;
+mod qa;
 mod relation;
 mod rule;
 mod search;
@@ -259,7 +260,7 @@ pub struct Group {
 
 /// 命令由谁执行。
 pub enum Handler {
-    /// 由核心引擎执行：CLI、MCP、GUI、本地 API 都可调用。
+    /// 由核心引擎执行，具体入口由命令定义约束。
     Engine(EngineFn),
     /// 由适配层自己执行，只存在于该适配层（如 CLI 的 `help`）；不派生 MCP 工具与 API 路径。
     Adapter,
@@ -339,6 +340,10 @@ pub struct EngineFn {
     dispatch: Box<DispatchFn>,
     /// 每条条件写分支的审计声明，与构造器传入的条件同序。
     conditional_audit: Vec<&'static [AuditAction]>,
+    available: bool,
+    local_only: bool,
+    stream_output: Option<&'static str>,
+    cli_schema: Option<fn(&mut Value)>,
 }
 
 /// 一条命令的完整定义。
@@ -477,6 +482,10 @@ impl CommandSpec {
             Handler::Engine(EngineFn {
                 dispatch: Box::new(handler),
                 conditional_audit: conditions.iter().map(|branch| branch.audit).collect(),
+                available: true,
+                local_only: false,
+                stream_output: None,
+                cli_schema: None,
             }),
         )
     }
@@ -589,6 +598,48 @@ impl CommandSpec {
         self
     }
 
+    /// 是否已开放。未开放的定义仍可按规范名查找和校验。
+    pub fn is_available(&self) -> bool {
+        match &self.handler {
+            Handler::Engine(handler) => handler.available,
+            Handler::Adapter => true,
+        }
+    }
+
+    /// 命令开放后引擎允许的入口。适配层自有命令由适配层决定。
+    pub fn allows_via(&self, via: Via) -> bool {
+        match &self.handler {
+            Handler::Engine(handler) => !handler.local_only || human_entry(via),
+            Handler::Adapter => false,
+        }
+    }
+
+    /// 声明为长操作并有调用专属事件流时，返回事件的契约名。
+    pub fn stream_output(&self) -> Option<&'static str> {
+        match &self.handler {
+            Handler::Engine(handler) => handler.stream_output,
+            Handler::Adapter => None,
+        }
+    }
+
+    /// 当前登记的流式命令都跨越多个事务，由长操作执行。
+    pub fn is_long_operation(&self) -> bool {
+        self.stream_output().is_some()
+    }
+
+    fn check_entry(&self, via: Via) -> Result<(), CommandError> {
+        if !self.is_available() {
+            return Err(CommandError::new(ErrorCode::Denied, "该命令尚未开放。"));
+        }
+        if self.is_engine() && !self.allows_via(via) {
+            return Err(CommandError::new(
+                ErrorCode::Denied,
+                "此入口不能执行该命令。",
+            ));
+        }
+        Ok(())
+    }
+
     /// 条件写分支的静态审计声明；适配层不据此解析本次副作用。
     pub fn conditional_audit(&self) -> &[&'static [AuditAction]] {
         match &self.handler {
@@ -617,22 +668,22 @@ impl CommandSpec {
         self.name.replace('.', " ")
     }
 
-    /// 是否由核心引擎执行（因而对 MCP 与本地 API 可见）。
+    /// 是否由核心引擎执行。
     pub fn is_engine(&self) -> bool {
         matches!(self.handler, Handler::Engine(_))
     }
 
-    /// MCP 工具名：显式指定的名称，否则 `<名词>_<动词>`。适配层独有的命令返回 `None`。
+    /// MCP 工具名：仅对已开放且允许 MCP 的命令派生。
     pub fn mcp_tool(&self) -> Option<String> {
-        self.is_engine().then(|| {
+        (self.is_available() && self.allows_via(Via::Mcp)).then(|| {
             self.mcp_name
                 .map_or_else(|| self.name.replace('.', "_"), ToString::to_string)
         })
     }
 
-    /// 本地 API 路径：`/v1/<名词>/<动词>`。适配层独有的命令返回 `None`。
+    /// 本地 API 路径：仅对已开放且允许本地 API 的命令派生。
     pub fn api_path(&self) -> Option<String> {
-        self.is_engine()
+        (self.is_available() && self.allows_via(Via::Api))
             .then(|| format!("/v1/{}", self.name.replace('.', "/")))
     }
 }
@@ -899,12 +950,18 @@ const MODULES: &[Module] = &[
     Module::new(dict::GROUPS, dict::specs),
     Module::new(password::GROUPS, password::specs),
     Module::new(llm::GROUPS, llm::specs),
+    Module::new(qa::GROUPS, qa::specs),
     Module::new(config::GROUPS, config::specs),
     Module::new(log::GROUPS, log::specs),
 ];
 
-/// 全部命令，按在完整帮助中出现的顺序排列：初始化与客户端、项目、导入与批次、文档、随手记、配置、日志，最后是自检与帮助类。
+/// 已开放的命令，按完整帮助的顺序排列。适配层从这里发现可用能力。
 pub fn registry() -> &'static [CommandSpec] {
+    let specs = definitions();
+    &specs[..specs.partition_point(CommandSpec::is_available)]
+}
+
+fn definitions() -> &'static [CommandSpec] {
     static REGISTRY: OnceLock<Vec<CommandSpec>> = OnceLock::new();
     REGISTRY.get_or_init(|| {
         let mut specs = system::specs();
@@ -920,6 +977,8 @@ pub fn registry() -> &'static [CommandSpec] {
             .position(|spec| spec.name == "key.path")
             .map_or(specs.len(), |index| index + 1);
         specs.splice(at..at, key::specs());
+        // 稳定分组，保留已开放命令原有的帮助顺序。
+        specs.sort_by_key(|spec| !spec.is_available());
         specs
     })
 }
@@ -935,7 +994,19 @@ pub fn groups() -> &'static [Group] {
             .chain(MODULES.iter().flat_map(|module| module.groups))
             .copied()
             .collect();
-        order_groups(&declared, registry())
+        let available = registry();
+        let pending = &definitions()[available.len()..];
+        let belongs = |spec: &CommandSpec, group: &Group| {
+            spec.name
+                .split_once('.')
+                .is_some_and(|(noun, _)| noun == group.name)
+        };
+        let mut groups = order_groups(&declared, available);
+        groups.retain(|group| {
+            !pending.iter().any(|spec| belongs(spec, group))
+                || available.iter().any(|spec| belongs(spec, group))
+        });
+        groups
     })
 }
 
@@ -964,7 +1035,7 @@ fn order_groups(declared: &[Group], specs: &[CommandSpec]) -> Vec<Group> {
 
 /// 按规范名查找命令。
 pub fn find(name: &str) -> Option<&'static CommandSpec> {
-    registry().iter().find(|spec| spec.name == name)
+    definitions().iter().find(|spec| spec.name == name)
 }
 
 /// 命令组的说明。
@@ -1047,6 +1118,7 @@ pub(crate) fn run_with(
     let Some(spec) = find(name) else {
         return Err(CommandError::usage(format!("未知命令：{name}")));
     };
+    spec.check_entry(engine.via)?;
     match &spec.handler {
         Handler::Engine(handler) => (handler.dispatch)(spec, engine, params, consent),
         Handler::Adapter => Err(CommandError::usage(format!(
@@ -1094,6 +1166,7 @@ pub(crate) fn confirmation(
     let Some(spec) = find(name) else {
         return Err(CommandError::usage(format!("未知命令：{name}")));
     };
+    spec.check_entry(engine.via)?;
     spec.confirm
         .map(|confirm| confirm(engine, params))
         .transpose()
@@ -1108,6 +1181,7 @@ pub(crate) fn human_confirmation(
     let Some(spec) = find(name) else {
         return Err(CommandError::usage(format!("未知命令：{name}")));
     };
+    spec.check_entry(engine.via)?;
     match spec.human_confirm {
         Some(check) => check(engine, params),
         None => Ok(None),
@@ -1220,7 +1294,11 @@ fn check_examples(spec: &CommandSpec, problems: &mut Vec<String>) {
 }
 
 fn check_types(spec: &CommandSpec, problems: &mut Vec<String>) {
-    for (what, contract) in [("参数类型", spec.params), ("输出类型", spec.output)] {
+    let mut contracts = vec![("参数类型", spec.params), ("输出类型", spec.output)];
+    if let Some(stream) = spec.stream_output() {
+        contracts.push(("流事件类型", Some(stream)));
+    }
+    for (what, contract) in contracts {
         match contract {
             None => problems.push(format!(
                 "命令 {} 的{what}没有在 clairmap_contracts::registry() 登记",
@@ -1264,7 +1342,7 @@ fn check_audit(spec: &CommandSpec, problems: &mut Vec<String>) {
     #[cfg(any(test, feature = "test-support"))]
     {
         let needs_arguments = spec.args.iter().any(|arg| arg.required);
-        if (spec.can_write() || needs_arguments) && spec.sample.is_none() {
+        if spec.is_available() && (spec.can_write() || needs_arguments) && spec.sample.is_none() {
             problems.push(format!(
                 "命令 {} 是写命令或有必填参数，必须提供一致性测试用的示例参数（CommandSpec::sample）",
                 spec.name
@@ -1335,7 +1413,12 @@ fn check_args(spec: &CommandSpec, problems: &mut Vec<String>) {
     let Some(contract) = spec.params.and_then(clairmap_contracts::find_contract) else {
         return;
     };
-    let schema = contract.schema();
+    let mut schema = contract.schema();
+    if let Handler::Engine(handler) = &spec.handler
+        && let Some(project_cli) = handler.cli_schema
+    {
+        project_cli(&mut schema);
+    }
     let empty = Map::new();
     let properties = schema
         .get("properties")

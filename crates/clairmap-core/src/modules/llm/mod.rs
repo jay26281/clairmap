@@ -48,8 +48,11 @@ use crate::infra::db::{Migration, ModuleMigrations, Query, SqlError, TableClass,
 /// D122 尚无生产准入证据。关时不扫描，也不向模型发送任何放宽样例。
 pub(crate) const RELAXATION_ADMITTED: bool = false;
 
-/// 全局库里本模块的表：模型配置是本机的设置（含加密存放的 API Key），不同步。
-const GLOBAL_TABLES: &[TableSpec] = &[TableSpec::table("llm_config", TableClass::L)];
+/// 模型配置与共享调度状态都只保留在全局库。只有配置表持有 API Key。
+const GLOBAL_TABLES: &[TableSpec] = &[
+    TableSpec::table("llm_config", TableClass::L),
+    TableSpec::table("llm_dispatch", TableClass::L),
+];
 
 /// 全局库里的语义分析模块迁移（模块键 `llm`）。
 pub(crate) static GLOBAL_MIGRATIONS: ModuleMigrations = ModuleMigrations {
@@ -65,6 +68,11 @@ pub(crate) static GLOBAL_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 2,
             name: "adaptation",
             sql: include_str!("migrations/global_0002_adaptation.sql"),
+        },
+        Migration {
+            version: 3,
+            name: "dispatch",
+            sql: include_str!("migrations/global_0003_dispatch.sql"),
         },
     ],
 };
