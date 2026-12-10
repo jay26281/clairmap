@@ -3810,3 +3810,40 @@ input.invalid {
   margin: 12px 0;
   align-items: flex-start;
 }
+
+/* 应用设置 → 模型（G6） */
+.egress {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--warn);
+}
+
+.tag.accent {
+  color: var(--accent);
+  background: var(--accent-bg);
+  margin-left: 6px;
+}
+
+table.tbl.models td,
+table.tbl.probes td {
+  vertical-align: middle;
+}
+
+.test-bar {
+  margin: 12px 0 8px;
+  gap: 14px;
+}
+
+.hw-tier {
+  margin: 8px 0;
+  font-weight: 500;
+}
+
+.form-grid input.short {
+  width: 90px;
+}
+
+.empty-note {
+  margin-top: 10px;
+}
