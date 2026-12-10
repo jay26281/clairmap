@@ -175,6 +175,15 @@
           "minimum": 0.0,
           "type": "number"
         },
+        "degree": {
+          "description": "活跃候选与确认的相连聚合边数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "evidence_count": {
           "format": "uint64",
           "minimum": 0,

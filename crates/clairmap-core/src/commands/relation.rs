@@ -2,12 +2,13 @@
 
 use std::sync::LazyLock;
 
-use clairmap_contracts::ontology::RelationType;
+use clairmap_contracts::ontology::{EntityCategory, RelationType};
 use clairmap_contracts::relation::*;
 use serde_json::json;
 
 use super::entity::{
-    CURSOR, DOC, LIMIT, RETIRED, ReadCommand, STATE, check_id, page_limit, read, type_choices,
+    CATEGORY, CURSOR, DOC, LIMIT, RETIRED, ReadCommand, STATE, check_id, mask_relation, page_limit,
+    read, read_with_display, selected_types, type_choices, type_scope,
 };
 use super::{ArgSpec, CommandError, CommandSpec, Example, Group, PROJECT_ARG, Reply, Scope};
 use crate::Engine;
@@ -24,8 +25,10 @@ pub(super) const GROUPS: &[Group] = &[Group {
 static LIST_ARGS: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
     vec![
         PROJECT_ARG,
-        ArgSpec::option("type", "关系类型", "按本体关系类型筛选")
+        ArgSpec::option("type", "关系类型", "按本体关系类型筛选，可重复")
+            .many()
             .choices(type_choices(&RelationType::ALL)),
+        CATEGORY.choices(type_choices(&EntityCategory::ALL)),
         ArgSpec::option("entity", "实体 ID", "只看任一端为此实体的关系"),
         DOC,
         STATE,
@@ -70,41 +73,57 @@ fn list(engine: &Engine, p: RelationListParams) -> Result<Reply<RelationList>, C
         check_id(id, "ent_")?;
     }
     let limit = page_limit(p.limit)?;
+    let types = selected_types(p.relation_type, &RelationType::ALL);
+    let mut scope = json!({"view":"aggregate_v1","type":type_scope(&types),"state":p.state,"include_retired":p.include_retired,"entity":p.entity});
+    if let Some(category) = p.category {
+        scope["category"] = json!(category);
+    }
     let request = ReadCommand {
         name: "relation.list",
         list: true,
         project: p.project.as_deref(),
         cursor: p.cursor.as_deref(),
-        scope: json!({"view":"aggregate_v1","type":p.relation_type, "state":p.state, "include_retired":p.include_retired,"entity":p.entity}),
+        scope,
     };
-    read(engine, request, p.doc.as_deref(), |snap, docs, start| {
-        let filter = RelationFilter {
-            relation_type: p.relation_type,
-            state: p.state,
-            include_retired: p.include_retired,
-            entity: p.entity.as_deref(),
-            evidence: EvidenceFilter {
-                documents: docs,
+    read_with_display(
+        engine,
+        request,
+        p.doc.as_deref(),
+        |snap, docs, start, masked| {
+            let filter = RelationFilter {
+                types: &types,
+                category: p.category,
+                state: p.state,
+                include_retired: p.include_retired,
+                entity: p.entity.as_deref(),
+                evidence: EvidenceFilter {
+                    documents: docs,
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            identity: &[],
-        };
-        let page = if !docs.is_empty() {
-            graph::relations_for_documents(snap, &filter, start, limit)?
-        } else if filter.entity.is_some() {
-            graph::incident_relations(snap, &filter, start, limit)?
-        } else {
-            graph::relation_page(snap, &filter, start, limit)?
-        };
-        Ok((
-            Some(RelationList {
-                items: page.items,
-                next_cursor: None,
-                projection: snap.projection(),
-            }),
-            page.next,
-        ))
-    })
+            };
+            let mut page = if !docs.is_empty() {
+                graph::relations_for_documents(snap, &filter, start, limit)?
+            } else if filter.entity.is_some() {
+                graph::incident_relations(snap, &filter, start, limit)?
+            } else {
+                graph::relation_page(snap, &filter, start, limit)?
+            };
+            if masked {
+                for item in &mut page.items {
+                    mask_relation(item);
+                }
+            }
+            Ok((
+                Some(RelationList {
+                    items: page.items,
+                    next_cursor: None,
+                    projection: snap.projection(),
+                }),
+                page.next,
+            ))
+        },
+    )
     .map(|(mut output, cursor)| {
         output.next_cursor = cursor;
         Reply::ok(output)

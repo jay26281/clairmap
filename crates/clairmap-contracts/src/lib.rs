@@ -18,6 +18,7 @@ pub mod config_cmd;
 pub mod dictionary;
 pub mod entity;
 pub mod extract_cmd;
+pub mod graph;
 pub mod ingest;
 pub mod ir;
 pub mod keystore;
@@ -88,6 +89,7 @@ pub fn registry() -> Vec<Contract> {
     contracts.extend(dictionary::contracts());
     contracts.extend(entity::contracts());
     contracts.extend(extract_cmd::contracts());
+    contracts.extend(graph::contracts());
     contracts.extend(ingest::contracts());
     contracts.extend(ir::contracts());
     contracts.extend(keystore::contracts());

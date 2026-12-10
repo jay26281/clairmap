@@ -60,9 +60,9 @@ pub(crate) use self::lock::{LIFECYCLE_LOCK_FILE, LifecycleLock};
 pub(crate) use self::manage::open_session_for_write_with_busy_timeout;
 #[allow(unused_imports)]
 pub(crate) use self::manage::{
-    Current, CurrentSource, Edited, PROJECT_ARCHIVED_CLASS, ProjectSession, config_values, create,
-    current, destroyed_records, edit, get_record, list_records, open_project_for_read,
-    open_project_for_write, open_session_for_read, open_session_for_write,
+    Current, CurrentSource, Edited, PROJECT_ARCHIVED_CLASS, ProjectSession, config_values,
+    config_values_at, create, current, destroyed_records, edit, get_record, list_records,
+    open_project_for_read, open_project_for_write, open_session_for_read, open_session_for_write,
     open_session_for_write_as, record_denied, registry_state, select, set_archived, set_config,
     use_project,
 };

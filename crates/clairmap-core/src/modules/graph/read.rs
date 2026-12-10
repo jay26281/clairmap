@@ -1,7 +1,11 @@
 //! D154 关系查询：证据、端点与覆盖均在同一项目快照核对。
 
+use std::collections::{HashMap, HashSet};
+
 use clairmap_contracts::entity::{ProjectionReason, ProjectionState, ProjectionStatus};
-use clairmap_contracts::ontology::{AttributePair, OntologyPhase, RelationType, Source, Status};
+use clairmap_contracts::ontology::{
+    AttributePair, EntityCategory, OntologyPhase, RelationType, Source, Status,
+};
 use clairmap_contracts::relation::{RelationEndpoint, RelationShow, RelationSummary};
 
 use super::{
@@ -85,6 +89,8 @@ pub(crate) struct IdentityPredicate<'a> {
 #[derive(Default)]
 pub(crate) struct RelationFilter<'a> {
     pub(crate) relation_type: Option<RelationType>,
+    pub(crate) types: &'a [RelationType],
+    pub(crate) category: Option<EntityCategory>,
     pub(crate) state: Option<Status>,
     pub(crate) include_retired: bool,
     pub(crate) evidence: EvidenceFilter<'a>,
@@ -187,7 +193,9 @@ fn summary(
 
 // 单组工作有硬上限；不能把尚未核对的基础边当成完整聚合。
 const MAX_GROUP_EDGES: u32 = 256;
-const MAX_ENDPOINT_EDGES: u32 = 4096;
+// 单点统计需要完整邻接；超过上限时不交付估算度数。
+const MAX_INCIDENT_ROWS: usize = 50_000;
+pub(super) const MAX_GRAPH_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct GroupKey {
@@ -227,59 +235,82 @@ fn status_rank(state: Status) -> u8 {
     }
 }
 
+struct Group {
+    item: RelationSummary,
+    members: Vec<String>,
+}
+
+impl Group {
+    fn new(mut item: RelationSummary) -> Self {
+        if item.relation_type.is_symmetric() && item.from.id > item.to.id {
+            std::mem::swap(&mut item.from, &mut item.to);
+        }
+        Self {
+            members: vec![item.id.clone()],
+            item,
+        }
+    }
+
+    fn add(&mut self, item: RelationSummary) -> ReadResult<()> {
+        if self.members.len() >= MAX_GROUP_EDGES as usize {
+            return Err(ReadError::Budget);
+        }
+        self.members.push(item.id);
+        let all = &mut self.item;
+        all.confidence = all.confidence.max(item.confidence);
+        all.evidence_count += item.evidence_count;
+        if status_rank(item.state) > status_rank(all.state) {
+            all.state = item.state;
+        }
+        for source in item.sources {
+            if !all.sources.contains(&source) {
+                all.sources.push(source);
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> (RelationSummary, Vec<String>) {
+        self.item.sources.sort_by_key(|s| match s {
+            Source::Human => 0,
+            Source::Model => 1,
+            Source::Plugin => 2,
+            Source::Rule => 3,
+        });
+        self.item.base_edge_count = Some(self.members.len() as u64);
+        (self.item, self.members)
+    }
+}
+
+fn matching_state(state: Status, selected: Option<Status>) -> bool {
+    selected.map_or(state != Status::Rejected, |selected| state == selected)
+}
+
 fn aggregate(
     snap: &Snapshot<'_, '_>,
     edge: &Edge,
     key: &GroupKey,
     filter: &RelationFilter<'_>,
 ) -> ReadResult<(RelationSummary, Vec<String>)> {
-    let Some(rows) = store::parallel_edges(snap.view, edge, MAX_ENDPOINT_EDGES + 1)? else {
-        return Err(ReadError::Budget);
-    };
+    let rows = store::parallel_edges(snap.view, edge, MAX_GROUP_EDGES + 1)?;
     if rows.len() > MAX_GROUP_EDGES as usize {
         return Err(ReadError::Budget);
     }
-    let mut combined: Option<RelationSummary> = None;
-    let mut members = Vec::new();
+    let mut combined: Option<Group> = None;
     for row in rows {
-        if !filter
-            .state
-            .map_or(row.state != Status::Rejected, |state| state == row.state)
-            || &GroupKey::of(&row)? != key
-        {
+        if !matching_state(row.state, filter.state) || &GroupKey::of(&row)? != key {
             continue;
         }
-        let Some(mut item) = summary(snap, &row, &filter.evidence, false)? else {
+        let Some(item) = summary(snap, &row, &filter.evidence, false)? else {
             continue;
         };
-        if members.is_empty() && item.relation_type.is_symmetric() && item.from.id > item.to.id {
-            std::mem::swap(&mut item.from, &mut item.to);
-        }
-        members.push(row.id);
-        if let Some(all) = &mut combined {
-            all.confidence = all.confidence.max(item.confidence);
-            all.evidence_count += item.evidence_count;
-            if status_rank(item.state) > status_rank(all.state) {
-                all.state = item.state;
-            }
-            for source in item.sources {
-                if !all.sources.contains(&source) {
-                    all.sources.push(source);
-                }
-            }
+        if let Some(group) = &mut combined {
+            group.add(item)?;
         } else {
-            combined = Some(item);
+            combined = Some(Group::new(item));
         }
     }
-    let mut combined = combined.ok_or_else(|| SqlError::row_shape(0))?;
-    combined.sources.sort_by_key(|s| match s {
-        Source::Human => 0,
-        Source::Model => 1,
-        Source::Plugin => 2,
-        Source::Rule => 3,
-    });
-    combined.base_edge_count = Some(members.len() as u64);
-    Ok((combined, members))
+    Ok(combined.ok_or_else(|| SqlError::row_shape(0))?.finish())
 }
 
 pub(crate) fn relation_page(
@@ -288,6 +319,16 @@ pub(crate) fn relation_page(
     start: &Position,
     limit: u32,
 ) -> ReadResult<Page<RelationSummary>> {
+    relation_page_with(snap, filter, start, limit, |item| item)
+}
+
+pub(super) fn relation_page_with<T: serde::Serialize>(
+    snap: &Snapshot<'_, '_>,
+    filter: &RelationFilter<'_>,
+    start: &Position,
+    limit: u32,
+    mut map: impl FnMut(RelationSummary) -> T,
+) -> ReadResult<Page<T>> {
     filter.evidence.validate()?;
     if filter.identity.len() > 8
         || filter.identity.iter().any(|p| {
@@ -315,13 +356,16 @@ pub(crate) fn relation_page(
         [id] if start.segment == 0 && full_id(id, "rel_") => {}
         _ => return Err(ReadError::Usage),
     }
-    let mut seen = std::collections::HashSet::new();
-    let ty = filter.relation_type.as_ref().and_then(enum_text);
+    let mut seen = HashSet::new();
+    let types = filter
+        .relation_type
+        .as_ref()
+        .map_or(filter.types, std::slice::from_ref);
     let state = filter.state.as_ref().and_then(enum_text);
     let mut rows = store::edges(
         snap.view,
         start.key.first().map_or("", String::as_str),
-        ty.as_deref(),
+        types,
         state.as_deref(),
         filter.include_retired,
         entity.as_deref(),
@@ -348,11 +392,15 @@ pub(crate) fn relation_page(
             if entity
                 .as_ref()
                 .is_some_and(|id| id != &item.from.id && id != &item.to.id)
+                || filter.category.is_some_and(|category| {
+                    item.from.entity_type.category() != category
+                        && item.to.entity_type.category() != category
+                })
             {
                 return Ok((key, None));
             }
             if item.retired {
-                return Ok((key, Some(item)));
+                return Ok((key, Some(map(item))));
             }
             let group = GroupKey::of(&edge)?;
             if !seen.insert(group.clone()) {
@@ -360,11 +408,84 @@ pub(crate) fn relation_page(
             }
             let (combined, _) = aggregate(snap, &edge, &group, filter)?;
             // 只在最小有效基础 ID 的位置输出；跨页遇到余下证据边不会再输出。
-            Ok((key, (combined.id == edge.id).then_some(combined)))
+            Ok((key, (combined.id == edge.id).then(|| map(combined))))
         },
         start,
         more,
     )
+}
+
+/// 一次按端点索引扫描基础边；与列表共用证据校验、分组键和合并规则。
+/// 度数和邻域需要完整的一点邻接，不能把截断页当成邻接总量。
+pub(super) fn adjacency(
+    snap: &Snapshot<'_, '_>,
+    id: &str,
+    types: &[RelationType],
+    state: Option<Status>,
+    mut charge: impl FnMut() -> ReadResult<()>,
+) -> ReadResult<Vec<RelationSummary>> {
+    let mut after = String::new();
+    let mut groups: HashMap<GroupKey, Group> = HashMap::new();
+    let mut scanned = 0;
+    let mut label_bytes = 0;
+    let evidence = EvidenceFilter::default();
+    loop {
+        charge()?;
+        let rows = store::incident_edges(snap.view, id, &after)?;
+        let more = rows.len() > MAX_SCAN as usize;
+        for edge in rows.into_iter().take(MAX_SCAN as usize) {
+            scanned += 1;
+            if scanned > MAX_INCIDENT_ROWS {
+                return Err(ReadError::Budget);
+            }
+            if more {
+                after.clone_from(&edge.id);
+            }
+            if edge.retired
+                || !matching_state(edge.state, state)
+                || (!types.is_empty() && !types.contains(&edge.ty))
+            {
+                continue;
+            }
+            let Some(item) = summary(snap, &edge, &evidence, false)? else {
+                continue;
+            };
+            if item.from.id != id && item.to.id != id {
+                continue;
+            }
+            match groups.entry(GroupKey::of(&edge)?) {
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    entry.get_mut().add(item)?
+                }
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    label_bytes += item.from.label.len() + item.to.label.len();
+                    if label_bytes > MAX_GRAPH_BYTES {
+                        return Err(ReadError::Budget);
+                    }
+                    entry.insert(Group::new(item));
+                }
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    let mut edges = groups
+        .into_values()
+        .map(|group| group.finish().0)
+        .collect::<Vec<_>>();
+    edges.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    Ok(edges)
+}
+
+pub(crate) fn degree(
+    snap: &Snapshot<'_, '_>,
+    entity: &clairmap_contracts::entity::EntitySummary,
+) -> ReadResult<u64> {
+    if entity.retired || entity.state == Status::Rejected {
+        return Ok(0);
+    }
+    Ok(adjacency(snap, &entity.id, &[], None, || Ok(()))?.len() as u64)
 }
 
 #[allow(dead_code, reason = "D154 读接口，10b 接续")]

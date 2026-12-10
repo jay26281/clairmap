@@ -13,7 +13,9 @@ use clairmap_contracts::{
     audit::{AuditAction, Via},
     cli::ErrorCode,
     entity::*,
+    graph::TypeFilter,
     ontology::{EntityCategory, EntityType},
+    relation::RelationSummary,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -40,6 +42,7 @@ pub(super) const GROUPS: &[Group] = &[Group {
 }];
 
 pub(super) const DOC: ArgSpec = ArgSpec::option("doc", "文档 ID", "只看此文档提供证据的条目");
+pub(super) const CATEGORY: ArgSpec = ArgSpec::option("category", "实体大类", "按本体实体大类筛选");
 pub(super) const STATE: ArgSpec = ArgSpec::option("state", "状态", "按状态筛选（默认候选和确认）")
     .choices(&["candidate", "confirmed", "rejected"]);
 pub(super) const RETIRED: ArgSpec = ArgSpec::flag("include_retired", "也列出历史条目");
@@ -59,11 +62,32 @@ pub(super) fn type_choices<T: Serialize>(values: &[T]) -> &'static [&'static str
         .leak()
 }
 
+pub(super) fn selected_types<T: Copy + PartialEq>(
+    filter: Option<TypeFilter<T>>,
+    all: &[T],
+) -> Vec<T> {
+    let selected = filter.map(TypeFilter::into_types).unwrap_or_default();
+    all.iter()
+        .copied()
+        .filter(|ty| selected.contains(ty))
+        .collect()
+}
+
+pub(super) fn type_scope<T: Serialize>(types: &[T]) -> Value {
+    match types {
+        [] => Value::Null,
+        [ty] => json!(ty),
+        _ => json!(types),
+    }
+}
+
 static LIST_ARGS: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
     vec![
         PROJECT_ARG,
-        ArgSpec::option("type", "实体类型", "按本体实体类型筛选")
+        ArgSpec::option("type", "实体类型", "按本体实体类型筛选，可重复")
+            .many()
             .choices(type_choices(&EntityType::ALL)),
+        CATEGORY.choices(type_choices(&EntityCategory::ALL)),
         DOC,
         STATE,
         RETIRED,
@@ -269,7 +293,7 @@ fn decision_command<P: DeserializeOwned + 'static>(
 fn decision_sample(_engine: &Engine, _scratch: &Path, _operation: &str) -> Value {
     #[cfg(any(test, feature = "test-support"))]
     {
-        graph::sample_entity_decision(_engine, _operation)
+        graph::sample_graph_command(_engine, _operation)
     }
     #[cfg(not(any(test, feature = "test-support")))]
     {
@@ -279,37 +303,66 @@ fn decision_sample(_engine: &Engine, _scratch: &Path, _operation: &str) -> Value
 
 fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, CommandError> {
     let limit = page_limit(p.limit)?;
+    let selected = selected_types(p.entity_type, &EntityType::ALL);
+    let mut scope =
+        json!({"type":type_scope(&selected), "state":p.state, "include_retired":p.include_retired});
+    let types = if let Some(category) = p.category {
+        scope["category"] = json!(category);
+        EntityType::ALL
+            .into_iter()
+            .filter(|ty| {
+                ty.category() == category && (selected.is_empty() || selected.contains(ty))
+            })
+            .collect::<Vec<_>>()
+    } else {
+        selected
+    };
     let request = ReadCommand {
         name: "entity.list",
         list: true,
         project: p.project.as_deref(),
         cursor: p.cursor.as_deref(),
-        scope: json!({"type":p.entity_type, "state":p.state, "include_retired":p.include_retired}),
+        scope,
     };
-    read(engine, request, p.doc.as_deref(), |snap, docs, start| {
-        let filter = EntityFilter {
-            entity_type: p.entity_type,
-            state: p.state,
-            include_retired: p.include_retired,
-            evidence: EvidenceFilter {
-                documents: docs,
+    read_with_display(
+        engine,
+        request,
+        p.doc.as_deref(),
+        |snap, docs, start, masked| {
+            let filter = EntityFilter {
+                types: &types,
+                state: p.state,
+                include_retired: p.include_retired,
+                evidence: EvidenceFilter {
+                    documents: docs,
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-        };
-        let page = if docs.is_empty() {
-            resolve::entity_page(snap, &filter, start, limit)?
-        } else {
-            resolve::entities_for_documents(snap, &filter, start, limit)?
-        };
-        Ok((
-            Some(EntityList {
-                items: page.items,
-                next_cursor: None,
-                projection: snap.projection(),
-            }),
-            page.next,
-        ))
-    })
+            };
+            let page = if p.category.is_some() && types.is_empty() {
+                resolve::Page {
+                    items: Vec::new(),
+                    next: None,
+                }
+            } else {
+                resolve::entity_page_with(snap, &filter, start, limit, |item| {
+                    item.degree = Some(graph::degree(snap, item)?);
+                    if masked {
+                        mask_summary(item);
+                    }
+                    Ok(())
+                })?
+            };
+            Ok((
+                Some(EntityList {
+                    items: page.items,
+                    next_cursor: None,
+                    projection: snap.projection(),
+                }),
+                page.next,
+            ))
+        },
+    )
     .map(|(mut output, cursor)| {
         output.next_cursor = cursor;
         Reply::ok(output)
@@ -326,28 +379,10 @@ fn stats(engine: &Engine, p: EntityStatsParams) -> Result<Reply<EntityStats>, Co
         scope: json!({}),
     };
     read(engine, request, None, |snap, _, start| {
-        let page = resolve::entity_stats_page(snap, start, limit)?;
+        let page =
+            resolve::entity_stats_page(snap, start, limit, &EvidenceFilter::default(), None)?;
         let page_count = page.items.len() as u64;
-        let mut types = BTreeMap::<_, u64>::new();
-        let mut categories = BTreeMap::<_, u64>::new();
-        for entity_type in page.items {
-            *types.entry(entity_type).or_default() += 1;
-            *categories.entry(entity_type.category()).or_default() += 1;
-        }
-        let by_type = EntityType::ALL
-            .into_iter()
-            .filter_map(|entity_type| {
-                let count = *types.get(&entity_type)?;
-                Some(EntityTypeCount { entity_type, count })
-            })
-            .collect();
-        let by_category = EntityCategory::ALL
-            .into_iter()
-            .filter_map(|category| {
-                let count = *categories.get(&category)?;
-                Some(EntityCategoryCount { category, count })
-            })
-            .collect();
+        let (by_type, by_category) = entity_counts(page.items);
         Ok((
             Some(EntityStats {
                 page_count,
@@ -365,6 +400,69 @@ fn stats(engine: &Engine, p: EntityStatsParams) -> Result<Reply<EntityStats>, Co
     })
 }
 
+pub(super) fn entity_counts(
+    items: Vec<EntityType>,
+) -> (Vec<EntityTypeCount>, Vec<EntityCategoryCount>) {
+    let mut types = BTreeMap::<_, u64>::new();
+    let mut categories = BTreeMap::<_, u64>::new();
+    for entity_type in items {
+        *types.entry(entity_type).or_default() += 1;
+        *categories.entry(entity_type.category()).or_default() += 1;
+    }
+    let by_type = EntityType::ALL
+        .into_iter()
+        .filter_map(|entity_type| {
+            let count = *types.get(&entity_type)?;
+            Some(EntityTypeCount { entity_type, count })
+        })
+        .collect();
+    let by_category = EntityCategory::ALL
+        .into_iter()
+        .filter_map(|category| {
+            let count = *categories.get(&category)?;
+            Some(EntityCategoryCount { category, count })
+        })
+        .collect();
+    (by_type, by_category)
+}
+
+pub(super) fn mask_label(value: &mut String, entity_type: EntityType) {
+    let masked = crate::display::Projection::value(value, entity_type, &[]).full();
+    if masked.masked {
+        *value = masked.text.into_owned();
+    }
+}
+
+fn mask_summary(item: &mut EntitySummary) {
+    mask_label(&mut item.label, item.entity_type);
+    if let Some(normalized) = &mut item.normalized {
+        mask_label(normalized, item.entity_type);
+    }
+}
+
+pub(super) fn mask_relation(item: &mut RelationSummary) {
+    for endpoint in [&mut item.from, &mut item.to] {
+        mask_label(&mut endpoint.label, endpoint.entity_type);
+    }
+}
+
+fn mask_detail(item: &mut EntityShow) {
+    mask_summary(&mut item.entity);
+    for member in &mut item.members {
+        for label in [&mut member.label, &mut member.normalized]
+            .into_iter()
+            .flatten()
+        {
+            mask_label(label, member.entity_type);
+        }
+    }
+    for alias in &mut item.aliases {
+        if let EntityAliasValue::Name { label, .. } = &mut alias.value {
+            mask_label(label, item.entity.entity_type);
+        }
+    }
+}
+
 fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, CommandError> {
     check_id(&p.id, "ent_")?;
     let limit = page_limit(p.limit)?;
@@ -375,11 +473,16 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
         cursor: p.cursor.as_deref(),
         scope: json!({"id":p.id}),
     };
-    read(engine, request, None, |snap, _, start| {
-        Ok(match resolve::entity_detail(snap, &p.id, start, limit)? {
-            Some((item, next)) => (Some(item), next),
-            None => (None, None),
-        })
+    read_with_display(engine, request, None, |snap, _, start, masked| {
+        let Some((mut item, next)) = resolve::entity_detail(snap, &p.id, start, limit)? else {
+            return Ok((None, None));
+        };
+        item.entity.degree = Some(graph::degree(snap, &item.entity)?);
+        item.projection = snap.projection();
+        if masked {
+            mask_detail(&mut item);
+        }
+        Ok((Some(item), next))
     })
     .map(|(mut output, cursor)| {
         output.next_cursor = cursor;
@@ -645,7 +748,7 @@ fn fixed_error(error: DbError) -> CommandError {
 fn read_error(error: ReadError) -> CommandError {
     match error {
         ReadError::Usage => CommandError::usage("图谱选择器无效"),
-        ReadError::Budget => CommandError::new(ErrorCode::Conflict, "图谱的证据超过单次读取预算"),
+        ReadError::Budget => CommandError::new(ErrorCode::Conflict, "图谱超过单次读取预算"),
         ReadError::Sql(e) => fixed_error(DbError::Sql(e)),
         ReadError::StaleCursor => restart(),
     }
@@ -665,6 +768,7 @@ struct ReadTarget {
     ids: HmacIds,
     project_path: PathBuf,
     global_path: PathBuf,
+    data_dir: PathBuf,
 }
 
 fn live_operation(project: &std::path::Path, global: &std::path::Path) -> bool {
@@ -728,6 +832,7 @@ fn inspect_target(
         ids: HmacIds::new(keys.id_key()),
         project_path: dir.join(project::PROJECT_DB_FILE),
         global_path: loc.data_dir.path.join(crate::runtime::GLOBAL_DB_FILE),
+        data_dir: loc.data_dir.path.clone(),
     })
 }
 
@@ -766,6 +871,37 @@ pub(super) fn read<T>(
         &Position,
     ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
 ) -> Result<(T, Option<String>), CommandError> {
+    read_impl(engine, request, doc, false, |snap, docs, start, _| {
+        query(snap, docs, start)
+    })
+}
+
+pub(super) fn read_with_display<T>(
+    engine: &Engine,
+    request: ReadCommand<'_>,
+    doc: Option<&str>,
+    query: impl FnOnce(
+        &Snapshot<'_, '_>,
+        &[String],
+        &Position,
+        bool,
+    ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
+) -> Result<(T, Option<String>), CommandError> {
+    read_impl(engine, request, doc, true, query)
+}
+
+fn read_impl<T>(
+    engine: &Engine,
+    request: ReadCommand<'_>,
+    doc: Option<&str>,
+    use_display: bool,
+    query: impl FnOnce(
+        &Snapshot<'_, '_>,
+        &[String],
+        &Position,
+        bool,
+    ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
+) -> Result<(T, Option<String>), CommandError> {
     let ReadTarget {
         mut db,
         mut global,
@@ -773,6 +909,7 @@ pub(super) fn read<T>(
         ids,
         project_path,
         global_path,
+        data_dir,
     } = open_read(engine, request.project)?;
     let writing = live_operation(&project_path, &global_path);
     let previous = request.cursor.map(|text| decode(&ids, text)).transpose()?;
@@ -822,6 +959,17 @@ pub(super) fn read<T>(
                 if previous.as_ref().is_some_and(|p| p.scope != scope) {
                     return Err(cursor_error());
                 }
+                let masked = if use_display {
+                    let values = project::config_values_at(global_view, &project)
+                        .map_err(|e| fixed_error(e.into()))?;
+                    crate::config::resolve(&data_dir, &engine.env, Some(&values))
+                        .map_err(|e| super::config::command_error(&e))?
+                        .config
+                        .display
+                        .mask_secrets
+                } else {
+                    false
+                };
                 let ((data, next), graph, complete) = graph::with_page_budget(
                     view,
                     global_view,
@@ -837,7 +985,7 @@ pub(super) fn read<T>(
                         let position = previous
                             .as_ref()
                             .map_or_else(Position::default, |p| p.position.clone());
-                        let result = query(snap, &docs, &position)?;
+                        let result = query(snap, &docs, &position, masked)?;
                         Ok((
                             result,
                             snap.generation,
@@ -933,7 +1081,7 @@ mod tests {
     fn ers_002_entity_stats_counts_canonical_classes_and_authenticates_pages() {
         let env = Env::new();
         let engine = env.engine();
-        let merge = graph::sample_entity_decision(&engine, "merge");
+        let merge = graph::sample_graph_command(&engine, "merge");
         let runtime = engine.runtime().expect("图谱示例已初始化");
         let session =
             project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)

@@ -35,7 +35,9 @@ use super::names;
 use super::record::{NewProject, Planned, ProjectPatch, ProjectRecord};
 use super::{DestroyedRecord, ProjectState, RegistryEntry, project_dir, store};
 use crate::infra::crypto::keystore::ProjectKeys;
-use crate::infra::db::{AuditDetail, Db, OpSpec, ReadOnlyDb, now_unix_ms, rfc3339_utc_ms};
+use crate::infra::db::{
+    AuditDetail, Db, OpSpec, Query, ReadOnlyDb, SqlError, now_unix_ms, rfc3339_utc_ms,
+};
 use crate::modules::audit::{self, CheckpointSigner};
 
 /// 当前项目是怎么确定的。
@@ -499,7 +501,14 @@ pub(crate) fn set_archived(
 /// 一个项目在项目层设置过的（键，值文本），按键排序。读出的是库里的原文：更新版本的程序写入的、本程序读不回来的行也在其中，
 /// 由调用方（`crate::config`）解释。
 pub(crate) fn config_values(global: &Db, id: &str) -> Result<Vec<(String, String)>, ProjectError> {
-    Ok(global.read(|view| store::config_values(view, id))?)
+    Ok(global.read(|view| config_values_at(view, id))?)
+}
+
+pub(crate) fn config_values_at(
+    view: &Query<'_>,
+    id: &str,
+) -> Result<Vec<(String, String)>, SqlError> {
+    store::config_values(view, id)
 }
 
 /// 测试：一个项目在项目层配置表里的行数，含墓碑（核对“随项目销毁物理删除”）。

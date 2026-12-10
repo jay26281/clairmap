@@ -5080,6 +5080,7 @@ mod tests {
     // 一行一个文件，按字母顺序。
     mod doc_locate;
     mod entity;
+    mod graph;
     mod note_versions;
     mod relation;
     mod search;
