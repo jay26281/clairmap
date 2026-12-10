@@ -61,6 +61,9 @@
     if (outcome.data) {
       result = outcome.data;
       offset = next;
+      // 检视器只留仍在结果里的那条：按时间等条件重查或翻页后，原来选中的事件可能已经不在了
+      const shown = selected;
+      selected = shown ? (outcome.data.events.find((event) => event.scope === shown.scope && event.seq === shown.seq) ?? null) : null;
     }
     error = outcome.ok ? null : (outcome.error ?? null);
     loading = false;

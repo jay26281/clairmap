@@ -8,6 +8,7 @@ import {
   type CommandName,
   type ConfigChange,
   type ConfigEntry,
+  type EntityStats,
   type ExtractRun,
   type ImportReport,
   type ParseRun,
@@ -16,6 +17,7 @@ import {
   type ProjectSummary,
 } from "./commands";
 import { newToken } from "./format";
+import { sumEntityStats, type EntityTotals } from "./graph";
 import { t } from "./i18n";
 import { commandManifest, displayRules, type ManifestEntry, type Outcome, type Progress } from "./ipc";
 import type { DisplayRules, EntityTypeLabel } from "./safe-text";
@@ -343,6 +345,17 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
 /** 项目作用域的命令带上界面当前的项目。 */
 export function withProject<T extends object>(params: T): T & { project?: string } {
   return app.currentId ? { ...params, project: app.currentId } : params;
+}
+
+/** 当前项目的实体计数（概览与实体子导航用）：沿 `entity stats` 的游标链逐页求和；没有这条命令或取不到时为 null。 */
+export async function entityTotals(): Promise<EntityTotals | null> {
+  if (!available("entity.stats")) {
+    return null;
+  }
+  return sumEntityStats(async (cursor) => {
+    const outcome = await call<EntityStats>("entity.stats", withProject({ limit: 1000, ...(cursor ? { cursor } : {}) }));
+    return outcome.ok ? (outcome.data ?? null) : null;
+  });
 }
 
 export function currentProject(): ProjectSummary | null {

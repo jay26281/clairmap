@@ -9,6 +9,8 @@ import {
   escapedText,
   findHits,
   hasVisibleItems,
+  kvKeyWidth,
+  KV_KEY_MAX_EM,
   sheetHidden,
   locatorPieces,
   outline,
@@ -19,6 +21,7 @@ import {
   sheetNames,
 } from "./reading";
 import type { Range } from "./safe-text";
+import type { ReadingItem } from "./reading";
 
 function block(id: string, kind: ContentBlock["kind"], locator: ContentBlock["locator"] = {}, text = id): ContentBlock {
   return { id, kind, locator, origin: "native", text };
@@ -245,5 +248,19 @@ describe("文档内查找（PRV-001、PRV-002）", () => {
   // REQ: PRV-002
   it("prv_002_tooltip_text_escapes_control_characters", () => {
     expect(escapedText("B‮2", CONTENT)).toBe("B\\u{202E}2");
+  });
+});
+
+describe("kvKeyWidth", () => {
+  const kv = (id: string, key: string): ReadingItem => ({ type: "block", block: block(id, { type: "key_value", key }), md: null });
+
+  it("gives one key column per section, sized by the widest key (CJK counts double)", () => {
+    expect(kvKeyWidth([kv("a", "host"), kv("b", "数据库地址"), { type: "block", block: para("p"), md: null }])).toBe(5.5);
+    expect(kvKeyWidth([kv("a", "ab")])).toBe(1.7);
+  });
+
+  it("has no width without key-value blocks and caps very long keys", () => {
+    expect(kvKeyWidth([{ type: "block", block: para("p"), md: null }])).toBeNull();
+    expect(kvKeyWidth([kv("a", "x".repeat(200))])).toBe(KV_KEY_MAX_EM);
   });
 });

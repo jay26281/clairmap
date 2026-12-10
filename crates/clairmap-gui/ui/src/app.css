@@ -3611,3 +3611,39 @@ dl.facts {
 input.invalid {
   border-color: var(--danger);
 }
+
+/* #47 之后的走查修正 */
+
+/* 同一段的键值行共用一列键宽（按最长的键估，见 reading.ts 的 kvKeyWidth），值上下对齐；键列仍不超过四成五 */
+.r-paper.kv-aligned .r-kv {
+  grid-template-columns: min(var(--kv-key), 45%) minmax(8em, 1fr);
+}
+
+@container (max-width: 420px) {
+  .r-paper.kv-aligned .r-kv {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 端点前的类型名不折行，长的是后面的标签 */
+.graph-ref > .muted {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* 列表区里的空提示与加载中，和列表项一样留出左右内边距 */
+.list-pane > .rows > .empty,
+.list-pane > .rows > .muted {
+  padding: 16px 12px;
+}
+
+.subnav .count {
+  margin-left: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.graph-base-head {
+  margin: 8px 0 4px;
+  font-size: 12px;
+}
