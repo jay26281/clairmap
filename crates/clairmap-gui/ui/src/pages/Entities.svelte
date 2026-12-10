@@ -8,6 +8,7 @@
 
   import type {
     DocDetail,
+    DocLocate,
     EntityList,
     EntityShow,
     EntitySummary,
@@ -22,7 +23,7 @@
   import Icon from "../lib/components/Icon.svelte";
   import type { IconName } from "../lib/icons";
   import SafeText from "../lib/components/SafeText.svelte";
-  import { countText, evidenceByBase, evidenceTarget, shortId, type EntityTotals } from "../lib/graph";
+  import { countText, evidenceByBase, evidenceTarget, locateParams, shortId, windowParts, type EntityTotals } from "../lib/graph";
   import { label, t, type MessageKey } from "../lib/i18n";
   import type { Outcome } from "../lib/ipc";
   import { DOCUMENT_TYPE } from "../lib/registry";
@@ -212,6 +213,7 @@
     relation = null;
     incident = null;
     detailError = null;
+    locateBusy = false;
     if (id === null) {
       return;
     }
@@ -223,7 +225,7 @@
       }
       relation = outcome.data ?? null;
       detailError = outcome.ok ? null : (outcome.error ?? null);
-      void loadNames(relation?.evidence ?? []);
+      void loadEvidence(relation?.evidence ?? []);
     } else {
       const outcome = await call<EntityShow>("entity.show", withProject({ id }));
       if (mine !== detailSeq) {
@@ -231,7 +233,7 @@
       }
       entity = outcome.data ?? null;
       detailError = outcome.ok ? null : (outcome.error ?? null);
-      void loadNames(entity?.evidence ?? []);
+      void loadEvidence(entity?.evidence ?? []);
       if (entity && available("relation.list")) {
         const related = await call<RelationList>(
           "relation.list",
@@ -277,7 +279,7 @@
           aliases: [...entity.aliases, ...page.aliases],
           members: [...entity.members, ...page.members],
         };
-        void loadNames(page.evidence);
+        void loadEvidence(page.evidence);
         if (page.evidence.length + page.aliases.length + page.members.length > 0) {
           break;
         }
@@ -286,7 +288,7 @@
       const outcome = await call<RelationShow>("relation.show", withProject({ id: relation.relation.id, cursor: relation.next_cursor }));
       if (mine === detailSeq && outcome.data && relation) {
         relation = { ...outcome.data, evidence: [...relation.evidence, ...outcome.data.evidence] };
-        void loadNames(outcome.data.evidence);
+        void loadEvidence(outcome.data.evidence);
       }
       if (mine === detailSeq && !outcome.ok) {
         detailError = outcome.error ?? null;
@@ -306,6 +308,22 @@
 
   /** 实体的证据还没取全（已取的少于证据数）：“加载更多”放在证据后面。 */
   const evidencePending = $derived(entity !== null && entity.evidence.length < entity.entity.evidence_count);
+
+  /**
+   * 证据取全后游标还在时，剩下的是别名与成员，但核心也可能只剩空页。先替用户探一页（空页接着翻），
+   * 探过之后游标还在才显示“加载更多别名与成员”；没有别名与成员的实体就不出现这个按钮。每个实体只探一次。
+   */
+  let restProbed = $state<string | null>(null);
+  $effect(() => {
+    const current = entity;
+    if (current && current.next_cursor && !evidencePending && !moreLoading && restProbed !== current.entity.id) {
+      restProbed = current.entity.id;
+      untrack(() => void loadMore());
+    }
+  });
+  const restButton = $derived(
+    entity !== null && entity.next_cursor !== undefined && !evidencePending && restProbed === entity.entity.id && !moreLoading,
+  );
 
   /** 关系按类型分组（实体详情里）。 */
   const incidentGroups = $derived.by(() => {
@@ -338,6 +356,64 @@
       }
     };
     await Promise.all(Array.from({ length: 6 }, worker));
+  }
+
+  /** 证据的文件名与原文片段一起取。 */
+  async function loadEvidence(evidence: GraphEvidence[]): Promise<void> {
+    await Promise.all([loadNames(evidence), loadSnippets(evidence)]);
+  }
+
+  // —— 证据的原文片段（`doc locate`，切片 10b）：按证据当时的解析代、主块与载荷修订核对，原文换过就不给片段 ——
+  type Snippet = { state: "loading" } | { state: "none" } | { state: "superseded" } | { state: "exact"; located: DocLocate };
+  let snippets = $state<Record<string, Snippet>>({});
+  /** 本次详情里定位超过了核心的单次读取预算：剩下的证据不再逐条去撞，只说明一次。 */
+  let locateBusy = $state(false);
+
+  function evidenceKey(item: GraphEvidence): string {
+    return `${item.base_relation_id ?? ""}|${item.mention_id}|${item.evidence_generation}`;
+  }
+
+  async function loadSnippets(evidence: GraphEvidence[]): Promise<void> {
+    if (!available("doc.locate")) {
+      return;
+    }
+    const mine = detailSeq;
+    const wanted = locateBusy ? [] : evidence.filter((item) => snippets[evidenceKey(item)] === undefined);
+    for (const item of wanted) {
+      snippets[evidenceKey(item)] = locateParams(item, app.currentId) ? { state: "loading" } : { state: "none" };
+    }
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < wanted.length) {
+        const item = wanted[next];
+        next += 1;
+        const params = item ? locateParams(item, app.currentId) : null;
+        if (!item || !params) {
+          continue;
+        }
+        if (locateBusy) {
+          delete snippets[evidenceKey(item)];
+          continue;
+        }
+        const outcome = await call<DocLocate>("doc.locate", params);
+        if (outcome.error?.code === "CONFLICT") {
+          // 超出读取预算或资料正在变化：这条以后再取（不记成没有片段），本次详情不再接着取
+          delete snippets[evidenceKey(item)];
+          if (mine === detailSeq) {
+            locateBusy = true;
+          }
+          continue;
+        }
+        const located = outcome.data;
+        snippets[evidenceKey(item)] =
+          located?.state === "exact" && located.windows.length > 0
+            ? { state: "exact", located }
+            : located?.state === "superseded"
+              ? { state: "superseded" }
+              : { state: "none" };
+      }
+    };
+    await Promise.all(Array.from({ length: 4 }, worker));
   }
 
   function openEvidence(item: GraphEvidence): void {
@@ -439,8 +515,24 @@
   </button>
 {/snippet}
 
+{#snippet snippetOf(item: GraphEvidence)}
+  {@const snippet = snippets[evidenceKey(item)]}
+  {#if snippet?.state === "exact"}
+    {@const window = snippet.located.windows[0]}
+    {@const parts = window ? windowParts(window) : null}
+    {#if window && parts}
+      <!-- 资料原文：经 SafeText 按文本节点显示，命中处包在 mark 里 -->
+      <span class="evid-excerpt reading" class:mono={entity !== null && secret(entity.entity.type)}>
+        {#if window.excerpt.cut_before}…{/if}<SafeText value={parts.before} mode="content" />{#if parts.match !== ""}<mark class="find"><SafeText value={parts.match} mode="content" /></mark>{/if}<SafeText value={parts.after} mode="content" />{#if window.excerpt.cut_after}…{/if}
+      </span>
+    {/if}
+  {:else if snippet?.state === "superseded"}
+    <span class="evid-excerpt muted">{t("graph.evidence.superseded")}</span>
+  {/if}
+{/snippet}
+
 {#snippet evidenceList(items: GraphEvidence[])}
-  {#each items as item ((item.base_relation_id ?? "") + item.mention_id + item.evidence_generation)}
+  {#each items as item (evidenceKey(item))}
     {@const openable = !item.unavailable && item.block_id && item.span}
     <button type="button" class="evid" disabled={!openable} title={openable ? t("graph.evidence.open") : undefined} onclick={() => openEvidence(item)}>
       <span class="evid-loc">
@@ -454,6 +546,7 @@
         {#if item.unavailable}<span class="tag warn-tag">{t("graph.evidence.unavailable")}</span>{/if}
         {#if item.retired}<span class="tag">{t("graph.retired")}</span>{/if}
       </span>
+      {@render snippetOf(item)}
       <span class="evid-meta">
         {label("graph.source", item.source)} · {roleText(item.role)} · {generationText(item.evidence_generation)}
       </span>
@@ -627,6 +720,7 @@
           </dl>
 
           <div class="section-title">{t("graph.detail.evidence", { count: summary.evidence_count })}</div>
+          {#if locateBusy}<div class="muted small">{t("graph.evidence.locate.busy")}</div>{/if}
           {@render evidenceList(entity.evidence)}
           <!-- 详情的游标依次分页证据、别名、成员：证据还没取全时按钮紧跟证据；证据取全了，剩下的是别名与成员，按钮挪到详情末尾 -->
           {#if entity.next_cursor && evidencePending}
@@ -682,7 +776,7 @@
               </div>
             {/each}
           {/if}
-          {#if entity.next_cursor && !evidencePending}
+          {#if restButton}
             <div class="row"><button type="button" disabled={moreLoading} onclick={loadMore}>{t("graph.detail.more.rest")}</button></div>
           {/if}
 
@@ -711,6 +805,7 @@
             <dd><code>{summary.id}</code></dd>
           </dl>
           <div class="section-title">{t("graph.detail.evidence", { count: summary.evidence_count })}</div>
+          {#if locateBusy}<div class="muted small">{t("graph.evidence.locate.busy")}</div>{/if}
           {#if groups.length > 1 || (summary.base_edge_count ?? 1) > 1}
             <!-- 聚合关系：证据按所属的基础关系分段 -->
             {#each groups as group, index (index)}

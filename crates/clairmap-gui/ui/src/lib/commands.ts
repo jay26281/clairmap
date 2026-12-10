@@ -22,6 +22,7 @@ export const COMMANDS = [
   "doc.show",
   "doc.provenance",
   "doc.reparse",
+  "doc.locate",
   "note.add",
   "password.add",
   "password.list",
@@ -664,6 +665,9 @@ export interface GraphEvidence {
   role: string;
   source: GraphSource;
   evidence_generation: number;
+  /** 支撑这条证据时的提及载荷修订，`doc locate` 拿它核对原文没被换掉。 */
+  payload_revision: { wall_ms: number; counter: number };
+  payload_revision_by?: string;
   observed_ms?: number;
   retired: boolean;
   /** 原证据不可核对（旧解析块不在了）：不拿当前块冒充。 */
@@ -742,4 +746,29 @@ export interface RelationShow {
   evidence: GraphEvidence[];
   next_cursor?: string;
   projection: ProjectionStatus;
+}
+
+// —— 原文定位（切片 10b，ADR-0048 D161） ——
+
+export interface ExcerptText {
+  text: string;
+  start: number;
+  end: number;
+  cut_before: boolean;
+  cut_after: boolean;
+}
+
+/** `doc locate` 的一段原文窗口：片段与区间都是原字段里的 UTF-8 字节偏移；区间可以超出片段。 */
+export interface LocateWindow {
+  excerpt: ExcerptText;
+  ranges: { start: number; end: number }[];
+  range_truncated: boolean;
+}
+
+/** `doc locate`：exact 是原文仍是证据当时的那一版；superseded 是资料已换了代或载荷；unavailable 是找不到了。 */
+export interface DocLocate {
+  state: "exact" | "superseded" | "unavailable";
+  windows: LocateWindow[];
+  projection: ProjectionStatus;
+  next_cursor?: string;
 }

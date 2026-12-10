@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { EntityStats, GraphEvidence } from "./commands";
-import { countText, evidenceByBase, evidenceTarget, shortId, sumEntityStats } from "./graph";
+import { countText, evidenceByBase, evidenceTarget, locateParams, shortId, sumEntityStats, windowParts } from "./graph";
 
 const base: GraphEvidence = {
   mention_id: "men_1",
@@ -13,6 +13,8 @@ const base: GraphEvidence = {
   role: "direct",
   source: "rule",
   evidence_generation: 2,
+  payload_revision: { wall_ms: 1764000000000, counter: 3 },
+  payload_revision_by: "0190a000-0000-7000-8000-000000000001",
   retired: false,
   unavailable: false,
 };
@@ -104,5 +106,50 @@ describe("evidenceByBase", () => {
   it("shortens long IDs only", () => {
     expect(shortId("rel_5d64f322e387ff550c1e30b3c301e404")).toBe("rel_5d64…e404");
     expect(shortId("rel_1")).toBe("rel_1");
+  });
+});
+
+describe("locateParams", () => {
+  it("locates by mention and pins the evidence generation, main block and payload revision", () => {
+    expect(locateParams(base, "prj_1")).toEqual({
+      project: "prj_1",
+      document: "doc_1",
+      mention: "men_1",
+      expect_generation: 2,
+      expect_block: "blk_a",
+      expect_mention_hlc: "1764000000000:3",
+      expect_mention_by: "0190a000-0000-7000-8000-000000000001",
+      limit: 1,
+    });
+    expect(locateParams(base, null)).not.toHaveProperty("project");
+  });
+
+  it("gives no snippet for retired, unverifiable or unpinned evidence", () => {
+    expect(locateParams({ ...base, retired: true }, null)).toBeNull();
+    expect(locateParams({ ...base, unavailable: true }, null)).toBeNull();
+    expect(locateParams({ ...base, span: { start: 4, end: 4 } }, null)).toBeNull();
+    expect(locateParams({ ...base, payload_revision_by: undefined }, null)).toBeNull();
+  });
+});
+
+describe("windowParts", () => {
+  const excerpt = { text: "口令是 abc123 。", start: 10, end: 30, cut_before: true, cut_after: false };
+
+  it("marks the range inside the excerpt, by UTF-8 byte offsets", () => {
+    // “口令是 ”是 10 个字节：区间 [20, 26) 是 abc123
+    expect(windowParts({ excerpt, ranges: [{ start: 20, end: 26 }], range_truncated: false })).toEqual({
+      before: "口令是 ",
+      match: "abc123",
+      after: " 。",
+    });
+  });
+
+  it("clips a range running past the excerpt and leaves a disjoint one unmarked", () => {
+    expect(windowParts({ excerpt, ranges: [{ start: 20, end: 99 }], range_truncated: true })?.match).toBe("abc123 。");
+    expect(windowParts({ excerpt, ranges: [{ start: 0, end: 5 }], range_truncated: false })).toEqual({
+      before: "口令是 abc123 。",
+      match: "",
+      after: "",
+    });
   });
 });

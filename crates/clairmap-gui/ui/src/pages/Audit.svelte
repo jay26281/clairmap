@@ -73,6 +73,11 @@
   let verify = $state<LogVerifyReport | null>(null);
   let verifying = $state(false);
 
+  /** 重查后事件是新对象：按范围与序号认同一条，不按对象比较。 */
+  function isSelected(event: LogEntry): boolean {
+    return selected !== null && selected.scope === event.scope && selected.seq === event.seq;
+  }
+
   function detailText(detail: unknown): string {
     return detail == null ? "" : JSON.stringify(detail, null, 2);
   }
@@ -182,7 +187,7 @@
             {#each result.events as event (`${event.scope}#${event.seq}`)}
               <!-- 整行可点；键盘用“动作”一格里的按钮 -->
               <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-              <tr class="click" class:on={selected === event} onclick={() => (selected = event)}>
+              <tr class="click" class:on={isSelected(event)} onclick={() => (selected = event)}>
                 <td class="nowrap"><SafeText value={timeText(event.time)} /></td>
                 <td class="mono"><button type="button" class="row-button" onclick={() => (selected = event)}><SafeText value={event.action} /></button></td>
                 <td><span class:danger-text={event.outcome !== "success"}>{label("outcome", event.outcome)}</span></td>

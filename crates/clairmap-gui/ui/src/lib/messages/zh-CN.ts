@@ -774,6 +774,8 @@ export const zhCN = {
   "graph.role.to": "终点的出处",
   "graph.detail.more.entity": "加载更多证据、别名与成员",
   "graph.detail.more.rest": "加载更多别名与成员",
+  "graph.evidence.locate.busy": "原文片段这次没取全：定位超过了单次读取的时间预算，稍后重新打开再试。",
+  "graph.evidence.superseded": "资料在这之后更新过，原文片段已不是证据当时的那一版。",
   "graph.relation.base": "合并 {count} 条",
   "graph.relation.base.hint": "主体、类型、客体都相同的几条关系合在一起显示；证据按各自所属的关系分段。",
   "graph.relation.base.of": "所属关系",
