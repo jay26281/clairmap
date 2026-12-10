@@ -16,6 +16,8 @@ export interface GraphSession {
   selected: string | null;
   projection: ProjectionStatus | null;
   notice: string | null;
+  /** 左上角的筛选（gui.md 第 6.8 节）：大类的标识与实体类型；空集表示不筛。 */
+  filter: { categories: Set<string>; types: Set<string> };
 }
 
 function fresh(projectId: string | null): GraphSession {
@@ -28,6 +30,7 @@ function fresh(projectId: string | null): GraphSession {
     selected: null,
     projection: null,
     notice: null,
+    filter: { categories: new Set(), types: new Set() },
   };
 }
 

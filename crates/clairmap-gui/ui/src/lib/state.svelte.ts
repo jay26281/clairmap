@@ -193,6 +193,22 @@ export function entityType(id: string): EntityTypeLabel {
   return rules.entity_types?.find((entry) => entry.id === id) ?? { id, name: id, category: "", secret: false };
 }
 
+/** 大类的中文名：按标识（如 `credential`）在实体类型表里找；旧的外壳没有标识时原样返回。 */
+export function categoryName(code: string): string {
+  return rules.entity_types?.find((entry) => entry.category_id === code)?.category ?? code;
+}
+
+/** 全部大类的标识，本体表的先后。 */
+export function categoryCodes(): string[] {
+  const codes: string[] = [];
+  for (const entry of rules.entity_types ?? []) {
+    if (entry.category_id && !codes.includes(entry.category_id)) {
+      codes.push(entry.category_id);
+    }
+  }
+  return codes;
+}
+
 /** 大类在本体表里的先后（检视器按它排大类）。 */
 export function categoryOrder(category: string): number {
   const index = (rules.entity_types ?? []).findIndex((entry) => entry.category === category);
