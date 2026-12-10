@@ -3918,3 +3918,12 @@ button.cand-main:not(:disabled):hover {
   color: var(--text-2);
   margin: 2px 0;
 }
+
+.test-progress {
+  gap: 10px;
+  margin: 6px 0;
+}
+
+.test-progress progress {
+  width: 240px;
+}

@@ -116,13 +116,28 @@
   }
 
   function kindText(candidate: LlmCandidate): string {
-    if (candidate.kind === "entity" || candidate.kind === "column") {
+    if (candidate.kind === "entity") {
       return entityType(candidate.label).name;
+    }
+    if (candidate.kind === "column") {
+      return label("llm.coltype", candidate.label);
     }
     if (candidate.kind === "relation") {
       return label("relation.type", candidate.label);
     }
     return label("llm.cls", candidate.label);
+  }
+
+  /** 分类的值是核心固定表里的代码（类别、敏感度、要素）：有文案时换成中文，认不出的照写代码。 */
+  function classificationValue(key: string, value: string): string {
+    const prefix = key === "category" ? "llm.category" : key === "sensitivity" ? "llm.sensitivity" : key === "signals" ? "llm.signal" : null;
+    if (prefix === null) {
+      return value;
+    }
+    return value
+      .split(",")
+      .map((code) => label(prefix, code.trim()))
+      .join("、");
   }
 
   if (available("llm.config-list")) {
@@ -189,6 +204,8 @@
           <span class="tag">{kindText(candidate)}</span>
           {#if candidate.kind === "column" && candidate.value !== undefined && /^\d+$/.test(candidate.value)}
             <span>{t("analysis.column.index", { n: Number(candidate.value) + 1 })}</span>
+          {:else if candidate.kind === "classification" && candidate.value}
+            <SafeText value={classificationValue(candidate.label, candidate.value)} />
           {:else if candidate.value}<SafeText value={candidate.value} />{/if}
         </button>
         {#if candidate.evidence && candidate.evidence !== candidate.value}<div class="cand-evidence"><SafeText value={candidate.evidence} mode="content" /></div>{/if}

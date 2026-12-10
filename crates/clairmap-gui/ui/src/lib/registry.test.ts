@@ -20,7 +20,14 @@ vi.mock("./commands", async (importOriginal) => ({
     Promise.resolve(
       name === "project.list"
         ? { ok: true, data: { projects: [], current_id: null }, notices: [], suggestions: [] }
-        : { ok: true, data: null, notices: [], suggestions: [] },
+        : name === "llm.column-revoke"
+          ? {
+              ok: true,
+              data: null,
+              notices: ["图谱投影：本次发布 0，失败 0，待处理 1。图谱未完整；运行 clairmap extract run 继续处理，规则换版用 --stale。"],
+              suggestions: [],
+            }
+          : { ok: true, data: null, notices: [], suggestions: [] },
     ),
   runWithPassword: () => Promise.resolve({ ok: true, notices: [], suggestions: [] }),
 }));
@@ -106,5 +113,17 @@ describe("历史", () => {
     state.goBack();
     state.navigate({ page: "pending" });
     expect(state.canGoForward()).toBe(false);
+  });
+
+  it("核心的同类提示只留一条，命令行的写法换成按钮，过一会儿自己消失", async () => {
+    await startWith(["project.list", "project.use", "extract.run", "llm.column-revoke"]);
+    state.app.notices = [];
+    await state.call("llm.column-revoke", {});
+    await state.call("llm.column-revoke", {});
+    const graph = state.app.notices.filter((notice) => notice.key === "graph-projection");
+    expect(graph).toHaveLength(1);
+    expect(graph[0]?.text).not.toContain("clairmap");
+    expect(graph[0]?.sticky).toBe(false);
+    expect(graph[0]?.action?.label).toBe("重新整理图谱");
   });
 });

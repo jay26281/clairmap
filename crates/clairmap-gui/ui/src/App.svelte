@@ -279,7 +279,17 @@
           <div class="notice-text"><SafeText value={notice.text} mode="content" /></div>
           {#if notice.action}
             {@const action = notice.action}
-            <button type="button" class="link" onclick={() => { dismissNotice(notice.id); navigate(action.route); }}>{action.label}</button>
+            <button
+              type="button"
+              class="link"
+              onclick={() => {
+                dismissNotice(notice.id);
+                if ("route" in action) {
+                  navigate(action.route);
+                } else {
+                  action.run();
+                }
+              }}>{action.label}</button>
           {/if}
           <button type="button" class="icon-button" title={t("notice.dismiss")} onclick={() => dismissNotice(notice.id)}>
             <Icon name="close" size={14} />

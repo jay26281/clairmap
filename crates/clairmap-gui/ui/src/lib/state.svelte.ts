@@ -21,7 +21,8 @@ import {
 import { newToken } from "./format";
 import { sumEntityStats, type EntityTotals } from "./graph";
 import { t } from "./i18n";
-import { commandManifest, displayRules, type ManifestEntry, type Outcome, type Progress } from "./ipc";
+import { presentNotice } from "./notices";
+import { cancelCommand, commandManifest, displayRules, type ManifestEntry, type Outcome, type Progress } from "./ipc";
 import type { DisplayRules, EntityTypeLabel } from "./safe-text";
 
 /** 资料列表的筛选与排序（D136）：写进路由，前进后退可恢复。 */
@@ -114,8 +115,10 @@ export interface ActivityItem {
 export interface Notice {
   id: number;
   text: string;
-  /** 提示条上的动作（如“查看这一批”）。 */
-  action?: { label: string; route: Route };
+  /** 提示条上的动作：去一个页面（如“查看这一批”），或做一件事（如“重新整理图谱”）。 */
+  action?: { label: string; route: Route } | { label: string; run: () => void };
+  /** 归类键：同键的提示只留最新一条（lib/notices.ts）。 */
+  key?: string;
   /** 核心的一次性提示不自动消失；操作结果 4 秒后消失。 */
   sticky: boolean;
 }
@@ -292,11 +295,15 @@ export function setInspectorOpen(open: boolean): void {
   store(INSPECTOR_KEY, open);
 }
 
-export function pushNotice(text: string, options: { action?: Notice["action"]; sticky?: boolean } = {}): void {
+export function pushNotice(text: string, options: { action?: Notice["action"]; sticky?: boolean; key?: string } = {}): void {
   noticeSeq += 1;
   const id = noticeSeq;
   const sticky = options.sticky ?? true;
-  app.notices.push({ id, text, action: options.action, sticky });
+  // 同类的提示（如每次分析后的图谱投影）只留最新一条，不越堆越多。
+  if (options.key !== undefined) {
+    app.notices = app.notices.filter((notice) => notice.key !== options.key);
+  }
+  app.notices.push({ id, text, action: options.action, sticky, key: options.key });
   if (!sticky) {
     setTimeout(() => dismissNotice(id), options.action ? 8000 : 4000);
   }
@@ -324,6 +331,18 @@ function channelError<T>(): Outcome<T> {
   };
 }
 
+/** 核心的一次性提示进提示栏：认得的换成界面的写法（lib/notices.ts）。 */
+function pushCoreNotices(texts: string[]): void {
+  for (const text of texts) {
+    const shown = presentNotice(text);
+    const action: Notice["action"] =
+      shown.action === "extract" && available("extract.run")
+        ? { label: t("notice.extract"), run: () => void startExtract() }
+        : undefined;
+    pushNotice(shown.text, { sticky: shown.sticky, key: shown.key, action });
+  }
+}
+
 /** 调用一条命令；核心的一次性提示进提示栏。通道本身出错时给固定文案，不带任何细节。 */
 export async function call<T>(name: CommandName, params: object, token?: string): Promise<Outcome<T>> {
   let outcome: Outcome<T>;
@@ -332,9 +351,7 @@ export async function call<T>(name: CommandName, params: object, token?: string)
   } catch {
     outcome = channelError<T>();
   }
-  for (const text of outcome.notices) {
-    pushNotice(text);
-  }
+  pushCoreNotices(outcome.notices);
   return outcome;
 }
 
@@ -346,9 +363,7 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
   } catch {
     outcome = channelError<T>();
   }
-  for (const text of outcome.notices) {
-    pushNotice(text);
-  }
+  pushCoreNotices(outcome.notices);
   return outcome;
 }
 
@@ -477,6 +492,24 @@ async function runJob<T>(kind: Job["kind"], name: CommandName, params: object): 
 export function applyProgress(progress: Progress): void {
   if (app.job && app.job.token === progress.token) {
     app.job.progress = progress;
+  }
+  progressWatchers.get(progress.token)?.(progress);
+}
+
+/** 不占“长操作”位置的调用（如模型测试）自己看进度：按标记登记，返回注销函数。 */
+const progressWatchers = new Map<string, (progress: Progress) => void>();
+
+export function watchProgress(token: string, handler: (progress: Progress) => void): () => void {
+  progressWatchers.set(token, handler);
+  return () => progressWatchers.delete(token);
+}
+
+/** 请求取消一次带进度标记的调用；通道出错时当作没找到。 */
+export async function cancelCall(token: string): Promise<boolean> {
+  try {
+    return await cancelCommand(token);
+  } catch {
+    return false;
   }
 }
 
