@@ -59,8 +59,15 @@
     if (outcome.data) {
       detail = outcome.data.project;
       form = formOf(outcome.data.project);
-      pushNotice(outcome.data.promoted ? t("psettings.promoted") : t("psettings.saved"), { sticky: false });
+      const promoted = outcome.data.promoted;
+      // 转正后核心把当前项目换成了新建的空默认项目：切回刚转正的这个，留在本页，表单里是刚保存的值
+      // （界面这时记的当前项目还是旧值，不能拿它判断，转正了就切一次）
+      if (promoted && available("project.use")) {
+        await call("project.use", { project: outcome.data.project.id });
+      }
       await refreshProjects();
+      await refreshStats();
+      pushNotice(promoted ? t("psettings.promoted") : t("psettings.saved"), { sticky: false });
     }
     busy = false;
   }
@@ -74,11 +81,13 @@
       return;
     }
     busy = true;
+    const title = detail.project_name ?? detail.short_name ?? detail.company_name ?? detail.id;
     const outcome = await call(name, { project: detail.id });
     error = outcome.ok ? null : (outcome.error ?? null);
     await refreshProjects();
     if (outcome.ok && name === "project.delete") {
-      // 当前项目没了：回到概览（核心已把当前项目换成别的）
+      // 当前项目没了：回到概览（核心已把当前项目换成别的），并说一声删了哪个
+      pushNotice(t("psettings.deleted", { name: title }));
       navigate({ page: "overview" });
     } else {
       await load();
@@ -119,7 +128,8 @@
       <h2 class="section-h">{t("psettings.basic")}</h2>
       <div class="muted hint">{t("psettings.basic.hint")}</div>
       {#if archived}<div class="box notice">{t("psettings.archived")}</div>{/if}
-      <form class="form-grid project-form" onsubmit={save}>
+      <form class="project-form" onsubmit={save}>
+        <div class="form-grid">
         {#each FIELDS as field (field.id)}
           <!-- 默认项目可以不填名称（填了就转正），所以不标必填 -->
           {@const required = REQUIRED_IDS.includes(field.id) && !detail.is_default}
@@ -150,12 +160,13 @@
         <div>
           <input id="pf-tags" type="text" disabled={archived} placeholder={t("psettings.list.placeholder")} bind:value={form.tags} />
         </div>
-        <span></span>
-        <div class="stack">
+        </div>
+        <div class="stack form-actions">
           {#if detail.is_default}
             <div class="form-help">{promoting ? t("psettings.promote.now") : t("psettings.promote.hint")}</div>
           {/if}
           {#if missing.length > 0}<div class="form-help danger-text">{t("psettings.required")}</div>{/if}
+          <!-- 表单很长：这一栏固定在可视区底部，窗口矮时也看得到保存 -->
           <div class="row">
             <button type="submit" class="primary" disabled={busy || archived || !changes || missing.length > 0}>{t("psettings.save")}</button>
             <button type="button" disabled={busy || !changes} onclick={reset}>{t("psettings.reset")}</button>
