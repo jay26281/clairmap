@@ -527,7 +527,7 @@ fn ing_009_production_worker_expands_rar_archives_end_to_end() {
 //      边取数边解压边发（规范第 8.4 节的 child_reading，切片 5 第五轮）——zip（DEFLATE）、tar.gz、7z（Copy）各一个 24 MiB 的
 //      不可压缩成员，展开成功，子文件的哈希与长度正确；成员自己再作为文档解析，不是失败）
 #[test]
-fn sbx_006_production_worker_streams_members_larger_than_its_input_cache() {
+fn slow_ci_sbx_006_production_worker_streams_members_larger_than_its_input_cache() {
     use sha2::{Digest, Sha256};
     if !cfg!(any(windows, target_os = "linux")) {
         return;

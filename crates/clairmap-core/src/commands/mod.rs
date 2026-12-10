@@ -2130,7 +2130,7 @@ mod tests {
     /// ADR-0028 第 8 条的命令层保证：注册表里每条写命令，在临时目录里执行一次，审计事件都增加。
     /// 新增的写命令只要在定义里声明 `audit` 与 `sample`，就自动被这条测试覆盖。
     #[test]
-    fn log_001_every_write_command_adds_audit_events() {
+    fn slow_ci_log_001_every_write_command_adds_audit_events() {
         for spec in registry()
             .iter()
             .filter(|spec| spec.is_engine() && spec.can_write())
@@ -2203,7 +2203,7 @@ mod tests {
     /// （`doctor`、`key.path`、`version`，以及不需要全局状态的 `config.get`、`config.list`），
     /// 新增的命令若想不自动初始化，必须同时改这份清单与需求文档里的说明，不能悄悄漏过。
     #[test]
-    fn plt_005_only_commands_declaring_needs_state_create_state() {
+    fn slow_ci_plt_005_only_commands_declaring_needs_state_create_state() {
         let documented_diagnostics = ["doctor", "key.path", "version", "config.get", "config.list"];
         let mut declared: Vec<&str> = registry()
             .iter()

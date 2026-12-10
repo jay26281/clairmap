@@ -1,46 +1,14 @@
 # CI（ARC-010）：Windows 与 Linux 构建测试、契约与需求检查、依赖审计、SBOM。
 # 发布前把第三方 action 固定到提交 SHA，降低供应链风险。
 #
-# test 任务直接运行 `cargo xtask ci`，和本地提交前的全量检查是同一份定义，不会各改各的：
-# 先检查工具链与 perl（ADR-0026、ADR-0029），再 fmt、Schema、本体、需求、架构、追溯这些秒级检查，
-# 然后才是首次构建要十几分钟的 clippy 与 test。违规不必等测试跑完才暴露。
-# windows-2022 上接着检查产品可执行文件不导入 C 运行库的 DLL（静态链接 C 运行库，ADR-0026 补充；不要在这里设置 RUSTFLAGS，
-# 它会整体取代 .cargo/config.toml 里的 +crt-static），然后是崩溃矩阵（clairmap-platform 的 `crash-probe` 特性、被 #[ignore] 的用例，约两三分钟，ADR-0026）：
-# 它们会真实崩溃子进程并观察 WER，`cargo test --workspace` 不跑，所以由 `cargo xtask ci` 单独一步运行。
-# GitHub Actions 会设置环境变量 CI，xtask 据此给 clippy、test、C 运行库检查与崩溃矩阵加 `--locked`。
-# `cargo xtask ci` 还构建带 test-kinds 的沙箱 worker（Linux 上是静态 musl 程序，所以 ubuntu 上装 musl 目标；
-# worker 里的 UnRAR 是 C++，musl 构建由 Zig 0.17.1 编译，Linux 的任务先用 scripts/install-zig.sh 装好、
-# 路径经 CLAIRMAP_ZIG 交给 build.rs，ADR-0036 D65 第 4 点），
-# 经 CLAIRMAP_TEST_WORKER_EXE 交给核心起真进程的测试，并跑 clairmap-worker 在 test-kinds 下的测试（ADR-0034，规范第 16.4 节）。
-# Linux 的 test 任务还用 scripts/install-ocr-models.sh 准备 OCR 模型（ADR-0037 D73），经 CLAIRMAP_OCR_MODELS 交给真模型的测试。
-#
-# test 矩阵另复用构建工件做 M1 冒烟与明文扫描；Linux 断网跟踪，24.04 另跑稳定版覆盖率模糊测试。
-#
-# 例外（不是 `cargo xtask ci`）：sandbox-matrix 与 windows-2022-checks 两个任务改机器级设置（挂卷、core_pattern、
-# 注册表、建用户），只在一次性的托管运行器上跑 `cargo xtask sandbox-matrix`（规范第 16.2、16.3、16.6 节）。
-#
-# 省时间的安排（都不减少代码变更得到的检查）：
-#   - 同一个 PR 有新的推送时，取消它还在跑的旧运行（concurrency）；推送到 main 与手动触发的运行互不取消。
-#   - 只改了文档的变更（docs/ 下的文件与根目录的 *.md，由 changes 任务用 scripts/detect-docs-only.sh 判断）不跑 test 与两个
-#     矩阵任务，改跑 docs-checks：`cargo xtask checks`（fmt、Schema、本体、需求、架构、追溯，与 `cargo xtask ci` 开头的几步
-#     是同一份定义），再跑测试里嵌入文档的两个 crate 的测试。判断不了的情形一律按全量跑。
-#   - 推送到 main 时 test 不跑 ubuntu-22.04：合并前的 PR 已经在三个平台上测过合并结果，main 上留 ubuntu-24.04 与 windows-2022。
-#   - 只改了桌面界面的 PR（变更全部落在 crates/clairmap-gui/ 下，可夹带 docs/ 与根目录的 *.md，由 scripts/detect-gui-only.sh 判断）
-#     不跑 test 与两个矩阵任务，改跑 gui：cargo xtask checks、gui-ui（Windows）、clairmap-gui 的 clippy 与测试、crt-static（Windows）。
-#     只对 PR 生效，推送到 main 的全量运行不变，作为兜底。
-#   - Windows 的 test 分两片并行（`cargo xtask ci --test-shard 1/2` 与 `2/2`）：两片各自完整构建、各跑其余的全部步骤，
-#     只有 `cargo test --workspace` 按名字分开（一片跑一组过滤词，另一片用 --skip 跑同一组的补集），墙钟时间约减半，检查不减少。
-#     gate 核对的仍是 test 任务的总结果（任一片失败即失败），ci-gate.sh 不用改。
-#   - 构建缓存由 main 上的运行来存，PR 只取不存（例外见下一条）。仓库的缓存额度是 10 GB，以前一个 PR 的一轮运行要存
-#     五份、共 5.6 GB：两个 PR 同时开着就超额，缓存按最近使用淘汰，轮到谁谁就从零编译 OpenSSL 与全部依赖。
-#     PR 存缓存本身也要时间（Windows 的 test 任务每次约 3 分钟，它是整轮里最慢的任务）。
-#     代价：PR 里新加的依赖在它合并之前每次推送都要重新编译。
-#   - ubuntu-22.04 的 test 在 main 上不跑，main 给不了它缓存，所以只有它在 PR 上也存（约 1.2 GB 一份）。
-#   - 两个矩阵任务不另存缓存，取同一平台 test 任务存在 main 上的那一份（shared-key 相同）。它们只在 PR 与手动触发时跑，
-#     自己存的缓存进不了 main 的范围，以前每个新 PR 的第一轮都是从零编译。
-#     这是部分命中：矩阵任务只选一个 crate 构建，依赖启用的特性与整个工作区一起构建时不全相同，约一半的依赖要重编；
-#     最慢的几项（从源码构建的 OpenSSL、SQLCipher）特性相同，取自缓存。
-#   - 每个任务有时限（timeout-minutes，约为正常用时的两倍）：卡住的任务不会占着运行器六小时。
+# test 任务直接运行 cargo xtask ci。PR 用快档，推送 main 与手动触发用 --full。
+# 两档都跑秒级检查、clippy、真实 worker 测试与全量抽取评测；Windows 另查 C 运行库导入表。
+# Linux 沙箱 worker 是静态 musl 程序，UnRAR 由 scripts/install-zig.sh 提供的 Zig 编译。
+# Linux 测试经 CLAIRMAP_OCR_MODELS 使用真实 OCR 模型，Ubuntu 24.04 另跑断网冒烟、明文扫描与覆盖率引导测试。
+# 全档在 Windows 第一片复验冒烟，另由 sandbox-matrix 和 windows-2022-checks 在一次性运行器上验证机器级配置。
+# 纯文档与仅界面 PR 使用下列独立任务。推送 main 的纯文档变更继续使用文档检查。
+# Windows 与 PR 的 Ubuntu 24.04 分两片，按互补的名称过滤条件运行工作区测试。快档把共用检查交给第一片。
+# 构建缓存由 main 保存，PR 和单独的机器级矩阵只读，同一平台共用 shared-key。
 #
 # 合并的门槛：分支保护只把最后的 gate 任务设为必需检查，由它核对各任务的结果（规则与自测在 scripts/ci-gate.sh）。
 
@@ -198,10 +166,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows 的测试分两片并行（cargo xtask ci --test-shard 1/2、2/2）：两片各自完整构建，只有 cargo test 按名字分开，
-        # 合起来与不分片时跑的用例相同。两片共用同一个 shared-key 的缓存，和其他 test 任务一样。
-        # 推送到 main 时不跑 ubuntu-22.04（PR 上三个都跑）
-        include: ${{ fromJSON(github.event_name == 'push' && '[{"os":"ubuntu-24.04","shard":""},{"os":"windows-2022","shard":"1/2"},{"os":"windows-2022","shard":"2/2"}]' || '[{"os":"ubuntu-22.04","shard":""},{"os":"ubuntu-24.04","shard":""},{"os":"windows-2022","shard":"1/2"},{"os":"windows-2022","shard":"2/2"}]') }}
+        # Ubuntu 22.04 兼容性检查只在推送 main 时运行。PR 将 24.04 分片以缩短核心测试的墙钟时间。
+        include: ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"os":"ubuntu-24.04","shard":"1/2"},{"os":"ubuntu-24.04","shard":"2/2"},{"os":"windows-2022","shard":"1/2"},{"os":"windows-2022","shard":"2/2"}]'
+          || github.event_name == 'push'
+          && '[{"os":"ubuntu-22.04","shard":""},{"os":"ubuntu-24.04","shard":""},{"os":"windows-2022","shard":"1/2"},{"os":"windows-2022","shard":"2/2"}]'
+          || '[{"os":"ubuntu-24.04","shard":""},{"os":"windows-2022","shard":"1/2"},{"os":"windows-2022","shard":"2/2"}]') }}
     runs-on: ${{ matrix.os }}
     # 正常用时：windows-2022 约 45 分钟，Linux 约 25 分钟；依赖有变、缓存只能部分命中时多十来分钟
     timeout-minutes: 120
@@ -235,11 +205,11 @@ jobs:
       # 缓存按运行器的系统版本分开：缺省的键只含操作系统大类（Linux），ubuntu-22.04 与 ubuntu-24.04 会共用一份。
       # 24.04 上编出的 SQLCipher 目标文件引用 glibc 2.38 才有的符号（__isoc23_strtol），拿到 22.04 上链接会失败。
       # 键写成 shared-key（“<系统版本>-test”，与以前的 key 加任务名拼出来的是同一个字符串），两个矩阵任务用同一个键来取。
-      # 只在 main 上保存，PR 只取不存；ubuntu-22.04 在 main 上不跑，所以它在 PR 上也存。见文件头。
+      # 只在 main 上保存，PR 只取。
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ${{ matrix.os }}-test
-          save-if: ${{ github.ref == 'refs/heads/main' || matrix.os == 'ubuntu-22.04' }}
+          save-if: ${{ github.event_name == 'push' }}
 
       # openssl-src 构建 OpenSSL 需要原生 Windows Perl（ADR-0029 第 5 条）。windows-2022 的 PATH 上，
       # Git 自带的 MSYS perl 排在 Strawberry Perl 前面，所以显式指向 Strawberry；
@@ -264,12 +234,12 @@ jobs:
         with:
           node-version: 24
 
-      - name: 全量检查（cargo xtask ci）
-        run: cargo xtask ci ${{ matrix.shard != '' && format('--test-shard {0}', matrix.shard) || '' }}
+      - name: 构建与测试（cargo xtask ci）
+        run: cargo xtask ci ${{ github.event_name != 'pull_request' && '--full' || '' }} ${{ matrix.shard != '' && format('--test-shard {0}', matrix.shard) || '' }}
 
       # 复用本片构建的 CLI 与独立保存的生产 worker，不在沙箱测试里重新构建。
       - name: M1 断网冒烟、网络观察与明文扫描（Linux）
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.shard != '1/2'
         shell: bash
         timeout-minutes: 4
         run: |
@@ -282,7 +252,7 @@ jobs:
             --worker "$target/x86_64-unknown-linux-musl/debug/production/clairmap-worker"
 
       - name: M1 冒烟与明文扫描（Windows，仅一片）
-        if: runner.os == 'Windows' && matrix.shard == '1/2'
+        if: github.event_name != 'pull_request' && runner.os == 'Windows' && matrix.shard == '1/2'
         shell: pwsh
         timeout-minutes: 4
         run: |
@@ -292,19 +262,19 @@ jobs:
           python -I tests/m1_smoke.py --cli (Join-Path $target 'debug/clairmap.exe') --worker (Join-Path $target 'debug/production/clairmap-worker.exe')
           exit $LASTEXITCODE
 
-      # 只给 Ubuntu 24.04 的测试工件启用 LLVM 覆盖率；稳定版，其余平台不重复构建。
+      # 只给一个 Ubuntu 24.04 实例的测试工件启用 LLVM 覆盖率；稳定版。
       - name: 解析器与入站协议的覆盖率引导测试（ARC-011）
-        if: matrix.os == 'ubuntu-24.04'
+        if: matrix.os == 'ubuntu-24.04' && matrix.shard != '2/2'
         shell: bash
         timeout-minutes: 10
         run: |
           rustup component add llvm-tools-preview
           python3 -I fuzz/coverage.py --self-test
-          python3 -I fuzz/coverage.py --seconds 30
+          python3 -I fuzz/coverage.py --seconds ${{ github.event_name == 'pull_request' && 8 || 30 }}
 
       # 追溯矩阵在 clippy 与 test 之前就已生成，后面的步骤失败时也上传，方便对照
       - name: 上传追溯矩阵
-        if: always() && matrix.os == 'ubuntu-24.04'
+        if: always() && matrix.os == 'ubuntu-24.04' && matrix.shard != '2/2'
         uses: actions/upload-artifact@v4
         with:
           name: traceability
@@ -316,7 +286,7 @@ jobs:
   sandbox-matrix:
     name: sandbox-matrix (ubuntu-24.04)
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.gui_only != 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.gui_only != 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     # 正常用时约 10 分钟
     timeout-minutes: 45
@@ -391,7 +361,7 @@ jobs:
   windows-2022-checks:
     name: windows-2022-checks
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.gui_only != 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.gui_only != 'true' && github.event_name != 'pull_request'
     runs-on: windows-2022
     # 正常用时约 35 分钟
     timeout-minutes: 90

@@ -407,7 +407,7 @@ fn log_007_filters_by_action_via_outcome_and_time() {
 }
 
 #[test]
-fn log_007_ordering_and_pagination_within_one_chain_and_across_chains() {
+fn slow_ci_log_007_ordering_and_pagination_within_one_chain_and_across_chains() {
     let env = Env::new();
     let engine = env.engine();
     let other: ProjectDetail = ok(
@@ -651,7 +651,7 @@ fn log_002_a_writable_project_session_adds_a_project_checkpoint_when_it_ends() {
 }
 
 #[test]
-fn log_002_read_only_commands_never_write_checkpoints() {
+fn slow_ci_log_002_read_only_commands_never_write_checkpoints() {
     let env = Env::new();
     let engine = env.engine();
     // 准备阶段用很大的阈值：准备用的写命令（init、随手记、示例参数的生成函数）都不顺手补检查点，于是只读命令执行之前，

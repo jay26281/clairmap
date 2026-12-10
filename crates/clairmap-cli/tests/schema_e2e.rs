@@ -107,7 +107,7 @@ fn sec_014_the_key_import_sample_never_moves_an_installed_master_key() {
 }
 
 #[test]
-fn plt_009_every_registered_command_prints_json_that_matches_its_schema() {
+fn slow_ci_plt_009_every_registered_command_prints_json_that_matches_its_schema() {
     let mut checked: Vec<&str> = Vec::new();
     // 没有示例参数又有必填参数的命令：不知道怎么运行。注册表的检查不允许这种命令存在，所以应当为空。
     let mut cannot_run: Vec<&str> = Vec::new();

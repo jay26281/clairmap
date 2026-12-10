@@ -826,7 +826,7 @@ fn log_004_audit_errors_and_progress_never_carry_names_or_content() {
 
 // REQ: NFR-001
 #[test]
-fn nfr_001_smoke_a_few_thousand_small_files_import_within_loose_bounds() {
+fn slow_ci_nfr_001_smoke_a_few_thousand_small_files_import_within_loose_bounds() {
     let project = TestProject::new();
     let tree = Tree::new();
     const FILES: usize = 2400;
