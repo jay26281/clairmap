@@ -122,6 +122,80 @@ fn ext_002_import_text_then_mentions_listed() {
 }
 
 #[test]
+fn grf_001_first_parse_generation_publishes_on_auto_and_manual_extract() {
+    let Some(worker) = std::env::var_os(PROD_WORKER_ENV)
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    else {
+        eprintln!("跳过：没有设置 {PROD_WORKER_ENV}（生产构建的 worker）");
+        return;
+    };
+    let sandbox = Sandbox::with_worker("graph-first-generation", &worker);
+    sandbox.init();
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/corpus/civil-aviation/信息技术部/机场VPN登录审计导出（2026-08）.csv");
+    let imported = sandbox.json_data(&["import", &path_arg(&sample)]);
+    assert_eq!(imported["counts"]["imported"], 1);
+    assert_eq!(imported["parse"]["done"], 1);
+    assert_eq!(imported["parse"]["extract"]["trigger"], "auto");
+    let doc = imported["items"][0]["document_id"]
+        .as_str()
+        .expect("文档 ID");
+    assert_eq!(
+        sandbox.json_data(&["doc", "show", doc])["parse"]["generation"],
+        0
+    );
+    let assert_published = |count| {
+        let list = sandbox.json_data(&["entity", "list", "--doc", doc]);
+        assert_eq!(list["projection"]["state"], "current");
+        let first = list["items"]
+            .as_array()
+            .unwrap()
+            .first()
+            .expect("发布了实体");
+        let detail = sandbox.json_data(&["entity", "show", first["id"].as_str().unwrap()]);
+        assert!(
+            detail["evidence"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["evidence_generation"] == 0 && e["retired"] == false)
+        );
+        let audit = sandbox.json_data(&["log", "query", "--action", "graph_project"]);
+        let events = audit["events"].as_array().unwrap();
+        assert_eq!(events.len(), count);
+        assert!(
+            events
+                .iter()
+                .all(|e| e["outcome"] == "success" && e["detail"]["documents"] == 1)
+        );
+    };
+    assert_published(1);
+
+    // 启用模型配置使手工装配走模型词表分支；这里只抽取，不调用模型。
+    sandbox
+        .run(&[
+            "llm",
+            "config-add",
+            "fixture",
+            "--protocol",
+            "openai",
+            "--base-url",
+            "http://127.0.0.1:9/v1",
+            "--model",
+            "fixture",
+            "--tier",
+            "1A",
+            "--json",
+        ])
+        .success();
+    let manual = sandbox.json_data(&["extract", "run", "--all"]);
+    assert_eq!(manual["trigger"], "manual");
+    assert_eq!(manual["done"], 1);
+    assert_published(2);
+}
+
+#[test]
 fn ext_001_reparse_reextracts_and_retires() {
     let Some(worker) = worker() else {
         return;

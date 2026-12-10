@@ -424,10 +424,10 @@ fn validate_envelope(e: &DecisionEnvelope) -> Result<(), DecisionError> {
 }
 
 pub(super) fn validate_evidence(e: &DecisionEvidenceRef) -> Result<(), DecisionError> {
+    // 首次导入排解析代 0；是否对应有效证据由权威定位与发布证明验证。
     require(
         full_id(&e.mention_id, "men_")
             && full_id(&e.document_id, "doc_")
-            && e.generation > 0
             && e.revision.hlc.validate().is_ok()
             && is_uuid_v7(&e.revision.client_id),
     )

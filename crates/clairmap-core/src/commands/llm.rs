@@ -35,7 +35,6 @@ use crate::modules::graph;
 use crate::modules::llm::config::{self, LlmError};
 use crate::modules::llm::run::{self, Models, Progress};
 use crate::modules::llm::{hw, probe, template_mapping};
-use crate::modules::project::ProjectSession;
 
 pub(super) const GROUPS: &[Group] = &[Group {
     name: "llm",
@@ -415,7 +414,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .examples(&[Example { note: "撤销一列已应用的表头映射", command: "clairmap llm column-revoke doc_0192f3c1 blk_0192f3c17a2e7b108c3d5e4f60718293" }])
         .effect(Effect::Write)
         .scope(Scope::Project)
-        .audit(&[AuditAction::LlmQueueChange])
+        .audit(&[AuditAction::LlmQueueChange, AuditAction::GraphProject])
         .needs_state()
         .sample(|engine, scratch| {
             let mut args = sample_candidates(engine, scratch);
@@ -668,33 +667,22 @@ fn llm_run(engine: &Engine, params: &LlmRunParams) -> Result<LlmRunReport, Comma
         AuditAction::LlmQueueChange,
     )?;
     let mut models = Models::load(&runtime.global)?;
+    let options = super::extract::model_ruleset_options(&models);
     models.on_extract_commit = Some(&graph::invalidate_document);
     let sink = progress_sink(engine);
     let report = run::run(&session, &models, params, &sink)?;
     // 消费中途暂停时，已经完成的任务仍可能提交了提及。
     if !params.enqueue_only && !report.busy && (!report.paused || !report.results.is_empty()) {
-        reconcile_model_graph(engine, &session, &report);
         super::extract::maintain_graph(
             engine,
             &session,
             &runtime,
             false,
+            options,
             engine.interrupt().as_deref(),
         );
     }
     Ok(report)
-}
-
-fn reconcile_model_graph(engine: &Engine, session: &ProjectSession, report: &LlmRunReport) {
-    let mut docs: Vec<_> = report
-        .results
-        .iter()
-        .filter(|item| item.job.state == "done")
-        .map(|item| item.job.document_id.clone())
-        .collect();
-    docs.sort_unstable();
-    docs.dedup();
-    super::extract::reconcile_graph_documents(engine, session, &docs);
 }
 
 fn llm_queue(engine: &Engine, params: &LlmQueueParams) -> Result<LlmQueueReport, CommandError> {
@@ -732,6 +720,7 @@ fn queue_resume(
         AuditAction::LlmQueueChange,
     )?;
     let mut models = Models::load(&runtime.global)?;
+    let options = super::extract::model_ruleset_options(&models);
     models.on_extract_commit = Some(&graph::invalidate_document);
     let sink = progress_sink(engine);
     let report = run::resume(&session, &models, &sink)?;
@@ -740,6 +729,7 @@ fn queue_resume(
         &session,
         &runtime,
         false,
+        options,
         engine.interrupt().as_deref(),
     );
     Ok(report)
@@ -836,7 +826,7 @@ fn column_revoke(
     {
         return Err(CommandError::new(ErrorCode::Usage, "需要完整的表头块 ID"));
     }
-    let (_, session) = write_session(
+    let (runtime, session) = write_session(
         engine,
         params.project.as_deref(),
         AuditAction::LlmQueueChange,
@@ -858,11 +848,26 @@ fn column_revoke(
     op.finish_by_ref_with(
         AuditDetail::new().label("op", "column_revoke"),
         |tx| -> Result<(), LlmError> {
-            retired = extract::revoke_model_column(tx, &document, &params.header, None)?;
+            retired = extract::revoke_model_column(
+                tx,
+                &document,
+                &params.header,
+                Some(&graph::invalidate_document),
+            )?;
             Ok(())
         },
     )
     .map_err(LlmError::from)?;
+    if let Ok(options) = super::extract::ruleset_options(&runtime) {
+        super::extract::maintain_graph(
+            engine,
+            &session,
+            &runtime,
+            false,
+            options,
+            engine.interrupt().as_deref(),
+        );
+    }
     Ok(LlmColumnRevokeResult { retired })
 }
 

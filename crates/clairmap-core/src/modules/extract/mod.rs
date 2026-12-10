@@ -47,6 +47,7 @@ mod arbitration;
 mod backend;
 mod classify;
 mod column;
+mod commit;
 mod dict;
 mod graph_read;
 mod hit;
@@ -67,6 +68,9 @@ pub(crate) use self::admin::{
     prepare_document_trial, show as rule_show, test_document as rule_test_document,
     test_samples as rule_test_samples, test_text as rule_test_text, toggle as rule_toggle,
 };
+pub(crate) use self::commit::{
+    ExtractCommit, FactCommit, FactCoverage, FactProducer, ProducerRevision,
+};
 #[cfg(test)]
 pub(crate) use self::dict::set_dict_source_for_test;
 pub(crate) use self::dict::{
@@ -75,7 +79,7 @@ pub(crate) use self::dict::{
 };
 pub(crate) use self::graph_read::{
     EvidenceLocation, GraphMention, complete_graph_input, evidence_location, graph_input,
-    graph_mention, graph_mentions, graph_rule_inputs, graph_truncated_documents, has_mentions,
+    graph_mention, graph_mention_budget_exceeded, graph_mentions, graph_rule_inputs, has_mentions,
 };
 
 #[allow(unused_imports, reason = "9b 消费派生结果；不提前注册图谱命令")]
@@ -87,10 +91,11 @@ pub(crate) use self::projection::document_spans;
 #[allow(unused_imports, reason = "切片 8：命令层接入入口")]
 pub(crate) use self::ruleset::{
     ActiveRuleset, OFFICIAL_RULE_KEYS, RulesetOptions, SignatureState, active_ruleset,
+    active_ruleset_with_options,
 };
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::run::{
-    ExtractCommit, ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, run_extract,
+    ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, run_extract,
     run_extract_committing, run_extract_configured, run_extract_with,
 };
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]

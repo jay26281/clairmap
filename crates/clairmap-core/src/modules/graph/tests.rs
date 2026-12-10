@@ -45,11 +45,17 @@ pub(super) fn stage(p: &TestProject, doc: &str, generation: u32, truncated: bool
 }
 
 fn stage_body(p: &TestProject, doc: &str, generation: u32, truncated: bool, body: &str) {
-    let locator = Locator {
-        line_start: Some(1),
-        line_end: Some(1),
-        ..Locator::default()
-    };
+    stage_paragraphs(&p.session, doc, generation, truncated, &[body]);
+}
+
+pub(crate) fn stage_paragraphs(
+    session: &crate::modules::project::ProjectSession,
+    doc: &str,
+    generation: u32,
+    truncated: bool,
+    paragraphs: &[&str],
+) {
+    let body = paragraphs.join("\n");
     let sha = hex_lower(&<sha2::Sha256 as sha2::Digest>::digest(body.as_bytes()));
     let mut ir = StagedIr {
         head: AcceptedHead {
@@ -70,24 +76,37 @@ fn stage_body(p: &TestProject, doc: &str, generation: u32, truncated: bool, body
             Vec::new()
         },
         stats: DoneStats {
-            blocks: 1,
+            blocks: paragraphs.len() as u32,
             ..Default::default()
         },
-        blocks: StagedBlocks::Memory(vec![AcceptedBlock {
-            index: 0,
-            id: block_id(&sha, "clairmap.text@1", &locator_jcs(&locator), 0),
-            parent: None,
-            kind: BlockKind::Paragraph,
-            text: body.into(),
-            locator,
-            hidden: None,
-            origin: TextOrigin::Native,
-            confidence: None,
-        }]),
+        blocks: StagedBlocks::Memory(
+            paragraphs
+                .iter()
+                .enumerate()
+                .map(|(index, text)| {
+                    let locator = Locator {
+                        line_start: Some(index as u32 + 1),
+                        line_end: Some(index as u32 + 1),
+                        ..Locator::default()
+                    };
+                    AcceptedBlock {
+                        index: index as u32,
+                        id: block_id(&sha, "clairmap.text@1", &locator_jcs(&locator), 0),
+                        parent: None,
+                        kind: BlockKind::Paragraph,
+                        text: (*text).into(),
+                        locator,
+                        hidden: None,
+                        origin: TextOrigin::Native,
+                        confidence: None,
+                    }
+                })
+                .collect(),
+        ),
         children: Vec::new(),
         external_refs: Vec::new(),
     };
-    write_tx(&p.session, |tx| {
+    write_tx(session, |tx| {
         jobs::enqueue_once(tx, JobKind::Parse, doc, generation)?;
         let task = jobs::latest_task_of(&tx.query_view(), JobKind::Parse, doc)?.unwrap();
         assert_eq!(task.generation, generation);
@@ -160,9 +179,9 @@ fn fixture() -> Fixture {
         .runtime
         .global
         .read(|g| {
-            Ok(p.session
-                .db
-                .read(|v| super::rule_version::RuleProof::certify(g, v, fp.clone())))
+            Ok(p.session.db.read(|v| {
+                super::rule_version::RuleProof::certify(g, v, fp.clone(), Default::default())
+            }))
         })
         .unwrap()
         .unwrap();
@@ -518,7 +537,8 @@ fn grf_001_high_fanout_publication_and_evidence_timing() {
     }
     extract_without_graph(&p, DOCUMENTS as u64);
     let start = Instant::now();
-    let first = super::maintain_session(&p.session, &p.runtime, true, None).unwrap();
+    let first =
+        super::maintain_session(&p.session, &p.runtime, true, Default::default(), None).unwrap();
     let publication_ms = start.elapsed().as_millis();
     assert_eq!(first.published, DOCUMENTS as u64);
     assert_eq!(first.failed, 0);
@@ -652,6 +672,224 @@ fn grf_001_d116_source_publication_and_withdrawal_use_same_transaction() {
     assert_eq!(retired["projection"]["state"], "current");
     assert_eq!(retired["entity"]["retired"], true);
     assert_eq!(retired["evidence"][0]["retired"], true);
+}
+
+#[test]
+fn grf_001_truncated_rule_commit_hides_previously_published_evidence() {
+    use clairmap_contracts::extract_cmd::ExtractTrigger;
+    use std::time::Duration;
+
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    let body = "节点 198.51.100.42:8443 与 192.0.2.6:8080";
+    let doc = document(&p, &engine, body);
+    ok(&engine, "extract.run", json!({}));
+    let list = ok(&engine, "entity.list", json!({"doc":doc}));
+    assert!(!list["items"].as_array().unwrap().is_empty());
+    let entity = list["items"][0]["id"].clone();
+    let audits = projection_audits(&p).len();
+    let result = extract::run_extract_committing(
+        &p.session,
+        &p.runtime.global,
+        &extract::ExtractRequest {
+            trigger: ExtractTrigger::Manual,
+            scope: extract::ExtractScope::Document(doc.clone()),
+            threads: 1,
+            doc_timeout: Duration::from_secs(60),
+            max_mentions: 1,
+            interrupt: None,
+            yara_max_mb: 1,
+            sandbox: None,
+        },
+        None,
+        Some(&super::invalidate_document),
+    )
+    .unwrap();
+    assert_eq!(result.truncated, 1);
+    let pending = ok(&engine, "entity.list", json!({"doc":doc}));
+    assert_eq!(pending["projection"]["reason"], "truncated_extraction");
+    assert_eq!(pending["items"], json!([]));
+    let detail = ok(&engine, "entity.show", json!({"id":entity}));
+    assert!(!detail["evidence"].as_array().unwrap().is_empty());
+    assert!(
+        detail["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["retired"] == true)
+    );
+    ok(&engine, "extract.run", json!({}));
+    assert_eq!(projection_audits(&p).len(), audits);
+}
+
+#[test]
+fn grf_001_model_without_rule_baseline_rolls_back_with_dirty_registration() {
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    let doc = document(&p, &engine, "星原测试系统");
+    let source = model_source(&p, &doc, 1);
+    let spec = || OpSpec::new(AuditAction::LlmQueueChange, Via::Cli);
+    let reject = |tx: &mut crate::infra::db::Tx<'_>, event: extract::FactCommit<'_>| {
+        assert_eq!(event.coverage, extract::FactCoverage::MissingRuleInput);
+        assert_eq!(event.rule_task, None);
+        super::invalidate_document(tx, event)?;
+        assert_eq!(
+            super::projection_status(&tx.query_view())?.state,
+            ProjectionState::Pending
+        );
+        Err(SqlError::invalid_input("注入登记失败"))
+    };
+    let input = || extract::SourceReplacement {
+        document_id: &doc,
+        parse_generation: 1,
+        partition: extract::ModelPartition::Note,
+        mentions: std::slice::from_ref(&source),
+        collect_terms: false,
+        column_hints: &[],
+    };
+    let db = &p.session.db;
+    assert!(
+        db.write(spec(), |tx| extract::replace_source_mentions(
+            tx,
+            input(),
+            Some(&reject)
+        ))
+        .is_err()
+    );
+    db.read(|v| {
+        assert!(extract::graph_mentions(v, &doc, 10)?.is_empty());
+        assert!(extract::graph_input(v, &doc, 1)?.producers.is_empty());
+        assert_eq!(super::projection_status(v)?.state, ProjectionState::Current);
+        Ok(())
+    })
+    .unwrap();
+    assert!(projection_audits(&p).is_empty());
+    assert!(
+        db.write(spec(), |tx| extract::replace_source_mentions(
+            tx,
+            input(),
+            Some(&super::invalidate_document)
+        ))
+        .unwrap()
+    );
+    assert_eq!(
+        ok(&engine, "entity.list", json!({}))["projection"]["state"],
+        "pending"
+    );
+    ok(&engine, "extract.run", json!({}));
+    assert_eq!(
+        ok(&engine, "entity.list", json!({}))["projection"]["state"],
+        "current"
+    );
+    assert_eq!(projection_audits(&p).len(), 1);
+}
+
+fn model_source(p: &TestProject, doc: &str, generation: u32) -> extract::SourceMention {
+    let block = p
+        .session
+        .db
+        .read(|v| Ok(parse::ir_blocks_after(v, doc, generation, None, 1)?.remove(0)))
+        .unwrap();
+    extract::SourceMention {
+        block_seq: 0,
+        block_id: block.block_id,
+        span: clairmap_contracts::common::Span {
+            start: 0,
+            end: block.text.len() as u32,
+        },
+        kind: EntityType::BusinessSystem,
+        column: None,
+        template: "note_extract.entities".into(),
+        template_version: 1,
+        model: "fixture".into(),
+        tier: "1A".into(),
+    }
+}
+
+#[test]
+fn grf_001_same_content_new_lifecycle_requires_new_model_facts() {
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    let label = "星原测试系统";
+    let doc = document(&p, &engine, label);
+    let source = model_source(&p, &doc, 1);
+    let replace = |generation, mentions: &[extract::SourceMention]| {
+        write_tx(&p.session, |tx| {
+            extract::replace_source_mentions(
+                tx,
+                extract::SourceReplacement {
+                    document_id: &doc,
+                    parse_generation: generation,
+                    partition: extract::ModelPartition::Note,
+                    mentions,
+                    collect_terms: false,
+                    column_hints: &[],
+                },
+                Some(&super::invalidate_document),
+            )
+        })
+    };
+    assert!(replace(1, std::slice::from_ref(&source)));
+    ok(&engine, "extract.run", json!({}));
+    let doc_filter = json!({"doc":doc});
+    let model = p
+        .session
+        .db
+        .read(|v| Ok(extract::graph_mentions(v, &doc, 10)?.remove(0)))
+        .unwrap();
+    let created = ok(&engine, "entity.create", json!({"mention":model.id}));
+    let id = created["basis_entity_ids"][0].clone();
+    assert_eq!(
+        ok(&engine, "entity.show", json!({"id":id}))["evidence"][0]["retired"],
+        false
+    );
+
+    let db = &p.session.db;
+    ingest::search_tombstone_fixture(db, OpSpec::new(AuditAction::Import, Via::Cli), &doc).unwrap();
+    write_tx(&p.session, |tx| {
+        super::invalidate_removed_document(tx, &doc)
+    });
+    assert!(!replace(1, &[]), "墓碑后的模型结果不得再发布");
+    assert_eq!(ok(&engine, "entity.list", json!({}))["items"], json!([]));
+    // 复活前先推进解析代；不能在旧代仍可写回时恢复资料可见性。
+    stage_body(&p, &doc, 2, false, label);
+    write_tx(&p.session, |tx| {
+        tx.execute(
+            // xtask-allow(R1): 仅此测试模拟 10b 所属的复活事实；生产代码只走事务接口。
+            "UPDATE ing_document SET deleted=0 WHERE document_id=?1",
+            &[(&doc).into()],
+        )
+    });
+    assert_eq!(model_source(&p, &doc, 2).block_id, source.block_id);
+    assert!(
+        !replace(1, std::slice::from_ref(&source)),
+        "相同块 ID 不证明同一代"
+    );
+    ok(&engine, "extract.run", json!({}));
+    assert_eq!(
+        ok(&engine, "entity.list", doc_filter.clone())["items"],
+        json!([])
+    );
+    assert!(
+        db.read(|v| extract::graph_mentions(v, &doc, 10))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(replace(2, std::slice::from_ref(&source)));
+    let new = db
+        .read(|v| Ok(extract::graph_mentions(v, &doc, 10)?.remove(0)))
+        .unwrap();
+    assert_eq!(new.id, model.id);
+    let proof = db.read(|v| extract::graph_input(v, &doc, 2)).unwrap();
+    assert_eq!(
+        proof.producers[&extract::FactProducer::ModelNote].generation,
+        2
+    );
+    ok(&engine, "extract.run", json!({}));
+    assert_eq!(
+        ok(&engine, "entity.list", doc_filter)["projection"]["state"],
+        "current"
+    );
 }
 
 #[test]
