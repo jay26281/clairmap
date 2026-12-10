@@ -145,6 +145,9 @@
   const HL_ALL = "cm-mention";
   const HL_FOCUS = "cm-mention-focus";
   const HL_CURRENT = "cm-mention-current";
+  /** 从实体、关系的证据打开时钉住的区间（G4），与提及叠加层的“当前一处”同样上色。 */
+  let pinned = $state.raw<{ block_id: string; span: { start: number; end: number } }[]>([]);
+  let pinnedRanges: Range[] = [];
   let painted: { id: string; range: Range }[] = [];
   const blockById = $derived(new Map(blocks.map((block, index) => [block.id, { block, index }])));
   const overlayOn = $derived(mentions.overlay && mentions.doc === id && mentions.rows.length > 0);
@@ -239,6 +242,24 @@
         }
       }
     }
+    const pins: Range[] = [];
+    if (root) {
+      for (const piece of pinned) {
+        const block = blockById.get(piece.block_id)?.block;
+        const host = root.querySelector(`[data-block="${CSS.escape(piece.block_id)}"]`);
+        const indices = block ? spanIndices(block.text, piece.span) : null;
+        if (!block || !host || !indices) {
+          continue;
+        }
+        const needle = block.text.slice(indices[0], indices[1]);
+        const range = rangeIn(host, needle, occurrencesBefore(block.text, needle, indices[0]));
+        if (range) {
+          pins.push(range);
+        }
+      }
+    }
+    pinnedRanges = pins;
+    currentRanges.push(...pins);
     CSS.highlights.set(HL_ALL, new Highlight(...all));
     CSS.highlights.set(HL_FOCUS, new Highlight(...inFocusRanges));
     CSS.highlights.set(HL_CURRENT, new Highlight(...currentRanges));
@@ -247,7 +268,7 @@
 
   // 内容、视图、工作表、查找与提及任何一样变了都重画（等页面更新完再画）。
   $effect(() => {
-    void [shown, view, sheet, find, blocks, mentions.located, mentions.rows, mentions.focus, mentions.step, overlayOn, focusTarget];
+    void [shown, view, sheet, find, blocks, pinned, mentions.located, mentions.rows, mentions.focus, mentions.step, overlayOn, focusTarget];
     void tick().then(paint);
   });
 
@@ -545,6 +566,17 @@
     if (key === landed) {
       return;
     }
+    const wantedBlock = target.evidence?.pieces[0]?.block_id;
+    if (wantedBlock !== undefined && !blockById.has(wantedBlock) && count < total) {
+      // 证据只给块 ID：读到它为止（超过一次读取的上限也读下去）。
+      if (!busy) {
+        untrack(() => {
+          cap = Math.max(cap, total);
+          void loadRest();
+        });
+      }
+      return;
+    }
     const seq = target.seq;
     if (seq !== undefined && count <= seq && count < total) {
       // 目标在后面：等后台读到它；超过一次读取的上限就把上限挪过去。
@@ -564,6 +596,10 @@
   });
 
   async function land(target: DocTarget): Promise<void> {
+    if (target.evidence) {
+      await landEvidence(target.evidence);
+      return;
+    }
     const block = target.seq !== undefined && target.generation === generation ? blocks[target.seq] : undefined;
     if (target.query !== "") {
       findOpen = true;
@@ -582,6 +618,34 @@
       root?.querySelector(`[data-block="${CSS.escape(block.id)}"]`)?.scrollIntoView({ block: "center" });
     }
   }
+
+  async function landEvidence(evidence: NonNullable<DocTarget["evidence"]>): Promise<void> {
+    const first = evidence.pieces[0];
+    const entry = first ? blockById.get(first.block_id) : undefined;
+    // 换了解析代或块不在了：不拿当前块冒充旧证据（ontology.md 第 5 节）。
+    if (evidence.generation !== generation || !entry) {
+      pinned = [];
+      evidenceGone = true;
+      return;
+    }
+    evidenceGone = false;
+    const sheetOf = entry.block.locator.sheet ?? null;
+    if (view === "reading" && sheetOf !== null && sheetOf !== sheet) {
+      activeSheet = sheetOf;
+    }
+    pinned = evidence.pieces.filter((piece) => blockById.has(piece.block_id));
+    await tick();
+    paint();
+    const element = pinnedRanges[0]?.startContainer.parentElement;
+    element?.closest("td, th")?.classList.add("expanded");
+    const folded = element?.closest("details");
+    if (folded instanceof HTMLDetailsElement) {
+      folded.open = true;
+    }
+    (element ?? root?.querySelector(`[data-block="${CSS.escape(entry.block.id)}"]`))?.scrollIntoView({ block: "center" });
+  }
+
+  let evidenceGone = $state(false);
 
   void loadFirst();
 </script>
@@ -628,6 +692,9 @@
   {/if}
 </div>
 <ErrorBox {error} />
+{#if evidenceGone}
+  <div class="box warn">{t("doc.evidence.gone")}</div>
+{/if}
 
 {#if detail}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
