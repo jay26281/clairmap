@@ -87,6 +87,17 @@ export const PAGES: readonly PageDef[] = [
     digit: 4,
   },
   {
+    id: "graph",
+    layer: "project",
+    group: "analysis",
+    order: 20,
+    icon: "graph",
+    title: "nav.graph",
+    requires: ["entity.show", "relation.list"],
+    route: () => ({ page: "graph" }),
+    digit: 5,
+  },
+  {
     id: "pending",
     layer: "project",
     group: "todo",

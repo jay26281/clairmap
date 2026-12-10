@@ -3724,3 +3724,89 @@ input.invalid {
 .evid-excerpt.muted {
   font-size: 12px;
 }
+
+/* 图谱（G5，gui.md 6.8）：画布占满主区，右侧是选中项的检视器 */
+.graph-page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.graph-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line-1);
+  background: var(--bg-1);
+}
+
+.graph-toolbar h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.graph-banner {
+  margin: 8px 16px 0;
+}
+
+.graph-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.graph-page.with-inspector .graph-body {
+  grid-template-columns: minmax(0, 1fr) 300px;
+}
+
+.graph-canvas {
+  position: relative;
+  min-height: 0;
+  background: var(--bg-0);
+}
+
+.graph-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  max-width: 420px;
+  margin: auto;
+  text-align: center;
+  color: var(--text-2);
+  pointer-events: none;
+}
+
+.graph-empty button {
+  pointer-events: auto;
+}
+
+.graph-busy {
+  position: absolute;
+  top: 10px;
+  left: 16px;
+}
+
+.graph-inspector {
+  border-left: 1px solid var(--line-1);
+  overflow: auto;
+  padding: 12px;
+}
+
+.graph-insp-title {
+  font-weight: 600;
+  margin: 6px 0 2px;
+  overflow-wrap: anywhere;
+}
+
+.graph-actions {
+  margin: 12px 0;
+  align-items: flex-start;
+}

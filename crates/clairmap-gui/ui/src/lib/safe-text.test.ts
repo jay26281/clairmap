@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { escapeOf, inRanges, segments, type Range } from "./safe-text";
+import { escapeOf, inRanges, plainText, segments, type Range } from "./safe-text";
 
 // 测试用的区间表：真实的表由 Rust 一侧给出（crates/clairmap-gui/src/display.rs 有它自己的测试）。
 const NAMES: Range[] = [
@@ -80,5 +80,13 @@ describe("显示安全的文本切分", () => {
     expect(escapeOf(0x1b)).toBe("\\x1B");
     expect(escapeOf(0x00)).toBe("\\x00");
     expect(escapeOf(0x202e)).toBe("\\u{202E}");
+  });
+});
+
+describe("画布上的纯文本标签", () => {
+  it("keeps markup literal and turns bidi and zero-width characters into visible escapes", () => {
+    expect(plainText("<b>粗体</b>", NAMES)).toBe("<b>粗体</b>");
+    expect(plainText("invoice\u202Etxt.exe", NAMES)).toBe("invoice\\u{202E}txt.exe");
+    expect(plainText("a\u200Bb", NAMES)).toBe("a\\u{200B}b");
   });
 });
