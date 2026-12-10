@@ -490,6 +490,7 @@ fn rule_check(
     Ok(Reply::failed(
         report,
         ErrorInfo {
+            advice: None,
             code: ErrorCode::CheckFailed,
             message: format!("规则包检查发现 {errors} 个错误"),
             hint: Some(

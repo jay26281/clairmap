@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::{AuditAction, Via};
+use clairmap_contracts::cli::CommandAdvice;
 use clairmap_contracts::llm_cmd::{
     AddressClass, LlmKind, LlmProbe, LlmTask, LlmTestParams, LlmTestReport, LlmWarning,
     StructuredMode, TIER_MAX, TierSource,
@@ -901,19 +902,27 @@ fn test_probes(
     let mut warnings = gate::warnings(row.kind, Some(address), endpoint.secure);
     if thinking_unavailable {
         warnings.push(LlmWarning {
+            advice: None,
             code: "thinking_not_disabled".into(),
             message: "思考段关不掉，输出可能增加两三倍".into(),
         });
     }
     if !structured {
         warnings.push(LlmWarning {
+            advice: None,
             code: "no_structured_output".into(),
             message: "模型没有给出合 Schema 的 JSON：不会被自动选用".into(),
         });
     } else if !params.quick && suggested.is_none() && row.kind != LlmKind::Online {
+        let advice = CommandAdvice::new(
+            "llm.set_tier",
+            "探针结果达不到 1 档，档位未更新。确需使用时可手动指定档位。",
+        )
+        .with_param("config", row.name.as_str());
         warnings.push(LlmWarning {
             code: "below_tier_one".into(),
-            message: "探针结果达不到 1 档：档位没有改；确实要用请加 --tier 指定".into(),
+            message: advice.message.clone(),
+            advice: Some(Box::new(advice)),
         });
     }
     let row = config::find(prober.global, Some(&row.name))?;

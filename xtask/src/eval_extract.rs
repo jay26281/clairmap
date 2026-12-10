@@ -4251,6 +4251,7 @@ mod tests {
     fn llm_006_extract_job_failure_is_distinct_from_success_with_no_mentions() {
         use clairmap_contracts::llm_cmd::{LlmJobResult, LlmJobView, LlmPriority, LlmSkip};
         let skipped = |task| LlmSkip {
+            advice: None,
             task,
             document_id: Some("doc".into()),
             code: "not_applicable".into(),
@@ -4274,6 +4275,7 @@ mod tests {
         report.skipped.remove(0);
         report.enqueued = 1;
         report.results.push(LlmJobResult {
+            advice: None,
             job: LlmJobView {
                 job_id: "job".into(),
                 document_id: "doc".into(),

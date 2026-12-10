@@ -1,5 +1,7 @@
 //! CLI `--json` 输出（PLT-009，见 docs/specs/command-api.md 第 2、3 节）。
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,6 +23,9 @@ pub struct Envelope {
     /// 警告。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// 命令的结构化提示与下一步建议。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub advice: Vec<CommandAdvice>,
 }
 
 impl Envelope {
@@ -31,6 +36,7 @@ impl Envelope {
             data: Some(data),
             error: None,
             warnings: Vec::new(),
+            advice: Vec::new(),
         }
     }
 
@@ -41,6 +47,7 @@ impl Envelope {
             data: None,
             error: Some(error),
             warnings: Vec::new(),
+            advice: Vec::new(),
         }
     }
 
@@ -52,7 +59,37 @@ impl Envelope {
             data: Some(data),
             error: Some(error),
             warnings: Vec::new(),
+            advice: Vec::new(),
         }
+    }
+}
+
+/// 适配层可按代码呈现的提示。文本可直接显示，参数只放动作所需的标识、枚举与计数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CommandAdvice {
+    /// 稳定的提示代码，如 `llm.test_needed`。
+    pub code: String,
+    /// 与入口无关的中文说明。
+    pub message: String,
+    /// 适配层解释该代码时需要的参数。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, Value>,
+}
+
+impl CommandAdvice {
+    /// 一条不带参数的提示。
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            params: BTreeMap::new(),
+        }
+    }
+
+    /// 附动作所需的参数。调用方只给经过校验的标识、枚举与计数。
+    pub fn with_param(mut self, key: &str, value: impl Into<Value>) -> Self {
+        self.params.insert(key.into(), value.into());
+        self
     }
 }
 
@@ -66,6 +103,9 @@ pub struct ErrorInfo {
     /// 修复建议。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// 结构化的修复建议。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice: Option<Box<CommandAdvice>>,
 }
 
 /// 错误码。与退出码一一对应，一经发布不再改变含义。
@@ -143,6 +183,7 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
     use crate::contract;
     vec![
         contract::<Envelope>("cli.envelope", ENVELOPE_VERSION),
+        contract::<CommandAdvice>("cli.command-advice", ENVELOPE_VERSION),
         contract::<VersionInfo>("cli.version-info", ENVELOPE_VERSION),
     ]
 }
@@ -158,6 +199,7 @@ mod tests {
         assert_eq!(ok, serde_json::json!({ "ok": true, "data": { "n": 1 } }));
 
         let failure = Envelope::failure(ErrorInfo {
+            advice: None,
             code: ErrorCode::NotFound,
             message: "项目不存在".into(),
             hint: None,
@@ -197,6 +239,7 @@ mod tests {
     fn plt_009_failure_with_data_keeps_both() {
         let envelope = Envelope::failure_with_data(
             ErrorInfo {
+                advice: None,
                 code: ErrorCode::CheckFailed,
                 message: "自检发现 1 个错误".into(),
                 hint: None,

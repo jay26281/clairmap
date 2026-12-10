@@ -1,5 +1,28 @@
 {
   "$defs": {
+    "CommandAdvice": {
+      "description": "适配层可按代码呈现的提示。文本可直接显示，参数只放动作所需的标识、枚举与计数。",
+      "properties": {
+        "code": {
+          "description": "稳定的提示代码，如 `llm.test_needed`。",
+          "type": "string"
+        },
+        "message": {
+          "description": "与入口无关的中文说明。",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "description": "适配层解释该代码时需要的参数。",
+          "type": "object"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
     "LlmCandidate": {
       "description": "一个候选（LLM-004 落地校验之后；被拒绝的也记录，带原因）。不实现 `Debug`：值与依据句是资料内容。",
       "properties": {
@@ -130,6 +153,17 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "advice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandAdvice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "已入队的任务重新选块后没有适用内容时的说明。"
         },
         "calls": {
           "description": "模型调用次数（含重试）。",
@@ -319,6 +353,17 @@
     "LlmSkip": {
       "description": "没有入队的任务及原因（0 档行为：退回或跳过，不报错）。",
       "properties": {
+        "advice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandAdvice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "与入口无关的跳过说明或处理建议。"
+        },
         "code": {
           "description": "机读代码：`no_config`（没有模型配置）、`needs_tier`（需要更高档位的模型）、`not_applicable`（文档没有表格等）、\n`already_done`（同一模板版本已处理过）、`gate`（出机闸门拒绝，如在线服务）、`not_parsed`（文档还没有解析结果）。",
           "type": "string"

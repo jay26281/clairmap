@@ -1,5 +1,28 @@
 {
   "$defs": {
+    "CommandAdvice": {
+      "description": "适配层可按代码呈现的提示。文本可直接显示，参数只放动作所需的标识、枚举与计数。",
+      "properties": {
+        "code": {
+          "description": "稳定的提示代码，如 `llm.test_needed`。",
+          "type": "string"
+        },
+        "message": {
+          "description": "与入口无关的中文说明。",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "description": "适配层解释该代码时需要的参数。",
+          "type": "object"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
     "ErrorCode": {
       "description": "错误码。与退出码一一对应，一经发布不再改变含义。",
       "oneOf": [
@@ -68,6 +91,17 @@
     "ErrorInfo": {
       "description": "错误信息。`message` 与 `hint` 不得包含明文内容或凭据。",
       "properties": {
+        "advice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandAdvice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "结构化的修复建议。"
+        },
         "code": {
           "$ref": "#/$defs/ErrorCode",
           "description": "错误码。"
@@ -95,6 +129,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "`--json` 时 stdout 输出的信封。",
   "properties": {
+    "advice": {
+      "description": "命令的结构化提示与下一步建议。",
+      "items": {
+        "$ref": "#/$defs/CommandAdvice"
+      },
+      "type": "array"
+    },
     "data": {
       "description": "结果数据，结构由各命令的输出类型决定。"
     },

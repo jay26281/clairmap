@@ -20,6 +20,29 @@
         }
       ]
     },
+    "CommandAdvice": {
+      "description": "适配层可按代码呈现的提示。文本可直接显示，参数只放动作所需的标识、枚举与计数。",
+      "properties": {
+        "code": {
+          "description": "稳定的提示代码，如 `llm.test_needed`。",
+          "type": "string"
+        },
+        "message": {
+          "description": "与入口无关的中文说明。",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "description": "适配层解释该代码时需要的参数。",
+          "type": "object"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
     "LlmConfigView": {
       "description": "一套模型配置（不含 API Key）。",
       "properties": {
@@ -272,6 +295,17 @@
     "LlmWarning": {
       "description": "配置相关的提醒（不是错误：命令照常完成）。",
       "properties": {
+        "advice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandAdvice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "与入口无关的处理建议。"
+        },
         "code": {
           "description": "机读代码：`public_address`（自托管配置解析到公网地址）、`plain_http_public`（公网地址上用了 http）、\n`online_gated`（在线服务在假名化可用前不能处理项目数据）、`no_tier`（还没有档位，路由不会自动选它）。",
           "type": "string"

@@ -191,6 +191,7 @@ mod tests {
             human_confirm: None,
             examples: &[],
             next_steps: None,
+            advice: None,
             overview: None,
             mcp_name: None,
             handler: Handler::Adapter,
