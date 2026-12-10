@@ -31,7 +31,7 @@ pub(super) const GROUPS: &[Group] = &[Group {
 }];
 
 /// 实体类型的序列化名称（契约 `EntityType` 的枚举，顺序同 `EntityType::ALL` 的 2.2 行序）。
-const ENTITY_TYPES: &[&str] = &[
+pub(super) const ENTITY_TYPES: &[&str] = &[
     "ip",
     "cidr",
     "domain",

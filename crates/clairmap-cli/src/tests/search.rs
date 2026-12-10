@@ -119,3 +119,94 @@ fn prj_010_sch_001_search_cli_all_projects_excludes_project_and_doc() {
     assert_eq!(output.code, 0, "{}", output.stderr);
     assert!(output.stdout.contains("项目 "));
 }
+
+#[test]
+fn sch_002_prv_003_filter_stdin_shares_contract_and_formats_exact_utf8() {
+    let temp = TempDir::new("search-filter-cli");
+    let added = plain(
+        &temp,
+        &[
+            "clairmap",
+            "note",
+            "add",
+            "--text",
+            "甲🔎虚构\u{202e}正文",
+            "--no-parse",
+        ],
+    );
+    assert_eq!(added.code, 0);
+    assert_eq!(plain(&temp, &["clairmap", "search", "index-run"]).code, 0);
+    let args = ["clairmap", "search", "filter", "虚构", "--kind", "note"];
+    let shown = plain(&temp, &args);
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    assert!(shown.stdout.contains("字节 7..13"));
+    assert!(shown.stdout.contains("⟦虚构⟧"));
+    assert!(!shown.stdout.contains('\u{202e}'));
+    let stdin = ScriptedIo::with_stdin("虚构\r\n第二行".as_bytes());
+    let via_stdin = clairmap_io(
+        &temp,
+        &ScriptedConsole::non_interactive(),
+        &stdin,
+        &[
+            "clairmap", "search", "filter", "--stdin", "--kind", "note", "--json",
+        ],
+    );
+    assert_eq!(via_stdin.code, 0, "{}", via_stdin.stderr);
+    let mut argv = args.to_vec();
+    argv.push("--json");
+    assert_eq!(data_of(&via_stdin), data_of(&plain(&temp, &argv)));
+}
+
+#[test]
+fn sch_002_missing_category_and_observation_providers_are_visible() {
+    let temp = TempDir::new("search-provider-gaps");
+    let missing = plain(
+        &temp,
+        &[
+            "clairmap",
+            "search",
+            "filter",
+            "--category",
+            "fixture-private-category",
+            "--json",
+        ],
+    );
+    assert_eq!(missing.code, 4);
+    assert!(missing.stdout.contains("ING-017"));
+    assert!(!missing.stdout.contains("fixture-private-category"));
+    let missing = plain(
+        &temp,
+        &[
+            "clairmap",
+            "search",
+            "query",
+            "--observed-from",
+            "2026-01-01T00:00:00Z",
+            "--observed-until",
+            "2027-01-01T00:00:00Z",
+            "--json",
+        ],
+    );
+    assert_eq!(missing.code, 0, "{}", missing.stderr);
+    assert!(
+        data_of(&missing)["gaps"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(
+                "trusted_observation_provider_unavailable"
+            ))
+    );
+    let no_word = plain(
+        &temp,
+        &[
+            "clairmap",
+            "search",
+            "filter",
+            "--all-projects",
+            "--kind",
+            "file",
+        ],
+    );
+    assert_eq!(no_word.code, 2);
+    assert!(no_word.stderr.contains("跨项目需要关键词"));
+}

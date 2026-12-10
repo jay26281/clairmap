@@ -20,9 +20,11 @@ pub(super) use publish::{
     Assignment, DocProjectionInput, current_identities, project_document,
     projection_budget_exceeded, refresh_replay,
 };
+pub(crate) use read::entities_at_mention;
 pub(crate) use read::{
-    EntityFilter, EvidenceFilter, Page, PageBudget, Position, ReadError, ReadResult, Snapshot,
-    canonical_id, entities_for_documents, entity_detail, entity_page,
+    EntityFilter, EntityPredicate, EvidenceFilter, LiveEntityFilter, Page, PageBudget, Position,
+    ReadError, ReadResult, Snapshot, canonical_id, entities_for_documents, entity_detail,
+    entity_page, live_entity_page,
 };
 pub(super) use read::{
     MAX_SCAN, MAX_SUPPORTS, Support, collect_page, endpoint, full_id, inspect_supports, sources,

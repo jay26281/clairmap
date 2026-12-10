@@ -962,3 +962,19 @@ pub(crate) fn seed_current_text(
     }
     Ok(())
 }
+
+pub(super) fn block_by_id(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    block_id: &str,
+) -> Result<Option<BlockRow>, SqlError> {
+    view.query_opt(
+        &format!(
+            "SELECT {BLOCK_COLUMNS} FROM prs_block \
+                 WHERE document_id = ?1 AND generation = ?2 AND block_id = ?3"
+        ),
+        &[document.into(), generation.into(), block_id.into()],
+        block_row,
+    )
+}

@@ -132,3 +132,22 @@ pub(crate) fn search_size(
 ) -> Result<Option<u64>, crate::infra::db::SqlError> {
     Ok(crate::modules::ingest::parse_input(view, document)?.map(|input| input.plain_len))
 }
+
+/// 精确核对指定版本、文档及活笔记出处，不用同文档上的另一条笔记代替。第二项表示该版仍为当前。
+pub(crate) fn location_version(
+    view: &crate::infra::db::Query<'_>,
+    document: &str,
+    note_id: &str,
+    version_id: &str,
+) -> Result<Option<(SearchVersion, bool)>, crate::infra::db::SqlError> {
+    let Some((version, current)) = store::location_version(view, document, note_id, version_id)?
+    else {
+        return Ok(None);
+    };
+    if !crate::modules::ingest::search_provenance(view, document, &version.provenance_id)?
+        .is_some_and(|row| row.note)
+    {
+        return Ok(None);
+    }
+    Ok(Some((version, current)))
+}
