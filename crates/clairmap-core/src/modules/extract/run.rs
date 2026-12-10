@@ -2897,6 +2897,289 @@ mod tests {
     }
 
     #[test]
+    fn grf_001_retiring_old_parse_keeps_reused_current_mentions_and_other_producers() {
+        use super::super::{FactChange, RetirementCounts, RetirementScope, retire_document};
+        use clairmap_rules::ids::mention_id_with;
+
+        let project = TestProject::new();
+        let session = &project.session;
+        let block = block(0, "192.0.2.1");
+        let make_backend = || FakeBackend::new(1, whole_block("test.fake/ip", 0.5));
+        let span = Span { start: 0, end: 9 };
+        let write_external = |tx: &mut Tx<'_>, producer: FactProducer, generation| {
+            let (extractor, partition) = producer.owner();
+            let mut row = fake::with_attributes(
+                fake::mention(
+                    &block.id,
+                    span,
+                    Vec::new(),
+                    EntityType::Ip,
+                    "192.0.2.1",
+                    None,
+                    "test.fake/ip",
+                    0.5,
+                ),
+                &[("source_partition", partition.unwrap())],
+                false,
+                false,
+                false,
+            );
+            row.id = mention_id_with(extractor, "1", &block.id, span, &[], EntityType::Ip);
+            store::write_mention_partition(tx, DOC_A, extractor, "1", partition, &[row])?;
+            commit::notify(tx, DOC_A, generation, producer, 0, 0, None)
+        };
+        let seed_candidate = |tx: &mut Tx<'_>, generation, task| {
+            store::relaxed::insert(
+                tx,
+                &store::relaxed::Scan {
+                    doc: DOC_A,
+                    generation,
+                    fp: &"a".repeat(64),
+                    task,
+                },
+                &store::relaxed::RowData {
+                    id: fake::mention_id(&block.id, span, &[], EntityType::Ip),
+                    block: block.id.clone(),
+                    span,
+                    kind: "ip".into(),
+                    level: 1,
+                    payload: "{}".into(),
+                },
+            )
+        };
+        let yara_id = clairmap_rules::ids::doc_tag_id(DOC_A, "yara", "test.fake/yara", "fixture");
+        commit_ir(session, DOC_A, 0, vec![block.clone()], vec![]);
+        run(session, &make_backend(), &request(ExtractScope::Queued));
+        write_tx(session, |tx| {
+            write_external(tx, FactProducer::ModelNote, 0)?;
+            store::write_yara_tags(
+                tx,
+                DOC_A,
+                &[store::YaraTag {
+                    id: &yara_id,
+                    tag: "fixture",
+                    rule: "test.fake/yara",
+                    pack_version: "1",
+                }],
+            )?;
+            store::upsert_classification(
+                tx,
+                &store::Classification {
+                    document_id: DOC_A,
+                    yara_digest: Some(&"b".repeat(64)),
+                    classify_generation: 0,
+                    skipped: None,
+                },
+            )?;
+            commit::set_yara_generation(tx, DOC_A, Some(0))
+        });
+        let original_rule = rows(session, DOC_A)
+            .into_iter()
+            .find(|row| row.extractor_id == clairmap_rules::ENGINE_ID)
+            .unwrap();
+        commit_ir(session, DOC_A, 1, vec![block.clone()], vec![]);
+        run(session, &make_backend(), &request(ExtractScope::Queued));
+        write_tx(session, |tx| {
+            // 证明相同块在新代仍存在，旧代的 IR 已被物理清理。
+            let view = tx.query_view();
+            assert!(parse::location_block(&view, DOC_A, 0, &block.id)?.is_none());
+            assert!(parse::location_block(&view, DOC_A, 1, &block.id)?.is_some());
+            write_external(tx, FactProducer::Relaxed, 1)?;
+            seed_candidate(tx, 0, "old-scan")?;
+            seed_candidate(tx, 1, "new-scan")?;
+            store::upsert_classification(
+                tx,
+                &store::Classification {
+                    document_id: DOC_A,
+                    yara_digest: None,
+                    classify_generation: 1,
+                    skipped: Some("size"),
+                },
+            )?;
+            let calls = AtomicUsize::new(0);
+            let check = |tx: &mut Tx<'_>, change: FactChange<'_>| {
+                let FactChange::Retired(retired) = change else {
+                    panic!("应通知退役")
+                };
+                assert_eq!(retired.document, DOC_A);
+                assert_eq!(retired.scope, RetirementScope::ParseGeneration(0));
+                assert_eq!(retired.revision, tx.hlc_packed());
+                let view = tx.query_view();
+                let input = super::super::graph_input(&view, DOC_A, 1)?;
+                assert!(input.latest_done);
+                assert!(input.producers.contains_key(&FactProducer::Relaxed));
+                assert!(!commit::revisions(&view, DOC_A)?.contains_key(&FactProducer::ModelNote));
+                assert_eq!(
+                    store::classification_of(&view, DOC_A)?
+                        .unwrap()
+                        .classify_generation,
+                    Some(1)
+                );
+                calls.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            };
+            assert_eq!(
+                retire_document(tx, DOC_A, RetirementScope::ParseGeneration(0), &check)?,
+                RetirementCounts {
+                    mentions: 1,
+                    candidates: 1,
+                    tags: 1,
+                }
+            );
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            Ok::<_, SqlError>(())
+        });
+        let after = rows(session, DOC_A);
+        let rule = after.iter().find(|row| row.id == original_rule.id).unwrap();
+        assert_eq!(
+            rule.updated_hlc, original_rule.updated_hlc,
+            "同 ID 且无成员更新的新规则提及保留"
+        );
+        assert_eq!(rule.deleted, 0);
+        assert_eq!(
+            after
+                .iter()
+                .find(|row| row.extractor_id == "clairmap.llm")
+                .unwrap()
+                .deleted,
+            1
+        );
+        assert_eq!(
+            after
+                .iter()
+                .find(|row| row.extractor_id == "clairmap.rules.relaxed")
+                .unwrap()
+                .deleted,
+            0
+        );
+    }
+
+    #[test]
+    fn nte_003_grf_001_whole_retirement_is_document_scoped_and_hook_failure_rolls_back() {
+        use super::super::{FactChange, RetirementCounts, RetirementScope, retire_document};
+        use crate::modules::ingest;
+
+        let project = TestProject::new();
+        let session = &project.session;
+        let doc = |text| {
+            project
+                .env
+                .engine()
+                .run_command(
+                    "note.add",
+                    serde_json::json!({
+                        "text": text, "no_parse": true,
+                    }),
+                )
+                .unwrap()
+                .data["document_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let a = doc("合成测试一");
+        // 资料身份按内容去重：两条独立笔记共用同一文档和对象，不能伪造两个相同对象的文档 ID。
+        assert_eq!(doc("合成测试一"), a);
+        let provenance = project
+            .env
+            .engine()
+            .run_command("doc.provenance", serde_json::json!({"document":a}))
+            .unwrap();
+        assert_eq!(provenance.data["page"]["total"], 2);
+        let b = doc("合成测试二");
+        for doc in [&a, &b] {
+            commit_ir(session, doc, 0, blocks(doc, &["192.0.2.1"]), vec![]);
+        }
+        let backend = FakeBackend::new(1, |doc, block| {
+            let mut reply = whole_block("test.fake/ip", 0.5)(doc, block);
+            reply.tags.push(fake::tag(doc, "fixture", "test.fake/tag"));
+            reply
+        });
+        run(session, &backend, &request(ExtractScope::Queued));
+        let no_op = |_: &mut Tx<'_>, _: FactChange<'_>| Ok(());
+        let op = || OpSpec::new(AuditAction::Import, Via::Cli);
+        let first_source = provenance.data["provenance"][0]["provenance_id"]
+            .as_str()
+            .unwrap();
+        write_tx(session, |tx| {
+            let client = tx.client_id().to_owned();
+            let hlc = tx.hlc_packed();
+            assert_eq!(
+                tx.execute(
+                    // xtask-allow(R1): 仅模拟 10b 撤销第一条出处、仍有另一条活出处。
+                    "UPDATE ing_provenance SET deleted=1, updated_by=?2, updated_hlc=?3 \
+                     WHERE provenance_id=?1 AND deleted=0",
+                    &[first_source.into(), client.as_str().into(), hlc.into()],
+                )?,
+                1
+            );
+            assert!(ingest::search_document(&tx.query_view(), &a)?);
+            assert!(retire_document(tx, &a, RetirementScope::History, &no_op).is_err());
+            Ok::<_, SqlError>(())
+        });
+        let remaining = project
+            .env
+            .engine()
+            .run_command("doc.provenance", serde_json::json!({"document":a}))
+            .unwrap();
+        assert_eq!(remaining.data["page"]["total"], 1);
+        assert_eq!(rows(session, &a)[0].deleted, 0, "剩余活出处支撑同一提及");
+        let failing = |tx: &mut Tx<'_>, event: FactChange<'_>| {
+            let FactChange::Retired(event) = event else {
+                panic!("应通知退役")
+            };
+            assert_eq!(event.scope, RetirementScope::Deleted);
+            assert_eq!(event.document, a);
+            let view = tx.query_view();
+            assert!(!ingest::search_document(&view, &a)?);
+            assert!(store::state_of(&view, &a)?.is_none());
+            assert!(commit::revisions(&view, &a)?.is_empty());
+            assert!(store::tag_counts(&view, Some(&a))?.is_empty());
+            assert!(store::active_for_document(&view, &a, 10)?.is_empty());
+            assert_eq!(store::active_for_document(&view, &b, 10)?.len(), 1);
+            Err(SqlError::invalid_input("测试要求整个事务回滚"))
+        };
+        let tombstone = |tx: &mut Tx<'_>| -> Result<(), SqlError> {
+            tx.execute(
+                // xtask-allow(R1): 仅测试模拟同事务的 10b 资料墓碑；生产代码由 ingest 写事实。
+                "UPDATE ing_document SET deleted=1 WHERE document_id=?1",
+                &[a.as_str().into()],
+            )?;
+            Ok(())
+        };
+        assert!(
+            session
+                .db
+                .write(op(), |tx| {
+                    tombstone(tx)?;
+                    retire_document(tx, &a, RetirementScope::Deleted, &failing)
+                })
+                .is_err()
+        );
+        assert_eq!(rows(session, &a)[0].deleted, 0);
+        assert!(
+            session
+                .db
+                .read(|view| ingest::search_document(view, &a))
+                .unwrap()
+        );
+        write_tx(session, |tx| {
+            tombstone(tx)?;
+            assert_eq!(
+                retire_document(tx, &a, RetirementScope::Deleted, &no_op)?,
+                RetirementCounts {
+                    mentions: 1,
+                    candidates: 0,
+                    tags: 1,
+                }
+            );
+            Ok::<_, SqlError>(())
+        });
+        assert_eq!(rows(session, &a)[0].deleted, 1);
+        assert_eq!(rows(session, &b)[0].deleted, 0);
+    }
+
+    #[test]
     fn grf_001_native_storage_loss_is_not_an_ordinary_rejection() {
         use super::super::{FactCommit, FactCoverage};
         use crate::modules::graph;
