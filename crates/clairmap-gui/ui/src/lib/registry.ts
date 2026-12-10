@@ -353,6 +353,7 @@ export const OBJECT_TYPES = [DOCUMENT_TYPE, BATCH_TYPE] as const;
 
 export interface PendingCategory {
   id: "password" | "failed" | "held";
+  icon: IconName;
   title: MessageKey;
   hint: MessageKey;
   requires: readonly CommandName[];
@@ -365,6 +366,7 @@ export interface PendingCategory {
 export const PENDING: readonly PendingCategory[] = [
   {
     id: "password",
+    icon: "lock",
     title: "pending.password.title",
     hint: "pending.password.hint",
     requires: ["password.add", "doc.list"],
@@ -373,6 +375,7 @@ export const PENDING: readonly PendingCategory[] = [
   },
   {
     id: "failed",
+    icon: "xfile",
     title: "pending.failed.title",
     hint: "pending.failed.hint",
     requires: ["parse.run", "doc.list"],
@@ -381,6 +384,7 @@ export const PENDING: readonly PendingCategory[] = [
   },
   {
     id: "held",
+    icon: "inbox",
     title: "pending.held.title",
     hint: "pending.held.hint",
     requires: ["parse.run", "doc.list"],

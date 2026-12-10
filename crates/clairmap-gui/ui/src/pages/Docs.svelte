@@ -56,12 +56,41 @@
   let provenance = $state<ProvenanceList | null>(null);
   let inspectorError = $state<{ code: string; message: string; hint?: string } | null>(null);
   let reparseBusy = $state(false);
+  /** 检视器的标签页（原型的 .ihead）：本文的实体、出处。 */
+  let inspTab = $state<"entities" | "provenance">("entities");
+  /** 细的筛选（排序、解析状态、类型、来源）收在“筛选”图标打开的面板里；有生效的细筛选时面板一直开着。 */
+  let moreOpen = $state(false);
 
   // 窗口宽度的断点（第 4.3 节）：检视器打开时总是占自己的一栏、挤窄阅读区（走查发现盖在详情上会截掉正文）；
   // ≥ 1440 三栏用宽一些的尺寸。< 960 不会出现（最小窗口 960）。
   const inspectorSide = $derived(width >= 1440);
   // < 1180 打开文档后列表收起、阅读区占满（阅读器上有“返回”）：走查时 960 上下三栏并排把正文挤到一行三四个字。
   const stacked = $derived(selected !== null && width < 1180);
+  const ISSUES = [...ABNORMAL];
+  const KINDS = [
+    ["all", "docs.kind.all"],
+    ["file", "docs.kind.file"],
+    ["note", "docs.kind.note"],
+    ["issues", "docs.kind.issues"],
+  ] as const;
+  /** 种类胶囊（原型：全部 / 文件 / 随手记 / 有问题的）；“有问题的”就是状态筛选取全部不正常的状态。 */
+  const issuesOnly = $derived(
+    (filters.status?.length ?? 0) === ISSUES.length && ISSUES.every((state) => filters.status?.includes(state)),
+  );
+  const kindChip = $derived(issuesOnly ? "issues" : (filters.kind ?? "all"));
+  const fineFiltered = $derived(
+    Boolean((filters.status?.length && !issuesOnly) || filters.type?.length || filters.source || filters.sort || filters.desc),
+  );
+  const morePanel = $derived(moreOpen || fineFiltered);
+
+  function setKind(kind: "all" | "file" | "note" | "issues"): void {
+    if (kind === "issues") {
+      setFilters({ ...filters, kind: undefined, status: ISSUES });
+    } else {
+      setFilters({ ...filters, kind: kind === "all" ? undefined : kind, status: issuesOnly ? undefined : filters.status });
+    }
+  }
+
   const filtered = $derived(
     Boolean(filters.kind || filters.status?.length || filters.type?.length || filters.source || filters.name),
   );
@@ -225,15 +254,19 @@
 <div class="list-detail" class:with-inspector={selected !== null && app.inspectorOpen} class:inspector-side={inspectorSide} class:stacked>
   <section class="list-pane" hidden={stacked}>
     <div class="list-head">
-      <h1>{t("docs.title")}{#if view === "docs" && list}<span class="count">{list.page.total}</span>{/if}</h1>
+      <h2>{t("docs.title")}{#if view === "docs" && list}<span class="count">{list.page.total}</span>{/if}</h2>
       {#if available("note.add")}
-        <button type="button" disabled={projectArchived()} onclick={() => openNote()}><Icon name="note" size={16} /> {t("action.note")}</button>
+        <button type="button" class="sm" disabled={projectArchived()} onclick={() => openNote()}><Icon name="note" size={14} /> {t("action.note")}</button>
       {/if}
     </div>
-    <div class="seg" role="group">
-      <button type="button" class:active={view === "docs"} onclick={() => navigate({ page: "docs", filters, view: "docs" })}>{t("docs.view.docs")}</button>
+    <div class="chip-row">
+      <button type="button" class="chip" class:on={view === "docs"} onclick={() => navigate({ page: "docs", filters, view: "docs" })}>{t("docs.view.docs")}</button>
       {#if available("batch.list")}
-        <button type="button" class:active={view === "batches"} onclick={() => navigate({ page: "docs", filters: {}, view: "batches" })}>{t("docs.view.batches")}</button>
+        <button type="button" class="chip" class:on={view === "batches"} onclick={() => navigate({ page: "docs", filters: {}, view: "batches" })}>{t("docs.view.batches")}</button>
+      {/if}
+      <span class="spacer"></span>
+      {#if view === "docs" && !filters.parent}
+        <button type="button" class="icon-button" class:on={morePanel} title={t("docs.filter.more")} onclick={() => (moreOpen = !moreOpen)}><Icon name="filter" /></button>
       {/if}
     </div>
 
@@ -254,47 +287,53 @@
       {/if}
       {#if !filters.parent}
         <div class="filters">
-          <input type="search" bind:value={nameInput} oninput={onName} placeholder={t("docs.filter.name")} />
-          <div class="row">
-            <select value={filters.kind ?? ""} onchange={(event) => setFilters({ ...filters, kind: (event.currentTarget.value || undefined) as DocFilters["kind"] })}>
-              <option value="">{t("docs.kind.all")}</option>
-              <option value="file">{t("docs.kind.file")}</option>
-              <option value="note">{t("docs.kind.note")}</option>
-            </select>
-            <select value={filters.sort ?? "imported"} onchange={(event) => setFilters({ ...filters, sort: event.currentTarget.value as DocFilters["sort"] })}>
-              <option value="imported">{t("docs.sort.imported")}</option>
-              <option value="name">{t("docs.sort.name")}</option>
-              <option value="size">{t("docs.sort.size")}</option>
-              <option value="type">{t("docs.sort.type")}</option>
-            </select>
-            <button type="button" title={t("docs.sort.direction")} onclick={() => setFilters({ ...filters, desc: !filters.desc })}>
-              {filters.desc ? t("docs.sort.desc") : t("docs.sort.asc")}
-            </button>
-          </div>
-          <div class="state-filter" role="group" aria-label={t("docs.filter.status")}>
-            {#each STATES as state}
-              <button type="button" class={`chip-toggle state-${state}`} class:active={filters.status?.includes(state)} onclick={() => toggleStatus(state)}>
-                {label("parse.state", state === "none" ? "unqueued" : state)}
-              </button>
+          <div class="chip-row wrap">
+            {#each KINDS as [kind, key]}
+              <button type="button" class="chip" class:on={kindChip === kind} onclick={() => setKind(kind)}>{t(key)}</button>
             {/each}
           </div>
-          <div class="row">
-            <input type="text" bind:value={typeInput} placeholder={t("docs.filter.type")} onchange={applyText} />
-            <input type="text" bind:value={sourceInput} placeholder={t("docs.filter.source")} onchange={applyText} />
-          </div>
-          {#if filtered}<button type="button" class="link" onclick={clearFilters}>{t("docs.filter.clear")}</button>{/if}
+          <input type="search" bind:value={nameInput} oninput={onName} placeholder={t("docs.filter.name")} />
+          {#if morePanel}
+            <div class="more-filters">
+              <div class="row">
+                <select value={filters.sort ?? "imported"} onchange={(event) => setFilters({ ...filters, sort: event.currentTarget.value as DocFilters["sort"] })}>
+                  <option value="imported">{t("docs.sort.imported")}</option>
+                  <option value="name">{t("docs.sort.name")}</option>
+                  <option value="size">{t("docs.sort.size")}</option>
+                  <option value="type">{t("docs.sort.type")}</option>
+                </select>
+                <button type="button" class="sm" title={t("docs.sort.direction")} onclick={() => setFilters({ ...filters, desc: !filters.desc })}>
+                  {filters.desc ? t("docs.sort.desc") : t("docs.sort.asc")}
+                </button>
+              </div>
+              <div class="chip-row wrap" role="group" aria-label={t("docs.filter.status")}>
+                {#each STATES as state}
+                  <button type="button" class="chip" class:on={!issuesOnly && filters.status?.includes(state)} onclick={() => toggleStatus(state)}>
+                    {label("parse.state", state === "none" ? "unqueued" : state)}
+                  </button>
+                {/each}
+              </div>
+              <div class="row">
+                <input type="text" bind:value={typeInput} placeholder={t("docs.filter.type")} onchange={applyText} />
+                <input type="text" bind:value={sourceInput} placeholder={t("docs.filter.source")} onchange={applyText} />
+              </div>
+            </div>
+          {/if}
+          {#if filtered}<button type="button" class="link small" onclick={clearFilters}>{t("docs.filter.clear")}</button>{/if}
         </div>
       {/if}
       <ErrorBox {error} />
       <div class="rows">
         {#each list?.documents ?? [] as doc (doc.document_id)}
-          <button type="button" class="doc-row" class:active={doc.document_id === selected} onclick={() => open(doc)}>
-            <Icon name={doc.first_method === "note" ? "note" : "docs"} size={16} />
-            <span class="doc-name"><SafeText value={DOCUMENT_TYPE.name(doc) || t("docs.note.untitled")} /></span>
-            {#if doc.parse_status && ABNORMAL.has(doc.parse_status)}
-              <span class={`tag state-${doc.parse_status}`}>{label("parse.state", doc.parse_status)}</span>
-            {/if}
-            <span class="doc-sub muted">{rowSummary(doc)} · <SafeText value={timeText(doc.created_at)} /></span>
+          <button type="button" class="item" class:on={doc.document_id === selected} onclick={() => open(doc)}>
+            <span class="item-icon"><Icon name={doc.first_method === "note" ? "note" : "file"} /></span>
+            <span class="item-main">
+              <span class="item-name ell"><SafeText value={DOCUMENT_TYPE.name(doc) || t("docs.note.untitled")} /></span>
+              <span class="item-sub"><span class="ell">{rowSummary(doc)}</span><span class="spacer"></span><span class="nowrap"><SafeText value={timeText(doc.created_at)} /></span></span>
+              {#if doc.parse_status && ABNORMAL.has(doc.parse_status)}
+                <span class="item-tags"><span class={`tag state-${doc.parse_status}`}>{label("parse.state", doc.parse_status)}</span></span>
+              {/if}
+            </span>
           </button>
         {:else}
           {#if loading}
@@ -313,12 +352,12 @@
       <ErrorBox {error} />
       <div class="rows">
         {#each batches?.batches ?? [] as summary (summary.batch.batch_id)}
-          <button type="button" class="doc-row" onclick={() => BATCH_TYPE.open(summary.batch)}>
-            <Icon name="batch" size={16} />
-            <span class="doc-name"><SafeText value={timeText(summary.batch.created_at)} />
-              {#if summary.batch.source}<span class="muted"> · <SafeText value={summary.batch.source} /></span>{/if}</span>
-            <span class="tag">{label("batch.state", summary.batch.state)}</span>
-            <span class="doc-sub muted">{t("overview.batch.counts", { imported: summary.counts.imported, duplicate: summary.counts.duplicate, failed: summary.counts.failed })}</span>
+          <button type="button" class="item" onclick={() => BATCH_TYPE.open(summary.batch)}>
+            <span class="item-icon"><Icon name="batch" /></span>
+            <span class="item-main">
+              <span class="item-name ell">{#if summary.batch.source}<SafeText value={summary.batch.source} />{:else}<SafeText value={timeText(summary.batch.created_at)} />{/if}</span>
+              <span class="item-sub"><span class="ell">{#if summary.batch.source}<SafeText value={timeText(summary.batch.created_at)} /> · {/if}{t("overview.batch.counts", { imported: summary.counts.imported, duplicate: summary.counts.duplicate, failed: summary.counts.failed })}</span><span class="spacer"></span><span class="tag">{label("batch.state", summary.batch.state)}</span></span>
+            </span>
           </button>
         {:else}
           <div class="empty">{loading ? t("app.loading") : t("docs.batches.empty")}</div>
@@ -339,34 +378,39 @@
 
   {#if selected && app.inspectorOpen}
     <aside class="inspector" aria-label={t("inspector.title")}>
-      <div class="inspector-head">
-        <h2>{t("inspector.title")}</h2>
+      <div class="ihead">
+        <button type="button" class="itab" class:on={inspTab === "entities"} onclick={() => (inspTab = "entities")}>{t("inspector.tab.entities")}</button>
+        <button type="button" class="itab" class:on={inspTab === "provenance"} onclick={() => (inspTab = "provenance")}>{t("inspector.tab.provenance")}</button>
+        <span class="spacer"></span>
         <button type="button" class="icon-button" title={t("action.inspector")} onclick={() => setInspectorOpen(false)}><Icon name="close" size={14} /></button>
       </div>
-      <ErrorBox error={inspectorError} />
-      <h3>{t("inspector.actions")}</h3>
-      <div class="column">
-        {#if available("doc.reparse")}
-          <button type="button" disabled={reparseBusy || projectArchived()} onclick={() => reparse(selected)}><Icon name="parse" size={16} /> {t("docs.reparse")}</button>
-        {/if}
-        {#if provenance?.provenance[0]}
-          {@const first = provenance.provenance[0]}
-          <button type="button" onclick={() => navigate({ page: "docs", filters: { batch: first.batch_id } })}><Icon name="batch" size={16} /> {t("docs.same.batch")}</button>
+      <div class="ibody">
+        <ErrorBox error={inspectorError} />
+        {#if inspTab === "entities"}
+          <DocEntities onExtract={() => reextract(selected)} extractBusy={app.job !== null || projectArchived()} />
+        {:else}
+          {#if provenance}
+            <div class="section-title">{t("inspector.provenance", { count: provenance.page.total })}</div>
+            {#each provenance.provenance as entry (entry.provenance_id)}
+              <div class="prov">
+                <div><span class="tag">{label("method", entry.method)}</span> <SafeText value={timeText(entry.imported_at)} /></div>
+                {#if entry.path}<div class="path mono"><SafeText value={entry.path} /></div>{/if}
+                {#if entry.source}<div class="muted"><SafeText value={entry.source} /></div>{/if}
+              </div>
+            {/each}
+          {/if}
+          <div class="section-title">{t("inspector.actions")}</div>
+          <div class="chip-row wrap">
+            {#if available("doc.reparse")}
+              <button type="button" class="sm" disabled={reparseBusy || projectArchived()} onclick={() => reparse(selected)}><Icon name="parse" size={14} /> {t("docs.reparse")}</button>
+            {/if}
+            {#if provenance?.provenance[0]}
+              {@const first = provenance.provenance[0]}
+              <button type="button" class="sm" onclick={() => navigate({ page: "docs", filters: { batch: first.batch_id } })}><Icon name="batch" size={14} /> {t("docs.same.batch")}</button>
+            {/if}
+          </div>
         {/if}
       </div>
-      <DocEntities onExtract={() => reextract(selected)} extractBusy={app.job !== null || projectArchived()} />
-      {#if provenance}
-        <h3>{t("inspector.provenance", { count: provenance.page.total })}</h3>
-        {#each provenance.provenance as entry (entry.provenance_id)}
-          <div class="prov">
-            <div><span class="tag">{label("method", entry.method)}</span> <SafeText value={timeText(entry.imported_at)} /></div>
-            {#if entry.path}<div class="path"><SafeText value={entry.path} /></div>{/if}
-            {#if entry.source}<div class="muted"><SafeText value={entry.source} /></div>{/if}
-          </div>
-        {/each}
-      {/if}
     </aside>
-  {:else if selected}
-    <button type="button" class="inspector-tab" title={t("action.inspector")} onclick={() => setInspectorOpen(true)}><Icon name="inspector" size={16} /></button>
   {/if}
 </div>

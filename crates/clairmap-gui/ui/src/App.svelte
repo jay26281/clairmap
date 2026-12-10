@@ -151,32 +151,39 @@
         </button>
       </div>
       <button type="button" class="switcher-button" title={t("action.switch")} onclick={() => openOverlay("switcher")}>
+        <Icon name={project?.is_default ? "inbox" : "building"} />
         {#if project}
-          <strong><SafeText value={projectTitle(project)} /></strong>
-          {#if project.project_name}<span class="muted"><SafeText value={project.project_name} /></span>{/if}
+          <strong class="ell"><SafeText value={projectTitle(project)} /></strong>
+          {#if project.project_name}<span class="muted ell"><SafeText value={project.project_name} /></span>{/if}
           {#if project.is_default}<span class="tag">{t("project.default")}</span>{/if}
           {#if project.status === "archived"}<span class="tag warn">{label("project.status", project.status)}</span>{/if}
         {:else}
           <span class="muted">{t("top.none")}</span>
         {/if}
-        <span class="caret">▾</span>
+        <Icon name="down" />
       </button>
       <button type="button" class="search-box" onclick={() => openOverlay("palette")}>
-        <Icon name="search" size={16} />
-        <span>{t("top.search")}</span>
-        <kbd>Ctrl+K</kbd>
+        <Icon name="search" />
+        <span class="search-text">{t("top.search")}</span>
+        <kbd>Ctrl K</kbd>
       </button>
       <div class="top-actions">
-        <button type="button" class="activity-button" class:busy={app.job !== null} onclick={() => openOverlay("activity")} title={t("action.activity")}>
-          <Icon name="activity" />
-          {#if app.job}
-            <span>{label("progress", app.job.kind)}
-              {#if app.job.progress}{app.job.progress.completed} / {Math.max(app.job.progress.files_seen, app.job.progress.completed)}{/if}</span>
-          {/if}
-        </button>
+        {#if app.job}
+          {@const progress = app.job.progress}
+          {@const total = progress ? Math.max(progress.files_seen, progress.completed) : 0}
+          <button type="button" class="activity-pill" onclick={() => openOverlay("activity")} title={t("action.activity")}>
+            <span class="spin"><Icon name="loader" size={14} /></span>
+            <span>{label("progress", app.job.kind)}{#if progress} {progress.completed} / {total}{/if}</span>
+            {#if progress && total > 0}<span class="mini-bar"><i style:width="{Math.round((progress.completed / total) * 100)}%"></i></span>{/if}
+          </button>
+        {:else}
+          <button type="button" class="icon-button" onclick={() => openOverlay("activity")} title={t("action.activity")}>
+            <Icon name="activity" />
+          </button>
+        {/if}
         {#if importVisible}
           <button type="button" class="primary" onclick={importClick} title={t("action.import")}>
-            <Icon name="import" size={16} />
+            <Icon name="import" />
             {t("top.import")}
           </button>
         {/if}
@@ -192,7 +199,10 @@
       {#each NAV_GROUPS as group}
         {@const pages = navPages(group)}
         {#if pages.length > 0}
-          <div class="nav-group" class:bottom={group === "bottom"}>
+          <div class="nav-group {group}">
+            {#if !collapsed && (group === "work" || group === "analysis")}
+              <div class="nav-group-title">{t(group === "work" ? "nav.group.work" : "nav.group.analysis")}</div>
+            {/if}
             {#each pages as page (page.id)}
               <button
                 type="button"
@@ -216,7 +226,8 @@
           title={t("action.sidebar")}
           onclick={() => setSidebarCollapsed(!app.sidebarCollapsed)}
         >
-          <Icon name="sidebar" />
+          <Icon name={app.sidebarCollapsed ? "expand" : "sidebar"} />
+          {#if !collapsed}<span class="nav-text">{t("nav.collapse")}</span>{/if}
         </button>
       {/if}
     </nav>
