@@ -60,6 +60,9 @@ fn relation_summary(out: &mut String, relation: &RelationSummary) {
         relation_type,
         retired_label(relation.retired),
     );
+    if let Some(count) = relation.base_edge_count {
+        let _ = writeln!(out, "  基础边：{count} 条");
+    }
     let arrow = if relation.relation_type.is_symmetric() {
         "↔"
     } else {

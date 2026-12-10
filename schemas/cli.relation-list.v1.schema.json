@@ -395,6 +395,15 @@
       "additionalProperties": false,
       "description": "每条带独立证据的关系保留自己的 ID，规范端点改变不会改发 ID。",
       "properties": {
+        "base_edge_count": {
+          "description": "聚合的有效基础边数；单边或历史详情可省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "confidence": {
           "format": "float",
           "maximum": 1.0,

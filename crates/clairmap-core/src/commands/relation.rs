@@ -75,7 +75,7 @@ fn list(engine: &Engine, p: RelationListParams) -> Result<Reply<RelationList>, C
         list: true,
         project: p.project.as_deref(),
         cursor: p.cursor.as_deref(),
-        scope: json!({"type":p.relation_type, "state":p.state, "include_retired":p.include_retired,"entity":p.entity}),
+        scope: json!({"view":"aggregate_v1","type":p.relation_type, "state":p.state, "include_retired":p.include_retired,"entity":p.entity}),
     };
     read(engine, request, p.doc.as_deref(), |snap, docs, start| {
         let filter = RelationFilter {
@@ -119,7 +119,7 @@ fn show(engine: &Engine, p: RelationShowParams) -> Result<Reply<RelationShow>, C
         list: false,
         project: p.project.as_deref(),
         cursor: p.cursor.as_deref(),
-        scope: json!({"id":p.id}),
+        scope: json!({"view":"aggregate_v1","id":p.id}),
     };
     read(engine, request, None, |snap, _, start| {
         Ok(graph::relation_detail(snap, &p.id, start, limit)?

@@ -1,5 +1,6 @@
 //! 实体查询与人工决定。关系命令共用项目定位、游标认证及错误映射。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, LazyLock,
@@ -12,7 +13,7 @@ use clairmap_contracts::{
     audit::{AuditAction, Via},
     cli::ErrorCode,
     entity::*,
-    ontology::EntityType,
+    ontology::{EntityCategory, EntityType},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -35,7 +36,7 @@ use crate::paths::Locations;
 
 pub(super) const GROUPS: &[Group] = &[Group {
     name: "entity",
-    summary: "查看实体及其证据，记录人工决定",
+    summary: "查看实体、证据和统计，记录人工决定",
 }];
 
 pub(super) const DOC: ArgSpec = ArgSpec::option("doc", "文档 ID", "只看此文档提供证据的条目");
@@ -119,6 +120,15 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             .examples(&[Example {
                 note: "查看当前项目的服务实体",
                 command: "clairmap entity list --type service",
+            }]),
+        CommandSpec::engine("entity.stats", "按大类与类型统计本页已核实的活跃实体", stats)
+            .scope(Scope::Project)
+            .needs_state()
+            .args(&[PROJECT_ARG, LIMIT, CURSOR])
+            .sample(|_, _| json!({}))
+            .examples(&[Example {
+                note: "查看当前项目的实体统计首页",
+                command: "clairmap entity stats --limit 50",
             }]),
         CommandSpec::engine("entity.show", "查看实体详情、证据、别名和基础成员", show)
             .scope(Scope::Project)
@@ -294,6 +304,55 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
         Ok((
             Some(EntityList {
                 items: page.items,
+                next_cursor: None,
+                projection: snap.projection(),
+            }),
+            page.next,
+        ))
+    })
+    .map(|(mut output, cursor)| {
+        output.next_cursor = cursor;
+        Reply::ok(output)
+    })
+}
+
+fn stats(engine: &Engine, p: EntityStatsParams) -> Result<Reply<EntityStats>, CommandError> {
+    let limit = page_limit(p.limit)?;
+    let request = ReadCommand {
+        name: "entity.stats",
+        list: true,
+        project: p.project.as_deref(),
+        cursor: p.cursor.as_deref(),
+        scope: json!({}),
+    };
+    read(engine, request, None, |snap, _, start| {
+        let page = resolve::entity_stats_page(snap, start, limit)?;
+        let page_count = page.items.len() as u64;
+        let mut types = BTreeMap::<_, u64>::new();
+        let mut categories = BTreeMap::<_, u64>::new();
+        for entity_type in page.items {
+            *types.entry(entity_type).or_default() += 1;
+            *categories.entry(entity_type.category()).or_default() += 1;
+        }
+        let by_type = EntityType::ALL
+            .into_iter()
+            .filter_map(|entity_type| {
+                let count = *types.get(&entity_type)?;
+                Some(EntityTypeCount { entity_type, count })
+            })
+            .collect();
+        let by_category = EntityCategory::ALL
+            .into_iter()
+            .filter_map(|category| {
+                let count = *categories.get(&category)?;
+                Some(EntityCategoryCount { category, count })
+            })
+            .collect();
+        Ok((
+            Some(EntityStats {
+                page_count,
+                by_type,
+                by_category,
                 next_cursor: None,
                 projection: snap.projection(),
             }),
@@ -861,6 +920,154 @@ mod tests {
         let empty = engine.run_command("entity.split", json!({"id": id, "mention": []}));
         assert_eq!(empty.unwrap_err().code, ErrorCode::Usage);
         assert!(!env.data_dir().exists());
+    }
+
+    fn run_stats(engine: &Engine, params: Value) -> EntityStats {
+        let reply = with_test_read_budget(None, || engine.run_command("entity.stats", params))
+            .expect("运行实体统计");
+        assert!(reply.error.is_none());
+        serde_json::from_value(reply.data).expect("实体统计契约")
+    }
+
+    #[test]
+    fn ers_002_entity_stats_counts_canonical_classes_and_authenticates_pages() {
+        let env = Env::new();
+        let engine = env.engine();
+        let merge = graph::sample_entity_decision(&engine, "merge");
+        let runtime = engine.runtime().expect("图谱示例已初始化");
+        let session =
+            project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
+                .expect("打开示例项目");
+        let before = audit::list_events(&session.db).unwrap().len();
+
+        // 两个规范 IP，其中一个有两条提及；每页仍只按规范类计数。
+        let first = run_stats(&engine, json!({"limit":1}));
+        assert_eq!(first.page_count, 1);
+        assert_eq!(first.projection.state, ProjectionState::Current);
+        assert_eq!(
+            first.by_type,
+            [EntityTypeCount {
+                entity_type: EntityType::Ip,
+                count: 1
+            }]
+        );
+        assert_eq!(
+            first.by_category,
+            [EntityCategoryCount {
+                category: EntityCategory::Network,
+                count: 1
+            }]
+        );
+        let cursor = first.next_cursor.as_deref().expect("统计续页");
+        let last = run_stats(&engine, json!({"cursor":cursor}));
+        assert_eq!(last.page_count, 1);
+        assert_eq!(last.by_type, first.by_type);
+        assert_eq!(last.by_category, first.by_category);
+        assert!(last.next_cursor.is_none());
+        assert_eq!(audit::list_events(&session.db).unwrap().len(), before);
+
+        let yielded =
+            with_test_read_budget(Some(1), || engine.run_command("entity.stats", json!({})))
+                .expect("工作预算内的统计部分页");
+        assert_eq!(yielded.data["page_count"], 1);
+        assert_eq!(yielded.data["projection"]["reason"], "budget_exceeded");
+        let resumed = run_stats(&engine, json!({"cursor":yielded.data["next_cursor"]}));
+        assert_eq!(resumed, last);
+        for (command, value) in [
+            ("entity.list", cursor.to_owned()),
+            ("entity.stats", format!("{cursor}A")),
+        ] {
+            let result = with_test_read_budget(None, || {
+                engine.run_command(command, json!({"cursor":value}))
+            });
+            assert!(result.is_err_and(|e| e.code == ErrorCode::Usage));
+        }
+
+        let merged = engine
+            .run_command("entity.merge", merge)
+            .expect("合并图谱示例");
+        let stale = with_test_read_budget(None, || {
+            engine.run_command("entity.stats", json!({"cursor":cursor}))
+        });
+        assert!(stale.is_err_and(|e| e.code == ErrorCode::Conflict));
+        let after_merge = run_stats(&engine, json!({}));
+        assert_eq!(after_merge.page_count, 1);
+        assert_eq!(after_merge.by_type, first.by_type);
+        assert!(after_merge.next_cursor.is_none());
+
+        let canonical = &merged.data["canonical_entity_ids"][0];
+        engine
+            .run_command("entity.confirm", json!({"id":canonical}))
+            .expect("确认图谱示例");
+        assert_eq!(run_stats(&engine, json!({})).page_count, 1);
+        engine
+            .run_command("entity.reject", json!({"id":canonical}))
+            .expect("驳回图谱示例");
+        let rejected = run_stats(&engine, json!({}));
+        assert_eq!(rejected.page_count, 0);
+        assert!(rejected.by_type.is_empty() && rejected.by_category.is_empty());
+    }
+
+    #[test]
+    fn grf_001_entity_stats_groups_types_and_checks_document_authority() {
+        use crate::infra::db::OpSpec;
+        use crate::modules::ingest::test_support::TestProject;
+
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let empty = run_stats(&engine, json!({}));
+        assert_eq!(empty.page_count, 0);
+        assert_eq!(empty.projection.state, ProjectionState::Current);
+        let note = engine
+            .run_command("note.add", json!({"text":"实体统计测试", "no_parse":true}))
+            .expect("建立测试资料");
+        let doc = note.data["document_id"].as_str().expect("测试资料 ID");
+        graph::stage_paragraphs(
+            &p.session,
+            doc,
+            1,
+            false,
+            &["节点 198.51.100.42 端口 8443/tcp"],
+        );
+        graph::with_test_run_budget(Duration::from_secs(600), || {
+            engine.run_command("extract.run", json!({}))
+        })
+        .expect("抽取并发布图谱");
+        let current = run_stats(&engine, json!({}));
+        assert_eq!(current.projection.state, ProjectionState::Current);
+        assert_eq!(current.page_count, 2);
+        assert_eq!(
+            current.by_type,
+            [
+                EntityTypeCount {
+                    entity_type: EntityType::Ip,
+                    count: 1
+                },
+                EntityTypeCount {
+                    entity_type: EntityType::Service,
+                    count: 1
+                },
+            ]
+        );
+        assert_eq!(
+            current.by_category,
+            [EntityCategoryCount {
+                category: EntityCategory::Network,
+                count: 2
+            }]
+        );
+
+        // 只标记权威文档，故意留下旧投影：不能仅凭派生的活跃标记计数。
+        ingest::search_tombstone_fixture(
+            &p.session.db,
+            OpSpec::new(AuditAction::Import, Via::Cli),
+            doc,
+        )
+        .expect("测试文档墓碑");
+        let stale = run_stats(&engine, json!({}));
+        assert_eq!(stale.page_count, 0);
+        assert!(stale.by_type.is_empty() && stale.by_category.is_empty());
+        assert_eq!(stale.projection.state, ProjectionState::Pending);
     }
 
     #[test]

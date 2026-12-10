@@ -160,7 +160,10 @@ pub enum EntityType {
 }
 
 /// 实体类型的大类，对应 ontology.md 2.2 的 `####` 小节，供界面分组使用。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum EntityCategory {
     /// 网络与 Web 资产：IP、网段、域名、URL、端口服务、网站目录等。
     Network,
