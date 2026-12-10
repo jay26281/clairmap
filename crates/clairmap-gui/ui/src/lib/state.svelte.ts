@@ -75,6 +75,7 @@ export type Route =
       /** 选中的实体或关系 ID。 */
       selected?: string;
     }
+  | { page: "graph"; /** 起点实体（从实体页“在图谱中查看”进来）。 */ seed?: string }
   | { page: "pending" }
   | { page: "audit" }
   | { page: "project-settings"; section?: ProjectSettingsSection }

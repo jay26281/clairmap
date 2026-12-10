@@ -706,6 +706,10 @@
             <span class="tag">{t("graph.confidence", { value: percent(summary.confidence) })}</span>
             <span class="tag">{t("graph.detail.sources.tag", { sources: summary.sources.map((source) => label("graph.source", source)).join("、") })}</span>
           </div>
+          {#if available("relation.list")}
+            <!-- 图谱（G5）：以这个实体为起点看邻域 -->
+            <div class="row"><button type="button" class="sm" onclick={() => navigate({ page: "graph", seed: summary.id })}><Icon name="graph" size={14} /> {t("graph.view.open")}</button></div>
+          {/if}
           {#if secret(summary.type)}
             <div class="secret-line"><span class="secret-value mono"><SafeText value={summary.label} mode="content" /></span></div>
           {/if}
