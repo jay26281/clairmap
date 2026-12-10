@@ -3927,3 +3927,37 @@ button.cand-main:not(:disabled):hover {
 .test-progress progress {
   width: 240px;
 }
+
+/* 图谱的筛选（第 6.8 节左上角） */
+.graph-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line-1);
+}
+
+.graph-types {
+  position: relative;
+}
+
+.graph-types > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.graph-types-list {
+  position: absolute;
+  z-index: 20;
+  top: 100%;
+  left: 0;
+  max-height: 320px;
+  overflow: auto;
+  min-width: 180px;
+  padding: 6px 10px;
+  background: var(--bg-1);
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+}
