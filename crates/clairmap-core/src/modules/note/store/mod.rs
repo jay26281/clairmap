@@ -129,3 +129,29 @@ pub(super) fn search_versions(
         |row| Ok(super::SearchVersion { note_id: row.get_text(0)?, version_id: row.get_text(1)?, provenance_id: row.get_text(2)? }),
     )
 }
+
+pub(super) fn location_version(
+    view: &Query<'_>,
+    document: &str,
+    note_id: &str,
+    version_id: &str,
+) -> Result<Option<(super::SearchVersion, bool)>, SqlError> {
+    view.query_opt(
+        "SELECT v.provenance_id, v.version_id = (SELECT c.version_id FROM nte_note_version c \
+         WHERE c.note_id = v.note_id AND c.deleted = 0 \
+         ORDER BY c.created_hlc DESC, c.created_by DESC, c.version_id DESC LIMIT 1) \
+         FROM nte_note_version v JOIN nte_note n ON n.note_id = v.note_id AND n.deleted = 0 \
+         WHERE v.note_id = ?1 AND v.version_id = ?2 AND v.document_id = ?3 AND v.deleted = 0",
+        &[note_id.into(), version_id.into(), document.into()],
+        |row| {
+            Ok((
+                super::SearchVersion {
+                    note_id: note_id.to_owned(),
+                    version_id: version_id.to_owned(),
+                    provenance_id: row.get_text(0)?,
+                },
+                row.get_i64(1)? != 0,
+            ))
+        },
+    )
+}

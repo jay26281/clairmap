@@ -22,6 +22,7 @@ pub mod ingest;
 pub mod ir;
 pub mod keystore;
 pub mod llm_cmd;
+pub mod location;
 pub mod log_cmd;
 pub mod note;
 pub mod ocr;
@@ -34,6 +35,8 @@ pub mod relation;
 pub mod rule_cmd;
 pub mod rulepack;
 pub mod search;
+pub mod search_filter;
+pub mod search_query;
 pub mod system;
 pub mod worker;
 
@@ -89,6 +92,7 @@ pub fn registry() -> Vec<Contract> {
     contracts.extend(ir::contracts());
     contracts.extend(keystore::contracts());
     contracts.extend(llm_cmd::contracts());
+    contracts.extend(location::contracts());
     contracts.extend(log_cmd::contracts());
     contracts.extend(note::contracts());
     contracts.extend(ontology::contracts());
@@ -100,6 +104,8 @@ pub fn registry() -> Vec<Contract> {
     contracts.extend(rule_cmd::contracts());
     contracts.extend(rulepack::contracts());
     contracts.extend(search::contracts());
+    contracts.extend(search_filter::contracts());
+    contracts.extend(search_query::contracts());
     contracts.extend(system::contracts());
     contracts.extend(worker::contracts());
     contracts.sort_by_key(|contract| contract.name);

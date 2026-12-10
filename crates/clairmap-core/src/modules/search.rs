@@ -69,9 +69,12 @@ pub(crate) fn invalidate(
 
 mod all;
 mod build;
+pub(crate) mod filter;
+pub(crate) mod location;
 mod query;
 mod source;
-pub(crate) use all::run as search_all;
+pub(crate) mod structured;
+pub(crate) use all::{filter_all, run as search_all};
 pub(crate) use build::run as index_run;
 pub(crate) use literal::valid as valid_query;
 pub(crate) use query::{Request, ResultPage, WorkBudget, run as search_snapshot};

@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ExtractCommit, FactProducer, commit,
-    hit::sample_shape,
     store::{
         self,
         relaxed::{self, RowData, Scan},
@@ -78,7 +77,10 @@ pub(crate) struct RelaxSample {
     pub(crate) block: String,
     pub(crate) kind: EntityType,
     pub(crate) rule: String,
-    pub(crate) shape: String,
+    /// 候选的原值（ADR-0049，D166）。
+    pub(crate) raw: String,
+    /// 原值在块文本里的 UTF-8 字节区间。
+    pub(crate) span: (u32, u32),
 }
 
 /// 只存不在坐标列里的规则结果。放宽引擎不支持复合/嵌套；不接受这类载荷以免绕过其约束。
@@ -211,7 +213,8 @@ pub(crate) fn samples(
                 block: row.block,
                 kind: parse_enum(&row.kind).ok_or_else(|| SqlError::row_shape(4))?,
                 rule: payload.rule,
-                shape: sample_shape(&payload.raw),
+                span: (row.span.start, row.span.end),
+                raw: payload.raw,
             })
         })
         .collect::<Result<Vec<_>, SqlError>>()?;

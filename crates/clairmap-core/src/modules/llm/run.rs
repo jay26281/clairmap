@@ -283,7 +283,76 @@ fn plan(
     })
 }
 
-/// 在本地按规则、键或物理列分组。输入只用程序生成的粗粒度形状；不把样例原值、键名、规则 ID 或提及 ID 送给服务。
+/// 判断样例里原值至多保留的字符数。
+const SAMPLE_VALUE_CHARS: usize = 120;
+/// 判断样例的上下文：原值前后各取的字节数（按字符边界收缩）。
+const SAMPLE_CONTEXT_BYTES: usize = 60;
+/// 键名或列名至多保留的字符数。
+const SAMPLE_LABEL_CHARS: usize = 40;
+
+fn clip(text: &str, max: usize) -> String {
+    let mut out: String = text.chars().take(max).collect();
+    if text.chars().nth(max).is_some() {
+        out.push('…');
+    }
+    out
+}
+
+/// 表格第 0 行的单元格当表头：（表格块序号，列号）→ 表头文字。
+fn header_labels(blocks: &[TextBlock]) -> HashMap<(u32, u32), String> {
+    blocks
+        .iter()
+        .filter_map(|block| match (block.parent_seq, &block.kind) {
+            (Some(parent), BlockKind::TableCell { row: 0, column, .. }) => {
+                let text = block.text.trim();
+                (!text.is_empty()).then(|| ((parent, *column), clip(text, SAMPLE_LABEL_CHARS)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// 一条判断样例（ADR-0049，D166）：原值，加原值前后一小段块文本。区间不合块文本时只给原值。
+fn sample_line(raw: &str, block: &TextBlock, span: (u32, u32)) -> String {
+    let value = clip(raw, SAMPLE_VALUE_CHARS);
+    let text = block.text.as_str();
+    let (start, end) = (span.0 as usize, span.1 as usize);
+    if start > end
+        || end > text.len()
+        || !text.is_char_boundary(start)
+        || !text.is_char_boundary(end)
+    {
+        return format!("值：{value}");
+    }
+    let mut from = start.saturating_sub(SAMPLE_CONTEXT_BYTES);
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    let mut to = (end + SAMPLE_CONTEXT_BYTES).min(text.len());
+    while !text.is_char_boundary(to) {
+        to -= 1;
+    }
+    let before = text[from..start].replace(['\n', '\r'], " ");
+    let after = text[end..to].replace(['\n', '\r'], " ");
+    let lead = if from > 0 { "…" } else { "" };
+    let tail = if to < text.len() { "…" } else { "" };
+    format!("值：{value}\n上下文：{lead}{before}【{value}】{after}{tail}")
+}
+
+/// 分组的标签：键值块的键名，或表格列的表头。
+fn group_label(block: &TextBlock, headers: &HashMap<(u32, u32), String>) -> Option<String> {
+    match &block.kind {
+        BlockKind::KeyValue { key } => Some(format!("键名：{}", clip(key, SAMPLE_LABEL_CHARS))),
+        BlockKind::TableCell { column, .. } => block
+            .parent_seq
+            .and_then(|parent| headers.get(&(parent, *column)))
+            .map(|header| format!("列名：{header}")),
+        _ => None,
+    }
+}
+
+/// 在本地按规则、键或物理列分组。每组至多三条样例，送原值、键名或列名与前后一小段原文（ADR-0049，D166）；
+/// 只有 `local`、`self-hosted` 的配置会走到这里（在线服务由出机闸门拒绝项目数据）。规则 ID 与提及 ID 不送给服务。
 fn hit_judge_works(
     view: &Query<'_>,
     doc: &Document,
@@ -295,6 +364,7 @@ fn hit_judge_works(
         .map(|block| (block.block_id.as_str(), block))
         .collect();
     let hits = extract::rule_hit_samples(view, &doc.id, doc.generation)?;
+    let headers = header_labels(&doc.blocks);
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for hit in &hits {
         let Some(block) = blocks.get(hit.block_id.as_str()) else {
@@ -316,23 +386,26 @@ fn hit_judge_works(
                 key,
             ))
             .or_default()
-            .push(hit);
+            .push((hit, *block));
     }
     Ok(groups
         .into_iter()
         .map(|((_, kind, class, _), members)| {
             let sample_indices = BTreeSet::from([0, members.len() / 2, members.len() - 1]);
+            let label = group_label(members[0].1, &headers)
+                .map(|label| format!("{label}\n"))
+                .unwrap_or_default();
             let samples = sample_indices
                 .into_iter()
-                .map(|i| members[i].shape.as_str())
+                .map(|i| sample_line(&members[i].0.raw, members[i].1, members[i].0.span))
                 .collect::<Vec<_>>()
                 .join("\n");
-            let body = format!("类型：{kind}\n结构：{class}\n样例形状：\n{samples}");
+            let body = format!("类型：{kind}\n结构：{class}\n{label}样例：\n{samples}");
             Work {
                 user: template::wrap_data(&body.chars().take(max_chars).collect::<String>()),
                 chunk: None,
                 header: None,
-                judged: members.into_iter().map(|hit| hit.id.clone()).collect(),
+                judged: members.into_iter().map(|(hit, _)| hit.id.clone()).collect(),
                 generation: doc.generation,
             }
         })
@@ -363,6 +436,7 @@ fn plan_relaxed(
         .iter()
         .map(|block| (block.block_id.as_str(), block))
         .collect();
+    let headers = header_labels(&document.blocks);
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for row in rows {
         let Some(block) = blocks.get(row.block.as_str()) else {
@@ -388,23 +462,26 @@ fn plan_relaxed(
                 unique,
             ))
             .or_default()
-            .push((row.id, row.shape));
+            .push((row.id, row.raw, row.span, *block));
     }
     let works = groups
         .into_iter()
         .map(|((_, kind, class, _, _), members)| {
+            let label = group_label(members[0].3, &headers)
+                .map(|label| format!("{label}\n"))
+                .unwrap_or_default();
             let samples = BTreeSet::from([0, members.len() / 2, members.len() - 1])
                 .into_iter()
-                .map(|i| members[i].1.as_str())
+                .map(|i| sample_line(&members[i].1, members[i].3, members[i].2))
                 .collect::<Vec<_>>()
                 .join("\n");
             Work {
                 user: template::wrap_data(&format!(
-                    "类型：{kind}\n结构：{class}\n样例形状：\n{samples}"
+                    "类型：{kind}\n结构：{class}\n{label}样例：\n{samples}"
                 )),
                 chunk: None,
                 header: None,
-                judged: members.into_iter().map(|(id, _)| id).collect(),
+                judged: members.into_iter().map(|(id, ..)| id).collect(),
                 generation: document.generation,
             }
         })
@@ -2408,4 +2485,69 @@ pub(crate) fn candidates(
         candidates,
         rejected_hidden: u32::try_from(hidden).unwrap_or(u32::MAX),
     })
+}
+
+#[cfg(test)]
+mod sample_tests {
+    use super::{BlockKind, SAMPLE_VALUE_CHARS, TextBlock, header_labels, sample_line};
+
+    fn block(seq: u32, parent: Option<u32>, kind: BlockKind, text: &str) -> TextBlock {
+        TextBlock {
+            seq,
+            block_id: format!("b{seq}"),
+            parent_seq: parent,
+            kind,
+            text: text.to_string(),
+        }
+    }
+
+    // REQ: LLM-007
+    #[test]
+    fn llm_007_sample_line_keeps_value_and_a_bounded_context_on_char_boundaries() {
+        let text = format!(
+            "{}密码={}{}",
+            "前文".repeat(40),
+            "FictionOnly7Z",
+            "后文".repeat(40)
+        );
+        let start = text.find("FictionOnly7Z").unwrap();
+        let end = start + "FictionOnly7Z".len();
+        let b = block(1, None, BlockKind::Paragraph, &text);
+        let line = sample_line("FictionOnly7Z", &b, (start as u32, end as u32));
+        assert!(line.starts_with("值：FictionOnly7Z\n上下文：…"));
+        assert!(line.contains("【FictionOnly7Z】") && line.ends_with('…'));
+        assert!(line.chars().count() < 200, "上下文有界：{line}");
+    }
+
+    // REQ: LLM-007
+    #[test]
+    fn llm_007_sample_line_falls_back_to_the_value_when_the_span_does_not_fit() {
+        let b = block(1, None, BlockKind::Paragraph, "短文本");
+        assert_eq!(sample_line("值A", &b, (2, 99)), "值：值A");
+        assert_eq!(sample_line("值A", &b, (1, 2)), "值：值A", "不在字符边界上");
+        let long = "x".repeat(SAMPLE_VALUE_CHARS + 10);
+        assert_eq!(
+            sample_line(&long, &b, (9, 99)),
+            format!("值：{}…", "x".repeat(SAMPLE_VALUE_CHARS))
+        );
+    }
+
+    // REQ: LLM-007
+    #[test]
+    fn llm_007_header_labels_take_row_zero_cells_per_table() {
+        let cell = |row, column| BlockKind::TableCell {
+            row,
+            column,
+            row_span: 1,
+            col_span: 1,
+        };
+        let blocks = vec![
+            block(2, Some(1), cell(0, 0), "账号"),
+            block(3, Some(1), cell(0, 1), "口令"),
+            block(4, Some(1), cell(1, 1), "Fiction-1"),
+        ];
+        let labels = header_labels(&blocks);
+        assert_eq!(labels.get(&(1, 1)).map(String::as_str), Some("口令"));
+        assert_eq!(labels.len(), 2);
+    }
 }

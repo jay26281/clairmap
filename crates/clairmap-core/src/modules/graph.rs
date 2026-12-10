@@ -21,8 +21,8 @@ pub(crate) use maintenance::invalidate_document;
 #[allow(unused_imports, reason = "供 10b 在资料事务内登记失效")]
 pub(crate) use maintenance::invalidate_removed_document;
 pub(crate) use read::{
-    RelationFilter, incident_relations, relation_detail, relation_page, relations_for_documents,
-    with_page_budget,
+    RelationFilter, incident_relations, relation_detail, relation_page, relations_at_mention,
+    relations_for_documents, with_page_budget,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::sample_entity_decision;
