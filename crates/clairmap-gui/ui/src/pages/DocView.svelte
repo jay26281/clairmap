@@ -22,6 +22,7 @@
     findHits,
     hasVisibleItems,
     sheetHidden,
+    kvKeyWidth,
     outline,
     present,
     sectionsOfSheet,
@@ -871,8 +872,11 @@
                   <SafeText value={key.member} />
                 </div>
               {/if}
+              {@const keyWidth = kvKeyWidth(section.items)}
               <article
                 class="r-paper"
+                class:kv-aligned={keyWidth !== null}
+                style:--kv-key={keyWidth === null ? undefined : `${keyWidth}em`}
                 data-label={t("doc.paper")}
                 class:r-page={key.page !== null}
                 class:r-slide={key.slide !== null}

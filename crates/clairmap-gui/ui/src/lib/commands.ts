@@ -50,6 +50,7 @@ export const COMMANDS = [
   "search.index-run",
   "entity.list",
   "entity.show",
+  "entity.stats",
   "relation.list",
   "relation.show",
 ] as const;
@@ -644,6 +645,8 @@ export interface EntityList {
 }
 
 export interface GraphEvidence {
+  /** 关系详情里这条证据所属的基础关系；实体证据不带。 */
+  base_relation_id?: string;
   mention_id: string;
   document_id: string;
   block_id?: string;
@@ -679,6 +682,15 @@ export interface EntityMember {
   retired: boolean;
 }
 
+/** `entity stats` 的一页：只计本页的已核实活跃实体，全项目总数要沿游标链求和（lib/graph.ts 的 sumEntityStats）。 */
+export interface EntityStats {
+  page_count: number;
+  by_type: { type: string; count: number }[];
+  by_category: { category: string; count: number }[];
+  next_cursor?: string;
+  projection: ProjectionStatus;
+}
+
 export interface EntityShow {
   entity: EntitySummary;
   requested_id?: string;
@@ -704,6 +716,8 @@ export interface RelationSummary {
   sources: GraphSource[];
   confidence: number;
   evidence_count: number;
+  /** 聚合了几条有效的基础关系；单条或历史详情可省略。 */
+  base_edge_count?: number;
   retired: boolean;
 }
 

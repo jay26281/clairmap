@@ -390,3 +390,30 @@ export function escapedText(value: string, rules: readonly Range[]): string {
     .map((part) => part.text)
     .join("");
 }
+
+/** 键列的上限（em）：再长的键在列里折行，值列另有 45% 的上限保护。 */
+export const KV_KEY_MAX_EM = 24;
+
+/**
+ * 一段里键值块的键列宽（em）：按最长的键估（中日韩字记 1em，其余记 0.6em），同一段的键值行共用这一列，
+ * 值才上下对齐。没有键值块时返回 null。
+ */
+export function kvKeyWidth(items: ReadingItem[]): number | null {
+  let widest: number | null = null;
+  for (const item of items) {
+    if (item.type !== "block") {
+      continue;
+    }
+    const kind = item.block.kind;
+    const key = kind.type === "key_value" ? (kind.key ?? "") : kind.type === "metadata" ? (kind.name ?? "") : null;
+    if (key === null) {
+      continue;
+    }
+    let width = 0;
+    for (const char of key) {
+      width += /[⺀-鿿가-힯豈-﫿＀-￯]/u.test(char) ? 1 : 0.6;
+    }
+    widest = Math.max(widest ?? 0, width);
+  }
+  return widest === null ? null : Math.min(Math.round(widest * 10) / 10 + 0.5, KV_KEY_MAX_EM);
+}

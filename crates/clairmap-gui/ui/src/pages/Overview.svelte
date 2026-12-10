@@ -6,6 +6,7 @@
   import Icon from "../lib/components/Icon.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import { bytesText, timeText } from "../lib/format";
+  import { countText, type EntityTotals } from "../lib/graph";
   import { label, t } from "../lib/i18n";
   import { pickPaths } from "../lib/ipc";
   import { BATCH_TYPE, visiblePending } from "../lib/registry";
@@ -14,6 +15,7 @@
     available,
     availableAll,
     call,
+    entityTotals,
     entityType,
     navigate,
     openNote,
@@ -79,7 +81,11 @@
       batches = (await call<BatchList>("batch.list", withProject({ limit: 5 }))).data ?? null;
     }
     await loadExtract();
+    entities = await entityTotals();
   }
+
+  /** 实体计数（entity stats 沿游标链求和）；图谱还没投影完时写成“至少”。 */
+  let entities = $state<EntityTotals | null>(null);
 
   async function pick(kind: "files" | "folders"): Promise<void> {
     stage(await pickPaths(kind));
@@ -158,6 +164,12 @@
       <button type="button" class="card metric" onclick={() => navigate({ page: "docs", filters: {}, view: "batches" })}>
         <span class="metric-k">{t("overview.batches")}</span><span class="metric-v">{stats.batches}</span>
       </button>
+      {#if entities && entitiesPage}
+        <button type="button" class="card metric" onclick={() => navigate({ page: "entities" })}>
+          <span class="metric-k">{t("overview.entities")}</span><span class="metric-v">{countText(entities.total, entities.complete)}</span>
+          {#if !entities.complete}<span class="metric-sub">{t("graph.count.partial")}</span>{/if}
+        </button>
+      {/if}
     </section>
 
     <div class="two-col">

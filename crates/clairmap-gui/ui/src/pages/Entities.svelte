@@ -22,14 +22,16 @@
   import Icon from "../lib/components/Icon.svelte";
   import type { IconName } from "../lib/icons";
   import SafeText from "../lib/components/SafeText.svelte";
-  import { evidenceTarget } from "../lib/graph";
+  import { countText, evidenceByBase, evidenceTarget, shortId, type EntityTotals } from "../lib/graph";
   import { label, t, type MessageKey } from "../lib/i18n";
+  import type { Outcome } from "../lib/ipc";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import {
     app,
     available,
     call,
     currentRules,
+    entityTotals,
     entityType,
     hasArg,
     navigate,
@@ -99,6 +101,24 @@
     listLoading = false;
   }
 
+  // —— 计数（entity stats 沿游标链求和；图谱没投影完时只当“至少”） ——
+  let totals = $state<EntityTotals | null>(null);
+  async function loadTotals(): Promise<void> {
+    totals = await entityTotals();
+  }
+  void loadTotals();
+  const categoryTotals = $derived.by(() => {
+    const sums = new Map<string, number>();
+    for (const [type, count] of totals?.byType ?? []) {
+      const category = entityType(type).category;
+      sums.set(category, (sums.get(category) ?? 0) + count);
+    }
+    return sums;
+  });
+  function countBadge(count: number | undefined): string {
+    return totals ? countText(count ?? 0, totals.complete) : "";
+  }
+
   // 视图或筛选变了：从首页重新列。
   $effect(() => {
     void [view, route.type, route.state];
@@ -132,6 +152,7 @@
   async function backfill(): Promise<void> {
     await startExtract({ all: true });
     await loadList();
+    await loadTotals();
   }
 
   /**
@@ -151,6 +172,7 @@
   async function retryGraph(status: ProjectionStatus): Promise<void> {
     await startExtract(retryParams(status));
     await loadList();
+    await loadTotals();
   }
 
   /**
@@ -228,23 +250,37 @@
     untrack(() => void loadDetail(id));
   });
 
-  /** 详情按同一个游标依次分页证据、别名、基础成员：接着取，追加到已有的后面。 */
+  /** 一次“加载更多”最多接着翻这么多个空页（游标还在、这一页什么都没带）。 */
+  const MORE_EMPTY_PAGES = 10;
+
+  /**
+   * 详情按同一个游标依次分页证据、别名、基础成员：接着取，追加到已有的后面。
+   * 某一页什么都没带而游标还在时接着翻，不让一次点击看起来没反应。
+   */
   async function loadMore(): Promise<void> {
     const mine = detailSeq;
     moreLoading = true;
     if (entity?.next_cursor) {
-      const outcome = await call<EntityShow>("entity.show", withProject({ id: entity.entity.id, cursor: entity.next_cursor }));
-      if (mine === detailSeq && outcome.data && entity) {
+      for (let tries = 0; tries < MORE_EMPTY_PAGES && entity?.next_cursor; tries += 1) {
+        const outcome: Outcome<EntityShow> = await call<EntityShow>("entity.show", withProject({ id: entity.entity.id, cursor: entity.next_cursor }));
+        if (mine !== detailSeq) {
+          break;
+        }
+        if (!outcome.ok || !outcome.data || !entity) {
+          detailError = outcome.error ?? null;
+          break;
+        }
+        const page: EntityShow = outcome.data;
         entity = {
-          ...outcome.data,
-          evidence: [...entity.evidence, ...outcome.data.evidence],
-          aliases: [...entity.aliases, ...outcome.data.aliases],
-          members: [...entity.members, ...outcome.data.members],
+          ...page,
+          evidence: [...entity.evidence, ...page.evidence],
+          aliases: [...entity.aliases, ...page.aliases],
+          members: [...entity.members, ...page.members],
         };
-        void loadNames(outcome.data.evidence);
-      }
-      if (mine === detailSeq && !outcome.ok) {
-        detailError = outcome.error ?? null;
+        void loadNames(page.evidence);
+        if (page.evidence.length + page.aliases.length + page.members.length > 0) {
+          break;
+        }
       }
     } else if (relation?.next_cursor) {
       const outcome = await call<RelationShow>("relation.show", withProject({ id: relation.relation.id, cursor: relation.next_cursor }));
@@ -258,6 +294,18 @@
     }
     moreLoading = false;
   }
+
+  /** 关系行的副行：类型、证据数，聚合了几条基础关系时再加“合并 N 条”。 */
+  function relationSub(item: RelationSummary): string {
+    const parts = [typeName(item.type), t("graph.evidence.count", { count: item.evidence_count })];
+    if ((item.base_edge_count ?? 1) > 1) {
+      parts.push(t("graph.relation.base", { count: item.base_edge_count ?? 1 }));
+    }
+    return parts.join(" · ");
+  }
+
+  /** 实体的证据还没取全（已取的少于证据数）：“加载更多”放在证据后面。 */
+  const evidencePending = $derived(entity !== null && entity.evidence.length < entity.entity.evidence_count);
 
   /** 关系按类型分组（实体详情里）。 */
   const incidentGroups = $derived.by(() => {
@@ -392,7 +440,7 @@
 {/snippet}
 
 {#snippet evidenceList(items: GraphEvidence[])}
-  {#each items as item (item.mention_id + item.evidence_generation)}
+  {#each items as item ((item.base_relation_id ?? "") + item.mention_id + item.evidence_generation)}
     {@const openable = !item.unavailable && item.block_id && item.span}
     <button type="button" class="evid" disabled={!openable} title={openable ? t("graph.evidence.open") : undefined} onclick={() => openEvidence(item)}>
       <span class="evid-loc">
@@ -419,6 +467,7 @@
   <nav class="subnav" hidden={stacked} aria-label={t("graph.filter.type")}>
     <button type="button" class:on={view === "entities" && !route.type} onclick={() => pickType(undefined)}>
       <Icon name="entities" /><span class="grow ell">{t("graph.nav.all")}</span>
+      {#if totals}<span class="count" title={totals.complete ? undefined : t("graph.count.partial")}>{countBadge(totals.total)}</span>{/if}
     </button>
     {#each entityTypeGroups as [category, types] (category)}
       {@const open = opened === category || activeCategory === category}
@@ -429,12 +478,14 @@
         onclick={() => (opened = open && activeCategory !== category ? null : category)}
       >
         <Icon name={categoryIcon(category)} /><span class="grow ell">{category}</span>
+        {#if totals}<span class="count" title={totals.complete ? undefined : t("graph.count.partial")}>{countBadge(categoryTotals.get(category))}</span>{/if}
         <Icon name={open ? "down" : "expand"} size={14} />
       </button>
       {#if open}
         {#each types as entry (entry.id)}
           <button type="button" class="sub" class:on={view === "entities" && route.type === entry.id} onclick={() => pickType(entry.id)}>
             <span class="grow ell">{entry.name}</span>
+            {#if totals}<span class="count">{countBadge(totals.byType.get(entry.id))}</span>{/if}
           </button>
         {/each}
       {/if}
@@ -577,8 +628,8 @@
 
           <div class="section-title">{t("graph.detail.evidence", { count: summary.evidence_count })}</div>
           {@render evidenceList(entity.evidence)}
-          <!-- 详情的游标依次分页证据、别名、成员，与下面的关系无关，所以按钮紧跟证据 -->
-          {#if entity.next_cursor}
+          <!-- 详情的游标依次分页证据、别名、成员：证据还没取全时按钮紧跟证据；证据取全了，剩下的是别名与成员，按钮挪到详情末尾 -->
+          {#if entity.next_cursor && evidencePending}
             <div class="row"><button type="button" disabled={moreLoading} onclick={loadMore}>{t("graph.detail.more.entity")}</button></div>
           {/if}
 
@@ -593,6 +644,7 @@
                     <span class="muted">{item.from.id === summary.id ? "→" : "←"}</span>
                     {@render entityRef(other.id, other.type, other.label)}
                     {@render stateTag(item.state, item.retired)}
+                    {#if (item.base_edge_count ?? 1) > 1}<span class="muted">{t("graph.relation.base", { count: item.base_edge_count ?? 1 })}</span>{/if}
                     <button type="button" class="link" onclick={() => select(item.id)}>{t("graph.relation.open")}</button>
                   </div>
                 {/each}
@@ -630,13 +682,20 @@
               </div>
             {/each}
           {/if}
+          {#if entity.next_cursor && !evidencePending}
+            <div class="row"><button type="button" disabled={moreLoading} onclick={loadMore}>{t("graph.detail.more.rest")}</button></div>
+          {/if}
 
         {:else if relation}
           {@const summary = relation.relation}
+          {@const groups = evidenceByBase(relation.evidence)}
           <div class="tag-row">
             {@render stateTag(summary.state, summary.retired)}
             <span class="tag">{t("graph.confidence", { value: percent(summary.confidence) })}</span>
             <span class="tag">{t("graph.detail.sources.tag", { sources: summary.sources.map((source) => label("graph.source", source)).join("、") })}</span>
+            {#if (summary.base_edge_count ?? 1) > 1}
+              <span class="tag" title={t("graph.relation.base.hint")}>{t("graph.relation.base", { count: summary.base_edge_count ?? 1 })}</span>
+            {/if}
           </div>
           <div class="section-title">{t("graph.detail.attributes")}</div>
           <dl class="facts">
@@ -652,7 +711,18 @@
             <dd><code>{summary.id}</code></dd>
           </dl>
           <div class="section-title">{t("graph.detail.evidence", { count: summary.evidence_count })}</div>
-          {@render evidenceList(relation.evidence)}
+          {#if groups.length > 1 || (summary.base_edge_count ?? 1) > 1}
+            <!-- 聚合关系：证据按所属的基础关系分段 -->
+            {#each groups as group, index (index)}
+              <div class="graph-base-head muted">
+                {t("graph.relation.base.of")}
+                {#if group.base}<code title={group.base}>{shortId(group.base)}</code>{/if}
+              </div>
+              {@render evidenceList(group.items)}
+            {/each}
+          {:else}
+            {@render evidenceList(relation.evidence)}
+          {/if}
           {#if relation.next_cursor}
             <div class="row"><button type="button" disabled={moreLoading} onclick={loadMore}>{t("graph.detail.more")}</button></div>
           {/if}
@@ -687,7 +757,9 @@
         </span>
         {@render stateTag(item.state, item.retired)}
       </span>
-      <span class="item-sub"><span class="ell">{typeName(item.type)} · {t("graph.evidence.count", { count: item.evidence_count })}</span></span>
+      <span class="item-sub">
+        <span class="ell">{relationSub(item)}</span>
+      </span>
     </span>
   </button>
 {/snippet}
