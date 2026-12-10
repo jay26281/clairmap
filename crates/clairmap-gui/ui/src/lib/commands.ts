@@ -868,6 +868,8 @@ export interface LlmTestReport {
   applied_tier?: number;
   /** 没有提醒时核心省略这个字段。 */
   warnings?: LlmWarning[];
+  /** 取消时为真：配置没有写回。 */
+  interrupted?: boolean;
 }
 
 export interface LlmRecommendation {

@@ -29,7 +29,8 @@
     tierText,
     type ConfigForm,
   } from "../lib/llm";
-  import { available, call, callWithPassword, manifestEntry, pushNotice } from "../lib/state.svelte";
+  import { newToken } from "../lib/format";
+  import { available, call, callWithPassword, cancelCall, manifestEntry, pushNotice, watchProgress } from "../lib/state.svelte";
   import { onDestroy } from "svelte";
 
   type Problem = { code: string; message: string; hint?: string } | null;
@@ -45,6 +46,11 @@
   // —— 测试 ——
   let testing = $state<string | null>(null);
   let testQuick = $state(true);
+  /** 测试的进度（核心每做完一项探针发一个 analyzing 事件：completed 是已完成数，files_seen 是总数）与取消。 */
+  let testToken: string | null = null;
+  let testProgress = $state<{ done: number; total: number } | null>(null);
+  let cancelling = $state(false);
+  let unwatch: (() => void) | null = null;
   let elapsed = $state(0);
   let timer: ReturnType<typeof setInterval> | null = null;
   /** 测试要几分钟：结束时这一页可能已经关了，那时不再改这里的状态（档位已由核心写回，下次打开时列表里就有）。 */
@@ -58,7 +64,8 @@
   let keyInput = $state<HTMLInputElement | null>(null);
   let keyFilled = $state(false);
   let addError = $state<Problem>(null);
-  let addWarnings = $state<LlmWarning[]>([]);
+  /** 添加时核心给的提醒，跟着那一套配置走：配置删了或换了别的，就不再显示。 */
+  let addWarnings = $state<{ name: string; warnings: LlmWarning[] } | null>(null);
   const keyReady = $derived(manifestEntry("llm.config-add")?.password_input === true);
 
   // —— 硬件 ——
@@ -84,6 +91,10 @@
     selected = name;
     removing = null;
     detail = null;
+    // 换了配置，测试方式回到“只测连通”（完整测试要几分钟，不该沿用上一次的选择）。
+    if (testing === null) {
+      testQuick = true;
+    }
     if (report?.config.name !== name) {
       report = null;
       testError = null;
@@ -135,36 +146,64 @@
     }
   }
 
-  async function runTest(name: string): Promise<void> {
+  async function runTest(name: string, quick = testQuick): Promise<void> {
     if (testing) {
       return;
     }
     testing = name;
+    testQuick = quick;
     report = null;
     testError = null;
     elapsed = 0;
+    testProgress = null;
+    cancelling = false;
     timer = setInterval(() => (elapsed += 1), 1000);
-    // 核心的 llm test 还不发进度、也不看中断标志：这里只显示已用时间，不放取消按钮。
-    const outcome = await call<LlmTestReport>("llm.test", { name, quick: testQuick });
+    const token = newToken();
+    testToken = token;
+    unwatch = watchProgress(token, (progress) => {
+      if (progress.phase === "analyzing") {
+        testProgress = { done: progress.completed, total: progress.files_seen };
+      }
+    });
+    const outcome = await call<LlmTestReport>("llm.test", { name, quick }, token);
+    unwatch?.();
+    unwatch = null;
+    testToken = null;
     stopTimer();
     if (gone) {
       return;
     }
     testing = null;
-    // 没连上时以带报告的失败结束：报告照样显示。
+    cancelling = false;
+    // 没连上时以带报告的失败结束：报告照样显示。取消时报告里 interrupted 为真，档位没有写回。
     report = outcome.data ?? null;
-    testError = outcome.ok ? null : (outcome.error ?? null);
+    testError = outcome.ok || report?.interrupted ? null : (outcome.error ?? null);
     await load();
     if (selected === name && available("llm.config-show")) {
       detail = (await call<LlmConfigDetail>("llm.config-show", { name })).data ?? detail;
     }
   }
 
+  async function cancelTest(): Promise<void> {
+    if (testToken === null || cancelling) {
+      return;
+    }
+    cancelling = true;
+    if (!(await cancelCall(testToken))) {
+      cancelling = false;
+    }
+  }
+
+  /** 提醒的写法：核心的“还没有档位”是命令行的说法，界面换成中文说明加“去测试”。 */
+  function warningText(warning: LlmWarning): string | null {
+    return warning.code === "no_tier" ? t("llm.warn.no_tier") : null;
+  }
+
   function openAdd(): void {
     adding = true;
     form = emptyForm();
     addError = null;
-    addWarnings = [];
+    addWarnings = null;
   }
 
   function closeAdd(): void {
@@ -206,7 +245,7 @@
     addError = null;
     const added = outcome.data.config.name;
     adding = false;
-    addWarnings = outcome.data.warnings ?? [];
+    addWarnings = { name: added, warnings: outcome.data.warnings ?? [] };
     pushNotice(t(outcome.data.replaced ? "llm.replaced" : "llm.added", { name: added }), { sticky: false });
     await load();
     await select(added);
@@ -248,6 +287,7 @@
   onDestroy(() => {
     gone = true;
     stopTimer();
+    unwatch?.();
   });
   void load();
   void loadHw();
@@ -354,11 +394,6 @@
   </section>
 {/if}
 
-{#if addWarnings.length > 0}
-  <div class="box warn">
-    {#each addWarnings as warning (warning.code)}<div><SafeText value={warning.message} mode="content" /></div>{/each}
-  </div>
-{/if}
 
 {#if current}
   <section class="card">
@@ -392,6 +427,20 @@
       <dt>{t("llm.form.key")}</dt><dd>{current.has_api_key ? t("llm.key.stored") : t("llm.key.none")}</dd>
       <dt>{t("llm.created")}</dt><dd>{timeText(current.created_at)}</dd>
     </dl>
+    {#if addWarnings && addWarnings.name === current.name && addWarnings.warnings.length > 0}
+      <div class="box warn">
+        {#each addWarnings.warnings as warning (warning.code)}
+          <div>
+            {#if warningText(warning)}
+              {warningText(warning)}
+              {#if warning.code === "no_tier" && available("llm.test") && testing === null}
+                <button type="button" class="sm" onclick={() => runTest(current.name, false)}>{t("llm.warn.go.test")}</button>
+              {/if}
+            {:else}<SafeText value={warning.message} mode="content" />{/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
     {#if detail?.warnings && detail.warnings.length > 0}
       <div class="box warn">
         <!-- 去向的提醒照核心返回的原文显示 -->
@@ -407,11 +456,21 @@
       </div>
       {#if testing === current.name}
         <div class="muted">{t(testQuick ? "llm.test.running.quick" : "llm.test.running.full", { elapsed: elapsedText(elapsed) })}</div>
+        <div class="row test-progress">
+          {#if testProgress}
+            <progress max={Math.max(testProgress.total, 1)} value={Math.min(testProgress.done, testProgress.total)}></progress>
+            <span class="muted">{t("llm.test.progress", { done: testProgress.done, total: testProgress.total })}</span>
+          {:else}
+            <progress></progress>
+          {/if}
+          <button type="button" class="sm" disabled={cancelling} onclick={cancelTest}>{cancelling ? t("llm.test.cancelling") : t("llm.test.cancel")}</button>
+        </div>
       {:else if testing}
         <div class="muted">{t("llm.test.other", { name: testing })}</div>
       {/if}
       {#if report && report.config.name === current.name}
         <ErrorBox error={testError} />
+        {#if report.interrupted}<div class="box">{t("llm.test.interrupted")}</div>{/if}
         <table class="tbl probes">
           <thead><tr><th>{t("llm.probe")}</th><th>{t("llm.probe.result")}</th><th>{t("llm.probe.value")}</th><th>{t("llm.probe.time")}</th></tr></thead>
           <tbody>

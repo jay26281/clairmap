@@ -1,6 +1,6 @@
 // 与 Rust 一侧通信的唯一出口：整个前端只有这个文件调用 invoke 与 listen。
-// 界面登记的进程内命令只有五个：通用命令入口、带口令的通用入口、命令清单（能力发现）、显示规则、系统的文件选择框
-// （crates/clairmap-gui/src/app.rs）。
+// 界面登记的进程内命令只有六个：通用命令入口、带口令的通用入口、命令清单（能力发现）、显示规则、系统的文件选择框、
+// 取消一次进行中的调用（crates/clairmap-gui/src/app.rs）。
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -79,6 +79,11 @@ export function displayRules(): Promise<DisplayRules> {
 
 export function pickPaths(kind: "files" | "folders"): Promise<string[]> {
   return invoke<string[]>("pick_paths", { kind });
+}
+
+/** 请求取消一次进行中的调用（按发起时给的进度标记）；返回是否找到这次调用。支持中断的命令自己收尾。 */
+export function cancelCommand(token: string): Promise<boolean> {
+  return invoke<boolean>("cancel_command", { token });
 }
 
 export function onProgress(handler: (progress: Progress) => void): Promise<UnlistenFn> {

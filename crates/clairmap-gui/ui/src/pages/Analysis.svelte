@@ -106,16 +106,18 @@
     dictionary = outcome.data ?? dictionary;
   }
 
-  // 有任务在跑或排着时每 3 秒刷新一次；队列空了就停。
+  // 一直刷新：有任务在跑或排着时每 3 秒，空闲时每 10 秒（命令行或别的窗口入队的任务也能看到）。
   let timer: ReturnType<typeof setInterval> | null = null;
+  let period = 0;
   $effect(() => {
-    const live = running || progress.active > 0;
+    const wanted = running || progress.active > 0 ? 3000 : 10000;
     untrack(() => {
-      if (live && timer === null) {
-        timer = setInterval(() => void load(), 3000);
-      } else if (!live && timer !== null) {
-        clearInterval(timer);
-        timer = null;
+      if (wanted !== period) {
+        if (timer !== null) {
+          clearInterval(timer);
+        }
+        period = wanted;
+        timer = setInterval(() => void load(), wanted);
       }
     });
   });
