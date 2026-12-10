@@ -299,9 +299,9 @@
 - 节点形状与图标表示类别，颜色表示风险（第 9.3 节）；候选的节点与边用虚线。
 - 交互：单击选中，双击展开邻居，拖动固定位置，框选多选；右键：展开邻居、隐藏、只看这个子图、查看证据、在实体页打开。
 - 布局：力导向（缺省）、分层、按大类分簇；视图（筛选 + 布局 + 固定位置）可保存为项目内的命名视图。
-- 千级节点流畅（GRF-005）；超过阈值时先按大类聚合，点开再展开。
+- 千级节点流畅（GRF-005），以无显卡的机器为准；画布上要显示的节点超过 **2000** 个时先按大类聚合（每个大类一个汇总节点，标出数量），点开再展开。阈值按无显卡机器上布局 Worker 的实测再调，但不超过 5000（D135）。
 - 路径分析（GRF-006，M4）：选起点（一个凭据或入口），列出可达资产并在画布上高亮路径。
-- 渲染库在图谱落地时用千级节点的样本比较 sigma.js + graphology 与 Cytoscape.js 再定（D135）。
+- 渲染用 Cytoscape.js，布局在随包的 Worker 里算（D135，评测见第 13.6 节）；内容安全策略不放宽。
 
 ### 6.9 发现
 
@@ -716,7 +716,7 @@ Tabler Icons（MIT），一套线性图标，SVG 随包内置、按需打包，�
 | D132 | U8 | 单实例 |
 | D133 | U9 | 阅读器可在新窗口打开 |
 | D134 | U10 | 托盘、全局快捷键与快速记录窗归常驻服务 |
-| D135 | U11 | 图谱渲染库到 G5 实测再定 |
+| D135 | U11 | 图谱渲染用 Cytoscape.js，布局在随包的 Worker 里算（G5 评测后定，2026-12-10） |
 | D136 | U12 | 为界面补的核心命令能力 |
 | D137 | U13 | 最小窗口与断点 |
 | D138 | U14 | 资料分类：类别、敏感级别、标签三个维度，人工、规则、模型三种来源；需求清单新增 ING-017 |
@@ -828,3 +828,99 @@ G1 有意留到后面的：
 - **窗口标题**：显示公司简称的开关记待办。标题目前由 Rust 一侧固定为产品名，改为显示项目名要在 Rust 一侧随项目切换设置标题，留到那项待办一起做。
 - **图谱没发布全时的下一步**：横幅除了说明原因，还按原因给出下一步。排队、被中断、项目库正忙时给“重试”，即一次抽取：核心在每次抽取收尾时接着处理图谱待办。发布失败、输入已变化、抽取被截断、超出预算时先“重试”，仍不全再“补建图谱”（全部重新抽取）。“重试”对发布失败带 `retry_failed`，对输入已变化带 `stale`（核心有这两个参数时）。解析不完整时两者都补不上，提示到资料页重新解析。核心没有对应参数时改为给出命令行写法。
 - 项目设置入口、状态胶囊（自检结果）与快捷键页这次没做；实体详情的确认、驳回、合并另开 G4 写操作的 PR。
+
+### 13.6 G5 图谱渲染库评测（D135，已定）
+
+D135 原定比较 sigma.js + graphology 与 Cytoscape.js。这次把常见的另外五个也放进来一起比：vis-network、AntV G6、Apache ECharts（graph 系列）、force-graph、cosmos.gl。评测台在仓库之外的临时目录，依赖没有进 `package.json`。协调方 2026-12-10 采纳下面的推荐，已在 ADR-0043 第 11 节补记，连同附带的条件（CSP 一字不改并由测试断言、布局依赖到实现时再选、超过阈值先按大类聚合、性能以无显卡机器为准），没有另取编号。
+
+**环境与方法**
+
+- 机器：8 个逻辑核（Haswell），没有独立显卡；WebGL 走 Windows 的软件光栅（ANGLE → Microsoft Basic Render Driver）。这与 M2 的硬件基线（无 GPU）一致，可以当作用户机器的下限；有显卡的机器上 WebGL 类的库会快得多。
+- 浏览器：Edge 158（与 WebView2 同一内核），独立窗口在前台，用 DevTools 协议取结果。
+- 页面带与界面相同的内容安全策略（`script-src 'self'`、`style-src 'self'`，无 `unsafe-inline` 与 `unsafe-eval`），监听 `securitypolicyviolation` 收集违规。
+- 样本：随机分簇的图，n 个节点、约 1.5n 条边，标签像“10.3.17.2 主机 17”，其中一条故意写成 `<b>粗体?</b>` 加双向覆盖字符。坐标预先算好，渲染与布局分开比。
+- 帧率：程序每帧改一次缩放与平移，持续 3 秒，数主线程的动画帧；Cytoscape 与 sigma 另数了库自己的渲染事件，与动画帧一致。
+- 体积：每个库单独用 Vite 构建（压缩后），gzip 级别 9。
+- 维护情况：npm 上最近 12 个月的正式版本数与维护者数（2026-12-10 取）。
+
+**静态比较**
+
+| 库 | 版本 | 许可证（含全部传递依赖） | 压缩后 / gzip | 渲染方式 | 近 12 个月版本 / 维护者 |
+|---|---|---|---|---|---|
+| Cytoscape.js | 3.35.1 | MIT，无依赖 | 433 / 136 KiB | Canvas 2D | 11 / 6 |
+| sigma.js + graphology | 4.0.6 + 0.26.0 | MIT | 427 / 105 KiB | WebGL | 8 / 2（graphology 0 / 1） |
+| vis-network | 10.1.7 | Apache-2.0 或 MIT，无依赖 | 506 / 152 KiB | Canvas 2D | 9 / 4 |
+| AntV G6 | 5.1.1 | MIT、ISC、BSD、0BSD、Apache-2.0（91 个依赖） | 1390 / 395 KiB | Canvas（@antv/g） | 5 / 72 |
+| ECharts | 6.1.0 | Apache-2.0（zrender BSD-3-Clause） | 380 / 126 KiB | Canvas | 1 / 9 |
+| force-graph | 1.52.1 | MIT、ISC，dompurify 为 MPL-2.0 或 Apache-2.0 | 219 / 76 KiB | Canvas 2D | 7 / 1 |
+| cosmos.gl | 3.6.1 | MIT、ISC，dompurify 同上 | 794 / 209 KiB | WebGL（GPU 力导向） | 13 / 2 |
+
+许可证都没有 GPL 或 AGPL；dompurify 取 Apache-2.0 即可。
+
+**渲染（预先给坐标；首帧毫秒 / 缩放平移时的帧率）**
+
+| 库 | 500 节点 | 2000 节点 | 5000 节点 |
+|---|---|---|---|
+| Cytoscape.js | 408 ms / 32 | 1097 ms / 32 | 2155 ms / 31 |
+| sigma.js | 294 ms / 32 | 472 ms / 13 | 707 ms / 6 |
+| vis-network | 223 ms / 32 | 551 ms / 16 | 890 ms / 7 |
+| AntV G6 | 935 ms / 25 | 3014 ms / 6 | 6802 ms / 3 |
+| ECharts | 247 ms / 12 | 610 ms / 3 | 1264 ms / 1 |
+| force-graph | 69 ms / 30 | 94 ms / 18 | 107 ms / 7 |
+| cosmos.gl | 89 ms / 31 | 108 ms / 20 | 100 ms / 13 |
+
+（这台机器的动画帧上限约 32 帧；Cytoscape 与 sigma 都在可见范围外时不画小字号的标签。）
+
+**力导向布局（2000 节点，在主线程同步算）**：vis-network 的 barnesHut 稳定 300 步约 4.2 秒；graphology-layout-forceatlas2 同步 300 步约 16 秒；cytoscape-fcose 约 25 秒，Cytoscape 自带的 cose 超过 90 秒没算完。哪个库自带的布局都会让界面卡上几秒，所以布局不应放在主线程，与渲染库的选择无关（见下面的推荐）。
+
+**内容安全策略**
+
+- 打包产物都没有 `eval` 与 `new Function`，现行的 `script-src 'self'` 都能跑。
+- `style-src`：Cytoscape 往 `<head>` 插一个 `<style>`，内容只有容器的 `position: relative`，被拦下，功能不受影响。在 `index.html` 里放一个 id 为 `__________cytoscape_stylesheet` 的 `<link rel="stylesheet">`（指向本程序自带的样式文件），它看到已有就不再插，违规也就没了。force-graph 的提示框（float-tooltip）也插 `<style>`，被拦下后提示框没有样式。其余几个没有违规。所有库都是通过 CSSOM 改元素样式，这一点 CSP 不管。
+- `worker-src`：graphology-layout-forceatlas2 的后台版本用 `blob:` 地址起 Worker，被现行策略拦下（只有同步版本能用）。不放宽策略的办法是自己写一个随包的 Worker 文件（来源是 `'self'`）。
+
+**标签与 SafeText**
+
+六个 Canvas 或 WebGL 库的标签都用 `fillText` 或字形纹理按纯文本画，`<b>` 原样显示，不会解析成 HTML。但双向覆盖字符照样起作用，所以标签交给库之前要先过一遍与 SafeText 相同的显示规则（控制字符、零宽与双向控制换成可见标记），即抽出一个“按 SafeText 规则得到纯文本”的函数，画布上只用它的结果。各库都有不该用的 HTML 路径，选定后在代码里禁用、由测试把关：
+
+- sigma 4 的 HTML 节点与图片节点（内部用 `innerHTML`）；
+- vis-network 的 `font.multi: "html"`；
+- G6 的 HTML 节点；
+- ECharts 的提示框（缺省按 HTML 渲染）与富文本 `{样式|文字}` 语法；
+- force-graph 的 `nodeLabel` 提示框（按 HTML 插入）。
+
+Cytoscape 的标签只有文本，没有 HTML 路径。
+
+**主题**：这些库都用 JS 传颜色，不读 CSS。界面读第 9.1 节的令牌（`getComputedStyle`），在 `prefers-color-scheme` 变化时重设样式，每个库都能做到（Cytoscape 是 `cy.style().fromJson(...).update()`，sigma 是改设置与节点属性后 `refresh()`）。
+
+**交互能力（对照第 6.8 节）**
+
+| 能力 | Cytoscape.js | sigma.js | vis-network |
+|---|---|---|---|
+| 单击、双击、右键事件 | 自带（tap、dbltap、cxttap） | 自带 | 自带 |
+| 拖动固定位置 | 自带（`lock`） | 要自己写 | 自带 |
+| 框选多选 | 自带 | 要插件或自己写 | 没有（只有 Ctrl 多选） |
+| 候选用虚线（节点边框、边） | 自带（`border-style`、`line-style`） | 要自写着色程序 | 自带 |
+| 按大类分簇 | 复合节点，自带 | 要自己画 | 聚类 API，自带 |
+| 分层布局 | 自带（breadthfirst），另有扩展 | 要自己算 | 自带（hierarchical） |
+| 节点图标 | 背景图（要用随包的文件，`img-src 'self'` 不收 `data:`） | 图片节点（内部经 HTML，见上） | 图片节点 |
+
+**结论（已定）：Cytoscape.js（渲染）+ 自己的布局 Worker**
+
+- 没有显卡时只有它在 5000 节点还能维持约 30 帧；sigma、vis-network 在 2000 节点就降到 13 到 16 帧，5000 节点 6 到 7 帧。用户机器多半是没有独显的办公机或虚拟机，GRF-005 的“千级节点流畅”按这个下限算。
+- 第 6.8 节要的交互（框选、拖动固定、虚线候选、复合节点分簇、右键）大多自带，自己写的代码最少。
+- MIT，没有依赖，gzip 后 136 KiB；维护活跃（近 12 个月 11 个版本，6 个维护者）。
+- 标签只有文本路径，CSP 只差一处 `<style>`，用 `<link>` 占位即可，策略不用放宽。
+- 布局不用库自带的：在一个随包的 Worker 里用 d3-force 或 graphology-layout-forceatlas2 的同步版本算坐标，算完按 `preset` 交给 Cytoscape，界面不卡。超过阈值先按大类聚合（第 6.8 节），一屏几千个节点的布局本来就少见。这个 Worker 的依赖到实现时再按许可证检查（ARC-010）。
+- 没选的：
+  - sigma.js 在有显卡的机器上扩展性最好，但没有显卡时帧率不够，框选、虚线、分簇要自己写，graphology 一年没有发版。
+  - cosmos.gl 适合数万节点，但不自带标签与交互。
+  - vis-network 交互能力全，但渲染帧率与 sigma 相当，体积更大。
+  - G6 体积大、这里最慢。
+  - ECharts 是图表库，关系图在这里最慢，提示框缺省走 HTML。
+  - force-graph 最小也最快出首帧，但交互少，只有一个维护者，CSP 有违规。
+- 定下来之后要做的：
+  - 依赖进锁文件，过 `cargo xtask arch` 的 npm 许可证检查（ADR-0040 第 4 节）；
+  - 加上 `<link>` 占位；
+  - 抽出标签的纯文本函数，测试核对不走 HTML 路径；
+  - 在 ADR-0043 第 11 节补记选定的库。
