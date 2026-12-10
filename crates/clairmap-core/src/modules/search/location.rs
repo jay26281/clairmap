@@ -1050,6 +1050,7 @@ mod tests {
             .read(|global| {
                 Ok(p.session.db.read(|view| {
                     let proof = |_: &str| Ok(Some(1));
+                    let published = |_: &str, _: Option<u32>| Ok(Some(1));
                     let snap = Snapshot::new(
                         view,
                         1,
@@ -1058,8 +1059,9 @@ mod tests {
                             reason: None,
                             pending: Some(0),
                         },
+                        &published,
                         &proof,
-                        &proof,
+                        None,
                     );
                     let start = Position::default();
                     let detail = resolve::entity_detail(&snap, &ip_id, &start, 1)

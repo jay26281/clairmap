@@ -1,0 +1,17 @@
+{
+  "$id": "urn:clairmap:schema:cli.llm-column-revoke-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "撤销结果；没有生效提及时返回 0。",
+  "properties": {
+    "retired": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "retired"
+  ],
+  "title": "LlmColumnRevokeResult",
+  "type": "object"
+}

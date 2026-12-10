@@ -3,15 +3,106 @@
 use std::fmt::Write;
 
 use clairmap_contracts::entity::{
-    EntityAliasValue, EntityIdentityKind, EntityList, EntityShow, EntitySummary, GraphEvidence,
-    ProjectionReason, ProjectionState, ProjectionStatus,
+    EntityAliasValue, EntityDecisionOperation, EntityDecisionResult, EntityDecisionWarning,
+    EntityIdentityKind, EntityList, EntitySelection, EntitySelectionState, EntityShow,
+    EntitySummary, GraphEvidence, ProjectionReason, ProjectionState, ProjectionStatus,
 };
 use clairmap_contracts::ontology::{Source, Status};
 use clairmap_core::text::safe_display;
 use serde_json::Value;
 
-pub(super) const RENDERERS: &[(&str, super::Renderer)] =
-    &[("entity.list", render_list), ("entity.show", render_show)];
+pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
+    ("entity.list", render_list),
+    ("entity.show", render_show),
+    ("entity.create", render_decision),
+    ("entity.merge", render_decision),
+    ("entity.split", render_decision),
+    ("entity.cannot-link", render_decision),
+    ("entity.confirm", render_decision),
+    ("entity.reject", render_decision),
+    ("entity.alias-add", render_decision),
+    ("entity.alias-remove", render_decision),
+    ("entity.select-mention", render_decision),
+    ("entity.selection", render_selection),
+];
+
+fn render_decision(data: &Value) -> Option<String> {
+    let result: EntityDecisionResult = serde_json::from_value(data.clone()).ok()?;
+    let operation = match result.operation {
+        EntityDecisionOperation::CreateSoft => "登记软实体",
+        EntityDecisionOperation::Merge => "合并实体",
+        EntityDecisionOperation::Split => "拆分实体",
+        EntityDecisionOperation::CannotLink => "记录不得自动合并",
+        EntityDecisionOperation::Confirm => "确认实体",
+        EntityDecisionOperation::Reject => "驳回实体",
+        EntityDecisionOperation::AliasAdd => "添加别名",
+        EntityDecisionOperation::AliasRemove => "停用别名",
+        EntityDecisionOperation::SelectCandidate => "锁定提及解释",
+        EntityDecisionOperation::ClearCandidateSelection => "清除提及选择",
+    };
+    let mut out = format!(
+        "已{operation}；操作 ID：{}\n",
+        safe_display(&result.operation_id)
+    );
+    write_ids(&mut out, "基础实体 ID", &result.basis_entity_ids);
+    write_ids(&mut out, "规范实体 ID", &result.canonical_entity_ids);
+    if let Some(alias_id) = result.alias_id {
+        let _ = writeln!(out, "别名 ID：{}", safe_display(&alias_id));
+    }
+    if let Some(mention_id) = result.mention_id {
+        let _ = writeln!(out, "提及 ID：{}", safe_display(&mention_id));
+    }
+    if let Some(state) = result.selection_state {
+        let _ = writeln!(out, "选择状态：{}", selection_state_label(state));
+    }
+    for warning in result.warnings {
+        let message = match warning {
+            EntityDecisionWarning::CannotLink => "已有不得自动合并的决定；本次人工合并仍已生效。",
+        };
+        let _ = writeln!(out, "注意：{message}");
+    }
+    Some(out)
+}
+
+fn write_ids(out: &mut String, label: &str, ids: &[String]) {
+    if !ids.is_empty() {
+        let _ = writeln!(
+            out,
+            "{label}：{}",
+            ids.iter()
+                .map(|id| safe_display(id))
+                .collect::<Vec<_>>()
+                .join("、")
+        );
+    }
+}
+
+fn render_selection(data: &Value) -> Option<String> {
+    let result: EntitySelection = serde_json::from_value(data.clone()).ok()?;
+    let mut out = format!(
+        "提及 {}；选择状态：{}\n",
+        safe_display(&result.mention_id),
+        selection_state_label(result.state)
+    );
+    if let Some(entity_type) = result.selected_type {
+        let _ = writeln!(out, "选择的类型：{}", entity_type.name_zh());
+    }
+    if let Some(mention_id) = result.selected_mention_id {
+        let _ = writeln!(out, "选择的提及 ID：{}", safe_display(&mention_id));
+    }
+    if let Some(operation_id) = result.operation_id {
+        let _ = writeln!(out, "选择操作 ID：{}", safe_display(&operation_id));
+    }
+    Some(out)
+}
+
+fn selection_state_label(state: EntitySelectionState) -> &'static str {
+    match state {
+        EntitySelectionState::Automatic => "自动仲裁",
+        EntitySelectionState::Selected => "已锁定",
+        EntitySelectionState::Pending => "保留锁定，等待解释重现",
+    }
+}
 
 fn render_list(data: &Value) -> Option<String> {
     let result: EntityList = serde_json::from_value(data.clone()).ok()?;
@@ -128,7 +219,7 @@ fn identity_text(kind: EntityIdentityKind, canon_v: Option<u32>) -> String {
 pub(super) fn projection_header(projection: ProjectionStatus) -> String {
     let state = match projection.state {
         ProjectionState::Current => "最新",
-        ProjectionState::BackfillRequired => "待回填；当前版本只支持浏览已发布的图谱",
+        ProjectionState::BackfillRequired => "待回填；运行 clairmap extract run --all 更新图谱",
         ProjectionState::Pending => "待更新",
     };
     let mut out = format!("图谱投影：{state}");
@@ -262,6 +353,40 @@ mod tests {
     use serde_json::json;
 
     use crate::render::text;
+
+    #[test]
+    fn ers_005_entity_decision_and_selection_render_only_safe_fields() {
+        let merge = text(
+            "entity.merge",
+            &json!({
+                "operation_id": "operation\x1b",
+                "operation": "merge",
+                "basis_entity_ids": ["ent_a", "ent_b"],
+                "canonical_entity_ids": ["ent_a"],
+                "warnings": ["cannot_link"]
+            }),
+        );
+        assert!(merge.contains(r"操作 ID：operation\x1B"));
+        assert!(merge.contains("基础实体 ID：ent_a、ent_b"));
+        assert!(merge.contains("规范实体 ID：ent_a\n"));
+        assert!(merge.contains("本次人工合并仍已生效"));
+        assert!(!merge.contains('\x1b'));
+
+        let selection = text(
+            "entity.selection",
+            &json!({
+                "mention_id": "men_old",
+                "state": "pending",
+                "selected_type": "ip",
+                "selected_mention_id": "men_selected",
+                "operation_id": "operation"
+            }),
+        );
+        assert!(selection.contains("提及 men_old；选择状态：保留锁定，等待解释重现"));
+        assert!(selection.contains("选择的类型："));
+        assert!(selection.contains("选择的提及 ID：men_selected"));
+        assert!(selection.contains("选择操作 ID：operation"));
+    }
 
     #[test]
     fn sec_012_log_004_entity_rendering_preserves_plain_values_with_safe_escaping() {

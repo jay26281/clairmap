@@ -1,6 +1,6 @@
-//! 实体只读命令。关系命令共用项目定位、游标认证及错误映射。
+//! 实体查询与人工决定。关系命令共用项目定位、游标认证及错误映射。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, LazyLock,
     atomic::{AtomicBool, Ordering},
@@ -8,24 +8,34 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use clairmap_contracts::{audit::Via, cli::ErrorCode, entity::*, ontology::EntityType};
-use serde::{Deserialize, Serialize};
+use clairmap_contracts::{
+    audit::{AuditAction, Via},
+    cli::ErrorCode,
+    entity::*,
+    ontology::EntityType,
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{ArgSpec, CommandError, CommandSpec, Example, Group, PROJECT_ARG, Reply, Scope};
+use super::{
+    ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, Reply, Scope,
+};
 use crate::Engine;
-use crate::infra::crypto::keystore::{Secret32, open_project_keys};
+use crate::infra::crypto::keystore::{MasterKey, Secret32, load_client, open_project_keys};
 use crate::infra::db::{DbError, DbKind, ReadOnlyDb, SqlError, SqlErrorKind, project_has_live_ops};
-use crate::infra::ids::HmacIds;
+use crate::infra::ids::{HmacIds, is_uuid_v7};
 use crate::modules::{
-    self, audit, graph, ingest, project,
+    self, audit, graph,
+    graph::{EntityDecisionError, EntityIntent},
+    ingest, project,
     resolve::{self, EntityFilter, EvidenceFilter, Position, ReadError, Snapshot},
 };
+use crate::paths::Locations;
 
 pub(super) const GROUPS: &[Group] = &[Group {
     name: "entity",
-    summary: "查看实体及其证据",
+    summary: "查看实体及其证据，记录人工决定",
 }];
 
 pub(super) const DOC: ArgSpec = ArgSpec::option("doc", "文档 ID", "只看此文档提供证据的条目");
@@ -68,6 +78,37 @@ const SHOW_ARGS: &[ArgSpec] = &[
     CURSOR,
 ];
 
+const DECISION_ENTITY: ArgSpec = ArgSpec::positional("id", "实体 ID", "完整的实体 ID").required();
+const DECISION_MENTION: ArgSpec =
+    ArgSpec::positional("mention", "提及 ID", "完整的来源提及 ID").required();
+const DECISION_OPERATION: ArgSpec =
+    ArgSpec::option("operation", "选择操作 ID", "指定已有的选择操作以定位竞争槽");
+const PAIR_ARGS: &[ArgSpec] = &[
+    ArgSpec::positional("a", "实体 A", "第一个完整实体 ID").required(),
+    ArgSpec::positional("b", "实体 B", "第二个完整实体 ID").required(),
+    PROJECT_ARG,
+];
+const TARGET_ARGS: &[ArgSpec] = &[DECISION_ENTITY, PROJECT_ARG];
+
+const SPLIT_ARGS: &[ArgSpec] = &[
+    DECISION_ENTITY,
+    ArgSpec::option("mention", "提及 ID", "移入新分区的提及，至少指定一个")
+        .many()
+        .required(),
+    PROJECT_ARG,
+];
+const ALIAS_REMOVE_ARGS: &[ArgSpec] = &[
+    DECISION_ENTITY,
+    ArgSpec::positional("alias", "别名 ID", "完整的别名 ID").required(),
+    PROJECT_ARG,
+];
+const SELECT_ARGS: &[ArgSpec] = &[
+    DECISION_MENTION,
+    ArgSpec::flag("clear", "清除选择，可用已退役提及定位"),
+    DECISION_OPERATION,
+    PROJECT_ARG,
+];
+
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::engine("entity.list", "列出项目的实体", list)
@@ -88,13 +129,149 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                 note: "按完整实体 ID 查看证据",
                 command: "clairmap entity show ent_0123456789abcdef0123456789abcdef",
             }]),
+        decision_command(
+            "entity.create",
+            "用候选提及登记有证软实体",
+            &[DECISION_MENTION, PROJECT_ARG],
+            |p: EntityCreateParams| (p.project, EntityIntent::Create { mention: p.mention }),
+        )
+        .sample(|engine, scratch| decision_sample(engine, scratch, "create"))
+        .examples(&[Example {
+            note: "从胜出的无强锚点软提及登记实体",
+            command: "clairmap entity create men_0123456789abcdef0123456789abcdef",
+        }]),
+        decision_command("entity.merge", "合并两个同类型实体的等价类", PAIR_ARGS, |p: EntityPairParams| {
+            (p.project, EntityIntent::Merge { a: p.a, b: p.b })
+        })
+        .sample(|engine, scratch| decision_sample(engine, scratch, "merge"))
+        .examples(&[Example {
+            note: "人工合并两个实体",
+            command: "clairmap entity merge ent_0123456789abcdef0123456789abcdef ent_abcdef0123456789abcdef0123456789",
+        }]),
+        decision_command(
+            "entity.split",
+            "将指定提及的证据移入新的实体分区",
+            SPLIT_ARGS,
+            |p: EntitySplitParams| (p.project, EntityIntent::Split { id: p.id, mentions: p.mention }),
+        )
+        .sample(|engine, scratch| decision_sample(engine, scratch, "split"))
+        .examples(&[Example {
+            note: "拆出指定提及；重复 --mention 可指定多个提及",
+            command: "clairmap entity split ent_0123456789abcdef0123456789abcdef --mention men_0123456789abcdef0123456789abcdef",
+        }]),
+        decision_command(
+            "entity.cannot-link",
+            "记录两个不同等价类不得自动合并",
+            PAIR_ARGS,
+            |p: EntityPairParams| (p.project, EntityIntent::CannotLink { a: p.a, b: p.b }),
+        )
+        .sample(|engine, scratch| decision_sample(engine, scratch, "cannot-link"))
+        .examples(&[Example {
+            note: "留下阻止自动合并的决定",
+            command: "clairmap entity cannot-link ent_0123456789abcdef0123456789abcdef ent_abcdef0123456789abcdef0123456789",
+        }]),
+        decision_command("entity.confirm", "确认实体", TARGET_ARGS, |p: EntityTargetParams| {
+            (p.project, EntityIntent::Confirm { id: p.id })
+        })
+        .sample(|engine, scratch| decision_sample(engine, scratch, "confirm"))
+        .examples(&[Example {
+            note: "确认指定实体",
+            command: "clairmap entity confirm ent_0123456789abcdef0123456789abcdef",
+        }]),
+        decision_command("entity.reject", "驳回实体，保留证据和历史", TARGET_ARGS, |p: EntityTargetParams| {
+            (p.project, EntityIntent::Reject { id: p.id })
+        })
+        .sample(|engine, scratch| decision_sample(engine, scratch, "reject"))
+        .examples(&[Example {
+            note: "驳回指定实体",
+            command: "clairmap entity reject ent_0123456789abcdef0123456789abcdef",
+        }]),
+        decision_command(
+            "entity.alias-add",
+            "用来源提及为实体添加名称别名",
+            &[DECISION_ENTITY, DECISION_MENTION, PROJECT_ARG],
+            |p: EntityAliasAddParams| (p.project, EntityIntent::AliasAdd { id: p.id, mention: p.mention }),
+        )
+        .sample(|engine, scratch| decision_sample(engine, scratch, "alias-add"))
+        .examples(&[Example {
+            note: "添加有出处的别名，不手填名称",
+            command: "clairmap entity alias-add ent_0123456789abcdef0123456789abcdef men_0123456789abcdef0123456789abcdef",
+        }]),
+        decision_command(
+            "entity.alias-remove",
+            "停用指定别名，保留其来源",
+            ALIAS_REMOVE_ARGS,
+            |p: EntityAliasRemoveParams| (p.project, EntityIntent::AliasRemove { id: p.id, alias: p.alias }),
+        )
+        .sample(|engine, scratch| decision_sample(engine, scratch, "alias-remove"))
+        .examples(&[Example {
+            note: "按别名 ID 停用别名",
+            command: "clairmap entity alias-remove ent_0123456789abcdef0123456789abcdef als_0123456789abcdef0123456789abcdef",
+        }]),
+        decision_command(
+            "entity.select-mention",
+            "锁定提及解释或清除已有选择",
+            SELECT_ARGS,
+            |p: EntitySelectMentionParams| {
+                (p.project, EntityIntent::SelectMention { mention: p.mention, clear: p.clear, operation: p.operation })
+            },
+        )
+        .sample(|engine, scratch| decision_sample(engine, scratch, "select-mention"))
+        .examples(&[
+            Example {
+                note: "锁定当前提及的解释，不等同于确认实体",
+                command: "clairmap entity select-mention men_0123456789abcdef0123456789abcdef",
+            },
+            Example {
+                note: "按操作 ID 精确清除已有选择",
+                command: "clairmap entity select-mention men_0123456789abcdef0123456789abcdef --clear --operation 019ab632-4600-7000-8000-000000000002",
+            },
+        ]),
+        CommandSpec::engine("entity.selection", "查看提及位置的选择状态", selection)
+            .scope(Scope::Project)
+            .needs_state()
+            .args(&[DECISION_MENTION, DECISION_OPERATION, PROJECT_ARG])
+            .sample(|engine, scratch| decision_sample(engine, scratch, "selection"))
+            .examples(&[Example {
+                note: "查看提及位置的选择状态，只显示标识与状态",
+                command: "clairmap entity selection men_0123456789abcdef0123456789abcdef",
+            }]),
     ]
+}
+
+fn decision_command<P: DeserializeOwned + 'static>(
+    name: &'static str,
+    summary: &'static str,
+    args: &'static [ArgSpec],
+    intent: impl Fn(P) -> (Option<String>, EntityIntent) + Send + Sync + 'static,
+) -> CommandSpec {
+    CommandSpec::engine(name, summary, move |engine, params| {
+        let (project, intent) = intent(params);
+        decide(engine, project.as_deref(), intent)
+    })
+    .scope(Scope::Project)
+    .effect(Effect::Write)
+    .needs_state()
+    .args(args)
+    .audit(&[AuditAction::EntityDecision])
+}
+
+fn decision_sample(_engine: &Engine, _scratch: &Path, _operation: &str) -> Value {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        graph::sample_entity_decision(_engine, _operation)
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        Value::Null // 生产构建不保留或调用示例函数。
+    }
 }
 
 fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, CommandError> {
     let limit = page_limit(p.limit)?;
     let request = ReadCommand {
         name: "entity.list",
+        list: true,
         project: p.project.as_deref(),
         cursor: p.cursor.as_deref(),
         scope: json!({"type":p.entity_type, "state":p.state, "include_retired":p.include_retired}),
@@ -134,6 +311,7 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
     let limit = page_limit(p.limit)?;
     let request = ReadCommand {
         name: "entity.show",
+        list: false,
         project: p.project.as_deref(),
         cursor: p.cursor.as_deref(),
         scope: json!({"id":p.id}),
@@ -150,6 +328,136 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
     })
 }
 
+fn decision_error(error: EntityDecisionError) -> CommandError {
+    CommandError::new(error.code(), error.to_string())
+}
+
+fn decision_project_error(error: project::ProjectError) -> CommandError {
+    match error {
+        project::ProjectError::Db(db) => decision_error(db.into()),
+        project::ProjectError::Sql(sql) => decision_error(sql.into()),
+        project::ProjectError::Audit(audit) => decision_error(DbError::Audit(audit).into()),
+        other => super::project::command_error(other),
+    }
+}
+
+fn check_operation(operation: Option<&str>) -> Result<(), CommandError> {
+    if operation.is_some_and(|id| !is_uuid_v7(id)) {
+        return Err(CommandError::usage("请提供完整的选择操作 ID"));
+    }
+    Ok(())
+}
+
+fn decide(
+    engine: &Engine,
+    explicit: Option<&str>,
+    intent: EntityIntent,
+) -> Result<Reply<EntityDecisionResult>, CommandError> {
+    if !matches!(engine.via, Via::Cli | Via::Gui) {
+        return Err(CommandError::new(
+            ErrorCode::Denied,
+            "人工实体决定仅支持命令行和图形界面入口",
+        ));
+    }
+    validate_intent(&intent)?;
+    let runtime = engine.runtime()?;
+    let env = runtime.project_env();
+    // 同一生命周期锁保护归档和删除，不能在打开可写会话后与这两种操作交错。
+    let _lock = project::LifecycleLock::acquire(env.data_dir, Duration::from_secs(30))
+        .map_err(decision_project_error)?;
+    let current = project::current(&runtime.global, explicit).map_err(decision_project_error)?;
+    let session =
+        project::open_session_for_write_as(&env, &current.record.id, AuditAction::EntityDecision)
+            .map_err(decision_project_error)?;
+    graph::apply_entity_decision(&session, &runtime, intent)
+        .map(Reply::ok)
+        .map_err(decision_error)
+}
+
+fn validate_intent(intent: &EntityIntent) -> Result<(), CommandError> {
+    match intent {
+        EntityIntent::Create { mention } => check_id(mention, "men_"),
+        EntityIntent::Merge { a, b } | EntityIntent::CannotLink { a, b } => {
+            check_id(a, "ent_")?;
+            check_id(b, "ent_")
+        }
+        EntityIntent::Split { id, mentions } => {
+            check_id(id, "ent_")?;
+            if mentions.is_empty() {
+                return Err(CommandError::usage("拆分至少需要一个 --mention"));
+            }
+            for mention in mentions {
+                check_id(mention, "men_")?;
+            }
+            Ok(())
+        }
+        EntityIntent::Confirm { id } | EntityIntent::Reject { id } => check_id(id, "ent_"),
+        EntityIntent::AliasAdd { id, mention } => {
+            check_id(id, "ent_")?;
+            check_id(mention, "men_")
+        }
+        EntityIntent::AliasRemove { id, alias } => {
+            check_id(id, "ent_")?;
+            check_id(alias, "als_")
+        }
+        EntityIntent::SelectMention {
+            mention,
+            clear,
+            operation,
+        } => {
+            check_id(mention, "men_")?;
+            if operation.is_some() && !clear {
+                return Err(CommandError::usage("--operation 只能与 --clear 一起使用"));
+            }
+            check_operation(operation.as_deref())
+        }
+    }
+}
+
+fn selection(
+    engine: &Engine,
+    p: EntitySelectionParams,
+) -> Result<Reply<EntitySelection>, CommandError> {
+    check_id(&p.mention, "men_")?;
+    check_operation(p.operation.as_deref())?;
+    // 结果不含原值，因而不受实体和关系原值读命令的入口限制。仍只读打开已有库，不迁移或回填。
+    let (loc, master, global) = inspect_registry(engine)?;
+    let ReadTarget {
+        mut db,
+        project,
+        ids,
+        global,
+        ..
+    } = inspect_target(&loc, &master, global, p.project.as_deref())?;
+    let signer =
+        load_client(&loc.data_dir.path, &master).map_err(|e| decision_project_error(e.into()))?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let budget = Arc::new(AtomicBool::new(false));
+    db.deadline(deadline, Arc::clone(&budget))
+        .map_err(|e| decision_error(e.into()))?;
+    let result = db.read(|view| {
+        Ok(graph::entity_selection(
+            view,
+            &project,
+            &signer,
+            &ids,
+            &p.mention,
+            p.operation.as_deref(),
+        ))
+    });
+    db.clear_deadline().map_err(|e| decision_error(e.into()))?;
+    if budget.load(Ordering::Relaxed) || Instant::now() > deadline {
+        return Err(decision_error(EntityDecisionError::Budget));
+    }
+    if !project::search_readable(&global, &project).map_err(decision_project_error)? {
+        return Err(CommandError::new(ErrorCode::Conflict, "项目状态已变化"));
+    }
+    result
+        .map_err(|e| decision_error(e.into()))?
+        .map(Reply::ok)
+        .map_err(decision_error)
+}
+
 pub(super) fn check_id(id: &str, prefix: &str) -> Result<(), CommandError> {
     if !id.strip_prefix(prefix).is_some_and(|tail| {
         tail.len() == 32
@@ -157,7 +465,11 @@ pub(super) fn check_id(id: &str, prefix: &str) -> Result<(), CommandError> {
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     }) {
-        return Err(CommandError::usage("请提供完整的实体或关系 ID"));
+        return Err(CommandError::usage(match prefix {
+            "men_" => "请提供完整的提及 ID",
+            "als_" => "请提供完整的别名 ID",
+            _ => "请提供完整的实体或关系 ID",
+        }));
     }
     Ok(())
 }
@@ -174,6 +486,7 @@ pub(super) struct ReadCommand<'a> {
     pub(super) project: Option<&'a str>,
     pub(super) cursor: Option<&'a str>,
     pub(super) scope: Value,
+    pub(super) list: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -307,6 +620,11 @@ fn open_read(engine: &Engine, explicit: Option<&str>) -> Result<ReadTarget, Comm
             "此入口未开放实体和关系的资料原值",
         ));
     }
+    let (loc, master, global) = inspect_registry(engine)?;
+    inspect_target(&loc, &master, global, explicit)
+}
+
+fn inspect_registry(engine: &Engine) -> Result<(Locations, MasterKey, ReadOnlyDb), CommandError> {
     let loc = engine.locations()?;
     if !crate::runtime::data_present(&loc.data_dir.path) {
         engine.runtime()?;
@@ -315,13 +633,22 @@ fn open_read(engine: &Engine, explicit: Option<&str>) -> Result<ReadTarget, Comm
         crate::runtime::RuntimeError::Db(db) => fixed_error(db),
         other => other.into(),
     })?;
+    Ok((loc, master, global))
+}
+
+fn inspect_target(
+    loc: &Locations,
+    master: &MasterKey,
+    global: ReadOnlyDb,
+    explicit: Option<&str>,
+) -> Result<ReadTarget, CommandError> {
     let project = project::search_current(&global, explicit)
         .map_err(project_error)?
         .id;
-    let db = project::open_project_db_inspect(&master, &loc.data_dir.path, &project)
+    let db = project::open_project_db_inspect(master, &loc.data_dir.path, &project)
         .map_err(project_error)?;
     let dir = project::project_dir(&loc.data_dir.path, &project);
-    let keys = open_project_keys(&master, &dir, &project).map_err(|e| project_error(e.into()))?;
+    let keys = open_project_keys(master, &dir, &project).map_err(|e| project_error(e.into()))?;
     let modules = modules::project_db_modules(&DbKind::Project {
         project_id: project.clone(),
     });
@@ -350,6 +677,26 @@ fn revision(view: &crate::infra::db::Query<'_>) -> Result<u64, SqlError> {
     audit::count_events(view, &audit::EventFilter::default())
 }
 
+const GRAPH_READ_TIME: Duration = Duration::from_secs(15);
+const PAGE_RESERVE: Duration = Duration::from_millis(200);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_READ_BUDGET: std::cell::Cell<Option<Option<usize>>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_test_read_budget<T>(rows: Option<usize>, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Option<usize>>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_READ_BUDGET.set(self.0);
+        }
+    }
+    let _reset = Reset(TEST_READ_BUDGET.replace(Some(rows)));
+    f()
+}
+
 pub(super) fn read<T>(
     engine: &Engine,
     request: ReadCommand<'_>,
@@ -370,8 +717,31 @@ pub(super) fn read<T>(
     } = open_read(engine, request.project)?;
     let writing = live_operation(&project_path, &global_path);
     let previous = request.cursor.map(|text| decode(&ids, text)).transpose()?;
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let time = GRAPH_READ_TIME;
+    #[cfg(test)]
+    let injected = TEST_READ_BUDGET.get();
+    #[cfg(test)]
+    let time = if injected.is_some() {
+        Duration::from_secs(600)
+    } else {
+        time
+    };
+    let deadline = Instant::now() + time;
+    let soft_deadline = deadline - PAGE_RESERVE;
     let budget = Arc::new(AtomicBool::new(false));
+    let exhausted = || {
+        #[cfg(test)]
+        if let Some(Some(rows)) = TEST_READ_BUDGET.get() {
+            TEST_READ_BUDGET.set(Some(Some(rows.saturating_sub(1))));
+            return rows == 0;
+        }
+        Instant::now() >= soft_deadline
+    };
+    let sql_interrupted = || budget.load(Ordering::Relaxed);
+    let page_budget = resolve::PageBudget {
+        exhausted: &exhausted,
+        sql_interrupted: &sql_interrupted,
+    };
     db.deadline(deadline, Arc::clone(&budget))
         .map_err(fixed_error)?;
     global
@@ -393,8 +763,11 @@ pub(super) fn read<T>(
                 if previous.as_ref().is_some_and(|p| p.scope != scope) {
                     return Err(cursor_error());
                 }
-                let ((data, next), graph, complete) =
-                    graph::with_snapshot(view, global_view, |snap| {
+                let ((data, next), graph, complete) = graph::with_page_budget(
+                    view,
+                    global_view,
+                    request.list.then_some(&page_budget),
+                    |snap| {
                         if previous.as_ref().is_some_and(|p| {
                             p.graph != snap.generation
                                 || p.project_revision != project_revision
@@ -411,8 +784,9 @@ pub(super) fn read<T>(
                             snap.generation,
                             snap.projection().state == ProjectionState::Current,
                         ))
-                    })
-                    .map_err(read_error)?;
+                    },
+                )
+                .map_err(read_error)?;
                 let Some(data) = data else {
                     return Err(if complete {
                         CommandError::new(ErrorCode::NotFound, "没有此图谱条目")
@@ -442,7 +816,14 @@ pub(super) fn read<T>(
     });
     db.clear_deadline().map_err(fixed_error)?;
     global.clear_deadline().map_err(fixed_error)?;
-    if budget.load(Ordering::Relaxed) || Instant::now() > deadline {
+    let completed_list = request.list && matches!(&result, Ok(Ok(Ok(_))));
+    #[cfg(test)]
+    let force_show_timeout = !request.list && injected == Some(Some(0));
+    #[cfg(not(test))]
+    let force_show_timeout = false;
+    if !completed_list
+        && (force_show_timeout || budget.load(Ordering::Relaxed) || Instant::now() > deadline)
+    {
         return Err(CommandError::new(
             ErrorCode::Conflict,
             "图谱读取超过单次工作预算，稍后重试",
@@ -466,6 +847,21 @@ pub(super) fn read<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::test_support::Env;
+
+    #[test]
+    fn ers_005_entity_writes_are_local_and_invalid_requests_do_not_initialize() {
+        let env = Env::new();
+        let id = "ent_0123456789abcdef0123456789abcdef";
+        let engine = env.engine().with_via(Via::Mcp);
+        let denied = engine.run_command("entity.confirm", json!({"id": id}));
+        assert_eq!(denied.unwrap_err().code, ErrorCode::Denied);
+
+        let engine = env.engine();
+        let empty = engine.run_command("entity.split", json!({"id": id, "mention": []}));
+        assert_eq!(empty.unwrap_err().code, ErrorCode::Usage);
+        assert!(!env.data_dir().exists());
+    }
 
     #[test]
     fn ers_002_cursor_is_authenticated_and_scope_is_canonical() {

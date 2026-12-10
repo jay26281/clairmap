@@ -1,0 +1,24 @@
+{
+  "$id": "urn:clairmap:schema:cli.entity-create-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`entity create` 的参数，只接收来源提及。",
+  "properties": {
+    "mention": {
+      "pattern": "^men_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "mention"
+  ],
+  "title": "EntityCreateParams",
+  "type": "object"
+}

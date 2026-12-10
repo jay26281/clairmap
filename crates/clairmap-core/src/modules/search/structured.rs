@@ -878,6 +878,7 @@ mod tests {
             .read(|view| {
                 // 仅证据夹具：装配已经校验过的当前投影代次，不声称已接生产发布。
                 let generation = |_: &str| Ok(Some(1));
+                let published = |_: &str, _: Option<u32>| Ok(Some(1));
                 let snap = Snapshot::new(
                     view,
                     1,
@@ -886,8 +887,9 @@ mod tests {
                         reason: None,
                         pending: Some(0),
                     },
+                    &published,
                     &generation,
-                    &generation,
+                    None,
                 );
                 let from = Hlc {
                     wall_ms: 10,
@@ -1064,6 +1066,7 @@ mod tests {
             .db
             .read(|view| {
                 let generation = |_: &str| Ok(Some(1));
+                let published = |_: &str, _: Option<u32>| Ok(Some(1));
                 let snap = Snapshot::new(
                     view,
                     1,
@@ -1072,8 +1075,9 @@ mod tests {
                         reason: None,
                         pending: Some(0),
                     },
+                    &published,
                     &generation,
-                    &generation,
+                    None,
                 );
                 let docs = [a, b];
                 let matched =

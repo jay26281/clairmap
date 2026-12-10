@@ -16,6 +16,12 @@ use super::store::{self, Basis};
 use crate::infra::db::{Query, SqlError, enum_text};
 use crate::modules::{extract, ingest};
 
+/// 只在条目边界让出；硬中断标志专用于 SQLite 在组装一条记录时触及期限。
+pub(crate) struct PageBudget<'a> {
+    pub(crate) exhausted: &'a dyn Fn() -> bool,
+    pub(crate) sql_interrupted: &'a dyn Fn() -> bool,
+}
+
 pub(crate) type ReadResult<T> = Result<T, ReadError>;
 
 #[derive(Debug)]
@@ -32,15 +38,20 @@ impl From<SqlError> for ReadError {
     }
 }
 
+type PublishedGeneration<'a> = dyn Fn(&str, Option<u32>) -> Result<Option<u32>, SqlError> + 'a;
+
 /// 同一读事务内的有界证据检查。文档覆盖由拥有者 graph 提供，resolve 不访问 grf 表。
 pub(crate) struct Snapshot<'a, 'db> {
     pub(in crate::modules) view: &'a Query<'db>,
     pub(crate) generation: u64,
     projection: ProjectionStatus,
-    document_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
+    document_generation: &'a PublishedGeneration<'a>,
     location_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
     docs: RefCell<HashMap<String, DocumentCheck>>,
+    endpoints: RefCell<HashMap<String, Option<EntitySummary>>>,
     stale: Cell<bool>,
+    page_budget: Option<&'a PageBudget<'a>>,
+    yielded: Cell<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -55,8 +66,9 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         view: &'a Query<'db>,
         generation: u64,
         projection: ProjectionStatus,
-        document_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
+        document_generation: &'a PublishedGeneration<'a>,
         location_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
+        page_budget: Option<&'a PageBudget<'a>>,
     ) -> Self {
         Self {
             view,
@@ -65,7 +77,10 @@ impl<'a, 'db> Snapshot<'a, 'db> {
             document_generation,
             location_generation,
             docs: RefCell::default(),
+            endpoints: RefCell::default(),
             stale: Cell::new(false),
+            page_budget,
+            yielded: Cell::new(false),
         }
     }
 
@@ -78,10 +93,11 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         }
         let exists = ingest::search_document(self.view, id)?;
         let result = if exists {
+            let located = (self.location_generation)(id)?;
             DocumentCheck {
                 exists,
-                published: (self.document_generation)(id)?,
-                located: (self.location_generation)(id)?,
+                published: (self.document_generation)(id, located)?,
+                located,
             }
         } else {
             DocumentCheck {
@@ -95,6 +111,13 @@ impl<'a, 'db> Snapshot<'a, 'db> {
     }
 
     pub(crate) fn projection(&self) -> ProjectionStatus {
+        if self.yielded.get() && self.projection.state != ProjectionState::BackfillRequired {
+            return ProjectionStatus {
+                state: ProjectionState::Pending,
+                reason: Some(ProjectionReason::BudgetExceeded),
+                pending: None,
+            };
+        }
         if self.stale.get() && self.projection.state == ProjectionState::Current {
             ProjectionStatus {
                 state: ProjectionState::Pending,
@@ -213,6 +236,7 @@ pub(in crate::modules) fn valid_role(s: &str) -> bool {
 
 /// 每段按稳定键顺序截断，不拆开条目。转成 Value 只用于计大小，不拿它作标识或比较。
 pub(in crate::modules) fn collect_page<T: Serialize, R>(
+    snap: &Snapshot<'_, '_>,
     rows: impl IntoIterator<Item = R>,
     limit: u32,
     mut map: impl FnMut(R) -> ReadResult<(Position, Option<T>)>,
@@ -224,7 +248,27 @@ pub(in crate::modules) fn collect_page<T: Serialize, R>(
     let limit = limit.clamp(1, 1000) as usize;
     let mut previous = start.clone();
     for row in rows {
-        let (position, item) = map(row)?;
+        let partial = |items, previous| {
+            snap.yielded.set(true);
+            Ok(Page {
+                items,
+                next: Some(previous),
+            })
+        };
+        // 没有可推进的键时不发原地循环的游标；至少尝试首条，硬期限仍由 SQLite 兜底。
+        if snap.page_budget.is_some_and(|b| (b.exhausted)()) && previous != *start {
+            return partial(items, previous);
+        }
+        let (position, item) = match map(row) {
+            Ok(value) => value,
+            Err(ReadError::Sql(_))
+                if previous != *start
+                    && snap.page_budget.is_some_and(|b| (b.sql_interrupted)()) =>
+            {
+                return partial(items, previous);
+            }
+            Err(error) => return Err(error),
+        };
         if let Some(item) = item {
             let bytes = serde_json::to_vec(&item)
                 .map_err(|_| SqlError::row_shape(0))?
@@ -447,10 +491,19 @@ pub(in crate::modules) fn endpoint(
     snap: &Snapshot<'_, '_>,
     basis_id: &str,
 ) -> ReadResult<Option<EntitySummary>> {
-    let Some(basis) = known_basis(snap, basis_id)? else {
-        return Ok(None);
+    if let Some(hit) = snap.endpoints.borrow().get(basis_id) {
+        return Ok(hit.clone());
+    }
+    let value = match known_basis(snap, basis_id)? {
+        Some(basis) => summarize(snap, &basis, &EvidenceFilter::default(), true)?,
+        None => None,
     };
-    summarize(snap, &basis, &EvidenceFilter::default(), true)
+    // 高扇出时多个边读取同一个端点。只缓存身份有限的一页，不跨读事务保留原值。
+    let mut endpoints = snap.endpoints.borrow_mut();
+    if endpoints.len() < 128 {
+        endpoints.insert(basis_id.to_owned(), value.clone());
+    }
+    Ok(value)
 }
 
 pub(crate) fn entity_page(
@@ -473,6 +526,7 @@ pub(crate) fn entity_page(
     let more = rows.len() > MAX_SCAN as usize;
     rows.truncate(MAX_SCAN as usize);
     collect_page(
+        snap,
         rows,
         limit,
         |basis| {
@@ -749,6 +803,7 @@ pub(crate) fn evidence_page(
     };
     let (rows, more) = evidence_rows(snap, &summary.id, start)?;
     collect_page(
+        snap,
         rows,
         limit,
         |(pos, s)| Ok((pos, s.checked(snap)?)),
@@ -774,6 +829,7 @@ pub(crate) fn entity_detail(
             0 => {
                 let (rows, more) = evidence_rows(snap, canonical, &pos)?;
                 collect_page(
+                    snap,
                     rows,
                     limit,
                     |(key, s)| Ok((key, s.checked(snap)?.map(DetailItem::Evidence))),
@@ -790,6 +846,7 @@ pub(crate) fn entity_detail(
                 let more = rows.len() > MAX_SCAN as usize;
                 rows.truncate(MAX_SCAN as usize);
                 collect_page(
+                    snap,
                     rows,
                     limit,
                     |mut a| {
@@ -804,10 +861,11 @@ pub(crate) fn entity_detail(
                             else {
                                 return Ok((key, None));
                             };
-                            if !snap.document(&loc.document_id)?.exists {
+                            let doc = snap.document(&loc.document_id)?;
+                            if !doc.exists {
                                 return Ok((key, None));
                             }
-                            a.retired |= loc.retired;
+                            a.retired |= loc.retired || doc.published.is_none();
                             if let Some(p) = provenance_id.as_ref()
                                 && ingest::search_provenance(snap.view, &loc.document_id, p)?
                                     .is_none()
@@ -830,6 +888,7 @@ pub(crate) fn entity_detail(
                 let more = rows.len() > MAX_SCAN as usize;
                 rows.truncate(MAX_SCAN as usize);
                 collect_page(
+                    snap,
                     rows,
                     limit,
                     |b| {

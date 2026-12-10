@@ -9,6 +9,26 @@ use clairmap_contracts::llm_cmd::{LlmKind, LlmSkip, LlmTask, ResourceLevel, TIER
 
 use super::store::global::ConfigRow;
 
+/// D122 第 3 点。未测资源时保守按 A，未定能力档不启动放宽。
+pub(super) fn relaxation(
+    tier: Option<u8>,
+    resource: Option<ResourceLevel>,
+) -> Option<(
+    clairmap_contracts::rulepack::RelaxLevel,
+    crate::modules::extract::RelaxGrouping,
+)> {
+    use crate::modules::extract::RelaxGrouping::{Grouped, Individual, SecretsIndividual};
+    use ResourceLevel::{A, B, C};
+    use clairmap_contracts::rulepack::RelaxLevel::{L1, L2};
+    match (tier, resource.unwrap_or(A)) {
+        (Some(1), A) => Some((L1, Grouped)),
+        (Some(1), B) | (Some(2), A) => Some((L1, SecretsIndividual)),
+        (Some(1), C) | (Some(2), B) => Some((L2, SecretsIndividual)),
+        (Some(2), C) | (Some(3), _) => Some((L2, Individual)),
+        _ => None,
+    }
+}
+
 /// 一个档位的处理参数。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Profile {
@@ -227,6 +247,27 @@ mod tests {
     use clairmap_contracts::llm_cmd::LlmProtocol;
 
     use super::*;
+
+    #[test]
+    fn ext_005_llm_006_relaxation_follows_adr_tier_and_resource() {
+        use crate::modules::extract::RelaxGrouping::{Grouped, Individual, SecretsIndividual};
+        use ResourceLevel::{A, B, C};
+        use clairmap_contracts::rulepack::RelaxLevel::{L1, L2};
+        for (tier, resource, expect) in [
+            (Some(0), Some(C), None),
+            (None, Some(C), None),
+            (Some(1), None, Some((L1, Grouped))),
+            (Some(1), Some(A), Some((L1, Grouped))),
+            (Some(1), Some(B), Some((L1, SecretsIndividual))),
+            (Some(2), Some(A), Some((L1, SecretsIndividual))),
+            (Some(1), Some(C), Some((L2, SecretsIndividual))),
+            (Some(2), Some(B), Some((L2, SecretsIndividual))),
+            (Some(2), Some(C), Some((L2, Individual))),
+            (Some(3), Some(A), Some((L2, Individual))),
+        ] {
+            assert_eq!(relaxation(tier, resource), expect);
+        }
+    }
 
     fn config(name: &str, kind: LlmKind, tier: Option<u8>, default: bool) -> ConfigRow {
         ConfigRow {

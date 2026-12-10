@@ -14,6 +14,7 @@ use std::time::Instant;
 use clairmap_contracts::common::Span;
 use clairmap_contracts::ir::{BlockKind, ExternalRefKind, HiddenReason, TextOrigin};
 use clairmap_contracts::ontology::{AttributePair, CANON_VERSION, EntityType};
+use clairmap_contracts::rulepack::RelaxLevel;
 
 use super::draft::{Draft, MentionKey, Neighbors, PendingKey, Role, ScopeChoice, is_scoped};
 use super::matching::{TagHit, UnitRun};
@@ -160,7 +161,12 @@ impl<'r> ExtractSession<'r> {
             buffer: Vec::new(),
             processed_until: 0,
             retained_bytes: 0,
-            retain_bytes: RETAIN_BYTES,
+            // 放宽会话不接收外部引用，已经处理的块不必留给引用定位。
+            retain_bytes: if rs.level == RelaxLevel::L0 {
+                RETAIN_BYTES
+            } else {
+                0
+            },
             by_seq: HashMap::new(),
             block_ids: HashMap::new(),
             id_order: VecDeque::new(),
@@ -377,6 +383,7 @@ impl<'r> ExtractSession<'r> {
         let mut run = UnitRun::new(self.rs, &self.buffer, range.clone());
         run.only = self.only.as_deref();
         run.deadline = self.budget.deadline;
+        run.relaxed = self.rs.level != RelaxLevel::L0 && self.only.is_none();
         run.document_id = &self.document_id;
         let run = match run.run() {
             Ok(run) => run,
@@ -392,10 +399,17 @@ impl<'r> ExtractSession<'r> {
         self.stats.dropped_oversize += run.stats.dropped_oversize;
         self.stats.dropped_invalid += run.stats.dropped_invalid;
         let UnitRun {
-            drafts, tag_hits, ..
+            drafts,
+            tag_hits,
+            truncated,
+            ..
         } = run;
         self.record_tags(tag_hits);
         self.finalize_drafts(drafts, &range, &neighbors)?;
+        if truncated {
+            self.truncated = true;
+            self.stopped = Stop::Truncated;
+        }
         self.processed_until = range.end;
         self.retained_bytes += unit.bytes;
         self.compact();

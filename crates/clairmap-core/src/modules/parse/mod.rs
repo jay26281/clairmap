@@ -1411,7 +1411,7 @@ pub(crate) fn current_text_blocks(
 }
 
 /// 测试：直接写一代 `current` 的解析结果（见 [`store::seed_current_text`]）。
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn seed_current_text(
     tx: &mut Tx<'_>,
     document_id: &str,

@@ -72,6 +72,7 @@ fn list(engine: &Engine, p: RelationListParams) -> Result<Reply<RelationList>, C
     let limit = page_limit(p.limit)?;
     let request = ReadCommand {
         name: "relation.list",
+        list: true,
         project: p.project.as_deref(),
         cursor: p.cursor.as_deref(),
         scope: json!({"type":p.relation_type, "state":p.state, "include_retired":p.include_retired,"entity":p.entity}),
@@ -115,6 +116,7 @@ fn show(engine: &Engine, p: RelationShowParams) -> Result<Reply<RelationShow>, C
     let limit = page_limit(p.limit)?;
     let request = ReadCommand {
         name: "relation.show",
+        list: false,
         project: p.project.as_deref(),
         cursor: p.cursor.as_deref(),
         scope: json!({"id":p.id}),

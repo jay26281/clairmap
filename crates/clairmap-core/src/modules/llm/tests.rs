@@ -565,6 +565,436 @@ fn llm_004_llm_010_ext_010_mention_replacement_is_source_scoped() {
     );
 }
 
+#[test]
+fn llm_006_plg_004_header_applies_valid_soft_columns_and_revokes_one() {
+    use clairmap_contracts::extract_cmd::MentionList;
+    use clairmap_contracts::llm_cmd::LlmColumnRevokeResult;
+    let server = FakeServer::start(|_, _| {
+        openai_stream(
+            r#"{"columns":[{"index":0,"type":"person"},{"index":1,"type":"department"},{"index":2,"type":"person"}]}"#,
+        )
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "map", &server.base_url(), json!({"tier": "1A"}));
+    let doc = note_with_text(&engine, "表格夹具");
+    seed_text(
+        &engine,
+        &doc,
+        &[
+            ("table", Some(r#"{"rows":3,"columns":3}"#), "", None),
+            (
+                "table_cell",
+                Some(r#"{"row":0,"column":0,"row_span":1,"col_span":1}"#),
+                "姓名",
+                Some(0),
+            ),
+            (
+                "table_cell",
+                Some(r#"{"row":0,"column":1,"row_span":1,"col_span":1}"#),
+                "部门",
+                Some(0),
+            ),
+            (
+                "table_cell",
+                Some(r#"{"row":0,"column":2,"row_span":1,"col_span":1}"#),
+                "工单",
+                Some(0),
+            ),
+            (
+                "table_cell",
+                Some(r#"{"row":1,"column":0,"row_span":1,"col_span":1}"#),
+                " 赵小明 ",
+                Some(0),
+            ),
+            (
+                "table_cell",
+                Some(r#"{"row":1,"column":1,"row_span":1,"col_span":1}"#),
+                "财务部",
+                Some(0),
+            ),
+            (
+                "table_cell",
+                Some(r#"{"row":1,"column":2,"row_span":1,"col_span":1}"#),
+                "202312345",
+                Some(0),
+            ),
+            (
+                "table_cell",
+                Some(r#"{"row":2,"column":0,"row_span":1,"col_span":1}"#),
+                "李思文",
+                Some(0),
+            ),
+        ],
+    );
+    let report: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document":doc,"task":"header_map"}),
+    );
+    assert_eq!(report.results[0].job.state, "done");
+    let list = || ok::<MentionList>(&engine, "mention.list", json!({"doc":doc})).items;
+    assert_eq!(list().len(), 3);
+    assert!(list().iter().all(|row| row.confidence == 0.5));
+    let header = report.results[0]
+        .candidates
+        .iter()
+        .find(|c| c.value.as_deref() == Some("0"))
+        .and_then(|c| c.block_id.as_deref())
+        .expect("表头块");
+    let params = json!({"document":doc,"header": header});
+    let result: LlmColumnRevokeResult = ok(&engine, "llm.column-revoke", params.clone());
+    assert_eq!(result.retired, 2);
+    assert!(list().len() == 1 && list()[0].raw == "财务部");
+    let result: LlmColumnRevokeResult = ok(&engine, "llm.column-revoke", params);
+    assert_eq!(result.retired, 0);
+}
+
+#[test]
+fn plg_004_llm_006_header_template_requires_human_confirmation_and_reuses_locally() {
+    use clairmap_contracts::extract_cmd::MentionList;
+    use clairmap_contracts::llm_cmd::{LlmColumnRevokeResult, LlmTemplateSaveResult};
+
+    const NORMAL: [&str; 3] = ["姓名", "部门", "未知字段"];
+    const REORDERED: [&str; 3] = ["部门", "姓名", "未知字段"];
+    let server = FakeServer::start(|request, _| {
+        let reversed = request.user().contains("0. 部门");
+        let (first, second) = if reversed {
+            ("department", "person")
+        } else {
+            ("person", "department")
+        };
+        openai_stream(&json!({"columns": [
+            {"index": 0, "type": first}, {"index": 1, "type": second}, {"index": 2, "type": "other"}
+        ]}).to_string())
+    });
+    let (env, engine) = env_and_engine();
+    add_config(&engine, "map", &server.base_url(), json!({"tier": "1A"}));
+    let seed_table = |doc: &str, heads: [&str; 3], data: [&str; 3]| {
+        seed_text(
+            &engine,
+            doc,
+            &[
+                ("table", Some(r#"{"rows":2,"columns":3}"#), "", None),
+                (
+                    "table_cell",
+                    Some(r#"{"row":0,"column":0,"row_span":1,"col_span":1}"#),
+                    heads[0],
+                    Some(0),
+                ),
+                (
+                    "table_cell",
+                    Some(r#"{"row":0,"column":1,"row_span":1,"col_span":1}"#),
+                    heads[1],
+                    Some(0),
+                ),
+                (
+                    "table_cell",
+                    Some(r#"{"row":0,"column":2,"row_span":1,"col_span":1}"#),
+                    heads[2],
+                    Some(0),
+                ),
+                (
+                    "table_cell",
+                    Some(r#"{"row":1,"column":0,"row_span":1,"col_span":1}"#),
+                    data[0],
+                    Some(0),
+                ),
+                (
+                    "table_cell",
+                    Some(r#"{"row":1,"column":1,"row_span":1,"col_span":1}"#),
+                    data[1],
+                    Some(0),
+                ),
+                (
+                    "table_cell",
+                    Some(r#"{"row":1,"column":2,"row_span":1,"col_span":1}"#),
+                    data[2],
+                    Some(0),
+                ),
+            ],
+        );
+    };
+    let fixture = |title, header, data| {
+        let doc = note_with_text(&engine, title);
+        seed_table(&doc, header, data);
+        doc
+    };
+    let run = |doc: &str| -> LlmRunReport {
+        ok(
+            &engine,
+            "llm.run",
+            json!({"document": doc, "task": "header_map"}),
+        )
+    };
+    let first = fixture("模板来源", NORMAL, ["王小明", "财务部", "未识别"]);
+    let first_run = run(&first);
+    let rows = &first_run.results[0].candidates;
+    let source = &rows
+        .iter()
+        .find(|row| row.label == "person")
+        .expect("人名列")
+        .candidate_id;
+    let uncertain = &rows
+        .iter()
+        .find(|row| row.label == "other")
+        .expect("未识别列")
+        .candidate_id;
+    let save = "llm.template-save";
+    assert_eq!(
+        error_code(
+            &engine,
+            save,
+            json!({"document": first, "candidate": uncertain})
+        ),
+        Some(ErrorCode::Conflict)
+    );
+    let params = json!({"document": first, "candidate": source});
+    assert_eq!(
+        error_code(&engine, save, params.clone()),
+        Some(ErrorCode::Usage)
+    );
+    let other = env.engine().with_via(Via::Api);
+    assert_eq!(
+        other
+            .run_command_confirmed_by_human(save, params.clone())
+            .expect_err("API 不代为确认")
+            .code,
+        ErrorCode::Denied
+    );
+    let second = fixture("未确认时的匹配表", NORMAL, ["李晓文", "技术部", "未识别"]);
+    assert_eq!(run(&second).results[0].calls, 1);
+    assert_eq!(server.seen().len(), 2);
+
+    let confirmation = engine
+        .human_confirmation(save, &params)
+        .expect("确认预览")
+        .expect("交互确认");
+    assert!(
+        confirmation.text.contains("第 1 列：person")
+            && confirmation.text.contains("第 2 列：department")
+    );
+    assert!(!confirmation.text.contains("王小明") && !confirmation.text.contains("other"));
+    let confirm = || {
+        let reply = engine
+            .run_command_confirmed_by_human(save, confirmation.params.clone())
+            .expect("确认保存");
+        assert!(reply.error.is_none());
+        serde_json::from_value::<LlmTemplateSaveResult>(reply.data).expect("模板结果")
+    };
+    assert_eq!(
+        confirm(),
+        LlmTemplateSaveResult {
+            columns: 2,
+            changed: true
+        }
+    );
+    assert_eq!(
+        confirm(),
+        LlmTemplateSaveResult {
+            columns: 2,
+            changed: false
+        }
+    );
+
+    let reused = fixture(
+        "复用时当前第一列不满足校验",
+        NORMAL,
+        ["202400000", "研发部", "未识别"],
+    );
+    let report = run(&reused);
+    let result = &report.results[0];
+    assert_eq!(
+        (
+            result.job.state.as_str(),
+            result.calls,
+            result.accepted,
+            result.rejected
+        ),
+        ("done", 0, 1, 1)
+    );
+    assert!(
+        result
+            .candidates
+            .iter()
+            .any(|row| row.label == "person" && row.reason.as_deref() == Some("sample_mismatch"))
+    );
+    let dept = result
+        .candidates
+        .iter()
+        .find(|row| row.label == "department")
+        .expect("部门候选");
+    assert_eq!(dept.template, "header_template@1");
+    assert_eq!(server.seen().len(), 2);
+    let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": reused}));
+    assert!(mentions.items.len() == 1 && mentions.items[0].raw == "研发部");
+    let revoked: LlmColumnRevokeResult = ok(
+        &engine,
+        "llm.column-revoke",
+        json!({"document": reused, "header": dept.block_id}),
+    );
+    assert_eq!(revoked.retired, 1);
+    let repeated: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document": reused, "enqueue_only": true}),
+    );
+    assert!(
+        repeated
+            .skipped
+            .iter()
+            .any(|skip| skip.task == LlmTask::HeaderMap && skip.code == "already_done")
+    );
+    assert_eq!(
+        error_code(
+            &engine,
+            save,
+            json!({"document": reused, "candidate": dept.candidate_id})
+        ),
+        Some(ErrorCode::Conflict)
+    );
+
+    // 缺省入队还安排分类等任务，结束它们再做单表调用数的断言。
+    let queue: LlmQueueReport = ok(&engine, "llm.queue-cancel", json!({"all": true}));
+    assert!(queue.jobs.is_empty());
+    let reordered = fixture("表头调换", REORDERED, ["信息部", "周小强", "未识别"]);
+    let reordered_result = run(&reordered);
+    let reordered_job = reordered_result
+        .results
+        .iter()
+        .find(|item| item.job.document_id == reordered && item.job.task == LlmTask::HeaderMap)
+        .expect("该文档的表头任务");
+    assert_eq!(
+        reordered_job.job.state,
+        "done",
+        "{}",
+        reordered_job.job.error.as_deref().unwrap_or("没有错误类别")
+    );
+    assert_eq!(reordered_job.calls, 1);
+    assert_eq!(server.seen().len(), 3);
+    seed_table(&first, NORMAL, ["魏小冬", "采购部", "未识别"]);
+    assert_eq!(
+        engine
+            .run_command_confirmed_by_human(save, confirmation.params)
+            .expect_err("候选旧于解析代次")
+            .code,
+        ErrorCode::Conflict
+    );
+
+    let events = project_events(&engine);
+    let event = events
+        .iter()
+        .find(|event| {
+            event.action == "llm_queue_change" && detail(event, "op") == "header_template_reuse"
+        })
+        .expect("复用审计");
+    assert_eq!(detail(event, "accepted"), 1);
+    assert_eq!(detail(event, "rejected"), 1);
+    assert_eq!(calls(&events).len(), 3);
+    assert!(
+        events
+            .iter()
+            .filter(|event| event.action == "llm_queue_change")
+            .all(|event| {
+                event
+                    .detail
+                    .as_ref()
+                    .is_none_or(|detail| !detail.to_string().contains("王小明"))
+            })
+    );
+}
+
+#[test]
+fn llm_006_llm_009_hit_judge_links_but_does_not_remove_rule_mentions() {
+    use clairmap_contracts::extract_cmd::{ExtractSummary, MentionList};
+    let server = FakeServer::start(|request, _| {
+        assert!(request.user().contains("structured_key"));
+        assert!(request.user().contains("类型：department"));
+        assert!(!request.user().contains("网络运维部"));
+        assert_eq!(request.body["max_tokens"], 8);
+        openai_stream(r#"{"j":"f"}"#)
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(
+        &engine,
+        "judge",
+        &server.base_url(),
+        json!({ "tier": "1A" }),
+    );
+    let doc = note_with_text(&engine, "判断夹具");
+    seed_text(
+        &engine,
+        &doc,
+        &[
+            (
+                "key_value",
+                Some(r#"{"key":"department"}"#),
+                "网络运维部",
+                None,
+            ),
+            (
+                "key_value",
+                Some(r#"{"key":"department"}"#),
+                "信息技术部",
+                None,
+            ),
+        ],
+    );
+    ok::<ExtractSummary>(&engine, "extract.run", json!({"doc":doc}));
+    let before: MentionList = ok(&engine, "mention.list", json!({"doc":doc}));
+    assert_eq!(before.items.len(), 2);
+    let report: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document":doc,"task":"hit_judge"}),
+    );
+    let result = &report.results[0];
+    assert_eq!(result.job.state, "done");
+    assert_eq!(result.calls, 1);
+    assert_eq!(result.candidates.len(), 2);
+    assert!(result.candidates.iter().all(|c| {
+        c.label == "false"
+            && c.value.is_none()
+            && before
+                .items
+                .iter()
+                .any(|hit| Some(&hit.id) == c.mention_id.as_ref())
+    }));
+    let after: MentionList = ok(&engine, "mention.list", json!({"doc":doc}));
+    assert!(before == after);
+}
+
+#[test]
+fn llm_009_budget_reopens_work_after_reparse() {
+    use clairmap_contracts::extract_cmd::MentionList;
+    let server = FakeServer::start(|request, _| openai_stream(&obedient(request)));
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "resume", &server.base_url(), json!({"tier":"2B"}));
+    let doc = note_with_text(&engine, NOTE);
+    let run = || {
+        ok::<LlmRunReport>(
+            &engine,
+            "llm.run",
+            json!({"all":true,"task":"note_extract","budget":"8h"}),
+        )
+    };
+    let first = run();
+    assert_eq!(first.enqueued, 1);
+    assert_eq!(first.results[0].job.state, "done");
+    let previous: MentionList = ok(&engine, "mention.list", json!({"doc":doc}));
+    assert!(!previous.items.is_empty());
+    assert_eq!(run().enqueued, 0);
+    seed_text(
+        &engine,
+        &doc,
+        &[("paragraph", None, "这份笔记没有实体。", None)],
+    );
+    let after = run();
+    assert_eq!(after.enqueued, 1);
+    assert_eq!(after.results[0].job.state, "done");
+    let current: MentionList = ok(&engine, "mention.list", json!({"doc":doc}));
+    assert!(current.items.is_empty());
+}
+
 /// OpenAI 兼容协议：Key 经一次性输入保存、只出现在请求头里；关思考、JSON Schema 约束；资料只在用户消息里；候选带出处与
 /// 模板版本；编造的实体与只由规则抽取的类型被落地校验拒绝；每次调用记审计（配置名、去向、复核的地址类别），没有资料与 Key。
 /// 配置为 2 档（1 档不抽关系，见 `llm_004_tier_one_extracts_entities_only`），以便同时覆盖关系的落地校验。
@@ -1578,4 +2008,159 @@ fn llm_009_consumer_honors_probed_concurrency() {
     assert!(report.results.iter().all(|r| r.job.state == "done"));
     assert!(overlap.load(Ordering::SeqCst));
     assert_eq!(calls(&project_events(&engine)).len(), 2);
+}
+
+#[test]
+fn ext_005_llm_004_relaxed_judgement_publishes_only_true_from_current_snapshot() {
+    use super::run::{self, Models};
+    use crate::modules::extract::{self, ExtractRequest, ExtractScope, RulesetOptions};
+    use clairmap_contracts::extract_cmd::{ExtractTrigger, MentionList, RelaxedList};
+    use clairmap_contracts::rulepack::RelaxLevel;
+
+    let server = FakeServer::start(|request, index| {
+        let input = request.user();
+        assert!(input.contains("样例形状"));
+        assert_eq!(request.body["max_tokens"], 8);
+        assert!(
+            !input.contains("Fiction") && !input.contains("password") && !input.contains("men_")
+        );
+        openai_stream([r#"{"j":"t"}"#, r#"{"j":"u"}"#, r#"{"j":"f"}"#][index % 3])
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "judge", &server.base_url(), json!({"tier": "1B"}));
+    let doc = note_with_text(&engine, "虚构");
+    seed_text(
+        &engine,
+        &doc,
+        &[
+            ("paragraph", None, "password -> FictionOne4", None),
+            ("paragraph", None, "password -> FictionTwo6", None),
+            ("paragraph", None, "password -> FictionThree7", None),
+        ],
+    );
+    let rt = engine.runtime().expect("状态");
+    let session = project::open_session_for_write(&rt.project_env(), &rt.default_project_id)
+        .expect("项目会话");
+    let request = ExtractRequest {
+        trigger: ExtractTrigger::Manual,
+        scope: ExtractScope::Document(doc.clone()),
+        threads: 1,
+        doc_timeout: Duration::from_secs(30),
+        max_mentions: 1000,
+        interrupt: None,
+        yara_max_mb: 32,
+        sandbox: None,
+    };
+    let scan = |request: &ExtractRequest, level| {
+        extract::run_extract_configured(
+            &session,
+            &rt.global,
+            request,
+            None,
+            None,
+            RulesetOptions {
+                relax_level: level,
+                ..Default::default()
+            },
+        )
+        .expect("抽取")
+    };
+    assert_eq!(scan(&request, RelaxLevel::L1).done, 1);
+    let (old_snapshot, old_samples) = session
+        .db
+        .read(|view| {
+            let head = crate::modules::parse::current_ir(view, &doc)?.expect("当前 IR");
+            extract::relaxed_samples(view, &doc, head.generation, RelaxLevel::L1)
+        })
+        .expect("读取快照")
+        .expect("当前放宽快照");
+    assert_eq!(old_samples.len(), 3);
+    assert_eq!(scan(&request, RelaxLevel::L1).done, 1);
+    let stale = session
+        .db
+        .write(OpSpec::new(AuditAction::LlmQueueChange, Via::Cli), |tx| {
+            extract::apply_relaxed_judgements(
+                tx,
+                &doc,
+                &old_snapshot,
+                "test-stale",
+                &[(old_samples[0].id.clone(), extract::RelaxVerdict::True)],
+                None,
+            )
+        })
+        .expect("拒绝同代旧任务，不应写判真");
+    assert!(!stale);
+    let mention = || -> MentionList { ok(&engine, "mention.list", json!({"doc": doc})) };
+    let list = |state| -> RelaxedList {
+        ok(
+            &engine,
+            "extract.relaxed-list",
+            json!({"document": doc, "state": state}),
+        )
+    };
+    assert!(mention().items.is_empty());
+    assert!(list("uncertain").items.is_empty() && list("false").items.is_empty());
+    let params =
+        serde_json::from_value(json!({"document": doc, "task": "hit_judge"})).expect("任务参数");
+    let mut models = Models::load(&rt.global).expect("模型配置");
+    let report = run::run(&session, &models, &params, &|_| {}).expect("默认关闭");
+    assert_eq!(report.enqueued, 0);
+    let commits = std::sync::atomic::AtomicUsize::new(0);
+    let notify = |_: &mut crate::infra::db::Tx<'_>, document: &str, _, _: &str| {
+        assert_eq!(document, doc);
+        commits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    };
+    models.on_extract_commit = Some(&notify);
+    models.admit_relaxation_for_test();
+    let report = run::run(&session, &models, &params, &|_| {}).expect("判断");
+    assert_eq!(report.results[0].job.state, "done");
+    assert_eq!(report.results[0].calls, 3);
+    assert_eq!(commits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let events = project_events(&engine);
+    let publication = events
+        .iter()
+        .find(|event| {
+            event.action == "llm_queue_change"
+                && event
+                    .detail
+                    .as_ref()
+                    .is_some_and(|detail| detail["op"] == "relaxed_judgement")
+        })
+        .expect("发布的审计事件");
+    let detail = publication.detail.as_ref().expect("有枚举与计数");
+    assert_eq!(detail["state"], "applied");
+    for key in ["true_count", "false_count", "uncertain_count"] {
+        assert_eq!(detail[key], 1);
+    }
+    assert!(!detail.to_string().contains("Fiction"));
+    let published = mention();
+    assert_eq!(published.items.len(), 1);
+    let id = &published.items[0].id;
+    let shown: clairmap_contracts::extract_cmd::MentionShowOutput =
+        ok(&engine, "mention.show", json!({"id": id}));
+    let shown = serde_json::to_value(shown).expect("提及详情");
+    assert!(
+        shown["mention"]["attributes"]
+            .as_array()
+            .expect("来源属性")
+            .iter()
+            .any(|entry| entry["name"] == "model_judgement" && entry["value"] == "true")
+    );
+    let low = list("uncertain");
+    assert_eq!(low.items.len(), 1);
+    assert_eq!(low.items[0].confidence, Some(0.25));
+    let rejected = list("false");
+    assert_eq!(rejected.items.len(), 1);
+    assert!(rejected.items[0].confidence.is_none());
+    assert_eq!(scan(&request, RelaxLevel::L0).done, 1);
+    assert!(mention().items.is_empty());
+    assert!(list("uncertain").items.is_empty() && list("false").items.is_empty());
+    let history: RelaxedList = ok(
+        &engine,
+        "extract.relaxed-list",
+        json!({"document": doc, "state": "false", "history": true}),
+    );
+    assert_eq!(history.items.len(), 1);
+    assert!(history.items[0].retired);
 }

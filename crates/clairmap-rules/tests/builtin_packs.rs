@@ -7,9 +7,9 @@ use std::collections::BTreeSet;
 
 use clairmap_contracts::dictionary::{Dictionary, PlatformRegistry, Vocabulary};
 use clairmap_contracts::ontology::EntityType;
-use clairmap_contracts::rulepack::{Matcher, RULE_PACK_VERSION, RulePack};
+use clairmap_contracts::rulepack::{Matcher, RULE_PACK_VERSION, RelaxLevel, RulePack};
 use clairmap_rules::builtin;
-use clairmap_rules::engine::{Ruleset, RulesetInput, compile};
+use clairmap_rules::engine::{Ruleset, RulesetInput, compile, compile_with_level};
 use clairmap_rules::pack::{LoadLimits, LoadReport, PackOrigin, parse_pack};
 
 mod common;
@@ -45,16 +45,23 @@ fn builtin_dictionaries() -> Vec<Dictionary> {
 }
 
 /// 编译全部内置包（与核心的加载路径一致：内置来源、无停用项）。
-fn compiled() -> (Ruleset, LoadReport) {
+fn compiled_at(max_level: RelaxLevel) -> (Ruleset, LoadReport) {
     let vocabulary = builtin_vocabulary();
-    compile(RulesetInput {
-        packs: parsed_packs(),
-        disabled: &BTreeSet::new(),
-        dictionaries: builtin_dictionaries(),
-        registry: Some(builtin_registry()),
-        vocabulary: &vocabulary,
-        limits_user: LoadLimits::USER,
-    })
+    compile_with_level(
+        RulesetInput {
+            packs: parsed_packs(),
+            disabled: &BTreeSet::new(),
+            dictionaries: builtin_dictionaries(),
+            registry: Some(builtin_registry()),
+            vocabulary: &vocabulary,
+            limits_user: LoadLimits::USER,
+        },
+        max_level,
+    )
+}
+
+fn compiled() -> (Ruleset, LoadReport) {
+    compiled_at(RelaxLevel::L0)
 }
 
 fn sample_count(pack: &RulePack) -> u32 {
@@ -127,7 +134,7 @@ fn ext_005_builtin_packs_parse_by_contract() {
 /// 不打印样例文本。每个包的样例都要真的执行过（引擎的骨架没有跑样例时这个断言会失败）。
 #[test]
 fn ext_002_builtin_rule_samples_pass() {
-    let (ruleset, report) = compiled();
+    let (ruleset, report) = compiled_at(RelaxLevel::L2);
     assert!(report.errors.is_empty(), "加载错误：{:?}", report.errors);
 
     let mut failures = Vec::new();
@@ -173,7 +180,7 @@ fn ext_002_builtin_rule_samples_pass() {
 /// EXT-005：内置包加载零告警（词表、样例齐全、规则 ID、限额等）。
 #[test]
 fn ext_005_builtin_packs_have_no_load_warnings() {
-    let (_, report) = compiled();
+    let (_, report) = compiled_at(RelaxLevel::L2);
     assert!(
         report.errors.is_empty(),
         "内置包加载错误：{:?}",
@@ -213,6 +220,7 @@ fn ext_006_core_types_have_rules() {
     for (pack, _) in parsed_packs() {
         for rule in &pack.rules {
             if rule.enabled
+                && rule.relax_level.unwrap_or_default() == RelaxLevel::L0
                 && let Some(entity_type) = rule.produces
             {
                 covered.insert(entity_type);
@@ -252,6 +260,7 @@ fn ext_006_m1_new_types_have_rules() {
     for (pack, _) in parsed_packs() {
         for rule in &pack.rules {
             if rule.enabled
+                && rule.relax_level.unwrap_or_default() == RelaxLevel::L0
                 && let Some(entity_type) = rule.produces
             {
                 covered.insert(entity_type);
@@ -372,4 +381,64 @@ fn ext_002_obfuscated_password_rules_win_over_config_password() {
             "{rule}"
         );
     }
+}
+
+/// 全部内置包只加入 L1/L2 后，严格视图仍与未加放宽规则的视图完全相同。
+#[test]
+fn ext_005_builtin_relaxed_rules_preserve_strict_fingerprint_and_output() {
+    let vocabulary = builtin_vocabulary();
+    let (strict, strict_report) = compiled();
+    let mut legacy = parsed_packs();
+    for (pack, _) in &mut legacy {
+        pack.rules
+            .retain(|rule| rule.relax_level.unwrap_or_default() == RelaxLevel::L0);
+    }
+    let (legacy, legacy_report) = compile(RulesetInput {
+        packs: legacy,
+        disabled: &BTreeSet::new(),
+        dictionaries: builtin_dictionaries(),
+        registry: Some(builtin_registry()),
+        vocabulary: &vocabulary,
+        limits_user: LoadLimits::USER,
+    });
+    assert_eq!(strict_report, legacy_report);
+    assert_eq!(strict.fingerprint(), legacy.fingerprint());
+    let blocks = [
+        common::InputBlock::paragraph("blk1", "交接笔记：口令 → Invented!"),
+        common::InputBlock::paragraph("blk2", "  Sy8_mkW5aG1vZ0-qN6DfX9P2jR4eCtL3  "),
+        common::InputBlock::paragraph("blk3", "地址：192.0.2.1"),
+    ];
+    let result = common::run(&strict, &blocks);
+    assert!(result == common::run(&legacy, &blocks));
+    let (relaxed, _) = compiled_at(RelaxLevel::L2);
+    assert!(result == common::run(&relaxed, &blocks));
+    let mut session = relaxed
+        .begin_relaxed(
+            clairmap_rules::engine::DocInput {
+                document_id: "doc_test".into(),
+            },
+            clairmap_rules::engine::Budget {
+                deadline: None,
+                max_mentions: 20,
+            },
+        )
+        .expect("放宽会话");
+    for (seq, block) in blocks.iter().enumerate() {
+        session.feed(&block.block_input(seq as u32)).expect("喂块");
+    }
+    let result = session.finish(&result.mentions).expect("结束");
+    assert!(
+        result
+            .candidates
+            .iter()
+            .any(|entry| entry.level == RelaxLevel::L1
+                && entry.mention.rule == "clairmap.credential/cred.relaxed-key-arrow")
+    );
+    assert!(
+        result
+            .candidates
+            .iter()
+            .any(|entry| entry.level == RelaxLevel::L2
+                && entry.mention.rule == "clairmap.credential/cred.relaxed-standalone-token")
+    );
 }

@@ -1,0 +1,54 @@
+{
+  "$defs": {
+    "RelaxedView": {
+      "enum": [
+        "uncertain",
+        "false"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.extract-relaxed-list-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "放宽候选的独立读取入口；待判与判真候选不在本列表。",
+  "properties": {
+    "cursor": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "document": {
+      "type": "string"
+    },
+    "history": {
+      "default": false,
+      "description": "只和判假一起用：也查询被后续抽取替代的判假记录。",
+      "type": "boolean"
+    },
+    "limit": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "state": {
+      "$ref": "#/$defs/RelaxedView",
+      "default": "uncertain"
+    }
+  },
+  "required": [
+    "document"
+  ],
+  "title": "RelaxedListParams",
+  "type": "object"
+}

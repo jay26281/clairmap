@@ -449,10 +449,7 @@ fn chunk_of(text: &str) -> Chunk {
     template::chunk_blocks(&blocks, usize::MAX)
         .into_iter()
         .next()
-        .unwrap_or(Chunk {
-            blocks: Vec::new(),
-            chars: 0,
-        })
+        .unwrap_or_default()
 }
 
 /// 上下文探针的材料：开头是埋的句子，后面是填充句，约 `tokens` 个 token（中文按 1 字 1 token 粗估，留 10% 余量）。
