@@ -33,6 +33,7 @@
   } from "../lib/reading";
   import { displayValue, nthIndex, occurrencesBefore, spanIndices } from "../lib/mention-marks";
   import { inFocus, mentions, setFocus } from "../lib/mentions.svelte";
+  import { charSpanToBytes } from "../lib/llm";
   import { app, call, currentRules, navigate, setInspectorOpen, withProject, type DocTarget } from "../lib/state.svelte";
 
   // 资料页的详情区（gui.md 第 6.4、6.5 节）：`onClose` 给了时（窄窗口里详情盖住列表）显示“返回列表”。
@@ -568,7 +569,7 @@
     if (key === landed) {
       return;
     }
-    const wantedBlock = target.evidence?.pieces[0]?.block_id;
+    const wantedBlock = target.evidence?.pieces[0]?.block_id ?? target.candidate?.block_id;
     if (wantedBlock !== undefined && !blockById.has(wantedBlock) && count < total) {
       // 证据只给块 ID：读到它为止（超过一次读取的上限也读下去）。
       if (!busy) {
@@ -600,6 +601,14 @@
   async function land(target: DocTarget): Promise<void> {
     if (target.evidence) {
       await landEvidence(target.evidence);
+      return;
+    }
+    if (target.candidate) {
+      // 模型候选给的是块内的字符偏移：换成字节区间后按证据同样钉住、滚过去。块不在了就说明原文已变。
+      const { id: candidateId, block_id, offset, length } = target.candidate;
+      const entry = blockById.get(block_id);
+      const span = entry ? charSpanToBytes(entry.block.text, offset, length) : null;
+      await landEvidence({ mention: candidateId, generation: entry && span ? generation : -1, pieces: span ? [{ block_id, span }] : [] });
       return;
     }
     const block = target.seq !== undefined && target.generation === generation ? blocks[target.seq] : undefined;

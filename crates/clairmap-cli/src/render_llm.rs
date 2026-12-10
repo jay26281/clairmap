@@ -254,9 +254,13 @@ pub(super) fn test_report(report: &LlmTestReport) -> String {
     if let Some(tier) = report.suggested_tier {
         text.push_str(&format!("探针建议：{tier} 档\n"));
     }
-    match report.applied_tier {
-        Some(_) => text.push_str(&format!("现在的档位：{}\n", tier_text(&report.config))),
-        None => text.push_str("现在没有档位：不会被自动选用\n"),
+    if report.interrupted {
+        text.push_str("模型测试已中断，配置未写回。\n");
+    } else {
+        match report.applied_tier {
+            Some(_) => text.push_str(&format!("现在的档位：{}\n", tier_text(&report.config))),
+            None => text.push_str("现在没有档位：不会被自动选用\n"),
+        }
     }
     text.push_str(&warnings(&report.warnings));
     text

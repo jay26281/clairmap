@@ -34,6 +34,7 @@
     stage,
     start,
   } from "./lib/state.svelte";
+  import Analysis from "./pages/Analysis.svelte";
   import Audit from "./pages/Audit.svelte";
   import Docs from "./pages/Docs.svelte";
   import Overview from "./pages/Overview.svelte";
@@ -251,6 +252,8 @@
         {#key app.currentId}<Entities />{/key}
       {:else if app.route.page === "graph"}
         {#key app.currentId}<Graph />{/key}
+      {:else if app.route.page === "analysis"}
+        {#key app.currentId}<Analysis />{/key}
       {:else if app.route.page === "pending"}
         {#key app.currentId}<Pending />{/key}
       {:else if app.route.page === "audit"}
@@ -276,7 +279,17 @@
           <div class="notice-text"><SafeText value={notice.text} mode="content" /></div>
           {#if notice.action}
             {@const action = notice.action}
-            <button type="button" class="link" onclick={() => { dismissNotice(notice.id); navigate(action.route); }}>{action.label}</button>
+            <button
+              type="button"
+              class="link"
+              onclick={() => {
+                dismissNotice(notice.id);
+                if ("route" in action) {
+                  navigate(action.route);
+                } else {
+                  action.run();
+                }
+              }}>{action.label}</button>
           {/if}
           <button type="button" class="icon-button" title={t("notice.dismiss")} onclick={() => dismissNotice(notice.id)}>
             <Icon name="close" size={14} />
