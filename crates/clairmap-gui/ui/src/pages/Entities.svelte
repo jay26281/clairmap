@@ -23,7 +23,7 @@
   import type { IconName } from "../lib/icons";
   import SafeText from "../lib/components/SafeText.svelte";
   import { evidenceTarget } from "../lib/graph";
-  import { label, t } from "../lib/i18n";
+  import { label, t, type MessageKey } from "../lib/i18n";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import {
     app,
@@ -132,6 +132,46 @@
   async function backfill(): Promise<void> {
     await startExtract({ all: true });
     await loadList();
+  }
+
+  /**
+   * 任何一次抽取收尾都会接着处理已登记的图谱待办（核心 `maintain_graph`），所以“重试”就是一次抽取：
+   * 抽取任务失败的先重新入队（`retry_failed`），输入已变化的为过期文档排新代次（`stale`），其余只消费队列。
+   */
+  const retryRunnable = $derived(available("extract.run"));
+  function retryParams(status: ProjectionStatus): { retry_failed?: boolean; stale?: boolean } {
+    if (status.reason === "failed" && hasArg("extract.run", "retry_failed")) {
+      return { retry_failed: true };
+    }
+    if (status.reason === "stale_input" && hasArg("extract.run", "stale")) {
+      return { stale: true };
+    }
+    return {};
+  }
+  async function retryGraph(status: ProjectionStatus): Promise<void> {
+    await startExtract(retryParams(status));
+    await loadList();
+  }
+
+  /**
+   * 图谱待办的下一步，按原因分：
+   * - 排队、被中断、项目库正忙：重试即可；
+   * - 发布失败、输入已变化、抽取被截断、超出预算：先重试，仍不行再补建（全部重新抽取）；
+   * - 解析不完整：重试与补建都补不上，要在资料页重新解析那些文档。
+   */
+  type NextStep = { hint: MessageKey; retry: boolean; backfill: boolean };
+  function nextStep(status: ProjectionStatus): NextStep {
+    switch (status.reason) {
+      case "partial_parse":
+        return { hint: "graph.next.reparse", retry: false, backfill: false };
+      case "failed":
+      case "stale_input":
+      case "truncated_extraction":
+      case "budget_exceeded":
+        return { hint: "graph.next.retry.backfill", retry: true, backfill: true };
+      default:
+        return { hint: "graph.next.retry", retry: true, backfill: false };
+    }
   }
 
   // —— 详情 ——
@@ -419,7 +459,23 @@
         {/if}
       </div>
     {:else if projection?.state === "pending"}
-      <div class="box notice">{projectionText(projection)}</div>
+      {@const next = nextStep(projection)}
+      <div class="box" class:warn={projection.reason === "failed"} class:notice={projection.reason !== "failed"}>
+        <div>{projectionText(projection)}</div>
+        <div class="muted">{t(next.hint)}</div>
+        {#if (next.retry && retryRunnable) || (next.backfill && backfillRunnable)}
+          <div class="row">
+            {#if next.retry && retryRunnable}
+              <button type="button" disabled={app.job !== null || projectArchived()} onclick={() => retryGraph(projection)}>{t("graph.retry")}</button>
+            {/if}
+            {#if next.backfill && backfillRunnable}
+              <button type="button" disabled={app.job !== null || projectArchived()} onclick={backfill}>{t("graph.backfill.run")}</button>
+            {/if}
+          </div>
+        {:else if next.retry || next.backfill}
+          <div class="muted">{t(next.backfill ? "graph.next.cli.backfill" : "graph.next.cli")}</div>
+        {/if}
+      </div>
     {/if}
     <ErrorBox error={listError} />
 
