@@ -16,6 +16,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::cli::{CommandAdvice, ErrorCode, ErrorInfo};
+use clairmap_contracts::entity::ProjectionStatus;
 use clairmap_core::commands::{self, Effect, Scope};
 use clairmap_core::text::Zeroizing;
 use clairmap_core::{CommandError, Engine, ProgressEvent, ProgressPhase};
@@ -39,6 +40,9 @@ pub(crate) struct Outcome {
     /// 错误；成功时没有。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorInfo>,
+    /// 图谱详情或邻域尚待确认时的覆盖状态（与 `cli.envelope` 的同名字段相同）：此时成功而没有结果数据，界面按“投影进行中”显示。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projection: Option<ProjectionStatus>,
     /// 核心的一次性提示（如新生成了主密钥，提示它的位置与备份建议）。
     pub notices: Vec<String>,
     /// 注册表声明的下一步建议（命令行写法）。
@@ -66,6 +70,7 @@ impl Outcome {
             ok: false,
             data: None,
             error: Some(error.info()),
+            projection: None,
             notices,
             suggestions: Vec::new(),
             advice,
@@ -191,16 +196,37 @@ fn execute_inner(
     let advice = engine.take_advice();
     let notices = engine.take_notices();
     match result {
-        Ok(reply) => Outcome {
-            ok: reply.error.is_none(),
-            suggestions: spec.suggestions(&reply.data),
-            next_advice: spec.suggestion_advice(&reply.data),
-            data: Some(reply.data),
-            error: reply.error,
-            notices,
-            advice,
-        },
+        Ok(reply) => replied(spec, reply, notices, advice),
         Err(error) => Outcome::failed_with_advice(&error, notices, advice),
+    }
+}
+
+/// 核心的回复转成前端的结果。图谱条目尚待确认时（`projection` 有值）核心不给数据，这里也不给 `data`，
+/// 界面据 `projection` 与 `graph.*` 提示显示“投影进行中”，不当成错误。
+fn replied(
+    spec: &commands::CommandSpec,
+    reply: commands::CommandReply,
+    notices: Vec<String>,
+    advice: Vec<CommandAdvice>,
+) -> Outcome {
+    let pending = reply.projection.is_some();
+    Outcome {
+        ok: reply.error.is_none(),
+        suggestions: if pending {
+            Vec::new()
+        } else {
+            spec.suggestions(&reply.data)
+        },
+        next_advice: if pending {
+            Vec::new()
+        } else {
+            spec.suggestion_advice(&reply.data)
+        },
+        data: (!pending).then_some(reply.data),
+        error: reply.error,
+        projection: reply.projection,
+        notices,
+        advice,
     }
 }
 
@@ -730,6 +756,37 @@ mod tests {
             "{:?}",
             outcome.notices
         );
+    }
+
+    // REQ: GRF-005
+    #[test]
+    fn grf_005_gui_pending_projection_arrives_without_data_and_is_not_an_error() {
+        use clairmap_contracts::cli::CommandAdvice;
+        use clairmap_contracts::entity::{ProjectionReason, ProjectionState, ProjectionStatus};
+        use clairmap_core::commands;
+        let spec = commands::find("entity.show").expect("已登记");
+        let projection = ProjectionStatus {
+            state: ProjectionState::Pending,
+            reason: Some(ProjectionReason::Queued),
+            pending: Some(3),
+        };
+        let reply = commands::CommandReply {
+            data: Value::Null,
+            error: None,
+            projection: Some(projection),
+        };
+        let advice = vec![CommandAdvice::new(
+            "graph.republish_stale",
+            "图谱投影待更新",
+        )];
+        let outcome = super::replied(spec, reply, Vec::new(), advice);
+        assert!(outcome.ok && outcome.error.is_none());
+        assert!(outcome.data.is_none(), "尚待确认时没有数据");
+        assert_eq!(outcome.projection, Some(projection));
+        assert_eq!(outcome.advice[0].code, "graph.republish_stale");
+        let json = serde_json::to_value(&outcome).expect("序列化");
+        assert_eq!(json["projection"]["state"], "pending");
+        assert!(json.get("data").is_none());
     }
 
     fn event(phase: ProgressPhase, completed: u64) -> ProgressEvent {

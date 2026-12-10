@@ -5,6 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+import type { ProjectionStatus } from "./commands";
 import type { DisplayRules } from "./safe-text";
 
 /** 一次命令调用的结果：前三个字段与 cli.envelope 相同。 */
@@ -12,6 +13,8 @@ export interface Outcome<T> {
   ok: boolean;
   data?: T;
   error?: { code: string; message: string; hint?: string; advice?: CommandAdvice };
+  /** 图谱详情或邻域尚待确认（投影进行中）：成功而没有 data，界面按“投影进行中”显示，不当成错误或“不存在”。 */
+  projection?: ProjectionStatus;
   /** 核心的一次性提示。 */
   notices: string[];
   /** 注册表声明的下一步建议（命令行写法）。 */

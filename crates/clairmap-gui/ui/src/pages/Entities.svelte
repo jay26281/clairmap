@@ -202,6 +202,8 @@
   let relation = $state<RelationShow | null>(null);
   let incident = $state<RelationList | null>(null);
   let detailError = $state<Failure>(null);
+  /** 条目尚待确认（删除或编辑之后投影还没跟上）：核心不给数据，只给覆盖状态；按“投影进行中”显示，不报错。 */
+  let detailPending = $state<ProjectionStatus | null>(null);
   let detailLoading = $state(false);
   let moreLoading = $state(false);
   let detailSeq = 0;
@@ -213,6 +215,7 @@
     relation = null;
     incident = null;
     detailError = null;
+    detailPending = null;
     locateBusy = false;
     if (id === null) {
       return;
@@ -225,6 +228,7 @@
       }
       relation = outcome.data ?? null;
       detailError = outcome.ok ? null : (outcome.error ?? null);
+      detailPending = outcome.projection ?? null;
       void loadEvidence(relation?.evidence ?? []);
     } else {
       const outcome = await call<EntityShow>("entity.show", withProject({ id }));
@@ -233,6 +237,7 @@
       }
       entity = outcome.data ?? null;
       detailError = outcome.ok ? null : (outcome.error ?? null);
+      detailPending = outcome.projection ?? null;
       void loadEvidence(entity?.evidence ?? []);
       if (entity && available("relation.list")) {
         const related = await call<RelationList>(
@@ -503,6 +508,39 @@
 
 <svelte:window bind:innerWidth={width} />
 
+{#snippet projectionBox(p: ProjectionStatus)}
+  {#if p.state === "backfill_required"}
+    <div class="box warn">
+      <div>{t("graph.backfill")}</div>
+      {#if backfillRunnable}
+        <div class="row">
+          <button type="button" disabled={app.job !== null || projectArchived()} onclick={backfill}>{t("graph.backfill.run")}</button>
+        </div>
+      {:else}
+        <div class="muted">{t("graph.backfill.cli")}</div>
+      {/if}
+    </div>
+  {:else if p.state === "pending"}
+    {@const next = nextStep(p)}
+    <div class="box" class:warn={p.reason === "failed"} class:notice={p.reason !== "failed"}>
+      <div>{projectionText(p)}</div>
+      <div class="muted">{t(next.hint)}</div>
+      {#if (next.retry && retryRunnable) || (next.backfill && backfillRunnable)}
+        <div class="row">
+          {#if next.retry && retryRunnable}
+            <button type="button" disabled={app.job !== null || projectArchived()} onclick={() => retryGraph(p)}>{t("graph.retry")}</button>
+          {/if}
+          {#if next.backfill && backfillRunnable}
+            <button type="button" disabled={app.job !== null || projectArchived()} onclick={backfill}>{t("graph.backfill.run")}</button>
+          {/if}
+        </div>
+      {:else if next.retry || next.backfill}
+        <div class="muted">{t(next.backfill ? "graph.next.cli.backfill" : "graph.next.cli")}</div>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet stateTag(state: GraphState, retired: boolean)}
   <span class={`tag graph-${state}`}>{label("graph.state", state)}</span>
   {#if retired}<span class="tag">{t("graph.retired")}</span>{/if}
@@ -619,35 +657,8 @@
       </div>
     {/if}
 
-    {#if projection?.state === "backfill_required"}
-      <div class="box warn">
-        <div>{t("graph.backfill")}</div>
-        {#if backfillRunnable}
-          <div class="row">
-            <button type="button" disabled={app.job !== null || projectArchived()} onclick={backfill}>{t("graph.backfill.run")}</button>
-          </div>
-        {:else}
-          <div class="muted">{t("graph.backfill.cli")}</div>
-        {/if}
-      </div>
-    {:else if projection?.state === "pending"}
-      {@const next = nextStep(projection)}
-      <div class="box" class:warn={projection.reason === "failed"} class:notice={projection.reason !== "failed"}>
-        <div>{projectionText(projection)}</div>
-        <div class="muted">{t(next.hint)}</div>
-        {#if (next.retry && retryRunnable) || (next.backfill && backfillRunnable)}
-          <div class="row">
-            {#if next.retry && retryRunnable}
-              <button type="button" disabled={app.job !== null || projectArchived()} onclick={() => retryGraph(projection)}>{t("graph.retry")}</button>
-            {/if}
-            {#if next.backfill && backfillRunnable}
-              <button type="button" disabled={app.job !== null || projectArchived()} onclick={backfill}>{t("graph.backfill.run")}</button>
-            {/if}
-          </div>
-        {:else if next.retry || next.backfill}
-          <div class="muted">{t(next.backfill ? "graph.next.cli.backfill" : "graph.next.cli")}</div>
-        {/if}
-      </div>
+    {#if projection}
+      {@render projectionBox(projection)}
     {/if}
     <ErrorBox error={listError} />
 
@@ -692,6 +703,10 @@
       </div>
       <div class="dbody graph-detail">
         <ErrorBox error={detailError} />
+        {#if detailPending}
+          <div class="box notice">{t("graph.detail.pending")}</div>
+          {#if detailPending.state !== "current"}{@render projectionBox(detailPending)}{/if}
+        {/if}
         {#if detailLoading && !entity && !relation}
           <div class="muted">{t("app.loading")}</div>
         {/if}

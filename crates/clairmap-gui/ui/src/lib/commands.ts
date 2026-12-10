@@ -23,7 +23,13 @@ export const COMMANDS = [
   "doc.provenance",
   "doc.reparse",
   "doc.locate",
+  "doc.delete",
+  "doc.gc",
   "note.add",
+  "note.edit",
+  "note.history",
+  "note.show",
+  "note.delete",
   "password.add",
   "password.list",
   "password.remove",
@@ -223,6 +229,8 @@ export interface ContentBlock {
 
 export interface DocDetail {
   document: DocumentSummary;
+  /** 这份资料是哪些笔记的哪个版本（10b，核心待补；同样的内容可能被几条笔记共用）。没有时界面从路由取。 */
+  notes?: { note_id: string; version_id: string; state: "current" | "superseded" }[];
   parse?: {
     state: string;
     task_state: string;
@@ -245,11 +253,78 @@ export interface DocDetail {
 }
 
 export interface NoteAddResult {
+  /** 新建或已有的笔记；内容只作为文件导入过时没有。 */
+  note_id?: string;
   document_id: string;
   created_document: boolean;
   created_note: boolean;
   size: number;
   duplicate?: { first_imported_at: string } | null;
+  parse?: ParseSummary | null;
+}
+
+/** `doc delete` 与 `note delete` 的处置计数（10b）：笔记删除另有 `note_id` 与版本数。 */
+export interface DeleteResult {
+  note_id?: string;
+  document_id?: string;
+  versions: number;
+  provenances: number;
+  deleted: number;
+  retained: number;
+  retained_for_note: number;
+  gc_pending: number;
+}
+
+/** `doc gc --dry-run` 的预览：只有计数，物理回收还没有。 */
+export interface DocGcResult {
+  op_id: string;
+  dry_run: boolean;
+  scanned: number;
+  reclaimable: number;
+  removed: number;
+  bytes_reclaimed: number;
+  skipped_busy: number;
+  failed: number;
+  more: boolean;
+}
+
+/** 混合逻辑时钟时间戳（`wall_ms` 是 Unix 毫秒）。 */
+export interface Hlc {
+  wall_ms: number;
+  counter: number;
+}
+
+export interface NoteVersionInfo {
+  note_id: string;
+  version_id: string;
+  document_id: string;
+  content_sha256: string;
+  created_hlc: Hlc;
+  state: "current" | "superseded";
+}
+
+/** `note history` 的一页，新到旧。 */
+export interface NoteHistory {
+  project_id: string;
+  note_id: string;
+  versions: NoteVersionInfo[];
+  next_cursor?: string;
+}
+
+/** `note show`：一个版本的原文窗口（按 UTF-8 字节偏移分段）。 */
+export interface NoteVersion {
+  project_id: string;
+  version: NoteVersionInfo;
+  window: { text: string; offset: number; end: number; total_bytes: number; next_offset?: number };
+}
+
+export interface NoteEditResult {
+  note_id: string;
+  previous_version_id: string;
+  current_version_id: string;
+  document_id: string;
+  content_sha256: string;
+  unchanged: boolean;
   parse?: ParseSummary | null;
 }
 

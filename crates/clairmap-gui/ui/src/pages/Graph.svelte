@@ -363,6 +363,7 @@
     const result = await source.seed(id);
     if (!result.endpoint) {
       error = result.error;
+      projection = result.projection ?? projection;
       busy = false;
       return;
     }
