@@ -1,0 +1,1029 @@
+{
+  "$defs": {
+    "BBox": {
+      "additionalProperties": false,
+      "description": "坐标框，原点在左上角。",
+      "properties": {
+        "height": {
+          "description": "高度。",
+          "format": "float",
+          "type": "number"
+        },
+        "unit": {
+          "$ref": "#/$defs/BBoxUnit",
+          "description": "坐标单位。"
+        },
+        "width": {
+          "description": "宽度。",
+          "format": "float",
+          "type": "number"
+        },
+        "x": {
+          "description": "左上角横坐标。",
+          "format": "float",
+          "type": "number"
+        },
+        "y": {
+          "description": "左上角纵坐标。",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height",
+        "unit"
+      ],
+      "type": "object"
+    },
+    "BBoxUnit": {
+      "description": "坐标单位。",
+      "oneOf": [
+        {
+          "const": "pt",
+          "description": "点（PDF）。",
+          "type": "string"
+        },
+        {
+          "const": "px",
+          "description": "像素（图片）。",
+          "type": "string"
+        }
+      ]
+    },
+    "ByteRange": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "EvidenceRevision": {
+      "additionalProperties": false,
+      "description": "HLC 分量与提交客户端共同标识事实的修订。",
+      "properties": {
+        "client_id": {
+          "type": "string"
+        },
+        "hlc": {
+          "$ref": "#/$defs/Hlc"
+        }
+      },
+      "required": [
+        "hlc",
+        "client_id"
+      ],
+      "type": "object"
+    },
+    "Hlc": {
+      "description": "混合逻辑时钟（HLC）时间戳，用于跨端排序（见 docs/specs/sync.md 第 3 节）。",
+      "properties": {
+        "counter": {
+          "description": "同一毫秒内的逻辑计数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wall_ms": {
+          "description": "Unix 毫秒时间。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "wall_ms",
+        "counter"
+      ],
+      "type": "object"
+    },
+    "LlmKind": {
+      "description": "配置的去向类别（LLM-002、ADR-0041 D108）。",
+      "oneOf": [
+        {
+          "const": "local",
+          "description": "本机：Base URL 的主机解析到回环地址。",
+          "type": "string"
+        },
+        {
+          "const": "self-hosted",
+          "description": "自托管：用户自己部署的模型服务（内网或云服务器上）。明文发送，不需要授权；解析到公网地址时提醒并建议 HTTPS。",
+          "type": "string"
+        },
+        {
+          "const": "online",
+          "description": "在线服务：第三方 API。假名化（LLM-011）可用之前只能做连通测试，不能发送项目数据。",
+          "type": "string"
+        }
+      ]
+    },
+    "LlmProtocol": {
+      "description": "推理服务的协议（LLM-001）。",
+      "oneOf": [
+        {
+          "const": "openai",
+          "description": "OpenAI 兼容接口（Chat Completions，`<Base URL>/chat/completions`；Base URL 通常以 `/v1` 结尾）。",
+          "type": "string"
+        },
+        {
+          "const": "anthropic",
+          "description": "Anthropic 接口（Messages，`<Base URL>/v1/messages`）。",
+          "type": "string"
+        }
+      ]
+    },
+    "LocationField": {
+      "enum": [
+        "text",
+        "key_value_key",
+        "member_path",
+        "file_name",
+        "source",
+        "origin_url",
+        "referrer_url",
+        "note_text"
+      ],
+      "type": "string"
+    },
+    "Locator": {
+      "additionalProperties": false,
+      "description": "定位信息（见 docs/specs/ir.md 第 4 节）。",
+      "properties": {
+        "bbox": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BBox"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "坐标框。"
+        },
+        "cell": {
+          "description": "单元格，A1 表示法；合并单元格写区域，如 `B3:C4`。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line_end": {
+          "description": "结束行号（含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "line_start": {
+          "description": "起始行号，从 1 开始。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "member": {
+          "description": "容器内路径或附件名。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "page": {
+          "description": "页码，从 1 开始。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "record": {
+          "description": "记录号（从 1 开始）：Windows 事件日志（`.evtx`）的事件记录号 `EventRecordID`（ADR-0036 D66 第 7 点，切片 5 新增）。\n核心计算块 ID 时 locator 按 JCS 序列化，键的次序是字典序，与本结构体里字段的先后无关。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sheet": {
+          "description": "工作表名。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slide": {
+          "description": "幻灯片序号，从 1 开始。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source_span": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Span"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "块在源文件解码后文本中的字节区间。"
+        }
+      },
+      "type": "object"
+    },
+    "QaAbout": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "document",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "mention",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "entity",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "relation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "location": {
+              "$ref": "#/$defs/SourceLocation"
+            },
+            "type": {
+              "const": "source_location",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "location"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "QaAnswer": {
+      "additionalProperties": false,
+      "properties": {
+        "gaps": {
+          "items": {
+            "$ref": "#/$defs/QaGap"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/QaAnswerKind"
+        },
+        "segments": {
+          "items": {
+            "$ref": "#/$defs/QaSegment"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "segments",
+        "gaps"
+      ],
+      "type": "object"
+    },
+    "QaAnswerKind": {
+      "enum": [
+        "answered",
+        "insufficient",
+        "limited"
+      ],
+      "type": "string"
+    },
+    "QaCitation": {
+      "description": "历史和点开引用共用状态。失效时只返回句柄和固定提示。",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "citation_id": {
+              "$ref": "#/$defs/QaCitationId"
+            },
+            "location": {
+              "$ref": "#/$defs/SourceLocation"
+            },
+            "object_id": {
+              "type": "string"
+            },
+            "source_type": {
+              "$ref": "#/$defs/QaSourceKind"
+            },
+            "state": {
+              "const": "exact",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "citation_id",
+            "source_type",
+            "object_id",
+            "location"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "citation_id": {
+              "$ref": "#/$defs/QaCitationId"
+            },
+            "hint": {
+              "$ref": "#/$defs/QaCitationHint"
+            },
+            "state": {
+              "const": "unavailable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "citation_id",
+            "hint"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "QaCitationHint": {
+      "enum": [
+        "来源已不可用"
+      ],
+      "type": "string"
+    },
+    "QaCitationId": {
+      "description": "本轮签发的不透明句柄，必须与轮 ID 一起校验。",
+      "type": "string"
+    },
+    "QaCounts": {
+      "additionalProperties": false,
+      "properties": {
+        "admitted_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "citation_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model_attempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "read_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tool_attempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "model_attempts",
+        "tool_attempts",
+        "read_bytes",
+        "admitted_bytes",
+        "truncated",
+        "citation_count"
+      ],
+      "type": "object"
+    },
+    "QaGap": {
+      "description": "给人显示的固定缺口类别。",
+      "enum": [
+        "insufficient_evidence",
+        "index_incomplete",
+        "results_truncated",
+        "context_truncated",
+        "budget_exceeded"
+      ],
+      "type": "string"
+    },
+    "QaModel": {
+      "additionalProperties": false,
+      "properties": {
+        "config_id": {
+          "type": "string"
+        },
+        "config_name": {
+          "type": "string",
+          "x-untrusted": true
+        },
+        "destination": {
+          "$ref": "#/$defs/LlmKind"
+        },
+        "model": {
+          "type": "string",
+          "x-untrusted": true
+        },
+        "parameters": {
+          "$ref": "#/$defs/QaModelParameters"
+        },
+        "protocol": {
+          "$ref": "#/$defs/LlmProtocol"
+        },
+        "structured": {
+          "$ref": "#/$defs/StructuredMode"
+        },
+        "template_version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "config_id",
+        "config_name",
+        "protocol",
+        "model",
+        "destination",
+        "structured",
+        "template_version",
+        "parameters"
+      ],
+      "type": "object"
+    },
+    "QaModelParameters": {
+      "additionalProperties": false,
+      "properties": {
+        "context_tokens": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_output_tokens": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "seed": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "temperature": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "top_p": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "context_tokens",
+        "max_output_tokens"
+      ],
+      "type": "object"
+    },
+    "QaQuerySummary": {
+      "additionalProperties": false,
+      "properties": {
+        "conditions": {
+          "additionalProperties": true,
+          "type": "object",
+          "x-untrusted": true
+        },
+        "result_count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tool",
+        "conditions",
+        "result_count",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "QaReason": {
+      "description": "安全的终止原因，适配层按类别选择固定文案。",
+      "enum": [
+        "cancelled",
+        "interrupted",
+        "timeout",
+        "budget_exceeded",
+        "source_changed",
+        "configuration_changed",
+        "template_unavailable",
+        "gate_online",
+        "model_unavailable",
+        "model_failed",
+        "invalid_output"
+      ],
+      "type": "string"
+    },
+    "QaSegment": {
+      "additionalProperties": false,
+      "description": "陈述中的引用必须来自同一轮，至少有一条。",
+      "properties": {
+        "citation_ids": {
+          "items": {
+            "$ref": "#/$defs/QaCitationId"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "text": {
+          "minLength": 1,
+          "type": "string",
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "text",
+        "citation_ids"
+      ],
+      "type": "object"
+    },
+    "QaSourceKind": {
+      "enum": [
+        "document",
+        "mention",
+        "entity",
+        "relation",
+        "source_location"
+      ],
+      "type": "string"
+    },
+    "QaTurnStatus": {
+      "enum": [
+        "running",
+        "completed",
+        "cancelled",
+        "timed_out",
+        "failed",
+        "interrupted"
+      ],
+      "type": "string"
+    },
+    "SourceLocation": {
+      "description": "原文的权威锚点。辅助定位只用于显示，不能作为权限、内容版本或身份的证明。",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "block_id": {
+              "type": "string"
+            },
+            "block_seq": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "doc_epoch": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EvidenceRevision"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "document_id": {
+              "type": "string"
+            },
+            "field": {
+              "$ref": "#/$defs/LocationField"
+            },
+            "generation": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "locator": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Locator"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "x-untrusted": true
+            },
+            "project_id": {
+              "type": "string"
+            },
+            "range": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ByteRange"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "block",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "project_id",
+            "document_id",
+            "generation",
+            "block_id",
+            "field"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "doc_epoch": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EvidenceRevision"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "document_id": {
+              "type": "string"
+            },
+            "field": {
+              "$ref": "#/$defs/LocationField"
+            },
+            "project_id": {
+              "type": "string"
+            },
+            "provenance_id": {
+              "type": "string"
+            },
+            "provenance_revision": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EvidenceRevision"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "range": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ByteRange"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "provenance",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "project_id",
+            "document_id",
+            "provenance_id",
+            "field"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "doc_epoch": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EvidenceRevision"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "document_id": {
+              "type": "string"
+            },
+            "field": {
+              "$ref": "#/$defs/LocationField"
+            },
+            "note_id": {
+              "type": "string"
+            },
+            "project_id": {
+              "type": "string"
+            },
+            "range": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ByteRange"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "note",
+              "type": "string"
+            },
+            "version_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "project_id",
+            "document_id",
+            "note_id",
+            "version_id",
+            "field"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Span": {
+      "additionalProperties": false,
+      "description": "块文本内的区间：UTF-8 字节偏移，左闭右开（见 docs/specs/ir.md 第 6 节）。\n会出现在 worker 与插件的输出里，拒绝未知字段（SBX-006）。",
+      "properties": {
+        "end": {
+          "description": "结束字节偏移（不含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "起始字节偏移（含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "StructuredMode": {
+      "description": "结构化输出的方式（LLM-003）。",
+      "oneOf": [
+        {
+          "const": "json_schema",
+          "description": "OpenAI 兼容接口的结构化响应格式（`response_format` 的 `json_schema`，`strict`）。",
+          "type": "string"
+        },
+        {
+          "const": "tool_schema",
+          "description": "Anthropic 接口的工具调用 Schema（强制调用唯一的工具，结果是工具的输入）。",
+          "type": "string"
+        },
+        {
+          "const": "strict_parse",
+          "description": "服务不支持约束：只在提示词里给 Schema，严格解析 + 有限重试。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.qa-turn:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "else": {
+    "properties": {
+      "answer": {
+        "type": "null"
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "status": {
+        "const": "completed"
+      }
+    }
+  },
+  "properties": {
+    "about": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QaAbout"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "answer": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QaAnswer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "只有已成功提交的轮返回答案。"
+    },
+    "citations": {
+      "items": {
+        "$ref": "#/$defs/QaCitation"
+      },
+      "type": "array"
+    },
+    "conversation_id": {
+      "type": "string"
+    },
+    "counts": {
+      "$ref": "#/$defs/QaCounts"
+    },
+    "egress_attempted": {
+      "type": "boolean"
+    },
+    "elapsed_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "model": {
+      "$ref": "#/$defs/QaModel"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "queries": {
+      "items": {
+        "$ref": "#/$defs/QaQuerySummary"
+      },
+      "type": "array"
+    },
+    "question": {
+      "type": "string",
+      "x-untrusted": true
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QaReason"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "retry_of": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "$ref": "#/$defs/QaTurnStatus"
+    },
+    "turn_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "project_id",
+    "conversation_id",
+    "turn_id",
+    "question",
+    "status",
+    "model",
+    "egress_attempted",
+    "elapsed_ms",
+    "counts",
+    "citations",
+    "queries"
+  ],
+  "then": {
+    "properties": {
+      "answer": {
+        "type": "object"
+      }
+    },
+    "required": [
+      "answer"
+    ]
+  },
+  "title": "QaTurn",
+  "type": "object"
+}

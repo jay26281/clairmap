@@ -242,6 +242,36 @@
           "const": "object_gc",
           "description": "检查对象回收待办。",
           "type": "string"
+        },
+        {
+          "const": "qa_conversation_change",
+          "description": "创建、改名或注销问答会话。",
+          "type": "string"
+        },
+        {
+          "const": "qa_turn",
+          "description": "项目问答轮次的长操作。",
+          "type": "string"
+        },
+        {
+          "const": "qa_cancel",
+          "description": "请求停止问答轮次。",
+          "type": "string"
+        },
+        {
+          "const": "qa_tool",
+          "description": "问答查询的交付或拒绝。",
+          "type": "string"
+        },
+        {
+          "const": "qa_send",
+          "description": "模型请求写出前的准入或拒绝。",
+          "type": "string"
+        },
+        {
+          "const": "llm_dispatch",
+          "description": "全局链上的模型启动名额或退避更新。",
+          "type": "string"
         }
       ]
     },

@@ -47,6 +47,21 @@
           "const": "CHECK_FAILED",
           "description": "自检发现错误级问题（`doctor`）。",
           "type": "string"
+        },
+        {
+          "const": "QA_MODEL_FAILED",
+          "description": "问答模型调用、工具角色或输出校验失败。",
+          "type": "string"
+        },
+        {
+          "const": "QA_TIMEOUT",
+          "description": "问答超出截止时间。",
+          "type": "string"
+        },
+        {
+          "const": "QA_LIMIT",
+          "description": "问答预算或必需输入的容量不足。",
+          "type": "string"
         }
       ]
     },

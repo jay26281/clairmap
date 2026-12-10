@@ -1,0 +1,62 @@
+{
+  "$defs": {
+    "Hlc": {
+      "description": "混合逻辑时钟（HLC）时间戳，用于跨端排序（见 docs/specs/sync.md 第 3 节）。",
+      "properties": {
+        "counter": {
+          "description": "同一毫秒内的逻辑计数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wall_ms": {
+          "description": "Unix 毫秒时间。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "wall_ms",
+        "counter"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.qa-conversation:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "conversation_id": {
+      "type": "string"
+    },
+    "created_hlc": {
+      "$ref": "#/$defs/Hlc"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string",
+      "x-untrusted": true
+    },
+    "turn_count": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "updated_hlc": {
+      "$ref": "#/$defs/Hlc"
+    }
+  },
+  "required": [
+    "project_id",
+    "conversation_id",
+    "title",
+    "created_hlc",
+    "updated_hlc",
+    "turn_count"
+  ],
+  "title": "QaConversation",
+  "type": "object"
+}

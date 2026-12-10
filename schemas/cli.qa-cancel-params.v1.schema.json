@@ -1,0 +1,21 @@
+{
+  "$id": "urn:clairmap:schema:cli.qa-cancel-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "turn_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "turn_id"
+  ],
+  "title": "QaCancelParams",
+  "type": "object"
+}

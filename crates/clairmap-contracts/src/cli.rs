@@ -90,6 +90,12 @@ pub enum ErrorCode {
     Partial,
     /// 自检发现错误级问题（`doctor`）。
     CheckFailed,
+    /// 问答模型调用、工具角色或输出校验失败。
+    QaModelFailed,
+    /// 问答超出截止时间。
+    QaTimeout,
+    /// 问答预算或必需输入的容量不足。
+    QaLimit,
 }
 
 impl ErrorCode {
@@ -105,6 +111,9 @@ impl ErrorCode {
             Self::SandboxUnavailable => 7,
             Self::Partial => 10,
             Self::CheckFailed => 11,
+            Self::QaModelFailed => 12,
+            Self::QaTimeout => 13,
+            Self::QaLimit => 14,
         }
     }
 }
@@ -172,6 +181,9 @@ mod tests {
             (ErrorCode::SandboxUnavailable, "SANDBOX_UNAVAILABLE", 7),
             (ErrorCode::Partial, "PARTIAL", 10),
             (ErrorCode::CheckFailed, "CHECK_FAILED", 11),
+            (ErrorCode::QaModelFailed, "QA_MODEL_FAILED", 12),
+            (ErrorCode::QaTimeout, "QA_TIMEOUT", 13),
+            (ErrorCode::QaLimit, "QA_LIMIT", 14),
         ];
         let mut seen = std::collections::HashSet::new();
         for (code, name, exit) in table {

@@ -1,0 +1,589 @@
+//! 项目问答的参数、历史与调用专属流（ADR-0050 D167）。
+//! 含用户、资料或模型文本的类型不实现 `Debug`，避免误写日志。
+
+use schemars::{JsonSchema, Schema};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::common::Hlc;
+use crate::llm_cmd::{LlmKind, LlmProtocol, StructuredMode};
+use crate::location::SourceLocation;
+
+/// 流事件的序列化上限，调用方在发送前按 UTF-8 字节数检查。
+pub const STREAM_EVENT_MAX_BYTES: usize = 4 * 1024;
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaCreateParams {
+    pub project: Option<String>,
+    /// 去首尾空白后须为单行非空标题，最多 256 UTF-8 字节，缺省为“新对话”。
+    #[schemars(length(min = 1, max = 256), extend("x-untrusted" = true))]
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaListParams {
+    pub project: Option<String>,
+    /// 缺省 20 条。
+    #[schemars(range(min = 1, max = 100))]
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = show_choices)]
+pub struct QaShowParams {
+    pub project: Option<String>,
+    pub conversation_id: String,
+    /// 指定单轮时不能同时分页。
+    pub turn: Option<String>,
+    /// 缺省 20 条。
+    #[schemars(range(min = 1, max = 100))]
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+fn show_choices(schema: &mut Schema) {
+    schema.insert(
+        "not".into(),
+        json!({
+            "required": ["turn"],
+            "properties": {"turn": {"type": "string"}},
+            "anyOf": [
+                {"required": ["limit"], "properties": {"limit": {"type": "integer"}}},
+                {"required": ["cursor"], "properties": {"cursor": {"type": "string"}}}
+            ]
+        }),
+    );
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaRenameParams {
+    pub project: Option<String>,
+    pub conversation_id: String,
+    /// 与创建会话使用同一标题约束。
+    #[schemars(length(min = 1, max = 256), extend("x-untrusted" = true))]
+    pub title: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaDeleteParams {
+    pub project: Option<String>,
+    pub conversation_id: String,
+    #[serde(default)]
+    pub yes: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = ask_choices)]
+pub struct QaAskParams {
+    pub project: Option<String>,
+    pub conversation_id: String,
+    #[schemars(extend("x-untrusted" = true))]
+    pub config: Option<String>,
+    /// 从 CLI 的安全输入或 GUI 取得，须有可见字符，最多 8 KiB UTF-8。
+    #[schemars(length(min = 1, max = 8192), extend("x-untrusted" = true))]
+    pub question: Option<String>,
+    /// 原轮 ID。与新问题及关于锚点互斥。
+    pub retry_of: Option<String>,
+    pub about: Option<QaAbout>,
+}
+
+fn ask_choices(schema: &mut Schema) {
+    schema.insert(
+        "oneOf".into(),
+        json!([
+            {
+                "required": ["question"],
+                "properties": {"question": {"type": "string"}, "retry_of": {"type": "null"}}
+            },
+            {
+                "required": ["retry_of"],
+                "properties": {
+                    "retry_of": {"type": "string"},
+                    "question": {"type": "null"},
+                    "about": {"type": "null"}
+                }
+            }
+        ]),
+    );
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QaAbout {
+    Document { id: String },
+    Mention { id: String },
+    Entity { id: String },
+    Relation { id: String },
+    SourceLocation { location: Box<SourceLocation> },
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaCancelParams {
+    pub project: Option<String>,
+    pub turn_id: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaCiteParams {
+    pub project: Option<String>,
+    pub turn_id: String,
+    pub citation_id: QaCitationId,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaConversation {
+    pub project_id: String,
+    pub conversation_id: String,
+    #[schemars(extend("x-untrusted" = true))]
+    pub title: String,
+    pub created_hlc: Hlc,
+    pub updated_hlc: Hlc,
+    pub turn_count: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaList {
+    pub conversations: Vec<QaConversation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaShow {
+    pub conversation: QaConversation,
+    pub turns: Vec<QaTurn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaDelete {
+    pub conversation_id: String,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QaCancelState {
+    Requested,
+    AlreadyRequested,
+    Finished,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaCancel {
+    pub turn_id: String,
+    pub state: QaCancelState,
+}
+
+/// 本轮签发的不透明句柄，必须与轮 ID 一起校验。
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct QaCitationId(pub String);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QaSourceKind {
+    Document,
+    Mention,
+    Entity,
+    Relation,
+    SourceLocation,
+}
+
+/// 历史和点开引用共用状态。失效时只返回句柄和固定提示。
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QaCitation {
+    Exact {
+        citation_id: QaCitationId,
+        source_type: QaSourceKind,
+        object_id: String,
+        location: Box<SourceLocation>,
+    },
+    Unavailable {
+        citation_id: QaCitationId,
+        hint: QaCitationHint,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum QaCitationHint {
+    #[serde(rename = "来源已不可用")]
+    SourceUnavailable,
+}
+
+/// 陈述中的引用必须来自同一轮，至少有一条。
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaSegment {
+    #[schemars(length(min = 1), extend("x-untrusted" = true))]
+    pub text: String,
+    #[schemars(length(min = 1))]
+    pub citation_ids: Vec<QaCitationId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QaAnswerKind {
+    Answered,
+    Insufficient,
+    Limited,
+}
+
+/// 给人显示的固定缺口类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QaGap {
+    InsufficientEvidence,
+    IndexIncomplete,
+    ResultsTruncated,
+    ContextTruncated,
+    BudgetExceeded,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaAnswer {
+    pub kind: QaAnswerKind,
+    pub segments: Vec<QaSegment>,
+    pub gaps: Vec<QaGap>,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaQuerySummary {
+    pub tool: String,
+    #[schemars(extend("x-untrusted" = true))]
+    pub conditions: std::collections::BTreeMap<String, Value>,
+    pub result_count: u64,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QaTurnStatus {
+    Running,
+    Completed,
+    Cancelled,
+    TimedOut,
+    Failed,
+    Interrupted,
+}
+
+/// 已提交的状态。运行中不产生终态事件或错误详情。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QaTerminalStatus {
+    Completed,
+    Cancelled,
+    TimedOut,
+    Failed,
+    Interrupted,
+}
+
+/// 安全的终止原因，适配层按类别选择固定文案。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QaReason {
+    Cancelled,
+    Interrupted,
+    Timeout,
+    BudgetExceeded,
+    SourceChanged,
+    ConfigurationChanged,
+    TemplateUnavailable,
+    GateOnline,
+    ModelUnavailable,
+    ModelFailed,
+    InvalidOutput,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaCounts {
+    pub model_attempts: u32,
+    pub tool_attempts: u32,
+    pub read_bytes: u64,
+    pub admitted_bytes: u64,
+    pub truncated: bool,
+    pub citation_count: u32,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaModel {
+    pub config_id: String,
+    #[schemars(extend("x-untrusted" = true))]
+    pub config_name: String,
+    pub protocol: LlmProtocol,
+    #[schemars(extend("x-untrusted" = true))]
+    pub model: String,
+    pub destination: LlmKind,
+    pub structured: StructuredMode,
+    pub template_version: String,
+    pub parameters: QaModelParameters,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaModelParameters {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seed: Option<i64>,
+    pub context_tokens: u32,
+    pub max_output_tokens: u32,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = turn_answer)]
+pub struct QaTurn {
+    pub project_id: String,
+    pub conversation_id: String,
+    pub turn_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<String>,
+    #[schemars(extend("x-untrusted" = true))]
+    pub question: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about: Option<QaAbout>,
+    pub status: QaTurnStatus,
+    pub model: QaModel,
+    pub egress_attempted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<QaReason>,
+    pub elapsed_ms: u64,
+    pub counts: QaCounts,
+    /// 只有已成功提交的轮返回答案。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<QaAnswer>,
+    pub citations: Vec<QaCitation>,
+    pub queries: Vec<QaQuerySummary>,
+}
+
+fn turn_answer(schema: &mut Schema) {
+    schema.insert(
+        "if".into(),
+        json!({"properties": {"status": {"const": "completed"}}}),
+    );
+    schema.insert(
+        "then".into(),
+        json!({"required": ["answer"], "properties": {"answer": {"type": "object"}}}),
+    );
+    schema.insert(
+        "else".into(),
+        json!({"properties": {"answer": {"type": "null"}}}),
+    );
+}
+
+/// 已接受并已提交终态的调用可在结果信封中附上此结构。
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaTerminal {
+    pub project_id: String,
+    pub conversation_id: String,
+    pub turn_id: String,
+    pub status: QaTerminalStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<QaReason>,
+    pub counts: QaCounts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QaPhase {
+    Waiting,
+    Querying,
+    Generating,
+}
+
+/// `seq` 由核心在单轮流内严格递增。终态提交后才发送 `finished`。
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QaStreamEvent {
+    Started {
+        project_id: String,
+        conversation_id: String,
+        turn_id: String,
+        seq: u64,
+    },
+    Phase {
+        project_id: String,
+        conversation_id: String,
+        turn_id: String,
+        seq: u64,
+        phase: QaPhase,
+        counts: QaCounts,
+    },
+    Segment {
+        project_id: String,
+        conversation_id: String,
+        turn_id: String,
+        seq: u64,
+        segment: QaSegment,
+    },
+    Finished {
+        project_id: String,
+        conversation_id: String,
+        turn_id: String,
+        seq: u64,
+        status: QaTerminalStatus,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<QaReason>,
+        counts: QaCounts,
+    },
+}
+
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::{cli::ENVELOPE_VERSION as V, contract};
+    vec![
+        contract::<QaCreateParams>("cli.qa-create-params", V),
+        contract::<QaListParams>("cli.qa-list-params", V),
+        contract::<QaShowParams>("cli.qa-show-params", V),
+        contract::<QaRenameParams>("cli.qa-rename-params", V),
+        contract::<QaDeleteParams>("cli.qa-delete-params", V),
+        contract::<QaAskParams>("cli.qa-ask-params", V),
+        contract::<QaCancelParams>("cli.qa-cancel-params", V),
+        contract::<QaCiteParams>("cli.qa-cite-params", V),
+        contract::<QaConversation>("cli.qa-conversation", V),
+        contract::<QaList>("cli.qa-list", V),
+        contract::<QaShow>("cli.qa-show", V),
+        contract::<QaDelete>("cli.qa-delete", V),
+        contract::<QaTurn>("cli.qa-turn", V),
+        contract::<QaCancel>("cli.qa-cancel", V),
+        contract::<QaCitation>("cli.qa-citation", V),
+        contract::<QaTerminal>("cli.qa-terminal", V),
+        contract::<QaStreamEvent>("cli.qa-stream-event", V),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arc_006_qa_golden_schemas_match_generated_contracts() {
+        macro_rules! golden {
+            ($name:literal) => {{
+                let contract = crate::find_contract($name).expect("契约已登记");
+                let actual = contract.schema();
+                let mut expected: Value = serde_json::from_str(include_str!(concat!(
+                    "../../../schemas/",
+                    $name,
+                    ".v1.schema.json"
+                )))
+                .expect("Schema 金样可读");
+                assert_eq!(
+                    expected.as_object_mut().unwrap().remove("$id").unwrap(),
+                    concat!("urn:clairmap:schema:", $name, ":v1")
+                );
+                assert_eq!(actual, expected, "{}", $name);
+                expected
+            }};
+        }
+        let ask = golden!("cli.qa-ask-params");
+        let fields = ask["properties"].as_object().unwrap();
+        assert!(!fields.contains_key("stdin") && !fields.contains_key("retry"));
+        assert_eq!(fields["question"]["x-untrusted"], true);
+        assert_eq!(ask["oneOf"][0]["required"], json!(["question"]));
+        assert_eq!(ask["oneOf"][1]["required"], json!(["retry_of"]));
+        assert_eq!(ask["oneOf"][1]["properties"]["about"]["type"], "null");
+        assert_eq!(ask["additionalProperties"], false);
+
+        let stream = golden!("cli.qa-stream-event");
+        let variants = stream["oneOf"].as_array().unwrap();
+        assert_eq!(variants.len(), 4);
+        for (variant, tag) in variants
+            .iter()
+            .zip(["started", "phase", "segment", "finished"])
+        {
+            assert_eq!(variant["properties"]["type"]["const"], tag);
+            for required in ["project_id", "conversation_id", "turn_id", "seq"] {
+                assert!(
+                    variant["required"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(required))
+                );
+            }
+            assert_eq!(variant["additionalProperties"], false);
+        }
+        assert_eq!(
+            stream["$defs"]["QaSegment"]["properties"]["text"]["x-untrusted"],
+            true
+        );
+        assert_eq!(
+            stream["$defs"]["QaSegment"]["properties"]["citation_ids"]["minItems"],
+            1
+        );
+        assert!(
+            !stream["$defs"]["QaTerminalStatus"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("running"))
+        );
+
+        let cite = golden!("cli.qa-citation");
+        assert_eq!(
+            cite["oneOf"][0]["properties"]["location"]["$ref"],
+            "#/$defs/SourceLocation"
+        );
+        assert_eq!(
+            cite["oneOf"][1]["properties"]["state"]["const"],
+            "unavailable"
+        );
+        assert!(cite["oneOf"][1]["properties"].get("location").is_none());
+        assert_eq!(
+            golden!("cli.qa-turn")["then"]["required"],
+            json!(["answer"])
+        );
+        assert_eq!(
+            golden!("cli.qa-terminal")["properties"]["status"]["$ref"],
+            "#/$defs/QaTerminalStatus"
+        );
+    }
+
+    #[test]
+    fn llm_007_qa_stream_and_unavailable_citation_keep_wire_shapes() {
+        let event = json!({
+            "type": "segment",
+            "project_id": "p",
+            "conversation_id": "c",
+            "turn_id": "t",
+            "seq": 3,
+            "segment": {"text": "示例陈述", "citation_ids": ["r1"]}
+        });
+        let round_trip = serde_json::from_value::<QaStreamEvent>(event.clone()).unwrap();
+        assert_eq!(serde_json::to_value(round_trip).unwrap(), event);
+        let mut extra_field = event.clone();
+        extra_field["provider_output"] = json!("示例文本");
+        assert!(serde_json::from_value::<QaStreamEvent>(extra_field).is_err());
+        let unavailable = serde_json::to_value(QaCitation::Unavailable {
+            citation_id: QaCitationId("r1".into()),
+            hint: QaCitationHint::SourceUnavailable,
+        })
+        .unwrap();
+        assert_eq!(
+            unavailable,
+            json!({"state": "unavailable", "citation_id": "r1", "hint": "来源已不可用"})
+        );
+    }
+}

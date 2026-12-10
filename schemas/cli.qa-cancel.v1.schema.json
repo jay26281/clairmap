@@ -1,0 +1,29 @@
+{
+  "$defs": {
+    "QaCancelState": {
+      "enum": [
+        "requested",
+        "already_requested",
+        "finished"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.qa-cancel:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "state": {
+      "$ref": "#/$defs/QaCancelState"
+    },
+    "turn_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "turn_id",
+    "state"
+  ],
+  "title": "QaCancel",
+  "type": "object"
+}

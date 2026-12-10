@@ -1,0 +1,19 @@
+{
+  "$id": "urn:clairmap:schema:cli.qa-delete:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "conversation_id": {
+      "type": "string"
+    },
+    "deleted": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "conversation_id",
+    "deleted"
+  ],
+  "title": "QaDelete",
+  "type": "object"
+}

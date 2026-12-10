@@ -1,0 +1,114 @@
+{
+  "$defs": {
+    "QaCounts": {
+      "additionalProperties": false,
+      "properties": {
+        "admitted_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "citation_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model_attempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "read_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tool_attempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "model_attempts",
+        "tool_attempts",
+        "read_bytes",
+        "admitted_bytes",
+        "truncated",
+        "citation_count"
+      ],
+      "type": "object"
+    },
+    "QaReason": {
+      "description": "安全的终止原因，适配层按类别选择固定文案。",
+      "enum": [
+        "cancelled",
+        "interrupted",
+        "timeout",
+        "budget_exceeded",
+        "source_changed",
+        "configuration_changed",
+        "template_unavailable",
+        "gate_online",
+        "model_unavailable",
+        "model_failed",
+        "invalid_output"
+      ],
+      "type": "string"
+    },
+    "QaTerminalStatus": {
+      "description": "已提交的状态。运行中不产生终态事件或错误详情。",
+      "enum": [
+        "completed",
+        "cancelled",
+        "timed_out",
+        "failed",
+        "interrupted"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.qa-terminal:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "已接受并已提交终态的调用可在结果信封中附上此结构。",
+  "properties": {
+    "conversation_id": {
+      "type": "string"
+    },
+    "counts": {
+      "$ref": "#/$defs/QaCounts"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QaReason"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "status": {
+      "$ref": "#/$defs/QaTerminalStatus"
+    },
+    "turn_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "project_id",
+    "conversation_id",
+    "turn_id",
+    "status",
+    "counts"
+  ],
+  "title": "QaTerminal",
+  "type": "object"
+}
