@@ -281,8 +281,17 @@ export interface ProjectDetail {
   is_default: boolean;
   current: boolean;
   created_at: string;
-  aliases: string[];
-  tags: string[];
+  /** 空时核心省略这两项。 */
+  aliases?: string[];
+  tags?: string[];
+}
+
+/** `project set` 的结果：没有变化时 changed 为空（核心不写库、不记审计）；默认项目补全名称即转正。 */
+export interface ProjectSetResult {
+  project: ProjectDetail;
+  changed: string[];
+  promoted: boolean;
+  new_default_id?: string;
 }
 
 export interface ProjectStats {

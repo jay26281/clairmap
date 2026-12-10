@@ -50,6 +50,9 @@ export interface DocTarget {
 
 export type SettingsSection = "display" | "import" | "sandbox" | "rules" | "keys" | "about";
 
+/** 项目设置的分区（gui.md 第 6.13 节）；其余分区等对应命令。 */
+export type ProjectSettingsSection = "basic" | "danger";
+
 export type Route =
   | { page: "overview" }
   | {
@@ -74,6 +77,7 @@ export type Route =
     }
   | { page: "pending" }
   | { page: "audit" }
+  | { page: "project-settings"; section?: ProjectSettingsSection }
   | { page: "projects" }
   | { page: "settings"; section?: SettingsSection; /** 规则与词典分区里选中的包或规则（`<包 ID>/<规则 ID>`）。 */ target?: string };
 

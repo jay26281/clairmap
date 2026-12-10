@@ -108,6 +108,16 @@ export const PAGES: readonly PageDef[] = [
     route: () => ({ page: "audit" }),
   },
   {
+    id: "project-settings",
+    layer: "project",
+    group: "bottom",
+    order: 30,
+    icon: "psettings",
+    title: "nav.psettings",
+    requires: ["project.show", "project.set"],
+    route: () => ({ page: "project-settings" }),
+  },
+  {
     id: "projects",
     layer: "app",
     group: null,

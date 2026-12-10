@@ -3647,3 +3647,41 @@ input.invalid {
   margin: 8px 0 4px;
   font-size: 12px;
 }
+
+/* 项目设置（gui.md 6.13） */
+.project-form {
+  max-width: 760px;
+}
+
+.project-form input[type="text"],
+.project-form textarea {
+  width: 100%;
+  max-width: 440px;
+}
+
+.project-form textarea {
+  resize: vertical;
+}
+
+/* 字段下的说明在输入框的格子里，不借用网格的负外边距 */
+.project-form .form-help {
+  margin-top: 4px;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.danger-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 760px;
+  margin-top: 12px;
+}
+
+.danger-card {
+  border-color: var(--danger);
+}
