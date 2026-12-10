@@ -48,7 +48,7 @@ export interface DocTarget {
   };
 }
 
-export type SettingsSection = "display" | "import" | "sandbox" | "rules" | "keys" | "about";
+export type SettingsSection = "display" | "import" | "sandbox" | "rules" | "models" | "keys" | "about";
 
 /** 项目设置的分区（gui.md 第 6.13 节）；其余分区等对应命令。 */
 export type ProjectSettingsSection = "basic" | "danger";

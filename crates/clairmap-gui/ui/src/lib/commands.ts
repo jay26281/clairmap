@@ -54,6 +54,14 @@ export const COMMANDS = [
   "entity.stats",
   "relation.list",
   "relation.show",
+  "llm.config-list",
+  "llm.config-show",
+  "llm.config-add",
+  "llm.config-default",
+  "llm.config-remove",
+  "llm.test",
+  "llm.hw",
+  "llm.queue",
 ] as const;
 
 export type CommandName = (typeof COMMANDS)[number];
@@ -771,4 +779,128 @@ export interface DocLocate {
   windows: LocateWindow[];
   projection: ProjectionStatus;
   next_cursor?: string;
+}
+
+// —— 模型服务（M2，LLM-001 至 LLM-010；契约 crates/clairmap-contracts/src/llm_cmd.rs） ——
+
+/** 去向：本机（回环）、自托管（内网或自己的服务器）、在线（第三方）。 */
+export type LlmKind = "local" | "self-hosted" | "online";
+
+export interface LlmSpeed {
+  prompt_tps: number;
+  generate_tps: number;
+}
+
+/** 一套模型配置。任何输出都不含 API Key，只有 has_api_key。 */
+export interface LlmConfigView {
+  name: string;
+  protocol: "openai" | "anthropic";
+  base_url: string;
+  model: string;
+  kind: LlmKind;
+  kind_declared: boolean;
+  tier?: number;
+  resource_level?: "A" | "B" | "C";
+  tier_source?: "probe" | "manual" | "online";
+  structured?: string;
+  speed?: LlmSpeed;
+  context_tokens?: number;
+  has_api_key: boolean;
+  is_default: boolean;
+  created_at: string;
+  tested_at?: string;
+}
+
+/** 核心给出的提醒：message 照原文显示。 */
+export interface LlmWarning {
+  code: string;
+  message: string;
+}
+
+export interface LlmConfigList {
+  configs: LlmConfigView[];
+  default?: string;
+}
+
+export interface LlmConfigDetail {
+  config: LlmConfigView;
+  address?: "loopback" | "private" | "public";
+  /** 没有提醒时核心省略这个字段。 */
+  warnings?: LlmWarning[];
+}
+
+export interface LlmConfigAddResult {
+  config: LlmConfigView;
+  replaced: boolean;
+  /** 没有提醒时核心省略这个字段。 */
+  warnings?: LlmWarning[];
+}
+
+export interface LlmConfigChangeResult {
+  name: string;
+  changed: boolean;
+  default?: string;
+}
+
+export interface LlmProbe {
+  name: string;
+  passed: boolean;
+  value?: number;
+  note?: string;
+  duration_ms: number;
+}
+
+export interface LlmTestReport {
+  config: LlmConfigView;
+  address?: "loopback" | "private" | "public";
+  structured?: string;
+  probes: LlmProbe[];
+  suggested_tier?: number;
+  applied_tier?: number;
+  /** 没有提醒时核心省略这个字段。 */
+  warnings?: LlmWarning[];
+}
+
+export interface LlmRecommendation {
+  tier: number;
+  model_class: string;
+  quantization: string;
+  memory_mb: number;
+  note: string;
+}
+
+export interface LlmHardware {
+  os: string;
+  arch: string;
+  logical_cores: number;
+  physical_cores?: number;
+  isa: string[];
+  memory_total_mb?: number;
+  memory_available_mb?: number;
+  gpus: { vendor: string; memory_mb?: number; unified: boolean }[];
+  gpu_detection: boolean;
+  suggested_tier: number;
+  recommendations: LlmRecommendation[];
+  notes: string[];
+}
+
+export interface LlmJobView {
+  job_id: string;
+  task: string;
+  document_id: string;
+  state: string;
+  priority: "low" | "normal" | "high";
+  config: string;
+  chunks_total: number;
+  chunks_done: number;
+  eta_seconds?: number;
+  error?: string;
+  created_at: string;
+}
+
+export interface LlmQueueReport {
+  paused: boolean;
+  jobs: LlmJobView[];
+  changed: number;
+  eta_seconds?: number;
 }

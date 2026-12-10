@@ -3,13 +3,14 @@
   // 数量与待处理来自 project.stats（D136）；抽取的提及数来自 extract.status（G2）；实体、发现、资料构成等到对应模块落地后按能力发现出现。
   import { untrack } from "svelte";
 
-  import type { BatchList, ExtractStatus, ProjectDetail } from "../lib/commands";
+  import type { BatchList, ExtractStatus, LlmConfigList, LlmQueueReport, ProjectDetail } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import { bytesText, timeText } from "../lib/format";
   import { countText, type EntityTotals } from "../lib/graph";
   import { label, t } from "../lib/i18n";
+  import { etaText, queueProgress, tierText } from "../lib/llm";
   import { pickPaths } from "../lib/ipc";
   import { BATCH_TYPE, visiblePending } from "../lib/registry";
   import {
@@ -101,11 +102,28 @@
     }
   }
 
+  /** 模型状态（G6）：有没有配置、缺省是哪一档、本项目的语义分析队列。 */
+  let models = $state<LlmConfigList | null>(null);
+  let queue = $state<LlmQueueReport | null>(null);
+  const defaultModel = $derived(models?.configs.find((config) => config.is_default) ?? null);
+  const queued = $derived(queue ? queueProgress(queue.jobs) : null);
+
+  async function loadModels(): Promise<void> {
+    if (!available("llm.config-list")) {
+      return;
+    }
+    models = (await call<LlmConfigList>("llm.config-list", {})).data ?? null;
+    if (models && models.configs.length > 0 && available("llm.queue")) {
+      queue = (await call<LlmQueueReport>("llm.queue", withProject({}))).data ?? null;
+    }
+  }
+
   async function pick(kind: "files" | "folders"): Promise<void> {
     stage(await pickPaths(kind));
   }
 
   void load();
+  void loadModels();
   const entitiesPage = $derived(availableAll(["entity.list", "entity.show"]));
 </script>
 
@@ -226,6 +244,41 @@
       {/if}
     </div>
 
+
+    {#if models}
+      <section class="card model-card">
+        <div class="card-head">
+          <h2><Icon name="spark" /> {t("overview.model")}</h2>
+          <button type="button" class="link" onclick={() => navigate({ page: "settings", section: "models" })}>{t("overview.model.settings")}</button>
+        </div>
+        {#if models.configs.length === 0}
+          <div class="muted">{t("overview.model.none")}</div>
+          <div class="row"><button type="button" class="primary sm" onclick={() => navigate({ page: "settings", section: "models" })}>{t("overview.model.setup")}</button></div>
+        {:else}
+          <div>
+            {#if defaultModel}
+              {t("overview.model.default")}<SafeText value={defaultModel.name} />
+              · {tierText(defaultModel) || t("llm.untested")} · {label("llm.kind", defaultModel.kind)}
+            {:else}
+              {t("overview.model.count", { count: models.configs.length })}
+            {/if}
+          </div>
+          {#if queue && queued}
+            <div class="muted">
+              {#if queued.active > 0}
+                {t("overview.model.queue", { jobs: queued.active, done: queued.done, total: queued.total })}{#if queue.eta_seconds} · {t("overview.model.eta", { eta: etaText(queue.eta_seconds) })}{/if}
+                {#if queue.paused}<span class="tag warn-tag">{t("overview.model.paused")}</span>{/if}
+              {:else}
+                {t("overview.model.idle")}
+              {/if}
+            </div>
+            {#if queued.total > 0}
+              <div class="seg-bar"><i style:width="{(queued.done / queued.total) * 100}%" style:background="var(--accent)"></i></div>
+            {/if}
+          {/if}
+        {/if}
+      </section>
+    {/if}
     {#if extract}
       <section class="card">
         <div class="card-head">

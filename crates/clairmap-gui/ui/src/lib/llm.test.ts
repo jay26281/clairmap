@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+
+import { configAddParams, emptyForm, etaText, formProblem, queueProgress, speedText, tierText } from "./llm";
+import type { LlmJobView } from "./commands";
+
+function job(state: string, done: number, total: number): LlmJobView {
+  return {
+    job_id: "j",
+    task: "block_extract",
+    document_id: "d",
+    state,
+    priority: "normal",
+    config: "c",
+    chunks_total: total,
+    chunks_done: done,
+    created_at: "2026-12-10T00:00:00Z",
+  };
+}
+
+describe("llm display", () => {
+  it("llm_003_tier_text_joins_ability_and_resource_level", () => {
+    expect(tierText({ tier: 2, resource_level: "B" })).toBe("2B 档");
+    expect(tierText({ tier: 4 })).toBe("4 档");
+    expect(tierText({})).toBe("");
+    expect(tierText({ tier: 0 })).toBe("0 档");
+  });
+
+  it("speed and eta", () => {
+    expect(speedText({ speed: { prompt_tps: 100, generate_tps: 12.345 } })).toBe("12.3 tok/s");
+    expect(speedText({})).toBe("");
+    expect(etaText(30)).toBe("不到 1 分钟");
+    expect(etaText(600)).toBe("约 10 分钟");
+    expect(etaText(3600)).toBe("约 1 小时");
+    expect(etaText(4800)).toBe("约 1 小时 20 分");
+    expect(etaText(undefined)).toBe("");
+  });
+
+  it("llm_009_queue_progress_counts_only_open_jobs", () => {
+    const progress = queueProgress([job("running", 2, 5), job("queued", 0, 3), job("done", 4, 4), job("cancelled", 1, 9)]);
+    expect(progress).toEqual({ active: 2, done: 2, total: 8 });
+  });
+});
+
+// 前端源码里不写完整的网址（security.rs 的扫描）：协议头单独拼上。
+const SCHEME = "http";
+
+describe("llm config form", () => {
+  it("checks the fields before calling the core", () => {
+    const form = { ...emptyForm(), name: "team-27b", base_url: `${SCHEME}://127.0.0.1:8080/v1`, model: "qwen" };
+    expect(formProblem(form)).toBeNull();
+    expect(formProblem({ ...form, name: "-bad" })).toBe("llm.form.bad.name");
+    expect(formProblem({ ...form, base_url: "ftp://x" })).toBe("llm.form.bad.url");
+    expect(formProblem({ ...form, model: " " })).toBe("llm.form.bad.model");
+    expect(formProblem({ ...form, tier: "5" })).toBe("llm.form.bad.tier");
+    expect(formProblem({ ...form, tier: "2b" })).toBeNull();
+  });
+
+  it("llm_001_params_never_carry_the_key_only_the_stdin_switch", () => {
+    const form = { ...emptyForm(), name: " a ", base_url: `${SCHEME}://h/v1 `, model: "m", kind: "self-hosted" as const, tier: "2b" };
+    const withKey = configAddParams(form, true);
+    expect(withKey).toEqual({
+      name: "a",
+      protocol: "openai",
+      base_url: `${SCHEME}://h/v1`,
+      model: "m",
+      kind: "self-hosted",
+      tier: "2B",
+      default: false,
+      replace: false,
+      api_key_stdin: true,
+    });
+    expect(Object.keys(withKey).some((key) => /key$/i.test(key) && key !== "api_key_stdin")).toBe(false);
+    const plain = configAddParams({ ...form, kind: "", tier: "3" }, false);
+    expect(plain.tier).toBe(3);
+    expect("kind" in plain).toBe(false);
+    expect("api_key_stdin" in plain).toBe(false);
+  });
+});

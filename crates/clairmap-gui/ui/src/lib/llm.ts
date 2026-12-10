@@ -1,0 +1,123 @@
+// 模型服务的显示与表单（gui.md 6.14 的“模型”、LLM-001、LLM-003、LLM-008）：档位、去向、速度、剩余时间的写法，
+// 与“加一个模型配置”的参数整理。API Key 不经这里：它只在输入框里，提交时直接交给 callWithPassword（LLM-001、红线 8）。
+
+import type { LlmConfigView, LlmJobView, LlmKind } from "./commands";
+
+/** 档位：能力档加资源级，如“2B 档”；没测过、也没手动指定时为空。 */
+export function tierText(config: Pick<LlmConfigView, "tier" | "resource_level">): string {
+  if (config.tier === undefined || config.tier === null) {
+    return "";
+  }
+  return `${config.tier}${config.resource_level ?? ""} 档`;
+}
+
+/** 本机之外的去向都要带出机标记（gui.md 8.3）。 */
+export function leavesMachine(kind: LlmKind): boolean {
+  return kind !== "local";
+}
+
+/** 生成速度：每秒多少 token，保留一位小数；没测过时为空。 */
+export function speedText(config: Pick<LlmConfigView, "speed">): string {
+  const speed = config.speed;
+  if (!speed) {
+    return "";
+  }
+  return `${speed.generate_tps.toFixed(1)} tok/s`;
+}
+
+/** 剩余时间：秒数写成“约 3 分钟”“约 1 小时 20 分”；不足一分钟写“不到 1 分钟”。 */
+export function etaText(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined) {
+    return "";
+  }
+  if (seconds < 60) {
+    return "不到 1 分钟";
+  }
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) {
+    return `约 ${minutes} 分钟`;
+  }
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest === 0 ? `约 ${hours} 小时` : `约 ${hours} 小时 ${rest} 分`;
+}
+
+/** 已用时间：12 秒、3 分 05 秒。 */
+export function elapsedText(seconds: number): string {
+  if (seconds < 60) {
+    return `${seconds} 秒`;
+  }
+  return `${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, "0")} 秒`;
+}
+
+/** 队列的总进度：没结束的任务里已做完的块与总块数。 */
+export function queueProgress(jobs: LlmJobView[]): { active: number; done: number; total: number } {
+  const open = jobs.filter((job) => job.state === "queued" || job.state === "running" || job.state === "paused");
+  return {
+    active: open.length,
+    done: open.reduce((sum, job) => sum + job.chunks_done, 0),
+    total: open.reduce((sum, job) => sum + job.chunks_total, 0),
+  };
+}
+
+/** 表单里的值（都是输入框的文字）。 */
+export interface ConfigForm {
+  name: string;
+  protocol: "openai" | "anthropic";
+  base_url: string;
+  model: string;
+  /** 空串表示按地址推断。 */
+  kind: "" | LlmKind;
+  /** 空串表示由 llm test 探测；可写 2 或 2B。 */
+  tier: string;
+  default: boolean;
+  replace: boolean;
+}
+
+export function emptyForm(): ConfigForm {
+  return { name: "", protocol: "openai", base_url: "", model: "", kind: "", tier: "", default: false, replace: false };
+}
+
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const TIER = /^[0-4][ABCabc]?$/;
+
+/** 表单校验：返回第一个问题的文案键，没有问题时为 null。核心还会再校验一遍。 */
+export function formProblem(form: ConfigForm): "llm.form.bad.name" | "llm.form.bad.url" | "llm.form.bad.model" | "llm.form.bad.tier" | null {
+  if (!NAME.test(form.name.trim())) {
+    return "llm.form.bad.name";
+  }
+  if (!/^https?:\/\/\S+$/i.test(form.base_url.trim())) {
+    return "llm.form.bad.url";
+  }
+  if (form.model.trim() === "") {
+    return "llm.form.bad.model";
+  }
+  if (form.tier.trim() !== "" && !TIER.test(form.tier.trim())) {
+    return "llm.form.bad.tier";
+  }
+  return null;
+}
+
+/** `llm config-add` 的参数。withKey 为真时只带 api_key_stdin 开关，Key 本身经 callWithPassword 另行交给 Rust 一侧。 */
+export function configAddParams(form: ConfigForm, withKey: boolean): Record<string, unknown> {
+  const params: Record<string, unknown> = {
+    name: form.name.trim(),
+    protocol: form.protocol,
+    base_url: form.base_url.trim(),
+    model: form.model.trim(),
+    default: form.default,
+    replace: form.replace,
+  };
+  if (form.kind !== "") {
+    params.kind = form.kind;
+  }
+  const tier = form.tier.trim().toUpperCase();
+  if (tier !== "") {
+    // 只有能力档时按整数给（兼容第一包），带资源级时给字符串。
+    params.tier = /^[0-4]$/.test(tier) ? Number(tier) : tier;
+  }
+  if (withKey) {
+    params.api_key_stdin = true;
+  }
+  return params;
+}
