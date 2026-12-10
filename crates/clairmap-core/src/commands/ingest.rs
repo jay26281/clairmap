@@ -29,7 +29,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::cli::{ErrorCode, ErrorInfo};
 use clairmap_contracts::config::{Config, ImportConfig};
 use clairmap_contracts::ingest::{
@@ -39,6 +39,7 @@ use clairmap_contracts::ingest::{
     ProvenanceEntry,
 };
 use clairmap_contracts::ir::BlockKind;
+use clairmap_contracts::location::{DocLocate, DocLocateParams};
 use clairmap_contracts::ontology::EntityType;
 use clairmap_contracts::parse_cmd::{ContentBlock, ParseSummary};
 use clairmap_contracts::project::{AttentionCounts, ProjectStats, ProjectTargetParams, StateCount};
@@ -53,12 +54,18 @@ use crate::Engine;
 use crate::config::{self, ConfigError};
 use crate::display::{MASK, Projected, Projection};
 use crate::infra::db::{DbError, SqlErrorKind};
+use crate::infra::ids::HmacIds;
 use crate::infra::vault::VaultError;
 use crate::modules::ingest::{
     self, ImportOutcome, ImportRequest, IngestError, Phase, Progress, StateProbe,
 };
 use crate::modules::parse::{self, Trigger};
 use crate::modules::project::{self, ProjectError, ProjectSession};
+use crate::modules::resolve::{Position, ReadError};
+use crate::modules::search::{
+    location,
+    structured::{self, Cursor},
+};
 use crate::runtime::Runtime;
 
 /// 命令组。
@@ -299,6 +306,63 @@ const DOC_PROVENANCE_ARGS: &[ArgSpec] = &[
     DOC_MASK_ARG,
 ];
 
+const DOC_LOCATE_ARGS: &[ArgSpec] = &[
+    ArgSpec::positional("document", "文档", "文档 ID 或前缀，规则同 doc show").required(),
+    PROJECT_ARG,
+    ArgSpec::option(
+        "mention",
+        "提及 ID",
+        "按完整提及 ID 定位；若是旧证据须核对原代次、块与载荷修订",
+    ),
+    ArgSpec::option("generation", "代次", "解析代次，与 --block 同用").integer(),
+    ArgSpec::option("block", "块 ID", "完整块 ID，与 --generation 同用"),
+    ArgSpec::option("provenance", "出处 ID", "完整出处 ID，与 --field 同用"),
+    ArgSpec::option("note", "笔记 ID", "完整笔记 UUID，与 --version 同用"),
+    ArgSpec::option("version", "版本 ID", "完整笔记版本 UUID，与 --note 同用"),
+    ArgSpec::option("field", "字段", "区间所依据的原文字段").choices(&[
+        "text",
+        "key_value_key",
+        "member_path",
+        "file_name",
+        "source",
+        "origin_url",
+        "referrer_url",
+        "note_text",
+    ]),
+    ArgSpec::option("start", "字节", "原字段区间的含首字节，与 --end 同用").integer(),
+    ArgSpec::option("end", "字节", "原字段区间的不含尾字节，与 --start 同用").integer(),
+    ArgSpec::option(
+        "expect_epoch",
+        "戳",
+        "预期文档修订，格式为 wall_ms:counter:客户端 ID",
+    ),
+    ArgSpec::option(
+        "expect_mention_hlc",
+        "HLC",
+        "预期提及载荷的 wall_ms:counter，与 --expect-mention-by 同用",
+    ),
+    ArgSpec::option("expect_mention_by", "客户端 ID", "预期提及载荷的写入客户端"),
+    ArgSpec::option(
+        "expect_generation",
+        "代次",
+        "旧证据的原有效代，与 --expect-block、载荷修订同用",
+    )
+    .integer(),
+    ArgSpec::option(
+        "expect_block",
+        "块 ID",
+        "旧证据的原块 ID，与 --expect-generation、载荷修订同用",
+    ),
+    ArgSpec::option(
+        "expect_provenance_hlc",
+        "HLC",
+        "预期出处的 wall_ms:counter，与 --expect-provenance-by 同用",
+    ),
+    ArgSpec::option("expect_provenance_by", "客户端 ID", "预期出处的写入客户端"),
+    ArgSpec::option("limit", "条数", "一页最多检查的关联提及（缺省和上限为 8）").integer(),
+    ArgSpec::option("cursor", "游标", "继续检查同一位置的关联提及"),
+];
+
 // ---------------------------------------------------------------------------------------------
 // 命令定义
 // ---------------------------------------------------------------------------------------------
@@ -463,6 +527,16 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .scope(Scope::Project)
         .needs_state()
         .sample(sample_doc),
+        CommandSpec::engine("doc.locate", "定位原文，并查看与所选位置相关的提及及图谱证据", doc_locate)
+            .args(DOC_LOCATE_ARGS)
+            .examples(&[
+                Example { note: "按完整提及 ID 定位", command: "clairmap doc locate doc_0123456789abcdef0123456789abcdef --mention men_0123456789abcdef0123456789abcdef" },
+                Example { note: "按有效解析代和原字段的 UTF-8 字节区间定位", command: "clairmap doc locate doc_0123456789abcdef0123456789abcdef --generation 2 --block blk_0123456789abcdef0123456789abcdef --field text --start 5 --end 17" },
+            ])
+            .effect(Effect::ReadOnly)
+            .scope(Scope::Project)
+            .needs_state()
+            .sample(sample_doc_locate),
     ]
 }
 
@@ -516,6 +590,23 @@ pub(super) fn sample_doc(engine: &Engine, scratch: &Path) -> Value {
         })
         .unwrap_or("doc_00000000");
     json!({ "document": document })
+}
+
+fn sample_doc_locate(engine: &Engine, scratch: &Path) -> Value {
+    let report = sample_report(engine, scratch);
+    let item = report["items"].as_array().and_then(|items| {
+        items
+            .iter()
+            .find(|item| item["document_id"].is_string() && item["provenance_id"].is_string())
+    });
+    match item {
+        Some(item) => {
+            json!({ "document": item["document_id"], "provenance": item["provenance_id"], "field": "file_name" })
+        }
+        None => {
+            json!({ "document": "doc_00000000", "provenance": "prv_0123456789abcdef0123456789abcdef", "field": "file_name" })
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1242,4 +1333,145 @@ fn mask_content_block(
         | BlockKind::QrCode => {}
     }
     incomplete
+}
+
+fn locate_read_error(error: ReadError) -> CommandError {
+    use super::search::fixed_error;
+    match error {
+        ReadError::Usage => CommandError::usage("定位选择器或原字段 UTF-8 字节区间无效"),
+        ReadError::Budget => CommandError::new(
+            ErrorCode::Conflict,
+            "定位超过单次读取预算，请缩小范围或稍后重试",
+        ),
+        ReadError::Sql(error) => fixed_error(DbError::Sql(error)),
+        ReadError::StaleCursor => {
+            CommandError::new(ErrorCode::Conflict, "定位的资料或图谱已变化，请从首页开始")
+        }
+    }
+}
+
+fn doc_locate(engine: &Engine, params: DocLocateParams) -> Result<Reply<DocLocate>, CommandError> {
+    use super::search::{fixed_error, read_target, structured_error};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    const COMMAND: &str = "doc.locate";
+    if !matches!(engine.via, Via::Cli | Via::Gui) {
+        return Err(CommandError::new(ErrorCode::Denied, "此入口未开放原文定位"));
+    }
+    let request = location::validate(&params).map_err(locate_read_error)?;
+    let mut target = read_target(engine, params.project.as_deref())?;
+    let mut db = target.open()?;
+    target.check_migrations(&db)?;
+    let keys = target.keys()?;
+    let ids = HmacIds::new(keys.id_key());
+    let dir = target.dir();
+    let previous = params
+        .cursor
+        .as_deref()
+        .map(|text| structured::decode(&ids, COMMAND, text))
+        .transpose()
+        .map_err(structured_error)?;
+    let writing = target.live_operation();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let limit = params.limit.unwrap_or(8);
+    db.deadline(deadline, Arc::clone(&cancelled))
+        .map_err(fixed_error)?;
+    target
+        .registry
+        .deadline(deadline, Arc::clone(&cancelled))
+        .map_err(fixed_error)?;
+    let read = target.registry.read(|global| {
+        Ok(db.read(|view| {
+            let result = (|| {
+                let project_revision =
+                    structured::revision(view).map_err(|e| fixed_error(DbError::Sql(e)))?;
+                let global_revision =
+                    structured::revision(global).map_err(|e| fixed_error(DbError::Sql(e)))?;
+                if previous.as_ref().is_some_and(|c| {
+                    c.project_revision != project_revision || c.global_revision != global_revision
+                }) {
+                    return Err(locate_read_error(ReadError::StaleCursor));
+                }
+                let document = ingest::search_resolve_document(view, &params.document)
+                    .map_err(ingest_error)?;
+                let binding = structured::selector_binding(
+                    &ids,
+                    COMMAND,
+                    &target.project,
+                    &(&document, &request),
+                )
+                .map_err(structured_error)?;
+                if previous
+                    .as_ref()
+                    .is_some_and(|c| !c.matches_binding(binding))
+                {
+                    return Err(CommandError::usage("游标不属于此定位请求"));
+                }
+                let (data, next, graph) =
+                    crate::modules::graph::with_snapshot(view, global, |snapshot| {
+                        if previous
+                            .as_ref()
+                            .is_some_and(|c| c.graph != snapshot.generation)
+                        {
+                            return Err(ReadError::StaleCursor);
+                        }
+                        let start = previous
+                            .as_ref()
+                            .map_or_else(Position::default, |c| c.position.clone());
+                        let scope = location::Target {
+                            project: &target.project,
+                            document: &document,
+                            global,
+                            dir: &dir,
+                            keys: &keys,
+                        };
+                        let (data, next) =
+                            location::locate(snapshot, &scope, &request, &start, limit)?;
+                        Ok((data, next, snapshot.generation))
+                    })
+                    .map_err(locate_read_error)?;
+                let Some(mut data) = data else {
+                    return Err(CommandError::new(
+                        ErrorCode::NotFound,
+                        "此文档或所选位置不可见",
+                    ));
+                };
+                data.next_cursor = next
+                    .map(|position| {
+                        structured::encode(
+                            &ids,
+                            COMMAND,
+                            &Cursor {
+                                v: 1,
+                                binding,
+                                graph,
+                                project_revision,
+                                global_revision,
+                                position,
+                            },
+                        )
+                    })
+                    .transpose()
+                    .map_err(structured_error)?;
+                Ok(data)
+            })();
+            Ok(result)
+        }))
+    });
+    target.registry.clear_deadline().map_err(fixed_error)?;
+    db.clear_deadline().map_err(fixed_error)?;
+    if cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline {
+        return Err(locate_read_error(ReadError::Budget));
+    }
+    let data = read.map_err(fixed_error)?.map_err(fixed_error)??;
+    if (previous.is_some() || data.next_cursor.is_some()) && (writing || target.live_operation()) {
+        return Err(CommandError::new(
+            ErrorCode::Conflict,
+            "有进行中的长操作；收尾后请从定位首页开始",
+        ));
+    }
+    target.recheck()?;
+    Ok(Reply::ok(data))
 }

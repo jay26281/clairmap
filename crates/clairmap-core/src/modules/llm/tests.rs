@@ -909,7 +909,10 @@ fn llm_006_llm_009_hit_judge_links_but_does_not_remove_rule_mentions() {
     let server = FakeServer::start(|request, _| {
         assert!(request.user().contains("structured_key"));
         assert!(request.user().contains("类型：department"));
-        assert!(!request.user().contains("网络运维部"));
+        // ADR-0049（D166）：判断样例送原值与键名，规则 ID 与提及 ID 不送。
+        assert!(request.user().contains("网络运维部"));
+        assert!(request.user().contains("键名：department"));
+        assert!(!request.user().contains("men_"));
         assert_eq!(request.body["max_tokens"], 8);
         openai_stream(r#"{"j":"f"}"#)
     });
@@ -961,6 +964,60 @@ fn llm_006_llm_009_hit_judge_links_but_does_not_remove_rule_mentions() {
     }));
     let after: MentionList = ok(&engine, "mention.list", json!({"doc":doc}));
     assert!(before == after);
+}
+
+#[test]
+fn llm_002_llm_007_log_004_judgement_sends_raw_samples_but_never_logs_them() {
+    // ADR-0049（D166）：样例原值、键名与上下文交给本机或自托管模型；回执、审计与进度里不出现。
+    // 夹具是虚构的标记，不是真实凭据。
+    const SECRET: &str = "FictionOnly7Z_TestSecret82";
+    let server = FakeServer::start(|request, _| {
+        let input = request.user();
+        assert!(input.contains("值：") && input.contains(SECRET), "要送原值");
+        assert!(input.contains("上下文："), "要送上下文");
+        assert!(!input.contains("men_"), "不送提及 ID");
+        openai_stream(r#"{"j":"u"}"#)
+    });
+    let (_env, engine) = env_and_engine();
+    let progress = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&progress);
+    let engine = engine.with_progress(move |event| seen.lock().expect("进度锁").push(event));
+    add_config(&engine, "judge", &server.base_url(), json!({"tier": "2B"}));
+    let doc = note_with_text(&engine, &format!("password: {SECRET}"));
+    let _: clairmap_contracts::extract_cmd::ExtractSummary =
+        ok(&engine, "extract.run", json!({"doc": doc}));
+    let mentions: clairmap_contracts::extract_cmd::MentionList =
+        ok(&engine, "mention.list", json!({"doc": doc}));
+    assert!(
+        mentions.items.iter().any(|item| item.raw == SECRET),
+        "夹具必须真的命中"
+    );
+    let report: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document": doc, "task": "hit_judge"}),
+    );
+    assert_eq!(report.results[0].job.state, "done");
+    assert!(!report.results[0].candidates.is_empty());
+    assert_eq!(server.seen().len(), 1);
+    assert!(
+        !serde_json::to_string(&report)
+            .expect("判断回执")
+            .contains(SECRET)
+    );
+    for event in project_events(&engine)
+        .into_iter()
+        .chain(global_events(&engine))
+    {
+        assert!(
+            !event
+                .detail
+                .is_some_and(|detail| detail.to_string().contains(SECRET))
+        );
+    }
+    let progress = progress.lock().expect("进度锁");
+    assert!(!progress.is_empty());
+    assert!(!format!("{progress:?}").contains(SECRET));
 }
 
 #[test]
@@ -2019,11 +2076,10 @@ fn ext_005_llm_004_relaxed_judgement_publishes_only_true_from_current_snapshot()
 
     let server = FakeServer::start(|request, index| {
         let input = request.user();
-        assert!(input.contains("样例形状"));
+        // ADR-0049（D166）：放宽候选的判断同样送原值；提及 ID 不送。
+        assert!(input.contains("值："));
         assert_eq!(request.body["max_tokens"], 8);
-        assert!(
-            !input.contains("Fiction") && !input.contains("password") && !input.contains("men_")
-        );
+        assert!(!input.contains("men_"));
         openai_stream([r#"{"j":"t"}"#, r#"{"j":"u"}"#, r#"{"j":"f"}"#][index % 3])
     });
     let (_env, engine) = env_and_engine();

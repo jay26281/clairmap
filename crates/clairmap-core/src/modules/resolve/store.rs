@@ -188,6 +188,18 @@ pub(super) fn members(
         &[canonical.into(), after.into(), (MAX_SCAN + 1).into()], member)
 }
 
+pub(super) fn entities_at_mention(
+    view: &Query<'_>,
+    mention: &str,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT effective_entity_id FROM ers_entity_mention WHERE mention_id = ?1 AND deleted = 0 \
+         AND effective_entity_id IS NOT NULL ORDER BY effective_entity_id LIMIT 17",
+        &[mention.into()],
+        |row| row.get_text(0),
+    )
+}
+
 /// 派生索引只用于发现候选文档，身份见证仍从当前仲裁和签名决定重新取得。
 pub(super) fn decision_documents(view: &Query<'_>, ids: &[&str]) -> Result<Vec<String>, SqlError> {
     const LIMIT: u32 = 64;

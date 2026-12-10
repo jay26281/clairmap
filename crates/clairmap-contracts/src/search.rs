@@ -126,7 +126,7 @@ pub struct SearchProject {
     pub no_effective_ir: Option<bool>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchProjectState {
     Searched,
@@ -139,7 +139,7 @@ pub enum SearchProjectState {
 }
 
 /// 逐库读取失败的固定分类，不包含来源内容或系统错误。
-#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchProjectReason {
     Locked,
