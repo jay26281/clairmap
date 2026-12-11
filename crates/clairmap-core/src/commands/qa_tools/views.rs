@@ -1,11 +1,13 @@
 //! 各视图只投影同一快照中读到并核实的来源窗口。
 
 use clairmap_contracts::entity::{EntityShowParams, GraphEvidence, ProjectionState};
-use clairmap_contracts::location::{DocLocate, DocLocateParams, EvidenceRevision, LocateState};
+use clairmap_contracts::location::{
+    DocLocate, DocLocateParams, EvidenceRevision, LocateState, LocationField, SourceLocation,
+};
 use clairmap_contracts::ontology::RelationType;
 use clairmap_contracts::qa_cmd::{QaAbout, QaSourceKind};
 use clairmap_contracts::relation::{RelationListParams, RelationShowParams};
-use clairmap_contracts::search::{SearchProjectState, SearchProjectTextParams};
+use clairmap_contracts::search::{ByteRange, SearchProjectState, SearchProjectTextParams};
 use clairmap_contracts::search_query::{SearchQueryGap, SearchQueryParams};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -271,6 +273,23 @@ fn locate(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
                 })
         });
         for window in result.windows {
+            let mut location = window.location;
+            // 配置键和原值分开索引。通过同块读取到完整原值时，可用整字段的字节区间签发引用。
+            if let SourceLocation::Block {
+                field: LocationField::Text,
+                range,
+                ..
+            } = &mut location
+                && range.is_none()
+                && !window.excerpt.cut_before
+                && !window.excerpt.cut_after
+                && window.excerpt.start < window.excerpt.end
+            {
+                *range = Some(ByteRange {
+                    start: window.excerpt.start,
+                    end: window.excerpt.end,
+                });
+            }
             let mut row = Evidence::new(
                 if mention.is_some() {
                     QaSourceKind::Mention
@@ -281,7 +300,7 @@ fn locate(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
                     .mention
                     .clone()
                     .unwrap_or_else(|| params.document.clone()),
-                window.location,
+                location,
                 window.excerpt,
             );
             row.mention = mention.clone();

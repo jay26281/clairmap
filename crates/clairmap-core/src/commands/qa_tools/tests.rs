@@ -215,6 +215,22 @@ fn llm_005_qa_views_only_disclose_live_evidence_and_are_bounded() {
         })
         .expect("块锚点")
         .clone();
+    let block = DocLocateParams::from_location(&old.location).unwrap();
+    let full = call(
+        &mut tools,
+        "doc_locate",
+        json!({
+            "document":doc, "generation":block.generation, "block":block.block, "field":"text"
+        }),
+    )
+    .unwrap();
+    let row = &full.evidence[0];
+    assert!(row.citable);
+    assert_eq!(
+        DocLocateParams::from_location(&row.location).unwrap().end,
+        Some(text.len())
+    );
+    assert!(tools.recheck(&full.evidence, until(), cancel()).unwrap());
     // 另一个调用在读出证据和披露复核之间注销笔记。
     std::thread::scope(|scope| {
         scope
@@ -365,4 +381,29 @@ fn prv_003_qa_history_version_is_not_live_evidence() {
     let result = call(&mut tools, "doc_locate", old).unwrap();
     assert!(result.evidence.is_empty());
     assert!(result.json.len() <= SENT_BYTES);
+}
+
+#[test]
+fn llm_005_qa_project_text_matches_all_words_in_one_window_in_any_order() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    for text in ["pass 模拟值，柜台登录", "柜台登记", "pass 模拟值"] {
+        run(&engine, "note.add", json!({"text":text,"no_parse":true}));
+    }
+    run(&engine, "search.index-run", json!({}));
+
+    let query = "柜台\t登录　PASS";
+    let result = run(&engine, "search.project-text", json!({"query":query}));
+    assert_eq!(result["hits"].as_array().unwrap().len(), 1);
+    let mut tools = Tools::new(&engine, &project.project_id).unwrap();
+    let delivery = call(&mut tools, "search_project-text", json!({"query":query})).unwrap();
+    assert_eq!(delivery.evidence.len(), 1);
+    assert!(delivery.evidence[0].citable);
+    assert!(
+        tools
+            .recheck(&delivery.evidence, until(), cancel())
+            .unwrap()
+    );
+    let literal = run(&engine, "search.text", json!({"query":"柜台 登录 PASS"}));
+    assert!(literal["hits"].as_array().unwrap().is_empty());
 }

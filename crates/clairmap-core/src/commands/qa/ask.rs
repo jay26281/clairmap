@@ -12,7 +12,12 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use crate::text::has_visible_char as visible;
-use clairmap_contracts::{audit::AuditAction, cli::ErrorCode, llm_cmd::LlmKind, qa_cmd::*};
+use clairmap_contracts::{
+    audit::AuditAction,
+    cli::{CommandAdvice, ErrorCode},
+    llm_cmd::LlmKind,
+    qa_cmd::*,
+};
 use serde_json::{Value, json};
 
 use super::{
@@ -29,7 +34,7 @@ use crate::{
     },
     infra::db::{AuditDetail, Db, DbError, OpSpec, SqlError},
     modules::{
-        llm::qa::{Model, TEMPLATE_VERSION},
+        llm::qa::Model,
         project::ProjectSession,
         qa::{self, StoredTurn},
     },
@@ -78,27 +83,39 @@ pub(super) fn run(
         .config
         .as_deref()
         .or_else(|| old.as_ref().map(|old| old.turn.model.config_name.as_str()));
-    let model = Model::load(&runtime.global, name).map_err(|_| {
+    let mut model = Model::load(&runtime.global, name).map_err(|_| {
         if old.is_some() && params.config.is_none() {
             error(QaReason::ConfigurationChanged)
         } else {
             CommandError::new(ErrorCode::NotFound, "没有可用的指定或缺省模型配置")
         }
     })?;
-    let snapshot = model.snapshot();
     if let Some(old) = &old {
-        if old.turn.model.template_version != TEMPLATE_VERSION {
-            return Err(error(QaReason::TemplateUnavailable));
-        }
-        if params.config.is_none()
-            && (old.revision != model.revision() || old.turn.model.config_id != snapshot.config_id)
-        {
-            return Err(error(QaReason::ConfigurationChanged));
-        }
+        model = model
+            .with_template(&old.turn.model.template_version)
+            .map_err(error)?;
+    }
+    let snapshot = model.snapshot();
+    if params.config.is_none()
+        && old.as_ref().is_some_and(|old| {
+            old.revision != model.revision() || old.turn.model.config_id != snapshot.config_id
+        })
+    {
+        return Err(error(QaReason::ConfigurationChanged));
+    }
+    if model.needs_test() {
+        engine.push_advice(
+            CommandAdvice::new(
+                "llm.test_needed",
+                "此配置还未做模型测试，问答可能因思考过程而变慢。建议先测试以确认关思考的方式。",
+            )
+            .with_param("config", snapshot.config_name.as_str()),
+        );
     }
     let question = params
         .question
         .or_else(|| old.as_ref().map(|old| old.turn.question.clone()))
+        .map(|question| question.trim().to_owned())
         .ok_or_else(|| CommandError::usage("缺少问题"))?;
     let about = params
         .about

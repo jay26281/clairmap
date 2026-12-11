@@ -14,6 +14,7 @@ use super::{literal, source, store};
 const MAX_ROWS: u32 = 20_000;
 const MAX_DECODED: usize = 32 * 1024 * 1024;
 pub(super) const MAX_OUTPUT: usize = 1024 * 1024;
+pub(super) const EXCERPT_SCALARS: usize = 320;
 const PAGE: u32 = 16;
 
 /// 同一次命令在所有项目快照中共用的工作预算。
@@ -193,6 +194,18 @@ pub(super) fn visit_filtered(
     output: &mut ResultPage,
     budget: &mut WorkBudget,
     filter: &mut impl CandidateFilter,
+    accept: impl FnMut(SearchHit, Option<&str>, usize) -> bool,
+) -> Result<(), SqlError> {
+    visit_matching(view, r, output, budget, filter, None, accept)
+}
+
+pub(super) fn visit_matching(
+    view: &Query<'_>,
+    r: &Request<'_>,
+    output: &mut ResultPage,
+    budget: &mut WorkBudget,
+    filter: &mut impl CandidateFilter,
+    words: Option<&literal::Words<'_>>,
     mut accept: impl FnMut(SearchHit, Option<&str>, usize) -> bool,
 ) -> Result<(), SqlError> {
     let Some(state) = store::state(view)? else {
@@ -201,7 +214,7 @@ pub(super) fn visit_filtered(
     if !matches!(state.phase, IndexState::Ready | IndexState::Building) {
         return Ok(());
     }
-    let phrase = literal::phrase(r.query);
+    let expression = words.map_or_else(|| literal::phrase(r.query), literal::Words::expression);
     let mut before = output.before;
     let mut alive = HashMap::new();
     let mut generations = HashMap::new();
@@ -216,7 +229,7 @@ pub(super) fn visit_filtered(
         let page = store::candidates(
             view,
             &state.epoch,
-            &phrase,
+            &expression,
             before,
             PAGE.min(MAX_ROWS - budget.rows),
         )?;
@@ -295,7 +308,9 @@ pub(super) fn visit_filtered(
                             .ok_or_else(|| SqlError::row_shape(0))?,
                 )
                 .ok_or_else(|| SqlError::row_shape(0))?;
-            let local = literal::find(raw, r.query).ok_or_else(|| SqlError::row_shape(0))?;
+            let local = words
+                .map_or_else(|| literal::find(raw, r.query), |words| words.location(raw))
+                .ok_or_else(|| SqlError::row_shape(0))?;
             let found = m.start + local.start..m.start + local.end;
             if output.seen.contains(&checked.key) {
                 continue;
@@ -515,7 +530,7 @@ fn representative(
 
 fn excerpt(text: &str, base: usize, found: Range<usize>, tail_cut: bool) -> SearchExcerpt {
     let local = found.start - base..found.end - base;
-    let spare = 320 - text[local.clone()].chars().count();
+    let spare = EXCERPT_SCALARS - text[local.clone()].chars().count();
     let start = text[..local.start]
         .char_indices()
         .rev()

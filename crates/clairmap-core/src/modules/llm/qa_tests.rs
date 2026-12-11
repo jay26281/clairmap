@@ -102,20 +102,24 @@ fn citation(request: &Value, anthropic: bool) -> Option<String> {
 fn answer(anthropic: bool, id: Option<&str>) -> Answer {
     let text = if let Some(id) = id {
         format!(
-            "{}\n{}\n",
+            "{}\n{}",
             json!({"type":"segment","text":"虚构事实标记甲","citation_ids":[id]}),
             json!({"type":"end","kind":"answered"})
         )
     } else {
-        format!("{}\n", json!({"type":"end","kind":"insufficient"}))
+        json!({"type":"end","kind":"insufficient"}).to_string()
     };
     if !anthropic {
         return openai_stream(&text);
     }
-    let pieces: String = text.lines().map(|line| {
-        let event = json!({"type":"content_block_delta","delta":{"type":"text_delta","text":format!("{line}\n")}});
-        format!("data: {event}\n\n")
-    }).collect();
+    let pieces: String = text
+        .split_inclusive('\n')
+        .map(|line| {
+            let event =
+                json!({"type":"content_block_delta","delta":{"type":"text_delta","text":line}});
+            format!("data: {event}\n\n")
+        })
+        .collect();
     raw(
         &format!(
             "{pieces}data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}}}}\n\ndata: {{\"type\":\"message_stop\"}}\n\n"
@@ -161,7 +165,7 @@ fn ask(engine: &Engine, conversation: &str, events: &mut Vec<QaStreamEvent>) -> 
 }
 
 #[test]
-fn llm_007_qa_openai_and_anthropic_deliver_only_grounded_segments() {
+fn llm_007_qa_openai_and_anthropic_accept_a_complete_end_frame_without_newline() {
     for anthropic in [false, true] {
         let project = TestProject::new();
         let server = model(anthropic);
@@ -169,6 +173,8 @@ fn llm_007_qa_openai_and_anthropic_deliver_only_grounded_segments() {
         let mut events = Vec::new();
         let data = ask(&engine, &conversation, &mut events);
         assert_eq!(data["status"], "completed");
+        let advice = engine.take_advice();
+        assert!(advice.iter().any(|item| item.code == "llm.test_needed"));
         assert_eq!(
             data["answer"]["segments"].as_array().unwrap().len(),
             1,
@@ -257,7 +263,14 @@ fn llm_010_qa_retries_create_separate_turns() {
         }
     });
     let (engine, conversation, _) = fixture(&project, &server, false);
-    let first = ask(&engine, &conversation, &mut Vec::new());
+    let first = command(
+        &engine,
+        "qa.ask",
+        json!({
+            "conversation_id":conversation,"question":format!("  {QUESTION}\r\n\t")
+        }),
+    );
+    assert_eq!(first["question"], QUESTION);
     let retry = command(
         &engine,
         "qa.ask",
@@ -268,6 +281,13 @@ fn llm_010_qa_retries_create_separate_turns() {
     assert_eq!(retry["question"], first["question"]);
     let shown = command(&engine, "qa.show", json!({"conversation_id":conversation}));
     assert_eq!(shown["turns"].as_array().unwrap().len(), 2);
+    assert!(
+        shown["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|turn| turn["question"] == QUESTION)
+    );
 }
 
 #[test]
@@ -427,4 +447,35 @@ fn llm_007_qa_source_changed_after_preview_prevents_commit() {
     );
     assert_eq!(saved["turns"][0]["status"], "failed");
     assert!(saved["turns"][0].get("answer").is_none());
+}
+
+#[test]
+fn llm_007_qa_incomplete_stream_cannot_commit_a_buffered_end_frame() {
+    let project = TestProject::new();
+    let server = FakeServer::start(|request, _| {
+        if request.body["stream"] != true {
+            return no_calls(false);
+        }
+        let Answer::Raw(mut bytes) = openai_stream(r#"{"type":"end","kind":"insufficient"}"#)
+        else {
+            panic!("模拟响应");
+        };
+        let end = b"data: [DONE]\n\n";
+        assert!(bytes.ends_with(end));
+        bytes.truncate(bytes.len() - end.len());
+        Answer::Raw(bytes)
+    });
+    let (engine, conversation, _) = fixture(&project, &server, false);
+    let reply = engine
+        .run_command(
+            "qa.ask",
+            json!({
+                "conversation_id":conversation,"question":QUESTION
+            }),
+        )
+        .unwrap();
+    assert_eq!(reply.error.unwrap().code, ErrorCode::QaModelFailed);
+    assert_eq!(reply.data["reason"], "invalid_output");
+    let shown = command(&engine, "qa.show", json!({"conversation_id":conversation}));
+    assert!(shown["turns"][0].get("answer").is_none());
 }
