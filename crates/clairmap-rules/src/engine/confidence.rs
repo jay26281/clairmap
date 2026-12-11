@@ -9,6 +9,8 @@ use super::util::shannon_entropy;
 
 pub(super) const ATTRIBUTE: &str = "_clairmap_confidence_v1";
 const VERSION: u32 = 1;
+pub const MODEL_CONFIDENCE_VERSION: u32 = 2;
+const MODEL_COLUMN_CONFIDENCE_VERSION: u32 = 4;
 
 pub fn is_internal(name: &str) -> bool {
     name == ATTRIBUTE
@@ -295,17 +297,331 @@ impl Signals {
         .filter(|(_, delta)| *delta != 0.0)
         .map(|(signal, delta)| ConfidenceContribution { signal, delta })
         .collect();
-        let log_odds = log_odds(prior) + contributions.iter().map(|c| c.delta).sum::<f32>();
-        let fused = 1.0 / (1.0 + (-log_odds).exp());
-        let score = cap.map_or(fused, |cap| fused.min(cap));
-        let evidence = ConfidenceEvidence {
-            version: VERSION,
+        fuse(prior, contributions, cap, VERSION, attributes)
+    }
+}
+
+fn fuse(
+    prior: f32,
+    contributions: Vec<ConfidenceContribution>,
+    cap: Option<f32>,
+    version: u32,
+    attributes: &mut Vec<AttributePair>,
+) -> f32 {
+    let score = log_odds_score(prior, contributions.iter().map(|c| c.delta).sum());
+    let capped = cap.map_or(score, |cap| score.min(cap));
+    write(
+        attributes,
+        &ConfidenceEvidence {
+            version,
             prior,
-            band: ConfidenceBand::of(score),
+            band: ConfidenceBand::of(capped),
             contributions,
-            example_capped: score < fused,
+            example_capped: capped < score,
+        },
+    );
+    capped
+}
+
+pub fn log_odds_score(prior: f32, delta: f32) -> f32 {
+    1.0 / (1.0 + (-(log_odds(prior) + delta)).exp())
+}
+
+/// 有界、可重跑的列证据，由核心从当前解析代次取值。
+#[derive(Default, Clone, Copy)]
+pub struct ModelColumnSignals {
+    pub consistency: Option<f32>,
+    pub paired: bool,
+    pub sheet: bool,
+    pub hidden: bool,
+    pub classified: bool,
+    pub exact_elsewhere: bool,
+}
+
+fn model_shape(kind: clairmap_contracts::ontology::EntityType, value: &str) -> Shape {
+    use clairmap_contracts::ontology::EntityType as E;
+    match kind {
+        E::Account => Shape::account(value),
+        E::Credential => Shape::password(value),
+        E::Person => Shape::person(value),
+        E::BusinessSystem => Shape::system(value),
+        _ => Shape::Unknown,
+    }
+}
+
+pub fn model_shape_fits(kind: clairmap_contracts::ontology::EntityType, value: &str) -> bool {
+    model_shape(kind, value) == Shape::Fits
+}
+
+pub fn model_column(
+    kind: clairmap_contracts::ontology::EntityType,
+    value: &str,
+    signals: ModelColumnSignals,
+    example: bool,
+    attributes: &mut Vec<AttributePair>,
+) -> f32 {
+    let shape = match model_shape(kind, value) {
+        Shape::Fits => 0.90,
+        Shape::Mismatch => -1.35,
+        Shape::StrongMismatch => -2.80,
+        Shape::Unknown => 0.0,
+    };
+    let consistency = signals.consistency.map_or(0.0, |ratio| {
+        if ratio >= 0.8 {
+            0.35
+        } else if ratio <= 0.4 {
+            -0.65
+        } else {
+            0.0
+        }
+    });
+    let corroborated = shape > 0.0;
+    let mut contributions: Vec<_> = [
+        (Signal::Model, 0.75),
+        (Signal::ValueShape, shape),
+        (Signal::ColumnConsistency, consistency),
+        (
+            Signal::RecordRole,
+            if corroborated && signals.paired {
+                0.65
+            } else {
+                0.0
+            },
+        ),
+        (Signal::SheetContext, if signals.sheet { 0.18 } else { 0.0 }),
+        (Signal::Hidden, if signals.hidden { 0.12 } else { 0.0 }),
+        (
+            Signal::DocumentClassification,
+            if signals.classified { 0.10 } else { 0.0 },
+        ),
+        (
+            Signal::IndependentExactMatch,
+            if signals.exact_elsewhere { 0.45 } else { 0.0 },
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, delta)| *delta != 0.0)
+    .map(|(signal, delta)| ConfidenceContribution { signal, delta })
+    .collect();
+    // 准入检查已完成。通过校验只做说明，与值形态信号不重复加权。
+    contributions.push(ConfidenceContribution {
+        signal: Signal::ValidatorPassed,
+        delta: 0.0,
+    });
+    fuse(
+        0.35,
+        contributions,
+        example.then_some(0.30),
+        MODEL_COLUMN_CONFIDENCE_VERSION,
+        attributes,
+    )
+}
+
+/// 宽窗口候选的严格校验已完成。只对规则结果加一次模型判断，重跑不沿用上一轮分量。
+pub fn context_judgement(
+    base: f32,
+    verdict: Option<bool>,
+    example: bool,
+    attributes: &mut Vec<AttributePair>,
+) -> f32 {
+    let prior = base.min(0.25);
+    let contributions = verdict
+        .into_iter()
+        .map(|accepted| ConfidenceContribution {
+            signal: Signal::Model,
+            delta: if accepted { 2.0 } else { -1.5 },
+        })
+        .collect();
+    fuse(
+        prior,
+        contributions,
+        example.then_some(0.30),
+        MODEL_CONFIDENCE_VERSION,
+        attributes,
+    )
+}
+
+/// 同格同型的列支持写在已有规则提及上。已有确定性标签时只记录支持，不叠加同一列线索。
+pub fn column_corroboration(
+    base: f32,
+    supported: bool,
+    attributes: &mut Vec<AttributePair>,
+) -> f32 {
+    let mut evidence = explain(attributes, base);
+    evidence
+        .contributions
+        .retain(|c| c.signal != Signal::ColumnModel);
+    let delta = if supported && !is_fused(attributes) {
+        0.40
+    } else {
+        0.0
+    };
+    if supported {
+        evidence.contributions.push(ConfidenceContribution {
+            signal: Signal::ColumnModel,
+            delta,
+        });
+    }
+    let score = if delta == 0.0 {
+        base
+    } else {
+        log_odds_score(base, delta)
+    };
+    evidence.version = 3;
+    evidence.band = ConfidenceBand::of(score);
+    write(attributes, &evidence);
+    score
+}
+
+/// 严格命中的模型复核。保留规则先验和原有贡献，重复判断替换上一轮分量。
+pub fn strict_judgement(
+    score: f32,
+    verdict: Option<bool>,
+    attributes: &mut Vec<AttributePair>,
+) -> f32 {
+    let mut evidence = explain(attributes, score);
+    let mut base = score;
+    if evidence.version == 3
+        && let Some(previous) = evidence
+            .contributions
+            .iter()
+            .find(|c| c.signal == Signal::Model)
+    {
+        base = log_odds_score(score, -previous.delta);
+    }
+    evidence.contributions.retain(|c| c.signal != Signal::Model);
+    let delta = match verdict {
+        Some(true) => 0.55,
+        Some(false) => -0.55,
+        None => 0.0,
+    };
+    if verdict.is_some() {
+        evidence.contributions.push(ConfidenceContribution {
+            signal: Signal::Model,
+            delta,
+        });
+    }
+    let next = if verdict.is_some() {
+        log_odds_score(base, delta)
+    } else {
+        base
+    };
+    evidence.version = 3;
+    evidence.band = ConfidenceBand::of(next);
+    write(attributes, &evidence);
+    next
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clairmap_contracts::ontology::EntityType as E;
+
+    #[test]
+    fn ext_012_model_column_signals_are_bounded_and_counted_once() {
+        let mut attrs = Vec::new();
+        let value = "Fiction#92";
+        let fit = model_column(
+            E::Credential,
+            value,
+            ModelColumnSignals::default(),
+            false,
+            &mut attrs,
+        );
+        let strong = ModelColumnSignals {
+            consistency: Some(1.0),
+            paired: true,
+            sheet: true,
+            hidden: true,
+            classified: true,
+            exact_elsewhere: true,
         };
-        write(attributes, &evidence);
-        score
+        let high = model_column(E::Credential, value, strong, false, &mut attrs);
+        let evidence = read(&attrs).unwrap();
+        assert_eq!(evidence.band, ConfidenceBand::High);
+        assert!(high > fit && high < 1.0);
+        for signal in [
+            Signal::Model,
+            Signal::ColumnConsistency,
+            Signal::RecordRole,
+            Signal::SheetContext,
+            Signal::Hidden,
+            Signal::DocumentClassification,
+            Signal::IndependentExactMatch,
+        ] {
+            assert_eq!(
+                evidence
+                    .contributions
+                    .iter()
+                    .filter(|c| c.signal == signal && c.delta > 0.0)
+                    .count(),
+                1
+            );
+        }
+        let repeated = model_column(E::Credential, value, strong, false, &mut attrs);
+        assert_eq!(high, repeated);
+        assert_eq!(attrs.len(), 1);
+        assert_eq!(
+            model_column(E::Credential, value, strong, true, &mut attrs),
+            0.30
+        );
+        assert!(read(&attrs).unwrap().example_capped);
+        let low = model_column(E::Credential, "交换机", strong, false, &mut attrs);
+        assert!((0.0..0.50).contains(&low));
+        let evidence = read(&attrs).unwrap();
+        assert!(
+            evidence
+                .contributions
+                .iter()
+                .any(|c| c.signal == Signal::ValueShape && c.delta < 0.0)
+        );
+        assert!(
+            evidence
+                .contributions
+                .iter()
+                .all(|c| c.signal != Signal::RecordRole)
+        );
+        assert!(
+            model_column(
+                E::Credential,
+                value,
+                ModelColumnSignals {
+                    consistency: Some(0.0),
+                    ..Default::default()
+                },
+                false,
+                &mut attrs
+            ) < fit
+        );
+    }
+
+    #[test]
+    fn ext_012_strict_model_judgement_replaces_its_contribution() {
+        let mut attrs = Vec::new();
+        let up = strict_judgement(0.72, Some(true), &mut attrs);
+        assert!(up > 0.80);
+        assert!((strict_judgement(up, Some(true), &mut attrs) - up).abs() < 0.0001);
+        let down = strict_judgement(up, Some(false), &mut attrs);
+        assert!(down < 0.72);
+        assert!((strict_judgement(down, None, &mut attrs) - 0.72).abs() < 0.0001);
+    }
+
+    #[test]
+    fn ext_012_context_verdicts_change_band_without_accumulating() {
+        let mut attrs = Vec::new();
+        let pending = context_judgement(0.45, None, false, &mut attrs);
+        let rejected = context_judgement(0.45, Some(false), false, &mut attrs);
+        let accepted = context_judgement(0.45, Some(true), false, &mut attrs);
+        assert!(rejected < pending && pending < 0.50 && (0.50..0.80).contains(&accepted));
+        assert_eq!(
+            context_judgement(0.45, Some(true), false, &mut attrs),
+            accepted
+        );
+        assert_eq!(read(&attrs).unwrap().contributions.len(), 1);
+        assert_eq!(context_judgement(0.45, Some(true), true, &mut attrs), 0.30);
+        for (prior, delta) in [(0.0, -2.8), (1.0, 2.0)] {
+            let score = log_odds_score(prior, delta);
+            assert!(score.is_finite() && (0.0..=1.0).contains(&score));
+        }
     }
 }

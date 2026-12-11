@@ -313,6 +313,42 @@ fn ext_008_comment_does_not_trigger_password_near() {
 }
 
 #[test]
+fn ext_012_relaxed_password_reads_only_an_adjacent_native_continuation() {
+    let rules = rules();
+    for (second_line, expected) in [(Some(1), true), (Some(2), false), (None, false)] {
+        let mut relaxed = rules.begin_contextual_passwords(doc(), BUDGET).unwrap();
+        for (seq, line, text) in [
+            (0, Some(1), "旧口令仍须轮换，例如 Fict#102"),
+            (1, second_line, " 、Fiction789 "),
+        ] {
+            relaxed
+                .feed(&BlockInput {
+                    seq,
+                    block_id: &format!("block_{seq}"),
+                    parent_seq: None,
+                    kind: &BlockKind::Paragraph,
+                    text,
+                    locator: &Locator {
+                        line_start: line,
+                        ..Locator::default()
+                    },
+                    hidden: None,
+                    origin: TextOrigin::Native,
+                    confidence: None,
+                })
+                .unwrap();
+        }
+        let actual = relaxed
+            .finish(&[])
+            .unwrap()
+            .candidates
+            .into_iter()
+            .any(|item| item.mention.block_id == "block_1" && item.mention.raw == "Fiction789");
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
 fn ext_006_structured_confidence_distinguishes_corroboration_and_conflict() {
     use clairmap_contracts::extract_cmd::{ConfidenceBand, ConfidenceSignal};
 

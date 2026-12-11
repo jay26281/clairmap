@@ -186,17 +186,15 @@ impl MatchBackend for RulesetBackend {
         document_id: &str,
         budget: Budget,
     ) -> Option<Box<dyn RelaxedDocMatch + '_>> {
-        if self.relax_level == RelaxLevel::L0 {
-            return None;
-        }
-        self.ruleset
-            .begin_relaxed(
-                DocInput {
-                    document_id: document_id.to_string(),
-                },
-                budget,
-            )
-            .map(|session| Box::new(RulesetRelaxedDoc { session }) as Box<dyn RelaxedDocMatch>)
+        let doc = DocInput {
+            document_id: document_id.to_string(),
+        };
+        let session = if self.relax_level == RelaxLevel::L0 {
+            self.ruleset.begin_contextual_passwords(doc, budget)
+        } else {
+            self.ruleset.begin_relaxed(doc, budget)
+        };
+        session.map(|session| Box::new(RulesetRelaxedDoc { session }) as Box<dyn RelaxedDocMatch>)
     }
 }
 

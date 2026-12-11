@@ -1,5 +1,94 @@
 {
   "$defs": {
+    "ConfidenceBand": {
+      "description": "提及置信度的档位。数值仍以提及的 confidence 为准。",
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "type": "string"
+    },
+    "ConfidenceContribution": {
+      "additionalProperties": false,
+      "properties": {
+        "delta": {
+          "description": "对数几率的增量。",
+          "format": "float",
+          "type": "number"
+        },
+        "signal": {
+          "$ref": "#/$defs/ConfidenceSignal"
+        }
+      },
+      "required": [
+        "signal",
+        "delta"
+      ],
+      "type": "object"
+    },
+    "ConfidenceEvidence": {
+      "additionalProperties": false,
+      "description": "只含分数、枚举和版本。供候选排序及解释，示例上限在融合之后应用。",
+      "properties": {
+        "band": {
+          "$ref": "#/$defs/ConfidenceBand"
+        },
+        "contributions": {
+          "items": {
+            "$ref": "#/$defs/ConfidenceContribution"
+          },
+          "type": "array"
+        },
+        "example_capped": {
+          "type": "boolean"
+        },
+        "prior": {
+          "format": "float",
+          "type": "number"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "prior",
+        "band",
+        "contributions",
+        "example_capped"
+      ],
+      "type": "object"
+    },
+    "ConfidenceSignal": {
+      "description": "可供展示的有符号证据分类。",
+      "enum": [
+        "label_exact",
+        "label_alias",
+        "label_fuzzy",
+        "model",
+        "value_shape",
+        "column_consistency",
+        "record_role",
+        "sheet_context",
+        "hidden",
+        "document_classification",
+        "independent_exact_match",
+        "validator_passed",
+        "validator_not_configured",
+        "validator_skipped",
+        "rule_context",
+        "ocr_confidence",
+        "stored_score",
+        "record_structure",
+        "legacy_sibling_binding",
+        "unique_record_roles",
+        "column_model"
+      ],
+      "type": "string"
+    },
     "EntityType": {
       "description": "实体类型（ontology.md 第 2 节）。序列化名称就是 2.2 类型总表里的类型代码。\n\n前 22 个变体是 M0 之初的类型，其后 40 个按 2.2 的先后追加；\n[`EntityType::ALL`] 的顺序是 2.2 的行序，不是声明顺序。",
       "oneOf": [
@@ -331,6 +420,16 @@
           "type": [
             "number",
             "null"
+          ]
+        },
+        "confidence_evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConfidenceEvidence"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "extract_task": {

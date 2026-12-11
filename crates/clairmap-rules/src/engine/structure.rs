@@ -191,6 +191,24 @@ impl Label {
     }
 }
 
+/// 词表已识别的表头（含备注等不产出实体的标签）保留确定性解释。
+pub(super) fn known_header(text: &str) -> bool {
+    Label::spelling(text)
+        .as_deref()
+        .and_then(Label::of)
+        .is_some()
+}
+
+pub(super) fn access_header_type(text: &str) -> Option<clairmap_contracts::ontology::EntityType> {
+    use clairmap_contracts::ontology::EntityType as E;
+    Some(match Label::of(&Label::spelling(text)?)? {
+        Label::Host => E::Host,
+        Label::Account => E::Account,
+        Label::Password => E::Credential,
+        _ => return None,
+    })
+}
+
 #[derive(Clone)]
 struct Header {
     label: Label,

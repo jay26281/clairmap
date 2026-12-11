@@ -305,7 +305,7 @@ pub(crate) fn template(task: LlmTask, profile: &Profile) -> Template {
         LlmTask::HitJudge => Template {
             task,
             variant: "",
-            revision: 2,
+            revision: super::HIT_JUDGE_TEMPLATE_REVISION,
             system: format!(
                 "给你同一组规则命中的几条样例：原值、所在的键名或列名、前后一小段原文。判断这组命中是不是真的属于给出的类型（例如真实的口令或账号，而不是示例值、占位符、密文、哈希、测试数据或文档里的说明文字）。证据明确且都符合才返回 t，证据明确且明显是误报才返回 f，混合、缺少足够证据或不能确定一律返回 u。不要复述资料，不要给出值。只返回 JSON 对象 {{\"j\": \"t\"}}、{{\"j\": \"f\"}} 或 {{\"j\": \"u\"}}。{DATA_RULE}"
             ),

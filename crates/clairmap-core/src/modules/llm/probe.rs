@@ -901,6 +901,8 @@ fn test_probes(
         }),
         thinking: prober.target.thinking,
         relations_admitted: if structured { relations_admitted } else { None },
+        access_columns_admitted: (!params.quick && row.kind != LlmKind::Online)
+            .then(|| suggested.is_some_and(|tier| tier >= 2)),
         concurrency,
         prefix_cache,
     };

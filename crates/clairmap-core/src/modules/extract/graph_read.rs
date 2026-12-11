@@ -227,6 +227,18 @@ pub(crate) struct GraphMention {
 const MENTION: &str = "mention_id,document_id,block_id,span_start,span_end,parts,entity_type,raw,normalized,canon_v,\
     attributes,parent_id,confidence,extractor_id,created_hlc,coalesce(updated_hlc,created_hlc),\
     coalesce(updated_by,created_by),deleted,example,partial,unbound";
+impl GraphMention {
+    pub(crate) fn record_role(&self) -> Option<(&str, &str)> {
+        let admitted_model = self.source == Source::Model
+            && self
+                .attributes
+                .iter()
+                .any(|attr| attr.name == "source_partition" && attr.value == "header_map");
+        (self.source == Source::Rule || admitted_model).then_some(())?;
+        clairmap_rules::engine::support::record_role(&self.attributes)
+    }
+}
+
 fn graph_mention_row(r: &Row<'_>) -> Result<GraphMention, SqlError> {
     let u32_at = |i| u32::try_from(r.get_i64(i)?).map_err(|_| SqlError::row_shape(i));
     let span = Span {

@@ -1,5 +1,7 @@
 //! 全局库的 `llm_config`。
 
+use std::collections::BTreeSet;
+
 use clairmap_contracts::llm_cmd::{
     LlmKind, LlmProtocol, ResourceLevel, StructuredMode, TierSource,
 };
@@ -7,7 +9,7 @@ use zeroize::Zeroizing;
 
 use super::super::protocol::Thinking;
 use super::{from_text, text};
-use crate::infra::db::{Param, Query, Row, SqlError, Tx};
+use crate::infra::db::{Param, Query, Row, SqlError, Tx, meta_get, meta_set};
 
 /// 一条模型配置（不含 API Key；Key 用 [`api_key`] 单独取）。
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +24,7 @@ pub(crate) struct ConfigRow {
     pub(crate) tier: Option<u8>,
     pub(crate) resource_level: Option<ResourceLevel>,
     pub(crate) relations_admitted: Option<bool>,
+    pub(crate) access_columns_admitted: bool,
     pub(crate) tier_source: Option<TierSource>,
     pub(crate) structured: Option<StructuredMode>,
     pub(crate) prompt_mtps: Option<i64>,
@@ -63,25 +66,61 @@ fn row(row: &Row<'_>) -> Result<ConfigRow, SqlError> {
         prefix_cache: row.get_opt_i64(19)?.map(|n| n != 0),
         resource_level: row.get_opt_text(20)?.as_deref().and_then(from_text),
         relations_admitted: row.get_opt_i64(21)?.map(|n| n != 0),
+        access_columns_admitted: false,
     })
+}
+
+// 只存通过当前能力复测的配置 ID。配置删除时同步收回，旧库按未测处理。
+const ACCESS_ADMISSION_KEY: &str = "llm:access_column_admissions:v1";
+
+fn access_admissions(view: &Query<'_>) -> Result<BTreeSet<String>, SqlError> {
+    Ok(meta_get(view, ACCESS_ADMISSION_KEY)?
+        .as_deref()
+        .and_then(|value| serde_json::from_str(value).ok())
+        .unwrap_or_default())
+}
+
+fn record_access_admission(tx: &mut Tx<'_>, config: &str, admitted: bool) -> Result<(), SqlError> {
+    let mut admissions = access_admissions(&tx.query_view())?;
+    let changed = if admitted {
+        admissions.insert(config.to_owned())
+    } else {
+        admissions.remove(config)
+    };
+    if changed {
+        let encoded = serde_json::to_string(&admissions).map_err(|_| SqlError::row_shape(0))?;
+        meta_set(tx, ACCESS_ADMISSION_KEY, &encoded)?;
+    }
+    Ok(())
 }
 
 /// 全部配置，默认的在前，其余按名字。
 pub(crate) fn list(view: &Query<'_>) -> Result<Vec<ConfigRow>, SqlError> {
+    let admissions = access_admissions(view)?;
     view.query_all(
         &format!("SELECT {COLUMNS} FROM llm_config ORDER BY is_default DESC, name_key"),
         &[],
-        row,
+        |r| {
+            let mut cfg = row(r)?;
+            cfg.access_columns_admitted = admissions.contains(&cfg.config_id);
+            Ok(cfg)
+        },
     )
 }
 
 /// 按名字（不分大小写）取一条。
 pub(crate) fn by_name(view: &Query<'_>, name: &str) -> Result<Option<ConfigRow>, SqlError> {
-    view.query_opt(
+    let result = view.query_opt(
         &format!("SELECT {COLUMNS} FROM llm_config WHERE name_key = ?1"),
         &[Param::from(name.to_lowercase().as_str())],
         row,
-    )
+    )?;
+    if let Some(mut cfg) = result {
+        cfg.access_columns_admitted = access_admissions(view)?.contains(&cfg.config_id);
+        Ok(Some(cfg))
+    } else {
+        Ok(None)
+    }
 }
 
 /// 一条配置的 API Key。
@@ -146,6 +185,7 @@ pub(crate) fn insert(tx: &mut Tx<'_>, config: &NewConfig<'_>) -> Result<(), SqlE
 
 /// 删一条（按 ID）。返回是否删到了。
 pub(crate) fn delete(tx: &mut Tx<'_>, config_id: &str) -> Result<bool, SqlError> {
+    record_access_admission(tx, config_id, false)?;
     Ok(tx.execute(
         "DELETE FROM llm_config WHERE config_id = ?1",
         &[Param::from(config_id)],
@@ -175,6 +215,7 @@ pub(crate) struct TestOutcome {
     pub(crate) resource_level: Option<ResourceLevel>,
     pub(crate) thinking: Thinking,
     pub(crate) relations_admitted: Option<bool>,
+    pub(crate) access_columns_admitted: Option<bool>,
     pub(crate) concurrency: Option<u8>,
     pub(crate) prefix_cache: Option<bool>,
 }
@@ -206,6 +247,9 @@ pub(crate) fn record_test(
             Param::from(outcome.relations_admitted.map(i64::from)),
         ],
     )?;
+    if let Some(admitted) = outcome.access_columns_admitted {
+        record_access_admission(tx, config_id, admitted)?;
+    }
     if let Some((tier, source)) = outcome.tier {
         let source = text(&source);
         tx.execute(

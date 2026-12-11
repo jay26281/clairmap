@@ -107,6 +107,14 @@ pub(crate) fn with_relax_level(
     hash.finalize().into()
 }
 
+pub(crate) fn contextual_passwords(strict: &Compiled, candidates: &Compiled) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"clairmap.rules/contextual-passwords-v2\n");
+    hash.update(strict.fingerprint);
+    hash.update(candidates.fingerprint);
+    hash.finalize().into()
+}
+
 /// 规则集指纹需要的各部分摘要：调用方给数据，这里算摘要。
 pub(crate) fn vocabulary_part(
     vocabulary: &clairmap_contracts::dictionary::Vocabulary,
@@ -225,7 +233,7 @@ pattern = "192[.]0[.]2[.]1"
         assert!(report.errors.is_empty(), "金标准规则必须加载");
         assert_eq!(
             hex(&ruleset.fingerprint()),
-            "3e80fb0f9096d347686fd5d1e17c9a11aca518bef84568e5195523471889b606"
+            "d643b83b013f1846b0f4fa7b85fe9c7356da027041bebaba6ca87c9d35ea6192"
         );
 
         let mut old_empty = pack.clone();

@@ -92,6 +92,22 @@ pub(crate) fn upsert_doc_state(tx: &mut Tx<'_>, state: &DocState<'_>) -> Result<
     Ok(())
 }
 
+/// 同一次抽取的评分事实换版，任务、指纹和计数仍来自原抽取。
+pub(in super::super) fn refresh_rule_revision(
+    tx: &mut Tx<'_>,
+    doc: &str,
+    generation: u32,
+) -> Result<(), SqlError> {
+    let changed = tx.execute(
+        "UPDATE ext_doc_state SET extracted_hlc=?3 WHERE document_id=?1 AND parse_generation=?2",
+        &[doc.into(), generation.into(), tx.hlc_packed().into()],
+    )?;
+    if changed != 1 {
+        return Err(SqlError::row_shape(0));
+    }
+    Ok(())
+}
+
 /// 读回的一份文档的抽取状态（`doc show` 的抽取一节）。
 pub(crate) struct StateRow {
     /// 该次抽取依赖的解析代次。
@@ -249,22 +265,17 @@ pub(crate) fn count_stale_states(view: &Query<'_>, current_fp: &str) -> Result<u
     .map(|count| u64::try_from(count).unwrap_or(0))
 }
 
-/// 上次抽取所用规则集指纹与 `current_fp` 不同的文档 ID，按 ID 升序、键集分页（`extract run --stale` 的候选）。
-pub(crate) fn stale_documents(
+/// 已抽取的文档及提交戳，按 ID 升序做有界扫描。
+pub(in super::super) fn rule_states_page(
     view: &Query<'_>,
-    current_fp: &str,
     after: Option<&str>,
     limit: u32,
-) -> Result<Vec<String>, SqlError> {
+) -> Result<Vec<(String, String, i64)>, SqlError> {
     view.query_all(
-        "SELECT document_id FROM ext_doc_state WHERE task_id <> '' AND ruleset_fp <> ?1 \
-           AND (?2 IS NULL OR document_id > ?2) ORDER BY document_id LIMIT ?3",
-        &[
-            Param::from(current_fp),
-            Param::from(after),
-            Param::from(i64::from(limit)),
-        ],
-        |row| row.get_text(0),
+        "SELECT document_id, ruleset_fp, extracted_hlc FROM ext_doc_state
+         WHERE task_id <> '' AND document_id > ?1 ORDER BY document_id LIMIT ?2",
+        &[after.unwrap_or_default().into(), limit.into()],
+        |row| Ok((row.get_text(0)?, row.get_text(1)?, row.get_i64(2)?)),
     )
 }
 
