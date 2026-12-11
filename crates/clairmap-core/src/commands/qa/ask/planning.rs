@@ -188,6 +188,20 @@ impl Run<'_> {
             reservation.bytes,
             send.saturating_sub(448),
         );
+        let missing = match result.as_ref().err().map(|error| error.code) {
+            Some(
+                clairmap_contracts::cli::ErrorCode::QaLimit
+                | clairmap_contracts::cli::ErrorCode::QaTimeout,
+            ) => Some(QaGap::BudgetExceeded),
+            Some(
+                clairmap_contracts::cli::ErrorCode::Usage
+                | clairmap_contracts::cli::ErrorCode::NotFound
+                | clairmap_contracts::cli::ErrorCode::Denied
+                | clairmap_contracts::cli::ErrorCode::Conflict,
+            ) => None,
+            Some(_) => Some(QaGap::ToolUnavailable),
+            None => Some(QaGap::ResultsTruncated),
+        };
         if let Ok(delivery) = result {
             let tool_bytes = delivery.bytes_read;
             let mut packet: Value = serde_json::from_slice(&delivery.json)
@@ -215,8 +229,8 @@ impl Run<'_> {
             let output = packet.to_string();
             if output.len() <= send {
                 let mut flags = delivery.truncated;
-                if packet["coverage_gap"] == true {
-                    push_gap(&mut self.gaps, QaGap::IndexIncomplete);
+                for gap in delivery.gaps {
+                    push_gap(&mut self.gaps, gap);
                 }
                 if flags {
                     push_gap(&mut self.gaps, QaGap::ResultsTruncated);
@@ -224,7 +238,6 @@ impl Run<'_> {
                 let valid = super::check(self.tools, &delivered, self.deadline, &self.cancelled);
                 if !valid {
                     flags = true;
-                    push_gap(&mut self.gaps, QaGap::IndexIncomplete);
                 }
                 self.checkpoint()?;
                 self.session
@@ -294,7 +307,9 @@ impl Run<'_> {
             )
             .map_err(storage)?;
         turn.counts.read_bytes += bytes as u64;
-        push_gap(&mut self.gaps, QaGap::ResultsTruncated);
+        if let Some(gap) = missing {
+            push_gap(&mut self.gaps, gap);
+        }
         self.checkpoint()?;
         Ok(ERROR_PACKET.into())
     }

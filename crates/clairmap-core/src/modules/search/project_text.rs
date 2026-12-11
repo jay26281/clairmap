@@ -1,23 +1,32 @@
-//! 单项目全文页复用索引和原值核对，同一快照生成权威定位。
+//! 单项目全文查询在同一快照核对原值，并按资料的多词证据排序。
 
+mod ranking;
+
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use clairmap_contracts::search::{LocatedTextHit, SearchProjectText, SearchProjectTextParams};
 
-use crate::infra::db::Query;
+use crate::infra::db::{Query, ReadBudget};
 use crate::infra::ids::HmacIds;
 use crate::modules::{ingest, parse, resolve::Position};
 
 use super::structured::{self, Cursor, QueryError};
 use super::{Request, ResultPage, WorkBudget, literal, location, query, status};
+use ranking::Witness;
 
 const COMMAND: &str = "search.project-text";
+pub(crate) const MATCH_VERSION: &str = "document-v1";
+pub(crate) const SYNONYM_VERSION: &str = "synonyms-v1";
+const MAX_CANDIDATES: u32 = 192;
+const MAX_WINDOWS: usize = 96;
 
 pub(crate) fn validate(params: &SearchProjectTextParams) -> Result<(), QueryError> {
     if !literal::valid_words(&params.query)
+        || literal::Words::new(&params.query).is_none()
         || params.limit.is_some_and(|limit| !(1..=50).contains(&limit))
     {
-        return Err(QueryError::Usage("关键词或每页条数超出限额"));
+        return Err(QueryError::Usage("关键词、查询组或每页条数超出限额"));
     }
     Ok(())
 }
@@ -29,8 +38,10 @@ pub(crate) fn page(
     project: &str,
     params: &SearchProjectTextParams,
     deadline: Instant,
+    read_budget: Option<&ReadBudget>,
 ) -> Result<SearchProjectText, QueryError> {
     validate(params)?;
+    let words = literal::Words::new(&params.query).ok_or(QueryError::Usage("关键词无效"))?;
     let doc = params
         .document
         .as_deref()
@@ -39,13 +50,30 @@ pub(crate) fn page(
         .map_err(QueryError::Document)?;
     let revision = structured::revision(view)?;
     let global_revision = structured::revision(global)?;
-    let binding =
-        structured::selector_binding(ids, COMMAND, project, &("all_words", &doc, &params.query))?;
+    let binding = structured::selector_binding(
+        ids,
+        COMMAND,
+        project,
+        &(MATCH_VERSION, SYNONYM_VERSION, &doc, &params.query),
+    )?;
+    let previous = params
+        .cursor
+        .as_deref()
+        .map(|cursor| structured::decode(ids, COMMAND, cursor))
+        .transpose()?;
+    if let Some(cursor) = &previous {
+        if !cursor.matches_binding(binding) {
+            return Err(QueryError::Usage("游标不属于此全文查询"));
+        }
+        if cursor.project_revision != revision || cursor.global_revision != global_revision {
+            return Err(QueryError::StaleCursor);
+        }
+    }
     let request = Request {
         project,
         doc: doc.as_deref(),
         query: &params.query,
-        limit: params.limit.unwrap_or(20) as usize,
+        limit: MAX_WINDOWS,
         masked: false,
         probe_more: true,
     };
@@ -55,42 +83,36 @@ pub(crate) fn page(
         .map(|d| parse::search_generation(view, d).map(|g| g.is_none()))
         .transpose()?;
     let mut output = ResultPage::new(&request, index, no_ir);
-    if let Some(cursor) = params.cursor.as_deref() {
-        let cursor = structured::decode(ids, COMMAND, cursor)?;
-        if !cursor.matches_binding(binding) {
-            return Err(QueryError::Usage("游标不属于此全文查询"));
-        }
-        if cursor.project_revision != revision || cursor.global_revision != global_revision {
-            return Err(QueryError::StaleCursor);
-        }
-        output.before = match cursor.position.key.as_slice() {
-            [key] if cursor.position.segment == 0 => key.parse().ok().filter(|key| *key > 0),
-            _ => None,
-        }
-        .ok_or(QueryError::Usage("全文游标无效"))?;
-    }
-    let mut hits = Vec::new();
-    let mut gap = false;
+    let mut documents = BTreeMap::<String, Vec<Witness>>::new();
+    let mut missing = false;
     let mut failure = None;
-    query::visit_matching(
+    let mut count = 0;
+    let search = query::visit_matching(
         view,
         &request,
         &mut output,
-        &mut WorkBudget::new(deadline),
+        &mut WorkBudget::new(deadline).with_row_limit(MAX_CANDIDATES),
         &mut query::Unfiltered,
-        Some(&literal::Words::new(&params.query)),
-        |hit, block, _| {
+        Some(&words),
+        |hit, block, _, groups| {
+            if count == MAX_WINDOWS {
+                return false;
+            }
             match location::from_search_hit(view, &hit, block) {
                 Ok(Some(location)) => {
                     if let Some(excerpt) = hit.excerpt {
-                        hits.push(LocatedTextHit {
-                            kind: hit.kind,
-                            location,
-                            excerpt,
+                        documents.entry(hit.document_id).or_default().push(Witness {
+                            hit: LocatedTextHit {
+                                kind: hit.kind,
+                                location,
+                                excerpt,
+                            },
+                            groups,
                         });
+                        count += 1;
                     }
                 }
-                Ok(None) => gap = true,
+                Ok(None) => missing = true,
                 Err(error) => {
                     failure = Some(error);
                     return false;
@@ -98,16 +120,42 @@ pub(crate) fn page(
             }
             true
         },
-    )?;
-    if let Some(error) = failure {
-        return Err(error.into());
+    );
+    if read_budget.is_some_and(ReadBudget::exhausted) {
+        output.truncate();
+    } else {
+        search?;
+        if let Some(error) = failure {
+            return Err(error.into());
+        }
     }
-    let truncated = output.data.truncated || gap;
-    let more = output.data.more;
-    let next_cursor = output
-        .last_delivered
-        .filter(|_| truncated || more == Some(true))
-        .map(|rid| {
+    if output.data.more == Some(true) {
+        output.truncate();
+    }
+    let (ranked, per_document_truncated) = ranking::flatten(documents, words.mask());
+    let truncated = output.data.truncated || per_document_truncated || missing;
+    let fingerprint = crate::infra::db::hex_lower(&structured::selector_binding(
+        ids,
+        COMMAND,
+        project,
+        &ranked.iter().map(|hit| &hit.location).collect::<Vec<_>>(),
+    )?);
+    let start: usize = match previous
+        .as_ref()
+        .map(|cursor| cursor.position.key.as_slice())
+    {
+        None => 0,
+        Some([start, fingerprint_before]) if fingerprint_before == &fingerprint => start
+            .parse()
+            .ok()
+            .filter(|n| *n > 0 && *n < ranked.len())
+            .ok_or(QueryError::Usage("全文游标无效"))?,
+        _ => return Err(QueryError::StaleCursor),
+    };
+    let take = params.limit.unwrap_or(20) as usize;
+    let has_next = start + take < ranked.len();
+    let next_cursor = has_next
+        .then(|| {
             structured::encode(
                 ids,
                 COMMAND,
@@ -117,14 +165,21 @@ pub(crate) fn page(
                     graph: 0,
                     project_revision: revision,
                     global_revision,
-                    position: Position::new(0, vec![rid.to_string()]),
+                    position: Position::new(0, vec![(start + take).to_string(), fingerprint]),
                 },
             )
         })
         .transpose()?;
     let coverage = output.data.projects.remove(0);
+    let more = if has_next {
+        Some(true)
+    } else if !truncated && output.data.more == Some(false) {
+        Some(false)
+    } else {
+        None
+    };
     Ok(SearchProjectText {
-        hits,
+        hits: ranked.into_iter().skip(start).take(take).collect(),
         coverage,
         truncated,
         more,

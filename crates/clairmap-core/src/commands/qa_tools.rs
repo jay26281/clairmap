@@ -11,8 +11,8 @@ use std::sync::{Arc, atomic::AtomicBool};
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::cli::ErrorCode;
-use clairmap_contracts::location::SourceLocation;
-use clairmap_contracts::qa_cmd::{QaAbout, QaSourceKind};
+use clairmap_contracts::location::{LocateWindow, SourceLocation};
+use clairmap_contracts::qa_cmd::{QaAbout, QaGap, QaSourceKind};
 use clairmap_contracts::search::SearchExcerpt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -108,10 +108,18 @@ impl Evidence {
 #[derive(Default)]
 pub(super) struct Page {
     pub(super) rows: Vec<Evidence>,
-    pub(super) coverage_gap: bool,
+    pub(super) gaps: Vec<QaGap>,
     pub(super) truncated: bool,
     pub(super) more: Option<bool>,
     pub(super) cursor: Option<String>,
+}
+
+impl Page {
+    fn mark_gap(&mut self, gap: QaGap) {
+        if !self.gaps.contains(&gap) {
+            self.gaps.push(gap);
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -139,6 +147,7 @@ pub(crate) struct Delivery {
     pub(crate) evidence: Vec<Evidence>,
     pub(crate) bytes_read: usize,
     pub(crate) truncated: bool,
+    pub(crate) gaps: Vec<QaGap>,
     cursor_delivered: bool,
 }
 
@@ -189,6 +198,23 @@ impl Tools {
             READ_ROWS,
             READ_BYTES,
             |snap| views::about(snap, about),
+        )
+    }
+
+    pub(crate) fn citation_window(
+        &self,
+        proof: &Proof,
+        deadline: Instant,
+    ) -> Result<Option<LocateWindow>, CommandError> {
+        self.scope.inspect(
+            deadline.min(Instant::now() + TIME_LIMIT),
+            Arc::new(AtomicBool::new(false)),
+            READ_ROWS,
+            READ_BYTES,
+            |snap| {
+                Ok(views::verified_location(snap, proof)?
+                    .and_then(|location| location.windows.into_iter().next()))
+            },
         )
     }
 

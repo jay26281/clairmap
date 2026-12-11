@@ -2,6 +2,33 @@
 
 use super::*;
 
+#[test]
+fn llm_007_qa_cli_citation_highlights_original_window() {
+    let text = "端口 = 1521";
+    let range = serde_json::json!({"start":text.find("1521").unwrap(),"end":text.len()});
+    let location = serde_json::json!({
+        "type":"block", "project_id":"project", "document_id":"doc",
+        "generation":0, "block_id":"block", "field":"text",
+        "range":range, "locator":{"line_start":3}
+    });
+    let citation = serde_json::json!({
+        "state":"exact", "citation_id":"rtest_1", "source_type":"document",
+        "object_id":"doc", "location":location,
+        "window":{
+            "location":location,
+            "excerpt":{"text":text,"start":0,"end":text.len(),"cut_before":false,"cut_after":false},
+            "ranges":[range],"range_truncated":false
+        }
+    });
+    let rendered = render::text_for(
+        "qa.cite",
+        &citation,
+        render::Invocation::of("qa.cite", &serde_json::json!({})),
+    );
+    assert!(rendered.contains("第 3 行"));
+    assert!(rendered.contains("端口 = 【1521】"));
+}
+
 fn conversation(temp: &TempDir) -> String {
     let created = plain(temp, &["clairmap", "qa", "create", "--json"]);
     assert_eq!(created.code, 0);

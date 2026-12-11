@@ -21,6 +21,7 @@ const PAGE: u32 = 16;
 pub(crate) struct WorkBudget {
     pub(super) deadline: Option<Instant>,
     rows: u32,
+    row_limit: u32,
     decoded: usize,
 }
 
@@ -29,6 +30,7 @@ impl WorkBudget {
         Self {
             deadline: Some(deadline),
             rows: 0,
+            row_limit: MAX_ROWS,
             decoded: 0,
         }
     }
@@ -39,10 +41,16 @@ impl WorkBudget {
             return Self {
                 deadline: None,
                 rows: 0,
+                row_limit: MAX_ROWS,
                 decoded: 0,
             };
         }
         Self::new(Instant::now() + Duration::from_secs(2))
+    }
+
+    pub(super) fn with_row_limit(mut self, limit: u32) -> Self {
+        self.row_limit = limit;
+        self
     }
 
     fn timed_out(&self) -> bool {
@@ -56,7 +64,7 @@ impl WorkBudget {
     }
 
     pub(super) fn exhausted(&self) -> bool {
-        self.rows >= MAX_ROWS || self.decoded >= MAX_DECODED || self.timed_out()
+        self.rows >= self.row_limit || self.decoded >= MAX_DECODED || self.timed_out()
     }
 }
 
@@ -125,10 +133,12 @@ impl ResultPage {
 #[derive(PartialEq, Eq, Hash)]
 enum Identity {
     Block(String, u32, u32),
+    Window(String, u32, u32, SearchField, usize),
     Name(String, SearchField, String),
     Member(String, String, SearchField, String),
     Source(String, SearchField, String),
     Note(String),
+    NoteWindow(String, usize),
 }
 
 pub(crate) fn run(
@@ -194,9 +204,17 @@ pub(super) fn visit_filtered(
     output: &mut ResultPage,
     budget: &mut WorkBudget,
     filter: &mut impl CandidateFilter,
-    accept: impl FnMut(SearchHit, Option<&str>, usize) -> bool,
+    mut accept: impl FnMut(SearchHit, Option<&str>, usize) -> bool,
 ) -> Result<(), SqlError> {
-    visit_matching(view, r, output, budget, filter, None, accept)
+    visit_matching(
+        view,
+        r,
+        output,
+        budget,
+        filter,
+        None,
+        |hit, block, size, _| accept(hit, block, size),
+    )
 }
 
 pub(super) fn visit_matching(
@@ -205,8 +223,8 @@ pub(super) fn visit_matching(
     output: &mut ResultPage,
     budget: &mut WorkBudget,
     filter: &mut impl CandidateFilter,
-    words: Option<&literal::Words<'_>>,
-    mut accept: impl FnMut(SearchHit, Option<&str>, usize) -> bool,
+    words: Option<&literal::Words>,
+    mut accept: impl FnMut(SearchHit, Option<&str>, usize, u16) -> bool,
 ) -> Result<(), SqlError> {
     let Some(state) = store::state(view)? else {
         return Ok(());
@@ -231,7 +249,8 @@ pub(super) fn visit_matching(
             &state.epoch,
             &expression,
             before,
-            PAGE.min(MAX_ROWS - budget.rows),
+            PAGE.min(budget.row_limit - budget.rows),
+            words.and(r.doc),
         )?;
         if page.is_empty() {
             if matches!(output.data.projects[0].state, SearchProjectState::Searched) {
@@ -308,10 +327,27 @@ pub(super) fn visit_matching(
                             .ok_or_else(|| SqlError::row_shape(0))?,
                 )
                 .ok_or_else(|| SqlError::row_shape(0))?;
-            let local = words
-                .map_or_else(|| literal::find(raw, r.query), |words| words.location(raw))
-                .ok_or_else(|| SqlError::row_shape(0))?;
-            let found = m.start + local.start..m.start + local.end;
+            let matches = if let Some(words) = words {
+                if let Some(generation) = generation {
+                    checked.key = Identity::Window(
+                        m.document.clone(),
+                        generation,
+                        m.ordinal,
+                        m.field,
+                        m.start,
+                    );
+                } else if m.field == SearchField::NoteText {
+                    checked.key = Identity::NoteWindow(m.document.clone(), m.start);
+                }
+                words.locations(raw)
+            } else {
+                literal::find(raw, r.query)
+                    .map(|span| vec![(span, 1)])
+                    .unwrap_or_default()
+            };
+            if matches.is_empty() {
+                return Err(SqlError::row_shape(0));
+            }
             if output.seen.contains(&checked.key) {
                 continue;
             }
@@ -327,36 +363,43 @@ pub(super) fn visit_matching(
                 };
                 checked.location = SearchLocation::Provenance { provenance_id };
             }
-            let hit = SearchHit {
-                project_id: r.project.to_string(),
-                document_id: m.document,
-                kind: checked.kind,
-                field: m.field,
-                masked: r.masked,
-                location: checked.location,
-                locator: if r.masked { None } else { checked.locator },
-                excerpt: if r.masked {
-                    None
-                } else {
-                    Some(excerpt(
-                        &checked.text,
-                        base,
-                        found.clone(),
-                        m.field == SearchField::NoteText && checked.cut,
-                    ))
-                },
-                matched: (!r.masked).then_some(ByteRange {
-                    start: found.start,
-                    end: found.end,
-                }),
-            };
-            let size = serde_json::to_vec(&hit)
-                .map_err(|_| SqlError::row_shape(0))?
-                .len()
-                + 1;
-            if !accept(hit, block.then_some(m.source.as_str()), size) {
-                output.truncate();
-                return Ok(());
+            for (range, groups) in matches {
+                let found = m.start + range.start..m.start + range.end;
+                let hit = SearchHit {
+                    project_id: r.project.to_string(),
+                    document_id: m.document.clone(),
+                    kind: checked.kind,
+                    field: m.field,
+                    masked: r.masked,
+                    location: checked.location.clone(),
+                    locator: if r.masked {
+                        None
+                    } else {
+                        checked.locator.clone()
+                    },
+                    excerpt: if r.masked {
+                        None
+                    } else {
+                        Some(excerpt(
+                            &checked.text,
+                            base,
+                            found.clone(),
+                            m.field == SearchField::NoteText && checked.cut,
+                        ))
+                    },
+                    matched: (!r.masked).then_some(ByteRange {
+                        start: found.start,
+                        end: found.end,
+                    }),
+                };
+                let size = serde_json::to_vec(&hit)
+                    .map_err(|_| SqlError::row_shape(0))?
+                    .len()
+                    + 1;
+                if !accept(hit, block.then_some(m.source.as_str()), size, groups) {
+                    output.truncate();
+                    return Ok(());
+                }
             }
             output.last_delivered = Some(m.rid);
             output.seen.insert(checked.key);
