@@ -234,7 +234,16 @@ pub(crate) fn run_extract_configured(
 ) -> Result<ExtractSummary, ExtractRunError> {
     let (active, proof) = assemble(session, global, options)?;
     let backend = RulesetBackend::new(active.ruleset, active.composition, options.relax_level);
-    run_extract_with_commit(session, request, &backend, progress, on_commit, Some(proof))
+    let revisions = global.read(crate::modules::llm::judgement_revisions)?;
+    run_extract_with_commit(
+        session,
+        request,
+        &backend,
+        progress,
+        on_commit,
+        Some(proof),
+        revisions,
+    )
 }
 
 /// 同 [`run_extract`]，匹配后端由调用方给（测试用假后端；D91 的接缝）。
@@ -248,7 +257,7 @@ pub(crate) fn run_extract_with(
     backend: &dyn MatchBackend,
     progress: Option<&(dyn Fn(ExtractProgress) + Send + Sync)>,
 ) -> Result<ExtractSummary, ExtractRunError> {
-    run_extract_with_commit(session, request, backend, progress, None, None)
+    run_extract_with_commit(session, request, backend, progress, None, None, Vec::new())
 }
 
 fn run_extract_with_commit(
@@ -258,6 +267,7 @@ fn run_extract_with_commit(
     progress: Option<&(dyn Fn(ExtractProgress) + Send + Sync)>,
     on_commit: Option<&ExtractCommit<'_>>,
     proof: Option<RuleProof>,
+    judgement_revisions: Vec<String>,
 ) -> Result<ExtractSummary, ExtractRunError> {
     // 库里的规范化版本或本体修订号比程序的大：不登记长操作、不写任何东西（D94 第 6 点）。
     check_meta(&session.db)?;
@@ -277,6 +287,7 @@ fn run_extract_with_commit(
         on_commit,
         context: CommitContext {
             proof,
+            judgement_revisions,
             fingerprint: fingerprint.clone(),
             engine_version: composition.engine_version.clone(),
             packs_json: serde_json::to_string(&composition.packs).unwrap_or_else(|_| "[]".into()),
@@ -617,6 +628,7 @@ fn thread_count(configured: u32) -> usize {
 
 /// 提交一批结果时不变的上下文。
 struct CommitContext {
+    judgement_revisions: Vec<String>,
     proof: Option<RuleProof>,
     fingerprint: String,
     engine_version: String,
@@ -1202,8 +1214,18 @@ fn commit_batch(
         let keep_column_scores = super::commit::revisions(&tx.query_view(), document_id)?
             .get(&FactProducer::ModelHeader)
             .is_some_and(|stamp| stamp.generation == generation);
+        let rule_mentions = super::judgement::replay_strict(
+            &tx.query_view(),
+            document_id,
+            generation,
+            &context.judgement_revisions,
+            &extraction.mentions,
+        )?;
         let mentions =
-            store::write_rule_mentions(tx, document_id, &extraction.mentions, keep_column_scores)?;
+            store::write_rule_mentions(tx, document_id, &rule_mentions, keep_column_scores)?;
+        if keep_column_scores {
+            super::source::merge_existing_model_hosts(tx, document_id)?;
+        }
         let tags = store::write_doc_tags(tx, document_id, &extraction.tags)?;
         store::upsert_doc_state(
             tx,
@@ -1225,13 +1247,17 @@ fn commit_batch(
         )?;
         // 只提交整组候选。L0、放宽失败或任一扫描截断时以空集合收回旧一轮的放宽结果。
         let complete = !extraction.truncated && mentions.dropped == 0;
-        relaxed::replace_scan(
-            tx,
-            document_id,
+        let scan = store::relaxed::Scan {
+            doc: document_id,
             generation,
-            &context.fingerprint,
-            &claimed.task_id,
+            fp: &context.fingerprint,
+            task: &claimed.task_id,
+        };
+        let publish_replayed = relaxed::replace_scan(
+            tx,
+            &scan,
             if complete { relaxed.candidates() } else { &[] },
+            &context.judgement_revisions,
         )?;
         let rejected = extraction.stats.dropped_oversize + extraction.stats.dropped_invalid;
         commit::notify(
@@ -1243,6 +1269,9 @@ fn commit_batch(
             rejected,
             on_commit,
         )?;
+        if publish_replayed {
+            relaxed::publish_true(tx, &scan, on_commit)?;
+        }
         outcome.totals.storage_dropped += mentions.dropped;
         outcome.totals.candidates_rejected += rejected;
         match relaxed {
@@ -3217,6 +3246,7 @@ mod tests {
             Vec::new(),
         );
         let context = CommitContext {
+            judgement_revisions: Vec::new(),
             proof: None,
             fingerprint: "0".repeat(64),
             engine_version: "1".into(),

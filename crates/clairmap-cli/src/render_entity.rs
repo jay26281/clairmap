@@ -311,7 +311,8 @@ pub(super) fn write_summary_meta(
     };
     let _ = writeln!(
         out,
-        "  状态：{state}；来源：{sources}；置信度 {confidence:.2}；证据 {evidence_count} 条",
+        "  状态：{state}；来源：{sources}；置信度 {}；证据 {evidence_count} 条",
+        super::extract::score_text(confidence),
     );
 }
 

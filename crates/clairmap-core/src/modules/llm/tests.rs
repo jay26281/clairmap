@@ -748,7 +748,7 @@ fn llm_006_unknown_headers_publish_grounded_access_columns_and_allow_revocation(
 }
 
 #[test]
-fn llm_006_context_password_uses_true_false_and_pending_scores() {
+fn llm_006_ext_012_context_password_judgements_survive_reextract() {
     use crate::modules::graph;
     use clairmap_contracts::extract_cmd::{
         ConfidenceBand, MentionDetail, MentionList, RelaxedList,
@@ -822,6 +822,123 @@ fn llm_006_context_password_uses_true_false_and_pending_scores() {
     assert_eq!(rejected.items.len(), 1);
     assert!(rejected.items[0].confidence.unwrap() < 0.25);
     assert!(list("uncertain").items.is_empty());
+    assert_eq!(report.results[0].accepted, 1);
+    let calls = server.seen().len();
+    let _: Value = ok(&engine, "extract.run", json!({"all":true}));
+    let replay: MentionList = ok(
+        &engine,
+        "mention.list",
+        json!({"doc":doc,"entity_type":"credential"}),
+    );
+    assert_eq!(replay.items.len(), 1);
+    assert_eq!(replay.items[0].id, rows.items[0].id);
+    assert_eq!(replay.items[0].confidence, rows.items[0].confidence);
+    assert_eq!(list("false").items.len(), 1);
+    assert!(list("uncertain").items.is_empty());
+    let _: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document":doc,"task":"hit_judge"}),
+    );
+    assert_eq!(server.seen().len(), calls);
+}
+
+#[test]
+fn llm_006_grf_001_model_columns_reuse_and_link_physical_rows() {
+    use clairmap_contracts::extract_cmd::MentionList;
+    let server = FakeServer::start(|request, _| {
+        if request.task() == "header_map" {
+            openai_stream(
+                r#"{"columns":[{"index":0,"type":"host"},{"index":1,"type":"account"},{"index":2,"type":"credential"}]}"#,
+            )
+        } else {
+            openai_stream(&obedient(request))
+        }
+    });
+    let (_env, engine) = env_and_engine();
+    use clairmap_contracts::ir::BlockKind;
+    let doc = ok::<Value>(
+        &engine,
+        "note.add",
+        json!({"text":"模型物理行","no_parse":true}),
+    )["document_id"]
+        .as_str()
+        .expect("文档 ID")
+        .to_owned();
+    let rt = engine.runtime().expect("状态");
+    let session = project::open_session_for_write(&rt.project_env(), &rt.default_project_id)
+        .expect("项目会话");
+    let mut blocks = vec![(
+        None,
+        BlockKind::Table {
+            rows: 4,
+            columns: 4,
+        },
+        "",
+    )];
+    for (row, values) in [
+        ["主机名", "值班身份", "通行码", "备注"],
+        ["fixture-host-01", "fixture1", "Fixture#81", "甲"],
+        ["fixture-host-02", "fixture2", "Fixture#82", "乙"],
+        ["fixture-host-03", "fixture3", "Fixture#83", "丙"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (column, value) in values.into_iter().enumerate() {
+            blocks.push((
+                Some(0),
+                BlockKind::TableCell {
+                    row: row as u32,
+                    column: column as u32,
+                    row_span: 1,
+                    col_span: 1,
+                },
+                value,
+            ));
+        }
+    }
+    crate::modules::graph::stage_model_blocks(&session, &doc, 0, false, &blocks);
+    let _: Value = ok(&engine, "extract.run", json!({}));
+    add_config(&engine, "map", &server.base_url(), json!({"tier":"2A"}));
+    let report: LlmTestReport = ok(&engine, "llm.test", json!({"name":"map"}));
+    assert_eq!(report.suggested_tier, Some(2));
+    let run = || {
+        ok::<LlmRunReport>(
+            &engine,
+            "llm.run",
+            json!({"document":doc,"task":"header_map","config":"map"}),
+        )
+    };
+    assert_eq!(run().results[0].calls, 1);
+    let hosts: MentionList = ok(
+        &engine,
+        "mention.list",
+        json!({"doc":doc,"entity_type":"host"}),
+    );
+    assert_eq!(hosts.items.len(), 3);
+    let edges: Value = ok(
+        &engine,
+        "relation.list",
+        json!({"doc":doc,"type":["has_account","uses_credential"]}),
+    );
+    assert_eq!(edges["items"].as_array().unwrap().len(), 6);
+    let _: Value = ok(&engine, "extract.run", json!({}));
+    let edges: Value = ok(
+        &engine,
+        "relation.list",
+        json!({"doc":doc,"type":["has_account","uses_credential"]}),
+    );
+    assert_eq!(edges["items"].as_array().unwrap().len(), 6);
+    let _: Value = ok(&engine, "extract.run", json!({"all":true}));
+    let replay = run();
+    assert_eq!(replay.results[0].calls, 0);
+    let edges: Value = ok(
+        &engine,
+        "relation.list",
+        json!({"doc":doc,"type":["has_account","uses_credential"]}),
+    );
+    assert_eq!(edges["items"].as_array().unwrap().len(), 6);
 }
 
 #[test]
@@ -937,8 +1054,15 @@ fn plg_004_llm_006_header_template_requires_human_confirmation_and_reuses_locall
         ErrorCode::Denied
     );
     let second = fixture("未确认时的匹配表", NORMAL, ["李晓文", "技术部", "未识别"]);
-    assert_eq!(run(&second).results[0].calls, 1);
-    assert_eq!(server.seen().len(), 2);
+    let result = run(&second);
+    assert_eq!(result.results[0].calls, 0);
+    assert!(
+        result.results[0]
+            .candidates
+            .iter()
+            .all(|row| row.template.starts_with("header_map@"))
+    );
+    assert_eq!(server.seen().len(), 1);
 
     let confirmation = engine
         .human_confirmation(save, &params)
@@ -999,7 +1123,7 @@ fn plg_004_llm_006_header_template_requires_human_confirmation_and_reuses_locall
         .find(|row| row.label == "department")
         .expect("部门候选");
     assert_eq!(dept.template, "header_template@1");
-    assert_eq!(server.seen().len(), 2);
+    assert_eq!(server.seen().len(), 1);
     let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": reused}));
     assert!(mentions.items.len() == 1 && mentions.items[0].raw == "研发部");
     let revoked: LlmColumnRevokeResult = ok(
@@ -1045,7 +1169,7 @@ fn plg_004_llm_006_header_template_requires_human_confirmation_and_reuses_locall
         reordered_job.job.error.as_deref().unwrap_or("没有错误类别")
     );
     assert_eq!(reordered_job.calls, 1);
-    assert_eq!(server.seen().len(), 3);
+    assert_eq!(server.seen().len(), 2);
     seed_table(&first, NORMAL, ["魏小冬", "采购部", "未识别"]);
     assert_eq!(
         engine
@@ -1064,7 +1188,7 @@ fn plg_004_llm_006_header_template_requires_human_confirmation_and_reuses_locall
         .expect("复用审计");
     assert_eq!(detail(event, "accepted"), 1);
     assert_eq!(detail(event, "rejected"), 1);
-    assert_eq!(calls(&events).len(), 3);
+    assert_eq!(calls(&events).len(), 2);
     assert!(
         events
             .iter()
@@ -1075,6 +1199,24 @@ fn plg_004_llm_006_header_template_requires_human_confirmation_and_reuses_locall
                     .as_ref()
                     .is_none_or(|detail| !detail.to_string().contains("王小明"))
             })
+    );
+    const AUTO: [&str; 3] = ["人员代称", "部门", "未知字段"];
+    let invalid = fixture("自动复用来源", AUTO, ["202400001", "研发部", "未识别"]);
+    let initial = run(&invalid);
+    assert_eq!(initial.results[0].calls, 1);
+    assert!(
+        initial.results[0].candidates.iter().any(|row| {
+            row.label == "person" && row.reason.as_deref() == Some("sample_mismatch")
+        })
+    );
+    let corrected = fixture("自动复用复验", AUTO, ["魏小冬", "研发部", "未识别"]);
+    let cached = run(&corrected);
+    assert_eq!(cached.results[0].calls, 0);
+    assert!(
+        cached.results[0]
+            .candidates
+            .iter()
+            .any(|row| { row.label == "person" && row.state == "accepted" })
     );
 }
 
@@ -1138,7 +1280,32 @@ fn llm_006_llm_009_hit_judge_links_but_does_not_remove_rule_mentions() {
                 .any(|hit| Some(&hit.id) == c.mention_id.as_ref())
     }));
     let after: MentionList = ok(&engine, "mention.list", json!({"doc":doc}));
-    assert!(before == after);
+    assert_eq!(after.items.len(), before.items.len());
+    for item in &after.items {
+        let original = before.items.iter().find(|row| row.id == item.id).unwrap();
+        assert!(item.confidence < original.confidence);
+    }
+    let calls = server.seen().len();
+    ok::<ExtractSummary>(&engine, "extract.run", json!({"all":true}));
+    let replay: MentionList = ok(&engine, "mention.list", json!({"doc":doc}));
+    assert_eq!(
+        replay
+            .items
+            .iter()
+            .map(|row| (&row.id, row.confidence))
+            .collect::<std::collections::BTreeMap<_, _>>(),
+        after
+            .items
+            .iter()
+            .map(|row| (&row.id, row.confidence))
+            .collect()
+    );
+    let _: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document":doc,"task":"hit_judge"}),
+    );
+    assert_eq!(server.seen().len(), calls);
 }
 
 #[test]

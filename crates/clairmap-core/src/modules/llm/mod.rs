@@ -49,6 +49,22 @@ use crate::infra::db::{Migration, ModuleMigrations, Query, SqlError, TableClass,
 
 /// D122 尚无生产准入证据。关时不扫描，也不向模型发送任何放宽样例。
 pub(crate) const RELAXATION_ADMITTED: bool = false;
+pub(crate) const HIT_JUDGE_TEMPLATE_REVISION: u32 = 2;
+pub(crate) const HIT_JUDGE_CONTEXT_BYTES: usize = 60;
+pub(crate) const HIT_JUDGE_LABEL_CHARS: usize = 40;
+
+pub(crate) fn judgement_revisions(
+    view: &crate::infra::db::Query<'_>,
+) -> Result<Vec<String>, crate::infra::db::SqlError> {
+    use clairmap_contracts::llm_cmd::LlmKind;
+    Ok(store::global::list(view)?
+        .into_iter()
+        .filter(|cfg| cfg.kind != LlmKind::Online)
+        .map(|cfg| {
+            crate::modules::extract::judgement_model_revision(&cfg.config_id, cfg.tested_hlc)
+        })
+        .collect())
+}
 
 /// 模型配置与共享调度状态都只保留在全局库。只有配置表持有 API Key。
 const GLOBAL_TABLES: &[TableSpec] = &[

@@ -780,14 +780,36 @@ fn llm_run(engine: &Engine, params: &LlmRunParams) -> Result<LlmRunReport, Comma
     let report = run::run(&session, &models, params, &sink)?;
     // 消费中途暂停时，已经完成的任务仍可能提交了提及。
     if !params.enqueue_only && !report.busy && (!report.paused || !report.results.is_empty()) {
-        super::extract::maintain_graph(
-            engine,
-            &session,
-            &runtime,
-            false,
-            options,
-            engine.interrupt().as_deref(),
-        );
+        use clairmap_contracts::{extract_cmd::ExtractTrigger, llm_cmd::LlmTask};
+        let published = report.results.iter().any(|result| {
+            result.job.state == "done"
+                && matches!(
+                    result.job.task,
+                    LlmTask::HeaderMap | LlmTask::BlockExtract | LlmTask::NoteExtract
+                )
+        });
+        // 模型入库可能更新项目词典。先按新指纹补规则事实，再发布图谱。
+        if !published
+            || super::extract::run_extract(
+                engine,
+                &session,
+                &runtime,
+                ExtractTrigger::Auto,
+                crate::modules::extract::ExtractScope::Stale,
+                None,
+                options,
+            )
+            .is_err()
+        {
+            super::extract::maintain_graph(
+                engine,
+                &session,
+                &runtime,
+                false,
+                options,
+                engine.interrupt().as_deref(),
+            );
+        }
     }
     Ok(report)
 }

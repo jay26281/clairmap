@@ -691,6 +691,35 @@ pub(crate) fn rule_hit_rows(view: &Query<'_>, doc: &str) -> Result<Vec<StoredMen
     )
 }
 
+pub(crate) fn duplicate_model_hosts(
+    view: &Query<'_>,
+    doc: &str,
+) -> Result<Vec<(String, String, String)>, SqlError> {
+    view.query_all(
+        "SELECT r.mention_id, m.mention_id, c.value ->> '$.value' \
+         FROM ext_mention m INDEXED BY ext_mention_doc \
+         JOIN ext_mention r INDEXED BY ext_mention_block ON r.block_id=m.block_id AND r.document_id=m.document_id \
+           AND r.span_start=m.span_start AND r.span_end=m.span_end AND r.raw=m.raw \
+         JOIN json_each(m.attributes) p JOIN json_each(m.attributes) c \
+         WHERE m.document_id=?1 AND m.extractor_id='clairmap.llm' AND m.entity_type='host' AND m.deleted=0 \
+           AND p.value ->> '$.name'='source_partition' AND p.value ->> '$.value'='header_map' \
+           AND c.value ->> '$.name'='model_column' AND m.parts IS NULL \
+           AND r.extractor_id='clairmap.rules' AND r.entity_type='host' AND r.deleted=0 \
+           AND r.parts IS NULL AND r.example=0 AND r.partial=0 AND r.unbound=0",
+        &[doc.into()],
+        |row| Ok((row.get_text(0)?, row.get_text(1)?, row.get_text(2)?)),
+    )
+}
+
+pub(crate) fn retire_duplicate_host(tx: &mut Tx<'_>, id: &str) -> Result<(), SqlError> {
+    let client = tx.client_id().to_owned();
+    tx.execute(
+        TOMBSTONE_MENTION,
+        &[id.into(), client.as_str().into(), tx.hlc_packed().into()],
+    )?;
+    Ok(())
+}
+
 /// 当前规则提及，或只取需要还原基础置信度的提及。
 pub(crate) fn column_score_rows(
     view: &Query<'_>,

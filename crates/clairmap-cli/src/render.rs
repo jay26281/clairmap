@@ -2350,13 +2350,13 @@ fn mention_list(list: &MentionList) -> String {
     out.push_str("  类型  值  规则  置信度  标记\n");
     for row in &list.items {
         out.push_str(&format!(
-            "  {}  {}  {}  {:.2}  {}\n",
+            "  {}  {}  {}  {}  {}\n",
             row.entity_type.name_zh(),
             safe_display(&row.raw),
             row.rule
                 .as_deref()
                 .map_or_else(|| "—".to_string(), safe_display),
-            row.confidence,
+            extract::score_text(row.confidence),
             mention_flags(&row.flags, row.retired)
         ));
     }
@@ -2389,10 +2389,10 @@ fn mention_show(detail: &MentionDetail) -> String {
         out.push_str("（遮挡模式：秘密类型的值已遮挡）\n");
     }
     out.push_str(&format!(
-        "提及 {}（{}，置信度 {:.2}）{}\n",
+        "提及 {}（{}，置信度 {}）{}\n",
         safe_display(&mention.id),
         mention.entity_type.name_zh(),
-        mention.confidence,
+        extract::score_text(mention.confidence),
         if detail.retired {
             "（已退役）"
         } else {
@@ -2463,13 +2463,13 @@ fn mention_show(detail: &MentionDetail) -> String {
         out.push_str("  同一区间的其他候选：\n");
         for row in &detail.candidates {
             out.push_str(&format!(
-                "    {}  {}  {}  置信度 {:.2}\n",
+                "    {}  {}  {}  置信度 {}\n",
                 row.entity_type.name_zh(),
                 safe_display(&row.raw),
                 row.rule
                     .as_deref()
                     .map_or_else(|| "—".to_string(), safe_display),
-                row.confidence
+                extract::score_text(row.confidence)
             ));
         }
     }
@@ -2477,13 +2477,13 @@ fn mention_show(detail: &MentionDetail) -> String {
         out.push_str("  子提及：\n");
         for row in &detail.children {
             out.push_str(&format!(
-                "    {}  {}  {}  置信度 {:.2}\n",
+                "    {}  {}  {}  置信度 {}\n",
                 row.entity_type.name_zh(),
                 safe_display(&row.raw),
                 row.rule
                     .as_deref()
                     .map_or_else(|| "—".to_string(), safe_display),
-                row.confidence
+                extract::score_text(row.confidence)
             ));
         }
     }

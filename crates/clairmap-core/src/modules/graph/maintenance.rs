@@ -1058,7 +1058,8 @@ fn consume(
         })??;
     }
     let mut cp = project.read(checkpoint)?;
-    if backfill
+    let changed_target = cp.target.as_deref().is_some_and(|previous| previous != fp);
+    if (backfill || changed_target)
         && (cp.scan_complete
             || cp.phase == ProjectionState::BackfillRequired
             || cp.target.as_deref() != Some(fp)

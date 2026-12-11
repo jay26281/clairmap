@@ -264,9 +264,19 @@ fn plan(
     document: &Document,
     profile: Profile,
     eval: bool,
+    config: &ConfigRow,
 ) -> Result<Vec<Work>, SqlError> {
     Ok(match task {
-        LlmTask::HitJudge => hit_judge_works(view, document, profile.chunk_chars)?,
+        LlmTask::HitJudge => {
+            let revision = extract::judgement_model_revision(&config.config_id, config.tested_hlc);
+            let cached = extract::cached_strict_judgements(
+                view,
+                &document.id,
+                document.input.generation,
+                &revision,
+            )?;
+            hit_judge_works(view, document, profile.chunk_chars, &cached)?
+        }
         LlmTask::Classify => {
             // 只看开头一段（一个分块的长度）。
             let chunks = template::chunk_blocks(&document.text_blocks(), profile.chunk_chars);
@@ -285,7 +295,11 @@ fn plan(
             .into_iter()
             .map(|mut table| {
                 if !eval && document.complete {
-                    table.load_reuse(view)?;
+                    let revision =
+                        extract::judgement_model_revision(&config.config_id, config.tested_hlc);
+                    let version = template::template(task, &profile).version();
+                    let key = table.cache_key(&revision, &version);
+                    table.load_reuse(view, Some(&key))?;
                 }
                 Ok(Work {
                     user: if table.reused.is_some() {
@@ -324,10 +338,9 @@ fn plan(
 
 /// 判断样例里原值至多保留的字符数。
 const SAMPLE_VALUE_CHARS: usize = 120;
-/// 判断样例的上下文：原值前后各取的字节数（按字符边界收缩）。
-const SAMPLE_CONTEXT_BYTES: usize = 60;
-/// 键名或列名至多保留的字符数。
-const SAMPLE_LABEL_CHARS: usize = 40;
+use super::{
+    HIT_JUDGE_CONTEXT_BYTES as SAMPLE_CONTEXT_BYTES, HIT_JUDGE_LABEL_CHARS as SAMPLE_LABEL_CHARS,
+};
 
 fn clip(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max).collect();
@@ -396,6 +409,7 @@ fn hit_judge_works(
     view: &Query<'_>,
     doc: &Document,
     max_chars: usize,
+    cached: &HashSet<String>,
 ) -> Result<Vec<Work>, SqlError> {
     let blocks: HashMap<_, _> = doc
         .blocks
@@ -406,6 +420,9 @@ fn hit_judge_works(
     let headers = header_labels(&doc.blocks);
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for hit in &hits {
+        if cached.contains(&hit.id) {
+            continue;
+        }
         let Some(block) = blocks.get(hit.block_id.as_str()) else {
             continue;
         };
@@ -858,6 +875,7 @@ fn enqueue(
                         &document,
                         profile,
                         params.relation_eval || params.compact_eval,
+                        config,
                     )?;
                     if let Some((_, relaxed)) =
                         plan_relaxed(view, task, &document, config, relaxation_admitted)?
@@ -1269,7 +1287,7 @@ fn process(
     else {
         return fail("stale_document");
     };
-    let Some((document, works, relaxed_snapshot, relaxed_start)) = session
+    let Some((document, works, relaxed_snapshot, relaxed_start, rule_task)) = session
         .db
         .read(|view| {
             let Some(document) =
@@ -1284,6 +1302,7 @@ fn process(
                 &document,
                 profile,
                 job.relation_eval || job.compact_eval,
+                &config,
             )?;
             let relaxed_start = works.len();
             let relaxed_snapshot = plan_relaxed(
@@ -1297,7 +1316,18 @@ fn process(
                 works.extend(relaxed);
                 snapshot
             });
-            Ok(Some((document, works, relaxed_snapshot, relaxed_start)))
+            let rule_task = if job.task == LlmTask::HitJudge {
+                extract::judgement_rule_task(view, &document.id, document.input.generation)?
+            } else {
+                None
+            };
+            Ok(Some((
+                document,
+                works,
+                relaxed_snapshot,
+                relaxed_start,
+                rule_task,
+            )))
         })
         .map_err(db_error)?
     else {
@@ -1395,6 +1425,7 @@ fn process(
     let mut mentions = Vec::new();
     let mut columns = Vec::new();
     let mut relaxed_decisions = Vec::new();
+    let mut strict_decisions = Vec::new();
     for (index, work) in works.iter().enumerate() {
         let relaxed = index >= relaxed_start;
         let mut advanced_in_call = false;
@@ -1416,7 +1447,8 @@ fn process(
             .as_ref()
             .and_then(|table| table.reused.as_deref().map(|items| (table, items)))
         {
-            let Some(mapped) = reuse_header(session, job, index, &input, table, reused)? else {
+            let Some(mapped) = reuse_header(session, job, index, &input, table, reused, &config)?
+            else {
                 end = Some((store::CANCELLED, None));
                 break;
             };
@@ -1450,9 +1482,13 @@ fn process(
                     ChunkOutcome::Done(result) => {
                         mentions.extend(result.mentions);
                         columns.extend(result.columns);
-                        if let Some(verdict) = result.relax_verdict {
-                            relaxed_decisions
-                                .extend(work.judged.iter().cloned().map(|id| (id, verdict)));
+                        if let Some(verdict) = result.judge_verdict {
+                            let decisions = if relaxed {
+                                &mut relaxed_decisions
+                            } else {
+                                &mut strict_decisions
+                            };
+                            decisions.extend(work.judged.iter().cloned().map(|id| (id, verdict)));
                         }
                         advanced_in_call = true;
                         break;
@@ -1624,16 +1660,23 @@ fn process(
             None => Vec::new(),
         }
     };
+    let revision = extract::judgement_model_revision(&config.config_id, config.tested_hlc);
     let column_hints: Vec<_> = columns
-        .into_iter()
+        .iter()
         .map(|column| ColumnHint {
-            header_id: column.header_id,
-            label: column.label,
+            header_id: column.header_id.clone(),
+            label: column.label.clone(),
         })
         .collect();
     let finish = |tx: &mut crate::infra::db::Tx<'_>| -> Result<(), LlmError> {
         if let Some(class) = input.stale_reason(&tx.query_view(), &job.document_id)? {
             store::end_job(tx, &job.job_id, store::FAILED, Some(class))?;
+            return Ok(());
+        }
+        if state == store::DONE
+            && !store::job(&tx.query_view(), &job.job_id)?
+                .is_some_and(|row| row.state == store::RUNNING)
+        {
             return Ok(());
         }
         let mut state = state;
@@ -1666,6 +1709,24 @@ fn process(
             class = Some("stale_ir");
         }
         if publish
+            && !strict_decisions.is_empty()
+            && let Some(task) = &rule_task
+            && !extract::apply_strict_judgements(
+                tx,
+                &job.document_id,
+                document.input.generation,
+                task,
+                &revision,
+                &job.job_id,
+                &strict_decisions,
+                models.on_extract_commit,
+            )?
+        {
+            state = store::FAILED;
+            class = Some("stale_extract");
+        }
+        if publish
+            && state == store::DONE
             && !relaxed_decisions.is_empty()
             && let Some(snapshot) = relaxed_snapshot.as_ref()
         {
@@ -1680,6 +1741,47 @@ fn process(
                     &relaxed_decisions,
                     models.on_extract_commit,
                 )?;
+            if applied {
+                extract::cache_relaxed_judgements(
+                    tx,
+                    &job.document_id,
+                    snapshot,
+                    &job.job_id,
+                    &revision,
+                    &relaxed_decisions,
+                )?;
+                for (id, verdict) in &relaxed_decisions {
+                    let (label, state) = match verdict {
+                        RelaxVerdict::True => ("true", "accepted"),
+                        RelaxVerdict::False => ("false", "rejected"),
+                        RelaxVerdict::Uncertain => continue,
+                    };
+                    store::insert_candidate(
+                        tx,
+                        &CandidateRow {
+                            candidate_id: uuid_v7().map_err(|_| SqlError::row_shape(0))?,
+                            job_id: job.job_id.clone(),
+                            call_id: String::new(),
+                            document_id: job.document_id.clone(),
+                            task: job.task,
+                            kind: "hit_judgement".into(),
+                            label: label.into(),
+                            value: id.clone(),
+                            block_id: None,
+                            offset: None,
+                            length: None,
+                            evidence: None,
+                            from_text: None,
+                            to_text: None,
+                            state: state.into(),
+                            reason: None,
+                            config_name: config.name.clone(),
+                            model: config.model.clone(),
+                            template: template.version(),
+                        },
+                    )?;
+                }
+            }
             let count = |want| {
                 relaxed_decisions
                     .iter()
@@ -1701,6 +1803,22 @@ fn process(
                 class = Some("stale_extract");
             }
         }
+        if publish && state == store::DONE && job.task == LlmTask::HeaderMap && document.complete {
+            let candidates = store::candidates_of_job(&tx.query_view(), &job.job_id)?;
+            // 样例不合格的类型仍是本次模型判断。换表复用时按新样例再核对。
+            let labels = candidates
+                .iter()
+                .filter(|c| {
+                    c.kind == "column"
+                        && !c.call_id.is_empty()
+                        && (c.state == "accepted" || c.reason.as_deref() == Some("sample_mismatch"))
+                })
+                .filter_map(|c| Some((c.block_id.as_deref()?, c.label.as_str())))
+                .collect();
+            for table in works.iter().filter_map(|work| work.header.as_ref()) {
+                table.cache(tx, &revision, &template.version(), &labels)?;
+            }
+        }
         store::end_job(
             tx,
             &job.job_id,
@@ -1709,7 +1827,7 @@ fn process(
         )?;
         Ok(())
     };
-    if publish && !relaxed_decisions.is_empty() && relaxed_snapshot.is_some() {
+    if publish && (!strict_decisions.is_empty() || !relaxed_decisions.is_empty()) {
         // 长操作的中间写不追加事件；判真发布因此单独用带审计的写事务。
         session.db.write(
             OpSpec::new(AuditAction::LlmQueueChange, session.via)
@@ -1908,6 +2026,18 @@ fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceM
         .collect()
 }
 
+fn tier_label(config: &ConfigRow) -> String {
+    config.tier.map_or_else(
+        || "unknown".into(),
+        |tier| {
+            format!(
+                "{tier}{}",
+                config.resource_level.map_or("", |level| level.label())
+            )
+        },
+    )
+}
+
 /// 本地复用只记队列审计（不伪造网络调用）；候选与进度放在同一事务。
 fn reuse_header(
     session: &ProjectSession,
@@ -1916,20 +2046,47 @@ fn reuse_header(
     input: &Input,
     table: &Table,
     items: &[Grounded],
+    config: &ConfigRow,
 ) -> Result<Option<Vec<MappedColumn>>, LlmError> {
     let mut columns = Vec::new();
     let mut rows = Vec::new();
+    let (name, revision, config_name, model, tier, operation) = if table.reused_model {
+        let header = template::template(LlmTask::HeaderMap, &route::config_profile(config));
+        (
+            "header_map",
+            header.revision,
+            config.name.as_str(),
+            config.model.as_str(),
+            tier_label(config),
+            "header_cache_reuse",
+        )
+    } else {
+        (
+            "header_template",
+            1,
+            "",
+            "",
+            String::new(),
+            "header_template_reuse",
+        )
+    };
+    let version = format!("{name}@{revision}");
     for item in items {
-        if item.accepted()
+        let reason = item.reason.or_else(|| {
+            (extract::column_access_type(&item.label).is_some()
+                && !route::access_columns_admitted(config))
+            .then_some("column_capability_not_admitted")
+        });
+        if reason.is_none()
             && let Ok(h) = table.check_candidate(&item.value, item.block_id.as_deref(), &item.label)
         {
             columns.push(MappedColumn {
                 header_id: h.block_id.clone(),
                 label: item.label.clone(),
-                template: "header_template",
-                template_version: 1,
-                model: String::new(),
-                tier: String::new(),
+                template: name,
+                template_version: revision,
+                model: model.into(),
+                tier: tier.clone(),
             });
         }
         rows.push(CandidateRow {
@@ -1947,23 +2104,23 @@ fn reuse_header(
             evidence: item.evidence.clone(),
             from_text: None,
             to_text: None,
-            state: if item.accepted() {
+            state: if reason.is_none() {
                 "accepted"
             } else {
                 "rejected"
             }
             .into(),
-            reason: item.reason.map(str::to_string),
-            config_name: String::new(),
-            model: String::new(),
-            template: "header_template@1".into(),
+            reason: reason.map(str::to_string),
+            config_name: config_name.into(),
+            model: model.into(),
+            template: version.clone(),
         });
     }
     let spec = OpSpec::new(AuditAction::LlmQueueChange, session.via)
         .target(session.id.clone())
         .detail(
             AuditDetail::new()
-                .label("op", "header_template_reuse")
+                .label("op", operation)
                 .id("job_id", &job.job_id)
                 .count("chunk", index as u64)
                 .count("accepted", columns.len() as u64)
@@ -1989,7 +2146,7 @@ fn reuse_header(
 struct ChunkResult {
     mentions: Vec<ChunkMention>,
     columns: Vec<MappedColumn>,
-    relax_verdict: Option<RelaxVerdict>,
+    judge_verdict: Option<RelaxVerdict>,
 }
 
 enum ChunkOutcome {
@@ -2257,15 +2414,7 @@ fn call_chunk(
             };
             let mut rows = Vec::new();
             let mut result = ChunkResult::default();
-            let tier = config.tier.map_or_else(
-                || "unknown".into(),
-                |tier| {
-                    format!(
-                        "{tier}{}",
-                        config.resource_level.map_or("", |level| level.label())
-                    )
-                },
-            );
+            let tier = tier_label(config);
             let template_name = version
                 .split_once('@')
                 .map_or(version.as_str(), |(name, _)| name);
@@ -2350,13 +2499,11 @@ fn call_chunk(
             if job.task == LlmTask::HitJudge
                 && let Some(verdict) = value.as_ref().and_then(|v| v["j"].as_str())
             {
-                if relaxed {
-                    result.relax_verdict = Some(match verdict {
-                        "t" => RelaxVerdict::True,
-                        "f" => RelaxVerdict::False,
-                        _ => RelaxVerdict::Uncertain,
-                    });
-                }
+                result.judge_verdict = Some(match verdict {
+                    "t" => RelaxVerdict::True,
+                    "f" => RelaxVerdict::False,
+                    _ => RelaxVerdict::Uncertain,
+                });
                 let label = match verdict {
                     "t" => "true",
                     "f" => "false",
@@ -2592,12 +2739,27 @@ fn job_result(
             removed: u32::try_from(before.difference(&now).count()).unwrap_or(u32::MAX),
         }
     });
-    let accepted = rows.iter().filter(|row| row.state == "accepted").count();
+    let accepted = rows
+        .iter()
+        .filter(|row| {
+            row.state == "accepted" && (row.kind != "hit_judgement" || row.label == "true")
+        })
+        .count();
+    let rejected = rows
+        .iter()
+        .filter(|row| {
+            if row.kind == "hit_judgement" {
+                row.label == "false"
+            } else {
+                row.state != "accepted"
+            }
+        })
+        .count();
     Ok(LlmJobResult {
         advice: None,
         job: job_view(&job, &models.configs),
         accepted: u32::try_from(accepted).unwrap_or(u32::MAX),
-        rejected: u32::try_from(rows.len() - accepted).unwrap_or(u32::MAX),
+        rejected: u32::try_from(rejected).unwrap_or(u32::MAX),
         calls: u32::try_from(calls).unwrap_or(u32::MAX),
         output_tokens,
         candidates: rows.into_iter().map(candidate_view).collect(),

@@ -174,6 +174,32 @@ pub(super) fn set_yara_generation(
     Ok(())
 }
 
+pub(super) fn refresh_rules(
+    tx: &mut Tx<'_>,
+    doc: &str,
+    generation: u32,
+    callback: Option<&ExtractCommit<'_>>,
+) -> Result<(), SqlError> {
+    let mut stamps = revisions(&tx.query_view(), doc)?;
+    let revision = tx.hlc_packed();
+    let Some(rules) = stamps.get_mut(&FactProducer::Rules) else {
+        return Ok(());
+    };
+    rules.revision = revision;
+    let (storage_dropped, candidates_rejected) = (rules.storage_dropped, rules.candidates_rejected);
+    store_revisions(tx, doc, &stamps)?;
+    emit(
+        tx,
+        doc,
+        generation,
+        FactProducer::Rules,
+        revision,
+        storage_dropped,
+        candidates_rejected,
+        callback,
+    )
+}
+
 pub(super) fn notify(
     tx: &mut Tx<'_>,
     document: &str,
@@ -200,6 +226,29 @@ pub(super) fn notify(
         },
     );
     store_revisions(tx, document, &stamps)?;
+    emit(
+        tx,
+        document,
+        generation,
+        producer,
+        revision,
+        storage_dropped,
+        candidates_rejected,
+        callback,
+    )
+}
+
+#[allow(clippy::too_many_arguments, reason = "发布证明的字段要与本次事务一致")]
+fn emit(
+    tx: &mut Tx<'_>,
+    document: &str,
+    generation: u32,
+    producer: FactProducer,
+    revision: i64,
+    storage_dropped: u64,
+    candidates_rejected: u64,
+    callback: Option<&ExtractCommit<'_>>,
+) -> Result<(), SqlError> {
     let Some(callback) = callback else {
         return Ok(());
     };

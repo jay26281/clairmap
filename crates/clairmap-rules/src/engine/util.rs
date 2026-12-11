@@ -149,6 +149,13 @@ pub(crate) fn shannon_entropy(value: &str) -> f64 {
     sum
 }
 
+/// HTML 分段后仍留在当前块开头的枚举分隔符。
+pub(super) fn enumerated_password_tail(text: &str) -> Option<&str> {
+    let token = text.trim().strip_prefix(['、', '，', ','])?.trim();
+    ((6..=64).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic()))
+        .then_some(token)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
