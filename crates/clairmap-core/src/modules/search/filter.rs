@@ -7,6 +7,7 @@ use clairmap_contracts::{
     entity::{ProjectionState, ProjectionStatus},
     ingest::{DocKindFilter, DocParseStateFilter},
     ontology::OntologyPhase,
+    parse_cmd::codes::task as parse_task,
     search::{SearchHit, SearchProjectState, SearchScope},
     search_filter::{
         SearchFilter, SearchFilterDocument, SearchFilterHit, SearchFilterParams,
@@ -18,7 +19,6 @@ use serde_json::json;
 use crate::infra::{
     db::{Query, SqlError, enum_text},
     ids::HmacIds,
-    jobs::{self, TaskState},
 };
 use crate::modules::{
     graph, ingest, note, parse,
@@ -464,9 +464,12 @@ pub(super) fn parse_coverage(
     {
         return Ok(None);
     }
-    Ok(Some(jobs::state_counts(view)?.iter().any(
-        |(state, count)| *state != TaskState::Done && *count > 0,
-    )))
+    Ok(Some(
+        parse::status_report(view, None)?
+            .tasks
+            .iter()
+            .any(|task| task.state != parse_task::DONE),
+    ))
 }
 
 #[expect(

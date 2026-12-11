@@ -19,8 +19,7 @@
 //!   回车跳过或不再有新的 `blocked`；几次运行的计数累加成一份结果数据。非交互的钩子不问，所以不提示。
 //! - 长树提醒（ADR-0036 D62 第 3 点）：`parse.confirm_minutes` 与交互钩子经 [`ParseRequest`] 交给消费循环，命令层不参与判断。
 //! - 下一步建议（PLT-018）：解析有失败时建议 `clairmap parse status --failed`；只插值 ID，这里没有可插值的 ID。
-//! - [`doc_show_parts`] / [`fill_parse_states`]：轨道 V 的入口（`doc show` 的解析摘要 / 处理链 / 内容页，`doc list` 的状态列），
-//!   `commands/ingest.rs` 的 `doc show` / `doc list` 调用。
+//! - [`doc_show_parts`]：供 `doc show` 读取解析摘要、处理链与内容页。
 //!
 //! # 重新入队的事务
 //!
@@ -909,35 +908,6 @@ pub(super) fn doc_show_parts(
         .map_err(|error| parse_failure(ParseError::Db(error)))
 }
 
-/// `doc list` 每行的解析状态（D55 第 6 点），返回（文档 ID，状态文本）；没有任务的文档不在结果里。
-/// 数据来自 [`parse::document_parse_states`]（最新一代的任务状态与结果行）。只读；`engine` 现在用不到。
-pub(super) fn fill_parse_states(
-    engine: &Engine,
-    session: &ProjectSession,
-    document_ids: &[String],
-) -> Result<Vec<(String, String)>, CommandError> {
-    let _ = engine;
-    if document_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    session
-        .db
-        .read(|view| parse::document_parse_states(view, document_ids))
-        .map_err(|error| parse_failure(ParseError::Db(error)))
-}
-
-/// 全部文档的解析状态（文档 ID → 状态文本；没有任务的文档不在结果里），`doc list --status` 与 `project stats` 用（ADR-0043 D136）。
-pub(super) fn all_parse_states(
-    engine: &Engine,
-    session: &ProjectSession,
-) -> Result<std::collections::HashMap<String, &'static str>, CommandError> {
-    let _ = engine;
-    session
-        .db
-        .read(parse::all_document_parse_states)
-        .map_err(|error| parse_failure(ParseError::Db(error)))
-}
-
 // ---------------------------------------------------------------------------------------------
 // 命令实现
 // ---------------------------------------------------------------------------------------------
@@ -1207,7 +1177,7 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
     {
         let _requeued = requeue_write(&session, |tx| -> Result<u64, SqlError> {
             let retried = if params.retry_failed {
-                jobs::requeue_failed(tx)?
+                parse::retry_failed(tx)?
             } else {
                 0
             };
@@ -1553,7 +1523,8 @@ mod doc_tests {
     use clairmap_contracts::ir::{
         BlockKind, HiddenReason, Locator, ParserInfo, TextEncoding, TextOrigin,
     };
-    use clairmap_contracts::parse_cmd::codes;
+    use clairmap_contracts::parse_cmd::{ParseStatus, codes};
+    use clairmap_contracts::project::ProjectStats;
     use clairmap_contracts::system::LevelAssessment;
     use clairmap_contracts::worker::{
         AttemptResult, DoneStats, MagicFamily, Missing, Reason, WorkerKind,
@@ -2209,6 +2180,140 @@ mod doc_tests {
         assert_eq!(
             (stats.attention.awaiting_password, stats.attention.held),
             (0, 0)
+        );
+    }
+
+    #[test]
+    fn nte_003_log_005_retiring_documents_keeps_only_the_genuine_parse_failure() {
+        let env = Env::new();
+        let engine = env.engine();
+        let failed_file = import(&env, &engine, "失败.txt", "实际尝试失败的资料");
+        let task = claim(&engine);
+        assert_eq!(task.subject_id, failed_file);
+        settle(&engine, &task, &failed_outcome(Reason::ParseError), None);
+        let deleted_file = import(&env, &engine, "删除.txt", "等待解析的文件");
+        let added: Value = ok(
+            &engine,
+            "note.add",
+            json!({ "text": "原笔记", "no_parse": true }),
+        );
+        let note = &added["note_id"];
+        let history: Value = ok(&engine, "note.history", json!({ "note": note }));
+        let base = &history["versions"][0]["version_id"];
+
+        let check = |documents, pending| {
+            let stats: ProjectStats = ok(&engine, "project.stats", json!({}));
+            assert_eq!(stats.documents, documents);
+            assert_eq!(stats.attention.parse_failed, 1);
+            assert_eq!(
+                stats.parse.iter().map(|entry| entry.count).sum::<u64>(),
+                documents
+            );
+            assert_eq!(
+                stats
+                    .parse
+                    .iter()
+                    .find(|entry| entry.state == "pending")
+                    .unwrap()
+                    .count,
+                pending,
+            );
+            let list: DocumentList = ok(&engine, "doc.list", json!({ "status": ["failed"] }));
+            assert_eq!(list.page.total, 1);
+            assert_eq!(list.documents[0].document_id, failed_file);
+            let status: ParseStatus = ok(&engine, "parse.status", json!({ "failed": true }));
+            assert_eq!(
+                status.tasks.iter().map(|entry| entry.count).sum::<u64>(),
+                documents
+            );
+            assert_eq!(status.failures.len(), 1);
+            assert_eq!(status.failures[0].reason, "parse_error");
+            assert_eq!(status.failures[0].count, 1);
+            let page = status.failed.unwrap();
+            assert_eq!(page.page.total, 1);
+            assert_eq!(page.items[0].document_id, failed_file);
+        };
+        check(3, 2);
+        let _: Value = ok(
+            &engine,
+            "doc.delete",
+            json!({ "document": deleted_file, "yes": true }),
+        );
+        check(2, 1);
+        let _: Value = ok(
+            &engine,
+            "note.edit",
+            json!({
+                "note": note, "base_version": base, "text": "笔记新版", "no_parse": true
+            }),
+        );
+        check(2, 1);
+    }
+
+    #[test]
+    fn prs_003_log_005_visible_retired_and_older_failed_tasks_are_excluded() {
+        let env = Env::new();
+        let engine = env.engine();
+        let pending = import(&env, &engine, "重解析.txt", "等待新代次解析");
+        let first = claim(&engine);
+        assert_eq!(first.subject_id, pending);
+        settle(&engine, &first, &failed_outcome(Reason::ParseError), None);
+        let retired = import(&env, &engine, "已恢复.txt", "可见但还没有新任务的资料");
+        let (_runtime, session) = write_session(&engine, None, AuditAction::Parse).unwrap();
+        session
+            .db
+            .write(OpSpec::new(AuditAction::Parse, session.via), |tx| {
+                assert_eq!(parse::requeue_document(tx, &pending)?, Some(1));
+                // 正常恢复会入新队；用夹具保留已退役任务，验证缺少新任务时的读侧口径。
+                parse::retire_document(tx, &retired)
+            })
+            .unwrap();
+
+        let stats: ProjectStats = ok(&engine, "project.stats", json!({}));
+        assert_eq!(stats.documents, 2);
+        assert_eq!(stats.attention.parse_failed, 0);
+        assert!(
+            stats
+                .parse
+                .iter()
+                .any(|entry| entry.state == "none" && entry.count == 1)
+        );
+        let list: DocumentList = ok(&engine, "doc.list", json!({ "status": ["none"] }));
+        assert_eq!(list.page.total, 1);
+        assert_eq!(list.documents[0].document_id, retired);
+        assert!(list.documents[0].parse_status.is_none());
+        let all: DocumentList = ok(&engine, "doc.list", json!({}));
+        assert_eq!(
+            all.documents
+                .iter()
+                .find(|row| row.document_id == retired)
+                .unwrap()
+                .parse_status,
+            None
+        );
+
+        let status: ParseStatus = ok(&engine, "parse.status", json!({ "failed": true }));
+        assert_eq!(status.tasks.len(), 1);
+        assert_eq!(
+            (status.tasks[0].state.as_str(), status.tasks[0].count),
+            ("queued", 1)
+        );
+        assert!(status.failures.is_empty());
+        assert_eq!(status.failed.unwrap().page.total, 0);
+        let requeued = session
+            .db
+            .write(
+                OpSpec::new(AuditAction::Parse, session.via),
+                parse::retry_failed,
+            )
+            .unwrap();
+        assert_eq!(requeued, 0);
+        assert!(
+            session
+                .db
+                .read(jobs::state_counts)
+                .unwrap()
+                .contains(&(jobs::TaskState::Failed, 1))
         );
     }
 

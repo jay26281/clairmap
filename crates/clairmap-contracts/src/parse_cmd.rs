@@ -292,9 +292,9 @@ pub struct ParseCacheCleared {
 /// `parse status` 的输出（只读）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ParseStatus {
-    /// 各状态的任务数（最新一代与旧代次都算，因为旧代次的 `done` 行保留）；没列出的状态为 0。
+    /// 可见文档各状态的任务数，每份文档只计最新一代的有效任务；没列出的状态为 0。
     pub tasks: Vec<TaskCount>,
-    /// 失败原因的分类计数（`failed` 任务的最近一次原因，按任务数）；没有失败任务为空。
+    /// 最新一代有效 `failed` 任务按最近一次原因计数；没有失败任务为空。
     pub failures: Vec<ReasonCount>,
     /// 是否有存活的消费运行（`parse` 长操作持有锁）。
     pub running: bool,
