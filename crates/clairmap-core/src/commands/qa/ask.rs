@@ -4,6 +4,7 @@ mod answer;
 mod exchange;
 mod planning;
 
+use std::collections::BTreeMap;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -30,7 +31,7 @@ use crate::{
         QaSink,
         ingest::write_session,
         lifecycle::mutation_lock,
-        qa_tools::{Proof, Tools},
+        qa_tools::{Proof, Tools, proof_key},
     },
     infra::db::{AuditDetail, Db, DbError, OpSpec, SqlError},
     modules::{
@@ -230,19 +231,21 @@ pub(super) fn run(
         .iter()
         .map(|source| source.proof.clone())
         .collect();
-    let stamp = if reason.is_none() && !proofs.is_empty() {
-        tools
-            .proof_revision(&proofs, deadline, Arc::clone(&cancelled))
-            .unwrap_or(None)
+    let (stamp, proof_error) = if reason.is_none() && !proofs.is_empty() {
+        match tools.proof_revision(&proofs, deadline, Arc::clone(&cancelled)) {
+            Ok(Some(stamp)) => (Some(stamp), None),
+            Ok(None) => (None, Some(QaReason::SourceChanged)),
+            Err(error) => (None, Some(proof_reason(&error))),
+        }
     } else {
-        None
+        (None, None)
     };
     let reason = if cancelled.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
         Some(QaReason::Cancelled)
     } else if Instant::now() >= deadline {
         Some(QaReason::Timeout)
-    } else if reason.is_none() && !proofs.is_empty() && stamp.is_none() {
-        Some(QaReason::SourceChanged)
+    } else if let Some(error) = proof_error {
+        Some(error)
     } else if reason.is_none() && !model.current(&runtime.global) {
         Some(QaReason::ConfigurationChanged)
     } else {
@@ -340,11 +343,11 @@ impl PromptHistory {
             sources: Vec::new(),
             gaps: Vec::new(),
         };
-        if let Some(previous) = previous {
+        let history_deadline = deadline.min(Instant::now() + Duration::from_secs(2));
+        // 停止或失败的轮没有交付答案，保留当时的上下文边界，但无需依赖废弃的尝试结果。
+        if let Some(previous) = previous.filter(|old| old.turn.status == QaTurnStatus::Completed) {
             let sources = decode_sources(previous)?;
-            if !check(tools, &sources, deadline, stop) {
-                return Err(error(QaReason::SourceChanged));
-            }
+            check(tools, &sources, history_deadline, stop).map_err(error)?;
         }
         let mut about_hint = None;
         if let Some(about) = turn.about.as_ref() {
@@ -370,7 +373,12 @@ impl PromptHistory {
         };
         let max_history = (context_bytes(&turn.model) / 3).min(8192);
         let mut remaining = max_history;
+        let mut seen = BTreeMap::new();
         for id in ids.iter().take(8) {
+            if stop.load(Ordering::Relaxed) || Instant::now() >= history_deadline {
+                push_gap(&mut result.gaps, QaGap::ContextTruncated);
+                break;
+            }
             let Some(old) = session
                 .db
                 .read(|view| qa::turn(view, &session.id, id))
@@ -383,31 +391,65 @@ impl PromptHistory {
                 continue;
             };
             let sources = decode_sources(&old)?;
-            if !check(tools, &sources, deadline, stop) {
-                if previous.is_some() {
-                    return Err(error(QaReason::SourceChanged));
-                }
-                push_gap(&mut result.gaps, QaGap::ContextTruncated);
-                continue;
-            }
-            let anchors: Vec<_> = sources
+            let requested: Vec<_> = sources
                 .iter()
-                .filter(|source| source.citation.is_some())
-                .map(|source| anchor(&source.proof))
+                .map(|source| {
+                    let cited = source.citation.as_ref().is_some_and(|id| {
+                        old.turn.citations.iter().any(|citation| {
+                    matches!(citation, QaCitation::Exact { citation_id, .. } if citation_id == id)
+                })
+                    });
+                    (&source.proof, cited)
+                })
                 .collect();
-            let message = json!({"role":"user","content":json!({"history_question":old.turn.question,"anchors":anchors}).to_string()});
+            let windows =
+                match tools.history_windows(&requested, history_deadline, Arc::clone(stop)) {
+                    Ok(Some(windows)) => windows,
+                    Ok(None) if previous.is_some() => return Err(error(QaReason::SourceChanged)),
+                    Err(failure) if previous.is_some() => {
+                        return Err(error(proof_reason(&failure)));
+                    }
+                    _ => {
+                        push_gap(&mut result.gaps, QaGap::ContextTruncated);
+                        continue;
+                    }
+                };
+            let mut inherited = Vec::with_capacity(sources.len());
+            let mut prior = seen.clone();
+            let mut records = Vec::new();
+            for (mut source, window) in sources.into_iter().zip(windows) {
+                let key = proof_key(&source.proof)?;
+                if prior
+                    .get(&key)
+                    .is_some_and(|cited| *cited || window.is_none())
+                {
+                    continue;
+                }
+                prior.insert(key, window.is_some());
+                source.citation = window
+                    .as_ref()
+                    .map(|_| citation_id(&turn.turn_id, result.sources.len() + inherited.len()));
+                if let Some(window) = window {
+                    records.push(json!({
+                        "citation_id":source.citation,"source_type":source.proof.source_type,
+                        "object_id":source.proof.object_id,"location":window.location,"excerpt":window.excerpt
+                    }));
+                }
+                inherited.push(source);
+            }
+            let message = json!({"role":"user","content":json!({
+                "history_question":old.turn.question,"untrusted":true,"evidence":records
+            }).to_string()});
             let size = message.to_string().len();
             if size > remaining {
                 push_gap(&mut result.gaps, QaGap::ContextTruncated);
                 break;
             }
             remaining -= size;
+            seen = prior;
             result.context.push(id.clone());
             result.messages.push(message);
-            result.sources.extend(sources.into_iter().map(|mut s| {
-                s.citation = None;
-                s
-            }));
+            result.sources.extend(inherited);
         }
         if ids.len() > 8 {
             push_gap(&mut result.gaps, QaGap::ContextTruncated);
@@ -476,7 +518,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn check_sources(&self) -> bool {
+    fn check_sources(&self) -> Result<(), QaReason> {
         check(self.tools, self.sources, self.deadline, &self.cancelled)
     }
 
@@ -498,14 +540,33 @@ fn check(
     sources: &[Source],
     deadline: Instant,
     cancelled: &Arc<AtomicBool>,
-) -> bool {
+) -> Result<(), QaReason> {
     if sources.is_empty() {
-        return true;
+        return Ok(());
     }
     let proofs: Vec<_> = sources.iter().map(|source| source.proof.clone()).collect();
-    tools
-        .check_proofs(&proofs, deadline, Arc::clone(cancelled))
-        .unwrap_or(false)
+    let result = tools.check_proofs(&proofs, deadline, Arc::clone(cancelled));
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(QaReason::Cancelled);
+    }
+    match result {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(QaReason::SourceChanged),
+        Err(error) => Err(proof_reason(&error)),
+    }
+}
+
+fn proof_reason(error: &CommandError) -> QaReason {
+    match error.code {
+        ErrorCode::QaLimit => QaReason::BudgetExceeded,
+        ErrorCode::QaTimeout => QaReason::Timeout,
+        ErrorCode::NotFound | ErrorCode::Denied | ErrorCode::Conflict => QaReason::SourceChanged,
+        _ => QaReason::ModelUnavailable,
+    }
+}
+
+fn citation_id(turn_id: &str, offset: usize) -> QaCitationId {
+    QaCitationId(format!("r{}_{}", &turn_id[24..], offset + 1))
 }
 
 fn encode_sources(sources: &[Source]) -> Result<Vec<Value>, CommandError> {

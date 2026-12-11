@@ -363,7 +363,6 @@ pub(super) fn query_all<T>(
 pub(crate) struct ReadBudget {
     rows: Cell<usize>,
     bytes: Cell<usize>,
-    maximum_bytes: usize,
     exhausted: Cell<bool>,
 }
 
@@ -372,17 +371,12 @@ impl ReadBudget {
         Self {
             rows: Cell::new(rows),
             bytes: Cell::new(bytes),
-            maximum_bytes: bytes,
             exhausted: Cell::new(false),
         }
     }
 
     pub(crate) fn exhausted(&self) -> bool {
         self.exhausted.get()
-    }
-
-    pub(crate) fn bytes_read(&self) -> usize {
-        self.maximum_bytes - self.bytes.get()
     }
 
     fn stop(&self) -> SqlError {

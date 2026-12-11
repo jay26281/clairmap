@@ -246,6 +246,86 @@ fn field_text(block: &parse::IrBlock, field: LocationField) -> Option<&str> {
     }
 }
 
+/// 为同一快照内已核对代次的块生成正文锚点。长字段只锚定实际返回的字节。
+pub(crate) fn block_excerpt(
+    project: &str,
+    document: &str,
+    epoch: &EvidenceRevision,
+    generation: u32,
+    block: &parse::IrBlock,
+    field: LocationField,
+) -> Option<LocateWindow> {
+    let text = field_text(block, field)?;
+    let scope = Scope {
+        project,
+        document,
+        epoch: epoch.clone(),
+    };
+    let mut result = window(
+        scope.block(generation, &block.block_id, field, None, Some(block)),
+        text,
+        None,
+    );
+    if !result.excerpt.text.is_empty() {
+        let range = ByteRange {
+            start: result.excerpt.start,
+            end: result.excerpt.end,
+        };
+        if let SourceLocation::Block { range: anchor, .. } = &mut result.location {
+            *anchor = Some(range);
+        }
+        result.ranges.push(range);
+    }
+    Some(result)
+}
+
+/// 核对块锚点或读取同块另一字段，无需反查与原文无关的图谱。
+pub(crate) fn verified_block(
+    view: &Query<'_>,
+    location: &SourceLocation,
+    other_field: Option<LocationField>,
+) -> ReadResult<Option<LocateWindow>> {
+    let SourceLocation::Block {
+        project_id,
+        document_id,
+        doc_epoch,
+        generation,
+        block_id,
+        field,
+        range,
+        ..
+    } = location
+    else {
+        return Ok(None);
+    };
+    let Some(epoch) = ingest::location_document(view, document_id)? else {
+        return Ok(None);
+    };
+    if doc_epoch
+        .as_ref()
+        .is_some_and(|expected| *expected != epoch)
+        || parse::search_generation(view, document_id)? != Some(*generation)
+    {
+        return Ok(None);
+    }
+    let Some(block) = parse::location_block(view, document_id, *generation, block_id)? else {
+        return Ok(None);
+    };
+    if let Some(field) = other_field {
+        return Ok(block_excerpt(
+            project_id,
+            document_id,
+            &epoch,
+            *generation,
+            &block,
+            field,
+        ));
+    }
+    Ok(field_text(&block, *field)
+        .filter(|text| range.is_none_or(|range| valid_range(text, range)))
+        .map(|text| window(location.clone(), text, *range)))
+}
+
 fn origin_text(origin: &ingest::SearchProvenance, field: LocationField) -> Option<&str> {
     use LocationField::*;
     match field {

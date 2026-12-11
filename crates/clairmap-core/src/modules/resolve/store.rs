@@ -123,7 +123,7 @@ pub(super) fn entities(
                 WHERE s.effective_entity_id IS NULL AND s.document_id IN (SELECT value FROM json_each(?5)))) \
               OR (?4 AND e.id IN (SELECT s.effective_entity_id FROM ers_entity_mention s WHERE s.document_id IN (SELECT value FROM json_each(?5))))) \
             ORDER BY e.id LIMIT ?6"),
-        &[after.into(), types.as_str().into(), state.into(), historical.into(), docs.as_str().into(), (MAX_SCAN + 1).into()], basis_row,
+        &[after.into(), types.as_str().into(), state.into(), historical.into(), docs.as_str().into(), (super::read::page_scan(view) + 1).into()], basis_row,
     )
 }
 
@@ -177,7 +177,7 @@ pub(super) fn evidence_rows(
     view.query_all(&format!("SELECT {SUPPORT}, s.basis_entity_id FROM ers_entity_mention s WHERE {SUPPORT_CLASS} \
             AND (s.document_id, s.mention_id, s.support_role, s.basis_entity_id) > (?2, ?3, ?4, ?5) \
             ORDER BY s.document_id, s.mention_id, s.support_role, s.basis_entity_id LIMIT ?6"),
-        &[canonical.into(), key(0).into(), key(1).into(), key(2).into(), key(3).into(), (MAX_SCAN + 1).into()],
+        &[canonical.into(), key(0).into(), key(1).into(), key(2).into(), key(3).into(), (super::read::page_scan(view) + 1).into()],
         |r| { let id = r.get_text(10)?; if !full_id(&id, "ent_") { return Err(SqlError::row_shape(10)); } Ok((id, support(r)?)) })
 }
 

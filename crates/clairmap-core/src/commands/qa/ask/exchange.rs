@@ -63,7 +63,7 @@ impl Run<'_> {
                 .or_else(|| {
                     (!self.model.current(self.global)).then_some(QaReason::ConfigurationChanged)
                 })
-                .or_else(|| (!self.check_sources()).then_some(QaReason::SourceChanged));
+                .or_else(|| self.check_sources().err());
             if let Some(reason) = refusal {
                 denial = Some(reason);
                 return false;

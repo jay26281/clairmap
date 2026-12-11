@@ -112,10 +112,11 @@ fn plt_009_llm_007_qa_cli_cancel_from_another_call_uses_interrupt_code() {
         }
 
         fn write_preview(&self, text: &str) -> std::io::Result<()> {
-            if let Some((id, _)) = text
+            if let Some(id) = text
                 .strip_prefix("问答轮 ")
-                .and_then(|text| text.split_once('，'))
+                .and_then(|text| text.strip_suffix("。\n"))
             {
+                assert!(!text.contains("未提交预览"));
                 let stop = plain(self.temp, &["clairmap", "qa", "cancel", id, "--json"]);
                 assert_eq!(stop.code, 0);
                 assert_eq!(data_of(&stop)["state"], "requested");

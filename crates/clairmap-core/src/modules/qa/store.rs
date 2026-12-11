@@ -212,15 +212,23 @@ pub(crate) fn turn(
         &[id.into()],
         |row| {
             let answer = match row.get_opt_text(10)? {
-                Some(kind) => Some(QaAnswer {
-                    kind: parse_enum(&kind).ok_or_else(|| SqlError::row_shape(10))?,
-                    gaps: decode(row, 11)?,
+                Some(kind) => {
+                    let mut kind = parse_enum(&kind).ok_or_else(|| SqlError::row_shape(10))?;
+                    let gaps: Vec<QaGap> = decode(row, 11)?;
+                    if kind == QaAnswerKind::Limited && gaps.is_empty() {
+                        kind = QaAnswerKind::Answered;
+                    }
+                    Some(QaAnswer {
+                    kind,
+                    label: QaAnswer::label(kind, &gaps),
+                    gaps,
                     segments: view.query_all(
                         "SELECT text, citation_ids_json FROM qa_segment WHERE turn_id = ?1 AND deleted = 0 ORDER BY ordinal",
                         &[id.into()],
                         |row| Ok(QaSegment { text: row.get_text(0)?, citation_ids: decode(row, 1)? }),
                     )?,
-                }),
+                    })
+                }
                 None => None,
             };
             Ok(StoredTurn {

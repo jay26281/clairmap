@@ -439,6 +439,7 @@ fn engine_command(
     let console = context.terminal.console;
     let mut preview_error = None;
     let mut preview_closed = false;
+    let mut preview_started = false;
     let result = match prepare_input(spec, &mut params, context, &mut hints)
         .and_then(|()| confirm::confirm_by_human(engine, spec, &mut params, console))
         .and_then(|human| {
@@ -460,7 +461,7 @@ fn engine_command(
                 }
                 if !context.json
                     && !preview_closed
-                    && let Some(text) = render::qa::preview(&event)
+                    && let Some(text) = render::qa::preview(&event, &mut preview_started)
                     && let Err(error) = context.terminal.io.write_preview(&text)
                 {
                     preview_closed = true;

@@ -171,15 +171,16 @@ fn search(id: &str, query: &str) -> Value {
     call(id, "search_project-text", json!({"query":query,"limit":8}))
 }
 
-fn locate(body: &Value, id: &str, target: &str, key: &str) -> Value {
-    let location = row(body, target, "key_value_key", key);
-    let source = &location["location"];
-    call(
-        id,
-        "doc_locate",
-        json!({"document":source["document_id"],"generation":source["generation"],
-            "block":source["block_id"],"field":"text"}),
-    )
+fn paired_value(body: &Value, id: &str, key: &str) -> Value {
+    let found = row(body, id, "key_value_key", key);
+    packet(body, id)
+        .into_iter()
+        .find(|row| {
+            row["location"]["field"] == "text"
+                && row["location"]["block_id"] == found["location"]["block_id"]
+                && row["citation_id"].is_string()
+        })
+        .expect("配置键应附同块原值")
 }
 
 fn call(id: &str, name: &str, args: Value) -> Value {
@@ -214,7 +215,7 @@ fn fixed_protocol(bank: String) -> FakeServer {
     FakeServer::start(move |request, index| {
         let body = &request.body;
         assert!(!body.to_string().contains(&bank), "出现另一项目的资料 ID");
-        assert_eq!(body["stream"], matches!(index, 3 | 7 | 11 | 14));
+        assert_eq!(body["stream"], matches!(index, 2 | 5 | 8 | 11));
         if body["stream"] == true {
             assert!(body.get("tools").is_none());
         }
@@ -223,30 +224,25 @@ fn fixed_protocol(bank: String) -> FakeServer {
                 search("migration", "老机房 虚拟化平台"),
                 search("ini", "CkiClient.ini 端口"),
             ]),
-            1 => calls(&[locate(body, "port", "ini", "前置机.端口")]),
-            2 | 6 | 10 | 13 => no_calls(false),
-            3 => stream(&[
+            1 | 4 | 7 | 10 => no_calls(false),
+            2 => stream(&[
                 segment(
                     "离港前置机从 lzy-dcsfe00 迁至 lzy-dcsfe01。",
                     &[row(body, "migration", "text", "从老机房")],
                 ),
                 segment(
                     "柜台实际配置端口为 1521。",
-                    &[row(body, "port", "text", "1521")],
+                    &[paired_value(body, "ini", "前置机.端口")],
                 ),
                 json!({"type":"end","kind":"limited"}),
             ]),
-            4 => calls(&[
+            3 => calls(&[
                 search("login", "柜台 登录 口令"),
                 search("ground", "dcs.pass"),
             ]),
-            5 => calls(&[
-                locate(body, "counter_value", "login", "登录.密码"),
-                locate(body, "ground_value", "ground", "dcs.pass"),
-            ]),
-            7 => {
-                let counter = row(body, "counter_value", "text", "");
-                let ground = row(body, "ground_value", "text", "");
+            5 => {
+                let counter = paired_value(body, "login", "登录.密码");
+                let ground = paired_value(body, "ground", "dcs.pass");
                 let value = counter["excerpt"]["text"].as_str().unwrap();
                 assert!(
                     !value.is_empty() && ground["excerpt"]["text"] == value,
@@ -260,13 +256,29 @@ fn fixed_protocol(bank: String) -> FakeServer {
                     json!({"type":"end","kind":"answered"}),
                 ])
             }
-            8 => {
+            6 => {
                 assert!(
                     body["messages"].as_array().unwrap().iter().any(|message| {
                         message["content"]
                             .as_str()
                             .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                            .is_some_and(|message| message["history_question"] == QUESTIONS[1])
+                            .is_some_and(|message| {
+                                if message["history_question"] != QUESTIONS[1] {
+                                    return false;
+                                }
+                                let evidence = message["evidence"].as_array().expect("追问证据");
+                                assert_eq!(message["untrusted"], true);
+                                assert_eq!(evidence.len(), 2);
+                                assert!(
+                                    evidence[0]["excerpt"]["text"].is_string()
+                                        && evidence[0]["excerpt"]["text"]
+                                            == evidence[1]["excerpt"]["text"]
+                                        && evidence
+                                            .iter()
+                                            .all(|row| row["citation_id"].is_string())
+                                );
+                                true
+                            })
                     }),
                     "追问缺前轮问题"
                 );
@@ -275,11 +287,10 @@ fn fixed_protocol(bank: String) -> FakeServer {
                     search("rollback", "仍有任一检查项不通过"),
                 ])
             }
-            9 => calls(&[locate(body, "address", "address_key", "前置机.地址")]),
-            11 => stream(&[
+            8 => stream(&[
                 segment(
                     "柜台前置连接指向 10.101.50.11。",
-                    &[row(body, "address", "text", "10.101.50.11")],
+                    &[paired_value(body, "address_key", "前置机.地址")],
                 ),
                 segment(
                     "04:30 仍有任一检查项不通过就回退到 lzy-dcsfe00。",
@@ -287,11 +298,11 @@ fn fixed_protocol(bank: String) -> FakeServer {
                 ),
                 json!({"type":"end","kind":"answered"}),
             ]),
-            12 => calls(&[
+            9 => calls(&[
                 search("owner", "负责人"),
                 search("other_project", "生产环境运维手册"),
             ]),
-            14 => {
+            11 => {
                 assert!(packet(body, "other_project").is_empty());
                 stream(&[
                     segment(
@@ -381,7 +392,7 @@ fn llm_007_llm_010_qa_accuracy_first_four_acceptance_questions() {
                 json!({"conversation_id":conversation,"question":question}),
             );
             assert_eq!(turn["status"], "completed");
-            assert_eq!(turn["model"]["template_version"], "qa-3");
+            assert_eq!(turn["model"]["template_version"], "qa-4");
             assert_eq!(turn["model"]["retrieval"]["synonym_version"], "synonyms-v1");
             assert_eq!(
                 turn["answer"]["kind"],
@@ -398,6 +409,11 @@ fn llm_007_llm_010_qa_accuracy_first_four_acceptance_questions() {
                     json!([])
                 }
             );
+            if index == 3 {
+                assert_eq!(turn["answer"]["label"], "limited");
+            } else {
+                assert!(turn["answer"].get("label").is_none());
+            }
             let saved = command(
                 &engine,
                 "qa.show",
@@ -410,7 +426,7 @@ fn llm_007_llm_010_qa_accuracy_first_four_acceptance_questions() {
             turn
         })
         .collect();
-    assert_eq!(server.seen().len(), 15);
+    assert_eq!(server.seen().len(), 12);
 
     let migration = opened(&engine, &turns[0], 0, 0, &checklist);
     assert!(migration.contains("lzy-dcsfe00") && migration.contains("lzy-dcsfe01"));
@@ -434,4 +450,138 @@ fn llm_007_llm_010_qa_accuracy_first_four_acceptance_questions() {
     assert!(owner.contains("窦立伟") && owner.contains("樊静怡"));
     assert_eq!(turns[3]["answer"]["segments"].as_array().unwrap().len(), 1);
     assert_eq!(turns[3]["citations"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn llm_005_qa_eight_calls_count_only_unique_original_bytes() {
+    let project = TestProject::new();
+    let server = FakeServer::start(|request, index| match index {
+        0 => {
+            let tools: Vec<_> = (0..8)
+                .map(|ordinal| {
+                    let id = format!("call{ordinal}");
+                    if ordinal % 2 == 0 {
+                        search(&id, KEYWORD)
+                    } else {
+                        call(
+                            &id,
+                            "search_project-text",
+                            json!({"query":KEYWORD,"project":"禁止"}),
+                        )
+                    }
+                })
+                .collect();
+            calls(&tools)
+        }
+        1 => {
+            let record = row(&request.body, "call0", "note_text", KEYWORD);
+            stream(&[
+                segment("测试笔记有一处节点。", &[record]),
+                json!({"type":"end","kind":"answered"}),
+            ])
+        }
+        _ => panic!("小项目应走完八次查询与一次回答"),
+    });
+    let (engine, conversation, _) = fixture(&project, &server, false);
+    let turn = ask(&engine, &conversation, &mut Vec::new());
+    assert_eq!(turn["counts"]["tool_attempts"], 8);
+    assert_eq!(turn["counts"]["read_bytes"], KEYWORD.len());
+    assert!(turn["counts"]["admitted_bytes"].as_u64().unwrap() > KEYWORD.len() as u64);
+    assert_eq!(turn["answer"]["gaps"], json!(["tool_unavailable"]));
+}
+
+#[test]
+fn llm_007_llm_010_qa_retries_a_stopped_turn_without_using_discarded_sources() {
+    let project = TestProject::new();
+    let server = FakeServer::start(|request, index| match index {
+        0 => tool_call(false),
+        1 => Answer::Silent(Duration::from_secs(2)),
+        _ if request.body["stream"] == true => answer(false, None),
+        _ => no_calls(false),
+    });
+    let (engine, conversation, note) = fixture(&project, &server, false);
+    let stopped = std::thread::scope(|scope| {
+        let (send, recv) = std::sync::mpsc::channel();
+        let worker = scope.spawn(|| {
+            engine
+                .run_command_with_qa_stream(
+                    "qa.ask",
+                    json!({"conversation_id":conversation,"question":QUESTION}),
+                    move |event| {
+                        if let QaStreamEvent::Started { turn_id, .. } = event {
+                            send.send(turn_id).unwrap();
+                        }
+                    },
+                )
+                .unwrap()
+        });
+        let id = recv.recv_timeout(Duration::from_secs(5)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while server.seen().len() < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(server.seen().len(), 2);
+        command(&project.env.engine(), "qa.cancel", json!({"turn_id":id}));
+        let reply = worker.join().unwrap();
+        assert!(reply.error.is_none());
+        assert_eq!(reply.data["status"], "cancelled");
+        id
+    });
+    command(
+        &engine,
+        "note.delete",
+        json!({"note":note["note_id"],"yes":true}),
+    );
+    let retried = command(
+        &engine,
+        "qa.ask",
+        json!({"conversation_id":conversation,"retry_of":stopped}),
+    );
+    assert_eq!(retried["status"], "completed");
+    assert_eq!(retried["retry_of"], stopped);
+    assert_eq!(retried["answer"]["kind"], "insufficient");
+    for request in server.seen().iter().skip(2) {
+        assert!(!request.body.to_string().contains(KEYWORD));
+    }
+}
+
+#[test]
+fn llm_007_qa_document_about_can_read_and_cite_body() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let doc = import_paragraphs(&engine, &project.session, &corpus().join(MIGRATION));
+    let server = FakeServer::start(|request, index| match index {
+        0 => {
+            let question: Value = serde_json::from_str(&request.user()).unwrap();
+            let doc = question["about"]["id"].as_str().expect("资料关于锚点");
+            calls(&[call("body", "doc_show", json!({"document":doc,"limit":4}))])
+        }
+        1 => no_calls(false),
+        2 => stream(&[
+            segment(
+                "这份资料记录离港前置机迁移割接。",
+                &[row(&request.body, "body", "text", "从老机房")],
+            ),
+            json!({"type":"end","kind":"answered"}),
+        ]),
+        _ => panic!("文档概述不需要重新搜索资料"),
+    });
+    add_config(
+        &engine,
+        "qa-document",
+        &server.base_url(),
+        json!({"tier":2}),
+    );
+    let conversation = command(&engine, "qa.create", json!({}));
+    let turn = command(
+        &engine,
+        "qa.ask",
+        json!({
+            "conversation_id":conversation["conversation_id"],"question":"这份资料主要讲了什么？",
+            "about":{"type":"document","id":doc}
+        }),
+    );
+    assert_eq!(turn["status"], "completed");
+    assert_eq!(turn["counts"]["tool_attempts"], 1);
+    assert!(opened(&engine, &turn, 0, 0, &doc).contains("从老机房"));
 }

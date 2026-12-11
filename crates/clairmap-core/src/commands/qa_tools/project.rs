@@ -58,11 +58,8 @@ impl Target {
         rows: usize,
         bytes: usize,
         query: impl FnOnce(&Snapshot<'_>) -> Result<Page, CommandError>,
-    ) -> Result<(Page, usize), CommandError> {
+    ) -> Result<Page, CommandError> {
         let budget = ReadBudget::new(rows, bytes);
-        if bytes == 0 {
-            return Ok((limited(), 0));
-        }
         let target = fixed_read_target(&self.locations, &self.project)?;
         let page = snapshots(target, deadline, cancelled, Some(&budget), query);
         if budget.exhausted() {
@@ -71,9 +68,9 @@ impl Target {
                 .ok()
                 .filter(|page| page.truncated)
                 .unwrap_or_else(limited);
-            return Ok((page, budget.bytes_read()));
+            return Ok(page);
         }
-        Ok((page?, budget.bytes_read()))
+        page
     }
 
     pub(super) fn inspect<R>(
@@ -88,7 +85,10 @@ impl Target {
         let target = fixed_read_target(&self.locations, &self.project)?;
         let result = snapshots(target, deadline, cancelled, Some(&budget), read);
         if budget.exhausted() {
-            return Ok(None);
+            return Err(CommandError::new(
+                ErrorCode::QaLimit,
+                "问答原文复核达到读取上限",
+            ));
         }
         result
     }
@@ -239,7 +239,13 @@ pub(super) fn encode(
             records: &rows,
         };
         let json = serde_json::to_vec(&packet).map_err(|_| invalid_registry())?;
-        if json.len() <= max {
+        // 工具回包进入协议消息的字符串字段。先留出转义与调用方追加的引用句柄。
+        let escapes = json
+            .iter()
+            .filter(|byte| matches!(byte, b'"' | b'\\'))
+            .count();
+        let handles = rows.iter().filter(|row| row.citable).count() * 64;
+        if json.len() + escapes + handles + 2 <= max {
             return Ok(Delivery {
                 json,
                 evidence: rows,
