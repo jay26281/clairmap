@@ -587,6 +587,8 @@ export const zhCN = {
   "qa.about.document": "当前资料",
   "qa.about.entity": "当前实体",
   "qa.about.relation": "当前关系",
+  "qa.about.named.document": "资料：{name}",
+  "qa.about.named.relation": "关系：{name}",
   "qa.earlier": "更早的几轮",
   "qa.retried": "重新生成",
   "qa.answer.title": "模型回答",

@@ -279,3 +279,9 @@ export function toolName(tool: string): string {
 export function shownGaps(answer: { kind: QaAnswerKind; gaps: QaGap[] }): QaGap[] {
   return answer.kind === "insufficient" ? answer.gaps.filter((gap) => gap !== "insufficient_evidence") : answer.gaps;
 }
+
+/** “关于”标签里的名字：去掉换行与多余空白，超过 `max` 个字符时截断加省略号（按 Unicode 字符计）。 */
+export function shortName(text: string, max = 24): string {
+  const chars = [...text.replace(/\s+/g, " ").trim()];
+  return chars.length > max ? `${chars.slice(0, max).join("")}…` : chars.join("");
+}

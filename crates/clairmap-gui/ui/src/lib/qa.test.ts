@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { answerText, applyEvent, canCopy, isTurn, shownGaps, toolName, citationNumbers, conditionsText, liveTurn, mergeTurns, type QaCounts, type QaStreamEvent, type QaTurn } from "./qa";
+import { answerText, applyEvent, canCopy, isTurn, shortName, shownGaps, toolName, citationNumbers, conditionsText, liveTurn, mergeTurns, type QaCounts, type QaStreamEvent, type QaTurn } from "./qa";
 
 const COUNTS: QaCounts = { model_attempts: 1, tool_attempts: 1, read_bytes: 10, admitted_bytes: 5, truncated: false, citation_count: 0 };
 const BASE = { project_id: "p1", conversation_id: "c1", turn_id: "t1" };
@@ -90,6 +90,13 @@ describe("引用与复制", () => {
   it("答“证据不足”时缺口里不再重复“证据不足”", () => {
     expect(shownGaps({ kind: "insufficient", gaps: ["index_incomplete", "insufficient_evidence"] })).toEqual(["index_incomplete"]);
     expect(shownGaps({ kind: "limited", gaps: ["insufficient_evidence"] })).toEqual(["insufficient_evidence"]);
+  });
+
+  it("“关于”的名字合并空白、按字符截断", () => {
+    expect(shortName("运维周报_第20周.md")).toBe("运维周报_第20周.md");
+    expect(shortName("  多行\n标题  ")).toBe("多行 标题");
+    expect(shortName("一二三四五六七八九十", 4)).toBe("一二三四…");
+    expect(shortName("😀😀😀", 2)).toBe("😀😀…");
   });
 
   it("查询工具显示中文名，认不出的照原样", () => {
