@@ -35,7 +35,7 @@ export const qa = $state({
   /** 命令框“问模型：……”带来的题目：放进输入框（不直接发，可以改、可以选模型），拿走后清空。 */
   pendingQuestion: null as string | null,
   /** 点开的引用：核心给了原文窗口时，先在那一轮下面显示原文，再由用户决定要不要去阅读器。 */
-  preview: null as { turn: string; citation: string; window: LocateWindow; location: SourceLocation } | null,
+  preview: null as { turn: string; citation: string; window: LocateWindow; location: SourceLocation; source?: string } | null,
 });
 
 let mock: QaSource | null = null;
@@ -97,6 +97,7 @@ function sync(): QaSource | null {
     qa.error = null;
     qa.gone = {};
     qa.preview = null;
+    sourceNames.clear();
   }
   return qaSource();
 }
@@ -361,9 +362,41 @@ export async function openCitation(turn: QaTurn, citation: string): Promise<void
     // 再点同一条就收起。
     const same = qa.preview?.turn === turn.turn_id && qa.preview.citation === citation;
     qa.preview = same ? null : { turn: turn.turn_id, citation, window: found.window, location: found.location };
+    if (!same) {
+      // 键值类资料的窗口常常只有一个键或一个值：在原文框上写出是哪份资料（取一次，按文档缓存）。
+      const document = found.location.document_id;
+      void sourceName(document).then((name) => {
+        if (name && qa.preview?.turn === turn.turn_id && qa.preview.citation === citation) {
+          qa.preview = { ...qa.preview, source: name };
+        }
+      });
+    }
     return;
   }
   goToSource(found.location, citation);
+}
+
+const sourceNames = new Map<string, string>();
+
+/** 引用所在资料的名字：文件名；随手记写“随手记”。取不到时为 null。 */
+async function sourceName(document: string): Promise<string | null> {
+  const known = sourceNames.get(document);
+  if (known !== undefined) {
+    return known;
+  }
+  if (!available("doc.show")) {
+    return null;
+  }
+  const shown = await call<DocDetail>("doc.show", withProject({ document }));
+  const doc = shown.data?.document;
+  if (!doc) {
+    return null;
+  }
+  const name = doc.first_file_name ?? (doc.first_method === "note" ? t("docs.note.untitled") : null);
+  if (name) {
+    sourceNames.set(document, name);
+  }
+  return name;
 }
 
 /** 到阅读器里看原文（出处打开检视器）。 */
