@@ -238,7 +238,11 @@ pub(crate) fn mention_detail(
     };
     let mut attributes: Vec<AttributePair> =
         serde_json::from_str(&row.attributes).map_err(|_| SqlError::row_shape(15))?;
-    attributes.retain(|a| !clairmap_rules::engine::support::is_internal(&a.name));
+    let confidence_evidence = clairmap_rules::engine::confidence::read(&attributes);
+    attributes.retain(|a| {
+        !clairmap_rules::engine::support::is_internal(&a.name)
+            && !clairmap_rules::engine::confidence::is_internal(&a.name)
+    });
     let secret = masked && entity_type.is_secret();
     let value = |text: String| {
         if secret {
@@ -283,6 +287,7 @@ pub(crate) fn mention_detail(
     let children = store::children_of(view, &row.id)?;
     Ok(Some(MentionDetail {
         mention,
+        confidence_evidence,
         evidence,
         candidates: candidates.iter().map(|row| row_of(row, masked)).collect(),
         children: children.iter().map(|row| row_of(row, masked)).collect(),
@@ -329,9 +334,12 @@ pub(crate) fn mention_show_output(
         .iter()
         .map(|child| project.project(child))
         .collect::<Result<_, _>>()?;
+    let attributes: Vec<AttributePair> =
+        serde_json::from_str(&row.attributes).map_err(|_| SqlError::row_shape(15))?;
     Ok(Some(MentionShowOutput::Projected(MentionDisplayV1 {
         projection: MentionProjectionVersion::MentionDisplayV1,
         mention,
+        confidence_evidence: clairmap_rules::engine::confidence::read(&attributes),
         evidence,
         candidates,
         children,

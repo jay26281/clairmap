@@ -218,6 +218,86 @@ fn ext_008_comment_does_not_trigger_password_near() {
 }
 
 #[test]
+fn ext_006_structured_confidence_distinguishes_corroboration_and_conflict() {
+    use clairmap_contracts::extract_cmd::{ConfidenceBand, ConfidenceSignal};
+
+    let rules = rules();
+    let blocks = [
+        (table(), ""),
+        (cell(0, 0), "账号"),
+        (cell(0, 1), "口令"),
+        (cell(0, 2), "所属系统"),
+        (cell(1, 0), "fixture_admin"),
+        (cell(1, 1), "Fixture#26"),
+        (cell(1, 2), "办公系统"),
+        (cell(2, 0), "fixture_user"),
+        (cell(2, 1), "见备注"),
+        (cell(2, 2), "办公打印机"),
+        (cell(3, 0), "fixture_ro"),
+        (cell(3, 1), "Fixture#27"),
+        (cell(3, 2), "采购系统"),
+        (cell(4, 0), "fixture_rw"),
+        (cell(4, 1), "Fixture#28"),
+        (cell(4, 2), "销售系统"),
+    ];
+    let mentions = extract(&rules, &blocks);
+    assert!(mentions == extract(&rules, &blocks), "结构评分可重跑");
+    let scored = |id, kind| {
+        let mention = get(&mentions, id, kind);
+        let evidence = crate::engine::confidence::read(&mention.attributes).expect("融合证据");
+        (mention.confidence, evidence)
+    };
+    let (score, strong) = scored("block_5", EntityType::Credential);
+    assert!(score >= 0.80 && strong.band == ConfidenceBand::High);
+    for signal in [
+        ConfidenceSignal::LabelExact,
+        ConfidenceSignal::ValueShape,
+        ConfidenceSignal::ColumnConsistency,
+        ConfidenceSignal::RecordRole,
+    ] {
+        assert!(
+            strong
+                .contributions
+                .iter()
+                .any(|c| c.signal == signal && c.delta > 0.0)
+        );
+    }
+    let (_, weak) = scored("block_8", EntityType::Credential);
+    assert_eq!(weak.band, ConfidenceBand::Low);
+    let (_, equipment) = scored("block_9", EntityType::BusinessSystem);
+    assert_eq!(equipment.band, ConfidenceBand::Low);
+    assert!(
+        equipment
+            .contributions
+            .iter()
+            .any(|c| c.signal == ConfidenceSignal::LabelAlias)
+    );
+}
+
+#[test]
+fn ext_008_disclosure_requires_an_explicit_predicate_in_the_same_clause() {
+    let rules = rules();
+    let blocks = [
+        (BlockKind::Paragraph, "当前口令仍为 Fixture#26，请安排轮换"),
+        (BlockKind::Paragraph, "口令已改为：“Fixture#27！”"),
+        (BlockKind::Paragraph, "口令仍为 V2.1，计划升级"),
+        (BlockKind::Paragraph, "口令已改为 2026-12-11"),
+        (
+            BlockKind::Paragraph,
+            "口令策略：已改为由审批保管，编号 REQ2026",
+        ),
+        (BlockKind::Paragraph, "口令已改为，变更单号 REQ2026"),
+    ];
+    let mentions = extract(&rules, &blocks);
+    let disclosure: Vec<_> = mentions
+        .iter()
+        .filter(|mention| mention.rule.ends_with("/cred.password-disclosure-cn"))
+        .map(|mention| mention.block_id.as_str())
+        .collect();
+    assert_eq!(disclosure, ["block_0", "block_1"]);
+}
+
+#[test]
 fn ext_012_multirow_and_ambiguous_header_candidates() {
     let rules = rules();
     let merged = BlockKind::TableCell {

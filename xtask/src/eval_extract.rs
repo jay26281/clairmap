@@ -1434,6 +1434,7 @@ fn diagnostic_file(
                 "start": mention.start, "nested": mention.nested, "example": mention.example,
                 "matched": !matching.is_empty(), "matched_indices": matching,
                 "record_group": diagnostic.group, "record_role": diagnostic.role,
+                "confidence": diagnostic.confidence, "confidence_evidence": diagnostic.confidence_evidence,
                 "scored": !unscored_types.contains(&mention.entity_type)
                     && !scoring.unscored_values.iter().any(|value| match_expected(mention, value).is_some()),
             })
@@ -1450,6 +1451,8 @@ struct DiagnosticMention {
     block: Option<usize>,
     group: Option<String>,
     role: Option<String>,
+    confidence: f32,
+    confidence_evidence: Option<clairmap_contracts::extract_cmd::ConfidenceEvidence>,
 }
 
 /// 一次文件评测（含它的容器成员）收集到的东西。
@@ -1784,6 +1787,8 @@ fn eval_document(
                 block: local_blocks.get(mention.block_id.as_str()).copied(),
                 group: attribute("_record_group"),
                 role: attribute("_record_role"),
+                confidence: mention.confidence,
+                confidence_evidence: clairmap_rules::engine::confidence::read(&mention.attributes),
             }
         }));
     }

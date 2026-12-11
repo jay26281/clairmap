@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use clairmap_contracts::ir::{BlockKind, TextOrigin};
 use clairmap_contracts::ontology::EntityType;
 
+use super::confidence::{Shape, Signals};
 use super::matching::bind_group_id;
 use super::session::FedBlock;
 
@@ -13,6 +14,7 @@ const HEADER_DEPTH: usize = 3;
 const PROBE_ROWS: usize = START_ROWS + HEADER_DEPTH + 1;
 const MAX_CELLS: usize = 1024;
 const MAX_BYTES: usize = 256 << 10;
+const MAX_SAMPLES: u8 = 8;
 
 pub(super) const RECORD_GROUP: &str = "_record_group";
 pub(super) const RECORD_ROLE: &str = "_record_role";
@@ -156,6 +158,30 @@ impl Label {
             _ => return None,
         })
     }
+
+    fn shape(self, value: &str) -> Shape {
+        let value = value.trim();
+        match self {
+            Self::Password => Shape::password(value),
+            Self::Account => Shape::account(value),
+            Self::System => Shape::system(value),
+            Self::Person => Shape::person(value),
+            _ => Shape::Unknown,
+        }
+    }
+
+    fn exact(self, spelling: &str) -> bool {
+        self.key() == Some(spelling)
+            || matches!(
+                (self, spelling),
+                (Self::Host, "主机名")
+                    | (Self::Account, "账号" | "用户名")
+                    | (Self::Password, "密码" | "password")
+                    | (Self::System, "业务系统")
+                    | (Self::Ip, "ip地址")
+                    | (Self::Domain, "域名")
+            )
+    }
 }
 
 #[derive(Clone)]
@@ -169,6 +195,7 @@ struct Header {
 pub(super) struct Field {
     header: Header,
     pub group: String,
+    pub signals: Signals,
 }
 
 impl Field {
@@ -601,6 +628,60 @@ impl Layout {
     }
 }
 
+#[derive(Default)]
+struct Samples {
+    total: u8,
+    fits: u8,
+    last: u32,
+}
+
+impl Samples {
+    fn observe(&mut self, seq: u32, shape: Shape) {
+        if self.total < MAX_SAMPLES && shape != Shape::Unknown {
+            self.total += 1;
+            self.fits += u8::from(shape == Shape::Fits);
+            self.last = seq;
+        }
+    }
+
+    fn contribution(&self, seq: u32, shape: Shape) -> f32 {
+        let included = seq <= self.last && shape != Shape::Unknown;
+        let total = self.total - u8::from(included);
+        let fits = self.fits - u8::from(included && shape == Shape::Fits);
+        if total < 3 {
+            0.0
+        } else {
+            0.40 * (2.0 * f32::from(fits) / f32::from(total) - 1.0)
+        }
+    }
+}
+
+#[derive(Default)]
+struct Record {
+    account: Option<Shape>,
+    password: Option<Shape>,
+}
+
+impl Record {
+    fn observe(&mut self, label: Label, shape: Shape) {
+        let slot = match label {
+            Label::Account => &mut self.account,
+            Label::Password => &mut self.password,
+            _ => return,
+        };
+        // 同一记录同角色有多个字段时，保留歧义，即使其中一格的形态可疑。
+        *slot = Some(slot.map_or(shape, |_| Shape::Unknown));
+    }
+
+    fn paired(&self, label: Label, shape: Shape) -> bool {
+        match label {
+            Label::Account => self.account == Some(shape) && self.password == Some(Shape::Fits),
+            Label::Password => self.password == Some(shape) && self.account == Some(Shape::Fits),
+            _ => false,
+        }
+    }
+}
+
 struct Table {
     seq: u32,
     id: String,
@@ -608,6 +689,7 @@ struct Table {
     bytes: usize,
     rows: usize,
     layout: Option<Layout>,
+    samples: BTreeMap<String, Samples>,
     last: Option<Position>,
     row_has_text: bool,
     disabled: bool,
@@ -622,6 +704,7 @@ impl Table {
             bytes: 0,
             rows: 0,
             layout: None,
+            samples: BTreeMap::new(),
             last: None,
             row_has_text: false,
             disabled: false,
@@ -641,12 +724,13 @@ impl Table {
                     .layout
                     .get_or_insert_with(|| Layout::infer(&pending, complete_region));
                 let Some(start) = layout.next_header(&pending) else {
-                    Self::attach(layout, pending, doc, &self.id, ready);
+                    Self::attach(layout, &mut self.samples, pending, doc, &self.id, ready);
                     break;
                 };
                 let next_region = pending.split_off(start);
-                Self::attach(layout, pending, doc, &self.id, ready);
+                Self::attach(layout, &mut self.samples, pending, doc, &self.id, ready);
                 self.layout = None;
+                self.samples.clear();
                 pending = next_region;
                 if !complete_region && row_of(&pending[0]) == row_of(&pending[pending.len() - 1]) {
                     self.bytes = pending.iter().map(|block| block.text.len()).sum();
@@ -662,40 +746,68 @@ impl Table {
 
     fn attach(
         layout: &Layout,
+        samples: &mut BTreeMap<String, Samples>,
         pending: Vec<FedBlock>,
         doc: &str,
         table_id: &str,
         ready: &mut Vec<FedBlock>,
     ) {
-        let mut pending = pending.into_iter().peekable();
-        let mut group = None;
-        while let Some(mut block) = pending.next() {
+        if matches!(layout, Layout::Unknown) {
+            ready.extend(pending);
+            return;
+        }
+        let mut records = BTreeMap::<u32, Record>::new();
+        let shapes: Vec<_> = pending
+            .iter()
+            .map(|block| {
+                let (header, _, record, _) = layout.field(block)?;
+                let shape = header.label.shape(&block.text);
+                if shape != Shape::Unknown {
+                    if let Some(sample) = samples.get_mut(&header.block_id) {
+                        sample.observe(block.seq, shape);
+                    } else {
+                        let mut sample = Samples::default();
+                        sample.observe(block.seq, shape);
+                        samples.insert(header.block_id.clone(), sample);
+                    }
+                }
+                if matches!(header.label, Label::Password | Label::Account) {
+                    records
+                        .entry(record)
+                        .or_default()
+                        .observe(header.label, shape);
+                }
+                Some(shape)
+            })
+            .collect();
+        let mut groups = BTreeMap::new();
+        for (mut block, shape) in pending.into_iter().zip(shapes) {
             if let Some((header, boundary, record, axis)) = layout.field(&block) {
-                let (_, _, _, value) = group.get_or_insert_with(|| {
-                    (
-                        boundary,
-                        record,
-                        axis,
-                        bind_group_id(
-                            doc,
-                            Some(table_id),
-                            &format!("table:{axis}:{boundary}:{record}"),
-                        ),
+                let group = groups.entry(record).or_insert_with(|| {
+                    bind_group_id(
+                        doc,
+                        Some(table_id),
+                        &format!("table:{axis}:{boundary}:{record}"),
                     )
                 });
+                let shape = shape.unwrap_or(Shape::Unknown);
+                let access = matches!(header.label, Label::Password | Label::Account);
                 block.field = Some(Field {
                     header: header.clone(),
-                    group: value.clone(),
+                    group: group.clone(),
+                    signals: Signals {
+                        exact: header.label.exact(&header.spelling),
+                        shape,
+                        column: samples
+                            .get(&header.block_id)
+                            .map_or(0.0, |sample| sample.contribution(block.seq, shape)),
+                        paired: records
+                            .get(&record)
+                            .is_some_and(|roles| roles.paired(header.label, shape)),
+                        sheet: access && block.password_sheet,
+                        hidden: access && block.hidden.is_some(),
+                    },
                 });
-                if pending
-                    .peek()
-                    .and_then(|next| layout.field(next))
-                    .is_none_or(|(_, next_boundary, next_record, next_axis)| {
-                        (next_boundary, next_record, next_axis) != (boundary, record, axis)
-                    })
-                {
-                    group = None;
-                }
             }
             ready.push(block);
         }
@@ -718,6 +830,7 @@ impl Table {
                 if position.row > last.row.saturating_add(1) || !self.row_has_text {
                     self.flush(doc, true, ready);
                     self.layout = None;
+                    self.samples.clear();
                 } else if self.layout.is_some() || self.rows >= PROBE_ROWS {
                     self.flush(doc, false, ready);
                 }

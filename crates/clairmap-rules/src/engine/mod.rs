@@ -24,6 +24,7 @@
 
 pub mod arbitration;
 mod compile;
+pub mod confidence;
 mod draft;
 mod examples;
 mod fingerprint;

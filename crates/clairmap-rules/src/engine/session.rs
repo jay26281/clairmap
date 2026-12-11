@@ -52,6 +52,7 @@ pub(crate) struct FedBlock {
     /// 源文本里的字节区间（判断两块是不是直接相接）。
     pub source_span: Option<Span>,
     pub hidden: Option<HiddenReason>,
+    pub(super) password_sheet: bool,
     pub origin: TextOrigin,
     pub confidence: Option<f32>,
 }
@@ -233,6 +234,13 @@ impl<'r> ExtractSession<'r> {
             text: block.text.to_string(),
             source_span: block.locator.source_span,
             hidden: block.hidden,
+            password_sheet: block.locator.sheet.as_deref().is_some_and(|name| {
+                matches!(
+                    name.trim(),
+                    "运维口令" | "口令" | "当前口令" | "特权口令" | "密码"
+                ) || name.trim().eq_ignore_ascii_case("passwords")
+                    || name.trim().eq_ignore_ascii_case("credentials")
+            }),
             origin: block.origin,
             confidence: block.confidence,
         };
