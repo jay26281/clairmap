@@ -6,7 +6,7 @@ import type { DocTarget, Route } from "./state.svelte";
 import { app, available, availableAll, call, callStreaming, cancelCall, navigate, pushNotice, setInspectorOpen, withProject } from "./state.svelte";
 import type { Outcome } from "./ipc";
 import { t } from "./i18n";
-import { applyEvent, liveTurn, mergeTurns, type LiveTurn, type QaAbout, type QaConversation, type QaTurn, type SourceLocation } from "./qa";
+import { applyEvent, isTurn, liveTurn, mergeTurns, type LiveTurn, type QaAbout, type QaConversation, type QaTerminal, type QaTurn, type SourceLocation } from "./qa";
 import { coreSource, mockSource, QA_COMMANDS, type MockSample, type QaSource } from "./qa-source";
 import type { DocDetail, DocList } from "./commands";
 
@@ -33,6 +33,7 @@ export const qa = $state({
 });
 
 let mock: QaSource | null = null;
+
 
 /** 问答的数据来源：核心有全部 qa.* 时用核心；走查构建（--mode qa-mock）用模拟；都没有时为 null，入口不出现。 */
 export function qaSource(): QaSource | null {
@@ -220,7 +221,7 @@ async function send(request: { question: string; retry_of?: string; about?: QaAb
         ...(request.about ? { about: request.about } : {}),
         ...(request.config ? { config: request.config } : {}),
       };
-  const outcome: Outcome<QaTurn> = await source.ask(
+  const outcome: Outcome<QaTurn | QaTerminal> = await source.ask(
     params,
     (event) => {
       if (qa.live && same(project)) {
@@ -236,13 +237,17 @@ async function send(request: { question: string; retry_of?: string; about?: QaAb
   }
   const accepted = qa.live?.turn_id ?? null;
   qa.live = null;
-  if (outcome.data) {
+  // 完成与停止的回包是整轮；失败、超时、中断时回包是错误加终态摘要（`cli.qa-terminal`），整轮从 qa.show 读。
+  if (outcome.ok && isTurn(outcome.data)) {
     qa.turns = mergeTurns(qa.turns, [outcome.data]);
-  } else {
-    qa.error = outcome.error ?? null;
-    // 已经开始的一轮，终态在历史里（失败、取消也会提交）；没开始就被拒的，题目放回输入框。
-    if (accepted === null && !request.retry_of) {
-      qa.restore = request.question;
+  } else if (!outcome.ok) {
+    // 已经提交的一轮，失败原因在历史里那一轮上显示，不再另报错误；没开始就被拒的，报错并把题目放回输入框。
+    const committed = outcome.data !== undefined || accepted !== null;
+    if (!committed) {
+      qa.error = outcome.error ?? null;
+      if (!request.retry_of) {
+        qa.restore = request.question;
+      }
     }
   }
   if (qa.current === conversation) {

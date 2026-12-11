@@ -17,6 +17,7 @@ import type {
   QaSegment,
   QaShow,
   QaStreamEvent,
+  QaTerminal,
   QaTurn,
 } from "./qa";
 
@@ -28,8 +29,11 @@ export interface QaSource {
   rename(conversation: string, title: string): Promise<Outcome<QaConversation>>;
   /** 核心的 qa.delete 是破坏性命令：确认框在 Rust 一侧。 */
   remove(conversation: string): Promise<Outcome<{ conversation_id: string; deleted: boolean }>>;
-  /** 提问或重新生成；流事件经 `onEvent` 送来（核心接通 Channel 之前没有），终态以回包为准。 */
-  ask(params: QaAskParams, onEvent: (event: QaStreamEvent) => void, token: string): Promise<Outcome<QaTurn>>;
+  /**
+   * 提问或重新生成；流事件经 `onEvent` 送来，终态以回包为准。完成与停止时回包是整轮；
+   * 失败、超时、中断时是错误加终态摘要（与核心相同）。
+   */
+  ask(params: QaAskParams, onEvent: (event: QaStreamEvent) => void, token: string): Promise<Outcome<QaTurn | QaTerminal>>;
   cancel(turn: string): Promise<Outcome<QaCancel>>;
   cite(turn: string, citation: string): Promise<Outcome<QaCitation>>;
 }
@@ -48,7 +52,7 @@ export function coreSource(call: Call, stream: StreamCall, scope: <P extends obj
     show: (conversation_id, cursor) => call<QaShow>("qa.show", scope({ conversation_id, limit: 20, ...(cursor ? { cursor } : {}) })),
     rename: (conversation_id, title) => call<QaConversation>("qa.rename", scope({ conversation_id, title })),
     remove: (conversation_id) => call("qa.delete", scope({ conversation_id })),
-    ask: (params, onEvent, token) => stream<QaTurn, QaStreamEvent>("qa.ask", scope({ ...params }), onEvent, token),
+    ask: (params, onEvent, token) => stream<QaTurn | QaTerminal, QaStreamEvent>("qa.ask", scope({ ...params }), onEvent, token),
     cancel: (turn_id) => call<QaCancel>("qa.cancel", scope({ turn_id })),
     cite: (turn_id, citation_id) => call<QaCitation>("qa.cite", scope({ turn_id, citation_id })),
   };
@@ -211,18 +215,24 @@ export function mockSource(options: MockOptions): QaSource {
         seq += 1;
         onEvent({ ...base, seq, ...event } as QaStreamEvent);
       };
-      const finish = (turn: QaTurn): Outcome<QaTurn> => {
+      const finish = (turn: QaTurn): Outcome<QaTurn | QaTerminal> => {
         const done = { ...turn, elapsed_ms: Date.now() - started };
         turns.set(
           conversation.conversation_id,
           (turns.get(conversation.conversation_id) ?? []).map((entry) => (entry.turn_id === turnId ? done : entry)),
         );
         touch(conversation.conversation_id);
-        emit({ type: "finished", status: done.status === "running" ? "interrupted" : done.status, ...(done.reason ? { reason: done.reason } : {}), counts: done.counts });
-        return ok(done);
+        const status = done.status === "running" ? "interrupted" : done.status;
+        emit({ type: "finished", status, ...(done.reason ? { reason: done.reason } : {}), counts: done.counts });
+        if (status === "completed" || status === "cancelled") {
+          return ok(done);
+        }
+        // 与核心相同：失败类终态回包是错误加终态摘要。
+        const terminal: QaTerminal = { ...base, status, ...(done.reason ? { reason: done.reason } : {}), counts: done.counts };
+        return { ok: false, data: terminal, error: { code: "QA_MODEL_FAILED", message: "本轮未能取得模型回答" }, notices: [], suggestions: [] };
       };
       const stopped = () => cancelled.has(turnId);
-      const cancelledTurn = (): Outcome<QaTurn> => finish({ ...running, status: "cancelled", reason: "cancelled", counts: counts({ tool_attempts: 2 }) });
+      const cancelledTurn = (): Outcome<QaTurn | QaTerminal> => finish({ ...running, status: "cancelled", reason: "cancelled", counts: counts({ tool_attempts: 2 }) });
 
       emit({ type: "started" });
       emit({ type: "phase", phase: "waiting", counts: counts({ model_attempts: 0 }) });

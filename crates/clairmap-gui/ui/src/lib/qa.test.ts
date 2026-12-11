@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { answerText, applyEvent, canCopy, citationNumbers, conditionsText, liveTurn, mergeTurns, type QaCounts, type QaStreamEvent, type QaTurn } from "./qa";
+import { answerText, applyEvent, canCopy, isTurn, citationNumbers, conditionsText, liveTurn, mergeTurns, type QaCounts, type QaStreamEvent, type QaTurn } from "./qa";
 
 const COUNTS: QaCounts = { model_attempts: 1, tool_attempts: 1, read_bytes: 10, admitted_bytes: 5, truncated: false, citation_count: 0 };
 const BASE = { project_id: "p1", conversation_id: "c1", turn_id: "t1" };
@@ -79,6 +79,12 @@ describe("引用与复制", () => {
     expect(canCopy(turn({ status: "cancelled", answer: undefined }))).toBe(false);
     expect(canCopy(turn({ answer: { kind: "insufficient", segments: [], gaps: ["insufficient_evidence"] } }))).toBe(false);
     expect(answerText(turn(), "（模型生成）")).toBe("甲[1][2]\n乙[2]\n\n（模型生成）");
+  });
+
+  it("失败类回包是终态摘要，不当整轮合并（摘要里没有题目、模型、查询与引用）", () => {
+    expect(isTurn(turn())).toBe(true);
+    expect(isTurn({ project_id: "p1", conversation_id: "c1", turn_id: "t1", status: "failed", reason: "model_failed", counts: COUNTS })).toBe(false);
+    expect(isTurn(undefined)).toBe(false);
   });
 
   it("查询条件写成一行，键排序", () => {
