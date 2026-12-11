@@ -28,6 +28,40 @@ pub struct SearchTextParams {
     pub mask: bool,
 }
 
+/// 单项目活工作集的原值全文查询。
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchProjectTextParams {
+    pub project: Option<String>,
+    #[schemars(length(min = 1, max = 256), extend("x-untrusted" = true))]
+    pub query: String,
+    pub document: Option<String>,
+    #[schemars(range(min = 1, max = 50))]
+    pub limit: Option<u32>,
+    #[schemars(length(max = 1536))]
+    pub cursor: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchProjectText {
+    pub hits: Vec<LocatedTextHit>,
+    pub coverage: SearchProject,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub more: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LocatedTextHit {
+    pub kind: SearchKind,
+    pub location: crate::location::SourceLocation,
+    pub excerpt: SearchExcerpt,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IndexStatusParams {
@@ -233,6 +267,8 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
     vec![
         contract::<SearchTextParams>("cli.search-text-params", V),
         contract::<SearchText>("cli.search-text", V),
+        contract::<SearchProjectTextParams>("cli.search-project-text-params", V),
+        contract::<SearchProjectText>("cli.search-project-text", V),
         contract::<IndexStatusParams>("cli.search-index-status-params", V),
         contract::<IndexStatus>("cli.search-index-status", V),
         contract::<IndexRunParams>("cli.search-index-run-params", V),

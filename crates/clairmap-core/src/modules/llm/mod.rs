@@ -22,6 +22,7 @@
 
 mod client;
 pub(crate) mod config;
+pub(crate) mod dispatch;
 mod exchange;
 mod gate;
 mod ground;
@@ -32,6 +33,7 @@ pub(crate) mod hw;
 mod net;
 pub(crate) mod probe;
 mod protocol;
+pub(crate) mod qa;
 mod route;
 pub(crate) mod run;
 mod schema;

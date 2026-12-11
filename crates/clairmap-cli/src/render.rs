@@ -75,6 +75,9 @@ mod note;
 #[path = "render_project.rs"]
 mod project;
 
+#[path = "render_qa.rs"]
+pub(super) mod qa;
+
 #[path = "render_relation.rs"]
 mod relation;
 
@@ -108,6 +111,7 @@ const TABLES: &[&[(&str, Renderer)]] = &[
     note::RENDERERS,
     // `project` 组此后新增的命令
     project::RENDERERS,
+    qa::RENDERERS,
     // `relation` 组（预留，M1 切片 9）
     relation::RENDERERS,
     // 规则的版本化展示结果

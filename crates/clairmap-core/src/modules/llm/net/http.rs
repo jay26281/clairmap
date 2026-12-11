@@ -102,6 +102,32 @@ pub(crate) fn post(
     cancel: &dyn Fn() -> bool,
     sink: &mut dyn FnMut(&[u8]) -> Result<(), HttpError>,
 ) -> Result<u16, HttpError> {
+    post_admitted(
+        addr,
+        endpoint,
+        path,
+        headers,
+        body,
+        limits,
+        cancel,
+        &mut || true,
+        sink,
+    )
+}
+
+/// 问答在闸门、建连与握手之后，紧贴首次写出前提交资料复核和发送审计。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn post_admitted(
+    addr: SocketAddr,
+    endpoint: &Endpoint,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    limits: &Limits,
+    cancel: &dyn Fn() -> bool,
+    admit: &mut dyn FnMut() -> bool,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), HttpError>,
+) -> Result<u16, HttpError> {
     let started = Instant::now();
     if cancel() {
         return Err(HttpError::Cancelled);
@@ -110,7 +136,7 @@ pub(crate) fn post(
         TcpStream::connect_timeout(&addr, limits.connect).map_err(|_| HttpError::Connect)?;
     let _ = socket.set_nodelay(true);
     socket
-        .set_write_timeout(Some(limits.idle))
+        .set_write_timeout(Some(POLL.min(limits.idle)))
         .map_err(|_| HttpError::Io)?;
     let mut stream: Box<dyn Transport> = if endpoint.secure {
         socket
@@ -119,6 +145,12 @@ pub(crate) fn post(
         let mut connection = tls::client(&endpoint.host).map_err(|_| HttpError::Tls)?;
         let mut socket = socket;
         while connection.is_handshaking() {
+            if cancel() {
+                return Err(HttpError::Cancelled);
+            }
+            if started.elapsed() >= limits.connect {
+                return Err(HttpError::Timeout);
+            }
             connection
                 .complete_io(&mut socket)
                 .map_err(|_| HttpError::Tls)?;
@@ -155,11 +187,10 @@ pub(crate) fn post(
         head.push_str("\r\n");
     }
     head.push_str("\r\n");
-    stream
-        .write_all(head.as_bytes())
-        .and_then(|()| stream.write_all(body))
-        .and_then(|()| stream.flush())
-        .map_err(|error| write_error(&error))?;
+    if !admit() {
+        return Err(HttpError::Cancelled);
+    }
+    write_request(&mut *stream, head.as_bytes(), body, started, limits, cancel)?;
 
     let mut reader = Reader {
         stream: &mut stream,
@@ -187,6 +218,64 @@ pub(crate) fn post(
     }
     reader.read_body(&response, limits.max_body, sink)?;
     Ok(response.status)
+}
+
+fn write_request(
+    stream: &mut dyn Transport,
+    head: &[u8],
+    body: &[u8],
+    started: Instant,
+    limits: &Limits,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), HttpError> {
+    let mut latest = Instant::now();
+    let mut checkpoint = |progress: bool| {
+        if cancel() {
+            return Err(HttpError::Cancelled);
+        }
+        if started.elapsed() >= limits.total || latest.elapsed() >= limits.idle {
+            return Err(HttpError::Timeout);
+        }
+        if progress {
+            latest = Instant::now();
+        }
+        Ok(())
+    };
+    for bytes in std::iter::once(head).chain(body.chunks(8192)) {
+        let mut pending = bytes;
+        while !pending.is_empty() {
+            checkpoint(false)?;
+            match stream.write(pending) {
+                Ok(0) => return Err(HttpError::InterruptedStream),
+                Ok(count) => {
+                    pending = &pending[count..];
+                    checkpoint(true)?;
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(error) => return Err(write_error(&error)),
+            }
+        }
+    }
+    loop {
+        checkpoint(false)?;
+        match stream.flush() {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(error) => return Err(write_error(&error)),
+        }
+    }
 }
 
 fn write_error(error: &io::Error) -> HttpError {

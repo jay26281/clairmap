@@ -72,6 +72,9 @@ pub(crate) struct ResultPage {
     pub data: SearchText,
     /// 当 SQLite 在一页中间被取消时，已验证结果仍可交付。
     seen: HashSet<Identity>,
+    /// 续读从上一页最后一条已接收记录之前推进。
+    pub(super) before: i64,
+    pub(super) last_delivered: Option<i64>,
 }
 
 impl ResultPage {
@@ -103,6 +106,8 @@ impl ResultPage {
                 more: None,
             },
             seen: HashSet::new(),
+            before: i64::MAX,
+            last_delivered: None,
         }
     }
 
@@ -168,7 +173,7 @@ pub(super) trait CandidateFilter {
     fn representative_required(&self) -> bool;
 }
 
-struct Unfiltered;
+pub(super) struct Unfiltered;
 
 impl CandidateFilter for Unfiltered {
     fn prepare(&mut self, _: &[store::Mapping], _: &mut WorkBudget) -> Result<bool, SqlError> {
@@ -197,7 +202,7 @@ pub(super) fn visit_filtered(
         return Ok(());
     }
     let phrase = literal::phrase(r.query);
-    let mut before = i64::MAX;
+    let mut before = output.before;
     let mut alive = HashMap::new();
     let mut generations = HashMap::new();
     if r.limit == 0 && !r.probe_more {
@@ -338,6 +343,7 @@ pub(super) fn visit_filtered(
                 output.truncate();
                 return Ok(());
             }
+            output.last_delivered = Some(m.rid);
             output.seen.insert(checked.key);
             if !r.probe_more && output.seen.len() >= r.limit {
                 return Ok(());

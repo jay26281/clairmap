@@ -647,6 +647,7 @@ pub(crate) struct LiveEntityFilter<'a> {
 }
 
 pub(crate) struct LiveEntityMatch {
+    pub(crate) evidence: Option<GraphEvidence>,
     pub(crate) summary: Option<EntitySummary>,
     pub(crate) documents: BTreeSet<String>,
 }
@@ -772,6 +773,7 @@ pub(crate) fn live_entity_page(
             if !charge((supports.len() as u32) * 2, 512 * supports.len()) {
                 return Err(ReadError::Budget);
             }
+            let mut evidence = None;
             let mut documents = BTreeSet::new();
             let (_, retired, count) =
                 inspect_supports_with(snap, &supports, false, |e, eligible| {
@@ -788,12 +790,16 @@ pub(crate) fn live_entity_page(
                         return Ok(false);
                     }
                     documents.insert(e.document_id.clone());
+                    if with_summary && snap.view.is_bounded() {
+                        evidence = Some(e.clone());
+                    }
                     Ok(true)
                 })?;
             if retired || documents.is_empty() {
                 return Ok(None);
             }
             Ok(Some(LiveEntityMatch {
+                evidence,
                 summary: with_summary
                     .then(|| make_summary(snap, &basis, count, false))
                     .transpose()?,

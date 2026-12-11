@@ -50,6 +50,11 @@ pub(crate) trait Io {
     /// 安装 Ctrl-C 的处理并返回中断源（第一次 Ctrl-C 只置标志，第二次立即以 130 退出，见
     /// `clairmap_platform::interrupt`）。只在支持中断的命令执行前调用；装不上时为 `None`，Ctrl-C 保持直接结束进程。
     fn interrupt(&self) -> Option<Interrupt>;
+
+    /// 写一条已校验的问答预览。终态仍由通用输出层写出。
+    fn write_preview(&self, _text: &str) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// 真实的标准流。
@@ -84,6 +89,12 @@ impl Io for StdIo {
 
     fn interrupt(&self) -> Option<Interrupt> {
         clairmap_platform::interrupt::install().ok()
+    }
+
+    fn write_preview(&self, text: &str) -> std::io::Result<()> {
+        let mut out = std::io::stdout().lock();
+        out.write_all(text.as_bytes())?;
+        out.flush()
     }
 }
 

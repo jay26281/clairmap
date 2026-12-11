@@ -1,0 +1,250 @@
+//! 每次联网独立取得名额。在 HTTP 写出之前，提交来源复核和出机审计。
+
+use std::time::Instant;
+
+use clairmap_contracts::{
+    audit::AuditAction,
+    llm_cmd::AddressClass,
+    qa_cmd::{QaReason, QaTurn},
+};
+use sha2::{Digest, Sha256};
+
+use super::{Failure, Run, class, elapsed, encode_sources, kind, new_id, storage};
+use crate::{
+    infra::db::{AuditDetail, OpSpec, SqlError, hex_lower},
+    modules::{
+        llm::{
+            dispatch::{Dispatch, Lane},
+            qa::{SendError, Usage},
+        },
+        qa,
+    },
+};
+
+pub(super) struct Exchange {
+    id: String,
+    started: Instant,
+    pub(super) reason: Option<QaReason>,
+}
+
+impl Run<'_> {
+    pub(super) fn attempt(
+        &self,
+        turn: &QaTurn,
+        body: &str,
+        sink: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<(Exchange, bool), Failure> {
+        self.checkpoint()?;
+        let id = new_id().map_err(storage)?;
+        let started = Instant::now();
+        let model = &turn.model;
+        let dispatch = Dispatch::new(
+            self.global,
+            &model.config_id,
+            self.model.slots(),
+            self.session.via,
+        )
+        .map_err(|_| QaReason::ModelUnavailable)?;
+        let detail = || {
+            AuditDetail::new()
+                .id("exchange_id", &id)
+                .id("config_id", &model.config_id)
+                .label("destination", kind(model.destination))
+        };
+        let spec = || OpSpec::new(AuditAction::QaSend, self.session.via).target(&turn.turn_id);
+        let stop = || self.checkpoint().is_err();
+        let mut denial = None;
+        let mut audit_error = None;
+        let mut admitted = false;
+        let mut before = |address| {
+            let refusal = self
+                .checkpoint()
+                .err()
+                .or_else(|| {
+                    (!self.model.current(self.global)).then_some(QaReason::ConfigurationChanged)
+                })
+                .or_else(|| (!self.check_sources()).then_some(QaReason::SourceChanged));
+            if let Some(reason) = refusal {
+                denial = Some(reason);
+                return false;
+            }
+            let values = match encode_sources(self.sources) {
+                Ok(values) => values,
+                Err(error) => {
+                    audit_error = Some(error);
+                    return false;
+                }
+            };
+            let digest = hex_lower(&Sha256::digest(body.as_bytes()));
+            let written = self.session.db.write(
+                spec().detail(
+                    detail()
+                        .label("status", "admitted")
+                        .label("address", address_label(address))
+                        .count("request_bytes", body.len() as u64)
+                        .count("source_count", values.len() as u64)
+                        .count("project_items", values.len() as u64 + 1),
+                ),
+                |tx| {
+                    // 取消标记若先提交，整个准入事务回滚。
+                    match qa::admit(tx, turn, &id, self.model.revision(), body, &digest, &values)? {
+                        true => Ok(()),
+                        false => Err(SqlError::invalid_input("问答已经停止")),
+                    }
+                },
+            );
+            match written {
+                Ok(()) => {
+                    admitted = true;
+                    true
+                }
+                Err(error) => {
+                    if matches!(
+                        self.session
+                            .db
+                            .read(|view| qa::cancel_state(view, &turn.turn_id)),
+                        Ok(Some(
+                            clairmap_contracts::qa_cmd::QaCancelState::AlreadyRequested
+                        ))
+                    ) {
+                        denial = Some(QaReason::Cancelled);
+                    } else {
+                        audit_error = Some(storage(error));
+                    }
+                    false
+                }
+            }
+        };
+        let permit = if model.destination == clairmap_contracts::llm_cmd::LlmKind::Online {
+            None
+        } else {
+            dispatch
+                .acquire(Lane::Foreground, Some(self.deadline), &stop)
+                .map_err(|_| QaReason::ModelUnavailable)?
+        };
+        let outcome = if permit.is_some() {
+            self.model.send(
+                self.global,
+                body.as_bytes(),
+                self.deadline,
+                &stop,
+                &mut before,
+                sink,
+            )
+        } else if model.destination == clairmap_contracts::llm_cmd::LlmKind::Online {
+            Err(SendError::Online)
+        } else {
+            Err(SendError::Cancelled)
+        };
+        if outcome == Err(SendError::RateLimited) {
+            dispatch
+                .rate_limited()
+                .map_err(|_| QaReason::ModelUnavailable)?;
+        }
+        drop(permit);
+        if let Some(error) = audit_error {
+            return Err(error.into());
+        }
+        let mut reason = denial.or_else(|| self.checkpoint().err()).or_else(|| {
+            outcome.err().map(|err| match err {
+                SendError::Cancelled => QaReason::Cancelled,
+                SendError::Timeout => QaReason::Timeout,
+                SendError::Online => QaReason::GateOnline,
+                SendError::Invalid | SendError::Rejected => QaReason::InvalidOutput,
+                SendError::RateLimited | SendError::Connection => QaReason::ModelFailed,
+            })
+        });
+        if !admitted {
+            let denied = reason.unwrap_or(QaReason::ModelFailed);
+            reason = Some(denied);
+            self.session
+                .db
+                .write_recording_failure(
+                    spec().detail(
+                        detail()
+                            .label("status", "denied")
+                            .label("reason", class(denied)),
+                    ),
+                    |tx| qa::reject(tx, turn, &id, self.model.revision()),
+                )
+                .map_err(storage)?;
+        }
+        Ok((
+            Exchange {
+                id,
+                started,
+                reason,
+            },
+            admitted,
+        ))
+    }
+
+    pub(super) fn close_exchange(
+        &self,
+        turn: &QaTurn,
+        exchange: Exchange,
+        verdict: Result<Option<&str>, QaReason>,
+        usage: Usage,
+    ) -> Result<(), Failure> {
+        let ms = elapsed(exchange.started);
+        let (status, reason, output) = match verdict {
+            Ok(output) => ("done", None, output),
+            Err(reason) => (
+                if reason == QaReason::Cancelled {
+                    "cancelled"
+                } else {
+                    "failed"
+                },
+                Some(class(reason)),
+                None,
+            ),
+        };
+        let mut detail = AuditDetail::new()
+            .id("exchange_id", &exchange.id)
+            .id("config_id", &turn.model.config_id)
+            .label("destination", kind(turn.model.destination))
+            .label("status", status)
+            .count("elapsed_ms", ms);
+        if let Some(reason) = reason {
+            detail = detail.label("reason", reason);
+        }
+        if let Some(count) = usage.input {
+            detail = detail.count("input_tokens", count);
+        }
+        if let Some(count) = usage.output {
+            detail = detail.count("output_tokens", count);
+        }
+        let spec = OpSpec::new(AuditAction::LlmCall, self.session.via)
+            .target(&turn.turn_id)
+            .detail(detail);
+        let close = |tx: &mut crate::infra::db::Tx<'_>| {
+            qa::close_exchange(
+                tx,
+                &exchange.id,
+                qa::ExchangeFinish {
+                    status,
+                    reason,
+                    output,
+                    elapsed_ms: ms,
+                    input_tokens: usage.input,
+                    output_tokens: usage.output,
+                },
+            )
+        };
+        if reason.is_some() {
+            self.session.db.write_recording_failure(spec, close)
+        } else {
+            self.session.db.write(spec, close)
+        }
+        .map_err(storage)?;
+        Ok(())
+    }
+}
+
+fn address_label(address: AddressClass) -> &'static str {
+    match address {
+        AddressClass::Loopback => "loopback",
+        AddressClass::Private => "private",
+        AddressClass::Public => "public",
+    }
+}

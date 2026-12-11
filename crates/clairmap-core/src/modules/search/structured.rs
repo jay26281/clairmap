@@ -390,6 +390,9 @@ pub(crate) fn decode(ids: &HmacIds, command: &str, text: &str) -> Result<Cursor,
 }
 
 pub(crate) fn revision(view: &Query<'_>) -> Result<u64, SqlError> {
+    if view.is_bounded() {
+        return audit::qa_data_revision(view);
+    }
     audit::count_events(view, &audit::EventFilter::default())
 }
 
@@ -406,6 +409,23 @@ pub(crate) fn run_query(
     params: &SearchQueryParams,
     selectors: &QuerySelectors,
 ) -> Result<SearchQuery, QueryError> {
+    run_query_with_evidence(view, global, ids, project, params, selectors).map(|(data, _)| data)
+}
+
+pub(crate) fn run_query_with_evidence(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    ids: &HmacIds,
+    project: &str,
+    params: &SearchQueryParams,
+    selectors: &QuerySelectors,
+) -> Result<
+    (
+        SearchQuery,
+        Vec<Option<clairmap_contracts::entity::GraphEvidence>>,
+    ),
+    QueryError,
+> {
     let previous = params
         .cursor
         .as_deref()
@@ -489,11 +509,14 @@ pub(crate) fn run_query(
             )?;
             Ok((result, snap.generation, snap.projection()))
         })?;
-    let items = page
-        .items
-        .into_iter()
-        .map(|item| item.summary.ok_or(QueryError::Internal))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut evidence = Vec::new();
+    let mut items = Vec::with_capacity(page.items.len());
+    for item in page.items {
+        items.push(item.summary.ok_or(QueryError::Internal)?);
+        if view.is_bounded() {
+            evidence.push(item.evidence);
+        }
+    }
     let next_cursor = page
         .next
         .map(|position| {
@@ -519,12 +542,15 @@ pub(crate) fn run_query(
     if budget_stopped {
         gaps.push(SearchQueryGap::WorkBudgetExhausted);
     }
-    Ok(SearchQuery {
-        items,
-        next_cursor,
-        projection,
-        gaps,
-    })
+    Ok((
+        SearchQuery {
+            items,
+            next_cursor,
+            projection,
+            gaps,
+        },
+        evidence,
+    ))
 }
 
 /// D160：同一快照批量取具有活跃支持的文档。仅查图，不读提及展示详情。

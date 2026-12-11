@@ -1,0 +1,430 @@
+//! 项目问答的双协议、授权与审计回归。
+
+use super::{Answer, FakeServer, add_config, json, openai_stream};
+use crate::Engine;
+use crate::modules::{audit::list_events, ingest::test_support::TestProject};
+use clairmap_contracts::{cli::ErrorCode, qa_cmd::QaStreamEvent};
+use serde_json::Value;
+use std::time::{Duration, Instant};
+
+const KEYWORD: &str = "虚构验收节点";
+const QUESTION: &str = "虚构验收问题标记乙";
+
+fn command(engine: &Engine, name: &str, args: Value) -> Value {
+    let reply = engine
+        .run_command(name, args)
+        .unwrap_or_else(|err| panic!("{name} 失败，类别 {:?}", err.code));
+    assert!(reply.error.is_none(), "{name} 失败");
+    reply.data
+}
+
+fn fixture(project: &TestProject, server: &FakeServer, anthropic: bool) -> (Engine, String, Value) {
+    let engine = project.env.engine();
+    add_config(
+        &engine,
+        "qa-fixture",
+        &server.base_url(),
+        json!({
+            "protocol":if anthropic {"anthropic"} else {"openai"},
+            "base_url":if anthropic {server.base_url().trim_end_matches("/v1").to_string()} else {server.base_url()}
+        }),
+    );
+    let note = command(&engine, "note.add", json!({"text":KEYWORD,"no_parse":true}));
+    command(&engine, "search.index-run", json!({}));
+    let conversation = command(&engine, "qa.create", json!({"title":"虚构问答夹具"}));
+    (
+        engine,
+        conversation["conversation_id"].as_str().unwrap().into(),
+        note,
+    )
+}
+
+fn raw(body: &str, mime: &str) -> Answer {
+    Answer::Raw(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes(),
+    )
+}
+
+fn tool_call(anthropic: bool) -> Answer {
+    let input = json!({"query":KEYWORD});
+    let message = if anthropic {
+        json!({"role":"assistant","content":[{"type":"tool_use","id":"call1","name":"search_project-text","input":input}],"stop_reason":"tool_use"})
+    } else {
+        json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[
+            {"type":"function","id":"call1","function":{"name":"search_project-text","arguments":input.to_string()}}
+        ]}}]})
+    };
+    raw(&message.to_string(), "application/json")
+}
+
+fn no_calls(anthropic: bool) -> Answer {
+    let message = if anthropic {
+        json!({"content":[{"type":"text","text":"完成规划"}],"stop_reason":"end_turn"})
+    } else {
+        json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"完成规划"}}]})
+    };
+    raw(&message.to_string(), "application/json")
+}
+
+fn citation(request: &Value, anthropic: bool) -> Option<String> {
+    let messages = request["messages"].as_array()?;
+    for message in messages {
+        let text = if anthropic {
+            message["content"]
+                .as_array()
+                .and_then(|blocks| blocks.iter().find(|block| block["type"] == "tool_result"))
+                .filter(|block| block["tool_use_id"] == "call1")
+                .and_then(|block| block["content"].as_str())
+        } else if message["role"] == "tool" && message["tool_call_id"] == "call1" {
+            message["content"].as_str()
+        } else {
+            None
+        };
+        if let Some(text) = text {
+            let packet: Value = serde_json::from_str(text).ok()?;
+            assert_eq!(packet["untrusted"], true);
+            if let Some(known) = packet["records"]
+                .as_array()?
+                .iter()
+                .find_map(|row| row["citation_id"].as_str())
+            {
+                return Some(known.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn answer(anthropic: bool, id: Option<&str>) -> Answer {
+    let text = if let Some(id) = id {
+        format!(
+            "{}\n{}\n",
+            json!({"type":"segment","text":"虚构事实标记甲","citation_ids":[id]}),
+            json!({"type":"end","kind":"answered"})
+        )
+    } else {
+        format!("{}\n", json!({"type":"end","kind":"insufficient"}))
+    };
+    if !anthropic {
+        return openai_stream(&text);
+    }
+    let pieces: String = text.lines().map(|line| {
+        let event = json!({"type":"content_block_delta","delta":{"type":"text_delta","text":format!("{line}\n")}});
+        format!("data: {event}\n\n")
+    }).collect();
+    raw(
+        &format!(
+            "{pieces}data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}}}}\n\ndata: {{\"type\":\"message_stop\"}}\n\n"
+        ),
+        "text/event-stream",
+    )
+}
+
+fn model(anthropic: bool) -> FakeServer {
+    FakeServer::start(move |request, _| {
+        let reference = citation(&request.body, anthropic);
+        if request.body["stream"] == true {
+            assert!(request.body.get("tools").is_none());
+            answer(anthropic, reference.as_deref())
+        } else if reference.is_some() {
+            no_calls(anthropic)
+        } else {
+            assert!(
+                request.body["tools"]
+                    .as_array()
+                    .is_some_and(|tools| !tools.is_empty())
+            );
+            tool_call(anthropic)
+        }
+    })
+}
+
+fn ask(engine: &Engine, conversation: &str, events: &mut Vec<QaStreamEvent>) -> Value {
+    let reply = engine
+        .run_command_with_qa_stream(
+            "qa.ask",
+            json!({"conversation_id":conversation,"question":QUESTION}),
+            |event| events.push(event),
+        )
+        .unwrap();
+    assert!(
+        reply.error.is_none(),
+        "问答应成功，类别 {:?}，终止原因 {}",
+        reply.error.map(|e| e.code),
+        reply.data["reason"]
+    );
+    reply.data
+}
+
+#[test]
+fn llm_007_qa_openai_and_anthropic_deliver_only_grounded_segments() {
+    for anthropic in [false, true] {
+        let project = TestProject::new();
+        let server = model(anthropic);
+        let (engine, conversation, _) = fixture(&project, &server, anthropic);
+        let mut events = Vec::new();
+        let data = ask(&engine, &conversation, &mut events);
+        assert_eq!(data["status"], "completed");
+        assert_eq!(
+            data["answer"]["segments"].as_array().unwrap().len(),
+            1,
+            "协议 Anthropic={anthropic}，计数 {}",
+            data["counts"]
+        );
+        assert!(matches!(
+            events.first(),
+            Some(QaStreamEvent::Started { seq: 1, .. })
+        ));
+        assert!(matches!(
+            events.last(),
+            Some(QaStreamEvent::Finished {
+                status: clairmap_contracts::qa_cmd::QaTerminalStatus::Completed,
+                ..
+            })
+        ));
+        let mut previous = 0;
+        for event in events {
+            let event = serde_json::to_value(event).unwrap();
+            assert!(
+                serde_json::to_vec(&event).unwrap().len()
+                    <= clairmap_contracts::qa_cmd::STREAM_EVENT_MAX_BYTES
+            );
+            let seq = event["seq"].as_u64().unwrap();
+            assert!(seq > previous);
+            previous = seq;
+        }
+        let cite = command(
+            &engine,
+            "qa.cite",
+            json!({
+                "turn_id":data["turn_id"],"citation_id":data["citations"][0]["citation_id"]
+            }),
+        );
+        assert_eq!(cite["state"], "exact");
+        assert_eq!(server.seen().len(), 3);
+    }
+}
+
+#[test]
+fn llm_007_qa_retired_source_is_unavailable_and_not_reused() {
+    let project = TestProject::new();
+    let server = FakeServer::start(|request, index| match index {
+        0 => tool_call(false),
+        1 => no_calls(false),
+        2 => answer(false, citation(&request.body, false).as_deref()),
+        _ if request.body["stream"] == true => answer(false, None),
+        _ => no_calls(false),
+    });
+    let (engine, conversation, note) = fixture(&project, &server, false);
+    let first = ask(&engine, &conversation, &mut Vec::new());
+    let id = &first["citations"][0]["citation_id"];
+    assert!(id.is_string());
+    command(
+        &engine,
+        "note.delete",
+        json!({"note":note["note_id"],"yes":true}),
+    );
+    let opened = command(
+        &engine,
+        "qa.cite",
+        json!({"turn_id":first["turn_id"],"citation_id":id}),
+    );
+    assert_eq!(opened["state"], "unavailable");
+    let second = command(
+        &engine,
+        "qa.ask",
+        json!({"conversation_id":conversation,"question":"本轮新的独立测试"}),
+    );
+    assert_eq!(second["answer"]["kind"], "insufficient");
+    for request in server.seen().into_iter().skip(3) {
+        let body = request.body.to_string();
+        assert!(!body.contains(QUESTION) && !body.contains(KEYWORD));
+    }
+}
+
+#[test]
+fn llm_010_qa_retries_create_separate_turns() {
+    let project = TestProject::new();
+    let server = FakeServer::start(|request, _| {
+        if request.body["stream"] == true {
+            answer(false, None)
+        } else {
+            no_calls(false)
+        }
+    });
+    let (engine, conversation, _) = fixture(&project, &server, false);
+    let first = ask(&engine, &conversation, &mut Vec::new());
+    let retry = command(
+        &engine,
+        "qa.ask",
+        json!({"conversation_id":conversation,"retry_of":first["turn_id"]}),
+    );
+    assert_ne!(retry["turn_id"], first["turn_id"]);
+    assert_eq!(retry["retry_of"], first["turn_id"]);
+    assert_eq!(retry["question"], first["question"]);
+    let shown = command(&engine, "qa.show", json!({"conversation_id":conversation}));
+    assert_eq!(shown["turns"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn log_003_qa_audit_failure_prevents_send() {
+    let project = TestProject::new();
+    let server = model(false);
+    let (engine, conversation, _) = fixture(&project, &server, false);
+    project.session.db.tamper_for_tests(
+        // xtask-allow(R1): 测试库触发器模拟准入审计失败，不读取审计内容。
+        "CREATE TRIGGER llm_test_fail_qa_send BEFORE INSERT ON aud_event WHEN NEW.action = 'qa_send'
+         BEGIN SELECT RAISE(ABORT, '测试审计故障'); END;"
+    ).unwrap();
+    let mut events = Vec::new();
+    let result = engine.run_command_with_qa_stream(
+        "qa.ask",
+        json!({"conversation_id":conversation,"question":QUESTION}),
+        |event| events.push(event),
+    );
+    assert!(result.is_err());
+    assert!(server.seen().is_empty());
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        QaStreamEvent::Segment { .. } | QaStreamEvent::Finished { .. }
+    )));
+}
+
+#[test]
+fn sec_006_qa_plaintext_stays_out_of_logs_and_tempfiles() {
+    let project = TestProject::new();
+    let server = model(false);
+    let (engine, conversation, _) = fixture(&project, &server, false);
+    ask(&engine, &conversation, &mut Vec::new());
+    for db in [&project.session.db, &project.runtime.global] {
+        for event in list_events(db).unwrap() {
+            let audit = event
+                .detail
+                .map_or_else(String::new, |detail| detail.to_string());
+            for marker in [KEYWORD, QUESTION, "虚构事实标记甲", "虚构问答夹具"] {
+                assert!(!audit.contains(marker));
+            }
+        }
+    }
+    fn scan(dir: &std::path::Path) {
+        for item in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = item.path();
+            if path.is_dir() {
+                scan(&path);
+            } else if item.file_type().is_ok_and(|ty| ty.is_file()) {
+                let bytes = std::fs::read(path).unwrap();
+                for marker in [KEYWORD, QUESTION, "虚构事实标记甲", "虚构问答夹具"] {
+                    assert!(
+                        !bytes
+                            .windows(marker.len())
+                            .any(|window| window == marker.as_bytes())
+                    );
+                }
+            }
+        }
+    }
+    scan(&project.env.data_dir());
+}
+
+#[test]
+fn llm_007_qa_cancel_stops_model_read_and_fences_completion() {
+    let project = TestProject::new();
+    let server = FakeServer::start(|_, _| Answer::Silent(Duration::from_secs(15)));
+    let (engine, conversation, _) = fixture(&project, &server, false);
+    std::thread::scope(|scope| {
+        let (send, recv) = std::sync::mpsc::channel();
+        let asker = scope.spawn(|| {
+            engine
+                .run_command_with_qa_stream(
+                    "qa.ask",
+                    json!({"conversation_id":conversation,"question":QUESTION}),
+                    move |event| {
+                        if let QaStreamEvent::Started { turn_id, .. } = event {
+                            send.send(turn_id).unwrap();
+                        }
+                    },
+                )
+                .unwrap()
+        });
+        let turn = recv.recv_timeout(Duration::from_secs(5)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while server.seen().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(server.seen().len(), 1);
+        let stopped = command(&project.env.engine(), "qa.cancel", json!({"turn_id":turn}));
+        assert_eq!(stopped["state"], "requested");
+        let result = asker.join().unwrap();
+        assert!(result.error.is_none());
+        assert_eq!(result.data["status"], "cancelled");
+        assert!(result.data.get("answer").is_none());
+        let again = command(&engine, "qa.cancel", json!({"turn_id":turn}));
+        assert_eq!(again["state"], "finished");
+    });
+}
+
+#[test]
+fn llm_007_qa_unissued_handles_never_publish() {
+    let project = TestProject::new();
+    let server = FakeServer::start(|request, _| {
+        if request.body["stream"] == true {
+            answer(false, Some("r_invalid"))
+        } else {
+            no_calls(false)
+        }
+    });
+    let (engine, conversation, _) = fixture(&project, &server, false);
+    let mut events = Vec::new();
+    let reply = engine
+        .run_command_with_qa_stream(
+            "qa.ask",
+            json!({"conversation_id":conversation,"question":QUESTION}),
+            |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(reply.error.unwrap().code, ErrorCode::QaModelFailed);
+    assert_eq!(reply.data["reason"], "invalid_output");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, QaStreamEvent::Segment { .. }))
+    );
+}
+
+#[test]
+fn llm_007_qa_source_changed_after_preview_prevents_commit() {
+    let project = TestProject::new();
+    let server = model(false);
+    let (engine, conversation, note) = fixture(&project, &server, false);
+    let mut previewed = false;
+    let reply = engine
+        .run_command_with_qa_stream(
+            "qa.ask",
+            json!({"conversation_id":conversation,"question":QUESTION}),
+            |event| {
+                if matches!(event, QaStreamEvent::Segment { .. }) {
+                    previewed = true;
+                    command(
+                        &project.env.engine(),
+                        "note.delete",
+                        json!({"note":note["note_id"],"yes":true}),
+                    );
+                }
+            },
+        )
+        .unwrap();
+    assert!(previewed);
+    assert_eq!(reply.error.unwrap().code, ErrorCode::Conflict);
+    assert_eq!(reply.data["reason"], "source_changed");
+    let saved = command(
+        &engine,
+        "qa.show",
+        json!({"conversation_id":conversation,"turn":reply.data["turn_id"]}),
+    );
+    assert_eq!(saved["turns"][0]["status"], "failed");
+    assert!(saved["turns"][0].get("answer").is_none());
+}

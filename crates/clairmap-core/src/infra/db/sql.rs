@@ -12,6 +12,8 @@
 //!   表结构只能经迁移改变（ADR-0027 第 9 条），业务代码没有别的路径。
 //! - 只读查询只允许白名单内的只读 `PRAGMA`（读取 `table_info` 等，不带赋值），不允许事务控制与 `ATTACH`。
 
+use std::cell::Cell;
+
 use rusqlite::types::{ToSql, ToSqlOutput, Value, ValueRef};
 use rusqlite::{CachedStatement, Connection};
 
@@ -357,10 +359,69 @@ pub(super) fn query_all<T>(
     Ok(out)
 }
 
+/// 单次受限快照在复制字段前扣除行数和原始字节，包含稍后被过滤的行。
+pub(crate) struct ReadBudget {
+    rows: Cell<usize>,
+    bytes: Cell<usize>,
+    maximum_bytes: usize,
+    exhausted: Cell<bool>,
+}
+
+impl ReadBudget {
+    pub(crate) fn new(rows: usize, bytes: usize) -> Self {
+        Self {
+            rows: Cell::new(rows),
+            bytes: Cell::new(bytes),
+            maximum_bytes: bytes,
+            exhausted: Cell::new(false),
+        }
+    }
+
+    pub(crate) fn exhausted(&self) -> bool {
+        self.exhausted.get()
+    }
+
+    pub(crate) fn bytes_read(&self) -> usize {
+        self.maximum_bytes - self.bytes.get()
+    }
+
+    fn stop(&self) -> SqlError {
+        self.exhausted.set(true);
+        SqlError::invalid_input("读取超出工作预算")
+    }
+
+    fn charge_bytes(&self, bytes: usize) -> Result<(), SqlError> {
+        if self.exhausted() {
+            return Err(self.stop());
+        }
+        let Some(remaining) = self.bytes.get().checked_sub(bytes) else {
+            self.bytes.set(0);
+            return Err(self.stop());
+        };
+        self.bytes.set(remaining);
+        Ok(())
+    }
+
+    fn charge_row(&self, row: &Row<'_>) -> Result<(), SqlError> {
+        let rows = self.rows.get().checked_sub(1).ok_or_else(|| self.stop())?;
+        self.rows.set(rows);
+        for index in 0..row.inner.as_ref().column_count() {
+            let size = match row.inner.get_ref(index)? {
+                ValueRef::Text(text) | ValueRef::Blob(text) => text.len(),
+                ValueRef::Integer(_) | ValueRef::Real(_) => 8,
+                ValueRef::Null => 0,
+            };
+            self.charge_bytes(size)?;
+        }
+        Ok(())
+    }
+}
+
 /// 只读查询句柄：`Db::read` 的闭包拿到它，`Tx::query_view` 也能取得（看得到本事务尚未提交的写入）。
 pub(crate) struct Query<'c> {
     conn: &'c Connection,
     guard: Guard,
+    budget: Option<&'c ReadBudget>,
 }
 
 impl<'c> Query<'c> {
@@ -369,6 +430,7 @@ impl<'c> Query<'c> {
         Self {
             conn,
             guard: Guard::Read,
+            budget: None,
         }
     }
 
@@ -377,7 +439,31 @@ impl<'c> Query<'c> {
         Self {
             conn,
             guard: Guard::Write,
+            budget: None,
         }
+    }
+
+    pub(crate) fn bounded<'a>(&'a self, budget: &'a ReadBudget) -> Query<'a> {
+        Query {
+            conn: self.conn,
+            guard: self.guard,
+            budget: Some(budget),
+        }
+    }
+
+    /// 外部密文对象在解包前按权威字节长度预扣，普通查询保留原行为。
+    pub(crate) fn charge_object(&self, bytes: u64) -> Result<(), SqlError> {
+        self.budget.map_or(Ok(()), |budget| {
+            budget.charge_bytes(usize::try_from(bytes).unwrap_or(usize::MAX))
+        })
+    }
+
+    pub(crate) fn is_bounded(&self) -> bool {
+        self.budget.is_some()
+    }
+
+    fn charge(&self, row: &Row<'_>) -> Result<(), SqlError> {
+        self.budget.map_or(Ok(()), |budget| budget.charge_row(row))
     }
 
     /// 恰好一行；没有结果时返回分类为 `NoRows` 的错误。
@@ -387,7 +473,10 @@ impl<'c> Query<'c> {
         params: &[Param<'_>],
         map: impl FnOnce(&Row<'_>) -> Result<T, SqlError>,
     ) -> Result<T, SqlError> {
-        query_row(self.conn, sql, params, self.guard, map)
+        query_row(self.conn, sql, params, self.guard, |row| {
+            self.charge(row)?;
+            map(row)
+        })
     }
 
     /// 零行或一行。
@@ -397,7 +486,10 @@ impl<'c> Query<'c> {
         params: &[Param<'_>],
         map: impl FnOnce(&Row<'_>) -> Result<T, SqlError>,
     ) -> Result<Option<T>, SqlError> {
-        query_opt(self.conn, sql, params, self.guard, map)
+        query_opt(self.conn, sql, params, self.guard, |row| {
+            self.charge(row)?;
+            map(row)
+        })
     }
 
     /// 全部行。
@@ -405,9 +497,12 @@ impl<'c> Query<'c> {
         &self,
         sql: &str,
         params: &[Param<'_>],
-        map: impl FnMut(&Row<'_>) -> Result<T, SqlError>,
+        mut map: impl FnMut(&Row<'_>) -> Result<T, SqlError>,
     ) -> Result<Vec<T>, SqlError> {
-        query_all(self.conn, sql, params, self.guard, map)
+        query_all(self.conn, sql, params, self.guard, |row| {
+            self.charge(row)?;
+            map(row)
+        })
     }
 
     /// 逐行处理，回调返回 `false` 时提前结束。
@@ -415,9 +510,12 @@ impl<'c> Query<'c> {
         &self,
         sql: &str,
         params: &[Param<'_>],
-        visit: impl FnMut(&Row<'_>) -> Result<bool, SqlError>,
+        mut visit: impl FnMut(&Row<'_>) -> Result<bool, SqlError>,
     ) -> Result<(), SqlError> {
-        for_each(self.conn, sql, params, self.guard, visit)
+        for_each(self.conn, sql, params, self.guard, |row| {
+            self.charge(row)?;
+            visit(row)
+        })
     }
 
     /// 一个整数结果的查询（`SELECT COUNT(*) ...`）。

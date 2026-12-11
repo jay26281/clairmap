@@ -43,6 +43,13 @@ const TEXT_ARGS: &[ArgSpec] = &[
     ArgSpec::option("limit", "条数", "最多返回的命中数（1–200，缺省 50）").integer(),
     ArgSpec::flag("mask", "只显示安全身份与数字坐标"),
 ];
+const PROJECT_TEXT_ARGS: &[ArgSpec] = &[
+    PROJECT_ARG,
+    ArgSpec::positional("query", "关键词", "在活工作集中搜索原值").required(),
+    ArgSpec::option("document", "文档 ID", "只搜指定文档"),
+    ArgSpec::option("limit", "条数", "每页命中数（1–50，缺省 20）").integer(),
+    super::entity::CURSOR,
+];
 const STATUS_ARGS: &[ArgSpec] = &[PROJECT_ARG];
 const RUN_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
@@ -153,10 +160,26 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             },
         ])
         .next_steps(search_steps),
+        CommandSpec::engine(
+            "search.project-text",
+            "在当前项目检索活资料，返回原值与来源",
+            super::qa_tools::project_text_command,
+        )
+        .scope(Scope::Project)
+        .needs_state()
+        .args(PROJECT_TEXT_ARGS)
+        .local_only()
+        .sample(|_, _| serde_json::json!({"query":"示例"}))
+        .qa_view(super::qa_tools::PROJECT_TEXT)
+        .examples(&[Example {
+            note: "搜索当前项目的活资料",
+            command: "clairmap search project-text 示例",
+        }]),
         CommandSpec::engine("search.query", "按同一条有效证据查询实体", structured_query)
             .scope(Scope::Project)
             .needs_state()
             .args(QUERY_ARGS)
+            .qa_view(super::qa_tools::SEARCH_QUERY)
             .examples(&[Example {
                 note: "查询完整 IP 规范值",
                 command: "clairmap search query --entity-type ip --normalized 192.0.2.17",
@@ -284,6 +307,27 @@ pub(super) fn read_target(
         registry,
         project: selected.id,
         config: selected.values,
+    })
+}
+
+pub(super) fn fixed_read_target(
+    locations: &crate::paths::Locations,
+    id: &str,
+) -> Result<ReadTarget, CommandError> {
+    if !crate::infra::ids::is_uuid_v7(id) {
+        return Err(CommandError::usage("须固定一个完整项目 ID"));
+    }
+    let (master, registry) =
+        crate::runtime::open_search_registry(locations).map_err(|error| match error {
+            crate::runtime::RuntimeError::Db(error) => fixed_error(error),
+            other => other.into(),
+        })?;
+    Ok(ReadTarget {
+        locations: locations.clone(),
+        master,
+        registry,
+        project: id.to_owned(),
+        config: Vec::new(),
     })
 }
 
