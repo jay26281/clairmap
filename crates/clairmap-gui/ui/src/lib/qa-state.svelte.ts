@@ -8,7 +8,7 @@ import type { Outcome } from "./ipc";
 import { t } from "./i18n";
 import { applyEvent, isTurn, liveTurn, mergeTurns, type LiveTurn, type QaAbout, type QaConversation, type QaTerminal, type QaTurn, type SourceLocation } from "./qa";
 import { coreSource, mockSource, QA_COMMANDS, type MockSample, type QaSource } from "./qa-source";
-import type { DocDetail, DocList } from "./commands";
+import type { DocDetail, DocList, LocateWindow } from "./commands";
 
 type Failure = { code: string; message: string; hint?: string } | null;
 
@@ -34,6 +34,8 @@ export const qa = $state({
   pendingAbout: null as { value: QaAbout; text: string } | null,
   /** 命令框“问模型：……”带来的题目：放进输入框（不直接发，可以改、可以选模型），拿走后清空。 */
   pendingQuestion: null as string | null,
+  /** 点开的引用：核心给了原文窗口时，先在那一轮下面显示原文，再由用户决定要不要去阅读器。 */
+  preview: null as { turn: string; citation: string; window: LocateWindow; location: SourceLocation } | null,
 });
 
 let mock: QaSource | null = null;
@@ -94,6 +96,7 @@ function sync(): QaSource | null {
     qa.token = null;
     qa.error = null;
     qa.gone = {};
+    qa.preview = null;
   }
   return qaSource();
 }
@@ -354,10 +357,21 @@ export async function openCitation(turn: QaTurn, citation: string): Promise<void
     pushNotice(t("qa.cite.gone"), { sticky: false });
     return;
   }
-  if (found.location.type === "provenance") {
+  if (found.window) {
+    // 再点同一条就收起。
+    const same = qa.preview?.turn === turn.turn_id && qa.preview.citation === citation;
+    qa.preview = same ? null : { turn: turn.turn_id, citation, window: found.window, location: found.location };
+    return;
+  }
+  goToSource(found.location, citation);
+}
+
+/** 到阅读器里看原文（出处打开检视器）。 */
+export function goToSource(location: SourceLocation, citation: string): void {
+  if (location.type === "provenance") {
     setInspectorOpen(true);
   }
-  navigate(routeOf(found.location, citation));
+  navigate(routeOf(location, citation));
 }
 
 export function toggleQaPanel(open = !qa.panel): void {

@@ -8,7 +8,8 @@
   import type { LlmConfigList } from "../commands";
   import { label, t } from "../i18n";
   import { answerText, canCopy, citationNumbers, conditionsText, shownGaps, toolName, type QaAbout, type QaTurn } from "../qa";
-  import { ask, goneKey, loadEarlier, openCitation, qa, retry, stop } from "../qa-state.svelte";
+  import { ask, goneKey, goToSource, loadEarlier, openCitation, qa, retry, stop } from "../qa-state.svelte";
+  import { windowParts } from "../graph";
   import { available, call, navigate, projectArchived, pushNotice } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
   import Icon from "./Icon.svelte";
@@ -40,6 +41,14 @@
       stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
     }
   }
+
+  // 点开引用、显示原文时：把原文框滚进视野（它可能在上面的旧轮里）。
+  $effect(() => {
+    const preview = qa.preview;
+    if (preview) {
+      void tick().then(() => scroller?.querySelector(".qa-preview")?.scrollIntoView({ block: "nearest" }));
+    }
+  });
 
   // 新的一轮、流式的阶段与陈述、换了对话：滚到最新的那里。
   $effect(() => {
@@ -129,6 +138,7 @@
       type="button"
       class="qa-cite"
       class:gone
+      class:on={turn !== null && qa.preview?.turn === turn.turn_id && qa.preview.citation === id}
       disabled={turn === null}
       title={turn === null ? t("qa.cite.wait") : gone ? t("qa.cite.gone") : t("qa.cite.open")}
       onclick={() => turn && openCitation(turn, id)}>{numbers.get(id)}</button
@@ -187,6 +197,24 @@
       <div class="qa-turn">
         <div class="qa-question"><SafeText value={turn.question} mode="content" />{#if turn.retry_of}<span class="tag">{t("qa.retried")}</span>{/if}</div>
         {@render answerBox(turn)}
+        {#if qa.preview && qa.preview.turn === turn.turn_id}
+          {@const preview = qa.preview}
+          {@const parts = windowParts(preview.window)}
+          <div class="qa-preview">
+            <div class="qa-preview-head">
+              <span class="muted">{t("qa.cite.preview", { number: citationNumbers(turn.answer?.segments ?? []).get(preview.citation) ?? "" })}</span>
+              <span class="spacer"></span>
+              <button type="button" class="link" onclick={() => goToSource(preview.location, preview.citation)}>{t("qa.cite.reader")}</button>
+              <button type="button" class="icon-button" title={t("qa.cite.close")} onclick={() => (qa.preview = null)}><Icon name="close" size={12} /></button>
+            </div>
+            {#if parts}
+              <!-- 资料原文：经 SafeText 按文本节点显示，引用的区间包在 mark 里 -->
+              <div class="qa-preview-text reading">
+                {#if preview.window.excerpt.cut_before}…{/if}<SafeText value={parts.before} mode="content" />{#if parts.match !== ""}<mark class="find"><SafeText value={parts.match} mode="content" /></mark>{/if}<SafeText value={parts.after} mode="content" />{#if preview.window.excerpt.cut_after}…{/if}
+              </div>
+            {/if}
+          </div>
+        {/if}
         {#if turn.queries.length > 0}
           <details class="qa-queries" bind:open={shown[turn.turn_id]}>
             <summary>{t("qa.queries", { count: turn.queries.length })}</summary>
