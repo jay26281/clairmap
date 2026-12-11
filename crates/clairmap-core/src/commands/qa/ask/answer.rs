@@ -45,30 +45,7 @@ impl Frames {
         self.pending.push_str(text);
         while let Some(end) = self.pending.find('\n') {
             let raw: String = self.pending.drain(..=end).collect();
-            let row = raw.trim_end_matches(['\n', '\r']);
-            if self.kind.is_some() {
-                return Err(QaReason::InvalidOutput);
-            }
-            let fields =
-                bounded_object(row.as_bytes(), MAX_LINE).map_err(|_| QaReason::InvalidOutput)?;
-            let frame: Frame = serde_json::from_value(Value::Object(fields))
-                .map_err(|_| QaReason::InvalidOutput)?;
-            match frame {
-                Frame::Segment { text, citation_ids } => {
-                    let mut ids = BTreeSet::new();
-                    if !visible(&text)
-                        || citation_ids.is_empty()
-                        || citation_ids.len() > 16
-                        || !citation_ids.iter().all(|id| ids.insert(&id.0))
-                    {
-                        return Err(QaReason::InvalidOutput);
-                    }
-                    let segment = QaSegment { text, citation_ids };
-                    emit(&segment)?;
-                    self.segments.push(segment);
-                }
-                Frame::End { kind } => self.kind = Some(kind),
-            }
+            self.line(raw.trim_end_matches(['\n', '\r']), emit)?;
         }
         if self.pending.len() > MAX_LINE {
             return Err(QaReason::InvalidOutput);
@@ -76,9 +53,45 @@ impl Frames {
         Ok(())
     }
 
-    fn seal(&self) -> Result<QaAnswerKind, QaReason> {
-        if !self.pending.is_empty() {
+    fn line(
+        &mut self,
+        row: &str,
+        emit: &mut dyn FnMut(&QaSegment) -> Result<(), QaReason>,
+    ) -> Result<(), QaReason> {
+        if self.kind.is_some() {
             return Err(QaReason::InvalidOutput);
+        }
+        let fields =
+            bounded_object(row.as_bytes(), MAX_LINE).map_err(|_| QaReason::InvalidOutput)?;
+        let frame: Frame =
+            serde_json::from_value(Value::Object(fields)).map_err(|_| QaReason::InvalidOutput)?;
+        match frame {
+            Frame::Segment { text, citation_ids } => {
+                let mut ids = BTreeSet::new();
+                if !visible(&text)
+                    || citation_ids.is_empty()
+                    || citation_ids.len() > 16
+                    || !citation_ids.iter().all(|id| ids.insert(&id.0))
+                {
+                    return Err(QaReason::InvalidOutput);
+                }
+                let segment = QaSegment { text, citation_ids };
+                emit(&segment)?;
+                self.segments.push(segment);
+            }
+            Frame::End { kind } => self.kind = Some(kind),
+        }
+        Ok(())
+    }
+
+    // 只有传输与模型协议都正常结束时，才验证末尾无换行的一帧。
+    fn seal(
+        &mut self,
+        emit: &mut dyn FnMut(&QaSegment) -> Result<(), QaReason>,
+    ) -> Result<QaAnswerKind, QaReason> {
+        if !self.pending.is_empty() {
+            let last = std::mem::take(&mut self.pending);
+            self.line(last.trim_end_matches('\r'), emit)?;
         }
         match self.kind {
             Some(QaAnswerKind::Insufficient) if self.segments.is_empty() => {
@@ -130,7 +143,7 @@ impl Run<'_> {
                             count <= u64::from(turn.model.parameters.max_output_tokens)
                         })
                     {
-                        frames.seal()
+                        frames.seal(&mut |segment| self.publish(segment, events))
                     } else {
                         Err(QaReason::InvalidOutput)
                     }

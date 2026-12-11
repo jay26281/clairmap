@@ -22,7 +22,7 @@ use clairmap_contracts::system::{HelpParams, HelpText};
 use clairmap_core::commands::{self, CommandReply, CommandSpec, Handler};
 use clairmap_core::text::{self, ReadLimitedError, Zeroizing};
 use clairmap_core::{CommandError, Engine, PathOverrides, ProgressEvent, ProgressPhase};
-use clairmap_platform::interrupt::Interrupt;
+use clairmap_platform::interrupt::{EXIT_CODE_INTERRUPT, Interrupt};
 use clap::{ArgMatches, Command};
 use serde_json::{Map, Value};
 
@@ -480,9 +480,10 @@ fn engine_command(
     let notices = engine.take_notices();
     let mut output = match result {
         Ok(reply) => {
+            let qa_cancelled = spec.name == "qa.ask" && reply.data["status"] == "cancelled";
             let interrupted = reply.error.is_none()
                 && (reply.data.get("interrupted").and_then(Value::as_bool) == Some(true)
-                    || (spec.name == "qa.ask" && reply.data["status"] == "cancelled"));
+                    || qa_cancelled);
             let mut output = reply_output(
                 spec,
                 reply,
@@ -495,7 +496,11 @@ fn engine_command(
             // 的约定是 130（128 + SIGINT；Unix 上由 SIGTERM 触发时是 143）。错误码表（command-api.md 第 3 节）里没有中断：
             // 它不是命令失败，而是用户叫停；脚本据退出码就能知道还有任务留在队列里。
             if interrupted
-                && let Some(code) = context.interrupt.as_ref().and_then(Interrupt::exit_code)
+                && let Some(code) = context
+                    .interrupt
+                    .as_ref()
+                    .and_then(Interrupt::exit_code)
+                    .or(qa_cancelled.then_some(EXIT_CODE_INTERRUPT))
             {
                 output.code = code;
             }
@@ -2810,7 +2815,7 @@ mod tests {
     fn clairmap_io(
         temp: &TempDir,
         console: &ScriptedConsole,
-        io: &ScriptedIo,
+        io: &dyn Io,
         command: &[&str],
     ) -> Output {
         run_with_io(&with_dirs(temp, command), console, io)

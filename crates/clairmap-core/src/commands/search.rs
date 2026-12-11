@@ -45,7 +45,12 @@ const TEXT_ARGS: &[ArgSpec] = &[
 ];
 const PROJECT_TEXT_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
-    ArgSpec::positional("query", "关键词", "在活工作集中搜索原值").required(),
+    ArgSpec::positional(
+        "query",
+        "关键词",
+        "多个词用空白分隔，同一字段窗口须命中全部词",
+    )
+    .required(),
     ArgSpec::option("document", "文档 ID", "只搜指定文档"),
     ArgSpec::option("limit", "条数", "每页命中数（1–50，缺省 20）").integer(),
     super::entity::CURSOR,
@@ -162,7 +167,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .next_steps(search_steps),
         CommandSpec::engine(
             "search.project-text",
-            "在当前项目检索活资料，返回原值与来源",
+            "在当前项目检索活资料，可用空白分隔多个关键词，同一字段窗口须命中全部词，词序不限，返回原值与来源",
             super::qa_tools::project_text_command,
         )
         .scope(Scope::Project)

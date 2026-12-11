@@ -9,12 +9,14 @@ use crate::infra::ids::HmacIds;
 use crate::modules::{ingest, parse, resolve::Position};
 
 use super::structured::{self, Cursor, QueryError};
-use super::{Request, ResultPage, WorkBudget, location, query, status, valid_query};
+use super::{Request, ResultPage, WorkBudget, literal, location, query, status};
 
 const COMMAND: &str = "search.project-text";
 
 pub(crate) fn validate(params: &SearchProjectTextParams) -> Result<(), QueryError> {
-    if !valid_query(&params.query) || params.limit.is_some_and(|limit| !(1..=50).contains(&limit)) {
+    if !literal::valid_words(&params.query)
+        || params.limit.is_some_and(|limit| !(1..=50).contains(&limit))
+    {
         return Err(QueryError::Usage("关键词或每页条数超出限额"));
     }
     Ok(())
@@ -37,7 +39,8 @@ pub(crate) fn page(
         .map_err(QueryError::Document)?;
     let revision = structured::revision(view)?;
     let global_revision = structured::revision(global)?;
-    let binding = structured::selector_binding(ids, COMMAND, project, &(&doc, &params.query))?;
+    let binding =
+        structured::selector_binding(ids, COMMAND, project, &("all_words", &doc, &params.query))?;
     let request = Request {
         project,
         doc: doc.as_deref(),
@@ -69,12 +72,13 @@ pub(crate) fn page(
     let mut hits = Vec::new();
     let mut gap = false;
     let mut failure = None;
-    query::visit_filtered(
+    query::visit_matching(
         view,
         &request,
         &mut output,
         &mut WorkBudget::new(deadline),
         &mut query::Unfiltered,
+        Some(&literal::Words::new(&params.query)),
         |hit, block, _| {
             match location::from_search_hit(view, &hit, block) {
                 Ok(Some(location)) => {

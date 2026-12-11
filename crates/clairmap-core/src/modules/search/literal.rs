@@ -10,10 +10,14 @@ const WINDOW: usize = 8192;
 const STRIDE: usize = WINDOW - (QUERY_SCALARS - 1);
 
 pub(crate) fn valid(query: &str) -> bool {
+    valid_words(query) && !query.contains(['\r', '\n'])
+}
+
+pub(super) fn valid_words(query: &str) -> bool {
     query.len() <= QUERY_BYTES
         && query.chars().count() <= QUERY_SCALARS
         && !query.trim().is_empty()
-        && !query.contains(['\0', '\r', '\n'])
+        && !query.contains('\0')
 }
 
 pub(super) fn encode(text: &str) -> String {
@@ -29,6 +33,46 @@ pub(super) fn encode(text: &str) -> String {
 
 pub(super) fn phrase(query: &str) -> String {
     format!("\"{}\"", encode(query))
+}
+
+pub(super) struct Words<'a>(Vec<&'a str>);
+
+impl<'a> Words<'a> {
+    pub(super) fn new(query: &'a str) -> Self {
+        Self(query.split_whitespace().collect())
+    }
+
+    pub(super) fn expression(&self) -> String {
+        self.0
+            .iter()
+            .map(|word| phrase(word))
+            .collect::<Vec<_>>()
+            .join(" AND ")
+    }
+
+    pub(super) fn location(&self, raw: &str) -> Option<Range<usize>> {
+        let mut locations = self.0.iter().map(|word| find(raw, word));
+        let mut span = locations.next()??;
+        let mut first = span.clone();
+        for hit in locations {
+            let hit = hit?;
+            if hit.start < first.start {
+                first = hit.clone();
+            }
+            span.start = span.start.min(hit.start);
+            span.end = span.end.max(hit.end);
+        }
+        // 保留有界片段。相距太远时，仍核过全部词，定位在最先出现的词。
+        if raw[span.clone()]
+            .chars()
+            .take(super::query::EXCERPT_SCALARS + 1)
+            .count()
+            > super::query::EXCERPT_SCALARS
+        {
+            return Some(first);
+        }
+        Some(span)
+    }
 }
 
 /// 返回当前窗的边界及后继窗的起点；只有确实还有未覆盖文字时才返回后继。
