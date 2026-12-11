@@ -80,6 +80,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
@@ -89,6 +90,7 @@ use clairmap_contracts::ir::{
     BlockKind, ExternalRefKind, HiddenReason, Locator, QualityFlag, RevisionChange, TextEncoding,
     TextOrigin,
 };
+use clairmap_contracts::parse_cmd::codes::{doc_parse, task as task_code};
 use clairmap_contracts::parse_cmd::{
     ChainAttempt, ChainStage, DocDetailChain, DocDetailParse, FailedDocument, FailedPage,
     FormatStats, MemberCounts, ParseStatus, ReasonCount, TaskCount,
@@ -113,7 +115,7 @@ use crate::infra::db::{
     DbError, Migration, ModuleMigrations, Query, SqlError, TableClass, TableSpec, Tx,
 };
 use crate::infra::ids::HmacIds;
-use crate::infra::jobs::{self, Claimed, RunCounts, TaskState, reason_class};
+use crate::infra::jobs::{self, Claimed, LatestTask, RunCounts, TaskState, reason_class};
 use crate::infra::sandbox::{AttemptOutcome, Dispatcher, RunAbort, RunContext, StagedIr};
 use crate::infra::vault::Vault;
 use crate::modules::ingest::{STAGING_STALE, StateProbe};
@@ -764,59 +766,70 @@ pub(crate) fn detail_parts(
     })
 }
 
-/// `doc list` 每行的解析状态（D55 第 6 点）：返回（文档 ID，状态文本）；没有任务的文档不在结果里。
-/// 状态由最新一代的任务状态与结果行算出：任务 `done` 且结果行 `current` 为 `parsed`；`queued` / `running` 为 `pending`；
-/// `failed` / `unsupported` / `blocked` 照抄；任务 `done` 却没有结果行（切片 3 的旧数据）为 `pending`。
+/// `doc list` 每行的解析状态（D55 第 6 点）。调用方在同一快照内选出可见文档；没有有效任务时省略状态。
 pub(crate) fn document_parse_states(
     view: &Query<'_>,
     document_ids: &[String],
 ) -> Result<Vec<(String, String)>, SqlError> {
-    use clairmap_contracts::parse_cmd::codes::doc_parse;
     let tasks = jobs::latest_tasks(view, document_ids)?;
     let mut out = Vec::with_capacity(tasks.len());
     for task in tasks {
-        let state = match task.state {
-            TaskState::Done => {
-                let has_result = store::find_result(view, &task.subject_id, task.generation)?
-                    .is_some_and(|row| row.state != RESULT_SUPERSEDED);
-                if has_result {
-                    doc_parse::PARSED
-                } else {
-                    doc_parse::PENDING
-                }
-            }
-            TaskState::Queued | TaskState::Running => doc_parse::PENDING,
-            TaskState::Failed | TaskState::Retired => doc_parse::FAILED,
-            TaskState::Unsupported => doc_parse::UNSUPPORTED,
-            TaskState::Blocked => doc_parse::BLOCKED,
-            TaskState::Held => doc_parse::HELD,
-        };
-        out.push((task.subject_id, state.to_string()));
+        let has_result = task.state == TaskState::Done
+            && store::find_result(view, &task.subject_id, task.generation)?
+                .is_some_and(|row| row.state != RESULT_SUPERSEDED);
+        if let Some(state) = document_parse_state(task.state, has_result) {
+            out.push((task.subject_id, state.to_string()));
+        }
     }
     Ok(out)
 }
 
-/// 全部文档的解析状态（ADR-0043 D136）：文档 ID → 状态文本，口径同 [`document_parse_states`]；没有任务的文档不在结果里。
-/// 一次读出全部最新一代任务与生效的结果行，不逐个文档查询。
+fn document_parse_state(state: TaskState, has_result: bool) -> Option<&'static str> {
+    Some(match state {
+        TaskState::Done if has_result => doc_parse::PARSED,
+        TaskState::Done | TaskState::Queued | TaskState::Running => doc_parse::PENDING,
+        TaskState::Failed => doc_parse::FAILED,
+        TaskState::Unsupported => doc_parse::UNSUPPORTED,
+        TaskState::Blocked => doc_parse::BLOCKED,
+        TaskState::Held => doc_parse::HELD,
+        TaskState::Retired => return None,
+    })
+}
+
+/// 按文档 ID 分批访问可见文档最新一代的有效解析任务。选定代次后才排除退役任务，避免回退到旧代。
+fn visit_current_tasks(
+    view: &Query<'_>,
+    mut visit: impl FnMut(LatestTask) -> Result<(), SqlError>,
+) -> Result<(), SqlError> {
+    let mut after = String::new();
+    loop {
+        let ids = crate::modules::ingest::search_document_ids(view, &after, 500)?;
+        let Some(last) = ids.last() else {
+            return Ok(());
+        };
+        for task in jobs::latest_tasks(view, &ids)? {
+            if task.state != TaskState::Retired {
+                visit(task)?;
+            }
+        }
+        after.clone_from(last);
+    }
+}
+
+/// 可见文档的解析状态（ADR-0043 D136），口径同 [`document_parse_states`]。生效的结果行一次读出。
 pub(crate) fn all_document_parse_states(
     view: &Query<'_>,
-) -> Result<std::collections::HashMap<String, &'static str>, SqlError> {
-    use clairmap_contracts::parse_cmd::codes::doc_parse;
+) -> Result<HashMap<String, &'static str>, SqlError> {
     let live = store::live_result_keys(view)?;
-    let mut out = std::collections::HashMap::new();
-    for task in jobs::all_latest_tasks(view)? {
-        let state = match task.state {
-            TaskState::Done if live.contains(&(task.subject_id.clone(), task.generation)) => {
-                doc_parse::PARSED
-            }
-            TaskState::Done | TaskState::Queued | TaskState::Running => doc_parse::PENDING,
-            TaskState::Failed | TaskState::Retired => doc_parse::FAILED,
-            TaskState::Unsupported => doc_parse::UNSUPPORTED,
-            TaskState::Blocked => doc_parse::BLOCKED,
-            TaskState::Held => doc_parse::HELD,
-        };
-        out.insert(task.subject_id, state);
-    }
+    let mut out = HashMap::new();
+    visit_current_tasks(view, |task| {
+        let has_result = task.state == TaskState::Done
+            && live.contains(&(task.subject_id.clone(), task.generation));
+        if let Some(state) = document_parse_state(task.state, has_result) {
+            out.insert(task.subject_id, state);
+        }
+        Ok(())
+    })?;
     Ok(out)
 }
 
@@ -996,82 +1009,89 @@ pub(crate) fn document_hints(
 /// [`document_hints`] 翻子文件时每页的行数。
 const HINT_CHILDREN_PAGE: u32 = 10_000;
 
-/// `parse status`（D55 第 3 点，只读）：各状态的任务数、失败原因分类计数、“等待口令”“超出安全上限”“已暂缓”三个计数
-/// （D68 第 4 点，切片 5 起），可选的失败清单一页。`running` 由调用方按长操作是否存活填（`Db::live_op_targets`），这里只给数据。
+/// `parse status`（D55 第 3 点，只读）：只统计可见文档最新一代的有效任务，分页也使用同一快照。
+/// `running` 由调用方按长操作是否存活填（`Db::live_op_targets`）。
 pub(crate) fn status_report(
     view: &Query<'_>,
     failed_page: Option<(u32, u32)>,
 ) -> Result<ParseStatus, SqlError> {
-    let tasks: Vec<TaskCount> = jobs::state_counts(view)?
-        .into_iter()
-        .map(|(state, count)| TaskCount {
-            state: state.as_str().to_string(),
-            count,
+    let mut counts = HashMap::new();
+    let mut reasons: BTreeMap<Reason, u64> = BTreeMap::new();
+    let mut failed = failed_page.map(|(offset, limit)| FailedPage {
+        items: Vec::new(),
+        page: clairmap_contracts::ingest::PageInfo {
+            offset,
+            limit,
+            total: 0,
+        },
+    });
+    visit_current_tasks(view, |task| {
+        *counts.entry(task.state.as_str()).or_insert(0) += 1;
+        if task.state == TaskState::Failed
+            && let Some(reason) = task.error_class
+        {
+            *reasons.entry(reason).or_insert(0) += 1;
+        }
+        if let Some(page) = &mut failed
+            && matches!(
+                task.state,
+                TaskState::Failed | TaskState::Unsupported | TaskState::Blocked | TaskState::Held
+            )
+        {
+            if page.page.total >= u64::from(page.page.offset)
+                && page.items.len() < page.page.limit as usize
+            {
+                page.items.push(failed_document(view, task)?);
+            }
+            page.page.total += 1;
+        }
+        Ok(())
+    })?;
+    let tasks = task_code::ALL
+        .iter()
+        .filter_map(|&state| {
+            counts.get(state).map(|&count| TaskCount {
+                state: state.to_string(),
+                count,
+            })
         })
         .collect();
-    let failures: Vec<ReasonCount> = jobs::failure_counts(view)?
+    let over_limit = reasons.get(&Reason::ArchiveLimit).copied().unwrap_or(0);
+    let failures = reasons
         .into_iter()
         .map(|(reason, count)| ReasonCount {
-            reason: serde_json::to_value(reason)
-                .ok()
-                .and_then(|value| value.as_str().map(str::to_string))
-                .unwrap_or_default(),
+            reason: reason_class(reason).to_string(),
             count,
         })
         .collect();
-    let failed = match failed_page {
-        Some((offset, limit)) => {
-            let (rows, total) = jobs::failed_page(view, offset, limit)?;
-            Some(FailedPage {
-                items: rows
-                    .into_iter()
-                    .map(|row| FailedDocument {
-                        document_id: row.subject_id.clone(),
-                        state: row.state.as_str().to_string(),
-                        reason: row.error_class.and_then(|reason| {
-                            serde_json::to_value(reason)
-                                .ok()
-                                .and_then(|value| value.as_str().map(str::to_string))
-                        }),
-                        detected_family: store::find_result(view, &row.subject_id, row.generation)
-                            .ok()
-                            .flatten()
-                            .filter(|result| result.state == RESULT_UNSUPPORTED)
-                            .and_then(|result| result.detected),
-                        generation: row.generation,
-                        attempts: row.attempts,
-                    })
-                    .collect(),
-                page: clairmap_contracts::ingest::PageInfo {
-                    offset,
-                    limit,
-                    total,
-                },
-            })
-        }
-        None => None,
-    };
-    // 切片 5（D68 第 4 点）：按“等待口令”“超出安全上限”“已暂缓”分开计数（从上面两张表里取，口径一致）。
-    let awaiting_credentials = tasks
-        .iter()
-        .find(|count| count.state == "blocked")
-        .map_or(0, |count| count.count);
-    let over_limit = failures
-        .iter()
-        .find(|count| count.reason == "archive_limit")
-        .map_or(0, |count| count.count);
-    let held = tasks
-        .iter()
-        .find(|count| count.state == "held")
-        .map_or(0, |count| count.count);
     Ok(ParseStatus {
         tasks,
         failures,
         running: false,
-        awaiting_credentials,
+        awaiting_credentials: counts.get(task_code::BLOCKED).copied().unwrap_or(0),
         over_limit,
-        held,
+        held: counts.get(task_code::HELD).copied().unwrap_or(0),
         failed,
+    })
+}
+
+fn failed_document(view: &Query<'_>, task: LatestTask) -> Result<FailedDocument, SqlError> {
+    let detected_family = if task.state == TaskState::Unsupported {
+        store::find_result(view, &task.subject_id, task.generation)?
+            .filter(|row| row.state == RESULT_UNSUPPORTED)
+            .and_then(|row| row.detected)
+    } else {
+        None
+    };
+    Ok(FailedDocument {
+        document_id: task.subject_id,
+        state: task.state.as_str().to_string(),
+        reason: task
+            .error_class
+            .map(|reason| reason_class(reason).to_string()),
+        detected_family,
+        generation: task.generation,
+        attempts: task.attempts,
     })
 }
 
@@ -1243,6 +1263,22 @@ pub(crate) fn documents_with_ir(
 pub(crate) fn retire_document(tx: &mut Tx<'_>, document: &str) -> Result<(), SqlError> {
     jobs::retire_document(tx, document)?;
     store::retire_document(tx, document)
+}
+
+/// 重新入队与失败统计使用同一批当前任务，在写事务里再次核对资料可见性和代次。
+pub(crate) fn retry_failed(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
+    let mut failed = Vec::new();
+    visit_current_tasks(&tx.query_view(), |task| {
+        if task.state == TaskState::Failed {
+            failed.push(task.task_id);
+        }
+        Ok(())
+    })?;
+    let mut requeued = 0;
+    for task in failed {
+        requeued += u64::from(jobs::retry_failed_parse_task(tx, &task)?);
+    }
+    Ok(requeued)
 }
 
 /// `doc reparse`（规范第 12.8 节）：代次加一入队一个新任务。最新一代的任务仍是 `queued` 或 `running` 时不新建，返回 `Ok(None)`

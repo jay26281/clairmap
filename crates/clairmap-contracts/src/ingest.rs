@@ -20,6 +20,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::note::NoteVersionState;
 use crate::parse_cmd::{ContentPage, DocDetailChain, DocDetailParse, ParseSummary};
 
 /// 条目状态、原因码等字符串取值的常量。
@@ -979,6 +980,21 @@ pub struct DocumentDetail {
     /// 抽取一节（ADR-0039 D99 第 1 点，切片 8 新增）：状态、按类型的提及数、文档标签；文档从没排过抽取任务时为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extraction: Option<crate::extract_cmd::DocExtraction>,
+    /// 仍可见、引用此文档的笔记版本，按笔记 ID、版本 ID 升序排列。没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub notes: Option<Vec<DocumentNote>>,
+}
+
+/// `doc show` 中引用此文档的一个笔记版本。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DocumentNote {
+    /// 完整笔记 UUID。
+    pub note_id: String,
+    /// 完整版本 UUID。
+    pub version_id: String,
+    /// 此版本相对于所属笔记当前版本的状态。
+    pub state: NoteVersionState,
 }
 
 /// `doc show` 的“所在位置”（ADR-0036 D61 第 7 点）：从磁盘上的文件到本文档的容器链。
@@ -1513,6 +1529,7 @@ mod tests {
         let detail: DocumentDetail =
             serde_json::from_value(old_detail.clone()).expect("旧输出可读");
         assert!(detail.parse.is_none() && detail.chain.is_none() && detail.content.is_none());
+        assert!(detail.notes.is_none());
         old_detail["document"]["parse_status"] = json!("pending");
         let detail: DocumentDetail = serde_json::from_value(old_detail).expect("解析状态可读");
         assert_eq!(detail.document.parse_status.as_deref(), Some("pending"));
@@ -1727,6 +1744,7 @@ mod tests {
             location: None,
             hints: None,
             extraction: None,
+            notes: None,
         };
         let value = serde_json::to_value(&detail).expect("序列化");
         assert!(value.get("first_provenance").is_none());
@@ -1734,6 +1752,7 @@ mod tests {
         assert!(value.get("content").is_none());
         assert!(value.get("location").is_none() && value.get("hints").is_none());
         assert!(value.get("extraction").is_none());
+        assert!(value.get("notes").is_none());
         assert_eq!(value["object"]["stored_size"], 100);
         // `DocumentDetail` 不实现 Debug（`--content` 的块文本是资料内容），所以用 `==` 比较
         assert!(

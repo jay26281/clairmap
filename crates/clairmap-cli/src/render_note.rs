@@ -38,16 +38,19 @@ fn render_edit(data: &Value) -> Option<String> {
     Some(text)
 }
 
-fn render_version(out: &mut String, version: &NoteVersionInfo) {
-    let state = match version.state {
+pub(super) fn version_state(state: NoteVersionState) -> &'static str {
+    match state {
         NoteVersionState::Current => "当前",
         NoteVersionState::Superseded => "已被替代",
-    };
+    }
+}
+
+fn render_version(out: &mut String, version: &NoteVersionInfo) {
     let _ = writeln!(
         out,
         "版本 {}（{}）\n  文档 {}\n  SHA-256 {}\n  创建 HLC {}:{}",
         safe_display(&version.version_id),
-        state,
+        version_state(version.state),
         safe_display(&version.document_id),
         safe_display(&version.content_sha256),
         version.created_hlc.wall_ms,

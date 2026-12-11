@@ -34,7 +34,8 @@ pub(crate) use self::add::{NoteAdded, NoteOptions, SOURCE_MAX_CHARS, add_note};
 #[allow(unused_imports)]
 pub(crate) use self::error::NoteError;
 pub(crate) use self::read::{
-    HISTORY_DEFAULT, HISTORY_MAX, MAX_CURSOR, ReadError, WINDOW_DEFAULT, WINDOW_MAX, history, show,
+    HISTORY_DEFAULT, HISTORY_MAX, MAX_CURSOR, ReadError, WINDOW_DEFAULT, WINDOW_MAX,
+    document_notes, history, show,
 };
 
 use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};

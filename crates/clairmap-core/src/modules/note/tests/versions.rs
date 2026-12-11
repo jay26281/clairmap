@@ -27,6 +27,47 @@ fn fails(engine: &Engine, command: &str, params: Value, expected: ErrorCode) {
     assert_eq!(error.code, expected);
 }
 
+#[test]
+fn nte_003_doc_show_omits_a_version_with_another_notes_provenance() {
+    let project = TestProject::new();
+    let session = &project.session;
+    let first = add(session, "核对共享文档的笔记出处");
+    let other = add(session, "核对共享文档的笔记出处");
+    let first_id = first.note_id.as_deref().expect("笔记 ID");
+    let other_id = other.note_id.as_deref().expect("另一笔记 ID");
+    let other_version = session
+        .db
+        .read(|view| store::current_version(view, other_id))
+        .expect("查询版本")
+        .expect("另一笔记的版本");
+
+    // 让第一条笔记指向第二条笔记的真实出处。该出处仍为活笔记出处，但归属不对。
+    write_tx(session, |tx| {
+        tx.execute(
+            "UPDATE nte_note_version SET provenance_id = ?2 WHERE note_id = ?1",
+            &[first_id.into(), (&other_version.provenance_id).into()],
+        )?;
+        Ok::<_, SqlError>(())
+    });
+
+    let engine = project.env.engine();
+    let shown = ok(
+        &engine,
+        "doc.show",
+        json!({ "document": first.document_id }),
+    );
+    assert_eq!(
+        shown["notes"],
+        json!([{ "note_id": other_id, "version_id": other_version.version_id, "state": "current" }]),
+    );
+    fails(
+        &engine,
+        "note.history",
+        json!({ "note": first_id }),
+        ErrorCode::Integrity,
+    );
+}
+
 /// 仅造数据夹具：没有笔记编辑命令；实际写入走 ingest 的内容事实接口，不跨模块改表。
 fn seed_version(session: &ProjectSession, note: &str, old_doc: &str, body: &str) -> String {
     let prepared = ingest::prepare_bytes(session, body.as_bytes()).expect("准备笔记正文");
