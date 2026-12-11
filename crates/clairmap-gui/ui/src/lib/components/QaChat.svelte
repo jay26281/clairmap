@@ -3,11 +3,11 @@
   // 问答页与问答面板共用；状态在 lib/qa-state.svelte.ts。
   // 回答、问题、查询条件都来自模型、用户或资料：一律经 SafeText 渲染（文本节点）；引用只是编号按钮，点开经 qa.cite 复查后才跳转。
   // QA4：流式的段到了就显示，整轮提交之后才能复制。
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
 
   import type { LlmConfigList } from "../commands";
   import { label, t } from "../i18n";
-  import { answerText, canCopy, citationNumbers, conditionsText, type QaAbout, type QaTurn } from "../qa";
+  import { answerText, canCopy, citationNumbers, conditionsText, shownGaps, toolName, type QaAbout, type QaTurn } from "../qa";
   import { ask, goneKey, loadEarlier, openCitation, qa, retry, stop } from "../qa-state.svelte";
   import { available, call, navigate, projectArchived, pushNotice } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
@@ -31,6 +31,30 @@
   let models = $state<LlmConfigList | null>(null);
   let input = $state<HTMLTextAreaElement | null>(null);
   let shown = $state<Record<string, boolean>>({});
+  let scroller = $state<HTMLDivElement | null>(null);
+
+  /** 离底部不远（看着最新的内容）时才跟着滚：用户往上翻着看旧轮时不打扰。 */
+  let stick = true;
+  function onScroll(): void {
+    if (scroller) {
+      stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
+    }
+  }
+
+  // 新的一轮、流式的阶段与陈述、换了对话：滚到最新的那里。
+  $effect(() => {
+    void qa.current;
+    void qa.turns.length;
+    void qa.live?.segments.length;
+    void qa.live?.phase;
+    const sending = qa.live !== null && qa.live.segments.length === 0;
+    void tick().then(() => {
+      if (scroller && (stick || sending)) {
+        scroller.scrollTop = scroller.scrollHeight;
+        stick = true;
+      }
+    });
+  });
 
   const STARTERS = ["qa.starter.accounts", "qa.starter.hosts", "qa.starter.findings"] as const;
 
@@ -116,8 +140,9 @@
       {#each segments as segment, index (index)}
         <p class="qa-seg"><SafeText value={segment.text} mode="content" />{@render citations(turn, segment.citation_ids, numbers)}</p>
       {/each}
-      {#if turn.answer.gaps.length > 0}
-        <div class="muted qa-gaps">{t("qa.gaps")}{turn.answer.gaps.map((gap) => label("qa.gap", gap)).join("、")}</div>
+      {@const gaps = shownGaps(turn.answer)}
+      {#if gaps.length > 0}
+        <div class="muted qa-gaps">{t("qa.gaps")}{gaps.map((gap) => label("qa.gap", gap)).join("、")}</div>
       {/if}
     {:else}
       <div class="box warn">{statusText(turn)}</div>
@@ -126,8 +151,7 @@
 {/snippet}
 
 <div class="qa-chat" class:compact>
-  <div class="qa-turns">
-    <ErrorBox error={qa.error} />
+  <div class="qa-turns" bind:this={scroller} onscroll={onScroll}>
     {#if noModel}
       <div class="empty center column">
         <div>{t("qa.no.model")}</div>
@@ -156,7 +180,7 @@
             <summary>{t("qa.queries", { count: turn.queries.length })}</summary>
             {#each turn.queries as query, index (index)}
               <div class="qa-query">
-                <span class="mono">{query.tool}</span>
+                <span title={query.tool}>{toolName(query.tool)}</span>
                 <SafeText value={conditionsText(query.conditions)} mode="content" />
                 → {t(query.truncated ? "qa.query.count.more" : "qa.query.count", { count: query.result_count })}
               </div>
@@ -200,6 +224,7 @@
   </div>
 
   <div class="qa-composer">
+    <ErrorBox error={qa.error} />
     {#if about}
       <div class="qa-about">
         <span class="muted">{t("qa.about")}</span>

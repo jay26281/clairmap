@@ -240,20 +240,21 @@ async function send(request: { question: string; retry_of?: string; about?: QaAb
   // 完成与停止的回包是整轮；失败、超时、中断时回包是错误加终态摘要（`cli.qa-terminal`），整轮从 qa.show 读。
   if (outcome.ok && isTurn(outcome.data)) {
     qa.turns = mergeTurns(qa.turns, [outcome.data]);
-  } else if (!outcome.ok) {
-    // 已经提交的一轮，失败原因在历史里那一轮上显示，不再另报错误；没开始就被拒的，报错并把题目放回输入框。
-    const committed = outcome.data !== undefined || accepted !== null;
-    if (!committed) {
-      qa.error = outcome.error ?? null;
-      if (!request.retry_of) {
-        qa.restore = request.question;
-      }
-    }
+  }
+  // 已经提交的一轮，失败原因在历史里那一轮上显示，不再另报错误；没开始就被拒的（如来源已变、不能重新生成），
+  // 报错并把题目放回输入框，可以改一改当新问题再问。重新生成被拒也一样放回。
+  const rejected = !outcome.ok && outcome.data === undefined && accepted === null ? (outcome.error ?? null) : null;
+  if (rejected) {
+    qa.restore = request.question;
   }
   if (qa.current === conversation) {
     await openConversation(conversation);
   }
   await loadConversations();
+  // 刷新会清掉错误：被拒的说明放在刷新之后。
+  if (rejected && same(project)) {
+    qa.error = rejected;
+  }
   return true;
 }
 
