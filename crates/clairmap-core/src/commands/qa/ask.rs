@@ -1,0 +1,648 @@
+//! 提问轮次的登记、版本绑定与终态事务。
+
+mod answer;
+mod exchange;
+mod planning;
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+use std::time::{Duration, Instant};
+
+use crate::text::has_visible_char as visible;
+use clairmap_contracts::{audit::AuditAction, cli::ErrorCode, llm_cmd::LlmKind, qa_cmd::*};
+use serde_json::{Value, json};
+
+use super::{
+    CommandError, Engine, Reply, check_id, conflict,
+    history::{Source, decode_sources},
+    new_id, not_found, storage,
+};
+use crate::{
+    commands::{
+        QaSink,
+        ingest::write_session,
+        lifecycle::mutation_lock,
+        qa_tools::{Proof, Tools},
+    },
+    infra::db::{AuditDetail, Db, DbError, OpSpec, SqlError},
+    modules::{
+        llm::qa::{Model, TEMPLATE_VERSION},
+        project::ProjectSession,
+        qa::{self, StoredTurn},
+    },
+};
+
+const MAX_TIME: Duration = Duration::from_secs(180);
+const ACTION: AuditAction = AuditAction::QaTurn;
+
+pub(super) fn validate(params: &QaAskParams) -> Result<(), CommandError> {
+    check_id(&params.conversation_id)?;
+    match (&params.question, &params.retry_of, &params.about) {
+        (Some(question), None, _) if question.len() <= 8192 && visible(question) => Ok(()),
+        (None, Some(old), None) => check_id(old),
+        _ => Err(CommandError::usage(
+            "请提供有可见字符且不超过 8 KiB 的新问题，或单独指定原轮 ID",
+        )),
+    }
+}
+
+pub(super) fn run(
+    engine: &Engine,
+    params: QaAskParams,
+    sink: QaSink<'_>,
+) -> Result<Reply<QaTurn>, CommandError> {
+    let time = Instant::now();
+    let stop = engine
+        .interrupt()
+        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    let (runtime, session) = write_session(engine, params.project.as_deref(), ACTION)?;
+    let mut tools = Tools::new(engine, &session.id)?;
+    let old = match params.retry_of.as_deref() {
+        Some(id) => Some(
+            session
+                .db
+                .read(|v| qa::turn(v, &session.id, id))
+                .map_err(storage)?
+                .filter(|t| {
+                    t.turn.conversation_id == params.conversation_id
+                        && t.turn.status != QaTurnStatus::Running
+                })
+                .ok_or_else(not_found)?,
+        ),
+        None => None,
+    };
+    let name = params
+        .config
+        .as_deref()
+        .or_else(|| old.as_ref().map(|old| old.turn.model.config_name.as_str()));
+    let model = Model::load(&runtime.global, name).map_err(|_| {
+        if old.is_some() && params.config.is_none() {
+            error(QaReason::ConfigurationChanged)
+        } else {
+            CommandError::new(ErrorCode::NotFound, "没有可用的指定或缺省模型配置")
+        }
+    })?;
+    let snapshot = model.snapshot();
+    if let Some(old) = &old {
+        if old.turn.model.template_version != TEMPLATE_VERSION {
+            return Err(error(QaReason::TemplateUnavailable));
+        }
+        if params.config.is_none()
+            && (old.revision != model.revision() || old.turn.model.config_id != snapshot.config_id)
+        {
+            return Err(error(QaReason::ConfigurationChanged));
+        }
+    }
+    let question = params
+        .question
+        .or_else(|| old.as_ref().map(|old| old.turn.question.clone()))
+        .ok_or_else(|| CommandError::usage("缺少问题"))?;
+    let about = params
+        .about
+        .or_else(|| old.as_ref().and_then(|old| old.turn.about.clone()));
+    let mut turn = QaTurn {
+        project_id: session.id.clone(),
+        conversation_id: params.conversation_id,
+        turn_id: new_id().map_err(storage)?,
+        retry_of: params.retry_of,
+        question,
+        about,
+        status: QaTurnStatus::Running,
+        model: snapshot,
+        egress_attempted: false,
+        reason: None,
+        elapsed_ms: 0,
+        counts: QaCounts::default(),
+        answer: None,
+        citations: Vec::new(),
+        queries: Vec::new(),
+    };
+    let deadline = time + MAX_TIME;
+    let mut prompts = PromptHistory::load(&session, &turn, old.as_ref(), &tools, deadline, &stop)?;
+    let mut detail = AuditDetail::new()
+        .id("turn_id", &turn.turn_id)
+        .id("config_id", &turn.model.config_id)
+        .label("destination", kind(turn.model.destination));
+    if let Some(retry) = &turn.retry_of {
+        detail = detail.id("retry_of", retry);
+    }
+    let mut op = {
+        // 先登记长操作再放开生命周期锁，归档和删除会看到这个栅栏。
+        let _lock = mutation_lock(engine, &session, ACTION)?;
+        if session
+            .db
+            .read(|v| qa::conversation(v, &session.id, &turn.conversation_id))
+            .map_err(storage)?
+            .is_none()
+        {
+            return Err(not_found());
+        }
+        let op = session
+            .db
+            .begin_op(
+                OpSpec::new(ACTION, session.via)
+                    .target(&turn.conversation_id)
+                    .detail(detail)
+                    .exclusive(),
+            )
+            .map_err(|err| {
+                if matches!(err, DbError::OpConflict) {
+                    conflict()
+                } else {
+                    storage(err)
+                }
+            })?;
+        op.write(|tx| qa::start(tx, op.id(), &turn, model.revision(), &prompts.context))
+            .map_err(storage)?;
+        op
+    };
+
+    let mut events = Events::new(&turn, sink);
+    events.started();
+    let cancelled = Arc::new(AtomicBool::new(stop.load(Ordering::Relaxed)));
+    let result = std::thread::scope(|scope| {
+        let (leave, watch) = mpsc::channel::<()>();
+        let signal = Arc::clone(&cancelled);
+        let stop = Arc::clone(&stop);
+        let turn_id = turn.turn_id.clone();
+        let db = &session.db;
+        scope.spawn(move || {
+            loop {
+                if stop.load(Ordering::Relaxed)
+                    || !matches!(
+                        db.read(|v| qa::cancel_state(v, &turn_id)),
+                        Ok(Some(QaCancelState::Requested))
+                    )
+                {
+                    signal.store(true, Ordering::Relaxed);
+                    return;
+                }
+                if !matches!(
+                    watch.recv_timeout(Duration::from_millis(80)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    return;
+                }
+            }
+        });
+        let mut run = Run {
+            global: &runtime.global,
+            session: &session,
+            model: &model,
+            tools: &mut tools,
+            deadline,
+            cancelled: Arc::clone(&cancelled),
+            sources: &mut prompts.sources,
+            gaps: prompts.gaps,
+        };
+        let result = run.work(&mut turn, &mut prompts.messages, &mut events);
+        drop(leave);
+        result
+    });
+
+    let reason = match result {
+        Ok(()) => None,
+        Err(Failure::Stop(reason)) => Some(reason),
+        Err(Failure::Storage(error)) => return Err(error),
+    };
+    let proofs: Vec<_> = prompts
+        .sources
+        .iter()
+        .map(|source| source.proof.clone())
+        .collect();
+    let stamp = if reason.is_none() && !proofs.is_empty() {
+        tools
+            .proof_revision(&proofs, deadline, Arc::clone(&cancelled))
+            .unwrap_or(None)
+    } else {
+        None
+    };
+    let reason = if cancelled.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
+        Some(QaReason::Cancelled)
+    } else if Instant::now() >= deadline {
+        Some(QaReason::Timeout)
+    } else if reason.is_none() && !proofs.is_empty() && stamp.is_none() {
+        Some(QaReason::SourceChanged)
+    } else if reason.is_none() && !model.current(&runtime.global) {
+        Some(QaReason::ConfigurationChanged)
+    } else {
+        reason
+    };
+    turn.status = match reason {
+        None => QaTurnStatus::Completed,
+        Some(QaReason::Cancelled) => QaTurnStatus::Cancelled,
+        Some(QaReason::Timeout) => QaTurnStatus::TimedOut,
+        Some(QaReason::Interrupted) => QaTurnStatus::Interrupted,
+        Some(_) => QaTurnStatus::Failed,
+    };
+    turn.reason = reason;
+    if reason.is_some() {
+        turn.answer = None;
+        turn.citations.clear();
+        turn.counts.citation_count = 0;
+    }
+    turn.elapsed_ms = elapsed(time);
+    let sources = encode_sources(&prompts.sources)?;
+    let detail = AuditDetail::new()
+        .id("turn_id", &turn.turn_id)
+        .count("model_attempts", u64::from(turn.counts.model_attempts))
+        .count("tool_attempts", u64::from(turn.counts.tool_attempts))
+        .count("read_bytes", turn.counts.read_bytes)
+        .count("admitted_bytes", turn.counts.admitted_bytes)
+        .flag("truncated", turn.counts.truncated);
+    let mut stale = false;
+    let finish = |tx: &mut crate::infra::db::Tx<'_>| {
+        if turn.status == QaTurnStatus::Completed && stop.load(Ordering::Relaxed) {
+            discard(&mut turn, QaReason::Cancelled, QaTurnStatus::Cancelled);
+        }
+        if turn.status == QaTurnStatus::Completed
+            && let Some(stamp) = stamp
+            && qa::cancel_state(&tx.query_view(), &turn.turn_id)? == Some(QaCancelState::Requested)
+            && crate::modules::audit::qa_data_revision(&tx.query_view())? != stamp
+        {
+            stale = true;
+            return Err(SqlError::invalid_input("问答来源版本变化"));
+        }
+        qa::finish(tx, &mut turn, &sources, new_id)
+    };
+    let finished = match reason {
+        Some(reason) if reason != QaReason::Cancelled => {
+            op.abort_with_before(class(reason), detail.clone(), finish)
+        }
+        _ => op.finish_by_ref_with(detail.clone(), finish),
+    };
+    if stale {
+        discard(&mut turn, QaReason::SourceChanged, QaTurnStatus::Failed);
+        op.abort_with_before(class(QaReason::SourceChanged), detail, |tx| {
+            qa::finish(tx, &mut turn, &sources, new_id)
+        })
+        .map_err(storage)?;
+    } else {
+        finished.map_err(storage)?;
+    }
+
+    let terminal = events.finished(&turn);
+    match turn.reason {
+        Some(reason) if reason != QaReason::Cancelled => {
+            Reply::qa_failed(terminal, error(reason).info())
+        }
+        _ => Ok(Reply::ok(turn)),
+    }
+}
+
+fn discard(turn: &mut QaTurn, reason: QaReason, status: QaTurnStatus) {
+    turn.status = status;
+    turn.reason = Some(reason);
+    turn.answer = None;
+    turn.citations.clear();
+    turn.counts.citation_count = 0;
+}
+
+struct PromptHistory {
+    context: Vec<String>,
+    messages: Vec<Value>,
+    sources: Vec<Source>,
+    gaps: Vec<QaGap>,
+}
+
+impl PromptHistory {
+    fn load(
+        session: &ProjectSession,
+        turn: &QaTurn,
+        previous: Option<&StoredTurn>,
+        tools: &Tools,
+        deadline: Instant,
+        stop: &Arc<AtomicBool>,
+    ) -> Result<Self, CommandError> {
+        let mut result = Self {
+            context: Vec::new(),
+            messages: Vec::new(),
+            sources: Vec::new(),
+            gaps: Vec::new(),
+        };
+        if let Some(previous) = previous {
+            let sources = decode_sources(previous)?;
+            if !check(tools, &sources, deadline, stop) {
+                return Err(error(QaReason::SourceChanged));
+            }
+        }
+        let mut about_hint = None;
+        if let Some(about) = turn.about.as_ref() {
+            let proof = tools
+                .about(about, deadline, Arc::clone(stop))?
+                .ok_or_else(|| error(QaReason::SourceChanged))?;
+            about_hint = Some(anchor(&proof));
+            result.sources.push(Source {
+                citation: None,
+                proof,
+            });
+        }
+        let ids = if let Some(previous) = previous {
+            previous.context.clone()
+        } else {
+            session
+                .db
+                .read(|view| qa::turn_page(view, &turn.conversation_id, (i64::MAX, ""), 9))
+                .map_err(storage)?
+                .into_iter()
+                .map(|(_, id)| id)
+                .collect()
+        };
+        let max_history = (context_bytes(&turn.model) / 3).min(8192);
+        let mut remaining = max_history;
+        for id in ids.iter().take(8) {
+            let Some(old) = session
+                .db
+                .read(|view| qa::turn(view, &session.id, id))
+                .map_err(storage)?
+                .filter(|old| {
+                    old.turn.status == QaTurnStatus::Completed
+                        && old.turn.conversation_id == turn.conversation_id
+                })
+            else {
+                continue;
+            };
+            let sources = decode_sources(&old)?;
+            if !check(tools, &sources, deadline, stop) {
+                if previous.is_some() {
+                    return Err(error(QaReason::SourceChanged));
+                }
+                push_gap(&mut result.gaps, QaGap::ContextTruncated);
+                continue;
+            }
+            let anchors: Vec<_> = sources
+                .iter()
+                .filter(|source| source.citation.is_some())
+                .map(|source| anchor(&source.proof))
+                .collect();
+            let message = json!({"role":"user","content":json!({"history_question":old.turn.question,"anchors":anchors}).to_string()});
+            let size = message.to_string().len();
+            if size > remaining {
+                push_gap(&mut result.gaps, QaGap::ContextTruncated);
+                break;
+            }
+            remaining -= size;
+            result.context.push(id.clone());
+            result.messages.push(message);
+            result.sources.extend(sources.into_iter().map(|mut s| {
+                s.citation = None;
+                s
+            }));
+        }
+        if ids.len() > 8 {
+            push_gap(&mut result.gaps, QaGap::ContextTruncated);
+        }
+        result.messages.reverse();
+        let question = if let Some(about) = about_hint {
+            json!({"question":turn.question,"about":about}).to_string()
+        } else {
+            turn.question.clone()
+        };
+        result
+            .messages
+            .push(json!({"role":"user","content":question}));
+        Ok(result)
+    }
+}
+
+fn anchor(proof: &Proof) -> Value {
+    let mut location = proof
+        .location
+        .as_ref()
+        .and_then(clairmap_contracts::location::DocLocateParams::from_location)
+        .and_then(|params| serde_json::to_value(params).ok());
+    if let Some(fields) = location.as_mut().and_then(Value::as_object_mut) {
+        fields.retain(|key, value| key != "project" && !value.is_null());
+    }
+    json!({"type":proof.source_type,"id":proof.object_id,"anchor":location})
+}
+
+struct Run<'a> {
+    global: &'a Db,
+    session: &'a ProjectSession,
+    model: &'a Model,
+    tools: &'a mut Tools,
+    deadline: Instant,
+    cancelled: Arc<AtomicBool>,
+    sources: &'a mut Vec<Source>,
+    gaps: Vec<QaGap>,
+}
+
+enum Failure {
+    Stop(QaReason),
+    Storage(CommandError),
+}
+
+impl From<QaReason> for Failure {
+    fn from(reason: QaReason) -> Self {
+        Self::Stop(reason)
+    }
+}
+
+impl From<CommandError> for Failure {
+    fn from(error: CommandError) -> Self {
+        Self::Storage(error)
+    }
+}
+
+impl Run<'_> {
+    fn checkpoint(&self) -> Result<(), QaReason> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(QaReason::Cancelled);
+        }
+        if Instant::now() >= self.deadline {
+            return Err(QaReason::Timeout);
+        }
+        Ok(())
+    }
+
+    fn check_sources(&self) -> bool {
+        check(self.tools, self.sources, self.deadline, &self.cancelled)
+    }
+
+    fn work(
+        &mut self,
+        turn: &mut QaTurn,
+        messages: &mut Vec<Value>,
+        events: &mut Events<'_>,
+    ) -> Result<(), Failure> {
+        self.plan(turn, messages, events)?;
+        self.answer(turn, messages, events)?;
+        self.checkpoint()?;
+        Ok(())
+    }
+}
+
+fn check(
+    tools: &Tools,
+    sources: &[Source],
+    deadline: Instant,
+    cancelled: &Arc<AtomicBool>,
+) -> bool {
+    if sources.is_empty() {
+        return true;
+    }
+    let proofs: Vec<_> = sources.iter().map(|source| source.proof.clone()).collect();
+    tools
+        .check_proofs(&proofs, deadline, Arc::clone(cancelled))
+        .unwrap_or(false)
+}
+
+fn encode_sources(sources: &[Source]) -> Result<Vec<Value>, CommandError> {
+    sources
+        .iter()
+        .map(|source| serde_json::to_value(source).map_err(|_| storage(SqlError::row_shape(0))))
+        .collect()
+}
+
+fn elapsed(time: Instant) -> u64 {
+    time.elapsed().as_millis() as u64
+}
+
+fn context_bytes(model: &QaModel) -> usize {
+    // 给模板、请求转义和输出留独立余量。估算单位用 UTF-8 字节。
+    (model
+        .parameters
+        .context_tokens
+        .saturating_sub(model.parameters.max_output_tokens) as usize
+        * 2)
+    .min(96 * 1024)
+}
+
+fn push_gap(gaps: &mut Vec<QaGap>, gap: QaGap) {
+    if !gaps.contains(&gap) {
+        gaps.push(gap);
+    }
+}
+
+fn kind(kind: LlmKind) -> &'static str {
+    match kind {
+        LlmKind::Local => "local",
+        LlmKind::SelfHosted => "self_hosted",
+        LlmKind::Online => "online",
+    }
+}
+
+fn class(reason: QaReason) -> &'static str {
+    match reason {
+        QaReason::Cancelled => "cancelled",
+        QaReason::Interrupted => "interrupted",
+        QaReason::Timeout => "timeout",
+        QaReason::BudgetExceeded => "budget_exceeded",
+        QaReason::SourceChanged => "source_changed",
+        QaReason::ConfigurationChanged => "configuration_changed",
+        QaReason::TemplateUnavailable => "template_unavailable",
+        QaReason::GateOnline => "gate_online",
+        QaReason::ModelUnavailable => "model_unavailable",
+        QaReason::ModelFailed => "model_failed",
+        QaReason::InvalidOutput => "invalid_output",
+    }
+}
+
+fn error(reason: QaReason) -> CommandError {
+    let (code, text) = match reason {
+        QaReason::Timeout => (ErrorCode::QaTimeout, "问答超过本轮工作期限"),
+        QaReason::BudgetExceeded => (ErrorCode::QaLimit, "问答预算已用尽，可新建对话"),
+        QaReason::SourceChanged => (ErrorCode::Conflict, "问答来源已变化，请另提新问题"),
+        QaReason::ConfigurationChanged | QaReason::TemplateUnavailable => (
+            ErrorCode::Conflict,
+            "原模型配置或模板不可用，请另提新问题或指定模型",
+        ),
+        QaReason::GateOnline => (ErrorCode::Denied, "当前阶段在线模型不可处理项目问答"),
+        QaReason::InvalidOutput => (
+            ErrorCode::QaModelFailed,
+            "模型未返回可验证的问答结构，请检查模型能力",
+        ),
+        _ => (ErrorCode::QaModelFailed, "本轮未能取得模型回答"),
+    };
+    CommandError::new(code, text)
+}
+
+struct Events<'a> {
+    project: String,
+    conversation: String,
+    turn: String,
+    seq: u64,
+    sink: QaSink<'a>,
+}
+
+impl<'a> Events<'a> {
+    fn new(turn: &QaTurn, sink: QaSink<'a>) -> Self {
+        Self {
+            project: turn.project_id.clone(),
+            conversation: turn.conversation_id.clone(),
+            turn: turn.turn_id.clone(),
+            seq: 0,
+            sink,
+        }
+    }
+
+    fn started(&mut self) {
+        self.seq += 1;
+        (self.sink)(QaStreamEvent::Started {
+            project_id: self.project.clone(),
+            conversation_id: self.conversation.clone(),
+            turn_id: self.turn.clone(),
+            seq: self.seq,
+        });
+    }
+
+    fn phase(&mut self, phase: QaPhase, counts: &QaCounts) {
+        self.seq += 1;
+        (self.sink)(QaStreamEvent::Phase {
+            project_id: self.project.clone(),
+            conversation_id: self.conversation.clone(),
+            turn_id: self.turn.clone(),
+            seq: self.seq,
+            phase,
+            counts: counts.clone(),
+        });
+    }
+
+    fn segment(&mut self, segment: &QaSegment) -> Result<(), QaReason> {
+        let event = QaStreamEvent::Segment {
+            project_id: self.project.clone(),
+            conversation_id: self.conversation.clone(),
+            turn_id: self.turn.clone(),
+            seq: self.seq + 1,
+            segment: segment.clone(),
+        };
+        if serde_json::to_vec(&event).map_or(true, |bytes| bytes.len() > STREAM_EVENT_MAX_BYTES) {
+            return Err(QaReason::InvalidOutput);
+        }
+        self.seq += 1;
+        (self.sink)(event);
+        Ok(())
+    }
+
+    fn finished(&mut self, turn: &QaTurn) -> QaTerminal {
+        let status = match turn.status {
+            QaTurnStatus::Completed => QaTerminalStatus::Completed,
+            QaTurnStatus::Cancelled => QaTerminalStatus::Cancelled,
+            QaTurnStatus::TimedOut => QaTerminalStatus::TimedOut,
+            QaTurnStatus::Failed => QaTerminalStatus::Failed,
+            QaTurnStatus::Interrupted | QaTurnStatus::Running => QaTerminalStatus::Interrupted,
+        };
+        self.seq += 1;
+        (self.sink)(QaStreamEvent::Finished {
+            project_id: self.project.clone(),
+            conversation_id: self.conversation.clone(),
+            turn_id: self.turn.clone(),
+            seq: self.seq,
+            status,
+            reason: turn.reason,
+            counts: turn.counts.clone(),
+        });
+        QaTerminal {
+            project_id: self.project.clone(),
+            conversation_id: self.conversation.clone(),
+            turn_id: self.turn.clone(),
+            status,
+            reason: turn.reason,
+            counts: turn.counts.clone(),
+        }
+    }
+}

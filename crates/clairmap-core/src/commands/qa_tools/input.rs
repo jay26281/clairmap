@@ -11,7 +11,14 @@ const MAX_BYTES: usize = 16 * 1024;
 const MAX_DEPTH: u8 = 12;
 
 pub(super) fn strict_object(raw: &[u8]) -> Result<Map<String, Value>, CommandError> {
-    if raw.len() > MAX_BYTES {
+    bounded_object(raw, MAX_BYTES)
+}
+
+pub(in crate::commands) fn bounded_object(
+    raw: &[u8],
+    max_bytes: usize,
+) -> Result<Map<String, Value>, CommandError> {
+    if raw.len() > max_bytes {
         return Err(invalid_input());
     }
     let mut input = serde_json::Deserializer::from_slice(raw);

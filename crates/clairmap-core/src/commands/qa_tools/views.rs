@@ -3,7 +3,7 @@
 use clairmap_contracts::entity::{EntityShowParams, GraphEvidence, ProjectionState};
 use clairmap_contracts::location::{DocLocate, DocLocateParams, EvidenceRevision, LocateState};
 use clairmap_contracts::ontology::RelationType;
-use clairmap_contracts::qa_cmd::QaSourceKind;
+use clairmap_contracts::qa_cmd::{QaAbout, QaSourceKind};
 use clairmap_contracts::relation::{RelationListParams, RelationShowParams};
 use clairmap_contracts::search::{SearchProjectState, SearchProjectTextParams};
 use clairmap_contracts::search_query::{SearchQueryGap, SearchQueryParams};
@@ -16,7 +16,7 @@ use search::{location, project_text, structured};
 
 use super::super::entity::{check_id, read_error, selected_types};
 use super::super::search::{fixed_error, structured_error};
-use super::{CommandError, Evidence, MentionProof, Page, ReadView, Snapshot, invalid_input};
+use super::{CommandError, Evidence, MentionProof, Page, Proof, ReadView, Snapshot, invalid_input};
 use crate::infra::db::DbError;
 
 pub(in crate::commands) const PROJECT_TEXT: ReadView = ReadView {
@@ -468,8 +468,18 @@ fn with_cursor(
     })
 }
 
-pub(super) fn still_available(snap: &Snapshot<'_>, row: &Evidence) -> Result<bool, CommandError> {
-    let Some(params) = DocLocateParams::from_location(&row.location) else {
+pub(super) fn still_available(snap: &Snapshot<'_>, row: &Proof) -> Result<bool, CommandError> {
+    if let Some(epoch) = row.document_epoch.as_ref() {
+        return Ok(ingest::location_document(snap.view, &row.object_id)
+            .map_err(|e| fixed_error(DbError::Sql(e)))?
+            .as_ref()
+            == Some(epoch));
+    }
+    let Some(params) = row
+        .location
+        .as_ref()
+        .and_then(DocLocateParams::from_location)
+    else {
         return Ok(false);
     };
     if params.project.as_deref() != Some(snap.project) {
@@ -520,4 +530,61 @@ pub(super) fn still_available(snap: &Snapshot<'_>, row: &Evidence) -> Result<boo
         })
     })?;
     Ok(page.more == Some(true))
+}
+
+pub(super) fn about(snap: &Snapshot<'_>, about: &QaAbout) -> Result<Option<Proof>, CommandError> {
+    match about {
+        QaAbout::Document { id } => {
+            check_id(id, "doc_")?;
+            Ok(ingest::location_document(snap.view, id)
+                .map_err(|e| fixed_error(DbError::Sql(e)))?
+                .map(|epoch| Proof {
+                    source_type: QaSourceKind::Document,
+                    object_id: id.clone(),
+                    location: None,
+                    mention: None,
+                    document_epoch: Some(epoch),
+                }))
+        }
+        QaAbout::Mention { id } => {
+            check_id(id, "men_")?;
+            let Some(mention) = crate::modules::extract::mention_detail(snap.view, id, false)
+                .map_err(|e| fixed_error(DbError::Sql(e)))?
+            else {
+                return Ok(None);
+            };
+            if mention.retired {
+                return Ok(None);
+            }
+            let page = locate(
+                snap,
+                json!({"document":mention.mention.document_id,"mention":id,"limit":1}),
+            )?;
+            Ok(page.rows.first().map(Evidence::proof))
+        }
+        QaAbout::Entity { id } => {
+            let page = entity(snap, json!({"id":id,"limit":1}))?;
+            Ok(page.rows.first().map(Evidence::proof))
+        }
+        QaAbout::Relation { id } => {
+            let page = relation(snap, json!({"id":id,"limit":1}))?;
+            Ok(page.rows.first().map(Evidence::proof))
+        }
+        QaAbout::SourceLocation { location } => {
+            let Some(params) = DocLocateParams::from_location(location) else {
+                return Ok(None);
+            };
+            if params.project.as_deref() != Some(snap.project) {
+                return Ok(None);
+            }
+            let proof = Proof {
+                source_type: QaSourceKind::SourceLocation,
+                object_id: params.document,
+                location: Some((**location).clone()),
+                mention: None,
+                document_epoch: None,
+            };
+            Ok(still_available(snap, &proof)?.then_some(proof))
+        }
+    }
 }

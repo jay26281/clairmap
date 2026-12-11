@@ -19,7 +19,6 @@ const MAX_FRONT: u8 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lane {
-    #[allow(dead_code, reason = "问答下一步接入交互请求")]
     Foreground,
     Background,
     Probe,

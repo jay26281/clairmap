@@ -1,4 +1,7 @@
-//! 项目问答的登记。接入命令体之前保留定义，能力发现只枚举已开放的命令。
+//! 本机项目问答的命令登记、历史查询与受审计的会话管理。
+
+mod ask;
+mod history;
 
 use clairmap_contracts::{audit::AuditAction, cli::ErrorCode, qa_cmd::*};
 use serde::{Serialize, de::DeserializeOwned};
@@ -6,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{
     ArgSpec, CommandError, CommandSpec, Confirmation, Effect, Example, Group, Handler, PROJECT_ARG,
-    Scope, YES_ARG,
+    Reply, Scope, YES_ARG,
 };
 use crate::Engine;
 
@@ -46,54 +49,61 @@ const ASK_ARGS: &[ArgSpec] = &[
 pub(super) fn specs() -> Vec<CommandSpec> {
     use AuditAction as A;
     vec![
-        pending::<QaCreateParams, QaConversation>("qa.create", "新建会话")
+        command("qa.create", "新建会话", history::create)
             .effect(Effect::Write)
             .audit(&[A::QaConversationChange])
             .args(&[PROJECT_ARG, TITLE])
+            .sample(|_, _| json!({}))
             .examples(&[Example {
                 note: "以缺省标题开始一段对话",
                 command: "clairmap qa create",
             }]),
-        pending::<QaListParams, QaList>("qa.list", "列出本项目的会话")
+        command("qa.list", "列出本项目的会话", history::list)
             .args(&[PROJECT_ARG, LIMIT, CURSOR])
+            .sample(|engine, _| { sample_conversation(engine); json!({}) })
             .examples(&[Example {
                 note: "查看最近的会话",
                 command: "clairmap qa list",
             }]),
-        pending::<QaShowParams, QaShow>("qa.show", "查看会话历史")
+        command("qa.show", "查看会话历史", history::show)
             .args(SHOW_ARGS)
+            .sample(|engine, _| json!({"conversation_id":sample_conversation(engine)}))
             .examples(&[Example {
                 note: "查看最近一页历史",
                 command: "clairmap qa show <会话ID>",
             }]),
-        pending::<QaRenameParams, QaConversation>("qa.rename", "修改会话标题")
+        command("qa.rename", "修改会话标题", history::rename)
             .effect(Effect::Write)
             .audit(&[A::QaConversationChange])
             .args(RENAME_ARGS)
+            .sample(|engine, _| json!({"conversation_id":sample_conversation(engine),"title":"示例标题"}))
             .examples(&[Example {
                 note: "为会话设置新标题",
                 command: "clairmap qa rename <会话ID> --title 资料核对",
             }]),
-        pending::<QaDeleteParams, QaDelete>("qa.delete", "删除会话")
+        command("qa.delete", "删除会话", history::delete)
             .effect(Effect::Destructive)
             .audit(&[A::QaConversationChange])
             .args(&[PROJECT_ARG, CONVERSATION, YES_ARG])
-            .confirm(pending_confirmation)
+            .sample(|engine, _| json!({"conversation_id":sample_conversation(engine),"yes":true}))
+            .confirm(history::confirm_delete)
             .examples(&[Example {
                 note: "确认后删除会话",
                 command: "clairmap qa delete <会话ID>",
             }]),
         ask(),
-        pending::<QaCancelParams, QaCancel>("qa.cancel", "请求停止问答")
+        command("qa.cancel", "请求停止问答", history::cancel)
             .effect(Effect::Write)
             .audit(&[A::QaCancel])
             .args(&[PROJECT_ARG, TURN])
+            .sample(|engine, _| json!({"turn_id":sample_turn(engine)}))
             .examples(&[Example {
                 note: "向当前轮次提交取消请求",
                 command: "clairmap qa cancel <轮ID>",
             }]),
-        pending::<QaCiteParams, QaCitation>("qa.cite", "复查引用与原文定位")
+        command("qa.cite", "复查引用与原文定位", history::cite)
             .args(CITE_ARGS)
+            .sample(|engine, _| json!({"turn_id":sample_turn(engine),"citation_id":"r_unknown"}))
             .examples(&[Example {
                 note: "复查指定引用",
                 command: "clairmap qa cite <轮ID> <引用ID>",
@@ -103,14 +113,24 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 
 fn ask() -> CommandSpec {
     use AuditAction as A;
-    let mut spec = pending::<QaAskParams, QaTurn>("qa.ask", "提问或重新生成一轮回答")
-        .effect(Effect::Write)
-        .audit(&[A::QaTurn, A::QaTool, A::QaSend, A::LlmCall, A::LlmDispatch])
-        .args(ASK_ARGS)
-        .examples(&[Example {
-            note: "从标准输入读取问题并指定配置",
-            command: "clairmap qa ask <会话ID> --stdin --config <名称>",
-        }]);
+    let mut spec = CommandSpec::engine_with_stream(
+        "qa.ask",
+        "提问或重新生成一轮回答",
+        ask::validate,
+        &[],
+        ask::run,
+    )
+    .scope(Scope::Project)
+    .needs_state()
+    .local_only()
+    .effect(Effect::Write)
+    .audit(&[A::QaTurn, A::QaTool, A::QaSend, A::LlmCall, A::LlmDispatch])
+    .args(ASK_ARGS)
+    .sample(|engine, _| sample_ask(engine))
+    .examples(&[Example {
+        note: "从标准输入读取问题并指定配置",
+        command: "clairmap qa ask <会话ID> --stdin --config <名称>",
+    }]);
     if let Handler::Engine(handler) = &mut spec.handler {
         handler.stream_output = clairmap_contracts::contract_name_of::<QaStreamEvent>();
         handler.cli_schema = Some(ask_cli_schema);
@@ -128,26 +148,68 @@ fn ask_cli_schema(schema: &mut Value) {
     properties.insert("about".into(), json!({"type": "string"}));
 }
 
-fn pending<P: DeserializeOwned + 'static, O: Serialize + 'static>(
+fn command<P: DeserializeOwned + 'static, O: Serialize + 'static>(
     name: &'static str,
     summary: &'static str,
+    run: fn(&Engine, P) -> Result<Reply<O>, CommandError>,
 ) -> CommandSpec {
-    let mut spec = CommandSpec::engine::<P, O>(name, summary, |_, _| Err(unavailable()))
+    CommandSpec::engine(name, summary, run)
         .scope(Scope::Project)
-        .needs_state();
-    if let Handler::Engine(handler) = &mut spec.handler {
-        handler.available = false;
-        handler.local_only = true;
+        .needs_state()
+        .local_only()
+}
+
+fn not_found() -> CommandError {
+    CommandError::new(ErrorCode::NotFound, "会话、轮次或引用不可用")
+}
+
+fn conflict() -> CommandError {
+    CommandError::new(ErrorCode::Conflict, "会话中仍有正在进行的问答")
+}
+
+fn check_id(id: &str) -> Result<(), CommandError> {
+    if crate::infra::ids::is_uuid_v7(id) {
+        Ok(())
+    } else {
+        Err(CommandError::usage("须提供完整的问答 ID"))
     }
-    spec
 }
 
-fn pending_confirmation(_: &Engine, _: &Value) -> Result<Confirmation, CommandError> {
-    Err(unavailable())
+fn new_id() -> Result<String, crate::infra::db::SqlError> {
+    crate::infra::ids::uuid_v7().map_err(|_| crate::infra::db::SqlError::id_unavailable())
 }
 
-fn unavailable() -> CommandError {
-    CommandError::new(ErrorCode::Denied, "该命令尚未开放。")
+fn storage(error: impl Into<crate::infra::db::DbError>) -> CommandError {
+    super::search::fixed_error(error.into())
+}
+
+fn sample_conversation(engine: &Engine) -> Value {
+    engine
+        .run_command("qa.create", json!({}))
+        .expect("示例会话")
+        .data["conversation_id"]
+        .clone()
+}
+
+fn sample_ask(engine: &Engine) -> Value {
+    engine
+        .run_command(
+            "llm.config-add",
+            json!({
+                "name":"qa-sample", "protocol":"openai", "base_url":"http://127.0.0.1:9/v1",
+                "model":"sample-model", "tier":1,
+            }),
+        )
+        .expect("添加回环示例配置");
+    json!({"conversation_id":sample_conversation(engine),"question":"示例问题","config":"qa-sample"})
+}
+
+fn sample_turn(engine: &Engine) -> Value {
+    engine
+        .run_command("qa.ask", sample_ask(engine))
+        .expect("示例轮已提交终态")
+        .data["turn_id"]
+        .clone()
 }
 
 #[cfg(test)]
@@ -236,27 +298,22 @@ mod tests {
     }
 
     #[test]
-    fn arc_007_qa_pending_commands_are_hidden_and_refused_before_startup() {
+    fn arc_007_qa_capabilities_are_local() {
         let env = Env::new();
-        let engine = env.engine();
-        assert!(!groups().iter().any(|group| group.name == "qa"));
+        let engine = env.engine().with_via(Via::Mcp);
+        assert!(groups().iter().any(|group| group.name == "qa"));
         for spec in specs() {
             assert!(
-                !registry()
+                registry()
                     .iter()
                     .any(|available| available.name == spec.name)
             );
-            assert!(!find(spec.name).expect("问答定义").is_available());
+            assert!(find(spec.name).unwrap().is_available());
             let Err(error) = engine.run_command(spec.name, Value::Null) else {
-                panic!("未开放的命令应拒绝调用");
+                panic!("远程入口应拒绝问答命令");
             };
             assert_eq!(error.code, ErrorCode::Denied);
-            assert_eq!(error.message, "该命令尚未开放。");
         }
-        let Err(error) = engine.confirmation("qa.delete", Value::Null) else {
-            panic!("未开放的命令应拒绝准备确认");
-        };
-        assert_eq!(error.message, "该命令尚未开放。");
         assert!(!env.data_dir().exists());
         assert!(!env.key_dir().exists());
     }

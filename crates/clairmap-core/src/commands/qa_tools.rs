@@ -1,6 +1,6 @@
 //! 注册表的问答只读入口。会话在可信核心内固定项目，模型只交广告过的名称和 JSON 参数。
 
-mod input;
+pub(super) mod input;
 mod project;
 #[cfg(test)]
 mod tests;
@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::location::SourceLocation;
-use clairmap_contracts::qa_cmd::QaSourceKind;
+use clairmap_contracts::qa_cmd::{QaAbout, QaSourceKind};
 use clairmap_contracts::search::SearchExcerpt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{CommandError, CommandSpec, Handler, registry};
@@ -54,13 +54,32 @@ pub(crate) struct Evidence {
     pub(crate) mention: Option<MentionProof>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct MentionProof {
     pub(crate) id: String,
     pub(crate) revision: clairmap_contracts::location::EvidenceRevision,
 }
 
+/// 只保留授权与原值定位所需的版本，不保留展示窗口。
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Proof {
+    pub(crate) source_type: QaSourceKind,
+    pub(crate) object_id: String,
+    pub(crate) location: Option<SourceLocation>,
+    pub(crate) mention: Option<MentionProof>,
+    pub(crate) document_epoch: Option<clairmap_contracts::location::EvidenceRevision>,
+}
+
 impl Evidence {
+    pub(crate) fn proof(&self) -> Proof {
+        Proof {
+            source_type: self.source_type,
+            object_id: self.object_id.clone(),
+            location: Some(self.location.clone()),
+            mention: self.mention.clone(),
+            document_epoch: None,
+        }
+    }
     fn new(
         source_type: QaSourceKind,
         object_id: String,
@@ -154,6 +173,25 @@ impl Tools {
         self.tools.values().map(|(tool, _)| tool)
     }
 
+    pub(crate) fn registered_name(&self, name: &str) -> Option<&'static str> {
+        self.tools.get(name).map(|(_, spec)| spec.name)
+    }
+
+    pub(crate) fn about(
+        &self,
+        about: &QaAbout,
+        deadline: Instant,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<Option<Proof>, CommandError> {
+        self.scope.inspect(
+            deadline.min(Instant::now() + TIME_LIMIT),
+            cancelled,
+            READ_ROWS,
+            READ_BYTES,
+            |snap| views::about(snap, about),
+        )
+    }
+
     pub(crate) fn execute(
         &mut self,
         name: &str,
@@ -213,31 +251,52 @@ impl Tools {
         Ok(delivery)
     }
 
+    #[cfg(test)]
     pub(crate) fn recheck(
         &self,
         evidence: &[Evidence],
         deadline: Instant,
         cancelled: Arc<AtomicBool>,
     ) -> Result<bool, CommandError> {
-        let (page, _) = self.scope.read(
+        self.check_proofs(
+            &evidence.iter().map(Evidence::proof).collect::<Vec<_>>(),
+            deadline,
+            cancelled,
+        )
+    }
+
+    pub(crate) fn check_proofs(
+        &self,
+        evidence: &[Proof],
+        deadline: Instant,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<bool, CommandError> {
+        self.proof_revision(evidence, deadline, cancelled)
+            .map(|revision| revision.is_some())
+    }
+
+    pub(crate) fn proof_revision(
+        &self,
+        evidence: &[Proof],
+        deadline: Instant,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<Option<u64>, CommandError> {
+        self.scope.inspect(
             deadline.min(Instant::now() + TIME_LIMIT),
             cancelled,
-            READ_ROWS,
-            READ_BYTES,
+            READ_ROWS * 4,
+            READ_BYTES * 4,
             |snap| {
                 for row in evidence {
                     if !views::still_available(snap, row)? {
-                        return Ok(Page::default());
+                        return Ok(None);
                     }
                 }
-                // 复核只返回布尔信号，经同一快照边界交回。
-                Ok(Page {
-                    more: Some(true),
-                    ..Page::default()
-                })
+                crate::modules::audit::qa_data_revision(snap.view)
+                    .map(Some)
+                    .map_err(|error| super::search::fixed_error(error.into()))
             },
-        )?;
-        Ok(page.more == Some(true))
+        )
     }
 }
 
@@ -292,11 +351,37 @@ fn definition(spec: &CommandSpec) -> Result<Tool, CommandError> {
         *cursor = json!({"type":"string", "maxLength":36});
     }
     schema["additionalProperties"] = json!(false);
+    strip_annotations(&mut schema);
     Ok(Tool {
         name,
         description: spec.summary,
         parameters: schema,
     })
+}
+
+// 省掉模型无需处理的注释，保留登记契约的校验条件。
+fn strip_annotations(schema: &mut Value) {
+    let Some(object) = schema.as_object_mut() else {
+        return;
+    };
+    for key in ["title", "description", "$schema", "$id", "x-untrusted"] {
+        object.remove(key);
+    }
+    for key in ["properties", "$defs"] {
+        if let Some(fields) = object.get_mut(key).and_then(Value::as_object_mut) {
+            fields.values_mut().for_each(strip_annotations);
+        }
+    }
+    for key in ["oneOf", "anyOf", "allOf"] {
+        if let Some(items) = object.get_mut(key).and_then(Value::as_array_mut) {
+            items.iter_mut().for_each(strip_annotations);
+        }
+    }
+    for key in ["items", "not", "additionalProperties"] {
+        if let Some(item) = object.get_mut(key) {
+            strip_annotations(item);
+        }
+    }
 }
 
 pub(super) fn validate_registry(specs: &[CommandSpec], problems: &mut Vec<String>) {

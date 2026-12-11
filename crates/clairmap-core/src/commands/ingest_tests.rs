@@ -1088,6 +1088,8 @@ fn arc_007_new_commands_are_registered_with_groups_scope_audit_and_integer_optio
             "parse.run.limit",
             "parse.status.limit",
             "parse.status.offset",
+            "qa.list.limit",
+            "qa.show.limit",
             "relation.list.limit",
             "relation.show.limit",
             "search.filter.limit",

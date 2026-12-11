@@ -69,6 +69,23 @@ impl Target {
         }
         Ok((page?, budget.bytes_read()))
     }
+
+    pub(super) fn inspect<R>(
+        &self,
+        deadline: Instant,
+        cancelled: Arc<AtomicBool>,
+        rows: usize,
+        bytes: usize,
+        read: impl FnOnce(&Snapshot<'_>) -> Result<Option<R>, CommandError>,
+    ) -> Result<Option<R>, CommandError> {
+        let budget = ReadBudget::new(rows, bytes);
+        let target = fixed_read_target(&self.locations, &self.project)?;
+        let result = snapshots(target, deadline, cancelled, Some(&budget), read);
+        if budget.exhausted() {
+            return Ok(None);
+        }
+        result
+    }
 }
 
 fn limited() -> Page {
