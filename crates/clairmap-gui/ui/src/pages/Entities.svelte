@@ -1,6 +1,6 @@
 <script lang="ts">
   import { askWith, qaReady } from "../lib/qa-state.svelte";
-  import { BANDS, bandOfScore, onlyStoredScore, relationBand, strongestEvidence, topSignals, type ConfidenceEvidence } from "../lib/confidence";
+  import { BANDS, bandOfScore, confidenceText, onlyStoredScore, relationBand, strongestEvidence, topSignals, type ConfidenceEvidence } from "../lib/confidence";
   // 实体与关系（gui.md 第 6.7 节，G4 第一部分；GRF-001，切片 9b 的 entity / relation 命令）：只读的列表、详情与证据。
   // 核心按原值输出（ADR-0046），标签、规范值、别名、属性都来自资料，一律经 SafeText 显示。
   // 列表按游标分页（核心不给总数）；图谱投影没完成时空页不代表没有：projection 的状态照实说明，旧项目给出“补建图谱”。
@@ -460,8 +460,9 @@
   }
 
   // —— 显示 ——
+  /** 置信度的显示：三位小数，换档时多保留几位（lib/confidence.ts 的 confidenceText）。 */
   function percent(value: number): string {
-    return `${Math.round(value * 100)}%`;
+    return confidenceText(value);
   }
 
   function typeName(code: string): string {

@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { onlyStoredScore, relationBand, STRONGEST_LOOKUPS, strongestEvidence, BAND_THRESHOLDS, bandOf, bandOfScore, CONFIDENCE_SIGNALS, internalAttribute, recordInfo, recordSiblings, topSignals, type ConfidenceEvidence } from "./confidence";
+import { confidenceText, onlyStoredScore, relationBand, STRONGEST_LOOKUPS, strongestEvidence, BAND_THRESHOLDS, bandOf, bandOfScore, CONFIDENCE_SIGNALS, internalAttribute, recordInfo, recordSiblings, topSignals, type ConfidenceEvidence } from "./confidence";
 import { label } from "./i18n";
 import { zhCN } from "./messages/zh-CN";
 
@@ -35,6 +35,18 @@ describe("置信度档位", () => {
     expect(bandOf(null)).toBeNull();
   });
 
+  it("置信度显示三位小数，只有四舍五入会换档时才多保留几位；档位按原值判", () => {
+    expect(confidenceText(0.7991)).toBe("0.799");
+    expect(confidenceText(0.7999)).toBe("0.7999");
+    expect(confidenceText(0.79999)).toBe("0.79999");
+    expect(confidenceText(0.8)).toBe("0.800");
+    expect(confidenceText(0.4999)).toBe("0.4999");
+    expect(confidenceText(0.5)).toBe("0.500");
+    expect(confidenceText(0.93)).toBe("0.930");
+    expect(confidenceText(0.12345)).toBe("0.123");
+    expect(bandOfScore(0.7999)).toBe("medium");
+  });
+
   it("关系有明细用核心的档位，没有按阈值算（与实体相同）", () => {
     expect(relationBand(0.3, evidence)).toBe("high");
     expect(relationBand(0.8, undefined)).toBe("high");
@@ -49,13 +61,15 @@ describe("置信度档位", () => {
     expect(topSignals(stored)).toEqual([]);
   });
 
-  it("评分版本兼容：v1、v2 都照名字显示，认不出的信号名显示原名，不报错", () => {
+  it("评分版本兼容：v1、v2、v4 都照名字显示，认不出的信号名显示原名，不报错", () => {
     const v2: ConfidenceEvidence = { ...evidence, version: 2, contributions: [{ signal: "model_column_v2", delta: 0.9 }, { signal: "label_exact", delta: 0.4 }] };
     const top = topSignals(v2);
     expect(top.map((entry) => entry.signal)).toEqual(["model_column_v2", "label_exact"]);
     expect(label("confidence.signal", "model_column_v2")).toBe("model_column_v2");
-    expect(label("confidence.signal", "label_exact")).toBe("字段标签完全吻合");
+    expect(label("confidence.signal", "label_exact")).toBe("标签精确");
     expect(topSignals({ ...evidence, version: 1 }).length).toBe(3);
+    const v4: ConfidenceEvidence = { ...evidence, version: 4, contributions: [{ signal: "column_model", delta: 0.75 }, { signal: "record_role", delta: 0.48 }] };
+    expect(topSignals(v4).map((entry) => label("confidence.signal", entry.signal))).toEqual(["已准入的列判断", "同记录互补角色"]);
   });
 
   it("主要信号按贡献绝对值从大到小，不列为 0 的，最多三个", () => {

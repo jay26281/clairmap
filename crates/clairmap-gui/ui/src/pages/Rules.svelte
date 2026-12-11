@@ -16,6 +16,7 @@
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import { label, t } from "../lib/i18n";
+  import { confidenceText } from "../lib/confidence";
   import { app, available, call, entityType, projectArchived, replaceRoute, startExtract, withProject } from "../lib/state.svelte";
 
   type Failure = { code: string; message: string; hint?: string } | null;
@@ -284,7 +285,7 @@
                         <div class="example">
                           <code><SafeText value={hit.raw} mode="content" /></code>
                           {#if hit.normalized && hit.normalized !== hit.raw}<span class="muted">→ <SafeText value={hit.normalized} mode="content" /></span>{/if}
-                          <span class="muted">{Math.round(hit.confidence * 100)}%</span>
+                          <span class="muted">{confidenceText(hit.confidence)}</span>
                         </div>
                       {/each}
                     {/if}

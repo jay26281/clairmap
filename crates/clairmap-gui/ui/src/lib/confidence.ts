@@ -30,6 +30,7 @@ export const CONFIDENCE_SIGNALS = [
   "record_structure",
   "legacy_sibling_binding",
   "unique_record_roles",
+  "column_model",
 ] as const;
 export type ConfidenceSignal = (typeof CONFIDENCE_SIGNALS)[number];
 
@@ -53,6 +54,22 @@ export const BANDS: readonly ConfidenceBand[] = ["high", "medium", "low"];
  * 高 `score ≥ 0.80`，中 `0.50 ≤ score < 0.80`，低 `score < 0.50`。只用于实体（核心不给实体的档位）。
  */
 export const BAND_THRESHOLDS = { high: 0.8, medium: 0.5 } as const;
+
+/**
+ * 置信度数值的显示（docs/specs/structured-extraction.md“多信号置信度”）：默认四舍五入到三位小数；
+ * 若显示的数字会越过档位线（换档），逐位增加精度，停在能保留原档位的最少位数。例：0.7991 → 0.799，0.7999 → 0.7999，
+ * 0.8 → 0.800，0.4999 → 0.4999。档位一律按原值判，不按显示值判。
+ */
+export function confidenceText(score: number): string {
+  const band = bandOfScore(score);
+  for (let digits = 3; digits <= 12; digits += 1) {
+    const text = score.toFixed(digits);
+    if (bandOfScore(Number(text)) === band) {
+      return text;
+    }
+  }
+  return String(score);
+}
 
 /** 实体的档位：按 `BAND_THRESHOLDS` 从分数算。 */
 export function bandOfScore(score: number): ConfidenceBand {
