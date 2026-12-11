@@ -46,7 +46,7 @@
       // 重复：留在对话框里，给出原文档的链接。
       return;
     }
-    const route = { page: "docs" as const, filters: {}, doc: result.document_id };
+    const route = { page: "docs" as const, filters: {}, doc: result.document_id, ...(result.note_id ? { note: result.note_id } : {}) };
     pushActivity({ kind: "note", ok: true, text: t("notes.saved"), route });
     pushNotice(t("notes.saved"), { action: { label: t("notes.open"), route }, sticky: false });
     closeOverlay();
@@ -79,7 +79,7 @@
       <div class="box warn">
         {t("notes.saved.existing")}
         {t("notes.duplicate")} <SafeText value={timeText(result.duplicate?.first_imported_at)} />
-        <button type="button" class="link" onclick={() => navigate({ page: "docs", filters: {}, doc: result.document_id })}>{t("notes.open")}</button>
+        <button type="button" class="link" onclick={() => navigate({ page: "docs", filters: {}, doc: result.document_id, ...(result.note_id ? { note: result.note_id } : {}) })}>{t("notes.open")}</button>
       </div>
     {/if}
   {/if}

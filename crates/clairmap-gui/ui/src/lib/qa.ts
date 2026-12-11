@@ -1,0 +1,239 @@
+// 项目问答（gui.md 第 6.18 节，ADR-0050）：契约的前端类型与纯函数。
+// 流式预览按 `QaStreamEvent` 逐条累积（只认当前项目、当前对话、本轮、严格递增的 seq）；
+// 整轮提交后以 `qa.ask` 的终态回包或 `qa.show` 为准，预览只是预览（QA4：提交后才能复制）。
+// 问题、回答、对话标题、查询条件都来自用户、资料或模型，显示一律经 SafeText。
+
+import type { Hlc } from "./commands";
+
+export interface QaConversation {
+  project_id: string;
+  conversation_id: string;
+  title: string;
+  created_hlc: Hlc;
+  updated_hlc: Hlc;
+  turn_count: number;
+}
+
+export interface QaList {
+  conversations: QaConversation[];
+  next_cursor?: string;
+}
+
+export interface QaSegment {
+  text: string;
+  citation_ids: string[];
+}
+
+export type QaAnswerKind = "answered" | "insufficient" | "limited";
+export type QaGap = "insufficient_evidence" | "index_incomplete" | "results_truncated" | "context_truncated" | "budget_exceeded";
+export type QaTurnStatus = "running" | "completed" | "cancelled" | "timed_out" | "failed" | "interrupted";
+export type QaTerminalStatus = Exclude<QaTurnStatus, "running">;
+export type QaReason =
+  | "cancelled"
+  | "interrupted"
+  | "timeout"
+  | "budget_exceeded"
+  | "source_changed"
+  | "configuration_changed"
+  | "template_unavailable"
+  | "gate_online"
+  | "model_unavailable"
+  | "model_failed"
+  | "invalid_output";
+export type QaPhase = "waiting" | "querying" | "generating";
+
+export interface QaCounts {
+  model_attempts: number;
+  tool_attempts: number;
+  read_bytes: number;
+  admitted_bytes: number;
+  truncated: boolean;
+  citation_count: number;
+}
+
+/** 原文定位（ADR-0048）：块、出处或笔记版本里的 UTF-8 字节区间。 */
+export type SourceLocation =
+  | {
+      type: "block";
+      project_id: string;
+      document_id: string;
+      generation: number;
+      block_id: string;
+      block_seq?: number;
+      field: string;
+      range?: { start: number; end: number };
+    }
+  | { type: "provenance"; project_id: string; document_id: string; provenance_id: string; field: string }
+  | { type: "note"; project_id: string; document_id: string; note_id: string; version_id: string; field: string };
+
+export type QaSourceKind = "document" | "mention" | "entity" | "relation" | "source_location";
+
+export type QaCitation =
+  | { state: "exact"; citation_id: string; source_type: QaSourceKind; object_id: string; location: SourceLocation }
+  | { state: "unavailable"; citation_id: string; hint: string };
+
+export type QaAbout =
+  | { type: "document" | "mention" | "entity" | "relation"; id: string }
+  | { type: "source_location"; location: SourceLocation };
+
+export interface QaQuerySummary {
+  tool: string;
+  conditions: Record<string, unknown>;
+  result_count: number;
+  truncated: boolean;
+}
+
+export interface QaModel {
+  config_id: string;
+  config_name: string;
+  protocol: string;
+  model: string;
+  destination: string;
+  structured: string;
+  template_version: string;
+}
+
+export interface QaTurn {
+  project_id: string;
+  conversation_id: string;
+  turn_id: string;
+  retry_of?: string;
+  question: string;
+  about?: QaAbout;
+  status: QaTurnStatus;
+  model: QaModel;
+  egress_attempted: boolean;
+  reason?: QaReason;
+  elapsed_ms: number;
+  counts: QaCounts;
+  answer?: { kind: QaAnswerKind; segments: QaSegment[]; gaps: QaGap[] };
+  citations: QaCitation[];
+  queries: QaQuerySummary[];
+}
+
+export interface QaShow {
+  conversation: QaConversation;
+  /** 核心按时间倒序给最近一页；界面按正序显示。 */
+  turns: QaTurn[];
+  next_cursor?: string;
+}
+
+export interface QaCancel {
+  turn_id: string;
+  state: "requested" | "already_requested" | "finished";
+}
+
+interface StreamBase {
+  project_id: string;
+  conversation_id: string;
+  turn_id: string;
+  seq: number;
+}
+
+export type QaStreamEvent =
+  | (StreamBase & { type: "started" })
+  | (StreamBase & { type: "phase"; phase: QaPhase; counts: QaCounts })
+  | (StreamBase & { type: "segment"; segment: QaSegment })
+  | (StreamBase & { type: "finished"; status: QaTerminalStatus; reason?: QaReason; counts: QaCounts });
+
+export interface QaAskParams {
+  conversation_id: string;
+  config?: string;
+  question?: string;
+  retry_of?: string;
+  about?: QaAbout;
+}
+
+// —— 流式预览 ——
+
+/** 正在进行的一轮：题目在本地，其余全来自流事件。 */
+export interface LiveTurn {
+  project_id: string;
+  conversation_id: string;
+  question: string;
+  turn_id: string | null;
+  seq: number;
+  phase: QaPhase | null;
+  counts: QaCounts | null;
+  segments: QaSegment[];
+  finished: { status: QaTerminalStatus; reason?: QaReason } | null;
+}
+
+export function liveTurn(project: string, conversation: string, question: string): LiveTurn {
+  return { project_id: project, conversation_id: conversation, question, turn_id: null, seq: 0, phase: null, counts: null, segments: [], finished: null };
+}
+
+/**
+ * 把一条流事件并进预览；返回新的预览，不认的事件原样返回。
+ * 丢弃：别的项目或对话的（切换项目后旧流的残余）、别的轮的（`started` 定下轮 ID）、seq 不比已收的大的（重复或乱序）、终态之后的。
+ */
+export function applyEvent(live: LiveTurn, event: QaStreamEvent): LiveTurn {
+  if (event.project_id !== live.project_id || event.conversation_id !== live.conversation_id || live.finished) {
+    return live;
+  }
+  if (live.turn_id !== null && event.turn_id !== live.turn_id) {
+    return live;
+  }
+  if (event.seq <= live.seq) {
+    return live;
+  }
+  const next: LiveTurn = { ...live, turn_id: event.turn_id, seq: event.seq };
+  switch (event.type) {
+    case "started":
+      return next;
+    case "phase":
+      return { ...next, phase: event.phase, counts: event.counts };
+    case "segment":
+      return { ...next, segments: [...live.segments, event.segment] };
+    case "finished":
+      return { ...next, counts: event.counts, finished: { status: event.status, reason: event.reason } };
+  }
+}
+
+// —— 引用与复制 ——
+
+/** 引用编号：按在陈述里第一次出现的顺序从 1 编起（同一轮内）。 */
+export function citationNumbers(segments: readonly QaSegment[]): Map<string, number> {
+  const numbers = new Map<string, number>();
+  for (const segment of segments) {
+    for (const id of segment.citation_ids) {
+      if (!numbers.has(id)) {
+        numbers.set(id, numbers.size + 1);
+      }
+    }
+  }
+  return numbers;
+}
+
+/** 复制用的纯文本：每条陈述一段，后面带引用编号；末尾注明是模型生成。只在整轮提交后可用（QA4）。 */
+export function answerText(turn: QaTurn, generatedNote: string): string {
+  const segments = turn.answer?.segments ?? [];
+  const numbers = citationNumbers(segments);
+  const body = segments.map((segment) => segment.text + segment.citation_ids.map((id) => `[${numbers.get(id)}]`).join(""));
+  return [...body, "", generatedNote].join("\n");
+}
+
+/** 能不能复制：只有已提交且成功完成的轮。 */
+export function canCopy(turn: QaTurn | null | undefined): boolean {
+  return turn?.status === "completed" && (turn.answer?.segments.length ?? 0) > 0;
+}
+
+/** 查询摘要的条件写成一行：键=值，值是字符串时原样，其余按 JSON。 */
+export function conditionsText(conditions: Record<string, unknown>): string {
+  return Object.keys(conditions)
+    .sort()
+    .map((key) => {
+      const value = conditions[key];
+      return `${key}=${typeof value === "string" ? value : JSON.stringify(value)}`;
+    })
+    .join("，");
+}
+
+/** `qa.show` 给的是最近一页、新到旧：并到已有的历史里，按轮 ID 去重，正序排列（轮 ID 是 UUIDv7，按字典序即时间序）。 */
+export function mergeTurns(existing: readonly QaTurn[], page: readonly QaTurn[]): QaTurn[] {
+  const byId = new Map(existing.map((turn) => [turn.turn_id, turn]));
+  for (const turn of page) {
+    byId.set(turn.turn_id, turn);
+  }
+  return [...byId.values()].sort((a, b) => (a.turn_id < b.turn_id ? -1 : a.turn_id > b.turn_id ? 1 : 0));
+}

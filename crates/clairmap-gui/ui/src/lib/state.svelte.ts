@@ -56,7 +56,7 @@ export interface DocTarget {
 export type SettingsSection = "display" | "import" | "sandbox" | "rules" | "models" | "keys" | "about";
 
 /** 项目设置的分区（gui.md 第 6.13 节）；其余分区等对应命令。 */
-export type ProjectSettingsSection = "basic" | "danger";
+export type ProjectSettingsSection = "basic" | "storage" | "danger";
 
 export type Route =
   | { page: "overview" }
@@ -67,8 +67,12 @@ export type Route =
       view?: "docs" | "batches";
       /** 从检索结果打开：定位到这一块（解析代与块序），并在阅读器里查找检索词。 */
       at?: DocTarget;
+      /** 这份资料是哪条笔记（记一条之后、笔记的检索命中带着）：检视器据此出现“笔记”分页。 */
+      note?: string;
     }
   | { page: "search"; query?: string; allProjects?: boolean }
+  /** 问答页（gui.md 第 6.18 节）：打开时选中的对话。 */
+  | { page: "qa"; conversation?: string }
   | {
       page: "entities";
       /** 实体或关系的列表。 */

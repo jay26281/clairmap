@@ -3961,3 +3961,266 @@ button.cand-main:not(:disabled):hover {
   border-radius: 6px;
   box-shadow: var(--shadow);
 }
+
+/* 检视器的“笔记”分页（10b）：版本一行一条，正在看的那一版高亮；编辑框占满检视器宽度 */
+.inspector .note-version {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inspector .note-version.on {
+  background: var(--sel);
+}
+
+.inspector .note-text {
+  max-height: 320px;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--line-1);
+  border-radius: 6px;
+  background: var(--bg-1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+}
+
+.inspector .note-edit {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  resize: vertical;
+}
+
+/* —— 问答（gui.md 第 6.18 节）—— */
+
+/* 问答页：左侧对话列表，右侧对话 */
+.qa-page {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+}
+
+.qa-list {
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  border-right: 1px solid var(--line-1);
+  background: var(--bg-1);
+}
+
+.qa-list .list-head {
+  margin-bottom: 10px;
+}
+
+.qa-conv {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 6px;
+}
+
+.qa-conv.on {
+  background: var(--sel);
+}
+
+.qa-conv-open {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 8px;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.qa-conv-open .item-name {
+  max-width: 100%;
+}
+
+.qa-conv form {
+  flex: 1;
+  padding: 4px;
+}
+
+.qa-conv input {
+  flex: 1;
+  min-width: 0;
+}
+
+.qa-main {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 一个对话：上面各轮可滚动，底部输入框固定 */
+.qa-chat {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.qa-turns {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px;
+}
+
+.qa-chat.compact .qa-turns {
+  padding: 12px;
+}
+
+.qa-start {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 640px;
+}
+
+.qa-starter {
+  text-align: left;
+}
+
+.qa-turn {
+  margin-bottom: 18px;
+}
+
+.qa-question {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 8px auto;
+  max-width: 80%;
+  width: fit-content;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--accent-bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* “模型回答”框：固定外观，与产品自己的提示、按钮区分开（第 8.1 节） */
+.qa-answer {
+  border: 1px dashed var(--line-2);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--paper);
+}
+
+.qa-answer-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  margin-bottom: 6px;
+}
+
+.qa-seg {
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+
+.qa-cite {
+  margin-left: 3px;
+  padding: 0 5px;
+  min-width: 18px;
+  height: 18px;
+  font-size: 11px;
+  line-height: 16px;
+  border-radius: 9px;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  background: var(--bg-1);
+  vertical-align: 2px;
+}
+
+.qa-cite.gone {
+  border-color: var(--line-2);
+  color: var(--text-3);
+  text-decoration: line-through;
+}
+
+.qa-gaps {
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.qa-queries {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.qa-query {
+  padding: 2px 0 2px 14px;
+  overflow-wrap: anywhere;
+}
+
+.qa-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.qa-composer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 20px 14px;
+  border-top: 1px solid var(--line-1);
+  background: var(--bg-1);
+}
+
+.qa-chat.compact .qa-composer {
+  padding: 8px 12px 12px;
+}
+
+.qa-composer textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.qa-about {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+/* 问答面板：在任何页面从右侧打开，占检视器的位置；不是模态，可以一边开着一边点引用去阅读器 */
+.qa-panel {
+  position: fixed;
+  top: 44px;
+  right: 0;
+  bottom: 0;
+  width: 400px;
+  max-width: 50vw;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line-1);
+  background: var(--bg-1);
+  box-shadow: var(--shadow);
+  z-index: 15;
+}
+
+.qa-panel-title {
+  margin-left: 6px;
+  font-weight: 600;
+}

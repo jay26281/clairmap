@@ -10,9 +10,11 @@
   import ImportPanel from "./lib/components/ImportPanel.svelte";
   import NoteDialog from "./lib/components/NoteDialog.svelte";
   import ProjectSwitcher from "./lib/components/ProjectSwitcher.svelte";
+  import QaPanel from "./lib/components/QaPanel.svelte";
   import SafeText from "./lib/components/SafeText.svelte";
   import { label, t } from "./lib/i18n";
   import { onDragDrop, onProgress } from "./lib/ipc";
+  import { qa, qaReady, toggleQaPanel } from "./lib/qa-state.svelte";
   import { actionForKey, NAV_GROUPS, navPages } from "./lib/registry";
   import {
     app,
@@ -40,6 +42,7 @@
   import Overview from "./pages/Overview.svelte";
   import Pending from "./pages/Pending.svelte";
   import Projects from "./pages/Projects.svelte";
+  import Qa from "./pages/Qa.svelte";
   import ProjectSettings from "./pages/ProjectSettings.svelte";
   import Entities from "./pages/Entities.svelte";
   import Graph from "./pages/Graph.svelte";
@@ -57,6 +60,7 @@
   const collapsed = $derived(app.sidebarCollapsed || narrow);
   const importVisible = $derived(available("import"));
   const settingsVisible = $derived(available("config.get"));
+  const qaVisible = $derived(qaReady());
 
   onMount(async () => {
     unlisten.push(await onProgress(applyProgress));
@@ -184,6 +188,11 @@
             <Icon name="activity" />
           </button>
         {/if}
+        {#if qaVisible && app.route.page !== "qa"}
+          <button type="button" class="icon-button" class:on={qa.panel} title={t("action.qa")} onclick={() => toggleQaPanel()}>
+            <Icon name="spark" />
+          </button>
+        {/if}
         {#if importVisible}
           <button type="button" class="primary" onclick={importClick} title={t("action.import")}>
             <Icon name="import" />
@@ -254,6 +263,8 @@
         {#key app.currentId}<Graph />{/key}
       {:else if app.route.page === "analysis"}
         {#key app.currentId}<Analysis />{/key}
+      {:else if app.route.page === "qa"}
+        {#key app.currentId}<Qa />{/key}
       {:else if app.route.page === "pending"}
         {#key app.currentId}<Pending />{/key}
       {:else if app.route.page === "audit"}
@@ -267,6 +278,9 @@
       {/if}
     </main>
 
+    {#if qa.panel && qaVisible && app.route.page !== "qa"}
+      {#key app.currentId}<QaPanel />{/key}
+    {/if}
     {#if app.overlay === "import"}<ImportPanel />{/if}
     {#if app.overlay === "note"}<NoteDialog />{/if}
     {#if app.overlay === "palette"}<CommandPalette />{/if}
