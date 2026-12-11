@@ -19,7 +19,7 @@
   // 按大类分组（本体规范 2.2 的行序），大类里按类型、类型里按值，多的在前。
   const rows = $derived(bandRows());
   const bandCounts = $derived(
-    Object.fromEntries(BANDS.map((band) => [band, mentions.rows.filter((row) => mentionBand(row) === band).length])) as Record<string, number>,
+    Object.fromEntries([...BANDS, "none" as const].map((band) => [band, mentions.rows.filter((row) => (mentionBand(row) ?? "none") === band).length])) as Record<string, number>,
   );
   const byCategory = $derived(
     groupBy(rows, (row) => entityType(row.type).category)
@@ -73,7 +73,7 @@
       <div class="muted">{t("entities.normalized")} <SafeText value={picked.normalized} mode="content" /></div>
     {/if}
     <div class="meta-row">
-      <span class={`tag band-${mentionBand(picked)}`}>{label("confidence.band", mentionBand(picked))}</span>
+      {#if mentionBand(picked)}<span class={`tag band-${mentionBand(picked)}`}>{label("confidence.band", mentionBand(picked))}</span>{/if}
       <span class="muted">{t("entities.confidence", { value: Math.round(picked.confidence * 100) })}</span>
       {#if pickedRecord.hidden}<span class="tag">{label("hidden.reason", pickedRecord.hidden)}</span>{/if}
       {#each picked.flags ?? [] as flag}<span class="tag">{label("mention.flag", flag)}</span>{/each}
@@ -106,7 +106,7 @@
             <button type="button" class="ent-value" title={t("confidence.record.jump")} onclick={() => setFocus({ kind: "mention", id: sibling.id })}>
               <span class="muted">{sibling.role ? label("record.role", sibling.role) : entityType(row.type).name}</span>
               <span class="ent-text" class:mono={secret(row.type)}><SafeText value={displayValue(row)} mode="content" /></span>
-              <span class={`tag band-${mentionBand(row)}`}>{label("confidence.band", mentionBand(row))}</span>
+              {#if mentionBand(row)}<span class={`tag band-${mentionBand(row)}`}>{label("confidence.band", mentionBand(row))}</span>{/if}
             </button>
           {/if}
         {:else}
@@ -129,6 +129,11 @@
         >{label("confidence.band", band)} {bandCounts[band]}</button
       >
     {/each}
+    {#if (bandCounts["none"] ?? 0) > 0}
+      <button type="button" class="chip" class:on={mentions.band === "none"} onclick={() => (mentions.band = mentions.band === "none" ? null : "none")}
+        >{t("confidence.band.none")} {bandCounts["none"]}</button
+      >
+    {/if}
   </div>
   {#if mentions.locating}<div class="muted small">{t("confidence.pending")}</div>{/if}
 {/if}

@@ -28,8 +28,8 @@ export const mentions = $state({
   located: {} as Record<string, Located>,
   /** 多信号置信度的明细，与位置一起逐条取到；旧结果没有。 */
   evidence: {} as Record<string, ConfidenceEvidence>,
-  /** “本文的实体”的档位筛选；null 为全部。 */
-  band: null as ConfidenceBand | null,
+  /** “本文的实体”的档位筛选：null 为全部，"none" 为没有置信度明细的。 */
+  band: null as ConfidenceBand | "none" | null,
   locating: false,
   truncated: false,
   loading: false,
@@ -158,13 +158,16 @@ export function clearFocus(): void {
   mentions.step = 0;
 }
 
-/** 一条提及的档位：有明细用核心给的，没有按阈值从 confidence 算。 */
-export function mentionBand(row: MentionRow): ConfidenceBand {
-  return bandOf(row.confidence, mentions.evidence[row.id]);
+/** 一条提及的档位：只认核心给的明细；没有明细（旧结果或还没读到）时为 null。 */
+export function mentionBand(row: MentionRow): ConfidenceBand | null {
+  return bandOf(mentions.evidence[row.id]);
 }
 
 /** 按“本文的实体”的档位筛选后的提及。 */
 export function bandRows(): MentionRow[] {
   const band = mentions.band;
-  return band === null ? mentions.rows : mentions.rows.filter((row) => mentionBand(row) === band);
+  if (band === null) {
+    return mentions.rows;
+  }
+  return mentions.rows.filter((row) => (mentionBand(row) ?? "none") === band);
 }

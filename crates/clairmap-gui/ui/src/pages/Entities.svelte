@@ -1,5 +1,6 @@
 <script lang="ts">
   import { askWith, qaReady } from "../lib/qa-state.svelte";
+  import { bandOfScore, strongestEvidence, topSignals, type ConfidenceEvidence } from "../lib/confidence";
   // 实体与关系（gui.md 第 6.7 节，G4 第一部分；GRF-001，切片 9b 的 entity / relation 命令）：只读的列表、详情与证据。
   // 核心按原值输出（ADR-0046），标签、规范值、别名、属性都来自资料，一律经 SafeText 显示。
   // 列表按游标分页（核心不给总数）；图谱投影没完成时空页不代表没有：projection 的状态照实说明，旧项目给出“补建图谱”。
@@ -15,6 +16,7 @@
     EntitySummary,
     GraphEvidence,
     GraphState,
+    MentionDetail,
     ProjectionStatus,
     RelationList,
     RelationShow,
@@ -203,6 +205,8 @@
   let relation = $state<RelationShow | null>(null);
   let incident = $state<RelationList | null>(null);
   let detailError = $state<Failure>(null);
+  /** 实体的主要信号：支撑它的最强那条提及的置信度明细；旧结果没有时为 null（只显示档位）。 */
+  let entitySignals = $state<ConfidenceEvidence | null>(null);
   /** 条目尚待确认（删除或编辑之后投影还没跟上）：核心不给数据，只给覆盖状态；按“投影进行中”显示，不报错。 */
   let detailPending = $state<ProjectionStatus | null>(null);
   let detailLoading = $state(false);
@@ -237,6 +241,22 @@
         return;
       }
       entity = outcome.data ?? null;
+      entitySignals = null;
+      if (entity && available("mention.show")) {
+        const shown = entity;
+        void strongestEvidence(
+          shown.entity.confidence,
+          shown.evidence.filter((item) => !item.retired && !item.unavailable).map((item) => item.mention_id),
+          async (id) => {
+            const detail = await call<MentionDetail>("mention.show", withProject({ id }));
+            return detail.data ? { confidence: detail.data.mention.confidence, evidence: detail.data.confidence_evidence } : null;
+          },
+        ).then((found) => {
+          if (mine === detailSeq) {
+            entitySignals = found;
+          }
+        });
+      }
       detailError = outcome.ok ? null : (outcome.error ?? null);
       detailPending = outcome.projection ?? null;
       void loadEvidence(entity?.evidence ?? []);
@@ -733,9 +753,18 @@
           <div class="tag-row">
             {@render stateTag(summary.state, summary.retired)}
             <span class="tag">{entityType(summary.type).name}</span>
+            <span class={`tag band-${bandOfScore(summary.confidence)}`}>{label("confidence.band", bandOfScore(summary.confidence))}</span>
             <span class="tag">{t("graph.confidence", { value: percent(summary.confidence) })}</span>
             <span class="tag">{t("graph.detail.sources.tag", { sources: summary.sources.map((source) => label("graph.source", source)).join("、") })}</span>
           </div>
+          {#if entitySignals && topSignals(entitySignals).length > 0}
+            <div class="conf-signals">
+              <span class="muted">{t("confidence.signals.entity")}</span>
+              {#each topSignals(entitySignals) as entry (entry.signal)}
+                <span class="tag" class:up={entry.delta > 0} class:down={entry.delta < 0}>{label("confidence.signal", entry.signal)} {entry.delta > 0 ? "↑" : "↓"}</span>
+              {/each}
+            </div>
+          {/if}
           {#if available("relation.list")}
             <!-- 图谱（G5）：以这个实体为起点看邻域 -->
             <div class="row"><button type="button" class="sm" onclick={() => navigate({ page: "graph", seed: summary.id })}><Icon name="graph" size={14} /> {t("graph.view.open")}</button></div>
@@ -869,7 +898,12 @@
         <span class="item-name ell" class:mono={secret(item.type)}><SafeText value={item.label} mode="content" /></span>
         {@render stateTag(item.state, item.retired)}
       </span>
-      <span class="item-sub"><span class="ell">{typeName(item.type)} · {t("graph.evidence.count", { count: item.evidence_count })}</span></span>
+      <span class="item-sub"
+        ><span class="ell">{typeName(item.type)} · {t("graph.evidence.count", { count: item.evidence_count })}</span><span class="spacer"></span><span
+          class={`tag band-${bandOfScore(item.confidence)}`}
+          title={t("graph.confidence", { value: percent(item.confidence) })}>{label("confidence.band", bandOfScore(item.confidence))}</span
+        ></span
+      >
     </span>
   </button>
 {/snippet}

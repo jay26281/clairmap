@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { bandOf, bandOfScore, CONFIDENCE_SIGNALS, internalAttribute, recordInfo, recordSiblings, topSignals, type ConfidenceEvidence } from "./confidence";
+import { STRONGEST_LOOKUPS, strongestEvidence, BAND_THRESHOLDS, bandOf, bandOfScore, CONFIDENCE_SIGNALS, internalAttribute, recordInfo, recordSiblings, topSignals, type ConfidenceEvidence } from "./confidence";
 import { zhCN } from "./messages/zh-CN";
 
 const evidence: ConfidenceEvidence = {
@@ -20,17 +20,18 @@ const evidence: ConfidenceEvidence = {
 };
 
 describe("置信度档位", () => {
-  it("按建议阈值归档：≥0.80 高，0.50–0.80 中，<0.50 低", () => {
+  it("实体按 BAND_THRESHOLDS 归档：0.80 归高，0.50 归中（两个边界钉住）", () => {
+    expect(BAND_THRESHOLDS).toEqual({ high: 0.8, medium: 0.5 });
     expect(bandOfScore(0.8)).toBe("high");
-    expect(bandOfScore(0.79)).toBe("medium");
+    expect(bandOfScore(0.7999)).toBe("medium");
     expect(bandOfScore(0.5)).toBe("medium");
-    expect(bandOfScore(0.49)).toBe("low");
+    expect(bandOfScore(0.4999)).toBe("low");
   });
 
-  it("有明细用核心给的档位，旧结果没有明细时按分数算，不报错", () => {
-    expect(bandOf(0.3, evidence)).toBe("high");
-    expect(bandOf(0.3, undefined)).toBe("low");
-    expect(bandOf(0.9, null)).toBe("high");
+  it("提及只认核心给的档位，没有明细时不分档（不自己算）", () => {
+    expect(bandOf(evidence)).toBe("high");
+    expect(bandOf(undefined)).toBeNull();
+    expect(bandOf(null)).toBeNull();
   });
 
   it("主要信号按贡献绝对值从大到小，不列为 0 的，最多三个", () => {
@@ -79,5 +80,33 @@ describe("同一行或同一表单的证据", () => {
     for (const reason of ["sheet", "very_hidden_sheet", "row", "column", "slide", "text", "other", "revision"]) {
       expect(`hidden.reason.${reason}` in zhCN, reason).toBe(true);
     }
+  });
+});
+
+describe("实体的主要信号", () => {
+  const ev = (band: "high" | "medium" | "low"): ConfidenceEvidence => ({ ...evidence, band });
+
+  it("取到分数等于实体分数的那条就停：通常只调一次", async () => {
+    const calls: string[] = [];
+    const found = await strongestEvidence(0.9, ["m1", "m2", "m3"], async (id) => {
+      calls.push(id);
+      return { confidence: id === "m1" ? 0.9 : 0.5, evidence: ev("high") };
+    });
+    expect(calls).toEqual(["m1"]);
+    expect(found?.band).toBe("high");
+  });
+
+  it("前面的不是最强时接着找，至多看几条；最强那条没有明细（旧结果）时不给信号", async () => {
+    const calls: string[] = [];
+    const found = await strongestEvidence(0.95, ["a", "b", "c"], async (id) => {
+      calls.push(id);
+      return id === "b" ? { confidence: 0.95 } : { confidence: 0.6, evidence: ev("medium") };
+    });
+    expect(calls).toEqual(["a", "b"]);
+    expect(found).toBeNull();
+    const many = Array.from({ length: 10 }, (_, index) => `x${index}`);
+    let count = 0;
+    await strongestEvidence(1, many, async () => ((count += 1), { confidence: 0.2, evidence: ev("low") }));
+    expect(count).toBe(STRONGEST_LOOKUPS);
   });
 });

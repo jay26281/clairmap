@@ -1,6 +1,7 @@
-// 提及的置信度档位与主要信号（ADR-0051 D173，structured-extraction.md“多信号置信度”）：靠档位一眼看出信息的价值，
-// 不靠人工逐条确认。档位以核心给的 `confidence_evidence.band` 为准；旧结果没有证据明细时按建议阈值从 `confidence` 算
-// （高 ≥ 0.80，中 0.50–0.80，低 < 0.50），照常显示，不报错。
+// 置信度档位与主要信号（ADR-0051 D173，structured-extraction.md“多信号置信度”）：靠档位一眼看出信息的价值，
+// 不靠人工逐条确认。
+// - 提及：档位只认核心给的 `confidence_evidence.band`，前端不自己算；旧结果没有明细时不分档，照常显示，不报错。
+// - 实体：核心只给数值 `confidence`，档位由前端按 `BAND_THRESHOLDS` 算（协调方定）；主要信号取支撑它的最强那条提及的明细。
 // 同一行或同一表单的证据：引擎在提及属性里写 `_record_group`（记录）、`_record_role`（这一格的角色）、
 // `_record_label_block`（提供叶标签的格），以及 `hidden`（隐藏原因）。这里只做分组与取值，显示经 SafeText。
 
@@ -33,14 +34,20 @@ export interface ConfidenceEvidence {
 
 export const BANDS: readonly ConfidenceBand[] = ["high", "medium", "low"];
 
-/** 按建议阈值从分数算档位（旧结果没有证据明细时用）。 */
+/**
+ * 档位的分界，全前端只写在这一处：ADR-0051 与 docs/specs/structured-extraction.md“多信号置信度”的建议分档，
+ * 高 `score ≥ 0.80`，中 `0.50 ≤ score < 0.80`，低 `score < 0.50`。只用于实体（核心不给实体的档位）。
+ */
+export const BAND_THRESHOLDS = { high: 0.8, medium: 0.5 } as const;
+
+/** 实体的档位：按 `BAND_THRESHOLDS` 从分数算。 */
 export function bandOfScore(score: number): ConfidenceBand {
-  return score >= 0.8 ? "high" : score >= 0.5 ? "medium" : "low";
+  return score >= BAND_THRESHOLDS.high ? "high" : score >= BAND_THRESHOLDS.medium ? "medium" : "low";
 }
 
-/** 档位：有证据明细用核心给的，没有就按阈值算。 */
-export function bandOf(score: number, evidence?: ConfidenceEvidence | null): ConfidenceBand {
-  return evidence?.band ?? bandOfScore(score);
+/** 提及的档位：只认核心给的明细；没有明细（旧结果或还没读到）时为 null，不自己算。 */
+export function bandOf(evidence?: ConfidenceEvidence | null): ConfidenceBand | null {
+  return evidence?.band ?? null;
 }
 
 /** 撑起（或压低）分数的主要信号：按贡献绝对值从大到小，取前 `limit` 个；贡献为 0 的不列。 */
@@ -85,4 +92,33 @@ export function recordSiblings<T extends { id: string; attributes?: AttributePai
     .filter((entry) => entry.id !== self && recordInfo(entry.attributes).group === group)
     .map((entry) => ({ id: entry.id, role: recordInfo(entry.attributes).role }))
     .sort((a, b) => (a.role ?? "").localeCompare(b.role ?? ""));
+}
+
+/** 为实体找主要信号时最多看几条证据提及（一次打开详情的上限）。 */
+export const STRONGEST_LOOKUPS = 5;
+
+/**
+ * 实体的主要信号（协调方定）：只在打开实体详情时，取支撑它的置信度最高的那条证据提及的明细。
+ * 证据本身不带分数，实体的分数就是证据里最高的那条：按证据顺序取明细，遇到分数等于实体分数的就停（通常第一条就是），
+ * 至多 `STRONGEST_LOOKUPS` 条。那条没有明细（旧结果）时返回 null：只显示档位，不显示信号。
+ */
+export async function strongestEvidence(
+  entityScore: number,
+  mentionIds: readonly string[],
+  show: (id: string) => Promise<{ confidence: number; evidence?: ConfidenceEvidence } | null>,
+): Promise<ConfidenceEvidence | null> {
+  let best: { confidence: number; evidence?: ConfidenceEvidence } | null = null;
+  for (const id of [...new Set(mentionIds)].slice(0, STRONGEST_LOOKUPS)) {
+    const found = await show(id);
+    if (!found) {
+      continue;
+    }
+    if (best === null || found.confidence > best.confidence) {
+      best = found;
+    }
+    if (found.confidence >= entityScore - 1e-6) {
+      break;
+    }
+  }
+  return best?.evidence ?? null;
 }
