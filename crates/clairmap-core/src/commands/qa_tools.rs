@@ -77,6 +77,11 @@ pub(crate) struct Proof {
     pub(crate) data_revision: Option<u64>,
 }
 
+pub(crate) struct PreparedAbout {
+    pub(crate) proof: Proof,
+    pub(crate) selected_text: Option<String>,
+}
+
 impl Evidence {
     pub(crate) fn proof(&self) -> Proof {
         Proof {
@@ -224,7 +229,7 @@ impl Tools {
         about: &QaAbout,
         deadline: Instant,
         cancelled: Arc<AtomicBool>,
-    ) -> Result<Option<Proof>, CommandError> {
+    ) -> Result<Option<PreparedAbout>, CommandError> {
         self.scope.inspect(
             deadline.min(Instant::now() + TIME_LIMIT),
             cancelled,
