@@ -650,6 +650,181 @@ fn llm_006_plg_004_header_applies_valid_soft_columns_and_revokes_one() {
 }
 
 #[test]
+fn llm_006_unknown_headers_publish_grounded_access_columns_and_allow_revocation() {
+    use clairmap_contracts::extract_cmd::{ConfidenceBand, MentionDetail, MentionList};
+    use clairmap_contracts::ontology::EntityType;
+    let server = FakeServer::start(|request, _| {
+        if request.task() == "header_map" {
+            openai_stream(
+                r#"{"columns":[{"index":0,"type":"credential"},{"index":1,"type":"account"},{"index":2,"type":"credential"},{"index":3,"type":"credential"},{"index":4,"type":"account"}]}"#,
+            )
+        } else {
+            openai_stream(&obedient(request))
+        }
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "map", &server.base_url(), json!({"tier":"2A"}));
+    let doc = note_with_text(&engine, "表格夹具");
+    let mut cells = Vec::new();
+    for (row, values) in [
+        ["访问因子", "登录账号", "设备类别", "备注", "使用身份"],
+        ["Fixture#81", "root", "交换机", "Ignored#81", "fixture1"],
+        ["Fixture#82", "admin", "路由器", "Ignored#82", "fixture2"],
+        ["Fixture#83", "operator", "防火墙", "Ignored#83", "fixture3"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (column, text) in values.into_iter().enumerate() {
+            cells.push((
+                json!({"row":row,"column":column,"row_span":1,"col_span":1}).to_string(),
+                text,
+            ));
+        }
+    }
+    let mut blocks = vec![("table", Some(r#"{"rows":4,"columns":5}"#), "", None)];
+    blocks.extend(
+        cells
+            .iter()
+            .map(|(coord, text)| ("table_cell", Some(coord.as_str()), *text, Some(0))),
+    );
+    seed_text(&engine, &doc, &blocks);
+    let run = || {
+        ok::<LlmRunReport>(
+            &engine,
+            "llm.run",
+            json!({"document":doc,"task":"header_map"}),
+        )
+    };
+    let list = || ok::<MentionList>(&engine, "mention.list", json!({"doc":doc})).items;
+    let denied = run();
+    assert!(
+        denied.results[0]
+            .candidates
+            .iter()
+            .any(|c| c.reason.as_deref() == Some("column_capability_not_admitted"))
+    );
+    assert!(list().is_empty());
+    let probe: LlmTestReport = ok(&engine, "llm.test", json!({"name":"map"}));
+    assert_eq!(probe.suggested_tier, Some(2));
+
+    let report = run();
+    assert_eq!(report.results[0].job.state, "done");
+    let rows = list();
+    assert_eq!(rows.len(), 9);
+    assert_eq!(
+        rows.iter()
+            .filter(|m| m.entity_type == EntityType::Account)
+            .count(),
+        3
+    );
+    for row in rows
+        .iter()
+        .filter(|row| row.entity_type == EntityType::Credential)
+    {
+        let detail: MentionDetail = ok(&engine, "mention.show", json!({"id":row.id}));
+        let evidence = detail.confidence_evidence.expect("结构化明细");
+        assert_eq!(evidence.version, 2);
+        let expected = if row.raw.starts_with("Fixture") {
+            ConfidenceBand::High
+        } else {
+            ConfidenceBand::Low
+        };
+        assert_eq!(evidence.band, expected);
+    }
+    let header = report.results[0]
+        .candidates
+        .iter()
+        .find(|c| c.value.as_deref() == Some("0"))
+        .and_then(|c| c.block_id.as_deref())
+        .expect("已发布列");
+    let revoked: clairmap_contracts::llm_cmd::LlmColumnRevokeResult = ok(
+        &engine,
+        "llm.column-revoke",
+        json!({"document":doc,"header":header}),
+    );
+    assert_eq!(revoked.retired, 3);
+    assert_eq!(list().len(), 6);
+}
+
+#[test]
+fn llm_006_context_password_uses_true_false_and_pending_scores() {
+    use crate::modules::graph;
+    use clairmap_contracts::extract_cmd::{
+        ConfidenceBand, MentionDetail, MentionList, RelaxedList,
+    };
+    let server = FakeServer::start(|request, _| {
+        assert!(!request.user().contains("men_"));
+        let verdict = if request.user().contains("FixtureGood81") {
+            "t"
+        } else {
+            "f"
+        };
+        openai_stream(&json!({"j":verdict}).to_string())
+    });
+    let (_env, engine) = env_and_engine();
+    let doc = ok::<Value>(
+        &engine,
+        "note.add",
+        json!({"text":"正文夹具","no_parse":true}),
+    )["document_id"]
+        .as_str()
+        .expect("文档 ID")
+        .to_owned();
+    let rt = engine.runtime().expect("状态");
+    let session = project::open_session_for_write(&rt.project_env(), &rt.default_project_id)
+        .expect("项目会话");
+    graph::stage_paragraphs(
+        &session,
+        &doc,
+        0,
+        false,
+        &[
+            "这次口令我觉得应继续沿用旧值 FixtureGood81，随后轮换。",
+            "密码迁移讨论涉及组件 FixtureWrong91，下周评估。",
+        ],
+    );
+    let _: Value = ok(&engine, "extract.run", json!({"doc":doc}));
+    let list = |state| {
+        ok::<RelaxedList>(
+            &engine,
+            "extract.relaxed-list",
+            json!({"document":doc,"state":state}),
+        )
+    };
+    let initial = list("uncertain");
+    assert_eq!(initial.items.len(), 2);
+    assert!(initial.items.iter().all(|m| {
+        m.confidence_evidence
+            .as_ref()
+            .is_some_and(|e| e.band == ConfidenceBand::Low)
+    }));
+    add_config(&engine, "judge", &server.base_url(), json!({"tier":"1A"}));
+    let report: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document":doc,"task":"hit_judge"}),
+    );
+    assert!(report.results.iter().all(|r| r.job.state == "done"));
+    let rows: MentionList = ok(
+        &engine,
+        "mention.list",
+        json!({"doc":doc,"entity_type":"credential"}),
+    );
+    assert_eq!(rows.items.len(), 1);
+    assert!(rows.items[0].raw.starts_with("FixtureGood"));
+    let detail: MentionDetail = ok(&engine, "mention.show", json!({"id":rows.items[0].id}));
+    assert_eq!(
+        detail.confidence_evidence.unwrap().band,
+        ConfidenceBand::Medium
+    );
+    let rejected = list("false");
+    assert_eq!(rejected.items.len(), 1);
+    assert!(rejected.items[0].confidence.unwrap() < 0.25);
+    assert!(list("uncertain").items.is_empty());
+}
+
+#[test]
 fn plg_004_llm_006_header_template_requires_human_confirmation_and_reuses_locally() {
     use clairmap_contracts::extract_cmd::MentionList;
     use clairmap_contracts::llm_cmd::{LlmColumnRevokeResult, LlmTemplateSaveResult};
@@ -2242,6 +2417,7 @@ fn llm_009_consumer_honors_probed_concurrency() {
             resource_level: None,
             thinking: super::protocol::Thinking::Omit,
             relations_admitted: None,
+            access_columns_admitted: None,
             concurrency: Some(2),
             prefix_cache: None,
         },

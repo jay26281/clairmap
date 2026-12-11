@@ -147,10 +147,19 @@ impl Table {
         if !template::COLUMN_TYPES.contains(&label) || label == "other" {
             return Err("uncertain_type");
         }
+        let novel = extract::column_access_type(label).is_some();
+        if novel && clairmap_rules::engine::known_header(&header.text) {
+            return Err("known_header");
+        }
         let mut samples = self.samples_of(header.column).peekable();
-        if samples.peek().is_none()
-            || !samples.all(|value| extract::column_value_fits(label, value))
-        {
+        let valid = if novel {
+            // 列内可能混有异形值。发布时另行核对每个单元格。
+            samples.any(|value| extract::column_value_fits(label, value))
+        } else {
+            samples.peek().is_some()
+                && samples.all(|value| extract::column_value_fits(label, value))
+        };
+        if !valid {
             return Err("sample_mismatch");
         }
         Ok(())

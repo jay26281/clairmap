@@ -79,8 +79,8 @@ pub(in super::super) fn rows(
     after: &str,
     limit: u32,
 ) -> Result<Vec<RowData>, SqlError> {
-    view.query_all("SELECT mention_id, block_id, span_start, span_end, entity_type, level, payload FROM ext_relaxed_candidate WHERE document_id = ?1 AND parse_generation = ?2 AND ruleset_fp = ?3 AND extract_task = ?4 AND judgement = ?5 AND mention_id > ?6 AND deleted = 0 ORDER BY mention_id LIMIT ?7", &[
-        scan.doc.into(), scan.generation.into(), scan.fp.into(), scan.task.into(), judgement.into(), after.into(), limit.into()
+    view.query_all("SELECT mention_id, block_id, span_start, span_end, entity_type, level, payload FROM ext_relaxed_candidate WHERE document_id = ?1 AND parse_generation = ?2 AND ruleset_fp = ?3 AND extract_task = ?4 AND (judgement = ?5 OR (?5 = 'unresolved' AND (judgement = 'uncertain' OR (judgement = 'pending' AND json_extract(payload, '$.rule') = ?8)))) AND mention_id > ?6 AND deleted = 0 ORDER BY mention_id LIMIT ?7", &[
+        scan.doc.into(), scan.generation.into(), scan.fp.into(), scan.task.into(), judgement.into(), after.into(), limit.into(), clairmap_rules::engine::CONTEXTUAL_PASSWORD_RULE.into()
     ], row_data)
 }
 

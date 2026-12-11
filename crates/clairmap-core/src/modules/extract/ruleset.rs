@@ -16,7 +16,7 @@ use clairmap_rules::dict::{
     DictLimits, parse_dictionary, select_dictionaries,
     signing_payload_json as dictionary_payload_json,
 };
-use clairmap_rules::engine::{Ruleset, RulesetInput, compile_with_level};
+use clairmap_rules::engine::{Ruleset, RulesetInput, compile_with_contextual_passwords};
 use clairmap_rules::pack::{
     LoadLimits, LoadReport, PackOrigin, parse_pack, signing_payload_json, text_digest,
 };
@@ -274,7 +274,7 @@ pub(crate) fn active_ruleset_with_options(
     composition.packs.sort_by(|a, b| a.id.cmp(&b.id));
     composition.dictionaries.sort_by(|a, b| a.id.cmp(&b.id));
 
-    let (ruleset, compiled) = compile_with_level(
+    let (ruleset, compiled) = compile_with_contextual_passwords(
         RulesetInput {
             packs,
             disabled: &disabled,

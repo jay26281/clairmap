@@ -18,6 +18,32 @@ use crate::infra::db::{Param, Query, Row, SqlError, Tx};
 /// 免得一条超长值让整个写事务因约束冲突回滚。
 pub(crate) const MENTION_RAW_MAX_BYTES: usize = 16 * 1024;
 
+/// 只看同项目的严格命中，按规范值索引查不同资料，并核对当前可读状态。
+pub(crate) fn independent_credential(
+    view: &Query<'_>,
+    doc: &str,
+    canonical: &str,
+) -> Result<bool, SqlError> {
+    let docs = view.query_all(
+        "SELECT DISTINCT document_id FROM ext_mention INDEXED BY ext_mention_value
+         WHERE entity_type='credential' AND normalized=?1 AND document_id<>?2 AND deleted=0
+           AND extractor_id='clairmap.rules' AND example=0 AND partial=0 AND unbound=0
+           AND confidence>=0.80 ORDER BY document_id LIMIT 8",
+        &[canonical.into(), doc.into()],
+        |row| row.get_text(0),
+    )?;
+    for other in docs {
+        if crate::modules::ingest::search_document(view, &other)?
+            && let Some(head) = crate::modules::parse::current_ir(view, &other)?
+            && super::super::graph_read::complete_rule_input(view, &other, head.generation)?
+                .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// 提及的列清单（读回时按这个顺序取）。
 const MENTION_COLUMNS: &str = "mention_id, document_id, block_id, span_start, span_end, parts, \
      entity_type, raw, normalized, canon_v, extractor_id, extractor_version, rule, pack_version, \

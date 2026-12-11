@@ -8,7 +8,7 @@ use clairmap_contracts::{
     rulepack::RelaxLevel,
 };
 use clairmap_rules::{
-    engine::{CandidateMention, RelaxedCandidate},
+    engine::{CONTEXTUAL_PASSWORD_RULE, CandidateMention, RelaxedCandidate, confidence},
     ids::mention_id_with,
 };
 use serde::{Deserialize, Serialize};
@@ -306,6 +306,14 @@ pub(crate) fn apply(
                             value: row.level.to_string(),
                         },
                     ]);
+                    if payload.rule == CONTEXTUAL_PASSWORD_RULE {
+                        payload.confidence = confidence::context_judgement(
+                            payload.confidence,
+                            Some(true),
+                            payload.example,
+                            &mut payload.attributes,
+                        );
+                    }
                     mentions.push(CandidateMention {
                         id: row.id,
                         block_id: row.block,
@@ -361,7 +369,7 @@ pub(crate) fn list(
         return Ok(RelaxedList::default());
     };
     let judgement = match state {
-        RelaxedView::Uncertain => "uncertain",
+        RelaxedView::Uncertain => "unresolved",
         RelaxedView::False => "false",
     };
     let rows = relaxed::rows(view, &snap.scan(doc), judgement, after, limit + 1)?;
@@ -413,7 +421,20 @@ fn project_row(
     extract_task: String,
     retired: bool,
 ) -> Result<RelaxedItem, SqlError> {
-    let payload = Payload::decode(&row)?;
+    let mut payload = Payload::decode(&row)?;
+    let contextual = payload.rule == CONTEXTUAL_PASSWORD_RULE;
+    let score = if contextual {
+        Some(confidence::context_judgement(
+            payload.confidence,
+            (state == RelaxedView::False).then_some(false),
+            payload.example,
+            &mut payload.attributes,
+        ))
+    } else if state == RelaxedView::Uncertain {
+        Some(payload.confidence.clamp(0.0, 0.25))
+    } else {
+        None
+    };
     Ok(RelaxedItem {
         mention_id: row.id,
         block_id: row.block,
@@ -429,10 +450,9 @@ fn project_row(
         state,
         extract_task,
         retired,
-        confidence: if state == RelaxedView::Uncertain {
-            Some(payload.confidence.clamp(0.0, 0.25))
-        } else {
-            None
-        },
+        confidence: score,
+        confidence_evidence: contextual
+            .then(|| confidence::read(&payload.attributes))
+            .flatten(),
     })
 }
