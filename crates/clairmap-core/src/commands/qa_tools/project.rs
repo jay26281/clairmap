@@ -7,8 +7,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::search::{SearchProjectText, SearchProjectTextParams};
+use clairmap_contracts::{cli::ErrorCode, qa_cmd::QaGap};
 use serde::Serialize;
 
 use crate::Engine;
@@ -32,6 +32,7 @@ pub(in crate::commands) struct Snapshot<'a> {
     pub(in crate::commands) dir: &'a Path,
     pub(in crate::commands) keys: &'a ProjectKeys,
     pub(in crate::commands) deadline: Instant,
+    pub(super) read_budget: Option<&'a ReadBudget>,
 }
 
 pub(super) struct Target {
@@ -65,7 +66,12 @@ impl Target {
         let target = fixed_read_target(&self.locations, &self.project)?;
         let page = snapshots(target, deadline, cancelled, Some(&budget), query);
         if budget.exhausted() {
-            return Ok((limited(), budget.bytes_read()));
+            // 有界全文检索可以先交付已核对的资料，硬限额后的候选不参与排序。
+            let page = page
+                .ok()
+                .filter(|page| page.truncated)
+                .unwrap_or_else(limited);
+            return Ok((page, budget.bytes_read()));
         }
         Ok((page?, budget.bytes_read()))
     }
@@ -90,7 +96,7 @@ impl Target {
 
 fn limited() -> Page {
     Page {
-        coverage_gap: true,
+        gaps: vec![QaGap::BudgetExceeded],
         truncated: true,
         ..Page::default()
     }
@@ -129,6 +135,7 @@ fn snapshots<R>(
                         dir: &dir,
                         keys: &keys,
                         deadline,
+                        read_budget: budget,
                     })
                 };
                 Ok(match budget {
@@ -182,6 +189,7 @@ pub(in crate::commands) fn project_text_command(
                 snap.project,
                 &params,
                 snap.deadline,
+                snap.read_budget,
             )
             .map(Reply::ok)
             .map_err(structured_error)
@@ -195,6 +203,8 @@ struct Packet<'a> {
     count: usize,
     truncated: bool,
     coverage_gap: bool,
+    #[serde(skip_serializing_if = "<[QaGap]>::is_empty")]
+    gaps: &'a [QaGap],
     #[serde(skip_serializing_if = "Option::is_none")]
     more: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -218,7 +228,8 @@ pub(super) fn encode(
             untrusted: true,
             count: rows.len(),
             truncated,
-            coverage_gap: page.coverage_gap,
+            coverage_gap: truncated || !page.gaps.is_empty(),
+            gaps: &page.gaps,
             more: if rows.len() < original_count {
                 Some(true)
             } else {
@@ -234,6 +245,7 @@ pub(super) fn encode(
                 evidence: rows,
                 bytes_read,
                 truncated,
+                gaps: page.gaps,
                 cursor_delivered: next_cursor.is_some(),
             });
         }

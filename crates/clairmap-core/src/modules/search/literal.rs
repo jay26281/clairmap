@@ -35,43 +35,90 @@ pub(super) fn phrase(query: &str) -> String {
     format!("\"{}\"", encode(query))
 }
 
-pub(super) struct Words<'a>(Vec<&'a str>);
+const SYNONYMS: &[&[&str]] = &[&["口令", "密码", "password", "passwd", "pass", "pwd"]];
+pub(super) const MAX_GROUPS: usize = 8;
 
-impl<'a> Words<'a> {
-    pub(super) fn new(query: &'a str) -> Self {
-        Self(query.split_whitespace().collect())
+#[derive(PartialEq)]
+enum Group<'a> {
+    Literal(String),
+    Synonyms(&'a [&'a str]),
+}
+
+pub(super) struct Words(Vec<Group<'static>>);
+
+impl Words {
+    pub(super) fn new(query: &str) -> Option<Self> {
+        let mut groups = Vec::new();
+        for word in query.split_whitespace() {
+            let group = SYNONYMS
+                .iter()
+                .copied()
+                .find(|set| set.iter().any(|item| item.eq_ignore_ascii_case(word)))
+                .map_or_else(
+                    || Group::Literal(word.to_ascii_lowercase()),
+                    Group::Synonyms,
+                );
+            if !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
+        (!groups.is_empty() && groups.len() <= MAX_GROUPS).then_some(Self(groups))
+    }
+
+    pub(super) fn mask(&self) -> u16 {
+        (1 << self.0.len()) - 1
     }
 
     pub(super) fn expression(&self) -> String {
         self.0
             .iter()
-            .map(|word| phrase(word))
+            .map(|group| match group {
+                Group::Literal(word) => phrase(word),
+                Group::Synonyms(words) => words
+                    .iter()
+                    .map(|word| phrase(word))
+                    .collect::<Vec<_>>()
+                    .join(" OR "),
+            })
             .collect::<Vec<_>>()
-            .join(" AND ")
+            .join(" OR ")
     }
 
-    pub(super) fn location(&self, raw: &str) -> Option<Range<usize>> {
-        let mut locations = self.0.iter().map(|word| find(raw, word));
-        let mut span = locations.next()??;
-        let mut first = span.clone();
-        for hit in locations {
-            let hit = hit?;
-            if hit.start < first.start {
-                first = hit.clone();
+    pub(super) fn locations(&self, raw: &str) -> Vec<(Range<usize>, u16)> {
+        let mut matches: Vec<_> = self
+            .0
+            .iter()
+            .enumerate()
+            .filter_map(|(index, group)| {
+                let range = match group {
+                    Group::Literal(word) => find(raw, word),
+                    Group::Synonyms(words) => words
+                        .iter()
+                        .filter_map(|word| find(raw, word))
+                        .min_by_key(|range| (range.start, std::cmp::Reverse(range.len()))),
+                }?;
+                Some((range, 1 << index))
+            })
+            .collect();
+        matches.sort_by_key(|(range, _)| range.start);
+        let mut windows: Vec<(Range<usize>, u16)> = Vec::new();
+        for (range, group) in matches {
+            if let Some((last, groups)) = windows.last_mut() {
+                let end = last.end.max(range.end);
+                if raw[last.start..end]
+                    .chars()
+                    .take(super::query::EXCERPT_SCALARS + 1)
+                    .count()
+                    <= super::query::EXCERPT_SCALARS
+                {
+                    last.end = end;
+                    *groups |= group;
+                    continue;
+                }
             }
-            span.start = span.start.min(hit.start);
-            span.end = span.end.max(hit.end);
+            windows.push((range, group));
         }
-        // 保留有界片段。相距太远时，仍核过全部词，定位在最先出现的词。
-        if raw[span.clone()]
-            .chars()
-            .take(super::query::EXCERPT_SCALARS + 1)
-            .count()
-            > super::query::EXCERPT_SCALARS
-        {
-            return Some(first);
-        }
-        Some(span)
+        windows
     }
 }
 
@@ -97,4 +144,22 @@ pub(super) fn find(text: &str, query: &str) -> Option<Range<usize>> {
         .windows(query.len())
         .position(|bytes| bytes.eq_ignore_ascii_case(query.as_bytes()))
         .map(|start| start..start + query.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sch_001_llm_005_qa_project_text_synonyms_form_one_group() {
+        let words = Words::new("柜台\t口令　PASSWORD 密码").unwrap();
+        assert_eq!(words.mask(), 0b11);
+        for term in ["口令", "密码", "Password", "PASSWD", "pass", "pwd"] {
+            let text = format!("柜台 {term}");
+            let groups = words.locations(&text);
+            assert_eq!(groups, [(0..text.len(), 0b11)]);
+        }
+        assert_eq!(words.locations("密码"), [(0.."密码".len(), 0b10)]);
+        assert!(Words::new("a b c d e f g h i").is_none());
+    }
 }

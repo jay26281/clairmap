@@ -5,9 +5,9 @@ use clairmap_contracts::location::{
     DocLocate, DocLocateParams, EvidenceRevision, LocateState, LocationField, SourceLocation,
 };
 use clairmap_contracts::ontology::RelationType;
-use clairmap_contracts::qa_cmd::{QaAbout, QaSourceKind};
+use clairmap_contracts::qa_cmd::{QaAbout, QaGap, QaSourceKind};
 use clairmap_contracts::relation::{RelationListParams, RelationShowParams};
-use clairmap_contracts::search::{ByteRange, SearchProjectState, SearchProjectTextParams};
+use clairmap_contracts::search::{ByteRange, IndexState, SearchProjectTextParams};
 use clairmap_contracts::search_query::{SearchQueryGap, SearchQueryParams};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -94,6 +94,7 @@ fn text(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
         snap.project,
         &params,
         snap.deadline,
+        snap.read_budget,
     )
     .map_err(structured_error)?;
     let rows = result
@@ -109,14 +110,22 @@ fn text(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
             ))
         })
         .collect();
-    Ok(Page {
+    let mut page = Page {
         rows,
         truncated: result.truncated,
-        coverage_gap: result.coverage.state != SearchProjectState::Searched
-            || result.coverage.no_effective_ir == Some(true),
         more: result.more,
         cursor: result.next_cursor,
-    })
+        ..Page::default()
+    };
+    if result.coverage.index.as_ref().is_none_or(|index| {
+        index.state != IndexState::Ready || index.pending != 0 || index.failed != 0
+    }) {
+        page.mark_gap(QaGap::IndexIncomplete);
+    }
+    if result.coverage.no_effective_ir == Some(true) {
+        page.mark_gap(QaGap::SourceUnparsed);
+    }
+    Ok(page)
 }
 
 fn query(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
@@ -133,16 +142,23 @@ fn query(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
     .map_err(structured_error)?;
     wrap(snap, |graph| {
         let mut page = Page {
-            coverage_gap: !result.gaps.is_empty()
-                || result.projection.state != ProjectionState::Current,
             truncated: result.gaps.contains(&SearchQueryGap::WorkBudgetExhausted),
             more: result.next_cursor.as_ref().map(|_| true),
             cursor: result.next_cursor,
             ..Page::default()
         };
+        if result.projection.state != ProjectionState::Current {
+            page.mark_gap(QaGap::ProjectionIncomplete);
+        }
+        if result
+            .gaps
+            .contains(&SearchQueryGap::TrustedObservationProviderUnavailable)
+        {
+            page.mark_gap(QaGap::QueryIncomplete);
+        }
         for (summary, support) in result.items.into_iter().zip(supports) {
             let Some(support) = support else {
-                page.coverage_gap = true;
+                page.mark_gap(QaGap::ProjectionIncomplete);
                 continue;
             };
             add_support(
@@ -166,7 +182,7 @@ fn wrap(
     match graph::with_snapshot(snap.view, snap.global, read) {
         Ok(page) => Ok(page),
         Err(ReadError::Budget) => Ok(Page {
-            coverage_gap: true,
+            gaps: vec![QaGap::BudgetExceeded],
             truncated: true,
             ..Page::default()
         }),
@@ -211,11 +227,11 @@ fn add_support(
         evidence.payload_revision_by.as_ref(),
         u32::try_from(evidence.evidence_generation),
     ) else {
-        page.coverage_gap = true;
+        page.mark_gap(QaGap::ProjectionIncomplete);
         return Ok(());
     };
     if evidence.retired || evidence.unavailable {
-        page.coverage_gap = true;
+        page.mark_gap(QaGap::ProjectionIncomplete);
         return Ok(());
     }
     let params = DocLocateParams {
@@ -232,7 +248,7 @@ fn add_support(
     };
     let (result, _) = at(snap, graph, &params, &Position::default())?;
     let Some(result) = result.filter(|r| r.state == LocateState::Exact) else {
-        page.coverage_gap = true;
+        page.mark_gap(QaGap::ProjectionIncomplete);
         return Ok(());
     };
     for window in result.windows {
@@ -258,10 +274,9 @@ fn locate(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
         let (result, next) = at(snap, graph, &params, position)?;
         let mut page = Page::default();
         let Some(result) = result.filter(|r| r.state == LocateState::Exact) else {
-            page.coverage_gap = true;
+            page.mark_gap(QaGap::SourceUnavailable);
             return Ok((page, None));
         };
-        page.coverage_gap = result.projection.state != ProjectionState::Current;
         let mention = params.mention.as_ref().and_then(|id| {
             result
                 .mentions
@@ -423,7 +438,7 @@ fn relations(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
                     support,
                 )?;
             } else {
-                page.coverage_gap = true;
+                page.mark_gap(QaGap::ProjectionIncomplete);
             }
         }
         Ok((page, list.next))
@@ -464,7 +479,9 @@ fn with_cursor(
         }
         let position = cursor.map_or_else(Position::default, |c| c.position);
         let (mut page, next) = read(graph, &position)?;
-        page.coverage_gap |= graph.projection().state != ProjectionState::Current;
+        if name != "doc.locate" && graph.projection().state != ProjectionState::Current {
+            page.mark_gap(QaGap::ProjectionIncomplete);
+        }
         page.more = next.as_ref().map(|_| true);
         page.cursor = next
             .map(|position| {
@@ -494,26 +511,30 @@ pub(super) fn still_available(snap: &Snapshot<'_>, row: &Proof) -> Result<bool, 
             .as_ref()
             == Some(epoch));
     }
+    Ok(verified_location(snap, row)?.is_some())
+}
+
+pub(super) fn verified_location(
+    snap: &Snapshot<'_>,
+    row: &Proof,
+) -> Result<Option<DocLocate>, CommandError> {
     let Some(params) = row
         .location
         .as_ref()
         .and_then(DocLocateParams::from_location)
     else {
-        return Ok(false);
+        return Ok(None);
     };
     if params.project.as_deref() != Some(snap.project) {
-        return Ok(false);
+        return Ok(None);
     }
-    let page = wrap(snap, |graph| {
+    graph::with_snapshot(snap.view, snap.global, |graph| {
         let (result, _) = at(snap, graph, &params, &Position::default())?;
-        let Some(_) = result.filter(|out| out.state == LocateState::Exact) else {
-            return Ok(Page::default());
+        let Some(result) = result.filter(|out| out.state == LocateState::Exact) else {
+            return Ok(None);
         };
         let Some(proof) = &row.mention else {
-            return Ok(Page {
-                more: Some(true),
-                ..Page::default()
-            });
+            return Ok(Some(result));
         };
         let mention_params = DocLocateParams {
             document: params.document,
@@ -543,12 +564,9 @@ pub(super) fn still_available(snap: &Snapshot<'_>, row: &Proof) -> Result<bool, 
                     _ => true,
                 }
         });
-        Ok(Page {
-            more: Some(valid),
-            ..Page::default()
-        })
-    })?;
-    Ok(page.more == Some(true))
+        Ok(valid.then_some(result))
+    })
+    .map_err(read_error)
 }
 
 pub(super) fn about(snap: &Snapshot<'_>, about: &QaAbout) -> Result<Option<Proof>, CommandError> {

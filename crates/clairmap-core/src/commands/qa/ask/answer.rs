@@ -22,6 +22,7 @@ enum Frame {
     End {
         kind: QaAnswerKind,
     },
+    Insufficient {},
 }
 
 #[derive(Default)]
@@ -30,6 +31,7 @@ struct Frames {
     bytes: usize,
     segments: Vec<QaSegment>,
     kind: Option<QaAnswerKind>,
+    insufficient: bool,
 }
 
 impl Frames {
@@ -66,6 +68,11 @@ impl Frames {
         let frame: Frame =
             serde_json::from_value(Value::Object(fields)).map_err(|_| QaReason::InvalidOutput)?;
         match frame {
+            Frame::Segment { text, .. } if evidence_absence(&text) => {
+                // 兼容模型仍把检索缺口写成事实段的情形，只保留固定缺口。
+                self.insufficient = true;
+            }
+            Frame::Insufficient {} => self.insufficient = true,
             Frame::Segment { text, citation_ids } => {
                 let mut ids = BTreeSet::new();
                 if !visible(&text)
@@ -94,7 +101,10 @@ impl Frames {
             self.line(last.trim_end_matches('\r'), emit)?;
         }
         match self.kind {
-            Some(QaAnswerKind::Insufficient) if self.segments.is_empty() => {
+            Some(kind)
+                if self.segments.is_empty()
+                    && (kind == QaAnswerKind::Insufficient || self.insufficient) =>
+            {
                 Ok(QaAnswerKind::Insufficient)
             }
             Some(kind @ (QaAnswerKind::Answered | QaAnswerKind::Limited))
@@ -105,6 +115,38 @@ impl Frames {
             _ => Err(QaReason::InvalidOutput),
         }
     }
+}
+
+fn evidence_absence(text: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "未找到",
+        "没找到",
+        "没有找到",
+        "未查到",
+        "查不到",
+        "未查见",
+        "未检索到",
+        "没有查到",
+        "未发现",
+        "未见明确",
+        "资料不足",
+        "证据不足",
+        "无足够证据",
+        "无法确认",
+        "不能确认",
+        "无法确定",
+        "资料未提供",
+        "资料未注明",
+        "资料未记载",
+        "无法从资料",
+        "no evidence",
+        "could not find",
+        "not found",
+        "insufficient evidence",
+        "no record of",
+    ];
+    let normalized = text.to_ascii_lowercase();
+    MARKERS.iter().any(|marker| normalized.contains(marker))
 }
 
 impl Run<'_> {
@@ -150,30 +192,36 @@ impl Run<'_> {
                 },
                 Err,
             );
-            let stored = verdict.as_ref().ok().and_then(|kind| {
-                serde_json::to_string(&QaAnswer {
-                    kind: *kind,
-                    segments: frames.segments.clone(),
-                    gaps: self.gaps.clone(),
-                })
-                .ok()
+            let mut gaps = self.gaps.clone();
+            if frames.insufficient || verdict == Ok(QaAnswerKind::Insufficient) {
+                push_gap(&mut gaps, QaGap::InsufficientEvidence);
+            }
+            let answer = verdict.map(|kind| QaAnswer {
+                kind: if kind == QaAnswerKind::Insufficient {
+                    kind
+                } else if gaps.is_empty() {
+                    QaAnswerKind::Answered
+                } else {
+                    QaAnswerKind::Limited
+                },
+                segments: frames.segments.clone(),
+                gaps,
             });
+            let stored = answer
+                .as_ref()
+                .ok()
+                .and_then(|answer| serde_json::to_string(answer).ok());
             self.close_exchange(
                 turn,
                 exchange,
-                verdict.as_ref().map(|_| stored.as_deref()).map_err(|r| *r),
+                answer
+                    .as_ref()
+                    .map(|_| stored.as_deref())
+                    .map_err(|reason| *reason),
                 stream.usage,
             )?;
-            match verdict {
-                Ok(kind) => {
-                    let kind = match kind {
-                        QaAnswerKind::Insufficient => {
-                            push_gap(&mut self.gaps, QaGap::InsufficientEvidence);
-                            kind
-                        }
-                        QaAnswerKind::Answered if !self.gaps.is_empty() => QaAnswerKind::Limited,
-                        _ => kind,
-                    };
+            match answer {
+                Ok(answer) => {
                     let cited: BTreeSet<_> = frames
                         .segments
                         .iter()
@@ -192,15 +240,12 @@ impl Run<'_> {
                                 source_type: source.proof.source_type,
                                 object_id: source.proof.object_id.clone(),
                                 location: Box::new(source.proof.location.clone()?),
+                                window: None,
                             })
                         })
                         .collect();
                     turn.counts.citation_count = turn.citations.len() as u32;
-                    turn.answer = Some(QaAnswer {
-                        kind,
-                        segments: frames.segments,
-                        gaps: self.gaps.clone(),
-                    });
+                    turn.answer = Some(answer);
                     return Ok(());
                 }
                 Err(QaReason::InvalidOutput) if round == 0 && frames.segments.is_empty() => {}
@@ -228,5 +273,34 @@ impl Run<'_> {
         }
         self.checkpoint()?;
         events.segment(segment)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn llm_007_qa_evidence_absence_never_publishes_a_citation() {
+        let mut frames = Frames::default();
+        let mut unexpected = |_: &QaSegment| panic!("证据不足不能发布为事实段");
+        assert_eq!(
+            frames.line(
+                r#"{"type":"insufficient","citation_ids":["rtest_1"]}"#,
+                &mut unexpected,
+            ),
+            Err(QaReason::InvalidOutput)
+        );
+        frames
+            .line(
+                r#"{"type":"segment","text":"资料中未找到端口。","citation_ids":["rtest_1"]}"#,
+                &mut unexpected,
+            )
+            .unwrap();
+        frames
+            .feed(r#"{"type":"end","kind":"answered"}"#, &mut unexpected)
+            .unwrap();
+        assert_eq!(frames.seal(&mut unexpected), Ok(QaAnswerKind::Insufficient));
+        assert!(frames.insufficient && frames.segments.is_empty());
     }
 }

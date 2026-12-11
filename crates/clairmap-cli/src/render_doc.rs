@@ -1361,7 +1361,7 @@ fn render_locate(value: &serde_json::Value) -> Option<String> {
     Some(out)
 }
 
-fn location_label(location: &SourceLocation) -> (&str, String) {
+pub(super) fn location_label(location: &SourceLocation) -> (&str, String) {
     match location {
         SourceLocation::Block {
             document_id,
@@ -1430,7 +1430,7 @@ fn locate_display(text: &str) -> String {
     safe_display_content(text).replace('\n', "\\n")
 }
 
-fn render_locate_window(out: &mut String, window: &LocateWindow) -> Option<()> {
+pub(super) fn render_locate_window(out: &mut String, window: &LocateWindow) -> Option<()> {
     let excerpt = &window.excerpt;
     if excerpt.end.checked_sub(excerpt.start)? != excerpt.text.len() {
         return None;

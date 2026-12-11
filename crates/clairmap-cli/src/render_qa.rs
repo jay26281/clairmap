@@ -183,7 +183,25 @@ fn turn_status(turn: &QaTurn) -> String {
         QaTurnStatus::Interrupted => "已中断，预览未提交",
         QaTurnStatus::Failed => "问答失败，预览未提交",
     };
-    format!("{status}（轮 {}）。\n", safe_display(&turn.turn_id))
+    let mut out = format!("{status}（轮 {}）。\n", safe_display(&turn.turn_id));
+    if let Some(answer) = &turn.answer {
+        for gap in &answer.gaps {
+            let reason = match gap {
+                QaGap::InsufficientEvidence => "资料不足以支持部分或全部问题",
+                QaGap::IndexIncomplete => "全文索引尚未就绪或还有待处理项",
+                QaGap::ProjectionIncomplete => "图谱覆盖不完整",
+                QaGap::SourceUnparsed => "指定资料没有有效解析结果",
+                QaGap::QueryIncomplete => "查询缺少可信观测数据",
+                QaGap::ToolUnavailable => "有工具查询未能完成",
+                QaGap::SourceUnavailable => "指定原文来源已不可用",
+                QaGap::ResultsTruncated => "部分查询结果被截断",
+                QaGap::ContextTruncated => "部分历史或上下文未纳入",
+                QaGap::BudgetExceeded => "达到问答预算上限",
+            };
+            let _ = writeln!(out, "缺口：{reason}。");
+        }
+    }
+    out
 }
 
 fn ask(value: &Value) -> Option<String> {
@@ -220,13 +238,23 @@ fn cite(value: &Value) -> Option<String> {
     match data {
         QaCitation::Exact {
             citation_id,
+            object_id,
             location,
+            window,
             ..
-        } => Some(format!(
-            "{}  {}\n",
-            safe_display(&citation_id.0),
-            safe_display(&serde_json::to_string(&location).ok()?)
-        )),
+        } => {
+            let mut out = format!(
+                "{}  来源 {}\n",
+                safe_display(&citation_id.0),
+                safe_display(&object_id)
+            );
+            let (_, label) = super::doc::location_label(&location);
+            let _ = writeln!(out, "  {label}");
+            if let Some(window) = window {
+                super::doc::render_locate_window(&mut out, &window)?;
+            }
+            Some(out)
+        }
         QaCitation::Unavailable { citation_id, .. } => Some(format!(
             "{}  来源已不可用。\n",
             safe_display(&citation_id.0)

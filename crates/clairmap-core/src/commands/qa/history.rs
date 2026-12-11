@@ -282,6 +282,12 @@ pub(super) fn show(engine: &Engine, params: QaShowParams) -> Result<Reply<QaShow
         .map(|row| {
             let sources = decode_sources(&row)?;
             let mut data = row.turn;
+            if let Some(answer) = &mut data.answer
+                && answer.kind == QaAnswerKind::Limited
+                && answer.gaps.is_empty()
+            {
+                answer.kind = QaAnswerKind::Answered;
+            }
             for citation in &mut data.citations {
                 *citation = recheck(citation.clone(), &sources, &tools, deadline);
             }
@@ -362,12 +368,29 @@ pub(super) fn cite(
             })
             .ok_or_else(not_found)?;
     let tools = Tools::new(engine, &row.turn.project_id)?;
-    Ok(Reply::ok(recheck(
-        citation.clone(),
-        &decode_sources(&row)?,
-        &tools,
-        Instant::now() + Duration::from_secs(10),
-    )))
+    let mut citation = citation.clone();
+    let QaCitation::Exact {
+        citation_id,
+        window,
+        ..
+    } = &mut citation
+    else {
+        return Ok(Reply::ok(citation));
+    };
+    let sources = decode_sources(&row)?;
+    if let Some(source) = sources
+        .iter()
+        .find(|source| source.citation.as_ref() == Some(citation_id))
+        && let Ok(Some(located)) =
+            tools.citation_window(&source.proof, Instant::now() + Duration::from_secs(10))
+    {
+        *window = Some(Box::new(located));
+        return Ok(Reply::ok(citation));
+    }
+    Ok(Reply::ok(QaCitation::Unavailable {
+        citation_id: citation_id.clone(),
+        hint: QaCitationHint::SourceUnavailable,
+    }))
 }
 
 pub(super) fn decode_sources(row: &StoredTurn) -> Result<Vec<Source>, CommandError> {

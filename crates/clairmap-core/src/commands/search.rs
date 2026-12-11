@@ -48,7 +48,7 @@ const PROJECT_TEXT_ARGS: &[ArgSpec] = &[
     ArgSpec::positional(
         "query",
         "关键词",
-        "多个词用空白分隔，同一字段窗口须命中全部词",
+        "多个词用空白分隔，同一份资料须命中全部查询组",
     )
     .required(),
     ArgSpec::option("document", "文档 ID", "只搜指定文档"),
@@ -167,7 +167,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .next_steps(search_steps),
         CommandSpec::engine(
             "search.project-text",
-            "在当前项目检索活资料，可用空白分隔多个关键词，同一字段窗口须命中全部词，词序不限，返回原值与来源",
+            "在当前项目检索活资料，空白分隔的多个词按组查询。口令同义词自动扩展，同一份资料须命中全部组，返回各词的原值窗口及来源",
             super::qa_tools::project_text_command,
         )
         .scope(Scope::Project)

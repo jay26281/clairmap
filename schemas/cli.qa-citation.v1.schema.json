@@ -112,6 +112,34 @@
       ],
       "type": "object"
     },
+    "LocateWindow": {
+      "additionalProperties": false,
+      "properties": {
+        "excerpt": {
+          "$ref": "#/$defs/SearchExcerpt"
+        },
+        "location": {
+          "$ref": "#/$defs/SourceLocation"
+        },
+        "range_truncated": {
+          "type": "boolean"
+        },
+        "ranges": {
+          "description": "使用原字段坐标；即使命中超过窗口，仍返回完整区间。",
+          "items": {
+            "$ref": "#/$defs/ByteRange"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "location",
+        "excerpt",
+        "ranges",
+        "range_truncated"
+      ],
+      "type": "object"
+    },
     "LocationField": {
       "enum": [
         "text",
@@ -239,6 +267,39 @@
         "source_location"
       ],
       "type": "string"
+    },
+    "SearchExcerpt": {
+      "additionalProperties": false,
+      "properties": {
+        "cut_after": {
+          "type": "boolean"
+        },
+        "cut_before": {
+          "type": "boolean"
+        },
+        "end": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string",
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "text",
+        "start",
+        "end",
+        "cut_before",
+        "cut_after"
+      ],
+      "type": "object"
     },
     "SourceLocation": {
       "description": "原文的权威锚点。辅助定位只用于显示，不能作为权限、内容版本或身份的证明。",
@@ -477,6 +538,17 @@
         "state": {
           "const": "exact",
           "type": "string"
+        },
+        "window": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocateWindow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "打开引用时在活快照取得的原文窗口。"
         }
       },
       "required": [

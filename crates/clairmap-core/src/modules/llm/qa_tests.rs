@@ -7,6 +7,9 @@ use clairmap_contracts::{cli::ErrorCode, qa_cmd::QaStreamEvent};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
+#[path = "qa_tests/accuracy.rs"]
+mod accuracy;
+
 const KEYWORD: &str = "虚构验收节点";
 const QUESTION: &str = "虚构验收问题标记乙";
 

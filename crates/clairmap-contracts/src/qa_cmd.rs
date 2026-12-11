@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::common::Hlc;
 use crate::llm_cmd::{LlmKind, LlmProtocol, StructuredMode};
-use crate::location::SourceLocation;
+use crate::location::{LocateWindow, SourceLocation};
 
 /// 流事件的序列化上限，调用方在发送前按 UTF-8 字节数检查。
 pub const STREAM_EVENT_MAX_BYTES: usize = 4 * 1024;
@@ -214,6 +214,9 @@ pub enum QaCitation {
         source_type: QaSourceKind,
         object_id: String,
         location: Box<SourceLocation>,
+        /// 打开引用时在活快照取得的原文窗口。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<Box<LocateWindow>>,
     },
     Unavailable {
         citation_id: QaCitationId,
@@ -254,6 +257,11 @@ pub enum QaGap {
     ResultsTruncated,
     ContextTruncated,
     BudgetExceeded,
+    ProjectionIncomplete,
+    SourceUnparsed,
+    QueryIncomplete,
+    ToolUnavailable,
+    SourceUnavailable,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -336,7 +344,18 @@ pub struct QaModel {
     pub destination: LlmKind,
     pub structured: StructuredMode,
     pub template_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retrieval: Option<QaRetrievalVersion>,
     pub parameters: QaModelParameters,
+}
+
+/// 本轮实际使用的检索算法、词组表与工具契约版本。
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaRetrievalVersion {
+    pub project_text_version: String,
+    pub synonym_version: String,
+    pub tool_contract_version: String,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]

@@ -261,6 +261,7 @@ fn citations(view: &Query<'_>, id: &str) -> Result<Vec<QaCitation>, SqlError> {
                 source_type: symbol(row, 1)?,
                 object_id: row.get_text(2)?,
                 location: decode(row, 3)?,
+                window: None,
             })
         },
     )
@@ -363,6 +364,7 @@ pub(crate) fn finish(
                 source_type,
                 object_id,
                 location,
+                ..
             } = citation
             else {
                 return Err(SqlError::row_shape(0));
@@ -437,19 +439,22 @@ fn insert_exchange(
     sources: &[Value],
 ) -> Result<(), SqlError> {
     let model = &turn.model;
+    let tool_version = model.retrieval.as_ref().map_or("qa-tools-v1", |version| {
+        version.tool_contract_version.as_str()
+    });
     let by = tx.client_id().to_owned();
     let hlc = tx.hlc_packed();
     tx.execute(
         "INSERT INTO qa_exchange (exchange_id,turn_id,ordinal,config_id,config_revision,protocol,model,
          template_version,tool_contract_version,structured,parameters_json,context_tokens,max_output_tokens,
          destination,input_digest,admitted_payload_json,source_versions_json,status,created_by,created_hlc)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'qa-tools-v1',?9,?10,?11,?12,?13,?14,?15,?16,'sending',?17,?18)",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?19,?9,?10,?11,?12,?13,?14,?15,?16,'sending',?17,?18)",
         &[exchange.into(), turn.turn_id.as_str().into(), i64::from(turn.counts.model_attempts).into(),
           model.config_id.as_str().into(), revision.into(), tag(&model.protocol)?.as_str().into(), model.model.as_str().into(),
           model.template_version.as_str().into(), tag(&model.structured)?.as_str().into(), encode(&model.parameters)?.as_str().into(),
           i64::from(model.parameters.context_tokens).into(), i64::from(model.parameters.max_output_tokens).into(),
           tag(&model.destination)?.as_str().into(), digest.into(), payload.into(), encode(&sources)?.as_str().into(),
-          by.as_str().into(), hlc.into()],
+          by.as_str().into(), hlc.into(), tool_version.into()],
     )?;
     Ok(())
 }
