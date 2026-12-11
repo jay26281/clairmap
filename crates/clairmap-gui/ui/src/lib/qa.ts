@@ -3,7 +3,7 @@
 // 整轮提交后以 `qa.ask` 的终态回包或 `qa.show` 为准，预览只是预览（QA4：提交后才能复制）。
 // 问题、回答、对话标题、查询条件都来自用户、资料或模型，显示一律经 SafeText。
 
-import type { Hlc } from "./commands";
+import type { Hlc, LocateWindow } from "./commands";
 
 export interface QaConversation {
   project_id: string;
@@ -25,7 +25,20 @@ export interface QaSegment {
 }
 
 export type QaAnswerKind = "answered" | "insufficient" | "limited";
-export type QaGap = "insufficient_evidence" | "index_incomplete" | "results_truncated" | "context_truncated" | "budget_exceeded";
+/** 范围缺口的代码（command-api.md 第 17 节）：每个都要有中文说明（`qa.gap.<代码>`），测试核对。 */
+export const QA_GAPS = [
+  "insufficient_evidence",
+  "index_incomplete",
+  "results_truncated",
+  "context_truncated",
+  "budget_exceeded",
+  "projection_incomplete",
+  "source_unparsed",
+  "query_incomplete",
+  "tool_unavailable",
+  "source_unavailable",
+] as const;
+export type QaGap = (typeof QA_GAPS)[number];
 export type QaTurnStatus = "running" | "completed" | "cancelled" | "timed_out" | "failed" | "interrupted";
 export type QaTerminalStatus = Exclude<QaTurnStatus, "running">;
 export type QaReason =
@@ -69,7 +82,15 @@ export type SourceLocation =
 export type QaSourceKind = "document" | "mention" | "entity" | "relation" | "source_location";
 
 export type QaCitation =
-  | { state: "exact"; citation_id: string; source_type: QaSourceKind; object_id: string; location: SourceLocation }
+  | {
+      state: "exact";
+      citation_id: string;
+      source_type: QaSourceKind;
+      object_id: string;
+      location: SourceLocation;
+      /** `qa.cite` 打开时在活快照取得的原文窗口（核心 #77 起）；有它就先在对话里显示原文，不必跳走。 */
+      window?: LocateWindow;
+    }
   | { state: "unavailable"; citation_id: string; hint: string };
 
 export type QaAbout =

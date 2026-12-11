@@ -4224,3 +4224,34 @@ button.cand-main:not(:disabled):hover {
   margin-left: 6px;
   font-weight: 600;
 }
+
+/* 问答里点开的引用：核心给了原文窗口时在那一轮下面显示原文（命中处高亮），可再去阅读器 */
+.qa-cite.on {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.qa-preview {
+  margin-top: 8px;
+  border: 1px solid var(--line-1);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  background: var(--bg-1);
+  padding: 8px 10px;
+}
+
+.qa-preview-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
+.qa-preview-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  max-height: 240px;
+  overflow: auto;
+}

@@ -111,6 +111,7 @@ describe("模拟来源", () => {
     const [first, , third] = turn.citations;
     const exact = (await mock.cite(turn.turn_id, first!.citation_id)).data!;
     expect(exact.state === "exact" && exact.location.type === "block" && exact.location.range).toEqual({ start: 0, end: 6 });
+    expect(exact.state === "exact" && exact.window?.ranges).toEqual([{ start: 0, end: 6 }]);
     const gone = (await mock.cite(turn.turn_id, third!.citation_id)).data!;
     expect(gone).toEqual({ state: "unavailable", citation_id: third!.citation_id, hint: "来源已不可用" });
     expect((await mock.cite(turn.turn_id, "nope")).error?.code).toBe("NOT_FOUND");
