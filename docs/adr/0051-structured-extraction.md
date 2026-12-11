@@ -1,6 +1,6 @@
 # ADR-0051 从资料结构抽取字段和记录
 
-- 状态：D170–D172 已接受（协调方 2026-12-11 定）。D173 账号部分已接受。秘密列待用户定。
+- 状态：D170–D172 已接受（协调方 2026-12-11 定）。D173 已接受（用户 2026-12-11 定，修订 D117 第 1 点关于秘密类的限制）。
 - 日期　2026-12-11
 - 决策编号：D170–D173
 - 相关需求　PRS-001、PRS-002、PRS-004、EXT-006、EXT-008、EXT-012、GRF-001、LLM-006、PLG-004、ARC-012
@@ -39,11 +39,13 @@
 
 `has_account` 目前允许 Host、Service 等为起点，IP、Domain、URL 不在契约中。第 3 段由协调方排入本体独占项，扩展这三个起点。同一资料明确列出的登录 URL、域名或 IP 应能直接作证据。使用现有实体类型与规范值，不为地址造 Host，不用大片 URL 文本推导账号作用域。端口按既有 `service` 与 `has_service` 处理。
 
-## D173　未识别表头的模型建议
+## D173　未识别表头的模型候选与多信号置信度
 
-账号列可由模型建议未知标签的类型，程序核对列范围和值，在能力准入复测达标后自动产生来源为模型、初始置信度 0.40 的候选。有确定性规则时沿用已有仲裁。模型不创建、改写或回传值，模板沿用 D117 的显式保存。
+已接受（用户 2026-12-11 定，修订 D117 第 1 点关于秘密类的限制）。用户要求用模型减少人工工作，通过多种方式判断，并显示结果的置信度。
 
-**秘密列待用户定。** 形状、占位和类型校验只能排掉明显反例。用户需要决定是否允许表头模型映射带出秘密类，以及采用列级人工确认还是自动应用。裁决涉及 D117，第 4 段暂缓。
+对词表无法确定的表头，能力准入复测通过的模型可为秘密列和账号列建议角色。程序限定到原格及有效区间，逐值校验后自动发布来源为模型的候选。纠错沿用驳回、锁定和按列撤销，持久模板继续显式保存。风险规则和关系按 D116 的候选口径消费置信度，关系仍须满足 D172 的唯一角色和证据条件。原值由程序在门内回填，无须模型回传。D110、D117 的出机闸门、校验器、日志与审计的明文红线继续适用。
+
+结构推断和模型判断使用同一套[多信号融合](../specs/structured-extraction.md#多信号置信度)。以现有规则分数为先验，分别计算受约束的有符号证据，对数几率加和后映射到 0–1。候选记录评分版本、档位和主要贡献的枚举及分量。独立验证的原值、列文本、工作表名、样例和模型回答不进入这些分量。第 1 段接入确定性路径取得的标签、形态、列一致性、记录角色和局部上下文。跨资料佐证和模型信号保持缺省，后续由项目内证据及第 4 段接入。
 
 ## 实施顺序
 
@@ -52,6 +54,6 @@
 | 1 表格与表单 | 用现有 IR，在 `rules/src/engine/session.rs`、`matching.rs` 做坐标识别、字段匹配和同行证据，抽取和离线评测共用入口。 | `prs_001_structured_labels_keep_value_locators`、`ext_006_header_and_assignment_share_validation`、`ext_008_comment_does_not_trigger_password_near`、`ext_012_multirow_and_ambiguous_header_candidates`。覆盖空格、合并、标题行、隐藏表、备注、转置、表单、有无 OCR、候选上限。表头只扫描限量前缀，逐格索引命中。 |
 | 2 键路径、JSON、XML、plist | 先登记可选 IR 结构，再由 `kinds/text/{table,html,plain}.rs`、`kinds/container/{workbook,docx,pptx}` 传回显式表头。在 `worker/kinds/text/config/{common,json,yaml,toml,ini,properties,xml}.rs` 传递结构边界，经 `contracts/src/worker.rs` 与 `core/infra/sandbox/validate.rs` 严格校验。`core/modules/parse` 压测旧代次与新代次读写。二进制 plist 若无解析器另排进度。 | `prs_001_records_isolate_array_elements_and_duplicate_sections`、`prs_005_xml_external_entities_are_never_resolved`、`ext_006_plist_key_and_xml_attr_label_value`、`ext_012_path_literals_and_indices_keep_ambiguity`、`sbx_006_structure_refs_are_bounded_and_versioned`。解析栈内增量记录，按边界释放，计入 IR 限额。 |
 | 3 关系和发布 | `rules/src/engine/{draft,arbitration}.rs`、`core/modules/extract` 的提交层与 `core/modules/graph/{derive,store}` 持久化和消费经仲裁的证据。若选 D172 直接起点，协调方分配 `contracts/src/ontology.rs`、本体文档与 Schema。| `ext_012_record_support_survives_reextract_and_manual_lock`、`grf_001_unique_roles_link_without_crossing_records`、`grf_001_records_do_not_mean_open_port`。重复记录、近邻歧义、人工拒绝、撤回、超预算、重新解析一并验收。按记录建索引，线性分组加现有去重。 |
-| 4 模型建议 | 仅 D173 定稿后。`core/modules/extract/column.rs` 和已有表头映射的提及提交接口，复用审核、撤回和模板。 | `llm_006_unknown_header_suggestions_follow_review_state`，能力档和行业留出集按列复测。每个待映射表头一次调用，逐格检查在本地线性完成。 |
+| 4 模型建议 | 第 3 段完成后。`core/modules/extract/column.rs` 和已有表头映射的提及提交接口，复用审核、撤回和模板。 | `llm_006_unknown_header_suggestions_follow_review_state`，按能力档和行业留出集复测，覆盖秘密和账号的自动候选、纠错、信号贡献及出机闸门。模型按列工作，逐值核对在本地线性完成。 |
 
 全程用相同语料比较召回、精确率、吞吐和峰值缓冲。第一段验收主路径包含航司台账的隐藏页。规则语义变化当段用生产 worker 重写并审查基线，按[评测与回归草案](../specs/structured-extraction.md#评测与回归)执行。
