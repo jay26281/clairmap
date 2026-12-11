@@ -658,6 +658,22 @@
 
   let evidenceGone = $state(false);
 
+  /** 标题：文件名；随手记没有文件名，取正文开头 20 个字，还没读到正文时写“随手记”。 */
+  function titleOf(doc: DocDetail): string {
+    if (doc.document.first_file_name) {
+      return doc.document.first_file_name;
+    }
+    if (doc.document.first_method !== "note") {
+      return doc.document.document_id;
+    }
+    const first = (blocks[0]?.text ?? "").replace(/\s+/g, " ").trim();
+    const chars = [...first];
+    if (chars.length === 0) {
+      return t("docs.note.untitled");
+    }
+    return `${t("docs.note.untitled")}：${chars.slice(0, 20).join("")}${chars.length > 20 ? "…" : ""}`;
+  }
+
   void loadFirst();
 </script>
 
@@ -670,7 +686,7 @@
   {/if}
   {#if detail}
     <Icon name={detail.document.first_method === "note" ? "note" : "file"} />
-    <span class="dhead-title ell"><SafeText value={detail.document.first_file_name ?? detail.document.document_id} /></span>
+    <span class="dhead-title ell"><SafeText value={titleOf(detail)} /></span>
     {#if status !== "parsed" && status !== "done"}<span class={`tag state-${status}`}>{statusText}</span>{/if}
   {/if}
   <span class="spacer"></span>

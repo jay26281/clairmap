@@ -194,7 +194,7 @@
 
 {#if editing}
   <div class="section-title">{t("note.edit.title")}</div>
-  <textarea class="note-edit" bind:value={editing.text} rows="12" spellcheck="false"></textarea>
+  <textarea class="note-edit" bind:value={editing.text} rows="12" spellcheck="false" aria-label={t("note.edit.title")}></textarea>
   <div class="row">
     <button type="button" class="sm primary" disabled={busy || conflict || editing.text === editing.original} onclick={save}>{t("note.edit.save")}</button>
     <button type="button" class="sm" disabled={busy} onclick={() => ((editing = null), (conflict = false))}>{t("note.edit.cancel")}</button>

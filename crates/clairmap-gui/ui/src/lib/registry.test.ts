@@ -42,6 +42,8 @@ vi.mock("./commands", async (importOriginal) => ({
 const { COMMANDS } = await import("./commands");
 const registry = await import("./registry");
 const state = await import("./state.svelte");
+const { QA_COMMANDS } = await import("./qa-source");
+const qaState = await import("./qa-state.svelte");
 
 function entry(name: string, extra: Partial<ManifestEntry> = {}): ManifestEntry {
   return { name, effect: "read_only", scope: "project", password_input: false, ...extra };
@@ -132,5 +134,48 @@ describe("历史", () => {
     expect(graph[0]?.text).not.toContain("clairmap");
     expect(graph[0]?.sticky).toBe(false);
     expect(graph[0]?.action?.label).toBe("重新整理图谱");
+  });
+});
+
+describe("问答（gui.md 第 6.18 节）", () => {
+  // REQ: LLM-007
+  it("能力清单里没有 qa.* 时，问答页、顶栏入口与 Ctrl+J 都不出现；八条都在时才出现", async () => {
+    await startWith(["project.list", "project.use", "doc.list", "doc.show"]);
+    state.app.currentId = "p1";
+    expect(qaState.qaReady()).toBe(false);
+    expect(registry.visiblePages().map((page) => page.id)).not.toContain("qa");
+    expect(registry.actionForKey(key({ key: "j", ctrlKey: true }))).toBeNull();
+
+    await startWith(["project.list", "project.use", ...QA_COMMANDS.slice(1)]);
+    state.app.currentId = "p1";
+    expect(qaState.qaReady()).toBe(false);
+
+    await startWith(["project.list", "project.use", ...QA_COMMANDS]);
+    state.app.currentId = "p1";
+    expect(qaState.qaReady()).toBe(true);
+    expect(registry.visiblePages().map((page) => page.id)).toContain("qa");
+    const action = registry.actionForKey(key({ key: "j", ctrlKey: true }));
+    expect(action?.id).toBe("qa.panel");
+    void action?.run();
+    expect(qaState.qa.panel).toBe(true);
+    void action?.run();
+    expect(qaState.qa.panel).toBe(false);
+  });
+
+  it("引用的原文定位转成资料页的路由：块与区间按证据高亮，没有区间时滚到那一块，笔记带上笔记 ID", () => {
+    const block = { type: "block" as const, project_id: "p1", document_id: "doc_1", generation: 3, block_id: "blk_9", block_seq: 4, field: "text" };
+    expect(qaState.routeOf({ ...block, range: { start: 2, end: 8 } }, "cit")).toEqual({
+      page: "docs",
+      filters: {},
+      doc: "doc_1",
+      at: { query: "", evidence: { mention: "cit", generation: 3, pieces: [{ block_id: "blk_9", span: { start: 2, end: 8 } }] } },
+    });
+    expect(qaState.routeOf(block, "cit")).toEqual({ page: "docs", filters: {}, doc: "doc_1", at: { query: "", generation: 3, seq: 4 } });
+    expect(qaState.routeOf({ type: "note", project_id: "p1", document_id: "doc_2", note_id: "n1", version_id: "v1", field: "note_text" }, "cit")).toEqual({
+      page: "docs",
+      filters: {},
+      doc: "doc_2",
+      note: "n1",
+    });
   });
 });
