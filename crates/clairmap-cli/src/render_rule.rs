@@ -69,12 +69,12 @@ fn projected_test(result: &RuleTestDisplayV1) -> String {
             .as_ref()
             .map_or_else(String::new, |id| format!("块 {} · ", safe_display(id)));
         out.push_str(&format!(
-            "  {}  {}  {}  {}置信度 {:.2}\n",
+            "  {}  {}  {}  {}置信度 {}\n",
             safe_display(&hit.rule),
             hit.entity_type.map_or("标签命中", |kind| kind.name_zh()),
             safe_display(&hit.raw),
             block,
-            hit.confidence,
+            super::extract::score_text(hit.confidence),
         ));
         if let Some(normalized) = &hit.normalized
             && normalized != &hit.raw

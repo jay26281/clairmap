@@ -545,6 +545,12 @@ impl<'a> UnitRun<'a> {
                     }
                 }
             }
+            if block.password_continuation
+                && let Some(rule) = self.rs.rule_by_reference(super::CONTEXTUAL_PASSWORD_RULE)
+                && self.selected(rule)
+            {
+                self.run_rule(rule, k, &ctx_text, shift, normalized.as_ref())?;
+            }
             if block.key.is_some() || block.field.as_ref().and_then(|field| field.key()).is_some() {
                 for &rule in &self.rs.key_value {
                     if self.selected(rule) {
@@ -656,7 +662,11 @@ impl<'a> UnitRun<'a> {
                     value.end() + shift,
                     own + shift,
                 );
-                if !required_ok {
+                let continued = rule.reference == super::CONTEXTUAL_PASSWORD_RULE
+                    && self.buffer[k].password_continuation
+                    && super::util::enumerated_password_tail(&self.buffer[k].text)
+                        == Some(located.raw.as_str());
+                if !required_ok && !continued {
                     continue;
                 }
                 if keyword_hit {

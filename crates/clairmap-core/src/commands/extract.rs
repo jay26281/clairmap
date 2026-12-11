@@ -1,6 +1,6 @@
 //! 抽取命令：`extract run`、`extract status`（ADR-0039 D93、D99；契约见 `clairmap_contracts::extract_cmd`）。
 //!
-//! - `extract run`：一个写命令。按参数选范围（缺省只消费队列；`--all` / `--stale` / `--doc` / `--retry-failed` 互斥），
+//! - `extract run`：一个写命令。按参数选范围（缺省消费队列并补过期事实；`--all` / `--stale` / `--doc` / `--retry-failed` 互斥），
 //!   在长操作 `extract` 里跑；结果数据只有计数、枚举与规则集指纹，不含任何匹配到的值（LOG-004）；
 //! - `extract status`：只读的状态查询（任务按状态与原因、提及按类型、规则集指纹、canon_v 与 ontology_revision、
 //!   按旧指纹抽取的文档数）；
@@ -62,7 +62,7 @@ const EXTRACT_RUN_ARGS: &[ArgSpec] = &[
     ),
     ArgSpec::flag(
         "stale",
-        "只为上次抽取所用规则集指纹与当前指纹不同的文档排新代次，再消费（规则包或词典变化后用）",
+        "为规则集指纹过期或抽取修订不一致的文档排新代次，再消费",
     ),
     ArgSpec::option(
         "doc",
@@ -82,7 +82,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::engine(
             "extract.run",
-            "抽取：按当前规则集从解析结果里抽取提及、写入库里（缺省只消费队列；可指定全部、按旧规则集、单份文档或重试失败）",
+            "抽取：按当前规则集从解析结果里抽取提及、写入库里（缺省消费队列并补过期事实；可指定全部、按旧规则集、单份文档或重试失败）",
             |engine, params: ExtractRunParams| extract_run(engine, &params).map(Reply::ok),
         )
         .args(EXTRACT_RUN_ARGS)
@@ -167,7 +167,7 @@ fn extract_run(engine: &Engine, params: &ExtractRunParams) -> Result<ExtractSumm
     } else if let Some(document) = &params.doc {
         ExtractScope::Document(super::parse::resolve_document(&session, document)?)
     } else {
-        ExtractScope::Queued
+        ExtractScope::Stale
     };
     let sandbox = super::parse::sandbox_env(engine, &runtime);
     match run_extract(

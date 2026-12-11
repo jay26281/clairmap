@@ -124,6 +124,22 @@ pub(crate) fn replace_source_mentions(
     ordered.sort_by_key(|mention| mention.block_seq);
     let mut candidates = BTreeMap::new();
     let mut exact_matches = HashMap::new();
+    let mut table_ids = HashMap::new();
+    let strict: std::collections::HashSet<_> = if partition == ModelPartition::Header {
+        store::rule_hit_rows(&view, document_id)?
+            .into_iter()
+            .filter_map(|hit| {
+                (hit.parts.is_none() && !hit.unbound).then_some((
+                    hit.block_id,
+                    hit.span_start,
+                    hit.span_end,
+                    hit.entity_type,
+                ))
+            })
+            .collect()
+    } else {
+        Default::default()
+    };
     let mut offset = 0;
     while offset < ordered.len() {
         let seq = ordered[offset].block_seq;
@@ -194,6 +210,19 @@ pub(crate) fn replace_source_mentions(
                     }
                     None
                 };
+                if header.is_some()
+                    && m.kind == EntityType::Host
+                    && strict.contains(&(
+                        m.block_id.clone(),
+                        u64::from(m.span.start),
+                        u64::from(m.span.end),
+                        crate::infra::db::enum_text(&m.kind)
+                            .ok_or_else(|| SqlError::row_shape(0))?,
+                    ))
+                {
+                    // 同格同值由规则提及承载，列线索仍经 update_scores 写回。
+                    continue;
+                }
                 let id = mention_id_with(EXTRACTOR, VERSION, &m.block_id, m.span, &[], m.kind);
                 let attribute = |name: &str, value: &str| AttributePair {
                     name: name.into(),
@@ -235,6 +264,43 @@ pub(crate) fn replace_source_mentions(
                     )?
                 {
                     continue;
+                }
+                if header.is_some()
+                    && let (Some(parent), BlockKind::TableCell { row, .. }) =
+                        (block.parent_seq, &block.kind)
+                    && !candidate.example
+                    && (!access_column
+                        || clairmap_rules::engine::confidence::model_shape_fits(
+                            m.kind,
+                            &candidate.raw,
+                        ))
+                {
+                    if let std::collections::hash_map::Entry::Vacant(slot) = table_ids.entry(parent)
+                    {
+                        let id = parse::ir_blocks_after(
+                            &view,
+                            document_id,
+                            parse_generation,
+                            parent.checked_sub(1),
+                            1,
+                        )?
+                        .into_iter()
+                        .next()
+                        .filter(|table| {
+                            table.seq == parent && matches!(table.kind, BlockKind::Table { .. })
+                        })
+                        .map(|table| table.block_id);
+                        slot.insert(id);
+                    }
+                    if let Some(id) = &table_ids[&parent] {
+                        clairmap_rules::engine::support::model_table_record(
+                            &mut candidate.attributes,
+                            document_id,
+                            id,
+                            *row,
+                            m.kind,
+                        );
+                    }
                 }
                 candidates.entry(id).or_insert(candidate);
             }
@@ -382,6 +448,15 @@ fn lookup_header(
     }))
 }
 
+/// 新规则第一次占到已存在的模型主机槽时，保留规则 ID 并合并列证据。
+pub(super) fn merge_existing_model_hosts(tx: &mut Tx<'_>, doc: &str) -> Result<(), SqlError> {
+    for (rule, model, header) in store::duplicate_model_hosts(&tx.query_view(), doc)? {
+        super::column::attach_host_support(tx, &rule, &header)?;
+        store::retire_duplicate_host(tx, &model)?;
+    }
+    Ok(())
+}
+
 /// 撤销一个表头块拥有的模型提及，并还原同列规则提及的基础置信度；不退役规则提及。
 pub(crate) fn revoke_model_column(
     tx: &mut Tx<'_>,
@@ -442,6 +517,81 @@ pub(crate) fn retire_previous_model_source(
 mod tests {
     use super::*;
     use crate::modules::ingest::test_support::{TestProject, write_tx};
+
+    #[test]
+    fn ext_012_llm_006_reextract_merges_a_legacy_duplicate_host() {
+        let project = TestProject::new();
+        let raw = "fixture-host-01";
+        let make = |extractor: &str, version: &str, confidence, attributes| {
+            let block_id = "blk_00000000000000000000000000000000";
+            let span = Span {
+                start: 0,
+                end: raw.len() as u32,
+            };
+            CandidateMention {
+                id: mention_id_with(extractor, version, block_id, span, &[], EntityType::Host),
+                block_id: block_id.into(),
+                span,
+                parts: Vec::new(),
+                entity_type: EntityType::Host,
+                raw: raw.into(),
+                normalized: None,
+                canon_v: None,
+                rule: "fixture/host".into(),
+                pack_version: "1".into(),
+                confidence,
+                attributes,
+                example: false,
+                partial: false,
+                unbound: false,
+                parent: None,
+            }
+        };
+        let rule = make(
+            clairmap_rules::ENGINE_ID,
+            &clairmap_rules::ENGINE_VERSION.to_string(),
+            0.56,
+            Vec::new(),
+        );
+        let old = make(
+            EXTRACTOR,
+            VERSION,
+            0.50,
+            vec![
+                AttributePair {
+                    name: "source_partition".into(),
+                    value: ModelPartition::Header.name().into(),
+                },
+                AttributePair {
+                    name: "model_column".into(),
+                    value: "blk_fixture".into(),
+                },
+            ],
+        );
+        let doc = "doc_00000000000000000000000000000000";
+        write_tx(&project.session, |tx| -> Result<(), SqlError> {
+            store::write_mention_partition(
+                tx,
+                doc,
+                EXTRACTOR,
+                VERSION,
+                Some(ModelPartition::Header.name()),
+                &[old],
+            )?;
+            store::write_rule_mentions(tx, doc, std::slice::from_ref(&rule), true)?;
+            merge_existing_model_hosts(tx, doc)?;
+            let rows = store::active_for_document(&tx.query_view(), doc, 10)?;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, rule.id);
+            assert!(rows[0].confidence > 0.56);
+            let attributes: Vec<AttributePair> = serde_json::from_str(&rows[0].attributes).unwrap();
+            let evidence = clairmap_rules::engine::confidence::read(&attributes).unwrap();
+            assert!(evidence.contributions.iter().any(
+                |c| c.signal == clairmap_contracts::extract_cmd::ConfidenceSignal::ColumnModel
+            ));
+            Ok(())
+        });
+    }
 
     #[test]
     fn llm_004_ext_010_external_replacement_rejects_invalid_ir_and_permissions() {

@@ -14,7 +14,7 @@ use clairmap_rules::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ExtractCommit, FactProducer, commit,
+    ExtractCommit, FactProducer, commit, judgement,
     store::{
         self,
         relaxed::{self, RowData, Scan},
@@ -37,7 +37,8 @@ pub(crate) enum RelaxGrouping {
     Individual,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum RelaxVerdict {
     True,
     False,
@@ -130,15 +131,14 @@ pub(super) fn admissible(candidate: &RelaxedCandidate) -> bool {
         && u32::try_from(m.raw.len()).ok() == m.span.end.checked_sub(m.span.start)
 }
 
-/// 跟随抽取事务；新的任务代替旧组并退役旧的正式提及。旧判断保留，不自动套给新任务。
+/// 跟随抽取事务更新候选组，只重放与当前结构和模型修订匹配的判断。
 pub(super) fn replace_scan(
     tx: &mut Tx<'_>,
-    doc: &str,
-    generation: u32,
-    fp: &str,
-    task: &str,
+    scan: &Scan<'_>,
     candidates: &[RelaxedCandidate],
-) -> Result<(), SqlError> {
+    revisions: &[String],
+) -> Result<bool, SqlError> {
+    let doc = scan.doc;
     if candidates.len() > RELAXED_LIMIT as usize {
         return Err(SqlError::row_shape(0));
     }
@@ -146,12 +146,21 @@ pub(super) fn replace_scan(
         store::write_mention_partition(tx, doc, EXTRACTOR, VERSION, Some(PARTITION), &[])?;
     }
     relaxed::clear(tx, doc)?;
-    let scan = Scan {
-        doc,
-        generation,
-        fp,
-        task,
+    let cache = judgement::read(&tx.query_view(), doc)?;
+    let blocks = if revisions.is_empty() || cache.is_empty() {
+        HashMap::new()
+    } else {
+        judgement::blocks(
+            &tx.query_view(),
+            doc,
+            scan.generation,
+            candidates
+                .iter()
+                .map(|c| c.mention.block_id.as_str())
+                .collect(),
+        )?
     };
+    let mut publish = false;
     for candidate in candidates {
         if !admissible(candidate) {
             return Err(SqlError::row_shape(0));
@@ -172,11 +181,12 @@ pub(super) fn replace_scan(
         })
         .map_err(|_| SqlError::row_shape(6))?;
         payload.sort_all_objects();
+        let id = mention_id_with(EXTRACTOR, VERSION, &m.block_id, m.span, &[], m.entity_type);
         relaxed::insert(
             tx,
-            &scan,
+            scan,
             &RowData {
-                id: mention_id_with(EXTRACTOR, VERSION, &m.block_id, m.span, &[], m.entity_type),
+                id: id.clone(),
                 kind: enum_text(&m.entity_type).ok_or_else(|| SqlError::row_shape(4))?,
                 block: m.block_id.clone(),
                 span: m.span,
@@ -184,8 +194,15 @@ pub(super) fn replace_scan(
                 payload: payload.to_string(),
             },
         )?;
+        if let Some((verdict, judge_task)) = blocks
+            .get(&m.block_id)
+            .and_then(|block| cache.get(block, &m.raw, m.span, &m.rule, revisions))
+        {
+            relaxed::update(tx, scan, &id, verdict.name(), judge_task)?;
+            publish |= verdict == RelaxVerdict::True;
+        }
     }
-    Ok(())
+    Ok(publish)
 }
 
 pub(crate) fn samples(
@@ -259,103 +276,159 @@ pub(crate) fn apply(
         publish |= matches!(verdict, RelaxVerdict::True);
     }
     if publish {
-        let rows = relaxed::rows(&tx.query_view(), &scan, "true", "", RELAXED_LIMIT)?;
-        let mut candidate_blocks: HashMap<_, Vec<_>> = HashMap::new();
-        for row in rows {
-            candidate_blocks
-                .entry(row.block.clone())
-                .or_default()
-                .push(row);
-        }
-        let mut mentions = Vec::new();
-        let mut after = None;
-        while !candidate_blocks.is_empty() {
-            let page = parse::ir_blocks_after(&tx.query_view(), doc, cur.generation, after, 64)?;
-            if page.is_empty() {
-                return Err(SqlError::row_shape(1));
-            }
-            for block in page {
-                after = Some(block.seq);
-                for row in candidate_blocks.remove(&block.block_id).unwrap_or_default() {
-                    let mut payload = Payload::decode(&row)?;
-                    let range = row.span.start as usize..row.span.end as usize;
-                    if block.text.get(range) != Some(payload.raw.as_str()) {
-                        return Err(SqlError::row_shape(2));
-                    }
-                    payload.attributes.retain(|a| {
-                        !matches!(
-                            a.name.as_str(),
-                            "source_partition" | "source" | "model_judgement" | "relax_level"
-                        )
-                    });
-                    payload.attributes.extend([
-                        AttributePair {
-                            name: "source_partition".into(),
-                            value: PARTITION.into(),
-                        },
-                        AttributePair {
-                            name: "source".into(),
-                            value: "rule".into(),
-                        },
-                        AttributePair {
-                            name: "model_judgement".into(),
-                            value: "true".into(),
-                        },
-                        AttributePair {
-                            name: "relax_level".into(),
-                            value: row.level.to_string(),
-                        },
-                    ]);
-                    if payload.rule == CONTEXTUAL_PASSWORD_RULE {
-                        payload.confidence = confidence::context_judgement(
-                            payload.confidence,
-                            Some(true),
-                            payload.example,
-                            &mut payload.attributes,
-                        );
-                    }
-                    mentions.push(CandidateMention {
-                        id: row.id,
-                        block_id: row.block,
-                        span: row.span,
-                        parts: Vec::new(),
-                        entity_type: parse_enum(&row.kind).ok_or_else(|| SqlError::row_shape(4))?,
-                        raw: payload.raw,
-                        normalized: payload.normalized,
-                        canon_v: payload.canon_v,
-                        rule: payload.rule,
-                        pack_version: payload.pack_version,
-                        confidence: payload.confidence,
-                        attributes: payload.attributes,
-                        example: payload.example,
-                        partial: payload.partial,
-                        unbound: payload.unbound,
-                        parent: None,
-                    });
-                }
-            }
-        }
-        let delta = store::write_mention_partition(
-            tx,
-            doc,
-            EXTRACTOR,
-            VERSION,
-            Some(PARTITION),
-            &mentions,
-        )?;
-        if delta.inserted + delta.updated + delta.retired + delta.dropped > 0 {
-            commit::notify(
-                tx,
-                doc,
-                cur.generation,
-                FactProducer::Relaxed,
-                delta.dropped,
-                0,
-                on_commit,
-            )?;
-        }
+        publish_true(tx, &scan, on_commit)?;
     }
     Ok(true)
+}
+
+pub(super) fn publish_true(
+    tx: &mut Tx<'_>,
+    scan: &Scan<'_>,
+    on_commit: Option<&ExtractCommit<'_>>,
+) -> Result<(), SqlError> {
+    let rows = relaxed::rows(&tx.query_view(), scan, "true", "", RELAXED_LIMIT)?;
+    let mut candidate_blocks: HashMap<_, Vec<_>> = HashMap::new();
+    for row in rows {
+        candidate_blocks
+            .entry(row.block.clone())
+            .or_default()
+            .push(row);
+    }
+    let mut mentions = Vec::new();
+    let mut after = None;
+    while !candidate_blocks.is_empty() {
+        let page = parse::ir_blocks_after(&tx.query_view(), scan.doc, scan.generation, after, 64)?;
+        if page.is_empty() {
+            return Err(SqlError::row_shape(1));
+        }
+        for block in page {
+            after = Some(block.seq);
+            for row in candidate_blocks.remove(&block.block_id).unwrap_or_default() {
+                let mut payload = Payload::decode(&row)?;
+                let range = row.span.start as usize..row.span.end as usize;
+                if block.text.get(range) != Some(payload.raw.as_str()) {
+                    return Err(SqlError::row_shape(2));
+                }
+                payload.attributes.retain(|a| {
+                    !matches!(
+                        a.name.as_str(),
+                        "source_partition" | "source" | "model_judgement" | "relax_level"
+                    )
+                });
+                payload.attributes.extend([
+                    AttributePair {
+                        name: "source_partition".into(),
+                        value: PARTITION.into(),
+                    },
+                    AttributePair {
+                        name: "source".into(),
+                        value: "rule".into(),
+                    },
+                    AttributePair {
+                        name: "model_judgement".into(),
+                        value: "true".into(),
+                    },
+                    AttributePair {
+                        name: "relax_level".into(),
+                        value: row.level.to_string(),
+                    },
+                ]);
+                if payload.rule == CONTEXTUAL_PASSWORD_RULE {
+                    payload.confidence = confidence::context_judgement(
+                        payload.confidence,
+                        Some(true),
+                        payload.example,
+                        &mut payload.attributes,
+                    );
+                }
+                mentions.push(CandidateMention {
+                    id: row.id,
+                    block_id: row.block,
+                    span: row.span,
+                    parts: Vec::new(),
+                    entity_type: parse_enum(&row.kind).ok_or_else(|| SqlError::row_shape(4))?,
+                    raw: payload.raw,
+                    normalized: payload.normalized,
+                    canon_v: payload.canon_v,
+                    rule: payload.rule,
+                    pack_version: payload.pack_version,
+                    confidence: payload.confidence,
+                    attributes: payload.attributes,
+                    example: payload.example,
+                    partial: payload.partial,
+                    unbound: payload.unbound,
+                    parent: None,
+                });
+            }
+        }
+    }
+    let delta = store::write_mention_partition(
+        tx,
+        scan.doc,
+        EXTRACTOR,
+        VERSION,
+        Some(PARTITION),
+        &mentions,
+    )?;
+    if delta.inserted + delta.updated + delta.retired + delta.dropped > 0 {
+        commit::notify(
+            tx,
+            scan.doc,
+            scan.generation,
+            FactProducer::Relaxed,
+            delta.dropped,
+            0,
+            on_commit,
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn cache_applied(
+    tx: &mut Tx<'_>,
+    doc: &str,
+    expected: &RelaxSnapshot,
+    task: &str,
+    revision: &str,
+    decisions: &[(String, RelaxVerdict)],
+) -> Result<(), SqlError> {
+    let decisions: HashMap<_, _> = decisions
+        .iter()
+        .map(|(id, verdict)| (id.as_str(), *verdict))
+        .collect();
+    let mut cache = judgement::read(&tx.query_view(), doc)?;
+    let scan = expected.scan(doc);
+    let mut rows = Vec::new();
+    for verdict in [
+        RelaxVerdict::True,
+        RelaxVerdict::False,
+        RelaxVerdict::Uncertain,
+    ] {
+        rows.extend(
+            relaxed::rows(&tx.query_view(), &scan, verdict.name(), "", RELAXED_LIMIT)?
+                .into_iter()
+                .filter(|row| decisions.contains_key(row.id.as_str())),
+        );
+    }
+    let blocks = judgement::blocks(
+        &tx.query_view(),
+        doc,
+        expected.generation,
+        rows.iter().map(|r| r.block.as_str()).collect(),
+    )?;
+    for row in rows {
+        let payload = Payload::decode(&row)?;
+        if let Some(block) = blocks.get(&row.block) {
+            cache.insert(
+                block,
+                &payload.raw,
+                row.span,
+                &payload.rule,
+                (decisions[row.id.as_str()], revision, task, tx.hlc_packed()),
+            );
+        }
+    }
+    cache.save(tx, doc)
 }
 
 pub(crate) fn list(

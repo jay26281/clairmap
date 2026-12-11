@@ -251,8 +251,8 @@ fn matching_registration<'a>(
 /// 仅为关系所需的明示主机名分配记录范围身份。它不能据地址或同名合并成全局主机。
 fn record_hosts<'a>(facts: impl Iterator<Item = &'a GraphMention>) -> BTreeSet<&'a str> {
     let mut records = BTreeMap::<_, (usize, Option<&str>, usize, usize)>::new();
-    for fact in facts.filter(|m| eligible(m) && !m.example && m.source == Source::Rule) {
-        let Some((group, role)) = support::record_role(&fact.attributes) else {
+    for fact in facts.filter(|m| eligible(m) && !m.example) {
+        let Some((group, role)) = fact.record_role() else {
             continue;
         };
         let (targets, host, accounts, ports) = records.entry(group).or_default();

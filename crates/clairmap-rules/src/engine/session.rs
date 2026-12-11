@@ -52,6 +52,8 @@ pub(crate) struct FedBlock {
     pub text: String,
     /// 源文本里的字节区间（判断两块是不是直接相接）。
     pub source_span: Option<Span>,
+    pub(super) source_line: Option<u32>,
+    pub(super) password_continuation: bool,
     pub hidden: Option<HiddenReason>,
     pub(super) password_sheet: bool,
     pub origin: TextOrigin,
@@ -247,6 +249,8 @@ impl<'r> ExtractSession<'r> {
             config,
             text: block.text.to_string(),
             source_span: block.locator.source_span,
+            source_line: block.locator.line_start,
+            password_continuation: false,
             hidden: block.hidden,
             password_sheet: block.locator.sheet.as_deref().is_some_and(|name| {
                 matches!(
@@ -285,6 +289,27 @@ impl<'r> ExtractSession<'r> {
         }
         // 先处理上一单元，再把新块放进缓冲：处理上一单元可能压缩缓冲（丢掉已处理的前缀），
         // 压缩之后才取新块的下标。否则新单元会记着压缩前的下标，处理它时越界。
+        if self.rs.level == RelaxLevel::L1 {
+            let token = super::util::enumerated_password_tail(&block.text);
+            block.password_continuation = matches!(block.kind, BlockKind::Paragraph)
+                && block.origin == TextOrigin::Native
+                && token.is_some()
+                && self.buffer.last().is_some_and(|prev| {
+                    matches!(prev.kind, BlockKind::Paragraph)
+                        && prev.origin == TextOrigin::Native
+                        && prev.parent_seq == block.parent_seq
+                        && prev.seq.checked_add(1) == Some(block.seq)
+                        && prev.source_line.is_some()
+                        && prev.source_line == block.source_line
+                        && {
+                            let tail = &prev.text[super::util::ceil_char_boundary(
+                                &prev.text,
+                                prev.text.len().saturating_sub(100),
+                            )..];
+                            tail.contains("口令") || tail.contains("密码")
+                        }
+                });
+        }
         let key = block.config.as_ref().map_or_else(
             || unit_key(&block.kind, block.parent_seq),
             |field| UnitKey::Config(field.record),

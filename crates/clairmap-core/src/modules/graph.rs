@@ -15,7 +15,7 @@ mod tests;
 #[cfg(test)]
 pub(crate) use maintenance::with_test_run_budget;
 #[cfg(test)]
-pub(crate) use tests::stage_paragraphs;
+pub(crate) use tests::{stage_model_blocks, stage_paragraphs};
 mod write;
 pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
 pub(crate) use maintenance::invalidate_document;

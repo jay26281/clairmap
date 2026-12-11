@@ -327,8 +327,8 @@ pub fn known_header(text: &str) -> bool {
     structure::known_header(text)
 }
 
-pub fn is_account_header(text: &str) -> bool {
-    structure::is_account_header(text)
+pub fn access_header_type(text: &str) -> Option<clairmap_contracts::ontology::EntityType> {
+    structure::access_header_type(text)
 }
 
 /// 一份文档的放宽会话。与严格会话独立，不接收外部引用、不产出文档标签。
