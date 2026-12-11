@@ -144,10 +144,26 @@ pub fn compile(input: RulesetInput<'_>) -> (Ruleset, LoadReport) {
 
 /// 编译到指定放宽上限（D122）。各级独立编译和限额；返回的报告覆盖所有选中的级别。
 pub fn compile_with_level(input: RulesetInput<'_>, max_level: RelaxLevel) -> (Ruleset, LoadReport) {
+    compile_with_policy(input, max_level, false)
+}
+
+/// 核心默认也收集宽窗口口令候选；普通规则调用保持原有 L0。
+pub fn compile_with_contextual_passwords(
+    input: RulesetInput<'_>,
+    max_level: RelaxLevel,
+) -> (Ruleset, LoadReport) {
+    compile_with_policy(input, max_level, true)
+}
+
+fn compile_with_policy(
+    input: RulesetInput<'_>,
+    max_level: RelaxLevel,
+    contextual: bool,
+) -> (Ruleset, LoadReport) {
     let (compiled, mut report) = compile::compile_layer(&input, RelaxLevel::L0, None);
     let mut relaxed = Vec::new();
     for level in [RelaxLevel::L1, RelaxLevel::L2] {
-        if level > max_level {
+        if level > max_level && !(contextual && level == RelaxLevel::L1) {
             break;
         }
         let (layer, issues) = compile::compile_layer(&input, level, Some(&compiled));
@@ -159,7 +175,11 @@ pub fn compile_with_level(input: RulesetInput<'_>, max_level: RelaxLevel) -> (Ru
     if !relaxed.is_empty() {
         report.ungated_rules.sort();
     }
-    let fingerprint = fingerprint::with_relax_level(&compiled, &relaxed, max_level);
+    let fingerprint = if contextual && max_level == RelaxLevel::L0 {
+        fingerprint::contextual_passwords(&compiled, &relaxed[0])
+    } else {
+        fingerprint::with_relax_level(&compiled, &relaxed, max_level)
+    };
     (
         Ruleset {
             compiled,
@@ -204,6 +224,33 @@ impl Ruleset {
             })
             .collect();
         (!layers.is_empty()).then_some(RelaxedSession { layers, budget })
+    }
+
+    /// 默认只为已有的宽窗口口令规则收集候选，其他放宽规则仍走 D122 的准入。
+    pub fn begin_contextual_passwords(
+        &self,
+        doc: DocInput,
+        budget: Budget,
+    ) -> Option<RelaxedSession<'_>> {
+        let layer = self
+            .relaxed
+            .iter()
+            .find(|layer| layer.level == RelaxLevel::L1)?;
+        let rules = layer.rules_of_target(CONTEXTUAL_PASSWORD_RULE);
+        let mut only = vec![false; layer.rules.len()];
+        for index in rules
+            .into_iter()
+            .filter(|&index| layer.rules[index].enabled)
+        {
+            only[index] = true;
+        }
+        only.iter().any(|&enabled| enabled).then(|| RelaxedSession {
+            layers: vec![(
+                RelaxLevel::L1,
+                ExtractSession::new(layer, &doc.document_id, budget, Some(only), false),
+            )],
+            budget,
+        })
     }
 
     /// 启用的 YARA 规则（按引用排序；核心按它组装 `task.yara`，D92 第 2 点）。
@@ -271,6 +318,17 @@ impl Compiled {
             true,
         )
     }
+}
+
+/// 由 D173 口径准入的内置放宽规则。
+pub const CONTEXTUAL_PASSWORD_RULE: &str = "clairmap.credential/cred.password-near-cn";
+
+pub fn known_header(text: &str) -> bool {
+    structure::known_header(text)
+}
+
+pub fn is_account_header(text: &str) -> bool {
+    structure::is_account_header(text)
 }
 
 /// 一份文档的放宽会话。与严格会话独立，不接收外部引用、不产出文档标签。

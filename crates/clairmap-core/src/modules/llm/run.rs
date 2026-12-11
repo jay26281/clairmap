@@ -26,7 +26,7 @@
 //! 每个任务完成时与同一文档同一任务的上一个完成的任务比对通过校验的候选（按种类、类型、规范化的值），给出相同、新增、消失的个数。
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::AuditAction;
@@ -38,6 +38,7 @@ use clairmap_contracts::llm_cmd::{
     LlmCandidate, LlmCandidateList, LlmJobResult, LlmJobView, LlmPriority, LlmQueueReport,
     LlmRunComparison, LlmRunParams, LlmRunReport, LlmSkip, LlmTask, StructuredMode,
 };
+use clairmap_rules::engine::confidence::{ModelColumnSignals, model_shape_fits};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -457,11 +458,16 @@ fn plan_relaxed(
     config: &ConfigRow,
     admitted: bool,
 ) -> Result<Option<(RelaxSnapshot, Vec<Work>)>, SqlError> {
-    if !admitted || task != LlmTask::HitJudge || !document.complete {
+    if task != LlmTask::HitJudge || !document.complete {
         return Ok(None);
     }
     let Some((max, policy)) = route::relaxation(config.tier, config.resource_level) else {
         return Ok(None);
+    };
+    let max = if admitted {
+        max
+    } else {
+        clairmap_contracts::rulepack::RelaxLevel::L1
     };
     let Some((snapshot, rows)) =
         extract::relaxed_samples(view, &document.id, document.input.generation, max)?
@@ -476,10 +482,15 @@ fn plan_relaxed(
     let headers = header_labels(&document.blocks);
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for row in rows {
+        let contextual = row.rule == clairmap_rules::engine::CONTEXTUAL_PASSWORD_RULE;
+        if !admitted && !contextual {
+            continue;
+        }
         let Some(block) = blocks.get(row.block.as_str()) else {
             return Err(SqlError::row_shape(1));
         };
-        let individual = policy == RelaxGrouping::Individual
+        let individual = contextual
+            || policy == RelaxGrouping::Individual
             || (policy == RelaxGrouping::SecretsIndividual && row.kind.is_secret());
         let (class, key) = match block.kind {
             BlockKind::TableCell { column, .. } if block.parent_seq.is_some() => (
@@ -1791,12 +1802,12 @@ fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceM
             Some(((b.parent_seq?, column), *wanted.get(b.block_id.as_str())?))
         })
         .collect();
-    document
+    let account_columns: HashSet<_> = document
         .blocks
         .iter()
         .filter_map(|b| {
             let BlockKind::TableCell {
-                row: 1..,
+                row: 0,
                 column,
                 row_span: 1,
                 col_span: 1,
@@ -1804,11 +1815,67 @@ fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceM
             else {
                 return None;
             };
-            let mapping = physical.get(&(b.parent_seq?, column))?;
-            let kind = extract::column_soft_type(&mapping.label)?;
+            clairmap_rules::engine::is_account_header(&b.text).then_some((b.parent_seq?, column))
+        })
+        .collect();
+    let mut account_rows = HashMap::<_, u32>::new();
+    let mut samples = HashMap::<_, Vec<(u32, bool)>>::new();
+    for b in &document.blocks {
+        let BlockKind::TableCell {
+            row: row @ 1..,
+            column,
+            row_span: 1,
+            col_span: 1,
+        } = b.kind
+        else {
+            continue;
+        };
+        let Some(table) = b.parent_seq else { continue };
+        let value = b.text.trim();
+        if account_columns.contains(&(table, column))
+            && model_shape_fits(clairmap_contracts::ontology::EntityType::Account, value)
+        {
+            *account_rows.entry((table, row)).or_default() += 1;
+        }
+        if !value.is_empty()
+            && let Some(kind) = physical
+                .get(&(table, column))
+                .and_then(|c| extract::column_access_type(&c.label))
+        {
+            let sample = samples.entry((table, column)).or_default();
+            if sample.len() < 8 {
+                sample.push((b.seq, model_shape_fits(kind, value)));
+            }
+        }
+    }
+    document
+        .blocks
+        .iter()
+        .filter_map(|b| {
+            let BlockKind::TableCell {
+                row: row @ 1..,
+                column,
+                row_span: 1,
+                col_span: 1,
+            } = b.kind
+            else {
+                return None;
+            };
+            let table = b.parent_seq?;
+            let mapping = physical.get(&(table, column))?;
+            let kind = extract::column_candidate_type(&mapping.label)?;
             if !extract::column_value_fits(&mapping.label, &b.text) {
                 return None;
             }
+            let consistency = samples.get(&(table, column)).and_then(|sample| {
+                let (good, total) = sample
+                    .iter()
+                    .filter(|(seq, _)| *seq != b.seq)
+                    .fold((0, 0), |(good, total), (_, fits)| {
+                        (good + u32::from(*fits), total + 1)
+                    });
+                (total >= 2).then(|| good as f32 / total as f32)
+            });
             let start = b.text.len() - b.text.trim_start().len();
             Some(SourceMention {
                 block_seq: b.seq,
@@ -1821,6 +1888,16 @@ fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceM
                 column: Some(ColumnSource {
                     header_id: mapping.header_id.clone(),
                     label: mapping.label.clone(),
+                    signals: ModelColumnSignals {
+                        consistency,
+                        paired: mapping.label == "credential"
+                            && account_rows.get(&(table, row)) == Some(&1),
+                        classified: matches!(
+                            document.category.as_deref(),
+                            Some("inventory" | "configuration")
+                        ),
+                        ..ModelColumnSignals::default()
+                    },
                 }),
                 template: mapping.template.into(),
                 template_version: mapping.template_version,
@@ -2197,8 +2274,15 @@ fn call_chunk(
                     && item.accepted()
                     && let Some(table) = &work.header
                 {
-                    match table.check_candidate(&item.value, item.block_id.as_deref(), &item.label)
+                    let checked = if extract::column_access_type(&item.label).is_some()
+                        && !route::access_columns_admitted(config)
+                        && !job.compact_eval
                     {
+                        Err("column_capability_not_admitted")
+                    } else {
+                        table.check_candidate(&item.value, item.block_id.as_deref(), &item.label)
+                    };
+                    match checked {
                         Ok(h) => result.columns.push(MappedColumn {
                             header_id: h.block_id.clone(),
                             label: item.label.clone(),

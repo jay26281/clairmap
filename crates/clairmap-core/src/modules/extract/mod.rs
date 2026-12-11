@@ -113,7 +113,10 @@ pub(crate) use self::status::{
     mention_show_output, status, status_configured,
 };
 
-pub(crate) use self::column::{ColumnHint, column_value_fits, soft_type as column_soft_type};
+pub(crate) use self::column::{
+    ColumnHint, access_type as column_access_type, candidate_type as column_candidate_type,
+    column_value_fits,
+};
 pub(crate) use self::hit::{rule_hit_counts, rule_hit_samples};
 pub(crate) use self::relaxed::{
     RELAXED_LIMIT, RelaxGrouping, RelaxSnapshot, RelaxVerdict, apply as apply_relaxed_judgements,

@@ -1242,6 +1242,10 @@ impl<'a> EvalCli<'a> {
     }
 
     pub(crate) fn add_model(&self, config: &LlmConfigView) -> Result<()> {
+        self.add_model_with_probe(config, false)
+    }
+
+    pub(crate) fn add_model_with_probe(&self, config: &LlmConfigView, full: bool) -> Result<()> {
         let kind = match config.kind {
             LlmKind::Local => "local",
             LlmKind::SelfHosted => "self-hosted",
@@ -1295,11 +1299,23 @@ impl<'a> EvalCli<'a> {
             .map_err(|_| anyhow::anyhow!("无法在评测库使用模型配置"))?;
         // 在隔离库重测结构化和关思考适配，只送探针自带的虚构文本；不借用源库里的地址探针状态。
         // 网关从空闲恢复时可能短暂返回 503，给探针一次完整重试。
-        let probe = ["llm", "test", &config.name, "--quick"];
-        if self.json(&probe).is_err() {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            self.json(&probe)
-                .map_err(|_| anyhow::anyhow!("评测模型未通过隔离库的快速探针"))?;
+        let mut probe = vec!["llm", "test", &config.name];
+        if !full {
+            probe.push("--quick");
+        }
+        let result = self
+            .json(&probe)
+            .or_else(|_| {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                self.json(&probe)
+            })
+            .map_err(|_| anyhow::anyhow!("评测模型未通过隔离库的能力探针"))?;
+        if full {
+            let report: clairmap_contracts::llm_cmd::LlmTestReport = serde_json::from_value(result)
+                .map_err(|_| anyhow::anyhow!("能力探针结果不符合契约"))?;
+            if report.suggested_tier.is_none_or(|tier| tier < 2) {
+                bail!("结构评测需要完整能力探针测得至少 2 档");
+            }
         }
         Ok(())
     }

@@ -596,6 +596,9 @@ pub(crate) fn record_test(
     if let Some(admitted) = outcome.relations_admitted {
         detail = detail.flag("relations_admitted", admitted);
     }
+    if let Some(admitted) = outcome.access_columns_admitted {
+        detail = detail.flag("access_columns_admitted", admitted);
+    }
     global.write(
         OpSpec::new(AuditAction::LlmConfigChange, via)
             .target(row.config_id.clone())

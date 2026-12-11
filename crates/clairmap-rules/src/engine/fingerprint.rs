@@ -107,6 +107,14 @@ pub(crate) fn with_relax_level(
     hash.finalize().into()
 }
 
+pub(crate) fn contextual_passwords(strict: &Compiled, candidates: &Compiled) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"clairmap.rules/contextual-passwords-v2\n");
+    hash.update(strict.fingerprint);
+    hash.update(candidates.fingerprint);
+    hash.finalize().into()
+}
+
 /// 规则集指纹需要的各部分摘要：调用方给数据，这里算摘要。
 pub(crate) fn vocabulary_part(
     vocabulary: &clairmap_contracts::dictionary::Vocabulary,
