@@ -151,15 +151,23 @@ fn extraction_key(fingerprint: &str) -> String {
     format!("ext_rule_proof_v1:{fingerprint}")
 }
 
+pub(crate) fn global_rule_revision(global: &Query<'_>) -> Result<String, SqlError> {
+    revision(global, false)
+}
+
 /// 规则判断在项目事务里复核词典等装配输入。旧版只有任务证明时沿用原核对口径。
 pub(super) fn extraction_project_current(
     project: &Query<'_>,
     fingerprint: &str,
+    active: Option<(&str, RulesetOptions)>,
 ) -> Result<bool, SqlError> {
     let Some(proof) = read(&extraction_key(fingerprint), project)? else {
-        return Ok(true);
+        return Ok(active.is_none());
     };
-    Ok(proof.project == revision(project, true)?)
+    Ok(proof.fingerprint == fingerprint
+        && active
+            .is_none_or(|(global, options)| proof.global == global && proof.options == options)
+        && proof.project == revision(project, true)?)
 }
 
 /// 与实际用到它的抽取事实同事务登记。按指纹保留各装配选项的结果。

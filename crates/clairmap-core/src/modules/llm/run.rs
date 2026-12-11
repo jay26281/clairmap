@@ -686,13 +686,14 @@ fn bulk_documents(session: &ProjectSession) -> Result<Vec<String>, LlmError> {
     Ok(ids.into_iter().collect())
 }
 
-/// 入队（见模块说明）。`configs` 是现在的模型配置。
+/// 入队（见模块说明）。
 fn enqueue(
     session: &ProjectSession,
-    configs: &[ConfigRow],
+    models: &Models<'_>,
     params: &LlmRunParams,
-    relaxation_admitted: bool,
 ) -> Result<Enqueued, LlmError> {
+    let configs = &models.configs;
+    let relaxation_admitted = models.relaxation_admitted;
     let selected = [params.document.is_some(), params.notes, params.all]
         .iter()
         .filter(|flag| **flag)
@@ -703,6 +704,11 @@ fn enqueue(
         ));
     }
     let tasks = parse_tasks(params.task.as_deref())?;
+    let rule_scope = models.judgement_rules(
+        tasks
+            .as_ref()
+            .is_some_and(|tasks| tasks.contains(&LlmTask::HitJudge)),
+    )?;
     if (params.relation_eval || params.compact_eval)
         && (params.document.is_none()
             || params.config.is_none()
@@ -845,6 +851,17 @@ fn enqueue(
                         {
                             return Ok(false);
                         }
+                        if task == LlmTask::HitJudge
+                            && extract::verified_judgement_rule_task(
+                                view,
+                                &document.id,
+                                document.input.generation,
+                                rule_scope.as_ref().map(JudgementRules::scope),
+                            )?
+                            .is_none()
+                        {
+                            return Ok(false);
+                        }
                         if plan_relaxed(view, task, &document, config, relaxation_admitted)?
                             .is_some_and(|(_, works)| !works.is_empty())
                         {
@@ -871,10 +888,11 @@ fn enqueue(
                 .read(|view| {
                     if task == LlmTask::HitJudge
                         && document.complete
-                        && extract::judgement_rule_task(
+                        && extract::verified_judgement_rule_task(
                             view,
                             &document.id,
                             document.input.generation,
+                            rule_scope.as_ref().map(JudgementRules::scope),
                         )?
                         .is_none()
                     {
@@ -1008,7 +1026,23 @@ pub(crate) struct Models<'a> {
     relaxation_admitted: bool,
     // 9b 接入图谱时只需在命令编排层提供回调。
     pub(crate) on_extract_commit: Option<&'a ExtractCommit<'a>>,
-    pub(crate) refresh_extraction: Option<&'a (dyn Fn() -> bool + Sync)>,
+    pub(crate) extraction: Option<ExtractionMaintenance<'a>>,
+}
+
+pub(crate) struct ExtractionMaintenance<'a> {
+    pub(crate) options: extract::RulesetOptions,
+    pub(crate) refresh: &'a (dyn Fn() -> bool + Sync),
+}
+
+struct JudgementRules {
+    global_revision: String,
+    options: extract::RulesetOptions,
+}
+
+impl JudgementRules {
+    fn scope(&self) -> (&str, extract::RulesetOptions) {
+        (&self.global_revision, self.options)
+    }
 }
 
 /// 抽取成功的事务内恢复最近一次因旧快照跳过的判断，原任务与调用留在审计历史。
@@ -1064,10 +1098,26 @@ impl<'g> Models<'g> {
             global,
             escalation: std::sync::Mutex::new(()),
             relaxation_admitted: super::RELAXATION_ADMITTED,
-            refresh_extraction: None,
+            extraction: None,
             on_extract_commit: None,
             configs: global.read(super::store::global::list).map_err(db_error)?,
         })
+    }
+
+    fn judgement_rules(&self, needed: bool) -> Result<Option<JudgementRules>, LlmError> {
+        self.extraction
+            .as_ref()
+            .filter(|_| needed)
+            .map(|maintenance| {
+                Ok(JudgementRules {
+                    global_revision: self
+                        .global
+                        .read(extract::global_rule_revision)
+                        .map_err(db_error)?,
+                    options: maintenance.options,
+                })
+            })
+            .transpose()
     }
 
     #[cfg(test)]
@@ -1107,6 +1157,60 @@ pub(crate) struct Consumed {
     /// 另一个进程正在消费本项目的队列（本次没有处理）。
     pub(crate) busy: bool,
     pub(crate) budget_exhausted: bool,
+    needs_rule_refresh: bool,
+}
+
+/// 在调用批次开始前刷新确有过期输入的判断，保留原队列任务及其授权。
+fn refresh_before_judgement(
+    session: &ProjectSession,
+    op: &OpHandle<'_>,
+    models: &Models<'_>,
+    jobs: &[&JobRow],
+) -> Result<bool, LlmError> {
+    let Some(maintenance) = &models.extraction else {
+        return Ok(false);
+    };
+    let active = models.judgement_rules(true)?;
+    let (stale, missing) = session
+        .db
+        .read(|view| {
+            let mut stale = false;
+            let mut missing = Vec::new();
+            for job in jobs {
+                let Some(input) = Input::of_job(view, &job.job_id)? else {
+                    continue;
+                };
+                if input.stale_reason(view, &job.document_id)?.is_some() {
+                    continue;
+                }
+                if extract::verified_judgement_rule_task(
+                    view,
+                    &job.document_id,
+                    input.generation,
+                    active.as_ref().map(JudgementRules::scope),
+                )?
+                .is_none()
+                {
+                    stale = true;
+                    if extract::complete_rule_snapshot(view, &job.document_id, input.generation)?
+                        .is_none()
+                    {
+                        missing.push(job.document_id.as_str());
+                    }
+                }
+            }
+            Ok((stale, missing))
+        })
+        .map_err(db_error)?;
+    if !missing.is_empty() {
+        op.write(|tx| -> Result<(), LlmError> {
+            for doc in &missing {
+                extract::request_judgement_refresh(tx, doc)?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(stale && (maintenance.refresh)())
 }
 
 /// 消费队列直到空、暂停或不再有预算启动下一组（`None` 不限）。`progress` 在每块完成时回调。
@@ -1128,6 +1232,7 @@ pub(crate) fn consume(
                 results: Vec::new(),
                 busy: true,
                 budget_exhausted: false,
+                needs_rule_refresh: false,
             });
         }
         Err(error) => return Err(db_error(error)),
@@ -1141,6 +1246,7 @@ pub(crate) fn consume(
     let mut results = Vec::new();
     let mut calls = 0u64;
     let mut failed = 0u64;
+    let mut needs_rule_refresh = false;
     let started = Instant::now();
     let mut budget_exhausted = false;
     let outcome = (|| -> Result<(), LlmError> {
@@ -1169,6 +1275,11 @@ pub(crate) fn consume(
                 .iter()
                 .take(lanes)
                 .take_while(|job| model_for(job).map(|c| &c.name) == config.map(|c| &c.name))
+                // 发布模型实体可能写项目词典；同批判断不能在发布前抢用旧规则输入。
+                .take_while(|job| {
+                    models.extraction.is_none()
+                        || (first.task == LlmTask::HitJudge) == (job.task == LlmTask::HitJudge)
+                })
                 .take_while(|job| {
                     let Some(budget) = budget else { return true };
                     let remaining = budget.saturating_sub(started.elapsed());
@@ -1187,6 +1298,15 @@ pub(crate) fn consume(
                 .collect();
             if group.is_empty() {
                 return Ok(());
+            }
+            if first.task == LlmTask::HitJudge && config.is_some() {
+                if refresh_before_judgement(session, &op, models, &group)? {
+                    needs_rule_refresh = false;
+                }
+                if budget.is_some_and(|limit| started.elapsed() >= limit) {
+                    budget_exhausted = true;
+                    return Ok(());
+                }
             }
             let batch = std::thread::scope(|scope| {
                 let workers: Vec<_> = group
@@ -1216,6 +1336,12 @@ pub(crate) fn consume(
             })?;
             for result in batch {
                 calls += u64::from(result.calls);
+                needs_rule_refresh |= result.job.error.as_deref() == Some("stale_extract")
+                    || (result.job.state == store::DONE
+                        && matches!(
+                            result.job.task,
+                            LlmTask::HeaderMap | LlmTask::BlockExtract | LlmTask::NoteExtract
+                        ));
                 if result.job.state == store::FAILED {
                     failed += 1;
                 }
@@ -1264,6 +1390,7 @@ pub(crate) fn consume(
         results,
         busy: false,
         budget_exhausted,
+        needs_rule_refresh,
     })
 }
 
@@ -1276,16 +1403,9 @@ fn consume_with_refresh(
 ) -> Result<Consumed, LlmError> {
     let started = Instant::now();
     let mut consumed = consume(session, models, budget, progress)?;
-    if let Some(refresh) = models.refresh_extraction
-        && consumed.results.iter().any(|result| {
-            result.job.error.as_deref() == Some("stale_extract")
-                || (result.job.state == store::DONE
-                    && matches!(
-                        result.job.task,
-                        LlmTask::HeaderMap | LlmTask::BlockExtract | LlmTask::NoteExtract
-                    ))
-        })
-        && refresh()
+    if let Some(maintenance) = &models.extraction
+        && consumed.needs_rule_refresh
+        && (maintenance.refresh)()
         && session
             .db
             .read(|view| Ok(!store::paused(view)? && !store::next_queued(view)?.is_empty()))
@@ -1383,6 +1503,7 @@ fn process(
     else {
         return fail("stale_document");
     };
+    let judgement_rules = models.judgement_rules(job.task == LlmTask::HitJudge)?;
     let Some((document, works, relaxed_snapshot, relaxed_start, rule_task)) = session
         .db
         .read(|view| {
@@ -1392,7 +1513,12 @@ fn process(
                 return Ok(None);
             };
             let rule_task = if job.task == LlmTask::HitJudge {
-                extract::judgement_rule_task(view, &document.id, document.input.generation)?
+                extract::verified_judgement_rule_task(
+                    view,
+                    &document.id,
+                    document.input.generation,
+                    judgement_rules.as_ref().map(JudgementRules::scope),
+                )?
             } else {
                 None
             };
@@ -1565,7 +1691,7 @@ fn process(
                 let outcome = call_chunk(
                     session,
                     op,
-                    models.global,
+                    models,
                     &config,
                     &target,
                     mode,
@@ -1576,6 +1702,7 @@ fn process(
                     work,
                     &watch,
                     &input,
+                    rule_task.as_deref(),
                     relaxed,
                     deadline,
                 )?;
@@ -1652,7 +1779,7 @@ fn process(
                             let outcome = call_chunk(
                                 session,
                                 op,
-                                models.global,
+                                models,
                                 higher,
                                 &target,
                                 mode,
@@ -1663,6 +1790,7 @@ fn process(
                                 work,
                                 &watch,
                                 &input,
+                                rule_task.as_deref(),
                                 false,
                                 deadline,
                             )?;
@@ -1681,6 +1809,10 @@ fn process(
                                 }
                                 ChunkOutcome::Fatal("stale_ir") => {
                                     end = Some((store::FAILED, Some("stale_ir")));
+                                    break;
+                                }
+                                ChunkOutcome::Fatal("stale_extract") => {
+                                    end = Some((store::FAILED, Some("stale_extract")));
                                     break;
                                 }
                                 _ => {}
@@ -1770,6 +1902,7 @@ fn process(
             label: column.label.clone(),
         })
         .collect();
+    let judgement_rules = models.judgement_rules(publish && job.task == LlmTask::HitJudge)?;
     let finish = |tx: &mut crate::infra::db::Tx<'_>| -> Result<(), LlmError> {
         if let Some(class) = input.stale_reason(&tx.query_view(), &job.document_id)? {
             store::end_job(tx, &job.job_id, store::FAILED, Some(class))?;
@@ -1785,10 +1918,11 @@ fn process(
         let mut class = class;
         if publish
             && job.task == LlmTask::HitJudge
-            && extract::judgement_rule_task(
+            && extract::verified_judgement_rule_task(
                 &tx.query_view(),
                 &job.document_id,
                 document.input.generation,
+                judgement_rules.as_ref().map(JudgementRules::scope),
             )? != rule_task
         {
             state = store::FAILED;
@@ -2328,7 +2462,7 @@ fn chunk_staleness(
 fn call_chunk(
     session: &ProjectSession,
     op: &OpHandle<'_>,
-    global: &Db,
+    models: &Models<'_>,
     config: &ConfigRow,
     target: &Target<'_>,
     mode: StructuredMode,
@@ -2339,10 +2473,12 @@ fn call_chunk(
     work: &Work,
     watch: &CancelWatch<'_>,
     input: &Input,
+    rule_task: Option<&str>,
     relaxed: bool,
     deadline: Option<Instant>,
 ) -> Result<ChunkOutcome, LlmError> {
     use super::dispatch::{Dispatch, Lane};
+    let global = models.global;
     let dispatch = Dispatch::new(global, &config.config_id, config.concurrency, session.via)?;
     let permit = dispatch.acquire(Lane::Background, deadline, &|| watch.check())?;
     let Some(permit) = permit else {
@@ -2379,9 +2515,23 @@ fn call_chunk(
     let input_sha256 = hex(&hasher.finalize());
     let protocol_text = config::protocol_text(config);
     let kind_text = text(&config.kind);
+    let judgement_rules = models.judgement_rules(rule_task.is_some())?;
     if let Some(class) = op.write(|tx| -> Result<_, LlmError> {
-        if let Some(class) = chunk_staleness(&tx.query_view(), job, index, input)? {
+        let view = tx.query_view();
+        if let Some(class) = chunk_staleness(&view, job, index, input)? {
             return Ok(Some(class));
+        }
+        if let Some(expected) = rule_task
+            && extract::verified_judgement_rule_task(
+                &view,
+                &job.document_id,
+                input.generation,
+                judgement_rules.as_ref().map(JudgementRules::scope),
+            )?
+            .as_deref()
+                != Some(expected)
+        {
+            return Ok(Some("stale_extract"));
         }
         store::insert_call(
             tx,
@@ -2935,7 +3085,7 @@ pub(crate) fn run(
             "时间预算只用于处理全部资料，且必须同时消费队列".into(),
         ));
     }
-    let enqueued = enqueue(session, &models.configs, params, models.relaxation_admitted)?;
+    let enqueued = enqueue(session, models, params)?;
     let paused = session.db.read(store::paused).map_err(db_error)?;
     let mut results = Vec::new();
     let mut busy = false;

@@ -777,7 +777,10 @@ fn llm_run(engine: &Engine, params: &LlmRunParams) -> Result<LlmRunReport, Comma
     let options = super::extract::model_ruleset_options(&models);
     let refresh = || refresh_model_extraction(engine, &session, &runtime, options);
     if !params.relation_eval && !params.compact_eval {
-        models.refresh_extraction = Some(&refresh);
+        models.extraction = Some(run::ExtractionMaintenance {
+            options,
+            refresh: &refresh,
+        });
     }
     models.on_extract_commit = Some(&graph::invalidate_document);
     let sink = progress_sink(engine);
@@ -851,7 +854,10 @@ fn queue_resume(
     let mut models = Models::load(&runtime.global)?;
     let options = super::extract::model_ruleset_options(&models);
     let refresh = || refresh_model_extraction(engine, &session, &runtime, options);
-    models.refresh_extraction = Some(&refresh);
+    models.extraction = Some(run::ExtractionMaintenance {
+        options,
+        refresh: &refresh,
+    });
     models.on_extract_commit = Some(&graph::invalidate_document);
     let sink = progress_sink(engine);
     let report = run::resume(&session, &models, &sink)?;
