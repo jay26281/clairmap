@@ -4,6 +4,7 @@
 // 取到多少画多少。遮挡模式开着时核心给的原文已是占位，叠加层按区间画，不依赖原文。
 
 import type { MentionDetail, MentionList, MentionRow } from "./commands";
+import { bandOf, type ConfidenceBand, type ConfidenceEvidence } from "./confidence";
 import { available, call, withProject } from "./state.svelte";
 
 /** 一份文档最多列出多少条提及（mention.list 的上限）。 */
@@ -25,6 +26,10 @@ export const mentions = $state({
   doc: null as string | null,
   rows: [] as MentionRow[],
   located: {} as Record<string, Located>,
+  /** 多信号置信度的明细，与位置一起逐条取到；旧结果没有。 */
+  evidence: {} as Record<string, ConfidenceEvidence>,
+  /** “本文的实体”的档位筛选；null 为全部。 */
+  band: null as ConfidenceBand | null,
   locating: false,
   truncated: false,
   loading: false,
@@ -51,6 +56,8 @@ export async function loadMentions(doc: string | null): Promise<void> {
   mentions.doc = doc;
   mentions.rows = [];
   mentions.located = {};
+  mentions.evidence = {};
+  mentions.band = null;
   mentions.truncated = false;
   mentions.error = null;
   mentions.focus = null;
@@ -80,10 +87,12 @@ async function locate(mine: number): Promise<void> {
   const queue = mentions.rows.slice(0, LOCATE_CAP).map((row) => row.id);
   mentions.locating = true;
   const batch: Record<string, Located> = {};
+  const evidence: Record<string, ConfidenceEvidence> = {};
   let pending = 0;
   const flush = (): void => {
     if (mine === generation && pending > 0) {
       mentions.located = { ...mentions.located, ...batch };
+      mentions.evidence = { ...mentions.evidence, ...evidence };
       pending = 0;
     }
   };
@@ -95,6 +104,9 @@ async function locate(mine: number): Promise<void> {
       }
       if (outcome.data) {
         batch[id] = outcome.data.mention;
+        if (outcome.data.confidence_evidence) {
+          evidence[id] = outcome.data.confidence_evidence;
+        }
         pending += 1;
         if (pending >= 40) {
           flush();
@@ -144,4 +156,15 @@ export function setFocus(focus: Focus): void {
 export function clearFocus(): void {
   mentions.focus = null;
   mentions.step = 0;
+}
+
+/** 一条提及的档位：有明细用核心给的，没有按阈值从 confidence 算。 */
+export function mentionBand(row: MentionRow): ConfidenceBand {
+  return bandOf(row.confidence, mentions.evidence[row.id]);
+}
+
+/** 按“本文的实体”的档位筛选后的提及。 */
+export function bandRows(): MentionRow[] {
+  const band = mentions.band;
+  return band === null ? mentions.rows : mentions.rows.filter((row) => mentionBand(row) === band);
 }

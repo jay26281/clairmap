@@ -2,6 +2,7 @@
 // crates/clairmap-gui/src/security.rs 的测试核对这份清单里的每一项都在注册表里；
 // run 的参数类型是 CommandName，清单之外的名字过不了类型检查。
 
+import type { ConfidenceEvidence } from "./confidence";
 import { runCommand, runCommandStreaming, runCommandWithPassword, type CommandAdvice, type Outcome } from "./ipc";
 
 export const COMMANDS = [
@@ -557,6 +558,8 @@ export interface MentionDetail {
     extractor: { id: string; version: string; rule?: string | null };
     pack_version?: string | null;
   };
+  /** 多信号置信度的明细（ADR-0051 D173）：评分版本、先验、档位、主要贡献；旧结果没有。 */
+  confidence_evidence?: ConfidenceEvidence;
   masked: boolean;
   retired: boolean;
 }

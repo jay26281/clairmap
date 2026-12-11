@@ -4260,3 +4260,42 @@ button.cand-main:not(:disabled):hover {
   min-width: 0;
   color: var(--text-2);
 }
+
+/* 置信度档位（ADR-0051 D173）：高、中、低三档用不同底色，一眼看出信息的价值 */
+.tag.band-high {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.tag.band-medium {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.tag.band-low {
+  background: var(--bg-0);
+  color: var(--text-3);
+}
+
+.conf-signals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.conf-signals .tag.up {
+  color: var(--ok);
+}
+
+.conf-signals .tag.down {
+  color: var(--danger);
+}
+
+.conf-record {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line-1);
+}
