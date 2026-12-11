@@ -191,6 +191,18 @@ impl Label {
     }
 }
 
+/// 词表已识别的表头（含备注等不产出实体的标签）保留确定性解释。
+pub(super) fn known_header(text: &str) -> bool {
+    Label::spelling(text)
+        .as_deref()
+        .and_then(Label::of)
+        .is_some()
+}
+
+pub(super) fn is_account_header(text: &str) -> bool {
+    Label::spelling(text).as_deref().and_then(Label::of) == Some(Label::Account)
+}
+
 #[derive(Clone)]
 struct Header {
     label: Label,

@@ -294,15 +294,21 @@ fn record_support(
     use ConfidenceSignal as S;
     let (prior, score, signal, uniqueness) = match basis {
         RelationRecordBasis::Structure => {
-            // 以较弱的端点为上限。记录与唯一角色可以增强关联证据，不能代替端点证据。
-            let prior = ceiling * 0.8;
-            let odds = prior / (1.0 - prior) * 0.22_f32.exp();
-            (prior, odds / (1.0 + odds), (S::RecordStructure, 0.14), 0.08)
+            use clairmap_rules::engine::confidence::log_odds_score;
+            // 对较弱端点先扣结构关联的不确定性，再加入记录边界与唯一角色的独立证明。
+            let prior = log_odds_score(endpoints, -0.32);
+            let score = log_odds_score(prior, 0.36);
+            let score = if from.mention.example || to.mention.example {
+                score.min(0.30)
+            } else {
+                score
+            };
+            (prior, score, (S::RecordStructure, 0.20), 0.16)
         }
         RelationRecordBasis::SiblingKeys => (ceiling, ceiling, (S::LegacySiblingBinding, 0.0), 0.0),
     };
     let evidence = ConfidenceEvidence {
-        version: 1,
+        version: clairmap_rules::engine::confidence::MODEL_CONFIDENCE_VERSION,
         prior,
         band: ConfidenceBand::of(score),
         contributions: [signal, (S::UniqueRecordRoles, uniqueness)]
@@ -949,6 +955,41 @@ mod tests {
                 derive(&[], &mentions, &assignments, 1).unwrap()[0].ty,
                 R::UsesCredential
             );
+        }
+    }
+
+    #[test]
+    fn grf_001_record_confidence_calibration_v2() {
+        for (weakest, old, expected) in [
+            (0.87_f32, 0.6889_f32, 0.8745_f32),
+            (0.80, 0.6889, 0.8063),
+            (0.63, 0.5586, 0.6393),
+            (0.39, 0.3609, 0.3996),
+        ] {
+            let old_prior = weakest.min(0.8) * 0.8;
+            let previous = clairmap_rules::engine::confidence::log_odds_score(old_prior, 0.22);
+            assert!((previous - old).abs() < 0.002);
+            let mut host = mention(1, E::Host, "fixture-host");
+            let mut account = mention(2, E::Account, "fixture-account");
+            host.confidence = weakest;
+            in_record(&mut host, GROUP, "host");
+            in_record(&mut account, GROUP, "account");
+            let mentions = [host, account];
+            let assignments = assigned(&mentions);
+            let edges = derive(&[], &mentions, &assignments, 1).unwrap();
+            assert_eq!(edges.len(), 1);
+            assert!((edges[0].confidence - expected).abs() < 0.001);
+            let evidence: ConfidenceEvidence = serde_json::from_str(
+                &edges[0]
+                    .attributes
+                    .iter()
+                    .find(|a| a.name == CONFIDENCE_ATTRIBUTE)
+                    .unwrap()
+                    .value,
+            )
+            .unwrap();
+            assert_eq!(evidence.version, 2);
+            assert_eq!(evidence.band, ConfidenceBand::of(weakest));
         }
     }
 

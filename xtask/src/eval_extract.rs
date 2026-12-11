@@ -103,6 +103,7 @@ pub const USAGE: &str = "用法：cargo xtask eval-extract --worker <clairmap-wo
   --relaxed-counts     D122：只离线统计 L0 与 L1/L2 候选的标注覆盖；不做 OCR 或模型判断，不输出值。
                        不与基线、--llm-*、--ocr-models 或 --dump-* 同用；支持 --corpus 与 --industry
   --annotations-stdin 随 --relaxed-counts 从标准输入读逐行 JSON 标注，打开 --corpus 内已有原件，不复制文件
+  --llm-structured     成对评测用表头映射与命中判断，重做完整能力探针，增列各置信度档位。
   --llm-config <名称>  改跑成对的生产口径：仅规则与规则加模型（块抽取、表头映射）。
                        只用仓库虚构语料、正向标注不作筛选条件；不做 OCR，不与基线或排查输出同用
   --llm-cli <文件>     已构建的 clairmap CLI，必须含模型提及发布功能
@@ -151,6 +152,7 @@ struct LlmEvalOptions {
     key_dir: PathBuf,
     data_dir: PathBuf,
     api_key_env: Option<String>,
+    structured: bool,
     limit: Option<usize>,
 }
 
@@ -176,13 +178,14 @@ pub fn parse(args: &[String]) -> Result<Options> {
         "--dump-types",
         "--diagnostics",
     ];
-    const SWITCHES: [&str; 6] = [
+    const SWITCHES: [&str; 7] = [
         "--no-ocr",
         "--types",
         "--check",
         "--write-baseline",
         "--relaxed-counts",
         "--annotations-stdin",
+        "--llm-structured",
     ];
     let mut index = 0;
     let mut relaxed_counts = false;
@@ -263,7 +266,11 @@ pub fn parse(args: &[String]) -> Result<Options> {
     if ocr_models.is_some() && (check || write_baseline) {
         bail!("基线只记不做 OCR 的口径：--ocr-models 不能与 --check、--write-baseline 同用");
     }
+    let structured = args.iter().any(|arg| arg == "--llm-structured");
     let llm = if llm_values.is_empty() {
+        if structured {
+            bail!("--llm-structured 需要模型评测配置");
+        }
         None
     } else {
         let mut required = |flag: &str| {
@@ -304,6 +311,7 @@ pub fn parse(args: &[String]) -> Result<Options> {
             key_dir,
             data_dir,
             api_key_env: llm_values.remove("--llm-api-key-env"),
+            structured,
             limit,
         })
     };
@@ -1925,6 +1933,7 @@ impl CoverageCounts {
 #[derive(Default)]
 struct RelaxedReport {
     all: CoverageCounts,
+    contextual: CoverageCounts,
     by_type: BTreeMap<String, CoverageCounts>,
     files: usize,
     documents: u64,
@@ -1958,14 +1967,21 @@ impl RelaxedReport {
             .filter(|value| !unscored_types.contains(&value.entity_type))
             .collect();
         let mut covered = vec![[false; 2]; expected.len()];
+        let mut contextual = vec![false; expected.len()];
         for (level, candidates) in relaxed.candidates.iter().enumerate() {
             for candidate in candidates {
                 let mut matched = false;
+                let context_password =
+                    candidate.rule == clairmap_rules::engine::CONTEXTUAL_PASSWORD_RULE;
                 for (index, value) in expected.iter().enumerate() {
                     if match_expected(candidate, value).is_some() {
                         matched = true;
                         covered[index][level] = true;
+                        contextual[index] |= context_password;
                     }
+                }
+                if context_password {
+                    self.contextual.tally_candidate(0, matched);
                 }
                 self.all.tally_candidate(level, matched);
                 if let Some(counts) = counts_by_type.get_mut(&candidate.entity_type) {
@@ -1973,12 +1989,15 @@ impl RelaxedReport {
                 }
             }
         }
-        for (value, hits) in expected.into_iter().zip(covered) {
+        for ((value, hits), context) in expected.into_iter().zip(covered).zip(contextual) {
             let strict = out
                 .mentions
                 .iter()
                 .any(|mention| match_expected(mention, value).is_some());
             self.all.tally_expected(strict, hits);
+            if value.entity_type == "credential" {
+                self.contextual.tally_expected(strict, [context, false]);
+            }
             if let Some(counts) = counts_by_type.get_mut(&value.entity_type) {
                 counts.tally_expected(strict, hits);
             }
@@ -2045,6 +2064,11 @@ impl RelaxedReport {
         for (name, counts) in rows() {
             counts.describe(&mut text, name);
         }
+        let contextual = &self.contextual.layers[0];
+        text.push_str(&format!(
+            "\n宽窗口口令单规则：候选 {} 条，标注匹配 {} 条，绕过 L0 新增覆盖 {} 项。\n",
+            contextual.candidates, contextual.matched, contextual.added,
+        ));
         text
     }
 }
@@ -2239,6 +2263,7 @@ type PairResult<T> = std::result::Result<T, PairOmission>;
 struct LlmExtractReport {
     rules: Aggregate,
     combined: Aggregate,
+    bands: Option<[[Aggregate; 3]; 2]>,
     scored: u64,
     failed: BTreeMap<&'static str, u64>,
     unscored: BTreeMap<&'static str, u64>,
@@ -2264,6 +2289,31 @@ impl LlmExtractReport {
         );
     }
 
+    fn tally_bands(
+        &mut self,
+        annotation: &AnnotationForTally<'_>,
+        rows: [&[MentionRow]; 2],
+        lines: &HashMap<String, BlockLines>,
+        unscored_types: &BTreeSet<String>,
+    ) {
+        use clairmap_contracts::extract_cmd::ConfidenceBand;
+        let Some(bands) = &mut self.bands else { return };
+        for (source, bins) in rows.into_iter().zip(bands) {
+            let mut by_band: [Vec<_>; 3] = Default::default();
+            for row in source {
+                let index = match ConfidenceBand::of(row.confidence) {
+                    ConfidenceBand::High => 0,
+                    ConfidenceBand::Medium => 1,
+                    ConfidenceBand::Low => 2,
+                };
+                by_band[index].push(to_scoring_row(row.clone(), lines));
+            }
+            for (bin, values) in bins.iter_mut().zip(&by_band) {
+                annotation.tally(bin, values, &BTreeSet::new(), unscored_types);
+            }
+        }
+    }
+
     fn omit(&mut self, reason: PairOmission) {
         let (counts, reason) = match reason {
             PairOmission::Failed(reason) => (&mut self.failed, reason),
@@ -2274,7 +2324,12 @@ impl LlmExtractReport {
 
     fn describe(&self) -> String {
         let mut out = String::from("# 抽取评测：仅规则与规则加模型（D121）\n\n");
-        out.push_str("仅比较均可评分的同一批顶层虚构文件（不做 OCR、不含容器成员）。仅规则取启用模型前由产品落库的提及；合并计分只增加块抽取、表头映射实际发布的提及，不重跑规则、不评放宽规则判断。精确率按埋入值匹配计算：语料中未标出的真实值可能降低该数字。\n\n");
+        out.push_str("仅比较均可评分的同一批顶层虚构文件（不做 OCR、不含容器成员）。仅规则取启用模型前由产品落库的提及。精确率按埋入值匹配计算，未标出的真实值可能降低该数字。\n\n");
+        if self.bands.is_some() {
+            out.push_str("模型阶段运行表头映射与命中判断。待判断和判假候选从放宽列表查看。各档召回的分母都是全部计分标注，一个值可能在多档命中。\n\n");
+        } else {
+            out.push_str("模型阶段只合并块抽取和表头映射实际发布的提及。\n\n");
+        }
         out.push_str(&format!(
             "成对计分 {} 份；失败 {} 份；未评分 {} 份。\n",
             self.scored,
@@ -2321,6 +2376,13 @@ impl LlmExtractReport {
                 self.rules.types.get(kind).copied().unwrap_or_default(),
                 self.combined.types.get(kind).copied().unwrap_or_default(),
             );
+        }
+        if let Some([before, after]) = &self.bands {
+            out.push_str("\n| 档位 | 埋入 | 仅规则精确率 | 规则加模型精确率 | 仅规则召回 | 规则加模型召回 | 召回增量（百分点） |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+            for ((name, before), after) in ["高", "中", "低"].into_iter().zip(before).zip(after)
+            {
+                append_pair_rates(&mut out, name, before.all, after.all);
+            }
         }
         out
     }
@@ -2411,6 +2473,17 @@ fn combine_production_mentions(
     after: Vec<MentionRow>,
     lines: &HashMap<String, BlockLines>,
 ) -> Vec<MentionRecord> {
+    paired_mentions(rules, after, false)
+        .into_iter()
+        .map(|row| to_scoring_row(row, lines))
+        .collect()
+}
+
+fn paired_mentions(
+    rules: &[MentionRow],
+    after: Vec<MentionRow>,
+    structured: bool,
+) -> Vec<MentionRow> {
     let evidence = |row: &MentionRow| {
         row.block_id
             .clone()
@@ -2418,31 +2491,28 @@ fn combine_production_mentions(
             .map(|(block, span)| (block, span.start, span.end, row.entity_type))
     };
     let mut seen: BTreeSet<_> = rules.iter().filter_map(evidence).collect();
-    let mut combined: Vec<_> = rules
-        .iter()
-        .cloned()
-        .map(|row| to_scoring_row(row, lines))
-        .collect();
-    // 保留规则快照及其规范值；同一证据不增加精确率的分母，别处的同值不是同一条证据。
-    combined.extend(
-        after
-            .into_iter()
-            .filter(|row| {
-                is_model_mention(row) && evidence(row).is_some_and(|key| seen.insert(key))
-            })
-            .map(|row| to_scoring_row(row, lines)),
-    );
+    let mut combined = rules.to_vec();
+    combined.extend(after.into_iter().filter(|row| {
+        (is_model_mention(row)
+            || structured
+                && row.rule.as_deref() == Some(clairmap_rules::engine::CONTEXTUAL_PASSWORD_RULE))
+            && evidence(row).is_some_and(|key| seen.insert(key))
+    }));
     combined
 }
 
 fn check_model_jobs(report: &LlmRunReport, doc: &str) -> PairResult<()> {
+    check_requested_jobs(report, doc, LlmTask::BlockExtract)
+}
+
+fn check_requested_jobs(report: &LlmRunReport, doc: &str, extra: LlmTask) -> PairResult<()> {
     let failure = PairOmission::Failed("模型任务失败或未处理完");
     if report.remaining != 0 || report.busy || report.paused || report.budget_exhausted {
         return Err(failure);
     }
     let mut done = BTreeSet::new();
     let mut skipped = BTreeSet::new();
-    let intended = BTreeSet::from([LlmTask::BlockExtract, LlmTask::HeaderMap]);
+    let intended = BTreeSet::from([extra, LlmTask::HeaderMap]);
     for item in &report.results {
         let job = &item.job;
         if job.document_id != doc
@@ -2627,7 +2697,12 @@ fn run_llm_extract(root: &Path, options: &Options, llm: &LlmEvalOptions) -> Resu
             .insert("生产解析命令未完成", documents.len() as u64);
         return Ok(report.describe());
     }
-    cli.add_model(&config)?;
+    if llm.structured {
+        cli.add_model_with_probe(&config, true)?;
+        report.bands = Some(Default::default());
+    } else {
+        cli.add_model(&config)?;
+    }
     for (rel, doc, annotation) in documents {
         let outcome = (|| -> PairResult<_> {
             let lines = scoring_lines(&cli, &doc, extensions.labeled_lines.contains_key(&rel))?;
@@ -2643,22 +2718,25 @@ fn run_llm_extract(root: &Path, options: &Options, llm: &LlmEvalOptions) -> Resu
                     "--document",
                     &doc,
                     "--task",
-                    "block_extract,header_map",
+                    if llm.structured {
+                        "header_map,hit_judge"
+                    } else {
+                        "block_extract,header_map"
+                    },
                     "--config",
                     &config.name,
                 ])
                 .map_err(|_| failed)?;
             let jobs: LlmRunReport = serde_json::from_value(data).map_err(|_| failed)?;
-            check_model_jobs(&jobs, &doc)?;
+            if llm.structured {
+                check_requested_jobs(&jobs, &doc, LlmTask::HitJudge)?;
+            } else {
+                check_model_jobs(&jobs, &doc)?;
+            }
             let after = production_mentions(&cli, &doc)?;
-            let combined = combine_production_mentions(&rules, after, &lines);
-            let rules: Vec<_> = rules
-                .into_iter()
-                .map(|row| to_scoring_row(row, &lines))
-                .collect();
-            Ok((rules, combined))
+            Ok((rules, after, lines))
         })();
-        let (rules, combined) = match outcome {
+        let (before, after, lines) = match outcome {
             Ok(pair) => pair,
             Err(reason) => {
                 report.omit(reason);
@@ -2666,6 +2744,26 @@ fn run_llm_extract(root: &Path, options: &Options, llm: &LlmEvalOptions) -> Resu
             }
         };
         let annotation = AnnotationForTally::new(&rel, &annotation, &extensions);
+        let rules: Vec<_> = before
+            .iter()
+            .cloned()
+            .map(|row| to_scoring_row(row, &lines))
+            .collect();
+        let combined = if llm.structured {
+            let combined = paired_mentions(&before, after, true);
+            report.tally_bands(
+                &annotation,
+                [&before, &combined],
+                &lines,
+                &extensions.unscored_types,
+            );
+            combined
+                .into_iter()
+                .map(|row| to_scoring_row(row, &lines))
+                .collect()
+        } else {
+            combine_production_mentions(&before, after, &lines)
+        };
         report.tally(&annotation, &rules, &combined, &extensions.unscored_types);
     }
     Ok(report.describe())

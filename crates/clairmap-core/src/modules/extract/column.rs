@@ -24,6 +24,19 @@ pub(crate) fn soft_type(label: &str) -> Option<EntityType> {
     }
 }
 
+/// D173 扩展只用于表头，正文抽取的类型白名单保持独立。
+pub(crate) fn access_type(label: &str) -> Option<EntityType> {
+    match label {
+        "account" => Some(EntityType::Account),
+        "credential" => Some(EntityType::Credential),
+        _ => None,
+    }
+}
+
+pub(crate) fn candidate_type(label: &str) -> Option<EntityType> {
+    access_type(label).or_else(|| soft_type(label))
+}
+
 fn loose_name(value: &str) -> bool {
     (2..=80).contains(&value.chars().count())
         && value.chars().any(char::is_alphabetic)
@@ -87,6 +100,14 @@ pub(crate) fn column_value_fits(label: &str, raw: &str) -> bool {
         return false;
     }
     match label {
+        "account" => {
+            clairmap_rules::engine::confidence::model_shape_fits(EntityType::Account, value)
+        }
+        "credential" => {
+            (2..=128).contains(&value.chars().count())
+                && !value.chars().any(char::is_control)
+                && !value.contains(['\r', '\n'])
+        }
         "person" => loose_name(value) && person(value),
         "department" => {
             loose_name(value)

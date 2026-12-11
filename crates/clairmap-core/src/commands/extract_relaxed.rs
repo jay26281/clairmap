@@ -1,4 +1,4 @@
-//! D122：只读查询尚未成为正式提及的已判断候选。
+//! D122：只读查询尚未成为正式提及的候选。
 
 use crate::{
     Engine,
@@ -22,7 +22,7 @@ const ARGS: &[ArgSpec] = &[
 pub(super) fn spec() -> CommandSpec {
     CommandSpec::engine(
         "extract.relaxed-list",
-        "查看放宽规则中拿不准的低置信候选，或显式查询判假的记录",
+        "查看放宽规则中待判断或拿不准的低置信候选，或显式查询判假的记录",
         |engine, params: RelaxedListParams| list(engine, &params).map(Reply::ok),
     )
     .args(ARGS)

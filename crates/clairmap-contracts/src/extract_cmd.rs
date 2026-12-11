@@ -253,6 +253,8 @@ pub struct RelaxedItem {
     pub retired: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence_evidence: Option<ConfidenceEvidence>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
