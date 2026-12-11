@@ -22,13 +22,19 @@ describe("核心来源", () => {
       calls.push({ name, params, ...(token ? { token } : {}) });
       return { ok: true, notices: [], suggestions: [] };
     };
-    const core = coreSource(call, (params) => ({ ...params, project: "p1" }));
+    const stream = async <T, E>(name: string, params: object, onEvent: (event: E) => void, token?: string): Promise<Outcome<T>> => {
+      onEvent({ type: "started" } as E);
+      return call<T>(name, params, token);
+    };
+    const core = coreSource(call, stream, (params) => ({ ...params, project: "p1" }));
     await core.list();
     await core.create("标题");
     await core.show("c1");
     await core.rename("c1", "新标题");
     await core.remove("c1");
-    await core.ask({ conversation_id: "c1", question: "哪些主机？" }, () => {}, "tok");
+    const events: unknown[] = [];
+    await core.ask({ conversation_id: "c1", question: "哪些主机？" }, (event) => events.push(event), "tok");
+    expect(events).toHaveLength(1);
     await core.cancel("t1");
     await core.cite("t1", "cit");
     expect(calls.map((entry) => entry.name)).toEqual([...QA_COMMANDS]);

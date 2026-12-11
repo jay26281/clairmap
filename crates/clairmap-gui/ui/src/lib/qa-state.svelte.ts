@@ -3,7 +3,7 @@
 // 问题只在发送那一刻交给核心（`params.question`），随即清空输入；不存进任何持久的地方。
 
 import type { DocTarget, Route } from "./state.svelte";
-import { app, available, availableAll, call, cancelCall, navigate, pushNotice, setInspectorOpen, withProject } from "./state.svelte";
+import { app, available, availableAll, call, callStreaming, cancelCall, navigate, pushNotice, setInspectorOpen, withProject } from "./state.svelte";
 import type { Outcome } from "./ipc";
 import { t } from "./i18n";
 import { applyEvent, liveTurn, mergeTurns, type LiveTurn, type QaAbout, type QaConversation, type QaTurn, type SourceLocation } from "./qa";
@@ -37,7 +37,7 @@ let mock: QaSource | null = null;
 /** 问答的数据来源：核心有全部 qa.* 时用核心；走查构建（--mode qa-mock）用模拟；都没有时为 null，入口不出现。 */
 export function qaSource(): QaSource | null {
   if (availableAll(QA_COMMANDS)) {
-    return coreSource(call, withProject);
+    return coreSource(call, callStreaming, withProject);
   }
   if (__QA_MOCK__) {
     mock ??= mockSource({ project: () => app.currentId ?? "", sample: mockSample });

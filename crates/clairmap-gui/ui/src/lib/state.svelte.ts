@@ -4,6 +4,7 @@
 import {
   COMMANDS,
   run,
+  runStreaming,
   runWithPassword,
   type CommandName,
   type ConfigChange,
@@ -400,6 +401,18 @@ export async function call<T>(name: CommandName, params: object, token?: string)
   let outcome: Outcome<T>;
   try {
     outcome = await run<T>(name, params, token);
+  } catch {
+    outcome = channelError<T>();
+  }
+  pushCoreNotices(outcome);
+  return outcome;
+}
+
+/** 带输出流调用（问答）：事件经 `onEvent` 送来；结束后照常把核心的提示放进提示区。 */
+export async function callStreaming<T, E>(name: CommandName, params: object, onEvent: (event: E) => void, token?: string): Promise<Outcome<T>> {
+  let outcome: Outcome<T>;
+  try {
+    outcome = await runStreaming<T, E>(name, params, onEvent, token);
   } catch {
     outcome = channelError<T>();
   }

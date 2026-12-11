@@ -9,14 +9,21 @@
 //!   再取普通文字提示（[`Engine::take_notices`]），连同注册表声明的下一步建议（文字与 [`commands::CommandSpec::suggestion_advice`]）
 //!   一起交给前端呈现。
 //! - **进度**：把核心的进度事件（只有计数，没有路径与名称）转成前端事件的载荷，并限制频率。
+//! - **问答流**（ADR-0050 第 2 节）：只有注册表声明了 `cli.qa-stream-event`、允许 GUI 调用的命令接调用专属的通道
+//!   （[`execute_streaming`]）；事件经有界队列（[`StreamPump`]）交给另一个线程转发，页面卡住或掉线不阻塞核心，
+//!   队列满或单条超过 4 KiB 的事件直接丢掉（只是预览：终态以回包与 `qa.show` 为准）。
 //!
 //! 这个模块不依赖 Tauri，所有平台都编译、都测试；窗口与系统对话框在 `app.rs`。
 
 use std::sync::Mutex;
+use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use clairmap_contracts::audit::Via;
 use clairmap_contracts::cli::{CommandAdvice, ErrorCode, ErrorInfo};
 use clairmap_contracts::entity::ProjectionStatus;
+use clairmap_contracts::qa_cmd::{QaStreamEvent, STREAM_EVENT_MAX_BYTES};
 use clairmap_core::commands::{self, Effect, Scope};
 use clairmap_core::text::Zeroizing;
 use clairmap_core::{CommandError, Engine, ProgressEvent, ProgressPhase};
@@ -143,7 +150,24 @@ pub(crate) fn execute(
     params: Value,
     dialogs: &dyn Dialogs,
 ) -> Outcome {
-    execute_inner(engine, name, params, dialogs, None)
+    execute_inner(engine, name, params, dialogs, None, None)
+}
+
+/// 执行一条带问答流的命令（ADR-0050 第 2 节）：事件经 `sink` 交出，只是预览；终态以返回的结果为准。
+/// 只有注册表声明了 `cli.qa-stream-event`、允许 GUI 调用的命令接受；别的命令一律拒绝，不执行。
+pub(crate) fn execute_streaming(
+    engine: &Engine,
+    name: &str,
+    params: Value,
+    dialogs: &dyn Dialogs,
+    sink: &mut dyn FnMut(QaStreamEvent),
+) -> Outcome {
+    execute_inner(engine, name, params, dialogs, None, Some(sink))
+}
+
+/// 这条命令能不能接问答流：注册表声明了 `cli.qa-stream-event`，并且允许 GUI 调用。
+pub(crate) fn streams(spec: &commands::CommandSpec) -> bool {
+    spec.stream_output() == Some("cli.qa-stream-event") && spec.allows_via(Via::Gui)
 }
 
 /// 带口令执行一条命令（PRS-006、LLM-001、D136）：口令来自界面的安全输入框，经 Rust 一侧直接交给核心，不进命令参数。
@@ -156,7 +180,7 @@ pub(crate) fn execute_with_password(
     password: Zeroizing<String>,
     dialogs: &dyn Dialogs,
 ) -> Outcome {
-    execute_inner(engine, name, params, dialogs, Some(password))
+    execute_inner(engine, name, params, dialogs, Some(password), None)
 }
 
 fn execute_inner(
@@ -165,6 +189,7 @@ fn execute_inner(
     mut params: Value,
     dialogs: &dyn Dialogs,
     password: Option<Zeroizing<String>>,
+    stream: Option<&mut dyn FnMut(QaStreamEvent)>,
 ) -> Outcome {
     let Some(spec) = commands::find(name) else {
         // 不回显传入的名称：它来自页面。
@@ -179,7 +204,20 @@ fn execute_inner(
     if password.is_some() && !spec.password_input {
         return Outcome::failed(&CommandError::usage("这条命令不接受口令。"), Vec::new());
     }
+    if stream.is_some() && (!streams(spec) || password.is_some()) {
+        return Outcome::failed(&CommandError::usage("这条命令没有输出流。"), Vec::new());
+    }
     let result = confirm(engine, spec, &mut params, dialogs).and_then(|human| {
+        if let Some(sink) = stream {
+            // 流式命令（qa.ask）不是破坏性的，也不要人确认；万一将来要，宁可不执行。
+            if human {
+                return Err(CommandError::new(
+                    ErrorCode::Internal,
+                    "需要人确认的命令不能接输出流，没有执行。",
+                ));
+            }
+            return engine.run_command_with_qa_stream(spec.name, params, sink);
+        }
         match password {
             // 口令命令不是破坏性的，也没有“需要人确认”的调用；万一将来有，宁可不执行。
             Some(_) if human => Err(CommandError::new(
@@ -381,6 +419,13 @@ impl Interrupts {
         }
     }
 
+    /// 窗口关闭：置起所有进行中的调用的中断标志（发起问答的窗口退出时请求取消，ADR-0050 第 2 节）。
+    pub(crate) fn cancel_all(&self) {
+        for flag in self.lock().values() {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     fn lock(
         &self,
     ) -> std::sync::MutexGuard<
@@ -391,6 +436,91 @@ impl Interrupts {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+}
+
+/// 问答流的有界队列（ADR-0050 第 2 节）：核心在调用线程上交出事件，这里只做序列化、量大小、`try_send`，不等待；
+/// 另一个线程把事件转给前端的通道。页面卡住或掉线时队列会满，后来的事件直接丢掉，核心照常收尾。
+pub(crate) struct StreamPump {
+    sender: Option<SyncSender<Value>>,
+    worker: Option<JoinHandle<()>>,
+    dropped: u64,
+}
+
+/// 队列容量：一轮的事件不多（开始、几个阶段、每条陈述一个、终态），64 足够，满了说明页面没在收。
+pub(crate) const STREAM_BUFFER: usize = 64;
+
+impl StreamPump {
+    /// 启动转发线程：`deliver` 把一条事件交给前端（Tauri 通道）；它失败（窗口已关）不影响命令。
+    pub(crate) fn start(mut deliver: impl FnMut(Value) + Send + 'static) -> Self {
+        let (sender, receiver) = sync_channel::<Value>(STREAM_BUFFER);
+        let worker = std::thread::Builder::new()
+            .name("qa-stream".to_string())
+            .spawn(move || {
+                for event in receiver {
+                    deliver(event);
+                }
+            })
+            .ok();
+        Self {
+            sender: worker.as_ref().map(|_| sender),
+            worker,
+            dropped: 0,
+        }
+    }
+
+    /// 交出一条事件：序列化后超过 4 KiB、队列满或转发线程已经没了，都丢掉，不阻塞。
+    pub(crate) fn push(&mut self, event: &QaStreamEvent) {
+        let Some(sender) = &self.sender else {
+            self.dropped += 1;
+            return;
+        };
+        let value = match serde_json::to_value(event) {
+            Ok(value) => value,
+            Err(_) => {
+                self.dropped += 1;
+                return;
+            }
+        };
+        if serde_json::to_vec(&value).map_or(true, |bytes| bytes.len() > STREAM_EVENT_MAX_BYTES) {
+            self.dropped += 1;
+            return;
+        }
+        match sender.try_send(value) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => self.dropped += 1,
+        }
+    }
+
+    /// 丢掉了多少条（测试用；丢掉的只是预览，不必告诉前端）。
+    #[cfg(test)]
+    pub(crate) fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    /// 命令结束：关上队列，等转发线程把已排队的事件交完（都是小消息，交给通道不等页面处理）。
+    pub(crate) fn finish(mut self) {
+        self.close();
+    }
+
+    fn close(&mut self) {
+        self.sender = None;
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for StreamPump {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// 前端给的通道标识先按普通值校验（ADR-0050 第 2 节）：`__CHANNEL__:` 加十位以内的数字。
+pub(crate) fn valid_stream_id(text: &str) -> bool {
+    text.strip_prefix("__CHANNEL__:").is_some_and(|id| {
+        !id.is_empty() && id.len() <= 10 && id.bytes().all(|byte| byte.is_ascii_digit())
+    })
 }
 
 /// 进度事件的限频：核心的回调在提交线程里调用，必须尽快返回；同一阶段内至多每 [`ProgressThrottle::INTERVAL`] 放行一个，
@@ -449,8 +579,9 @@ mod tests {
     use clairmap_core::text::Zeroizing;
 
     use super::{
-        Dialogs, Interrupts, ProgressThrottle, execute, execute_with_password, manifest,
-        progress_payload, valid_token,
+        Dialogs, Interrupts, ProgressThrottle, STREAM_BUFFER, StreamPump, execute,
+        execute_streaming, execute_with_password, manifest, progress_payload, streams,
+        valid_stream_id, valid_token,
     };
 
     /// 脚本化的确认框：按给定的答案回答，记下问过的文本。
@@ -787,6 +918,118 @@ mod tests {
         let json = serde_json::to_value(&outcome).expect("序列化");
         assert_eq!(json["projection"]["state"], "pending");
         assert!(json.get("data").is_none());
+    }
+
+    fn started(seq: u64) -> clairmap_contracts::qa_cmd::QaStreamEvent {
+        clairmap_contracts::qa_cmd::QaStreamEvent::Started {
+            project_id: "p".to_string(),
+            conversation_id: "c".to_string(),
+            turn_id: "t".to_string(),
+            seq,
+        }
+    }
+
+    // REQ: LLM-007
+    #[test]
+    fn llm_007_gui_only_the_qa_stream_command_accepts_a_channel() {
+        let streaming: Vec<&str> = clairmap_core::commands::registry()
+            .iter()
+            .filter(|spec| streams(spec))
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(streaming, ["qa.ask"]);
+        // 别的命令带了通道：固定文案拒绝，不执行，回调不会被调用。
+        let env = Env::new();
+        let mut events = 0;
+        let outcome = execute_streaming(
+            &env.engine(),
+            "version",
+            json!({}),
+            &Scripted::new(false),
+            &mut |_| events += 1,
+        );
+        assert!(!outcome.ok);
+        let error = outcome.error.expect("错误");
+        assert_eq!(error.code, ErrorCode::Usage);
+        assert_eq!(error.message, "这条命令没有输出流。");
+        assert_eq!(events, 0);
+        assert!(outcome.data.is_none());
+    }
+
+    // REQ: LLM-007
+    #[test]
+    fn llm_007_gui_stream_pump_never_blocks_drops_oversized_events_and_keeps_order() {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let delivered = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let sink = delivered.clone();
+        let mut pump = StreamPump::start(move |event| {
+            // 页面卡住：第一条事件之后一直不收，直到测试放行。
+            if sink.lock().expect("锁").is_empty() {
+                let _ = wait.recv();
+            }
+            sink.lock().expect("锁").push(event);
+        });
+        let started_at = std::time::Instant::now();
+        for seq in 1..=500 {
+            pump.push(&started(seq));
+        }
+        // 队列满了只丢，不等：500 条在很短时间内交完。
+        assert!(started_at.elapsed() < Duration::from_secs(2));
+        assert!(
+            pump.dropped() >= 500 - STREAM_BUFFER as u64 - 1,
+            "{}",
+            pump.dropped()
+        );
+        // 超过 4 KiB 的一条直接丢掉。
+        let before = pump.dropped();
+        pump.push(&clairmap_contracts::qa_cmd::QaStreamEvent::Segment {
+            project_id: "p".to_string(),
+            conversation_id: "c".to_string(),
+            turn_id: "t".to_string(),
+            seq: 501,
+            segment: clairmap_contracts::qa_cmd::QaSegment {
+                text: "字".repeat(2000),
+                citation_ids: vec![clairmap_contracts::qa_cmd::QaCitationId("x".to_string())],
+            },
+        });
+        assert_eq!(pump.dropped(), before + 1);
+        release.send(()).expect("放行");
+        pump.finish();
+        let delivered = delivered.lock().expect("锁");
+        let seqs: Vec<u64> = delivered
+            .iter()
+            .map(|event| event["seq"].as_u64().expect("seq"))
+            .collect();
+        assert!(!seqs.is_empty());
+        assert!(seqs.windows(2).all(|pair| pair[0] < pair[1]), "{seqs:?}");
+        assert!(delivered.iter().all(|event| event["type"] == "started"));
+    }
+
+    #[test]
+    fn llm_007_gui_stream_id_is_checked_as_a_plain_value() {
+        assert!(valid_stream_id("__CHANNEL__:42"));
+        assert!(valid_stream_id("__CHANNEL__:4294967295"));
+        for bad in [
+            "",
+            "__CHANNEL__:",
+            "__CHANNEL__:-1",
+            "__CHANNEL__:12345678901",
+            "__CHANNEL__:1a",
+            "CHANNEL:1",
+            " __CHANNEL__:1",
+        ] {
+            assert!(!valid_stream_id(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn llm_007_gui_closing_the_window_cancels_every_running_call() {
+        let interrupts = Interrupts::default();
+        let first = interrupts.register("tok-aaaaaaaa").expect("登记");
+        let second = interrupts.register("tok-bbbbbbbb").expect("登记");
+        interrupts.cancel_all();
+        assert!(first.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(second.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     fn event(phase: ProgressPhase, completed: u64) -> ProgressEvent {

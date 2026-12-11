@@ -1,7 +1,7 @@
 // 问答的数据来源（gui.md 第 6.18 节）：界面只认这个接口，背后是核心的 qa.* 命令或模拟数据。
 //
-// - 核心：经 `run_command` 调用 qa.*（项目作用域，带当前项目）。流式事件要等 Rust 一侧把核心的回调接到调用专属的 Tauri Channel
-//   （核心 1b 第二步），在那之前 `ask` 只有终态回包，没有逐段预览。
+// - 核心：经 `run_command` 调用 qa.*（项目作用域，带当前项目）。`qa.ask` 的流式事件走这次调用专属的 Tauri 通道
+//   （ADR-0050 第 2 节，Rust 一侧在 app.rs 与 bridge.rs），只是预览；终态以回包为准。
 // - 模拟：只在 `vite build --mode qa-mock` 的走查构建里可用（__QA_MOCK__），正常构建里被摇树去掉；按契约的形状逐段发事件，
 //   能停止、能失败、引用有可用与失效两种，用于把界面与测试先做完。
 // 能力清单里没有 qa.* 且不是走查构建时没有来源，问答的入口都不出现。
@@ -38,8 +38,9 @@ export interface QaSource {
 export const QA_COMMANDS = ["qa.list", "qa.create", "qa.show", "qa.rename", "qa.delete", "qa.ask", "qa.cancel", "qa.cite"] as const;
 
 type Call = <T>(name: (typeof QA_COMMANDS)[number], params: object, token?: string) => Promise<Outcome<T>>;
+type StreamCall = <T, E>(name: "qa.ask", params: object, onEvent: (event: E) => void, token?: string) => Promise<Outcome<T>>;
 
-export function coreSource(call: Call, scope: <P extends object>(params: P) => P): QaSource {
+export function coreSource(call: Call, stream: StreamCall, scope: <P extends object>(params: P) => P): QaSource {
   return {
     kind: "core",
     list: (cursor) => call<QaList>("qa.list", scope({ limit: 50, ...(cursor ? { cursor } : {}) })),
@@ -47,7 +48,7 @@ export function coreSource(call: Call, scope: <P extends object>(params: P) => P
     show: (conversation_id, cursor) => call<QaShow>("qa.show", scope({ conversation_id, limit: 20, ...(cursor ? { cursor } : {}) })),
     rename: (conversation_id, title) => call<QaConversation>("qa.rename", scope({ conversation_id, title })),
     remove: (conversation_id) => call("qa.delete", scope({ conversation_id })),
-    ask: (params, _onEvent, token) => call<QaTurn>("qa.ask", scope({ ...params }), token),
+    ask: (params, onEvent, token) => stream<QaTurn, QaStreamEvent>("qa.ask", scope({ ...params }), onEvent, token),
     cancel: (turn_id) => call<QaCancel>("qa.cancel", scope({ turn_id })),
     cite: (turn_id, citation_id) => call<QaCitation>("qa.cite", scope({ turn_id, citation_id })),
   };
