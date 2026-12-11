@@ -143,6 +143,12 @@ fn slow_ci_plt_009_every_registered_command_prints_json_that_matches_its_schema(
         // `password add` 的口令不经命令行参数（红线 8、LLM-001）：它的示例参数声明了 `--stdin`，这里就从标准输入喂一行。
         let run = if spec.name == "password.add" {
             sandbox.run_stdin(&argv, "示例口令\n".as_bytes())
+        } else if spec.name == "qa.ask" {
+            argv.push("--stdin");
+            sandbox.run_stdin(
+                &argv,
+                params["question"].as_str().expect("示例问题").as_bytes(),
+            )
         } else {
             sandbox.run(&argv)
         };
@@ -174,11 +180,20 @@ fn slow_ci_plt_009_every_registered_command_prints_json_that_matches_its_schema(
             continue;
         }
         // 空库的示例 ID 不存在；校验错误信封，不伪造成功详情。
-        if matches!(spec.name, "entity.show" | "relation.show") {
+        if matches!(spec.name, "entity.show" | "relation.show" | "qa.cite") {
             assert_eq!(run.code, 3, "{}", spec.name);
             assert_eq!(envelope["ok"], false);
             assert_eq!(envelope["error"]["code"], "NOT_FOUND");
             assert!(envelope.get("data").is_none());
+            checked.push(spec.name);
+            continue;
+        }
+        // 问答的离线样例走真实登记与审计，以独立终态契约报告连接失败。
+        if spec.name == "qa.ask" {
+            assert_eq!(run.code, 12);
+            assert_eq!(envelope["ok"], false);
+            assert_eq!(envelope["error"]["code"], "QA_MODEL_FAILED");
+            assert_matches_schema("cli.qa-terminal", &envelope["data"]);
             checked.push(spec.name);
             continue;
         }

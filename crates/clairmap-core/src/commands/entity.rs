@@ -158,6 +158,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             .needs_state()
             .args(SHOW_ARGS)
             .sample(|_, _| json!({"id":"ent_0123456789abcdef0123456789abcdef"}))
+            .qa_view(super::qa_tools::ENTITY_SHOW)
             .examples(&[Example {
                 note: "按完整实体 ID 查看证据",
                 command: "clairmap entity show ent_0123456789abcdef0123456789abcdef",
@@ -697,7 +698,7 @@ fn fixed_error(error: DbError) -> CommandError {
     }
 }
 
-fn read_error(error: ReadError) -> CommandError {
+pub(super) fn read_error(error: ReadError) -> CommandError {
     match error {
         ReadError::Usage => CommandError::usage("图谱选择器无效"),
         ReadError::Budget => CommandError::new(ErrorCode::Conflict, "图谱超过单次读取预算"),

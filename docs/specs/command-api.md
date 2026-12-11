@@ -1278,7 +1278,7 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 
 ## 17. 项目问答（LLM-007、LLM-010，ADR-0050 D167）
 
-全部是项目作用域命令，采用第 10.4 节的 `--project` 选择规则，执行时固定一次项目 ID。首段提供给可信本机 CLI 和 GUI。问答命令不作为模型工具、MCP 工具或本地 API 入口。1a 只登记契约和核心定义，CLI 将 `qa` 视为未知命令，能力清单在 1b 接通前隐藏该组。参数契约为 `cli.qa-<动作>-params`。另登记通用输出和流形状，由契约生成 Schema。
+全部是项目作用域命令，采用第 10.4 节的 `--project` 选择规则，执行时固定一次项目 ID。首段提供给可信本机 CLI 和 GUI。问答命令不作为模型工具、MCP 工具或本地 API 入口。核心和 CLI 在问答接通后通过注册表公布 `qa.*`。参数契约为 `cli.qa-<动作>-params`。另登记通用输出和流形状，由契约生成 Schema。
 
 | CLI（规范名为 `qa.<动作>`） | 副作用 | 参数和约束 | 输出契约 |
 |---|---|---|---|
@@ -1294,8 +1294,8 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 - 所有实体 ID 为核心生成的完整 ID。游标由核心验证并绑定项目、列表及会话。无效或跨作用域游标给 `USAGE`。会话摘要含项目、会话 ID、标题、创建与修改时间及轮数。会话与轮次列表不含已打墓碑或无权读取的记录。两种情况用相同的查找错误。
 - `qa.ask` 的核心参数含 `conversation_id`、可选 `config`，并在 `question` 与 `retry_of` 中取其一。CLI 从非终端 stdin（`--stdin`，读至 EOF）或交互提示（无回显，结束本次输入时提交）传 UTF-8 问题。没有把问题交给 argv 的位置参数。GUI 在 `params.question` 提交，随即清空已发送的输入缓冲，不持久化到 WebView。问题至多 8 KiB UTF-8，空白或全不可见文本拒绝。可选 `about` 是同项目的资料、提及、实体、关系或可验证的原文锚点。CLI 可以传对象的完整 ID，GUI 的选区传 `SourceLocation`，通过工具取正文。发现待该类型有活证据入口后接入。CLI 例：`clairmap qa ask <会话ID> --stdin --config <名称>`。新提问缺省用应用默认配置，重跑缺省沿用旧轮配置并核对修订（更换用 `--config` 显式指定）。没有自动重试旧轮或自动切换到别的提供方。
 - `cli.qa-turn` 含项目／会话／轮 ID、可选 `retry_of`、问题及关于锚点、状态（`running\|completed\|cancelled\|timed_out\|failed\|interrupted`），模型配置 ID 与显示名、模型和有效参数、模板版本、去向与是否已有出机尝试、安全原因类别、耗时和计数。只有成功完成才有 `answer`，其 `kind=answered\|insufficient\|limited`。`segments[]` 是按顺序的陈述，每条含纯文本及一个或多个引用 ID。证据不足的固定文案和缺口用独立的状态字段交给界面。`citations[]` 提供已校验的原锚点与当前可用状态。`queries[]` 是已完成的安全查询摘要（工具名、已允许呈现的查询条件、结果数与截断状态）。条件由项目库按会话授权读取，日志不含这些值。文本字段均按 `x-untrusted` 处理。历史可以保留已失效的陈述，定位经 `qa cite` 再次验证。
-- `cli.qa-stream-event` 是按 `type` 区分的联合。公共字段 `project_id/conversation_id/turn_id/seq`。`started` 仅含 ID，`phase` 带固定阶段（等许可、查询、生成）和计数，`segment` 带一条已校验陈述及引用 ID，`finished` 在提交之后带终态、固定原因和计数。单条序列化事件至多 4 KiB。传播给 GUI 的是调用专属 IPC 通道。现有通用进度事件仍只有计数。通道只是预览。`run_command` 的终态回包或再查 `qa.show` 才是已保存结果。CLI 人读模式可流式输出，`--json` 保持一份终态信封。审计未成功时不发成功终态或完成内容。
-- 单项目全文工具复用第 16 节的全文读实现，另登记无条件只读的 `search project-text <关键词> [--document <ID>] [--limit N] [--cursor <游标>]`，输出 `cli.search-project-text` 的有界命中、`SourceLocation`、已知缺口与可选下一页。参数契约为 `cli.search-project-text-params`，接受第 10.4 节的项目选项，工具视图由核心注入固定项目。它仅遍历活工作集，模型版本的调用预算与截断见 ADR-0050 第 3 节。
+- `cli.qa-stream-event` 是按 `type` 区分的联合。公共字段 `project_id/conversation_id/turn_id/seq`。`started` 仅含 ID，`phase` 带固定阶段（等许可、查询、生成）和计数，`segment` 带一条已校验陈述及引用 ID，`finished` 在提交之后带终态、固定原因和计数。单条序列化事件至多 4 KiB。传播给 GUI 的是调用专属 IPC 通道。 核心入口为 `Engine::run_command_with_qa_stream("qa.ask", params, sink)`。它走普通注册表与入口检查，在调用线程按 `seq` 递增同步调用 `FnMut(QaStreamEvent)`，调用回调时不持有数据库事务。适配层应使用有界通道并尽快返回，丢弃事件不改变本轮终态。停止走 `qa.cancel` 或已配置的中断信号。现有通用进度事件仍只有计数。通道只是预览。`run_command` 的终态回包或再查 `qa.show` 才是已保存结果。CLI 人读模式可流式输出，`--json` 保持一份终态信封。审计未成功时不发成功终态或完成内容。
+- 单项目全文工具复用第 16 节的全文读实现，另登记无条件只读的 `search project-text <关键词> [--document <ID>] [--limit N] [--cursor <游标>]`，输出 `cli.search-project-text` 的有界命中、`SourceLocation`、已知缺口与可选下一页。参数契约为 `cli.search-project-text-params`，接受第 10.4 节的项目选项，工具视图由核心注入固定项目。它仅遍历活工作集，缺省每页 20 条，最多 50 条。索引未建、补建中、有待办或读到限额时带覆盖状态。问答视图的每页条数选项上限为 8，单次工具读至多 32 KiB，序列化结果至多 8 KiB，模型只能用本轮发出的游标。
 
 错误和退出：
 

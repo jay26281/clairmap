@@ -26,6 +26,7 @@ mod password;
 mod project;
 mod prompts;
 mod qa;
+pub(crate) mod qa_tools;
 mod relation;
 mod rule;
 mod search;
@@ -336,7 +337,8 @@ pub(super) struct WriteWhen<P> {
     pub(super) audit: &'static [AuditAction],
 }
 
-type DispatchFn = dyn Fn(&CommandSpec, &Engine, Value, Consent) -> Result<CommandReply, CommandError>
+type QaSink<'a> = &'a mut dyn FnMut(clairmap_contracts::qa_cmd::QaStreamEvent);
+type DispatchFn = dyn Fn(&CommandSpec, &Engine, Value, Consent, QaSink<'_>) -> Result<CommandReply, CommandError>
     + Send
     + Sync;
 
@@ -349,6 +351,7 @@ pub struct EngineFn {
     local_only: bool,
     stream_output: Option<&'static str>,
     cli_schema: Option<fn(&mut Value)>,
+    qa_view: Option<qa_tools::ReadView>,
 }
 
 /// 一条命令的完整定义。
@@ -447,43 +450,69 @@ impl CommandSpec {
         P: DeserializeOwned + 'static,
         O: Serialize + 'static,
     {
-        let handler = move |spec: &CommandSpec, engine: &Engine, params: Value, consent| {
-            let params = match params {
-                // MCP 与本地 API 对无参命令可能不传参数。
-                Value::Null => Value::Object(Map::new()),
-                object @ Value::Object(_) => object,
-                _ => return Err(CommandError::usage("参数无效：参数须为 JSON 对象")),
-            };
-            let typed = P::deserialize(&params).map_err(|error| {
-                // 不展开 serde 的原始信息：类型不符时它会带出传入的值，参数里将来可能有敏感内容。
-                CommandError::usage(format!(
-                    "参数无效：不符合 {name} 的参数 Schema（{}）",
-                    match error.classify() {
-                        serde_json::error::Category::Data => "字段缺失、多余或类型不符",
-                        serde_json::error::Category::Syntax => "JSON 语法错误",
-                        serde_json::error::Category::Eof => "JSON 意外结束",
-                        serde_json::error::Category::Io => "读取失败",
+        Self::engine_with_stream(
+            name,
+            summary,
+            validate,
+            conditions,
+            move |engine, params, _| run(engine, params),
+        )
+    }
+
+    fn engine_with_stream<P, O>(
+        name: &'static str,
+        summary: &'static str,
+        validate: fn(&P) -> Result<(), CommandError>,
+        conditions: &'static [WriteWhen<P>],
+        run: impl Fn(&Engine, P, QaSink<'_>) -> Result<Reply<O>, CommandError> + Send + Sync + 'static,
+    ) -> Self
+    where
+        P: DeserializeOwned + 'static,
+        O: Serialize + 'static,
+    {
+        let handler =
+            move |spec: &CommandSpec, engine: &Engine, params: Value, consent, sink: QaSink<'_>| {
+                let params = match params {
+                    // MCP 与本地 API 对无参命令可能不传参数。
+                    Value::Null => Value::Object(Map::new()),
+                    object @ Value::Object(_) => object,
+                    _ => return Err(CommandError::usage("参数无效：参数须为 JSON 对象")),
+                };
+                let typed = P::deserialize(&params).map_err(|error| {
+                    // 不展开 serde 的原始信息：类型不符时它会带出传入的值，参数里将来可能有敏感内容。
+                    CommandError::usage(format!(
+                        "参数无效：不符合 {name} 的参数 Schema（{}）",
+                        match error.classify() {
+                            serde_json::error::Category::Data => "字段缺失、多余或类型不符",
+                            serde_json::error::Category::Syntax => "JSON 语法错误",
+                            serde_json::error::Category::Eof => "JSON 意外结束",
+                            serde_json::error::Category::Io => "读取失败",
+                        }
+                    ))
+                })?;
+                validate(&typed)?;
+                let effect = match spec.effect {
+                    Effect::ReadOnly
+                        if conditions.iter().any(|branch| (branch.matches)(&typed)) =>
+                    {
+                        Effect::Write
                     }
-                ))
-            })?;
-            validate(&typed)?;
-            let effect = match spec.effect {
-                Effect::ReadOnly if conditions.iter().any(|branch| (branch.matches)(&typed)) => {
-                    Effect::Write
-                }
-                effect => effect,
-            };
-            run_prepared(engine, spec, &params, consent, effect, || {
-                let reply = run(engine, typed)?;
-                let data = serde_json::to_value(reply.data)
+                    effect => effect,
+                };
+                run_prepared(engine, spec, &params, consent, effect, || {
+                    let reply = run(engine, typed, sink)?;
+                    let data = match reply.qa_terminal {
+                        Some(terminal) => Ok(terminal),
+                        None => serde_json::to_value(reply.data),
+                    }
                     .map_err(|_| CommandError::new(ErrorCode::Internal, "命令输出无法序列化"))?;
-                Ok(CommandReply {
-                    data,
-                    error: reply.error,
-                    projection: reply.projection,
+                    Ok(CommandReply {
+                        data,
+                        error: reply.error,
+                        projection: reply.projection,
+                    })
                 })
-            })
-        };
+            };
         Self::new::<P, O>(
             name,
             summary,
@@ -494,6 +523,7 @@ impl CommandSpec {
                 local_only: false,
                 stream_output: None,
                 cli_schema: None,
+                qa_view: None,
             }),
         )
     }
@@ -607,6 +637,38 @@ impl CommandSpec {
         self
     }
 
+    fn local_only(mut self) -> Self {
+        if let Handler::Engine(handler) = &mut self.handler {
+            handler.local_only = true;
+        }
+        self
+    }
+
+    fn qa_view(mut self, view: qa_tools::ReadView) -> Self {
+        if let Handler::Engine(handler) = &mut self.handler {
+            handler.qa_view = Some(view);
+        }
+        self
+    }
+
+    fn qa_read_view(&self) -> Option<qa_tools::ReadView> {
+        if !self.is_available()
+            || !self.allows_via(Via::Gui)
+            || self.scope != Scope::Project
+            || self.effect != Effect::ReadOnly
+            || !self.conditional_audit().is_empty()
+            || self.confirm.is_some()
+            || self.human_confirm.is_some()
+            || self.password_input
+        {
+            return None;
+        }
+        match &self.handler {
+            Handler::Engine(handler) => handler.qa_view,
+            Handler::Adapter => None,
+        }
+    }
+
     /// 是否已开放。未开放的定义仍可按规范名查找和校验。
     pub fn is_available(&self) -> bool {
         match &self.handler {
@@ -700,10 +762,12 @@ impl CommandSpec {
 
     /// MCP 工具名：仅对已开放且允许 MCP 的命令派生。
     pub fn mcp_tool(&self) -> Option<String> {
-        (self.is_available() && self.allows_via(Via::Mcp)).then(|| {
-            self.mcp_name
-                .map_or_else(|| self.name.replace('.', "_"), ToString::to_string)
-        })
+        (self.is_available() && self.allows_via(Via::Mcp)).then(|| self.derived_mcp_name())
+    }
+
+    fn derived_mcp_name(&self) -> String {
+        self.mcp_name
+            .map_or_else(|| self.name.replace('.', "_"), ToString::to_string)
     }
 
     /// 本地 API 路径：仅对已开放且允许本地 API 的命令派生。
@@ -742,6 +806,7 @@ pub struct Reply<O> {
     /// 错误；成功时为空。
     pub error: Option<ErrorInfo>,
     projection: Option<ProjectionStatus>,
+    qa_terminal: Option<Value>,
 }
 
 impl<O> Reply<O> {
@@ -751,6 +816,7 @@ impl<O> Reply<O> {
             data: Some(data),
             error: None,
             projection: None,
+            qa_terminal: None,
         }
     }
 
@@ -760,6 +826,7 @@ impl<O> Reply<O> {
             data: Some(data),
             error: Some(error),
             projection: None,
+            qa_terminal: None,
         }
     }
 
@@ -769,7 +836,22 @@ impl<O> Reply<O> {
             data: None,
             error: None,
             projection: Some(projection),
+            qa_terminal: None,
         }
+    }
+
+    fn qa_failed(
+        terminal: clairmap_contracts::qa_cmd::QaTerminal,
+        error: ErrorInfo,
+    ) -> Result<Self, CommandError> {
+        let terminal = serde_json::to_value(terminal)
+            .map_err(|_| CommandError::new(ErrorCode::Internal, "问答终态无法序列化"))?;
+        Ok(Self {
+            data: None,
+            error: Some(error),
+            projection: None,
+            qa_terminal: Some(terminal),
+        })
     }
 }
 
@@ -1169,12 +1251,22 @@ pub(crate) fn run_with(
     params: Value,
     consent: Consent,
 ) -> Result<CommandReply, CommandError> {
+    run_stream(engine, name, params, consent, &mut |_| {})
+}
+
+fn run_stream(
+    engine: &Engine,
+    name: &str,
+    params: Value,
+    consent: Consent,
+    sink: QaSink<'_>,
+) -> Result<CommandReply, CommandError> {
     let Some(spec) = find(name) else {
         return Err(CommandError::usage(format!("未知命令：{name}")));
     };
     spec.check_entry(engine.via)?;
     match &spec.handler {
-        Handler::Engine(handler) => (handler.dispatch)(spec, engine, params, consent),
+        Handler::Engine(handler) => (handler.dispatch)(spec, engine, params, consent, sink),
         Handler::Adapter => Err(CommandError::usage(format!(
             "命令 {name} 由适配层自己处理，不能经核心引擎调用"
         ))),
@@ -1244,6 +1336,23 @@ pub(crate) fn human_confirmation(
 
 /// 适配层不得代为确认的调用（[`HumanConfirmFn`]）在引擎上的两个入口。写在这里而不是 `lib.rs`：规则与注册表在一处。
 impl Engine {
+    /// 经普通注册表执行一次声明了 `cli.qa-stream-event` 的命令。
+    /// 回调只属于这次调用，在调用线程按 `seq` 递增收到事件。开始和终态分别在
+    /// 开轮和收尾事务提交后送达。陈述是预览，最终信封确定是否提交。
+    /// 单条事件至多 4 KiB。没有持有数据库事务时调用回调，适配层应尽快返回。
+    /// 丢弃回调输出不影响收尾。用 `qa.cancel` 或现有中断标志停止。
+    pub fn run_command_with_qa_stream(
+        &self,
+        name: &str,
+        params: Value,
+        mut sink: impl FnMut(clairmap_contracts::qa_cmd::QaStreamEvent),
+    ) -> Result<CommandReply, CommandError> {
+        if find(name).and_then(CommandSpec::stream_output) != Some("cli.qa-stream-event") {
+            return Err(CommandError::usage("此命令未声明问答输出流"));
+        }
+        run_stream(self, name, params, Consent::None, &mut sink)
+    }
+
     /// 这次调用是否必须由人亲自确认：需要时返回要展示给人的确认内容（[`Confirmation::text`]，说明将失去哪些保护）
     /// 与确认之后要执行的参数（[`Confirmation::params`]），不需要时返回 `None`。
     ///
@@ -1286,6 +1395,7 @@ pub fn validate(specs: &[CommandSpec], groups: &[Group]) -> Vec<String> {
         check_scope_and_effect(spec, &mut problems);
     }
     check_conflicts(specs, groups, &mut problems);
+    qa_tools::validate_registry(specs, &mut problems);
     problems
 }
 
@@ -2126,6 +2236,7 @@ mod tests {
                     "reveal": reveal, "all_projects": all_projects
                 }),
                 Consent::None,
+                &mut |_| {},
             )
             .expect("执行条件命令");
             assert_eq!(reply.data, serde_json::json!([reveal, all_projects]));
@@ -2244,7 +2355,7 @@ mod tests {
 
     /// 要连模型服务的写命令（LLM-006）：测试环境里没有模型服务，示例配置指向回环的 discard 端口，`llm test` 以
     /// `CHECK_FAILED`（连不上）结束；连通探针的那次调用照样记 `llm_call` 审计事件，所以审计链仍然增长。
-    const NETWORK_DEPENDENT_WRITES: &[&str] = &["llm.test"];
+    const NETWORK_DEPENDENT_WRITES: &[&str] = &["llm.test", "qa.ask"];
 
     /// `password add` 的口令不经命令行参数（红线 8、LLM-001）：命令体只从引擎的一次性输入里取，所以一致性测试里
     /// 测试示例中的适配层：提交口令或模拟交互确认，走对应的生产入口。
@@ -2305,10 +2416,10 @@ mod tests {
                             .as_ref()
                             .is_some_and(|error| allowed_codes.contains(&error.code)))
                     || (NETWORK_DEPENDENT_WRITES.contains(&spec.name)
-                        && reply
-                            .error
-                            .as_ref()
-                            .is_some_and(|error| error.code == ErrorCode::CheckFailed))
+                        && reply.error.as_ref().is_some_and(|error| matches!(
+                            error.code,
+                            ErrorCode::CheckFailed | ErrorCode::QaModelFailed
+                        )))
                     || (placeholder
                         && reply
                             .error
@@ -2401,7 +2512,9 @@ mod tests {
                         )
                     }
                     // 刚初始化的是空图；详情使用合法但不存在的示例 ID。
-                    Err(error) if matches!(spec.name, "entity.show" | "relation.show") => {
+                    Err(error)
+                        if matches!(spec.name, "entity.show" | "relation.show" | "qa.cite") =>
+                    {
                         assert_eq!(error.code, ErrorCode::NotFound, "{}：{error}", spec.name);
                     }
                     Ok(_) => {}

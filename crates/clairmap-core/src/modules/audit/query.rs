@@ -43,6 +43,11 @@ pub(crate) fn count_events(view: &Query<'_>, filter: &EventFilter<'_>) -> Result
     store::count_events(view, filter)
 }
 
+/// 问答读游标只因可能改变资料或授权的事件失效。
+pub(crate) fn qa_data_revision(view: &Query<'_>) -> Result<u64, SqlError> {
+    store::qa_data_revision(view)
+}
+
 /// 一页符合条件的事件，按 `(time, seq)` 排序。被改坏、无法解析的 `detail` 列为空（`log verify` 负责报告）。
 pub(crate) fn page_events(
     view: &Query<'_>,

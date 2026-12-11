@@ -1,0 +1,590 @@
+//! 各视图只投影同一快照中读到并核实的来源窗口。
+
+use clairmap_contracts::entity::{EntityShowParams, GraphEvidence, ProjectionState};
+use clairmap_contracts::location::{DocLocate, DocLocateParams, EvidenceRevision, LocateState};
+use clairmap_contracts::ontology::RelationType;
+use clairmap_contracts::qa_cmd::{QaAbout, QaSourceKind};
+use clairmap_contracts::relation::{RelationListParams, RelationShowParams};
+use clairmap_contracts::search::{SearchProjectState, SearchProjectTextParams};
+use clairmap_contracts::search_query::{SearchQueryGap, SearchQueryParams};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::modules::{graph, ingest, resolve, search};
+use resolve::{EvidenceFilter, Position, ReadError, ReadResult};
+use search::{location, project_text, structured};
+
+use super::super::entity::{check_id, read_error, selected_types};
+use super::super::search::{fixed_error, structured_error};
+use super::{CommandError, Evidence, MentionProof, Page, Proof, ReadView, Snapshot, invalid_input};
+use crate::infra::db::DbError;
+
+pub(in crate::commands) const PROJECT_TEXT: ReadView = ReadView {
+    fields: &["query", "document", "limit", "cursor"],
+    read: text,
+};
+pub(in crate::commands) const SEARCH_QUERY: ReadView = ReadView {
+    fields: &[
+        "doc",
+        "entity_type",
+        "state",
+        "evidence_source",
+        "attr",
+        "normalized",
+        "observed_from",
+        "observed_until",
+        "evidence_hlc_from",
+        "evidence_hlc_until",
+        "limit",
+        "cursor",
+    ],
+    read: query,
+};
+pub(in crate::commands) const DOC_LOCATE: ReadView = ReadView {
+    fields: &[
+        "document",
+        "mention",
+        "generation",
+        "block",
+        "provenance",
+        "note",
+        "version",
+        "field",
+        "start",
+        "end",
+        "expect_epoch",
+        "expect_mention_hlc",
+        "expect_mention_by",
+        "expect_generation",
+        "expect_block",
+        "expect_provenance_hlc",
+        "expect_provenance_by",
+        "limit",
+        "cursor",
+    ],
+    read: locate,
+};
+pub(in crate::commands) const ENTITY_SHOW: ReadView = ReadView {
+    fields: &["id", "limit", "cursor"],
+    read: entity,
+};
+pub(in crate::commands) const RELATION_LIST: ReadView = ReadView {
+    fields: &[
+        "type", "category", "entity", "doc", "state", "limit", "cursor",
+    ],
+    read: relations,
+};
+pub(in crate::commands) const RELATION_SHOW: ReadView = ReadView {
+    fields: &["id", "limit", "cursor"],
+    read: relation,
+};
+
+fn parse<T: DeserializeOwned>(raw: Value) -> Result<T, CommandError> {
+    serde_json::from_value(raw).map_err(|_| invalid_input())
+}
+
+fn text(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
+    let params: SearchProjectTextParams = parse(raw)?;
+    let result = project_text::page(
+        snap.view,
+        snap.global,
+        snap.ids,
+        snap.project,
+        &params,
+        snap.deadline,
+    )
+    .map_err(structured_error)?;
+    let rows = result
+        .hits
+        .into_iter()
+        .filter_map(|hit| {
+            let object_id = DocLocateParams::from_location(&hit.location)?.document;
+            Some(Evidence::new(
+                QaSourceKind::Document,
+                object_id,
+                hit.location,
+                hit.excerpt,
+            ))
+        })
+        .collect();
+    Ok(Page {
+        rows,
+        truncated: result.truncated,
+        coverage_gap: result.coverage.state != SearchProjectState::Searched
+            || result.coverage.no_effective_ir == Some(true),
+        more: result.more,
+        cursor: result.next_cursor,
+    })
+}
+
+fn query(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
+    let params: SearchQueryParams = parse(raw)?;
+    let selectors = structured::validate_query(&params).map_err(structured_error)?;
+    let (result, supports) = structured::run_query_with_evidence(
+        snap.view,
+        snap.global,
+        snap.ids,
+        snap.project,
+        &params,
+        &selectors,
+    )
+    .map_err(structured_error)?;
+    wrap(snap, |graph| {
+        let mut page = Page {
+            coverage_gap: !result.gaps.is_empty()
+                || result.projection.state != ProjectionState::Current,
+            truncated: result.gaps.contains(&SearchQueryGap::WorkBudgetExhausted),
+            more: result.next_cursor.as_ref().map(|_| true),
+            cursor: result.next_cursor,
+            ..Page::default()
+        };
+        for (summary, support) in result.items.into_iter().zip(supports) {
+            let Some(support) = support else {
+                page.coverage_gap = true;
+                continue;
+            };
+            add_support(
+                &mut page,
+                snap,
+                graph,
+                QaSourceKind::Entity,
+                &summary.id,
+                json!({"type":summary.entity_type}),
+                &support,
+            )?;
+        }
+        Ok(page)
+    })
+}
+
+fn wrap(
+    snap: &Snapshot<'_>,
+    read: impl FnOnce(&resolve::Snapshot<'_, '_>) -> ReadResult<Page>,
+) -> Result<Page, CommandError> {
+    match graph::with_snapshot(snap.view, snap.global, read) {
+        Ok(page) => Ok(page),
+        Err(ReadError::Budget) => Ok(Page {
+            coverage_gap: true,
+            truncated: true,
+            ..Page::default()
+        }),
+        Err(error) => Err(read_error(error)),
+    }
+}
+
+fn at(
+    snap: &Snapshot<'_>,
+    graph: &resolve::Snapshot<'_, '_>,
+    params: &DocLocateParams,
+    position: &Position,
+) -> ReadResult<(Option<DocLocate>, Option<Position>)> {
+    let request = location::validate(params)?;
+    let target = location::Target {
+        project: snap.project,
+        document: &params.document,
+        global: snap.global,
+        dir: snap.dir,
+        keys: snap.keys,
+    };
+    location::locate(
+        graph,
+        &target,
+        &request,
+        position,
+        params.limit.unwrap_or(1),
+    )
+}
+
+fn add_support(
+    page: &mut Page,
+    snap: &Snapshot<'_>,
+    graph: &resolve::Snapshot<'_, '_>,
+    kind: QaSourceKind,
+    object: &str,
+    info: Value,
+    evidence: &GraphEvidence,
+) -> ReadResult<()> {
+    let (Some(block), Some(by), Ok(generation)) = (
+        evidence.block_id.as_ref(),
+        evidence.payload_revision_by.as_ref(),
+        u32::try_from(evidence.evidence_generation),
+    ) else {
+        page.coverage_gap = true;
+        return Ok(());
+    };
+    if evidence.retired || evidence.unavailable {
+        page.coverage_gap = true;
+        return Ok(());
+    }
+    let params = DocLocateParams {
+        document: evidence.document_id.clone(),
+        mention: Some(evidence.mention_id.clone()),
+        expect_generation: Some(generation),
+        expect_block: Some(block.clone()),
+        expect_mention_hlc: Some(format!(
+            "{}:{}",
+            evidence.payload_revision.wall_ms, evidence.payload_revision.counter
+        )),
+        expect_mention_by: Some(by.clone()),
+        ..DocLocateParams::default()
+    };
+    let (result, _) = at(snap, graph, &params, &Position::default())?;
+    let Some(result) = result.filter(|r| r.state == LocateState::Exact) else {
+        page.coverage_gap = true;
+        return Ok(());
+    };
+    for window in result.windows {
+        let mut row = Evidence::new(kind, object.to_owned(), window.location, window.excerpt);
+        row.object = Some(info.clone());
+        row.mention = Some(MentionProof {
+            id: evidence.mention_id.clone(),
+            revision: EvidenceRevision {
+                hlc: evidence.payload_revision,
+                client_id: by.clone(),
+            },
+        });
+        page.rows.push(row);
+    }
+    Ok(())
+}
+
+fn locate(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
+    let params: DocLocateParams = parse(raw.clone())?;
+    check_id(&params.document, "doc_")?;
+    location::validate(&params).map_err(read_error)?;
+    with_cursor(snap, "doc.locate", &raw, |graph, position| {
+        let (result, next) = at(snap, graph, &params, position)?;
+        let mut page = Page::default();
+        let Some(result) = result.filter(|r| r.state == LocateState::Exact) else {
+            page.coverage_gap = true;
+            return Ok((page, None));
+        };
+        page.coverage_gap = result.projection.state != ProjectionState::Current;
+        let mention = params.mention.as_ref().and_then(|id| {
+            result
+                .mentions
+                .iter()
+                .find(|m| m.mention_id == *id)
+                .map(|m| MentionProof {
+                    id: id.clone(),
+                    revision: m.payload_revision.clone(),
+                })
+        });
+        for window in result.windows {
+            let mut row = Evidence::new(
+                if mention.is_some() {
+                    QaSourceKind::Mention
+                } else {
+                    QaSourceKind::SourceLocation
+                },
+                params
+                    .mention
+                    .clone()
+                    .unwrap_or_else(|| params.document.clone()),
+                window.location,
+                window.excerpt,
+            );
+            row.mention = mention.clone();
+            page.rows.push(row);
+        }
+        Ok((page, next))
+    })
+}
+
+fn entity(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
+    let params: EntityShowParams = parse(raw.clone())?;
+    check_id(&params.id, "ent_")?;
+    with_cursor(snap, "entity.show", &raw, |graph, position| {
+        let mut page = Page::default();
+        let Some(canonical) = resolve::canonical_id(graph, &params.id)? else {
+            return Ok((page, None));
+        };
+        let evidence =
+            resolve::evidence_page(graph, &canonical, position, params.limit.unwrap_or(1))?;
+        for support in evidence.items {
+            add_support(
+                &mut page,
+                snap,
+                graph,
+                QaSourceKind::Entity,
+                &canonical,
+                Value::Null,
+                &support,
+            )?;
+        }
+        Ok((page, evidence.next))
+    })
+}
+
+fn relation(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
+    let params: RelationShowParams = parse(raw.clone())?;
+    check_id(&params.id, "rel_")?;
+    with_cursor(snap, "relation.show", &raw, |graph, position| {
+        let mut page = Page::default();
+        let Some((result, next)) =
+            graph::relation_detail(graph, &params.id, position, params.limit.unwrap_or(1))?
+        else {
+            return Ok((page, None));
+        };
+        if result.relation.retired {
+            return Ok((page, None));
+        }
+        for support in result.evidence {
+            add_support(
+                &mut page,
+                snap,
+                graph,
+                QaSourceKind::Relation,
+                &result.relation.id,
+                relation_info(&result.relation),
+                &support,
+            )?;
+        }
+        Ok((page, next))
+    })
+}
+
+fn relation_info(relation: &clairmap_contracts::relation::RelationSummary) -> Value {
+    json!({"type":relation.relation_type,"from":relation.from.id,"to":relation.to.id})
+}
+
+fn relations(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
+    let params: RelationListParams = parse(raw.clone())?;
+    if let Some(id) = params.entity.as_deref() {
+        check_id(id, "ent_")?;
+    }
+    let docs: Vec<_> = params
+        .doc
+        .as_deref()
+        .map(|doc| ingest::search_resolve_document(snap.view, doc))
+        .transpose()
+        .map_err(super::super::ingest::ingest_error)?
+        .into_iter()
+        .collect();
+    let types = selected_types(params.relation_type, &RelationType::ALL);
+    with_cursor(snap, "relation.list", &raw, |graph, position| {
+        let filter = graph::RelationFilter {
+            types: &types,
+            category: params.category,
+            state: params.state,
+            entity: params.entity.as_deref(),
+            evidence: EvidenceFilter {
+                documents: &docs,
+                ..EvidenceFilter::default()
+            },
+            ..graph::RelationFilter::default()
+        };
+        let limit = params.limit.unwrap_or(1);
+        let list = if !docs.is_empty() {
+            graph::relations_for_documents(graph, &filter, position, limit)?
+        } else if filter.entity.is_some() {
+            graph::incident_relations(graph, &filter, position, limit)?
+        } else {
+            graph::relation_page(graph, &filter, position, limit)?
+        };
+        let mut page = Page::default();
+        for item in list.items {
+            let Some((detail, _)) =
+                graph::relation_detail(graph, &item.id, &Position::default(), 8)?
+            else {
+                continue;
+            };
+            if let Some(support) = detail.evidence.iter().find(|support| {
+                !support.retired
+                    && !support.unavailable
+                    && (docs.is_empty() || docs.contains(&support.document_id))
+            }) {
+                add_support(
+                    &mut page,
+                    snap,
+                    graph,
+                    QaSourceKind::Relation,
+                    &item.id,
+                    relation_info(&item),
+                    support,
+                )?;
+            } else {
+                page.coverage_gap = true;
+            }
+        }
+        Ok((page, list.next))
+    })
+}
+
+fn with_cursor(
+    snap: &Snapshot<'_>,
+    name: &'static str,
+    raw: &Value,
+    read: impl FnOnce(&resolve::Snapshot<'_, '_>, &Position) -> ReadResult<(Page, Option<Position>)>,
+) -> Result<Page, CommandError> {
+    let mut selector = raw.clone();
+    let object = selector.as_object_mut().ok_or_else(invalid_input)?;
+    let token = object.remove("cursor");
+    let cursor = token
+        .as_ref()
+        .and_then(Value::as_str)
+        .map(|token| structured::decode(snap.ids, name, token))
+        .transpose()
+        .map_err(structured_error)?;
+    let binding = structured::selector_binding(snap.ids, name, snap.project, &selector)
+        .map_err(structured_error)?;
+    let project_revision =
+        structured::revision(snap.view).map_err(|e| fixed_error(DbError::Sql(e)))?;
+    let global_revision =
+        structured::revision(snap.global).map_err(|e| fixed_error(DbError::Sql(e)))?;
+    if cursor.as_ref().is_some_and(|c| !c.matches_binding(binding)) {
+        return Err(invalid_input());
+    }
+    wrap(snap, |graph| {
+        if cursor.as_ref().is_some_and(|c| {
+            c.project_revision != project_revision
+                || c.global_revision != global_revision
+                || c.graph != graph.generation
+        }) {
+            return Err(ReadError::StaleCursor);
+        }
+        let position = cursor.map_or_else(Position::default, |c| c.position);
+        let (mut page, next) = read(graph, &position)?;
+        page.coverage_gap |= graph.projection().state != ProjectionState::Current;
+        page.more = next.as_ref().map(|_| true);
+        page.cursor = next
+            .map(|position| {
+                structured::encode(
+                    snap.ids,
+                    name,
+                    &structured::Cursor {
+                        v: 1,
+                        binding,
+                        graph: graph.generation,
+                        project_revision,
+                        global_revision,
+                        position,
+                    },
+                )
+            })
+            .transpose()
+            .map_err(|_| ReadError::Usage)?;
+        Ok(page)
+    })
+}
+
+pub(super) fn still_available(snap: &Snapshot<'_>, row: &Proof) -> Result<bool, CommandError> {
+    if let Some(epoch) = row.document_epoch.as_ref() {
+        return Ok(ingest::location_document(snap.view, &row.object_id)
+            .map_err(|e| fixed_error(DbError::Sql(e)))?
+            .as_ref()
+            == Some(epoch));
+    }
+    let Some(params) = row
+        .location
+        .as_ref()
+        .and_then(DocLocateParams::from_location)
+    else {
+        return Ok(false);
+    };
+    if params.project.as_deref() != Some(snap.project) {
+        return Ok(false);
+    }
+    let page = wrap(snap, |graph| {
+        let (result, _) = at(snap, graph, &params, &Position::default())?;
+        let Some(_) = result.filter(|out| out.state == LocateState::Exact) else {
+            return Ok(Page::default());
+        };
+        let Some(proof) = &row.mention else {
+            return Ok(Page {
+                more: Some(true),
+                ..Page::default()
+            });
+        };
+        let mention_params = DocLocateParams {
+            document: params.document,
+            mention: Some(proof.id.clone()),
+            expect_mention_hlc: Some(format!(
+                "{}:{}",
+                proof.revision.hlc.wall_ms, proof.revision.hlc.counter
+            )),
+            expect_mention_by: Some(proof.revision.client_id.clone()),
+            ..DocLocateParams::default()
+        };
+        let (mention, _) = at(snap, graph, &mention_params, &Position::default())?;
+        let valid = mention.is_some_and(|mention| {
+            mention.state == LocateState::Exact
+                && mention
+                    .mentions
+                    .iter()
+                    .any(|m| m.mention_id == proof.id && m.payload_revision == proof.revision)
+                && match row.source_type {
+                    QaSourceKind::Entity => {
+                        mention.entities.iter().any(|item| item.id == row.object_id)
+                    }
+                    QaSourceKind::Relation => mention
+                        .relations
+                        .iter()
+                        .any(|item| item.id == row.object_id),
+                    _ => true,
+                }
+        });
+        Ok(Page {
+            more: Some(valid),
+            ..Page::default()
+        })
+    })?;
+    Ok(page.more == Some(true))
+}
+
+pub(super) fn about(snap: &Snapshot<'_>, about: &QaAbout) -> Result<Option<Proof>, CommandError> {
+    match about {
+        QaAbout::Document { id } => {
+            check_id(id, "doc_")?;
+            Ok(ingest::location_document(snap.view, id)
+                .map_err(|e| fixed_error(DbError::Sql(e)))?
+                .map(|epoch| Proof {
+                    source_type: QaSourceKind::Document,
+                    object_id: id.clone(),
+                    location: None,
+                    mention: None,
+                    document_epoch: Some(epoch),
+                }))
+        }
+        QaAbout::Mention { id } => {
+            check_id(id, "men_")?;
+            let Some(mention) = crate::modules::extract::mention_detail(snap.view, id, false)
+                .map_err(|e| fixed_error(DbError::Sql(e)))?
+            else {
+                return Ok(None);
+            };
+            if mention.retired {
+                return Ok(None);
+            }
+            let page = locate(
+                snap,
+                json!({"document":mention.mention.document_id,"mention":id,"limit":1}),
+            )?;
+            Ok(page.rows.first().map(Evidence::proof))
+        }
+        QaAbout::Entity { id } => {
+            let page = entity(snap, json!({"id":id,"limit":1}))?;
+            Ok(page.rows.first().map(Evidence::proof))
+        }
+        QaAbout::Relation { id } => {
+            let page = relation(snap, json!({"id":id,"limit":1}))?;
+            Ok(page.rows.first().map(Evidence::proof))
+        }
+        QaAbout::SourceLocation { location } => {
+            let Some(params) = DocLocateParams::from_location(location) else {
+                return Ok(None);
+            };
+            if params.project.as_deref() != Some(snap.project) {
+                return Ok(None);
+            }
+            let proof = Proof {
+                source_type: QaSourceKind::SourceLocation,
+                object_id: params.document,
+                location: Some((**location).clone()),
+                mention: None,
+                document_epoch: None,
+            };
+            Ok(still_available(snap, &proof)?.then_some(proof))
+        }
+    }
+}

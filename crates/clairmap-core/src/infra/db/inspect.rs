@@ -115,6 +115,24 @@ impl ReadOnlyDb {
         Ok(())
     }
 
+    /// 调用专属取消标记与截止时间都可以中断 SQLite 的当前读语句。
+    pub(crate) fn interruptible_read(
+        &mut self,
+        deadline: std::time::Instant,
+        cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<(), DbError> {
+        self.conn
+            .progress_handler(
+                1000,
+                Some(move || {
+                    cancelled.load(std::sync::atomic::Ordering::Relaxed)
+                        || std::time::Instant::now() >= deadline
+                }),
+            )
+            .map_err(SqlError::from)?;
+        Ok(())
+    }
+
     /// 收尾与读事务的其他使用恢复正常。
     pub(crate) fn clear_deadline(&mut self) -> Result<(), DbError> {
         self.conn

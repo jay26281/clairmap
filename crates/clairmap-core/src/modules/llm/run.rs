@@ -1105,7 +1105,16 @@ pub(crate) fn consume(
                     .into_iter()
                     .map(|job| {
                         let op = &op;
-                        scope.spawn(move || process(session, op, models, job, progress))
+                        scope.spawn(move || {
+                            process(
+                                session,
+                                op,
+                                models,
+                                job,
+                                progress,
+                                budget.map(|limit| started + limit),
+                            )
+                        })
                     })
                     .collect();
                 workers
@@ -1216,6 +1225,7 @@ fn process(
     models: &Models<'_>,
     job: &JobRow,
     progress: &(dyn Fn(Progress) + Sync),
+    deadline: Option<Instant>,
 ) -> Result<LlmJobResult, LlmError> {
     let fail = |class: &'static str| -> Result<LlmJobResult, LlmError> {
         op.write(|tx| -> Result<(), LlmError> {
@@ -1361,6 +1371,13 @@ fn process(
                 .min_by_key(|candidate| (candidate.tier, !candidate.is_default, &candidate.name))
         })
         .flatten();
+    let requeue = || {
+        op.write(|tx| -> Result<(), LlmError> {
+            store::requeue_job(tx, &job.job_id)?;
+            Ok(())
+        })?;
+        job_result(session, &job.job_id, models)
+    };
     let mut end: Option<(&'static str, Option<&'static str>)> = None;
     // 输出两次都不合规而放弃的块数：全部块都放弃时任务算失败（否则用户只看到“完成、0 个候选”）。
     let mut gave_up: u64 = 0;
@@ -1381,11 +1398,7 @@ fn process(
         }
         if paused {
             // 暂停：任务回到排队，下次从头再做（已落库的候选保留，重做时按新任务记）。
-            op.write(|tx| -> Result<(), LlmError> {
-                store::requeue_job(tx, &job.job_id)?;
-                Ok(())
-            })?;
-            return job_result(session, &job.job_id, models);
+            return requeue();
         }
         if let Some((table, reused)) = work
             .header
@@ -1405,10 +1418,24 @@ fn process(
             let mut retries = client::RETRY_DELAYS.into_iter();
             loop {
                 let outcome = call_chunk(
-                    session, op, &config, &target, mode, &template, job, index, attempt, work,
-                    &watch, &input, relaxed,
+                    session,
+                    op,
+                    models.global,
+                    &config,
+                    &target,
+                    mode,
+                    &template,
+                    job,
+                    index,
+                    attempt,
+                    work,
+                    &watch,
+                    &input,
+                    relaxed,
+                    deadline,
                 )?;
                 match outcome {
+                    ChunkOutcome::Deferred => return requeue(),
                     ChunkOutcome::Done(result) => {
                         mentions.extend(result.mentions);
                         columns.extend(result.columns);
@@ -1476,6 +1503,7 @@ fn process(
                             let outcome = call_chunk(
                                 session,
                                 op,
+                                models.global,
                                 higher,
                                 &target,
                                 mode,
@@ -1487,9 +1515,11 @@ fn process(
                                 &watch,
                                 &input,
                                 false,
+                                deadline,
                             )?;
                             drop(guard);
                             match outcome {
+                                ChunkOutcome::Deferred => return requeue(),
                                 ChunkOutcome::Done(result) => {
                                     mentions.extend(result.mentions);
                                     columns.extend(result.columns);
@@ -1886,6 +1916,7 @@ struct ChunkResult {
 }
 
 enum ChunkOutcome {
+    Deferred,
     Done(ChunkResult),
     Invalid,
     RejectedMode,
@@ -1912,6 +1943,7 @@ fn chunk_staleness(
 fn call_chunk(
     session: &ProjectSession,
     op: &OpHandle<'_>,
+    global: &Db,
     config: &ConfigRow,
     target: &Target<'_>,
     mode: StructuredMode,
@@ -1923,7 +1955,26 @@ fn call_chunk(
     watch: &CancelWatch<'_>,
     input: &Input,
     relaxed: bool,
+    deadline: Option<Instant>,
 ) -> Result<ChunkOutcome, LlmError> {
+    use super::dispatch::{Dispatch, Lane};
+    let dispatch = Dispatch::new(global, &config.config_id, config.concurrency, session.via)?;
+    let permit = dispatch.acquire(Lane::Background, deadline, &|| watch.check())?;
+    let Some(permit) = permit else {
+        return Ok(if watch.check_with_interval(Duration::ZERO) {
+            ChunkOutcome::Fatal("cancelled")
+        } else {
+            ChunkOutcome::Deferred
+        });
+    };
+    let current = global
+        .read(|view| super::store::global::by_name(view, &config.name))
+        .map_err(db_error)?;
+    if !current
+        .is_some_and(|row| row.config_id == config.config_id && row.tested_hlc == config.tested_hlc)
+    {
+        return Ok(ChunkOutcome::Fatal("configuration_changed"));
+    }
     let call_id = uuid_v7().map_err(|error| LlmError::Db(error.to_string()))?;
     let version = template.version();
     let mut profile = route::config_profile(config);
@@ -1989,6 +2040,16 @@ fn call_chunk(
         profile,
         &cancelled,
     );
+    if matches!(
+        &answer,
+        Err(client::CallError::Http {
+            error: super::net::http::HttpError::Status(429),
+            ..
+        })
+    ) {
+        dispatch.rate_limited()?;
+    }
+    drop(permit);
     let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
     let audit_detail = |status: &'static str,
                         address: Option<&'static str>,

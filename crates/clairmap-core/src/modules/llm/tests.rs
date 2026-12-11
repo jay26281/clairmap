@@ -2981,3 +2981,6 @@ fn llm_009_block_selection_reports_structured_input_and_preserves_prior_publicat
         "llm.block_configuration"
     );
 }
+
+#[path = "qa_tests.rs"]
+mod qa;

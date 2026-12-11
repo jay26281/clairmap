@@ -52,6 +52,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             .needs_state()
             .args(&LIST_ARGS)
             .sample(|_, _| json!({}))
+            .qa_view(super::qa_tools::RELATION_LIST)
             .examples(&[Example {
                 note: "查看实体任一端的关系",
                 command: "clairmap relation list --entity ent_0123456789abcdef0123456789abcdef",
@@ -61,6 +62,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             .needs_state()
             .args(SHOW_ARGS)
             .sample(|_, _| json!({"id":"rel_0123456789abcdef0123456789abcdef"}))
+            .qa_view(super::qa_tools::RELATION_SHOW)
             .examples(&[Example {
                 note: "按完整关系 ID 查看证据",
                 command: "clairmap relation show rel_0123456789abcdef0123456789abcdef",

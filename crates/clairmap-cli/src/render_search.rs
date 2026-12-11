@@ -2,7 +2,7 @@
 
 use clairmap_contracts::search::{
     IndexRun, IndexState, IndexStatus, QUERY_MAX_BYTES, SearchLocation, SearchProjectReason,
-    SearchText,
+    SearchProjectText, SearchText,
 };
 use clairmap_core::text::Zeroizing;
 use clairmap_core::{commands::CommandError, text::safe_display};
@@ -11,6 +11,7 @@ use std::fmt::Write;
 
 pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
     ("search.text", render_text),
+    ("search.project-text", render_project_text),
     ("search.query", render_query),
     ("search.filter", render_filter),
     ("search.index-status", render_status),
@@ -54,6 +55,36 @@ fn summary(s: &IndexStatus) -> String {
         IndexState::Incompatible => "格式不兼容；请运行 clairmap search index-run --rebuild",
     };
     format!("索引：{label}；待办 {}，失败 {}\n", s.pending, s.failed)
+}
+
+fn render_project_text(data: &Value) -> Option<String> {
+    use clairmap_contracts::location::SourceLocation;
+    let result: SearchProjectText = serde_json::from_value(data.clone()).ok()?;
+    let mut out = result
+        .coverage
+        .index
+        .as_ref()
+        .map_or_else(String::new, summary);
+    for hit in result.hits {
+        let document = match hit.location {
+            SourceLocation::Block { document_id, .. }
+            | SourceLocation::Provenance { document_id, .. }
+            | SourceLocation::Note { document_id, .. } => document_id,
+        };
+        let _ = writeln!(
+            out,
+            "{}  {}",
+            safe_display(&document),
+            safe_display(&hit.excerpt.text)
+        );
+    }
+    if result.truncated || result.coverage.no_effective_ir == Some(true) {
+        out.push_str("有未覆盖的内容。\n");
+    }
+    if let Some(cursor) = result.next_cursor {
+        let _ = writeln!(out, "下一页游标：{}", safe_display(&cursor));
+    }
+    Some(out)
 }
 
 fn render_status(data: &Value) -> Option<String> {

@@ -152,9 +152,11 @@ pub(crate) fn run_with_io(args: &[String], console: &dyn Console, io: &dyn Io) -
         Err(error) => {
             let mut hint = help::explain_error(&root, args, &error);
             let path = help::command_path(&root, args);
-            if path == ["search", "text"] {
+            if path == ["search", "text"] || path == ["search", "project-text"] {
                 hint.message =
                     "检索参数无效（已省略输入）；用法示例：clairmap search text 密码。".into();
+            } else if path.first().is_some_and(|group| group == "qa") {
+                hint.message = "问答参数无效（已省略输入）。".into();
             } else if path == ["search", "filter"]
                 || path == ["search", "query"]
                 || path == ["doc", "locate"]
@@ -276,7 +278,7 @@ struct Context<'a> {
 /// `import`、`note.add`、`parse.run`、`doc.reparse` 的导入与解析
 /// 还没有中断机制，给它们装上处理的话第一次 Ctrl-C 什么也停不下、要按两次才退出，反而更糟；所以不装，Ctrl-C 仍直接
 /// 结束进程（崩溃路径：导入重跑即续导，解析与抽取的任务由下次启动的恢复放回队列）。
-const INTERRUPTIBLE: &[&str] = &["extract.run", "search.index-run", "llm.test"];
+const INTERRUPTIBLE: &[&str] = &["extract.run", "search.index-run", "llm.test", "qa.ask"];
 
 /// 第一次 Ctrl-C 之后在 stderr 提示一次（信号处理函数里不能打印，由 [`watch_interrupt`] 的轮询线程打印）。
 const INTERRUPT_NOTICE: &str =
@@ -290,10 +292,10 @@ fn watch_interrupt<T>(context: &Context<'_>, command: &str, run: impl FnOnce() -
     let Some(interrupt) = &context.interrupt else {
         return run();
     };
-    let notice = if command == "llm.test" {
-        LLM_TEST_INTERRUPT_NOTICE
-    } else {
-        INTERRUPT_NOTICE
+    let notice = match command {
+        "llm.test" => LLM_TEST_INTERRUPT_NOTICE,
+        "qa.ask" => "收到中断：正在结束本轮问答；再按一次 Ctrl-C 立即退出。",
+        _ => INTERRUPT_NOTICE,
     };
     let painter = context.painter;
     let done = AtomicBool::new(false);
@@ -435,6 +437,8 @@ fn engine_command(
     let invocation = render::Invocation::of(spec.name, &params);
     let mut hints = Vec::new();
     let console = context.terminal.console;
+    let mut preview_error = None;
+    let mut preview_closed = false;
     let result = match prepare_input(spec, &mut params, context, &mut hints)
         .and_then(|()| confirm::confirm_by_human(engine, spec, &mut params, console))
         .and_then(|human| {
@@ -447,6 +451,25 @@ fn engine_command(
         Ok(true) => watch_interrupt(context, spec.name, || {
             engine.run_command_confirmed_by_human(spec.name, params)
         }),
+        Ok(false) if spec.name == "qa.ask" => watch_interrupt(context, spec.name, || {
+            engine.run_command_with_qa_stream(spec.name, params, |event| {
+                if let Some(painter) = context.painter
+                    && let Some(text) = render::qa::progress(&event)
+                {
+                    painter.refresh(&text);
+                }
+                if !context.json
+                    && !preview_closed
+                    && let Some(text) = render::qa::preview(&event)
+                    && let Err(error) = context.terminal.io.write_preview(&text)
+                {
+                    preview_closed = true;
+                    if !is_closed_pipe(&error) {
+                        preview_error = Some(error.kind());
+                    }
+                }
+            })
+        }),
         Ok(false) => watch_interrupt(context, spec.name, || engine.run_command(spec.name, params)),
         Err(error) => Err(error),
     };
@@ -458,7 +481,8 @@ fn engine_command(
     let mut output = match result {
         Ok(reply) => {
             let interrupted = reply.error.is_none()
-                && reply.data.get("interrupted").and_then(Value::as_bool) == Some(true);
+                && (reply.data.get("interrupted").and_then(Value::as_bool) == Some(true)
+                    || (spec.name == "qa.ask" && reply.data["status"] == "cancelled"));
             let mut output = reply_output(
                 spec,
                 reply,
@@ -488,6 +512,12 @@ fn engine_command(
     );
     if !context.quiet {
         stderr.extend(hints.iter().map(|hint| format!("{hint}\n")));
+    }
+    if let Some(kind) = preview_error {
+        stderr.push_str(&format!("写出问答预览失败（{kind}）\n"));
+        if output.code == 0 {
+            output.code = ErrorCode::Internal.exit_code();
+        }
     }
     stderr.push_str(&output.stderr);
     output.stderr = stderr;
@@ -606,6 +636,9 @@ fn prepare_input(
     context: &Context<'_>,
     hints: &mut Vec<String>,
 ) -> Result<(), CommandError> {
+    if spec.name == "qa.ask" {
+        return render::qa::prepare(params, context.terminal);
+    }
     if !matches!(spec.name, "note.add" | "note.edit") {
         return Ok(());
     }
@@ -5121,7 +5154,7 @@ mod tests {
         }
         assert_eq!(
             INTERRUPTIBLE,
-            ["extract.run", "search.index-run", "llm.test"]
+            ["extract.run", "search.index-run", "llm.test", "qa.ask"]
         );
     }
 
@@ -5133,6 +5166,7 @@ mod tests {
     mod graph;
     mod llm;
     mod note_versions;
+    mod qa;
     mod relation;
     mod search;
 }
