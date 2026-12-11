@@ -406,3 +406,7 @@ description = "卡组织公开测试卡号"
 10. **类型约定**（裁决 V12）：`service` 必须有端口——只有主机的值（如 `https://example.com`）规范化返回不合法，这类值由规则产出 `url`（或 `domain`、`ip`），不要产出 `service`；账号原文自带 `@系统` 时，`@` 后面是全局主机键（IP 或 FQDN）的，引擎把它当系统标识（原文写明的优先于近邻锚点）。`vulnerability` 只认 CVE / CNVD / CNNVD，GHSA、CWE 形态不产出（该类型在 M2，M1 的内置包不写这类规则）。
 11. 校验器与 `produces`、嵌套类型与主提及的相容性按第 5 节与 ontology.md 第 4 节的表检查，不相容是加载错误；只打标签的规则不设 `produces`。
 12. `rule test --text` 对键值规则按 `键 = 值` 运行（文本能拆出键与值时）；多行的键值样例每行一块。
+
+## 后续草案
+
+[EC-2 字段匹配与 EC-3 关系证据](structured-extraction.md#规则与仲裁)拟扩充键值匹配的结构输入与同记录关系证据，涉及第 4、5、7、9 节。
