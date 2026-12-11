@@ -274,7 +274,7 @@ fn attribute_value(
 
 /// 同级键绑定的组号：父块 ID（没有父块时是文档 ID）与键路径前缀的哈希，取 SHA-256 的前 32 位十六进制。
 /// 前缀按 ASCII 小写算，与同级键的查找一样不分大小写。
-fn bind_group_id(document_id: &str, parent_id: Option<&str>, prefix: &str) -> String {
+pub(super) fn bind_group_id(document_id: &str, parent_id: Option<&str>, prefix: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(b"clairmap.rules/bind_group\0");
     hash.update(parent_id.unwrap_or(document_id).as_bytes());
@@ -545,7 +545,7 @@ impl<'a> UnitRun<'a> {
                     }
                 }
             }
-            if block.key.is_some() {
+            if block.key.is_some() || block.field.as_ref().and_then(|field| field.key()).is_some() {
                 for &rule in &self.rs.key_value {
                     if self.selected(rule) {
                         self.run_key_value(rule, k, &ctx_text, shift)?;
@@ -793,11 +793,21 @@ impl<'a> UnitRun<'a> {
             return Ok(());
         };
         let block = &self.buffer[k];
-        let Some(key) = block.key.as_deref() else {
+        let Some((key, key_captures)) = block
+            .key
+            .as_deref()
+            .into_iter()
+            .chain(block.field.iter().flat_map(|field| field.keys()))
+            .find_map(|key| Some((key, key_matches(key_value, key)?)))
+        else {
             return Ok(());
         };
-        let Some(key_captures) = key_matches(key_value, key) else {
-            return Ok(());
+        // 结构标签只供键值匹配及其上下文使用。正文匹配始终读取原块。
+        let field_context = (block.key.is_none() && rule.context.is_some())
+            .then(|| format!("{key}={}", block.text));
+        let (ctx_text, shift) = match &field_context {
+            Some(context) => (context.as_str(), key.len() + 1),
+            None => (ctx_text, shift),
         };
         let base = rule.base_confidence();
         match &key_value.value_pattern {
@@ -835,9 +845,18 @@ impl<'a> UnitRun<'a> {
                 )
             }
             Some(value_regex) => {
+                let (value_text, offset) = if block.field.is_some() {
+                    let trimmed_start = block.text.trim_start();
+                    (
+                        trimmed_start.trim_end(),
+                        block.text.len() - trimmed_start.len(),
+                    )
+                } else {
+                    (block.text.as_str(), 0)
+                };
                 for captures in value_regex
                     .regex
-                    .captures_iter(regex_automata::Input::new(&block.text))
+                    .captures_iter(regex_automata::Input::new(value_text))
                 {
                     if self.relaxed_limit(self.drafts.len())? {
                         break;
@@ -853,16 +872,16 @@ impl<'a> UnitRun<'a> {
                         k,
                         &block.text,
                         block.text.len(),
-                        value.start(),
-                        value.end(),
+                        offset + value.start(),
+                        offset + value.end(),
                     ) else {
                         continue;
                     };
                     let Some(confidence) = self.key_value_confidence(
                         rule,
                         ctx_text,
-                        shift + value.start(),
-                        shift + value.end(),
+                        shift + offset + value.start(),
+                        shift + offset + value.end(),
                         shift + block.text.len(),
                         base,
                     ) else {
@@ -870,7 +889,7 @@ impl<'a> UnitRun<'a> {
                     };
                     let groups = Groups::Captures {
                         captures: &captures,
-                        text: &block.text,
+                        text: value_text,
                     };
                     let key_groups = key_groups(key_captures.as_ref(), key);
                     self.accept(

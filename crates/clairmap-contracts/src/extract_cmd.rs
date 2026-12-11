@@ -369,6 +369,51 @@ pub struct MentionShowParams {
     pub reveal: bool,
 }
 
+/// 提及置信度的档位。数值仍以提及的 confidence 为准。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfidenceBand {
+    Low,
+    Medium,
+    High,
+}
+
+/// 可供展示的有符号证据分类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfidenceSignal {
+    LabelExact,
+    LabelAlias,
+    LabelFuzzy,
+    Model,
+    ValueShape,
+    ColumnConsistency,
+    RecordRole,
+    SheetContext,
+    Hidden,
+    DocumentClassification,
+    IndependentExactMatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConfidenceContribution {
+    pub signal: ConfidenceSignal,
+    /// 对数几率的增量。
+    pub delta: f32,
+}
+
+/// 只含分数、枚举和版本。供候选排序及解释，示例上限在融合之后应用。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConfidenceEvidence {
+    pub version: u32,
+    pub prior: f32,
+    pub band: ConfidenceBand,
+    pub contributions: Vec<ConfidenceContribution>,
+    pub example_capped: bool,
+}
+
 /// `mention show` 的输出：提及、证据、同区间的其他候选、子提及。
 ///
 /// 刻意不实现 `Debug`（LOG-004）。
@@ -376,6 +421,8 @@ pub struct MentionShowParams {
 pub struct MentionDetail {
     /// 提及。
     pub mention: Mention,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence_evidence: Option<ConfidenceEvidence>,
     /// 证据：复合提及的每个区间各一条。
     pub evidence: Vec<Evidence>,
     /// 同一区间上其他类型的候选提及（全部保留，仲裁在切片 9）。
@@ -402,6 +449,8 @@ pub enum MentionShowOutput {
 pub struct MentionDisplayV1 {
     pub projection: MentionProjectionVersion,
     pub mention: MentionRow,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence_evidence: Option<ConfidenceEvidence>,
     pub evidence: Vec<Evidence>,
     pub candidates: Vec<MentionRow>,
     pub children: Vec<MentionRow>,
@@ -703,6 +752,7 @@ mod tests {
                 block_id: "blk_00000000000000000000000000000000".into(),
                 span: Some(crate::common::Span { start: 0, end: 11 }),
             }],
+            confidence_evidence: None,
             candidates: Vec::new(),
             children: Vec::new(),
             retired: false,

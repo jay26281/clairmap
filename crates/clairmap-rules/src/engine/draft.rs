@@ -633,7 +633,23 @@ impl ExtractSession<'_> {
         {
             example = true;
         }
+        use super::structure::{RECORD_GROUP, RECORD_LABEL, RECORD_ROLE};
         let mut attributes = std::mem::take(&mut draft.attributes);
+        attributes.retain(|a| {
+            !matches!(a.name.as_str(), RECORD_GROUP | RECORD_ROLE | RECORD_LABEL)
+                && !super::confidence::is_internal(&a.name)
+        });
+        let field = block.field.as_ref().filter(|_| {
+            draft.parent_id.is_none()
+                && draft.parts.is_empty()
+                && text.get(draft.span.start as usize..draft.span.end as usize) == Some(text.trim())
+        });
+        let record = field.and_then(|field| field.evidence(draft.entity_type));
+        if let Some(record) = record {
+            for (name, value) in record {
+                push_attribute(&mut attributes, name, value);
+            }
+        }
         for annotation in annotations {
             // 排除表是明示的数据：它给的标注覆盖规则给的同类属性（公共 DNS 的 scope = special 覆盖通用规则的 public）。
             attributes.retain(|attribute| attribute.name != annotation.name);
@@ -666,10 +682,24 @@ impl ExtractSession<'_> {
         if origin == TextOrigin::Ocr {
             push_attribute(&mut attributes, "origin", "ocr");
         }
-        let mut confidence = draft.confidence;
-        if example {
-            confidence = confidence.min(EXAMPLE_CONFIDENCE_CAP);
-        }
+        let cap = example.then_some(EXAMPLE_CONFIDENCE_CAP);
+        let mut confidence = if record.is_some()
+            && !partial
+            && !draft.unbound
+            && let Some(field) = field
+        {
+            let already_weighted = draft.rule.is_some_and(|index| {
+                let rule = &self.rs.rules[index];
+                !rule.validators.is_empty()
+                    || rule.min_entropy.is_some()
+                    || draft.entity_type == EntityType::Account
+            });
+            field
+                .signals
+                .fuse(draft.confidence, already_weighted, cap, &mut attributes)
+        } else {
+            cap.map_or(draft.confidence, |limit| draft.confidence.min(limit))
+        };
         if origin == TextOrigin::Ocr
             && let Some(factor) = block_confidence
         {
@@ -697,13 +727,17 @@ impl ExtractSession<'_> {
         let mut hint = support::from_match(
             draft.entity_type,
             &draft.value,
-            block.key.as_deref(),
+            block
+                .key
+                .as_deref()
+                .or_else(|| field.and_then(|field| field.key())),
             &text[line_start..line_end],
             (draft.span.start as usize).saturating_sub(line_start),
             draft.rule.map(|index| &self.rs.rules[index]),
         );
         // 父链或角色标记也须证明来自当前引擎，而不是旧的混合载荷。
-        hint.structure |= draft.parent_id.is_some() || draft.bind_group.is_some();
+        hint.structure |=
+            draft.parent_id.is_some() || draft.bind_group.is_some() || record.is_some();
         if draft.entity_type == EntityType::WebPath && matches!(draft.scope, ScopeChoice::Unknown) {
             hint.unsupported |= !hint.structure && draft.parent_id.is_none();
         }

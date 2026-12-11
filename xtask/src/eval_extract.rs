@@ -27,6 +27,7 @@
 //!
 //! 本机排查：`--dump-misses` 写漏检、`--dump-mentions` 写提及（可按 `--dump-types` 过滤），都带语料里的值，
 //! 只能写到 `target/` 下。
+//! `--diagnostics` 只报告仓库虚构语料的标注位置、命中状态、IR 结构与每条提及的规则归因。
 //!
 //! # 噪声集
 //!
@@ -71,6 +72,7 @@ use clairmap_rules::engine::{
 };
 use clairmap_rules::noise::{NoiseContext, NoiseVerdict, filters as noise_filters};
 use clairmap_rules::pack::{LoadLimits, PackOrigin, parse_pack};
+use serde_json::{Value, json};
 
 use crate::eval_llm::{EvalCli, has_test_marker};
 use crate::eval_parse::{self, ParseRequest, Planted};
@@ -92,6 +94,8 @@ pub const USAGE: &str = "用法：cargo xtask eval-extract --worker <clairmap-wo
   --dump-mentions <文件> 把每条提及的类型、规则、所在文件、块种类、原文与文本片段写进文件（排查误报用；
                        可用 --dump-types 限定类型）。同样的限制：只能在 target/ 下，不要提交、不要贴进报告
   --dump-types <列表>  --dump-mentions 只写这些类型（逗号分隔）；不给时写全部类型
+  --diagnostics <文件> 按文件写 JSONL：埋入项位置和命中状态、提及的规则及结构位置。
+                       只对仓库虚构语料使用，IR 只输出结构和定位信息
   --check              与基线比较，合计召回或精确率下降超过 1 个百分点、或埋入数 ≥ 30 的类型
                        下降超过 3 个百分点时失败（门槛不达标不失败）
   --baseline <文件>    基线的路径；缺省 testdata/eval/extract-baseline.json
@@ -131,6 +135,7 @@ pub struct Options {
     /// 全部提及的排查输出（含语料里的值；只允许写到 `target/` 下），只写 `dump_types` 里的类型。
     pub dump_mentions: Option<PathBuf>,
     pub dump_types: Vec<String>,
+    diagnostics: Option<PathBuf>,
     pub check: bool,
     pub baseline: PathBuf,
     pub write_baseline: bool,
@@ -159,7 +164,7 @@ pub fn parse(args: &[String]) -> Result<Options> {
         "--llm-api-key-env",
         "--llm-limit",
     ];
-    const FLAGS_WITH_VALUE: [&str; 9] = [
+    const FLAGS_WITH_VALUE: [&str; 10] = [
         "--worker",
         "--corpus",
         "--ocr-models",
@@ -169,6 +174,7 @@ pub fn parse(args: &[String]) -> Result<Options> {
         "--dump-misses",
         "--dump-mentions",
         "--dump-types",
+        "--diagnostics",
     ];
     const SWITCHES: [&str; 6] = [
         "--no-ocr",
@@ -213,6 +219,12 @@ pub fn parse(args: &[String]) -> Result<Options> {
     let check = args.iter().any(|arg| arg == "--check");
     let write_baseline = args.iter().any(|arg| arg == "--write-baseline");
     let annotations_stdin = args.iter().any(|arg| arg == "--annotations-stdin");
+    let diagnostics = flag_value(args, "--diagnostics").map(PathBuf::from);
+    if diagnostics.is_some()
+        && (relaxed_counts || !llm_values.is_empty() || flag_value(args, "--corpus").is_some())
+    {
+        bail!("--diagnostics 只支持仓库虚构语料的规则评测");
+    }
     if annotations_stdin
         && (!relaxed_counts || !industries.is_empty() || flag_value(args, "--corpus").is_none())
     {
@@ -305,6 +317,7 @@ pub fn parse(args: &[String]) -> Result<Options> {
         ocr_models,
         types_detail: args.iter().any(|arg| arg == "--types"),
         out: flag_value(args, "--out").map(PathBuf::from),
+        diagnostics,
         dump_misses: flag_value(args, "--dump-misses").map(PathBuf::from),
         dump_mentions: flag_value(args, "--dump-mentions").map(PathBuf::from),
         dump_types: flag_value(args, "--dump-types")
@@ -1331,6 +1344,115 @@ struct DebugBlock {
     text: String,
     /// 块种类的原值（漏检排查时按降噪过滤器的接口裁决）。
     block_kind: BlockKind,
+    site: Option<Value>,
+}
+
+/// 只投影定位数字和枚举；键、工作表名、批注作者等字段可能含有资料内容。
+fn diagnostic_site(seq: u32, block: &WireBlock) -> Value {
+    let kind = match &block.kind {
+        BlockKind::Paragraph => "paragraph",
+        BlockKind::Heading { .. } => "heading",
+        BlockKind::ListItem { .. } => "list_item",
+        BlockKind::Table { .. } => "table",
+        BlockKind::TableCell { .. } => "table_cell",
+        BlockKind::Code { .. } => "code",
+        BlockKind::KeyValue { .. } => "key_value",
+        BlockKind::Image { .. } => "image",
+        BlockKind::TextLine => "text_line",
+        BlockKind::Comment { .. } => "comment",
+        BlockKind::Revision { .. } => "revision",
+        BlockKind::Notes => "notes",
+        BlockKind::Metadata { .. } => "metadata",
+        BlockKind::Member { .. } => "member",
+        BlockKind::QrCode => "qr_code",
+    };
+    let mut site = json!({
+        "kind": kind, "seq": seq, "parent": block.parent, "hidden": block.hidden,
+        "page": block.locator.page, "slide": block.locator.slide, "line": block.locator.line_start,
+    });
+    match &block.kind {
+        BlockKind::TableCell { row, column, .. } => {
+            site["row"] = json!(row);
+            site["column"] = json!(column);
+        }
+        BlockKind::KeyValue { key } => {
+            site["key_depth"] = json!(key.split('.').count());
+            site["indexed_key"] = json!(key.contains('['));
+        }
+        _ => {}
+    }
+    site
+}
+
+fn diagnostic_file(
+    rel: &str,
+    annotation: &eval_parse::Annotation,
+    scoring: &AnnotationForTally<'_>,
+    unscored_types: &BTreeSet<String>,
+    positions: &[Option<String>],
+    out: &FileEval,
+) -> Value {
+    let site =
+        |block: &DebugBlock| json!({ "member": block.rel.strip_prefix(rel), "ir": block.site });
+    // `where` 是虚构语料的人工注记，也可能复述同一文件的埋入秘密或账号。
+    let mut sensitive: Vec<_> = annotation
+        .planted
+        .iter()
+        .filter(|entry| {
+            entry.entity_type == "account"
+                || serde_json::from_value::<EntityType>(json!(entry.entity_type))
+                    .is_ok_and(EntityType::is_secret)
+        })
+        .flat_map(|entry| std::iter::once(entry.value.as_str()).chain(entry.normalized.as_deref()))
+        .filter(|value| !value.is_empty())
+        .collect();
+    sensitive.sort_unstable_by_key(|value| std::cmp::Reverse(value.len()));
+    let planted: Vec<_> = annotation.planted.iter().enumerate().map(|(index, value)| {
+        let expected = &scoring.expected[index];
+        let mut blocks = out.debug_blocks.iter().filter(|block| block.text.contains(&value.value));
+        let first = blocks.next();
+        let position = positions.get(index).and_then(Option::as_ref).map(|position| {
+            sensitive.iter().fold(position.clone(), |position, value| position.replace(value, "〔值〕"))
+        });
+        json!({
+            "index": index + 1, "type": value.entity_type, "where": position,
+            "hit": out.mentions.iter().any(|mention| match_expected(mention, expected).is_some()),
+            "scored": !unscored_types.contains(&value.entity_type), "site": first.map(site),
+            "multiple_ir_occurrences": blocks.next().is_some(),
+        })
+    }).collect();
+    let mentions: Vec<_> = out.mentions.iter()
+        .zip(out.diagnostic_mentions.iter().flatten())
+        .map(|(mention, diagnostic)| {
+            let block = diagnostic.block.map(|index| &out.debug_blocks[index]);
+            let matching: Vec<_> = scoring.expected.iter().enumerate()
+                .filter(|(_, value)| match_expected(mention, value).is_some())
+                .map(|(index, _)| index + 1)
+                .collect();
+            json!({
+                "type": mention.entity_type, "rule": mention.rule, "site": block.map(site),
+                "start": mention.start, "nested": mention.nested, "example": mention.example,
+                "matched": !matching.is_empty(), "matched_indices": matching,
+                "record_group": diagnostic.group, "record_role": diagnostic.role,
+                "confidence": diagnostic.confidence, "confidence_evidence": diagnostic.confidence_evidence,
+                "scored": !unscored_types.contains(&mention.entity_type)
+                    && !scoring.unscored_values.iter().any(|value| match_expected(mention, value).is_some()),
+            })
+        }).collect();
+    json!({
+        "path": rel, "planted": planted, "mentions": mentions, "images_skipped": out.images_skipped,
+        "password_required": out.password_required, "unsupported": out.unsupported,
+        "failures": out.failures.len(),
+    })
+}
+
+#[derive(Default)]
+struct DiagnosticMention {
+    block: Option<usize>,
+    group: Option<String>,
+    role: Option<String>,
+    confidence: f32,
+    confidence_evidence: Option<clairmap_contracts::extract_cmd::ConfidenceEvidence>,
 }
 
 /// 一次文件评测（含它的容器成员）收集到的东西。
@@ -1362,6 +1484,8 @@ struct FileEval {
     stats: ExtractStats,
     /// 排查用的块（含语料里的值；只在本机排查时收集）。
     debug_blocks: Vec<DebugBlock>,
+    /// 每条提及对应的调试块下标；每个子文档的块序号从头开始。
+    diagnostic_mentions: Option<Vec<DiagnosticMention>>,
     /// 候选只留到顶层条目核对结束。默认评测不运行放宽层。
     relaxed: Option<RelaxedFile>,
 }
@@ -1583,18 +1707,20 @@ fn eval_document(
             max_mentions: MAX_MENTIONS_PER_DOC,
         },
     );
+    let first_debug_block = out.debug_blocks.len();
     let fed = (|| -> std::result::Result<(), ExtractError> {
         for (seq, block) in &parsed.blocks {
             let block_id = format!("blk_{seq:032x}");
             session.feed(&engine_block(*seq, &block_id, block))?;
             out.ir_bytes = out.ir_bytes.saturating_add(block.text.len() as u64);
-            if collect_blocks {
+            if collect_blocks && out.diagnostic_mentions.is_none() {
                 out.debug_blocks.push(DebugBlock {
                     block_id: block_id.clone(),
                     rel: rel.to_string(),
                     kind: serde_json::to_string(&block.kind).unwrap_or_default(),
                     text: block.text.clone(),
                     block_kind: block.kind.clone(),
+                    site: None,
                 });
             }
         }
@@ -1607,7 +1733,21 @@ fn eval_document(
         }
         Ok(())
     })();
-    let extraction = match fed.and_then(|()| session.finish()) {
+    let extraction = fed.and_then(|()| session.finish());
+    out.extract_time += extract_start.elapsed();
+    if out.diagnostic_mentions.is_some() {
+        // 结构排查的开销不计入抽取时间，也不挤占引擎的文档时限。
+        out.debug_blocks
+            .extend(parsed.blocks.iter().map(|(seq, block)| DebugBlock {
+                block_id: format!("blk_{seq:032x}"),
+                rel: rel.to_string(),
+                kind: serde_json::to_string(&block.kind).unwrap_or_default(),
+                text: block.text.clone(),
+                block_kind: block.kind.clone(),
+                site: Some(diagnostic_site(*seq, block)),
+            }));
+    }
+    let extraction = match extraction {
         Ok(extraction) => extraction,
         Err(error) => {
             out.failures.push(format!(
@@ -1617,11 +1757,9 @@ fn eval_document(
                     ExtractError::Internal => "内部错误",
                 }
             ));
-            out.extract_time += extract_start.elapsed();
             return;
         }
     };
-    out.extract_time += extract_start.elapsed();
     if extraction.truncated {
         if let Some(relaxed) = &mut out.relaxed {
             relaxed.strict_truncated += 1;
@@ -1631,6 +1769,29 @@ fn eval_document(
         }
     }
     out.add_stats(&extraction.stats);
+    if let Some(indices) = &mut out.diagnostic_mentions {
+        let local_blocks: HashMap<_, _> = out.debug_blocks[first_debug_block..]
+            .iter()
+            .enumerate()
+            .map(|(index, block)| (block.block_id.as_str(), first_debug_block + index))
+            .collect();
+        indices.extend(extraction.mentions.iter().map(|mention| {
+            let attribute = |name| {
+                mention
+                    .attributes
+                    .iter()
+                    .find(|attribute| attribute.name == name)
+                    .map(|attribute| attribute.value.clone())
+            };
+            DiagnosticMention {
+                block: local_blocks.get(mention.block_id.as_str()).copied(),
+                group: attribute("_record_group"),
+                role: attribute("_record_role"),
+                confidence: mention.confidence,
+                confidence_evidence: clairmap_rules::engine::confidence::read(&mention.attributes),
+            }
+        }));
+    }
     // 块 ID → 行号信息：块文本与解析时喂给引擎的相同。行号只对顶层文件有意义（子文件的标注不按行）。
     let block_lines: HashMap<String, BlockLines> = if want_lines {
         parsed
@@ -2542,7 +2703,7 @@ fn run(options: &Options) -> Result<Report> {
     // 模型拷完再准备启动（Windows 上授权要覆盖 `ocr/` 里的模型）。
     let worker = eval_parse::prepare_launch(&options.worker, &runtime)?;
     let manifests = eval_parse::load_manifests(&options.corpus)?;
-    let extensions = load_corpus_extensions(&options.corpus)?;
+    let extensions = read_corpus_extensions(&options.corpus, options.diagnostics.is_some())?;
     let files = selected_corpus_files(options)?;
     if files.is_empty() {
         eval_parse::finish_runtime(&runtime);
@@ -2578,13 +2739,16 @@ fn run(options: &Options) -> Result<Report> {
     let mut unsupported = 0_u64;
     let mut archive_limit = 0_u64;
     let mut children_truncated = 0_u64;
-    let collect_blocks = options.dump_misses.is_some() || options.dump_mentions.is_some();
+    let collect_blocks = options.dump_misses.is_some()
+        || options.dump_mentions.is_some()
+        || options.diagnostics.is_some();
     // 有按行标注的文件才需要每条提及的行号。
     let want_lines = !extensions.labeled_lines.is_empty();
     let mut miss_dump = String::new();
     let mut miss_count = 0_u64;
     let mut mention_dump = String::new();
     let mut mention_count = 0_u64;
+    let mut diagnostics = String::new();
     let mut negative = NegativeStats::default();
     // 各过滤器压掉的计数是线程局部的：语料循环之前清掉别的调用留下的，循环之后取走。
     clairmap_rules::noise::take_suppressed_by_filter();
@@ -2601,7 +2765,10 @@ fn run(options: &Options) -> Result<Report> {
                 continue;
             }
         };
-        let mut out = FileEval::default();
+        let mut out = FileEval {
+            diagnostic_mentions: options.diagnostics.as_ref().map(|_| Vec::new()),
+            ..FileEval::default()
+        };
         eval_document(
             &builtin.ruleset,
             &worker,
@@ -2656,6 +2823,18 @@ fn run(options: &Options) -> Result<Report> {
                 &options.dump_types,
                 lines,
             );
+        }
+        if options.diagnostics.is_some() {
+            let entry = diagnostic_file(
+                &rel,
+                &annotation,
+                &scoring,
+                &extensions.unscored_types,
+                extensions.positions.get(&rel).map_or(&[], Vec::as_slice),
+                &out,
+            );
+            diagnostics.push_str(&entry.to_string());
+            diagnostics.push('\n');
         }
         ir_bytes = ir_bytes.saturating_add(out.ir_bytes);
         parse_time += out.parse_time;
@@ -2720,6 +2899,9 @@ fn run(options: &Options) -> Result<Report> {
         noise.suppressed_by_filter = clairmap_rules::noise::take_suppressed_by_filter();
     }
     eval_parse::finish_runtime(&runtime);
+    if let Some(path) = &options.diagnostics {
+        write_report(path, &diagnostics).map_err(|_| anyhow::anyhow!("写结构排查报告失败"))?;
+    }
     // 按行标注的汇总在 `extensions` 的字段被移走之前算，标注类别在 `aggregate` 被移走之前取。
     let labeled = (!extensions.labeled_lines.is_empty()).then(|| LabeledCorpus {
         files: extensions.labeled_lines.len() as u64,
@@ -2808,13 +2990,15 @@ pub(crate) struct CorpusExtensions {
     pub(crate) labeled_lines: BTreeMap<String, LabeledLines>,
     /// 文件（相对语料根）→ 埋入值的标注类别（与 `eval_parse::load_manifests` 读出的 `planted[]` 对齐；全都没给时不记）。
     pub(crate) labels: BTreeMap<String, Vec<Option<String>>>,
+    /// 文件（相对语料根）→ 虚构语料标注的 `where`；仅排查时读取。
+    positions: BTreeMap<String, Vec<Option<String>>>,
 }
 
-/// manifest 顶层 `files[]` 里每个文件的 `planted[].label`：与 `eval_parse::load_manifests` 同样的筛选（`type` 与 `value`
-/// 都是字符串的条目才算埋入值），没给 `label` 的条目是 `None`。
-fn manifest_labels(
+/// 从 manifest 读与评测埋入项对齐的可选标注（`type` 和 `value` 都是字符串的条目）。
+fn manifest_plant_field(
     value: &serde_json::Value,
     industry: &str,
+    field: &str,
 ) -> BTreeMap<String, Vec<Option<String>>> {
     let mut result = BTreeMap::new();
     let Some(files) = value.get("files").and_then(|files| files.as_array()) else {
@@ -2839,7 +3023,7 @@ fn manifest_labels(
             })
             .map(|entry| {
                 entry
-                    .get("label")
+                    .get(field)
                     .and_then(|label| label.as_str())
                     .filter(|label| !label.is_empty())
                     .map(str::to_owned)
@@ -2931,6 +3115,10 @@ fn manifest_expectations(
 /// 读语料根下每个一级目录的 `manifest.json`，取 `unscored_types`、`loose`、`unscored_values`、`labeled_lines` 与
 /// `planted[].label` 这几个扩展字段；没有这些字段时为空。其余字段一律不看（埋入值仍由 `eval_parse::load_manifests` 读取）。
 pub(crate) fn load_corpus_extensions(corpus: &Path) -> Result<CorpusExtensions> {
+    read_corpus_extensions(corpus, false)
+}
+
+fn read_corpus_extensions(corpus: &Path, report_positions: bool) -> Result<CorpusExtensions> {
     let mut extensions = CorpusExtensions::default();
     let entries = fs::read_dir(corpus).with_context(|| format!("读 {} 失败", corpus.display()))?;
     for entry in entries {
@@ -2971,7 +3159,14 @@ pub(crate) fn load_corpus_extensions(corpus: &Path) -> Result<CorpusExtensions> 
         extensions
             .labeled_lines
             .extend(manifest_labeled_lines(&value, &industry));
-        extensions.labels.extend(manifest_labels(&value, &industry));
+        extensions
+            .labels
+            .extend(manifest_plant_field(&value, &industry, "label"));
+        if report_positions {
+            extensions
+                .positions
+                .extend(manifest_plant_field(&value, &industry, "where"));
+        }
     }
     Ok(extensions)
 }
@@ -4370,6 +4565,74 @@ mod tests {
     }
 
     #[test]
+    fn arc_012_diagnostics_use_scored_matches_without_writing_values() {
+        let rel = "industry/example.xlsx";
+        let annotation = eval_parse::Annotation {
+            planted: vec![Planted {
+                entity_type: "credential".into(),
+                normalized: Some("fixture-secret-normalized".into()),
+                value: "fixture-secret-raw".into(),
+            }],
+            ..Default::default()
+        };
+        let extensions = CorpusExtensions::default();
+        let scoring = AnnotationForTally::new(rel, &annotation, &extensions);
+        let wire = WireBlock {
+            kind: BlockKind::Comment {
+                author: Some("fixture-author".into()),
+            },
+            text: "fixture-comment".into(),
+            locator: clairmap_contracts::ir::Locator::default(),
+            parent: None,
+            hidden: None,
+            origin: Default::default(),
+            confidence: None,
+        };
+        let out = FileEval {
+            diagnostic_mentions: Some(
+                (0..2)
+                    .map(|_| DiagnosticMention {
+                        block: Some(0),
+                        ..Default::default()
+                    })
+                    .collect(),
+            ),
+            debug_blocks: vec![DebugBlock {
+                block_id: "b".into(),
+                rel: format!("{rel}（容器成员 #1）"),
+                kind: String::new(),
+                text: wire.text.clone(),
+                block_kind: wire.kind.clone(),
+                site: Some(diagnostic_site(0, &wire)),
+            }],
+            mentions: vec![
+                mention(
+                    "credential",
+                    "fixture-different",
+                    Some("fixture-secret-normalized"),
+                ),
+                mention("account", "fixture-unmatched", None),
+            ],
+            ..Default::default()
+        };
+        let report = diagnostic_file(
+            rel,
+            &annotation,
+            &scoring,
+            &extensions.unscored_types,
+            &[Some("F2 fixture-secret-raw".into())],
+            &out,
+        );
+        assert_eq!(report["planted"][0]["where"], "F2 〔值〕");
+        assert_eq!(report["planted"][0]["hit"], true);
+        assert_eq!(report["mentions"][1]["matched"], false);
+        assert_eq!(report["mentions"][1]["site"]["ir"]["kind"], "comment");
+        assert!(!report.to_string().contains("fixture-"));
+        let args = ["--worker", "w", "--diagnostics", "d", "--corpus", "other"];
+        assert!(parse(&args.map(str::to_owned)).is_err());
+    }
+
+    #[test]
     fn ext_006_mention_dump_filters_types_and_marks_nested() {
         let blocks = vec![DebugBlock {
             block_id: "blk_00000000000000000000000000000000".to_string(),
@@ -4377,6 +4640,7 @@ mod tests {
             kind: "paragraph".to_string(),
             text: "before 192.0.2.10 after".to_string(),
             block_kind: BlockKind::Paragraph,
+            site: None,
         }];
         let mut ip = mention("ip", "192.0.2.10", None);
         ip.rule = "clairmap.network/net.ipv4-doc-example".to_string();
@@ -4977,6 +5241,7 @@ mod tests {
             block_kind: BlockKind::Code {
                 language: Some("python".to_string()),
             },
+            site: None,
         }];
         let mut matched = mention("credential", "demo-secret-1", None);
         matched.line = Some(3);

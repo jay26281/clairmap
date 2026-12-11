@@ -191,7 +191,7 @@ pub(super) fn on_rule_replace(
         .filter(|a| a.name != SCORE_ATTRIBUTE)
         .cloned()
         .collect();
-    let old = if eligible {
+    let old = if eligible && !has_fused_confidence(&attrs) {
         prior.map(read_score).transpose()?.flatten()
     } else {
         None
@@ -211,11 +211,21 @@ pub(super) fn on_rule_replace(
 fn read_score(attrs: &str) -> Result<Option<ColumnScore>, SqlError> {
     let attrs: Vec<AttributePair> =
         serde_json::from_str(attrs).map_err(|_| SqlError::row_shape(0))?;
-    Ok(attrs
-        .into_iter()
+    Ok(score_in(&attrs))
+}
+
+fn score_in(attrs: &[AttributePair]) -> Option<ColumnScore> {
+    attrs
+        .iter()
         .find(|a| a.name == SCORE_ATTRIBUTE)
         .and_then(|a| serde_json::from_str::<ColumnScore>(&a.value).ok())
-        .filter(|score| (0.0..=1.0).contains(&score.base)))
+        .filter(|score| (0.0..=1.0).contains(&score.base))
+}
+
+fn has_fused_confidence(attrs: &[AttributePair]) -> bool {
+    attrs
+        .iter()
+        .any(|a| clairmap_rules::engine::confidence::is_internal(&a.name))
 }
 
 fn encode_attributes(attrs: &[AttributePair]) -> Result<String, SqlError> {
@@ -336,7 +346,12 @@ pub(super) fn update_scores(
         };
     let mut changed = 0;
     for row in rows {
-        let old = read_score(&row.attributes)?;
+        let mut attrs: Vec<AttributePair> =
+            serde_json::from_str(&row.attributes).map_err(|_| SqlError::row_shape(0))?;
+        if has_fused_confidence(&attrs) {
+            continue;
+        }
+        let old = score_in(&attrs);
         if revoke.is_some_and(|header| old.as_ref().is_none_or(|old| old.header != header)) {
             continue;
         }
@@ -367,8 +382,6 @@ pub(super) fn update_scores(
         if old == next && (score - row.confidence).abs() < f64::EPSILON {
             continue;
         }
-        let mut attrs: Vec<AttributePair> =
-            serde_json::from_str(&row.attributes).map_err(|_| SqlError::row_shape(0))?;
         attrs.retain(|a| a.name != SCORE_ATTRIBUTE);
         if let Some(next) = next {
             put_score(&mut attrs, next)?;
@@ -388,6 +401,37 @@ mod tests {
         ModelPartition, SourceReplacement, replace_source_mentions, revoke_model_column,
     };
     use crate::modules::ingest::test_support::{TestProject, write_tx};
+
+    #[test]
+    fn ext_006_rule_replacement_discards_an_old_column_adjustment_for_fused_scores() {
+        let mut previous = Vec::new();
+        put_score(
+            &mut previous,
+            ColumnScore {
+                base: 0.5,
+                header: "blk_fixture".into(),
+                label: "person_name".into(),
+            },
+        )
+        .expect("旧列评分");
+        let prior = encode_attributes(&previous).expect("旧提及属性");
+        let evidence = AttributePair {
+            name: "_clairmap_confidence_v1".into(),
+            value: serde_json::json!({
+                "version": 1,
+                "prior": 0.5,
+                "band": "high",
+                "contributions": [{"signal": "value_shape", "delta": 1.5}],
+                "example_capped": false
+            })
+            .to_string(),
+        };
+        let (score, attrs) =
+            on_rule_replace(EntityType::Person, true, 0.82, &[evidence], Some(&prior))
+                .expect("重抽保留融合分数");
+        assert!((score - 0.82).abs() < f64::EPSILON);
+        assert!(read_score(&attrs).expect("读取属性").is_none());
+    }
 
     #[test]
     fn plg_004_llm_006_scores_follow_physical_columns_and_are_reversible() {
