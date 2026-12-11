@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Outcome } from "./ipc";
-import { applyEvent, liveTurn, type QaStreamEvent } from "./qa";
+import { applyEvent, isTurn, liveTurn, type QaStreamEvent, type QaTurn } from "./qa";
 import { coreSource, mockSource, QA_COMMANDS } from "./qa-source";
 
 function source() {
@@ -22,13 +22,19 @@ describe("核心来源", () => {
       calls.push({ name, params, ...(token ? { token } : {}) });
       return { ok: true, notices: [], suggestions: [] };
     };
-    const core = coreSource(call, (params) => ({ ...params, project: "p1" }));
+    const stream = async <T, E>(name: string, params: object, onEvent: (event: E) => void, token?: string): Promise<Outcome<T>> => {
+      onEvent({ type: "started" } as E);
+      return call<T>(name, params, token);
+    };
+    const core = coreSource(call, stream, (params) => ({ ...params, project: "p1" }));
     await core.list();
     await core.create("标题");
     await core.show("c1");
     await core.rename("c1", "新标题");
     await core.remove("c1");
-    await core.ask({ conversation_id: "c1", question: "哪些主机？" }, () => {}, "tok");
+    const events: unknown[] = [];
+    await core.ask({ conversation_id: "c1", question: "哪些主机？" }, (event) => events.push(event), "tok");
+    expect(events).toHaveLength(1);
     await core.cancel("t1");
     await core.cite("t1", "cit");
     expect(calls.map((entry) => entry.name)).toEqual([...QA_COMMANDS]);
@@ -52,7 +58,8 @@ describe("模拟来源", () => {
     for (const event of events) {
       live = applyEvent(live, event);
     }
-    const turn = outcome.data!;
+    const turn = outcome.data as QaTurn;
+    expect(isTurn(turn)).toBe(true);
     expect(turn.status).toBe("completed");
     expect(live.segments.map((segment) => segment.text)).toEqual(turn.answer!.segments.map((segment) => segment.text));
     expect(turn.citations.filter((entry) => entry.state === "exact")).toHaveLength(3);
@@ -75,18 +82,21 @@ describe("模拟来源", () => {
       },
       "tok",
     );
-    const turn = (await pending).data!;
-    expect(turn.status).toBe("cancelled");
+    const turn = (await pending).data as QaTurn;
+    expect(isTurn(turn) && turn.status).toBe("cancelled");
     expect(turn.answer).toBeUndefined();
     expect((await mock.cancel(turnId)).data?.state).toBe("finished");
   });
 
-  it("失败与证据不足都是已提交的终态；同一对话不能并行两轮", async () => {
+  it("失败与证据不足都是已提交的终态（失败与核心一样回错误加终态摘要，整轮在历史里）；同一对话不能并行两轮", async () => {
     const mock = source();
     const conversation = (await mock.create()).data!;
-    const failed = (await mock.ask({ conversation_id: conversation.conversation_id, question: "这次会失败" }, () => {}, "t")).data!;
-    expect([failed.status, failed.reason]).toEqual(["failed", "model_failed"]);
-    const thin = (await mock.ask({ conversation_id: conversation.conversation_id, question: "证据不足的问题" }, () => {}, "t")).data!;
+    const failed = await mock.ask({ conversation_id: conversation.conversation_id, question: "这次会失败" }, () => {}, "t");
+    expect(failed.ok).toBe(false);
+    expect(isTurn(failed.data)).toBe(false);
+    expect([failed.data?.status, failed.data?.reason]).toEqual(["failed", "model_failed"]);
+    expect((await mock.show(conversation.conversation_id)).data!.turns[0]!.status).toBe("failed");
+    const thin = (await mock.ask({ conversation_id: conversation.conversation_id, question: "证据不足的问题" }, () => {}, "t")).data as QaTurn;
     expect(thin.answer?.kind).toBe("insufficient");
     const first = mock.ask({ conversation_id: conversation.conversation_id, question: "一" }, () => {}, "t");
     const second = await mock.ask({ conversation_id: conversation.conversation_id, question: "二" }, () => {}, "t");
@@ -97,7 +107,7 @@ describe("模拟来源", () => {
   it("复查引用：可用的给原文定位，已失效的照实说“来源已不可用”", async () => {
     const mock = source();
     const conversation = (await mock.create()).data!;
-    const turn = (await mock.ask({ conversation_id: conversation.conversation_id, question: "哪些账号？" }, () => {}, "t")).data!;
+    const turn = (await mock.ask({ conversation_id: conversation.conversation_id, question: "哪些账号？" }, () => {}, "t")).data as QaTurn;
     const [first, , third] = turn.citations;
     const exact = (await mock.cite(turn.turn_id, first!.citation_id)).data!;
     expect(exact.state === "exact" && exact.location.type === "block" && exact.location.range).toEqual({ start: 0, end: 6 });

@@ -20,10 +20,14 @@ use clairmap_core::text::Zeroizing;
 use clairmap_core::{Engine, LongTreeDecision, LongTreePrompt, ParsePrompts};
 use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use serde_json::Value;
+use tauri::ipc::JavaScriptChannelId;
 use tauri::webview::NewWindowResponse;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Emitter, Manager, Webview, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
+};
 
-use crate::bridge::{self, Dialogs, Interrupts, Outcome, ProgressThrottle};
+use crate::bridge::{self, Dialogs, Interrupts, Outcome, ProgressThrottle, StreamPump};
 use crate::display::{self, DisplayRules};
 use crate::security;
 
@@ -170,18 +174,57 @@ fn engine_for(app: &AppHandle, window: &WebviewWindow, token: Option<String>) ->
 
 /// 前端唯一的命令入口（ARC-007）：`name` 是注册表里的规范名，`params` 是该命令参数类型的 JSON 形态；
 /// `token` 是可选的进度标记，给了就把这次调用的进度事件发给前端。
+///
+/// `stream` 是这次调用专属的 Tauri 通道（ADR-0050 第 2 节）：只有注册表声明了问答流、允许 GUI 调用的命令（`qa.ask`）
+/// 接受；标识先按普通值校验，再绑定到发起调用的主窗口的 WebView，事件只回送给它，不经全局事件广播。
 #[tauri::command]
 async fn run_command(
     app: AppHandle,
     window: WebviewWindow,
+    webview: Webview,
     name: String,
     params: Value,
     token: Option<String>,
+    stream: Option<String>,
 ) -> Outcome {
+    let channel = match stream {
+        None => None,
+        Some(id) => {
+            let parsed = bridge::valid_stream_id(&id)
+                .then(|| id.parse::<JavaScriptChannelId>().ok())
+                .flatten();
+            match parsed {
+                Some(id) if window.label() == MAIN_WINDOW && webview.label() == MAIN_WINDOW => {
+                    Some(id.channel_on::<_, Value>(webview))
+                }
+                _ => {
+                    return Outcome::failed(
+                        &clairmap_core::CommandError::usage("输出流的标识无效。"),
+                        Vec::new(),
+                    );
+                }
+            }
+        }
+    };
     // 命令可能运行很久（导入、解析），放到阻塞线程上，界面保持响应。
     let task = tauri::async_runtime::spawn_blocking(move || {
         let engine = engine_for(&app, &window, token.clone());
-        let outcome = bridge::execute(&engine, &name, params, &NativeDialogs { window });
+        let dialogs = NativeDialogs { window };
+        let outcome = match channel {
+            None => bridge::execute(&engine, &name, params, &dialogs),
+            Some(channel) => {
+                // 有界队列 + 转发线程：页面卡住或掉线不阻塞核心；发不出去（窗口已关）只丢预览。
+                let mut pump = StreamPump::start(move |event| {
+                    let _ = channel.send(event);
+                });
+                let outcome =
+                    bridge::execute_streaming(&engine, &name, params, &dialogs, &mut |event| {
+                        pump.push(&event);
+                    });
+                pump.finish();
+                outcome
+            }
+        };
         finish_call(&app, token.as_deref());
         outcome
     });
@@ -315,6 +358,12 @@ pub(crate) fn run() -> ExitCode {
         .setup(|app| {
             open_main_window(app.handle())?;
             Ok(())
+        })
+        // 发起调用的窗口退出：请求取消所有进行中的调用（问答按取消收尾，不留半截答案）。
+        .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                window.app_handle().state::<Interrupts>().cancel_all();
+            }
         })
         .run(tauri::generate_context!());
     match result {
