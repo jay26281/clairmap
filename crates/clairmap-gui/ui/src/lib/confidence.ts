@@ -33,11 +33,16 @@ export const CONFIDENCE_SIGNALS = [
 ] as const;
 export type ConfidenceSignal = (typeof CONFIDENCE_SIGNALS)[number];
 
+/**
+ * 评分版本（v1、v2……）只用于说明，界面不按版本分支：各版的信号都按名字显示，
+ * 认不出的信号名显示原名（`label()` 的兜底），不报错。
+ */
 export interface ConfidenceEvidence {
   version: number;
   prior: number;
   band: ConfidenceBand;
-  contributions: { signal: ConfidenceSignal; delta: number }[];
+  /** 信号名按已知的列表收窄类型，运行时也可能是新版本才有的名字。 */
+  contributions: { signal: ConfidenceSignal | (string & {}); delta: number }[];
   example_capped: boolean;
 }
 
@@ -70,7 +75,7 @@ export function bandOf(evidence?: ConfidenceEvidence | null): ConfidenceBand | n
 }
 
 /** 撑起（或压低）分数的主要信号：按贡献绝对值从大到小，取前 `limit` 个；贡献为 0 的不列。 */
-export function topSignals(evidence: ConfidenceEvidence | null | undefined, limit = 3): { signal: ConfidenceSignal; delta: number }[] {
+export function topSignals(evidence: ConfidenceEvidence | null | undefined, limit = 3): { signal: string; delta: number }[] {
   if (!evidence) {
     return [];
   }

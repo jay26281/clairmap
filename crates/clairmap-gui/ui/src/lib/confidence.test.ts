@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import { onlyStoredScore, relationBand, STRONGEST_LOOKUPS, strongestEvidence, BAND_THRESHOLDS, bandOf, bandOfScore, CONFIDENCE_SIGNALS, internalAttribute, recordInfo, recordSiblings, topSignals, type ConfidenceEvidence } from "./confidence";
+import { label } from "./i18n";
 import { zhCN } from "./messages/zh-CN";
 
 const evidence: ConfidenceEvidence = {
@@ -46,6 +47,15 @@ describe("置信度档位", () => {
     expect(onlyStoredScore(evidence)).toBe(false);
     expect(onlyStoredScore(undefined)).toBe(false);
     expect(topSignals(stored)).toEqual([]);
+  });
+
+  it("评分版本兼容：v1、v2 都照名字显示，认不出的信号名显示原名，不报错", () => {
+    const v2: ConfidenceEvidence = { ...evidence, version: 2, contributions: [{ signal: "model_column_v2", delta: 0.9 }, { signal: "label_exact", delta: 0.4 }] };
+    const top = topSignals(v2);
+    expect(top.map((entry) => entry.signal)).toEqual(["model_column_v2", "label_exact"]);
+    expect(label("confidence.signal", "model_column_v2")).toBe("model_column_v2");
+    expect(label("confidence.signal", "label_exact")).toBe("字段标签完全吻合");
+    expect(topSignals({ ...evidence, version: 1 }).length).toBe(3);
   });
 
   it("主要信号按贡献绝对值从大到小，不列为 0 的，最多三个", () => {
