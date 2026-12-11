@@ -88,13 +88,19 @@ pub(crate) fn prepare(params: &mut Value, terminal: &Terminal<'_>) -> Result<(),
     Ok(())
 }
 
-pub(crate) fn preview(event: &QaStreamEvent) -> Option<String> {
+pub(crate) fn preview(event: &QaStreamEvent, started: &mut bool) -> Option<String> {
     match event {
-        QaStreamEvent::Started { turn_id, .. } => Some(format!(
-            "问答轮 {}，以下为未提交预览。\n",
-            safe_display(turn_id)
-        )),
-        QaStreamEvent::Segment { segment, .. } => Some(segment_line(segment)),
+        QaStreamEvent::Started { turn_id, .. } => {
+            Some(format!("问答轮 {}。\n", safe_display(turn_id)))
+        }
+        QaStreamEvent::Segment { segment, .. } => {
+            let text = segment_line(segment);
+            if std::mem::replace(started, true) {
+                Some(text)
+            } else {
+                Some(format!("以下为未提交预览。\n{text}"))
+            }
+        }
         _ => None,
     }
 }
@@ -173,10 +179,10 @@ fn show(value: &Value) -> Option<String> {
 fn turn_status(turn: &QaTurn) -> String {
     let status = match turn.status {
         QaTurnStatus::Running => "进行中",
-        QaTurnStatus::Completed => match turn.answer.as_ref().map(|answer| answer.kind) {
-            Some(QaAnswerKind::Insufficient) => "已提交，证据不足",
-            Some(QaAnswerKind::Limited) => "已提交有限回答",
-            _ => "已提交回答",
+        QaTurnStatus::Completed => match turn.answer.as_ref().and_then(|answer| answer.label) {
+            Some(QaAnswerLabel::Insufficient) => "已提交，证据不足",
+            Some(QaAnswerLabel::Limited) => "已提交有限回答",
+            None => "已提交",
         },
         QaTurnStatus::Cancelled => "已停止，预览未提交",
         QaTurnStatus::TimedOut => "已超时，预览未提交",

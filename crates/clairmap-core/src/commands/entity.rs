@@ -135,10 +135,11 @@ const SELECT_ARGS: &[ArgSpec] = &[
 
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec::engine("entity.list", "列出项目的实体", list)
+        CommandSpec::engine("entity.list", "列出项目的活实体。问答中查询值是否复用或在哪些资料出现，先按大类或类型查实体和资料数，再用 entity_show 取各份资料的引用", list)
             .scope(Scope::Project)
             .needs_state()
             .args(&LIST_ARGS)
+            .qa_view(super::qa_tools::ENTITY_LIST)
             .sample(|_, _| json!({}))
             .examples(&[Example {
                 note: "查看当前项目的服务实体",

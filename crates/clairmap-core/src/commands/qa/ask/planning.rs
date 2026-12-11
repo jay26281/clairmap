@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use clairmap_contracts::{audit::AuditAction, qa_cmd::*};
+use clairmap_contracts::{audit::AuditAction, cli::ErrorCode, qa_cmd::*};
 use serde_json::{Value, json};
 
 use super::{Events, Failure, Run, Source, context_bytes, elapsed, new_id, push_gap, storage};
@@ -112,8 +112,7 @@ impl Run<'_> {
                 group.push((call, result));
             }
             protocol::tool_results(turn.model.protocol, messages, group);
-            if turn.counts.tool_attempts >= MAX_TOOLS || self.gaps.contains(&QaGap::BudgetExceeded)
-            {
+            if turn.counts.tool_attempts >= MAX_TOOLS {
                 return Ok(());
             }
         }
@@ -186,24 +185,18 @@ impl Run<'_> {
                 .min(started + Duration::from_millis(reservation.ms)),
             Arc::clone(&self.cancelled),
             reservation.bytes,
-            send.saturating_sub(448),
+            send,
         );
         let missing = match result.as_ref().err().map(|error| error.code) {
+            Some(ErrorCode::QaLimit | ErrorCode::QaTimeout) => Some(QaGap::BudgetExceeded),
             Some(
-                clairmap_contracts::cli::ErrorCode::QaLimit
-                | clairmap_contracts::cli::ErrorCode::QaTimeout,
-            ) => Some(QaGap::BudgetExceeded),
-            Some(
-                clairmap_contracts::cli::ErrorCode::Usage
-                | clairmap_contracts::cli::ErrorCode::NotFound
-                | clairmap_contracts::cli::ErrorCode::Denied
-                | clairmap_contracts::cli::ErrorCode::Conflict,
-            ) => None,
+                ErrorCode::Usage | ErrorCode::NotFound | ErrorCode::Denied | ErrorCode::Conflict,
+            ) => Some(QaGap::ToolUnavailable),
             Some(_) => Some(QaGap::ToolUnavailable),
             None => Some(QaGap::ResultsTruncated),
         };
+        let tool_bytes = result.as_ref().map_or(0, |delivery| delivery.bytes_read);
         if let Ok(delivery) = result {
-            let tool_bytes = delivery.bytes_read;
             let mut packet: Value = serde_json::from_slice(&delivery.json)
                 .map_err(|_| storage(SqlError::row_shape(0)))?;
             let records = packet["records"]
@@ -212,11 +205,7 @@ impl Run<'_> {
             let mut delivered = Vec::new();
             for (record, evidence) in records.iter_mut().zip(delivery.evidence.iter()) {
                 let citation = evidence.citable.then(|| {
-                    let tail = &turn.turn_id[24..];
-                    QaCitationId(format!(
-                        "r{tail}_{}",
-                        self.sources.len() + delivered.len() + 1
-                    ))
+                    super::citation_id(&turn.turn_id, self.sources.len() + delivered.len())
                 });
                 if let Some(id) = citation.as_ref() {
                     record["citation_id"] = json!(id);
@@ -227,7 +216,10 @@ impl Run<'_> {
                 });
             }
             let output = packet.to_string();
-            if output.len() <= send {
+            let admitted_bytes = serde_json::to_string(&output)
+                .map_err(|_| storage(SqlError::row_shape(0)))?
+                .len();
+            if admitted_bytes <= send {
                 let mut flags = delivery.truncated;
                 for gap in delivery.gaps {
                     push_gap(&mut self.gaps, gap);
@@ -235,7 +227,8 @@ impl Run<'_> {
                 if flags {
                     push_gap(&mut self.gaps, QaGap::ResultsTruncated);
                 }
-                let valid = super::check(self.tools, &delivered, self.deadline, &self.cancelled);
+                let checked = super::check(self.tools, &delivered, self.deadline, &self.cancelled);
+                let valid = checked.is_ok();
                 if !valid {
                     flags = true;
                 }
@@ -249,7 +242,7 @@ impl Run<'_> {
                                 .count("read_bytes", tool_bytes as u64)
                                 .count(
                                     "admitted_bytes",
-                                    if valid { output.len() as u64 } else { 0 },
+                                    if valid { admitted_bytes as u64 } else { 0 },
                                 )
                                 .flag("truncated", flags),
                         ),
@@ -260,17 +253,15 @@ impl Run<'_> {
                                 &turn.conversation_id,
                                 tool_bytes,
                                 elapsed(started),
-                                if valid { output.len() } else { 0 },
+                                if valid { admitted_bytes } else { 0 },
                             )
                         },
                     )
                     .map_err(storage)?;
                 turn.counts.read_bytes += tool_bytes as u64;
                 turn.counts.truncated |= flags;
-                if !valid {
-                    return Err(QaReason::SourceChanged.into());
-                }
-                turn.counts.admitted_bytes += output.len() as u64;
+                checked?;
+                turn.counts.admitted_bytes += admitted_bytes as u64;
                 turn.queries.push(QaQuerySummary {
                     tool: call.name.clone(),
                     conditions: bounded_object(&call.input, 16 * 1024)
@@ -285,7 +276,7 @@ impl Run<'_> {
                 return Ok(output);
             }
         }
-        let bytes = reservation.bytes;
+        let bytes = tool_bytes;
         self.session
             .db
             .write(

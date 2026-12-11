@@ -6,6 +6,7 @@ mod project;
 mod tests;
 mod views;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, atomic::AtomicBool};
 use std::time::{Duration, Instant};
@@ -23,10 +24,12 @@ use crate::infra::ids::uuid_v7;
 
 pub(super) use project::{Snapshot, project_text_command};
 pub(super) use views::{
-    DOC_LOCATE, ENTITY_SHOW, PROJECT_TEXT, RELATION_LIST, RELATION_SHOW, SEARCH_QUERY,
+    DOC_LOCATE, DOC_SHOW, ENTITY_LIST, ENTITY_SHOW, PROJECT_TEXT, RELATION_LIST, RELATION_SHOW,
+    SEARCH_QUERY,
 };
 
 const READ_BYTES: usize = 32 * 1024;
+const SCAN_BYTES: usize = 256 * 1024;
 const SENT_BYTES: usize = 8 * 1024;
 const READ_ROWS: usize = 512;
 const ROW_LIMIT: u64 = 8;
@@ -52,6 +55,8 @@ pub(crate) struct Evidence {
     pub(crate) object: Option<Value>,
     #[serde(skip)]
     pub(crate) mention: Option<MentionProof>,
+    #[serde(skip)]
+    data_revision: Option<u64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -68,6 +73,8 @@ pub(crate) struct Proof {
     pub(crate) location: Option<SourceLocation>,
     pub(crate) mention: Option<MentionProof>,
     pub(crate) document_epoch: Option<clairmap_contracts::location::EvidenceRevision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) data_revision: Option<u64>,
 }
 
 impl Evidence {
@@ -78,6 +85,7 @@ impl Evidence {
             location: Some(self.location.clone()),
             mention: self.mention.clone(),
             document_epoch: None,
+            data_revision: self.data_revision,
         }
     }
     fn new(
@@ -101,6 +109,7 @@ impl Evidence {
             citable,
             object: None,
             mention: None,
+            data_revision: None,
         }
     }
 }
@@ -133,6 +142,28 @@ pub(crate) struct Tools {
     scope: project::Target,
     cursors: BTreeMap<String, Cursor>,
     tools: BTreeMap<String, (Tool, &'static CommandSpec)>,
+    windows: BTreeMap<String, Vec<std::ops::Range<usize>>>,
+    checked: RefCell<CheckedProofs>,
+}
+
+#[derive(Default)]
+struct CheckedProofs {
+    revision: (u64, u64),
+    keys: BTreeSet<String>,
+}
+
+pub(crate) fn proof_key(proof: &Proof) -> Result<String, CommandError> {
+    let mut value = serde_json::to_value(proof).map_err(|_| invalid_registry())?;
+    value.sort_all_objects();
+    Ok(value.to_string())
+}
+
+fn evidence_revision(snap: &Snapshot<'_>) -> Result<(u64, u64), CommandError> {
+    let read = |view| {
+        crate::modules::audit::qa_data_revision(view)
+            .map_err(|error| super::search::fixed_error(error.into()))
+    };
+    Ok((read(snap.view)?, read(snap.global)?))
 }
 
 struct Cursor {
@@ -175,6 +206,8 @@ impl Tools {
             scope,
             cursors: BTreeMap::new(),
             tools,
+            windows: BTreeMap::new(),
+            checked: RefCell::default(),
         })
     }
 
@@ -196,7 +229,7 @@ impl Tools {
             deadline.min(Instant::now() + TIME_LIMIT),
             cancelled,
             READ_ROWS,
-            READ_BYTES,
+            SCAN_BYTES,
             |snap| views::about(snap, about),
         )
     }
@@ -210,12 +243,47 @@ impl Tools {
             deadline.min(Instant::now() + TIME_LIMIT),
             Arc::new(AtomicBool::new(false)),
             READ_ROWS,
-            READ_BYTES,
+            SCAN_BYTES,
             |snap| {
-                Ok(views::verified_location(snap, proof)?
-                    .and_then(|location| location.windows.into_iter().next()))
+                Ok(views::verified_windows(snap, proof)?
+                    .and_then(|windows| windows.into_iter().next()))
             },
         )
+    }
+
+    /// 开轮一次读取一轮历史的依赖。只物化已引用的正文，其余依赖仍要通过同一快照的授权复核。
+    pub(crate) fn history_windows(
+        &self,
+        evidence: &[(&Proof, bool)],
+        deadline: Instant,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<Option<Vec<Option<LocateWindow>>>, CommandError> {
+        self.scope
+            .inspect(deadline, cancelled, READ_ROWS * 4, SCAN_BYTES, |snap| {
+                let revision = evidence_revision(snap)?;
+                let mut checked = self.checked.borrow_mut();
+                checked.advance(revision);
+                let mut windows = Vec::with_capacity(evidence.len());
+                for &(row, cited) in evidence {
+                    let key = proof_key(row)?;
+                    let window = if cited {
+                        let Some(window) = views::verified_windows(snap, row)?
+                            .and_then(|windows| windows.into_iter().next())
+                        else {
+                            return Ok(None);
+                        };
+                        Some(window)
+                    } else {
+                        if !checked.keys.contains(&key) && !views::still_available(snap, row)? {
+                            return Ok(None);
+                        }
+                        None
+                    };
+                    checked.keys.insert(key);
+                    windows.push(window);
+                }
+                Ok(Some(windows))
+            })
     }
 
     pub(crate) fn execute(
@@ -251,13 +319,12 @@ impl Tools {
             params.insert("cursor".into(), json!(issued.inner));
         }
         let deadline = deadline.min(Instant::now() + TIME_LIMIT);
-        let (mut page, bytes_read) = self.scope.read(
-            deadline,
-            cancelled,
-            READ_ROWS,
-            remaining_read.min(READ_BYTES),
-            |snap| (view.read)(snap, Value::Object(params)),
-        )?;
+        let mut page = self
+            .scope
+            .read(deadline, cancelled, READ_ROWS, SCAN_BYTES, |snap| {
+                (view.read)(snap, Value::Object(params))
+            })?;
+        let bytes_read = self.charge_windows(&mut page, remaining_read.min(READ_BYTES))?;
         let limit = remaining_send.min(SENT_BYTES);
         let issued = page.cursor.take().map(|inner| Cursor {
             tool: name.to_owned(),
@@ -275,6 +342,54 @@ impl Tools {
             self.cursors.insert(token, issued);
         }
         Ok(delivery)
+    }
+
+    fn charge_windows(&mut self, page: &mut Page, limit: usize) -> Result<usize, CommandError> {
+        let mut charged = 0;
+        for (index, row) in page.rows.iter().enumerate() {
+            let mut location =
+                serde_json::to_value(&row.location).map_err(|_| invalid_registry())?;
+            let fields = location.as_object_mut().ok_or_else(invalid_registry)?;
+            fields.remove("range");
+            fields.remove("locator");
+            fields.remove("block_seq");
+            location.sort_all_objects();
+            let ranges = self.windows.entry(location.to_string()).or_default();
+            let span = row.excerpt.start..row.excerpt.end;
+            let overlap: usize = ranges
+                .iter()
+                .map(|old| {
+                    span.end
+                        .min(old.end)
+                        .saturating_sub(span.start.max(old.start))
+                })
+                .sum();
+            let bytes = span.len() - overlap;
+            if bytes > limit - charged {
+                page.rows.truncate(index);
+                page.truncated = true;
+                page.more = Some(true);
+                page.cursor = None;
+                page.mark_gap(QaGap::BudgetExceeded);
+                break;
+            }
+            charged += bytes;
+            if bytes != 0 {
+                let mut span = span;
+                ranges.retain(|old| {
+                    if old.end < span.start || old.start > span.end {
+                        true
+                    } else {
+                        span.start = span.start.min(old.start);
+                        span.end = span.end.max(old.end);
+                        false
+                    }
+                });
+                ranges.push(span);
+                ranges.sort_by_key(|range| range.start);
+            }
+        }
+        Ok(charged)
     }
 
     #[cfg(test)]
@@ -311,18 +426,33 @@ impl Tools {
             deadline.min(Instant::now() + TIME_LIMIT),
             cancelled,
             READ_ROWS * 4,
-            READ_BYTES * 4,
+            SCAN_BYTES,
             |snap| {
+                let revision = evidence_revision(snap)?;
+                let mut checked = self.checked.borrow_mut();
+                checked.advance(revision);
                 for row in evidence {
+                    let key = proof_key(row)?;
+                    if checked.keys.contains(&key) {
+                        continue;
+                    }
                     if !views::still_available(snap, row)? {
                         return Ok(None);
                     }
+                    checked.keys.insert(key);
                 }
-                crate::modules::audit::qa_data_revision(snap.view)
-                    .map(Some)
-                    .map_err(|error| super::search::fixed_error(error.into()))
+                Ok(Some(revision.0))
             },
         )
+    }
+}
+
+impl CheckedProofs {
+    fn advance(&mut self, revision: (u64, u64)) {
+        if self.revision != revision {
+            self.keys.clear();
+            self.revision = revision;
+        }
     }
 }
 
@@ -390,7 +520,15 @@ fn strip_annotations(schema: &mut Value) {
     let Some(object) = schema.as_object_mut() else {
         return;
     };
-    for key in ["title", "description", "$schema", "$id", "x-untrusted"] {
+    for key in [
+        "title",
+        "description",
+        "$schema",
+        "$id",
+        "default",
+        "format",
+        "x-untrusted",
+    ] {
         object.remove(key);
     }
     for key in ["properties", "$defs"] {
@@ -407,6 +545,31 @@ fn strip_annotations(schema: &mut Value) {
         if let Some(item) = object.get_mut(key) {
             strip_annotations(item);
         }
+    }
+    // 本体类型原来为逐项附文案的 oneOf。文案裁掉后转成等价的字符串枚举，
+    // 省下较小模型的工具上下文，保留同一组允许值。
+    if object.len() == 1
+        && let Some(items) = object.get("oneOf").and_then(Value::as_array)
+        && !items.is_empty()
+        && let Some(values) = items
+            .iter()
+            .map(|item| {
+                let fields = item.as_object()?;
+                if fields.len() == 2 && fields.get("type")?.as_str()? == "string" {
+                    fields.get("const")?.as_str()
+                } else {
+                    None
+                }
+            })
+            .collect::<Option<BTreeSet<_>>>()
+        && values.len() == items.len()
+    {
+        let values = values
+            .into_iter()
+            .map(|value| Value::String(value.to_owned()))
+            .collect();
+        object.remove("oneOf");
+        object.insert("enum".to_owned(), Value::Array(values));
     }
 }
 

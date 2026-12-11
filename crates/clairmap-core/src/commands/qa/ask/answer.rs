@@ -196,16 +196,20 @@ impl Run<'_> {
             if frames.insufficient || verdict == Ok(QaAnswerKind::Insufficient) {
                 push_gap(&mut gaps, QaGap::InsufficientEvidence);
             }
-            let answer = verdict.map(|kind| QaAnswer {
-                kind: if kind == QaAnswerKind::Insufficient {
+            let answer = verdict.map(|kind| {
+                let kind = if kind == QaAnswerKind::Insufficient {
                     kind
                 } else if gaps.is_empty() {
                     QaAnswerKind::Answered
                 } else {
                     QaAnswerKind::Limited
-                },
-                segments: frames.segments.clone(),
-                gaps,
+                };
+                QaAnswer {
+                    kind,
+                    label: QaAnswer::label(kind, &gaps),
+                    segments: frames.segments.clone(),
+                    gaps,
+                }
             });
             let stored = answer
                 .as_ref()
@@ -268,9 +272,7 @@ impl Run<'_> {
                     .ok_or(QaReason::InvalidOutput)
             })
             .collect::<Result<_, _>>()?;
-        if !super::check(self.tools, &selected, self.deadline, &self.cancelled) {
-            return Err(QaReason::SourceChanged);
-        }
+        super::check(self.tools, &selected, self.deadline, &self.cancelled)?;
         self.checkpoint()?;
         events.segment(segment)
     }

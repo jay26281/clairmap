@@ -46,6 +46,8 @@ fn llm_005_qa_tool_input_cannot_write_or_switch_project() {
         names,
         [
             "doc_locate",
+            "doc_show",
+            "entity_list",
             "entity_show",
             "relation_list",
             "relation_show",
@@ -189,7 +191,8 @@ fn llm_005_qa_views_only_disclose_live_evidence_and_are_bounded() {
                 .expect(tool),
             "{tool}"
         );
-        let bounded = tools
+        let bounded = Tools::new(&engine, &project.project_id)
+            .unwrap()
             .execute(
                 tool,
                 &serde_json::to_vec(query).unwrap(),
@@ -250,6 +253,73 @@ fn llm_005_qa_views_only_disclose_live_evidence_and_are_bounded() {
             assert!(delivery.evidence.is_empty(), "{tool}");
         }
     }
+}
+
+#[test]
+fn llm_005_qa_lists_live_entities_and_pages_current_document_text() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let evidence = "节点 198.51.100.42 端口 8443/tcp";
+    let mut docs = Vec::new();
+    for title in ["甲记录", "乙记录"] {
+        let added = run(&engine, "note.add", json!({"text":title,"no_parse":true}));
+        let doc = added["document_id"].as_str().unwrap().to_owned();
+        let mut blocks = vec![title, evidence];
+        if title == "乙记录" {
+            blocks.push("节点 198.51.100.43 端口 8443/tcp");
+        }
+        graph::stage_paragraphs(&project.session, &doc, 1, false, &blocks);
+        docs.push(doc);
+    }
+    run(&engine, "extract.run", json!({}));
+    let listed = run(&engine, "entity.list", json!({"type":"ip"}));
+    assert_eq!(listed["items"].as_array().unwrap().len(), 2);
+    let mut tools = Tools::new(&engine, &project.project_id).unwrap();
+    let found = call(&mut tools, "entity_list", json!({"type":"ip","limit":1})).unwrap();
+    assert!(!found.evidence.is_empty(), "实体工具缺口 {:?}", found.gaps);
+    let page: Value = serde_json::from_slice(&found.json).unwrap();
+    let cursor = page["next_cursor"].as_str().expect("实体列表还有一页");
+    let next_page = call(
+        &mut tools,
+        "entity_list",
+        json!({"type":"ip","limit":1,"cursor":cursor}),
+    )
+    .unwrap();
+    let mut counts = Vec::new();
+    for result in [found, next_page] {
+        let summary = result.evidence[0].object.as_ref().unwrap();
+        counts.push(summary["document_count"].as_u64().unwrap());
+        assert!(summary["degree"].is_number());
+        assert!(!result.evidence[0].citable);
+        assert!(tools.recheck(&result.evidence, until(), cancel()).unwrap());
+    }
+    counts.sort_unstable();
+    assert_eq!(counts, [1, 2]);
+
+    let first = call(
+        &mut tools,
+        "doc_show",
+        json!({"document":docs[0],"limit":1}),
+    )
+    .unwrap();
+    assert_eq!(first.evidence[0].excerpt.text, "甲记录");
+    let next = &first.evidence[0].object.as_ref().unwrap()["next_offset"];
+    let second = call(
+        &mut tools,
+        "doc_show",
+        json!({"document":docs[0],"offset":next,"limit":1}),
+    )
+    .unwrap();
+    assert_eq!(second.evidence[0].excerpt.text, evidence);
+    assert!(second.evidence[0].citable);
+    assert!(
+        call(
+            &mut tools,
+            "doc_show",
+            json!({"document":docs[0],"content":true})
+        )
+        .is_err()
+    );
 }
 
 #[test]

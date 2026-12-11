@@ -485,7 +485,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .needs_state(),
         CommandSpec::engine(
             "doc.show",
-            "查看一个文档：元数据、解析摘要（识别出的格式与编码、质量标记）与处理链；--content 按解析结果渲染内容",
+            "查看一个文档与解析结果。问答工具直接读指定文档当前正文，按块分页，下一页用最后一块的 next_offset",
             |engine, params: DocShowDisplayParams| doc_show(engine, params).map(Reply::ok),
         )
         .args(DOC_SHOW_ARGS)
@@ -506,6 +506,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .effect(Effect::ReadOnly)
         .scope(Scope::Project)
         .needs_state()
+        .qa_view(super::qa_tools::DOC_SHOW)
         .sample(sample_doc),
         CommandSpec::engine(
             "doc.provenance",

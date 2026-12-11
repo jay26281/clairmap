@@ -382,7 +382,18 @@
           "type": "array"
         },
         "kind": {
-          "$ref": "#/$defs/QaAnswerKind"
+          "$ref": "#/$defs/QaAnswerKind",
+          "description": "保留事实段提交状态，界面使用 label 展示已知的局限。"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QaAnswerLabel"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "segments": {
           "items": {
@@ -399,8 +410,24 @@
       "type": "object"
     },
     "QaAnswerKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "insufficient",
+            "limited"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "answered",
+          "description": "已提交事实段。此状态不评定答案是否完整或是否答到题意。",
+          "type": "string"
+        }
+      ]
+    },
+    "QaAnswerLabel": {
+      "description": "仅在已有具体缺口时给出用户可见的状态标签。",
       "enum": [
-        "answered",
         "insufficient",
         "limited"
       ],
@@ -521,6 +548,7 @@
       "additionalProperties": false,
       "properties": {
         "admitted_bytes": {
+          "description": "准入的工具回包编码字节，含信封与 JSON 转义。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -536,6 +564,7 @@
           "type": "integer"
         },
         "read_bytes": {
+          "description": "本轮工具实际读到的原文字节，同一来源修订下重叠的区间只计一次。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

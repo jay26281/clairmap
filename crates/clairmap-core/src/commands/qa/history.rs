@@ -282,12 +282,6 @@ pub(super) fn show(engine: &Engine, params: QaShowParams) -> Result<Reply<QaShow
         .map(|row| {
             let sources = decode_sources(&row)?;
             let mut data = row.turn;
-            if let Some(answer) = &mut data.answer
-                && answer.kind == QaAnswerKind::Limited
-                && answer.gaps.is_empty()
-            {
-                answer.kind = QaAnswerKind::Answered;
-            }
             for citation in &mut data.citations {
                 *citation = recheck(citation.clone(), &sources, &tools, deadline);
             }

@@ -243,7 +243,16 @@ pub struct QaSegment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum QaAnswerKind {
+    /// 已提交事实段。此状态不评定答案是否完整或是否答到题意。
     Answered,
+    Insufficient,
+    Limited,
+}
+
+/// 仅在已有具体缺口时给出用户可见的状态标签。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QaAnswerLabel {
     Insufficient,
     Limited,
 }
@@ -267,9 +276,24 @@ pub enum QaGap {
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QaAnswer {
+    /// 保留事实段提交状态，界面使用 label 展示已知的局限。
     pub kind: QaAnswerKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<QaAnswerLabel>,
     pub segments: Vec<QaSegment>,
     pub gaps: Vec<QaGap>,
+}
+
+impl QaAnswer {
+    pub fn label(kind: QaAnswerKind, gaps: &[QaGap]) -> Option<QaAnswerLabel> {
+        if gaps.is_empty() {
+            return None;
+        }
+        Some(match kind {
+            QaAnswerKind::Insufficient => QaAnswerLabel::Insufficient,
+            _ => QaAnswerLabel::Limited,
+        })
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -326,7 +350,9 @@ pub enum QaReason {
 pub struct QaCounts {
     pub model_attempts: u32,
     pub tool_attempts: u32,
+    /// 本轮工具实际读到的原文字节，同一来源修订下重叠的区间只计一次。
     pub read_bytes: u64,
+    /// 准入的工具回包编码字节，含信封与 JSON 转义。
     pub admitted_bytes: u64,
     pub truncated: bool,
     pub citation_count: u32,

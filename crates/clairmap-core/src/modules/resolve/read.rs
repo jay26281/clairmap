@@ -562,8 +562,9 @@ pub(crate) fn entity_page_with(
         filter.include_retired,
         filter.evidence.documents,
     )?;
-    let more = rows.len() > MAX_SCAN as usize;
-    rows.truncate(MAX_SCAN as usize);
+    let scan = page_scan(snap.view) as usize;
+    let more = rows.len() > scan;
+    rows.truncate(scan);
     collect_page(
         snap,
         rows,
@@ -579,6 +580,10 @@ pub(crate) fn entity_page_with(
         start,
         more,
     )
+}
+
+pub(super) fn page_scan(view: &Query<'_>) -> u32 {
+    if view.is_bounded() { 32 } else { MAX_SCAN }
 }
 
 /// 只计默认列表中已有活跃支持的规范类；校验全部支持，不读取实体展示值。
@@ -852,8 +857,9 @@ fn evidence_rows(
     start: &Position,
 ) -> ReadResult<(Vec<(Position, Support)>, bool)> {
     let mut rows = store::evidence_rows(snap.view, canonical, &start.key)?;
-    let more = rows.len() > MAX_SCAN as usize;
-    rows.truncate(MAX_SCAN as usize);
+    let scan = page_scan(snap.view) as usize;
+    let more = rows.len() > scan;
+    rows.truncate(scan);
     Ok((
         rows.into_iter()
             .map(|(basis, s)| {
