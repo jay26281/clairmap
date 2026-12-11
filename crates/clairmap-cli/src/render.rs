@@ -273,6 +273,7 @@ const RENDERERS: &[(&str, Renderer)] = &[
                         detail.mention.entity_type.name_zh(),
                         safe_display(&detail.mention.raw)
                     );
+                    extract::write_confidence(&mut out, detail.confidence_evidence.as_ref());
                     for evidence in detail.evidence {
                         out.push_str(&format!(
                             "  文档：{}  块：{}\n",
@@ -2398,6 +2399,7 @@ fn mention_show(detail: &MentionDetail) -> String {
             ""
         }
     ));
+    extract::write_confidence(&mut out, detail.confidence_evidence.as_ref());
     out.push_str(&format!("  值：{}\n", safe_display(&mention.raw)));
     if !mention.normalized.is_empty() {
         out.push_str(&format!(

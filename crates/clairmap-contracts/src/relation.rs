@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::entity::{GraphEvidence, ProjectionStatus};
+use crate::extract_cmd::ConfidenceEvidence;
 use crate::graph::TypeFilter;
 use crate::ontology::{AttributePair, EntityCategory, EntityType, RelationType, Source, Status};
 
@@ -95,11 +96,34 @@ pub struct RelationSummary {
     pub sources: Vec<Source>,
     #[schemars(range(min = 0.0, max = 1.0))]
     pub confidence: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence_evidence: Option<ConfidenceEvidence>,
+    /// 聚合边包含经核验的各基础边记录，区间由对应块定位。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub records: Vec<RelationRecord>,
     pub evidence_count: u64,
     /// 聚合的有效基础边数；单边或历史详情可省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_edge_count: Option<u64>,
     pub retired: bool,
+}
+
+/// 一条记录证据，只引用既有文档和块，不复制字段或值。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RelationRecord {
+    pub group: String,
+    pub document_id: String,
+    pub from_block_id: String,
+    pub to_block_id: String,
+    pub basis: RelationRecordBasis,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RelationRecordBasis {
+    Structure,
+    SiblingKeys,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

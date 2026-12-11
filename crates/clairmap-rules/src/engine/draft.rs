@@ -651,19 +651,21 @@ impl ExtractSession<'_> {
             !matches!(a.name.as_str(), RECORD_GROUP | RECORD_ROLE | RECORD_LABEL)
                 && !super::confidence::is_internal(&a.name)
         });
-        let whole_field = draft.parent_id.is_none()
-            && draft.parts.is_empty()
+        let field_span = draft.parent_id.is_none()
             && text.get(draft.span.start as usize..draft.span.end as usize) == Some(text.trim());
-        let field = block.field.as_ref().filter(|_| whole_field);
-        let config = block.config.as_ref().filter(|_| whole_field);
+        let whole_field = field_span && draft.parts.is_empty();
+        let bound_port = field_span && draft.role == Role::Bound && draft.parts.len() == 1;
+        let field = block.field.as_ref().filter(|_| whole_field || bound_port);
+        let config = block.config.as_ref().filter(|_| whole_field || bound_port);
         let record = field.and_then(|field| field.evidence(draft.entity_type));
         let config_role = config.and_then(|field| Some((field, field.role(draft.entity_type)?)));
-        if let Some(record) = record {
+        if let Some(record) = record.filter(|r| whole_field || r[1].1 == "port") {
             for (name, value) in record {
                 push_attribute(&mut attributes, name, value);
             }
         }
-        if let Some((field, role)) = config_role {
+        if let Some((field, role)) = config_role.filter(|(_, role)| whole_field || *role == "port")
+        {
             push_attribute(&mut attributes, RECORD_GROUP, &field.group);
             push_attribute(&mut attributes, RECORD_ROLE, role);
         }
@@ -701,9 +703,13 @@ impl ExtractSession<'_> {
         }
         let cap = example.then_some(EXAMPLE_CONFIDENCE_CAP);
         let signals = field
-            .filter(|_| record.is_some())
+            .filter(|_| whole_field && record.is_some())
             .map(|field| field.signals)
-            .or_else(|| config_role.and_then(|(field, _)| field.signals(&draft.value)));
+            .or_else(|| {
+                config_role
+                    .filter(|_| whole_field)
+                    .and_then(|(field, _)| field.signals(&draft.value))
+            });
         let mut confidence = if !partial
             && !draft.unbound
             && let Some(signals) = signals
@@ -716,12 +722,22 @@ impl ExtractSession<'_> {
             });
             signals.fuse(draft.confidence, already_weighted, cap, &mut attributes)
         } else {
-            cap.map_or(draft.confidence, |limit| draft.confidence.min(limit))
+            let score = cap.map_or(draft.confidence, |limit| draft.confidence.min(limit));
+            super::confidence::plain(
+                draft.rule.map(|index| &self.rs.rules[index]),
+                !partial && draft.role != Role::Child,
+                draft.confidence,
+                score,
+                &mut attributes,
+            );
+            score
         };
         if origin == TextOrigin::Ocr
             && let Some(factor) = block_confidence
         {
+            let before = confidence;
             confidence *= factor;
+            super::confidence::after_ocr(&mut attributes, before, confidence);
         }
         let (rule, pack_version) = match draft.rule {
             Some(rule) => (

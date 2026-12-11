@@ -14,7 +14,7 @@ use clairmap_rules::engine::support;
 
 use super::read::{MAX_SUPPORTS, full_id, valid_role};
 use super::replay::{Replay, SupportSlot};
-use crate::infra::db::{Query, Row, SqlError, Tx, enum_text, parse_enum};
+use crate::infra::db::{Query, Row, SqlError, Tx, enum_text, hex_lower, parse_enum};
 use crate::infra::ids::HmacIds;
 use crate::modules::extract::{self, GraphMention};
 
@@ -248,6 +248,40 @@ fn matching_registration<'a>(
     .then_some(witness))
 }
 
+/// 仅为关系所需的明示主机名分配记录范围身份。它不能据地址或同名合并成全局主机。
+fn record_hosts<'a>(facts: impl Iterator<Item = &'a GraphMention>) -> BTreeSet<&'a str> {
+    let mut records = BTreeMap::<_, (usize, Option<&str>, usize, usize)>::new();
+    for fact in facts.filter(|m| eligible(m) && !m.example && m.source == Source::Rule) {
+        let Some((group, role)) = support::record_role(&fact.attributes) else {
+            continue;
+        };
+        let (targets, host, accounts, ports) = records.entry(group).or_default();
+        match (role, fact.entity_type) {
+            ("host", EntityType::Host) => {
+                *targets += 1;
+                *host = Some(fact.id.as_str());
+            }
+            ("ip", EntityType::Ip)
+            | ("domain", EntityType::Domain)
+            | ("url", EntityType::Url)
+            | ("service", EntityType::Service) => *targets += 1,
+            ("account", EntityType::Account) => *accounts += 1,
+            ("port", EntityType::Service) => *ports += 1,
+            _ => {}
+        }
+    }
+    records
+        .into_values()
+        .filter_map(|(targets, host, accounts, ports)| {
+            if targets == 1 && (accounts == 1 || ports == 1) {
+                host
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn plan<'a>(input: &DocProjectionInput<'a>, include_manual: bool) -> Result<Plan<'a>, SqlError> {
     if input.mentions.len() > MAX_DOCUMENT_MENTIONS
         || input.winners.len() > MAX_DOCUMENT_MENTIONS
@@ -273,6 +307,7 @@ fn plan<'a>(input: &DocProjectionInput<'a>, include_manual: bool) -> Result<Plan
         }
     }
     let mut plan = Plan::default();
+    let host_births = record_hosts(winners.iter().filter_map(|id| by_id.get(id).copied()));
     let peers = |fact: &GraphMention| {
         overlap_key(fact)
             .and_then(|key| by_location.get(&key))
@@ -318,37 +353,51 @@ fn plan<'a>(input: &DocProjectionInput<'a>, include_manual: bool) -> Result<Plan
                     group,
                 )?;
             }
-            IdScheme::Random if include_manual => {
-                let Some(replay) = input.replay else {
-                    continue;
-                };
+            IdScheme::Random => {
                 let mut registered = None;
-                for support in &group {
-                    if let Some(registration) =
-                        matching_registration(replay, support, input.generation)?
-                    {
-                        // 不把在两个提及上独立登记的 UUID 自动合并。保留当前代表的明确登记。
-                        if registered.is_none() || support.id == fact.id {
-                            registered = Some(registration);
+                if include_manual && let Some(replay) = input.replay {
+                    for support in &group {
+                        if let Some(registration) =
+                            matching_registration(replay, support, input.generation)?
+                        {
+                            // 不把在两个提及上独立登记的 UUID 自动合并。
+                            if registered.is_none() || support.id == fact.id {
+                                registered = Some(registration);
+                            }
                         }
                     }
                 }
-                if let Some(identity) = registered {
+                let basis = if let Some(identity) = registered {
+                    Some(seed(
+                        identity.id.clone(),
+                        identity.entity_type,
+                        identity.identity_kind,
+                        None,
+                    ))
+                } else if host_births.contains(fact.id.as_str()) {
+                    let digest = input
+                        .ids
+                        .labelled("record-host", &[fact.id.as_bytes()])
+                        .map_err(|_| SqlError::row_shape(0))?;
+                    Some(seed(
+                        format!("ent_{}", hex_lower(&digest[..16])),
+                        EntityType::Host,
+                        EntityIdentityKind::RecordScoped,
+                        None,
+                    ))
+                } else {
+                    None
+                };
+                if let Some(basis) = basis {
                     add(
                         &mut plan,
-                        seed(
-                            identity.id.clone(),
-                            identity.entity_type,
-                            identity.identity_kind,
-                            None,
-                        ),
+                        basis,
                         &DecisionSupportRole::Direct {},
                         input.generation,
                         group,
                     )?;
                 }
             }
-            IdScheme::Random => {}
         }
     }
     let mut bindings = BTreeMap::<_, (bool, BTreeMap<&str, (u32, &str, &GraphMention)>)>::new();

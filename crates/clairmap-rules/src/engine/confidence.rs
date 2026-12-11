@@ -22,6 +22,103 @@ pub fn read(attributes: &[AttributePair]) -> Option<ConfidenceEvidence> {
     serde_json::from_str(&record.value).ok()
 }
 
+pub fn is_fused(attributes: &[AttributePair]) -> bool {
+    read(attributes).is_some_and(|evidence| {
+        evidence.contributions.iter().any(|c| {
+            matches!(
+                c.signal,
+                Signal::LabelExact | Signal::LabelAlias | Signal::LabelFuzzy
+            )
+        })
+    })
+}
+
+/// 旧提及只保存最终分数。读取时据实标明历史分数，避免推测旧规则的校验结果。
+pub fn explain(attributes: &[AttributePair], score: f32) -> ConfidenceEvidence {
+    let mut evidence = read(attributes).unwrap_or_else(|| ConfidenceEvidence {
+        version: VERSION,
+        prior: score,
+        band: ConfidenceBand::of(score),
+        contributions: vec![ConfidenceContribution {
+            signal: Signal::StoredScore,
+            delta: 0.0,
+        }],
+        example_capped: false,
+    });
+    evidence.band = ConfidenceBand::of(score);
+    evidence
+}
+
+fn log_odds(p: f32) -> f32 {
+    let p = p.clamp(0.000_001, 0.999_999);
+    (p / (1.0 - p)).ln()
+}
+
+fn write(attributes: &mut Vec<AttributePair>, evidence: &ConfidenceEvidence) {
+    if let Ok(value) = serde_json::to_string(evidence) {
+        attributes.retain(|a| !is_internal(&a.name));
+        attributes.push(AttributePair {
+            name: ATTRIBUTE.into(),
+            value,
+        });
+    }
+}
+
+/// 记录规则已经做过的计算，分数仍由原有路径决定。
+pub(super) fn plain(
+    rule: Option<&super::rule::CompiledRule>,
+    checked: bool,
+    adjusted: f32,
+    score: f32,
+    attributes: &mut Vec<AttributePair>,
+) {
+    let mut contributions = Vec::new();
+    let prior = if let Some(rule) = rule {
+        let base = rule.base_confidence();
+        let signal = if rule.validators.is_empty() && rule.min_entropy.is_none() {
+            Signal::ValidatorNotConfigured
+        } else if checked {
+            Signal::ValidatorPassed
+        } else {
+            Signal::ValidatorSkipped
+        };
+        contributions.push(ConfidenceContribution {
+            signal,
+            delta: log_odds(base) - log_odds(rule.confidence),
+        });
+        if adjusted != base {
+            contributions.push(ConfidenceContribution {
+                signal: Signal::RuleContext,
+                delta: log_odds(adjusted) - log_odds(base),
+            });
+        }
+        rule.confidence
+    } else {
+        adjusted
+    };
+    write(
+        attributes,
+        &ConfidenceEvidence {
+            version: VERSION,
+            prior,
+            band: ConfidenceBand::of(score),
+            contributions,
+            example_capped: score < adjusted,
+        },
+    );
+}
+
+pub(super) fn after_ocr(attributes: &mut Vec<AttributePair>, before: f32, after: f32) {
+    let mut evidence = explain(attributes, after);
+    if before != after {
+        evidence.contributions.push(ConfidenceContribution {
+            signal: Signal::OcrConfidence,
+            delta: log_odds(after) - log_odds(before),
+        });
+    }
+    write(attributes, &evidence);
+}
+
 /// 形态描述与校验结果独立。未知类型和无法判断的值不贡献分量。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Shape {
@@ -198,30 +295,17 @@ impl Signals {
         .filter(|(_, delta)| *delta != 0.0)
         .map(|(signal, delta)| ConfidenceContribution { signal, delta })
         .collect();
-        let p = prior.clamp(0.000_001, 0.999_999);
-        let log_odds = (p / (1.0 - p)).ln() + contributions.iter().map(|c| c.delta).sum::<f32>();
+        let log_odds = log_odds(prior) + contributions.iter().map(|c| c.delta).sum::<f32>();
         let fused = 1.0 / (1.0 + (-log_odds).exp());
         let score = cap.map_or(fused, |cap| fused.min(cap));
-        let band = if score >= 0.80 {
-            ConfidenceBand::High
-        } else if score >= 0.50 {
-            ConfidenceBand::Medium
-        } else {
-            ConfidenceBand::Low
-        };
         let evidence = ConfidenceEvidence {
             version: VERSION,
             prior,
-            band,
+            band: ConfidenceBand::of(score),
             contributions,
             example_capped: score < fused,
         };
-        if let Ok(value) = serde_json::to_string(&evidence) {
-            attributes.push(AttributePair {
-                name: ATTRIBUTE.into(),
-                value,
-            });
-        }
+        write(attributes, &evidence);
         score
     }
 }

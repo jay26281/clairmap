@@ -238,7 +238,10 @@ pub(crate) fn mention_detail(
     };
     let mut attributes: Vec<AttributePair> =
         serde_json::from_str(&row.attributes).map_err(|_| SqlError::row_shape(15))?;
-    let confidence_evidence = clairmap_rules::engine::confidence::read(&attributes);
+    let confidence_evidence = Some(clairmap_rules::engine::confidence::explain(
+        &attributes,
+        row.confidence as f32,
+    ));
     attributes.retain(|a| {
         !clairmap_rules::engine::support::is_internal(&a.name)
             && !clairmap_rules::engine::confidence::is_internal(&a.name)
@@ -339,7 +342,10 @@ pub(crate) fn mention_show_output(
     Ok(Some(MentionShowOutput::Projected(MentionDisplayV1 {
         projection: MentionProjectionVersion::MentionDisplayV1,
         mention,
-        confidence_evidence: clairmap_rules::engine::confidence::read(&attributes),
+        confidence_evidence: Some(clairmap_rules::engine::confidence::explain(
+            &attributes,
+            row.confidence as f32,
+        )),
         evidence,
         candidates,
         children,
