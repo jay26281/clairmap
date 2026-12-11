@@ -117,6 +117,101 @@ fn get<'a>(mentions: &'a [CandidateMention], id: &str, kind: EntityType) -> &'a 
 }
 
 #[test]
+fn ext_012_path_literals_do_not_act_as_nested_configuration_keys() {
+    use clairmap_contracts::ir::{FieldPathSegment, FieldRecord, FieldRecordKind, FieldStructure};
+
+    let rules = rules();
+    let mut session = rules.begin(doc(), BUDGET);
+    let keys = [
+        ("settings.password", vec!["settings.password"], 1),
+        ("settings.password", vec!["settings", "password"], 9),
+        ("settings.username", vec!["settings", "username"], 9),
+        ("settings.username", vec!["settings", "username"], 80),
+    ];
+    for (index, (legacy, segments, start)) in keys.into_iter().enumerate() {
+        let value = if index < 2 {
+            "Synthetic#52"
+        } else {
+            "sample_user"
+        };
+        session
+            .feed(&BlockInput {
+                seq: index as u32,
+                block_id: &format!("config_{index}"),
+                parent_seq: None,
+                kind: &BlockKind::KeyValue { key: legacy.into() },
+                text: value,
+                locator: &Locator {
+                    structure: Some(FieldStructure {
+                        version: 1,
+                        label: None,
+                        record: FieldRecord {
+                            kind: FieldRecordKind::Object,
+                            start,
+                        },
+                        path: segments
+                            .into_iter()
+                            .map(|name| FieldPathSegment::Key { name: name.into() })
+                            .collect(),
+                    }),
+                    ..Locator::default()
+                },
+                hidden: None,
+                origin: TextOrigin::Native,
+                confidence: None,
+            })
+            .expect("配置值");
+    }
+    let mentions = session.finish().unwrap().mentions;
+    assert!(
+        !mentions
+            .iter()
+            .any(|m| m.block_id == "config_0" && m.entity_type == EntityType::Credential)
+    );
+    let password = get(&mentions, "config_1", EntityType::Credential);
+    let account = get(&mentions, "config_2", EntityType::Account);
+    let other = get(&mentions, "config_3", EntityType::Account);
+    assert!(attribute(password, RECORD_GROUP).is_some());
+    assert_eq!(
+        attribute(password, RECORD_GROUP),
+        attribute(account, RECORD_GROUP)
+    );
+    assert_ne!(
+        attribute(account, RECORD_GROUP),
+        attribute(other, RECORD_GROUP)
+    );
+}
+
+#[test]
+fn ext_008_code_password_literals_exclude_defaults_fixtures_and_placeholders() {
+    let kind = || BlockKind::Code { language: None };
+    let mentions = extract(
+        &rules(),
+        &[
+            (kind(), r#"password = "Synthetic#52""#),
+            (kind(), r#"connection.setPassword("Synthetic#53");"#),
+            (
+                kind(),
+                r#"CREATE USER analyst IDENTIFIED BY "Synthetic#54";"#,
+            ),
+            (kind(), r#"def connect(password="Synthetic#55"):"#),
+            (kind(), r#"const fixture_password = "Synthetic#56";"#),
+            (kind(), r#"fixture.setPassword("Synthetic#57");"#),
+            (kind(), r#"setPassword("${APP_PASSWORD}");"#),
+        ],
+    );
+    let blocks: std::collections::BTreeSet<_> = mentions
+        .iter()
+        .filter(|m| m.entity_type == EntityType::Credential)
+        .map(|m| m.block_id.as_str())
+        .collect();
+    assert_eq!(
+        blocks,
+        ["block_0", "block_1", "block_2"].into_iter().collect()
+    );
+}
+
+#[test]
 fn prs_001_structured_labels_keep_value_locators() {
     let mentions = extract(
         &rules(),

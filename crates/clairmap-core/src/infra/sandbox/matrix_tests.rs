@@ -424,6 +424,7 @@ fn matrix_sbx_004_windows_without_lpac_is_l0_n_and_runs_only_at_l0() {
                     slot: 1,
                     kind: &kind,
                     events,
+                    structure: false,
                     reject_below_minimum: true,
                 },
             )

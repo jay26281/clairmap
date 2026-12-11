@@ -669,6 +669,159 @@
         }
       ]
     },
+    "FieldPathSegment": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "key",
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "index": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "index",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "index"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "element",
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            "occurrence": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "occurrence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "attribute",
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FieldRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/FieldRecordKind"
+        },
+        "start": {
+          "description": "记录起点在解码后的 UTF-8 文本中的字节偏移。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "start"
+      ],
+      "type": "object"
+    },
+    "FieldRecordKind": {
+      "enum": [
+        "object",
+        "array_element",
+        "section",
+        "element",
+        "dictionary"
+      ],
+      "type": "string"
+    },
+    "FieldStructure": {
+      "additionalProperties": false,
+      "description": "字段的原始结构。键里的点或方括号属于该键本身。",
+      "properties": {
+        "label": {
+          "description": "配对模式从原文确定的标签。普通字段直接取路径末段。",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "items": {
+            "$ref": "#/$defs/FieldPathSegment"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        "record": {
+          "$ref": "#/$defs/FieldRecord"
+        },
+        "version": {
+          "format": "uint8",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "path",
+        "record"
+      ],
+      "type": "object"
+    },
     "FormatInfo": {
       "additionalProperties": false,
       "description": "格式识别结果（PRS-002）。",
@@ -841,6 +994,17 @@
             }
           ],
           "description": "块在源文件解码后文本中的字节区间。"
+        },
+        "structure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldStructure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "解析得到的字段与记录证据。块 ID 的定位摘要不包含结构证据。"
         }
       },
       "type": "object"

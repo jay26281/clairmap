@@ -109,7 +109,7 @@ fn parser_case(input: &[u8]) {
     let mut hello = tests::hello();
     hello.worker_kind = kind.clone();
     let result = match kind {
-        WorkerKind::Text => crate::kinds::text::run_session(&mut conn, &hello),
+        WorkerKind::Text => crate::kinds::text::run_session(&mut conn, &hello, true),
         WorkerKind::Container => crate::kinds::container::run_session(&mut conn, &hello),
         WorkerKind::Pdf => crate::kinds::pdf::run_session(&mut conn, &hello),
         WorkerKind::Image => crate::kinds::image::run_session(&mut conn, &hello),

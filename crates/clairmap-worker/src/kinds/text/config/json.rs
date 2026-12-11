@@ -10,6 +10,7 @@
 use super::CONFIG_MAX_DEPTH;
 use super::common;
 use super::common::{Collected, KeyPath, LineIndex};
+use clairmap_contracts::ir::FieldRecordKind;
 
 /// 栈的一层（只用来数深度与校验括号配对）。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,7 +50,12 @@ fn value(
 ) -> bool {
     let start = *i;
     match bytes.get(*i) {
-        Some(b'{') => object(text, bytes, i, lines, out, stack, path),
+        Some(b'{') => {
+            let previous = path.set_record(FieldRecordKind::Object, start);
+            let result = object(text, bytes, i, lines, out, stack, path);
+            path.restore_record(previous);
+            result
+        }
         Some(b'[') => array(text, bytes, i, lines, out, stack, path),
         Some(b'"') => {
             if !skip_string(bytes, i) {
@@ -258,6 +264,10 @@ fn object(
         stack.pop();
         return true;
     }
+    let mut aliases = 0u32;
+    let mut values = 0u32;
+    let mut label = None;
+    let mut paired_value = None;
     loop {
         skip_ws(bytes, i);
         if bytes.get(*i) != Some(&b'"') {
@@ -274,15 +284,35 @@ fn object(
         }
         *i += 1;
         skip_ws(bytes, i);
+        let first = out.blocks.len();
+        let is_string = bytes.get(*i) == Some(&b'"');
         path.push(&key);
         if !value(text, bytes, i, lines, out, stack, path) {
             return false;
         }
         path.pop();
+        let direct = (is_string && out.blocks.len() == first + 1).then_some(first);
+        match key.as_str() {
+            "key" | "name" => {
+                aliases += 1;
+                label = direct;
+            }
+            "value" => {
+                values += 1;
+                paired_value = direct;
+            }
+            _ => {}
+        }
         skip_ws(bytes, i);
         match bytes.get(*i) {
             Some(b',') => *i += 1,
             Some(b'}') => {
+                if aliases == 1
+                    && values == 1
+                    && let (Some(label), Some(value)) = (label, paired_value)
+                {
+                    out.pair(label, value);
+                }
                 *i += 1;
                 stack.pop();
                 return true;
@@ -315,11 +345,13 @@ fn array(
     let mut index = 0usize;
     loop {
         skip_ws(bytes, i);
+        let previous = path.set_record(FieldRecordKind::ArrayElement, *i);
         path.push_index(index);
         if !value(text, bytes, i, lines, out, stack, path) {
             return false;
         }
         path.pop();
+        path.restore_record(previous);
         index = index.saturating_add(1);
         skip_ws(bytes, i);
         match bytes.get(*i) {

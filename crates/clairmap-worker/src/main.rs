@@ -96,7 +96,7 @@ fn main() {
         fail(Step::LockDown, &error);
     }
 
-    let code = run(&kind, hello);
+    let code = run(&kind, hello, launch.structure);
     if code != 0 {
         std::process::exit(code);
     }
@@ -139,7 +139,7 @@ fn confine_and_check(kind: &WorkerKind) -> Hello {
 }
 
 /// 第 8 步起：发 `hello`，进入会话。返回退出码。
-fn run(kind: &WorkerKind, hello: Hello) -> i32 {
+fn run(kind: &WorkerKind, hello: Hello, structure: bool) -> i32 {
     match kind {
         WorkerKind::Selfcheck => {
             let mut conn = session::open(Role::Probe);
@@ -147,7 +147,7 @@ fn run(kind: &WorkerKind, hello: Hello) -> i32 {
         }
         WorkerKind::Text => {
             let mut conn = session::open(Role::Task);
-            session::exit_code(kinds::text::run_session(&mut conn, &hello))
+            session::exit_code(kinds::text::run_session(&mut conn, &hello, structure))
         }
         WorkerKind::Container => {
             let mut conn = session::open(Role::Task);
