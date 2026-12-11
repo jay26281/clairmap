@@ -4,15 +4,17 @@
   // 筛选与排序是 doc.list 的参数（D136）；视图“导入记录”列出批次（batch.list）。
   import { untrack } from "svelte";
 
-  import type { BatchList, DocList, DocumentSummary, LlmCandidate, ProvenanceList } from "../lib/commands";
+  import type { BatchList, DeleteResult, DocDetail, DocList, DocumentSummary, LlmCandidate, ProvenanceList } from "../lib/commands";
   import DocAnalysis from "../lib/components/DocAnalysis.svelte";
   import DocEntities from "../lib/components/DocEntities.svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import NotePanel from "../lib/components/NotePanel.svelte";
   import Pager from "../lib/components/Pager.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import { bytesText, timeText } from "../lib/format";
   import { label, t } from "../lib/i18n";
+  import { deleteSummary, writeEnding } from "../lib/lifecycle";
   import { loadMentions } from "../lib/mentions.svelte";
   import { BATCH_TYPE, DOCUMENT_TYPE } from "../lib/registry";
   import {
@@ -57,8 +59,12 @@
   let provenance = $state<ProvenanceList | null>(null);
   let inspectorError = $state<{ code: string; message: string; hint?: string } | null>(null);
   let reparseBusy = $state(false);
+  let deleteBusy = $state(false);
   /** 检视器的标签页（原型的 .ihead）：本文的实体、出处。 */
-  let inspTab = $state<"entities" | "provenance" | "llm">("entities");
+  let inspTab = $state<"entities" | "provenance" | "llm" | "note">("entities");
+  /** 选中的资料是哪条笔记：路由带着就用它，否则看 `doc show` 的 notes（取当前版本那一条）。 */
+  let noteOfDoc = $state<{ doc: string; note: string } | null>(null);
+  const noteId = $derived(route?.note ?? (noteOfDoc && noteOfDoc.doc === selected ? noteOfDoc.note : null));
   /** 点模型候选的次数：同一条再点一次也重新定位。 */
   let locateStep = 0;
 
@@ -194,6 +200,38 @@
     }
   }
 
+  // 选中的文档变了就看它是不是笔记（检视器的“笔记”分页）。
+  $effect(() => {
+    const id = selected;
+    noteOfDoc = null;
+    if (id && available("note.history") && !route?.note) {
+      void call<DocDetail>("doc.show", withProject({ document: id })).then((outcome) => {
+        const notes = outcome.data?.notes ?? [];
+        const found = notes.find((entry) => entry.state === "current") ?? notes[0];
+        if (selected === id && found) {
+          noteOfDoc = { doc: id, note: found.note_id };
+        }
+      });
+    }
+  });
+  $effect(() => {
+    if (inspTab === "note" && !noteId) {
+      inspTab = "entities";
+    }
+  });
+
+  /** 笔记编辑后当前版本是一份新资料：切过去，带着笔记 ID。 */
+  function noteEdited(document: string): void {
+    const note = noteId;
+    navigate({ page: "docs", filters, view, doc: document, ...(note ? { note } : {}) });
+    void load(offset);
+  }
+
+  async function noteDeleted(): Promise<void> {
+    closeDoc();
+    await load(offset);
+  }
+
   // 选中的文档变了就取它的出处（检视器）。
   $effect(() => {
     const id = selected;
@@ -259,6 +297,31 @@
     } else {
       inspectorError = outcome.error ?? null;
     }
+  }
+
+  /**
+   * 删除资料：确认框在 Rust 一侧（确认文字是核心给的，含涉及几份、几份保留、不能恢复），点了取消只说一声。
+   * 删完说清处置计数（提示留着，等用户自己关），关掉阅读器、刷新列表与计数；图谱投影的结果由核心的提示代码显示。
+   */
+  async function removeDoc(id: string): Promise<void> {
+    deleteBusy = true;
+    const outcome = await call<DeleteResult>("doc.delete", withProject({ document: id }));
+    deleteBusy = false;
+    const ending = writeEnding(outcome);
+    if (ending === "cancelled") {
+      pushNotice(outcome.error?.message ?? "", { sticky: false });
+      return;
+    }
+    if (ending !== "done" || !outcome.data) {
+      inspectorError = outcome.error ?? null;
+      return;
+    }
+    const result = outcome.data;
+    pushNotice(t("docs.delete.done", { summary: deleteSummary(result) }), { sticky: true });
+    if (selected === id) {
+      closeDoc();
+    }
+    await Promise.all([load(view === "batches" ? 0 : offset), refreshStats()]);
   }
 
   function rowSummary(doc: DocumentSummary): string {
@@ -398,6 +461,9 @@
       <div class="ihead">
         <button type="button" class="itab" class:on={inspTab === "entities"} onclick={() => (inspTab = "entities")}>{t("inspector.tab.entities")}</button>
         <button type="button" class="itab" class:on={inspTab === "provenance"} onclick={() => (inspTab = "provenance")}>{t("inspector.tab.provenance")}</button>
+        {#if noteId && available("note.history")}
+          <button type="button" class="itab" class:on={inspTab === "note"} onclick={() => (inspTab = "note")}>{t("inspector.tab.note")}</button>
+        {/if}
         {#if available("llm.candidates")}
           <button type="button" class="itab" class:on={inspTab === "llm"} onclick={() => (inspTab = "llm")}>{t("inspector.tab.llm")}</button>
         {/if}
@@ -406,7 +472,9 @@
       </div>
       <div class="ibody">
         <ErrorBox error={inspectorError} />
-        {#if inspTab === "llm"}
+        {#if inspTab === "note" && noteId}
+          {#key noteId}<NotePanel note={noteId} doc={selected} onEdited={noteEdited} onDeleted={noteDeleted} />{/key}
+        {:else if inspTab === "llm"}
           {#key selected}<DocAnalysis doc={selected} onLocate={locateCandidate} />{/key}
         {:else if inspTab === "entities"}
           <DocEntities onExtract={() => reextract(selected)} extractBusy={app.job !== null || projectArchived()} />
@@ -425,6 +493,10 @@
           <div class="chip-row wrap">
             {#if available("doc.reparse")}
               <button type="button" class="sm" disabled={reparseBusy || projectArchived()} onclick={() => reparse(selected)}><Icon name="parse" size={14} /> {t("docs.reparse")}</button>
+            {/if}
+            <!-- 只有笔记出处的资料不能按资料删（核心要求改用 note delete，在“笔记”分页） -->
+            {#if available("doc.delete") && provenance?.provenance.some((entry) => entry.method !== "note")}
+              <button type="button" class="sm danger" disabled={deleteBusy || projectArchived()} onclick={() => removeDoc(selected)}><Icon name="trash" size={14} /> {t("docs.delete")}</button>
             {/if}
             {#if provenance?.provenance[0]}
               {@const first = provenance.provenance[0]}

@@ -274,7 +274,8 @@
     if (hit.kind === "file_name" || hit.kind === "source") {
       setInspectorOpen(true);
     }
-    navigate({ page: "docs", filters: {}, doc: hit.document_id, ...(at ? { at } : {}) });
+    const note = hit.location.type === "note" ? hit.location.note_id : undefined;
+    navigate({ page: "docs", filters: {}, doc: hit.document_id, ...(at ? { at } : {}), ...(note ? { note } : {}) });
   }
 
   void loadIndex();
