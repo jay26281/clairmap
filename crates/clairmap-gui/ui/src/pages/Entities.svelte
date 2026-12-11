@@ -1,6 +1,6 @@
 <script lang="ts">
   import { askWith, qaReady } from "../lib/qa-state.svelte";
-  import { bandOfScore, strongestEvidence, topSignals, type ConfidenceEvidence } from "../lib/confidence";
+  import { BANDS, bandOfScore, onlyStoredScore, relationBand, strongestEvidence, topSignals, type ConfidenceEvidence } from "../lib/confidence";
   // 实体与关系（gui.md 第 6.7 节，G4 第一部分；GRF-001，切片 9b 的 entity / relation 命令）：只读的列表、详情与证据。
   // 核心按原值输出（ADR-0046），标签、规范值、别名、属性都来自资料，一律经 SafeText 显示。
   // 列表按游标分页（核心不给总数）；图谱投影没完成时空页不代表没有：projection 的状态照实说明，旧项目给出“补建图谱”。
@@ -72,7 +72,9 @@
     (view === "relations" ? relations?.projection : entities?.projection) ?? null,
   );
   const nextCursor = $derived(view === "relations" ? relations?.next_cursor : entities?.next_cursor);
-  const filtered = $derived(route.type !== undefined || route.state !== undefined);
+  const filtered = $derived(route.type !== undefined || route.state !== undefined || route.band !== undefined);
+  /** 实体的档位筛选交给核心（`entity list --band`，游标与档位绑定）；核心没有这个参数时不出现。 */
+  const bandFilter = $derived(view !== "relations" && hasArg("entity.list", "band"));
   const backfillRunnable = $derived(available("extract.run") && hasArg("extract.run", "all"));
 
   async function loadList(cursor?: string): Promise<void> {
@@ -83,6 +85,7 @@
     const params = {
       ...(route.type ? { type: route.type } : {}),
       ...(route.state ? { state: route.state } : {}),
+      ...(route.band && view !== "relations" && hasArg("entity.list", "band") ? { band: route.band } : {}),
       limit: PAGE,
       ...(cursor ? { cursor } : {}),
     };
@@ -125,7 +128,8 @@
 
   // 视图或筛选变了：从首页重新列。
   $effect(() => {
-    void [view, route.type, route.state];
+    // 换档位时游标作废：从第一页重取（loadList 不带游标）。
+    void [view, route.type, route.state, route.band];
     untrack(() => void loadList());
   });
 
@@ -235,6 +239,7 @@
       detailError = outcome.ok ? null : (outcome.error ?? null);
       detailPending = outcome.projection ?? null;
       void loadEvidence(relation?.evidence ?? []);
+      void loadNames(relation?.relation.records ?? []);
     } else {
       const outcome = await call<EntityShow>("entity.show", withProject({ id }));
       if (mine !== detailSeq) {
@@ -365,7 +370,7 @@
   // —— 证据所在文档的名字（doc.show 不带正文，逐份取一次） ——
   let names = $state<Record<string, string>>({});
 
-  async function loadNames(evidence: GraphEvidence[]): Promise<void> {
+  async function loadNames(evidence: readonly { document_id: string }[]): Promise<void> {
     const wanted = [...new Set(evidence.map((item) => item.document_id))].filter((doc) => names[doc] === undefined);
     let next = 0;
     const worker = async (): Promise<void> => {
@@ -440,6 +445,11 @@
       }
     };
     await Promise.all(Array.from({ length: 4 }, worker));
+  }
+
+  /** 关系的记录与两端：只有块 ID，到阅读器里滚到那一块并标出。 */
+  function openBlock(document: string, block: string): void {
+    navigate({ page: "docs", filters: {}, doc: document, at: { query: "", block } });
   }
 
   function openEvidence(item: GraphEvidence): void {
@@ -562,6 +572,19 @@
   {/if}
 {/snippet}
 
+{#snippet signalLine(evidence: ConfidenceEvidence | null, title: "confidence.signals" | "confidence.signals.entity")}
+  {#if evidence && onlyStoredScore(evidence)}
+    <div class="muted small">{t("confidence.stored")}</div>
+  {:else if evidence && topSignals(evidence).length > 0}
+    <div class="conf-signals">
+      <span class="muted">{t(title)}</span>
+      {#each topSignals(evidence) as entry (entry.signal)}
+        <span class="tag" class:up={entry.delta > 0} class:down={entry.delta < 0}>{label("confidence.signal", entry.signal)} {entry.delta > 0 ? "↑" : "↓"}</span>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet stateTag(state: GraphState, retired: boolean)}
   <span class={`tag graph-${state}`}>{label("graph.state", state)}</span>
   {#if retired}<span class="tag">{t("graph.retired")}</span>{/if}
@@ -662,6 +685,14 @@
         <button type="button" class="chip" class:on={route.state === state} onclick={() => setRoute({ state, selected: undefined }, false)}>{label("graph.state", state)}</button>
       {/each}
     </div>
+    {#if bandFilter}
+      <div class="chip-row wrap list-chips" role="group" aria-label={t("confidence.filter")}>
+        <button type="button" class="chip" class:on={!route.band} onclick={() => setRoute({ band: undefined, selected: undefined }, false)}>{t("confidence.all")}</button>
+        {#each BANDS as band (band)}
+          <button type="button" class="chip" class:on={route.band === band} onclick={() => setRoute({ band, selected: undefined }, false)}>{label("confidence.band", band)}</button>
+        {/each}
+      </div>
+    {/if}
     {#if view === "relations"}
       <!-- 关系类型有五十多种：平时收成一个胶囊（当前类型），点开再列全部 -->
       <div class="chip-row wrap list-chips" role="group" aria-label={t("graph.filter.type")}>
@@ -757,14 +788,7 @@
             <span class="tag">{t("graph.confidence", { value: percent(summary.confidence) })}</span>
             <span class="tag">{t("graph.detail.sources.tag", { sources: summary.sources.map((source) => label("graph.source", source)).join("、") })}</span>
           </div>
-          {#if entitySignals && topSignals(entitySignals).length > 0}
-            <div class="conf-signals">
-              <span class="muted">{t("confidence.signals.entity")}</span>
-              {#each topSignals(entitySignals) as entry (entry.signal)}
-                <span class="tag" class:up={entry.delta > 0} class:down={entry.delta < 0}>{label("confidence.signal", entry.signal)} {entry.delta > 0 ? "↑" : "↓"}</span>
-              {/each}
-            </div>
-          {/if}
+          {@render signalLine(entitySignals, "confidence.signals.entity")}
           {#if available("relation.list")}
             <!-- 图谱（G5）：以这个实体为起点看邻域 -->
             <div class="row"><button type="button" class="sm" onclick={() => navigate({ page: "graph", seed: summary.id })}><Icon name="graph" size={14} /> {t("graph.view.open")}</button></div>
@@ -846,14 +870,33 @@
         {:else if relation}
           {@const summary = relation.relation}
           {@const groups = evidenceByBase(relation.evidence)}
+          {@const rband = relationBand(summary.confidence, summary.confidence_evidence)}
           <div class="tag-row">
             {@render stateTag(summary.state, summary.retired)}
+            <span class={`tag band-${rband}`}>{label("confidence.band", rband)}</span>
             <span class="tag">{t("graph.confidence", { value: percent(summary.confidence) })}</span>
             <span class="tag">{t("graph.detail.sources.tag", { sources: summary.sources.map((source) => label("graph.source", source)).join("、") })}</span>
             {#if (summary.base_edge_count ?? 1) > 1}
               <span class="tag" title={t("graph.relation.base.hint")}>{t("graph.relation.base", { count: summary.base_edge_count ?? 1 })}</span>
             {/if}
           </div>
+          {@render signalLine(summary.confidence_evidence ?? null, "confidence.signals")}
+          {#if (summary.records ?? []).length > 0}
+            <div class="section-title">{t("relation.records", { count: summary.records?.length ?? 0 })}</div>
+            {#each summary.records ?? [] as record, index (index)}
+              <div class="rel-record">
+                <span class="evid-loc">
+                  <Icon name="file" size={14} />
+                  {#if names[record.document_id]}<span class="ell"><SafeText value={names[record.document_id] ?? ""} /></span>{/if}
+                  <span class="tag">{label("relation.record.basis", record.basis)}</span>
+                </span>
+                <span class="row">
+                  <button type="button" class="link" onclick={() => openBlock(record.document_id, record.from_block_id)}>{t("relation.record.from")}</button>
+                  <button type="button" class="link" onclick={() => openBlock(record.document_id, record.to_block_id)}>{t("relation.record.to")}</button>
+                </span>
+              </div>
+            {/each}
+          {/if}
           <div class="section-title">{t("graph.detail.attributes")}</div>
           <dl class="facts">
             <dt>{t("graph.detail.from")}</dt>
@@ -921,7 +964,10 @@
         {@render stateTag(item.state, item.retired)}
       </span>
       <span class="item-sub">
-        <span class="ell">{relationSub(item)}</span>
+        <span class="ell">{relationSub(item)}</span><span class="spacer"></span><span
+          class={`tag band-${relationBand(item.confidence, item.confidence_evidence)}`}
+          title={t("graph.confidence", { value: percent(item.confidence) })}>{label("confidence.band", relationBand(item.confidence, item.confidence_evidence))}</span
+        >
       </span>
     </span>
   </button>

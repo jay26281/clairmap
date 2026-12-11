@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { STRONGEST_LOOKUPS, strongestEvidence, BAND_THRESHOLDS, bandOf, bandOfScore, CONFIDENCE_SIGNALS, internalAttribute, recordInfo, recordSiblings, topSignals, type ConfidenceEvidence } from "./confidence";
+import { onlyStoredScore, relationBand, STRONGEST_LOOKUPS, strongestEvidence, BAND_THRESHOLDS, bandOf, bandOfScore, CONFIDENCE_SIGNALS, internalAttribute, recordInfo, recordSiblings, topSignals, type ConfidenceEvidence } from "./confidence";
 import { zhCN } from "./messages/zh-CN";
 
 const evidence: ConfidenceEvidence = {
@@ -32,6 +32,20 @@ describe("置信度档位", () => {
     expect(bandOf(evidence)).toBe("high");
     expect(bandOf(undefined)).toBeNull();
     expect(bandOf(null)).toBeNull();
+  });
+
+  it("关系有明细用核心的档位，没有按阈值算（与实体相同）", () => {
+    expect(relationBand(0.3, evidence)).toBe("high");
+    expect(relationBand(0.8, undefined)).toBe("high");
+    expect(relationBand(0.5, null)).toBe("medium");
+  });
+
+  it("旧结果只有历史分数：认得出来，不当作逐项信号", () => {
+    const stored: ConfidenceEvidence = { ...evidence, contributions: [{ signal: "stored_score", delta: 0 }] };
+    expect(onlyStoredScore(stored)).toBe(true);
+    expect(onlyStoredScore(evidence)).toBe(false);
+    expect(onlyStoredScore(undefined)).toBe(false);
+    expect(topSignals(stored)).toEqual([]);
   });
 
   it("主要信号按贡献绝对值从大到小，不列为 0 的，最多三个", () => {
@@ -76,6 +90,9 @@ describe("同一行或同一表单的证据", () => {
   it("每个记录角色与隐藏原因都有中文名", () => {
     for (const role of ["host", "ip", "domain", "url", "port", "account", "credential", "password_hash", "access_key_id", "access_key_secret", "person", "department", "organization", "system", "phone", "email", "id_card"]) {
       expect(`record.role.${role}` in zhCN, role).toBe(true);
+    }
+    for (const basis of ["structure", "sibling_keys"]) {
+      expect(`relation.record.basis.${basis}` in zhCN, basis).toBe(true);
     }
     for (const reason of ["sheet", "very_hidden_sheet", "row", "column", "slide", "text", "other", "revision"]) {
       expect(`hidden.reason.${reason}` in zhCN, reason).toBe(true);

@@ -840,10 +840,23 @@ export interface RelationSummary {
   state: GraphState;
   sources: GraphSource[];
   confidence: number;
+  /** 多信号置信度的明细（#87 起）；旧结果没有。 */
+  confidence_evidence?: ConfidenceEvidence;
+  /** 支撑这条关系的记录（同一行或同一表单）：所在资料与两端所在的块（#87 起）；没有时省略。 */
+  records?: RelationRecord[];
   evidence_count: number;
   /** 聚合了几条有效的基础关系；单条或历史详情可省略。 */
   base_edge_count?: number;
   retired: boolean;
+}
+
+export interface RelationRecord {
+  group: string;
+  document_id: string;
+  from_block_id: string;
+  to_block_id: string;
+  /** structure：按表格或表单结构认出的记录；sibling_keys：旧式的同组键名。 */
+  basis: "structure" | "sibling_keys";
 }
 
 export interface RelationList {

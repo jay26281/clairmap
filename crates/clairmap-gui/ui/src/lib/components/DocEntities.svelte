@@ -5,7 +5,7 @@
   // 置信度（ADR-0051 D173）：可按档位筛选；点中一处提及时显示档位、撑起分数的主要信号，以及同一行或同一表单的其他字段，点了在阅读器里跳过去。
   import { label, t } from "../i18n";
   import { displayValue, groupBy } from "../mention-marks";
-  import { BANDS, internalAttribute, recordInfo, recordSiblings, topSignals } from "../confidence";
+  import { BANDS, internalAttribute, onlyStoredScore, recordInfo, recordSiblings, topSignals } from "../confidence";
   import { bandRows, clearFocus, LIST_CAP, LOCATE_CAP, mentionBand, mentions, setFocus, type Focus } from "../mentions.svelte";
   import { available, categoryOrder, entityType, navigate } from "../state.svelte";
   import SafeText from "./SafeText.svelte";
@@ -79,7 +79,9 @@
       {#each picked.flags ?? [] as flag}<span class="tag">{label("mention.flag", flag)}</span>{/each}
       {#if picked.rule}<span class="muted"><SafeText value={picked.rule} /></span>{/if}
     </div>
-    {#if pickedEvidence}
+    {#if pickedEvidence && onlyStoredScore(pickedEvidence)}
+      <div class="muted">{t("confidence.stored")}</div>
+    {:else if pickedEvidence}
       {@const signals = topSignals(pickedEvidence)}
       {#if signals.length > 0}
         <div class="conf-signals">

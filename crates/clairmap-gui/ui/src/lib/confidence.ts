@@ -21,6 +21,15 @@ export const CONFIDENCE_SIGNALS = [
   "hidden",
   "document_classification",
   "independent_exact_match",
+  "validator_passed",
+  "validator_not_configured",
+  "validator_skipped",
+  "rule_context",
+  "ocr_confidence",
+  "stored_score",
+  "record_structure",
+  "legacy_sibling_binding",
+  "unique_record_roles",
 ] as const;
 export type ConfidenceSignal = (typeof CONFIDENCE_SIGNALS)[number];
 
@@ -43,6 +52,16 @@ export const BAND_THRESHOLDS = { high: 0.8, medium: 0.5 } as const;
 /** 实体的档位：按 `BAND_THRESHOLDS` 从分数算。 */
 export function bandOfScore(score: number): ConfidenceBand {
   return score >= BAND_THRESHOLDS.high ? "high" : score >= BAND_THRESHOLDS.medium ? "medium" : "low";
+}
+
+/** 关系的档位：有核心给的明细用明细（#87 起），没有按阈值从分数算（与实体相同）。 */
+export function relationBand(score: number, evidence?: ConfidenceEvidence | null): ConfidenceBand {
+  return evidence?.band ?? bandOfScore(score);
+}
+
+/** 旧结果只有历史分数：核心的解释里只有 `stored_score` 一项，没有逐项信号。 */
+export function onlyStoredScore(evidence: ConfidenceEvidence | null | undefined): boolean {
+  return !!evidence && evidence.contributions.length > 0 && evidence.contributions.every((entry) => entry.signal === "stored_score");
 }
 
 /** 提及的档位：只认核心给的明细；没有明细（旧结果或还没读到）时为 null，不自己算。 */
