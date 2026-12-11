@@ -21,16 +21,25 @@
 //! - 超长键、超大标量：由 `common::Collected` 的上限截断；
 //! - 结束标签与开始标签不匹配、注释里有 `--`：按库的检查失败；错误信息不进输出。
 
+use std::collections::BTreeMap;
+
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
 use super::CONFIG_MAX_DEPTH;
 use super::common::{self, Collected, LineIndex};
-use clairmap_contracts::ir::ExternalRefKind;
+use clairmap_contracts::ir::{ExternalRefKind, FieldRecord, FieldRecordKind};
 
 /// 栈的一层：同名兄弟的计数（名字 → 已出现的个数）。
 struct Frame {
-    counts: Vec<(String, usize)>,
+    counts: BTreeMap<String, usize>,
+    name: String,
+    previous_record: Option<FieldRecord>,
+    has_child: bool,
+    may_supply_label: bool,
+    owns_text_record: bool,
+    label: Option<String>,
+    pending_label: Option<String>,
     /// 这个元素有没有收过文本（决定关闭时产不产出叶子）。
     text: String,
     text_start: usize,
@@ -38,14 +47,42 @@ struct Frame {
 }
 
 impl Frame {
+    fn take_label(&mut self, name: &str, is_plist: bool) -> Option<String> {
+        self.has_child = true;
+        let label = self.pending_label.take();
+        let accepts = if is_plist && self.name == "dict" {
+            matches!(
+                name,
+                "string"
+                    | "integer"
+                    | "real"
+                    | "date"
+                    | "data"
+                    | "true"
+                    | "false"
+                    | "array"
+                    | "dict"
+            )
+        } else if is_plist {
+            return (self.name == "array"
+                && matches!(
+                    name,
+                    "string" | "integer" | "real" | "date" | "data" | "true" | "false"
+                ))
+            .then(|| self.label.clone())
+            .flatten();
+        } else {
+            name == "value"
+        };
+        accepts.then_some(label).flatten()
+    }
+
     fn push_child(&mut self, name: &str) -> usize {
-        for (key, count) in &mut self.counts {
-            if key == name {
-                *count += 1;
-                return *count - 1;
-            }
+        if let Some(count) = self.counts.get_mut(name) {
+            *count += 1;
+            return *count - 1;
         }
-        self.counts.push((name.to_owned(), 1));
+        self.counts.insert(name.to_owned(), 1);
         0
     }
 }
@@ -69,9 +106,11 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
         };
         let pos_after = reader.buffer_position() as usize;
         match event {
-            Event::Start(start) => {
+            Event::Start(ref start) | Event::Empty(ref start) => {
                 elements += 1;
-                let name = String::from_utf8_lossy(start.name().local_name().as_ref()).into_owned();
+                let empty = matches!(event, Event::Empty(_));
+                let full_name = start.name();
+                let name = String::from_utf8_lossy(full_name.local_name().as_ref()).into_owned();
                 let tag_start = markup_start(bytes, prev_pos);
                 if stack.len() >= CONFIG_MAX_DEPTH {
                     return false;
@@ -80,53 +119,86 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                     .last_mut()
                     .map(|frame| frame.push_child(&name))
                     .unwrap_or(0);
-                path.push(&name);
-                path.push_index(index);
-                if !attributes(&start, &path, tag_start, pos_after, lines, out) {
-                    return false;
-                }
-                stack.push(Frame {
-                    counts: Vec::new(),
-                    text: String::new(),
-                    text_start: pos_after,
-                    text_end: pos_after,
-                });
-            }
-            Event::Empty(empty) => {
-                elements += 1;
-                let name = String::from_utf8_lossy(empty.name().local_name().as_ref()).into_owned();
-                let tag_start = markup_start(bytes, prev_pos);
-                if stack.len() >= CONFIG_MAX_DEPTH {
-                    return false;
-                }
-                let index = stack
+                let plain_name = std::str::from_utf8(full_name.as_ref()).unwrap_or_default();
+                let may_supply_label = stack
+                    .last()
+                    .is_none_or(|frame| frame.pending_label.is_none());
+                let label = stack
                     .last_mut()
-                    .map(|frame| frame.push_child(&name))
-                    .unwrap_or(0);
-                path.push(&name);
-                path.push_index(index);
-                if !attributes(&empty, &path, tag_start, pos_after, lines, out) {
+                    .and_then(|frame| frame.take_label(plain_name, is_plist));
+                let kind = if is_plist && plain_name == "dict" {
+                    FieldRecordKind::Dictionary
+                } else {
+                    FieldRecordKind::Element
+                };
+                let previous_record = path.set_record(kind, tag_start);
+                path.push_element(&name, index);
+                let Some(attribute_label) =
+                    attributes(start, &path, tag_start, pos_after, lines, out)
+                else {
                     return false;
+                };
+                if empty {
+                    if label.is_some()
+                        && let Some(previous) = previous_record
+                    {
+                        path.restore_record(Some(previous));
+                    }
+                    common::emit_labeled_leaf(out, lines, &path, label, "", tag_start..pos_after);
+                    path.restore_record(previous_record);
+                    path.pop();
+                } else {
+                    stack.push(Frame {
+                        counts: BTreeMap::new(),
+                        name: plain_name.to_owned(),
+                        previous_record,
+                        has_child: false,
+                        may_supply_label,
+                        owns_text_record: attribute_label.is_some() && label.is_none(),
+                        label: label.or(attribute_label),
+                        pending_label: None,
+                        text: String::new(),
+                        text_start: pos_after,
+                        text_end: pos_after,
+                    });
                 }
-                common::emit_leaf(out, lines, &path, "", tag_start, pos_after);
-                path.pop();
-                path.pop();
             }
             Event::End(_) => {
                 let Some(frame) = stack.pop() else {
                     return false;
                 };
                 if frame.text_start < frame.text_end && !frame.text.trim().is_empty() {
-                    common::emit_leaf(
+                    // 简单子元素的值与其兄弟字段同属父元素。混合内容只保留旧块。
+                    if frame.has_child {
+                        path.restore_record(None);
+                    } else if !frame.owns_text_record
+                        && let Some(parent) = frame.previous_record
+                    {
+                        path.restore_record(Some(parent));
+                    }
+                    common::emit_labeled_leaf(
                         out,
                         lines,
                         &path,
+                        frame.label,
                         &frame.text,
-                        frame.text_start,
-                        frame.text_end,
+                        frame.text_start..frame.text_end,
                     );
+                    if !frame.has_child
+                        && frame.may_supply_label
+                        && let Some(parent) = stack.last_mut()
+                    {
+                        let names_key = if is_plist {
+                            parent.name == "dict" && frame.name == "key"
+                        } else {
+                            matches!(frame.name.as_str(), "name" | "key")
+                        };
+                        if names_key {
+                            parent.pending_label = common::pair_label(&frame.text);
+                        }
+                    }
                 }
-                path.pop();
+                path.restore_record(frame.previous_record);
                 path.pop();
             }
             Event::Text(t) => {
@@ -141,6 +213,9 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                 if let Some(frame) = stack.last_mut()
                     && (!is_ws || !frame.text.is_empty())
                 {
+                    if !is_ws {
+                        frame.pending_label = None;
+                    }
                     if frame.text.is_empty() {
                         frame.text_start = start;
                     }
@@ -154,6 +229,9 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                 let start = pos_after.saturating_sub(raw.len() + 12);
                 let inner = String::from_utf8_lossy(raw).into_owned();
                 if let Some(frame) = stack.last_mut() {
+                    if !inner.trim().is_empty() {
+                        frame.pending_label = None;
+                    }
                     if frame.text.is_empty() {
                         frame.text_start = start;
                     }
@@ -201,6 +279,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                     Decoded::Failed => return false,
                 };
                 if let Some(frame) = stack.last_mut() {
+                    frame.pending_label = None;
                     if frame.text.is_empty() {
                         frame.text_start = start;
                     }
@@ -233,19 +312,20 @@ fn attributes(
     tag_end: usize,
     lines: &LineIndex,
     out: &mut Collected,
-) -> bool {
+) -> Option<Option<String>> {
+    let (label, count) = attribute_pair(start);
     let mut attrs = start.attributes();
     attrs.with_checks(false);
     for attr in attrs {
         let attr = match attr {
             Ok(attr) => attr,
-            Err(_) => return false,
+            Err(_) => return None,
         };
         let full = String::from_utf8_lossy(attr.key.as_ref()).into_owned();
         let local = String::from_utf8_lossy(attr.key.local_name().as_ref()).into_owned();
         let raw_value = match decode_text(&attr.value) {
             Decoded::Text(value) => value,
-            Decoded::Failed => return false,
+            Decoded::Failed => return None,
         };
         // schemaLocation：成对的“命名空间 地址”，只取地址；noNamespaceSchemaLocation 只有一个地址
         if local == "schemaLocation" || local == "noNamespaceSchemaLocation" {
@@ -261,10 +341,56 @@ fn attributes(
             }
         }
         let mut attr_path = path.clone();
-        attr_path.push(&format!("@{full}"));
-        common::emit_leaf(out, lines, &attr_path, &raw_value, tag_start, tag_end);
+        attr_path.push_attribute(&full);
+        let paired = if full == "value" && count == 1 {
+            label.clone()
+        } else {
+            None
+        };
+        common::emit_labeled_leaf(
+            out,
+            lines,
+            &attr_path,
+            paired,
+            &raw_value,
+            tag_start..tag_end,
+        );
     }
-    true
+    Some(if count == 0 && start.name().as_ref() != b"add" {
+        label
+    } else {
+        None
+    })
+}
+
+/// 只识别白名单标签上的唯一 name/key 与 value。重复属性和命名空间前缀不参与配对。
+fn attribute_pair(start: &quick_xml::events::BytesStart<'_>) -> (Option<String>, usize) {
+    if !matches!(
+        start.name().as_ref(),
+        b"add" | b"entry" | b"property" | b"param" | b"setting"
+    ) {
+        return (None, 0);
+    }
+    let mut attrs = start.attributes();
+    attrs.with_checks(false);
+    let mut aliases = 0;
+    let mut values = 0;
+    let mut label = None;
+    for attr in attrs.flatten() {
+        match attr.key.as_ref() {
+            b"key" | b"name" => {
+                aliases += 1;
+                if aliases == 1
+                    && let Decoded::Text(text) = decode_text(&attr.value)
+                {
+                    label = common::pair_label(&text);
+                }
+            }
+            b"value" => values += 1,
+            _ => {}
+        }
+    }
+    (if aliases == 1 { label } else { None }, values)
 }
 
 /// 解文本的结论：解出的文本、原样保留（有自定义实体名）、或不合法（字符引用越界、`&` 没收口）。

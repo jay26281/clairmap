@@ -71,6 +71,7 @@ pub(crate) struct BlockEmitter<'e, S> {
     omitted_bytes: u64,
     /// 经 [`BlockEmitter::skip`] 记下的字节数：调用方据此不重复记没读的输入。
     skipped_bytes: u64,
+    structure: Option<usize>,
 }
 
 impl<'e, S> BlockEmitter<'e, S> {
@@ -83,7 +84,17 @@ impl<'e, S> BlockEmitter<'e, S> {
             depth_omitted: 0,
             omitted_bytes: 0,
             skipped_bytes: 0,
+            structure: None,
         }
+    }
+
+    pub(crate) fn with_structure(mut self, max_string: Option<usize>) -> Self {
+        self.structure = max_string;
+        self
+    }
+
+    pub(crate) fn structure_enabled(&self) -> bool {
+        self.structure.is_some()
     }
 
     /// 发一块。返回发出的块号（之后可以作子块的 `parent`），或 `None` 表示已停止（这一块计入略去量）。
@@ -91,9 +102,15 @@ impl<'e, S> BlockEmitter<'e, S> {
     pub(crate) fn emit<Sink: crate::frame::IrSink>(
         &mut self,
         sink: &mut Sink,
-        spec: BlockSpec,
+        mut spec: BlockSpec,
     ) -> Result<Option<BlockNo>, crate::frame::ConnError> {
         let index = self.emitter.next_index();
+        if spec.locator.structure.as_ref().is_some_and(|structure| {
+            self.structure
+                .is_none_or(|max_string| !structure.bounded(max_string))
+        }) {
+            spec.locator.structure = None;
+        }
         let mut block = WireBlock {
             kind: spec.kind,
             text: spec.text,

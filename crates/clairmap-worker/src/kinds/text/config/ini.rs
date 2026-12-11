@@ -10,14 +10,16 @@
 
 use super::CONFIG_MAX_DEPTH;
 use super::common::{self, Collected, LineIndex};
+use clairmap_contracts::ir::FieldRecordKind;
 
 pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool {
     let bytes = text.as_bytes();
-    let mut section: Vec<String> = Vec::new();
+    let mut section = common::KeyPath::default();
+    section.set_record(FieldRecordKind::Section, 0);
     let mut pos = 0usize;
     let mut keys = 0usize;
     // 续行：还没发出去的键（键起点、已攒的值）
-    let mut pending: Option<(Vec<String>, usize, String)> = None;
+    let mut pending: Option<(common::KeyPath, usize, String)> = None;
     while pos <= bytes.len() {
         if pos >= bytes.len() {
             break;
@@ -44,14 +46,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
                 continue;
             }
             value.push_str(&piece);
-            common::emit_leaf(
-                out,
-                lines,
-                &common::KeyPath::from_segments(&path),
-                &value,
-                key_start,
-                line_end,
-            );
+            common::emit_leaf(out, lines, &path, &value, key_start, line_end);
             keys += 1;
             continue;
         }
@@ -77,12 +72,16 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
                 None => inner,
             };
             let name = String::from_utf8_lossy(inner).into_owned();
-            section = name
+            section = common::KeyPath::default();
+            section.set_record(FieldRecordKind::Section, line_start + lead);
+            for segment in name
                 .trim()
                 .split('.')
-                .map(|s| s.trim().to_owned())
+                .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .collect();
+            {
+                section.push(segment);
+            }
             if section.len() >= CONFIG_MAX_DEPTH {
                 return false;
             }
@@ -109,7 +108,17 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
             at + sep_len + v_lead,
         );
         let mut path = section.clone();
-        path.push(key);
+        if key.starts_with(['"', '\''])
+            || key
+                .split('.')
+                .any(|part| part.is_empty() || part.starts_with('['))
+        {
+            path.push(&key);
+        } else {
+            for segment in key.split('.') {
+                path.push(segment);
+            }
+        }
         // 行内注释：空白后跟 `;`
         let (value, value_len) = match value.find(" ;").or_else(|| value.find("\t;")) {
             Some(at) => (value[..at].trim_end().to_owned(), at),
@@ -123,7 +132,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         common::emit_leaf(
             out,
             lines,
-            &common::KeyPath::from_segments(&path),
+            &path,
             &value,
             value_start,
             value_start + value_len,
@@ -131,14 +140,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         keys += 1;
     }
     if let Some((path, key_start, value)) = pending.take() {
-        common::emit_leaf(
-            out,
-            lines,
-            &common::KeyPath::from_segments(&path),
-            &value,
-            key_start,
-            text.len(),
-        );
+        common::emit_leaf(out, lines, &path, &value, key_start, text.len());
         keys += 1;
     }
     keys > 0

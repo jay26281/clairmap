@@ -379,6 +379,7 @@ fn run_with(script: Script, mut setup: Setup) -> Run {
         input_len: INPUT.len() as u64,
         format_hint: Some("txt"),
         limits: setup.limits,
+        structure: false,
         container: setup.container,
         parsers: &parsers,
         passwords: &setup.passwords,

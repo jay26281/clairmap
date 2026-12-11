@@ -1244,6 +1244,7 @@ fn log_004_classify_errors_carry_no_rule_source() {
         input_len: 0,
         format_hint: None,
         limits,
+        structure: false,
         container: false,
         parsers: &[],
         passwords: &[],

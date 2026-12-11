@@ -45,6 +45,132 @@ mod toml;
 mod xml;
 mod yaml;
 
+#[cfg(test)]
+mod structure_tests {
+    use super::common::{Collected, LineIndex};
+    use super::{ini, json, xml};
+
+    fn collect(
+        text: &str,
+        parse: impl FnOnce(&str, &LineIndex, &mut Collected) -> bool,
+    ) -> Collected {
+        let mut out = Collected::default();
+        out.max_blocks = 128;
+        out.max_bytes = 8192;
+        out.structure = true;
+        assert!(parse(text, &LineIndex::new(text), &mut out));
+        out
+    }
+
+    #[test]
+    fn prs_001_records_isolate_array_elements_and_duplicate_sections() {
+        let got = collect(
+            r#"[{"user":"first","nested":{"password":"one"}},{"user":"second","password":"two"}]"#,
+            json::parse,
+        );
+        let records: Vec<_> = got
+            .blocks
+            .iter()
+            .map(|b| b.spec.locator.structure.as_ref().expect("记录").record)
+            .collect();
+        assert_eq!(records.len(), 4);
+        assert_ne!(records[0], records[1]);
+        assert_ne!(records[0], records[2]);
+        assert_eq!(records[2], records[3]);
+
+        let got = collect(
+            "[account]\nuser=one\npassword=a\n[account]\nuser=two\npassword=b",
+            ini::parse,
+        );
+        let mut records = got
+            .blocks
+            .iter()
+            .map(|b| b.spec.locator.structure.as_ref().expect("重复节").record);
+        let first = records.next().unwrap();
+        assert_eq!(records.next(), Some(first));
+        let second = records.next().unwrap();
+        assert_ne!(first, second);
+        assert_eq!(records.next(), Some(second));
+    }
+
+    #[test]
+    fn ext_006_plist_key_and_xml_attr_label_value() {
+        let cases = [
+            (
+                "<plist><dict><key>password</key><string>value-a</string></dict></plist>",
+                true,
+            ),
+            (
+                "<root><entry><name>password</name><value>value-a</value></entry></root>",
+                false,
+            ),
+            ("<root><add value='value-a' key='password'/></root>", false),
+            ("<root><entry password='value-a'/></root>", false),
+        ];
+        for (text, plist) in cases {
+            let got = collect(text, |text, lines, out| xml::parse(text, lines, out, plist));
+            let value = got
+                .blocks
+                .iter()
+                .find(|b| b.spec.text == "value-a")
+                .expect("值块");
+            let field = value.spec.locator.structure.as_ref().expect("字段标签");
+            assert_eq!(field.field_label(), Some("password"));
+        }
+        let ambiguous = [
+            "<root><a><name>password</name></a><b><value>value-a</value></b></root>",
+            "<root><entry><name>note</name><name>password</name><value>value-a</value></entry></root>",
+            "<root><add key='password' name='password' value='value-a'/></root>",
+        ];
+        for text in ambiguous {
+            let got = collect(text, |text, lines, out| xml::parse(text, lines, out, false));
+            let value = got
+                .blocks
+                .iter()
+                .find(|b| b.spec.text == "value-a")
+                .expect("值块");
+            assert!(
+                value
+                    .spec
+                    .locator
+                    .structure
+                    .as_ref()
+                    .is_some_and(|field| field.label.is_none())
+            );
+        }
+
+        let got = collect(
+            r#"[{"value":"value-a","key":"password"},{"name":"note","key":"password","value":"value-b"}]"#,
+            json::parse,
+        );
+        let overridden: Vec<_> = got
+            .blocks
+            .iter()
+            .filter(|b| {
+                b.spec
+                    .locator
+                    .structure
+                    .as_ref()
+                    .is_some_and(|field| field.label.is_some())
+            })
+            .collect();
+        assert_eq!(overridden.len(), 1);
+        assert!(overridden[0].spec.text == "value-a");
+    }
+
+    #[test]
+    fn prs_005_xml_external_entities_are_never_resolved() {
+        let text = "<!DOCTYPE root [<!ENTITY external SYSTEM 'https://example.invalid/never'>]><root><name>password</name><value>&external;</value></root>";
+        let got = collect(text, |text, lines, out| xml::parse(text, lines, out, false));
+        assert!(got.blocks.iter().any(|b| b.spec.text == "&external;"));
+        assert!(
+            got.external_refs
+                .iter()
+                .any(|r| r.target == "https://example.invalid/never")
+        );
+    }
+}
+
 use clairmap_contracts::worker::DoneStats;
 
 /// 嵌套深度上限（超过即 `partial_failure`，退回行组分块）：JSON / YAML 的对象与数组层级。
@@ -162,6 +288,7 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
     let mut collected = common::Collected::default();
     collected.max_blocks = task.limits.max_blocks as usize;
     collected.max_bytes = usize::try_from(task.limits.output_stop).unwrap_or(usize::MAX);
+    collected.structure = emitter.structure_enabled();
     let ok = match format {
         ConfigFormat::Json => json::parse(&text, &lines, &mut collected),
         ConfigFormat::Yaml => yaml::parse(&text, &lines, &mut collected),
