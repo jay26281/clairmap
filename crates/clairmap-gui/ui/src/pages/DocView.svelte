@@ -35,6 +35,7 @@
   import { inFocus, mentions, setFocus } from "../lib/mentions.svelte";
   import { charSpanToBytes } from "../lib/llm";
   import { app, call, currentRules, navigate, setInspectorOpen, withProject, type DocTarget } from "../lib/state.svelte";
+  import { askWith, qaReady } from "../lib/qa-state.svelte";
 
   // 资料页的详情区（gui.md 第 6.4、6.5 节）：`onClose` 给了时（窄窗口里详情盖住列表）显示“返回列表”。
   // `at` 给了时（从检索结果打开，G3）：读到那一块后打开查找条、填上检索词，跳到那一块里的匹配。
@@ -710,6 +711,16 @@
       onclick={() => setView(view === "structure" ? "reading" : "structure")}
     >
       <Icon name="structure" />
+    </button>
+  {/if}
+  {#if qaReady()}
+    <button
+      type="button"
+      class="icon-button"
+      title={t("qa.ask.document")}
+      onclick={() => askWith({ about: { value: { type: "document", id }, text: t("qa.about.document") } })}
+    >
+      <Icon name="spark" />
     </button>
   {/if}
   <button type="button" class="icon-button" class:on={app.inspectorOpen} title={t("action.inspector")} onclick={() => setInspectorOpen(!app.inspectorOpen)}>

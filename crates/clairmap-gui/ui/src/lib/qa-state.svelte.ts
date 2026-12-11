@@ -30,6 +30,10 @@ export const qa = $state({
   /** 点开引用后核心说已失效的：轮 ID + 引用 ID。 */
   gone: {} as Record<string, true>,
   panel: false,
+  /** 就地入口带来的“关于”（阅读器的“问这份资料”、实体与关系详情的“问模型”），面板拿走后清空。 */
+  pendingAbout: null as { value: QaAbout; text: string } | null,
+  /** 命令框“问模型：……”带来的题目：放进输入框（不直接发，可以改、可以选模型），拿走后清空。 */
+  pendingQuestion: null as string | null,
 });
 
 let mock: QaSource | null = null;
@@ -358,4 +362,16 @@ export async function openCitation(turn: QaTurn, citation: string): Promise<void
 
 export function toggleQaPanel(open = !qa.panel): void {
   qa.panel = open;
+}
+
+/**
+ * 就地入口（gui.md 第 6.18 节）：带着“关于”或题目打开问答。在问答页上就在页里用（页里没有“关于”，只放题目），
+ * 别的页面打开右侧的问答面板。`text` 是“关于”标签里先显示的通用说法，面板随后换成对象的名字。
+ */
+export function askWith(options: { about?: { value: QaAbout; text: string }; question?: string }): void {
+  qa.pendingAbout = options.about ?? null;
+  qa.pendingQuestion = options.question ?? null;
+  if (app.route.page !== "qa") {
+    qa.panel = true;
+  }
 }
