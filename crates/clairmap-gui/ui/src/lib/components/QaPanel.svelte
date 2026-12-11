@@ -28,7 +28,7 @@
     return null;
   }
 
-  let about = $state(untrack(currentObject));
+  let about = $state(untrack(() => (qa.pendingAbout ? $state.snapshot(qa.pendingAbout) : currentObject())));
 
   /**
    * “关于”写上对象的名字（资料名或文件名、实体的类型与值、关系的类型），截断到 24 个字，经 SafeText 显示。
@@ -57,14 +57,30 @@
     return value.type === "source_location" ? "" : `${value.type}:${value.id}`;
   }
 
+  /** 换上对象的名字（等名字期间换了“关于”或去掉了就不改）。 */
+  function name(start: { value: QaAbout; text: string }): void {
+    void nameOf(start.value).then((found) => {
+      if (found && about && keyOf(about.value) === keyOf(start.value)) {
+        about = { value: start.value, text: found };
+      }
+    });
+  }
+
   untrack(() => {
-    const start = about;
-    if (start) {
-      void nameOf(start.value).then((name) => {
-        // 等名字的时候用户可能已经去掉了“关于”：只在还是同一个对象时改。
-        if (name && about && keyOf(about.value) === keyOf(start.value)) {
-          about = { value: start.value, text: name };
-        }
+    qa.pendingAbout = null;
+    if (about) {
+      name(about);
+    }
+  });
+
+  // 面板已经开着时又从别处点了“问这份资料”“问模型”：换成新的“关于”。
+  $effect(() => {
+    const pending = qa.pendingAbout ? $state.snapshot(qa.pendingAbout) : null;
+    if (pending) {
+      untrack(() => {
+        qa.pendingAbout = null;
+        about = pending;
+        name(pending);
       });
     }
   });

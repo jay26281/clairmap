@@ -75,6 +75,18 @@
     }
   });
 
+  // 命令框“问模型：……”带来的题目：放进输入框，光标放到末尾，由用户回车发出。
+  $effect(() => {
+    if (qa.pendingQuestion !== null) {
+      draft = qa.pendingQuestion;
+      qa.pendingQuestion = null;
+      void tick().then(() => {
+        input?.focus();
+        input?.setSelectionRange(draft.length, draft.length);
+      });
+    }
+  });
+
   async function send(text = draft): Promise<void> {
     const question = text.trim();
     if (question === "" || qa.live || qa.busy || projectArchived()) {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { askWith, qaReady } from "../lib/qa-state.svelte";
   // 实体与关系（gui.md 第 6.7 节，G4 第一部分；GRF-001，切片 9b 的 entity / relation 命令）：只读的列表、详情与证据。
   // 核心按原值输出（ADR-0046），标签、规范值、别名、属性都来自资料，一律经 SafeText 显示。
   // 列表按游标分页（核心不给总数）；图谱投影没完成时空页不代表没有：projection 的状态照实说明，旧项目给出“补建图谱”。
@@ -699,6 +700,20 @@
         {:else if relation}
           <Icon name="relation" />
           <span class="dhead-title ell">{label("relation.type", relation.relation.type)}</span>
+        {/if}
+        {#if qaReady() && (entity || relation)}
+          <span class="spacer"></span>
+          <button
+            type="button"
+            class="sm"
+            title={t("qa.ask.object")}
+            onclick={() =>
+              askWith({
+                about: entity
+                  ? { value: { type: "entity", id: entity.entity.id }, text: t("qa.about.entity") }
+                  : { value: { type: "relation", id: relation!.relation.id }, text: t("qa.about.relation") },
+              })}><Icon name="spark" size={14} /> {t("qa.ask.model")}</button
+          >
         {/if}
       </div>
       <div class="dbody graph-detail">
