@@ -22,7 +22,7 @@ use super::{CommandError, CommandSpec, Handler, registry};
 use crate::Engine;
 use crate::infra::ids::uuid_v7;
 
-pub(super) use project::{Snapshot, project_text_command};
+pub(super) use project::Snapshot;
 pub(super) use views::{
     DOC_LOCATE, DOC_SHOW, ENTITY_LIST, ENTITY_SHOW, PROJECT_TEXT, RELATION_LIST, RELATION_SHOW,
     SEARCH_QUERY,

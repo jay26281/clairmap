@@ -1,12 +1,14 @@
 use std::sync::{Arc, atomic::AtomicBool};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::location::{DocLocateParams, LocationField};
 use serde_json::{Value, json};
 
-use super::{CommandError, Delivery, READ_BYTES, SENT_BYTES, Tools};
+use super::{CommandError, Delivery, Evidence, READ_BYTES, SENT_BYTES, Tools};
 use crate::Engine;
 use crate::modules::{graph, ingest::test_support::TestProject};
+use crate::test_support::ReadDeadline;
 
 fn run(engine: &Engine, name: &str, params: Value) -> Value {
     let reply = engine
@@ -20,19 +22,21 @@ fn cancel() -> Arc<AtomicBool> {
     Arc::new(AtomicBool::new(false))
 }
 
-fn until() -> Instant {
-    Instant::now() + Duration::from_secs(10)
+fn call(tools: &mut Tools, tool: &str, params: Value) -> Result<Delivery, CommandError> {
+    ReadDeadline::Unbounded.with(|| {
+        tools.execute(
+            tool,
+            &serde_json::to_vec(&params).unwrap(),
+            Instant::now(),
+            cancel(),
+            READ_BYTES,
+            SENT_BYTES,
+        )
+    })
 }
 
-fn call(tools: &mut Tools, tool: &str, params: Value) -> Result<Delivery, CommandError> {
-    tools.execute(
-        tool,
-        &serde_json::to_vec(&params).unwrap(),
-        until(),
-        cancel(),
-        READ_BYTES,
-        SENT_BYTES,
-    )
+fn recheck(tools: &Tools, evidence: &[Evidence]) -> Result<bool, CommandError> {
+    ReadDeadline::Unbounded.with(|| tools.recheck(evidence, Instant::now(), cancel()))
 }
 
 #[test]
@@ -101,7 +105,7 @@ fn llm_005_qa_tool_input_cannot_write_or_switch_project() {
             .execute(
                 "search_project-text",
                 br#"{"query":"x","query":"y"}"#,
-                until(),
+                Instant::now(),
                 cancel(),
                 READ_BYTES,
                 SENT_BYTES,
@@ -113,7 +117,7 @@ fn llm_005_qa_tool_input_cannot_write_or_switch_project() {
             .execute(
                 "relation_list",
                 br#"{"type":[{"key":"a","key":"b"}]}"#,
-                until(),
+                Instant::now(),
                 cancel(),
                 READ_BYTES,
                 SENT_BYTES,
@@ -126,7 +130,7 @@ fn llm_005_qa_tool_input_cannot_write_or_switch_project() {
             .execute(
                 "search_project-text",
                 too_deep.as_bytes(),
-                until(),
+                Instant::now(),
                 cancel(),
                 READ_BYTES,
                 SENT_BYTES
@@ -185,22 +189,19 @@ fn llm_005_qa_views_only_disclose_live_evidence_and_are_bounded() {
             delivery.evidence.len()
         );
         assert!(delivery.bytes_read <= READ_BYTES && delivery.json.len() <= SENT_BYTES);
-        assert!(
-            tools
-                .recheck(&delivery.evidence, until(), cancel())
-                .expect(tool),
-            "{tool}"
-        );
-        let bounded = Tools::new(&engine, &project.project_id)
-            .unwrap()
-            .execute(
-                tool,
-                &serde_json::to_vec(query).unwrap(),
-                until(),
-                cancel(),
-                1,
-                256,
-            )
+        assert!(recheck(&tools, &delivery.evidence).expect(tool), "{tool}");
+        let mut bounded_tools = Tools::new(&engine, &project.project_id).unwrap();
+        let bounded = ReadDeadline::Unbounded
+            .with(|| {
+                bounded_tools.execute(
+                    tool,
+                    &serde_json::to_vec(query).unwrap(),
+                    Instant::now(),
+                    cancel(),
+                    1,
+                    256,
+                )
+            })
             .unwrap();
         assert!(bounded.truncated && bounded.evidence.is_empty() && bounded.bytes_read <= 1);
         let mut query = query.clone();
@@ -233,7 +234,7 @@ fn llm_005_qa_views_only_disclose_live_evidence_and_are_bounded() {
         DocLocateParams::from_location(&row.location).unwrap().end,
         Some(text.len())
     );
-    assert!(tools.recheck(&full.evidence, until(), cancel()).unwrap());
+    assert!(recheck(&tools, &full.evidence).unwrap());
     // 另一个调用在读出证据和披露复核之间注销笔记。
     std::thread::scope(|scope| {
         scope
@@ -247,7 +248,7 @@ fn llm_005_qa_views_only_disclose_live_evidence_and_are_bounded() {
             .join()
             .unwrap();
     });
-    assert!(!tools.recheck(&[old], until(), cancel()).unwrap());
+    assert!(!recheck(&tools, &[old]).unwrap());
     for (tool, query) in &calls {
         if let Ok(delivery) = call(&mut tools, tool, query.clone()) {
             assert!(delivery.evidence.is_empty(), "{tool}");
@@ -291,7 +292,7 @@ fn llm_005_qa_lists_live_entities_and_pages_current_document_text() {
         counts.push(summary["document_count"].as_u64().unwrap());
         assert!(summary["degree"].is_number());
         assert!(!result.evidence[0].citable);
-        assert!(tools.recheck(&result.evidence, until(), cancel()).unwrap());
+        assert!(recheck(&tools, &result.evidence).unwrap());
     }
     counts.sort_unstable();
     assert_eq!(counts, [1, 2]);
@@ -365,14 +366,16 @@ fn llm_005_qa_projection_stops_on_records_and_revalidates_cursors() {
     );
     let mut another = Tools::new(&engine, &project.project_id).unwrap();
     assert!(call(&mut another, "search_project-text", next).is_err());
-    let limited = tools.execute(
-        "search_project-text",
-        br#"{"query":"x"}"#,
-        until(),
-        cancel(),
-        READ_BYTES,
-        1,
-    );
+    let limited = ReadDeadline::Unbounded.with(|| {
+        tools.execute(
+            "search_project-text",
+            br#"{"query":"x"}"#,
+            Instant::now(),
+            cancel(),
+            READ_BYTES,
+            1,
+        )
+    });
     assert!(limited.is_err());
 
     let page = super::Page {
@@ -439,11 +442,7 @@ fn prv_003_qa_history_version_is_not_live_evidence() {
             "no_parse":true,
         }),
     );
-    assert!(
-        !tools
-            .recheck(std::slice::from_ref(row), until(), cancel())
-            .unwrap()
-    );
+    assert!(!recheck(&tools, std::slice::from_ref(row)).unwrap());
     let mut old = serde_json::to_value(old).unwrap();
     old.as_object_mut()
         .unwrap()
@@ -463,17 +462,68 @@ fn llm_005_qa_project_text_matches_all_words_in_one_window_in_any_order() {
     run(&engine, "search.index-run", json!({}));
 
     let query = "柜台\t登录　PASS";
-    let result = run(&engine, "search.project-text", json!({"query":query}));
+    let result = ReadDeadline::Unbounded
+        .with(|| run(&engine, "search.project-text", json!({"query":query})));
     assert_eq!(result["hits"].as_array().unwrap().len(), 1);
     let mut tools = Tools::new(&engine, &project.project_id).unwrap();
     let delivery = call(&mut tools, "search_project-text", json!({"query":query})).unwrap();
     assert_eq!(delivery.evidence.len(), 1);
     assert!(delivery.evidence[0].citable);
-    assert!(
-        tools
-            .recheck(&delivery.evidence, until(), cancel())
-            .unwrap()
-    );
-    let literal = run(&engine, "search.text", json!({"query":"柜台 登录 PASS"}));
+    assert!(recheck(&tools, &delivery.evidence).unwrap());
+    let literal = ReadDeadline::Unbounded
+        .with(|| run(&engine, "search.text", json!({"query":"柜台 登录 PASS"})));
     assert!(literal["hits"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn sch_001_llm_005_project_text_deadlines_truncate_command_and_stop_tool() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    for text in ["读期限样例甲", "读期限样例乙"] {
+        run(&engine, "note.add", json!({"text":text,"no_parse":true}));
+    }
+    run(&engine, "search.index-run", json!({}));
+    let query = json!({"query":"读期限样例","limit":1});
+    let normal =
+        ReadDeadline::Unbounded.with(|| run(&engine, "search.project-text", query.clone()));
+    assert_eq!(normal["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(normal["truncated"], false);
+
+    let mut continued = query.clone();
+    continued["cursor"] = normal["next_cursor"].clone();
+    assert!(continued["cursor"].is_string());
+    for params in [query.clone(), continued.clone()] {
+        let expired = ReadDeadline::Expired.with(|| run(&engine, "search.project-text", params));
+        assert_eq!(expired["truncated"], true);
+        assert_eq!(expired["coverage"]["budget"], true);
+        assert_eq!(expired["coverage"]["state"], "budget");
+        assert!(expired["hits"].as_array().unwrap().is_empty());
+        assert!(expired.get("next_cursor").is_none());
+    }
+    let retried = ReadDeadline::Unbounded.with(|| run(&engine, "search.project-text", continued));
+    assert_eq!(retried["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(retried["truncated"], false);
+
+    let mut tools = Tools::new(&engine, &project.project_id).unwrap();
+    let expired = ReadDeadline::Expired.with(|| {
+        tools.execute(
+            "search_project-text",
+            &serde_json::to_vec(&query).unwrap(),
+            Instant::now(),
+            cancel(),
+            READ_BYTES,
+            SENT_BYTES,
+        )
+    });
+    let Err(expired) = expired else {
+        panic!("问答工具应停止读取");
+    };
+    assert_eq!(expired.code, ErrorCode::QaTimeout);
+    assert_eq!(
+        call(&mut tools, "search_project-text", query)
+            .unwrap()
+            .evidence
+            .len(),
+        1
+    );
 }

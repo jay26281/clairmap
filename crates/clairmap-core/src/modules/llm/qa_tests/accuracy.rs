@@ -11,6 +11,7 @@ use crate::infra::jobs::{self, JobKind, TreeBudget};
 use crate::infra::sandbox::validate::{AcceptedBlock, AcceptedHead, block_id, locator_jcs};
 use crate::infra::sandbox::{AttemptOutcome, StagedBlocks, StagedIr};
 use crate::modules::{ingest::test_support::write_tx, parse, project::ProjectSession};
+use crate::test_support::ReadDeadline;
 
 use super::*;
 
@@ -365,11 +366,13 @@ fn llm_007_llm_010_qa_accuracy_first_four_acceptance_questions() {
         assert_eq!(state["state"], "ready");
         assert_eq!(state["pending"], 0);
     }
-    let other_result = command(
-        &engine,
-        "search.project-text",
-        json!({"project":other_project,"query":"生产环境运维手册"}),
-    );
+    let other_result = ReadDeadline::Unbounded.with(|| {
+        command(
+            &engine,
+            "search.project-text",
+            json!({"project":other_project,"query":"生产环境运维手册"}),
+        )
+    });
     assert_eq!(other_result["hits"][0]["location"]["document_id"], bank);
     let server = fixed_protocol(bank);
     add_config(
@@ -655,11 +658,13 @@ fn llm_007_qa_block_selection_reads_only_exact_live_utf8_range() {
     let engine = project.env.engine();
     let doc = import_paragraphs(&engine, &project.session, &corpus().join(MIGRATION));
     command(&engine, "search.index-run", json!({}));
-    let hits = command(
-        &engine,
-        "search.project-text",
-        json!({"query":SELECTION,"document":doc}),
-    );
+    let hits = ReadDeadline::Unbounded.with(|| {
+        command(
+            &engine,
+            "search.project-text",
+            json!({"query":SELECTION,"document":doc}),
+        )
+    });
     let location = hits["hits"][0]["location"].clone();
     let server = FakeServer::start(|request, index| {
         let about = request.body["messages"]

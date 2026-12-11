@@ -107,8 +107,10 @@ fn text(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
         snap.ids,
         snap.project,
         &params,
-        snap.deadline,
-        snap.read_budget,
+        project_text::ReadLimit::Tool {
+            deadline: snap.deadline,
+            budget: snap.read_budget,
+        },
     )
     .map_err(structured_error)?;
     let mut rows = Vec::new();
@@ -120,11 +122,7 @@ fn text(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
         let value = if params.field == Some(LocationField::KeyValueKey) {
             match location::verified_block(snap.view, &hit.location, Some(LocationField::Text)) {
                 Ok(value) => value,
-                Err(_)
-                    if snap
-                        .read_budget
-                        .is_some_and(crate::infra::db::ReadBudget::exhausted) =>
-                {
+                Err(_) if snap.read_budget.exhausted() => {
                     truncated = true;
                     None
                 }
