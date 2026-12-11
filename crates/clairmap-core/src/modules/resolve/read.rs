@@ -208,6 +208,7 @@ pub(crate) struct EntityFilter<'a> {
     pub(crate) entity_type: Option<EntityType>,
     pub(crate) types: &'a [EntityType],
     pub(crate) state: Option<Status>,
+    pub(crate) band: Option<clairmap_contracts::extract_cmd::ConfidenceBand>,
     pub(crate) include_retired: bool,
     pub(crate) evidence: EvidenceFilter<'a>,
 }
@@ -572,6 +573,11 @@ pub(crate) fn entity_page_with(
         |basis| {
             let key = Position::new(0, vec![basis.member.id.clone()]);
             let mut item = summarize(snap, &basis, &filter.evidence, filter.include_retired)?;
+            item = item.filter(|entity| {
+                filter.band.is_none_or(|band| {
+                    band == clairmap_contracts::extract_cmd::ConfidenceBand::of(entity.confidence)
+                })
+            });
             if let Some(item) = &mut item {
                 enrich(item)?;
             }

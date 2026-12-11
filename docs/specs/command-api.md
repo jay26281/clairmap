@@ -1099,7 +1099,7 @@ clairmap dict remove example.customer-words --from-project
 
 | 命令 | 副作用 | 位置参数与选项（不含通用选项） | 输出类型 | 审计动作 |
 |---|---|---|---|---|
-| `entity list` | 读 | `--type <实体类型>`（可重复）、`--category <大类>`、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--include-retired`、`--limit`、`--cursor` | `cli.entity-list` | — |
+| `entity list` | 读 | `--type <实体类型>`（可重复）、`--category <大类>`、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--band high\|medium\|low`、`--include-retired`、`--limit`、`--cursor` | `cli.entity-list` | — |
 | `entity stats` | 读 | `--limit`、`--cursor` | `cli.entity-stats` | — |
 | `entity show <实体 ID>` | 读 | `id` 必填；`--limit`、`--cursor` | `cli.entity-show` | — |
 | `relation list` | 读 | `--type <关系类型>`（可重复）、`--category <端点大类>`（任一端）、`--entity <实体 ID>`（任一端）、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--include-retired`、`--limit`、`--cursor` | `cli.relation-list` | — |

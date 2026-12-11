@@ -184,7 +184,9 @@ impl Work {
 fn automatic(i: &DecisionIdentity) -> bool {
     matches!(
         i.identity_kind,
-        EntityIdentityKind::AnchoredSoft | EntityIdentityKind::Deterministic
+        EntityIdentityKind::AnchoredSoft
+            | EntityIdentityKind::Deterministic
+            | EntityIdentityKind::RecordScoped
     )
 }
 

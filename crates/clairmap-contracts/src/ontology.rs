@@ -804,7 +804,7 @@ pub enum RelationType {
     ResolvesTo,
     /// 结构从属。
     Contains,
-    /// 系统上的账号。
+    /// 系统或明确登录目标上的账号。记录支持可直接引用 IP、域名和 URL。
     HasAccount,
     /// 主体持有或使用的秘密。
     UsesCredential,
@@ -1018,7 +1018,7 @@ impl RelationType {
             ],
             Self::HasAccount => &[
                 group!(BusinessSystem, Host, Service, Database, AdDomain, MobileApp, MiniProgram,
-                    OfficialAccount, CodeRepo, CloudAccount, K8sCluster, FileShare => Account),
+                    OfficialAccount, CodeRepo, CloudAccount, K8sCluster, FileShare, Ip, Domain, Url => Account),
             ],
             Self::UsesCredential => &[
                 group!(Account, MobileApp, MiniProgram, OfficialAccount, BusinessSystem, Host,

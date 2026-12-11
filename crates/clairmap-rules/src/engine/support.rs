@@ -33,6 +33,24 @@ pub fn read(attributes: &[AttributePair]) -> Option<Hint> {
     serde_json::from_str(&record.value).ok()
 }
 
+/// 只接受匹配器发出的唯一结构分组与角色。调用方还须核对来源和仲裁结果。
+pub fn record_role(attributes: &[AttributePair]) -> Option<(&str, &str)> {
+    let unique = |name: &str| {
+        let mut values = attributes.iter().filter(|a| a.name == name);
+        let value = values.next()?.value.as_str();
+        values.next().is_none().then_some(value)
+    };
+    let group = unique("_record_group").filter(|group| {
+        group.len() == 32
+            && group
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })?;
+    let role = unique("_record_role")?;
+    read(attributes).filter(|hint| hint.structure && !hint.unsupported && !hint.ambiguous)?;
+    Some((group, role))
+}
+
 pub(super) fn write(attributes: &mut Vec<AttributePair>, hint: Hint) {
     attributes.retain(|a| !is_internal(&a.name));
     if hint != Hint::default()

@@ -26,6 +26,7 @@ enum Label {
     Ip,
     Domain,
     Url,
+    Service,
     Port,
     Account,
     Password,
@@ -74,7 +75,10 @@ impl Label {
             "url" | "登录地址" | "控制台地址" | "服务地址" | "登录入口" => {
                 Self::Url
             }
-            "端口" | "服务端口" | "port" => Self::Port,
+            "服务端点" | "service_endpoint" | "service" => Self::Service,
+            "端口" | "端口号" | "服务端口" | "port" | "service_port" | "listen_port" => {
+                Self::Port
+            }
             "账号" | "帐号" | "用户名" | "登录账号" | "登录名" | "管理账号" | "管理员账号"
             | "维护账号" | "默认账号" | "数据库账号" | "应用账号" | "临时账号" | "username"
             | "user name" | "user_name" | "samaccountname" | "user" | "account" | "login" => {
@@ -119,6 +123,7 @@ impl Label {
             Self::Ip => "ip",
             Self::Domain => "domain",
             Self::Url => "url",
+            Self::Service => "service",
             Self::Port => "port",
             Self::Account => "username",
             Self::Password => "口令",
@@ -139,9 +144,11 @@ impl Label {
         use EntityType as E;
         Some(match (self, kind) {
             (Self::Host, E::Host) => "host",
+            (Self::Host, E::Ip) => "ip",
             (Self::Ip, E::Ip) => "ip",
             (Self::Domain, E::Domain) => "domain",
             (Self::Url, E::Url) => "url",
+            (Self::Service, E::Service) => "service",
             (Self::Port, E::Service) => "port",
             (Self::Account, E::Account) => "account",
             (Self::Password, E::Credential) => "credential",

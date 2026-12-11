@@ -378,6 +378,18 @@ pub enum ConfidenceBand {
     High,
 }
 
+impl ConfidenceBand {
+    pub fn of(score: f32) -> Self {
+        if score >= 0.80 {
+            Self::High
+        } else if score >= 0.50 {
+            Self::Medium
+        } else {
+            Self::Low
+        }
+    }
+}
+
 /// 可供展示的有符号证据分类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -393,6 +405,15 @@ pub enum ConfidenceSignal {
     Hidden,
     DocumentClassification,
     IndependentExactMatch,
+    ValidatorPassed,
+    ValidatorNotConfigured,
+    ValidatorSkipped,
+    RuleContext,
+    OcrConfidence,
+    StoredScore,
+    RecordStructure,
+    LegacySiblingBinding,
+    UniqueRecordRoles,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -238,6 +238,7 @@ fn identity_text(kind: EntityIdentityKind, canon_v: Option<u32>) -> String {
         EntityIdentityKind::AnchoredSoft => "锚定软实体",
         EntityIdentityKind::ManualSoft => "人工软实体",
         EntityIdentityKind::ManualPartition => "人工拆分身份",
+        EntityIdentityKind::RecordScoped => "记录范围身份",
     };
     match canon_v {
         Some(version) => format!("{label}，规范化版本 {version}"),

@@ -6,6 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{Hlc, Span};
+use crate::extract_cmd::ConfidenceBand;
 use crate::graph::TypeFilter;
 use crate::ontology::{EntityCategory, EntityType, MentionPart, Source, Status};
 use crate::rulepack::NestedRelation;
@@ -29,6 +30,9 @@ pub struct EntityListParams {
     /// 仅列指定状态；缺省列候选与已确认。
     #[serde(default)]
     pub state: Option<Status>,
+    /// 按最终实体置信度所在档位筛选。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<ConfidenceBand>,
     /// 将退役项纳入查询。
     #[serde(default)]
     pub include_retired: bool,
@@ -344,6 +348,8 @@ pub enum EntityIdentityKind {
     ManualSoft,
     /// 人工拆分创建的分区，使用 UUIDv7，不冒充确定性身份。
     ManualPartition,
+    /// 仅在已验证记录中代表显式主机名的证据范围身份。
+    RecordScoped,
 }
 
 /// 等价类的一项基础成员；保留成员各自的身份与规范值。
